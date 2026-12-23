@@ -1,0 +1,541 @@
+namespace city
+
+// Static geometry. A vertex is 8 words: position, packed normal, uv, one extra number, and `kind << 24 | record`.
+
+/// What a face is, for the shaders.
+const F_ROAD: u32 = 0
+const F_JUNCTION: u32 = 1
+const F_WALK: u32 = 2
+const F_KERB: u32 = 3
+const F_CONCRETE: u32 = 4
+const F_RAIL: u32 = 5
+const F_TUBE: u32 = 6
+const F_WALL: u32 = 0
+const F_FLAT: u32 = 1
+const F_TILES: u32 = 2
+const F_TRIM: u32 = 3
+const F_PLAIN: u32 = 4
+const F_BOX: u32 = 5
+const F_LAND: u32 = 0
+const F_WATER: u32 = 1
+const F_PARKING: u32 = 2
+const F_PLAZA: u32 = 3
+
+struct Sheet { v: Vec<u32> = [], i: Vec<u32> = [] }
+fn Sheet.at(mut s: Sheet, p: math.Vec3, n: u32, u: f32, v: f32, e: f32, id: u32) -> u32 {
+    let k = (s.v.len() / 8).to_u32()
+    for w in [p.x.to_bits(), p.y.to_bits(), p.z.to_bits(), n, u.to_bits(), v.to_bits(), e.to_bits(), id] { s.v.push(w) }
+    k
+}
+fn Sheet.tri(mut s: Sheet, a: u32, b: u32, c: u32) {
+    s.i.push(a)
+    s.i.push(b)
+    s.i.push(c)
+}
+/// Two rows of vertices joined into a strip; the front is where a, b, then along the strip turn counter-clockwise.
+fn Sheet.join(mut s: Sheet, a: u32, b: u32, c: u32, d: u32) {
+    s.tri(a, b, c)
+    s.tri(b, d, c)
+}
+
+/// One lengthwise ribbon of a road: from (side u0, height h0) to (u1, h1), left to right seen along the road.
+fn Sheet.ribbon(mut s: Sheet, r: Road, from: u64, to: u64, every: u64, u0: f32, h0: f32, u1: f32, h1: f32, nrm_side: f32, nrm_up: f32, uv_across: f32, id: u32) {
+    let (s0, s1) = r.open()
+    let last: Option<(u32, u32)> = .None
+    let k = from
+    while true {
+        let side = r.nrm[k]
+        let d = side.normalize_or_zero().scale(nrm_side)
+        let k0 = if k > 0 { k - 1 } else { 0 }
+        let k1 = std.num.min(k + 1, r.pts.len() - 1)
+        let run = r.pts[k1].sub(r.pts[k0])
+        let slope = (r.y[k1] - r.y[k0]) / most(run.length(), 0.01)
+        let fwd = run.normalize_or_zero().scale(-slope * nrm_up)
+        let n = pack_normal(v3(d.x + fwd.x, nrm_up, d.y + fwd.y).normalize_or_zero())
+        let along = r.s[k] - s0
+        let a = s.at(up(r.edge(k, u0), r.y[k] + h0), n, u0, along, s1 - s0, id)
+        let b = s.at(up(r.edge(k, u1), r.y[k] + h1), n, u0 + uv_across, along, s1 - s0, id)
+        if last is .Some(l) { s.join(l.0, l.1, a, b) }
+        last = .Some((a, b))
+        if k == to { break }
+        k = std.num.min(k + every, to)
+    }
+}
+fn City.mesh_road(c: City, mut s: Sheet, ri: u64, level: u32) {
+    let r = c.roads[ri]
+    let id = ri.to_u32()
+    let (h, w) = (r.half, r.way.walk)
+    let every: u64 = if level == 0 { 1 } else if level == 1 { 2 } else { 4 }
+    let lift: f32 = if level == 2 { 0.25 } else { 0.0 }
+    let (a, b) = (r.from, r.to)
+    if level == 2 {
+        s.ribbon(r, a, b, every, -h, lift, h, lift, 0.0, 1.0, 2.0 * h, id | (F_ROAD << 24))
+        if w > 0.0 {
+            s.ribbon(r, a, b, every, h, lift, h + w, lift, 0.0, 1.0, w, id | (F_WALK << 24))
+            s.ribbon(r, a, b, every, -h - w, lift, -h, lift, 0.0, 1.0, w, id | (F_WALK << 24))
+        }
+        return
+    }
+    s.ribbon(r, a, b, every, -h, 0.0, h, 0.0, 0.0, 1.0, 2.0 * h, id | (F_ROAD << 24))
+    if w > 0.0 {
+        for right_side in [true, false] {
+            let k: f32 = if right_side { 1.0 } else { -1.0 }
+            // Kerb face, top, and a skirt down to the ground at the building line.
+            if right_side {
+                s.ribbon(r, a, b, every, h, 0.0, h, KERB, -1.0, 0.0, KERB, id | (F_KERB << 24))
+                s.ribbon(r, a, b, every, h, KERB, h + w, KERB, 0.0, 1.0, w, id | (F_WALK << 24))
+                s.ribbon(r, a, b, every, h + w, KERB, h + w, -0.6, 1.0, 0.0, 0.7, id | (F_CONCRETE << 24))
+            } else {
+                s.ribbon(r, a, b, every, -h, KERB, -h, 0.0, -k, 0.0, KERB, id | (F_KERB << 24))
+                s.ribbon(r, a, b, every, -h - w, KERB, -h, KERB, 0.0, 1.0, w, id | (F_WALK << 24))
+                s.ribbon(r, a, b, every, -h - w, -0.6, -h - w, KERB, k, 0.0, 0.7, id | (F_CONCRETE << 24))
+            }
+        }
+    } else {
+        s.ribbon(r, a, b, every, h, 0.0, h + 0.8, -0.35, 0.4, 0.9, 0.8, id | (F_CONCRETE << 24))
+        s.ribbon(r, a, b, every, -h - 0.8, -0.35, -h, 0.0, -0.4, 0.9, 0.8, id | (F_CONCRETE << 24))
+    }
+    let raised = r.way.form is .Bridge || r.way.level > 0
+    if r.way.median > 0.3 { s.barrier(r, a, b, every, 0.0, id) }
+    if raised {
+        let e = h + w
+        s.barrier(r, a, b, every, e + 0.2, id)
+        s.barrier(r, a, b, every, -e - 0.2, id)
+        // Deck: sides and underside.
+        let id4 = id | (F_CONCRETE << 24)
+        s.ribbon(r, a, b, every, e + 0.4, 0.1, e + 0.4, -0.9, 1.0, 0.0, 1.0, id4)
+        s.ribbon(r, a, b, every, -e - 0.4, -0.9, -e - 0.4, 0.1, -1.0, 0.0, 1.0, id4)
+        s.ribbon(r, a, b, every, e + 0.4, -0.9, -e - 0.4, -0.9, 0.0, -1.0, 2.0 * e, id4)
+        c.piers(mut s, r, id4)
+    } else if r.way.kind is .Highway {
+        s.rail(r, a, b, every, h + 0.35, id)
+        s.rail(r, a, b, every, -h - 0.35, id)
+    } else if w == 0.0 && level == 0 { c.bend_rails(mut s, r, id) }
+    if r.way.form is .Tunnel {
+        let e = h + w
+        let id6 = id | (F_TUBE << 24)
+        s.ribbon(r, a, b, every, e, 0.0, e, 5.2, -1.0, 0.0, 5.2, id6)
+        s.ribbon(r, a, b, every, -e, 5.2, -e, 0.0, 1.0, 0.0, 5.2, id6)
+        s.ribbon(r, a, b, every, e, 5.2, -e, 5.2, 0.0, -1.0, 2.0 * e, id6)
+        for end in [a, b] { s.portal(r, end, end == a, e, id | (F_CONCRETE << 24)) }
+    }
+}
+/// The stone frame where a tunnel meets the hillside, wide enough to hide the cut in the ground.
+fn Sheet.portal(mut s: Sheet, r: Road, k: u64, first: bool, e: f32, id: u32) {
+    let d = r.at(r.s[k]).dir.scale(if first { -1.0 } else { 1.0 })
+    let side = right(d)
+    let p = r.pts[k].add(d.scale(0.2))
+    for q in [(-e - 7.0, -e, -1.0f32, 5.2f32), (e, e + 7.0, -1.0f32, 5.2f32), (-e - 7.0, e + 7.0, 5.2f32, 10.0f32)] {
+        s.slab(p.add(side.scale(q.0)), p.add(side.scale(q.1)), d.scale(-0.8), r.y[k] + q.2, r.y[k] + q.3, id)
+    }
+}
+/// An upright box: from a to b along its front (seen from outside a is on the left), `deep` to its back.
+fn Sheet.slab(mut s: Sheet, a: math.Vec2, b: math.Vec2, deep: math.Vec2, y0: f32, y1: f32, id: u32) {
+    let ring = tidy_ring([a, b, b.add(deep), a.add(deep)])
+    s.prism(ring, y0, y1, id, id)
+}
+/// Walls and a lid over a positive ring.
+fn Sheet.prism(mut s: Sheet, ring: [math.Vec2], y0: f32, y1: f32, wall: u32, lid: u32) {
+    let n = ring.len()
+    for i in 0..n { s.wall(ring[i], ring[(i + 1) % n], y0, y1, 0.0, y1 - y0, wall) }
+    s.cover(ring, y1, lid)
+}
+/// One upright rectangle from a to b, facing the side that is outside a positive ring. `v0`, `v1` are its texture heights.
+fn Sheet.wall(mut s: Sheet, a: math.Vec2, b: math.Vec2, y0: f32, y1: f32, v0: f32, v1: f32, id: u32) {
+    let d = b.sub(a)
+    let len = d.length()
+    let n = pack_normal(v3(d.y / len, 0.0, -d.x / len))
+    let k = s.at(up(a, y0), n, 0.0, v0, len, id)
+    let _ = s.at(up(b, y0), n, len, v0, len, id)
+    let _ = s.at(up(a, y1), n, 0.0, v1, len, id)
+    let _ = s.at(up(b, y1), n, len, v1, len, id)
+    s.join(k + 1, k, k + 3, k + 2)
+}
+fn Sheet.cover(mut s: Sheet, ring: [math.Vec2], y: f32, id: u32) {
+    let base = (s.v.len() / 8).to_u32()
+    let n = pack_normal(math.Vec3.Y)
+    for p in ring { let _ = s.at(up(p, y), n, p.x, p.y, 0.0, id) }
+    let t = triangulate(ring)
+    for k in t { s.i.push(base + k) }
+}
+fn Sheet.under(mut s: Sheet, ring: [math.Vec2], y: f32, id: u32) {
+    let base = (s.v.len() / 8).to_u32()
+    for p in ring { let _ = s.at(up(p, y), pack_normal(math.Vec3.NEG_Y), p.x, p.y, 0.0, id) }
+    let t = triangulate(ring)
+    for k in 0..t.len() { s.i.push(base + t[t.len() - 1 - k]) }
+}
+/// A concrete barrier 0.85 m high.
+fn Sheet.barrier(mut s: Sheet, r: Road, a: u64, b: u64, every: u64, u: f32, road: u32) {
+    let id = road | (F_CONCRETE << 24)
+    s.ribbon(r, a, b, every, u - 0.28, 0.0, u - 0.10, 0.85, -0.97, 0.22, 0.85, id)
+    s.ribbon(r, a, b, every, u - 0.10, 0.85, u + 0.10, 0.85, 0.0, 1.0, 0.2, id)
+    s.ribbon(r, a, b, every, u + 0.10, 0.85, u + 0.28, 0.0, 0.97, 0.22, 0.85, id)
+}
+/// A steel guard rail on posts.
+fn Sheet.rail(mut s: Sheet, r: Road, a: u64, b: u64, every: u64, u: f32, road: u32) {
+    let id = road | (F_RAIL << 24)
+    s.ribbon(r, a, b, every, u - 0.03, 0.42, u - 0.03, 0.74, -1.0, 0.0, 0.32, id)
+    s.ribbon(r, a, b, every, u - 0.03, 0.74, u + 0.03, 0.74, 0.0, 1.0, 0.06, id)
+    s.ribbon(r, a, b, every, u + 0.03, 0.74, u + 0.03, 0.42, 1.0, 0.0, 0.32, id)
+    let (s0, s1) = (r.s[a], r.s[b])
+    let n = ((s1 - s0) / 3.0).to_u32()
+    for i in 0..n {
+        let q = r.at(s0 + i.to_f32() * 3.0 + 0.5)
+        let (x, d) = (q.p.add(right(q.dir).scale(u)), q.dir.scale(0.05))
+        let e = right(q.dir).scale(0.04)
+        s.prism(tidy_ring([x.sub(d).sub(e), x.add(d).sub(e), x.add(d).add(e), x.sub(d).add(e)]), q.y - 0.6, q.y + 0.70, id, id)
+    }
+}
+/// Guard rails on the outside of country bends and above drops.
+fn City.bend_rails(c: City, mut s: Sheet, r: Road, road: u32) {
+    for side in [1.0f32, -1.0f32] {
+        let from: Option<u64> = .None
+        for k in r.from..=r.to {
+            let p = r.edge(k, side * (r.half + 7.0))
+            let drop = r.y[k] - c.ground.height(p.x, p.y) > 1.6
+            if drop && k < r.to {
+                if from.is_none() { from = .Some(k) }
+            } else if from is .Some(f) {
+                if k > f + 1 { s.rail(r, f, k, 1, side * (r.half + 0.35), road) }
+                from = .None
+            }
+        }
+    }
+}
+fn City.piers(c: City, mut s: Sheet, r: Road, id: u32) {
+    let (s0, s1) = r.open()
+    let n = ((s1 - s0) / 28.0).ceil().to_u32()
+    for i in 0..n {
+        let q = r.at(s0 + (s1 - s0) * (i.to_f32() + 0.5) / n.to_f32())
+        let wide = r.reach() > 7.0
+        for u in (if wide { [-0.55f32, 0.55f32] } else { [0.0f32, 0.0f32] }) {
+            let p = q.p.add(right(q.dir).scale(u * r.reach()))
+            let y = c.ground.height(p.x, p.y)
+            if q.y - 0.9 - y < 1.0 { continue }
+            if c.road_below(p.x, q.y - 1.5, p.y) is .Some(h) { if !(h.part is .Pavement) { continue } }
+            let ring: Vec<math.Vec2> = [p.add(v2((k.to_f32() * std.f32.TAU / 10.0).cos(), (k.to_f32() * std.f32.TAU / 10.0).sin()).scale(0.75)) for k in 0..10u32]
+            s.prism(ring, y - 1.5, q.y - 0.9, id, id)
+            if !wide { break }
+        }
+    }
+}
+fn City.mesh_node(c: City, mut s: Sheet, ni: u64, level: u32) {
+    let n = c.nodes[ni]
+    if n.arms.len() == 0 { return }
+    let y = n.y + (if level == 2 { 0.25 } else { 0.0 })
+    let road = n.arms[0].road
+    let flat = pack_normal(math.Vec3.Y)
+    let ring = n.ring(false)
+    let id = road | (F_JUNCTION << 24)
+    let hub = s.at(up(ring_centre(ring), y), flat, n.p.x, n.p.y, 0.0, id)
+    for p in ring { let _ = s.at(up(p, y), flat, p.x, p.y, 0.0, id) }
+    let m = ring.len().to_u32()
+    for k in 0..m { s.tri(hub, hub + 1 + (k + 1) % m, hub + 1 + k) }
+    for q in n.corners {
+        let along: f32 = 0.0
+        let last: Option<(u32, u32)> = .None
+        let rows = q.kerb.len()
+        for k in 0..rows {
+            let (p, b) = (q.kerb[k], q.back[k])
+            if k > 0 { along += p.distance(q.kerb[k - 1]) }
+            let wide = p.distance(b)
+            let h = if level == 2 { y } else { y + KERB }
+            let x = s.at(up(p, h), flat, 0.0, along, 0.0, road | (F_WALK << 24))
+            let z = s.at(up(b, h), flat, wide, along, 0.0, road | (F_WALK << 24))
+            if last is .Some(l) { if wide > 0.02 || q.kerb[k - 1].distance(q.back[k - 1]) > 0.02 { s.join(l.1, l.0, z, x) } }
+            last = .Some((x, z))
+        }
+        if level == 2 || q.kerb[0].distance(q.back[0]) + q.kerb[rows - 1].distance(q.back[rows - 1]) < 0.2 { continue }
+        for k in 0..rows - 1 {
+            // Kerb faces look into the junction, skirts away from it.
+            if q.kerb[k].distance(q.kerb[k + 1]) > 0.01 { s.wall(q.kerb[k + 1], q.kerb[k], y, y + KERB, 0.0, KERB, road | (F_KERB << 24)) }
+            if q.back[k].distance(q.back[k + 1]) > 0.01 { s.wall(q.back[k], q.back[k + 1], y - 0.6, y + KERB, 0.0, 0.7, road | (F_CONCRETE << 24)) }
+        }
+    }
+    if n.lift > 0.0 && level < 2 {
+        let outer = n.ring(true)
+        let deck = road | (F_CONCRETE << 24)
+        for k in 0..outer.len() {
+            let (a, b) = (outer[k], outer[(k + 1) % outer.len()])
+            if a.distance(b) > 0.01 { s.wall(a, b, y - 0.9, y, 0.0, 0.9, deck) }
+        }
+        s.under(tidy_ring(outer), y - 0.9, deck)
+        for q in n.corners {
+            // Between two arms the parapet runs on along the edge.
+            for k in 0..q.back.len() - 1 {
+                let (a, b) = (q.back[k], q.back[k + 1])
+                if a.distance(b) > 0.05 { s.slab(b, a, right(a.sub(b).normalize_or_zero()).scale(-0.25), y - 0.1, y + 0.85, deck) }
+            }
+        }
+    }
+}
+
+/// Walls, roof and cornices of a building. Level 0 has every ledge, 1 plain walls, 2 a box.
+fn City.mesh_site(c: City, mut s: Sheet, si: u64, level: u32) {
+    let t = c.sites[si]
+    let id = si.to_u32()
+    let k = t.look
+    let n = t.ring.len()
+    let wall = id | (F_WALL << 24)
+    let top = t.floor + t.height
+    let low = if t.base > 0.0 { t.floor + t.base } else { t.foot }
+    if level == 2 {
+        let r = if n > 6 { oriented_box(t.ring) } else { [p for p in t.ring] }
+        for i in 0..r.len() { s.wall(r[i], r[(i + 1) % r.len()], low, top, low - t.floor, t.height, wall) }
+        s.cover(r, top, id | ((if t.roof is .Flat { F_FLAT } else { F_TILES }) << 24))
+        return
+    }
+    let trim = id | (F_TRIM << 24)
+    let flat = t.roof is .Flat | .Auto
+    // Flat roofs have a parapet; the wall runs up to its top.
+    let lip: f32 = if !flat { 0.0 } else if k.mode == 1 { 1.4 } else { 0.9 }
+    for i in 0..n { s.wall(t.ring[i], t.ring[(i + 1) % n], low, top + lip, low - t.floor, t.height + lip, wall) }
+    if t.base > 0.0 { s.under(t.ring, low, trim) }
+    if flat {
+        let inner = inset(t.ring, 0.3)
+        s.frame(t.ring, inner, top + lip, trim)
+        for i in 0..n { s.wall(inner[(i + 1) % n], inner[i], top, top + lip, 0.0, lip, trim) }
+        s.cover(inner, top, id | (F_FLAT << 24))
+    } else {
+        s.pitched(t, id, if level == 0 { 0.45 } else { 0.0 })
+    }
+    if level > 0 { return }
+    if k.cornice > 0.05 {
+        let big = if flat { top + lip - 0.35 } else { top - 0.30 }
+        s.ledge(t.ring, big, big + 0.35, k.cornice, trim)
+        s.ledge(t.ring, big - 0.25, big, k.cornice * 0.5, trim)
+        if t.base == 0.0 && t.height > 7.0 { s.ledge(t.ring, t.floor + k.ground - 0.12, t.floor + k.ground + 0.10, least(k.cornice, 0.3) * 0.6, trim) }
+    }
+}
+/// The flat ring between an outer and an inner outline.
+fn Sheet.frame(mut s: Sheet, outer: [math.Vec2], inner: [math.Vec2], y: f32, id: u32) {
+    let n = outer.len()
+    let up_ = pack_normal(math.Vec3.Y)
+    for i in 0..n {
+        let j = (i + 1) % n
+        let k = s.at(up(outer[i], y), up_, 0.0, 0.0, 0.0, id)
+        let _ = s.at(up(inner[i], y), up_, 0.3, 0.0, 0.0, id)
+        let _ = s.at(up(outer[j], y), up_, 0.0, 1.0, 0.0, id)
+        let _ = s.at(up(inner[j], y), up_, 0.3, 1.0, 0.0, id)
+        s.join(k, k + 1, k + 2, k + 3)
+    }
+}
+/// A band that stands out `d` metres around a building.
+fn Sheet.ledge(mut s: Sheet, ring: [math.Vec2], y0: f32, y1: f32, d: f32, id: u32) {
+    let n = ring.len()
+    let o = inset(ring, -d)
+    for i in 0..n { s.wall(o[i], o[(i + 1) % n], y0, y1, 0.0, y1 - y0, id) }
+    s.frame(o, ring, y1, id)
+    let down = pack_normal(math.Vec3.NEG_Y)
+    for i in 0..n {
+        let j = (i + 1) % n
+        let k = s.at(up(ring[i], y0), down, 0.0, 0.0, 0.0, id)
+        let _ = s.at(up(o[i], y0), down, 0.3, 0.0, 0.0, id)
+        let _ = s.at(up(ring[j], y0), down, 0.0, 1.0, 0.0, id)
+        let _ = s.at(up(o[j], y0), down, 0.3, 1.0, 0.0, id)
+        s.join(k, k + 1, k + 2, k + 3)
+    }
+}
+/// One sloping roof face; uv runs along its eaves and up its slope in metres.
+fn Sheet.slope(mut s: Sheet, p: [math.Vec3], id: u32) {
+    let e = p[1].sub(p[0]).normalize_or_zero()
+    let n = p[2].sub(p[0]).cross(p[1].sub(p[0])).normalize_or_zero()
+    let m = if n.y < 0.0 { n.neg() } else { n }
+    let g = e.cross(m)
+    let base = (s.v.len() / 8).to_u32()
+    for q in p { let _ = s.at(q, pack_normal(m), q.sub(p[0]).dot(e), q.sub(p[0]).dot(g).abs(), 0.0, id) }
+    for k in 1..(p.len() - 1).to_u32() { s.tri(base, base + k + 1, base + k) }
+}
+/// Gable, hip and mansard roofs. `out` is how far the eaves stand out.
+fn Sheet.pitched(mut s: Sheet, t: Site, si: u32, out: f32) {
+    let tiles = si | (F_TILES << 24)
+    let top = t.floor + t.height
+    let n = t.ring.len()
+    if t.roof is .Mansard || n != 4 {
+        let small = std.f32.MAX
+        for i in 0..n { small = least(small, t.ring[i].distance(t.ring[(i + 1) % n])) }
+        let inner = inset(t.ring, least(1.5, small * 0.22))
+        let y = top + 3.0
+        for i in 0..n {
+            let j = (i + 1) % n
+            s.slope([up(t.ring[i], top), up(t.ring[j], top), up(inner[j], y), up(inner[i], y)], tiles)
+        }
+        s.cover(inner, y, si | (F_FLAT << 24))
+        return
+    }
+    let k: u64 = if t.ring[0].distance(t.ring[1]) >= t.ring[1].distance(t.ring[2]) { 0 } else { 1 }
+    let r: Vec<math.Vec2> = [t.ring[(i + k) % 4] for i in 0..4u64]
+    let (m0, m1) = (r[3].lerp(r[0], 0.5), r[1].lerp(r[2], 0.5))
+    let short = r[1].distance(r[2])
+    let pitch: f32 = if t.look.shutters { 0.42 } else { span(t.seed, 40, 0.6, 0.95) }
+    let rise = short * 0.5 * pitch
+    let d = m1.sub(m0).normalize_or_zero()
+    let o = inset(r, -out)
+    let eave = top - out * pitch + 0.05
+    let ridge = top + rise + 0.05
+    if t.roof is .Hip {
+        let cut = least(short * 0.5, m0.distance(m1) * 0.48)
+        let (g0, g1) = (up(m0.add(d.scale(cut)), ridge), up(m1.sub(d.scale(cut)), ridge))
+        s.slope([up(o[0], eave), up(o[1], eave), g1, g0], tiles)
+        s.slope([up(o[2], eave), up(o[3], eave), g0, g1], tiles)
+        s.slope([up(o[1], eave), up(o[2], eave), g1], tiles)
+        s.slope([up(o[3], eave), up(o[0], eave), g0], tiles)
+        return
+    }
+    let (g0, g1) = (up(m0.sub(d.scale(out)), ridge), up(m1.add(d.scale(out)), ridge))
+    s.slope([up(o[0], eave), up(o[1], eave), g1, g0], tiles)
+    s.slope([up(o[2], eave), up(o[3], eave), g0, g1], tiles)
+    let plain = si | (F_PLAIN << 24)
+    for g in [(r[1], r[2], m1), (r[3], r[0], m0)] {
+        let e = g.1.sub(g.0).normalize_or_zero()
+        let nrm = pack_normal(v3(e.y, 0.0, -e.x))
+        let len = g.0.distance(g.1)
+        let a = s.at(up(g.0, top), nrm, 0.0, t.height, len, plain)
+        let b = s.at(up(g.1, top), nrm, len, t.height, len, plain)
+        let c = s.at(up(g.2, top + rise), nrm, len * 0.5, t.height + rise, len, plain)
+        s.tri(b, a, c)
+    }
+}
+/// The smallest box along a ring's longest side that holds it.
+fn oriented_box(r: [math.Vec2]) -> Vec<math.Vec2> {
+    let (best, d) = (0.0f32, math.Vec2.X)
+    for i in 0..r.len() {
+        let e = r[(i + 1) % r.len()].sub(r[i])
+        if e.length() > best {
+            best = e.length()
+            d = e.normalize_or_zero()
+        }
+    }
+    let q = right(d)
+    let turned: Vec<math.Vec2> = [v2(p.dot(d), p.dot(q)) for p in r]
+    let (lo, hi) = bounds2(turned)
+    [d.scale(e.0).add(q.scale(e.1)) for e in [(lo.x, lo.y), (hi.x, lo.y), (hi.x, hi.y), (lo.x, hi.y)]]
+}
+
+/// The ground sheet of one tile: columns i0..=i1 and rows j0..=j1 of the height map, every `every`th sample.
+/// uv holds how paved and how bare it is.
+fn City.mesh_land(c: City, mut s: Sheet, i0: u32, i1: u32, j0: u32, j1: u32, every: u32) {
+    let g = c.ground
+    let base = (s.v.len() / 8).to_u32()
+    let w = (i1 - i0) / every + 1
+    let rows = (j1 - j0) / every + 1
+    for j in 0..rows { for i in 0..w {
+        let (x, z) = ((i0 + i * every).to_i32(), (j0 + j * every).to_i32())
+        let y = g.sample(x, z)
+        // Coarse sheets take the lowest neighbour so that they never rise through a road.
+        if every > 1 { for d in [(-1i32, 0i32), (1i32, 0i32), (0i32, -1i32), (0i32, 1i32)] { y = least(y, g.sample(x + d.0, z + d.1)) } }
+        let kind = if g.ground.len() > 0 { g.ground[(z.to_u32() * g.n + x.to_u32()).to_u64()].to_u32() } else { geo.GRASS }
+        let p = v2(g.origin_x + x.to_f32() * g.cell, g.origin_z + z.to_f32() * g.cell)
+        let paved: f32 = if kind == geo.ROCK || kind == geo.ASPHALT { 1.0 } else { 0.0 }
+        let bare: f32 = if kind == geo.SAND || kind == geo.DIRT || kind == geo.GRAVEL || kind == geo.WATER { 1.0 } else { 0.0 }
+        let _ = s.at(up(p, y), pack_normal(g.normal(p.x, p.y)), paved, bare, 0.0, F_LAND << 24)
+    } }
+    let tunnels = false
+    for r in c.roads { if r.way.form is .Tunnel { tunnels = true } }
+    for j in 0..rows - 1 { for i in 0..w - 1 {
+        let (x, z) = ((i0 + i * every).to_i32(), (j0 + j * every).to_i32())
+        let e = every.to_i32()
+        let low = least(least(g.sample(x, z), g.sample(x + e, z)), least(g.sample(x, z + e), g.sample(x + e, z + e)))
+        let p = sample_pos(g, i0 + i * every, j0 + j * every)
+        let half = e.to_f32() * g.cell * 0.5
+        if tunnels {
+            let hidden = c.in_tunnel(p.add(v2(half, half)), low)
+            for d in [v2(0.3, 0.3), v2(1.7, 0.3), v2(0.3, 1.7), v2(1.7, 1.7)] { if !hidden { hidden = c.in_tunnel(p.add(d.scale(half)), low) } }
+            if hidden { continue }
+        }
+        let a = base + j * w + i
+        s.join(a, a + w, a + 1, a + w + 1)
+    } }
+    // Skirts hide the cracks between tiles of different detail.
+    let edge: Vec<u32> = []
+    for i in 0..w { edge.push(base + i) }
+    for j in 1..rows { edge.push(base + j * w + w - 1) }
+    for i in 1..w { edge.push(base + (rows - 1) * w + w - 1 - i) }
+    for j in 1..rows { edge.push(base + (rows - 1 - j) * w) }
+    let first = (s.v.len() / 8).to_u32()
+    for k in edge {
+        let q = k.to_u64() * 8
+        for e in 0..8u64 { s.v.push(if e == 1 { (std.f32.from_bits(s.v[q + 1]) - 2.5).to_bits() } else { s.v[q + e] }) }
+    }
+    for k in 0..edge.len() - 1 { s.join(edge[k], edge[k + 1], first + k.to_u32(), first + k.to_u32() + 1) }
+}
+/// True where a tunnel runs below but so close that the ground would show inside it: near its mouths.
+fn City.in_tunnel(c: City, p: math.Vec2, y: f32) -> bool {
+    if c.road_below(p.x, y + 1.0, p.y) is .Some(h) { if h.road != NONE { return c.roads[h.road.to_u64()].way.form is .Tunnel && y - h.pos.y < 6.5 } }
+    false
+}
+/// A square, car park or water surface. The other areas are painted on the ground.
+fn City.mesh_area(c: City, mut s: Sheet, ai: u64) {
+    let a = c.areas[ai]
+    let kind = match a.kind { .Water => F_WATER, .Parking => F_PARKING, .Plaza => F_PLAZA, _ => return }
+    let id = ai.to_u32() | (kind << 24)
+    if kind == F_WATER {
+        s.cover(a.ring, a.level, id)
+        return
+    }
+    let t = triangulate(a.ring)
+    let turn = c.area_turn(ai)
+    for k in 0..t.len() / 3 { c.drape(mut s, a.ring[t[k * 3].to_u64()], a.ring[t[k * 3 + 1].to_u64()], a.ring[t[k * 3 + 2].to_u64()], turn, id, 0) }
+}
+/// The angle of an area's longest side: car parks and squares are laid out along it.
+fn City.area_turn(c: City, ai: u64) -> f32 {
+    let b = oriented_box(c.areas[ai].ring)
+    let d = b[1].sub(b[0])
+    std.f32.atan2(d.y, d.x)
+}
+fn City.drape(c: City, mut s: Sheet, a: math.Vec2, b: math.Vec2, d: math.Vec2, turn: f32, id: u32, depth: u32) {
+    let (la, lb, lc) = (a.distance(b), b.distance(d), d.distance(a))
+    let l = most(la, most(lb, lc))
+    if l < 7.0 || depth > 14 {
+        let base = (s.v.len() / 8).to_u32()
+        for p in [a, b, d] { let _ = s.at(up(p, c.ground.height(p.x, p.y) + 0.12), pack_normal(c.ground.normal(p.x, p.y)), p.x, p.y, turn, id) }
+        s.tri(base, base + 1, base + 2)
+    } else if l == la {
+        let m = a.lerp(b, 0.5)
+        c.drape(mut s, a, m, d, turn, id, depth + 1)
+        c.drape(mut s, m, b, d, turn, id, depth + 1)
+    } else if l == lb {
+        let m = b.lerp(d, 0.5)
+        c.drape(mut s, a, b, m, turn, id, depth + 1)
+        c.drape(mut s, a, m, d, turn, id, depth + 1)
+    } else {
+        let m = d.lerp(a, 0.5)
+        c.drape(mut s, a, b, m, turn, id, depth + 1)
+        c.drape(mut s, m, b, d, turn, id, depth + 1)
+    }
+}
+
+/// One chunk of the city as plain triangles for physics: roads, pavements, buildings and barriers, without the ground.
+/// `road_at` gives the surface kind of a hit.
+pub fn City.collision(c: City, lo: math.Vec2, hi: math.Vec2) -> geo.Mesh {
+    let s = Sheet {}
+    for i in 0..c.roads.len() { if within(c.roads[i].at(c.roads[i].length() * 0.5).p, lo, hi) { c.mesh_road(mut s, i, 0) } }
+    for i in 0..c.nodes.len() { if within(c.nodes[i].p, lo, hi) { c.mesh_node(mut s, i, 1) } }
+    for i in 0..c.sites.len() { if within(c.sites[i].centre, lo, hi) { c.mesh_site(mut s, i, 1) } }
+    let n = s.v.len() / 8
+    let m = geo.Mesh { name: "city", pos: Vec.filled(n * 3, 0.0f32), nrm: Vec.filled(n * 3, 0.0f32), idx: s.i.clone() }
+    for i in 0..n { for k in 0..3u64 { m.pos[i * 3 + k] = std.f32.from_bits(s.v[i * 8 + k]) } }
+    m.smooth_normals()
+    m
+}
+fn within(p: math.Vec2, lo: math.Vec2, hi: math.Vec2) -> bool { p.x >= lo.x && p.y >= lo.y && p.x < hi.x && p.y < hi.y }
+
+test "collision meshes are sound and lie where road_at says" {
+    let c = generate(Recipe { radius: 300.0, avenue: 220.0, seed: 2 }, geo.Heights.from_fn(129, 8.0) { x, z => (x * 0.01).sin() * 4.0 + z * 0.02 })
+    let m = c.collision(v2(-400.0, -400.0), v2(400.0, 400.0))
+    assert m.problem() == ""
+    assert m.triangle_count() > 5000
+    let checked: u32 = 0
+    for t in 0..m.triangle_count() / 7 {
+        let k = t * 21
+        let (a, b, d) = (m.at(m.idx[k].to_u64()), m.at(m.idx[k + 1].to_u64()), m.at(m.idx[k + 2].to_u64()))
+        let n = b.sub(a).cross(d.sub(a))
+        let q = a.add(b).add(d).scale(1.0 / 3.0)
+        if n.y < n.length() * 0.9 || c.site_at(q.x, q.z) != NONE { continue }
+        if c.road_at(q.x, q.z) is .Some(h) {
+            assert (h.pos.y - q.y).abs() < 0.05
+            checked += 1
+        }
+    }
+    assert checked > 300
+}

@@ -1,0 +1,644 @@
+namespace city
+
+/// A path cars follow: one lane of a road, or one way through a junction.
+pub struct Lane {
+    pub pts: Vec<math.Vec3> = []
+    pub s: Vec<f32> = []
+    pub len: f32 = 0.0
+    /// Metres per second.
+    pub speed: f32 = 10.0
+    /// The road and its lane number, or `NONE` inside a junction.
+    pub road: u32 = NONE
+    pub lane: i32 = 0
+    /// The junction this path crosses, or the one a road lane runs into.
+    pub node: u32 = NONE
+    /// Paths that continue this one.
+    pub next: Vec<u32> = []
+    /// Neighbours in the same direction, towards the middle and towards the kerb.
+    pub inner: u32 = NONE
+    pub outer: u32 = NONE
+    /// Junction paths that this one crosses or joins.
+    pub meets: Vec<u32> = []
+    /// Junction paths: the lane they come from. Road lanes: themselves.
+    from: u32 = NONE
+    /// Which half of the signal cycle lets this path's arm go; 2 without signals.
+    phase: u32 = 2
+    /// 0 gives way, 1 equal, 2 has priority.
+    rank: u32 = 1
+    /// -1 left, 0 straight, 1 right, 2 round.
+    turn: i32 = 0
+    /// Road lanes: metres before the end where a car waits. Crossings, as road * 2 + end, on the way in and out.
+    stop: f32 = 0.6
+    zebra_in: u32 = NONE
+    zebra_out: u32 = NONE
+}
+
+/// One vehicle. Read `pose` for where it is.
+@derive(Copy) pub struct Car {
+    pub lane: u32
+    /// Metres along the lane, of the middle of the car.
+    pub s: f32
+    pub v: f32
+    /// Metres off the lane's middle while changing lanes.
+    pub off: f32 = 0.0
+    pub half: f32 = 2.3
+    /// The model from the catalogue, and its paint.
+    pub model: u32 = 0
+    pub tint: math.Vec3
+    /// Likes to drive at this share of the limit.
+    pub pace: f32 = 1.0
+    pub next: u32 = NONE
+    pub braking: bool = false
+    pub blink: i32 = 0
+    priv seed: u32 = 0
+    priv wait: f32 = 0.0
+}
+/// Someone on foot.
+@derive(Copy) pub struct Walker {
+    pub pos: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub dir: math.Vec2 = math.Vec2 { x: 0.0, y: 1.0 }
+    pub v: f32 = 0.0
+    pub stride: f32 = 0.0
+    pub model: u32 = 6
+    pub tint: math.Vec3
+    pub size: f32 = 1.0
+    // 0 along a road, 1 round a corner, 2 over a crossing. `at` is the road, or node * 16 + corner.
+    priv mode: u32 = 0
+    priv at: u32 = 0
+    priv side: f32 = 1.0
+    priv way: f32 = 1.0
+    priv s: f32 = 0.0
+    priv pace: f32 = 1.4
+    priv lane: f32 = 0.5
+    priv seed: u32 = 0
+}
+/// Something traffic must not hit: the player's car, a wreck, a person in the road.
+@derive(Copy) pub struct Blocker { pub pos: math.Vec3, pub vel: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, pub radius: f32 = 1.2 }
+
+@derive(Copy) pub struct TrafficDesc {
+    /// How many cars and people the whole city holds. Fewer appear when the streets are too short for them.
+    pub cars: u32 = 2000
+    pub people: u32 = 2000
+    pub seed: u32 = 1
+}
+/// Cars and people of a whole city, stepped 60 times a second.
+pub struct Traffic {
+    pub lanes: Vec<Lane> = []
+    pub cars: Vec<Car> = []
+    pub walkers: Vec<Walker> = []
+    /// What traffic avoids. Set it before each `tick`.
+    pub blockers: Vec<Blocker> = []
+    pub ticks: u64 = 0
+    // Cars sorted by lane, then by distance: `order[start[l]..start[l + 1]]`.
+    start: Vec<u32> = []
+    fill: Vec<u32> = []
+    order: Vec<u32> = []
+    accel: Vec<f32> = []
+    // People on each crossing, by road * 2 + end.
+    zebra: Vec<u32> = []
+    // First lane of each road: forward lanes, then backward ones.
+    road_lane: Vec<u32> = []
+}
+
+const DT: f32 = 0.016666668
+const GREEN: f32 = 16.0
+const AMBER: f32 = 3.0
+const HALF_CYCLE: f32 = 21.0
+
+/// Seconds since the green of one half of a junction's cycle began, 0..42.
+fn cycle(node: u32, phase: u32, ticks: u64) -> f32 {
+    let t = (ticks % 2520).to_f32() * DT + roll(node, 31) * 42.0 + (if phase == 1 { HALF_CYCLE } else { 0.0 })
+    t - (t / 42.0).floor() * 42.0
+}
+/// 0 red, 1 amber, 2 green, for one arm of a junction with signals.
+pub fn City.signal(c: City, node: u32, arm: u64, ticks: u64) -> u32 { lamp_at(cycle(node, c.phase_of(node, arm), ticks)) }
+fn lamp_at(t: f32) -> u32 { if t < GREEN { 2 } else if t < GREEN + AMBER { 1 } else { 0 } }
+/// Arms roughly in line with the biggest one go together.
+fn City.phase_of(c: City, node: u32, arm: u64) -> u32 {
+    let n = c.nodes[node.to_u64()]
+    let main: u64 = 0
+    for i in 1..n.arms.len() { if c.roads[n.arms[i].road.to_u64()].half > c.roads[n.arms[main].road.to_u64()].half { main = i } }
+    if n.arms[arm].dir.dot(n.arms[main].dir).abs() > 0.72 { 0 } else { 1 }
+}
+
+fn Lane.along(mut l: Lane, move pts: Vec<math.Vec3>) {
+    l.s = [0.0f32]
+    for i in 1..pts.len() { l.s.push(l.s[i - 1] + most(pts[i].distance(pts[i - 1]), 0.001)) }
+    l.len = l.s[pts.len() - 1]
+    l.pts = pts
+}
+/// Position and unit direction at a distance along the path.
+pub fn Lane.at(l: Lane, s: f32) -> (math.Vec3, math.Vec3) {
+    let lo: u64 = 0
+    let hi = l.s.len() - 1
+    while hi - lo > 1 {
+        let m = (lo + hi) / 2
+        if l.s[m] <= s { lo = m } else { hi = m }
+    }
+    let d = l.pts[lo + 1].sub(l.pts[lo])
+    let t = (s - l.s[lo]) / (l.s[lo + 1] - l.s[lo])
+    (l.pts[lo].add(d.scale(least(most(t, -2.0), 3.0))), d.normalize_or_zero())
+}
+
+/// Lanes, junction paths and right of way for a city, and its first cars and people.
+pub fn Traffic.new(c: City, d: TrafficDesc) -> Traffic {
+    let t = Traffic { zebra: Vec.filled(c.roads.len() * 2, 0u32) }
+    for ri in 0..c.roads.len() {
+        let r = c.roads[ri]
+        t.road_lane.push(t.lanes.len().to_u32())
+        let first = t.lanes.len().to_u32()
+        for k in 0..r.way.fwd + r.way.back {
+            let ahead = k < r.way.fwd
+            let i = if ahead { k } else { k - r.way.fwd }
+            let lane = if ahead { i.to_i32() } else { -1 - i.to_i32() }
+            let side = r.lane_side(lane)
+            let pts: Vec<math.Vec3> = [up(r.edge(q, side), r.y[q]) for q in r.from..r.to + 1]
+            if !ahead { pts.reverse() }
+            let count = if ahead { r.way.fwd } else { r.way.back }
+            let crossing = if ahead { r.cross_b } else { r.cross_a }
+            let id = first + k
+            let l = Lane { road: ri.to_u32(), lane, node: if ahead { r.b } else { r.a }, speed: r.way.speed, from: id, stop: if crossing { 4.6 } else { 0.8 }, zebra_in: if crossing { ri.to_u32() * 2 + (if ahead { 1 } else { 0 }) } else { NONE } }
+            if i > 0 { l.inner = id - 1 }
+            if i + 1 < count { l.outer = id + 1 }
+            l.along(move pts)
+            t.lanes.push(l)
+        }
+    }
+    for ni in 0..c.nodes.len() { t.join_lanes(c, ni) }
+    t.start = Vec.filled(t.lanes.len() + 1, 0u32)
+    t.fill = Vec.filled(t.lanes.len() + 1, 0u32)
+    t.spawn(d)
+    t.accel = Vec.filled(t.cars.len(), 0.0f32)
+    t.order = Vec.filled(t.cars.len(), 0u32)
+    t.sort_cars()
+    t.spawn_people(c, d)
+    t
+}
+/// First lane id of the traffic that arrives at, or leaves by, an arm, and how many there are.
+fn Traffic.arm_lanes(t: Traffic, c: City, a: Arm, arriving: bool) -> (u32, u32) {
+    let r = c.roads[a.road.to_u64()]
+    let first = t.road_lane[a.road.to_u64()]
+    if a.out != arriving { (first, r.way.fwd) } else { (first + r.way.fwd, r.way.back) }
+}
+fn road_rank(k: RoadKind) -> u32 { match k { .Highway => 5, .Avenue => 4, .Street => 3, .Track => 2, .Alley => 1 } }
+fn Traffic.join_lanes(mut t: Traffic, c: City, ni: u64) {
+    let n = c.nodes[ni]
+    let made = t.lanes.len()
+    let (top, low) = (0u32, 9u32)
+    for a in n.arms {
+        let k = road_rank(c.roads[a.road.to_u64()].way.kind)
+        top = std.num.max(top, k)
+        low = std.num.min(low, k)
+    }
+    for ai in 0..n.arms.len() {
+        let (first, count) = t.arm_lanes(c, n.arms[ai], true)
+        let own = road_rank(c.roads[n.arms[ai].road.to_u64()].way.kind)
+        for i in 0..count {
+            let id = first + i
+            let (end, dir) = t.lanes[id.to_u64()].at(t.lanes[id.to_u64()].len)
+            for pass in 0..3u32 {
+                if t.lanes[id.to_u64()].next.len() > 0 { break }
+                for bi in 0..n.arms.len() {
+                    let (to, m) = t.arm_lanes(c, n.arms[bi], false)
+                    if m == 0 || (bi == ai && pass < 2) { continue }
+                    let (_q, e) = t.lanes[to.to_u64()].at(0.0)
+                    let (d0, d1) = (v2(dir.x, dir.z).normalize_or_zero(), v2(e.x, e.z).normalize_or_zero())
+                    let angle = std.f32.atan2(cross2(d0, d1), d0.dot(d1)) * c.roads[n.arms[ai].road.to_u64()].hand
+                    let turn: i32 = if bi == ai { 2 } else if angle > 0.6 { 1 } else if angle < -0.6 { -1 } else { 0 }
+                    // Turns belong to the lane on their side; the second pass lets any lane take any way out.
+                    if pass == 0 && ((turn == 1 && i + 1 < count) || (turn == -1 && i > 0)) { continue }
+                    let lane = if turn == 1 { m - 1 } else if turn == -1 || turn == 2 { 0 } else { std.num.min(i, m - 1) }
+                    let target = to + lane
+                    let b = t.lanes[target.to_u64()].pts[0]
+                    let reach = end.distance(b) * (if turn == 2 { 1.1 } else { 0.38 })
+                    let (c1, c2) = (end.add(dir.scale(reach)), b.sub(e.scale(reach)))
+                    let pts: Vec<math.Vec3> = [bezier(end, c1, c2, b, k.to_f32() / 10.0) for k in 0..=10u32]
+                    let out_arm = n.arms[bi]
+                    let zebra_out = if (if out_arm.out { c.roads[out_arm.road.to_u64()].cross_a } else { c.roads[out_arm.road.to_u64()].cross_b }) { out_arm.road * 2 + (if out_arm.out { 0 } else { 1 }) } else { NONE }
+                    let l = Lane { node: ni.to_u32(), next: [target], from: id, turn, zebra_out, zebra_in: t.lanes[id.to_u64()].zebra_in }
+                    l.phase = if n.control is .Signals { c.phase_of(ni.to_u32(), ai) } else { 2 }
+                    l.rank = if top == low || n.control is .Signals { 1 } else if own == top { 2 } else { 0 }
+                    l.along(move pts)
+                    l.speed = if turn == 0 { least(t.lanes[id.to_u64()].speed, t.lanes[target.to_u64()].speed) } else { least(most((l.len * 0.64 * 2.4).sqrt(), 3.0), t.lanes[id.to_u64()].speed) }
+                    t.lanes[id.to_u64()].next.push(t.lanes.len().to_u32())
+                    t.lanes.push(l)
+                }
+            }
+        }
+    }
+    for i in made..t.lanes.len() {
+        for j in made..t.lanes.len() {
+            if i == j || t.lanes[i].from == t.lanes[j].from { continue }
+            if t.lanes[i].next[0] == t.lanes[j].next[0] || crosses(t.lanes[i].pts, t.lanes[j].pts) { t.lanes[i].meets.push(j.to_u32()) }
+        }
+    }
+}
+fn bezier(a: math.Vec3, b: math.Vec3, c: math.Vec3, d: math.Vec3, t: f32) -> math.Vec3 {
+    let u = 1.0 - t
+    a.scale(u * u * u).add(b.scale(3.0 * u * u * t)).add(c.scale(3.0 * u * t * t)).add(d.scale(t * t * t))
+}
+fn crosses(a: [math.Vec3], b: [math.Vec3]) -> bool {
+    for i in 0..a.len() - 1 { for j in 0..b.len() - 1 { if meet(v2(a[i].x, a[i].z), v2(a[i + 1].x, a[i + 1].z), v2(b[j].x, b[j].z), v2(b[j + 1].x, b[j + 1].z)).is_some() { return true } } }
+    false
+}
+
+const HALF_LENGTH: [f32; 6] = [2.3, 1.98, 2.33, 2.8, 5.9, 4.2]
+fn Traffic.spawn(mut t: Traffic, d: TrafficDesc) {
+    let room: f32 = 0.0
+    for l in t.lanes { if l.road != NONE && l.next.len() > 0 { room += most(l.len - 8.0, 0.0) } }
+    // At least 13 m of lane for each car, or nothing would move.
+    let n = std.num.min(d.cars, (room / 13.0).to_u32())
+    if n == 0 { return }
+    let gap = room / n.to_f32()
+    let due = gap * 0.5
+    let i: u32 = 0
+    for li in 0..t.lanes.len() {
+        let l = t.lanes[li]
+        if l.road == NONE || l.next.len() == 0 || l.len < 9.0 { continue }
+        while due < l.len - 8.0 && i < n {
+            let k = mix(d.seed, i * 7 + 13)
+            let dice = k % 100
+            let main = l.speed > 12.0
+            let model = if dice < 36 { CAR } else if dice < 64 { HATCH } else if dice < 84 { SUV } else if dice < 92 { VAN } else if dice < 96 && main { BUS } else if main { TRUCK } else { CAR }
+            let taxi = model == CAR && k / 100 % 7 == 0
+            t.cars.push(Car { lane: li.to_u32(), s: due + 4.0, v: l.speed * 0.5, half: HALF_LENGTH[model.to_u64()], model, tint: if model == BUS { v3(0.45, 0.03, 0.03) } else if taxi { v3(0.75, 0.42, 0.02) } else { paint_of(k) }, pace: span(k, 3, 0.82, 1.08), next: l.next[(k % l.next.len().to_u32()).to_u64()], seed: k })
+            due += gap
+            i += 1
+        }
+        due -= most(l.len - 8.0, 0.0)
+    }
+}
+/// Counting sort by lane, then insertion by distance: nearly sorted already, so it is linear.
+fn Traffic.sort_cars(mut t: Traffic) {
+    for i in 0..t.start.len() { t.start[i] = 0 }
+    for i in 0..t.cars.len() { t.start[t.cars[i].lane.to_u64() + 1] += 1 }
+    for i in 1..t.start.len() { t.start[i] += t.start[i - 1] }
+    for i in 0..t.fill.len() { t.fill[i] = t.start[i] }
+    for i in 0..t.cars.len() {
+        let l = t.cars[i].lane.to_u64()
+        let (first, k) = (t.start[l].to_u64(), t.fill[l].to_u64())
+        t.fill[l] += 1
+        let s = t.cars[i].s
+        while k > first && t.cars[t.order[k - 1].to_u64()].s > s {
+            t.order[k] = t.order[k - 1]
+            k -= 1
+        }
+        t.order[k] = i.to_u32()
+    }
+}
+/// The last car on a lane: the first one a newcomer would meet.
+fn Traffic.tail(t: Traffic, lane: u32) -> Option<Car> {
+    let (a, b) = (t.start[lane.to_u64()], t.start[lane.to_u64() + 1])
+    if a == b { .None } else { .Some(t.cars[t.order[a.to_u64()].to_u64()]) }
+}
+/// The front car on a lane.
+fn Traffic.head(t: Traffic, lane: u32) -> Option<Car> {
+    let (a, b) = (t.start[lane.to_u64()], t.start[lane.to_u64() + 1])
+    if a == b { .None } else { .Some(t.cars[t.order[b.to_u64() - 1].to_u64()]) }
+}
+
+/// The Intelligent Driver Model (Treiber, Hennecke and Helbing 2000): acceleration for speed `v`, wish `v0`, and a leader
+/// `gap` metres ahead at speed `lead`.
+fn follow(v: f32, v0: f32, gap: f32, lead: f32) -> f32 {
+    let r = v / most(v0, 0.5)
+    let want = 2.0 + most(v * 1.25 + v * (v - lead) / 4.0, 0.0)
+    let q = want / most(gap, 0.1)
+    1.9 * (1.0 - r * r * r * r - q * q)
+}
+
+/// Steps cars and people by one sixtieth of a second.
+pub fn Traffic.tick(mut t: Traffic, c: City) {
+    for i in 0..t.zebra.len() { t.zebra[i] = 0 }
+    for w in t.walkers { if w.mode == 2 && w.v > 0.0 { t.zebra[w.at.to_u64()] += 1 } }
+    for l in 0..t.start.len() - 1 {
+        let (a, b) = (t.start[l].to_u64(), t.start[l + 1].to_u64())
+        for k in a..b {
+            let i = t.order[k].to_u64()
+            t.accel[i] = t.drive(l, i, if k + 1 < b { .Some(t.cars[t.order[k + 1].to_u64()]) } else { .None })
+        }
+    }
+    for i in 0..t.cars.len() { t.move_car(i) }
+    t.sort_cars()
+    for i in 0..t.walkers.len() { t.walk(c, i) }
+    t.ticks += 1
+}
+fn Traffic.drive(t: Traffic, li: u64, i: u64, ahead: Option<Car>) -> f32 {
+    let me = t.cars[i]
+    let l = t.lanes[li]
+    let v0 = l.speed * me.pace
+    let left = l.len - me.s
+    let a = follow(me.v, v0, 500.0, me.v)
+    if ahead is .Some(o) { a = least(a, follow(me.v, v0, o.s - me.s - o.half - me.half, o.v)) }
+    let on_road = l.road != NONE
+    let via = if on_road { me.next } else { l.next[0] }
+    if ahead.is_none() && left < 90.0 && via != NONE {
+        // Slow down for the bend, then for whoever is beyond it.
+        let n = t.lanes[via.to_u64()]
+        if n.speed * me.pace < me.v { a = least(a, brake_to(me.v, n.speed * me.pace, left)) }
+        if t.tail(via) is .Some(o) { a = least(a, follow(me.v, v0, left + o.s - o.half - me.half, o.v)) } else if on_road && left < 40.0 {
+            if t.tail(n.next[0]) is .Some(o) { a = least(a, follow(me.v, v0, left + n.len + o.s - o.half - me.half, o.v)) }
+        }
+        if on_road {
+            let to_line = left - l.stop - me.half
+            if to_line > -1.5 && !t.may_go(me, via, to_line) { a = least(a, follow(me.v, v0, most(to_line, 0.05) + 1.2, 0.0)) }
+        }
+    }
+    if !on_road && l.zebra_out != NONE && left > 1.0 { if t.zebra[l.zebra_out.to_u64()] > 0 && me.s < l.len - me.half - 0.5 { a = least(a, follow(me.v, v0, left - me.half + 0.4, 0.0)) } }
+    for b in t.blockers {
+        let (p, d) = l.at(me.s)
+        let e = b.pos.sub(p)
+        if e.dot(e) > 2500.0 { continue }
+        let far = e.dot(d)
+        // Follow the lane's curve rather than a straight line ahead.
+        let (q, _d) = if far > 0.0 && me.s + far < l.len { l.at(me.s + far) } else { (p.add(d.scale(far)), d) }
+        let aside = v2(b.pos.x - q.x, b.pos.z - q.z).length()
+        if far > -1.0 && aside < b.radius + 1.15 { a = least(a, follow(me.v, v0, most(far - me.half - b.radius, 0.05), most(b.vel.dot(d), 0.0))) }
+    }
+    most(a, -8.0)
+}
+fn brake_to(v: f32, to: f32, dist: f32) -> f32 {
+    let need = (v * v - to * to) / (2.0 * most(dist, 0.5))
+    if need > 1.2 { -need } else { 1.0 }
+}
+/// Whether a car `dist` metres before its line may enter the junction path `via`.
+fn Traffic.may_go(t: Traffic, me: Car, via: u32, dist: f32) -> bool {
+    let n = t.lanes[via.to_u64()]
+    if n.phase < 2 {
+        let lamp = lamp_at(cycle(n.node, n.phase, t.ticks))
+        if lamp == 0 { return false }
+        if lamp == 1 && dist > me.v * me.v / 6.0 { return false }
+    }
+    if dist > 14.0 { return true }
+    if n.zebra_in != NONE { if t.zebra[n.zebra_in.to_u64()] > 0 { return false } }
+    if n.zebra_out != NONE { if t.zebra[n.zebra_out.to_u64()] > 0 && n.len < 14.0 { return false } }
+    // Never wait on the junction itself: there must be room beyond it.
+    if t.tail(n.next[0]) is .Some(o) { if o.s - o.half < me.half * 2.0 + 2.0 && o.v < 3.0 { return false } }
+    for k in n.meets {
+        let m = t.lanes[k.to_u64()]
+        if t.start[k.to_u64()] != t.start[k.to_u64() + 1] { return false }
+        let theirs = if m.rank != n.rank { m.rank > n.rank } else { m.turn == 0 && n.turn != 0 }
+        if t.head(m.from) is .Some(o) {
+            if o.next != k { continue }
+            let far = t.lanes[m.from.to_u64()].len - o.s
+            let green = m.phase >= 2 || lamp_at(cycle(m.node, m.phase, t.ticks)) == 2
+            if !green { continue }
+            if theirs && far < most(o.v, 2.0) * 3.2 + 4.0 && me.wait < 25.0 { return false }
+            // Equals: who has waited longer goes first.
+            if !theirs && m.rank == n.rank && (m.turn == 0) == (n.turn == 0) && far < 9.0 && (o.wait > me.wait || (o.wait == me.wait && o.seed > me.seed)) { return false }
+        }
+    }
+    true
+}
+fn Traffic.move_car(mut t: Traffic, i: u64) {
+    let me = t.cars[i]
+    let a = t.accel[i]
+    let v = most(me.v + a * DT, 0.0)
+    me.s += (me.v + v) * 0.5 * DT
+    me.braking = a < -1.0 || (v < 0.2 && a < 0.4)
+    me.v = v
+    me.wait = if v < 0.5 { me.wait + DT } else { most(me.wait - DT * 4.0, 0.0) }
+    me.off = if me.off > 0.0 { most(me.off - (0.5 + v * 0.10) * DT, 0.0) } else { least(me.off + (0.5 + v * 0.10) * DT, 0.0) }
+    let l = me.lane.to_u64()
+    if me.s >= t.lanes[l].len {
+        me.s -= t.lanes[l].len
+        if t.lanes[l].road != NONE {
+            me.lane = me.next
+        } else {
+            me.lane = t.lanes[l].next[0]
+            me.seed = mix(me.seed, 1)
+            let ways = t.lanes[me.lane.to_u64()].next
+            me.next = if ways.len() == 0 { NONE } else { ways[(me.seed % ways.len().to_u32()).to_u64()] }
+            me.blink = 0
+        }
+    } else if t.lanes[l].road != NONE {
+        let left = t.lanes[l].len - me.s
+        if me.next != NONE {
+            let turn = t.lanes[me.next.to_u64()].turn
+            me.blink = if left < 38.0 && turn != 2 { turn } else if me.off != 0.0 { me.blink } else { 0 }
+        } else if left < 12.0 {
+            // The road ends here: turn up somewhere else.
+            me.seed = mix(me.seed, 2)
+            let other = t.cars[(me.seed % t.cars.len().to_u32()).to_u64()].lane
+            if t.lanes[other.to_u64()].road != NONE && t.lanes[other.to_u64()].next.len() > 0 && t.start[other.to_u64()] == t.start[other.to_u64() + 1] {
+                me.lane = other
+                me.s = 0.0
+                me.next = t.lanes[other.to_u64()].next[0]
+            }
+        }
+        if (t.ticks + i) % 20 == 0 && left > 40.0 && me.s > 8.0 && me.off == 0.0 && a < 0.3 && me.v < t.lanes[l].speed * me.pace * 0.8 { me = t.overtake(me) }
+    }
+    t.cars[i] = me
+}
+/// Changes to a freer neighbouring lane when there is room beside, ahead and behind.
+fn Traffic.overtake(t: Traffic, me: Car) -> Car {
+    let l = t.lanes[me.lane.to_u64()]
+    for side in [l.inner, l.outer] {
+        if side == NONE { continue }
+        let (ahead, behind, lead) = (200.0f32, 200.0f32, 30.0f32)
+        let chase: f32 = 0.0
+        for k in t.start[side.to_u64()]..t.start[side.to_u64() + 1] {
+            let o = t.cars[t.order[k.to_u64()].to_u64()]
+            let g = (o.s - me.s).abs() - o.half - me.half
+            if o.s >= me.s { if g < ahead {
+                ahead = g
+                lead = o.v
+            } } else if g < behind {
+                behind = g
+                chase = o.v
+            }
+        }
+        if ahead < 6.0 + me.v || behind < 3.0 + chase * 1.1 || (ahead < 35.0 && lead < me.v + 1.0) { continue }
+        let m = t.lanes[side.to_u64()]
+        if m.next.len() == 0 { continue }
+        let (p, d) = l.at(me.s)
+        let (q, _d) = m.at(me.s)
+        let across = v3(-d.z, 0.0, d.x)
+        return Car { lane: side, off: p.sub(q).dot(across), blink: if side == l.inner { -1 } else { 1 }, next: m.next[(me.seed % m.next.len().to_u32()).to_u64()], ..me }
+    }
+    me
+}
+/// Position, heading on the ground, and climb of a car.
+pub fn Traffic.pose(t: Traffic, i: u64) -> (math.Vec3, math.Vec2, f32) {
+    let me = t.cars[i]
+    // Two axles on the path give the heading; an axle may still be on the path before.
+    let l = t.lanes[me.lane.to_u64()]
+    let (a, _da) = l.at(least(me.s + me.half * 0.6, l.len + me.half))
+    let (b, d) = l.at(me.s - me.half * 0.6)
+    let e = a.sub(b)
+    let h = v2(e.x, e.z).normalize_or_zero()
+    let p = a.lerp(b, 0.5).add(up(right(v2(d.x, d.z)), 0.0).scale(me.off))
+    (p, h, e.y / most(v2(e.x, e.z).length(), 0.01))
+}
+
+fn Traffic.spawn_people(mut t: Traffic, c: City, d: TrafficDesc) {
+    let good: Vec<u32> = []
+    for i in 0..c.roads.len() {
+        let w = c.roads[i].way
+        // Avenues and short central streets are busier.
+        if w.walk > 1.5 && w.level == 0 { for _k in 0..(if w.kind is .Avenue { 3u32 } else { 1u32 }) { good.push(i.to_u32()) } }
+    }
+    if good.len() == 0 { return }
+    for i in 0..d.people {
+        let k = mix(d.seed ^ 0x5bd1, i)
+        let at = good[(k % good.len().to_u32()).to_u64()]
+        let r = c.roads[at.to_u64()]
+        let (s0, s1) = r.open()
+        let tones = [v3(0.55, 0.52, 0.48), v3(0.05, 0.07, 0.16), v3(0.35, 0.05, 0.05), v3(0.03, 0.03, 0.035), v3(0.10, 0.18, 0.13), v3(0.45, 0.30, 0.10), v3(0.20, 0.22, 0.26), v3(0.30, 0.38, 0.48)]
+        t.walkers.push(Walker { at, side: if k & 64 == 0 { 1.0 } else { -1.0 }, way: if k & 128 == 0 { 1.0 } else { -1.0 }, s: span(k, 1, s0, s1), pace: span(k, 2, 1.05, 1.65), lane: span(k, 3, 0.25, 0.85), model: if k & 256 == 0 { PERSON } else { PERSON_COAT }, tint: tones[(k / 512 % 8).to_u64()], size: span(k, 4, 0.92, 1.06), seed: k })
+    }
+    for i in 0..t.walkers.len() { t.walk(c, i) }
+}
+fn Traffic.walk(mut t: Traffic, c: City, i: u64) {
+    let w = t.walkers[i]
+    let step = w.pace * DT
+    w.v = w.pace
+    if w.mode == 0 {
+        let r = c.roads[w.at.to_u64()]
+        let (s0, s1) = r.open()
+        w.s += w.way * step
+        let done = if w.way > 0.0 { w.s > s1 } else { w.s < s0 }
+        if done {
+            // At the junction: round the corner, or over the crossing.
+            let ahead = w.way > 0.0
+            let node = (if ahead { r.b } else { r.a }).to_u64()
+            let k: u64 = 0
+            let arms = c.nodes[node].arms
+            while k + 1 < arms.len() && !(arms[k].road == w.at && arms[k].out != ahead) { k += 1 }
+            w.seed = mix(w.seed, 7)
+            let zebra = if ahead { r.cross_b } else { r.cross_a }
+            if zebra && w.seed % 100 < 55 {
+                w.mode = 2
+                w.at = w.at * 2 + (if ahead { 1 } else { 0 })
+                w.s = 0.0
+                w.way = -w.side
+            } else if arms.len() == 1 || w.seed % 100 > 96 {
+                w.way = -w.way
+                w.s = if ahead { s1 } else { s0 }
+            } else {
+                // Seen outwards along the arm, its +z-wards side touches corner k, the other corner k - 1.
+                let plus = (w.side > 0.0) == arms[k].out
+                w.mode = 1
+                w.at = (node * 16 + (if plus { k } else { (k + arms.len() - 1) % arms.len() })).to_u32()
+                w.way = if plus { 1.0 } else { -1.0 }
+                w.s = 0.0
+            }
+        } else {
+            let q = r.at(w.s)
+            w.pos = up(q.p.add(right(q.dir).scale(w.side * (r.half + r.way.walk * w.lane))), q.y + KERB)
+            w.dir = q.dir.scale(w.way)
+        }
+    } else if w.mode == 1 {
+        let (node, k) = ((w.at / 16).to_u64(), (w.at % 16).to_u64())
+        let q = c.nodes[node].corners[k]
+        w.s += step
+        let left = w.s
+        let m = q.kerb.len()
+        let moved = false
+        for e in 0..m - 1 {
+            let (x, y) = if w.way > 0.0 { (e, e + 1) } else { (m - 1 - e, m - 2 - e) }
+            let (a, b) = (q.kerb[x].lerp(q.back[x], w.lane), q.kerb[y].lerp(q.back[y], w.lane))
+            let len = a.distance(b)
+            if left < len {
+                w.pos = up(a.lerp(b, left / len), c.nodes[node].y + KERB)
+                w.dir = b.sub(a).scale(1.0 / len)
+                moved = true
+                break
+            }
+            left -= len
+        }
+        if !moved {
+            // Out along the next arm.
+            let n = c.nodes[node].arms.len()
+            let a = c.nodes[node].arms[if w.way > 0.0 { (k + 1) % n } else { k }]
+            let r = c.roads[a.road.to_u64()]
+            let (s0, s1) = r.open()
+            let plus = w.way < 0.0
+            w.mode = 0
+            w.at = a.road
+            w.side = if plus == a.out { 1.0 } else { -1.0 }
+            w.way = if a.out { 1.0 } else { -1.0 }
+            w.s = if a.out { s0 } else { s1 }
+            if r.way.walk < 1.0 { w.way = -w.way }
+        }
+    } else {
+        let (road, end) = ((w.at / 2).to_u64(), w.at % 2)
+        let r = c.roads[road]
+        let (s0, s1) = r.open()
+        let q = r.at(if end == 1 { s1 - 1.0 - 2.0 * w.lane } else { s0 + 1.0 + 2.0 * w.lane })
+        let wide = r.half + r.way.walk * 0.35
+        if w.s == 0.0 && !t.may_cross(c, road, end) { w.v = 0.0 } else { w.s += step }
+        let x = -w.way * wide + w.way * w.s
+        w.pos = up(q.p.add(right(q.dir).scale(x)), q.y + (if x.abs() > r.half { KERB } else { 0.0 }))
+        w.dir = right(q.dir).scale(w.way)
+        if w.s >= wide * 2.0 {
+            w.seed = mix(w.seed, 9)
+            w.mode = 0
+            w.at = road.to_u32()
+            w.side = w.way
+            w.way = if end == 1 { -1.0 } else { 1.0 }
+            w.s = if end == 1 { s1 - 1.5 } else { s0 + 1.5 }
+        }
+    }
+    w.stride = if w.v > 0.0 { w.stride + step * 4.4 / w.size } else { 0.0 }
+    if w.stride > 6283.0 { w.stride -= 6283.185 }
+    t.walkers[i] = w
+}
+/// People go on a red light for cars, or where no car is about to reach the crossing.
+fn Traffic.may_cross(t: Traffic, c: City, road: u64, end: u32) -> bool {
+    let r = c.roads[road]
+    let node = if end == 1 { r.b } else { r.a }
+    let n = c.nodes[node.to_u64()]
+    if n.control is .Signals {
+        for k in 0..n.arms.len() { if n.arms[k].road.to_u64() == road && n.arms[k].out == (end == 0) {
+            let x = cycle(node, c.phase_of(node, k), t.ticks)
+            return x > HALF_CYCLE && x < 42.0 - r.half * 1.6 - 1.0
+        } }
+        return false
+    }
+    let first = t.road_lane[road]
+    let (from, count) = if end == 1 { (first, r.way.fwd) } else { (first + r.way.fwd, r.way.back) }
+    for l in from..from + count { if t.head(l) is .Some(o) {
+        let far = t.lanes[l.to_u64()].len - o.s
+        if far < 1.0 || (o.v > 1.0 && far < o.v * 2.5 + 3.0) { return false }
+    } }
+    true
+}
+
+test "traffic flows, keeps its distance and repeats exactly" {
+    let c = generate(Recipe { radius: 380.0, avenue: 240.0, seed: 5, pattern: .Grid }, geo.Heights.flat(129, 8.0))
+    let (t, u) = (Traffic.new(c, TrafficDesc { cars: 300, people: 300 }), Traffic.new(c, TrafficDesc { cars: 300, people: 300 }))
+    assert t.cars.len() > 200 && t.walkers.len() == 300
+    let moved: f32 = 0.0
+    let overlaps: u32 = 0
+    for k in 0..3600u32 {
+        t.tick(c)
+        u.tick(c)
+        for i in 0..t.cars.len() { moved += t.cars[i].v * DT }
+        if k % 60 != 0 { continue }
+        for l in 0..t.lanes.len() {
+            let (a, b) = (t.start[l].to_u64(), t.start[l + 1].to_u64())
+            for q in a + 1..b {
+                let (x, y) = (t.cars[t.order[q - 1].to_u64()], t.cars[t.order[q].to_u64()])
+                assert x.lane.to_u64() == l && y.s >= x.s
+                if y.s - x.s < (x.half + y.half) * 0.9 { overlaps += 1 }
+            }
+        }
+    }
+    let mean = moved / 60.0 / t.cars.len().to_f32()
+    dbg("mean speed ${mean} m/s, overlapping pairs ${overlaps}")
+    assert mean > 2.0 && overlaps < 20
+    for i in 0..t.cars.len() { assert t.cars[i].s == u.cars[i].s && t.cars[i].lane == u.cars[i].lane }
+    for i in 0..t.walkers.len() { assert t.walkers[i].pos.x == u.walkers[i].pos.x && t.walkers[i].pos.is_finite() }
+}
+test "traffic stops behind a blocker" {
+    let c = City.build(parse_plan("road street : -400 0 400 0")?, geo.Heights.flat(129, 8.0))
+    let t = Traffic.new(c, TrafficDesc { cars: 6, people: 0 })
+    t.blockers = [Blocker { pos: v3(100.0, 0.0, 1.6) }]
+    for _k in 0..3600u32 {
+        t.tick(c)
+        for i in 0..t.cars.len() {
+            let (p, d, _g) = t.pose(i)
+            if d.x > 0.5 && p.z.abs() < 3.0 { assert (p.x - 100.0).abs() > t.cars[i].half + 0.8 }
+        }
+    }
+}

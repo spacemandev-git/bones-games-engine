@@ -1,0 +1,325 @@
+namespace city
+
+// WGSL. Group 1 is shared by everything here; see `View.new` for what fills it.
+
+const COMMON: str = """
+struct City { sg: vec4f, sh: vec4f, dg: vec4f, dh: vec4f, misc: vec4f, more: vec4f };  // two light grids; night, wet, own lights, style; first road record
+@group(1) @binding(0) var<uniform> city: City;
+@group(1) @binding(1) var<storage, read> rec: array<vec4f>;
+@group(1) @binding(2) var<storage, read> lamps: array<u32>;   // cell starts, items, then 4 words per lamp
+@group(1) @binding(3) var<storage, read> beams: array<u32>;   // the same with 5 words per headlight pair
+fn c_hash(p: vec2f) -> f32 { let q = fract(p * vec2f(0.1031, 0.1137) + 0.17); let k = dot(q, q.yx + 33.33); let r = q + k; return fract((r.x + r.y) * (r.x * 1.7 + 0.31)); }
+fn c_hash2(p: vec2f) -> vec2f { return vec2f(c_hash(p), c_hash(p.yx + 57.3)); }
+fn c_noise(p: vec2f) -> f32 { let i = floor(p); let f = p - i; let u = f * f * (3.0 - 2.0 * f); return mix(mix(c_hash(i), c_hash(i + vec2f(1, 0)), u.x), mix(c_hash(i + vec2f(0, 1)), c_hash(i + vec2f(1, 1)), u.x), u.y); }
+fn c_fbm(p: vec2f) -> f32 { return c_noise(p) * 0.5 + c_noise(p * 2.13 + 7.7) * 0.3 + c_noise(p * 4.31 + 3.1) * 0.2; }
+fn unpack(c: u32) -> vec3f { return vec3f(f32(c & 255u), f32((c >> 8u) & 255u), f32((c >> 16u) & 255u)) / 255.0; }
+fn grid_cell(g: vec4f, nz: f32, w: vec3f) -> i32 { let q = floor((w.xz - g.xy) / g.z); if (q.x < 0.0 || q.y < 0.0 || q.x >= g.w || q.y >= nz) { return -1; } return i32(q.y * g.w + q.x); }
+/// Light from street lamps and headlights.
+fn city_lamps(s: BonesSurface, w: vec3f) -> vec3f {
+  var c = vec3f(0); let night = city.misc.x; if (night * city.misc.z <= 0.0) { return c; } let v = normalize(bones.eye.xyz - w);
+  let a = grid_cell(city.sg, city.sh.x, w);
+  if (a >= 0) { for (var k = lamps[a]; k < lamps[a + 1]; k++) {
+    let o = u32(city.sh.z) + lamps[u32(city.sh.y) + k] * 4u; let d = vec3f(bitcast<f32>(lamps[o]), bitcast<f32>(lamps[o + 1u]), bitcast<f32>(lamps[o + 2u])) - w; let r2 = dot(d, d); let q = r2 / 784.0; if (q >= 1.0) { continue; }
+    let l = d / sqrt(r2); let p = lamps[o + 3u]; let f = 1.0 - q * q; c += bones_brdf(s, v, l) * unpack(p) * (f32(p >> 24u) * 1.1 * f * f * smoothstep(-0.05, 0.55, l.y) / max(r2, 7.0));
+  } }
+  let b = grid_cell(city.dg, city.dh.x, w);
+  if (b >= 0) { for (var k = beams[b]; k < beams[b + 1]; k++) {
+    let o = u32(city.dh.z) + beams[u32(city.dh.y) + k] * 5u; let d = vec3f(bitcast<f32>(beams[o]), bitcast<f32>(beams[o + 1u]), bitcast<f32>(beams[o + 2u])) - w; let r2 = dot(d, d); let q = r2 / 1296.0; if (q >= 1.0) { continue; }
+    let l = d / sqrt(r2); let dir = vec3f(bitcast<f32>(beams[o + 3u]), 0.0, bitcast<f32>(beams[o + 4u])); let on = dot(-l, dir); let low = smoothstep(-0.10, 0.02, l.y);
+    let f = 1.0 - q; c += bones_brdf(s, v, l) * vec3f(1.0, 0.93, 0.80) * (260.0 * f * f * low * smoothstep(0.80, 0.985, on) / max(r2, 4.0));
+  } }
+  return c * night;
+}
+fn finish(s: BonesSurface, w: vec3f, px: vec2f) -> vec4f { return vec4f(bones_fog(bones_light(s, w, px) + city_lamps(s, w), w), 1.0); }
+/// 1 inside |x| < h, softened over a pixel.
+fn band(x: f32, h: f32, px: f32) -> f32 { return clamp((h - abs(x)) / max(px, 1e-4) + 0.5, 0.0, 1.0) ; }
+fn rect(p: vec2f, lo: vec2f, hi: vec2f, px: f32) -> f32 { let c = (lo + hi) * 0.5; let h = (hi - lo) * 0.5; return band(p.x - c.x, h.x, px) * band(p.y - c.y, h.y, px); }
+/// Bends a normal by the slope of a height given in metres.
+fn wet_surface(s: ptr<function, BonesSurface>, w: vec3f, soak: f32) {
+  let wet = city.misc.y * soak; if (wet <= 0.0) { return; } let pool = smoothstep(0.52, 0.66, c_fbm(w.xz * 0.35)) * wet;
+  (*s).albedo *= 1.0 - 0.45 * wet; (*s).rough = mix(mix((*s).rough, 0.34, wet), 0.05, pool); (*s).normal = normalize(mix((*s).normal, vec3f(0, 1, 0), pool));
+}
+"""
+const STATIC_IO: str = """
+struct V { @location(0) p: vec3f, @location(1) n: vec4f, @location(2) uv: vec2f, @location(3) e: f32, @location(4) id: u32 };
+struct O { @builtin(position) p: vec4f, @location(0) w: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f, @location(3) @interpolate(flat) e: f32, @location(4) @interpolate(flat) id: u32 };
+@vertex fn vs(v: V) -> O { return O(bones.vp * vec4f(v.p, 1), v.p, v.n.xyz, v.uv, v.e, v.id); }
+"""
+const STATIC_CAST: str = """
+@vertex fn vs(@location(0) p: vec3f) -> @builtin(position) vec4f { return bones_cast.vp * vec4f(p, 1); }
+"""
+
+/// Shop lettering: capitals as strokes between points of a 3 x 5 grid, and 32 words. No texture needed.
+const TEXT: str = """
+const GLYPHS = array<vec2u, 26>(vec2u(733862288u,4294967174u), vec2u(1449901248u,4294967045u), vec2u(322543070u,4294967073u), vec2u(1539169472u,4294902037u), vec2u(2250247374u,4294967295u), vec2u(4286975182u,4294967295u), vec2u(322543070u,4286087713u), vec2u(4287029952u,4294967295u), vec2u(4294967249u,4294967295u), vec2u(4281406814u,4294967295u), vec2u(4280708800u,4294967295u), vec2u(4294909964u,4294967295u), vec2u(786922688u,4294967295u), vec2u(4293012672u,4294967295u), vec2u(1360214429u,4294958005u), vec2u(2076040384u,4294967143u), vec2u(1360214429u,4280605621u), vec2u(2076040384u,4294911847u), vec2u(358194654u,4294967041u), vec2u(4294909420u,4294967295u), vec2u(3847295804u,4294967295u), vec2u(4294959388u,4294967295u), vec2u(3794235404u,4294967295u), vec2u(4294959148u,4294967295u), vec2u(4279729788u,4294967295u), vec2u(4280291052u,4294967295u));
+const WORDS = array<vec2u, 32>(vec2u(170019u,0u), vec2u(376290u,19u), vec2u(175138u,818u), vec2u(184808u,12u), vec2u(591120u,822317u), vec2u(374818u,0u), vec2u(769414u,20037u), vec2u(179475u,19u), vec2u(378925u,645u), vec2u(307364u,0u), vec2u(178467u,45u), vec2u(315919u,611u), vec2u(299058u,15u), vec2u(402484u,591u), vec2u(315053u,3u), vec2u(648692u,0u), vec2u(18466u,0u), vec2u(878896u,1u), vec2u(405543u,26181u), vec2u(146926u,19628u), vec2u(1204u,0u), vec2u(316998u,20u), vec2u(178487u,0u), vec2u(84002u,581u), vec2u(537644u,19u), vec2u(648363u,0u), vec2u(281894u,0u), vec2u(397091u,613u), vec2u(180272u,18u), vec2u(149543u,453u), vec2u(643112u,0u), vec2u(114051u,619u));
+fn stroke(p: vec2f, s: u32) -> f32 { let i = s & 15u; let j = s >> 4u; let a = vec2f(f32(i % 3u), f32(i / 3u)); let e = vec2f(f32(j % 3u), f32(j / 3u)) - a; let q = p - a; return length(q - e * clamp(dot(q, e) / max(dot(e, e), 1e-3), 0.0, 1.0)); }
+fn code_at(which: u32, i: u32) -> u32 { return (WORDS[which & 31u][i / 4u] >> (5u * (i & 3u))) & 31u; }
+fn word_length(which: u32) -> u32 { var n = 0u; for (var i = 0u; i < 8u; i++) { if (code_at(which, i) != 0u) { n = i + 1u; } } return n; }
+fn letter(q: vec2f, code: u32, px: f32) -> f32 {
+  let g = GLYPHS[max(code, 1u) - 1u]; var d = 9.0; for (var k = 0u; k < 8u; k++) { let s = (g[k / 4u] >> (8u * (k & 3u))) & 255u; if (s == 255u) { break; } d = min(d, stroke(q, s)); }
+  return clamp((0.36 - d) / px + 0.5, 0.0, 1.0);
+}
+/// Coverage of a word centred on `x`, one unit being a quarter of a letter's height.
+fn word_at(p: vec2f, which: u32, px: f32) -> f32 {
+  let n = word_length(which);
+  let x = p.x + f32(n) * 1.7 - 0.7; let i = i32(floor((x + 0.7) / 3.4)); if (i < 0 || i >= i32(n) || p.y < -0.6 || p.y > 4.6) { return 0.0; }
+  if (px > 0.9) { return 0.42 * step(0.0, p.y) * step(p.y, 4.0); }
+  return letter(vec2f(x - f32(i) * 3.4, p.y), code_at(which, u32(i)), px);
+}
+/// The same from top to bottom on a sign `high` metres tall, in metres, with `y` counted from the top.
+fn word_down(x: f32, y: f32, high: f32, which: u32, px: f32) -> f32 {
+  let n = word_length(which); let step_ = high / f32(n); let u = min(0.14, step_ / 5.4); let i = floor(y / step_); if (px > u) { return 0.35 * step(abs(x), u); }
+  return letter(vec2f(x / u + 1.0, 2.0 - (y - (i + 0.5) * step_) / u), code_at(which, u32(clamp(i, 0.0, 7.0))), px / u);
+}
+"""
+
+const SITE: str = """
+struct Room { color: vec3f, near: f32 };
+/// What a ray sees through a window: a box room with furniture, lit by a ceiling light. `o` starts at the pane, z runs inwards.
+fn room(o: vec3f, d: vec3f, size: vec3f, key: vec2f, light: vec3f, day: f32, shop: f32) -> vec3f {
+  let t3 = (select(vec3f(0), size, d > vec3f(0)) - o) / (d + vec3f(1e-5)); let t = min(t3.x, min(t3.y, t3.z)); let h = o + d * t; let k = c_hash(key + 3.1); let k2 = c_hash(key + 8.7);
+  var paint = mix(vec3f(0.62, 0.56, 0.47), mix(vec3f(0.45, 0.52, 0.55), vec3f(0.66, 0.42, 0.32), k2), step(0.5, k)); var c = paint * 0.8; var glow = 0.0;
+  if (t == t3.y) { if (d.y > 0.0) { c = vec3f(0.75); let q = abs(h.xz - size.xz * vec2f(0.5, 0.45)); glow = step(q.x, 0.25 + shop * size.x * 0.32) * step(q.y, 0.25 + shop * 0.5); } else { c = mix(vec3f(0.23, 0.13, 0.07), vec3f(0.35, 0.33, 0.30), step(0.55, k2)) * (0.8 + 0.2 * step(0.5, fract(h.x * 5.0))); } }
+  else if (t == t3.z || shop > 0.5) { let q = vec2f(select(h.z, h.x, t == t3.z), h.y); if (shop > 0.5) { let sh = fract(q.y * 2.2); let row = floor(q.y * 2.2); let kindof = floor(q.x * 0.8); let one = floor(q.x * (3.0 + 5.0 * c_hash(vec2f(kindof, row) + key))); let hue = c_hash(vec2f(kindof, row) + key + 3.0); let v = c_hash(vec2f(one, row) + key);
+      let goods = mix(vec3f(0.30), 0.5 + 0.5 * cos(6.283 * (hue + 0.12 * v + vec3f(0.0, 0.33, 0.67))), 0.45) * (0.25 + 0.6 * v); let stock = step(sh, 0.35 + 0.45 * v) * step(q.y, 2.25); c = mix(paint * select(0.75, 0.18, q.y < 2.25), goods, stock) * (0.55 + 0.45 * step(sh, 0.9)); }
+    else { c = mix(c, vec3f(0.16, 0.10, 0.06), rect(q, vec2f(size.x * k, 0.0), vec2f(size.x * k + 0.9, 2.05), 0.02)); c = mix(c, 0.2 + 0.6 * vec3f(k, k2, 0.4), rect(q, vec2f(size.x * k2 - 0.4, 1.3), vec2f(size.x * k2 + 0.4, 1.9), 0.02)); } }
+  var depth = t; let tf = (size.z * (0.35 + 0.3 * k2) - o.z) / max(d.z, 1e-3); let f = o + d * tf; let cell = floor(f.x * (1.1 + k)); let top = 0.35 + 1.0 * c_hash(vec2f(cell, key.x + key.y * 3.0)) * step(0.35, c_hash(vec2f(cell, key.y + 5.0)));
+  if (tf < t && f.y < top) { c = mix(vec3f(0.12, 0.08, 0.06), vec3f(0.3, 0.32, 0.38), c_hash(vec2f(cell, key.x))) * 0.7; depth = tf; glow = 0.0; }
+  // Goods and dummies on show just behind the pane.
+  let ts = 0.7 / max(d.z, 1e-3); let g = o + d * ts;
+  if (shop > 0.5 && ts < depth && g.x > 0.2 && g.x < size.x - 0.2) {
+    let col = floor(g.x / 0.8); let r = c_hash(vec2f(col, key.x * 3.0)); let x = abs(fract(g.x / 0.8) - 0.5) * 0.8; let tall = 0.7 + 1.2 * c_hash(vec2f(col, key.y + 9.0)); let waist = select(0.30, 0.13 + 0.09 * smoothstep(0.0, 0.3, abs(fract(g.y * 1.3) - 0.5)), r > 0.5);
+    if (r > 0.22 && g.y < tall && x < waist) { c = mix(vec3f(0.75, 0.7, 0.62), 0.15 + 0.8 * vec3f(r, c_hash(vec2f(col, 3.0 + key.x)), k2), step(0.55, g.y)) * (1.0 - 0.6 * x / waist); depth = ts; glow = 0.0; }
+  }
+  let p = o + d * depth; let lamp = size * vec3f(0.5, 0.92, 0.45); let r2 = dot(p - lamp, p - lamp);
+  return c * (light * (0.25 + 1.5 / (1.0 + r2 * 0.6)) + day * exp(-p.z * 0.75)) + light * glow * 3.0;
+}
+fn light_of(k: f32) -> vec3f { return select(select(vec3f(1.0, 0.62, 0.30), vec3f(1.0, 0.80, 0.55), k > 0.45), vec3f(0.72, 0.88, 1.0), k > 0.86); }
+fn cover_tone(cover: u32, p: vec2f, px: f32, joint: ptr<function, f32>) -> f32 {
+  if (cover == 1u) { let r = floor(p.y / 0.075); let q = vec2f(p.x / 0.23 + 0.5 * (r % 2.0), p.y / 0.075); let f = fract(q); let j = max(1.0 - band(f.x - 0.5, 0.47, px / 0.23), 1.0 - band(f.y - 0.5, 0.42, px / 0.075)); let near = 1.0 - smoothstep(0.02, 0.07, px); *joint = j * near; return mix(1.0, 0.72 + 0.5 * c_hash(floor(q)), near); }
+  if (cover == 2u) { let r = floor(p.y / 0.42); let q = vec2f(p.x / 0.85 + 0.5 * (r % 2.0), p.y / 0.42); let f = fract(q); let j = max(1.0 - band(f.x - 0.5, 0.488, px / 0.85), 1.0 - band(f.y - 0.5, 0.476, px / 0.42)); let near = 1.0 - smoothstep(0.1, 0.35, px); *joint = j * near * 0.6; return mix(1.0, 0.86 + 0.25 * c_hash(floor(q)), near); }
+  if (cover == 3u) { let f = fract(p / vec2f(1.5, 1.2)); *joint = max(1.0 - band(f.x - 0.5, 0.494, px / 1.5), 1.0 - band(f.y - 0.5, 0.492, px / 1.2)) * 0.5 * (1.0 - smoothstep(0.1, 0.4, px)); return 0.9 + 0.2 * c_noise(p * 0.8); }
+  if (cover == 4u) { let f = fract(p / vec2f(0.45, 0.225)); *joint = max(1.0 - band(f.x - 0.5, 0.485, px / 0.45), 1.0 - band(f.y - 0.5, 0.47, px / 0.225)) * 0.4 * (1.0 - smoothstep(0.03, 0.12, px)); return 0.95 + 0.1 * c_hash(floor(p / vec2f(0.45, 0.225))); }
+  if (cover == 5u) { *joint = 0.35 * (0.5 + 0.5 * sin(p.x * 25.0)) * (1.0 - smoothstep(0.03, 0.1, px)); return 1.0; }
+  return 0.94 + 0.12 * c_noise(p * 1.3);
+}
+@fragment fn fs(i: O, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+  let kind = i.id >> 24u; let at = (i.id & 0xffffffu) * 5u; let r0 = rec[at]; let r1 = rec[at + 1u]; let r2 = rec[at + 2u]; let r3 = rec[at + 3u]; let r4 = rec[at + 4u];
+  let fw = fwidth(i.uv); let px = max(length(fw) * 0.7, 1e-4); let px3 = length(fwidth(i.w)) * 0.7; var n = normalize(i.n); if (!front) { n = -n; }
+  let night = city.misc.x; let flags = u32(r2.z); let cover = (flags >> 2u) & 7u; let mode = flags & 3u; let seed = r1.w; let hv = i.w.y - r4.w; let street = mix(0.62, 1.0, smoothstep(0.0, 14.0, hv));
+  if (kind == 1u) { let g = c_fbm(i.w.xz * 0.5 + seed); let seam = band(fract(i.w.x * 0.5) - 0.5, 0.03, px3) * (1.0 - smoothstep(0.05, 0.3, px3)); var s = bones_surface(r4.rgb * (0.65 + 0.7 * g) * (1.0 - 0.35 * seam), n, 0.9, 0.0); wet_surface(&s, i.w, 1.0); return finish(s, i.w, i.p.xy); }
+  if (kind == 2u) { let row = i.uv.y / 0.32; let col = i.uv.x / 0.24 + 0.5 * (floor(row) % 2.0); let near = 1.0 - smoothstep(0.08, 0.3, px); let f = fract(vec2f(col, row)); let hump = mix(1.0, (0.55 + 0.45 * sin(f.x * 3.14159)) * (0.75 + 0.35 * f.y), near); let tone = mix(1.0, 0.78 + 0.44 * c_hash(floor(vec2f(col, row)) + seed), near) * (0.85 + 0.3 * c_noise(i.uv * 0.4 + seed));
+    var s = bones_surface(r4.rgb * tone * hump * 1.15, n, mix(0.85, 0.5, step(r4.r, r4.b)), 0.0); return finish(s, i.w, i.p.xy); }
+  if (kind == 3u) { let dirt = c_noise(vec2f(i.w.x + i.w.z, i.w.y * 0.5) * 1.7); var s = bones_surface(r3.rgb * (0.78 + 0.3 * dirt), n, 0.75, 0.0); s.ao = street; return finish(s, i.w, i.p.xy); }
+  var wall = r0.rgb; var joint = 0.0; let u = i.uv.x; let v = i.uv.y; let len = i.e; let q = vec2f(u, v);
+  let tone = cover_tone(cover, q, px, &joint); let grime = c_noise(vec2f(u * 1.6, v * 0.22) + seed * 9.0); wall *= tone * (1.0 - 0.6 * joint) * (0.82 + 0.26 * grime) * mix(0.72, 1.0, smoothstep(-0.2, 1.6, v));
+  var s = bones_surface(wall, n, 0.88, 0.0); s.ao = street;
+  let height = r0.w; let storey = r1.x; let ground = r1.y; let nb = select(max(floor((len - 0.5) / r1.z), 1.0), 0.0, len < 1.6);
+  if (kind == 4u || nb == 0.0 || v < 0.0) { if (v < 0.0) { s.albedo = vec3f(0.22, 0.21, 0.20) * (0.7 + 0.5 * grime); } return finish(s, i.w, i.p.xy); }
+  // View ray in the wall's frame: along, up, in.
+  let t = cross(n, vec3f(0, 1, 0)); let e = i.w - bones.eye.xyz; let ray = vec3f(dot(e, t), e.y, max(-dot(e, n), 1e-3)); let dir = normalize(ray);
+  let bw = len / nb; let low = v < ground && r3.w == 0.0; let shop = low && ((flags >> 5u) & 1u) == 1u; let house = ((flags >> 7u) & 1u) == 1u;
+  var cw = bw; if (shop) { cw = len / max(floor(nb * 0.5), 1.0); }
+  let column = floor(u / cw); let x = u - (column + 0.5) * cw; let f = select(floor((v - ground) / storey), -1.0, low); let y = select(v - ground - f * storey, v, low); let floors = floor((height - 0.6 - ground) / storey + 0.05); let room_h = select(storey, ground, low);
+  let key = vec2f(column + seed * 71.0 + dot(floor(n.xz * 3.0), vec2f(7.0, 13.0)), f + seed * 131.0); let k = c_hash(key); let k2 = c_hash(key + 40.0); let k3 = c_hash(key + 80.0);
+  var lo = vec2f(-r2.x * 0.5, min(0.9, storey - r2.y - 0.35)); var hi = vec2f(r2.x * 0.5, lo.y + r2.y); var deep = 0.17; var bar = 0.055; var curtain_wall = 0.0;
+  if (mode == 1u) { lo = vec2f(-cw * 0.5 + 0.03, 0.04); hi = vec2f(cw * 0.5 - 0.03, room_h - 0.04); deep = 0.05; bar = 0.02; curtain_wall = 1.0; }
+  if (mode == 2u) { lo = vec2f(-cw * 0.5 + 0.04, 0.95); hi = vec2f(cw * 0.5 - 0.04, room_h - 0.55); deep = 0.12; bar = 0.03; }
+  if (mode == 3u) { let door = low && k < 0.4; lo = select(vec2f(-cw * 0.45, height - 1.9), vec2f(-1.9, 0.0), door); hi = select(vec2f(cw * 0.45, height - 0.8), vec2f(1.9, 4.2), door); if (!low) { lo = vec2f(1.0); hi = vec2f(1.0); }
+    if (door) { let on = rect(vec2f(x, y), lo, hi, px); s.albedo = mix(s.albedo, r3.rgb * 2.5 * (0.8 + 0.2 * sin(y * 40.0) * (1.0 - smoothstep(0.02, 0.08, px))), on); return finish(s, i.w, i.p.xy); } }
+  var is_door = false;
+  if (shop) { lo = vec2f(-cw * 0.5 + 0.22, 0.42); hi = vec2f(cw * 0.5 - 0.22, 3.02); deep = 0.24; if (x > hi.x - 1.15) { lo.y = 0.06; } }
+  else if (low && mode != 1u) { lo.y = 1.05; hi.y = min(lo.y + r2.y, ground - 0.45); let mid = floor(nb * 0.5); if (column == mid && c_hash(vec2f(seed * 91.0, dot(n.xz, vec2f(3.0, 5.0)))) < 0.75) { is_door = true; lo = vec2f(-0.55, 0.05); hi = vec2f(0.55, 2.35); deep = 0.28; } }
+  let real = (low || (f < floors && f >= 0.0)) && !(mode == 1u && v > height);
+  var open = 0.0; if (real) { open = rect(vec2f(x, y), lo, hi, px); }
+  // Surrounds, sills and shutters.
+  if (mode == 0u && real && !shop) {
+    let near = 1.0 - smoothstep(0.08, 0.35, px); let edge = rect(vec2f(x, y), lo - vec2f(0.13, 0.12), hi + vec2f(0.13, 0.20), px); let sill = rect(vec2f(x, y), vec2f(lo.x - 0.2, lo.y - 0.14), vec2f(hi.x + 0.2, lo.y - 0.02), px);
+    if (cover != 4u) { s.albedo = mix(s.albedo, r3.rgb * (0.85 + 0.2 * grime), max(edge * select(0.85, 0.0, house), sill) * near); }
+    s.albedo *= 1.0 - 0.4 * near * rect(vec2f(x, y), vec2f(lo.x - 0.2, lo.y - 0.32), vec2f(hi.x + 0.2, lo.y - 0.14), px + 0.1);
+    if (((flags >> 6u) & 1u) == 1u && !is_door && !low) { let sx = abs(x) - hi.x - 0.04; let w = r2.x * 0.5; let on = band(sx - w * 0.5, w * 0.5, px) * band(y - (lo.y + hi.y) * 0.5, (hi.y - lo.y) * 0.5, px); let slats = mix(1.0, 0.7 + 0.3 * step(0.3, fract(y * 14.0)), 1.0 - smoothstep(0.02, 0.06, px)); let paint = select(select(vec3f(0.05, 0.16, 0.10), vec3f(0.07, 0.15, 0.24), seed > 0.4), vec3f(0.22, 0.12, 0.06), seed > 0.75); s.albedo = mix(s.albedo, paint * slats, on); s.rough = mix(s.rough, 0.6, on); }
+  }
+  if (shop) {
+    let sign = rect(vec2f(x, y), vec2f(-cw * 0.5 + 0.12, 3.20), vec2f(cw * 0.5 - 0.12, ground - 0.28), px); let hue = c_hash(key + 11.0); let tint = 0.5 + 0.5 * cos(6.283 * (hue + vec3f(0.0, 0.33, 0.67))); let board = mix(tint * tint * 0.35, vec3f(0.03), step(0.6, k2));
+    let size = max(ground - 3.48, 0.3) * 0.13; let ink_far = word_at(vec2f((k3 - 0.5) * 1.2 - x, y - 3.2 - (ground - 3.48) * 0.24) / size, u32(c_hash(key + 19.0) * 32.0), px / size); let letters = select(vec3f(0.95, 0.9, 0.8), tint, k2 > 0.6);
+    s.albedo = mix(mix(s.albedo, r3.rgb * 0.5, 0.8), mix(board, letters * 0.8, ink_far), sign); s.emissive = sign * (letters * ink_far * 2.6 + board * 0.7 * step(0.35, k3)) * night; s.rough = mix(s.rough, 0.45, sign);
+  }
+  if (open <= 0.0) { return finish(s, i.w, i.p.xy); }
+  // The recess: where the ray meets the pane `deep` behind the wall.
+  let p = vec2f(x, y) + ray.xy / ray.z * deep; let pane = rect(p, lo, hi, px); let far = smoothstep(0.30, 0.9, px);
+  var g = bones_surface(vec3f(0.012), n, 0.07, 0.0); g.ao = s.ao;
+  let on = step(k, r2.w + select(0.0, 0.45, shop) + curtain_wall * 0.12 * step(0.5, c_hash(vec2f(f, seed * 13.0)))) * night; let light = light_of(k2) * on * mix(0.35, 1.0, k3) * select(1.0, 1.9, shop) * select(1.0, 0.8, mode != 0u);
+  let day = select(0.10, 0.55, shop) * dot(bones_irradiance(n, i.w), vec3f(0.33));
+  var inside = light * 0.42 + day * 0.4;
+  if (px < 0.22) {
+    let size = vec3f(cw, room_h, select(4.2 + 2.0 * k3, 8.0, shop)); inside = room(vec3f(p.x + cw * 0.5, p.y, 0.0), dir, size, key, light, day, select(0.0, 1.0, shop));
+    if (!shop) {
+      let drape = step(0.42, k3); let gap = (hi.x - lo.x) * 0.5 * mix(0.35, 0.95, c_hash(key + 21.0)); let fold = 0.75 + 0.25 * sin(p.x * 60.0); let blind = select(lo.y - 1.0, mix(hi.y, lo.y, c_hash(key + 33.0) * 0.8), k2 > 0.55 && mode != 0u); let hidden = max(drape * step(gap, abs(p.x)), step(hi.y - (hi.y - blind) * step(lo.y, blind), p.y) * step(0.55, k2) * step(0.5, f32(mode)));
+      let cloth = mix(vec3f(0.75, 0.70, 0.62), vec3f(0.55, 0.42, 0.36), c_hash(key + 63.0)) * fold; inside = mix(inside, cloth * (light * 0.55 + day * 3.0), hidden);
+    }
+  }
+  g.emissive = inside;
+  if (mode == 1u) { let spandrel = step(room_h - 0.95, p.y) * (1.0 - f32(low)); g.emissive *= 1.0 - spandrel; g.ior = 2.3; g.rough = 0.045; g.albedo = mix(vec3f(0.01), r0.rgb * 0.35, spandrel); let tilt = (c_hash2(key + 5.0) - 0.5) * 0.02 * (1.0 - far); g.normal = normalize(n + t * tilt.x + vec3f(0, tilt.y, 0)); }
+  // Opposite buildings block the low sky from reflections.
+  let bounce = reflect(e, g.normal); let rise = bounce.y / max(length(bounce.xz), 1e-3); let block = 1.0 - smoothstep(-0.06, 0.10, rise - (17.0 - hv) / 22.0 - 0.12 * c_hash(floor(vec2f(atan2(bounce.x, bounce.z) * 9.0 + i.w.x * 0.02, 1.0)))); g.ao = mix(1.0, 0.12, block);
+  { let c = vec2f(atan2(bounce.x, bounce.z) * 16.0 + i.w.x * 0.05, rise * 9.0 + i.w.y * 0.05); let holes = 1.0 - 0.6 * rect(fract(c), vec2f(0.25, 0.2), vec2f(0.75, 0.8), 0.12); let nv = max(dot(g.normal, -e) / length(e), 0.0);
+    g.emissive += block * (0.04 + 0.96 * pow(1.0 - nv, 5.0)) * holes * vec3f(0.42, 0.38, 0.33) * (bones_irradiance(-n, i.w) + bones.sun_color.rgb * bones.sun_dir.w * 0.12) * smoothstep(-0.25, 0.0, rise + 0.1); }
+  // Frames and glazing bars.
+  var frame = 1.0 - rect(p, lo + bar, hi - bar, px); if (mode == 0u && !shop) { frame = max(frame, band(p.x, 0.028, px)); frame = max(frame, band(p.y - mix(lo.y, hi.y, 0.68), 0.022, px)); } if (shop) { frame = max(frame, band(p.x - (hi.x - 1.15), 0.035, px)); frame = max(frame, band(p.y - 2.45, 0.03, px) * 0.9); }
+  frame *= 1.0 - far; let frame_color = select(select(vec3f(0.62, 0.60, 0.56), vec3f(0.06, 0.06, 0.065), seed > 0.55 || mode != 0u || shop), vec3f(0.35, 0.36, 0.38), mode == 1u && seed < 0.35);
+  if (is_door) { let panel = rect(p, vec2f(-0.4, 0.3), vec2f(0.4, 1.0), px) + rect(p, vec2f(-0.4, 1.2), vec2f(0.4, 1.75), px); let lamp = step(1.95, p.y); g.albedo = mix(select(vec3f(0.10, 0.03, 0.02), vec3f(0.02, 0.05, 0.08), k > 0.5), vec3f(0.03), 0.3 * panel); g.emissive = lamp * light_of(k2) * night * 0.5; g.rough = 0.5; frame = 0.0; }
+  g.albedo = mix(g.albedo, frame_color, frame); g.emissive *= 1.0 - frame; g.rough = mix(g.rough, 0.5, frame); g.ior = mix(g.ior, 1.5, frame);
+  // Between the wall face and the pane: the shaded side of the opening.
+  let side = 1.0 - pane; g.albedo = mix(g.albedo, s.albedo * 0.55 + r3.rgb * 0.1, side); g.emissive = mix(g.emissive, inside * 0.25, side); g.rough = mix(g.rough, 0.9, side); g.ao = mix(g.ao, s.ao * 0.6, side); g.ior = mix(g.ior, 1.5, side);
+  s.albedo = mix(s.albedo, g.albedo, open); s.rough = mix(s.rough, g.rough, open); s.emissive = mix(s.emissive, g.emissive, open); s.ao = mix(s.ao, g.ao, open); s.ior = mix(s.ior, g.ior, open); s.normal = normalize(mix(n, g.normal, open));
+  return finish(s, i.w, i.p.xy);
+}
+"""
+
+const ROAD: str = """
+fn asphalt(w: vec3f, px: f32) -> vec3f {
+  let big = c_fbm(w.xz * 0.11); let fine = mix(1.0, 0.75 + 0.5 * c_noise(w.xz * 34.0), 1.0 - smoothstep(0.01, 0.05, px)); let crack = abs(c_noise(w.xz * 0.55 + c_noise(w.xz * 2.3) * 0.7) - 0.5); let line = (1.0 - smoothstep(0.0, 0.006 + px * 0.05, crack)) * (1.0 - smoothstep(0.02, 0.12, px)) * step(0.5, big);
+  return vec3f(0.060, 0.060, 0.062) * (0.72 + 0.62 * big) * fine * (1.0 - 0.5 * line);
+}
+@fragment fn fs(i: O) -> @location(0) vec4f {
+  let kind = i.id >> 24u; let at = u32(city.more.x) + (i.id & 0xffffffu) * 2u; let a = rec[at]; let b = rec[at + 1u]; let flags = u32(b.z); let n = normalize(i.n); let style = u32(city.misc.w);
+  let px = max(length(fwidth(i.uv)) * 0.7, 1e-4); let pw = max(length(fwidth(i.w)) * 0.7, 1e-4); var s = bones_surface(vec3f(0.3), n, 0.9, 0.0); s.ao = 0.85;
+  if (kind <= 1u) {
+    if (b.w == 4.0) { s.albedo = vec3f(0.27, 0.22, 0.16) * (0.7 + 0.5 * c_fbm(i.w.xz * 1.3)); return finish(s, i.w, i.p.xy); }
+    var c = asphalt(i.w, pw); s.rough = 0.82;
+    if (kind == 0u) {
+      let u = i.uv.x; let v = i.uv.y; let len = i.e; let lane = a.y; let hand = select(1.0, -1.0, (flags & 4u) != 0u); let q = (u * hand - (a.w - a.z) * lane * 0.5); let count = select(a.w, a.z, q > 0.0); let k = (abs(q) - b.x * 0.5) / lane; let line = round(k); let d = abs(k - line) * lane; let on_lanes = k > -0.02 && k < count + 0.02;
+      // Tyre tracks, patches and a dark gutter.
+      let track = abs(abs(fract(k) - 0.5) * lane - 0.75); c *= 1.0 + 0.22 * (1.0 - smoothstep(0.1, 0.5, track)) * step(k, count) - 0.18 * (1.0 - smoothstep(0.0, 0.5, abs(fract(k) - 0.5) * lane)); c *= 1.0 - 0.35 * smoothstep(0.5, 0.0, a.x - abs(u));
+      let patch_ = floor(vec2f(k * 1.0 + 10.0 * step(0.0, q), v / 9.0)); if (c_hash(patch_ + f32(i.id & 1023u)) > 0.86) { c *= 0.72; }
+      let hole = vec2f(fract(k) * lane - lane * 0.5, (fract(v / 37.0 + c_hash(vec2f(floor(k), f32(i.id & 255u)))) - 0.5) * 37.0); let lid = length(hole); let cover = clamp((0.33 - lid) / pw + 0.5, 0.0, 1.0) * step(k, count); c = mix(c, vec3f(0.035) * (1.0 + 0.6 * step(0.5, fract(hole.x * 9.0)) * step(0.5, fract(hole.y * 9.0))), cover * 0.9);
+      var paint = 0.0; var yellow = 0.0; let kindcode = b.w; let town = kindcode < 3.0; let clear_ = min(v, len - v); let away = step(6.5, clear_);
+      if (on_lanes && town) {
+        if (line == 0.0 && b.x == 0.0 && a.w > 0.0 && a.z > 0.0) { if (kindcode == 1.0) { paint = band(d - 0.16, 0.06, px) * away; } else { paint = band(d, 0.065, px) * band(fract(v / 9.0) - 0.5, 0.17, px / 9.0) * away; } yellow = select(0.0, 1.0, style == 1u); }
+        else if (line > 0.5 && line < count - 0.5) { paint = band(d, 0.065, px) * band(fract(v / 12.0) - 0.5, 0.13, px / 12.0); if (clear_ < 26.0) { paint = band(d, 0.065, px) * away; } }
+        else if (line >= count - 0.5 && (b.y > 3.0 || b.y < 2.0 || kindcode != 2.0)) { paint = band(d, 0.075, px) * away; }
+        if (line == 0.0 && b.x > 0.0) { paint = band(d, 0.075, px); }
+      }
+      // Stalls along the kerb.
+      if (b.y > 2.0 && b.y < 3.0 && town && clear_ > 10.0) { let e = a.x - abs(u); paint = max(paint, step(e, 2.1) * step(0.15, e) * band(fract((v - 10.5) / 6.0 + 0.5) - 0.5, 0.05 / 6.0, px / 6.0)); }
+      // Crossings, stop lines and arrows at both ends.
+      for (var end = 0u; end < 2u; end++) {
+        let z = select(v, len - v, end == 1u); let arriving = (q > 0.0) == (end == 1u); let crossing = (flags & (1u << end)) != 0u; let control = (flags & (8u << end)) != 0u;
+        if (crossing && z < 6.0) { let bars = band(fract(u) - 0.5, 0.25, px); paint = max(paint * step(4.0, z), rect(vec2f(0.0, z), vec2f(-1.0, 0.5), vec2f(1.0, 3.5), px) * mix(bars, 0.5, smoothstep(0.3, 1.0, px))); if (z < 3.7) { yellow = 0.0; } }
+        if (control && arriving && k > 0.0 && k < count) { let z0 = select(0.5, 4.3, crossing); paint = max(paint, band(z - z0 - 0.2, 0.2, px));
+          if (count > 1.5) { let ax = (fract(k) - 0.5) * lane; let az = z - z0 - 5.0; let shaft = rect(vec2f(ax, az), vec2f(-0.08, 1.2), vec2f(0.08, 3.6), px); let head = clamp((az * 0.32 - abs(ax)) / px + 0.5, 0.0, 1.0) * step(0.0, az) * step(az, 1.25); paint = max(paint, max(shaft, head)); } }
+      }
+      let wear = smoothstep(0.18, 0.62, c_fbm(i.w.xz * 2.1) + 0.12); c = mix(c, mix(vec3f(0.62), vec3f(0.62, 0.40, 0.06), yellow) * (0.85 + 0.2 * c_noise(i.w.xz * 11.0)), paint * (0.45 + 0.5 * wear)); s.rough = mix(s.rough, 0.6, paint);
+    }
+    s.albedo = c; if ((flags & 32u) != 0u) { s.ao = 0.08; s.emissive = c * vec3f(1.0, 0.72, 0.36) * 0.9; return finish(s, i.w, i.p.xy); }
+    wet_surface(&s, i.w, 1.0); return finish(s, i.w, i.p.xy);
+  }
+  if (kind == 2u) {
+    let across = select(abs(i.uv.x) - a.x, i.uv.x, abs(i.uv.x) < a.x - 0.02); let p = vec2f(across, i.uv.y); let near = 1.0 - smoothstep(0.05, 0.25, pw);
+    var size = vec2f(0.6, 0.9); if (style == 1u) { size = vec2f(1.5, 1.5); } if (style == 2u) { size = vec2f(0.3, 0.3); } let row = floor(p.y / size.y); let q = vec2f(p.x / size.x + select(0.0, 0.5 * (row % 2.0), style == 0u || style == 3u), p.y / size.y); let f = fract(q);
+    let joint = max(1.0 - band(f.x - 0.5, 0.5 - 0.008 / size.x, pw / size.x), 1.0 - band(f.y - 0.5, 0.5 - 0.008 / size.y, pw / size.y)); var c = select(vec3f(0.29, 0.275, 0.25), vec3f(0.36, 0.355, 0.34), style == 1u); c *= mix(1.0, 0.82 + 0.34 * c_hash(floor(q) + 3.0), near * select(1.0, 0.4, style == 1u)) * (1.0 - 0.55 * joint * near) * (0.78 + 0.4 * c_fbm(i.w.xz * 0.6));
+    if (style == 2u) { let strip = band(p.x - 1.35, 0.15, pw); let bump = 0.75 + 0.35 * step(0.4, fract(p.x * 14.0)); c = mix(c, vec3f(0.55, 0.36, 0.03) * mix(1.0, bump, near), strip * 0.9); }
+    let gum = smoothstep(0.83, 0.86, c_noise(i.w.xz * 7.0)) * near; c *= 1.0 - 0.25 * gum;
+    if (p.x < 0.22) { c = vec3f(0.42, 0.41, 0.39) * (0.8 + 0.3 * c_noise(i.w.xz * 9.0)) * (1.0 - 0.5 * near * (1.0 - band(fract(p.y) - 0.5, 0.494, pw))); }
+    s.albedo = c; s.rough = 0.85; wet_surface(&s, i.w, 0.8); return finish(s, i.w, i.p.xy);
+  }
+  if (kind == 3u) { s.albedo = vec3f(0.36, 0.35, 0.33) * (0.7 + 0.3 * c_noise(i.w.xz * 5.0)); s.ao = 0.7; return finish(s, i.w, i.p.xy); }
+  if (kind == 5u) { s.albedo = vec3f(0.55, 0.56, 0.57) * (0.85 + 0.15 * sin(i.uv.x * 40.0)); s.metal = 0.9; s.rough = 0.42; return finish(s, i.w, i.p.xy); }
+  let stain = c_fbm(vec2f((i.w.x + i.w.z) * 0.8, i.w.y * 0.25)); s.albedo = vec3f(0.40, 0.385, 0.36) * (0.55 + 0.7 * stain);
+  if (kind == 6u) { let tile = fract(i.uv.y / 3.0) ; s.albedo = mix(vec3f(0.62, 0.60, 0.55), vec3f(0.30), step(4.4, abs(i.uv.x))) * (0.8 + 0.3 * stain); s.ao = 0.35; if (n.y < -0.5) { let strip = band(abs(i.uv.x) - a.x * 0.0, 9.0, 0.01); let lamp = step(abs(fract(i.uv.y / 8.0) - 0.5), 0.12) * step(abs(abs(i.w.x * 0.0 + i.uv.x) - a.x * 0.5), 0.12) * strip; s.emissive = vec3f(1.0, 0.72, 0.36) * 6.0 * lamp; } s.emissive += s.albedo * vec3f(1.0, 0.72, 0.36) * 0.35 * (0.6 + 0.4 * tile); }
+  return finish(s, i.w, i.p.xy);
+}
+"""
+
+const LAND: str = """
+@fragment fn fs(i: O) -> @location(0) vec4f {
+  let kind = i.id >> 24u; let pw = max(length(fwidth(i.w)) * 0.7, 1e-4); var n = normalize(i.n); let w = i.w;
+  if (kind == 1u) {
+    let t = bones.eye.w; let d = length(w - bones.eye.xyz); let calm = 1.0 / (1.0 + d * 0.012); var g = vec2f(0.0);
+    for (var k = 0u; k < 5u; k++) { let a = f32(k) * 2.4 + 0.6; let q = vec2f(cos(a), sin(a)); let f = 0.55 * pow(1.75, f32(k)); g += q * cos(dot(w.xz, q) * f + t * sqrt(9.8 * f)) * 0.030 * (1.0 - smoothstep(0.15, 0.7, f * pw * 3.0)); }
+    g += (vec2f(c_noise(w.xz * 1.7 + t * 0.7), c_noise(w.zx * 1.7 - t * 0.6)) - 0.5) * 0.09;
+    var s = bones_surface(vec3f(0.010, 0.030, 0.032), normalize(vec3f(g.x * calm, 1.0, g.y * calm)), 0.06 + 0.10 * (1.0 - calm), 0.0); s.ior = 1.33; return finish(s, w, i.p.xy);
+  }
+  if (kind >= 2u) {
+    let d = vec2f(cos(i.e), sin(i.e)); let p = vec2f(dot(i.uv, d), dot(i.uv, vec2f(-d.y, d.x))); var s = bones_surface(vec3f(0.07), n, 0.85, 0.0); s.ao = 0.9;
+    if (kind == 2u) { var c = vec3f(0.075, 0.075, 0.077) * (0.7 + 0.6 * c_fbm(w.xz * 0.2)); let y = abs(fract(p.y / 16.0 + 0.5) - 0.5) * 16.0; let x = fract(p.x / 2.5 + 0.5) - 0.5; let mark = max(band(x, 0.05 / 2.5, pw / 2.5) * step(y, 5.1), band(y, 0.05, pw) ); c = mix(c, vec3f(0.6), mark * 0.75); s.albedo = c; }
+    else { let q = p / 1.2; let f = fract(q); let near = 1.0 - smoothstep(0.1, 0.4, pw); let joint = max(1.0 - band(f.x - 0.5, 0.494, pw), 1.0 - band(f.y - 0.5, 0.494, pw)); let big = step(0.86, max(abs(fract(p.x / 12.0) - 0.5), abs(fract(p.y / 12.0) - 0.5)) * 2.0); s.albedo = mix(vec3f(0.44, 0.40, 0.34), vec3f(0.24, 0.20, 0.17), big) * (0.85 + 0.25 * c_hash(floor(q)) * near) * (1.0 - 0.4 * joint * near) * (0.8 + 0.3 * c_fbm(w.xz * 0.3)); }
+    wet_surface(&s, w, 1.0); return finish(s, w, i.p.xy);
+  }
+  let far = smoothstep(0.02, 0.2, pw); let big = c_fbm(w.xz * 0.013); let mid = c_fbm(w.xz * 0.09 + 11.0); let fine = mix(0.6 + 0.8 * c_noise(w.xz * vec2f(9.0, 11.0)) * (0.6 + 0.8 * c_noise(w.xz * 31.0)), 0.9, far);
+  var grass = mix(vec3f(0.070, 0.115, 0.028), vec3f(0.155, 0.165, 0.055), smoothstep(0.3, 0.75, big * 0.6 + mid * 0.5)) * fine; let dry = vec3f(0.21, 0.17, 0.11) * (0.6 + 0.6 * mid) * fine;
+  let edge = mid * 0.5 - 0.25; let paved = smoothstep(0.42, 0.58, i.uv.x + edge * 0.4); let bare = smoothstep(0.35, 0.65, i.uv.y + edge); let steep = smoothstep(0.80, 0.66, n.y + edge * 0.15);
+  var c = mix(grass, dry, max(bare, steep * 0.8)); let yard = vec3f(0.20, 0.195, 0.185) * (0.65 + 0.6 * c_fbm(w.xz * 0.25)) * mix(0.9 + 0.2 * c_noise(w.xz * 20.0), 1.0, far); c = mix(c, yard, paved);
+  var s = bones_surface(c, n, mix(0.95, 0.85, paved), 0.0); s.ao = mix(1.0, 0.7, paved); wet_surface(&s, w, 0.5 * paved); return finish(s, w, i.p.xy);
+}
+"""
+
+const PROP_IO: str = """
+struct V { @location(0) p: vec3f, @location(1) n: vec4f, @location(2) c: vec4f, @location(3) at: vec4f, @location(4) scale: vec4f, @location(5) tint: vec4f, @location(6) state: f32 };
+fn turn(p: vec3f, yaw: f32, pitch: f32) -> vec3f { let a = cos(pitch); let b = sin(pitch); let q = vec3f(p.x, p.y * a - p.z * b, p.y * b + p.z * a); let c = cos(yaw); let s = sin(yaw); return vec3f(q.x * c - q.z * s, q.y, q.x * s + q.z * c); }
+/// Legs and arms swing about hip and shoulder.
+fn stride(p: vec3f, mat: u32, phase: f32) -> vec3f { if (mat < 12u || mat > 15u) { return p; } let leg = mat < 14u; let s = select(-1.0, 1.0, (mat & 1u) == 0u) * select(-0.75, 1.0, leg); let on = step(0.001, phase); let a = sin(phase) * 0.42 * s * on; let h = select(1.42, 0.92, leg); var q = p - vec3f(0, h, 0);
+  if (leg && p.y < 0.49) { let b = 0.75 * max(cos(phase) * s, 0.0) * on; let k = p.y - 0.49; q = vec3f(p.x, 0.49 - h + k * cos(b) + p.z * sin(b), p.z * cos(b) - k * sin(b)); } return vec3f(p.x, h + q.y * cos(a) - q.z * sin(a), q.y * sin(a) + q.z * cos(a)); }
+"""
+const PROP_DRAW: str = """
+struct O { @builtin(position) p: vec4f, @location(0) w: vec3f, @location(1) n: vec3f, @location(2) c: vec3f, @location(3) @interpolate(flat) mat: u32, @location(4) @interpolate(flat) tint: vec3f, @location(5) @interpolate(flat) state: f32, @location(6) l: vec3f };
+fn lay(v: V) -> O { let mat = u32(v.c.w * 255.0 + 0.5); let q = stride(v.p, mat, v.state); var w = v.at.xyz + turn(q * v.scale.xyz, v.at.w, v.scale.w);
+  if (mat == 10u) { let k = v.p.y * 0.12; w += vec3f(sin(bones.eye.w * 1.7 + v.at.x + v.p.x * 2.0), 0.0, cos(bones.eye.w * 1.4 + v.at.z + v.p.z * 2.0)) * 0.03 * k * min(length(bones.wind.xz), 6.0) * 0.3; }
+  let n = turn(v.n.xyz / max(v.scale.xyz, vec3f(1e-3)), v.at.w, v.scale.w); return O(bones.vp * vec4f(w, 1), w, n, v.c.rgb * v.c.rgb, mat, v.tint.rgb * v.tint.rgb, v.state, v.p); }
+@fragment fn fs(i: O) -> @location(0) vec4f {
+  var n = normalize(i.n); if (i.mat == 0u && dot(n, bones.eye.xyz - i.w) < 0.0) { n = -n; } let px = max(length(fwidth(i.w)) * 0.7, 1e-4); let night = city.misc.x; var s = bones_surface(i.c, n, 0.75, 0.0); let bits = u32(max(i.state, 0.0)); s.ao = 0.9; let blink = step(0.5, fract(bones.eye.w * 1.4));
+  switch (i.mat) {
+    case 1u: { s.albedo = i.c * i.tint; s.rough = 0.38; s.clearcoat = 1.0; }
+    case 2u: { s.metal = 0.7; s.rough = 0.45; }
+    case 3u: { s.albedo = i.c; s.rough = 0.05; s.ior = 1.6; }
+    case 4u: { s.albedo = vec3f(0.55); s.rough = 0.15; if ((bits & 8u) != 0u) { s.emissive = vec3f(1.0, 0.94, 0.82) * mix(1.5, 14.0, night); } }
+    case 5u: { s.rough = 0.25; s.emissive = vec3f(1.0, 0.02, 0.01) * (select(0.0, 1.2, (bits & 8u) != 0u) * night + select(0.0, 6.0, (bits & 1u) != 0u)); }
+    case 6u: { s.emissive = i.tint * 9.0 * night; s.albedo = vec3f(0.6); }
+    case 7u: { s.albedo = i.c * 0.08; s.emissive = i.c * select(0.0, 9.0, bits == 0u); }
+    case 8u: { s.albedo = i.c * 0.08; s.emissive = i.c * select(0.0, 9.0, bits == 1u); }
+    case 9u: { s.albedo = i.c * 0.08; s.emissive = i.c * select(0.0, 9.0, bits == 2u); }
+    case 10u: { s.albedo = i.c * (0.75 + 0.5 * i.tint.g); s.rough = 0.85; s.translucency = 0.7; s.ao = mix(0.45, 1.0, clamp(dot(normalize(i.l - vec3f(0, 4.6, 0)), n) * length(i.l - vec3f(0, 4.6, 0)) * 0.45, 0.0, 1.0)); }
+    case 11u, 14u, 15u: { s.albedo = i.c * i.tint; s.rough = 0.9; }
+    case 16u: { let high = f32(bits >> 5u) * 0.1; var ink = 0.5; if (high > 0.0) { ink = word_down((0.55 - i.l.z) * sign(i.l.x), (0.97 - i.l.y) * high, high * 0.94, bits, px); }
+      let dark = step(0.5, c_hash(vec2f(i.state, 3.0))); let c = i.tint * i.c; s.albedo = c * 0.3; s.emissive = mix(mix(c * 1.1, vec3f(0.012), dark), mix(vec3f(3.0, 2.9, 2.6), c * 4.0, dark), ink) * mix(0.15, 1.0, night); }
+    case 19u: { let at = floor(i.w.xz * 0.25); let q = vec2f((0.02 - i.l.z) * sign(i.l.x - 1.905), i.l.y - 1.3); let hue = c_hash(at); let a = 0.5 + 0.5 * cos(6.283 * (hue + vec3f(0.0, 0.33, 0.67))); let disc = clamp((0.36 - length(q - vec2f(0.05, 0.22))) / px + 0.5, 0.0, 1.0); let hill = step(q.y, -0.12 + 0.12 * sin(q.x * 6.0 + hue * 9.0)); var c = mix(a.zxy * 0.8, a * 0.25, hill); c = mix(c, vec3f(0.95, 0.85, 0.6), disc * (1.0 - hill));
+      let edge = step(0.475, abs(q.x)) + step(0.75, abs(q.y)); c = mix(c, vec3f(0.95), word_at((q - vec2f(0.0, -0.62)) / 0.048, u32(hue * 32.0), px / 0.048)); c = mix(c, vec3f(0.03), min(edge, 1.0)); s.albedo = c * 0.5; s.rough = 0.2; s.emissive = c * mix(0.0, 1.3, night); }
+    case 17u: { s.emissive = vec3f(1.0, 0.4, 0.02) * select(0.0, 7.0 * blink, (bits & 2u) != 0u); }
+    case 18u: { s.emissive = vec3f(1.0, 0.4, 0.02) * select(0.0, 7.0 * blink, (bits & 4u) != 0u); }
+    default: {}
+  }
+  return finish(s, i.w, i.p.xy);
+}
+"""
+/// Standing copies use the plain model beyond `NEAR_PROPS` metres; nearer ones are drawn in full from the frame's own list.
+const PROP_FAR: str = """
+@vertex fn vs(v: V) -> O { return lay(v); }
+@vertex fn far(v: V) -> O { if (distance(v.at.xyz, bones.eye.xyz) < 60.0) { var o: O; o.p = vec4f(0, 0, -1, 1); return o; } return lay(v); }
+"""
+const PROP_CAST: str = """
+@vertex fn far(v: V) -> @builtin(position) vec4f { if (distance(v.at.xyz, bones_cast.eye_time.xyz) < 60.0) { return vec4f(0, 0, -1, 1); } return lay(v); }
+fn lay(v: V) -> vec4f { let mat = u32(v.c.w * 255.0 + 0.5); return bones_cast.vp * vec4f(v.at.xyz + turn(stride(v.p, mat, v.state) * v.scale.xyz, v.at.w, v.scale.w), 1); }
+@vertex fn vs(v: V) -> @builtin(position) vec4f { return lay(v); }
+"""
+
+/// Glows around lamps and car lights, added in the late pass.
+const HALO: str = """
+struct O { @builtin(position) p: vec4f, @location(0) q: vec2f, @location(1) @interpolate(flat) c: vec3f };
+fn quad(k: u32) -> vec2f { return array<vec2f, 6>(vec2f(-1, -1), vec2f(1, -1), vec2f(1, 1), vec2f(-1, -1), vec2f(1, 1), vec2f(-1, 1))[k]; }
+/// Never smaller than a pixel and a half, dimming instead, so distant streets stay strings of light.
+fn glow(w: vec3f, k: u32, size: f32, c: vec3f) -> O {
+  let e = w - bones.eye.xyz; let d = length(e); let near = w - e / max(d, 0.1) * min(0.5, d * 0.5); let q = quad(k); let p = bones.vp * vec4f(near, 1); let least = 1.5 * bones.screen.w * 2.0 * p.w / bones.proj[1][1]; let r = max(size, least); let fade = min(size * size / (r * r) * 24.0, 1.0);
+  let right = vec3f(bones.view[0][0], bones.view[1][0], bones.view[2][0]); let up = vec3f(bones.view[0][1], bones.view[1][1], bones.view[2][1]); let fog = exp(-d * bones.fog.x * 0.7);
+  return O(bones.vp * vec4f(near + (right * q.x + up * q.y) * r, 1), q, c * fade * fog * city.misc.x);
+}
+@vertex fn lamp(@builtin(vertex_index) k: u32, @builtin(instance_index) i: u32) -> O {
+  let o = u32(city.sh.z) + i * 4u; let c = lamps[o + 3u]; return glow(vec3f(bitcast<f32>(lamps[o]), bitcast<f32>(lamps[o + 1u]), bitcast<f32>(lamps[o + 2u])), k, 0.9, unpack(c) * mix(1.1, 4.0, smoothstep(100.0, 600.0, distance(bones.eye.xyz, vec3f(bitcast<f32>(lamps[o]), bitcast<f32>(lamps[o + 1u]), bitcast<f32>(lamps[o + 2u]))))));
+}
+@vertex fn car(@builtin(vertex_index) k: u32, @location(3) at: vec4f, @location(4) scale: vec4f, @location(6) state: f32) -> O {
+  let n = k / 6u; let front = n < 2u; let side = select(-1.0, 1.0, (n & 1u) == 0u); let c = cos(at.w); let s = sin(at.w); let ahead = vec3f(s, 0.0, -c); let right = vec3f(c, 0.0, s); let w = at.xyz + ahead * select(-scale.y, scale.y, front) + right * side * 0.62 + vec3f(0, 0.68, 0);
+  let to_eye = normalize(bones.eye.xyz - w); let facing = dot(to_eye, select(-ahead, ahead, front)); let brake = select(0.7, 2.0, (u32(state) & 1u) != 0u);
+  return glow(w, k % 6u, select(0.30, 0.55, front), select(vec3f(1.0, 0.03, 0.015) * brake, vec3f(1.0, 0.93, 0.80) * 2.2, front) * smoothstep(0.05, 0.75, facing));
+}
+@fragment fn fs(i: O) -> @location(0) vec4f { let r = dot(i.q, i.q); if (r > 1.0) { discard; } let a = 1.0 - r; return vec4f(i.c * (0.10 * a * a + 0.9 * exp(-r * 14.0)) , 1.0); }
+"""

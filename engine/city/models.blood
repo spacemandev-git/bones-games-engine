@@ -1,0 +1,552 @@
+namespace city
+
+// Small models made in code: cars, people, street furniture, trees, roof clutter. Forward is -Z, up +Y, feet at 0.
+
+/// Indices into the catalogue, for `Prop.model`.
+pub const CAR: u32 = 0
+pub const HATCH: u32 = 1
+pub const SUV: u32 = 2
+pub const VAN: u32 = 3
+pub const BUS: u32 = 4
+pub const TRUCK: u32 = 5
+pub const PERSON: u32 = 6
+pub const PERSON_COAT: u32 = 7
+pub const TREE_A: u32 = 8
+pub const TREE_B: u32 = 9
+pub const TREE_C: u32 = 10
+pub const LAMP_POST: u32 = 11
+pub const LAMP_TALL: u32 = 12
+pub const SIGNAL_POST: u32 = 13
+pub const SIGNAL_LAMPS: u32 = 14
+pub const BENCH: u32 = 15
+pub const BIN: u32 = 16
+pub const BOLLARD: u32 = 17
+pub const HYDRANT: u32 = 18
+pub const SHELTER: u32 = 19
+pub const SIGN_POST: u32 = 20
+pub const BALCONY: u32 = 21
+pub const AWNING: u32 = 22
+pub const COOLER: u32 = 23
+pub const PLANT_ROOM: u32 = 24
+pub const WATER_TANK: u32 = 25
+pub const MAST: u32 = 26
+pub const CHIMNEY: u32 = 27
+pub const BLADE_SIGN: u32 = 28
+pub const DORMER: u32 = 29
+pub const MODELS: u32 = 30
+
+/// One placed copy of a model.
+@derive(Copy) pub struct Prop {
+    pub model: u32
+    pub pos: math.Vec3
+    /// Turn about +Y so that forward is (sin, -cos) in x and z.
+    pub yaw: f32 = 0.0
+    pub pitch: f32 = 0.0
+    pub scale: math.Vec3 = math.Vec3 { x: 1.0, y: 1.0, z: 1.0 }
+    /// Linear paint colour, 0..1.
+    pub tint: math.Vec3 = math.Vec3 { x: 1.0, y: 1.0, z: 1.0 }
+    /// Cars: 1 braking + 2 left + 4 right indicator + 8 headlights. Signals: 0 red, 1 amber, 2 green. People: step phase.
+    pub state: f32 = 0.0
+}
+/// Yaw that faces a plan direction.
+pub fn yaw_to(d: math.Vec2) -> f32 { std.f32.atan2(d.x, -d.y) }
+
+const MATTE: u32 = 0
+const PAINT: u32 = 1
+const STEEL: u32 = 2
+const GLASS: u32 = 3
+const HEADLIGHT: u32 = 4
+const TAILLIGHT: u32 = 5
+const LANTERN: u32 = 6
+const SIG_RED: u32 = 7
+const SIG_AMBER: u32 = 8
+const SIG_GREEN: u32 = 9
+const LEAF: u32 = 10
+const CLOTH: u32 = 11
+const LEG_L: u32 = 12
+const LEG_R: u32 = 13
+const ARM_L: u32 = 14
+const ARM_R: u32 = 15
+const NEON: u32 = 16
+
+const POSTER: u32 = 19
+const BLINK_L: u32 = 17
+const BLINK_R: u32 = 18
+
+/// Vertices of 5 words (position, packed normal, packed colour and material) and their triangles.
+struct Shape { v: Vec<u32> = [], i: Vec<u32> = [], color: math.Vec3 = math.Vec3 { x: 0.5, y: 0.5, z: 0.5 }, mat: u32 = 0 }
+@derive(Copy) struct Range { first: u32, count: u32, base: i32 }
+
+fn byte8(x: f32) -> u32 { (least(most(x, 0.0), 1.0) * 255.0 + 0.5).to_u32() }
+fn pack_unorm(c: math.Vec3, a: u32) -> u32 { byte8(c.x) | (byte8(c.y) << 8) | (byte8(c.z) << 16) | (a << 24) }
+fn snorm8(x: f32) -> u32 { ((least(most(x, -1.0), 1.0) * 127.0).round() + 256.0).to_u32() & 255 }
+fn pack_normal(n: math.Vec3) -> u32 { snorm8(n.x) | (snorm8(n.y) << 8) | (snorm8(n.z) << 16) }
+
+fn Shape.use_(mut s: Shape, c: math.Vec3, mat: u32) {
+    s.color = c
+    s.mat = mat
+}
+fn Shape.at(mut s: Shape, p: math.Vec3, n: math.Vec3) -> u32 {
+    let i = (s.v.len() / 5).to_u32()
+    let c = v3(most(s.color.x, 0.0).sqrt(), most(s.color.y, 0.0).sqrt(), most(s.color.z, 0.0).sqrt())
+    for w in [p.x.to_bits(), p.y.to_bits(), p.z.to_bits(), pack_normal(n), pack_unorm(c, s.mat)] { s.v.push(w) }
+    i
+}
+/// A flat face; corners counter-clockwise from outside.
+fn Shape.quad(mut s: Shape, a: math.Vec3, b: math.Vec3, c: math.Vec3, d: math.Vec3) {
+    let n = c.sub(a).cross(d.sub(b)).normalize_or_zero()
+    let k = s.at(a, n)
+    for p in [b, c, d] { let _ = s.at(p, n) }
+    for i in [k, k + 1, k + 2, k, k + 2, k + 3] { s.i.push(i) }
+}
+fn corner(lo: math.Vec3, hi: math.Vec3, i: u32) -> math.Vec3 { v3(if i & 1 == 0 { lo.x } else { hi.x }, if i & 2 == 0 { lo.y } else { hi.y }, if i & 4 == 0 { lo.z } else { hi.z }) }
+fn Shape.block(mut s: Shape, lo: math.Vec3, hi: math.Vec3) {
+    for f in [[4u32, 5u32, 7u32, 6u32], [1u32, 0u32, 2u32, 3u32], [5u32, 1u32, 3u32, 7u32], [0u32, 4u32, 6u32, 2u32], [6u32, 7u32, 3u32, 2u32], [0u32, 1u32, 5u32, 4u32]] { s.quad(corner(lo, hi, f[0]), corner(lo, hi, f[1]), corner(lo, hi, f[2]), corner(lo, hi, f[3])) }
+}
+/// A smooth skin over rings of equal length; `closed` joins the last point of a ring to its first.
+fn Shape.skin(mut s: Shape, rings: [Vec<math.Vec3>], closed: bool) {
+    let (m, n) = (rings.len(), rings[0].len())
+    let base = (s.v.len() / 5).to_u32()
+    for r in 0..m { for k in 0..n {
+        let (r0, r1) = (if r > 0 { r - 1 } else { 0 }, if r + 1 < m { r + 1 } else { r })
+        let (k0, k1) = (if k > 0 { k - 1 } else if closed { n - 1 } else { 0 }, if k + 1 < n { k + 1 } else if closed { 0 } else { k })
+        let nrm = rings[r][k1].sub(rings[r][k0]).cross(rings[r1][k].sub(rings[r0][k])).normalize_or_zero()
+        let _ = s.at(rings[r][k], nrm)
+    } }
+    let w = n.to_u32()
+    for r in 0..(m - 1).to_u32() { for k in 0..(if closed { w } else { w - 1 }) {
+        let (a, b) = (base + r * w + k, base + r * w + (k + 1) % w)
+        for i in [a, b, b + w, a, b + w, a + w] { s.i.push(i) }
+    } }
+}
+/// A tapered tube from a to b.
+fn Shape.tube(mut s: Shape, a: math.Vec3, b: math.Vec3, ra: f32, rb: f32, sides: u32) {
+    let d = b.sub(a).normalize_or_zero()
+    let u = d.cross(if d.y.abs() > 0.9 { math.Vec3.X } else { math.Vec3.Y }).normalize_or_zero()
+    let v = d.cross(u)
+    s.skin([circle(a, u, v, ra, sides), circle(b, u, v, rb, sides)], true)
+}
+fn circle(c: math.Vec3, u: math.Vec3, v: math.Vec3, r: f32, sides: u32) -> Vec<math.Vec3> {
+    [c.add(u.scale(r * (k.to_f32() * std.f32.TAU / sides.to_f32()).cos())).add(v.scale(r * (k.to_f32() * std.f32.TAU / sides.to_f32()).sin())) for k in 0..sides]
+}
+/// A flat convex face that looks towards `out`.
+fn Shape.fan(mut s: Shape, r: [math.Vec3], out: math.Vec3) {
+    let base = (s.v.len() / 5).to_u32()
+    for p in r { let _ = s.at(p, out) }
+    let ccw = r[1].sub(r[0]).cross(r[2].sub(r[1])).dot(out) > 0.0
+    for k in 1..(r.len() - 1).to_u32() { for i in [base, if ccw { base + k } else { base + k + 1 }, if ccw { base + k + 1 } else { base + k }] { s.i.push(i) } }
+}
+fn Shape.disc(mut s: Shape, c: math.Vec3, out: math.Vec3, r: f32, sides: u32) {
+    let u = out.cross(if out.y.abs() > 0.9 { math.Vec3.X } else { math.Vec3.Y }).normalize_or_zero()
+    s.fan(circle(c, u, out.cross(u), r, sides), out)
+}
+fn Shape.ball(mut s: Shape, c: math.Vec3, r: math.Vec3, sides: u32) {
+    let rings: Vec<Vec<math.Vec3>> = []
+    let rows = sides / 2 + 1
+    for j in 0..=rows {
+        let t = j.to_f32() / rows.to_f32() * std.f32.PI
+        rings.push([c.add(v3(r.x * t.sin() * (k.to_f32() * std.f32.TAU / sides.to_f32()).cos(), -r.y * t.cos(), -r.z * t.sin() * (k.to_f32() * std.f32.TAU / sides.to_f32()).sin())) for k in 0..sides])
+    }
+    s.skin(rings, true)
+}
+
+/// Metres: overall size, shoulder and roof heights, bonnet and boot heights, ground clearance, wheel radius, and where the cabin begins and ends.
+@derive(Copy) struct CarSpec { len: f32, wide: f32, belt: f32, roof: f32, hood: f32, boot: f32, clear: f32, wheel: f32, front: f32, rear: f32 }
+
+const RUBBER: math.Vec3 = math.Vec3 { x: 0.012, y: 0.012, z: 0.013 }
+const DARK: math.Vec3 = math.Vec3 { x: 0.02, y: 0.02, z: 0.022 }
+const WHITE: math.Vec3 = math.Vec3 { x: 1.0, y: 1.0, z: 1.0 }
+
+fn car(k: CarSpec, near: bool) -> Shape {
+    let s = Shape {}
+    let (h, w) = (k.len * 0.5, k.wide * 0.5)
+    // Hull stations from nose to tail: z, height of the shoulder, half width.
+    let st: Vec<(f32, f32, f32)> = if near { [(-h, k.hood * 0.80, w * 0.80), (-h + 0.12, k.hood * 0.93, w * 0.92), (-h + 0.55, k.hood, w * 0.985), (k.front - 0.1, k.belt - 0.03, w), (0.0, k.belt, w), (k.rear + 0.05, k.belt, w), (h - 0.35, k.boot, w * 0.97), (h - 0.08, k.boot * 0.95, w * 0.90), (h, k.boot * 0.80, w * 0.82)] } else { [(-h, k.hood * 0.88, w * 0.9), (k.front - 0.1, k.belt, w), (k.rear, k.belt, w), (h, k.boot * 0.92, w * 0.9)] }
+    let rings: Vec<Vec<math.Vec3>> = []
+    for q in st {
+        let (z, y, x) = q
+        let low = k.clear + (if z.abs() > h - 0.3 { 0.10 } else { 0.0 })
+        rings.push(if near { [v3(x * 0.90, low, z), v3(x * 0.99, low + 0.12, z), v3(x, low + (y - low) * 0.55, z), v3(x * 0.975, y - 0.10, z), v3(x * 0.90, y - 0.02, z), v3(x * 0.45, y + 0.025, z), v3(0.0, y + 0.035, z), v3(-x * 0.45, y + 0.025, z), v3(-x * 0.90, y - 0.02, z), v3(-x * 0.975, y - 0.10, z), v3(-x, low + (y - low) * 0.55, z), v3(-x * 0.99, low + 0.12, z), v3(-x * 0.90, low, z)] } else { [v3(x, low, z), v3(x, y - 0.1, z), v3(x * 0.8, y, z), v3(-x * 0.8, y, z), v3(-x, y - 0.1, z), v3(-x, low, z)] })
+    }
+    s.use_(WHITE, PAINT)
+    s.skin(rings, false)
+    s.fan(rings[0], math.Vec3.NEG_Z)
+    s.fan(rings[rings.len() - 1], math.Vec3.Z)
+    // Cabin: glass on four sides, a painted roof and pillars.
+    let (b, t) = (w * 0.89, w * 0.70)
+    let (f0, f1, r1, r0) = (k.front - 0.15, k.front + (k.roof - k.belt) * 1.15, k.rear - (k.roof - k.belt) * 0.55, k.rear + 0.05)
+    let top = k.roof - 0.05
+    let (bfl, bfr, brl, brr) = (v3(-b, k.belt - 0.03, f0), v3(b, k.belt - 0.03, f0), v3(-b, k.belt - 0.03, r0), v3(b, k.belt - 0.03, r0))
+    let (tfl, tfr, trl, trr) = (v3(-t, top, f1), v3(t, top, f1), v3(-t, top, r1), v3(t, top, r1))
+    s.use_(v3(0.02, 0.025, 0.03), GLASS)
+    s.quad(bfr, bfl, tfl, tfr)
+    s.quad(brl, brr, trr, trl)
+    s.quad(brr, bfr, tfr, trr)
+    s.quad(bfl, brl, trl, tfl)
+    s.use_(WHITE, PAINT)
+    let roof: Vec<Vec<math.Vec3>> = []
+    for q in [(f1 - 0.03, -0.01f32, 1.0f32), (f1 + 0.2, 0.045f32, 1.02f32), (r1 - 0.2, 0.045f32, 1.02f32), (r1 + 0.04, -0.01f32, 1.0f32)] {
+        let (z, y, x) = (q.0, top + q.1, t * q.2)
+        roof.push([v3(x + 0.03, y - 0.05, z), v3(x, y, z), v3(x * 0.5, y + 0.025, z), v3(-x * 0.5, y + 0.025, z), v3(-x, y, z), v3(-x - 0.03, y - 0.05, z)])
+    }
+    s.skin(roof, false)
+    if near {
+        for p in [(bfl, tfl), (bfr, tfr), (brl, trl), (brr, trr)] { s.tube(p.0, p.1, 0.045, 0.04, 6) }
+        s.use_(DARK, MATTE)
+        for x in [1.0f32, -1.0f32] { s.tube(v3(b * x, k.belt - 0.03, 0.12), v3(t * x, top, 0.2), 0.05, 0.04, 6) }
+        s.block(v3(-w * 0.86, k.clear + 0.02, -h - 0.03), v3(w * 0.86, k.clear + 0.20, -h + 0.2))
+        s.block(v3(-w * 0.86, k.clear + 0.02, h - 0.2), v3(w * 0.86, k.clear + 0.22, h + 0.03))
+        s.block(v3(-w * 0.42, k.hood * 0.55, -h - 0.02), v3(w * 0.42, k.hood * 0.74, -h + 0.1))
+        s.block(v3(-w * 0.9, k.clear - 0.03, -h + 0.5), v3(w * 0.9, k.clear + 0.05, h - 0.5))
+        s.use_(v3(0.6, 0.6, 0.55), MATTE)
+        s.block(v3(-0.26, k.boot * 0.55, h - 0.05), v3(0.26, k.boot * 0.55 + 0.11, h + 0.02))
+        s.use_(WHITE, PAINT)
+        for x in [1.0f32, -1.0f32] { s.ball(v3(x * (w + 0.09), k.belt + 0.04, k.front + 0.42), v3(0.10, 0.07, 0.05), 8) }
+    }
+    for x in [1.0f32, -1.0f32] {
+        let lo = least(x * w * 0.50, x * w * 0.86)
+        let hi = most(x * w * 0.50, x * w * 0.86)
+        s.use_(v3(0.9, 0.9, 0.95), HEADLIGHT)
+        s.block(v3(lo, k.hood * 0.62, -h - 0.015), v3(hi, k.hood * 0.77, -h + 0.16))
+        s.use_(v3(0.35, 0.01, 0.01), TAILLIGHT)
+        s.block(v3(lo, k.boot * 0.66, h - 0.16), v3(hi, k.boot * 0.80, h + 0.015))
+        if near {
+            s.use_(v3(0.7, 0.25, 0.02), if x > 0.0 { BLINK_R } else { BLINK_L })
+            s.block(v3(least(x * w * 0.86, x * w * 0.93), k.hood * 0.62, -h + 0.03), v3(most(x * w * 0.86, x * w * 0.93), k.hood * 0.75, -h + 0.2))
+            s.block(v3(least(x * w * 0.86, x * w * 0.93), k.boot * 0.66, h - 0.2), v3(most(x * w * 0.86, x * w * 0.93), k.boot * 0.80, h - 0.03))
+        }
+    }
+    s.wheels(w, -h + k.len * 0.19, h - k.len * 0.20, k.wheel, near)
+    s
+}
+fn Shape.wheels(mut s: Shape, w: f32, front: f32, rear: f32, r: f32, near: bool) {
+    for x in [1.0f32, -1.0f32] {
+        for z in [front, rear] {
+            let out = v3(x, 0.0, 0.0)
+            s.use_(v3(0.006, 0.006, 0.006), MATTE)
+            s.disc(v3(x * (w + 0.004), r + 0.03, z), out, r + 0.07, if near { 18 } else { 8 })
+            if !near { continue }
+            s.use_(RUBBER, MATTE)
+            s.tube(v3(x * (w - 0.16), r, z), v3(x * (w + 0.03), r, z), r, r * 0.97, 18)
+            s.disc(v3(x * (w + 0.03), r, z), out, r * 0.97, 18)
+            s.use_(v3(0.45, 0.46, 0.48), STEEL)
+            s.disc(v3(x * (w + 0.034), r, z), out, r * 0.64, 14)
+            s.use_(DARK, MATTE)
+            for k in 0..5u32 {
+                let a = k.to_f32() * std.f32.TAU / 5.0
+                s.disc(v3(x * (w + 0.037), r + a.cos() * r * 0.40, z + a.sin() * r * 0.40), out, r * 0.15, 5)
+            }
+        }
+    }
+}
+/// A long box on wheels: buses, vans and lorries. `cab` metres of it are the driver's end; the rest is windows or plain.
+fn box_car(len: f32, wide: f32, high: f32, cab: f32, bus: bool, near: bool) -> Shape {
+    let s = Shape {}
+    let (h, w) = (len * 0.5, wide * 0.5)
+    let low: f32 = 0.38
+    let r: f32 = if high > 2.6 { 0.48 } else { 0.35 }
+    s.use_(WHITE, PAINT)
+    let front = if bus { high } else { least(high, 2.7) }
+    let nose = if bus { 0.10 } else { 0.35 }
+    let (a, b) = (v3(-w * 0.96, low, -h), v3(w * 0.96, low, -h))
+    let (c, d) = (v3(w * 0.96, front * 0.42, -h), v3(-w * 0.96, front * 0.42, -h))
+    let (e, f) = (v3(w * 0.92, front, -h + nose), v3(-w * 0.92, front, -h + nose))
+    s.quad(b, a, d, c)
+    s.quad(c, d, f, e)
+    s.block(v3(-w * 0.96, low, -h + nose), v3(w * 0.96, front, -h + cab))
+    if !bus && high > 2.6 { s.use_(v3(0.72, 0.72, 0.70), CLOTH) }
+    s.block(v3(-w, low + 0.1, -h + cab), v3(w, high, h))
+    s.use_(v3(0.02, 0.025, 0.03), GLASS)
+    let push = v3(0.0, 0.0, -0.012)
+    s.quad(c.lerp(e, 0.04).lerp(d.lerp(f, 0.04), 0.04).add(push), d.lerp(f, 0.04).lerp(c.lerp(e, 0.04), 0.04).add(push), d.lerp(f, 0.86).lerp(c.lerp(e, 0.86), 0.04).add(push), c.lerp(e, 0.86).lerp(d.lerp(f, 0.86), 0.04).add(push))
+    for x in [1.0f32, -1.0f32] {
+        s.use_(v3(0.02, 0.025, 0.03), GLASS)
+        s.pane(x * (w * 0.96 + 0.012), -h + nose + 0.25, -h + cab - 0.15, front * 0.46, front * 0.86)
+        if bus {
+            let n = ((len - cab - 0.6) / 1.5).to_u32()
+            for i in 0..n { s.pane(x * (w + 0.012), -h + cab + 0.2 + i.to_f32() * 1.5, -h + cab + 1.58 + i.to_f32() * 1.5, 1.25, high - 0.55) }
+        }
+        let (lo, hi) = (least(x * w * 0.55, x * w * 0.88), most(x * w * 0.55, x * w * 0.88))
+        s.use_(v3(0.9, 0.9, 0.95), HEADLIGHT)
+        s.block(v3(lo, low + 0.2, -h - 0.02), v3(hi, low + 0.42, -h + 0.1))
+        s.use_(v3(0.35, 0.01, 0.01), TAILLIGHT)
+        s.block(v3(lo, low + 0.3, h - 0.1), v3(hi, low + 0.62, h + 0.02))
+        s.use_(v3(0.7, 0.25, 0.02), if x > 0.0 { BLINK_R } else { BLINK_L })
+        s.block(v3(lo, low + 0.66, h - 0.1), v3(hi, low + 0.78, h + 0.02))
+    }
+    if bus {
+        s.use_(v3(0.02, 0.025, 0.03), GLASS)
+        s.quad(v3(-w * 0.85, high * 0.5, h + 0.012), v3(w * 0.85, high * 0.5, h + 0.012), v3(w * 0.85, high * 0.86, h + 0.012), v3(-w * 0.85, high * 0.86, h + 0.012))
+        s.use_(v3(0.5, 0.5, 0.5), MATTE)
+        s.block(v3(-w * 0.7, high, -h + 2.5), v3(w * 0.7, high + 0.22, -h + 5.0))
+    }
+    s.use_(DARK, MATTE)
+    s.block(v3(-w * 0.9, low - 0.08, -h + 0.05), v3(w * 0.9, low + 0.02, h - 0.05))
+    s.block(v3(-w * 0.9, low, -h - 0.04), v3(w * 0.9, low + 0.17, -h + 0.1))
+    s.wheels(w, -h + len * 0.2, h - len * 0.22, r, near)
+    s
+}
+/// A side window at `x`, facing away from the middle.
+fn Shape.pane(mut s: Shape, x: f32, z0: f32, z1: f32, y0: f32, y1: f32) { s.fan([v3(x, y0, z0), v3(x, y0, z1), v3(x, y1, z1), v3(x, y1, z0)], v3(x.signum(), 0.0, 0.0)) }
+
+fn person(coat: bool, near: bool) -> Shape {
+    let s = Shape {}
+    let sides: u32 = if near { 10 } else { 5 }
+    let skin = if coat { v3(0.24, 0.12, 0.07) } else { v3(0.52, 0.30, 0.20) }
+    let cloth = if coat { v3(0.03, 0.03, 0.045) } else { v3(0.05, 0.08, 0.16) }
+    for x in [1.0f32, -1.0f32] {
+        s.use_(cloth, if x > 0.0 { LEG_R } else { LEG_L })
+        s.tube(v3(x * 0.09, 0.08, 0.0), v3(x * 0.10, 0.92, 0.0), 0.055, 0.092, sides)
+        s.use_(DARK, if x > 0.0 { LEG_R } else { LEG_L })
+        s.block(v3(x * 0.09 - 0.045, 0.0, -0.17), v3(x * 0.09 + 0.045, 0.09, 0.08))
+        s.use_(WHITE, if x > 0.0 { ARM_R } else { ARM_L })
+        s.tube(v3(x * 0.235, 0.86, -0.02), v3(x * 0.175, 1.43, 0.0), 0.036, 0.052, sides)
+        s.ball(v3(x * 0.170, 1.42, 0.0), v3(0.062, 0.062, 0.062), sides)
+        s.use_(skin, if x > 0.0 { ARM_R } else { ARM_L })
+        if near { s.ball(v3(x * 0.255, 0.81, -0.02), v3(0.04, 0.07, 0.04), 6) }
+    }
+    s.use_(WHITE, CLOTH)
+    let rings: Vec<Vec<math.Vec3>> = []
+    for q in [(if coat { 0.62f32 } else { 0.86f32 }, if coat { 0.20f32 } else { 0.165f32 }, 0.13f32), (1.02f32, 0.155f32, 0.11f32), (1.22f32, 0.185f32, 0.12f32), (1.38f32, 0.190f32, 0.115f32), (1.46f32, 0.13f32, 0.08f32), (1.53f32, 0.055f32, 0.055f32)] {
+        rings.push([v3(q.1 * (k.to_f32() * std.f32.TAU / sides.to_f32()).cos(), q.0, -q.2 * (k.to_f32() * std.f32.TAU / sides.to_f32()).sin()) for k in 0..sides])
+    }
+    s.skin(rings, true)
+    s.use_(skin, MATTE)
+    s.tube(v3(0.0, 1.48, 0.0), v3(0.0, 1.60, 0.0), 0.05, 0.05, sides)
+    s.ball(v3(0.0, 1.665, -0.01), v3(0.078, 0.112, 0.092), sides)
+    s.use_(if coat { v3(0.015, 0.012, 0.01) } else { v3(0.10, 0.055, 0.025) }, MATTE)
+    s.ball(v3(0.0, 1.70, 0.018), v3(0.084, 0.098, 0.092), sides)
+    if coat && near {
+        s.use_(v3(0.12, 0.06, 0.03), MATTE)
+        s.block(v3(0.24, 0.72, -0.14), v3(0.32, 1.0, 0.16))
+    }
+    s
+}
+/// A crown of leaf cards around a trunk, 1 m tall per unit of scale divided by 8.
+fn tree(kind: u32, near: bool) -> Shape {
+    let s = Shape {}
+    let bark = if kind == 2 { v3(0.32, 0.30, 0.26) } else { v3(0.10, 0.07, 0.05) }
+    let sides: u32 = if near { 8 } else { 4 }
+    s.use_(bark, MATTE)
+    let (high, wide, mid) = if kind == 0 { (3.1f32, 2.5f32, 5.2f32) } else if kind == 1 { (3.6f32, 1.7f32, 4.7f32) } else { (2.7f32, 2.0f32, 5.4f32) }
+    s.tube(v3(0.0, -0.3, 0.0), v3(0.05, 2.5, 0.03), 0.17, 0.12, sides)
+    s.tube(v3(0.05, 2.5, 0.03), v3(0.0, mid + 0.8, 0.0), 0.12, 0.03, sides)
+    if near { for k in 0..6u32 {
+        let a = k.to_f32() * 2.4
+        s.tube(v3(0.03, 2.3 + k.to_f32() * 0.35, 0.0), v3(a.cos() * wide * 0.7, 3.6 + k.to_f32() * 0.5, a.sin() * wide * 0.7), 0.06, 0.015, 5)
+    } }
+    let n: u32 = if near { 900 } else { 60 }
+    let size: f32 = if near { 0.29 } else { 1.05 }
+    for k in 0..n {
+        let u = v3(roll(kind + 5, k * 5) - 0.5, roll(kind + 5, k * 5 + 1) - 0.5, roll(kind + 5, k * 5 + 2) - 0.5).normalize_or_zero()
+        // Leaves gather in clumps near the skin of the crown.
+        let clump = v3((u.x * 5.0 + u.y * 3.0).sin(), (u.y * 6.0 - u.z * 2.0).sin(), (u.z * 5.0 + u.x * 4.0).sin()).scale(0.16)
+        let r = 0.62 + 0.38 * roll(kind + 5, k * 5 + 3).sqrt()
+        let c = v3(0.0, mid, 0.0).add(u.add(clump).mul(v3(wide, high * 0.62, wide)).scale(r))
+        let a = v3(roll(kind + 9, k * 7) - 0.5, (roll(kind + 9, k * 7 + 1) - 0.5) * 0.7, roll(kind + 9, k * 7 + 2) - 0.5).normalize_or_zero()
+        let b = a.cross(v3(roll(kind + 9, k * 7 + 3) - 0.5, roll(kind + 9, k * 7 + 4) - 0.5, roll(kind + 9, k * 7 + 5) - 0.5)).normalize_or_zero()
+        let e = size * (0.7 + 0.6 * roll(kind + 9, k * 7 + 6))
+        let tone = (0.55 + 0.45 * (u.y * 0.5 + 0.5)) * (0.8 + 0.4 * roll(kind + 3, k))
+        s.use_((if kind == 0 { v3(0.10, 0.19, 0.035) } else if kind == 1 { v3(0.075, 0.155, 0.035) } else { v3(0.15, 0.21, 0.05) }).scale(tone), LEAF)
+        let nrm = u.add(v3(0.0, 0.35, 0.0)).normalize_or_zero()
+        let base = (s.v.len() / 5).to_u32()
+        // A five-cornered leaf cluster reads softer than a square.
+        for q in [(-0.5f32, -0.6f32), (0.55f32, -0.5f32), (0.85f32, 0.25f32), (0.0f32, 0.9f32), (-0.8f32, 0.3f32)] { let _ = s.at(c.add(a.scale(q.0 * e)).add(b.scale(q.1 * e)), nrm) }
+        for t in [0u32, 1u32, 2u32, 0u32, 2u32, 3u32, 0u32, 3u32, 4u32] { s.i.push(base + t) }
+    }
+    s
+}
+/// A dozen faces for woods on far hills.
+fn tree_far(kind: u32) -> Shape {
+    let s = Shape {}
+    let (high, wide, mid) = if kind == 0 { (3.1f32, 2.5f32, 5.2f32) } else if kind == 1 { (3.6f32, 1.7f32, 4.7f32) } else { (2.7f32, 2.0f32, 5.4f32) }
+    let leaf = if kind == 0 { v3(0.10, 0.19, 0.035) } else if kind == 1 { v3(0.075, 0.155, 0.035) } else { v3(0.15, 0.21, 0.05) }
+    let c = v3(0.0, mid, 0.0)
+    let rings: Vec<Vec<math.Vec3>> = []
+    for q in [(-0.95f32, 0.35f32), (0.05f32, 1.0f32), (0.75f32, 0.55f32)] { rings.push([c.add(v3(wide * q.1 * (k.to_f32() * 1.2566 + q.0).cos(), high * 0.8 * q.0, -wide * q.1 * (k.to_f32() * 1.2566 + q.0).sin())) for k in 0..5u32]) }
+    let first: Vec<u32> = []
+    for j in 0..3u64 {
+        s.use_(leaf.scale(0.55 + 0.25 * j.to_f32()), LEAF)
+        for p in rings[j] { first.push(s.at(p, p.sub(c).add(v3(0.0, 0.8, 0.0)).normalize_or_zero())) }
+    }
+    s.use_(leaf.scale(1.1), LEAF)
+    let top = s.at(c.add(v3(0.0, high * 0.8, 0.0)), math.Vec3.Y)
+    for k in 0..5u64 {
+        let e = (k + 1) % 5
+        for j in 0..2u64 { for i in [first[j * 5 + k], first[j * 5 + e], first[j * 5 + 5 + e], first[j * 5 + k], first[j * 5 + 5 + e], first[j * 5 + 5 + k]] { s.i.push(i) } }
+        for i in [first[10 + k], first[10 + e], top] { s.i.push(i) }
+    }
+    s
+}
+fn lamp_post(tall: bool, near: bool) -> Shape {
+    let s = Shape {}
+    let sides: u32 = if near { 8 } else { 3 }
+    let (h, reach): (f32, f32) = if tall { (9.0, 2.4) } else { (6.5, 1.3) }
+    s.use_(if tall { v3(0.30, 0.31, 0.32) } else { v3(0.03, 0.035, 0.035) }, STEEL)
+    s.tube(v3(0.0, 0.0, 0.0), v3(0.0, 0.9, 0.0), 0.10, 0.085, sides)
+    s.tube(v3(0.0, 0.9, 0.0), v3(0.0, h - 0.4, 0.0), 0.065, 0.045, sides)
+    s.tube(v3(0.0, h - 0.4, 0.0), v3(0.0, h, -reach * 0.35), 0.045, 0.04, sides)
+    s.tube(v3(0.0, h, -reach * 0.35), v3(0.0, h + 0.02, -reach + 0.2), 0.04, 0.035, sides)
+    s.block(v3(-0.13, h - 0.06, -reach - 0.3), v3(0.13, h + 0.05, -reach + 0.28))
+    s.use_(WHITE, LANTERN)
+    s.block(v3(-0.10, h - 0.10, -reach - 0.25), v3(0.10, h - 0.06, -reach + 0.2))
+    s
+}
+fn signal_post(near: bool) -> Shape {
+    let s = Shape {}
+    let sides: u32 = if near { 8 } else { 3 }
+    s.use_(v3(0.03, 0.035, 0.035), STEEL)
+    s.tube(math.Vec3.ZERO, v3(0.0, 3.6, 0.0), 0.075, 0.06, sides)
+    s.tube(v3(0.0, 5.4, 0.0), v3(-3.4, 5.7, 0.0), 0.05, 0.04, sides)
+    s.tube(v3(0.0, 3.6, 0.0), v3(0.0, 5.45, 0.0), 0.06, 0.05, sides)
+    s.use_(DARK, MATTE)
+    s.block(v3(-0.17, 2.45, 0.05), v3(0.17, 3.45, 0.30))
+    s.block(v3(-3.57, 5.05, 0.05), v3(-3.23, 6.05, 0.30))
+    s
+}
+/// The six lamps that change, facing +Z: drivers look along -Z.
+fn signal_lamps() -> Shape {
+    let s = Shape {}
+    for p in [(0.0f32, 2.45f32), (-3.4f32, 5.05f32)] {
+        for k in 0..3u32 {
+            s.use_(if k == 0 { v3(0.04, 0.8, 0.35) } else if k == 1 { v3(1.0, 0.45, 0.02) } else { v3(1.0, 0.03, 0.02) }, if k == 0 { SIG_GREEN } else if k == 1 { SIG_AMBER } else { SIG_RED })
+            s.disc(v3(p.0, p.1 + 0.18 + k.to_f32() * 0.32, 0.315), math.Vec3.Z, 0.115, 12)
+        }
+    }
+    s
+}
+fn furniture(model: u32, near: bool) -> Shape {
+    let s = Shape {}
+    let sides: u32 = if near { 10 } else { 5 }
+    let iron = v3(0.03, 0.035, 0.035)
+    if model == BENCH {
+        s.use_(v3(0.22, 0.12, 0.06), MATTE)
+        for k in 0..4u32 { s.block(v3(-0.85, 0.44, -0.25 + k.to_f32() * 0.12), v3(0.85, 0.48, -0.16 + k.to_f32() * 0.12)) }
+        for k in 0..3u32 { s.block(v3(-0.85, 0.58 + k.to_f32() * 0.13, 0.22), v3(0.85, 0.68 + k.to_f32() * 0.13, 0.25)) }
+        s.use_(iron, STEEL)
+        for x in [-0.7f32, 0.7f32] {
+            s.block(v3(x - 0.03, 0.0, -0.25), v3(x + 0.03, 0.44, -0.20))
+            s.block(v3(x - 0.03, 0.0, 0.18), v3(x + 0.03, 0.95, 0.23))
+        }
+    } else if model == BIN {
+        s.use_(v3(0.05, 0.10, 0.07), STEEL)
+        s.tube(math.Vec3.ZERO, v3(0.0, 0.85, 0.0), 0.22, 0.26, sides)
+        s.use_(DARK, MATTE)
+        s.disc(v3(0.0, 0.86, 0.0), math.Vec3.Y, 0.25, sides)
+    } else if model == BOLLARD {
+        s.use_(iron, STEEL)
+        s.tube(math.Vec3.ZERO, v3(0.0, 0.85, 0.0), 0.07, 0.06, sides)
+        s.ball(v3(0.0, 0.9, 0.0), v3(0.075, 0.075, 0.075), 8)
+    } else if model == HYDRANT {
+        s.use_(v3(0.55, 0.05, 0.03), CLOTH)
+        s.tube(math.Vec3.ZERO, v3(0.0, 0.55, 0.0), 0.12, 0.11, sides)
+        s.ball(v3(0.0, 0.58, 0.0), v3(0.12, 0.13, 0.12), 8)
+        s.tube(v3(-0.2, 0.42, 0.0), v3(0.2, 0.42, 0.0), 0.06, 0.06, 6)
+    } else if model == SHELTER {
+        s.use_(v3(0.10, 0.11, 0.12), STEEL)
+        for x in [-1.9f32, 1.9f32] { for z in [-0.6f32, 0.7f32] { s.block(v3(x - 0.04, 0.0, z - 0.04), v3(x + 0.04, 2.4, z + 0.04)) } }
+        s.block(v3(-2.1, 2.4, -0.9), v3(2.1, 2.5, 0.85))
+        s.block(v3(-1.5, 0.42, 0.35), v3(1.0, 0.48, 0.62))
+        s.use_(v3(0.03, 0.04, 0.045), GLASS)
+        s.block(v3(-1.86, 0.25, 0.69), v3(1.86, 2.3, 0.71))
+        s.use_(WHITE, POSTER)
+        s.block(v3(1.88, 0.5, -0.5), v3(1.93, 2.1, 0.55))
+    } else if model == SIGN_POST {
+        s.use_(v3(0.35, 0.36, 0.37), STEEL)
+        s.tube(math.Vec3.ZERO, v3(0.0, 2.7, 0.0), 0.035, 0.035, 6)
+        s.use_(WHITE, CLOTH)
+        s.disc(v3(0.0, 2.4, 0.045), math.Vec3.Z, 0.32, 18)
+        s.use_(v3(0.7, 0.7, 0.7), MATTE)
+        s.disc(v3(0.0, 2.4, 0.05), math.Vec3.Z, 0.23, 18)
+        s.use_(v3(0.3, 0.3, 0.31), MATTE)
+        s.disc(v3(0.0, 2.4, 0.03), math.Vec3.NEG_Z, 0.32, 18)
+    } else if model == BALCONY {
+        // One metre wide per unit of x scale, standing out along +Z from the wall.
+        s.use_(v3(0.45, 0.43, 0.40), MATTE)
+        s.block(v3(-0.5, -0.14, 0.0), v3(0.5, 0.0, 0.9))
+        s.use_(iron, STEEL)
+        s.block(v3(-0.5, 0.96, 0.85), v3(0.5, 1.0, 0.89))
+        for x in [-0.49f32, 0.47f32] { s.block(v3(x, 0.96, 0.0), v3(x + 0.02, 1.0, 0.87)) }
+        for k in 0..13u32 { s.block(v3(-0.495 + k.to_f32() * 0.0816, 0.0, 0.86), v3(-0.483 + k.to_f32() * 0.0816, 0.96, 0.88)) }
+        for x in [-0.49f32, 0.478f32] { for k in 0..5u32 { s.block(v3(x, 0.0, k.to_f32() * 0.18), v3(x + 0.012, 0.96, k.to_f32() * 0.18 + 0.02)) } }
+    } else if model == AWNING {
+        s.use_(WHITE, CLOTH)
+        s.quad(v3(-0.5, -0.45, 1.15), v3(0.5, -0.45, 1.15), v3(0.5, 0.0, 0.0), v3(-0.5, 0.0, 0.0))
+        s.quad(v3(-0.5, -0.63, 1.16), v3(0.5, -0.63, 1.16), v3(0.5, -0.45, 1.15), v3(-0.5, -0.45, 1.15))
+        for x in [-0.5f32, 0.5f32] { s.fan([v3(x, 0.0, 0.0), v3(x, -0.45, 1.15), v3(x, -0.45, 0.0)], v3(x * 2.0, 0.0, 0.0)) }
+    } else if model == COOLER {
+        s.use_(v3(0.55, 0.55, 0.53), MATTE)
+        s.block(v3(-0.42, 0.0, 0.05), v3(0.42, 0.62, 0.40))
+        s.use_(DARK, MATTE)
+        s.disc(v3(-0.10, 0.31, 0.405), math.Vec3.Z, 0.24, sides)
+    } else if model == PLANT_ROOM {
+        s.use_(WHITE, CLOTH)
+        s.block(v3(-0.5, -0.2, -0.5), v3(0.5, 1.0, 0.5))
+        s.use_(DARK, MATTE)
+        s.block(v3(-0.4, 0.35, 0.49), v3(0.4, 0.8, 0.505))
+        s.block(v3(-0.505, 0.35, -0.4), v3(-0.49, 0.8, 0.4))
+    } else if model == WATER_TANK {
+        s.use_(iron, STEEL)
+        for x in [-0.9f32, 0.9f32] { for z in [-0.9f32, 0.9f32] { s.block(v3(x - 0.07, -0.2, z - 0.07), v3(x + 0.07, 2.2, z + 0.07)) } }
+        s.block(v3(-1.1, 2.1, -1.1), v3(1.1, 2.25, 1.1))
+        s.use_(v3(0.16, 0.09, 0.05), MATTE)
+        s.tube(v3(0.0, 2.25, 0.0), v3(0.0, 4.8, 0.0), 1.35, 1.3, sides + 4)
+        s.use_(v3(0.10, 0.08, 0.07), MATTE)
+        s.tube(v3(0.0, 4.75, 0.0), v3(0.0, 5.7, 0.0), 1.45, 0.05, sides + 4)
+    } else if model == MAST {
+        s.use_(v3(0.45, 0.45, 0.46), STEEL)
+        s.tube(math.Vec3.ZERO, v3(0.0, 1.0, 0.0), 0.012, 0.004, 6)
+        s.use_(v3(1.0, 0.04, 0.03), NEON)
+        s.block(v3(-0.012, 1.0, -0.012), v3(0.012, 1.012, 0.012))
+    } else if model == CHIMNEY {
+        s.use_(WHITE, CLOTH)
+        s.block(v3(-0.45, -1.5, -0.28), v3(0.45, 1.3, 0.28))
+        s.use_(v3(0.40, 0.17, 0.09), MATTE)
+        for x in [-0.25f32, 0.0f32, 0.25f32] { s.tube(v3(x, 1.3, 0.0), v3(x, 1.6, 0.0), 0.09, 0.08, 6) }
+    } else if model == BLADE_SIGN {
+        s.use_(iron, STEEL)
+        s.block(v3(-0.09, 0.0, 0.12), v3(0.09, 1.0, 0.98))
+        s.use_(WHITE, NEON)
+        s.block(v3(-0.10, 0.03, 0.17), v3(0.10, 0.97, 0.93))
+    } else {
+        // Dormer: a window box that stands out along +Z from a sloping roof.
+        s.use_(WHITE, CLOTH)
+        s.block(v3(-0.75, 0.0, -1.6), v3(0.75, 1.75, 0.0))
+        s.block(v3(-0.88, 1.75, -1.7), v3(0.88, 1.87, 0.14))
+        s.use_(v3(0.03, 0.035, 0.04), GLASS)
+        s.block(v3(-0.5, 0.3, 0.0), v3(0.5, 1.55, 0.02))
+    }
+    s
+}
+fn shape_of(model: u32, near: bool) -> Shape {
+    match model {
+        0 => car(CarSpec { len: 4.6, wide: 1.82, belt: 0.95, roof: 1.45, hood: 0.86, boot: 0.96, clear: 0.24, wheel: 0.32, front: -0.95, rear: 1.45 }, near)
+        1 => car(CarSpec { len: 3.95, wide: 1.74, belt: 0.95, roof: 1.48, hood: 0.88, boot: 0.98, clear: 0.24, wheel: 0.31, front: -0.95, rear: 1.86 }, near)
+        2 => car(CarSpec { len: 4.65, wide: 1.92, belt: 1.12, roof: 1.72, hood: 1.04, boot: 1.12, clear: 0.32, wheel: 0.37, front: -0.90, rear: 2.2 }, near)
+        3 => box_car(5.6, 2.0, 2.45, 1.7, false, near)
+        4 => box_car(11.8, 2.52, 3.05, 0.9, true, near)
+        5 => box_car(8.4, 2.45, 3.4, 2.1, false, near)
+        6 => person(false, near)
+        7 => person(true, near)
+        8 => tree(0, near)
+        9 => tree(1, near)
+        10 => tree(2, near)
+        11 => lamp_post(false, near)
+        12 => lamp_post(true, near)
+        13 => signal_post(near)
+        14 => signal_lamps()
+        _ => furniture(model, near)
+    }
+}
+
+test "every model is closed enough to draw and stands on the ground" {
+    for m in 0..MODELS { for near in [true, false] {
+        let s = shape_of(m, near)
+        let n = (s.v.len() / 5).to_u32()
+        assert s.i.len() > 0 && s.i.len() % 3 == 0
+        for i in s.i { assert i < n }
+        for k in 0..n.to_u64() { assert std.f32.from_bits(s.v[k * 5]).is_finite() }
+        if m <= PERSON_COAT { assert std.f32.from_bits(s.v[1]).abs() < 4.0 }
+    } }
+    assert shape_of(TREE_A, true).i.len() < 9000 && shape_of(CAR, false).i.len() < 600
+}

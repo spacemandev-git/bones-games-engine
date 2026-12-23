@@ -1,0 +1,183 @@
+namespace city
+
+/// "No road", "no node", "no lane" in fields that hold an index.
+pub const NONE: u32 = 0xffffffff
+/// How far pavements stand above the roadway, metres.
+pub const KERB: f32 = 0.14
+
+fn v2(x: f32, y: f32) -> math.Vec2 { math.Vec2.new(x, y) }
+fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
+fn up(p: math.Vec2, y: f32) -> math.Vec3 { math.Vec3.new(p.x, y, p.y) }
+fn right(d: math.Vec2) -> math.Vec2 { math.Vec2.new(-d.y, d.x) }
+fn cross2(a: math.Vec2, b: math.Vec2) -> f32 { a.x * b.y - a.y * b.x }
+fn step01(a: f32, b: f32, x: f32) -> f32 {
+    let t = std.f32.min(std.f32.max((x - a) / (b - a), 0.0), 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+fn order(a: f32, b: f32) -> std.Ordering { if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+fn least(a: f32, b: f32) -> f32 { std.f32.min(a, b) }
+fn most(a: f32, b: f32) -> f32 { std.f32.max(a, b) }
+
+/// A hash of a seed and a counter: the only source of variety in this package.
+@overflow(wrap) fn mix(seed: u32, n: u32) -> u32 {
+    let h = (seed ^ (n * 0x9e3779b1u32)) * 0x85ebca6bu32
+    h = (h ^ (h >> 13)) * 0xc2b2ae35u32
+    h = (h ^ (h >> 16)) * 0x27d4eb2fu32
+    h ^ (h >> 15)
+}
+/// 0..1 from a seed and a counter.
+fn roll(seed: u32, n: u32) -> f32 { (mix(seed, n) >> 8).to_f32() / 16777216.0 }
+fn span(seed: u32, n: u32, lo: f32, hi: f32) -> f32 { lo + (hi - lo) * roll(seed, n) }
+
+/// Twice the signed area; positive when the corners run from +x towards +z.
+fn ring_area2(r: [math.Vec2]) -> f32 {
+    let sum: f32 = 0.0
+    let n = r.len()
+    for i in 0..n { sum += cross2(r[i].sub(r[0]), r[(i + 1) % n].sub(r[0])) }
+    sum
+}
+pub fn ring_area(r: [math.Vec2]) -> f32 { ring_area2(r).abs() * 0.5 }
+pub fn in_ring(r: [math.Vec2], p: math.Vec2) -> bool {
+    let inside = false
+    let n = r.len()
+    let j = n - 1
+    for i in 0..n {
+        let (a, b) = (r[i], r[j])
+        if (a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x { inside = !inside }
+        j = i
+    }
+    inside
+}
+fn ring_centre(r: [math.Vec2]) -> math.Vec2 {
+    let c = math.Vec2.ZERO
+    for p in r { c = c.add(p) }
+    c.scale(1.0 / r.len().to_f32())
+}
+/// Positive order, without repeated corners.
+fn tidy_ring(r: [math.Vec2]) -> Vec<math.Vec2> {
+    let v: Vec<math.Vec2> = []
+    for p in r { if v.len() == 0 || v[v.len() - 1].distance(p) > 0.05 { v.push(p) } }
+    while v.len() > 1 && v[0].distance(v[v.len() - 1]) <= 0.05 { v.truncate(v.len() - 1) }
+    if v.len() > 2 && ring_area2(v) < 0.0 { v.reverse() }
+    v
+}
+/// Moves every side of a positive ring inwards by `d`. Sound for `d` below the smallest side.
+fn inset(r: [math.Vec2], d: f32) -> Vec<math.Vec2> {
+    let n = r.len()
+    let out: Vec<math.Vec2> = Vec.with_capacity(n)
+    for i in 0..n {
+        let (a, b, c) = (r[(i + n - 1) % n], r[i], r[(i + 1) % n])
+        let n0 = right(b.sub(a).normalize_or_zero())
+        let n1 = right(c.sub(b).normalize_or_zero())
+        let m = n0.add(n1)
+        let k = most(m.dot(m) * 0.5, 0.3)
+        out.push(b.add(m.scale(d / k)))
+    }
+    out
+}
+/// Triangles of a positive simple ring, by cutting ears. Corners are indices into `r`, counter-clockwise seen from above.
+fn triangulate(r: [math.Vec2]) -> Vec<u32> {
+    let left: Vec<u32> = [i.to_u32() for i in 0..r.len()]
+    let out: Vec<u32> = []
+    let stuck: u64 = 0
+    let i: u64 = 0
+    while left.len() > 3 && stuck < left.len() {
+        let n = left.len()
+        let (ia, ib, ic) = (left[i % n], left[(i + 1) % n], left[(i + 2) % n])
+        let (a, b, c) = (r[ia.to_u64()], r[ib.to_u64()], r[ic.to_u64()])
+        let ear = cross2(b.sub(a), c.sub(b)) > 0.0
+        if ear {
+            for k in left {
+                if k == ia || k == ib || k == ic { continue }
+                let p = r[k.to_u64()]
+                if cross2(b.sub(a), p.sub(a)) >= 0.0 && cross2(c.sub(b), p.sub(b)) >= 0.0 && cross2(a.sub(c), p.sub(c)) >= 0.0 {
+                    ear = false
+                    break
+                }
+            }
+        }
+        if ear {
+            for k in [ia, ic, ib] { out.push(k) }
+            let _ = left.try_remove((i + 1) % n)
+            stuck = 0
+        } else {
+            i += 1
+            stuck += 1
+        }
+    }
+    if left.len() == 3 { for k in [left[0], left[2], left[1]] { out.push(k) } }
+    out
+}
+
+/// Items by square cell, for "what is near this point" without a map: `item[start[c]..start[c + 1]]`.
+struct Cells { x: f32 = 0.0, z: f32 = 0.0, size: f32 = 32.0, nx: u32 = 0, nz: u32 = 0, start: Vec<u32> = [], item: Vec<u32> = [] }
+@derive(Copy) struct Boxed { lo: math.Vec2, hi: math.Vec2, item: u32 }
+fn Cells.of(boxes: [Boxed], size: f32) -> Cells {
+    if boxes.len() == 0 { return Cells {} }
+    let (lo, hi) = (boxes[0].lo, boxes[0].hi)
+    for b in boxes {
+        lo = lo.min(b.lo)
+        hi = hi.max(b.hi)
+    }
+    let c = Cells { x: lo.x, z: lo.y, size, nx: ((hi.x - lo.x) / size).to_u32() + 1, nz: ((hi.y - lo.y) / size).to_u32() + 1 }
+    let n = c.nx.to_u64() * c.nz.to_u64()
+    let count: Vec<u32> = Vec.filled(n + 1, 0u32)
+    for pass in 0..2u32 {
+        for b in boxes {
+            let (i0, j0) = (((b.lo.x - c.x) / size).to_u32(), ((b.lo.y - c.z) / size).to_u32())
+            let (i1, j1) = (((b.hi.x - c.x) / size).to_u32(), ((b.hi.y - c.z) / size).to_u32())
+            for j in j0..=j1 { for i in i0..=i1 {
+                let k = (j * c.nx + i).to_u64()
+                if pass == 1 { c.item[count[k].to_u64()] = b.item }
+                count[k] += 1
+            } }
+        }
+        if pass == 1 { break }
+        let sum: u32 = 0
+        for k in 0..=n {
+            let v = count[k]
+            count[k] = sum
+            sum += v
+        }
+        c.start = count.clone()
+        c.item = Vec.filled(sum.to_u64(), 0u32)
+    }
+    c
+}
+/// First and one past the last item index of the cell at a point.
+fn Cells.range(c: Cells, p: math.Vec2) -> (u64, u64) {
+    let (u, v) = ((p.x - c.x) / c.size, (p.y - c.z) / c.size)
+    if c.nx == 0 || !(u >= 0.0 && v >= 0.0) || u >= c.nx.to_f32() || v >= c.nz.to_f32() { return (0, 0) }
+    let k = (v.to_u32() * c.nx + u.to_u32()).to_u64()
+    (c.start[k].to_u64(), c.start[k + 1].to_u64())
+}
+
+test "rings triangulate to their own area" {
+    let r = tidy_ring([v2(0.0, 0.0), v2(0.0, 10.0), v2(4.0, 10.0), v2(4.0, 4.0), v2(10.0, 4.0), v2(10.0, 0.0)])
+    let t = triangulate(r)
+    let sum: f32 = 0.0
+    for i in 0..t.len() / 3 {
+        let (a, b, c) = (r[t[i * 3].to_u64()], r[t[i * 3 + 1].to_u64()], r[t[i * 3 + 2].to_u64()])
+        sum -= cross2(b.sub(a), c.sub(a)) * 0.5
+    }
+    assert (sum - ring_area(r)).abs() < 0.01 && (sum - 64.0).abs() < 0.01
+    assert (ring_area(inset(r, 1.0)) - 28.0).abs() < 0.01
+    assert in_ring(r, v2(2.0, 8.0)) && !in_ring(r, v2(6.0, 8.0))
+}
+
+/// Two corners that bound a set of points.
+fn bounds2(r: [math.Vec2]) -> (math.Vec2, math.Vec2) {
+    let (lo, hi) = (r[0], r[0])
+    for p in r {
+        lo = lo.min(p)
+        hi = hi.max(p)
+    }
+    (lo, hi)
+}
+/// The samples of a height map inside a box: first and last column, first and last row.
+fn samples_in(g: geo.Heights, lo: math.Vec2, hi: math.Vec2) -> (u32, u32, u32, u32) {
+    let last = (g.n - 1).to_f32()
+    let (a, b) = (lo.sub(v2(g.origin_x, g.origin_z)).scale(1.0 / g.cell), hi.sub(v2(g.origin_x, g.origin_z)).scale(1.0 / g.cell))
+    (least(most(a.x, 0.0), last).ceil().to_u32(), least(most(b.x, 0.0), last).to_u32(), least(most(a.y, 0.0), last).ceil().to_u32(), least(most(b.y, 0.0), last).to_u32())
+}
+fn sample_pos(g: geo.Heights, i: u32, j: u32) -> math.Vec2 { v2(g.origin_x + i.to_f32() * g.cell, g.origin_z + j.to_f32() * g.cell) }

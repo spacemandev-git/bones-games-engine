@@ -1,0 +1,339 @@
+namespace city
+
+/// One XML tag: its name, whether it opens, closes or both, and its attributes.
+priv struct Mark { name: str = "", opens: bool = false, closes: bool = false, keys: Vec<str> = [], values: Vec<str> = [] }
+priv struct Scan { text: str, at: u64 = 0 }
+
+fn Mark.get(m: Mark, key: str) -> str {
+    for i in 0..m.keys.len() { if m.keys[i] == key { return m.values[i].clone() } }
+    ""
+}
+fn Scan.line(s: Scan) -> u64 {
+    let n: u64 = 1
+    for i in 0..std.num.min(s.at, s.text.len()) { if s.text.byte(i) == 10 { n += 1 } }
+    n
+}
+fn blank(b: u8) -> bool { b == 32 || b == 10 || b == 13 || b == 9 }
+/// The next tag, skipping text, comments and declarations. `None` at the end.
+fn Scan.next(mut s: Scan) -> Option<Mark> fails { Bad } {
+    let n = s.text.len()
+    while true {
+        s.at = s.text.find_from("<", s.at) catch { std.NotFound { .. } => return .None }
+        if s.text[s.at..n].starts_with("<!--") {
+            s.at = s.text.find_from("-->", s.at) catch { _ => fail Bad { line: s.line(), why: "this comment never ends" } }
+            continue
+        }
+        if s.at + 1 < n && (s.text.byte(s.at + 1) == 33 || s.text.byte(s.at + 1) == 63) {
+            s.at += 1
+            continue
+        }
+        break
+    }
+    let m = Mark { opens: true }
+    let i = s.at + 1
+    if i < n && s.text.byte(i) == 47 {
+        m.opens = false
+        m.closes = true
+        i += 1
+    }
+    let from = i
+    while i < n && !blank(s.text.byte(i)) && s.text.byte(i) != 62 && s.text.byte(i) != 47 { i += 1 }
+    m.name = s.text[from..i].clone()
+    while i < n {
+        let b = s.text.byte(i)
+        if b == 62 {
+            s.at = i + 1
+            return .Some(m)
+        }
+        if b == 47 { m.closes = true }
+        if b == 47 || blank(b) {
+            i += 1
+            continue
+        }
+        let eq = s.text.find_from("=", i) ?? n
+        if eq + 1 >= n { break }
+        let quote = s.text.byte(eq + 1)
+        if quote != 34 && quote != 39 { fail Bad { line: s.line(), why: "attribute values need quotes" } }
+        let end = s.text.find_from(if quote == 34 { "\"" } else { "'" }, eq + 2) ?? n
+        if end == n { break }
+        m.keys.push(s.text[i..eq].trim())
+        m.values.push(plain(move s.text[eq + 2..end].clone()))
+        i = end + 1
+    }
+    fail Bad { line: s.line(), why: "this tag never ends" }
+}
+fn plain(move v: str) -> str {
+    if !v.contains("&") { return v }
+    v.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
+}
+
+/// The tags of one way or relation.
+priv struct Tags { keys: Vec<str> = [], values: Vec<str> = [] }
+fn Tags.get(t: Tags, key: str) -> str {
+    for i in 0..t.keys.len() { if t.keys[i] == key { return t.values[i].clone() } }
+    ""
+}
+fn Tags.has(t: Tags, key: str) -> bool {
+    let v = t.get(key)
+    !v.is_empty() && v != "no"
+}
+/// The number a value begins with: `12`, `12.5 m`, `30 mph`.
+fn Tags.number(t: Tags, key: str, other: f32) -> f32 {
+    let v = t.get(key)
+    let i: u64 = 0
+    while i < v.len() && ((v.byte(i) >= 48 && v.byte(i) <= 57) || v.byte(i) == 46 || (i == 0 && v.byte(i) == 45)) { i += 1 }
+    num(v[0..i]) ?? other
+}
+
+/// Metres per radian of latitude and longitude on the WGS 84 ellipsoid at a latitude: a flat map that is true to a few
+/// centimetres over a city.
+fn radii(lat: f64) -> (f64, f64) {
+    let s = lat.sin()
+    let w = 1.0 - 0.00669437999014 * s * s
+    (6378137.0 * (1.0 - 0.00669437999014) / (w * w.sqrt()), 6378137.0 / w.sqrt() * lat.cos())
+}
+const RADIAN: f64 = 0.017453292519943295
+
+/// Reads an OpenStreetMap XML extract: `highway`, `building`, `building:part`, land use, water, squares, parking, trees and
+/// signals, from ways and multipolygon relations. +x is east and -z north, in metres from the middle of the extract.
+/// Things cut off at the edge of the extract are kept as far as they go.
+pub fn parse_osm(text: str) -> Plan fails { Bad } {
+    let p = Plan { name: "map" }
+    let s = Scan { text: text.clone() }
+    let ids: Map<u64, u32> = Map.new()
+    let (lat, lon): (Vec<f64>, Vec<f64>) = ([], [])
+    let (signals, trees): (Vec<u32>, Vec<u32>) = ([], [])
+    let ways: Map<u64, u32> = Map.new()
+    let refs: Vec<Vec<u32>> = []
+    let tags: Vec<Tags> = []
+    // Relations: tags and outer ways.
+    let groups: Vec<Tags> = []
+    let outers: Vec<Vec<u64>> = []
+    let inside = ""
+    let sort = Tags {}
+    let list: Vec<u32> = []
+    let outer: Vec<u64> = []
+    let id: u64 = 0
+    while true {
+        let .Some(m) = s.next()? else { break }
+        if m.opens && (m.name == "node" || m.name == "way" || m.name == "relation") {
+            inside = m.name.clone()
+            sort = Tags {}
+            list = []
+            outer = []
+            id = std.num.parse_u64(m.get("id")) ?? 0
+            if m.name == "node" {
+                let (a, b) = (std.num.parse_f64(m.get("lat")) ?? 1000.0, std.num.parse_f64(m.get("lon")) ?? 1000.0)
+                if a.abs() > 90.0 || b.abs() > 360.0 { fail Bad { line: s.line(), why: "node ${id} needs lat and lon in degrees" } }
+                ids.insert(id, lat.len().to_u32())
+                lat.push(a)
+                lon.push(b)
+            }
+        } else if m.opens && m.name == "tag" {
+            sort.keys.push(m.get("k"))
+            sort.values.push(m.get("v"))
+        } else if m.opens && m.name == "nd" {
+            if ids.lookup(std.num.parse_u64(m.get("ref")) ?? 0) is .Some(k) { list.push(k) }
+        } else if m.opens && m.name == "member" && m.get("type") == "way" && m.get("role") != "inner" {
+            outer.push(std.num.parse_u64(m.get("ref")) ?? 0)
+        }
+        if m.closes && m.name == inside {
+            if inside == "node" {
+                let k = (lat.len() - 1).to_u32()
+                if sort.get("highway") == "traffic_signals" { signals.push(k) }
+                if sort.get("natural") == "tree" { trees.push(k) }
+            } else if inside == "way" {
+                ways.insert(id, refs.len().to_u32())
+                refs.push(list.clone())
+                tags.push(Tags { keys: sort.keys.clone(), values: sort.values.clone() })
+            } else if sort.get("type") == "multipolygon" {
+                groups.push(Tags { keys: sort.keys.clone(), values: sort.values.clone() })
+                outers.push(outer.clone())
+            }
+            inside = ""
+        }
+    }
+    if lat.len() == 0 { fail Bad { line: 1, why: "no nodes: this is not an OpenStreetMap XML extract" } }
+    let (a0, a1, b0, b1) = (lat[0], lat[0], lon[0], lon[0])
+    for i in 0..lat.len() {
+        if lat[i] < a0 { a0 = lat[i] }
+        if lat[i] > a1 { a1 = lat[i] }
+        if lon[i] < b0 { b0 = lon[i] }
+        if lon[i] > b1 { b1 = lon[i] }
+    }
+    p.lat = (a0 + a1) * 0.5
+    p.lon = (b0 + b1) * 0.5
+    let at = [p.project(lat[i], lon[i]) for i in 0..lat.len()]
+    for i in signals { p.signals.push(at[i.to_u64()]) }
+    for i in trees { p.trees.push(at[i.to_u64()]) }
+    for i in 0..refs.len() {
+        let line: Vec<math.Vec2> = [at[k.to_u64()] for k in refs[i]]
+        p.take_way(tags[i], line, (i + 1).to_u32())
+    }
+    for g in 0..groups.len() {
+        // Outer ways follow one another end to end until the ring closes.
+        let parts: Vec<Vec<u32>> = [refs[(ways.lookup(w) ?? 0).to_u64()].clone() for w in outers[g] if ways.contains(w)]
+        let ring: Vec<u32> = []
+        let used: Vec<bool> = Vec.filled(parts.len(), false)
+        for _round in 0..parts.len() {
+            for k in 0..parts.len() {
+                if used[k] || parts[k].len() < 2 { continue }
+                let (head, tail) = (parts[k][0], parts[k][parts[k].len() - 1])
+                if ring.len() == 0 || ring[ring.len() - 1] == head {
+                    for q in parts[k] { ring.push(q) }
+                } else if ring[ring.len() - 1] == tail {
+                    for j in 0..parts[k].len() { ring.push(parts[k][parts[k].len() - 1 - j]) }
+                } else {
+                    continue
+                }
+                used[k] = true
+                if ring[0] == ring[ring.len() - 1] {
+                    let line: Vec<math.Vec2> = [at[q.to_u64()] for q in ring]
+                    p.take_ring(groups[g], line, (refs.len() + g + 1).to_u32())
+                    ring = []
+                }
+            }
+        }
+    }
+    p
+}
+/// Plan position of a latitude and longitude in degrees, for a plan that came from a map.
+pub fn Plan.project(p: Plan, lat: f64, lon: f64) -> math.Vec2 {
+    let (north, east) = radii(p.lat * RADIAN)
+    v2(((lon - p.lon) * RADIAN * east).to_f32(), (-(lat - p.lat) * RADIAN * north).to_f32())
+}
+fn Plan.take_way(mut p: Plan, t: Tags, pts: [math.Vec2], seed: u32) {
+    let closed = pts.len() > 3 && pts[0].distance(pts[pts.len() - 1]) < 0.01
+    if t.has("highway") && !(closed && t.get("area") == "yes") {
+        if pts.len() > 1 && road_of(t) is .Some(w) {
+            w.pts = [q for q in pts]
+            if t.get("oneway") == "-1" { w.pts.reverse() }
+            p.ways.push(w)
+        }
+    } else if closed {
+        p.take_ring(t, pts, seed)
+    }
+}
+fn Plan.take_ring(mut p: Plan, t: Tags, closed: [math.Vec2], seed: u32) {
+    let ring = [closed[i] for i in 0..closed.len() - 1]
+    if t.has("building") || t.has("building:part") {
+        let levels = t.number("building:levels", 0.0)
+        let base = t.number("min_height", t.number("building:min_level", 0.0) * 3.2)
+        let height = t.number("height", if levels > 0.0 { levels * 3.2 + 1.0 } else { 0.0 })
+        let role = use_of(t, height)
+        if height <= 0.0 { height = if role is .House { 5.5 } else if role is .Industry { 8.0 } else { span(seed, 1, 8.0, 15.0) } }
+        p.buildings.push(Building { ring, height, levels: levels.to_u32(), base, role, roof: roof_kind(t.get("roof:shape")), seed })
+        return
+    }
+    let (land, leisure, nature) = (t.get("landuse"), t.get("leisure"), t.get("natural"))
+    let kind: Option<AreaKind> = if leisure == "park" || leisure == "garden" || land == "recreation_ground" || land == "village_green" { .Some(.Park) }
+    else if nature == "water" || t.get("waterway") == "riverbank" || land == "reservoir" || land == "basin" { .Some(.Water) }
+    else if nature == "wood" || land == "forest" { .Some(.Forest) }
+    else if land == "grass" || land == "meadow" || leisure == "pitch" || nature == "grassland" { .Some(.Grass) }
+    else if land == "farmland" || land == "orchard" { .Some(.Farm) }
+    else if nature == "beach" || nature == "sand" { .Some(.Sand) }
+    else if t.get("amenity") == "parking" { .Some(.Parking) }
+    else if t.get("place") == "square" || t.get("highway") == "pedestrian" { .Some(.Plaza) }
+    else { .None }
+    if kind is .Some(k) { p.areas.push(Area { kind: k, ring }) }
+}
+fn use_of(t: Tags, height: f32) -> Use {
+    let b = if t.has("building") { t.get("building") } else { t.get("building:part") }
+    match b {
+        "house" | "detached" | "semidetached_house" | "bungalow" | "cabin" | "farm" => .House
+        "apartments" | "residential" | "dormitory" | "terrace" => if height > 60.0 { .Tower } else { .Homes }
+        "retail" | "supermarket" | "kiosk" => .Shops
+        "office" | "commercial" | "hotel" => if height > 60.0 { .Tower } else { .Office }
+        "industrial" | "warehouse" | "hangar" | "garage" | "garages" | "shed" => .Industry
+        "church" | "cathedral" | "public" | "civic" | "school" | "hospital" | "university" | "museum" | "train_station" | "government" => .Civic
+        _ => if height > 60.0 { .Tower } else if t.has("shop") || t.get("amenity") == "restaurant" || t.get("amenity") == "cafe" { .Shops } else if t.has("office") { .Office } else { .Homes }
+    }
+}
+/// Paths for feet and bicycles only are left out: pavements come with the streets.
+fn road_of(t: Tags) -> Option<Way> {
+    let class = t.get("highway")
+    let link = class.ends_with("_link")
+    let kind: RoadKind = match class.replace("_link", "") {
+        "motorway" | "trunk" => .Highway
+        "primary" | "secondary" => .Avenue
+        "tertiary" | "residential" | "unclassified" | "living_street" | "road" => .Street
+        "service" | "pedestrian" => .Alley
+        "track" => .Track
+        _ => return .None
+    }
+    let w = Way.of(kind)
+    w.name = t.get("name")
+    let one = t.get("oneway")
+    let single = one == "yes" || one == "1" || one == "-1" || t.get("junction") == "roundabout" || (kind is .Highway && one != "no")
+    let usual: f32 = if link { 1.0 } else if single { if kind is .Highway { 3.0 } else if kind is .Avenue { 2.0 } else { 1.0 } } else if kind is .Alley | .Street | .Track { 2.0 } else { 4.0 }
+    let lanes = least(most(t.number("lanes", usual), 1.0), 10.0).to_u32()
+    if single {
+        w.fwd = lanes
+        w.back = 0
+        w.median = 0.0
+        if kind is .Highway { w.edge = if link { 1.0 } else { 1.6 } }
+    } else {
+        w.back = t.number("lanes:backward", (lanes / 2).to_f32()).to_u32()
+        w.fwd = std.num.max(t.number("lanes:forward", (std.num.max(lanes, 1) - w.back).to_f32()).to_u32(), 1)
+        // One lane for both ways is a narrow two-way street.
+        if w.back == 0 {
+            w.back = 1
+            w.lane = 2.4
+            w.edge = 0.5
+        }
+    }
+    let fast = t.number("maxspeed", 0.0)
+    if fast > 0.0 { w.speed = fast * (if t.get("maxspeed").ends_with("mph") { 0.44704 } else { 0.27778 }) }
+    if t.get("sidewalk") == "no" || t.get("sidewalk") == "none" { w.walk = 0.0 }
+    if t.has("lit") { w.lit = true } else if t.get("lit") == "no" { w.lit = false }
+    w.level = t.number("layer", 0.0).to_i32()
+    if t.has("bridge") {
+        w.form = .Bridge
+        w.level = std.num.max(w.level, 1)
+    } else if t.has("tunnel") {
+        w.form = .Tunnel
+        w.level = std.num.min(w.level, -1)
+    }
+    .Some(w)
+}
+/// Reads a plan in either format: OpenStreetMap XML, or the compact one of `parse_plan`.
+pub fn read_map(text: str) -> Plan fails { Bad } { if text.trim().starts_with("<") { parse_osm(text)? } else { parse_plan(text)? } }
+
+test "a map extract becomes a plan in metres" {
+    let p = parse_osm(SAMPLE_MAP)?
+    assert p.ways.len() > 12 && p.buildings.len() > 40 && p.areas.len() >= 4
+    assert p.signals.len() >= 1 && p.trees.len() > 3
+    let (bridge, tunnel, one, named) = (false, false, false, false)
+    for w in p.ways {
+        if w.form is .Bridge { bridge = w.level == 1 }
+        if w.form is .Tunnel { tunnel = w.level == -1 }
+        if w.back == 0 { one = true }
+        if w.name == "Quay & Crane Street" { named = true }
+        for q in w.pts { assert q.x.abs() < 600.0 && q.y.abs() < 600.0 }
+    }
+    assert bridge && tunnel && one && named
+    let (tall, yard) = (0.0f32, 0u32)
+    for b in p.buildings {
+        tall = most(tall, b.height)
+        if b.role is .Civic { yard += 1 }
+    }
+    assert tall == 84.0 && yard == 2
+    // A thousandth of a degree of latitude is 111.2 m at 50 degrees north.
+    let q = Plan { lat: 50.0, lon: 8.0 }
+    let d = q.project(50.001, 8.001)
+    assert (d.y + 111.23).abs() < 0.05 && (d.x - 71.70).abs() < 0.05
+    // The compact format keeps the same city.
+    let again = parse_plan(p.write())?
+    assert again.ways.len() == p.ways.len() && again.buildings.len() == p.buildings.len()
+    let g = geo.Heights.from_fn(257, 4.0) { x, z => x * 0.005 + z * 0.002 }
+    let c = City.build(p, g)
+    assert c.roads.len() > 20 && c.sites.len() == p.buildings.len() && c.lamps.len() > 40
+}
+test "a broken extract names its line" {
+    let line: u64 = 0
+    let _ = parse_osm("<osm>\n<node id='1' lat='1' lon='2'/>\n<way id='4'><nd ref='1'") catch { Bad { line: l, .. } => {
+        line = l
+        Plan {}
+    } }
+    assert line == 3
+}
