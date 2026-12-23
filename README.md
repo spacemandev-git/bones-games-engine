@@ -263,6 +263,7 @@ Each name links to a README with the API by example, and with measured costs and
 ### UI and 2D
 - **[ui](engine/ui/README.md)**: text, bars, menus, settings, dialogue and touch controls; themes; large text, high contrast and colour-blind palettes; a check that finds layout faults.
 - **[sprite](engine/sprite/README.md)**: 2D games with square, isometric and hex tiles, lights with shadows, platform movement, physics and paths.
+- **[letters](engine/letters/README.md)**: text shaping in every script, from joined Arabic to Devanagari and Thai, with places for the caret. Glyphs and places only: it draws nothing.
 
 ### 3D modelling from text
 - **[model](engine/model/README.md)**: a recipe of a few lines becomes a finished model with parts, materials, wear, bones and clips.
