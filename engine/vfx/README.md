@@ -26,7 +26,7 @@ Work in this order: `describe`, open the sheet, `refine`; for a reference, `fit`
 let fx = vfx.Vfx.new(frame, vfx.VfxDesc {})
 let boom = fx.define(vfx.preset("explosion") ?? vfx.Effect {})     // or vfx.parse(text).effect, Effect.describe(..).effect
 let h = fx.play(boom, vfx.Place { pos, dir, scale: 1.5, seed: 7 }) // move_to, stop, kill, alive, blade
-let _ = fx.tick()              // once per 60 Hz step, at most 8 a frame
+let _ = fx.tick()              // once per 60 Hz step; particles show at most 8 a frame
 fx.lights(mut lights)          // before Frame.begin; fx.shake(eye) moves the camera
 fx.upload(); fx.compute(frame, mut cmd, true)
 fx.cast(mut cmd)               // in shadow passes; draw in the opaque pass; draw_late in the late pass

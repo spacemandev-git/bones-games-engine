@@ -6,6 +6,7 @@ import { timingSafeEqual } from 'node:crypto'
 import { readFileSync, realpathSync } from 'node:fs'
 import { join, extname, sep } from 'node:path'
 import { launch, shoot, ISOLATED } from '../browser.mjs'
+import { started, PATIENCE } from './web-start.mjs'
 
 const { dir, set, size, script } = JSON.parse(process.env.BONES_WEB), token = Buffer.from(process.env.BONES_LINK_TOKEN), [width, height] = size.split('x').map(Number), root = realpathSync(dir)
 const mime = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm' }
@@ -32,9 +33,8 @@ let client = null, serial = 0; const queue = [], asked = new Map()
 const answer = (n, body) => { const a = asked.get(n); asked.delete(n); if (a && !a.c.destroyed) a.c.write(`{"id":${a.id},${body}\n`) }, say = (n, o) => answer(n, JSON.stringify(o).slice(1))
 await page.exposeFunction('bonesReply', async line => { const m = /^\{"id":(\d+),/.exec(line); if (!m) return; const file = asked.get(+m[1])?.file; if (file && line.includes('"ok":true')) await shoot(page, file); answer(+m[1], line.slice(m[0].length)) })
 const query = new URLSearchParams(set); query.delete('BONES_SIZE'); if (old) query.set('gpu', 'webgl2'); if (script) query.set('BONES_SCRIPT', 'bones-script')
-await page.goto(`http://127.0.0.1:${srv.address().port}/?${query}`)
-await page.waitForFunction(() => window.bones || document.getElementById('m')?.textContent, null, { timeout: 60000 })
-const failed = await page.evaluate(() => window.bones ? '' : document.getElementById('m').textContent); if (failed) { console.log('page error: ' + failed); await browser.close(); process.exit(1) }
+await page.goto(`http://127.0.0.1:${srv.address().port}/?${query}`, { waitUntil: 'commit', timeout: PATIENCE })
+const failed = await started(page); if (failed) { console.log('page error: ' + failed); await Promise.race([browser.close().catch(() => {}), new Promise(r => setTimeout(r, 3000))]); process.exit(1) }
 if (old && !await page.evaluate(() => !!window.bones.device.webgl)) { console.log('page error: GPU=webgl2 was asked for, but the page draws with WebGPU'); await browser.close(); process.exit(1) }
 if (old) console.log('drawn with WebGL2')
 const linked = await page.evaluate(() => { const l = window.bones.link; if (!l) return false; l.send = t => { l.fast = false; window.bonesReply(t) }; return true })
