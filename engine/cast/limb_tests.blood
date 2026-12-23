@@ -54,7 +54,7 @@ fn Across.area_of(s: Across, at: [math.Vec3]) -> f32 {
     sum.length() * 0.5
 }
 /// Two neighbouring triangles near a joint: the edge as the first has it, and the corners across it.
-struct Elbow { place: str, mesh: u64, a: u32, b: u32, c: u32, d: u32 }
+struct Elbow { place: str, mesh: u64, a: u32, b: u32, c: u32, d: u32, pit: bool = false }
 /// What is worn or bare on the left limbs, cut and hinged as `LIMB_PLACES` says.
 fn limbs(c: Cast) -> (Vec<Across>, Vec<Elbow>) {
     let (cuts, hinges): (Vec<Across>, Vec<Elbow>) = ([], [])
@@ -69,7 +69,11 @@ fn limbs(c: Cast) -> (Vec<Across>, Vec<Elbow>) {
         let m = c.models[0].meshes[g]
         // Of `look painted` the skin is one body with both arms, and each trouser leg a piece of its own.
         let painted = one_of(c.name, "courier falconer ferryman")
-        if !(if painted { one_of(n, "skin trousers hands") } else { one_of(n, "arms legs hands gloves") || is_sleeve(m, p, n, nth) || (n == "trousers" && nth > 0) }) { continue }
+        // Trunk and limbs in one piece, as opposed to a sleeve or a leg of its own.
+        let whole = !painted && (n == "torso" || (is_gown(n) && n != "panels" && !is_sleeve(m, p, n, nth))) && share_of(m, p, c.rig.names, OF_A_LIMB) > 0.1
+        // A palm with its fingers in one piece: each finger is an outline of its own.
+        let hand = !painted && (n == "hands" || n == "gloves") && share_of(m, p, c.rig.names, "hand") > 0.1 && share_of(m, p, c.rig.names, OF_A_FINGER) > 0.1
+        if !whole && !(if painted { one_of(n, "skin trousers hands") } else { one_of(n, "arms legs hands gloves") || is_sleeve(m, p, n, nth) || (n == "trousers" && nth > 0) }) { continue }
         // The outer skin alone: a lining would cancel it.
         let f = husk_of(c.models[0], Surface { name: n.clone(), mesh: g, first: p.first, count: p.count }, places, c.height)
         let rest: Vec<math.Vec3> = [m.at(k) for k in 0..m.vertex_count()]
@@ -78,8 +82,7 @@ fn limbs(c: Cast) -> (Vec<Across>, Vec<Elbow>) {
             let dir = e.sub(o).normalize_or_zero()
             for i in 0..7u32 {
                 let at = o.add(dir.scale((i.to_f32() - 3.0) * 0.018 * size))
-                let s = Across { place: q.0.clone(), mesh: g }
-                let (mid, open) = (math.Vec3.ZERO, math.Vec3.ZERO)
+                let all: Vec<(u32, u32, f32, u32, u32, f32)> = []
                 for t in 0..f.idx.len() / 3 {
                     let v = [f.idx[t * 3], f.idx[t * 3 + 1], f.idx[t * 3 + 2]]
                     if painted && m.at(v[0].to_u64()).distance(at) > q.3 * 1.9 * size { continue }
@@ -91,25 +94,105 @@ fn limbs(c: Cast) -> (Vec<Across>, Vec<Elbow>) {
                         if h[k] >= 0.0 && h[r] < 0.0 { out = (v[k], v[r], h[k] / (h[k] - h[r])) }
                     }
                     if into.2 < 0.0 || out.2 < 0.0 { continue }
-                    s.way.push((into.0, into.1, into.2, out.0, out.1, out.2))
-                    let (x, y) = (m.at(into.0.to_u64()).lerp(m.at(into.1.to_u64()), into.2), m.at(out.0.to_u64()).lerp(m.at(out.1.to_u64()), out.2))
-                    mid = mid.add(x)
-                    open = open.add(y.sub(x))
+                    all.push((into.0, into.1, into.2, out.0, out.1, out.2))
                 }
-                if s.way.len() < 5 || open.length() > 0.0005 * size || mid.scale(1.0 / s.way.len().to_f32()).distance(at) > q.3 * size { continue }
-                s.area = s.area_of(rest)
-                // Cloth with a lining of its own is a ring and tells nothing of the limb.
-                let wide: f32 = 0.0
-                for w in s.way { wide += cut_place(rest, w.0, w.1, w.2).distance(mid.scale(1.0 / s.way.len().to_f32())) / s.way.len().to_f32() }
-                if s.area < 1.6 * wide * wide { continue }
-                if s.area > 0.00012 * size * size { cuts.push(move s) }
+                let ways: Vec<Vec<(u32, u32, f32, u32, u32, f32)>> = []
+                if whole || hand {
+                    let to = v3(-at.x, 0.0, 0.0)
+                    for w in loops_round(m, all, at, to.sub(dir.scale(to.dot(dir))).normalize_or_zero(), q.3 * size, c.height, whole) { ways.push(w.clone()) }
+                } else { ways.push(move all) }
+                for way in ways {
+                    let s = Across { place: q.0.clone(), mesh: g, way: way.clone() }
+                    let (mid, open) = (math.Vec3.ZERO, math.Vec3.ZERO)
+                    for w in s.way {
+                        let (x, y) = (cut_place(rest, w.0, w.1, w.2), cut_place(rest, w.3, w.4, w.5))
+                        mid = mid.add(x)
+                        open = open.add(y.sub(x))
+                    }
+                    if s.way.len() < 5 || (!whole && open.length() > 0.0005 * size) || mid.scale(1.0 / s.way.len().to_f32()).distance(at) > q.3 * size { continue }
+                    s.area = s.area_of(rest)
+                    // Cloth with a lining of its own is a ring and tells nothing of the limb.
+                    let wide: f32 = 0.0
+                    for w in s.way { wide += cut_place(rest, w.0, w.1, w.2).distance(mid.scale(1.0 / s.way.len().to_f32())) / s.way.len().to_f32() }
+                    if s.area < 1.6 * wide * wide { continue }
+                    if s.area > 0.00012 * size * size { cuts.push(move s) }
+                }
             }
         }
-        f.hinge(c, m, rest, size, mut hinges)
+        f.hinge(c, m, rest, size, if whole { OF_A_LIMB } else if hand { OF_A_FINGER } else { "" }, mut hinges)
     }
-    (cuts, hinges)
+    // The closed tip of an arm or a leg that sits in the trunk is no cut across it.
+    let full: Vec<Across> = []
+    for s in cuts {
+        let most: f32 = 0.0
+        for k in cuts { if k.place == s.place { most = std.f32.max(most, k.area) } }
+        if (s.place == "shoulder" || s.place == "hip") && s.area < 0.6 * most { continue }
+        full.push(Across { place: s.place.clone(), mesh: s.mesh, way: s.way.clone(), area: s.area })
+    }
+    (full, hinges)
 }
-fn Husk.hinge(f: Husk, c: Cast, m: geo.Mesh, rest: [math.Vec3], size: f32, mut out: Vec<Elbow>) {
+const OF_A_FINGER: str = "finger curl index ring pinky"
+const OF_A_LIMB: str = "arm_ arm_twist fore hand thigh shin foot"
+/// How much of a piece hangs on joints whose names start with one of `words`, 0..1.
+fn share_of(m: geo.Mesh, p: Piece, names: [str], words: str) -> f32 {
+    let many: u32 = 0
+    for i in 0..p.count / 3 { if hangs_on(m, m.idx[(p.first + i * 3).to_u64()], names, words) { many += 1 } }
+    many.to_f32() * 3.0 / p.count.to_f32()
+}
+/// A plane through a trunk with limbs cuts the limb, the trunk and perhaps the other limb: the widest outline whose middle is within
+/// `near` of `at` and no part of it further than a limb is thick. At a shoulder or a groin limb and trunk have one outline; it is cut
+/// off on the side of the trunk, which lies in the direction `trunk`, and a straight line closes it: `area_of` starts at its end, so
+/// that the line counts by itself. Without `clip` it is all outlines near `at`: the fingers of a hand.
+fn loops_round(m: geo.Mesh, way: [(u32, u32, f32, u32, u32, f32)], at: math.Vec3, trunk: math.Vec3, near: f32, tall: f32, clip: bool) -> Vec<Vec<(u32, u32, f32, u32, u32, f32)>> {
+    // Where each piece of outline begins, by the ends of the edge it comes in through; it leaves through the next one's, turned round.
+    let begins: Map<((i32, i32, i32), (i32, i32, i32)), u64> = Map.new()
+    let kept: Vec<bool> = []
+    for i in 0..way.len() {
+        let w = way[i]
+        let _ = begins.insert((spot_of(m.at(w.0.to_u64()), tall), spot_of(m.at(w.1.to_u64()), tall)), i)
+        kept.push(m.at(w.0.to_u64()).lerp(m.at(w.1.to_u64()), w.2).sub(at).dot(trunk) < near * 0.9 || !clip)
+    }
+    let next: Vec<u64> = [begins.get_cloned((spot_of(m.at(w.4.to_u64()), tall), spot_of(m.at(w.3.to_u64()), tall))) ?? way.len() for w in way]
+    let used: Vec<bool> = Vec.filled(way.len(), false)
+    let out: Vec<Vec<(u32, u32, f32, u32, u32, f32)>> = []
+    let most: f32 = 0.0
+    for i in 0..way.len() {
+        if used[i] { continue }
+        let one: Vec<u64> = []
+        let k = i
+        while k < way.len() && !used[k] {
+            used[k] = true
+            one.push(k)
+            k = next[k]
+        }
+        if k != i { continue }
+        // The run on the side of the limb, from where the outline comes over from the trunk.
+        let (from, runs) = (0u64, 0u32)
+        for e in 0..one.len() { if kept[one[e]] && !kept[one[(e + one.len() - 1) % one.len()]] {
+            from = e
+            runs += 1
+        } }
+        if runs > 1 || !one.any(|e| kept[e]) { continue }
+        let part: Vec<(u32, u32, f32, u32, u32, f32)> = [way[one[(from + e) % one.len()]] for e in 0..one.len() if kept[one[(from + e) % one.len()]]]
+        let (mid, wide, sum) = (math.Vec3.ZERO, 0.0f32, math.Vec3.ZERO)
+        let o = m.at(part[0].0.to_u64()).lerp(m.at(part[0].1.to_u64()), part[0].2)
+        for w in part {
+            let (x, y) = (m.at(w.0.to_u64()).lerp(m.at(w.1.to_u64()), w.2), m.at(w.3.to_u64()).lerp(m.at(w.4.to_u64()), w.5))
+            mid = mid.add(x.scale(1.0 / part.len().to_f32()))
+            wide = std.f32.max(wide, x.distance(at))
+            sum = sum.add(x.sub(o).cross(y.sub(o)))
+        }
+        if mid.distance(at) >= near || wide >= near * 3.0 { continue }
+        if clip && !out.is_empty() {
+            if sum.length() <= most { continue }
+            out.clear()
+        }
+        most = sum.length()
+        out.push(part)
+    }
+    out
+}
+fn Husk.hinge(f: Husk, c: Cast, m: geo.Mesh, rest: [math.Vec3], size: f32, only: str, mut out: Vec<Elbow>) {
     // The third corner of the triangle on each edge, by the places of its ends.
     let across: Map<((i32, i32, i32), (i32, i32, i32)), u32> = Map.new()
     let spot = [spot_of(p, c.height) for p in rest]
@@ -122,10 +205,16 @@ fn Husk.hinge(f: Husk, c: Cast, m: geo.Mesh, rest: [math.Vec3], size: f32, mut o
         let d = across.get_cloned((y, x)) ?? continue
         let mid = rest[a.to_u64()].lerp(rest[b.to_u64()], 0.5)
         let h = Elbow { place: "", mesh: f.mesh, a, b, c: f.idx[t / 3 * 3 + (t + 2) % 3], d }
+        // Of a trunk with limbs only what hangs on a limb, of a palm with fingers only the fingers: a trunk or a palm of its own is not
+        // looked at either.
+        if !only.is_empty() && (!hangs_on(m, a, c.rig.names, only) || !hangs_on(m, b, c.rig.names, only)) { continue }
         // Rims and the tips of fingers are sharp at rest.
         if h.fold(rest) > 60.0 { continue }
         for q in LIMB_PLACES { if mid.distance(c.rig.world[c.rig.find(q.1).to_u64()].p) < q.4 * size {
-            out.push(Elbow { place: q.0.clone(), ..h })
+            // The armpit of a shirt or a body in one piece: below the arm, on the side of the trunk.
+            let (o, e) = (c.rig.world[c.rig.find(q.1).to_u64()].p, c.rig.world[c.rig.find(q.2).to_u64()].p)
+            let off = mid.sub(o).sub(e.sub(o).normalize_or_zero().scale(mid.sub(o).dot(e.sub(o).normalize_or_zero())))
+            out.push(Elbow { place: q.0.clone(), pit: only == OF_A_LIMB && q.0 == "shoulder" && off.x > 0.0 && off.y < 0.0, ..h })
         } }
     }
 }
@@ -171,11 +260,13 @@ fn bent(name: str, mut lost: Ledger, mut folds: Ledger) fails { Bad } {
         let at: Vec<Vec<math.Vec3>> = []
         for g in 0..used.len() { at.push(skinned(c.models[0].meshes[g], used[g], a.skin)) }
         let hand = pose.0 == "fists" || pose.0 == "wrists"
+        // An arm that hangs shuts the armpit, as it does on anybody: only sleeves of their own have nothing to fold there.
+        let hangs = a.world[c.rig.find("fore_l").to_u64()].p.sub(a.world[c.rig.find("arm_l").to_u64()].p).normalize_or_zero().y < -0.85
         for s in cuts { if hand || s.place != "fingers" { lost.note("${name} ${s.place}", pose.0, 100.0 * (1.0 - s.area_of(at[s.mesh]) / s.area)) } }
         for q in LIMB_PLACES {
             if !hand && q.0 == "fingers" { continue }
             let long: f32 = 0.0
-            for h in hinges { if h.place == q.0 && h.fold(at[h.mesh]) > 90.0 && !a.deep_inside(at[h.mesh][h.a.to_u64()].lerp(at[h.mesh][h.b.to_u64()], 0.5)) { long += at[h.mesh][h.a.to_u64()].distance(at[h.mesh][h.b.to_u64()]) } }
+            for h in hinges { if h.place == q.0 && !(h.pit && hangs) && h.fold(at[h.mesh]) > 90.0 && !a.deep_inside(at[h.mesh][h.a.to_u64()].lerp(at[h.mesh][h.b.to_u64()], 0.5)) { long += at[h.mesh][h.a.to_u64()].distance(at[h.mesh][h.b.to_u64()]) } }
             folds.note("${name} ${q.0}", pose.0, long * 1000.0 / (c.rig.hip_height / 0.93))
         }
     }
