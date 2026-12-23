@@ -1,0 +1,257 @@
+namespace art
+
+/// Writes `.aseprite` files, for tools that draw and for tests: chunk after chunk as the format has them.
+///
+/// ```
+/// let a = art.AseOut.new(16, 16)
+/// a.frame(100)
+/// a.layer("body", 0)
+/// a.picture(0, 0, 0, drawing)
+/// a.tag("run", 0, 0, 0, 0, "step@0")
+/// let file = a.done()
+/// ```
+pub struct AseOut {
+    w: i32
+    h: i32
+    /// Bits per pixel: 32, 16 or 8.
+    pub depth: u32 = 32
+    pub flags: u32 = 1
+    pub clear: u32 = 0
+    frames: Vec<(u32, u32, std.bytes.Bytes)> = []
+    tags: Vec<(str, u32, u32, u32, u32, str)> = []
+}
+pub fn AseOut.new(w: i32, h: i32) -> AseOut { AseOut { w, h } }
+/// Starts the next frame.
+pub fn AseOut.frame(mut a: AseOut, ms: u32) { a.frames.push((ms, 0, std.bytes.Bytes.new())) }
+fn AseOut.chunk(mut a: AseOut, kind: u32, b: std.bytes.Bytes) {
+    if a.frames.len() == 0 { a.frame(100) }
+    let i = a.frames.len() - 1
+    a.frames[i].1 += 1
+    a.frames[i].2.push_u32_le((b.len() + 6).to_u32())
+    a.frames[i].2.push_u16_le(kind.to_u16())
+    a.frames[i].2.push_bytes(b.view_of())
+}
+fn put_text(mut b: std.bytes.Bytes, t: str) {
+    b.push_u16_le(std.num.min(t.len(), 65535).to_u16())
+    b.push_str(t)
+}
+fn put_i16(mut b: std.bytes.Bytes, v: i32) { b.push_u16_le(((v.to_i64() + 65536) % 65536).to_u16()) }
+fn put_i32(mut b: std.bytes.Bytes, v: i32) { b.push_u32_le(((v.to_i64() + 4294967296) % 4294967296).to_u32()) }
+fn zeros(mut b: std.bytes.Bytes, n: u32) { for _ in 0..n { b.push_byte(0) } }
+/// A layer of pictures, `level` groups deep. Layers are numbered as they come, groups too.
+pub fn AseOut.layer(mut a: AseOut, name: str, level: u32) { a.layer_with(name, 1, 0, level, 0, 255, 0) }
+/// `flags`: 1 shown, 8 background. `kind`: 0 pictures, 1 a group, 2 tiles of the set `tiles`. `blend`: 0 normal, 1 multiply and so on.
+pub fn AseOut.layer_with(mut a: AseOut, name: str, flags: u32, kind: u32, level: u32, blend: u32, opacity: u32, tiles: u32) {
+    let b = std.bytes.Bytes.new()
+    for v in [flags, kind, level, 0, 0, blend] { b.push_u16_le(v.to_u16()) }
+    b.push_byte(opacity.to_u8())
+    zeros(mut b, 3)
+    put_text(mut b, name)
+    if kind == 2 { b.push_u32_le(tiles) }
+    a.chunk(0x2004, b)
+}
+/// A picture on a layer in the frame that was started last, its top left at `x`, `y`.
+pub fn AseOut.picture(mut a: AseOut, layer: u32, x: i32, y: i32, p: sprite.Art) { a.cel(layer, x, y, 255, 0, p.w, p.h, p.px) }
+/// The same with bytes as the file's depth has them, an opacity and a place in depth.
+pub fn AseOut.cel(mut a: AseOut, layer: u32, x: i32, y: i32, opacity: u32, z: i32, w: i32, h: i32, px: [u8]) {
+    let b = cel_head(layer, x, y, opacity, 2, z)
+    b.push_u16_le(w.to_u16())
+    b.push_u16_le(h.to_u16())
+    b.push_bytes(std.compress.deflate.deflate_zlib(px))
+    a.chunk(0x2005, b)
+}
+fn cel_head(layer: u32, x: i32, y: i32, opacity: u32, kind: u32, z: i32) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_u16_le(layer.to_u16())
+    put_i16(mut b, x)
+    put_i16(mut b, y)
+    b.push_byte(opacity.to_u8())
+    b.push_u16_le(kind.to_u16())
+    put_i16(mut b, z)
+    zeros(mut b, 5)
+    b
+}
+/// The picture this layer has in an earlier frame, once more.
+pub fn AseOut.link(mut a: AseOut, layer: u32, frame: u32) {
+    let b = cel_head(layer, 0, 0, 255, 1, 0)
+    b.push_u16_le(frame.to_u16())
+    a.chunk(0x2005, b)
+}
+/// Tiles by number, with 0x80000000 for left and right swapped, 0x40000000 for up and down, 0x20000000 for rows and columns.
+pub fn AseOut.tiles(mut a: AseOut, layer: u32, x: i32, y: i32, w: i32, h: i32, ids: [u32]) {
+    let b = cel_head(layer, x, y, 255, 3, 0)
+    b.push_u16_le(w.to_u16())
+    b.push_u16_le(h.to_u16())
+    b.push_u16_le(32)
+    for m in [0x1fffffffu32, 0x80000000, 0x40000000, 0x20000000] { b.push_u32_le(m) }
+    zeros(mut b, 10)
+    let raw = std.bytes.Bytes.new()
+    for i in ids { raw.push_u32_le(i) }
+    b.push_bytes(std.compress.deflate.deflate_zlib(raw.view_of()))
+    a.chunk(0x2005, b)
+}
+/// A set of tiles, one below the other; the first is the empty one.
+pub fn AseOut.tileset(mut a: AseOut, id: u32, name: str, w: i32, h: i32, count: u32, px: [u8]) {
+    let b = std.bytes.Bytes.new()
+    for v in [id, 6u32, count] { b.push_u32_le(v) }
+    b.push_u16_le(w.to_u16())
+    b.push_u16_le(h.to_u16())
+    b.push_u16_le(1)
+    zeros(mut b, 14)
+    put_text(mut b, name)
+    let z = std.compress.deflate.deflate_zlib(px)
+    b.push_u32_le(z.len().to_u32())
+    b.push_bytes(z)
+    a.chunk(0x2023, b)
+}
+/// Colours as 0xaabbggrr, from number 0.
+pub fn AseOut.palette(mut a: AseOut, colors: [u32]) {
+    let b = std.bytes.Bytes.new()
+    for v in [colors.len().to_u32(), 0u32, colors.len().to_u32() - 1, 0, 0] { b.push_u32_le(v) }
+    for c in colors {
+        b.push_u16_le(0)
+        b.push_u32_le(c)
+    }
+    a.chunk(0x2019, b)
+}
+/// Words on what was written last: on a picture they are events, on a slice its text.
+pub fn AseOut.note(mut a: AseOut, t: str) {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(1)
+    put_text(mut b, t)
+    a.chunk(0x2020, b)
+}
+/// Frames `from` to `to` under a name. `way`: 0 forward, 1 backward, 2 there and back, 3 back and there; `times` 0 for ever; `text` as in
+/// `once next=idle step@2`.
+pub fn AseOut.tag(mut a: AseOut, name: str, from: u32, to: u32, way: u32, times: u32, text: str) { a.tags.push((name.clone(), from, to, way, times, text.clone())) }
+/// A rectangle with a name; `nine` are the pixels that keep their size, `pivot` a point in it.
+pub fn AseOut.slice(mut a: AseOut, s: Slice) {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(1)
+    b.push_u32_le((if s.nine.is_some() { 1u32 } else { 0 }) | (if s.pivot.is_some() { 2 } else { 0 }))
+    b.push_u32_le(0)
+    put_text(mut b, s.name)
+    b.push_u32_le(s.from)
+    for v in [s.box.x, s.box.y, s.box.w, s.box.h] { put_i32(mut b, v.to_i32()) }
+    if s.nine is .Some(n) { for v in [n[0], n[1], s.box.w - n[0] - n[2], s.box.h - n[1] - n[3]] { put_i32(mut b, v.to_i32()) } }
+    if s.pivot is .Some(p) { for v in p { put_i32(mut b, v.to_i32()) } }
+    a.chunk(0x2022, b)
+}
+pub fn AseOut.done(mut a: AseOut) -> Vec<u8> {
+    if a.tags.len() > 0 {
+        let b = std.bytes.Bytes.new()
+        b.push_u16_le(a.tags.len().to_u16())
+        zeros(mut b, 8)
+        for t in a.tags {
+            b.push_u16_le(t.1.to_u16())
+            b.push_u16_le(t.2.to_u16())
+            b.push_byte(t.3.to_u8())
+            b.push_u16_le(t.4.to_u16())
+            zeros(mut b, 10)
+            put_text(mut b, t.0)
+        }
+        // Tags belong to the first frame.
+        let i = a.frames.len()
+        a.frame(0)
+        a.chunk(0x2018, b)
+        let words = [t.5.clone() for t in a.tags]
+        for w in words { a.note(w) }
+        let n = a.frames[i].1
+        let more = [x for x in a.frames[i].2.view_of()]
+        a.frames.truncate(i)
+        a.frames[0].1 += n
+        a.frames[0].2.push_bytes(more)
+        a.tags.clear()
+    }
+    let body = std.bytes.Bytes.new()
+    for f in a.frames {
+        body.push_u32_le((f.2.len() + 16).to_u32())
+        body.push_u16_le(0xf1fa)
+        body.push_u16_le(std.num.min(f.1, 65535).to_u16())
+        body.push_u16_le(f.0.to_u16())
+        body.push_u16_le(0)
+        body.push_u32_le(f.1)
+        body.push_bytes(f.2.view_of())
+    }
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le((body.len() + 128).to_u32())
+    for v in [0xa5e0u32, a.frames.len().to_u32(), a.w.to_u32(), a.h.to_u32(), a.depth] { b.push_u16_le(v.to_u16()) }
+    b.push_u32_le(a.flags)
+    b.push_u16_le(100)
+    b.push_u32_le(0)
+    b.push_u32_le(0)
+    b.push_byte(a.clear.to_u8())
+    zeros(mut b, 3)
+    b.push_u16_le(256)
+    b.push_byte(1)
+    b.push_byte(1)
+    zeros(mut b, 92)
+    b.push_bytes(body.view_of())
+    [x for x in b.view_of()]
+}
+
+/// Several sets in one sheet: its picture, and where every frame lies, as JSON that `read` and most programs understand.
+pub fn pack(sets: [Set], picture: str) -> (sprite.Art, str) fails { Error } {
+    let list: Vec<(u64, u64, u64)> = []
+    let area: u64 = 0
+    let wide: i32 = 1
+    for s in 0..sets.len() { for f in 0..sets[s].frames.len() {
+        let a = sets[s].frames[f].picture
+        if a.w > LARGEST || a.h > LARGEST { fail no("${sets[s].name}, picture ${sets[s].frames[f].name}: ${a.w} x ${a.h} pixels are too many for one sheet; $LARGEST x $LARGEST is the most") }
+        list.push(((65535 - a.h).to_u64(), s, f))
+        area += (a.w + 2).to_u64() * (a.h + 2).to_u64()
+        wide = std.num.max(wide, a.w + 2)
+    } }
+    list.sort_by({ a, b => if a.0 != b.0 { a.0.cmp(b.0) } else if a.1 != b.1 { a.1.cmp(b.1) } else { a.2.cmp(b.2) } })
+    let w: i32 = 64
+    while w < 2048 && (w < wide || w.to_u64() * w.to_u64() < area + area / 8) { w *= 2 }
+    let (x, y, row): (i32, i32, i32) = (0, 0, 0)
+    let at: Vec<(i32, i32)> = []
+    for q in list {
+        let a = sets[q.1].frames[q.2].picture
+        if x + a.w + 2 > w {
+            x = 0
+            y += row
+            row = 0
+        }
+        at.push((x + 1, y + 1))
+        x += a.w + 2
+        row = std.num.max(row, a.h + 2)
+    }
+    let h = y + row
+    if h > 16384 { fail no("all pictures together need a sheet of $w x $h; pack fewer into one") }
+    let out = sprite.Art.new(w, std.num.max(h, 1))
+    let j = std.bytes.Bytes.new()
+    j.push_str("{ \"frames\": {")
+    for i in 0..list.len() {
+        let (s, f) = (list[i].1, list[i].2)
+        let q = sets[s].frames[f]
+        let (px, py) = at[i]
+        for v in 0..q.picture.h { for u in 0..q.picture.w {
+            let (to, from) = ((((py + v) * w + px + u) * 4).to_u64(), ((v * q.picture.w + u) * 4).to_u64())
+            for c in 0..4u64 { out.px[to + c] = q.picture.px[from + c] }
+        } }
+        j.push_str(if i > 0 { ",\n" } else { "\n" })
+        let cut = q.picture.w != q.w || q.picture.h != q.h
+        j.push_str("  ${std.json.encode<str>(frame_name(sets, s, f))}: { \"frame\": { \"x\": $px, \"y\": $py, \"w\": ${std.num.max(q.picture.w, 1)}, \"h\": ${std.num.max(q.picture.h, 1)} }, \"rotated\": false, \"trimmed\": $cut, \"spriteSourceSize\": { \"x\": ${q.x}, \"y\": ${q.y}, \"w\": ${q.picture.w}, \"h\": ${q.picture.h} }, \"sourceSize\": { \"w\": ${q.w}, \"h\": ${q.h} }, \"duration\": ${(q.seconds * 1000.0).round().to_u32()}, \"pivot\": { \"x\": ${q.px / std.num.max(q.w, 1).to_f32()}, \"y\": ${q.py / std.num.max(q.h, 1).to_f32()} } }")
+    }
+    j.push_str("\n}, \"animations\": {")
+    let first = true
+    for s in 0..sets.len() { for c in sets[s].clips {
+        if c.name == "all" && c.poses.len() < 2 { continue }
+        j.push_str(if first { "\n" } else { ",\n" })
+        first = false
+        let names = [std.json.encode<str>(frame_name(sets, s, p.to_u64())) for p in c.poses]
+        j.push_str("  ${std.json.encode<str>(if sets.len() > 1 { "${sets[s].name}/${c.name}" } else { c.name.clone() })}: [${std.text.join(names, ", ")}]")
+    } }
+    j.push_str("\n}, \"meta\": { \"image\": ${std.json.encode<str>(picture.clone())}, \"size\": { \"w\": $w, \"h\": ${out.h} }, \"scale\": \"1\" } }\n")
+    (out, j.to_str() catch { _ => fail no("a name is not text") })
+}
+fn frame_name(sets: [Set], s: u64, f: u64) -> str {
+    let n = sets[s].frames[f].name
+    if sets.len() == 1 { n.clone() } else if sets[s].frames.len() == 1 { sets[s].name.clone() } else { "${sets[s].name}/$n" }
+}
+/// A picture as a PNG file.
+pub fn png(a: sprite.Art) -> Vec<u8> fails { Error } {
+    image.png_encode(image.Image { w: a.w.to_u32(), h: a.h.to_u32(), pixels: a.px.clone() }) catch { _ => fail no("a picture of ${a.w} x ${a.h} cannot be written") }
+}

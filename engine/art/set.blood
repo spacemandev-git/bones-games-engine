@@ -1,0 +1,218 @@
+namespace art
+
+/// Why a file was refused, in a sentence that says what to change.
+@derive(Eq) pub struct Error { pub message: str }
+/// A file with its path. Files that name others name them from their own folder: `maps/village.tmx` finds `../tiles/ground.png` as `tiles/ground.png`.
+pub struct File { pub name: str, pub bytes: Vec<u8> }
+
+/// One picture of a set, cut down to what can be seen of it.
+pub struct Frame {
+    pub name: str
+    pub picture: sprite.Art
+    /// Where the kept part lies in the whole frame, and how large that is, in pixels.
+    pub x: i32 = 0
+    pub y: i32 = 0
+    pub w: i32
+    pub h: i32
+    /// The point that stands at the sprite's place, in pixels of the whole frame.
+    pub px: f32
+    pub py: f32
+    pub seconds: f32 = 0.1
+}
+/// A named rectangle in the frames, from one frame on until the next of the same name.
+pub struct Slice {
+    pub name: str
+    pub from: u32 = 0
+    pub box: ui.Rect
+    /// Nine-slice: how many pixels at the left, top, right and bottom keep their size.
+    pub nine: Option<[f32; 4]> = Option.None
+    /// A point of its own, from the top left of the box.
+    pub pivot: Option<[f32; 2]> = Option.None
+    pub text: str = ""
+}
+/// What a file of pictures holds.
+pub struct Set {
+    pub name: str
+    /// Size of the whole canvas or of one frame.
+    pub w: i32 = 0
+    pub h: i32 = 0
+    pub frames: Vec<Frame> = []
+    pub clips: Vec<sprite.Clip> = []
+    pub slices: Vec<Slice> = []
+    pub layers: Vec<str> = []
+    /// What was guessed or left out, in sentences.
+    pub notes: Vec<str> = []
+}
+/// How to read. The defaults suit most files.
+pub struct Options {
+    /// Files the main one names, see `depends`.
+    pub files: Vec<File> = []
+    /// Size of one picture in a sheet. 0: from the file's name (`hero_32x48.png`, `walk_strip8.png`) or guessed from empty rows and columns.
+    pub w: i32 = 0
+    pub h: i32 = 0
+    /// Pixels between the pictures of a sheet, and around all of them.
+    pub gap: i32 = 0
+    pub margin: i32 = 0
+    /// The picture is one picture, whatever it looks like.
+    pub whole: bool = false
+    /// The point that stands at the sprite's place when the file has none, as parts of the frame.
+    pub pivot_x: f32 = 0.5
+    pub pivot_y: f32 = 1.0
+    /// Only these layers or groups of an Aseprite file, also hidden ones. Empty: all that are visible.
+    pub only: Vec<str> = []
+    pub without: Vec<str> = []
+    /// Each layer as a frame of its own, named after it, from the first frame of the file.
+    pub split: bool = false
+    /// The colours were already multiplied by alpha.
+    pub premultiplied: bool = false
+    /// The most pixels that are unpacked, all frames together.
+    pub max_pixels: u64 = 67_108_864
+}
+fn no(message: str) -> Error { Error { message: message.clone() } }
+
+/// Reads a set of pictures: PNG, JPEG, WebP, GIF, BMP and QOI, `.ase` and `.aseprite`, sheets with `.json`, `.atlas` text and `.clips`.
+/// `name` is the path of the file; its ending does not matter where the content says what it is.
+pub fn read(name: str, bytes: [u8], o: Options) -> Set fails { Error } {
+    let s = match kind_of(name, bytes) {
+        .Picture => read_picture(name, bytes, o)?
+        .Ase => read_ase(name, bytes, o)?
+        .Sheet => read_sheet(name, bytes, o)?
+        .Atlas => read_atlas(name, bytes, o)?
+        .Clips => read_clips(name, bytes, o)?
+        .Map => fail no("$name is a map; read it with art.read_map")
+        .Unknown => fail no("$name is none of the files that can be read: png, jpg, webp, gif, bmp, qoi, ase, aseprite, json, atlas, clips")
+    }
+    if s.frames.len() == 0 { fail no("$name holds no pictures") }
+    s.name = stem(name)
+    if s.clips.len() == 0 {
+        s.by_names()
+        if s.clips.len() == 0 { s.clips.push(sprite.Clip { name: "all", poses: [i.to_u32() for i in 0..s.frames.len()] }) }
+    }
+    s
+}
+@derive(Copy, Eq) enum Sort { Picture, Ase, Sheet, Atlas, Clips, Map, Unknown }
+fn kind_of(name: str, b: [u8]) -> Sort {
+    if b.len() >= 6 && b[4] == 0xe0 && b[5] == 0xa5 { return .Ase }
+    let low = std.text.ascii_lower_str(name)
+    for e in [".tmx", ".tmj", ".tsx", ".tsj"] { if low.ends_with(e) { return .Map } }
+    if low.ends_with(".clips") { return .Clips }
+    if low.ends_with(".atlas") || low.ends_with(".atlas.txt") { return .Atlas }
+    if low.ends_with(".json") {
+        let t = std.text.from_utf8_slice(b) ?? ""
+        return if t.contains("\"tilesets\"") && t.contains("\"tilewidth\"") { .Map } else { .Sheet }
+    }
+    if low.ends_with(".ase") || low.ends_with(".aseprite") { return .Ase }
+    for e in [".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".qoi"] { if low.ends_with(e) { return .Picture } }
+    let _ = image.inspect(b, image.Caps {}) catch { _ => return .Unknown }
+    .Picture
+}
+/// The files that a file names: the picture of a sheet, the tile sets of a map. Read them, then pass them on as `Options.files`; ask again
+/// for each of them, since a tile set names its picture. Paths start where `name` does.
+pub fn depends(name: str, bytes: [u8]) -> Vec<str> {
+    let raw = match kind_of(name, bytes) {
+        .Sheet => sheet_depends(bytes)
+        .Atlas => atlas_depends(bytes)
+        .Clips => clips_depends(bytes)
+        .Map => map_depends(name, bytes)
+        _ => []
+    }
+    let out: Vec<str> = []
+    for r in raw {
+        let p = beside(name, r)
+        if !r.is_empty() && !out.contains(p) { out.push(p) }
+    }
+    out
+}
+/// The path of a file that `from` names as `path`: `a/b.tmx` and `../c.png` give `c.png`.
+fn beside(from: str, path: str) -> str {
+    let p = path.replace("\\", "/")
+    let parts: Vec<str> = []
+    let full = if p.starts_with("/") || p.contains(":") { p } else {
+        let f = folder(from)
+        if f.is_empty() { p } else { "$f/$p" }
+    }
+    for k in full.split("/") {
+        if k == "." || k.is_empty() && parts.len() > 0 { continue }
+        if k == ".." && parts.len() > 0 && parts[parts.len() - 1] != ".." {
+            parts.truncate(parts.len() - 1)
+            continue
+        }
+        parts.push(k.clone())
+    }
+    std.text.join(parts, "/")
+}
+fn folder(name: str) -> str {
+    let parts = name.split("/")
+    if parts.len() < 2 { return "" }
+    parts.truncate(parts.len() - 1)
+    std.text.join(parts, "/")
+}
+/// `art/hero_32x32.png` is `hero_32x32`.
+fn stem(name: str) -> str {
+    let parts = name.split("/")
+    let last = parts[parts.len() - 1].clone()
+    let b = std.bytes.of_str(last)
+    let i = b.len()
+    while i > 1 {
+        i -= 1
+        if b[i] == '.' { return last[0..i].clone() }
+    }
+    last
+}
+fn find_file(files: [File], name: str) -> Option<u64> {
+    for i in 0..files.len() { if files[i].name == name { return .Some(i) } }
+    // The same file under another folder, for callers that pass plain names.
+    let want = name.split("/")
+    for i in 0..files.len() {
+        let have = files[i].name.split("/")
+        if have[have.len() - 1] == want[want.len() - 1] { return .Some(i) }
+    }
+    .None
+}
+pub fn Set.find(s: Set, name: str) -> Option<u64> {
+    for i in 0..s.frames.len() { if s.frames[i].name == name { return .Some(i) } }
+    .None
+}
+fn Set.note(mut s: Set, t: str) { if s.notes.len() < 100 && !s.notes.contains(t) { s.notes.push(t.clone()) } }
+
+/// Makes clips of frames whose names differ only in a number at the end: `run_01.png`, `run_02.png` are `run`.
+fn Set.by_names(mut s: Set) {
+    let clips: Vec<sprite.Clip> = []
+    let found: std.Map<str, u64> = std.Map.new()
+    let order: Vec<Vec<u64>> = []
+    for i in 0..s.frames.len() {
+        let (name, number) = numbered(s.frames[i].name)
+        let .Some(n) = number else { continue }
+        if name.is_empty() { continue }
+        let k = if found.lookup(name) is .Some(k) { k } else {
+            found.insert(name.clone(), clips.len())
+            clips.push(sprite.Clip { name, poses: [] })
+            order.push([])
+            clips.len() - 1
+        }
+        order[k].push(std.num.min(n, 0xffffffff) << 32 | i)
+    }
+    for k in 0..clips.len() {
+        order[k].sort()
+        clips[k].poses = [(v & 0xffffffff).to_u32() for v in order[k]]
+    }
+    clips.retain({ c => c.poses.len() > 1 })
+    s.clips = clips
+}
+/// `walk/run_03.png` is `walk/run` and 3; `run (3)` is `run` and 3.
+fn numbered(name: str) -> (str, Option<u64>) {
+    let b = std.bytes.of_str(name)
+    let end = b.len()
+    for e in [".png", ".aseprite", ".ase", ".jpg", ".webp", ".gif"] { if std.text.ascii_lower_str(name).ends_with(e) { end = b.len() - e.len() } }
+    if end > 0 && b[end - 1] == ')' { end -= 1 }
+    let i = end
+    let (n, place): (u64, u64) = (0, 1)
+    while i > 0 && b[i - 1] >= '0' && b[i - 1] <= '9' {
+        i -= 1
+        if place < 1_000_000_000 { n += (b[i] - '0').to_u64() * place }
+        place = std.num.min(place * 10, 1_000_000_000)
+    }
+    if i == end { return (name.clone(), .None) }
+    while i > 0 && (b[i - 1] == '_' || b[i - 1] == '-' || b[i - 1] == ' ' || b[i - 1] == '.' || b[i - 1] == '(' || b[i - 1] == '#') { i -= 1 }
+    (name[0..i].clone(), .Some(n))
+}

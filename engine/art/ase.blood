@@ -1,0 +1,563 @@
+namespace art
+
+/// Reads little-endian numbers one after another and never past the end.
+struct Cur { at: u64 = 0, end: u64 }
+fn Cur.need(c: Cur, n: u64, what: str) -> u64 fails { Error } {
+    if n > c.end - c.at { fail no("the file ends at byte ${c.end}, inside $what; it is cut short") }
+    c.at
+}
+fn Cur.u8(mut c: Cur, b: [u8]) -> u32 fails { Error } {
+    let at = c.need(1, "a number")?
+    c.at += 1
+    b[at].to_u32()
+}
+fn Cur.u16(mut c: Cur, b: [u8]) -> u32 fails { Error } {
+    let at = c.need(2, "a number")?
+    c.at += 2
+    b[at].to_u32() | b[at + 1].to_u32() << 8
+}
+fn Cur.i16(mut c: Cur, b: [u8]) -> i32 fails { Error } {
+    let v = c.u16(b)?.to_i32()
+    if v >= 32768 { v - 65536 } else { v }
+}
+fn Cur.u32(mut c: Cur, b: [u8]) -> u32 fails { Error } {
+    let at = c.need(4, "a number")?
+    c.at += 4
+    std.bytes.load_u32_le(b, at)
+}
+fn Cur.i32(mut c: Cur, b: [u8]) -> i32 fails { Error } {
+    let v = c.u32(b)?
+    if v >= 0x80000000 { (v.to_i64() - 4294967296).to_i32() } else { v.to_i32() }
+}
+fn Cur.skip(mut c: Cur, n: u64) fails { Error } {
+    let _ = c.need(n, "a block")?
+    c.at += n
+}
+fn Cur.text(mut c: Cur, b: [u8]) -> str fails { Error } {
+    let n = c.u16(b)?.to_u64()
+    let at = c.need(n, "a name")?
+    c.at += n
+    std.text.from_utf8_slice(b[at..at + n]) ?? "?"
+}
+
+struct AseLayer { name: str, shown: bool, group: bool, background: bool, reference: bool, level: u32, parent: Option<u64>, blend: u32, opacity: u32, tiles: Option<u64> }
+struct AseCel { layer: u64, x: i32, y: i32, opacity: u32, z: i32, w: i32 = 0, h: i32 = 0, link: Option<u64> = Option.None, px: Vec<u8> = [], map: Vec<u32> = [], masks: [u32; 4] = [0, 0, 0, 0] }
+struct AseFrame { cels: Vec<AseCel> = [], ms: u32, palette: u64 = 0 }
+struct AseTag { from: u64, to: u64, way: u32, times: u32, name: str, text: str = "" }
+struct AseTiles { id: u32, w: i32, h: i32, count: u32, px: Vec<u8> = [] }
+struct Ase {
+    name: str
+    w: i32
+    h: i32
+    /// Bytes per pixel: 4 colours, 2 grey, 1 a palette.
+    depth: u64
+    clear: u32
+    layer_opacity: bool
+    group_blend: bool
+    layers: Vec<AseLayer> = []
+    frames: Vec<AseFrame> = []
+    tags: Vec<AseTag> = []
+    slices: Vec<Slice> = []
+    tilesets: Vec<AseTiles> = []
+    palettes: Vec<Vec<u32>> = []
+    /// Words written on cels, with their frame.
+    cues: Vec<(u64, str)> = []
+    notes: Vec<str> = []
+    left: u64
+}
+/// What a user data block belongs to: the block before it.
+enum Owner { None, Layer, Cel { frame: u64 }, Slice { from: u64 }, Tag { next: u64 } }
+
+fn ase_open(name: str, b: [u8], max_pixels: u64) -> Ase fails { Error } {
+    if b.len() < 128 || b[4] != 0xe0 || b[5] != 0xa5 { fail no("$name is not an Aseprite file; its first bytes are wrong or missing") }
+    let c = Cur { at: 6, end: b.len() }
+    let count = c.u16(b)?.to_u64()
+    let (w, h) = (c.u16(b)?.to_i32(), c.u16(b)?.to_i32())
+    let bits = c.u16(b)?
+    let flags = c.u32(b)?
+    let speed = c.u16(b)?
+    c.skip(8)?
+    let clear = c.u8(b)?
+    let depth: u64 = match bits {
+        32 => 4
+        16 => 2
+        8 => 1
+        _ => fail no("$name has $bits bits per pixel; Aseprite files have 32, 16 or 8")
+    }
+    if w < 1 || h < 1 { fail no("$name has an empty canvas of $w x $h") }
+    if count == 0 { fail no("$name has no frames") }
+    if w.to_u64() * h.to_u64() > max_pixels { fail no("$name has a canvas of $w x $h, too large to read") }
+    let a = Ase { name: name.clone(), w, h, depth, clear, layer_opacity: flags & 1 != 0, group_blend: flags & 2 != 0, left: max_pixels }
+    a.palettes.push([0xff000000u32 | (i * 0x010101) for i in 0..256u32])
+    c.at = 128
+    for f in 0..count {
+        if c.at + 16 > b.len() {
+            if f == 0 { fail no("$name ends before its first frame; it is cut short") }
+            a.notes.push("$name says it has $count frames but ends after $f; it was cut short")
+            break
+        }
+        a.frame(b, mut c, f, speed)?
+    }
+    for t in a.tags { if t.to >= a.frames.len() || t.from > t.to { a.notes.push("tag ${t.name} covers frames ${t.from} to ${t.to}, but there are only ${a.frames.len()}; what lies outside is left out") } }
+    a
+}
+fn Ase.frame(mut a: Ase, b: [u8], mut c: Cur, f: u64, speed: u32) fails { Error } {
+    let from = c.at
+    let size = c.u32(b)?.to_u64()
+    let magic = c.u16(b)?
+    let old = c.u16(b)?
+    let ms = c.u16(b)?
+    c.skip(2)?
+    let chunks = c.u32(b)?
+    if chunks == 0 { chunks = old }
+    if magic != 0xf1fa || size < 16 { fail no("${a.name}: frame $f does not start where it should, at byte $from; the file is broken") }
+    let end = std.num.min(from + size, b.len())
+    a.frames.push(AseFrame { ms: if ms > 0 { ms } else if speed > 0 { speed } else { 100 }, palette: a.palettes.len() - 1 })
+    let owner = Owner.None
+    let modern = false
+    for _ in 0..chunks {
+        if c.at + 6 > end { break }
+        let at = c.at
+        let n = c.u32(b)?.to_u64()
+        let kind = c.u16(b)?
+        if n < 6 || at + n > end { fail no("${a.name}: a block at byte $at says it has $n bytes, more than its frame; the file is cut short or broken") }
+        let p = Cur { at: at + 6, end: at + n }
+        match kind {
+            0x2004 => {
+                a.layer(b, mut p)?
+                owner = .Layer
+            }
+            0x2005 => {
+                a.cel(b, mut p, f)?
+                owner = .Cel { frame: f }
+            }
+            0x2019 => {
+                a.palette(b, mut p, f)?
+                modern = true
+                owner = .None
+            }
+            0x0004 | 0x0011 => if !modern && a.palettes.len() == 1 { a.old_palette(b, mut p, f, kind == 0x0011)? }
+            0x2018 => {
+                owner = .Tag { next: a.tags.len() }
+                let count = p.u16(b)?
+                p.skip(8)?
+                for _ in 0..count {
+                    let (from, to) = (p.u16(b)?.to_u64(), p.u16(b)?.to_u64())
+                    let (way, times) = (p.u8(b)?, p.u16(b)?)
+                    p.skip(10)?
+                    a.tags.push(AseTag { from, to, way, times, name: p.text(b)? })
+                }
+            }
+            0x2020 => {
+                let flags = p.u32(b)?
+                let text = if flags & 1 != 0 { p.text(b)? } else { "" }
+                match owner {
+                    .Cel { frame } => if !text.is_empty() { a.cues.push((frame, text)) }
+                    .Slice { from } => for i in from..a.slices.len() { a.slices[i].text = text.clone() }
+                    .Tag { next } => {
+                        if next < a.tags.len() { a.tags[next].text = text }
+                        owner = .Tag { next: next + 1 }
+                    }
+                    _ => {}
+                }
+            }
+            0x2022 => {
+                owner = .Slice { from: a.slices.len() }
+                a.slice(b, mut p)?
+            }
+            0x2023 => {
+                owner = .None
+                a.tileset(b, mut p)?
+            }
+            _ => {}
+        }
+        c.at = at + n
+    }
+    c.at = end
+}
+fn Ase.layer(mut a: Ase, b: [u8], mut p: Cur) fails { Error } {
+    let flags = p.u16(b)?
+    let kind = p.u16(b)?
+    let level = p.u16(b)?
+    p.skip(4)?
+    let blend = p.u16(b)?
+    let opacity = p.u8(b)?
+    p.skip(3)?
+    let name = p.text(b)?
+    let parent: Option<u64> = .None
+    let i = a.layers.len()
+    while level > 0 && i > 0 {
+        i -= 1
+        if a.layers[i].level < level {
+            if a.layers[i].group { parent = .Some(i) }
+            break
+        }
+    }
+    if level > 64 { fail no("${a.name}: layer $name lies $level groups deep; 64 are the most") }
+    let tiles: Option<u64> = if kind == 2 { .Some(p.u32(b)?.to_u64()) } else { .None }
+    if blend > 18 { a.notes.push("layer $name has a blend mode that is not known ($blend); it is drawn as normal") }
+    a.layers.push(AseLayer { name, shown: flags & 1 != 0, group: kind == 1, background: flags & 8 != 0, reference: flags & 64 != 0, level, parent, blend, opacity: if a.layer_opacity && kind != 1 || a.group_blend && kind == 1 { opacity } else { 255 }, tiles })
+    if a.layers.len() > 4096 { fail no("${a.name} has more than 4096 layers") }
+}
+/// Takes from what may still be unpacked.
+fn Ase.spend(mut a: Ase, pixels: u64) fails { Error } {
+    if pixels > a.left { fail no("${a.name} unpacks to more pixels than may be read; make it smaller or read it with a larger max_pixels") }
+    a.left -= pixels
+}
+fn Ase.cel(mut a: Ase, b: [u8], mut p: Cur, f: u64) fails { Error } {
+    let layer = p.u16(b)?.to_u64()
+    let (x, y) = (p.i16(b)?, p.i16(b)?)
+    let opacity = p.u8(b)?
+    let kind = p.u16(b)?
+    let z = p.i16(b)?
+    p.skip(5)?
+    if layer >= a.layers.len() { fail no("${a.name}: a picture in frame $f belongs to layer $layer, which does not exist") }
+    let cel = AseCel { layer, x, y, opacity, z }
+    match kind {
+        0 | 2 => {
+            cel.w = p.u16(b)?.to_i32()
+            cel.h = p.u16(b)?.to_i32()
+            let n = cel.w.to_u64() * cel.h.to_u64()
+            a.spend(n)?
+            cel.px = if kind == 0 {
+                let at = p.need(n * a.depth, "a picture")?
+                [v for v in b[at..at + n * a.depth]]
+            } else { unzip(b[p.at..p.end], n * a.depth, "${a.name}: a picture in frame $f")? }
+        }
+        1 => cel.link = .Some(p.u16(b)?.to_u64())
+        3 => {
+            cel.w = p.u16(b)?.to_i32()
+            cel.h = p.u16(b)?.to_i32()
+            if p.u16(b)? != 32 { fail no("${a.name}: a tile map in frame $f does not have 32 bits per tile") }
+            for i in 0..4u64 { cel.masks[i] = p.u32(b)? }
+            p.skip(10)?
+            let n = cel.w.to_u64() * cel.h.to_u64()
+            a.spend(n)?
+            let raw = unzip(b[p.at..p.end], n * 4, "${a.name}: a tile map in frame $f")?
+            cel.map = [std.bytes.load_u32_le(raw, i * 4) for i in 0..n]
+        }
+        _ => {
+            a.notes.push("a picture in frame $f has a form that is not known ($kind); it was left out")
+            return
+        }
+    }
+    a.frames[f].cels.push(cel)
+}
+/// Unpacks exactly `n` bytes.
+fn unzip(b: [u8], n: u64, what: str) -> Vec<u8> fails { Error } {
+    let out = std.compress.deflate.inflate_zlib(b, std.compress.deflate.Options { max_out: n }) catch { _ => fail no("$what is broken: its packed bytes cannot be read; save the file again") }
+    if out.len() != n { fail no("$what is broken: ${out.len()} bytes instead of $n") }
+    out
+}
+fn Ase.palette(mut a: Ase, b: [u8], mut p: Cur, f: u64) fails { Error } {
+    let size = p.u32(b)?.to_u64()
+    let (first, last) = (p.u32(b)?.to_u64(), p.u32(b)?.to_u64())
+    p.skip(8)?
+    let now: Vec<u32> = [c for c in a.palettes[a.palettes.len() - 1]]
+    // 256 colours are the most a pixel can name.
+    if last < first || first > 255 { return }
+    for i in first..=std.num.min(last, 65535) {
+        let flags = p.u16(b)?
+        let c = p.u32(b)?
+        if i < 256 { now[i] = c }
+        if flags & 1 != 0 { let _ = p.text(b)? }
+    }
+    if size < 256 { for i in size..256u64 { now[i] = 0 } }
+    a.change(f, now)?
+}
+fn Ase.old_palette(mut a: Ase, b: [u8], mut p: Cur, f: u64, short: bool) fails { Error } {
+    let now: Vec<u32> = [c for c in a.palettes[a.palettes.len() - 1]]
+    let at: u64 = 0
+    for _ in 0..p.u16(b)? {
+        at += p.u8(b)?.to_u64()
+        let n = p.u8(b)?
+        for _ in 0..(if n == 0 { 256 } else { n }) {
+            let c = 0xff000000u32
+            for k in 0..3u32 {
+                let v = p.u8(b)?
+                c |= (if short { std.num.min(v, 63) * 255 / 63 } else { v }) << (k * 8)
+            }
+            if at < 256 { now[at] = c }
+            at += 1
+        }
+    }
+    a.change(f, now)?
+}
+fn Ase.change(mut a: Ase, f: u64, move now: Vec<u32>) fails { Error } {
+    a.spend(256)?
+    a.palettes.push(now)
+    a.frames[f].palette = a.palettes.len() - 1
+}
+fn Ase.slice(mut a: Ase, b: [u8], mut p: Cur) fails { Error } {
+    let keys = p.u32(b)?
+    let flags = p.u32(b)?
+    p.skip(4)?
+    let name = p.text(b)?
+    for _ in 0..keys {
+        // Each key takes bytes, so a wrong number ends at the end of the block.
+        let from = p.u32(b)?
+        let (x, y) = (p.i32(b)?.to_f32(), p.i32(b)?.to_f32())
+        let (w, h) = (p.u32(b)?.to_f32(), p.u32(b)?.to_f32())
+        let s = Slice { name: name.clone(), from, box: ui.rect(x, y, w, h) }
+        if flags & 1 != 0 {
+            let (cx, cy) = (p.i32(b)?.to_f32(), p.i32(b)?.to_f32())
+            let (cw, ch) = (p.u32(b)?.to_f32(), p.u32(b)?.to_f32())
+            s.nine = .Some([cx, cy, std.f32.max(w - cx - cw, 0.0), std.f32.max(h - cy - ch, 0.0)])
+        }
+        if flags & 2 != 0 { s.pivot = .Some([p.i32(b)?.to_f32(), p.i32(b)?.to_f32()]) }
+        a.slices.push(s)
+    }
+}
+fn Ase.tileset(mut a: Ase, b: [u8], mut p: Cur) fails { Error } {
+    let id = p.u32(b)?
+    let flags = p.u32(b)?
+    let count = p.u32(b)?
+    let (w, h) = (p.u16(b)?.to_i32(), p.u16(b)?.to_i32())
+    p.skip(16)?
+    let name = p.text(b)?
+    let t = AseTiles { id, w, h, count }
+    if flags & 1 != 0 {
+        p.skip(8)?
+        if flags & 2 == 0 { a.notes.push("tile set $name lies in another file; its tiles are not drawn. Embed it in Aseprite") }
+    }
+    if flags & 2 != 0 {
+        let size = p.u32(b)?.to_u64()
+        let at = p.need(size, "a tile set")?
+        if w < 1 || h < 1 { fail no("${a.name}: tile set $name has tiles of $w x $h") }
+        let one = w.to_u64() * h.to_u64()
+        if count.to_u64() > a.left / one { a.spend(a.left + 1)? }
+        let n = one * count.to_u64()
+        a.spend(n)?
+        t.px = unzip(b[at..at + size], n * a.depth, "${a.name}: tile set $name")?
+    }
+    a.tilesets.push(t)
+}
+
+/// The colour of a stored pixel.
+fn Ase.color(a: Ase, px: [u8], i: u64, palette: [u32], solid: bool) -> u32 {
+    match a.depth {
+        4 => std.bytes.load_u32_le(px, i * 4)
+        2 => px[i * 2].to_u32() * 0x010101 | px[i * 2 + 1].to_u32() << 24
+        _ => {
+            let k = px[i].to_u32()
+            if k == a.clear && !solid { 0 } else { palette[k.to_u64()] }
+        }
+    }
+}
+/// Whether a layer is drawn, with all its groups.
+fn Ase.wanted(a: Ase, layer: u64, o: Options) -> bool {
+    let named = o.only.len() == 0
+    let shown = true
+    let at: Option<u64> = .Some(layer)
+    while at is .Some(i) {
+        let l = a.layers[i]
+        if o.without.contains(l.name) || l.reference { return false }
+        if o.only.contains(l.name) { named = true }
+        if !l.shown { shown = false }
+        at = l.parent
+    }
+    named && (shown || o.only.len() > 0)
+}
+/// Whether a group must be drawn on its own before it is laid over the rest.
+fn Ase.apart(a: Ase, layer: u64) -> bool { a.group_blend && (a.layers[layer].blend != 0 || a.layers[layer].opacity < 255) }
+/// The nearest group around a layer that is drawn on its own.
+fn Ase.home(a: Ase, layer: u64) -> Option<u64> {
+    let at = a.layers[layer].parent
+    while at is .Some(i) {
+        if a.apart(i) { return .Some(i) }
+        at = a.layers[i].parent
+    }
+    .None
+}
+@derive(Copy) struct Part { order: i64, z: i32, layer: u64, cel: Option<u64> }
+/// Draws the layers inside `group` (or all) of a frame.
+fn Ase.compose(mut a: Ase, f: u64, group: Option<u64>, layers: [bool], mut out: sprite.Art) fails { Error } {
+    a.spend(out.w.to_u64() * out.h.to_u64())?
+    let parts: Vec<Part> = []
+    for i in 0..a.frames[f].cels.len() {
+        let c = a.frames[f].cels[i]
+        if layers[c.layer] && a.home(c.layer) == group { parts.push(Part { order: c.layer.to_i64() + c.z.to_i64(), z: c.z, layer: c.layer, cel: .Some(i) }) }
+    }
+    for i in 0..a.layers.len() { if a.layers[i].group && a.apart(i) && a.home(i) == group { parts.push(Part { order: i.to_i64(), z: 0, layer: i, cel: .None }) } }
+    parts.sort_by({ p, q => if p.order != q.order { p.order.cmp(q.order) } else if p.z != q.z { p.z.cmp(q.z) } else { p.layer.cmp(q.layer) } })
+    for p in parts {
+        let (blend, opacity) = (a.layers[p.layer].blend, a.layers[p.layer].opacity)
+        if p.cel is .Some(i) {
+            a.paint(f, i, blend, opacity, mut out)?
+            continue
+        }
+        let any = false
+        for c in a.frames[f].cels { if layers[c.layer] && a.inside(c.layer, p.layer) { any = true } }
+        if !any || opacity == 0 { continue }
+        let own = sprite.Art.new(out.w, out.h)
+        a.compose(f, .Some(p.layer), layers, mut own)?
+        for k in 0..own.px.len() / 4 { lay(mut out, k, std.bytes.load_u32_le(own.px, k * 4), opacity, blend) }
+    }
+}
+fn Ase.inside(a: Ase, layer: u64, group: u64) -> bool {
+    let at = a.layers[layer].parent
+    while at is .Some(i) {
+        if i == group { return true }
+        at = a.layers[i].parent
+    }
+    false
+}
+fn Ase.paint(mut a: Ase, f: u64, cel: u64, blend: u32, opacity: u32, mut out: sprite.Art) fails { Error } {
+    let c = a.frames[f].cels[cel]
+    let (cx, cy, cz, layer) = (c.x, c.y, times255(c.opacity, opacity), c.layer)
+    // A linked picture shows the one of another frame. A link to a link is not written by anyone, so one step is enough.
+    let (g, k) = if c.link is .Some(to) {
+        let at: Option<u64> = .None
+        if to < a.frames.len() { for i in 0..a.frames[to].cels.len() { if a.frames[to].cels[i].layer == layer && a.frames[to].cels[i].link is .None { at = .Some(i) } } }
+        let .Some(i) = at else { return }
+        // The place is that of the picture it links to.
+        cx = a.frames[to].cels[i].x
+        cy = a.frames[to].cels[i].y
+        (to, i)
+    } else { (f, cel) }
+    let s = a.frames[g].cels[k]
+    if cz == 0 { return }
+    let palette = a.palettes[a.frames[f].palette]
+    let solid = a.layers[layer].background
+    if s.map.len() == 0 {
+        for y in std.num.max(-cy, 0)..std.num.min(s.h, out.h - cy) { for x in std.num.max(-cx, 0)..std.num.min(s.w, out.w - cx) {
+            let v = a.color(s.px, (y * s.w + x).to_u64(), palette, solid)
+            if v >> 24 > 0 { lay(mut out, ((cy + y) * out.w + cx + x).to_u64(), v, cz, blend) }
+        } }
+        return
+    }
+    let .Some(id) = a.layers[layer].tiles else { return }
+    let set: Option<u64> = .None
+    for i in 0..a.tilesets.len() { if a.tilesets[i].id.to_u64() == id { set = .Some(i) } }
+    let .Some(i) = set else { return }
+    let t = a.tilesets[i]
+    if t.px.len() == 0 { return }
+    for ty in 0..s.h { for tx in 0..s.w {
+        let v = s.map[(ty * s.w + tx).to_u64()]
+        let n = v & s.masks[0]
+        // Tile 0 is the empty one.
+        if n == 0 || n >= t.count { continue }
+        let (ox, oy) = (cx.to_i64() + tx.to_i64() * t.w.to_i64(), cy.to_i64() + ty.to_i64() * t.h.to_i64())
+        if ox >= out.w.to_i64() || oy >= out.h.to_i64() || ox + t.w.to_i64() <= 0 || oy + t.h.to_i64() <= 0 { continue }
+        let (dx, dy) = (ox.to_i32(), oy.to_i32())
+        for y in std.num.max(-dy, 0)..std.num.min(t.h, out.h - dy) { for x in std.num.max(-dx, 0)..std.num.min(t.w, out.w - dx) {
+            let (u, w): (i32, i32) = (if v & s.masks[1] != 0 { t.w - 1 - x } else { x }, if v & s.masks[2] != 0 { t.h - 1 - y } else { y })
+            if v & s.masks[3] != 0 && t.w == t.h {
+                let was = u
+                u = w
+                w = was
+            }
+            let q = a.color(t.px, n.to_u64() * (t.w * t.h).to_u64() + (w * t.w + u).to_u64(), palette, solid)
+            if q >> 24 > 0 { lay(mut out, ((dy + y) * out.w + dx + x).to_u64(), q, cz, blend) }
+        } }
+    } }
+}
+
+fn read_ase(name: str, bytes: [u8], o: Options) -> Set fails { Error } {
+    let a = ase_open(name, bytes, o.max_pixels)?
+    let s = Set { name: name.clone(), w: a.w, h: a.h, layers: [l.name.clone() for l in a.layers], notes: [n.clone() for n in a.notes] }
+    for w in o.only { if !s.layers.contains(w) { fail no("$name has no layer \"$w\"; layers: ${std.text.join(s.layers, ", ")}") } }
+    for w in o.without { if !s.layers.contains(w) { s.note("$name has no layer \"$w\" to leave out; layers: ${std.text.join(s.layers, ", ")}") } }
+    for q in a.slices { s.slices.push(Slice { name: q.name.clone(), text: q.text.clone(), ..q }) }
+    let wanted = [a.wanted(i, o) for i in 0..a.layers.len()]
+    if o.split {
+        for i in 0..a.layers.len() {
+            if a.layers[i].group || !wanted[i] { continue }
+            let one = [k == i for k in 0..a.layers.len()]
+            let art = sprite.Art.new(a.w, a.h)
+            a.compose(0, .None, one, mut art)?
+            s.add(a.layers[i].name, art, o, 0.1)
+        }
+        s.pivots(o)
+        return s
+    }
+    for f in 0..a.frames.len() {
+        let art = sprite.Art.new(a.w, a.h)
+        a.compose(f, .None, wanted, mut art)?
+        s.add("$f", art, o, a.frames[f].ms.to_f32() / 1000.0)
+    }
+    s.pivots(o)
+    let cues: Vec<(u64, str)> = []
+    for i in 0..a.cues.len() {
+        let list = words(a.cues[i].1)
+        for w in list { cues.push((a.cues[i].0, w.clone())) }
+    }
+    for t in a.tags {
+        if t.from >= s.frames.len() { continue }
+        let poses = [i.to_u32() for i in t.from..=std.num.min(std.num.max(t.to, t.from), s.frames.len() - 1)]
+        s.clip(t.name, poses, t.way, t.times, t.text, cues)
+    }
+    if a.tags.len() == 0 && s.frames.len() > 1 {
+        let all = [i.to_u32() for i in 0..s.frames.len()]
+        s.clip("all", all, 0, 0, "", cues)
+    }
+    s
+}
+/// The point the frames stand on: a slice named `pivot`, else the first slice that has one.
+fn Set.pivots(mut s: Set, o: Options) {
+    let name = ""
+    for q in s.slices { if q.name == "pivot" { name = "pivot" } }
+    if name.is_empty() { for q in s.slices { if name.is_empty() && q.pivot.is_some() { name = q.name.clone() } } }
+    if name.is_empty() { return }
+    for q in s.slices {
+        if q.name != name { continue }
+        let (x, y) = if q.pivot is .Some(p) { (q.box.x + p[0], q.box.y + p[1]) } else { (q.box.x + q.box.w * 0.5, q.box.y + q.box.h * 0.5) }
+        for i in q.from.to_u64()..s.frames.len() {
+            s.frames[i].px = x
+            s.frames[i].py = y
+        }
+    }
+}
+/// Adds a clip of frames in a row. `way`: 0 forward, 1 backward, 2 there and back, 3 back and there. `times`: how many passes, 0 for ever.
+/// `text` may say more: `once`, `next=idle`, `speed=1.5`, `step@2`.
+fn Set.clip(mut s: Set, name: str, frames: [u32], way: u32, times: u32, text: str, cues: [(u64, str)]) {
+    let n = frames.len()
+    let c = sprite.Clip { name: name.clone(), poses: [], rounds: times }
+    let there = [frames[if way % 2 == 1 { n - 1 - i } else { i }] for i in 0..n]
+    if way < 2 || n < 2 { c.poses = there } else {
+        // One round there and back shows neither end twice; a number of passes is written out, so that it may end at the far side.
+        let back = [there[n - 1 - i] for i in 1..n]
+        if times == 0 {
+            c.poses = there
+            for i in 0..n - 2 { c.poses.push(back[i]) }
+        } else {
+            c.poses = there.clone()
+            let passes = std.num.min(times.to_u64(), std.num.max(8192 / n, 1))
+            for k in 1..passes { for i in 0..n - 1 { c.poses.push(if k % 2 == 1 { back[i] } else { there[i + 1] }) } }
+            if passes < times.to_u64() { s.note("tag $name plays $times times; only $passes are kept") }
+            c.rounds = 1
+        }
+    }
+    for i in 0..c.poses.len() { for q in cues { if q.0 == c.poses[i].to_u64() { c.cues.push(sprite.Cue { at: i.to_u32(), name: q.1.clone() }) } } }
+    s.tune(mut c, text)
+    s.clips.push(c)
+}
+/// Applies the words behind a clip.
+fn Set.tune(mut s: Set, mut c: sprite.Clip, text: str) {
+    for w in words(text) {
+        let k = w.split("=")
+        let e = w.split("@")
+        if w == "once" { c.rounds = 1 } else if w == "loop" { c.rounds = 0 } else if k.len() == 2 && k[0] == "next" {
+            c.next = k[1].clone()
+            if c.rounds == 0 { c.rounds = 1 }
+        } else if k.len() == 2 && k[0] == "times" && natural(k[1]) is .Some(n) && n < 65536 { c.rounds = n.to_u32() } else if k.len() == 2 && k[0] == "speed" && real(k[1]) is .Some(v) && v > 0.0 { c.speed = v } else if e.len() == 2 && natural(e[1]) is .Some(n) {
+            if n < c.poses.len() { c.cues.push(sprite.Cue { at: n.to_u32(), name: e[0].clone() }) } else { s.note("clip ${c.name}: \"$w\" names picture $n, but it has only ${c.poses.len()}, counted from 0") }
+        } else { s.note("clip ${c.name}: \"$w\" is not understood; use once, loop, times=2, next=idle, speed=1.5 or step@2") }
+    }
+}
+/// The words of a note, apart by blanks, commas or lines; what follows a `#` is for people.
+fn words(t: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in t.lines() {
+        for w in line.replace(",", " ").replace("\t", " ").replace(";", " ").split(" ") {
+            if w.starts_with("#") { break }
+            if !w.is_empty() { out.push(w.clone()) }
+        }
+    }
+    out
+}
+fn natural(t: str) -> Option<u64> { .Some(std.num.parse_u64(t.trim()) catch { _ => return .None }) }
+fn real(t: str) -> Option<f32> {
+    let v = (std.num.parse_f64(t.trim()) catch { _ => return .None }).to_f32()
+    if v.is_finite() { .Some(v) } else { .None }
+}

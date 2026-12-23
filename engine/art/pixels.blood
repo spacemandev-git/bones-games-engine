@@ -1,0 +1,264 @@
+namespace art
+
+/// Unpacks a picture file; `what` names it in errors.
+fn decode(what: str, bytes: [u8], max_pixels: u64) -> sprite.Art fails { Error } {
+    let caps = image.Caps { max_pixels: std.num.min(max_pixels, image.MAX_RASTER_PIXELS), max_chunks: 4096 }
+    let m = image.decode(bytes, caps) catch { e => fail no(refusal(what, e)) }
+    let image.Image { w, h, pixels } = move m
+    sprite.Art { w: w.to_i32(), h: h.to_i32(), px: pixels }
+}
+fn refusal(what: str, e: image.Error) -> str {
+    match e {
+        .Malformed => "$what is broken or cut short; save it again as PNG"
+        .Unsupported => "$what is not a picture that can be read; save it as PNG"
+        .PixelLimit { w, h } => "$what is $w x $h pixels, which is too large; the largest sheet page is 2046 x 2046"
+    }
+}
+fn is_gif(b: [u8]) -> bool { b.len() > 6 && b[0] == 'G' && b[1] == 'I' && b[2] == 'F' }
+
+fn read_picture(name: str, bytes: [u8], o: Options) -> Set fails { Error } {
+    let s = Set { name: name.clone() }
+    if is_gif(bytes) {
+        let r = image.gif_open(bytes, image.Caps { max_pixels: std.num.min(o.max_pixels, image.MAX_RASTER_PIXELS), max_chunks: 100_000 }) catch { e => fail no(refusal(name, e)) }
+        let left = o.max_pixels
+        loop {
+            let f = image.gif_next(bytes, mut r) catch { e => {
+                if s.frames.len() == 0 { fail no(refusal(name, e)) }
+                s.note("$name is broken after picture ${s.frames.len()}; the rest was left out")
+                break
+            } }
+            let .Some(g) = f else { break }
+            let size = r.frame.w.to_u64() * r.frame.h.to_u64()
+            if size > left {
+                s.note("$name has more pictures than fit into memory; only the first ${s.frames.len()} were read")
+                break
+            }
+            left -= size
+            let a = sprite.Art { w: r.frame.w.to_i32(), h: r.frame.h.to_i32(), px: r.frame.pixels.clone() }
+            // Like browsers: no delay, or less than a fiftieth of a second, is a tenth.
+            s.add("${s.frames.len()}", a, o, if g.delay_ms < 20 { 0.1 } else { g.delay_ms.to_f32() / 1000.0 })
+        }
+        if s.frames.len() == 0 { fail no("$name holds no pictures") }
+        s.w = s.frames[0].w
+        s.h = s.frames[0].h
+        return s
+    }
+    let a = decode(name, bytes, o.max_pixels)?
+    if o.premultiplied { divide(mut a) }
+    s.cut_sheet(name, a, o)?
+    s
+}
+/// Cuts a sheet into its pictures, by the options, the name or a guess.
+fn Set.cut_sheet(mut s: Set, name: str, a: sprite.Art, o: Options) fails { Error } {
+    let g = Grid { w: o.w, h: if o.h == 0 { o.w } else { o.h }, gap: o.gap, margin: o.margin }
+    if g.w < 0 || g.h < 0 || g.gap < 0 || g.margin < 0 { fail no("$name: a grid needs sizes above 0") }
+    if o.whole { g = Grid { w: a.w, h: a.h } } else if g.w == 0 {
+        if by_file_name(name, a) is .Some(n) {
+            g = n
+            s.note("$name: pictures of ${g.w} x ${g.h}, as its name says")
+        } else if guess_grid(a) is .Some(n) {
+            g = n
+            s.note("$name: guessed pictures of ${g.w} x ${g.h}${if g.gap > 0 { ", gap ${g.gap}" } else { "" }}${if g.margin > 0 { ", margin ${g.margin}" } else { "" }} from its empty rows and columns; if that is wrong, give the size, or say it is one whole picture")
+        } else { g = Grid { w: a.w, h: a.h } }
+    }
+    let (nx, ny) = g.count(a.w, a.h)
+    if nx < 1 || ny < 1 { fail no("$name is ${a.w} x ${a.h} pixels; a picture of ${g.w} x ${g.h} with margin ${g.margin} does not fit into it") }
+    if nx.to_i64() * ny.to_i64() > 65536 { fail no("$name would be cut into more than 65536 pictures of ${g.w} x ${g.h}; give a larger size") }
+    let (rx, ry) = (a.w - g.margin * 2 - nx * (g.w + g.gap) + g.gap, a.h - g.margin * 2 - ny * (g.h + g.gap) + g.gap)
+    if !o.whole && (rx != 0 || ry != 0) { s.note("$name is ${a.w} x ${a.h} pixels: ${std.num.max(rx, 0)} at the right and ${std.num.max(ry, 0)} at the bottom do not belong to a picture of ${g.w} x ${g.h}") }
+    s.w = g.w
+    s.h = g.h
+    for j in 0..ny { for i in 0..nx { s.add("${j * nx + i}", crop(a, g.margin + i * (g.w + g.gap), g.margin + j * (g.h + g.gap), g.w, g.h), o, 0.1) } }
+    // Empty places at the end are no pictures.
+    while s.frames.len() > 1 && s.frames[s.frames.len() - 1].picture.w == 0 { s.frames.truncate(s.frames.len() - 1) }
+}
+/// Adds a whole frame: cuts off what is empty around it.
+fn Set.add(mut s: Set, name: str, a: sprite.Art, o: Options, seconds: f32) {
+    let (w, h) = (a.w, a.h)
+    let t = trim(a)
+    s.frames.push(Frame { name: name.clone(), picture: t.0, x: t.1, y: t.2, w, h, px: w.to_f32() * o.pivot_x, py: h.to_f32() * o.pivot_y, seconds })
+}
+
+/// A sheet as rows of pictures of one size.
+@derive(Copy, Eq) struct Grid { w: i32 = 0, h: i32 = 0, gap: i32 = 0, margin: i32 = 0 }
+fn Grid.count(g: Grid, w: i32, h: i32) -> (i32, i32) {
+    if g.w < 1 || g.h < 1 { return (0, 0) }
+    (g.along(w, g.w), g.along(h, g.h))
+}
+/// How many pictures lie side by side. The space after the last one may be missing.
+fn Grid.along(g: Grid, size: i32, one: i32) -> i32 {
+    if size.to_i64() - g.margin.to_i64() < one.to_i64() { return 0 }
+    std.num.max((size.to_i64() - g.margin.to_i64() * 2 + g.gap.to_i64()) / (one.to_i64() + g.gap.to_i64()), 1).to_i32()
+}
+/// The number that starts at a byte, and where it ends.
+fn number_at(b: [u8], at: u64) -> (i32, u64) {
+    let (n, k): (i32, u64) = (0, at)
+    while k < b.len() && b[k] >= '0' && b[k] <= '9' && n < 10000 {
+        n = n * 10 + (b[k] - '0').to_i32()
+        k += 1
+    }
+    (n, k)
+}
+/// `hero_32x48.png`, `walk_strip8.png`, `hero-sheet.png`.
+fn by_file_name(name: str, a: sprite.Art) -> Option<Grid> {
+    let b = std.bytes.of_str(std.text.ascii_lower_str(stem(name)))
+    for i in 0..b.len() {
+        if i > 0 && b[i - 1] >= '0' && b[i - 1] <= '9' { continue }
+        let (w, k) = number_at(b, i)
+        if k == i || k >= b.len() || b[k] != 'x' { continue }
+        let (h, e) = number_at(b, k + 1)
+        if e == k + 1 || w < 1 || h < 1 { continue }
+        if a.w % w == 0 && a.h % h == 0 && (w < a.w || h < a.h) { return .Some(Grid { w, h }) }
+    }
+    let t = stem(name)
+    let at = std.text.ascii_lower_str(t).find("strip") catch { _ => return .None }
+    let (n, _) = number_at(b, at + 5)
+    if n > 0 && a.w % n == 0 { return .Some(Grid { w: a.w / n, h: a.h }) }
+    .None
+}
+/// The size of the pictures in a sheet, from the rows and columns in which nothing is drawn. Nothing when it looks like one picture.
+fn guess_grid(a: sprite.Art) -> Option<Grid> {
+    let cols: Vec<bool> = Vec.filled(a.w.to_u64(), false)
+    let rows: Vec<bool> = Vec.filled(a.h.to_u64(), false)
+    for y in 0..a.h.to_u64() { for x in 0..a.w.to_u64() {
+        if a.px[(y * a.w.to_u64() + x) * 4 + 3] > 0 {
+            cols[x] = true
+            rows[y] = true
+        }
+    } }
+    // Tiles that fill their place, all apart by the same few pixels.
+    if lattice(cols) is .Some(c) && lattice(rows) is .Some(r) && c.1 == r.1 && c.2 == r.2 && (c.3 > 1 || r.3 > 1) { return .Some(Grid { w: c.0, h: r.0, gap: c.1, margin: c.2 }) }
+    let (xs, ys) = (pitches(cols), pitches(rows))
+    if xs.len() == 0 && ys.len() == 0 { return .None }
+    let w = if xs.len() > 0 { xs[0] } else if a.h >= a.w && ys.contains(a.w) { a.w } else { a.w }
+    // Squares are the most common, then the smallest that is not much flatter than wide.
+    let h = if ys.contains(w) { w } else {
+        let best = a.h
+        for i in 0..ys.len() { if ys[ys.len() - 1 - i] * 2 >= w { best = ys[ys.len() - 1 - i] } }
+        best
+    }
+    if xs.len() > 0 && ys.contains(xs[0]) || h < a.h || w < a.w { .Some(Grid { w, h }) } else { .None }
+}
+/// Sizes that divide a sheet without cutting through anything and without an empty place in between, smallest first.
+fn pitches(used: [bool]) -> Vec<i32> {
+    let n = used.len()
+    let out: Vec<i32> = []
+    for p in 8..n {
+        if n % p != 0 { continue }
+        let good = true
+        let holes = false
+        for k in 0..n / p {
+            let any = false
+            for i in k * p..(k + 1) * p { if used[i] { any = true } }
+            if !any { holes = true } else if holes { good = false }
+            if k > 0 && used[k * p - 1] && used[k * p] { good = false }
+        }
+        if good && !holes { out.push(p.to_i32()) }
+    }
+    out
+}
+/// Runs of the same length with the same small gap between them: length, gap, margin and how many.
+fn lattice(used: [bool]) -> Option<(i32, i32, i32, i32)> {
+    let runs: Vec<(u64, u64)> = []
+    let i: u64 = 0
+    while i < used.len() {
+        if !used[i] {
+            i += 1
+            continue
+        }
+        let from = i
+        while i < used.len() && used[i] { i += 1 }
+        runs.push((from, i))
+    }
+    if runs.len() == 0 { return .None }
+    let len = runs[0].1 - runs[0].0
+    let margin = runs[0].0
+    let gap = if runs.len() > 1 { runs[1].0 - runs[0].1 } else { margin }
+    if gap < 1 || gap > 4 || margin > gap || len < 8 { return .None }
+    for k in 0..runs.len() { if runs[k].1 - runs[k].0 != len || runs[k].0 != margin + k * (len + gap) { return .None } }
+    if used.len() - runs[runs.len() - 1].1 > len { return .None }
+    .Some((len.to_i32(), gap.to_i32(), margin.to_i32(), runs.len().to_i32()))
+}
+
+/// A rectangle of a picture; what lies outside is clear.
+fn crop(a: sprite.Art, x: i32, y: i32, w: i32, h: i32) -> sprite.Art {
+    let out = sprite.Art.new(w, h)
+    let (x0, x1) = (std.num.max(x, 0), std.num.min(x + w, a.w))
+    if x1 <= x0 { return out }
+    for j in std.num.max(-y, 0)..std.num.min(h, a.h - y) {
+        let from = (((y + j) * a.w + x0) * 4).to_u64()
+        let to = ((j * w + x0 - x) * 4).to_u64()
+        for k in 0..((x1 - x0) * 4).to_u64() { out.px[to + k] = a.px[from + k] }
+    }
+    out
+}
+/// Cuts off empty edges, but keeps one clear pixel where there was one, so that smooth edges stay smooth.
+/// Clear pixels next to drawn ones take their colour. Gives the picture and where it lay; an empty one is 0 x 0.
+fn trim(a: sprite.Art) -> (sprite.Art, i32, i32) {
+    let (x0, y0, x1, y1) = (a.w, a.h, -1i32, -1i32)
+    for y in 0..a.h { for x in 0..a.w {
+        if a.px[((y * a.w + x) * 4 + 3).to_u64()] == 0 { continue }
+        x0 = std.num.min(x0, x)
+        x1 = std.num.max(x1, x)
+        y0 = std.num.min(y0, y)
+        y1 = y
+    } }
+    if x1 < 0 { return (sprite.Art.new(0, 0), 0, 0) }
+    x0 = std.num.max(x0 - 1, 0)
+    y0 = std.num.max(y0 - 1, 0)
+    x1 = std.num.min(x1 + 1, a.w - 1)
+    y1 = std.num.min(y1 + 1, a.h - 1)
+    let out = crop(a, x0, y0, x1 - x0 + 1, y1 - y0 + 1)
+    spread(mut out)
+    (out, x0, y0)
+}
+/// Gives clear pixels the mean colour of the drawn ones around them, or smooth edges would darken.
+fn spread(mut a: sprite.Art) {
+    let (w, h) = (a.w, a.h)
+    for y in 0..h { for x in 0..w {
+        let at = ((y * w + x) * 4).to_u64()
+        if a.px[at + 3] > 0 { continue }
+        let (r, g, b, n): (u32, u32, u32, u32) = (0, 0, 0, 0)
+        for j in std.num.max(y - 1, 0)..std.num.min(y + 2, h) { for i in std.num.max(x - 1, 0)..std.num.min(x + 2, w) {
+            let k = ((j * w + i) * 4).to_u64()
+            if a.px[k + 3] == 0 { continue }
+            r += a.px[k].to_u32()
+            g += a.px[k + 1].to_u32()
+            b += a.px[k + 2].to_u32()
+            n += 1
+        } }
+        a.px[at] = if n > 0 { (r / n).to_u8() } else { 0 }
+        a.px[at + 1] = if n > 0 { (g / n).to_u8() } else { 0 }
+        a.px[at + 2] = if n > 0 { (b / n).to_u8() } else { 0 }
+    } }
+}
+/// Takes alpha out of colours that were multiplied by it.
+fn divide(mut a: sprite.Art) {
+    for i in 0..a.px.len() / 4 {
+        let k = a.px[i * 4 + 3].to_u32()
+        if k == 0 || k == 255 { continue }
+        for c in 0..3u64 { a.px[i * 4 + c] = std.num.min((a.px[i * 4 + c].to_u32() * 255 + k / 2) / k, 255).to_u8() }
+    }
+}
+/// Turns a picture by quarters, clockwise.
+fn quarter(a: sprite.Art, times: u32) -> sprite.Art {
+    let k = times % 4
+    let out = if k % 2 == 0 { sprite.Art.new(a.w, a.h) } else { sprite.Art.new(a.h, a.w) }
+    for y in 0..out.h { for x in 0..out.w {
+        let (u, v) = match k {
+            1 => (y, a.h - 1 - x)
+            2 => (a.w - 1 - x, a.h - 1 - y)
+            3 => (a.w - 1 - y, x)
+            _ => (x, y)
+        }
+        let (to, from) = (((y * out.w + x) * 4).to_u64(), ((v * a.w + u) * 4).to_u64())
+        for c in 0..4u64 { out.px[to + c] = a.px[from + c] }
+    } }
+    out
+}
+/// Swaps rows and columns.
+fn transpose(a: sprite.Art) -> sprite.Art {
+    let out = sprite.Art.new(a.h, a.w)
+    for y in 0..out.h { for x in 0..out.w { for c in 0..4u64 { out.px[((y * out.w + x) * 4).to_u64() + c] = a.px[((x * a.w + y) * 4).to_u64() + c] } } }
+    out
+}

@@ -1,0 +1,178 @@
+namespace art
+
+// From what is written on tiles to what a game asks a map. The names are plain words:
+//   solid        nobody gets in          plank   holds you up from above only
+//   opaque       blocks light; solid tiles do unless it is false
+//   cost         how dear a step is for paths; 0: nobody walks there
+//   glow         0 to 4: shines by itself
+//   light        a lamp that reaches so many pixels; light_color, light_power
+// They count on a tile, and on a whole layer for every tile in it.
+
+@derive(Copy, Eq) struct Rule { solid: u8 = 0, opaque: bool = false, walk: bool = true, cost: f32 = 1.0, glow: f32 = 0.0 }
+
+fn Map.rule(mut m: Map, set: u64, id: u32) -> Rule {
+    let r = Rule {}
+    let odd = ""
+    if m.info(set, id) is .Some(q) {
+        let p = q.props
+        if p.has("solid") || p.has("plank") {
+            if p.flag("solid", false) { r.solid = 2 } else if p.flag("plank", false) { r.solid = 1 }
+        } else if q.shapes.len() > 0 {
+            let (l, t, w, h) = cover(q.shapes)
+            let (tw, th) = (m.sets[set].w.to_f32(), m.sets[set].h.to_f32())
+            if w >= tw * 0.6 && h >= th * 0.6 { r.solid = 2 } else if w >= tw * 0.6 && t <= th * 0.4 { r.solid = 1 } else { odd = "tile $id of \"${m.sets[set].name}\" has a collision shape of $w x $h at $l, $t, too small for a whole cell: it stops nobody. Write solid or plank on the tile, or use Map.shapes" }
+        }
+        r.opaque = p.flag("opaque", r.solid == 2)
+        r.glow = p.number("glow", 0.0).clamp(0.0, 4.0)
+        r.cost = p.number("cost", 1.0).clamp(0.0, 1.0e6)
+        r.walk = r.solid != 2 && r.cost > 0.0
+    }
+    if !odd.is_empty() { m.note(odd) }
+    r
+}
+/// The box around all shapes.
+fn cover(s: [Object]) -> (f32, f32, f32, f32) {
+    let (l, t, r, b): (f32, f32, f32, f32) = (1.0e9, 1.0e9, -1.0e9, -1.0e9)
+    for o in s {
+        l = l.min(o.x)
+        t = t.min(o.y)
+        r = r.max(o.x + o.w)
+        b = b.max(o.y + o.h)
+    }
+    (l, t, r - l, b - t)
+}
+fn Map.lay_rules(mut m: Map) {
+    let shape = match m.form {
+        .Square => sprite.Shape.Square
+        .Diamond => sprite.Shape.Diamond
+        _ => sprite.Shape.Hex
+    }
+    // Rows of `Tiles` hexagons lie three quarters of a height apart; ours by `pitch`.
+    let ch = if shape == sprite.Shape.Hex { m.pitch() / 0.75 } else { m.ch }
+    let t = sprite.Tiles.new(m.w, m.h, shape, m.cw, ch)
+    if m.form == Lay.Columns { m.note("the hexagons of this map stand in columns: it is drawn, but its rules, paths and light count rows; use staggered rows (stagger axis Y) for those") }
+    let kinds: Vec<Rule> = [Rule {}]
+    let known: std.Map<u32, Rule> = std.Map.new()
+    let sum: Vec<Rule> = Vec.filled(m.w.to_u64() * m.h.to_u64(), Rule {})
+    let lamps: Vec<(u32, i32, i32, u64)> = []
+    for l in 0..m.layers.len() {
+        if m.layers[l].kind != LayerKind.Tiles { continue }
+        // What moves against the level is scenery.
+        if m.layers[l].far_x != 1.0 || m.layers[l].far_y != 1.0 { continue }
+        let (all_solid, all_plank) = (m.layers[l].props.flag("solid", false), m.layers[l].props.flag("plank", false))
+        let nothing = m.layers[l].props.has("solid") && !all_solid
+        for i in 0..sum.len() {
+            let g = m.layers[l].cells[i] & TILE
+            if g == 0 { continue }
+            let .Some((s, id)) = m.tile(g) else {
+                m.note("layer \"${m.layers[l].name}\" uses tile $g, which is in no tile set; it is not drawn")
+                m.layers[l].cells[i] = 0
+                continue
+            }
+            let r = if known.lookup(g) is .Some(r) { r } else {
+                let r = m.rule(s, id)
+                known.insert(g, r)
+                r
+            }
+            if m.info(s, id) is .Some(q) && q.props.number("light", 0.0) > 0.0 && lamps.len() < 4096 && m.layers[l].shown { lamps.push((g, i.to_i32() % m.w, i.to_i32() / m.w, l)) }
+            if nothing { r = Rule { glow: r.glow } }
+            if all_solid { r = Rule { solid: 2, opaque: m.layers[l].props.flag("opaque", true), walk: false, ..r } } else if all_plank && r.solid == 0 { r.solid = 1 }
+            let a = sum[i]
+            // The hardest of all layers counts.
+            sum[i] = Rule { solid: std.num.max(a.solid, r.solid), opaque: a.opaque || r.opaque, walk: a.walk && r.walk, cost: a.cost.max(r.cost), glow: a.glow.max(r.glow) }
+        }
+    }
+    for i in 0..sum.len() {
+        let k: Option<u64> = .None
+        for n in 0..kinds.len() { if k is .None && kinds[n] == sum[i] { k = .Some(n) } }
+        if k is .None {
+            if kinds.len() >= 256 {
+                m.note("tiles have more than 255 different sets of rules; the rest counts as the first that is as solid")
+                for n in 0..kinds.len() { if k is .None && kinds[n].solid == sum[i].solid { k = .Some(n) } }
+            } else {
+                kinds.push(sum[i])
+                k = .Some(kinds.len() - 1)
+            }
+        }
+        t.set(i.to_i32() % m.w, i.to_i32() / m.w, (k ?? 0).to_u8())
+    }
+    for n in 1..kinds.len() {
+        let r = kinds[n]
+        let _ = t.add(sprite.Kind { solid: if r.solid == 2 { .Full } else if r.solid == 1 { .Top } else { .None }, opaque: r.opaque, cost: if r.walk { r.cost } else { 0.0 }, glow: r.glow })
+    }
+    m.rules = t
+    for p in lamps {
+        let .Some((s, id)) = m.tile(p.0) else { continue }
+        let c = m.corner(p.1, p.2)
+        let (dx, dy) = (m.layers[p.3].x, m.layers[p.3].y)
+        let light = if m.info(s, id) is .Some(q) { lamp(q.props, c.0 + m.cw * 0.5 + dx, c.1 - m.ch * 0.5 + dy) } else { continue }
+        m.lights.push(light)
+    }
+    for i in 0..m.objects.len() {
+        let o = m.objects[i]
+        if !(o.class == "light" || o.name == "light" || o.props.has("light")) || !o.shown || !m.layers[o.layer.to_u64()].shown { continue }
+        let (x, y) = o.mid()
+        let light = lamp(o.props, x, y)
+        if !o.props.has("light") { light.r = if o.form == Form.Point || o.w <= 0.0 { o.props.number("radius", 80.0) } else { o.w.max(o.h) * 0.5 } }
+        light.r = light.r.clamp(1.0, 1.0e5)
+        m.lights.push(light)
+    }
+}
+fn lamp(p: Props, x: f32, y: f32) -> sprite.Light {
+    let l = sprite.Light { x, y }
+    l.r = p.number("light", 80.0).clamp(1.0, 1.0e5)
+    l.color = p.color("light_color", p.color("color", l.color)).alpha(1.0)
+    l.power = p.number("light_power", 1.0).clamp(0.0, 100.0)
+    l.size = p.number("light_size", 4.0).clamp(0.1, 1000.0)
+    l.shadows = p.flag("shadows", true)
+    l
+}
+/// The collision shapes of all tiles as areas of the world, x and y of their corners in turn, for games that want more than whole cells.
+pub fn Map.shapes(m: Map) -> Vec<Vec<f32>> {
+    let out: Vec<Vec<f32>> = []
+    for l in m.layers {
+        if l.kind != LayerKind.Tiles { continue }
+        for i in 0..l.cells.len() {
+            let g = l.cells[i]
+            let .Some((s, id)) = m.tile(g) else { continue }
+            let .Some(q) = m.info(s, id) else { continue }
+            if q.shapes.len() == 0 { continue }
+            let (x, y) = m.corner(i.to_i32() % m.w, i.to_i32() / m.w)
+            let (w, h) = m.size(s, id)
+            for o in q.shapes {
+                if out.len() >= 1_000_000 { return out }
+                let p = outline(o)
+                for k in 0..p.len() / 2 {
+                    let (a, b): (f32, f32) = (p[k * 2], p[k * 2 + 1])
+                    // Mirrored and turned like the tile's picture.
+                    if g & SWAP != 0 && m.form != Lay.Rows && m.form != Lay.Columns {
+                        a = p[k * 2 + 1]
+                        b = p[k * 2]
+                    }
+                    if g & FLIP_X != 0 { a = w - a }
+                    if g & FLIP_Y != 0 { b = h - b }
+                    p[k * 2] = x + a + l.x + m.sets[s].ox
+                    p[k * 2 + 1] = y - h + b + l.y + m.sets[s].oy
+                }
+                out.push(p)
+            }
+        }
+    }
+    out
+}
+/// Corners of a shape; round ones get twelve.
+fn outline(o: Object) -> Vec<f32> {
+    if o.points.len() > 0 { return o.points.clone() }
+    let p: Vec<f32> = []
+    if o.form == Form.Round { for k in 0..12u32 {
+        let a = k.to_f32() * 0.5235988
+        let q = o.turned(o.x + o.w * 0.5 * (1.0 + a.cos()), o.y + o.h * 0.5 * (1.0 + a.sin()))
+        p.push(q.0)
+        p.push(q.1)
+    } } else { for c in [(0.0f32, 0.0f32), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
+        let q = o.turned(o.x + o.w * c.0, o.y + o.h * c.1)
+        p.push(q.0)
+        p.push(q.1)
+    } }
+    p
+}

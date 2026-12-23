@@ -1,0 +1,160 @@
+namespace art
+
+/// A file on its way or in memory.
+struct Held { name: str, ticket: u32 = 0, bytes: Vec<u8> = [], state: Reading = Reading.Asked, time: f64 = -1.0, seen: f64 = -1.0 }
+@derive(Copy, Eq) enum Reading { Asked, Here, Missing }
+struct Order { name: str, map: bool, at: u64, options: Options, files: Vec<u64> = [], asked: u64 = 0, busy: bool = true, good: bool = false, error: str = "" }
+/// Loads looks and maps by name in the background, with all files they name, and reads them again when one of them is saved while the
+/// game runs. A file that is broken keeps the last good one on the screen and says what is wrong.
+///
+/// ```
+/// let hero = shelf.look(k.path("hero.aseprite"))   // once, at the start; a number
+/// let cave = shelf.map(k.path("cave.tmx"))
+/// if !shelf.tick(mut batch.sheet) { return }       // every frame; false until everything is there
+/// actor.tick(shelf.looks[hero], kit.TICK)
+/// shelf.maps[cave].draw(mut batch, 0, seconds)
+/// ```
+pub struct Shelf {
+    pub looks: Vec<sprite.Look> = []
+    pub maps: Vec<Map> = []
+    /// Goes up with everything that was read anew: build a `sprite.Field` from `map.rules` again when it changes.
+    pub version: u32 = 0
+    /// Look for saved files. Only where there are files: natively, not on the web.
+    pub hot: bool = true
+    orders: Vec<Order> = []
+    files: Vec<Held> = []
+    turn: u64 = 0
+}
+pub fn Shelf.new() -> Shelf { Shelf {} }
+/// Asks for a set of pictures, any file that `read` knows. Gives its place in `looks`, which is empty until it is there.
+pub fn Shelf.look(mut s: Shelf, name: str) -> u64 { s.look_with(name, Options {}) }
+pub fn Shelf.look_with(mut s: Shelf, name: str, move o: Options) -> u64 {
+    s.looks.push(sprite.Look {})
+    s.orders.push(Order { name: name.clone(), map: false, at: s.looks.len() - 1, options: o })
+    s.looks.len() - 1
+}
+/// Asks for a map. Gives its place in `maps`.
+pub fn Shelf.map(mut s: Shelf, name: str) -> u64 {
+    s.maps.push(Map { name: "", w: 1, h: 1, cw: 16.0, ch: 16.0, rules: sprite.Tiles.new(1, 1, .Square, 16.0, 16.0), form: Lay.Square })
+    s.orders.push(Order { name: name.clone(), map: true, at: s.maps.len() - 1, options: Options {} })
+    s.maps.len() - 1
+}
+/// Whether everything asked for was read, well or not.
+pub fn Shelf.ready(s: Shelf) -> bool {
+    for o in s.orders { if o.busy && !o.good { return false } }
+    true
+}
+/// What is wrong, as sentences; empty when all is well.
+pub fn Shelf.errors(s: Shelf) -> Vec<str> { [o.error.clone() for o in s.orders if !o.error.is_empty()] }
+/// Every frame: takes what has arrived, puts it into the sheet, and looks for saved files. True once everything asked for is there.
+pub fn Shelf.tick(mut s: Shelf, mut sheet: sprite.Sheet) -> bool needs { rhi.Plat } {
+    for i in 0..s.files.len() {
+        if s.files[i].state != Reading.Asked { continue }
+        let n = rhi.Plat.file_size(s.files[i].ticket)
+        if n == -1 { continue }
+        if n < 0 {
+            s.files[i].state = .Missing
+            continue
+        }
+        let b: Vec<u8> = Vec.filled(n.to_u64(), 0u8)
+        let _ = rhi.Plat.file_read(s.files[i].ticket, mut b)
+        s.files[i].bytes = b
+        s.files[i].state = .Here
+    }
+    let waiting = false
+    for i in 0..s.orders.len() {
+        if s.orders[i].busy { s.serve(i, mut sheet) }
+        if s.orders[i].busy { waiting = true }
+    }
+    // What is on the screen needs no files.
+    if !waiting { for i in 0..s.files.len() { s.files[i].bytes = [] } }
+    if s.hot && !waiting && s.files.len() > 0 && rhi.Plat.is_web() == 0 { s.watch() }
+    s.ready()
+}
+/// One file every few frames: has it been saved?
+fn Shelf.watch(mut s: Shelf) needs { rhi.Plat } {
+    s.turn += 1
+    if s.turn % 4 != 0 { return }
+    let i = s.turn / 4 % s.files.len()
+    let t = rhi.Plat.file_time(s.files[i].name)
+    if t == s.files[i].time || t < 0.0 { return }
+    // A program may still be writing: it must have rested since the last look.
+    if t != s.files[i].seen {
+        s.files[i].seen = t
+        return
+    }
+    for k in 0..s.orders.len() {
+        if !s.orders[k].files.contains(i) { continue }
+        s.orders[k].busy = true
+        // It may name other files now.
+        for f in s.orders[k].files.clone() { s.ask(f) }
+        s.orders[k].files = []
+        s.orders[k].asked = 0
+    }
+}
+fn Shelf.ask(mut s: Shelf, i: u64) needs { rhi.Plat } {
+    if s.files[i].state == Reading.Asked { return }
+    s.files[i].time = rhi.Plat.file_time(s.files[i].name)
+    s.files[i].seen = s.files[i].time
+    s.files[i].ticket = rhi.Plat.file_start(s.files[i].name)
+    s.files[i].state = .Asked
+    s.files[i].bytes = []
+}
+fn Shelf.want(mut s: Shelf, order: u64, name: str) needs { rhi.Plat } {
+    for i in 0..s.files.len() {
+        if s.files[i].name != name { continue }
+        if s.files[i].state == Reading.Here && s.files[i].bytes.len() == 0 || s.files[i].state == Reading.Missing { s.ask(i) }
+        if !s.orders[order].files.contains(i) { s.orders[order].files.push(i) }
+        return
+    }
+    if s.files.len() >= 4096 { return }
+    s.files.push(Held { name: name.clone(), state: .Missing })
+    s.ask(s.files.len() - 1)
+    s.orders[order].files.push(s.files.len() - 1)
+}
+/// Goes on with one order: reads the files, then those they name, then the whole.
+fn Shelf.serve(mut s: Shelf, i: u64, mut sheet: sprite.Sheet) needs { rhi.Plat } {
+    if s.orders[i].files.len() == 0 { s.want(i, s.orders[i].name.clone()) }
+    while s.orders[i].asked < s.orders[i].files.len() {
+        let f = s.orders[i].files[s.orders[i].asked]
+        if s.files[f].state == Reading.Asked { return }
+        s.orders[i].asked += 1
+        for n in depends(s.files[f].name, s.files[f].bytes) {
+            // A file from somebody else may not reach out of the game.
+            if n.starts_with("/") || n.starts_with("..") || n.contains(":") { continue }
+            s.want(i, n)
+        }
+    }
+    let why = ""
+    let main = s.orders[i].files[0]
+    if s.files[main].state == Reading.Missing { why = "${s.orders[i].name} is not there; it must lie in the game's folder of assets" } else {
+        let o = Options { files: [], w: s.orders[i].options.w, h: s.orders[i].options.h, gap: s.orders[i].options.gap, margin: s.orders[i].options.margin, whole: s.orders[i].options.whole, pivot_x: s.orders[i].options.pivot_x, pivot_y: s.orders[i].options.pivot_y, only: s.orders[i].options.only.clone(), without: s.orders[i].options.without.clone(), split: s.orders[i].options.split, premultiplied: s.orders[i].options.premultiplied, max_pixels: s.orders[i].options.max_pixels }
+        for f in s.orders[i].files { if f != main && s.files[f].state == Reading.Here { o.files.push(File { name: s.files[f].name.clone(), bytes: s.files[f].bytes.clone() }) } }
+        why = s.take(i, main, o, mut sheet) catch { e => e.message.clone() }
+    }
+    s.orders[i].busy = false
+    if why.is_empty() { s.version += 1 } else if s.orders[i].good { why.push(" (the last good one stays)") }
+    if why != s.orders[i].error && !why.is_empty() { rhi.Plat.log("art: $why") }
+    s.orders[i].good = s.orders[i].good || why.is_empty()
+    s.orders[i].error = why
+}
+fn Shelf.take(mut s: Shelf, i: u64, main: u64, o: Options, mut sheet: sprite.Sheet) -> str needs { rhi.Plat } fails { Error } {
+    let at = s.orders[i].at
+    let notes: Vec<str> = []
+    if s.orders[i].map {
+        let m = read_map(s.orders[i].name, s.files[main].bytes, o)?
+        s.maps[at].lift(mut sheet)
+        m.place(mut sheet)
+        notes = m.notes.clone()
+        s.maps[at] = m
+    } else {
+        let q = read(s.orders[i].name, s.files[main].bytes, o)?
+        lift(s.looks[at], mut sheet)
+        s.looks[at] = q.place(mut sheet)
+        notes = q.notes.clone()
+        for f in q.fits() { notes.push(f.clone()) }
+    }
+    if sheet.full { notes.push("the sheet is full (${sheet.pages()} pages); some pictures are not drawn. Use fewer, or raise sheet.most") }
+    for n in notes { rhi.Plat.log("art: ${s.orders[i].name}: $n") }
+    ""
+}

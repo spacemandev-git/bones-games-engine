@@ -1,0 +1,430 @@
+namespace art
+
+// Sprite sheets that say where each picture lies: JSON as Aseprite and TexturePacker write it, atlas text, and our own `.clips` beside a picture.
+
+fn parse(name: str, b: [u8]) -> std.json.Value fails { Error } {
+    let v = std.json.Value.parse_bytes(b) catch { e => fail no("$name cannot be read as JSON: ${e.format_in(b)}") }
+    if !v.is_object() { fail no("$name does not start with { as the JSON of a sheet or a map does") }
+    v
+}
+/// A number at `key`, also when it was written as text, as in XML.
+fn number(v: std.json.Value, key: str, fallback: f32) -> f32 {
+    let .Some(x) = v.get_view(key) else { return fallback }
+    as_number(x) ?? fallback
+}
+fn as_number(x: std.json.Value) -> Option<f32> {
+    if x.as_f64() is .Some(f) { return if f.is_finite() && f.abs() < 1.0e30 { .Some(f.to_f32()) } else { .None } }
+    if x.as_str_view() is .Some(t) { return real(t) }
+    .None
+}
+/// A whole number that fits, or the fallback.
+fn whole(v: std.json.Value, key: str, fallback: i32) -> i32 {
+    let f = number(v, key, fallback.to_f32())
+    if f.abs() > 1.0e9 { fallback } else if f.abs() < 16777216.0 { f.round().to_i32() } else { exact(v, key, fallback) }
+}
+/// `whole`, never below 0.
+fn from0(v: std.json.Value, key: str) -> i32 { std.num.max(whole(v, key, 0), 0) }
+fn exact(v: std.json.Value, key: str, fallback: i32) -> i32 {
+    let .Some(x) = v.get_view(key) else { return fallback }
+    if x.as_i64() is .Some(n) { return if n.abs() < 2_000_000_000 { n.to_i32() } else { fallback } }
+    let n = (std.num.parse_i64(x.as_str() ?? "") catch { _ => return fallback })
+    if n > -2_000_000_000 && n < 2_000_000_000 { n.to_i32() } else { fallback }
+}
+fn text(v: std.json.Value, key: str) -> str { if v.get_view(key) is .Some(x) { x.as_str() ?? "" } else { "" } }
+fn flag(v: std.json.Value, key: str, fallback: bool) -> bool {
+    let .Some(x) = v.get_view(key) else { return fallback }
+    if x.as_bool() is .Some(b) { return b }
+    let t = x.as_str() ?? ""
+    if t == "1" || t == "true" { true } else if t == "0" || t == "false" { false } else { fallback }
+}
+fn count(v: std.json.Value, key: str) -> u64 { if v.get_view(key) is .Some(x) && x.is_array() { x.len() } else { 0 } }
+fn item(v: std.json.Value, key: str, i: u64) -> Option<view std.json.Value> { v.get_view(key)?.at_view(i) }
+
+/// Where a named picture lies in the picture of a page, and how to put it back as it was drawn.
+pub struct Region {
+    pub name: str
+    /// Which of the pages it is on, and the rectangle it covers there.
+    pub page: u32 = 0
+    pub x: i32 = 0
+    pub y: i32 = 0
+    pub w: i32 = 0
+    pub h: i32 = 0
+    /// Quarter turns clockwise that put it upright again.
+    pub turn: u32 = 0
+    /// Where the upright, cut picture lay in the whole one, from its top left, and the size of the whole one.
+    pub left: i32 = 0
+    pub top: i32 = 0
+    pub whole_w: i32 = 0
+    pub whole_h: i32 = 0
+    /// The pivot as parts of the whole picture.
+    pub pivot: Option<[f32; 2]> = Option.None
+    pub nine: Option<[f32; 4]> = Option.None
+    pub seconds: f32 = 0.1
+}
+/// An atlas without its pictures.
+pub struct Atlas {
+    /// Files of the pages, as the atlas names them.
+    pub pages: Vec<str> = []
+    pub regions: Vec<Region> = []
+    pub premultiplied: bool = false
+}
+/// Reads where the pictures of an atlas lie: `.json` or atlas text.
+pub fn regions(name: str, bytes: [u8]) -> Atlas fails { Error } {
+    match kind_of(name, bytes) {
+        .Sheet => {
+            let v = parse(name, bytes)?
+            json_atlas(name, v)?
+        }
+        .Atlas => text_atlas(name, bytes)?
+        _ => fail no("$name is no atlas; those end with .json or .atlas")
+    }
+}
+const MOST: u64 = 65536
+
+fn json_atlas(name: str, v: std.json.Value) -> Atlas fails { Error } {
+    let a = Atlas {}
+    if count(v, "textures") > 0 {
+        for p in 0..std.num.min(count(v, "textures"), 256) {
+            let .Some(t) = item(v, "textures", p) else { continue }
+            a.pages.push(text(t, "image"))
+            json_frames(name, t, p.to_u32(), mut a)?
+        }
+    } else {
+        a.pages.push(if v.get_view("meta") is .Some(m) { text(m, "image") } else { "" })
+        json_frames(name, v, 0, mut a)?
+    }
+    if a.regions.len() == 0 { fail no("$name names no pictures; a sheet has them under \"frames\"") }
+    a
+}
+fn json_frames(name: str, v: std.json.Value, page: u32, mut a: Atlas) fails { Error } {
+    let .Some(f) = v.get_view("frames") else { fail no("$name has no \"frames\"; export the sheet as JSON with an array or a hash of frames") }
+    match f {
+        .List { items } => for i in 0..items.len() {
+            let n = text(items[i], "filename")
+            json_region(name, items[i], if n.is_empty() { "$i" } else { n }, page, mut a)?
+        }
+        .Object { keys, values } => for i in 0..keys.len() { json_region(name, values[i], keys[i], page, mut a)? }
+        _ => fail no("$name: \"frames\" must be a list or an object")
+    }
+}
+fn json_region(file: str, v: std.json.Value, name: str, page: u32, mut a: Atlas) fails { Error } {
+    if a.regions.len() >= MOST { fail no("$file names more than $MOST pictures") }
+    // Some writers leave out the object around the rectangle.
+    let q: [i32; 4] = [0, 0, 0, 0]
+    if v.get_view("frame") is .Some(f) { q = [whole(f, "x", 0), whole(f, "y", 0), whole(f, "w", 0), whole(f, "h", 0)] } else { q = [whole(v, "x", 0), whole(v, "y", 0), whole(v, "w", 0), whole(v, "h", 0)] }
+    let (w, h) = (q[2], q[3])
+    if w < 1 || h < 1 || w > 65536 || h > 65536 { fail no("$file: picture \"$name\" has no size; it needs a \"frame\" with x, y, w and h") }
+    let turned = flag(v, "rotated", false)
+    let r = Region { name: name.clone(), page, x: q[0], y: q[1], w: if turned { h } else { w }, h: if turned { w } else { h }, turn: if turned { 3 } else { 0 }, whole_w: w, whole_h: h }
+    if v.get_view("spriteSourceSize") is .Some(s) {
+        r.left = whole(s, "x", 0)
+        r.top = whole(s, "y", 0)
+    }
+    if v.get_view("sourceSize") is .Some(s) {
+        r.whole_w = whole(s, "w", w)
+        r.whole_h = whole(s, "h", h)
+    }
+    if v.get_view("pivot") is .Some(p) { r.pivot = .Some([number(p, "x", 0.5), number(p, "y", 0.5)]) }
+    if v.get_view("anchor") is .Some(p) { r.pivot = .Some([number(p, "x", 0.5), number(p, "y", 0.5)]) }
+    let ms = number(v, "duration", 100.0)
+    r.seconds = if ms > 0.0 { (ms / 1000.0).min(3600.0) } else { 0.1 }
+    if v.get_view("borders") is .Some(b) { r.nine = .Some([number(b, "left", 0.0), number(b, "top", 0.0), number(b, "right", 0.0), number(b, "bottom", 0.0)]) }
+    a.regions.push(r)
+}
+/// Four or two whole numbers after a colon.
+fn list4(t: str) -> [i32; 4] {
+    let out: [i32; 4] = [0, 0, 0, 0]
+    let k: u64 = 0
+    for p in t.split(",") {
+        if k < 4 && real(p) is .Some(v) && v.abs() < 1.0e6 { out[k] = v.round().to_i32() }
+        k += 1
+    }
+    out
+}
+/// Atlas text: the name of a page, what is said about it, then the pictures on it; an empty line ends the page.
+fn text_atlas(name: str, bytes: [u8]) -> Atlas fails { Error } {
+    let t = std.text.from_utf8_slice(bytes) catch { _ => fail no("$name is not text; an atlas has the name of its picture in the first line") }
+    let a = Atlas {}
+    let page = true
+    let n: u64 = 0
+    for raw in t.lines() {
+        n += 1
+        let line = raw.trim()
+        if line.is_empty() {
+            page = true
+            continue
+        }
+        let at = line.find(":") catch { _ => {
+            if page {
+                if a.pages.len() >= 256 { fail no("$name, line $n: more than 256 pages") }
+                a.pages.push(line.clone())
+                page = false
+            } else {
+                if a.regions.len() >= MOST { fail no("$name names more than $MOST pictures") }
+                a.regions.push(Region { name: line.clone(), page: (a.pages.len() - 1).to_u32() })
+            }
+            continue
+        } }
+        let key = line[0..at].trim()
+        let rest = line[at + 1..line.len()].trim()
+        let v = list4(rest)
+        if key == "pma" && rest == "true" { a.premultiplied = true }
+        if a.regions.len() == 0 { continue }
+        let r = a.regions.len() - 1
+        // `w` and `h` are kept upright until the end.
+        match key {
+            "bounds" => {
+                a.regions[r].x = v[0]
+                a.regions[r].y = v[1]
+                a.regions[r].w = v[2]
+                a.regions[r].h = v[3]
+            }
+            "xy" => {
+                a.regions[r].x = v[0]
+                a.regions[r].y = v[1]
+            }
+            "size" => if a.regions[r].page + 1 == a.pages.len().to_u32() {
+                a.regions[r].w = v[0]
+                a.regions[r].h = v[1]
+            }
+            "offsets" => {
+                a.regions[r].left = v[0]
+                a.regions[r].top = v[1]
+                a.regions[r].whole_w = v[2]
+                a.regions[r].whole_h = v[3]
+            }
+            "offset" => {
+                a.regions[r].left = v[0]
+                a.regions[r].top = v[1]
+            }
+            "orig" => {
+                a.regions[r].whole_w = v[0]
+                a.regions[r].whole_h = v[1]
+            }
+            "rotate" => a.regions[r].turn = if rest == "true" { 1 } else if rest == "false" { 0 } else if v[0] % 90 == 0 { ((v[0] / 90 % 4 + 4) % 4).to_u32() } else { 0 }
+            "split" => a.regions[r].nine = .Some([v[0].to_f32(), v[2].to_f32(), v[1].to_f32(), v[3].to_f32()])
+            "index" => if v[0] >= 0 && !rest.starts_with("-") { a.regions[r].name = "${a.regions[r].name}_${v[0]}" }
+            _ => {}
+        }
+    }
+    if a.regions.len() == 0 { fail no("$name names no pictures; after the lines about a page each picture has its name on a line, then \"bounds: x, y, w, h\"") }
+    for i in 0..a.regions.len() {
+        let (w, h, turn, low) = (a.regions[i].w, a.regions[i].h, a.regions[i].turn, a.regions[i].top)
+        if w < 1 || h < 1 || w > 65536 || h > 65536 { fail no("$name: picture \"${a.regions[i].name}\" has no size; it needs \"bounds: x, y, w, h\"") }
+        if a.regions[i].whole_w < 1 || a.regions[i].whole_h < 1 {
+            a.regions[i].whole_w = w
+            a.regions[i].whole_h = h
+        }
+        // Offsets count from the bottom left in these files.
+        a.regions[i].top = a.regions[i].whole_h - h - low
+        if turn % 2 == 1 {
+            a.regions[i].w = h
+            a.regions[i].h = w
+        }
+    }
+    a
+}
+/// Cuts the pictures out of the pages of an atlas, upright and with what was cut off counted in.
+fn cut(name: str, a: Atlas, o: Options) -> Set fails { Error } {
+    let s = Set { name: name.clone() }
+    let left = o.max_pixels
+    let pages: Vec<sprite.Art> = []
+    for p in a.pages {
+        let path = beside(name, p)
+        let at = if p.is_empty() && o.files.len() == 1 { Option<u64>.Some(0) } else { find_file(o.files, path) }
+        let .Some(k) = at else { fail no("$name needs the picture $path, which was not given${if p.is_empty() { "; it does not say the picture's name under \"meta\"" } else { "" }}") }
+        let art = decode(o.files[k].name, o.files[k].bytes, left)?
+        left -= std.num.min(left, art.w.to_u64() * art.h.to_u64())
+        if a.premultiplied || o.premultiplied { divide(mut art) }
+        pages.push(art)
+    }
+    for r in a.regions {
+        if r.page.to_u64() >= pages.len() { continue }
+        let art = pages[r.page.to_u64()]
+        if r.x < 0 || r.y < 0 || r.x.to_i64() + r.w.to_i64() > art.w.to_i64() || r.y.to_i64() + r.h.to_i64() > art.h.to_i64() { fail no("$name: picture \"${r.name}\" lies at ${r.x}, ${r.y} with ${r.w} x ${r.h}, outside its page of ${art.w} x ${art.h}; sheet and picture do not belong together") }
+        let n = r.w.to_u64() * r.h.to_u64()
+        if n > left { fail no("$name unpacks to more pixels than may be read") }
+        left -= n
+        let q = crop(art, r.x, r.y, r.w, r.h)
+        let up = if r.turn == 0 { q } else { quarter(q, r.turn) }
+        let t = trim(up)
+        let (px, py) = if r.pivot is .Some(p) { (p[0], p[1]) } else { (o.pivot_x, o.pivot_y) }
+        s.frames.push(Frame { name: r.name.clone(), picture: t.0, x: r.left + t.1, y: r.top + t.2, w: r.whole_w, h: r.whole_h, px: r.whole_w.to_f32() * px, py: r.whole_h.to_f32() * py, seconds: r.seconds })
+        if r.nine is .Some(nine) { s.slices.push(Slice { name: r.name.clone(), from: (s.frames.len() - 1).to_u32(), box: ui.rect(0.0, 0.0, r.whole_w.to_f32(), r.whole_h.to_f32()), nine: .Some(nine) }) }
+        s.w = std.num.max(s.w, r.whole_w)
+        s.h = std.num.max(s.h, r.whole_h)
+    }
+    s
+}
+fn read_atlas(name: str, bytes: [u8], o: Options) -> Set fails { Error } { cut(name, text_atlas(name, bytes)?, o)? }
+fn atlas_depends(b: [u8]) -> Vec<str> {
+    let a = text_atlas("", b) catch { _ => return [] }
+    [p.clone() for p in a.pages]
+}
+fn sheet_depends(b: [u8]) -> Vec<str> {
+    let v = parse("", b) catch { _ => return [] }
+    let a = json_atlas("", v) catch { _ => return [] }
+    [p.clone() for p in a.pages]
+}
+
+fn read_sheet(name: str, bytes: [u8], o: Options) -> Set fails { Error } {
+    let v = parse(name, bytes)?
+    let s = cut(name, json_atlas(name, v)?, o)?
+    // `run: ["run_1", "run_2"]`
+    if v.get_view("animations") is .Some(l) && l is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let c = sprite.Clip { name: keys[i].clone(), poses: [] }
+            for k in 0..std.num.min(values[i].len(), 8192) {
+                if values[i].at_view(k) is .Some(n) && s.find(n.as_str() ?? "") is .Some(f) { c.poses.push(f.to_u32()) } else { s.note("clip ${c.name} names a picture that is not in the sheet") }
+            }
+            s.clips.push(c)
+        }
+    }
+    let .Some(m) = v.get_view("meta") else { return s }
+    let cues: Vec<(u64, str)> = []
+    for i in 0..count(m, "layers") {
+        let .Some(l) = item(m, "layers", i) else { continue }
+        s.layers.push(text(l, "name"))
+        for k in 0..count(l, "cels") {
+            let .Some(c) = item(l, "cels", k) else { continue }
+            let list = words(text(c, "data"))
+            for w in list { cues.push((from0(c, "frame").to_u64(), w.clone())) }
+        }
+    }
+    for i in 0..count(m, "slices") {
+        let .Some(q) = item(m, "slices", i) else { continue }
+        for k in 0..count(q, "keys") {
+            let .Some(key) = item(q, "keys", k) else { continue }
+            let .Some(b) = key.get_view("bounds") else { continue }
+            let c = Slice { name: text(q, "name"), text: text(q, "data"), from: from0(key, "frame").to_u32(), box: ui.rect(number(b, "x", 0.0), number(b, "y", 0.0), number(b, "w", 0.0), number(b, "h", 0.0)) }
+            if key.get_view("center") is .Some(n) {
+                let (x, y) = (number(n, "x", 0.0), number(n, "y", 0.0))
+                c.nine = .Some([x, y, (c.box.w - x - number(n, "w", 0.0)).max(0.0), (c.box.h - y - number(n, "h", 0.0)).max(0.0)])
+            }
+            if key.get_view("pivot") is .Some(p) { c.pivot = .Some([number(p, "x", 0.0), number(p, "y", 0.0)]) }
+            s.slices.push(c)
+        }
+    }
+    s.pivots(o)
+    for i in 0..std.num.min(count(m, "frameTags"), 4096) {
+        let .Some(t) = item(m, "frameTags", i) else { continue }
+        let (from, to) = (from0(t, "from").to_u64(), from0(t, "to").to_u64())
+        let name = text(t, "name")
+        if from >= s.frames.len() || to < from || to >= s.frames.len() { s.note("tag $name covers frames $from to $to, but there are only ${s.frames.len()}") }
+        if from >= s.frames.len() { continue }
+        let way: u32 = match text(t, "direction") {
+            "reverse" => 1
+            "pingpong" => 2
+            "pingpong_reverse" => 3
+            _ => 0
+        }
+        let poses = [k.to_u32() for k in from..=std.num.min(std.num.max(to, from), s.frames.len() - 1)]
+        s.clip(name, poses, way, std.num.min(from0(t, "repeat"), 65535).to_u32(), text(t, "data"), cues)
+    }
+    s
+}
+
+/// Our own text beside a picture that has no names in it:
+///
+/// ```
+/// picture hero.png          # or hero.aseprite, or a sheet's .json
+/// grid 32x32 gap 1 margin 1 # left out: guessed
+/// pivot 0.5 1
+/// run 0-7 12 fps step@2 step@6
+/// jump 8-10 11 11 10 fps once next=run
+/// ```
+fn read_clips(name: str, bytes: [u8], o: Options) -> Set fails { Error } {
+    let t = std.text.from_utf8_slice(bytes) catch { _ => fail no("$name is not text") }
+    let (w, h, gap, margin, px, py, whole_one) = (o.w, o.h, o.gap, o.margin, o.pivot_x, o.pivot_y, o.whole)
+    let picture = ""
+    let list: Vec<(u64, Vec<str>)> = []
+    let n: u64 = 0
+    for raw in t.lines() {
+        n += 1
+        let k = words(raw)
+        if k.len() == 0 { continue }
+        match k[0] {
+            "picture" => {
+                // A name may have blanks.
+                picture = std.text.join([k[i].clone() for i in 1..k.len()], " ")
+            }
+            "grid" => {
+                let i: u64 = 1
+                if k.len() == 2 && k[1] == "whole" {
+                    whole_one = true
+                    continue
+                }
+                while i < k.len() {
+                    if (k[i] == "gap" || k[i] == "margin") && i + 1 < k.len() && natural(k[i + 1]) is .Some(v) && v < 4096 {
+                        if k[i] == "gap" { gap = v.to_i32() } else { margin = v.to_i32() }
+                        i += 2
+                        continue
+                    }
+                    let s = k[i].split("x")
+                    if s.len() != 2 || natural(s[0]) is .None || natural(s[1]) is .None { fail no("$name, line $n: \"${k[i]}\" is no size; write \"grid 32x32 gap 1 margin 1\" or \"grid whole\"") }
+                    w = std.num.min(natural(s[0]) ?? 0, 65536).to_i32()
+                    h = std.num.min(natural(s[1]) ?? 0, 65536).to_i32()
+                    i += 1
+                }
+            }
+            "pivot" => {
+                if k.len() != 3 || real(k[1]) is .None || real(k[2]) is .None { fail no("$name, line $n: write \"pivot 0.5 1\": parts of the picture from its left and its top") }
+                px = real(k[1]) ?? 0.5
+                py = real(k[2]) ?? 1.0
+            }
+            _ => list.push((n, k))
+        }
+    }
+    if picture.is_empty() { fail no("$name does not say which picture it cuts; start it with \"picture hero.png\"") }
+    let path = beside(name, picture)
+    let .Some(at) = find_file(o.files, path) else { fail no("$name needs the picture $path, which was not given") }
+    if kind_of(path, o.files[at].bytes) is .Clips { fail no("$name: a picture is needed, not another .clips file") }
+    let more = Options { files: [File { name: f.name.clone(), bytes: f.bytes.clone() } for f in o.files], w, h, gap, margin, whole: whole_one, pivot_x: px, pivot_y: py, premultiplied: o.premultiplied, max_pixels: o.max_pixels, only: [x.clone() for x in o.only], without: [x.clone() for x in o.without] }
+    let s = read(path, o.files[at].bytes, more)?
+    if list.len() > 0 { s.clips = [] }
+    for q in list { s.clip_line(name, q.0, q.1)? }
+    s
+}
+fn clips_depends(b: [u8]) -> Vec<str> {
+    let t = std.text.from_utf8_slice(b) ?? ""
+    for l in t.lines() {
+        let k = words(l)
+        if k.len() > 1 && k[0] == "picture" { return [std.text.join([k[i].clone() for i in 1..k.len()], " ")] }
+    }
+    []
+}
+/// `run 0-7 12 fps step@2`: numbers or names of frames, a speed, and the words of `Set.tune`.
+fn Set.clip_line(mut s: Set, file: str, line: u64, k: [str]) fails { Error } {
+    let c = sprite.Clip { name: k[0].clone(), poses: [] }
+    let rest: Vec<str> = []
+    let i: u64 = 1
+    let fps: f32 = 0.0
+    while i < k.len() {
+        let w = k[i]
+        if i + 1 < k.len() && k[i + 1] == "fps" && real(w) is .Some(v) && v > 0.0 {
+            fps = v
+            i += 2
+            continue
+        }
+        i += 1
+        if w.ends_with("fps") && real(w.replace("fps", "")) is .Some(v) && v > 0.0 {
+            fps = v
+            continue
+        }
+        let r = w.split("-")
+        let range: Option<(u64, u64)> = if natural(w) is .Some(a) { .Some((a, a)) } else if r.len() == 2 && natural(r[0]) is .Some(a) && natural(r[1]) is .Some(b) { .Some((a, b)) } else if s.find(w) is .Some(f) { .Some((f, f)) } else { .None }
+        let .Some((a, b)) = range else {
+            rest.push(w.clone())
+            continue
+        }
+        if std.num.max(a, b) >= s.frames.len() { fail no("$file, line $line: clip ${c.name} names picture ${std.num.max(a, b)}, but there are ${s.frames.len()}, counted from 0 (${s.w} x ${s.h} each)") }
+        if c.poses.len() > 8192 { fail no("$file, line $line: clip ${c.name} has more than 8192 pictures") }
+        // 7-0 runs backwards.
+        for q in 0..=(if a > b { a - b } else { b - a }) { c.poses.push((if a > b { a - q } else { a + q }).to_u32()) }
+    }
+    if c.poses.len() == 0 { fail no("$file, line $line: clip ${c.name} has no pictures; write for example \"${c.name} 0-3 10 fps\"") }
+    s.tune(mut c, std.text.join(rest, " "))
+    // A frame may be in clips of different speed, so this one gets frames of its own time through its speed.
+    if fps > 0.0 { c.speed = c.speed * fps * s.frames[c.poses[0].to_u64()].seconds }
+    s.clips.push(c)
+}
