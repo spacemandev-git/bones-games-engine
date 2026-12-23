@@ -1,5 +1,6 @@
 // Starts games and talks to them. A native game listens on a private Unix socket itself; a web game is held by
 // web-host.mjs, which listens on the same kind of socket and passes the lines to the page.
+import { PATIENCE } from './web-start.mjs'
 import { spawn, execFileSync } from 'node:child_process'
 import { connect as dial } from 'node:net'
 import { randomBytes } from 'node:crypto'
@@ -30,7 +31,7 @@ export function start(session, game, o) {
   if (o.web) { cmd = process.execPath; args = [join(ROOT, 'tools/agent/web-host.mjs')]; env.BONES_WEB = JSON.stringify({ dir: o.web, set: { ...set, ...(hasAgent(game) ? { BONES_LINK: '1', BONES_LINK_IDLE: '0' } : {}) }, size: o.size || '1280x720', script: o.script }) }
   else { Object.assign(env, set, { BONES_SAVE: save, BONES_LINK_IDLE: String(o.idle ?? 900) }); if (existsSync(assets)) env.BONES_ASSETS = assets; if (o.script) env.BONES_SCRIPT = o.script; if (o.shot) env.BONES_SHOT = o.shot }
   const fd = openSync(log, 'w', 0o600), p = spawn(cmd, args, { cwd: ROOT, env, stdio: ['ignore', fd, fd], detached: true }); closeSync(fd)
-  const r = { id, game, pid: p.pid, sock, token, log, dir, save, web: !!o.web, window: o.headless === false && !o.web, part: o.part, linked: !o.part && (!!o.web || hasAgent(game)), started: Date.now(), env: o.env || {} }
+  const r = { id, game, pid: p.pid, sock, token, log, dir, save, web: !!o.web, blind: !!o.blind && !o.web, window: o.headless === false && !o.web, part: o.part, linked: !o.part && (!!o.web || hasAgent(game)), started: Date.now(), env: o.env || {} }
   const state = { r, code: undefined, sig: null, exited: null }; mine.add(r)
   state.exited = new Promise(ok => { p.on('error', e => { state.code = 127; state.sig = e.message; ok(state) }); p.on('exit', (code, sig) => { state.code = code; state.sig = sig; ok(state) }) })
   return state
@@ -63,15 +64,15 @@ const STALL = 600000
 export function progress(r) { try { const f = r.sock + '.start', [n, d] = readFileSync(f, 'utf8').split(' ').map(Number); return { n, drawn: d === 1, age: Date.now() - statSync(f).mtimeMs } } catch { return { n: 0, drawn: false, age: Date.now() - r.started } } }
 /// True while a game that has not drawn yet may still be compiling.
 export const starting = r => { const s = progress(r); return !r.web && !s.drawn && s.age < STALL }
-const waitingFor = r => `${r.game}: ${Math.round((Date.now() - r.started) / 1000)} s, waiting for ${r.web ? 'the browser to load it' : `the system to compile its shaders (${progress(r).n} pipelines ready); later starts are faster`}`
+export const waitingFor = r => `${r.game}: ${Math.round((Date.now() - r.started) / 1000)} s, waiting for ${r.web ? 'the browser to load it' : r.blind ? 'it to load' : `the system to compile its shaders (${progress(r).n} pipelines ready); later starts are faster`}`
 /// Shows such a line: to an MCP client or a terminal through `ctx`, else as plain text.
 export const teller = ctx => t => { ctx.progress?.(t); if (!process.stderr.isTTY) process.stderr.write(t + '\n') }
 
 /// Speaks to one game. Requests may be sent without waiting; replies come back in order.
 export class Link {
   /// Waits as long as the game lives and its start makes progress; `say` hears every 10 s what it waits for. Gives up on a
-  /// browser after `timeout`, and on a game that has drawn frames for 10 s without opening its link.
-  static async open(r, { timeout = 90000, dead, say = teller({}) } = {}) {
+  /// browser after `timeout`, a little later than web-host.mjs, which knows more, and on a game that has drawn frames for 10 s without opening its link.
+  static async open(r, { timeout = PATIENCE + 60000, dead, say = teller({}) } = {}) {
     if (!r.linked) throw new Refusal(`${r.game} has no link, so it can only be started, filmed and stopped`, 'add engine/agent to it (docs/AGENTS_GUIDE.md, "Make it observable"): Dep "agent", Agent.open() in init, agent.begin after app.begin')
     for (let t0 = Date.now(), told = t0; ;) {
       if (dead?.() || !alive(r.pid)) throw new Refusal(`${r.game} stopped before it could be reached`, `read its log:\n${reason(r)}`)
