@@ -37,7 +37,7 @@ const cases = {
     const at = performance.now(); performance.now = () => at
     const D = bones.device, real = D.createComputePipelineAsync, order = [], go = []; D.createComputePipelineAsync = d => { order.push(d.compute.entryPoint); return new Promise(r => go.push(r)).then(() => real.call(D, d)) }
     const s = H.bones_gpu_shader(...text(0, Array.from({ length: 40 }, (_, i) => `@compute @workgroup_size(1) fn a${i}() {}`).join('\n'))), l = H.bones_gpu_layout(...words(4000, [0, 4, 1, 0, 0, 0])), pipes = Array.from({ length: 40 }, (_, i) => H.bones_gpu_compute_pipeline(s, ...words(4000, [l]), ...text(4100, 'a' + i)))
-    H.bones_gpu_submit(...words(4000, [13, 0, 2, pipes[39], 2, pipes[30], 12])); await tick(50); const n = order.length; let k = 0; while (order.length < n + 2 && k < n) { go[k++](); await tick(5) }
+    H.bones_gpu_submit(...words(4000, [13, 0, 2, pipes[39], 2, pipes[30], 12])); await tick(50); const n = order.length; let k = 0; while (order.length < n + 2 && k < n) { go[k++](); await tick(5) } await until(() => order.length >= n + 2)
     const next = order.slice(n, n + 2).join(), held = bones.busy(); go[n](); go[n + 1](); const on = await until(() => !bones.busy()); while (order.length < 40) { go.forEach(g => g()); await tick(5) } go.forEach(g => g()); return n < 30 && next === 'a39,a30' && held && on && errors() === 0 || [n, next, held, on, bones.text()].join(' ') }),
   '?loads: a first picture that lacks one pipeline is waited for': async p => p.evaluate(async () => {
     const D = bones.device, real = D.createComputePipelineAsync; let go; D.createComputePipelineAsync = d => new Promise(r => { go = r }).then(() => real.call(D, d))
