@@ -1,0 +1,90 @@
+namespace village
+
+// Fine structure for the town: plaster, stone and timber from `mat` recipes, computed here on the CPU so that browsers get them too.
+
+/// What is laid over one of the town's materials: which one, the recipe, metres a picture covers, and how strongly
+/// its light and dark and its bumps show.
+struct Coat { on: u32, recipe: str, wide: f32, tone: f32, bump: f32 }
+const SIDE: u64 = 256
+/// The pictures: a tone and a bump map for each coat. The colour of a wall stays the town's own.
+pub fn grain(mut problems: Vec<str>) -> (Vec<geo.Image>, Vec<Coat>) {
+    let coats: Vec<Coat> = [Coat { on: town.PLASTER, recipe: "plaster", wide: 2.0, tone: 0.55, bump: 1.0 }, Coat { on: town.STONE, recipe: "concrete", wide: 1.3, tone: 0.9, bump: 0.6 }, Coat { on: town.TIMBER, recipe: "timber", wide: 0.7, tone: 0.75, bump: 1.0 }]
+    let out: Vec<geo.Image> = []
+    for c in coats {
+        try {
+            let m = mat.library(c.recipe, [], 3)?.run(SIDE).images()
+            out.push(even(m.albedo, c.tone))
+            out.push(soften(m.normal, c.bump))
+        } catch { mat.Bad { why, .. } => {
+            problems.push("grain ${c.recipe}: ${why}")
+            for _ in 0..2u32 { out.push(geo.Image { w: 1, h: 1, srgb: false, pixels: [128, 128, 255, 255] }) }
+        } }
+    }
+    (out, coats)
+}
+/// Albedo of a coat: the tone picture holds this share of white on average.
+const MEAN: f32 = 0.62
+/// Only light and dark, the same on average everywhere.
+fn even(m: geo.Image, tone: f32) -> geo.Image {
+    let n = m.pixels.len() / 4
+    let light: Vec<f32> = Vec.filled(n, 0.0f32)
+    let sum: f32 = 0.0
+    for i in 0..n {
+        let v = 0.0f32
+        for k in 0..3u64 { v += geo.from_srgb(m.pixels[i * 4 + k].to_f32() / 255.0) * [0.3f32, 0.6, 0.1][k] }
+        light[i] = v
+        sum += v
+    }
+    let mean = (sum / n.to_f32()).max(0.001)
+    let px: Vec<u8> = Vec.filled(n * 4, 255u8)
+    for i in 0..n {
+        let v = (geo.to_srgb((MEAN * (1.0 + (light[i] / mean - 1.0) * tone)).clamp(0.02, 1.0)) * 255.0).round().to_u8()
+        for k in 0..3u64 { px[i * 4 + k] = v }
+    }
+    geo.Image { w: m.w, h: m.h, srgb: true, pixels: px }
+}
+fn soften(m: geo.Image, k: f32) -> geo.Image {
+    let px = m.pixels.clone()
+    for i in 0..px.len() / 4 {
+        for a in 0..2u64 { px[i * 4 + a] = (127.5 + (px[i * 4 + a].to_f32() - 127.5) * k).round().to_u8() }
+    }
+    geo.Image { w: m.w, h: m.h, srgb: false, pixels: px }
+}
+/// A model of the town with its coats on.
+pub fn coated(m: geo.Model, pictures: [geo.Image], coats: [Coat]) -> geo.Model {
+    let q = m.clone()
+    q.textures = pictures.to_vec()
+    for i in 0..coats.len() {
+        let c = coats[i]
+        let k = c.on.to_u64()
+        if k >= q.materials.len() { continue }
+        q.materials[k].albedo = math.Vec3.splat(1.0 / MEAN)
+        q.materials[k].albedo_tex = (i * 2).to_i32()
+        q.materials[k].normal_tex = (i * 2 + 1).to_i32()
+        for g in mut q.meshes { if g.material == c.on {
+            if c.on == town.TIMBER { along(mut g) }
+            for x in mut g.uv { x /= c.wide }
+        } }
+    }
+    q
+}
+/// Turns the grain of every four-cornered face to run along its longer side.
+fn along(mut g: geo.Mesh) {
+    let i: u64 = 0
+    while i + 6 <= g.idx.len() {
+        let v = g.idx[i]
+        if g.idx[i + 1] != v + 1 || g.idx[i + 2] != v + 2 || g.idx[i + 3] != v || g.idx[i + 5] != v + 3 {
+            i += 3
+            continue
+        }
+        let (a, b, c) = (g.at(v.to_u64()), g.at((v + 1).to_u64()), g.at((v + 2).to_u64()))
+        let (one, two) = (b.sub(a), c.sub(b))
+        let (y, x) = if one.length_sq() > two.length_sq() { (one.normalize_or_zero(), two.normalize_or_zero()) } else { (two.normalize_or_zero(), one.normalize_or_zero()) }
+        for k in v.to_u64()..v.to_u64() + 4 {
+            let p = g.at(k)
+            g.uv[k * 2] = p.dot(x)
+            g.uv[k * 2 + 1] = p.dot(y)
+        }
+        i += 6
+    }
+}
