@@ -49,6 +49,8 @@ priv struct Node {
     text: str = ""
     more: str = ""
     parent: u32 = 0
+    /// A part of the window of its own, see `Ui.within`.
+    part: bool = false
     first: u32 = NONE
     last: u32 = NONE
     next: u32 = NONE
@@ -96,6 +98,8 @@ priv struct Node {
     goal: f32 = 0.0
     range: f32 = 0.0
     caret: u64 = 0
+    /// The other end of the selection.
+    mark: u64 = 0
 }
 @derive(Copy) priv struct Hit { id: u64, r: Rect, layer: u32, acts: bool, parent: u64 }
 priv struct Toast { text: str, icon: Icon, tone: Tone, age: f32, life: f32 }
@@ -196,7 +200,20 @@ pub struct Ui {
     tab: i32 = 0
     /// What was typed this frame, in order: code points, and keys as `KEY_BIT` and their number.
     strokes: Vec<u32> = []
+    /// `WITH_` signs of the keys that were held when the last frame ended.
+    signs: u32 = 0
     editing: bool = false
+    /// Whether the interface runs from right to left this frame, and the switch for it: `None` asks the language of `strings`.
+    pub rtl: bool = false
+    pub mirror: Option<bool> = Option.None
+    /// In a turned interface, groups anchored to a corner or side of the screen stay there; only what is in them turns.
+    pub keep_corners: bool = false
+    /// Held keys that change what others mean in a field.
+    shift: bool = false
+    press_x: f32 = 0.0
+    /// What an input method has composed so far, and the byte its caret stands at.
+    composing: str = ""
+    compose_at: u64 = 0
     /// A text field has the focus and takes what a keyboard types.
     typing: bool = false
     /// The field whose pad of letters is open, and the frame it was last there.
@@ -214,6 +231,19 @@ pub struct Ui {
 }
 /// Marks a key among `Ui.strokes`; code points are smaller.
 const KEY_BIT: u32 = 0x1000000
+/// Beside `KEY_BIT`: what was held when the key went down, which the end of the frame no longer knows.
+const WITH_SHIFT: u32 = 0x2000000
+const WITH_CTRL: u32 = 0x4000000
+const WITH_ALT: u32 = 0x8000000
+const WITH_COMMAND: u32 = 0x10000000
+const KEY_MASK: u32 = 0x1ffffff
+/// The `WITH_` sign of a key such as Ctrl, 0 for the others.
+fn sign_of(key: u32) -> u32 { if key == 225 || key == 229 { WITH_SHIFT } else if key == 224 || key == 228 { WITH_CTRL } else if key == 226 || key == 230 { WITH_ALT } else if key == 227 || key == 231 { WITH_COMMAND } else { 0 } }
+fn signs_held(i: app.Input) -> u32 {
+    let all: u32 = 0
+    for k in 224..232u32 { if i.held(k) { all |= sign_of(k) } }
+    all
+}
 pub fn Ui.new() -> Ui { Ui { canvas: Canvas.new(), theme: Theme {}, base: Theme {}, state_of: Map.new() } }
 /// Changes theme and accessibility. Cheap; call it when a setting changes.
 pub fn Ui.set_look(mut u: Ui, t: Theme, a: Access) {
@@ -255,8 +285,11 @@ fn Ui.begin_as(mut u: Ui, i: app.Input, p: Pad, w: u32, h: u32, dt: f32) {
         if e.kind == app.EV_KEY_DOWN || e.kind == app.EV_TOUCH_DOWN { u.pad = false }
         if e.kind == app.EV_KEY_DOWN {
             u.keys.push(e.code)
-            u.strokes.push(KEY_BIT + e.code)
+            u.signs |= sign_of(e.code)
+            u.strokes.push(KEY_BIT + e.code + u.signs)
         }
+        if e.kind == app.EV_KEY_UP { u.signs &= ~sign_of(e.code) }
+        if e.kind == app.EV_BLUR { u.signs = 0 }
         if e.kind == app.EV_TEXT && e.code >= 32 && e.code != 127 && e.code < KEY_BIT { u.strokes.push(e.code) }
         // A finger lifted before any came down is how a browser says that this is a phone.
         if e.kind == app.EV_TOUCH_DOWN || e.kind == app.EV_TOUCH_UP && !u.pad { u.touch = true }
@@ -267,6 +300,16 @@ fn Ui.begin_as(mut u: Ui, i: app.Input, p: Pad, w: u32, h: u32, dt: f32) {
                 u.pad = false
             }
         }
+    }
+    u.signs = signs_held(i)
+    u.shift = i.held(app.KEY_LSHIFT) || i.held(229)
+    u.compose(i.events)
+    let lang: str = if u.strings.langs.len() > 0 { u.strings.langs[u.strings.current].clone() } else { "" }
+    u.rtl = u.mirror ?? (leftward(lang) || u.strings.pseudo_rtl)
+    if u.canvas.fonts.rtl != u.rtl || u.canvas.fonts.lang != lang {
+        u.canvas.fonts.rtl = u.rtl
+        u.canvas.fonts.lang = lang
+        u.canvas.forget()
     }
     for k in 0..p.hit.len().to_u32() { if p.hit[k.to_u64()] { u.buttons.push(k) } }
     if u.buttons.len() > 0 || std.f32.max(std.f32.hypot(p.lx, p.ly), std.f32.hypot(p.rx, p.ry)) > 0.6 || std.f32.max(p.lt, p.rt) > 0.6 {
@@ -314,6 +357,7 @@ fn Ui.begin_as(mut u: Ui, i: app.Input, p: Pad, w: u32, h: u32, dt: f32) {
     let (ox, oy) = (u.mx, u.my)
     u.mx = u.px / u.scale
     u.my = u.py / u.scale
+    if u.pressed { u.press_x = u.mx }
     u.dragged = if u.pressed { 0.0 } else { u.my - oy }
     let _ = ox
     u.wheel = i.wheel
@@ -359,11 +403,30 @@ fn Ui.begin_as(mut u: Ui, i: app.Input, p: Pad, w: u32, h: u32, dt: f32) {
 pub fn Ui.within(mut u: Ui, name: str, x: f32, y: f32, w: f32, h: f32) {
     let k = 1.0 / std.f32.max(u.scale, 0.0001)
     u.stack.truncate(1)
-    let i = u.add(Node { id: 0, kind: .Group, name: name.clone(), area: Area { dir: .Stack, anchor: .TopLeft, dx: x * k - u.safe.left, dy: y * k - u.safe.top, w: .Px(w * k), h: .Px(h * k) } }, 0)
+    let i = u.add(Node { id: 0, kind: .Group, part: true, name: name.clone(), area: Area { dir: .Stack, anchor: .TopLeft, dx: x * k - u.safe.left, dy: y * k - u.safe.top, w: .Px(w * k), h: .Px(h * k) } }, 0)
     u.stack.push(i.to_u32())
 }
 /// Ends `within`.
 pub fn Ui.whole(mut u: Ui) { u.stack.truncate(1) }
+/// Follows an input method: what it composes replaces what it had.
+fn Ui.compose(mut u: Ui, events: [app.Event]) {
+    let at: u64 = 0
+    let n: u64 = 0
+    for e in events {
+        if e.kind == app.EV_COMPOSE {
+            u.composing = ""
+            at = std.f32.max(e.x, 0.0).to_u64()
+            n = 0
+            u.compose_at = 0
+        }
+        if e.kind == app.EV_COMPOSE_TEXT && e.code >= 32 && u.composing.len() < 1024 {
+            push_char(mut u.composing, e.code)
+            n += 1
+            if n <= at { u.compose_at = u.composing.len() }
+        }
+    }
+    if u.away { u.composing = "" }
+}
 /// Turns keys, stick and d-pad into one step of focus movement.
 fn Ui.steer(mut u: Ui, i: app.Input, p: Pad) {
     let step: u32 = 0
@@ -389,8 +452,9 @@ fn Ui.steer(mut u: Ui, i: app.Input, p: Pad) {
     } else { u.repeat_key = 0 }
     if step == app.KEY_BACKSPACE || step == 76 { if !u.keys.contains(step) {
         u.keys.push(step)
-        u.strokes.push(KEY_BIT + step)
+        u.strokes.push(KEY_BIT + step + u.signs)
     } }
+    if u.editing && (step == app.KEY_LEFT || step == app.KEY_RIGHT) && !u.keys.contains(step) && i.held(step) { u.strokes.push(KEY_BIT + step + u.signs) }
     u.nav_x = if step == app.KEY_LEFT { -1 } else if step == app.KEY_RIGHT { 1 } else { 0 }
     u.nav_y = if step == app.KEY_UP { -1 } else if step == app.KEY_DOWN { 1 } else { 0 }
     u.tab = if step == app.KEY_TAB { if i.held(app.KEY_LSHIFT) { -1 } else { 1 } } else { 0 }
@@ -491,7 +555,7 @@ fn Ui.add(mut u: Ui, move n: Node, parent: u32) -> u64 {
         id = mix_id(id, "+")
         s = u.state(id)
     }
-    if u.states[s].seen + 1 < u.frame { u.states[s] = State { id, scroll: u.states[s].scroll, goal: u.states[s].goal, caret: u.states[s].caret } }
+    if u.states[s].seen + 1 < u.frame { u.states[s] = State { id, scroll: u.states[s].scroll, goal: u.states[s].goal, caret: u.states[s].caret, mark: u.states[s].mark } }
     u.states[s].seen = u.frame
     u.states[s].age += u.dt
     let i = u.nodes.len().to_u32()

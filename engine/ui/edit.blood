@@ -1,0 +1,210 @@
+namespace ui
+
+/// Languages written from right to left.
+pub fn leftward(lang: str) -> bool {
+    for c in ["ar", "he", "iw", "fa", "ur", "ps", "yi", "dv", "ckb", "sd", "ug"] { if lang == c || lang.starts_with("${c}-") { return true } }
+    false
+}
+/// Turns the solved screen round: what stood at the left stands at the right. Sticks and touch buttons stay under their thumbs, a tooltip at its widget.
+fn Ui.turn_round(mut u: Ui) {
+    let axis: Vec<Option<f32>> = Vec.with_capacity(u.nodes.len())
+    let root = u.nodes[0].r
+    axis.push(.Some(root.x * 2.0 + root.w))
+    for i in 1..u.nodes.len() {
+        let p = u.nodes[i].parent.to_u64()
+        let (a, r) = (u.nodes[i].area, u.nodes[i].r)
+        let k = axis[p]
+        if p == 0 || u.nodes[p].part {
+            if u.nodes[i].part || (u.nodes[i].kind is .Stick | .Pad) || u.nodes[i].name == "tooltip" || (a.anchor is .Fill) { k = .Some(r.x * 2.0 + r.w) }
+            // The corners of a HUD may stay where they are; what is in them turns.
+            if u.keep_corners && u.nodes[i].layer == 0 && (a.anchor is .TopLeft | .Left | .BottomLeft | .TopRight | .Right | .BottomRight) { k = .Some(r.x * 2.0 + r.w) }
+        }
+        axis.push(k)
+        if k is .Some(m) {
+            let c = u.nodes[i].clip
+            u.nodes[i].r.x = m - r.x - r.w
+            if c.w < u.w - 0.5 { u.nodes[i].clip.x = m - c.x - c.w }
+        }
+    }
+}
+/// Dials, maps and sticks look the same in every language.
+fn turns(k: Kind) -> bool { !(k is .Stick | .Pad | .Minimap | .Speedo | .Gauge | .Picture | .Slot) }
+/// The pointer as a widget sees it that was laid out from left to right in `r`.
+fn Ui.mouse_in(u: Ui, r: Rect) -> f32 { if u.rtl { r.x * 2.0 + r.w - u.mx } else { u.mx } }
+fn Ui.steps_x(u: Ui) -> i32 { if u.rtl { -u.nav_x } else { u.nav_x } }
+
+/// The layout of a field's line, with a spot for every letter.
+fn Canvas.field_line(mut c: Canvas, t: str, s: TextStyle) -> Layout {
+    c.raw = true
+    let (at, l) = c.take(t, s, 0.0)
+    let o = Layout { glyphs: l.glyphs.clone(), w: l.w, h: l.h, lines: l.lines, spots: l.spots.clone(), order: l.order.clone(), size: l.size, rtl: l.rtl, waits: l.waits }
+    if o.spots.len() == 0 && !l.waits {
+        let i: u64 = 0
+        let k: u64 = 0
+        while i < t.len() && k + 1 < l.carets.len() {
+            let e = i + std.text.decode_char(t, i).len
+            o.spots.push(Spot { from: i, to: e, x0: l.carets[k], x1: l.carets[k + 1], line: 0 })
+            i = e
+            k += 1
+        }
+    }
+    c.keep(at, move l)
+    c.raw = false
+    o
+}
+/// Where the text of a field begins in `r`, so that the caret at `x` of it can be seen.
+fn field_left(l: Layout, r: Rect, x: f32) -> f32 {
+    let left = if l.rtl { r.right() - l.w - 2.0 } else { r.x }
+    if left + x > r.right() - 4.0 { left -= left + x - r.right() + 4.0 }
+    if left + x < r.x { left += r.x - left - x }
+    left
+}
+fn field_room(r: Rect) -> Rect { rect(r.x + 14.0, r.y, r.w - 28.0, r.h) }
+
+/// The place of the letter after `at`, or before it. A letter is what a reader takes for one: with its accents, or a whole family emoji.
+fn Canvas.letter_after(c: Canvas, t: str, at: u64) -> u64 {
+    if at >= t.len() { return t.len() }
+    if c.fonts.uni is .Some(u) { lines.next_cluster(u, t, at) } else { at + std.text.decode_char(t, at).len }
+}
+fn Canvas.letter_before(c: Canvas, t: str, at: u64) -> u64 {
+    if at == 0 { return 0 }
+    if c.fonts.uni is .Some(u) { lines.last_cluster(u, t, at) } else { t.floor_char_boundary(at - 1) }
+}
+fn gap_at(t: str, i: u64) -> bool {
+    let c = t.byte(i).to_u32()
+    c < 48 || c > 57 && c < 65 || c > 90 && c < 97 && c != 95 || c > 122 && c < 128
+}
+/// The next word's begin, or this or the last one's.
+fn Canvas.word_after(c: Canvas, t: str, at: u64) -> u64 {
+    let i = at
+    while i < t.len() && !gap_at(t, i) { i = c.letter_after(t, i) }
+    while i < t.len() && gap_at(t, i) { i = c.letter_after(t, i) }
+    i
+}
+fn Canvas.word_before(c: Canvas, t: str, at: u64) -> u64 {
+    let i = at
+    while i > 0 && gap_at(t, c.letter_before(t, i)) { i = c.letter_before(t, i) }
+    while i > 0 && !gap_at(t, c.letter_before(t, i)) { i = c.letter_before(t, i) }
+    i
+}
+/// What keys, typed letters and the pointer make of the text of field `i`. `hidden` texts cannot be copied. True when Enter was pressed.
+fn Ui.edit(mut u: Ui, i: u64, mut value: str, s: TextStyle, hidden: bool) -> bool {
+    let k = u.nodes[i].state
+    let done = false
+    let at = value.floor_char_boundary(std.num.min(u.states[k].caret, value.len()))
+    let mark = value.floor_char_boundary(std.num.min(u.states[k].mark, value.len()))
+    // A field that has just come up: the key that opened it is not for it.
+    let fresh = u.states[k].age <= u.dt
+    if u.held || u.pressed {
+        let shown: str = if hidden { "*".repeat(value.len()) } else { value.clone() }
+        let l = u.canvas.field_line(shown, s)
+        let r = field_room(u.states[k].r)
+        if u.hot == u.nodes[i].id && u.pressed || u.active == u.nodes[i].id {
+            // The text stands where the last frame showed it, moved for the caret of then.
+            let left = field_left(l, r, l.caret(at, l.rtl).0)
+            let to = if l.spots.len() == 0 { value.len() } else { value.floor_char_boundary(std.num.min(l.at(u.mx - left, 0.0), value.len())) }
+            if u.pressed {
+                let twice = u.time - u.states[k].rest < 0.4 && to == at
+                u.states[k].rest = u.time
+                at = to
+                if !u.shift { mark = to }
+                if twice && !u.touch {
+                    mark = u.canvas.word_before(value, u.canvas.letter_after(value, to))
+                    at = mark
+                    while at < value.len() && !gap_at(value, at) { at = u.canvas.letter_after(value, at) }
+                }
+            } else if (u.mx - u.press_x).abs() > 3.0 { at = to }
+        }
+    }
+    for c in u.strokes.clone() {
+        let (a, b) = (std.num.min(at, mark), std.num.max(at, mark))
+        if c < KEY_BIT {
+            let head = value[0..a].clone()
+            push_char(mut head, c)
+            at = head.len()
+            head.push(value[b..value.len()])
+            value = head
+            mark = at
+            continue
+        }
+        let q = (c & KEY_MASK) - KEY_BIT
+        let (shift, command, jump) = (c & WITH_SHIFT != 0, c & WITH_COMMAND != 0, c & (WITH_CTRL | WITH_ALT) != 0)
+        let marked = command || c & WITH_CTRL != 0
+        if marked && (q == app.KEY_A || q == app.KEY_C || q == KEY_X) {
+            if q == app.KEY_A {
+                mark = 0
+                at = value.len()
+            } else if b > a && !hidden {
+                u.canvas.copied = .Some(value[a..b].clone())
+                if q == KEY_X {
+                    value = "${value[0..a]}${value[b..value.len()]}"
+                    at = a
+                    mark = a
+                }
+            }
+            continue
+        }
+        if q == app.KEY_BACKSPACE || q == KEY_DELETE {
+            let (x, y) = (a, b)
+            if x == y { if q == KEY_DELETE { y = if jump { u.canvas.word_after(value, y) } else { u.canvas.letter_after(value, y) } } else { x = if jump { u.canvas.word_before(value, x) } else if command { 0 } else { u.canvas.letter_before(value, x) } } }
+            value = "${value[0..x]}${value[y..value.len()]}"
+            at = x
+            mark = x
+        } else if q == app.KEY_LEFT || q == app.KEY_RIGHT {
+            // The arrow goes the way it points: in Arabic, left is on through the text.
+            let l = u.canvas.field_line(value, s)
+            let on = (q == app.KEY_RIGHT) != l.caret(at, l.rtl).2
+            if a != b && !shift { at = if on { b } else { a } } else if command { at = if on { value.len() } else { 0 } } else if jump { at = if on { u.canvas.word_after(value, at) } else { u.canvas.word_before(value, at) } } else { at = if on { u.canvas.letter_after(value, at) } else { u.canvas.letter_before(value, at) } }
+            if !shift { mark = at }
+        } else if q == KEY_HOME || q == KEY_END {
+            at = if q == KEY_HOME { 0 } else { value.len() }
+            if !shift { mark = at }
+        } else if q == app.KEY_ENTER && !fresh { done = true }
+    }
+    u.states[k].caret = at
+    u.states[k].mark = mark
+    done
+}
+const KEY_X: u32 = 27
+const KEY_DELETE: u32 = 76
+const KEY_HOME: u32 = 74
+const KEY_END: u32 = 77
+
+fn Ui.paint_field(mut u: Ui, i: u64) {
+    let t = u.theme.clone()
+    let r = u.nodes[i].r
+    let s = u.states[u.nodes[i].state]
+    let q = std.f32.min(t.radius * 0.6, 12.0)
+    let on: f32 = if u.nodes[i].on { 1.0 } else { 0.0 }
+    u.canvas.rect(r, Paint { fill: t.well, radius: q, cut: t.cut, border: std.f32.max(t.border_width, 1.5), border_color: t.dim.alpha(0.5).mix(t.accent, std.f32.max(on, s.hover * 0.5)) })
+    let st = u.nodes[i].style
+    let text = u.nodes[i].text.clone()
+    let inner = field_room(r)
+    u.wrote(i, if text.is_empty() { t.dim } else { t.text }, .Some(t.well))
+    let composing: str = if on > 0.0 { u.composing.clone() } else { "" }
+    if text.is_empty() && on == 0.0 {
+        let more = u.nodes[i].more.clone()
+        u.line_in(i, more, inner, TextStyle { color: t.dim, ..st })
+        return
+    }
+    let at = text.floor_char_boundary(std.num.min(s.caret, text.len()))
+    let mark = text.floor_char_boundary(std.num.min(s.mark, text.len()))
+    let e = Edit { r: inner, caret: at, from: std.num.min(at, mark), to: if on > 0.0 { std.num.max(at, mark) } else { std.num.min(at, mark) }, blink: on > 0.0 && (u.access.reduced_motion || (u.time * 2.0).fract() < 0.6), accent: t.accent, mark: t.accent.alpha(0.4) }
+    if !composing.is_empty() {
+        // What an input method is making of the keys stands in the text, underlined, until it is chosen.
+        text = "${text[0..e.from]}${composing}${text[e.to..text.len()]}"
+        e = Edit { caret: e.from + std.num.min(u.compose_at, composing.len()), to: e.from, compose0: e.from, compose1: e.from + composing.len(), ..e }
+    }
+    u.canvas.mirror = .None
+    let l = u.canvas.field_line(text, st)
+    if on > 0.0 {
+        let x = field_left(l, inner, l.caret(e.caret, l.rtl).0) + l.caret(e.caret, l.rtl).0
+        u.canvas.typed_at = .Some(u.canvas.map(rect(x, r.y, 2.0, r.h)))
+    }
+    if l.waits {
+        u.canvas.raw = true
+        let (ask, _) = u.canvas.take(text, st, 0.0)
+        u.canvas.raw = false
+        u.canvas.hole_field(ask, st, e)
+    } else { u.canvas.set_field(l, st, e) }
+}

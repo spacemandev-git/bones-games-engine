@@ -14,7 +14,7 @@ counts ticks for you. For `needs { std.tasks.Tasks }`, `main` provides `std.task
 
 **Others:** [a guard that notices me](#a-guard-that-notices-me), [enemies that find their way round walls](#enemies-that-find-their-way-round-walls), [somebody to talk to](#somebody-to-talk-to), [two players over the net](#two-players-over-the-net), [a world on a server that a thousand players share](#a-world-on-a-server-that-a-thousand-players-share), [two to four players at one screen](#two-to-four-players-at-one-screen).
 
-**Screen, sound and story:** [a platform game in pixels](#a-platform-game-in-pixels), [a 2D figure that walks and changes clothes](#a-2d-figure-that-walks-and-changes-clothes), [a health bar](#a-health-bar), [a pause menu](#a-pause-menu), [save the game](#save-the-game), [music that follows the danger](#music-that-follows-the-danger), [footsteps that fit the ground](#footsteps-that-fit-the-ground), [a cutscene](#a-cutscene), [a line in any script, with a caret that never cuts a letter](#a-line-in-any-script-with-a-caret-that-never-cuts-a-letter).
+**Screen, sound and story:** [a platform game in pixels](#a-platform-game-in-pixels), [a 2D figure that walks and changes clothes](#a-2d-figure-that-walks-and-changes-clothes), [a health bar](#a-health-bar), [a pause menu](#a-pause-menu), [save the game](#save-the-game), [music that follows the danger](#music-that-follows-the-danger), [footsteps that fit the ground](#footsteps-that-fit-the-ground), [a cutscene](#a-cutscene), [a line in any script, with a caret that never cuts a letter](#a-line-in-any-script-with-a-caret-that-never-cuts-a-letter), [a menu in several languages, from right to left too](#a-menu-in-several-languages-from-right-to-left-too).
 
 ## A door that opens when I come near
 Packages: `geo` `gfx` `math` `rhi`
@@ -764,3 +764,34 @@ pub fn Line.hit(l: Line, x: f32) -> u64 {
 }
 ```
 Change `"Arab", true` into `"Deva", false` for Hindi, and give a font that has its letters; multiply by the size of the text for metres or pixels.
+
+## A menu in several languages, from right to left too
+Packages: `app` `rhi` `ui`
+```blood
+const GREETING: str = """
+[en]
+hello = Good evening, {who}!
+fish = {n} fish | {n} fish
+[ar]
+hello = مساء الخير يا {who}!
+fish = لا سمك | سمكة واحدة | سمكتان | {n} سمكات | {n} سمكة | {n} سمكة
+[ja]
+hello = {who}さん、こんばんは！
+fish = 魚{n}匹
+"""
+/// Once, after `Ui.new`: the words, in the language of the player's system or browser.
+pub fn learn(mut u: ui.Ui) needs { rhi.Plat } { match ui.Strings.parse("${ui.WORDS_EN}\n$GREETING") {
+    .Ok(w) => { u.strings = w; let _ = u.strings.choose(app.languages()) }
+    .Err(why) => app.log(why)
+} }
+/// Between `begin` and `finish`. After `finish` call `u.canvas.speak()`, with `kit` `k.speak()` before `k.show()`: it brings the fonts and turns the screen.
+pub fn greet(mut u: ui.Ui, who: str, fish: i64) {
+    u.panel("greet", ui.Area { anchor: .Center, w: .Px(360.0) })
+    u.label(u.strings.fill("hello", [("who", who.clone())]))
+    u.label(u.strings.plural("fish", fish))
+    if u.button("العربية") { let _ = u.strings.use_language("ar") }
+    if u.button("English") { let _ = u.strings.use_language("en") }
+    u.close()
+}
+```
+Change `GREETING` for your own words; `ui.check_languages` in a test names every letter without a font and every text that is too long.

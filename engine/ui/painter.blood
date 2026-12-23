@@ -138,6 +138,8 @@ pub struct Painter {
     /// GPU timer slots for shapes and for blurring; 0 turns timing off.
     pub timer: u32 = 61
     pub blur_timer: u32 = 62
+    /// Where `draw_into` draws; the screen otherwise.
+    onto: Option<rhi.View> = Option.None
 }
 fn sampled(w: u32, h: u32, format: rhi.Format, more: u32) -> rhi.TextureDesc { rhi.TextureDesc { w, h, format, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST | more } }
 pub fn Painter.new() -> Painter needs { rhi.Host } {
@@ -240,9 +242,11 @@ fn Painter.upload(mut p: Painter, mut c: Canvas) needs { rhi.Host } {
         c.fonts.dirty0 = 0
         c.fonts.dirty1 = 0
     }
-    if c.img_dirty {
-        rhi.write_texture(p.pictures, rhi.Region { w: IMAGES, h: IMAGES }, IMAGES * 4, c.images)
-        c.img_dirty = false
+    let (i0, i1) = (c.img_dirty0, c.img_dirty1)
+    if i1 > i0 {
+        rhi.write_texture(p.pictures, rhi.Region { y: i0, w: IMAGES, h: i1 - i0 }, IMAGES * 4, c.images[(i0 * IMAGES * 4).to_u64()..(i1 * IMAGES * 4).to_u64()])
+        c.img_dirty0 = 0
+        c.img_dirty1 = 0
     }
 }
 fn Painter.capture(p: Painter, mut c: rhi.Cmd) {
@@ -266,6 +270,10 @@ fn Painter.capture(p: Painter, mut c: rhi.Cmd) {
 /// Records the canvas over what is on the screen, or over `clear` when given.
 pub fn Painter.draw(mut p: Painter, mut c: Canvas, mut cmd: rhi.Cmd, clear: Option<Color>) needs { rhi.Host } {
     p.upload(mut c)
+    if c.copied is .Some(t) { rhi.Host.clip_set(std.bytes.of_str(t)) }
+    c.copied = .None
+    if c.typed_at is .Some(r) { rhi.Host.typing_at(r.x, r.y, r.w, r.h) }
+    c.typed_at = .None
     let first: u64 = 0
     for s in 0..=c.marks.len() {
         let end = if s < c.marks.len() { c.marks[s] } else { c.n }
@@ -274,7 +282,7 @@ pub fn Painter.draw(mut p: Painter, mut c: Canvas, mut cmd: rhi.Cmd, clear: Opti
             p.pass(mut cmd, clear, 0)
             cmd.end()
         }
-        if c.blurs.contains(s) { p.capture(mut cmd) }
+        if c.blurs.contains(s) && p.onto.is_none() { p.capture(mut cmd) }
         p.pass(mut cmd, if s == 0 && !c.blurs.contains(0) { clear } else { .None }, if s == c.marks.len() { p.timer } else { 0 })
         if end > first {
             cmd.pipeline(p.pipe)
@@ -285,7 +293,15 @@ pub fn Painter.draw(mut p: Painter, mut c: Canvas, mut cmd: rhi.Cmd, clear: Opti
         first = end
     }
 }
+/// The same into a texture of yours, for words on a board, a page or a screen within the 3D world: `BGRA8`, with `TEX_RENDER` and `TEX_BIND`,
+/// as large as the canvas. Colours arrive as they are written, encoded for a display. Areas that blur what is behind them stay plain.
+/// `gfx.Batch.add_maps` makes a material of it.
+pub fn Painter.draw_into(mut p: Painter, mut c: Canvas, mut cmd: rhi.Cmd, v: rhi.View, clear: Option<Color>) needs { rhi.Host } {
+    p.onto = .Some(v)
+    p.draw(mut c, mut cmd, clear)
+    p.onto = .None
+}
 fn Painter.pass(p: Painter, mut cmd: rhi.Cmd, clear: Option<Color>, timer: u32) {
     let k: Option<(f32, f32, f32, f32)> = if clear is .Some(k) { .Some((k.r, k.g, k.b, 1.0f32)) } else { .None }
-    cmd.render([rhi.Color { view: rhi.SCREEN_VIEW, clear: k }], .None, timer)
+    cmd.render([rhi.Color { view: p.onto ?? rhi.SCREEN_VIEW, clear: k }], .None, timer)
 }

@@ -1,0 +1,95 @@
+namespace letters
+
+/// What a font says about itself and about who may do what with it, in its own words, cut to 300 characters each.
+pub struct Licence {
+    pub family: str = ""
+    pub copyright: str = ""
+    pub licence: str = ""
+    pub url: str = ""
+    /// Names that the SIL Open Font License reserves: a changed font must not have them without permission. As the font words it.
+    pub reserved: str = ""
+    /// The maker's marks in OS/2: 2 no embedding, 4 only for viewing and printing, 8 for editing, 256 not to be cut, 512 only its pictures.
+    pub marks: u32 = 0
+}
+pub fn licence_of(data: [u8]) -> Licence {
+    let l = Licence { copyright: name_in(data, 0), licence: name_in(data, 13), url: name_in(data, 14), family: name_in(data, 16) }
+    if l.family.is_empty() { l.family = name_in(data, 1) }
+    for t in [l.copyright.clone(), l.licence.clone()] {
+        let at = std.text.ascii_lower_str(t).find("reserved font name") ?? t.len()
+        if at < t.len() && l.reserved.is_empty() { l.reserved = t[t.floor_char_boundary(at)..].clone() }
+    }
+    let (a, b) = table(data, 0x4f532f32)
+    if b >= a + 10 { l.marks = b16(data, a + 8) }
+    l
+}
+/// The records of a font's name table: platform, language, number, and where the text lies.
+fn name_rows(data: [u8]) -> Vec<(u32, u32, u32, u64, u64)> {
+    let (a, b) = table(data, 0x6e616d65)
+    let out: Vec<(u32, u32, u32, u64, u64)> = []
+    if b < a + 6 { return out }
+    let texts = a + at16(data, a + 4)
+    for i in 0..std.num.min(at16(data, a + 2), 4096) {
+        let r = a + 6 + i * 12
+        let from = texts + at16(data, r + 10)
+        let to = from + at16(data, r + 8)
+        if r + 12 <= b && to <= b { out.push((b16(data, r), b16(data, r + 4), b16(data, r + 6), from, to)) }
+    }
+    out
+}
+/// Text `id`, in English when there is a choice.
+fn name_in(data: [u8], id: u32) -> str {
+    let (best, out) = (0u32, "")
+    for (platform, lang, number, from, to) in name_rows(data) {
+        if number != id { continue }
+        let worth: u32 = if platform == 3 && lang == 0x409 { 4 } else if platform == 3 { 2 } else if platform == 0 { 3 } else { 1 }
+        if worth <= best { continue }
+        best = worth
+        out = ""
+        let units: Vec<u32> = if platform == 1 { [x.to_u32() for x in data[from..to]] } else { [b16(data, from + k * 2) for k in 0..(to - from) / 2] }
+        for c in units {
+            if out.len() > 300 { break }
+            // Characters above U+FFFF come in halves; names of fonts and licences do without them.
+            out.push(if c < 32 || c == 127 || c >= 0x80 && c < 0xa0 || c >= 0xd800 && c < 0xe000 { " " } else if platform == 1 && c > 127 { "?" } else { letter_text(c) })
+        }
+    }
+    out.trim().clone()
+}
+/// A character below U+10000 as text.
+fn letter_text(c: u32) -> str {
+    let b: Vec<u8> = if c < 0x80 { [c.to_u8()] } else if c < 0x800 { [(0xc0 | c >> 6).to_u8(), (0x80 | c & 63).to_u8()] } else { [(0xe0 | c >> 12).to_u8(), (0x80 | c >> 6 & 63).to_u8(), (0x80 | c & 63).to_u8()] }
+    std.text.from_utf8_lossy(b)
+}
+/// A name table with a new name; copyright, trademark, maker, licence and where it stands are taken over byte by byte.
+fn new_names(data: [u8], name: str) -> Vec<u8> {
+    let rows: Vec<(u64, Vec<u8>)> = []
+    let old = name_rows(data)
+    let plain: Vec<u8> = [x for x in std.bytes.of_str(name) if x > 32 && x < 127]
+    for id in [0u32, 1, 2, 4, 6, 7, 8, 9, 13, 14] {
+        let t: Vec<u8> = []
+        if id == 1 || id == 4 {
+            let i = 0u64
+            while i < name.len() {
+                let ch = std.text.decode_char(name, i)
+                let c: u32 = ch.c
+                if c < 0x10000 { out16(mut t, c.to_u64()) }
+                i += ch.len
+            }
+        } else if id == 2 { for x in std.bytes.of_str("Regular") { out16(mut t, x.to_u64()) } } else if id == 6 { for x in plain { out16(mut t, x.to_u64()) } } else {
+            let found = false
+            for lang in [0x409u32, 0] { for (platform, l, number, from, to) in old { if !found && platform == 3 && number == id && (l == lang || lang == 0) {
+                t = data[from..to].to_vec()
+                found = true
+            } } }
+        }
+        if t.len() > 0 { rows.push((id.to_u64(), t)) }
+    }
+    let b: Vec<u8> = []
+    for v in [0u64, rows.len(), 6 + rows.len() * 12] { out16(mut b, v) }
+    let at = 0u64
+    for (id, t) in rows {
+        for v in [3u64, 1, 0x409, id, t.len(), at] { out16(mut b, v) }
+        at += t.len()
+    }
+    for (_, t) in rows { append(mut b, t) }
+    b
+}
