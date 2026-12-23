@@ -26,7 +26,7 @@ a native game and a browser game (WebGPU; without it, experimental, through WebG
 | **a mod** for a finished game, or a game that takes mods; only from authors one trusts | `tools/bones graft new my_first start_top` | [references/mods.md](references/mods.md); `docs/uses/worlds-that-others-change.md` |
 | **a module** for games, such as weather; only from authors one trusts | `tools/bones organ list` | the same; `tools/bones guide organs` |
 
-Two at once? Make the game first, alone and small. One thing cannot wait: when strangers will play, the server decides the rules from the first day.
+Two of these at once? Make the game first, alone and small. One thing cannot wait: when strangers will play, the server decides the rules from the first day.
 
 ## 1. Find or get the engine
 

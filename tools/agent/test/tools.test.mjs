@@ -56,7 +56,8 @@ test('README counts what is there', () => {
   const readme = readFileSync(join(ROOT, 'README.md'), 'utf8'), says = re => Number(re.exec(readme)?.[1]), packs = readdirSync(join(ROOT, 'engine')).filter(d => existsSync(join(ROOT, 'engine', d, 'package.blood')))
   assert.equal(says(/^(\d+) packages under `engine\/`/m), packs.length); const table = readme.slice(readme.indexOf('## Packages')), named = new Set([...table.matchAll(/`([a-z]+)`/g)].map(m => m[1]))
   assert.deepEqual(packs.filter(p => !named.has(p)), [], 'not in the table of packages'); assert.deepEqual(packs.filter(p => !readme.includes(`(engine/${p}/README.md)`)), [], 'not among the features')
-  const suites = readFileSync(join(ROOT, 'tools/test.mjs'), 'utf8').split('const suites = {')[1].split('\n}\n')[0].match(/^ {2}'?[\w-]+'?: \{ run/gm); assert.equal(says(/all of them and (\d+) other suites/), suites.length)
+  const suites = readFileSync(join(ROOT, 'tools/test.mjs'), 'utf8').split('const suites = {')[1].split('\n}\n')[0].split(/\n(?= {2}'?[\w-]+'?: \{ run)/).slice(1)
+  assert.equal(says(/all of them and (\d+) other suites/), suites.filter(s => !s.includes('extra: true')).length)
   const there = Object.keys(kinds()), words = readme.slice(readme.indexOf(' kinds are there to copy')).split('\n')[0]; assert.match(readme, there.length === 12 ? /^Twelve kinds/m : new RegExp(`^${there.length} kinds`, 'm'))
   assert.deepEqual(there.filter(k => !words.includes(`\`${k}\``)), []); const lib = JSON.parse(readFileSync(join(ROOT, 'library/index.json'), 'utf8')).entries, of = k => lib.filter(e => e.kind === k).length
   for (const [k, re] of [['models', /(\d+) models, /], ['materials', /models, (\d+) materials/], ['effects', /(\d+) effects and/], ['sounds', /effects and (\d+) sounds/]]) assert.equal(says(re), of(k), k)
