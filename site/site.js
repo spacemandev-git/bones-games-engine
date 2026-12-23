@@ -89,7 +89,7 @@ all('.copy').forEach(c => { const b = $('button', c), t = $('code', c).textConte
 // ?demo=full, light or film in the address asks for one, to try it.
 {
   const forced = /[?&]demo=(full|light|film)\b/.exec(location.search)?.[1], coarse = matchMedia('(pointer: coarse)').matches, phone = coarse && Math.min(screen.width, screen.height) < 600
-  const NO = 'Your browser cannot run this live, so here is a film of it.', mb = n => (n / 1e6).toFixed(1)
+  const NO = 'Your browser cannot run this live, so here is a film of it.', LONG = 'Preparing the shaders. The first visit takes longer.', mb = n => (n / 1e6).toFixed(1)
   const none = forced === 'film' || !navigator.gpu || location.protocol === 'file:'
   const choose = async () => {
     if (none) return 'film'
@@ -128,7 +128,7 @@ all('.copy').forEach(c => { const b = $('button', c), t = $('code', c).textConte
       if (button) q.set('button', button); if (light) { q.set('BONES_LIGHT', '1'); q.set('pixels', phone ? '700000' : '1100000') }
       f = document.createElement('iframe'); f.title = name; f.allow = 'autoplay; fullscreen; gamepad'; f.src = `demo/${id}/index.html?${q}`; screen.append(f); hush(); tell(`Loading ${name}`)
       const inset = () => { const s = getComputedStyle(box), n = k => s.getPropertyValue(k).trim() || '0px'; player()?.safe?.(n('--sl'), n('--sr'), n('--sb')) }
-      let t0 = performance.now(), got = 0, gotAt = t0, loaded, last = t0, first, seen = 0, seenAt, slow = 0, checked = false
+      let t0 = performance.now(), got = 0, gotAt = t0, loaded, last = t0, first, seen = 0, seenAt, slow = 0, checked = false, busy, hint
       const here = f
       t = setInterval(() => {
         const p = player(), now = performance.now(); if (f !== here) return
@@ -142,13 +142,16 @@ all('.copy').forEach(c => { const b = $('button', c), t = $('code', c).textConte
           if (p.got > got) { got = p.got; gotAt = now }
           if (!p.whole) { bar.value = got; told = say.textContent = `Loading ${name}: ${mb(got)} of ${mb(bytes)} MB`; if (now - gotAt > 10000) offer.hidden = false; if (now - gotAt > 30000) roll('The demo did not arrive, so here is a film of it.', true); return }
           loaded ??= now; bar.removeAttribute('value'); tell(`Starting ${name}. The first start takes a few seconds.`)
-          if (now - loaded > 8000) { offer.hidden = false; tell('This is taking long.') } if (now - loaded > 45000) roll('The demo did not start here, so here is a film of it.', true)
+          if (now - loaded > 8000) { offer.hidden = false; tell(p.busy() ? LONG : 'This is taking long.') } if (now - loaded > (p.busy() ? 120000 : 45000)) roll('The demo did not start here, so here is a film of it.', true)
           return
         }
         // Frames come. A first look: no complaint of the GPU, and not one flat colour. Until then the picture stays in front.
         if (p.errors() && (now - first < 6000 || !checked)) return roll(NO, false)
+        // Safari makes shaders when they are first needed, a minute long on a first visit. That says nothing about the speed.
+        if (p.busy() && !document.hidden) { seen = n; seenAt = now; busy ??= now; if (now - busy > 8000 && offer.hidden) { offer.hidden = false; tell(LONG) } return }
+        if (busy) { busy = undefined; if (checked && hint && !slow) { offer.hidden = true; tell(hint, true) } }
         if (!checked) { if (n < 8) return; checked = true; p.flat().catch(() => false).then(flat => { if (f !== here) return; if (flat) return roll(NO, false); box.classList.add('ready'); bar.hidden = offer.hidden = true; inset()
-          tell(coarse ? own ? touch : `Left thumb: move.${/look/i.test(keys) ? ' Right thumb: look.' : ''}${innerHeight > innerWidth ? ' Turn the phone for a wider view.' : ''}` : `${keys} Tab: these buttons.`, true); play() }); return }
+          hint = coarse ? own ? touch : `Left thumb: move.${/look/i.test(keys) ? ' Right thumb: look.' : ''}${innerHeight > innerWidth ? ' Turn the phone for a wider view.' : ''}` : `${keys} Tab: these buttons.`; tell(hint, true); play() }); return }
         if (document.hidden || now - seenAt > 9000) { seen = n; seenAt = now; return }
         if (now - seenAt < 3000) return
         const rate = (n - seen) * 1000 / (now - seenAt); seen = n; seenAt = now
