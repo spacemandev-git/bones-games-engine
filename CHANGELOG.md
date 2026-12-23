@@ -104,7 +104,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `stage`: `exposure`, `shadows` and your own `lights`.
 - Films of a running game with real motion blur, camera keys and colour: `games/film` for any demo, `tools/film.sh` to run it, and [the trailer](docs/trailer.md) as an example.
 - `tools/bones playtest` tells what it is doing without a terminal too, and what it has found when it is interrupted.
-- `kit.Reel`: whoever films a kit game sets `Kit.reel` before each frame and gives it the clock, the input and the camera; the interface stays away.
+- `kit.Reel`: whoever films a kit game sets `Kit.reel` before each frame and gives it the clock, the input and the camera; the interface stays away, unless `interface` is set, and `finger` draws a dot where one rests.
 
 ### Changed
 - Browser: a phone or tablet is known as one from the first frame, so the title is large and names no keys before the first touch (`Ui.touch`).
