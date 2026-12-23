@@ -261,7 +261,7 @@ Each name links to a README with the API by example, and with measured costs and
 - **[mixer](engine/mixer/README.md)**: sounds from words, footsteps and impacts by material, engines, composed music that follows the action, sound with a place in the world, rooms, buses, and analysis in words and pictures for agents that cannot hear.
 
 ### UI and 2D
-- **[ui](engine/ui/README.md)**: text, bars, menus, settings, dialogue and touch controls; themes; large text, high contrast and colour-blind palettes; a check that finds layout faults.
+- **[ui](engine/ui/README.md)**: text, bars, menus, settings, dialogue and touch controls; themes; large text, high contrast and colour-blind palettes; a check that finds layout faults. One call, `speak`, and it writes every language, from Arabic to Thai.
 - **[sprite](engine/sprite/README.md)**: 2D games with square, isometric and hex tiles, lights with shadows, platform movement, physics and paths.
 - **[letters](engine/letters/README.md)**: text shaping in every script, from joined Arabic to Devanagari and Thai, with places for the caret. Glyphs and places only: it draws nothing.
 - **[lines](engine/lines/README.md)**: the rules around it: which way text runs, where a letter ends, where a line may end, in every language. `ui` uses both. `tools/bones font cut` makes a font small: only the letters your texts need.

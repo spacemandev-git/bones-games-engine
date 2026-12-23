@@ -24,6 +24,7 @@ bones profile sheep_run --save               worst offender; later runs compare 
 bones screenshot sheep_run --web             the browser build must look the same: bones compare A.png B.png
 bones graft new my_first start_top           a graft: a mod for a finished game (docs/GRAFTS.md)
 bones font cut IN.ttf OUT.ttf --text FILE    a font with only the letters the texts need, for a small download
+bones words sheep_run --lang ar              which texts a language of the game lacks, those of the menus too
 bones preflight sheep_run                    everything at once before others play it: code, scenes, assets, sounds, both builds, every screen at five sizes, weight
 ```
 Look at every picture critically: a picture that merely renders is not finished. Fix one thing, repeat.
@@ -82,7 +83,7 @@ then `bones playtest NAME --env CALM=1`. A hero who falls on the way begins agai
 
 **Text in other scripts** can be tested without a picture: shape it with `letters.Shaper` and assert that no glyph is 0 (the font lacks that letter), and that the widths fit. The recipe with a caret in `docs/RECIPES.md` has the few lines.
 
-**A game in many languages**: Japanese, Chinese and Korean need a font of your own in a release, cut to the texts with `tools/bones font cut` so that the download stays small. `ui.check_languages` tries a screen in each of them with the fonts it will have, and once more in longer words from right to left. It names letters without a font, texts that do not fit and words not translated. Put it in a test beside `ui.check_screen`; pictures of one language: give the game a setting such as `--env LANG_CODE=ar` that calls `Strings.use_language`.
+**A game in many languages** calls `k.texts(MY_WORDS)` once and `k.speak()` each frame before `k.show()` (without kit `u.canvas.speak()` after `u.finish()`). The ready menus come in English only: the game brings their other languages in its own table, and `bones words GAME --lang ar` lists what is missing. A translation that you made yourself is a draft: say so, until somebody who knows the language has read it. Japanese, Chinese and Korean need a font of your own in a release, cut to the texts with `tools/bones font cut` so that the download stays small. `ui.check_languages` tries a screen in each of them with the fonts it will have, and once more in longer words from right to left. It names letters without a font, texts that do not fit and words not translated. Put it in a test beside `ui.check_screen`; pictures of one language: `--env LANG_CODE=ar`, which `k.texts` reads; without kit the game calls `Strings.use_language` itself. For a sign in the world see `engine/ui/README.md`, "Every language".
 
 ## Reading a playtest
 `FAIL` lists each finding with its time, a hint, a picture and an input file. Replay it with the printed `bones play … --script FILE --frame N`, before and after your fix.
