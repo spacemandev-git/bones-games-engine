@@ -62,7 +62,8 @@ void bones_gpu_present(void) { presents++; read_timers(); if (S) { WGPUSurfaceTe
       WGPUCommandEncoder e = wgpuDeviceCreateCommandEncoder(D, NULL); WGPUTexelCopyTextureInfo a = { .texture = ((TexRec *)T[TEX].p[1])->t }, b = { .texture = st.texture }; WGPUExtent3D x = { W, H, 1 };
       wgpuCommandEncoderCopyTextureToTexture(e, &a, &b, &x); WGPUCommandBuffer c = wgpuCommandEncoderFinish(e, NULL); wgpuQueueSubmit(Q, 1, &c); wgpuCommandBufferRelease(c); wgpuCommandEncoderRelease(e); wgpuSurfacePresent(S); } else config_surface();
     if (st.texture) wgpuTextureRelease(st.texture); }
-  wgpuDevicePoll(D, 0, NULL); }
+  // Without a window nothing paces the game: wait now and then, or a gigabyte of unfinished frames piles up.
+  static unsigned k; wgpuDevicePoll(D, !S && ++k % 4 == 0, NULL); }
 
 uint32_t bones_gpu_caps(uint32_t *o, size_t n) { uint32_t v[] = { 0, has_ts, lim.maxTextureDimension2D, lim.maxStorageBuffersPerShaderStage, (uint32_t)(lim.maxStorageBufferBindingSize > 0xffffffffu ? 0xffffffffu : lim.maxStorageBufferBindingSize), lim.minUniformBufferOffsetAlignment, lim.maxComputeInvocationsPerWorkgroup, wgpuDeviceHasFeature(D, WGPUFeatureName_Float32Filterable), wgpuDeviceHasFeature(D, WGPUFeatureName_TextureCompressionBC), lim.maxStorageTexturesPerShaderStage, lim.maxSampledTexturesPerShaderStage, lim.maxColorAttachments };
   uint32_t k = sizeof v / 4; for (uint32_t i = 0; i < k && i < n; i++) o[i] = v[i]; return k; }

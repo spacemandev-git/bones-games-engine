@@ -1,0 +1,42 @@
+// The development link: one local client at a time, over a Unix socket only this user can open, speaking lines of text.
+// Off unless BONES_LINK (socket path) and BONES_LINK_TOKEN are set. The first line a client sends must be the token.
+#include "bones_host.h"
+#ifndef _WIN32
+#include <errno.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <unistd.h>
+static int lfd = -2, cfd = -1, authed; static char tok[128], in[65536]; static size_t inn;
+
+static void hang_up(void) { if (cfd >= 0) close(cfd); cfd = -1; authed = 0; inn = 0; }
+static void start(void) {
+  lfd = -1; const char *p = getenv("BONES_LINK"), *t = getenv("BONES_LINK_TOKEN"); struct sockaddr_un a = { .sun_family = AF_UNIX };
+  if (!p || !*p) return;
+  if (!t || strlen(t) < 16 || strlen(t) >= sizeof tok || strlen(p) >= sizeof a.sun_path) { fprintf(stderr, "[bones] link off: BONES_LINK needs a path under %zu bytes and BONES_LINK_TOKEN 16 to 127 characters\n", sizeof a.sun_path); return; }
+  strcpy(tok, t); strcpy(a.sun_path, p); signal(SIGPIPE, SIG_IGN); int s = socket(AF_UNIX, SOCK_STREAM, 0); if (s < 0) return;
+  mode_t m = umask(0177); int r = bind(s, (struct sockaddr *)&a, sizeof a); umask(m);
+  if (r || listen(s, 8)) { fprintf(stderr, "[bones] link off: %s: %s\n", p, strerror(errno)); close(s); return; }
+  lfd = s; }
+// Compares every byte, so timing says nothing about the token.
+static int same(const char *a, size_t n) { size_t k = strlen(tok); unsigned d = (unsigned)(n ^ k); for (size_t i = 0; i < k; i++) d |= (unsigned char)tok[i] ^ (unsigned char)(i < n ? a[i] : 0); return d == 0; }
+// Copies the next line out. -1: no link, 0: nothing within wait_ms, else its length. With no room (n = 0) it only tells whether there is a link.
+int32_t bones_plat_link_recv(uint32_t wait_ms, uint8_t *o, size_t n) {
+  if (lfd == -2) start(); if (lfd < 0) return -1; if (!n) return 0;
+  for (;;) {
+    char *e = inn ? memchr(in, '\n', inn) : NULL;
+    if (e) { size_t k = (size_t)(e - in), all = k + 1; if (!authed) { if (!same(in, k)) { hang_up(); continue; } authed = 1; k = 0; } if (k > n) k = n; memcpy(o, in, k); inn -= all; memmove(in, in + all, inn); if (k) return (int32_t)k; continue; }
+    if (inn == sizeof in) { hang_up(); continue; }
+    struct pollfd f = { .fd = cfd >= 0 ? cfd : lfd, .events = POLLIN }; int r = poll(&f, 1, (int)wait_ms); if (r <= 0) return 0;
+    if (cfd < 0) { cfd = accept(lfd, NULL, NULL); continue; }
+    ssize_t g = read(cfd, in + inn, sizeof in - inn); if (g > 0) inn += (size_t)g; else if (g == 0 || errno != EINTR) hang_up(); } }
+void bones_plat_link_send(const uint8_t *p, size_t n) { while (cfd >= 0 && authed && n) { ssize_t k = write(cfd, p, n); if (k > 0) { p += k; n -= (size_t)k; } else if (errno != EINTR) hang_up(); } if (cfd >= 0 && authed && write(cfd, "\n", 1) != 1) hang_up(); }
+#else
+int32_t bones_plat_link_recv(uint32_t wait_ms, uint8_t *o, size_t n) { return -1; }
+void bones_plat_link_send(const uint8_t *p, size_t n) { }
+#endif

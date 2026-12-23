@@ -1,0 +1,102 @@
+namespace agent
+
+fn listening() -> Agent { Agent { on: true, prof: Profile.new() } }
+
+test "a value set by a tool reaches the game once" {
+    let s = listening()
+    let speed: f32 = 4.0
+    s.tune("walk speed", mut speed, 0.0, 10.0)
+    assert speed == 4.0
+    s.items[0].x = 7.0
+    s.items[0].set = true
+    s.tune("walk speed", mut speed, 0.0, 10.0)
+    assert speed == 7.0
+    speed = 5.0
+    s.tune("walk speed", mut speed, 0.0, 10.0)
+    assert speed == 5.0 && s.items[0].x == 5.0
+}
+test "a command fires on one frame" {
+    let s = listening()
+    assert !s.command("restart")
+    s.items[0].set = true
+    assert s.command("restart")
+    assert !s.command("restart")
+}
+test "names keep one slot whatever the order of calls" {
+    let s = listening()
+    for k in 0..3u64 {
+        s.cursor = 0
+        s.probe("a", 1.0)
+        if k != 1 { s.probe("b", 2.0) }
+        s.goal("a", true)
+        s.marker("a", math.Vec3.ONE)
+    }
+    assert s.items.len() == 4
+}
+test "state is JSON, also with odd names and broken numbers" {
+    let s = listening()
+    s.probe("quote \" and \\", 1.5)
+    s.probe("bad", 0.0f32 / 0.0f32)
+    s.note("mood", "line\nbreak")
+    s.entity("orc", math.Vec3.new(1.0, 2.0, 3.0), "hp 5")
+    let o = "{\"x\":0"
+    s.push_items(mut o, "values") { i => i.kind == .Probe }
+    s.push_items(mut o, "notes") { i => i.kind == .Text }
+    s.push_items(mut o, "markers") { i => i.kind == .Marker }
+    o.push("}")
+    let bytes = std.bytes.of_str(o)
+    let c = std.json.Cursor.new(bytes)
+    try {
+        assert c.field("values")?.field("quote \" and \\")?.as_f64()? == 1.5
+        c.field("values")?.field("bad")?.as_null()?
+        assert c.field("notes")?.field("mood")?.as_str()? == "line\nbreak"
+        assert c.field("markers")?.field("orc")?.index(3)?.as_str()? == "hp 5"
+    } catch { std.json.Bad { .. } => assert false }
+}
+test "a request splits into words and events" {
+    assert word("12 step 5") == ("12", "step 5")
+    assert word("  one ") == ("one", "")
+    let s = listening()
+    s.add_events("1:26:0:0 nonsense 4:0:-12.5:3 1:2")
+    assert s.queue.len() == 2 && s.queue[0].code == 26 && s.queue[1].x == -12.5
+}
+test "a cue hears the sound that follows it" {
+    let s = listening()
+    s.cue("jump")
+    s.audio([0.0f32, 0.25f32, -0.5f32, 0.0f32])
+    s.tick = 100
+    s.audio([1.0f32, 1.0f32])
+    assert s.items[0].hi == 0.5 && s.items[0].count == 1 && s.heard == 3 && s.peak == 1.0
+}
+test "draws are counted from a command list" {
+    let p = Profile.new()
+    let c = rhi.Cmd.new()
+    c.render([rhi.Color { view: rhi.SCREEN_VIEW }], .None, 1)
+    c.pipeline(rhi.Pipeline { id: 1 })
+    c.group_at(0, rhi.Group { id: 1 }, 256)
+    c.group(1, rhi.Group { id: 1 })
+    c.draw(6, 10)
+    c.draw_indexed(300, 2, 0, 0, 0)
+    c.draw_indirect(rhi.Buffer { id: 1 }, 0)
+    c.end()
+    c.compute(0)
+    c.dispatch(8, 8, 1)
+    c.end()
+    p.count(c.words)
+    assert p.now.passes == 2 && p.now.draws == 3 && p.now.dispatches == 1 && p.now.triangles == 220
+}
+@budget(max_heap_allocs: 0)
+fn unused_frame(mut s: Agent) {
+    for _ in 0..100u64 {
+        s.probe("speed", 1.0)
+        s.note("a long state name that needs the heap", "walking")
+        s.goal("finish", false)
+        s.marker("finish", math.Vec3.ONE)
+        let _ = s.command("restart")
+    }
+}
+test "an agent nobody listens to allocates nothing" {
+    let s = Agent { prof: Profile.new() }
+    unused_frame(mut s)
+    assert s.items.len() == 0
+}

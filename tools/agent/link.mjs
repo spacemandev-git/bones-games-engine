@@ -1,0 +1,90 @@
+// Starts games and talks to them. A native game listens on a private Unix socket itself; a web game is held by
+// web-host.mjs, which listens on the same kind of socket and passes the lines to the page.
+import { spawn, execFileSync } from 'node:child_process'
+import { connect as dial } from 'node:net'
+import { randomBytes } from 'node:crypto'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { existsSync, mkdirSync, mkdtempSync, openSync, closeSync, readFileSync, writeFileSync, rmSync, readdirSync } from 'node:fs'
+import { ROOT, Refusal, sleep, alive, killGroup, hasAgent } from './core.mjs'
+import { chunks } from './script.mjs'
+
+const born = pid => { try { return execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8' }).trim() } catch { return '' } }
+export const readLog = (r, n = 12) => { try { return readFileSync(r.log, 'utf8').trimEnd().split('\n').slice(-n).join('\n') } catch { return '' } }
+
+/// The lines of a log that explain why a game ended, else its last ones.
+export const reason = r => { const l = readLog(r, 400).split('\n'), hit = l.filter(x => /^\[bones|^bones: |^blood (trap|failure)|page error|no Chromium/.test(x)); return (hit.length ? [...new Set(hit)].slice(0, 5) : l.slice(-8)).join('\n') || '(it is empty)' }
+
+/// Starts a built game. Options: exe or web (folder), size, env, headless, paused, script, frames, shot, idle.
+/// The record it returns is plain data: any process that can read it can connect.
+export function start(session, game, o) {
+  const id = `${game}-${randomBytes(3).toString('hex')}`, dir = mkdtempSync(join(tmpdir(), 'bones-')), token = randomBytes(24).toString('hex'), sock = join(dir, 's'), log = session.path('logs', id + '.log'), save = session.path('save', id, 'x').slice(0, -2)
+  mkdirSync(save, { recursive: true }); const assets = join(ROOT, 'games', game, 'assets')
+  const set = { ...o.env, ...(o.size ? { BONES_SIZE: o.size } : {}), ...(o.headless !== false ? { BONES_HEADLESS: '1' } : {}), ...(o.paused ? { BONES_PAUSED: '1' } : {}), ...(o.frames ? { BONES_FRAMES: String(o.frames) } : {}) }
+  const env = { ...process.env }; for (const k of Object.keys(env)) if (k.startsWith('BONES_')) delete env[k]
+  Object.assign(env, { BONES_LINK: sock, BONES_LINK_TOKEN: token })
+  let cmd = o.exe, args = []
+  if (o.web) { cmd = process.execPath; args = [join(ROOT, 'tools/agent/web-host.mjs')]; env.BONES_WEB = JSON.stringify({ dir: o.web, set: { ...set, ...(hasAgent(game) ? { BONES_LINK: '1', BONES_LINK_IDLE: '0' } : {}) }, size: o.size || '1280x720', script: o.script }) }
+  else { Object.assign(env, set, { BONES_SAVE: save, BONES_LINK_IDLE: String(o.idle ?? 900) }); if (existsSync(assets)) env.BONES_ASSETS = assets; if (o.script) env.BONES_SCRIPT = o.script; if (o.shot) env.BONES_SHOT = o.shot }
+  const fd = openSync(log, 'w', 0o600), p = spawn(cmd, args, { cwd: ROOT, env, stdio: ['ignore', fd, fd], detached: true }); closeSync(fd)
+  const r = { id, game, pid: p.pid, sock, token, log, dir, save, web: !!o.web, window: o.headless === false && !o.web, linked: !!o.web || hasAgent(game), started: Date.now(), env: o.env || {} }
+  const state = { r, code: undefined, sig: null, exited: null }
+  state.exited = new Promise(ok => { p.on('error', e => { state.code = 127; state.sig = e.message; ok(state) }); p.on('exit', (code, sig) => { state.code = code; state.sig = sig; ok(state) }) })
+  return state
+}
+/// Native games turn SIGTERM into a quit event they may never read, so they are killed; the web host closes its browser first.
+export function discard(r) { killGroup(r.pid, r.web ? 'SIGTERM' : 'SIGKILL'); rmSync(r.dir, { recursive: true, force: true }); rmSync(r.save, { recursive: true, force: true }) }
+/// Removes the logs of finished one-off runs.
+export const forget = r => { discard(r); rmSync(r.log, { force: true }) }
+
+/// Records of running games, so that later commands and other processes find them.
+export const Runs = {
+  file: (s, id) => s.path('run', id + '.json'),
+  keep(s, r) { r.born = born(r.pid); writeFileSync(this.file(s, r.id), JSON.stringify(r), { mode: 0o600 }) },
+  list(s) {
+    const d = join(s.dir, 'run'); if (!existsSync(d)) return []
+    return readdirSync(d).filter(f => f.endsWith('.json')).flatMap(f => { try { const r = JSON.parse(readFileSync(join(d, f), 'utf8')); if (alive(r.pid) && (!r.born || born(r.pid) === r.born)) return [r]; rmSync(r.dir, { recursive: true, force: true }); rmSync(join(d, f), { force: true }) } catch {} return [] }).sort((a, b) => a.started - b.started)
+  },
+  /// The live run a command means: by game or id; the only one when nothing is named.
+  find(s, name) { const all = this.list(s), hit = name ? all.filter(r => r.id === name || r.game === name) : all; return hit.at(-1) },
+  need(s, name) { const r = this.find(s, name); if (!r) throw new Refusal(`${name || 'no game'} is ${name ? 'not ' : ''}running in session "${s.name}"`, `start it with: bones run ${name || 'GAME'}`); return r },
+  stop(s, r) { discard(r); rmSync(this.file(s, r.id), { force: true }) }
+}
+
+/// Speaks to one game. Requests may be sent without waiting; replies come back in order.
+export class Link {
+  static async open(r, { timeout = 30000, dead } = {}) {
+    if (!r.linked) throw new Refusal(`${r.game} has no link, so it can only be started, filmed and stopped`, 'add engine/agent to it (docs/AGENTS_GUIDE.md, "Make it observable"): Dep "agent", Agent.open() in init, agent.begin after app.begin')
+    for (const t0 = Date.now(); ;) {
+      if (dead?.() || !alive(r.pid)) throw new Refusal(`${r.game} stopped before it could be reached`, `read its log:\n${reason(r)}`)
+      const s = await new Promise(ok => { if (!existsSync(r.sock)) return ok(null); const c = dial(r.sock); c.once('connect', () => ok(c)); c.once('error', () => ok(null)) })
+      if (s) { const l = new Link(r, s); s.write(r.token + '\n'); return l }
+      if (Date.now() - t0 > timeout) throw new Refusal(`${r.game} did not open its link within ${timeout / 1000} s`, `check that it calls Agent.open and agent.begin. Log:\n${readLog(r)}`)
+      await sleep(4)
+    }
+  }
+  constructor(r, s) {
+    this.r = r; this.s = s; this.n = 0; this.wait = new Map(); this.closed = false; let buf = []
+    s.on('data', d => { let i, from = 0; while ((i = d.indexOf(10, from)) >= 0) { buf.push(d.subarray(from, i)); const line = Buffer.concat(buf).toString('utf8'); buf = []; from = i + 1; this.take(line) } if (from < d.length) buf.push(d.subarray(from)) })
+    s.on('error', () => {}); s.on('close', () => { this.closed = true; for (const w of this.wait.values()) w.no(this.gone()); this.wait.clear() })
+  }
+  gone() { const e = new Refusal(`${this.r.game} stopped while it was being used`, `read its log:\n${reason(this.r)}`); e.gone = true; return e }
+  take(line) { let m; try { m = JSON.parse(line) } catch { return } const w = this.wait.get(m.id); if (!w) return; this.wait.delete(m.id); clearTimeout(w.timer); m.ok ? w.ok(m) : w.no(new Refusal(m.error)) }
+  ask(request, { timeout = 120000 } = {}) {
+    if (this.closed) return Promise.reject(this.gone())
+    if (/[\r\n]/.test(request)) return Promise.reject(new Refusal('a request may not contain line breaks'))
+    const id = ++this.n
+    return new Promise((ok, no) => {
+      const timer = setTimeout(() => { this.wait.delete(id); no(new Refusal(`${this.r.game} did not answer "${request.slice(0, 40)}" within ${timeout / 1000} s`, 'it may hang in a loop or be busy for another command; look at the log, then: bones stop')) }, timeout)
+      this.wait.set(id, { ok, no, timer }); this.s.write(`${id} ${request}\n`)
+    })
+  }
+  /// Plays events for `frames` ticks and returns the last state. draw: none, last or all.
+  async play(events, frames, { from = 0, draw = 'last', each } = {}) {
+    let last; const list = chunks(events, frames, from), all = list.map(([n, e], i) => { const p = this.ask(`step ${n} ${draw === 'last' && i < list.length - 1 ? 'none' : draw} ${e}`, { timeout: 600000 }); p.catch(() => {}); return p })
+    for (const p of all) { last = await p; each?.(last) } return last
+  }
+  close() { this.s.destroy() }
+}
+/// Connects, runs `f`, disconnects.
+export async function using(r, f) { const l = await Link.open(r); try { return await f(l) } finally { l.close() } }

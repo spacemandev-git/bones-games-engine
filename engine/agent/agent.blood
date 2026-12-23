@@ -1,0 +1,469 @@
+/// Observability for assistants. Keep one `Agent` in the game, call `begin` right after `App.begin`, then name what matters.
+/// Every call returns at once unless a tool (`tools/bones`) started this run, so shipping games can leave them in.
+namespace agent
+
+const STEP: f32 = 0.016666668
+const MAX_FRAMES: u64 = 7200
+/// Ticks a `cue` has to become audible.
+const CUE_TICKS: u64 = 45
+
+@derive(Copy, Eq) priv enum Kind { Probe, Text, Tune, Command, Goal, Marker, Control, Cue }
+
+/// One named thing. What the fields mean depends on `kind`.
+priv struct Named {
+    kind: Kind
+    name: str
+    text: str = ""
+    x: f64 = 0.0
+    lo: f64 = 0.0
+    hi: f64 = 0.0
+    pos: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// A tool changed it: hand the value to the game at the next call.
+    set: bool = false
+    /// Tick of the last call, and how often it was called (cues).
+    seen: u64 = 0
+    count: u64 = 0
+}
+
+pub struct Agent {
+    /// True when a tool started this run.
+    pub on: bool = false
+    /// Ticks simulated so far; held (paused) frames do not count.
+    pub tick: u64 = 0
+    pub paused: bool = false
+    /// 1 is real time, 0.25 is slow motion. Single steps are always whole ticks.
+    pub speed: f32 = 1.0
+    items: Vec<Named> = []
+    cursor: u64 = 0
+    web: bool = false
+    line: Vec<u8> = []
+    /// The step being run: ticks left and who waits for it.
+    left: u64 = 0
+    waiting: str = ""
+    draw_all: bool = false
+    draw_none: bool = false
+    draw: bool = true
+    /// The picture on screen shows the present state and camera.
+    fresh: bool = false
+    hold: bool = false
+    shot_id: str = ""
+    shot: str = ""
+    queue: Vec<app.Event> = []
+    camera: Option<gfx.Camera> = Option.None
+    player: Option<math.Vec3> = Option.None
+    yaw: f32 = 0.0
+    look: f32 = 0.0
+    lo: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    hi: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    bounded: bool = false
+    heard: u64 = 0
+    peak: f32 = 0.0
+    idle_ms: u64 = 0
+    idle_limit: u64 = 900000
+    /// Slowest frame since the last reply.
+    in_frame: bool = false
+    began_ms: f64 = 0.0
+    slow_ms: f64 = 0.0
+    slow_tick: u64 = 0
+    pub prof: Profile
+}
+
+/// Connects to the tool that started this run, if any. Call once, after `App.open`.
+pub fn Agent.open() -> Agent needs { rhi.Plat } {
+    let s = Agent { prof: Profile.new() }
+    let none: Vec<u8> = []
+    if rhi.Plat.link_recv(0, mut none) < 0 { return s }
+    s.on = true
+    s.line = Vec.filled(65536, 0u8)
+    s.web = rhi.Plat.is_web() != 0
+    s.paused = (app.env("BONES_PAUSED") ?? "") == "1"
+    if app.env("BONES_LINK_IDLE") is .Some(t) { s.idle_limit = (std.num.parse_u64(t) ?? 900) * 1000 }
+    s
+}
+
+/// Runs the link for this frame: requests, injected input, pause, single steps and slow motion (all through `App.dt`,
+/// which is 0 while paused). Call right after `App.begin`; when it returns false, return from the frame.
+pub fn Agent.begin(mut s: Agent, mut a: app.App) -> bool needs { rhi.Host, rhi.Plat } {
+    if !s.on { return !a.quit }
+    s.close_frame()
+    if s.left == 0 && !s.waiting.is_empty() {
+        let id = std.mem.take(mut s.waiting)
+        s.reply_state(id, a, false)
+    }
+    if !s.shot_id.is_empty() && s.fresh { s.take_shot(a) }
+    while s.left == 0 {
+        // Paused without a window there is nothing to animate: sleep on the link instead of drawing.
+        let wait: u32 = if s.paused && a.headless && !s.web && s.shot_id.is_empty() { 50 } else { 0 }
+        let n = rhi.Plat.link_recv(wait, mut s.line)
+        if n > 0 {
+            s.idle_ms = 0
+            let text = std.text.from_utf8_slice(s.line[0..n.to_u64()]) ?? ""
+            s.request(text, mut a)
+        } else if wait == 0 || a.quit {
+            break
+        } else {
+            s.idle_ms += wait.to_u64()
+            if s.idle_ms > s.idle_limit { a.quit = true }
+        }
+    }
+    if a.quit { return false }
+    let old = a.dt
+    s.hold = s.left == 0 && s.paused
+    if s.hold {
+        a.dt = 0.0
+        // The held frame will not count, and must not see this frame's key presses.
+        if a.frame > 0 { a.frame -= 1 }
+        a.input.clear_edges()
+        s.draw = true
+    } else {
+        for e in s.queue { a.input.apply(e) }
+        s.queue.clear()
+        if s.left > 0 {
+            s.left -= 1
+            a.dt = STEP
+            s.draw = s.draw_all || s.left == 0 && !s.draw_none
+        } else {
+            s.draw = true
+            a.dt *= s.speed
+        }
+    }
+    a.time += (a.dt - old).to_f64()
+    s.cursor = 0
+    s.began_ms = rhi.Plat.now_ms()
+    s.in_frame = true
+    if !s.hold { s.prof.start_frame(s.began_ms, s.tick) }
+    true
+}
+/// False on frames a tool only simulates to go fast. Then skip drawing: `if !agent.drawing() { app.end(); return }`.
+pub fn Agent.drawing(s: Agent) -> bool { s.draw }
+
+fn Agent.close_frame(mut s: Agent) needs { rhi.Host, rhi.Plat } {
+    if !s.in_frame { return }
+    let now = rhi.Plat.now_ms()
+    let ms = now - s.began_ms
+    s.in_frame = false
+    if !s.hold {
+        if ms > s.slow_ms {
+            s.slow_ms = ms
+            s.slow_tick = s.tick
+        }
+        s.tick += 1
+    }
+    s.fresh = s.draw
+    s.prof.end_frame(now)
+}
+
+fn Agent.find(mut s: Agent, kind: Kind, name: str) -> u64 {
+    // Games name things in the same order every frame, so the next slot is nearly always the right one.
+    let n = s.items.len()
+    let k = s.cursor
+    if k < n && s.items[k].kind == kind && s.items[k].name == name {
+        s.cursor = k + 1
+        s.items[k].seen = s.tick
+        return k
+    }
+    for i in 0..n {
+        if s.items[i].kind == kind && s.items[i].name == name {
+            s.cursor = i + 1
+            s.items[i].seen = s.tick
+            return i
+        }
+    }
+    s.items.push(Named { kind, name: name.clone(), seen: s.tick })
+    s.cursor = n + 1
+    n
+}
+
+/// Shows a number.
+pub fn Agent.probe(mut s: Agent, name: str, value: f32) {
+    if !s.on { return }
+    let i = s.find(.Probe, name)
+    s.items[i].x = value.to_f64()
+}
+/// Shows a short text, such as the name of a state.
+pub fn Agent.note(mut s: Agent, name: str, text: str) {
+    if !s.on { return }
+    let i = s.find(.Text, name)
+    if s.items[i].text != text { s.items[i].text = text.clone() }
+}
+/// Shows a number that a tool may also change, clamped to `lo..hi`.
+pub fn Agent.tune(mut s: Agent, name: str, mut value: f32, lo: f32, hi: f32) {
+    if !s.on { return }
+    let i = s.find(.Tune, name)
+    s.items[i].lo = lo.to_f64()
+    s.items[i].hi = hi.to_f64()
+    if s.items[i].set {
+        s.items[i].set = false
+        value = s.items[i].x.to_f32()
+    }
+    s.items[i].x = value.to_f64()
+}
+/// True on the frame a tool calls this command. Ask for every command every frame.
+pub fn Agent.command(mut s: Agent, name: str) -> bool {
+    if !s.on { return false }
+    let i = s.find(.Command, name)
+    let hit = s.items[i].set
+    s.items[i].set = false
+    hit
+}
+/// Something the player must achieve. The playtester works through goals in the order they are first declared, and walks
+/// to the marker of the same name when there is one.
+pub fn Agent.goal(mut s: Agent, name: str, done: bool) {
+    if !s.on { return }
+    let i = s.find(.Goal, name)
+    s.items[i].x = if done { 1.0 } else { 0.0 }
+}
+/// A named place. A marker that is not repeated each frame disappears.
+pub fn Agent.marker(mut s: Agent, name: str, pos: math.Vec3) {
+    if !s.on { return }
+    let i = s.find(.Marker, name)
+    s.items[i].pos = pos
+}
+/// A marker with a short text about its state: "hp 20, chasing".
+pub fn Agent.entity(mut s: Agent, name: str, pos: math.Vec3, text: str) {
+    if !s.on { return }
+    let i = s.find(.Marker, name)
+    s.items[i].pos = pos
+    if s.items[i].text != text { s.items[i].text = text.clone() }
+}
+/// What the player controls. `yaw` is its heading: 0 faces -Z, positive turns left.
+pub fn Agent.player(mut s: Agent, pos: math.Vec3, yaw: f32) {
+    if !s.on { return }
+    s.player = .Some(pos)
+    s.yaw = yaw
+}
+/// Names a key the game reacts to, so the playtester uses it and reports it when it does nothing.
+pub fn Agent.control(mut s: Agent, name: str, key: u32) {
+    if !s.on { return }
+    let i = s.find(.Control, name)
+    s.items[i].x = key.to_f64()
+}
+/// Says the mouse turns the view, by this many radians per pixel.
+pub fn Agent.mouse_look(mut s: Agent, radians_per_pixel: f32) { s.look = radians_per_pixel }
+/// The box the player must stay in. Leaving it is reported as falling out of the world.
+pub fn Agent.bounds(mut s: Agent, lo: math.Vec3, hi: math.Vec3) {
+    s.lo = lo
+    s.hi = hi
+    s.bounded = true
+}
+/// Shows the sound the game mixes, before it goes to `rhi.Plat.audio_push`.
+pub fn Agent.audio(mut s: Agent, samples: [f32]) {
+    if !s.on || samples.len() == 0 { return }
+    let m: f32 = 0.0
+    for x in samples { m = m.max(x.abs()) }
+    s.heard += samples.len() / 2
+    s.peak = s.peak.max(m)
+    for i in 0..s.items.len() {
+        if s.items[i].kind == .Cue && s.tick <= s.items[i].seen + CUE_TICKS { s.items[i].hi = s.items[i].hi.max(m.to_f64()) }
+    }
+}
+/// Says that a sound starts now. If nothing is audible soon after, the playtester reports a silent sound.
+pub fn Agent.cue(mut s: Agent, name: str) {
+    if !s.on { return }
+    let i = s.find(.Cue, name)
+    s.items[i].count += 1
+}
+/// The free camera when a tool has set one, else `cam`.
+pub fn Agent.view(s: Agent, cam: gfx.Camera) -> gfx.Camera { s.camera ?? cam }
+
+/// Times a part of the frame. Zones nest; close each one before the frame ends.
+pub fn Agent.zone_start(mut s: Agent, name: str) needs { rhi.Plat } { if s.prof.on { s.prof.open(name, rhi.Plat.now_ms()) } }
+pub fn Agent.zone_end(mut s: Agent) needs { rhi.Plat } { if s.prof.on { s.prof.close(rhi.Plat.now_ms()) } }
+/// Names a GPU timer slot. `gfx` uses 1 opaque, 2 late, 3 post; these are named already.
+pub fn Agent.gpu_zone(mut s: Agent, slot: u32, name: str) { if s.on && slot > 0 && slot <= 32 { s.prof.name_slot(slot, name) } }
+/// Counts draws, triangles, passes and dispatches of a command list. Call just before `submit`.
+pub fn Agent.count(mut s: Agent, c: rhi.Cmd) { if s.prof.on { s.prof.count(c.words) } }
+
+fn Agent.take_shot(mut s: Agent, a: app.App) needs { rhi.Host, rhi.Plat } {
+    let id = std.mem.take(mut s.shot_id)
+    if s.web {
+        send(id, "\"w\":${a.w},\"h\":${a.h}")
+        return
+    }
+    app.screenshot(s.shot, a.w, a.h)
+    send(id, "\"w\":${a.w},\"h\":${a.h},\"tick\":${s.tick}")
+}
+
+fn send(id: str, body: str) needs { rhi.Plat } { rhi.Plat.link_send(if body.is_empty() { "{\"id\":${id},\"ok\":true}" } else { "{\"id\":${id},\"ok\":true,${body}}" }) }
+fn refuse(id: str, why: str) needs { rhi.Plat } {
+    let o = "{\"id\":${id},\"ok\":false,\"error\":"
+    quote(mut o, why)
+    o.push("}")
+    rhi.Plat.link_send(o)
+}
+
+/// One request: `ID VERB arguments`. A name is always the rest of the line, so it may hold spaces.
+fn Agent.request(mut s: Agent, text: str, mut a: app.App) needs { rhi.Host, rhi.Plat } {
+    let (id, rest) = word(text)
+    if (std.num.parse_u64(id) ?? 0) == 0 { return refuse("0", "a request is: ID VERB arguments, where ID is a number above 0") }
+    let (verb, arg) = word(rest)
+    if verb == "state" {
+        s.reply_state(id, a, true)
+    } else if verb == "step" {
+        let (count, more) = word(arg)
+        let (mode, events) = word(more)
+        let n = std.num.parse_u64(count) ?? 0
+        if n == 0 || n > 36000 { return refuse(id, "step needs a count from 1 to 36000") }
+        s.left = n
+        s.waiting = id
+        s.paused = true
+        s.draw_all = mode == "all"
+        s.draw_none = mode == "none"
+        s.slow_ms = 0.0
+        s.add_events(events)
+    } else if verb == "input" {
+        s.add_events(arg)
+        send(id, "")
+    } else if verb == "pause" || verb == "resume" {
+        s.paused = verb == "pause"
+        send(id, "\"tick\":${s.tick}")
+    } else if verb == "speed" {
+        let x = std.num.parse_f64(arg) ?? 0.0
+        if x < 0.01 || x > 4.0 { return refuse(id, "speed needs a number from 0.01 to 4 (1 is real time)") }
+        s.speed = x.to_f32()
+        send(id, "")
+    } else if verb == "set" {
+        let (value, name) = word(arg)
+        let x = std.num.parse_f64(value) catch { std.Malformed { .. } => return refuse(id, "set needs a number and a name") }
+        for i in 0..s.items.len() {
+            if s.items[i].kind == .Tune && s.items[i].name == name {
+                s.items[i].x = x.clamp(s.items[i].lo, s.items[i].hi)
+                s.items[i].set = true
+                s.fresh = false
+                return send(id, "\"value\":${s.items[i].x}")
+            }
+        }
+        refuse(id, "no value named '${name}' can be set; the game must call agent.tune for it. Settable: ${s.names(.Tune)}")
+    } else if verb == "call" {
+        for i in 0..s.items.len() {
+            if s.items[i].kind == .Command && s.items[i].name == arg {
+                s.items[i].set = true
+                return send(id, "")
+            }
+        }
+        refuse(id, "no command named '${arg}'. Commands: ${s.names(.Command)}")
+    } else if verb == "camera" {
+        s.fresh = false
+        if arg == "off" {
+            s.camera = .None
+            return send(id, "")
+        }
+        let f = [std.num.parse_f64(p) ?? 0.0 for p in arg.split(" ") if !p.is_empty()]
+        if f.len() < 6 { return refuse(id, "camera needs eye x y z, target x y z and an optional field of view in radians, or off") }
+        let v = [x.to_f32() for x in f]
+        s.camera = .Some(gfx.Camera { eye: math.Vec3.new(v[0], v[1], v[2]), target: math.Vec3.new(v[3], v[4], v[5]), fov: if v.len() > 6 { v[6].clamp(0.05, 2.8) } else { 0.9 } })
+        send(id, "")
+    } else if verb == "shot" {
+        s.shot_id = id
+        s.shot = arg.clone()
+        if s.fresh { s.take_shot(a) }
+    } else if verb == "profile" {
+        if arg == "start" {
+            s.prof.reset(rhi.Plat.now_ms())
+            s.prof.on = true
+            send(id, "")
+        } else if arg == "stop" {
+            s.prof.on = false
+            send(id, s.prof.json())
+        } else {
+            refuse(id, "profile needs start or stop")
+        }
+    } else if verb == "quit" {
+        a.quit = true
+        send(id, "")
+    } else {
+        refuse(id, "unknown verb '${verb}'. Verbs: state step input pause resume speed set call camera shot profile quit")
+    }
+}
+/// Splits off the first word.
+fn word(text: str) -> (str, str) {
+    let t = text.trim()
+    let i = t.find(" ") catch { NotFound => return (t.clone(), "") }
+    (t[0..i].clone(), t[i + 1..t.len()].trim())
+}
+/// `kind:code:x:y`, separated by spaces.
+fn Agent.add_events(mut s: Agent, text: str) {
+    for e in text.split(" ") {
+        let f = e.split(":")
+        if f.len() != 4 { continue }
+        s.queue.push(app.Event { kind: (std.num.parse_u64(f[0]) ?? 0).to_u32(), code: (std.num.parse_u64(f[1]) ?? 0).to_u32(), x: (std.num.parse_f64(f[2]) ?? 0.0).to_f32(), y: (std.num.parse_f64(f[3]) ?? 0.0).to_f32() })
+    }
+}
+fn Agent.names(s: Agent, kind: Kind) -> str {
+    let l = [i.name.clone() for i in s.items if i.kind == kind]
+    if l.len() == 0 { "none" } else { std.text.join(l, ", ") }
+}
+
+fn Agent.reply_state(mut s: Agent, id: str, a: app.App, full: bool) needs { rhi.Host, rhi.Plat } {
+    let o = "\"tick\":${s.tick},\"paused\":${s.paused},\"gpuErrors\":${rhi.Host.error_count()},\"slowMs\":${s.slow_ms},\"slowTick\":${s.slow_tick}"
+    s.slow_ms = 0.0
+    if s.player is .Some(p) {
+        o.push(",\"player\":[")
+        for v in [p.x, p.y, p.z, s.yaw] { push_num(mut o, v.to_f64()) }
+        o.push("]")
+    }
+    s.push_items(mut o, "values") { i => i.kind == .Probe || i.kind == .Tune }
+    s.push_items(mut o, "notes") { i => i.kind == .Text }
+    s.push_items(mut o, "goals") { i => i.kind == .Goal }
+    s.push_items(mut o, "markers") { i => i.kind == .Marker && i.seen + 1 >= s.tick }
+    s.push_items(mut o, "cues") { i => i.kind == .Cue }
+    o.push(",\"audio\":[${s.heard}")
+    push_num(mut o, s.peak.to_f64())
+    o.push("]")
+    if full {
+        o.push(",\"size\":[${a.w},${a.h}],\"speed\":${s.speed},\"look\":${s.look}")
+        if s.bounded {
+            o.push(",\"bounds\":[")
+            for v in [s.lo.x, s.lo.y, s.lo.z, s.hi.x, s.hi.y, s.hi.z] { push_num(mut o, v.to_f64()) }
+            o.push("]")
+        }
+        s.push_items(mut o, "commands") { i => i.kind == .Command }
+        s.push_items(mut o, "controls") { i => i.kind == .Control }
+        s.push_items(mut o, "ranges") { i => i.kind == .Tune }
+    }
+    send(id, o)
+}
+/// `,"key":{"name":value,...}` for the items `pick` accepts.
+fn Agent.push_items(s: Agent, mut o: str, key: str, pick: |Named| -> bool from {}) {
+    o.push(",\"${key}\":{")
+    for i in s.items {
+        if !pick(i) { continue }
+        sep(mut o)
+        quote(mut o, i.name)
+        o.push(":")
+        if key == "ranges" {
+            o.push("[${i.lo},${i.hi}]")
+            continue
+        }
+        match i.kind {
+            .Text => quote(mut o, i.text)
+            .Goal => o.push(if i.x > 0.5 { "true" } else { "false" })
+            .Marker => {
+                o.push("[")
+                for v in [i.pos.x, i.pos.y, i.pos.z] { push_num(mut o, v.to_f64()) }
+                sep(mut o)
+                quote(mut o, i.text)
+                o.push("]")
+            }
+            .Cue => o.push("[${i.count},${i.seen},${i.hi}]")
+            .Command => o.push("true")
+            _ => push_num(mut o, i.x)
+        }
+    }
+    o.push("}")
+}
+/// A comma, unless the list or object has just been opened.
+fn sep(mut o: str) {
+    let c = if o.is_empty() { '[' } else { o.byte(o.len() - 1) }
+    if c != '[' && c != '{' && c != ':' && c != ',' { o.push(",") }
+}
+/// JSON has no NaN or infinity: they become null, which tools report.
+fn push_num(mut o: str, x: f64) {
+    sep(mut o)
+    if x.is_nan() || x.abs() > 1.0e300 { o.push("null") } else { o.push("${x}") }
+}
+fn quote(mut o: str, s: str) {
+    let b = std.bytes.Bytes.new()
+    std.json.push_str_with(mut b, s, std.json.PutStrOptions {})
+    o.push(b.to_str() ?? "\"?\"")
+}

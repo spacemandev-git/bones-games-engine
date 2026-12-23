@@ -1,0 +1,70 @@
+// node --test --test-force-exit tools/agent/test/mcp.test.mjs: talks the protocol to a real server, and rough handling to a real game.
+import { test, before, after } from 'node:test'
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { connect } from 'node:net'
+import { statSync, existsSync, readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { ROOT, Session, alive, sleep, exec } from '../core.mjs'
+import { start, Link, discard, forget } from '../link.mjs'
+import { build } from '../build.mjs'
+import { decode } from '../png.mjs'
+
+const all = []
+class Client {
+  constructor() { all.push(this); this.p = spawn(join(ROOT, 'tools/bones'), ['mcp'], { stdio: ['pipe', 'pipe', 'inherit'] }); this.id = 0; this.wait = new Map(); this.loose = []; this.bad = []; let b = ''; this.p.stdout.setEncoding('utf8').on('data', d => { b += d; let i; while ((i = b.indexOf('\n')) >= 0) { const l = b.slice(0, i); b = b.slice(i + 1); let m; try { m = JSON.parse(l) } catch { this.bad.push(l); continue } const w = this.wait.get(m.id); if (w) { this.wait.delete(m.id); w(m) } else this.loose.push(m) } }) }
+  raw(t) { this.p.stdin.write(t + '\n') }
+  ask(method, params) { const id = ++this.id; this.raw(JSON.stringify({ jsonrpc: '2.0', id, method, params })); return new Promise(ok => this.wait.set(id, ok)) }
+  async tool(name, args) { const m = await this.ask('tools/call', { name, arguments: args }); return m.error ? { error: m.error } : { ...m.result, text: m.result.content[0].text } }
+  async init() { const r = await this.ask('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'test', version: '1' } }); this.raw('{"jsonrpc":"2.0","method":"notifications/initialized"}'); return r.result }
+  async next(n = 1) { for (let i = 0; i < 100 && this.loose.length < n; i++) await sleep(20); return this.loose.splice(0) }
+}
+let c; before(async () => { c = new Client() }); after(() => { for (const x of all) x.p.kill('SIGTERM') })
+
+test('the handshake', async () => {
+  assert.equal((await c.ask('tools/list')).error.code, -32002); const r = await c.init(); assert.equal(r.protocolVersion, '2025-03-26'); assert.ok(r.capabilities.tools); assert.equal(r.serverInfo.name, 'bones'); assert.deepEqual((await c.ask('ping')).result, {})
+  const { tools } = (await c.ask('tools/list')).result; for (const n of ['new', 'check', 'test', 'lint', 'run', 'stop', 'screenshot', 'sheet', 'play', 'profile', 'build', 'list', 'docs', 'compare', 'playtest']) assert.ok(tools.some(t => t.name === n), n)
+  for (const t of tools) { assert.equal(t.inputSchema.type, 'object'); assert.equal(t.inputSchema.additionalProperties, false); assert.ok(t.description.length > 15) }
+})
+test('malformed input gets the right error and the server lives on', async () => {
+  c.raw('{nope'); c.raw('[{"jsonrpc":"2.0","id":1,"method":"ping"}]'); c.raw('null'); c.raw('{"id":7000,"method":"ping"}'); c.raw('{"jsonrpc":"2.0","id":7001}'); c.raw('{"jsonrpc":"2.0","id":{"a":1},"method":"ping"}'); c.raw(''); c.raw('"text"'); c.raw('\u0000\u0001')
+  assert.deepEqual((await c.next(8)).map(m => m.error.code), [-32700, -32600, -32600, -32600, -32600, -32600, -32600, -32700]); assert.equal((await c.ask('tools/explode')).error.code, -32601); assert.equal((await c.ask('tools/call', { name: 'constructor' })).error.code, -32602); assert.equal((await c.ask('tools/call')).error.code, -32602)
+  c.raw('{"jsonrpc":"2.0","method":"notifications/unknown"}'); c.raw('x'.repeat(5 << 20)); assert.match((await c.next(1))[0].error.message, /at most/); assert.deepEqual((await c.ask('ping')).result, {})
+})
+test('refusals say why and what to do', async () => {
+  const cases = [['screenshot', { game: 'nope' }, /no game "nope"[\s\S]*Do: pick one of/], ['screenshot', { game: '$(touch /tmp/bones-pwned)' }, /no game/], ['screenshot', {}, /needs "game"/], ['screenshot', { game: 'starter', frame: 'x' }, /must be a number/], ['screenshot', { game: 'starter', size: '1x1; ls' }, /not a picture size/], ['screenshot', { game: 'starter', out: '../../x.png' }, /outside/], ['screenshot', { game: 'starter', script: '/etc/passwd' }, /outside/], ['screenshot', { game: 'starter', env: { PATH: '/x' } }, /reads no setting/], ['compare', { a: '/etc/passwd', b: 'x' }, /outside/], ['compare', { a: 'AGENTS.md', b: 'AGENTS.md' }, /not a PNG/], ['new', { name: '../evil' }, /cannot be a game name/], ['test', { package: '--help' }, /no package/], ['state', {}, /not? .*running/], ['playtest', { game: 'starter' }, /agent/], ['play', { game: 'starter', input: 'dance' }, /"dance" is not a step/], ['docs', { query: 'zzzzqqqq' }, /nothing found/]]
+  for (const [n, a, re] of cases) { const r = await c.tool(n, a); assert.equal(r.isError, true, `${n} ${JSON.stringify(a)}: ${r.text}`); assert.match(r.text, re) } assert.ok(!existsSync('/tmp/bones-pwned'))
+})
+test('a game is built, filmed, driven and closed over the protocol', async () => {
+  assert.match((await c.tool('docs', { query: 'Batch.push' })).text, /fn Batch\.push/); assert.match((await c.tool('list', {})).text, /agent_demo/)
+  const s = await c.tool('screenshot', { game: 'agent_demo', play: 'hold W 1s', size: '640x360' }); assert.ok(!s.isError, s.text); const im = s.content.find(x => x.type === 'image'); assert.equal(im.mimeType, 'image/png'); assert.equal(decode(Buffer.from(im.data, 'base64')).w, 640); assert.match(s.text, /player \(0, 0, -4\.5\)/)
+  const r = await c.tool('run', { game: 'agent_demo', size: '640x360' }); assert.ok(!r.isError, r.text); const pid = +/process (\d+)/.exec(r.text)[1]; assert.match((await c.tool('play', { input: 'hold D 1s' })).text, /player \(4\.5, /); assert.match((await c.tool('set', { name: 'walk speed', value: 99 })).text, /is 20/); assert.match((await c.tool('set', { name: 'nope', value: 1 })).text, /Settable: jump speed, walk speed/)
+  assert.match((await c.tool('call', { name: 'restart' })).text, /player \(0, 0, 0\)/); assert.ok((await c.tool('look', { camera: '8,6,8,0,0,-4' })).content.some(x => x.type === 'image')); assert.match((await c.tool('state', { entities: true })).text, /lever .* m away "waiting for E"/); assert.match((await c.tool('time', { action: 'resume' })).text, /no real time/); assert.match((await c.tool('status', {})).text, new RegExp(String(pid)))
+  // Two calls at once on one game take turns.
+  const [x, y] = await Promise.all([c.tool('time', { action: 'step', amount: 30 }), c.tool('time', { action: 'step', amount: 30 })]); assert.notEqual(/tick (\d+)/.exec(x.text)[1], /tick (\d+)/.exec(y.text)[1])
+  assert.match((await c.tool('stop', {})).text, /stopped/); await sleep(200); assert.ok(!alive(pid)); assert.deepEqual(c.bad, [], 'only protocol on stdout')
+})
+test('a cancelled call stops, and a closed server leaves nothing behind', async () => {
+  const d = new Client(); await d.init(); const id = d.id + 1; let answered = false; d.ask('tools/call', { name: 'playtest', arguments: { game: 'agent_demo' }, _meta: { progressToken: 'p' } }).then(() => { answered = true }); for (let i = 0; i < 600 && !d.loose.some(m => m.method === 'notifications/progress'); i++) await sleep(50); assert.ok(d.loose.some(m => m.params?.progressToken === 'p'))
+  d.raw(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: id } })); assert.deepEqual((await d.ask('ping')).result, {})
+  const r = await d.tool('run', { game: 'agent_demo' }), pid = +/process (\d+)/.exec(r.text)[1]; assert.ok(alive(pid)); assert.equal(answered, false); d.p.stdin.end(); await new Promise(ok => d.p.on('exit', ok)); await sleep(300); assert.ok(!alive(pid)); assert.equal((await exec('pgrep', ['-f', `mcp-${d.p.pid}/bin`])).out, '')
+})
+test('several assistants build and run the same game at once', async () => {
+  const l = [new Client(), new Client(), new Client()]; await Promise.all(l.map(x => x.init())); const r = await Promise.all(l.map((x, i) => x.tool('screenshot', { game: 'agent_demo', size: '320x180', play: `hold W ${i * 300 + 300}ms` }))); r.forEach(x => assert.ok(!x.isError, x.text)); assert.equal(new Set(r.map(x => /player \S+ \S+ \S+/.exec(x.text)[0])).size, 3); for (const x of l) x.p.stdin.end()
+})
+
+test('the socket of a game lets only the token in', async () => {
+  const ctx = { session: new Session('test') }, exe = await build(ctx, 'agent_demo', false), p = start(ctx.session, 'agent_demo', { exe, size: '64x64', paused: true })
+  try {
+    const l = await Link.open(p.r); await l.ask('state'); assert.equal(statSync(p.r.sock).mode & 0o777, 0o600); assert.equal(statSync(p.r.dir).mode & 0o777, 0o700); l.close()
+    const say = t => new Promise(ok => { const s = connect(p.r.sock); let got = ''; s.on('connect', () => s.write(t)); s.on('data', d => { got += d; if (got.includes('\n')) { s.destroy(); ok(got) } }); s.on('error', () => {}); s.on('close', () => ok(got)); setTimeout(() => { s.destroy(); ok(got) }, 1500) })
+    assert.equal(await say('1 state\n'), ''); assert.equal(await say('x'.repeat(48) + '\n1 state\n'), ''); assert.equal(await say(p.r.token.slice(0, -1) + '\n1 state\n'), ''); assert.equal(await say(p.r.token + 'x\n1 state\n'), ''); assert.equal(await say('\n1 state\n'), ''); assert.match(await say(p.r.token + '\n1 state\n'), /"ok":true/)
+    assert.match(await say(p.r.token + '\nrubbish\n'), /"ok":false/); assert.match(await say(p.r.token + '\n1 step 999999999999999999999 none\n'), /from 1 to 36000/); assert.match(await say(p.r.token + '\n1 step 2 none 9999999999999:1:nan:x 1:999999:0:0\n'), /"id":1/); assert.match(await say(p.r.token + '\n1 camera 1 2\n'), /needs eye/); assert.match(await say(p.r.token + '\n1 speed -4\n'), /0.01 to 4/); assert.equal(await say(p.r.token + '\n' + 'y'.repeat(70000)), '')
+    assert.match(await say(p.r.token + '\n2 state\n'), /"ok":true/); assert.equal(p.code, undefined)
+    const w = await Link.open(p.r); process.kill(p.r.pid, 'SIGKILL'); await assert.rejects(w.ask('state'), /stopped while/)
+  } finally { discard(p.r) }
+})
+test('the token never reaches a log or a command line', async () => {
+  const ctx = { session: new Session('test') }, exe = await build(ctx, 'agent_demo', false), p = start(ctx.session, 'agent_demo', { exe, size: '64x64', paused: true })
+  try { const l = await Link.open(p.r); await l.ask('step 5 all'); l.close(); assert.ok(!(await exec('ps', ['-o', 'command=', '-p', String(p.r.pid)])).out.includes(p.r.token)); assert.ok(!readFileSync(p.r.log, 'utf8').includes(p.r.token)); assert.ok(!readdirSync(ctx.session.dir).includes(p.r.token)) } finally { forget(p.r) }
+})

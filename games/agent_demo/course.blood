@@ -1,0 +1,188 @@
+/// The rules of the course: no drawing, no clocks, one call per 60 Hz tick.
+namespace agent_demo
+
+pub const TICK: f32 = 0.016666668
+const HALF: math.Vec3 = math.Vec3 { x: 0.35, y: 0.6, z: 0.35 }
+
+/// A bug to switch on with `BUG=name`; the playtester must find each one and pass `None`.
+@derive(Copy, Eq) pub enum Bug { None, Dead, SoftLock, Fall, Stuck, Spike, Gpu, Silent, Unreachable, Nan, Random, Crash }
+pub fn Bug.parse(s: str) -> Bug {
+    if s == "dead" { return .Dead }
+    if s == "softlock" { return .SoftLock }
+    if s == "fall" { return .Fall }
+    if s == "stuck" { return .Stuck }
+    if s == "spike" { return .Spike }
+    if s == "gpu" { return .Gpu }
+    if s == "silent" { return .Silent }
+    if s == "unreachable" { return .Unreachable }
+    if s == "nan" { return .Nan }
+    if s == "random" { return .Random }
+    if s == "crash" { return .Crash }
+    .None
+}
+
+/// An axis-aligned solid. `look` picks the material in the drawing code.
+@derive(Copy) pub struct Solid { pub at: math.Vec3, pub half: math.Vec3, pub look: u32 }
+pub const FLOOR: u32 = 0
+pub const WALL: u32 = 1
+pub const HURDLE: u32 = 2
+pub const GATE: u32 = 3
+pub const SWEEPER: u32 = 4
+pub const RAIL: u32 = 5
+fn solid(look: u32, x0: f32, x1: f32, y0: f32, y1: f32, z0: f32, z1: f32) -> Solid {
+    Solid { at: math.Vec3.new((x0 + x1) * 0.5, (y0 + y1) * 0.5, (z0 + z1) * 0.5), half: math.Vec3.new((x1 - x0) * 0.5, (y1 - y0) * 0.5, (z1 - z0) * 0.5), look }
+}
+
+@derive(Copy) pub struct Keys { pub x: f32 = 0.0, pub z: f32 = 0.0, pub turn: f32 = 0.0, pub jump: bool = false, pub dash: bool = false, pub use: bool = false }
+@derive(Copy, Eq) pub enum Sound { Jump, Lever, Win, Fall }
+
+pub struct Course {
+    pub bug: Bug
+    pub solids: Vec<Solid> = []
+    /// Centre of the player's box.
+    pub pos: math.Vec3
+    pub vel: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub yaw: f32 = 0.0
+    pub grounded: bool = false
+    pub lever: bool = false
+    /// 0 closed, 1 open.
+    pub gate: f32 = 0.0
+    pub won: bool = false
+    pub locked: bool = false
+    pub ticks: u64 = 0
+    pub jump_speed: f32 = 6.2
+    pub walk_speed: f32 = 4.5
+    pub falls: u32 = 0
+    /// Sounds started by the last tick.
+    pub sounds: Vec<Sound> = []
+    gate_at: u64 = 0
+    sweeper_at: u64 = 0
+}
+pub fn start_pos() -> math.Vec3 { math.Vec3.new(0.0, 0.6, 0.0) }
+pub fn lever_pos() -> math.Vec3 { math.Vec3.new(-4.4, 0.0, -28.5) }
+pub fn finish_pos() -> math.Vec3 { math.Vec3.new(0.0, 0.0, -37.0) }
+
+pub fn Course.new(bug: Bug) -> Course {
+    let c = Course { bug, pos: start_pos() }
+    if bug == .Fall {
+        c.solids.push(solid(FLOOR, -6.0, 6.0, -1.0, 0.0, -21.0, 9.0))
+        c.solids.push(solid(FLOOR, -6.0, 6.0, -1.0, 0.0, -40.0, -23.0))
+        c.solids.push(solid(FLOOR, 1.0, 6.0, -1.0, 0.0, -23.0, -21.0))
+    } else {
+        c.solids.push(solid(FLOOR, -6.0, 6.0, -1.0, 0.0, -40.0, 9.0))
+    }
+    c.solids.push(solid(RAIL, -6.4, -6.0, -0.4, 1.9, -40.0, 9.0))
+    c.solids.push(solid(RAIL, 6.0, 6.4, -0.4, 1.9, -40.0, 9.0))
+    c.solids.push(solid(RAIL, -6.4, 6.4, -0.4, 1.9, 9.0, 9.4))
+    c.solids.push(solid(RAIL, -6.4, 6.4, -0.4, 1.9, -40.4, -40.0))
+    c.solids.push(solid(WALL, -6.0, 3.4, 0.0, 2.2, -8.5, -7.9))
+    c.solids.push(solid(WALL, -3.4, 6.0, 0.0, 2.2, -14.5, -13.9))
+    c.solids.push(solid(HURDLE, -6.0, 6.0, 0.0, 0.6, -19.2, -18.8))
+    c.solids.push(solid(WALL, -6.0, -1.5, 0.0, 2.6, -32.3, -31.7))
+    c.solids.push(solid(WALL, 1.5, 6.0, 0.0, 2.6, -32.3, -31.7))
+    c.gate_at = c.solids.len()
+    c.solids.push(solid(GATE, -1.5, 1.5, 0.0, 2.4, -32.1, -31.9))
+    c.sweeper_at = c.solids.len()
+    c.solids.push(solid(SWEEPER, -1.3, 1.3, 0.1, 0.9, -25.2, -24.8))
+    c
+}
+pub fn Course.restart(mut c: Course) {
+    let (jump, walk) = (c.jump_speed, c.walk_speed)
+    c = Course.new(c.bug)
+    c.jump_speed = jump
+    c.walk_speed = walk
+}
+fn touches(p: math.Vec3, s: Solid) -> bool {
+    (p.x - s.at.x).abs() < HALF.x + s.half.x && (p.y - s.at.y).abs() < HALF.y + s.half.y && (p.z - s.at.z).abs() < HALF.z + s.half.z
+}
+fn Course.blocked(c: Course, p: math.Vec3) -> bool {
+    for s in c.solids { if touches(p, s) { return true } }
+    false
+}
+fn flat_distance(a: math.Vec3, b: math.Vec3) -> f32 { ((a.x - b.x) * (a.x - b.x) + (a.z - b.z) * (a.z - b.z)).sqrt() }
+/// The sticky patch of the `Stuck` bug.
+fn in_tar(p: math.Vec3) -> bool { p.y < 0.7 && p.z < -34.0 && p.z > -35.0 }
+
+/// Advances one tick. `noise` is only used by the `Random` bug.
+pub fn Course.tick(mut c: Course, input: Keys, noise: f32) {
+    c.sounds.clear()
+    c.ticks += 1
+    let k = if c.locked { Keys {} } else { input }
+    c.yaw += k.turn
+    let wobble = if c.bug == .Random { noise } else { 0.0 }
+    let sweep = (c.ticks.to_f32() * TICK * 1.1 + wobble).sin() * 3.6
+    c.solids[c.sweeper_at].at.x = sweep
+    if touches(c.pos, c.solids[c.sweeper_at]) {
+        let s = c.solids[c.sweeper_at]
+        c.pos.x = if c.pos.x > s.at.x { s.at.x + s.half.x + HALF.x + 0.001 } else { s.at.x - s.half.x - HALF.x - 0.001 }
+    }
+    if c.lever && c.bug != .Unreachable { c.gate = (c.gate + TICK).min(1.0) }
+    c.solids[c.gate_at].at.y = 1.2 - c.gate * 2.45
+    let speed = if k.dash && c.bug != .Dead { c.walk_speed * 1.7 } else { c.walk_speed }
+    let (sn, cs) = (c.yaw.sin(), c.yaw.cos())
+    let len = (k.x * k.x + k.z * k.z).sqrt().max(1.0)
+    c.vel.x = (k.x * cs + k.z * sn) / len * speed
+    c.vel.z = (k.z * cs - k.x * sn) / len * speed
+    if k.jump && c.grounded {
+        c.vel.y = c.jump_speed
+        c.sounds.push(.Jump)
+        if c.bug == .Nan && k.dash { c.vel.x = c.vel.x * 0.0 / 0.0 }
+    }
+    if c.bug == .Stuck && in_tar(c.pos) { c.vel = math.Vec3.ZERO }
+    c.vel.y -= 18.0 * TICK
+    c.slide()
+    if k.use && !c.lever && flat_distance(c.pos, lever_pos()) < 1.8 {
+        c.lever = true
+        c.sounds.push(.Lever)
+        if c.bug == .SoftLock { c.locked = true }
+        if c.bug == .Crash { c.solids[c.solids.len()].look = 0 }
+    }
+    if !c.won && flat_distance(c.pos, finish_pos()) < 1.2 {
+        c.won = true
+        c.sounds.push(.Win)
+    }
+    if c.pos.y < -8.0 && c.bug != .Fall {
+        c.pos = start_pos()
+        c.vel = math.Vec3.ZERO
+        c.falls += 1
+        c.sounds.push(.Fall)
+    }
+}
+/// Moves one axis at a time and stops at solids.
+fn Course.slide(mut c: Course) {
+    let v = c.vel.scale(TICK)
+    let x = math.Vec3.new(c.pos.x + v.x, c.pos.y, c.pos.z)
+    if !c.blocked(x) { c.pos = x }
+    let z = math.Vec3.new(c.pos.x, c.pos.y, c.pos.z + v.z)
+    if !c.blocked(z) { c.pos = z }
+    let y = math.Vec3.new(c.pos.x, c.pos.y + v.y, c.pos.z)
+    c.grounded = false
+    if c.blocked(y) {
+        c.grounded = c.vel.y < 0.0
+        c.vel.y = 0.0
+    } else {
+        c.pos = y
+    }
+}
+
+test "the course can be won" {
+    let c = Course.new(.None)
+    // Each leg: walk towards x, z; jump over the hurdle; pull the lever.
+    for leg in [(4.7f32, -6.0f32), (4.7f32, -11.0f32), (-4.7f32, -11.0f32), (-4.7f32, -28.0f32), (0.0f32, -30.0f32), (0.0f32, -37.0f32)] {
+        for _ in 0..600u64 {
+            let (dx, dz) = (leg.0 - c.pos.x, leg.1 - c.pos.z)
+            if dx.abs() + dz.abs() < 0.3 { break }
+            c.tick(Keys { x: dx.clamp(-1.0, 1.0), z: dz.clamp(-1.0, 1.0), jump: c.pos.z < -17.5 && c.pos.z > -18.6, use: true }, 0.0)
+        }
+    }
+    assert c.lever && c.won && c.falls == 0
+}
+test "the hurdle and the gate stop a player who does not act" {
+    let c = Course.new(.None)
+    c.pos = math.Vec3.new(0.0, 0.6, -17.0)
+    for _ in 0..300u64 { c.tick(Keys { z: -1.0 }, 0.0) }
+    assert c.pos.z > -18.5
+    c.pos = math.Vec3.new(0.0, 0.6, -30.0)
+    for _ in 0..300u64 { c.tick(Keys { z: -1.0 }, 0.0) }
+    assert c.pos.z > -31.6 && !c.won
+}

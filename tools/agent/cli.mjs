@@ -1,0 +1,36 @@
+// `bones COMMAND …`: turns words into arguments of an operation and prints the answer. Exit codes: 0 fine, 1 no or a finding, 2 wrong usage.
+import { OPS, checked } from './ops.mjs'
+import { Session, Refusal, rel } from './core.mjs'
+
+const usage = (k, o) => `bones ${k}${Object.entries(o.args).filter(([, s]) => s.pos !== undefined).sort((a, b) => a[1].pos - b[1].pos).map(([n, s]) => s.required ? ` ${n.toUpperCase()}` : ` [${n.toUpperCase()}]`).join('')}${Object.entries(o.args).filter(([, s]) => s.pos === undefined).map(([n, s]) => ` [--${n}${s.type === 'boolean' ? '' : s.type === 'object' ? ' KEY=VALUE' : ' …'}]`).join('')}`
+function help(name) {
+  if (name && OPS[name]) return `${usage(name, OPS[name])}\n${OPS[name].about}\n` + Object.entries(OPS[name].args).map(([n, s]) => `  ${n}: ${s.about.split('\n').join('\n    ')}${s.choices ? ` (${s.choices.join(', ')})` : ''}`).join('\n')
+  return `bones COMMAND: build, see, play and test games. "bones help COMMAND" explains one; "bones mcp" serves the same over MCP.\n` + Object.entries(OPS).map(([k, o]) => `  ${k.padEnd(11)}${o.about.split(/(?<=\.) |: /)[0]}`).join('\n')
+}
+function parse(name, words) {
+  const op = OPS[name], pos = Object.entries(op.args).filter(([, s]) => s.pos !== undefined).sort((a, b) => a[1].pos - b[1].pos), out = {}; let p = 0
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i]
+    if (w.startsWith('--') && w.length > 2) {
+      const [, k, eq] = /^--([^=]+)(?:=([\s\S]*))?$/.exec(w), s = Object.hasOwn(op.args, k) ? op.args[k] : null; if (!s) throw new Refusal(`${name} has no option --${k}`, usage(name, op))
+      if (s.type === 'boolean') { out[k] = eq === undefined || eq === 'true'; continue } const v = eq ?? words[++i]; if (v === undefined) throw new Refusal(`--${k} needs a value`, usage(name, op))
+      if (s.type === 'object') { const m = /^([^=]+)=([\s\S]*)$/.exec(v); if (!m) throw new Refusal(`--${k} needs KEY=VALUE, not "${v}"`); (out[k] ??= {})[m[1]] = m[2] } else out[k] = v
+    } else { const [k, s] = pos[Math.min(p, pos.length - 1)] ?? []; if (!k || p >= pos.length && !s.rest) throw new Refusal(`"${w}" is one word too many`, usage(name, op)); out[k] = out[k] === undefined ? w : `${out[k]} ${w}`; p++ }
+  }
+  // `bones play "hold W 2s"` means the running game.
+  if (name === 'play' && p === 1 && out.script === undefined && /[\s(,]/.test(out.game)) { out.input = out.game; delete out.game }
+  return checked(name, out, true)
+}
+export async function main(words) {
+  const [name, ...rest] = words
+  if (!name || name === 'help' || name === '--help' || name === '-h') { console.log(help(rest[0])); return 0 }
+  if (name === 'mcp') { const { serve } = await import('./mcp.mjs'); return serve(process.stdin, process.stdout) }
+  if (!Object.hasOwn(OPS, name)) { console.error(`there is no command "${name}"\nDo: pick one of ${Object.keys(OPS).join(', ')}, mcp`); return 2 }
+  if (rest.includes('--help')) { console.log(help(name)); return 0 }
+  let args, session; try { args = parse(name, rest); session = new Session() } catch (e) { if (!e.refusal) throw e; console.error(e.message); return 2 }
+  const stop = new AbortController(); for (const s of ['SIGINT', 'SIGTERM']) process.once(s, () => stop.abort())
+  try {
+    const r = await OPS[name].run({ session, signal: stop.signal, progress: t => { if (process.stderr.isTTY) process.stderr.write(`\r\x1b[K${t}`) } }, args); if (process.stderr.isTTY) process.stderr.write('\r\x1b[K')
+    const more = (r.images || []).map(rel).filter(f => !r.text.includes(f)); console.log(r.text + (more.length ? '\npictures: ' + more.join(', ') : '')); return r.ok === false ? 1 : 0
+  } catch (e) { if (!e.refusal) throw e; console.error(e.message); return 1 }
+}
