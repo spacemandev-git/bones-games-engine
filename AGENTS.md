@@ -49,14 +49,14 @@ Making a game rather than changing the engine? Follow the skill in `skills/bones
 - Shadows: `for k in g.frame.shadows() { begin_shadow(k) … cast … end }`. This also gives lamps shadows and skips cascades that did not change.
 - Sky: `sky.Sky.new(mut frame, …)`, `prepare` gives the `gfx.Environment`, `compute` after the shadow passes, `draw` last in the opaque pass, `draw_late` first in the late pass. Every lit surface then reads its light, air and cloud shadows.
 - Bounce light: `gi.Gi.new(mut frame, …)`. Look: `frame.post`; `gfx.Post.STILL` gives pictures that repeat exactly.
-- Late pass order: `sky.draw_late`, water (writes depth), glass (`batch.draw_late`), particles. Then `Frame.finish`, then interface.
+- Late pass order: water (writes depth), `sky.draw_late`, glass (`batch.draw_late`), particles. Then `Frame.finish`, then interface.
 - Models face -Z; glTF files face +Z.
 
 ## Done means
 1. `tools/blood check` and your tests pass; `lint` shows nothing new from your files.
 2. The demo renders natively **and** in the browser with `"gpuErrors":0`.
 3. You opened both pictures, looked critically, and fixed what was ugly or wrong. Several rounds. A picture that merely renders is not finished.
-4. Measured: GPU time by timer slot, CPU time by `std.perf.now_ns`. Goals at 1080p on an M4: 16 ms for a whole game, so each system must stay small. Numbers go in the README.
+4. Measured: GPU time by timer slot, CPU time by `std.perf.now_ns` (always 0 in a browser: there use `rhi.Plat.now_ms()`). Goals at 1080p on an M4: 16 ms for a whole game, so each system must stay small. Numbers go in the README.
 5. `engine/NAME/README.md`: what it does, the API by example, numbers, limits. One screen.
 6. Everything committed on your branch. Do not push, merge or touch other worktrees.
 
