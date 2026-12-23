@@ -11,6 +11,7 @@ holds some of them, so `tools/pack.sh` puts this file and the licences beside ev
 | wgpu-native 29.0.1.1 and the Rust crates inside it | fetched by `tools/fetch-native.sh`, or built with a patch of ours by `tools/build-wgpu-rays.sh`; linked into native games | MIT or Apache-2.0, and a few others, below |
 | `webgpu.h` | comes with wgpu-native; read when a native game is built, not in this repository | BSD-3-Clause, by the WebGPU-Native developers |
 | SDL 3.4.14 | fetched and built by `tools/fetch-native.sh`, linked into native games | zlib, below |
+| Test vector of Noise_NK_25519_ChaChaPoly_SHA256 from the cacophony library | `engine/net/seal_tests.blood` only; never in a game | public domain (Unlicense) |
 | playwright-core 1.60.0 | development only, from npm; never in a game | Apache-2.0 |
 
 The fonts stay under the OFL: they may be used, changed and shipped inside any game, but not sold on their own.
