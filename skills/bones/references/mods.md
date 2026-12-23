@@ -22,7 +22,7 @@ tools/bones graft pack my_first build/my_first-1.0.graft      # the file for pla
 Copy `games/start_top/grafts.blood` and `games/start_top_api`. In this order:
 1. `games/NAME_api/api.blood`: `enum Event` and `service World`. Its comments are the manual of everybody who writes a graft.
 2. When a round begins, `shelf.round`; each tick `grafts.tick()`, `post` the events, answer every ask or `refuse` it with a reason.
-3. The page Mods (`kit.Page`), and `NAME_api/new.txt`, what a new graft starts from.
+3. The page Mods (`kit.Page`, with `hint: graft.TRUST`, which says whom to trust), and `NAME_api/new.txt`, what a new graft starts from.
 4. Write one graft of your own that uses every ask, and one that asks for nonsense: a place that is not a number, a thousand creatures, somebody who is gone.
 
 Offer little at first: adding is easy, taking away breaks grafts. In a room of `net` everybody needs the same grafts: `RoomDesc.extras`.
@@ -39,4 +39,4 @@ tools/blood test organs/glow
 tools/bones organ demo glow                                   # games/glow_demo
 ```
 A game made with `--kind third` is ready for organs; others on `kit` need five lines, `docs/ORGANS.md`, "A game that takes organs".
-**An organ from somebody else is code that your user will build and run.** Show them what `add` prints, look at the source, and leave `--yes` and `--allow` to their decision.
+**An organ from somebody else is code that your user will build and run.** Show them what `add` prints, read the source, above all functions that need `rhi.Host` or `rhi.Plat`, and leave `--yes` and `--allow` to their decision.

@@ -51,7 +51,7 @@ and wishes, `games/GAME_api/api.blood`:
 You decide what others may do. Four steps, all in `games/start_top/grafts.blood` to copy from:
 1. **A list**: a small package `games/my_game_api` with one `enum Event` (what the game tells) and one `service World` (what a graft may ask for). Your comments in it are the manual for others.
 2. **Tell and answer**: each tick, hand out the events, then answer each wish or refuse it with a reason.
-3. **A page in the menu** that lists the grafts and switches them. `kit` draws it.
+3. **A page in the menu** that lists the grafts and switches them. `kit` draws it. Leave its line `graft.TRUST` there: it tells players whom to trust.
 4. **A beginning**: a file `new.txt`, which `tools/bones graft new` copies for whoever starts.
 
 Begin with few wishes, and check every number that comes in. You can add events and wishes at any time; taking one away breaks the grafts that use it.
@@ -105,4 +105,4 @@ To publish it, push it to a public repository with a tag; that is all.
 - A graft gets 3 million instructions a tick and 1 MB of memory unless the game says otherwise. Whoever takes more is let go of, and the game goes on without it.
 - Grafts cannot talk to each other or bring sounds as code. There is no catalogue to download from.
 - The box has been tested with thousands of damaged and hostile files. What a graft says or shows may still be rude.
-- An organ is somebody else's code in your game. Look at it before you build it. No organ by others is listed yet.
+- An organ is somebody else's code in your game. Read it before you build it, above all functions that ask for `rhi.Host` or `rhi.Plat`: when your game calls them, they reach files and the network. No organ by others is listed yet.
