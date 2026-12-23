@@ -35,6 +35,13 @@ pub struct KitDesc {
     pub camera: str = "orbit"
     /// The mouse turns the camera and is caught while playing.
     pub mouse_look: bool = true
+    /// On a touch screen a finger on the left half walks, one on the right half turns the camera, and every other control
+    /// gets a button. False for games that are played by pointing (`clicked`, `pointer`): there only the pause button stays.
+    pub touch_controls: bool = true
+    /// The game pauses when the player goes to another window. False for a match that goes on without them.
+    pub pause_away: bool = true
+    /// More items for the title, between Play and Settings, such as "Play together". `Kit.picked` tells which was chosen.
+    pub more: Vec<str> = []
     /// False leaves out clouds and air, for games seen from above or from the side.
     pub sky: bool = true
     pub weather: sky.Weather = sky.Weather.FAIR
@@ -72,6 +79,10 @@ pub struct Kit {
     /// The moment of a film being shown, or nothing: its words, bars and fades are drawn over the picture. `Film.show` sets it for a frame.
     pub moment: Vec<seq.Moment> = []
     pub menu: Menu = Menu.Title
+    /// Which of `KitDesc.more` was chosen in the last frame.
+    pub picked: Option<u64> = Option.None
+    /// A page of the game stands in front, drawn between `begin` and `drawing`: the kit leaves out its own menu meanwhile.
+    pub aside: bool = false
     /// Ticks played since the last start.
     pub ticks: u64 = 0
     /// Metres from the eye to the last sharp shadow.
@@ -96,6 +107,8 @@ pub struct Kit {
     /// Characters made so far: what was asked for, and the models.
     casts: Vec<(str, cast.Cast, Vec<u32>)> = []
     drawn: bool = true
+    /// `tools/dev.sh` runs it: its window is seldom the active one, and must go on.
+    edited: bool = false
     /// Recording time of the last frame, nanoseconds.
     pub cpu_ns: u64 = 0
     began: u64 = 0
@@ -125,6 +138,7 @@ pub fn Kit.open(move d: KitDesc) -> Kit needs { rhi.Host, rhi.Plat } {
         batch: gfx.Batch.new(f), fx: vfx.Vfx.new(f, vfx.VfxDesc {}), mix: mixer.Mixer.new(), ui: u, settings: s, actions: logic.Actions.new(), pools: Pools.new(f), paint: ui.Painter.new(), pad: ui.Pad.new(), agent: bot
         rig, air, app: a, frame: f, desc: d
     }
+    k.edited = app.env("BONES_HOT").is_some()
     k.bind("forward", "Forward", app.KEY_W, 11)
     k.bind("back", "Back", app.KEY_S, 12)
     k.bind("left", "Left", app.KEY_A, 13)
@@ -152,25 +166,34 @@ pub fn Kit.unbind(mut k: Kit, name: str) {
 /// Brings the actions in line with the bindings the settings screen edits.
 fn Kit.wire(mut k: Kit) {
     let key: Map<str, str> = Map.new()
-    let first = true
     for b in k.settings.bindings.list {
         let words = logic.key_name(b.key)
         let walks = b.action == "left" || b.action == "right" || b.action == "forward" || b.action == "back"
         if walks { key.insert(b.action.clone(), words.clone()) }
         if b.pad < 15 { words.push(" ${PADS[b.pad.to_u64()]}") }
-        // On a touch screen a tap on the right half is the first action of the game.
-        if !walks && first {
-            words.push(" TouchR")
-            first = false
-        }
         let bad = k.actions.add(b.action, words)
         assert bad.is_empty()
     }
     let get = [key.get_cloned("left") ?? "A", key.get_cloned("right") ?? "D", key.get_cloned("back") ?? "S", key.get_cloned("forward") ?? "W"]
-    let _ = k.actions.add("move_x", "${sign("-", get[0])} ${get[1]} -Left Right -PadLeft PadRight LX TouchLX")
-    let _ = k.actions.add("move_y", "${sign("-", get[2])} ${get[3]} -Down Up -PadDown PadUp -LY -TouchLY")
+    let (walk_x, walk_y) = if k.desc.touch_controls { (" TouchLX", " -TouchLY") } else { ("", "") }
+    let _ = k.actions.add("move_x", "${sign("-", get[0])} ${get[1]} -Left Right -PadLeft PadRight LX$walk_x")
+    let _ = k.actions.add("move_y", "${sign("-", get[2])} ${get[3]} -Down Up -PadDown PadUp -LY$walk_y")
     let _ = k.actions.add("look_x", "RX TouchRX")
     let _ = k.actions.add("look_y", "RY TouchRY")
+}
+/// Pause at the top, and in the lower right corner a button for every control but walking, the first one largest.
+fn Kit.fingers(mut k: Kit) {
+    if !k.ui.touch { return }
+    if k.ui.touch_button("pause", .Pause, .Top, 0.0, 12.0, 44.0) { return k.go(.Pause) }
+    if !k.desc.touch_controls { return }
+    let n: u32 = 0
+    for b in k.settings.bindings.list {
+        if b.action == "left" || b.action == "right" || b.action == "forward" || b.action == "back" { continue }
+        // Above the corner, where games show a speed or a count.
+        let (dx, dy, size): (f32, f32, f32) = if n == 0 { (22.0, 88.0, 84.0) } else if n < 3 { (40.0 + n.to_f32() * 78.0, 96.0, 66.0) } else { (28.0 + (n % 3).to_f32() * 78.0, 106.0 + (n / 3).to_f32() * 78.0, 66.0) }
+        if k.ui.touch_word(b.label, .BottomRight, dx, dy, size) { k.actions.hold(b.action) }
+        n += 1
+    }
 }
 fn sign(s: str, word: str) -> str { if word.is_empty() { "" } else { "$s$word" } }
 /// Where the player pushes, x right and y ahead, no longer than 1.
@@ -184,7 +207,11 @@ pub fn Kit.move_world(k: Kit) -> math.Vec3 {
 
 /// Starts a frame. When it returns false, return from yours.
 pub fn Kit.begin(mut k: Kit) -> bool needs { rhi.Host, rhi.Plat } {
-    if !k.app.begin() { return false }
+    if !k.app.begin() {
+        // The window was closed in the settings: what was changed counts all the same.
+        if k.menu == .Settings { k.save_settings() }
+        return false
+    }
     if !k.agent.begin(mut k.app) { return false }
     k.began = std.perf.now_ns()
     let dt = k.app.dt
@@ -211,15 +238,19 @@ pub fn Kit.begin(mut k: Kit) -> bool needs { rhi.Host, rhi.Plat } {
             k.go(m.1)
         } }
     }
-    if playing && (k.app.input.hit(app.KEY_ESCAPE) || k.pad.hit[PAD_START.to_u64()]) {
+    let away = k.desc.pause_away && !k.agent.on && !k.edited && k.app.input.events.any { e => e.kind == app.EV_BLUR }
+    if playing && (k.app.input.hit(app.KEY_ESCAPE) || k.pad.hit[PAD_START.to_u64()] || away) {
         k.go(.Pause)
         // The key that opened the menu must not close it again.
         k.ui.back = false
     }
     let open = k.menu == .Play
     if open {
+        k.actions.taken = k.ui.grabbed.clone()
         k.actions.read(k.app.input, pad, k.app.w, k.app.h)
         k.look(dt)
+        k.fingers()
+        open = k.menu == .Play
     }
     k.clock.paused = !open
     k.left = if open { k.clock.advance(dt) } else { 0 }
@@ -264,8 +295,9 @@ pub fn Kit.start(mut k: Kit) {
     k.go(.Play)
 }
 fn Kit.go(mut k: Kit, m: Menu) {
-    k.menu = m
     k.actions.reset()
+    if m == .Play && k.menu != .Play { k.actions.after_menu() }
+    k.menu = m
     k.turn = math.Vec2.ZERO
 }
 /// Ends the round and shows a closing screen with 0 to 3 stars.
@@ -291,16 +323,22 @@ pub fn Kit.follow(mut k: Kit, who: [seq.Subject], cast: |math.Vec3, math.Vec3, f
     // Paused, or files are on their way: a picture may show it, but the rig is where it was when time goes on.
     if k.app.dt == 0.0 { k.rig = before }
 }
-/// The ray under the mouse or the first finger, into the world as it was last filmed: from, unit direction. For `World.ray`.
+/// The ray under the mouse or the first finger that is on no button, into the world as it was last filmed: from, unit direction. For `World.ray`.
 pub fn Kit.pointer(k: Kit) -> (math.Vec3, math.Vec3) {
-    let i = k.app.input
-    let (x, y) = if i.touches.is_empty() { (i.mouse_x, i.mouse_y) } else { (i.touches[0].x, i.touches[0].y) }
+    let (x, y) = pointed(k.app.input, k.ui.touch, (k.ui.px, k.ui.py), k.ui.grabbed)
     let (w, h) = (k.app.w.to_f32().max(1.0), k.app.h.to_f32().max(1.0))
     (k.view.eye, ray_at(k.view, x / w, y / h, w / h))
 }
-/// True on the frame the left button or a finger went down.
+/// Where the player points, in pixels. Under fingers the interface remembers the `last` place: a phone has no mouse to fall back on.
+fn pointed(i: app.Input, touch: bool, last: (f32, f32), grabbed: Vec<u32>) -> (f32, f32) {
+    for t in i.touches { if !grabbed.contains(t.id) { return (t.x, t.y) } }
+    // A tap shorter than a frame is gone already; only its coming down tells where it was.
+    for e in i.events { if e.kind == app.EV_TOUCH_DOWN && !grabbed.contains(e.code) { return (e.x, e.y) } }
+    if touch { last } else { (i.mouse_x, i.mouse_y) }
+}
+/// True on the frame the left button or a finger went down, but not on a button of the interface.
 pub fn Kit.clicked(k: Kit) -> bool {
-    for e in k.app.input.events { if e.kind == app.EV_TOUCH_DOWN { return true } }
+    for e in k.app.input.events { if e.kind == app.EV_TOUCH_DOWN && !k.ui.grabbed.contains(e.code) { return true } }
     k.app.input.button_pressed[1]
 }
 /// The unit direction through a point of the picture; 0, 0 is its upper left corner and 1, 1 the lower right.
@@ -331,6 +369,10 @@ pub fn Kit.play(mut k: Kit, name: str, p: mixer.Play) {
     k.agent.cue(name)
     let _ = k.mix.play(s, p)
 }
+
+/// Shakes the gamepad, deep and fine motor 0..1, unless the player switched it off. A game that does so says
+/// `k.settings.shakes = true` at its start, and the settings show the switch.
+pub fn Kit.rumble(k: Kit, low: f32, high: f32, seconds: f32) needs { rhi.Plat } { if k.settings.vibration && !k.agent.on { rhi.Plat.rumble(0, low, high, (seconds * 1000.0).to_u32()) } }
 
 /// Teaches the kit an effect: the name of a preset, or words such as `small puff of dust`.
 pub fn Kit.effect(mut k: Kit, name: str, words: str) {
@@ -491,6 +533,7 @@ fn Kit.listen(mut k: Kit) needs { rhi.Plat } {
     k.mix.set_bus(mixer.MUSIC, s.music)
     k.mix.set_bus(mixer.EFFECTS, s.effects)
     k.mix.set_bus(mixer.AMBIENCE, s.effects)
+    k.mix.set_bus(mixer.SPEECH, s.voices)
     if !k.agent.on { return k.mix.pump(k.app.dt) }
     let v: Vec<f32> = Vec.filled((k.app.dt * mixer.SR).round().to_u64() * 2, 0.0f32)
     k.mix.render(mut v)
@@ -500,11 +543,17 @@ fn Kit.listen(mut k: Kit) needs { rhi.Plat } {
 /// Turns the music up or down in energy, 0..1.
 pub fn Kit.intensity(mut k: Kit, x: f32) { if k.song is .Some(v) { k.mix.intensity(v, x) } }
 fn Kit.menus(mut k: Kit) needs { rhi.Plat } {
+    k.picked = .None
+    if k.aside { return }
     match k.menu {
         .Play => {}
         .Title => {
-            let pick = k.ui.title_screen(k.desc.title, k.desc.tagline, ["@ui.play", "@ui.settings"], k.controls_text())
-            if pick is .Some(n) { if n == 0 { k.start() } else { k.open_settings(.Title) } }
+            let hint = k.controls()
+            let items: Vec<str> = ["@ui.play"]
+            for m in k.desc.more { items.push(m.clone()) }
+            items.push("@ui.settings")
+            let pick = k.ui.title_screen(k.desc.title, k.desc.tagline, items, hint)
+            if pick is .Some(n) { if n == 0 { k.start() } else if n > k.desc.more.len() { k.open_settings(.Title) } else { k.picked = .Some(n - 1) } }
         }
         .Pause => match k.ui.pause_screen() {
             .None => {}
@@ -522,17 +571,18 @@ fn Kit.menus(mut k: Kit) needs { rhi.Plat } {
             k.look_again()
             if done {
                 k.wire()
-                let _ = rhi.Plat.store_set("settings", k.settings.text())
+                k.save_settings()
                 k.go(k.back_to)
             }
         }
         .Over => {
             let e = k.ending
-            let pick = k.ui.results_screen(e.title, e.stars, e.rows, ["@ui.retry", "@ui.menu"])
+            let pick = k.ui.results_screen(e.title, e.stars, e.rows, [if e.stars > 0 { "@ui.again" } else { "@ui.retry" }, "@ui.menu"])
             if pick is .Some(n) { if n == 0 { k.start() } else { k.go(.Title) } }
         }
     }
 }
+fn Kit.save_settings(k: Kit) needs { rhi.Plat } { if !k.agent.on && !k.app.headless { let _ = rhi.Plat.store_set("settings", k.settings.text()) } }
 fn Kit.open_settings(mut k: Kit, from: Menu) {
     k.back_to = from
     k.go(.Settings)
@@ -541,16 +591,27 @@ fn Kit.look_again(mut k: Kit) {
     let t = ui.themes()
     k.ui.set_look(t[std.num.min(k.settings.theme, t.len() - 1)], k.settings.access)
 }
-fn Kit.controls_text(k: Kit) -> str {
-    let out = "Move ${k.keys("forward")}${k.keys("left")}${k.keys("back")}${k.keys("right")}"
-    for b in k.settings.bindings.list { if b.action != "forward" && b.action != "back" && b.action != "left" && b.action != "right" { out.push("  ·  ${b.label} ${ui.key_name(b.key)}") } }
+/// The game's controls in one line, as the title shows them: for keys, for a gamepad or for fingers, whichever was used last.
+pub fn Kit.controls(mut k: Kit) -> str {
+    let walk: Vec<str> = [n.clone() for n in ["forward", "left", "back", "right"] if k.settings.bindings.list.any { b => b.action == n }]
+    if k.ui.touch {
+        // Everything else has a button with its name.
+        if !k.desc.touch_controls || walk.is_empty() { return "" }
+        return if k.desc.mouse_look { "Left thumb moves, right thumb looks" } else { "Left thumb moves" }
+    }
+    let names = [k.keys(n) for n in walk]
+    let gap = if (names.any { n => n.len() > 1 }) { " " } else { "" }
+    let out = if walk.is_empty() { "" } else if k.ui.pad { "Move Left stick" } else { "Move ${std.text.join(names, gap)}" }
+    for b in k.settings.bindings.list.clone() {
+        if walk.contains(b.action) { continue }
+        if !out.is_empty() { out.push("  ·  ") }
+        out.push("${b.label} ${k.keys(b.action)}")
+    }
     out
 }
-/// The key of an action as the player knows it, for hints: `Press ${k.keys("jump")}`.
-pub fn Kit.keys(k: Kit, name: str) -> str {
-    for b in k.settings.bindings.list { if b.action == name { return ui.key_name(b.key) } }
-    ""
-}
+/// What the player presses for an action, for hints: `Press ${k.keys("jump")}`. It is the key, the gamepad's button if that was
+/// used last, or under fingers the label on its button; empty when it has none because `KitDesc.touch_controls` is off.
+pub fn Kit.keys(mut k: Kit, name: str) -> str { if k.ui.touch && !k.desc.touch_controls { "" } else { k.ui.control(k.settings.bindings, name) } }
 /// Where a file of the game is, natively and in the browser.
 pub fn Kit.path(k: Kit, file: str) -> str needs { rhi.Plat } {
     if file.starts_with("/") || rhi.Plat.is_web() != 0 || k.desc.assets.is_empty() || (app.env("BONES_ASSETS").is_some() && !k.desc.assets.starts_with("/")) { file.clone() } else { "${k.desc.assets}/$file" }

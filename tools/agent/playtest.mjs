@@ -276,7 +276,7 @@ export function judged(spikes, crowded, load) {
 
 export async function playtest(ctx, g, o = {}) {
   const w = { session: ctx.session, signal: ctx.signal, game: g, exe: o.exe, env: o.env || {}, runs: new Set(), ticks: 0, cues: {}, findings: [], falls: 0, jams: 0, closest: { d: Infinity }, look: 0, copies: o.copies, blind: o.draw === false, web: o.web, starts: [] }, t0 = Date.now(), limit = (o.seconds || 60) * 60, laps = []
-  const say = t => { laps.push([t, Date.now() - t0]); ctx.progress?.(t) }; let crowded = o.crowded ?? gpuBusy(); w.say = say; w.lab = new Lab(w, o.jobs ?? Lab.room())
+  if (o.paths) w.paths = []; const say = t => { w.lap = t; laps.push([t, Date.now() - t0]); ctx.progress?.(t) }; let crowded = o.crowded ?? gpuBusy(); w.say = say; w.lab = new Lab(w, o.jobs ?? Lab.room())
   w.report = (kind, text, h, hint, state, web) => { const same = w.findings.find(f => f.kind === kind && (kind !== 'goal not reached' || f.text === text)); if (same) { same.more = (same.more || 0) + 1; return } w.findings.push({ kind, text, hint, web, proof: state && proof(state), history: { events: [...h.events].filter(e => e.t < h.t), t: h.t } }) }
   // A cancelled playtest stops its games at once: the server may be about to end.
   const halt = () => { for (const r of w.runs) forget(r); w.runs.clear() }; w.signal?.addEventListener('abort', halt)
@@ -351,7 +351,7 @@ export async function playtest(ctx, g, o = {}) {
     say(w.findings.length ? 'proving findings' : 'done'); const images = [], env = Object.entries(w.env).map(([k, v]) => ` --env ${k}=${v}`).join('')
     await pool(w.findings, Math.min(2, w.lab.size), async (f, i) => {
       const n = `${g}-${i + 1}-${f.kind.replace(/\W+/g, '-').toLowerCase()}`; f.script = ctx.session.path('playtest', n + '.txt'); writeFileSync(f.script, toFile(f.history.events, `${f.kind}: ${f.text}`))
-      if (w.signal?.aborted) throw new Refusal('cancelled'); const p = start(w.session, g, { exe: w.exe, web: f.web && w.web, size: '960x540', env: w.env, paused: true, idle: 60 }); w.runs.add(p.r); try { const l = await Link.open(p.r, { dead: () => p.code !== undefined }), file = ctx.session.path('playtest', n + '.png'), s = await l.play(f.history.events, Math.max(1, f.history.t), { draw: w.blind ? 'none' : 'settle' }); f.gone = sure && f.proof && proof(s) !== f.proof; if (w.blind) return; await l.ask('shot ' + file); l.close(); f.picture = file; const odd = suspicious(load(file)); if (odd) f.text += `; ${odd}`; images[i] = file } catch (e) { if (!e.refusal) throw e } finally { w.runs.delete(p.r); forget(p.r) }
+      if (w.signal?.aborted) throw new Refusal('cancelled'); const p = start(w.session, g, { exe: w.exe, web: f.web && w.web, size: '960x540', env: w.env, paused: true, idle: 60, blind: w.blind }); w.runs.add(p.r); try { const l = await Link.open(p.r, { dead: () => p.code !== undefined }), file = ctx.session.path('playtest', n + '.png'), s = await l.play(f.history.events, Math.max(1, f.history.t), { draw: w.blind ? 'none' : 'settle' }); f.gone = sure && f.proof && proof(s) !== f.proof; if (w.blind) return; await l.ask('shot ' + file); l.close(); f.picture = file; const odd = suspicious(load(file)); if (odd) f.text += `; ${odd}`; images[i] = file } catch (e) { if (!e.refusal) throw e } finally { w.runs.delete(p.r); forget(p.r) }
     })
     const lost = w.findings.filter(f => f.gone); if (lost.length) { facts.push(`left out, because they did not happen again in a new process: ${lost.map(f => f.kind).join(', ')}`); w.findings = w.findings.filter(f => !f.gone) }
     const replay = ctx.session.path('playtest', `${g}-best.txt`); writeFileSync(replay, toFile(best.events, `best run of ${g}, ${best.t} frames`))
@@ -360,13 +360,22 @@ export async function playtest(ctx, g, o = {}) {
     if (busy()) facts.push(busy())
     const wait = w.starts.toSorted((x, y) => x - y)[w.starts.length >> 1] / 1000; if (w.copies === false && wait > 2) facts.push(`the game started ${w.starts.length} times and took ${wait.toFixed(1)} s each time: call agent.rewind in main, or give a setting with --env that does less in init, and the test gets faster`)
     if (!names.length) facts.push('no goals declared: add agent.goal and agent.marker for a real test')
-    const found = w.findings
-    const text = `${found.length ? `FAIL ${g}: ${found.length} finding${found.length > 1 ? 's' : ''}` : `PASS ${g}`}\n${facts.join('; ')}\n` + found.map((f, i) => `${i + 1}. ${f.kind.toUpperCase()} at ${secs(f.history.t)}: ${f.text}${f.more ? ` (${f.more} more)` : ''}\n   hint: ${f.hint}\n   replay: bones play ${g} --script ${rel(f.script)} --frame ${f.history.t}${f.web ? ' --web' : ''}${env}${f.picture ? `\n   picture: ${rel(f.picture)}` : ''}`).join('\n') + (found.length ? '\n' : '') + `best run: ${rel(replay)}`
+    const found = w.findings, traced = w.paths && ctx.session.path('playtest', `${g}-paths.txt`); if (traced) writeFileSync(traced, pathsText(g, w, zero, done, missed, found))
+    const text = `${found.length ? `FAIL ${g}: ${found.length} finding${found.length > 1 ? 's' : ''}` : `PASS ${g}`}\n${facts.join('; ')}\n` + found.map((f, i) => `${i + 1}. ${f.kind.toUpperCase()} at ${secs(f.history.t)}: ${f.text}${f.more ? ` (${f.more} more)` : ''}\n   hint: ${f.hint}\n   replay: bones play ${g} --script ${rel(f.script)} --frame ${f.history.t}${f.web ? ' --web' : ''}${env}${f.picture ? `\n   picture: ${rel(f.picture)}` : ''}`).join('\n') + (found.length ? '\n' : '') + `best run: ${rel(replay)}${traced ? `\npaths: ${rel(traced)}` : ''}`
     return { ok: !found.length, text, images: images.filter(Boolean), findings: found, done, missed, laps }
   } catch (e) {
     // Stopped by a time limit or by hand: what is known by now is worth having.
     if (e.refusal && w.signal?.aborted && w.far) throw new Refusal(`cancelled after ${Math.round((Date.now() - t0) / 1000)} s; ${w.far()}${w.findings.map(f => `\n${f.kind.toUpperCase()} at ${secs(f.history.t)}: ${f.text}`).join('')}`, 'give it more time; --seconds 20 tries each goal for less')
     throw e
   } finally { w.signal?.removeEventListener('abort', halt); halt() }
+}
+/// Every run as text: what was being tried, the tick it began at, then the tick and the place of the player at each step, in metres.
+function pathsText(g, w, zero, done, missed, found) {
+  const n = v => +v.toFixed(2), l = [`# bones playtest ${g}: ${Math.round(w.ticks / 60)} s played in ${w.paths.length} runs`]
+  for (const [name, m] of Object.entries(zero.markers)) l.push(`marker ${m.slice(0, 3).map(n).join(' ')} ${name}`)
+  for (const [name, t] of done) l.push(`reached ${t} ${name}`); for (const name of missed) l.push(`missed ${name}`)
+  for (const f of found) l.push(`finding ${f.history.t} ${f.kind}: ${f.text}`)
+  for (const p of w.paths) if (p.at.length > 1) l.push(`run ${p.lap}`, p.at.map(a => a.map(n).join(',')).join(' '))
+  return l.join('\n') + '\n'
 }
 const mashAll = l => t => [l[Math.floor(t / 18) % l.length].key]

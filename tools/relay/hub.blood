@@ -3,11 +3,8 @@ namespace relay
 const MAX_PLAYERS: u64 = 16
 /// Largest message passed on: a `net` packet and its address.
 const MAX_FRAME: u64 = 1300
-/// Unsent bytes a slow player may pile up; later packets to them are dropped, which `net` repairs.
-const MAX_QUEUE: u64 = 262144
-/// The same for what a viewer gets besides the show: answers and pings.
-const MAX_ASIDE: u64 = 8192
-/// Bytes per second one player may send. Every message counts `TOLL` more, because small ones are as much work as large.
+/// Bytes per second one player may send. Every message counts `TOLL` more, and one to everybody as much again for each player in the room,
+/// because small ones are as much work as large.
 const RATE: u64 = 1048576
 const TOLL: u64 = 100
 /// What one viewer may send, and all viewers of a room together. Players hear all of it.
@@ -15,11 +12,8 @@ const VIEWER_RATE: u64 = 4096
 const CROWD_RATE: u64 = 65536
 /// Messages over its allowance after which a viewer is hung up on.
 const PATIENCE: u32 = 256
-const IDLE_MS: u64 = 30000
-/// Viewers have nothing to say, so they are asked for a sign of life after this silence.
-const PING_MS: u64 = 10000
-/// Time to get from connecting to a room, and to take the last bytes when hung up on.
-const DOOR_MS: u64 = 5000
+/// Time to say which room, once connected. A game says it between two frames, and one that just began a match may take seconds for the next.
+const HELLO_MS: u64 = 5000
 /// The address of a room's viewers, all of them.
 const VIEWERS: u32 = 0xffffffff
 
@@ -28,35 +22,23 @@ pub struct Limits {
     pub clients: u64 = 4096
     /// Viewers in one room, beside its 16 players.
     pub viewers: u64 = 1024
-    /// Connections from one address (IPv6: from one /64 network).
-    pub per_address: u64 = 32
-    /// Header in which a proxy names the client's address, lower case. Empty: no proxy, headers are not believed.
-    pub proxy: str = ""
-    /// Where that proxy connects from.
-    pub proxy_from: u64 = LOOPBACK
 }
 
-@derive(Copy, Eq) enum Stage { Free, Greeting, Hello, In, Watching, Closing }
+@derive(Copy, Eq) enum Stage { Free, Hello, In, Watching }
+@derive(Copy)
 struct Client {
     stage: Stage = .Free
-    rx: std.bytes.Bytes
-    tx: std.bytes.Bytes
+    /// The connection's id.
+    link: u64 = 0
     room: u64 = 0
     id: u32 = 0
-    /// Last sign of life; before a room and after hanging up it stands still.
-    heard: u64 = 0
-    pinged: u64 = 0
+    came: u64 = 0
     allowance: Allowance
     over: u32 = 0
-    /// Whose place this is, once `counted`.
-    address: u64 = 0
-    counted: bool = false
     /// Watching: how far into the room's show they are.
     at: u64 = 0
     /// Watching: their socket was full; not tried again before this.
     rest_until: u64 = 0
-    /// In `Hub.due`.
-    due: bool = false
 }
 @derive(Copy) struct Allowance { rate: u64, left: u64, at: u64 }
 fn Allowance.new(rate: u64, now: u64) -> Allowance { Allowance { rate, left: rate, at: now } }
@@ -68,9 +50,11 @@ fn Allowance.take(mut a: Allowance, cost: u64, now: u64) -> bool {
     a.left -= cost
     true
 }
+/// Bytes `at` in `Hub.mail` for one connection.
+@derive(Copy) struct Letter { link: u64, at: u64, len: u64 }
 
-/// Rooms and their members, without sockets: give it bytes that came in with `feed`, send what is in `tx` of those in
-/// `due`, and the show to viewers with `showing` and `shown`.
+/// Rooms and their members, without sockets: tell it who came (`enter`), what they said (`message`) and who left (`left`);
+/// send the `letters`, then hang up on those in `hang_up`, and give viewers the show with `showing` and `shown`.
 ///
 /// Inside WebSocket binary messages: a player first sends "BNR1" and the 8-byte room tag, a viewer "BNW1" and the
 /// first 8 bytes of the tag's SHA-256 hash, and is answered 0 and its number. Then every message is a 4-byte number and a packet: the receiver's going in (0: every
@@ -78,214 +62,63 @@ fn Allowance.take(mut a: Allowance, cost: u64, now: u64) -> bool {
 /// The relay is not told the room code, so it can drop packets but not forge them.
 struct Hub {
     limits: Limits
+    /// By `ws.seat`.
     clients: Vec<Client>
-    free: Vec<u64>
-    rooms: Vec<Room>
-    /// Connections per address.
-    places: std.SecureMap<u64, u64>
-    /// Clients with something new in `tx`, or to be closed.
-    due: Vec<u64> = []
+    rooms: Vec<Room> = []
+    /// What is to be sent, each text once however many get it.
+    mail: std.bytes.Bytes
+    letters: Vec<Letter> = []
+    hang_up: Vec<(u64, str)> = []
     /// Some room has something its viewers were not sent yet.
     news: bool = false
     viewers: u64 = 0
+    /// The next connection's number. A room keeps out the number of whoever was thrown out, also when the relay begins again: so `relay`
+    /// begins anywhere, and nobody honest gets that number.
     next: u32 = 1
     passed: u64 = 0
     dropped: u64 = 0
     /// Viewers that fell behind and lost part of the show.
     skipped: u64 = 0
-    /// Connections turned away: no place at all, or none for that address.
-    full: u64 = 0
-    crowded: u64 = 0
 }
-fn Hub.new(move limits: Limits, key: std.crypto.SipKey) -> Hub {
+fn Hub.new(move limits: Limits) -> Hub {
     let n = limits.clients
-    Hub { limits, clients: Vec.from_fn(n) { _ => blank(0) }, free: Vec.from_fn(n) { i => n - 1 - i }, rooms: [], places: std.SecureMap.with_key<u64, u64>(key) }
+    Hub { limits, clients: Vec.filled(n, blank()), mail: std.bytes.Bytes.new() }
 }
-fn blank(now: u64) -> Client { Client { rx: std.bytes.Bytes.new(), tx: std.bytes.Bytes.new(), heard: now, allowance: Allowance.new(RATE, now) } }
-/// A place for a new connection from `address`, or none when it or the relay has no more. Through the proxy, the address
-/// is known and counted only when the greeting is there.
-fn Hub.enter(mut h: Hub, now: u64, address: u64) -> Option<u64> {
-    let proxied = !h.limits.proxy.is_empty() && address == h.limits.proxy_from
-    if h.free.is_empty() {
-        h.full += 1
-        return .None
-    }
-    if !proxied && !h.count(address) { return .None }
-    let i = h.free.pop() ?? 0
-    let due = h.clients[i].due
-    h.clients[i] = Client { stage: .Greeting, address, counted: !proxied, due, ..blank(now) }
-    .Some(i)
-}
-fn Hub.count(mut h: Hub, address: u64) -> bool {
-    let n = h.places.get_cloned(address) ?? 0
-    if n >= h.limits.per_address {
-        h.crowded += 1
-        return false
-    }
-    h.places.insert(address, n + 1)
-    true
+fn blank() -> Client { Client { allowance: Allowance.new(RATE, 0) } }
+fn Hub.enter(mut h: Hub, link: u64, now: u64) { h.clients[ws.seat(link)] = Client { stage: .Hello, link, came: now, allowance: Allowance.new(RATE, now) } }
+fn Hub.left(mut h: Hub, link: u64) {
+    let i = ws.seat(link)
+    if h.clients[i].link == link { h.remove(i) }
 }
 fn Hub.remove(mut h: Hub, i: u64) {
-    if h.clients[i].stage == .Free { return }
     h.part(i)
-    if h.clients[i].counted {
-        let a = h.clients[i].address
-        let n = h.places.get_cloned(a) ?? 1
-        if n > 1 { h.places.insert(a, n - 1) } else { let _ = h.places.remove(a) }
-    }
-    let due = h.clients[i].due
-    h.clients[i] = Client { due, ..blank(0) }
-    h.free.push(i)
+    h.clients[i] = blank()
 }
-fn Hub.idle(h: Hub, i: u64, now: u64) -> bool {
-    let s = h.clients[i].stage
-    s != .Free && now > h.clients[i].heard + (if s == .In || s == .Watching { IDLE_MS } else { DOOR_MS })
-}
-/// Asks a silent viewer for a sign of life. Browsers and `net.c` answer by themselves.
-fn Hub.nudge(mut h: Hub, i: u64, now: u64) {
-    if h.clients[i].stage != .Watching || now < std.num.max(h.clients[i].heard, h.clients[i].pinged) + PING_MS { return }
-    h.clients[i].pinged = now
-    h.frame(i, 9, [])
-}
-fn Hub.wake(mut h: Hub, i: u64) {
-    if h.clients[i].due { return }
-    h.clients[i].due = true
-    h.due.push(i)
-}
+/// Hangs up on whoever connected and does not say what for.
+fn Hub.sweep(mut h: Hub, now: u64) { for i in 0..h.clients.len() { if h.clients[i].stage == .Hello && now > h.clients[i].came + HELLO_MS { h.turn_away(i, "No word of which room.") } } }
 
-/// Handles everything complete in the client's `rx`.
-fn Hub.feed(mut h: Hub, i: u64, now: u64) {
-    if h.clients[i].stage == .In || h.clients[i].stage == .Watching { h.clients[i].heard = now }
-    if h.clients[i].stage == .Greeting { h.greet(i) }
-    let at: u64 = 0
-    while h.clients[i].stage == .Hello || h.clients[i].stage == .In || h.clients[i].stage == .Watching {
-        let n = h.clients[i].rx.len() - at
-        if n < 6 { break }
-        let b0 = h.clients[i].rx.byte(at)
-        let b1 = h.clients[i].rx.byte(at + 1)
-        let size = (b1 & 127).to_u64()
-        let head: u64 = 6
-        // Browsers and net.c send whole, masked, small messages; anything else is not one of ours.
-        if b0 & 0x80 == 0 || b0 & 0x70 != 0 || b1 & 0x80 == 0 || size == 127 {
-            h.hang_up(i)
-            break
-        }
-        if size == 126 {
-            head = 8
-            if n < 8 { break }
-            size = std.bytes.load_u16_be(h.clients[i].rx, at + 2).to_u64()
-        }
-        if size > MAX_FRAME {
-            h.hang_up(i)
-            break
-        }
-        if n < head + size { break }
-        let from = at + head
-        at = from + size
-        if !h.clients[i].allowance.take(size + TOLL, now) {
-            h.dropped += 1
-            h.clients[i].over += 1
-            if h.clients[i].stage == .Watching && h.clients[i].over > PATIENCE { h.turn_away(i, "Viewers may not send this much.") }
-            continue
-        }
-        let data = h.clients[i].rx.view_of()[from..from + size].to_vec()
-        for k in 0..size { data[k] = data[k] ^ h.clients[i].rx.byte(from - 4 + (k & 3)) }
-        let op = b0 & 15
-        if op == 8 { h.hang_up(i) } else if op == 9 { h.frame(i, 10, data) } else if op == 2 { h.message(i, data, now) } else if op != 10 { h.hang_up(i) }
-    }
-    // Nobody listens to a client that is being hung up on.
-    if h.clients[i].stage == .Closing { h.clients[i].rx.clear() } else if at > 0 { h.clients[i].rx.consume(at) }
-}
-/// The HTTP request that turns into a WebSocket.
-fn Hub.greet(mut h: Hub, i: u64) {
-    let rx = h.clients[i].rx.view_of()
-    let end: u64 = 0
-    for k in 3..rx.len() { if rx[k] == 10 && rx[k - 1] == 13 && rx[k - 2] == 10 && rx[k - 3] == 13 {
-        end = k + 1
-        break
-    } }
-    if end == 0 {
-        if rx.len() > 8192 { h.close(i) }
-        return
-    }
-    let text = std.text.from_utf8_slice(rx[0..end]) ?? ""
-    let key = ""
-    let named = ""
-    for line in text.lines() {
-        let colon = line.find(":") ?? continue
-        let name: view str = line[0..colon]
-        let lower = std.text.ascii_lower_str(name.trim())
-        if lower == "sec-websocket-key" { key = line[colon + 1..].trim().clone() }
-        // Clients can send this header too; the proxy adds the address it saw last.
-        if !h.limits.proxy.is_empty() && lower == h.limits.proxy { named = line[colon + 1..].trim().clone() }
-    }
-    h.clients[i].rx.consume(end)
-    if key.len() != 24 || !text.starts_with("GET ") {
-        h.answer(i, "200 OK", "bones relay\n")
-        return
-    }
-    if !h.clients[i].counted {
-        let .Some(a) = last_address(named) else {
-            h.answer(i, "400 Bad Request", "The proxy did not say who is calling.\n")
-            return
-        }
-        if !h.count(a) {
-            h.answer(i, "429 Too Many Requests", "Too many connections from this address.\n")
-            return
-        }
-        h.clients[i].address = a
-        h.clients[i].counted = true
-    }
-    let sum = std.crypto.sha1(std.bytes.of_str("${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
-    h.clients[i].tx.push_str("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${std.enc.base64_str(sum, .Standard)}\r\n\r\n")
-    h.clients[i].stage = .Hello
-    h.wake(i)
-}
-/// A plain HTTP answer, and goodbye.
-fn Hub.answer(mut h: Hub, i: u64, status: str, text: str) {
-    h.clients[i].tx.push_str("HTTP/1.1 ${status}\r\nContent-Type: text/plain\r\nContent-Length: ${text.len()}\r\nConnection: close\r\n\r\n${text}")
-    h.close(i)
-}
-fn Hub.close(mut h: Hub, i: u64) {
-    h.part(i)
-    h.clients[i].stage = .Closing
-    h.wake(i)
-}
-fn Hub.hang_up(mut h: Hub, i: u64) {
-    h.frame(i, 8, [])
-    h.close(i)
-}
 /// Hangs up and says why, to the program (0, 0 and the text) and to whoever looks at the socket (4000 and the text).
 fn Hub.turn_away(mut h: Hub, i: u64, why: str) {
     let b = std.bytes.Bytes.new()
     b.push_u64_le(0)
     b.push_str(why)
-    h.frame(i, 2, b)
-    let c = std.bytes.Bytes.new()
-    c.push_u16_be(4000)
-    c.push_str(why)
-    h.frame(i, 8, c)
-    h.close(i)
+    h.send(i, b)
+    h.hang_up.push((h.clients[i].link, why.clone()))
+    h.remove(i)
 }
-/// Appends one unmasked message.
-fn put_frame(mut to: std.bytes.Bytes, op: u8, data: [u8]) {
-    to.push_byte(0x80 | op)
-    if data.len() < 126 { to.push_byte(data.len().to_u8()) } else {
-        to.push_byte(126)
-        to.push_u16_be(data.len().to_u16())
-    }
-    to.push_bytes(data)
+fn Hub.send(mut h: Hub, i: u64, data: [u8]) {
+    h.letters.push(Letter { link: h.clients[i].link, at: h.mail.len(), len: data.len() })
+    h.mail.push_bytes(data)
 }
-/// Queues one message for one client.
-fn Hub.frame(mut h: Hub, i: u64, op: u8, data: [u8]) {
-    if h.clients[i].tx.len() + data.len() + 4 > (if h.clients[i].stage == .Watching { MAX_ASIDE } else { MAX_QUEUE }) {
+fn Hub.message(mut h: Hub, link: u64, data: [u8], now: u64) {
+    let i = ws.seat(link)
+    if h.clients[i].link != link || h.clients[i].stage == .Free { return }
+    if !h.clients[i].allowance.take(data.len() + TOLL, now) {
         h.dropped += 1
+        h.clients[i].over += 1
+        if h.clients[i].stage == .Watching && h.clients[i].over > PATIENCE { h.turn_away(i, "Viewers may not send this much.") }
         return
     }
-    put_frame(mut h.clients[i].tx, op, data)
-    h.wake(i)
-}
-fn Hub.message(mut h: Hub, i: u64, data: [u8], now: u64) {
     if h.clients[i].stage == .Hello {
         h.admit(i, data, now)
         return
@@ -294,11 +127,17 @@ fn Hub.message(mut h: Hub, i: u64, data: [u8], now: u64) {
     let to = std.bytes.load_u32_le(data, 0)
     let watching = h.clients[i].stage == .Watching
     let r = h.clients[i].room
-    let b = std.bytes.Bytes.with_capacity(data.len())
-    b.push_u32_le(h.clients[i].id)
-    b.push_bytes(data[4..])
+    // What everybody gets is sent fifteen times: without this, sixteen friends could make two million letters a second out of tiny messages.
+    if to == 0 && !watching && !h.clients[i].allowance.take(TOLL * h.rooms[r].players.len(), now) {
+        h.dropped += 1
+        return
+    }
+    let at = h.mail.len()
     if to == VIEWERS {
         if watching || h.rooms[r].viewers == 0 { return }
+        let b = std.bytes.Bytes.with_capacity(data.len())
+        b.push_u32_le(h.clients[i].id)
+        b.push_bytes(data[4..])
         h.rooms[r].show(b)
         h.news = true
         return
@@ -307,10 +146,11 @@ fn Hub.message(mut h: Hub, i: u64, data: [u8], now: u64) {
         h.dropped += 1
         return
     }
-    for n in 0..h.rooms[r].players.len() {
-        let k = h.rooms[r].players[n]
+    h.mail.push_u32_le(h.clients[i].id)
+    h.mail.push_bytes(data[4..])
+    for k in h.rooms[r].players {
         if k == i || to != 0 && h.clients[k].id != to { continue }
-        h.frame(k, 2, b)
+        h.letters.push(Letter { link: h.clients[k].link, at, len: data.len() })
         h.passed += 1
     }
 }

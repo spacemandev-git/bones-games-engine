@@ -28,6 +28,18 @@ namespace anim
     sink: f32 = 0.0
     /// How far it has changed over from walking to running.
     run: f32 = 0.0
+    /// Taking steps, also the last ones after it has come to rest; how far it leans into a curve, and how fast that changes.
+    steps: bool = false
+    bank: f32 = 0.0
+    banking: f32 = 0.0
+    /// How hard it speeds up, in g, the speed that came of it, and the hip height and share of walking in use.
+    surge: f32 = 0.0
+    surging: f32 = 0.0
+    pace: f32 = 0.0
+    base: f32 = 0.0
+    basing: f32 = 0.0
+    mix: f32 = 0.0
+    mixing: f32 = 0.0
 }
 /// Knocks the walker by a velocity in the world, metres per second: it staggers off that way for a step or three and finds
 /// its feet again. Up to about 1.7 looks natural; past that people fall, see `Doll`.
@@ -40,8 +52,12 @@ pub fn Walker.shove(mut w: Walker, v: math.Vec3) {
 }
 const RUN_RATE: f32 = 3.0
 fn towards(a: f32, b: f32, most: f32) -> f32 { a + (b - a).clamp(-most, most) }
+/// The same, but easing into `b` over the last tenth of a second.
+fn easing(a: f32, b: f32, rate: f32, dt: f32) -> f32 { if (b - a).abs() < 0.004 { b } else { towards(a, b, std.f32.min(rate * dt, (b - a).abs() * std.f32.min(dt * 9.0, 1.0))) } }
 /// The world transform that belongs under the pose.
 pub fn Walker.place(w: Walker) -> Xf { Xf { p: w.at, q: math.Quat.from_rotation_y(w.yaw) } }
+/// Where it is, at a height without the bumps of the ground: what a camera should follow.
+pub fn Walker.steady(w: Walker) -> math.Vec3 { v3(w.at.x, if w.feet.fresh { w.at.y } else { (w.feet.level + w.feet.seam).clamp(w.at.y - w.feet.depth, w.at.y + w.feet.depth) }, w.at.z) }
 /// Moves by `dt` towards the wanted movement and writes the pose. `ground` gives the height at a world x, z.
 pub fn Walker.tick(mut w: Walker, r: Rig, want: Move, dt: f32, mut pose: [Xf], mut world: [Xf], ground: |f32, f32| -> f32 from {}) {
     // A shove works its way through the body in about a tenth of a second.
@@ -50,9 +66,9 @@ pub fn Walker.tick(mut w: Walker, r: Rig, want: Move, dt: f32, mut pose: [Xf], m
     w.reel = std.f32.max(w.reel - dt / 1.1, 0.0)
     let reel = smooth(0.0, 0.7, w.reel)
     let grip = w.grip * (1.0 - 0.82 * reel)
-    w.go.forward = towards(w.go.forward, want.forward, grip * dt) + gulp.y
-    w.go.right = towards(w.go.right, want.right, grip * dt) + gulp.x
-    w.go.turn = towards(w.go.turn, want.turn, w.twist * dt)
+    w.go.forward = easing(w.go.forward, want.forward, grip, dt) + gulp.y
+    w.go.right = easing(w.go.right, want.right, grip, dt) + gulp.x
+    w.go.turn = easing(w.go.turn, want.turn, w.twist, dt)
     w.go.style = Style.mix(w.go.style, want.style, 1.0 - (-dt * 5.0).exp())
     let q = math.Quat.from_rotation_y(w.yaw)
     let step = body_path(w.go, dt)
@@ -99,21 +115,66 @@ fn Walker.stride(mut w: Walker, r: Rig, dt: f32, mut pose: [Xf], mut world: [Xf]
     let go = w.go
     let moving = smooth(0.05, 0.6, std.f32.hypot(go.forward, go.right) + go.turn.abs() * 0.3)
     let uphill = w.climb * moving * std.f32.signum(go.forward)
-    go.style.slump = go.style.slump + 13.0 * uphill
-    go.style.stride = go.style.stride * (1.0 - 0.25 * uphill.abs())
-    go.style.lift = go.style.lift + 0.05 * std.f32.max(uphill, 0.0)
+    // Leaning forward to set off, back to stop.
+    let gain = ((std.f32.hypot(go.forward, go.right) - w.pace) / dt / 9.81).clamp(-0.5, 0.5)
+    w.pace = std.f32.hypot(go.forward, go.right)
+    glide(mut w.surge, mut w.surging, if w.feet.fresh { 0.0 } else { gain * std.f32.signum(go.forward) }, 9.0, dt)
+    go.style.slump = go.style.slump + 13.0 * uphill + 9.0 * w.surge
+    go.style.stride = go.style.stride * (1.0 - if uphill > 0.0 { 0.5 * std.f32.min(uphill, 0.25) } else { -0.25 * uphill })
+    go.style.lift = go.style.lift + 0.02 * std.f32.max(uphill, 0.0)
     w.sink = lerp(w.sink, smooth(0.0, 0.7, w.reel), 1.0 - (-dt * 9.0).exp())
     // Off balance: low, wide and quick on its feet, arms out.
     let t = go.style
     go.style = Style.mix(t, Style { bounce: t.bounce, swing: t.swing * 0.6, stride: t.stride * 0.72, slump: t.slump, nod: t.nod, open: t.open + 20.0, elbow: t.elbow + 30.0, width: t.width * 1.5, sway: t.sway * 1.4, crouch: std.f32.max(t.crouch, 0.26), grip: 0.1, lift: t.lift + 0.03, shrug: t.shrug + 6.0, weight: t.weight }, w.sink)
+    glide(mut w.bank, mut w.banking, go.bank(), 9.0, dt)
     // Changing gait takes a step; at once, a standing foot would find itself in the air.
     w.run = if moving < 0.05 { running(r, go) } else { towards(w.run, running(r, go), RUN_RATE * dt) }
-    let s = plan_as(r, go, w.run)
-    w.phase = wrap01(w.phase + dt / s.period * smooth(0.0, 0.05, moving))
-    solve(r, go.style.idle(w.time).mix(s.pose(w.phase), moving), mut pose, mut world)
-    w.contacts = if moving < 0.5 { CONTACT_L | CONTACT_R } else { s.contacts(w.phase) }
-    w.feet.tick(r, mut pose, mut world, w.place(), w.contacts, dt, ground)
+    let s = plan_as(r, go, w.run, uphill * std.f32.signum(go.forward), w.bank)
+    // Hips and arms take up a new speed over a step, however suddenly it came.
+    if w.feet.fresh {
+        w.base = s.base
+        w.mix = moving
+    }
+    glide(mut w.base, mut w.basing, s.base, 10.0, dt)
+    glide(mut w.mix, mut w.mixing, moving, 14.0, dt)
+    for i in 0..3u64 { s.room[i] += (s.base - w.base) * s.k }
+    s.base = w.base
+    // It sets off from both feet with the one on the side it goes to, and stands once both feet are under it again.
+    if !w.steps && moving > 0.0 {
+        w.steps = true
+        let first = go.right - go.turn * 0.3
+        let left = if first.abs() > 0.05 { first > 0.0 } else { wrap01(w.phase) < 0.5 }
+        w.phase = (s.duty - 0.5) * 0.5 + if left { 0.0 } else { 0.5 }
+    }
+    if w.steps {
+        w.phase = wrap01(w.phase + dt * lerp(std.f32.max(1.0 / s.period, 1.05), 1.0 / s.period, moving))
+        if moving <= 0.0 && s.contacts(w.phase) == 3 && w.feet.under(0.05 * r.hip_height) { w.steps = false }
+    }
+    let (idle, stride) = (go.style.idle(w.time), s.pose(w.phase))
+    let c = idle.mix(stride, w.mix.clamp(0.0, 1.0))
+    for side in 0..2u64 { if w.steps { c.c[leg(side, FOOT_Y)] = stride.c[leg(side, FOOT_Y)] } }
+    solve(r, c, mut pose, mut world)
+    w.contacts = if w.steps { s.contacts(w.phase) } else { CONTACT_L | CONTACT_R }
+    let a = Ahead { steps: w.steps, air: [-1.0; 2], land: [math.Vec3.ZERO; 2], phase: w.phase, duty: s.duty, room: s.room }
+    for side in 0..2u64 {
+        let p = wrap01(w.phase + side.to_f32() * 0.5)
+        if !w.steps || p < s.duty { continue }
+        a.air[side] = (p - s.duty) / (1.0 - s.duty)
+        // Where the body will be over the middle of the coming stance.
+        let t = (1.0 - p + s.duty * 0.5) * s.period
+        let b = body_path(go, t)
+        let yaw = w.yaw + go.turn * t
+        let out: f32 = if side == 0 { -1.0 } else { 1.0 }
+        let rest = r.sole(side).ankle
+        let spot = w.at.add(rot(math.Quat.from_rotation_y(w.yaw), v3(b.x, 0.0, -b.y))).add(rot(math.Quat.from_rotation_y(yaw), v3(rest.x + out * s.home.x, 0.0, rest.z - s.home.y)))
+        a.land[side] = v3(spot.x, yaw - out * deg(c.c[leg(side, FOOT_YAW)]), spot.z)
+    }
+    w.feet.place(r, mut pose, mut world, w.place(), w.contacts, dt, .Some(a), ground)
+    // One dragged along by a hard stop has let go before its time.
+    if r.is_humanoid() && dt > 0.0 { for side in 0..2u64 { if !w.feet.grip[side].held { w.contacts = w.contacts & ~(1u8 << side.to_u8()) } } }
 }
+/// Are both feet within `most` metres of where they should stand?
+fn Feet.under(f: Feet, most: f32) -> bool { f.grip[0].slip.length() < most && f.grip[1].slip.length() < most }
 
 /// Lays an animal or insect on uneven ground: the body takes the slope under its feet, and every foot its own height.
 /// `legs` lists root, middle and end joint of each leg; joint 0 is the body.

@@ -11,7 +11,7 @@ const frame = (op, d) => { const n = d.length, h = Buffer.alloc(n < 126 ? 6 : 8)
 function join(port, hello, tag, on) {
   return new Promise((ok, no) => {
     const s = connect(port, '127.0.0.1'); s.setNoDelay(true); s.bytes = 0; let buf = Buffer.alloc(0), greeted = false; s.on('error', () => {}); s.on('close', () => { s.gone = true; no(new Error('the relay hung up')) })
-    s.write('GET / HTTP/1.1\r\nHost: x\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n'); s.write(frame(2, Buffer.concat([Buffer.from(hello), tag])))
+    s.write('GET / HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n'); s.write(frame(2, Buffer.concat([Buffer.from(hello), tag])))
     s.on('data', d => {
       s.bytes += d.length; buf = buf.length ? Buffer.concat([buf, d]) : d
       if (!greeted) { const e = buf.indexOf('\r\n\r\n'); if (e < 0) return; buf = buf.subarray(e + 4); greeted = true }

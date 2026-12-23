@@ -206,7 +206,7 @@ fn Game.over(g: Game) -> f32 {
 fn Game.guide(g: Game) -> Option<math.Vec3> {
     let at = g.keeper.walker.at
     for t in g.towers {
-        if t.since >= 4.5 { continue }
+        if t.since >= 4.0 { continue }
         if t.since >= 0.0 { return .None }
         let (here, there): (u64, u64) = (0, 0)
         for i in 0..g.trail.len() {
@@ -217,6 +217,10 @@ fn Game.guide(g: Game) -> Option<math.Vec3> {
     }
     .None
 }
+/// Metres a second of a keeper left alone: a calm walk.
+const WALK: f32 = 1.5
+/// How fast a stick pushed so far (0..1) takes the keeper: a little is a walk, all the way a jog, or a run.
+fn pace(power: f32, run: bool) -> f32 { if run { 5.8 * power } else { WALK * std.f32.min(power / 0.6, 1.0) + (3.2 - WALK) * soft(0.6, 1.0, power) } }
 /// One sixtieth of a second. `stick` is the wanted direction seen from the camera, y forward.
 fn Game.tick(mut g: Game, stick: math.Vec2, run: bool) needs { std.tasks.Tasks } {
     g.clock += TICK.to_f64()
@@ -227,9 +231,14 @@ fn Game.tick(mut g: Game, stick: math.Vec2, run: bool) needs { std.tasks.Tasks }
     if power > 0.05 {
         g.driven = true
         let (s, c) = (g.yaw.sin(), g.yaw.cos())
-        want = v3(-s * stick.y + c * stick.x, 0.0, -c * stick.y - s * stick.x).normalize_or_zero().scale(power * if run { 5.8 } else { 3.6 })
-    } else if !g.driven && g.clock > 5.0 {
-        if g.guide() is .Some(p) { want = v3(p.x - at.x, 0.0, p.z - at.z).normalize_or_zero().scale(2.4) }
+        want = v3(-s * stick.y + c * stick.x, 0.0, -c * stick.y - s * stick.x).normalize_or_zero().scale(pace(power, run))
+    } else if !g.driven && g.clock > 3.0 {
+        if g.guide() is .Some(p) {
+            let to = v3(p.x - at.x, 0.0, p.z - at.z).normalize_or_zero()
+            // Steep ground takes its time.
+            let steep = (g.map.heights.height(at.x + to.x, at.z + to.z) - g.map.heights.height(at.x - to.x, at.z - to.z)) * 0.5
+            want = to.scale(WALK * (1.0 - 0.8 * (steep - 0.15).clamp(0.0, 0.5)))
+        }
     }
     if g.driven { g.drive_time += TICK }
     // Someone who slid onto a rock face, with hardly a way open, climbs back to where they last stood well.
@@ -241,7 +250,7 @@ fn Game.tick(mut g: Game, stick: math.Vec2, run: bool) needs { std.tasks.Tasks }
     if ways == 8 { g.footing = at }
     let back = v3(g.footing.x - at.x, 0.0, g.footing.z - at.z)
     if back.length() < 0.3 { g.climbing = false }
-    if g.climbing { want = back.normalize_or_zero().scale(std.f32.min(want.length(), 2.4)) }
+    if g.climbing { want = back.normalize_or_zero().scale(std.f32.min(want.length(), WALK)) }
     // Round towers, away from cliffs: the nearest free heading, or none.
     let speed = want.length()
     let go = anim.Move { forward: 0.0 }
@@ -388,7 +397,7 @@ fn Shell.report(mut s: Shell, towers: [Tower]) {
 
 fn Shell.draw(mut s: Shell, mut g: Game, mut c: rhi.Cmd) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let (w, h) = (s.app.w, s.app.h)
-    let at = g.keeper.walker.at
+    let at = g.keeper.walker.steady()
     let (sn, cs) = (g.yaw.sin(), g.yaw.cos())
     let back = v3(sn * g.pitch.cos(), g.pitch.sin(), cs * g.pitch.cos())
     let head = at.add(v3(0.0, 1.5, 0.0)).add(v3(cs, 0.0, -sn).scale(0.55))
@@ -437,6 +446,7 @@ fn Shell.draw(mut s: Shell, mut g: Game, mut c: rhi.Cmd) needs { rhi.Host, rhi.P
         g.keeper.drape.between(t, fresh)
         g.fx.look_back((1.0 - t) / 30.0)
     }
+    s.agent.label(mut s.frame)
     s.frame.begin(w, h, s.app.time, cam, env, lights)
     g.view.update(mut g.map, s.frame)
     g.sea.upload(cam, w, h)
@@ -497,12 +507,14 @@ pub fn frame(mut s: Shell) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
                 if !s.agent.bare() { s.paint.draw(mut s.ui.canvas, mut c, .None) }
                 s.agent.count(c)
                 let _ = c.submit()
+                s.agent.labelled(mut s.frame)
                 s.film.end(mut s.app)
             } else { s.ui.finish() }
             s.stage = .Play(move g)
         }
         other => {
             s.stage = move other
+            s.agent.loading(mut s.app)
             let c = rhi.Cmd.new()
             s.ui.finish()
             loading(mut s.ui.canvas, s.app.w.to_f32(), s.app.h.to_f32(), s.step.to_f32() / STEPS.to_f32())

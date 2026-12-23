@@ -18,17 +18,39 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `games/show_neon`: `BONES_VARIANT=7` builds another street from every number: houses, shops, signs, doors, rain, dark signs, passers, train, start and lens. The game answers `tools/bones` now.
 - `kit`: labels name what a level shows without your doing: the ground, houses (one thing with its doors), models by their file name, characters by theirs, cars. Models whose name begins with a plant's are plants.
 - `gfx`: labels for training data. `frame.labels(gfx.Layers.ALL, w, h, tick)` before `begin` and `frame.take_labels(false)` after the submit give the picture with exact depth, thing numbers, classes, normals and flow of the same moment; `batch.name(model, "wolf", "animal")` says what a model is. `frame.motion` gives the former place of everything in view alone.
+- Native games run without a graphics card or driver when nothing is drawn: `BONES_HEADLESS=1 BONES_DRAW=0`, for tests of the game itself on a server. So does `tools/bones playtest --draw=false`.
+- `kit`: items of your own in the title (`KitDesc.more`, `Kit.picked`, `Kit.aside`). The `coop` starter has "Play together" there: open a room, or type a friend's code.
+- `ui.Pause`: a pause menu for games without `kit` in one call. Escape, Start, another window or a button on touch screens opens it. The starter and First Game (and its guide) use it.
+- Hints name what the player holds: `Kit.keys` answers the key, the gamepad's button or the label on the touch button, whichever was used last; `Kit.controls` is the line of the title; `Ui.control` and `Ui.pad` do the same without the kit. `Kit.rumble` shakes the gamepad, and voices follow their own volume.
+- `tools/bones playtest GAME --paths` also writes where the player went in every run, with goals and findings, as a text file to draw or measure.
+- A small game, [Low Tide](games/low_tide/README.md): carry five bells home over the sand before the sea returns. It shows a tide that rises over a beach, wet sand as a surface shader, and a start behind a picture.
+- Plants for close 4K pictures, off by default: `ForestDesc.picture`, `TurfDesc.floor`, `GrassDesc.fine`, `bark_pictures` and `fallen_leaf`.
+- `terrain.ViewDesc.fine`: snow drifts, glitter and cracked rock close to the lens. Off by default.
+- `water.WaterDesc.shore_detail` draws a beach down to bubbles and wet ripples, `fine_drops` in `fluid` drops that fill the picture. Off by default.
+- `kit`: games can be played on a touch screen to the end: a pause button and one for every `bind` appear once a finger is used (`KitDesc.touch_controls: false` leaves only the pause button). A game pauses when the player goes to another window, unless `KitDesc.pause_away` is false.
+- `ui`: `touch_word`, a touch button with words inside, and `Ui.grabbed`, the fingers that hold something of the interface.
+- `logic`: `Actions.hold` lets a button on the screen press an action, and `Actions.taken` keeps the fingers on such buttons (`Ui.grabbed`) away from the touch sticks.
+- `net`: `Field.soon` marks a number that others must see at once, like the number of a blow: a change of it goes with the next snapshot of everyone near, also from far away.
+- [`ws`](engine/ws/README.md): WebSockets (RFC 6455) and UDP for servers with thousands of connections and for native clients, written in Blood, with a limit on everything that strangers can make grow. `tools/relay` runs on it and closes connections that break the rules of WebSockets, or that greet without the headers the standard asks for.
+- `realm`: worlds that a thousand and more players share. `serve` runs your `World` on a server without a window: UDP and WebSocket on one port, everything encrypted, limits against strangers, a status line, a clean end. `Visit` is the player's side, native and in browsers. New and measured over loopback only; [how, and what it does not do](engine/realm/README.md).
+- `realm`: a `Store` that keeps a server's world through crashes and power cuts: records in memory, saved every second by a thread of their own, everything a tick changes together or not at all. `tools/realm-data` lists, shows, copies a running world, checks, compacts, exports and imports it.
+- `realm`: accounts: guests, names with passwords (Argon2id), keys (Ed25519), tickets for coming back, roles and bans. Passwords are worked out by threads of their own, every kind of flood and guessing has a limit, and names that look alike are one name. `RealmDesc.accounts` and `World.wishes` on the server's side, `Visit.open_as` on the player's.
+- `net`: `Session` and `Porter`, an encrypted connection between a player and a dedicated server that thousands share: a server only your game knows, reliable and unreliable messages, and players who come back after a break or from another address. Early and unaudited; [what it protects against and what not](engine/net/README.md#sessions-one-player-one-dedicated-server-encrypted).
 - The game `games/flight`: fly a small plane and a helicopter from a mountain airfield. Mail drops, a canyon run, a rescue above the clouds, short strips, and a formation race for two over the network. It uses 21 engine packages at once.
 - `gfx`: `Post.least_scale` sets how far dynamic resolution may go down.
 - `terrain`: `canyon x= z= reach=` keeps a canyon in one part of a large map, a `road` with `grade=0` is one level strip, for a runway, and levelled or painted ground stays so in fine tiles (`Map.calm`, `Map.painted`).
+- `terrain.Builder` and `foliage.Planter` make a land and its woods in many short steps, with the same bits as `build` and `Scatter.new`, so that a loading picture can move meanwhile.
+- `ui`: `Ui.offer_last` makes Enter and gamepad A press a button of your own at once, as they press the main item of the ready screens.
 - `net`: `Online.enter` opens or joins a room from inside a game, not only from the settings at its start.
 - `vehicle`: `Plane.state`, `Plane.set_state`, `Copter.state` and `Copter.set_state` give and take everything about a craft, for rollback and replays.
 - `games/rally`, Tarn Valley: a hill rally over 4.3 km with three cars, three kinds of weather, rivals, ghosts, pace notes, medals and replays. It puts terrain, foliage, town, sky, vehicle, phys, vfx, mixer, ui, seq, logic and agent to work together.
-- `phys`: `World.ballast` gives a shape another centre of mass and inertia, as a low car needs.
+- `phys`: `World.ballast` puts a shape's centre of mass where you want it, as a low car or a keel needs, with an inertia of your own or one that is worked out.
 - `foliage`: `ForestDesc.shade` lowers the detail of tree shadows alone; 0.4 is hard to tell from 1 and costs about half.
+- `foliage`: `Forest.refine` changes both kinds of detail while the game runs, for quality settings that act at once.
 - `tools/bones playtest` drives: it holds the throttle and steers after a marker that keeps ahead of a vehicle.
+- `anim.Walker.steady()`: where a walker is, without the bumps of the ground. Let a camera follow this instead of `at`, or it shakes on rough ground and stairs.
 - Threads in the browser: `par.chunks` runs on up to four threads there, with no change to your game and with the same bits. Build again with `tools/build-web.sh` or `tools/pack.sh` and publish the whole folder: it holds a second game file and `isolate.js`. A static host needs no settings, and threads start with a player's second visit; on itch.io switch on "SharedArrayBuffer support". Without them the game runs on one thread as before. [How it works](docs/WEB_THREADS.md).
-- A small game, [Low Tide](games/low_tide/README.md): carry five bells home over the sand before the sea returns. It shows a tide that rises over a beach, wet sand as a surface shader, and a start behind a picture.
+- A check for flicker: faces of one model with different colours in the same plane are found by `model check`, by `bones preflight` and, with `BONES_MODELS=1`, in any running game.
 
   What it gives, in Chromium on an M4 Mac at 960x540:
 
@@ -42,6 +64,8 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
   Big crowds, much physics and the making of large worlds gain. Light scenes do not, nor do those that wait for the graphics card.
 - `foliage.grow_in` grows a plant in a bark that you made yourself, and `geo.Steps` is an exact, quick table for a rising function from 0..1 to a byte, such as a colour curve.
+- `swift tools/test/safari.swift build/web/GAME` runs a web build, or every scene of a built site, in Safari's engine on a Mac: first picture, frame rate, GPU errors, a screenshot.
+- When a browser game needs more than ten seconds to start, one line on the console says when each step was done: graphics card, helpers, game file, shaders, pictures.
 - READMEs for [`app`](engine/app/README.md), [`geo`](engine/geo/README.md) and [`par`](engine/par/README.md).
 - `tools/test.sh`: every test side by side; `--changed` runs only those your changes touch.
 - Ten small complete games to start from: `tools/bones new NAME --kind first`, or `third`, `side`, `top`, `boat`, `flight`, `race`, `tiles`, `click`, `coop`. Six of them keep their world in a scene file that the running game follows.
@@ -58,6 +82,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `gfx`: `Post.lens`, a depth of field that keeps sharp edges clean; `Frame.blur_from` chooses the camera that motion blur starts at.
 - `sky`: looks, a whole mood under one name (`sky.Look.named("rainy_dusk")`) or in a few lines of text.
 - `vfx`: smoke goes behind glass and under water. Call `fx.draw_behind(mut frame, batch, mut cmd)` just before `batch.draw_late`.
+- `vfx`: the look `dust`, for haze behind wheels, hooves and falling walls: no outline, bright at the rim against the sun, thin close to the camera.
 - `vfx`: `fit` takes a reference film apart into layers, reads AVI, and says how far off the effect was and is.
 - [`floorplan`](engine/floorplan/README.md) and `plans`: a drawing of a floor plan, or a plan written in letters, becomes a house with doors, stairs, windows, roofs and furniture.
 - `water`: any number of rivers and lakes, as long as they share 32 styles; the rivers of `terrain` flow in it.
@@ -79,13 +104,12 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `fluid`: `Liquid.mesh` turns the particles into a mesh.
 - `anim.Walker.follow` animates a person that physics or navigation moves, stairs included; `nav.Crowd.place` sets one down elsewhere.
 - `terrain.over` makes a map from heights made elsewhere; islands can join; `View.floor` leaves out ground deep under water.
-- `phys.World.balanced` puts a body's centre of mass where ballast would.
 - `vgeo` copies can be stretched along each axis, and meshes can be dropped again.
 - `BONES_TIMES=1` prints what every GPU pass of a native game cost.
 - [`globe`](engine/globe/README.md): a whole planet, from orbit down to the grass, from a seed or from map data in files.
 - Worlds without a border: `Frame.rebase` and `sky.View.east`/`south` let a game move its origin while light, shadows and clouds stay where they are.
 - `gi`: light settles in about 8 frames after a start or a cut; `Gi.stir` says that much has changed at once.
-- For films: movement between ticks (`Batch.between`, `Drape.between`, `Vfx.look_back`), sharper shadow maps (`set_shadow_size`, `set_lamp_size`), pictures drawn up to twice as large (`Post.scale`), and `Stage.steady`, which keeps the quality.
+- For films: movement between ticks (`Batch.between`, `Drape.between`, `Vfx.look_back`), sharper shadow maps (`set_shadow_size`, `set_lamp_size`), pictures drawn up to twice as large (`Post.scale`), and `Stage.steady`, which keeps the quality. `BONES_ANISO=16` sharpens slanted textures.
 - `stage`: `exposure`, `shadows` and your own `lights`.
 - Films of a running game with real motion blur, camera keys and colour: `games/film` for any demo, `tools/film.sh` to run it, and [the trailer](docs/trailer.md) as an example.
 - `tools/bones playtest` tells what it is doing without a terminal too, and what it has found when it is interrupted.
@@ -93,7 +117,10 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 ### Changed
 - `agent.rewind` gives back the game as it was before it went back. Write `if agent.rewind(g.k.agent.wish(), mut g, mut saves) is .Some(now) { g.k.keep(now.k) }` in `main`, and take over yourself what else of yours lies on the graphics card. Without it, pictures could be black after going back once the scene had grown.
 - `gfx`: `Frame.finish` takes the frame as `mut` and needs `rhi.Host`. A function of yours that calls it without `needs { rhi.Host }` has to say so now.
-- `net` speaks protocol 2: old and new games cannot play together, and an old relay does not fit. Build the relay again, put it up, and give all players the new game.
+- Browser: a phone or tablet is known as one from the first frame, so the title is large and names no keys before the first touch (`Ui.touch`).
+- The settings screen shows "Voices", "Subtitles" and "Vibration" only in games that say they use them: set `speaks`, `subtitled` or `shakes` of `ui.Settings` (`k.settings` in kit games).
+- `net`: one `Server` serves thousands: snapshots look only at what is near, can be written on many threads (`ask`, `prepare`, `write_all`, `take`), and send each thing as the difference from what the player surely has. A snapshot may be several packets, each readable alone. `Shape`, `Place`, `Kind`, `tell`, `publish`, `Client.show` are new.
+- `net` speaks protocol 3: old and new games cannot play together, and an old relay does not fit. Build the relay again, put it up, and give all players the new game.
 - `net`: room codes that the game makes have 16 letters instead of 6, so that nobody can guess them. Make room for them on your screens. Codes you choose yourself still work; under 13 letters the log warns.
 - `tools/relay` allows 32 connections from one address. Behind a proxy start it with `--proxy X-Forwarded-For`, for a school or an event raise `--per-address`.
 - Linux releases from `tools/pack.sh` start on every system with glibc 2.31 or newer, not only on ones as new as yours. Run `tools/fetch-native.sh` once more before you pack: it fetches what this needs.
@@ -112,10 +139,28 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `tools/bones playtest` looks for one goal by random moves for a minute at most, and says when a slow start of the game makes the test long.
 
 ### Fixed
+- `kit`: `Level.reset` puts people and doors back too, so a new round goes like the first.
 - `games/show_neon`: in a small window the rain was dark dashes; now it is light at every size.
 - `kit`: the roofs of a level's houses are solid. Balls and heroes fell through them, and the camera went inside under the eaves.
 - `kit`: the hero is not drawn while a wall pushes the camera into its body, and the beams under a ceiling are solid, so the camera stays below them. In `games/start_third` the trees are solid too.
-- `kit`: `Level.reset` puts people and doors back too, so a new round goes like the first.
+- Browser: games in which the mouse looks around can be played by finger. The first touch caught the mouse, and every later touch then counted in one place.
+- Touch screens on Linux and Windows: a finger no longer arrives as a mouse too, which clicked twice and hid the buttons for fingers, and a touch that the system cancels is lifted.
+- `vfx`: `puff of smoke` and `burst of embers` happen once and end; smoke, steam, embers and leaves went on forever, because the words were not understood. `burst of X` adds no violet magic of its own, and `golden` is gold.
+- First Game can be played by touch and by gamepad.
+- `net`: a guest whose game stops for more than 3 s while it comes into a room, to load or on a slow machine, still gets in; it stayed at the door for good.
+- `net`: a player who stays connected and sends no inputs no longer stops a match for good, nor does one who never agrees that another player is gone: after 20 s it goes on without them (`RoomDesc.patience`; 0 waits for ever). If guests of your game stop calling `step` for longer, to load or to pause, set more.
+- `net`: `Room.kick` keeps out the player's token and address for the life of the room, under a new host too, and another player can no longer close the room for others with one forged word. `Room.locked` lets nobody new in, also under a new host.
+- `net`: reliable messages are no longer dropped in silence when a game leaves more than 4,096 or 32 MB unread: they wait with their sender. `Room.tell` returns false when 20 MB wait for a member, and the host drops who confirms nothing for a minute, so its memory has a limit.
+- `town`: where a wing meets a higher house, its eaves no longer hang through the ceiling of the room behind the wall.
+- `water`: the shadow of a mountain on a lake or the sea fades out with distance as it does on the ground; it ended in a straight line across the water.
+- `tools/dev.sh`: on Linux the game no longer stays behind when the script is stopped from outside, and a game that finds no window or graphics card ends instead of running unseen.
+- `tools/shot.sh` fails when no picture came out, instead of ending as if all were well.
+- `ui`: a tap shorter than one frame counts, for buttons of the interface and touch buttons alike; the first tap on a phone hits what it aimed at even then.
+- `ui`: the Escape that opens `pause_screen` no longer closes it in the same frame. Games that set their pause from `Ui.back` could not be paused by keyboard at all.
+- Browsers: Escape in a game that has caught the mouse opens its menu at once. The browser kept that key for itself, gave the mouse back, and the game ran on.
+- `ui`: the first tap on a touch screen no longer misses its button; the larger layout for fingers waits until the finger has lifted.
+- `ui`: Enter or gamepad A takes the main item of the title, pause and results screens at once; before, nothing happened until an arrow was pressed. The results screen takes no answer for its first 0.6 s, so the last jump of a game no longer closes it unread.
+- `logic`: a finger lifted while a menu was open, or while the window was away, no longer leaves a touch stick pushed for good. `Actions.after_menu` keeps the key that chose "Resume" from also jumping; call it instead of `reset` when a menu of your own closes.
 - `terrain`: tiles change their level of detail without a visible jump, steep slopes show no saw teeth, and far mountains keep their shadows.
 - `foliage`: distant trees no longer flash or get holes when they turn into images, and their shadows fade instead of jumping.
 - `vgeo`: no cracks where simplified vertices left the packing grid.
@@ -125,7 +170,9 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `gfx`: rain leaves soil and turf rough, puddles have ragged edges and stand on level ground only.
 - `terrain`: a moving sun no longer costs one slow frame in eight; far shadows follow it over eight frames.
 - Isles: the underside of a coat no longer flickers, best seen from below while gliding.
-- The Last Lamps (`games/voyage`): the "Next" button of a talk works with a finger and the mouse; before, only the E key went on.
+- `anim`: people walk and run without jitter. Hips and head rise and fall as measured on real walkers, glide over slopes, stairs and rough ground instead of jumping at every step, and planted feet stay put when starting, stopping and turning. No change to your game; every generated walk looks a little different. A walk now lasts up to about 2.1 m/s, and from there to 4 m/s people jog with low feet instead of lifting their knees as in a full run. On slopes and stones feet clear the ground by a few centimetres and no more.
+- The Beacons: the keeper, left alone, walks at 1.5 m/s instead of running at 2.4; a gently pushed stick walks, a full one jogs at 3.2.
+- `cast`: boots and thighs no longer poke through robes and kilts.
 - `sky`: with the camera just inside the edge of a cloud, its haze over the land no longer ends in steps and holes.
 - The agent tools (`tools/bones` and its MCP server) refuse a setting that names a file outside your project inside a list too, such as `VFX=fire,../../other/file.vfx`.
 - `net`: a room or watch code typed with letters outside ASCII is refused; it used to stop the game. A match message of one byte cannot stop a guest any more.
@@ -154,8 +201,14 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - The isle: the camera stays out of tree crowns, house corners, market awnings and the washing on the line.
 - The ruins: when only the guardian behind the start still sleeps, the hint says where that one stands.
 - `rays`: things that cast no shadow, such as a lamp's shade with `casts: false`, no longer block the traced sun.
+- `gfx`: corners no longer flash bright for a frame, up to twice a second, when a busy GPU makes the engine change its render scale: the shading in corners is kept over the change.
+- Surfaces that flickered as the camera moved: the kerb and shop fronts of Neon Rain, gables, thresholds and timber of generated houses, and the well of the Isle.
+- `cloth`: sails, tents and leather (`SAIL`, `CANVAS`, `LEATHER`) no longer tremble between their pins.
+- The Ruins: the picture no longer shakes when a pillar, a guardian or the oak stands between the camera and the hero.
 
 ### Faster
+- `water`: a tick of the `Sea` that boats float on takes about a third less time on the processor, with the same waves to the last bit.
+- `foliage`: a dense wood takes about 1 ms less of 20 on an M4 at 1080p: leaves beyond 25 m fill whole pixels, and only leaves within 8 m get the finest light.
 - `vgeo.build` takes about half the time for models of many small loose pieces, such as a village.
 - `net`: snapshots for players in a crowd take less than half the time.
 - Pictures and tests of native games compile only the shaders they use, and keep them between runs on macOS.
@@ -164,7 +217,8 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `vgeo` scenes take about a third less GPU time. Call `v.light(frame, mut cmd)` after the shadow passes and before `begin_opaque` to get all of it.
 - Water takes about a sixth less GPU time; particle fluids skip empty blocks and hidden drops.
 - Scattering plants takes half the time in browsers.
-- Loading: models are shaded in half the time, plants are painted faster, and a browser game with sound no longer stands still for up to a second while the sound starts. On a first visit the meadow is ready in 5.7 s instead of 10.0, the Jungle in 3.4 instead of 6.7.
+- Loading: models are shaded in half the time, plants are painted faster, and a browser game with sound no longer stands still for up to a second while the sound starts. On a first visit in Chromium the meadow is ready in 5.7 s instead of 10.0, the Jungle in 3.4 instead of 6.7.
+- A first visit in Safari, which prepares every shader then, is shorter in large scenes: on a fast 16-core Mac the starter stands complete after 9 seconds instead of 12, the beacons after 11 instead of 12.6. The shaders needed first are prepared first, a game goes on loading meanwhile, and grass and ground take three pipelines instead of eight. Small scenes gain nothing.
 
 ## [0.1.0] - 2026-12-22
 

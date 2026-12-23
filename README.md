@@ -21,14 +21,20 @@ Every game builds natively and for the browser (WebGPU) from the same source. It
 
 The trailer, two minutes, on YouTube.
 
-Every picture is a frame from the engine. More pictures, sounds and nine scenes to play in the browser: [bloodandbones.dev](https://bloodandbones.dev/).
+Every picture is a frame from the engine. More pictures, sounds and scenes to play in the browser: [bloodandbones.dev](https://bloodandbones.dev/).
 
 **Contents:** [Quick start](#quick-start) · [Use it with your agent](#use-it-with-your-agent) · [The starter game](#the-starter-game) · [Features](#features) · [How agents work with it](#how-agents-work-with-it) · [Where it runs](#where-it-runs) · [Numbers](#numbers) · [Limits](#limits) · [Packages](#packages) · [Changelog](CHANGELOG.md) · [Contributing](#contributing) · [Licence](#licence)
 
 ## Quick start
 
-You need macOS on Apple silicon with Xcode's command line tools, Node, `cmake`, and LLVM's `lld` for browser builds: `brew install node cmake lld`.
-On Linux: Clang 16 or newer, Node, `cmake`, `unzip`, `lld` 23 for browser builds, a Vulkan driver, and the X11 or Wayland and audio development packages.
+You need macOS on Apple silicon with Xcode's command line tools, Node 20.14 or newer, `cmake`, and LLVM's `lld` for browser builds: `brew install node cmake lld`.
+On Linux: Clang 16 or newer, Node 20.14 or newer, `cmake`, `lld` 23 for browser builds, `zip` for releases, a Vulkan driver, and the development packages of X11 or Wayland and of sound. On Debian and Ubuntu, before you begin:
+
+```sh
+sudo apt install git curl clang lld cmake unzip zip xz-utils binutils pkg-config libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libegl-dev libpipewire-0.3-dev libpulse-dev libasound2-dev libudev-dev libdbus-1-dev
+```
+
+Node and `lld` are often older there: [Linux](docs/LINUX.md) says where to get them, and what to do without administrator rights. `tools/fetch-native.sh` names the packages of Fedora and Arch if something is missing.
 
 ```sh
 # 1. The Blood compiler, in the version this engine is tested with
@@ -190,6 +196,7 @@ build/model_demo guide recipes      # teaches the language
 
 ### Multiplayer
 - **[net](engine/net/README.md)**: rollback for 2 to 8 players, or a host that sends each client what is near it. Rooms by code, late joining, a new host when the old one leaves, and a relay of your own for play across the internet.
+- **[realm](engine/realm/README.md)**: a world on a server of its own that hundreds or thousands share, for native games and browsers: encrypted, saved every second, with limits against strangers. [ws](engine/ws/README.md) has the sockets, [swarm](tools/swarm/README.md) the thousand test players.
 
 ### Cinematics
 - **[seq](engine/seq/README.md)**: gameplay cameras, films written in film words (“slow dolly in from low angle, then orbit left”), a critic that checks framing and hidden subjects, and a recorder.
@@ -272,7 +279,7 @@ One Apple M4 with 10 cores, 1920 × 1080 unless a line says otherwise, **while m
 - Browser builds run on one thread, or on up to four where the page may share memory ([how](docs/WEB_THREADS.md)): what takes 5 ms on many cores can take 40 ms there.
 - Ray tracing by the graphics card is an experiment for native games. Browsers have none. No block-compressed textures from files.
 - Audio has been checked by analysis, never by ear.
-- Play across the internet needs a relay that you run ([tools/relay](tools/relay)). Packets are signed, not encrypted. Two physical machines have not been tried.
+- Play across the internet needs a relay that you run ([tools/relay](tools/relay)), whose packets are signed, not encrypted, or a world server ([realm](engine/realm/README.md)), whose packets are. Two physical machines have not been tried.
 - Generated people are stylised, not realistic. Their voices are babble with the melody of the sentence, not words.
 - The `describe` functions know a fixed set of words and skip the others, and say so.
 - The first start of a game on a busy Mac can wait a minute or more while the system compiles shaders. The tools say what they wait for; later starts take seconds.
@@ -282,7 +289,7 @@ The package READMEs name further limits.
 
 ## Packages
 
-41 packages under `engine/`. Most depend only on the foundation ones and take plain data from the others. `stage`, `cast`, `kit` and `theatre` are built from several.
+43 packages under `engine/`. Most depend only on the foundation ones and take plain data from the others. `stage`, `cast`, `kit` and `theatre` are built from several.
 
 | Group | Packages |
 | --- | --- |
@@ -290,7 +297,7 @@ The package READMEs name further limits.
 | Look | `sky` `gi` `rays` `mat` `vgeo` `vfx` |
 | World | `globe` `stage` `terrain` `foliage` `town` `plans` `floorplan` `city` `water` `scene` |
 | Motion | `phys` `vehicle` `cloth` `fluid` `anim` `cast` |
-| Play | `kit` `logic` `nav` `net` |
+| Play | `kit` `logic` `nav` `net` `ws` `realm` |
 | Senses | `mixer` `ui` `sprite` `seq` `theatre` |
 | Making | `model` `asset` `gltf` `agent` `hotload` |
 

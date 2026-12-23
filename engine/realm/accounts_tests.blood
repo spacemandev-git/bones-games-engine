@@ -1,0 +1,368 @@
+namespace realm
+
+/// A server's accounts without a server: whoever asks is worked out at once, by the same code as in the threads.
+struct Office { a: Accounts, store: Store, now: u64 = 1000, wall: u64 = 1_800_000_000, next: u64 = 0, d: AccountsDesc }
+const HOUSE: u64 = 0xffff0a000001
+const SECRET: [u8; 32] = [7u8; 32]
+/// Argon2id so small that a test can log in thousands of times.
+fn small() -> AccountsDesc { AccountsDesc { memory_kib: 8, rounds: 1 } }
+fn office(d: AccountsDesc) -> Office needs { std.sys.Random } fails { Trouble } { Office { a: Accounts.new(d, SECRET, 32), store: Store.in_memory()?, d: d.clone() } }
+fn said(v: Verdict) -> str { match v { .In { who, .. } => "in ${who.uid} ${who.name}", .No(why) => why.clone(), .Later(why) => "later: $why" } }
+fn hello_of(p: Pass, mark: [u8; 32]) -> Vec<u8> { p.hello(net.ServerKey.of(SECRET), mark, b"extra") }
+/// Works out everything that waits, in this thread.
+fn Office.work(o: Office, line: LoginLine) needs { std.sys.Random } {
+    while line.slow.try_recv() is .Ok(s) { let _ = line.back.send(s.work_out(o.d)) }
+    while line.quick.try_recv() is .Ok(c) { let _ = line.back.send(c.work_out()) }
+}
+fn Office.ask(mut o: Office, line: LoginLine, address: u64, p: Pass) -> u64 {
+    o.next += 1
+    o.a.at(o.now, o.wall)
+    o.a.ask(mut o.store, line.desk(), o.next, address, [3u8; 32], hello_of(p, [3u8; 32]))
+    o.next
+}
+fn Office.try_in(mut o: Office, line: LoginLine, address: u64, p: Pass) -> Verdict needs { std.sys.Random } {
+    let conn = o.ask(line, address, p)
+    o.work(line)
+    for r in move o.a.answers(mut o.store, line.desk()) {
+        let (who, what) = move r
+        if who == conn { return what }
+    }
+    .Later("no answer")
+}
+fn Office.says(mut o: Office, line: LoginLine, address: u64, p: Pass) -> str needs { std.sys.Random } { said(o.try_in(line, address, p)) }
+fn pw(name: str, password: str) -> Pass { .Password { name: name.clone(), password: password.clone() } }
+fn new(name: str, password: str) -> Pass { .Password { name: name.clone(), password: password.clone(), fresh: true } }
+
+test "a name and a password: made once, right or wrong, changed, and nothing secret in log or records" {
+    provide { std.sys.Host } {
+        let line = LoginLine.new()
+        defer LoginLine.close(move line)
+        let o = office(small())?
+        assert o.says(line, HOUSE, pw("Alice", "correct horse")) == WRONG
+        let first = o.try_in(line, HOUSE, new("Alice", "correct horse"))
+        assert first is .In { who, ticket } && who.uid == 1 && who.fresh && !who.guest && who.name == "Alice" && ticket.len() == TICKET && who.extra == b"extra"
+        // The same again, because the answer got lost, and in letters that look alike.
+        assert o.says(line, HOUSE, new("Alice", "correct horse")) == "in 1 Alice" && o.says(line, HOUSE, pw("a1ice", "correct horse")) == "in 1 Alice"
+        assert o.says(line, HOUSE, pw("Alice", "correct horsf")) == WRONG && o.says(line, HOUSE, pw("Bob", "correct horse")) == WRONG
+        assert o.says(line, HOUSE, new("ALICE", "another one")) == "That name is taken."
+        assert o.says(line, HOUSE, .Change { name: "Alice", password: "wrong wrong", wish: "battery staple" }) == WRONG
+        assert o.says(line, HOUSE, .Change { name: "Alice", password: "correct horse", wish: "battery staple" }) == "in 1 Alice"
+        assert o.says(line, HOUSE, pw("Alice", "correct horse")) == WRONG && o.says(line, HOUSE, pw("Alice", "battery staple")) == "in 1 Alice"
+        let all = std.text.join(o.a.news, " ")
+        o.store.each("") { k, v => all.push("$k ${std.text.from_utf8_lossy(v)} ") }
+        assert !all.contains("horse") && !all.contains("staple") && all.contains("$$argon2id$$v=19$$m=8,t=1,p=1$$")
+        assert o.a.waiting.is_empty() && o.a.sums == 0
+    }
+}
+test "the numbers of accounts begin where the world wants, also when some are there already" {
+    provide { std.sys.Host } {
+        let line = LoginLine.new()
+        defer LoginLine.close(move line)
+        let o = office(AccountsDesc { first: 100001, ..small() })?
+        assert o.says(line, HOUSE, new("Alice", "correct horse")) == "in 100001 Alice" && o.says(line, HOUSE, new("Berta", "correct horse")) == "in 100002 Berta"
+        o.a.desc.first = 200
+        assert o.says(line, HOUSE, new("Carol", "correct horse")) == "in 100003 Carol"
+        o.a.desc.first = 300000
+        assert o.says(line, HOUSE, new("Doris", "correct horse")) == "in 300000 Doris" && o.says(line, HOUSE, pw("Alice", "correct horse")) == "in 100001 Alice"
+    }
+}
+test "bad passwords and names are refused before they cost anything" {
+    provide { std.sys.Host } {
+        let line = LoginLine.new()
+        defer LoginLine.close(move line)
+        let o = office(small())?
+        for p in ["short", "aaaaaaaaaaaa", "password1", "Password1", "charlotte"] { assert o.says(line, HOUSE, new("Charlotte", p)).contains("assword") }
+        assert o.a.counts.made + o.a.counts.passwords == 0
+        let long = ""
+        for _ in 0..40u32 { long.push("long ") }
+        assert o.says(line, HOUSE, new("Charlotte", long)).starts_with("A password has up to") && o.says(line, HOUSE, pw("Charlotte", long)) == WRONG
+        assert o.says(line, HOUSE, new("Admin", "correct horse")).contains("kept") && o.says(line, HOUSE, new("Воb", "correct horse")).contains("alphabet")
+        assert o.a.waiting.is_empty() && o.store.len() == 0
+    }
+}
+test "two who want the same name at once: one gets it, and the other gets nothing of theirs" {
+    provide { std.sys.Host } {
+        let line = LoginLine.new()
+        defer LoginLine.close(move line)
+        let o = office(small())?
+        let (one, two) = (o.ask(line, HOUSE, new("Alice", "password of one")), o.ask(line, HOUSE + 1, new("AIice", "password of two")))
+        o.work(line)
+        let got = o.a.answers(mut o.store, line.desk())
+        assert got.len() == 2 && got[0].0 == one && got[1].0 == two && said(got[0].1) == "in 1 Alice" && said(got[1].1) == "That name is taken."
+        assert o.says(line, HOUSE, pw("Alice", "password of one")) == "in 1 Alice" && o.says(line, HOUSE, pw("Alice", "password of two")) == WRONG
+        // The old password, asked before it was changed and answered after.
+        let late = o.ask(line, HOUSE + 2, pw("Alice", "password of one"))
+        let sum = line.slow.recv()?
+        assert o.says(line, HOUSE, .Change { name: "Alice", password: "password of one", wish: "password of now" }) == "in 1 Alice"
+        let _ = line.back.send(sum.work_out(o.d))
+        let end = o.a.answers(mut o.store, line.desk())
+        assert end.len() == 1 && end[0].0 == late && said(end[0].1) == WRONG
+    }
+}
+test "tickets: good for coming back, for so many days, until the password changes, four at a time" {
+    provide { std.sys.Host } {
+        let line = LoginLine.new()
+        defer LoginLine.close(move line)
+        let o = office(small())?
+        let tickets: Vec<Vec<u8>> = []
+        for k in 0..6u32 {
+            if o.try_in(line, HOUSE, if k == 0 { new("Alice", "correct horse") } else { pw("Alice", "correct horse") }) is .In { ticket, .. } { tickets.push(ticket) }
+        }
+        assert tickets.len() == 6
+        let good = [o.says(line, HOUSE + 9, .Ticket { ticket: t.clone() }) == "in 1 Alice" for t in tickets]
+        assert good == [false, false, true, true, true, true]
+        // Kept by coming back, lost by staying away.
+        for _ in 0..3u32 {
+            o.wall += 25 * DAY
+            assert o.says(line, HOUSE, .Ticket { ticket: tickets[5].clone() }) == "in 1 Alice"
+        }
+        assert o.says(line, HOUSE, .Ticket { ticket: tickets[4].clone() }) == AGAIN
+        let bent = tickets[5].clone()
+        bent[35] = bent[35] ^ 1
+        let other = tickets[5].clone()
+        other[0] = 2
+        let none: Vec<u8> = []
+        for t in [bent, other, none, tickets[5][0..35].to_vec()] { assert o.says(line, HOUSE, .Ticket { ticket: t.clone() }) == AGAIN }
+        assert o.says(line, HOUSE, .Change { name: "Alice", password: "correct horse", wish: "battery staple" }) == "in 1 Alice"
+        assert o.says(line, HOUSE, .Ticket { ticket: tickets[5].clone() }) == AGAIN
+    }
+}
+test "a key instead of a password: signed for this server and this session only" {
+    provide { std.sys.Host } {
+        let line = LoginLine.new()
+        defer LoginLine.close(move line)
+        let o = office(small())?
+        let seed = [9u8; 32]
+        assert o.says(line, HOUSE, .Key { seed, name: "" }).contains("choose a name")
+        assert o.says(line, HOUSE, .Key { seed, name: "Dora" }) == "in 1 Dora" && o.says(line, HOUSE, .Key { seed, name: "" }) == "in 1 Dora"
+        assert o.says(line, HOUSE, .Key { seed: [8u8; 32], name: "D0ra" }) == "That name is taken."
+        // Nobody gets in with an empty password.
+        assert o.says(line, HOUSE, pw("Dora", "")) == WRONG && o.says(line, HOUSE, pw("Dora", "correct horse")) == WRONG
+        // Signed for another session, for another server, and with a bit turned.
+        let p: Pass = .Key { seed, name: "" }
+        let other = hello_of(p, [4u8; 32])
+        let elsewhere = p.hello(net.ServerKey.of([8u8; 32]), [3u8; 32], [])
+        let bent = hello_of(p, [3u8; 32])
+        bent[60] = bent[60] ^ 1
+        for h in [other, elsewhere, bent] {
+            o.next += 1
+            o.a.ask(mut o.store, line.desk(), o.next, HOUSE, [3u8; 32], h)
+            o.work(line)
+            for r in o.a.answers(mut o.store, line.desk()) { assert said(r.1) == "That key does not fit." }
+        }
+        assert o.a.counts.wrong == 5
+    }
+}
+test "guests get a new number each time and no name that belongs to somebody" {
+    provide { std.sys.Host } {
+        let line = LoginLine.new()
+        defer LoginLine.close(move line)
+        let o = office(small())?
+        assert o.says(line, HOUSE, .Guest { name: "" }) == "in 2147483649 Guest 1" && o.says(line, HOUSE, .Guest { name: "Alice" }) == "in 2147483650 Alice (guest 2)"
+        assert o.says(line, HOUSE, .Guest { name: "Admin" }).contains("kept") && o.store.len() == 1
+        o.a.desc.guests = false
+        assert o.says(line, HOUSE, .Guest { name: "" }).contains("without an account")
+    }
+}
+test "guessing: one address, many addresses, and the owner still gets in from home" {
+    provide { std.sys.Host } {
+        let line = LoginLine.new()
+        defer LoginLine.close(move line)
+        let o = office(small())?
+        assert o.says(line, HOUSE, new("Alice", "correct horse")) == "in 1 Alice"
+        let ticket: Vec<u8> = if o.try_in(line, HOUSE, pw("Alice", "correct horse")) is .In { ticket, .. } { ticket } else { [] }
+        // A thousand addresses guess for a day, each as fast as it is let.
+        let tried: u64 = 0
+        for k in 0..2000u64 {
+            o.now += DAY * 1000 / 2000
+            for _ in 0..3u32 {
+                let was = o.a.counts.wrong
+                let _ = o.says(line, HOUSE + 1000 + k % 1000, pw("Alice", "guess number $k"))
+                tried += o.a.counts.wrong - was
+            }
+        }
+        assert tried <= GUESSES + 1440 && tried > 1000
+        assert o.says(line, HOUSE + 5000, pw("Alice", "guess number x")).starts_with("Too many tries. Wait")
+        // Nor can they tell that nobody has another name.
+        for k in 0..GUESSES { let _ = o.says(line, HOUSE + 2000 + k, pw("Nemo there", "guess number $k")) }
+        assert o.says(line, HOUSE + 5001, pw("Nemo there", "guess number x")).starts_with("Too many tries. Wait")
+        assert o.says(line, HOUSE, pw("Alice", "correct horse")) == "in 1 Alice" && o.says(line, HOUSE + 5000, .Ticket { ticket }) == "in 1 Alice"
+        // One address with many names.
+        let from_one: u64 = 0
+        for k in 0..200u64 { if o.says(line, HOUSE + 7000, pw("Name $k", "guess number $k")) == WRONG { from_one += 1 } }
+        assert from_one == 26
+    }
+}
+test "accounts: so many from one address, so many an hour, so many in all" {
+    provide { std.sys.Host } {
+        let line = LoginLine.new()
+        defer LoginLine.close(move line)
+        let o = office(AccountsDesc { new_an_hour: 60, most: 100, ..small() })?
+        let words = ""
+        for k in 0..20u64 { words = o.says(line, HOUSE, new("Name $k", "correct horse")) }
+        assert o.a.counts.made == 7
+        assert words.starts_with("Many accounts were made from where you are. Wait ")
+        for k in 0..200u64 { words = o.says(line, HOUSE + 10 + k, new("Nome $k", "correct horse")) }
+        assert o.a.counts.made == 60
+        assert words.starts_with("Many people are making accounts just now. Wait ")
+        for k in 0..200u64 {
+            o.now += 120000
+            words = o.says(line, HOUSE + 1000 + k, new("Neme $k", "correct horse"))
+        }
+        assert o.a.counts.made == 100
+        assert words == "This server has no room for more accounts."
+        o.store.state = .Failing { why: "no space" }
+        assert o.says(line, HOUSE + 9998, new("Late Comer", "correct horse")).contains("just now")
+        o.store.state = .Fine
+        o.a.desc.open = false
+        assert o.says(line, HOUSE + 9999, new("Late Comer", "correct horse")).contains("by themselves")
+    }
+}
+test "a copied ticket ends: 180 days after the password was typed, or when its owner logs out everywhere" {
+    provide { std.sys.Host } {
+        let line = LoginLine.new()
+        defer LoginLine.close(move line)
+        let o = office(small())?
+        let ticket: Vec<u8> = []
+        if o.try_in(line, HOUSE, new("Alice", "correct horse")) is .In { ticket: t, .. } { ticket = t }
+        // Every four weeks, from the other end of the world.
+        for k in 0..40u32 {
+            o.wall += 28 * DAY
+            o.now += 28 * DAY * 1000
+            assert o.says(line, HOUSE + 5000, .Ticket { ticket: ticket.clone() }) == if k < 6 { "in 1 Alice" } else { AGAIN }
+        }
+        // Used on the very last day, and not on the next.
+        if o.try_in(line, HOUSE, pw("Alice", "correct horse")) is .In { ticket: t, .. } { ticket = t }
+        for _ in 0..9u32 {
+            o.wall += 20 * DAY
+            assert o.says(line, HOUSE, .Ticket { ticket: ticket.clone() }) == "in 1 Alice"
+        }
+        o.wall += DAY
+        assert o.says(line, HOUSE, .Ticket { ticket: ticket.clone() }) == AGAIN
+        // Tickets from before there was an end are good until their day, and no use moves it.
+        if o.try_in(line, HOUSE, pw("Alice", "correct horse")) is .In { ticket: t, .. } { ticket = t }
+        let x = account_at(o.store, 1) ?? Account { name: "" }
+        for t in mut x.tickets { t.last = 0 }
+        keep(mut o.store, 1, x)
+        o.wall += 30 * DAY
+        assert o.says(line, HOUSE, .Ticket { ticket: ticket.clone() }) == "in 1 Alice"
+        o.wall += DAY
+        assert o.says(line, HOUSE, .Ticket { ticket: ticket.clone() }) == AGAIN
+        let two: Vec<Vec<u8>> = []
+        for _ in 0..2u32 { if o.try_in(line, HOUSE, pw("Alice", "correct horse")) is .In { ticket: t, .. } { two.push(t) } }
+        assert log_out(mut o.store, 1) && !log_out(mut o.store, 2) && !log_out(mut o.store, FIRST_GUEST + 1)
+        for t in two { assert o.says(line, HOUSE, .Ticket { ticket: t.clone() }) == AGAIN }
+        assert o.says(line, HOUSE, pw("Alice", "correct horse")) == "in 1 Alice"
+    }
+}
+test "an address has four places in the queue, so it takes sixteen to fill it, and that lasts for a moment" {
+    provide { std.sys.Host } {
+        let line = LoginLine.new()
+        defer LoginLine.close(move line)
+        let o = office(small())?
+        assert o.says(line, HOUSE, new("Alice", "correct horse")) == "in 1 Alice"
+        for k in 0..32u64 { assert o.says(line, HOUSE + 100 + k % 16, new("Foe number $k", "wrong horse")).starts_with("in") }
+        o.now += 600000
+        // Addresses with two accounts each that know them.
+        for n in 0..24u64 { for k in 0..15u64 { let _ = o.ask(line, HOUSE + 100 + k, pw("Foe number ${k + n % 2 * 16}", "some guess")) } }
+        assert line.slow.len() == 15 * SUMS_EACH && !o.a.places.values().any({ n => n != SUMS_EACH })
+        let mine = o.ask(line, HOUSE, pw("Alice", "correct horse"))
+        // With the sixteenth it is full.
+        for _ in 0..9u32 { let _ = o.ask(line, HOUSE + 115, pw("Foe number 15", "some guess")) }
+        assert line.slow.len() == SUMS_WAITING
+        let late = o.ask(line, HOUSE + 1, pw("Alice", "correct horse"))
+        o.work(line)
+        let all = o.a.answers(mut o.store, line.desk())
+        assert all.any({ r => r.0 == mine && said(r.1) == "in 1 Alice" }) && all.any({ r => r.0 == late && said(r.1) == "later: $BUSY" })
+        // Every place is given back.
+        assert o.a.places.is_empty() && o.a.sums == 0
+        assert o.says(line, HOUSE, pw("Alice", "correct horse")) == "in 1 Alice"
+    }
+}
+test "a flood of passwords fills a queue and no more, and half of it is kept for people from home" {
+    provide { std.sys.Host } {
+        let line = LoginLine.new()
+        defer LoginLine.close(move line)
+        let o = office(small())?
+        assert o.says(line, HOUSE, new("Alice", "correct horse")) == "in 1 Alice"
+        for k in 0..5000u64 { let _ = o.ask(line, HOUSE + 100 + k, pw("Name $k", "correct horse")) }
+        assert line.slow.len() == SUMS_WAITING / 2 && o.a.waiting.len() == SUMS_WAITING / 2 && o.a.counts.busy == 5000 - SUMS_WAITING / 2
+        for r in o.a.answers(mut o.store, line.desk()) { assert r.1 is .Later(_) }
+        let mine = o.ask(line, HOUSE, pw("Alice", "correct horse"))
+        // Guests, keys and tickets do not stand in that queue.
+        assert o.ask(line, HOUSE + 9000, .Guest { name: "" }) > mine && o.a.ready.len() == 1
+        o.work(line)
+        let end = o.a.answers(mut o.store, line.desk())
+        assert end.any({ r => r.0 == mine && said(r.1) == "in 1 Alice" }) && o.a.sums == 0 && o.a.waiting.is_empty()
+        for k in 0..5000u64 { let _ = o.ask(line, HOUSE + 100 + k, .Key { seed: [(k & 255).to_u8(); 32], name: "" }) }
+        assert line.quick.len() == KEYS_WAITING && o.a.waiting.len() == KEYS_WAITING
+    }
+}
+test "the tables of limits stay small whoever comes, and those who are not in them share one purse" {
+    let l = Limiter.new(std.crypto.SipKey.from_bytes([5u8; 16]), 10, 1000)
+    let let_in: u64 = 0
+    for k in 0..200000u64 { if l.take(k, 5000 + k / 100) == 0 { let_in += 1 } }
+    assert l.until.len() <= LIMITER_MOST && let_in < 200000
+    // One of those in the table still has their own.
+    let m = Limiter.new(std.crypto.SipKey.from_bytes([5u8; 16]), 3, 1000)
+    assert m.take(1, 1000) == 0 && m.take(1, 1000) == 0 && m.take(1, 1000) == 0 && m.take(1, 1000) == 1000 && m.take(1, 1999) == 1 && m.take(1, 2000) == 0
+    m.give_back(1)
+    assert m.take(1, 2000) == 0 && m.take(1, 2000) > 0
+}
+test "bans: of an account, of an address, for a time; and roles" {
+    provide { std.sys.Host } {
+        let line = LoginLine.new()
+        defer LoginLine.close(move line)
+        let o = office(small())?
+        assert o.says(line, HOUSE, new("Alice", "correct horse")) == "in 1 Alice"
+        assert ban(mut o.store, 1, o.wall + 7200, "Shouting") && !ban(mut o.store, 2, 5, "") && account_called(o.store, "ALlCE") == .Some(1)
+        assert o.says(line, HOUSE, pw("Alice", "correct horse")) == "You may not come in for another 120 minutes: Shouting" || o.says(line, HOUSE, pw("Alice", "correct horse")).contains("2 hours: Shouting")
+        assert o.says(line, HOUSE, pw("Alice", "wrong horse x")) == WRONG
+        o.wall += 7201
+        assert give_role(mut o.store, 1, .Moderator) && o.try_in(line, HOUSE, pw("Alice", "correct horse")) is .In { who, .. } && who.role == .Moderator
+        ban_address(mut o.store, HOUSE, o.wall + DAY * 9999, "Flooding")
+        assert o.says(line, HOUSE, .Guest { name: "" }) == "You may not come in for good: Flooding" && o.says(line, HOUSE + 1, .Guest { name: "" }).starts_with("in ")
+        ban_address(mut o.store, HOUSE, 0, "")
+        assert o.says(line, HOUSE, .Guest { name: "" }).starts_with("in ")
+        assert written(HOUSE) == "10.0.0.1" && written(0x20010db800000007) == "2001:db8:0:7"
+    }
+}
+test "hashes of other strength are read, and made anew when their owner comes; nonsense is no password" {
+    provide { std.sys.Host } {
+        let line = LoginLine.new()
+        defer LoginLine.close(move line)
+        let o = office(small())?
+        assert o.says(line, HOUSE, new("Alice", "correct horse")) == "in 1 Alice"
+        o.d.rounds = 2
+        assert o.says(line, HOUSE, pw("Alice", "correct horse")) == "in 1 Alice" && account_at(o.store, 1) is .Some(x) && x.secret.contains("t=2")
+        assert o.says(line, HOUSE, pw("Alice", "correct horse")) == "in 1 Alice"
+        // Made by the reference program: argon2 somesalt -id -t 2 -k 65536 -p 1 -l 32, password "password".
+        assert fits("$$argon2id$$v=19$$m=65536,t=2,p=1$$c29tZXNhbHQ$$CTFhFdXPJO1aFaMaO6Mm5c8y7cJHAph8ArZWb2GRPPc", b"password")
+        for bad in ["", "$$$$$$$$$$", "$$argon2id$$v=19$$m=8,t=1,p=1$$$$", "$$argon2id$$v=19$$m=99999999,t=1,p=1$$c29tZXNhbHQ$$CTFhFdXPJO1aFaMaO6Mm5c8y7cJHAph8ArZWb2GRPPc", "correct horse"] { assert !fits(bad, b"") && !fits(bad, b"correct horse") }
+        // A record that cannot be read is left alone.
+        let _ = o.store.set("account/1", b"{broken")
+        assert o.says(line, HOUSE, pw("Alice", "correct horse")) == WRONG && o.store.get("account/1") is .Some(v) && std.bytes.eq(v, b"{broken")
+    }
+}
+test "no hello, however broken, does more than be refused" {
+    provide { std.sys.Host } {
+        let line = LoginLine.new()
+        defer LoginLine.close(move line)
+        let o = office(small())?
+        let r = std.rand.seeded(11)
+        for k in 0..20000u64 {
+            let h = hello_of(match k % 5 { 0 => pw("Alice", "correct horse"), 1 => .Guest { name: "Alice" }, 2 => .Ticket { ticket: [1u8; 36].to_vec() }, 3 => .Change { name: "a", password: "b", wish: "c" }, _ => .Key { seed: [1u8; 32], name: "Bob" } }, [3u8; 32])
+            for _ in 0..1 + r.below(4) {
+                if h.is_empty() { break }
+                if r.below(3) == 0 { h.truncate(r.below(h.len() + 1)) } else { h[r.below(h.len())] = r.below(256).to_u8() }
+            }
+            o.now += 100000
+            o.next += 1
+            o.a.at(o.now, o.wall)
+            o.a.ask(mut o.store, line.desk(), o.next, k, [3u8; 32], h)
+            o.work(line)
+            assert o.a.answers(mut o.store, line.desk()).len() == 1
+        }
+        assert o.a.counts.nonsense > 1000 && o.a.waiting.is_empty() && o.a.sums == 0
+    }
+}

@@ -12,7 +12,7 @@ counts ticks for you. For `needs { std.tasks.Tasks }`, `main` provides `std.task
 
 **Moving about:** [a character that walks on hills](#a-character-that-walks-on-hills), [a player that jumps and cannot walk through walls](#a-player-that-jumps-and-cannot-walk-through-walls), [a camera that follows me](#a-camera-that-follows-me), [a car that drives](#a-car-that-drives), [a boat on the sea](#a-boat-on-the-sea).
 
-**Others:** [a guard that notices me](#a-guard-that-notices-me), [enemies that find their way round walls](#enemies-that-find-their-way-round-walls), [somebody to talk to](#somebody-to-talk-to), [two players over the net](#two-players-over-the-net).
+**Others:** [a guard that notices me](#a-guard-that-notices-me), [enemies that find their way round walls](#enemies-that-find-their-way-round-walls), [somebody to talk to](#somebody-to-talk-to), [two players over the net](#two-players-over-the-net), [a world on a server that a thousand players share](#a-world-on-a-server-that-a-thousand-players-share).
 
 **Screen, sound and story:** [a health bar](#a-health-bar), [a pause menu](#a-pause-menu), [save the game](#save-the-game), [music that follows the danger](#music-that-follows-the-danger), [footsteps that fit the ground](#footsteps-that-fit-the-ground), [a cutscene](#a-cutscene).
 
@@ -474,6 +474,37 @@ pub fn Duel.frame(mut d: Duel, mut o: net.Online, i: app.Input) needs { rhi.Net,
 ```
 Change what `tick` does, and put every field it touches into `save` and `load`; try it with `tools/net-two.sh GAME`, then `BONES_NET=lan-host`.
 
+## A world on a server that a thousand players share
+Packages: `net` `realm`
+```blood
+/// Both sides move by this rule: the player at once, the server when the input comes. Bits of an input: left, right, away, near, dash.
+@derive(Copy) pub struct Settler { pub x: f32 = 0.0, pub z: f32 = 0.0 }
+impl net.Mover for Settler {
+    fn step(mut h: Settler, b: u64) {
+        let far: f32 = if b >> 4 & 1 == 1 { 3.0 } else { 0.2 }
+        h = Settler { x: h.x + ((b >> 1 & 1).to_f32() - (b & 1).to_f32()) * far, z: h.z + ((b >> 3 & 1).to_f32() - (b >> 2 & 1).to_f32()) * far }
+    }
+    fn correct(mut h: Settler, n: [i32]) { h = Settler { x: net.unquant(n[0], 0.01), z: net.unquant(n[1], 0.01) } }
+}
+/// The server's side. `presses` names the bits that must not get lost when the line stutters: here the dash.
+pub fn town_desc() -> realm.RealmDesc { realm.RealmDesc { game: "town", server: net.ServerDesc { fields: 2, radius: 60.0, presses: 16 } } }
+pub struct Town { settlers: Vec<(u32, Settler)> = [], last: u32 = 0 }
+impl realm.World for Town {
+    fn admit(mut t: Town, mut store: realm.Store, who: realm.Login) -> Result<u32, str> { t.last += 1; .Ok(t.last) }
+    fn enter(mut t: Town, mut s: net.Server, mut store: realm.Store, uid: u32) { t.settlers.push((uid, Settler {})) }
+    fn leave(mut t: Town, mut s: net.Server, mut store: realm.Store, uid: u32) { t.settlers.retain({ h => h.0 != uid }); s.remove(uid) }
+    fn mail(mut t: Town, mut s: net.Server, mut store: realm.Store, uid: u32, m: net.Mail) {}
+    fn tick(mut t: Town, mut s: net.Server, mut store: realm.Store, tick: u32) {
+        for h in mut t.settlers {
+            net.Mover.step(mut h.1, s.input(h.0) ?? 0)
+            s.put(h.0, 1, h.0, h.1.x, h.1.z, [net.quant(h.1.x, 0.01), net.quant(h.1.z, 0.01)])
+            s.look(h.0, h.1.x, h.1.z)
+        }
+    }
+}
+```
+Change `step` and what `put` sends to have more than dots; `mail` gets their words, which go with `s.tell` to those near, never to all. The player's side, once a frame: `v.pump(now)`, `for _ in 0..v.steps() { v.client.drive(mut me, v.uid, keys) }`, `v.flush(now)`, with `v` from `realm.Visit.open`; draw the others where `v.client.sample(id)` says. The server is a package of its own, as `games/realm_demo`. [engine/realm](../engine/realm/README.md) says the rest.
+
 ## A health bar
 Packages: `logic` `ui`
 ```blood
@@ -497,21 +528,13 @@ pub fn ready_words(mut u: ui.Ui) needs { rhi.Plat } { match ui.Strings.parse(ui.
     .Ok(w) => { u.strings = w }
     .Err(why) => app.log(why)
 } }
-pub struct Pause { pub on: bool = false }
-/// Between `Ui.begin` and `Ui.finish`. While `on`, run no ticks. Mouse, touch, arrow keys and gamepad all work.
-pub fn Pause.menu(mut p: Pause, mut u: ui.Ui) -> Asked {
-    if u.back { p.on = !p.on }
-    if !p.on { return .Nothing }
-    match u.pause_screen() {
-        .Resume => { p.on = false }
-        .Restart => {
-            p.on = false
-            return .Restart
-        }
-        .Quit => return .Quit
-        _ => {}
+/// Between `Ui.begin` and `Ui.finish`, with a `ui.Pause` that your game keeps. While its `on` is true, run no ticks.
+/// It opens at Escape, at Start on a gamepad, from a button on touch screens, and when the player goes to another window.
+pub fn pause_menu(mut p: ui.Pause, mut u: ui.Ui) -> Asked needs { rhi.Plat } {
+    match p.step(mut u, ["Restart", "Quit"]) {
+        .None => .Nothing
+        .Some(n) => if n == 0 { .Restart } else { .Quit }
     }
-    .Nothing
 }
 ```
 Change the look with `u.set_look(ui.themes()[1], ui.Access {})`; build a menu of your own from `u.dialog(…)`, `u.button("Resume")` and `u.close()`.

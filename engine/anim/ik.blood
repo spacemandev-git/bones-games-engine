@@ -136,9 +136,29 @@ pub fn look_at(r: Rig, mut pose: [Xf], mut world: [Xf], goal: math.Vec3, weight:
     }
 }
 
-@derive(Copy) struct Grip { held: bool = false, at: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, slip: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, lift: f32 = 0.0, step: f32 = 0.0, normal: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }, turned: math.Quat = math.Quat.IDENTITY }
+@derive(Copy) struct Grip {
+    held: bool = false
+    /// Where the flat foot stands in the world and the heading it stands with.
+    at: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    yaw: f32 = 0.0
+    /// How far that is from where the motion has it, and how fast this changes.
+    slip: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    slide: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// Where that goes while the foot is in the air: zero, or beside a step's edge.
+    aim: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    chose: i32 = 0
+    twist: f32 = 0.0
+    twirl: f32 = 0.0
+    step: f32 = 0.0
+    /// The ground it stands on or will land on, and the height it last left: world metres.
+    low: f32 = 0.0
+    from: f32 = 0.0
+    normal: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+    /// Raised by this much to clear what lies in the way.
+    over: f32 = 0.0
+}
 /// Plants feet on real ground: holds each one still while the motion says it stands, matches height and slope, and lowers
-/// the hips until the lower foot reaches. Keep one per character.
+/// the hips, never with a jerk, until the lower foot reaches. Keep one per character.
 @derive(Copy) pub struct Feet {
     /// Vertical hip correction in use, metres.
     pub hips: f32 = 0.0
@@ -148,96 +168,269 @@ pub fn look_at(r: Rig, mut pose: [Xf], mut world: [Xf], goal: math.Vec3, weight:
     pub depth: f32 = 0.5
     fresh: bool = true
     grip: [Grip; 2] = [Grip {}; 2]
+    /// The height the body rides at, in the world, how fast that changes, and the ground below it a tick ago.
+    level: f32 = 0.0
+    climb: f32 = 0.0
+    was: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// Lowered because a leg will not reach, or does not reach now; and what is left of a change of plan.
+    sag: f32 = 0.0
+    sagging: f32 = 0.0
+    give: f32 = 0.0
+    giving: f32 = 0.0
+    seam: f32 = 0.0
+    /// The foot that carries the body, and the height of the one before.
+    lead: u64 = 2
+    prior: f32 = 0.0
+}
+/// What a `Walker` knows about the steps to come.
+@derive(Copy) struct Ahead {
+    /// False while it stands.
+    steps: bool
+    /// How far each foot is through the air, 0..1, or below 0 on the ground; and where in the world it will stand, y its heading.
+    air: [f32; 2]
+    land: [math.Vec3; 2]
+    /// Phase of the left foot and share of the ground, for the way from one foothold to the next.
+    phase: f32
+    duty: f32
+    /// How much longer the legs are than they must be as a foot lands, in the middle of its stance and as it leaves, metres.
+    room: [f32; 3]
+}
+/// Moves `x` to `goal` without a jerk or a swing past it, `w` times a second.
+fn glide(mut x: f32, mut v: f32, goal: f32, w: f32, dt: f32) {
+    let e = (-w * dt).exp()
+    let d = x - goal
+    let k = (v + w * d) * dt
+    v = (v - w * k) * e
+    x = goal + (d + k) * e
+}
+fn turned_by(a: f32) -> f32 { a - (a / 6.2831853 + 0.5).floor() * 6.2831853 }
+/// The foot that carries the body at a phase, and how far the body has come from half way to it, 0, to half way to the next, 1.
+fn carried(phase: f32, duty: f32) -> (u64, f32) {
+    let t = wrap01(phase - duty * 0.5 + 0.25) * 2.0
+    if t < 1.0 { (0, t) } else { (1, t - 1.0) }
+}
+/// Share of the other foot's height in that of the body as a foot is `u` through its stance.
+fn others(u: f32, duty: f32) -> f32 {
+    let (lead, t) = carried(u * duty, duty)
+    if lead == 1 { 0.5 + t * (1.0 - t) } else { 0.5 * (1.0 - t) * (1.0 - t) + 0.5 * t * t }
+}
+/// Is there an edge between two heights, `h` lying between them? A slope would have it well between.
+fn stepped(a: f32, b: f32, h: f32, least: f32) -> bool { (a - b).abs() > least && ((h - b) / (a - b) - 0.5).abs() > 0.44 }
+/// The height at `p` of a string from `a` to `b`, drawn tight over the ground between them: straight along a slope, and no higher
+/// over a stone than it must be.
+fn taut(a: math.Vec3, b: math.Vec3, p: math.Vec3, ground: |f32, f32| -> f32 from {}) -> f32 {
+    let (dx, dz) = (b.x - a.x, b.z - a.z)
+    let long = dx * dx + dz * dz
+    if long < 0.0004 { return b.y }
+    let u = (((p.x - a.x) * dx + (p.z - a.z) * dz) / long).clamp(0.0, 1.0)
+    let h: [f32; 9] = [a.y; 9]
+    h[8] = b.y
+    for i in 1..8u64 { h[i] = ground(a.x + dx * i.to_f32() / 8.0, a.z + dz * i.to_f32() / 8.0) }
+    let top = lerp(a.y, b.y, u)
+    for i in 0..9u64 { for j in i + 1..9 {
+        let (l, r) = (i.to_f32() / 8.0, j.to_f32() / 8.0)
+        if l <= u && r >= u { top = std.f32.max(top, lerp(h[i], h[j], (u - l) / (r - l))) }
+    } }
+    top
+}
+/// The edge of a step under a foot at `p` that points along `fx`, `fz`: whether the foot belongs on the higher side, and how
+/// far it must go forwards to stand there with its ball, or on the lower side with all its length. It goes the shorter way;
+/// `chose` is what was found last, 1 for the higher side, -1 for the lower, and is only given up for a much shorter one.
+fn edge_under(p: math.Vec3, fx: f32, fz: f32, toe: f32, heel: f32, chose: i32, ground: |f32, f32| -> f32 from {}) -> Option<(bool, f32)> {
+    let (a, b) = (ground(p.x + fx * toe, p.z + fz * toe), ground(p.x - fx * heel, p.z - fz * heel))
+    if (a - b).abs() < 0.05 { return .None }
+    let (near, far) = (-heel, toe)
+    for _i in 0..5u32 {
+        let m = (near + far) * 0.5
+        if (ground(p.x + fx * m, p.z + fz * m) - b).abs() < (a - b).abs() * 0.5 { near = m } else { far = m }
+    }
+    let (h, l) = (ground(p.x + fx * near, p.z + fz * near), ground(p.x + fx * far, p.z + fz * far))
+    // A slope would not rise all of it within half a centimetre.
+    if (h - l).abs() < (a - b).abs() * 0.7 { return .None }
+    let (up, down) = if a < b { (-std.f32.max(0.7 * toe - near, 0.0), near + heel + 0.3 * toe) } else { (std.f32.max(near - 0.45 * toe, 0.0), near - 1.2 * toe) }
+    let higher = up.abs() < down.abs() + 0.5 * toe * chose.to_f32()
+    .Some((higher, if higher { up } else { down }))
 }
 /// Forgets held feet, after a teleport.
 pub fn Feet.reset(mut f: Feet) { f.fresh = true }
 /// `at` is the character's world transform with `at.p.y` on the ground under it, `contacts` the planted feet
 /// (`Anim.contacts`, `Stride.contacts`), `ground` the height at a world x, z. For casts pass a closure that casts down.
 pub fn Feet.tick(mut f: Feet, r: Rig, mut pose: [Xf], mut world: [Xf], at: Xf, contacts: u8, dt: f32, ground: |f32, f32| -> f32 from {}) {
-    if !r.is_humanoid() { return }
-    let back = at.inverse()
+    f.place(r, mut pose, mut world, at, contacts, dt, .None, ground)
+}
+fn Feet.place(mut f: Feet, r: Rig, mut pose: [Xf], mut world: [Xf], at: Xf, contacts: u8, dt: f32, ahead: Option<Ahead>, ground: |f32, f32| -> f32 from {}) {
+    if !r.is_humanoid() || dt <= 0.0 { return }
+    let k = r.hip_height
+    // Who takes steps lifts the foot soon anyway.
+    let leash = f.leash * k * if ahead is .Some(a) && a.steps { 2.2 } else { 1.0 }
+    if at.p.distance(f.was) > 1.5 { f.fresh = true }
+    // Ground that moves up or down, a lift or a leap, carries everything with it.
+    let ride = if f.fresh { 0.0 } else { ground(f.was.x, f.was.z) - f.was.y }
+    f.level += ride
+    f.prior += ride
+    f.was = v3(at.p.x, ground(at.p.x, at.p.z), at.p.z)
     let goal: [math.Vec3; 2] = [math.Vec3.ZERO; 2]
-    let tilt: [math.Quat; 2] = [math.Quat.IDENTITY; 2]
-    let low: f32 = 1.0e9
+    let turn: [math.Quat; 2] = [math.Quat.IDENTITY; 2]
+    let above: [f32; 2] = [0.0; 2]
     let hip_at = r.of(HIPS).to_u64()
     for s in 0..2u64 {
-        let o = (s * 8).to_u32()
-        let foot = r.of(FOOT + o).to_u64()
+        let foot = r.of(FOOT + (s * 8).to_u32()).to_u64()
         let sole = r.sole(s)
         let g = f.grip[s]
-        let here = at.point(world[foot].p)
-        let planted = (contacts >> s.to_u8()) & 1 == 1
         if f.fresh { g = Grip {} }
-        // A planted foot rolls over its heel or its ball without sliding, so the ankle moves on with it.
-        let turned = at.q.mul(world[foot].q).mul(r.world[foot].q.conjugate())
-        if g.held {
-            let (ball, heel) = (sole.ball.sub(sole.ankle), sole.heel.sub(sole.ankle))
-            let rest = if rot(turned, ball).y < rot(turned, heel).y { ball } else { heel }
-            let on = rot(g.turned, rest).sub(rot(turned, rest))
-            g.at = g.at.add(v3(on.x, 0.0, on.z))
-        }
-        g.turned = turned
+        g.low += ride
+        g.from += ride
+        let planted = (contacts >> s.to_u8()) & 1 == 1
+        // The foot rolls over its heel or its ball. Where it would lie flat is what must not slide.
+        let q = world[foot].q.mul(r.world[foot].q.conjugate())
+        let (ball, heel) = (rot(q, sole.ball.sub(sole.ankle)), rot(q, sole.heel.sub(sole.ankle)))
+        let on = mix_v(sole.heel, sole.ball, smooth(-0.02, 0.02, (heel.y - ball.y) / k)).sub(sole.ankle)
+        let touch = world[foot].p.add(rot(q, on))
+        // Its side tells the heading; a foot kicked up behind points anywhere.
+        let across = rot(q, math.Vec3.X)
+        let facing = std.f32.atan2(-across.z, across.x)
+        let flat = rot(math.Quat.from_rotation_y(facing), v3(on.x, 0.0, on.z))
+        let here = at.point(v3(touch.x - flat.x, 0.0, touch.z - flat.z))
+        let heading = std.f32.atan2(2.0 * (at.q.w * at.q.y + at.q.x * at.q.z), 1.0 - 2.0 * (at.q.x * at.q.x + at.q.y * at.q.y)) + facing
+        above[s] = std.f32.max(touch.y, 0.0)
         if planted && !g.held && g.step <= 0.0 {
             g.held = true
             g.at = here.add(g.slip)
+            g.yaw = heading + g.twist
         }
         if g.held {
-            g.slip = v3(g.at.x - here.x, 0.0, g.at.z - here.z)
+            let (now, twist) = (v3(g.at.x - here.x, 0.0, g.at.z - here.z), turned_by(g.yaw - heading))
+            if !f.fresh {
+                g.slide = now.sub(g.slip).scale(1.0 / dt)
+                g.twirl = (twist - g.twist) / dt
+            }
+            g.slip = now
+            g.twist = twist
             // A standing foot dragged too far lifts and steps back under the body, the other one waits its turn.
-            let dragged = g.slip.length() > f.leash * r.hip_height
+            let dragged = g.slip.length() > leash || twist.abs() > leash * 4.0
             if planted && dragged && f.grip[1 - s].step <= 0.0 { g.step = 1.0 }
-            if !planted || g.step > 0.0 { g.held = false }
+            if !planted || g.step > 0.0 {
+                g.held = false
+                g.from = g.low
+            }
         }
-        // A released foot returns to the motion without a jump.
-        if !g.held { g.slip = g.slip.scale((-dt * 14.0).exp()) }
-        g.step = if planted { std.f32.max(g.step - dt / 0.26, 0.0) } else { 0.0 }
-        let hop = 0.055 * r.hip_height * (g.step * std.f32.PI).sin()
+        // A released foot returns to the motion as smoothly as it left the ground.
+        if !g.held {
+            glide(mut g.slip.x, mut g.slide.x, g.aim.x, 13.0, dt)
+            glide(mut g.slip.z, mut g.slide.z, g.aim.z, 13.0, dt)
+            glide(mut g.twist, mut g.twirl, 0.0, 13.0, dt)
+        }
+        g.step = if planted { std.f32.max(g.step - dt / 0.30, 0.0) } else { 0.0 }
+        let hop = 0.055 * k * (g.step * std.f32.PI).sin() * (g.step * std.f32.PI).sin()
         let p = here.add(g.slip)
-        let fwd = rot(at.q.mul(world[foot].q).mul(r.stand[foot].conjugate()), math.Vec3.NEG_Z)
-        let flat = v3(fwd.x, 0.0, fwd.z).normalize_or_zero()
-        let (toe, heel) = (0.13 * r.hip_height, 0.05 * r.hip_height)
-        let side = v3(-flat.z, 0.0, flat.x).scale(0.05 * r.hip_height)
-        let (h, a, b) = (ground(p.x, p.z), ground(p.x + flat.x * toe, p.z + flat.z * toe), ground(p.x - flat.x * heel, p.z - flat.z * heel))
-        let (c, d) = (ground(p.x + side.x, p.z + side.z), ground(p.x - side.x, p.z - side.z))
-        // On a step's edge the foot stays level on the higher part.
-        let along = flat.scale(toe + heel).add(v3(0.0, (a - b).clamp(-0.12, 0.12), 0.0))
-        let across = side.scale(2.0).add(v3(0.0, (c - d).clamp(-0.06, 0.06), 0.0))
-        let n = across.cross(along).normalize_or_zero()
-        let lift = (std.f32.max(h, (a + b) * 0.5) - at.p.y).clamp(-f.depth, f.depth)
-        let quick = if f.fresh { 1.0 } else { 1.0 - (-dt * 22.0).exp() }
-        // While standing, height follows the ground exactly unless it jumps.
-        g.lift = if g.held && (lift - g.lift).abs() < 0.03 { lift } else { lerp(g.lift, lift, quick) }
+        let yaw = heading + g.twist
+        // A foot on its way already heeds the place it will land on.
+        let (sit, sit_yaw, way) = match ahead { .Some(a) if a.air[s] >= 0.0 && !g.held => (a.land[s], a.land[s].y, a.air[s]), _ => (p, yaw, 1.0f32) }
+        let (fx, fz) = (-(sit_yaw.sin()), -(sit_yaw.cos()))
+        let (toe, back, wide) = (0.13 * k, 0.05 * k, 0.05 * k)
+        let hind = (sole.heel.z - sole.ankle.z).abs()
+        // Where a step's edge would lie under the heel or under the toes, the foot lands beside it.
+        g.aim = math.Vec3.ZERO
+        if way < 0.1 || !g.held && way >= 1.0 { g.chose = 0 }
+        if way < 1.0 && edge_under(sit, fx, fz, toe, hind, g.chose, ground) is .Some(e) {
+            let (higher, by) = e
+            g.chose = if higher { 1 } else { -1 }
+            g.aim = v3(fx * by, 0.0, fz * by)
+            sit = sit.add(g.aim)
+        }
+        let (h, a, b) = (ground(sit.x, sit.z), ground(sit.x + fx * toe, sit.z + fz * toe), ground(sit.x - fx * back, sit.z - fz * back))
+        let (c, d) = (ground(sit.x - fz * wide, sit.z + fx * wide), ground(sit.x + fz * wide, sit.z - fx * wide))
+        // On a step's edge the foot stays level.
+        let edge = edge_under(sit, fx, fz, toe, hind, g.chose, ground)
+        let along = v3(fx * (toe + back), if edge is .Some(_) { 0.0 } else { (a - b).clamp(-0.12, 0.12) }, fz * (toe + back))
+        let aside = v3(-fz * wide * 2.0, if stepped(c, d, h, 0.04) { 0.0 } else { (c - d).clamp(-0.06, 0.06) }, fx * wide * 2.0)
+        let n = aside.cross(along).normalize_or_zero()
+        let low = (if edge is .Some(e) { if e.0 { std.f32.max(a, b) } else { std.f32.min(a, b) } } else { std.f32.max(h, (a + b) * 0.5) }).clamp(f.was.y - f.depth, f.was.y + f.depth)
+        let quick = if f.fresh { 1.0 } else { 1.0 - (-dt * 20.0).exp() }
+        g.low = lerp(g.low, low, quick)
         g.normal = mix_v(g.normal, if n.y > 0.5 { n } else { math.Vec3.Y }, quick).normalize_or_zero()
-        let above = std.f32.max(world[foot].p.y - sole.ankle.y, 0.0)
-        let cling = 1.0 - smooth(0.02, 0.22, above / r.hip_height)
+        if f.fresh { g.from = g.low }
+        // Through the air it goes along a string from where it stood to where it will stand, drawn tight over what lies between.
+        let base = if way < 1.0 { taut(v3(g.at.x, g.from, g.at.z), v3(sit.x, g.low, sit.z), p, ground) } else { g.low }
+        let blocked = if way < 1.0 { std.f32.max(ground(p.x, p.z) + 0.015 * k - above[s] - base, 0.0) * smooth(1.0, 0.8, way) } else { 0.0 }
+        g.over = lerp(g.over, std.f32.min(blocked, f.depth), quick)
+        let far = if way < 1.0 { 0.15 * std.f32.min(g.slip.length(), 0.35) * smooth(0.0, 0.3, way) } else { 0.0 }
+        let cling = 1.0 - smooth(0.02, 0.22, above[s] / k)
         let slope = math.Quat.from_rotation_arc(math.Vec3.Y, mix_v(math.Vec3.Y, g.normal, cling).normalize_or_zero())
-        goal[s] = back.point(v3(p.x, here.y + g.lift + hop, p.z).add(rot(slope, v3(0.0, sole.ankle.y, 0.0))).sub(v3(0.0, sole.ankle.y, 0.0)))
-        tilt[s] = at.q.conjugate().mul(slope).mul(at.q)
-        low = std.f32.min(low, g.lift + above * 0.6)
+        let spin = slope.mul(math.Quat.from_rotation_y(g.twist)).mul(at.q)
+        goal[s] = v3(p.x, base + g.over + far + hop + above[s], p.z).add(rot(spin, flat)).sub(rot(spin, rot(q, on)))
+        turn[s] = at.q.conjugate().mul(spin)
         f.grip[s] = g
     }
-    let drop = low.clamp(-f.depth, 0.10)
-    f.hips = if f.fresh { drop } else { lerp(f.hips, drop, 1.0 - (-dt * 11.0).exp()) }
+    f.ride(at, ahead, above, dt)
     f.fresh = false
-    // Lower further if a leg still cannot reach.
-    let need = f.hips
+    // A leg that still cannot reach asks for a little more.
+    let up = f.level + f.seam + f.sag - at.p.y
+    let need: f32 = 0.0
+    let back = at.inverse()
     for s in 0..2u64 {
+        goal[s] = back.point(goal[s])
         let o = (s * 8).to_u32()
         let (t, m, e) = (world[r.of(THIGH + o).to_u64()].p, world[r.of(SHIN + o).to_u64()].p, world[r.of(FOOT + o).to_u64()].p)
         let full = (t.distance(m) + m.distance(e)) * 0.995
         let flat = std.f32.hypot(goal[s].x - t.x, goal[s].z - t.z)
-        if flat < full && f.grip[s].held { need = std.f32.min(need, goal[s].y + (full * full - flat * flat).sqrt() - t.y) }
+        if flat < full && f.grip[s].held { need = std.f32.min(need, goal[s].y + (full * full - flat * flat).sqrt() - t.y - up) }
     }
-    let shift = std.f32.max(need, -f.depth)
+    glide(mut f.give, mut f.giving, need, if need < f.give { 30.0 } else { 8.0 }, dt)
+    f.hips = std.f32.max(up + f.give, -f.depth * 1.5)
     let hp = r.parent[hip_at]
     let parent = if hp < 0 { Xf {} } else { world[hp.to_u64()] }
-    pose[hip_at].p = parent.inverse().point(world[hip_at].p.add(v3(0.0, shift, 0.0)))
+    pose[hip_at].p = parent.inverse().point(world[hip_at].p.add(v3(0.0, f.hips, 0.0)))
     refresh(r, pose, mut world, hip_at)
     for s in 0..2u64 {
         let o = (s * 8).to_u32()
         let foot = r.of(FOOT + o).to_u64()
-        let q = tilt[s].mul(world[foot].q)
+        let q = turn[s].mul(world[foot].q)
         reach(r, mut pose, mut world, r.of(THIGH + o).to_u64(), r.of(SHIN + o).to_u64(), foot, goal[s], math.Vec3.ZERO, 1.0)
         turn_to(r, mut pose, mut world, foot, q)
     }
+}
+/// The height the body rides at. Walking it goes from foothold to foothold on a curve without corners, straight up a slope
+/// and past whatever lies between two steps, and sinks in time for a step down.
+fn Feet.ride(mut f: Feet, at: Xf, ahead: Option<Ahead>, above: [f32; 2], dt: f32) {
+    let low = [f.grip[0].low, f.grip[1].low]
+    let level = (low[0] + low[1]) * 0.5
+    let sag: f32 = 0.0
+    if ahead is .Some(a) {
+        let lead: u64 = 2
+        if a.steps {
+            let (foot, t) = carried(a.phase, a.duty)
+            lead = foot
+            // A foot in the air counts with the ground it left until the body is past it.
+            let stood = [if a.air[0] >= 0.0 { f.grip[0].from } else { low[0] }, if a.air[1] >= 0.0 { f.grip[1].from } else { low[1] }]
+            if f.lead != lead { f.prior = stood[1 - lead] }
+            let now = if t > 0.5 { stood[lead] } else { low[lead] }
+            level = 0.5 * (1.0 - t) * (1.0 - t) * f.prior + (0.5 + t * (1.0 - t)) * now + 0.5 * t * t * low[1 - lead]
+            for s in 0..2u64 {
+                let p = wrap01(a.phase + s.to_f32() * 0.5) / a.duty
+                for (u, room) in [(0.0f32, a.room[0]), (0.5, a.room[1]), (1.0, a.room[2])] {
+                    if p >= 1.0 || u >= p { sag = std.f32.min(sag, room + others(u, a.duty) * (low[s] - low[1 - s])) }
+                }
+            }
+        }
+        // Falling into step or out of it changes what the height is made of.
+        if (f.lead < 2) != (lead < 2) && !f.fresh { f.seam += f.level - level }
+        f.lead = lead
+        f.seam = if f.fresh { 0.0 } else { f.seam * (-dt * 7.0).exp() }
+        f.level = level
+    } else {
+        level = std.f32.min(low[0] + above[0] * 0.6, low[1] + above[1] * 0.6).clamp(at.p.y - f.depth, at.p.y + 0.10)
+        if f.fresh {
+            f.level = level
+            f.climb = 0.0
+        }
+        glide(mut f.level, mut f.climb, level, 16.0, dt)
+    }
+    if f.fresh {
+        f.sag = sag
+        f.sagging = 0.0
+        f.give = 0.0
+        f.giving = 0.0
+    }
+    glide(mut f.sag, mut f.sagging, sag, if sag < f.sag { 11.0 } else { 6.0 }, dt)
 }

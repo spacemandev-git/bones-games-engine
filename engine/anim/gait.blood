@@ -73,8 +73,9 @@ pub fn Style.mix(a: Style, b: Style, t: f32) -> Style {
     pub period: f32
     /// Share of the cycle each foot spends on the ground: about 0.62 walking, 0.25 sprinting.
     pub duty: f32
-    /// 0 walking, 1 running, and how close to a flat-out sprint.
+    /// 0 walking, 1 running; how much of a full run that is, 0 an easy jog; and how close to a flat-out sprint.
     run: f32
+    haste: f32
     sprint: f32
     speed: f32
     /// 1 travelling forwards, -1 backwards.
@@ -84,6 +85,11 @@ pub fn Style.mix(a: Style, b: Style, t: f32) -> Style {
     rise_c: f32
     rise_s: f32
     k: f32
+    bank: f32
+    /// Middle of a stance, outward and forward of a standing foot; and how much longer than need be the leg is as the foot
+    /// lands, in the middle and as it leaves: metres.
+    home: math.Vec2
+    room: [f32; 3]
 }
 
 /// Where the body gets to after `t` seconds, x right and y forward of where and how it stood at 0.
@@ -102,8 +108,8 @@ fn ground_path(go: Move, p: math.Vec2, t: f32) -> math.Vec2 {
     math.Vec2 { x: dx * c + dy * s, y: dy * c - dx * s }
 }
 
-/// The way through the air, `w` 0..1, from where a planted foot was left behind to where it will land, leaving and
-/// arriving with the ground. `ease` 0..1 is how much of the ground's speed it keeps.
+/// The way through the air, `w` 0..1, from where a planted foot was left behind to where it will land. `ease` 0..1 is how
+/// much of the ground's speed it leaves and arrives with; less than 1 is a jolt at both ends.
 fn swing_path(go: Move, home: math.Vec2, w: f32, stance: f32, air: f32, ease: f32) -> math.Vec2 {
     let (a, b) = (ground_path(go, home, stance * 0.5), ground_path(go, home, -stance * 0.5))
     let e = 0.01 * stance
@@ -114,16 +120,21 @@ fn swing_path(go: Move, home: math.Vec2, w: f32, stance: f32, air: f32, ease: f3
     math.Vec2 { x: a.x * h0 + (a1.x - a.x) * k * h1 + b.x * h2 + (b.x - b1.x) * k * h3, y: a.y * h0 + (a1.y - a.y) * k * h1 + b.y * h2 + (b.y - b1.y) * k * h3 }
 }
 
+/// Lean into curves as far as the turn's sideways pull asks, radians to the right.
+fn Move.bank(go: Move) -> f32 { std.f32.atan(-go.forward * go.turn / 9.81).clamp(-0.5, 0.5) }
+/// How the heel peels off the ground over the end of a stance: slowly first.
+const PEEL: f32 = 1.55
 /// Plans a stride for a rig. Speeds outside a human's range still work but look strained.
-pub fn Stride.plan(r: Rig, go: Move) -> Stride { plan_as(r, go, running(r, go)) }
-/// How much of a run this speed calls for, 0 to 1.
+pub fn Stride.plan(r: Rig, go: Move) -> Stride { plan_as(r, go, running(r, go), 0.0, go.bank()) }
+/// How much of a run this speed calls for, 0 to 1. People change over at about 2.1 metres per second.
 fn running(r: Rig, go: Move) -> f32 {
     let k = r.hip_height / 0.93
     let v = std.f32.max(std.f32.hypot(go.forward, go.right) + go.turn.abs() * 0.12 * k, 0.25)
-    smooth(0.42, 0.62, v * v / (9.81 * 0.9 * k))
+    smooth(0.50, 0.66, v * v / (9.81 * 0.9 * k))
 }
-/// The same with the share of running given, for a body that is still changing over.
-fn plan_as(r: Rig, go: Move, run: f32) -> Stride {
+/// The same with the share of running given, for a body that is still changing over, on ground that rises by `slope` metres a metre ahead,
+/// leaning into its curve by `bank` radians.
+fn plan_as(r: Rig, go: Move, run: f32, slope: f32, bank: f32) -> Stride {
     let k = r.hip_height / 0.93
     let st = go.style
     let speed = std.f32.hypot(go.forward, go.right) + go.turn.abs() * 0.12 * k
@@ -131,60 +142,67 @@ fn plan_as(r: Rig, go: Move, run: f32) -> Stride {
     let l = 0.9 * k
     let v = std.f32.max(speed, 0.25)
     let froude = v * v / (9.81 * l)
-    let sideways = if speed > 0.01 { go.right.abs() / speed } else { 0.0 }
-    let back = if go.forward < 0.0 && speed > 0.01 { -go.forward / speed } else { 0.0 }
+    // Standing counts as facing ahead, and slow steps count by halves: turning round on the spot must not throw the feet about.
+    let way = smooth(0.0, 0.3, speed) / std.f32.max(speed, 0.001)
+    let (sideways, back) = (go.right.abs() * way, std.f32.max(-go.forward, 0.0) * way)
     let heavy = st.weight.pow(0.12)
-    let length = 2.42 * froude.pow(0.3) * l * st.stride * (1.0 - 0.45 * sideways) * (1.0 - 0.2 * back) * heavy
+    let haste = smooth(2.0, 4.0, v / k.sqrt())
+    // An easy jog has short, quick steps.
+    let length = 2.42 * froude.pow(0.3) * l * st.stride * (1.0 - 0.07 * run * (1.0 - haste)) * (1.0 - 0.45 * sideways) * (1.0 - 0.2 * back) * heavy
     let period = (length / v).clamp(0.38, 1.7)
     let sprint = smooth(4.0, 8.0, v / k.sqrt())
-    let duty = lerp(lerp(0.645, 0.60, smooth(0.05, 0.35, froude)) , lerp(0.38, 0.235, sprint), run)
-    let s = Stride { go, period, duty, run, sprint, speed, ahead: if speed > 0.01 { go.forward / speed } else { 1.0 }, base: 0.0, rise_c: 0.0, rise_s: 0.0, k }
-    s.ride(r)
+    let duty = lerp(lerp(0.645, 0.60, smooth(0.05, 0.35, froude)), lerp(lerp(0.42, 0.33, haste), 0.235, sprint), run)
+    let s = Stride { go, period, duty, run, haste, sprint, speed, ahead: lerp(1.0, go.forward / std.f32.max(speed, 0.001), smooth(0.0, 0.3, speed)), base: 0.0, rise_c: 0.0, rise_s: 0.0, k, bank, home: math.Vec2 { x: 0.0, y: 0.0 }, room: [0.0; 3] }
+    s.ride(r, slope)
     s
 }
-/// Chooses the hip height: as high as the legs reach at every moment, smoothed to the rhythm of the steps.
-fn Stride.ride(mut s: Stride, r: Rig) {
+/// Chooses the hip height: a smooth wave twice a stride, as high as the legs reach at every moment. Walking it is lowest while
+/// both feet stand and rises with speed as people do: 2.7 cm from lowest to highest at 0.7 m/s, 4.8 cm at 1.6 (Orendurff, 2004).
+fn Stride.ride(mut s: Stride, r: Rig, slope: f32) {
     let st = s.go.style
     let l1 = r.rest[r.of(SHIN).to_u64()].p.length()
     let l2 = r.rest[r.of(FOOT).to_u64()].p.length()
     let limit = (l1 + l2) * lerp(0.992, 0.986, s.run)
     let free: Vec<f32> = Vec.filled(24, 0.0f32)
-    let (mean, c2, s2) = (0.0f32, 0.0f32, 0.0f32)
     for i in 0..24u64 {
         let ph = i.to_f32() / 24.0
         let c = s.steps(ph)
-        let hips = ry(c.c[HIP_TURN]).mul(rz(-c.c[HIP_TILT])).mul(rx(-c.c[HIP_LEAN]))
         let top: f32 = 0.3
-        for side in 0..2u64 {
-            let sole = r.sole(side)
-            let at = r.at(r.rest, r.of(HIPS).to_u64()).p.add(v3(c.c[HIP_X], 0.0, -c.c[HIP_Z]).scale(s.k)).add(rot(hips, r.rest[r.of(THIGH + (side * 8).to_u32()).to_u64()].p))
-            let (goal, _, _) = ankle_for(sole, side, c, s.k)
-            let flat = std.f32.hypot(goal.x - at.x, goal.z - at.z)
-            let planted = wrap01(ph + side.to_f32() * 0.5) < s.duty + 0.03
-            if planted { top = std.f32.min(top, (goal.y + std.f32.max(limit * limit - flat * flat, 0.0).sqrt() - at.y) / s.k) }
-        }
+        for side in 0..2u64 { if wrap01(ph + side.to_f32() * 0.5) < s.duty + 0.03 { top = std.f32.min(top, s.top(r, c, side, limit, slope)) } }
         free[i] = top
-        let (sn, cs) = std.f32.sin_cos(ph * 2.0 * std.f32.TAU)
-        // In flight nothing limits the hips; the walking part of the plan ignores those moments.
-        mean += top / 24.0
-        c2 += top * cs / 12.0
-        s2 += top * sn / 12.0
     }
-    let amp = std.f32.hypot(c2, s2)
-    let keep = if amp > 1.0e-5 { std.f32.min(amp, 0.045) / amp * st.bounce * 0.9 } else { 0.0 }
+    let pace = std.f32.max(s.speed, 0.0) / s.k.sqrt()
+    let high = 0.5 * std.f32.min(0.030 * pace, 0.052) * st.bounce
+    let (ws, wc) = std.f32.sin_cos((s.duty - 0.55) * std.f32.TAU)
     // Running is a bounce: lowest in the middle of each step, with the rise a flight at 1 g asks for.
     let omega = 2.0 * std.f32.TAU / s.period
-    let air = std.f32.min(9.81 / (omega * omega) * lerp(1.15, 1.0, s.sprint), 0.055) * lerp(1.0, st.bounce, 0.6) / s.k
+    let air = std.f32.min(9.81 / (omega * omega), 0.0325) * lerp(1.0, st.bounce, 0.6) * lerp(0.6, 1.0, s.haste) / s.k
     let (sn, cs) = std.f32.sin_cos(s.duty * 0.5 * 2.0 * std.f32.TAU)
-    s.rise_c = lerp(c2 * keep, -air * cs, s.run)
-    s.rise_s = lerp(s2 * keep, -air * sn, s.run)
+    s.rise_c = lerp(-high * wc, -air * cs, s.run)
+    s.rise_s = lerp(-high * ws, -air * sn, s.run)
     let drop: f32 = 0.02
     for i in 0..24u64 {
         let (a, b) = std.f32.sin_cos(i.to_f32() / 24.0 * 2.0 * std.f32.TAU)
         drop = std.f32.min(drop, free[i] - s.rise_c * b - s.rise_s * a)
     }
-    let settle = 0.002 + 0.012 * s.run + 0.02 * s.sprint + 0.012 * (st.weight - 1.0)
+    let settle = 0.002 + 0.004 * s.run + 0.01 * s.sprint + 0.012 * (st.weight - 1.0)
     s.base = drop - settle - 0.36 * st.crouch
+    for i in 0..3u64 {
+        let ph = s.duty * 0.5 * i.to_f32()
+        let c = s.steps(ph)
+        let (a, b) = std.f32.sin_cos(ph * 2.0 * std.f32.TAU)
+        s.room[i] = (s.top(r, c, 0, limit, 0.0) - s.base - s.rise_c * b - s.rise_s * a) * s.k
+        if i == 1 { s.home = math.Vec2 { x: c.c[leg(0, FOOT_X)] * s.k, y: c.c[leg(0, FOOT_Z)] * s.k } }
+    }
+}
+/// How high the hips may be for one leg to reach its sole, stretched to `limit`, reference metres. Ground that rises by
+/// `slope` ahead has the front foot higher and the other lower.
+fn Stride.top(s: Stride, r: Rig, c: Controls, side: u64, limit: f32, slope: f32) -> f32 {
+    let hips = ry(c.c[HIP_TURN]).mul(rz(-c.c[HIP_TILT])).mul(rx(-c.c[HIP_LEAN]))
+    let at = r.at(r.rest, r.of(HIPS).to_u64()).p.add(v3(c.c[HIP_X], 0.0, -c.c[HIP_Z]).scale(s.k)).add(rot(hips, r.rest[r.of(THIGH + (side * 8).to_u32()).to_u64()].p))
+    let (goal, _, _) = ankle_for(r.sole(side), side, c, s.k)
+    let flat = std.f32.hypot(goal.x - at.x, goal.z - at.z)
+    (goal.y - goal.z * slope + std.f32.max(limit * limit - flat * flat, 0.0).sqrt() - at.y) / s.k
 }
 /// The path of one sole and everything the hips do except their height. `ph` is the left foot's phase: 0 as it lands.
 fn Stride.steps(s: Stride, ph: f32) -> Controls {
@@ -195,13 +213,13 @@ fn Stride.steps(s: Stride, ph: f32) -> Controls {
     let stance = s.duty * s.period
     let fore = std.f32.max(s.ahead, 0.0)
     let aft = std.f32.max(-s.ahead, 0.0)
-    let sideways = if v > 0.01 { s.go.right.abs() / v } else { 0.0 }
+    let sideways = s.go.right.abs() / std.f32.max(v, 0.001) * smooth(0.0, 0.3, v)
     // Steps fall closer to the middle line the faster the body goes.
     let narrow = lerp(lerp(-0.022, -0.045, s.run), -0.065, s.sprint) * (1.0 - sideways) + (st.width - 1.0) * 0.05 + 0.10 * sideways + 0.02 * (st.weight - 1.0)
-    let reach = lerp(-0.080 * fore * still, lerp(-0.045, -0.10, s.sprint), s.run)
-    let strike = (lerp(20.0, lerp(8.0, -8.0, s.sprint), s.run) * fore - 16.0 * aft) * still * (1.0 - 0.7 * sideways)
-    let push = (lerp(44.0, 58.0, s.run) * fore + 6.0 * aft + 22.0 * sideways) * still
-    let lift = (lerp(0.022 + 0.012 * v, lerp(0.15, 0.30, s.sprint), s.run) * lerp(1.0, 0.55, aft + sideways * 0.6) + st.lift) * smooth(0.0, 0.5, v + 0.2)
+    let reach = lerp(lerp(-0.105, -0.085, smooth(1.4, 2.0, v)) * still, lerp(-0.11, -0.13, s.sprint), s.run) * fore
+    let strike = (lerp(lerp(8.0, 20.0, smooth(0.3, 1.5, v)), lerp(8.0, -8.0, s.sprint), s.run) * fore - 16.0 * aft) * still * (1.0 - 0.7 * sideways)
+    let push = (lerp(lerp(40.0, 66.0, smooth(0.2, 1.6, v)), lerp(56.0, 70.0, s.haste), s.run) * fore + 6.0 * aft + 22.0 * sideways) * still
+    let lift = (lerp(0.022 + 0.012 * v, lerp(lerp(0.045, 0.15, s.haste), 0.30, s.sprint), s.run) * lerp(1.0, 0.55, aft + sideways * 0.6) + st.lift) * smooth(0.0, 0.5, v + 0.2)
     for side in 0..2u64 {
         let out: f32 = if side == 0 { -1.0 } else { 1.0 }
         let p = wrap01(ph + side.to_f32() * 0.5)
@@ -216,17 +234,21 @@ fn Stride.steps(s: Stride, ph: f32) -> Controls {
             yaw = -s.go.turn * (u - 0.5) * stance
             let land = lerp(0.16, 0.10, s.run)
             let off = lerp(0.52, 0.42, s.run)
-            roll = if u < land { -strike * (1.0 - smooth(0.0, land, u) ) } else if u > off { push * ((u - off) / (1.0 - off)).pow(1.55) } else { 0.0 }
+            roll = if u < land { -strike * (1.0 - smooth(0.0, land, u)) } else if u > off { push * ((u - off) / (1.0 - off)).pow(PEEL) } else { 0.0 }
         } else {
             let w = (p - s.duty) / (1.0 - s.duty)
-            pos = swing_path(s.go, home, w, stance, (1.0 - s.duty) * s.period, lerp(0.55, 0.35, s.run))
+            pos = swing_path(s.go, home, w, stance, (1.0 - s.duty) * s.period, lerp(1.0, 0.8, s.run))
             // Passing legs give each other room when crossing.
             pos.x += out * 0.03 * sideways * (w * std.f32.PI).sin() * s.k
             let peak = lerp(0.42, 0.40, s.run)
             up = lift * bump(w, peak)
             yaw = s.go.turn * stance * (smooth(0.0, 1.0, w) - 0.5)
-            let curl = lerp(8.0, lerp(28.0, 48.0, s.sprint), s.run) * fore * still
-            roll = lerp(push + curl * bump(w, 0.28), -strike, smooth(lerp(0.05, 0.22, s.run), lerp(0.72, 0.92, s.run), w))
+            let curl = lerp(8.0, lerp(lerp(10.0, 28.0, s.haste), 48.0, s.sprint), s.run) * fore * still
+            // The heel goes on rising as fast as it left the ground.
+            let rate = push * PEEL / (1.0 - lerp(0.52, 0.42, s.run)) * (1.0 - s.duty) / s.duty
+            let end = lerp(0.80, 0.94, s.run)
+            let t = std.f32.min(w / end, 1.0)
+            roll = lerp(push, -strike, smooth(0.0, 1.0, t)) + rate * end * t * (1.0 - t) * (1.0 - t) + curl * bump(w, 0.35)
         }
         c.c[leg(side, FOOT_X)] = out * (pos.x - sx) / s.k
         c.c[leg(side, FOOT_Y)] = up
@@ -240,11 +262,10 @@ fn Stride.steps(s: Stride, ph: f32) -> Controls {
     c.c[HIP_TURN] = -(lerp(4.5, 8.0, s.run) * fore - 3.0 * aft) * amount * turn
     c.c[HIP_TILT] = lerp(3.6, 4.5, s.run) * st.sway * amount * tilt
     c.c[HIP_X] = -lerp(0.024, 0.012, s.run) * st.sway * (0.4 + 0.6 * amount) * over * (0.5 + 0.5 * st.width)
-    c.c[HIP_LEAN] = lerp(2.0 * amount, lerp(9.0, 14.0, s.sprint), s.run) * (fore - aft * 0.8) + 16.0 * st.crouch
-    // Lean into curves as far as the turn's sideways pull asks, feet staying outside.
-    let bank = std.f32.atan(-s.go.forward * s.go.turn / 9.81).clamp(-0.5, 0.5)
-    c.c[HIP_TILT] = c.c[HIP_TILT] + bank * 57.29578 * 0.6
-    c.c[HIP_X] = c.c[HIP_X] + bank.sin() * 0.55
+    c.c[HIP_LEAN] = lerp(2.0 * amount, lerp(lerp(4.0, 9.0, s.haste), 14.0, s.sprint), s.run) * (fore - aft * 0.8) + 16.0 * st.crouch
+    // Leaning into a curve, the feet stay outside.
+    c.c[HIP_TILT] = c.c[HIP_TILT] + s.bank * 57.29578 * 0.6
+    c.c[HIP_X] = c.c[HIP_X] + s.bank.sin() * 0.55
     c
 }
 fn wave(ph: f32, at: f32) -> f32 { ((ph - at) * std.f32.TAU).cos() }
@@ -265,7 +286,7 @@ pub fn Stride.pose(s: Stride, ph: f32) -> Controls {
     let fore = std.f32.max(s.ahead, 0.0)
     let facing = lerp(0.45, 1.0, fore)
     // The chest turns against the hips, a moment later.
-    let chest = lerp(5.0, lerp(11.0, 15.0, s.sprint), s.run) * amount * facing * wave(ph, 0.03) * std.f32.min(st.swing, 1.3)
+    let chest = lerp(5.0, lerp(lerp(7.0, 11.0, s.haste), 15.0, s.sprint), s.run) * amount * facing * wave(ph, 0.03) * std.f32.min(st.swing, 1.3)
     c.c[SPINE_TURN] = chest - c.c[HIP_TURN]
     c.c[SPINE_TILT] = -c.c[HIP_TILT] * 0.85
     // The back gives a little as each foot takes the load.
@@ -279,11 +300,11 @@ pub fn Stride.pose(s: Stride, ph: f32) -> Controls {
         // Each arm swings against the leg on its own side; the forearm follows a little later.
         let (up, late) = (-wave(p, 0.02), -wave(p, 0.09))
         let walk = std.f32.min(8.0 + 10.0 * s.speed, 27.0)
-        let swing = lerp(walk, lerp(33.0, 52.0, s.sprint), s.run) * amount * facing * lerp(st.swing, 1.0, s.run * 0.5)
+        let swing = lerp(walk, lerp(lerp(26.0, 33.0, s.haste), 52.0, s.sprint), s.run) * amount * facing * lerp(st.swing, 1.0, s.run * 0.5)
         c.c[arm(side, ARM_FWD)] = lerp(-4.0, lerp(-9.0, -4.0, s.sprint), s.run) + swing * up - st.slump * 0.5
         c.c[arm(side, ARM_OUT)] = lerp(7.0, 11.0, s.run) + st.open + 5.0 * st.crouch + lerp(1.0, -3.0, s.run) * up * amount
         c.c[arm(side, ARM_ROLL)] = lerp(14.0, 26.0 + 10.0 * up, s.run)
-        c.c[arm(side, ELBOW)] = std.f32.min(lerp(13.0 + (9.0 + 7.0 * std.f32.max(late, 0.0) + 5.0 * late) * amount, lerp(82.0 + 12.0 * late, 86.0 + 22.0 * late, s.sprint), s.run) + st.elbow * (1.0 - 0.7 * s.run) + 20.0 * st.crouch, 135.0)
+        c.c[arm(side, ELBOW)] = std.f32.min(lerp(13.0 + (9.0 + 1.75 * (1.0 + late) * (1.0 + late) + 5.0 * late) * amount, lerp(lerp(50.0, 82.0, s.haste) + 12.0 * late, 86.0 + 22.0 * late, s.sprint), s.run) + st.elbow * (1.0 - 0.7 * s.run) + 20.0 * st.crouch, 135.0)
         c.c[arm(side, FORE_ROLL)] = 8.0 + 12.0 * s.run
         c.c[arm(side, WRIST_SIDE)] = 4.0 * late * amount
         c.c[arm(side, REACH)] = lerp(3.0, 7.0, s.run) * up * amount
