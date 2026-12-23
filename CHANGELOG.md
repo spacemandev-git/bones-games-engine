@@ -113,6 +113,8 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ### Fixed
 - `kit`: `Level.reset` puts people and doors back too, so a new round goes like the first.
+- `games/show_neon`: in a small window the rain was dark dashes; now it is light at every size.
+- `kit`: the roofs of a level's houses are solid. Balls and heroes fell through them, and the camera went inside under the eaves.
 - `terrain`: tiles change their level of detail without a visible jump, steep slopes show no saw teeth, and far mountains keep their shadows.
 - `foliage`: distant trees no longer flash or get holes when they turn into images, and their shadows fade instead of jumping.
 - `vgeo`: no cracks where simplified vertices left the packing grid.

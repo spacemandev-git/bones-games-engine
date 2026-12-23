@@ -7,7 +7,7 @@ const AROUND: u64 = 3
 const CALM: u64 = 4
 
 /// How much the motion changed, `j - AROUND` frames after the action did, summed over many changes.
-pub struct Onset { pub sum: Vec<f64>, pub n: u64 = 0 }
+pub struct Onset { pub sum: Vec<f64>, pub n: u64 = 0, all: Vec<f64> = [], links: Vec<Link> = [] }
 pub fn Onset.new() -> Onset { Onset { sum: Vec.filled(AROUND * 2 + 1, 0.0f64) } }
 
 /// Where the player and the camera are, as numbers of about the same weight: metres, and metres at the end of a 3 m stick for turns.
@@ -33,6 +33,8 @@ fn same(a: [f32], b: [f32]) -> bool {
 }
 pub fn Onset.look(mut o: Onset, m: [Moment]) {
     if m.len() < CALM + AROUND * 2 + 4 { return }
+    for j in 1..m.len() - 1 { o.all.push(jolt(m, j)) }
+    o.join(m)
     let k = CALM + AROUND
     while k + AROUND + 2 < m.len() {
         let calm = true
@@ -51,22 +53,115 @@ pub fn Onset.look(mut o: Onset, m: [Moment]) {
         k += 1
     }
 }
-fn level(x: f64, calm: f64, peak: f64) -> f64 { (x - calm) / (peak - calm) }
-/// What is wrong with the moment at which actions take effect, "" when nothing is, or none when there were too few changes to tell.
+/// Things here always jolt a little, as a car on gravel does under a camera that follows: one jolt more tells nothing.
+pub fn Onset.restless(o: Onset) -> bool {
+    if o.all.is_empty() { return false }
+    let v = o.all.clone()
+    v.sort_by_key({ x => x.to_bits() })
+    v[v.len() / 2] > v[v.len() * 9 / 10] * 0.1
+}
+/// What is wrong with the moment at which actions take effect, "" when nothing is, or none when it cannot be told: too few changes, a motion that never rests, or controls that all answer slowly.
 pub fn Onset.verdict(o: Onset) -> Option<str> {
     if o.n < 12 { return .None }
+    // Pairs of a control and a movement, by the frame in which the one begins to change the other: all, and those where all of the change comes at once.
+    let soft: Vec<u64> = Vec.filled(LAGS, 0u64)
+    let crisp: Vec<u64> = Vec.filled(LAGS, 0u64)
+    let hint = false
+    for l in o.links { if l.changes >= 12 {
+        let t = [l.sure(j) for j in 0..LAGS]
+        hint = hint || t.any({ x => x.abs() > 4.0 })
+        if begins(t) is .Some((at, whole)) {
+            soft[at] += 1
+            if whole { crisp[at] += 1 }
+        }
+    } }
+    // What answers at once tells it best; a car builds up its turn, and a ship begins to turn after two frames.
+    let sharp = crisp.any({ n => n > 0 })
+    let votes = if sharp { crisp } else { soft }
+    let most: u64 = 0
+    for k in 1..LAGS { if votes[k] > votes[most] { most = k } }
+    if votes[most] > 0 {
+        if most == 0 { return .Some("the picture moves before the action that moves it: actions are written a frame too late, or pictures too early (${o.n} changes looked at)") }
+        if votes[1] == votes[most] || !sharp && votes[1] > 0 { return .Some("") }
+        if sharp { return .Some("an action takes effect ${most - 1} frame${if most == 2 { "" } else { "s" }} later than it should (${o.n} changes looked at)") }
+        return .None
+    }
+    if hint || o.restless() { return .None }
     let v = [x / o.n.to_f64() for x in o.sum]
     let calm = (v[0] + v[1]) * 0.5
     let peak: f64 = 0.0
     for x in v { peak = peak.max(x) }
     if peak < calm * 1.5 + 0.02 { return .Some("the motion does not change when the action does (${o.n} changes looked at)") }
-    if level(v[AROUND - 1], calm, peak) > 0.3 { return .Some("the picture moves before the action that moves it: actions are written a frame too late, or pictures too early (${o.n} changes looked at)") }
-    if level(v[AROUND], calm, peak) < 0.12 {
-        let late: u64 = 1
-        while AROUND + late + 1 < v.len() && level(v[AROUND + late], calm, peak) < 0.3 { late += 1 }
-        return .Some("an action takes effect $late frame${if late == 1 { "" } else { "s" }} later than it should (${o.n} changes looked at)")
+    .None
+}
+
+/// Frames in which an effect is looked for: the one before the action, its own, and two after.
+const LAGS: u64 = 4
+const MOVES: u64 = 6
+/// Numbers of a row: 1, the movement in the three frames before, the control in the two before, the control now, the movement now.
+const ROW: u64 = 8
+/// One control and one movement: the sums of products of the rows, for each lag.
+struct Link { control: u64, changes: u64 = 0, n: u64 = 0, sums: Vec<f64> }
+/// What moves from each frame to the next: the player forward, sideways and up as the camera looks, the player's turn, the camera's turn and nod.
+fn moves(m: [Moment]) -> Vec<[f64; 6]> {
+    let out: Vec<[f64; 6]> = []
+    for k in 0..m.len() - 1 {
+        let (f, g) = (m[k].rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0)), m[k + 1].rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0)))
+        let (p, q) = (m[k].player ?? [m[k].pos.x, m[k].pos.y, m[k].pos.z, 0.0], m[k + 1].player ?? [m[k + 1].pos.x, m[k + 1].pos.y, m[k + 1].pos.z, 0.0])
+        let (x, z) = (q[0] - p[0], q[2] - p[2])
+        let flat = std.f32.max((f.x * f.x + f.z * f.z).sqrt(), 0.001)
+        out.push([((x * f.x + z * f.z) / flat).to_f64(), ((z * f.x - x * f.z) / flat).to_f64(), (q[1] - p[1]).to_f64(), turned(q[3] - p[3]), turned(g.x.atan2(g.z) - f.x.atan2(f.z)), (g.y - f.y).to_f64()])
     }
-    .Some("")
+    out
+}
+fn turned(a: f32) -> f64 { a.sin().atan2(a.cos()).to_f64() }
+fn said(m: Moment, c: u64) -> f64 { if c < m.action.len() { m.action[c].to_f64() } else { 0.0 } }
+fn Onset.join(mut o: Onset, m: [Moment]) {
+    let y = moves(m)
+    let controls = m[0].action.len()
+    while o.links.len() < controls * MOVES { o.links.push(Link { control: o.links.len() / MOVES, sums: Vec.filled(LAGS * ROW * ROW, 0.0f64) }) }
+    let at: u64 = 0
+    for l in mut o.links {
+        let s = at % MOVES
+        at += 1
+        for k in 5..m.len() - LAGS {
+            let u = [said(m[k - 1], l.control), said(m[k - 2], l.control), said(m[k], l.control)]
+            if (u[2] - u[0]).abs() > 0.02 { l.changes += 1 }
+            l.n += 1
+            for j in 0..LAGS {
+                let t = k + j - 1
+                let row = [1.0f64, y[t - 1][s], y[t - 2][s], y[t - 3][s], u[0], u[1], u[2], y[t][s]]
+                for a in 0..ROW { for b in a..ROW { l.sums[(j * ROW + a) * ROW + b] += row[a] * row[b] } }
+            }
+        }
+    }
+}
+/// How surely the control changes the movement at this lag, in standard errors and with its sign, beyond what the movement before and the control before
+/// already tell. So a player who steers against a turn is not taken for the cause of the turn.
+fn Link.sure(l: Link, lag: u64) -> f64 {
+    let a = [ if i % ROW >= i / ROW { l.sums[lag * ROW * ROW + i] } else { l.sums[lag * ROW * ROW + (i % ROW) * ROW + i / ROW] } for i in 0..ROW * ROW]
+    let first = [a[i * ROW + i] for i in 0..ROW]
+    for p in 0..ROW - 2 {
+        let d = a[p * ROW + p]
+        if d <= first[p] * 1e-9 { continue }
+        for i in p + 1..ROW {
+            let f = a[i * ROW + p] / d
+            for j in p..ROW { a[i * ROW + j] -= f * a[p * ROW + j] }
+        }
+    }
+    let (u, both, y) = (a[(ROW - 2) * ROW + ROW - 2], a[(ROW - 2) * ROW + ROW - 1], a[ROW * ROW - 1])
+    if l.n <= ROW || u <= first[ROW - 2] * 1e-9 || y <= first[ROW - 1] * 1e-9 { return 0.0 }
+    let left = (y - both * both / u).max(y * 1e-9)
+    both / (u * left / (l.n - ROW + 1).to_f64()).sqrt()
+}
+/// The first lag at which the control moves it the way it does in the end, and whether all of it comes at once; none when it hardly moves it.
+fn begins(t: [f64]) -> Option<(u64, bool)> {
+    let most: u64 = 0
+    for j in 1..LAGS { if t[j].abs() > t[most].abs() { most = j } }
+    if t[most].abs() < 8.0 { return .None }
+    for j in 0..most { if t[j] * t[most].signum() > (t[most].abs() * 0.2).max(6.0) { return .Some((j, false)) } }
+    let (before, after) = (if most == 0 { 0.0f64 } else { t[most - 1].abs() }, if most + 1 == LAGS { t[most].abs() } else { t[most + 1].abs() })
+    .Some((most, t[most].abs() > 12.0 && before < t[most].abs() * 0.15 && after < t[most].abs() * 0.5))
 }
 
 fn idle(m: Moment) -> bool { !m.action.any({ x => x.abs() > 0.001 }) }
