@@ -210,6 +210,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `cast`: the fox has a muzzle's mouth, back to below the eye, and a nose with nostrils; its tail swings from side to side with its steps; eyelids close behind the corner of the eye, so no white shows from the side.
 - `cast`: bodies that kneel, fall, lie and get up rest on the ground with their own thickness, also a giant's; backs, hands and feet no longer sink into it, and it may be uneven.
 - `cast`: in moves too the arms keep clear of the body, its coat and its skirt: broad people sit, crouch, bow and pick up with their hands beside or on their thighs, not in them. `sit_down` stays seated until the next move; play `stand_up` or call `stop`.
+- `anim`, `cast`: feet roll over the joint of the toes, which stay where they are and no longer dip a centimetre into the floor. Who lies face down rests on instep, toes and hands, whatever the shoes; hands rest on a hip only where nothing hangs, and before a quiver or a pouch.
 - `cast`: one move goes over into the next from the pose it finds: who gets up starts from the ground, not from standing, and arms no longer flip through the body.
 - `cast`: run, stop, turn and curves with less knee: legs swing low as people's do, feet land where they stay, and heavy bodies walk upright.
 - `town`: where a wing meets a higher house, its eaves no longer hang through the ceiling of the room behind the wall.

@@ -17,7 +17,12 @@ pub struct Shell {
     pub cuff: f32 = 0.04
     /// From the wrist to the finger tips.
     pub long: f32 = 0.17
+    /// The points of each shoe that lie furthest out, all round as seen from the side: `EDGE` that go with the foot, then as many of the toes.
+    pub shoe: [Vec<math.Vec3>; 2] = [[], []]
 }
+const EDGE: u64 = 8
+/// How far a point lies out in one of these directions.
+fn outward(p: math.Vec3, i: u64) -> f32 { p.y * deg(i.to_f32() * 45.0).cos() + p.z * deg(i.to_f32() * 45.0).sin() }
 /// Joints that hang from one of `roots`, by the start of their names.
 fn hanging(r: Rig, roots: [str]) -> Vec<bool> {
     let on: Vec<bool> = []
@@ -36,6 +41,7 @@ pub fn Shell.of(r: Rig, meshes: [geo.Mesh], loose: [str]) -> Shell {
     let names: Vec<str> = loose.to_vec()
     for role in [CLAVICLE, CLAVICLE + RIGHT, ARM, ARM + RIGHT, NECK, HEAD] { if r.of(role) >= 0 { names.push(r.names[r.of(role).to_u64()].clone()) } }
     let off = hanging(r, names)
+    s.shod(r, meshes)
     let (fore, hand) = ((0.0f32, 0.0f32), (0.0f32, 0.0f32))
     let cuff: f32 = 0.0
     let ends: [(math.Vec3, math.Vec3); 2] = [(r.world[r.of(FORE).to_u64()].p, r.world[r.of(HAND).to_u64()].p), (r.world[r.of(FORE + RIGHT).to_u64()].p, r.world[r.of(HAND + RIGHT).to_u64()].p)]
@@ -79,6 +85,28 @@ pub fn Shell.of(r: Rig, meshes: [geo.Mesh], loose: [str]) -> Shell {
     s.long = if long > 0.0 { std.f32.min(long + 0.025 * k, 0.34 * k) } else { 0.19 * k }
     if hand.1 > 0.0 { s.hand = std.f32.min(hand.0 / hand.1, 0.05 * k) }
     s
+}
+/// Measures the shoes anew, on finer meshes than the rest needs: coarse ones are flatter.
+pub fn Shell.shod(mut s: Shell, r: Rig, meshes: [geo.Mesh]) {
+    if !r.is_humanoid() { return }
+    s.shoe = [[], []]
+    for side in 0..2u64 { for role in [FOOT, TOE] {
+        let j = r.of(role + side.to_u32() * RIGHT)
+        for _i in 0..EDGE { s.shoe[side].push(if j >= 0 { r.world[j.to_u64()].p } else { r.sole(side).ball }) }
+    } }
+    for m in meshes {
+        if m.joints.len() < m.vertex_count() * 4 { continue }
+        for v in 0..m.vertex_count() {
+            // The joint with the largest share does not always come first.
+            let best: u64 = 0
+            for w in 1..4u64 { if m.weights[v * 4 + w] > m.weights[v * 4 + best] { best = w } }
+            let job = r.job[m.joints[v * 4 + best].to_u64()]
+            for side in 0..2u64 { for e in 0..2u64 { if job == ((if e == 0 { FOOT } else { TOE }) + side.to_u32() * RIGHT).to_i32() {
+                let p = m.at(v)
+                for i in 0..EDGE { if outward(p, i) > outward(s.shoe[side][e * EDGE + i], i) { s.shoe[side][e * EDGE + i] = p } }
+            } } }
+        }
+    }
 }
 /// How far the body reaches from its axis at height `y` in the direction of `x`, `z`, in the rest pose.
 pub fn Shell.at(s: Shell, x: f32, y: f32, z: f32) -> f32 {
@@ -187,8 +215,8 @@ pub fn Shell.rest_on(s: Shell, r: Rig, mut pose: [Xf], mut world: [Xf], share: f
             let turned = world[tip].mul(r.world[tip].inverse())
             let toe = r.of(TOE + side.to_u32() * RIGHT)
             let front = if toe >= 0 { world[toe.to_u64()].mul(r.world[toe.to_u64()].inverse()) } else { turned }
-            let long = sole.heel.z - sole.ball.z
-            for p in [turned.point(sole.heel), turned.point(sole.ball), front.point(sole.ball.add(v3(0.0, 0.0, -0.40 * long)))] { hang = std.f32.max(hang, now.y - p.y) }
+            hang = std.f32.max(now.y - turned.point(sole.heel).y, now.y - turned.point(sole.ball).y)
+            for q in 0..s.shoe[side].len() { hang = std.f32.max(hang, now.y - (if q < EDGE { turned } else { front }).point(s.shoe[side][q]).y) }
         }
         let over = above(at, goal, ground) - hang
         goal.y += soft_plus(-over, 0.004 * k) * much
