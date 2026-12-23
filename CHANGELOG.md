@@ -51,7 +51,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ## [0.1.0] - 2026-12-22
 
-The first public version. Needs the Blood compiler 0.0.19.
+The first complete version, kept private: 0.2.0 is the first public one. Needs the Blood compiler 0.0.19.
 
 ### Added
 - 35 engine packages in Blood: rendering and light, worlds, physics and vehicles, animation and characters, gameplay, effects and fluids, sound, interface and 2D, 3D models from text, multiplayer, films, assets. The [README](README.md#features) lists them.
