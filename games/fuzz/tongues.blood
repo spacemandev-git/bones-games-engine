@@ -1,0 +1,93 @@
+namespace fuzz
+
+// What strangers write into a chat, through everything between the bytes and the placed glyphs.
+
+const LINES: [str; 3] = ["lines/text", "lines/layout", "lines/face"]
+const CHAT: [str; 8] = [
+    "Good evening, and-or 1,234.5 (well-known) /help \u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f466}\u{1f1e9}\u{1f1ea}",
+    "مرحبا! أنا جاهز (level 7)، نبدأ في 5 دقائق؟\nثم نكمل", "ערב טוב Anna, נתראה ב־Level 7!", "नमस्ते दोस्तों, मैं आ रहा हूँ", "สวัสดีตอนเย็น ยินดีต้อนรับ ສະບາຍດີ ខ្មែរ မြန်မာ",
+    "「了解です。」すぐ行きます！ 한국어 안녕하세요", "z\u{301}\u{316}\u{33f}\u{31b}\u{489}\u{301}\u{316}\u{33f}a", "abc\u{202e}def\u{2067}ghi\u{2069}\u{202c}\u{2066}jkl\u{200f}\u{200b}\u{ad}\u{2028}x",
+]
+fn lines_samples(name: str) -> (bool, Vec<Vec<u8>>) {
+    if name == "lines/face" { return letters_samples("letters/face") }
+    (true, [std.bytes.of_str(c) for c in CHAT])
+}
+fn lines_call(name: str, b: [u8]) -> str {
+    let k = 0u64
+    for x in b { k = (k * 31 + x.to_u64()) % 1000003 }
+    if name == "lines/face" {
+        let f = ui.Fonts.new()
+        let own = b.to_vec()
+        match f.add("stranger", move own) {
+            .Ok(_) => {}
+            .Err(e) => { return told(e) }
+        }
+        for w in WRITING {
+            let bad = laid_well(mut f, w.1, k)
+            if !bad.is_empty() { return bad }
+        }
+        return ""
+    }
+    let text = std.text.from_utf8_lossy(b)
+    if name == "lines/layout" {
+        let f = ui.Fonts.new()
+        let faces = [letters.LATIN, letters.ARABIC, letters.HEBREW, letters.DEVANAGARI, letters.THAI, letters.KHMER, letters.MYANMAR, letters.JAVANESE]
+        let _ = f.add("sample", letters.sample(faces[k % 8]))
+        return laid_well(mut f, text, k)
+    }
+    let t = lines.Tables.new()
+    let x = lines.Text.of(text)
+    let n = x.cps.len()
+    if x.at.len() != n + 1 || x.at[n] != text.len() { return "${x.at.len()} places for $n letters" }
+    let level = lines.levels(t, x.cps, if k % 3 == 0 { .Ltr } else if k % 3 == 1 { .Rtl } else { .Auto })
+    if level.level.len() != n { return "${level.level.len()} levels for $n letters" }
+    for l in level.level { if l > 126 { return "a level of $l" } }
+    // Every letter stands in one piece of the line.
+    let seen: Vec<u8> = Vec.filled(n, 0u8)
+    for p in level.pieces(0, n) {
+        if p.from >= p.to || p.to > n { return "a piece from ${p.from} to ${p.to} of $n" }
+        for i in p.from..p.to { seen[i] += 1 }
+    }
+    for i in 0..n { if seen[i] != 1 { return "letter $i is in ${seen[i]} pieces" } }
+    let at: u64 = 0
+    for r in lines.scripts(t, x.cps) {
+        if r.from != at || r.to <= r.from { return "runs do not follow each other at $at" }
+        at = r.to
+    }
+    if at != n { return "runs end at $at of $n" }
+    let begins = lines.clusters(t, x.cps)
+    let stops = lines.breaks(t, x.cps, k % 2 == 0)
+    if begins.len() != n || stops.len() != n { return "${begins.len()} clusters and ${stops.len()} breaks for $n letters" }
+    if n > 0 && (!begins[0] || stops[0] != .No) { return "the first letter begins no cluster, or a line may end before it" }
+    // Walking through the text by clusters meets every one and comes to an end, both ways.
+    let count: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        let to = lines.next_cluster(t, text, i)
+        if to <= i || text.floor_char_boundary(to) != to { return "after byte $i comes $to" }
+        i = to
+        count += 1
+    }
+    while i > 0 {
+        let to = lines.last_cluster(t, text, i)
+        if to >= i || text.floor_char_boundary(to) != to { return "before byte $i comes $to" }
+        i = to
+    }
+    if count != lines.count_clusters(t, text) { return "$count clusters by walking, ${lines.count_clusters(t, text)} by counting" }
+    ""
+}
+/// "" when every glyph can be drawn, none is far too many, and a caret finds a place at every byte.
+fn laid_well(mut f: ui.Fonts, text: str, k: u64) -> str {
+    let width: f32 = [0.0f32, 300.0, 20.0, -150.0, -1.0][k % 5]
+    f.rtl = k % 2 == 1
+    let l = f.arrange(text, ui.TextStyle { size: 20.0, font: (k % 4).to_u32(), upper: k % 7 == 0 }, width, if k % 3 == 0 { .Some(ui.Markup {}) } else { .None })
+    if l.glyphs.len() > text.len() * 40 + 64 { return "${l.glyphs.len()} glyphs for ${text.len()} bytes" }
+    for g in l.glyphs { if !(g.x.abs() < 1.0e7 && g.y.abs() < 1.0e7) { return "a glyph at ${g.x}, ${g.y}" } }
+    if !(l.w >= 0.0 && l.w < 1.0e7 && l.h > 0.0 && l.h < 1.0e7) { return "a text of ${l.w} by ${l.h}" }
+    if width < -100.0 && l.w > -width + 1.0 { return "cut to ${-width}, it is ${l.w} wide" }
+    for p in l.spots { if p.from >= p.to || p.to > text.len() || text.floor_char_boundary(p.from) != p.from { return "a cluster from ${p.from} to ${p.to} of ${text.len()}" } }
+    let at = l.at(37.0, 5.0)
+    if at > text.len() || text.floor_char_boundary(at) != at { return "a click lands at byte $at" }
+    let c = l.caret(at, l.rtl)
+    if c.0.abs() < 1.0e7 { "" } else { "a caret at ${c.0}" }
+}
