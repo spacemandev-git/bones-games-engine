@@ -17,7 +17,7 @@ Every game builds natively and for the browser (WebGPU) from the same source. It
 | ![The coast of a planet from orbit](site/img/planet.webp) | ![A scanned floor plan and the house built from it](site/img/plan.webp) | ![A motor boat on its way to an island](site/img/kind-boat.webp) |
 | `globe`: from orbit to the ground | `floorplan`: a drawing becomes a house | `tools/bones new my_game --kind boat` |
 
-[![The trailer: the word BONES built from bones before a forest, somebody walking a dog in front. Opens on YouTube](site/img/trailer.webp)](https://www.youtube.com/watch?v=WSfxiplNreo)
+[![The trailer: the word BONES built from bones before a forest, somebody walking a dog in front. Opens on YouTube](docs/trailer.webp)](https://www.youtube.com/watch?v=WSfxiplNreo)
 
 The trailer, two minutes, on YouTube.
 
