@@ -60,6 +60,9 @@ struct Slot {
 pub struct Store {
     pub desc: StoreDesc
     slots: Vec<Slot> = []
+    spare_slots: Vec<u64> = []
+    /// A release or a completed list may have left a cycle with no external owner.
+    check_lists: bool = false
     by_name: Map<str, u32> = Map.new()
     pack: Vec<Pack> = []
     pack_ticket: u32 = 0
@@ -70,8 +73,14 @@ pub struct Store {
     /// Bytes of every asset in memory.
     pub used: u64 = 0
 }
+fn StoreDesc.start(d: StoreDesc, name: str) -> u32 needs { rhi.Plat } {
+    if d.anywhere { rhi.Plat.file_start(name) } else { rhi.Plat.asset_start(name) }
+}
+fn StoreDesc.stamp(d: StoreDesc, name: str) -> f64 needs { rhi.Plat } {
+    if d.anywhere { rhi.Plat.file_time(name) } else { rhi.Plat.asset_time(name) }
+}
 pub fn Store.new(move d: StoreDesc) -> Store needs { rhi.Plat } {
-    let t = if d.pack.is_empty() { 0 } else { rhi.Plat.file_start(d.pack) }
+    let t = if d.pack.is_empty() { 0 } else { d.start(d.pack) }
     Store { pack_known: d.pack.is_empty(), pack_ticket: t, desc: move d }
 }
 /// Starts loading `name`, a path below the assets folder, or shares it when it is already there. The kind follows
@@ -87,8 +96,7 @@ fn Store.open(mut s: Store, name: str, part: bool) -> Handle {
         s.slots[i].used = s.frame
         return Handle { id: id + 1, turn: s.slots[i].turn }
     }
-    let at = s.slots.len()
-    for i in 0..s.slots.len() { if s.slots[i].name.is_empty() && at == s.slots.len() { at = i } }
+    let at = s.spare_slots.pop() ?? s.slots.len()
     if at == s.slots.len() { s.slots.push(Slot {}) }
     let turn = s.slots[at].turn + 1
     s.slots[at] = Slot { name: path.clone(), key: key.clone(), kind: if part { .Bytes } else { Kind.of(path) }, turn, refs: 1, used: s.frame }
@@ -108,6 +116,7 @@ pub fn Store.retain(mut s: Store, h: Handle) { if s.at(h) is .Some(i) { s.slots[
 pub fn Store.release(mut s: Store, h: Handle) {
     if s.at(h) is .Some(i) && s.slots[i].refs > 0 {
         s.slots[i].refs -= 1
+        if s.slots[i].kind == Kind.List { s.check_lists = true }
         s.slots[i].used = s.frame
     }
 }
@@ -169,7 +178,11 @@ pub fn Store.tick(mut s: Store) -> bool needs { rhi.Plat } {
             if s.slots[i].phase == Phase.Read { s.receive(i) }
             if s.slots[i].phase == Phase.Parts && rhi.Plat.now_ms() - start < s.desc.slice_ms && s.gather(i) {
                 s.finish(i)
+            }
+            // Pack and file reads can fail before the decode phase.
+            if s.slots[i].phase == Phase.Done {
                 changed = true
+                if s.slots[i].kind == Kind.List { s.check_lists = true }
             }
         }
         i += 1
@@ -213,11 +226,11 @@ fn Store.fetch(mut s: Store, i: u64) needs { rhi.Plat } {
         s.slots[i].phase = .Parts
         return
     }
-    let t = rhi.Plat.file_start(name)
+    let t = s.desc.start(name)
     if t == 0 { return }
     s.slots[i].packed = false
     s.slots[i].ticket = t
-    s.slots[i].watch = [Watch { path: name.clone(), time: rhi.Plat.file_time(name) }]
+    s.slots[i].watch = [Watch { path: name.clone(), time: s.desc.stamp(name) }]
     s.slots[i].phase = .Read
     s.reading += 1
 }
@@ -300,7 +313,7 @@ fn Store.ask(mut s: Store, i: u64, want: [str]) needs { rhi.Plat } {
         let h = s.open(if whole && !folder.is_empty() { std.path.join(folder, w) } else { w.clone() }, whole)
         if s.at(h) is .Some(k) {
             // A part someone else holds may be older than the file on disk.
-            for q in s.slots[k].watch { if s.slots[k].phase == Phase.Done && rhi.Plat.file_time(q.path) != q.time { s.slots[k].phase = .Wait } }
+            for q in s.slots[k].watch { if s.slots[k].phase == Phase.Done && s.desc.stamp(q.path) != q.time { s.slots[k].phase = .Wait } }
         }
         s.slots[i].parts.push(Part { name: w.clone(), handle: h })
     }
@@ -361,7 +374,7 @@ fn Store.let_go(mut s: Store, i: u64) needs { rhi.Plat } {
     for p in parts {
         if s.at(p.handle) is .Some(k) {
             let path = s.slots[k].name.clone()
-            s.slots[i].watch.push(Watch { path: path.clone(), time: rhi.Plat.file_time(path) })
+            s.slots[i].watch.push(Watch { path: path.clone(), time: s.desc.stamp(path) })
             // Not worth keeping: the model holds the decoded form.
             if s.slots[k].refs == 1 { s.drop_slot(k) } else { s.release(p.handle) }
         }
@@ -372,6 +385,7 @@ fn Store.drop_slot(mut s: Store, i: u64) {
     s.used -= s.slots[i].size
     let turn = s.slots[i].turn + 1
     s.slots[i] = Slot { turn, phase: .Done }
+    s.spare_slots.push(i)
 }
 /// Looks at one asset's files per tick, so watching costs the same however much is loaded.
 fn Store.look_for_changes(mut s: Store) needs { rhi.Plat } {
@@ -380,7 +394,7 @@ fn Store.look_for_changes(mut s: Store) needs { rhi.Plat } {
         let i = s.next_watch
         if s.slots[i].watch.len() == 0 || s.slots[i].phase != Phase.Done { continue }
         for w in s.slots[i].watch {
-            let t = rhi.Plat.file_time(w.path)
+            let t = s.desc.stamp(w.path)
             if t >= 0.0 && t != w.time {
                 s.release_parts(i)
                 s.slots[i].phase = .Wait
@@ -393,6 +407,29 @@ fn Store.look_for_changes(mut s: Store) needs { rhi.Plat } {
 fn Store.release_parts(mut s: Store, i: u64) {
     let parts = std.mem.take(mut s.slots[i].parts)
     for p in parts { s.release(p.handle) }
+}
+/// Count only references from callers. From those roots and pending loads, follow the lists.
+/// Run only under pressure when ordinary eviction has no candidate left.
+fn Store.drop_cycles(mut s: Store) {
+    let roots = [x.refs for x in s.slots]
+    for x in s.slots { for p in x.parts {
+        if s.at(p.handle) is .Some(i) && roots[i] > 0 { roots[i] -= 1 }
+    } }
+    let live = [roots[i] > 0 || s.slots[i].phase != Phase.Done for i in 0..s.slots.len()]
+    let queue = [i for i in 0..live.len() if live[i]]
+    let k: u64 = 0
+    while k < queue.len() {
+        for p in s.slots[queue[k]].parts { if s.at(p.handle) is .Some(i) && !live[i] {
+            live[i] = true
+            queue.push(i)
+        } }
+        k += 1
+    }
+    for i in 0..live.len() { if !live[i] && !s.slots[i].name.is_empty() {
+        s.release_parts(i)
+        s.drop_slot(i)
+    } }
+    s.check_lists = false
 }
 /// Drops the least recently used assets nobody holds until the budget is met.
 fn Store.make_room(mut s: Store) {
@@ -408,7 +445,10 @@ fn Store.make_room(mut s: Store) {
             if best is .Some(b) && s.slots[b].used <= s.slots[i].used { continue }
             best = .Some(i)
         }
-        let .Some(i) = best else { return }
+        let .Some(i) = best else {
+            if s.check_lists { s.drop_cycles() }
+            return
+        }
         s.release_parts(i)
         s.drop_slot(i)
     }

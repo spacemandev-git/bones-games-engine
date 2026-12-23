@@ -159,3 +159,45 @@ test "an FBX finds its pictures in the folder beside it, and both reload when ed
         assert t.warnings(k).len() == 1 && t.warnings(k)[0].contains("wood.png")
     }
 }
+
+test "unreferenced lists allow eviction of cyclic dependencies" {
+    provide { rhi.Plat, std.sys.Host } {
+        let d = folder("eviction")
+        std.sys.write_text("$d/a.list", "$d/b.list\n$d/note.txt\n")?
+        std.sys.write_text("$d/b.list", "$d/a.list\n")?
+        std.sys.write_text("$d/note.txt", "one")?
+        let s = asset.Store.new(asset.StoreDesc { pack: "", slice_ms: 1000.0 })
+        let a = s.load("$d/a.list")
+        settle(mut s)
+        assert s.state(a) == asset.State.Ready && s.members(a).len() == 2
+        let b = s.members(a)[0]
+        s.retain(b)
+        s.release(a)
+        s.desc.budget = 1
+        let _ = s.tick()
+        assert s.state(a) == asset.State.Ready && s.state(b) == asset.State.Ready
+        assert s.text(s.members(a)[1]) == "one"
+        s.release(b)
+        for _tick in 0..4 { let _ = s.tick() }
+        assert s.used == 0 && s.state(a) == asset.State.Failed
+        let next = s.load("$d/note.txt")
+        settle(mut s)
+        assert next != a && next != b && s.text(next) == "one"
+        assert s.state(a) == asset.State.Failed && s.state(b) == asset.State.Failed
+    }
+}
+
+test "a failed file read triggers a change notification" {
+    provide { rhi.Plat, std.sys.Host } {
+        let d = folder("notifications")
+        let s = asset.Store.new(asset.StoreDesc { pack: "" })
+        let h = s.load("$d/unavailable.txt")
+        let changed = false
+        let start = rhi.Plat.now_ms()
+        while s.progress() < 1.0 && rhi.Plat.now_ms() - start < 5000.0 {
+            changed = s.tick() || changed
+        }
+        assert s.state(h) == asset.State.Failed
+        assert changed && !s.tick()
+    }
+}

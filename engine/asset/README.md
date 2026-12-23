@@ -15,6 +15,8 @@ store.progress()                                     // 0..1 for a loading bar; 
 - **Dependencies** are found for you: a `.gltf` brings its buffers and pictures, an OBJ its MTL, an FBX its pictures, also from `textures/` and other folders beside it. `level.list` names one asset per line; `members` gives their handles.
 - **Hot reload** (native, loose files): save a file and its `version` goes up. A broken save keeps the last good one and logs why.
 - **Budget:** assets nobody holds stay cached until it is passed; then the least recently used go. Held assets are never dropped.
+- **Paths** stay inside the asset folder, including files named by models and lists. Only trusted tools should set `StoreDesc.anywhere`. A game’s file fence still applies.
+- **Registration** of 10,000 distinct names took 0.72 ms on an Apple M4 in a Blood 0.0.20 release build (median of seven runs after two warmups, excluding file reads). A released slot may be reused in any order. Keep the whole handle, including its generation.
 
 ## Packing and shipping
 `tools/assets.sh pack FOLDER OUT.pack [MANIFEST.json]` stores positions in 15 bits an axis, normals octahedrally, indices and rows of pixels as differences, all under zstd. It is deterministic, and unchanged assets come from a cache by content hash.

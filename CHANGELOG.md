@@ -19,13 +19,16 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Repeated saves or deletions of the same record no longer grow the queue while the disk is busy.
 - `Grafts.back` leaves all mods and queued events intact when a snapshot is incomplete, damaged or for a different set of mods.
 - Building a graft with `BLOOD_DB` set gives the same file across checkouts. Parallel test builds use separate compiler stores.
+- `Store.tick` signals failed reads. Cyclic lists can be evicted under memory pressure once all callers release them.
 
 ### Faster
 - Realm handles a batch of WebSocket closures in one pass over connected players.
+- Asset registration takes an available slot directly. Keep the whole handle when tracking an asset, since slots may be reused in any order.
 
 ### Security
 - The native WebSocket client checks the upgrade headers and the answer to its key. It refuses extensions and subprotocols it did not request.
 - Grafts now pay for host calls, faults and timeouts out of the shared work budget for the tick.
+- The asset store checks packs, loose files and their dependencies against the asset folder. Use `StoreDesc.anywhere` only in trusted tools that need outside files.
 
 ## [0.2.1] - 2026-12-23
 
