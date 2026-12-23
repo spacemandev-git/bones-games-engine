@@ -7,7 +7,8 @@ holds some of them, so `tools/pack.sh` puts this file and the licences beside ev
 |---|---|---|
 | Bones Sans, Heavy and Serif: cut-down, renamed Inter, Overpass and STIX | `engine/ui/fonts`, `engine/ui/font_*.blood`, `site/fonts`, and any game that uses `ui` | SIL Open Font License 1.1, full text in `engine/ui/fonts/OFL.txt` |
 | Bones Letters: a few letters each of eight Noto faces, without outlines, renamed | `engine/letters/samples.blood`; in a game only if it names one of them | SIL Open Font License 1.1, full text in `engine/letters/OFL.txt` |
-| Tables made from the Unicode Character Database 18.0 | `engine/letters/tables.blood`, and any game that uses `letters` | Unicode License v3, below |
+| Bones packs: 20 cut-down, renamed faces of Noto Sans, one for each script | `engine/ui/packs`; in a release if the words of the game need them | SIL Open Font License 1.1, full text in `engine/ui/packs/OFL.txt` |
+| Tables made from the Unicode Character Database 18.0, and the plural rules of Unicode's CLDR written as code | `engine/letters/tables.blood`, `engine/lines/tables.blood`, `engine/ui/strings.blood`, and any game that uses them | Unicode License v3, below |
 | Classes of letters for the Universal Shaping Engine, from Microsoft's font-tools | same file | MIT, below |
 | Parts that follow HarfBuzz: the order and pairs of marks, widths of missing spaces, how marks keep to parts of a ligature, details of the syllable machines | `normal`, `lookup`, `place`, `indic`, `universal` and `machines` in `engine/letters`, and any game that uses `letters` | HarfBuzz's own (“Old MIT”), below |
 | “Hash without Sine” by David Hoskins, some of it changed: a line of shader code that makes random numbers | shaders of `gfx`, `city`, `cloth`, `fluid`, `stage` and some games; so in most games | MIT, below |

@@ -81,6 +81,8 @@ then `bones playtest NAME --env CALM=1`. A hero who falls on the way begins agai
 
 **Text in other scripts** can be tested without a picture: shape it with `letters.Shaper` and assert that no glyph is 0 (the font lacks that letter), and that the widths fit. The recipe with a caret in `docs/RECIPES.md` has the few lines.
 
+**A game in many languages**: `ui.check_languages` tries a screen in each of them with the fonts it will have, and once more in longer words from right to left. It names letters without a font, texts that do not fit and words not translated. Put it in a test beside `ui.check_screen`; pictures of one language: give the game a setting such as `--env LANG_CODE=ar` that calls `Strings.use_language`.
+
 ## Reading a playtest
 `FAIL` lists each finding with its time, a hint, a picture and an input file. Replay it with the printed `bones play … --script FILE --frame N`, before and after your fix.
 The tester relies on determinism (fixed ticks, seeded randomness); it checks that first. It walks, jumps, strikes, drives and flies, waits for a countdown, answers people who talk (`agent.note` what they say) and begins a new round when one is lost: puzzles and menus need your own `--play "…"`, which it plays first.

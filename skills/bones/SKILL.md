@@ -182,6 +182,7 @@ Say this to the user early instead of working around it in silence:
 - A graft can do only what the game's author offers. Nobody independent has checked its box: for now, only grafts from authors you trust.
 - Generated people are stylised, not realistic. `describe` functions follow fixed rules and skip words they do not know: read what they say they understood.
 - `letters` shapes a run of one script, one direction and one font; it does not split mixed text, break lines or draw. Give it a font that has the letters: a missing one becomes glyph 0.
+- Text of `ui` in Arabic, Hindi, Thai, Japanese … needs one call, `k.speak()` before `k.show()` (without kit `u.canvas.speak()` after `u.finish()`); without it only Latin, Greek and Cyrillic are drawn. There is no vertical text, no hyphenation, and breaking Lao, Khmer or Burmese lines can part a word.
 - Package limits are at the end of each README. Check them before promising a feature.
 
 ## 9. An engine bug or a gap
