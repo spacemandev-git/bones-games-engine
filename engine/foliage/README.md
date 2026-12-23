@@ -33,11 +33,11 @@ to, radius)` leaves out what hides a figure from the camera, and `Recipe.gloss` 
 
 Presets: oak, birch, pine, spruce, palm, willow, cherry, dead_tree, bush, fern, reeds, flowers. `WIND` (`fw_*`) and
 `TURF` (`turf_*`) are WGSL other packages may use, so cloth or water can feel the same gusts.
-Pictures: `games/foliage_demo`, `SCENE=meadow|forest|edge|aerial|nursery`; `FINE=1` with the forest is the film version.
+Pictures: `games/foliage_demo`, `SCENE=meadow|forest|edge|aerial|nursery`; `FINE=1` with the forest or the meadow is the film version.
 
 For slow films in 4K, not for play: `ForestDesc.picture: 2048` paints larger leaves and bark, gives bark real depth and
 grows round trunks with roots; `TurfDesc.floor: 4096` turns the ground into leaves, path and moss that the eye's ray is
-followed into. `fallen_leaf` and `bark_pictures` make pictures for things lying about. All are off by default.
+followed into; `GrassDesc.fine` gives blades and petals shapes of their own and shadows. `fallen_leaf` and `bark_pictures` make pictures for things lying about. All are off by default.
 
 ## Numbers
 
