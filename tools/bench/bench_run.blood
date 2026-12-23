@@ -1,0 +1,434 @@
+namespace bench_run
+
+const HELP: str = "tools/bones bench run GAME [TASK]       plays a task over all its seeds, lets a clean build count, prints the table
+  --player P    random, explore, goals, or several with commas (all three)
+  --yours CMD   your program plays; the baselines are played beside it        --name N   what the table calls it (yours)
+  --seeds L     other seeds than the task's: 101..108                         --jobs N   games at once (4)
+  --sees S      near, handbook or all instead of the task's                   --clock C  paused or live instead of the task's
+  --patience S  seconds for one answer while the world waits (120)            --pictures a picture with every line (needs a graphics card)
+  --fresh       plays again what has been played                              --json F   the table for programs, too
+  --exe F       plays in this program instead of the clean build; what counts is always the clean build
+tools/bones bench check FILE|GAME       is the task well written, and does the game have what it names?
+tools/bones bench score RUN|FOLDER...   plays runs again in a clean build and counts them
+tools/bones bench table GAME [TASK] [--seeds L] [--json F]    what has been counted so far
+Tasks are texts in games/GAME/bench/, runs and scores lie in data/bench/GAME/TASK/. docs/BENCH.md begins at the beginning."
+
+const FLAGS: [str; 4] = ["pictures", "fresh", "help", "text"]
+const NAMED: [str; 11] = ["player", "yours", "name", "seeds", "jobs", "sees", "clock", "patience", "json", "exe", "game"]
+fn read_args(a: [str]) -> record.Args fails { record.Bad } {
+    let o = record.Args { words: [], named: [] }
+    let i: u64 = 0
+    while i < a.len() {
+        if !a[i].starts_with("--") {
+            o.words.push(a[i].clone())
+            i += 1
+            continue
+        }
+        let name = a[i][2..a[i].len()].clone()
+        let cut = name.find("=") catch { NotFound => name.len() }
+        let value = if cut < name.len() { name[cut + 1..name.len()].clone() } else { "" }
+        let key = name[0..cut].clone()
+        if FLAGS.any({ x => x == key }) { o.named.push((key, "")) } else if NAMED.any({ x => x == key }) {
+            if cut == name.len() {
+                i += 1
+                if i >= a.len() { return record.bad("--$key needs a value")? }
+                value = a[i].clone()
+            }
+            o.named.push((key, value))
+        } else { return record.bad("there is no option ${bench.quoted("--$key")}: tools/bones bench help lists them")? }
+        i += 1
+    }
+    o
+}
+fn say(t: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(t) }
+fn out(t: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(t) catch { std.sys.IoError { .. } => {} } }
+
+/// The game and the task somebody means: `my_tiles`, `my_tiles beacon`, `my_tiles/beacon`, or a file.
+struct Meant { game: str, task: bench.Task, file: str }
+fn tasks_of(game: str) -> Vec<str> needs { std.sys.Fs } {
+    let l: Vec<str> = [e.name[0..e.name.len() - 5].clone() for e in (std.sys.Fs.list("games/$game/bench") ?? []) if e.name.ends_with(".task")]
+    l.sort()
+    l
+}
+fn load(file: str) -> bench.Task needs { std.sys.Fs } fails { record.Bad } {
+    let there = std.sys.Fs.stat(file) catch { std.sys.IoError { .. } => return record.bad("there is no file $file")? }
+    if there.len > 1000000 { return record.bad("$file is too large for a task")? }
+    let (t, bad) = bench.read(std.text.from_utf8_lossy(std.sys.Fs.read(file) ?? []))
+    if !bad.is_empty() { return record.bad(std.text.join([ "$file, ${w.text()}" for w in bad], "\n"))? }
+    let l = file.split("/")
+    if l[l.len() - 1] != "${t.name}.task" { return record.bad("$file, line 1: the task is called ${t.name}, so its file must be ${t.name}.task")? }
+    t
+}
+fn is_game(game: str) -> bool needs { std.sys.Fs } { bench.plain_name(game) && (std.sys.Fs.exists("games/$game/package.blood") ?? false) }
+fn meant(words: [str]) -> Meant needs { std.sys.Fs } fails { record.Bad } {
+    if words.is_empty() { return record.bad("which game? tools/bones bench run GAME [TASK]")? }
+    let w = words[0].clone()
+    let file = ""
+    if w.ends_with(".task") {
+        let l = w.split("/")
+        if l.len() < 4 || l[l.len() - 2] != "bench" || l[l.len() - 4] != "games" { return record.bad("a task lies in games/GAME/bench/: $w does not")? }
+        file = w.clone()
+        w = l[l.len() - 3].clone()
+    }
+    let parts = w.split("/")
+    if parts.len() > 2 || !is_game(parts[0]) { return record.bad("there is no game ${bench.quoted(w)} under games/")? }
+    let game = parts[0].clone()
+    if file.is_empty() {
+        let have = tasks_of(game)
+        if have.is_empty() { return record.bad("$game has no tasks: write games/$game/bench/first.task; docs/BENCH.md shows how")? }
+        let name = if parts.len() == 2 { parts[1].clone() } else if words.len() > 1 { words[1].clone() } else if have.len() == 1 { have[0].clone() } else { return record.bad("which task of $game? ${std.text.join(have, ", ")}")? }
+        if !have.contains(name) { return record.bad("$game has no task ${bench.quoted(name)}; it has ${std.text.join(have, ", ")}")? }
+        file = "games/$game/bench/$name.task"
+    }
+    Meant { game, task: load(file)?, file }
+}
+
+/// Packages a game is made of, with their folders, found through its package.blood.
+fn parts_of(game: str) -> Vec<str> needs { std.sys.Fs } {
+    let l: Vec<str> = ["games/$game"]
+    let i: u64 = 0
+    while i < l.len() {
+        let text = std.sys.Fs.read_text("${l[i]}/package.blood") ?? ""
+        for q in text.split("name: \"") {
+            let end = q.find("\"") catch { NotFound => continue }
+            let name = q[0..end].clone()
+            for at in ["engine", "games"] {
+                let dir = "$at/$name"
+                if bench.plain_name(name) && !l.contains(dir) && (std.sys.Fs.exists("$dir/package.blood") ?? false) { l.push(dir) }
+            }
+        }
+        i += 1
+    }
+    l.sort()
+    l
+}
+fn files_of(dir: str, whole: bool, mut l: Vec<str>) needs { std.sys.Fs } {
+    for e in (std.sys.Fs.list(dir) ?? []) {
+        let p = "$dir/${e.name}"
+        if e.kind == .Dir {
+            // Tasks are not the game, and libraries made elsewhere are named by what fetches them.
+            if e.name != "bench" && e.name != "third_party" && !e.name.starts_with(".") { files_of(p, whole, mut l) }
+        } else if whole || [".blood", ".c", ".h", ".m", ".js"].any({ x => e.name.ends_with(x) }) { l.push(p) }
+    }
+}
+/// What a game is made of, as one number: its sources and assets, and the engine's packages it uses. The same on every machine.
+fn build_id(game: str) -> str needs { std.sys.Fs } {
+    let l: Vec<str> = ["package.lock"]
+    for p in parts_of(game) { files_of(p, p.starts_with("games/"), mut l) }
+    l.sort()
+    let all = ""
+    for f in l { if !f.ends_with(".md") && !f.ends_with("_tests.blood") { all.push("$f ${std.enc.hex_str(std.crypto.sha256(std.sys.Fs.read(f) ?? []))}\n") } }
+    std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(all)))[0..16].clone()
+}
+/// Builds the game out of this folder.
+fn cleaned(game: str) -> Clean needs { std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.sys.Stdio } fails { record.Bad, std.sys.IoError } {
+    let build = build_id(game)
+    say("building $game (${build})")
+    std.sys.Fs.make_dir_all("build")?
+    std.sys.Fs.make_dir_all("data/bench/$game/.work")?
+    let c = std.sys.command("tools/blood")
+    c.args = ["build", "$game.main", "-o", "build/bench-$game", "--release"]
+    let wrong = std.sys.Fs.with_lock("build/record.lock", .Exclusive, || try { std.sys.Process.run(c)?; "" } catch {
+        std.sys.Nonzero { output } => "the game does not build:\n${output.stdout}\n${output.stderr}"
+        std.sys.IoError { .. } => "cannot run tools/blood: start this from the folder of the engine"
+    })?
+    if !wrong.is_empty() { return record.bad(wrong)? }
+    if build_id(game) != build { return record.bad("the sources changed while $game was built: start again")? }
+    let about = std.json.Value.parse(std.sys.Fs.read_text("package.json") ?? "{}") ?? std.json.Value.Null
+    Clean { launch: launch(game, "build/bench-$game")?, build, engine: record.text(about.get_view("version")) }
+}
+fn launch(game: str, exe: str) -> record.Launch needs { std.sys.Fs, std.sys.ProcSys } fails { std.sys.IoError } {
+    let short = record.env("TMPDIR") ?? "/tmp"
+    let env = record.clean_env()
+    env.push("BONES_DRAW=0")
+    let assets = "games/$game/assets"
+    record.Launch { exe: exe.clone(), assets: if std.sys.Fs.exists(assets)? { assets } else { "" }, w: W, h: H, logs: "data/bench/$game/.work", tmp: if short.len() > 60 { "/tmp" } else { short }, env }
+}
+/// What the game says it has, after a second of play: refuses a task that names anything else.
+fn suits(c: Clean, t: bench.Task) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Poll, std.os.Libc } fails { record.Bad, record.Gone } {
+    let (g, _) = opened(c.launch, t, if t.seeds.is_empty() { 1 } else { t.seeds[0] }, t.sees, "check")?
+    defer record.Game.end(move g)
+    let _ = g.need("step 2 all")?
+    let v = g.need("state")?
+    let s = record.State.read(v)
+    let values: Vec<str> = []
+    let bad: Vec<str> = []
+    record.members(v, "varied") { k, _ => values.push(k.clone()) }
+    record.members(v, "ranges") { k, r =>
+        values.push(k.clone())
+        let q = record.numbers(Option.Some(r))
+        for x in t.start { if x.0 == k && q.len() == 2 && (x.1 < q[0] || x.1 > q[1]) { bad.push("start: ${bench.quoted(k)} goes from ${bench.short(q[0])} to ${bench.short(q[1])}, not to ${bench.short(x.1)}") } }
+    }
+    let (probes, goals): (Vec<str>, Vec<str>) = ([], [])
+    for x in s.values { probes.push(x.0.clone()) }
+    for x in s.goals { goals.push(x.0.clone()) }
+    for w in t.unknown(probes, goals, values) { bad.push(w.clone()) }
+    if !bad.is_empty() { return record.bad(std.text.join(bad, "\n"))? }
+}
+
+fn put(file: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.write_atomic(file, std.bytes.of_str(text))? }
+fn sum(b: [u8]) -> str { std.enc.hex_str(std.crypto.sha256(b)) }
+
+/// One run to be played.
+struct Todo { way: Way, seed: u64, file: str }
+struct Work { todo: Vec<Todo>, next: u64 = 0, scores: Vec<bench.Score> = [], broke: Vec<str> = [], stop: bool = false }
+/// Plays and counts until nothing is left to do.
+fn work(m: std.sync.Mutex<Work>, l: record.Launch, c: Clean, meant: Meant, model: record.Model, own: str, place: u64) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Poll, std.os.Libc, std.sys.ProcSys } {
+    loop {
+        let next = m.with { mut w =>
+            let i = w.next
+            w.next += 1
+            if w.stop || i >= w.todo.len() { Option<Todo>.None } else { Option<Todo>.Some(w.todo[i].clone()) }
+        }
+        let .Some(d) = next else { return }
+        let mine = l.clone()
+        if d.way.pictures { mine.env = [e.clone() for e in mine.env if e != "BONES_DRAW=0"] }
+        let t = meant.task
+        let o = bench.Run { game: meant.game.clone(), task: t.name.clone(), task_is: is_of(t), build: own.clone(), engine: c.engine.clone(), player: d.way.name.clone(), sees: d.way.sees.name(), clock: d.way.clock.name(), seed: d.seed }
+        let done = try {
+            played(mine, t, d.way, model, d.seed, "game-$place", mut o, || !m.with { mut w => w.stop })?
+            let text = o.write()
+            put(d.file, text)?
+            let s = counted(c, t, o, sum(std.bytes.of_str(text)), "clean-$place")?
+            put(score_of(d.file), std.json.encode(s))?
+            m.with { mut w => w.scores.push(s.clone()) }
+            ""
+        } catch {
+            record.Gone { why } => record.clean(why)
+            std.sys.IoError { path, .. } => "cannot write $path: is the disk full?"
+        }
+        if !done.is_empty() { m.with { mut w => w.broke.push("${d.way.name}, seed ${d.seed}: $done") } }
+        continue
+    }
+}
+fn score_of(file: str) -> str { "${file[0..file.len() - 4]}.score" }
+
+/// Scores that lie in the folder of a task; what belongs to another build, another task or a changed run is only counted.
+struct Kept { scores: Vec<bench.Score> = [], other: u64 = 0 }
+fn kept(meant: Meant, build: str, seeds: [u64]) -> Kept needs { std.sys.Fs } {
+    let dir = "data/bench/${meant.game}/${meant.task.name}"
+    let o = Kept {}
+    let l: Vec<str> = [e.name.clone() for e in (std.sys.Fs.list(dir) ?? []) if e.name.ends_with(".score")]
+    l.sort()
+    for n in l {
+        let s = std.json.decode<bench.Score>(std.sys.Fs.read_text("$dir/$n") ?? "") catch { _ => {
+            o.other += 1
+            continue
+        } }
+        if !seeds.any({ x => x == s.seed }) { continue }
+        let run = std.sys.Fs.read("$dir/${n[0..n.len() - 6]}.run") ?? []
+        if s.bench != bench.VERSION || s.build != build || s.task_is != is_of(meant.task) || s.values.len() != meant.task.score.len() || s.run != sum(run) { o.other += 1 } else { o.scores.push(s) }
+    }
+    o
+}
+fn show(meant: Meant, c: (str, str), a: record.Args, k: Kept) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let b = bench.table(meant.task, meant.game, c.0, c.1, k.scores)
+    if k.other > 0 { b.notes.push("${k.other} scores of another build, task or bench are left out: play them again") }
+    out(b.text())
+    if a.get("json") is .Some(f) { put(f, "${b.json()}\n")? }
+}
+
+fn run(a: record.Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Poll, std.os.Libc, std.sys.Stdio, std.sys.ProcSys, std.sys.Signals, std.tasks.Tasks } fails { record.Bad, record.Gone, std.sys.IoError } {
+    let watch = std.sys.Signals.open([.Int, .Term])?
+    defer { std.sys.Signals.close(move watch) catch { std.sys.IoError { .. } => {} } }
+    let m = meant(a.words[1..])?
+    let t = m.task.clone()
+    if a.get("seeds") is .Some(q) { match bench.read_seeds(q) {
+        .Ok(l) => t.seeds = l
+        .Err(why) => return record.bad("--seeds: $why")?
+    } }
+    let sees = t.sees
+    if a.get("sees") is .Some(q) { sees = match q { "near" => .Near, "handbook" => .Handbook, "all" => .All, _ => return record.bad("--sees: ${bench.quoted(q)} is no level: near, handbook or all")? } }
+    let clock = t.clock
+    if a.get("clock") is .Some(q) { clock = match q { "paused" => .Paused, "live" => .Live, _ => return record.bad("--clock: ${bench.quoted(q)} is no clock: paused or live")? } }
+    let jobs = a.num("jobs", 4.0, 1.0, 64.0)?.to_u64()
+    let patience = a.num("patience", 120.0, 1.0, 36000.0)?
+    let ways: Vec<Way> = []
+    let name = a.get("name") ?? "yours"
+    if !bench.plain_name(name) || record.Kind.parse(name) is .Some(_) && name != "yours" { return record.bad("--name: ${bench.quoted(name)} is no name for a player: small letters, digits, - and _, and none of ours")? }
+    if a.get("yours") is .Some(cmd) { ways.push(Way { who: .Yours(cmd), name, sees, clock, patience, pictures: a.get("pictures").is_some() }) }
+    for n in (a.get("player") ?? "random,explore,goals").split(",") { match n.trim() {
+        "random" => ways.push(ours_as(.Random, t.clock))
+        "explore" => ways.push(ours_as(.Explore, t.clock))
+        "goals" => ways.push(ours_as(.Goals, t.clock))
+        _ => return record.bad("--player: ${bench.quoted(n)} is none of ours: random, explore, goals; your own program goes with --yours CMD")?
+    } }
+    let c = cleaned(m.game)?
+    suits(c, t)?
+    let l = c.launch.clone()
+    let own = c.build.clone()
+    if a.get("exe") is .Some(exe) {
+        if !(std.sys.Fs.exists(exe)?) { return record.bad("there is no program $exe")? }
+        l = launch(m.game, exe)?
+        own = "exe-${sum(std.sys.Fs.read(exe)?)[0..12]}"
+    }
+    let dir = "data/bench/${m.game}/${t.name}"
+    std.sys.Fs.make_dir_all(dir)?
+    let mm = Meant { game: m.game.clone(), task: t.clone(), file: m.file.clone() }
+    let old = kept(mm, c.build, t.seeds)
+    let w = Work { todo: [] }
+    for y in ways { for seed in t.seeds {
+        let ours = y.who is .Ours(_)
+        // Ours play the same again, so once is enough; a program of yours may have changed.
+        if ours && a.get("fresh").is_none() && a.get("exe").is_none() && old.scores.any({ s => s.player == y.name && s.seed == seed }) { continue }
+        w.todo.push(Todo { way: y.clone(), seed, file: "$dir/${y.name}.${y.sees.name()}.${y.clock.name()}.$seed.run" })
+    } }
+    let model = record.Model { controls: [] }
+    if w.todo.any({ d => d.way.who is .Ours(_) }) {
+        let file = "data/bench/${m.game}/.work/controls-${c.build}.json"
+        let known = std.sys.Fs.read_text(file) ?? ""
+        model = std.json.decode<record.Model>(known) catch { _ => {
+            say("trying the keys")
+            let x = record.study(c.launch)?
+            put(file, std.json.encode(x))?
+            x
+        } }
+    }
+    let many = w.todo.len()
+    if many > 0 { say("playing $many runs of ${t.name}, $jobs at once") }
+    let t0 = record.ms()
+    let q = std.sync.Mutex.new(move w)
+    let stopped = false
+    scope {
+        let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
+        for j in 0..std.num.min(jobs, many) { tasks.push(fork { work(q, l, c, mm, model, own, j) }) }
+        let told = record.ms()
+        while (q.with { mut w => !w.stop && w.scores.len() + w.broke.len() < many }) {
+            if (std.sys.Signals.wait(watch, .Some(200000000)) catch { std.sys.IoError { .. } => Option<std.sys.Signal>.None }).is_some() {
+                q.with { mut w => w.stop = true }
+                stopped = true
+            }
+            if record.ms() - told > 15000 {
+                told = record.ms()
+                say("${q.with { mut w => w.scores.len() + w.broke.len() }} of $many runs, ${(told - t0) / 1000} s")
+            }
+        }
+        for x in move tasks { std.tasks.Task.join_ok(move x) }
+    }
+    let w = std.sync.Mutex.into_inner(move q)
+    if many > 0 { say("$many runs in ${bench.short(record.round2((record.ms() - t0).to_f64() / 1000.0))} s") }
+    if stopped {
+        say("stopped; what was counted stays")
+        return 1
+    }
+    for b in w.broke { say("bench: $b") }
+    show(mm, (c.build.clone(), c.engine.clone()), a, kept(mm, c.build, t.seeds))?
+    let lost = w.scores.any({ s => s.notes.any({ n => n.starts_with("the player was lost") }) })
+    if !w.broke.is_empty() || lost { 1 } else { 0 }
+}
+fn ours_as(k: record.Kind, clock: bench.Clock) -> Way { Way { who: .Ours(k), name: k.name(), sees: .All, clock } }
+
+/// Every run in files and folders, however deep.
+fn runs_in(path: str, mut l: Vec<str>, deep: u64) needs { std.sys.Fs } {
+    if path.ends_with(".run") {
+        l.push(path.clone())
+        return
+    }
+    if deep > 6 || l.len() > 10000 { return }
+    for e in (std.sys.Fs.list(path) ?? []) { if e.kind == .Dir || e.name.ends_with(".run") { runs_in("$path/${e.name}", mut l, deep + 1) } }
+}
+fn score(a: record.Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Poll, std.os.Libc, std.sys.Stdio, std.sys.ProcSys } fails { record.Bad, record.Gone, std.sys.IoError } {
+    let files: Vec<str> = []
+    for w in a.words[1..] { runs_in(w, mut files, 0) }
+    files.sort()
+    if files.is_empty() { return record.bad("which runs? tools/bones bench score FILE.run, or a folder that holds some")? }
+    let wrong = false
+    let clean: Vec<Clean> = []
+    let groups: Vec<(Meant, Clean, Kept)> = []
+    for f in files {
+        let done = try {
+            let info = std.sys.Fs.stat(f)?
+            if info.len > bench.MAX_RUN_BYTES { fail record.Bad { why: "the file has ${info.len} bytes, a run at most ${bench.MAX_RUN_BYTES}" } }
+            let b = std.sys.Fs.read(f)?
+            let o = match bench.read_run(std.text.from_utf8_lossy(b)) {
+                .Ok(x) => x
+                .Err(why) => fail record.Bad { why }
+            }
+            // Name and task come from this folder: what the run brings along is not asked.
+            let m = meant([o.game.clone(), o.task.clone()])?
+            let (i, k) = (groups.len(), groups.len())
+            for j in 0..groups.len() { if groups[j].0.game == o.game {
+                k = j
+                if groups[j].0.task.name == o.task { i = j }
+            } }
+            if i == groups.len() {
+                let c = if k < groups.len() { groups[k].1.clone() } else { cleaned(o.game)? }
+                groups.push((m, c, Kept {}))
+            }
+            if a.get("seeds").is_none() && !groups[i].0.task.seeds.contains(o.seed) { fail record.Bad { why: "seed ${o.seed} is none of the task's (${bench.seeds_text(groups[i].0.task.seeds)}): name the seeds that count with --seeds" } }
+            let s = counted(groups[i].1, groups[i].0.task, o, sum(b), "clean")?
+            put(score_of(f), std.json.encode(s))?
+            let l = ""
+            for j in 0..s.names.len() { l.push("${if j > 0 { ", " } else { "" }}${s.names[j]} ${bench.short(record.round2(s.values[j]))}") }
+            say("$f: $l; ended: ${tame(s.why)}")
+            groups[i].2.scores.push(s)
+            ""
+        } catch {
+            record.Bad { why } | record.Gone { why } => record.clean(why)
+            std.sys.IoError { path, .. } => "cannot use $path"
+        }
+        if !done.is_empty() {
+            wrong = true
+            say("$f: not counted: $done")
+        }
+    }
+    for g in groups { if !g.2.scores.is_empty() { show(g.0, (g.1.build.clone(), g.1.engine.clone()), a, g.2)? } }
+    if wrong { 1 } else { 0 }
+}
+fn table(a: record.Args) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { record.Bad, std.sys.IoError } {
+    let m = meant(a.words[1..])?
+    if a.get("seeds") is .Some(q) { match bench.read_seeds(q) {
+        .Ok(l) => m.task.seeds = l
+        .Err(why) => return record.bad("--seeds: $why")?
+    } }
+    let build = build_id(m.game)
+    let k = kept(m, build, m.task.seeds)
+    if k.scores.is_empty() { return record.bad("nothing has been counted for ${m.task.name} with this build${if k.other > 0 { ", but ${k.other} with others" } else { "" }}: tools/bones bench run ${m.game} ${m.task.name}")? }
+    show(m, (build, k.scores[0].engine.clone()), a, k)?
+    0
+}
+fn check(a: record.Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Poll, std.os.Libc, std.sys.Stdio, std.sys.ProcSys } fails { record.Bad, record.Gone, std.sys.IoError } {
+    if a.words.len() < 2 { return record.bad("which task? tools/bones bench check FILE, or a game")? }
+    let l: Vec<Meant> = []
+    // Without a task's name: all of the game's.
+    if a.words.len() == 2 && is_game(a.words[1]) { for n in tasks_of(a.words[1]) { l.push(meant([a.words[1].clone(), n.clone()])?) } }
+    if l.is_empty() { l.push(meant(a.words[1..])?) }
+    if a.get("text").is_none() {
+        let c = cleaned(l[0].game)?
+        for m in l { suits(c, m.task) catch { record.Bad { why } => fail record.Bad { why: "${m.file}: $why" }, record.Gone { why } => fail record.Gone { why } } }
+    }
+    for m in l {
+        out("${m.file} is fine\n${m.task.write()}")
+        if m.task.seeds.len() < bench.FEW { say("${m.file} has only ${m.task.seeds.len()} seeds: with fewer than ${bench.FEW} no average means much") }
+    }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, std.tasks.PoolTasks } {
+        try {
+            let a = read_args(std.os.args())?
+            let what = if a.words.is_empty() || a.get("help").is_some() { "help" } else { a.words[0].clone() }
+            match what {
+                "run" => run(a)?
+                "check" => check(a)?
+                "score" => score(a)?
+                "table" => table(a)?
+                "help" => {
+                    out("$HELP\n")
+                    if a.words.is_empty() && a.get("help").is_none() { 2 } else { 0 }
+                }
+                _ => fail record.Bad { why: "there is no ${bench.quoted(what)}: run, check, score, table or help" }
+            }
+        } catch {
+            record.Bad { why } | record.Gone { why } => {
+                say("bench: ${record.clean(why)}")
+                1
+            }
+            std.sys.IoError { path, .. } => {
+                say("bench: cannot use $path")
+                1
+            }
+        }
+    }
+}

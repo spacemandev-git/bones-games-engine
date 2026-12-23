@@ -1,0 +1,346 @@
+namespace bench_run
+
+/// The window every run is played in, so that the same click falls on the same thing.
+const W: u32 = 1280
+const H: u32 = 720
+/// Seconds a game may sit untouched before it is told that nobody forgot it.
+const KEEP: u64 = 30000
+
+pub enum Who { Ours(record.Kind), Yours(str) }
+/// How a player is to be played.
+pub struct Way {
+    who: Who
+    name: str
+    sees: bench.Sees
+    clock: bench.Clock
+    /// Seconds an outside player may think about one answer while the world waits.
+    patience: f64 = 120.0
+    /// It gets a picture with every line.
+    pictures: bool = false
+}
+
+/// The line that begins an episode. It comes from the task, never from a run that was handed in.
+fn line_of(t: bench.Task, seed: u64, sees: bench.Sees) -> str {
+    // Respawns and doors move a player far at once; that ends a recording, but no run.
+    let o = "$seed ${t.variant ?? seed} cut=100000000"
+    if sees != .All { o.push(" senses=1") }
+    for s in t.start { if !s.0.contains(" ") { o.push(" ${s.0}=${bench.short(s.1)}") } }
+    o
+}
+/// Starts the game and brings it to its first tick.
+fn opened(l: record.Launch, t: bench.Task, seed: u64, sees: bench.Sees, name: str) -> (record.Game, std.json.Value) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Poll, std.os.Libc } fails { record.Gone } {
+    let line = line_of(t, seed, sees)
+    let mine = l.clone()
+    mine.env.push("BONES_EPISODE=$line")
+    let g = mine.start(name)?
+    let v = try { begun(mut g, line, t)? } catch { record.Gone { why } => {
+        record.Game.end(move g)
+        fail record.Gone { why }
+    } }
+    (move g, v)
+}
+fn begun(mut g: record.Game, line: str, t: bench.Task) -> std.json.Value needs { std.sys.Fs, std.sys.Clock, std.sys.Poll, std.os.Libc } fails { record.Gone } {
+    let v = g.need("episode $line")?
+    let set = false
+    for s in t.start {
+        let known = false
+        record.members(v, "ranges") { k, r => if k == s.0 { known = true } }
+        if known {
+            let _ = g.need("set ${bench.short(s.1)} ${s.0}")?
+            set = true
+        }
+    }
+    if set { g.need("state")? } else { v }
+}
+
+/// A run while it is played: the game, what is counted, and what was done.
+struct Round {
+    task: bench.Task
+    tally: bench.Tally = bench.Tally {}
+    state: record.State
+    hashes: Vec<str> = []
+    /// Inputs for ticks to come, in order.
+    ahead: Vec<bench.Input> = []
+    begins: str = ""
+}
+fn Round.take(mut r: Round, v: std.json.Value) fails { record.Gone } {
+    let s = record.State.read(v)
+    // Only the full answer has these.
+    if s.controls.is_empty() {
+        s.controls = r.state.controls.clone()
+        s.look = r.state.look
+        s.bounds = r.state.bounds.clone()
+    }
+    r.state = s
+    if r.state.tick > 0 { r.tally.see(r.task, r.state.tick, r.state.values, r.state.goals, r.state.reward, r.state.done) }
+}
+/// Plays on to a tick, or until the run is over. Gives the answer to the last step.
+fn Round.on(mut r: Round, mut g: record.Game, to: u64) -> std.json.Value needs { std.sys.Fs, std.sys.Clock, std.sys.Poll, std.os.Libc } fails { record.Gone } {
+    let v = std.json.Value.Null
+    while !r.tally.over && r.state.tick < to {
+        let now = r.state.tick
+        // A look falls on the same ticks for everybody, however the answers fell.
+        let next = std.num.min(std.num.min(to, (now / bench.LOOK + 1) * bench.LOOK), r.task.limit)
+        let line = ""
+        let used: u64 = 0
+        for e in r.ahead {
+            if e.tick > now {
+                next = std.num.min(next, e.tick)
+                break
+            }
+            line.push(" ${e.kind}:${e.code}:${record.plain(e.x)}:${record.plain(e.y)}")
+            used += 1
+        }
+        if used > 0 { r.ahead = [r.ahead[i] for i in used..r.ahead.len()] }
+        v = g.need("step ${next - now} none$line")?
+        r.take(v)?
+        if r.state.tick <= now { fail record.Gone { why: "the game does not go on at tick $now" } }
+        if r.state.tick % bench.TICKS == 0 { r.hashes.push(r.state.hash.clone()) }
+    }
+    v
+}
+
+/// Plays one run. What the player's copy of the game says of itself is kept as a claim only.
+pub fn played(l: record.Launch, t: bench.Task, w: Way, m: record.Model, seed: u64, name: str, mut o: bench.Run, go_on: || -> bool) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Poll, std.os.Libc, std.sys.ProcSys } fails { record.Gone } {
+    let (g, full) = opened(l, t, seed, w.sees, name)?
+    defer record.Game.end(move g)
+    let r = Round { task: t.clone(), state: record.State.read(full) }
+    match w.who {
+        .Ours(kind) => ours(mut r, mut g, kind, m, seed, mut o, go_on)?
+        .Yours(cmd) => yours(mut r, mut g, w, cmd, full, l, name, mut o, go_on)?
+    }
+    o.ticks = r.tally.tick
+    o.hashes = r.hashes.clone()
+    o.claims = r.tally.score(t)
+}
+fn ours(mut r: Round, mut g: record.Game, kind: record.Kind, m: record.Model, seed: u64, mut o: bench.Run, go_on: || -> bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Poll, std.os.Libc } fails { record.Gone } {
+    let who = record.Player.new(kind, m, seed, bench.LOOK, W.to_f64(), H.to_f64(), r.state.bounds)
+    // Every run is the first for its player: it knows nothing of the others.
+    let (nobody, own) = (record.Atlas.new(who.finder.cell), record.Atlas.new(who.finder.cell))
+    let hands = record.Hands {}
+    while !r.tally.over {
+        let tick = r.state.tick
+        if tick % 600 == 0 && !go_on() { fail record.Gone { why: "" } }
+        if r.state.player is .Some(q) { let _ = own.enter(q) }
+        let wish = who.wish(r.state, nobody, own, tick)
+        record.ask_way(mut g, mut who)?
+        for e in hands.wish(wish, tick) {
+            let i = bench.Input { tick: e.tick, kind: e.kind, code: e.code, x: e.x, y: e.y }
+            r.ahead.push(i)
+            o.keep(i)
+        }
+        for k in hands.keys { own.press(k, bench.LOOK.to_u32()) }
+        let _ = r.on(mut g, tick + bench.LOOK)?
+    }
+}
+
+/// What a program is told when it is its turn: format 1 of engine/agent/README.md, at level `all`.
+fn told(r: Round, v: std.json.Value, first: bool, did: str, w: Way, picture: str) -> str {
+    let s = r.state
+    let o = "{\"format\":1,\"tick\":${s.tick},\"level\":\"${w.sees.name()}\",\"left\":${bench.short((r.task.limit - std.num.min(s.tick, r.task.limit)).to_f64() / bench.TICKS.to_f64())}"
+    if first {
+        o.push(",\"say\":${std.json.encode(r.task.say)},\"keys\":{")
+        for i in 0..s.controls.len() { o.push("${if i > 0 { "," } else { "" }}${std.json.encode(s.controls[i].0)}:${s.controls[i].1}") }
+        o.push("}")
+    }
+    if s.player is .Some(p) { o.push(",\"you\":{\"pos\":[${p.x},${p.y},${p.z}],\"yaw\":${s.yaw},\"heading\":${s.heading ?? s.yaw}}") }
+    o.push(",\"goals\":[")
+    for i in 0..s.goals.len() { o.push("${if i > 0 { "," } else { "" }}{\"name\":${std.json.encode(s.goals[i].0)},\"done\":${s.goals[i].1 || r.tally.met.contains(s.goals[i].0)}}") }
+    o.push("]")
+    if !first { o.push(",\"did\":{\"verb\":\"inputs\",\"ok\":${did.is_empty()},\"why\":${std.json.encode(did)}}") }
+    if !picture.is_empty() { o.push(",\"picture\":${std.json.encode(picture)}") }
+    o.push(",\"state\":${std.json.encode(v)}}")
+    o
+}
+/// An answer: inputs, and how many ticks they take. What it cannot be is said in `why`, and then nothing is pressed.
+struct Answer { inputs: Vec<bench.Input> = [], ticks: u64 = bench.LOOK, why: str = "" }
+/// `1:26:0:0 4:0:12:-3@2`, `wait 1.5`, or both with `;` between.
+fn read_answer(t: str, tick: u64) -> Answer {
+    let a = Answer {}
+    let from: u64 = 0
+    for part in t.split(";") {
+        let q = part.trim()
+        if q.is_empty() { continue }
+        if q == "wait" || q.starts_with("wait ") {
+            let x = if q == "wait" { 1.0f64 } else { std.num.parse_f64(q[5..q.len()].trim()) ?? -1.0 }
+            if !(x > 0.0 && x <= 120.0) { return Answer { why: "wait takes seconds, from 0.1 to 120" } }
+            from += std.num.max(std.f64.round(x * bench.TICKS.to_f64()).to_u64(), 1)
+            a.ticks = std.num.max(a.ticks, from)
+            continue
+        }
+        let most: u64 = 0
+        for e in q.split(" ") {
+            if e.is_empty() { continue }
+            let f = e.split("@")
+            let n = f[0].split(":")
+            let after: u64 = if f.len() == 2 { std.num.parse_u64(f[1]) ?? 99999 } else { 0 }
+            let kind = std.num.parse_u64(n[0]) ?? 0
+            let ok = n.len() == 4 && f.len() < 3 && after <= 7200
+            let i = if ok { bench.Input { tick: tick + from + after, kind, code: std.num.parse_u64(n[1]) ?? 99999, x: std.num.parse_f64(n[2]) ?? 1.0e9, y: std.num.parse_f64(n[3]) ?? 1.0e9 } } else { bench.Input { tick, kind: 0 } }
+            if !ok || !i.wrong().is_empty() { return Answer { why: "${bench.quoted(e)} is no input${if ok { ": ${i.wrong()}" } else { ": write kind:code:x:y, or kind:code:x:y@ticks" }}" } }
+            a.inputs.push(i)
+            if a.inputs.len() > bench.MAX_PER_TICK { return Answer { why: "more than ${bench.MAX_PER_TICK} inputs in one answer" } }
+            most = std.num.max(most, after)
+        }
+        a.ticks = std.num.max(a.ticks, from + most + 1)
+        from += most
+    }
+    a.inputs.sort_by_key({ e => e.tick })
+    a
+}
+/// Lets go of all that is held, as somebody does who leaves the keyboard.
+fn let_go(mut r: Round, mut o: bench.Run) {
+    let tick = r.state.tick
+    r.ahead.clear()
+    let down: Vec<(u64, u64)> = []
+    let done: Vec<bench.Input> = [e for e in o.all() if e.tick < tick]
+    // Inputs for later were written down when they were said; they never came.
+    o.inputs = [o.inputs[i].clone() for i in 0..done.len()]
+    for e in done {
+        if e.kind == 1 || e.kind == 5 || e.kind == 11 { if !down.contains((e.kind + if e.kind == 11 { 2 } else { 1 }, e.code)) { down.push((e.kind + if e.kind == 11 { 2 } else { 1 }, e.code)) } }
+        if e.kind == 2 || e.kind == 6 || e.kind == 13 { down = [q for q in down if q.0 != e.kind || q.1 != e.code] }
+    }
+    for q in down {
+        let i = bench.Input { tick, kind: q.0, code: q.1 }
+        r.ahead.push(i)
+        o.keep(i)
+    }
+}
+/// Hands what a program said to the round and to the run. Gives the tick at which it is asked again.
+fn put_in(mut r: Round, mut o: bench.Run, a: Answer) -> u64 {
+    for e in a.inputs {
+        r.ahead.push(e)
+        o.keep(e)
+    }
+    r.state.tick + a.ticks
+}
+fn yours(mut r: Round, mut g: record.Game, w: Way, cmd: str, full: std.json.Value, l: record.Launch, name: str, mut o: bench.Run, go_on: || -> bool) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Poll, std.os.Libc, std.sys.ProcSys } fails { record.Gone } {
+    let c = started(cmd, "${l.logs}/yours-$name.log")?
+    defer Outside.end(move c)
+    let v = full.clone()
+    let picture = if w.pictures { "${l.logs}/$name.png" } else { "" }
+    if w.clock == .Paused { paused(mut r, mut g, w, mut c, mut v, picture, mut o, go_on)? } else { live(mut r, mut g, w, mut c, mut v, picture, mut o, go_on)? }
+    if !o.fault.is_empty() {
+        let_go(mut r, mut o)
+        // The figure stands where it was left: who goes early keeps nothing that the world would have taken.
+        while !r.tally.over {
+            if !go_on() { fail record.Gone { why: "" } }
+            let _ = r.on(mut g, r.state.tick + 600)?
+        }
+    } else { c.over("{\"over\":${std.json.encode(r.tally.why())}}") }
+    o.tokens = c.tokens
+    o.money = c.money
+}
+fn shown(mut g: record.Game, picture: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Poll, std.os.Libc } fails { record.Gone } { if !picture.is_empty() { let _ = g.need("shot $picture")? } }
+fn thought(mut o: bench.Run, since: u64) needs { std.sys.Clock } {
+    let s = (record.ms() - since).to_f64() / 1000.0
+    o.answers += 1
+    o.thought += s
+    o.longest = std.num.max(o.longest, s)
+}
+/// The world waits for every answer.
+fn paused(mut r: Round, mut g: record.Game, w: Way, mut c: Outside, mut v: std.json.Value, picture: str, mut o: bench.Run, go_on: || -> bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Poll, std.os.Libc } fails { record.Gone } {
+    let did = ""
+    while !r.tally.over {
+        shown(mut g, picture)?
+        let asked = record.ms()
+        o.fault = c.tell(told(r, v, o.answers == 0, did, w, picture), w.patience)
+        if !o.fault.is_empty() { return }
+        let kept = asked
+        let line = ""
+        loop {
+            if !go_on() { fail record.Gone { why: "" } }
+            match c.hear(500000000) {
+                .Line(t) => {
+                    line = t
+                    break
+                }
+                .Lost(why) => {
+                    o.fault = why
+                    return
+                }
+                .Silent => {
+                    if (record.ms() - asked).to_f64() > w.patience * 1000.0 {
+                        o.fault = "it gave no answer for ${bench.short(w.patience)} s"
+                        return
+                    }
+                    if record.ms() - kept > KEEP {
+                        let _ = g.need("hash")?
+                        kept = record.ms()
+                    }
+                }
+            }
+            continue
+        }
+        thought(mut o, asked)
+        if c.shouts() {
+            o.fault = "it wrote more than ${MAX_LOG / 1000000} MB of complaints"
+            return
+        }
+        let a = read_answer(line, r.state.tick)
+        did = a.why.clone()
+        v = r.on(mut g, put_in(mut r, mut o, a))?
+    }
+}
+/// The world goes on at 60 ticks a second; an answer enters at the tick at which it comes.
+fn live(mut r: Round, mut g: record.Game, w: Way, mut c: Outside, mut v: std.json.Value, picture: str, mut o: bench.Run, go_on: || -> bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Poll, std.os.Libc } fails { record.Gone } {
+    let did = ""
+    let start = std.sys.Clock.now()
+    let late: u64 = 0
+    // The tick at which it is asked again, and since when it thinks.
+    let (turn, asked, waits) = (0u64, 0u64, false)
+    while !r.tally.over {
+        let tick = r.state.tick
+        if tick % 60 == 0 && !go_on() { fail record.Gone { why: "" } }
+        if !waits && tick >= turn {
+            shown(mut g, picture)?
+            asked = record.ms()
+            // It gets no second of the world's time to read: a pipe holds a line.
+            o.fault = c.tell(told(r, v, o.answers == 0, did, w, picture), 1.0)
+            if !o.fault.is_empty() { return }
+            waits = true
+        }
+        // Until the tick is due it may answer.
+        let due = start + late + (tick + 1) * 1000000000 / bench.TICKS
+        let now = std.sys.Clock.now()
+        if now > due + 250000000 { late += now - due }
+        if waits { match c.hear(if now < due { due - now } else { 0 }) {
+            .Line(t) => {
+                thought(mut o, asked)
+                waits = false
+                let a = read_answer(t, tick)
+                did = a.why.clone()
+                turn = put_in(mut r, mut o, a)
+            }
+            .Lost(why) => {
+                o.fault = why
+                return
+            }
+            .Silent => {}
+        } }
+        let after = std.sys.Clock.now()
+        if after < due { std.sys.Clock.sleep(std.time.nanos(due - after)) }
+        v = r.on(mut g, tick + 1)?
+    }
+    if late > 1000000000 { o.late = late.to_f64() / 1.0e9 }
+}
+
+test "an answer is read strictly" {
+    let a = read_answer("1:26:0:0 4:0:3:-1.5@2; wait 0.5; 2:26:0:0", 100)
+    assert a.why.is_empty() && a.inputs.len() == 3 && a.inputs[1].tick == 102 && a.inputs[2].tick == 132 && a.ticks == 33
+    assert read_answer("", 5).ticks == bench.LOOK && read_answer("wait", 5).ticks == 60
+    for q in ["9:0:0:0", "1:26", "hello", "1:26:0:0@999999", "wait -1", "wait nan", "wait 1e9", "1:26:inf:0", "8:0:1:1", "1:26:0:0@", "::::", "1:-4:0:0"] {
+        let b = read_answer(q, 5)
+        assert !b.why.is_empty() && b.inputs.is_empty()
+    }
+    assert !read_answer(std.text.repeat("1:26:0:0 ", 65), 5).why.is_empty()
+}
+test "who leaves lets go of everything" {
+    let (t, _) = bench.read("task a\nsay x\nseeds 1..5\nlimit 10 s\ndone end x\nscore finished")
+    let r = Round { task: t, state: record.State { tick: 20 } }
+    let o = bench.Run {}
+    for e in read_answer("1:26:0:0 1:4:0:0 5:1:9:9 2:4:0:0@3 1:7:0:0@40", 10).inputs { o.keep(e) }
+    let_go(mut r, mut o)
+    let l = o.all()
+    assert l.len() == 6 && l[4].kind == 2 && l[4].code == 26 && l[5].kind == 6 && l[5].tick == 20 && r.ahead.len() == 2
+}

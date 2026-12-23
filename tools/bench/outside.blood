@@ -1,0 +1,113 @@
+namespace bench_run
+
+/// Bytes of one line of a player, and lines it may say beside an answer.
+const MAX_LINE: u64 = 4096
+const MAX_BESIDE: u64 = 100
+/// Bytes of its complaints that are kept.
+const MAX_LOG: u64 = 16000000
+/// Seconds it has after the last line to say what it cost.
+const LAST_WORDS: u64 = 5
+
+/// A player that is a program of its own: a line of JSON to it, a line of text back. Nothing it does can hold the bench up for longer than its patience.
+pub linear struct Outside {
+    child: std.sys.IoChild
+    rx: std.bytes.Bytes
+    log: str
+    /// What it said it used; below 0 while it said nothing.
+    tokens: f64
+    money: f64
+    beside: u64
+}
+pub enum Said {
+    Line(str)
+    /// Nothing yet.
+    Silent
+    /// It is of no more use: why.
+    Lost(str)
+}
+fn started(cmd: str, log: str) -> Outside needs { std.sys.Process, std.sys.ProcSys } fails { record.Gone } {
+    let c = std.sys.command("sh")
+    c.args = ["-c", cmd.clone()]
+    c.env = .Some(record.clean_env())
+    let child = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .File { path: log.clone() }, own_group: true, reset_sigpipe: true }) catch { std.sys.IoError { .. } => fail record.Gone { why: "cannot start the player's program" } }
+    Outside { child: move child, rx: std.bytes.Bytes.new(), log: log.clone(), tokens: -1.0, money: -1.0, beside: 0 }
+}
+/// Sends a line; says what is wrong when it does not take it within `patience` seconds.
+fn Outside.tell(mut c: Outside, line: str, patience: f64) -> str needs { std.sys.Clock, std.sys.Fs } {
+    let b = std.bytes.of_str("$line\n")
+    let at: u64 = 0
+    let t0 = record.ms()
+    while at < b.len() {
+        let n = c.child.write_some(b[at..]) catch {
+            std.sys.IoError { kind, .. } => {
+                if kind != .WouldBlock { return c.ended() }
+                if (record.ms() - t0).to_f64() > patience * 1000.0 { return "it did not read what it was told for ${bench.short(patience)} s" }
+                record.nap(2)
+                0
+            }
+        }
+        at += n
+    }
+    ""
+}
+fn Outside.ended(mut c: Outside) -> str needs { std.sys.Clock, std.sys.Fs } {
+    let how = c.child.wait_within(1000000000) catch { std.sys.IoError { .. } => Option<std.sys.Exit>.None }
+    let last = last_line(c.log)
+    "its program ${if how is .Some(e) { "ended ($e)" } else { "closed its output" }}${if last.is_empty() { "" } else { ": $last" }}"
+}
+/// The end of a log as one short line.
+fn last_line(log: str) -> str needs { std.sys.Fs } {
+    if (try std.sys.Fs.stat(log)).ok() is .Some(s) { if s.len > MAX_LOG { return "" } }
+    let l: Vec<str> = [x.trim() for x in std.text.from_utf8_lossy(std.sys.Fs.read(log) ?? []).lines() if !x.trim().is_empty()]
+    if l.is_empty() { "" } else {
+        let t = record.clean(l[l.len() - 1])
+        t[0..t.floor_char_boundary(std.num.min(t.len(), 160))].clone()
+    }
+}
+/// The next line it has said, waiting for at most `wait` nanoseconds. What it says beside its answers is taken in.
+fn Outside.hear(mut c: Outside, wait: u64) -> Said needs { std.sys.Clock, std.sys.Fs } {
+    let until = std.sys.Clock.now() + wait
+    loop {
+        let end = std.bytes.find_byte(c.rx, 0, c.rx.len(), '\n')
+        if end < c.rx.len() {
+            if end > MAX_LINE { return .Lost("it wrote a line of $end bytes, at most $MAX_LINE are read") }
+            let t = std.text.from_utf8_lossy(c.rx.view_range(0, end)).trim()
+            c.rx.consume(end + 1)
+            if !t.starts_with("{") {
+                c.beside = 0
+                return .Line(t)
+            }
+            c.beside += 1
+            if c.beside > MAX_BESIDE { return .Lost("it said more than $MAX_BESIDE lines beside one answer") }
+            c.cost(t)
+            continue
+        }
+        if c.rx.len() > MAX_LINE { return .Lost("it wrote ${c.rx.len()} bytes without the end of a line, at most $MAX_LINE are read") }
+        let now = std.sys.Clock.now()
+        let n = c.child.read_stdout_within(mut c.rx, if now < until { until - now } else { 0 }) catch {
+            std.sys.IoError { kind, .. } => if kind == .TimedOut { return .Silent } else { 0 }
+        }
+        if n == 0 { return .Lost(c.ended()) }
+        continue
+    }
+}
+/// `{"tokens":1200,"money":0.004}`: what thinking has cost since the last such line.
+fn Outside.cost(mut c: Outside, t: str) {
+    let v = std.json.Value.parse(t) catch { _ => return }
+    let more = record.number(v.get_view("tokens"), -1.0)
+    if more >= 0.0 && more < 1.0e12 { c.tokens = std.num.max(c.tokens, 0.0) + more }
+    let paid = record.number(v.get_view("money"), -1.0)
+    if paid >= 0.0 && paid < 1.0e9 { c.money = std.num.max(c.money, 0.0) + paid }
+}
+/// Whether it fills the disk with complaints.
+fn Outside.shouts(c: Outside) -> bool needs { std.sys.Fs } { if (try std.sys.Fs.stat(c.log)).ok() is .Some(s) { s.len > MAX_LOG } else { false } }
+/// The last line to it; then it has a moment to say what it cost, and goes.
+fn Outside.over(mut c: Outside, line: str) needs { std.sys.Clock, std.sys.Fs } {
+    if !c.tell(line, 1.0).is_empty() { return }
+    let t0 = record.ms()
+    while record.ms() - t0 < LAST_WORDS * 1000 { if c.hear(200000000) is .Lost(_) { return } }
+}
+fn Outside.end(move c: Outside) needs { std.sys.Process } {
+    let Outside { child, .. } = move c
+    child.abort()
+}
