@@ -2,7 +2,7 @@
 
 For games whose world runs on a server of its own and is shared by hundreds or thousands of players. `net.Room` (up to 16
 members, rollback or a playing host) stays as it is, with its wire format; nothing here may change its results or speed.
-This file is the agreement between those who build the parts. Change a signature here first, in a commit of its own.
+This file is the agreement between those who build the parts. Change a signature here first, in a commit of its own, and tell the others.
 It becomes README.md when the parts stand.
 
 ## Aims, each measured with real connections by `tools/swarm`
@@ -21,6 +21,7 @@ Report what is measured, also when an aim is missed. Never state a number that w
 ## Parts and owners
 | Part | Files | Owner |
 |---|---|---|
+| WebSocket and UDP sockets, server and client, in Blood | `engine/ws/`; then the relay and `rhi.Net` move to it | ws |
 | sessions: handshake, encryption, messages | `engine/net/session.blood`, `seal.blood` + tests | link |
 | gate: sockets for thousands, the server loop, the visitor's side | `engine/realm/gate.blood`, `serve.blood`, `visit.blood`, `package.blood` | gate |
 | interest and snapshots at scale | `engine/net/replicate.blood`, `crowd_tests.blood`, new `engine/net/grid.blood` | crowd |
@@ -68,7 +69,20 @@ v.pump(now); v.client.drive(mut me, id, input); v.client.sample(id); v.tell(call
 `net.Server` gets `tell` and an outbox that `serve` empties; `Server.pull` and `push` for `Room` remain.
 Exact Blood syntax (linear values, `needs`, `fails`) is the owners' to settle; keep names and meaning.
 
+```blood
+// ws: RFC 6455 for servers with thousands of connections and for native clients. Knows nothing of games.
+pub struct ServerDesc { port, lan, connections, per_address, max_message, max_waiting, proxy, proxy_from, .. }
+pub enum Event { Opened(u64), Message(u64, bytes), Closed(u64, why), Datagram { from, bytes } }     // ids are never used again
+pub fn Server.open(d: ServerDesc) -> Server;  .wait(ms, mut events);  .send(id, bytes) -> bool;  .cork / .flush;  .waiting(id);  .close(id, code, why)
+pub fn Server.udp_send(to, bytes)             // the UDP socket of the same port number
+pub fn Client.dial(url) -> Client;  .poll(now, mut messages);  .send(bytes) -> bool;  .state();  .close(..)      // ws:// and wss://
+```
+
 ## Rules
+- **Everything is written in Blood.** No new C, C++, JavaScript or foreign library, neither in the engine nor in tools and tests. Needed and missing: write
+  it in Blood, from the published standard. Other projects' designs may be studied (corking writes, back-pressure, one buffer for many
+  sockets); their code is not copied. Blood's own packages (`pkg/http` with its WebSocket codec and client, `pkg/tls`, `pkg/quic`, `std.sys.Poll`) come first.
+  Browser glue that only a browser can run (host.js) stays as it is. Existing C for WebSockets and UDP in `engine/rhi/native/net.c` is to be replaced.
 - One UDP port and one TCP port of the same number: UDP packets for native games, WebSocket for browsers and strict networks.
 - Encryption: X25519 exchange, HKDF, ChaCha20-Poly1305, counters as nonces, replay window, following Noise NK (rev. 34) as published. No cipher of
   our own. Direct `ws://` is therefore private between native game and server; for `https://` pages a TLS proxy is still needed. An `--insecure` switch does not exist.
@@ -76,3 +90,5 @@ Exact Blood syntax (linear values, `needs`, `fails`) is the owners' to settle; k
 - Everything a stranger can make grow has a limit, a test that reaches it, and a line in the README's table.
 - The server decides everything: clients send inputs and wishes, never results.
 - Saving never holds up a tick.
+- Each owner works on a branch `mmo-PART` and changes only the part's files. `gate` joins them in `mmo`; take `mmo` in often.
+- Until a neighbour's part exists, work against a small stand-in in your tests with the agreed names.
