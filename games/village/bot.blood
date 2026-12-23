@@ -1,0 +1,124 @@
+namespace village
+
+/// Plays the story through the same buttons a person has: walks, pushes, talks, chooses.
+pub struct Pilot {
+    /// Seconds given to each line of dialogue.
+    pub read: f32 = 1.2
+    way: Vec<math.Vec3> = []
+    at: u64 = 0
+    to: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    wait: u32 = 0
+    stuck: u32 = 0
+    dodge: u32 = 0
+    last: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// What it is doing, for logs.
+    pub doing: str = ""
+    pressed: bool = false
+}
+/// Feeds the actions for one tick.
+pub fn Pilot.play(mut b: Pilot, s: Sim, book: Book, mut l: Live, mut a: logic.Actions) {
+    for n in ["move_x", "move_y", "act", "one", "two", "three", "run"] { a.feed(n, 0.0) }
+    if b.wait > 0 {
+        b.wait -= 1
+        return
+    }
+    if b.pressed {
+        // Let go for a tick, so that the next press counts.
+        b.pressed = false
+        return
+    }
+    if s.finale > 0 || s.over { return }
+    if s.paper.is_some() { return b.press(mut a, "act") }
+    if s.talk.open {
+        if s.talk.age < logic.ticks(b.read) { return }
+        let offers = s.talk.offers(book.talk, s.facts)
+        if offers.len() == 0 { return b.press(mut a, "act") }
+        // It knows the answer to the riddle, and never tells a dog to stay.
+        for k in 0..offers.len() { if offers[k].text == "tobin.fire" || offers[k].text == "tobin.again" { return b.press(mut a, ["one", "two", "three"][k]) } }
+        return b.press(mut a, "one")
+    }
+    if s.facts.get("met_oda") == 0.0 { return b.meet(s, book, mut l, mut a, ODA) }
+    if s.hung.contains(NO) {
+        // Hang what is carried when there are several, or nothing else is left to find.
+        let mine = s.carried().len()
+        if mine >= 3 || (mine > 0 && s.facts.get("lanterns") > 5.0) {
+            for k in 0..6u64 { if s.hung[k] == NO { return b.go(s, book, mut l, mut a, book.posts[k], 1.2, Act.Hang { post: k.to_u32() }, "hanging a lantern") } }
+        }
+        if s.facts.get("crate_home") == 0.0 { return b.shove(s, book, mut l, mut a) }
+        if s.facts.get("got_inn") == 0.0 { return b.meet(s, book, mut l, mut a, BRAM) }
+        if s.facts.get("asked_smith") == 0.0 { return b.meet(s, book, mut l, mut a, HILDA) }
+        if s.facts.get("got_store") == 0.0 || s.facts.get("has_oil") == 0.0 { return b.meet(s, book, mut l, mut a, TOBIN) }
+        if s.facts.get("got_smith") == 0.0 { return b.meet(s, book, mut l, mut a, HILDA) }
+        if s.facts.get("got_maren") == 0.0 { return b.go(s, book, mut l, mut a, book.upstairs, 1.3, Act.Take { light: 5 }, "Maren's bedroom") }
+        if s.facts.get("got_river") == 0.0 { return b.go(s, book, mut l, mut a, book.float, 4.0, Act.Take { light: 4 }, "the river") }
+        if s.facts.get("asked_dog") == 0.0 { return b.meet(s, book, mut l, mut a, PIP) }
+        if s.facts.get("dog_follows") == 0.0 { return b.go(s, book, mut l, mut a, s.dog.pos, 1.8, Act.Dog, "Biscuit") }
+        if s.facts.get("got_dog") == 0.0 { return b.meet(s, book, mut l, mut a, PIP) }
+    }
+    if s.facts.get("has_flame") == 0.0 { return b.meet(s, book, mut l, mut a, ODA) }
+    if s.facts.get("tower_open") == 0.0 { return b.meet(s, book, mut l, mut a, WREN) }
+    b.go(s, book, mut l, mut a, book.great, 1.8, Act.Flame, "the great lantern")
+}
+fn Pilot.press(mut b: Pilot, mut a: logic.Actions, name: str) {
+    a.feed(name, 1.0)
+    b.pressed = true
+}
+fn Pilot.meet(mut b: Pilot, s: Sim, book: Book, mut l: Live, mut a: logic.Actions, who: u32) { b.go(s, book, mut l, mut a, s.folk[who.to_u64()].pos, 1.5, Act.Talk { who }, FOLK[who.to_u64()]) }
+/// Walks to a place and does what is to be done there, or steps aside when something else is nearer.
+fn Pilot.go(mut b: Pilot, s: Sim, book: Book, mut l: Live, mut a: logic.Actions, to: math.Vec3, near: f32, what: Act, name: str) {
+    b.doing = name.clone()
+    if s.near(book) == what && (apart(s.pos, to) < near || flat(s.vel).length() < 0.2) { return b.press(mut a, "act") }
+    b.walk(s, mut l, mut a, to)
+}
+fn Pilot.walk(mut b: Pilot, s: Sim, mut l: Live, mut a: logic.Actions, to: math.Vec3) {
+    if b.way.len() == 0 || b.to.distance(to) > 0.8 || s.tick % 90 == 0 {
+        let path = l.mesh.path(mut l.search, s.pos, to, nav.Filter {})
+        b.way = [t.pos for t in path.turns]
+        b.at = 0
+        b.to = to
+    }
+    while b.at + 1 < b.way.len() && apart(s.pos, b.way[b.at]) < 0.3 { b.at += 1 }
+    if b.at >= b.way.len() { return }
+    let d = flat(b.way[b.at].sub(s.pos))
+    // When nothing moves for a while, step sideways.
+    if s.tick % 30 == 0 {
+        b.stuck = if s.pos.distance(b.last) < 0.25 { b.stuck + 1 } else { 0 }
+        b.last = s.pos
+        if b.stuck >= 2 { b.dodge = 24 }
+    }
+    if b.dodge > 0 {
+        b.dodge -= 1
+        d = if b.stuck % 4 < 2 { v3(-d.z, 0.0, d.x) } else { v3(d.z, 0.0, -d.x) }
+    }
+    steer(s, mut a, d, d.length() > 0.12)
+    if apart(s.pos, to) > 6.0 { a.feed("run", 1.0) }
+}
+/// The stick that leads along `d` on the ground, as the camera looks now.
+fn steer(s: Sim, mut a: logic.Actions, d: math.Vec3, on: bool) {
+    let n = flat(d).normalize_or_zero()
+    let f = ahead(s.look)
+    if !on { return }
+    a.feed("move_x", n.dot(v3(-f.z, 0.0, f.x)))
+    a.feed("move_y", n.dot(f))
+}
+/// Gets behind the crate and leans on it.
+fn Pilot.shove(mut b: Pilot, s: Sim, book: Book, mut l: Live, mut a: logic.Actions) {
+    b.doing = "the crate"
+    let c = s.props[book.crate.to_u64()].pos
+    let way = flat(book.mat.sub(c)).normalize_or_zero()
+    let me = flat(s.pos.sub(c))
+    let along = me.dot(way)
+    let off = me.sub(way.scale(along))
+    if along < -0.3 && off.length() < 0.16 && me.length() < 1.5 {
+        steer(s, mut a, way.sub(off.scale(2.2)), true)
+        return
+    }
+    // Round the crate, never through it.
+    let behind = c.sub(way.scale(1.15))
+    if along > -0.75 && off.length() < 0.95 {
+        let out = if off.length() > 0.05 { off.normalize_or_zero() } else { v3(-way.z, 0.0, way.x) }
+        steer(s, mut a, out.sub(way.scale(0.35)), true)
+        return
+    }
+    if apart(s.pos, behind) < 1.4 { steer(s, mut a, behind.sub(s.pos), true) } else { b.walk(s, mut l, mut a, behind) }
+}

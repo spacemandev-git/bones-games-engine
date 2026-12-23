@@ -153,6 +153,16 @@ fn Map.rivers(m: Map, f: Flow) -> Vec<Stream> {
     for i in old.len() - after..old.len() { out.push(old[i].clone()) }
     out
 }
+/// A dry map over heights made elsewhere, covered by the recipe's ground rules: for land shaped by a town or a game's own
+/// formula. Only the recipe's rules, seed and sea count. Nothing drains here, so rules that ask for flow see none, and
+/// the heights stay exactly as given: bare rock gets no ribs.
+pub fn over(r: Recipe, h: geo.Heights) -> Map needs { std.tasks.Tasks } {
+    let c = h.h.len()
+    let m = Map { recipe: r.clone(), heights: h.clone(), flow: Vec.filled(c, 0.0f32), wet: Vec.filled(c, 0.0f32), pool: Vec.filled(c, 0.0f32), splat_a: Vec.filled(c * 4, 0u8), splat_b: Vec.filled(c * 4, 0u8), water: Water { sea: r.sea } }
+    m.heights.ground = Vec.filled(c, 0u8)
+    m.cover(Rect { x0: 0, z0: 0, x1: h.n, z1: h.n })
+    m
+}
 /// Damp ground: along channels, around lakes and just above the sea.
 fn moisture(f: Flow, h: [f32], cell: f32, sea: f32, rain: f32) -> Vec<f32> needs { std.tasks.Tasks } {
     let w = Work { n: f.n, cell, half: 0.0, seed: 0, sea, h: Vec.filled(h.len(), 0.0f32) }
@@ -245,6 +255,28 @@ fn Map.settle(mut m: Map, i: u64) {
         }
     }
     m.heights.ground[i] = kind
+}
+/// How much of sample `i` one kind of ground covers, 0..1.
+pub fn Map.share(m: Map, i: u64, ground: u32) -> f32 {
+    let k = ground.to_u64()
+    (if k < 4 { m.splat_a[i * 4 + k] } else { m.splat_b[i * 4 + k - 4] }).to_f32() / 255.0
+}
+/// Covers sample `i` with one kind of ground until it holds `share` of it, 0..1, and the rest keeps its proportions.
+/// For streets, yards and banks that another system laid out; `Map.touch` the samples afterwards.
+pub fn Map.lay(mut m: Map, i: u64, ground: u32, share: f32) {
+    let (k, had, want) = (ground.to_u64(), m.share(i, ground), std.f32.clamp(share, 0.0, 1.0))
+    let keep = if had >= 1.0 { 0.0 } else { (1.0 - want) / (1.0 - had) }
+    let sum: u32 = 0
+    for q in 0..8u64 {
+        if q == k { continue }
+        let b = (if q < 4 { m.splat_a[i * 4 + q] } else { m.splat_b[i * 4 + q - 4] }).to_f32()
+        let v = std.f32.min(b * keep + 0.5, 255.0).to_u8()
+        if q < 4 { m.splat_a[i * 4 + q] = v } else { m.splat_b[i * 4 + q - 4] = v }
+        sum += v.to_u32()
+    }
+    let rest = (255 - std.num.min(sum, 255)).to_u8()
+    if k < 4 { m.splat_a[i * 4 + k] = rest } else { m.splat_b[i * 4 + k - 4] = rest }
+    m.settle(i)
 }
 fn Map.rules(m: Map) -> Vec<Rule> { if m.recipe.ground.len() == 0 { default_ground(m.recipe.sea) } else { m.recipe.ground.clone() } }
 fn crags(x: f32, z: f32) -> f32 {
@@ -340,4 +372,27 @@ test "joined islands make an archipelago with water between them" {
     for p in [(-600.0f32, 0.0f32), (600.0, 0.0), (0.0, 700.0)] { assert m.heights.height(p.0, p.1) > 20.0 }
     assert m.heights.height(0.0, 0.0) < -20.0
     assert Recipe.parse(r.print())?.print() == r.print()
+}
+test "a map over heights made elsewhere is the one a recipe would build" {
+    provide { std.tasks.PoolTasks } {
+        let r = Recipe { size: 256.0, samples: 128, rain: 0.0, steps: [.Noise(Noise { height: 40.0, scale: 90.0 })] }
+        r.dress(.Temperate, 9000.0)
+        try {
+            let a = build(r)?
+            let b = over(r, a.heights)
+            assert b.heights.h == a.heights.h && b.heights.ground == a.heights.ground
+            assert b.splat_a == a.splat_a && b.splat_b == a.splat_b && b.wet == a.wet
+        } catch { Bad { why, .. } => assert why == "" }
+    }
+}
+test "a street laid over grass covers what it is asked to" {
+    provide { std.tasks.PoolTasks } {
+        let m = build(Recipe { size: 64.0, samples: 32, rain: 0.0, steps: [.Level(Level {})] })?
+        assert m.heights.ground[40] == geo.GRASS.to_u8()
+        m.lay(40, geo.GRAVEL, 0.75)
+        assert (m.share(40, geo.GRAVEL) - 0.75).abs() < 0.01 && (m.share(40, geo.GRASS) - 0.25).abs() < 0.01
+        assert m.heights.ground[40] == geo.GRAVEL.to_u8()
+        m.lay(40, geo.DIRT, 1.0)
+        assert m.share(40, geo.DIRT) == 1.0 && m.share(40, geo.GRAVEL) == 0.0
+    }
 }

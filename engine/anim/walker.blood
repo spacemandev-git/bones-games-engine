@@ -19,6 +19,9 @@ namespace anim
     /// Feet on the ground now, bit 0 left, bit 1 right.
     pub contacts: u8 = 3
     climb: f32 = 0.0
+    /// For `follow`: how fast the ground under it rises, metres per second, and its height at the last tick.
+    rise: f32 = 0.0
+    floor: f32 = 0.0
 }
 fn towards(a: f32, b: f32, most: f32) -> f32 { a + (b - a).clamp(-most, most) }
 /// The world transform that belongs under the pose.
@@ -33,11 +36,40 @@ pub fn Walker.tick(mut w: Walker, r: Rig, want: Move, dt: f32, mut pose: [Xf], m
     let step = body_path(w.go, dt)
     w.at = w.at.add(rot(q, v3(step.x, 0.0, -step.y)))
     w.yaw += w.go.turn * dt
+    w.at.y = ground(w.at.x, w.at.z)
+    w.stride(r, dt, mut pose, mut world, ground)
+}
+/// The same body, moved by someone else: physics, navigation, a replay. `to` and `yaw` are where it stands now; the
+/// stride follows from how far that is from the last tick. Steps and stairs lift the body smoothly. A jump of more than
+/// a metre and a half is taken as a teleport.
+pub fn Walker.follow(mut w: Walker, r: Rig, to: math.Vec3, yaw: f32, style: Style, dt: f32, mut pose: [Xf], mut world: [Xf], ground: |f32, f32| -> f32 from {}) {
+    let went = to.sub(w.at)
+    if went.length() > 1.5 {
+        w = Walker { at: to, yaw, go: Move { forward: 0.0, style }, grip: w.grip, twist: w.twist, phase: w.phase, time: w.time, floor: to.y }
+        went = math.Vec3.ZERO
+    }
+    let turned = yaw - w.yaw
+    turned -= (turned / 6.2831853 + 0.5).floor() * 6.2831853
+    let v = rot(math.Quat.from_rotation_y(yaw).conjugate(), v3(went.x, 0.0, went.z)).scale(1.0 / dt)
+    // Forces shake a body from tick to tick; its stride does not follow every shake.
+    let k = 1.0 - (-dt * 14.0).exp()
+    w.go.forward = towards(w.go.forward, lerp(w.go.forward, (-v.z).clamp(-4.0, 9.0), k), w.grip * 3.0 * dt)
+    w.go.right = towards(w.go.right, lerp(w.go.right, v.x.clamp(-4.0, 4.0), k), w.grip * 3.0 * dt)
+    w.go.turn = towards(w.go.turn, (turned / dt).clamp(-6.0, 6.0), w.twist * dt)
+    w.go.style = Style.mix(w.go.style, style, 1.0 - (-dt * 5.0).exp())
+    w.rise = lerp(w.rise, ((to.y - w.floor) / dt).clamp(-3.0, 3.0), 1.0 - (-dt * 6.0).exp())
+    w.floor = to.y
+    let y = lerp(w.at.y + w.rise * dt, to.y, 1.0 - (-dt * 10.0).exp())
+    w.at = v3(to.x, y.clamp(to.y - 0.35, to.y + 0.35), to.z)
+    w.yaw = yaw
+    w.stride(r, dt, mut pose, mut world, ground)
+}
+/// The pose that belongs to `w.go` on the ground around `w.at`.
+fn Walker.stride(mut w: Walker, r: Rig, dt: f32, mut pose: [Xf], mut world: [Xf], ground: |f32, f32| -> f32 from {}) {
     // The idle repeats, so the clock may: left to grow, it would stand still after three days.
     w.time = std.f32.rem_euclid(w.time + dt, IDLE)
-    w.at.y = ground(w.at.x, w.at.z)
+    let fwd = rot(math.Quat.from_rotation_y(w.yaw), math.Vec3.NEG_Z)
     // Lean into a climb and shorten the steps.
-    let fwd = rot(q, math.Vec3.NEG_Z)
     let slope = (ground(w.at.x + fwd.x * 0.4, w.at.z + fwd.z * 0.4) - ground(w.at.x - fwd.x * 0.4, w.at.z - fwd.z * 0.4)) / 0.8
     w.climb = lerp(w.climb, slope.clamp(-0.8, 0.8), 1.0 - (-dt * 6.0).exp())
     let go = w.go

@@ -51,7 +51,21 @@ pub const MAX_LIGHTS: u64 = 4096
     pub angle: f32 = 0.6
     /// May cast shadows. The most important lights do, in games that draw the views in `Frame.shadows`.
     pub shadow: bool = true
+    /// Keeps a point light inside a box, so a lamp in a house does not shine through its walls. No box when `half` is zero.
+    pub room: Room = Room {}
 }
+/// An upright box turned by `yaw` about +Y: at most 60 m wide, its middle at most 15 m from the light on each axis.
+@derive(Copy) pub struct Room { pub centre: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, pub half: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, pub yaw: f32 = 0.0 }
+/// A light's room as shaders read it, in the fields a point light does not use: `BonesLight.dir` holds half size and offset
+/// in 1/32 m, `cone` 8 plus the turn. See `bones_in_room`.
+fn pack_room(g: Light) -> (math.Vec3, f32) {
+    let r = g.room
+    if r.half.x <= 0.0 { return (math.Vec3.ZERO, 0.0) }
+    let turn = r.yaw - (r.yaw / std.f32.TAU).round() * std.f32.TAU
+    let d = r.centre.sub(g.pos)
+    (math.Vec3.new(pack_side(r.half.x, d.x), pack_side(r.half.y, d.y), pack_side(r.half.z, d.z)), 8.0 + turn)
+}
+fn pack_side(half: f32, off: f32) -> f32 { std.f32.min((half * 32.0).round(), 960.0) * 1024.0 + std.f32.clamp((off * 32.0).round() + 512.0, 0.0, 1023.0) }
 
 /// Owns the render targets and group 0. One frame, in this order:
 ///   begin -> for i in shadows() { begin_shadow(i), draw casters, end } -> begin_opaque, draw, end
@@ -275,15 +289,15 @@ fn Frame.resize(mut f: Frame, w: u32, h: u32) needs { rhi.Host } {
     f.chain.resize(w, h, f.ms_color, f.ms_depth, f.scene_color, f.scene_depth)
     f.regroup()
 }
-/// GPU milliseconds of the passes `gfx` times, from a recent frame: their sum, or the time from the first pass to the last where
-/// that is less, because passes overlap on some GPUs.
+/// GPU milliseconds of the passes `gfx` times, from a recent frame. Where passes overlap, no more than the whole frame took.
 pub fn gpu_ms() -> f32 needs { rhi.Host } {
-    let v: Vec<f32> = Vec.filled(65, 0.0f32)
+    let v: Vec<f32> = Vec.filled(rhi.TIMER_FRAME.to_u64(), 0.0f32)
     let _ = rhi.Host.timings(mut v)
     let sum: f32 = 0.0
     for t in [TIMER_OPAQUE, TIMER_LATE, TIMER_TONE, TIMER_CLUSTERS, TIMER_AO, TIMER_RESOLVE, TIMER_BLOOM, TIMER_EXPOSURE, TIMER_FINAL, TIMER_COPY, TIMER_ROOF] { sum += v[t.to_u64() - 1] }
     for t in TIMER_SHADOW..TIMER_COPY { sum += v[t.to_u64() - 1] }
-    if v[64] > 0.0 { std.f32.min(sum, v[64]) } else { sum }
+    let whole = v[rhi.TIMER_FRAME.to_u64() - 1]
+    if whole > 0.0 { std.f32.min(sum, whole) } else { sum }
 }
 /// Moves the render scale one step when the GPU is too slow or has time to spare, at most twice a second.
 fn Frame.pick_scale(mut f: Frame) needs { rhi.Host } {
@@ -295,15 +309,19 @@ fn Frame.pick_scale(mut f: Frame) needs { rhi.Host } {
     f.calm += 1
     if f.scale > top { f.scale = top }
     if f.calm < 30 { return }
-    let ms = gpu_ms()
-    let up = std.f32.min(f.scale + 0.1, top)
-    if ms > f.post.target_ms * 1.03 && f.scale > 0.45 {
-        f.scale = std.f32.max(f.scale - 0.1, 0.4)
-        f.calm = 0
-    } else if up > f.scale + 0.01 && ms * (up / f.scale) * (up / f.scale) < f.post.target_ms * 0.9 {
-        f.scale = up
+    // Slots of passes that ran at once add up to more than the frame took, so they are only for hosts without the whole.
+    let whole = rhi.timing(rhi.TIMER_FRAME)
+    let next = next_scale(f.scale, top, if whole > 0.0 { whole } else { gpu_ms() }, f.post.target_ms)
+    if next != f.scale {
+        f.scale = next
         f.calm = 0
     }
+}
+/// The render scale after one that took `ms`: a step down when that is too long, a step up when even then there is time to spare.
+fn next_scale(scale: f32, top: f32, ms: f32, target: f32) -> f32 {
+    let up = std.f32.min(scale + 0.1, top)
+    if ms > target * 1.03 && scale > 0.45 { return std.f32.max(scale - 0.1, 0.4) }
+    if up > scale + 0.01 && ms * (up / scale) * (up / scale) < target * 0.9 { up } else { scale }
 }
 /// Fits a cascade around its slice of the view, unless the last one still serves.
 fn Frame.fit_cascade(mut f: Frame, i: u64, near: f32, end: f32, fwd: math.Vec3, aspect: f32, sun: math.Vec3) {
@@ -502,7 +520,8 @@ fn Frame.send_lights(f: Frame, lights: [Light], n: u64, lit: [u64]) needs { rhi.
 fn push_light(mut l: Vec<f32>, g: Light) {
     push4(mut l, g.pos, std.f32.max(g.range, 0.01))
     push4(mut l, g.color, if g.spot { 1.0 } else { 0.0 })
-    push4(mut l, g.dir.normalize_or_zero(), g.angle.cos())
+    let (dir, cone) = if g.spot { (g.dir.normalize_or_zero(), g.angle.cos()) } else { pack_room(g) }
+    push4(mut l, dir, cone)
 }
 fn Frame.send_look(f: Frame, proj: math.Mat4, back: math.Mat4, dt: f32) needs { rhi.Host } {
     let p = f.post
@@ -565,6 +584,15 @@ pub fn Frame.finish(f: Frame, mut c: rhi.Cmd) { f.chain.finish(mut c, f.post) }
 /// Group 0 for compute work that wants the frame data. Set it yourself inside a compute pass.
 pub fn Frame.group(f: Frame, late: bool) -> rhi.Group { if late { f.late } else { f.early } }
 
+test "the picture gets coarser when a frame takes too long, and finer when there is time" {
+    assert next_scale(1.0, 1.0, 20.0, 12.0) == 0.9
+    assert next_scale(1.0, 1.0, 12.2, 12.0) == 1.0
+    assert next_scale(0.4, 1.0, 50.0, 12.0) == 0.4
+    // One step up from 0.8 costs a quarter more: only when that fits.
+    assert next_scale(0.8, 1.0, 8.0, 12.0) == 0.8 + 0.1
+    assert next_scale(0.8, 1.0, 9.0, 12.0) == 0.8
+    assert next_scale(0.8, 0.8, 1.0, 12.0) == 0.8
+}
 test "shader time stays exact for days" {
     let day: f64 = 86400.0 * 9.0
     let step = shader_seconds(day + 1.0 / 60.0) - shader_seconds(day)

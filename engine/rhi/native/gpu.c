@@ -20,7 +20,7 @@ typedef struct { WGPURenderPipeline r; WGPUComputePipeline c; } PipeRec;
 typedef struct { WGPUBuffer b; uint64_t size; int done; } Read;
 static WGPUInstance I; static WGPUAdapter A; static WGPUDevice D; static WGPUQueue Q; static WGPUSurface S;
 static WGPUTextureFormat SF; static uint32_t W, H; static char err[4096]; static uint32_t errn, errcount;
-static Read reads[256]; static WGPUQuerySet qs; static WGPUBuffer qres, qmap; static int qstate, has_ts, watch; static uint32_t slots = 64; static uint64_t qused, qpend; static float ms[65]; // by slot; last, from the first pass to the last
+static Read reads[256]; static WGPUQuerySet qs; static WGPUBuffer qres, qmap; static int qstate, has_ts, watch; static uint32_t slots = 64; static uint64_t qused, qpend; static float ms[65]; // by slot; last, how long any pass ran
 static void print_times(void);
 // Slots 1 to 64 are the caller's. With BONES_TIMES=1 every other pass gets one of the next 64, and a table is printed at the end.
 static uint32_t presents, extra, extrap; static uint64_t now_, nowp; static float *seen[129]; static uint32_t seenn[129], framesn;
@@ -220,14 +220,20 @@ static void settle(WGPUBuffer from, uint64_t off, WGPUBuffer to) {
 }
 static int by_size(const void *a, const void *b) { float x = *(const float *)a, y = *(const float *)b; return (x > y) - (x < y); }
 static void keep_time(int k, float x) { if (seenn[k] % 1024 == 0) seen[k] = realloc(seen[k], (seenn[k] + 1024) * 4); seen[k][seenn[k]++] = x; }
-// The time in which any pass ran: passes overlap, so their sum would count some of it twice.
-static void keep_times(const uint64_t *t, double ns) { double lo[128], hi[128], all = 0; int n = 0; for (int i = 0; i < 128; i++) { if (!(i < 64 ? nowp >> i & 1 : (uint32_t)(i - 64) < extrap) || t[i * 32 + 1] <= t[i * 32]) continue; double a = t[i * 32] * ns, b = t[i * 32 + 1] * ns; keep_time(i, (float)((b - a) / 1e6)); int k = n++; for (; k && lo[k - 1] > a; k--) { lo[k] = lo[k - 1]; hi[k] = hi[k - 1]; } lo[k] = a; hi[k] = b; }
-  double end = 0; for (int k = 0; k < n; k++) { double a = lo[k] > end ? lo[k] : end; if (hi[k] > a) { all += hi[k] - a; end = hi[k]; } } if (n) { keep_time(128, (float)(all / 1e6)); framesn++; } }
+// Nanoseconds in which any pass of the latest frame ran: passes may overlap, so their sum would count some of it twice.
+static uint64_t busy(const uint64_t *t) { uint64_t lo[128], hi[128], all = 0, end = 0; int n = 0;
+  for (int i = 0; i < 128; i++) { uint64_t a = t[i * 32], b = t[i * 32 + 1]; if (!(i < 64 ? nowp >> i & 1 : (uint32_t)(i - 64) < extrap) || b <= a) continue; int k = n++; for (; k && lo[k - 1] > a; k--) { lo[k] = lo[k - 1]; hi[k] = hi[k - 1]; } lo[k] = a; hi[k] = b; }
+  for (int k = 0; k < n; k++) if (hi[k] > end) { all += hi[k] - (lo[k] > end ? lo[k] : end); end = hi[k]; }
+  return all; }
+#ifdef BONES_HOST_TEST
+uint64_t bones_gpu_busy(const uint64_t *t, uint64_t in) { nowp = in; return busy(t); }
+#endif
+static void keep_times(const uint64_t *t, double ns) { int n = 0; for (int i = 0; i < 128; i++) if ((i < 64 ? nowp >> i & 1 : (uint32_t)(i - 64) < extrap) && t[i * 32 + 1] > t[i * 32]) { keep_time(i, (float)((double)(t[i * 32 + 1] - t[i * 32]) * ns / 1e6)); n = 1; } if (n) { keep_time(128, ms[64]); framesn++; } }
 static void print_times(void) { double sum = 0; int rare = 0; fprintf(stderr, "gpu ms   least  middle   share of frames\n"); for (int k = 0; k <= 128; k++) { uint32_t n = seenn[k]; if (!n) continue; qsort(seen[k], n, 4, by_size); double least = seen[k][n / 50], part = (double)n / framesn; if (k < 128 && part < 0.1) { rare++; continue; } if (k < 128) sum += least * part;
     if (k < 64) fprintf(stderr, "slot %2d ", k + 1); else if (k < 128) fprintf(stderr, "other %d ", k - 63); else fprintf(stderr, "any pass "); fprintf(stderr, "%6.2f  %6.2f  %.2f\n", least, seen[k][n / 2], part); } fprintf(stderr, "sum of least times share %.2f; %d passes ran in fewer than a tenth of the frames\n", sum, rare); }
-static void on_q(WGPUMapAsyncStatus s, WGPUStringView m, void *u, void *v) { if (s == WGPUMapAsyncStatus_Success && !lost) { const uint64_t *t = wgpuBufferGetConstMappedRange(qmap, 0, slots * 256); double ns = wgpuQueueGetTimestampPeriod(Q); if (watch) keep_times(t, ns); uint64_t lo = UINT64_MAX, hi = 0;
-  for (int i = 0; i < 64; i++) { uint64_t a = t[i * 32], b = t[i * 32 + 1]; if (qpend >> i & 1 && b >= a) { ms[i] = (float)((double)(b - a) * ns / 1e6); if (a < lo) lo = a; if (b > hi) hi = b; } }
-  if (hi > lo) ms[64] = (float)((double)(hi - lo) * ns / 1e6); wgpuBufferUnmap(qmap); } qstate = 0; }
+static void on_q(WGPUMapAsyncStatus s, WGPUStringView m, void *u, void *v) { if (s == WGPUMapAsyncStatus_Success && !lost) { const uint64_t *t = wgpuBufferGetConstMappedRange(qmap, 0, slots * 256); double ns = wgpuQueueGetTimestampPeriod(Q);
+  for (int i = 0; i < 64; i++) if (qpend >> i & 1 && t[i * 32 + 1] >= t[i * 32]) ms[i] = (float)((double)(t[i * 32 + 1] - t[i * 32]) * ns / 1e6);
+  ms[64] = (float)((double)busy(t) * ns / 1e6); if (watch) keep_times(t, ns); wgpuBufferUnmap(qmap); } qstate = 0; }
 // Timers of every submit since the last present are read together. Only slots that were written are resolved: Vulkan waits for
 // the others for ever. Resolve offsets must be 256-aligned, so each slot has 256 bytes.
 static void read_timers(void) { uint64_t was = now_; uint32_t more = extra; if (presents) now_ = extra = 0; if (!(qused || more) || qstate) return; nowp = was; extrap = more; WGPUCommandEncoder e = wgpuDeviceCreateCommandEncoder(D, NULL);

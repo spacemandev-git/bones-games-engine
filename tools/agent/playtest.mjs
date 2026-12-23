@@ -199,8 +199,8 @@ async function climb(w, goal, distance, m, seed) {
 
 /// GPU errors of a replay that draws every sixth tick: [{ t, n }] and the log.
 async function scan(w, h, ticks) {
-  const r = await Run.open(w), errors = []; let last = 0
-  try { for (const [n, e] of chunks(h.events, ticks)) for (let left = n, ev = e; left > 0; left -= 6, ev = '') { const s = await r.link.ask(`step ${Math.min(left, 6)} last ${ev}`); if (s.gpuErrors > last) { errors.push({ t: s.tick, n: s.gpuErrors - last }); last = s.gpuErrors } } return { errors, log: readLog(r.p.r, 400) } } finally { r.close() }
+  const r = await Run.open(w), errors = []; let last = 0, dark = 0
+  try { for (const [n, e] of chunks(h.events, ticks)) for (let left = n, ev = e; left > 0; left -= 6, ev = '') { const k = Math.min(left, 6), draw = (dark += k) >= 6; if (draw) dark = 0; const s = await r.link.ask(`step ${k} ${draw ? 'last' : 'none'} ${ev}`); if (s.gpuErrors > last) { errors.push({ t: s.tick, n: s.gpuErrors - last }); last = s.gpuErrors } } return { errors, log: readLog(r.p.r, 400) } } finally { r.close() }
 }
 /// The time of every frame of a replay that draws them all, or as many as fit in 25 seconds: [[tick, ms]].
 async function film(w, h, ticks) {
@@ -222,8 +222,8 @@ export async function playtest(ctx, g, o = {}) {
     let base = { events: [], t: 30 }; const [a, b] = await Promise.all([watch(w, base, mashAll(controls), 240), watch(w, base, mashAll(controls), 240)]), sure = same(a, b)
     if (!sure) w.report('not deterministic', `two runs with the same input differ in: ${differs(a, b).join(', ')}`, { events: [], t: 60 }, 'look for clocks, unseeded random numbers or work that depends on threads')
     say('learning the controls'); let model = await learn(w, base, controls)
-    // A title screen: some key starts the game.
-    if (!model.movers.length) for (const c of model.controls.filter(c => c.alive)) { const h = { events: [{ t: 30, kind: EV.down, code: c.key, x: 0, y: 0 }, { t: 36, kind: EV.up, code: c.key, x: 0, y: 0 }], t: 90 }, m = await learn(w, h, controls); if (m.movers.length) { base = h; m.controls.find(x => x.key === c.key).alive = true; model = m; break } }
+    // A title screen: some key starts the game. A script knows its own way in.
+    if (!model.movers.length && !strategies.has('scripted')) for (const c of model.controls.filter(c => c.alive)) { const h = { events: [{ t: 30, kind: EV.down, code: c.key, x: 0, y: 0 }, { t: 36, kind: EV.up, code: c.key, x: 0, y: 0 }], t: 90 }, m = await learn(w, h, controls); if (m.movers.length) { base = h; m.controls.find(x => x.key === c.key).alive = true; model = m; break } }
     let run = await Run.open(w, base); const done = [], missed = []; w.closest = { d: Infinity }
     if (o.script) { say('playing the script'); const s = isFile(o.script) ? fromFile(o.script) : compile(o.script, { look: w.look || undefined }); run.close(); run = await Run.open(w); try { await run.follow(s.events, s.frames, 30, x => { const bad = hazard(w, x); if (bad) w.report(bad.kind, bad.text, run.history, bad.hint); return bad }) } catch (e) { if (!e.crash) throw e; crash(w, e, run.history); run.close(); run = null } }
     const pilot = new Pilot(w, model, run)
