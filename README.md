@@ -56,7 +56,6 @@ Step by step: [docs/uses/games-in-2d.md](docs/uses/games-in-2d.md)
 One world on a server of your own, for native games and browsers together: accounts, saving every second, trades that happen whole or not at all.
 Measured on a busy machine with 1,000 test players spread over the land: 0.31 of a core and 41 MB for the server, 2.4 KB/s for each player. [Its README](engine/realm/README.md) has the conditions and the limits.
 
-**Residents**, experimental: characters who live in such a world, or in a game for one, for days. They have a home, habits and a memory, and need no language model: [docs/RESIDENTS.md](docs/RESIDENTS.md).
 **Zones**, experimental: one world in several processes, with borders that players walk across: [engine/realm/ZONES.md](engine/realm/ZONES.md).
 
 ```sh
@@ -64,7 +63,7 @@ tools/bones new my_world --kind world  # a shared world, small enough to read
 tools/bones new my_game --kind coop    # or two players over the network
 ```
 
-**Residents** live in such a world while the players are away: a home, a wish, habits and a budget of thoughts, in a few lines of text. They wake when something concerns them, and go on with their habits when no program thinks for them. This is **experimental**: new in 0.2, and names and files may still change. A program that thinks for them runs with all the rights of your server, so use only one you trust ([engine/residents](engine/residents/README.md)).
+**Residents** live in such a world while the players are away: a home, a wish, habits and a budget of thoughts, in a few lines of text. They wake when something concerns them, and go on with their habits when no program thinks for them. They need no language model. This is **experimental**: new in 0.2, and names and files may still change. A program that thinks for them runs with all the rights of your server, so use only one you trust: [docs/RESIDENTS.md](docs/RESIDENTS.md).
 
 Step by step: [docs/uses/worlds-for-many.md](docs/uses/worlds-for-many.md)
 
@@ -261,7 +260,6 @@ Each name links to a README with the API by example, and with measured costs and
 ### Gameplay
 - **[kit](engine/kit/README.md)**: what every small game needs, wired together: window, camera, keys and gamepad, menus, settings, heroes, vehicles, levels from a scene file. A game fits in 200 lines. Up to four players at one screen, and further cameras for monitors, mirrors and maps.
 - **[logic](engine/logic/README.md)**: game state that can be saved, compared and replayed; input actions with rebinding; guards that see and hear; quests, dialogue, timers.
-- **[residents](engine/residents/README.md)**, experimental: characters with a home, habits and a memory, who live in a world for days: [the guide](docs/RESIDENTS.md).
 - **[nav](engine/nav/README.md)**: paths over ground, jumps, ladders and doors; crowds and formations; flyers, swimmers and cars.
 
 ### Mods and organs

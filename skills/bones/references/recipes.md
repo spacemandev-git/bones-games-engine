@@ -105,11 +105,11 @@ tools/bones playtest my_party --pad
 ```
 Open the picture: two halves. The tool has pressed Play already and is the first player, with the keys and the first gamepad; `pad2 A` is a friend who joins with another one. The playtest says `PASS`, `played on a gamepad`, `gamepad 7/7 work`; the crown is won only with `CALM=1`, which it tries by itself.
 - **Two and no more**: `players: 2` in `kit.KitDesc`, in `my_party.blood`. The game may keep its lists for four; seats that nobody holds stay empty.
-- **Who has which hands**: whoever chooses Play is the first player, and keeps what they chose it with. So one gamepad is enough for two: one starts with the keyboard, the other presses A. A or Start on a further gamepad joins too. Enter shares the keyboard: W A S D for one, the arrows for the other. Holding Back, or Backspace, for 0.8 s leaves. A pad that goes away pauses the game for all.
+- **Who has which hands**: whoever chooses Play is the first player, and keeps what they chose it with. So one gamepad is enough for two: one starts with the keyboard, the other presses A. A or Start on a further gamepad joins too. Enter shares the keyboard: W A S D for one, the arrows for the other. Holding Back for 0.8 s leaves; at the keyboard Tab on the left half, Backspace on the right half or with all of it. A pad that goes away pauses the game for all.
 - **In code**: `for p in g.k.players() { g.k.turn_to(p) … }`; from there on `move_world`, `actions`, `follow` and `rumble` are those of player `p`. What each sees lies between `g.k.hud(p)` and `g.k.hud_end()`.
   The rules, without window or graphics, are in `rules.blood`, the world in `assets/hill.scene`.
 - **Words for a button** come from `k.keys("jump")`, never "A": pads have other signs. `k.shake("hit", 1.0)` shakes the hand of the player turned to.
-- **Script**: `pad A`, `stick left 0,1 2s` are the first gamepad, `pad2`, `stick2` the second.
+- **Script**: `pad A`, `stick left 0,1 2s` are the first gamepad, `pad2` to `pad4` and `stick2` to `stick4` the others.
 - The smallest whole game is "Two to four players at one screen" in `docs/RECIPES.md`; views, monitors, mirrors and maps are in `engine/kit/README.md`; pads in `docs/CONTROLLERS.md`. No real pad has been tried yet: ask your user to.
 
 ## A 2D game from your user's own files

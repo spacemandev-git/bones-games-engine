@@ -32,4 +32,4 @@ Build a recipe in your game with `cast.from_text(name, text, options)`. Step by 
 
 Ask of each picture: does the outline say who this is? Do the eyes look somewhere? Is something of the body outside its clothes? Do the feet stand on the ground? Judge walking with `film` or `tools/bones sheet`, never on one picture.
 
-Limits: these figures are stylised, not likenesses of real people. An animal that walks on four legs is in `anim`. The rest: "What it cannot do" in `docs/CHARACTERS.md`.
+Limits: realistic faces are good at the distance of a conversation, not in a close-up. No figure looks like a certain living person. An animal that walks on four legs is in `anim`. The rest: "What it cannot do" in `docs/CHARACTERS.md`.
