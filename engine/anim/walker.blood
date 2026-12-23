@@ -19,14 +19,36 @@ namespace anim
     /// Feet on the ground now, bit 0 left, bit 1 right.
     pub contacts: u8 = 3
     climb: f32 = 0.0
+    /// Velocity still to be taken up from a shove (right, forward), and how unsteady it left the walker, 1 to 0.
+    push: math.Vec2 = math.Vec2 { x: 0.0, y: 0.0 }
+    reel: f32 = 0.0
+    sink: f32 = 0.0
+    /// How far it has changed over from walking to running.
+    run: f32 = 0.0
 }
+/// Knocks the walker by a velocity in the world, metres per second: it staggers off that way for a step or three and finds
+/// its feet again. Up to about 1.7 looks natural; past that people fall, see `Doll`.
+pub fn Walker.shove(mut w: Walker, v: math.Vec3) {
+    let l = rot(math.Quat.from_rotation_y(-w.yaw), v)
+    // The foot on the side it is pushed to steps first.
+    if std.f32.hypot(w.go.forward, w.go.right) < 0.3 && w.push.length() < 0.1 { w.phase = if l.x > 0.0 { 0.06 } else { 0.56 } }
+    w.push = w.push.add(math.Vec2 { x: l.x, y: -l.z })
+    w.reel = sat(w.reel + v.length() * 1.1)
+}
+const RUN_RATE: f32 = 3.0
 fn towards(a: f32, b: f32, most: f32) -> f32 { a + (b - a).clamp(-most, most) }
 /// The world transform that belongs under the pose.
 pub fn Walker.place(w: Walker) -> Xf { Xf { p: w.at, q: math.Quat.from_rotation_y(w.yaw) } }
 /// Moves by `dt` towards the wanted movement and writes the pose. `ground` gives the height at a world x, z.
 pub fn Walker.tick(mut w: Walker, r: Rig, want: Move, dt: f32, mut pose: [Xf], mut world: [Xf], ground: |f32, f32| -> f32 from {}) {
-    w.go.forward = towards(w.go.forward, want.forward, w.grip * dt)
-    w.go.right = towards(w.go.right, want.right, w.grip * dt)
+    // A shove works its way through the body in about a tenth of a second.
+    let gulp = w.push.scale(std.f32.min(dt * 18.0 / std.f32.max(w.push.length(), 1.0e-4), 1.0))
+    w.push = w.push.sub(gulp)
+    w.reel = std.f32.max(w.reel - dt / 1.1, 0.0)
+    let reel = smooth(0.0, 0.7, w.reel)
+    let grip = w.grip * (1.0 - 0.82 * reel)
+    w.go.forward = towards(w.go.forward, want.forward, grip * dt) + gulp.y
+    w.go.right = towards(w.go.right, want.right, grip * dt) + gulp.x
     w.go.turn = towards(w.go.turn, want.turn, w.twist * dt)
     w.go.style = Style.mix(w.go.style, want.style, 1.0 - (-dt * 5.0).exp())
     let q = math.Quat.from_rotation_y(w.yaw)
@@ -46,7 +68,13 @@ pub fn Walker.tick(mut w: Walker, r: Rig, want: Move, dt: f32, mut pose: [Xf], m
     go.style.slump = go.style.slump + 13.0 * uphill
     go.style.stride = go.style.stride * (1.0 - 0.25 * uphill.abs())
     go.style.lift = go.style.lift + 0.05 * std.f32.max(uphill, 0.0)
-    let s = Stride.plan(r, go)
+    w.sink = lerp(w.sink, reel, 1.0 - (-dt * 9.0).exp())
+    // Off balance: low, wide and quick on its feet, arms out.
+    let t = go.style
+    go.style = Style.mix(t, Style { bounce: t.bounce, swing: t.swing * 0.6, stride: t.stride * 0.72, slump: t.slump, nod: t.nod, open: t.open + 20.0, elbow: t.elbow + 30.0, width: t.width * 1.5, sway: t.sway * 1.4, crouch: std.f32.max(t.crouch, 0.26), grip: 0.1, lift: t.lift + 0.03, shrug: t.shrug + 6.0, weight: t.weight }, w.sink)
+    // Changing gait takes a step; at once, a standing foot would find itself in the air.
+    w.run = if moving < 0.05 { running(r, go) } else { towards(w.run, running(r, go), RUN_RATE * dt) }
+    let s = plan_as(r, go, w.run)
     w.phase = wrap01(w.phase + dt / s.period * smooth(0.0, 0.05, moving))
     solve(r, go.style.idle(w.time).mix(s.pose(w.phase), moving), mut pose, mut world)
     w.contacts = if moving < 0.5 { CONTACT_L | CONTACT_R } else { s.contacts(w.phase) }
