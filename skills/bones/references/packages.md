@@ -12,6 +12,7 @@ package's own `engine/NAME/README.md` has the rest, with measured costs and limi
 | threaded: `phys nav anim cast model terrain vgeo par` | `Dep { name: "phys", caps: [.Scheduler] }` |
 | threaded and with own GPU code: `foliage cloth logic stage` | `Dep { name: "foliage", caps: [.Scheduler], allow_ffi: true }` |
 | `net` | `Dep { name: "net", allow_ffi: true }` |
+| `realm` | as in `games/realm_demo/package.blood` for a server, `games/realm_visitor/package.blood` for a player: it needs the rights of a server on both sides |
 | all others | `Dep { name: "water" }` |
 
 A threaded package also needs `caps: [.Scheduler]` in your `Package`, `Dep { name: "par", caps: [.Scheduler] }`, and the service
@@ -333,3 +334,23 @@ fn rock(mut store: asset.Store) -> asset.Handle { store.load("rock.glb") }      
 ### net: rollback for 2 to 8, or a host for more
 Rollback needs a deterministic tick and three functions, `save`, `load` and `tick`. Copy `games/net_demo/arena.blood`; try it with
 `tools/net-two.sh GAME "120 20 5"`. Play across the internet needs a relay you run yourself (`tools/relay`).
+A room is for people who trust each other. For strangers use `realm`.
+
+### realm: a world on a server, for hundreds of strangers
+The server decides everything, keeps accounts and saves the world. Copy `games/realm_demo` (the world and its server) and `games/realm_visitor` (the player). [shared-worlds.md](shared-worlds.md) says what to do in which order.
+```blood
+@derive(Copy) pub struct Stroller { x: f32 = 0.0 }
+impl net.Mover for Stroller {                                    // the one rule that both sides share
+    fn step(mut s: Stroller, input: u64) { s.x += (input & 3).to_f32() * 0.2 }
+    fn correct(mut s: Stroller, fields: [i32]) { s.x = net.unquant(fields[0], 0.01) }
+}
+/// The player's side, once a frame. `v` comes from `realm.Visit.open`. Gives the others: number and place.
+fn stroll(mut v: realm.Visit, mut me: Stroller, input: u64, now_ms: u64) -> Vec<(u32, f32)> needs { rhi.Net } {
+    v.pump(now_ms)
+    for _ in 0..v.steps() { v.client.drive(mut me, v.uid, input) }
+    let others: Vec<(u32, f32)> = []
+    for e in v.client.present() { if e.0 != v.uid { if v.client.sample(e.0) is .Some(f) { others.push((e.0, f[0] * 0.01)) } } }
+    v.flush(now_ms)
+    others
+}
+```

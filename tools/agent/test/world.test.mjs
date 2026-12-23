@@ -21,7 +21,7 @@ test('run starts one server, sends a crowd of several programs, and stop saves t
 })
 test('a player with another key is told so within seconds, in the log too', async () => {
   const first = await OPS.run.run(ctx, { game: G, crowd: 1 }), url = /REALM_URL=(\S+)/.exec(first.text)[1]
-  await OPS.run.run(ctx, { game: G, env: { REALM_URL: url, REALM_KEY: '6KTNNKQM74X5DLAY63PN83V725PQCBCD8W9BVD8JSJWAW9VHK8WG' } }); const me = Runs.find(ctx.session, G); assert.ok(me)
+  await OPS.run.run(ctx, { game: G, draw: false, env: { REALM_URL: url, REALM_KEY: '6KTNNKQM74X5DLAY63PN83V725PQCBCD8W9BVD8JSJWAW9VHK8WG' } }); const me = Runs.find(ctx.session, G); assert.ok(me)
   for (const t0 = Date.now(); !/world: The server there is not the one this game knows/.test(log(me)); await sleep(100)) assert.ok(Date.now() - t0 < 8000, log(me))
   await OPS.stop.run(ctx, {})
 })
