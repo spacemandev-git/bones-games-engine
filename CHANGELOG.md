@@ -8,6 +8,13 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ## [Unreleased]
 
+### Added
+- `swift tools/test/safari.swift build/web/GAME` runs a web build, or every scene of a built site, in Safari's engine on a Mac: first picture, frame rate, GPU errors, a screenshot.
+
+### Faster
+- Games load sooner, above all in browsers: models are shaded in half the time, leaves and bark are painted faster, and plants without bark no longer paint one. The pictures are the same.
+- In Chrome a game with sound no longer stands still for up to a second when it opens the sound.
+
 ## [0.1.0] - 2026-12-22
 
 The first complete version, kept private: 0.2.0 is the first public one. Needs the Blood compiler 0.0.19.
