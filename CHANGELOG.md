@@ -9,6 +9,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 ## [Unreleased]
 
 ### Added
+- Even motion on every screen. `App.dt` and `App.time` follow the beat of the screen instead of the noise of the clock, so a 60 Hz screen gets exactly one tick a picture, and `app.Ticks` draws hero, camera, models, cloth and effects between the last two ticks on screens of other speeds, at most one tick later than before. The `stage`, and so the starter, does it by itself. In a loop of your own, take `ticks.due(app)` in place of adding up `app.dt`, then `ticks.mix`, `batch.between` and `fx.look_back` ([how](skills/bones/references/frame.md#the-order)). Headless runs, films, replays and playtests stay as they are.
 - Threads in the browser: `par.chunks` runs on up to four threads there, with no change to your game and with the same bits. Build again with `tools/build-web.sh` or `tools/pack.sh` and publish the whole folder: it holds a second game file and `isolate.js`. A static host needs no settings, and threads start with a player's second visit; on itch.io switch on "SharedArrayBuffer support". Without them the game runs on one thread as before. [How it works](docs/WEB_THREADS.md).
 - A small game, [Low Tide](games/low_tide/README.md): carry five bells home over the sand before the sea returns. It shows a tide that rises over a beach, wet sand as a surface shader, and a start behind a picture.
 
