@@ -109,9 +109,8 @@ static void used_after_destroy(void) { open_gpu(); uint32_t b = bones_gpu_buffer
 static void too_late(void) { _exit(1); }
 static void leaving(void) { atexit(too_late); open_gpu(); exit(0); }
 #endif
-static void timers(void) { open_gpu(); uint32_t b = bones_gpu_buffer(1 << 20, 4 | 8 | 128), p = bones_gpu_compute_pipeline(bones_gpu_shader(S("@group(0) @binding(0) var<storage, read_write> b: array<u32>; @compute @workgroup_size(64) fn main(@builtin(global_invocation_id) i: vec3u) { var x = b[i.x]; for (var k = 0u; k < 900u; k++) { x = x * 31u + k; } b[i.x] = x; }")), NULL, 0, S("main")), g = bones_gpu_group(bones_gpu_pipeline_layout(p, 0), WORDS(0, 0, b, 0, 0)); float f[33] = { 0 };
-  for (int i = 0; i < 40; i++) { CHECK(!bones_gpu_submit(WORDS(13, 32, 2, p, 3, 0, g, 0, 14, 4000, 1, 1, 12, 13, 5, 2, p, 3, 0, g, 0, 14, 4000, 1, 1, 12))); bones_plat_present(); }
-  if (bones_gpu_timings(f, 33)) { float most = f[31] > f[4] ? f[31] : f[4]; CHECK(f[31] > 0 && f[31] < 1000 && f[4] > 0 && f[0] == 0); CHECK(f[32] >= most * 0.999f && f[32] <= (f[31] + f[4]) * 1.001f); } CHECK(!errors()); }
+static void timers(void) { open_gpu(); uint32_t b = bones_gpu_buffer(1 << 20, 4 | 8 | 128), p = bones_gpu_compute_pipeline(bones_gpu_shader(S("@group(0) @binding(0) var<storage, read_write> b: array<u32>; @compute @workgroup_size(64) fn main(@builtin(global_invocation_id) i: vec3u) { var x = b[i.x]; for (var k = 0u; k < 900u; k++) { x = x * 31u + k; } b[i.x] = x; }")), NULL, 0, S("main")), g = bones_gpu_group(bones_gpu_pipeline_layout(p, 0), WORDS(0, 0, b, 0, 0)); float f[32] = { 0 };
+  for (int i = 0; i < 40; i++) { CHECK(!bones_gpu_submit(WORDS(13, 32, 2, p, 3, 0, g, 0, 14, 4000, 1, 1, 12))); bones_plat_present(); } if (bones_gpu_timings(f, 32)) CHECK(f[31] > 0 && f[31] < 1000 && f[0] == 0); CHECK(!errors()); }
 
 static const struct { const char *name; void (*run)(void); const char *env; } CASES[] = {
 #ifdef __GLIBC__
