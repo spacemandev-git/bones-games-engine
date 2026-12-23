@@ -7,6 +7,8 @@ pub struct Game {
     place: Place
     scene: Scene
     views: Vec<View>
+    link: Link
+    spent: f32 = 0.0
 }
 /// A camera to be filmed, from `VIEWS=name x,y,z x,y,z dusk; …`.
 struct View { name: str, eye: math.Vec3, aim: math.Vec3, dusk: f32 }
@@ -18,13 +20,14 @@ fn views() -> Vec<View> needs { rhi.Plat } {
     }
     out
 }
+fn number(name: str, d: f64) -> f64 needs { rhi.Plat } { std.num.parse_f64(app.env(name) ?? "") ?? d }
 fn triple(s: str) -> Option<math.Vec3> {
     let w = s.split(",")
     if w.len() != 3 { return .None }
     .Some(v3((std.num.parse_f64(w[0]) ?? 0.0).to_f32(), (std.num.parse_f64(w[1]) ?? 0.0).to_f32(), (std.num.parse_f64(w[2]) ?? 0.0).to_f32()))
 }
 
-pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+pub fn init() -> Game needs { rhi.Host, rhi.Plat, rhi.Net, std.tasks.Tasks } {
     let a = app.App.open("Lampwick", 1280, 720)
     let t0 = rhi.Plat.now_ms()
     let f = gfx.Frame.new()
@@ -33,13 +36,17 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let t1 = rhi.Plat.now_ms()
     for s in p.problems { bad.push(s.clone()) }
     let s = Scene.new(mut f, p, match app.env("QUALITY") ?? "high" { "low" => .Low, "medium" => .Medium, _ => .High }, mut bad)
+    let t2 = rhi.Plat.now_ms()
+    s.crowd.make(99, mut bad)
+    app.log("figures ${(rhi.Plat.now_ms() - t2).round()} ms")
     for q in bad { app.log("market: ${q}") }
     app.log("${p.town.summary()}; square ${p.square.x},${p.square.y},${p.square.z} radius ${p.square_half}")
     if app.env("ROADS").is_some() { for r in p.town.roads { app.log("road ${r.width}: ${r.points[0].x},${r.points[0].z} to ${r.points[r.points.len() - 1].x},${r.points[r.points.len() - 1].z}") } }
     app.log("place ${(t1 - t0).round()} ms, scene ${(rhi.Plat.now_ms() - t1).round()} ms")
-    Game { app: a, frame: f, place: p, scene: s, views: views() }
+    let hello = market_rules.Hello { name: "Guest", key: [7, 7], look: market_rules.Look { figure: 8, colours: [0x2108, 0x1ce7, 0x294a] } }.bytes()
+    Game { app: a, frame: f, place: p, scene: s, views: views(), link: Link.offline(number("MARKET_FOLK", 300.0).to_u32(), hello) }
 }
-pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, rhi.Net, std.tasks.Tasks } {
     if !g.app.begin() { return }
     if g.views.len() > 0 { return g.film() }
     let shot = Shot { cam: gfx.Camera { eye: v3(0.0, 5.0, 30.0), target: v3(0.0, 2.0, 0.0), fov: 0.95 }, time: g.app.time, dusk: 0.3 }
@@ -47,21 +54,38 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     g.app.end()
 }
 /// `VIEWS`: a picture of each place after a moment.
-fn Game.film(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
-    let hold: u64 = 30
+fn Game.film(mut g: Game) needs { rhi.Host, rhi.Plat, rhi.Net, std.tasks.Tasks } {
+    let hold: u64 = 40
     let at = g.app.frame / hold
     if at >= g.views.len() {
         g.app.quit = true
         return
     }
     let v = g.views[at]
-    let shot = Shot { cam: gfx.Camera { eye: v.eye, target: v.aim, fov: 0.95 }, time: g.app.time, dusk: v.dusk }
+    g.link.pump((g.app.time * 1000.0).to_u64() + 1)
+    if app.env("LINEUP") is .Some(w) { g.line_up(w) } else { g.link.gather(mut g.scene.crowd, g.place, g.app.dt) }
+    let shot = Shot { cam: gfx.Camera { eye: v.eye, target: v.aim, fov: 0.95 }, time: g.app.time, step: g.app.dt, dusk: v.dusk }
     g.scene.draw(mut g.frame, mut g.place, shot, g.app.w, g.app.h)
-    if g.app.frame % hold == hold - 1 { app.screenshot("build/${v.name}.png", g.app.w, g.app.h) }
+    if g.app.frame % hold == hold - 1 {
+        app.screenshot("build/${v.name}.png", g.app.w, g.app.h)
+        app.log("${v.name}: ${g.scene.crowd.shown} figures, ${g.scene.crowd.triangles / 1000} k triangles")
+    }
     g.app.end()
 }
+/// `LINEUP=z,act,goods,speed`: one of each figure in a row on the quay, `z` metres along, for looking at clothes and moves.
+fn Game.line_up(mut g: Game, how: str) {
+    let w = [(std.num.parse_f64(q) ?? 0.0).to_f32() for q in how.split(",")]
+    while w.len() < 4 { w.push(0.0) }
+    g.scene.crowd.begin()
+    let d = net.Rng { state: 5 }
+    for k in 0..market_rules.FIGURES.to_u32() {
+        let look = market_rules.Look { figure: k.to_u8(), colours: [market_rules.some_colour(mut d), market_rules.some_colour(mut d), market_rules.some_colour(mut d)] }
+        let at = v3((k.to_f32() - 6.5) * 1.0, QUAY_Y + 0.045, w[0] + (if w[3] > 0.0 { g.app.time.to_f32() * w[3] % 40.0 - 20.0 } else { 0.0 }))
+        g.scene.crowd.show(Seen { id: k + 1, at, yaw: 3.14159, look, act: w[1].to_u64(), goods: w[2].to_u8(), lit: w[2] < 0.0 }, g.app.dt)
+    }
+}
 pub fn main() -> u8 {
-    provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
+    provide { rhi.Host, rhi.Plat, rhi.Net, std.tasks.PoolTasks } {
         if app.env("BAKE") is .Some(_) {
             let p = Place.new()
             for q in p.problems { app.log(q) }
@@ -74,9 +98,9 @@ pub fn main() -> u8 {
         0
     }
 }
-@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat, par.Web } { std.hot.box_new(init()) } }
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat, rhi.Net, par.Web } { std.hot.box_new(init()) } }
 @export("bones_frame") pub fn web_frame(h: u64) {
-    provide { rhi.Host, rhi.Plat, par.Web } {
+    provide { rhi.Host, rhi.Plat, rhi.Net, par.Web } {
         let g: Game = std.hot.box_take(h)
         frame(mut g)
         std.hot.box_put(h, move g)
