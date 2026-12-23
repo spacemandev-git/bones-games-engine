@@ -26,13 +26,13 @@ if [ "$ext" = dylib ]; then
   app="$d/$g.app/Contents"; mkdir -p "$app/MacOS"; mv "$host" "$app/MacOS/$g"; host="$app/MacOS/$g"
   printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>bones.dev.%s</string><key>CFBundleExecutable</key><string>%s</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>\n' "$(echo "$g" | tr _ -)" "$g" >"$app/Info.plist"
 fi
-touch "$d/seen"; n=1; until make_version 1; do echo "dev: fix that to begin"; while [ -z "$(find engine "games/$g" -name '*.blood' -newer "$d/seen")" ]; do sleep 0.2; done; touch "$d/seen"; done
-"$host" & pid=$!; trap '[ -z "$pid" ] || kill "$pid" 2>/dev/null' EXIT; trap 'exit 1' HUP INT TERM; echo "dev: starting $g (the first time, macOS may take minutes to compile its shaders); edit games/$g or engine/*"
+touch "$d/seen"; n=1; until make_version 1; do echo "dev: fix that to begin"; while [ -z "$(find engine organs "games/$g" -name '*.blood' -newer "$d/seen")" ]; do sleep 0.2; done; touch "$d/seen"; done
+"$host" & pid=$!; trap '[ -z "$pid" ] || kill "$pid" 2>/dev/null' EXIT; trap 'exit 1' HUP INT TERM; echo "dev: starting $g (the first time, macOS may take minutes to compile its shaders); edit games/$g, organs/* or engine/*"
 while :; do
   if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then
     wait "$pid"; r=$?; pid=; [ "$r" -eq 0 ] && exit 0; echo "dev: the game stopped (status $r); waiting for an edit"
   fi
-  if [ -n "$(find engine "games/$g" -name '*.blood' -newer "$d/seen" | head -1)" ]; then
+  if [ -n "$(find engine organs "games/$g" -name '*.blood' -newer "$d/seen" | head -1)" ]; then
     t=$(clock); touch "$d/seen"; n=$((n + 1))
     if make_version "$n"; then
       echo "dev: version $n built in $(perl -e 'printf "%.2f", $ARGV[1]-$ARGV[0]' "$t" "$(clock)") s"

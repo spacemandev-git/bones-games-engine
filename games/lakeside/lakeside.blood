@@ -1,0 +1,150 @@
+/// A game by a lake, made of two organs: modules that extend the engine. `weather` brings the rain, `fishing` the rods and the fish; what is left to write
+/// is a soup that needs three kinds, and a stone that calls the rain. The world is `assets/lake.scene`: edit it while the game runs.
+namespace lakeside
+
+@derive(organ.Set, logic.State) pub struct Organs {
+    fishing: fishing.Fishing = fishing.Fishing {}
+    weather: weather.Weather = weather.Weather {}
+}
+
+pub struct Game {
+    k: kit.Kit
+    level: kit.Level
+    hero: kit.Hero
+    organs: kit.Body<Organs>
+    /// WEATHER=storm, mist, snow … begins with it, for pictures.
+    first: Option<weather.Kind> = Option.None
+    /// DEMO=1: it rains, and she fishes alone until the soup is done.
+    demo: bool = false
+    /// The kinds caught in this round.
+    basket: Vec<str> = []
+    /// Metres walked since the last footstep.
+    stride: f32 = 0.0
+}
+const KINDS: u64 = 3
+const SAVE: str = "lakeside"
+
+pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
+    let k = kit.Kit.open(kit.KitDesc {
+        title: "Lakeside", tagline: "Three fish for a soup, and one bites only in the rain", assets: "games/lakeside/assets"
+        camera: "orbit distance 4.6 height 1.6 pitch -12 recenter 3", song: .Some(mixer.SongDesc { mood: .Calm, key: 5, seed: 11 })
+    })
+    k.bind("jump", "Jump", app.KEY_SPACE, kit.PAD_A)
+    k.bind("run", "Run", app.KEY_LSHIFT, kit.PAD_X)
+    k.bind("use", "Touch", app.KEY_E, kit.PAD_B)
+    let organs = kit.Body.open(mut k, Organs {})
+    // The fishing book outlives the round. A first game has none yet.
+    let _ = organs.load(SAVE)
+    k.ready()
+    k.sound("jump", "jump")
+    k.sound("step", "soft footstep on gravel")
+    k.sound("stone", "low gong")
+    k.sound("win", "fanfare")
+    k.effect("glow", "small burst of blue sparkles")
+    let l = kit.Level.open(k, "lake")
+    let h = kit.Hero.cast(mut k, mut l.world, "explorer", cast.Options {}, math.Vec3.ZERO, 0.0)
+    Game { k, level: l, hero: h, organs, first: weather.Kind.named(app.env("WEATHER") ?? ""), demo: app.env("DEMO").is_some() }
+}
+fn Game.restart(mut g: Game) {
+    let (pos, yaw) = g.level.spawn_of("player")
+    g.hero.place(mut g.level.world, pos, yaw)
+    g.k.rig.face(yaw, -0.15)
+    g.level.reset()
+    g.basket.clear()
+}
+/// A patient angler: casts, strikes at the bite, and reels while the line can bear it.
+fn Game.angle(mut g: Game) {
+    let f = g.organs.all.fishing
+    let press = f.stage == .Bite || f.stage == .Rest && g.k.ticks % 60 == 0 || f.stage == .Reel && f.strain < 0.6
+    g.k.actions.feed("fishing.rod", if press { 1.0 } else { 0.0 })
+}
+/// Something is on the line: feet stay where they are.
+fn Game.busy(g: Game) -> bool { !(g.organs.all.fishing.stage is .Rest | .Wait) }
+fn Game.at_stone(g: Game) -> bool { g.level.at_goal("rain_stone", g.hero.body.pos, 2.8) }
+fn Game.step(mut g: Game) needs { rhi.Plat, std.tasks.Tasks } {
+    if g.k.ticks == 1 { g.restart() }
+    if g.demo {
+        if g.k.ticks == 1 { g.hero.place(mut g.level.world, math.Vec3.new(0.4, 0.2, -0.8), 0.0) }
+        g.angle()
+    }
+    let busy = g.busy()
+    let jump = g.k.actions.pressed("jump") && !busy
+    if jump && g.hero.body.grounded { g.k.hear("jump") }
+    let before = g.hero.body.pos
+    g.hero.step(mut g.level.world, if busy { math.Vec3.ZERO } else { g.k.move_world() }, g.k.actions.held("run"), jump, true)
+    let feet = g.hero.body.pos
+    g.level.step(mut g.k, feet)
+    if g.hero.body.grounded { g.stride += feet.distance(before) }
+    if g.stride > 1.1 {
+        g.stride = 0.0
+        g.k.hear_at("step", feet)
+    }
+    if feet.y < -2.4 { g.restart() }
+    // The stone turns the weather: an event, as one organ would send it to the other.
+    if g.at_stone() && g.k.actions.pressed("use") {
+        g.organs.all.weather.wishes.send(weather.Wish { kind: .Rain, seconds: 120.0 })
+        g.k.hear("stone")
+        let _ = g.k.burst("glow", feet.add(math.Vec3.new(0.0, 1.2, 0.0)))
+    }
+    g.organs.tick(mut g.k, feet, g.hero.yaw)
+    if g.k.ticks == 1 && g.demo && g.first.is_none() { g.organs.all.weather.set(.Rain, 600.0, true) }
+    if g.k.ticks == 1 && g.first is .Some(k) { g.organs.all.weather.set(k, 600.0, true) }
+    for c in g.organs.all.fishing.caught.said {
+        if !g.basket.contains(c.name) { g.basket.push(c.name.clone()) }
+        let _ = g.organs.save(SAVE)
+    }
+    let done = g.basket.len() >= KINDS && g.basket.contains("eel") && g.organs.all.fishing.stage == .Rest
+    g.k.agent.goal("soup", done)
+    if done {
+        g.k.hear("win")
+        g.k.over("What a soup", if g.k.ticks < 14400 { 3 } else { 2 }, [ui.Score { label: "Kinds", value: "${g.basket.len()}" }, ui.Score { label: "Time", value: ui.clock(g.k.ticks.to_f32() / 60.0) }])
+    }
+}
+fn Game.hud(mut g: Game) {
+    let (stone, key) = (g.at_stone(), g.k.keys("use"))
+    let line = ""
+    if g.level.talker(g.hero.body.pos, 2.6) is .Some(t) { line = t.1 }
+    let u = g.k.ui
+    u.open("soup", ui.Area { anchor: .TopLeft, dx: 22.0, dy: 18.0, dir: .Row, gap: 10.0 })
+    u.icon(.Bag, 28.0, u.theme.accent)
+    u.scene_text("${std.num.min(g.basket.len(), KINDS)} of $KINDS kinds", 22.0)
+    if !g.basket.contains("eel") { u.scene_text("and no eel yet", 18.0) }
+    u.close()
+    u.open("line", ui.Area { anchor: .Bottom, dy: 30.0 })
+    if stone { u.prompt(key, "Call the rain") } else if !line.is_empty() { u.scene_text(line, 20.0) }
+    u.close()
+    g.k.ui = u
+}
+
+pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    if !g.k.begin() { return }
+    if g.level.follow(mut g.k) { g.restart() }
+    g.organs.follow(g.level)
+    if g.level.ready { while g.k.tick() { g.step() } }
+    g.hero.film(mut g.k, g.level.world)
+    if !g.k.drawing() { return }
+    g.level.draw(mut g.k)
+    g.hero.draw(mut g.k)
+    if g.k.playing() { g.hud() }
+    g.organs.show(mut g.k)
+}
+pub fn main() -> u8 {
+    provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
+        let g = init()
+        let saves: Vec<Game> = []
+        while !g.k.app.quit {
+            frame(mut g)
+            agent.rewind(g.k.agent.wish(), mut g, mut saves)
+        }
+        app.log("gpu ms: opaque ${rhi.timing(1)} late ${rhi.timing(2)} post ${rhi.timing(3)} sky ${rhi.timing(20) + rhi.timing(21) + rhi.timing(22) + rhi.timing(23)}, cpu ${g.k.cpu_ns / 1000} us")
+        0
+    }
+}
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat } { std.hot.box_new(init()) } }
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { rhi.Host, rhi.Plat, par.Web } {
+        let g: Game = std.hot.box_take(h)
+        frame(mut g)
+        std.hot.box_put(h, move g)
+    }
+}

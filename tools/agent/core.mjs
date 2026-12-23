@@ -45,7 +45,7 @@ export function output(p, ext) {
 const dirs = d => existsSync(join(ROOT, d)) ? readdirSync(join(ROOT, d)).filter(n => existsSync(join(ROOT, d, n, 'package.blood'))).sort() : []
 /// Games are the packages that have an entry point.
 export const games = () => dirs('games').filter(n => /entry:/.test(readFileSync(join(ROOT, 'games', n, 'package.blood'), 'utf8')))
-export const packages = () => [...dirs('engine').map(n => 'engine/' + n), ...dirs('games').map(n => 'games/' + n)]
+export const packages = () => [...dirs('engine').map(n => 'engine/' + n), ...dirs('organs').map(n => 'organs/' + n), ...dirs('games').map(n => 'games/' + n)]
 /// What a package is, from its manifest or, failing that, the first comment of its main file.
 export function summary(p) {
   const first = f => { try { return readFileSync(join(ROOT, p, f), 'utf8').match(/^\/\/\/ (.*)$/m)?.[1] } catch { return '' } }
@@ -71,7 +71,7 @@ export function settings(g, env = {}) {
   if (typeof env !== 'object' || env === null || Array.isArray(env)) throw new Refusal('env must be an object of names and texts')
   const known = new Set(['BONES_SIZE'])
   const scan = d => { for (const e of readdirSync(d, { withFileTypes: true })) if (e.isDirectory()) scan(join(d, e.name)); else if (e.name.endsWith('.blood')) for (const m of readFileSync(join(d, e.name), 'utf8').matchAll(/\benv\("([A-Z][A-Z0-9_]*)"/g)) known.add(m[1]) }
-  scan(join(ROOT, 'games', g)); if (Object.keys(env).length) for (const p of dirs('engine')) scan(join(ROOT, 'engine', p))
+  scan(join(ROOT, 'games', g)); if (Object.keys(env).length) for (const p of packages()) if (!p.startsWith('games/')) scan(join(ROOT, p))
   const out = {}
   for (const [k, v] of Object.entries(env)) {
     if (OURS.test(k)) throw new Refusal(`${k} is set by the tools`, 'use the option of the command instead (frame, size, play, out)')

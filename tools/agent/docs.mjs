@@ -33,10 +33,10 @@ function cut(s) {
 }
 function build() {
   const all = []
-  for (const f of [...walk(join(ROOT, 'engine'), '.blood'), ...walk(join(ROOT, 'games'), '.blood')]) if (!f.endsWith('package.blood')) all.push(...items(readFileSync(f, 'utf8'), rel(f)))
+  for (const f of [...walk(join(ROOT, 'engine'), '.blood'), ...walk(join(ROOT, 'organs'), '.blood'), ...walk(join(ROOT, 'games'), '.blood')]) if (!f.endsWith('package.blood')) all.push(...items(readFileSync(f, 'utf8'), rel(f)))
   const libs = join(ROOT, '.blood/pkgs'); if (existsSync(libs)) for (const d of readdirSync(libs)) for (const f of walk(join(libs, d), '.blood')) if (!f.endsWith('package.blood')) all.push(...items(readFileSync(f, 'utf8'), 'library').map(x => ({ ...x, lib: true })))
   const text = []
-  for (const f of [join(ROOT, 'AGENTS.md'), ...walk(join(ROOT, 'docs'), '.md'), ...walk(join(ROOT, 'engine'), '.md'), ...walk(join(ROOT, 'games'), '.md')]) {
+  for (const f of [join(ROOT, 'AGENTS.md'), ...walk(join(ROOT, 'docs'), '.md'), ...walk(join(ROOT, 'engine'), '.md'), ...walk(join(ROOT, 'organs'), '.md'), ...walk(join(ROOT, 'games'), '.md')]) {
     let head = '', from = 1, buf = [], code = false; const flush = () => { const t = buf.join('\n').trim(); if (t) text.push({ head, text: t, file: rel(f), line: from }); buf = [] }
     readFileSync(f, 'utf8').split('\n').forEach((l, i) => { if (l.startsWith('```')) code = !code; if (!code && /^#+ /.test(l)) { flush(); head = l.replace(/^#+ /, ''); from = i + 1 } else buf.push(l) }); flush()
   }

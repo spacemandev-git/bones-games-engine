@@ -1,0 +1,298 @@
+/// Fishing for games made with Bones: put a `fishing_spot` at the water of a scene, and there is a rod, fish that bite, and a book of catches.
+///
+///     @derive(organ.Set, logic.State) pub struct Organs { fishing: fishing.Fishing = fishing.Fishing {} }
+///
+/// With the organ `weather` in the same game, rain brings the fish up, and some bite only then. Without it everything else works the same.
+namespace fishing
+
+/// A kind of fish. Give `Fishing.fish` your own list to fish for boots, or for stars.
+pub struct Fish {
+    pub name: str
+    pub least: f32
+    pub most: f32
+    /// How often it bites, against the others.
+    pub often: f32 = 1.0
+    /// The same while it rains.
+    pub in_rain: f32 = 1.0
+    /// How hard it fights, 0..1.
+    pub fight: f32 = 0.4
+}
+pub fn lake() -> Vec<Fish> {
+    [
+        Fish { name: "roach", least: 0.1, most: 0.7, often: 5.0, in_rain: 3.0, fight: 0.15 }
+        Fish { name: "perch", least: 0.2, most: 1.4, often: 4.0, in_rain: 4.0, fight: 0.3 }
+        Fish { name: "bream", least: 0.6, most: 3.5, often: 2.5, in_rain: 2.0, fight: 0.4 }
+        Fish { name: "trout", least: 0.4, most: 2.6, often: 1.5, in_rain: 5.0, fight: 0.6 }
+        Fish { name: "carp", least: 2.0, most: 9.0, often: 1.0, in_rain: 1.5, fight: 0.7 }
+        Fish { name: "pike", least: 1.5, most: 12.0, often: 0.7, in_rain: 1.2, fight: 0.9 }
+        // Only comes out when it rains.
+        Fish { name: "eel", least: 0.3, most: 2.2, often: 0.0, in_rain: 4.0, fight: 0.75 }
+    ]
+}
+/// An event: something was landed. Hear it with `organ.Hear<fishing.Catch>`, or read `caught.said` after the tick.
+@derive(logic.State) pub struct Catch { pub name: str = "", pub kg: f32 = 0.0, pub first: bool = false, pub record: bool = false }
+/// A line of the book.
+@derive(logic.State) pub struct Entry { pub name: str = "", pub count: u32 = 0, pub best: f32 = 0.0 }
+
+@derive(Copy, Eq, logic.State) pub enum Stage {
+    /// Nobody holds the rod.
+    Rest
+    /// The bobber is in the air.
+    Cast
+    Wait
+    /// A fish has the bait: strike now.
+    Bite
+    /// Hold to reel in, let go before the line breaks.
+    Reel
+    /// The fish is out of the water.
+    Landed
+}
+
+/// The organ.
+@derive(logic.State) pub struct Fishing {
+    pub sky: organ.Ask<weather.Report> = organ.ask()
+    pub caught: organ.Say<Catch> = organ.say()
+    /// What lives in the water.
+    @logic.State(skip: true) pub fish: Vec<Fish> = lake()
+    /// What was caught so far. It belongs to the saves of the game, not to a round.
+    pub book: Vec<Entry> = []
+    pub stage: Stage = Stage.Rest
+    pub seed: u64 = 1
+    rng: logic.Rng = logic.Rng.new(1, "fishing")
+    /// Which spot is in use, by its place in `World.places`.
+    spot: u32 = 0
+    /// Ticks in this stage, and until the fish bites or lets go.
+    ticks: u32 = 0
+    until: u32 = 0
+    /// The fish on the hook.
+    name: str = ""
+    kg: f32 = 0.0
+    fight: f32 = 0.0
+    /// How much line is still out, 1 at the start, and how near it is to breaking.
+    pub line: f32 = 0.0
+    pub strain: f32 = 0.0
+    /// The one just landed was the first of its kind, or the heaviest.
+    news: u32 = 0
+    /// What to tell the player, and for how many ticks more.
+    say: str = ""
+    saying: u32 = 0
+    open: bool = false
+}
+/// B, as USB counts keys.
+const KEY_B: u32 = 5
+const FLIGHT: u32 = 34
+/// Ticks to strike in.
+const STRIKE: u32 = 55
+const SHOWN: u32 = 240
+
+fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3 { x, y, z } }
+/// Where the spot looks to.
+fn ahead(p: organ.Place) -> math.Vec3 { v3(-p.yaw.sin(), 0.0, -p.yaw.cos()) }
+/// Where the bobber lies when all the line is out.
+fn far(p: organ.Place) -> math.Vec3 { p.pos.add(ahead(p).scale(p.num("out"))).add(v3(0.0, p.num("water"), 0.0)) }
+/// Where the line comes in.
+fn near(p: organ.Place) -> math.Vec3 { p.pos.add(ahead(p).scale(1.6)).add(v3(0.0, p.num("water"), 0.0)) }
+fn Fishing.go(mut f: Fishing, s: Stage) {
+    f.stage = s
+    f.ticks = 0
+}
+fn Fishing.tell(mut f: Fishing, what: str) {
+    f.say = what.clone()
+    f.saying = 150
+}
+/// The nearest spot within its reach of a player.
+fn Fishing.near(f: Fishing, w: organ.World) -> Option<u32> {
+    let .Some(feet) = w.feet() else { return .None }
+    let best: Option<u32> = .None
+    let least: f32 = 1.0e9
+    for i in 0..w.places.len() { if w.places[i].word == "fishing_spot" {
+        let d = v3(w.places[i].pos.x - feet.x, (w.places[i].pos.y - feet.y) * 0.5, w.places[i].pos.z - feet.z).length()
+        if d < w.places[i].num("reach") && d < least {
+            least = d
+            best = .Some(i.to_u32())
+        }
+    } }
+    best
+}
+fn Fishing.wait(mut f: Fishing) {
+    f.go(.Wait)
+    // Rain drums on the water: the fish come up, and do not see the angler.
+    let rain = if f.sky.value is .Some(s) { s.rain * (1.0 - s.snow) } else { 0.0 }
+    f.until = (f.rng.range(150.0, 540.0) * (1.0 - 0.5 * rain)).to_u32()
+}
+/// Chooses who has bitten. `only` names what lives at this spot; empty is everything.
+fn Fishing.choose(mut f: Fishing, only: str) {
+    let wet = if f.sky.value is .Some(s) { s.rain > 0.2 && s.snow < 0.5 } else { false }
+    let here = [x.trim().clone() for x in only.split(",") if !x.trim().is_empty()]
+    let odds: Vec<f32> = []
+    for x in f.fish { odds.push(if here.len() > 0 && !here.contains(x.name) { 0.0 } else if wet { x.in_rain } else { x.often }) }
+    let sum: f32 = 0.0
+    for o in odds { sum += o }
+    let k = if sum > 0.0 { f.rng.weighted(odds) } else { 0 }
+    // Heavy ones are rare.
+    let u = f.rng.unit()
+    f.name = f.fish[k].name.clone()
+    f.kg = f.fish[k].least + (f.fish[k].most - f.fish[k].least) * u * u
+    f.fight = f.fish[k].fight
+}
+/// Writes the fish into the book, and tells everybody.
+fn Fishing.land(mut f: Fishing, mut w: organ.World) {
+    let known = false
+    let record = false
+    for e in mut f.book { if e.name == f.name {
+        known = true
+        record = f.kg > e.best
+        e.count += 1
+        e.best = e.best.max(f.kg)
+    } }
+    if !known { f.book.push(Entry { name: f.name.clone(), count: 1, best: f.kg }) }
+    f.news = if !known { 1 } else if record { 2 } else { 0 }
+    f.caught.say(Catch { name: f.name.clone(), kg: f.kg, first: !known, record })
+    f.go(.Landed)
+    w.hear("landed")
+}
+/// How many were caught, of one kind or, with "", of all.
+pub fn Fishing.count(f: Fishing, name: str) -> u32 {
+    let n: u32 = 0
+    for e in f.book { if name.is_empty() || e.name == name { n += e.count } }
+    n
+}
+/// Where the bobber is.
+fn Fishing.bobber(f: Fishing, p: organ.Place, tip: math.Vec3) -> math.Vec3 {
+    let t = f.ticks.to_f32()
+    match f.stage {
+        .Rest | .Landed => tip
+        .Cast => {
+            let k = (t / FLIGHT.to_f32()).min(1.0)
+            tip.lerp(far(p), k).add(v3(0.0, 7.0 * k * (1.0 - k), 0.0))
+        }
+        .Wait => far(p).add(v3(0.0, 0.015 * (t * 0.05).sin() - (if f.nibbles() { 0.06 } else { 0.0 }), 0.0))
+        .Bite => far(p).add(v3(0.1 * (t * 0.7).sin(), -0.16, 0.1 * (t * 0.9).sin()))
+        .Reel => {
+            let side = ahead(p).cross(v3(0.0, 1.0, 0.0)).scale(1.4 * f.fight * f.line * (t * 0.045).sin())
+            near(p).lerp(far(p), f.line).add(side).add(v3(0.0, -0.08, 0.0))
+        }
+    }
+}
+/// A tug that is not yet a bite: twice, shortly before it comes.
+fn Fishing.nibbles(f: Fishing) -> bool {
+    let left = if f.until > f.ticks { f.until - f.ticks } else { 0 }
+    left > 100 && left < 108 || left > 50 && left < 58
+}
+/// The fish pulls in bursts: 0..1.
+fn Fishing.pull(f: Fishing) -> f32 {
+    let t = f.ticks.to_f32()
+    f.fight * (0.55 + 0.45 * (t * 0.06).sin() * (t * 0.023 + 1.0).sin()).clamp(0.0, 1.0)
+}
+
+impl organ.Organ for Fishing {
+    fn bring(_f: Self, mut b: organ.Bring) {
+        b.control("rod", "Fish: cast, strike, reel", app.KEY_F, 3)
+        b.control("book", "Fishing book", KEY_B, 9)
+        b.sound("cast", "short soft whoosh")
+        b.sound("plop", "small drip of water")
+        b.sound("bite", "small splash of water")
+        b.sound("splash", "splash")
+        b.sound("landed", "bright chime")
+        b.sound("snap", "short twig snap")
+        b.sound("reel", "ratchet clicks")
+        b.model("rod", ROD)
+        b.model("rest", REST)
+        b.model("line", LINE)
+        b.model("bobber", BOBBER)
+        b.model("fish", FISH)
+        b.block(BLOCKS)
+    }
+    fn start(mut f: Self, mut _w: organ.World) {
+        f.rng = logic.Rng.new(f.seed, "fishing")
+        f.go(.Rest)
+        f.saying = 0
+        f.open = false
+    }
+    fn tick(mut f: Self, mut w: organ.World) {
+        f.ticks += 1
+        if f.saying > 0 { f.saying -= 1 }
+        if w.pressed("book") { f.open = !f.open }
+        w.goal("catch_fish", f.count("") > 0)
+        w.probe("fish", f.count("").to_f32())
+        w.note("fishing", match f.stage { .Rest => "rest", .Cast => "cast", .Wait => "wait", .Bite => "bite: press the rod's key now", .Reel => "reel: hold the key while the strain is low", .Landed => "landed ${f.name}" })
+        w.probe("strain", f.strain)
+        w.probe("line", f.line)
+        w.probe("book", if f.open { 1.0 } else { 0.0 })
+        for p in w.places { if p.word == "fishing_spot" {
+            w.marker("catch_fish", p.pos)
+            break
+        } }
+        let press = w.pressed("rod")
+        if f.stage == .Rest {
+            if press && f.near(w) is .Some(i) {
+                f.spot = i
+                f.go(.Cast)
+                f.saying = 0
+                w.hear("cast")
+            }
+            return
+        }
+        // The scene may have changed under us, and anglers walk away.
+        if f.spot.to_u64() >= w.places.len() { return f.go(.Rest) }
+        let p = organ.Place { ..w.places[f.spot.to_u64()] }
+        if f.stage != .Landed && w.feet() is .Some(feet) { if feet.distance(p.pos) > p.num("reach") + 2.0 {
+            f.tell("You left the rod")
+            return f.go(.Rest)
+        } }
+        match f.stage {
+            .Rest => {}
+            .Cast => if f.ticks >= FLIGHT {
+                w.hear_at("plop", far(p), 1.0)
+                f.wait()
+            }
+            .Wait => if press {
+                f.tell("Too early: wait until the float goes under")
+                f.go(.Rest)
+            } else if f.ticks >= f.until {
+                f.choose(p.text("fish"))
+                f.go(.Bite)
+                f.until = STRIKE
+                w.hear_at("bite", far(p), 1.0)
+            } else if f.nibbles() && f.until - f.ticks == 107 { w.hear_at("plop", far(p), 0.6) }
+            .Bite => if press {
+                f.line = 1.0
+                f.strain = 0.25
+                f.go(.Reel)
+                w.hear_at("splash", far(p), 0.8)
+            } else if f.ticks > f.until {
+                f.tell("It got away")
+                f.wait()
+            }
+            .Reel => {
+                let pull = f.pull()
+                if w.held("rod") {
+                    f.line -= 0.0052 * (1.0 - 0.6 * pull)
+                    f.strain += 0.002 + 0.019 * pull
+                    if f.ticks % 9 == 0 { w.hear("reel") }
+                } else {
+                    f.line = (f.line + 0.0022 * pull).min(1.0)
+                    f.strain = (f.strain - 0.016).max(0.0)
+                }
+                if f.strain >= 1.0 {
+                    f.tell("The line broke. Let go when it pulls")
+                    w.hear("snap")
+                    f.go(.Rest)
+                } else if f.line <= 0.0 {
+                    w.hear_at("splash", near(p), 1.0)
+                    f.land(mut w)
+                }
+            }
+            .Landed => if f.ticks > SHOWN || press && f.ticks > 40 { f.go(.Rest) }
+        }
+    }
+    fn show(mut f: Self, mut s: organ.Show) { f.draw_rods(mut s) }
+    fn interface(mut f: Self, mut u: ui.Ui, w: organ.World) { f.screen(mut u, w) }
+}
+const BLOCKS: str = """
+block fishing_spot doc="A rod at the water. It stands at the entity and looks along its -z, out over the water."
+  field reach number default=2.5 doc="how near one has to stand, metres"
+  field out number default=7 doc="how far out the float lands, metres"
+  field water number default=-0.4 doc="height of the water over the entity"
+  field fish text doc="what lives here, such as \\"perch, pike\\"; empty is everything"
+"""
