@@ -6,6 +6,7 @@ nothing, so a mistake must be made twice to go unseen.
 ```
 tools/bones record --check data/my_game                  or: tools/blood build record_check.main --release -o build/record_check; build/record_check data/my_game
 build/record_check data/my_game --with data/again        the same episodes, played or drawn again: states bit for bit, cameras, pictures
+build/record_check --sample data/sample                  writes a small set with exact labels, to try a reader or a loader on
 build/record_check data/my_game --quick                  two stretches of every episode; --no-sum leaves out SHA-256
 ```
 
@@ -21,7 +22,7 @@ build/record_check data/my_game --quick                  two stretches of every 
 | `leak`, `repeat` | a seed, variant or saved moment in two splits; the same episode twice |
 | `private`, `again` | paths of the machine in the files; episodes that go another way when played again |
 
-It tells also what it could *not* judge, such as too few changes of the action. `break_tests.blood` records a small world whose labels are computed exactly, breaks it in 36 ways, one at a
+It tells also what it could *not* judge, such as too few changes of the action. `sample.blood` makes a small world of boxes whose labels are computed exactly; `break_tests.blood` breaks it in 36 ways, one at a
 time, and expects each to be found by its rule.
 
 ## Limits

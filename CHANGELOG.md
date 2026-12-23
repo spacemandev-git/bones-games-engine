@@ -11,6 +11,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 ### Added
 - `agent`: five optional calls for games that are recorded as training data. `variant()` gives a number to build another world from, `varied`, `reward` and `done` say what was chosen, what was earned and why the run ended, `recording()` is true while a recorder is at work. `BONES_VARIANT=7` tries a variant without one.
 - `kit`: `Level.open_with` opens a scene with edits made before it is first built. The game `start_third` uses it to make another village from every number: houses, hills, season, weather, sun, people and camera.
+- [docs/WORLD_DATA.md](docs/WORLD_DATA.md): how to make training data for world models out of a game, what every file holds, and what to rely on. `docs/world_data.py` reads it with Python alone; `tools/record_check` checks a set, and writes a small exact one to try a loader on.
 - `games/rally`: `BONES_VARIANT=7` starts another drive from every number: place on the road, car, rivals, weather, time, sun and seat. While recorded, the car steers only as told and the instruments are off.
 - `games/show_neon`: `BONES_VARIANT=7` builds another street from every number: houses, shops, signs, doors, rain, dark signs, passers, train, start and lens. The game answers `tools/bones` now.
 - `kit`: labels name what a level shows without your doing: the ground, houses (one thing with its doors), models by their file name, characters by theirs, cars. Models whose name begins with a plant's are plants.
