@@ -27,7 +27,8 @@ beast_walker.tick(dog, anim.Move { forward: 6.0, turn: 1.0 }, dt, mut pose, mut 
 // Morph weights travel with clips: words in a recipe, `Speech.clip`, or a glTF weight animation.
 let hi = anim.describe(c.rig, "0 idle face happy; 0.5 arm_r up 150 shape cheekPuff 1; 1.2 idle face blink_l 1 say hello there")?
 let fit = anim.Fit.new(machine.shapes, mesh)                            // once: by name, face-capture names too
-fit.apply(player.shapes, mut weights)                                   // one per target, as gfx.Batch.push_posed takes them
+fit.apply(player.shapes, mut weights)                                   // one per target, in the mesh's order
+c.rig.nodes(world, c.model)                                             // a matrix per node; gfx.Batch.push_posed takes both
 ```
 
 | File | What |
@@ -60,7 +61,7 @@ Apple M4, busy with other work; best and typical. `SCENE=bench` prints the costs
 | Slide of a planted paw through speed-up, braking, turns and gaits on rough ground: dog, horse, cat | 0.5, 1.4, 0.2 mm on average (81, 250, 30 mm with `settle` alone); worst 13, 20, 7 mm |
 | `Doll`, 24 kg ball at 9 m/s, any side | down, up and steering again after 4.8 to 6 s; joints of the shown pose never step over 0.15 m a tick |
 | Three heads morphed and skinned on the CPU | 0.8 ms |
-| GPU 720p, opaque pass: morphs, animals, hills | 1.4 ms, 1.3 ms, 1.4 ms |
+| GPU 720p, opaque pass: morphs, ragdoll, animals, hills, 1000 people | 0.6 ms, 1.1 ms, 1.4 ms, 1.4 ms, 7.9 ms |
 | Walk clip, 1 s | 10 KB, within 6 mm |
 | Person | 1.7k, 8k or 18k triangles (detail 0, 1, 2) |
 
