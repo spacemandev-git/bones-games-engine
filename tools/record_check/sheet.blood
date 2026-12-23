@@ -1,0 +1,96 @@
+/// Moments of a data set as one picture, all layers side by side, for eyes.
+namespace record_check
+
+const GAP: u64 = 4
+const COLUMNS: [str; 7] = ["rgb", "depth", "normals", "ids", "classes", "flow", "marks"]
+/// Picture, `[r, g, b]` for every pixel, of one layer.
+fn paint(raw: Raw, f: Frame, layer: str, fps: f32) -> Vec<[u8; 3]> {
+    let n = f.w * f.h
+    let out: Vec<[u8; 3]> = Vec.with_capacity(n)
+    match layer {
+        "rgb" => { if (try image.decode(raw.rgb, image.Caps {})).ok() is .Some(p) { for i in 0..p.pixels.len() / 4 { out.push([p.pixels[i * 4], p.pixels[i * 4 + 1], p.pixels[i * 4 + 2]]) } } }
+        // Near is bright; ten metres are in the middle; sky is dark blue.
+        "depth" => { for d in f.depth { out.push(if d > 60000.0 { [8u8, 12, 40] } else { grey(1.0 / (1.0 + d / 10.0)) }) } }
+        "normals" => { for i in 0..f.normals.len() / 3 { out.push([byte(f.normals[i * 3] / 254.0 + 0.5), byte(f.normals[i * 3 + 1] / 254.0 + 0.5), byte(f.normals[i * 3 + 2] / 254.0 + 0.5)]) } }
+        "ids" => { for i in f.ids { out.push(if i == 0 { [0u8, 0, 0] } else { hue(i.to_f32() * 0.618034, 0.65, 0.55 + (i % 5).to_f32() * 0.1) }) } }
+        "classes" => { for i in f.classes { out.push(if i == 0 { [0u8, 0, 0] } else if i == 1 { [255u8, 0, 255] } else { hue(i.to_f32() * 0.381966, 0.5, 0.85) }) } }
+        // Red: something see-through in front. Green: a surface nobody described.
+        "marks" => { for m in f.marks { out.push([(m & 1).to_u8() * 255, (m >> 1 & 1).to_u8() * 255, 0u8]) } }
+        // The direction is the hue and the length the strength, full at one width a second; white stands still, black was not to be seen before.
+        _ => { for i in 0..f.flow.len() / 3 {
+            let (x, y) = (f.flow[i * 3], f.flow[i * 3 + 1])
+            out.push(if f.flow[i * 3 + 2] < 0.5 { [0u8, 0, 0] } else { hue(y.atan2(x) / std.f32.TAU + 1.0, std.f32.min((x * x + y * y).sqrt() * fps / f.w.to_f32(), 1.0), 1.0) })
+        } }
+    }
+    if out.len() != n { Vec.filled(n, [60u8, 60, 60]) } else { out }
+}
+fn byte(x: f32) -> u8 { (x.clamp(0.0, 1.0) * 255.0).round().to_u8() }
+fn grey(x: f32) -> [u8; 3] { [byte(x), byte(x), byte(x)] }
+/// Hue in turns, saturation, value.
+fn hue(h: f32, s: f32, v: f32) -> [u8; 3] {
+    [part(h, s, v), part(h + 2.0 / 3.0, s, v), part(h + 1.0 / 3.0, s, v)]
+}
+fn part(h: f32, s: f32, v: f32) -> u8 { byte(v * (1.0 - s + s * ((h.fract() * 6.0 - 3.0).abs() - 1.0).clamp(0.0, 1.0))) }
+
+/// Which frames to show: names as they stand in the shards, or `count` of them spread by `start` over all episodes.
+pub struct Wish { pub names: Vec<str> = [], pub count: u64 = 12, pub start: u64 = 0 }
+/// The picture, and one line of words for every row. Layers the set does not have are left out.
+pub fn sheet(dir: str, l: Loaded, wish: Wish) -> (image.Image, Vec<str>) needs { std.sys.Fs } {
+    let layers = [s.clone() for s in COLUMNS if l.set.layer(s).is_some()]
+    let asked: Vec<(str, u64)> = []
+    for n in wish.names {
+        let dash = n.find("-") catch { NotFound => continue }
+        if (try std.num.parse_u64(n[dash + 1..n.len()])).ok() is .Some(k) { asked.push((n[0..dash].clone(), k)) }
+    }
+    if wish.names.is_empty() && !l.list.is_empty() {
+        // Steps of the golden ratio: even over episodes and over their length, and another start gives others.
+        for i in 0..wish.count {
+            let x = (wish.start * wish.count + i + 1).to_f64()
+            let e = l.list[((x * 0.6180339887).fract() * l.list.len().to_f64()).to_u64()]
+            asked.push((e.id.clone(), ((x * 0.7548776662).fract() * e.frames.to_f64()).to_u64()))
+        }
+        asked.sort_by_key({ a => a.0.clone() })
+    }
+    let (w, h) = (l.set.w, l.set.h)
+    let wide = layers.len() * (w + GAP) + GAP
+    let rows: Vec<(Vec<Vec<[u8; 3]>>)> = []
+    let words: Vec<str> = []
+    for a in asked {
+        let i = l.list.find_index({ e => e.id == a.0 }) ?? {
+            words.push("${a.0}: no such episode")
+            continue
+        }
+        let e = l.list[i]
+        let raw = one_frame(dir, e, a.1) ?? {
+            words.push("${e.id} has no frame ${a.1}")
+            continue
+        }
+        let f = Frame.read(raw, [], w, h)
+        words.push("${e.id} frame ${a.1} of ${e.frames}, ${e.player}, ${e.varied}: ${std.text.from_utf8_slice(raw.text) ?? "no text"}")
+        rows.push([paint(raw, f, n, l.set.fps.to_f32()) for n in layers])
+    }
+    let high = rows.len() * (h + GAP) + GAP
+    let px: Vec<u8> = Vec.filled(wide * high * 4, 255u8)
+    for r in 0..rows.len() { for c in 0..layers.len() { for y in 0..h { for x in 0..w {
+        let at = ((GAP + r * (h + GAP) + y) * wide + GAP + c * (w + GAP) + x) * 4
+        let p = rows[r][c][y * w + x]
+        px[at] = p[0]
+        px[at + 1] = p[1]
+        px[at + 2] = p[2]
+    } } } }
+    (image.Image { w: wide.to_u32(), h: high.to_u32(), pixels: px }, words)
+}
+/// The files of frame `k` of an episode.
+fn one_frame(dir: str, e: Episode, k: u64) -> Option<Raw> needs { std.sys.Fs } {
+    let path = "$dir/${e.shard}"
+    let len = (std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return .None }).len
+    let fd = std.sys.Fs.open(path, .Read) catch { std.sys.IoError { .. } => return .None }
+    let raw = Raw {}
+    for x in tar_list(fd, len).0 {
+        let f = held(x)
+        if f.episode != e.id || f.frame != .Some(k) { continue }
+        raw.take(fd, f)
+    }
+    std.sys.Fs.close_quiet(move fd)
+    if raw.text.is_empty() { .None } else { .Some(raw) }
+}

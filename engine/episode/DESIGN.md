@@ -118,8 +118,32 @@ starts from. `E….actions.npy`, `E….objects.json` and `E….wav` stand in the
 | players, variety, the program that runs many games: `tools/record/` in Blood, reached as `tools/bones record` | `tools/record/` | players |
 | proof: checks, example data, reading guide, three games made ready, measured numbers | `tools/record_check/` (a program of its own that shares no code with the recorder; `tools/bones record --check DIR` runs it), `docs/WORLD_DATA.md`, `games/start_third`, `games/rally`, `games/show_neon` | proof |
 
+## Layers: how they are made (owner `layers`)
+1. `Frame.finish` draws the scene once more: it walks through the commands recorded for the opaque and the late pass and repeats every draw whose pipeline has a *twin*, a pipeline with the same
+   vertex stage that writes number, class, normal, depth and the former place in the world instead of light. A game changes nothing; a package with shaders of its own adds one call, `gfx.twin`, after `c.pipeline`.
+2. The second drawing has one sample a pixel at its middle and a depth buffer of its own: no smoothing, no jitter, no post effect can reach it. It may have another size than the picture; `rgb` is then averaged down.
+3. While labels are asked for, `gfx.Frame` itself sets the render scale to 1 and leaves out motion blur, depth of field, lens faults and grain, so picture and labels are the same pinhole picture.
+4. What no twin describes is found by comparing with the depth of the real picture: class 1 (`unsaid`), id 1, normal 0, `seen` 0, bit 2 in `marks`; its depth is right. Never the label of what lies behind.
+5. One number for all of a kind: 0 sky, 2 ground (with its rocks), 3 water, 4 plants of `foliage` (trees, grass, flowers), 10 `cloth`. Everything in a `gfx.Batch` has a number of its own from 256 on, every thing of a `town` one from 16777216 on.
+6. Things pushed anew every frame are followed by model, order and place; things out of sight keep their number. `Batch.thing(key)` makes it certain and joins parts into one thing. The same frames give the same numbers.
+7. Flow: each twin works out where its spot was in the last *labelled* frame, by the thing's own pose, joints, bend or wind then, seen by the camera then. Water and cloth have no known motion: `seen` 0.
+8. `seen` is 1 only if the labels of that frame show the same number at the depth expected there. After a jump of over 20 m or 90 degrees, after `cut` and in the first frame nothing is.
+9. See-through things (glass, smoke, particles, sprites) have no labels: the layers show the first solid surface behind, and bit 1 of `marks` where they changed the picture by over 2 %. Water counts as solid.
+10. One buffer holds all layers of a frame; copies of it come back while the next frames are drawn, 12 at most on their way, then the oldest is waited for. Without labels none of this is made.
+
 ## Agreement
 ```blood
+// gfx/labels.blood, all of it methods of `gfx.Frame`
+pub struct Layers { rgb, depth, ids, classes, normals, flow: bool }      // Layers.ALL
+pub struct CameraPose { pos: Vec3, rot: Quat, k: [f32; 4], near: f32 }    // k: fx fy cx cy in pixels of the shot
+pub struct Shot { w, h, tick, rgb: Vec<u8>, depth: Vec<f32>, ids: Vec<u32>, classes: Vec<u8>, normals: Vec<i8>, flow: Vec<f32>, marks: Vec<u8>, camera: CameraPose }
+pub struct Thing { id, count: u32, name, class: str, kind: u8 }           // ids id ..< id + count
+f.labels(layers, w, h, tick)            // before every `begin` that is to be recorded; `tick` comes back in the shot
+f.take_labels(wait) -> Option<Shot>     // after the submit, until None; in order, none lost. At the end with wait = true until f.labels_waiting() is 0
+f.label_things() -> [Thing]             // the object table; f.forget_labels() starts numbering anew: call it with each new episode, before its first `labels`
+f.cut()                                 // the next frame has nothing to do with the last: nothing counts as seen
+gfx.CLASSES                             // names of classes 0..10; a game's own class is 64 + hash of its name % 192, the same in every run
+
 // For games, all of it optional, in `agent`:
 if g.agent.variant() is .Some(v) { g.build(v) }     // once, on the first frame of an episode; the world comes from this number alone
 agent.between(v, "sun height", 8.0, 60.0)           // also chance, choose: each choice has a name and does not disturb the others
@@ -141,12 +165,15 @@ if s.agent.begins() { s.sky.renew() }               // forget what the graphics 
 ### The link, line by line (`ID VERB …`, answered by one JSON line)
 - `episode SEED VARIANT [name=number …]`: starts an episode at tick 0. `{"ok":true,"again":true}`: the game is back at its start, send the same line once more.
   Then the full state with `hash`, `seed`, `variant`, `varied`, `layers` (what this game can record) and `actions` (as in `dataset.json`, and with `key` and `pad`).
-  `{"ok":false,"fresh":true}`: only a new process can play this; put the same line in `BONES_EPISODE` too, for games that use their seed while they start.
+  `{"ok":false,"fresh":true}`: only a new process can play this. **Start every process with the line of its first episode in `BONES_EPISODE`**: a game that asks for `variant` or `seed` builds its world from it at once, and refuses without.
+- Back to the start, three ways compared in `start_third`. *A copy of the game* (`agent.rewind`) is quick, and exact to the byte for the same variant. For another variant it is not safe: the copy holds buffers and textures which the
+  world built since has given back, and after four variants in a row the hash was right and the pictures were wrong (121 errors of the graphics card). *A game's own reset* leaves whatever its maker forgot. *A new process* leaves nothing.
+  So another variant always is a new process, and the copy serves for the same world again: other players, other seeds, branches. It is refused, too, once the graphics card has reported an error. To lose no time, start the next process while one still plays.
 - `act N [kind:code:x:y[@TICK] …]`: input, at that tick of these `N`, then `N` ticks. Answers the state, `hash`, `reward` (sums since the last answer), and `done` (with `cut`) once the episode is over: it stops in that very tick.
 - `watch LAYERS WxH EVERY PATH`: from now on a picture every `EVERY` ticks, the first of this very moment; answers `tick` and `actions`. The game writes `PATH.tar` itself: `E….actions.npy`, `E….objects.json`, `E….wav`, then the frames,
   named after the last part of `PATH`. With `-` for PATH pictures come over the link: a JSON line without `id`, with `layers` and `bytes`, then that many bytes and a line break: the layers one after another, as they are in memory
   (rgb 3 bytes a pixel, depth `<f4`, ids `<u4`, classes 1, normals 3, flow 3 `<f4`). An `act` answers after its last picture. Besides the layers there are the words `hud`, `sound` and `none` (states only, nothing is drawn).
-- `watch off`: writes the file, then answers what `episodes.jsonl` needs: `frames`, `first` (= `t0`), `every`, `ticks`, `hash` (a list), `player_id`, `idle`, `still`, `light`; `classes` (name and number of those seen), `lost` (pictures that never came; not 0: throw it away), `bytes`.
+- `watch off`: writes the file, then answers what `episodes.jsonl` needs: `frames`, `first` (= `t0`), `every`, `ticks`, `hash` (a list), `player_id`, `idle`, `still`, `light`; `classes` (name and number of those seen), `lost` (pictures that never came) and `errors` (of the graphics card): when either is not 0, throw the episode away, `bytes`.
   `step 24 all` before `watch` lets light and exposure settle.
 - `hash`: covers every value, note, goal, marker, cue and the player after every tick since the start, so one hash speaks for all ticks before it. Not the picture, and not the seed: two episodes that went alike have one hash.
 - `save K`, `load K` (from 1; 0 is the start): branches, in games that call `agent.rewind`.

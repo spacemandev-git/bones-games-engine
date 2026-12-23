@@ -167,3 +167,81 @@ test "label: motion alone gives the former place of joints, moved and placed thi
         assert wrong == 0
     }
 }
+
+/// Three frames of a tilted meadow in the wind, seen from a camera that moves.
+fn meadow() -> Vec<gfx.Shot> needs { rhi.Host } {
+    let f = plain()
+    let b = gfx.Batch.new(f)
+    let stone = b.add_mesh(geo.box(math.Vec3.ONE), geo.Material {})
+    let land = geo.Heights.from_fn(129, 0.5) { x, _z => x * 0.125 }
+    // Grass grows on one side only.
+    let turf = foliage.Turf.new(f, land, foliage.TurfDesc { horizon: false }) { x, _z => (if x > 0.0 { 1.0f32 } else { 0.0 }, 0.0f32, 0.0f32, 0.0f32) }
+    let grass = foliage.Grass.new(f, turf, foliage.GrassDesc {})
+    let shots: Vec<gfx.Shot> = []
+    for i in 0..3u32 {
+        b.clear()
+        b.push(stone, placed_at(-1.0, 0.5, 0.0))
+        b.upload()
+        f.labels(gfx.Layers.ALL, SIDE, SIDE, i.to_u64())
+        f.begin(SIDE, SIDE, i.to_f64() / 20.0, gfx.Camera { eye: math.Vec3.new(0.05 * i.to_f32(), 2.0, 6.0) }, gfx.Environment { wind: math.Vec3.new(6.0, 0.0, 1.0), ..dim() }, [])
+        turf.upload(f)
+        grass.upload(f, land, [])
+        let c = rhi.Cmd.new()
+        grass.compute(f, turf, mut c)
+        f.begin_opaque(mut c)
+        b.draw(mut c)
+        grass.draw(turf, mut c)
+        turf.draw(mut c)
+        c.end()
+        f.begin_late(mut c)
+        c.end()
+        f.finish(mut c)
+        assert c.submit()
+        if f.take_labels(true) is .Some(s) { shots.push(s) }
+        assert rhi.take_error() == ""
+    }
+    shots
+}
+test "label: a meadow has the plane's distance between the blades, and is the same twice" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let all = meadow()
+        assert all.len() == 3
+        let (s, o) = (all[2].clone(), all[1].clone())
+        let (wrong, ground, blades, seen, far): (u32, u32, u32, u32, u32) = (0, 0, 0, 0, 0)
+        let unsaid: u32 = 0
+        // How far off the distance is, as pixels up or down the picture.
+        let snap: f32 = 0.0
+        let worst: f32 = 0.0
+        for y in 0..SIDE { for x in 0..SIDE {
+            let i = (y * SIDE + x).to_u64()
+            let (r, e) = (ray_of(s.camera, x, y), s.camera.pos)
+            // Where the ray meets y = x / 8.
+            let t = (e.x * 0.125 - e.y) / (r.y - r.x * 0.125)
+            if s.ids[i] == 1 { unsaid += 1 }
+            if s.ids[i] == 2 {
+                ground += 1
+                // The graphics card puts corners on a grid of 1/256 pixel, which counts where the ground is seen at a flat angle.
+                let slope = (r.y - r.x * 0.125) * s.camera.k[1]
+                snap = std.f32.max(snap, ((s.depth[i] / t - 1.0) * slope).abs())
+                if s.classes[i] != 2 { wrong += 1 }
+                let v = o.camera.rot.conjugate().mul_vec3(e.add(r.scale(t)).sub(o.camera.pos))
+                let (qx, qy) = (o.camera.k[2] - v.x / v.z * o.camera.k[0], o.camera.k[3] + v.y / v.z * o.camera.k[1])
+                worst = std.f32.max(worst, std.f32.max((x.to_f32() + 0.5 + s.flow[i * 3] - qx).abs(), (y.to_f32() + 0.5 + s.flow[i * 3 + 1] - qy).abs()))
+            }
+            if s.ids[i] == 4 {
+                blades += 1
+                if s.classes[i] != 4 || (t > 0.0 && s.depth[i] > t * 1.001) { wrong += 1 }
+                if s.flow[i * 3 + 2] == 1.0 { seen += 1 }
+                if s.flow[i * 3].hypot(s.flow[i * 3 + 1]) > 12.0 { far += 1 }
+            }
+        } }
+        dbg((wrong, ground, blades))
+        dbg((seen, far, unsaid))
+        dbg((worst, snap))
+        assert snap < 0.004
+        assert wrong == 0 && unsaid == 0 && ground > 2000 && blades > 2000 && far == 0 && worst < 0.005
+        let again = meadow()
+        for k in 0..3u64 { assert again[k].ids == all[k].ids && again[k].depth == all[k].depth && again[k].normals == all[k].normals && again[k].flow == all[k].flow && again[k].rgb == all[k].rgb }
+    }
+}
