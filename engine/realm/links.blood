@@ -1,0 +1,179 @@
+namespace realm
+
+/// Said between processes: who is there, and what `Zones` says.
+const CALL_LINK: u16 = 1
+const CALL_ROAD: u16 = 2
+/// How long a caller may take to prove who they are, and how often a closed road is tried again.
+const PROVE_MS: u64 = 2000
+const DIAL_MS: u64 = 1000
+
+/// Somebody who called us. `zone` is 0 until they have proven to be one.
+priv struct Caller { id: u64, session: net.Session, zone: u8 = 0, asked: [u8; 32], since: u64 }
+/// A zone we call, again and again.
+priv struct Dialled { zone: u8, url: str, socket: ws.Client, session: net.Session, open: bool = false, greeted: bool = false, again: u64 = 0, idle: bool = true }
+
+/// The sockets between the processes of a world: one encrypted session for each pair, called by the zone with the higher number.
+/// Whoever calls has to answer a question that only the realm's key answers, before anything they say is believed and before
+/// the session that stood until then is given up. The other way round, only a process with that key can be what they called.
+pub struct Links {
+    server: ws.Server
+    porter: net.Porter
+    key: RealmKey
+    me: u8
+    callers: Vec<Caller> = []
+    dialled: Vec<Dialled> = []
+    events: Vec<ws.Event> = []
+    /// Callers who could not prove to be a zone.
+    pub strangers: u64 = 0
+}
+const LINK_GAME: str = "bones zones"
+fn dice() -> [u8; 32] needs { std.sys.Random, std.os.Libc } fails { std.os.Errno } { key_of(std.sys.Random.bytes(32)?) }
+/// The port in "127.0.0.1:48900".
+fn port_of(at: str) -> u16 {
+    let parts = at.split(":")
+    std.num.clamp(std.num.parse_u64(parts[parts.len() - 1].split("/")[0]) ?? 0, 0, 65535).to_u16()
+}
+pub fn Links.open(z: Zones) -> Links needs { std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Dns, std.os.Libc } fails { std.sys.IoError, std.os.Errno } {
+    let at = if z.chart.find(z.me) is .Some(i) { z.chart.zones[i].link.clone() } else { "" }
+    let home = at.starts_with("127.") || at.starts_with("localhost")
+    let server = ws.Server.open(ws.ServerDesc { port: port_of(at), lan: !home, udp: false, connections: 512, per_address: 512, greeting: 64, max_waiting: 8388608 })?
+    let secret = z.key.links
+    let l = Links { server, porter: net.Porter.new(net.PorterDesc { game: LINK_GAME, version: ROAD_VERSION.to_u32(), half_open: 64 }, secret, dice()?), key: z.key, me: z.me }
+    for o in z.chart.zones { if o.id < z.me {
+        l.dialled.push(Dialled { zone: o.id, url: "ws://${o.link}", socket: ws.Client.dial("ws://127.0.0.1:0"), session: net.Session.dial(net.ServerKey.of(secret), LINK_GAME, 0, [], [0u8; 32], 0) })
+    } }
+    l
+}
+fn answer_to(key: RealmKey, from: u8, to: u8, question: [u8]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str("link")
+    b.push_byte(from)
+    b.push_byte(to)
+    b.push_bytes(question)
+    let out: Vec<u8> = [from]
+    for x in std.hash.blake3_keyed(key.roads, b) { out.push(x) }
+    out
+}
+/// Takes in what came, and hands it to `z`. Does not wait. `now` in milliseconds.
+pub fn Links.pump(mut l: Links, mut z: Zones, now: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError, std.os.Errno } {
+    l.server.wait(0, mut l.events)?
+    for e in move std.mem.take(mut l.events) {
+        match move e {
+            .Message { id, data } => l.heard(mut z, now, id, data)?
+            .Closed { id, .. } => l.lose(mut z, id)
+            _ => ()
+        }
+    }
+    // Who does not say who they are has no business here.
+    let dead: Vec<u64> = []
+    for c in l.callers {
+        if c.zone == 0 && now > c.since + PROVE_MS { dead.push(c.id) }
+        // Silent for so long that the road was closed: they call again.
+        if c.zone != 0 && !z.is_connected(c.zone) { dead.push(c.id) }
+    }
+    for id in dead {
+        l.server.close(id, 4001, "call again")
+        l.lose(mut z, id)
+    }
+    for i in 0..l.dialled.len() { l.call(mut z, now, i)? }
+}
+fn Links.caller(l: Links, id: u64) -> Option<u64> { l.callers.find_index({ c => c.id == id }) }
+fn Links.heard(mut l: Links, mut z: Zones, now: u64, id: u64, data: [u8]) needs { std.sys.Clock, std.sys.Random, std.os.Libc } fails { std.os.Errno } {
+    let .Some(i) = l.caller(id) else {
+        match move l.porter.answer(now, id, data) {
+            .Reply(b) => { let _ = l.server.send(id, b) }
+            .Welcome { session, .. } => {
+                let asked = dice()?
+                let s = move session
+                let _ = s.tell(CALL_LINK, asked, true)
+                l.callers.push(Caller { id, session: s, asked, since: now })
+            }
+            .Drop => {
+                l.strangers += 1
+                l.server.close(id, 4002, "not one of us")
+            }
+        }
+        return
+    }
+    let _ = l.callers[i].session.receive(now, data)
+    let good = true
+    for m in move std.mem.take(mut l.callers[i].session.mail) {
+        let zone = l.callers[i].zone
+        if zone != 0 { good = good && m.call == CALL_ROAD && z.hear(now, zone, m.data) } else {
+            let who = if m.data.is_empty() { 0 } else { m.data[0] }
+            if m.call != CALL_LINK || who <= l.me || z.road(who) is .None || !same(m.data, answer_to(l.key, who, l.me, l.callers[i].asked)) {
+                good = false
+                l.strangers += 1
+                break
+            }
+            // It is them. If a session of theirs still stands, that process is gone or has given it up.
+            for c in mut l.callers { if c.zone == who { c.zone = 0 } }
+            l.callers[i].zone = who
+            z.connected(now, who, dice()?)
+        }
+    }
+    if !good || l.callers[i].session.state is .Closed(_) {
+        l.server.close(id, 4003, "goodbye")
+        l.lose(mut z, id)
+    }
+}
+fn Links.lose(mut l: Links, mut z: Zones, id: u64) {
+    let .Some(i) = l.caller(id) else { return }
+    if l.callers[i].zone != 0 { z.cut(l.callers[i].zone) }
+    let _ = l.callers.swap_remove(i) catch { std.NotFound { .. } => return }
+}
+/// Keeps one call going.
+fn Links.call(mut l: Links, mut z: Zones, now: u64, i: u64) needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Dns, std.os.Libc } fails { std.os.Errno } {
+    if l.dialled[i].idle {
+        if now < l.dialled[i].again { return }
+        l.dialled[i].socket.stop()
+        l.dialled[i].socket = ws.Client.dial_with(l.dialled[i].url, ws.ClientDesc { greet_ms: PROVE_MS, max_waiting: 8388608 })
+        l.dialled[i].session = net.Session.dial(net.ServerKey.of(l.key.links), LINK_GAME, ROAD_VERSION.to_u32(), [l.me], dice()?, now)
+        l.dialled[i].idle = false
+        l.dialled[i].greeted = false
+        l.dialled[i].again = now + DIAL_MS
+        return
+    }
+    let zone = l.dialled[i].zone
+    let came: Vec<Vec<u8>> = []
+    l.dialled[i].socket.poll(now, mut came)
+    for d in came { let _ = l.dialled[i].session.receive(now, d) }
+    let good = true
+    for m in move std.mem.take(mut l.dialled[i].session.mail) {
+        if l.dialled[i].greeted { good = good && m.call == CALL_ROAD && z.hear(now, zone, m.data) } else if m.call == CALL_LINK && m.data.len() == 32 {
+            let _ = l.dialled[i].session.tell(CALL_LINK, answer_to(l.key, l.me, zone, m.data), true)
+            l.dialled[i].greeted = true
+            z.connected(now, zone, dice()?)
+        }
+    }
+    let gone = l.dialled[i].socket.state() is .Closed { .. } || l.dialled[i].session.state is .Closed(_) || !l.dialled[i].greeted && now > l.dialled[i].again + PROVE_MS
+    if good && !gone && (!l.dialled[i].greeted || z.is_connected(zone)) { return }
+    if l.dialled[i].greeted { z.cut(zone) }
+    l.dialled[i].greeted = false
+    l.dialled[i].idle = true
+    l.dialled[i].socket.stop()
+    l.dialled[i].again = now + DIAL_MS
+}
+/// Sends what `z` has to say.
+pub fn Links.flush(mut l: Links, mut z: Zones, now: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    z.speak()
+    for o in move std.mem.take(mut z.out) {
+        if l.dialled.find_index({ d => d.zone == o.0 && d.greeted }) is .Some(i) { let _ = l.dialled[i].session.tell(CALL_ROAD, o.1, o.2) } else if l.callers.find_index({ c => c.zone == o.0 }) is .Some(i) { let _ = l.callers[i].session.tell(CALL_ROAD, o.1, o.2) }
+    }
+    for c in mut l.callers {
+        let packets: Vec<Vec<u8>> = []
+        c.session.flush(now, mut packets)
+        for p in packets { let _ = l.server.send(c.id, p) }
+    }
+    l.server.flush()
+    for i in 0..l.dialled.len() {
+        if l.dialled[i].idle || l.dialled[i].socket.state() != .Open { continue }
+        let packets: Vec<Vec<u8>> = []
+        l.dialled[i].session.flush(now, mut packets)
+        for p in packets { let _ = l.dialled[i].socket.send(p) }
+    }
+}
+pub fn Links.stop(mut l: Links) needs { std.sys.Net, std.sys.Poll } {
+    for d in mut l.dialled { d.socket.stop() }
+    l.server.stop()
+}

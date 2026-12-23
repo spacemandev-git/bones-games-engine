@@ -1,0 +1,45 @@
+/// Counting against floods and guessing, in tables that strangers cannot make grow.
+namespace realm
+
+/// How often each may do something: `burst` times at once, and once more every `every` milliseconds after that. Each takes 40 bytes or so
+/// while it is not back at rest. When `LIMITER_MOST` are not, all others share one purse that fills sixteen times as fast.
+struct Limiter {
+    /// When each will be at rest again.
+    until: std.SecureMap<u64, u64>
+    burst: u64
+    every: u64
+    swept: u64 = 0
+    others: u64 = 0
+}
+const LIMITER_MOST: u64 = 16384
+
+fn Limiter.new(key: std.crypto.SipKey, burst: u64, every: u64) -> Limiter { Limiter { until: std.SecureMap.with_key<u64, u64>(key), burst: std.num.max(burst, 1), every: std.num.max(every, 1) } }
+/// Counts one more by `who`. 0: go ahead. Otherwise it is too much, was not counted, and may be tried again after so many milliseconds.
+fn Limiter.take(mut l: Limiter, who: u64, now: u64) -> u64 {
+    let known = l.until.get_cloned(who)
+    if known is .None && l.until.len() >= LIMITER_MOST {
+        // Looking through all of them costs something, so not at every call.
+        if now >= l.swept + 1000 {
+            l.swept = now
+            l.until.retain({ _who, t => t > now })
+        }
+        if l.until.len() >= LIMITER_MOST {
+            let every = std.num.max(l.every / 16, 1)
+            let (wait, next) = spend(l.others, now, every, l.burst)
+            if wait == 0 { l.others = next }
+            return wait
+        }
+    }
+    let (wait, next) = spend(known ?? 0, now, l.every, l.burst)
+    if wait == 0 { l.until.insert(who, next) }
+    wait
+}
+fn spend(until: u64, now: u64, every: u64, burst: u64) -> (u64, u64) {
+    let next = std.num.max(until, now) + every
+    let most = now + burst * every
+    if next > most { (next - most, until) } else { (0, next) }
+}
+/// Takes one back, because it was none of what is counted here.
+fn Limiter.give_back(mut l: Limiter, who: u64) {
+    if l.until.get_cloned(who) is .Some(t) { l.until.insert(who, t - std.num.min(t, l.every)) }
+}
