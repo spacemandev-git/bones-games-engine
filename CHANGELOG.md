@@ -217,6 +217,8 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `rhi`: `Plat.pad_info`, `pad_raw`, `pad_map`, `pad_motion`, `pad_rumble` (motors in the triggers too) and `pad_light`. `logic`: `PadL2` and `PadR2`, the triggers pressed.
 - `tools/bones playtest my_game --pad` plays to the goals on a gamepad instead of the keys.
 - `kit`: two to four players at one screen, natively and in browsers. `KitDesc { players: 4 }` shares the window, each with a camera, exposure, controls and display of their own; others join with A on a gamepad or Enter, leave with Back held, and an unplugged gamepad pauses for all. `Kit.turn_to(p)` makes `actions`, `follow`, `keys` and `rumble` those of a player.
+- `kit`: with several players at one screen, whoever plays on the left half of the keyboard leaves by holding Tab, and whoever has all of it by holding Backspace. The texts for joining and for a gamepad that is gone are `ui.join…` and `ui.seat_gone` in `ui.WORDS_EN`: translate them, or leave `ui.join` empty. `ui.Pause`, for games without the kit, takes its texts from there too.
+- [docs/CONTROLLERS.md](docs/CONTROLLERS.md) and the help of `tools/bones play` list the numbers of all buttons and axes for input files, and `pad3`, `pad4`, `stick3` and the like for further gamepads.
 - `tools/bones new NAME --kind split` copies Crown Hill, a cheerful game for two to four at one screen, with a monitor, a mirror and a map in it.
 - `kit`: further cameras. `Kit.add_camera` with `aim` or `mirror` draws the world once more into a small picture, for a monitor or a mirror (`camera_mesh`), or for a map, a scope or a portrait in the interface (`camera_image`). One of 480x270 in every frame costs 0.16 ms on an RTX 5090.
 - `gfx`: `Eye`, what a frame remembers of a camera, for games with passes of their own: `Frame.trade`, `expect` and `again`, `Wall` for pictures side by side, `Batch.add_live` for one on a model, `mirrored`. `sky.Eye` and `Water.look` do it for the sky and the sea. Games of one camera draw the same picture as before, to the bit.
@@ -231,6 +233,8 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `lines`: Unicode's rules for direction, letters and line ends as a package of its own. `app.languages()` tells what the player's system or browser prefers.
 - `ui`: `Painter.draw_into` paints an interface into a texture, for a sign or a screen in the world; the board in `games/market` does so.
 - The demo `games/languages`: 51 languages on one page, a dialogue in six, settings in Arabic, and a chat.
+- `kit`: `k.texts(TABLE)` takes the texts of a game in all its languages and starts in the player's; with several, the settings offer a choice that is remembered. `Strings.language()` says which one is in use, `Strings.names()` what each calls itself.
+- `tools/bones words my_game --lang ar` lists the texts that a language of a game lacks, those of the ready menus too. The menus come in English only; a game's own table brings the rest and may change the English.
 - [`art`](engine/art/README.md), new: 2D games from the files a painter saves. Pictures and sheets, `.aseprite` files with layers, tags, slices and events, packed sheets (`.json`, `.atlas`), and Tiled maps with solid tiles, planks, lights and objects by plain words. `art.Shelf` loads them and follows every save while the game runs; a broken file keeps the last good picture and says what is wrong.
 - `tools/bones sprite show FILE` pictures every clip of a file, or a map with what is solid; `check` says what is wrong with a file or with all art of a game; `pack` makes one sheet of many. `tools/bones new` says for games made of sprites where to put your own.
 - `sprite`: the sheet grows by itself to 8 pages of 2048 x 2048, so games are no longer held to one. `Actor` plays clips by name with events on their frames, `Batch.nine` draws frames of any size, `Sheet.add_all` takes many pictures at once.
@@ -276,8 +280,13 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `kit`: `camera_on(c, false)` lasts: `aim` and `mirror` no longer switch the camera on again.
 - `kit`: a camera of size 0, or larger than the graphics card can draw, gets the nearest size that works, and one sentence in the log says so.
 - Crown Hill: when the time is up, nobody wins a crown that nobody wore, and a player who has left does not win; the rival is named only where there is one.
+- `ui`: letters asked for before the first `speak` are no longer reported as missing from every font. `Strings` finds the English of the ready screens by itself: `${ui.WORDS_EN}` need not stand before your own table, and without it your own `ui.play` wins.
+- `kit`: a menu opened in a frame that a tool only simulates no longer ends the game (Escape under `tools/bones screenshot --play`), and the line of controls looks up `"@key"` labels.
+- `tools/bones`: `type` reaches a field of the running game, and two runs of the same game at once no longer share their input.
 - `kit`: on a narrow touch screen hearts and captions stand under the pause button, not behind it; so do the words of `start_world`. `Kit.corner` tells a game where the upper corners begin.
 - `kit`: Start on a gamepad closes the pause menu that it opened, whichever player presses it.
+- `ui`: a pause menu opened with a gamepad shows the focus on Resume at once, so the first Down goes to the next button; before, it only brought the focus up.
+- `kit`: the Enter with which a second player joins at the keyboard no longer also presses the first button of the right half, a jump in many games.
 - `kit`: who writes into a text field while the game runs no longer walks and acts with the letters; other players with gamepads play on. `Kit.writing` says so to games that read keys themselves.
 - Browser: games made with `kit` no longer show their title over a world that is not built yet: the page keeps its loading picture until the world stands. Loops of your own can do the same with `App.veiled`. `bones.frames` in the page counts only frames that were shown.
 - `anim`, `cast`: a frame of no length, of a negative or unknown one, or of many seconds no longer breaks a figure: walkers, springs, cloaks, crowds and creatures stay as they were or go on calmly.

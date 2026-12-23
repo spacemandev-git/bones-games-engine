@@ -24,6 +24,7 @@ bones profile sheep_run --save               worst offender; later runs compare 
 bones screenshot sheep_run --web             the browser build must look the same: bones compare A.png B.png
 bones graft new my_first start_top           a graft: a mod for a finished game (docs/GRAFTS.md)
 bones font cut IN.ttf OUT.ttf --text FILE    a font with only the letters the texts need, for a small download
+bones words sheep_run --lang ar              which texts a language of the game lacks, those of the menus too
 bones preflight sheep_run                    everything at once before others play it: code, scenes, assets, sounds, both builds, every screen at five sizes, weight
 ```
 Look at every picture critically: a picture that merely renders is not finished. Fix one thing, repeat.
@@ -77,6 +78,8 @@ A goal without a place can offer `probe("key distance", d)`: the tester then sea
 
 **When the player can be hurt**, offer a calm world for the tester: it walks straight to its goals and neither flees nor fights well. A line in `frame` is enough, such as `if app.env("CALM") is .Some(_) { g.run.hearts = HEARTS }` before each tick,
 then `bones playtest NAME --env CALM=1`. A hero who falls on the way begins again without what they had gathered, and the last goal is then reported as not reached.
+
+**The texts of a game in several languages**: `k.texts(MY_WORDS)` once and `k.speak()` each frame before `k.show()` (without kit `u.canvas.speak()` after `u.finish()`). The ready menus come in English only: the game brings their other languages in its own table, and `bones words GAME --lang ar` lists what is missing. A translation that you made yourself is a draft: say so, until somebody who knows the language has read it. Pictures of one language: `--env LANG_CODE=ar`, which `k.texts` reads. For a sign in the world see `engine/ui/README.md`, "Every language".
 
 **What the tools cannot test**: two players (`tools/net-two.sh`), a server (`tools/test/realm.sh`), a mod (`bones graft test`), a module (`tools/blood test organs/NAME`), a data set (`tools/bones record --check`). Each has its own test, named here.
 

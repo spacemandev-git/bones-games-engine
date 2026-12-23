@@ -34,6 +34,19 @@ Without the kit: `let pads = app.Pads.new()`, `pads.read()` once a frame, `pad.t
 
 `tools/bones playtest my_game --pad` plays to the goals on a gamepad instead of the keys. Tools press pads too: `tools/bones play my_game "stick left 0,1 2s, pad A"`. `BONES_PAD=xbox|playstation|nintendo|deck|generic` is what such a pad claims to be. Runs without a window ignore pads plugged into the machine, unless `BONES_PADS=1`.
 
+`pad`, `stick` and `trigger` mean the first gamepad; `pad2` to `pad4`, `stick2` … and `trigger2` … the others: `"pad3 Start, stick3 left 1,0 2s"`. A file of `frame kind code x y` lines says it in numbers:
+`60 15 6 1 0` presses Start of the first gamepad in frame 60, `64 15 6 0 0` lets it go, `60 16 256 1 0` pushes the second one's left stick to the right. The code of a button (kind 15):
+
+| Button | Code | Button | Code | Button | Code |
+| --- | --- | --- | --- | --- | --- |
+| A | 0 | Guide | 5 | R1 | 10 |
+| B | 1 | Start | 6 | Up | 11 |
+| X | 2 | L3 | 7 | Down | 12 |
+| Y | 3 | R3 | 8 | Left | 13 |
+| Back | 4 | L1 | 9 | Right | 14 |
+
+Axes (kind 16): left stick 0 (right is 1) and 1 (ahead is -1), right stick 2 and 3, left trigger 4, right trigger 5 (0 to 1). Add 256 to a code for the second gamepad, 512 for the third, 768 for the fourth.
+
 ## Devices
 
 | Device | Native | Browser | Tried with |

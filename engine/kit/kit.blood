@@ -91,6 +91,10 @@ pub struct Kit {
     pub agent: agent.Agent
     /// `speak` has finished the interface of this frame already.
     spoke: bool = false
+    /// Whether the interface of this frame has begun: frames that a tool only simulates do without.
+    laid: bool = false
+    /// The language the player chose in the settings, to be kept.
+    tongue: str = ""
     /// Rounds that ended while a tool played.
     rounds: u32 = 0
     pub frame: gfx.Frame
@@ -222,7 +226,6 @@ pub fn Kit.open(move d: KitDesc) -> Kit needs { rhi.Host, rhi.Plat } {
     let bot = agent.Agent.open()
     let f = gfx.Frame.new()
     let u = ui.Ui.new()
-    if ui.Strings.parse(ui.WORDS_EN) is .Ok(w) { u.strings = w }
     let s = ui.Settings {}
     let themes = ui.themes()
     for i in 0..themes.len() { if themes[i].name == d.theme { s.theme = i } }
@@ -244,10 +247,10 @@ pub fn Kit.open(move d: KitDesc) -> Kit needs { rhi.Host, rhi.Plat } {
     k.asks = rhi.Plat.is_web() != 0
     // `pads` rounds off the sticks already.
     k.actions.dead_zone = 0.0
-    k.bind("forward", "Forward", app.KEY_W, 11)
-    k.bind("back", "Back", app.KEY_S, 12)
-    k.bind("left", "Left", app.KEY_A, 13)
-    k.bind("right", "Right", app.KEY_D, 14)
+    k.bind("forward", "@ui.ahead", app.KEY_W, 11)
+    k.bind("back", "@ui.behind", app.KEY_S, 12)
+    k.bind("left", "@ui.left", app.KEY_A, 13)
+    k.bind("right", "@ui.right", app.KEY_D, 14)
     k.seat_all()
     // Tools and tests want the game, not its front page.
     let plain = k.agent.on || k.app.headless
@@ -312,6 +315,12 @@ pub fn Kit.move_world(k: Kit) -> math.Vec3 {
     seq.heading(h, 0.0).scale(m.y).add(math.Vec3.new(h.cos(), 0.0, -(h.sin())).scale(m.x))
 }
 
+/// Begins the interface of this frame, for the gamepad `p`.
+fn Kit.lay(mut k: Kit, p: ui.Pad) {
+    k.ui.safe = ui.phone_insets(k.app.w.to_f32(), k.app.h.to_f32())
+    k.ui.begin(k.app.input, p, k.app.w, k.app.h, k.app.dt)
+    k.laid = true
+}
 /// Starts a frame. When it returns false, return from yours.
 pub fn Kit.begin(mut k: Kit) -> bool needs { rhi.Host, rhi.Plat } {
     if !k.app.begin() {
@@ -350,11 +359,11 @@ pub fn Kit.begin(mut k: Kit) -> bool needs { rhi.Host, rhi.Plat } {
     if !playing || k.seats.len() > 0 { k.ui.reach = false } else if k.pad.hit[PAD_BACK.to_u64()] && !(k.settings.bindings.list.any { b => b.pad == PAD_BACK }) { k.ui.reach = !k.ui.reach } else if k.ui.reach && k.pad.hit[k.pad.no.to_u64()] { k.ui.reach = false }
     // Who reaches for a button stands still.
     if k.ui.reach { for v in mut pad.v { v = 0.0 } }
+    k.laid = false
     if k.drawn || !playing {
-        k.ui.safe = ui.phone_insets(k.app.w.to_f32(), k.app.h.to_f32())
         // Where several play, the gamepads of the others have no part in what one writes with keys, nor in the key that opens the line.
         let alone = playing && k.seats.len() > 0 && !padded && (k.writes || !(k.pad.hit.any { h => h }) && (k.app.input.events.any { e => e.kind == app.EV_KEY_DOWN }))
-        if alone { k.ui.begin(k.app.input, ui.Pad.new(), k.app.w, k.app.h, dt) } else { k.ui.begin(k.app.input, k.pad, k.app.w, k.app.h, dt) }
+        if alone { k.lay(ui.Pad.new()) } else { k.lay(k.pad) }
     }
     if k.agent.on {
         for b in k.settings.bindings.list { k.agent.control(b.action, b.key) }
@@ -638,6 +647,11 @@ pub fn Kit.drawing(mut k: Kit) -> bool needs { rhi.Host, rhi.Plat } {
         return true
     }
     if k.menu != .Play {
+        // A menu that opened in this very frame. The key that opened it must not close it again.
+        if !k.laid {
+            k.lay(k.pad)
+            k.ui.back = false
+        }
         k.menus()
         k.ui.finish()
         k.app.keyboard(k.ui.wants_keyboard())
@@ -881,8 +895,14 @@ fn Kit.menus(mut k: Kit) needs { rhi.Plat } {
         .Settings => {
             let names = [t.name.clone() for t in ui.themes()]
             let s = k.settings
-            let done = k.ui.settings_screen(mut s, names, [], ["@ui.low", "@ui.medium", "@ui.high"])
+            s.language = k.ui.strings.current
+            let tongues = if k.ui.strings.langs.len() > 1 { k.ui.strings.names() } else { [] }
+            let done = k.ui.settings_screen(mut s, names, tongues, ["@ui.low", "@ui.medium", "@ui.high"])
             s.quality = std.num.min(s.quality, 2)
+            if s.language < tongues.len() && s.language != k.ui.strings.current {
+                k.ui.strings.current = s.language
+                k.tongue = k.ui.strings.language()
+            }
             k.settings = s
             k.look_again()
             if done {
@@ -898,7 +918,27 @@ fn Kit.menus(mut k: Kit) needs { rhi.Plat } {
         }
     }
 }
-fn Kit.save_settings(k: Kit) needs { rhi.Plat } { if !k.agent.on && !k.app.headless { let _ = rhi.Plat.store_set("settings", k.settings.text()) } }
+fn Kit.save_settings(k: Kit) needs { rhi.Plat } {
+    if k.agent.on || k.app.headless { return }
+    let _ = rhi.Plat.store_set("settings", k.settings.text())
+    if !k.tongue.is_empty() { let _ = rhi.Plat.store_set("language", k.tongue) }
+}
+/// The texts of the game in all its languages, see `ui.Strings`: `k.texts(MY_WORDS)` once after `open`. A game with several gets a choice in the settings.
+/// It starts in the one the player chose before, else in that of the player's system or browser. For tools it is the first one, or `--env LANG_CODE=ar`.
+pub fn Kit.texts(mut k: Kit, text: str) needs { rhi.Plat } {
+    match ui.Strings.parse(text) {
+        .Ok(s) => { k.ui.strings = s }
+        .Err(why) => return app.log(why)
+    }
+    if app.env("LANG_CODE") is .Some(code) { let _ = k.ui.strings.choose([code]) } else if !k.agent.on && !k.app.headless { let _ = k.ui.strings.choose(app.languages()) }
+    k.recall_language()
+}
+fn Kit.recall_language(mut k: Kit) needs { rhi.Plat } {
+    if k.agent.on || k.app.headless || app.env("LANG_CODE").is_some() { return }
+    let v: Vec<u8> = Vec.filled(64, 0u8)
+    let n = rhi.Plat.store_get("language", mut v)
+    if n > 0 && n <= 64 { let _ = k.ui.strings.use_language(std.text.from_utf8_slice(v[0..n.to_u64()]) ?? "") }
+}
 fn Kit.open_settings(mut k: Kit, from: Menu) {
     k.back_to = from
     k.go(.Settings)
@@ -913,15 +953,15 @@ pub fn Kit.controls(mut k: Kit) -> str {
     if k.ui.touch {
         // Everything else has a button with its name.
         if !k.desc.touch_controls || walk.is_empty() { return "" }
-        return if k.desc.mouse_look { "Left thumb moves, right thumb looks" } else { "Left thumb moves" }
+        return k.ui.strings.get(if k.desc.mouse_look { "ui.thumbs" } else { "ui.thumb" })
     }
     let names = [k.keys(n) for n in walk]
     let gap = if (names.any { n => n.len() > 1 }) { " " } else { "" }
-    let out = if walk.is_empty() { "" } else if k.ui.pad { "Move ${ui.pad_sign(k.ui.family, ui.PAD_LEFT_STICK)}" } else { "Move ${std.text.join(names, gap)}" }
+    let out = if walk.is_empty() { "" } else { k.ui.strings.fill("ui.move", [("keys", if k.ui.pad { ui.pad_sign(k.ui.family, ui.PAD_LEFT_STICK) } else { std.text.join(names, gap) })]) }
     for b in k.settings.bindings.list.clone() {
         if walk.contains(b.action) { continue }
         if !out.is_empty() { out.push("  ·  ") }
-        out.push("${b.label} ${k.keys(b.action)}")
+        out.push("${k.ui.shown(b.label)} ${k.keys(b.action)}")
     }
     out
 }
@@ -937,6 +977,7 @@ pub fn Kit.ready(mut k: Kit) needs { rhi.Plat } {
     let v: Vec<u8> = Vec.filled(32768, 0u8)
     let n = rhi.Plat.store_get("settings", mut v)
     if n > 0 && n <= 32768 && !k.agent.on && !k.app.headless { k.settings.load(std.text.from_utf8_slice(v[0..n.to_u64()]) ?? "") }
+    k.recall_language()
     k.look_again()
     k.wire()
 }

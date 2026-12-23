@@ -1,10 +1,10 @@
 // Every operation, once. The command line (cli.mjs) and the MCP server (mcp.mjs) are two doors to this table.
 // An operation gets checked arguments and a context { session, signal, progress } and returns { text, images?, ok? }.
-import { writeFileSync, readFileSync } from 'node:fs'
+import { writeFileSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { ROOT, Refusal, game, games, pkg, packages, summary, hasAgent, settings, inside, output, rel, lock, busy, gpuBusy, exec, alive, sleep } from './core.mjs'
 import { start, forget, Runs, Link, using, readLog, reason, progress, starting, teller } from './link.mjs'
-import { compile, fromFile, isFile, toFile, keyName, HELP, LOOK } from './script.mjs'
+import { compile, EV, fromFile, isFile, toFile, keyName, HELP, PAD_NUMBERS, LOOK } from './script.mjs'
 import * as blood from './build.mjs'
 import { search } from './docs.mjs'
 import { load, save, shrink, compare, sheet, suspicious } from './png.mjs'
@@ -15,6 +15,7 @@ import { LIBRARY } from './library.mjs'
 import { ORGAN } from './organ.mjs'
 import { GRAFT } from './graft.mjs'
 import { FONT } from './font.mjs'
+import { WORDS } from './words.mjs'
 import { PUPPET } from './puppet.mjs'
 import { preflight } from './preflight.mjs'
 import { isWorld, serverOf, crowd } from './world.mjs'
@@ -52,17 +53,19 @@ async function prepare(ctx, g, a, o) {
   const text = a.script !== undefined ? readText(a.script) : a.play, turns = hasAgent(g) && text !== undefined && !isFile(text) && /\blook\b/i.test(text)
   return input(a, turns ? await session(ctx, g, { ...o, size: '64x64', lazy: true }, async l => { await l.ask('step 1 none'); return (await l.ask('state')).look }) : 0)
 }
+/// Who types needs a field, and a game lays out its interface only in frames that are drawn.
+const drawn = i => i?.events.some(e => e.kind === EV.text) ? 'all' : 'settle'
 /// Pictures at the given frames; works for every game. Returns { files, notes, state }.
 async function film(ctx, g, a, frames) {
   const t = await target(ctx, g, a.web), size = sized(a.size), env = settings(g, a.env), files = frames.map(() => shotFile(ctx, g)), end = Math.max(...frames)
   const i = await prepare(ctx, g, a, { ...t, env })
   if (hasAgent(g)) return session(ctx, g, { ...t, size, env }, async (l, r) => {
     let at = 0, state
-    for (const k of frames.map((n, j) => j).sort((x, y) => frames[x] - frames[y])) { const n = Math.max(at, frames[k]); if (n > at) state = await l.play(i?.events ?? [], n, { from: at }); at = n; if (a.camera) await l.ask(`camera ${vec(a.camera, 6, 'camera').join(' ')}`); await l.ask('shot ' + files[k]) }
+    for (const k of frames.map((n, j) => j).sort((x, y) => frames[x] - frames[y])) { const n = Math.max(at, frames[k]); if (n > at) state = await l.play(i?.events ?? [], n, { from: at, draw: drawn(i) }); at = n; if (a.camera) await l.ask(`camera ${vec(a.camera, 6, 'camera').join(' ')}`); await l.ask('shot ' + files[k]) }
     return { files, notes: complaints(r), state: { ...state, ...(await l.ask('state')) } }
   })
   if (a.camera) throw new Refusal(`${g} has no free camera`, 'add engine/agent to it: docs/AGENTS_GUIDE.md, "Make it observable"')
-  const script = i ? ctx.session.path('scripts', g + '.txt') : undefined; if (i) writeFileSync(script, toFile(i.events)); const notes = [], live = new Set(), stopAll = () => { for (const r of live) forget(r) }
+  const script = i ? ctx.session.path('scripts', `${g}-${process.pid}-${Math.random().toString(36).slice(2, 8)}.txt`) : undefined; if (i) writeFileSync(script, toFile(i.events)); const notes = [], live = new Set(), stopAll = () => { for (const r of live) forget(r) }
   const begin = o => { if (ctx.signal?.aborted) throw new Refusal('cancelled'); const p = start(ctx.session, g, { ...t, size, env, script, ...o }); live.add(p.r); return p }
   ctx.signal?.addEventListener('abort', stopAll); try {
   if (a.web) for (const [k, n] of frames.entries()) {
@@ -71,7 +74,7 @@ async function film(ctx, g, a, frames) {
   } else for (let k = 0; k < frames.length; k += 3) await Promise.all(frames.slice(k, k + 3).map(async (n, j) => {
     const p = begin({ frames: n, shot: files[k + j] }), timer = setInterval(() => { if (!starting(p.r) && progress(p.r).age > 120000) forget(p.r) }, 1000); await p.exited; clearInterval(timer)
     const log = reason(p.r); notes.push(...complaints(p.r)); forget(p.r); if (ctx.signal?.aborted) throw new Refusal('cancelled'); if (p.code !== 0) throw new Refusal(`${g} stopped before frame ${n} (${p.sig || 'exit code ' + p.code})`, `read what it said:\n${log}`)
-  })) } finally { ctx.signal?.removeEventListener('abort', stopAll); stopAll() }
+  })) } finally { ctx.signal?.removeEventListener('abort', stopAll); stopAll(); if (script) rmSync(script, { force: true }) }
   return { files, notes: [...new Set(notes)], end }
 }
 const verdict = (files, notes) => { const bad = [...notes, ...files.map(f => { const s = suspicious(load(f)); return s && `${rel(f)}: ${s}` }).filter(Boolean)]; return { ok: !bad.length, text: bad.length ? '\nPROBLEM ' + bad.join('\nPROBLEM ') : '' } }
@@ -117,7 +120,7 @@ export const OPS = {
       if (a.cameras !== undefined || a.orbit !== undefined) {
         if (!hasAgent(a.game)) throw new Refusal(`${a.game} has no free camera`, 'use times, or add engine/agent to it: docs/AGENTS_GUIDE.md'); if (a.orbit !== undefined) range(a.orbit, 2, 24, 'orbit')
         const t = await target(ctx, a.game, a.web), env = settings(a.game, a.env), i = await prepare(ctx, a.game, a, { ...t, env }); await session(ctx, a.game, { ...t, size: sized(a.size, '960x540'), env }, async (l, r) => {
-          const s = await l.play(i?.events ?? [], i ? i.frames + 6 : 60), p = s.player?.every(x => x !== null) ? s.player : [0, 0, 0], d = a.distance ?? 8
+          const s = await l.play(i?.events ?? [], i ? i.frames + 6 : 60, { draw: drawn(i) }), p = s.player?.every(x => x !== null) ? s.player : [0, 0, 0], d = a.distance ?? 8
           const cams = a.cameras !== undefined ? a.cameras.split(';').filter(x => x.trim()).map(c => vec(c, 6, 'each camera')) : Array.from({ length: Math.round(a.orbit) }, (_, k) => { const w = k / Math.round(a.orbit) * Math.PI * 2; return [p[0] + Math.sin(w) * d, p[1] + d * 0.45, p[2] + Math.cos(w) * d, p[0], p[1] + 0.6, p[2]] }); range(cams.length, 1, 24, 'the number of cameras')
           files = []; labels = []; for (const [k, c] of cams.entries()) { await l.ask('camera ' + c.join(' ')); files.push(await liveShot(ctx, l, a.game)); labels.push(a.orbit ? `${Math.round(k / cams.length * 360)} deg` : `cam ${k + 1}`) } notes = complaints(r)
         })
@@ -156,11 +159,11 @@ export const OPS = {
   stop: { about: 'Stops a running game, or all of this session.', args: { game: { type: 'string', pos: 0, about: 'game or run id; all when left out' } }, run: async (ctx, a) => { const l = Runs.list(ctx.session).filter(r => !a.game || a.game === 'all' || r.game === a.game || r.id === a.game); if (!l.length && a.game && a.game !== 'all') throw new Refusal(`${a.game} is not running`, 'see: bones status'); for (const r of l) Runs.stop(ctx.session, r); for (const t0 = Date.now(); l.some(r => r.part && alive(r.pid)) && Date.now() - t0 < 10000;) await sleep(20); return { text: l.length ? `stopped ${l.map(r => r.id).join(', ')}` : 'nothing was running' } } },
   play: {
     about: 'Plays input. On the running game when there is one, else on a fresh one that is closed afterwards. Returns the state after it and a picture.',
-    args: { game: { ...LIVE, about: 'game name; the running one when left out' }, input: { type: 'string', pos: 1, about: HELP }, script: SCRIPT, frame: { type: 'number', about: 'stop at this frame instead of the end of the input' }, fresh: { type: 'boolean', about: 'start a new game even if one runs' }, env: ENV, web: WEB, size: SIZE, out: OUT },
+    args: { game: { ...LIVE, about: 'game name; the running one when left out' }, input: { type: 'string', pos: 1, about: HELP }, script: { ...SCRIPT, about: `${SCRIPT.about}. ${PAD_NUMBERS}` }, frame: { type: 'number', about: 'stop at this frame instead of the end of the input' }, fresh: { type: 'boolean', about: 'start a new game even if one runs' }, env: ENV, web: WEB, size: SIZE, out: OUT },
     run: async (ctx, a) => {
       const r = a.fresh || a.env || a.web ? null : Runs.find(ctx.session, a.game); if (!r && !a.game) throw new Refusal('no game is running', 'name one: bones play GAME "hold W 2s"'); if (a.input === undefined && a.script === undefined) throw new Refusal('there is no input to play', HELP)
       if (!r) return OPS.screenshot.run(ctx, { game: a.game, play: a.script === undefined ? a.input : undefined, script: a.script, frame: a.frame, env: a.env, web: a.web, size: a.size, out: a.out })
-      return using(r, async l => { const s = await l.ask('state'), i = input({ play: a.script === undefined ? a.input : undefined, script: a.script }, s.look); await l.play(i.events, Math.max(1, a.frame ?? i.frames)); const after = await l.ask('state'); if (r.blind) return { ok: true, text: describe(after) }; const f = await liveShot(ctx, l, r.game, a.out); if (!s.paused) await l.ask('resume'); const v = verdict([f], complaints(r)); return { ok: v.ok, text: `${describe(after)}\n${rel(f)}${v.text}`, images: [f] } })
+      return using(r, async l => { const s = await l.ask('state'), i = input({ play: a.script === undefined ? a.input : undefined, script: a.script }, s.look); await l.play(i.events, Math.max(1, a.frame ?? i.frames), { draw: drawn(i) }); const after = await l.ask('state'); if (r.blind) return { ok: true, text: describe(after) }; const f = await liveShot(ctx, l, r.game, a.out); if (!s.paused) await l.ask('resume'); const v = verdict([f], complaints(r)); return { ok: v.ok, text: `${describe(after)}\n${rel(f)}${v.text}`, images: [f] } })
     }
   },
   look: {
@@ -223,7 +226,7 @@ export const OPS = {
       const r = await exec('build/players', words, { signal: ctx.signal, timeout: 86400000 }); return { ok: r.code === 0, text: r.all.trim().split('\n').slice(-60).join('\n') }
     }
   },
-  ...MAKE, ...CHARACTER, ...LIBRARY, ...ORGAN, ...GRAFT, ...PUPPET, ...FONT,
+  ...MAKE, ...CHARACTER, ...LIBRARY, ...ORGAN, ...GRAFT, ...PUPPET, ...FONT, ...WORDS,
   ...preflight({ session, target, complaints, shotFile }),
   guide
 }

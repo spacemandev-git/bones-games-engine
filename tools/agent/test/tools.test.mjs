@@ -5,13 +5,14 @@ import { symlinkSync, mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ROOT, inside, output, settings, game, lock, Session, sleep, exec } from '../core.mjs'
-import { compile, toFile, fromFile, isFile, chunks, EV } from '../script.mjs'
+import { compile, toFile, fromFile, isFile, chunks, EV, PADS, PAD_NUMBERS, padName } from '../script.mjs'
 import { encode, decode, compare, sheet, suspicious, shrink } from '../png.mjs'
 import { items, search, signature } from '../docs.mjs'
 import { shorten, create, kinds } from '../build.mjs'
 import { digest, report, regressions, saveBaseline, trace } from '../profile.mjs'
 import { checked } from '../ops.mjs'
 import { difference } from '../browser.mjs'
+import { tables, lacks } from '../words.mjs'
 import { calm, checkpoints, lostText } from '../playtest.mjs'
 
 const no = (f, re) => assert.throws(f, e => { assert.ok(e.refusal, `not a refusal: ${e.stack}`); assert.match(e.message, re); return true })
@@ -24,6 +25,12 @@ test('input text compiles to frames', () => {
   assert.equal(compile('3x(press E, wait 0.5s) # three times').events.length, 6); assert.equal(compile('type "Hi, you"').events.length, 7)
   assert.deepEqual(compile('down W\nwait 1s\nup W').events.map(e => e.t), [0, 60]); assert.deepEqual(compile('click right 10 20').events.map(e => [e.kind, e.code]), [[3, 0], [5, 3], [6, 3]])
 })
+test('the texts a language lacks are found', () => {
+  const t = tables('const A: str = """\n[en]\nhi = Hi {who}\nfish = {n} fish | {n} fish\nui.play = Sail\n[ar]\nhi = X\nfish = Y | Z\n"""\nlet x = 3\nconst B: str = """[ar]\n# no = No\nui.quit = Q\n"""\n'), ready = { 'ui.play': 'Play', 'ui.quit': 'Quit' }
+  assert.deepEqual(t, { en: { hi: 'Hi {who}', fish: '{n} fish | {n} fish', 'ui.play': 'Sail' }, ar: { hi: 'X', fish: 'Y | Z', 'ui.quit': 'Q' } })
+  assert.deepEqual(lacks(t, ready, 'ar'), { all: 4, missing: [['ui.play', 'Sail']], lost: [['hi', '{who}']] })
+  assert.deepEqual(lacks(t, ready, 'en').missing, []); assert.equal(lacks(t, ready, 'ja').missing.length, 4); assert.equal(lacks({}, ready, 'ja').missing.length, 2)
+})
 test('bad input says what is wrong', () => {
   no(() => compile('hold Q9 1s'), /"Q9" is not a key/); no(() => compile('dance'), /"dance" is not a step[\s\S]*hold W 2s/); no(() => compile('hold W soon'), /"soon" is not a time/)
   no(() => compile('look north 3'), /look left 90/); no(() => compile('3x(press E'), /not closed/); no(() => compile('type "x'), /quote/); no(() => compile('99999x(press E)'), /repeats/); no(() => compile('wait 9999999s'), /30 minutes/); no(() => compile('100x(100x(100x(press E)))'), /100000 events|30 minutes/)
@@ -31,6 +38,8 @@ test('bad input says what is wrong', () => {
 test('gamepad words become pad events', () => {
   const show = t => compile(t).events.map(e => [e.t, e.kind, e.code, e.x]); assert.deepEqual(show('pad A 0.5s'), [[0, EV.pad, 0, 1], [30, EV.pad, 0, 0]]); assert.deepEqual(show('pad down L1, wait 1s, pad up L1'), [[0, EV.pad, 9, 1], [60, EV.pad, 9, 0]])
   assert.deepEqual(show('stick left 0,1 1s').filter(e => e[3]), [[0, EV.axis, 1, -1]], 'ahead is up'); assert.deepEqual(show('pad2 A 0.5s')[0], [0, EV.pad, 256, 1]); no(() => compile('pad Q 1s'), /"Q"/)
+  assert.deepEqual([show('pad3 Start')[0], show('stick4 right 1,0 1s')[0], show('trigger3 left 1 1s')[0]], [[0, EV.pad, 518, 1], [0, EV.axis, 770, 1], [0, EV.axis, 516, 1]]); no(() => compile('pad5 A'), /not a step/)
+  const guide = readFileSync(new URL('../../../docs/CONTROLLERS.md', import.meta.url), 'utf8'); PADS.forEach((_, i) => { assert.ok(PAD_NUMBERS.includes(`${padName(i)} ${i}`)); assert.ok(guide.includes(`| ${padName(i)} | ${i} |`), `${padName(i)} is ${i} in docs/CONTROLLERS.md`) })
 })
 test('a browser and a native state are compared by meaning', () => {
   const s = { player: [0, 1, 2, 0], values: { coins: 1 }, notes: {}, markers: { gate: [1, 2, 3, ''] }, cues: { gate: [1, 60, 0.2] } }; assert.equal(difference({ ...s, cues: { gate: [1, 60, 0.4] }, notes: { extra: 'x' } }, s), null); assert.equal(difference({ ...s, values: { coins: 2 } }, s), 'the value "coins" is 2 in the browser and 1 natively')
