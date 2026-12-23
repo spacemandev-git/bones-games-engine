@@ -17,7 +17,7 @@ if [ -n "$want" ]; then
     if [ ! -f "$d/package.blood" ]; then echo "$g: there is no $d yet"; continue; fi
     cp -R "$d" "$w/games/"; (cd "$w" && tools/build-web.sh "$g" "$here/build/site-demos/out/$g"); o=site/demo/$g; mkdir -p "$o"; find "$o" -type f ! -name 'film.*' -delete  # the film is made by tools/film-demo.sh
     cp -R "$w/out/$g/." "$o/"; gzip -9nc "$o/game.wasm" > "$o/game.wasm.gzip"; [ ! -f "$o/game.threads.wasm" ] || gzip -9nc "$o/game.threads.wasm" > "$o/game.threads.wasm.gzip"
-    rm -f "$o/game.wasm" "$o/game.threads.wasm" "$o/index.html" "$o/isolate.js"; chmod 644 "$o"/*.wasm.gzip
+    rm -f "$o/game.wasm" "$o/game.threads.wasm" "$o/index.html" "$o/isolate.js" "$o/webgl.js" "$o/wgsl.wasm"; chmod 644 "$o"/*.wasm.gzip
     if [ ! -f "$d/still.webp" ]; then echo "$g: no $d/still.webp"
     elif command -v cwebp >/dev/null; then cwebp -quiet -q 74 -resize 960 0 "$d/still.webp" -o "$o/small.webp"
     else ffmpeg -v error -y -i "$d/still.webp" -vf scale=960:-2 -quality 74 "$o/small.webp"; fi
@@ -26,7 +26,7 @@ if [ -n "$want" ]; then
   rm -rf "$w"
 fi
 if [ -e "$out" ] && [ -n "$(ls -A "$out")" ]; then echo "$out is not empty" >&2; exit 1; fi
-mkdir -p "$out"; cp -R site/. engine/rhi/web/isolate.js "$out/"; rm -rf "$out/address.txt" "$out/trailer.txt" "$out/scene" "$out/demos.txt" "$out/player.html"; find "$out" -name .DS_Store -delete
+mkdir -p "$out"; cp -R site/. engine/rhi/web/isolate.js "$out/"; rm -rf "$out/address.txt" "$out/trailer.txt" "$out/scene" "$out/part" "$out/demos.txt" "$out/player.html"; find "$out" -name .DS_Store -delete
 a=${SITE_ADDRESS:-$(cat site/address.txt)}; a=${a%/}
 case $a in http://*|https://*) ;; *) echo "not an address: $a" >&2; exit 1;; esac
 for f in index.html sitemap.xml; do sed -e "s|@ADDRESS@|$a|g" "site/$f" > "$out/$f"; done
@@ -34,6 +34,7 @@ node tools/site-pictures.mjs --check; node tools/site-shelf.mjs --check; cp tool
 rm -rf "$out/film" "$out/img/small/from.json"
 node tools/site-cards.mjs "$out"
 sed "s|href=\"index.html\"|href=\"$a/\"|" site/404.html > "$out/404.html"
+[ ! -f docs/llms.txt ] || cp docs/llms.txt "$out/"  # what an agent should read, at the address where agents look for it
 echo "Sitemap: $a/sitemap.xml" > "$out/robots.txt"
 big=$(find "$out/img" -size +400k); [ -z "$big" ] || { echo "over 400 KB: $big" >&2; exit 1; }
 # A generous limit: the page itself is light, and visitors load only the scenes and films they press.

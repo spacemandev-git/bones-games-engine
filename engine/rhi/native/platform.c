@@ -34,15 +34,15 @@ static void no_gpu(int32_t r) {
     : "The graphics driver could not start this game. A newer driver may help.";
   fprintf(stderr, "[bones] %s\n", m); if (!headless && !getenv("BONES_FRAMES") && !getenv("BONES_GPU")) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, title_, m, win); }
 
-int32_t bones_plat_open(const uint8_t *t, size_t tn, uint32_t w, uint32_t h, uint32_t flags) {
+static int32_t open_all(const uint8_t *t, size_t tn, uint32_t w, uint32_t h, uint32_t flags) {
   if (opened) return 0; opened = 1; // a hot-reloaded game that starts over keeps its window and GPU
   bones_quit = 1; // until all is open: without a window nobody could close the game that engine/hotload runs
   uint32_t W = w, H = h; const char *hl = getenv("BONES_HEADLESS"); headless = (flags & 1) || (hl && *hl == '1');
   const char *sz = getenv("BONES_SIZE"); if (sz) { unsigned a, b; if (sscanf(sz, "%5ux%5u", &a, &b) == 2 && a && b) { W = a; H = b; } else fprintf(stderr, "[bones] BONES_SIZE should look like 1280x720, not %s\n", sz); }
-  if (headless) { SDL_Init(SDL_INIT_EVENTS); int32_t r = bones_gpu_start(bones_gpu_instance(), NULL, W, H); if (r) no_gpu(r); else bones_quit = 0; return r; }
+  if (headless) { SDL_Init(SDL_INIT_EVENTS); if (getenv("BONES_PADS")) SDL_InitSubSystem(SDL_INIT_GAMEPAD); /* real pads would make a run differ from the next */ int32_t r = bones_gpu_start(bones_gpu_instance(), NULL, W, H); if (r) no_gpu(r); else bones_quit = 0; return r; }
   SDL_InitSubSystem(SDL_INIT_GAMEPAD); // a game plays on without gamepads, or without sound (see audio_open)
   SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0"); // a finger is a finger, as in browsers: sent as a mouse too, it would click twice and hide the buttons for fingers
-  if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) { fprintf(stderr, "[bones] SDL: %s\n", SDL_GetError()); return -10; }
+  if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) { fprintf(stderr, "[bones] This game needs a screen to open its window on, and none was found (%s).\n", SDL_GetError()); return -10; }
   size_t k = tn < 255 ? tn : 255; memcpy(title_, t, k); title_[k] = 0;
   win = SDL_CreateWindow(title_, (int)W, (int)H, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY); if (!win) { fprintf(stderr, "[bones] window: %s\n", SDL_GetError()); return -11; }
   int pw = 0, ph = 0; if (SDL_GetWindowSizeInPixels(win, &pw, &ph) && pw > 0 && ph > 0) { W = (uint32_t)pw; H = (uint32_t)ph; } WGPUInstance I = bones_gpu_instance(); WGPUSurfaceDescriptor d = { 0 }; WGPUSurface s = NULL;
@@ -59,6 +59,9 @@ int32_t bones_plat_open(const uint8_t *t, size_t tn, uint32_t w, uint32_t h, uin
 #endif
   if (!s) { fprintf(stderr, "[bones] window: the GPU cannot draw into it\n"); no_gpu(-12); return -12; }
   SDL_StartTextInput(win); int32_t r = bones_gpu_start(I, s, W, H); if (r) no_gpu(r); else bones_quit = 0; return r; }
+// A game that found no screen or graphics card ends by itself. Its status says so, for scripts and tools: 69 is "unavailable" of sysexits.h.
+static void unopened(void) { fflush(NULL); _Exit(69); }
+int32_t bones_plat_open(const uint8_t *t, size_t tn, uint32_t w, uint32_t h, uint32_t flags) { int32_t r = open_all(t, tn, w, h, flags); if (r) atexit(unopened); return r; }
 // BONES_RESIZE=30:400x300,60:1x1 plays a window without a display that changes its size: at the 30th frame, then at the 60th.
 static int resized(void) { static const char *p; static uint32_t frame; if (!frame++) p = headless ? getenv("BONES_RESIZE") : NULL; unsigned at, w, h; if (!p || sscanf(p, "%9u:%5ux%5u", &at, &w, &h) != 3 || at != frame) return 0; bones_gpu_resize(w, h); p = strchr(p, ','); if (p) p++; return 1; }
 static uint32_t U(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }

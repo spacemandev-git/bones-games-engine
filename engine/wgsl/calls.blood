@@ -1,0 +1,258 @@
+namespace wgsl
+
+fn Gen.call(mut g: Gen, i: u32, name: str, line: u32) -> Val fails { Refused } {
+    let kids = g.p.nodes[i.to_u64()].kids.clone()
+    if g.func(name) is .Some(f) {
+        g.function(f)?
+        let args: Vec<str> = []
+        if kids.len() != g.p.funcs[f].params.len() { fail refuse(line, "`$name` takes ${g.p.funcs[f].params.len()} values") }
+        for k in 0..kids.len() {
+            let want = g.real(g.p.funcs[f].params[k].ty.clone(), line)?
+            let v = g.val(kids[k])?
+            args.push(g.firm(v, want, line)?)
+        }
+        let ty = g.real(g.p.funcs[f].gives.ty.clone(), line)?
+        return Val { code: "f_$name(${std.text.join(args, ", ")})", ty }
+    }
+    if name.starts_with("texture") { return g.texture(name, kids, line)? }
+    let vs: Vec<Val> = []
+    for k in kids { vs.push(g.val(k)?) }
+    if g.record(name) is .Some(r) {
+        let t = g.named(name, line)?
+        if vs.is_empty() { return Val { code: g.zero(name, line)?, ty: name.clone() } }
+        if vs.len() != g.p.records[r].fields.len() { fail refuse(line, "`$name` takes ${g.p.records[r].fields.len()} values") }
+        let args: Vec<str> = []
+        for k in 0..vs.len() {
+            let want = g.real(g.p.records[r].fields[k].ty.clone(), line)?
+            args.push(g.firm(vs[k], want, line)?)
+        }
+        return Val { code: "$t(${std.text.join(args, ", ")})", ty: name.clone() }
+    }
+    if g.make(name, vs, line)? is .Some(v) { return v }
+    g.known(name, vs, line)?
+}
+/// What a list of values agrees on: the scalar of the first that has one.
+fn common(vs: [Val]) -> str {
+    for v in vs { if !is_open(v.ty) { return scalar(v.ty) } }
+    for v in vs { if v.ty == "float" { return "f32" } }
+    "i32"
+}
+/// Values made by the name of a type: `vec3f(…)`, `u32(…)`, `array<vec2f, 4>(…)`.
+fn Gen.make(mut g: Gen, name: str, vs: [Val], line: u32) -> Option<Val> fails { Refused } {
+    let bare = name == "vec2" || name == "vec3" || name == "vec4"
+    if name == "array" {
+        if vs.is_empty() { fail refuse(line, "an array of nothing") }
+        let t = if is_open(vs[0].ty) { common(vs) } else { vs[0].ty.clone() }
+        return g.make("array<$t,${vs.len()}>", vs, line)?
+    }
+    let t = if bare { "$name${common(vs)[0..1]}" } else { g.real(name, line)? }
+    if is_array(t) {
+        if vs.is_empty() { return .Some(Val { code: g.zero(t, line)?, ty: t }) }
+        let (of, n) = array_parts(t)
+        if g.length(n, line)? != vs.len() { fail refuse(line, "$n values belong here, ${vs.len()} stand here") }
+        let args: Vec<str> = []
+        for v in vs { args.push(g.firm(v, of, line)?) }
+        return .Some(Val { code: "${g.named(t, line)?}(${std.text.join(args, ", ")})", ty: t })
+    }
+    if !(is_vec(t) || is_mat(t) || is_scalar(t)) || is_open(t) { return .None }
+    if vs.is_empty() { return .Some(Val { code: g.zero(t, line)?, ty: t }) }
+    let to = scalar(t)
+    if is_scalar(t) && vs.len() != 1 { fail refuse(line, "`$t` is made from one value") }
+    let total: u32 = 0
+    let args: Vec<str> = []
+    for v in vs {
+        total += if is_mat(v.ty) { 99 } else { wide(v.ty) }
+        if v.num is .Some(x) {
+            args.push(number(if to == "f32" { x } else { x.trunc() }, if to == "bool" { "i32" } else { to }))
+            continue
+        }
+        let from = scalar(v.ty)
+        // Only one value alone may change its kind.
+        if from != to && vs.len() > 1 { fail refuse(line, "`${v.ty}` stands in a `$t`") }
+        // GLSL leaves it open what becomes of a negative number; WGSL makes it 0.
+        args.push(if from == "f32" && to == "u32" { "max(${v.code}, 0.0)" } else { v.code.clone() })
+    }
+    let fits = is_mat(t) || total == wide(t) || (vs.len() == 1 && total == 1)
+    if !fits { fail refuse(line, "`$t` is not made from $total numbers") }
+    .Some(Val { code: "${plain_name(t)}(${std.text.join(args, ", ")})", ty: t })
+}
+// Name in WGSL, name in GLSL, how many values, what comes out: s the same as went in, 1 a number, b a bool. Those with f only take fractions.
+const SAME: [(str, str, u64, str); 53] = [
+    ("abs", "abs", 1, "s"), ("min", "min", 2, "s"), ("max", "max", 2, "s"), ("clamp", "clamp", 3, "s"), ("sign", "sign", 1, "s"),
+    ("floor", "floor", 1, "fs"), ("ceil", "ceil", 1, "fs"), ("fract", "fract", 1, "fs"), ("trunc", "trunc", 1, "fs"), ("round", "roundEven", 1, "fs"), ("sqrt", "sqrt", 1, "fs"), ("inverseSqrt", "inversesqrt", 1, "fs"),
+    ("sin", "sin", 1, "fs"), ("cos", "cos", 1, "fs"), ("tan", "tan", 1, "fs"), ("asin", "asin", 1, "fs"), ("acos", "acos", 1, "fs"), ("atan", "atan", 1, "fs"), ("atan2", "atan", 2, "fs"), ("sinh", "sinh", 1, "fs"), ("cosh", "cosh", 1, "fs"), ("tanh", "tanh", 1, "fs"),
+    ("exp", "exp", 1, "fs"), ("exp2", "exp2", 1, "fs"), ("log", "log", 1, "fs"), ("log2", "log2", 1, "fs"), ("pow", "pow", 2, "fs"), ("mix", "mix", 3, "fs"), ("step", "step", 2, "fs"), ("smoothstep", "smoothstep", 3, "fs"),
+    ("degrees", "degrees", 1, "fs"), ("radians", "radians", 1, "fs"), ("normalize", "normalize", 1, "fs"), ("cross", "cross", 2, "fs"), ("reflect", "reflect", 2, "fs"), ("faceForward", "faceforward", 3, "fs"),
+    ("dpdx", "dFdx", 1, "fs"), ("dpdy", "dFdy", 1, "fs"), ("fwidth", "fwidth", 1, "fs"), ("dpdxFine", "dFdx", 1, "fs"), ("dpdyFine", "dFdy", 1, "fs"), ("dpdxCoarse", "dFdx", 1, "fs"), ("dpdyCoarse", "dFdy", 1, "fs"), ("fwidthFine", "fwidth", 1, "fs"), ("fwidthCoarse", "fwidth", 1, "fs"),
+    ("dot", "dot", 2, "f1"), ("length", "length", 1, "f1"), ("distance", "distance", 2, "f1"), ("determinant", "determinant", 1, "f1"),
+    ("any", "any", 1, "b"), ("all", "all", 1, "b"), ("acosh", "acosh", 1, "fs"), ("asinh", "asinh", 1, "fs")
+]
+/// Functions of the language that GLSL has too, by the same name or another.
+fn Gen.known(mut g: Gen, name: str, vs: [Val], line: u32) -> Val fails { Refused } {
+    let need: u64 = if name.starts_with("bitcast<") || name.contains("pack") || name == "saturate" || name == "transpose" { 1 } else if name == "refract" || name == "fma" { 3 } else { 0 }
+    if vs.is_empty() || (need > 0 && vs.len() != need) { fail refuse(line, "`$name` has ${vs.len()} values") }
+    if name == "transpose" && !is_mat(vs[0].ty) { fail refuse(line, "`transpose` needs a matrix") }
+    let s = common(vs)
+    let fs = if s == "i32" && vs.len() > 0 && is_open(vs[0].ty) { "f32" } else { s.clone() }
+    if name.starts_with("bitcast<") {
+        let t = g.real(name[8..name.len() - 1].clone(), line)?
+        let v = vs[0]
+        let from = settled(v.ty)
+        let code = g.near(v, scalar(from), line)?
+        let (a, b) = (scalar(from), scalar(t))
+        if wide(from) != wide(t) || a == "bool" || b == "bool" { fail refuse(line, "`$name` of `${v.ty}`") }
+        let made = if a == b { code } else if b == "f32" { "${if a == "u32" { "uintBitsToFloat" } else { "intBitsToFloat" }}($code)" } else if a == "f32" { "${if b == "u32" { "floatBitsToUint" } else { "floatBitsToInt" }}($code)" } else { "${plain_name(t)}($code)" }
+        return Val { code: made, ty: t }
+    }
+    let texts: Vec<str> = []
+    for v in vs { texts.push(if v.ty == "bool" || scalar(v.ty) == "bool" { v.code.clone() } else { g.near(v, if is_open(v.ty) { fs } else { scalar(v.ty) }, line)? }) }
+    let all = std.text.join(texts, ", ")
+    if name == "select" {
+        if vs.len() != 3 { fail refuse(line, "`select` takes three values") }
+        let c = vs[2]
+        let t = if !is_open(vs[0].ty) { vs[0].ty.clone() } else if !is_open(vs[1].ty) { vs[1].ty.clone() } else { common(vs[0..2]) }
+        let (f, y) = (g.firm(vs[0], t, line)?, g.firm(vs[1], t, line)?)
+        if c.ty == "bool" { return Val { code: "(${c.code} ? $y : $f)", ty: t } }
+        let n = wide(t)
+        if scalar(c.ty) != "bool" || wide(c.ty) != n { fail refuse(line, "`select` of `$t` by `${c.ty}`") }
+        if scalar(t) == "f32" { return Val { code: "mix($f, $y, ${c.code})", ty: t } }
+        if scalar(t) == "bool" { fail refuse(line, "`select` between bools is not translated") }
+        let k = plain_name(t)
+        return Val { code: "($y * $k(${c.code}) + $f * $k(not(${c.code})))", ty: t }
+    }
+    let n: u32 = 1
+    for v in vs { n = std.num.max(n, wide(v.ty)) }
+    let first = if vs.is_empty() { "f32" } else { vec_of(fs, n) }
+    for k in SAME { if k.0 == name {
+        if vs.len() != k.2 { fail refuse(line, "`$name` takes ${k.2} values") }
+        if k.3 == "b" {
+            if s != "bool" { fail refuse(line, "`$name` needs bools") }
+            return Val { code: if vs[0].ty == "bool" { all } else { "${k.1}($all)" }, ty: "bool" }
+        }
+        if s == "bool" { fail refuse(line, "`$name` does not take bools") }
+        let real = k.3.starts_with("f")
+        let took = if real { "f32" } else { s.clone() }
+        let args: Vec<str> = []
+        for v in vs { args.push(g.near(v, took, line)?) }
+        // Where WGSL wants vectors of one size, only `mix` may take its last value as a number.
+        for v in vs { if wide(v.ty) != n && !(name == "mix") { fail refuse(line, "`$name` of values of different size") } }
+        if !real && s == "u32" && (name == "abs" || name == "sign") { fail refuse(line, "`$name` of a number without a sign") }
+        if name == "dot" && n == 1 { fail refuse(line, "`dot` needs vectors") }
+        return Val { code: "${k.1}(${std.text.join(args, ", ")})", ty: if k.3.ends_with("1") { "f32" } else { vec_of(took, n) } }
+    } }
+    match name {
+        "saturate" => return Val { code: "clamp($all, 0.0, 1.0)", ty: first },
+        "refract" => return Val { code: "refract($all)", ty: vs[0].ty.clone() },
+        "transpose" => return Val { code: "transpose($all)", ty: "mat${vs[0].ty[5..6]}x${columns(vs[0].ty)}f" },
+        "fma" => return Val { code: "(${texts[0]} * ${texts[1]} + ${texts[2]})", ty: first },
+        "unpack2x16float" => return Val { code: "unpackHalf2x16($all)", ty: "vec2f" },
+        "unpack2x16unorm" => return Val { code: "unpackUnorm2x16($all)", ty: "vec2f" },
+        "unpack2x16snorm" => return Val { code: "unpackSnorm2x16($all)", ty: "vec2f" },
+        "pack2x16float" => return Val { code: "packHalf2x16($all)", ty: "u32" },
+        "pack2x16unorm" => return Val { code: "packUnorm2x16($all)", ty: "u32" },
+        "pack2x16snorm" => return Val { code: "packSnorm2x16($all)", ty: "u32" },
+        "unpack4x8unorm" => {
+            if g.fresh(name) { g.defs.push("vec4 h_unpack4(uint x) { return vec4(uvec4(x, x >> 8u, x >> 16u, x >> 24u) & 255u) / 255.0; }\n") }
+            return Val { code: "h_unpack4($all)", ty: "vec4f" }
+        }
+        "unpack4x8snorm" => {
+            if g.fresh(name) { g.defs.push("vec4 h_unpack4s(uint x) { return max(vec4(ivec4(uvec4(x << 24u, x << 16u, x << 8u, x)) >> 24) / 127.0, -1.0); }\n") }
+            return Val { code: "h_unpack4s($all)", ty: "vec4f" }
+        }
+        "pack4x8unorm" => {
+            if g.fresh(name) { g.defs.push("uint h_pack4(vec4 v) { uvec4 q = uvec4(floor(clamp(v, 0.0, 1.0) * 255.0 + 0.5)); return q.x | (q.y << 8u) | (q.z << 16u) | (q.w << 24u); }\n") }
+            return Val { code: "h_pack4($all)", ty: "u32" }
+        }
+        _ => fail refuse(line, "`$name` is not translated"),
+    }
+}
+
+/// A texture or sampler of the module, by the piece of text that names it.
+fn Gen.handle(g: Gen, i: u32, line: u32) -> u64 fails { Refused } {
+    let n = g.p.nodes[i.to_u64()]
+    if n.kind == .Name && g.look_up(n.text) is .None { if g.global(n.text) is .Some(k) { if g.p.globals[k].space == "handle" { return k } } }
+    fail refuse(line, "only textures and samplers of the module itself can be read, not ones handed to a function")
+}
+/// The one name in GLSL of a texture together with a sampler.
+fn Gen.pair(mut g: Gen, t: u64, s: Option<u64>) -> str {
+    let (a, b) = (g.p.globals[t].name.clone(), if s is .Some(k) { g.p.globals[k].name.clone() } else { "" })
+    for p in g.pairs { if p.0 == a && p.1 == b { return "t_${a}_$b" } }
+    g.pairs.push((a.clone(), b.clone()))
+    "t_${a}_$b"
+}
+fn Gen.texture(mut g: Gen, name: str, kids: [u32], line: u32) -> Val fails { Refused } {
+    if kids.is_empty() { fail refuse(line, "`$name` of nothing") }
+    let t = g.handle(kids[0], line)?
+    let ty = g.p.globals[t].ty.clone()
+    let depth = ty.starts_with("texture_depth")
+    let layered = ty.contains("_array")
+    let multi = ty.contains("multisampled")
+    let solid = ty.contains("_3d")
+    let cube = ty.contains("_cube")
+    if ty.starts_with("texture_storage") || ty.contains("_1d") || (cube && layered) { fail refuse(line, "`$ty` does not exist in WebGL2") }
+    let gives = if depth { "f32" } else if ty.ends_with("<u32>") { "vec4u" } else if ty.ends_with("<i32>") { "vec4i" } else { "vec4f" }
+    let end = if depth { ".r" } else { "" }
+    if name == "textureDimensions" {
+        let level = if kids.len() > 1 {
+            let v = g.val(kids[1])?
+            g.whole(v, line)?
+        } else { "0" }
+        let n = g.pair(t, .None)
+        return if solid { Val { code: "uvec3(textureSize($n, $level))", ty: "vec3u" } } else { Val { code: "uvec2(textureSize($n, $level)${if layered { ".xy" } else { "" }})", ty: "vec2u" } }
+    }
+    let vs: Vec<Val> = []
+    let from: u64 = if name == "textureLoad" { 1 } else { 2 }
+    for k in from..kids.len() { vs.push(g.val(kids[k])?) }
+    let need = from + if layered { 2 } else { 1 }
+    if kids.len() < need { fail refuse(line, "`$name` lacks a value") }
+    if name == "textureLoad" {
+        let p = g.whole(vs[0], line)?
+        let n = g.pair(t, .None)
+        let last = if multi { "0" } else if vs.len() > need - 1 { g.whole(vs[vs.len() - 1], line)? } else { "0" }
+        return Val { code: if layered { "texelFetch($n, ivec3($p, ${g.whole(vs[1], line)?}), $last)$end" } else { "texelFetch($n, $p, $last)$end" }, ty: gives }
+    }
+    let s = g.handle(kids[1], line)?
+    let compares = g.p.globals[s].ty == "sampler_comparison"
+    let n = g.pair(t, .Some(s))
+    let uv = g.near(vs[0], "f32", line)?
+    let layer = if layered { ", float(${g.whole(vs[1], line)?})" } else { "" }
+    let rest: Vec<Val> = []
+    for k in need - from..vs.len() { rest.push(Val { code: vs[k].code.clone(), ty: vs[k].ty.clone(), num: vs[k].num }) }
+    if name == "textureSampleCompare" || name == "textureSampleCompareLevel" {
+        if !compares || rest.len() != 1 { fail refuse(line, "`$name` is not translated in this form") }
+        let r = g.near(rest[0], "f32", line)?
+        return Val { code: if layered { "textureGrad($n, vec4($uv$layer, $r), vec2(0.0), vec2(0.0))" } else if cube { "texture($n, vec4($uv, $r))" } else { "textureLod($n, vec3($uv, $r), 0.0)" }, ty: "f32" }
+    }
+    let at = if layered { "vec3($uv$layer)" } else { uv }
+    match name {
+        "textureSample" => {
+            if rest.len() != 0 { fail refuse(line, "offsets are not translated") }
+            Val { code: "texture($n, $at)$end", ty: gives }
+        }
+        "textureSampleLevel" => {
+            if rest.len() != 1 { fail refuse(line, "offsets are not translated") }
+            let l = if is_open(rest[0].ty) || rest[0].ty == "f32" { g.near(rest[0], "f32", line)? } else { "float(${rest[0].code})" }
+            Val { code: "textureLod($n, $at, $l)$end", ty: gives }
+        }
+        "textureSampleBias" => if rest.len() != 1 { fail refuse(line, "offsets are not translated") } else { Val { code: "texture($n, $at, ${g.near(rest[0], "f32", line)?})$end", ty: gives } }
+        "textureSampleGrad" => {
+            if rest.len() != 2 { fail refuse(line, "offsets are not translated") }
+            Val { code: "textureGrad($n, $at, ${g.near(rest[0], "f32", line)?}, ${g.near(rest[1], "f32", line)?})$end", ty: gives }
+        }
+        _ => fail refuse(line, "`$name` is not translated")
+    }
+}
+/// The text of a whole number or a vector of them as `int`, for texels, layers and levels.
+fn Gen.whole(g: Gen, v: Val, line: u32) -> str fails { Refused } {
+    if v.num is .Some(_) { return g.near(v, "i32", line)? }
+    let s = scalar(v.ty)
+    if s == "i32" { return v.code.clone() }
+    if s != "u32" { fail refuse(line, "a whole number belongs here, not `${v.ty}`") }
+    "${plain_name(vec_of("i32", wide(v.ty)))}(${v.code})"
+}
+/// What GLSL calls the texture type, with the kind of sampler it is read with.
+fn sampler_name(ty: str, compares: bool) -> str {
+    let kind = if ty.contains("_2d_array") { "2DArray" } else if ty.contains("_cube") { "Cube" } else if ty.contains("_3d") { "3D" } else { "2D" }
+    let of = if ty.ends_with("<u32>") { "u" } else if ty.ends_with("<i32>") { "i" } else { "" }
+    "${of}sampler$kind${if compares { "Shadow" } else { "" }}"
+}
