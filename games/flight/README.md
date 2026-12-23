@@ -50,7 +50,7 @@ pictures), `MOTION=mission:tick:pictures:step` (pictures for finding pops), `TOU
 - Autopilot: mail 396 s, canyon 139 s, rescue 413 s, short strips 644 s, race 276 s, no crash; the same hashes on x86 Linux and an M4.
 - Race for two with 120 ms, 20 ms jitter, 5 % loss: 3600 ticks, same hash, 270 rollbacks, deepest 10, 900 bytes of state. Also native against browser.
 - A tape of a mail flight, 23,800 ticks, replays the same natively and in Chromium.
-- GPU on an M4 at 1920 x 1080, least and middle of 160 frames, while other programs kept its processors busy:
+- GPU on an M4 at 1920 x 1080, least and middle of 160 frames, at a load of 4 to 25:
 
   | ms | canyon | mail | race | rescue |
   |---|---|---|---|---|
@@ -61,7 +61,7 @@ pictures), `MOTION=mission:tick:pictures:step` (pictures for finding pops), `TOU
   High in the canyon by timer slot, least: opaque 4.9, late (water, clouds) 1.5, ambient shade 1.3, copies 3.7 (they overlap the others), sky 0.8,
   terrain 0.9, vgeo 0.7, resolve 0.6, clouds 0.6, tone 0.5. At 3840 x 2160 High takes 33 and Low 25: there scaling up costs most of what fewer pixels save.
 - Browser: 6.0 MB of wasm (2.2 MB compressed). The loading picture stands after 0.25 s and moves; the title comes after 6.7 s on one thread, 4.4 to 5.4 s
-  on four, the longest step 0.12 to 0.23 s, all on an M4 with 25 other programs' work waiting. 59 frames a second at 960 x 540.
+  on four, the longest step 0.12 to 0.23 s, all on an M4 at a load of 25 to 35. 59 frames a second at 960 x 540.
 - Popping: 0.01 to 0.26 blocks of 16 pixels jump per picture along the mail and strip flights, at two ticks between pictures.
 
 ## Limits
