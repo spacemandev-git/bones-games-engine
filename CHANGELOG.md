@@ -109,6 +109,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Meadow: a phone sees the whole word BONES, and the first step glides into the view behind the walker instead of cutting away from the word.
 - Neon: the courier stops at walls and at the ends of the street instead of running on the spot, and the hint is large enough to read.
 - The cast: neighbours who stand between the camera and the chosen character step out of the picture.
+- The jungle: the edge of the ledge holds; nobody walks up, down or along a cliff any more, and whoever gets onto one slides down to where feet hold.
 
 ### Faster
 - `net`: snapshots for players in a crowd take less than half the time.
