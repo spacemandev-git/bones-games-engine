@@ -1,27 +1,23 @@
 namespace fbx_demo
 
-/// Bright eyes and a smile.
-fn cheerful(name: str, x: anim.Xf) -> anim.Xf {
-    let o: f32 = if name.ends_with("_l") { -1.0 } else { 1.0 }
-    if name.starts_with("lid_") { return anim.Xf { p: x.p, q: anim.rx(11.0), s: x.s } }
-    if name.starts_with("brow_") { return anim.Xf { p: x.p.add(math.Vec3.new(0.0, 0.006, 0.0)), q: anim.rz(o * 4.0), s: x.s } }
-    if name == "lip_l" || name == "lip_r" { return anim.Xf { p: x.p.add(math.Vec3.new(o * 0.006, 0.008, 0.003)), q: x.q, s: x.s } }
-    x
-}
+/// A smile that the eyes share.
+const GLAD: anim.Mood = .Happy
 /// A character of `cast` with its moves, as a file: what another program would hand over.
 fn written() -> Vec<u8> fails { cast.Bad, gltf.Error } {
     let c = cast.make("fox", cast.Options {})?
     let (r, m) = (c.rig, c.models[0].clone())
     m.name = "fox"
-    for j in 0..r.len() { m.nodes[r.node[j].to_u64()].local = cheerful(r.names[j], r.rest[j]).to_transform() }
-    let walk = anim.bake_stride(r, "walk", anim.Move { forward: 1.25, style: anim.Style.mix(anim.Style {}, anim.Style.of(.Happy), 0.6) })
+    let rest = r.rest.clone()
+    anim.set_face(r, anim.Face.of(GLAD), mut rest)
+    for j in 0..r.len() { m.nodes[r.node[j].to_u64()].local = rest[j].to_transform() }
+    let walk = anim.bake_stride(r, "walk", anim.Move { forward: 1.6, style: anim.Style.of(GLAD) })
     let takes = [walk, anim.bake_stride(r, "run", anim.Move { forward: 3.4 })]
     for a in takes {
         // The tail swings against the hips, half a beat late towards its tip.
         let raw = anim.record(a.name, r, a.duration, true) { t, mut p =>
             a.sample(t, mut p)
             let k: f32 = 0.0
-            for j in 0..r.len() { p[j] = cheerful(r.names[j], p[j]) }
+            anim.set_face(r, anim.Face.of(GLAD), mut p)
             for j in 0..r.len() { if r.names[j].starts_with("tail") {
                 p[j].q = anim.unit(p[j].q.mul(anim.ry(7.0 * (t / a.duration * std.f32.TAU - k).sin())).mul(anim.rx(3.0 * (t / a.duration * 2.0 * std.f32.TAU - k).sin())))
                 k += 0.7
@@ -49,10 +45,10 @@ struct Figure {
 }
 /// Clay above a line that rises: another `bones_light` that changes the surface before the true one lights it.
 const CLAY: str = """
-@group(3) @binding(0) var<uniform> clay: vec4f;  // height of the line, how bright it glows
+@group(3) @binding(0) var<uniform> clay: vec4f;  // height of the line, how bright it glows, how dark the clay is
 fn bones_light(surface: BonesSurface, world: vec3f, pixel: vec2f) -> vec3f {
   var s = surface; let h = world.y - clay.x + 0.012 * sin(world.x * 31.0 + world.z * 17.0) + 0.008 * sin(world.x * 67.0 - world.z * 53.0); let raw = smoothstep(-0.012, 0.012, h);
-  s.albedo = mix(s.albedo, vec3f(0.30, 0.285, 0.265), raw); s.rough = mix(s.rough, 0.62, raw); let own = 1.0 - raw;
+  s.albedo = mix(s.albedo, vec3f(0.30, 0.285, 0.265) * (1.0 - clay.z), raw); s.rough = mix(s.rough, 0.62, raw); let own = 1.0 - raw;
   s.metal *= own; s.emissive *= own; s.clearcoat *= own; s.sheen *= own; s.translucency *= own;
   return clay_under(s, world, pixel) + vec3f(1.0, 0.42, 0.10) * clay.y * exp(-h * h * 900.0);
 }
@@ -83,8 +79,9 @@ fn Figure.read(f: gfx.Frame, file: [u8]) -> Figure needs { rhi.Host, rhi.Plat } 
     g.model = geo.Model { nodes: m.nodes.clone(), skeletons: m.skeletons.clone() }
     g
 }
-/// The pose at `t` seconds into a take, `w` of the way from standing as the file has it.
-fn Figure.stand(mut g: Figure, take: u64, t: f32, w: f32) {
+/// The pose at `t` seconds into a take, `w` of the way from standing as the file has it. The head turns to `eye`, seen from the figure,
+/// by `glance` of the way.
+fn Figure.stand(mut g: Figure, take: u64, t: f32, w: f32, eye: math.Vec3, glance: f32) {
     g.pose = g.rig.rest.clone()
     if w > 0.0 && take < g.takes.len() {
         let p = g.rig.rest.clone()
@@ -92,31 +89,35 @@ fn Figure.stand(mut g: Figure, take: u64, t: f32, w: f32) {
         anim.blend(mut g.pose, p, w)
     }
     anim.to_world(g.rig, g.pose, mut g.world)
+    if glance > 0.0 { anim.look_at(g.rig, mut g.pose, mut g.world, eye, glance, 62.0, 20.0) }
 }
 
-/// The bones, drawn through the skin: a slim eight-sided stone from joint to joint.
+/// The bones, drawn through the skin: a slim eight-sided stone from joint to joint, and a ball for every joint.
 @derive(Copy)
 struct Bones { pipe: rhi.Pipeline, verts: rhi.Buffer, room: u64, count: u32 = 0 }
+/// Corners for one bone and its ball.
+const EACH: u64 = 24 + 192
 const BONES: str = """
 struct V { @location(0) p: vec3f, @location(1) n: vec3f, @location(2) c: vec2f };
 struct O { @builtin(position) p: vec4f, @location(0) w: vec3f, @location(1) n: vec3f, @location(2) c: vec2f };
 @vertex fn vs(v: V) -> O { return O(bones.vp * vec4f(v.p, 1), v.p, v.n, v.c); }
 @fragment fn fs(i: O) -> @location(0) vec4f {
   let v = normalize(bones.eye.xyz - i.w); let n = normalize(i.n); let l = 0.45 + 0.55 * saturate(dot(n, normalize(v + vec3f(0.3, 0.8, 0.0)))); let a = i.c.y;
-  return vec4f(mix(vec3f(0.95, 0.16, 0.02), vec3f(1.0, 0.34, 0.06), i.c.x) * l * 1.25 * a, a * 0.94);
+  let bone = mix(vec3f(1.0, 0.22, 0.02), vec3f(1.0, 0.42, 0.06), min(i.c.x, 1.0));
+  return vec4f(mix(bone * 1.5, vec3f(1.0, 0.86, 0.62) * 2.0, saturate(i.c.x - 1.0)) * l * a, a * 0.97);
 }
 """
 fn Bones.new(f: gfx.Frame, room: u64) -> Bones needs { rhi.Host } {
     let s = rhi.shader("${gfx.PRELUDE}${BONES}")
     let v: Vec<rhi.VertexBuffer> = [rhi.VertexBuffer { stride: 32, attrs: [rhi.Attr { format: rhi.VF_F32X3, offset: 0, location: 0 }, rhi.Attr { format: rhi.VF_F32X3, offset: 12, location: 1 }, rhi.Attr { format: rhi.VF_F32X2, offset: 24, location: 2 }] }]
     Bones {
-        room, verts: rhi.buffer(room * 24 * 32, rhi.BUF_VERTEX | rhi.BUF_COPY_DST)
+        room, verts: rhi.buffer(room * EACH * 32, rhi.BUF_VERTEX | rhi.BUF_COPY_DST)
         pipe: rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [f.layout], cull: .Back, depth_format: gfx.DEPTH, depth_cmp: .Always, depth_write: false, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR, blend: .Premul }], buffers: v })
     }
 }
 /// `shown` 0..1 lets them grow out of their joints.
 fn Bones.set(mut b: Bones, g: Figure, at: math.Mat4, shown: f32) needs { rhi.Host } {
-    let out: Vec<f32> = []
+    let (out, balls): (Vec<f32>, Vec<f32>) = ([], [])
     if shown > 0.001 { for (p, q) in g.bones {
         let (a, e) = (at.transform_point3(g.world[p.to_u64()].p), at.transform_point3(g.world[q.to_u64()].p))
         let long = e.distance(a)
@@ -135,9 +136,26 @@ fn Bones.set(mut b: Bones, g: Figure, at: math.Mat4, shown: f32) needs { rhi.Hos
                 for (c, t) in [(u, f), (v, h), (w, k)] { for z in [c.x, c.y, c.z, n.x, n.y, n.z, t, shown] { out.push(z) } }
             }
         }
+        // The balls after all stones, so that they lie over them.
+        ball(mut balls, a, wide * 0.72 * shown, shown)
     } }
-    b.count = std.num.min(out.len() / 8, b.room * 24).to_u32()
+    for x in balls { out.push(x) }
+    b.count = std.num.min(out.len() / 8, b.room * EACH).to_u32()
     if b.count > 0 { rhi.write_f32(b.verts, 0, out) }
+}
+fn sphere(i: u32, k: u32) -> math.Vec3 {
+    let (a, b) = (i.to_f32() * std.f32.TAU / 8.0, k.to_f32() * std.f32.PI / 4.0)
+    math.Vec3.new(b.sin() * a.cos(), b.cos(), b.sin() * a.sin())
+}
+fn ball(mut out: Vec<f32>, at: math.Vec3, r: f32, shown: f32) {
+    for i in 0..8u32 { for k in 0..4u32 {
+        let c = [sphere(i, k), sphere(i, k + 1), sphere(i + 1, k + 1), sphere(i + 1, k)]
+        for q in [0u64, 2, 1, 0, 3, 2] {
+            // The ends of a ball need only one of the two, but an empty triangle costs nothing.
+            let n = c[q]
+            for z in [at.x + n.x * r, at.y + n.y * r, at.z + n.z * r, n.x, n.y, n.z, 2.0, shown] { out.push(z) }
+        }
+    } }
 }
 fn Bones.draw(b: Bones, mut c: rhi.Cmd) {
     if b.count == 0 { return }

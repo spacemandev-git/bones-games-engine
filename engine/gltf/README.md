@@ -43,7 +43,7 @@ Tried with 882 files that other programs wrote, none of which lies here. 859 loa
 
 Untried: Cinema 4D, Houdini, Mixamo, and motion-capture programs themselves (only MotionBuilder), for want of files with a clear licence.
 
-`gltf.fbx.write(model, gltf.fbx.How {})` writes one, so do `tools/assets.sh convert` and `bones assets convert`. The reader follows public descriptions of the format and files that programs wrote; it holds no code of a vendor's kit or of another reader.
+`gltf.fbx.write(model, gltf.fbx.How {})` writes one, so do `tools/assets.sh convert` and `bones assets convert`. Skin, eyes, hair, clearcoat, sheen and translucency of this engine come back from such a file; other programs do not see them. The reader follows public descriptions of the format and files that programs wrote; it holds no code of a vendor's kit or of another reader.
 
 **The checker** says where and what to fix: `error /accessors/3/max: ...`. It covers container, buffers, accessors and their bounds, indices, images, materials, nodes, skins and clips, and warns about inside-out meshes.
 It is this package's own reading of the specification; the Khronos validator has not been run against it.
