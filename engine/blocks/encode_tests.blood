@@ -1,0 +1,95 @@
+namespace blocks
+
+/// A picture with slopes, an edge and some noise, different in every channel.
+fn sketch(w: u64, h: u64) -> Vec<u8> {
+    let o: Vec<u8> = Vec.filled(w * h * 4, 0u8)
+    let s: u64 = w * 1000 + h
+    for i in 0..w * h {
+        let (x, y) = (i % w, i / w)
+        let edge: u64 = if x * 2 + y > 21 { 90 } else { 0 }
+        for c in 0..4u64 { o[i * 4 + c] = (40 + edge + (x * (3 + c) + y * (5 - c)) % 97 + roll(mut s) % 7).to_u8() }
+    }
+    o
+}
+const KINDS: [Kind; 5] = [.Color, .ColorAlpha, .Data, .Normal, .Mask]
+/// The mean square of what is lost in the channels that count.
+fn lost(px: [u8], b: Blocks, kind: Kind) -> f32 fails { Bad } {
+    let got = b.decode_strict()?
+    let ch: Vec<(u64, u64)> = match kind { .Color | .Data => [(0, 0), (1, 1), (2, 2)], .ColorAlpha => [(0, 0), (1, 1), (2, 2), (3, 3)], .Normal => [(0, 0), (1, if b.format.normal_y_in_alpha() { 3 } else { 1 })], .Mask => [(0, 0)] }
+    let sum = 0.0f32
+    for (from, to) in ch {
+        for i in 0..b.w * b.h {
+            let d = px[i * 4 + from].to_f32() - got[i * 4 + to].to_f32()
+            sum += d * d
+        }
+    }
+    sum / (b.w * b.h * ch.len()).to_f32()
+}
+test "pictures of any size keep their borders" {
+    provide { std.tasks.PoolTasks } {
+        for (w, h) in [(1u64, 1u64), (2, 3), (3, 17), (4, 4), (5, 1), (7, 9), (13, 6), (16, 15), (17, 33)] {
+            let px = sketch(w, h)
+            for kind in KINDS {
+                for effort in [Effort.Quick, Effort.Fine] {
+                    for side in [0u64, 4, 6, 8] {
+                        let e = try {
+                            let b = if side == 0 { encode_etc2(px, w, h, kind, effort)? } else { encode_astc(px, w, h, side, kind, effort)? }
+                            assert b.w == w && b.h == h && b.data.len() == b.format.size(w, h)
+                            lost(px, b, kind)?
+                        } catch { Bad { .. } => 1.0e9 }
+                        // Blocks of 8 x 8 have 2 bits a pixel for four noisy channels: they may lose much, but no more than that.
+                        if e > (if side == 8 { 700.0 } else { 420.0 }) { dbg("$w x $h, side $side, ${kind.srgb()}: $e") }
+                        assert e <= (if side == 8 { 700.0 } else { 420.0 })
+                    }
+                }
+            }
+        }
+    }
+}
+test "one colour stays that colour" {
+    provide { std.tasks.PoolTasks } {
+        for (r, g, b, a) in [(0u8, 0u8, 0u8, 0u8), (255, 255, 255, 255), (200, 17, 96, 128), (1, 254, 3, 77)] {
+            let px: Vec<u8> = Vec.filled(9 * 9 * 4, 0u8)
+            for i in 0..81u64 { for (c, v) in [(0u64, r), (1, g), (2, b), (3, a)] { px[i * 4 + c] = v } }
+            for kind in KINDS {
+                for effort in [Effort.Quick, Effort.Fine] {
+                    for side in [4u64, 6, 8] { assert (try { lost(px, encode_astc(px, 9, 9, side, kind, effort)?, kind)? } catch { Bad { .. } => 1.0e9 }) == 0.0 }
+                    // ETC2 comes within 2 of a colour.
+                    assert (try { lost(px, encode_etc2(px, 9, 9, kind, effort)?, kind)? } catch { Bad { .. } => 1.0e9 }) <= 4.0
+                }
+            }
+        }
+    }
+}
+test "wrong sizes are refused in words" {
+    provide { std.tasks.PoolTasks } {
+        let px = sketch(4, 4)
+        for (w, h, word) in [(0u64, 4u64, "1 to 65536"), (4, 5, "needs 80 bytes"), (70000, 1, "1 to 65536")] {
+            let why = try { "made ${encode_etc2(px, w, h, .Color, .Quick)?.w}" } catch { Bad { message } => message }
+            let also = try { "made ${encode_astc(px, w, h, 4, .Color, .Quick)?.w}" } catch { Bad { message } => message }
+            assert why.contains(word) && also.contains(word)
+        }
+        assert (try { "made ${encode_astc(px, 4, 4, 5, .Color, .Quick)?.w}" } catch { Bad { message } => message }).contains("4, 6 or 8")
+    }
+}
+test "random blocks are decoded or refused" {
+    let s: u64 = 99
+    let (fine, bad): (u64, u64) = (0, 0)
+    for f in [Format.Etc2Rgb, .Etc2Rgba, .EacR11, .EacRg11, .Astc4x4, .Astc6x6, .Astc8x8] {
+        for _i in 0..4000u32 {
+            let b = Blocks { format: f, srgb: false, w: f.side(), h: f.side(), data: [(roll(mut s) & 255).to_u8() for _j in 0..f.bytes()] }
+            let easy = try { b.decode()? } catch { Bad { .. } => [] }
+            assert easy.len() == f.side() * f.side() * 4
+            let strict = try { b.decode_strict()? } catch { Bad { message } => {
+                assert message.contains("block 0") && f.is_astc()
+                []
+            } }
+            if strict.len() > 0 {
+                assert strict == easy
+                fine += 1
+            } else { bad += 1 }
+        }
+    }
+    // Every block of ETC2 and EAC means something; about a third of those of ASTC does.
+    assert fine > 16000 && bad > 3000
+}

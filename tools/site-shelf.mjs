@@ -9,7 +9,7 @@ if (process.argv.includes('--check')) { console.error(`${dir} is behind library/
 for (const d of [work, dir + '/sounds']) mkdirSync(d, { recursive: true })
 const run = (c, a) => new Promise((ok, no) => execFile(c, a, (e, out, err) => e ? no(Error(`${c} ${a.join(' ')}\n${err}`)) : ok(out)))
 const of = k => entries.filter(e => e.kind === k)
-for (const kind of ['models', 'materials', 'effects']) {
+for (const kind of ['models', 'materials', 'decals', 'effects']) {
   const list = of(kind).map((e, i) => ['-i', `library/thumbs/${kind}/${e.name}.png`]).flat(), n = of(kind).length
   const cells = Array.from({ length: n }, (_, i) => `[${i}]scale=${SIDE}:${SIDE}:flags=lanczos[t${i}]`).join(';'), at = Array.from({ length: n }, (_, i) => `${i % WIDE * SIDE}_${Math.floor(i / WIDE) * SIDE}`).join('|')
   await run('ffmpeg', ['-v', 'error', '-y', ...list, '-filter_complex', `${cells};${Array.from({ length: n }, (_, i) => `[t${i}]`).join('')}xstack=inputs=${n}:layout=${at}:fill=black`, '-frames:v', '1', `${work}/${kind}.png`])
@@ -22,6 +22,6 @@ const jobs = of('sounds'); await Promise.all(Array.from({ length: 6 }, async () 
   await run('ffmpeg', ['-v', 'error', '-y', '-i', wav, ...(long ? ['-t', '6', '-af', 'afade=t=out:st=5:d=1'] : []), '-c:a', 'aac', '-b:a', '56k', '-movflags', '+faststart', '-map_metadata', '-1', `${dir}/sounds/${e.name}.m4a`])
 } }))
 for (const f of readdirSync(dir + '/sounds')) if (!of('sounds').some(e => e.name + '.m4a' === f)) rmSync(`${dir}/sounds/${f}`)
-const fact = e => e.kind === 'models' ? `${e.triangles.toLocaleString('en-US')} triangles` : e.kind === 'materials' ? `${e.size} m a tile` : `${e.seconds} s${e.loops ? ', loops' : ''}`
+const fact = e => e.kind === 'models' ? `${e.triangles.toLocaleString('en-US')} triangles` : e.kind === 'materials' ? `${e.size} m a tile` : e.kind === 'decals' ? `${e.size} m wide` : `${e.seconds} s${e.loops ? ', loops' : ''}`
 writeFileSync(dir + '/index.json', `{"sum":"${sum}","side":${SIDE},"wide":${WIDE},"entries":[\n${entries.map(e => JSON.stringify({ name: e.name, kind: e.kind, words: e.words, about: e.about, fact: fact(e) })).join(',\n')}\n]}\n`)
 console.log(`${entries.length} entries in ${dir}`)

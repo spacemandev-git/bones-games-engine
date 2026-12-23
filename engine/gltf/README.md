@@ -18,8 +18,9 @@ let hills = gltf.read_heights(png, 2.0, 0.0, 300.0)?           // cell size, hei
 Load through `engine/asset` in a game. From a terminal: `tools/assets.sh check|info|time|convert`.
 
 **glTF covers** all component types, normalised, interleaved and sparse accessors; strips and fans; node trees; skins with up to 16 influences (the strongest 4 are kept);
-morph targets; step, linear and cubic clips (cubic ones are resampled at `Options.sample_rate`); PNG, JPEG and WebP; the extensions clearcoat, transmission, sheen, ior, emissive strength, unlit, texture transform and mesh quantisation.
+morph targets; step, linear and cubic clips (cubic ones are resampled at `Options.sample_rate`); PNG, JPEG, WebP and KTX2 with ready blocks; the extensions clearcoat, transmission, sheen, ior, emissive strength, unlit, texture transform, KHR_texture_basisu and mesh quantisation.
 Occlusion, roughness and metalness are merged into one texture, texture transforms are baked into the coordinates.
+A KTX2 file goes to the card as it is (`geo.Image.ktx`), a PNG beside it stays for cards that lack its blocks. Nothing can be merged into blocks: occlusion must be in red of the roughness file, and `normalTexture.scale` is left out.
 
 **The checker** says where and what to fix: `error /accessors/3/max: ...`. It covers container, buffers, accessors and their bounds, indices, images, materials, nodes, skins and clips, and warns about inside-out meshes.
 It is this package's own reading of the specification; the Khronos validator has not been run against it.
@@ -41,7 +42,7 @@ It draws with `gfx.Batch`: `batch.add(import.model)` is all a file needs.
 
 ## Limits
 - glTF models face +Z and are kept so; the engine's forward is -Z. `gltf.turn` changes that; scenes of `engine/kit` do it for you.
-- Not read: Draco, meshopt and KTX2 data, cameras, lights, points, lines, animated materials. `Import.warnings` says what was left out.
+- Not read: Draco, meshopt and supercompressed KTX2 data (Basis Universal, Zstandard; the warning says how to make a file that works), cameras, lights, points, lines, animated materials. `Import.warnings` says what was left out.
 - One set of texture coordinates per mesh, always repeating. Tangents are not kept: shaders derive them.
 - An unlit material becomes a purely emissive one. Sheen and transmission keep their strength, not their colour or volume.
 

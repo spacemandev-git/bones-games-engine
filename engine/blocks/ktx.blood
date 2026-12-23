@@ -1,0 +1,173 @@
+namespace blocks
+
+/// A texture as KTX2 files hold it: smaller and smaller pictures, for each layer of an array and each side of a cube.
+pub struct Ktx {
+    pub format: Format
+    pub srgb: bool
+    /// Size in pixels of the largest level.
+    pub w: u64
+    pub h: u64
+    /// Pictures in an array; 0 for a texture that is none.
+    pub layers: u64 = 0
+    /// Six sides each: +x, -x, +y, -y, +z, -z.
+    pub cube: bool = false
+    /// A normal map whose y stands in alpha, as ASTC keeps `Kind.Normal`. The file says so with the key KTXswizzle.
+    pub y_in_alpha: bool = false
+    /// The largest first, each half as wide and high as the one before. In a level the layers follow each other, in a layer the sides.
+    pub levels: Vec<Vec<u8>>
+}
+const KTX: [u8; 12] = [0xab, 0x4b, 0x54, 0x58, 0x20, 0x32, 0x30, 0xbb, 0x0d, 0x0a, 0x1a, 0x0a]
+const WRITER: str = "Bones blocks"
+const SWIZZLE: str = "KTXswizzle\0ra01\0"
+const MAX_LAYERS: u64 = 65536
+
+/// Vulkan's numbers: linear, then sRGB (0 where there is none).
+fn Format.vulkan(f: Format) -> (u32, u32) {
+    match f {
+        .Bc1 => (133, 134), .Bc3 => (137, 138), .Bc4 => (139, 0), .Bc5 => (141, 0), .Bc6h => (143, 0), .Bc7 => (145, 146)
+        .Etc2Rgb => (147, 148), .Etc2Rgba => (151, 152), .EacR11 => (153, 0), .EacRg11 => (155, 0)
+        .Astc4x4 => (157, 158), .Astc6x6 => (165, 166), .Astc8x8 => (171, 172)
+    }
+}
+/// The colour model of the Khronos data format, and the channels of each 8 or 16 bytes.
+fn Format.model(f: Format) -> (u32, Vec<u32>) {
+    match f {
+        .Bc1 => (128, [1]), .Bc3 => (130, [15, 0]), .Bc4 => (131, [0]), .Bc5 => (132, [0, 1]), .Bc6h => (133, [0]), .Bc7 => (134, [0])
+        .Etc2Rgb => (161, [2]), .Etc2Rgba => (161, [15, 2]), .EacR11 => (161, [0]), .EacRg11 => (161, [0, 1])
+        .Astc4x4 | .Astc6x6 | .Astc8x8 => (162, [0])
+    }
+}
+fn Ktx.pictures(k: Ktx) -> u64 { std.num.max(k.layers, 1) * (if k.cube { 6 } else { 1 }) }
+/// Size in pixels of a level.
+pub fn Ktx.size_of(k: Ktx, level: u64) -> (u64, u64) { (std.num.max(k.w >> level.to_u32(), 1), std.num.max(k.h >> level.to_u32(), 1)) }
+fn Ktx.bytes_of(k: Ktx, level: u64) -> u64 {
+    let (w, h) = k.size_of(level)
+    k.format.size(w, h) * k.pictures()
+}
+/// What is wrong with the shape of a texture, or "".
+fn Ktx.odd(k: Ktx, levels: u64) -> str {
+    let name = k.format.name()
+    if k.w == 0 || k.h == 0 || k.w > 65536 || k.h > 65536 { return "a texture of ${k.w} x ${k.h}: each side must be 1 to 65536 pixels" }
+    if k.layers > MAX_LAYERS { return "${k.layers} layers: there can be $MAX_LAYERS" }
+    if k.cube && k.w != k.h { return "a cube of ${k.w} x ${k.h}: its sides must be square" }
+    if k.srgb && k.format.vulkan().1 == 0 { return "$name in sRGB: there is no such format" }
+    let most = 64 - std.u64.leading_zeros(std.num.max(k.w, k.h))
+    if levels == 0 || levels > most { return "$levels levels for ${k.w} x ${k.h} pixels: there can be 1 to $most" }
+    ""
+}
+
+/// Puts the levels of one picture together, the largest first. All must have one format, each half the size of the one before.
+pub fn Ktx.new(move levels: Vec<Blocks>) -> Ktx fails { Bad } {
+    if levels.len() == 0 { fail Bad { message: "a texture needs at least one level" } }
+    let k = Ktx { format: levels[0].format, srgb: levels[0].srgb, w: levels[0].w, h: levels[0].h, levels: [] }
+    for i in 0..levels.len() {
+        let (w, h) = k.size_of(i)
+        if levels[i].w != w || levels[i].h != h || levels[i].format != k.format || levels[i].srgb != k.srgb {
+            fail Bad { message: "level $i is ${levels[i].w} x ${levels[i].h} of ${levels[i].format.name()}, but $w x $h of ${k.format.name()} must stand there" }
+        }
+    }
+    for b in move levels { k.levels.push(b.data) }
+    k
+}
+/// One picture out of a texture. `side` is 0 to 5 in cubes, else 0; so is `layer` where there is no array.
+pub fn Ktx.picture(k: Ktx, level: u64, layer: u64, side: u64) -> Blocks fails { Bad } {
+    let n = layer * (if k.cube { 6 } else { 1 }) + side
+    if level >= k.levels.len() || side >= (if k.cube { 6 } else { 1 }) || layer >= std.num.max(k.layers, 1) { fail Bad { message: "the texture has no level $level of layer $layer, side $side" } }
+    let (w, h) = k.size_of(level)
+    let size = k.format.size(w, h)
+    Blocks { format: k.format, srgb: k.srgb, w, h, data: k.levels[level].view_of()[n * size..(n + 1) * size].to_vec() }
+}
+
+/// Writes a KTX2 file, without supercompression.
+pub fn Ktx.write(k: Ktx) -> Vec<u8> fails { Bad } {
+    let odd = k.odd(k.levels.len())
+    if !odd.is_empty() { fail Bad { message: "cannot write $odd" } }
+    for i in 0..k.levels.len() {
+        if k.levels[i].len() != k.bytes_of(i) { fail Bad { message: "cannot write level $i: it has ${k.levels[i].len()} bytes and needs ${k.bytes_of(i)}" } }
+    }
+    let (f, count) = (k.format, k.levels.len())
+    let (model, channels) = f.model()
+    let (dfd, dfd_size) = (80 + count * 24, 28 + channels.len() * 16)
+    let kvd = dfd + dfd_size
+    let entry = 10 + WRITER.len() + 1
+    let turned = if k.y_in_alpha { 4 + (SWIZZLE.len() + 3) / 4 * 4 } else { 0 }
+    let kvd_size = turned + 4 + (entry + 3) / 4 * 4
+    let o = std.bytes.Bytes.with_capacity(kvd + kvd_size + 16)
+    o.push_bytes(KTX[..])
+    for v in [if k.srgb { f.vulkan().1 } else { f.vulkan().0 }, 1, k.w.to_u32(), k.h.to_u32(), 0, k.layers.to_u32(), if k.cube { 6 } else { 1 }, count.to_u32(), 0] { o.push_u32_le(v) }
+    for v in [dfd, dfd_size, kvd, kvd_size, 0, 0, 0, 0] { o.push_u32_le(v.to_u32()) }
+    // The smallest level comes first in the file, each at a multiple of a block.
+    let starts: Vec<u64> = Vec.filled(count, 0u64)
+    let at = (kvd + kvd_size + f.bytes() - 1) / f.bytes() * f.bytes()
+    for i in 0..count {
+        starts[count - 1 - i] = at
+        at += k.levels[count - 1 - i].len()
+    }
+    for i in 0..count { for v in [starts[i], k.levels[i].len(), k.levels[i].len()] { o.push_u64_le(v) } }
+    // The description of the data: version 2, straight alpha, the colours of BT.709.
+    let side = (f.side() - 1).to_u32()
+    for v in [dfd_size.to_u32(), 0, 2 | ((dfd_size - 4).to_u32() << 16), model | (1u32 << 8) | ((if k.srgb { 2u32 } else { 1 }) << 16), side | (side << 8), f.bytes().to_u32(), 0] { o.push_u32_le(v) }
+    let bits = (f.bytes() * 8 / channels.len()).to_u32()
+    for i in 0..channels.len() {
+        // Alpha stays linear beside sRGB colours; BC6H holds numbers with a point.
+        let more = if k.srgb && channels[i] == 15 { 0x10u32 } else if f == .Bc6h { 0x80 } else { 0 }
+        for v in [i.to_u32() * bits | ((bits - 1) << 16) | ((channels[i] | more) << 24), 0, 0, if f == .Bc6h { 0x3f800000 } else { 0xffffffff }] { o.push_u32_le(v) }
+    }
+    if k.y_in_alpha {
+        o.push_u32_le(SWIZZLE.len().to_u32())
+        o.push_str(SWIZZLE)
+        while o.len() < kvd + turned { o.push_byte(0) }
+    }
+    o.push_u32_le(entry.to_u32())
+    o.push_str("KTXwriter\0$WRITER\0")
+    for _i in o.len()..starts[count - 1] { o.push_byte(0) }
+    for i in 0..count { o.push_bytes(k.levels[count - 1 - i]) }
+    o.into_vec()
+}
+
+/// The `i`th number of the header.
+fn word(b: [u8], i: u64) -> u32 { std.bytes.load_u32_le(b, 12 + i * 4) }
+/// Reads a KTX2 file of one of `FORMATS`. Refuses what this package cannot use, and says why.
+pub fn read_ktx2(b: [u8]) -> Ktx fails { Bad } {
+    if b.len() < 12 || b[0..12] != KTX[..] { fail Bad { message: "this is not a KTX2 file" } }
+    if b.len() < 80 { fail Bad { message: "the KTX2 file ends in its header" } }
+    let (vulkan, squeezed) = (word(b, 0), word(b, 8))
+    let found: Option<(Format, bool)> = .None
+    for f in FORMATS {
+        let (plain, srgb) = f.vulkan()
+        // BC1 without alpha has numbers of its own.
+        let near = if f == .Bc1 && (vulkan == 131 || vulkan == 132) { vulkan + 2 } else { vulkan }
+        if near != 0 && (near == plain || near == srgb) { found = .Some((f, near == srgb)) }
+    }
+    if squeezed != 0 {
+        let how = match squeezed { 1 => "BasisLZ", 2 => "Zstandard", 3 => "ZLIB", _ => "scheme $squeezed" }
+        fail Bad { message: "the KTX2 file is packed with $how; save it without supercompression" }
+    }
+    let (format, srgb) = found ?? fail Bad { message: "the KTX2 file has Vulkan format $vulkan; this package knows BC1, 3, 4, 5, 6H and 7, ETC2, EAC, and ASTC 4x4, 6x6 and 8x8" }
+    let (faces, count) = (word(b, 6), std.num.max(word(b, 7), 1).to_u64())
+    if word(b, 4) != 0 { fail Bad { message: "the KTX2 file holds a texture with depth, ${word(b, 4)} deep; only flat ones are read" } }
+    if faces != 1 && faces != 6 { fail Bad { message: "the KTX2 file has $faces sides; a texture has 1 and a cube 6" } }
+    let k = Ktx { format, srgb, w: word(b, 2).to_u64(), h: word(b, 3).to_u64(), layers: word(b, 5).to_u64(), cube: faces == 6, levels: [] }
+    let odd = k.odd(count)
+    if !odd.is_empty() { fail Bad { message: "the KTX2 file has $odd" } }
+    let start = 80 + count * 24
+    let (dfd, dfd_size) = (word(b, 9).to_u64(), word(b, 10).to_u64())
+    if dfd < start || dfd_size < 28 || dfd + dfd_size > b.len() { fail Bad { message: "the KTX2 file has no whole description of its data" } }
+    let model = b[dfd + 12].to_u32()
+    if model != format.model().0 { fail Bad { message: "the KTX2 file contradicts itself: its format is ${format.name()}, but its description names colour model $model" } }
+    let (note, end) = (word(b, 11).to_u64(), word(b, 11).to_u64() + word(b, 12).to_u64())
+    while note + 4 <= end && end <= b.len() {
+        let size = std.bytes.load_u32_le(b, note).to_u64()
+        if note + 4 + size > end { break }
+        if equal(b[note + 4..note + 4 + size], SWIZZLE) { k.y_in_alpha = true }
+        note += 4 + (size + 3) / 4 * 4
+    }
+    for i in 0..count {
+        let (at, size, need) = (std.bytes.load_u64_le(b, 80 + i * 24), std.bytes.load_u64_le(b, 88 + i * 24), k.bytes_of(i))
+        if size != need { fail Bad { message: "level $i of the KTX2 file has $size bytes and needs $need" } }
+        if at < start || at > b.len() || size > b.len() - at { fail Bad { message: "level $i of the KTX2 file lies outside of it" } }
+        k.levels.push(b[at..at + size].to_vec())
+    }
+    k
+}
+fn equal(a: [u8], b: [u8]) -> bool { a == b }
