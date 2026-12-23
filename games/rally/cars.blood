@@ -1,0 +1,80 @@
+/// The cars as drawn: bodies in their colours, wheels, lamps, dirt, and the glassy ghost.
+namespace rally
+
+pub struct Garage {
+    /// By model * 8 + paint.
+    bodies: Map<u32, u32>
+    /// Front and rear wheel of each model.
+    wheels: Vec<u32> = []
+    ghosts: Vec<u32> = []
+    stop: u32 = 0
+    lamp: u32 = 0
+}
+pub fn paint_of(i: u32) -> vehicle.Paint {
+    match i {
+        0 => vehicle.Paint { body: v3(0.60, 0.035, 0.022), second: v3(0.86, 0.85, 0.80) }
+        1 => vehicle.Paint { body: v3(0.025, 0.13, 0.46), second: v3(0.85, 0.60, 0.05) }
+        2 => vehicle.Paint { body: v3(0.75, 0.33, 0.02), second: v3(0.05, 0.05, 0.055) }
+        3 => vehicle.Paint { body: v3(0.78, 0.78, 0.76), second: v3(0.10, 0.30, 0.55) }
+        4 => vehicle.Paint { body: v3(0.03, 0.25, 0.11), second: v3(0.85, 0.83, 0.74) }
+        _ => vehicle.Paint { body: v3(0.62, 0.52, 0.03), second: v3(0.07, 0.07, 0.08) }
+    }
+}
+pub fn Garage.new(mut b: gfx.Batch) -> Garage needs { rhi.Host } {
+    let g = Garage { bodies: Map.new() }
+    for m in 0..3u32 {
+        let d = car_desc(m)
+        for a in d.axles { g.wheels.push(b.add(vehicle.wheel_model(a.radius, a.width, if m == 2 { 0 } else { 6 }))) }
+        // The ghost is the same car in thin blue glass.
+        let glass = vehicle.car_model(d, paint_of(m))
+        for k in mut glass.materials { k = geo.Material { albedo: v3(0.25, 0.62, 0.95), opacity: 0.17, alpha: .Blend, rough: 0.25, emissive: v3(0.05, 0.22, 0.42) } }
+        g.ghosts.push(b.add(glass))
+    }
+    let red = vehicle.Kit.new("brake lamps", [geo.Material { albedo: v3(0.6, 0.01, 0.01), emissive: v3(16.0, 0.35, 0.2), rough: 0.3 }], math.Vec3.ZERO)
+    red.box(0, math.Vec3.ZERO, v3(0.24, 0.10, 0.05), 0.02)
+    g.stop = b.add(red.finish())
+    let white = vehicle.Kit.new("head lamps", [geo.Material { albedo: v3(0.9, 0.9, 0.85), emissive: v3(20.0, 18.5, 15.0), rough: 0.3 }], math.Vec3.ZERO)
+    white.ball(0, math.Vec3.ZERO, v3(0.085, 0.085, 0.035))
+    g.lamp = b.add(white.finish())
+    g
+}
+fn Garage.body(mut g: Garage, mut b: gfx.Batch, model: u32, paint: u32) -> u32 needs { rhi.Host } {
+    if g.bodies.get_cloned(model * 8 + paint) is .Some(id) { return id }
+    let id = b.add(vehicle.car_model(car_desc(model), paint_of(paint)))
+    g.bodies.insert(model * 8 + paint, id)
+    id
+}
+/// Uploads the bodies a race needs, so that no frame of it has to.
+pub fn Garage.ready(mut g: Garage, mut b: gfx.Batch, r: Race) needs { rhi.Host } { for c in r.racers { let _ = g.body(mut b, c.model, c.paint) } }
+
+/// The body between two ticks, `t` from 0 (the last) to 1 (now).
+pub fn Racer.between(c: Racer, t: f32) -> vehicle.Body { vehicle.Body { pos: c.last.pos.lerp(c.body.pos, t), rot: c.last.rot.nlerp(c.body.rot, t), ..c.body } }
+/// Queues one car. `dirt` 0..1 is how far the road has browned it.
+pub fn Garage.push(mut g: Garage, mut b: gfx.Batch, c: Racer, t: f32, dirt: f32, lamps: bool) needs { rhi.Host } {
+    let body = c.between(t)
+    let at = body.matrix()
+    let d = c.car.desc
+    let soil = math.Vec4.new(mix(1.0, 0.50, dirt), mix(1.0, 0.40, dirt), mix(1.0, 0.30, dirt), 1.0)
+    let id = g.body(mut b, c.model, c.paint)
+    b.push_tinted(id, at, soil)
+    for i in 0..c.car.wheels.len() {
+        let (w, s) = (c.car.wheels[i], c.car.specs[i])
+        let turn = vehicle.Wheel { angle: w.angle - w.spin * vehicle.TICK * (1.0 - t), ..w }.matrix(s, body)
+        let m = if s.hub.x < 0.0 { turn.mul(math.Mat4.from_rotation_y(std.f32.PI)) } else { turn }
+        b.push_tinted(g.wheels[(c.model * 2).to_u64() + i / 2], m, soil)
+    }
+    let (w, len) = (d.size.x * 0.5, d.size.z * 0.5)
+    // Lamps sit on the body, whose origin is the centre of mass.
+    let low = d.clearance + 0.56 - d.cg
+    if c.car.brake > 0.05 && c.car.gear >= 0 { for s in [-1.0f32, 1.0f32] { b.push(g.stop, at.mul(math.Mat4.from_translation(v3(s * w * 0.74, low + 0.06, d.middle + len * 1.005)))) } }
+    if lamps { for s in [-1.0f32, 1.0f32] { b.push(g.lamp, at.mul(math.Mat4.from_translation(v3(s * w * 0.70, low - 0.02, d.middle - len * 0.985)))) } }
+}
+pub fn Garage.push_ghost(g: Garage, mut b: gfx.Batch, model: u32, pos: math.Vec3, rot: math.Quat, fade: f32) {
+    b.push_tinted(g.ghosts[model.to_u64()], math.Mat4.from_rotation_translation(rot, pos), math.Vec4.new(1.0, 1.0, 1.0, fade))
+}
+/// The beam of one car's head lamps.
+pub fn Racer.beam(c: Racer, t: f32, power: f32, shadow: bool) -> gfx.Light {
+    let body = c.between(t)
+    let f = body.forward()
+    gfx.Light { pos: body.at(v3(0.0, 0.30, c.car.desc.middle - c.car.desc.size.z * 0.5 - 0.25)), range: 62.0, color: v3(1.0, 0.90, 0.72).scale(power), spot: true, dir: v3(f.x, f.y - 0.075, f.z).normalize_or_zero(), angle: 0.46, shadow }
+}

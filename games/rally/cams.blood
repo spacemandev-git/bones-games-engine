@@ -1,0 +1,106 @@
+/// Where we watch from: behind the car, on its bonnet, beside the road, and round the car in the menu.
+namespace rally
+
+@derive(Copy, Eq) pub enum Seat { Chase, Bonnet, Far, Trackside }
+pub fn seat_name(s: Seat) -> str { match s { .Chase => "Chase", .Bonnet => "Bonnet", .Far => "Far", .Trackside => "Trackside" } }
+pub fn next_seat(s: Seat) -> Seat { match s { .Chase => .Bonnet, .Bonnet => .Far, .Far => .Trackside, _ => .Chase } }
+
+pub struct Cams {
+    pub seat: Seat = Seat.Chase
+    chase: seq.Rig
+    far: seq.Rig
+    /// The view before the last change of seat, and how far the change is.
+    from: seq.View = seq.View {}
+    now: seq.View = seq.View {}
+    blend: f32 = 1.0
+    /// The trackside post in use and where it stands.
+    post: i32 = -1
+    stand: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    zoom: f32 = 0.5
+    sway: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    jolt: f32 = 0.0
+    speed: f32 = 0.0
+}
+pub fn Cams.new() -> Cams {
+    let near = seq.RigDesc { distance: 5.4, height: 1.25, pitch: -0.17, fov: 0.90, follow: 0.03, follow_y: 0.10, turn: 0.30, speed_fov: 0.26, speed_distance: 0.9, fast: 42.0, radius: 0.35, ..seq.RigDesc.new(.Chase) }
+    Cams { chase: seq.Rig.new(near), far: seq.Rig.new(seq.RigDesc { distance: 9.5, height: 1.7, pitch: -0.24, fov: 0.80, turn: 0.5, ..near }) }
+}
+/// Changes the seat with a short glide, or at once.
+pub fn Cams.sit(mut c: Cams, s: Seat, cut: bool) {
+    if s == c.seat && !cut { return }
+    c.from = c.now
+    c.blend = if cut || s == .Trackside || c.seat == .Trackside { 1.0 } else { 0.0 }
+    c.seat = s
+    c.post = -1
+}
+/// A knock, in metres per second, shakes the camera.
+pub fn Cams.knock(mut c: Cams, hard: f32) {
+    c.chase.shake.add((hard * 0.07).clamp(0.0, 0.6))
+    c.far.shake.add((hard * 0.05).clamp(0.0, 0.5))
+    c.jolt = std.f32.max(c.jolt, (hard * 0.02).clamp(0.0, 0.12))
+}
+/// Free places for a camera man: outside the bend, off the road, looking at where the car comes from.
+fn Cams.post_at(mut c: Cams, s: Stage, k: i32) {
+    c.post = k
+    let run = (k.to_f32() + 0.62) * 130.0
+    let run = std.f32.min(run, s.finish + 30.0)
+    let i = std.num.min((run / GAP).to_u64(), s.bend.len() - 1)
+    let bend = s.bend[i]
+    let side: f32 = if bend.abs() > 0.004 { if k % 3 == 2 { std.f32.signum(bend) } else { -std.f32.signum(bend) } } else if k % 2 == 0 { 1.0 } else { -1.0 }
+    let high: f32 = match k % 3 { 0 => 1.1, 1 => 3.4, _ => 1.8 }
+    let at = s.place(run, side * (s.road.half[i] + if k % 3 == 1 { 6.0 } else { 3.0 }))
+    c.stand = at.add(v3(0.0, high, 0.0))
+    c.zoom = 0.5
+}
+pub fn Cams.tick(mut c: Cams, s: Stage, body: vehicle.Body, d: vehicle.CarDesc, grounded: bool, dt: f32) -> seq.View {
+    let base = body.pos.sub(body.up().scale(d.cg))
+    let f = body.forward()
+    let who = [seq.Subject { name: "car", pos: base, yaw: seq.yaw_of(f), size: d.size, vel: body.vel, grounded }]
+    let near = c.chase.tick(who, seq.RigInput {}, dt) { from, dir, max => s.ground.ray(from, dir, max) }
+    let far = c.far.tick(who, seq.RigInput {}, dt) { from, dir, max => s.ground.ray(from, dir, max) }
+    c.speed += (body.speed() - c.speed) * std.f32.min(dt * 5.0, 1.0)
+    c.jolt *= (-dt * 9.0).exp()
+    let v = match c.seat {
+        .Chase => near
+        .Far => far
+        .Bonnet => {
+            // Fixed to the car, with the head a little steadier than the seat.
+            let k = 1.0 - (-dt * 22.0).exp()
+            c.sway = c.sway.lerp(v3(0.0, c.jolt, 0.0), k)
+            let eye = body.at(v3(0.0, d.size.y - d.cg - 0.16, d.middle - d.size.z * 0.17)).add(c.sway)
+            seq.View { eye, rot: body.rot.mul(math.Quat.from_rotation_x(-0.045)), fov: 0.98 + 0.18 * (c.speed / 45.0).clamp(0.0, 1.0), focus: 14.0 }
+        }
+        .Trackside => {
+            let run = if s.find(body.pos.x, body.pos.z) is .Some(p) { p.run } else { 0.0 }
+            let k = (run / 130.0).floor().to_i32()
+            if k != c.post { c.post_at(s, k) }
+            let gap = c.stand.distance(body.pos)
+            let want = (7.5 / std.f32.max(gap, 4.0)).atan() * 1.5
+            c.zoom += (want.clamp(0.12, 0.95) - c.zoom) * std.f32.min(dt * 3.5, 1.0)
+            let shake = (c.speed / 40.0).clamp(0.0, 1.0) * smooth(22.0, 4.0, gap) * 0.03
+            let t = body.pos.add(v3((gap * 3.1).sin() * shake, 0.35 + (gap * 4.3).sin() * shake, 0.0))
+            seq.View.look(c.stand, t, c.zoom)
+        }
+    }
+    if c.blend < 1.0 {
+        c.blend = std.f32.min(c.blend + dt / 0.35, 1.0)
+        v = c.from.blend(v, seq.smooth(c.blend))
+    }
+    // Never under the ground.
+    let y = s.height(v.eye.x, v.eye.z) + 0.35
+    if v.eye.y < y { v = seq.View { eye: v3(v.eye.x, y, v.eye.z), ..v } }
+    c.now = v
+    v
+}
+/// Round a car at rest, for the menu.
+pub fn orbit(s: Stage, at: math.Vec3, yaw: f32, t: f32, wide: f32) -> seq.View {
+    let a = yaw + 0.72 + (t * 0.12).sin() * 0.55
+    let r = 5.6 * wide
+    let eye = at.add(v3(-a.sin() * r, 1.15 + 0.35 * (t * 0.17).sin(), -a.cos() * r))
+    let y = s.height(eye.x, eye.z) + 0.4
+    if eye.y < y { eye.y = y }
+    // The car stands right of the middle: the menu is on the left.
+    let look = at.sub(eye).normalize_or_zero()
+    let side = v3(-look.z, 0.0, look.x)
+    seq.View.look(eye, at.add(side.scale(-1.35 * wide)).add(v3(0.0, 0.25, 0.0)), 0.72)
+}
