@@ -9,6 +9,10 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 ## [Unreleased]
 
 ### Added
+- Direct lines between players (WebRTC), also from browser to browser: `RoomDesc.direct` or `BONES_DIRECT=1`. The relay introduces them and carries what finds no direct way; a match goes on when it is gone.
+- Play with no server at all: `Online.invite`, `link`, `accept`, `letter` and `reply` make a link for any chat and an answer to it. `start_coop` has the pages for it.
+- The relay tells players how the internet sees them (STUN), on its own port. `RoomDesc.stun` and `BONES_STUN` name another who does.
+- `tools/net-direct.mjs` and `tools/net-invite.mjs` play whole matches between two browsers over direct lines.
 - `rtc`: STUN, to ask which address a router gives you (`stun_ask`, `stun_address`) and to answer others that ask (`stun_answer`).
 - `voxel`: worlds of cells. Land from a sentence that loads as one walks, sketches in words (`box`, `tube`, `roof`, `stairs`, `part`), `.vox` files, models turned into cells; daylight and lamps that spread, water, plants, 54 painted blocks without a picture file, saves that hold only what changed.
 - Cells break: `dig` and `blast` by hardness, what nothing holds comes loose, towers topple when their foot is shot away, pieces crack where they land, sand runs.
@@ -55,6 +59,8 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `anim.Feet.carry` takes planted feet along with a body that your own code moves.
 
 ### Changed
+- This version is made for Blood 0.0.21. In your checkout: `git pull`, then `blood pkg fetch`; the compiler comes by itself. A project in a folder of its own: `blood toolchain use 0.0.21`, then `blood pkg lock`.
+- Blood 0.0.21 refuses to change what `is` bound, which was a silent copy: write `let x = v` first, or take the value out with `std.mem.take` and put it back.
 - Sentences with mesas, buttes, badlands, atoll, islands or archipelago, swamp, or a coast with cliffs now build those landforms, so their heights differ from 0.3.0. Print the old recipe with 0.3.0 and keep its text if you placed things on such a land.
 - Lands from sentences lose their puddles: small lakes dry up and short streams are gone. Set `pond` to 0 for the old water. The heights stay.
 - Snow on terrain holds by the slope of its wider surroundings, so it covers ribs of rock instead of striping them.
