@@ -104,6 +104,8 @@ pub struct Sky {
     resolve_layout: rhi.Layout
     resolving: rhi.Pipeline
     lighting: rhi.Pipeline
+    /// One where there are no compute shaders, else none.
+    twins: Vec<Twins> = []
     light_groups: Vec<rhi.Group>
     draw_layout: rhi.Layout
     sky_pipe: rhi.Pipeline
@@ -186,6 +188,7 @@ fn bake(shape: rhi.Texture, fine: rhi.Texture, weather: rhi.Texture, heaps: rhi.
 
 /// Makes everything and lends it to the frame. Call before the first `Frame.begin`.
 pub fn Sky.new(mut f: gfx.Frame, desc: SkyDesc) -> Sky needs { rhi.Host } {
+    let whole = rhi.caps().compute
     let cs = rhi.COMPUTE
     let hdr = gfx.HDR
     let image = rhi.TEX_BIND | rhi.TEX_STORAGE
@@ -225,7 +228,7 @@ pub fn Sky.new(mut f: gfx.Frame, desc: SkyDesc) -> Sky needs { rhi.Host } {
         rhi.Slot.uniform(0, cs), rhi.Slot.texture(1, cs, .D2), rhi.Slot.texture(2, cs, .D2), rhi.Slot.sampler(3, cs), rhi.Slot.sampler(4, cs), rhi.Slot.texture(5, cs, .D3), rhi.Slot.texture(6, cs, .D2), rhi.Slot.texture(7, cs, .D3), rhi.Slot.texture(8, cs, .D3),
         rhi.Slot.image_write(9, cs, .D3, hdr), rhi.Slot.image_write(10, cs, .D3, hdr), rhi.Slot.image_write(11, cs, .D2, hdr), rhi.Slot.image_write(12, cs, .D3, hdr),
     ])
-    let fog_shader = rhi.shader("${gfx.PRELUDE}${COMMON}${TABLES}${SCREEN}${FOG}")
+    let fog_shader = rhi.shader("${gfx.PRELUDE}${COMMON}${TABLES}${SCREEN}${FOG}${if whole { FOG_COLUMN } else { FOG_TWIN }}")
     let vf = rhi.VERTEX | rhi.FRAGMENT
     let draw_layout = rhi.layout([rhi.Slot.uniform(0, vf), rhi.Slot.texture(1, vf, .D2), rhi.Slot.texture(2, vf, .D2), rhi.Slot.sampler(3, vf), rhi.Slot.texture(4, vf, .D2Array), rhi.Slot.texture(6, vf, .D2), rhi.Slot.texture(7, rhi.FRAGMENT, .D2), rhi.Slot.sampler(8, vf), rhi.Slot.read(9, rhi.VERTEX), rhi.Slot.texture(10, rhi.VERTEX, .D2)])
     let draw_shader = rhi.shader("${gfx.PRELUDE}${COMMON}${VIEW_MAP}${SCREEN}${DRAW}")
@@ -274,8 +277,9 @@ pub fn Sky.new(mut f: gfx.Frame, desc: SkyDesc) -> Sky needs { rhi.Host } {
         facing: rhi.compute(cloud_shader, "cube_face", [f.lean_layout, cloud_layout])
         shade_group: rhi.Group {}
         resolve_layout
-        resolving: rhi.compute(rhi.shader("${gfx.PRELUDE}${COMMON}${SCREEN}${RESOLVE}"), "resolve", [f.lean_layout, resolve_layout])
+        resolving: rhi.compute(rhi.shader("${gfx.PRELUDE}${COMMON}${SCREEN}${RESOLVE}${if whole { RESOLVE_ALL } else { RESOLVE_TWIN }}"), "resolve", [f.lean_layout, resolve_layout])
         lighting: rhi.compute(fog_shader, "light", [f.lean_layout, fog_layout])
+        twins: if whole { [] } else { [Twins.new(f, data, cells, cells_fog, air_sum, fog_far)] }
         light_groups
         draw_layout
         sky_pipe: rhi.pipeline(behind)
@@ -330,6 +334,7 @@ fn Sky.resize(mut s: Sky, w: u32, h: u32) needs { rhi.Host } {
         s.resolve_groups.push(rhi.group(s.resolve_layout, [rhi.Bind.buffer(0, s.data), rhi.Bind.texture(1, t[0]), rhi.Bind.texture(2, t[1]), rhi.Bind.sampler(3, s.clamped), rhi.Bind.view(4, layer[old]), rhi.Bind.view(5, layer[old + 1]), rhi.Bind.view(6, layer[now]), rhi.Bind.view(7, layer[now + 1]), rhi.Bind.texture(8, t[4])]))
         s.draw_groups.push(rhi.group(s.draw_layout, [rhi.Bind.buffer(0, s.data), rhi.Bind.texture(1, s.trans), rhi.Bind.texture(2, s.view_tex), rhi.Bind.sampler(3, s.clamped), rhi.Bind.texture(4, t[2 + i]), rhi.Bind.texture(6, s.fog_far), rhi.Bind.texture(7, s.galaxy), rhi.Bind.sampler(8, s.tiled), rhi.Bind.buffer(9, s.stars), rhi.Bind.texture(10, t[4])]))
     }
+    if s.twins.len() > 0 { s.twins[0].resize(s.data, [layer[0], layer[2]], t[4]) }
     s.screen_tex = t
     s.index = 0
 }
@@ -412,10 +417,6 @@ fn Air.sky(a: Air, y: f32, d: math.Vec3, sun: math.Vec3, moon: math.Vec3, sun_e:
 /// height and sun angle (Bruneton's mapping), and light scattered many times (sine of the sun's height, height up to 100 km).
 pub fn Sky.tables(s: Sky) -> (rhi.Texture, rhi.Texture) { (s.trans, s.multi) }
 
-/// The light of this sky without a graphics card: for a frame that keeps its own plain sky, as where there are no compute shaders.
-pub struct Plain { air: Air }
-pub fn Plain.new() -> Plain { Plain { air: Air.new() } }
-pub fn Plain.light(p: Plain, v: View, d: SkyDesc) -> gfx.Environment { p.air.light(d, v, Flash {}).env }
 /// Uploads this frame's sky and returns the matching environment for `Frame.begin`. `w` and `h` are the screen's.
 pub fn Sky.prepare(mut s: Sky, w: u32, h: u32, v: View) -> gfx.Environment needs { rhi.Host } {
     if w != s.w || h != s.h { s.resize(w, h) }
@@ -584,18 +585,30 @@ pub fn Sky.compute(mut s: Sky, f: gfx.Frame, mut c: rhi.Cmd) {
     c.pipeline(s.resolving)
     c.group(1, s.resolve_groups[turn])
     c.dispatch((s.mw * 2 + 7) / 8, (s.mh * 2 + 7) / 8, 1)
+    for t in s.twins {
+        c.pipeline(t.tiles)
+        c.group(1, t.tile_groups[turn])
+        c.dispatch((s.mw * 2 + 63) / 64, (s.mh * 2 + 63) / 64, 1)
+    }
     c.end()
     c.compute(TIMER_FOG)
     c.group(0, bind)
     c.pipeline(s.lighting)
     c.group(1, s.light_groups[turn])
-    c.dispatch((s.desc.air_w + 7) / 8, (s.desc.air_h + 7) / 8, 1)
+    c.dispatch((s.desc.air_w + 7) / 8, (s.desc.air_h + 7) / 8, if s.twins.is_empty() { 1 } else { s.desc.air_d })
+    for t in s.twins {
+        c.group(1, t.sums[turn])
+        c.pipeline(t.sum)
+        c.dispatch((s.desc.air_w + 7) / 8, (s.desc.air_h + 7) / 8, s.desc.air_d)
+        c.pipeline(t.whole)
+        c.dispatch((s.desc.air_w + 7) / 8, (s.desc.air_h + 7) / 8, 1)
+    }
     c.end()
     c.compute(TIMER_CUBE)
     c.group(0, bind)
     c.group(1, s.shade_group)
     c.pipeline(s.facing)
-    c.dispatch(CUBE / 8, CUBE / 8, if s.kept { 1 } else { 6 })
+    c.dispatch(CUBE / 8, CUBE / 8, if s.kept && s.twins.is_empty() { 1 } else { 6 })
     c.end()
 }
 /// The sky, sun, moon, stars and clouds wherever no geometry is. Last in the opaque pass.
