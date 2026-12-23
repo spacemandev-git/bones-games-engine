@@ -9,6 +9,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 ## [Unreleased]
 
 ### Added
+- The game `games/market`, [Lampwick](games/market/README.md): a market town for everybody at once, over the network, in the browser, or alone. Carry crates, trade with other players, talk, and let the lanterns rise together. It shows `realm` with accounts and a store, one set of rules for server and client, and hundreds of clothed people on the screen. `tools/market-crowd.sh 1020 FILE` fills its square with real connections.
 - `town`: `Recipe.keep` lists ground that no house or street may take, such as a quay; streets end at its edge. `Pen.paving` lays a level pavement of worn setts.
 - `net`: `Field.soon` marks a number that others must see at once, like the number of a blow: a change of it goes with the next snapshot of everyone near, also from far away.
 - [`ws`](engine/ws/README.md): WebSockets (RFC 6455) and UDP for servers with thousands of connections and for native clients, written in Blood, with a limit on everything that strangers can make grow. `tools/relay` runs on it and closes connections that break the rules of WebSockets, or that greet without the headers the standard asks for.
