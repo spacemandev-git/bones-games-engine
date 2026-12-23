@@ -43,6 +43,8 @@ fn Line.begin(mut l: Line) {
     l.why = ""
     l.stage = if l.web { .Calling } else { .Ready }
 }
+/// Remembers how the connection ended, unless the other side has said why.
+fn Line.gone(mut l: Line, how: str) { if l.why.is_empty() { l.why = "${how}, ${if l.stage is .Calling { "still connecting" } else if l.stage is .Asking { "before the answer to the upgrade" } else { "while open" }}" } }
 /// One packet of the session on its way.
 fn Line.send(mut l: Line, fd: std.os.Fd, now: u64, data: [u8]) -> bool needs { std.sys.Net } {
     if !l.calm {
@@ -54,7 +56,11 @@ fn Line.send(mut l: Line, fd: std.os.Fd, now: u64, data: [u8]) -> bool needs { s
 fn Line.put(mut l: Line, fd: std.os.Fd, data: [u8]) -> bool needs { std.sys.Net } {
     if !l.web {
         l.up += data.len() + 28
-        std.sys.Net.send(fd, data) catch { std.sys.IoError { kind, .. } => return kind is .WouldBlock }
+        std.sys.Net.send(fd, data) catch { std.sys.IoError { kind, .. } => {
+            if kind is .WouldBlock { return true }
+            l.gone(kind.message())
+            return false
+        } }
         return true
     }
     l.up += data.len() + 52
@@ -63,7 +69,11 @@ fn Line.put(mut l: Line, fd: std.os.Fd, data: [u8]) -> bool needs { std.sys.Net 
 }
 fn Line.drain(mut l: Line, fd: std.os.Fd) -> bool needs { std.sys.Net } {
     if l.tx.is_empty() || l.stage is .Calling { return true }
-    let n = std.sys.Net.send_from(fd, l.tx, 0) catch { std.sys.IoError { kind, .. } => return kind is .WouldBlock }
+    let n = std.sys.Net.send_from(fd, l.tx, 0) catch { std.sys.IoError { kind, .. } => {
+        if kind is .WouldBlock { return true }
+        l.gone(kind.message())
+        return false
+    } }
     l.tx.consume(n)
     true
 }
@@ -92,16 +102,22 @@ fn Line.receive(mut l: Line, fd: std.os.Fd, now: u64, mut got: Vec<Vec<u8>>) -> 
     let alive = true
     if l.web {
         if l.stage is .Calling {
-            std.sys.Net.connect_finish(fd) catch { std.sys.IoError { kind, .. } => return kind is .WouldBlock || kind is .Other(115) }
+            std.sys.Net.connect_finish(fd) catch { std.sys.IoError { kind, .. } => {
+                if kind is .WouldBlock || kind is .Other(115) { return true }
+                l.gone(kind.message())
+                return false
+            } }
             l.stage = .Asking
             l.tx.push_str(ASK)
         }
         for _ in 0..8u32 {
             let n = std.sys.Net.recv_upto(fd, mut l.rx, 65536) catch { std.sys.IoError { kind, .. } => {
+                if !(kind is .WouldBlock) { l.gone(kind.message()) }
                 alive = kind is .WouldBlock
                 break
             } }
             if n == 0 {
+                l.gone("hung up without a word")
                 alive = false
                 break
             }

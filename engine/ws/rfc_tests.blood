@@ -1,0 +1,261 @@
+/// RFC 6455 section by section, as far as it binds a server or a client. Byte by byte, without sockets.
+namespace ws
+
+/// What a client's reader makes of a server's bytes.
+fn read_as_client(bytes: [u8]) -> Vec<Found> {
+    let r = Reader { masked: false, max: 1000 }
+    let all: Vec<Found> = []
+    let at: u64 = 0
+    while true {
+        let f = r.next(bytes, mut at)
+        let over = f is .More || f is .Bad { .. }
+        all.push(move f)
+        if over { return all }
+    }
+    all
+}
+fn plain(first: u8, data: [u8]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    put_frame(mut b, first & 15, data, .None)
+    b.set(0, first)
+    b.into_vec()
+}
+const ASK: str = "GET /play HTTP/1.1\r\nHost: a.example\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n"
+/// The status a request gets; 101 when it is let in.
+fn status(request: str, origins: [str]) -> str {
+    match greeting(std.bytes.of_str(request), "", origins, "", "") {
+        .Welcome { .. } => "101",
+        .Refuse { status: s, .. } => s[0..3].clone(),
+    }
+}
+fn without(name: str) -> str {
+    let b = ""
+    for l in ASK.split("\r\n") { if !l.is_empty() && !l.starts_with(name) { b.push("${l}\r\n") } }
+    "${b}\r\n"
+}
+
+test "4.1 what a client asks" {
+    let b = std.bytes.Bytes.new()
+    put_request(mut b, "a.example:81", "/play?x=1", "dGhlIHNhbXBsZSBub25jZQ==")
+    let text = std.text.from_utf8_slice(b)?
+    assert text.starts_with("GET /play?x=1 HTTP/1.1\r\nHost: a.example:81\r\n") && text.ends_with("\r\n\r\n")
+    for h in ["Upgrade: websocket", "Connection: Upgrade", "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==", "Sec-WebSocket-Version: 13"] { assert text.contains("\r\n${h}\r\n") }
+    assert greeting(b, "", [], "", "") is .Welcome { .. }
+}
+test "4.1 which answers a client takes" {
+    let key = "dGhlIHNhbXBsZSBub25jZQ=="
+    let good = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: WebSocket\r\nconnection: keep-alive, upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n"
+    assert answer(std.bytes.of_str("${good}\r\n"), key) == ""
+    assert answer(std.bytes.of_str("${good}\r\n"), "AAAAAAAAAAAAAAAAAAAAAA==") != ""
+    assert answer(std.bytes.of_str("${good}Sec-WebSocket-Extensions: permessage-deflate\r\n\r\n"), key) != ""
+    assert answer(std.bytes.of_str("${good}Sec-WebSocket-Protocol: chat\r\n\r\n"), key) != ""
+    for (from, to) in [("101", "200"), ("WebSocket\r", "h2c\r"), ("upgrade\r", "close\r"), ("HTTP/1.1", "SSH-2.0")] { assert answer(std.bytes.of_str("${good.replace(from, to)}\r\n"), key) != "" }
+}
+test "4.2.1 which requests a server takes" {
+    let none: Vec<str> = []
+    assert status("${ASK}\r\n", none) == "101"
+    // Names of headers and these values in any case; `Connection` is a list.
+    assert status("${ASK.replace("Upgrade: websocket", "UPGRADE:WebSocket").replace("Connection: Upgrade", "connection: keep-alive , uPGRADE")}\r\n", none) == "101"
+    assert status(without("Host"), none) == "400"
+    assert status(without("Sec-WebSocket-Key"), none) == "400"
+    assert status(without("Upgrade"), none) == "426" && status(without("Connection"), none) == "426"
+    assert status("${ASK.replace("GET", "POST")}\r\n", none) == "405"
+    assert status("${ASK.replace("HTTP/1.1", "HTTP/1.0")}\r\n", none) == "400"
+    // A key of 15 bytes, one of 16 bytes and a letter too many, one that is no base64, and two keys.
+    for key in ["dGhlIHNhbXBsZSBub25j", "dGhlIHNhbXBsZSBub25jZQ===", "dGhlIHNhbXBsZSBub25j!Q=="] { assert status("${ASK.replace("dGhlIHNhbXBsZSBub25jZQ==", key)}\r\n", none) == "400" }
+    assert status("${ASK}Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n", none) == "400"
+    for bad in ["no colon\r\n", "Host : b\r\n", " folded: x\r\n", ": x\r\n"] { assert status("${ASK}${bad}\r\n", none) == "400" }
+}
+test "4.2.2 and 10.2 only pages from known origins" {
+    let ours: Vec<str> = ["https://game.example", "http://localhost:8080"]
+    assert status("${ASK}Origin: https://game.example\r\n\r\n", ours) == "101"
+    assert status("${ASK}Origin: http://localhost:8080\r\n\r\n", ours) == "101"
+    for other in ["https://game.example.evil.example", "http://game.example", "null", ""] { assert status("${ASK}Origin: ${other}\r\n\r\n", ours) == "403" }
+    assert status("${ASK}\r\n", ours) == "403"
+}
+test "4.2.2 the answer, with a subprotocol only when both know it" {
+    for (offer, take) in [("chat, bones", "bones"), ("chat", ""), ("", "")] {
+        if greeting(std.bytes.of_str("${ASK}Sec-WebSocket-Protocol: ${offer}\r\n\r\n"), "", [], "bones", "") is .Welcome { accept, protocol, .. } {
+            assert accept == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=" && protocol == take
+            let b = std.bytes.Bytes.new()
+            put_welcome(mut b, accept, protocol)
+            let text = std.text.from_utf8_slice(b)?
+            assert text.starts_with("HTTP/1.1 101 ") && text.contains("Sec-WebSocket-Protocol") == !take.is_empty() && !text.contains("Extensions")
+        } else { assert false }
+    }
+}
+test "4.4 other versions are told which one is spoken" {
+    let bytes = std.bytes.of_str("${ASK.replace("Version: 13", "Version: 8")}\r\n")
+    if greeting(bytes, "", [], "", "") is .Refuse { status: s, more, .. } { assert s.starts_with("426") && more == "Sec-WebSocket-Version: 13\r\n" } else { assert false }
+}
+test "5.1 and 5.3 clients mask and servers do not" {
+    assert closed_with(hear(plain(0x82, b"abc"), 99)) == 1002
+    if read_as_client(raw(0x82, b"abc"))[0] is .Bad { code, .. } { assert code == 1002 } else { assert false }
+    if read_as_client(plain(0x82, b"abc"))[0] is .Message { data, .. } { assert data == b"abc" } else { assert false }
+    // Every alignment of the key, also over the 256 bytes that are done at once.
+    let sent = letters(1000)
+    for cut in [1u64, 2, 3, 5, 7, 255, 257, 259] {
+        let h = hear(raw(0x82, sent), cut)
+        if h.events[0] is .Message { data, .. } { assert data == sent } else { assert false }
+    }
+}
+test "5.2 reserved bits and kinds of frames" {
+    for bits in [0x40u8, 0x20, 0x10] { assert closed_with(hear(raw(0x82 | bits, b"x"), 99)) == 1002 }
+    for op in [3u8, 4, 5, 6, 7, 11, 12, 13, 14, 15] { assert closed_with(hear(raw(0x80 | op, b"x"), 99)) == 1002 }
+}
+test "5.2 lengths in their shortest form, and never so large that they wrap" {
+    assert closed_with(hear([0x82u8, 0xfe, 0, 125, 1, 2, 3, 4], 99)) == 1002
+    assert closed_with(hear([0x82u8, 0xff, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 1, 2, 3, 4], 99)) == 1002
+    assert closed_with(hear([0x82u8, 0xff, 0x80, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4], 99)) == 1002
+    assert closed_with(hear([0x82u8, 0xff, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 1, 2, 3, 4], 99)) == 1009
+    // The same as the end of a message that has begun.
+    let b = raw(0x02, letters(69999))
+    b.append_copy([0x80u8, 0xff, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 1, 2, 3, 4])
+    assert closed_with(hear(b, 9999)) == 1009
+}
+test "5.4 messages in pieces" {
+    assert closed_with(hear(raw(0x80, b"x"), 99)) == 1002
+    let twice = raw(0x02, b"x")
+    twice.append_copy(raw(0x82, b"y"))
+    assert closed_with(hear(twice, 99)) == 1002
+    // Empty pieces are pieces.
+    let b = raw(0x01, [])
+    for n in [0u64, 1, 0] { b.append_copy(raw(0x00, letters(n))) }
+    b.append_copy(raw(0x80, []))
+    for cut in [1u64, 99] {
+        let h = hear(b, cut)
+        assert h.events.len() == 1
+        if h.events[0] is .Text { text, .. } { assert text == "\0" } else { assert false }
+    }
+}
+test "5.5 control frames are short and whole" {
+    for op in [8u8, 9, 10] {
+        assert closed_with(hear(raw(op, []), 99)) == 1002
+        assert closed_with(hear(raw(0x80 | op, letters(126)), 999)) == 1002
+    }
+    assert hear(raw(0x89, letters(125)), 999).tx.len() == 127
+    // Nobody asked, nobody answers (5.5.3).
+    let h = hear(raw(0x8a, b"hm"), 99)
+    assert h.events.is_empty() && h.tx.is_empty() && h.phase == .Open
+}
+test "5.5.1 and 7.1 a goodbye is answered with its code, and nothing counts after it" {
+    let b = raw(0x88, [0x03u8, 0xe9, 'b', 'y', 'e'])
+    b.append_copy(raw(0x82, b"still here"))
+    let h = hear(b, 999)
+    assert h.events.len() == 1 && h.phase == .Closing && h.tx == [0x88u8, 2, 0x03, 0xe9]
+    if h.events[0] is .Closed { code, why, .. } { assert code == 1001 && why == "bye" } else { assert false }
+    let bare = hear(raw(0x88, []), 99)
+    assert closed_with(bare) == 1005 && bare.tx == [0x88u8, 0]
+}
+test "5.6 and 8.1 text is UTF-8, wherever it is cut" {
+    let word = std.bytes.of_str("κόσμε 🎲")
+    for k in 0..=word.len() {
+        let b = raw(0x01, word[..k])
+        b.append_copy(raw(0x80, word[k..]))
+        let h = hear(b, 1)
+        if h.events[0] is .Text { text, .. } { assert std.bytes.of_str(text) == word } else { assert false }
+    }
+    // Too long a form, half of a surrogate pair, beyond the last letter, cut off, and a byte that is none.
+    for bad in [[0xc0u8, 0xaf].to_vec(), [0xedu8, 0xa0, 0x80].to_vec(), [0xf4u8, 0x90, 0x80, 0x80].to_vec(), [0xceu8].to_vec(), [0xffu8].to_vec()] { assert closed_with(hear(raw(0x81, bad), 99)) == 1007 }
+    assert hear(raw(0x82, [0xffu8]), 99).events[0] is .Message { .. }
+}
+test "7.4 codes that may be sent, and those that may not" {
+    for code in [1000u16, 1001, 1002, 1003, 1007, 1008, 1009, 1010, 1011, 3000, 4999] { assert closed_with(hear(raw(0x88, [(code >> 8).to_u8(), (code & 255).to_u8()]), 99)) == code }
+    for code in [0u16, 999, 1004, 1005, 1006, 1015, 1016, 2999, 5000, 65535] { assert closed_with(hear(raw(0x88, [(code >> 8).to_u8(), (code & 255).to_u8()]), 99)) == 1002 }
+    assert closed_with(hear(raw(0x88, [3u8]), 99)) == 1002
+    assert closed_with(hear(raw(0x88, [3u8, 0xe8, 0xff]), 99)) == 1007
+}
+test "7.4 what we send as a goodbye keeps to the rules as well" {
+    let long = "ü".repeat(100)
+    for (code, why) in [(1000u16, long.clone()), (1006, "never"), (4000, "")] {
+        let b = std.bytes.Bytes.new()
+        put_close(mut b, code, why, .None)
+        let found = read_as_client(b)
+        if found[0] is .Close { code: c, why: w } { assert if code == 1006 { c == 1005 } else { c == code && long.starts_with(w) && w.len() <= 123 } } else { assert false }
+    }
+}
+
+/// Any messages, control frames in between, cut anywhere: always the same comes out.
+test "any cut of the bytes gives the same messages" {
+    let dice = std.rand.seeded(20251)
+    for _ in 0..300u32 {
+        let b: Vec<u8> = []
+        let sent: Vec<Vec<u8>> = []
+        for _ in 0..dice.below(6) + 1 {
+            let m = letters([0u64, 3, 125, 126, 700, 9000][dice.below(6)] + dice.below(4))
+            let pieces = dice.below(4) + 1
+            let at: u64 = 0
+            for p in 0..pieces {
+                let last = p + 1 == pieces
+                let n = if last { m.len() - at } else { dice.below(m.len() - at + 1) }
+                b.append_copy(raw(if p == 0 { 2 } else { 0 } | if last { 0x80 } else { 0 }, m[at..at + n]))
+                at += n
+                if dice.below(3) == 0 { b.append_copy(raw(if dice.below(2) == 0 { 0x89 } else { 0x8a }, letters(dice.below(126)))) }
+            }
+            sent.push(m)
+        }
+        let whole = hear(b, std.u64.MAX)
+        let c = Conn { id: 7, stage: .Open, ..Conn.new(70000) }
+        let events: Vec<Event> = []
+        let at: u64 = 0
+        while at < b.len() {
+            let n = std.num.min(b.len() - at, [1u64, 9, 200, 5000][dice.below(4)] + dice.below(9))
+            let part = std.bytes.Bytes.new()
+            part.push_bytes(c.rest)
+            part.push_bytes(b[at..at + n])
+            at += n
+            c.feed(part, mut events, 1, true, 1000000)
+            assert c.rest.len() < REST
+        }
+        assert events.len() == sent.len() && whole.events.len() == sent.len() && c.tx.view_of() == whole.tx && c.rest.is_empty()
+        for k in 0..sent.len() {
+            if events[k] is .Message { data, .. } { assert data == sent[k] } else { assert false }
+            if whole.events[k] is .Message { data, .. } { assert data == sent[k] } else { assert false }
+        }
+    }
+}
+/// Noise, and good frames with some bits turned: it may be refused, and also that is the same for every cut.
+test "noise never breaks the reader, and every cut of it is judged alike" {
+    let dice = std.rand.seeded(6455)
+    for round in 0..3000u32 {
+        let b = if round % 3 == 0 { Vec.from_fn(dice.below(300)) { _ => dice.below(256).to_u8() } } else { raw(0x82, letters(dice.below(200))) }
+        if round % 3 != 0 {
+            b.append_copy(raw(0x81, b"hello"))
+            for _ in 0..dice.below(3) + 1 {
+                let k = dice.below(b.len())
+                b[k] = b[k] ^ (1u8 << dice.below(8).to_u8())
+            }
+        }
+        let one = hear(b, std.u64.MAX)
+        let other = hear(b, dice.below(20) + 1)
+        assert one.events.len() == other.events.len() && one.tx == other.tx && one.phase == other.phase && closed_with(one) == closed_with(other)
+        // The client's side reads the same noise.
+        let _ = read_as_client(b)
+    }
+}
+test "a damaged request or answer is refused or read, never more" {
+    let dice = std.rand.seeded(101)
+    let ask = std.bytes.of_str("${ASK}Origin: http://a\r\nX-Forwarded-For: 1.2.3.4, ::1\r\n\r\n")
+    let b = std.bytes.Bytes.new()
+    put_welcome(mut b, accept_of("dGhlIHNhbXBsZSBub25jZQ=="), "")
+    let reply = b.into_vec()
+    let taken: u64 = 0
+    for round in 0..4000u32 {
+        let v = if round % 2 == 0 { ask.clone() } else { reply.clone() }
+        for _ in 0..dice.below(4) + 1 {
+            let k = dice.below(v.len())
+            if dice.below(3) == 0 { let _ = v.try_remove(k) } else { v[k] = if dice.below(2) == 0 { dice.below(256).to_u8() } else { [13u8, 10, ':', ' ', ',', 0, 0xff][dice.below(7)] } }
+        }
+        if round % 2 == 0 {
+            if greeting(v, "x-forwarded-for", [], "p", "") is .Welcome { named, .. } {
+                taken += 1
+                let _ = last_address(named)
+            }
+        } else if answer(v, "dGhlIHNhbXBsZSBub25jZQ==").is_empty() { taken += 1 }
+        // Wherever it is cut, the end is found at the same place.
+        let end = head_end(v, 0)
+        let half = dice.below(v.len())
+        if head_end(v[..half], 0) is .None { assert head_end(v, half) == end }
+    }
+    assert taken > 100 && taken < 3500
+}
