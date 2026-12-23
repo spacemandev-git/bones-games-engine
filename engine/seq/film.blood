@@ -1,0 +1,279 @@
+namespace seq
+
+/// Averages a picture down (or repeats it up) to another size.
+pub fn shrink(im: image.Image, w: u32, h: u32) -> image.Image {
+    let out: Vec<u8> = Vec.filled((w * h * 4).to_u64(), 255u8)
+    for y in 0..h {
+        let (y0, y1) = (y * im.h / h, std.num.max((y + 1) * im.h / h, y * im.h / h + 1))
+        for x in 0..w {
+            let (x0, x1) = (x * im.w / w, std.num.max((x + 1) * im.w / w, x * im.w / w + 1))
+            let (r, g, b) = (0u32, 0u32, 0u32)
+            for j in y0..y1 {
+                let at = (j * im.w + x0).to_u64() * 4
+                for _i in x0..x1 {
+                    r += im.pixels[at].to_u32()
+                    g += im.pixels[at + 1].to_u32()
+                    b += im.pixels[at + 2].to_u32()
+                    at += 4
+                }
+            }
+            let n = (x1 - x0) * (y1 - y0)
+            let at = (y * w + x).to_u64() * 4
+            out[at] = (r / n).to_u8()
+            out[at + 1] = (g / n).to_u8()
+            out[at + 2] = (b / n).to_u8()
+        }
+    }
+    image.Image { w, h, pixels: out }
+}
+pub fn blank(w: u32, h: u32, grey: u8) -> image.Image {
+    let v: Vec<u8> = Vec.filled((w * h * 4).to_u64(), grey)
+    for i in 0..(w * h).to_u64() { v[i * 4 + 3] = 255 }
+    image.Image { w, h, pixels: v }
+}
+/// Copies `src` into `dst` with its corner at `x`, `y`; what sticks out is left off.
+pub fn paste(mut dst: image.Image, src: image.Image, x: u32, y: u32) {
+    if x >= dst.w || y >= dst.h { return }
+    let (w, h) = (std.num.min(src.w, dst.w - x), std.num.min(src.h, dst.h - y))
+    for j in 0..h {
+        let (a, b) = ((j * src.w).to_u64() * 4, ((y + j) * dst.w + x).to_u64() * 4)
+        for i in 0..w.to_u64() * 4 { dst.pixels[b + i] = src.pixels[a + i] }
+    }
+}
+/// Small pictures in rows with a label under each: a whole film at a glance.
+pub fn contact_sheet(tiles: [image.Image], labels: [str], columns: u32) -> image.Image {
+    if tiles.len() == 0 { return blank(16, 16, 20) }
+    let (w, h, gap, foot) = (tiles[0].w, tiles[0].h, 6u32, 18u32)
+    let cols = std.num.clamp(columns, 1, tiles.len().to_u32())
+    let rows = (tiles.len().to_u32() + cols - 1) / cols
+    let out = blank(cols * (w + gap) + gap, rows * (h + gap + foot) + gap, 24)
+    for i in 0..tiles.len() {
+        let (x, y) = (gap + (i.to_u32() % cols) * (w + gap), gap + (i.to_u32() / cols) * (h + gap + foot))
+        paste(mut out, tiles[i], x, y)
+        if i < labels.len() { draw_text(mut out, x.to_f32() + 2.0, (y + h + 14).to_f32(), 9.0, labels[i], 235, 235, 230) }
+    }
+    out
+}
+
+fn tag(mut b: Vec<u8>, s: str) { b.push_str(s) }
+/// A Motion-JPEG AVI from finished JPEG pictures. Plays in common players without any converter.
+pub fn avi(frames: [Vec<u8>], w: u32, h: u32, fps: f32) -> Vec<u8> {
+    let n = frames.len().to_u32()
+    let (data, big) = (0u64, 0u64)
+    for f in frames {
+        data += 8 + (f.len() + 1) / 2 * 2
+        big = std.num.max(big, f.len())
+    }
+    let b: Vec<u8> = Vec.with_capacity(data + 1024 + frames.len() * 16)
+    let rate = (fps * 1000.0 + 0.5).to_u32()
+    tag(mut b, "RIFF")
+    b.push_u32_le((4 + 200 + 12 + data + 8 + n.to_u64() * 16).to_u32())
+    tag(mut b, "AVI LIST")
+    b.push_u32_le(192)
+    tag(mut b, "hdrlavih")
+    // Main header: microseconds per frame, bytes per second, padding, has an index, frames, start, streams, buffer, size.
+    for v in [56u32, (1000000.0 / fps + 0.5).to_u32(), (big.to_f32() * fps).to_u32(), 0, 0x10, n, 0, 1, big.to_u32(), w, h, 0, 0, 0, 0] { b.push_u32_le(v) }
+    tag(mut b, "LIST")
+    b.push_u32_le(116)
+    tag(mut b, "strlstrh")
+    b.push_u32_le(56)
+    tag(mut b, "vidsMJPG")
+    for v in [0u32, 0, 0, 1000, rate, 0, n, big.to_u32(), 0xffffffffu32, 0] { b.push_u32_le(v) }
+    for v in [0u16, 0, w.to_u16(), h.to_u16()] { b.push_u16_le(v) }
+    tag(mut b, "strf")
+    for v in [40u32, 40, w, h, 1 | (24 << 16)] { b.push_u32_le(v) }
+    tag(mut b, "MJPG")
+    for v in [w * h * 3, 0, 0, 0, 0] { b.push_u32_le(v) }
+    tag(mut b, "LIST")
+    b.push_u32_le((4 + data).to_u32())
+    tag(mut b, "movi")
+    let at: Vec<u32> = []
+    let start = b.len() - 4
+    for f in frames {
+        at.push((b.len() - start).to_u32())
+        tag(mut b, "00dc")
+        b.push_u32_le(f.len().to_u32())
+        b.push_bytes(f)
+        if f.len() % 2 == 1 { b.push(0) }
+    }
+    tag(mut b, "idx1")
+    b.push_u32_le(n * 16)
+    for i in 0..frames.len() {
+        tag(mut b, "00dc")
+        for v in [0x10u32, at[i], frames[i].len().to_u32()] { b.push_u32_le(v) }
+    }
+    b
+}
+
+/// What to write to disk. Paths are relative to the working folder; folders must exist; empty ones are skipped.
+pub struct FilmDesc {
+    pub fps: f32 = 24.0
+    pub from: f32 = 0.0
+    pub seconds: f32
+    /// Pictures averaged into each frame: motion blur, depth of field and smooth edges all come from these. 1 is a draft,
+    /// 8 is good, 32 is clean even with a shallow focus.
+    pub subframes: u32 = 1
+    /// Seconds the shutter is open. Half a frame is the look of cinema.
+    pub shutter: f32 = 0.0208
+    /// A Motion-JPEG `.avi`.
+    pub video: str = ""
+    /// Start of the names of numbered PNGs: "build/film/" gives build/film/00000.png and so on.
+    pub frames: str = ""
+    /// A contact sheet PNG with a tile every so many seconds.
+    pub sheet: str = ""
+    pub sheet_every: f32 = 1.0
+    pub columns: u32 = 5
+    pub tile: u32 = 384
+    pub quality: u32 = 90
+    /// Two names here film everything twice, left and right in one picture: the game reads `side` to know which to show.
+    pub sides: Vec<str> = []
+}
+/// Turns a game that can show any time into a film. Each time round, set the scene to `time()`, draw through `camera(view)`,
+/// submit, call `capture`, and stop when `done`. Needs a headless run (`BONES_HEADLESS=1 BONES_SIZE=WxH`) for a chosen size.
+pub struct Recorder {
+    pub desc: FilmDesc
+    /// Which timing to show, 0 or 1.
+    pub side: u32 = 0
+    pub done: bool = false
+    /// Added to the label of the next tile on the contact sheet, for example the shot it shows.
+    pub caption: str = ""
+    /// Milliseconds spent reading back, averaging and encoding.
+    pub cpu_ms: f64 = 0.0
+    frame: u32 = 0
+    sub: u32 = 0
+    sum: Vec<u32> = []
+    linear: Vec<u32> = []
+    display: Vec<u8> = []
+    left: Vec<image.Image> = []
+    jpegs: Vec<Vec<u8>> = []
+    tiles: Vec<image.Image> = []
+    labels: Vec<str> = []
+    out_w: u32 = 0
+    out_h: u32 = 0
+    tall: u32 = 720
+    buf: rhi.Buffer = rhi.Buffer {}
+}
+pub fn Recorder.new(move d: FilmDesc) -> Recorder {
+    let r = Recorder { desc: move d }
+    for i in 0..256u32 {
+        let x = i.to_f32() / 255.0
+        let y = if x <= 0.04045 { x / 12.92 } else { std.f32.pow((x + 0.055) / 1.055, 2.4) }
+        r.linear.push((y * 65535.0 + 0.5).to_u32())
+    }
+    for i in 0..4096u32 {
+        let y = i.to_f32() / 4095.0
+        let x = if y <= 0.0031308 { y * 12.92 } else { 1.055 * std.f32.pow(y, 1.0 / 2.4) - 0.055 }
+        r.display.push((x * 255.0 + 0.5).to_u8())
+    }
+    r
+}
+fn Recorder.total(r: Recorder) -> u32 { std.num.max((r.desc.seconds * r.desc.fps + 0.5).to_u32(), 1) }
+/// The moment to show in the picture drawn next, in seconds.
+pub fn Recorder.time(r: Recorder) -> f32 {
+    r.start() + (if r.desc.subframes > 1 { (r.sub.to_f32() + 0.5) / r.desc.subframes.to_f32() * r.desc.shutter } else { 0.0 })
+}
+/// When the shutter opens for this frame. Pass it to `Sequence.within_shot` so that no frame shows both sides of a cut.
+pub fn Recorder.start(r: Recorder) -> f32 { r.desc.from + r.frame.to_f32() / r.desc.fps }
+/// The view through this subframe's part of the lens. Averaged, the pictures give the view's focus and f-number.
+pub fn Recorder.camera(r: Recorder, v: View) -> gfx.Camera {
+    let c = v.camera()
+    if r.desc.subframes < 4 { return c }
+    // Points spread evenly over the lens; its radius is the focal length over twice the f-number, for a 24 mm gate.
+    let i = r.sub.to_f32() + 0.5
+    let a = i * 2.3999632
+    let e = 0.001 * lens_of_fov(v.fov) / (2.0 * std.f32.max(v.stop, 0.7)) * (i / r.desc.subframes.to_f32()).sqrt()
+    // A shift inside a pixel smooths edges.
+    let px = 2.0 * (v.fov * 0.5).tan() * v.focus / r.tall.to_f32()
+    let (jx, jy) = ((std.f32.fract(i * 0.7548777) - 0.5) * px, (std.f32.fract(i * 0.5698403) - 0.5) * px)
+    let (right, up) = (v.right(), v.up())
+    gfx.Camera { eye: c.eye.add(right.scale(a.cos() * e)).add(up.scale(a.sin() * e)), target: c.target.add(right.scale(jx)).add(up.scale(jy)), ..c }
+}
+/// Reads the finished frame from the screen and moves on. Call after submitting. Native only.
+pub fn Recorder.capture(mut r: Recorder, w: u32, h: u32) needs { rhi.Host, rhi.Plat } {
+    if r.done { return }
+    let t0 = rhi.Plat.now_ms()
+    r.tall = std.num.max(h, 1)
+    let row = (w * 4 + 255) / 256 * 256
+    if r.buf.id == 0 { r.buf = rhi.buffer((row * h).to_u64(), rhi.BUF_COPY_DST | rhi.BUF_COPY_SRC) }
+    let c = rhi.Cmd.new()
+    c.copy_to_buffer(rhi.SCREEN, rhi.Region { w, h }, r.buf, 0, row)
+    let _ = c.submit()
+    let raw = rhi.read_now(r.buf, 0, (row * h).to_u64())
+    let n = (w * h).to_u64() * 3
+    if r.sum.len() != n { r.sum = Vec.filled(n, 0u32) }
+    let o: u64 = 0
+    for y in 0..h {
+        let i = (y * row).to_u64()
+        for _x in 0..w {
+            r.sum[o] = r.sum[o] + r.linear[raw[i + 2].to_u64()]
+            r.sum[o + 1] = r.sum[o + 1] + r.linear[raw[i + 1].to_u64()]
+            r.sum[o + 2] = r.sum[o + 2] + r.linear[raw[i].to_u64()]
+            o += 3
+            i += 4
+        }
+    }
+    r.sub += 1
+    if r.sub >= std.num.max(r.desc.subframes, 1) {
+        r.sub = 0
+        r.develop(w, h)
+    }
+    r.cpu_ms += rhi.Plat.now_ms() - t0
+}
+fn Recorder.develop(mut r: Recorder, w: u32, h: u32) needs { rhi.Plat } {
+    let im = blank(w, h, 255)
+    let k = 4095.0f32 / (65535.0 * std.num.max(r.desc.subframes, 1).to_f32())
+    for i in 0..(w * h).to_u64() {
+        for c in 0..3u64 { im.pixels[i * 4 + c] = r.display[(r.sum[i * 3 + c].to_f32() * k + 0.5).to_u64()] }
+    }
+    for x in mut r.sum { x = 0 }
+    if r.desc.sides.len() == 2 {
+        let half = shrink(im, w / 2, h / 2)
+        draw_text(mut half, 12.0, h.to_f32() * 0.5 - 14.0, 14.0, r.desc.sides[r.side.to_u64()], 255, 255, 255)
+        if r.side == 0 {
+            r.left.clear()
+            r.left.push(half)
+            r.side = 1
+            return
+        }
+        r.side = 0
+        let both = blank(w / 2 * 2, h / 2, 0)
+        paste(mut both, r.left[0], 0, 0)
+        paste(mut both, half, w / 2, 0)
+        im = both
+    }
+    r.out_w = im.w
+    r.out_h = im.h
+    let at = r.desc.from + r.frame.to_f32() / r.desc.fps
+    if r.desc.frames != "" {
+        let name = "${r.frame}"
+        while name.len() < 5 { name = "0${name}" }
+        r.save("${r.desc.frames}${name}.png", im)
+    }
+    if r.desc.video != "" {
+        r.jpegs.push(image.jpeg_encode_420(im, r.desc.quality) catch {
+            e => {
+                rhi.Plat.log("seq: cannot encode frame ${r.frame}: ${e}")
+                []
+            }
+        })
+    }
+    let every = std.num.max((r.desc.sheet_every * r.desc.fps + 0.5).to_u32(), 1)
+    if r.desc.sheet != "" && r.frame % every == 0 {
+        r.tiles.push(shrink(im, r.desc.tile, r.desc.tile * im.h / im.w))
+        r.labels.push("${num(at, 2)} s  ${r.caption}")
+    }
+    r.frame += 1
+    if r.frame < r.total() { return }
+    r.done = true
+    if r.desc.video != "" { if rhi.Plat.file_write(r.desc.video, avi(r.jpegs, r.out_w, r.out_h, r.desc.fps)) != 0 { rhi.Plat.log("seq: cannot write ${r.desc.video}; does its folder exist?") } }
+    if r.desc.sheet != "" { r.save(r.desc.sheet, contact_sheet(r.tiles, r.labels, r.desc.columns)) }
+}
+fn Recorder.save(r: Recorder, path: str, im: image.Image) needs { rhi.Plat } {
+    let png = image.png_encode(im) catch {
+        e => {
+            rhi.Plat.log("seq: cannot encode ${path}: ${e}")
+            return
+        }
+    }
+    if rhi.Plat.file_write(path, png) != 0 { rhi.Plat.log("seq: cannot write ${path}; does its folder exist?") }
+}

@@ -1,0 +1,296 @@
+namespace seq
+
+// The text form. A line that starts with a number is a key or cue of the track above it; anything else starts a track.
+const CAMERA_PARTS: str = "eye 0 3 look 3 3 roll 6 1 fov 7 1 focus 8 1 stop 9 1"
+const MOVE_PARTS: str = "at 0 3 turn 3 3 scale 6 1"
+const LIGHT_PARTS: str = "at 0 3 color 3 3 range 6 1"
+fn parts_of(k: TrackKind) -> Vec<str> { match k { .Camera => words(CAMERA_PARTS), .Move => words(MOVE_PARTS), .Light => words(LIGHT_PARTS), .Float | .Color | .Speed | .Fade | .Bars => [] } }
+fn part_names(p: [str]) -> Vec<str> { [p[i * 3].clone() for i in 0..p.len() / 3] }
+fn rest_of(k: TrackKind) -> Vec<f32> { match k { .Camera => [0.0, 2.0, 6.0, 0.0, 1.0, 0.0, 0.0, 40.0, 0.0, 5.6], .Move => [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], .Light => [0.0, 3.0, 0.0, 10.0, 9.0, 8.0, 10.0], .Fade => [0.0, 0.0, 0.0, 0.0], .Color => [1.0, 1.0, 1.0], .Float | .Speed | .Bars => [0.0] } }
+
+/// Reads sequences from text and checks them; the error names the line and what to change.
+/// ```text
+/// sequence arrival 12
+/// shot
+///   0 "wide shot of the hero, slow crane up"
+///   5 "close-up of the hero" blend 1
+/// move hero ahead ground
+///   0 at 0 0 0
+///   6 at 0 0 -9 smooth
+/// anim hero
+///   0 walk blend 0.3
+/// say
+///   2 "At last." for 2.5
+/// ```
+/// Shots are read against `actors`, the named subjects.
+pub fn Script.parse(text: str, actors: [Subject]) -> Result<Script, str> {
+    let s = Script {}
+    let n: u32 = 0
+    // Which kind of track the next numbered line belongs to: 0 none, 1 track, 2 line.
+    let open: u32 = 0
+    for raw in text.lines() {
+        n += 1
+        let w = words(raw)
+        if w.len() == 0 { continue }
+        let q = s.sequences.len()
+        if number(w[0]) is .Some(at) {
+            if open == 0 { return .Err("line ${n}: a key needs a track above it, such as 'move hero' or 'shot'") }
+            if at < 0.0 { return .Err("line ${n}: times start at 0") }
+            let why = if open == 1 {
+                let k = s.sequences[q - 1].tracks.len() - 1
+                read_key(mut s.sequences[q - 1].tracks[k], at, w)
+            } else {
+                let k = s.sequences[q - 1].lines.len() - 1
+                read_cue(mut s.sequences[q - 1].lines[k], at, w)
+            }
+            if why != "" { return .Err("line ${n}: ${why}") }
+            continue
+        }
+        if w[0] == "sequence" {
+            let long = if w.len() > 2 { number(w[2]) ?? 0.0 } else { 0.0 }
+            if long <= 0.0 { return .Err("line ${n}: write 'sequence NAME SECONDS'") }
+            if s.find(w[1]) >= 0 { return .Err("line ${n}: there are two sequences called '${w[1]}'") }
+            s.sequences.push(Sequence { name: w[1].clone(), seconds: long })
+            open = 0
+            continue
+        }
+        if q == 0 { return .Err("line ${n}: start with 'sequence NAME SECONDS'") }
+        let name = if w.len() > 1 { w[1].clone() } else { "" }
+        let track = TRACK_NAMES.to_vec().index_of(w[0]) ?? 99
+        let cue = CUE_NAMES.to_vec().index_of(w[0]) ?? 99
+        if track == 99 && cue == 99 {
+            let all = [x.clone() for x in TRACK_NAMES]
+            for x in CUE_NAMES { all.push(x.clone()) }
+            return .Err("line ${n}: unknown track '${w[0]}'${nearest(w[0], all)}; tracks: ${std.text.join(all, ", ")}")
+        }
+        if track < 5 && name == "" { return .Err("line ${n}: '${w[0]}' needs a name, as in '${w[0]} hero'") }
+        if track < 99 {
+            let t = Track { kind: TRACK_KINDS[track], name }
+            let i: u64 = 2
+            while i < w.len() {
+                if w[i] == "ahead" && t.kind == .Move { t.ahead = true } else if w[i] == "ground" && t.kind == .Move { t.grounded = true } else if w[i] == "watch" && t.kind == .Camera && i + 1 < w.len() {
+                    i += 1
+                    t.watch = w[i].clone()
+                } else { return .Err("line ${n}: '${w[0]}' does not take '${w[i]}'; a move takes 'ahead' and 'ground', a camera 'watch NAME'") }
+                i += 1
+            }
+            s.sequences[q - 1].tracks.push(t)
+            open = 1
+        } else {
+            if cue == 0 && name == "" { return .Err("line ${n}: 'anim' needs the name of who plays it") }
+            s.sequences[q - 1].lines.push(Line { kind: CUE_KINDS[cue], name })
+            open = 2
+        }
+    }
+    if s.sequences.len() == 0 { return .Err("no sequence: start with 'sequence NAME SECONDS'") }
+    let why = s.settle(actors)
+    if why != "" { return .Err(why) }
+    .Ok(s)
+}
+fn read_key(mut t: Track, at: f32, w: [str]) -> str {
+    let width = t.width()
+    let v = rest_of(t.kind)
+    let n = t.times.len()
+    if n > 0 {
+        if at <= t.times[n - 1] { return "this key at ${short(at)} s must come after the one at ${short(t.times[n - 1])} s" }
+        for c in 0..width { v[c] = t.values[(n - 1) * width + c] }
+    }
+    let parts = parts_of(t.kind)
+    let ease: Ease = if t.kind == .Float || t.kind == .Color || t.kind == .Speed || t.kind == .Fade || t.kind == .Bars { .Linear } else { .Smooth }
+    let c: u64 = 0
+    let i: u64 = 1
+    while i < w.len() {
+        if number(w[i]) is .Some(x) {
+            if parts.len() > 0 { return "say what ${w[i]} is: ${std.text.join(part_names(parts), ", ")}" }
+            if c >= width { return "too many numbers: this track holds ${width} per key" }
+            v[c] = x
+            c += 1
+            i += 1
+            continue
+        }
+        if t.kind == .Fade && (w[i] == "black" || w[i] == "white") {
+            for k in 1..4u64 { v[k] = if w[i] == "white" { 1.0 } else { 0.0 } }
+            i += 1
+            continue
+        }
+        if t.kind == .Camera && w[i] == "lens" && i + 1 < w.len() {
+            v[7] = deg(fov_of_lens(number(w[i + 1]) ?? 35.0))
+            i += 2
+            continue
+        }
+        let e = EASE_NAMES.to_vec().index_of(w[i]) ?? 99
+        if e < 99 {
+            ease = EASES[e]
+            i += 1
+            if ease == .Bezier {
+                let need = width * 2
+                let h: Vec<f32> = []
+                while i < w.len() && h.len() < need {
+                    let .Some(x) = number(w[i]) else { break }
+                    h.push(x)
+                    i += 1
+                }
+                if h.len() < need { return "bezier needs ${need} slopes: ${width} leaving this key and ${width} reaching the next" }
+                let (a, b) = (1.0f32 / 3.0, 1.0f32 / 3.0)
+                if i + 2 < w.len() && w[i] == "weight" {
+                    a = std.f32.clamp(number(w[i + 1]) ?? a, 0.0, 1.0)
+                    b = std.f32.clamp(number(w[i + 2]) ?? b, 0.0, 1.0)
+                    i += 3
+                }
+                h.push(a)
+                h.push(b)
+                if t.handles.len() == 0 { t.handles = Vec.filled(n * (width * 2 + 2), 0.0f32) }
+                for x in h { t.handles.push(x) }
+            }
+            continue
+        }
+        let p = part_names(parts).index_of(w[i]) ?? 99
+        if p == 99 {
+            let known = part_names(parts)
+            for x in EASE_NAMES { known.push(x.clone()) }
+            return "'${w[i]}' does not belong here${nearest(w[i], known)}; use: ${std.text.join(known, ", ")}"
+        }
+        let first = (number(parts[p * 3 + 1]) ?? 0.0).to_u64()
+        let count = (number(parts[p * 3 + 2]) ?? 1.0).to_u64()
+        let got: u64 = 0
+        i += 1
+        while i < w.len() && got < count {
+            let .Some(x) = number(w[i]) else { break }
+            v[first + got] = x
+            got += 1
+            i += 1
+        }
+        // A single turn is a heading.
+        if got < count && !(parts[p * 3] == "turn" && got == 1) { return "'${parts[p * 3]}' needs ${count} numbers" }
+    }
+    if parts.len() == 0 && c < (if t.kind == .Color { 3u64 } else { 1u64 }) { return "this key needs its value after the time" }
+    if t.kind == .Camera && v[7] <= 0.0 { return "fov must be more than 0 degrees" }
+    t.times.push(at)
+    for x in v { t.values.push(x) }
+    t.eases.push(ease)
+    if t.handles.len() == n * (width * 2 + 2) && n > 0 { for _i in 0..width * 2 + 2 { t.handles.push(0.0) } }
+    ""
+}
+fn read_cue(mut l: Line, at: f32, w: [str]) -> str {
+    if w.len() < 2 { return "this cue needs a name or a quoted text after the time" }
+    let n = l.cues.len()
+    if n > 0 && at < l.cues[n - 1].at { return "this cue at ${short(at)} s must not come before the one at ${short(l.cues[n - 1].at)} s" }
+    let quoted = w[1].starts_with("\"")
+    let c = Cue { at, text: if quoted { w[1][1..w[1].len()].clone() } else { w[1].clone() }, quoted }
+    if l.kind == .Say && !quoted { return "a subtitle goes in quotes" }
+    let i: u64 = 2
+    while i < w.len() {
+        if w[i] == "loop" {
+            c.loops = true
+            i += 1
+            continue
+        }
+        let k = ["for", "blend", "rate", "from", "gain"].to_vec().index_of(w[i]) ?? 99
+        if k == 99 { return "'${w[i]}' does not belong here; use: for SECONDS, blend SECONDS, rate, from, gain, loop${if quoted { "" } else { " (texts of several words go in quotes)" }}" }
+        let .Some(v) = number(if i + 1 < w.len() { w[i + 1].clone() } else { "" }) else { return "'${w[i]}' needs a number after it" }
+        if k == 0 { c.seconds = v } else if k == 1 { c.blend = v } else if k == 2 { c.rate = v } else if k == 3 { c.from = v } else { c.gain = v }
+        i += 2
+    }
+    if c.rate <= 0.0 || c.seconds < 0.0 || c.blend < 0.0 { return "rate must be more than 0, and times not negative" }
+    l.cues.push(c)
+    ""
+}
+/// Reads the shots and checks names and nesting. Call it after building or changing a script by hand. Empty when all is well.
+pub fn Script.settle(mut s: Script, actors: [Subject]) -> str {
+    for q in 0..s.sequences.len() {
+        s.sequences[q].shots.clear()
+        for l in 0..s.sequences[q].lines.len() {
+            let line = s.sequences[q].lines[l].clone()
+            let here = s.sequences[q].name.clone()
+            for i in 0..line.cues.len() {
+                let c = line.cues[i].clone()
+                if line.kind == .Clip && s.find(c.text) < 0 { return "sequence ${here}: there is no sequence '${c.text}' to play as a clip" }
+                if line.kind != .Shot { continue }
+                if !c.quoted {
+                    if s.sequences[q].tracks.find_index({ t => t.kind == .Camera && t.name == c.text }) is .None { return "sequence ${here}: there is no camera '${c.text}'; add 'camera ${c.text}' or put a shot in quotes" }
+                    continue
+                }
+                match Shot.describe(c.text, actors) {
+                    .Err(e) => return "sequence ${here}, shot at ${short(c.at)} s: ${e}"
+                    .Ok(x) => {
+                        let end = line.end(i, s.sequences[q].seconds) + (if i + 1 < line.cues.len() { line.cues[i + 1].blend } else { 0.0 })
+                        for t in s.sequences[q].tracks { if t.kind == .Bars { x.bars = std.f32.clamp(t.sample(c.at, 0), 0.0, 0.4) } }
+                        x.last(std.f32.max(end - c.at, 0.05) * c.rate)
+                        s.sequences[q].lines[l].cues[i].shot = s.sequences[q].shots.len().to_i32()
+                        s.sequences[q].shots.push(x)
+                    }
+                }
+            }
+        }
+        if s.reaches(q, q, 0) { return "sequence ${s.sequences[q].name} plays itself through its clips; break the circle" }
+    }
+    ""
+}
+fn Script.reaches(s: Script, from: u64, goal: u64, depth: u32) -> bool {
+    if depth > 7 { return true }
+    for l in s.sequences[from].lines {
+        if l.kind != .Clip { continue }
+        for c in l.cues {
+            let n = s.find(c.text)
+            if n >= 0 && (n.to_u64() == goal || s.reaches(n.to_u64(), goal, depth + 1)) { return true }
+        }
+    }
+    false
+}
+fn push_numbers(mut out: str, v: [f32]) { for x in v { out.push(" ${short(x)}") } }
+/// The text that `parse` reads back.
+pub fn Script.text(s: Script) -> str {
+    let out: str = ""
+    for q in s.sequences {
+        out.push("sequence ${q.name} ${short(q.seconds)}\n")
+        for t in q.tracks {
+            let w = t.width()
+            out.push(TRACK_NAMES[TRACK_KINDS.to_vec().index_of(t.kind) ?? 0])
+            if t.name != "" { out.push(" ${t.name}") }
+            if t.ahead { out.push(" ahead") }
+            if t.grounded { out.push(" ground") }
+            if t.watch != "" { out.push(" watch ${t.watch}") }
+            out.push("\n")
+            let parts = parts_of(t.kind)
+            for i in 0..t.times.len() {
+                out.push("  ${short(t.times[i])}")
+                let v = t.values.view_of()[i * w..i * w + w]
+                if parts.len() == 0 { push_numbers(mut out, v) }
+                for p in 0..parts.len() / 3 {
+                    let a = (number(parts[p * 3 + 1]) ?? 0.0).to_u64()
+                    let n = (number(parts[p * 3 + 2]) ?? 1.0).to_u64()
+                    // What stays the same is left out.
+                    let same = true
+                    for c in a..a + n { if v[c] != (if i > 0 { t.values[(i - 1) * w + c] } else { rest_of(t.kind)[c] }) { same = false } }
+                    if same { continue }
+                    out.push(" ${parts[p * 3]}")
+                    push_numbers(mut out, v[a..a + n])
+                }
+                out.push(" ${EASE_NAMES[EASES.to_vec().index_of(t.eases[i]) ?? 0]}")
+                if t.eases[i] == .Bezier {
+                    let h = i * (w * 2 + 2)
+                    push_numbers(mut out, t.handles.view_of()[h..h + w * 2])
+                    out.push(" weight ${num(t.handles[h + w * 2], 6)} ${num(t.handles[h + w * 2 + 1], 6)}")
+                }
+                out.push("\n")
+            }
+        }
+        for l in q.lines {
+            out.push(CUE_NAMES[CUE_KINDS.to_vec().index_of(l.kind) ?? 0])
+            if l.name != "" { out.push(" ${l.name}") }
+            out.push("\n")
+            for c in l.cues {
+                out.push("  ${short(c.at)} ")
+                out.push(if c.quoted { "\"${c.text}\"" } else { c.text.clone() })
+                if c.seconds != 0.0 { out.push(" for ${short(c.seconds)}") }
+                if c.blend != 0.0 { out.push(" blend ${short(c.blend)}") }
+                if c.rate != 1.0 { out.push(" rate ${short(c.rate)}") }
+                if c.from != 0.0 { out.push(" from ${short(c.from)}") }
+                if c.gain != 1.0 { out.push(" gain ${short(c.gain)}") }
+                if c.loops { out.push(" loop") }
+                out.push("\n")
+            }
+        }
+    }
+    out
+}

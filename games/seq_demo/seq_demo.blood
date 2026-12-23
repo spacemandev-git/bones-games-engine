@@ -1,0 +1,289 @@
+/// A 20-second film told in film words, and every camera rig to try.
+///
+/// Keys: 1 plays the film, 2 to 0, - and = pick a rig, Tab goes to the next. WASD walks or drives, arrows or the
+/// mouse with the button down look, the wheel zooms, Space jumps, E shakes the camera, Q kicks the lens.
+/// Settings: BONES_RIG=orbit, BONES_TIME=8 (hold the film there), BONES_VIDEO=out.avi, BONES_SHEET=out.png, BONES_FRAMES_DIR=dir/,
+/// BONES_SUB=8, BONES_FPS=24, BONES_COMPARE=1 (two timings side by side), BONES_CRITIC=1 (print the critic's report and stop).
+namespace seq_demo
+
+const FILM: str = """
+sequence homecoming 20
+shot
+  0    "wide shot of the palace from the left, slightly high angle, slow crane down"
+  4.2  "medium tracking shot of the hero from the right, steadicam, shallow focus"
+  8    "wide low angle tracking shot of the hero with the palace in the background"
+  11.4 "over the hero's shoulder at the queen, slightly low angle, slow push in"
+  14.2 "close-up of the queen, slightly low angle, slow dolly in, f2.8"
+  16.6 "extreme wide shot of the hero and the queen with the palace in the background, low angle, slow crane up"
+move hero ahead ground
+  0  at 4.9 0 41 linear
+  4  at 4.6 0 35.5 linear
+  8  at 2.6 0 30.4 linear
+  11.4 at 0.1 0 25.9 smooth
+  12.6 at 0.4 0 24.6
+move queen ground
+  0 at 2.2 0 21.8 turn 146
+anim queen
+  0 idle
+  12.6 bow for 2.2
+bars
+  0 0.115
+fade
+  0 1 black flat
+  1.4 0 linear
+  18.6 0 flat
+  20 1
+float sun
+  0 13 linear
+  20 9
+say
+  1.2 "Seven winters on the road." for 2.6
+  9   "The lamps were lit." for 2
+  14.6 "You are late, sister." for 1.9
+sound
+  0.2 wind for 19 gain 0.4
+  14.6 queen_line
+event
+  12.6 queen_bows
+"""
+const TIMING_A: str = "over the hero's shoulder at the queen, slightly low angle, slow push in"
+const TIMING_B: str = "over the hero's shoulder at the queen, slightly low angle, hold for 1 second, then push in fast"
+
+pub struct Game {
+    app: app.App
+    frame: gfx.Frame
+    batch: gfx.Batch
+    overlay: seq.Overlay
+    scene: Scene
+    script: seq.Script
+    other: seq.Script
+    actors: Vec<seq.Subject>
+    player: seq.Player = seq.Player { loops: true }
+    rig: seq.Rig
+    mode: u32 = 0
+    held: f32 = -1.0
+    /// The rig before this one, still running while the picture blends from it.
+    last: seq.Rig
+    slot: u32 = 0
+    cross: seq.Switcher = seq.Switcher { seconds: 0.9 }
+    pos: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    vel: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    yaw: f32 = 0.0
+    step: f32 = 0.0
+    grounded: bool = true
+    tape: Vec<seq.Recorder> = []
+    cpu_ns: u64 = 0
+    ticks: u64 = 0
+}
+const RIGS: [str; 11] = ["orbit", "shoulder", "chase", "first", "top distance 13", "iso distance 32", "side", "fly y 9 z 42", "fixed x -9 y 6 z 30", "group", "watch"]
+const RIG_KEYS: [str; 11] = ["2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "="]
+const RIG_NOTES: [str; 11] = ["Orbit: third person", "Over the shoulder", "Chase: drive the skiff", "First person", "Top down", "Isometric", "Side scroller", "Free flight", "Security camera", "Two targets", "Spectator"]
+
+fn env_number(name: str, or: f32) -> f32 needs { rhi.Plat } { if app.env(name) is .Some(s) { (std.num.parse_f64(s) ?? or.to_f64()).to_f32() } else { or } }
+pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
+    let a = app.App.open("Bones: cameras and film", 1280, 720)
+    let f = gfx.Frame.new()
+    let b = gfx.Batch.new(f)
+    let scene = Scene.new(mut b)
+    let actors: Vec<seq.Subject> = [seq.Subject { name: "hero", size: v3(0.56, 1.72, 0.46) }, seq.Subject { name: "queen", size: v3(0.60, 1.74, 0.55) }, seq.Subject { name: "palace", pos: v3(0.0, land(0.0, PALACE_Z), PALACE_Z), yaw: std.f32.PI, size: v3(58.0, 30.0, 30.0) }]
+    let script = read_film(FILM, actors)
+    let g = Game { app: a, frame: f, batch: b, overlay: seq.Overlay.new(), scene, script, other: read_film(FILM.replace(TIMING_A, TIMING_B), actors), actors, rig: seq.Rig.new(seq.RigDesc {}), last: seq.Rig.new(seq.RigDesc {}) }
+    g.held = env_number("BONES_TIME", -1.0)
+    if app.env("BONES_RIG") is .Some(name) { for i in 0..RIGS.len() { if RIGS[i].starts_with(name) { g.pick(i.to_u32() + 1) } } }
+    if app.env("BONES_CRITIC") is .Some(_) {
+        g.report()
+        g.app.quit = true
+    }
+    let film = seq.FilmDesc { seconds: env_number("BONES_SECONDS", 20.0), from: env_number("BONES_FROM", 0.0), fps: env_number("BONES_FPS", 24.0), subframes: env_number("BONES_SUB", 1.0).to_u32(), video: app.env("BONES_VIDEO") ?? "", sheet: app.env("BONES_SHEET") ?? "", frames: app.env("BONES_FRAMES_DIR") ?? "", sheet_every: env_number("BONES_EVERY", 1.0) }
+    if app.env("BONES_COMPARE") is .Some(_) { film.sides = ["A: steady push", "B: hold, then fast push"] }
+    if film.video != "" || film.sheet != "" || film.frames != "" { g.tape.push(seq.Recorder.new(move film)) }
+    g
+}
+fn read_film(text: str, actors: [seq.Subject]) -> seq.Script needs { rhi.Plat } {
+    match seq.Script.parse(text, actors) {
+        .Ok(s) => s
+        .Err(e) => {
+            app.log("film: ${e}")
+            seq.Script {}
+        }
+    }
+}
+fn Game.pick(mut g: Game, mode: u32) {
+    let playing = g.mode == 0
+    g.mode = mode
+    g.player = seq.Player { loops: true }
+    if mode == 0 { return }
+    if seq.RigDesc.parse(RIGS[mode.to_u64() - 1]) is .Ok(d) {
+        // Free flight takes off from wherever the camera is.
+        if d.kind == .Fly && !playing { d = seq.RigDesc { pos: g.rig.view.eye, yaw: g.rig.heading(), ..d } }
+        g.last = g.rig
+        g.rig = seq.Rig.new(d)
+    }
+    g.slot = 1 - g.slot
+    g.cross.want_in(g.slot, 0, if playing { 0.0 } else { 0.9 })
+    if !playing { return }
+    let at = v3(path_x(27.0), 0.0, 27.0)
+    g.pos = v3(at.x, g.scene.world.ground.height(at.x, at.z), at.z)
+    g.vel = math.Vec3.ZERO
+    g.yaw = 0.0
+}
+/// Prints what the critic, the visibility report and the advice say about the film.
+fn Game.report(g: Game) needs { rhi.Plat } {
+    let w = g.scene.world
+    let t0 = std.perf.now_ns()
+    let t = g.script.take(0, g.actors, 24.0, 16.0 / 9.0, { x, z => w.ground.height(x, z) })
+    let t1 = std.perf.now_ns()
+    let notes = t.critique(seq.Rules {}, { a, b, c => w.cast(a, b, c) }, { x, z => w.ground.height(x, z) })
+    let t2 = std.perf.now_ns()
+    for s in g.script.sequences[0].shots { app.log(s.plan()) }
+    app.log(seq.report(notes))
+    app.log(t.visibility({ a, b, c => w.cast(a, b, c) }))
+    app.log(t.ask("can we see the palace when the hero stops?", { a, b, c => w.cast(a, b, c) }))
+    app.log("take of ${t.views.len()} samples ${(t1 - t0) / 1000} us, critic ${(t2 - t1) / 1000} us")
+    app.log(seq.compare(t.only(3), g.other.take(0, g.actors, 24.0, 16.0 / 9.0, { x, z => w.ground.height(x, z) }).only(3), "steady push", "hold, then fast push"))
+    if notes.len() > 0 { app.log(g.script.advise(0, g.actors, 16.0 / 9.0, { a, b, c => w.cast(a, b, c) }, { x, z => w.ground.height(x, z) })) }
+}
+
+fn Game.walk(mut g: Game, dt: f32) {
+    let i = g.app.input
+    let go = v3(i.axis(app.KEY_A, app.KEY_D), 0.0, i.axis(app.KEY_W, app.KEY_S))
+    let drive = g.mode == 3
+    if g.mode == 8 { go = math.Vec3.ZERO }
+    let want = if drive {
+        g.yaw -= go.x * dt * 1.5 * std.f32.clamp(g.vel.length() / 6.0, 0.0, 1.0)
+        seq.heading(g.yaw, 0.0).scale(-go.z * 22.0)
+    } else { math.Mat4.from_rotation_y(g.rig.heading()).transform_vector3(go.normalize_or_zero()).scale(if i.held(app.KEY_LSHIFT) { 4.6 } else { 1.6 }) }
+    let k = 1.0 - (-(dt * (if drive { 1.2 } else { 9.0 }))).exp()
+    g.vel = v3(g.vel.x + (want.x - g.vel.x) * k, g.vel.y - 12.0 * dt, g.vel.z + (want.z - g.vel.z) * k)
+    if g.grounded && i.hit(app.KEY_SPACE) && !drive { g.vel.y = 4.6 }
+    let flat = v3(g.vel.x, 0.0, g.vel.z)
+    if flat.length() > 0.05 {
+        let n = flat.normalize_or_zero()
+        // Walls stop, the rest slides.
+        if g.scene.world.cast(g.pos.add(v3(0.0, 0.9, 0.0)), n, 0.4 + flat.length() * dt) is .Some(h) { if h.id != 0xffffffff {
+            let into = std.f32.min(g.vel.dot(h.nrm), 0.0)
+            g.vel = g.vel.sub(h.nrm.scale(into))
+        } }
+        if !drive { g.yaw += seq.wrap(seq.yaw_of(flat) - g.yaw) * (1.0 - (-(dt * 9.0)).exp()) }
+    }
+    g.pos = g.pos.add(g.vel.scale(dt))
+    let floor = g.scene.world.ground.height(g.pos.x, g.pos.z)
+    g.grounded = g.pos.y <= floor + 0.03 && g.vel.y <= 0.5
+    if g.pos.y < floor || g.grounded {
+        g.pos.y = floor
+        g.vel.y = 0.0
+    }
+    g.step += flat.length() * dt / 1.45
+}
+
+/// Draws a frame, up to showing it. False once the game should close.
+fn Game.draw(mut g: Game) -> bool needs { rhi.Host, rhi.Plat } {
+    if !g.app.begin() { return false }
+    let t0 = std.perf.now_ns()
+    let dt = g.app.dt
+    let film = g.tape.len() > 0
+    if g.app.input.hit(app.KEY_TAB) { g.pick((g.mode + 1) % 12) }
+    for k in 0..10u32 { if g.app.input.hit(app.KEY_1 + k) { g.pick(k) } }
+    if g.app.input.hit(45) { g.pick(10) }
+    if g.app.input.hit(46) { g.pick(11) }
+    let say_note: str = ""
+    let m = seq.Moment {}
+    let cam = gfx.Camera {}
+    if g.mode == 0 {
+        let at = if film { g.script.sequences[0].within_shot(g.tape[0].start(), g.tape[0].time()) } else if g.held >= 0.0 { g.held } else {
+            let _ = g.player.tick(g.script, dt)
+            g.player.time
+        }
+        let w = g.scene.world
+        m = if film && g.tape[0].side == 1 { g.other.at(0, at, g.actors, { x, z => w.ground.height(x, z) }) } else { g.script.at(0, at, g.actors, { x, z => w.ground.height(x, z) }) }
+        cam = if film { g.tape[0].camera(m.view) } else { m.view.camera() }
+        if film { g.tape[0].caption = "shot ${m.shot + 1}" }
+    } else {
+        g.walk(dt)
+        let i = g.app.input
+        let look = if i.button[1] || i.button[3] { (i.mouse_dx * 0.004, -(i.mouse_dy * 0.004)) } else { (i.axis(app.KEY_LEFT, app.KEY_RIGHT) * dt * 1.8, i.axis(app.KEY_DOWN, app.KEY_UP) * dt * 1.2) }
+        if i.hit(app.KEY_E) { g.rig.shake.add(0.6) }
+        if i.hit(app.KEY_Q) { g.rig.kick(0.25) }
+        let hero = seq.Subject { name: "hero", pos: g.pos, yaw: g.yaw, size: v3(0.56, 1.72, 0.46), vel: g.vel, grounded: g.grounded }
+        let queen = seq.Subject { name: "queen", pos: v3(2.2, g.scene.world.ground.height(2.2, 21.8), 21.8), yaw: seq.rad(146.0), size: v3(0.6, 1.74, 0.55) }
+        let w = g.scene.world
+        let input = seq.RigInput { look_x: look.0, look_y: look.1, zoom: i.wheel, fly: v3(i.axis(app.KEY_A, app.KEY_D), 0.0, i.axis(app.KEY_W, app.KEY_S)) }
+        let to = g.rig.tick([hero.clone(), queen.clone()], input, dt, { a, b, c => w.cast(a, b, c) })
+        let old = g.last.tick([hero.clone(), queen.clone()], input, dt, { a, b, c => w.cast(a, b, c) })
+        let v = g.cross.tick(if g.slot == 0 { [to, old] } else { [old, to] }, dt)
+        m.subjects = [hero, queen]
+        m.view = v
+        cam = v.camera()
+        say_note = "${RIG_NOTES[g.mode.to_u64() - 1]}    key ${RIG_KEYS[g.mode.to_u64() - 1]}"
+    }
+    let v = m.view
+    g.batch.clear()
+    for k in 0..g.scene.items.len() { g.batch.push(g.scene.items[k].0, g.scene.items[k].1) }
+    g.people(m)
+    g.batch.upload()
+    let high = seq.rad(m.float("sun", 13.0))
+    let time = if film { g.tape[0].time().to_f64() } else { g.app.time }
+    let env = gfx.Environment { sun_dir: v3(0.62 * high.cos(), high.sin(), 0.75 * high.cos()), sun_color: v3(7.4, 4.9, 2.9), zenith: v3(0.12, 0.24, 0.52), horizon: v3(0.66, 0.50, 0.42), ground: v3(0.11, 0.10, 0.08), fog_density: 0.0017, fog_falloff: 0.022, exposure: 1.0, shadow_distance: std.f32.clamp(v.focus * 9.0, 60.0, 260.0) }
+    let lights = [gfx.Light { pos: p, color: v3(9.0, 4.6, 1.6).scale(1.0 + seq.noise(p.x.to_bits(), time.to_f32() * 3.0) * 0.12), range: 7.0 } for p in g.scene.lamps]
+    g.cpu_ns += std.perf.now_ns() - t0
+    g.ticks += 1
+    g.frame.begin(g.app.w, g.app.h, time, cam, env, lights)
+    let c = rhi.Cmd.new()
+    for k in 0..gfx.CASCADES {
+        g.frame.begin_shadow(mut c, k)
+        g.batch.cast(mut c)
+        c.end()
+    }
+    g.frame.begin_opaque(mut c)
+    g.batch.draw(mut c)
+    c.end()
+    g.frame.begin_late(mut c)
+    c.end()
+    g.frame.finish(mut c)
+    let (w, h) = (g.app.w, g.app.h)
+    g.overlay.draw(mut c, w, h, m, say_note)
+    let _ = c.submit()
+    true
+}
+/// Native only: the browser has no files to write, and no `BONES_VIDEO`.
+fn Game.record(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    if g.tape.len() == 0 { return }
+    let (w, h) = (g.app.w, g.app.h)
+    g.tape[0].capture(w, h)
+    if g.tape[0].done {
+        app.log("film written; ${num2(g.tape[0].cpu_ms / g.ticks.to_f64())} ms of CPU per subframe to read back, average and encode")
+        g.app.quit = true
+    }
+}
+fn num2(x: f64) -> str { seq.num(x.to_f32(), 2) }
+fn Game.people(mut g: Game, m: seq.Moment) {
+    let t = m.time
+    let (hero, queen) = (m.subjects[0].clone(), m.subjects[1].clone())
+    let speed = v3(hero.vel.x, 0.0, hero.vel.z).length()
+    let bow: f32 = 0.0
+    for p in m.playing { if p.text == "bow" { bow = (std.f32.clamp(p.time / 2.2, 0.0, 1.0) * std.f32.PI).sin() } }
+    let free = g.mode > 0
+    if g.mode == 3 { g.batch.push(g.scene.skiff, math.Mat4.from_translation(hero.pos.add(v3(0.0, 0.25, 0.0))).mul(math.Mat4.from_quat(seq.turn(hero.yaw, 0.0, 0.0)))) } else if g.mode != 4 { g.scene.hero.push(mut g.batch, Pose { pos: hero.pos, yaw: hero.yaw, phase: if free { g.step } else { (41.0 - hero.pos.z) * 1.04 / 1.45 }, gait: std.f32.clamp(speed / 1.2, 0.0, 1.2), breath: (t * 1.9).sin() }) }
+    let to = hero.pos.sub(queen.pos)
+    g.scene.queen.push(mut g.batch, Pose { pos: queen.pos, yaw: queen.yaw, bow: bow * 0.6, look: std.f32.clamp(seq.wrap(seq.yaw_of(to) - queen.yaw), -0.8, 0.8), breath: (t * 1.7 + 1.0).sin() })
+}
+pub fn main() -> u8 {
+    provide { rhi.Host, rhi.Plat } {
+        let g = init()
+        while !g.app.quit {
+            if !g.draw() { continue }
+            g.record()
+            g.app.end()
+        }
+        if g.ticks > 0 { app.log("gpu ms: opaque ${rhi.timing(1)} late ${rhi.timing(2)} post ${rhi.timing(3)}; cpu ms per frame ${num2(g.cpu_ns.to_f64() / g.ticks.to_f64() / 1000000.0)}") }
+        0
+    }
+}
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat } { std.hot.box_new(init()) } }
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { rhi.Host, rhi.Plat } {
+        let g: Game = std.hot.box_take(h)
+        if g.draw() { g.app.end() }
+        std.hot.box_put(h, move g)
+    }
+}
