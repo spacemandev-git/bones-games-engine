@@ -11,6 +11,7 @@ import { load, save, shrink, compare, sheet, suspicious } from './png.mjs'
 import { playtest } from './playtest.mjs'
 import { MAKE } from './make.mjs'
 import { LIBRARY } from './library.mjs'
+import { GRAFT } from './graft.mjs'
 import { preflight } from './preflight.mjs'
 import { guide } from './guide.mjs'
 import { digest, report, trace, regressions, saveBaseline } from './profile.mjs'
@@ -174,7 +175,7 @@ export const OPS = {
       const { exe } = await target(ctx, a.game, false), { web } = a.web ? await target(ctx, a.game, true) : {}, r = await playtest(ctx, a.game, { exe, web, draw: a.draw, env, strategy: a.strategy, seconds: range(a.seconds ?? 60, 5, 600, 'seconds'), spike: a.spike, script: a.script !== undefined ? readText(a.script) : a.play }); return { ok: r.ok, text: r.text, images: r.images.slice(0, 6) }
     }
   },
-  ...MAKE, ...LIBRARY,
+  ...MAKE, ...LIBRARY, ...GRAFT,
   ...preflight({ session, target, complaints, shotFile }),
   guide
 }
