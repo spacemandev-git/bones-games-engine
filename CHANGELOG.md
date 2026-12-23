@@ -13,7 +13,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Plants for close 4K pictures, off by default: `ForestDesc.picture`, `TurfDesc.floor`, `GrassDesc.fine`, `bark_pictures` and `fallen_leaf`.
 - `terrain.ViewDesc.fine`: snow drifts, glitter and cracked rock close to the lens. Off by default.
 - `water.WaterDesc.shore_detail` draws a beach down to bubbles and wet ripples, `fine_drops` in `fluid` drops that fill the picture. Off by default.
-- `kit`: games can be played on a touch screen to the end. A pause button and a button for every `bind` appear once a finger is used; before, only the first control could be reached, the menu not at all, and turning the camera also jumped. `KitDesc.touch_controls: false` leaves only the pause button, for games played by pointing.
+- `kit`: games can be played on a touch screen to the end: a pause button and one for every `bind` appear once a finger is used (`KitDesc.touch_controls: false` leaves only the pause button). A game pauses when the player goes to another window, unless `KitDesc.pause_away` is false.
 - `ui`: `touch_word`, a touch button with words inside, and `Ui.grabbed`, the fingers that hold something of the interface.
 - `logic`: `Actions.hold` lets a button on the screen press an action, and `Actions.taken` keeps the fingers on such buttons (`Ui.grabbed`) away from the touch sticks.
 - The game `games/flight`: fly a small plane and a helicopter from a mountain airfield. Mail drops, a canyon run, a rescue above the clouds, short strips, and a formation race for two over the network. It uses 21 engine packages at once.
@@ -26,8 +26,10 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `foliage`: `ForestDesc.shade` lowers the detail of tree shadows alone; 0.4 is hard to tell from 1 and costs about half.
 - `foliage`: `Forest.refine` changes both kinds of detail while the game runs, for quality settings that act at once.
 - `tools/bones playtest` drives: it holds the throttle and steers after a marker that keeps ahead of a vehicle.
+- `anim.Walker.steady()`: where a walker is, without the bumps of the ground. Let a camera follow this instead of `at`, or it shakes on rough ground and stairs.
 - Threads in the browser: `par.chunks` runs on up to four threads there, with no change to your game and with the same bits. Build again with `tools/build-web.sh` or `tools/pack.sh` and publish the whole folder: it holds a second game file and `isolate.js`. A static host needs no settings, and threads start with a player's second visit; on itch.io switch on "SharedArrayBuffer support". Without them the game runs on one thread as before. [How it works](docs/WEB_THREADS.md).
 - A small game, [Low Tide](games/low_tide/README.md): carry five bells home over the sand before the sea returns. It shows a tide that rises over a beach, wet sand as a surface shader, and a start behind a picture.
+- A check for flicker: faces of one model with different colours in the same plane are found by `model check`, by `bones preflight` and, with `BONES_MODELS=1`, in any running game.
 
   What it gives, in Chromium on an M4 Mac at 960x540:
 
@@ -90,7 +92,6 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `tools/bones playtest` tells what it is doing without a terminal too, and what it has found when it is interrupted.
 
 ### Changed
-- `kit`: a game pauses when the player goes to another window. Set `KitDesc.pause_away: false` for a match that goes on without them. A tap on the right half of a touch screen is no longer the first control; that has a button now.
 - `net` speaks protocol 2: old and new games cannot play together, and an old relay does not fit. Build the relay again, put it up, and give all players the new game.
 - `net`: room codes that the game makes have 16 letters instead of 6, so that nobody can guess them. Make room for them on your screens. Codes you choose yourself still work; under 13 letters the log warns.
 - `tools/relay` allows 32 connections from one address. Behind a proxy start it with `--proxy X-Forwarded-For`, for a school or an event raise `--per-address`.
@@ -110,12 +111,10 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `tools/bones playtest` looks for one goal by random moves for a minute at most, and says when a slow start of the game makes the test long.
 
 ### Fixed
+- `tools/dev.sh`: on Linux the game no longer stays behind when the script is stopped from outside, and a game that finds no window or graphics card ends instead of running unseen.
+- `tools/shot.sh` fails when no picture came out, instead of ending as if all were well.
 - `ui`: a tap shorter than one frame counts, for buttons of the interface and touch buttons alike; the first tap on a phone hits what it aimed at even then.
-- The `coop` starter over the network: "Quit" leaves the match, "Restart" by the host begins another one for both, and whoever is refused by a room reads why and plays on with a bot instead of standing in a frozen garden.
-- Lantern Eve: "Continue" goes on from the evening just saved, not from the one before the program was started; a second evening announces its finished tasks again; "Stay" at the end holds on screens faster than 60 Hz; there is a pause button for fingers, and leaving the window pauses.
-- The Last Lamps: Escape opens the menu, which it never did; on a gamepad B only heaves to; there is a pause button for fingers; the voyage waits while you are in another window; and the key that chose "Resume" casts nothing off.
 - `ui`: the Escape that opens `pause_screen` no longer closes it in the same frame. Games that set their pause from `Ui.back` could not be paused by keyboard at all.
-- Recipes: the pause menu opened and closed again within the same frame at Escape, so it never showed. It opens by Start and by a touch button as well now; take the recipe again if you copied it.
 - Browsers: Escape in a game that has caught the mouse opens its menu at once. The browser kept that key for itself, gave the mouse back, and the game ran on.
 - `ui`: the first tap on a touch screen no longer misses its button; the larger layout for fingers waits until the finger has lifted.
 - `ui`: Enter or gamepad A takes the main item of the title, pause and results screens at once; before, nothing happened until an arrow was pressed. The results screen takes no answer for its first 0.6 s, so the last jump of a game no longer closes it unread.
@@ -129,9 +128,9 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `gfx`: rain leaves soil and turf rough, puddles have ragged edges and stand on level ground only.
 - `terrain`: a moving sun no longer costs one slow frame in eight; far shadows follow it over eight frames.
 - Isles: the underside of a coat no longer flickers, best seen from below while gliding.
-- The Last Lamps (`games/voyage`): the "Next" button of a talk works with a finger and the mouse; before, only the E key went on.
-- `anim`: people walk and run without jitter. Hips and head rise and fall as measured on real walkers, glide over slopes, stairs and rough ground instead of jumping at every step, and planted feet stay put when starting, stopping and turning. No change to your game; every generated walk looks a little different.
-- `cast`: boots no longer poke through long robes and kilts.
+- `anim`: people walk and run without jitter. Hips and head rise and fall as measured on real walkers, glide over slopes, stairs and rough ground instead of jumping at every step, and planted feet stay put when starting, stopping and turning. No change to your game; every generated walk looks a little different. A walk now lasts up to about 2.1 m/s, and from there to 4 m/s people jog with low feet instead of lifting their knees as in a full run. On slopes and stones feet clear the ground by a few centimetres and no more.
+- The Beacons: the keeper, left alone, walks at 1.5 m/s instead of running at 2.4; a gently pushed stick walks, a full one jogs at 3.2.
+- `cast`: boots and thighs no longer poke through robes and kilts.
 - `sky`: with the camera just inside the edge of a cloud, its haze over the land no longer ends in steps and holes.
 - The agent tools (`tools/bones` and its MCP server) refuse a setting that names a file outside your project inside a list too, such as `VFX=fire,../../other/file.vfx`.
 - `net`: a room or watch code typed with letters outside ASCII is refused; it used to stop the game. A match message of one byte cannot stop a guest any more.
@@ -160,6 +159,10 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - The isle: the camera stays out of tree crowns, house corners, market awnings and the washing on the line.
 - The ruins: when only the guardian behind the start still sleeps, the hint says where that one stands.
 - `rays`: things that cast no shadow, such as a lamp's shade with `casts: false`, no longer block the traced sun.
+- `gfx`: corners no longer flash bright for a frame, up to twice a second, when a busy GPU makes the engine change its render scale: the shading in corners is kept over the change.
+- Surfaces that flickered as the camera moved: the kerb and shop fronts of Neon Rain, gables, thresholds and timber of generated houses, and the well of the Isle.
+- `cloth`: sails, tents and leather (`SAIL`, `CANVAS`, `LEATHER`) no longer tremble between their pins.
+- The Ruins: the picture no longer shakes when a pillar, a guardian or the oak stands between the camera and the hero.
 
 ### Faster
 - `foliage`: a dense wood takes about 1 ms less of 20 on an M4 at 1080p: leaves beyond 25 m fill whole pixels, and only leaves within 8 m get the finest light.

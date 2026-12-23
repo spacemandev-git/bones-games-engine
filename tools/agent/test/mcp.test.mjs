@@ -5,7 +5,7 @@ import { spawn } from 'node:child_process'
 import { connect } from 'node:net'
 import { statSync, existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { ROOT, Session, alive, sleep, exec } from '../core.mjs'
+import { ROOT, Session, alive, sleep, exec, lock } from '../core.mjs'
 import { start, Link, Runs, discard, forget } from '../link.mjs'
 import { build } from '../build.mjs'
 import { decode } from '../png.mjs'
@@ -53,8 +53,21 @@ test('a game is built, filmed, driven and closed over the protocol', async () =>
   assert.match((await c.tool('stop', {})).text, /stopped/); for (let i = 0; i < 50 && alive(pid); i++) await sleep(100); assert.ok(!alive(pid)); assert.deepEqual(c.bad, [], 'only protocol on stdout')
 })
 })
+test('a call that waits for the compiler says so at once and keeps saying it', async () => {
+  // This test holds the compiler, as a build of another session does, so the server cannot get past the build.
+  const d = new Client(); await d.init(); const said = () => d.loose.filter(m => m.method === 'notifications/progress' && m.params.progressToken === 'w'), until = async (n, ms) => { for (const t = Date.now(); said().length < n && Date.now() - t < ms;) await sleep(50) }
+  await lock('compiler', async () => {
+    d.ask('tools/call', { name: 'playtest', arguments: { game: 'agent_demo' }, _meta: { progressToken: 'w' } }); const id = d.id; await until(2, 30000)
+    // Cancelled, it leaves the queue and is silent.
+    d.raw(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: id } })); await d.ask('ping'); const n = said().length; await sleep(11000); assert.equal(said().length, n)
+  })
+  assert.ok(said().length >= 2, `${said().length} messages while it waited`); assert.match(said()[0].params.message, /building agent_demo/); assert.match(said()[1].params.message, /waiting for another build/); d.p.stdin.end(); await new Promise(ok => d.p.on('exit', ok))
+})
 test('a cancelled call stops, and a closed server leaves nothing behind', async () => {
-  const d = new Client(); await d.init(); const id = d.id + 1; let answered = false; d.ask('tools/call', { name: 'playtest', arguments: { game: 'agent_demo' }, _meta: { progressToken: 'p' } }).then(() => { answered = true }); for (let i = 0; i < 2400 && !d.loose.some(m => m.method === 'notifications/progress'); i++) await sleep(50) /* builds first */; assert.ok(d.loose.some(m => m.params?.progressToken === 'p'))
+  const d = new Client(); await d.init(); const id = d.id + 1; let answered = false; d.ask('tools/call', { name: 'playtest', arguments: { game: 'agent_demo' }, _meta: { progressToken: 'p' } }).then(() => { answered = true }); 
+  // It builds first, for as long as that takes, but it is never silent for long. Then it plays, and is cancelled there.
+  const said = () => d.loose.filter(m => m.params?.progressToken === 'p').map(m => m.params.message), plays = () => said().some(t => !t.startsWith('building')); for (let n = 0, t = Date.now(); !plays() && Date.now() - t < 30000; await sleep(50)) if (said().length > n) { n = said().length; t = Date.now() }
+  assert.ok(plays(), `the last word: ${said().at(-1)}`)
   d.raw(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: id } })); assert.deepEqual((await d.ask('ping')).result, {})
   const r = await d.tool('run', { game: 'agent_demo' }), pid = +/process (\d+)/.exec(r.text)[1]; assert.ok(alive(pid)); assert.equal(answered, false); d.p.stdin.end(); await new Promise(ok => d.p.on('exit', ok)); assert.ok(await until(() => !alive(pid), 5000)); assert.equal((await exec('pgrep', ['-f', `mcp-${d.p.pid}/`])).out, '')
 })

@@ -41,12 +41,17 @@ const cases = {
     await p.evaluate(() => { window.asked = 0; window.loose = 0; addEventListener('unhandledrejection', () => loose++); document.getElementById('c').requestPointerLock = () => { asked++; return Promise.reject(Error('no press yet')) }; H.bones_plat_capture_mouse(1) })
     const press = async () => { await p.mouse.move(50, 50); await p.mouse.down(); await p.mouse.up() }; await press(); await p.evaluate(() => H.bones_plat_capture_mouse(0)); await press()
     return p.evaluate(async () => { await tick(50); return asked === 2 && loose === 0 || [asked, loose] }) },
+  // Chromium without a window never gives a page the mouse on macOS (WrongDocumentError: it asks the system for an active window). There the test plays that part of the browser.
   'a mouse the browser took back is an Escape, once': async p => {
+    await p.evaluate(() => { const c = document.getElementById('c'), real = c.requestPointerLock.bind(c); let held = null; const tell = e => setTimeout(() => { held = e; document.dispatchEvent(new Event('pointerlockchange')) })
+      c.requestPointerLock = () => real().catch(e => { if (e.name !== 'WrongDocumentError') throw e; Object.defineProperty(document, 'pointerLockElement', { configurable: true, get: () => held }); document.exitPointerLock = () => { if (held) tell(null) }; tell(c) }) })
     const got = () => p.evaluate(async () => { await tick(100); return poll().filter(e => e[0] === 1 && e[1] === 41).length }), locked = on => p.evaluate(on => until(() => !!document.pointerLockElement === on), on)
     await p.evaluate(() => H.bones_plat_capture_mouse(1)); await p.mouse.move(50, 50); await p.mouse.down(); await p.mouse.up(); if (!await locked(true)) return 'the mouse was never caught'
-    await got(); await p.evaluate(() => document.exitPointerLock()); await locked(false); const taken = await got(); await p.keyboard.press('Escape'); const twice = await got()
+    // Some browsers tell the page about the key as well, right after: that is the same Escape. One pressed later is another.
+    await got(); await p.evaluate(() => { const key = t => dispatchEvent(new KeyboardEvent(t, { code: 'Escape', key: 'Escape', bubbles: true, cancelable: true })); document.addEventListener('pointerlockchange', () => { key('keydown'); key('keyup') }, { once: true }); document.exitPointerLock() }); await locked(false); const taken = await got()
+    await p.evaluate(() => tick(400)); await p.keyboard.press('Escape'); const later = await got()
     await p.evaluate(() => tick(1500)); await p.mouse.down(); await p.mouse.up(); if (!await locked(true)) return 'the mouse was not caught again'
-    await p.evaluate(() => { poll(); H.bones_plat_capture_mouse(0) }); await locked(false); const own = await got(); return taken === 1 && twice === 0 && own === 0 || [taken, twice, own].join() },
+    await p.evaluate(() => { poll(); H.bones_plat_capture_mouse(0) }); await locked(false); const own = await got(); return taken === 1 && later === 1 && own === 0 || [taken, later, own].join() },
   'the number pad has keys': async p => { await p.evaluate(() => poll()); await p.keyboard.press('Numpad5'); await p.keyboard.press('Insert'); return p.evaluate(async () => { await tick(50); const e = poll().filter(e => e[0] === 1).join(' '); return e === '1,93 1,73' || e }) },
   'saves come back': async p => p.evaluate(() => H.bones_plat_store_set(...text(0, 'lv.1'), 200, 0) === 0 && H.bones_plat_store_get(0, 4, 300, 10) === 0 && H.bones_plat_store_get(...text(0, 'zz'), 300, 10) === -1),
   // The host takes the canvas's size at the start of a frame, and the browser gives none while a neighbour's page opens its device.
