@@ -1,0 +1,420 @@
+/// Fighting: stances, drawing and stowing, blows, shots and spells for characters that carry a sword, an axe, a bow or a staff.
+///
+///   let f = cast.Fighter.new(actor)?
+///   f.play("draw")?                      // moves of `f.moves()`: draw, sheathe, cut, sweep, leap, block, shoot, cast …
+///   f.tick(act, dt) { x, z => ground }   // instead of `actor.tick`; `f.said` holds the events of the tick: "hit", "loose"
+///
+/// A move is two texts. The first is a recipe of `anim.describe` for hips, back, head and legs. The second is the path of the weapon:
+///
+///   0 ready; 0.2 at 0.26 1.62 -0.02 up 0.35 0.55 -0.75 both; 0.36 at 0.02 1.40 0.56 up -0.05 0.25 0.97; 0.8 ready
+///
+/// Numbers are right, up and forward, of a person whose hips are 0.93 m high; `at` is the hand on the weapon, `up` where blade, shaft or
+/// bow point. `ready` and `rest` are the stances, `home 0.4` on the line on which it is stowed and that far out. What the other hand does:
+/// `one` nothing, `both` below the first, `mouth` at the scabbard, `pommel` on a stowed hilt, `nock` at the string, `quiver`. `free`
+/// leaves the arms to the recipe, `draw 1` pulls the string.
+namespace cast
+
+/// What a character fights with.
+@derive(Copy, Eq) pub enum Kit { Sword, Axe, Bow, Staff }
+@derive(Copy) struct Point { t: f32, hold: Hold }
+struct Track { points: Vec<Point> = [] }
+struct Trick { name: str, body: anim.Anim, path: Track }
+
+fn figure(w: [str], i: u64, at: str) -> f32 fails { Bad } {
+    if i >= w.len() { fail Bad { why: "path \"${at}\": a number is missing at the end" } }
+    (std.num.parse_f64(w[i]) catch { std.Malformed { .. } => { fail Bad { why: "path \"${at}\": \"${w[i]}\" should be a number" } } }).to_f32()
+}
+fn Track.parse(text: str, rest: Hold, ready: Hold) -> Track fails { Bad } {
+    let out = Track {}
+    let h = rest
+    for line in text.replace("\n", ";").split(";") {
+        let w = [x.clone() for x in line.trim().split(" ") if !x.is_empty()]
+        if w.is_empty() || w[0].starts_with("#") { continue }
+        let t = figure(w, 0, line)?
+        h.was = h.now
+        let i: u64 = 1
+        while i < w.len() {
+            let x = w[i]
+            i += 1
+            if x == "ready" || x == "rest" {
+                let was = h.now
+                h = if x == "ready" { ready } else { rest }
+                h.was = was
+            } else if x == "at" || x == "up" {
+                let v = v3(figure(w, i, line)?, figure(w, i + 1, line)?, -figure(w, i + 2, line)?)
+                i += 3
+                if x == "at" {
+                    h.at = v
+                    h.firm = 1.0
+                    h.home = 0.0
+                } else { h.up = v.normalize_or_zero() }
+            } else if x == "home" {
+                h.home = 1.0
+                h.firm = 1.0
+                h.pulled = figure(w, i, line)?
+                i += 1
+            } else if x == "draw" {
+                h.draw = figure(w, i, line)?
+                i += 1
+            } else if x == "free" { h.firm = 0.0 } else if x == "one" { h.now = .Free } else if x == "both" { h.now = .Hilt } else if x == "mouth" { h.now = .Mouth } else if x == "pommel" { h.now = .Pommel } else if x == "nock" { h.now = .Nock } else if x == "quiver" { h.now = .Quiver } else {
+                fail Bad { why: "path \"${line}\": \"$x\" is none of at, up, home, ready, rest, draw, free, one, both, mouth, pommel, nock, quiver" }
+            }
+        }
+        out.points.push(Point { t, hold: h })
+    }
+    if out.points.is_empty() { fail Bad { why: "a path needs at least one point" } }
+    out
+}
+fn Hold.list(h: Hold) -> [f32; 10] { [h.at.x, h.at.y, h.at.z, h.up.x, h.up.y, h.up.z, h.home, h.pulled, h.firm, h.draw] }
+fn Hold.with(h: Hold, v: [f32; 10]) -> Hold { Hold { at: v3(v[0], v[1], v[2]), up: v3(v[3], v[4], v[5]), home: v[6], pulled: v[7], firm: v[8], draw: v[9], ..h } }
+fn Hold.mix(a: Hold, b: Hold, t: f32) -> Hold {
+    let (x, y) = (a.list(), b.list())
+    for i in 0..10u64 { x[i] = anim.lerp(x[i], y[i], t) }
+    // An arm that is let go has no place of its own.
+    let h = b.with(x)
+    if a.firm <= 0.0 && b.firm > 0.0 { return Hold { firm: h.firm, ..b } }
+    if b.firm <= 0.0 && a.firm > 0.0 { return Hold { firm: h.firm, was: b.was, now: b.now, over: b.over, ..a } }
+    h
+}
+/// The slope at a point between two others that never makes a curve swing past them.
+fn bend_of(x: f32, y: f32) -> f32 { if x * y <= 0.0 { 0.0 } else { 2.0 * x * y / (x + y) } }
+/// The hold at `t`, and how long the change it is in takes.
+fn Track.at(w: Track, t: f32) -> (Hold, f32) {
+    let n = w.points.len()
+    let i: u64 = 0
+    while i + 1 < n && w.points[i + 1].t <= t { i += 1 }
+    let (b, c) = (w.points[i], w.points[std.num.min(i + 1, n - 1)])
+    let (a, d) = (w.points[if i > 0 { i - 1 } else { 0 }], w.points[std.num.min(i + 2, n - 1)])
+    if c.t <= b.t { return (c.hold, 0.2) }
+    let h = c.t - b.t
+    // Where the hand takes hold or lets go the curve starts anew.
+    let (p, q) = (if b.hold.firm > 0.0 && c.hold.firm <= 0.0 { b.hold.list() } else { c.hold.list() }, if b.hold.firm <= 0.0 && c.hold.firm > 0.0 { c.hold.list() } else { b.hold.list() })
+    let (o, e) = (a.hold.list(), d.hold.list())
+    let u = anim.sat((t - b.t) / h)
+    let (u2, u3) = (u * u, u * u * u)
+    let v: [f32; 10] = [0.0; 10]
+    for k in 0..10u64 {
+        let (x0, x1) = (if k == 8 { b.hold.firm } else { q[k] }, if k == 8 { c.hold.firm } else { p[k] })
+        let s = (x1 - x0) / h
+        let m0 = if b.t > a.t && k != 8 { bend_of((x0 - o[k]) / (b.t - a.t), s) } else { 0.0 }
+        let m1 = if d.t > c.t && k != 8 { bend_of(s, (e[k] - x1) / (d.t - c.t)) } else { 0.0 }
+        v[k] = x0 * (2.0 * u3 - 3.0 * u2 + 1.0) + m0 * h * (u3 - 2.0 * u2 + u) + x1 * (3.0 * u2 - 2.0 * u3) + m1 * h * (u3 - u2)
+    }
+    (Hold { now: c.hold.now }.with(v), h)
+}
+/// The stances and moves of one kit: name, recipe of the body, path of the weapon. The first two are the stances; a third and fourth
+/// path line tell how the weapon goes along on a walk and on a run.
+const SWORD: [(str, str, str); 9] = [
+    ("rest", "loop; breathe 2; 0 idle hips right 0.05 tilt_l 5 turn_r 10 spine tilt_r 6 turn_l 4 head turn_l 6 foot_l forward 0.12 out 0.07 turn_out 28 foot_r turn_out 12 arm_r out 14 back 4 elbow_r bend 30; 2.2 hips right 0.056 head turn_r 4; 4.4 hold", "0 rest home 0 free pommel")
+    ("ready", "loop; breathe 2; 0 idle hips down 0.10 turn_r 24 lean 4 spine turn_r 6 lean 8 head turn_l 28 nod 2 foot_l forward 0.26 out 0.05 turn_out 8 foot_r back 0.22 out 0.06 turn_out 46 heel_up 6 knees out 8; 1.1 hips down 0.115 right 0.012; 2.2 hold", "0 at 0.10 1.08 0.34 up -0.12 0.66 0.74 both")
+    ("carry", "", "0 at 0.29 0.98 0.12 up 0.02 -0.34 0.94 one; 1 at 0.27 1.30 0.20 up 0.22 0.62 -0.75 one")
+    ("draw", """
+        0 idle hips right 0.04 turn_r 6 foot_l forward 0.12 out 0.07 turn_out 28
+        0.20 hips turn_l 6 down 0.05 lean 6 spine turn_l 26 lean 12 head turn_r 6 nod 16 event take
+        0.40 hips turn_r 10 down 0.07 spine turn_l 4 lean 2 head turn_l 4 nod 0
+        0.58 hips turn_r 24 down 0.05 spine turn_r 14 lean_back 4 head turn_l 26 foot_l forward 0.24 event ring
+        0.95 idle hips down 0.10 turn_r 24 lean 4 spine turn_r 6 lean 8 head turn_l 28 foot_l forward 0.26 out 0.05 turn_out 8 foot_r back 0.22 out 0.06 turn_out 46 heel_up 6 knees out 8
+    """, "0 rest home 0 free pommel; 0.18 home 0 mouth; 0.24 home 0.03; 0.40 home 0.52; 0.52 at 0.24 1.52 0.42 up -0.80 -0.10 0.55 one; 0.64 at 0.32 1.58 0.18 up -0.15 0.98 -0.10; 0.80 at 0.16 1.22 0.36 up -0.02 0.86 0.50 both; 0.95 ready")
+    ("sheathe", """
+        0 idle hips down 0.10 turn_r 24 lean 4 spine turn_r 6 lean 8 head turn_l 28 foot_l forward 0.26 out 0.05 turn_out 8 foot_r back 0.22 out 0.06 turn_out 46 heel_up 6
+        0.40 hips down 0.04 turn_r 6 spine turn_l 12 lean 6 head nod 14 turn_r 4
+        0.80 hips down 0.03 turn_l 4 spine turn_l 24 lean 12 head nod 20 event stow
+        1.25 idle hips right 0.05 tilt_l 5 turn_r 10 spine tilt_r 6 turn_l 4 head turn_l 6 foot_l forward 0.12 out 0.07 turn_out 28 foot_r turn_out 12 arm_r out 14 back 4 elbow_r bend 30
+    """, "0 ready; 0.25 at 0.22 1.42 0.44 up -0.62 0.30 0.70 one; 0.45 home 0.52 mouth; 0.78 home 0.0; 0.90 home 0; 1.15 rest home 0 free pommel")
+    ("cut", """
+        0 idle hips down 0.10 turn_r 24 lean 4 spine turn_r 6 lean 8 head turn_l 28 foot_l forward 0.26 out 0.05 turn_out 8 foot_r back 0.22 out 0.06 turn_out 46 heel_up 6
+        0.18 hips turn_r 34 down 0.06 back 0.03 spine turn_r 20 lean_back 6 head turn_l 46 foot_r heel_up 0
+        0.34 snap hips turn_l 14 down 0.15 forward 0.14 lean 12 spine turn_l 14 lean 16 head turn_l 0 up 6 foot_r forward 0.34 turn_out 14 up 0 heel_up 0 foot_l back 0.20 turn_out 34 heel_up 26 root forward 0.35 event hit
+        0.44 hips turn_l 26 down 0.18 spine turn_l 26 lean 22 head turn_r 18 up 12
+        0.60 hips turn_l 24 down 0.17
+        0.95 root forward 0.60 idle hips down 0.10 turn_r 24 lean 4 spine turn_r 6 lean 8 head turn_l 28 foot_l forward 0.26 out 0.05 turn_out 8 foot_r back 0.22 out 0.06 turn_out 46 heel_up 6
+    """, "0 ready; 0.18 at 0.26 1.58 -0.02 up 0.36 0.62 -0.70 both; 0.27 at 0.18 1.66 0.30 up 0.16 0.96 0.20; 0.34 at 0.04 1.38 0.55 up -0.06 0.20 0.98; 0.41 at -0.14 1.06 0.46 up -0.42 -0.42 0.80; 0.50 at -0.24 0.96 0.30 up -0.80 -0.52 0.28; 0.62 at -0.25 0.96 0.28 up -0.84 -0.48 0.22; 0.95 ready")
+    ("sweep", """
+        0 idle hips down 0.10 turn_r 24 lean 4 spine turn_r 6 lean 8 head turn_l 28 foot_l forward 0.26 out 0.05 turn_out 8 foot_r back 0.22 out 0.06 turn_out 46 heel_up 6
+        0.20 hips turn_l 22 down 0.14 spine turn_l 30 lean 10 head turn_r 40 foot_l turn_out 20
+        0.36 snap hips turn_r 22 down 0.17 forward 0.10 spine turn_r 16 lean 8 head turn_l 24 foot_l forward 0.36 foot_r back 0.30 heel_up 30 root forward 0.25 event hit
+        0.48 hips turn_r 40 down 0.16 spine turn_r 30 lean 4 head turn_l 56
+        0.60 hold
+        0.95 idle hips down 0.10 turn_r 24 lean 4 spine turn_r 6 lean 8 head turn_l 28 foot_l forward 0.26 out 0.05 turn_out 8 foot_r back 0.22 out 0.06 turn_out 46 heel_up 6
+    """, "0 ready; 0.20 at -0.20 1.16 0.26 up -0.66 0.10 -0.74 both; 0.29 at -0.12 1.18 0.50 up -0.96 0.04 0.24 one; 0.36 at 0.10 1.22 0.60 up -0.20 0.02 0.98; 0.43 at 0.36 1.26 0.46 up 0.76 0.10 0.64; 0.53 at 0.52 1.32 0.14 up 0.92 0.30 -0.24; 0.64 at 0.52 1.32 0.10 up 0.88 0.36 -0.30; 0.95 ready")
+    ("leap", """
+        0 idle hips down 0.10 turn_r 24 lean 4 spine turn_r 6 lean 8 head turn_l 28 foot_l forward 0.26 out 0.05 turn_out 8 foot_r back 0.22 out 0.06 turn_out 46 heel_up 6
+        0.20 hips down 0.26 turn_r 20 lean 18 spine lean 14 turn_r 16 head up 14 turn_l 30 foot_r heel_up 20 root forward 0.25
+        0.34 snap hips down 0.0 lean 6 turn_r 12 spine lean_back 4 turn_r 6 head up 0 turn_l 16 foot_l heel_up 40 event leap root forward 0.70
+        0.56 body up 0.52 hips down 0.06 lean_back 4 turn_r 6 spine lean_back 14 turn_r 6 head nod 6 turn_l 10 foot_l up 0.26 forward 0.10 heel_up 30 foot_r up 0.32 back 0.30 heel_up 60 root forward 1.60
+        0.76 body up 0.16 hips lean 12 down 0.06 spine lean 14 turn_l 4 head up 4 turn_l 0 foot_l up 0.04 forward 0.40 heel_up 0 toes_up 8 foot_r up 0.12 back 0.24 heel_up 50 root forward 2.35
+        0.84 snap body up 0 hips down 0.30 lean 20 forward 0.10 turn_l 6 spine lean 22 turn_l 8 head up 22 turn_r 6 foot_l up 0 toes_up 0 forward 0.42 foot_r up 0 back 0.34 heel_up 48 root forward 2.60 event hit
+        0.96 hips down 0.36 spine lean 26
+        1.20 hips down 0.33
+        1.65 idle root forward 2.70 hips down 0.10 turn_r 24 lean 4 spine turn_r 6 lean 8 head turn_l 28 foot_l forward 0.26 out 0.05 turn_out 8 foot_r back 0.22 out 0.06 turn_out 46 heel_up 6
+    """, "0 ready; 0.20 at 0.24 1.12 0.10 up 0.42 0.10 -0.90 both; 0.40 at 0.18 1.62 0.16 up 0.20 0.62 -0.76; 0.60 at 0.06 1.80 0.08 up 0.06 0.30 -0.95; 0.74 at 0.04 1.78 0.34 up 0.02 0.90 0.42; 0.84 at 0.02 1.22 0.58 up 0.0 -0.12 0.99; 0.93 at 0.0 0.98 0.46 up -0.04 -0.44 0.90; 1.20 at 0.0 0.98 0.45 up -0.04 -0.42 0.90; 1.65 ready")
+    ("block", """
+        0 idle hips down 0.10 turn_r 24 lean 4 spine turn_r 6 lean 8 head turn_l 28 foot_l forward 0.26 out 0.05 turn_out 8 foot_r back 0.22 out 0.06 turn_out 46 heel_up 6
+        0.10 snap hips down 0.14 back 0.03 spine lean 4 turn_r 2 head nod 8 shoulders up 8 event block
+        0.20 hips down 0.19 back 0.07 lean 0 spine lean_back 2
+        0.45 hold
+        0.75 idle hips down 0.10 turn_r 24 lean 4 spine turn_r 6 lean 8 head turn_l 28 foot_l forward 0.26 out 0.05 turn_out 8 foot_r back 0.22 out 0.06 turn_out 46 heel_up 6
+    """, "0 ready; 0.10 at 0.24 1.40 0.42 up -0.86 0.50 0.10 both; 0.20 at 0.23 1.36 0.34 up -0.84 0.54 0.06; 0.45 at 0.23 1.37 0.36 up -0.84 0.54 0.06; 0.75 ready")
+]
+const BOW: [(str, str, str); 6] = [
+    ("rest", "loop; breathe 2; 0 idle hips left 0.05 tilt_r 5 turn_l 8 spine tilt_l 6 turn_r 4 head turn_r 6 foot_r forward 0.10 out 0.06 turn_out 26 foot_l turn_out 10 arm_l out 12 elbow_l bend 24 arm_r out 20 back 14 elbow_r bend 74; 2.3 hips left 0.056 head turn_l 5; 4.6 hold", "0 rest home 0 free one")
+    ("ready", "loop; breathe 2; 0 idle hips down 0.06 turn_r 30 spine turn_r 6 lean 5 head turn_l 34 foot_l forward 0.20 out 0.04 turn_out 6 foot_r back 0.18 out 0.05 turn_out 56 arm_r out 16 forward 10 elbow_r bend 46; 1.2 hips down 0.075; 2.4 hold", "0 at -0.24 1.04 0.34 up 0.42 0.88 0.10 one")
+    ("carry", "", "0 at -0.30 0.94 0.12 up 0.20 0.60 0.76 one; 1 at -0.32 1.06 0.22 up 0.16 0.50 0.85 one")
+    ("draw", """
+        0 idle hips left 0.05 turn_l 8 foot_r forward 0.10 out 0.06 turn_out 26
+        0.26 hips turn_l 10 spine turn_l 14 tilt_r 6 head turn_l 18 nod 6 shoulder_l up 10 event take
+        0.55 hips turn_r 16 down 0.04 spine turn_r 6 tilt_r 0 head turn_l 16 nod 0 shoulder_l up 0 foot_l forward 0.20 foot_r forward 0 back 0.10
+        0.85 idle hips down 0.06 turn_r 30 spine turn_r 6 lean 5 head turn_l 34 foot_l forward 0.20 out 0.04 turn_out 6 foot_r back 0.18 out 0.05 turn_out 56 arm_r out 16 forward 10 elbow_r bend 46
+    """, "0 rest home 0 free one; 0.24 at -0.30 1.50 -0.10 up 0.42 0.90 0.05; 0.32 at -0.32 1.54 -0.06 up 0.40 0.90 0.10; 0.55 at -0.38 1.36 0.34 up 0.30 0.95 0.10; 0.85 ready")
+    ("sheathe", """
+        0 idle hips down 0.06 turn_r 30 spine turn_r 6 lean 5 head turn_l 34 foot_l forward 0.20 out 0.04 turn_out 6 foot_r back 0.18 out 0.05 turn_out 56 arm_r out 16 forward 10 elbow_r bend 46
+        0.50 hips turn_l 10 down 0 spine turn_l 14 tilt_r 6 head turn_l 18 nod 6 shoulder_l up 10 foot_l forward 0 foot_r back 0 event stow
+        1.0 idle hips left 0.05 tilt_r 5 turn_l 8 spine tilt_l 6 turn_r 4 head turn_r 6 foot_r forward 0.10 out 0.06 turn_out 26 foot_l turn_out 10 arm_l out 12 elbow_l bend 24 arm_r out 20 back 14 elbow_r bend 74
+    """, "0 ready; 0.25 at -0.38 1.36 0.34 up 0.30 0.95 0.10; 0.48 at -0.30 1.50 -0.10 up 0.42 0.90 0.05; 0.60 at -0.30 1.50 -0.10; 1.0 rest home 0 free one")
+    ("shoot", """
+        0 idle hips down 0.06 turn_r 30 spine turn_r 6 lean 5 head turn_l 34 foot_l forward 0.20 out 0.04 turn_out 6 foot_r back 0.18 out 0.05 turn_out 56 arm_r out 16 forward 10 elbow_r bend 46
+        0.24 hips turn_r 22 spine turn_r 16 tilt_r 8 head turn_l 26 nod 10
+        0.34 hold event fetch
+        0.66 hips turn_r 44 down 0.05 spine turn_r 12 tilt_r 0 lean 4 head turn_l 50 nod 8 event nock
+        0.80 hold
+        1.25 hips turn_r 58 down 0.07 spine turn_r 26 lean_back 2 head turn_l 78 nod 1 foot_l forward 0.26 foot_r back 0.24 turn_out 74 shoulder_r back 12 arm_r out 78 elbow_r bend 130
+        1.62 hold
+        1.66 snap spine turn_r 32 arm_r out 82 back 20 elbow_r bend 96 event loose
+        1.95 hold
+        2.4 idle hips down 0.06 turn_r 30 spine turn_r 6 lean 5 head turn_l 34 foot_l forward 0.20 out 0.04 turn_out 6 foot_r back 0.18 out 0.05 turn_out 56 arm_r out 16 forward 10 elbow_r bend 46
+    """, "0 ready; 0.28 at -0.22 1.10 0.38 up 0.36 0.92 0.05 quiver; 0.36 at -0.22 1.10 0.38; 0.66 at -0.10 1.24 0.52 up 0.24 0.97 0 nock; 0.80 at -0.09 1.28 0.56 up 0.20 0.98 0; 1.25 at -0.04 1.46 0.72 up 0.10 0.99 0 draw 1; 1.62 at -0.04 1.46 0.72 up 0.10 0.99 0 draw 1; 1.65 at -0.04 1.46 0.73 up 0.10 0.99 0 draw 0 one; 1.95 at -0.05 1.44 0.72 up 0.06 0.98 0.16; 2.4 ready")
+]
+const STAFF: [(str, str, str); 5] = [
+    ("rest", "loop; breathe 2; 0 idle hips left 0.045 tilt_r 5 turn_l 4 spine tilt_l 5 turn_r 3 head tilt_r 3 foot_r forward 0.10 out 0.05 turn_out 24 foot_l turn_out 12 arm_l forward 14 out 8 elbow_l bend 60; 2.5 hips left 0.05 head turn_l 6; 5.0 hold", "0 at 0.36 0.99 0.22 up 0.05 0.99 0.04 one")
+    ("ready", "loop; breathe 2; 0 idle hips down 0.08 turn_r 26 spine turn_r 8 lean 6 head turn_l 32 foot_l forward 0.22 out 0.04 turn_out 8 foot_r back 0.18 out 0.05 turn_out 48 heel_up 4; 1.2 hips down 0.09; 2.4 hold", "0 at 0.16 1.14 0.32 up -0.10 0.88 0.46 both")
+    ("carry", "", "0 at 0.36 1.06 0.20 up 0.02 0.98 0.12 one; 1 at 0.36 1.02 0.12 up -0.04 0.30 0.95 one")
+    ("cast", """
+        0 idle hips down 0.08 turn_r 26 spine turn_r 8 lean 6 head turn_l 32 foot_l forward 0.22 out 0.04 turn_out 8 foot_r back 0.18 out 0.05 turn_out 48 heel_up 4
+        0.45 hips down 0.13 turn_r 36 back 0.06 spine turn_r 16 lean 10 head turn_l 44 nod 12 event gather
+        0.85 hips down 0.05 back 0.04 spine lean_back 10 head turn_l 42 up 6
+        1.02 snap hips down 0.12 turn_l 4 forward 0.12 lean 8 spine turn_l 10 lean 8 head turn_l 0 up 2 foot_l forward 0.34 foot_r back 0.26 heel_up 26 event cast
+        1.15 hips forward 0.14
+        1.65 hold
+        2.2 idle hips down 0.08 turn_r 26 spine turn_r 8 lean 6 head turn_l 32 foot_l forward 0.22 out 0.04 turn_out 8 foot_r back 0.18 out 0.05 turn_out 48 heel_up 4
+    """, "0 ready; 0.45 at 0.24 1.00 0.16 up 0.16 0.96 -0.16 both; 0.85 at 0.20 1.40 0.20 up 0.20 0.94 -0.26; 1.02 at 0.06 1.36 0.54 up -0.06 0.70 0.71; 1.15 at 0.05 1.35 0.56 up -0.06 0.66 0.75; 1.65 at 0.05 1.36 0.56 up -0.06 0.68 0.73; 2.2 ready")
+    ("raise", """
+        0 idle hips down 0.08 turn_r 26 spine turn_r 8 lean 6 head turn_l 32 foot_l forward 0.22 out 0.04 turn_out 8 foot_r back 0.18 out 0.05 turn_out 48 heel_up 4
+        0.40 hips down 0.12 spine lean 12 head nod 14 event gather
+        0.90 hips down 0 turn_r 6 spine lean_back 10 turn_r 0 head turn_l 6 up 16 arm_l out 40 forward 30 elbow_l bend 40 hand_l open foot_l forward 0.12 foot_r back 0.06 heel_up 0 event cast
+        1.9 hold
+        2.6 idle hips down 0.08 turn_r 26 spine turn_r 8 lean 6 head turn_l 32 foot_l forward 0.22 out 0.04 turn_out 8 foot_r back 0.18 out 0.05 turn_out 48 heel_up 4
+    """, "0 ready; 0.40 at 0.22 0.98 0.24 up 0.05 0.99 0.02 both; 0.90 at 0.26 1.66 0.28 up 0.02 0.99 0.10 one; 1.9 at 0.26 1.67 0.28 up 0.02 0.99 0.10; 2.6 ready")
+]
+/// A character that fights. It moves its actor: call `tick` here, `draw` there.
+pub struct Fighter {
+    pub actor: Actor
+    pub kit: Kit
+    /// What happened during the last tick: take, stow, hit, leap, block, fetch, nock, loose, gather, cast.
+    pub said: Vec<str> = []
+    /// Whether the weapon is in the hand.
+    pub armed: bool = false
+    /// Metres per second of an arrow that is loosed.
+    pub speed: f32 = 42.0
+    tricks: Vec<Trick> = []
+    now: Option<u64> = .None
+    t: f32 = 0.0
+    w: f32 = 0.0
+    /// The hold between moves, and what the other hand is changing to.
+    base: Hold = Hold {}
+    was: Other = .Free
+    other: Other = .Free
+    over: f32 = 1.0
+    stance: str = ""
+    want: Vec<f32> = []
+    fly: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    flown: f32 = 0.0
+    shine: f32 = 1.0
+    close: [f32; 2] = [0.0; 2]
+}
+fn Cast.weapon(c: Cast, name: str) -> Option<u64> {
+    for i in 0..c.weapons.len() { if c.weapons[i].name == name { return .Some(i) } }
+    .None
+}
+/// A fighter with the moves of what it carries; fails if that is nothing.
+pub fn Fighter.new(move a: Actor) -> Fighter fails { Bad } {
+    let (kit, main) = if a.cast.weapon("sword") is .Some(i) { (Kit.Sword, i) } else if a.cast.weapon("bow") is .Some(i) { (Kit.Bow, i) } else if a.cast.weapon("staff") is .Some(i) { (Kit.Staff, i) } else {
+        fail Bad { why: "${a.cast.name} carries no sword, bow or staff" }
+    }
+    let n = a.cast.weapons.len()
+    a.grasp = Grasp { main, out: Vec.filled(n, 0.0f32) }
+    let f = Fighter { actor: a, kit, want: Vec.filled(n, 0.0f32) }
+    match kit {
+        .Bow => for m in BOW { f.learn(m.0, m.1, m.2)? }
+        .Staff => for m in STAFF { f.learn(m.0, m.1, m.2)? }
+        .Sword | .Axe => for m in SWORD { f.learn(m.0, m.1, m.2)? }
+    }
+    f.base = f.tricks[0].path.points[0].hold
+    // A staff is for walking; nobody hangs it up.
+    if kit == .Staff {
+        f.want[main] = 1.0
+        f.actor.grasp.out[main] = 1.0
+        f.armed = true
+    }
+    f
+}
+/// Teaches a move, or another version of one: `body` for `anim.describe`, `path` as told at the top of this file.
+pub fn Fighter.learn(mut f: Fighter, name: str, body: str, path: str) fails { Bad } {
+    let (rest, ready) = (if f.tricks.len() > 0 { f.tricks[0].path.points[0].hold } else { Hold {} }, if f.tricks.len() > 1 { f.tricks[1].path.points[0].hold } else { Hold {} })
+    let clip = anim.describe(f.actor.cast.rig, if body.is_empty() { "0 idle; 1 hold" } else { body }) catch { anim.Bad { why } => { fail Bad { why: "move ${name}: ${why}" } } }
+    clip.name = name.clone()
+    let t = Trick { name: name.clone(), body: clip, path: Track.parse(path, rest, ready)? }
+    for i in 0..f.tricks.len() { if f.tricks[i].name == name {
+        f.tricks[i] = t
+        return
+    } }
+    f.tricks.push(t)
+}
+/// The moves it knows.
+pub fn Fighter.moves(f: Fighter) -> Vec<str> { [f.tricks[i].name.clone() for i in 3..f.tricks.len()] }
+/// Seconds a move takes; 0 for one it does not know.
+pub fn Fighter.length(f: Fighter, name: str) -> f32 {
+    for t in f.tricks { if t.name == name { return t.body.duration } }
+    0.0
+}
+/// The move being made, or "".
+pub fn Fighter.doing(f: Fighter) -> str { if f.now is .Some(i) { f.tricks[i].name.clone() } else { "" } }
+/// Starts a move over whatever goes on. On the move the legs go on walking, but for a leap.
+pub fn Fighter.play(mut f: Fighter, name: str) fails { Bad } {
+    for i in 3..f.tricks.len() { if f.tricks[i].name == name {
+        let legs = f.actor.walker.go.forward.abs() + f.actor.walker.go.right.abs() > 0.4 && name != "leap"
+        f.actor.play_clip(f.tricks[i].body.clone(), legs)
+        f.now = .Some(i)
+        f.t = 0.0
+        f.stance = ""
+        return
+    } }
+    fail Bad { why: "no move \"${name}\"; there are ${std.text.join(f.moves(), ", ")}" }
+}
+/// Weapon in the hand at once, without the move.
+pub fn Fighter.arm(mut f: Fighter) {
+    let i = f.actor.grasp.main
+    f.want[i] = 1.0
+    f.actor.grasp.out[i] = 1.0
+    f.armed = true
+    f.base = f.tricks[1].path.points[0].hold
+}
+/// The tip of blade, bow or staff in the world: for trails, sparks and lamps.
+pub fn Fighter.tip(f: Fighter) -> math.Vec3 {
+    let c = f.actor.cast
+    if f.kit == .Staff { return f.actor.joint("crystal").p }
+    f.actor.at().mul(f.actor.weapon_at(f.actor.grasp.main)).point(v3(0.0, 0.94 * c.rig.hip_height / 0.93, 0.0))
+}
+/// How strongly a staff shines, 1 at rest: for the lamp a game puts at `tip`.
+pub fn Fighter.light(f: Fighter) -> f32 { f.shine }
+/// The arrow in the air: where it is and where it flies.
+pub fn Fighter.arrow(f: Fighter) -> Option<(math.Vec3, math.Vec3)> { if f.actor.grasp.away is .Some(x) { .Some((x.p, f.fly)) } else { .None } }
+/// The arrow stays where it is, stuck in whatever a game says it has hit.
+pub fn Fighter.stuck(mut f: Fighter) { f.fly = math.Vec3.ZERO }
+fn Fighter.hear(mut f: Fighter, e: str) {
+    let main = f.actor.grasp.main
+    let quill = f.actor.cast.weapon("arrow")
+    if e == "take" {
+        f.want[main] = 1.0
+        f.armed = true
+    } else if e == "stow" {
+        f.want[main] = 0.0
+        f.armed = false
+    } else if e == "gather" { f.shine = 1.0 } else if quill is .Some(q) {
+        if e == "fetch" {
+            f.want[q] = 1.0
+            f.actor.grasp.away = .None
+        } else if e == "nock" { f.want[q] = 2.0 } else if e == "loose" {
+            let x = f.actor.at().mul(f.actor.weapon_at(q))
+            f.actor.grasp.away = .Some(x)
+            f.fly = anim.rot(x.q, v3(0.0, f.speed, 0.0))
+            f.flown = 0.0
+            f.want[q] = 0.0
+        }
+    }
+    f.said.push(e.clone())
+}
+/// Seconds in which a move lets go, as `Actor` does.
+const FADE: f32 = 0.22
+/// One step of `dt` seconds, like `Actor.tick`.
+pub fn Fighter.tick(mut f: Fighter, act: Act, dt: f32, ground: |f32, f32| -> f32 from {}) {
+    f.said.clear()
+    let pace = std.f32.hypot(act.go.forward, act.go.right)
+    let moving = pace > 0.2
+    // Between moves.
+    let still = if f.armed { f.tricks[1].path.points[0].hold } else { f.tricks[0].path.points[0].hold }
+    if f.kit == .Staff && f.now is .None { still = f.tricks[0].path.points[0].hold }
+    let rest = if !moving { still } else if !f.armed { Hold { firm: 0.0, now: .Free, ..still } } else {
+        let c = f.tricks[2].path
+        c.points[0].hold.mix(c.points[1].hold, anim.smooth(1.8, 3.4, pace))
+    }
+    f.base = f.base.mix(rest, 1.0 - (-dt * 9.0).exp())
+    let (hold, want, span) = (f.base, rest.now, 0.22f32)
+    let heard: Vec<str> = []
+    if f.now is .Some(i) {
+        let t0 = f.t
+        f.t += dt
+        let long = f.tricks[i].body.duration
+        for e in f.tricks[i].body.fired(t0, f.t) { heard.push(f.tricks[i].body.events[e.to_u64()].name.clone()) }
+        let ending = f.t > long - FADE
+        f.w = (f.w + (if ending { -dt / FADE } else { dt / 0.10 })).clamp(0.0, 1.0)
+        let (h, s) = f.tricks[i].path.at(f.t)
+        hold = f.base.mix(h, anim.smooth(0.0, 1.0, f.w))
+        if !ending {
+            want = h.now
+            span = s
+        }
+        if f.t >= long {
+            f.now = .None
+            f.w = 0.0
+        }
+    }
+    for e in heard { f.hear(e) }
+    let making = if f.now is .Some(i) { f.t <= f.tricks[i].body.duration - FADE } else { false }
+    let stance: str = if making { "" } else if moving { "go" } else if f.armed && !(f.kit == .Staff && f.now is .None) { "ready" } else { "rest" }
+    if stance != f.stance && !making {
+        if stance == "go" { f.actor.stop() } else { f.actor.play_clip(f.tricks[if stance == "rest" { 0u64 } else { 1 }].body.clone(), false) }
+        f.stance = stance
+    }
+    if want != f.other {
+        f.was = f.other
+        f.other = want
+        f.over = 0.0
+    }
+    f.over = std.f32.min(f.over + dt / std.f32.max(span, 0.04), 1.0)
+    hold.was = f.was
+    hold.now = f.other
+    hold.over = f.over
+    f.actor.grasp.hold = hold
+    let main = f.actor.grasp.main
+    let slow: f32 = if f.kit == .Bow { 0.22 } else { 0.05 }
+    for i in 0..f.want.len() {
+        let step = dt / (if i == main { slow } else { 0.12 })
+        f.actor.grasp.out[i] += (f.want[i] - f.actor.grasp.out[i]).clamp(-step, step)
+    }
+    // Fists close round what they hold.
+    let hand = f.actor.cast.weapons[main].hand
+    for s in 0..2u64 {
+        let shut: f32 = if s == hand { std.f32.max(f.actor.grasp.out[main], hold.firm) } else if hold.now == .Free { 0.0 } else { f.over }
+        f.close[s] += (shut.clamp(0.0, 1.0) - f.close[s]) * (1.0 - (-dt * 20.0).exp())
+        f.actor.cast.grip[s] = if f.close[s] < 0.05 { -1.0 } else { anim.lerp(0.35, 1.0, f.close[s]) }
+    }
+    let glow: f32 = 1.0
+    if f.now is .Some(i) && f.kit == .Staff {
+        for e in f.tricks[i].body.events { if f.t >= e.t { glow = if e.name == "gather" { 1.6 } else { 2.6 * (e.t - f.t).exp() + 0.6 } } }
+    }
+    f.shine += (glow - f.shine) * (1.0 - (-dt * 14.0).exp())
+    f.actor.grasp.light = 0.7 + 0.3 * f.shine
+    if f.actor.grasp.away is .Some(x) {
+        f.flown += dt
+        if f.fly.length_sq() > 0.0 {
+            f.fly.y -= 9.8 * dt
+            let p = x.p.add(f.fly.scale(dt))
+            let way = f.fly.normalize_or_zero()
+            f.actor.grasp.away = .Some(anim.Xf { p, q: axes(way, v3(1.0, 0.0, 0.0)) })
+            let head = p.add(way.scale(ARROW * 0.9))
+            if head.y < ground(head.x, head.z) { f.fly = math.Vec3.ZERO }
+        }
+        if f.flown > 6.0 { f.actor.grasp.away = .None }
+    }
+    f.actor.tick(act, dt, ground)
+}
