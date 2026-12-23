@@ -43,9 +43,9 @@ export async function open(canvas) {
 
   let ids = 0; const frames = new Map()
   const texture = d => { const [w, h = 1, n = 1] = d.size, f = F[d.format]; if (!f) throw Error(`WebGL2 has no textures of ${d.format}`)
-    const t = { id: ++ids, w, h, n, f, format: d.format, mips: d.mipLevelCount || 1, solid: d.dimension === '3d', cube: false, t: null, createView: (v = {}) => { if (v.dimension === 'cube' && !t.t) t.cube = true; return { id: ++ids, t, dimension: v.dimension, mip: v.baseMipLevel || 0, mips: v.mipLevelCount || t.mips - (v.baseMipLevel || 0), layer: v.baseArrayLayer || 0 } }, destroy() { if (t.t) gl.deleteTexture(t.t); t.t = null; for (const [k, x] of frames) if (x.of.includes(t.id)) { gl.deleteFramebuffer(x.f); frames.delete(k) } } }; return t }
-  // Made when first used: only then is it known whether it is a cube.
-  const bind = t => { const flat = !t.solid && t.n === 1; t.kind ??= t.solid ? G.TEXTURE_3D : t.cube ? G.TEXTURE_CUBE_MAP : flat ? G.TEXTURE_2D : G.TEXTURE_2D_ARRAY
+    const t = { id: ++ids, w, h, n, f, format: d.format, mips: d.mipLevelCount || 1, solid: d.dimension === '3d', cube: false, list: n > 1, t: null, createView: (v = {}) => { if (v.dimension === 'cube' && !t.t) t.cube = true; if (v.dimension === '2d-array' && !t.t) t.list = true; return { id: ++ids, t, dimension: v.dimension, mip: v.baseMipLevel || 0, mips: v.mipLevelCount || t.mips - (v.baseMipLevel || 0), layer: v.baseArrayLayer || 0 } }, destroy() { if (t.t) gl.deleteTexture(t.t); t.t = null; for (const [k, x] of frames) if (x.of.includes(t.id)) { gl.deleteFramebuffer(x.f); frames.delete(k) } } }; return t }
+  // Made when first used: only then is it known whether it is a cube, or a list of one picture.
+  const bind = t => { const flat = !t.solid && !t.list; t.kind ??= t.solid ? G.TEXTURE_3D : t.cube ? G.TEXTURE_CUBE_MAP : flat ? G.TEXTURE_2D : G.TEXTURE_2D_ARRAY
     if (t.t) gl.bindTexture(t.kind, t.t); else { t.t = gl.createTexture(); gl.bindTexture(t.kind, t.t); if (flat || t.cube) gl.texStorage2D(t.kind, t.mips, t.f[0], t.w, t.h); else gl.texStorage3D(t.kind, t.mips, t.f[0], t.w, t.h, t.n); t.lo = 0; t.hi = t.mips - 1 } return t.kind }
   const range = (t, lo, hi) => { if (t.lo !== lo) gl.texParameteri(t.kind, G.TEXTURE_BASE_LEVEL, t.lo = lo); if (t.hi !== hi) gl.texParameteri(t.kind, G.TEXTURE_MAX_LEVEL, t.hi = hi) }
   const turned = b => { const o = b.slice(); for (let i = 0; i + 3 < o.length; i += 4) { const r = o[i]; o[i] = o[i + 2]; o[i + 2] = r } return o }
