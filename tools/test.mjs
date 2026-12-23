@@ -60,7 +60,7 @@ const suites = {
   webgl: { run: ['node', 'tools/test/webgl-starters.mjs'], of: ['engine/rhi', 'engine/wgsl', 'engine/gfx', 'engine/sky', 'engine/kit', 'games/start_', 'tools/browser.mjs', 'tools/test/webgl-starters.mjs'], guess: 400, extra: true, card: true },
   // It makes games and takes them away again, so it works in a copy, out of sight of the other compilers.
   docs: { run: guides(''), of: ['*', 'docs/', 'skills/'], guess: 70, card: true, bare: guides('--no-draw') },
-  tools: { run: node('tools', 'tools/agent/test/start.test.mjs'), of: ['*'], guess: 1 },
+  tools: { run: node('tools', 'tools/agent/test/start.test.mjs'), of: ['*'], guess: 15 },
   mcp: { run: node('mcp'), of: [...played, 'games/starter', 'tools/bones', 'tools/browser.mjs', 'tools/build-web.sh'], guess: 45, card: true },
   world: { run: node('world'), of: ['tools/agent', 'start_world'], guess: 40 },
   // What a machine without a screen and a graphics card can do; then every kind of `bones new`, playtested as it is made.
