@@ -15,9 +15,9 @@ namespace anim
     pub feet: Feet = Feet {}
     /// Who walks: every number above 0 is a person with small habits of their own, see `Style.person`, whose steps are never quite the same.
     pub who: u32 = 0
-    /// Which hands are free to rest on a hip or a belt while standing, left and right; and how far the front of the body is from its middle there, metres.
+    /// Which hands are free to rest on a hip or a belt while standing, left and right; and the body at the belt from its middle outward (x) and forward (y), for hips 0.93 high.
     pub free: [bool; 2] = [true; 2]
-    pub girth: f32 = 0.15
+    pub girth: math.Vec2 = math.Vec2 { x: 0.15, y: 0.15 }
     /// Phase of the stride, 0 as the left foot lands; and seconds into the idle, which repeats.
     pub phase: f32 = 0.0
     pub time: f32 = 0.0
@@ -51,6 +51,8 @@ namespace anim
     footing: Footing = Footing {}
     /// How much each hand has to hold something that hangs from it, a lantern or a bucket, clear of the body: 0 to 1, left and right.
     pub carry: [f32; 2] = [0.0; 2]
+    /// Degrees the arms hang further out than a slim body needs, so that hands pass beside wide hips, coats and kilts.
+    pub clear: f32 = 0.0
     /// Where the turn leads, radians: the head goes there first.
     pub heed: f32 = 0.0
     /// How fast that changes; and arms that swing on when the body stops: forward and round, degrees, with their speeds.
@@ -115,7 +117,7 @@ pub fn Walker.follow(mut w: Walker, r: Rig, to: math.Vec3, yaw: f32, style: Styl
     w.reel = std.f32.max(w.reel - dt / 1.1, 0.0)
     let went = to.sub(w.at)
     if went.length() > 1.5 {
-        w = Walker { at: to, yaw, go: Move { forward: 0.0, style }, grip: w.grip, twist: w.twist, phase: w.phase, time: w.time, who: w.who, free: w.free, girth: w.girth, carry: w.carry, floor: to.y }
+        w = Walker { at: to, yaw, go: Move { forward: 0.0, style }, grip: w.grip, twist: w.twist, phase: w.phase, time: w.time, who: w.who, free: w.free, girth: w.girth, carry: w.carry, clear: w.clear, floor: to.y }
         went = math.Vec3.ZERO
     }
     let turned = yaw - w.yaw
@@ -153,7 +155,7 @@ fn Walker.stride(mut w: Walker, r: Rig, dt: f32, mut pose: [Xf], mut world: [Xf]
     w.pace = std.f32.hypot(go.forward, go.right)
     glide(mut w.surge, mut w.surging, if w.feet.fresh { 0.0 } else { gain * std.f32.signum(go.forward) }, 9.0, dt)
     go.style.slump = go.style.slump + 13.0 * uphill + (if w.surge < 0.0 { 24.0 } else { 15.0 }) * w.surge
-    go.style.stride = go.style.stride * (1.0 - if uphill > 0.0 { 0.5 * std.f32.min(uphill, 0.25) } else { -0.25 * uphill })
+    go.style.stride = go.style.stride * (1.0 - if uphill > 0.0 { 0.5 * std.f32.min(uphill, 0.25) } else { 0.45 * std.f32.min(-uphill, 0.3) })
     go.style.lift = go.style.lift + 0.02 * std.f32.max(uphill, 0.0)
     w.sink = lerp(w.sink, smooth(0.0, 0.7, w.reel), 1.0 - (-dt * 9.0).exp())
     // Off balance: low, wide and quick on its feet, arms out.
@@ -185,6 +187,13 @@ fn Walker.stride(mut w: Walker, r: Rig, dt: f32, mut pose: [Xf], mut world: [Xf]
         if moving <= 0.0 && s.contacts(w.phase) == 3 && w.feet.under(0.05 * r.hip_height) { w.steps = false }
     }
     // Who sets off lets go of the way of standing under the first step; who stops stands on both feet and sinks into one leg a little later.
+    if w.feet.fresh && w.who != 0 && !w.steps && moving <= 0.0 {
+        // Whoever is seen for the first time has stood here for a while.
+        w.stand.n = 1
+        w.stand.next(w.who, go.style, w.free, w.footing)
+        w.stand.was = w.stand.now
+        w.stand.t = SHIFT + w.stand.span * 0.6 * chance(w.who, 90)
+    }
     w.stand.t += dt
     if w.steps || moving > 0.0 { w.stand.gather(w.footing, w.mix > 0.98) } else if w.stand.t > w.stand.span || w.stand.t > w.stand.pace && w.stand.now.on.far(w.footing) { w.stand.next(w.who, go.style, w.free, w.footing) }
     let ((idle, stood), stride) = (w.stand.pose(go.style, w.who, w.girth, w.time), s.pose(w.phase))
@@ -194,6 +203,12 @@ fn Walker.stride(mut w: Walker, r: Rig, dt: f32, mut pose: [Xf], mut world: [Xf]
     w.react(go, moving, dt, mut c)
     for side in 0..2u64 { if w.steps { c.c[leg(side, FOOT_Y)] = stride.c[leg(side, FOOT_Y)] } }
     solve(r, c, mut pose, mut world)
+    // On a slope a leg may be too short for the pose and still reach the ground: the feet are taken from where they are meant to be.
+    if r.is_humanoid() { for side in 0..2u64 {
+        let foot = r.of(FOOT + (side * 8).to_u32()).to_u64()
+        let (goal, q, _) = ankle_for(r.sole(side), side, c, r.hip_height / 0.93)
+        world[foot] = Xf { p: goal, q: q.mul(r.stand[foot]) }
+    } }
     w.contacts = if w.steps { s.contacts(w.phase) } else { stood }
     let a = Ahead { steps: w.steps, air: [-1.0; 2], land: [math.Vec3.ZERO; 2], phase: w.phase, duty: s.duty, room: s.room }
     for side in 0..2u64 {
@@ -258,6 +273,14 @@ fn Walker.react(mut w: Walker, go: Move, moving: f32, dt: f32, mut c: Controls) 
         c.c[arm(s, ARM_ROLL)] = lerp(c.c[arm(s, ARM_ROLL)], -8.0, q)
         c.c[arm(s, ELBOW)] = lerp(c.c[arm(s, ELBOW)], 46.0 + 14.0 * moving, 0.85 * q)
         c.c[arm(s, WRIST)] = lerp(c.c[arm(s, WRIST)], 0.0, q)
+    }
+    // Hips and shoulders turn against each other: arms give way.
+    let give = w.clear + 7.0 * smooth(0.6, 2.5, go.turn.abs())
+    for s in 0..2u64 {
+        let q = 1.0 - c.c[arm(s, HAND_IK)]
+        c.c[arm(s, ARM_OUT)] = c.c[arm(s, ARM_OUT)] + give * q
+        c.c[arm(s, ARM_ROLL)] = c.c[arm(s, ARM_ROLL)] + give * 0.5 * q
+        c.c[arm(s, ELBOW)] = c.c[arm(s, ELBOW)] + give * 0.4 * q
     }
     let lead = w.heed * 57.29578
     c.c[HEAD_TURN] = c.c[HEAD_TURN] + lead * 0.75
