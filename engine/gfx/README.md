@@ -66,7 +66,9 @@ How far the light is from the truth, against 16384 small lamps in its place, mea
 | disc, matt | 1.0 | 2.8 | 6.0 | 5.3 | 3.9 | 1.8 |
 | disc, metal | 0.8 | 2.9 | 5.7 | 11.2 | 8.6 | 5.4 |
 | tube, matt | 2.3 | 3.9 | 6.6 | 5.3 | 3.6 | 2.1 |
-| tube, metal | 5.9 | 3.5 | 5.9 | 12.1 | 7.1 | 5.2 |
+| tube, metal | 3.0 | 3.5 | 5.9 | 12.1 | 7.1 | 5.2 |
+
+A clear coat, against 16384 rays: rectangle 1.0, half under the floor 0.6, disc 2.4, tube 4.9.
 
 What they cost, opaque pass at 1920x1080 with three lights that each reach the whole picture (`light_demo`, a busy NVIDIA GPU, the best tenth of 70 to 180 frames, all in turn in one program): no light 1.3 ms, three points 1.5, three shapes 2.1, with contact shadows 3.3, with mirrors 2.9. Their soft shadows are the dear part: 3.1 ms more for all three.
 
