@@ -26,14 +26,14 @@ let chain = vgeo.lods(mesh, 4, 0.25)                                   // 4 leve
 
 **How.** `build` cuts a mesh into clusters of 128 triangles, joins about 16 neighbours, halves them with their outer edge locked, and repeats. Errors and bounds only grow towards the root, so clusters choose alone and still agree on every edge. Compute walks the hierarchy for the camera and four cascades at once, culls by frustum, normal cone (not for stretched copies) and last frame's depth, looks again at what was hidden, and writes an index buffer for one indirect draw per view. A page loads after the coarser pages it needs and leaves before them. The same mesh gives the same bytes on any number of threads.
 
-**Numbers.** Apple M4, 1920x1080, 4x MSAA. The machine was shared (load 35 to 45), so each is the least of 260 frames. 46.7 billion source triangles in 29,998 instances:
+**Numbers.** 1920x1080, 4x MSAA, 46.7 billion source triangles in 29,998 instances, 1 pixel of accepted error: 1.26 M triangles drawn for the camera, 2.14 M for shadows, 418 of 3146 pages. Apple M4 Max, least of several runs with other programs on the machine; a plain M4 needs three to four times as much:
 
-| Accepted error | Drawn, camera / shadows | Pages | Cull + depth + cull again | Opaque pass | 4 shadow passes |
-|---|---|---|---|---|---|
-| 1 pixel | 1.26 M / 2.14 M | 418 of 3146 | 2.7 + 0.8 + 0.3 ms | 5.7 ms | 3.0 ms |
-| 2 pixels | 0.55 M / 2.14 M | 300 | 1.9 + 0.4 + 0.2 ms | 3.7 ms | 2.7 ms |
+| | Cull + depth + cull again | `light` | Opaque pass, 4,280 pines included |
+|---|---|---|---|
+| with `light` | 0.65 + 0.24 + 0.21 ms | 0.26 ms | 1.5 ms |
+| without | the same | none | 2.3 ms |
 
-The opaque and shadow passes include 4,280 pines (1.7 ms and 0.7 ms). CPU: 0.6 ms a frame for the whole demo. Building 0.94 M triangles: 0.4 to 0.6 s on 10 threads. Files: 14 to 18 bytes per source triangle, all levels included.
+At 2 pixels of error 0.55 M triangles and 300 pages are enough. CPU: 0.6 ms a frame for the whole demo. Building 0.94 M triangles: 0.4 to 0.6 s on 10 threads. Files: 14 to 18 bytes per source triangle, all levels included.
 No cracks: from inside a closed shell, 60 random jumps with 12 of 85 pages loaded leave no pixel uncovered. No pops: along a flight, 1 pixel of error differs from full detail by 0.07/255 on average and 3.7/255 in the worst 8x8 block (`games/vgeo_test`).
 
 **Limits.** Colour textures are baked into vertices; no textures at run time. A page has no room for texture coordinates. Opaque only: no skinning, cut-outs or glass. Positions lie on a 65,536-step grid across each mesh. At most 1023 materials per mesh. Packed pages stay in main memory until `drop`, which rebuilds the shared tables like `add`. Loose leaves simplify badly: use impostors. Impostors write the depth of a flat card and take one roughness. GPU memory at the defaults: 128 MB of pages, 96 MB of indices, 6 MB of queues. In the browser `build` runs on one thread: load saved files there.
