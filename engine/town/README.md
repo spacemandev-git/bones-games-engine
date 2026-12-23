@@ -20,6 +20,9 @@ through an open door. Collide with `d.solid(open)`. To draw with `gfx.Batch` ins
 `Town` also has `solids` (boxes), `hulls` (convex), `meshes` (islands), `walks`, `rooms`, `slots` (furniture), `lamps`,
 `places` (named), `roads` (polylines), `waters`. All share the 12 materials of `materials()`; colour is in the vertices.
 
+`t.wear(0.7, seed)` says where dirt, moss, cracks, water stains and posters would sit on the outer walls, clear of doors and windows: places for decals of
+`library/decals`, which `building worn=0.7` of `kit` lays. An inn has 70 of them at 1.
+
 A recipe, one field a line; mistakes are answered with the line and the closest word:
 
 ```

@@ -27,7 +27,10 @@ typedef struct { WGPUTexture t; WGPUTextureView v; } TexRec;
 typedef struct { WGPUTextureView v; uint32_t tex; } ViewRec;
 typedef struct { WGPUBindGroup g; uint32_t n, id[32]; uint8_t kind[32]; } GrpRec;
 // With BONES_LAZY=1 a pipeline is compiled when it is first used: `d` and `names` then hold its description, `v`, `f` and `l` what it refers to.
-typedef struct { WGPURenderPipeline r; WGPUComputePipeline c; uint32_t *d; uint8_t *names; size_t dn, nn; WGPUShaderModule v, f; WGPUPipelineLayout l; } PipeRec;
+// The parts of a shader between //#more and //#end are left out until bones_gpu_more: a branch that is never taken still slows a large shader.
+// Until then `mv` and `mf` have the whole text, and a compiled pipeline is `kept` ready to be made again.
+typedef struct { uint32_t refs; WGPUShaderModule whole; size_t n; char text[]; } Whole;
+typedef struct { WGPURenderPipeline r; WGPUComputePipeline c; uint32_t *d; uint8_t *names; size_t dn, nn; WGPUShaderModule v, f; WGPUPipelineLayout l; Whole *mv, *mf; int kept; } PipeRec;
 static PipeRec *pipe_of(uint32_t p);
 typedef struct { WGPUBuffer b; uint64_t size; int done; } Read;
 static WGPUInstance I; static WGPUAdapter A; static WGPUDevice D; static WGPUQueue Q; static WGPUSurface S;
@@ -60,7 +63,9 @@ static const WGPUTextureFormat FMT[] = { 0, WGPUTextureFormat_R8Unorm, WGPUTextu
   WGPUTextureFormat_R16Float, WGPUTextureFormat_RG16Float, WGPUTextureFormat_RGBA16Float, WGPUTextureFormat_R32Float, WGPUTextureFormat_RG32Float, WGPUTextureFormat_RGBA32Float, WGPUTextureFormat_R32Uint, WGPUTextureFormat_RG32Uint, WGPUTextureFormat_RGBA32Uint,
   WGPUTextureFormat_R8Uint, WGPUTextureFormat_RGBA8Uint, WGPUTextureFormat_RG11B10Ufloat, WGPUTextureFormat_RGB10A2Unorm, WGPUTextureFormat_Depth32Float, WGPUTextureFormat_Depth24Plus, WGPUTextureFormat_Depth16Unorm, WGPUTextureFormat_Depth24PlusStencil8,
   WGPUTextureFormat_R16Uint, WGPUTextureFormat_R32Sint, WGPUTextureFormat_RGBA8Snorm, WGPUTextureFormat_RG16Uint,
-  [40] = WGPUTextureFormat_BC1RGBAUnorm, WGPUTextureFormat_BC1RGBAUnormSrgb, WGPUTextureFormat_BC3RGBAUnorm, WGPUTextureFormat_BC3RGBAUnormSrgb, WGPUTextureFormat_BC4RUnorm, WGPUTextureFormat_BC5RGUnorm, WGPUTextureFormat_BC7RGBAUnorm, WGPUTextureFormat_BC7RGBAUnormSrgb };
+  [40] = WGPUTextureFormat_BC1RGBAUnorm, WGPUTextureFormat_BC1RGBAUnormSrgb, WGPUTextureFormat_BC3RGBAUnorm, WGPUTextureFormat_BC3RGBAUnormSrgb, WGPUTextureFormat_BC4RUnorm, WGPUTextureFormat_BC5RGUnorm, WGPUTextureFormat_BC7RGBAUnorm, WGPUTextureFormat_BC7RGBAUnormSrgb,
+  WGPUTextureFormat_BC6HRGBUfloat, WGPUTextureFormat_ASTC4x4Unorm, WGPUTextureFormat_ASTC4x4UnormSrgb, WGPUTextureFormat_ASTC6x6Unorm, WGPUTextureFormat_ASTC6x6UnormSrgb, WGPUTextureFormat_ASTC8x8Unorm, WGPUTextureFormat_ASTC8x8UnormSrgb,
+  WGPUTextureFormat_ETC2RGB8Unorm, WGPUTextureFormat_ETC2RGB8UnormSrgb, WGPUTextureFormat_ETC2RGBA8Unorm, WGPUTextureFormat_ETC2RGBA8UnormSrgb, WGPUTextureFormat_EACR11Unorm, WGPUTextureFormat_EACRG11Unorm };
 static const WGPUVertexFormat VF[] = { 0, WGPUVertexFormat_Float32, WGPUVertexFormat_Float32x2, WGPUVertexFormat_Float32x3, WGPUVertexFormat_Float32x4, WGPUVertexFormat_Uint32, WGPUVertexFormat_Uint32x2, WGPUVertexFormat_Uint32x3, WGPUVertexFormat_Uint32x4,
   WGPUVertexFormat_Unorm8x4, WGPUVertexFormat_Snorm8x4, WGPUVertexFormat_Uint8x4, WGPUVertexFormat_Uint16x2, WGPUVertexFormat_Uint16x4, WGPUVertexFormat_Unorm16x2, WGPUVertexFormat_Unorm16x4, WGPUVertexFormat_Snorm16x2, WGPUVertexFormat_Snorm16x4, WGPUVertexFormat_Float16x2, WGPUVertexFormat_Float16x4, WGPUVertexFormat_Sint32 };
 static WGPUTextureFormat fmt(uint32_t f) { if (f >= sizeof FMT / sizeof *FMT || (f && !FMT[f])) { bones_fail("bad texture format %u", f); return 0; } return FMT[f]; }
@@ -112,7 +117,7 @@ int32_t bones_gpu_start(WGPUInstance inst, WGPUSurface surf, uint32_t w, uint32_
 #if defined(_WIN32)
   name_adapter();
 #endif
-  WGPUFeatureName want[] = { WGPUFeatureName_TimestampQuery, WGPUFeatureName_Float32Filterable, WGPUFeatureName_RG11B10UfloatRenderable, WGPUFeatureName_IndirectFirstInstance, WGPUFeatureName_TextureCompressionBC, WGPUFeatureName_BGRA8UnormStorage }, f[10]; size_t nf = 0;
+  WGPUFeatureName want[] = { WGPUFeatureName_TimestampQuery, WGPUFeatureName_Float32Filterable, WGPUFeatureName_RG11B10UfloatRenderable, WGPUFeatureName_IndirectFirstInstance, WGPUFeatureName_TextureCompressionBC, WGPUFeatureName_BGRA8UnormStorage, WGPUFeatureName_TextureCompressionASTC, WGPUFeatureName_TextureCompressionETC2 }, f[10]; size_t nf = 0;
   for (size_t i = 0; i < sizeof want / sizeof *want; i++) if (wgpuAdapterHasFeature(A, want[i])) f[nf++] = want[i];
   has_ts = wgpuAdapterHasFeature(A, WGPUFeatureName_TimestampQuery);
   wgpuAdapterGetLimits(A, &lim); lim.nextInChain = NULL; const char *mode = getenv("BONES_GPU");
@@ -169,7 +174,7 @@ void bones_gpu_present(void) { if (!D || lost) return; if (!drawn) bones_link_st
   static unsigned k; static int sync = -1; if (sync < 0) { const char *e = getenv("BONES_SYNC"); sync = watch || (e && *e == '1'); } mark(); poll_gpu(!S && (sync || ++k % 4 == 0)); }
 
 uint32_t bones_gpu_caps(uint32_t *o, size_t n) { if (!D) lim = (WGPULimits){ .maxTextureDimension2D = 8192, .maxStorageBuffersPerShaderStage = 8, .maxStorageBufferBindingSize = 1 << 27, .minUniformBufferOffsetAlignment = 256, .maxComputeInvocationsPerWorkgroup = 256, .maxStorageTexturesPerShaderStage = 4, .maxSampledTexturesPerShaderStage = 16, .maxColorAttachments = 8 };
-  uint32_t v[] = { 0, has_ts, lim.maxTextureDimension2D, lim.maxStorageBuffersPerShaderStage, (uint32_t)(lim.maxStorageBufferBindingSize > 0xffffffffu ? 0xffffffffu : lim.maxStorageBufferBindingSize), lim.minUniformBufferOffsetAlignment, lim.maxComputeInvocationsPerWorkgroup, D && wgpuDeviceHasFeature(D, WGPUFeatureName_Float32Filterable), D && wgpuDeviceHasFeature(D, WGPUFeatureName_TextureCompressionBC), lim.maxStorageTexturesPerShaderStage, lim.maxSampledTexturesPerShaderStage, lim.maxColorAttachments, D && has_rays };
+  uint32_t v[] = { 0, has_ts, lim.maxTextureDimension2D, lim.maxStorageBuffersPerShaderStage, (uint32_t)(lim.maxStorageBufferBindingSize > 0xffffffffu ? 0xffffffffu : lim.maxStorageBufferBindingSize), lim.minUniformBufferOffsetAlignment, lim.maxComputeInvocationsPerWorkgroup, D && wgpuDeviceHasFeature(D, WGPUFeatureName_Float32Filterable), D && wgpuDeviceHasFeature(D, WGPUFeatureName_TextureCompressionBC), lim.maxStorageTexturesPerShaderStage, lim.maxSampledTexturesPerShaderStage, lim.maxColorAttachments, D && has_rays, D && wgpuDeviceHasFeature(D, WGPUFeatureName_TextureCompressionASTC), D && wgpuDeviceHasFeature(D, WGPUFeatureName_TextureCompressionETC2) };
   uint32_t k = sizeof v / 4; for (uint32_t i = 0; i < k && i < n; i++) o[i] = v[i]; return k; }
 uint32_t bones_gpu_error(uint8_t *o, size_t n) { uint32_t k = errn < n ? errn : (uint32_t)n; memcpy(o, err, k); errn = 0; return k; }
 uint32_t bones_gpu_error_count(void) { return errcount; }
@@ -205,7 +210,20 @@ uint32_t bones_gpu_sampler(const uint32_t *d, size_t n) { if (!D) return 0; SHOR
   if (d[6] > 8) bones_fail("bad comparison %u", d[6]); if (errcount != e) return 0; WGPUSampler x = wgpuDeviceCreateSampler(D, &s); if (errcount != e) { wgpuSamplerRelease(x); return 0; } return put(SAMP, x); }
 // Compiler messages belong to the slot of a shader, and go when it is used again.
 static void message(uint32_t id, char *m) { uint32_t i = id & (SLOTS - 1); if (i >= smsgn) { if (!m) return; smsg = realloc(smsg, (i + 64) * sizeof *smsg); memset(smsg + smsgn, 0, (i + 64 - smsgn) * sizeof *smsg); smsgn = i + 64; } free(smsg[i]); smsg[i] = m; }
-uint32_t bones_gpu_shader(const uint8_t *p, size_t n) { if (!D) return 0; WGPUShaderSourceWGSL w = { .chain = { .sType = WGPUSType_ShaderSourceWGSL }, .code = sv((const char *)p, n) }; WGPUShaderModuleDescriptor d = { .nextInChain = &w.chain }; uint32_t id = put(SHAD, wgpuDeviceCreateShaderModule(D, &d)); message(id, NULL); return id; }
+static WGPUShaderModule module(const char *p, size_t n) { WGPUShaderSourceWGSL w = { .chain = { .sType = WGPUSType_ShaderSourceWGSL }, .code = sv(p, n) }; WGPUShaderModuleDescriptor d = { .nextInChain = &w.chain }; return wgpuDeviceCreateShaderModule(D, &d); }
+static Whole **wholes; static uint32_t wholen; static int more;
+static void drop_whole(Whole *w) { if (!w || --w->refs) return; if (w->whole) wgpuShaderModuleRelease(w->whole); free(w); }
+static void set_whole(uint32_t id, Whole *w) { uint32_t i = id & (SLOTS - 1); if (i >= wholen) { if (!w) return; wholes = realloc(wholes, (i + 64) * sizeof *wholes); memset(wholes + wholen, 0, (i + 64 - wholen) * sizeof *wholes); wholen = i + 64; } drop_whole(wholes[i]); wholes[i] = w; }
+static Whole *whole_of(uint32_t id) { uint32_t i = id & (SLOTS - 1); return id && i < wholen ? wholes[i] : NULL; }
+// The module to build with now; it belongs to the shader.
+static WGPUShaderModule built(Whole *w, WGPUShaderModule m) { if (!more || !w) return m; if (!w->whole) w->whole = module(w->text, w->n); return w->whole; }
+static const char *find(const char *p, const char *end, const char *what) { size_t n = strlen(what); for (; (size_t)(end - p) >= n; p++) if (!memcmp(p, what, n)) return p; return NULL; }
+void bones_gpu_more(void) { more = 1; }
+uint32_t bones_gpu_shader(const uint8_t *p, size_t n) { if (!D) return 0; const char *t = (const char *)p, *end = t + n, *a = more ? NULL : find(t, end, "//#more"); if (!a) { uint32_t id = put(SHAD, module(t, n)); message(id, NULL); set_whole(id, NULL); return id; }
+  Whole *w = malloc(sizeof *w + n); *w = (Whole){ .refs = 1, .n = n }; memcpy(w->text, p, n); char *c = malloc(n); memcpy(c, p, n);
+  // Spaces take their place, so that messages name the right line.
+  while (a) { const char *b = find(a, end, "//#end"); if (!b) b = end; for (const char *q = a; q < b; q++) if (*q != '\n') c[q - t] = ' '; a = find(b, end, "//#more"); }
+  uint32_t id = put(SHAD, module(c, n)); free(c); message(id, NULL); if (id) set_whole(id, w); else drop_whole(w); return id; }
 uint32_t bones_gpu_try_shader(const uint8_t *p, size_t n) { trying = NULL; in_try = 1; uint32_t id = bones_gpu_shader(p, n); in_try = 0; if (!id) { free(trying); return 0; } message(id, trying); return id; }
 int32_t bones_gpu_shader_state(uint32_t id, uint8_t *o, size_t n) { static const char *none = "there is no such shader"; const char *m = get(SHAD, id) ? (id & (SLOTS - 1)) < smsgn ? smsg[id & (SLOTS - 1)] : NULL : none; if (!m) return 0; size_t k = strlen(m); if (k > n) k = n; memcpy(o, m, k); return (int32_t)k; }
 uint32_t bones_gpu_layout(const uint32_t *e, size_t n) { if (!D) return 0; if (n % 6) { bones_fail("layout: %zu words are no whole entries", n); return 0; } uint32_t e0 = errcount; WGPUBindGroupLayoutEntry b[32] = { 0 }; size_t k = n / 6; if (k > 32) { bones_fail("layout: more than 32 entries"); return 0; }
@@ -264,20 +282,22 @@ static WGPUComputePipeline compute_pipe(WGPUShaderModule m, WGPUPipelineLayout L
 static int lazy(void) { static int on = -1; if (on < 0) { const char *e = getenv("BONES_LAZY"); on = e && *e == '1'; } return on; }
 static void *copy(const void *p, size_t n) { void *q = malloc(n ? n : 1); memcpy(q, p, n); return q; }
 // Gives up what a waiting pipeline holds.
-static void forget_pipe(PipeRec *r) { if (!r->names) return; wgpuShaderModuleRelease(r->v); if (r->f) wgpuShaderModuleRelease(r->f); if (r->l) wgpuPipelineLayoutRelease(r->l); free(r->d); free(r->names); r->d = NULL; r->names = NULL; }
+static void forget_pipe(PipeRec *r) { if (!r->names) return; drop_whole(r->mv); drop_whole(r->mf); r->mv = r->mf = NULL; r->kept = 0; wgpuShaderModuleRelease(r->v); if (r->f) wgpuShaderModuleRelease(r->f); if (r->l) wgpuPipelineLayoutRelease(r->l); free(r->d); free(r->names); r->d = NULL; r->names = NULL; }
+static void make_pipe(PipeRec *r) { if (r->r) wgpuRenderPipelineRelease(r->r); if (r->c) wgpuComputePipelineRelease(r->c); r->r = NULL; r->c = NULL; WGPUShaderModule v = built(r->mv, r->v), f = built(r->mf, r->f);
+  if (r->d) r->r = render_pipe(r->d, r->dn, r->names, r->nn, v, f, r->l); else r->c = compute_pipe(v, r->l, r->names, r->nn); if (!more && (r->mv || r->mf) && (r->r || r->c)) r->kept = 1; else forget_pipe(r); }
+// Keeps what a pipeline is made of, and makes it unless that can wait.
+static uint32_t hold_pipe(PipeRec q, Whole *mv, Whole *mf) { wgpuShaderModuleAddRef(q.v); if (q.f) wgpuShaderModuleAddRef(q.f); if (mv) mv->refs++; if (mf) mf->refs++; q.mv = mv; q.mf = mf; PipeRec *r = malloc(sizeof *r); *r = q; if (!lazy()) { make_pipe(r); if (!r->r && !r->c) { free(r); return 0; } } return put(PIPE, r); }
 static PipeRec *pipe_of(uint32_t p) { PipeRec *r = get(PIPE, p); if (!r) return NULL;
-  if (r->names) { if (r->d) r->r = render_pipe(r->d, r->dn, r->names, r->nn, r->v, r->f, r->l); else r->c = compute_pipe(r->v, r->l, r->names, r->nn); forget_pipe(r); }
+  if (r->names && (!r->kept || more)) make_pipe(r);
   if (!r->r && !r->c) { bones_fail("pipeline %u could not be compiled", p); return NULL; } return r; }
 uint32_t bones_gpu_render_pipeline(const uint32_t *d, size_t dn, const uint8_t *names, size_t nn) { if (!D) return 0; SHORT(dn, 3, "render_pipeline"); SHORT(dn - 3, d[2], "render_pipeline");
-  WGPUShaderModule v = get(SHAD, d[0]), f = d[1] ? get(SHAD, d[1]) : NULL; if (!v || (d[1] && !f)) return 0; WGPUPipelineLayout L = players(d + 3, d[2]); if (d[2] && !L) return 0; PipeRec *pr = calloc(1, sizeof *pr);
-  if (lazy()) { wgpuShaderModuleAddRef(v); if (f) wgpuShaderModuleAddRef(f); *pr = (PipeRec){ .d = copy(d, dn * 4), .names = copy(names, nn), .dn = dn, .nn = nn, .v = v, .f = f, .l = L }; return put(PIPE, pr); }
-  pr->r = render_pipe(d, dn, names, nn, v, f, L); if (L) wgpuPipelineLayoutRelease(L); if (!pr->r) { free(pr); return 0; } return put(PIPE, pr); }
-uint32_t bones_gpu_compute_pipeline(uint32_t sh, const uint32_t *l, size_t nl, const uint8_t *e, size_t n) { WGPUShaderModule m = get(SHAD, sh); if (!m) return 0; WGPUPipelineLayout L = players(l, (uint32_t)nl); if (nl && !L) return 0; PipeRec *pr = calloc(1, sizeof *pr);
-  if (lazy()) { wgpuShaderModuleAddRef(m); *pr = (PipeRec){ .names = copy(e, n), .nn = n, .v = m, .l = L }; return put(PIPE, pr); }
-  pr->c = compute_pipe(m, L, e, n); if (L) wgpuPipelineLayoutRelease(L); if (!pr->c) { free(pr); return 0; } return put(PIPE, pr); }
+  WGPUShaderModule v = get(SHAD, d[0]), f = d[1] ? get(SHAD, d[1]) : NULL; if (!v || (d[1] && !f)) return 0; WGPUPipelineLayout L = players(d + 3, d[2]); if (d[2] && !L) return 0;
+  return hold_pipe((PipeRec){ .d = copy(d, dn * 4), .names = copy(names, nn), .dn = dn, .nn = nn, .v = v, .f = f, .l = L }, whole_of(d[0]), whole_of(d[1])); }
+uint32_t bones_gpu_compute_pipeline(uint32_t sh, const uint32_t *l, size_t nl, const uint8_t *e, size_t n) { WGPUShaderModule m = get(SHAD, sh); if (!m) return 0; WGPUPipelineLayout L = players(l, (uint32_t)nl); if (nl && !L) return 0;
+  return hold_pipe((PipeRec){ .names = copy(e, n), .nn = n, .v = m, .l = L }, whole_of(sh), NULL); }
 void bones_gpu_destroy(uint32_t k, uint32_t id) { if (!D || k < 1 || k > 10 || (k == TEX && id == 1)) return; void *p = get(k, id); if (!p) return; switch (k) {
     case BUF: wgpuBufferDestroy(p); wgpuBufferRelease(p); break; case TEX: { TexRec *r = p; if (r->v) wgpuTextureViewRelease(r->v); wgpuTextureDestroy(r->t); wgpuTextureRelease(r->t); free(r); break; }
-    case VIEW: wgpuTextureViewRelease(((ViewRec *)p)->v); free(p); break; case SAMP: wgpuSamplerRelease(p); break; case SHAD: wgpuShaderModuleRelease(p); break; case LAY: wgpuBindGroupLayoutRelease(p); break; case GRP: wgpuBindGroupRelease(((GrpRec *)p)->g); free(p); break;
+    case VIEW: wgpuTextureViewRelease(((ViewRec *)p)->v); free(p); break; case SAMP: wgpuSamplerRelease(p); break; case SHAD: set_whole(id, NULL); wgpuShaderModuleRelease(p); break; case LAY: wgpuBindGroupLayoutRelease(p); break; case GRP: wgpuBindGroupRelease(((GrpRec *)p)->g); free(p); break;
     case PIPE: { PipeRec *r = p; forget_pipe(r); if (r->r) wgpuRenderPipelineRelease(r->r); if (r->c) wgpuComputePipelineRelease(r->c); free(r); break; }
 #ifdef RAYS
     case BLAS: wgpuBlasRelease(p); break; case TLAS: wgpuTlasRelease(p); break;

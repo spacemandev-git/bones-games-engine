@@ -1,0 +1,61 @@
+namespace blocks
+
+fn made(format: Format, srgb: bool, layers: u64, cube: bool, count: u64) -> Ktx {
+    let k = Ktx { format, srgb, w: 20, h: if cube { 20 } else { 9 }, layers, cube, levels: [], y_in_alpha: format == .Astc4x4 }
+    let s: u64 = 5
+    for i in 0..count { k.levels.push([(roll(mut s) & 255).to_u8() for _j in 0..k.bytes_of(i)]) }
+    k
+}
+test "ktx2 files give back what was written" {
+    for format in FORMATS {
+        for (srgb, layers, cube, count) in [(false, 0u64, false, 1u64), (true, 0, false, 5), (false, 3, false, 2), (true, 0, true, 5), (false, 2, true, 3)] {
+            let k = made(format, srgb && format.vulkan().1 != 0, layers, cube, count)
+            let b = try { k.write()? } catch { Bad { .. } => [] }
+            // Every level starts at a multiple of its blocks, the smallest first.
+            for i in 0..count { assert std.bytes.load_u64_le(b, 80 + i * 24) % format.bytes() == 0 }
+            let r = try { read_ktx2(b)? } catch { Bad { .. } => { assert false; return } }
+            assert r.format == format && r.srgb == k.srgb && r.w == 20 && r.h == k.h && r.layers == layers && r.cube == cube && r.levels == k.levels && r.y_in_alpha == k.y_in_alpha
+            let last = try { r.picture(count - 1, std.num.max(layers, 1) - 1, if cube { 5 } else { 0 })? } catch { Bad { .. } => { assert false; return } }
+            assert last.data == k.levels[count - 1].view_of()[k.levels[count - 1].len() - last.data.len()..].to_vec()
+        }
+    }
+}
+test "ktx2 files describe their data as the specification asks" {
+    // Colour model, pixels a side, bytes of a block, and the kind of each channel: 0x10 marks alpha as linear beside sRGB, 0x80 numbers with a point.
+    let lines: [(Format, bool, u8, u8, u8, Vec<u8>); 13] = [
+        (.Bc1, true, 128, 4, 8, [1]), (.Bc3, true, 130, 4, 16, [0x1f, 0]), (.Bc3, false, 130, 4, 16, [15, 0]), (.Bc4, false, 131, 4, 8, [0]), (.Bc5, false, 132, 4, 16, [0, 1])
+        (.Bc6h, false, 133, 4, 16, [0x80]), (.Bc7, false, 134, 4, 16, [0]), (.Etc2Rgb, true, 161, 4, 8, [2]), (.Etc2Rgba, false, 161, 4, 16, [15, 2]), (.EacR11, false, 161, 4, 8, [0])
+        (.EacRg11, false, 161, 4, 16, [0, 1]), (.Astc6x6, true, 162, 6, 16, [0]), (.Astc8x8, false, 162, 8, 16, [0])
+    ]
+    for (format, srgb, model, side, bytes, kinds) in lines {
+        let b = try { made(format, srgb, 0, false, 1).write()? } catch { Bad { .. } => [] }
+        let at = std.bytes.load_u32_le(b, 48).to_u64()
+        let size = 28 + kinds.len() * 16
+        assert std.bytes.load_u32_le(b, 52).to_u64() == size && std.bytes.load_u32_le(b, at).to_u64() == size
+        // Vendor and type 0, version 2, then the size without the first word.
+        assert b[at + 4..at + 12] == [0u8, 0, 0, 0, 2, 0, (size - 4).to_u8(), 0]
+        // Primaries of BT.709, sRGB or linear, straight alpha; sides less one; bytes of the only plane.
+        assert b[at + 12..at + 20] == [model, 1, if srgb { 2u8 } else { 1 }, 0, side - 1, side - 1, 0, 0]
+        assert b[at + 20..at + 28] == [bytes, 0u8, 0, 0, 0, 0, 0, 0]
+        let bits = bytes / kinds.len().to_u8() * 8
+        for i in 0..kinds.len() {
+            let c = at + 28 + i * 16
+            assert b[c..c + 4] == [i.to_u8() * bits, 0u8, bits - 1, kinds[i]]
+            assert std.bytes.load_u64_le(b, c + 4) == 0 && std.bytes.load_u32_le(b, c + 12) == (if format == .Bc6h { 1.0f32.to_bits() } else { 0xffffffffu32 })
+        }
+    }
+}
+fn refused(b: [u8]) -> str { try { "read: ${read_ktx2(b)?.levels.len()}" } catch { Bad { message } => message } }
+test "ktx2 files that cannot be used are refused in words" {
+    let b = try { made(.Etc2Rgb, true, 0, false, 3).write()? } catch { Bad { .. } => [] }
+    assert refused(b) == "read: 3"
+    assert refused(std.bytes.of_str("PNG")).contains("not a KTX2 file")
+    assert refused(b.view_of()[0..70]).contains("ends in its header")
+    // Byte, its new value, and a word of the answer.
+    for (at, v, word) in [(12u64, 37u8, "Vulkan format 37"), (44, 2, "Zstandard"), (28, 4, "depth"), (36, 5, "5 sides"), (36, 6, "square"), (20, 0, "0 x 9"), (40, 9, "9 levels"), (88, 1, "level 0"), (86, 9, "outside"), (48, 0, "description"), (164, 134, "colour model 134")] {
+        let c = b.clone()
+        c[at] = v
+        if !refused(c).contains(word) { dbg("$at: ${refused(c)}") }
+        assert refused(c).contains(word)
+    }
+}

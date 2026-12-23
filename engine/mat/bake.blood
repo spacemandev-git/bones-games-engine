@@ -1,6 +1,6 @@
 namespace mat
 
-/// How textures are stored. Without BC support in the GPU every choice falls back to `Raw`.
+/// How textures are stored. Phones and Apple devices get ASTC 4x4 for both packed choices; a GPU with neither BC nor ASTC falls back to `Raw`.
 @derive(Copy, Eq) pub enum Pack {
     /// RGBA8: 4 bytes per texel.
     Raw
@@ -44,6 +44,8 @@ pub struct Baker {
     group: rhi.Group = rhi.Group {}
     bc: bool
     limit: u64
+    /// Packs in place of the baker's own BC kernel. Where there is no BC, but ASTC, `Baker.new` sets it.
+    pub press: Option<press.Press> = Option.None
 }
 const P_MAKE: u32 = 0
 const P_POINT: u32 = 1
@@ -56,7 +58,8 @@ pub fn Baker.new() -> Baker needs { rhi.Host } {
     let layout = rhi.layout([rhi.Slot.uniform_dynamic(0, rhi.COMPUTE), rhi.Slot.storage(1, rhi.COMPUTE), rhi.Slot.storage(2, rhi.COMPUTE)])
     let s = rhi.shader(KERNEL)
     let c = rhi.caps()
-    Baker { layout, pipes: [rhi.compute(s, e, [layout]) for e in ["make", "point", "near", "half", "pack", "squeeze"]], bc: c.bc, limit: c.max_storage_bytes.to_u64() }
+    let other: Option<press.Press> = if !c.bc && c.astc { .Some(press.Press.new([rhi.Format.ASTC4])) } else { .None }
+    Baker { layout, pipes: [rhi.compute(s, e, [layout]) for e in ["make", "point", "near", "half", "pack", "squeeze"]], bc: c.bc, limit: c.max_storage_bytes.to_u64(), press: other }
 }
 fn room(b: rhi.Buffer, have: u64, want: u64, usage: u32) -> (rhi.Buffer, u64) needs { rhi.Host } {
     if want <= have { return (b, have) }
@@ -78,12 +81,24 @@ fn pow2(n: u32) -> u32 {
 /// Makes the textures. `size` is texels per side, rounded down to a power of two (16..4096) and lowered when the GPU's
 /// buffers are too small. `timer` is a GPU timer slot, or 0.
 pub fn Baker.bake(mut b: Baker, p: Program, size: u32, pack: Pack, timer: u32) -> Baked needs { rhi.Host } {
-    b.record(p, size, pack, timer, true)
+    let t = b.record(p, size, pack, timer, true)
+    if pack == Pack.Raw { return t }
+    if b.press is .Some(s) {
+        let mips: u32 = 1
+        while t.n >> mips > 0 { mips += 1 }
+        let l = press.Load { from: t.albedo, srgb: true, w: t.n, h: t.n, mips }
+        t.albedo = s.swap(l, if p.holes { .Cutout } else { .Colour })
+        t.normal = s.swap(press.Load { from: t.normal, srgb: false, ..l }, .Normal)
+        t.orm = s.swap(press.Load { from: t.orm, srgb: false, ..l }, .Data)
+        // Three textures at one byte a texel in place of four.
+        t.bytes -= t.n.to_u64() * t.n.to_u64() * 12
+    }
+    t
 }
 fn Baker.record(mut b: Baker, p: Program, size: u32, pack: Pack, timer: u32, copy: bool) -> Baked needs { rhi.Host } {
     let n = pow2(size)
     while n > 16 && (p.slots.to_u64() + 5) * n.to_u64() * n.to_u64() * 4 > b.limit { n /= 2 }
-    let squeeze = b.bc && pack != Pack.Raw && copy
+    let squeeze = b.bc && b.press is .None && pack != Pack.Raw && copy
     let q = n * n
     let (u, runs): (Vec<u32>, Vec<(u32, u32)>) = (Vec.with_capacity(p.code.len() + 64 * 64), [])
     for i in 0..p.nodes() {
@@ -95,7 +110,7 @@ fn Baker.record(mut b: Baker, p: Program, size: u32, pack: Pack, timer: u32, cop
     let mips: u32 = 1
     while copy && (n >> mips) > 0 { mips += 1 }
     // 0 colour, 1 normal, 2 occlusion-roughness-metal, 3 relief
-    let first: u32 = if !copy { 0 } else { (if n > 512 { 1u32 } else { 0u32 }) + (if squeeze && n > 64 { 1u32 } else { 0u32 }) }
+    let first: u32 = if !copy { 0 } else { (if n > 512 { 1u32 } else { 0u32 }) + (if (squeeze || b.press is .Some(_)) && pack != Pack.Raw && n > 64 { 1u32 } else { 0u32 }) }
     let mode: [u32; 4] = if !squeeze { [0, 0, 0, 0] } else if pack == Pack.Small { [if p.holes { 3 } else { 1 }, 5, 1, 0] } else { [7, 5, 7, 0] }
     let base: Vec<u32> = [s * q for s in p.outs]
     let next = p.slots * q

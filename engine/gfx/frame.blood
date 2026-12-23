@@ -40,6 +40,12 @@ pub const MAX_LIGHTS: u64 = 4096
     /// How much of the sky's light roofs keep out of rooms, 0..1, for games without a GI volume; 0.9 suits houses.
     /// Everything within 32 m that is drawn into the views of `Frame.shadows` counts as a roof.
     pub roofs: f32 = 0.0
+    /// Contact shadows of the sun: how many metres towards it are searched in the depth of the last picture for things too thin or too
+    /// close to the ground for the shadow maps. 0 off, 0.3 stands things on the ground. Lamps have their own, `Light.contact`.
+    pub contact: f32 = 0.0
+    /// Reflections of the last picture in smooth surfaces (roughness under 0.45), 0..1: wet streets, polished floors. What the
+    /// picture does not show comes from the sky or the GI volume as before.
+    pub mirror: f32 = 0.0
 }
 @derive(Copy) pub struct Light {
     pub pos: math.Vec3
@@ -53,6 +59,23 @@ pub const MAX_LIGHTS: u64 = 4096
     pub shadow: bool = true
     /// Keeps a point light inside a box, so a lamp in a house does not shine through its walls. No box when `half` is zero.
     pub room: Room = Room {}
+    /// A window, a softbox or a neon tube instead of a point or spot. `color` keeps its meaning: straight before the light and far away all shapes light alike.
+    pub form: Form = Form.Lamp
+    /// In metres: width and height of a rectangle or disc, length and thickness of a tube.
+    pub size: math.Vec2 = math.Vec2 { x: 1.0, y: 0.0 }
+    /// Which way the height of a rectangle or of a thrown picture runs, and where a profile that is not round begins.
+    pub up: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+    /// A rectangle or disc that shines to both sides.
+    pub two_sided: bool = false
+    /// Half angle up to which a spot is at full strength; from there it fades to `angle`. 0 keeps the usual soft edge.
+    pub inner: f32 = 0.0
+    /// From `Frame.add_profile` and `Frame.add_picture`; 0 for none. Pictures need a spot, and fill its square instead of its cone.
+    pub profile: u32 = 0
+    pub picture: u32 = 0
+    /// Lights only things that share one of these groups, a sum of powers of two below 2^24: see `geo.Material.groups`. 0 lights everything.
+    pub groups: u32 = 0
+    /// Contact shadows, see `Environment.contact`: metres towards the lamp, 0 off.
+    pub contact: f32 = 0.0
 }
 /// An upright box turned by `yaw` about +Y: at most 60 m wide, its middle at most 15 m from the light on each axis.
 @derive(Copy) pub struct Room { pub centre: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, pub half: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, pub yaw: f32 = 0.0 }
@@ -94,6 +117,8 @@ pub struct Frame {
     pub scene_color: rhi.Texture = rhi.Texture {}
     pub scene_depth: rhi.Texture = rhi.Texture {}
     pub view_proj: math.Mat4 = math.Mat4.IDENTITY
+    /// What packs textures into blocks, for packages that make some while loading; see `pack_textures`.
+    pub press: Option<press.Press> = Option.None
     /// The lights given to `begin`, for packages that follow their changes.
     pub lit: Vec<Light> = []
     out_w: u32 = 0
@@ -135,6 +160,14 @@ pub struct Frame {
     cells: rhi.Texture
     cluster: rhi.Pipeline
     cluster_group: rhi.Group
+    cluster_layout: rhi.Layout
+    store: Store = Store {}
+    /// Whether `early` shows the last picture to `bones_mirror`.
+    mirrors: bool = false
+    /// Something reads the depth of the last picture besides occlusion.
+    looks_back: bool = false
+    /// Shaders have the parts for lights of the second list, contact shadows and mirrors: from the first use on, see `rhi.more`.
+    more: bool = false
     chain: Chain
     cast_group: rhi.Group
     lean: rhi.Group
@@ -149,6 +182,8 @@ pub struct Frame {
     time: f64 = 0.0
     steady: Steady = Steady {}
     behind: Behind = Behind {}
+    /// Cracks, dirt, puddles, posters, tracks: pictures laid onto whatever is drawn in the opaque pass. See `Decal`.
+    pub decals: Decals = Decals {}
     /// Set it before `begin`: then `finish` also draws where everything in view was in the frame before, see `was_map`.
     pub motion: bool = false
     track: Track = Track {}
@@ -159,7 +194,9 @@ pub struct Frame {
 /// A sun cascade as last drawn. `centre` is in light space.
 @derive(Copy) struct Cascade { vp: math.Mat4 = math.Mat4.IDENTITY, centre: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, sun: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, size: f32 = 1.0, depth: f32 = 1.0, drawn: u32 = 0 }
 
-const UNIFORM_BYTES: u64 = 2784
+const UNIFORM_BYTES: u64 = 2864
+const PAST_AT: u64 = 2784
+const DECALS_AT: u64 = 2848
 const SH_AT: u64 = 816
 const LAMPS_AT: u64 = 960
 const ROOF_AT: u64 = 2752
@@ -212,7 +249,7 @@ pub fn Frame.new() -> Frame needs { rhi.Host } {
     let cells = rhi.texture(rhi.TextureDesc { w: CLUSTER_W, h: CLUSTER_H, format: rhi.Format.RGBA32U, usage: rhi.TEX_BIND | rhi.TEX_STORAGE })
     let own = rhi.layout([rhi.Slot.image_write(0, rhi.COMPUTE, .D2, rhi.Format.RGBA32U)])
     let uni = rhi.buffer(UNIFORM_BYTES, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
-    let lights = rhi.buffer(MAX_LIGHTS * 48, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
+    let lights = rhi.buffer((MAX_LIGHTS + MAX_SHAPED * 2) * 48, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
     let cmp = rhi.sampler(rhi.SamplerDesc { compare: .LessEqual })
     let linear = rhi.sampler(rhi.SamplerDesc {})
     Frame {
@@ -244,6 +281,7 @@ pub fn Frame.new() -> Frame needs { rhi.Host } {
         cells
         cluster: rhi.compute(rhi.shader("${PRELUDE}${CLUSTER_WGSL}"), "cluster", [layout, own])
         cluster_group: rhi.group(own, [rhi.Bind.texture(0, cells)])
+        cluster_layout: own
         chain: Chain.new()
         book: LabelBook { keyed: Map.new(), seals: Map.new(), kinds: Map.new() }
         cast_group: rhi.group(cast_layout, [rhi.Bind.range(0, cast, 0, 96)])
@@ -251,6 +289,12 @@ pub fn Frame.new() -> Frame needs { rhi.Host } {
 }
 fn lean_of(layout: rhi.Layout, uni: rhi.Buffer, shadow: rhi.Texture, cmp: rhi.Sampler, lights: rhi.Buffer, linear: rhi.Sampler) -> rhi.Group needs { rhi.Host } {
     rhi.group(layout, [rhi.Bind.buffer(0, uni), rhi.Bind.view(1, shadow.view()), rhi.Bind.sampler(2, cmp), rhi.Bind.buffer(3, lights), rhi.Bind.sampler(4, linear)])
+}
+/// From here on batches, forests, towns and landscapes made with this frame keep their textures in blocks (BC7, or ASTC 4x4 where there is no BC), a quarter of the memory.
+/// Call it right after `new`. Graphics cards with neither, as in older phones, go on as before.
+pub fn Frame.pack_textures(mut f: Frame) needs { rhi.Host } {
+    let format = press.format_of(rhi.caps(), .Data)
+    if f.press is .None && format.code != 0 { f.press = .Some(press.Press.new([format])) }
 }
 /// Replaces the sky everywhere: background, ambient light, reflections, fog. Any compile error is in `rhi.take_error()`.
 pub fn Frame.set_sky(mut f: Frame, move s: Sky) needs { rhi.Host } { f.sky.set(f.layout, move s) }
@@ -313,7 +357,12 @@ fn Frame.regroup(mut f: Frame) needs { rhi.Host } {
     for g in [f.build, f.early, f.late] { if g.id != 0 { rhi.destroy_group(g) } }
     let sky = f.lent ?? f.no_sky
     f.build = f.group0(f.blank, f.blank_depth, f.blank_cells, f.no_sky)
-    f.early = f.group0(f.blank, f.blank_depth, f.cells, sky)
+    // With `taa` the scene goes straight into the past, which `hdr` never sees.
+    let last = if f.chain.seen_was.id != 0 { f.chain.seen_was } else if f.chain.taa.on { f.chain.taa.now } else { f.chain.hdr[0] }
+    let pictures = f.decals.atlas
+    // Reflections of the last picture need the place where surfaces look for decals first.
+    let (first, second) = if f.mirrors { (last, pictures) } else { (pictures, rhi.Texture {}) }
+    f.early = f.group0(if first.id != 0 { first } else { f.blank }, if second.id != 0 { second } else { f.blank_depth }, f.cells, sky)
     f.late = f.group0(f.scene_color, f.scene_depth, f.cells, sky)
     f.behind.stale = true
 }
@@ -339,6 +388,8 @@ fn Frame.group0(f: Frame, color: rhi.Texture, depth: rhi.Texture, cells: rhi.Tex
         rhi.Bind.buffer(18, sky.data),
     ])
 }
+/// The size of the picture after a scene of `w` x `h`: with `taa` that of the screen, unless a film draws larger.
+fn Frame.shown(f: Frame, w: u32, h: u32) -> (u32, u32) { if f.chain.taa.on && w <= f.out_w && h <= f.out_h { (f.out_w, f.out_h) } else { (w, h) } }
 fn Frame.resize(mut f: Frame, w: u32, h: u32) needs { rhi.Host } {
     if f.w != 0 { for t in [f.ms_color, f.ms_depth, f.scene_color, f.scene_depth] { rhi.destroy_texture(t) } }
     f.w = w
@@ -347,7 +398,8 @@ fn Frame.resize(mut f: Frame, w: u32, h: u32) needs { rhi.Host } {
     f.ms_depth = rhi.texture(rhi.TextureDesc { w, h, samples: SAMPLES, format: DEPTH, usage: rhi.TEX_RENDER | rhi.TEX_BIND })
     f.scene_color = rhi.texture(rhi.TextureDesc { w, h, mips: scene_mips(w, h), format: HDR, usage: rhi.TEX_RENDER | rhi.TEX_BIND | rhi.TEX_COPY_SRC | rhi.TEX_COPY_DST })
     f.scene_depth = rhi.texture(rhi.TextureDesc { w, h, format: rhi.Format.R32F, usage: rhi.TEX_RENDER | rhi.TEX_BIND | rhi.TEX_COPY_SRC })
-    f.chain.resize(w, h, f.ms_color, f.ms_depth, f.scene_color, f.scene_depth)
+    let shown = f.shown(w, h)
+    f.chain.resize(f.mirrors, shown.0, shown.1, w, h, f.ms_color, f.ms_depth, f.scene_color, f.scene_depth)
     f.regroup()
 }
 /// GPU milliseconds of the passes `gfx` times, from a recent frame. Where passes overlap, no more than the whole frame took.
@@ -460,6 +512,8 @@ fn shader_seconds(time: f64) -> f32 { std.f64.rem_euclid(time, 8192.0).to_f32() 
 /// else that is remembered from the last frame stays right. Call it before `begin`.
 pub fn Frame.rebase(mut f: Frame, m: math.Mat4) {
     f.prev = f.prev.mul(m.try_inverse() ?? math.Mat4.IDENTITY)
+    let w = f.chain.taa.was
+    f.chain.taa.was = Camera { eye: m.transform_point3(w.eye), target: m.transform_point3(w.target), up: m.transform_vector3(w.up), ..w }
     for i in 0..f.cascades.len() { f.cascades[i].drawn = 0 }
     for i in 0..f.slots.len() { f.slots[i].used = false }
     f.roof_drawn = 0
@@ -469,17 +523,21 @@ pub fn Frame.rebase(mut f: Frame, m: math.Mat4) {
 pub fn Frame.begin(mut f: Frame, w: u32, h: u32, time: f64, camera: Camera, env: Environment, lights: [Light]) needs { rhi.Host } {
     f.send_for()
     f.pick_scale(time)
-    f.chain.prepare(f.look())
     f.out_w = std.num.max(w, 1)
     f.out_h = std.num.max(h, 1)
     let rw = std.num.max((f.out_w.to_f32() * f.scale).round().to_u32(), 1)
     let rh = std.num.max((f.out_h.to_f32() * f.scale).round().to_u32(), 1)
-    if rw != f.w || rh != f.h {
+    let swap = f.look().taa != f.chain.taa.on
+    if swap {
+        if f.chain.taa.on { f.chain.taa.free() } else { f.chain.taa.on = true }
+    }
+    if rw != f.w || rh != f.h || swap || f.shown(rw, rh) != (f.chain.w, f.chain.h) {
         f.resize(rw, rh)
     } else if f.chain.ao_was.id != 0 {
         f.chain.drop_old_ao()
         f.regroup()
     }
+    f.chain.prepare(f.look())
     f.fit_lens()
     f.camera = camera
     f.env = env
@@ -488,10 +546,37 @@ pub fn Frame.begin(mut f: Frame, w: u32, h: u32, time: f64, camera: Camera, env:
     let proj = math.Mat4.perspective_infinite_reverse_rh(camera.fov, aspect, camera.near)
     let vp = proj.mul(view)
     let inv = vp.try_inverse() ?? math.Mat4.IDENTITY
+    // What the scene is drawn with. `taa` shifts it by part of a pixel and turns the dither, so that the frames add up.
+    let (lens, turn) = (proj, f.turn)
+    let shift: (f32, f32) = (0.0, 0.0)
+    let fine: f32 = 1.0
+    if f.chain.taa.on {
+        let share = std.f32.max(f.chain.w.to_f32() / rw.to_f32(), 1.0)
+        let (x, y) = jitter_of(f.index, (8.0 * share * share).ceil().to_u32())
+        let far = taa_reach(share).0
+        shift = (x * far, y * far)
+        fine = TAA_FINE / share
+        lens.z_axis.x -= shift.0 * 2.0 / rw.to_f32()
+        lens.z_axis.y += shift.1 * 2.0 / rh.to_f32()
+        turn += f.index.to_f32() * 0.61803399
+        turn -= turn.floor()
+    }
+    let (seen, unseen) = if f.chain.taa.on { (lens.mul(view), lens.mul(view).try_inverse() ?? math.Mat4.IDENTITY) } else { (vp, inv) }
     let prev = if f.index == 0 { vp } else { f.prev }
     let sun = if env.sun_dir.length_sq() > 0.0 { env.sun_dir.normalize_or_zero() } else { math.Vec3.Y }
     let fwd = camera.target.sub(camera.eye).normalize_or_zero()
     let n = std.num.min(lights.len(), MAX_LIGHTS)
+    let shaped = std.num.min([l for l in lights if l.shaped()].len(), MAX_SHAPED)
+    if shaped > 0 { f.fill_store() }
+    f.looks_back = env.contact > 0.0 || env.mirror > 0.0 || (shaped > 0 && [l for l in lights if l.contact > 0.0].len() > 0)
+    if !f.more && (shaped > 0 || f.looks_back) {
+        rhi.more()
+        f.more = true
+    }
+    if f.mirrors != (env.mirror > 0.0) {
+        f.mirrors = env.mirror > 0.0
+        f.regroup()
+    }
     f.due.clear()
     let far: Vec<f32> = []
     let near: f32 = 0.0
@@ -504,8 +589,9 @@ pub fn Frame.begin(mut f: Frame, w: u32, h: u32, time: f64, camera: Camera, env:
     }
     let lit = f.plan_lamps(lights, n, fwd, View.from(vp, camera.eye, 0.0, OF_CAMERA))
     f.plan_roof(fwd)
+    let marks = f.lay_decals(View.from(vp, camera.eye, (camera.fov * 0.5).tan() / rh.to_f32(), OF_CAMERA), time)
     let u: Vec<f32> = Vec.with_capacity(256)
-    for m in [vp, inv, view, proj, prev] { push_mat(mut u, m) }
+    for m in [seen, unseen, view, lens, prev] { push_mat(mut u, m) }
     for c in f.cascades { push_mat(mut u, c.vp) }
     for v in far { u.push(v) }
     push4(mut u, camera.eye, shader_seconds(time))
@@ -513,15 +599,21 @@ pub fn Frame.begin(mut f: Frame, w: u32, h: u32, time: f64, camera: Camera, env:
     push4(mut u, env.sun_color, 0.0)
     push4(mut u, env.zenith, 0.0)
     push4(mut u, env.horizon, 0.0)
-    push4(mut u, env.ground, 0.0)
+    push4(mut u, env.ground, fine)
     let scale = 23.0 / (CLUSTER_FAR / CLUSTER_NEAR).log2()
     for v in [env.fog_density, env.fog_falloff, env.fog_base, env.fog_max, env.wind.x, env.gust, env.wind.z, 1.0, rw.to_f32(), rh.to_f32(), 1.0 / rw.to_f32(), 1.0 / rh.to_f32()] { u.push(v) }
-    for v in [n.to_u32(), f.index, lit.len().to_u32(), 0u32] { u.push(std.f32.from_bits(v)) }
-    for v in [env.wetness.clamp(0.0, 1.0), (env.sun_width * 0.01745329).tan(), if f.index == 0 { 0.0 } else { f.post.ao.clamp(0.0, 1.0) }, f.turn, scale, 1.0 - scale * CLUSTER_NEAR.log2(), 0.0, 0.0] { u.push(v) }
+    for v in [(n - shaped).to_u32(), f.index, [i for i in lit if !f.slots[i].light.shaped()].len().to_u32(), shaped.to_u32()] { u.push(std.f32.from_bits(v)) }
+    for v in [env.wetness.clamp(0.0, 1.0), (env.sun_width * 0.01745329).tan(), if f.index == 0 { 0.0 } else { f.post.ao.clamp(0.0, 1.0) }, turn, scale, 1.0 - scale * CLUSTER_NEAR.log2(), std.f32.max(env.contact, 0.0), env.mirror.clamp(0.0, 1.0)] { u.push(v) }
     for c in f.cascades { u.push(c.size) }
     for c in f.cascades { u.push(c.depth) }
     rhi.write_f32(f.uni, 0, u)
+    rhi.write_u32(f.uni, DECALS_AT, [marks, CLUSTER_H + f.store.rows])
     f.send_lights(lights, n, lit)
+    if env.contact > 0.0 || env.mirror > 0.0 || shaped > 0 {
+        let past: Vec<f32> = []
+        push_mat(mut past, prev.try_inverse() ?? math.Mat4.IDENTITY)
+        rhi.write_f32(f.uni, PAST_AT, past)
+    }
     f.lit.clear()
     for i in 0..n { f.lit.push(lights[i]) }
     let casts: Vec<f32> = Vec.filled(64 * SHADOW_VIEWS.to_u64(), 0.0f32)
@@ -535,8 +627,9 @@ pub fn Frame.begin(mut f: Frame, w: u32, h: u32, time: f64, camera: Camera, env:
     rhi.write_f32(f.cast, 0, casts)
     // Motion blur starts at the last frame's camera, or at the one it is given.
     let from = if f.blur_from is .Some(o) { math.Mat4.perspective_infinite_reverse_rh(o.fov, aspect, o.near).mul(math.Mat4.look_at_rh(o.eye, o.target, o.up)) } else { prev }
-    f.send_look(proj, from.mul(inv), (time - f.time).clamp(0.0, 0.25).to_f32())
+    f.send_look(proj, turn, from.mul(inv), (time - f.time).clamp(0.0, 0.25).to_f32())
     f.start_track(vp, time)
+    if f.chain.taa.on { f.send_taa(aspect, shift) }
     f.time = time
     let c = rhi.Cmd.new()
     let key: Vec<f32> = [f.sky_turn]
@@ -547,6 +640,7 @@ pub fn Frame.begin(mut f: Frame, w: u32, h: u32, time: f64, camera: Camera, env:
     c.group(0, f.build)
     c.group(1, f.cluster_group)
     c.dispatch(2, 2, CLUSTER_H / 18)
+    f.decals.sort(mut c, marks)
     c.end()
     let _ = c.submit()
     f.view_proj = vp
@@ -571,19 +665,43 @@ fn Frame.plan_roof(mut f: Frame, fwd: math.Vec3) needs { rhi.Host } {
     let shown = on && f.roof_drawn != 0
     rhi.write_f32(f.uni, ROOF_AT, [f.roof.x, f.roof.z, 1.0 / ROOF_SIZE, f.roof.y + ROOF_REACH, 0.5 / ROOF_REACH, if shown { f.env.roofs.clamp(0.0, 1.0) } else { 0.0 }, 0.0, 0.0])
 }
-/// Shadowed lights go first, in slot order, so a shader finds a light's shadow by its index.
+/// Plain lights with shadows go first, in slot order, so a shader finds a light's shadow by its index; then the other plain ones,
+/// then those of `shaped.blood`, which carry the number of their shadow.
 fn Frame.send_lights(f: Frame, lights: [Light], n: u64, lit: [u64]) needs { rhi.Host } {
     let l: Vec<f32> = Vec.with_capacity(n * 12)
     let first: Vec<bool> = Vec.filled(n, false)
+    let shadow: Vec<u64> = []
     let info: Vec<f32> = []
-    for i in lit {
+    for round in 0..2u32 { for i in lit {
         let s = f.slots[i]
-        first[s.index] = true
-        push_light(mut l, lights[s.index])
-        for v in [slot_layer(i).to_f32(), 2.0 * (lamp_fov(s.light) * 0.5).tan() / f.lamp_size.to_f32(), 0.0, 0.0] { info.push(v) }
+        if s.light.shaped() != (round == 1) { continue }
+        if round == 0 {
+            first[s.index] = true
+            push_light(mut l, lights[s.index])
+        } else {
+            if shadow.len() == 0 { shadow = Vec.filled(n, 0u64) }
+            shadow[s.index] = info.len() / 4 + 1
+        }
+        for v in [slot_layer(i).to_f32(), 2.0 * (lamp_fov(s.light) * 0.5).tan() / f.lamp_size.to_f32(), std.f32.max(s.light.range, 0.1), if slot_views(i) == 6 { 1.0f32 } else { 0.0f32 }] { info.push(v) }
+    } }
+    let more: Vec<f32> = []
+    let left = MAX_SHAPED
+    for i in 0..n {
+        if lights[i].shaped() {
+            if left == 0 { continue }
+            left -= 1
+            more.push(i.to_f32())
+        } else if !first[i] { push_light(mut l, lights[i]) }
     }
-    for i in 0..n { if !first[i] { push_light(mut l, lights[i]) } }
-    if n > 0 { rhi.write_f32(f.lights, 0, l) }
+    if more.len() > 0 {
+        let second: Vec<f32> = []
+        for v in more {
+            let i = v.to_u64()
+            push_shaped(mut l, mut second, lights[i], if shadow.len() > 0 { shadow[i] } else { 0 })
+        }
+        for v in second { l.push(v) }
+    }
+    if l.len() > 0 { rhi.write_f32(f.lights, 0, l) }
     if lit.len() == 0 { return }
     for _ in info.len()..64 { info.push(0.0) }
     for i in CASCADES.to_u64()..ROOF_VIEW.to_u64() { push_mat(mut info, f.casts[i].vp) }
@@ -595,16 +713,16 @@ fn push_light(mut l: Vec<f32>, g: Light) {
     let (dir, cone) = if g.spot { (g.dir.normalize_or_zero(), g.angle.cos()) } else { pack_room(g) }
     push4(mut l, dir, cone)
 }
-fn Frame.send_look(f: Frame, proj: math.Mat4, back: math.Mat4, dt: f32) needs { rhi.Host } {
+fn Frame.send_look(f: Frame, proj: math.Mat4, turn: f32, back: math.Mat4, dt: f32) needs { rhi.Host } {
     let p = f.look()
-    let (w, h) = (f.w.to_f32(), f.h.to_f32())
+    let (w, h) = (f.chain.w.to_f32(), f.chain.h.to_f32())
     let (t, g) = (p.temperature * 0.22, p.tint * 0.15)
     let u: Vec<f32> = [w, h, 1.0 / w, 1.0 / h, f.out_w.to_f32(), f.out_h.to_f32(), (f.index % 64).to_f32() * 5.588238, p.motion_blur, p.auto_exposure, p.min_ev, p.max_ev, dt, p.highlights, p.shadows, p.adapt_bright, p.adapt_dark, p.bloom, p.bloom_spread, p.vignette, p.grain]
     push4(mut u, math.Vec3.new((t + g * 0.5).exp2(), (-g).exp2(), (g * 0.5 - t).exp2()), p.saturation)
     push4(mut u, p.lift, p.contrast)
     push4(mut u, p.gamma, p.sharpen.clamp(0.0, 1.0))
     push4(mut u, p.gain, p.lens)
-    for v in [p.aperture, std.f32.max(p.focus, 0.05), 1.0 / proj.x_axis.x, 1.0 / proj.y_axis.y, p.ao_radius, f.env.exposure, if f.index == 0 { 1.0 } else { std.f32.fract(f.turn) * 0.4 }, f.camera.near] { u.push(v) }
+    for v in [p.aperture, std.f32.max(p.focus, 0.05), 1.0 / proj.x_axis.x, 1.0 / proj.y_axis.y, p.ao_radius, f.env.exposure, if f.index == 0 { 1.0 } else { std.f32.fract(turn) * 0.4 }, f.camera.near] { u.push(v) }
     push_mat(mut u, back)
     rhi.write_f32(f.chain.uni, 0, u)
 }
@@ -668,7 +786,7 @@ pub fn Frame.skip_late(f: Frame, mut c: rhi.Cmd) { draw_to(mut c, f.scene_depth.
 /// Resolves the scene, then runs the post passes set in `post`, up to the screen.
 pub fn Frame.finish(mut f: Frame, mut c: rhi.Cmd) needs { rhi.Host } {
     if f.track.on { f.draw_again(mut c) }
-    f.chain.finish(mut c, f.look())
+    f.chain.finish(mut c, f.look(), f.looks_back)
     // `labels` outlives frames without a request, so that the flow may lead back over them.
     if f.track.on && f.track.labels {
         if f.book.error == "" { f.pack_labels(mut c) } else if !f.book.said {

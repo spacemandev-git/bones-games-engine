@@ -2,7 +2,7 @@ namespace gfx
 
 // Clustered lights: the view is cut into 32 x 18 tiles and 24 depth slices, four workgroups to a slice. Each first
 // marks the lights that touch its depth range, then every cell keeps those that touch its box, in index order.
-// `bones_clusters` row = slice * 18 + tile row; a cell is 17 texels: the count and a gain, then 16 texels of eight 16-bit indices.
+// `bones_clusters` row = slice * 18 + tile row; a cell is 17 texels: the count, a gain and the count with those of `shaped.blood` behind, then 16 texels of eight 16-bit indices.
 // A cell that more than 128 lights touch keeps every shadowed one, and of the others those whose own number
 // (`bones_lamp_turn`) is low, made brighter by the gain to stand for the rest. Neighbours keep nearly the same lights, and
 // each fades out as a cell's share shrinks past it, so tiles do not show.
@@ -13,27 +13,28 @@ const CLUSTER_FAR: f32 = 400.0
 
 const CLUSTER_WGSL: str = """
 @group(1) @binding(0) var cells: texture_storage_2d<rgba32uint, write>;
-var<workgroup> mask: array<atomic<u32>, 128>;
+var<workgroup> mask: array<atomic<u32>, 144>;
 fn slice_z(i: u32) -> f32 { return select(exp2((f32(i) - bones.slices.y) / bones.slices.x), 0.0, i == 0u); }
 fn touches(i: u32, lo: vec3f, hi: vec3f, mid: vec3f, rad: f32) -> bool {
   let g = bones_lights[i]; let p = (bones.view * vec4f(g.pos, 1)).xyz; let d = p - clamp(p, lo, hi); if (dot(d, d) > g.range * g.range) { return false; } if (g.kind <= 0.5) { return true; }
+  if (g.kind > 1.5 && g.kind < 5.5) { return g.kind > 3.5 || g.cone > 0.5 || dot((bones.view * vec4f(g.dir, 0)).xyz, mid - p) > -rad; }
   let q = mid - p; let axis = (bones.view * vec4f(g.dir, 0)).xyz; let along = dot(q, axis); return g.cone * sqrt(max(dot(q, q) - along * along, 0.0)) - along * sqrt(1.0 - g.cone * g.cone) <= rad;
 }
 @compute @workgroup_size(16, 9, 1) fn cluster(@builtin(global_invocation_id) id: vec3u, @builtin(local_invocation_index) me: u32) {
-  if (me < 128u) { atomicStore(&mask[me], 0u); } workgroupBarrier();
-  let n = bones.counts.x; let near = slice_z(id.z); let far = select(slice_z(id.z + 1u), 1e6, id.z == 23u);
+  atomicStore(&mask[me], 0u); workgroupBarrier();
+  let plain = bones.counts.x; let n = plain + bones.counts.w; let near = slice_z(id.z); let far = select(slice_z(id.z + 1u), 1e6, id.z == 23u);
   for (var i = me; i < n; i += 144u) { let z = -(bones.view * vec4f(bones_lights[i].pos, 1)).z; let r = bones_lights[i].range; if (z + r > near && z - r < far) { atomicOr(&mask[i >> 5u], 1u << (i & 31u)); } }
   workgroupBarrier();
   let t = vec2f(1.0 / bones.proj[0][0], 1.0 / bones.proj[1][1]); let a = (vec2f(id.xy) / vec2f(32, 18) * 2.0 - 1.0) * t; let b = (vec2f(id.xy + 1u) / vec2f(32, 18) * 2.0 - 1.0) * t;
   let lo = vec3f(min(a * near, a * far), -far); let hi = vec3f(max(b * near, b * far), -near); let mid = (lo + hi) * 0.5; let rad = length(hi - lo) * 0.5;
-  let at = vec2i(i32(id.x) * 17, i32(id.z * 18u + id.y)); var count = 0u; var pack = vec4u(0); var found = 0u; var must = 0u;
-  for (var w = 0u; w < (n + 31u) / 32u; w++) { var m = atomicLoad(&mask[w]); while (m != 0u) { let i = w * 32u + firstTrailingBit(m); m &= m - 1u; if (touches(i, lo, hi, mid, rad)) { found++; must += u32(i < bones.counts.z); } } }
-  let rest = found - must; let room = 128u - must; let thin = rest > room; let few = 0.85 * f32(room) / f32(max(rest, 1u));
+  let at = vec2i(i32(id.x) * 17, i32(id.z * 18u + id.y)); var count = 0u; var pack = vec4u(0); var found = 0u; var must = 0u; var usual = 0u;
+  for (var w = 0u; w < (n + 31u) / 32u; w++) { var m = atomicLoad(&mask[w]); while (m != 0u) { let i = w * 32u + firstTrailingBit(m); m &= m - 1u; if (touches(i, lo, hi, mid, rad)) { found++; must += u32(i < bones.counts.z || i >= plain); } } }
+  let rest = found - must; let room = 128u - min(must, 128u); let thin = rest > room; let few = 0.85 * f32(room) / f32(max(rest, 1u));
   for (var w = 0u; w < (n + 31u) / 32u; w++) { var m = atomicLoad(&mask[w]); while (m != 0u && count < 128u) {
-    let i = w * 32u + firstTrailingBit(m); m &= m - 1u; if ((thin && i >= bones.counts.z && bones_lamp_turn(i) >= few) || !touches(i, lo, hi, mid, rad)) { continue; }
-    let e = count & 7u; pack[e >> 1u] |= i << ((e & 1u) * 16u); count++; if (e == 7u) { textureStore(cells, at + vec2i(i32(count >> 3u), 0), pack); pack = vec4u(0); }
+    let i = w * 32u + firstTrailingBit(m); m &= m - 1u; if ((thin && i >= bones.counts.z && i < plain && bones_lamp_turn(i) >= few) || !touches(i, lo, hi, mid, rad)) { continue; }
+    let e = count & 7u; pack[e >> 1u] |= i << ((e & 1u) * 16u); count++; if (i < plain) { usual = count; } if (e == 7u) { textureStore(cells, at + vec2i(i32(count >> 3u), 0), pack); pack = vec4u(0); }
   } }
-  if ((count & 7u) != 0u) { textureStore(cells, at + vec2i(i32(count >> 3u) + 1, 0), pack); } textureStore(cells, at, vec4u(count, bitcast<u32>(select(1.0, 1.0 / (0.875 * few), thin)), 0, 0));
+  if ((count & 7u) != 0u) { textureStore(cells, at + vec2i(i32(count >> 3u) + 1, 0), pack); } textureStore(cells, at, vec4u(usual, bitcast<u32>(select(1.0, 1.0 / (0.875 * few), thin)), count, 0));
 }
 """
 
@@ -57,7 +58,7 @@ const LAMP_BUDGET: u32 = 4
 fn slot_layer(i: u64) -> u32 { if i < SHADOW_POINTS.to_u64() { i.to_u32() * 6 } else { SHADOW_POINTS * 6 + i.to_u32() - SHADOW_POINTS } }
 fn slot_views(i: u64) -> u32 { if i < SHADOW_POINTS.to_u64() { 6 } else { 1 } }
 fn luma(c: math.Vec3) -> f32 { c.x * 0.2126 + c.y * 0.7152 + c.z * 0.0722 }
-fn same_place(a: Light, b: Light) -> bool { a.pos.distance_sq(b.pos) < 0.25 && a.spot == b.spot && a.range == b.range }
+fn same_place(a: Light, b: Light) -> bool { a.pos.distance_sq(b.pos) < 0.25 && a.spot == b.spot && a.form == b.form && a.two_sided == b.two_sided && a.range == b.range }
 fn unmoved(a: Light, b: Light) -> bool { a.pos == b.pos && a.dir == b.dir && a.angle == b.angle }
 
 /// Gives shadow slots to the lights that matter most: bright, near the eye, not behind it. A light that has a slot
@@ -84,7 +85,7 @@ fn pick_slots(mut slots: Vec<Slot>, lights: [Light], count: u64, eye: math.Vec3,
             let best: f32 = 0.0
             let who: u64 = 0
             for k in 0..count {
-                if taken[k] || !lights[k].shadow || lights[k].spot != (kind == 1) { continue }
+                if taken[k] || !lights[k].shadow || lights[k].one_view() != (kind == 1) { continue }
                 let v = weight(lights[k], eye, fwd)
                 if v > best {
                     best = v
@@ -120,13 +121,13 @@ fn lamp_view(l: Light, view: u32) -> math.Mat4 {
 }
 fn lamp_way(l: Light, view: u32) -> math.Vec3 {
     let faces: [math.Vec3; 6] = [math.Vec3.X, math.Vec3.NEG_X, math.Vec3.Y, math.Vec3.NEG_Y, math.Vec3.Z, math.Vec3.NEG_Z]
-    if l.spot { l.dir.normalize_or_zero() } else { faces[view.to_u64()] }
+    if l.one_view() { l.dir.normalize_or_zero() } else { faces[view.to_u64()] }
 }
 /// A sphere around all that one view of a lamp can light.
-fn lit_centre(l: Light, view: u32) -> math.Vec3 { if l.spot && l.angle > 0.9 { l.pos } else { l.pos.add(lamp_way(l, view).scale(l.range * 0.6)) } }
-fn lit_radius(l: Light) -> f32 { if l.spot && l.angle > 0.9 { l.range } else { l.range * 0.84 } }
+fn lit_centre(l: Light, view: u32) -> math.Vec3 { if l.one_view() && (l.angle > 0.9 || l.form != .Lamp) { l.pos } else { l.pos.add(lamp_way(l, view).scale(l.range * 0.6)) } }
+fn lit_radius(l: Light) -> f32 { if l.one_view() && (l.angle > 0.9 || l.form != .Lamp) { l.range } else { l.range * 0.84 } }
 /// A few texels wider than needed, so soft edges stay inside the layer.
-fn lamp_fov(l: Light) -> f32 { if l.spot { std.f32.min(l.angle * 2.0 + 0.05, 2.9) } else { std.f32.HALF_PI + 0.03 } }
+fn lamp_fov(l: Light) -> f32 { if l.form != .Lamp && l.one_view() { 2.6 } else if l.one_view() { std.f32.min(l.angle * 2.0 + 0.05, 2.9) } else { std.f32.HALF_PI + 0.03 } }
 
 test "bright near lights win shadow slots and keep them" {
     let slots: Vec<Slot> = Vec.filled((SHADOW_POINTS + SHADOW_SPOTS).to_u64(), Slot {})
