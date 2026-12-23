@@ -43,9 +43,21 @@ pub struct Layer {
 /// The machine itself: shared by every character that uses it.
 pub struct Machine { pub params: Vec<Param> = [], pub layers: Vec<Layer> = [] }
 
+/// Most parameters, states in one layer, and transitions: far more than anyone writes, few enough to look through.
+const MOST: u64 = 2000
+/// Words that mean something in a condition or a transition.
+const TAKEN: [str; 10] = ["any", "to", "when", "and", "not", "fade", "done", "after", "rate", "empty"]
+/// A name a condition or a transition can hold, and that prints as it was written.
+fn check_name(name: str, at: str) fails { Bad } {
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if c == '<' || c == '>' || c == '=' || c == '!' || c == '#' { fail bad(at, "\"${brief(name)}\" cannot be a name: leave out < > = ! and #") }
+    }
+    if TAKEN.to_vec().contains(name) { fail bad(at, "\"$name\" already means something here; choose another name") }
+}
 fn find_clip(clips: [Anim], name: str, at: str) -> u32 fails { Bad } {
     for i in 0..clips.len() { if clips[i].name == name { return i.to_u32() } }
-    fail bad(at, "no clip called \"${name}\"; there are ${std.text.join([a.name.clone() for a in clips], ", ")}")
+    fail bad(at, "no clip called \"${brief(name)}\"; there are ${std.text.join([a.name.clone() for a in clips], ", ")}")
 }
 fn Machine.param(m: Machine, name: str) -> i32 {
     for i in 0..m.params.len() { if m.params[i].name == name { return i.to_i32() } }
@@ -53,7 +65,7 @@ fn Machine.param(m: Machine, name: str) -> i32 {
 }
 fn Machine.need(m: Machine, name: str, at: str) -> i32 fails { Bad } {
     let i = m.param(name)
-    if i < 0 { fail bad(at, "\"${name}\" is not a parameter; add a line \"param ${name}\"") }
+    if i < 0 { fail bad(at, "\"${brief(name)}\" is not a parameter; add a line \"param ${brief(name)}\"") }
     i
 }
 fn Layer.find(l: Layer, name: str) -> i32 {
@@ -68,12 +80,20 @@ pub fn Machine.parse(text: str, clips: [Anim], rig: Rig) -> Machine fails { Bad 
     for line in text.lines() {
         let at = line.trim()
         let w = words_of(at.replace(":", " : "))
-        if w.len() == 0 || w[0].starts_with("#") { continue }
+        // A comment may follow anything.
+        w.truncate(w.find_index({ x => x.starts_with("#") }) ?? w.len())
+        if w.len() == 0 { continue }
         let top = m.layers.len() - 1
         if w[0] == "param" && w.len() > 1 {
             let trigger = w.len() > 2 && w[2] == "trigger"
-            m.params.push(Param { name: w[1].clone(), trigger, start: if w.len() > 2 && !trigger { number(w[2]) ?? 0.0 } else { 0.0 } })
+            check_name(w[1], at)?
+            if m.param(w[1]) >= 0 { fail bad(at, "there already is a parameter \"${brief(w[1])}\"") }
+            if m.params.len() >= MOST { fail bad(at, "a machine has at most $MOST parameters") }
+            if w.len() > 3 { fail bad(at, "\"${brief(w[3])}\" does not belong here; write \"param NAME\", \"param NAME 1.5\" or \"param NAME trigger\"") }
+            m.params.push(Param { name: w[1].clone(), trigger, start: if w.len() > 2 && !trigger { amount(w, 2, at, 1.0e6)? } else { 0.0 } })
         } else if w[0] == "layer" && w.len() > 1 {
+            check_name(w[1], at)?
+            if m.layers.len() >= 16 { fail bad(at, "a machine has at most 16 layers") }
             let l = Layer { name: w[1].clone() }
             let i: u64 = 2
             while i < w.len() {
@@ -87,7 +107,9 @@ pub fn Machine.parse(text: str, clips: [Anim], rig: Rig) -> Machine fails { Bad 
             m.layers.push(l)
         } else if w[0] == "state" && w.len() > 2 {
             let s = State { name: w[1].clone(), space: Space {} }
-            if m.layers[top].find(w[1]) >= 0 { fail bad(at, "the layer already has a state \"${w[1]}\"") }
+            check_name(w[1], at)?
+            if m.layers[top].states.len() >= MOST { fail bad(at, "a layer has at most $MOST states") }
+            if m.layers[top].find(w[1]) >= 0 { fail bad(at, "the layer already has a state \"${brief(w[1])}\"") }
             let i: u64 = 3
             if w[2] == "empty" { s.empty = true } else if w[2] == "clip" && w.len() > 3 {
                 s.space.clip.push(find_clip(clips, w[3], at)?)
@@ -109,12 +131,20 @@ pub fn Machine.parse(text: str, clips: [Anim], rig: Rig) -> Machine fails { Bad 
                 }
                 if s.space.clip.len() < 2 { fail bad(at, "a blend needs at least two clips") }
             } else { fail bad(at, "a state is \"state NAME clip CLIP\", \"state NAME blend PARAM: CLIP 0, CLIP 1\" or \"state NAME empty\"") }
-            if i + 1 < w.len() && w[i] == "rate" { s.rate = number(w[i + 1]) ?? 1.0 } else if i < w.len() { fail bad(at, "\"${w[i]}\" does not belong here; only \"rate NUMBER\" may follow") }
+            if i + 1 < w.len() && w[i] == "rate" {
+                s.rate = amount(w, i + 1, at, 100.0)?
+                if s.rate <= 0.0 { fail bad(at, "a rate is more than 0: 1 is normal speed, 2 is twice as fast") }
+                i += 2
+            }
+            if i < w.len() { fail bad(at, "\"${brief(w[i])}\" does not belong here; only \"rate NUMBER\" may follow") }
             m.layers[top].states.push(s)
-        } else if w[0] == "from" { later.push((top, at)) } else { fail bad(at, "lines start with param, state, from or layer") }
+        } else if w[0] == "from" {
+            if later.len() >= MOST * 2 { fail bad(at, "a machine has at most ${MOST * 2} transitions") }
+            later.push((top, std.text.join(w, " ")))
+        } else { fail bad(at, "lines start with param, state, from or layer") }
     }
     for t in later { m.link(t.0, t.1)? }
-    for l in m.layers { if l.states.len() == 0 { fail Bad { why: "layer \"${l.name}\" has no states" } } }
+    for l in m.layers { if l.states.len() == 0 { fail Bad { why: "layer \"${brief(l.name)}\" has no states" } } }
     m
 }
 fn Machine.link(mut m: Machine, layer: u64, at: str) fails { Bad } {
@@ -122,23 +152,26 @@ fn Machine.link(mut m: Machine, layer: u64, at: str) fails { Bad } {
     if w.len() < 6 || w[2] != "to" || w[4] != "when" { fail bad(at, "write \"from A to B when CONDITION fade SECONDS\"") }
     let from = m.layers[layer].find(w[1])
     let to = m.layers[layer].find(w[3])
-    for n in [(from, 1u64), (to, 3u64)] { if n.0 < 0 && !(n.1 == 1 && w[1] == "any") { fail bad(at, "no state \"${w[n.1]}\" in layer \"${m.layers[layer].name}\"; it has ${std.text.join([s.name.clone() for s in m.layers[layer].states], ", ")}") } }
+    for n in [(from, 1u64), (to, 3u64)] { if n.0 < 0 && !(n.1 == 1 && w[1] == "any") { fail bad(at, "no state \"${brief(w[n.1])}\" in layer \"${brief(m.layers[layer].name)}\"; it has ${brief(std.text.join([s.name.clone() for s in m.layers[layer].states], ", "))}") } }
     let t = Transition { from, to: to.to_u32(), when: [] }
     let i: u64 = 5
+    // True where a condition may start, so "a b" without "and" is a mistake, not two conditions.
+    let fresh = true
     while i < w.len() {
         let x = w[i]
+        if !fresh && x != "and" && x != "fade" { fail bad(at, "\"${brief(x)}\" does not belong here; conditions are joined by \"and\"") }
+        fresh = x == "and"
         if x == "and" {
             i += 1
         } else if x == "fade" {
-            if i + 1 >= w.len() || number(w[i + 1]) is .None { fail bad(at, "\"fade\" needs seconds after it") }
-            t.fade = number(w[i + 1]) ?? 0.15
+            t.fade = amount(w, i + 1, at, 60.0)?
+            if t.fade < 0.0 { fail bad(at, "a fade cannot take less than no time") }
             i += 2
         } else if x == "done" {
             t.when.push(Condition { check: .Done })
             i += 1
         } else if x == "after" {
-            if i + 1 >= w.len() || number(w[i + 1]) is .None { fail bad(at, "\"after\" needs seconds after it") }
-            t.when.push(Condition { check: .After, value: number(w[i + 1]) ?? 0.0 })
+            t.when.push(Condition { check: .After, value: amount(w, i + 1, at, 1.0e6)? })
             i += 2
         } else if x == "not" && i + 1 < w.len() {
             t.when.push(Condition { param: m.need(w[i + 1], at)?.to_u32(), check: .Equal })
@@ -148,9 +181,7 @@ fn Machine.link(mut m: Machine, layer: u64, at: str) fails { Bad } {
             let how: Option<Test> = if i + 2 < w.len() { if w[i + 1] == ">" { .Some(Test.Greater) } else if w[i + 1] == "<" { .Some(Test.Less) } else if w[i + 1] == ">=" { .Some(Test.AtLeast) } else if w[i + 1] == "<=" { .Some(Test.AtMost) } else if w[i + 1] == "=" { .Some(Test.Equal) } else if w[i + 1] == "!=" { .Some(Test.Differs) } else { .None } } else { .None }
             match how {
                 .Some(k) => {
-                    let v = number(w[i + 2])
-                    if v is .None { fail bad(at, "\"${w[i + 2]}\" is not a number") }
-                    t.when.push(Condition { param: p, check: k, value: v ?? 0.0 })
+                    t.when.push(Condition { param: p, check: k, value: amount(w, i + 2, at, 1.0e6)? })
                     i += 3
                 }
                 .None => {
@@ -160,32 +191,33 @@ fn Machine.link(mut m: Machine, layer: u64, at: str) fails { Bad } {
             }
         }
     }
+    if t.when.len() == 0 { fail bad(at, "after \"when\" comes a condition: a parameter, \"NAME > 2\", \"done\" or \"after 1.5\"") }
     m.layers[layer].transitions.push(t)
 }
 /// The machine as text again, with a note on states nothing leads to.
 pub fn Machine.show(m: Machine, clips: [Anim]) -> str {
     let o: str = ""
-    for p in m.params { o = "${o}param ${p.name}${if p.trigger { " trigger" } else if p.start != 0.0 { " ${fixed(p.start, 2)}" } else { "" }}\n" }
+    for p in m.params { o = "${o}param ${p.name}${if p.trigger { " trigger" } else if p.start != 0.0 { " ${exact(p.start)}" } else { "" }}\n" }
     for li in 0..m.layers.len() {
         let l = m.layers[li]
         if li > 0 { o = "${o}layer ${l.name}${if l.additive { " additive" } else { "" }}${if l.mask.len() > 0 { " mask ${std.text.join(l.roots, " ")}" } else { "" }}\n" }
         for i in 0..l.states.len() {
             let s = l.states[i]
             let c: Vec<str> = []
-            for k in 0..s.space.clip.len() { c.push("${clips[s.space.clip[k].to_u64()].name}${if s.x < 0 { "" } else if s.y < 0 { " ${fixed(s.space.at[k].x, 2)}" } else { " ${fixed(s.space.at[k].x, 2)} ${fixed(s.space.at[k].y, 2)}" }}") }
+            for k in 0..s.space.clip.len() { c.push("${clips[s.space.clip[k].to_u64()].name}${if s.x < 0 { "" } else if s.y < 0 { " ${exact(s.space.at[k].x)}" } else { " ${exact(s.space.at[k].x)} ${exact(s.space.at[k].y)}" }}") }
             let how: str = if s.empty { "empty" } else if s.x < 0 { "clip" } else if s.y < 0 { "blend ${m.params[s.x.to_u64()].name}:" } else { "blend ${m.params[s.x.to_u64()].name} ${m.params[s.y.to_u64()].name}:" }
             let reached = i == 0
             for t in l.transitions { if t.to.to_u64() == i { reached = true } }
-            o = "${o}state ${s.name} ${how}${if s.empty { "" } else { " " }}${std.text.join(c, ", ")}${if reached { "" } else { "  # nothing leads here" }}\n"
+            o = "${o}state ${s.name} ${how}${if s.empty { "" } else { " " }}${std.text.join(c, ", ")}${if s.rate != 1.0 { " rate ${exact(s.rate)}" } else { "" }}${if reached { "" } else { "  # nothing leads here" }}\n"
         }
         for t in l.transitions {
             let c: Vec<str> = []
             for k in t.when {
                 let n: str = if k.check is .Done | .After { "" } else { m.params[k.param.to_u64()].name.clone() }
-                let v = fixed(k.value, 2)
+                let v = exact(k.value)
                 c.push(match k.check { .Done => "done", .After => "after ${v}", .Greater => "${n} > ${v}", .Less => "${n} < ${v}", .AtLeast => "${n} >= ${v}", .AtMost => "${n} <= ${v}", .Equal => "${n} = ${v}", .Differs => if k.value == 0.0 { n } else { "${n} != ${v}" } })
             }
-            o = "${o}from ${if t.from < 0 { "any" } else { l.states[t.from.to_u64()].name.clone() }} to ${l.states[t.to.to_u64()].name} when ${std.text.join(c, " and ")} fade ${fixed(t.fade, 2)}\n"
+            o = "${o}from ${if t.from < 0 { "any" } else { l.states[t.from.to_u64()].name.clone() }} to ${l.states[t.to.to_u64()].name} when ${std.text.join(c, " and ")} fade ${exact(t.fade)}\n"
         }
     }
     o
@@ -194,9 +226,10 @@ pub fn Machine.show(m: Machine, clips: [Anim]) -> str {
 struct Track {
     now: Vec<Xf> = []
     state: u32 = 0
-    /// Cycles for blends that travel, seconds for the rest; neither wrapped.
+    /// Cycles of a blend that travels.
     phase: f32 = 0.0
-    time: f32 = 0.0
+    /// Seconds in this state, never wrapped, and so in f64: characters idle for days.
+    time: f64 = 0.0
     weight: f32 = 1.0
     prev: Vec<Xf> = []
     last: Vec<Xf> = []
@@ -250,12 +283,12 @@ pub fn Player.tick(mut p: Player, m: Machine, clips: [Anim], dt: f32) {
     for li in 0..m.layers.len() {
         let l = m.layers[li]
         let s0 = l.states[p.tracks[li].state.to_u64()]
-        let left = if s0.empty || s0.x >= 0 || clips[s0.space.clip[0].to_u64()].looped { std.f32.INFINITY } else { clips[s0.space.clip[0].to_u64()].duration / s0.rate - p.tracks[li].time }
+        let left = if s0.empty || s0.x >= 0 || clips[s0.space.clip[0].to_u64()].looped { std.f32.INFINITY } else { clips[s0.space.clip[0].to_u64()].duration / s0.rate - p.tracks[li].time.to_f32() }
         let fade: f32 = -1.0
         for t in l.transitions {
             if t.from >= 0 && t.from != p.tracks[li].state.to_i32() || t.from < 0 && t.to == p.tracks[li].state { continue }
             let ok = true
-            for c in t.when { if !p.passes(c, p.tracks[li].time, left, t.fade) { ok = false } }
+            for c in t.when { if !p.passes(c, p.tracks[li].time.to_f32(), left, t.fade) { ok = false } }
             if !ok { continue }
             for c in t.when { if !(c.check is .Done | .After) && m.params[c.param.to_u64()].trigger { p.params[c.param.to_u64()] = 0.0 } }
             let keep = l.states[t.to.to_u64()].x >= 0 && s0.x >= 0
@@ -271,7 +304,7 @@ pub fn Player.tick(mut p: Player, m: Machine, clips: [Anim], dt: f32) {
         let rate = dt / 0.18
         p.tracks[li].weight = p.tracks[li].weight + (goal - p.tracks[li].weight).clamp(-rate, rate)
         let t0 = p.tracks[li].time
-        p.tracks[li].time = t0 + dt
+        p.tracks[li].time = t0 + dt.to_f64()
         if s.empty {
             if p.tracks[li].weight > 0.0 { stack(mut p.pose, p.tracks[li].last, l, p.tracks[li].weight) }
             continue
@@ -280,18 +313,20 @@ pub fn Player.tick(mut p: Player, m: Machine, clips: [Anim], dt: f32) {
         let mixed = s.space.weigh(at)
         let single = s.x < 0
         let (q0, q1) = if single {
-            let d = clips[mixed.id[0].to_u64()].duration
-            (t0 * s.rate / d, (t0 + dt) * s.rate / d)
+            let a = clips[mixed.id[0].to_u64()]
+            let k = s.rate.to_f64() / a.duration.to_f64()
+            let whole = if a.looped { (t0 * k).floor() } else { 0.0 }
+            ((t0 * k - whole).to_f32(), ((t0 + dt.to_f64()) * k - whole).to_f32())
         } else {
             let h = p.tracks[li].phase
             (h, h + dt * s.rate / mixed.period(clips))
         }
-        p.tracks[li].phase = if single { q1 } else { q1 - q0.floor() }
+        p.tracks[li].phase = q1 - if single { 0.0 } else { q0.floor() }
         let base = if single { 0.0 } else { q0.floor() }
         let (from, to) = (q0 - base, q1 - base)
         let hold = single && !clips[mixed.id[0].to_u64()].looped
         let ph = if hold { sat(to) } else { wrap01(to) }
-        let secs = if hold { ph * clips[mixed.id[0].to_u64()].duration } else { (t0 + dt) * s.rate }
+        let secs = if single { ph * clips[mixed.id[0].to_u64()].duration } else { ((t0 + dt.to_f64()) * s.rate.to_f64()).to_f32() }
         mixed.sample(clips, ph, secs, mut p.tracks[li].now, mut p.spare)
         if fade > 0.0 && !was_hidden { p.tracks[li].start(dt, fade) }
         p.tracks[li].show(dt)
@@ -329,7 +364,7 @@ pub fn Player.show(p: Player, m: Machine, clips: [Anim]) -> str {
     for i in 0..m.layers.len() {
         let (l, t) = (m.layers[i].clone(), p.tracks[i].clone())
         let s = l.states[t.state.to_u64()].clone()
-        o = "${o}${l.name}=${s.name} ${fixed(t.time, 2)}s"
+        o = "${o}${l.name}=${s.name} ${fixed(t.time.to_f32(), 2)}s"
         if s.x >= 0 {
             let w = s.space.weigh(math.Vec2 { x: p.params[s.x.to_u64()], y: if s.y >= 0 { p.params[s.y.to_u64()] } else { 0.0 } })
             for k in 0..4u64 { if w.w[k] > 0.0 { o = "${o} ${clips[w.id[k].to_u64()].name}:${fixed(w.w[k], 2)}" } }

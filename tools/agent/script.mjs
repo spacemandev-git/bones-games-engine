@@ -56,14 +56,14 @@ const n = x => +x.toFixed(4)
 export const toFile = (events, note = '') => `# ${note.replace(/\n/g, ' ')}\n# frame kind code x y\n` + events.map(e => `${e.t} ${e.kind} ${e.code} ${n(e.x)} ${n(e.y)}\n`).join('')
 export function fromFile(text) {
   const events = []
-  for (const l of text.split('\n')) { const s = l.trim(); if (!s || s[0] === '#') continue; const f = s.split(/\s+/).map(Number); if (f.length < 2 || f.some(x => !Number.isFinite(x))) throw new Refusal(`"${s}" is not "frame kind code x y"`); events.push({ t: f[0], kind: f[1], code: f[2] || 0, x: f[3] || 0, y: f[4] || 0 }) }
+  for (const l of text.split('\n')) { const s = l.trim(); if (!s || s[0] === '#') continue; const f = s.split(/\s+/).map(Number); if (f.length < 2 || f.some(x => !Number.isFinite(x)) || f.slice(0, 3).some(x => x < 0 || !Number.isInteger(x)) || f[1] > 255 || (f[2] || 0) > 0xffffffff) throw new Refusal(`"${s}" is not "frame kind code x y"`); if (f[0] > MAX) throw new Refusal('the script is longer than 30 minutes'); events.push({ t: f[0], kind: f[1], code: f[2] || 0, x: f[3] || 0, y: f[4] || 0 }) }
   return { events: events.sort((a, b) => a.t - b.t), frames: (events.at(-1)?.t ?? 0) + 1 }
 }
 export const isFile = text => /^\s*(#[^\n]*\n\s*)*\d+[ \t]+\d+[ \t]+\d+/.test(text)
-/// The events of a script as `step` requests: [ticks, "kind:code:x:y …"].
+/// The events of a script as `step` requests: [ticks, "kind:code:x:y …"]. A game takes at most 36000 ticks in one.
 export function chunks(events, frames, from = 0) {
   const at = new Map(); for (const e of events) if (e.t >= from && e.t < frames) { if (!at.has(e.t)) at.set(e.t, []); at.get(e.t).push(`${e.kind}:${e.code}:${n(e.x)}:${n(e.y)}`) }
-  const ts = [...new Set([from, ...at.keys()])].filter(t => t < frames).sort((a, b) => a - b); return ts.map((t, i) => [(ts[i + 1] ?? frames) - t, (at.get(t) || []).join(' ')])
+  const ts = [...new Set([from, ...at.keys()])].filter(t => t < frames).sort((a, b) => a - b); return ts.flatMap((t, i) => { const out = []; for (let left = (ts[i + 1] ?? frames) - t; left > 0; left -= 36000) out.push([Math.min(left, 36000), out.length ? '' : (at.get(t) || []).join(' ')]); return out })
 }
 /// Says in words what a list of events does: "down W 0.0s, up W 2.1s".
 export const describe = events => events.filter(e => e.kind !== EV.delta).map(e => `${{ 1: 'down', 2: 'up', 5: 'click', 6: 'release', 7: 'wheel' }[e.kind] || 'event ' + e.kind} ${e.kind < 3 ? keyName(e.code) : e.code} ${(e.t / 60).toFixed(2)}s`).join(', ')

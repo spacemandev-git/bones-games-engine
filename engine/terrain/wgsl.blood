@@ -16,12 +16,14 @@ struct Land {
 @group(1) @binding(2) var splat_a: texture_2d_array<f32>;
 @group(1) @binding(3) var splat_b: texture_2d_array<f32>;
 @group(1) @binding(4) var around: sampler;
+// Not `%`: natively a remainder of a negative number is wrong on NVIDIA.
+fn around_of(i: vec2i, n: i32) -> vec2i { let r = i - i / n * n; return select(r, r + n, r < vec2i(0)); }
 fn fold(i: vec2i, n: i32) -> vec2i {
   if (land.look.w < 0.5) { return clamp(i, vec2i(0), vec2i(n - 1)); }
-  let m = 2 * (n - 1); let k = ((i % m) + m) % m; return select(k, m - k, k >= vec2i(n));
+  let m = 2 * (n - 1); let k = around_of(i, m); return select(k, m - k, k >= vec2i(n));
 }
 fn load_base(i: vec2i) -> f32 { return textureLoad(heights, fold(i, i32(land.base.w)), 0, 0).r; }
-fn load_near(i: vec2i) -> f32 { let n = i32(land.base.w); return textureLoad(heights, ((i % n) + n) % n, 1, 0).r; }
+fn load_near(i: vec2i) -> f32 { let n = i32(land.base.w); return textureLoad(heights, around_of(i, n), 1, 0).r; }
 fn spline(t: f32) -> vec4f { let a = t * t; let b = a * t; return vec4f(-0.5 * b + a - 0.5 * t, 1.5 * b - 2.5 * a + 1.0, -1.5 * b + 2.0 * a + 0.5 * t, 0.5 * b - 0.5 * a); }
 // Samples up to 4 m apart are joined by straight lines, exactly as `geo.Heights` does; wider ones by a smooth surface.
 const STRAIGHT = 4.0;
@@ -81,8 +83,7 @@ fn tile_point(t: Tile, eye: vec3f) -> Spot {
 const DRAW_WGSL: str = """
 @group(1) @binding(5) var normals: texture_2d_array<f32>;  // slope x, slope z, hollow or crest, sky seen
 @group(1) @binding(6) var far_sun: texture_2d<f32>;
-@group(1) @binding(7) var paint: texture_2d_array<f32>;    // root of colour, height
-@group(1) @binding(8) var grain: texture_2d_array<f32>;    // slope, roughness, shade
+@group(1) @binding(7) var paint: texture_2d_array<f32>;    // 9 layers of root of colour, height; 9 of slope, roughness, shade
 @group(1) @binding(9) var tiled: sampler;
 struct O { @builtin(position) p: vec4f, @location(0) w: vec3f, @location(1) slope: vec2f };
 @vertex fn vs(t: Tile) -> O { let s = tile_point(t, bones.eye.xyz); return O(bones.vp * vec4f(s.p, 1), s.p, s.slope); }
@@ -96,8 +97,8 @@ fn level_of(dx: vec2f, dy: vec2f) -> f32 { let a = dot(dx, dx); let b = dot(dy, 
 // Two copies of a texture, shifted at random and traded along the lines of a slow noise, so no repeat shows.
 fn two(kind: i32, uv: vec2f, dx: vec2f, dy: vec2f, pick: f32) -> array<vec4f, 2> {
   let l = level_of(dx, dy); let k = pick * 9.0; let i = floor(k); let f = smoothstep(0.34, 0.66, k - i); let a = uv + fract(sin(vec2f(12.99, 78.23) * i) * 43.7); let b = uv + fract(sin(vec2f(12.99, 78.23) * (i + 1.0)) * 43.7);
-  let q = select(a, b, f >= 0.5); var c = textureSampleLevel(paint, tiled, q, kind, l); var g = textureSampleLevel(grain, tiled, q, kind, l);
-  if (f > 0.0 && f < 1.0) { let r = select(b, a, f >= 0.5); let t = min(f, 1.0 - f); c = mix(c, textureSampleLevel(paint, tiled, r, kind, l), t); g = mix(g, textureSampleLevel(grain, tiled, r, kind, l), t); } return array<vec4f, 2>(c, g);
+  let q = select(a, b, f >= 0.5); var c = textureSampleLevel(paint, tiled, q, kind, l); var g = textureSampleLevel(paint, tiled, q, kind + 9, l);
+  if (f > 0.0 && f < 1.0) { let r = select(b, a, f >= 0.5); let t = min(f, 1.0 - f); c = mix(c, textureSampleLevel(paint, tiled, r, kind, l), t); g = mix(g, textureSampleLevel(paint, tiled, r, kind + 9, l), t); } return array<vec4f, 2>(c, g);
 }
 // The noise page without its repeat: two shifted copies traded along a slower noise.
 fn calm(uv: vec2f, dx: vec2f, dy: vec2f) -> vec4f {
@@ -242,7 +243,7 @@ const BAKE_WGSL: str = """
 fn mixbits(x: i32, y: i32, s: u32) -> u32 { var h = (bitcast<u32>(x) * 0x8da6b343u) ^ (bitcast<u32>(y) * 0xd8163841u) ^ (s * 0xcb1ab31fu); h = (h ^ (h >> 15u)) * 0x2c1b3c6du; h = (h ^ (h >> 12u)) * 0x297a2d39u; return h ^ (h >> 15u); }
 fn r1(h: u32) -> f32 { return f32(h >> 8u) / 16777216.0; }
 fn r2(h: u32) -> vec2f { return vec2f(f32(h & 0xffffu), f32(h >> 16u)) / 65535.0; }
-fn wrap(i: vec2i, n: i32) -> vec2i { return ((i % n) + n) % n; }
+fn wrap(i: vec2i, n: i32) -> vec2i { let r = i - i / n * n; return select(r, r + n, r < vec2i(0)); }
 fn gn(p: vec2f, n: i32, s: u32) -> f32 {
   let f = floor(p); let i = vec2i(f); let u = p - f; let w = u * u * u * (u * (u * 6.0 - 15.0) + 10.0); var v: array<f32, 4>;
   for (var k = 0; k < 4; k++) { let o = vec2i(k & 1, k >> 1); let q = wrap(i + o, n); v[k] = dot(r2(mixbits(q.x, q.y, s)) * 2.0 - 1.0, u - vec2f(o)); } return mix(mix(v[0], v[1], w.x), mix(v[2], v[3], w.x), w.y) * 1.6;

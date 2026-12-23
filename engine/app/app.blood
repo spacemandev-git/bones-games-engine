@@ -6,6 +6,7 @@ pub const KEY_C: u32 = 6
 pub const KEY_D: u32 = 7
 pub const KEY_E: u32 = 8
 pub const KEY_F: u32 = 9
+pub const KEY_M: u32 = 16
 pub const KEY_Q: u32 = 20
 pub const KEY_R: u32 = 21
 pub const KEY_S: u32 = 22
@@ -106,7 +107,13 @@ pub fn Input.apply(mut i: Input, e: Event) {
     } else if e.kind == EV_WHEEL {
         i.wheel += e.y
     } else if e.kind == EV_BLUR {
-        for k in 0..512u64 { i.down[k] = false }
+        // Whatever is let go of while the window is away is never reported.
+        for k in 0..512u64 {
+            if i.down[k] { i.released[k] = true }
+            i.down[k] = false
+        }
+        for k in 0..8u64 { i.button[k] = false }
+        i.touches.clear()
     } else if e.kind == EV_TOUCH_DOWN {
         i.touches.push(Touch { id: e.code, x: e.x, y: e.y })
     } else if e.kind == EV_TOUCH_MOVE {
@@ -146,18 +153,31 @@ pub fn env(key: str) -> Option<str> needs { rhi.Plat } {
 }
 pub fn log(text: str) needs { rhi.Plat } { rhi.Plat.log(text) }
 
-/// Parses "frame kind code x y" lines; `#` starts a comment.
-pub fn parse_script(text: str) -> Vec<Scripted> {
-    let out: Vec<Scripted> = []
-    for line in text.lines() {
-        let f = [p.clone() for p in line.trim().split(" ") if !p.is_empty()]
-        if f.len() < 2 || f[0].starts_with("#") { continue }
-        let x: f64 = if f.len() > 3 { std.num.parse_f64(f[3]) ?? 0.0 } else { 0.0 }
-        let y: f64 = if f.len() > 4 { std.num.parse_f64(f[4]) ?? 0.0 } else { 0.0 }
-        let code: u64 = if f.len() > 2 { std.num.parse_u64(f[2]) ?? 0 } else { 0 }
-        out.push(Scripted { frame: std.num.parse_u64(f[0]) ?? 0, event: Event { kind: (std.num.parse_u64(f[1]) ?? 0).to_u32(), code: code.to_u32(), x: x.to_f32(), y: y.to_f32() } })
+/// Parses "frame kind code x y" lines; `#` starts a comment. Lines that cannot be read are left out: `script_problem` names them.
+pub fn parse_script(text: str) -> Vec<Scripted> { [s for l in text.lines() if scripted(l) is .Some(s)] }
+/// "" or the first line of a script that cannot be read, and what a line looks like.
+pub fn script_problem(text: str) -> str {
+    let n: u64 = 0
+    for l in text.lines() {
+        n += 1
+        if !l.trim().is_empty() && !l.trim().starts_with("#") && scripted(l) is .None { return "line ${n}: write whole numbers for frame, kind and code, then x and y, as in `3 1 26` or `9 3 0 120.5 80`" }
     }
-    out
+    ""
+}
+fn scripted(line: str) -> Option<Scripted> {
+    let f = [p.clone() for p in line.trim().split(" ") if !p.is_empty()]
+    if f.len() < 2 || f.len() > 5 { return .None }
+    let whole: [u64; 3] = [0, 0, 0]
+    let place: [f32; 2] = [0.0, 0.0]
+    for k in 0..f.len() {
+        if k < 3 { whole[k] = std.num.parse_u64(f[k]) catch { _ => return .None } } else {
+            let v = std.num.parse_f64(f[k]) catch { _ => return .None }
+            if !v.is_finite() { return .None }
+            place[k - 3] = v.to_f32()
+        }
+    }
+    if whole[1] > 0xffffffff || whole[2] > 0xffffffff { return .None }
+    .Some(Scripted { frame: whole[0], event: Event { kind: whole[1].to_u32(), code: whole[2].to_u32(), x: place[0], y: place[1] } })
 }
 
 /// Opens the window (or a headless target) and the GPU. Settings, from the environment or the URL:
@@ -173,7 +193,11 @@ pub fn App.open(title: str, w: u32, h: u32) -> App needs { rhi.Plat } {
     if env("BONES_FRAMES") is .Some(s) { a.max_frames = std.num.parse_u64(s) ?? 0 }
     if env("BONES_SHOT") is .Some(s) { a.shot = s }
     if env("BONES_SCRIPT") is .Some(s) {
-        if load_now(s) is .Some(b) { a.script = parse_script(std.text.from_utf8(b) ?? "") }
+        if load_now(s) is .Some(b) {
+            let t = std.text.from_utf8(b) ?? ""
+            a.script = parse_script(t)
+            if !script_problem(t).is_empty() { log("bones: ${s}, ${script_problem(t)}") }
+        }
     }
     a.last_ms = rhi.Plat.now_ms()
     a.refresh_size()
@@ -236,6 +260,10 @@ pub fn screenshot(path: str, w: u32, h: u32) needs { rhi.Plat, rhi.Host } {
     if rhi.Plat.file_write(path, png) != 0 { log("bones: cannot write ${path}") }
 }
 
+test "a script line that makes no sense is left out and named" {
+    let t = "3 1 26\nsoon 1 26\n"
+    assert parse_script(t).len() == 1 && script_problem(t).starts_with("line 2") && script_problem("# hello\n\n3 1") == ""
+}
 test "scripted input presses and releases" {
     let s = parse_script("# comment\n3 1 26\n5 2 26 0 0\n")
     assert s.len() == 2 && s[0].frame == 3
@@ -246,4 +274,13 @@ test "scripted input presses and releases" {
     assert i.held(KEY_W) && !i.hit(KEY_W)
     i.apply(s[1].event)
     assert !i.held(KEY_W)
+}
+
+test "leaving the window lets go of keys, buttons and fingers" {
+    let i = Input.new()
+    for e in [Event { kind: EV_KEY_DOWN, code: KEY_W }, Event { kind: EV_BUTTON_DOWN, code: 1 }, Event { kind: EV_TOUCH_DOWN, code: 7 }] { i.apply(e) }
+    i.clear_edges()
+    i.apply(Event { kind: EV_BLUR })
+    assert !i.held(KEY_W) && i.released[KEY_W.to_u64()] && !i.released[KEY_A.to_u64()]
+    assert !i.button[1] && i.touches.is_empty()
 }
