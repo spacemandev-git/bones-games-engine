@@ -238,6 +238,93 @@ fn Lod.tube(mut b: Lod, l: Limb, part: u32, sides: u32, skip: u64, r: Recipe, pu
         b.parts[part.to_u64()].tri(a + 1, a + w + 1, a + w)
     } }
 }
+/// A bark's heights averaged to 64 by 64, in metres above and below the mean surface.
+priv struct Relief { h: Vec<f32> = [] }
+fn Relief.of(m: geo.Image, deep: f32) -> Relief {
+    let h: Vec<f32> = Vec.filled(4096, 0.0f32)
+    let k = (m.w / 64).to_u64()
+    for y in 0..64 * k { for x in 0..64 * k { h[y / k * 64 + x / k] += m.pixels[(y * m.w.to_u64() + x) * 4 + 3].to_f32() } }
+    Relief { h: [(v / (255 * k * k).to_f32() - 0.6) * deep for v in h] }
+}
+fn Relief.at(r: Relief, u: f32, v: f32) -> f32 {
+    let (x, y) = (u * 64.0 - 0.5, v * 64.0 - 0.5)
+    let (fx, fy) = (x - x.floor(), y - y.floor())
+    let (i, j) = (std.f32.rem_euclid(x.floor(), 64.0).to_u64() % 64, std.f32.rem_euclid(y.floor(), 64.0).to_u64() % 64)
+    let (i1, j1) = ((i + 1) % 64, (j + 1) % 64)
+    lerp(lerp(r.h[j * 64 + i], r.h[j * 64 + i1], fx), lerp(r.h[j1 * 64 + i], r.h[j1 * 64 + i1], fx), fy)
+}
+/// Along a limb on a curve instead of straight pieces (Catmull and Rom 1974).
+fn Limb.curve(l: Limb, t: f32) -> math.Vec3 {
+    let last = l.p.len() - 1
+    let x = saturate(t) * last.to_f32()
+    let i = std.num.min(x.floor().to_u64(), last - 1)
+    let f = x - i.to_f32()
+    let (b, c) = (l.p[i], l.p[i + 1])
+    let into = c.sub(if i > 0 { l.p[i - 1] } else { b }).scale(if i > 0 { 0.5 } else { 1.0 })
+    let out = (if i + 2 <= last { l.p[i + 2] } else { c }).sub(b).scale(if i + 2 <= last { 0.5 } else { 1.0 })
+    let (f2, f3) = (f * f, f * f * f)
+    b.scale(2.0 * f3 - 3.0 * f2 + 1.0).add(into.scale(f3 - 2.0 * f2 + f)).add(c.scale(3.0 * f2 - 2.0 * f3)).add(out.scale(f3 - f2))
+}
+/// A trunk for close views: swellings, roots that run out into the ground, and the bark's larger ridges in the mesh.
+fn Lod.trunk(mut b: Lod, l: Limb, close: bool, r: Recipe, puff: Puff, relief: Relief) {
+    let sides: u32 = if close { 112 } else { 32 }
+    let around = std.f32.max((6.2832 * l.r[0] / r.bark.scale).round(), 1.0)
+    let u0 = any_perp(l.dir(0.0))
+    let rings: Vec<f32> = [0.0]
+    let s: f32 = 0.0
+    while s < l.len {
+        s += if close { if s < 4.5 { 0.025 } else { 0.10 } } else if s < 1.5 { 0.10 } else { 0.4 }
+        rings.push(std.f32.min(s / l.len, 1.0))
+    }
+    let w = (sides + 1).to_u64()
+    let seed = mix2(r.seed, (l.phase * 1000.0).to_u32())
+    // The smooth shape first: its normals are the mesh's, the bark's own come from the picture.
+    let p: Vec<math.Vec3> = []
+    let out: Vec<math.Vec3> = []
+    let along: Vec<f32> = []
+    let run: f32 = 0.0
+    let prev = l.p[0]
+    for i in 0..rings.len() {
+        let t = rings[i]
+        let c = l.curve(t)
+        let d = l.curve(t + 0.01).sub(l.curve(t - 0.01)).normalize_or_zero()
+        run += c.distance(prev)
+        prev = c
+        along.push(run)
+        let u = u0.sub(d.scale(u0.dot(d))).normalize_or_zero()
+        let v = d.cross(u)
+        let foot = r.flare * (-(t * l.len) / std.f32.max(l.r[0] * 1.1, 0.0001)).exp()
+        for k in 0..=sides {
+            let a = k.to_f32() / sides.to_f32()
+            let o = u.scale((a * 6.2831853).cos()).add(v.scale((a * 6.2831853).sin()))
+            let bulge = (tile_noise(a * 5.0, run * 0.9, 5, 1000, seed) - 0.5) * 0.12 + (tile_noise(a * 11.0, run * 2.1, 11, 1000, seed + 1) - 0.5) * 0.05
+            let root = 0.5 + 0.5 * (a * 31.415926 + l.phase * 6.0 + 0.8 * (tile_noise(a * 4.0, run * 1.5, 4, 1000, seed + 2) - 0.5)).sin()
+            p.push(c.add(o.scale(l.radius(t) * (1.0 + bulge + foot * (0.45 + 1.0 * root * root)))).sub(UP.scale(if i == 0 { l.r[0] * 0.8 } else { 0.0 })))
+            out.push(o)
+        }
+    }
+    let base: u32 = 0
+    for i in 0..rings.len() { for k in 0..w {
+        let q = i * w + k
+        let left = if k > 0 { q - 1 } else { q + w - 2 }
+        let right = if k + 1 < w { q + 1 } else { q + 2 - w }
+        let up = p[if i + 1 < rings.len() { q + w } else { q }].sub(p[if i > 0 { q - w } else { q }])
+        let n = up.cross(p[right].sub(p[left])).normalize_or_zero()
+        if n.dot(out[q]) < 0.0 { n = n.neg() }
+        // The bark winds slowly upwards, or its repeats would stand in columns.
+        let tv = along[i] / r.bark.scale
+        let tu = k.to_f32() / sides.to_f32() * around + tv * 0.23
+        let at = p[q].add(out[q].scale(relief.at(tu, tv)))
+        let shade = if r.leaf.count > 0 { std.f32.max(0.35 + 0.65 * puff.open(at), 0.6) } else { 1.0 }
+        let v = b.put(BARK, at, n, tu, tv, shade, (l.sway(rings[i]), l.phase, 0.0))
+        if q == 0 { base = v }
+    } }
+    for i in 0..(rings.len() - 1).to_u32() { for k in 0..sides {
+        let a = base + i * (sides + 1) + k
+        b.parts[BARK.to_u64()].tri(a, a + 1, a + sides + 1)
+        b.parts[BARK.to_u64()].tri(a + 1, a + sides + 2, a + sides + 1)
+    } }
+}
 fn Lod.card(mut b: Lod, c: Card, aspect: f32, scale: f32, rows: u32, puff: Puff, seed: u32) {
     let side = c.d.cross(c.n).normalize_or_zero()
     let len = c.len * scale
@@ -317,7 +404,12 @@ fn puff_of(r: Recipe, s: Skeleton) -> Puff {
 }
 
 /// Grows a plant: meshes, wind weights and pictures. Check `Recipe.problem` first for recipes from outside.
-pub fn grow(r: Recipe) -> Plant {
+pub fn grow(r: Recipe) -> Plant { grow_at(r, PICTURE) }
+/// With pictures `size` pixels a side. Above `PICTURE` bark has depth, and trunks are fine enough to show it.
+fn grow_at(r: Recipe, size: u32) -> Plant {
+    let deep = if size > PICTURE { bark_depth(r) } else { 0.0 }
+    let (bc, bn) = if deep > 0.0 { carve_bark(r, size) } else { paint_bark(r, size) }
+    let relief = if deep > 0.0 { Relief.of(bn, deep) } else { Relief {} }
     let s = skeleton(r)
     let puff = puff_of(r, s)
     let p = Plant { recipe: r.clone(), low: 0.0 }
@@ -332,6 +424,10 @@ pub fn grow(r: Recipe) -> Plant {
             let bare = r.leaf.count == 0 && l.level == 2 && lod < 2
             let n = if bare { 3 } else { sides[l.level.to_u64()] }
             if n == 0 || (lod == 2 && l.level == 1 && l.r[0] < 0.035) || (lod == 2 && r.stems > 8 && r.trunk < 0.02 && l.phase > 0.6) { continue }
+            if deep > 0.0 && l.level == 0 && lod < 2 {
+                b.trunk(l, lod == 0, r, puff, relief)
+                continue
+            }
             b.tube(l, if l.level == 0 { trunk_part } else { BARK }, n, if lod == 0 { 1 } else if lod == 1 { 2 } else { 4 }, r, puff)
         }
         let step: u64 = if lod == 0 { 1 } else if lod == 1 { 2 } else { 5 }
@@ -353,8 +449,7 @@ pub fn grow(r: Recipe) -> Plant {
     } }
     let leafy = geo.Material { albedo: math.Vec3.ONE, alpha: .Mask, cutoff: 0.45, rough: 0.55, translucency: r.leaf.through, double_sided: true, albedo_tex: 2, normal_tex: 3 }
     p.materials = [geo.Material { albedo: math.Vec3.ONE, rough: 0.9, alpha: if r.head.kind is .Bloom { .Mask } else { .Opaque }, double_sided: true, albedo_tex: 0, normal_tex: 1 }, leafy, geo.Material { albedo: r.leaf.color, rough: 0.6, translucency: r.leaf.through }]
-    let (bc, bn) = paint_bark(r)
-    let (lc, ln) = paint_leaf(r)
+    let (lc, ln) = paint_leaf(r, size)
     p.textures = [bc, bn, lc, ln]
     p
 }
