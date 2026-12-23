@@ -66,7 +66,7 @@ game('recipes', name => {   // `check` finds no fault with any recipe of the gui
   writeFileSync(join(root, f), all.map((r, i) => `=== r${i + 1}\n${r}`).join(''))
   const run = (...a) => spawnSync('tools/bones', ['character', ...a], { cwd: root, encoding: 'utf8' })
   let r = run('check', f); if (!r.status && drawn) r = run('sheet', f, '--view', 'three,portrait', '--out', 'build/docs_recipes.png')
-  if (r.status) { bad++; console.log(`FAIL CHARACTERS.md, the recipes\n  ${(r.stdout + r.stderr).trim().split('\n').filter(l => !/^ok /.test(l)).slice(0, 8).join('\n  ')}`) } else console.log(`ok   CHARACTERS.md and character new, ${all.length} recipes${drawn ? ': build/docs_recipes.png' : ', not drawn'}`)
+  if (r.status) { bad++; console.log(`FAIL CHARACTERS.md, the recipes\n  ${(r.stdout + r.stderr).trim().split('\n').filter(l => !/^ok /.test(l)).sort((a, b) => /^fault/.test(b) - /^fault/.test(a)).slice(0, 8).join('\n  ')}`) } else console.log(`ok   CHARACTERS.md and character new, ${all.length} recipes${drawn ? ': build/docs_recipes.png' : ', not drawn'}`)
 })
 game('words', () => {
   const r = spawnSync('node', ['tools/character-words.mjs', 'check'], { cwd: root, encoding: 'utf8' })
