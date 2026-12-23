@@ -7,7 +7,7 @@
 cd "$(dirname "$0")/.." || exit 1; mkdir -p build/soak; kind=${1:-short}; shift
 case "$kind" in short|long|abuse|web|asan) ;; *) sed -n '2,7p' "$0"; exit 2 ;; esac
 games=("$@"); heavy=(city_demo town_demo gi_demo vgeo_demo sky_demo water_demo foliage_demo terrain_demo vehicle_demo vfx_demo)
-if [ $# -eq 0 ]; then case "$kind" in web|asan) games=("${heavy[@]}") ;; *) games=($(grep -l 'bones_start' games/*/package.blood | xargs -n1 dirname | xargs -n1 basename)) ;; esac; fi
+if [ $# -eq 0 ]; then case "$kind" in web|asan) games=("${heavy[@]}") ;; *) games=($(grep -l 'bones_start' games/*/package.blood | xargs -n1 dirname | xargs -n1 basename | while read -r g; do grep -q "entry: \"$g.main\"" "games/$g/package.blood" && echo "$g"; done)) ;; esac; fi
 # Packages may not name sanitizers as C flags. So Blood builds an archive from a copy whose `rhi` links nothing, and clang links that with the C files.
 asan_build() { local n=$S/engine/rhi/native t=$S/engine/rhi/third_party d=linux l=(-lm -ldl -lpthread) f; [ "$(uname -s)" = Darwin ] && { d=macos-arm64; l=(); for f in Metal QuartzCore Foundation CoreFoundation CoreGraphics IOKit CoreMedia CoreVideo Cocoa UniformTypeIdentifiers ForceFeedback Carbon CoreAudio AudioToolbox AVFoundation GameController CoreHaptics; do l+=(-framework $f); done; }
   (cd "$C" && tools/blood build "$1.main" --asan --emit staticlib -o "build/$1.a") && "${CC:-clang}" -g -O1 -std=gnu17 -fsanitize=address,undefined -Wno-unused-parameter -I"$n" -I"$t/wgpu/$d/include" -I"$t/sdl3/$d/include" "$n"/{gpu,platform,link,net,test/soak_main}.c "$C/build/$1.a" -L"$t/wgpu/$d/lib" -L"$t/sdl3/$d/lib" -lwgpu_native -lSDL3 "${l[@]}" -o "build/asan/$1"; }

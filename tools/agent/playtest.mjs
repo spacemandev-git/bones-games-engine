@@ -221,15 +221,16 @@ async function climb(w, goal, find, distance, m, seed) {
   w.closest = { d: best.d, history: best.h }; return { h: best.h }
 }
 
-/// Plays a run once more in a new process and draws it: every tick for `seconds`, then every sixth for as long again.
+/// Plays a run once more in a new process and draws it: every tick for `seconds`, then every sixth for as long again, then
+/// about one a second to the end, so that a GPU error late in the run is seen on a slow machine too.
 /// Returns the time of each tick [[tick, ms]], how many were drawn in a row, the GPU errors [{ t, n }], the log and the last state.
 async function film(w, h, ticks, seconds = 8) {
-  const r = await Run.open(w, { events: [], t: 0 }, { fresh: true }), errors = []; let t0 = Date.now(), last = 0, row = 0, state
+  const r = await Run.open(w, { events: [], t: 0 }, { fresh: true }), errors = []; let t0 = Date.now(), last = 0, row = 0, drawn = 0, state
   try {
     await r.link.ask('profile start')
     for (const [n, e] of chunks(h.events, ticks)) for (let left = n, ev = e; left > 0; left -= EVERY, ev = '') {
-      const age = (Date.now() - t0) / 1000, how = w.blind ? 'none' : age < seconds ? 'all' : age < seconds * 2 ? 'last' : 'none'
-      state = await r.link.ask(`step ${Math.min(left, EVERY)} ${how} ${ev}`); if (how === 'all') row = state.tick; if (state.gpuErrors > last) { errors.push({ t: state.tick, n: state.gpuErrors - last }); last = state.gpuErrors }
+      const age = (Date.now() - t0) / 1000, how = w.blind ? 'none' : age < seconds ? 'all' : age < seconds * 2 || !state || state.tick - drawn >= 60 ? 'last' : 'none'
+      state = await r.link.ask(`step ${Math.min(left, EVERY)} ${how} ${ev}`); if (how === 'all') row = state.tick; if (how !== 'none') drawn = state.tick; if (state.gpuErrors > last) { errors.push({ t: state.tick, n: state.gpuErrors - last }); last = state.gpuErrors }
       // The first picture waits for shaders: that is not play.
       if (state.tick <= EVERY) t0 = Date.now()
     }
