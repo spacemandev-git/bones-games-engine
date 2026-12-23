@@ -6,6 +6,9 @@
 ///   LEVEL=0..2  forces a level of detail                         MOOD=happy
 ///   POKES=1     draws nothing, but takes everybody through every way of going and every move, and says what came
 ///               through the clothes and which faces flicker (with BONES_HEADLESS=1 BONES_DRAW=0; POKES=run,sit for some)
+///   MOVE=stress every pose of `cast.STRESS` in turn, 1.5 s each; the name of one of them holds it
+///   WHO=adult|woman|child|stout|thin    plain bodies in tights, to see how they bend
+///   AT=hand_r   any joint, from FAR=0.6 metres, UP=30 degrees above it
 namespace cast_view
 
 pub struct Game {
@@ -17,6 +20,8 @@ pub struct Game {
     turn: f32 = 0.0
     move_name: str = ""
     at: str = "all"
+    far: f32 = 0.0
+    up: f32 = 0.0
     level: i32 = -1
     happy: bool = false
     ticks: u32 = 0
@@ -66,19 +71,20 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
         m.tri(j * 2, j * 2 + 1, j * 2 + 3)
         m.tri(j * 2, j * 2 + 3, j * 2 + 2)
     }
-    let g = Game { app: a, frame: f, batch: b, floor: 0, turn: number("TURN", 0.0), move_name: app.env("MOVE") ?? "", at: app.env("AT") ?? "all", level: number("LEVEL", -1.0).to_i32(), happy: (app.env("MOOD") ?? "") == "happy" }
+    let g = Game { app: a, frame: f, batch: b, floor: 0, turn: number("TURN", 0.0), move_name: app.env("MOVE") ?? "", at: app.env("AT") ?? "all", far: number("FAR", 0.0), up: number("UP", 0.0), level: number("LEVEL", -1.0).to_i32(), happy: (app.env("MOOD") ?? "") == "happy" }
     g.floor = g.batch.add_mesh(m, geo.Material { albedo: math.Vec3.new(0.20, 0.19, 0.18), rough: 0.9 })
     let names: Vec<str> = if g.app.quit { [] } else if app.env("WHO") is .Some(w) { w.split(",") } else { cast.names() }
     let why = try {
         for i in 0..names.len() {
             let t = now()
-            let c = cast.make(names[i], cast.Options { seed: i.to_u32() + 1, extra: std.text.join((app.env("EXTRA") ?? "").split(";"), "\n") })?
+            let o = cast.Options { seed: i.to_u32() + 1, extra: std.text.join((app.env("EXTRA") ?? "").split(";"), "\n") }
+            let c = if cast.plain(names[i]) is .Some(text) { whole(names[i], text, o)? } else { cast.make(names[i], o)? }
             let ms = (now() - t).to_f32() / 1000000.0
             app.log("${names[i]}: ${c.triangles(0)} / ${c.triangles(1)} / ${c.triangles(2)} triangles, ${c.rig.len()} joints, ${ms} ms")
             let x = cast.Actor.new(mut g.batch, move c)
             x.walker.at.x = (i.to_f32() - (names.len() - 1).to_f32() * 0.5) * 1.15
             x.walker.yaw = 3.14159 + g.turn * 0.0174533
-            if !g.move_name.is_empty() && speed(g.move_name) == 0.0 { x.play(g.move_name, false)? }
+            if cast.stress(x.cast.rig, if g.move_name == "stress" { cast.STRESS[0].0 } else { g.move_name }) is .Some(k) { x.play_clip(move k, false) } else if !g.move_name.is_empty() && speed(g.move_name) == 0.0 { x.play(g.move_name, false)? }
             g.who.push(move x)
         }
         ""
@@ -88,6 +94,11 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
         g.app.quit = true
     }
     g
+}
+fn whole(name: str, text: str, o: cast.Options) -> cast.Cast fails { cast.Bad } {
+    let j = cast.from_text(name, text, o)?
+    while !j.step()? {}
+    j.finish()?
 }
 /// Metres per second of the ways of going; 0 for moves.
 fn speed(name: str) -> f32 { if name.starts_with("walk") { 1.4 } else if name.starts_with("run") { 4.2 } else if name == "sprint" { 7.0 } else { 0.0 } }
@@ -122,7 +133,20 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
         dist = 2.0 * big
         fov = 0.42
     }
-    let eye = first.add(math.Vec3.new(0.0, if g.at == "all" { 0.35 } else { 0.05 }, dist))
+    let joint = g.who[0].cast.rig.find(g.at)
+    if joint >= 0 {
+        first = anim.rot(math.Quat.from_rotation_y(-(g.who[0].walker.yaw - 3.14159 - g.turn * 0.0174533)), g.who[0].joint(g.at).p.sub(g.who[0].walker.at))
+        dist = if g.far > 0.0 { g.far } else { 1.0 }
+        fov = 0.42
+    }
+    let eye = first.add(anim.rot(anim.rx(-g.up), math.Vec3.new(0.0, if g.at == "all" { 0.35 } else if joint >= 0 { 0.0 } else { 0.05 }, dist)))
+    if g.move_name == "stress" && g.ticks % 90 == 0 {
+        let k = cast.STRESS[(g.ticks / 90).to_u64() % cast.STRESS.len()]
+        app.log("pose ${k.0}")
+        for a in mut g.who {
+            if cast.stress(a.cast.rig, k.0) is .Some(c) { a.play_clip(move c, false) }
+        }
+    }
     let start = now()
     for a in mut g.who {
         a.tick(cast.Act { go, look: if g.turn.abs() < 50.0 && go.forward == 0.0 { .Some(eye) } else { .None }, face: if g.happy { anim.Face.of(.Happy) } else { anim.Face.of(.Proud).mix(anim.Face {}, 0.6) } }, 1.0 / 60.0) { _x, _z => 0.0 }

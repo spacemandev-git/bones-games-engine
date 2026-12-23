@@ -50,19 +50,44 @@ fn one_of(n: str, all: str) -> bool {
     for w in all.split(" ") { if w == n { return true } }
     false
 }
-/// Places of the corners that `used` lists for one mesh, skinned; the others stay at zero.
-fn skinned(m: geo.Mesh, used: [u32], skin: [math.Mat4]) -> Vec<math.Vec3> {
-    let out: Vec<math.Vec3> = Vec.filled(m.vertex_count(), math.Vec3.ZERO)
-    for v in used {
-        let i = v.to_u64()
-        let p = m.at(i)
+fn axis(a: math.Vec4) -> math.Vec3 { v3(a.x, a.y, a.z) }
+/// A joint's turn and half its shift, as firm skins mix them.
+@derive(Copy) struct Turn { q: math.Quat, d: math.Quat }
+fn turn_of(a: math.Mat4) -> Turn {
+    let q = anim.quat_of(axis(a.x_axis).normalize_or_zero(), axis(a.y_axis).normalize_or_zero(), axis(a.z_axis).normalize_or_zero())
+    Turn { q, d: math.Quat { x: a.w_axis.x, y: a.w_axis.y, z: a.w_axis.z, w: 0.0 }.mul(q) }
+}
+/// The place of corner `i` as the shader of `gfx.Batch` puts it: by `turns` for a firm mesh, by mixed matrices when there are none.
+fn skin_at(m: geo.Mesh, i: u64, skin: [math.Mat4], turns: [Turn]) -> math.Vec3 {
+    let p = m.at(i)
+    if turns.is_empty() {
         let q = math.Vec3.ZERO
         for k in 0..4u64 {
             let w = m.weights[i * 4 + k]
             if w > 0.0 { q = q.add(skin[m.joints[i * 4 + k].to_u64()].transform_point3(p).scale(w)) }
         }
-        out[i] = q
+        return q
     }
+    let (real, dual, first) = (math.Vec4.ZERO, math.Vec4.ZERO, math.Quat.IDENTITY)
+    for k in 0..4u64 {
+        let w = m.weights[i * 4 + k]
+        if w <= 0.0 { continue }
+        let t = turns[m.joints[i * 4 + k].to_u64()]
+        if k == 0 { first = t.q }
+        if k > 0 && t.q.dot(first) < 0.0 { w = -w }
+        real = real.add(math.Vec4.new(t.q.x, t.q.y, t.q.z, t.q.w).scale(w))
+        dual = dual.add(math.Vec4.new(t.d.x, t.d.y, t.d.z, t.d.w).scale(w * 0.5))
+    }
+    let l = 1.0 / real.length()
+    let q = math.Quat { x: real.x * l, y: real.y * l, z: real.z * l, w: real.w * l }
+    let t = math.Quat { x: dual.x * l, y: dual.y * l, z: dual.z * l, w: dual.w * l }.mul(q.conjugate())
+    anim.rot(q, p).add(v3(t.x, t.y, t.z).scale(2.0))
+}
+/// Places of the corners that `used` lists for one mesh, skinned; the others stay at zero.
+fn skinned(m: geo.Mesh, used: [u32], skin: [math.Mat4]) -> Vec<math.Vec3> {
+    let out: Vec<math.Vec3> = Vec.filled(m.vertex_count(), math.Vec3.ZERO)
+    let turns: Vec<Turn> = if m.firm { [turn_of(a) for a in skin] } else { [] }
+    for v in used { out[v.to_u64()] = skin_at(m, v.to_u64(), skin, turns) }
     out
 }
 fn near_triangle(p: math.Vec3, a: math.Vec3, b: math.Vec3, c: math.Vec3) -> f32 {
@@ -441,7 +466,7 @@ pub fn Cast.surfaces(c: Cast, level: u64) -> Vec<Surface> {
 }
 const TRUNK: str = "shirt tunic vest coat robe torso cuirass"
 const LEGS: str = "trousers boots legs feet"
-const ARMS: str = "clavicle arm fore hand finger thumb curl"
+const ARMS: str = "clavicle arm fore hand finger thumb curl index ring pinky"
 /// What people wear from the skin outwards, and what each may not let through. Parts of other names can be given rules of their own.
 pub fn rules(parts: [str]) -> Vec<Rule> {
     let body = "${TRUNK} ${LEGS}"
@@ -453,7 +478,7 @@ pub fn rules(parts: [str]) -> Vec<Rule> {
         Rule { over: "coat", under: "shirt tunic vest torso ${LEGS}", off: ARMS }
         Rule { name: "sleeves", over: "tunic coat robe plates pauldrons gloves", under: "shirt arms", on: ARMS }
         // Forearms and hands against the trunk and what hangs from it.
-        Rule { name: "arms", over: "shirt tunic coat robe plates gloves arms hands", under: "${body} belt pouch flask sword pack", on: "fore hand finger thumb curl" }
+        Rule { name: "arms", over: "shirt tunic coat robe plates gloves arms hands", under: "${body} belt pouch flask sword pack", on: "fore hand finger thumb curl index ring pinky" }
         Rule { over: "boots", under: "trousers legs feet" }
         Rule { over: "cuirass", under: "shirt tunic vest coat torso", off: ARMS }
         Rule { name: "belts", over: "belt strap", under: TRUNK }
