@@ -151,7 +151,7 @@ at the same time. Times are mostly waiting for a core; bytes and errors do not s
 | What they can make grow | Default | Beyond it |
 |---|---|---|
 | people in the world | `players` 2,000 | told that it is full; their game asks again by itself |
-| visitors from one address, UDP and WebSocket together | `per_address` 32 | not let in, counted as `crowded` |
+| visitors from one address, UDP and WebSocket together | `per_address` 32 | told so, counted as `crowded` |
 | packets that ask for a handshake | an address first has to say back a number | no memory is kept for whoever does not, and the answer is no larger than the question |
 | handshakes | a sixteenth of each tick, 56 a tick at most, on all cores | they stand in a line of 4,096 (1.5 MB), whose address asked least lately first; every fourth place goes to whoever has waited longest |
 | newcomers let in | 64 a tick | they ask again |
