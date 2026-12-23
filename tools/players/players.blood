@@ -10,8 +10,9 @@ const HELP: str = "tools/bones players GAME [options]: programs and scripted rol
   --think S       a program may take for a line (60)
   --seed N        other dice, other rounds (1)     --variant N   of the world (0)
   --out DIR       where board, journals and findings go (data/players/GAME)
+  --keep          every round as well, with its verbs and inputs, in DIR/rounds
 tools/bones players GAME --verbs FILE         plays the verbs in FILE, or 'go star; take star | explore', and shows each line a player is told
-tools/bones players GAME --replay FILE        shows a finding once more, in a fresh game
+tools/bones players GAME --replay FILE        shows a finding once more, in a fresh game, or plays a kept round and compares
 At level near players are told what the figure sees, hears and remembers: no values, no places not seen, no goals of which nobody has seen the
 place. That goes for you as well: what they were not told stands at the end of the summary. --level handbook adds the names, --level all everything.
 A finding counts only when its inputs show it again in a fresh game, and once. A goal nobody got to is only a suspicion. Ends with 1 when something was found."
@@ -50,13 +51,19 @@ fn run(a: record.Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock,
     std.sys.Fs.write_atomic(kept, std.bytes.of_str(std.json.encode(model)))?
     let s = Setup { launch: l.clone(), model, level, seed, variant }
     if a.get("replay") is .Some(file) {
-        let .Some(f) = read_finding(std.sys.Fs.read_text(file) catch { _ => return bad("cannot read $file")? }) else { return bad("$file holds no finding")? }
+        let text = std.sys.Fs.read_text(file) catch { _ => return bad("cannot read $file")? }
+        let .Some(f) = read_finding(text) else {
+            let .Some(t) = read_track(text) else { return bad("$file holds no finding and no round")? }
+            let n = retrace(l, t, "replay")?
+            say("${if n == t.marks.len() { "the same again" } else { "NOT the same again" }}: $n of ${t.marks.len()} moments compared are equal, up to ${seconds(if n == 0 { 0 } else { t.marks[n - 1].tick })}")
+            return if n == t.marks.len() { 0 } else { 1 }
+        }
         let again = prove(l, f, "replay")
         say("${if again { "shown again" } else { "NOT shown again" }}: ${f.seen.text()}")
         return if again { 0 } else { 1 }
     }
     if a.get("verbs") is .Some(t) {
-        let lines = [x.clone() for x in (if std.sys.Fs.exists(t)? { std.sys.Fs.read_text(t) catch { _ => return bad("cannot read $t")? } } else { t.replace("|", "\n") }).split("\n") if !x.trim().is_empty()]
+        let lines = [x.clone() for x in (if !t.contains("|") && !t.contains(";") && t.len() < 250 && std.sys.Fs.exists(t)? { std.sys.Fs.read_text(t) catch { _ => return bad("cannot read $t")? } } else { t.replace("|", "\n") }).split("\n") if !x.trim().is_empty()]
         let b = by_lines(s, lines, |said, told| { if !said.is_empty() { say("> $said") }; say(told) })?
         say("goals ${b.goals.len()}/${b.state.goals.len()}: ${std.text.join(["${g.0} at ${seconds(g.1)}" for g in b.goals], ", ")}; ${b.well} of ${b.tried} verbs went well; ${seconds(b.tick)}, ${b.falls} falls")
         return 0
@@ -70,7 +77,7 @@ fn run(a: record.Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock,
     for n in a.named { if n.0 == "yours" { who.push(Who { name: free(who, "yours"), kind: .None, cmd: n.1.clone() }) } }
     if who.is_empty() || who.len() > 5 { return bad("1 to 5 players, not ${who.len()}")? }
     let minutes = a.num("minutes", 5.0, 0.1, 600.0)?
-    let p = Plan { setup: s, who, ticks: (minutes * 3600.0).to_u64(), round: (a.num("round", 300.0, 5.0, 3600.0)? * 60.0).to_u64(), lines: a.num("lines", 2000.0, 1.0, 1.0e6)?.to_u64(), notes: a.num("notes", 40.0, 0.0, 1000.0)?.to_u64(), think: a.num("think", 60.0, 0.1, 3600.0)?, out: out.clone() }
+    let p = Plan { setup: s, who, ticks: (minutes * 3600.0).to_u64(), round: (a.num("round", 300.0, 5.0, 3600.0)? * 60.0).to_u64(), lines: a.num("lines", 2000.0, 1.0, 1.0e6)?.to_u64(), notes: a.num("notes", 40.0, 0.0, 1000.0)?.to_u64(), think: a.num("think", 60.0, 0.1, 3600.0)?, out: out.clone(), keep: a.get("keep").is_some() }
     let t0 = std.sys.Clock.now()
     let m = std.sync.Mutex.new(Team {})
     scope {
@@ -125,6 +132,11 @@ fn Plan.report(p: Plan, game: str, t: Team, spent: f64) -> u8 needs { std.sys.Fs
     for q in t.scores {
         let cost = if q.tokens + q.money > 0.0 { "; it reports ${record.plain(q.tokens)} tokens, ${record.plain(q.money)} of money" } else { "" }
         say("  ${q.who}: ${q.rounds} rounds, ${seconds(q.ticks)}, ${q.lines} lines, ${q.well} of ${q.verbs} verbs went well, ${q.goals.len()} goals, ${q.falls} falls; rounds ended: ${tally(q.ends)}$cost; ${q.ended}")
+    }
+    if p.keep {
+        std.sys.Fs.make_dir_all("${p.out}/rounds")?
+        for e in std.sys.Fs.list("${p.out}/rounds")? { if e.name.ends_with(".txt") { std.sys.Fs.remove("${p.out}/rounds/${e.name}")? } }
+        for k in t.tracks { std.sys.Fs.write_atomic("${p.out}/rounds/${k.who}-${k.round}.txt", std.bytes.of_str(k.write()))? }
     }
     let old = "${p.out}/findings"
     if std.sys.Fs.exists(old)? { for e in std.sys.Fs.list(old)? { if e.name.ends_with(".txt") { std.sys.Fs.remove("$old/${e.name}")? } } }

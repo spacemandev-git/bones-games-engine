@@ -25,8 +25,8 @@ pub struct Seen { fault: Fault, what: str, at: record.Spot = record.Spot {}, fro
 /// The same with all that is needed to see it again.
 pub struct Finding { seen: Seen, who: str, round: u64, line: str, log: Vec<record.Event> }
 
-/// Whether two are the same thing met twice. A hole in a wall is as wide as the wall, so falls count from farther apart.
-pub fn Seen.same(a: Seen, b: Seen) -> bool { a.fault == b.fault && match a.fault { .Fell => space(a.at, b.at) < 8.0, .Stuck => space(a.at, b.at) < 3.0, _ => a.what == b.what } }
+/// Whether two are the same thing met twice. A hole in a wall is as wide as the wall, so falls count from farther apart, and however deep they were noticed.
+pub fn Seen.same(a: Seen, b: Seen) -> bool { a.fault == b.fault && match a.fault { .Fell => a.at.flat(b.at) < 8.0, .Stuck => space(a.at, b.at) < 3.0, _ => a.what == b.what } }
 /// The last words of a game without what differs from run to run: numbers other than those of lines, folders, marks of the compiler.
 pub fn crash_name(why: str) -> str {
     let out: Vec<str> = []
@@ -105,6 +105,56 @@ fn again(l: record.Launch, f: Finding, name: str) -> bool needs { std.sys.Fs, st
     }
 }
 
+/// How things stood at a tick.
+pub struct Mark { tick: u64, hash: str, at: record.Spot }
+/// A whole round as a file, for `--keep`: `--replay` plays it again and compares.
+pub fn Track.write(t: Track) -> str {
+    let o = "# episode ${t.line}\n# player ${t.who} ${t.round}\n"
+    for v in t.said { o.push("# verb ${v.0} ${v.1}\n") }
+    for m in t.marks { o.push("# mark ${m.tick} ${m.hash} ${record.plain(m.at.x)} ${record.plain(m.at.y)} ${record.plain(m.at.z)}\n") }
+    for e in t.log { o.push("${e.tick} ${e.kind} ${e.code} ${record.plain(e.x)} ${record.plain(e.y)}\n") }
+    o
+}
+pub fn read_track(t: str) -> Option<Track> {
+    let o = Track { who: "", round: 0, line: "", log: record.read_script(t) }
+    for x in t.lines() {
+        let l = x.clone()
+        if l.starts_with("# episode ") { o.line = tidy(l[10..l.len()], 200) }
+        if l.starts_with("# mark ") {
+            let w = words(l[7..l.len()])
+            if w.len() != 5 { return .None }
+            let n: Vec<f64> = [std.num.parse_f64(w[i]) ?? 0.0 for i in 2..5]
+            let tick = std.num.parse_u64(w[0]) ?? 0
+            // A game plays on for as long as it is told: not from a file of somebody else for a year.
+            if tick > LONGEST || !o.marks.is_empty() && tick <= o.marks[o.marks.len() - 1].tick { return .None }
+            o.marks.push(Mark { tick, hash: w[1].clone(), at: record.Spot { x: n[0], y: n[1], z: n[2] } })
+        }
+    }
+    if o.line.is_empty() || o.marks.is_empty() { .None } else { .Some(o) }
+}
+/// Ten hours.
+const LONGEST: u64 = 2160000
+/// Plays a kept round in a fresh game. How many marks were met before the first that was not.
+pub fn retrace(l: record.Launch, t: Track, name: str) -> u64 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Poll, std.os.Libc } fails { record.Gone } {
+    let g = begin(l, t.line, name)?
+    defer record.Game.end(move g)
+    let now = record.State.read(g.need("state")?).tick
+    let good: u64 = 0
+    for m in t.marks {
+        let s = record.State {}
+        while now < m.tick {
+            let to = std.num.min(now + 30, m.tick)
+            let part = [e for e in t.log if e.tick >= now && e.tick < to]
+            s = record.State.read(g.need("act ${to - now} ${record.wire(part, now)}")?)
+            if s.tick <= now { return good }
+            now = s.tick
+        }
+        if s.tick != m.tick || s.hash != m.hash || space(s.player ?? record.Spot {}, m.at) > 0.001 { return good }
+        good += 1
+    }
+    good
+}
+
 /// A finding as a file: `tools/bones players GAME --replay FILE` shows it again.
 pub fn Finding.write(f: Finding) -> str {
     let q = f.seen
@@ -130,6 +180,15 @@ pub fn read_finding(t: str) -> Option<Finding> {
     }
     if ok && !f.line.is_empty() { .Some(f) } else { .None }
 }
+test "a kept round survives its file" {
+    let a = Track { who: "hurried", round: 2, line: "3 0 senses=1", log: [record.Event { tick: 12, kind: 1, code: 26 }], said: [(10u64, "go star 1")], marks: [Mark { tick: 27, hash: "00ff", at: record.Spot { x: 1.5, y: 0.0, z: -2.25 } }, Mark { tick: 327, hash: "01ff", at: record.Spot {} }] }
+    let .Some(b) = read_track(a.write()) else {
+        assert false
+        return
+    }
+    assert b.line == a.line && b.log.len() == 1 && b.log[0].tick == 12 && b.marks.len() == 2 && b.marks[0].hash == "00ff" && b.marks[0].at.z == -2.25 && b.marks[1].tick == 327
+    assert read_track("# episode 1 0\n1 1 26 0 0\n").is_none() && read_track("# episode 1 0\n# mark 99999999999 0 0 0 0\n").is_none()
+}
 test "a finding survives its file, and two of a kind at one place are one" {
     let a = Finding { seen: Seen { fault: .Stuck, what: "no key moves it", at: record.Spot { x: 1.5, y: 0.0, z: -2.0 }, from: 10, tick: 200 }, who: "newcomer", round: 2, line: "3 0 senses=1", log: [record.Event { tick: 12, kind: 1, code: 26 }] }
     let .Some(b) = read_finding(a.write()) else {
@@ -141,6 +200,8 @@ test "a finding survives its file, and two of a kind at one place are one" {
     assert b.seen.same(a.seen)
     b.seen.at.x += 7.0
     assert !b.seen.same(a.seen)
+    let hole = Seen { fault: .Fell, what: "", at: record.Spot { x: 13.1, y: -1.1, z: 1.0 } }
+    assert hole.same(Seen { fault: .Fell, what: "", at: record.Spot { x: 17.9, y: -44.3, z: 2.3 } })
     assert crash_name("index 7 of 3 in /home/x/a.blood:12:7") == crash_name("index 12 of 3 in /home/y/a.blood:12:7") && crash_name("trap at a.blood:12:7") != crash_name("trap at a.blood:13:7")
     assert crash_name("bounds_check in x.step#12c3 at x.blood:3:1") == "bounds_check in x.step at x.blood:3:1"
     assert read_finding("1 1 26 0 0").is_none()
