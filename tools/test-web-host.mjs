@@ -67,8 +67,13 @@ const cases = {
   'behind the fence only names below the root are asked for': async p => p.evaluate(async () => {
     const real = window.fetch, asked = []; window.fetch = (u, o) => { asked.push(u); return real(u, o) }; const open = async n => { const f = H.bones_plat_file_open(...text(0, n)); await until(() => H.bones_plat_file_size(f) !== -1); const k = H.bones_plat_file_size(f); H.bones_plat_file_read(f, 0, 0); return k }
     H.bones_plat_file_put(...text(0, 'box/new'), ...text(100, 'put')); H.bones_plat_file_fence(...text(0, ''), 1); const mine = await open('a.txt'); let shut = 0; const bad = ['http://other.test/x', 'HTTP://other.test', '//other.test/x', '/x', '\\\\other.test\\x', 'ht\ntp://other.test', '../x', 'a/%2e%2e/x', 'data:,x', 'a.txt?who', '', ' /x', ' a.txt', '\t/\t/other.test/x', '.\t./.\t./x', '\n/x', 'a/aux', 'Con.txt', 'a/com1.x/b']; for (const n of bad) shut += await open(n) === -2
-    H.bones_plat_file_fence(...text(0, 'box/'), 1); const outside = await open('a.txt'), put = await open('box/new'); H.bones_plat_file_fence(...text(0, ''), 0); const again = await open('a.txt'); window.fetch = real; H.bones_plat_file_put(...text(0, 'box/new'), 0, 0)
-    return mine > 0 && again === mine && shut === bad.length && outside === -2 && put === 3 && asked.join() === 'a.txt,a.txt' || [mine, shut, outside, put, again, asked].join(' ') }),
+    H.bones_plat_file_fence(...text(0, 'box/'), 1); const outside = await open('a.txt'), put = await open('box/new'); H.bones_plat_file_fence(...text(0, ''), 0); const again = await open('a.txt'); H.bones_plat_file_put(...text(0, 'box/new'), 0, 0)
+    const ok = H.bones_plat_asset_start(...text(0, 'a.txt')); await until(() => H.bones_plat_file_size(ok) !== -1)
+    const scoped = H.bones_plat_file_size(ok); H.bones_plat_file_read(ok, 0, 0)
+    window.fetch = async u => { asked.push(u); return new Response(null, { status: 404 }) }
+    const local = H.bones_plat_asset_start(...text(0, 'https://other.test/picture'))
+    const kept = H.bones_plat_file_size(local) === -2; H.bones_plat_file_read(local, 0, 0); window.fetch = real
+    return scoped === mine && kept && mine > 0 && again === mine && shut === bad.length && outside === -2 && put === 3 && asked.join() === 'a.txt,a.txt,a.txt' || [mine, shut, outside, put, again, asked].join(' ') }),
   'a pad with two axes gives numbers': async p => p.evaluate(() => { navigator.getGamepads = () => [{ index: 0, id: 'x', axes: [0.5, 0], buttons: [{ value: 1 }] }]; poll(); H.bones_plat_gamepad(0, 0, 21); return new Float32Array(M.buffer, 0, 21).every(Number.isFinite) }),
   'pads keep their places, whatever comes and goes': async p => p.evaluate(() => {
     const pad = (index, id, o = {}) => ({ index, id, connected: true, mapping: 'standard', axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, (_, k) => ({ value: +(k === index) })), ...o }), at = i => H.bones_plat_gamepad(i, 0, 21) ? [...new Float32Array(M.buffer, 0, 21)] : null

@@ -8,6 +8,9 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ## [Unreleased]
 
+### Added
+- `rhi.Plat.asset_start` and `asset_time` check paths against the asset folder and any active file fence.
+
 ### Fixed
 - `Server.hurry` keeps a lone input even with zero spare inputs. The relay discards messages when nobody can receive them.
 - Realm backups leave existing `.part` folders alone. `realm-data` reports a truncated export and zones stop on unreadable ownership records.

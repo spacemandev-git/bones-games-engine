@@ -16,6 +16,7 @@
 extern char **environ;
 typedef const uint8_t *B;
 int32_t bones_plat_open(B, size_t, uint32_t, uint32_t, uint32_t); void bones_plat_present(void); void bones_plat_size(uint32_t *, size_t); uint32_t bones_plat_poll(uint32_t *, size_t);
+double bones_plat_asset_time(B, size_t); uint32_t bones_plat_asset_start(B, size_t);
 uint32_t bones_plat_file_open(B, size_t), bones_plat_file_start(B, size_t); int32_t bones_plat_file_size(uint32_t); uint32_t bones_plat_file_read(uint32_t, uint8_t *, size_t); double bones_plat_file_time(B, size_t); int32_t bones_plat_file_write(B, size_t, B, size_t); void bones_plat_file_put(B, size_t, B, size_t), bones_plat_file_fence(B, size_t, uint32_t); int32_t bones_plat_dir_list(B, size_t, uint8_t *, size_t), bones_plat_dropped(uint8_t *, size_t);
 int32_t bones_plat_store_set(B, size_t, B, size_t), bones_plat_store_get(B, size_t, uint8_t *, size_t); int32_t bones_plat_link_recv(uint32_t, uint8_t *, size_t); void bones_plat_link_send(B, size_t); void bones_plat_rumble(uint32_t, float, float, uint32_t);
 uint32_t bones_plat_audio_open(void), bones_plat_audio_queued(void); void bones_plat_audio_push(const float *, size_t); double bones_plat_now_ms(void), bones_plat_frame_ms(void);
@@ -102,6 +103,12 @@ static void files(void) { char dir[] = "/tmp/bones-host-XXXXXX"; CHECK(mkdtemp(d
   char to[300], up[300]; snprintf(to, sizeof to, "%s/box/out", dir); snprintf(up, sizeof up, "%s/box/up", dir); char same[300]; snprintf(same, sizeof same, "%s/box/same", dir); CHECK(!symlink(f, to) && !symlink("..", up) && !symlink("in", same)); static const char *led[] = { "box/out", "box/up/a" };
   for (int i = 0; i < 2; i++) { t = bones_plat_file_open(S(led[i])); CHECK(bones_plat_file_size(t) == -2); bones_plat_file_read(t, o, 0); CHECK(bones_plat_file_time(S(led[i])) == -1); } CHECK(bones_plat_dir_list(S("box/up/"), l, 64) == -1); t = bones_plat_file_open(S("box/same")); CHECK(bones_plat_file_size(t) == 2); bones_plat_file_read(t, o, 0); unlink(to); unlink(up); unlink(same);
   bones_plat_file_fence(S(""), 1); t = bones_plat_file_open(S("a")); CHECK(bones_plat_file_size(t) == 5); bones_plat_file_read(t, o, 0); t = bones_plat_file_open(S(f)); CHECK(bones_plat_file_size(t) == -2); bones_plat_file_read(t, o, 0); bones_plat_file_fence(S(""), 0); t = bones_plat_file_open(S(f)); CHECK(bones_plat_file_size(t) == 5); bones_plat_file_read(t, o, 0); bones_plat_file_put(S("box/new"), NULL, 0); unlink(in);
+  // Local store calls do not change the global fence or the tools' unrestricted reads.
+  CHECK(bones_plat_asset_time(S("a")) > 0 && bones_plat_asset_time(S(f)) == -1);
+  setenv("BONES_ASSETS", sub, 1); CHECK(!symlink(f, to));
+  t = bones_plat_asset_start(S("out")); CHECK(t && bones_plat_file_size(t) == -2); bones_plat_file_read(t, o, 0);
+  CHECK(bones_plat_asset_time(S("out")) == -1 && bones_plat_file_time(S("out")) > 0);
+  unlink(to); setenv("BONES_ASSETS", dir, 1);
   // Dropping tickets before the file has come must neither crash nor use them up.
   for (int i = 0; i < 20000; i++) { while (!(t = bones_plat_file_start(S("a")))) usleep(200); bones_plat_file_read(t, o, sizeof o); } for (int i = 0; i < 500; i++) { while (!(t = bones_plat_file_start(S("a")))) usleep(200); int32_t n; while ((n = bones_plat_file_size(t)) == -1) usleep(10); CHECK(n == 5); CHECK(bones_plat_file_read(t, o, 5) == 5 && !memcmp(o, "hello", 5)); }
   char big[256]; snprintf(big, sizeof big, "%s/big", dir); FILE *h = fopen(big, "wb"); CHECK(h && !ftruncate(fileno(h), 0xffffffffll)); fclose(h); t = bones_plat_file_open(S("big")); CHECK(bones_plat_file_size(t) == -2); bones_plat_file_read(t, o, 0); unlink(big);

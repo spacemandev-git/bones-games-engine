@@ -110,12 +110,13 @@ static int device(const uint8_t *p, size_t n) {
   static const char *w[] = { "con", "prn", "aux", "nul", "conin$", "conout$" }; char s[8]; size_t k = 0; while (k < n && p[k] != '.') k++; while (k && p[k - 1] == ' ') k--; if (k > 7) return 0;
   for (size_t i = 0; i < k; i++) s[i] = (char)(p[i] >= 'A' && p[i] <= 'Z' ? p[i] + 32 : p[i]); s[k] = 0; for (size_t i = 0; i < sizeof w / sizeof *w; i++) if (!strcmp(s, w[i])) return 1;
   if (strncmp(s, "com", 3) && strncmp(s, "lpt", 3)) return 0; const char *d = s + 3; return (d[0] >= '0' && d[0] <= '9' && !d[1]) || !strcmp(d, "\xc2\xb9") || !strcmp(d, "\xc2\xb2") || !strcmp(d, "\xc2\xb3"); }
-static int outside(const uint8_t *p, size_t n) {
-  if (!fence.on) return 0;
-  int bad = !fence.root || n <= fence.n || memcmp(p, fence.root, fence.n) || p[fence.n] == '/' || p[fence.n] == ' ';
-  for (size_t i = fence.n; i < n && !bad; i++) { int c = p[i], d = i + 1 < n ? p[i + 1] : 0; bad = c < 32 || c == 127 || strchr("\\:%?#", c) || (c == '.' && d == '.') || (c == '/' && d == '/'); }
-  for (size_t i = fence.n, k; i < n && !bad; i = k + 1) { k = i; while (k < n && p[k] != '/') k++; bad = device(p + i, k - i); }
+static int bad_name(const uint8_t *p, size_t n) {
+  int bad = !n || p[0] == '/' || p[0] == ' ';
+  for (size_t i = 0; i < n && !bad; i++) { int c = p[i], d = i + 1 < n ? p[i + 1] : 0; bad = c < 32 || c == 127 || strchr("\\:%?#", c) || (c == '.' && d == '.') || (c == '/' && d == '/'); }
+  for (size_t i = 0, k; i < n && !bad; i = k + 1) { k = i; while (k < n && p[k] != '/') k++; bad = device(p + i, k - i); }
   return bad; }
+static int outside(const uint8_t *p, size_t n) {
+  return fence.on && (!fence.root || n < fence.n || memcmp(p, fence.root, fence.n) || bad_name(p + fence.n, n - fence.n)); }
 // Where a file really is, with every link followed; 0 when it is not there.
 static int really(const char *f, char *o, size_t cap) {
 #if defined(_WIN32)
@@ -126,14 +127,13 @@ static int really(const char *f, char *o, size_t cap) {
 #endif
 // A link inside the folder may lead out of it: `f` ends in the `rest` letters that stand behind the root.
 static int strays(const char *f, size_t rest) {
-  if (!fence.on) return 0;
   char root[2048], a[4096], b[4096]; size_t n = strlen(f); if (n < rest || n - rest >= sizeof root - 2) return 1; memcpy(root, f, n - rest); root[n - rest] = 0; if (!really(f, b, sizeof b)) { struct stat st; return !stat(f, &st); }
   if (!really(*root ? root : ".", a, sizeof a)) return 1; n = strlen(a); while (n && (a[n - 1] == '/' || a[n - 1] == '\\')) n--; return strncmp(a, b, n) || (b[n] != '/' && b[n] != '\\'); }
 static void refused(const uint8_t *p, size_t n) { static int told; if (told < 20 && ++told) { fprintf(stderr, "[bones] not opened, because it does not lie in the game's folder: "); for (size_t i = 0; i < n && i < 200; i++) fputc(p[i] < 32 || p[i] == 127 ? '?' : p[i], stderr); fputc('\n', stderr); } }
 // Assets come from $BONES_ASSETS, or the working folder, or beside the program (Contents/Resources in an app folder).
-static void asset_path(char *o, size_t cap, const uint8_t *p, size_t n) {
+static void asset_path(char *o, size_t cap, const uint8_t *p, size_t n, int local) {
   const char *r = getenv("BONES_ASSETS"), *base; char root[1024]; struct stat st; snprintf(root, sizeof root, "%s/", r ? r : "."); path_of(o, cap, root, p, n);
-  const char *s = getenv("BONES_SCRIPT"); if (r && s && strlen(s) == n && !memcmp(s, p, n) && !stat(s, &st)) { snprintf(o, cap, "%s", s); return; } // named by whoever starts the game, from where they are
+  const char *s = getenv("BONES_SCRIPT"); if (!local && r && s && strlen(s) == n && !memcmp(s, p, n) && !stat(s, &st)) { snprintf(o, cap, "%s", s); return; } // named by whoever starts the game, from where they are
   if (!r && n && !full_path(p, n) && stat(o, &st) && (base = SDL_GetBasePath())) path_of(o, cap, base, p, n); }
 static int64_t slurp(int i) { struct stat st; if (stat(files[i].path, &st) || (st.st_mode & S_IFMT) != S_IFREG || st.st_size > INT32_MAX) return -2; FILE *h = fopen(files[i].path, "rb"); if (!h) return -2;
   size_t m = (size_t)st.st_size, got = 0; if ((files[i].p = malloc(m ? m : 1))) got = fread(files[i].p, 1, m, h); int ok = files[i].p && !ferror(h); fclose(h); if (!ok) { free(files[i].p); files[i].p = NULL; } return ok ? (int64_t)got : -2; }
@@ -152,14 +152,28 @@ void bones_plat_file_put(const uint8_t *p, size_t n, const uint8_t *v, size_t vn
 static int over_fill(uint32_t i, const uint8_t *p, size_t n) { struct over *o = over_of(p, n); if (!o || !(files[i].p = malloc(o->vn))) return 0; memcpy(files[i].p, o->v, o->vn); PUT(files[i].n, (int64_t)o->vn); return 1; }
 static SDL_EnumerationResult SDLCALL dir_name(void *to, const char *dir, const char *name) { SDL_IOStream *o = to; char f[2300]; SDL_PathInfo q; snprintf(f, sizeof f, "%s%s", dir, name);
   if (*name != '.' && !strchr(name, '\n') && SDL_GetPathInfo(f, &q)) SDL_IOprintf(o, "%s%s\n", name, q.type == SDL_PATHTYPE_DIRECTORY ? "/" : ""); return SDL_ENUM_CONTINUE; }
-int32_t bones_plat_dir_list(const uint8_t *p, size_t n, uint8_t *o, size_t cap) { char f[2048]; asset_path(f, sizeof f, p, n); if (fence.on && !(n == fence.n && !memcmp(p, fence.root, n)) && (outside(p, n) || strays(f, n - fence.n))) return -1; SDL_IOStream *t = SDL_IOFromDynamicMem(); if (!t) return -1; int32_t m = -1;
+int32_t bones_plat_dir_list(const uint8_t *p, size_t n, uint8_t *o, size_t cap) { char f[2048]; asset_path(f, sizeof f, p, n, 0); if (fence.on && !(n == fence.n && !memcmp(p, fence.root, n)) && (outside(p, n) || strays(f, n - fence.n))) return -1; SDL_IOStream *t = SDL_IOFromDynamicMem(); if (!t) return -1; int32_t m = -1;
   if (SDL_EnumerateDirectory(f, dir_name, t)) { int64_t k = SDL_TellIO(t); void *d = SDL_GetPointerProperty(SDL_GetIOProperties(t), SDL_PROP_IOSTREAM_DYNAMIC_MEMORY_POINTER, NULL); m = k > INT32_MAX ? -1 : (int32_t)k; if (m > 0 && d && cap >= (size_t)m) memcpy(o, d, (size_t)m); }
   SDL_CloseIO(t); return m; }
 int32_t bones_plat_dropped(uint8_t *o, size_t cap) { if (!dropped) return -1; size_t m = strlen(drops[0]); if (m > cap) m = 0; memcpy(o, drops[0], m); free(drops[0]); memmove(drops, drops + 1, (size_t)--dropped * sizeof *drops); return (int32_t)m; }
-static uint32_t file_slot(const uint8_t *p, size_t n) { uint32_t i = 1; while (i < 256 && GET(files[i].used)) i++; if (i == 256) { fprintf(stderr, "[bones] 255 files are being read at once; the next one is refused\n"); return 0; } files[i].p = NULL; files[i].n = -1; files[i].go = 0; files[i].used = 1; int bad = outside(p, n); if (!bad) { asset_path(files[i].path, sizeof files[i].path, p, n); bad = !over_of(p, n) && strays(files[i].path, n - fence.n); } if (bad) { *files[i].path = 0; files[i].n = -2; refused(p, n); } return i; }
-uint32_t bones_plat_file_open(const uint8_t *p, size_t n) { uint32_t i = file_slot(p, n); if (i && *files[i].path && !over_fill(i, p, n)) file_fill((void *)(uintptr_t)i); return i; }
-uint32_t bones_plat_file_start(const uint8_t *p, size_t n) { uint32_t i = file_slot(p, n); if (i && *files[i].path && !over_fill(i, p, n)) { SDL_Thread *t = SDL_CreateThread(file_thread, "bones file", (void *)(uintptr_t)i); if (t) { SDL_DetachThread(t); PUT(files[i].go, 1); } else file_fill((void *)(uintptr_t)i); } return i; }
-double bones_plat_file_time(const uint8_t *p, size_t n) { if (outside(p, n)) return -1; struct over *o = over_of(p, n); if (o) return o->stamp; char f[2048]; struct stat st; asset_path(f, sizeof f, p, n); if (strays(f, n - fence.n) || stat(f, &st)) return -1;
+// A store can opt into local reads without ever relaxing another store's fence.
+static int file_path(char *path, size_t cap, const uint8_t *p, size_t n, int local) {
+  if (outside(p, n) || (local && bad_name(p, n))) return 0;
+  asset_path(path, cap, p, n, local);
+  if (over_of(p, n)) return 1;
+  if (local || fence.on) {
+    size_t len = strlen(path);
+    if (len < n || memcmp(path + len - n, p, n) || strays(path, n - (fence.on ? fence.n : 0))) return 0;
+  }
+  return 1; }
+static uint32_t file_slot(const uint8_t *p, size_t n, int local) { uint32_t i = 1; while (i < 256 && GET(files[i].used)) i++; if (i == 256) { fprintf(stderr, "[bones] 255 files are being read at once; the next one is refused\n"); return 0; } files[i].p = NULL; files[i].n = -1; files[i].go = 0; files[i].used = 1; if (!file_path(files[i].path, sizeof files[i].path, p, n, local)) { *files[i].path = 0; files[i].n = -2; refused(p, n); } return i; }
+uint32_t bones_plat_file_open(const uint8_t *p, size_t n) { uint32_t i = file_slot(p, n, 0); if (i && *files[i].path && !over_fill(i, p, n)) file_fill((void *)(uintptr_t)i); return i; }
+static uint32_t file_start(const uint8_t *p, size_t n, int local) { uint32_t i = file_slot(p, n, local); if (i && *files[i].path && !over_fill(i, p, n)) { SDL_Thread *t = SDL_CreateThread(file_thread, "bones file", (void *)(uintptr_t)i); if (t) { SDL_DetachThread(t); PUT(files[i].go, 1); } else file_fill((void *)(uintptr_t)i); } return i; }
+uint32_t bones_plat_file_start(const uint8_t *p, size_t n) { return file_start(p, n, 0); }
+uint32_t bones_plat_asset_start(const uint8_t *p, size_t n) { return file_start(p, n, 1); }
+static double file_time(const uint8_t *p, size_t n, int local) {
+  char f[2048]; struct stat st; if (!file_path(f, sizeof f, p, n, local)) return -1;
+  struct over *o = over_of(p, n); if (o) return o->stamp; if (stat(f, &st)) return -1;
 #if defined(_WIN32)
   return st.st_mtime * 1e3; }
 #elif defined(__APPLE__)
@@ -167,6 +181,8 @@ double bones_plat_file_time(const uint8_t *p, size_t n) { if (outside(p, n)) ret
 #else
   return st.st_mtim.tv_sec * 1e3 + st.st_mtim.tv_nsec / 1e6; }
 #endif
+double bones_plat_file_time(const uint8_t *p, size_t n) { return file_time(p, n, 0); }
+double bones_plat_asset_time(const uint8_t *p, size_t n) { return file_time(p, n, 1); }
 int32_t bones_plat_file_size(uint32_t t) { return t && t < 256 && files[t].used ? (int32_t)GET(files[t].n) : -2; } // -1 pending, -2 failed
 // Gives the ticket up, also while the file is still being read.
 uint32_t bones_plat_file_read(uint32_t t, uint8_t *o, size_t n) { if (!t || t > 255 || !files[t].used) return 0; int64_t k = -1; if (__atomic_compare_exchange_n(&files[t].n, &k, -3, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return 0; if (k == -3) return 0;
