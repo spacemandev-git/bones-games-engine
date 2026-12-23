@@ -4,7 +4,7 @@ namespace anim
 
 /// Recomputes model-space transforms from joint `first` on.
 fn refresh(r: Rig, pose: [Xf], mut world: [Xf], first: u64) {
-    for i in first..pose.len() {
+    for i in first..r.last[first].to_u64() + 1 {
         let p = r.parent[i]
         world[i] = if p < 0 { pose[i] } else { world[p.to_u64()].mul(pose[i]) }
     }
@@ -358,10 +358,11 @@ fn Feet.place(mut f: Feet, r: Rig, mut pose: [Xf], mut world: [Xf], at: Xf, cont
         g.low += ride
         g.from += ride
         let planted = (contacts >> s.to_u8()) & 1 == 1
-        // The foot rolls over its heel or its ball. Where it would lie flat is what must not slide.
+        // The foot rolls over its heel or the joint of its toes. Where it would lie flat is what must not slide.
         let q = world[foot].q.mul(r.world[foot].q.conjugate())
         let (ball, heel) = (rot(q, sole.ball.sub(sole.ankle)), rot(q, sole.heel.sub(sole.ankle)))
-        let on = mix_v(sole.heel, sole.ball, smooth(-0.02, 0.02, (heel.y - ball.y) / k)).sub(sole.ankle)
+        let pivot = mix_v(sole.heel, sole.toes(), smooth(-0.02, 0.02, (heel.y - ball.y) / k))
+        let on = pivot.sub(sole.ankle)
         let touch = world[foot].p.add(rot(q, on))
         // Its side tells the heading; a foot kicked up behind points anywhere.
         let across = rot(q, math.Vec3.X)
@@ -369,7 +370,7 @@ fn Feet.place(mut f: Feet, r: Rig, mut pose: [Xf], mut world: [Xf], at: Xf, cont
         let flat = rot(math.Quat.from_rotation_y(facing), v3(on.x, 0.0, on.z))
         let here = at.point(v3(touch.x - flat.x, 0.0, touch.z - flat.z))
         let heading = std.f32.atan2(2.0 * (at.q.w * at.q.y + at.q.x * at.q.z), 1.0 - 2.0 * (at.q.x * at.q.x + at.q.y * at.q.y)) + facing
-        above[s] = std.f32.max(touch.y, 0.0)
+        above[s] = std.f32.max(touch.y - pivot.y, 0.0)
         if planted && !g.held && g.step <= 0.0 {
             g.held = true
             g.at = here.add(g.slip)
@@ -437,7 +438,7 @@ fn Feet.place(mut f: Feet, r: Rig, mut pose: [Xf], mut world: [Xf], at: Xf, cont
         let cling = 1.0 - smooth(0.02, 0.22, above[s] / k)
         let slope = math.Quat.from_rotation_arc(math.Vec3.Y, mix_v(math.Vec3.Y, g.normal, cling).normalize_or_zero())
         let spin = slope.mul(math.Quat.from_rotation_y(g.twist)).mul(at.q)
-        goal[s] = v3(p.x, base + g.over + far + hop + above[s], p.z).add(rot(spin, flat)).sub(rot(spin, rot(q, on)))
+        goal[s] = v3(p.x, base + g.over + far + hop + above[s], p.z).add(rot(spin, flat.add(v3(0.0, pivot.y, 0.0)))).sub(rot(spin, rot(q, on)))
         turn[s] = at.q.conjugate().mul(spin)
         f.grip[s] = g
     }
@@ -468,19 +469,20 @@ fn Feet.place(mut f: Feet, r: Rig, mut pose: [Xf], mut world: [Xf], at: Xf, cont
         // A leg that is nearly straight does not show which way its knee bends; the shin does.
         let shin = r.of(SHIN + o).to_u64()
         let knee = rot(world[shin].q.mul(r.stand[shin].conjugate()), math.Vec3.NEG_Z)
-        // A leg too short for its foothold behind the body rises on the ball of the foot.
+        // A leg too short for its foothold behind the body rises on its toes.
         if f.grip[s].held || f.grip[s].tip > 0.002 {
             let sole = r.sole(s)
             let plain = q.mul(r.world[foot].q.conjugate())
             let (t, m) = (world[r.of(THIGH + o).to_u64()].p, world[r.of(SHIN + o).to_u64()].p)
             let full = (t.distance(m) + m.distance(world[foot].p)) * 0.9955
-            let up = tiptoe(t, goal[s], rot(plain, sole.ball.sub(sole.ankle)), rot(plain, math.Vec3.X), full, 0.010 * k)
+            let toes = rot(plain, sole.toes().sub(sole.ankle))
+            let up = tiptoe(t, goal[s], toes, rot(plain, math.Vec3.X), full, 0.010 * k)
             // In the air what is left of it goes on smoothly.
             up = if f.grip[s].held { up } else { f.grip[s].tip * (-dt * 14.0).exp() }
             f.grip[s].tip = up
             if up > 0.0 {
                 let more = math.Quat.from_axis_angle(rot(plain, math.Vec3.X), -up)
-                goal[s] = goal[s].add(rot(plain, sole.ball.sub(sole.ankle))).sub(rot(more, rot(plain, sole.ball.sub(sole.ankle))))
+                goal[s] = goal[s].add(toes).sub(rot(more, toes))
                 let toe = r.of(TOE + o)
                 let flat = if toe >= 0 { turn[s].mul(world[toe.to_u64()].q) } else { q }
                 reach(r, mut pose, mut world, r.of(THIGH + o).to_u64(), shin, foot, goal[s], knee, 1.0)
@@ -494,13 +496,13 @@ fn Feet.place(mut f: Feet, r: Rig, mut pose: [Xf], mut world: [Xf], at: Xf, cont
         turn_to(r, mut pose, mut world, foot, q)
     }
 }
-/// How far a foot has to turn about its ball, radians, for the ankle to come within `full` of the hip joint at `t`. `ball` is seen from the ankle,
+/// How far a foot has to turn about the joint of its toes, radians, for the ankle to come within `full` of the hip joint at `t`. `toes` is seen from the ankle,
 /// `across` points to the right of the foot, `w` is how softly it begins. 0 for a foot that is near enough or stands ahead.
-fn tiptoe(t: math.Vec3, ankle: math.Vec3, ball: math.Vec3, across: math.Vec3, full: f32, w: f32) -> f32 {
+fn tiptoe(t: math.Vec3, ankle: math.Vec3, toes: math.Vec3, across: math.Vec3, full: f32, w: f32) -> f32 {
     let over = ankle.distance(t) - full
-    if over <= -w || ball.x * (ankle.x - t.x) + ball.z * (ankle.z - t.z) > 0.0 { return 0.0 }
+    if over <= -w || toes.x * (ankle.x - t.x) + toes.z * (ankle.z - t.z) > 0.0 { return 0.0 }
     let much = if over >= w { over } else { (over + w) * (over + w) / (4.0 * w) }
-    let (a, h) = (ball.neg(), t.sub(ankle.add(ball)))
+    let (a, h) = (toes.neg(), t.sub(ankle.add(toes)))
     let side = across.scale(a.dot(across))
     let e1 = a.sub(side)
     let e2 = across.neg().cross(e1)

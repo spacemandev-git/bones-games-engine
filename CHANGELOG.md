@@ -27,6 +27,8 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `cast`: people in words. `look facet|painted|real`, `body age=34 sex=female build=athletic`, `hair bob`, `wear jeans`, `gear staff at=grip_r`, `pose relaxed`, `mood happy`, and `seed 12` for a believable person by chance; 22 cuts, 38 garments, 14 things and 27 sockets, listed by `cast.ready` and `cast.sockets`. A game adds its own cut, garment, mesh or whole part through `Options.own`, `Options.meshes` and `cast.build_with`.
 - `anim.Talk`: who says a line nods on the words that matter, shifts the weight and speaks with the hands. For bodies a game moves itself; `cast.Actor.gesture` is for people of `cast`. In `games/village` lips follow the words on the screen; before, they read the name of the text.
 - `anim.Brace`: people who push a crate or a barrel take hold of its edge, lean on it and walk with short steps. The hero of `games/village` does.
+- A small game, [Crag](games/crag/README.md): fight the thornback in a ring of stones. It shows choreography written as text, with feet that stay where they stand and a blade that lands to the frame, and one walk by four characters whose recipes differ in a few words.
+- `cast`: `Actor.wind`: wind in the world lifts cloaks, skirts and hair, also of somebody who stands still. `anim.Spring.push` does the same for a single chain.
 - `cast`: creatures from recipes, built of clear flat planes on skeletons of their own: `cast.creature("thornback", …)`, an armoured beast with claws whose tail strikes a given point at a given moment, and `gustling`, a feathered young beast that folds and beats its wings. A `cast.Being` walks on any ground, looks, blinks, and plays moves; the game `creatures` shows them. See [the README](engine/cast/README.md).
 - `cast`: faces as in life. `person:12` is a believable stranger for every number, `person:12:woman age=70 tone=0.8` narrows it down; `nora` and `tomas` are finished by hand. Recipes know `real`, `broad`, `hump`, `mouth`, `open`, `slant`, `wide`, `odd`, `corners`, `grin`, `curl`, `bare` on the `face` line and `crown` on the `body` line, see [the README](engine/cast/README.md).
 - `anim`: `Face.named("happy+brow_up:0.4")` makes an expression from words, `Face.of_move` gives the one that goes with a move, and `FaceRig` moves any face that has joints with the usual names. Talking faces close their lips on m, b and p and raise their brows on stressed words.
@@ -263,6 +265,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `cast`: the fox has a muzzle's mouth, back to below the eye, and a nose with nostrils; its tail swings from side to side with its steps; eyelids close behind the corner of the eye, so no white shows from the side.
 - `cast`: bodies that kneel, fall, lie and get up rest on the ground with their own thickness, also a giant's; backs, hands and feet no longer sink into it, and it may be uneven.
 - `cast`: in moves too the arms keep clear of the body, its coat and its skirt: broad people sit, crouch, bow and pick up with their hands beside or on their thighs, not in them. `sit_down` stays seated until the next move; play `stand_up` or call `stop`.
+- `anim`, `cast`: feet roll over the joint of the toes, which stay where they are and no longer dip a centimetre into the floor. Who lies face down rests on instep, toes and hands, whatever the shoes; hands rest on a hip only where nothing hangs, and before a quiver or a pouch.
 - `cast`: one move goes over into the next from the pose it finds: who gets up starts from the ground, not from standing, and arms no longer flip through the body.
 - `cast`: run, stop, turn and curves with less knee: legs swing low as people's do, feet land where they stay, and heavy bodies walk upright.
 - `cast`: who falls lies on the ground with all that is worn. Packs, bellies, horns and armour sank into the floor by up to 22 cm; now the body rests on them. For rigs of your own, `anim.Rig.set_pads` says how thick trunk and head are.
@@ -330,6 +333,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Headless, the Jungle builds its whole world before the first picture, so frame 90 shows the same moment on every machine.
 
 ### Faster
+- `anim`: turning a joint moves only what hangs from it, not the whole rest of the skeleton. People of `cast` take 5 to 15 % less time a tick, with the same poses to the last bit.
 - `cast`: the grain of cloth, leather, steel and hair is worked out two to six times faster, with the same pictures.
 - `cast`: characters are made in half to two thirds of the time: the grain of cloth and skin is worked out only for what is worn.
 - `water`: a tick of the `Sea` that boats float on takes about a third less time on the processor, with the same waves to the last bit.

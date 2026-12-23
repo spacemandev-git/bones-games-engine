@@ -20,6 +20,8 @@ struct Held { clip: anim.Anim, zone: Zone, mask: Vec<f32>, most: f32, t: f32 = 0
 pub struct Actor {
     pub cast: Cast
     pub walker: anim.Walker = anim.Walker {}
+    /// The wind where it stands, metres per second in the world: lifts cloaks, skirts and hair, on top of the wind of walking.
+    pub wind: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
     /// Seconds since it was made.
     pub time: f32 = 0.0
     pub pose: Vec<anim.Xf>
@@ -89,9 +91,9 @@ pub fn Actor.new(mut batch: gfx.Batch, move c: Cast) -> Actor needs { rhi.Host }
 }
 /// How much further out than on a slim body the arms must hang for forearms and hands to pass beside chest, hips and clothes, degrees;
 /// and how far out and forward the body goes at the belt, for hips 0.93 high.
-fn bulk(c: Cast) -> (f32, math.Vec2) {
+fn bulk(c: Cast) -> ([f32; 2], math.Vec2) {
     let r = c.rig
-    if !r.is_humanoid() || c.models.len() == 0 { return (0.0, math.Vec2 { x: 0.15, y: 0.15 }) }
+    if !r.is_humanoid() || c.models.len() == 0 { return ([0.0; 2], math.Vec2 { x: 0.15, y: 0.15 }) }
     let limb: Vec<bool> = []
     for i in 0..r.len() {
         let on = r.names[i].starts_with("clavicle") || r.names[i].starts_with("lantern") || r.names[i].starts_with("cloak") || r.parent[i] >= 0 && limb[r.parent[i].to_u64()]
@@ -100,7 +102,7 @@ fn bulk(c: Cast) -> (f32, math.Vec2) {
     let k = r.hip_height
     let (arm, hand) = (r.world[r.of(anim.ARM).to_u64()].p, r.world[r.of(anim.HAND).to_u64()].p)
     let long = arm.distance(hand)
-    let slant: f32 = 0.0
+    let slant: [f32; 2] = [0.0; 2]
     let belt = math.Vec2 { x: 0.12 * k, y: 0.10 * k }
     for m in c.models[c.models.len() - 1].meshes {
         if m.joints.len() < m.vertex_count() * 4 { continue }
@@ -108,15 +110,20 @@ fn bulk(c: Cast) -> (f32, math.Vec2) {
             let p = m.at(i)
             let down = arm.y - p.y
             if down < 0.40 * long || down > 1.28 * long || limb[m.joints[i * 4].to_u64()] { continue }
-            if p.z.abs() < 0.16 * k { slant = std.f32.max(slant, (p.x.abs() + 0.045 * k - arm.x.abs()) / down) }
+            if p.z.abs() < 0.16 * k {
+                let s: u64 = if p.x < 0.0 { 0 } else { 1 }
+                slant[s] = std.f32.max(slant[s], (p.x.abs() + 0.045 * k - arm.x.abs()) / down)
+            }
             if p.y > 1.02 * k && p.y < 1.12 * k {
                 if p.x.abs() < 0.10 * k { belt.y = std.f32.max(belt.y, -p.z) }
                 if p.z.abs() < 0.08 * k { belt.x = std.f32.max(belt.x, p.x.abs()) }
             }
         }
     }
-    ((std.f32.atan(slant) * 57.29578 - 6.0).clamp(0.0, 32.0), math.Vec2 { x: std.f32.min(belt.x / k * 0.93, 0.36), y: std.f32.min(belt.y / k * 0.93, 0.36) })
+    ([wider(slant[0]), wider(slant[1])], math.Vec2 { x: std.f32.min(belt.x / k * 0.93, 0.36), y: std.f32.min(belt.y / k * 0.93, 0.36) })
 }
+/// Degrees an arm hangs further out for that; the last centimetres `Shell.part` sees to.
+fn wider(slant: f32) -> f32 { (std.f32.atan(slant) * 57.29578 - 6.0).clamp(0.0, 32.0) }
 /// Dresses the actor in new colours: `c` is the same character made again with other `Options.colours`.
 pub fn Actor.repaint(mut a: Actor, mut batch: gfx.Batch, c: Cast) needs { rhi.Host } {
     for i in 0..a.models.len() { batch.repaint(a.models[i], c.models[i]) }
@@ -156,6 +163,7 @@ pub fn Actor.on(c: Cast, models: [u32]) -> Actor {
     a.walker.own = c.gait
     a.walker.clear = c.clear
     a.walker.girth = c.girth
+    a.walker.hips = c.hips
     a.walker.free = [c.grip[0] < 0.0, c.grip[1] < 0.0]
     if !c.manner.stance.is_empty() {
         a.stance = try { [anim.Recipe.parse(c.manner.stance)?.clip(r)?] } catch { anim.Bad { .. } => [] }
@@ -213,14 +221,25 @@ pub fn Actor.doing(a: Actor) -> str {
     for p in a.playing { if !p.ending && !p.under { return p.clip.name.clone() } }
     ""
 }
-/// The arms of a walking body swing beside its outline and beside its skirt, wherever that has swung to.
-fn swing_beside(s: anim.Shell, r: anim.Rig, drapes: [Drape], mut pose: [anim.Xf], mut world: [anim.Xf], free: [f32; 2]) {
+/// The arms of a walking body swing beside its outline and beside its skirt, wherever that has swung to. Gives the deepest any was in, metres.
+fn swing_beside(s: anim.Shell, r: anim.Rig, drapes: [Drape], mut pose: [anim.Xf], mut world: [anim.Xf], free: [f32; 2]) -> f32 {
     for d in drapes {
         if !d.h.ring || d.fresh { continue }
-        s.part(r, mut pose, mut world, free, { p => within(d.at, d.h.cols.to_u64(), d.h.rows.to_u64(), p) })
-        return
+        // Most points are nowhere near it.
+        let (low, high, wide): (f32, f32, f32) = (9.0e9, -9.0e9, 0.0)
+        let mid = d.at[0].add(d.at[d.h.cols.to_u64() / 2 * (d.h.rows.to_u64() + 1)]).scale(0.5)
+        for q in d.at {
+            low = std.f32.min(low, q.y)
+            high = std.f32.max(high, q.y)
+            wide = std.f32.max(wide, (q.x - mid.x) * (q.x - mid.x) + (q.z - mid.z) * (q.z - mid.z))
+        }
+        wide = wide.sqrt() + 0.1 * r.hip_height
+        wide *= wide
+        return s.part(r, mut pose, mut world, free) { p =>
+            if p.y > high || p.y < low || (p.x - mid.x) * (p.x - mid.x) + (p.z - mid.z) * (p.z - mid.z) > wide { -9.0 } else { within(d.at, d.h.cols.to_u64(), d.h.rows.to_u64(), p) }
+        }
     }
-    s.part(r, mut pose, mut world, free, { _p => -9.0 })
+    s.part(r, mut pose, mut world, free) { _p => -9.0 }
 }
 /// A step of a move, laid over the pose. `shown` is what later moves leave of it to be seen.
 fn over(r: anim.Rig, mut p: Playing, mut pose: [anim.Xf], mut world: [anim.Xf], mut who: anim.Walker, mask: [f32], late: [f32], mut spare: [anim.Xf], shown: f32, dt: f32) {
@@ -247,7 +266,8 @@ fn keep_apart(s: anim.Shell, r: anim.Rig, drapes: [Drape], mut pose: [anim.Xf], 
     if busy <= 0.0 && eased[0].length_sq() + eased[1].length_sq() < 0.0000001 { return }
     let arms: [u64; 2] = [r.of(anim.ARM).to_u64(), r.of(anim.ARM + anim.RIGHT).to_u64()]
     let was: [math.Quat; 2] = [world[arms[0]].q, world[arms[1]].q]
-    if busy > 0.0 { for _i in 0..2u32 { swing_beside(s, r, drapes, mut pose, mut world, [busy, busy]) } }
+    // Whoever is deep in needs a second push.
+    if busy > 0.0 && swing_beside(s, r, drapes, mut pose, mut world, [busy, busy]) > 0.02 * r.hip_height { let _ = swing_beside(s, r, drapes, mut pose, mut world, [busy, busy]) }
     for i in 0..2u64 {
         let want = anim.quat_log(world[arms[i]].q.mul(was[i].conjugate()))
         let more = want.sub(eased[i]).scale(0.6)
@@ -363,6 +383,8 @@ pub fn Actor.finish(mut a: Actor, act: Act, dt: f32) {
     anim.to_world(r, a.pose, mut a.world)
     clear_legs(r, mut a.pose, mut a.world, a.cast.limbs)
     let ring = a.ring()
+    let air = a.gust(at)
+    for d in mut a.cast.drapes { d.air = air }
     if ring >= 0 { a.hang(ring.to_u64(), at, dt, [], 0, 0) }
     if ring < 0 { clear_arms(r, mut a.pose, mut a.world, a.cast.limbs, mut a.aside, a.new, [], 0, 0, 0.0, a.lamp) } else {
         let d = a.cast.drapes[ring.to_u64()]
@@ -487,6 +509,10 @@ fn Actor.show_face(mut a: Actor, face: anim.Face) {
     }
     a.features.pose(a.cast.rig, f, a.glance, mut a.pose)
 }
+/// The wind with its gusts, a little apart from one character to the next.
+fn Actor.gust(a: Actor, at: anim.Xf) -> math.Vec3 {
+    a.wind.scale(0.72 + 0.20 * (a.time * 2.3 + at.p.x * 0.4).sin() + 0.12 * (a.time * 5.9 + at.p.z).sin())
+}
 fn Actor.swing(mut a: Actor, at: anim.Xf, dt: f32) {
     if a.lamp >= 0 {
         // A pendulum: the hand's acceleration pushes it, gravity brings it back upright.
@@ -528,7 +554,9 @@ fn Actor.swing(mut a: Actor, at: anim.Xf, dt: f32) {
     }
     let braided = [b for b in dressed]
     for q in a.cast.rests { braided.push(q.ball(a.world, at)) }
+    let push = a.gust(at).scale(1.1)
     for s in mut a.cast.springs {
+        s.push = push
         let name = r.names[s.chain[0].to_u64()]
         let hair = name.starts_with("braid") || name.starts_with("pony") || name.starts_with("hair")
         s.tick(r, mut a.pose, mut a.world, at, dt, if name.starts_with("braid") { braided } else if hair { dressed } else { near })

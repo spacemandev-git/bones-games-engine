@@ -42,7 +42,7 @@ fn winding(o: Husk, v: [math.Vec3], q: math.Vec3) -> f32 {
     sum / 12.566371
 }
 /// Makes the solids of a probe anew, each surface whole: trunk and sleeves in one piece are one body, cut apart they would be open at the
-/// seam. With `trunk` such a garment counts without its sleeves, for a hand is always in its own cuff.
+/// seam. With `trunk`, and under a rule for the arms, such a garment counts without its sleeves, for a hand is always in its own cuff.
 fn Probe.close_solids(mut p: Probe, m: geo.Model, names: [str], tall: f32, trunk: bool) {
     let rest: Vec<Vec<math.Vec3>> = [[g.at(i) for i in 0..g.vertex_count()] for g in m.meshes]
     for n in 0..p.checks.len() {
@@ -51,7 +51,7 @@ fn Probe.close_solids(mut p: Probe, m: geo.Model, names: [str], tall: f32, trunk
             let h = husk_of(m, u, rest, tall)
             let parts = trunk_and_arms(h, m.meshes[u.mesh], names)
             // Both arms on it: it is trunk and sleeves in one piece.
-            solid.push(if trunk && parts.len() == 3 { parts[0].clone() } else { h.clone() })
+            solid.push(if (trunk || p.checks[n].worst.over == "arms") && parts.len() == 3 { parts[0].clone() } else { h.clone() })
         }
         let here: Vec<math.Vec3> = [place(d, rest) for d in p.checks[n].points]
         let found = holders(solid, rest, here, Sieve.new(here))
@@ -63,8 +63,26 @@ fn Probe.close_solids(mut p: Probe, m: geo.Model, names: [str], tall: f32, trunk
 const MOUTH: f32 = 0.5
 /// What lies in such a mouth when the clothes are put on is neither in nor out and is not judged: from this share on it was always there.
 const LIP: f32 = 0.3
+/// Scarves, belts and pouches lie loosely in a collar or below a hem, a little deeper than the mouth itself: that is where they belong.
+const AT_EASE: f32 = 0.6
+/// Whether the face of a solid nearest to a point hangs on the skirt: then a lap lies over the point.
+fn below_lap(o: Husk, m: geo.Mesh, v: [math.Vec3], q: math.Vec3, names: [str]) -> bool {
+    let (near, face) = (9.0f32, 0u64)
+    let t: u64 = 0
+    while t < o.idx.len() {
+        let d = near_triangle(q, v[o.idx[t].to_u64()], v[o.idx[t + 1].to_u64()], v[o.idx[t + 2].to_u64()])
+        if d < near {
+            near = d
+            face = t
+        }
+        t += 3
+    }
+    for e in 0..3u64 { if hangs_on(m, o.idx[face + e], names, "skirt") { return true } }
+    false
+}
 /// Like `Probe.look`, but keeps the deepest crossing of every part under a rule, not only of the worst: millimetres, by "who over, part".
-fn Probe.note(p: Probe, m: geo.Model, skin: [math.Mat4], who: str, during: str, mut l: Ledger) {
+/// `laps`: the names of the joints when a skirt may lie over belts and pouches, as it does whenever somebody squats; else nothing.
+fn Probe.note(p: Probe, m: geo.Model, skin: [math.Mat4], laps: [str], who: str, during: str, mut l: Ledger) {
     let at: Vec<Vec<math.Vec3>> = [skinned(m.meshes[q], p.used[q], skin) for q in 0..m.meshes.len()]
     for k in p.checks {
         // Not every point of a large cloth: they lie closer than a finger is thick, near the camera several times so.
@@ -72,11 +90,15 @@ fn Probe.note(p: Probe, m: geo.Model, skin: [math.Mat4], who: str, during: str, 
         let points: Vec<math.Vec3> = [place(k.points[i * step], at) for i in 0..k.points.len() / step]
         let now = holders(k.solid, at, points, Sieve.new(points))
         let deep: Vec<f32> = Vec.filled(k.solid.len(), 0.0f32)
+        let loose = one_of(k.worst.over, "neck belts gear")
+        let hung = laps.len() > 0 && one_of(k.worst.over, "belts gear")
         for i in 0..points.len() { for s in now[i] {
-            if k.tucked[i * step].contains(s) || k.points[i * step].own == s { continue }
+            if k.tucked[i * step].contains(s) || k.points[i * step].own == s && !(k.worst.over == "arms" && k.points[i * step].limb > 0) { continue }
             let q = s.to_u64()
             let d = depth_of(k.solid[q], at[k.solid[q].mesh], points[i])
-            if d > deep[q] && winding(k.solid[q], at[k.solid[q].mesh], points[i]).abs() > MOUTH { deep[q] = d }
+            if d <= deep[q] || winding(k.solid[q], at[k.solid[q].mesh], points[i]).abs() <= (if loose { AT_EASE } else { MOUTH }) { continue }
+            if hung && below_lap(k.solid[q], m.meshes[k.solid[q].mesh], at[k.solid[q].mesh], points[i], laps) { continue }
+            deep[q] = d
         } }
         for q in 0..deep.len() { l.note("${who} ${k.worst.over}, ${k.solid[q].name}", during, deep[q] * 1000.0) }
     }
@@ -92,7 +114,7 @@ fn worn_well(name: str, part: u64, level: u64) needs { std.sys.Stdio } fails { B
         for i in 0..200u32 {
             // Two seconds one way, then sharply the other.
             a.tick(Act { go: anim.Move { forward: way.1, turn: if i < 110 { way.2 } else { -way.2 } } }, 1.0 / 60.0) { _x, _z => 0.0 }
-            if i >= 40 && i % 10 == 0 { p.note(c.models[level], a.skin, name, way.0, mut l) }
+            if i >= 40 && i % 10 == 0 { p.note(c.models[level], a.skin, [], name, way.0, mut l) }
         }
     } }
     let names = anim.move_names()
@@ -103,7 +125,7 @@ fn worn_well(name: str, part: u64, level: u64) needs { std.sys.Stdio } fails { B
         a.play(names[n], false)?
         for i in 0..110u32 {
             a.tick(Act {}, 1.0 / 60.0) { _x, _z => 0.0 }
-            if i % 10 == 0 { p.note(c.models[level], a.skin, name, names[n], mut l) }
+            if i % 10 == 0 { p.note(c.models[level], a.skin, [], name, names[n], mut l) }
         }
     }
     if level == 0 { l.close(CLOTH_NEAR, CLOTH_WANTED, "mm near")? } else { l.close(CLOTH, CLOTH_WANTED, "mm")? }
