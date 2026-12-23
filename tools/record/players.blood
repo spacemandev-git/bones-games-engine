@@ -50,6 +50,9 @@ pub struct Player {
     asks: str = ""
     run_until: u64 = 0
     last: Option<State> = Option.None
+    /// Where it began, and whether it has got away from there.
+    origin: Spot = Spot {}
+    off: bool = false
     /// What `mix` is at, until when, and the wrong key it holds.
     mood: Kind = Kind.Explore
     rest: bool = false
@@ -71,6 +74,7 @@ pub fn Model.cell(m: Model) -> f64 { std.num.min(std.num.max(std.f64.round(m.spe
 fn usable(c: Control) -> bool { c.role != .Never && !unlikely(c.name) }
 
 pub fn Player.wish(mut p: Player, s: State, world: Atlas, own: Atlas, tick: u64) -> Wish {
+    if p.last.is_none() { p.origin = s.player ?? Spot {} }
     let w = match p.kind {
         .Random => p.random(world, tick)
         .Explore => p.explore(s, world, own, tick)
@@ -284,7 +288,13 @@ fn Player.steer(mut p: Player, mut w: Wish, s: State, here: Spot, to: Spot, tick
 fn Player.stuck(mut p: Player, mut w: Wish, here: Spot, next: Spot, tick: u64) {
     let f = p.finder.mark
     let slow = p.model.style == .Steer
-    let look: u64 = if slow { 90 } else { 30 }
+    let look: u64 = if slow { 150 } else { 30 }
+    // Before the lights of a race turn green nothing gets on.
+    if !p.off { if here.flat(p.origin) > p.model.speed * 25.0 || tick > 500 { p.off = true } else {
+        p.finder.mark = here
+        p.finder.mark_at = tick
+        return
+    } }
     if tick < p.finder.mark_at + look { return }
     let little = here.flat(f) < p.model.speed * look.to_f64() * if slow { 0.12 } else { 0.25 }
     let fresh = tick > p.finder.mark_at + look * 2
@@ -293,8 +303,11 @@ fn Player.stuck(mut p: Player, mut w: Wish, here: Spot, next: Spot, tick: u64) {
     if fresh || !little || tick < p.finder.back_until || p.model.flies { return }
     p.finder.bumps += 1
     if slow {
-        p.finder.back_until = tick + 50 + p.dice.below(60)
+        p.finder.back_until = tick + 60 + p.dice.below(60)
         p.finder.back_turn = p.dice.chance(0.5)
+        // Getting going again takes a while.
+        p.finder.mark_at = p.finder.back_until
+        if p.finder.bumps < 3 { return }
     }
     if p.finder.bumps % 2 == 1 { if p.best(.Jump, |c| big(c.rise) + 0.01) is .Some(k) {
         p.held.push((k, tick + 12))
@@ -356,6 +369,16 @@ fn Player.unseen(mut p: Player, s: State, here: Spot, world: Atlas, own: Atlas) 
 fn Player.explore(mut p: Player, s: State, world: Atlas, own: Atlas, tick: u64) -> Wish {
     let .Some(here) = s.player else { return p.random(world, tick) }
     if p.model.style == .Still && !p.model.points { return p.random(world, tick) }
+    // Behind a wheel the ways are where the game wants one to go: mostly there, and off them now and then.
+    if p.model.style == .Steer && p.kind == .Explore {
+        if tick >= p.mood_until {
+            p.mood_until = tick + p.dice.between(300.0, 900.0).to_u64()
+            let on = !s.markers.is_empty() && p.dice.chance(0.6)
+            if on != (p.mood == .Goals) { p.drop_target() }
+            p.mood = if on { .Goals } else { .Explore }
+        }
+        if p.mood == .Goals { return p.goals(s, world, own, tick) }
+    }
     let w = Wish {}
     let near = if p.target is .Some(t) { here.flat(t) < p.finder.cell * if p.model.style == .Steer { 2.0 } else { 0.9 } } else { true }
     if near || tick >= p.until {
@@ -409,7 +432,10 @@ fn Player.goals(mut p: Player, s: State, world: Atlas, own: Atlas, tick: u64) ->
     if p.model.style == .Still && !p.model.points { return p.random(world, tick) }
     if p.goal.is_empty() || tick >= p.until {
         if !p.goal.is_empty() { p.drop_target() }
-        let .Some(m) = p.wanted(s, here, world) else { return p.explore(s, world, own, tick) }
+        let .Some(m) = p.wanted(s, here, world) else {
+            p.mood = .Explore
+            return p.explore(s, world, own, tick)
+        }
         p.target = .Some(m.1)
         p.goal = m.0.clone()
         p.asks = m.0.clone()
