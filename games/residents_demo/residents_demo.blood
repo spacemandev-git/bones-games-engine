@@ -1,0 +1,276 @@
+/// A mill, its miller Mara, who lives there for days, and you. She has a habit (`assets/mill_day.habit`), wishes, a memory you can read, and a
+/// thinker that hears about what you say. No server: everything runs in the game. The rules are in `rules.blood`.
+///
+/// MILL_GUEST=1        a visitor plays by themselves: asks for the lamp by day, and waits at the quay in the evening
+/// MILL_HOUR=20        starts at that hour; what was before is lived through in a moment
+/// MILL_DAY=160        seconds that a day lasts
+/// MILL_THINKER=off    habits only; anything else is a program that thinks (engine/residents/README.md), not in a browser
+/// MILL_RECORD=file    writes down what you do and what the thinker says; MILL_REPLAY=file plays it, without any thinker,
+///                     when MILL_HOUR, MILL_DAY and MILL_SEED are what they were
+namespace residents_demo
+
+const TICK: f32 = kit.TICK
+/// The post of the lamp.
+const LAMP: math.Vec3 = math.Vec3 { x: 3.1, y: 2.55, z: -10.0 }
+
+struct Body { look: kit.Actor, walker: anim.Walker = anim.Walker {}, at: math.Vec3, yaw: f32 = 0.0 }
+pub struct Game {
+    k: kit.Kit
+    level: kit.Level
+    sheet: scene.Watch
+    habit: scene.Watch
+    sheet_text: str = ""
+    habit_text: str = ""
+    mill: Option<Mill> = .None
+    bodies: Vec<Body>
+    /// What her arms do when she works, and since when.
+    toil: Option<(anim.Anim, Vec<f32>)> = .None
+    lamp: [u32; 2]
+    say: u32 = 0
+    /// An answer of the scripted thinker that is on its way, and its tick.
+    answer: str = ""
+    due: u64 = 0
+    /// With a program that thinks: what it said, and what it is to be asked.
+    outside: bool = false
+    heard: Vec<str> = []
+    asks: Vec<str> = []
+    wall: str = ""
+    record: str = ""
+    replay: u32 = 0
+    recorded: str = ""
+    guest: bool = false
+    asked: u64 = 0
+}
+fn number(name: str, or: u64) -> u64 needs { rhi.Plat } { std.num.parse_u64(app.env(name) ?? "") ?? or }
+
+pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
+    let k = kit.Kit.open(kit.KitDesc { title: "The Mill", tagline: "Somebody lives here", assets: "games/residents_demo/assets", mouse_look: false, song: .Some(mixer.SongDesc { mood: .Calm, key: 5, seed: 12 }) })
+    k.bind("greet", "Greet", app.KEY_E, kit.PAD_A)
+    k.bind("lamp", "Ask for the lamp", app.KEY_R, kit.PAD_X)
+    k.bind("bread", "Give bread", app.KEY_F, kit.PAD_Y)
+    k.ready()
+    k.sound("word", "soft wooden tick")
+    k.sound("lamp", "small bell")
+    let l = kit.Level.open(k, "mill")
+    let bodies: Vec<Body> = [
+        Body { look: k.actor("keeper", cast.Options { height: 1.68, seed: 4 }), at: math.Vec3.new(PLACES[0].1, 0.0, PLACES[0].2) }
+        Body { look: k.actor("explorer", cast.Options { height: 1.74, seed: 2 }), at: math.Vec3.new(2.5, 0.0, 9.0) }
+    ]
+    let toil: Option<(anim.Anim, Vec<f32>)> = try { .Some((anim.Recipe.parse("0 spine lean 14 arm_r forward 30 elbow_r bend 50 arm_l forward 34 elbow_l bend 60; 0.6 spine lean 34 arm_r forward 58 elbow_r bend 14 arm_l forward 62 elbow_l bend 24; 1.2 spine lean 14 arm_r forward 30 elbow_r bend 50 arm_l forward 34 elbow_l bend 60")?.clip(bodies[0].look.rig)?, bodies[0].look.rig.mask(["spine"], 1.0)?)) } catch { anim.Bad { why } => {
+        app.log("work: $why")
+        .None
+    } }
+    let ball = geo.sphere(0.16, 20)
+    let lamp: [u32; 2] = [k.batch.add_mesh(ball, geo.Material { albedo: math.Vec3.new(0.2, 0.2, 0.22), rough: 0.3 }), k.batch.add_mesh(ball, geo.Material { albedo: math.Vec3.new(1.0, 0.8, 0.5), emissive: math.Vec3.new(14.0, 8.0, 3.0) })]
+    let g = Game { sheet: scene.Watch.new(k.path("mara.resident")), habit: scene.Watch.new(k.path("mill_day.habit")), k, level: l, bodies, toil, lamp, record: app.env("MILL_RECORD") ?? "", guest: app.env("MILL_GUEST").is_some() }
+    if app.env("MILL_REPLAY") is .Some(p) { g.replay = rhi.Plat.file_open(p) }
+    g
+}
+/// Her files, and a recording to play, may take a few frames to come. Whoever edits them while the game runs begins a new life for her.
+fn Game.read(mut g: Game) needs { rhi.Plat } {
+    let fresh = false
+    if g.sheet.poll() is .Some(t) {
+        g.sheet_text = t
+        fresh = true
+    }
+    if g.habit.poll() is .Some(t) {
+        g.habit_text = t
+        fresh = true
+    }
+    if g.replay != 0 {
+        let n = rhi.Plat.file_size(g.replay)
+        if n == -1 { return }
+        let b: Vec<u8> = Vec.filled(std.num.max(n, 0).to_u64(), 0u8)
+        let _ = rhi.Plat.file_read(g.replay, mut b)
+        g.replay = 0
+        g.recorded = std.text.from_utf8_lossy(b)
+        if g.recorded.trim().is_empty() { app.log("mill: there is nothing in the recording") }
+        fresh = true
+    }
+    if fresh && !g.sheet_text.is_empty() && !g.habit_text.is_empty() { g.begin() }
+}
+fn Game.begin(mut g: Game) needs { rhi.Plat } {
+    let m = match Mill.new(g.sheet_text, g.habit_text, std.num.clamp(number("MILL_DAY", 160), 20, 86400), number("MILL_SEED", 1)) {
+        .Ok(m) => m
+        .Err(e) => {
+            app.log("mara: $e")
+            g.wall = e
+            return
+        }
+    }
+    g.wall = ""
+    g.answer = ""
+    if !g.recorded.is_empty() {
+        let bad = m.replay(g.recorded)
+        if !bad.is_empty() { app.log("mill: $bad") }
+    } else if !g.record.is_empty() { m.tape.mode = .Record }
+    // The hours before are lived through as well, or she would have nothing to remember.
+    let hour = number("MILL_HOUR", 8).to_f32()
+    while m.v.hour() < hour.min(23.0) {
+        m.step(Wish {}, [])
+        let _ = m.v.take_asks()
+    }
+    g.asked = m.v.hours.tick
+    g.mill = .Some(m)
+}
+/// What the thinker says in this tick: a program beside the game, or the scripted one inside it, which takes a second.
+fn Game.minds(mut g: Game, m: Mill) -> Vec<str> needs { rhi.Plat } {
+    if m.tape.mode == .Play || app.env("MILL_THINKER") is .Some(w) && w == "off" { return [] }
+    if g.outside { return std.mem.take(mut g.heard) }
+    if !m.v.thinking { return ["on"] }
+    if g.answer.is_empty() || m.v.hours.tick < g.due { return [] }
+    [std.mem.take(mut g.answer)]
+}
+fn Game.step(mut g: Game) needs { rhi.Plat, std.tasks.Tasks } {
+    for s in [("greet", 1u32), ("lamp", 2), ("bread", 3)] { if g.k.actions.pressed(s.0) { g.say = s.1 } }
+    let .Some(m) = std.mem.take(mut g.mill) else { return }
+    let go = g.k.move_world()
+    let wish = if g.guest { m.guest(g.asked) } else { Wish { x: (go.x * 100.0).round().to_i32(), z: (go.z * 100.0).round().to_i32(), say: std.mem.take(mut g.say) } }
+    let (lamp, quiet) = (m.lamp, m.quiet)
+    m.step(wish, g.minds(m))
+    for a in m.v.take_asks() { if g.outside { g.asks.push(a.1.clone()) } else {
+        g.answer = residents.scripted(a.1)
+        g.due = m.v.hours.tick + 60
+    } }
+    if m.quiet == 0 && quiet > 0 { g.k.hear("word") }
+    if m.lamp && !lamp {
+        g.k.hear_at("lamp", LAMP)
+        app.log("mill: ${clock(m.v.now())}, second ${g.k.ticks / 60} of this round: the lamp at the quay burns")
+    }
+    let busy = m.v.verb(0) == "work" || m.v.verb(0) == "light"
+    g.bodies[0].walk(math.Vec3.new(m.mara.0, 0.0, m.mara.1), if m.near() && !busy && m.quiet < 240 { .Some(m.you) } else { .None }, if busy { g.toil } else { .None }, (g.k.ticks % 72).to_f32() * TICK)
+    g.bodies[1].walk(math.Vec3.new(m.you.0, 0.0, m.you.1), if m.near() { .Some(m.mara) } else { .None }, .None, 0.0)
+    g.level.step(mut g.k, g.bodies[1].at)
+    g.tell(m)
+    g.mill = .Some(m)
+}
+/// Walks to where the rules have it, looking at `face` when it stands. `toil`: what the arms do, at that second of it.
+fn Body.walk(mut b: Body, to: math.Vec3, face: Option<(f32, f32)>, toil: Option<(anim.Anim, Vec<f32>)>, at: f32) {
+    let (was, old) = (b.at, b.yaw)
+    let v = to.sub(was).scale(1.0 / TICK)
+    let want = if v.length() > 0.3 { seq.yaw_of(v) } else if face is .Some(f) { seq.yaw_of(math.Vec3.new(f.0 - to.x, 0.0, f.1 - to.z)) } else { old }
+    b.yaw = old + seq.wrap(want - old).clamp(-9.0 * TICK, 9.0 * TICK)
+    b.at = to
+    let (f, r) = (seq.heading(b.yaw, 0.0), math.Vec3.new(b.yaw.cos(), 0.0, -(b.yaw.sin())))
+    let go = anim.Move { forward: v.dot(f).clamp(-4.0, 9.0), right: v.dot(r).clamp(-4.0, 4.0), turn: (seq.wrap(b.yaw - old) / TICK).clamp(-6.0, 6.0) }
+    b.walker.grip = 30.0
+    b.walker.at = was
+    b.walker.yaw = old
+    b.walker.tick(b.look.rig, go, TICK, mut b.look.pose, mut b.look.world, { _x, _z => 0.0 })
+    if v.length() < 0.3 && toil is .Some(t) {
+        let up: Vec<anim.Xf> = b.look.pose.clone()
+        t.0.sample(at, mut up)
+        anim.blend_masked(mut b.look.pose, up, t.1, 1.0)
+        anim.to_world(b.look.rig, b.look.pose, mut b.look.world)
+    }
+    b.look.settle(b.at, b.yaw)
+}
+/// What tools and the playtester see.
+fn Game.tell(mut g: Game, m: Mill) {
+    g.k.agent.player(g.bodies[1].at, g.bodies[1].yaw)
+    g.k.agent.marker("mara", g.bodies[0].at)
+    g.k.agent.entity("mara", g.bodies[0].at, m.v.verb(0))
+    g.k.agent.probe("mara distance", far(m.mara, m.you))
+    g.k.agent.probe("hour", m.v.hour())
+    g.k.agent.probe("lamp", if m.lamp { 1.0 } else { 0.0 })
+    g.k.agent.probe("coins", m.coins)
+    g.k.agent.note("mara", m.said)
+    g.k.agent.note("remembers", std.text.join([n.text.clone() for n in m.v.folk[0].journal.notes], " | "))
+    g.k.agent.note("hash", "${m.v.hours.tick} ${m.hash}")
+}
+fn clock(at: u64) -> str {
+    let (h, m) = (at / 3600 % 24, at / 60 % 60)
+    "${if h < 10 { "0" } else { "" }}$h:${if m < 10 { "0" } else { "" }}$m"
+}
+fn Game.hud(mut g: Game, m: Mill) {
+    let bindings = g.k.settings.bindings.clone()
+    let u = g.k.ui
+    u.open("clock", ui.Area { anchor: .TopLeft, dx: 22.0, dy: 18.0, gap: 4.0 })
+    u.scene_text("Day ${m.v.day() + 1}, ${clock(m.v.now())}", 26.0)
+    u.scene_text("${m.v.label(0)}: ${if m.v.verb(0).is_empty() { "thinks" } else { m.v.verb(0) }}", 18.0)
+    u.close()
+    // Her memory is no secret: it is the best explanation of what she does.
+    u.panel("memory", ui.Area { anchor: .TopRight, dx: 22.0, dy: 18.0, w: .Px(330.0), pad: 16.0, gap: 8.0 })
+    u.heading("Mara remembers")
+    let notes = m.v.folk[0].journal.notes
+    if notes.is_empty() { u.text("nothing yet") }
+    for k in 0..std.num.min(notes.len(), 5) {
+        let n = notes[notes.len() - 1 - k]
+        u.text("${clock(n.at)}  ${n.text}")
+    }
+    u.close()
+    let line = if m.quiet < 360 { "Mara: ${m.said}" } else if m.near() {
+        if u.touch { "Greet, ask for the lamp, or give bread" } else { "${u.control(bindings, "greet")} greets, ${u.control(bindings, "lamp")} asks her to light the lamp at the quay, ${u.control(bindings, "bread")} gives bread" }
+    } else { "" }
+    if !line.is_empty() {
+        u.open("line", ui.Area { anchor: .Bottom, dy: 34.0, max_w: 760.0 })
+        u.scene_text(line, 21.0)
+        u.close()
+    }
+    g.k.ui = u
+}
+
+pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    if !g.k.begin() { return }
+    g.read()
+    if g.level.follow(mut g.k) && g.mill.is_some() { g.begin() }
+    if g.guest && g.level.ready && !g.k.playing() && g.k.ticks == 0 { g.k.start() }
+    if g.level.ready { while g.k.tick() { g.step() } }
+    let (a, b) = (g.bodies[0].at, g.bodies[1].at)
+    let mid = a.lerp(b, 0.5)
+    let wide = 7.0 + a.distance(b).min(14.0) * 0.55
+    g.k.view = seq.View.look(mid.add(math.Vec3.new(wide * 0.42, wide * 0.52, wide * 0.9)), mid.add(math.Vec3.new(0.0, 0.9, 0.0)), 0.75)
+    if g.mill is .Some(m) {
+        // Low, but never gone: nights here are short and blue.
+        let h = m.v.hour()
+        g.k.desc.sun = (((h - 5.0) / 16.0 * std.f32.PI).sin() * 48.0).max(if h > 5.0 && h < 21.0 { 1.5 } else { -90.0 }).max(1.5)
+        g.k.desc.bearing = 90.0 + (h - 5.0).clamp(0.0, 16.0) * 12.0
+    }
+    if !g.k.drawing() { return }
+    g.level.draw(mut g.k)
+    for i in 0..2u64 { g.bodies[i].look.show(mut g.k, math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(g.bodies[i].yaw), g.bodies[i].at)) }
+    let lit = if g.mill is .Some(m) { m.lamp } else { false }
+    g.k.batch.push(g.lamp[if lit { 1u64 } else { 0 }], math.Mat4.from_translation(LAMP))
+    if lit { g.k.light(gfx.Light { pos: LAMP.add(math.Vec3.new(-0.3, 0.1, 0.3)), range: 14.0, color: math.Vec3.new(26.0, 16.0, 7.0) }) }
+    if g.k.playing() { if g.mill is .Some(m) { g.hud(m) } }
+    if !g.wall.is_empty() { g.k.caption("mara.resident, ${g.wall}") }
+    g.k.show()
+}
+fn Game.close(g: Game) needs { rhi.Plat } {
+    let .Some(m) = g.mill else { return }
+    if m.tape.mode == .Record { app.log(if rhi.Plat.file_write(g.record, std.bytes.of_str(m.record())) == 0 { "mill: recorded to ${g.record}" } else { "mill: cannot write ${g.record}" }) }
+    app.log("mill: tick ${m.v.hours.tick}, hash ${m.hash}, ${m.v.folk[0].tally.taken} answers taken")
+}
+pub fn main() -> u8 {
+    provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
+        let g = init()
+        let command = app.env("MILL_THINKER") ?? "off"
+        if command == "off" || app.env("MILL_REPLAY").is_some() { while !g.k.app.quit { frame(mut g) } } else { provide { std.sys.Host } { with(mut g, command) } }
+        g.close()
+        0
+    }
+}
+/// The game with a program beside it that thinks.
+fn with(mut g: Game, command: str) needs { rhi.Host, rhi.Plat, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } {
+    let line = residents.Line.new()
+    defer residents.Line.close(move line)
+    let desk = line.desk()
+    scope {
+        let t = fork { residents.think(residents.Thinker { command: command.clone() }, desk) }
+        defer desk.close(move t)
+        g.outside = true
+        while !g.k.app.quit {
+            for s in desk.said() { g.heard.push(s.clone()) }
+            frame(mut g)
+            for a in std.mem.take(mut g.asks) { desk.ask(a) }
+        }
+    }
+}
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat } { std.hot.box_new(init()) } }
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { rhi.Host, rhi.Plat, par.Web } {
+        let g: Game = std.hot.box_take(h)
+        frame(mut g)
+        std.hot.box_put(h, move g)
+    }
+}
