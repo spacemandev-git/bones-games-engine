@@ -1,8 +1,8 @@
 namespace gfx
 
 /// GPU timer slots of a late pass that was split: things behind rough glass or water, and glass with all that follows.
-pub const TIMER_BEHIND: u32 = 18
-pub const TIMER_FRONT: u32 = 19
+pub const TIMER_BEHIND: u32 = 16
+pub const TIMER_FRONT: u32 = 18
 
 const COVER_WGSL: str = """
 struct F { @builtin(position) p: vec4f, @location(0) @interpolate(flat) k: f32 };
@@ -15,6 +15,7 @@ fn opaque_at(p: vec4f) -> f32 { return textureLoad(bones_scene_depth, vec2i(p.xy
 }
 @vertex fn vs(v: V) -> @builtin(position) vec4f { return bones.vp * vec4f(place(items[v.i], v.p), 1); }
 @vertex fn vs_skin(v: V, s: Skin) -> @builtin(position) vec4f { let t = items[v.i]; return bones.vp * vec4f(place(t, vec4f(v.p, 1) * skin_of(t, s)), 1); }
+@vertex fn vs_bent(v: V, s: Skin, @builtin(vertex_index) i: u32) -> @builtin(position) vec4f { let t = items[v.i]; let q = bent(t, i, v.p, vec3f(0)); return bones.vp * vec4f(place(t, vec4f(q.p, 1) * skin_at(q.joints, s)), 1); }
 @fragment fn near(@builtin(position) p: vec4f) -> @location(0) vec4f { return vec4f(0, p.z, 0, 1); }
 """
 
@@ -29,8 +30,8 @@ struct Behind {
     code: rhi.Shader = rhi.Shader {}
     copy: rhi.Pipeline = rhi.Pipeline {}
     plane: rhi.Pipeline = rhi.Pipeline {}
-    /// Rigid and skinned glass.
-    near: [rhi.Pipeline; 2] = [rhi.Pipeline {}, rhi.Pipeline {}]
+    /// Glass of each kind: RIGID, SKINNED, BENT.
+    near: [rhi.Pipeline; 3] = [rhi.Pipeline {}, rhi.Pipeline {}, rhi.Pipeline {}]
     /// Whether what follows reads the scene picture, and whether that is water.
     picture: bool = false
     water: bool = false
@@ -51,30 +52,32 @@ pub fn Frame.begin_behind(mut f: Frame, mut c: rhi.Cmd, b: Batch) -> bool needs 
     f.behind.picture = false
     f.behind.water = false
     let view = view_of(c)
+    let chosen = b.choose(view)
     for l in 0..b.lots.len() {
         for g in 0..b.lots[l].glass.len() {
             let p = b.lots[l].glass[g]
             let q = b.parts[p.part.to_u64()]
-            if view is .Some(v) { if !v.sees(p.at, q.radius * 4.0) { continue } }
+            if p.herd != NONE && chosen[l][p.herd.to_u64()][p.who.to_u64()] != p.step { continue }
+            if view is .Some(v) { if !v.sees(p.ball.at, p.ball.radius) { continue } }
             panes.push((l, g))
-            let at = f.view_proj.mul_vec4(math.Vec4.new(p.at.x, p.at.y, p.at.z, 1.0))
+            let at = f.view_proj.mul_vec4(math.Vec4.new(p.ball.at.x, p.ball.at.y, p.ball.at.z, 1.0))
             if at.w > f.camera.near { beside = std.f32.max(beside, at.z / at.w) }
             // Clear panes only colour what is already on the target. Lenses and frost replace it with the scene picture.
-            if q.look == 3 && ((q.glass & 0x10000) != 0 || b.materials[q.material.to_u64() * 20 + 4] > 0.1) { f.behind.picture = true }
+            if q.look == 3 && ((q.glass & 0x8000) != 0 || b.materials[q.material.to_u64() * 20 + 4] > 0.1) { f.behind.picture = true }
         }
     }
     if panes.len() == 0 { return false }
     f.prepare_behind()
-    for i in 0..2u64 {
+    for i in 0..3u64 {
         if f.behind.near[i].id == 0 {
-            f.behind.near[i] = rhi.pipeline(rhi.PipelineDesc { vs: f.behind.code, fs: f.behind.code, vs_entry: if i == 0 { "vs" } else { "vs_skin" }, fs_entry: "near", layouts: b.scene.clone(), cull: .None, depth_format: DEPTH, targets: [rhi.Target { format: rhi.Format.RG32F, mask: 2 }], buffers: batch_vertices(i == 1) })
+            f.behind.near[i] = rhi.pipeline(rhi.PipelineDesc { vs: f.behind.code, fs: f.behind.code, vs_entry: ["vs", "vs_skin", "vs_bent"][i].clone(), fs_entry: "near", layouts: [b.scene[0], b.scene[1], b.scene[2]], cull: .None, depth_format: DEPTH, targets: [rhi.Target { format: rhi.Format.RG32F, mask: 2 }], buffers: batch_vertices(i != RIGID) })
         }
     }
     f.cover(mut c, f.behind.copy, beside)
     for k in panes {
         let g = b.lots[k.0].glass[k.1]
         let p = b.parts[g.part.to_u64()]
-        c.pipeline(f.behind.near[if p.skin.id == 0 { 0u64 } else { 1u64 }])
+        c.pipeline(f.behind.near[p.kind])
         c.group(1, b.lots[k.0].group)
         b.bind(mut c, p)
         c.draw_indexed(p.count, 1, 0, 0, g.slot)

@@ -55,7 +55,7 @@ M4, while other builds kept the load near 36, so times are upper bounds. `BONES_
 
 Replication: 2000 things, half moving, 220 in view: 660 bytes and 0.17 ms per snapshot per viewer.
 1024 viewers in one crowd (4096 things, half of them moving, about 185 near each, on a busy Linux machine, one thread): 16 ms a tick for all snapshots, 850 bytes each. One `Server` holds that many; a room holds 16 players, and the relay adds 1,024 viewers to each (below).
-`net_demo` at 1920x1080: GPU opaque 1.2 ms, late 1.4, post 2.0 (best of 8 runs; shadow passes have no timer slot).
+`net_demo` at 1920x1080: 1.1 ms GPU for the whole frame, shadows included, on an M4 Max at full clock (measured as in `engine/gfx/README.md`).
 
 | relay, 60 s, 16 players (each 900 packets/s) | no viewers | 1,024 viewers and 16 who never read |
 |---|---|---|

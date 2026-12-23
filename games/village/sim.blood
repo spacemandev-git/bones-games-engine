@@ -1,0 +1,403 @@
+namespace village
+
+// The whole game without a window. `Sim.tick` reads actions and changes `Sim` and `Live`, nothing else.
+
+/// What "act" would do here.
+@derive(Copy, Eq, logic.State) pub enum Act { Nothing, Talk { who: u32 }, Dog, Take { light: u32 }, Hang { post: u32 }, Wish { n: u32 }, Flame }
+/// Something that happened in this tick, for ears and eyes.
+@derive(Copy, Eq, logic.State) pub enum Cue { Door { n: u32, open: bool }, Pick { light: u32 }, Hang { post: u32 }, Line { who: u32 }, Oil, Paper, Goal, Quest, Locked, Bark, Mat, Flame, Glow }
+
+@derive(Copy, logic.State) pub struct Folk { pub pos: math.Vec3, pub yaw: f32 = 0.0, pub vel: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, pub leg: u32 = 0, pub wait: u32 = 0, pub going: bool = false }
+@derive(Copy, logic.State) pub struct Loose { pub pos: math.Vec3, pub rot: math.Quat }
+
+/// Everything that is saved, hashed and replayed.
+@derive(logic.State) pub struct Sim {
+    pub tick: u64 = 0
+    pub pos: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub yaw: f32 = 0.0
+    pub vel: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub grounded: bool = true
+    /// Surface kind under the feet.
+    pub under: u32 = 0
+    /// Where the camera looks: walking is relative to it.
+    pub look: f32 = 0.0
+    pub tilt: f32 = -0.16
+    pub folk: Vec<Folk> = []
+    pub dog: Folk = Folk { pos: math.Vec3 { x: 0.0, y: 0.0, z: 0.0 } }
+    pub props: Vec<Loose> = []
+    pub doors: Vec<f32> = []
+    /// For each post the lantern on it, or `NO`.
+    pub hung: Vec<u32> = [255, 255, 255, 255, 255, 255]
+    /// Ticks since each post was lit.
+    pub lit_for: Vec<u32> = [0, 0, 0, 0, 0, 0]
+    /// Wishes read, one bit each, and the one being read.
+    pub wishes: u32 = 0
+    pub paper: Option<u32> = Option.None
+    pub facts: logic.Facts = logic.Facts.new()
+    pub talk: logic.Talk = logic.Talk {}
+    /// Who is being talked to: an index into `FOLK`, `BISCUIT`, or `NO`.
+    pub with: u32 = 255
+    pub journey: logic.Journey = logic.Journey {}
+    /// 0 golden hour, 1 night; it follows the story.
+    pub dusk: f32 = 0.0
+    /// Ticks since the great lantern was lit, 0 before.
+    pub finale: u32 = 0
+    pub over: bool = false
+    pub took: u64 = 0
+    pub cues: Vec<Cue> = []
+    /// Set for one tick when the story moved on: a good moment to save.
+    pub keep: bool = false
+    /// Fingerprint of the physics world, taken once a second.
+    pub world: u64 = 0
+    pub rng: logic.Rng = logic.Rng.new(1, "village")
+}
+pub const NO: u32 = 255
+pub const BISCUIT: u32 = 100
+/// Ticks of the closing film.
+pub const FILM: u32 = 2040
+
+pub fn Sim.new(p: Place, b: Book, seed: u64) -> Sim {
+    let s = Sim { pos: b.start.pos, yaw: b.start.yaw, look: b.start.yaw, rng: logic.Rng.new(seed, "village") }
+    for r in b.rounds { s.folk.push(Folk { pos: r[0].pos, yaw: r[0].yaw, wait: s.rng.below(300) + 120 }) }
+    s.dog = Folk { pos: b.hideout, yaw: 1.0 }
+    for q in b.props { s.props.push(Loose { pos: if q.push { q.pos.add(v3(0.0, q.size.y * 0.5 + 0.01, 0.0)) } else { q.pos }, rot: math.Quat.from_rotation_y(q.yaw) }) }
+    s.doors = Vec.filled(p.town.doors.len(), 0.0f32)
+    s.journey.start("eve")
+    s
+}
+fn turn_to(now: f32, goal: f32, most: f32) -> f32 {
+    let full = std.f32.PI * 2.0
+    let by = goal - now
+    by -= (by / full).round() * full
+    now + by.clamp(-most, most)
+}
+/// Which part of the dialogue someone starts with.
+fn part_of(who: u32) -> str {
+    let names: [str; 11] = ["oda", "bram", "hilda", "tobin", "pip", "maren", "wren", "ada", "finn", "greta", "joss"]
+    if who == BISCUIT { "biscuit" } else { names[who.to_u64()].clone() }
+}
+/// Lanterns found but not hung yet.
+pub fn Sim.carried(s: Sim) -> Vec<u32> { [k for k in 0..6u32 if s.facts.get(FOUND[k.to_u64()]) > 0.0 && !s.hung.contains(k)] }
+
+pub fn Sim.tick(mut s: Sim, p: Place, b: Book, mut l: Live, mut a: logic.Actions) needs { std.tasks.Tasks } {
+    s.tick += 1
+    s.cues.clear()
+    s.keep = false
+    s.talk.step()
+    s.look -= a.value("look_x")
+    s.tilt = (s.tilt + a.value("look_y")).clamp(-1.1, 0.6)
+    let go = math.Vec3.ZERO
+    if s.finale > 0 { s.film(b, mut l) } else if s.paper.is_some() {
+        if a.pressed("act") {
+            a.consume("act")
+            s.paper = .None
+        }
+    } else if s.talk.open { s.choose(b, mut a) } else { go = s.steer(p, mut a) }
+    s.walk(p, mut l, go)
+    s.people(b, mut l)
+    s.beast(b, mut l)
+    l.crowd.tick(l.mesh)
+    s.swing(p, mut l)
+    l.world.step()
+    for i in 0..l.props.len() { if l.props[i] != phys.NONE { s.props[i] = Loose { pos: l.world.position(l.props[i]), rot: l.world.rotation(l.props[i]) } } }
+    s.story(b, mut l)
+    if s.finale == 0 && !s.talk.open && s.paper.is_none() && a.buffered("act") { s.act(b, mut a) }
+    s.evening()
+    if s.tick % 60 == 0 { s.world = l.world.hash() }
+}
+
+/// What the stick asks for, metres per second over the ground.
+fn Sim.steer(mut s: Sim, p: Place, mut a: logic.Actions) -> math.Vec3 {
+    let v = a.stick("move_x", "move_y")
+    let size = (v.x * v.x + v.y * v.y).sqrt()
+    if size < 0.05 { return math.Vec3.ZERO }
+    let f = ahead(s.look)
+    let d = v3(-f.z, 0.0, f.x).scale(v.x).add(f.scale(v.y)).scale(1.0 / size)
+    let pace: f32 = if a.held("run") { 5.0 } else { 3.0 }
+    // Slower where the ceiling is low.
+    for r in p.town.rooms { if inside(r, s.pos.add(v3(0.0, 1.0, 0.0)), 0.2) { pace = if a.held("run") { 3.4 } else { 2.3 } } }
+    // The view swings round after a while, so one hand is enough to play.
+    let side = d.dot(v3(-f.z, 0.0, f.x))
+    if a.value("look_x") == 0.0 { s.look -= side * size * 0.0115 }
+    d.scale(pace * size)
+}
+fn Sim.walk(mut s: Sim, p: Place, mut l: Live, go: math.Vec3) {
+    // Nobody walks through anybody: people give way softly, so that no doorway is ever blocked for good.
+    let push = math.Vec3.ZERO
+    for f in s.folk { push = push.add(away(s.pos, f.pos, 0.62)) }
+    push = push.add(away(s.pos, s.dog.pos, 0.45))
+    let want = go.add(push.scale(5.0))
+    // The river is for looking at. Up to the knees is allowed.
+    let deep = p.depth(s.pos.x + want.x * 0.15, s.pos.z + want.z * 0.15)
+    if s.pos.y < p.level(s.pos.x, s.pos.z) && deep > 0.55 && deep > p.depth(s.pos.x, s.pos.z) {
+        if p.depth(s.pos.x + want.x * 0.15, s.pos.z) <= 0.55 { want.z = 0.0 } else if p.depth(s.pos.x, s.pos.z + want.z * 0.15) <= 0.55 { want.x = 0.0 } else { want = math.Vec3.ZERO }
+    }
+    l.who.step(mut l.world, phys.Walk { go: want })
+    s.pos = l.who.pos
+    s.vel = l.who.vel
+    s.grounded = l.who.grounded
+    s.under = if l.who.ground_kind != 0 { l.who.ground_kind } else { p.land.kind(s.pos.x, s.pos.z) }
+    if go.length() > 0.2 { s.yaw = turn_to(s.yaw, heading(go), 11.0 * logic.STEP) }
+}
+fn away(p: math.Vec3, q: math.Vec3, r: f32) -> math.Vec3 {
+    let d = p.sub(q)
+    if d.y.abs() > 1.5 { return math.Vec3.ZERO }
+    d.y = 0.0
+    let n = d.length()
+    if n > r || n < 0.001 { math.Vec3.ZERO } else { d.scale((r - n) / n) }
+}
+/// Height of the river near a place, far below everything where there is none.
+fn Place.level(p: Place, x: f32, z: f32) -> f32 {
+    let (best, y) = (p.river_width * 0.75, -1000.0f32)
+    for q in p.river {
+        let d = v3(q.x - x, 0.0, q.z - z).length()
+        if d < best {
+            best = d
+            y = q.y
+        }
+    }
+    y
+}
+/// Metres of water over the bed at a place; 0 on land.
+pub fn Place.depth(p: Place, x: f32, z: f32) -> f32 { (p.level(x, z) - p.land.height(x, z)).max(0.0) }
+
+/// Villagers walk their rounds, stop to talk, and come to the square at the end.
+fn Sim.people(mut s: Sim, b: Book, mut l: Live) {
+    let gather = s.facts.get("has_flame") > 0.0
+    for i in 0..s.folk.len() {
+        let f = s.folk[i]
+        let id = l.agents[i]
+        let who = i.to_u32()
+        f.pos = l.crowd.pos(id)
+        f.vel = l.crowd.velocity(id)
+        let party = gather && who != WREN
+        let goal = if party { b.party[i] } else { b.rounds[i][f.leg.to_u64() % b.rounds[i].len()] }
+        if s.talk.open && s.with == who {
+            if f.going {
+                l.crowd.stop(id)
+                f.going = false
+            }
+            f.yaw = turn_to(f.yaw, heading(s.pos.sub(f.pos)), 4.0 * logic.STEP)
+            f.wait = std.num.max(f.wait, 90)
+        } else if f.going {
+            if flat(f.vel).length() > 0.15 { f.yaw = turn_to(f.yaw, heading(f.vel), 6.0 * logic.STEP) }
+            let there = apart(f.pos, goal.pos) < 0.35
+            if there || l.crowd.doing(id) == nav.Doing.Idle || l.crowd.doing(id) == nav.Doing.Stuck {
+                l.crowd.stop(id)
+                f.going = false
+                f.wait = logic.ticks(goal.secs * s.rng.range(0.7, 1.3))
+            }
+        } else {
+            // They look up when someone comes close.
+            let near = s.pos.distance(f.pos) < 2.4
+            f.yaw = turn_to(f.yaw, if near { heading(s.pos.sub(f.pos)) } else { goal.yaw }, 2.6 * logic.STEP)
+            if f.wait > 0 { f.wait -= 1 }
+            let off = apart(f.pos, goal.pos) > 1.0
+            if off && (party || f.wait == 0) {
+                l.crowd.go(id, goal.pos)
+                f.going = true
+            } else if f.wait == 0 && !party && !near {
+                f.leg += 1
+                l.crowd.go(id, b.rounds[i][f.leg.to_u64() % b.rounds[i].len()].pos)
+                f.going = true
+            }
+        }
+        s.folk[i] = f
+    }
+}
+/// Biscuit waits, follows, and stays with Pip.
+fn Sim.beast(mut s: Sim, b: Book, mut l: Live) {
+    let d = s.dog
+    d.pos = l.crowd.pos(l.dog)
+    d.vel = l.crowd.velocity(l.dog)
+    if flat(d.vel).length() > 0.3 { d.yaw = turn_to(d.yaw, heading(d.vel), 9.0 * logic.STEP) }
+    if s.facts.get("dog_follows") > 0.0 {
+        let home = s.facts.get("dog_home") > 0.0
+        let to = if home { s.folk[PIP.to_u64()].pos } else { s.pos }
+        let far = apart(d.pos, to)
+        if s.tick % 15 == 0 { if far > (if home { 1.3f32 } else { 2.1 }) { l.crowd.go(l.dog, to) } else { l.crowd.stop(l.dog) } }
+        if far < 2.0 && flat(d.vel).length() < 0.3 { d.yaw = turn_to(d.yaw, heading(to.sub(d.pos)), 3.0 * logic.STEP) }
+        if !home && apart(d.pos, s.folk[PIP.to_u64()].pos) < 5.0 {
+            s.facts.set("dog_home", 1.0)
+            s.cues.push(.Bark)
+        }
+    } else if s.pos.distance(d.pos) < 6.0 {
+        d.yaw = turn_to(d.yaw, heading(s.pos.sub(d.pos)), 3.0 * logic.STEP)
+        if s.tick % 260 == 0 { s.cues.push(.Bark) }
+    } else if s.tick % 420 == 0 { s.cues.push(.Bark) }
+    s.dog = d
+}
+/// Doors open by themselves for whoever comes near.
+fn Sim.swing(mut s: Sim, p: Place, mut l: Live) {
+    let open = s.facts.get("tower_open") > 0.0
+    for k in 0..s.doors.len() {
+        let d = p.town.doors[k]
+        let mid = d.solid(0.0).pos
+        let near = close(s.pos, mid, 1.7)
+        for f in s.folk { if f.going && close(f.pos, mid, 1.3) { near = true } }
+        if close(s.dog.pos, mid, 1.1) { near = true }
+        if near && !open && p.is_chapel_door(k) {
+            if close(s.pos, mid, 1.2) && s.tick % 150 == 0 { s.cues.push(.Locked) }
+            near = false
+        }
+        let was = s.doors[k]
+        if !near && was == 0.0 { continue }
+        let now = (was + (if near { 2.6f32 } else { -1.6 }) * logic.STEP).clamp(0.0, 1.0)
+        if was == 0.0 && now > 0.0 { s.cues.push(.Door { n: k.to_u32(), open: true }) }
+        if was > 0.0 && now == 0.0 { s.cues.push(.Door { n: k.to_u32(), open: false }) }
+        if (was < AJAR) != (now < AJAR) { l.latch(k, now < AJAR) }
+        s.doors[k] = now
+    }
+}
+fn close(p: math.Vec3, mid: math.Vec3, r: f32) -> bool { (p.y + 1.0 - mid.y).abs() < 1.6 && apart(p, mid) < r }
+
+/// Dialogue: 1 to 3, or up and down in the interface, choose; "act" goes on.
+fn Sim.choose(mut s: Sim, b: Book, mut a: logic.Actions) {
+    let n = s.talk.offers(b.talk, s.facts).len()
+    let pick: Option<u64> = .None
+    if a.pressed("one") { pick = .Some(0) }
+    if a.pressed("two") && n > 1 { pick = .Some(1) }
+    if a.pressed("three") && n > 2 { pick = .Some(2) }
+    let said = s.talk.text.clone()
+    if n > 0 { if pick is .Some(k) { s.talk.choose(b.talk, mut s.facts, k) } } else if a.pressed("act") && s.talk.age > 12 { s.talk.next(b.talk, mut s.facts) }
+    a.consume("act")
+    if s.talk.open && s.talk.text != said { s.cues.push(.Line { who: s.with }) }
+    if !s.talk.open { s.with = NO }
+    let to = if s.with == BISCUIT { s.dog.pos } else if s.with != NO { s.folk[s.with.to_u64()].pos } else { s.pos.add(ahead(s.yaw)) }
+    s.yaw = turn_to(s.yaw, heading(to.sub(s.pos)), 5.0 * logic.STEP)
+}
+
+/// Smaller is nearer; from 1 on a thing is out of `reach`.
+fn offer(p: math.Vec3, at: math.Vec3, reach: f32, up: f32) -> f32 { if (at.y - p.y).abs() > up { 9.0 } else { apart(at, p) / reach } }
+/// The nearest thing worth doing.
+pub fn Sim.near(s: Sim, b: Book) -> Act {
+    let (best, act) = (1.0f32, Act.Nothing)
+    for i in 0..s.folk.len() {
+        let k = offer(s.pos, s.folk[i].pos, 2.1, 1.4)
+        if k < best {
+            best = k
+            act = .Talk { who: i.to_u32() }
+        }
+    }
+    if s.facts.get("dog_home") == 0.0 && s.facts.get("dog_follows") == 0.0 && offer(s.pos, s.dog.pos, 2.4, 1.5) < best { return .Dog }
+    if s.facts.get("met_oda") > 0.0 {
+        if s.facts.get("got_river") == 0.0 && offer(s.pos, b.float, 4.4, 3.0) < best { return .Take { light: 4 } }
+        if s.facts.get("got_maren") == 0.0 && offer(s.pos, b.upstairs, 1.8, 1.2) < best { return .Take { light: 5 } }
+        if s.carried().len() > 0 { for i in 0..6u64 { if s.hung[i] == NO && offer(s.pos, b.posts[i], 1.7, 1.5) < best { return .Hang { post: i.to_u32() } } } }
+    }
+    if s.facts.get("tower_open") > 0.0 && s.finale == 0 && !s.over && offer(s.pos, b.great, 2.6, 2.2) < 1.0 { return .Flame }
+    for i in 0..b.wishes.len() { if (s.wishes >> i.to_u32()) & 1 == 0 && offer(s.pos, b.wishes[i], 1.5, 1.2) < best { return .Wish { n: i.to_u32() } } }
+    act
+}
+fn Sim.act(mut s: Sim, b: Book, mut a: logic.Actions) {
+    let what = s.near(b)
+    if what == Act.Nothing { return }
+    a.consume("act")
+    match what {
+        .Nothing => {}
+        .Talk { who } => s.begin(b, who)
+        .Dog => s.begin(b, BISCUIT)
+        .Take { light } => {
+            s.facts.set(FOUND[light.to_u64()], 1.0)
+            s.cues.push(.Pick { light })
+        }
+        .Hang { post } => {
+            let mine = s.carried()
+            s.hung[post.to_u64()] = mine[0]
+            s.cues.push(.Hang { post })
+        }
+        .Wish { n } => {
+            s.wishes |= 1u32 << n
+            s.paper = .Some(n)
+            s.cues.push(.Paper)
+        }
+        .Flame => {
+            s.facts.set("lit", 1.0)
+            s.finale = 1
+            s.took = s.tick
+            s.cues.push(.Flame)
+        }
+    }
+}
+fn Sim.begin(mut s: Sim, b: Book, who: u32) {
+    s.with = who
+    s.talk.begin(b.talk, part_of(who), mut s.facts)
+    s.cues.push(if who == BISCUIT { Cue.Bark } else { Cue.Line { who } })
+}
+/// Keeps facts, quests and the hour in step with what happened.
+fn Sim.story(mut s: Sim, b: Book, mut l: Live) {
+    let (had, oil) = (s.facts.get("lanterns"), s.facts.get("oil_seen"))
+    let found: f32 = 0.0
+    for k in FOUND { found += s.facts.get(k) }
+    s.facts.set("lanterns", found)
+    if found > had && s.facts.get("got_river") + s.facts.get("got_maren") + had < 9.0 { s.cues.push(.Pick { light: 0 }) }
+    if s.facts.get("has_oil") > oil {
+        s.facts.set("oil_seen", 1.0)
+        s.cues.push(.Oil)
+    }
+    let up: f32 = 0.0
+    for i in 0..6u64 { if s.hung[i] != NO {
+        up += 1.0
+        s.lit_for[i] = std.num.min(s.lit_for[i] + 1, 1_000_000)
+    } }
+    s.facts.set("hung", up)
+    s.facts.set("carrying", found - up)
+    // The crate is home once it stands on the mat.
+    if s.facts.get("crate_home") == 0.0 && apart(s.props[b.crate.to_u64()].pos, b.mat) < 0.95 {
+        s.facts.set("crate_home", 1.0)
+        s.cues.push(.Mat)
+    }
+    if s.facts.get("met_oda") > 0.0 && s.journey.names.len() == 1 {
+        for e in ERRANDS { s.journey.start(e) }
+        s.cues.push(.Quest)
+        s.keep = true
+    }
+    if s.facts.get("tower_open") > 0.0 && s.facts.get("unsealed") == 0.0 {
+        s.facts.set("unsealed", 1.0)
+        l.unseal()
+    }
+    let facts = std.mem.take(mut s.facts)
+    if s.journey.step(b.quests, mut facts).len() > 0 {
+        s.cues.push(.Goal)
+        s.keep = true
+    }
+    s.facts = facts
+}
+/// The hour follows the story: the last sunlight is gone when the square is lit, night falls on the way to the chapel.
+fn Sim.evening(mut s: Sim) {
+    let goal = 0.02 + s.facts.get("met_oda") * 0.10 + s.facts.get("lanterns") * 0.045 + s.facts.get("hung") * 0.055 + s.facts.get("has_flame") * 0.16 + s.facts.get("lit") * 0.2
+    let gap = goal.min(1.0) - s.dusk
+    s.dusk += gap.clamp(0.0, 0.0002)
+}
+/// The closing film runs by itself; at its end the player stands in the square among the others.
+fn Sim.film(mut s: Sim, b: Book, mut l: Live) {
+    s.finale += 1
+    // The film cuts away from the tower: by the next shot everyone has reached the square.
+    if s.finale == 380 { for i in 0..s.folk.len() { if i.to_u32() != WREN {
+        let _ = l.crowd.place(l.mesh, l.agents[i], b.party[i].pos)
+        s.folk[i].pos = b.party[i].pos
+        s.folk[i].yaw = b.party[i].yaw
+        s.folk[i].going = false
+        s.folk[i].wait = 6000
+    } } }
+    if s.finale == FILM - 240 {
+        let at = b.square.add(v3(-3.4, 0.3, 3.8))
+        l.who.teleport(mut l.world, at)
+        s.pos = at
+        s.yaw = heading(KNOLL.sub(at))
+        s.look = s.yaw
+        s.tilt = 0.05
+    }
+    if s.finale >= FILM {
+        s.finale = 0
+        s.over = true
+        s.keep = true
+    }
+}
+/// The controls. Several words each: keys, gamepad, touch.
+pub fn controls() -> logic.Actions {
+    let a = logic.Actions.new()
+    for q in [("move_x", "D -A Right -Left LX"), ("move_y", "W -S Up -Down -LY"), ("run", "LeftShift PadL1 RT"), ("act", "E Enter Space PadA")
+        ("one", "1 PadX"), ("two", "2 PadY"), ("three", "3 PadB"), ("look_x", ""), ("look_y", ""), ("cam_x", "RX TouchRX"), ("cam_y", "RY TouchRY"), ("journal", "J Tab PadUp"), ("menu", "Escape PadStart")] { let _ = a.add(q.0, q.1) }
+    a
+}

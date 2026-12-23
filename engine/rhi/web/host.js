@@ -53,13 +53,13 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   fit()
   const view = id => { id >>>= 0; if (!id) return undefined; if (id & 0x80000000) { const x = get(TEX, id & 0x7fffffff); return x.v ??= x.t.createView() } return get(VIEW, id) }
   // Timestamps, when the browser allows them.
-  const ts = D.features.has('timestamp-query'), ms = new Float32Array(33); let qs, qres, qmap, qbusy = false, qused = 0
-  if (ts) { qs = D.createQuerySet({ type: 'timestamp', count: 64 }); qres = D.createBuffer({ size: 512, usage: 0x204 }); qmap = D.createBuffer({ size: 512, usage: 9 }) }
+  const ts = D.features.has('timestamp-query'), ms = new Float32Array(65); let qs, qres, qmap, qbusy = false, qused = new Set(), qnow = new Set()
+  if (ts) { qs = D.createQuerySet({ type: 'timestamp', count: 128 }); qres = D.createBuffer({ size: 1024, usage: 0x204 }); qmap = D.createBuffer({ size: 1024, usage: 9 }) }
   // Timers of every submit since the last present are read together.
-  // Nanoseconds in which any timed pass ran: passes may overlap and count once.
-  const busy = (t, used) => { let sum = 0n, at = 0n; for (const [a, b] of Array.from({ length: 32 }, (_, k) => k).filter(k => used >>> k & 1).map(k => [t[k * 2], t[k * 2 + 1]]).sort((p, q) => p[0] < q[0] ? -1 : 1)) if (b > at) { sum += b - (a > at ? a : at); at = b } return sum }
-  const readTimers = () => { if (!qused || qbusy || late.length) return; const used = qused, E = D.createCommandEncoder(); E.resolveQuerySet(qs, 0, 64, qres, 0); E.copyBufferToBuffer(qres, 0, qmap, 0, 512); Q.submit([E.finish()]); qbusy = true; qused = 0
-    mapped(qmap).then(() => { const t = new BigUint64Array(qmap.getMappedRange()); for (let k = 0; k < 32; k++) if (used >>> k & 1) ms[k] = Number(t[k * 2 + 1] - t[k * 2]) / 1e6; ms[32] = Number(busy(t, used)) / 1e6; qmap.unmap(); qbusy = false }, () => { qbusy = false }) }
+  // Nanoseconds in which any of these passes ran: passes may overlap and count once.
+  const busy = (t, used) => { let sum = 0n, at = 0n; for (const [a, b] of [...used].map(k => [t[k * 2], t[k * 2 + 1]]).sort((p, q) => p[0] < q[0] ? -1 : 1)) if (b > at && b > a) { sum += b - (a > at ? a : at); at = b } return sum }
+  const readTimers = () => { if (late.length) return; const used = qused, now = qnow; qnow = new Set(); if (!used.size || qbusy) return; const E = D.createCommandEncoder(); E.resolveQuerySet(qs, 0, 128, qres, 0); E.copyBufferToBuffer(qres, 0, qmap, 0, 1024); Q.submit([E.finish()]); qbusy = true; qused = new Set()
+    mapped(qmap).then(() => { const t = new BigUint64Array(qmap.getMappedRange()); for (const k of used) ms[k] = Number(t[k * 2 + 1] - t[k * 2]) / 1e6; ms[64] = Number(busy(t, now)) / 1e6; qmap.unmap(); qbusy = false }, () => { qbusy = false }) }
   // Pipelines are made side by side, off the browser's GPU thread: a dozen seconds of shaders take a third of that. A submit
   // that needs one still in the making waits in `late`, and with it all that must come after it. The game's frame goes on; the
   // next one starts when `late` is empty. What was made after the last of them cannot be in it, so it is written at once.
@@ -73,8 +73,9 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   // WebKit compiles shaders when they are made and when they are first drawn with. A page that shows a picture meanwhile stands
   // still, and after 15 seconds its line to the GPU stays broken. So after a frame with new ones the picture waits, and the
   // next frame until that picture is on the screen.
+  // Timers of submits that waited belong to that frame, not to the next one's sum.
   let fresh = false, behind = false, due = false, calm
-  const settle = () => { fresh = false; behind = true; calm = new Promise(r => { const go = () => { if (!quit) show(); requestAnimationFrame(() => { behind = false; r() }) }; flush().then(() => { fresh = false; return Q.onSubmittedWorkDone() }).then(go, go) }) }
+  const settle = () => { fresh = false; behind = true; calm = new Promise(r => { const go = () => { qnow = new Set(); if (!quit) show(); requestAnimationFrame(() => { behind = false; r() }) }; flush().then(() => { fresh = false; return Q.onSubmittedWorkDone() }).then(go, go) }) }
   // A pipeline that cannot be made is made once more in the plain way, which reports why. A layout taken from the shader is asked for at once: no waiting there.
   const pipeline = (d, make, soon) => { fresh = true; const q = { now: () => q.p ??= D[make](d) }; if (d.layout === 'auto') q.now(); else q.wait = D[soon](d).then(p => { q.p ??= p }, () => { q.now() }); return put(PIPE, q) }
   // The content of a mapped buffer would make the page wait in the same way.
@@ -83,7 +84,7 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   const reads = [], files = [], ready = new Map(), tried = new WeakMap(), link = params.has('BONES_LINK') ? { in: [], send: () => {}, fast: false, hold: false } : null
   const drop = (k, id) => { const v = get(k, id); if (k === BUF) v.destroy(); if (k === TEX) v.t.destroy(); const s = id & SLOT; T[k][s] = null; gen[k][s] = (gen[k][s] + 1) & 0x7ff; free[k].push(s) }
   // Sends the words of a submit, or gives a promise for the pipelines they still miss.
-  const encode = w => { const wait = [], E = D.createCommandEncoder(); let i = 0, P = null; const x = () => w[i++], tw = s => { if (!ts || !s || s > 32) return undefined; qused |= 1 << (s - 1); return { querySet: qs, beginningOfPassWriteIndex: s * 2 - 2, endOfPassWriteIndex: s * 2 - 1 } }
+  const encode = w => { const wait = [], E = D.createCommandEncoder(); let i = 0, P = null; const x = () => w[i++], tw = s => { if (!ts || !s || s > 64) return undefined; qused.add(s - 1); qnow.add(s - 1); return { querySet: qs, beginningOfPassWriteIndex: s * 2 - 2, endOfPassWriteIndex: s * 2 - 1 } }
       while (i < w.length) { const op = x(); switch (op) {
         case 1: { const colorAttachments = Array.from({ length: x() }, () => ({ view: view(x()), resolveTarget: view(x()), loadOp: x() ? 'clear' : 'load', storeOp: x() ? 'store' : 'discard', clearValue: [F(x()), F(x()), F(x()), F(x())] })), dv = x(), dl = x(), ds = x(), dc = F(x()), ro = x(), t = x(); P = E.beginRenderPass({ colorAttachments, depthStencilAttachment: dv ? { view: view(dv), depthReadOnly: !!ro, ...(ro ? {} : { depthLoadOp: dl ? 'clear' : 'load', depthStoreOp: ds ? 'store' : 'discard', depthClearValue: dc }) } : undefined, timestampWrites: tw(t) }); break }
         case 2: { const q = get(PIPE, x()); if (!q.used) q.used = fresh = true; if (q.p) P.setPipeline(q.p); else wait.push(q.wait); break }
@@ -131,7 +132,7 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
     compute_pipeline: (s, lp, ln, p, n) => pipeline({ layout: stage([...u32(lp, ln)]), compute: { module: get(SHAD, s), entryPoint: str(p, n) } }, 'createComputePipeline', 'createComputePipelineAsync'),
     destroy: (k, id) => { if (k === TEX && id === 1) return; if (late.length) { get(k, id); late.push(() => { drop(k, id) }) } else drop(k, id) },
     submit: (ptr, len) => { const w = u32(ptr, len), before = errCount; if (late.length || encode(w)) { const c = w.slice(); fresh = true; turn++; late.push(() => encode(c)) } return errCount === before ? 0 : -1 },
-    timings: (p, n) => { f32(p, n).set(ms.subarray(0, n)); return +ts },
+    timings: (p, n) => { f32(p, n).set(ms.subarray(0, Math.min(n, 65))); return +ts },
     read: (b, off, size) => { size = ((size >>> 0) + 3) & ~3; get(BUF, b); const r = { s: 0 }, go = () => { const m = D.createBuffer({ size, usage: 9 }), E = D.createCommandEncoder(); E.copyBufferToBuffer(get(BUF, b), off >>> 0, m, 0, size); Q.submit([E.finish()]); r.m = m; mapped(m).then(() => { r.b = new Uint8Array(m.getMappedRange()).slice(); r.s = 1 }).catch(() => { r.s = -1 }) }; if (late.length) { turn++; late.push(go) } else go(); return keep(reads, r) },
     read_poll: (t, _wait, p, n) => { const r = reads[t]; if (!r) return -1; if (!r.s) return 0; if (r.s === 1) u8(p, n).set(r.b.subarray(0, n >>> 0)); r.m.destroy(); reads[t] = null; return r.s }
   }
@@ -144,7 +145,8 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
     poll: (p, n) => { scripted.length = 0; const k = Math.min(events.length, n / 6 | 0), o = u32(p, n); for (let i = 0; i < k; i++) o.set(events[i], i * 6); events.splice(0, k); return k },
     size: (p, n) => u32(p, n).set([W, H]), now_ms: () => performance.now(),
     present: () => { readTimers(); due = true },
-    capture_mouse: on => { if (on) canvas.requestPointerLock?.(); else document.exitPointerLock?.() },
+    // Refused without a gesture and right after Escape: the next call may succeed, so a refusal is no error.
+    capture_mouse: on => { if (on) canvas.requestPointerLock?.()?.catch?.(() => {}); else document.exitPointerLock?.() },
     gamepad_set: (i, p, n) => { scripted[i] = f32(p, n).slice() },
     gamepad: (i, p, n) => { if (scripted[i] && n >= 21) { f32(p, 21).set(scripted[i]); return 1 } const g = navigator.getGamepads?.()[i]; if (!g || n < 21) return 0; const b = k => g.buttons[k]?.value || 0; f32(p, 21).set([...[0, 1, 2, 3].map(k => g.axes[k] || 0), b(6), b(7), ...[0, 1, 2, 3, 8, 16, 9, 10, 11, 4, 5, 12, 13, 14, 15].map(b)]); return 1 },
     rumble: (i, lo, hi, ms) => navigator.getGamepads?.()[i]?.vibrationActuator?.playEffect?.('dual-rumble', { duration: ms, strongMagnitude: lo, weakMagnitude: hi })?.catch(() => {}),

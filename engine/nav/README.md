@@ -20,6 +20,7 @@ m.nearest(p, 2.0); m.raycast(spot, to, f); m.random_near(mut s, spot, 8.0, f, se
 let c = nav.Crowd.new()
 let id = c.add(m, at, nav.Body { speed: 1.6 })
 c.go(id, goal); c.follow(id, other, 1.5); c.march(m, ids, goal, .Wedge, 1.1)
+c.place(m, id, at)                                  // set down elsewhere: cuts, loaded games
 let r = c.route(m, [goal], 0, 0.0); c.send(id, r)   // one search for any number of agents
 c.tick(m)                                           // 60 a second; then c.pos, c.facing, c.velocity, c.leap for drawing
 

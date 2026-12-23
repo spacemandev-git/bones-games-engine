@@ -15,7 +15,9 @@ namespace city
     /// Street lamps and headlights light this package's surfaces themselves, all of them at once. When off, pass `City.lights` to the frame.
     pub own_lights: bool = true
 }
-@derive(Copy) struct Run { model: u32, near: bool, first: u32, count: u32 }
+@derive(Copy) struct Run { model: u32, detail: u32, first: u32, count: u32 }
+/// The standing copies of one square of a tile, `CHUNKS` to its side: their box, and what this frame draws of them.
+@derive(Copy) struct Chunk { lo: math.Vec3 = math.Vec3 { x: 1.0e9, y: 1.0e9, z: 1.0e9 }, hi: math.Vec3 = math.Vec3 { x: -1.0e9, y: -1.0e9, z: -1.0e9 }, detail: u32 = 0, seen: bool = false }
 struct Tile {
     i0: u32
     j0: u32
@@ -34,7 +36,9 @@ struct Tile {
     count: Vec<u32> = [0, 0, 0, 0]
     props: Vec<Prop> = []
     inst: rhi.Buffer = rhi.Buffer {}
+    // By model, then by chunk; `detail` holds the chunk.
     runs: Vec<Run> = []
+    chunks: Vec<Chunk> = []
     dist: f32 = 0.0
     seen: bool = false
 }
@@ -53,11 +57,12 @@ pub struct View {
     road_base: u32
     models_vb: rhi.Buffer
     models_ib: rhi.Buffer
-    // Every model in three details: up close, further off, and as a few faces.
+    // Every model in each of its details.
     shapes: Vec<Range>
     crowd: rhi.Buffer = rhi.Buffer {}
     crowd_cap: u64 = 0
-    crowd_runs: Vec<Run> = []
+    // What moves or stands close by: for the picture, then for each cascade.
+    crowd_runs: Vec<Vec<Run>> = [[], [], [], [], []]
     glows: rhi.Buffer = rhi.Buffer {}
     glow_cap: u64 = 0
     glow_count: u32 = 0
@@ -78,7 +83,16 @@ pub struct View {
 }
 
 const TILE_CELLS: u32 = 64
+const CHUNKS: u32 = 4
+/// Metres to where copies turn plain, then `FAR`, then `TINY`, then `SPECK`.
 const NEAR_PROPS: f32 = 60.0
+const FAR_PROPS: f32 = 140.0
+const TINY_PROPS: f32 = 450.0
+const SPECK_PROPS: f32 = 800.0
+/// The least detail each cascade casts.
+const CAST_DETAIL: [u32; 4] = [0, 1, 2, 3]
+/// Metres from a copy's foot that hold all of it, by model.
+const COPY_REACH: [f32; 30] = [3.0, 3.0, 3.0, 4.0, 7.0, 6.0, 2.5, 2.5, 11.0, 11.0, 11.0, 8.0, 11.0, 8.0, 8.0, 3.0, 3.0, 3.0, 3.0, 4.0, 3.0, 6.0, 8.0, 3.0, 6.0, 7.0, 32.0, 3.0, 12.0, 3.0]
 const BEAM_WORDS: u64 = 49152
 
 fn attr(format: u32, offset: u32, location: u32) -> rhi.Attr { rhi.Attr { format, offset, location } }
@@ -124,8 +138,8 @@ pub fn View.new(f: gfx.Frame, c: City, d: ViewDesc) -> View needs { rhi.Host } {
     let group = rhi.group(own, [rhi.Bind.buffer(0, uni), rhi.Bind.buffer(1, rhi.buffer_f32(c.records(), rhi.BUF_STORAGE)), rhi.Bind.buffer(2, rhi.buffer_u32(words, rhi.BUF_STORAGE)), rhi.Bind.buffer(3, beams)])
     let (mv, mi): (Vec<u32>, Vec<u32>) = ([], [])
     let shapes: Vec<Range> = []
-    for detail in 0..3u32 { for m in 0..MODELS {
-        let s = if detail == 2 && m >= TREE_A && m <= TREE_C { tree_far(m - TREE_A) } else { shape_of(m, detail == 0) }
+    for detail in 0..DETAILS { for m in 0..MODELS {
+        let s = shape_of(m, detail)
         shapes.push(Range { first: mi.len().to_u32(), count: s.i.len().to_u32(), base: (mv.len() / 5).to_i32() })
         for w in s.v { mv.push(w) }
         for i in s.i { mi.push(i) }
@@ -260,11 +274,12 @@ fn View.build(mut v: View, c: City, i: u64, level: u32) needs { rhi.Host } {
     v.tiles[i].inst = rhi.Buffer {}
     v.tiles[i].props = []
     v.tiles[i].runs = []
+    v.tiles[i].chunks = []
     v.tiles[i].level = if level == 3 { 9 } else { level }
     if level == 3 { return }
     let s = Sheet {}
     let t = Tile { ..v.tiles[i].clone() }
-    for k in t.sites { c.mesh_site(mut s, k.to_u64(), level) }
+    for k in t.sites { c.mesh_site(mut s, k.to_u64(), level, false) }
     let a = s.i.len().to_u32()
     for raised in [true, false] {
         for k in t.roads { if (c.roads[k.to_u64()].way.level > 0 || !(c.roads[k.to_u64()].way.form is .Ground)) == raised { c.mesh_road(mut s, k.to_u64(), level) } }
@@ -308,28 +323,48 @@ fn View.build(mut v: View, c: City, i: u64, level: u32) needs { rhi.Host } {
         for k in v.tiles[i].sites { c.site_props(mut p, k.to_u64()) }
     }
     if p.len() == 0 { return }
-    let plain: Vec<bool> = Vec.filled(p.len(), false)
-    let (words, runs) = pack_props(p, plain)
+    let size = TILE_CELLS.to_f32() * c.ground.cell / CHUNKS.to_f32()
+    let o = v2(c.ground.origin_x + t.i0.to_f32() * c.ground.cell, c.ground.origin_z + t.j0.to_f32() * c.ground.cell)
+    let last = CHUNKS.to_f32() - 1.0
+    let chunks: Vec<Chunk> = Vec.filled((CHUNKS * CHUNKS).to_u64(), Chunk {})
+    let key: Vec<u32> = []
+    for q in p {
+        let k = least(most((q.pos.z - o.y) / size, 0.0), last).to_u32() * CHUNKS + least(most((q.pos.x - o.x) / size, 0.0), last).to_u32()
+        key.push(q.model * CHUNKS * CHUNKS + k)
+        let tall = if q.model >= TREE_A && q.model <= LAMP_TALL { 10.0 } else if q.model == MAST { q.scale.y } else { 5.0 }
+        let m = chunks[k.to_u64()]
+        chunks[k.to_u64()] = Chunk { lo: m.lo.min(q.pos.sub(v3(7.0, 2.0, 7.0))), hi: m.hi.max(q.pos.add(v3(7.0, tall, 7.0))) }
+    }
+    let (words, runs) = pack_props(p, key, CHUNKS * CHUNKS)
+    v.tiles[i].chunks = chunks
     v.tiles[i].inst = rhi.buffer_u32(words, rhi.BUF_VERTEX)
     v.tiles[i].runs = runs
     v.tiles[i].props = p
 }
-/// Instances grouped by model and detail, and the groups.
-fn pack_props(p: [Prop], near: [bool]) -> (Vec<u32>, Vec<Run>) {
-    let count: Vec<u32> = Vec.filled(MODELS.to_u64() * 2, 0u32)
-    for i in 0..p.len() { count[(p[i].model * 2 + (if near[i] { 1 } else { 0 })).to_u64()] += 1 }
+/// Instances grouped by key, model times `per` plus something less, and the groups. Copies with the key `NONE` are left out.
+fn pack_props(p: [Prop], key: [u32], per: u32) -> (Vec<u32>, Vec<Run>) {
+    let n: u64 = 0
+    for k in key { if k != NONE { n += 1 } }
+    let w: Vec<u32> = Vec.filled(n * 10, 0u32)
+    let runs = pack_into(mut w, 0, p, key, per)
+    (w, runs)
+}
+/// The same into `w`, from its instance `first` on.
+fn pack_into(mut w: [u32], first: u32, p: [Prop], key: [u32], per: u32) -> Vec<Run> {
+    let count: Vec<u32> = Vec.filled((MODELS * per).to_u64(), 0u32)
+    for k in key { if k != NONE { count[k.to_u64()] += 1 } }
     let runs: Vec<Run> = []
-    let sum: u32 = 0
+    let sum = first
     for k in 0..count.len() {
         let n = count[k]
-        if n > 0 { runs.push(Run { model: k.to_u32() / 2, near: k % 2 == 1, first: sum, count: n }) }
+        if n > 0 { runs.push(Run { model: k.to_u32() / per, detail: k.to_u32() % per, first: sum, count: n }) }
         count[k] = sum
         sum += n
     }
-    let w: Vec<u32> = Vec.filled(p.len() * 10, 0u32)
     for i in 0..p.len() {
+        if key[i] == NONE { continue }
         let q = p[i]
-        let k = (q.model * 2 + (if near[i] { 1 } else { 0 })).to_u64()
+        let k = key[i].to_u64()
         let o = count[k].to_u64() * 10
         count[k] += 1
         w[o] = q.pos.x.to_bits()
@@ -343,7 +378,7 @@ fn pack_props(p: [Prop], near: [bool]) -> (Vec<u32>, Vec<Run>) {
         w[o + 8] = pack_unorm(v3(q.tint.x.sqrt(), q.tint.y.sqrt(), q.tint.z.sqrt()), 255)
         w[o + 9] = q.state.to_bits()
     }
-    (w, runs)
+    runs
 }
 
 /// Streams tiles and sends this frame's cars, people, signals and light. Call after `Frame.begin` and before the passes.
@@ -357,43 +392,52 @@ pub fn View.update(mut v: View, f: gfx.Frame, c: City, t: Traffic, night: f32, w
     let planes = planes_of(f.view_proj)
     for i in 0..v.tiles.len() { v.tiles[i].seen = v.tiles[i].level < 3 && box_seen(planes, v.tiles[i].lo, v.tiles[i].hi) }
     v.cascades(f)
-    let (p, near): (Vec<Prop>, Vec<bool>) = ([], [])
+    for i in 0..v.tiles.len() { if v.tiles[i].level < 3 { for k in 0..v.tiles[i].chunks.len() {
+        let m = v.tiles[i].chunks[k]
+        let away = most(m.lo.sub(eye).max(eye.sub(m.hi)).max(math.Vec3.ZERO).length(), 0.0)
+        v.tiles[i].chunks[k].seen = v.tiles[i].seen && m.lo.x < m.hi.x && box_seen(planes, m.lo, m.hi)
+        v.tiles[i].chunks[k].detail = if away < FAR_PROPS { PLAIN } else if away < TINY_PROPS { FAR } else if away < SPECK_PROPS { TINY } else { SPECK }
+    } } }
+    let p: Vec<Prop> = []
+    let near: Vec<u32> = []
     // Standing things close by, in full detail. Tiles are in order of distance.
     for k in v.order {
         let i = k.to_u64()
         if v.tiles[i].dist > NEAR_PROPS + 1.0 { break }
         for q in v.tiles[i].props { if q.pos.distance(eye) < NEAR_PROPS {
             p.push(q)
-            near.push(true)
+            near.push(FULL)
         } }
     }
     for q in extra {
         p.push(q)
-        near.push(q.pos.distance(eye) < 120.0)
+        near.push(if q.pos.distance(eye) < 120.0 { FULL } else { PLAIN })
     }
     let glow: Vec<Prop> = []
     let lights: Vec<Boxed> = []
     let shine: Vec<u32> = []
     let on: f32 = if night > 0.15 { 8.0 } else { 0.0 }
-    for q in extra { if q.model < PERSON && on > 0.0 { light_car(mut glow, mut lights, mut shine, q, eye) } }
+    for q in extra { if q.model < PERSON && on > 0.0 { light_car(mut glow, mut lights, mut shine, q, eye, true) } }
     let fade = v.desc.far * 0.6
+    let shade = most(f.env.shadow_distance + 40.0, 130.0)
     for i in 0..t.cars.len() {
         let me = t.cars[i]
         let (q, h, climb) = t.pose(i)
         let d = q.distance(eye)
         if d > fade { continue }
         let car = Prop { model: me.model, pos: q, yaw: yaw_to(h), pitch: climb, tint: me.tint, state: on + (if me.braking { 1.0 } else { 0.0 }) + (if me.blink < 0 { 2.0 } else if me.blink > 0 { 4.0 } else { 0.0 }) }
-        if on > 0.0 { light_car(mut glow, mut lights, mut shine, car, eye) }
-        if d < 130.0 || (d < 1600.0 && box_seen(planes, q.sub(math.Vec3.splat(6.0)), q.add(math.Vec3.splat(6.0)))) {
+        if on > 0.0 { light_car(mut glow, mut lights, mut shine, car, eye, box_seen(planes, q.sub(math.Vec3.splat(8.0)), q.add(math.Vec3.splat(8.0)))) }
+        // A car's shadow is short, so far ones only count when they are in the picture.
+        if d < shade || (d < 1600.0 && box_seen(planes, q.sub(math.Vec3.splat(6.0)), q.add(math.Vec3.splat(6.0)))) {
             p.push(car)
-            near.push(d < 70.0)
+            near.push(if d < 70.0 { FULL } else if d < FAR_PROPS { PLAIN } else if d < TINY_PROPS { FAR } else { TINY })
         }
     }
     for w in t.walkers {
         let d = w.pos.distance(eye)
-        if d > 220.0 || !box_seen(planes, w.pos.sub(math.Vec3.splat(3.0)), w.pos.add(math.Vec3.splat(3.0))) { continue }
+        if d > 220.0 || (d > shade && !box_seen(planes, w.pos.sub(math.Vec3.splat(3.0)), w.pos.add(math.Vec3.splat(3.0)))) { continue }
         p.push(Prop { model: w.model, pos: w.pos, yaw: yaw_to(w.dir), scale: math.Vec3.splat(w.size), tint: w.tint, state: w.stride })
-        near.push(d < 45.0)
+        near.push(if d < 45.0 { FULL } else if d < 100.0 { PLAIN } else { FAR })
     }
     for k in v.order {
         let i = k.to_u64()
@@ -402,12 +446,34 @@ pub fn View.update(mut v: View, f: gfx.Frame, c: City, t: Traffic, night: f32, w
             let masts = c.signal_props(n.to_u64())
             for a in 0..masts.len() {
                 p.push(Prop { model: SIGNAL_LAMPS, state: match c.signal(n, a, t.ticks) { 0 => 0.0, 1 => 1.0, _ => 2.0 }, ..masts[a] })
-                near.push(true)
+                near.push(FULL)
             }
         }
     }
-    let (words, runs) = pack_props(p, near)
-    v.crowd_runs = runs
+    v.crowd_runs = []
+    let keys: Vec<Vec<u32>> = []
+    let kept: u64 = 0
+    for list in 0..=gfx.CASCADES {
+        let key: Vec<u32> = Vec.filled(p.len(), NONE)
+        for i in 0..p.len() {
+            let q = p[i]
+            if list == 0 {
+                let e = math.Vec3.splat(COPY_REACH[q.model.to_u64()])
+                if box_seen(planes, q.pos.sub(e), q.pos.add(e)) { key[i] = q.model * DETAILS + near[i] }
+            } else if q.model != SIGNAL_LAMPS && (q.model > PERSON_COAT || q.pos.distance_sq(eye) < shade * shade) && v.reaches(q.pos.add(v3(0.0, 3.0, 0.0)), COPY_REACH[q.model.to_u64()], (list - 1).to_u64()) {
+                key[i] = q.model * DETAILS + std.num.max(near[i], CAST_DETAIL[(list - 1).to_u64()])
+            }
+        }
+        for k in key { if k != NONE { kept += 1 } }
+        keys.push(key)
+    }
+    let words: Vec<u32> = Vec.filled(kept * 10, 0u32)
+    let first: u32 = 0
+    for key in keys {
+        let runs = pack_into(mut words, first, p, key, DETAILS)
+        for r in runs { first += r.count }
+        v.crowd_runs.push(runs)
+    }
     if words.len() > v.crowd_cap {
         if v.crowd.id != 0 { rhi.destroy_buffer(v.crowd) }
         v.crowd_cap = words.len() * 2
@@ -416,8 +482,8 @@ pub fn View.update(mut v: View, f: gfx.Frame, c: City, t: Traffic, night: f32, w
     if words.len() > 0 { rhi.write_u32(v.crowd, 0, words) }
     v.glow_count = glow.len().to_u32()
     if glow.len() > 0 {
-        let plain: Vec<bool> = Vec.filled(glow.len(), false)
-        let (g, _runs) = pack_props(glow, plain)
+        let same: Vec<u32> = Vec.filled(glow.len(), 0u32)
+        let (g, _runs) = pack_props(glow, same, 1)
         if g.len() > v.glow_cap {
             if v.glows.id != 0 { rhi.destroy_buffer(v.glows) }
             v.glow_cap = g.len() * 2
@@ -441,9 +507,9 @@ pub fn View.update(mut v: View, f: gfx.Frame, c: City, t: Traffic, night: f32, w
     ])
 }
 /// A car's glow, and within 240 m the light it throws.
-fn light_car(mut glow: Vec<Prop>, mut lights: Vec<Boxed>, mut shine: Vec<u32>, car: Prop, eye: math.Vec3) {
+fn light_car(mut glow: Vec<Prop>, mut lights: Vec<Boxed>, mut shine: Vec<u32>, car: Prop, eye: math.Vec3, seen: bool) {
     let half = HALF_LENGTH[car.model.to_u64()]
-    glow.push(Prop { model: 0, scale: v3(1.0, half, 1.0), ..car })
+    if seen { glow.push(Prop { model: 0, scale: v3(1.0, half, 1.0), ..car }) }
     if car.pos.distance_sq(eye) > 57600.0 || shine.len() > 3000 { return }
     let (s, c) = (car.yaw.sin(), car.yaw.cos())
     let p = car.pos.add(v3(s * half, 0.72, -c * half))
@@ -471,52 +537,76 @@ fn View.cascades(mut v: View, f: gfx.Frame) {
     for i in 0..gfx.CASCADES {
         let k = (i + 1).to_f32() / gfx.CASCADES.to_f32()
         let end = f.env.shadow_distance * (0.12 * k + 0.88 * k * k * k)
-        let half = end * (f.camera.fov * 0.5).tan() * (1.0 + aspect * aspect).sqrt()
-        let mid = (near + end) * 0.5
+        let t = (f.camera.fov * 0.5).tan()
+        let half = end * t * (1.0 + aspect * aspect).sqrt()
+        let mid = least((near + end) * 0.5 * (1.0 + t * t * (1.0 + aspect * aspect)), end)
         v.centres.push(f.camera.eye.add(fwd.scale(mid)))
-        v.radii.push((half * half + (end - mid) * (end - mid)).sqrt() + 1.0)
+        v.radii.push((half * half + (end - mid) * (end - mid)).sqrt() * 1.12 + 1.0)
         near = end
     }
 }
-/// Whether a tile can throw a shadow into a cascade: its ball against a capsule from the cascade towards the sun.
-fn View.casts_into(v: View, t: Tile, k: u64) -> bool {
-    let c = t.lo.lerp(t.hi, 0.5)
-    let r = t.hi.distance(t.lo) * 0.5 + v.radii[k]
-    let e = c.sub(v.centres[k])
+/// Whether a ball can throw a shadow into a cascade: against a capsule from the cascade towards the sun.
+fn View.reaches(v: View, p: math.Vec3, r: f32, k: u64) -> bool {
+    let e = p.sub(v.centres[k])
     let along = least(most(e.dot(v.sun), 0.0), 330.0)
-    e.sub(v.sun.scale(along)).length() < r
+    e.sub(v.sun.scale(along)).length() < r + v.radii[k]
 }
+fn View.casts_into(v: View, lo: math.Vec3, hi: math.Vec3, k: u64) -> bool { lo.x < hi.x && v.reaches(lo.lerp(hi, 0.5), hi.distance(lo) * 0.5, k) }
 fn View.statics(v: View, mut c: rhi.Cmd, t: Tile, first: u32, count: u32) {
     if count == 0 || t.ib.id == 0 { return }
     c.vertices(0, t.vb, 0)
     c.indices(t.ib)
     c.draw_indexed(count, 1, first, 0, 0)
 }
-fn View.models(v: View, mut c: rhi.Cmd, inst: rhi.Buffer, runs: [Run], detail: u32) {
+fn View.models(v: View, mut c: rhi.Cmd, runs: [Run]) {
     if runs.len() == 0 { return }
-    c.vertices(1, inst, 0)
+    c.vertices(1, v.crowd, 0)
     for r in runs {
-        let m = v.shapes[((if r.near { 0 } else { detail }) * MODELS + r.model).to_u64()]
-        c.draw_indexed(m.count, r.count, m.first, m.base, r.first)
+        let m = v.shapes[(r.detail * MODELS + r.model).to_u64()]
+        if m.count > 0 { c.draw_indexed(m.count, r.count, m.first, m.base, r.first) }
     }
+}
+/// Draws a tile's standing copies where `want` names a detail for their chunk; neighbours in one draw.
+fn View.copies(v: View, mut c: rhi.Cmd, t: Tile, want: [u32]) {
+    c.vertices(1, t.inst, 0)
+    let wait = Run { model: 0, detail: NONE, first: 0, count: 0 }
+    for r in t.runs {
+        let d = want[r.detail.to_u64()]
+        if r.model == wait.model && d == wait.detail && r.first == wait.first + wait.count {
+            wait.count += r.count
+            continue
+        }
+        v.flush(mut c, wait)
+        wait = Run { detail: d, ..r }
+    }
+    v.flush(mut c, wait)
+}
+fn View.flush(v: View, mut c: rhi.Cmd, r: Run) {
+    if r.detail == NONE || r.count == 0 { return }
+    let m = v.shapes[(r.detail * MODELS + r.model).to_u64()]
+    if m.count > 0 { c.draw_indexed(m.count, r.count, m.first, m.base, r.first) }
 }
 /// Inside `Frame.begin_shadow` for cascade `k`.
 pub fn View.cast(v: View, mut c: rhi.Cmd, k: u32) {
-    if v.sun.y <= -0.05 { return }
+    if k >= gfx.CASCADES || v.sun.y <= -0.05 { return }
+    let at = k.to_u64()
     c.pipeline(v.static_cast)
     for i in v.order {
         let t = v.tiles[i.to_u64()]
-        if t.level < 3 && v.casts_into(t, k.to_u64()) { v.statics(mut c, t, 0, t.count[0] + t.count[1]) }
+        if t.level < 3 && v.casts_into(t.lo, t.hi, at) { v.statics(mut c, t, 0, t.count[0] + t.count[1]) }
     }
     c.pipeline(v.far_cast)
     c.vertices(0, v.models_vb, 0)
     c.indices(v.models_ib)
     for i in v.order {
         let t = v.tiles[i.to_u64()]
-        if t.level < 2 && v.casts_into(t, k.to_u64()) { v.models(mut c, t.inst, t.runs, if k > 1 { 2 } else { 1 }) }
+        if t.level < 2 && t.runs.len() > 0 && v.casts_into(t.lo, t.hi, at) {
+            let want: Vec<u32> = [if v.casts_into(m.lo, m.hi, at) { std.num.max(m.detail, CAST_DETAIL[at]) } else { NONE } for m in t.chunks]
+            v.copies(mut c, t, want)
+        }
     }
     c.pipeline(v.prop_cast)
-    v.models(mut c, v.crowd, v.crowd_runs, 1)
+    v.models(mut c, v.crowd_runs[at + 1])
 }
 /// Inside `Frame.begin_opaque`.
 pub fn View.draw(v: View, mut c: rhi.Cmd) {
@@ -524,7 +614,7 @@ pub fn View.draw(v: View, mut c: rhi.Cmd) {
     c.pipeline(v.prop_pipe)
     c.vertices(0, v.models_vb, 0)
     c.indices(v.models_ib)
-    v.models(mut c, v.crowd, v.crowd_runs, 1)
+    v.models(mut c, v.crowd_runs[0])
     for part in 0..3u32 {
         c.pipeline(if part == 0 { v.site_pipe } else if part == 1 { v.road_pipe } else { v.land_pipe })
         for i in v.order {
@@ -539,7 +629,10 @@ pub fn View.draw(v: View, mut c: rhi.Cmd) {
     c.indices(v.models_ib)
     for i in v.order {
         let t = v.tiles[i.to_u64()]
-        if t.seen { v.models(mut c, t.inst, t.runs, if t.level == 2 || t.dist > 500.0 { 2 } else { 1 }) }
+        if t.seen && t.runs.len() > 0 {
+            let want: Vec<u32> = [if m.seen { m.detail } else { NONE } for m in t.chunks]
+            v.copies(mut c, t, want)
+        }
     }
 }
 /// Inside `Frame.begin_late`: the glow around lamps and headlights.

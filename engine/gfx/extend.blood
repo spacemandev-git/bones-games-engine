@@ -38,7 +38,12 @@ pub fn Batch.extend(mut b: Batch, prelude: str, group: Option<BatchGroup>) needs
     }
     for s in [b.lit, b.dark] { if s.id != 0 { rhi.destroy_shader(s) } }
     b.lit = rhi.Shader {}
-    for i in 0..b.parts.len() { if b.parts[i].stamp != 0 { b.prepare(b.parts[i].look, b.parts[i].skin.id != 0) } }
+    b.dark = rhi.Shader {}
+    for i in 0..b.parts.len() { if b.parts[i].stamp != 0 { b.prepare(b.parts[i].look, b.parts[i].kind) } }
+    if b.far_draw.id != 0 {
+        rhi.destroy_pipeline(b.far_draw)
+        b.prepare_far_draw()
+    }
 }
 /// Another group of the same layout, when something in it was replaced.
 pub fn Batch.extend_group(mut b: Batch, group: rhi.Group) {
@@ -46,6 +51,8 @@ pub fn Batch.extend_group(mut b: Batch, group: rhi.Group) {
 }
 /// Goes up whenever models are added, repainted or removed, or instances placed or taken away.
 pub fn Batch.changes(b: Batch) -> u32 { b.changed }
+/// Whether any model has levels of detail, whose drawn surface may lie `detail` pixels from that of the finest.
+pub fn Batch.has_levels(b: Batch) -> bool { b.ladders.len() > b.spare_ladders.len() }
 pub fn Batch.part_count(b: Batch) -> u64 { b.parts.len() }
 pub fn Batch.part_info(b: Batch, i: u64) -> BatchPart {
     let p = b.parts[i]
@@ -53,17 +60,31 @@ pub fn Batch.part_info(b: Batch, i: u64) -> BatchPart {
 }
 /// Lot 0 is what was pushed this frame, after `upload`; the others were placed.
 pub fn Batch.lot_count(b: Batch) -> u64 { b.lots.len() }
-/// The solid and cut-out instances of a lot.
-pub fn Batch.lot_runs(b: Batch, lot: u64) -> Vec<BatchRun> { [BatchRun { part: r.part, first: r.first, count: r.count } for r in b.lots[lot].runs] }
+/// The solid and cut-out instances of a lot. Models with levels of detail give their finest.
+pub fn Batch.lot_runs(b: Batch, lot: u64) -> Vec<BatchRun> {
+    let out = [BatchRun { part: r.part, first: r.first, count: r.count } for r in b.lots[lot].runs]
+    for h in b.lots[lot].herds {
+        if h.count == 0 { continue }
+        let parts = b.ladders[h.ladder.to_u64()].steps[0].parts
+        for i in 0..parts.len() { if b.parts[parts[i].to_u64()].look < 2 { out.push(BatchRun { part: parts[i], first: h.first[i], count: h.count }) } }
+    }
+    out
+}
 /// Copies `count` instances, 16 words each, to `to` words into `out`: three matrix rows, then first joint + 1 (0 when rigid), material, and tint as four half floats.
-/// Placed instances are kept for this only on a host with `rhi.has_rays()`.
+/// Placed instances are kept for this only on a host with `rhi.has_rays()`. Joints move the mesh as it is without morph targets.
 pub fn Batch.lot_words(b: Batch, lot: u64, run: BatchRun, mut out: Vec<u32>, to: u64) {
     let (from, n) = (run.first.to_u64() * 16, run.count.to_u64() * 16)
     if lot == 0 { for i in 0..n { out[to + i] = b.sorted[from + i] } } else { for i in 0..n { out[to + i] = b.lots[lot].words[from + i] } }
+    if b.parts[run.part.to_u64()].kind != BENT { return }
+    // What the shaders get for these leads to their morph weights, and those know the joints. See `Batch.bend`.
+    for i in 0..run.count.to_u64() {
+        let bend = out[to + i * 16 + 12].to_u64()
+        if bend > 0 { out[to + i * 16 + 12] = b.palette[(bend - 1) * 12 + 3].to_u32() }
+    }
 }
 /// 20 floats per material, as shaders read them. Another buffer after some `changes`.
 pub fn Batch.material_buffer(b: Batch) -> rhi.Buffer { b.mat_buf }
-/// The matrices of `push_skinned`, twelve floats each.
+/// The matrices of `push_skinned` and `push_posed`, twelve floats each.
 pub fn Batch.joints(b: Batch) -> rhi.Buffer { b.pal_buf }
 /// The texture arrays: colour and data for each of the five sizes, and the sampler for them.
 pub fn Batch.texture_arrays(b: Batch) -> Vec<rhi.Texture> { [if p.tex.id == 0 { b.shelf.blank } else { p.tex } for p in b.shelf.pages] }

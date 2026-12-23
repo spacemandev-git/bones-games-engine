@@ -4,6 +4,7 @@
 # --no-gpu leaves out the tests in the files listed at `draws`: they open a GPU.
 cd "$(dirname "$0")/.." || exit 1
 draws="games/vfx_test/* games/vgeo_test/* games/gi_test/* games/gputest/* games/fluid_tests/* games/mat_demo/gpu_tests.blood games/water_demo/a_tests.blood"
+long=" village voyage " # Whole games played by a bot: optimised builds, or they pass the 30 s a test has.
 gpu=1; jobs=1; only=" "
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -36,9 +37,10 @@ for n in $only; do [[ " ${todo[*]} " == *" $n "* ]] || { echo "FAIL $n: no tests
 one() { # one PACKAGE: its own tests, in the current folder
   local args=() t log="$out/$1.log" start=$SECONDS r
   while IFS= read -r t; do args+=(-k "$t"); done < <(grep "^$1\." "$out/names.txt")
+  local n=$((${#args[@]} / 2)); [[ $long == *" $1 "* ]] && args+=(--release)
   tools/blood test --exact "${args[@]}" > "$log" 2>&1 < /dev/null; r=$?
   # Fewer tests than asked for is a failure too.
-  if [ $r -eq 0 ] && grep -qE "^ok .*picked=$((${#args[@]} / 2)) .* failed=0 skipped=0 refused=0" "$log"; then echo "ok   $1: $((${#args[@]} / 2)) tests, $((SECONDS - start)) s"
+  if [ $r -eq 0 ] && grep -qE "^ok .*picked=$n .* failed=0 skipped=0 refused=0" "$log"; then echo "ok   $1: $n tests, $((SECONDS - start)) s"
   else touch "$out/failed"; printf '%s\n%s\n' "FAIL $1 (exit $r), all of it in build/test/$1.log" "$(tail -15 "$log" | cut -c1-400)"; fi
 }
 work() { local n; for n in "${todo[@]}"; do mkdir "$out/claim/$n" 2>/dev/null && one "$n"; done; }

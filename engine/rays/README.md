@@ -45,5 +45,6 @@ A wet ground turns every pixel into a mirror: over 20 ms. Repeat with `RAYS`, `S
 - Glass and other blended surfaces neither cast traced shadows nor appear in reflections. Refraction still bends the picture on the screen.
 - No normal maps on what a reflection shows. Lamps light it within 24 m to the sides and 12 m up and down. Rough reflections (0.1 to `rough`) have some grain; nothing smooths them over time.
 - Reflections make the shader of every surface in the batch heavier, polished or not. Shadows alone do not.
+- A model with levels of detail is traced at its finest. Joints bend what rays see, morph weights do not. The far pictures of a model are shaded with traced shadows too.
 - Meshes are built anew when they bend, not refitted: wgpu cannot. At most 512 skinned instances; `instances` of the largest are in the scene.
 - Run on one NVIDIA GPU with Vulkan. Not yet run on Metal.

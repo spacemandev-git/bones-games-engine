@@ -122,7 +122,7 @@ pub fn Rays.new(f: gfx.Frame, mut b: gfx.Batch, d: RaysDesc) -> Rays needs { rhi
     r.grow_pool(1 << 16)
     r.regroup(mut b)
     b.extend(prelude(gfx.PRELUDE, d.reflections), .Some(gfx.BatchGroup { layout: r.layout, group: r.group }))
-    r.send(0.0)
+    r.send(0.0, 0.0)
     r
 }
 /// Whether this frame's sun shadows are traced. A game whose casters and receivers all are in the batch can then leave out the sun's shadow
@@ -215,10 +215,10 @@ fn Rays.regroup(mut r: Rays, mut b: gfx.Batch) needs { rhi.Host } {
     r.group = rhi.group(r.layout, binds)
     b.extend_group(r.group)
 }
-fn Rays.send(r: Rays, cone: f32) needs { rhi.Host } {
+fn Rays.send(r: Rays, cone: f32, coarse: f32) needs { rhi.Host } {
     let sun = if r.active && r.desc.shadows { std.num.min(std.num.max(r.desc.sun_rays, 1), 32) } else { 0 }
     let mirror = if r.active && r.desc.reflections { std.num.min(std.num.max(r.desc.mirror_rays, 1), 16) } else { 0 }
-    rhi.write_u32(r.info, 0, [sun, mirror, r.desc.rough.to_bits(), r.desc.reach.to_bits(), cone.to_bits()])
+    rhi.write_u32(r.info, 0, [sun, mirror, r.desc.rough.to_bits(), r.desc.reach.to_bits(), cone.to_bits(), coarse.to_bits()])
 }
 
 /// Brings the scene up to date with the batch: copies and builds new meshes, poses and builds skinned ones, then the scene over all. Work goes into
@@ -268,7 +268,8 @@ pub fn Rays.update(mut r: Rays, mut b: gfx.Batch, f: gfx.Frame, mut c: rhi.Cmd) 
         c.build(builds, rhi.TraceScene {}, [], r.desc.build_timer)
     }
     r.active = ready
-    r.send((camera.fov * 0.5).tan() * 2.0 / std.num.max(f.h, 1).to_f32())
+    let pixel = (camera.fov * 0.5).tan() * 2.0 / std.num.max(f.h, 1).to_f32()
+    r.send(pixel, if b.has_levels() { pixel * b.detail } else { 0.0 })
     if !r.active || !(r.desc.shadows || r.desc.reflections) { return }
     c.compute(r.desc.sun_timer)
     c.group(0, f.group(false))
@@ -376,7 +377,9 @@ fn Rays.build_meshes(mut r: Rays, b: gfx.Batch, now: Scene, mut builds: Vec<rhi.
             let part = if which == 0 { part_of(r.still, i) } else { part_of(now, i) }
             if r.meshes[part].built { continue }
             let p = b.part_info(part)
-            if p.skin.id != 0 { continue }
+            // Those with joints get their mesh from `pose_all`.
+            let joint = if which == 0 { r.still.items[i * ITEM + 12] } else { now.items[i * ITEM + 12] }
+            if joint != 0 { continue }
             if r.built > 0 && r.built + p.index_count / 3 > r.desc.triangles {
                 done = false
                 continue
