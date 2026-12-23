@@ -1,0 +1,88 @@
+namespace gfx
+
+/// The part of `PRELUDE` where global illumination enters. It declares bindings 8 to 12 of group 0 and the public
+/// `bones_irradiance` and `bones_reflection`, over `bones_sky_irradiance` and `bones_sky_reflection` (same parameters,
+/// sky only). While `bones_gi_info.size.w` is 0 the sky versions are all there is. Package `gi` fills the bindings.
+pub const GI_LIGHT: str = """
+struct BonesGi {
+  origin: array<vec4f, 4>,  // the lowest probe of each cascade in metres, w = spacing
+  cell: array<vec4i, 4>,    // the same probe's grid index; probes live at index modulo size
+  size: vec4u,              // probes along x, y, z (powers of two), cascades; 0 cascades = off
+  k: vec4f,                 // strength, roughness where traced reflections end (0 = none), 1 when the screen textures are filled, unused
+};
+@group(0) @binding(8) var bones_gi: texture_2d<f32>;           // probes: 24x16 texels each, see bones_gi_gather
+@group(0) @binding(9) var<uniform> bones_gi_info: BonesGi;
+// Worked out for the visible surfaces before the opaque pass, at half or full size:
+@group(0) @binding(10) var bones_gi_mirror: texture_2d<f32>;   // reflected radiance, a = 0 where there is none
+@group(0) @binding(11) var bones_gi_diffuse: texture_2d<f32>;  // light arriving at the surface, view depth
+@group(0) @binding(12) var bones_gi_shape: texture_2d<f32>;    // its normal (octahedral), relative change of that light along the normal's two tangents
+fn bones_gi_oct(d: vec3f) -> vec2f { let p = d.xy / (abs(d.x) + abs(d.y) + abs(d.z)); return select(p, (1.0 - abs(p.yx)) * select(vec2f(-1.0), vec2f(1.0), p >= vec2f(0.0)), d.z < 0.0); }
+fn bones_gi_from_oct(q: vec2f) -> vec3f { let z = 1.0 - abs(q.x) - abs(q.y); let t = max(-z, 0.0); return normalize(vec3f(q.x + select(t, -t, q.x >= 0.0), q.y + select(t, -t, q.y >= 0.0), z)); }
+fn bones_gi_tangents(n: vec3f) -> mat2x3f { let x = normalize(cross(select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(n.y) > 0.9), n)); return mat2x3f(x, cross(n, x)); }
+fn bones_gi_bright(c: vec3f) -> f32 { return dot(c, vec3f(0.3, 0.5, 0.2)); }
+struct BonesGiLight { diffuse: vec3f, inside: f32, glossy: vec4f, other: vec4f, slope: vec2f };
+/// Probe light on a surface facing `n`; `v` points to the viewer. With bit 1 of `want` also the light in a wide lobe around
+/// `r`, with bit 2 around `d`, and the slope kept in `bones_gi_shape` from the probe that counts most. The a of a lobe is its share of open sky, which rgb
+/// leaves out. A probe's tile: 8x8 diffuse (a = usable), under it 8x8 glossy, right of them 16x16 distance and its square.
+fn bones_gi_gather(n: vec3f, world: vec3f, v: vec3f, r: vec3f, d: vec3f, want: u32) -> BonesGiLight {
+  let g = &bones_gi_info; let size = vec3i((*g).size.xyz); let texel = 1.0 / vec2f(textureDimensions(bones_gi)); let nuv = bones_gi_oct(n) * 3.0 + 4.0; let ruv = bones_gi_oct(r) * 3.0 + vec2f(4.0, 12.0); let duv = bones_gi_oct(d) * 3.0 + vec2f(4.0, 12.0);
+  var out = BonesGiLight(vec3f(0.0), 0.0, vec4f(0.0), vec4f(0.0), vec2f(0.0)); var left = 1.0; var outside = 1.0; var main_tile = vec2f(0.0); var main_weight = 0.0;
+  for (var c = 0u; c < (*g).size.w; c++) {
+    let o = (*g).origin[c]; let q = world + (n * 0.25 + v * 0.15) * o.w; let p = (q - o.xyz) / o.w; let e = min(p, vec3f(size - 1) - p); let fade = saturate(min(e.x, min(e.y, e.z))); if (fade <= 0.0) { continue; }
+    let b = vec3i(floor(p)); let f = p - floor(p); var sum = 0.0; var light = vec3f(0.0); var glossy = vec4f(0.0); var other = vec4f(0.0);
+    for (var i = 0; i < 8; i++) {
+      let h = vec3i(i & 1, (i >> 1u) & 1, i >> 2u); let tri = mix(1.0 - f, f, vec3f(h)); var w = max(tri.x * tri.y * tri.z, 0.002);
+      let id = b + h; let at = o.xyz + vec3f(id) * o.w; let slot = ((*g).cell[c].xyz + id) & (size - 1); let page = i32(c) * size.y + slot.y; let tile = vec2f(vec2i(slot.x + (page & 7) * size.x, slot.z + (page >> 3u) * size.z)) * vec2f(24.0, 16.0);
+      let facing = dot(normalize(at - world), n) * 0.5 + 0.5; w *= facing * facing + 0.01; let away = q - at; let dist = length(away) / o.w;
+      let m = textureSampleLevel(bones_gi, bones_linear, (tile + vec2f(16.0, 8.0) + bones_gi_oct(away / max(dist * o.w, 1e-4)) * 7.0) * texel, 0.0).rg; if (dist > m.x) { let s = max(m.y - m.x * m.x, 0.004); let k = dist - m.x; let see = s / (s + k * k); w *= see * see * see; if (see < 0.6) { w *= see * see * 2.78; } }
+      let l = textureSampleLevel(bones_gi, bones_linear, (tile + nuv) * texel, 0.0); w *= l.a; if (w <= 0.0) { continue; } sum += w; light += l.rgb * w;
+      if ((want & 1u) != 0u) { glossy += textureSampleLevel(bones_gi, bones_linear, (tile + ruv) * texel, 0.0) * w; }
+      if ((want & 2u) != 0u) { other += textureSampleLevel(bones_gi, bones_linear, (tile + duv) * texel, 0.0) * w; } if (w * left > main_weight) { main_weight = w * left; main_tile = tile; }
+    }
+    // The next cascade joins in near the edge of this one, and where all its probes are unusable.
+    let a = left * fade * saturate(sum * 1e3); if (a > 0.0) { let k = a / sum; out.diffuse += light * k; out.glossy += glossy * k; out.other += other * k; left -= a; } outside *= 1.0 - fade; if (left < 0.01) { break; }
+  }
+  let k = 1.0 / max(1.0 - left, 1e-6); out.diffuse *= k; out.glossy *= k; out.other *= k; out.inside = 1.0 - outside;
+  if ((want & 2u) != 0u) {
+    let t = bones_gi_tangents(n); let at = vec3f(bones_gi_bright(textureSampleLevel(bones_gi, bones_linear, (main_tile + nuv) * texel, 0.0).rgb), bones_gi_bright(textureSampleLevel(bones_gi, bones_linear, (main_tile + bones_gi_oct(normalize(n + t[0])) * 3.0 + 4.0) * texel, 0.0).rgb), bones_gi_bright(textureSampleLevel(bones_gi, bones_linear, (main_tile + bones_gi_oct(normalize(n + t[1])) * 3.0 + 4.0) * texel, 0.0).rgb));
+    out.slope = clamp((at.yz / (at.x + 1e-5) - 1.0) * 1.414, vec2f(-1.0), vec2f(1.0));
+  } return out;
+}
+/// Looks a surface up in the screen textures; false for things the ray scene does not hold.
+var<private> bones_gi_px: vec2i; var<private> bones_gi_share: vec4f; var<private> bones_gi_light: vec3f; var<private> bones_gi_lobe: vec4f; var<private> bones_gi_seen: vec3f = vec3f(1e30); var<private> bones_gi_found: bool;
+fn bones_gi_screen(n: vec3f, world: vec3f) -> bool {
+  let p = bones.vp * vec4f(world, 1.0); let size = vec2f(textureDimensions(bones_gi_shape)); let at = (p.xy / p.w * vec2f(0.5, -0.5) + 0.5) * size - 0.5; if (bones_gi_info.k.z == 0.0 || p.w <= 0.0 || any(at < vec2f(-1.0)) || any(at > size)) { return false; }
+  bones_gi_px = vec2i(clamp(floor(at), vec2f(0.0), size - 2.0)); let f = saturate(at - vec2f(bones_gi_px)); var w = vec4f(0.0); var light = vec3f(0.0); var best = vec4f(0.0); var top = 0.0;
+  for (var i = 0; i < 4; i++) {
+    let h = vec2i(i & 1, i >> 1u); let l = textureLoad(bones_gi_diffuse, bones_gi_px + h, 0); let s = textureLoad(bones_gi_shape, bones_gi_px + h, 0); let b = mix(1.0 - f, f, vec2f(h)); let k = max(dot(bones_gi_from_oct(s.xy), n), 0.0); let k2 = k * k;
+    w[i] = (b.x * b.y + 0.002) * max(0.0, 1.0 - abs(l.a - p.w) / p.w * 30.0) * k2 * k2; light += l.rgb * w[i]; if (w[i] > top) { top = w[i]; best = s; } }
+  let sum = w.x + w.y + w.z + w.w; if (sum < 1e-3) { return false; } bones_gi_share = w / sum; bones_gi_light = light / sum;
+  let m = bones_gi_from_oct(best.xy); if (dot(m, n) < 0.998) { bones_gi_light *= max(1.0 + dot(n * bones_gi_tangents(m), best.zw), 0.0); } return true;
+}
+/// Finds the light on a surface once, for irradiance and reflection both; true when the screen textures had it.
+fn bones_gi_find(n: vec3f, world: vec3f) -> bool {
+  if (all(bones_gi_seen == world)) { return bones_gi_found; } bones_gi_seen = world; bones_gi_found = bones_gi_screen(n, world); if (bones_gi_found) { return true; }
+  let v = normalize(bones.eye.xyz - world); let r = reflect(-v, n); let g = bones_gi_gather(n, world, v, r, r, 1u); bones_gi_light = mix(bones_sky_irradiance(n, world), g.diffuse, g.inside); bones_gi_lobe = mix(vec4f(0.0, 0.0, 0.0, 1.0), g.glossy, g.inside); return false;
+}
+fn bones_irradiance(n: vec3f, world: vec3f) -> vec3f {
+  if (bones_gi_info.size.w == 0u) { return bones_sky_irradiance(n, world); } _ = bones_gi_find(n, world); return bones_gi_light * bones_gi_info.k.x;
+}
+fn bones_reflection(r: vec3f, rough: f32, world: vec3f) -> vec3f {
+  if (bones_gi_info.size.w != 0u) {
+    if (bones_gi_find(normalize(normalize(bones.eye.xyz - world) + r), world)) { var c = vec4f(0.0); for (var i = 0; i < 4; i++) { let t = textureLoad(bones_gi_mirror, bones_gi_px + vec2i(i & 1, i >> 1u), 0); c += vec4f(t.rgb, 1.0) * (bones_gi_share[i] * select(0.0, 1.0, t.a != 0.0)); } return c.rgb / max(c.a, 1e-3); }
+    return bones_gi_lobe.rgb * bones_gi_info.k.x + bones_sky_reflection(r, rough, world) * bones_gi_lobe.a;
+  } return bones_sky_reflection(r, rough, world);
+}
+"""
+
+/// What bindings 8 to 12 hold. See `GI_LIGHT`.
+@derive(Copy) pub struct GiInput { pub probes: rhi.Texture, pub info: rhi.Buffer, pub mirror: rhi.Texture, pub diffuse: rhi.Texture, pub shape: rhi.Texture }
+
+/// Switches the inputs of `bones_irradiance` and `bones_reflection`; `.None` means sky only. Call only when one changed.
+pub fn Frame.set_gi(mut f: Frame, g: Option<GiInput>) needs { rhi.Host } {
+    f.gi_input = g
+    if f.w == 0 { return }
+    for old in [f.early, f.late] { rhi.destroy_group(old) }
+    f.early = f.group0(f.blank, f.blank_depth)
+    f.late = f.group0(f.scene_color, f.scene_depth)
+}
