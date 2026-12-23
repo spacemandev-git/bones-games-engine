@@ -144,7 +144,7 @@ pub fn Style.mix(a: Style, b: Style, t: f32) -> Style {
     push: [f32; 2]
     rate: [f32; 2]
     /// From hip joint to ankle as a foot lands, metres.
-    landing: f32
+    landing: [f32; 2]
 }
 /// What the plan has to know of the rig: hips, hip joints against them, soles, thigh and shin; rig metres.
 @derive(Copy) struct Legs { hips: math.Vec3, joint: [math.Vec3; 2], sole: [Sole; 2], thigh: f32, shin: f32 }
@@ -243,7 +243,7 @@ fn plan_as(r: Rig, go: Move, run: f32, slope: f32, bank: f32, ahead: f32) -> Str
     let period = std.f32.min(lerp(lerp(1.7, std.f32.max(1.5 / std.f32.max(go.turn.abs(), 0.1), 0.42), smooth(0.4, 1.5, go.turn.abs())), 1.7, smooth(0.3, 1.2, std.f32.hypot(go.forward, go.right))), (length / v).clamp(0.38, 1.7))
     let sprint = smooth(4.0, 8.0, v / k.sqrt())
     let duty = lerp(lerp(0.640, 0.585, smooth(0.05, 0.35, froude)), lerp(lerp(0.40, 0.285, haste), 0.215, sprint), run)
-    let s = Stride { go, period, duty, run, haste, sprint, speed, ahead: lerp(1.0, go.forward / std.f32.max(speed, 0.001), smooth(0.0, 0.3, speed)), base: 0.0, rise_c: 0.0, rise_s: 0.0, k, bank, fore: (slope * 0.50).clamp(-0.13, 0.15) + ahead, home: [math.Vec2 { x: 0.0, y: 0.0 }; 2], room: [0.0; 3], leg: Legs.of(r), push: [0.0; 2], rate: [0.0; 2], landing: 0.0 }
+    let s = Stride { go, period, duty, run, haste, sprint, speed, ahead: lerp(1.0, go.forward / std.f32.max(speed, 0.001), smooth(0.0, 0.3, speed)), base: 0.0, rise_c: 0.0, rise_s: 0.0, k, bank, fore: (slope * 0.50).clamp(-0.13, 0.15) + ahead, home: [math.Vec2 { x: 0.0, y: 0.0 }; 2], room: [0.0; 3], leg: Legs.of(r), push: [0.0; 2], rate: [0.0; 2], landing: [0.0; 2] }
     s.ride(slope)
     s
 }
@@ -308,10 +308,14 @@ fn Stride.ride(mut s: Stride, slope: f32) {
         s.push[side] = y
         s.rate[side] = (y - x) / e * (1.0 - s.duty) / s.duty
     } }
-    let first = s.steps(0.0)
-    s.sink(0.0, mut first)
-    let (ankle, _, _) = ankle_for(s.leg.sole[0], 0, first, s.k)
-    s.landing = ankle.distance(s.leg.top(first, 0, s.k))
+    // In a curve the outer foot lands farther from its hip.
+    for side in 0..2u64 {
+        let ph = side.to_f32() * 0.5
+        let first = s.steps(ph)
+        s.sink(ph, mut first)
+        let (ankle, _, _) = ankle_for(s.leg.sole[side], side, first, s.k)
+        s.landing[side] = ankle.distance(s.leg.top(first, side, s.k))
+    }
     for i in 0..3u64 {
         let ph = s.duty * 0.5 * i.to_f32() * 0.9999
         let c = s.steps(ph)
@@ -389,7 +393,7 @@ fn Stride.feet(s: Stride, ph: f32, mut c: Controls) {
         // In flight the body is higher than a leg is long: the foot comes down with it and keeps a bent knee until it lands.
         let (ankle, _, _) = ankle_for(s.leg.sole[side], side, c, s.k)
         let w = (p - s.duty) / (1.0 - s.duty)
-        let far = lerp(s.leg.long(16.0 + 12.0 * smooth(0.0, 0.4, w)), s.landing + 0.005 * s.k, smooth(0.6, 1.0, w))
+        let far = lerp(s.leg.long(16.0 + 12.0 * smooth(0.0, 0.4, w)), s.landing[side] + 0.005 * s.k, smooth(0.6, 1.0, w))
         let flat = std.f32.hypot(ankle.x - at.x, ankle.z - at.z)
         let up = soft_plus(at.y - std.f32.max(far * far - flat * flat, 0.0).sqrt() - ankle.y, 0.006 * s.k)
         c.c[leg(side, FOOT_Y)] = c.c[leg(side, FOOT_Y)] + up / s.k * s.run * smooth(0.0, 0.2, w)
@@ -504,13 +508,15 @@ pub fn Stride.pose(s: Stride, ph: f32) -> Controls {
     for side in 0..2u64 {
         let p = ph + side.to_f32() * 0.5
         // Each arm swings against the leg on its own side; the forearm follows a little later.
-        let (up, late) = (-wave(p, 0.02 - 0.22 * s.run), -wave(p, 0.09 - 0.22 * s.run))
+        let lead = lerp(-0.01, -0.18, s.run * s.run)
+        let (up, late) = (-wave(p, lead), -wave(p, lead + 0.07))
         let walk = std.f32.min(8.0 + 10.0 * s.speed, 27.0)
-        let swing = lerp(walk, lerp(lerp(26.0, 33.0, s.haste), 52.0, s.sprint), s.run) * amount * facing * lerp(st.swing, 1.0, s.run * 0.5)
+        // Arms that must go very fast do not swing as far.
+        let swing = lerp(walk, lerp(lerp(26.0, 33.0, s.haste), 52.0, s.sprint), s.run) * amount * facing * lerp(st.swing, 1.0, s.run * 0.5) * std.f32.min(s.period / 0.55, 1.0)
         c.c[arm(side, ARM_FWD)] = lerp(-4.0, lerp(-9.0, -4.0, s.sprint), s.run) + swing * up - st.slump * 0.5
         c.c[arm(side, ARM_OUT)] = lerp(7.0, 11.0, s.run) + st.open + 5.0 * st.crouch + lerp(1.0, -3.0, s.run) * up * amount
         c.c[arm(side, ARM_ROLL)] = lerp(14.0, 2.0 + 3.0 * up, s.run)
-        c.c[arm(side, ELBOW)] = std.f32.min(lerp(13.0 + (9.0 + 1.75 * (1.0 + late) * (1.0 + late) + 5.0 * late) * amount, lerp(lerp(50.0, 82.0, s.haste) + 12.0 * late, 86.0 + 22.0 * late, s.sprint), s.run) + st.elbow * (1.0 - 0.7 * s.run) + 20.0 * st.crouch, 135.0)
+        c.c[arm(side, ELBOW)] = std.f32.min(lerp(13.0 + (9.0 + 1.75 * (1.0 + late) * (1.0 + late) + 5.0 * late) * amount, lerp(lerp(50.0, 82.0, s.haste) + 12.0 * late, 83.0 + 17.0 * late, s.sprint), s.run) + st.elbow * (1.0 - 0.7 * s.run) + 20.0 * st.crouch, 135.0)
         c.c[arm(side, FORE_ROLL)] = 8.0 + 6.0 * s.run
         c.c[arm(side, WRIST_SIDE)] = 4.0 * late * amount
         c.c[arm(side, REACH)] = lerp(3.0, 7.0, s.run) * up * amount
