@@ -10,10 +10,27 @@
 namespace residents_demo
 
 const TICK: f32 = kit.TICK
-/// The post of the lamp.
-const LAMP: math.Vec3 = math.Vec3 { x: 3.1, y: 2.55, z: -10.0 }
+/// The flame in the lantern at the quay, and the hand that lights it. `post` in mill.scene carries the lantern.
+const LAMP: math.Vec3 = math.Vec3 { x: 2.01, y: 2.06, z: -11.1 }
+/// She cuts wheat with a sickle, left hand at the stalks.
+const REAP: str = """
+    loop
+    0 idle hips down 0.12 back 0.06 spine lean 30 turn_r 14 head up 12 foot_l forward 0.24 foot_r back 0.16 arm_l forward 58 out 6 elbow_l bend 26 arm_r forward 34 out 46 elbow_r bend 34 hands grip 1
+    0.35 hold
+    0.75 spine lean 36 turn_l 16 arm_r forward 56 out -8 elbow_r bend 18
+    1.05 spine lean 33 turn_l 12 arm_l forward 50 elbow_l bend 44
+    1.6 spine lean 30 turn_r 14 arm_l forward 58 elbow_l bend 26 arm_r forward 34 out 46 elbow_r bend 34
+"""
 
-struct Body { look: kit.Actor, walker: anim.Walker = anim.Walker {}, at: math.Vec3, yaw: f32 = 0.0 }
+struct Body {
+    look: kit.Actor
+    walker: anim.Walker = anim.Walker {}
+    at: math.Vec3
+    yaw: f32 = 0.0
+    /// How much of the work, and of a hand at the lamp, shows: 0..1.
+    toils: f32 = 0.0
+    reach: f32 = 0.0
+}
 pub struct Game {
     k: kit.Kit
     level: kit.Level
@@ -23,8 +40,8 @@ pub struct Game {
     habit_text: str = ""
     mill: Option<Mill> = .None
     bodies: Vec<Body>
-    /// What her arms do when she works, and since when.
-    toil: Option<(anim.Anim, Vec<f32>)> = .None
+    /// How she works in the field.
+    toil: Option<anim.Anim> = .None
     lamp: [u32; 2]
     say: u32 = 0
     /// Ticks for which it is still shown that she was too far away to hear.
@@ -55,15 +72,15 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     k.sound("lamp", "small bell")
     let l = kit.Level.open(k, "mill")
     let bodies: Vec<Body> = [
-        Body { look: k.actor("keeper", cast.Options { height: 1.68, seed: 4 }), at: math.Vec3.new(PLACES[0].1, 0.0, PLACES[0].2) }
-        Body { look: k.actor("explorer", cast.Options { height: 1.74, seed: 2 }), at: math.Vec3.new(2.5, 0.0, 9.0) }
+        Body { look: k.actor("witch", cast.Options { height: 1.68, colours: [("hair", math.Vec3.new(0.20, 0.075, 0.03)), ("main", math.Vec3.new(0.055, 0.11, 0.17)), ("shirt", math.Vec3.new(0.62, 0.52, 0.38)), ("trim", math.Vec3.new(0.45, 0.18, 0.05))], without: ["hat", "cloak", "cowl", "flask"], extra: "hair long=0.10 full=0.012 flick=0.006 sweep=1 part=0 locks=110 front=0.158\nbelt ease=0.036 wide=0.115 at=0.952", seed: 4 }), at: math.Vec3.new(PLACES[0].1, 0.0, PLACES[0].2) }
+        Body { look: k.actor("explorer", cast.Options { height: 1.42, seed: 2 }), at: math.Vec3.new(2.5, 0.0, 9.0) }
     ]
-    let toil: Option<(anim.Anim, Vec<f32>)> = try { .Some((anim.Recipe.parse("0 spine lean 14 arm_r forward 30 elbow_r bend 50 arm_l forward 34 elbow_l bend 60; 0.6 spine lean 34 arm_r forward 58 elbow_r bend 14 arm_l forward 62 elbow_l bend 24; 1.2 spine lean 14 arm_r forward 30 elbow_r bend 50 arm_l forward 34 elbow_l bend 60")?.clip(bodies[0].look.rig)?, bodies[0].look.rig.mask(["spine"], 1.0)?)) } catch { anim.Bad { why } => {
+    let toil: Option<anim.Anim> = try { .Some(anim.Recipe.parse(REAP)?.clip(bodies[0].look.rig)?) } catch { anim.Bad { why } => {
         app.log("work: $why")
         .None
     } }
-    let ball = geo.sphere(0.16, 20)
-    let lamp: [u32; 2] = [k.batch.add_mesh(ball, geo.Material { albedo: math.Vec3.new(0.2, 0.2, 0.22), rough: 0.3 }), k.batch.add_mesh(ball, geo.Material { albedo: math.Vec3.new(1.0, 0.8, 0.5), emissive: math.Vec3.new(14.0, 8.0, 3.0) })]
+    let ball = geo.sphere(0.055, 16)
+    let lamp: [u32; 2] = [k.batch.add_mesh(ball, geo.Material { albedo: math.Vec3.new(0.2, 0.2, 0.22), rough: 0.3 }), k.batch.add_mesh(ball, geo.Material { albedo: math.Vec3.new(1.0, 0.8, 0.5), emissive: math.Vec3.new(40.0, 22.0, 8.0) })]
     let g = Game { sheet: scene.Watch.new(k.path("mara.resident")), habit: scene.Watch.new(k.path("mill_day.habit")), k, level: l, bodies, toil, lamp, record: app.env("MILL_RECORD") ?? "", guest: app.env("MILL_GUEST").is_some() }
     if app.env("MILL_REPLAY") is .Some(p) { g.replay = rhi.Plat.file_open(p) }
     g
@@ -141,31 +158,45 @@ fn Game.step(mut g: Game) needs { rhi.Plat, std.tasks.Tasks } {
         g.k.hear_at("lamp", LAMP)
         app.log("mill: ${clock(m.v.now())}, second ${g.k.ticks / 60} of this round: the lamp at the quay burns")
     }
-    let busy = m.v.verb(0) == "work" || m.v.verb(0) == "light"
-    g.bodies[0].walk(math.Vec3.new(m.mara.0, 0.0, m.mara.1), if m.near() && !busy && m.quiet < 240 { .Some(m.you) } else { .None }, if busy { g.toil } else { .None }, (g.k.ticks % 72).to_f32() * TICK)
-    g.bodies[1].walk(math.Vec3.new(m.you.0, 0.0, m.you.1), if m.near() { .Some(m.mara) } else { .None }, .None, 0.0)
+    let (field, light) = (m.v.verb(0) == "work" && m.v.folk[0].place == 1, m.reaches())
+    let (you, lamp) = (math.Vec3.new(m.you.0, 0.0, m.you.1), LAMP)
+    // She looks up from her work when somebody speaks to her, and until she has answered.
+    let talks = m.near() && (m.since < 150 || m.quiet < 150)
+    let face: Option<math.Vec3> = if light { .Some(lamp) } else if talks { .Some(you) } else if field { .Some(math.Vec3.new(m.mara.0 + 0.8, 0.0, m.mara.1 - 1.0)) } else if m.near() { .Some(you) } else { .None }
+    g.bodies[0].walk(math.Vec3.new(m.mara.0, 0.0, m.mara.1), face, if field && !talks { g.toil.clone() } else { .None }, light, g.k.ticks.to_f32() * TICK)
+    g.bodies[1].walk(you, if m.near() { .Some(math.Vec3.new(m.mara.0, 0.0, m.mara.1)) } else if g.guest { .Some(lamp) } else { .None }, .None, false, 0.0)
     g.level.step(mut g.k, g.bodies[1].at)
     g.tell(m)
     g.mill = .Some(m)
 }
-/// Walks to where the rules have it, looking at `face` when it stands. `toil`: what the arms do, at that second of it.
-fn Body.walk(mut b: Body, to: math.Vec3, face: Option<(f32, f32)>, toil: Option<(anim.Anim, Vec<f32>)>, at: f32) {
+/// The planks of the quay lie higher than the ground.
+fn floor(x: f32, z: f32) -> f32 { if (x - 1.5).abs() < 1.2 { 0.16 * std.f32.smoothstep(-9.1, -9.5, z) } else { 0.0 } }
+/// Walks to where the rules have it, looking at `face` when it stands. `toil`: its work, at that second of it. `light`: a hand goes up to the lamp.
+fn Body.walk(mut b: Body, to: math.Vec3, face: Option<math.Vec3>, toil: Option<anim.Anim>, light: bool, at: f32) {
     let (was, old) = (b.at, b.yaw)
-    let v = to.sub(was).scale(1.0 / TICK)
-    let want = if v.length() > 0.3 { seq.yaw_of(v) } else if face is .Some(f) { seq.yaw_of(math.Vec3.new(f.0 - to.x, 0.0, f.1 - to.z)) } else { old }
-    b.yaw = old + seq.wrap(want - old).clamp(-9.0 * TICK, 9.0 * TICK)
-    b.at = to
+    let v = math.Vec3.new(to.x - was.x, 0.0, to.z - was.z).scale(1.0 / TICK)
+    let want = if v.length() > 0.3 { seq.yaw_of(v) } else if face is .Some(f) { seq.yaw_of(math.Vec3.new(f.x - to.x, 0.0, f.z - to.z)) } else { old }
+    b.yaw = old + seq.wrap(want - old).clamp(-5.0 * TICK, 5.0 * TICK)
+    b.at = math.Vec3.new(to.x, floor(to.x, to.z), to.z)
     let (f, r) = (seq.heading(b.yaw, 0.0), math.Vec3.new(b.yaw.cos(), 0.0, -(b.yaw.sin())))
     let go = anim.Move { forward: v.dot(f).clamp(-4.0, 9.0), right: v.dot(r).clamp(-4.0, 4.0), turn: (seq.wrap(b.yaw - old) / TICK).clamp(-6.0, 6.0) }
     b.walker.grip = 30.0
-    b.walker.at = was
+    b.walker.at = math.Vec3.new(was.x, 0.0, was.z)
     b.walker.yaw = old
     b.walker.tick(b.look.rig, go, TICK, mut b.look.pose, mut b.look.world, { _x, _z => 0.0 })
-    if v.length() < 0.3 && toil is .Some(t) {
+    b.toils = (b.toils + (if toil.is_some() && v.length() < 0.3 { 3.0 } else { -4.0 }) * TICK).clamp(0.0, 1.0)
+    if b.toils > 0.0 { if toil is .Some(t) {
         let up: Vec<anim.Xf> = b.look.pose.clone()
-        t.0.sample(at, mut up)
-        anim.blend_masked(mut b.look.pose, up, t.1, 1.0)
+        t.sample(at % t.duration, mut up)
+        anim.blend(mut b.look.pose, up, std.f32.smoothstep(0.0, 1.0, b.toils))
         anim.to_world(b.look.rig, b.look.pose, mut b.look.world)
+    } }
+    b.reach = (b.reach + (if light { 2.6 } else { -2.0 }) * TICK).clamp(0.0, 1.0)
+    if b.reach > 0.0 {
+        // The arm goes towards the flame; the pole in it reaches the rest of the way.
+        let p = LAMP.sub(b.at)
+        let arm = math.Vec3.new(p.dot(r), p.y - 1.25, -(p.dot(f))).normalize_or_zero().scale(0.5)
+        anim.hand_to(b.look.rig, mut b.look.pose, mut b.look.world, 1, math.Vec3.new(arm.x, arm.y + 1.25, arm.z), .None, std.f32.smoothstep(0.0, 1.0, b.reach))
     }
     b.look.settle(b.at, b.yaw)
 }
@@ -192,21 +223,18 @@ fn clock(at: u64) -> str {
 fn Game.hud(mut g: Game, m: Mill) {
     let bindings = g.k.settings.bindings.clone()
     let u = g.k.ui
-    u.open("clock", ui.Area { anchor: .TopLeft, dx: 22.0, dy: 18.0, gap: 4.0 })
-    u.scene_text("Day ${m.v.day() + 1}, ${clock(m.v.now())}", 26.0)
-    u.scene_text("${m.v.label(0)}: ${if m.v.verb(0).is_empty() { "thinks" } else { m.v.verb(0) }}", 18.0)
-    u.close()
-    // Her memory is no secret: it is the best explanation of what she does.
-    u.panel("memory", ui.Area { anchor: .TopRight, dx: 22.0, dy: 18.0, w: .Px(330.0), pad: 16.0, gap: 8.0 })
+    // Her memory is no secret: it is the best explanation of what she does. Here stands what she keeps about you, in her words.
+    let room = g.k.app.w.to_f32() / g.k.app.h.to_f32() * 720.0
+    u.panel("memory", ui.Area { anchor: .TopRight, dx: 22.0, dy: 18.0, w: .Px((room - 44.0).min(690.0)), pad: 18.0, gap: 7.0 })
+    u.open("whose", ui.Area { dir: .Row, gap: 14.0 })
     u.heading("Mara remembers")
-    let notes = m.v.folk[0].journal.notes
-    if notes.is_empty() { u.text("nothing yet") }
-    for k in 0..std.num.min(notes.len(), 5) {
-        let n = notes[notes.len() - 1 - k]
-        u.text("${clock(n.at)}  ${n.text}")
-    }
+    u.styled("a machine", u.style(19.0, u.theme.body, u.theme.dim), false)
     u.close()
-    let line = if g.deaf > 0 { "She does not hear you from here" } else if m.quiet < 360 { "Mara: ${m.said}" } else if m.near() {
+    let yours: Vec<str> = ["${clock(n.at)}  ${n.text.replace(" said: ", ": ")}" for n in m.v.folk[0].journal.notes if n.text.contains(YOU)]
+    if yours.is_empty() { u.styled("nothing yet", u.style(26.0, u.theme.body, u.theme.dim), true) }
+    for k in yours.len() - std.num.min(yours.len(), 2)..yours.len() { u.styled(yours[k], u.style(26.0, u.theme.body, u.theme.text), true) }
+    u.close()
+    let line = if g.deaf > 0 { "She does not hear you from here" } else if m.near() && !g.guest {
         if u.touch { "Greet, ask for the lamp, or give bread" } else { "${u.control(bindings, "greet")} greets, ${u.control(bindings, "lamp")} asks her to light the lamp at the quay, ${u.control(bindings, "bread")} gives bread" }
     } else { "" }
     if !line.is_empty() {
@@ -215,6 +243,21 @@ fn Game.hud(mut g: Game, m: Mill) {
         u.close()
     }
     g.k.ui = u
+    // Whoever answers has the word.
+    if m.since < 300 && m.quiet > m.since { g.bubble(g.bodies[1], m.asked) }
+    if m.quiet < 360 { g.bubble(g.bodies[0], m.said) }
+}
+/// Words over somebody's head.
+fn Game.bubble(mut g: Game, b: Body, words: str) {
+    let (w, h) = (g.k.app.w.to_f32(), g.k.app.h.to_f32())
+    let p = g.k.view.project(b.at.add(math.Vec3.new(0.0, b.look.height() + 0.22, 0.0)), w / h)
+    if p.z <= 0.0 || p.x.abs() > 1.1 || p.y.abs() > 1.1 { return }
+    let (px, x, y) = (h / 720.0, (p.x * 0.5 + 0.5) * w, (0.5 - p.y * 0.5) * h)
+    let st = ui.TextStyle { size: 27.0 * px, color: ui.rgb(0x2a1a14), align: .Center }
+    let (tw, th) = g.k.ui.canvas.measure(words, st, 330.0 * px)
+    let r = ui.rect(x - tw * 0.5 - 16.0 * px, y - th - 18.0 * px, tw + 32.0 * px, th + 16.0 * px)
+    g.k.ui.canvas.rect(r, ui.Paint { fill: ui.rgba(0xfff6e4, 0.95), radius: 13.0 * px })
+    g.k.ui.canvas.text(words, r.x + 16.0 * px, r.y + 7.0 * px, st, tw + 1.0)
 }
 
 pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
@@ -228,17 +271,35 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let wide = 7.0 + a.distance(b).min(14.0) * 0.55
     g.k.view = seq.View.look(mid.add(math.Vec3.new(wide * 0.42, wide * 0.52, wide * 0.9)), mid.add(math.Vec3.new(0.0, 0.9, 0.0)), 0.75)
     if g.mill is .Some(m) {
-        // Low, but never gone: nights here are short and blue.
+        // Up at five, down at nine; at one it is deepest, and the moon stands in the sky.
         let h = m.v.hour()
-        g.k.desc.sun = (((h - 5.0) / 16.0 * std.f32.PI).sin() * 48.0).max(if h > 5.0 && h < 21.0 { 1.5 } else { -90.0 }).max(1.5)
+        let night = if h >= 21.0 { h - 21.0 } else if h < 5.0 { h + 3.0 } else { 0.0 }
+        g.k.desc.sun = if h >= 5.0 && h < 21.0 { ((h - 5.0) / 16.0 * std.f32.PI).sin() * 48.0 } else { -6.0 * night.min(8.0 - night) }
         g.k.desc.bearing = 90.0 + (h - 5.0).clamp(0.0, 16.0) * 12.0
     }
     if !g.k.drawing() { return }
     g.level.draw(mut g.k)
     for i in 0..2u64 { g.bodies[i].look.show(mut g.k, math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(g.bodies[i].yaw), g.bodies[i].at)) }
+    let turn = math.Quat.from_rotation_y(g.bodies[0].yaw)
+    let hand = math.Mat4.from_rotation_translation(turn, a).mul(g.bodies[0].look.world[g.bodies[0].look.rig.of(anim.HAND + anim.RIGHT).to_u64()].to_mat4())
+    if a.z > -4.0 && g.bodies[0].toils > 0.3 { if g.level.model("sickle.txt") is .Some(tool) {
+        g.k.batch.push(tool, hand.mul(math.Mat4.from_rotation_translation(math.Quat.from_rotation_x(-1.5), math.Vec3.new(0.0, -0.08, 0.0))))
+    } }
+    // On her way to the lamp and back she carries what it is lit with.
+    if g.mill is .Some(m) { if (m.v.hour() >= 21.0 || m.v.hour() < 5.0) && g.bodies[0].toils == 0.0 && a.x > -4.0 { if g.level.model("taper.txt") is .Some(pole) {
+        let p = hand.transform_point3(math.Vec3.new(0.0, -0.08, 0.0))
+        let up = math.Vec3.Y.add(seq.heading(g.bodies[0].yaw, 0.0).scale(0.2)).normalize_or_zero()
+        let way = up.lerp(LAMP.sub(p).normalize_or_zero(), std.f32.smoothstep(0.0, 1.0, g.bodies[0].reach)).normalize_or_zero()
+        g.k.batch.push(pole, math.Mat4.from_rotation_translation(math.Quat.from_rotation_arc(math.Vec3.Y, way), p))
+    } } }
     let lit = if g.mill is .Some(m) { m.lamp } else { false }
-    g.k.batch.push(g.lamp[if lit { 1u64 } else { 0 }], math.Mat4.from_translation(LAMP))
-    if lit { g.k.light(gfx.Light { pos: LAMP.add(math.Vec3.new(-0.3, 0.1, 0.3)), range: 14.0, color: math.Vec3.new(26.0, 16.0, 7.0) }) }
+    g.k.batch.push(g.lamp[if lit { 1u64 } else { 0 }], math.Mat4.from_scale_rotation_translation(math.Vec3.new(1.0, 1.7, 1.0), math.Quat.IDENTITY, LAMP))
+    if lit {
+        // Its foot is open: more of the light falls on the boards than on who stands beside it.
+        let flame = LAMP.sub(math.Vec3.new(0.0, 0.26, 0.0))
+        g.k.light(gfx.Light { pos: flame, range: 16.0, color: math.Vec3.new(1.55, 1.05, 0.62) })
+        g.k.light(gfx.Light { pos: flame, range: 10.0, color: math.Vec3.new(3.6, 2.0, 0.65), spot: true, dir: math.Vec3.new(0.0, -1.0, 0.0), angle: 0.82 })
+    }
     if g.k.playing() { if g.mill is .Some(m) { g.hud(m) } }
     if !g.wall.is_empty() { g.k.caption("mara.resident, ${g.wall}") }
     g.k.show()
