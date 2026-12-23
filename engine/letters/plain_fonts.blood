@@ -1,0 +1,118 @@
+namespace letters
+
+// Fonts that say little: pairs from the old `kern` table, and marks placed by their outlines and Unicode's combining classes.
+
+/// Kerning between two glyphs in the `kern` table, in font units.
+fn Face.old_kern(f: Face, a: u32, b: u32) -> i32 {
+    kern_in(f.kern, a, b)
+}
+fn kern_in(d: [u8], a: u32, b: u32) -> i32 {
+    // Two makers, two headers: version 0 with 16-bit counts, version 1.0 with 32-bit ones.
+    let new = b16(d, 0) == 1
+    let left: u64 = if new { at32(d, 4) } else { at16(d, 2) }
+    if left > 32 { left = 32 }
+    let at: u64 = if new { 8 } else { 4 }
+    let head: u64 = if new { 8 } else { 6 }
+    let sum = 0i32
+    while left > 0 && at + 14 <= d.len() {
+        left -= 1
+        let length = if new { at32(d, at) } else { at16(d, at + 2) }
+        let flags = b16(d, at + 4)
+        let t = at + head
+        // Sideways, minimum and cross-stream values are not plain kerning.
+        let wanted = if new { flags & 0xe000 == 0 } else { flags & 7 == 1 }
+        let kind = if new { flags & 255 } else { flags >> 8 }
+        if wanted && kind == 0 {
+            // A table of over 10,920 pairs has a length that does not fit; the count is right.
+            let n = at16(d, t)
+            if n > 10920 { length = head + 8 + n * 6 }
+            if find_pair(d, t + 8, n, a << 16 | b) is .Some(v) { sum = if !new && flags & 8 != 0 { v } else { sum + v } }
+        }
+        if wanted && kind == 2 {
+            if class_off(d, at + at16(d, t + 2), a) is .Some(x) {
+                if class_off(d, at + at16(d, t + 4), b) is .Some(y) { sum += s16(d, at + x + y) }
+            }
+        }
+        if length < head { break }
+        at += length
+    }
+    sum
+}
+fn find_pair(d: [u8], at: u64, n: u64, want: u32) -> Option<i32> {
+    let lo = 0u64
+    let hi = n
+    while lo < hi {
+        let m = (lo + hi) / 2
+        let x = b32(d, at + m * 6)
+        if x == want { return .Some(s16(d, at + 4 + m * 6)) }
+        if x < want { lo = m + 1 } else { hi = m }
+    }
+    .None
+}
+/// Format 2 keeps an offset for each glyph of a range; glyphs outside are not kerned.
+fn class_off(d: [u8], t: u64, g: u32) -> Option<u64> {
+    let first = b16(d, t)
+    if g < first || g - first >= b16(d, t + 2) { .None } else { .Some(at16(d, t + 4 + (g - first).to_u64() * 2)) }
+}
+fn Run.old_pairs(mut r: Run, f: Face) {
+    let last: Option<u64> = .None
+    // The last glyph seen, a mark too: from left to right the kerning goes behind the marks of a letter.
+    let seen = 0u64
+    for i in 0..r.g.len() {
+        if r.g[i].state & HIDDEN != 0 { continue }
+        if r.g[i].class == 3 {
+            seen = i
+            continue
+        }
+        if last is .Some(k) {
+            // Pairs are listed as they stand on the line, left one first.
+            let v = if r.rtl { f.old_kern(r.g[i].id, r.g[k].id) } else { f.old_kern(r.g[k].id, r.g[i].id) }
+            let left = if r.rtl { i } else { seen }
+            r.p[left].ax = far(r.p[left].ax, v)
+        }
+        last = .Some(i)
+        seen = i
+    }
+}
+
+const ABOVE: u32 = 1
+const BELOW: u32 = 2
+const INSIDE: u32 = 0
+/// Where a combining class puts a mark: above, below or inside, then -1 left, 0 middle, 1 right, and whether it touches.
+fn seat(k: u32) -> (u32, i32, bool) {
+    // Hebrew points, Arabic and Syriac vowels, Thai and Lao have classes of their own.
+    if k == 21 || k == 1 { return (INSIDE, 0, true) }
+    if k == 19 || k == 25 { return (ABOVE, -1, false) }
+    if k == 24 { return (ABOVE, 1, false) }
+    if k >= 10 && k <= 22 || k == 29 || k == 32 || k == 103 || k == 118 || k == 129 || k == 132 { return (BELOW, 0, false) }
+    if k == 200 || k == 218 { return (BELOW, -1, k == 200) }
+    if k == 202 || k == 220 || k == 233 || k == 240 { return (BELOW, if k == 233 { 1 } else { 0 }, k == 202) }
+    if k == 222 { return (BELOW, 1, false) }
+    if k == 228 || k == 224 { return (ABOVE, -1, false) }
+    if k == 216 || k == 226 || k == 232 || k == 234 { return (ABOVE, 1, k == 216) }
+    (ABOVE, 0, k == 214)
+}
+/// Marks of a font that places none: centred on their letter and stacked away from it, a sixteenth of an em apart.
+fn Run.seat_marks(mut r: Run, f: Face) {
+    let gap = (f.units / 16).to_i32()
+    let base = 0u64
+    let box: Option<(i32, i32, i32, i32)> = .None
+    for i in 0..r.g.len() {
+        let g = r.g[i]
+        if g.state & HIDDEN != 0 { continue }
+        if !is_mark(g.kind) {
+            base = i
+            box = f.bounds(g.id)
+            continue
+        }
+        let .Some(b) = box else { continue }
+        let .Some(m) = f.bounds(g.id) else { continue }
+        if ccc_of(g.kind) == 0 { continue }
+        let (level, side, touch) = seat(ccc_of(g.kind))
+        let space = if touch { 0 } else { gap }
+        let x = if side < 0 { b.0 - (m.0 + m.2) / 2 } else if side > 0 { b.2 - (m.0 + m.2) / 2 } else { (b.0 + b.2 - m.0 - m.2) / 2 }
+        let y = if level == ABOVE { b.3 + space - m.1 } else if level == BELOW { b.1 - space - m.3 } else { (b.1 + b.3 - m.1 - m.3) / 2 }
+        r.p[i] = P { x, y, how: 1, to: base.to_i32() - i.to_i32(), ..r.p[i] }
+        if level != INSIDE { box = .Some((b.0, far(std.num.min(b.1, m.1 + y), 0), b.2, far(std.num.max(b.3, m.3 + y), 0))) }
+    }
+}
