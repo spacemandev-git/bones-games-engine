@@ -58,7 +58,7 @@ fn indic_wants(mut w: Vec<Want>, mut p: Plan) {
     p.stages = 13
 }
 /// Whether the feature would turn exactly these glyphs into something else. `strict` minds what a rule asks to stand around them, which is nothing here.
-fn Plan.turns(p: Plan, f: Face, mask: u32, want: u32, seq: [u32], strict: bool) -> bool {
+fn Plan.turns(p: Plan, f: Face, mut r: Run, mask: u32, want: u32, seq: [u32], strict: bool) -> bool {
     if !p.found.contains(want) { return false }
     let d: view [u8] = f.gsub.view_of()
     for l in p.subs {
@@ -66,12 +66,14 @@ fn Plan.turns(p: Plan, f: Face, mask: u32, want: u32, seq: [u32], strict: bool) 
         let at = lookup_at(d, l.index)
         for s in 0..at16(d, at + 4) {
             let (kind, t) = subtable(d, at, s, 7)
-            if would(d, kind, t, seq, strict) { return true }
+            r.work -= 1
+            if r.work < 0 { return false }
+            if would(d, kind, t, seq, strict, mut r.work) { return true }
         }
     }
     false
 }
-fn would(d: [u8], kind: u32, t: u64, seq: [u32], strict: bool) -> bool {
+fn would(d: [u8], kind: u32, t: u64, seq: [u32], strict: bool, mut left: i64) -> bool {
     let n = seq.len()
     let form = b16(d, t)
     if (kind == 5 || kind == 6) && form == 3 {
@@ -88,6 +90,8 @@ fn would(d: [u8], kind: u32, t: u64, seq: [u32], strict: bool) -> bool {
     if kind == 4 {
         let q = t + at16(d, t + 6 + c * 2)
         for k in 0..at16(d, q) {
+            left -= 1
+            if left < 0 { return false }
             let r = q + at16(d, q + 2 + k * 2)
             if at16(d, r + 2) == n && same(d, r + 4, seq, 0, 0) { return true }
         }
@@ -100,6 +104,8 @@ fn would(d: [u8], kind: u32, t: u64, seq: [u32], strict: bool) -> bool {
     if row >= at16(d, t + head) || at16(d, t + head + 2 + row * 2) == 0 { return false }
     let set = t + at16(d, t + head + 2 + row * 2)
     for k in 0..at16(d, set) {
+        left -= 1
+        if left < 0 { return false }
         let q = set + at16(d, set + 2 + k * 2)
         if kind == 5 {
             if at16(d, q) == n && same(d, q + 4, seq, form - 1, base) { return true }
@@ -255,9 +261,17 @@ fn Plan.indic_first(p: Plan, f: Face, mut r: Run) {
             if side == 3 { AT_LEFT } else if side == 1 { s.above } else if side == 2 { s.below } else if (which == TELU && g.c > 0xc42) || (which == KNDA && g.c >= 0xcc3 && g.c <= 0xcd6) { AT_AFTER_SUB } else { s.right }
         } else if g.c == 0xb01 { AT_BEFORE_SUB } else if k == K_SM || k == K_A || k == K_SYM { AT_SIGN } else if letter(k) { AT_BASE } else { AT_END }
         if (k == K_C || k == K_RA) && virama != 0 {
+            // The font is asked once about each letter of a text.
+            let known = 0u32
+            for q in r.sorts { if q.0 == g.id { known = q.1 } }
+            if known != 0 {
+                r.g[i].pos = known
+                continue
+            }
             let (a, b) = ([virama, g.id], [g.id, virama])
-            if p.turns(f, M_BLWF, BLWF, a, strict) || p.turns(f, M_BLWF, BLWF, b, strict) || p.turns(f, 1, VATU, a, strict) || p.turns(f, 1, VATU, b, strict) { r.g[i].pos = AT_SUB } else if p.turns(f, M_PSTF, PSTF, a, strict) || p.turns(f, M_PSTF, PSTF, b, strict)
-                || p.turns(f, M_PREF, PREF, a, strict) || p.turns(f, M_PREF, PREF, b, strict) { r.g[i].pos = AT_POST }
+            if p.turns(f, mut r, M_BLWF, BLWF, a, strict) || p.turns(f, mut r, M_BLWF, BLWF, b, strict) || p.turns(f, mut r, 1, VATU, a, strict) || p.turns(f, mut r, 1, VATU, b, strict) { r.g[i].pos = AT_SUB } else if p.turns(f, mut r, M_PSTF, PSTF, a, strict) || p.turns(f, mut r, M_PSTF, PSTF, b, strict)
+                || p.turns(f, mut r, M_PREF, PREF, a, strict) || p.turns(f, mut r, M_PREF, PREF, b, strict) { r.g[i].pos = AT_POST }
+            if r.sorts.len() < 256 { r.sorts.push((g.id, r.g[i].pos)) }
         }
     }
     let a = 0u64
@@ -284,7 +298,7 @@ fn Plan.arrange(p: Plan, f: Face, mut r: Run, which: u64, old: bool, strict: boo
     // The base: the last letter with no form below or behind another, not counting a Ra that becomes a reph.
     let (base, limit, has_reph) = (e, a, false)
     if s.sign != 2 && a + 3 <= e && (if s.sign == 0 { !joiner(r, a + 2) } else { is(r, a + 2, K_ZWJ) }) && r.g[a].cat == K_RA && is(r, a + 1, K_H) {
-        if p.turns(f, M_RPHF, RPHF, [r.g[a].id, r.g[a + 1].id], strict) || s.sign == 1 && p.turns(f, M_RPHF, RPHF, [r.g[a].id, r.g[a + 1].id, r.g[a + 2].id], strict) {
+        if p.turns(f, mut r, M_RPHF, RPHF, [r.g[a].id, r.g[a + 1].id], strict) || s.sign == 1 && p.turns(f, mut r, M_RPHF, RPHF, [r.g[a].id, r.g[a + 1].id, r.g[a + 2].id], strict) {
             limit = a + 2
             has_reph = true
         }
@@ -405,7 +419,7 @@ fn Plan.arrange(p: Plan, f: Face, mut r: Run, which: u64, old: bool, strict: boo
     }
     if p.found.contains(PREF) && base + 2 < e {
         for i in base + 1..e - 1 {
-            if p.turns(f, M_PREF, PREF, [r.g[i].id, r.g[i + 1].id], strict) {
+            if p.turns(f, mut r, M_PREF, PREF, [r.g[i].id, r.g[i + 1].id], strict) {
                 r.g[i].mask |= M_PREF
                 r.g[i + 1].mask |= M_PREF
                 break
