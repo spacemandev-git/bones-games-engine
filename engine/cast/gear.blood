@@ -46,6 +46,8 @@ fn Sculpt.even(s: Sculpt, n: u32) -> u32 {
     while s.count(m, 6) % 2 == 1 { m += 1 }
     m
 }
+/// Whether the limbs under a plate are the few flat planes of the low-poly look.
+fn Body.faceted(b: Body) -> bool { b.plain && b.form.skin.len() == 0 }
 /// A plate with a rim, `wide` and `long` metres large. `f` gives place and joints for the shares across and along and the lift of the rim.
 fn Sculpt.rimmed(mut s: Sculpt, k: Plate, nu: u32, nv: u32, ring: bool, wide: f32, long: f32, thick: f32, f: |f32, f32, f32| -> (math.Vec3, Bones) from {}) {
     // Far away a short plate needs few rows, and all of them stand further off, so that flat sides do not let through what is below.
@@ -71,15 +73,18 @@ fn Sculpt.arm_plate(mut s: Sculpt, b: Body, k: Plate, i: u64, t0: f32, t1: f32, 
 }
 fn Sculpt.leg_plate(mut s: Sculpt, b: Body, k: Plate, i: u64, y0: f32, y1: f32, flare: f32) {
     let long = (y0 - y1).abs()
-    s.rimmed(k, s.even(32), 20, true, 1.0, long, 0.004) { u, v, up =>
+    // On a leg of flat planes its corners stand over those of the leg: wide planes behind would cut into the calf.
+    let flat = b.faceted()
+    s.rimmed(k, if flat { s.keep(32, 8) } else { s.even(32) }, 20, true, 1.0, long, 0.004) { u, v, up =>
         let y = anim.lerp(y0, y1, v)
-        let a = from_front(u)
+        let a = if flat { u * std.f32.TAU } else { from_front(u) }
         let ridge = 0.010 * tent(a, 0.75) * anim.smooth(0.0, 0.12, std.f32.min(v, 1.0 - v))
         (b.leg_at(i, y, a, k.ease + 0.004 + flare * v + up + ridge), b.leg_bones(i, y))
     }
 }
 /// Elbow and knee caps: a bowl over the bent side that overlaps the plates above and below and turns half as far as the joint.
-fn Sculpt.joint_plates(mut s: Sculpt, b: Body, k: Plate, i: u64) {
+/// The knee's stands off by `knee`.
+fn Sculpt.joint_plates(mut s: Sculpt, b: Body, k: Plate, knee: f32, i: u64) {
     let (elbow, kn) = (b.arm_bones(i, UPPER), b.knee_y())
     // The knee cap bends with the cloth under it: its upper edge goes with the thigh, its lower one with the shin.
     let (above, below) = (b.leg_cloth(i, b.leg_at(i, kn + 0.048, 0.0, 0.0)), b.leg_cloth(i, b.leg_at(i, kn - 0.048, 0.0, 0.0)))
@@ -92,14 +97,14 @@ fn Sculpt.joint_plates(mut s: Sculpt, b: Body, k: Plate, i: u64) {
     }
     let e = b.arm_at(i, UPPER, 2.35, k.ease + 0.029)
     if s.fine > 0.5 { s.lump(k.mat, e, grey(0.0075), math.Quat.IDENTITY, 2.0, k.trim, elbow, 8) }
-    s.rimmed(k, 24, 18, false, 0.24, 0.17, 0.004) { u, v, up =>
+    s.rimmed(k, if b.faceted() { s.keep(24, 6) } else { 24 }, 18, false, 0.24, 0.17, 0.004) { u, v, up =>
         let (w, h) = (u * 2.0 - 1.0, v * 2.0 - 1.0)
         // Its upper edge lies closer, under a skirt that a raised knee lifts.
         let y = kn - h * (if h < 0.0 { 0.074 } else { 0.086 }) * (1.0 - 0.32 * w * w)
         let bowl = 0.009 * tent(h, 1.0) * (1.0 - w * w) + 0.009 * tent(w, 0.7) * (1.0 - h * h)
-        (b.leg_at(i, y, w * 1.75, k.ease + 0.009 - 0.007 * std.f32.max(-h, 0.0) + bowl + up), above.mix(below, v))
+        (b.leg_at(i, y, w * 1.75, knee + 0.009 - 0.007 * std.f32.max(-h, 0.0) + bowl + up), above.mix(below, v))
     }
-    if s.fine > 0.5 { for o in [-1.0f32, 1.0] { s.lump(k.mat, b.leg_at(i, kn, o * 1.35, k.ease + 0.012), v3(0.006, 0.0075, 0.0075), math.Quat.IDENTITY, 2.0, k.trim, above.mix(below, 0.5), 8) } }
+    if s.fine > 0.5 { for o in [-1.0f32, 1.0] { s.lump(k.mat, b.leg_at(i, kn, o * 1.35, knee + 0.012), v3(0.006, 0.0075, 0.0075), math.Quat.IDENTITY, 2.0, k.trim, above.mix(below, 0.5), 8) } }
 }
 /// A shallow bowl over a joint: elbow and knee cops. Its upper rim goes with `above` and its lower with `below`, so that it sits on a sharp bend too.
 fn Sculpt.cop(mut s: Sculpt, k: Plate, at: math.Vec3, out: math.Vec3, up: math.Vec3, size: math.Vec3, above: Bones, below: Bones) {
@@ -248,9 +253,11 @@ fn Sculpt.limb_plates(mut s: Sculpt, b: Body, k: Plate) {
             (b.arm_at(i, t, u * std.f32.TAU, 0.020 + 0.034 * v.pow(1.6) + up), b.arm_bones(i, std.f32.min(t, UPPER + LOWER - 0.030)))
         }
         let kn = b.knee_y()
-        s.leg_plate(b, Plate { ease: k.ease - 0.002, ..k }, i, kn + 0.215, kn + 0.065, 0.006)
-        s.leg_plate(b, k, i, kn - 0.065, 0.095, 0.004)
-        s.joint_plates(b, k, i)
+        // The calf of a low-poly leg is fuller.
+        let more = if b.faceted() { 0.007 * b.limbs } else { 0.0 }
+        s.leg_plate(b, Plate { ease: k.ease - 0.002 + more, ..k }, i, kn + 0.215, kn + 0.065, 0.006)
+        s.leg_plate(b, Plate { ease: k.ease + more, ..k }, i, kn - 0.065, 0.095, 0.004)
+        s.joint_plates(b, k, k.ease + more, i)
         // Plates that hang over the thighs: they start with the bands, are stiff below them and lie on the skirt.
         let mid = side(i) * 0.60
         s.rimmed(k, 20, 18, false, 0.15, 0.20, 0.005) { u, v, up =>
