@@ -1,0 +1,108 @@
+/// One card of words. Settings, times in seconds from the start of the film:
+///   CARD=line|type|code|title · TEXT, or FILE for the lines of `code` · IN · OUT, when it has left
+///   EVERY: between letters of `type`, and between steps of `code`
+namespace cards
+
+struct Card { app: app.App, film: film.Film, canvas: ui.Canvas, paint: ui.Painter, kind: str, text: str, enter: f32, leave: f32, every: f32 }
+
+fn number(key: str, other: f32) -> f32 needs { rhi.Plat } { (std.num.parse_f64(app.env(key) ?? "") ?? other.to_f64()).to_f32() }
+fn init() -> Card needs { rhi.Host, rhi.Plat } {
+    let a = app.App.open("Bones trailer", 1280, 720)
+    let crew = film.Film.plain(mut a)
+    let words = app.env("TEXT") ?? "BONES"
+    if app.env("FILE") is .Some(f) { words = std.text.from_utf8(app.load_now(f) ?? []) ?? "" }
+    Card { app: a, film: crew, canvas: ui.Canvas.new(), paint: ui.Painter.new(), kind: app.env("CARD") ?? "title", text: words, enter: number("IN", 0.0), leave: number("OUT", 1000.0), every: number("EVERY", 0.04) }
+}
+fn ease(x: f32) -> f32 {
+    let t = x.clamp(0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+/// The recipe as it is typed: a step is a line at the margin with the lines indented under it.
+fn code(mut c: ui.Canvas, text: str, t: f32, every: f32, k: f32) {
+    let step: f32 = 0.0
+    let shown: Vec<(str, f32)> = []
+    for line in text.lines() {
+        if !line.starts_with(" ") { step += every }
+        if t >= step { shown.push((line.clone(), t - step)) }
+    }
+    let pitch = 30.0 * k
+    let room: u64 = 27
+    // The page moves up smoothly as lines come in below.
+    let over: f32 = 0.0
+    for i in 0..shown.len() { if i >= room { over += ease(shown[i].1 / 0.12) } }
+    c.clip_to(ui.rect(0.0, 100.0 * k, 1100.0 * k, 860.0 * k), 0.0)
+    for i in 0..shown.len() {
+        let y = 120.0 * k + (i.to_f32() - over) * pitch
+        if y < 60.0 * k { continue }
+        let fresh = 1.0 - ease(shown[i].1 / 0.5)
+        let edge = ease((y - 90.0 * k) / (90.0 * k))
+        c.text(shown[i].0.replace("<", "‹"), 96.0 * k, y, ui.TextStyle { size: 21.0 * k, color: ui.rgb(0xffffff).fade((0.62 + 0.38 * fresh) * edge) }, 0.0)
+    }
+    c.unclip()
+}
+fn draw(mut g: Card) {
+    let k = g.app.h.to_f32() / 1080.0
+    let t = g.film.t - g.enter
+    let white = ui.rgb(0xffffff)
+    let gone = 1.0 - ease((g.film.t - g.leave + 0.3) / 0.3)
+    let (w, left, foot) = (g.app.w.to_f32(), 96.0 * k, 920.0 * k)
+    match g.kind {
+        "line" => g.canvas.text(g.text, left, foot, ui.TextStyle { size: 40.0 * k, spacing: 0.005, color: white.fade(ease(t / 0.35) * gone) }, 0.0)
+        "type" => {
+            let n = if t < 0.0 { 0 } else { (t / g.every).to_u64() + 1 }
+            let s = ui.TextStyle { size: 52.0 * k, color: white.fade(gone) }
+            let y = foot - 14.0 * k
+            // The caret waits where the next letter goes, and blinks once all are there.
+            let typed = g.text[0..std.num.min(n, g.text.len())].clone()
+            g.canvas.text(typed, left, y, s, 0.0)
+            let (x, _) = g.canvas.measure(typed, s, 0.0)
+            let on = n < g.text.len() || (t * 1.6667).fract() < 0.5
+            if on { g.canvas.rect(ui.rect(left + x + 5.0 * k, y + 6.0 * k, 3.0 * k, 54.0 * k), ui.Paint { fill: white.fade(gone) }) }
+        }
+        "code" => {
+            g.canvas.push(0.0, 0.0, 1.0, gone)
+            code(mut g.canvas, g.text, t, g.every, k)
+            g.canvas.pop()
+        }
+        _ => {
+            // The name, letter by letter, then the line below a bar.
+            let parts = [p.clone() for p in g.text.split("|")]
+            let s = ui.TextStyle { font: ui.HEAVY, size: 250.0 * k, spacing: 0.14 }
+            let (wide, _) = g.canvas.measure(parts[0], s, 0.0)
+            let x = (w - wide + 0.14 * 250.0 * k) * 0.5
+            for i in 0..parts[0].len() {
+                let (before, _) = g.canvas.measure(parts[0][0..i].clone(), s, 0.0)
+                let a = ease((t - i.to_f32() * g.every) / 0.5)
+                g.canvas.text(parts[0][i..i + 1].clone(), x + before, 340.0 * k + (1.0 - a) * 26.0 * k, ui.TextStyle { color: white.fade(a * gone), ..s }, 0.0)
+            }
+            let later = t - parts[0].len().to_f32() * g.every - 0.6
+            if parts.len() > 1 { g.canvas.text(parts[1], w * 0.5, 660.0 * k, ui.TextStyle { size: 42.0 * k, spacing: 0.02, align: .Center, color: white.fade(ease(later / 0.6) * gone) }, 0.0) }
+        }
+    }
+}
+fn frame(mut g: Card) needs { rhi.Host, rhi.Plat } {
+    if !g.app.begin() { return }
+    g.film.begin(mut g.app)
+    g.canvas.begin(g.app.w.to_f32(), g.app.h.to_f32())
+    draw(mut g)
+    let c = rhi.Cmd.new()
+    g.paint.draw(mut g.canvas, mut c, .Some(ui.rgb(0x000000)))
+    let _ = c.submit()
+    g.film.end(mut g.app)
+    g.app.end()
+}
+pub fn main() -> u8 {
+    provide { rhi.Host, rhi.Plat } {
+        let g = init()
+        while !g.app.quit { frame(mut g) }
+        0
+    }
+}
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat } { std.hot.box_new(init()) } }
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { rhi.Host, rhi.Plat } {
+        let g: Card = std.hot.box_take(h)
+        frame(mut g)
+        std.hot.box_put(h, move g)
+    }
+}

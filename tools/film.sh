@@ -10,7 +10,6 @@ for s in "$@"; do
   g=$(sed -n 's/^game //p' "$f"); fps=$(sed -n 's/^fps //p' "$f"); fps=${fps:-30}; start=$SECONDS
   [ -n "${BUILT:-}" ] && [ -x "build/$g" ] || tools/blood build "$g.main" -o "build/$g" >"$out/$s.log" 2>&1 || { tail -20 "$out/$s.log"; bad=1; continue; }
   set=(); while IFS= read -r l; do set+=("$l"); done < <(sed -n 's/^env //p' "$f")
-  [ -d "games/$g/assets" ] && set+=("BONES_ASSETS=$PWD/games/$g/assets")
   pipe="$out/$s.pipe"; rm -f "$pipe"; mkfifo "$pipe"
   ffmpeg -v error -y -f rawvideo -pixel_format rgba -video_size "$size" -framerate "$fps" -i "$pipe" -vf scale=out_color_matrix=bt709:out_range=tv,format=yuv420p \
     -c:v libx264 -preset veryfast -crf 7 -color_primaries bt709 -color_trc bt709 -colorspace bt709 "$out/$s.mkv" 9>&- & enc=$!
