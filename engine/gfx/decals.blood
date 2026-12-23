@@ -1,8 +1,8 @@
 namespace gfx
 
-/// Groups of things that decals touch, a bit each. Six more are free for a game, see `Batch.takes_decals`.
+/// Groups of things that decals touch, a bit each: `geo.Material.groups`, of which the first eight count here. A plain material is in group 1.
 pub const ON_WORLD: u32 = 1
-/// Models with a skeleton are in this group unless told otherwise.
+/// Models with a skeleton have this one in place of `ON_WORLD`, so that a mark on the ground does not climb up the legs in it.
 pub const ON_ACTORS: u32 = 2
 pub const ON_ALL: u32 = 255
 /// Decals in view at once; of more, the ones on top are kept. A cell of the view holds 64.
@@ -76,6 +76,8 @@ pub struct Decals {
     stale: bool = false
     print: Printer = Printer {}
     marks: rhi.Buffer = rhi.Buffer {}
+    /// Of the cluster texture; 0 until a decal comes into view.
+    rows: u32 = 0
     layout: rhi.Layout = rhi.Layout {}
     group: rhi.Group = rhi.Group {}
     store: rhi.Pipeline = rhi.Pipeline {}
@@ -262,21 +264,29 @@ fn Frame.lay_decals(mut f: Frame, eye: View, time: f64) -> u32 needs { rhi.Host 
 }
 /// Makes room below the light clusters and the pipelines that fill it, when the first decal comes into view.
 fn Frame.open_decals(mut f: Frame) needs { rhi.Host } {
-    let old = f.cells
-    let rows = std.num.max(CLUSTER_H, (MAX_DECALS.to_u32() + DECALS_PER_ROW - 1) / DECALS_PER_ROW)
-    f.cells = rhi.texture(rhi.TextureDesc { w: CLUSTER_W, h: DECAL_ROWS + rows, format: rhi.Format.RGBA32U, usage: rhi.TEX_BIND | rhi.TEX_STORAGE })
-    let own = rhi.layout([rhi.Slot.image_write(0, rhi.COMPUTE, .D2, rhi.Format.RGBA32U)])
-    rhi.destroy_group(f.cluster_group)
-    f.cluster_group = rhi.group(own, [rhi.Bind.texture(0, f.cells)])
-    let marks = rhi.buffer(MAX_DECALS * 80, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
-    let layout = rhi.layout([rhi.Slot.image_write(0, rhi.COMPUTE, .D2, rhi.Format.RGBA32U), rhi.Slot.read(1, rhi.COMPUTE)])
-    f.decals.marks = marks
-    f.decals.layout = layout
-    f.decals.group = rhi.group(layout, [rhi.Bind.texture(0, f.cells), rhi.Bind.buffer(1, marks)])
+    f.decals.marks = rhi.buffer(MAX_DECALS * 80, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
+    f.decals.layout = rhi.layout([rhi.Slot.image_write(0, rhi.COMPUTE, .D2, rhi.Format.RGBA32U), rhi.Slot.read(1, rhi.COMPUTE)])
     let s = rhi.shader("${PRELUDE}${DECAL_SORT}")
-    f.decals.store = rhi.compute(s, "store", [f.layout, layout])
-    f.decals.sorter = rhi.compute(s, "sort", [f.layout, layout])
-    f.regroup()
+    f.decals.store = rhi.compute(s, "store", [f.layout, f.decals.layout])
+    f.decals.sorter = rhi.compute(s, "sort", [f.layout, f.decals.layout])
+    f.decals.rows = DECAL_ROWS
+    if f.store.rows == 0 { f.renew_cells() } else {
+        // The tables of the lights go up again with it.
+        f.store.rows = 0
+        f.fill_store()
+    }
+}
+/// Makes the cluster texture as large as the lights' tables and the decals need by now.
+fn Frame.renew_cells(mut f: Frame) needs { rhi.Host } {
+    let old = f.cells
+    f.cells = rhi.texture(rhi.TextureDesc { w: CLUSTER_W, h: CLUSTER_H + f.store.rows + f.decals.rows, format: rhi.Format.RGBA32U, usage: rhi.TEX_BIND | rhi.TEX_STORAGE | rhi.TEX_COPY_DST })
+    rhi.destroy_group(f.cluster_group)
+    f.cluster_group = rhi.group(f.cluster_layout, [rhi.Bind.texture(0, f.cells)])
+    if f.decals.rows > 0 {
+        if f.decals.group.id != 0 { rhi.destroy_group(f.decals.group) }
+        f.decals.group = rhi.group(f.decals.layout, [rhi.Bind.texture(0, f.cells), rhi.Bind.buffer(1, f.decals.marks)])
+    }
+    if f.w != 0 { f.regroup() }
     rhi.destroy_texture(old)
 }
 /// Sorts them into the cells of the view, inside the compute pass that sorts the lights and with its group 0.

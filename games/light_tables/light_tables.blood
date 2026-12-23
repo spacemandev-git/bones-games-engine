@@ -1,0 +1,174 @@
+/// Fits linearly transformed cosines (Heitz, Dupuy, Hill and Neubelt 2016) to the highlight that `gfx` gives its point lamps: GGX with the
+/// cheap shadowing term of `bones_lamp`. For 32 steps of roughness and 32 of the square root of 1 - cos(view angle) it finds the
+/// matrix that turns a clamped cosine into that highlight, and how much light the highlight holds.
+///
+/// `tools/blood build light_tables.main -o build/light_tables && build/light_tables > engine/gfx/area_table.blood`
+namespace light_tables
+
+const SIDE: u64 = 32
+/// Samples along each axis of the two sets that a fit is judged by.
+const GRID: u64 = 24
+const PI: f64 = 3.141592653589793
+
+@derive(Copy) struct V { x: f64, y: f64, z: f64 }
+fn V.add(a: V, b: V) -> V { V { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+fn V.scale(a: V, s: f64) -> V { V { x: a.x * s, y: a.y * s, z: a.z * s } }
+fn V.dot(a: V, b: V) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
+fn V.unit(a: V) -> V { a.scale(1.0 / std.f64.max(a.dot(a).sqrt(), 1e-300)) }
+
+/// The highlight as seen from one side: view direction in the xz plane, squared roughness.
+@derive(Copy) struct Lobe { v: V, a: f64 }
+/// Light sent on towards the eye from direction `l`, times the cosine, for a surface that reflects everything; and the chance of `half`.
+fn Lobe.at(k: Lobe, l: V) -> (f64, f64) {
+    if l.z <= 0.0 { return (0.0, 0.0) }
+    let h = k.v.add(l).unit()
+    let a2 = k.a * k.a
+    let e = (h.z * a2 - h.z) * h.z + 1.0
+    let d = a2 / (PI * e * e)
+    let nv = std.f64.max(k.v.z, 1e-4)
+    let mixed = 2.0 * l.z * nv * (1.0 - k.a) + (l.z + nv) * k.a
+    (d * 0.5 / mixed * l.z, d * h.z / std.f64.max(4.0 * k.v.dot(h), 1e-9))
+}
+/// Direction `l` for two numbers in 0..1, spread as the facets of the surface are.
+fn Lobe.sample(k: Lobe, s: f64, t: f64) -> V {
+    let r = k.a * (s / (1.0 - s)).sqrt()
+    let n = 1.0 / (1.0 + r * r).sqrt()
+    let h = V { x: r * (2.0 * PI * t).cos() * n, y: r * (2.0 * PI * t).sin() * n, z: n }
+    h.scale(2.0 * k.v.dot(h)).add(k.v.scale(-1.0))
+}
+
+/// M = [x, y, z] * [[a, 0, b], [0, c, 0], [0, 0, 1]], columns x, y, z being the frame of the lobe's middle.
+@derive(Copy) struct Fit { a: f64 = 1.0, c: f64 = 1.0, b: f64 = 0.0, mid: V = V { x: 0.0, y: 0.0, z: 1.0 } }
+fn Fit.apply(f: Fit, q: V) -> V {
+    let u = f.a * q.x + f.b * q.z
+    let w = q.z
+    V { x: f.mid.z * u + f.mid.x * w, y: f.c * q.y, z: -f.mid.x * u + f.mid.z * w }
+}
+fn Fit.undo(f: Fit, l: V) -> V {
+    let u = f.mid.z * l.x - f.mid.x * l.z
+    let w = f.mid.x * l.x + f.mid.z * l.z
+    V { x: (u - f.b * w) / f.a, y: l.y / f.c, z: w }
+}
+/// The transformed cosine in direction `l`, which sums to 1 over all directions.
+fn Fit.at(f: Fit, l: V) -> f64 {
+    let q = f.undo(l)
+    let len2 = q.dot(q)
+    std.f64.max(q.z, 0.0) / (len2 * len2 * PI * (f.a * f.c).abs())
+}
+fn Fit.sample(f: Fit, s: f64, t: f64) -> V {
+    let r = s.sqrt()
+    f.apply(V { x: r * (2.0 * PI * t).cos(), y: r * (2.0 * PI * t).sin(), z: (1.0 - s).sqrt() }).unit()
+}
+/// How far the fit is from the lobe: the cubed difference, sampled by both.
+fn miss(k: Lobe, f: Fit, total: f64) -> f64 {
+    let sum = 0.0
+    for i in 0..GRID { for j in 0..GRID {
+        let (s, t) = ((i.to_f64() + 0.5) / GRID.to_f64(), (j.to_f64() + 0.5) / GRID.to_f64())
+        for l in [k.sample(s, t), f.sample(s, t)] {
+            let (value, chance) = k.at(l)
+            let q = f.at(l)
+            let d = (value / total - q).abs()
+            if chance + q > 0.0 { sum += d * d * d / (chance + q) }
+        }
+    } }
+    sum / (GRID * GRID).to_f64()
+}
+/// Downhill simplex (Nelder and Mead 1965) over a, c and b. A lobe seen from straight above is round: one number then.
+@derive(Copy) struct Corner { p: V, cost: f64 }
+fn fit_of(p: V, mid: V, round: bool) -> Fit {
+    let a = std.f64.max(p.x.abs(), 1e-5)
+    if round { Fit { a, c: a, b: 0.0, mid } } else { Fit { a, c: std.f64.max(p.y.abs(), 1e-5), b: p.z, mid } }
+}
+@derive(Copy) struct Job { k: Lobe, mid: V, total: f64, round: bool }
+fn Job.at(j: Job, p: V) -> Corner { Corner { p, cost: miss(j.k, fit_of(p, j.mid, j.round), j.total) } }
+fn improve(k: Lobe, start: Fit, total: f64, round: bool) -> Fit {
+    let j = Job { k, mid: start.mid, total, round }
+    let s = V { x: start.a, y: start.c, z: start.b }
+    let step = 0.05
+    let q: Vec<Corner> = [j.at(s), j.at(V { x: s.x * (1.0 + step) + 1e-4, ..s }), j.at(V { y: s.y * (1.0 + step) + 1e-4, ..s }), j.at(V { z: s.z + step * std.f64.max(s.x, 0.02), ..s })]
+    for _n in 0..90u32 {
+        q.sort_by(|a, b| if a.cost < b.cost { .Less } else if a.cost > b.cost { .Greater } else { .Equal })
+        if q[3].cost - q[0].cost < 1e-7 * q[0].cost { break }
+        let mid = q[0].p.add(q[1].p).add(q[2].p).scale(1.0 / 3.0)
+        let away = mid.add(q[3].p.scale(-1.0))
+        let one = j.at(mid.add(away))
+        if one.cost < q[0].cost {
+            let two = j.at(mid.add(away.scale(2.0)))
+            q[3] = if two.cost < one.cost { two } else { one }
+        } else if one.cost < q[2].cost { q[3] = one } else {
+            let half = j.at(mid.add(away.scale(if one.cost < q[3].cost { 0.5 } else { -0.5 })))
+            if half.cost < std.f64.min(one.cost, q[3].cost) { q[3] = half } else { for i in 1..4u64 { q[i] = j.at(q[0].p.add(q[i].p).scale(0.5)) } }
+        }
+    }
+    let best = q[0]
+    for c in q { if c.cost < best.cost { best = c } }
+    fit_of(best.p, start.mid, round)
+}
+
+/// Light the highlight sends on in all, the same weighed by Schlick's (1 - v.h)^5, and the middle of the lobe.
+fn whole(k: Lobe) -> (f64, f64, V) {
+    let n: u64 = 128
+    let sum: (f64, f64) = (0.0, 0.0)
+    let mid = V { x: 0.0, y: 0.0, z: 0.0 }
+    for i in 0..n { for j in 0..n {
+        let l = k.sample((i.to_f64() + 0.5) / n.to_f64(), (j.to_f64() + 0.5) / n.to_f64())
+        let (value, chance) = k.at(l)
+        if chance <= 0.0 { continue }
+        let w = value / chance / (n * n).to_f64()
+        let b = 1.0 - k.v.dot(k.v.add(l).unit())
+        sum = (sum.0 + w, sum.1 + w * b * b * b * b * b)
+        mid = mid.add(l.scale(w))
+    } }
+    (sum.0, sum.1, V { x: mid.x, y: 0.0, z: mid.z }.unit())
+}
+
+fn hex4(x: f64) -> str {
+    let bits = x.to_f32().to_f16().to_bits().to_u32()
+    let digits = "0123456789abcdef"
+    let out = ""
+    for i in 0..4u32 {
+        let d = ((bits >> (12 - i * 4)) & 15).to_u64()
+        out.push(digits[d..d + 1])
+    }
+    out
+}
+
+pub fn main() needs { std.sys.Host } {
+    let rows: Vec<str> = Vec.filled(SIDE, "")
+    let before: Vec<Fit> = Vec.filled(SIDE, Fit {})
+    let worst = 0.0
+    for r in 0..SIDE {
+        // From rough to smooth, so that every fit starts from a wider one.
+        let i = SIDE - 1 - r
+        let rough = std.f64.max(i.to_f64() / (SIDE - 1).to_f64(), 0.045)
+        let line = ""
+        let last = Fit {}
+        for t in 0..SIDE {
+            let x = t.to_f64() / (SIDE - 1).to_f64()
+            let c = std.f64.max(1.0 - x * x, 0.002)
+            let k = Lobe { v: V { x: (1.0 - c * c).sqrt(), y: 0.0, z: c }, a: rough * rough }
+            let (total, edge, mid) = whole(k)
+            let f = if t == 0 { Fit { mid: V { x: 0.0, y: 0.0, z: 1.0 }, ..before[0] } } else { Fit { mid, ..last } }
+            if t == 0 && r > 0 { f.a = before[0].a * 0.95 }
+            let one = improve(k, f, total, t == 0)
+            if t > 0 && r > 0 {
+                let two = improve(k, Fit { mid, ..before[t] }, total, false)
+                if miss(k, two, total) < miss(k, one, total) { one = two }
+            }
+            last = one
+            before[t] = one
+            worst = std.f64.max(worst, miss(k, one, total))
+            // The inverse of M, over its middle number: only the direction of what it gives matters.
+            let (ax, az) = (one.mid.z, one.mid.x)
+            let m = [ax / one.a - one.b * az / one.a, 0.0 - az / one.a - one.b * ax / one.a, az, ax]
+            for v in [m[0] * one.c, m[1] * one.c, m[2] * one.c, m[3] * one.c, total, edge] { line = "${line}${hex4(v)}" }
+        }
+        rows[i] = line
+    }
+    let quotes = "\"\"\""
+    let out = "namespace gfx\n\n/// Written by `games/light_tables`. A line for every step of roughness, in it 32 steps of sqrt(1 - n.v), each six half floats: the inverse\n/// matrix [x x + y z, y, z x + w z], the highlight's whole light, and its share by (1 - v.h)^5.\nconst AREA_TABLE: str = ${quotes}\n"
+    for l in rows { out = "${out}${l}\n" }
+    out = "${out}${quotes}\n"
+    let _ = try { std.sys.Stdio.write_out(std.bytes.of_str(out))? } catch { std.sys.IoError { .. } => () }
+    std.sys.Stdio.eprintln("worst miss ${worst.to_f32()}")
+}
