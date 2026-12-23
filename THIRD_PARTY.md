@@ -17,6 +17,7 @@ holds some of them, so `tools/pack.sh` puts this file and the licences beside ev
 | `webgpu.h` | comes with wgpu-native; read when a native game is built, not in this repository | BSD-3-Clause, by the WebGPU-Native developers |
 | SDL 3.4.14 | fetched and built by `tools/fetch-native.sh`, linked into native games | zlib, below |
 | What the numbers in DragonBones files mean (easing, order, weights), in part as the DragonBones runtime understands them; the reader is written anew | `engine/puppet/dragonbones.blood`; only in games that call it | MIT, below |
+| The four sample messages of RFC 5769 | `engine/rtc/stun_tests.blood` only; never in a game | code from an RFC, Simplified BSD |
 | Test vector of Noise_NK_25519_ChaChaPoly_SHA256 from the cacophony library | `engine/net/seal_tests.blood` only; never in a game | public domain (Unlicense) |
 | playwright-core 1.60.0 | development only, from npm; never in a game | Apache-2.0 |
 

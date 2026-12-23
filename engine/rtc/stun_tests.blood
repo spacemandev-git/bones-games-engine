@@ -1,0 +1,144 @@
+namespace rtc
+
+/// Hexadecimal digits, with anything between them.
+fn hex(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let (half, have) = (0u8, false)
+    for c in std.bytes.of_str(text) {
+        let v = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else { continue }
+        if have { out.push(half << 4 | v) }
+        half = v
+        have = !have
+    }
+    out
+}
+const PASSWORD: str = "VOkJxbRl1RmTxUk/WvJxBt"
+/// The samples of RFC 5769, sections 2.1 to 2.4.
+fn sample(k: u64) -> Vec<u8> {
+    hex([
+        """
+        00010058 2112a442 b7e7a701bc34d686fa87dfae
+        80220010 5354554e207465737420636c69656e74
+        00240004 6e0001ff
+        80290008 932ff9b151263b36
+        00060009 6576746a3a68367659202020
+        00080014 9aeaa70cbfd8cb56781ef2b5b2d3f249c1b571a2
+        80280004 e57a3bcf
+        """
+        """
+        0101003c 2112a442 b7e7a701bc34d686fa87dfae
+        8022000b 7465737420766563746f7220
+        00200008 0001a147e112a643
+        00080014 2b91f599fd9e90c38c7489f92af9ba53f06be7d7
+        80280004 c07d4c96
+        """
+        """
+        01010048 2112a442 b7e7a701bc34d686fa87dfae
+        8022000b 7465737420766563746f7220
+        00200014 0002a1470113a9faa5d3f179bc25f4b5bed2b9d9
+        00080014 a382954e4be67bf11784c97c8292c275bfe3ed41
+        80280004 c8fb0b4c
+        """
+        """
+        00010060 2112a442 78ad3433c6ad72c029da412e
+        00060012 e3839ee38388e383aae38383e382afe382b90000
+        0015001c 662f2f3439396b39353464364f4c33346f4c39465354767936347341
+        0014000b 6578616d706c652e6f726700
+        00080014 f67024656dd64a3e02b8e0712e85c9a28ca89666
+        """
+    ][k])
+}
+test "the samples of RFC 5769 are read and found genuine" {
+    let (p, key) = (sample(0), std.bytes.of_str(PASSWORD))
+    let .Some(s) = Stun.read(p) else { assert false }
+    assert s.kind == ASK && s.marked && !s.strange && !s.use && s.leads == .Some(false) && s.genuine(p, key)
+    assert p[s.user..s.user_end].eq(std.bytes.of_str("evtj:h6vY")) && !s.genuine(p, b"VOkJxbRl1RmTxUk/WvJxBu")
+    let q = sample(1)
+    let .Some(a) = Stun.read(q) else { assert false }
+    assert a.kind == YES && a.marked && a.genuine(q, key) && a.mapped == .Some(Address { ip: 0xc0000201, port: 32853 })
+    assert stun_address(q, a.id) == .Some(Address { ip: 0xc0000201, port: 32853 }) && stun_address(q, [0u8; 12]) is .None
+    // An address of IPv6 is no fault, but nothing that can be used.
+    let r = sample(2)
+    let .Some(b) = Stun.read(r) else { assert false }
+    assert b.genuine(r, key) && b.mapped is .None
+    // Here the key is MD5(name ":" realm ":" password), and two attributes are not known.
+    let t = sample(3)
+    let .Some(c) = Stun.read(t) else { assert false }
+    let long = std.crypto.md5(std.bytes.of_str("\u{30DE}\u{30C8}\u{30EA}\u{30C3}\u{30AF}\u{30B9}:example.org:TheMatrIX"))
+    assert c.genuine(t, long) && c.strange && !c.marked
+}
+test "writing gives the bytes of RFC 5769" {
+    // The samples pad with spaces and with zeros in different places, so only the answer without SOFTWARE can be compared: against itself.
+    let id: [u8; 12] = [1u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    let b = begin(ASK, id, 100)
+    put(mut b, USERNAME, b"evtj:h6vY")
+    put(mut b, USE, b"")
+    put(mut b, CONTROLLING, b"\x01\x02\x03\x04\x05\x06\x07\x08")
+    put_seal(mut b, std.bytes.of_str(PASSWORD))
+    put_mark(mut b)
+    let .Some(s) = Stun.read(b) else { assert false }
+    assert s.marked && s.use && s.leads == .Some(true) && s.id == id && s.genuine(b, std.bytes.of_str(PASSWORD))
+    // The first sample, written again attribute by attribute with its own padding, has the same seal and checksum.
+    let p = sample(0)
+    let w = p.slice(0, 76)
+    w.put_u16_be(2, 56)
+    put_seal(mut w, std.bytes.of_str(PASSWORD))
+    put_mark(mut w)
+    assert w == p
+}
+test "a STUN server says where it was asked from" {
+    let id: [u8; 12] = [9u8; 12]
+    let q = stun_ask(id)
+    let .Some(a) = stun_answer(q, 0x7f000001, 50000) else { assert false }
+    assert q.len() == 20 && a.len() == 32 && stun_address(a, id) == .Some(Address { ip: 0x7f000001, port: 50000 })
+    // It answers no answers, or two servers would talk for ever; and no questions of ICE.
+    assert stun_answer(a, 1, 1) is .None && stun_answer(sample(0), 1, 1) is .None && stun_answer(b"", 1, 1) is .None
+    put_mark(mut q)
+    let .Some(b) = stun_answer(q, 0xffffffff, 65535) else { assert false }
+    assert b.len() == 40 && stun_address(b, id) == .Some(Address { ip: 0xffffffff, port: 65535 }) && Address { ip: 0xc0a80105, port: 80 }.text() == "192.168.1.5:80"
+}
+/// Chance for tests (splitmix64).
+@derive(Copy) struct Dice { s: u64 }
+@overflow(wrap) fn Dice.next(mut d: Dice) -> u64 {
+    d.s += 0x9e3779b97f4a7c15
+    let z = d.s
+    z = (z ^ z >> 30) * 0xbf58476d1ce4e5b9
+    z = (z ^ z >> 27) * 0x94d049bb133111eb
+    z ^ z >> 31
+}
+fn Dice.below(mut d: Dice, n: u64) -> u64 { if n == 0 { 0 } else { d.next() % n } }
+/// `b` with some bytes changed, left out, put in or cut off.
+fn Dice.spoil(mut d: Dice, b: [u8]) -> Vec<u8> {
+    let v = b.to_vec()
+    for _ in 0..1 + d.below(4) {
+        if v.is_empty() { break }
+        let at = d.below(if d.below(2) == 0 { std.num.min(v.len(), 32) } else { v.len() })
+        let what = d.below(5)
+        if what == 0 { v[at] = d.below(256).to_u8() } else if what == 1 { v.truncate(at) } else if what == 2 { v[at] = [0u8, 1, 3, 4, 127, 128, 254, 255][d.below(8)] } else if what == 3 { v[at] = v[at] ^ [1u8, 2, 4, 8, 16, 32, 64, 128][d.below(8)] } else { for _ in 0..1 + d.below(8) { v.push(d.below(256).to_u8()) } }
+    }
+    v
+}
+test "broken STUN is refused or read, and never taken for genuine" (seed: u64) {
+    let d = Dice { s: seed }
+    let forged = 0u64
+    for k in 0..400u64 {
+        let good = sample(k % 4)
+        let b = d.spoil(good)
+        if Stun.read(b) is .Some(s) {
+            // Only the padding of the last sample, which has no checksum, and what is behind a seal may differ.
+            if s.genuine(b, std.bytes.of_str(PASSWORD)) && !b[0..s.sealed].eq(good[0..s.sealed]) { forged += 1 }
+        }
+        let _ = stun_answer(b, 1, 2)
+        let _ = stun_address(b, [7u8; 12])
+        // The same with a right checksum, so that the inside is reached.
+        if b.len() >= 24 && b.len() < 60000 {
+            let c = b.slice(0, b.len() / 4 * 4 - 4)
+            if c.len() >= HEAD {
+                put_mark(mut c)
+                let _ = Stun.read(c)
+                let _ = stun_answer(c, 1, 2)
+            }
+        }
+    }
+    assert forged == 0
+}
