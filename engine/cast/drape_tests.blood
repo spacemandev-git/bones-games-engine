@@ -1,0 +1,192 @@
+/// Nothing may come through cloth: skins cloaks, skirts and what is under them on the CPU and measures how deep they cross.
+namespace cast
+
+/// Skinned places of one mesh.
+fn skinned(m: geo.Mesh, skin: [math.Mat4]) -> Vec<math.Vec3> {
+    let out: Vec<math.Vec3> = []
+    for i in 0..m.vertex_count() {
+        let p = m.at(i)
+        let q = math.Vec3.ZERO
+        for k in 0..4u64 {
+            let w = m.weights[i * 4 + k]
+            if w > 0.0 { q = q.add(skin[m.joints[i * 4 + k].to_u64()].transform_point3(p).scale(w)) }
+        }
+        out.push(q)
+    }
+    out
+}
+fn near_triangle(p: math.Vec3, a: math.Vec3, b: math.Vec3, c: math.Vec3) -> f32 {
+    let (ab, ac, ap) = (b.sub(a), c.sub(a), p.sub(a))
+    let (d1, d2) = (ab.dot(ap), ac.dot(ap))
+    if d1 <= 0.0 && d2 <= 0.0 { return ap.length() }
+    let bp = p.sub(b)
+    let (d3, d4) = (ab.dot(bp), ac.dot(bp))
+    if d3 >= 0.0 && d4 <= d3 { return bp.length() }
+    let vc = d1 * d4 - d3 * d2
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 { return ap.sub(ab.scale(d1 / (d1 - d3))).length() }
+    let cp = p.sub(c)
+    let (d5, d6) = (ab.dot(cp), ac.dot(cp))
+    if d6 >= 0.0 && d5 <= d6 { return cp.length() }
+    let vb = d5 * d2 - d1 * d6
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 { return ap.sub(ac.scale(d2 / (d2 - d6))).length() }
+    let va = d3 * d6 - d5 * d4
+    if va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0 { return bp.sub(c.sub(b).scale((d4 - d3) / (d4 - d3 + d5 - d6))).length() }
+    ap.dot(ab.cross(ac).normalize_or_zero()).abs()
+}
+const CELL: f32 = 0.03
+const SIDE: i32 = 160
+/// The surfaces that belong under one cloth, and the points of that cloth that are looked at.
+struct Check { cloth: str, under: Vec<(u64, Piece, str)> = [], mesh: u64, points: Vec<[u32; 3]> = [], tucked: Vec<Vec<u32>> = [] }
+fn cell(x: f32) -> i32 { ((x + CELL * SIDE.to_f32() * 0.5) / CELL).clamp(0.0, SIDE.to_f32() - 1.0).to_i32() }
+/// Which of the closed surfaces hold each point.
+fn held(k: Check, at: [Vec<math.Vec3>], c: Cast, level: u64, points: [math.Vec3]) -> Vec<Vec<u32>> {
+    let cells: Vec<Vec<(u32, u32)>> = Vec.filled((SIDE * SIDE).to_u64(), [])
+    for s in 0..k.under.len() {
+        let (m, p, _) = k.under[s]
+        let idx = c.models[level].meshes[m].idx
+        let t = p.first
+        while t < p.first + p.count {
+            let (a, b, d) = (at[m][idx[t.to_u64()].to_u64()], at[m][idx[t.to_u64() + 1].to_u64()], at[m][idx[t.to_u64() + 2].to_u64()])
+            let (lo, hi) = (a.min(b).min(d), a.max(b).max(d))
+            for y in cell(lo.y - 1.0)..=cell(hi.y - 1.0) { for z in cell(lo.z)..=cell(hi.z) { cells[(y * SIDE + z).to_u64()].push((s.to_u32(), t)) } }
+            t += 3
+        }
+    }
+    let out: Vec<Vec<u32>> = []
+    let wind: Vec<i32> = Vec.filled(k.under.len(), 0i32)
+    for p in points {
+        for w in mut wind { w = 0 }
+        for q in cells[(cell(p.y - 1.0) * SIDE + cell(p.z)).to_u64()] {
+            let m = k.under[q.0.to_u64()].0
+            let idx = c.models[level].meshes[m].idx
+            let t = q.1.to_u64()
+            let (a, b, d) = (at[m][idx[t].to_u64()], at[m][idx[t + 1].to_u64()], at[m][idx[t + 2].to_u64()])
+            // A ray along +x: areas in the y-z plane.
+            let (u, v, w) = ((b.y - p.y) * (d.z - p.z) - (b.z - p.z) * (d.y - p.y), (d.y - p.y) * (a.z - p.z) - (d.z - p.z) * (a.y - p.y), (a.y - p.y) * (b.z - p.z) - (a.z - p.z) * (b.y - p.y))
+            let up = u >= 0.0 && v >= 0.0 && w >= 0.0
+            if !up && !(u < 0.0 && v < 0.0 && w < 0.0) { continue }
+            let sum = u + v + w
+            if sum == 0.0 || (a.x * u + b.x * v + d.x * w) / sum <= p.x { continue }
+            wind[q.0.to_u64()] += if up { 1 } else { -1 }
+        }
+        out.push([i.to_u32() for i in 0..wind.len() if wind[i] != 0])
+    }
+    out
+}
+fn middle_of(at: [math.Vec3], t: [u32; 3]) -> math.Vec3 { at[t[0].to_u64()].add(at[t[1].to_u64()]).add(at[t[2].to_u64()]).scale(1.0 / 3.0) }
+fn one_of(n: str, all: str) -> bool {
+    for w in all.split(" ") { if w == n { return true } }
+    false
+}
+/// Cloaks over everything but head, hood and pack; skirts over legs.
+fn checks(c: Cast, level: u64) -> Vec<Check> {
+    let out: Vec<Check> = []
+    let last: i32 = -1
+    for p in c.pieces[level] {
+        let name = c.parts[p.line.to_u64()].clone()
+        let first = p.line.to_i32() != last
+        last = p.line.to_i32()
+        let skirt = first && (name == "tunic" || name == "robe" || name == "coat" || name == "vest")
+        if name != "cloak" && !skirt { continue }
+        let g = mesh_of(c, level, p.mat)
+        let k = Check { cloth: name.clone(), mesh: g }
+        for o in c.pieces[level] {
+            let n = c.parts[o.line.to_u64()]
+            let on = if skirt { one_of(n, "trousers boots legs feet") } else { !one_of(n, "cloak face hair braids hat helmet fur cowl scarf pack ears horns lantern") }
+            if on { k.under.push((mesh_of(c, level, o.mat), o, n.clone())) }
+        }
+        let m = c.models[level].meshes[g]
+        // Only the outer face, the first half of a sheet's corners; of skirts only what hangs below the hips.
+        let (lo, hi) = (4294967295u32, 0u32)
+        for t in p.first..p.first + p.count {
+            lo = std.num.min(lo, m.idx[t.to_u64()])
+            hi = std.num.max(hi, m.idx[t.to_u64()])
+        }
+        let hips = c.rig.world[c.rig.of(anim.HIPS).to_u64()].p.y
+        let t = p.first.to_u64()
+        while t < (p.first + p.count).to_u64() {
+            let tri = [m.idx[t], m.idx[t + 1], m.idx[t + 2]]
+            t += 3
+            if tri[0] > (lo + hi) / 2 || tri[1] > (lo + hi) / 2 || tri[2] > (lo + hi) / 2 { continue }
+            if skirt && (m.at(tri[0].to_u64()).y + m.at(tri[1].to_u64()).y + m.at(tri[2].to_u64()).y) / 3.0 > hips * 0.97 { continue }
+            k.points.push(tri)
+        }
+        // What is tucked in on purpose is so at rest too.
+        let at: Vec<Vec<math.Vec3>> = [[q.at(i) for i in 0..q.vertex_count()] for q in c.models[level].meshes]
+        k.tucked = held(k, at, c, level, [middle_of(at[g], q) for q in k.points])
+        out.push(move k)
+    }
+    out
+}
+/// The deepest crossing of a cloth: metres, what came through, where, and how many points of the cloth are inside.
+struct Worst { deep: f32 = 0.0, by: str = "", at: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, during: str = "", many: u32 = 0 }
+fn look_through(a: Actor, k: Check, level: u64, during: str, mut w: Worst) {
+    let c = a.cast
+    let at: Vec<Vec<math.Vec3>> = [skinned(m, a.skin) for m in c.models[level].meshes]
+    let points = [middle_of(at[k.mesh], q) for q in k.points]
+    let now = held(k, at, c, level, points)
+    let many: u32 = 0
+    for i in 0..points.len() {
+        let any = false
+        for s in now[i] {
+            if k.tucked[i].contains(s) { continue }
+            any = true
+            let (m, p, name) = k.under[s.to_u64()]
+            let idx = c.models[level].meshes[m].idx
+            let near: f32 = 9.0
+            let t = p.first.to_u64()
+            while t < (p.first + p.count).to_u64() {
+                near = std.f32.min(near, near_triangle(points[i], at[m][idx[t].to_u64()], at[m][idx[t + 1].to_u64()], at[m][idx[t + 2].to_u64()]))
+                t += 3
+            }
+            if near > w.deep {
+                w.deep = near
+                w.by = name.clone()
+                w.at = points[i]
+                w.during = during.clone()
+            }
+        }
+        if any { many += 1 }
+    }
+    w.many = std.num.max(w.many, many)
+}
+/// Moves that put a character's limbs under its clothes to the test: name, speed, how it turns.
+const WAYS: [(str, f32, f32); 6] = [("idle", 0.0, 0.0), ("walk", 1.4, 0.0), ("run", 4.2, 0.0), ("sprint", 7.0, 0.0), ("walk and turn", 1.4, 2.6), ("run and turn", 4.2, 3.2)]
+fn go_through(name: str, level: u64, every: u32) -> Vec<(str, Vec<Worst>)> fails { Bad } {
+    let c = make(name, Options {})?
+    let ks = checks(c, level)
+    let all: Vec<(str, Vec<Worst>)> = [(k.cloth.clone(), []) for k in ks]
+    for way in WAYS {
+        let a = Actor.on(c, [])
+        let w: Vec<Worst> = [Worst {} for _k in ks]
+        for i in 0..200u32 {
+            // Two seconds one way, then sharply the other.
+            let turn = if i < 110 { way.2 } else { -way.2 }
+            a.tick(Act { go: anim.Move { forward: way.1, turn } }, 1.0 / 60.0) { _x, _z => 0.0 }
+            if i >= 40 && i % every == 0 { for q in 0..ks.len() { look_through(a, ks[q], level, way.0, mut w[q]) } }
+        }
+        for q in 0..ks.len() { all[q].1.push(w[q].clone()) }
+    }
+    for mv in anim.move_names() {
+        let a = Actor.on(c, [])
+        let w: Vec<Worst> = [Worst {} for _k in ks]
+        for _i in 0..30u32 { a.tick(Act {}, 1.0 / 60.0) { _x, _z => 0.0 } }
+        a.play(mv, false)?
+        for i in 0..110u32 {
+            a.tick(Act {}, 1.0 / 60.0) { _x, _z => 0.0 }
+            if i % every == 0 { for q in 0..ks.len() { look_through(a, ks[q], level, mv, mut w[q]) } }
+        }
+        for q in 0..ks.len() { all[q].1.push(w[q].clone()) }
+    }
+    all
+}
+fn report(name: str) fails { Bad } {
+    for r in go_through(name, 1, 6)? { for w in r.1 { dbg("${name} ${r.0} | ${w.during} | ${(w.deep * 1000.0).round()} mm | ${w.by} | ${w.many} points | ${w.at.x} ${w.at.y} ${w.at.z}") } }
+}
+test "report ranger" { report("ranger")? }
+test "report knight" { report("knight")? }
+test "report witch" { report("witch")? }
+test "report keeper" { report("keeper")? }
+test "report explorer" { report("explorer")? }
+test "report fox" { report("fox")? }
+test "report giant" { report("giant")? }
