@@ -45,7 +45,7 @@ Two published interfaces are followed where they apply: **WebDataset** (files of
 - `action` in frame `k` is what was done *from* frame `k` *to* frame `k+1`: the input of the ticks `t+1 ..= t+every`. Its first effect is seen in frame `k+1`, never in `k`.
   `reward` is what that action earned. The last frame has `"action": null`. *needed*
 - A key tapped between two frames must not be lost: `action.vector` holds the share of the ticks a key was down (0..1), the sum of mouse travel, the mean of a stick. The input of every
-  single tick stands in `E000123.actions.npy` (`float32`, ticks x width), which with seed and variant is also the recipe. *needed*
+  single tick stands in `E000123.actions.npy` (`float32`, ticks x width, row 0 is tick 0 of the episode, so frame `k` begins at row `first + k*every`). The recipe in `episodes.jsonl` holds the events themselves. *needed*
 
 **One episode is one shot.** No cut, teleport, respawn, menu, loading picture or change of camera mode inside.
 - `kit` starts a new round by itself when a tool plays (`Kit.over`), games put a fallen player back: both end the episode. A game says so with `done(why)`; a jump it does not
@@ -104,12 +104,26 @@ means nothing happens.
 
 ## Agreement
 ```blood
-// episode: used inside the game, by `agent` and `app` themselves; games need not call it
+// episode: used inside the game by `agent`; games need not call it
 pub struct Layers { rgb, depth, ids, classes, normals, flow: bool }
 pub struct Shot { w, h, tick, rgb: Vec<u8>, depth: Vec<f32>, ids: Vec<u32>, classes: Vec<u8>, normals: Vec<i8>, flow: Vec<f32>, camera: CameraPose }
-// gfx/labels: Frame.labels(mut f, layers, w, h) before `begin`; Frame.take_labels(mut f) -> Option<Shot> some frames later, in order, none lost
-// agent link verbs: `episode seed variant`, `act …`, `watch layers w h every`, `hash`
+// episode, for tools: tar_add, tar_end, tar_body (join archives), npy, wav, png, bytes_f32, mix, mix_text, hex
+// gfx/labels: const LABELS: Layers (what it can make); Frame.labels(mut f, layers, w, h) before `begin`; Frame.take_labels(mut f) -> Option<Shot>, in order, none lost.
+//   A stand-in that makes nothing stands there now; `rgb` is read from the screen by `agent` itself.
+// agent, optional for games: variant(normal), seed("loot", normal), vary("sun", normal), reward(name, value), done(why), class(name, class)
+// agent, for whoever draws: alpha(a) (1 in an episode), bare() (no interface wanted), label(mut frame) just before Frame.begin. `kit` calls all three.
 ```
+
+### The link, line by line (`ID VERB …`, answered by one JSON line)
+- `episode SEED VARIANT [name=number …]`: starts an episode at tick 0. `{"ok":true,"again":true}`: the game is back at its start, send the same line once more.
+  Then the full state with `hash`, `seed`, `variant`, `varied` (what somebody really asked for), `layers` (what this version can record) and `space` (the action space).
+  `{"ok":false,"fresh":true}`: only a new process can play this; put the same line in `BONES_EPISODE` too, for games that use their seed while they start.
+- `act N [kind:code:x:y[@TICK] …]`: input, at that tick of these `N`, then `N` ticks. Answers the state, `hash`, `reward` (sums since the last answer), and `done` (with `cut`) once the episode is over: it stops in that very tick.
+- `watch LAYERS WxH EVERY PATH`: from now on a picture every `EVERY` ticks, the first of this very moment. The game writes `PATH.tar` itself. With `-` for PATH pictures come over the link:
+  a JSON line without `id`, with `bytes`, then that many bytes and a line break; an `act` answers after its last picture. Besides the layers there are the words `hud`, `sound` and `none`.
+- `watch off`: writes the file, then answers `frames`, `first` (tick of frame 0), `every`, `bytes`. `step 24 all` before `watch` lets light and exposure settle.
+- `hash`: covers every value, note, goal, marker, cue and the player after every tick since the start, so one hash speaks for all ticks before it. Not the picture.
+- `save K`, `load K` (from 1; 0 is the start): branches, in games that call `agent.rewind`.
 
 ## Rules
 - Everything in Blood, no new C, no foreign library; new tools are Blood programs (`tools/bones` only starts them). One exception, to be kept tiny: an example of

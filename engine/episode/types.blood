@@ -1,0 +1,92 @@
+/// Episodes: training data out of a running game. `agent` records them inside the game; `tools/record` runs many games.
+namespace episode
+
+/// Which pictures of a moment are wanted.
+@derive(Copy, Eq) pub struct Layers { pub rgb: bool = false, pub depth: bool = false, pub ids: bool = false, pub classes: bool = false, pub normals: bool = false, pub flow: bool = false }
+
+/// `rgb,depth,ids`. `.None` when a word is unknown. `none` stands for no picture at all: only the state is kept.
+pub fn Layers.parse(text: str) -> Option<Layers> {
+    let l = Layers {}
+    for w in text.split(",") {
+        match w {
+            "rgb" => l.rgb = true
+            "depth" => l.depth = true
+            "ids" => l.ids = true
+            "classes" => l.classes = true
+            "normals" => l.normals = true
+            "flow" => l.flow = true
+            "none" => {}
+            _ => return .None
+        }
+    }
+    .Some(l)
+}
+pub fn Layers.names(l: Layers) -> Vec<str> { [p.0.clone() for p in [("rgb", l.rgb), ("depth", l.depth), ("ids", l.ids), ("classes", l.classes), ("normals", l.normals), ("flow", l.flow)] if p.1] }
+/// Layers of `l` that `have` lacks.
+pub fn Layers.without(l: Layers, have: Layers) -> Layers {
+    Layers { rgb: l.rgb && !have.rgb, depth: l.depth && !have.depth, ids: l.ids && !have.ids, classes: l.classes && !have.classes, normals: l.normals && !have.normals, flow: l.flow && !have.flow }
+}
+
+/// Where a picture was taken from. The camera looks along its own -Z, Y is up; `lens` is the projection: infinite, reverse depth.
+@derive(Copy) pub struct CameraPose {
+    pub pos: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub rot: math.Quat = math.Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+    pub lens: math.Mat4 = math.Mat4.IDENTITY
+    /// Vertical field of view in radians, and the near plane in metres.
+    pub fov: f32 = 0.0
+    pub near: f32 = 0.0
+}
+pub fn CameraPose.looking(eye: math.Vec3, target: math.Vec3, up: math.Vec3, fov: f32, near: f32, aspect: f32) -> CameraPose {
+    let back = eye.sub(target).normalize_or_zero()
+    let right = up.cross(back).normalize_or_zero()
+    CameraPose { pos: eye, rot: rotation(right, back.cross(right), back), lens: math.Mat4.perspective_infinite_reverse_rh(fov, aspect, near), fov, near }
+}
+/// The rotation that turns the axes of the world into these three.
+fn rotation(x: math.Vec3, y: math.Vec3, z: math.Vec3) -> math.Quat {
+    let t = x.x + y.y + z.z
+    let q = if t > 0.0 {
+        math.Quat { w: 1.0 + t, x: y.z - z.y, y: z.x - x.z, z: x.y - y.x }
+    } else if x.x > y.y && x.x > z.z {
+        math.Quat { w: y.z - z.y, x: 1.0 + x.x - y.y - z.z, y: y.x + x.y, z: z.x + x.z }
+    } else if y.y > z.z {
+        math.Quat { w: z.x - x.z, x: y.x + x.y, y: 1.0 + y.y - x.x - z.z, z: z.y + y.z }
+    } else {
+        math.Quat { w: x.y - y.x, x: z.x + x.z, y: z.y + y.z, z: 1.0 + z.z - x.x - y.y }
+    }
+    let n = (q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w).sqrt()
+    if n <= 0.0 { return math.Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 } }
+    math.Quat { x: q.x / n, y: q.y / n, z: q.z / n, w: q.w / n }
+}
+
+/// The pictures of one moment, row by row from the top. A layer nobody asked for is empty.
+pub struct Shot {
+    pub w: u32
+    pub h: u32
+    /// Ticks since the episode began.
+    pub tick: u64 = 0
+    /// Three bytes a pixel, as on the screen.
+    pub rgb: Vec<u8> = []
+    /// Metres along the view, infinite for the sky.
+    pub depth: Vec<f32> = []
+    pub ids: Vec<u32> = []
+    pub classes: Vec<u8> = []
+    /// Three numbers a pixel, 127 for 1, in the axes of the world.
+    pub normals: Vec<i8> = []
+    /// Two numbers a pixel: where it was in the picture before, in pixels from here; not a number where it was hidden.
+    pub flow: Vec<f32> = []
+    pub camera: CameraPose = CameraPose {}
+}
+
+test "layers are named and read back" {
+    let l = Layers.parse("rgb,flow") ?? Layers {}
+    assert l.rgb && l.flow && !l.depth && std.text.join(l.names(), ",") == "rgb,flow"
+    assert Layers.parse("rgb,smell") is .None
+    assert l.without(Layers { rgb: true }) == Layers { flow: true }
+}
+test "a pose turns the camera's own axes to where it looks" {
+    for to in [math.Vec3.new(0.0, 0.0, -5.0), math.Vec3.new(3.0, 1.0, 2.0), math.Vec3.new(-4.0, -2.0, 0.5), math.Vec3.new(0.1, 0.0, 9.0)] {
+        let p = CameraPose.looking(math.Vec3.ZERO, to, math.Vec3.Y, 0.9, 0.1, 1.0)
+        assert p.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0)).distance(to.normalize_or_zero()) < 0.0001
+        assert p.rot.mul_vec3(math.Vec3.Y).y > 0.0
+    }
+}
