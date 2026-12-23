@@ -10,11 +10,12 @@ namespace cast
 
 @derive(Copy, Eq) pub enum Kind { Crawler, Fledgling, Spirit, Plant, Brute }
 /// Ready recipes. The first line says what kind of body it is.
-const CREATURES: [(str, str); 3] = [("thornback", THORNBACK), ("grumm", GRUMM), ("palemaw", PALEMAW)]
+const CREATURES: [(str, str); 4] = [("thornback", THORNBACK), ("gustling", GUSTLING), ("grumm", GRUMM), ("palemaw", PALEMAW)]
 pub fn creature_names() -> Vec<str> { [c.0.clone() for c in CREATURES] }
 
 /// Knobs every body has: `up`, `fore`, `side` move the trunk, in heights of the creature; `pitch` (nose up), `yaw` (to the left)
-/// and `roll` (to the right) turn it, degrees; `turn` and `go` turn and move the whole creature over the ground, degrees and heights.
+/// and `roll` (to the right) turn it, degrees; `turn` and `go` turn and move the whole creature over the ground, degrees and
+/// heights. Where those two have brought it, it stays when the move ends, so give them no way back: end such a move without `rest`.
 pub const COMMON: [str; 8] = ["up", "fore", "side", "pitch", "yaw", "roll", "turn", "go"]
 pub const UP: u64 = 0
 pub const FORE: u64 = 1
@@ -111,15 +112,16 @@ pub fn creature_recipe(name: str) -> str fails { Bad } {
     for c in CREATURES { if c.0 == name { return c.1.clone() } }
     fail Bad { why: "no creature called \"${name}\"; there are ${std.text.join(creature_names(), ", ")}" }
 }
-/// The same from a recipe of your own. Its first line names the kind: `crawler`.
+/// The same from a recipe of your own. Its first line names the kind: `crawler` or `fledgling`.
 pub fn creature_from(name: str, text: str, o: Options) -> Creature fails { Bad } {
     let s = Sheet.read(name, text, o)?
     if s.lines.len() == 0 { fail Bad { why: "the recipe of ${name} is empty" } }
     let kind = s.lines[0].part.clone()
     if kind == "crawler" { return crawler(s)? }
+    if kind == "fledgling" { return fledgling(s)? }
     if kind == "brute" { return brute(s)? }
     if kind == "plant" { return plant(s)? }
-    fail Bad { why: "${name}: no kind of body called \"${kind}\"; kinds are crawler, brute, plant" }
+    fail Bad { why: "${name}: no kind of body called \"${kind}\"; kinds are crawler, fledgling, brute, plant" }
 }
 pub fn Creature.move_names(c: Creature) -> Vec<str> { [m.name.clone() for m in c.moves] }
 pub fn Creature.triangles(c: Creature, level: u64) -> u64 {
@@ -188,8 +190,8 @@ pub struct Being {
     /// Memory of the kind: springs of tails and the like.
     memo: Vec<math.Vec3> = []
     memo_v: Vec<math.Vec3> = []
-    turned: f32 = 0.0
-    gone: f32 = 0.0
+    /// Its speed forwards as the weight of the body remembers it.
+    heave: f32 = 0.0
 }
 /// Uploads a creature once; `share` makes more of them.
 pub fn Being.new(mut batch: gfx.Batch, move c: Creature) -> Being needs { rhi.Host } {
@@ -260,6 +262,7 @@ const QUICK: f32 = 0.12
 pub fn Being.tick(mut b: Being, act: Act, dt: f32, ground: |f32, f32| -> f32 from {}) {
     b.time += dt
     b.marks = []
+    let (turn, go) = (0.0f32, 0.0f32)
     for k in mut b.knob { k = 0.0 }
     for a in mut b.acting {
         let t0 = a.t
@@ -267,6 +270,10 @@ pub fn Being.tick(mut b: Being, act: Act, dt: f32, ground: |f32, f32| -> f32 fro
         // To the tick: the mark is not stepped over.
         if t0 < a.until - 0.0001 && a.t > a.until - 0.0001 { a.t = a.until }
         if a.m.back < 0.0 && a.t >= a.m.long { a.ending = true }
+        if a.m.time(a.t) >= a.m.time(t0) && !a.ending {
+            turn += a.m.value(TURN, a.t) - a.m.value(TURN, t0)
+            go += a.m.value(GO, a.t) - a.m.value(GO, t0)
+        }
         a.w = (a.w + (if a.ending { -dt } else { dt }) / QUICK).clamp(0.0, 1.0)
         // A move starts from rest by itself; only one that is cut short has to fade.
         a.m.turn(a.t, if a.ending { anim.smooth(0.0, 1.0, a.w) } else { 1.0 }, mut b.knob)
@@ -275,14 +282,10 @@ pub fn Being.tick(mut b: Being, act: Act, dt: f32, ground: |f32, f32| -> f32 fro
     let i: u64 = 0
     while i < b.acting.len() { if b.acting[i].ending && b.acting[i].w <= 0.0 { let _ = b.acting.remove(i) ?? break } else { i += 1 } }
     // The whole creature moved by the move itself.
-    let (turn, go) = (b.knob[TURN], b.knob[GO] * b.creature.height)
-    if b.acting.len() > 0 {
-        b.walk.yaw += anim.deg(turn - b.turned)
-        b.walk.at = b.walk.at.add(anim.rot(math.Quat.from_rotation_y(b.walk.yaw), v3(0.0, 0.0, b.gone - go)))
-    }
-    b.turned = turn
-    b.gone = go
+    b.walk.yaw += anim.deg(turn)
+    b.walk.at = b.walk.at.add(anim.rot(math.Quat.from_rotation_y(b.walk.yaw), v3(0.0, 0.0, -go * b.creature.height)))
     b.walk.tick(act.go, dt, ground)
+    b.heave += (b.walk.go.forward - b.heave) * (1.0 - (-dt * 6.0).exp())
     b.look(act, dt)
     // The push swings back.
     b.shove_v = b.shove_v.add(b.shove.scale(-140.0 * dt)).scale(1.0 - 11.0 * dt)
@@ -291,6 +294,7 @@ pub fn Being.tick(mut b: Being, act: Act, dt: f32, ground: |f32, f32| -> f32 fro
     for i in 0..r.len() { b.pose[i] = r.rest[i] }
     match b.creature.kind {
         .Crawler => b.crawl(dt, ground)
+        .Fledgling => b.flutter(dt, ground)
         .Brute => b.knuckle(dt)
         .Plant => b.sway(dt)
         _ => anim.to_world(r, b.pose, mut b.world)
@@ -324,7 +328,10 @@ fn Being.trunk(b: Being, share: f32) -> anim.Xf {
     let rest = b.creature.rig.rest[0].p
     let q = b.walk.tilt(share).mul(anim.ry(k[YAW])).mul(anim.rx(k[PITCH])).mul(anim.rz(-k[ROLL]))
     let push = b.shove
-    let p = v3(k[ASIDE] * h + push.x, b.walk.base + rest.y + k[UP] * h + push.y * 0.5, rest.z - k[FORE] * h + push.z)
+    // Setting off it rises in front, braking it dips and carries on over its feet.
+    let surge = ((b.walk.go.forward - b.heave) / h).clamp(-1.0, 1.0)
+    q = q.mul(anim.rx(9.0 * surge))
+    let p = v3(k[ASIDE] * h + push.x, b.walk.base + rest.y + (k[UP] - 0.03 * surge.abs()) * h + push.y * 0.5, rest.z - (k[FORE] - 0.10 * surge) * h + push.z)
     let tip = anim.quat_exp(v3(push.z, 0.0, -push.x).scale(0.9 / std.f32.max(h, 0.1)))
     anim.Xf { p, q: anim.unit(tip.mul(q)) }
 }
