@@ -1,0 +1,295 @@
+/// The search for a way between two machines that may both sit behind routers (ICE, RFC 8445), for one socket on each side, and the
+/// watch over the way that was found (RFC 7675). Each side asks the other at every place it knows of. A question on its way out opens
+/// the asker's own router for the answer, so when both ask at once each finds the other's door open ("hole punching").
+///
+/// Whoever does not know the password of the card gets no answer at all. An address from which a question came, but that no card names
+/// and that answered nothing yet, never gets more bytes than came from it.
+namespace rtc
+
+/// One packet, from or to an address.
+pub struct Packet { pub ip: u32, pub port: u32, pub data: Vec<u8> }
+
+const NONE: u64 = std.u64.MAX
+/// Ways that are tried at once: the places of a card, and addresses that questions came from.
+const MOST_WAYS: u64 = 20
+/// Milliseconds between two questions into the unknown.
+const PACE: u64 = 20
+const FIRST_WAIT: u64 = 100
+const LAST_WAIT: u64 = 1000
+/// The way in use is asked this often, and more often when an answer is late.
+const WATCH: u64 = 2500
+const WORRY: u64 = 500
+/// Without an answer for so long, another way is taken.
+const DEAD: u64 = 5000
+/// Ways in reserve are asked often enough to keep a router's door open.
+const RESERVE: u64 = 12000
+const MOST_RESERVE: u64 = 3
+/// A question has at least this many bytes, so that two of them pay for an answer and a question back.
+const ASK_SIZE: u64 = 128
+const MOST_ANSWERS: u64 = 64
+
+/// A place of the other end, and how it goes with it.
+@derive(Copy) struct Way {
+    ip: u32
+    port: u32
+    /// The better, the higher (RFC 8445, 5.1.2.2).
+    rank: u32
+    /// Not from a card: what may still be sent there before it has answered.
+    learned: bool = false
+    credit: u64 = 0
+    due: u64
+    wait: u64 = FIRST_WAIT
+    /// The last questions, and when they went out.
+    ns: [u32; 4] = [0u32; 4]
+    at: [u64; 4] = [0u64; 4]
+    /// When it last answered, 0: never; and since when it owes an answer, 0: it does not.
+    ok: u64 = 0
+    owes: u64 = 0
+    rtt: u64 = 0
+    /// They asked us here, too.
+    asks: bool = false
+    /// The leading end has chosen it, and when it last said so.
+    named: u64 = 0
+}
+struct Early { ip: u32, port: u32, bytes: u64, name: str }
+
+struct Ice {
+    leads: bool
+    ufrag: str
+    pwd: str
+    theirs: str = ""
+    their_pwd: str = ""
+    /// Makes the numbers of questions. The other end does not know it.
+    salt: [u64; 2]
+    tie: u64
+    n: u32 = 0
+    ways: Vec<Way> = []
+    /// Who asked before we had their card.
+    early: Vec<Early> = []
+    /// The way in use, once the leading end has chosen one.
+    chosen: u64 = NONE
+    out: Vec<Packet> = []
+    next: u64 = 0
+    /// When the first way was found.
+    found: u64 = 0
+    /// Our address as the other end sees it.
+    mirror: Option<Address> = .None
+    /// Both ends believe that they lead, or neither does.
+    muddled: bool = false
+}
+/// The name in a question of ICE, which is the `ufrag` in the card of whoever it is for. A server whose players share one socket finds the
+/// `Peer` for a packet from a new address by it. `.None`: it is no such question.
+pub fn callee(packet: [u8]) -> Option<str> {
+    let .Some(s) = Stun.read(packet) else { return .None }
+    if s.kind != ASK || s.sealed == 0 { return .None }
+    names(packet[s.user..s.user_end]).map { move n => n.0 }
+}
+/// "to:from".
+fn names(user: [u8]) -> Option<(str, str)> {
+    let t = std.text.from_utf8_slice(user) catch { std.Malformed { .. } => return .None }
+    let w = t.split(":")
+    if w.len() != 2 || w[0].is_empty() || w[1].is_empty() { .None } else { .Some((w[0].clone(), w[1].clone())) }
+}
+
+fn Ice.meet(mut i: Ice, t: u64, c: Card) {
+    i.theirs = c.ufrag.clone()
+    i.their_pwd = c.pwd.clone()
+    for p in c.places {
+        let k = i.find(p.ip, p.port)
+        if k != NONE { i.ways[k].learned = false } else { i.add(Way { ip: p.ip, port: p.port, rank: if p.kind == .Own { 126 } else { 100 }, due: t }) }
+    }
+    for e in std.mem.take(mut i.early) { if e.name == i.theirs && i.find(e.ip, e.port) == NONE { i.add(Way { ip: e.ip, port: e.port, rank: 110, learned: true, credit: e.bytes, due: t }) } }
+}
+fn Ice.find(i: Ice, ip: u32, port: u32) -> u64 {
+    for k in 0..i.ways.len() { if i.ways[k].ip == ip && i.ways[k].port == port { return k } }
+    NONE
+}
+/// Adds a way; when there are too many, in the place of one that never led anywhere.
+fn Ice.add(mut i: Ice, w: Way) -> u64 {
+    if i.ways.len() < MOST_WAYS {
+        i.ways.push(w)
+        return i.ways.len() - 1
+    }
+    for k in 0..i.ways.len() { if i.ways[k].learned && i.ways[k].ok == 0 && k != i.chosen {
+        i.ways[k] = w
+        return k
+    } }
+    NONE
+}
+fn Way.alive(w: Way, t: u64) -> bool { w.ok > 0 && !(w.owes > 0 && t > w.owes + DEAD) }
+/// The way that packets take now, or `NONE`.
+fn Ice.way(i: Ice, t: u64) -> u64 {
+    if i.chosen != NONE && i.ways[i.chosen].alive(t) { return i.chosen }
+    let best = NONE
+    for k in 0..i.ways.len() {
+        if !i.ways[k].alive(t) { continue }
+        if best == NONE || i.ways[k].better(i.ways[best], t) { best = k }
+    }
+    best
+}
+/// One that answers in time first, then the better kind, then the quicker.
+fn Way.better(a: Way, b: Way, t: u64) -> bool {
+    let (x, y) = (a.late(t), b.late(t))
+    if x != y { y } else if a.rank != b.rank { a.rank > b.rank } else { a.rtt < b.rtt }
+}
+fn Way.late(w: Way, t: u64) -> bool { w.owes > 0 && t >= w.owes + WORRY * 2 }
+/// When any way last answered. 0: none ever did.
+fn Ice.heard(i: Ice) -> u64 {
+    let last: u64 = 0
+    for w in i.ways { last = std.num.max(last, w.ok) }
+    last
+}
+
+/// Takes a STUN packet. False: it is not for this peer, or not genuine.
+fn Ice.take(mut i: Ice, t: u64, ip: u32, port: u32, p: [u8]) -> bool {
+    let .Some(s) = Stun.read(p) else { return false }
+    if !s.marked { return false }
+    if s.kind == ASK { i.asked(t, ip, port, p, s) } else if s.kind == YES { i.answered(t, ip, port, p, s) } else { false }
+}
+fn Ice.asked(mut i: Ice, t: u64, ip: u32, port: u32, p: [u8], s: Stun) -> bool {
+    let .Some(n) = names(p[s.user..s.user_end]) else { return false }
+    if n.0 != i.ufrag || !i.theirs.is_empty() && n.1 != i.theirs || s.strange || !usable(ip) || port == 0 { return false }
+    if !s.genuine(p, std.bytes.of_str(i.pwd)) { return false }
+    if s.leads == .Some(i.leads) {
+        i.muddled = true
+        return true
+    }
+    let b = begin(YES, s.id, 64)
+    put_address(mut b, Address { ip, port })
+    put_seal(mut b, std.bytes.of_str(i.pwd))
+    put_mark(mut b)
+    let left = p.len() - std.num.min(b.len(), p.len())
+    if b.len() > p.len() || i.out.len() >= MOST_ANSWERS { return true }
+    i.out.push(Packet { ip, port, data: b })
+    if i.theirs.is_empty() {
+        // Their card is still on its way.
+        for e in mut i.early { if e.ip == ip && e.port == port {
+            e.bytes += left
+            return true
+        } }
+        if i.early.len() < 4 { i.early.push(Early { ip, port, bytes: left, name: n.1 }) }
+        return true
+    }
+    let k = i.find(ip, port)
+    if k == NONE { k = i.add(Way { ip, port, rank: 110, learned: true, due: t }) }
+    if k == NONE { return true }
+    if i.ways[k].learned && i.ways[k].ok == 0 { i.ways[k].credit += left }
+    i.ways[k].asks = true
+    // They reach us there, so ask there at once.
+    if i.ways[k].ok == 0 { i.ways[k].due = std.num.min(i.ways[k].due, std.num.max(t, i.ways[k].at[0] + PACE)) }
+    if s.use && !i.leads { i.name(t, k) }
+    true
+}
+/// The leading end has chosen way `k`, or says so again.
+fn Ice.name(mut i: Ice, t: u64, k: u64) {
+    let first = i.ways[k].named == 0
+    i.ways[k].named = t
+    if i.chosen == NONE || k == i.chosen { i.chosen = k } else if first || i.ways[i.chosen].named + WATCH * 2 < t { i.chosen = k }
+}
+fn Ice.answered(mut i: Ice, t: u64, ip: u32, port: u32, p: [u8], s: Stun) -> bool {
+    let n = std.bytes.load_u32_be(s.id, 0)
+    if n == 0 || i.id_of(n) != s.id { return false }
+    let k = i.find(ip, port)
+    if k == NONE || !s.genuine(p, std.bytes.of_str(i.their_pwd)) { return false }
+    let w = i.ways[k]
+    let slot = NONE
+    for j in 0..4u64 { if w.ns[j] == n { slot = j } }
+    // Asked elsewhere, or long ago.
+    if slot == NONE { return false }
+    // An end that does not know this way yet needs our questions to answer to. After that not all at the same moment, when a server has
+    // thousands of them.
+    w.due = t + if w.asks { WATCH - 250 + (i.salt[0] ^ n.to_u64()) % 500 } else { FIRST_WAIT }
+    w.rtt = std.num.max(t - w.at[slot], 1)
+    w.ok = t
+    w.owes = 0
+    i.ways[k] = w
+    if i.found == 0 { i.found = t }
+    if s.mapped is .Some(a) { i.mirror = .Some(a) }
+    true
+}
+/// The number of a question. Only we can make it, so whoever says it back has received it.
+fn Ice.id_of(i: Ice, n: u32) -> [u8; 12] {
+    let id: [u8; 12] = [0u8; 12]
+    std.bytes.store_u32_be_slice(mut id, 0, n)
+    let proof = std.crypto.siphash24(i.salt[0], i.salt[1], id[0..4])
+    std.bytes.store_u64_be_slice(mut id, 4, proof)
+    id
+}
+fn Ice.ask(mut i: Ice, t: u64, k: u64) {
+    i.n += 1
+    let b = begin(ASK, i.id_of(i.n), ASK_SIZE + 64)
+    put(mut b, USERNAME, std.bytes.of_str("${i.theirs}:${i.ufrag}"))
+    let d: [u8; 8] = [0u8; 8]
+    // What an address learned from this question would be worth to them.
+    std.bytes.store_u32_be_slice(mut d, 0, (110u32 << 24) | (65535u32 << 8) | 255u32)
+    put(mut b, PRIORITY, d[0..4])
+    std.bytes.store_u64_be_slice(mut d, 0, i.tie)
+    put(mut b, if i.leads { CONTROLLING } else { CONTROLLED }, d)
+    if i.leads && k == i.chosen { put(mut b, USE, b"") }
+    if b.len() + 36 < ASK_SIZE { put(mut b, SOFTWARE, Vec.filled(ASK_SIZE - 36 - b.len(), 32u8)) }
+    put_seal(mut b, std.bytes.of_str(i.their_pwd))
+    put_mark(mut b)
+    let w = i.ways[k]
+    if w.learned && w.ok == 0 {
+        if w.credit < b.len() {
+            // Their next question pays for it.
+            w.due = t + LAST_WAIT
+            i.ways[k] = w
+            return
+        }
+        w.credit -= b.len()
+    }
+    for j in 0..3u64 {
+        w.ns[3 - j] = w.ns[2 - j]
+        w.at[3 - j] = w.at[2 - j]
+    }
+    w.ns[0] = i.n
+    w.at[0] = t
+    if w.owes == 0 { w.owes = t }
+    i.ways[k] = w
+    i.out.push(Packet { ip: w.ip, port: w.port, data: b })
+}
+/// Asks what is due.
+fn Ice.tick(mut i: Ice, t: u64) {
+    if i.theirs.is_empty() || i.ways.is_empty() { return }
+    if i.chosen != NONE && !i.ways[i.chosen].alive(t) && i.ways[i.chosen].ok > 0 { i.chosen = NONE }
+    let now = i.way(t)
+    // A moment after the first answer the leading end chooses the best way there is, or at once when no better one can come.
+    if i.leads && i.chosen == NONE && now != NONE {
+        let sure = true
+        for w in i.ways { if w.ok == 0 && w.rank > i.ways[now].rank { sure = false } }
+        if sure || t >= i.found + FIRST_WAIT {
+            i.chosen = now
+            i.ask(t, now)
+            i.ways[now].due = t + WORRY
+        }
+    }
+    let settled = i.chosen != NONE && now == i.chosen && i.ways[now].owes == 0
+    let trouble = now == NONE || i.ways[now].late(t)
+    let reserve: u64 = 0
+    for k in 0..i.ways.len() {
+        let w = i.ways[k]
+        if w.ok == 0 { continue }
+        if k == now {
+            if t < w.due { continue }
+            i.ask(t, k)
+            i.ways[k].due = t + std.num.max(WORRY, w.rtt * 2)
+        } else {
+            reserve += 1
+            let every = if trouble { WORRY } else { RESERVE }
+            if reserve > MOST_RESERVE && !trouble || t < w.at[0] + every { continue }
+            i.ask(t, k)
+        }
+    }
+    // The unknown ones, one at a time; no more once a way is chosen and works.
+    if t < i.next || settled && t > i.found + DEAD { return }
+    let first = NONE
+    for k in 0..i.ways.len() { if i.ways[k].ok == 0 && i.ways[k].due <= t && (first == NONE || i.ways[k].due < i.ways[first].due) { first = k } }
+    if first == NONE { return }
+    i.next = t + PACE
+    i.ask(t, first)
+    if i.ways[first].at[0] == t {
+        i.ways[first].due = t + i.ways[first].wait
+        i.ways[first].wait = std.num.min(i.ways[first].wait * 3 / 2, LAST_WAIT)
+    }
+}

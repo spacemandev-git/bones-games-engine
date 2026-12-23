@@ -1,0 +1,97 @@
+namespace rtc
+
+/// Where somebody may be reached: `Own` is an address of the machine itself, `Seen` the one that a STUN server saw.
+@derive(Copy, Eq) pub enum PlaceKind { Own, Seen }
+@derive(Copy, Eq) pub struct Place { pub kind: PlaceKind, pub ip: u32, pub port: u32 }
+
+/// What one end has to know of the other before they can find each other. It goes through somebody who knows both, such as the relay, and
+/// who has to be trusted: whoever can change a card on its way can put themselves in the middle.
+///
+/// As text: `1 UFRAG PWD PRINT`, then a line `KIND ADDRESS PORT` for each place, with KIND `h` (own) or `s` (seen).
+@derive(Eq) pub struct Card {
+    /// The name of this one connection, and the password for reaching it.
+    pub ufrag: str
+    pub pwd: str
+    /// SHA-256 of the certificate.
+    pub print: [u8; 32]
+    pub places: Vec<Place> = []
+}
+pub const MAX_CARD: u64 = 1100
+pub const MAX_PLACES: u64 = 12
+/// Why some text is no card.
+pub struct BadCard { pub why: str }
+
+/// The card as text, up to `MAX_CARD` bytes.
+pub fn Card.pack(c: Card) -> Vec<u8> {
+    let b: Vec<u8> = []
+    b.push_str("1 ${c.ufrag} ${c.pwd} ")
+    for x in c.print { b.push_hex(x.to_u64(), 2, .Lower) }
+    for i in 0..std.num.min(c.places.len(), MAX_PLACES) {
+        let p = c.places[i]
+        b.push_str("\n${if p.kind == .Own { "h" } else { "s" }} ${dots(p.ip)} ${p.port}")
+    }
+    b
+}
+/// Reads a card, from a stranger too. Places that only a browser can use (IPv6, names ending in `.local`) are left out, and so are
+/// addresses that belong to nobody or to many.
+pub fn Card.read(text: [u8]) -> Card fails { BadCard } {
+    if text.len() > MAX_CARD { fail BadCard { why: "The card has ${text.len()} bytes; $MAX_CARD are the most." } }
+    let all = std.text.from_utf8_slice(text) catch { std.Malformed { .. } => fail BadCard { why: "The card is no text." } }
+    let lines = all.split("\n")
+    let head = lines[0].split(" ")
+    if head[0] != "1" { fail BadCard { why: "The card does not begin with version 1." } }
+    if head.len() != 4 { fail BadCard { why: "The first line of the card needs a version, a name, a password and a print." } }
+    if !proper(head[1], 4) { fail BadCard { why: "The name in the card needs 4 to 256 letters, digits, + or /." } }
+    if !proper(head[2], 22) { fail BadCard { why: "The password in the card needs 22 to 256 letters, digits, + or /." } }
+    let c = Card { ufrag: head[1].clone(), pwd: head[2].clone(), print: print_of(head[3])? }
+    if lines.len() - 1 > MAX_PLACES { fail BadCard { why: "The card names ${lines.len() - 1} places; $MAX_PLACES are the most." } }
+    for i in 1..lines.len() {
+        let w = lines[i].split(" ")
+        if w.len() != 3 || w[0] != "h" && w[0] != "s" { fail BadCard { why: "Line ${i + 1} of the card is not h or s, an address and a port." } }
+        let port = number(w[2], 65535) ?? 0
+        if port == 0 { fail BadCard { why: "Line ${i + 1} of the card has no port between 1 and 65535." } }
+        if w[1].contains(":") || w[1].ends_with(".local") { continue }
+        let .Some(ip) = ip_of(w[1]) else { fail BadCard { why: "Line ${i + 1} of the card has no address." } }
+        let p = Place { kind: if w[0] == "h" { .Own } else { .Seen }, ip, port }
+        if usable(ip) && !c.places.contains(p) { c.places.push(p) }
+    }
+    c
+}
+/// Not nobody (0.*), and not many at once (224.* and above).
+fn usable(ip: u32) -> bool { ip >> 24 != 0 && ip >> 24 < 224 }
+fn proper(t: str, least: u64) -> bool {
+    if t.len() < least || t.len() > 256 { return false }
+    for c in std.bytes.of_str(t) { if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '+' || c == '/') { return false } }
+    true
+}
+fn print_of(t: str) -> [u8; 32] fails { BadCard } {
+    let b = std.bytes.of_str(t)
+    let out: [u8; 32] = [0u8; 32]
+    if b.len() != 64 { fail BadCard { why: "The print in the card needs 64 digits, 0 to 9 and a to f." } }
+    for i in 0..64 {
+        let c = b[i]
+        let v = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else { fail BadCard { why: "The print in the card needs 64 digits, 0 to 9 and a to f." } }
+        out[i / 2] = out[i / 2] << 4 | v
+    }
+    out
+}
+fn number(t: str, most: u32) -> Option<u32> {
+    if t.is_empty() || t.len() > 5 { return .None }
+    let n: u32 = 0
+    for c in std.bytes.of_str(t) {
+        if c < '0' || c > '9' { return .None }
+        n = n * 10 + (c - '0').to_u32()
+    }
+    if n > most { .None } else { .Some(n) }
+}
+/// Reads `192.168.1.5`.
+pub fn ip_of(text: str) -> Option<u32> {
+    let w = text.split(".")
+    if w.len() != 4 { return .None }
+    let ip: u32 = 0
+    for x in w {
+        let .Some(n) = number(x, 255) else { return .None }
+        ip = ip << 8 | n
+    }
+    .Some(ip)
+}

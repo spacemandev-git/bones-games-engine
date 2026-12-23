@@ -1,0 +1,80 @@
+namespace rtc
+
+/// Unpredictable bytes out of 32 that nobody can guess. What was drawn does not lead back to what was drawn before.
+struct Well { key: [u8; 32] }
+fn Well.draw(mut w: Well) -> [u8; 32] {
+    let out = std.hash.blake3_derive_key("bones rtc draw 1", w.key)
+    w.key = std.hash.blake3_derive_key("bones rtc next 1", w.key)
+    out
+}
+/// `n` letters for a name or a password, up to 32: 6 bits each.
+fn Well.word(mut w: Well, n: u64) -> str {
+    let d = w.draw()
+    let letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    let b: Vec<u8> = []
+    for i in 0..n { b.push(letters.byte((d[i] & 63).to_u64())) }
+    std.Vec.into_str(move b) ?? ""
+}
+/// A secret for P-256.
+fn Well.scalar(mut w: Well) -> [u8; 32] {
+    let d = w.draw()
+    while !tls.p256_scalar_valid(d) { d = w.draw() }
+    d
+}
+
+/// A key and the certificate for it, which signs itself. Make one at the start of the program and use it for every `Peer`. Browsers and
+/// `Peer` ask of it only that its SHA-256 is the one in the card.
+pub struct Identity {
+    key: [u8; 32]
+    cert: Vec<u8>
+    /// SHA-256 of the certificate.
+    pub print: [u8; 32]
+}
+// A certificate of X.509 version 3 (RFC 5280) without extensions, as browsers make them for WebRTC: issuer and subject "bones", good
+// from 2000 to 2049, key and signature on P-256.
+const EC_SHA256: [u8; 12] = [0x30u8, 0x0a, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02]
+const NAME: [u8; 18] = [0x30u8, 0x10, 0x31, 0x0e, 0x30, 0x0c, 0x06, 0x03, 0x55, 0x04, 0x03, 0x0c, 0x05, 98, 111, 110, 101, 115]
+const YEARS: [u8; 32] = b"\x30\x1e\x17\x0d000101000000Z\x17\x0d491231235959Z"
+const KEY_HEAD: [u8; 26] = [0x30u8, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00]
+
+/// `entropy` must be 32 bytes that nobody can guess, such as `rhi.Net.random` gives.
+pub fn Identity.new(entropy: [u8; 32]) -> Identity {
+    let w = Well { key: std.hash.blake3_derive_key("bones rtc identity 1", entropy) }
+    let key = w.scalar()
+    let serial = w.draw()
+    let point: [u8; 65] = [0u8; 65]
+    tls.p256_public_into(key, mut point)
+    let t: Vec<u8> = []
+    // Version 3, and a serial number of 16 bytes that is positive and does not begin with 0.
+    t.push_bytes([0xa0u8, 3, 2, 1, 2, 2, 16, serial[0] & 0x3f | 0x40])
+    t.push_bytes(serial[1..16])
+    t.push_bytes(EC_SHA256)
+    t.push_bytes(NAME)
+    t.push_bytes(YEARS)
+    t.push_bytes(NAME)
+    t.push_bytes(KEY_HEAD)
+    t.push_bytes(point)
+    let signed = der(0x30, t)
+    let sign = tls.ecdsa_p256_sign(key, std.crypto.sha256(signed))
+    let bits: Vec<u8> = [0u8]
+    bits.push_bytes(sign)
+    let all = signed.clone()
+    all.push_bytes(EC_SHA256)
+    all.append_copy(der(0x03, bits))
+    let cert = der(0x30, all)
+    let print = std.crypto.sha256(cert)
+    Identity { key, cert, print }
+}
+fn der(tag: u8, body: [u8]) -> Vec<u8> {
+    let n = body.len()
+    let b: Vec<u8> = [tag]
+    if n >= 256 {
+        b.push(0x82)
+        b.push_u16_be(n.to_u16())
+    } else {
+        if n >= 128 { b.push(0x81) }
+        b.push(n.to_u8())
+    }
+    b.push_bytes(body)
+    b
+}

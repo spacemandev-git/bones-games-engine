@@ -1,0 +1,53 @@
+namespace rtc
+
+fn pair(id: u8, print: [u8; 32]) -> (Dtls, Dtls) {
+    let (a, b) = (Identity.new([1u8; 32]), Identity.new([2u8; 32]))
+    let (x, y) = (Well { key: [id; 32] }, Well { key: [id + 1; 32] })
+    (Dtls.new(a, if id == 99 { print } else { b.print }, true, mut x, 0), Dtls.new(b, a.print, false, mut y, 0))
+}
+/// Carries packets both ways until nothing moves; `d` loses, repeats and swaps some.
+fn shake(mut a: Dtls, mut b: Dtls, mut d: Dice, loss: u64) -> u64 {
+    let (up, t): (Vec<Vec<u8>>, u64) = ([], 0)
+    while t < 60000 && !(a.open && b.open) && a.over.is_empty() && b.over.is_empty() {
+        t += 10
+        a.tick(t)
+        b.tick(t)
+        for p in std.mem.take(mut a.out) { for _ in 0..1 + d.below(2) { if d.below(100) >= loss { b.take(t, p, mut up) } } }
+        for p in std.mem.take(mut b.out) { for _ in 0..1 + d.below(2) { if d.below(100) >= loss { a.take(t, p, mut up) } } }
+    }
+    t
+}
+test "two ends shake hands and read each other" {
+    let (a, b) = pair(5, [0u8; 32])
+    let d = Dice { s: 1 }
+    let t = shake(mut a, mut b, mut d, 0)
+    assert a.open && b.open && t <= 30 && a.hand.is_empty()
+    let up: Vec<Vec<u8>> = []
+    let p = a.seal(DATA, b"hello")
+    b.take(t, p, mut up)
+    // The same packet again, and a changed one.
+    b.take(t, p, mut up)
+    let q = a.seal(DATA, b"again")
+    q[q.len() - 1] = q[q.len() - 1] ^ 1
+    b.take(t, q, mut up)
+    assert up.len() == 1 && up[0].view_of().eq(b"hello") && b.refused == 2
+    a.take(t, b.seal(DATA, b"and back"), mut up)
+    assert up.len() == 2 && a.said.is_empty()
+    a.bye()
+    b.take(t, a.out[a.out.len() - 1], mut up)
+    assert b.over == "The other end left."
+}
+test "a handshake gets through half of all packets lost" (seed: u64) {
+    let (a, b) = pair(7, [0u8; 32])
+    let d = Dice { s: seed }
+    let _ = shake(mut a, mut b, mut d, 50)
+    assert a.open && b.open
+}
+test "somebody with another certificate is found out" {
+    let (a, b) = pair(99, [9u8; 32])
+    let d = Dice { s: 3 }
+    let t = shake(mut a, mut b, mut d, 0)
+    let up: Vec<Vec<u8>> = []
+    for p in std.mem.take(mut a.out) { b.take(t, p, mut up) }
+    assert !a.open && !b.open && a.over.contains("somebody is in between") && b.rumour == 42
+}

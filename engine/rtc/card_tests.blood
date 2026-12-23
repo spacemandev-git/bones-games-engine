@@ -1,0 +1,43 @@
+namespace rtc
+
+fn told_by(t: str) -> str {
+    try {
+        let _ = Card.read(std.bytes.of_str(t))?
+        ""
+    } catch { BadCard { why } => why }
+}
+test "a card comes back from its text, and says what is wrong with a bad one" {
+    let id = Identity.new([3u8; 32])
+    let c = Card { ufrag: "aB3+", pwd: "0123456789012345678901/x", print: id.print, places: [Place { kind: .Own, ip: 0xc0a80105, port: 50000 }, Place { kind: .Seen, ip: 0xc0000201, port: 1 }] }
+    let t = c.pack().to_str() ?? ""
+    assert t.starts_with("1 aB3+ 0123456789012345678901/x ") && t.ends_with("\nh 192.168.1.5 50000\ns 192.0.2.1 1")
+    let back = Card.read(c.pack()) catch { BadCard { .. } => Card { ufrag: "", pwd: "", print: [0u8; 32] } }
+    assert back == c
+    // What only browsers can use is left out without a word.
+    let more = Card.read(std.bytes.of_str("$t\nh 5f2c1c1e-0000-4000-8000-000000000000.local 5000\nh fe80::1 5000\nh 255.255.255.255 5000\nh 0.0.0.0 9\nh 192.168.1.5 50000")) catch { BadCard { .. } => Card { ufrag: "", pwd: "", print: [0u8; 32] } }
+    assert more == c
+    let head = t.split("\n")[0].clone()
+    assert told_by(head) == "" && told_by("") == "The card does not begin with version 1." && told_by("2 $head") == "The card does not begin with version 1."
+    for bad in ["$head x", "1 a b c", "$head\n", "$head\nh 1.2.3 5", "$head\nh 1.2.3.4 0", "$head\nh 1.2.3.4 65536", "$head\nx 1.2.3.4 5", "$head\nh 1.2.3.256 5", "$head\nh 1.2.3.4", head[0..head.len() - 1].clone(), head.replace("a", "g")] { assert told_by(bad).len() > 20 }
+    let many = head.clone()
+    for i in 0..13u32 { many.push("\nh 10.0.0.1 ${i + 1}") }
+    assert told_by(many) == "The card names 13 places; 12 are the most."
+}
+test "a card with the most places and a browser's name and password fits" {
+    let c = Card { ufrag: "abcd", pwd: "0123456789012345678901234567890123456789", print: [255u8; 32] }
+    for i in 0..12u32 { c.places.push(Place { kind: .Own, ip: 0xdfffffff - i, port: 65535 }) }
+    assert c.pack().len() < MAX_CARD && (Card.read(c.pack()) ?? Card { ufrag: "", pwd: "", print: [0u8; 32] }) == c
+}
+test "a certificate that others can read, signed by itself" {
+    let id = Identity.new([7u8; 32])
+    let c = try { tls.Cert.parse(id.cert)? } catch { tls.CertRejected { .. } => { assert false } }
+    let .P256 { point } = c.key else { assert false }
+    let at = id.cert[point.off.to_u64()..point.off.to_u64() + point.len.to_u64()]
+    let body = id.cert[c.tbs.off.to_u64()..c.tbs.off.to_u64() + c.tbs.len.to_u64()]
+    let sign = id.cert[c.signature.off.to_u64()..c.signature.off.to_u64() + c.signature.len.to_u64()]
+    let good = try {
+        tls.ecdsa_verify(.P256, at, std.crypto.sha256(body), sign)?
+        true
+    } catch { tls.BadSignature { .. } => false }
+    assert good && id.print == std.crypto.sha256(id.cert) && Identity.new([7u8; 32]).print == id.print && Identity.new([8u8; 32]).print != id.print
+}
