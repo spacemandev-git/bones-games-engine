@@ -35,7 +35,7 @@ change. `games/cast_view` takes pictures: `WHO=ranger AT=face|chest|hands|feet T
 | knight | 82,756 / 26,992 / 10,068 | 20 ms |
 | witch | 67,060 / 21,780 / 8,120 | 18 ms |
 | robot | 19,124 / 6,610 / 2,786 | 6 ms |
-| fox | 54,642 / 19,378 / 8,816 | 17 ms |
+| fox | 54,872 / 19,378 / 8,816 | 17 ms |
 | giant | 50,536 / 16,962 / 8,532 | 17 ms |
 | keeper | 60,492 / 18,396 / 6,752 | 16 ms |
 | nora | 46,220 / 13,132 / 4,572 | 14 ms |
