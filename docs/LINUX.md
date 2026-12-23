@@ -7,7 +7,8 @@ Native games run through Vulkan (wgpu-native) and SDL3, browser games in Chromiu
 | RTX 5090 | x86-64 | NVIDIA 620.85 | an Arch relative |
 | GB10 | aarch64 | NVIDIA 580.178 | Ubuntu 24.04 |
 
-RESULTS
+Every demo runs natively on both cards, and its picture at frame 60 matches the Mac's. In headless Chromium all 30 run on the RTX 5090 and 28 on
+the GB10; there `fluid_demo` and `vfx_demo` were too slow to be pictured on a busy machine (see the limits).
 
 ## From a fresh clone
 
@@ -75,4 +76,7 @@ Both looked fine on macOS. Keep them in mind when something works there and not 
 - AMD cards, and Intel ones beyond a few pictures. Mesa's software renderer on aarch64 ends the program at the start.
 - The package names for Ubuntu, Debian and Arch come from their lists; the builds here used the conda-forge set for tools.
 - A game runs only where glibc is at least as new as on the machine that built it.
+- `fluid_demo` and `vfx_demo` are slow in Chromium on NVIDIA, for a reason not found yet: 4 and 13 frames a second on the RTX 5090, while `gi_demo`
+  ran at 44 and `water_demo` at 39 beside them on the same busy machine. Natively they are fast.
+- On a fast card `vgeo_demo` shows its coarsest far ground for the first second or so in the browser, as a thin bar on the horizon.
 - GPU frame times are not recorded here yet.
