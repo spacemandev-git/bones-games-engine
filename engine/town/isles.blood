@@ -1,0 +1,344 @@
+namespace town
+
+/// One floating island: where its middle is, how wide, and which island a bridge joins it to.
+@derive(Copy) struct Isle { at: math.Vec3, r: f32, seed: u32, from: u64 }
+
+/// The uneven edge of an island of radius `r` in the direction of (x, z).
+fn rim(r: f32, seed: u32, x: f32, z: f32) -> f32 {
+    let l = (x * x + z * z).sqrt().max(0.001)
+    r * (1.0 + 0.13 * noise(v3(x / l * 1.6 + 7.0, 0.0, z / l * 1.6), seed) + 0.05 * noise(v3(x / l * 5.0, 3.0, z / l * 5.0), seed))
+}
+
+/// A village on floating islands: the first carries the palace or the square, the rest a few houses each, joined by
+/// hanging bridges. Island tops are flat ground of their own, laid out by the same rules as a village on land.
+fn archipelago(r: Recipe) -> Town {
+    let d = Dice.new(r.seed ^ 0x15e5)
+    let grand = false
+    for b in r.buildings { if b.kind == "palace" { grand = true } }
+    let isles = [Isle { at: v3(r.x, r.height, r.z), r: if grand { 34.0 } else { 21.0 }, seed: r.seed, from: 0 }]
+    let all: Vec<Isle> = [isles[0]]
+    for i in 1..r.islands.to_u64() {
+        for k in 0..200u32 {
+            // Crowded round the first, then further out from its neighbours.
+            let from = if k < 60 && i < 6 { 0u64 } else { d.below(i.to_u32()).to_u64() % all.len() }
+            let p = all[from]
+            let size = d.between(14.5, 19.0)
+            // Nothing leaves from behind a palace.
+            let a = if grand && from == 0 { d.wobble(1.7) } else { d.unit() * std.f32.TAU }
+            let gap = d.between(9.0, 16.0) + k.to_f32() * 0.05
+            let dir = v3(a.sin(), 0.0, a.cos())
+            let q = Isle { at: p.at.add(dir.scale(p.r * 1.05 + size + gap)).sub(v3(0.0, d.between(-0.5, 3.6), 0.0)), r: size, seed: r.seed + i.to_u32() * 17, from }
+            let free = true
+            for o in all { if flat(o.at.sub(q.at)).length() < (o.r + q.r) * 1.12 + 5.0 { free = false } }
+            for o in 1..all.len() { if crosses(p.at, q.at, all[all[o].from].at, all[o].at) { free = false } }
+            for o in 0..all.len() { if o != from && (Line { pts: [p.at, q.at], half: 0.0 }).near(all[o].at.x, all[o].at.z).0 < all[o].r * 1.15 + 1.5 { free = false } }
+            if free {
+                all.push(q)
+                break
+            }
+        }
+    }
+    let t = Town { name: r.name.clone() }
+    // Where each bridge lands, on the upper island then the lower.
+    let ends: Vec<(math.Vec3, math.Vec3)> = Vec.filled(all.len(), (math.Vec3.ZERO, math.Vec3.ZERO))
+    for i in 0..all.len() {
+        let e = all[i]
+        let part = Recipe { name: if i == 0 { r.name.clone() } else { "${r.name} isle ${i + 1}" }, seed: e.seed, x: 0.0, z: 0.0, wall: false, river: false, houses: 0, buildings: [], stalls: if i == 0 { r.stalls } else { 0 }, fields: 0, trees: std.num.max((r.trees.to_f32() * e.r * e.r / 2600.0).to_u32(), 3), well: r.well && (i == 0 || i % 2 == 0), ..r.clone() }
+        for k in 0..r.houses.to_u64() { if (if all.len() > 1 { 1 + k % (all.len() - 1) } else { 0 }) == i { part.houses += 1 } }
+        let palace: Option<House> = .None
+        let k: u64 = 0
+        for b in r.buildings {
+            if b.kind == "palace" {
+                if i == 0 { palace = .Some(b.clone()) }
+                continue
+            }
+            if k % all.len() == i { part.buildings.push(b.clone()) }
+            k += 1
+        }
+        let doors: Vec<(math.Vec3, u64, bool)> = []
+        for o in 1..all.len() {
+            if o == i { doors.push((flat(all[all[o].from].at.sub(e.at)).normalize_or_zero(), o, false)) }
+            if all[o].from == i { doors.push((flat(all[o].at.sub(e.at)).normalize_or_zero(), o, true)) }
+        }
+        let landings: Vec<math.Vec3> = []
+        let own = island(part, e, palace, [q.0 for q in doors], mut landings)
+        for q in 0..doors.len() {
+            let at = landings[q].add(e.at)
+            if doors[q].2 { ends[doors[q].1].0 = at } else { ends[doors[q].1].1 = at }
+        }
+        t.join(move own, e.at, 0.0)
+        t.places.push(Place { name: part.name.clone(), kind: if i == 0 { "settlement" } else { "island" }, pos: e.at, radius: e.r })
+    }
+    let p = Pen.new()
+    for i in 1..all.len() {
+        p.hanging_bridge(mut t, ends[i].0, ends[i].1, r.seed + i.to_u32())
+        t.places.push(Place { name: "${r.name} bridge $i", kind: "bridge", pos: ends[i].0.lerp(ends[i].1, 0.5), radius: ends[i].0.distance(ends[i].1) * 0.5 })
+    }
+    // Crumbs of land adrift between the islands.
+    for i in 0..r.islands * 3 {
+        let e = all[d.below(all.len().to_u32()).to_u64()]
+        let size = d.between(0.9, 3.4)
+        let a = d.unit() * std.f32.TAU
+        let c = e.at.add(v3(a.sin(), 0.0, a.cos()).scale(e.r * 1.15 + size + d.between(2.0, 9.0))).add(v3(0.0, d.between(-9.0, 3.0), 0.0))
+        let free = true
+        for o in all { if flat(o.at.sub(c)).length() < o.r * 1.18 + size { free = false } }
+        for o in 1..all.len() { if (Line { pts: [ends[o].0, ends[o].1], half: 0.0 }).near(c.x, c.z).0 < size + 3.5 { free = false } }
+        if !free { continue }
+        let g = Pen.new()
+        g.at = Axes { o: c }
+        g.rock(geo.Heights.flat(2, 1.0), size, r.seed + 500 + i, [])
+        t.meshes.push(solid_of(g))
+        p.at = Axes {}
+        p.stamp(Pen.model(move g, "crumb"), Axes {}, math.Vec3.ONE)
+        if size > 1.8 { let _ = t.put(if i % 3 == 0 { "tree" } else { "bush" }, Axes.yaw(c.sub(v3(0.0, 0.05, 0.0)), a), math.Vec3.ONE) }
+    }
+    let id = t.add_model(Pen.model(move p, "bridges of ${r.name}"))
+    t.placed.push(Placed { model: id, at: math.Mat4.IDENTITY })
+    t
+}
+priv fn crosses(a: math.Vec3, b: math.Vec3, c: math.Vec3, d: math.Vec3) -> bool {
+    let (rx, rz, sx, sz) = (b.x - a.x, b.z - a.z, d.x - c.x, d.z - c.z)
+    let det = rx * sz - rz * sx
+    if det.abs() < 0.001 { return false }
+    let (t, u) = (((c.x - a.x) * sz - (c.z - a.z) * sx) / det, ((c.x - a.x) * rz - (c.z - a.z) * rx) / det)
+    t > 0.02 && t < 0.98 && u > 0.02 && u < 0.98
+}
+
+/// One island about the origin. `ways` are the directions its bridges leave in; `landings` get their ends.
+priv fn island(r: Recipe, e: Isle, palace: Option<House>, ways: Vec<math.Vec3>, mut landings: Vec<math.Vec3>) -> Town {
+    let n = ((e.r * 1.25).ceil() * 2.0).to_u32() + 1
+    let land = geo.Heights.from_fn(n, 1.0) { x, z => 0.35 * noise(v3(x * 0.09, 0.0, z * 0.09), e.seed) - 0.7 * std.f32.smoothstep(e.r * 0.8, e.r * 1.1, (x * x + z * z).sqrt()) }
+    let s = Site.new(r, land)
+    s.isle = e.r
+    let q = Plot { x: 0.0, z: 0.0, hx: 3.9, hz: 3.7 }
+    let spots: Vec<(House, Spot)> = []
+    match palace {
+        .Some(h) => {
+            let one = h.clone()
+            if one.style == "" { one.style = r.style.clone() }
+            if one.seed == 0 { one.seed = r.seed }
+            one.deep = 0.8
+            let p = Plot { x: 0.0, z: -8.0, hx: 16.9, hz: 15.2 }
+            s.taken.push(p)
+            s.taken.push(Plot { x: 0.0, z: 4.6, hx: 5.0, hz: 2.4 })
+            s.pads.push(Edit.Pad { x: 0.0, z: -8.0, half_x: 17.5, half_z: 16.0, yaw: 0.0, y: 0.0, blend: 3.0 })
+            one.width = 33.0
+            one.depth = 28.0
+            spots.push((move one, Spot { plot: p, yaw: 0.0, street: 0.0, back: 14.0 }))
+            q = Plot { x: 0.0, z: 15.0, hx: 9.0, hz: 8.0 }
+        }
+        .None => if e.r > 20.0 { q = Plot { hx: 8.0, hz: 7.5, ..q } }
+    }
+    s.square = .Some(q)
+    s.pads.push(Edit.Pad { x: q.x, z: q.z, half_x: q.hx + 1.0, half_z: q.hz + 1.0, yaw: 0.0, y: 0.0, blend: 4.0 })
+    for q in s.pads { q.apply(mut s.land) }
+    for w in ways {
+        // Straight out from the square to just inside the edge.
+        let from = v3(q.x, 0.0, q.z)
+        let edge = w.scale(rim(e.r, e.seed, w.x, w.z) - 0.9)
+        edge.y = s.land.height(edge.x, edge.z)
+        s.road(smooth([from, from.lerp(edge, 0.55).add(v3(-w.z, 0.0, w.x).scale(s.dice.wobble(1.6))), edge], 3, 1.6), 1.9, Way.Street)
+        landings.push(s.lines[s.lines.len() - 1].pts[s.lines[s.lines.len() - 1].pts.len() - 1])
+    }
+    for p in s.choose_plots() { spots.push((p.0.clone(), p.1)) }
+    s.shape(land, [])
+    for p in spots { s.raise(p.0, p.1) }
+    s.pave()
+    s.dress_square()
+    s.dress_streets()
+    s.gardens(spots)
+    s.plant(math.Vec3.ZERO, e.r * 0.72)
+    if e.r > 20.0 { s.waterfall(ways) }
+    let g = Pen.new()
+    let lines = s.lines.clone()
+    for p in s.t.doors { if p.outside < 0 { lines.push(Line { pts: [p.hinge, p.hinge.add(v3(0.5, 0.0, 0.5))], half: 0.7 }) } }
+    g.rock(s.land, e.r, e.seed, lines)
+    s.t.meshes.push(solid_of(g))
+    s.pen.stamp(Pen.model(move g, "island"), Axes {}, math.Vec3.ONE)
+    let t = s.finish()
+    // The changes to the ground are already in the island.
+    t.edits = []
+    t
+}
+/// A spring near the edge that pours off the island, as far from the bridges as the front allows.
+priv fn Site.waterfall(mut s: Site, ways: Vec<math.Vec3>) {
+    let best: f32 = -9.0
+    let w = math.Vec3.X
+    for i in -14..=14i32 {
+        let a = i.to_f32() * 0.1
+        let d = v3(a.sin(), 0.0, a.cos())
+        let near: f32 = 9.0
+        for q in ways { near = near.min(1.0 - q.dot(d)) }
+        if near > best {
+            best = near
+            w = d
+        }
+    }
+    let n = v3(-w.z, 0.0, w.x)
+    let out = rim(s.isle, s.r.seed, w.x, w.z)
+    let o = w.scale(out - 2.6)
+    o.y = s.land.height(o.x, o.z)
+    let (pale, blue) = (v3(0.86, 0.95, 1.0), rgb(0x4f9fb4))
+    s.taken.push(Plot { x: o.x, z: o.z, hx: 2.8, hz: 2.8 })
+    s.pen.lathe_at(GLASS, o, [(2.0f32, 0.0f32), (2.0f32, 0.16f32), (2.0f32, 0.16f32), (0.0f32, 0.16f32)], 24, blue.scale(1.6))
+    s.pen.lathe_at(EARTH, o, [(2.0f32, 0.06f32), (0.0f32, 0.06f32)], 24, blue.scale(0.6))
+    for i in 0..15u32 {
+        let a = i.to_f32() / 15.0 * std.f32.TAU
+        let d = v3(a.cos(), 0.0, a.sin())
+        if d.dot(w) > 0.75 { continue }
+        let r = 0.36 + 0.2 * rnd(i, 1, s.r.seed)
+        s.pen.blob(STONE, o.add(d.scale(2.1)).add(v3(0.0, 0.08, 0.0)), v3(r, r * 0.75, r), 0.35, 5, vary(rgb(0x9c968a), 0.2, rnd(i, 2, 3), 0.5), i)
+    }
+    // Water runs to the edge, then falls in thin sheets that spread and fray.
+    let deep = s.isle * 0.95
+    for k in 0..34u32 {
+        let sheet = k < 4
+        let side = if sheet { 0.0 } else { (rnd(k, 1, 8) - 0.5) * 1.8 }
+        let wide = if sheet { 1.0 - 0.12 * k.to_f32() } else { 0.03 + 0.05 * rnd(k, 2, 8) }
+        let from: f32 = if sheet { 0.0 } else { rnd(k, 3, 8) * 0.55 }
+        let to: f32 = if sheet { 1.0 - 0.12 * k.to_f32() } else { from + 0.18 + 0.27 * rnd(k, 4, 8) }
+        let prev = (math.Vec3.ZERO, math.Vec3.ZERO, 0.0f32)
+        for i in 0..=14u32 {
+            let t = from + (to - from) * i.to_f32() / 14.0
+            let run = (t * 30.0).min(1.0)
+            let fall = (t - 0.034).max(0.0)
+            let c = o.add(w.scale(1.7 + 1.4 * run + 2.2 * fall.sqrt() + 0.05 * (k % 5).to_f32())).add(v3(0.0, 0.15 - deep * fall * (0.35 + 0.65 * fall.sqrt()), 0.0)).add(n.scale(side * (1.0 + 0.9 * t)))
+            let h = wide * (1.0 + 1.0 * t)
+            let q = (c.sub(n.scale(h)), c.add(n.scale(h)), t)
+            if i > 0 {
+                let tone = if sheet { blue.lerp(pale, 0.35 + 0.65 * t).scale(1.5) } else { pale }
+                s.pen.quad4(if sheet { GLASS } else { CLOTH }, [prev.0, q.0, q.1, prev.1], [tone, tone, tone, tone])
+            }
+            prev = q
+        }
+    }
+    s.t.places.push(Place { name: "${s.r.name} falls", kind: "waterfall", pos: o, radius: 2.0 })
+}
+/// The ground and rock of a pen as one collider.
+priv fn solid_of(p: Pen) -> geo.Mesh {
+    let m = geo.Mesh { name: "island" }
+    for g in p.meshes {
+        let b = m.vertex_count().to_u32()
+        for x in g.pos { m.pos.push(x) }
+        for x in g.nrm { m.nrm.push(x) }
+        for i in g.idx { m.idx.push(b + i) }
+    }
+    m
+}
+/// An island about the origin: turf on top following `land`, a ragged lip, and layered rock tapering to a point below.
+priv fn Pen.rock(mut p: Pen, land: geo.Heights, r: f32, seed: u32, lines: Vec<Line>) {
+    let segs = (r * std.f32.TAU / 1.25).clamp(12.0, 150.0).to_u32()
+    let rings = (r / 0.9).ceil().max(2.0).to_u32()
+    let (grass, dry, earth) = (rgb(0x64883c), rgb(0x9a9a50), rgb(0x8a6c4c))
+    let pts: Vec<math.Vec3> = []
+    let tone: Vec<math.Vec3> = []
+    for i in 0..=rings {
+        for j in 0..=segs {
+            let a = (j % segs).to_f32() / segs.to_f32() * std.f32.TAU
+            let k = 1.0 - i.to_f32() / rings.to_f32()
+            let l = rim(r, seed, a.cos(), a.sin()) * k
+            let (x, z) = (a.cos() * l, a.sin() * l)
+            pts.push(v3(x, land.height(x, z) - (if i == 0 { 0.22f32 } else { 0.0f32 }), z))
+            let f = noise(v3(x * 0.7, 0.0, z * 0.7), 7)
+            let c = grass.lerp(dry, (0.35 + 0.5 * noise(v3(x * 0.09, 0.0, z * 0.09), seed)).clamp(0.0, 1.0)).scale(1.0 + 0.2 * f)
+            let worn: f32 = 9.0
+            for q in lines { worn = worn.min(q.near(x, z).0 - q.half) }
+            tone.push(c.lerp(earth.scale(1.0 + 0.15 * f), 0.8 * (1.0 - std.f32.smoothstep(0.0, 1.5, worn + 0.7 * f))))
+        }
+    }
+    let row = (segs + 1).to_u64()
+    let up = [slope(land, q.x, q.z) for q in pts]
+    for i in 0..rings.to_u64() {
+        for j in 0..segs.to_u64() {
+            let (a, b) = (i * row + j, (i + 1) * row + j)
+            p.soft(EARTH, [pts[a], pts[b], pts[b + 1], pts[a + 1]], [up[a], up[b], up[b + 1], up[a + 1]], [tone[a], tone[b], tone[b + 1], tone[a + 1]])
+        }
+    }
+    // The lip hangs over the rock in tongues of turf.
+    let under: Vec<math.Vec3> = []
+    let deep = r.pow(0.85) * (1.75 + 0.5 * rnd(seed, 1, 9))
+    let shelf: [(f32, f32); 10] = [(0.0, 0.97), (0.05, 0.99), (0.11, 0.9), (0.2, 0.86), (0.31, 0.68), (0.44, 0.58), (0.59, 0.39), (0.75, 0.26), (0.9, 0.11), (1.0, 0.0)]
+    for j in 0..segs {
+        let (t, u) = (j.to_f32() / segs.to_f32() * std.f32.TAU, ((j + 1) % segs).to_f32() / segs.to_f32() * std.f32.TAU)
+        let (a, b) = (pts[j.to_u64()], pts[j.to_u64() + 1])
+        let drop = r.min(8.0) * 0.11
+        let (la, lb) = (drop * (1.0 + 0.8 * rnd(j, seed, 3)), drop * (1.0 + 0.8 * rnd((j + 1) % segs, seed, 3)))
+        let (oa, ob) = (v3(t.cos() * 0.12, -la, t.sin() * 0.12), v3(u.cos() * 0.12, -lb, u.sin() * 0.12))
+        let g = tone[j.to_u64()].scale(0.8)
+        p.quad4(EARTH, [a.add(oa), a, b, b.add(ob)], [g.scale(0.55), g, g, g.scale(0.55)])
+    }
+    for k in 0..shelf.len() {
+        for j in 0..=segs {
+            let a = (j % segs).to_f32() / segs.to_f32() * std.f32.TAU
+            let (c, s) = (a.cos(), a.sin())
+            let w = rim(r, seed, c, s) * shelf[k].1
+            let rough = 1.0 + 0.17 * noise(v3(c * 2.4 + 5.0, shelf[k].0 * 6.0, s * 2.4), seed + 3) * (shelf[k].0 * 8.0).min(1.0) + 0.09 * noise(v3(c * r * 0.4, shelf[k].0 * 11.0, s * r * 0.4), seed + 4)
+            let top = pts[(j % segs).to_u64()].y
+            under.push(v3(c * w * rough, top - deep * shelf[k].0 * (1.0 + 0.28 * noise(v3(c * w * 0.16, 0.0, s * w * 0.16), seed + 5)) - 0.1, s * w * rough))
+        }
+    }
+    let (light, dark, red) = (rgb(0xa89c8a), rgb(0x6e6860), rgb(0x9a7a5e))
+    for k in 0..shelf.len() - 1 {
+        for j in 0..segs.to_u64() {
+            let (a, b) = (k * row + j, (k + 1) * row + j)
+            let q = under[a].add(under[b + 1]).scale(0.5)
+            let band = noise(v3(q.x * 0.05, q.y * 0.9, q.z * 0.05), seed + 6)
+            let c = light.lerp(if band > 0.25 { red } else { dark }, (band.abs() * 1.6).min(1.0))
+            if k == 0 { c = earth.scale(0.8) }
+            let e = vary(c, 0.16, rnd(j.to_u32(), k.to_u32(), seed), rnd(k.to_u32(), j.to_u32(), seed))
+            p.quad4(STONE, [under[b], under[a], under[a + 1], under[b + 1]], [e.scale(0.85), e, e, e.scale(0.85)])
+        }
+    }
+}
+priv fn slope(g: geo.Heights, x: f32, z: f32) -> math.Vec3 { v3(g.height(x - 0.5, z) - g.height(x + 0.5, z), 1.0, g.height(x, z - 0.5) - g.height(x, z + 0.5)).normalize_or_zero() }
+
+/// Planks on ropes from `a` to `b`, sagging, with posts and lanterns at the ends and rails that stop a fall.
+priv fn Pen.hanging_bridge(mut p: Pen, mut t: Town, a: math.Vec3, b: math.Vec3, seed: u32) {
+    let d = flat(b.sub(a)).normalize_or_zero()
+    let n = v3(-d.z, 0.0, d.x)
+    let len = flat(b.sub(a)).length()
+    let yaw = std.f32.atan2(-d.z, d.x)
+    let sag = len * 0.045
+    let half: f32 = 0.95
+    let (wood, rope) = (rgb(0x8a6440), rgb(0xb09a70))
+    let at: Vec<math.Vec3> = []
+    let m = (len / 1.4).ceil().to_u32()
+    for i in 0..=m {
+        let k = i.to_f32() / m.to_f32()
+        at.push(a.lerp(b, k).sub(v3(0.0, 4.0 * sag * k * (1.0 - k) - 0.06, 0.0)))
+    }
+    for i in 0..m.to_u64() {
+        let (u, v) = (at[i], at[i + 1])
+        for k in 0..4u32 {
+            let c = u.lerp(v, (k.to_f32() + 0.5) / 4.0)
+            let w = 1.0 + 0.08 * (rnd(i.to_u32(), k, seed) - 0.5)
+            let skew = n.add(d.scale(0.1 * (rnd(k, i.to_u32(), seed + 1) - 0.5)))
+            p.beam(TIMBER, c.sub(skew.scale(half * w)), c.add(skew.scale(half * w)), 0.3, 0.055, math.Vec3.Y, vary(wood, 0.25, rnd(i.to_u32(), k, 2), rnd(i.to_u32(), k, 3)))
+        }
+        for s in [-1.0f32, 1.0f32] {
+            let o = n.scale(s * half * 0.96)
+            let up = v3(0.0, 0.98, 0.0)
+            p.tube(TIMBER, u.add(o), v.add(o), 0.035, 0.035, 6, rope)
+            p.tube(TIMBER, u.add(o).add(up), v.add(o).add(up), 0.032, 0.032, 6, rope)
+            p.tube(TIMBER, u.add(o), u.add(o).add(up), 0.018, 0.018, 5, rope)
+            p.tube(TIMBER, u.add(o), v.add(o).add(up), 0.012, 0.012, 4, rope)
+        }
+        let tilt = math.Quat.from_rotation_y(yaw).mul(math.Quat.from_rotation_z(std.f32.atan2(v.y - u.y, flat(v.sub(u)).length())))
+        let mid = u.lerp(v, 0.5)
+        let long = u.distance(v) * 0.5 + 0.02
+        t.solids.push(Solid { pos: mid.sub(v3(0.0, 0.08, 0.0)), half: v3(long, 0.1, half), rot: tilt, ground: geo.WOOD })
+        for s in [-1.0f32, 1.0f32] { t.solids.push(Solid { pos: mid.add(n.scale(s * half)).add(v3(0.0, 0.5, 0.0)), half: v3(long, 0.5, 0.05), rot: tilt, ground: geo.WOOD }) }
+        t.walks.push(Walk { corners: [u.add(n.scale(half)), v.add(n.scale(half)), v.sub(n.scale(half)), u.sub(n.scale(half))] })
+    }
+    for e in [(a, -1.0f32), (b, 1.0f32)] {
+        for s in [-1.0f32, 1.0f32] {
+            let o = e.0.add(n.scale(s * (half + 0.06)))
+            p.tube(TIMBER, o.sub(v3(0.0, 0.7, 0.0)), o.add(v3(0.0, 1.5, 0.0)), 0.13, 0.11, 10, wood.scale(0.8))
+            p.lathe_at(TIMBER, o.add(v3(0.0, 1.5, 0.0)), [(0.16f32, 0.0f32), (0.16f32, 0.07f32), (0.16f32, 0.07f32), (0.0f32, 0.2f32)], 10, wood.scale(0.8))
+            t.solids.push(Solid { pos: o.add(v3(0.0, 0.7, 0.0)), half: v3(0.12, 0.8, 0.12), ground: geo.WOOD })
+        }
+        let o = e.0.add(n.scale(half + 0.06)).add(v3(0.0, 1.35, 0.0))
+        let _ = t.put("lantern", Axes.yaw(o.add(n.scale(0.12)), std.f32.atan2(n.x, n.z)), math.Vec3.ONE)
+    }
+    t.roads.push(Road { kind: Way.Bridge, width: half * 2.0, points: at })
+}

@@ -1,0 +1,305 @@
+namespace town
+
+/// Seeded random numbers: the same seed gives the same town on every platform.
+@derive(Copy) pub struct Dice { s: u32 }
+pub fn Dice.new(seed: u32) -> Dice { Dice { s: hash(seed, 0x51ed, 7) } }
+@overflow(wrap) pub fn Dice.next(mut d: Dice) -> u32 {
+    d.s += 0x9e3779b9
+    mix(d.s)
+}
+/// 0 up to but not including 1.
+pub fn Dice.unit(mut d: Dice) -> f32 { (d.next() >> 8).to_f32() / 16777216.0 }
+pub fn Dice.between(mut d: Dice, lo: f32, hi: f32) -> f32 { lo + (hi - lo) * d.unit() }
+/// -a .. a
+pub fn Dice.wobble(mut d: Dice, a: f32) -> f32 { d.between(-a, a) }
+pub fn Dice.below(mut d: Dice, n: u32) -> u32 { if n == 0 { 0 } else { d.next() % n } }
+pub fn Dice.chance(mut d: Dice, p: f32) -> bool { d.unit() < p }
+pub fn Dice.pick(mut d: Dice, v: Vec<u32>) -> u32 { if v.len() == 0 { 0xffffff } else { v[d.below(v.len().to_u32()).to_u64()] } }
+
+@overflow(wrap) priv fn mix(x: u32) -> u32 {
+    let z = (x ^ (x >> 16)) * 0x21f0aaad
+    z = (z ^ (z >> 15)) * 0x735a2d97
+    z ^ (z >> 15)
+}
+@overflow(wrap) pub fn hash(a: u32, b: u32, c: u32) -> u32 { mix(a * 0x9e3779b1 + mix(b * 0x85ebca77 + mix(c * 0xc2b2ae3d + 0x27d4eb2f))) }
+/// A hash as 0..1.
+pub fn rnd(a: u32, b: u32, c: u32) -> f32 { (hash(a, b, c) >> 8).to_f32() / 16777216.0 }
+priv fn cell(x: f32) -> u32 { (x.floor().to_i32() + 100000).to_u32() }
+/// Smooth value noise, -1..1, with features about one unit wide.
+pub fn noise(p: math.Vec3, seed: u32) -> f32 {
+    let (i, j, k) = (cell(p.x), cell(p.y), cell(p.z))
+    let (x, y, z) = (p.x - p.x.floor(), p.y - p.y.floor(), p.z - p.z.floor())
+    let (u, v, w) = (x * x * (3.0 - 2.0 * x), y * y * (3.0 - 2.0 * y), z * z * (3.0 - 2.0 * z))
+    let r: f32 = 0.0
+    for c in 0..8u32 {
+        let (a, b, d) = (c & 1, (c >> 1) & 1, c >> 2)
+        let g = (if a == 1 { u } else { 1.0 - u }) * (if b == 1 { v } else { 1.0 - v }) * (if d == 1 { w } else { 1.0 - w })
+        r += g * rnd(i + a, j + b, (k + d) ^ (seed << 18))
+    }
+    r * 2.0 - 1.0
+}
+
+/// 0xRRGGBB as people write it, to linear light.
+pub fn rgb(hex: u32) -> math.Vec3 {
+    let f = [(hex >> 16) & 255, (hex >> 8) & 255, hex & 255]
+    let v: Vec<f32> = []
+    for c in f {
+        let x = c.to_f32() / 255.0
+        v.push(if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).pow(2.4) })
+    }
+    math.Vec3.new(v[0], v[1], v[2])
+}
+priv fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3 { x, y, z } }
+/// Shifts a colour's brightness by up to `a` and its warmth by a third of that, by two numbers in 0..1.
+pub fn vary(c: math.Vec3, a: f32, r: f32, s: f32) -> math.Vec3 {
+    let k = 1.0 + a * (r * 2.0 - 1.0)
+    let w = a * 0.35 * (s * 2.0 - 1.0)
+    v3(c.x * k * (1.0 + w), c.y * k, c.z * k * (1.0 - w))
+}
+
+/// What a surface is made of: the index of its mesh in a `Pen` and of its material in `materials()`.
+pub const PLASTER: u32 = 0
+pub const STONE: u32 = 1
+pub const TIMBER: u32 = 2
+pub const TILE: u32 = 3
+pub const THATCH: u32 = 4
+pub const IRON: u32 = 5
+pub const GLASS: u32 = 6
+pub const GLOW: u32 = 7
+pub const CLOTH: u32 = 8
+pub const LEAF: u32 = 9
+pub const EARTH: u32 = 10
+pub const GOLD: u32 = 11
+priv const KINDS: u32 = 12
+
+/// The materials every model of this package shares, in the order of the constants above. Colour is in the vertices.
+pub fn materials() -> Vec<geo.Material> {
+    let w = math.Vec3.ONE
+    [
+        geo.Material { albedo: w, rough: 0.92 },
+        geo.Material { albedo: w, rough: 0.88 },
+        geo.Material { albedo: w, rough: 0.72 },
+        geo.Material { albedo: w, rough: 0.62 },
+        geo.Material { albedo: w, rough: 0.95, sheen: 0.3 },
+        geo.Material { albedo: w, rough: 0.45, metal: 0.9 },
+        geo.Material { albedo: w, rough: 0.06, alpha: .Blend, opacity: 0.32 },
+        geo.Material { albedo: w, rough: 0.5, emissive: v3(5.0, 2.7, 0.95) },
+        geo.Material { albedo: w, rough: 0.9, sheen: 0.4, translucency: 0.35, double_sided: true },
+        geo.Material { albedo: w, rough: 0.7, translucency: 0.45, double_sided: true },
+        geo.Material { albedo: w, rough: 0.95 },
+        geo.Material { albedo: w, rough: 0.28, metal: 1.0 },
+    ]
+}
+
+/// A place and three axes to draw in. `Axes.yaw` turns about +Y; yaw 0 keeps +Z as the front.
+@derive(Copy) pub struct Axes {
+    pub o: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub x: math.Vec3 = math.Vec3 { x: 1.0, y: 0.0, z: 0.0 }
+    pub y: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+    pub z: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 1.0 }
+}
+pub fn Axes.yaw(o: math.Vec3, a: f32) -> Axes { Axes { o, x: v3(a.cos(), 0.0, -(a.sin())), y: math.Vec3.Y, z: v3(a.sin(), 0.0, a.cos()) } }
+pub fn Axes.point(a: Axes, p: math.Vec3) -> math.Vec3 { a.o.add(a.dir(p)) }
+pub fn Axes.dir(a: Axes, p: math.Vec3) -> math.Vec3 { a.x.scale(p.x).add(a.y.scale(p.y)).add(a.z.scale(p.z)) }
+pub fn Axes.then(a: Axes, b: Axes) -> Axes { Axes { o: a.point(b.o), x: a.dir(b.x), y: a.dir(b.y), z: a.dir(b.z) } }
+pub fn Axes.mat(a: Axes) -> math.Mat4 { math.Mat4.from_cols(a.x.extend(0.0), a.y.extend(0.0), a.z.extend(0.0), a.o.extend(1.0)) }
+
+/// Draws solid shapes into one mesh per surface kind. Points are metres in `at`; faces are counter-clockwise from outside.
+pub struct Pen {
+    pub meshes: Vec<geo.Mesh>
+    pub at: Axes = Axes {}
+}
+pub fn Pen.new() -> Pen {
+    let m: Vec<geo.Mesh> = []
+    for k in 0..KINDS { m.push(geo.Mesh { material: k }) }
+    Pen { meshes: m }
+}
+/// The finished model, without empty meshes.
+pub fn Pen.model(move p: Pen, name: str) -> geo.Model {
+    let out: Vec<geo.Mesh> = []
+    for m in move p.meshes { if m.idx.len() > 0 { out.push(m) } }
+    geo.Model { name: name.clone(), meshes: out, materials: materials() }
+}
+pub fn Pen.triangles(p: Pen) -> u64 {
+    let n: u64 = 0
+    for m in p.meshes { n += m.triangle_count() }
+    n
+}
+priv fn vert(mut m: geo.Mesh, p: math.Vec3, n: math.Vec3, c: math.Vec3) {
+    // Texture coordinates are metres on the plane the face looks along, so any tiling texture fits.
+    let (ax, ay, az) = (n.x.abs(), n.y.abs(), n.z.abs())
+    let (u, v) = if ay > ax && ay > az { (p.x, p.z) } else if ax > az { (p.z, p.y) } else { (p.x, p.y) }
+    m.pos.push(p.x)
+    m.pos.push(p.y)
+    m.pos.push(p.z)
+    m.nrm.push(n.x)
+    m.nrm.push(n.y)
+    m.nrm.push(n.z)
+    m.uv.push(u)
+    m.uv.push(v)
+    m.color.push(c.x)
+    m.color.push(c.y)
+    m.color.push(c.z)
+    m.color.push(1.0)
+}
+priv fn ring(mut m: geo.Mesh, b: u32) {
+    for i in [b, b + 1, b + 2, b, b + 2, b + 3] { m.idx.push(i) }
+}
+/// Four corners with a colour each and one normal.
+pub fn Pen.quad4(mut p: Pen, k: u32, q: [math.Vec3; 4], c: [math.Vec3; 4]) {
+    let n = p.at.dir(q[1].sub(q[0]).cross(q[3].sub(q[0])).add(q[3].sub(q[2]).cross(q[1].sub(q[2])))).normalize_or_zero()
+    if n.length_sq() < 0.5 { return }
+    let a = p.at
+    let t = k.to_u64()
+    let b = p.meshes[t].vertex_count().to_u32()
+    for i in 0..4u64 { vert(mut p.meshes[t], a.point(q[i]), n, c[i]) }
+    ring(mut p.meshes[t], b)
+}
+pub fn Pen.quad(mut p: Pen, k: u32, a: math.Vec3, b: math.Vec3, c: math.Vec3, d: math.Vec3, col: math.Vec3) { p.quad4(k, [a, b, c, d], [col, col, col, col]) }
+/// Four corners with a normal each: a piece of a curved surface.
+pub fn Pen.soft(mut p: Pen, k: u32, q: [math.Vec3; 4], n: [math.Vec3; 4], c: [math.Vec3; 4]) {
+    let a = p.at
+    let t = k.to_u64()
+    let b = p.meshes[t].vertex_count().to_u32()
+    for i in 0..4u64 { vert(mut p.meshes[t], a.point(q[i]), a.dir(n[i]).normalize_or_zero(), c[i]) }
+    ring(mut p.meshes[t], b)
+}
+pub fn Pen.tri(mut p: Pen, k: u32, a: math.Vec3, b: math.Vec3, c: math.Vec3, col: math.Vec3) {
+    let n = p.at.dir(b.sub(a).cross(c.sub(a))).normalize_or_zero()
+    let w = p.at
+    let t = k.to_u64()
+    let i = p.meshes[t].vertex_count().to_u32()
+    for q in [a, b, c] { vert(mut p.meshes[t], w.point(q), n, col) }
+    p.meshes[t].tri(i, i + 1, i + 2)
+}
+/// A box from corner to corner; colours vary a little per face so edges read in the shade.
+pub fn Pen.slab(mut p: Pen, k: u32, lo: math.Vec3, hi: math.Vec3, c: math.Vec3) {
+    let old = p.at
+    p.at = old.then(Axes { o: lo.add(hi).scale(0.5) })
+    p.cube(k, hi.sub(lo).scale(0.5), c)
+    p.at = old
+}
+fn Pen.cube(mut p: Pen, k: u32, h: math.Vec3, c: math.Vec3) {
+    let lo = c.scale(0.86)
+    p.quad(k, v3(h.x, -h.y, h.z), v3(h.x, -h.y, -h.z), v3(h.x, h.y, -h.z), v3(h.x, h.y, h.z), c)
+    p.quad(k, v3(-h.x, -h.y, -h.z), v3(-h.x, -h.y, h.z), v3(-h.x, h.y, h.z), v3(-h.x, h.y, -h.z), c)
+    p.quad(k, v3(-h.x, h.y, h.z), v3(h.x, h.y, h.z), v3(h.x, h.y, -h.z), v3(-h.x, h.y, -h.z), c.scale(1.06))
+    p.quad(k, v3(-h.x, -h.y, -h.z), v3(h.x, -h.y, -h.z), v3(h.x, -h.y, h.z), v3(-h.x, -h.y, h.z), lo)
+    p.quad(k, v3(-h.x, -h.y, h.z), v3(h.x, -h.y, h.z), v3(h.x, h.y, h.z), v3(-h.x, h.y, h.z), c)
+    p.quad(k, v3(h.x, -h.y, -h.z), v3(-h.x, -h.y, -h.z), v3(-h.x, h.y, -h.z), v3(h.x, h.y, -h.z), c)
+}
+/// A box with its centre, size and turn about +Y.
+pub fn Pen.block(mut p: Pen, k: u32, centre: math.Vec3, size: math.Vec3, yaw: f32, c: math.Vec3) {
+    let old = p.at
+    p.at = old.then(Axes.yaw(centre, yaw))
+    p.cube(k, size.scale(0.5), c)
+    p.at = old
+}
+/// A squared timber from `a` to `b`, `w` wide and `h` deep, its depth along `up`.
+pub fn Pen.beam(mut p: Pen, k: u32, a: math.Vec3, b: math.Vec3, w: f32, h: f32, up: math.Vec3, c: math.Vec3) {
+    let y = b.sub(a).normalize_or_zero()
+    let x = y.cross(up).normalize_or_zero()
+    if x.length_sq() < 0.5 { return }
+    let old = p.at
+    p.at = old.then(Axes { o: a.add(b).scale(0.5), x, y, z: x.cross(y) })
+    p.cube(k, v3(w * 0.5, a.distance(b) * 0.5, h * 0.5), c)
+    p.at = old
+}
+/// A round bar or cone from `a` to `b`; ends are closed.
+pub fn Pen.tube(mut p: Pen, k: u32, a: math.Vec3, b: math.Vec3, r0: f32, r1: f32, sides: u32, c: math.Vec3) {
+    let y = b.sub(a).normalize_or_zero()
+    let x = y.cross(if y.y.abs() > 0.9 { math.Vec3.X } else { math.Vec3.Y }).normalize_or_zero()
+    let old = p.at
+    p.at = old.then(Axes { o: a, x, y, z: x.cross(y) })
+    let l = a.distance(b)
+    p.lathe(k, [(0.0f32, 0.0f32), (r0, 0.0f32), (r0, 0.0f32), (r1, l), (r1, l), (0.0f32, l)], sides, c)
+    p.at = old
+}
+/// Turns a profile of (radius, height) about +Y. Repeat a point to make a crease there.
+pub fn Pen.lathe(mut p: Pen, k: u32, prof: [(f32, f32)], sides: u32, c: math.Vec3) {
+    let n = sides.to_f32()
+    for i in 0..prof.len() - 1 {
+        let (a, b) = (prof[i], prof[i + 1])
+        let (dr, dy) = (b.0 - a.0, b.1 - a.1)
+        if dr.abs() + dy.abs() < 0.00001 { continue }
+        let flat = v3(dy, -dr, 0.0).normalize_or_zero()
+        let na = if i > 0 { bend(prof[i - 1], a, flat) } else { flat }
+        let nb = if i + 2 < prof.len() { bend(b, prof[i + 2], flat) } else { flat }
+        for s in 0..sides {
+            let (t, u) = (s.to_f32() / n * std.f32.TAU, (s + 1).to_f32() / n * std.f32.TAU)
+            let (ct, st, cu, su) = (t.cos(), t.sin(), u.cos(), u.sin())
+            let q = [v3(a.0 * ct, a.1, a.0 * st), v3(b.0 * ct, b.1, b.0 * st), v3(b.0 * cu, b.1, b.0 * su), v3(a.0 * cu, a.1, a.0 * su)]
+            p.soft(k, q, [v3(na.x * ct, na.y, na.x * st), v3(nb.x * ct, nb.y, nb.x * st), v3(nb.x * cu, nb.y, nb.x * su), v3(na.x * cu, na.y, na.x * su)], [c, c, c, c])
+        }
+    }
+}
+priv fn bend(a: (f32, f32), b: (f32, f32), flat: math.Vec3) -> math.Vec3 {
+    let (dr, dy) = (b.0 - a.0, b.1 - a.1)
+    if dr.abs() + dy.abs() < 0.00001 { return flat }
+    let n = flat.add(v3(dy, -dr, 0.0).normalize_or_zero())
+    if n.length_sq() < 0.1 { flat } else { n.normalize_or_zero() }
+}
+priv fn sky(y: f32) -> f32 { 0.72 + 0.28 * (y * 0.5 + 0.5) }
+/// A lumpy ball: bushes, boulders, bread.
+pub fn Pen.blob(mut p: Pen, k: u32, centre: math.Vec3, r: math.Vec3, lump: f32, detail: u32, c: math.Vec3, seed: u32) {
+    let rings = detail
+    let segs = detail * 2
+    let pts: Vec<math.Vec3> = []
+    let nrm: Vec<math.Vec3> = []
+    for i in 0..=rings {
+        for j in 0..=segs {
+            let (a, t) = ((j % segs).to_f32() / segs.to_f32() * std.f32.TAU, i.to_f32() / rings.to_f32() * std.f32.PI)
+            let d = v3(t.sin() * a.cos(), t.cos(), -(t.sin() * a.sin()))
+            let w = 1.0 + lump * noise(d.scale(2.3).add(v3(9.0, 0.0, 0.0)), seed)
+            pts.push(centre.add(d.mul(r).scale(w)))
+            nrm.push(v3(d.x / r.x, d.y / r.y, d.z / r.z).normalize_or_zero())
+        }
+    }
+    for i in 0..rings {
+        for j in 0..segs {
+            let q = (i * (segs + 1) + j).to_u64()
+            let e = q + segs.to_u64() + 1
+            p.soft(k, [pts[q], pts[e], pts[e + 1], pts[q + 1]], [nrm[q], nrm[e], nrm[e + 1], nrm[q + 1]], [c.scale(sky(nrm[q].y)), c.scale(sky(nrm[e].y)), c.scale(sky(nrm[e + 1].y)), c.scale(sky(nrm[q + 1].y))])
+        }
+    }
+}
+/// Appends another model's meshes at a place, tinted.
+pub fn Pen.stamp(mut p: Pen, g: geo.Model, at: Axes, tint: math.Vec3) {
+    let a = p.at.then(at)
+    for s in g.meshes {
+        let k = s.material.to_u64()
+        let b = p.meshes[k].vertex_count().to_u32()
+        for i in 0..s.vertex_count() {
+            let c = v3(s.color[i * 4], s.color[i * 4 + 1], s.color[i * 4 + 2])
+            vert(mut p.meshes[k], a.point(s.at(i)), a.dir(s.normal_at(i)), c.mul(tint))
+        }
+        for i in s.idx { p.meshes[k].idx.push(b + i) }
+    }
+}
+
+test "shapes face outwards and are sound" {
+    let p = Pen.new()
+    p.slab(STONE, v3(-1.0, -1.0, -1.0), v3(1.0, 1.0, 1.0), math.Vec3.ONE)
+    p.beam(TIMBER, v3(0.0, -1.0, 0.0), v3(0.0, 1.0, 0.0), 0.2, 0.3, math.Vec3.Z, math.Vec3.ONE)
+    p.tube(IRON, v3(-0.0, -1.0, 0.0), v3(0.0, 1.0, 0.0), 0.5, 0.3, 12, math.Vec3.ONE)
+    p.blob(LEAF, math.Vec3.ZERO, v3(1.0, 1.5, 1.0), 0.0, 8, math.Vec3.ONE, 3)
+    let g = Pen.model(move p, "shapes")
+    assert g.meshes.len() == 4
+    for m in g.meshes {
+        assert m.problem() == ""
+        for t in 0..m.triangle_count() {
+            let (a, b, c) = (m.at(m.idx[t * 3].to_u64()), m.at(m.idx[t * 3 + 1].to_u64()), m.at(m.idx[t * 3 + 2].to_u64()))
+            let n = b.sub(a).cross(c.sub(a))
+            assert n.dot(a.add(b).add(c)) > -0.0001
+            assert n.dot(m.normal_at(m.idx[t * 3].to_u64())) > -0.0001
+        }
+    }
+}
+test "random numbers repeat and stay in range" {
+    let (a, b) = (Dice.new(5), Dice.new(5))
+    for _i in 0..200 {
+        let x = a.unit()
+        assert x == b.unit() && x >= 0.0 && x < 1.0
+    }
+    for i in 0..100u32 { assert noise(v3(i.to_f32() * 0.37, -3.1, 2.0), 4).abs() <= 1.0 }
+}

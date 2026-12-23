@@ -1,0 +1,178 @@
+namespace town
+
+/// One instance of a model.
+pub struct Placed { pub model: u32, pub at: math.Mat4, pub tint: math.Vec3 = math.Vec3 { x: 1.0, y: 1.0, z: 1.0 } }
+/// A solid box: centre, half size, turn. `ground` is a surface kind such as `geo.WOOD`.
+@derive(Copy) pub struct Solid { pub pos: math.Vec3, pub half: math.Vec3, pub rot: math.Quat = math.Quat.IDENTITY, pub ground: u32 = 0 }
+/// A hinged leaf. Draw `model` at `d.at(open)` and collide with `d.solid(open)`, `open` from 0 to 1.
+@derive(Copy) pub struct Door {
+    pub hinge: math.Vec3
+    pub yaw: f32
+    /// Radians when fully open; the sign is the way it turns.
+    pub swing: f32
+    pub width: f32
+    pub height: f32
+    pub model: u32
+    pub tint: math.Vec3
+    /// Index into `Town.rooms`; `outside` is -1 for the street.
+    pub inside: i32
+    pub outside: i32
+}
+pub fn Door.at(d: Door, open: f32) -> math.Mat4 { Axes.yaw(d.hinge, d.yaw + d.swing * open).mat() }
+pub fn Door.solid(d: Door, open: f32) -> Solid {
+    let a = Axes.yaw(d.hinge, d.yaw + d.swing * open)
+    Solid { pos: a.point(v3(d.width * 0.5, d.height * 0.5, 0.0)), half: v3(d.width * 0.5, d.height * 0.5, 0.04), rot: math.Quat.from_rotation_y(d.yaw + d.swing * open), ground: geo.WOOD }
+}
+/// A flat or sloping four-sided area people can stand on, counter-clockwise from above.
+@derive(Copy) pub struct Walk { pub corners: [math.Vec3; 4], pub room: i32 = -1, pub stairs: bool = false }
+pub struct Room { pub name: str, pub kind: str, pub building: u32 = 0, pub storey: u32 = 0, pub centre: math.Vec3, pub half: math.Vec3, pub yaw: f32 = 0.0 }
+@derive(Copy) pub struct Lamp { pub pos: math.Vec3, pub color: math.Vec3, pub range: f32 = 9.0 }
+/// A furnished spot: put your own thing here instead by dropping `placed`.
+pub struct Slot { pub kind: str, pub pos: math.Vec3, pub yaw: f32, pub size: math.Vec3, pub room: i32, pub placed: u32 }
+pub struct Place { pub name: str, pub kind: str, pub pos: math.Vec3, pub radius: f32 = 4.0 }
+@derive(Copy, Eq) pub enum Way { Street, Lane, Bridge }
+pub struct Road { pub kind: Way, pub width: f32, pub points: Vec<math.Vec3> }
+/// A change to the ground, applied in order by `Edit.apply`.
+pub enum Edit {
+    /// Level a turned rectangle to `y`, easing back to the land over `blend` metres.
+    Pad { x: f32, z: f32, half_x: f32, half_z: f32, yaw: f32, y: f32, blend: f32 }
+    /// Level the land across a road.
+    Path { points: Vec<math.Vec3>, half: f32, blend: f32 }
+    /// Dig a bed: the points are the bottom.
+    Bed { points: Vec<math.Vec3>, half: f32, blend: f32 }
+}
+/// A river: its middle line at water height.
+pub struct Water { pub points: Vec<math.Vec3>, pub width: f32 }
+
+/// A building, a palace or a whole settlement: plain data in metres.
+///
+/// Draw every `Placed` and every `Door`. Collide with `solids`, `hulls`, `meshes` and the doors' own boxes.
+pub struct Town {
+    pub name: str = ""
+    pub models: Vec<geo.Model> = []
+    pub placed: Vec<Placed> = []
+    pub solids: Vec<Solid> = []
+    /// Convex point sets: roofs.
+    pub hulls: Vec<Vec<math.Vec3>> = []
+    /// Triangle colliders: floating islands.
+    pub meshes: Vec<geo.Mesh> = []
+    pub walks: Vec<Walk> = []
+    pub rooms: Vec<Room> = []
+    pub doors: Vec<Door> = []
+    pub lamps: Vec<Lamp> = []
+    pub slots: Vec<Slot> = []
+    pub places: Vec<Place> = []
+    pub roads: Vec<Road> = []
+    pub edits: Vec<Edit> = []
+    pub waters: Vec<Water> = []
+    /// How many buildings; rooms name theirs by number.
+    pub buildings: u32 = 0
+}
+pub fn Town.find(t: Town, name: str) -> Option<u32> {
+    for i in 0..t.models.len() { if t.models[i].name == name { return .Some(i.to_u32()) } }
+    .None
+}
+pub fn Town.add_model(mut t: Town, move m: geo.Model) -> u32 {
+    t.models.push(m)
+    (t.models.len() - 1).to_u32()
+}
+/// Places a named part (see `PARTS`), with its collider and light. False when the name is unknown.
+pub fn Town.put(mut t: Town, name: str, at: Axes, tint: math.Vec3) -> bool {
+    let .Some(info) = Part.named(name) else { return false }
+    let id = t.find(name) ?? t.add_model(part_model(name))
+    t.placed.push(Placed { model: id, at: at.mat(), tint })
+    if info.solid {
+        let rot = math.Quat.from_rotation_y(std.f32.atan2(-(at.x.z), at.x.x))
+        t.solids.push(Solid { pos: at.point(v3(0.0, info.size.y * 0.5, 0.0)), half: info.size.scale(0.5), rot, ground: geo.WOOD })
+    }
+    if info.glow.x > 0.0 {
+        let out: f32 = if name == "lantern" { 0.34 } else if name == "hearth" || name == "forge" { 0.35 } else { 0.0 }
+        t.lamps.push(Lamp { pos: at.point(v3(0.0, info.glow_y, out)), color: info.glow, range: 6.0 + info.glow.x * 0.35 })
+    }
+    true
+}
+/// Adds another town or building at a place, turned about +Y. Models of the same name are shared.
+pub fn Town.join(mut t: Town, move o: Town, pos: math.Vec3, yaw: f32) {
+    let a = Axes.yaw(pos, yaw)
+    let m = a.mat()
+    let q = math.Quat.from_rotation_y(yaw)
+    let ids: Vec<u32> = []
+    for g in move o.models { ids.push(t.find(g.name) ?? t.add_model(move g)) }
+    let (rooms, placed) = (t.rooms.len().to_i32(), t.placed.len().to_u32())
+    for p in o.placed { t.placed.push(Placed { model: ids[p.model.to_u64()], at: m.mul(p.at), tint: p.tint }) }
+    for s in o.solids { t.solids.push(Solid { pos: a.point(s.pos), rot: q.mul(s.rot), ..s }) }
+    for h in o.hulls { t.hulls.push([a.point(p) for p in h]) }
+    for g in move o.meshes {
+        for i in 0..g.vertex_count() {
+            let (p, n) = (a.point(g.at(i)), a.dir(g.normal_at(i)))
+            for k in [(0u64, p.x, n.x), (1u64, p.y, n.y), (2u64, p.z, n.z)] {
+                g.pos[i * 3 + k.0] = k.1
+                g.nrm[i * 3 + k.0] = k.2
+            }
+        }
+        t.meshes.push(g)
+    }
+    for w in o.walks { t.walks.push(Walk { corners: [a.point(w.corners[0]), a.point(w.corners[1]), a.point(w.corners[2]), a.point(w.corners[3])], room: if w.room < 0 { -1 } else { w.room + rooms }, stairs: w.stairs }) }
+    for r in o.rooms { t.rooms.push(Room { name: r.name.clone(), kind: r.kind.clone(), building: r.building + t.buildings, storey: r.storey, centre: a.point(r.centre), half: r.half, yaw: r.yaw + yaw }) }
+    for d in o.doors { t.doors.push(Door { hinge: a.point(d.hinge), yaw: d.yaw + yaw, model: ids[d.model.to_u64()], inside: d.inside + rooms, outside: if d.outside < 0 { -1 } else { d.outside + rooms }, ..d }) }
+    for l in o.lamps { t.lamps.push(Lamp { pos: a.point(l.pos), ..l }) }
+    for s in o.slots { t.slots.push(Slot { kind: s.kind.clone(), pos: a.point(s.pos), yaw: s.yaw + yaw, size: s.size, room: s.room + rooms, placed: s.placed + placed }) }
+    for p in o.places { t.places.push(Place { name: p.name.clone(), kind: p.kind.clone(), pos: a.point(p.pos), radius: p.radius }) }
+    for r in o.roads { t.roads.push(Road { kind: r.kind, width: r.width, points: [a.point(p) for p in r.points] }) }
+    t.buildings += o.buildings
+}
+/// Triangles drawn when everything is in view.
+pub fn Town.triangles(t: Town) -> u64 {
+    let per: Vec<u64> = []
+    for m in t.models {
+        let n: u64 = 0
+        for g in m.meshes { n += g.triangle_count() }
+        per.push(n)
+    }
+    let n: u64 = 0
+    for p in t.placed { n += per[p.model.to_u64()] }
+    n
+}
+/// Merges every model that is placed once into one model per `cell` metres, so whole towns draw in few calls.
+/// Slots whose piece got merged keep their index but no longer own an instance.
+pub fn Town.pack(mut t: Town, cell: f32) {
+    let uses: Vec<u32> = Vec.filled(t.models.len(), 0u32)
+    for p in t.placed { uses[p.model.to_u64()] += 1 }
+    for d in t.doors { uses[d.model.to_u64()] += 2 }
+    let keys: Vec<(i32, i32)> = []
+    let pens: Vec<Pen> = []
+    let keep: Vec<Placed> = []
+    for p in t.placed {
+        let id = p.model.to_u64()
+        if uses[id] != 1 {
+            keep.push(p.clone())
+            continue
+        }
+        let (lo, hi) = (v3(1.0e9, 1.0e9, 1.0e9), v3(-1.0e9, -1.0e9, -1.0e9))
+        for g in t.models[id].meshes {
+            let b = g.bounds()
+            lo = lo.min(b.min)
+            hi = hi.max(b.max)
+        }
+        let c = p.at.transform_point3(lo.add(hi).scale(0.5))
+        let key = ((c.x / cell).floor().to_i32(), (c.z / cell).floor().to_i32())
+        let at: u64 = keys.len()
+        for i in 0..keys.len() { if keys[i].0 == key.0 && keys[i].1 == key.1 { at = i } }
+        if at == keys.len() {
+            keys.push(key)
+            pens.push(Pen.new())
+        }
+        let m = p.at
+        pens[at].stamp(t.models[id], Axes { o: m.w_axis.truncate(), x: m.x_axis.truncate(), y: m.y_axis.truncate(), z: m.z_axis.truncate() }, p.tint)
+        t.models[id].meshes = []
+    }
+    for p in move pens {
+        let id = t.add_model(Pen.model(move p, "cell ${t.models.len()}"))
+        keep.push(Placed { model: id, at: math.Mat4.IDENTITY })
+    }
+    t.placed = keep
+}
+/// One line for a log or an agent.
+pub fn Town.summary(t: Town) -> str {
+    "${t.name}: ${t.buildings} buildings, ${t.rooms.len()} rooms, ${t.doors.len()} doors, ${t.lamps.len()} lamps, ${t.models.len()} models, ${t.placed.len()} instances, ${t.triangles()} triangles, ${t.solids.len()} solids"
+}

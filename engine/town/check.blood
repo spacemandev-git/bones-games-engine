@@ -1,0 +1,334 @@
+namespace town
+
+/// A turned rectangle on the ground.
+@derive(Copy) pub struct Plot { pub x: f32, pub z: f32, pub hx: f32, pub hz: f32, pub yaw: f32 = 0.0 }
+priv fn span(x0: f32, z0: f32, x1: f32, z1: f32) -> Plot { Plot { x: (x0 + x1) * 0.5, z: (z0 + z1) * 0.5, hx: (x1 - x0).abs() * 0.5, hz: (z1 - z0).abs() * 0.5 } }
+/// How deep two rectangles overlap, or a negative gap.
+pub fn Plot.overlap(a: Plot, b: Plot) -> f32 {
+    let best: f32 = 1.0e9
+    let (dx, dz) = (b.x - a.x, b.z - a.z)
+    for yaw in [a.yaw, a.yaw + std.f32.HALF_PI, b.yaw, b.yaw + std.f32.HALF_PI] {
+        let (ax, az) = (yaw.cos(), -(yaw.sin()))
+        best = best.min(a.reach(ax, az) + b.reach(ax, az) - (dx * ax + dz * az).abs())
+    }
+    best
+}
+fn Plot.reach(p: Plot, ax: f32, az: f32) -> f32 {
+    let (c, s) = (p.yaw.cos(), p.yaw.sin())
+    p.hx * (c * ax - s * az).abs() + p.hz * (s * ax + c * az).abs()
+}
+pub fn Plot.holds(p: Plot, x: f32, z: f32) -> bool {
+    let (c, s) = (p.yaw.cos(), p.yaw.sin())
+    let (dx, dz) = (x - p.x, z - p.z)
+    (dx * c - dz * s).abs() <= p.hx && (dx * s + dz * c).abs() <= p.hz
+}
+fn Bit.plot(b: Bit, i: Part) -> Plot { Plot { x: b.pos.x, z: b.pos.z, hx: i.size.x * 0.5, hz: i.size.z * 0.5, yaw: b.yaw } }
+
+/// The room at a point, or -1. Heights count half a metre below the floor too.
+fn Kit.room_at(k: Kit, p: math.Vec3) -> i32 {
+    for i in 0..k.cells.len() {
+        let c = k.cells[i]
+        if p.x > c.x0 && p.x < c.x1 && p.z > c.z0 && p.z < c.z1 && p.y > c.y - 0.5 && p.y < c.y + c.h { return i.to_i32() }
+    }
+    -1
+}
+/// The floor a door needs kept clear on a side of a room: `deep` metres in from the wall.
+priv fn clearance(c: Cell, side: Side, at: f32, w: f32, deep: f32) -> Plot {
+    let e = edge(c, side)
+    let n = side.normal()
+    if side.along_x() { span(at - w * 0.5, e, at + w * 0.5, e - n.z * deep) } else { span(e, at - w * 0.5, e - n.x * deep, at + w * 0.5) }
+}
+/// Everywhere in a room that must stay free: before doors, and at the foot and head of stairs.
+fn Kit.keep_clear(k: Kit, room: u64, deep: f32) -> Vec<Plot> {
+    let out: Vec<Plot> = []
+    let c = k.cells[room]
+    for h in k.holes {
+        if h.fit is .Window { continue }
+        if h.room.to_u64() == room { out.push(clearance(c, h.side, h.at, h.w, deep)) } else if k.next(h.room, h.side, h.at) == room.to_i32() { out.push(clearance(c, h.side.back(), h.at, h.w, deep)) }
+    }
+    for f in k.flights {
+        let n = f.climb.normal()
+        let (a, b) = if f.climb.along_x() { (f.w * 0.5, deep * 0.5) } else { (deep * 0.5, f.w * 0.5) }
+        if f.from.to_u64() == room {
+            let q = f.box()
+            out.push(span(q.0, q.1, q.2, q.3))
+            out.push(Plot { x: f.x - n.x * deep * 0.5, z: f.z - n.z * deep * 0.5, hx: a, hz: b })
+        }
+        if f.to.to_u64() == room {
+            let q = k.well(f)
+            out.push(span(q.0 - 0.08, q.1 - 0.08, q.2 + 0.08, q.3 + 0.08))
+            out.push(Plot { x: f.x + n.x * (f.run + deep * 0.5), z: f.z + n.z * (f.run + deep * 0.5), hx: a, hz: b })
+        }
+    }
+    out
+}
+
+/// Which rooms a person half a metre wide can walk into from outside, through doors and up stairs, around the furniture.
+pub fn Kit.reached(k: Kit) -> Vec<bool> {
+    let step: f32 = 0.15
+    let (x0, z0, x1, z1) = (1.0e9f32, 1.0e9f32, -1.0e9f32, -1.0e9f32)
+    for c in k.cells {
+        x0 = x0.min(c.x0)
+        z0 = z0.min(c.z0)
+        x1 = x1.max(c.x1)
+        z1 = z1.max(c.z1)
+    }
+    let (nx, nz) = (((x1 - x0) / step).ceil().max(1.0).to_u64(), ((z1 - z0) / step).ceil().max(1.0).to_u64())
+    let size = nx * nz
+    // One grid per room: 1 is free, 2 reached.
+    let free: Vec<u8> = Vec.filled(size * k.cells.len(), 0u8)
+    let stack: Vec<u64> = []
+    for r in 0..k.cells.len() {
+        let c = k.cells[r]
+        let shut: Vec<Plot> = []
+        for b in k.bits {
+            let .Some(i) = Part.named(b.part) else { continue }
+            if i.solid && k.room_at(b.pos) == r.to_i32() && b.pos.y < c.y + 1.8 { shut.push(Plot { hx: i.size.x * 0.5 + 0.22, hz: i.size.z * 0.5 + 0.22, ..b.plot(i) }) }
+        }
+        for f in k.flights {
+            // The steps themselves are crossed as a link, not walked cell by cell.
+            if f.from.to_u64() == r {
+                let q = f.box()
+                shut.push(span(q.0 - 0.1, q.1 - 0.1, q.2 + 0.1, q.3 + 0.1))
+            }
+            if f.to.to_u64() == r {
+                let q = k.well(f)
+                shut.push(span(q.0 - 0.2, q.1 - 0.2, q.2 + 0.2, q.3 + 0.2))
+            }
+        }
+        for j in 0..nz {
+            for i in 0..nx {
+                let (x, z) = (x0 + (i.to_f32() + 0.5) * step, z0 + (j.to_f32() + 0.5) * step)
+                if x < c.x0 + 0.38 || x > c.x1 - 0.38 || z < c.z0 + 0.38 || z > c.z1 - 0.38 { continue }
+                let ok = true
+                for s in shut { if s.holds(x, z) { ok = false } }
+                if ok { free[r * size + j * nx + i] = 1 }
+            }
+        }
+    }
+    let spots: Vec<(math.Vec3, u64, math.Vec3, i32)> = []
+    for h in k.holes {
+        if h.fit is .Window || h.w < 0.6 { continue }
+        let c = k.cells[h.room.to_u64()]
+        let n = h.side.normal()
+        let e = edge(c, h.side)
+        let mid = if h.side.along_x() { v3(h.at, 0.0, e) } else { v3(e, 0.0, h.at) }
+        spots.push((mid.sub(n.scale(0.5)), h.room.to_u64(), mid.add(n.scale(0.5)), k.next(h.room, h.side, h.at)))
+    }
+    for f in k.flights {
+        let n = f.climb.normal()
+        spots.push((v3(f.x, 0.0, f.z).sub(n.scale(0.45)), f.from.to_u64(), v3(f.x, 0.0, f.z).add(n.scale(f.run + 0.45)), f.to.to_i32()))
+    }
+    let seen: Vec<bool> = Vec.filled(k.cells.len(), false)
+    for s in spots { if s.3 < 0 && (k.cells[s.1].storey == 0 || k.cells[s.1].y < 0.5) { near(mut free, mut stack, s.1 * size, nx, nz, (s.0.x - x0) / step, (s.0.z - z0) / step) } }
+    let more = true
+    while more {
+        while (try stack.pop()).ok() is .Some(q) {
+            let r = q / size
+            seen[r] = true
+            let (i, j) = (q % size % nx, q % size / nx)
+            if i > 0 { visit(mut free, mut stack, q - 1) }
+            if i + 1 < nx { visit(mut free, mut stack, q + 1) }
+            if j > 0 { visit(mut free, mut stack, q - nx) }
+            if j + 1 < nz { visit(mut free, mut stack, q + nx) }
+        }
+        for s in spots {
+            if s.3 < 0 { continue }
+            let (a, b) = (s.1 * size, s.3.to_u64() * size)
+            let (ai, aj, bi, bj) = ((s.0.x - x0) / step, (s.0.z - z0) / step, (s.2.x - x0) / step, (s.2.z - z0) / step)
+            let (in_a, in_b) = (touched(free, a, nx, nz, ai, aj), touched(free, b, nx, nz, bi, bj))
+            if in_a && !in_b { near(mut free, mut stack, b, nx, nz, bi, bj) }
+            if in_b && !in_a { near(mut free, mut stack, a, nx, nz, ai, aj) }
+        }
+        more = stack.len() > 0
+    }
+    seen
+}
+priv fn visit(mut free: Vec<u8>, mut stack: Vec<u64>, q: u64) {
+    if free[q] == 1 {
+        free[q] = 2
+        stack.push(q)
+    }
+}
+/// Cells within a step or two of a doorway.
+priv fn around(nx: u64, nz: u64, x: f32, z: f32) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for dj in -2..=2i32 {
+        for di in -2..=2i32 {
+            let (i, j) = (x.floor().to_i32() + di, z.floor().to_i32() + dj)
+            if i >= 0 && j >= 0 && i < nx.to_i32() && j < nz.to_i32() { out.push(j.to_u64() * nx + i.to_u64()) }
+        }
+    }
+    out
+}
+priv fn near(mut free: Vec<u8>, mut stack: Vec<u64>, base: u64, nx: u64, nz: u64, x: f32, z: f32) { for q in around(nx, nz, x, z) { visit(mut free, mut stack, base + q) } }
+priv fn touched(free: Vec<u8>, base: u64, nx: u64, nz: u64, x: f32, z: f32) -> bool {
+    for q in around(nx, nz, x, z) { if free[base + q] == 2 { return true } }
+    false
+}
+
+/// Everything wrong with a building, one sentence each, saying what to change. Empty means it is sound.
+pub fn Kit.check(k: Kit) -> Vec<str> {
+    let out: Vec<str> = []
+    let runs = k.runs()
+    for i in 0..k.cells.len() {
+        let c = k.cells[i]
+        if c.x1 - c.x0 < 1.0 || c.z1 - c.z0 < 1.0 { out.push("Room '${c.name}' is ${cm(c.x1 - c.x0)} by ${cm(c.z1 - c.z0)} m; make each side at least 1 m and give the smaller corner first.") }
+        for j in 0..i {
+            let o = k.cells[j]
+            let deep = (c.x1.min(o.x1) - c.x0.max(o.x0)).min(c.z1.min(o.z1) - c.z0.max(o.z0))
+            if o.storey == c.storey && deep > 0.02 { out.push("Rooms '${o.name}' and '${c.name}' overlap by ${cm(deep)} m; rooms of one storey may only touch.") }
+        }
+        let mid = v3((c.x0 + c.x1) * 0.5, 0.0, (c.z0 + c.z1) * 0.5)
+        let covered = false
+        for r in k.roofs { if mid.x > r.x0 && mid.x < r.x1 && mid.z > r.z0 && mid.z < r.z1 && r.y > c.y { covered = true } }
+        for o in k.cells { if o.y > c.y + 1.0 && mid.x > o.x0 && mid.x < o.x1 && mid.z > o.z0 && mid.z < o.z1 { covered = true } }
+        if !covered { out.push("Nothing covers room '${c.name}'; add `k.roof_over([...])` with it.") }
+        if c.storey > 0 {
+            let held = false
+            for o in k.cells { if o.y < c.y && (o.x1.min(c.x1) - o.x0.max(c.x0)) > 0.5 && (o.z1.min(c.z1) - o.z0.max(c.z0)) > 0.5 { held = true } }
+            if !held { out.push("Room '${c.name}' floats: no room lies below it.") }
+        }
+    }
+    for h in k.holes {
+        if h.room.to_u64() >= k.cells.len() {
+            out.push("An opening names room ${h.room}, but there are only ${k.cells.len()}.")
+            continue
+        }
+        let on = false
+        for r in runs { if r.has(h) { on = true } }
+        let c = k.cells[h.room.to_u64()]
+        let (a, b) = if h.side.along_x() { (c.x0, c.x1) } else { (c.z0, c.z1) }
+        if !on { out.push("The ${fit_name(h.fit)} at ${cm(h.at)} does not fit the ${side_name(h.side)} wall of '${c.name}', which runs from ${cm(a)} to ${cm(b)}; keep ${cm(h.w * 0.5 + 0.12)} m from its ends and from walls that meet it.") }
+        if h.sill + h.h > c.h - 0.04 { out.push("The ${fit_name(h.fit)} in the ${side_name(h.side)} wall of '${c.name}' reaches ${cm(h.sill + h.h)} m, above the ${cm(c.h)} m ceiling.") }
+        for o in k.holes {
+            if o.room == h.room && o.side == h.side && o.at > h.at && o.at - h.at < (o.w + h.w) * 0.5 + 0.05 { out.push("Two openings in the ${side_name(h.side)} wall of '${c.name}' collide, at ${cm(h.at)} and ${cm(o.at)}.") }
+        }
+    }
+    for f in k.flights {
+        let a = k.cells[f.from.to_u64()]
+        let b = k.cells[f.to.to_u64()]
+        let q = f.box()
+        if q.0 < a.x0 || q.2 > a.x1 || q.1 < a.z0 || q.3 > a.z1 { out.push("The stair from '${a.name}' runs out of that room; shorten `run` or move its foot.") }
+        if q.0 < b.x0 || q.2 > b.x1 || q.1 < b.z0 || q.3 > b.z1 { out.push("The stair to '${b.name}' does not arrive inside that room.") }
+        if (b.y - a.y) / f.run > 1.35 { out.push("The stair from '${a.name}' climbs ${cm(b.y - a.y)} m in ${cm(f.run)} m; make `run` at least ${cm((b.y - a.y) / 1.35)}.") }
+    }
+    for i in 0..k.bits.len() {
+        let b = k.bits[i]
+        let .Some(info) = Part.named(b.part) else {
+            out.push("There is no part '${b.part}'; ${suggest(b.part, PARTS)}.")
+            continue
+        }
+        let room = k.room_at(b.pos)
+        let here = b.plot(info)
+        let floor: f32 = 0.0
+        if room >= 0 {
+            let c = k.cells[room.to_u64()]
+            floor = c.y
+            let (rx, rz) = (here.reach(1.0, 0.0), here.reach(0.0, 1.0))
+            let deep = (c.x0 + 0.08 - (b.pos.x - rx)).max(b.pos.x + rx - c.x1 + 0.08).max(c.z0 + 0.08 - (b.pos.z - rz)).max(b.pos.z + rz - c.z1 + 0.08)
+            if info.solid && deep > 0.12 { out.push("The ${b.part} in '${c.name}' goes ${cm(deep)} m into a wall.") }
+            if info.solid && !info.hangs {
+                for q in k.keep_clear(room.to_u64(), 0.55) { if q.overlap(here) > 0.05 { out.push("The ${b.part} in '${c.name}' at (${cm(b.pos.x)}, ${cm(b.pos.z)}) blocks a door or stair.") } }
+            }
+        }
+        if info.hangs { continue }
+        for o in k.bits {
+            let .Some(oi) = Part.named(o.part) else { continue }
+            if oi.solid && o.plot(oi).holds(b.pos.x, b.pos.z) && (o.pos.y + oi.size.y - b.pos.y).abs() < 0.06 { floor = b.pos.y }
+        }
+        if b.pos.y > floor + 0.05 { out.push("The ${b.part} at (${cm(b.pos.x)}, ${cm(b.pos.y)}, ${cm(b.pos.z)}) floats ${cm(b.pos.y - floor)} m above what is under it.") }
+        if room >= 0 && b.pos.y < floor - 0.05 { out.push("The ${b.part} at (${cm(b.pos.x)}, ${cm(b.pos.y)}, ${cm(b.pos.z)}) sinks ${cm(floor - b.pos.y)} m into the floor.") }
+        if !info.solid { continue }
+        for j in 0..i {
+            let o = k.bits[j]
+            let .Some(oi) = Part.named(o.part) else { continue }
+            if !oi.solid || oi.hangs || o.pos.y >= b.pos.y + info.size.y - 0.03 || b.pos.y >= o.pos.y + oi.size.y - 0.03 { continue }
+            let deep = here.overlap(o.plot(oi))
+            if deep > 0.06 { out.push("The ${b.part} and the ${o.part} near (${cm(b.pos.x)}, ${cm(b.pos.z)}) overlap by ${cm(deep)} m.") }
+        }
+    }
+    let seen = k.reached()
+    for i in 0..seen.len() { if !seen[i] { out.push("Nobody can walk from outside into '${k.cells[i].name}'; it needs a door, a stair or less furniture in the way.") } }
+    out
+}
+priv fn cm(x: f32) -> str {
+    let n = (x * 100.0).round().to_i32()
+    let a = n.abs()
+    "${if n < 0 { "-" } else { "" }}${a / 100}.${a / 10 % 10}${a % 10}"
+}
+priv fn fit_name(f: Fit) -> str { match f { .Door => "door", .Window => "window", .Opening => "opening" } }
+/// What is wrong with a finished settlement, in sentences: front doors nobody can stand at, and roads with something
+/// solid in the way. `ground` is the land after `Town.terrace`, or none for floating islands.
+pub fn Town.check(t: Town, ground: Option<geo.Heights>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..t.doors.len() {
+        let d = t.doors[i]
+        if d.outside >= 0 || t.rooms[d.inside.to_u64()].storey > 0 { continue }
+        let name = t.rooms[d.inside.to_u64()].name.clone()
+        let a = Axes.yaw(d.hinge, d.yaw)
+        let q = a.point(v3(d.width * 0.5, 0.0, if d.swing < 0.0 { -0.75 } else { 0.75 }))
+        if t.blocked(q.add(v3(0.0, 0.95, 0.0)), 0.2) { out.push("The way to the door of '$name' at (${cm(q.x)}, ${cm(q.z)}) is blocked; move what stands there.") }
+        match ground {
+            .Some(g) => {
+                let h = g.height(q.x, q.z)
+                if h > q.y + 0.25 { out.push("The ground buries the door of '$name' at (${cm(q.x)}, ${cm(q.z)}) by ${cm(h - q.y)} m; raise the building or dig a pad.") }
+            }
+            .None => {}
+        }
+    }
+    for r in t.roads {
+        for i in 0..r.points.len() {
+            let p = r.points[i]
+            if t.blocked(p.add(v3(0.0, 1.0, 0.0)), 0.3) {
+                out.push("Something solid stands on a road at (${cm(p.x)}, ${cm(p.z)}).")
+                break
+            }
+            match ground {
+                .Some(g) => if r.kind != Way.Bridge && (g.height(p.x, p.z) - p.y).abs() > 0.4 {
+                    out.push("A road is ${cm(p.y - g.height(p.x, p.z))} m off the ground at (${cm(p.x)}, ${cm(p.z)}).")
+                    break
+                }
+                .None => {}
+            }
+        }
+    }
+    out
+}
+fn Town.blocked(t: Town, p: math.Vec3, r: f32) -> bool {
+    for s in t.solids {
+        let q = s.rot.conjugate().mul_vec3(p.sub(s.pos))
+        if q.x.abs() < s.half.x + r && q.y.abs() < s.half.y + 0.1 && q.z.abs() < s.half.z + r { return true }
+    }
+    false
+}
+priv fn side_name(s: Side) -> str { match s { .South => "south", .East => "east", .North => "north", .West => "west" } }
+
+test "a sound building passes the check and a broken one is told why" {
+    let style = Style.named("timber") ?? Style { name: "" }
+    let k = Kit.new("test", style, 3)
+    let hall = k.room("hall", "hall", 0, 0.0, 0.0, 5.5, 5.0)
+    let shed = k.room("store", "store", 0, 5.5, 1.0, 8.5, 5.0)
+    let loft = k.room("loft", "bedroom", 1, 0.0, 0.0, 5.5, 5.0)
+    k.door(hall, .South, 1.2)
+    k.door(hall, .East, 3.0)
+    k.window(hall, .South, 3.6)
+    k.stairs(Flight { from: hall, to: loft, climb: .East, x: 1.1, z: 0.7 })
+    let _ = k.roof_over([loft])
+    let _ = k.roof_over([shed])
+    k.put("bed", 4.6, k.level(1), 3.7, std.f32.PI)
+    let said = k.check()
+    if said.len() > 0 { dbg(std.text.join(said, "\n")) }
+    assert said.len() == 0
+    k.put("table", 3.6, 1.0, 2.6, 0.0)
+    k.put("wardrobe", 1.2, 0.0, 4.4, std.f32.PI)
+    k.put("chair", 3.6, 1.0, 2.6, 0.0)
+    k.put("tabel", 3.6, 0.0, 2.6, 0.0)
+    k.window(hall, .North, 9.0)
+    let _ = k.room("attic", "store", 2, 0.0, 0.0, 5.5, 5.0)
+    let all = std.text.join(k.check(), "\n")
+    for w in ["floats 1.00 m", "wardrobe in 'hall' at (1.20, 4.40) blocks a door", "overlap by", "no part 'tabel'; did you mean 'table'", "does not fit the north wall", "into 'attic'", "Nothing covers room 'attic'"] {
+        if !all.contains(w) { dbg(all.clone()) }
+        assert all.contains(w)
+    }
+}
