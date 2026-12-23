@@ -79,7 +79,7 @@ let some = [...pkgs.values()].filter(p => p.tests.length), others = Object.keys(
 if (names.length && !names.includes('all')) {
   const known = n => suites[n] || pkgs.has(n.split('/').pop()) && (!n.includes('/') || pkgs.get(n.split('/').pop()).dir === n), odd = names.filter(n => !known(n))
   if (odd.length) stop(`no package or suite "${odd.join('", "')}". Suites: ${Object.keys(suites).join(', ')}, all`)
-  others = names.filter(n => suites[n]); some = names.filter(n => pkgs.get(n.split('/').pop())?.tests.length || !suites[n]).map(n => pkgs.get(n.split('/').pop()))
+  others = names.filter(n => suites[n]); some = names.filter(n => pkgs.get(n.split('/').pop())?.tests.length || !suites[n]).map(n => pkgs.get(n.split('/').pop())); some = [...new Set(some)]   // a package and a suite may share a name
   const empty = some.filter(p => !p.tests.length); if (empty.length && !flags['no-gpu']) stop(`no tests in ${empty.map(p => p.dir).join(', ')}`); some = some.filter(p => p.tests.length)
 } else if (names.includes('all')) others = Object.keys(suites)
 if (flags.changed) {
