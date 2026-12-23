@@ -2,12 +2,15 @@ namespace vgeo
 
 /// Shared by every vgeo shader. All bounds and errors are in the grid units of the mesh; an instance maps them to the world.
 const COMMON: str = """
-struct Instance { pos: vec3f, step: f32, rot: vec4f, root: u32, tint: u32, a: u32, b: u32 };  // a 0 = free
+struct Instance { pos: vec3f, step: f32, rot: vec4f, root: u32, tint: u32, a: u32, b: u32 };  // a = stretch, 10 bits an axis and one that is always set; 0 = free
 struct Node { lod: vec4f, ball: vec4f, err: f32, first: u32, count: u32, page: u32 };          // count bit 31 = group
 struct Cluster { ball: vec4f, cone: u32, child: u32, place: u32, info: u32 };                 // place = word | page << 15; info = tris-1 | verts-1 << 7 | material << 14 | level << 24 | two sided << 30
 struct View { vp: mat4x4f, view: mat4x4f, planes: array<vec4f, 6>, eye: vec4f, dir: vec4f, k: vec4f };  // eye.w = pixels of error per unit at distance 1; dir.w = 1 with perspective; k = proj x, proj y, near, samples across a pixel
 struct Seen { who: u32, base: u32, info: u32, cluster: u32 };                                 // who = instance | region << 24
-struct Params { count: u32, hzb_w: u32, hzb_h: u32, hzb_mips: u32, tau: f32, shadow_tau: f32, queue: u32, seen: u32, first: array<vec4u, 6>, flags: vec4u };  // first = first index, indices allowed
+struct Params { count: u32, hzb_w: u32, hzb_h: u32, hzb_mips: u32, tau: f32, shadow_tau: f32, queue: u32, seen: u32, first: array<vec4u, 6>, flags: vec4u };  // flags = first frame, screen size, views to look from  // first = first index, indices allowed
+fn stretch(a: u32) -> vec3f { return vec3f(vec3u(a, a >> 10u, a >> 20u) & vec3u(1023u)) / 1023.0; }
+/// From the grid of a mesh to the world. No axis is stretched by more than 1, so a radius times `step` stays large enough.
+fn world(i: Instance, v: vec3f) -> vec3f { return i.pos + turn(i.rot, v * stretch(i.a) * i.step); }
 fn turn(q: vec4f, v: vec3f) -> vec3f { let t = 2.0 * cross(q.xyz, v); return v + q.w * t + cross(q.xyz, t); }
 """
 
@@ -54,7 +57,7 @@ fn push(item: vec2u) { let i = atomicAdd(&ctl[0], 1u); if (i < params.queue) { q
 fn defer_it(item: vec2u) { let i = atomicAdd(&ctl[3], 1u); if (i < params.queue) { queue[params.queue + i] = item; } }
 /// Error in pixels over the accepted error, seen from the nearest point the ball allows: it only grows towards the root.
 fn weigh(v: u32, i: Instance, lod: vec4f, err: f32) -> f32 {
-  let d = distance(views[v].eye.xyz, i.pos + turn(i.rot, lod.xyz * i.step)) - lod.w * i.step;
+  let d = distance(views[v].eye.xyz, world(i, lod.xyz)) - lod.w * i.step;
   return err * i.step * views[v].eye.w / select(1.0, max(d, views[v].k.z), views[v].dir.w > 0.5);
 }
 fn outside(v: u32, c: vec3f, r: f32) -> bool {
@@ -90,9 +93,9 @@ fn emit(who: u32, region: u32, c: u32) {
 
 @compute @workgroup_size(64) fn start(@builtin(global_invocation_id) id: vec3u) {
   if (id.x >= params.count) { return; } let i = instances[id.x]; if (i.a == 0u) { return; }
-  let n = nodes[i.root]; let c = i.pos + turn(i.rot, n.ball.xyz * i.step); let r = n.ball.w * i.step;
+  let n = nodes[i.root]; let c = world(i, n.ball.xyz); let r = n.ball.w * i.step;
   for (var v = 0u; v < 5u; v++) {
-    if (outside(v, c, r) || tiny(v, c, r)) { continue; } let item = vec2u(id.x | (v << 24u), i.root);
+    if (((params.flags.w >> v) & 1u) == 0u || outside(v, c, r) || tiny(v, c, r)) { continue; } let item = vec2u(id.x | (v << 24u), i.root);
     if (v == 0u && hidden(5u, c, r)) { defer_it(item); } else { push(item); }
   }
 }
@@ -102,7 +105,7 @@ fn expand(item: vec2u, late: bool) {
   if ((n.count & GROUP) == 0u) {
     for (var k = n.first; k < n.first + count; k++) {
       let m = nodes[k]; let loud = weigh(v, i, m.lod, m.err); if (loud <= 1.0) { continue; }
-      let c = i.pos + turn(i.rot, m.ball.xyz * i.step); let r = m.ball.w * i.step; if (outside(v, c, r)) { continue; }
+      let c = world(i, m.ball.xyz); let r = m.ball.w * i.step; if (outside(v, c, r)) { continue; }
       if (v == 0u) { if (late) { if (hidden(0u, c, r)) { continue; } } else if (hidden(5u, c, r)) { defer_it(vec2u(item.x, k)); continue; } }
       if ((m.count & GROUP) != 0u) { touch(m.page, loud, v); if (slots[m.page] == 0u) { continue; } }
       push(vec2u(item.x, k));
@@ -112,9 +115,9 @@ fn expand(item: vec2u, late: bool) {
   for (var k = n.first; k < n.first + count; k++) {
     let q = clusters[k];
     if (q.child != NONE) { let m = nodes[q.child]; if (slots[m.page] != 0u && weigh(v, i, m.lod, m.err) > 1.0) { continue; } }
-    let c = i.pos + turn(i.rot, q.ball.xyz * i.step); let r = q.ball.w * i.step; if (outside(v, c, r)) { continue; }
+    let c = world(i, q.ball.xyz); let r = q.ball.w * i.step; if (outside(v, c, r)) { continue; }
     let cone = unpack4x8snorm(q.cone); let axis = turn(i.rot, cone.xyz);
-    if (cone.w < 1.0 && (q.info >> 30u) == 0u) {
+    if (cone.w < 1.0 && (q.info >> 30u) == 0u && i.a == 0x7fffffffu) {  // the cone holds for even scale only
       let to = c - views[v].eye.xyz; let away = select(dot(views[v].dir.xyz, axis) - cone.w, dot(to, axis) - cone.w * length(to) - r, views[v].dir.w > 0.5); if (away > 0.0) { continue; }
     }
     if (v == 0u) { if (late) { if (hidden(0u, c, r)) { continue; } } else if (hidden(5u, c, r)) { defer_it(vec2u(item.x, k | CLUSTER)); continue; } }
@@ -126,8 +129,8 @@ fn expand(item: vec2u, late: bool) {
 /// What last frame's depth hid gets a second look against this frame's.
 @compute @workgroup_size(64) fn retry(@builtin(global_invocation_id) id: vec3u) {
   if (id.x >= min(atomicLoad(&ctl[3]), params.queue)) { return; } let item = queue[params.queue + id.x]; let who = item.x & 0xffffffu; let i = instances[who];
-  if ((item.y & CLUSTER) != 0u) { let k = item.y & 0x7fffffffu; let q = clusters[k]; if (!hidden(0u, i.pos + turn(i.rot, q.ball.xyz * i.step), q.ball.w * i.step)) { emit(who, 5u, k); } return; }
-  let m = nodes[item.y]; if (hidden(0u, i.pos + turn(i.rot, m.ball.xyz * i.step), m.ball.w * i.step)) { return; }
+  if ((item.y & CLUSTER) != 0u) { let k = item.y & 0x7fffffffu; let q = clusters[k]; if (!hidden(0u, world(i, q.ball.xyz), q.ball.w * i.step)) { emit(who, 5u, k); } return; }
+  let m = nodes[item.y]; if (hidden(0u, world(i, m.ball.xyz), m.ball.w * i.step)) { return; }
   if ((m.count & GROUP) != 0u) { touch(m.page, weigh(0u, i, m.lod, m.err), 0u); if (slots[m.page] == 0u) { return; } } push(item);
 }
 """
@@ -163,7 +166,7 @@ var<workgroup> start: u32;
   let at = ctl[5] + group.y * 256u + group.x; let live = at < ctl[6]; let e = seen[min(at, params.seen - 1u)]; let i = instances[e.who & 0xffffffu]; let region = e.who >> 24u; let v = select(region, 0u, region == 5u);
   let tris = (e.info & 127u) + 1u; let verts = ((e.info >> 7u) & 127u) + 1u; let half = vec2f(select(views[v].k.zz, vec2f(params.flags.yz), v == 0u)) * 0.5;
   if (live && me < verts) {
-    let o = e.base + me * 3u; let a = pool[o]; let b = pool[o + 1u]; let p = i.pos + turn(i.rot, vec3f(f32(a & 0xffffu), f32(a >> 16u), f32(b & 0xffffu)) * i.step);
+    let o = e.base + me * 3u; let a = pool[o]; let b = pool[o + 1u]; let p = world(i, vec3f(f32(a & 0xffffu), f32(a >> 16u), f32(b & 0xffffu)));
     let c = views[v].vp * vec4f(p, 1); corner[me] = vec4f(c.xy, c.w, 0);
   }
   if (me < 4u) { atomicStore(&keep[me], 0u); }
@@ -208,13 +211,43 @@ const FETCH: str = """
 @group(1) @binding(0) var<storage, read> instances: array<Instance>;
 @group(1) @binding(1) var<storage, read> pool: array<u32>;
 @group(1) @binding(2) var<storage, read> seen: array<Seen>;
-fn place(i: Instance, base: u32, v: u32) -> vec3f { let a = pool[base + v * 3u]; let b = pool[base + v * 3u + 1u]; return i.pos + turn(i.rot, vec3f(f32(a & 0xffffu), f32(a >> 16u), f32(b & 0xffffu)) * i.step); }
+fn place(i: Instance, base: u32, v: u32) -> vec3f { let a = pool[base + v * 3u]; let b = pool[base + v * 3u + 1u]; return world(i, vec3f(f32(a & 0xffffu), f32(a >> 16u), f32(b & 0xffffu))); }
 """
 const CAST: str = """
 @vertex fn vs(@builtin(vertex_index) id: u32) -> @builtin(position) vec4f { let e = seen[id >> 7u]; return bones_cast.vp * vec4f(place(instances[e.who & 0xffffffu], e.base, id & 127u), 1); }
 """
 const DEPTH: str = """
 @vertex fn vs(@builtin(vertex_index) id: u32) -> @builtin(position) vec4f { let e = seen[id >> 7u]; return bones.vp * vec4f(place(instances[e.who & 0xffffffu], e.base, id & 127u), 1); }
+"""
+/// The sun's shadow on what `DEPTH` drew, once per pixel.
+const SHADE: str = """
+@group(1) @binding(0) var src: texture_2d<f32>;
+@group(1) @binding(1) var dst: texture_storage_2d<r32float, write>;
+fn bones_shadow(world: vec3f, n: vec3f) -> f32 { return shadow_of(world, n); }
+fn near(p: vec2i, top: vec2i) -> f32 { return select(textureLoad(src, clamp(p, vec2i(0), top), 0).r, 9.0, any(p < vec2i(0)) || any(p > top)); }
+fn spot(p: vec2i, z: f32) -> vec3f { return bones_world_from_depth((vec2f(p) + 0.5) * bones.screen.zw, z); }
+@compute @workgroup_size(8, 8) fn shade(@builtin(global_invocation_id) id: vec3u) {
+  let c = vec2i(id.xy); let top = vec2i(textureDimensions(dst)) - 1; if (any(c > top)) { return; } let z = textureLoad(src, c, 0).r; if (z <= 0.0 || bones.sun_dir.w <= 0.0) { return; }
+  // The surface goes on towards the neighbour that is closer in depth.
+  let l = c - vec2i(1, 0); let r = c + vec2i(1, 0); let u = c - vec2i(0, 1); let d = c + vec2i(0, 1);
+  let zl = near(l, top); let zr = near(r, top); let zu = near(u, top); let zd = near(d, top); let w = spot(c, z);
+  let left = abs(zl - z) < abs(zr - z); let up = abs(zu - z) < abs(zd - z); let x = select(spot(r, zr) - w, w - spot(l, zl), left); let y = select(spot(d, zd) - w, w - spot(u, zu), up);
+  bones_pixel = vec2f(c) + 0.5; textureStore(dst, c, vec4f(shadow_of(w, normalize(cross(y, x))), 0, 0, 0));
+}
+"""
+/// Takes the place of `bones_shadow`: the value `SHADE` found, from the pixel or the neighbour that shows this surface.
+const SHADOW: str = """
+@group(1) @binding(4) var shade: texture_2d<f32>;
+@group(1) @binding(5) var front: texture_2d<f32>;
+fn bones_shadow(world: vec3f, n: vec3f) -> f32 {
+  if (textureDimensions(shade).x == 1u) { return shadow_of(world, n); }
+  let c = vec2i(bones_pixel); let z = dot(bones.eye.xyz - world, vec3f(bones.view[0][2], bones.view[1][2], bones.view[2][2])); var at = c; var off = 1e9;
+  for (var i = 0; i < 5; i++) { let p = c + vec2i(select(0, i * 2 - 3, i == 1 || i == 2), select(0, i * 2 - 7, i > 2)); let e = abs(bones.proj[3][2] / max(textureLoad(front, p, 0).r, 1e-7) - z); if (e < off) { off = e; at = p; } if (i == 0 && e < z * 0.002) { break; } }
+  if (off < z * 0.02) { return textureLoad(shade, at, 0).r; }
+  // Too small for `DEPTH`: one filtered tap.
+  let k = bones_cascade(world); let l = u32(k.x); if (l == 4u) { return 1.0; } let texel = bones.cascade_size[l] / f32(textureDimensions(bones_shadow_map).x); let q = bones.cascade_vp[l] * vec4f(world + n * texel * 2.5, 1.0);
+  return textureSampleCompareLevel(bones_shadow_map, bones_shadow_cmp, q.xy * vec2f(0.5, -0.5) + 0.5, l, q.z - texel / bones.cascade_depth[l]);
+}
 """
 const DRAW: str = """
 struct Material { a: vec4f, b: vec4f, e: vec4f, f: vec4f };
@@ -224,11 +257,11 @@ struct O { @builtin(position) p: vec4f, @location(0) @interpolate(perspective, c
 fn normal_of(n: u32) -> vec3f { let e = (vec2f(f32(n & 4095u), f32(n >> 12u)) - 2048.0) / 2047.0; let z = 1.0 - abs(e.x) - abs(e.y); let t = max(-z, 0.0); return vec3f(e + select(vec2f(t), vec2f(-t), e >= vec2f(0)), z); }
 @vertex fn vs(@builtin(vertex_index) id: u32) -> O {
   let e = seen[id >> 7u]; let v = id & 127u; let i = instances[e.who & 0xffffffu]; let w = place(i, e.base, v); let b = pool[e.base + v * 3u + 1u]; let c = pool[e.base + v * 3u + 2u]; let s = unpack4x8unorm(c).rgb;
-  return O(bones.vp * vec4f(w, 1), w, turn(i.rot, normal_of((b >> 16u) | ((c >> 24u) << 16u))), s * s * unpack4x8unorm(i.tint).rgb, vec2u(((e.info >> 14u) & 1023u) + i.b, e.cluster * 64u + ((e.info >> 24u) & 63u)));
+  return O(bones.vp * vec4f(w, 1), w, turn(i.rot, normal_of((b >> 16u) | ((c >> 24u) << 16u)) / stretch(i.a)), s * s * unpack4x8unorm(i.tint).rgb, vec2u(((e.info >> 14u) & 1023u) + i.b, e.cluster * 64u + ((e.info >> 24u) & 63u)));
 }
 fn look(i: O, front: bool, albedo: vec3f) -> vec4f {
   let m = materials[i.m.x]; let n = normalize(i.n); var s = bones_surface(m.a.rgb * albedo, select(-n, n, front), m.b.x, m.b.y);
-  s.emissive = m.e.rgb; s.clearcoat = m.b.z; s.sheen = m.b.w; s.translucency = m.e.w; s.ior = m.f.x; return vec4f(bones_fog(bones_light(s, i.w, i.p.xy), i.w), 1);
+  s.emissive = m.e.rgb; s.ior = m.f.x; coat(&s, m); return vec4f(bones_fog(bones_light(s, i.w, i.p.xy), i.w), 1);
 }
 @fragment fn fs(i: O, @builtin(front_facing) front: bool) -> @location(0) vec4f { return look(i, front, i.c); }
 fn hue(x: f32) -> vec3f { return 0.5 + 0.45 * cos(6.2832 * (x + vec3f(0.0, 0.33, 0.67))); }
@@ -236,11 +269,14 @@ fn hue(x: f32) -> vec3f { return 0.5 + 0.45 * cos(6.2832 * (x + vec3f(0.0, 0.33,
 /// Red is the source mesh; each step down the rainbow has half the triangles.
 @fragment fn fs_levels(i: O, @builtin(front_facing) front: bool) -> @location(0) vec4f { return look(i, front, hue(f32(i.m.y & 63u) * 0.075) * 0.7); }
 """
-/// Follows DRAW and a caller's `vgeo_dress`: see `Vgeo.dress`.
+/// Goes after `DRAW`: what few materials have. Without it the compiler drops the light they need from every pixel.
+const COATED: str = "fn coat(s: ptr<function, BonesSurface>, m: Material) { (*s).clearcoat = m.b.z; (*s).sheen = m.b.w; (*s).translucency = m.e.w; }"
+const PLAIN: str = "fn coat(s: ptr<function, BonesSurface>, m: Material) {}"
+/// Follows those and a caller's `vgeo_dress`: see `Vgeo.dress`.
 const DRESSED: str = """
 @fragment fn fs_dressed(i: O, @builtin(front_facing) front: bool) -> @location(0) vec4f {
   let m = materials[i.m.x]; let n = normalize(i.n); var s = bones_surface(m.a.rgb, select(-n, n, front), m.b.x, m.b.y);
-  s.emissive = m.e.rgb; s.clearcoat = m.b.z; s.sheen = m.b.w; s.translucency = m.e.w; s.ior = m.f.x; bones_flat_normal = s.normal; bones_pixel = i.p.xy;
+  s.emissive = m.e.rgb; s.ior = m.f.x; coat(&s, m); bones_flat_normal = s.normal; bones_pixel = i.p.xy;
   return vec4f(bones_fog(bones_light(vgeo_dress(s, i.w, i.c), i.w, i.p.xy), i.w), 1);
 }
 """

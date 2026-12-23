@@ -44,11 +44,10 @@ Apple GPU, 1920x1080, native. Other programs shared the GPU, so: lower quartile 
 ## Limits
 
 - 8 placed clouds, 8 fog boxes, the first 64 lights, and those only within 250 m.
-- Lightning lights clouds and ground; no bolt is drawn. Rain is only a number.
+- Rain and snow (`Sky.draw_rain`) fall through roofs unless the game draws them only outdoors.
 - A complete change of weather in under about 5 seconds shows blocky cloud edges while it runs.
 - Shafts use the gfx shadow cascades: beyond `shadow_distance` terrain does not shade the air, only clouds do.
 - Air on geometry stops growing at `air_far` (50 km) and dims all colours alike.
-- See-through objects of the late pass draw over clouds that stand in front of them.
 - Above 20 km cloud cover goes over to large-scale fields, so single clouds change on the way up. Cloud shadows stop leaning at a sun 4 degrees high.
 - Moonlight and stars are brighter than in nature. 62 stars are real, the rest and the Milky Way are made up in the right place.
 

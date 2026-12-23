@@ -11,6 +11,27 @@ struct Look {
 };
 """
 
+/// Lists the particles that `FRONT` draws: those of the surface that the eye can see.
+const PICK: str = """
+@group(1) @binding(0) var<uniform> L: Look;
+@group(1) @binding(1) var<storage, read> pos: array<vec4f>;
+@group(1) @binding(2) var<storage, read> look: array<vec4f>;
+@group(1) @binding(3) var field: texture_3d<f32>;
+@group(1) @binding(4) var<storage, read_write> shown: array<u32>;
+@group(1) @binding(5) var<storage, read_write> args: array<atomic<u32>, 4>;  // vertices, instances
+@group(1) @binding(6) var<storage, read> live: array<u32>;
+fn full(p: vec3f) -> bool { return textureSampleLevel(field, bones_linear, ((p - L.origin) / L.cell + 0.5) / L.dims, 0.0).x > 0.7; }
+@compute @workgroup_size(1) fn restart() { atomicStore(&args[0], 4u); atomicStore(&args[1], 0u); }
+@compute @workgroup_size(64) fn pick(@builtin(global_invocation_id) id: vec3u) {
+  let i = id.x; if (i >= live[0]) { return; } let p = pos[i]; let k = look[i]; if (p.w < 0.0 || (length(k.xyz) < 0.25 && k.w > 0.8)) { return; }
+  let c = bones.vp * vec4f(p.xyz, 1); let r = L.radius * 1.7 * vec2f(bones.proj[0][0], bones.proj[1][1]); if (c.w < -L.radius * 1.7 || any(abs(c.xy) > c.w + r)) { return; }
+  // The far side of deep matter, and what lies behind full cells, is covered by the side towards the eye.
+  let to = normalize(bones.eye.xyz - p.xyz); if (k.w > 0.8 && dot(k.xyz, to) < -0.35 * length(k.xyz)) { return; }
+  if (distance(bones.eye.xyz, p.xyz) > L.cell * 3.0 && full(p.xyz + to * L.cell * 1.7) && full(p.xyz + to * L.cell * 2.6)) { return; }
+  shown[atomicAdd(&args[1], 1u)] = i;
+}
+"""
+
 /// Particles near the surface as flattened spheres (after Yu and Turk 2013, with the grid's density gradient as the
 /// surface normal): eye depth, and what they carry.
 const FRONT: str = """
@@ -18,11 +39,12 @@ const FRONT: str = """
 @group(1) @binding(1) var<storage, read> pos: array<vec4f>;
 @group(1) @binding(2) var<storage, read> vel: array<vec4f>;
 @group(1) @binding(3) var<storage, read> look: array<vec4f>;
+@group(1) @binding(4) var<storage, read> shown: array<u32>;
 struct O { @builtin(position) p: vec4f, @location(0) w: vec3f, @location(1) @interpolate(flat) c: vec3f, @location(2) @interpolate(flat) n: vec4f, @location(3) @interpolate(flat) r: f32, @location(4) @interpolate(flat) a: vec4f };
-@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> O {
-  let p = pos[i]; let k = look[i]; let s = length(k.xyz); var o: O; o.p = vec4f(0, 0, -1, 1); if (p.w < 0.0 || (s < 0.12 && k.w > 0.8)) { return o; }
+@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) n: u32) -> O {
+  let i = shown[n]; let p = pos[i]; let k = look[i]; let s = length(k.xyz); var o: O; let to = normalize(bones.eye.xyz - p.xyz);
   let flat_ = s * saturate(k.w * 3.0 - 0.4); let r = L.radius * mix(select(0.42, 0.24, L.opaque_ > 0.5 && L.smooth_ < 1.8), 1.0, saturate(k.w * 2.5)); let rt = r * mix(1.0, 1.45, flat_); let rn = r * mix(1.0, 0.62, flat_);
-  let to = normalize(bones.eye.xyz - p.xyz); let x = normalize(cross(vec3f(0, 1, 0.001), to)); let y = cross(to, x); let q = vec2f(f32((0x16u >> v) & 1u), f32((0x34u >> v) & 1u)) * 2.0 - 1.0; let R = max(rt, rn) * 1.12;
+  let x = normalize(cross(vec3f(0, 1, 0.001), to)); let y = cross(to, x); let q = vec2f(f32(v & 1u), f32(v >> 1u)) * 2.0 - 1.0; let R = max(rt, rn) * 1.12;
   o.w = p.xyz + (x * q.x + y * q.y) * R + to * R; o.p = bones.vp * vec4f(o.w, 1); o.c = p.xyz; o.n = vec4f(select(vec3f(0, 1, 0), k.xyz / s, s > 1e-4), 1.0 / rn); o.r = 1.0 / rt;
   let u = vel[i]; o.a = vec4f(select(p.w, u.w, L.opaque_ > 0.5), u.xyz); return o;
 }
@@ -176,10 +198,15 @@ const SPRAY_DRAW: str = """
 @group(1) @binding(1) var<storage, read> spray: array<vec4f>;
 @group(1) @binding(2) var in_z: texture_2d<f32>;
 struct O { @builtin(position) p: vec4f, @location(0) uv: vec2f, @location(1) @interpolate(flat) c: vec4f, @location(2) @interpolate(flat) z: f32 };
+/// One tap is enough for a drop.
+fn sunlit(p: vec3f) -> f32 {
+  let c = u32(bones_cascade(p).x); if (c == 4u) { return 1.0; } let q = bones.cascade_vp[c] * vec4f(p, 1.0);
+  return textureSampleCompareLevel(bones_shadow_map, bones_shadow_cmp, q.xy * vec2f(0.5, -0.5) + 0.5, c, q.z - 1.5 * bones.cascade_size[c] / (f32(textureDimensions(bones_shadow_map).x) * bones.cascade_depth[c]));
+}
 @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> O {
-  let a = spray[i * 2u]; let b = spray[i * 2u + 1u]; var o: O; o.p = vec4f(0, 0, -1, 1); if (a.w <= 0.0) { return o; } let q = vec2f(f32((0x16u >> v) & 1u), f32((0x34u >> v) & 1u)) * 2.0 - 1.0;
+  let a = spray[i * 2u]; let b = spray[i * 2u + 1u]; var o: O; o.p = vec4f(0, 0, -1, 1); if (a.w <= 0.0) { return o; } let q = vec2f(f32(v & 1u), f32(v >> 1u)) * 2.0 - 1.0;
   var c = bones.vp * vec4f(a.xyz, 1); let px = L.radius * 0.20 * b.w * bones.proj[1][1] * bones.screen.y * 0.5 / c.w; let r = max(px, 0.75); let fade = min(px / 0.75, 1.0);
-  o.z = c.w; c = vec4f(c.xy + q * r * 2.0 * bones.screen.zw * c.w, c.zw); o.p = c; o.uv = q; let lit = bones.sun_color.rgb * bones.sun_dir.w * bones_shadow(a.xyz, vec3f(0, 1, 0)) * 0.24 + bones_irradiance(vec3f(0, 1, 0), a.xyz);
+  o.z = c.w; c = vec4f(c.xy + q * r * 2.0 * bones.screen.zw * c.w, c.zw); o.p = c; o.uv = q; let lit = bones.sun_color.rgb * bones.sun_dir.w * sunlit(a.xyz) * 0.24 + bones_irradiance(vec3f(0, 1, 0), a.xyz);
   o.c = vec4f(lit * 0.9, 0.62 * fade * saturate(a.w * 1.5)); return o;
 }
 @fragment fn fs(i: O) -> @location(0) vec4f {
