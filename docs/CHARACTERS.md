@@ -27,9 +27,9 @@ This is a whole recipe:
 ```recipe
 look facet
 hair crop
-wear tshirt color=teal
-wear jeans
-wear trainers
+wear tunic color=teal sleeves=1
+wear hose
+wear long_boots
 ```
 
 Three looks draw the same words in three ways. Choose one and keep to it for all people of a game.
@@ -133,7 +133,7 @@ hair ponytail
 wear longsleeve color=cream low=1.05
 wear hose
 wear long_boots
-wear jerkin
+wear jerkin ease=0.03
 wear bracers
 wear hooded_cloak
 wear sword_belt
@@ -192,6 +192,7 @@ pose relaxed
 - Faces: a `shape`, then two or three numbers. In every look `jaw chin nose cheeks brow lip eye`; in `real` and `facet` also `mouth` (its width), `broad` (the nose) and `hump` (the bridge of the nose, below 0
   bent in). Only in `facet`: `round` (full cheeks), `long` (the lower face), `smile`, `anger`. Only in `real`: `wide` (cheekbones), `slant` and `open` (the eyes), `corners` (of the mouth), and
   `grin curl bare` for its own smile. `check` names every number the look does not draw.
+- Unshaven in `real` is `face stubble=0.7`; `beard stubble` sets single tufts, for a figure seen from some way off.
 - Lips take their colour from the skin; `colours lips=` is for paint on them. Leave `eye cheeks nose` out for children: `age=9` sets them, with the larger skull.
 - Hair: `hair NAME` with any of the cuts, and numbers on the same line. `length`, `volume`, `part`, `fringe` first; then `layers` (steps in the length), `rough` (uncombed), `wisps` (loose hairs),
   `short` (the sides), `over` (over the ears), `open` (how far the fringe parts). `ponytail`, `bun` and `braid` are drawn back: `tied` is the height of the knot (0.04 at the nape, 0.2 at the crown), `tie`
