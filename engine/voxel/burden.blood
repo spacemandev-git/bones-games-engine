@@ -1,0 +1,368 @@
+namespace voxel
+
+// What bridges, floors and roofs bear. Cells that stand on one another are a post; a post that reaches the ground holds, any other hangs on
+// its neighbours. Its weight goes the shortest way, post by post, to those that hold, and every step sideways adds leverage: M grows with
+// the square of the span, and what a joint takes with the square of its height, as in any beam. So a slab breaks where it leaves its
+// support, a thick one reaches farther than a thin one, and an arch, whose steps lead downwards, bears more than a plank.
+
+/// A post this high in cells is rock or a high wall and holds whatever hangs on it.
+const TALL: i32 = 48
+/// Most hanging posts one look follows; what is wider is taken for sound. A floor of 60 x 60 cells has 3,600.
+const POSTS: u64 = 4000
+/// Most places that wait to be looked at, one a tick.
+const LOOKS: u64 = 64
+/// Cells of width of a change that is still looked at.
+const BROAD: i32 = 80
+/// Ticks between the first creak and the break, at a load just over what is borne; heavier ones have less.
+const WARNING: f32 = 100.0
+/// Cells of leverage that a step down on the way to the support takes back, times the weight that comes down it.
+const PUSH: f32 = 2.5
+
+@derive(Copy) struct Post {
+    x: i32, z: i32, lo: i32, hi: i32
+    holds: bool
+    /// Steps to the nearest post that holds.
+    rank: u32 = 4294967295
+    /// Kilograms of its own and all that comes to it; those times cells of leverage.
+    mass: f32 = 0.0
+    lever: f32 = 0.0
+    /// First side in `Frame.sides`, and how many.
+    first: u32 = 0
+    count: u32 = 0
+}
+/// Where two posts touch: the other one, the lowest cell they share, and how many.
+@derive(Copy) struct Side { to: u32, lo: i32, high: i32 }
+struct Frame { posts: Vec<Post> = [], sides: Vec<Side> = [], at: std.Map<u64, u32> = std.Map.new(), hanging: u64 = 0 }
+/// A joint that bears too much. `over`: how many times what it can.
+@derive(Copy) struct Fault { x: i32, z: i32, lo: i32, hi: i32, over: f32 }
+/// A joint that creaks, and the ticks until it is looked at again.
+@derive(Copy) struct Creak { x: i32, z: i32, lo: i32, hi: i32, left: u32, of: u32 }
+
+/// Firm cells of a column of a chunk, bit y for cell y.
+fn Map.stack(mut m: Map, slot: u64, x: i32, z: i32) -> u32 {
+    if m.chunks[slot].cells.len() == 0 { return if m.is_firm(m.chunks[slot].fill) { 0xffffffff } else { 0 } }
+    m.part(slot)
+    if m.chunks[slot].parts.stacks.len() == 0 {
+        let out: Vec<u32> = Vec.filled(1024, 0u32)
+        let p = m.chunks[slot].parts
+        for row in 0..1024u64 { for i in p.rows[row]..p.rows[row + 1] {
+            let r = p.runs[i.to_u64()]
+            for q in r.from.to_u64()..=r.to.to_u64() { out[(row / 32) * 32 + q] |= 1u32 << (row % 32).to_u32() }
+        } }
+        m.chunks[slot].parts.stacks = out
+    }
+    m.chunks[slot].parts.stacks[((z & 31) * 32 + (x & 31)).to_u64()]
+}
+/// The post a firm cell belongs to.
+fn Map.post(mut m: Map, x: i32, y: i32, z: i32) -> Post {
+    let (lo, hi, holds) = (y, y, false)
+    let (cx, cz) = (chunk_of(x), chunk_of(z))
+    while hi - y < 512 {
+        let q = hi + 1
+        let .Some(s) = m.slot(cx, chunk_of(q), cz) else { break }
+        let n = (~(m.stack(s, x, z) >> in_chunk(q).to_u32())).trailing_zeros().to_i32()
+        let room = 32 - in_chunk(q)
+        hi += std.num.min(n, room)
+        if n < room { break }
+    }
+    while y - lo < 512 {
+        let q = lo - 1
+        let .Some(s) = m.slot(cx, chunk_of(q), cz) else {
+            holds = m.outside(chunk_of(q)) != AIR
+            break
+        }
+        let room = in_chunk(q) + 1
+        let n = (~(m.stack(s, x, z) << (32 - room).to_u32())).leading_zeros().to_i32()
+        lo -= std.num.min(n, room)
+        if n < room { break }
+    }
+    if lo <= m.base || hi - lo >= TALL { holds = true }
+    if !holds { holds = m.palette.blocks[m.get(x, lo, z).to_u64()].hard < 0.0 }
+    Post { x, z, lo, hi, holds }
+}
+fn Frame.find(mut f: Frame, p: Post) -> u32 {
+    let k = key_of(p.x, p.lo, p.z)
+    if f.at.lookup(k) is .Some(i) { return i }
+    let i = f.posts.len().to_u32()
+    f.at.insert(k, i)
+    f.posts.push(p)
+    if !p.holds { f.hanging += 1 }
+    i
+}
+const BESIDE: [[i32; 2]; 4] = [[1, 0], [-1, 0], [0, 1], [0, -1]]
+/// All posts that touch post `i`.
+fn Map.sides_of(mut m: Map, mut f: Frame, i: u64) {
+    let p = f.posts[i]
+    f.posts[i].first = f.sides.len().to_u32()
+    for d in BESIDE {
+        let (x, z) = (p.x + d[0], p.z + d[1])
+        let y = p.lo
+        while y <= p.hi {
+            let .Some(s) = m.slot(chunk_of(x), chunk_of(y), chunk_of(z)) else {
+                // Where nothing is loaded the world goes on, and holds.
+                if m.outside(chunk_of(y)) != AIR {
+                    let to = f.find(Post { x, z, lo: y, hi: y | 31, holds: true })
+                    f.sides.push(Side { to, lo: y, high: std.num.min(y | 31, p.hi) - y + 1 })
+                }
+                y = (y | 31) + 1
+                continue
+            }
+            let bits = m.stack(s, x, z) >> in_chunk(y).to_u32()
+            if bits == 0 {
+                y = (y | 31) + 1
+                continue
+            }
+            y += bits.trailing_zeros().to_i32()
+            if y > p.hi { break }
+            let q = m.post(x, y, z)
+            let to = f.find(q)
+            f.sides.push(Side { to, lo: y, high: std.num.min(q.hi, p.hi) - y + 1 })
+            y = q.hi + 2
+        }
+    }
+    f.posts[i].count = f.sides.len().to_u32() - f.posts[i].first
+}
+/// Kilograms of a post, for a cell of one metre.
+fn Map.weigh_post(m: Map, p: Post) -> f32 {
+    let w = 0.0f32
+    for y in p.lo..=p.hi { w += m.palette.blocks[m.get(p.x, y, p.z).to_u64()].density }
+    w
+}
+/// Whether a cell stands as a pillar: at most one neighbour, or two round a corner.
+fn Map.slim(m: Map, x: i32, y: i32, z: i32) -> bool {
+    let (a, b, c, d) = (m.firm(x + 1, y, z), m.firm(x - 1, y, z), m.firm(x, y, z + 1), m.firm(x, y, z - 1))
+    !(a && b) && !(c && d)
+}
+/// Follows all that hangs round a box of cells, and works out how far each joint is from breaking. The answer is empty when that is
+/// more than `POSTS`. Faults come in the order of the walk.
+fn Map.bear(mut m: Map, lo: [i32; 3], hi: [i32; 3], least: f32) -> (Vec<Fault>, Frame) {
+    let f = Frame {}
+    let out: Vec<Fault> = []
+    for z in lo[2] - 1..=hi[2] + 1 { for x in lo[0] - 1..=hi[0] + 1 {
+        let y = lo[1] - 1
+        while y <= hi[1] + 1 {
+            let .Some(s) = m.slot(chunk_of(x), chunk_of(y), chunk_of(z)) else {
+                y = (y | 31) + 1
+                continue
+            }
+            let bits = m.stack(s, x, z) >> in_chunk(y).to_u32()
+            if bits == 0 {
+                y = (y | 31) + 1
+                continue
+            }
+            y += bits.trailing_zeros().to_i32()
+            if y > hi[1] + 1 { break }
+            let p = m.post(x, y, z)
+            let _ = f.find(p)
+            y = p.hi + 2
+        }
+    } }
+    // From posts that hold only the first ring is followed, from others all.
+    let seeds = f.posts.len()
+    let i: u64 = 0
+    while i < f.posts.len() {
+        if f.hanging > POSTS || f.posts.len() > POSTS * 4 { return ([], Frame {}) }
+        if !f.posts[i].holds || i < seeds { m.sides_of(mut f, i) }
+        i += 1
+    }
+    if f.hanging == 0 { return (out, f) }
+    // Steps to the ground, over the sides of hanging posts.
+    let line: Vec<u32> = []
+    for i in 0..f.posts.len() { if f.posts[i].holds { f.posts[i].rank = 0 } }
+    for i in 0..f.posts.len() {
+        if f.posts[i].holds { continue }
+        for k in f.posts[i].first..f.posts[i].first + f.posts[i].count { if f.posts[f.sides[k.to_u64()].to.to_u64()].holds { f.posts[i].rank = 1 } }
+        if f.posts[i].rank == 1 { line.push(i.to_u32()) }
+    }
+    let at: u64 = 0
+    while at < line.len() {
+        let p = f.posts[line[at].to_u64()]
+        at += 1
+        for k in p.first..p.first + p.count {
+            let to = f.sides[k.to_u64()].to.to_u64()
+            if f.posts[to].rank > p.rank + 1 {
+                f.posts[to].rank = p.rank + 1
+                line.push(to.to_u32())
+            }
+        }
+    }
+    let over: Vec<f32> = Vec.filled(f.posts.len(), 0.0f32)
+    let worst: Vec<Fault> = Vec.filled(f.posts.len(), Fault { x: 0, z: 0, lo: 0, hi: 0, over: 0.0 })
+    // How far the underside comes down from a post to its support: an arch carries a flat crown too.
+    let fall: Vec<f32> = Vec.filled(f.posts.len(), 0.0f32)
+    for i in line {
+        let p = f.posts[i.to_u64()]
+        for k in p.first..p.first + p.count {
+            let to = f.sides[k.to_u64()].to.to_u64()
+            let q = f.posts[to]
+            if q.rank + 1 == p.rank && !q.holds { fall[i.to_u64()] = std.f32.max(fall[i.to_u64()], fall[to] + std.f32.clamp((p.lo - q.lo).to_f32(), 0.0, 2.0)) }
+        }
+    }
+    // Outermost first, so that all that comes to a post is there before it passes it on.
+    for n in 0..line.len() {
+        let i = line[line.len() - 1 - n].to_u64()
+        let p = f.posts[i]
+        let all = p.mass + m.weigh_post(p)
+        // `wide`: cells of joint that share the load. `aside`: over a post that stands alone what is beside the joint helps it.
+        let (wide, aside) = (0.0f32, -1.0f32)
+        for k in p.first..p.first + p.count {
+            let r = f.posts[f.sides[k.to_u64()].to.to_u64()].rank
+            if r + 1 == p.rank { wide += f.sides[k.to_u64()].high.to_f32() }
+            if r > p.rank { aside += 1.0 }
+        }
+        let help = 1.0 + 1.5 * std.f32.clamp(aside, 0.0, 2.0)
+        for k in p.first..p.first + p.count {
+            let s = f.sides[k.to_u64()]
+            let q = f.posts[s.to.to_u64()]
+            if q.rank + 1 != p.rank { continue }
+            let h = s.high.to_f32()
+            let part = h / wide
+            // Where the underside steps down on the way to the support it pushes instead of bending, and takes back some of the leverage.
+            let down = if q.holds { 0.0f32 } else { std.f32.clamp((p.lo - q.lo).to_f32(), 0.0, 1.0) }
+            let mass = all * part
+            let lever = p.lever * part
+            let (bend, tear) = (0.0f32, 0.0f32)
+            for y in s.lo..s.lo + s.high {
+                let a = m.holding(p.x, y, p.z)
+                // A beam let into a wall is held by the wall: there only what sticks out can break.
+                let b = if !q.holds && q.lo <= y && m.slot(chunk_of(q.x), chunk_of(y), chunk_of(q.z)) is .Some(_) { m.holding(q.x, y, q.z) } else { a }
+                bend += std.f32.min(a.0, b.0)
+                tear += std.f32.min(a.1, b.1)
+            }
+            // Per metre of width and for cells of one metre: the size of a cell comes in once, since weight grows faster than strength.
+            let strain = std.f32.max((lever + mass * 0.5) / (1.0 + 0.5 * fall[i]) / help / std.f32.max(bend * h * 0.14, 0.001), mass / std.f32.max(tear * 2.0, 0.001) * 0.5) * m.cell * m.burden
+            f.posts[s.to.to_u64()].mass += mass
+            f.posts[s.to.to_u64()].lever += std.f32.max(lever + mass * (1.0 - PUSH * down), 0.0)
+            if strain > over[i] {
+                over[i] = strain
+                worst[i] = Fault { x: p.x, z: p.z, lo: s.lo, hi: s.lo + s.high - 1, over: strain }
+            }
+        }
+    }
+    for i in 0..f.posts.len() {
+        let p = f.posts[i]
+        if !p.holds {
+            if over[i] < least { continue }
+            // Only where it is worst: next to the support, not all along the span.
+            let first = true
+            for k in p.first..p.first + p.count {
+                let to = f.sides[k.to_u64()].to.to_u64()
+                if f.posts[to].rank + 1 == p.rank && over[to] > over[i] { first = false }
+            }
+            if first { out.push(worst[i]) }
+            continue
+        }
+        if p.mass <= 0.0 || p.hi - p.lo > 200 { continue }
+        // A pillar: its weakest cell from the top down to where it stands in a wall or in the ground.
+        let y = p.hi
+        let load = p.mass
+        while y >= p.lo && !m.slim(p.x, y, p.z) {
+            load += m.palette.blocks[m.get(p.x, y, p.z).to_u64()].density
+            y -= 1
+        }
+        while y >= p.lo && m.slim(p.x, y, p.z) {
+            let b = m.palette.blocks[m.get(p.x, y, p.z).to_u64()]
+            load += b.density
+            if b.hard < 0.0 { break }
+            let strain = load * 9.81 * m.cell * m.burden / (CARRIES * b.hard * b.hard)
+            if strain >= least && strain > over[i] {
+                over[i] = strain
+                worst[i] = Fault { x: p.x, z: p.z, lo: y, hi: y, over: strain }
+            }
+            y -= 1
+        }
+        if over[i] >= least { out.push(worst[i]) }
+    }
+    (out, f)
+}
+/// How much a place bears of what it can: 0 nothing, 1 is where it breaks. For tools that show a builder where to put a pillar. It
+/// follows all that hangs together there, so ask for one cell a tick, not for a wall. 0 without `MapDesc.burden`.
+pub fn Map.strain(mut m: Map, c: [i32; 3]) -> f32 {
+    if m.burden <= 0.0 || !m.firm(c[0], c[1], c[2]) { return 0.0 }
+    let most = 0.0f32
+    for q in m.bear(c, c, 0.0).0 { most = std.f32.max(most, q.over) }
+    most
+}
+/// Notes that a change may have cost something its hold. What is built or read in one go and is larger than `BROAD` is taken for sound.
+fn Map.weigh_down(mut m: Map, lo: [i32; 3], hi: [i32; 3]) {
+    if m.burden <= 0.0 || hi[0] - lo[0] > BROAD || hi[2] - lo[2] > BROAD { return }
+    let n = m.looks.len()
+    if n > 0 {
+        // What is dug or built side by side is one place.
+        let (a, b) = m.looks[n - 1]
+        let near = true
+        for k in 0..3u64 { near = near && lo[k] <= b[k] + 2 && hi[k] >= a[k] - 2 && std.num.max(b[k], hi[k]) - std.num.min(a[k], lo[k]) < 48 }
+        if near {
+            m.looks[n - 1] = ([std.num.min(a[0], lo[0]), std.num.min(a[1], lo[1]), std.num.min(a[2], lo[2])], [std.num.max(b[0], hi[0]), std.num.max(b[1], hi[1]), std.num.max(b[2], hi[2])])
+            return
+        }
+    }
+    if n < LOOKS { m.looks.push((lo, hi)) }
+}
+/// One tick of it: one place is looked at, and what creaks cracks a little more or gives way.
+fn Map.creaking(mut m: Map) {
+    if m.burden <= 0.0 { return }
+    for i in 0..m.creaks.len() {
+        let c = m.creaks[i]
+        if c.left == 0 { continue }
+        m.creaks[i].left -= 1
+        if c.left % 12 == 0 {
+            m.tell(.Creak, c, 1.0 - c.left.to_f32() / c.of.to_f32())
+            // The cracks have run through when it breaks.
+            for y in c.lo..=c.hi {
+                let b = m.get(c.x, y, c.z)
+                if m.is_firm(b) && b != UNKNOWN && m.harm([c.x, y, c.z]) < 0.85 { let _ = m.hurt([c.x, y, c.z], b, 11.0 / c.of.to_f32(), false, 0) }
+            }
+        }
+    }
+    // Those whose time is up are looked at first: something may hold them by now.
+    for c in m.creaks { if c.left == 0 {
+        m.looks.insert(0, ([c.x, c.lo, c.z], [c.x, c.hi, c.z])) ?? ()
+        break
+    } }
+    if m.looks.len() == 0 { return }
+    let .Some(s) = m.looks.try_remove(0) else { return }
+    let (faults, f) = m.bear(s.0, s.1, 1.0)
+    let kept: Vec<Creak> = []
+    let gone: Vec<Creak> = []
+    for c in m.creaks {
+        if still(faults, c) {
+            if c.left == 0 { gone.push(c) } else { kept.push(c) }
+            continue
+        }
+        // Seen and sound again: somebody put a pillar under it.
+        if !f.has(c) && c.left > 0 { kept.push(c) }
+    }
+    for q in faults {
+        if kept.len() >= 256 { break }
+        let known = false
+        for c in m.creaks { if c.meets(q) { known = true } }
+        if known { continue }
+        let left = std.f32.clamp(WARNING / (q.over * q.over), 24.0, WARNING).to_u32() + hash(q.x, q.lo, q.z, 41) % 9
+        kept.push(Creak { x: q.x, z: q.z, lo: q.lo, hi: q.hi, left, of: left })
+    }
+    m.creaks = kept
+    for c in gone {
+        m.tell(.Snap, c, 1.0)
+        for y in c.lo..=c.hi {
+            let b = m.get(c.x, y, c.z)
+            if b != AIR && b != UNKNOWN && m.palette.blocks[b.to_u64()].hard >= 0.0 { let _ = m.set(c.x, y, c.z, AIR) }
+        }
+    }
+}
+fn Map.tell(mut m: Map, what: What, c: Creak, size: f32) { m.news.push(News { what, at: m.middle_of([c.x, (c.lo + c.hi) / 2, c.z]), block: m.get(c.x, c.lo, c.z), size }) }
+fn Creak.meets(c: Creak, q: Fault) -> bool { c.x == q.x && c.z == q.z && c.lo <= q.hi && c.hi >= q.lo }
+/// What a cell bears by its block: bending, and tearing.
+fn Map.holding(m: Map, x: i32, y: i32, z: i32) -> (f32, f32) {
+    let i = m.get(x, y, z).to_u64()
+    let t = m.palette.blocks[i].density * m.palette.blocks[i].reach
+    (t * m.palette.blocks[i].reach, t)
+}
+fn still(v: Vec<Fault>, c: Creak) -> bool {
+    for q in v { if c.meets(q) { return true } }
+    false
+}
+fn Frame.has(f: Frame, c: Creak) -> bool {
+    for p in f.posts { if p.x == c.x && p.z == c.z && p.lo <= c.hi && p.hi >= c.lo { return true } }
+    false
+}

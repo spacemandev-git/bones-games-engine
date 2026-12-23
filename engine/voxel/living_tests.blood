@@ -95,3 +95,107 @@ test "clods of a blast are made of what it took, and pieces crack and break unde
     assert p.chip(m.palette, 1.0, math.Vec3.new(1.4, 0.9, 0.5), 1.0) is .Some(c) && c.0.broke && c.1 == [1, 0, 0]
     assert p.count == 2 && p.split(m.palette, 1.0).len() == 2
 }
+/// Two walls of stone with a slab of something between them, `span` cells apart, five wide.
+fn bridge(name: str, span: i32, thick: i32) -> Map fails { Bad } {
+    let m = Map.new(MapDesc { light: false, burden: 1.0 })
+    let stone = m.palette.id("stone")?
+    let _ = m.fill([-6, -3, -6], [span + 8, 0, 8], stone)
+    let _ = m.fill([-3, 1, 0], [0, 8, 4], stone)
+    let _ = m.fill([span + 1, 1, 0], [span + 4, 8, 4], stone)
+    let _ = m.fill([1, 6, 0], [span, 5 + thick, 4], m.palette.id(name)?)
+    m
+}
+/// Ticks until something falls out of a map, 0 when nothing does.
+fn falls_after(mut m: Map, ticks: u32) -> u32 {
+    for t in 1..=ticks {
+        m.tick()
+        if m.loose().len() > 0 { return t }
+    }
+    0
+}
+/// The longest span that stands.
+fn reach_of(name: str, thick: i32) -> i32 fails { Bad } {
+    let last: i32 = 0
+    for n in 2..40i32 {
+        let m = bridge(name, n, thick)?
+        if m.strain([n / 2 + 1, 6, 2]) >= 1.0 { return last }
+        last = n
+    }
+    last
+}
+test "a slab reaches as far as its block says, wood farther than brick, a thick one farther than a thin one" {
+    let (brick, stone, wood, thick) = (reach_of("brick", 1)?, reach_of("stone", 1)?, reach_of("planks", 1)?, reach_of("brick", 3)?)
+    assert brick >= 4 && brick <= 6 && stone > brick && stone <= 8 && wood >= 17 && wood <= 22 && thick > brick + 2
+}
+test "a bridge that is too long creaks, cracks and comes down where it leaves its walls; a shorter one stands" {
+    let m = bridge("brick", 9, 1)?
+    let first = 0u32
+    let t: u32 = 0
+    let out: Vec<Piece> = []
+    while out.len() == 0 && t < 400 {
+        m.tick()
+        t += 1
+        for q in m.news { if first == 0 && (q.what is .Creak) { first = t } }
+        out = m.loose()
+    }
+    assert first > 0 && t > first + 15 && t < 200
+    // The middle falls whole, but for the ends where it broke.
+    assert out[0].count >= 25 && m.get(0, 6, 2) != AIR && m.get(1, 6, 2) == AIR && m.get(9, 6, 2) == AIR
+    assert falls_after(mut bridge("brick", 5, 1)?, 300) == 0
+    let off = bridge("brick", 12, 1)?
+    off.burden = 0.0
+    assert falls_after(mut off, 300) == 0
+}
+test "a pillar put under it in time saves a bridge, and the cracks heal" {
+    let m = bridge("brick", 8, 1)?
+    for _ in 0..25 { m.tick() }
+    assert m.creaks.len() > 0 && m.wounds.len() > 0
+    let _ = m.fill([4, 1, 0], [5, 5, 4], m.palette.id("stone")?)
+    assert falls_after(mut m, 600) == 0 && m.creaks.len() == 0 && m.wounds.len() == 0
+}
+test "a load brings down a balcony that stood, and a thin pillar gives way under a heavy roof" {
+    let m = Map.new(MapDesc { light: false, burden: 1.0 })
+    let (stone, planks, gold) = (m.palette.id("stone")?, m.palette.id("planks")?, m.palette.id("gold")?)
+    let _ = m.fill([-6, -3, -6], [14, 0, 14], stone)
+    let _ = m.fill([-3, 1, 0], [0, 9, 4], stone)
+    let _ = m.fill([1, 5, 0], [5, 5, 4], planks)
+    assert falls_after(mut m, 200) == 0
+    let _ = m.fill([5, 6, 0], [5, 7, 4], gold)
+    assert falls_after(mut m, 300) > 20
+    // A roof of 11 x 11 on four corners and a post in the middle.
+    let r = Map.new(MapDesc { light: false, burden: 1.0 })
+    let _ = r.fill([-8, -3, -8], [8, 0, 8], stone)
+    let _ = r.fill([-1, 1, -1], [1, 6, 1], stone)
+    let _ = r.fill([-3, 7, -3], [3, 10, 3], stone)
+    assert falls_after(mut r, 200) == 0
+    let _ = r.edit([-1, 3, -1], [1, 3, 1]) { x, _y, z, was => if x == 0 && z == 0 { planks } else { AIR } }
+    let t = falls_after(mut r, 400)
+    assert t > 15 && r.get(0, 3, 0) == AIR && r.get(0, 1, 0) != AIR
+}
+test "arches bear more than slabs, and the ground of a land stays where it is" {
+    let m = Map.new(MapDesc { light: false, burden: 1.0 })
+    let _ = m.fill([-14, -3, 0], [14, 0, 2], m.palette.id("stone")?)
+    let brick = m.palette.id("brick")?
+    // A round arch of 21 cells, two thick, five high.
+    let _ = m.edit([-12, 1, 0], [12, 13, 2]) { x, y, _z, was =>
+        let d = math.Vec2.new(x.to_f32(), y.to_f32() * 1.2).length()
+        if d < 12.4 && d > 9.6 { brick } else { was }
+    }
+    assert m.loose().len() == 0 && m.strain([0, 9, 1]) < 1.0
+    provide { std.tasks.PoolTasks } {
+        let land = Map.new(MapDesc { recipe: .Some(describe("hills with caves and forest", 5).0), burden: 1.0 })
+        let _ = land.follow(math.Vec3.ZERO, 3, 1000)
+        let fell: u64 = 0
+        for i in 0..12i32 {
+            let (x, z) = ((i % 4 * 11 - 16).to_f32(), (i / 4 * 11 - 11).to_f32())
+            let y = land.floor(x, z, 90.0) ?? 0.0
+            let d = land.dig(math.Vec3.new(x, y - 1.0, z), 1.8, 9.0)
+            assert d.count > 0
+            for _ in 0..150 {
+                land.tick()
+                for p in land.loose() { fell += p.count }
+            }
+        }
+        assert fell < 1500
+    }
+}

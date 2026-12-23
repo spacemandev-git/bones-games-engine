@@ -63,12 +63,18 @@ pub struct Voxels {
     noise: Vec<(math.Vec3, u32, f32)> = []
     /// Blows of tools: where, on what, how loud, and how far the block is broken.
     knocks: Vec<(math.Vec3, u32, f32, f32)> = []
+    /// What creaks: where, on what, how near its end; and dust that runs out of the joint.
+    groans: Vec<(math.Vec3, u32, f32)> = []
+    trickles: Vec<vfx.Place> = []
 }
 pub fn Voxels.new(mut k: Kit, d: VoxelsDesc) -> Voxels needs { rhi.Host } {
     let map = voxel.Map.new(d.map)
     k.add_effect("voxel dust", vfx.parse(DUST).effect)
     k.add_effect("voxel chips", vfx.parse(CHIPS).effect)
     k.add_effect("voxel bits", vfx.parse(BITS).effect)
+    k.add_effect("voxel trickle", vfx.parse(TRICKLE).effect)
+    k.add_sound("voxel creak wood", mixer.Sfx.preset("creak", 3) ?? mixer.Sfx.describe("wood creak"))
+    k.add_sound("voxel creak stone", mixer.Recipe.parse(GRIND).ok() ?? mixer.Sfx.describe("low stone slide"))
     for m in [("stone", geo.ROCK), ("wood", geo.WOOD), ("soft", geo.DIRT), ("glass", geo.ICE)] { for take in 0..3u32 { k.add_sound("voxel hit ${m.0} $take", mixer.Sfx.impact(m.1, geo.METAL, 0.35, take * 5 + 1)) } }
     for s in [("voxel stone", "short dry stone crack with low thud"), ("voxel wood", "short dry wood crack"), ("voxel soft", "short soft earth thud"), ("voxel glass", "short bright glass shatter")] { k.sound(s.0, s.1) }
     Voxels { view: voxel.View.new(k.frame, map, d.view), map, desc: d.clone() }
@@ -117,6 +123,48 @@ layer bits sprites
   alpha 0:1 0.85:1 1:0
   vary 0.25
 """
+/// Dust and grit that run out of a joint before it breaks.
+const TRICKLE: str = """
+effect voxel_trickle
+duration 0.7
+stage day
+show 1.6
+layer grit sprites
+  rate 26
+  until 0.6
+  shape disc 0.35
+  look chip
+  dir 0 -1 0
+  speed 0..0.5
+  gravity 1
+  drag 0.3
+  life 0.6..1.1
+  size 0.02..0.055
+  spin -300..300
+  color 0:#ffffff 1:#d8d8d8
+  alpha 0:1 0.85:1 1:0
+  vary 0.3
+layer dust sprites
+  rate 10
+  until 0.6
+  shape disc 0.4
+  look smoke
+  dir 0 -1 0
+  speed 0.3..1.1
+  drag 1.2
+  gravity 0.12
+  life 0.8..1.5
+  size 0.2..0.4
+  grow 0:0.5 1:1.9
+  noise 0.4 0.7
+  wind 0.12
+  color 0:#ffffff 1:#ffffff
+  alpha 0:0 0.12:0.36 0.5:0.2 1:0
+  vary 0.1
+"""
+/// Stone that bears too much: a low grinding with cracks in it.
+const GRIND: str = "noise color 2 low 210 attack 0.06 decay 0.75 drift_hz 13 drift 0.8 gain 1.5\nnoise color 1 band 420 q 1.2 attack 0.04 decay 0.5 drift_hz 19 drift 0.9 gain 0.5\nbursts freq 500 freq_end 2600 density 34 grain 0.008 q 2 attack 0.03 decay 0.6 gain 1.1"
+
 /// What one blow of a tool sends back at the one who strikes.
 const BITS: str = """
 effect voxel_bits
@@ -172,6 +220,7 @@ pub fn Voxels.before(mut v: Voxels, mut w: phys.World, who: [math.Vec3]) needs {
     v.broken.clear()
     if who.len() > 0 { v.missing = v.map.follow(who[0], v.desc.radius, 1) }
     v.map.tick()
+    v.hear()
     for p in v.map.loose() { v.fall(mut w, p, math.Vec3.ZERO, math.Vec3.ZERO, math.Mat4.from_translation(cell_corner(p.at, v.map.cell)), v.desc.crumbs) }
     v.hold(mut w, who)
     for p in mut v.loose {
@@ -185,6 +234,23 @@ pub fn Voxels.before(mut v: Voxels, mut w: phys.World, who: [math.Vec3]) needs {
 pub fn Voxels.after(mut v: Voxels, mut w: phys.World) needs { std.tasks.Tasks } {
     v.blows(mut w)
     v.clear_away(mut w)
+}
+/// What the map tells of its last tick.
+fn Voxels.hear(mut v: Voxels) {
+    for q in v.map.news {
+        let b = v.map.palette.blocks[q.block.to_u64()].clone()
+        match q.what {
+            .Creak => {
+                // Under the joint, where one sees it.
+                v.trickles.push(vfx.Place { pos: q.at.sub(math.Vec3.new(0.0, v.map.cell * 0.55, 0.0)), tint: dust_of(b), scale: std.f32.clamp(v.map.cell, 0.5, 1.3), seed: v.ticks.to_u32() * 3 })
+                v.groans.push((q.at, b.ground, q.size))
+            }
+            .Snap => {
+                v.dust.push((vfx.Place { pos: q.at, tint: dust_of(b), scale: std.f32.clamp(v.map.cell * 1.2, 0.5, 1.4), seed: v.ticks.to_u32() * 7 }, true))
+                v.noise.push((q.at, b.ground, 0.8))
+            }
+        }
+    }
 }
 fn cell_corner(at: [i32; 3], cell: f32) -> math.Vec3 { math.Vec3.new(at[0].to_f32(), at[1].to_f32(), at[2].to_f32()).scale(cell) }
 
@@ -458,7 +524,8 @@ pub fn Voxels.blast(mut v: Voxels, mut w: phys.World, at: math.Vec3, radius: f32
         let away = corner.add(math.Vec3.new(q.size[0].to_f32(), q.size[1].to_f32(), q.size[2].to_f32()).scale(v.map.cell * 0.5)).sub(at)
         let (a, b) = (unit(q.at, 1), unit(q.at, 2))
         // Up as well as out, or most would only roll against the wall of the hole.
-        let vel = math.Vec3.new(away.x, away.y.abs(), away.z).normalize_or_zero().scale(3.0 + power * 0.55 * (0.5 + a)).add(math.Vec3.new(0.0, 4.0 + power * 0.6 * b, 0.0))
+        let push = std.f32.min(power, 14.0)
+        let vel = math.Vec3.new(away.x, away.y.abs(), away.z).normalize_or_zero().scale(3.0 + push * 0.55 * (0.5 + a)).add(math.Vec3.new(0.0, 4.0 + push * 0.6 * b, 0.0))
         v.fall(mut w, q, vel, math.Vec3.new(a - 0.5, b - 0.5, 0.5 - a).scale(9.0), math.Mat4.from_translation(corner), 1)
     }
     // What it cut free flies too, so it has to come away first.
@@ -511,6 +578,13 @@ pub fn Voxels.draw(mut v: Voxels, mut k: Kit, w: phys.World) needs { rhi.Host, s
         let q = knocks[i]
         // The pitch rises as the block gives way.
         k.play("voxel hit ${sound_of(q.1)} ${(v.ticks + i) % 3}", mixer.Play { gain: q.2, pitch: 0.88 + 0.3 * q.3, place: .Some(mixer.Place { pos: q.0 }) })
+    }
+    let trickles = std.mem.take(mut v.trickles)
+    for i in 0..std.num.min(trickles.len(), 10) { let _ = k.burst_as("voxel trickle", trickles[i]) }
+    let groans = std.mem.take(mut v.groans)
+    for i in 0..std.num.min(groans.len(), 2) {
+        let q = groans[i]
+        k.play(if q.1 == geo.WOOD { "voxel creak wood" } else { "voxel creak stone" }, mixer.Play { gain: 0.4 + 0.5 * q.2, pitch: 0.75 + 0.2 * q.2 + (v.ticks % 5).to_f32() * 0.03, place: .Some(mixer.Place { pos: q.0 }) })
     }
     let noise = std.mem.take(mut v.noise)
     for i in 0..noise.len() {
