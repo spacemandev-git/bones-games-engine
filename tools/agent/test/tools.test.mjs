@@ -176,9 +176,10 @@ test('the small workspace is never made over a folder with something in it', asy
   const at = mkdtempSync(join(tmpdir(), 'bones-ws-')), put = (...f) => { for (const x of f) { mkdirSync(join(at, x, '..'), { recursive: true }); writeFileSync(join(at, x), 'here') } }, all = ['ws/engine/a', 'ws/games/film/a', 'ws/games/wgsl_lab/a', 'ws/tools/a', 'ws/package.lock', 'other/engine/mine']; put(...all)
   try {
     writeFileSync(join(at, 'ws/tools/small-ws.sh'), readFileSync(join(ROOT, 'tools/small-ws.sh'))); const make = to => exec('sh', ['tools/small-ws.sh', to], { cwd: join(at, 'ws') })
-    symlinkSync(join(at, 'ws'), join(at, 'link'))
+    symlinkSync(join(at, 'ws'), join(at, 'link')); writeFileSync(join(at, 'ws/workspace.blood'), 'Workspace { toolchain: "1.2.3", members: [] }')
     for (const [to, why] of [['.', /holds it/], ['..', /holds it/], ['/', /holds it/], ['../link', /holds it/], ['games', /to be copied/], ['engine/new', /to be copied/], ['../other', /not empty/]]) { const r = await make(to); assert.equal(r.code, 1, `${to}: ${r.all}`); assert.match(r.all, why); for (const f of all) assert.equal(readFileSync(join(at, f), 'utf8'), 'here', `${f} after ${to}`) }
     for (let k = 0; k < 2; k++) { const r = await make('build/new'); assert.equal(r.code, 0, r.all); assert.ok(existsSync(join(at, 'ws/build/new/engine/a'))) }
+    assert.match(readFileSync(join(at, 'ws/build/new/workspace.blood'), 'utf8'), /toolchain: "1\.2\.3", members: \["engine/, 'the same compiler')
   } finally { rmSync(at, { recursive: true, force: true }) }
 })
 test('a model that is missing, white or without bones is a problem; a remark about one is not', () => {
