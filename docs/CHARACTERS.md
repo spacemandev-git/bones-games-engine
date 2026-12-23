@@ -55,6 +55,8 @@ Three looks draw the same words in three ways. Choose one and keep to it for all
 | a face as in life for every number | `… sheet person:12`, `"person:12:woman age=70 tone=0.8"`; `… text person:12` gives its recipe to go on from |
 | read a ready character | `… text ranger` |
 
+Two kinds of people come from a number: `seed 12` in a recipe (and `random`) dresses somebody in the look, style and clothes you ask for; `person:12` is a face as in life in plain clothes. The same number is not the same person.
+
 Views are `front side back other three portrait face profile nape chest hands feet`. In place of `hero` you may give a text file, the recipe itself,
 or a ready character. A file holds several recipes with a line `=== name` before each: draw five variants side by side and keep the best.
 
@@ -354,6 +356,16 @@ fn guest(bytes: [u8], map: str) -> cast.Adopted fails { cast.Bad, gltf.Error } {
     cast.adopt(gltf.read(bytes, gltf.Options {})?.model, "guest", cast.Adopt { map: map.clone(), height: 1.75 })?
 }
 fn dance(mut a: cast.Actor, g: cast.Adopted) { if g.moves.len() > 0 { a.play_clip(g.moves[0].clone(), false) } }    // the clips of the file
+```
+
+**Only the moves.** A file with moves, made for any other figure and with or without a skin, teaches them to one of ours: `bones character film archer --move dance.glb` shows it,
+`--move dance.glb:NAME` one of several. `Cast.learn` finds the joints as `adopt` does, with the same table, and carries turns and travel over to other proportions:
+
+```blood
+fn taught(mut a: cast.Actor, bytes: [u8]) fails { cast.Bad, gltf.Error } {
+    let got = a.cast.learn(gltf.read(bytes, gltf.Options {})?.model, "")?
+    a.play_clip(got.moves[0].clone(), false)
+}
 ```
 
 `cast.Actor.new(mut batch, g.cast)` makes it live. It has every [socket](CHARACTER_WORDS.md#names), measured on its own skin. Hair, tails, ears and capes swing if their joints are

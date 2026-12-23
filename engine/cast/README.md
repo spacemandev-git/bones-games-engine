@@ -289,6 +289,8 @@ A whole tick takes 47 µs for the ranger, 66 µs for the knight and 74 µs for t
 name and by shape, turns limbs, palms and feet into the bind stance, adds the joints that are missing and shares the skin out to them, measures sockets, limbs and fists on the skin, drives the file's face shapes, and
 brings its clips along. `Adopted.map` is the table it used, `Adopted.notes` says what was missing. `Cast.export(moves)` is the way back. Its limits: one level of detail, skirts and capes on springs only, two arms and two legs.
 The [guide](../../docs/CHARACTERS.md#a-model-from-elsewhere) shows both with the tool.
+`c.learn(model, map)` takes only the moves of such a file, with or without a skin in it: `got.moves` are `anim.Anim` on the skeleton of `c`, for `Actor.play_clip` and `hold_clip`. Limits: shapes of the face in a clip stay behind,
+and scaling joints do nothing.
 
 **Limits.** A thigh drawn up to the chest, as in getting up, still goes 12 cm into the giant's kilt under the belt, and in a sprint his hand dips into it. Cloth does not meet the ground, other characters or itself. Hair swings on springs
 and may pass through cloth. Colours are per vertex, so patterns finer than the mesh are not possible.
