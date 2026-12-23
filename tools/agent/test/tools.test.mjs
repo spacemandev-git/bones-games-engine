@@ -1,5 +1,6 @@
 // node --test tools/agent/test/tools.test.mjs: everything that needs no game.
 import { test } from 'node:test'
+import { spawnSync } from 'node:child_process'
 import assert from 'node:assert/strict'
 import { symlinkSync, mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync, readdirSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -70,6 +71,10 @@ test('README counts what is there', () => {
   const there = Object.keys(kinds()), words = readme.slice(readme.indexOf(' kinds are there to copy')).split('\n')[0]; assert.match(readme, there.length === 12 ? /^Twelve kinds/m : new RegExp(`^${there.length} kinds`, 'm'))
   assert.deepEqual(there.filter(k => !words.includes(`\`${k}\``)), []); const lib = JSON.parse(readFileSync(join(ROOT, 'library/index.json'), 'utf8')).entries, of = k => lib.filter(e => e.kind === k).length
   for (const [k, re] of [['models', /(\d+) models, /], ['materials', /models, (\d+) materials/], ['effects', /(\d+) effects and/], ['sounds', /effects and (\d+) sounds/]]) assert.equal(says(re), of(k), k)
+})
+test('a suite that takes long on a busy machine has the time for it', () => {
+  const list = (...a) => spawnSync(process.execPath, [join(ROOT, 'tools/test.mjs'), ...a, '--list', '-v'], { encoding: 'utf8' }).stdout
+  assert.equal(list('docs', 'host', 'kinds', '--no-gpu'), 'kinds (at most 40 minutes)\ndocs (at most 30 minutes)\nhost (at most 15 minutes)\n'); assert.equal(list('docs'), 'docs (at most 40 minutes)\n')
 })
 test('paths stay inside the workspace', () => {
   for (const p of ['../../etc/passwd', '/etc/passwd', 'build/../../x', '', 'a\0b']) no(() => inside(p), /outside|empty/)

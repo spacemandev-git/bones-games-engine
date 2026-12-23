@@ -3,7 +3,7 @@
 //              them without one. Only by name: same (one simulation natively and in wasm), threads (several in a browser), graft-room (a guest gets the host's graft), native and web (tools/check-all.sh), and `all` for really everything
 //   --changed  only what differs from main (or REF), committed or not, and the packages that depend on it
 //   --no-gpu   leaves out what opens a graphics card or a browser          --jobs=N  compilers at once; without it as many as cores and memory allow
-//   --list     says what would run                                         -v        one line for every job, and the slowest tests
+//   --list     says what would run; with -v also when it is stopped        -v        one line for every job, and the slowest tests
 // Exit 0 when everything passed, 1 when something failed, 2 when it could not start. The whole output of every job is in build/test.
 // `blood test engine/geo` runs geo's tests and those of everything that uses geo; here `geo` means its own, and every test runs once.
 // Tests are built with optimisation: they then take a sixth of the time, which more than pays for the building, and still trap on overflow and bounds.
@@ -58,8 +58,9 @@ const suites = {
   'web-host': { run: ['node', 'tools/test-web-host.mjs'], of: ['engine/rhi', 'tools/browser.mjs', 'tools/test-web-host.mjs'], guess: 13, card: true },
   // Every starter in a browser without WebGPU: a merge without a clash can still give one a thing that WebGL2 does not have.
   webgl: { run: ['node', 'tools/test/webgl-starters.mjs'], of: ['engine/rhi', 'engine/wgsl', 'engine/gfx', 'engine/sky', 'engine/kit', 'games/start_', 'tools/browser.mjs', 'tools/test/webgl-starters.mjs'], guess: 400, extra: true, card: true },
-  // It makes games and takes them away again, so it works in a copy, out of sight of the other compilers.
-  docs: { run: guides(''), of: ['*', 'docs/', 'skills/'], guess: 70, card: true, bare: guides('--no-draw') },
+  // It makes games and takes them away again, so it works in a copy, out of sight of the other compilers. Every step checks the whole
+  // workspace anew: five minutes on a quiet machine, more than fifteen on a busy one.
+  docs: { run: guides(''), of: ['*', 'docs/', 'skills/'], guess: 70, limit: 30, card: true, bare: guides('--no-draw') },
   tools: { run: node('tools', 'tools/agent/test/start.test.mjs'), of: ['*'], guess: 15 },
   mcp: { run: node('mcp'), of: [...played, 'games/starter', 'tools/bones', 'tools/browser.mjs', 'tools/build-web.sh'], guess: 45, card: true },
   world: { run: node('world'), of: ['tools/agent', 'start_world'], guess: 40 },
@@ -119,7 +120,9 @@ const drawn = some.filter(p => p.gpu), plain = some.filter(p => !p.gpu), lanes =
 const jobs = [...(width === 1 ? deal(some, 1, 'cpu') : [...deal(drawn, lanes, 'gpu'), ...deal(plain, drawn.length ? width - lanes : width, 'cpu')]), ...others.map(name => ({ name, says: '', ...suites[name] }))].sort((a, b) => b.guess - a.guess)
 // The compiler's own list, against tests that were overlooked above.
 if (some.length) jobs.push({ name: 'list', says: '', run: ['tools/blood', 'test', '--list'], guess: 5, judge: () => '' })
-if (flags.list) { for (const j of jobs) console.log(`${j.name}${j.tests ? `: ${j.tests.length} tests of ${j.says}` : ''}`); process.exit(0) }
+/// After how many minutes a job is stopped. Others may hold the graphics card.
+const minutes = j => Math.max(j.limit ?? 15, j.extra || j.card ? 40 : 0)
+if (flags.list) { for (const j of jobs) console.log(`${j.name}${flags.v ? ` (at most ${minutes(j)} minutes)` : ''}${j.tests ? `: ${j.tests.length} tests of ${j.says}` : ''}`); process.exit(0) }
 
 mkdirSync(OUT, { recursive: true }); const lock = join(OUT, 'running'), alive = p => { try { process.kill(p, 0); return true } catch { return false } }
 try { const p = +readFileSync(lock, 'utf8'); if (p && alive(p)) stop(`process ${p} is testing in this checkout already`) } catch { }
@@ -153,7 +156,7 @@ let failed = 0, slots = width + 2
 const run = j => new Promise(done => {
   j.log = join(OUT, `${j.name}.log`); const fd = openSync(j.log, 'w'), at = Date.now()
   const p = spawn(j.run[0], j.run.slice(1), { env: { BONES_HEADLESS: '1', ...process.env, BLOOD_DB: join(ROOT, '.blood/test', j.name), BLOOD_NO_VERDICT_CACHE: '1' }, stdio: ['ignore', fd, fd], detached: true }); closeSync(fd); j.pid = p.pid; running.add(j)
-  const timer = setTimeout(() => { j.late = true; end([p.pid]) }, (j.extra || j.card ? 40 : 15) * 60000) // others may hold the graphics card
+  const timer = setTimeout(() => { j.late = true; end([p.pid]) }, minutes(j) * 60000)
   p.on('error', e => { j.code = 127; writeFileSync(j.log, String(e)) })
   p.on('close', code => {
     clearTimeout(timer); running.delete(j); j.code ??= code ?? 128; j.s = (Date.now() - at) / 1000
