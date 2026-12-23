@@ -1,0 +1,101 @@
+/// The hill on a server: who may come in, and what is kept. Everything else is in `rules.blood`.
+///
+///     build/start_world serve                    this machine only; `serve --lan` for others, `serve --help` for all settings
+///     build/start_world crowd 100                a hundred simulated players, to see how it feels and what it costs
+///
+/// engine/realm/README.md tells how to run it for real: as a service, behind a proxy, with copies of what is kept.
+namespace start_world
+
+pub const REALM: str = "start_world"
+
+impl realm.World for Hill {
+    fn open(mut h: Hill, mut store: realm.Store) {
+        if store.get("stones") is .Some(b) { if b.len() == 28 { for i in 0..STONES { h.work[i] = std.num.min(std.bytes.load_u32_le(b, i * 4), WORK) } } }
+    }
+    /// `realm` has checked who they are. Here a world could still say no: `.Err("Only for members.")`.
+    fn admit(mut h: Hill, mut store: realm.Store, who: realm.Login) -> Result<u32, str> {
+        h.coming = who.name.clone()
+        .Ok(who.uid)
+    }
+    fn enter(mut h: Hill, mut s: net.Server, mut store: realm.Store, uid: u32) {
+        let name = std.mem.take(mut h.coming)
+        let saved: Vec<u8> = if store.get(key(uid)) is .Some(b) { b.to_vec() } else { [] }
+        h.enter(uid, name, saved)
+    }
+    fn leave(mut h: Hill, mut s: net.Server, mut store: realm.Store, uid: u32) {
+        for p in h.people { if p.uid == uid { keep(mut store, p) } }
+        h.leave(mut s, uid)
+    }
+    fn mail(mut h: Hill, mut s: net.Server, mut store: realm.Store, uid: u32, m: net.Mail) { h.hear(mut s, uid, m) }
+    fn tick(mut h: Hill, mut s: net.Server, mut store: realm.Store, tick: u32) {
+        h.step(mut s)
+        if !h.news { return }
+        // What changes within one tick is saved together or not at all: the stone, and all who raised it.
+        let b = std.bytes.Bytes.new()
+        for w in h.work { b.push_u32_le(w) }
+        let _ = store.set("stones", b)
+        for p in h.people { keep(mut store, p) }
+    }
+}
+fn key(uid: u32) -> str { "person/$uid" }
+/// Only for those with an account. Guests cost nothing, so a stranger could fill the disk with them.
+fn keep(mut store: realm.Store, p: Person) { if p.uid < realm.FIRST_GUEST { let _ = store.set(key(p.uid), p.record()) } }
+
+fn serve(args: [str]) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Env, std.sys.Fs, std.sys.Signals, std.os.Libc, std.tasks.Tasks } {
+    match realm.RealmDesc.settle(realm.RealmDesc { game: REALM, version: VERSION, tick_rate: RATE, server: world_desc(), accounts: .Some(realm.AccountsDesc {}) }, args) {
+        .Ok(d) => {
+            let h = Hill {}
+            realm.serve_as(d, mut h)
+        }
+        .Err(why) => {
+            std.sys.Stdio.eprintln(why)
+            2
+        }
+    }
+}
+
+/// Plays as many people as asked for, over real connections, until it is stopped. One program can hold 64 connections: start several for more.
+fn crowd(asked: u64) -> u8 needs { rhi.Plat, rhi.Net } {
+    let many = std.num.clamp(asked, 1, 60)
+    // Different people in every program.
+    let first = (rhi.Plat.now_ms().to_u64() % 100000).to_u32() * 100
+    let all: Vec<Link> = []
+    let me: Vec<Walker> = Vec.filled(many, Walker {})
+    let (told, since) = (0u64, rhi.Plat.now_ms().to_u64())
+    let hint = false
+    loop {
+        let now = rhi.Plat.now_ms().to_u64()
+        // Not all at once: ten more in each round.
+        for _ in 0..10u32 { if all.len() < many { all.push(Link.online(.Guest { name: NAMES[all.len() % NAMES.len()].clone() })) } }
+        let inside: u64 = 0
+        for i in 0..all.len() {
+            all[i].pump(now)
+            let (work, does) = all[i].stones()
+            for _ in 0..all[i].v.steps() {
+                let q = think(first + i.to_u32(), me[i], work, does > 0, all[i].v.client.tick)
+                all[i].drive(mut me[i], q)
+            }
+            all[i].v.mail.clear()
+            all[i].flush(now)
+            if all[i].v.uid != 0 { inside += 1 }
+            if all[i].v.state() == .Over {
+                app.log("crowd: ${all[i].v.words()}")
+                return 1
+            }
+        }
+        if inside != told {
+            app.log("crowd: $inside of $many are in")
+            since = now
+        }
+        told = inside
+        // All of them call from one address, and a server takes 32 from each unless it was started with another --per-address.
+        if inside < many && now > since + 3000 && !hint {
+            for l in all { if l.v.state() == .Waiting {
+                hint = true
+                app.log("crowd: ${l.v.words()} See --per-address")
+                break
+            } }
+        }
+        rhi.Net.wait(15)
+    }
+}

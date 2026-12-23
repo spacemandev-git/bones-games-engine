@@ -27,5 +27,6 @@ race   | 670 | 40+26
 tiles  | 110 | 40+7
 click  | 160 | 40+26
 coop   | 440 | 40+26
+world  | 1500 | 40+26 130-26
 KINDS
 wait; echo "Now: node tools/site-pictures.mjs"

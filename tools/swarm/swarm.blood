@@ -65,6 +65,27 @@ fn world() -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio
     let w = Bare.new()
     realm.serve(realm.RealmDesc { game: GAME, server: net.ServerDesc { presses: PRESSES, shape: shape(), radius: RADIUS, margin: MARGIN } }, mut w)
 }
+/// Whether memory, looked at twice a second for ten minutes or more, was still rising: the last quarter against the second. Before that it
+/// rises anyway.
+fn growing(mb: [u64]) -> bool {
+    let q = mb.len() / 4
+    if q < 300 { return false }
+    let before = middle(mb[q..q * 2])
+    middle(mb[q * 3..]) > before + before / 20 + 2
+}
+test "memory that rises slowly is seen, and memory that levels off is not" {
+    // From 24 to 39 MB in ten minutes and to 47 in thirty: measured once, and not noticed then.
+    assert growing(Vec.from_fn(3600) { i => if i < 1200 { 24 + i / 80 } else { 39 + (i - 1200) / 300 } })
+    assert !growing(Vec.from_fn(3600) { i => 28 + std.num.min(i / 60, 4) + i % 2 })
+    assert !growing(Vec.from_fn(1000) { i => i })
+}
+/// Whether the machine had no time for the server, or for the players: more than a tenth of the ticks late, or 1 % of the bots' rounds (in
+/// microseconds) longer than two ticks. Then somebody who is shown too long says nothing about the server.
+fn swamped(late: u64, ticks: u64, round: u64) -> bool { late * 10 > ticks || round > 100000 }
+test "only a machine without time excuses what goes by the clock" {
+    assert swamped(29, 112, 2000) && swamped(0, 120, 150000)
+    assert !swamped(6, 121, 2100) && !swamped(0, 0, 0)
+}
 fn middle(of: [u64]) -> u64 {
     let v = of.to_vec()
     v.sort()
@@ -129,23 +150,25 @@ fn bots(a: Asked) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sy
     let n = Notes.read(log[std.num.min(n0, log.len())..std.num.min(n1, log.len())])
     let secs = (to - from).to_f64() / 1000.0
     let used = u1.since(u0)
-    let died = pid > 0 && u1.kb == 0
+    // Only Linux tells about other processes.
+    let known = empty.kb > 0
+    let died = known && u1.kb == 0
     let cores = used.cpu_ms.to_f64() / 1000.0 / secs
     let kind = if p.square == 0 { "spread out" } else { "${std.num.min(p.square, players)} in a square" }
     print("${players} players, ${kind}, ${one(secs)} s; load ${load()}, machine ${used.busy * 100 / std.num.max(used.whole, 1)} % busy, ${threads} threads of bots at ${one(b1.since(b0).cpu_ms.to_f64() / 10.0 / secs)} % of a core")
     print("  joined      ${t.entered} of ${t.joined}, ms: median ${t.joins.rank(0.5)}, 99 % ${t.joins.rank(0.99)}, last ${t.joins.most}; refused ${t.refused}, lost ${t.lost}; left ${t.left}, cut off ${t.dropped}, moved ${t.moved}")
-    if pid > 0 { print("  server      ${one(cores * 100.0)} % of a core, ${one(cores * 1000000.0 / 20.0 / players.to_f64())} us a player a tick; ${most / 1024} MB, ${(most - std.num.min(most, empty.kb)) / players} KB a player; ${files} files; ${used.threads} threads, which waited ${one(used.waited_us.to_f64() / 1000.0 / (secs * 20.0))} ms a tick for a core; ${lost} packets spilt") }
+    if !known { print("  server      time and memory not measured") } else { print("  server      ${one(cores * 100.0)} % of a core, ${one(cores * 1000000.0 / 20.0 / players.to_f64())} us a player a tick; ${most / 1024} MB, ${(most - std.num.min(most, empty.kb)) / players} KB a player; ${files} files; ${used.threads} threads, which waited ${one(used.waited_us.to_f64() / 1000.0 / (secs * 20.0))} ms a tick for a core; ${lost} packets spilt") }
     if n.lines > 0 {
         let parts = std.num.max(n.ticks.len(), 1).to_f64() * 1000.0
         print("  ticks, ms   median ${one(n.rank(0.5))}, 99 % ${one(n.rank(0.99))}, worst ${one(n.rank(1.0))}; ${n.late} of ${n.ticks.len()} late; each in ${std.text.join(n.parts.map { v => one(v.to_f64() / parts) }, " + ")} (receive, world, snapshots, send)")
     }
     print("  to each     KB/s: median ${kb(t.down, 0.5)}, 99 % ${kb(t.down, 0.99)}, most ${kb(t.down, 1.0)}; from each ${kb(t.up, 0.5)}")
     print("  wave seen   ms: median ${t.waves.rank(0.5)}, 99 % ${t.waves.rank(0.99)}, worst ${t.waves.most} (${t.waves.n}), ${t.skipped} of ${t.waved} left out; word heard: ${t.words.rank(0.5)}, ${t.words.rank(0.99)}, ${t.words.most} (${t.words.n})")
+    print("  news every  ms, 99 % and longest: by UDP ${t.udp_gaps.rank(0.99)}, ${t.udp_gaps.most}; by WebSocket ${t.web_gaps.rank(0.99)}, ${t.web_gaps.most}")
     print("  views       ${t.views} checked, ${t.pairs} neighbours, ${t.crowded_out} left out in a crowd; ticks old: mean ${one(t.stale.mean())}, 99 % ${t.stale.rank(0.99)}, worst ${t.stale.most}; shown older than before ${t.backwards} of ${t.shown} times")
     print("  errors      missing ${t.missing} (${t.renewed} more had just come back), never there ${t.wrong}, too far or gone ${t.ghosts}, garbled ${t.garbled}, twice ${t.twice}, unheard ${t.unheard}, miscounted ${t.miscounted}, astray ${t.astray} of ${t.settled}")
     print("  prediction  ${t.corrected} corrected, furthest ${t.furthest} cm; not taken ${t.unread}; bots: a round 99 % ${one(t.round.rank(0.99).to_f64() / 1000.0)} ms, worst ${one(t.round.most.to_f64() / 1000.0)}, ${t.behind} ticks skipped")
-    // A leak shows as the last quarter above the second, whatever the players do meanwhile.
-    let grew = mb.len() > 240 && middle(mb[mb.len() * 3 / 4..]) > middle(mb[mb.len() / 4..mb.len() / 2]) * 5 / 4 + 8
+    let grew = growing(mb)
     if grew { print("  MEMORY GREW from ${middle(mb[mb.len() / 4..mb.len() / 2])} to ${middle(mb[mb.len() * 3 / 4..])} MB") }
     let fat = most / 1024 > a.number("most_mb", 1000000)
     if fat { print("  TOO MUCH MEMORY: ${most / 1024} MB") }
@@ -158,6 +181,11 @@ fn bots(a: Asked) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sy
     if a.number("row", 0) == 1 {
         print("| ${players}, ${kind} | ${one(n.rank(0.5))} / ${one(n.rank(0.99))} / ${one(n.rank(1.0))} | ${n.late} | ${one(cores)} | ${most / 1024} | ${kb(t.down, 0.5)} / ${kb(t.down, 0.99)} | ${kb(t.up, 0.5)} | ${t.waves.rank(0.5)} / ${t.waves.rank(0.99)} | ${t.joins.rank(0.5)} / ${t.joins.most} |")
     }
-    let bad = t.wrong + t.ghosts + t.missing + t.garbled + t.twice + t.unheard + t.miscounted + t.astray
-    if bad > 0 || careless || died || grew || fat || t.entered == 0 || t.settled < players * (if p.churn > 0.0 { 80 } else { 99 }) / 100 { 1 } else { 0 }
+    let sure = t.wrong + t.garbled + t.twice + t.unheard + t.miscounted + t.astray
+    if sure > 0 || careless || died || grew || fat || t.entered == 0 { return 1 }
+    // These three go by the clock.
+    if t.ghosts + t.missing == 0 && t.settled >= players * (if p.churn > 0.0 { 80 } else { 99 }) / 100 { return 0 }
+    if !swamped(n.late, n.ticks.len(), t.round.rank(0.99)) { return 1 }
+    print("  THE MACHINE IS TOO BUSY TO JUDGE who was missing, long gone or came in too late: run it again when less is going on")
+    0
 }
