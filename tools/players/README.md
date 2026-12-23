@@ -80,8 +80,8 @@ hold, not how often a new bug is met:
 
 **What it costs a game that uses none of it:** no allocation (a test holds that); 20 000 ticks of `start_tiles` took 1.92 s of processor time before and 1.95 s after, 4 000 of `start_third` 1.75 s and 1.76 s (medians of 7 and 6 runs in
 turn), which is less than the runs differ among themselves. In browsers the senses, the
-promises and `busy` are left out; what remains is a compiler that arranges its code a little differently, also in packages that did not change. Against the version before `players`: `start_tiles` 2 329 703 to 2 330 722 bytes (compressed
-0.8 kB less), `start_third` 7 908 832 to 7 920 658 (compressed 0.6 kB more).
+promises and `busy` are left out; what remains is a compiler that arranges its code a little differently, also in packages that did not change. Against the version before `players`: `start_tiles` 2 329 703 to 2 330 722 bytes (1.0 kB
+more; 0.1 kB less with `gzip -9`, 0.7 kB more with brotli), `start_third` 7 908 832 to 7 920 658 (11.8 kB more; 0.6 kB with `gzip -9`).
 
 ## Limits
 - **One fault in several places** counts once for each place: a rule that holds the figure anywhere gives a finding every 3 m. All hangs of a game count as one.
