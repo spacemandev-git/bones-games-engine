@@ -249,8 +249,9 @@ To make gear or a haircut in this look, write a function on `Sculpt` with these 
 | `s.shell(mat, form, angles, [(place, ease), …], thick, c0, c1)` | a piece of a ring: vest, half a bracer, breastplate; `form.arc(a0, a1)` gives the angles |
 | `s.plate(mat, form, angle, place, outline, ease, thick, crown, c)` | a flat outline on one point: badge, knee cap, shoulder plate |
 | `s.sling(mat, form, [(angle, place), …], wide, ease, thick, c)` | a strap over the form |
+| `s.taut(mat, form, [(angle, place), …], wide, ease, thick, c)` | a strap that hangs free and is pulled tight: it bends at every edge it crosses and spans what is hollow |
 | `s.buckle(form, …)`, `s.stud(form, …)` | a frame with its tongue, a rivet |
-| `s.solid(mat, rings)`, `s.strip(…)`, `s.wedge(…)` | free in space: a closed body through rings, a flat band, a ridged lock that ends in a point |
+| `s.solid(mat, rings)`, `s.strip(…)`, `s.wedge(…)` | free in space: a closed body through rings, a flat band, a ridged lock that ends in a point; `s.solid(mat, rings, .First)` leaves out the first end, which lies inside another part, and `wrap` and `bare` take the same word (`.First`, `.Last`, `.Both`) |
 | `form.spot(angle, place, ease)`, `spot.pt(across, along, out, c)` | a point of the body as a small table to build on |
 | `s.hair_cap`, `s.hair_comb`, `s.lock` | the ground of a haircut, hair combed to one place, a broad lock through (degrees, height 0..1, lift) |
 
