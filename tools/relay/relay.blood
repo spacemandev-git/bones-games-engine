@@ -37,13 +37,22 @@ fn serve(port: u16, lan: bool) needs { std.sys.Net, std.sys.Poll, std.sys.Clock,
     for _ in 0..MAX_CLIENTS { fds.push_linear(Option<std.os.Fd>.None) }
     let events: Vec<std.sys.PollEvent> = []
     let waiting = false
+    // When to look at the door again, in ms; 0 while it is watched.
+    let shut: u64 = 0
     while true {
         // While someone's socket is full, look again soon.
-        let _ = std.sys.Poll.wait(mut poll, mut events, .Some(if waiting { 2000000 } else { 1000000000 }))?
+        let _ = std.sys.Poll.wait(mut poll, mut events, .Some(if waiting { 2000000 } else if shut > 0 { 100000000 } else { 1000000000 }))?
         waiting = false
         let now = std.sys.Clock.now() / 1000000
+        if shut > 0 && now >= shut {
+            std.sys.Poll.register_fd(mut poll, std.os.Fd.borrow(listener), door, std.sys.Interest.of(.Readable))?
+            shut = 0
+        }
         for e in events {
-            if e.token.raw == MAX_CLIENTS { accept(listener, mut hub, mut fds, mut poll, now) } else { read(e.token.raw, mut hub, fds, now) }
+            if e.token.raw != MAX_CLIENTS { read(e.token.raw, mut hub, fds, now) } else if !accept(listener, mut hub, mut fds, mut poll, now) && shut == 0 {
+                std.sys.Poll.deregister_fd(mut poll, std.os.Fd.borrow(listener))?
+                shut = now + 100
+            }
         }
         for i in 0..MAX_CLIENTS {
             if hub.clients[i].stage == .Free { continue }
@@ -62,12 +71,14 @@ fn serve(port: u16, lan: bool) needs { std.sys.Net, std.sys.Poll, std.sys.Clock,
     }
 }
 
-fn accept(listener: std.os.Fd, mut hub: Hub, mut fds: Vec<Option<std.os.Fd>>, mut poll: std.sys.Poller, now: u64) needs { std.sys.Net, std.sys.Poll } {
+/// False when somebody waits outside and cannot be let in, as when the system has no file handles left: the door then stays
+/// readable, and watching it would only spin.
+fn accept(listener: std.os.Fd, mut hub: Hub, mut fds: Vec<Option<std.os.Fd>>, mut poll: std.sys.Poller, now: u64) -> bool needs { std.sys.Net, std.sys.Poll } {
     for _ in 0..64u32 {
-        let fd = std.sys.Net.accept_nonblocking(listener) catch { std.sys.IoError { .. } => return }
+        let fd = std.sys.Net.accept_nonblocking(listener) catch { std.sys.IoError { kind, .. } => return kind == .WouldBlock }
         let .Some(i) = hub.enter(now) else {
             std.sys.Net.close_quiet(move fd)
-            return
+            return true
         }
         std.sys.Poll.register_fd(mut poll, std.os.Fd.borrow(fd), std.sys.Token { raw: i }, std.sys.Interest.of(.Readable)) catch { std.sys.IoError { .. } => {
             hub.clients[i].stage = .Closing
@@ -75,6 +86,7 @@ fn accept(listener: std.os.Fd, mut hub: Hub, mut fds: Vec<Option<std.os.Fd>>, mu
         let old = std.mem.replace(mut fds[i], .Some(move fd))
         if move old is .Some(f) { std.sys.Net.close_quiet(move f) }
     }
+    true
 }
 fn read(i: u64, mut hub: Hub, fds: Vec<Option<std.os.Fd>>, now: u64) needs { std.sys.Net } {
     if fds[i] is .Some(fd) {

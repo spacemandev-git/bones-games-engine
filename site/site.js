@@ -50,7 +50,7 @@ if (!globalThis.crossOriginIsolated) navigator.serviceWorker?.register('./isolat
     if (li === now) return
     now?.classList.remove('at'); now = li; li.classList.add('at')
     const src = `img/${small[li.dataset.img] && innerWidth <= 760 ? 'small/' : ''}${li.dataset.img}.webp`; cap.textContent = li.dataset.cap; cmd.textContent = li.dataset.cmd; img.alt = li.dataset.cap
-    if (!img.src.endsWith(src)) { const next = new Image(); next.src = src; next.decode().catch(() => {}).then(() => { if (now === li) img.src = src }) }
+    if (!img.src.endsWith(src)) { const next = new Image(); next.src = src; next.decode().catch(() => {}).then(() => { if (now === li) { img.removeAttribute('srcset'); img.src = src } }) }
   }
   items.forEach(li => { li.addEventListener('pointerenter', e => { if (e.pointerType === 'mouse') { held = scrollY; show(li) } }); li.addEventListener('focusin', () => { held = scrollY; show(li) }) })
   const line = () => innerWidth <= 760 ? innerHeight * .62 : innerHeight * .5

@@ -33,12 +33,19 @@ ring i 3 r=0.13
 `look` also checks: `sound: closed, facing out, nothing floating`. Metres and degrees, +Y up, front is -Z. Read `guide example` before the first model. Work in this order:
 big shapes and proportions, silhouette from every side, second shapes, edges and materials, small detail. Look after each. 31 finished recipes are in `games/model_demo/assets`.
 
+Traps: leave `ground` out rather than writing `ground=no`, which counts as yes. A `param` must not carry the name of a material (`paint`, `stone`), or `mat=` finds the number instead.
+The entries of a `loft` are `(place along axis, width, height, lift, square)`, not points: `(x,y,z)` triples are accepted and give a wrong shape. Look at the picture after every new part.
+
 ## Land
 
 ```sh
 BONES_HEADLESS=1 LAND="alpine valley with a lake and snowy peaks" MAP=build/map.png PRINT=1 build/terrain_demo
 ```
 Prints the recipe and draws a relief map. Edit the printed text, then `RECIPE=file`. `SAMPLES=512` builds faster while you try things.
+
+## Surfaces
+
+The 66 ready names are listed in `engine/mat/README.md`; `describe` reads the same words. That file also has the inputs, outputs and helpers of a surface shader.
 
 ## Towns
 
