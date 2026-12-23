@@ -1,7 +1,7 @@
 /// Landscapes from recipes or a few words, seen with a fly camera.
 ///   LAND=alpine|island|canyon|dunes|volcano|hills|coast|moon|arctic, or any words; RECIPE=file;
 ///   CAM=x,z,height,yaw,pitch (metres above the ground, degrees); TILES=1 refines the land in tiles around the camera;
-///   MAP=out.png draws a relief map and quits; PRINT=1 logs the recipe; SAMPLES=n; EDIT=1 tries every brush at start.
+///   MAP=out.png draws a relief map and quits; PRINT=1 logs the recipe; SAMPLES=n; MURK=1.5 clouds the water; EDIT=1 tries every brush at start.
 /// WASD and QE fly, arrows or the right mouse button turn, Shift is fast. 1 raise, 2 dig, 3 smooth, 4 flatten, 5 gravel,
 /// 6 erase paint; hold F or the left button to use it where you look.
 namespace terrain_demo
@@ -25,6 +25,7 @@ fn scenes() -> Vec<Scene> {
 
 pub struct Game {
     app: app.App
+    film: film.Film
     frame: gfx.Frame
     world: terrain.World
     tiled: bool
@@ -88,6 +89,7 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let f = gfx.Frame.new()
     f.set_sky(gfx.Sky { wgsl: gfx.SKY_PAINTED })
     f.post = gfx.Post { contrast: 1.12, saturation: 1.15 }
+    let crew = film.Film.open(mut a, mut f)
     let s = scene()
     let w = build(s.words)
     // Zeros stand in for numbers left out.
@@ -107,8 +109,8 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
         for _i in 0..64 { w.follow(eye.x, eye.z) }
         app.log("${w.tiles.len()} tiles in ${rhi.Plat.now_ms() - t} ms")
     }
-    let pools = Pools.new(f, w.map)
-    let g = Game { app: a, frame: f, world: w, tiled, view: v, pools, env: e, eye, yaw: cam[3] / 57.29578, pitch: cam[4] / 57.29578 }
+    let pools = Pools.new(f, w.map, app.env("MURK") ?? "0.0")
+    let g = Game { app: a, film: crew, frame: f, world: w, tiled, view: v, pools, env: e, eye, yaw: cam[3] / 57.29578, pitch: cam[4] / 57.29578 }
     if app.env("EDIT") is .Some(_) {
         let t = rhi.Plat.now_ms()
         g.rehearse()
@@ -167,9 +169,12 @@ fn Game.forward(g: Game) -> math.Vec3 { math.Vec3.new(g.yaw.sin() * g.pitch.cos(
 
 pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     if !g.app.begin() { return }
+    g.film.begin(mut g.app)
     g.fly()
     let cam = gfx.Camera { eye: g.eye, target: g.eye.add(g.forward()), near: 0.2, fov: 0.95 }
-    g.frame.begin(g.app.w, g.app.h, g.app.time, cam, g.env, [])
+    let (lens, air) = g.film.view(mut g.frame, g.app, cam, g.env)
+    if g.film.on { g.eye = lens.eye }
+    g.frame.begin(g.app.w, g.app.h, g.app.time, lens, air, [])
     let t = rhi.Plat.now_ms()
     if g.tiled {
         g.world.follow(g.eye.x, g.eye.z)
@@ -183,14 +188,18 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
         g.view.cast(mut c, k)
         c.end()
     }
+    g.film.compute(g.frame, mut c)
     g.frame.begin_opaque(mut c)
     g.view.draw(mut c)
+    g.film.sky_draw(mut c)
     c.end()
     g.frame.begin_late(mut c)
+    g.film.sky_late(mut c)
     g.pools.draw_late(mut c)
     c.end()
     g.frame.finish(mut c)
     let _ = c.submit()
+    g.film.end(mut g.app)
     g.app.end()
 }
 pub fn main() -> u8 {

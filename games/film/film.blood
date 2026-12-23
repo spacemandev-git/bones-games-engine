@@ -1,0 +1,336 @@
+/// Films a demo: fixed steps, motion blur from subframes, a scripted camera and, if asked, the sky of `engine/sky`.
+/// A demo calls the five hooks below; without the setting `FILM` they do nothing, so it plays as before.
+///
+///     let film = film.Film.open(mut app, mut frame)        // last thing in init
+///     if !app.begin() { return }  film.begin(mut app)      // sets `app.dt` and `app.time`
+///     let (cam, env) = film.view(mut frame, app, cam, env) // before `Frame.begin`
+///     film.compute(frame, mut c)                           // before the opaque pass; `sky_draw` ends it, `sky_late` starts the late one
+///     film.end(mut app)                                    // after submitting, before `app.end`
+///
+/// `FILM` is a text file, one setting a line, or its text. In a browser the pictures stay on the page: `tools/film-web.mjs` takes them.
+/// `FILM_OUT` is the file every finished picture is written to, as raw RGBA:
+/// a named pipe read by a video encoder. Settings:
+///
+///     fps 30 · sub 8 · shutter 0.5     pictures averaged into a frame, and the share of the frame the shutter is open
+///     from 4 · seconds 5               the film starts after so many seconds of play and lasts so long
+///     cam T  EYE  TARGET  FOV [ROLL]   keys of the camera; time from the start of the film, metres, degrees
+///     orbit T  YAW PITCH AWAY  UP FOV  the same, around whatever the demo looks at
+///     shake METRES HERTZ · lens APERTURE FOCUS (0 focuses on the target)
+///     sky NAME · sun HEIGHT BEARING · clouds T0 · cloud X Y Z W H D SHAPE · set FIELD VALUE
+namespace film
+
+/// Averages screens in linear light, then writes them back as bytes with a little noise against banding.
+const DEVELOP: str = """
+struct U { w: u32, h: u32, row: u32, n: u32 }
+@group(0) @binding(0) var<uniform> u: U;
+@group(0) @binding(1) var<storage, read_write> raw: array<u32>;
+@group(0) @binding(2) var<storage, read_write> sum: array<f32>;
+fn lin(c: vec3f) -> vec3f { return select(pow((c + 0.055) / 1.055, vec3f(2.4)), c / 12.92, c <= vec3f(0.04045)); }
+fn dis(c: vec3f) -> vec3f { return select(1.055 * pow(c, vec3f(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3f(0.0031308)); }
+fn hash(p: vec2u) -> f32 { var h = p.x * 374761393u + p.y * 668265263u + u.n * 2246822519u; h = (h ^ (h >> 13u)) * 1274126177u; return f32(h ^ (h >> 16u)) / 4294967296.0; }
+@compute @workgroup_size(8, 8) fn expose(@builtin(global_invocation_id) g: vec3u) {
+  if (g.x >= u.w || g.y >= u.h) { return; }
+  let v = unpack4x8unorm(raw[g.y * u.row + g.x]); let c = lin(v.zyx); let i = (g.y * u.w + g.x) * 3u;
+  sum[i] += c.x; sum[i + 1u] += c.y; sum[i + 2u] += c.z;
+}
+@compute @workgroup_size(8, 8) fn develop(@builtin(global_invocation_id) g: vec3u) {
+  if (g.x >= u.w || g.y >= u.h) { return; }
+  let k = g.y * u.w + g.x; let i = k * 3u; let e = f32(max(u.n & 255u, 1u));
+  let c = dis(vec3f(sum[i], sum[i + 1u], sum[i + 2u]) / e) + (hash(g.xy) + hash(g.yx + 77u) - 1.0) * 0.6 / 255.0;
+  raw[k] = pack4x8unorm(vec4f(saturate(c), 1.0));
+  sum[i] = 0.0; sum[i + 1u] = 0.0; sum[i + 2u] = 0.0;
+}
+"""
+
+/// A key of the camera: seconds, then nine numbers.
+struct Key { at: f32, v: [f32; 9] }
+pub struct Film {
+    pub on: bool = false
+    /// Seconds since the film started; below 0 while the scene warms up.
+    pub t: f32 = 0.0
+    out: str = ""
+    fps: f64 = 30.0
+    sub: u32 = 8
+    shutter: f64 = 0.5
+    from: f64 = 1.0
+    seconds: f64 = 2.0
+    keys: Vec<Key> = []
+    around: bool = false
+    shake: f32 = 0.0
+    shake_hz: f32 = 0.5
+    aperture: f32 = 0.0
+    focus: f32 = 0.0
+    set: Vec<(str, f32)> = []
+    weather: str = ""
+    sun: f32 = 20.0
+    bearing: f32 = 200.0
+    clouds: f64 = 0.0
+    placed: Vec<sky.PlacedCloud> = []
+    /// None or one.
+    dome: Vec<sky.Sky> = []
+    warm: u32 = 0
+    frame: u32 = 0
+    k: u32 = 0
+    now: f64 = 0.0
+    uni: rhi.Buffer = rhi.Buffer {}
+    raw: rhi.Buffer = rhi.Buffer {}
+    sum: rhi.Buffer = rhi.Buffer {}
+    expose: rhi.Pipeline = rhi.Pipeline {}
+    develop: rhi.Pipeline = rhi.Pipeline {}
+    group: rhi.Group = rhi.Group {}
+}
+
+fn num(s: str) -> f32 { (std.num.parse_f64(s) ?? 0.0).to_f32() }
+fn nine(f: [str], from: u64) -> [f32; 9] {
+    let v: [f32; 9] = [0.0; 9]
+    for i in 0..9u64 { if from + i < f.len() { v[i] = num(f[from + i]) } }
+    v
+}
+fn Film.read(mut s: Film, text: str) needs { rhi.Plat } {
+    for line in text.lines() {
+        let f = [p.clone() for p in line.trim().split(" ") if !p.is_empty()]
+        if f.len() < 2 || f[0].starts_with("#") { continue }
+        let v = nine(f, 1)
+        match f[0] {
+            "fps" => { s.fps = v[0].to_f64() }
+            "sub" => { s.sub = std.num.max(v[0].to_u32(), 1u32) }
+            "shutter" => { s.shutter = v[0].to_f64() }
+            "from" => { s.from = v[0].to_f64() }
+            "seconds" => { s.seconds = v[0].to_f64() }
+            "cam" => { s.keys.push(Key { at: v[0], v: nine(f, 2) }) }
+            "orbit" => {
+                s.around = true
+                s.keys.push(Key { at: v[0], v: nine(f, 2) })
+            }
+            "shake" => {
+                s.shake = v[0]
+                s.shake_hz = v[1]
+            }
+            "lens" => {
+                s.aperture = v[0]
+                s.focus = v[1]
+            }
+            "sky" => { s.weather = f[1].clone() }
+            "sun" => {
+                s.sun = v[0]
+                s.bearing = v[1]
+            }
+            "clouds" => { s.clouds = v[0].to_f64() }
+            "cloud" => {
+                let shape: sky.Shape = match f[f.len() - 1] { "anvil" => .Anvil, "cumulus" => .Cumulus, "bank" => .Bank, _ => .Tower }
+                s.placed.push(sky.PlacedCloud { pos: math.Vec3.new(v[0], v[1], v[2]), size: math.Vec3.new(v[3], v[4], v[5]), shape, turn: v[0] * 0.001 })
+            }
+            "set" => { s.set.push((f[1].clone(), v[1])) }
+            _ => { app.log("film: unknown setting ${f[0]}") }
+        }
+    }
+}
+/// Reads the shot file named by `FILM`. While filming, the demo sees itself as running in a window.
+pub fn Film.open(mut a: app.App, mut f: gfx.Frame) -> Film needs { rhi.Host, rhi.Plat } {
+    let s = Film.plain(mut a)
+    if s.on && s.weather != "" { s.dome.push(sky.Sky.new(mut f, sky.SkyDesc {})) }
+    s
+}
+/// For demos without a `gfx.Frame`: no camera, no sky.
+pub fn Film.plain(mut a: app.App) -> Film needs { rhi.Host, rhi.Plat } {
+    let s = Film {}
+    let .Some(path) = app.env("FILM") else { return s }
+    if path.contains("\n") { s.read(path) } else {
+        let .Some(bytes) = app.load_now(path) else {
+            app.log("film: cannot read $path")
+            a.quit = true
+            return s
+        }
+        s.read(std.text.from_utf8(bytes) ?? "")
+    }
+    s.on = true
+    s.out = app.env("FILM_OUT") ?? ""
+    if app.env("FILM_SUB") is .Some(n) { s.sub = std.num.max(num(n).to_u32(), 1u32) }
+    s.warm = (s.from * 60.0).to_u32()
+    a.headless = false
+    s
+}
+pub fn Film.begin(mut s: Film, mut a: app.App) {
+    if !s.on { return }
+    let was = s.now
+    if s.warm > 0 { s.now += 1.0 / 60.0 } else {
+        // The step over the closed shutter comes first, so the ticks of a 60 Hz game fall outside the exposure.
+        s.now = s.from + 1.0 / 60.0 + (s.frame.to_f64() + s.k.to_f64() / s.sub.to_f64() * s.shutter) / s.fps
+        if s.k == 0 { s.now += 0.00001 }
+    }
+    a.dt = (s.now - was).to_f32()
+    a.time = s.now
+    s.t = (s.now - s.from - 1.0 / 60.0).to_f32()
+}
+/// Through the keys on a smooth curve that is already moving at the first and still moving at the last.
+fn Film.sample(s: Film, i: u64) -> f32 {
+    let n = s.keys.len()
+    if n == 1 { return s.keys[0].v[i] }
+    let k: u64 = 0
+    while k + 2 < n && s.t >= s.keys[k + 1].at { k += 1 }
+    let (a, b) = (s.keys[k], s.keys[k + 1])
+    let gap = std.f32.max(b.at - a.at, 0.001)
+    let line = (b.v[i] - a.v[i]) / gap
+    let into = if k > 0 { (b.v[i] - s.keys[k - 1].v[i]) / (b.at - s.keys[k - 1].at) } else { line }
+    let out = if k + 2 < n { (s.keys[k + 2].v[i] - a.v[i]) / (s.keys[k + 2].at - a.at) } else { line }
+    if k > 0 && k + 2 >= n { out = 1.5 * line - 0.5 * into }
+    if k == 0 && n > 2 { into = 1.5 * line - 0.5 * out }
+    let u = (s.t - a.at) / gap
+    if u <= 0.0 { return a.v[i] + into * u * gap }
+    if u >= 1.0 { return b.v[i] + out * (u - 1.0) * gap }
+    let (u2, u3) = (u * u, u * u * u)
+    (2.0 * u3 - 3.0 * u2 + 1.0) * a.v[i] + (u3 - 2.0 * u2 + u) * gap * into + (3.0 * u2 - 2.0 * u3) * b.v[i] + (u3 - u2) * gap * out
+}
+fn wave(t: f32, k: f32) -> f32 { (t * 6.2831853 + k).sin() * 0.5 + (t * 6.2831853 * 1.73 + k * 2.1).sin() * 0.3 + (t * 6.2831853 * 2.91 + k * 3.7).sin() * 0.2 }
+/// The camera and light of this frame. Also sets the lens and the look in `f.post`.
+pub fn Film.view(mut s: Film, mut f: gfx.Frame, a: app.App, cam: gfx.Camera, env: gfx.Environment) -> (gfx.Camera, gfx.Environment) needs { rhi.Host } {
+    let c = s.camera(mut f, a, cam)
+    (c, s.light(mut f, a, c.eye, env))
+}
+/// The camera alone, for demos that need it before their light.
+pub fn Film.camera(s: Film, mut f: gfx.Frame, a: app.App, cam: gfx.Camera) -> gfx.Camera {
+    if !s.on { return cam }
+    let c = cam
+    if s.keys.len() > 0 {
+        let v: [f32; 9] = [0.0; 9]
+        for i in 0..9u64 { v[i] = s.sample(i) }
+        let d: f32 = 0.017453293
+        if s.around {
+            let (y, p) = (v[0] * d, v[1] * d)
+            c.target = cam.target.add(math.Vec3.new(0.0, v[3], 0.0))
+            c.eye = c.target.add(math.Vec3.new(y.sin() * p.cos(), p.sin(), y.cos() * p.cos()).scale(v[2]))
+            c.fov = v[4] * d
+        } else {
+            c.eye = math.Vec3.new(v[0], v[1], v[2])
+            c.target = math.Vec3.new(v[3], v[4], v[5])
+            c.fov = v[6] * d
+            let ahead = c.target.sub(c.eye).normalize_or_zero()
+            let right = ahead.cross(math.Vec3.Y).normalize_or_zero()
+            c.up = right.cross(ahead).scale((v[7] * d).cos()).add(right.scale((v[7] * d).sin()))
+        }
+    }
+    let ahead = c.target.sub(c.eye)
+    let away = std.f32.max(ahead.length(), 0.01)
+    let right = ahead.cross(c.up).normalize_or_zero()
+    let up = right.cross(ahead).normalize_or_zero()
+    for x in s.set { if x.0 == "near" { c.near = x.1 } }
+    if s.shake > 0.0 {
+        let t = s.t * s.shake_hz
+        let by = right.scale(wave(t, 0.0) * s.shake).add(up.scale(wave(t, 5.0) * s.shake))
+        c.eye = c.eye.add(by)
+        c.target = c.target.add(by).add(right.scale(wave(t, 9.0) * s.shake * 0.35)).add(up.scale(wave(t, 13.0) * s.shake * 0.35))
+    }
+    // Each subframe looks a fraction of a pixel aside, which smooths edges and shader detail.
+    if s.sub > 1 && s.warm == 0 {
+        let i = s.k.to_f32() + 0.5
+        let px = 2.0 * (c.fov * 0.5).tan() * away / a.h.to_f32()
+        c.target = c.target.add(right.scale((std.f32.fract(i * 0.7548777) - 0.5) * px)).add(up.scale((std.f32.fract(i * 0.5698403) - 0.5) * px))
+    }
+    if s.aperture > 0.0 {
+        f.post.aperture = s.aperture
+        f.post.focus = if s.focus > 0.0 { s.focus } else { away }
+    }
+    c
+}
+/// The light alone; `eye` is where the camera stands.
+pub fn Film.light(mut s: Film, mut f: gfx.Frame, a: app.App, eye: math.Vec3, env: gfx.Environment) -> gfx.Environment needs { rhi.Host } {
+    if !s.on { return env }
+    let e = env
+    if s.dome.len() > 0 {
+        let w = match s.weather { "clear" => sky.Weather.CLEAR, "overcast" => sky.Weather.OVERCAST, "storm" => sky.Weather.STORM, "golden" => sky.Weather.GOLDEN_HOUR, "night" => sky.Weather.NIGHT, "mist" => sky.Weather.MIST, "sea" => sky.Weather.SEA_OF_CLOUDS, _ => sky.Weather.FAIR }
+        for x in s.set { match x.0 {
+            "haze" => { w.haze = x.1 }
+            "cover" => { w.low.cover = x.1 }
+            "cloud_base" => { w.low.base = x.1 }
+            "cloud_height" => { w.low.height = x.1 }
+            "cirrus" => { w.high.cover = x.1 }
+            "fog" => { w.fog = x.1 }
+            "fog_falloff" => { w.fog_falloff = x.1 }
+            "lightning" => { w.lightning = x.1 }
+            _ => {}
+        } }
+        s.dome[0].placed = s.placed.clone()
+        let got = s.dome[0].prepare(a.w, a.h, sky.View { time: a.time + s.clouds, eye, heavens: sky.Heavens.angles(s.sun, s.bearing), weather: w })
+        e = gfx.Environment { shadow_distance: env.shadow_distance, wind: env.wind, gust: env.gust, wetness: env.wetness, exposure: got.exposure * env.exposure, ..got }
+    }
+    s.look(mut f, e)
+}
+/// The `set` lines alone, for demos that make their light after the camera.
+pub fn Film.look(s: Film, mut f: gfx.Frame, env: gfx.Environment) -> gfx.Environment {
+    let e = env
+    if !s.on { return e }
+    for x in s.set { match x.0 {
+        "exposure" => { e.exposure = x.1 }
+        "shadow_distance" => { e.shadow_distance = x.1 }
+        "wetness" => { e.wetness = x.1 }
+        "sun_width" => { e.sun_width = x.1 }
+        "auto" => { f.post.auto_exposure = x.1 }
+        "min_ev" => { f.post.min_ev = x.1 }
+        "max_ev" => { f.post.max_ev = x.1 }
+        "highlights" => { f.post.highlights = x.1 }
+        "shadows" => { f.post.shadows = x.1 }
+        "bloom" => { f.post.bloom = x.1 }
+        "contrast" => { f.post.contrast = x.1 }
+        "saturation" => { f.post.saturation = x.1 }
+        "temperature" => { f.post.temperature = x.1 }
+        "tint" => { f.post.tint = x.1 }
+        "vignette" => { f.post.vignette = x.1 }
+        "sharpen" => { f.post.sharpen = x.1 }
+        _ => {}
+    } }
+    e
+}
+/// Clouds and air, after `Frame.begin` and before the opaque pass.
+pub fn Film.compute(mut s: Film, f: gfx.Frame, mut c: rhi.Cmd) { if s.dome.len() > 0 { s.dome[0].compute(f, mut c) } }
+/// The sky itself, last in the opaque pass.
+pub fn Film.sky_draw(s: Film, mut c: rhi.Cmd) { if s.dome.len() > 0 { s.dome[0].draw(mut c) } }
+/// The air in front of things, first in the late pass.
+pub fn Film.sky_late(s: Film, mut c: rhi.Cmd) { if s.dome.len() > 0 { s.dome[0].draw_late(mut c) } }
+/// Takes the finished screen. Closes the app after the last frame.
+pub fn Film.end(mut s: Film, mut a: app.App) needs { rhi.Host, rhi.Plat } {
+    if !s.on { return }
+    if s.warm > 0 {
+        s.warm -= 1
+        return
+    }
+    if std.os.target() is .Wasm {
+        s.k = (s.k + 1) % s.sub
+        if s.k == 0 { s.frame += 1 }
+        return
+    }
+    let (w, h) = (a.w, a.h)
+    let row = (w * 4 + 255) / 256 * 256
+    let bytes = (w * h * 4).to_u64()
+    if s.uni.id == 0 {
+        let storage = rhi.BUF_STORAGE | rhi.BUF_COPY_DST | rhi.BUF_COPY_SRC
+        s.uni = rhi.buffer(16, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+        s.raw = rhi.buffer((row * h).to_u64(), storage)
+        s.sum = rhi.buffer(bytes * 3, storage)
+        let l = rhi.layout([rhi.Slot.uniform(0, rhi.COMPUTE), rhi.Slot.storage(1, rhi.COMPUTE), rhi.Slot.storage(2, rhi.COMPUTE)])
+        let sh = rhi.shader(DEVELOP)
+        s.expose = rhi.compute(sh, "expose", [l])
+        s.develop = rhi.compute(sh, "develop", [l])
+        s.group = rhi.group(l, [rhi.Bind.buffer(0, s.uni), rhi.Bind.buffer(1, s.raw), rhi.Bind.buffer(2, s.sum)])
+    }
+    rhi.write_u32(s.uni, 0, [w, h, row / 4, s.sub + s.frame * 256])
+    let last = s.k + 1 >= s.sub
+    let c = rhi.Cmd.new()
+    c.copy_to_buffer(rhi.SCREEN, rhi.Region { w, h }, s.raw, 0, row)
+    c.compute(0)
+    c.group(0, s.group)
+    c.pipeline(s.expose)
+    c.dispatch((w + 7) / 8, (h + 7) / 8, 1)
+    if last {
+        c.pipeline(s.develop)
+        c.dispatch((w + 7) / 8, (h + 7) / 8, 1)
+    }
+    c.end()
+    let _ = c.submit()
+    s.k += 1
+    if !last { return }
+    s.k = 0
+    s.frame += 1
+    let px = rhi.read_now(s.raw, 0, bytes)
+    if s.out != "" { if rhi.Plat.file_write(s.out, px) != 0 { app.log("film: cannot write ${s.out}") } }
+    if s.frame.to_f64() >= s.seconds * s.fps - 0.001 { a.quit = true }
+}
