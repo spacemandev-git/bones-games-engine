@@ -19,7 +19,7 @@ typedef struct { WGPURenderPipeline r; WGPUComputePipeline c; } PipeRec;
 typedef struct { WGPUBuffer b; uint64_t size; int done; } Read;
 static WGPUInstance I; static WGPUAdapter A; static WGPUDevice D; static WGPUQueue Q; static WGPUSurface S;
 static WGPUTextureFormat SF; static uint32_t W, H; static char err[4096]; static uint32_t errn, errcount;
-static Read reads[256]; static WGPUQuerySet qs; static WGPUBuffer qres, qmap; static int qstate, has_ts; static uint64_t qused, qpend; static float ms[32];
+static Read reads[256]; static WGPUQuerySet qs; static WGPUBuffer qres, qmap; static int qstate, has_ts; static uint64_t qused, qpend; static float ms[33];
 static WGPULimits lim;
 
 static uint32_t put(int k, void *v) { Tab *t = &T[k]; if (!v) return 0; if (t->nf) { uint32_t i = t->fr[--t->nf]; t->p[i] = v; return i | (uint32_t)t->g[i] << SLOT_BITS; }
@@ -183,7 +183,9 @@ void bones_gpu_destroy(uint32_t k, uint32_t id) { if (!D || k < 1 || k > 8 || (k
     case PIPE: { PipeRec *r = p; if (r->r) wgpuRenderPipelineRelease(r->r); if (r->c) wgpuComputePipelineRelease(r->c); free(r); break; } }
   if (k == SHAD) message(id, NULL); Tab *t = &T[k]; id &= SLOTS - 1; t->p[id] = NULL; t->g[id] = (t->g[id] + 1) & 0x7ff; if (t->nf >= t->cf) { t->cf = t->cf ? t->cf * 2 : 64; t->fr = realloc(t->fr, t->cf * 4); } t->fr[t->nf++] = id; }
 
-static void on_q(WGPUMapAsyncStatus s, WGPUStringView m, void *u, void *v) { if (s == WGPUMapAsyncStatus_Success && !lost) { const uint64_t *t = wgpuBufferGetConstMappedRange(qmap, 0, 32 * 256); for (int i = 0; i < 32; i++) if (qpend >> i & 1 && t[i * 32 + 1] >= t[i * 32]) ms[i] = (float)((double)(t[i * 32 + 1] - t[i * 32]) * wgpuQueueGetTimestampPeriod(Q) / 1e6); wgpuBufferUnmap(qmap); } qstate = 0; }
+// Nanoseconds in which any of these passes ran: they overlap on tile renderers and count once.
+static uint64_t busy(const uint64_t *t, uint64_t used) { uint64_t sum = 0, at = 0; for (;;) { uint64_t from = UINT64_MAX, to = 0; for (int i = 0; i < 32; i++) if (used >> i & 1 && t[i * 32 + 1] > at && t[i * 32 + 1] >= t[i * 32]) { uint64_t b = t[i * 32] > at ? t[i * 32] : at; if (b < from || (b == from && t[i * 32 + 1] > to)) { from = b; to = t[i * 32 + 1]; } } if (from == UINT64_MAX) return sum; sum += to - from; at = to; } }
+static void on_q(WGPUMapAsyncStatus s, WGPUStringView m, void *u, void *v) { if (s == WGPUMapAsyncStatus_Success && !lost) { const uint64_t *t = wgpuBufferGetConstMappedRange(qmap, 0, 32 * 256); for (int i = 0; i < 32; i++) if (qpend >> i & 1 && t[i * 32 + 1] >= t[i * 32]) ms[i] = (float)((double)(t[i * 32 + 1] - t[i * 32]) * wgpuQueueGetTimestampPeriod(Q) / 1e6); ms[32] = (float)((double)busy(t, qpend) * wgpuQueueGetTimestampPeriod(Q) / 1e6); wgpuBufferUnmap(qmap); } qstate = 0; }
 // Timers of every submit since the last present are read together. Only slots that were written are resolved: Vulkan waits for
 // the others for ever. Resolve offsets must be 256-aligned, so each slot has 256 bytes.
 static void read_timers(void) { if (!qused || qstate) return; WGPUCommandEncoder e = wgpuDeviceCreateCommandEncoder(D, NULL); for (uint32_t i = 0; i < 32; i++) if (qused >> i & 1) wgpuCommandEncoderResolveQuerySet(e, qs, i * 2, 2, qres, i * 256); wgpuCommandEncoderCopyBufferToBuffer(e, qres, 0, qmap, 0, 32 * 256);
@@ -223,7 +225,7 @@ int32_t bones_gpu_submit(const uint32_t *c, size_t n) { if (!D || lost) return -
   if (errcount != e0) { wgpuCommandBufferRelease(b); qused = used; return -1; } // sending it would end the program
   wgpuQueueSubmit(Q, 1, &b); wgpuCommandBufferRelease(b); return errcount == e0 ? 0 : -1;
 bad: qused = used; bones_fail("submit: command %u at word %zu of %zu is cut short, out of place or names something that is gone", op, at, n); if (R) { wgpuRenderPassEncoderEnd(R); wgpuRenderPassEncoderRelease(R); } if (C) { wgpuComputePassEncoderEnd(C); wgpuComputePassEncoderRelease(C); } wgpuCommandEncoderRelease(E); return -1; }
-uint32_t bones_gpu_timings(float *o, size_t n) { if (D && !lost && !presents) { read_timers(); wgpuDevicePoll(D, 0, NULL); } for (size_t i = 0; i < n && i < 32; i++) o[i] = ms[i]; return has_ts; }
+uint32_t bones_gpu_timings(float *o, size_t n) { if (D && !lost && !presents) { read_timers(); wgpuDevicePoll(D, 0, NULL); } for (size_t i = 0; i < n && i < 33; i++) o[i] = ms[i]; return has_ts; }
 
 static void on_read(WGPUMapAsyncStatus s, WGPUStringView m, void *u, void *v) { ((Read *)u)->done = s == WGPUMapAsyncStatus_Success ? 1 : -1; }
 uint32_t bones_gpu_read(uint32_t buf, uint32_t off, uint32_t size) { WGPUBuffer s = get(BUF, buf); if (!s) return 0; int i = 1; while (i < 256 && reads[i].b) i++; if (i == 256) { bones_fail("read: 255 reads in flight"); return 0; }
