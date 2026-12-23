@@ -1,11 +1,11 @@
 // `bones COMMAND …`: turns words into arguments of an operation and prints the answer. Exit codes: 0 fine, 1 no or a finding, 2 wrong usage.
 import { OPS, checked } from './ops.mjs'
-import { Session, Refusal, rel } from './core.mjs'
+import { VERSION, Session, Refusal, rel } from './core.mjs'
 
 const usage = (k, o) => `bones ${k}${Object.entries(o.args).filter(([, s]) => s.pos !== undefined).sort((a, b) => a[1].pos - b[1].pos).map(([n, s]) => s.required ? ` ${n.toUpperCase()}` : ` [${n.toUpperCase()}]`).join('')}${Object.entries(o.args).filter(([, s]) => s.pos === undefined).map(([n, s]) => ` [--${n}${s.type === 'boolean' ? '' : s.type === 'object' ? ' KEY=VALUE' : ' …'}]`).join('')}`
 function help(name) {
   if (name && Object.hasOwn(OPS, name)) return `${usage(name, OPS[name])}\n${OPS[name].about}\n` + Object.entries(OPS[name].args).map(([n, s]) => `  ${n}: ${s.about.split('\n').join('\n    ')}${s.choices ? ` (${s.choices.join(', ')})` : ''}`).join('\n')
-  return `bones COMMAND: build, see, play and test games. "bones help COMMAND" explains one; "bones mcp" serves the same over MCP.\n` + Object.entries(OPS).map(([k, o]) => `  ${k.padEnd(11)}${o.about.split(/(?<=\.) |: /)[0]}`).join('\n')
+  return `bones COMMAND: build, see, play and test games. "bones help COMMAND" explains one; "bones mcp" serves the same over MCP; "bones version" tells the version.\n` + Object.entries(OPS).map(([k, o]) => `  ${k.padEnd(11)}${o.about.split(/(?<=\.) |: /)[0]}`).join('\n')
 }
 function parse(name, words) {
   const op = OPS[name], pos = Object.entries(op.args).filter(([, s]) => s.pos !== undefined).sort((a, b) => a[1].pos - b[1].pos), out = {}; let p = 0
@@ -24,6 +24,7 @@ function parse(name, words) {
 export async function main(words) {
   const [name, ...rest] = words
   if (!name || name === 'help' || name === '--help' || name === '-h') { console.log(help(rest[0])); return 0 }
+  if (name === 'version' || name === '--version') { console.log(VERSION); return 0 }
   if (name === 'mcp') { const { serve } = await import('./mcp.mjs'); return serve(process.stdin, process.stdout) }
   if (!Object.hasOwn(OPS, name)) { console.error(`there is no command "${name}"\nDo: pick one of ${Object.keys(OPS).join(', ')}, mcp`); return 2 }
   if (rest.includes('--help')) { console.log(help(name)); return 0 }
