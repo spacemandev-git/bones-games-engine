@@ -54,6 +54,23 @@ On a plain M4 with yardstick passes in the same program, lighting a full screen 
 
 These older figures are from a loaded M4. Extra load: 300,000 placed instances cost 0.3 + 1.7 ms in the shadow passes. 100,000 instances pushed every frame cost 5.4 ms of CPU in all and 3.4 + 3.7 ms in the shadow passes. 4000 lights in one courtyard take 1.3 ms to sort and 32 ms (loaded) to shade. CPU without extras: about 1 ms a frame.
 
+## Labels and motion
+
+For any frame the renderer can tell what every pixel shows: distance, thing, class, normal, and where that spot was in the frame before.
+
+```blood
+g.frame.labels(gfx.Layers.ALL, 256, 256, g.tick)   // before begin
+// begin … finish, submit as always
+while g.frame.take_labels(false) is .Some(shot) { save(shot) }
+```
+
+- Shots come back some frames later, in order, none lost. `Frame.label_things` names the numbers. `Batch.name(model, "wolf", "animal")` gives a model name and class, `Batch.thing(key)` before a push says which thing it is: do so for things made of parts, else every part is a thing.
+- Numbers: 0 sky, 1 nobody said, 2 ground, 3 water, 4 plants, 256 and up single things. Labels are exact or say that they are not: `marks` has bit 1 where something see-through lies in front of the labelled surface, bit 2 where a surface has no labels.
+- `flow` leads to the same spot in the last labelled frame. Its third number is 1 if the spot was visible there. Water counts as never seen.
+- While labels are asked for, render scale is 1 and motion blur, depth of field, lens faults and grain are off.
+- `Frame.motion = true` gives motion alone at the size of the scene, see `Frame.was_map` and `Frame.before`.
+- A pipeline of your own joins in with `gfx.twin(mut c, pipeline) { … }` right after `c.pipeline(pipeline)`; `terrain/stones.blood` is a short example. Without it its surface is "nobody said".
+
 ## Limits
 
 - A cell holds 128 lights. With more, all shadowed lamps and an even choice of the others are kept and brightened; neighbours keep the same ones, so no tiles show, but single lamps lose exactness.
