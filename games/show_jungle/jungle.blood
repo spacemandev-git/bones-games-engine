@@ -50,7 +50,7 @@ pub struct Game {
     load_group: rhi.Group
     step: u32 = 0
     ready: bool = false
-    started: u64
+    started: f64
     land: geo.Heights
     wall: Wall
     rocks: Vec<math.Vec4> = []
@@ -94,6 +94,9 @@ pub struct Game {
     // Pictures for looking at one's own work.
     views: Vec<(math.Vec3, math.Vec3)> = []
     view_at: u64 = 0
+    /// MOMENTS: seconds of play to picture from the game's own camera.
+    moments: Vec<f32> = []
+    moment_at: u64 = 0
     settle: u32 = 0
     best: Vec<f32>
     cpu: u64 = 0
@@ -137,8 +140,9 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
         let f = [(std.num.parse_f64(p.trim()) ?? 0.0).to_f32() for p in part.split(",")]
         if f.len() == 6 { views.push((v3(f[0], f[1], f[2]), v3(f[3], f[4], f[5]))) }
     } }
+    let moments: Vec<f32> = if app.env("MOMENTS") is .Some(t) { [(std.num.parse_f64(p.trim()) ?? 0.0).to_f32() for p in t.split(",")] } else { [] }
     Game {
-        app: a, stone: Stone.new(f), wet: Wet.new(f), batch: gfx.Batch.new(f), baker: mat.Baker.new(), frame: f, land, wall: Wall.new(), views, started: std.perf.now_ns()
+        app: a, moments, stone: Stone.new(f), wet: Wet.new(f), batch: gfx.Batch.new(f), baker: mat.Baker.new(), frame: f, land, wall: Wall.new(), views, started: rhi.Plat.now_ms()
         garden: Garden { scatter: foliage.Scatter.new(foliage.Planting { kinds, rules: [] }, tiny) }
         loading: rhi.pipeline(rhi.PipelineDesc { vs: sh, fs: sh, layouts: [layout], targets: [rhi.Target { format: rhi.Format.BGRA8 }] }), load_uni, load_group: rhi.group(layout, [rhi.Bind.buffer(0, load_uni)])
         env: gfx.Environment { sun_dir: v3(0.42, 0.70, 0.60), sun_color: v3(17.0, 13.6, 9.2), zenith: v3(0.17, 0.33, 0.62), horizon: v3(0.72, 0.84, 0.82), ground: v3(0.06, 0.075, 0.035), fog_density: 0.0030, fog_falloff: 0.030, fog_base: 0.0, wind: v3(1.6, 0.0, 0.9), gust: 0.5, exposure: 1.0, shadow_distance: 130.0, wetness: 0.0, sun_width: 1.0 }
@@ -200,7 +204,7 @@ fn Game.build(mut g: Game) needs { rhi.Host, rhi.Plat } {
     } else if k < S_FOREST {
         let v: Vec<foliage.Plant> = []
         std.mem.swap(mut v, mut g.grown)
-        g.forest.push(foliage.Forest.of_plants(g.frame, move v, foliage.ForestDesc { detail: 0.62, spare: 64 }))
+        g.forest.push(foliage.Forest.of_plants(g.frame, move v, foliage.ForestDesc { detail: 0.78, spare: 64 }))
     } else if k < S_HERO {
         let h = Hero.new(mut g.batch) catch { cast.Bad { why } => {
             app.log(why)
@@ -215,7 +219,7 @@ fn Game.build(mut g: Game) needs { rhi.Host, rhi.Plat } {
     } else if k < S_PLACE {
         g.forest[0].place(mut g.garden.scatter)
         g.ready = true
-        app.log("built in ${(std.perf.now_ns() - g.started) / 1000000} ms: ${g.garden.scatter.plants.len()} plants, ${g.stone.triangles} triangles of rock")
+        app.log("built in ${(rhi.Plat.now_ms() - g.started).to_u32()} ms: ${g.garden.scatter.plants.len()} plants, ${g.stone.triangles} triangles of rock")
         if app.env("START") is .Some(t) {
             let q = [(std.num.parse_f64(p.trim()) ?? 0.0).to_f32() for p in t.split(",")]
             if q.len() >= 3 {
@@ -574,11 +578,20 @@ fn Game.listen(mut g: Game, dt: f32) needs { rhi.Plat } {
     g.mix.pump(dt)
 }
 
+fn Game.advance(mut g: Game, dt: f32) needs { rhi.Plat } {
+    g.play(dt)
+    g.awake(dt)
+    g.time += dt
+    g.fauna[0].tick(g.land, g.hero[0].actor.walker.at, dt)
+    g.wet.tick(dt, g.app.time.to_f32())
+}
 pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     if !g.app.begin() { return }
     let t0 = std.perf.now_ns()
     if !g.ready {
-        while !g.ready && !g.app.quit && std.perf.now_ns() - t0 < 14000000 { g.build() }
+        // The browser's clock, since `std.perf` may stand still there.
+        let from = rhi.Plat.now_ms()
+        while !g.ready && !g.app.quit && rhi.Plat.now_ms() - from < 14.0 { g.build() }
         rhi.write_f32(g.load_uni, 0, [g.step.to_f32() / S_PLACE.to_f32(), g.app.time.to_f32(), g.app.w.to_f32() / g.app.h.to_f32(), 0.0])
         let c = rhi.Cmd.new()
         c.render([rhi.Color { view: rhi.SCREEN_VIEW, clear: .Some((0.0f32, 0.0f32, 0.0f32, 1.0f32)) }], .None, 0)
@@ -595,13 +608,9 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
         if g.ready { g.view_at = 0 }
         return
     }
-    let dt = g.app.dt
-    g.play(dt)
-    g.awake(dt)
-    g.time += dt
-    let now = g.app.time.to_f32()
-    g.fauna[0].tick(g.land, g.hero[0].actor.walker.at, dt)
-    g.wet.tick(dt, now)
+    // Asked for pictures of later moments, it plays there without drawing.
+    while g.moment_at < g.moments.len() && g.time < g.moments[g.moment_at] - 1.2 { g.advance(1.0 / 60.0) }
+    g.advance(g.app.dt)
     let (eye, look) = if g.views.len() > 0 { g.views[g.view_at] } else { (g.eye, g.look) }
     g.frame.post.scale = [0.6f32, 0.8, 1.0][g.quality.to_u64()]
     let env = g.env
@@ -657,7 +666,7 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     g.frame.finish(mut c)
     let _ = c.submit()
     g.cpu = std.perf.now_ns() - t0
-    g.listen(dt)
+    g.listen(g.app.dt)
     g.shoot()
     g.app.end()
     for k in 0..32u32 { if rhi.timing(k) > 0.0 { g.best[k.to_u64()] = std.f32.min(g.best[k.to_u64()], rhi.timing(k)) } }
@@ -676,6 +685,15 @@ fn Game.lights(g: Game) -> Vec<gfx.Light> {
 }
 /// With VIEWS set: settles, writes one picture for each view, then ends.
 fn Game.shoot(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    if g.moment_at < g.moments.len() && g.time >= g.moments[g.moment_at] {
+        let at = g.hero[0].actor.walker.at
+        app.log("moment ${g.moments[g.moment_at]}: at ${at.x} ${at.y} ${at.z} goal ${g.goal} open ${g.open}")
+        let out = app.env("OUT") ?? "build/view"
+        app.screenshot("${out}${g.moment_at}.png", g.app.w, g.app.h)
+        g.moment_at += 1
+        if g.moment_at >= g.moments.len() { g.app.quit = true }
+        return
+    }
     if g.views.len() == 0 { return }
     g.settle += 1
     if g.settle < 50 { return }
