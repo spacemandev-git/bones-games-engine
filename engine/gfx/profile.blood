@@ -1,0 +1,133 @@
+namespace gfx
+
+/// How a lamp spreads its light: strength 0..1 for 64 angles from straight ahead (`Light.dir`) to straight back, and 32 round it, starting at
+/// its right side and turning towards `Light.up`. Give it to `Frame.add_profile`.
+pub struct Profile {
+    pub gain: Vec<f32>
+    /// Strength of the brightest direction, in candela, when a file said so.
+    pub candela: f32 = 0.0
+}
+const PROFILE_W: u64 = 64
+const PROFILE_H: u64 = 32
+
+/// Reads a lamp maker's file of the IES LM-63 format (1986 to 2019, photometry of type C, the usual one).
+/// `Light.color` is then the strength of the brightest direction: `Units.candela(p.candela)`.
+pub fn Profile.from_ies(text: str) -> Profile fails { std.Malformed } {
+    // Keywords and names come first; the numbers begin after the line that says TILT.
+    let at = text.find("TILT=") catch { std.NotFound => fail std.Malformed { at: 0 } }
+    let end = text.find_from("\n", at) catch { std.NotFound => fail std.Malformed { at } }
+    let none = text[at + 5..end].trim() == "NONE"
+    let rest = text[end + 1..text.len()].clone().replace(",", " ").replace("\r", " ").replace("\n", " ").replace("\t", " ")
+    let v: Vec<f32> = []
+    for w in rest.split(" ") {
+        if w == "" { continue }
+        if v.len() > 80000 { fail std.Malformed { at: end } }
+        let x = std.num.parse_f64(w)?.to_f32()
+        if !(x.abs() < 1e12) { fail std.Malformed { at: end } }
+        v.push(x)
+    }
+    let k: u64 = 0
+    if !none {
+        // Lamps that change with their tilt have a table here: a number, how many pairs, the pairs. It is passed over.
+        if v.len() < 2 || !(v[1] >= 0.0) || v[1] > 1000.0 { fail std.Malformed { at: end } }
+        k = 2 + v[1].to_u64() * 2
+    }
+    if v.len() < k + 13 { fail std.Malformed { at: end } }
+    let (factor, tall, round, kind) = (v[k + 2] * v[k + 10], v[k + 3], v[k + 4], v[k + 5])
+    if !(tall >= 2.0) || !(round >= 1.0) || tall > 1000.0 || round > 1000.0 || kind != 1.0 { fail std.Malformed { at: end } }
+    let (n, m) = (tall.to_u64(), round.to_u64())
+    let (a, b, c) = (k + 13, k + 13 + n, k + 13 + n + m)
+    if v.len() < c + n * m { fail std.Malformed { at: end } }
+    for i in 1..n { if v[a + i] <= v[a + i - 1] { fail std.Malformed { at: end } } }
+    for i in 1..m { if v[b + i] <= v[b + i - 1] { fail std.Malformed { at: end } } }
+    let last = v[b + m - 1]
+    let peak: f32 = 0.0
+    for i in 0..n * m { peak = std.f32.max(peak, v[c + i]) }
+    if peak <= 0.0 { fail std.Malformed { at: end } }
+    let gain: Vec<f32> = Vec.with_capacity(PROFILE_W * PROFILE_H)
+    for y in 0..PROFILE_H {
+        // Files leave out what is mirrored: one quarter, one half, or everything but one angle.
+        let turn = y.to_f32() * 360.0 / PROFILE_H.to_f32()
+        if last <= 0.0 { turn = 0.0 } else if last <= 90.0 {
+            turn = if turn > 180.0 { 360.0 - turn } else { turn }
+            turn = if turn > 90.0 { 180.0 - turn } else { turn }
+        } else if last <= 180.0 { turn = if turn > 180.0 { 360.0 - turn } else { turn } }
+        let (h, hf) = between(v, b, m, turn)
+        for x in 0..PROFILE_W {
+            let down = x.to_f32() * 180.0 / (PROFILE_W - 1).to_f32()
+            if down < v[a] - 0.01 || down > v[a + n - 1] + 0.01 {
+                gain.push(0.0)
+                continue
+            }
+            let (w, wf) = between(v, a, n, down)
+            let near = v[c + h * n + w] * (1.0 - wf) + v[c + h * n + std.num.min(w + 1, n - 1)] * wf
+            let h2 = std.num.min(h + 1, m - 1)
+            let far = v[c + h2 * n + w] * (1.0 - wf) + v[c + h2 * n + std.num.min(w + 1, n - 1)] * wf
+            gain.push(std.f32.max(near + (far - near) * hf, 0.0) / peak)
+        }
+    }
+    Profile { gain, candela: peak * factor }
+}
+/// The last of `n` rising numbers from `at` on that is not above `x`, and how far `x` lies towards the next.
+fn between(v: [f32], at: u64, n: u64, x: f32) -> (u64, f32) {
+    if n < 2 || x <= v[at] { return (0, 0.0) }
+    for i in 0..n - 1 { if x < v[at + i + 1] { return (i, (x - v[at + i]) / (v[at + i + 1] - v[at + i])) } }
+    (n - 1, 0.0)
+}
+/// A profile by formula: `f` gets the angle from straight ahead and the turn round it in radians, and answers 0..1.
+pub fn Profile.of(f: |f32, f32| -> f32 from {}) -> Profile {
+    let gain: Vec<f32> = Vec.with_capacity(PROFILE_W * PROFILE_H)
+    for y in 0..PROFILE_H { for x in 0..PROFILE_W { gain.push(f(x.to_f32() * std.f32.PI / (PROFILE_W - 1).to_f32(), y.to_f32() * std.f32.TAU / PROFILE_H.to_f32()).clamp(0.0, 1.0)) } }
+    Profile { gain }
+}
+/// Names that `Profile.named` knows, for scene files and tools.
+pub const PROFILES: [str; 5] = ["downlight", "scallop", "batwing", "street", "shade"]
+/// Ready profiles: `downlight` a narrow beam in a weak halo, `scallop` a beam with a dark ring as reflectors make it, which draws arcs on a wall,
+/// `batwing` even light on a floor below, `street` two wide beams along the road and little to the houses, `shade` a table lamp that shines up and down.
+pub fn Profile.named(name: str) -> Option<Profile> {
+    if name == "downlight" { return .Some(Profile.of(|a, _t| hill(a, 0.0, 0.30) + 0.10 * hill(a, 0.0, 0.8))) }
+    if name == "scallop" { return .Some(Profile.of(|a, _t| 0.85 * hill(a, 0.0, 0.17) + 0.55 * hill(a, 0.50, 0.09) + 0.10 * hill(a, 0.0, 0.9))) }
+    if name == "batwing" { return .Some(Profile.of(|a, _t| if a < 1.1 { 0.0935 / std.f32.max(a.cos() * a.cos() * a.cos(), 0.0935) } else { hill(a, 1.1, 0.08) })) }
+    if name == "street" { return .Some(Profile.of(|a, t| if a > 1.5 { 0.0 } else { hill(a, 0.2 + 0.95 * t.cos().abs(), 0.32) * (0.35 + 0.65 * t.cos().abs()) })) }
+    if name == "shade" { return .Some(Profile.of(|a, _t| std.f32.max(1.0 - std.f32.smoothstep(0.70, 0.86, a), 0.8 * std.f32.smoothstep(2.35, 2.5, a)) + 0.06)) }
+    .None
+}
+fn hill(a: f32, middle: f32, wide: f32) -> f32 { (0.0 - (a - middle) * (a - middle) / (wide * wide)).exp() }
+
+/// Numbers from the box of a lamp to the numbers of `Light.color` and `Environment.sun_color`, which stay what they are: relative, with the exposure
+/// making the picture. `lux` is how much light one unit stands for: 100 suits rooms and nights; full sun is 100,000 lux and moonlight 0.2.
+///
+/// `let u = gfx.Units {}; Light { pos, color: gfx.kelvin(2700.0).scale(u.lumen(800.0)) }`
+@derive(Copy) pub struct Units { pub lux: f32 = 100.0 }
+/// Strength in one direction: a candle has 1 candela. For profiles, and for spots whose maker gives the middle of the beam.
+pub fn Units.candela(u: Units, cd: f32) -> f32 { cd / u.lux }
+/// A bulb that shines evenly all round: 800 lumens is an old 60 watt bulb.
+pub fn Units.lumen(u: Units, lm: f32) -> f32 { u.candela(lm / (4.0 * std.f32.PI)) }
+/// A spot of half angle `angle` that puts all its light in the cone.
+pub fn Units.lumen_spot(u: Units, lm: f32, angle: f32) -> f32 { u.candela(lm / (std.f32.TAU * (1.0 - angle.cos()))) }
+/// A flat light, one-sided or for each side, seen straight on.
+pub fn Units.lumen_flat(u: Units, lm: f32) -> f32 { u.candela(lm / std.f32.PI) }
+/// A tube, seen from its side.
+pub fn Units.lumen_tube(u: Units, lm: f32) -> f32 { u.candela(lm / (std.f32.PI * std.f32.PI)) }
+/// Brightness of a surface in candela per square metre, a screen 300, an overcast window 3000, spread over `area` square metres.
+pub fn Units.nit(u: Units, nits: f32, area: f32) -> f32 { u.candela(nits * area) }
+/// Light that falls on a surface facing it: for `sun_color`.
+pub fn Units.sun(u: Units, lux: f32) -> f32 { lux / u.lux }
+
+/// Colour of light at a temperature, linear, with luminance 1: candle 1900, bulb 2700, moonlight 4100, noon 5500, shade 7500.
+/// Planck's law seen through the fitted eye curves of Wyman, Sloan and Shirley 2013.
+pub fn kelvin(k: f32) -> math.Vec3 {
+    let t = k.clamp(1000.0, 40000.0).to_f64()
+    let (x, y, z): (f64, f64, f64) = (0.0, 0.0, 0.0)
+    for i in 0..81u32 {
+        let l = 380.0 + i.to_f64() * 5.0
+        let power = 1e14 / (l * l * l * l * l) / ((14387769.0 / (l * t)).exp() - 1.0)
+        x += power * (1.056 * bump(l, 599.8, 37.9, 31.0) + 0.362 * bump(l, 442.0, 16.0, 26.7) - 0.065 * bump(l, 501.1, 20.4, 26.2))
+        y += power * (0.821 * bump(l, 568.8, 46.9, 40.5) + 0.286 * bump(l, 530.9, 16.3, 31.1))
+        z += power * (1.217 * bump(l, 437.0, 11.8, 36.0) + 0.681 * bump(l, 459.0, 26.0, 13.8))
+    }
+    let c = math.Vec3.new((3.2406 * x - 1.5372 * y - 0.4986 * z).to_f32(), (-0.9689 * x + 1.8758 * y + 0.0415 * z).to_f32(), (0.0557 * x - 0.2040 * y + 1.0570 * z).to_f32())
+    let w = math.Vec3.new(std.f32.max(c.x, 0.0), std.f32.max(c.y, 0.0), std.f32.max(c.z, 0.0))
+    w.scale(1.0 / luma(w))
+}
+fn bump(l: f64, middle: f64, low: f64, high: f64) -> f64 { let d = (l - middle) / if l < middle { low } else { high }; (-0.5 * d * d).exp() }

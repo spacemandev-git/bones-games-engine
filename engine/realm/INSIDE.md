@@ -1,0 +1,77 @@
+# Inside realm
+
+For whoever changes this package. How to use it stands in [README.md](README.md), how several processes share a world in [ZONES.md](ZONES.md).
+
+| | |
+|---|---|
+| `gate.blood` | the server without sockets: whose packet it is, who is let in, limits, one tick in its parts |
+| `serve.blood` | sockets, settings, the loop, the status line, a clean end |
+| `visit.blood` | the player's side, native and in browsers |
+| `accounts.blood`, `names.blood`, `pass.blood`, `limits.blood` | who somebody is, and what strangers may try |
+| `store.blood` | records, and the thread that saves them |
+| `engine/net` | `session.blood`, `porter.blood`: encryption and the server's door; `replicate.blood`, `snapshot.blood`: who sees what. No sockets, files or clocks: time comes in as milliseconds, chance as seeds |
+| `engine/ws` | WebSockets and UDP for thousands of connections |
+
+## Rules
+- The server decides everything: clients send inputs and wishes, never results.
+- Everything a stranger can make grow has a limit, a test that reaches it, and a line in the README's table.
+- Work that grows with players × players is a bug. Work across players runs on `par.chunks` and gives the same bytes with any number of threads.
+- Bytes that one thread fills and another frees come from `par.room` or `par.parcel`, or a server's memory grows for hours.
+- Saving never holds up a tick.
+- Keys are never written to disk by a player's game, and there is no switch that turns encryption off.
+- Load runs share the kernel's table of connections with every program on the machine. Look at `/proc/sys/net/netfilter/nf_conntrack_count` before and after.
+
+## Words on the wire
+One session packet is one UDP packet, or one binary WebSocket message. Calls from 65000 are ours:
+
+| Call | |
+|---|---|
+| 65530 | a snapshot, `net.CALL_SNAPSHOT` |
+| 65531 | inputs, `Client.report` |
+| 65529 to a player | the gate's word, reliable. Byte 0 says how: 0 in, 1 no, 2 not now, 3 the server stops, 4 came in elsewhere. After 0 follow the id (u32), ticks a second (u8), ticks from one snapshot to the next (u8), and with accounts the length of a new ticket (u8, may be 0), the ticket, the name; after the others words for the player |
+| 65529 to the server | `GATE_OUT`, from `Visit.log_out`: the account's tickets end, and everybody in the world with it is sent away |
+
+## A packet arrives at the server
+```blood
+let id = net.session_id(packet)
+if sessions has id {
+    if s.receive(now, packet) && from != route(id) && s.newest() { claim(id) = from }    // s.probe(now, claim(id), out) every 200 ms, sent there
+    if s.proven(from) == .Some(true) { set route(id) = from; s.moved(from) }             // a broken WebSocket has no route: then at once
+}
+else { match porter.answer(now, from, packet) { .Reply(b) => send(from, b), .Welcome { session, hello } => admit, or session.close(why), .Drop => {} } }
+```
+## Coming back
+There is no ticket to hand out and none to steal: a session *is* its number and its keys, and not the address or socket it came through.
+Every packet carries the number, and only who holds the keys can seal one. So a player whose address changed, or whose WebSocket broke and was
+dialled again, just goes on sending the same `Session` through the new way. The gate finds it by `session_id`, sees that the packet is real and the
+newest, asks there for a number to be said back, and once that came, answers there from now on. Nothing that was told reliably is lost or comes twice.
+- A session stays for `Limits.patience` (20 s) of silence. While the other end is silent it sends about one small packet a second, not the world.
+- `moved` starts the speed anew and sends at most three times what came from the new address until somebody there has said back a number that
+  only went to that address: neither a copied packet nor a player who forges a sender can point the server's stream at a stranger.
+- `visit.blood` keeps the `Session` when a socket breaks and dials the socket again; it must not call `Session.dial` for that.
+- A program that was closed, or a browser page loaded anew, has lost the keys: it dials again, and `World.admit` gives the same person the same
+  uid (and closes the older session). Keys are never written to disk.
+
+## Logging in
+**How a login and a tick stay apart.** A password costs about 15 ms of Argon2id, so its answer cannot be there when the session is welcomed. The
+gate keeps such a visitor without a place in the world. After every tick `Realm.logins` (`Gate.ask`) hands new hellos to `Accounts.ask`, which answers
+guests and tickets at once and gives passwords and signatures to threads through two bounded queues, and takes the answers that are there. Who is let in gets
+`Guest.login` and goes through `Gate.admit` like everybody with the next tick. So a World never waits and never sees a password, a world without accounts
+notices nothing (`who.uid` is 0), and taking over from an older connection stays as it was. `World.wishes` (may be left out) is asked in the same place:
+`.Away`, `.Ban`, `.Role`. Then comes `store.pump`: an account, and what the tick changed, are one transaction.
+
+**What is signed.** `Session.caller` is the passing key of whoever called: the same at both ends, never the same twice. A key login signs it together with the
+server's key, so a server that a player visits can use the signature neither elsewhere nor later.
+
+**Records:** `account/UID` (JSON, format of `Account`), `name/KEY` and `key/PUBLIC` hold a uid, `ban/ADDRESS`, `accounts/next`, `accounts/number`, `accounts/guests`. The
+world may read them and must not write them. A field called `secret` is never shown by `realm-data`.
+
+## Next
+- `Visit` in a package of its own. Today `realm` depends on `rhi` for it, so a server links the graphics frameworks on macOS, and a client that uses nothing but `Visit`
+  has to grant the server's whole list of capabilities. The zones' player side has to move with it.
+- A shorter wait after a change of address. Over UDP it is 150 to 250 ms where nothing gets lost: up to a tick each until the player speaks, is
+  asked, and has answered. Asking again after 50 ms instead of 200 did not change it. Players who answer at once, not with their next packet,
+  waited at most 201 and 154 ms in two runs, against 263 and 252. Asking sooner could only help where the question gets lost.
+- A lower limit for the wait after losses. When no news comes of what was sent, the wait before it counts as lost doubles up to four times: from 150
+  ms to 2.4 s on a fast line, to 10 s at most. Reliable messages that got lost wait that long, and snapshots too once the window is full.
+- Accounts for worlds of several zones.

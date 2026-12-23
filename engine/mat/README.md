@@ -24,6 +24,10 @@ let crt = screen.add("crt", mat.effect_source("crt"))
 `gfx.Batch` takes the same textures, with instancing, levels of detail and lamp shadows, but without layers, relief or custom
 shaders: `batch.add_maps(mesh, baked.material(), baked.maps())`. It copies them, so `baked.destroy()` may follow.
 
+`baker.decal(mut frame, program, 512)` bakes a recipe as a decal: `opacity` is what it covers, and beside the usual fields it may say `stain = 1`
+(only darkens), `level = 1` (flat, as water) and `tall = 1.4` (height over width). `library/decals` has 23 to start from: cracks, moss, leaves,
+puddles, oil, rust, blood, prints, tyre tracks, posters, signs, graffiti. `tools/bones assets sheet decals` shows them.
+
 Each frame: `paint.clear(); paint.push(mesh, stone, matrix); paint.upload()`, `frame.begin(..)`, `screen.upload(frame)`, then
 `paint.cast` / `draw` / `draw_late` inside the shadow, opaque and late passes, and `screen.apply` after `frame.finish`.
 
@@ -86,7 +90,7 @@ M4, taken while about 25 other builds shared the machine: the fastest of many ru
 - `Cost.ms` is a guide: within a factor of 1.7 for the nine effects it was fitted to, and it leaves out lighting.
 - Natively a type error names the function, not the line; browsers give the line. Browsers also want brackets around `*`
   beside `^`, `&` or `|`, which native accepts, so try a shader in both.
-- BC7 uses mode 6 only. Relief stays uncompressed. Without BC support every `Pack` is `Raw`.
+- BC7 uses mode 6 only: about 1 dB below what `press` makes, 49.0 against 50.2 on average, and packed together with the bake. Relief stays uncompressed. Phones and Apple devices get ASTC 4x4 for `Small` and `Fine` alike, made by `press`; `Baker.press` has another card's textures packed by it too. With neither BC nor ASTC every `Pack` is `Raw`.
 - Late items are not sorted by depth. Reflections are the frame's sky only, so mirrors look plain.
 - `blended` keeps pattern counts per tile: choose two recipes of similar `size`. `flag` wants a cloth one unit square.
 - `Baker.images` waits for the GPU: native only.

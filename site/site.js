@@ -180,7 +180,7 @@ all('.copy').forEach(c => { const b = $('button', c), t = $('code', c).textConte
       box.classList.remove('film'); $('video', screen)?.remove(); for (const x of [pause, send, again]) x.hidden = true
       sound.hidden = bar.hidden = false; full.hidden = !wide || over && !!whole(); bar.max = +bytes; bar.value = 0
       const light = way === 'light', own = touch && !button, q = new URLSearchParams({ thumbs: own ? 'own' : coarse ? '1' : '0' })
-      if (button) q.set('button', button); if (light) { q.set('BONES_LIGHT', '1'); q.set('pixels', phone ? '700000' : '1100000') }
+      if (button) q.set('button', button); if (coarse) q.set('TOUCH', '1'); if (light) { q.set('BONES_LIGHT', '1'); q.set('pixels', phone ? '700000' : '1100000') }
       f = document.createElement('iframe'); f.title = name; f.allow = 'autoplay; fullscreen; gamepad'; f.src = `demo/${id}/index.html?${q}`; screen.append(f); hush(); tell(`Loading ${name}`)
       const inset = () => { const s = getComputedStyle(box), n = k => s.getPropertyValue(k).trim() || '0px'; player()?.safe?.(n('--sl'), n('--sr'), n('--sb')) }
       let t0 = performance.now(), got = 0, gotAt = t0, loaded, last = t0, first, seen = 0, seenAt, slow = 0, checked = false, busy, hint
