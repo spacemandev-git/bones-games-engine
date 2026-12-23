@@ -26,8 +26,12 @@ It is a user of [`record`](../record/README.md): the games, the inputs and the w
 
 **Decisions are inputs.** A verb becomes events at ticks. A finding holds the line that began the round and the events up to that moment, so a replay asks nobody, needs no player and no verbs.
 
-**Credit.** Each kind of fault has its own test in the replay: the game stops with the same trap, the same number is none, the same promise is broken, the figure is again below the world, or no key moves it. Two finds are one
+**Credit.** Each kind of fault has its own test in the replay: the game stops with the same trap, the same number is none, the same promise is broken, the game hangs again, the figure falls or rises as long and as far again, or no key moves it for the same minute. Two finds are one
 when it is the same trap, number or promise, or the same place (8 m for a hole, 3 m for being stuck). The earliest is proven first; if it does not show itself again, up to three others of its kind are tried.
+
+**What is no fault.** A fall of 60 m counts below `Agent.bounds`, or when no ground has followed 30 s later; a figure is stuck when nothing has moved it over the ground for 60 s of trying. A round waits for that at its end. `Agent.busy` stops all of
+these clocks. A hang is a minute without an answer to a request to play, or 15 s of processor time spent on it: on a crowded machine a game is slow, but then it has not worked either (Linux tells; elsewhere it is the minute). What it answers while it
+loads may take three minutes. Its message does not name the request, for a replay asks in other steps. Games are ended by a signal they cannot refuse, also when `players` itself is told to stop (`INT`, `TERM`); after `KILL` a game that hangs runs on.
 
 **A goal nobody reached** proves nothing about the game, so it is a suspicion with the nearest try, and never counts.
 
@@ -49,6 +53,18 @@ Linux, 24 cores shared with other builds (load 60 to 80), release builds, level 
 | 5 a gate that stays shut: a suspicion, not counted | 2 of 3 | 5 of 5 |
 | 0 sound: anything reported | 0 of 3 | 0 of 5 |
 
+**Bugs planted by somebody else** in copies of two starters (not kept here), 1 minute for each player. The rules for falls, stuck figures and hangs were changed after a first look at these very games, so this shows that the repairs
+hold, not how often a new bug is met:
+| | Seeds tried | FOUND |
+| --- | --- | --- |
+| a rise without end; a figure that can only hop | 1 and 2 | 2 of 2 each |
+| a hang after the third coin | 1 and 2 | 2 of 2, in 85 and 92 s |
+| a trap when a third person is met | 1 | 1 of 1 |
+| a dash into walls; a trap; a lost round that never ends; a broken number | 2 | 1 of 1 each |
+| sound: a parachute from 100 m, 20 s long; a scene that holds the figure for 30 s; no bug (one of the two games: seed 1 only) | 1 and 2 | nothing, as it should be |
+
+**Not measured:** how the times for a hang (60 s, or 15 s of work) hold on a machine that is starved on purpose. The runs above were made at loads between 30 and 80 on 24 cores, without a false hang.
+
 **Goals reached**, beside `tools/bones playtest --draw=false`, which knows every place from the start:
 | Game | players | `playtest` |
 | --- | --- | --- |
@@ -63,10 +79,12 @@ Linux, 24 cores shared with other builds (load 60 to 80), release builds, level 
 **Speed:** 20 minutes of play take 5 s (`start_tiles`) to 52 s (`planted`).
 
 **What it costs a game that uses none of it:** no allocation (a test holds that); 20 000 ticks of `start_tiles` took 1.92 s of processor time before and 1.95 s after, 4 000 of `start_third` 1.75 s and 1.76 s (medians of 7 and 6 runs in
-turn), which is less than the runs differ among themselves. In browsers the senses and promises
-are left out. What remains is what frees their empty fields, and a compiler that arranges its code a little differently: 0.6 kB of 2.3 MB for `start_tiles`, 2.4 kB of 7.6 MB for `start_third`.
+turn), which is less than the runs differ among themselves. In browsers the senses, the
+promises and `busy` are left out; what remains is a compiler that arranges its code a little differently, also in packages that did not change. Against the version before `players`: `start_tiles` 2 329 703 to 2 330 722 bytes (compressed
+0.8 kB less), `start_third` 7 908 832 to 7 920 658 (compressed 0.6 kB more).
 
 ## Limits
+- **One fault in several places** counts once for each place: a rule that holds the figure anywhere gives a finding every 3 m. All hangs of a game count as one.
 - **It finds what its players meet.** The rates above are for bugs planted by the same hand that made the players; yours may hide better. Silence is no proof.
 - On foot, by pointing and seen from the side the roles play whole starters. **Boats, cars and planes** they only steer by verbs: `go ring 1` flies there, but they crash, get lost, and do not finish a race. `playtest` does no better there.
 - **From the side** the way is found by falling: 160 to 310 falls in five minutes. Lifts beside a ledge are left out.
