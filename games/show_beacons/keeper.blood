@@ -1,0 +1,83 @@
+/// The keeper: a body that walks on real ground, a cloak of cloth, and a torch in the right hand.
+namespace show_beacons
+
+const TICK: f32 = 0.016666668
+
+pub struct Keeper {
+    model: u32
+    torch: u32
+    rig: anim.Rig
+    pose: Vec<anim.Xf>
+    world: Vec<anim.Xf>
+    skin: Vec<math.Mat4>
+    pub walker: anim.Walker
+    cloak: cloth.World
+    drape: cloth.Drape
+    /// 0 carries the torch, 1 holds it out to the stone.
+    raise: f32 = 0.0
+    /// Where to look, in the world.
+    gaze: math.Vec3
+    gazing: f32 = 0.0
+    time: f32 = 0.0
+}
+fn Keeper.joint(k: Keeper, name: str) -> math.Vec3 { k.walker.place().point(k.world[std.num.max(k.rig.find(name), 0).to_u64()].p) }
+/// The flame's place.
+pub fn Keeper.flame(k: Keeper) -> math.Vec3 { k.stick().transform_point3(v3(0.0, 0.52, 0.0)) }
+fn Keeper.stick(k: Keeper) -> math.Mat4 {
+    let h = k.world[k.rig.find("hand_r").to_u64()]
+    let at = k.walker.place().point(h.point(v3(0.0, -0.07, 0.0)))
+    math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(k.walker.yaw).mul(math.Quat.from_rotation_x(-0.35 - 0.35 * k.raise)).mul(math.Quat.from_rotation_z(-0.22)), at)
+}
+pub fn Keeper.new(f: gfx.Frame, mut b: gfx.Batch, at: math.Vec3, yaw: f32) -> Keeper needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    let c = anim.HumanDesc { height: 1.76, detail: 2, hair_style: .Bob, hair: v3(0.10, 0.045, 0.02), skin: v3(0.52, 0.30, 0.20), shirt: v3(0.055, 0.075, 0.07), sleeves: 1.0, trousers: v3(0.05, 0.04, 0.033), shoes: v3(0.06, 0.035, 0.02) }.make()
+    let k = Keeper {
+        model: b.add(c.model), torch: made(mut b, TORCH, "", model.Bake { ao_rays: 12, texture: 128 }), rig: c.rig.clone(), pose: c.rig.rest.clone(), world: c.rig.rest.clone(), skin: Vec.filled(c.rig.skin.len(), math.Mat4.IDENTITY)
+        walker: anim.Walker { at, yaw }, cloak: cloth.World { air: cloth.Air { wind: v3(5.5, 0.0, -2.0), gust: 0.6 } }, drape: cloth.Drape.new(f), gaze: at
+    }
+    anim.to_world(k.rig, k.pose, mut k.world)
+    // The cloak is made round the resting body where it stands, and pinned to the chest.
+    let place = k.walker.place()
+    let chest = k.world[k.rig.find("chest").to_u64()]
+    let neck = k.world[k.rig.find("neck").to_u64()].p
+    let left = place.point(v3(-0.25, neck.y + 0.005, 0.10))
+    let right = rotate(place.q, v3(1.0, 0.0, 0.0))
+    let down = rotate(place.q, v3(0.0, -0.97, 0.24))
+    let sheet = cloth.Body.grid(cloth.Sheet { w: 0.5, h: 1.28, spacing: 0.052, at: left, across: right, down, flare: 2.5, folds: 4.0, fold: 0.014 }, cloth.Fabric { self_collide: false, damping: 0.5, ..cloth.CAPE })
+    sheet.look = k.drape.look(cloth.Look { color: v3(0.23, 0.035, 0.022), lining: v3(0.10, 0.05, 0.025), pattern: .Hem, second: v3(0.55, 0.33, 0.10), scale: 0.03, w: 0.5, h: 1.28, sheen: 0.6, translucency: 0.25 })
+    sheet.pin_bone_where(0, place.mul(chest).to_mat4()) { p => p.y > left.y - 0.02 }
+    let _ = k.cloak.add(move sheet)
+    k
+}
+fn rotate(q: math.Quat, v: math.Vec3) -> math.Vec3 { q.mul_vec3(v) }
+
+pub fn Keeper.tick(mut k: Keeper, go: anim.Move, touch: bool, land: terrain.Map) needs { std.tasks.Tasks } {
+    k.time += TICK
+    k.walker.tick(k.rig, go, TICK, mut k.pose, mut k.world) { x, z => land.surface(x, z) }
+    let ease = 1.0 - (-TICK * 5.0).exp()
+    k.raise += ((if touch { 1.0 } else { 0.0 }) - k.raise) * ease
+    let run = (k.walker.go.forward / 4.0).clamp(0.0, 1.0)
+    let sway = (k.walker.phase * 12.566).sin() * 0.03 * run
+    let hold = v3(0.36, 1.24 + sway, -0.34).lerp(v3(0.20, 1.72, -0.52), k.raise)
+    anim.hand_to(k.rig, mut k.pose, mut k.world, 1, hold, .None, 1.0)
+    let place = k.walker.place()
+    anim.look_at(k.rig, mut k.pose, mut k.world, place.inverse().point(k.gaze), k.gazing, 65.0, 35.0)
+    let face = anim.Face.of(.Neutral).blinking(3, k.time)
+    anim.set_face(k.rig, face, mut k.pose)
+    anim.to_world(k.rig, k.pose, mut k.world)
+    let hits: Vec<cloth.Collider> = []
+    for (a, b, r) in [("hips", "chest", 0.15f32), ("chest", "neck", 0.15), ("neck", "head", 0.09), ("arm_l", "fore_l", 0.06), ("arm_r", "fore_r", 0.06), ("thigh_l", "shin_l", 0.095), ("thigh_r", "shin_r", 0.095), ("shin_l", "foot_l", 0.07), ("shin_r", "foot_r", 0.07)] {
+        hits.push(cloth.Collider.limb(k.joint(a), k.joint(b), r, math.Vec3.ZERO, math.Vec3.ZERO))
+    }
+    let m = [place.mul(k.world[k.rig.find("chest").to_u64()]).to_mat4()]
+    for b in mut k.cloak.bodies { b.pose_bones(m) }
+    k.cloak.tick(hits)
+}
+pub fn Keeper.show(mut k: Keeper, mut b: gfx.Batch, eye: math.Vec3) needs { rhi.Host, std.tasks.Tasks } {
+    k.rig.palette(k.world, mut k.skin)
+    b.push_skinned(k.model, k.walker.place().to_mat4(), k.skin)
+    b.push(k.torch, k.stick())
+    k.cloak.pose(1.0, eye)
+    k.drape.clear()
+    k.drape.push(k.cloak, 1.0)
+    k.drape.upload()
+}
