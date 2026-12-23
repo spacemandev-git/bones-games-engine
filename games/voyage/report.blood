@@ -56,3 +56,52 @@ pub fn report(vessel: u32, leg: u32, clock: Option<f64>) needs { rhi.Plat, std.t
     let (v, n) = (d.sim.v.clone(), std.num.max(d.sim.v.tick, 1))
     app.log("${n} ticks: sea ${d.sea_ns / 1000 / n} us, rest ${d.sim_ns / 1000 / n} us; over ${v.phase == .Over}, ${v.stars()} stars, ${v.delivered} crates, ${v.coins} coins, ${v.sailed} m, hash ${logic.hash(v)}")
 }
+
+fn named(c: Cue) -> Option<str> {
+    match c {
+        .Hoist => .Some("hoist")
+        .Drop => .Some("drop")
+        .Moored => .Some("moored")
+        .CastOff => .Some("cast-off")
+        .Bump { .. } => .Some("bump")
+        .Lit { .. } => .Some("lit")
+        .Line => .Some("line")
+        .Home => .Some("home")
+        .Overboard => .Some("overboard")
+        _ => .None
+    }
+}
+/// `REPORT=0 SOUND=1`: the mate's voyage as sound, described half a minute at a time for whoever cannot hear it.
+pub fn listen(vessel: u32, leg: u32) needs { rhi.Plat, std.tasks.Tasks } {
+    let i = Isles.new() catch { terrain.Bad { .. } => return }
+    let (t, d, s) = (Story.new(), Dry.new(i, vessel), Sound.new(i))
+    if leg > 0 { d.sim.skip_to(i, leg) }
+    s.board(vessel)
+    s.levels(ui.Settings {})
+    let (l, r): (Vec<f32>, Vec<f32>) = ([], [])
+    let (heard, ns) = ("", 0u64)
+    while d.sim.v.phase != .Over && d.sim.v.tick < 60000 {
+        d.play(i, t, 1)
+        let v = d.sim.v.clone()
+        let from = std.perf.now_ns()
+        for c in d.sim.cues {
+            s.cue(c, v, i)
+            if named(c) is .Some(n) { heard.push(" $n") }
+        }
+        let cam = gfx.Camera { eye: v.pos.sub(v.forward().scale(18.0)).add(v3(0.0, 7.0, 0.0)), target: v.pos }
+        s.follow(v, i, cam, sky_weather(v.clock).flash(v.tick.to_f64() / 60.0, math.Vec3.ZERO), math.Vec3.ZERO, 1.0 / 60.0)
+        let c = s.mix.record("voyage", 1.0 / 60.0)
+        for x in c.l { l.push(x) }
+        for x in c.r { r.push(x) }
+        ns += std.perf.now_ns() - from
+        if v.tick % 1800 == 0 || v.phase == .Over {
+            let q = mixer.analyse(mixer.Clip.stereo("voyage", l.clone(), r.clone()))
+            app.log("${v.seconds().round()} s, storm ${(storm_at(v.clock) * 100.0).round()}%: ${q.lufs.round()} LUFS, loudest ${q.loudest.round()}, peak ${q.true_peak_db.round()} dB, centre ${q.centroid.round()} Hz, ${q.clicks.len()} clicks, ${q.clipped.len()} clipped, ${q.silences.len()} silences;$heard")
+            app.log("  music ${s.mix.meter(mixer.MUSIC).rms_db.round()} dB, effects ${s.mix.meter(mixer.EFFECTS).rms_db.round()}, water and weather ${s.mix.meter(mixer.AMBIENCE).rms_db.round()}, ${s.mix.counts().0} voices")
+            l.clear()
+            r.clear()
+            heard = ""
+        }
+    }
+    app.log("sound costs ${ns / 1000 / std.num.max(d.sim.v.tick, 1)} us a tick")
+}
