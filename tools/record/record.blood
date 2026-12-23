@@ -10,7 +10,9 @@ const HELP: str = "tools/bones record GAME [options]: many episodes of a game, p
   --variants N  worlds (100)                               --hold-out N  how many of them, N%, or which (4,8-12) only test (10%)
   --plain       light and weather stay as the game has them      --camera     varies the lens and height of the camera
   --out DIR     where to (data/GAME). The same command goes on where a stopped one ended.
-  --again DIR, --branches N, --check DIR   see docs/WORLD_DATA.md"
+  --branches N  records N continuations of each moment, with other actions
+tools/bones record --again DIR [--size WxH] [--layers L] [--fps N] [--out DIR]    the same episodes once more, with other pictures
+tools/bones record --check DIR [--with OTHER] [--quick]                           looks for faults in a data set"
 
 /// The options as given.
 struct Args { words: Vec<str>, named: Vec<(str, str)> }
@@ -21,7 +23,7 @@ fn read_args(a: [str]) -> Args {
         if a[i].starts_with("--") {
             let name = a[i][2..a[i].len()].clone()
             let cut = name.find("=") catch { std.NotFound => 0 }
-            if cut > 0 { o.named.push((name[0..cut].clone(), name[cut + 1..name.len()].clone())) } else if name == "plain" || name == "camera" || name == "help" || i + 1 >= a.len() { o.named.push((name, "")) } else {
+            if cut > 0 { o.named.push((name[0..cut].clone(), name[cut + 1..name.len()].clone())) } else if name == "plain" || name == "camera" || name == "help" || name == "quick" || i + 1 >= a.len() { o.named.push((name, "")) } else {
                 o.named.push((name, a[i + 1].clone()))
                 i += 1
             }
@@ -103,8 +105,7 @@ fn room(dir: str) -> Option<f64> needs { std.sys.Process } {
     .Some((std.num.parse_f64(f[3]) ?? 0.0) * 1024.0)
 }
 /// Bytes of a frame, milliseconds for it, and whether the game itself makes its variants, from two seconds of play.
-fn trial(l: Launch, p: Plan, out: str) -> (f64, f64, bool) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Poll, std.os.Libc } fails { Gone } {
-    let t = p.task(0, .Random)
+fn trial(l: Launch, p: Plan, t: Job, out: str) -> (f64, f64, bool) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Poll, std.os.Libc } fails { Gone } {
     let mine = l.clone()
     mine.env.push("BONES_EPISODE=${t.seed} ${t.variant} ${t.given}")
     let g = mine.start("trial")?
@@ -129,16 +130,60 @@ fn trial(l: Launch, p: Plan, out: str) -> (f64, f64, bool) needs { std.sys.Fs, s
     (number(e.get_view("bytes"), 0.0) / std.num.max(f, 1.0), each, own)
 }
 
+/// The episodes of a data set, read from the lines that describe them.
+fn read_again(dir: str) -> (Vec<Job>, std.json.Value) needs { std.sys.Fs } fails { Bad } {
+    let t = std.sys.Fs.read_text("$dir/episodes.jsonl") catch { _ => return bad("there is no episodes.jsonl in $dir")? }
+    let out: Vec<Job> = []
+    let head = std.json.Value.Null
+    for line in t.lines() {
+        let v = std.json.Value.parse(line) catch { _ => return bad("a line of $dir/episodes.jsonl cannot be read")? }
+        let j = Job {
+            k: out.len(), name: text(v.get_view("id")), split: text(v.get_view("split")), seed: number(v.get_view("seed"), 0.0).to_u64(), variant: number(v.get_view("variant"), 0.0).to_u64(), given: text(v.get_view("given")),
+            kind: .File, who: text(v.get_view("player")), dice: 0, frames: number(v.get_view("frames"), 0.0).to_u64(), before: std.num.max(number(v.get_view("t0"), 24.0).to_u64(), WARM) - WARM, moment: text(v.get_view("moment")),
+        }
+        if v.get_view("actions") is .Some(l) { for i in 0..l.len() {
+            let n = numbers(l.at_view(i))
+            if n.len() == 5 { j.script.push(Event { tick: n[0].to_u64(), kind: n[1].to_u64(), code: n[2].to_u64(), x: n[3], y: n[4] }) }
+        } }
+        if v.get_view("hash") is .Some(l) { for i in 0..l.len() { j.expect.push(text(l.at_view(i))) } }
+        if head is .Null { head = v }
+        out.push(j)
+    }
+    if out.is_empty() { return bad("$dir holds no episodes")? }
+    (out, head)
+}
+fn frames_of(l: [Job]) -> u64 {
+    let n: u64 = 0
+    for j in l { n += j.frames }
+    n
+}
+/// Another program of this folder, with our own output.
+fn hand_on(program: str, args: [str]) -> u8 needs { std.sys.Process, std.sys.Stdio } {
+    let c = std.sys.command(program)
+    c.args = [x.clone() for x in args]
+    c.stdout = .Inherit
+    c.stderr = .Inherit
+    let _ = std.sys.Process.run(c) catch {
+        std.sys.Nonzero { .. } => return 1
+        std.sys.IoError { .. } => {
+            say("record: cannot run $program: start this from the folder of the engine")
+            return 1
+        }
+    }
+    0
+}
 fn run(a: Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Poll, std.os.Libc, std.sys.Stdio, std.sys.ProcSys, std.sys.Signals, std.tasks.Tasks } fails { Bad, Gone, std.sys.IoError } {
     // Before any thread starts: the first signal stops the run in order, wherever it is.
     let watch = std.sys.Signals.open([.Int, .Term])?
     defer { std.sys.Signals.close(move watch) catch { std.sys.IoError { .. } => {} } }
-    let game = a.words[0].clone()
+    let (again, head): (Vec<Job>, std.json.Value) = if a.get("again") is .Some(dir) { read_again(dir)? } else { ([], std.json.Value.Null) }
+    let game = if again.is_empty() { a.words[0].clone() } else { text(head.get_view("game")) }
     if !(std.sys.Fs.exists("games/$game")?) { return bad("there is no game '$game' under games/")? }
-    let out = a.get("out") ?? "data/$game"
-    let fps = a.num("fps", 20.0, 1.0, 60.0)?.to_u64()
+    let out = a.get("out") ?? if a.get("again") is .Some(dir) { "$dir-again" } else { "data/$game" }
+    let fps = a.num("fps", number(head.get_view("fps"), 20.0), 1.0, 60.0)?.to_u64()
     if fps < 10 || 60 % fps != 0 { return bad("--fps must be 60, 30, 20, 15, 12 or 10, so that every picture is a whole number of ticks after the last")? }
-    let size = (a.get("size") ?? "256x256").split("x")
+    let old_size = numbers(head.get_view("size"))
+    let size = (a.get("size") ?? if old_size.len() == 2 { "${plain(old_size[0])}x${plain(old_size[1])}" } else { "256x256" }).split("x")
     let (w, h) = if size.len() == 2 { ((std.num.parse_u64(size[0]) ?? 0).to_u32(), (std.num.parse_u64(size[1]) ?? 0).to_u32()) } else { (0u32, 0u32) }
     if w < 16 || h < 16 || w > 4096 || h > 4096 { return bad("--size needs WIDTHxHEIGHT, from 16x16 to 4096x4096")? }
     let seed = a.num("seed", 1.0, 0.0, 4.0e9)?.to_u64()
@@ -175,9 +220,22 @@ fn run(a: Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sy
     let about = std.json.Value.parse(std.sys.Fs.read_text("package.json") ?? "{}") ?? std.json.Value.Null
     let plan = Plan {
         game: game.clone(), build: sum[0..16].clone(), engine: text(about.get_view("version")), seed, every: 60 / fps, frames: std.num.max((length * fps.to_f64()).to_u64(), 2), want_frames: (hours * 3600.0 * fps.to_f64()).to_u64(), want_episodes: episodes, w, h,
-        layers: a.get("layers") ?? "rgb", kinds, shares, variants, hold_out: hold, val, light: a.get("plain").is_none(), camera: a.get("camera").is_some(), lag: std.num.max(jobs * 2, 4), cut: 3.0, file: a.get("script") ?? "", yours: a.get("yours") ?? "",
+        layers: a.get("layers") ?? if again.is_empty() { "rgb" } else { text(head.get_view("layers")) }, kinds, shares, variants, hold_out: hold, val, light: a.get("plain").is_none(), camera: a.get("camera").is_some(), lag: std.num.max(jobs * 2, 4), cut: 3.0, file: a.get("script") ?? "", yours: a.get("yours") ?? "", branches: a.num("branches", 1.0, 1.0, 1000.0)?.to_u64(),
     }
     std.sys.Fs.make_dir_all("$out/.record/logs")?
+    if a.get("again") is .Some(dir) {
+        plan.want_frames = 0
+        plan.want_episodes = again.len()
+        plan.old_build = text(head.get_view("build")) != plan.build
+        let was = number(head.get_view("every"), 3.0).to_u64()
+        for j in mut again { j.frames = (std.num.max(j.frames, 1) - 1) * was / plan.every + 1 }
+        // What the first data set knew of itself stays true of this one.
+        if (try std.json.decode<Plan>(std.sys.Fs.read_text("$dir/.record/plan.json") ?? "")).ok() is .Some(p) { plan = Plan { game: plan.game.clone(), build: plan.build.clone(), engine: plan.engine.clone(), every: plan.every, w, h, layers: plan.layers.clone(), want_frames: 0, want_episodes: again.len(), old_build: plan.old_build, lag: plan.lag, branches: 1, ..p } }
+        if !(std.sys.Fs.exists("$out/.record/controls.json")?) {
+            let m = std.sys.Fs.read_text("$dir/.record/controls.json") ?? std.json.encode(Model { controls: [] })
+            std.sys.Fs.write_atomic("$out/.record/controls.json", std.bytes.of_str(m))?
+        }
+    }
     let old = "$out/.record/plan.json"
     if std.sys.Fs.exists(old)? {
         let was = std.json.decode<Plan>(std.sys.Fs.read_text(old) ?? "") catch { _ => return bad("$old cannot be read: record into another folder with --out")? }
@@ -195,25 +253,26 @@ fn run(a: Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sy
     // Two games at once: one shows what the keys do, the other how large and how quick the pictures are.
     say("trying the keys, and a first recording")
     let kept = "$out/.record/controls.json"
+    let first = if again.is_empty() { plan.task(0, .Random, []) } else { again[0].clone() }
     let (learned, tried) = scope {
         let one = fork { if std.sys.Fs.exists(kept) ?? false { (try { std.json.decode<Model>(std.sys.Fs.read_text(kept) ?? "") catch { _ => fail Gone { why: "$kept cannot be read" } } }) } else { try study(l) } }
-        let two = fork { try trial(l, plan, out) }
+        let two = fork { try trial(l, plan, first, out) }
         (std.tasks.Task.join_ok(move one), std.tasks.Task.join_ok(move two))
     }
     let model = learned?
     let (bytes, each, own) = tried?
     std.sys.Fs.write_atomic(kept, std.bytes.of_str(std.json.encode(model)))?
     // A game that builds light and weather from the number of the variant knows better than this program.
-    if own && plan.light {
+    if own && plan.light && again.is_empty() {
         plan.light = false
         std.sys.Fs.write_atomic(old, std.bytes.of_str(std.json.encode(plan)))?
         say("$game makes its own variants")
     }
     let cell = model.cell()
     let script = if plan.file.is_empty() { [] } else { read_script(std.sys.Fs.read_text(plan.file) catch { _ => return bad("cannot read ${plan.file}")? }) }
-    let b = Board { plan: plan.clone(), model: model.clone(), out: out.clone(), script, counts: Vec.filled(plan.kinds.len(), 0u64), waiting: Map.new<u64, Outcome>(), base: Atlas.new(cell), shards: Map.new<str, Shard>(), shard_limit: 500000000 }
+    let b = Board { again: again.clone(), plan: plan.clone(), model: model.clone(), out: out.clone(), script, counts: Vec.filled(plan.kinds.len(), 0u64), waiting: Map.new<u64, Outcome>(), base: Atlas.new(cell), shards: Map.new<str, Shard>(), shard_limit: 500000000 }
     b.resume()?
-    let want = if plan.want_frames > 0 { plan.want_frames } else { plan.want_episodes * plan.frames }
+    let want = if !again.is_empty() { frames_of(again) } else if plan.want_frames > 0 { plan.want_frames } else { plan.want_episodes * plan.frames }
     let more = if want > b.frames { want - b.frames } else { 0 }
     let need = more.to_f64() * bytes
     say("$game is ${match model.style { .Free => "walked", .Steer => if model.flies { "flown" } else { "driven" }, .Still => if model.points { "played by pointing" } else { "played with keys" } }}: ${std.text.join([ "${c.name}" for c in model.controls if usable(c)], ", ")}")
@@ -279,7 +338,18 @@ fn Board.line(b: Board, want: u64, before: u64, spent: u64) -> str {
 pub fn main() -> u8 {
     provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, std.tasks.PoolTasks } {
         let a = read_args(std.os.args())
-        if a.words.is_empty() || a.get("help").is_some() {
+        if a.get("check") is .Some(dir) {
+            let more: Vec<str> = ["build", "record_check.main", "-o", "build/record_check", "--release"]
+            if hand_on("tools/blood", more) != 0 { return 1 }
+            let args: Vec<str> = [dir]
+            if a.get("with") is .Some(o) {
+                args.push("--with")
+                args.push(o)
+            }
+            if a.get("quick").is_some() { args.push("--quick") }
+            return hand_on("build/record_check", args)
+        }
+        if a.words.is_empty() && a.get("again").is_none() || a.get("help").is_some() {
             say(HELP)
             return if a.words.is_empty() { 2 } else { 0 }
         }

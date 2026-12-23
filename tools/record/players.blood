@@ -76,7 +76,11 @@ pub fn Model.cell(m: Model) -> f64 { std.num.min(std.num.max(std.f64.round(m.spe
 fn usable(c: Control) -> bool { c.role != .Never && !unlikely(c.name) }
 
 pub fn Player.wish(mut p: Player, s: State, world: Atlas, own: Atlas, tick: u64) -> Wish {
-    if p.last.is_none() { p.origin = s.player ?? Spot {} }
+    if p.last.is_none() {
+        p.origin = s.player ?? Spot {}
+        // Others were lost there. Now and then somebody goes and looks all the same.
+        if !p.model.flies && !p.model.side() { for k in world.deadly.keys_view() { if p.dice.chance(0.85) && p.finder.cell * 2.0 < p.origin.flat(middle(square_of(k), p.finder.cell)) { let _ = p.finder.blocked.insert(k) } } }
+    }
     let w = match p.kind {
         .Random => p.random(world, tick)
         .Explore => p.explore(s, world, own, tick)
@@ -349,6 +353,14 @@ fn Player.inside(p: Player, q: Spot) -> bool {
     let b = p.bounds
     b.len() < 6 || b[3] - b[0] < 1.0 || q.x > b[0] && q.x < b[3] && q.z > b[2] && q.z < b[5]
 }
+/// Seen from the side the world is a line: more often on than back.
+fn Player.along(mut p: Player, s: State, here: Spot, far: f64) -> Spot {
+    let r = p.model.controls[0].clone()
+    for c in p.model.controls { if c.role == .Move && big(c.right) > big(r.right) { r = c.clone() } }
+    let a = p.model.yaw(s)
+    let on = if p.dice.chance(0.6) { far } else { -far }
+    Spot { x: here.x + std.f64.cos(a) * on, y: here.y, z: here.z - std.f64.sin(a) * on }
+}
 /// A place worth going to: seldom visited in the whole data set, not yet in this episode, and not too far.
 fn Player.unseen(mut p: Player, s: State, here: Spot, world: Atlas, own: Atlas) -> Spot {
     let cell = p.finder.cell
@@ -363,6 +375,7 @@ fn Player.unseen(mut p: Player, s: State, here: Spot, world: Atlas, own: Atlas) 
             let a = yaw + (p.dice.unit() + p.dice.unit() - 1.0) * if p.model.style == .Steer { 1.6 } else { std.f64.PI }
             let far = cell * p.dice.between(4.0, 25.0)
             q = Spot { x: here.x - std.f64.sin(a) * far, y: here.y, z: here.z - std.f64.cos(a) * far }
+            if p.model.side() { q = p.along(s, here, far) }
         }
         if !p.inside(q) || !p.finder.free(square(q.x, q.z, cell)) { continue }
         let v = 1.0 / (1.0 + world.visits(q).to_f64()) + 1.0 / (1.0 + 3.0 * own.visits(q).to_f64()) - here.flat(q) / cell * if thin { 0.02 } else { 0.008 }
@@ -394,13 +407,13 @@ fn Player.explore(mut p: Player, s: State, world: Atlas, own: Atlas, tick: u64) 
         p.target = .Some(to)
         p.until = tick + 240 + (here.flat(to) / std.num.max(p.model.speed, 0.01) * 2.0).to_u64()
     }
-    p.go(mut w, s, here, own, tick)
+    p.go(mut w, s, here, world, own, tick)
     p.taps(mut w, world, tick, 0.002)
     if p.model.looks { p.fire(mut w, tick, 0.0008) }
     w
 }
 /// One step on the way to the target.
-fn Player.go(mut p: Player, mut w: Wish, s: State, here: Spot, own: Atlas, tick: u64) {
+fn Player.go(mut p: Player, mut w: Wish, s: State, here: Spot, world: Atlas, own: Atlas, tick: u64) {
     let to = p.target ?? here
     let next = to
     if s.way.len() > 1 && !p.goal.is_empty() {
@@ -413,8 +426,29 @@ fn Player.go(mut p: Player, mut w: Wish, s: State, here: Spot, own: Atlas, tick:
         while p.leg + 1 < p.legs.len() && p.legs[p.leg].flat(here) < reach { p.leg += 1 }
         next = p.legs[p.leg]
     } else if !p.model.flies { next = p.finder.next(own, here, to, tick) }
+    if p.model.side() {
+        p.hop(here, to, world, tick)
+        next = to
+    }
     p.stuck(mut w, here, next, tick)
     p.walk(mut w, s, here, next, tick)
+}
+
+/// Side view: jumps where others fell, and else often enough to find out what is up there.
+fn Player.hop(mut p: Player, here: Spot, to: Spot, world: Atlas, tick: u64) {
+    if tick < p.next_key { return }
+    let .Some(k) = p.best(.Jump, |c| big(c.rise) + 0.01) else { return }
+    let d = std.num.max(here.flat(to), 0.001)
+    let fell = false
+    for step in [0.4f64, 1.2, 2.0] {
+        let q = Spot { x: here.x + (to.x - here.x) / d * step * p.finder.cell, z: here.z + (to.z - here.z) / d * step * p.finder.cell }
+        if world.deadly.contains(id(square(q.x, q.z, p.finder.cell))) { fell = true }
+    }
+    if fell || to.y > here.y + 1.0 && d < p.finder.cell * 6.0 || p.dice.chance(0.012 * p.every.to_f64()) {
+        // A long press jumps far in most games.
+        p.held.push((k, tick + 18 + p.dice.below(20)))
+        p.next_key = tick + 45
+    }
 }
 
 // ---- goals ------------------------------------------------------------------------------------------------------------
@@ -473,7 +507,7 @@ fn Player.goals(mut p: Player, s: State, world: Atlas, own: Atlas, tick: u64) ->
         p.trying = .Some(tick)
         return w
     }
-    p.go(mut w, s, here, own, tick)
+    p.go(mut w, s, here, world, own, tick)
     p.taps(mut w, world, tick, 0.0005)
     w
 }
