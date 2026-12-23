@@ -1,0 +1,64 @@
+/// The way to the world. Over the network it is a `realm.Visit`. Without the address of a server the same hill is here in the game, for
+/// one player and a few who walk by themselves; then nothing depends on the clock, and tools can play it again and again.
+namespace start_world
+
+pub struct Link {
+    pub v: realm.Visit
+    pub alone: bool = false
+    owed: u32 = 0
+    /// The hill and what a server does for it, when we are alone.
+    hill: Hill = Hill {}
+    server: net.Server
+}
+const ME: u32 = 1
+
+pub fn Link.online(move who: realm.Pass) -> Link needs { rhi.Plat, rhi.Net } {
+    Link { v: realm.Visit.open_as(app.env("REALM_URL") ?? "", app.env("REALM_KEY") ?? "", REALM, VERSION, who, []), server: net.Server.new(world_desc()) }
+}
+pub fn Link.alone() -> Link needs { rhi.Net } {
+    let l = Link { v: realm.Visit.open("", "", REALM, VERSION, []), alone: true, server: net.Server.new(world_desc()) }
+    l.v.uid = ME
+    l.hill.enter(ME, "You", [])
+    for i in 0..NAMES.len() {
+        l.hill.enter(FOLK_IDS + i.to_u32(), NAMES[i], [])
+        l.hill.people[i + 1].folk = [Mind { who: i.to_u32() }]
+    }
+    l
+}
+const NAMES: [str; 6] = ["Ada", "Bruno", "Cleo", "Dov", "Esme", "Finn"]
+
+/// First in a frame. `now` in milliseconds.
+pub fn Link.pump(mut l: Link, now: u64) needs { rhi.Net } { if !l.alone { l.v.pump(now) } }
+/// Last in a frame.
+pub fn Link.flush(mut l: Link, now: u64) needs { rhi.Net } { if !l.alone { l.v.flush(now) } }
+/// A 60th of a second. True when a tick of the world is due, and with it an input: `drive`.
+pub fn Link.beat(mut l: Link, tick: u64) -> bool {
+    if l.alone {
+        l.v.client.advance(RATE.to_f32() / 60.0)
+        return tick % 3 == 0
+    }
+    // The network's ticks come in lumps; one for each beat is quick enough to catch up.
+    l.owed = std.num.min(l.owed + l.v.steps(), 8)
+    if l.owed == 0 { return false }
+    l.owed -= 1
+    true
+}
+/// Moves `me` at once and tells the world.
+pub fn Link.drive(mut l: Link, mut me: Walker, input: u64) {
+    l.v.client.drive(mut me, l.v.uid, input)
+    if !l.alone { return }
+    let _ = l.server.hear(ME, l.v.client.report())
+    l.server.tick += 1
+    l.hill.step(mut l.server)
+    let _ = l.v.client.read(l.server.snapshot(ME))
+    for w in move std.mem.take(mut l.server.outbox) { if w.to == ME { l.v.mail.push(net.Mail { from: 0, call: w.call, reliable: true, data: w.data.clone() }) } }
+}
+pub fn Link.tell(mut l: Link, call: u16, data: [u8]) {
+    if l.alone { l.hill.hear(mut l.server, ME, net.Mail { from: ME, call, reliable: true, data: data.to_vec() }) } else { let _ = l.v.tell(call, data, true) }
+}
+/// How far each stone is, and what we do ourselves, by the newest news.
+pub fn Link.stones(l: Link) -> ([u32; 7], i32) {
+    let work: [u32; 7] = [0, 0, 0, 0, 0, 0, 0]
+    for i in 0..STONES { if l.v.client.latest(STONE_IDS + i.to_u32()) is .Some(f) { work[i] = f[3].to_u32() } }
+    (work, if l.v.client.latest(l.v.uid) is .Some(f) { f[2] } else { 0 })
+}

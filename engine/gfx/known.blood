@@ -1,0 +1,341 @@
+namespace gfx
+
+// Which pushed thing is which from frame to frame, and where it was: for the numbers and the flow of labels.
+
+/// A batch drawn again with labels. The vertex stage moves every vertex twice: as it is, and as it was in the picture before.
+const BATCH_PAST: str = """
+struct BonesPast { x: vec4f, y: vec4f, z: vec4f, k: vec4u };  // where it was; k = its palette base + 1 then, number, class, whether it was there
+@group(3) @binding(1) var<storage, read> pasts: array<BonesPast>;
+@group(3) @binding(2) var<storage, read> past_palette: array<mat3x4f>;
+@group(3) @binding(3) var<uniform> lot: vec4u;                 // placed things: first number, how many, class; 0 for pushed ones
+struct Named { id: u32, kind: u32, past: BonesItem, there: f32 };
+fn named(i: u32, t: BonesItem) -> Named {
+  if (lot.y > 0u) { return Named(lot.x + i % lot.y, lot.z, t, 1.0); } let q = pasts[i]; return Named(q.k.y, q.k.z, BonesItem(q.x, q.y, q.z, vec4u(q.k.x, t.k.yzw)), f32(q.k.w));
+}
+fn unfold_label(e: vec2f) -> vec3f { var n = vec3f(e, 1.0 - abs(e.x) - abs(e.y)); let t = max(-n.z, 0.0); n.x += select(t, -t, n.x >= 0.0); n.y += select(t, -t, n.y >= 0.0); return normalize(n); }
+struct P { @invariant @builtin(position) p: vec4f, @location(0) was: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f, @location(3) a: f32, @location(4) @interpolate(flat) k: vec3u, @location(5) @interpolate(flat) there: f32 };
+"""
+const BATCH_LABEL: str = """
+fn told(v: V, p: vec3f, n: vec3f, q: Named, was: vec3f) -> P {
+  let t = items[v.i]; let m = vec3f(dot(cross(t.y.xyz, t.z.xyz), n), dot(cross(t.z.xyz, t.x.xyz), n), dot(cross(t.x.xyz, t.y.xyz), n)); return P(bones.vp * vec4f(place(t, p), 1), place(q.past, was), m, v.uv, alpha_of(v) * tint_of(t).a, vec3u(q.id, q.kind, t.k.y & 0xffffu), q.there);
+}
+@vertex fn label(v: V) -> P { return told(v, v.p, unfold_label(v.n), named(v.i, items[v.i]), v.p); }
+@vertex fn label_skin(v: V, s: Skin) -> P { let t = items[v.i]; let m = skin_of(t, s); let q = named(v.i, t); return told(v, vec4f(v.p, 1) * m, vec4f(unfold_label(v.n), 0) * m, q, vec4f(v.p, 1) * past_skin_at(q.past.k.x, s)); }
+@vertex fn label_bent(v: V, s: Skin, @builtin(vertex_index) i: u32) -> P {
+  let t = items[v.i]; let n = unfold_label(v.n); let b = bent(t, i, v.p, n); let m = skin_at(b.joints, s); let q = named(v.i, t); let o = past_bent(q.past, i, v.p, n); return told(v, vec4f(b.p, 1) * m, vec4f(b.n, 0) * m, q, vec4f(o.p, 1) * past_skin_at(o.joints, s));
+}
+@fragment fn fs(i: P, @builtin(front_facing) front: bool) -> BonesLabel { return bones_label(i.p, select(-i.n, i.n, front), i.k.x, i.k.y, vec4f(i.was, i.there)); }
+@fragment fn fs_cut(i: P, @builtin(front_facing) front: bool) -> BonesLabel {
+  let m = materials[i.k.z]; let dx = dpdx(i.uv); let dy = dpdy(i.uv); var a = i.a * m.a.a; if (layers_of(m).x >= 0) { a *= textureSampleGrad(colours, wrap, i.uv, layers_of(m).x, dx, dy).a; } if (a < m.f.y) { discard; } return bones_label(i.p, select(-i.n, i.n, front), i.k.x, i.k.y, vec4f(i.was, i.there));
+}
+"""
+/// The pictures of far things, cut where they cover half.
+const FAR_LABEL: str = """
+@vertex fn label(@builtin(vertex_index) k: u32, @builtin(instance_index) id: u32) -> F { return far_corner(k, id); }
+@fragment fn fs_far(i: F) -> BonesDeepLabel {
+  let t = items[i.id]; let m = materials[t.k.y & 0xffffu]; let ray = normalize(i.at - i.eye); let foot = min(length(fwidth(i.at)) * 0.7071 * 0.5, 0.125) / m.b.z; let p = picture(m, i.a.xy, i.eye, ray, foot); let q = picture(m, i.a.zw, i.eye, ray, foot); let r = picture(m, i.b, i.eye, ray, foot);
+  let c = p.colour.a * i.w.x + q.colour.a * i.w.y + r.colour.a * i.w.z; if (c < 0.5) { discard; } let n = p.n * i.w.x + q.n * i.w.y + r.n * i.w.z; let here = m.a.xyz + (p.at * i.w.x + q.at * i.w.y + r.at * i.w.z) / c * m.a.w; let z = bones.vp * vec4f(place(t, here), 1); let g = named(i.id, t);
+  return bones_label_deep(saturate(z.z / z.w), vec3f(dot(cross(t.y.xyz, t.z.xyz), n), dot(cross(t.z.xyz, t.x.xyz), n), dot(cross(t.x.xyz, t.y.xyz), n)) + vec3f(0, 1e-6, 0), g.id, g.kind, vec4f(place(g.past, here), g.there));
+}
+"""
+/// One thing that was pushed: `first` is where its parts begin among the pushes.
+@derive(Copy) struct Seen { id: u32, model: u32, key: u32 = 0, at: math.Vec3, step: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, first: u32 = 0, gone: f32 = 0.0 }
+/// What is known of one batch: its things in the picture before, those out of sight, and its buffers.
+struct Known {
+    of: u32
+    seen: Vec<Seen> = []
+    lost: Vec<Seen> = []
+    slots: Vec<u32> = []
+    words: Vec<u32> = []
+    joint_words: Vec<u32> = []
+    pasts: rhi.Buffer = rhi.Buffer {}
+    room: u64 = 0
+    joints: rhi.Buffer = rhi.Buffer {}
+    joint_room: u64 = 0
+    pushed: rhi.Buffer = rhi.Buffer {}
+    group: rhi.Group = rhi.Group {}
+    /// Placed things: the buffer of their lot, and what tells the shader their numbers.
+    lots: Vec<(u32, rhi.Buffer, rhi.Group)> = []
+    /// Its placed things need new numbers, see `Frame.forget_labels`.
+    renumber: bool = false
+}
+fn seal_of(model: u32, at: [math.Vec3]) -> u64 {
+    let h: u64 = 14695981039346656037
+    for p in at { for x in [p.x, p.y, p.z] { h = stir(h, x.to_bits()) } }
+    stir(h, model)
+}
+@overflow(wrap) fn stir(h: u64, x: u32) -> u64 { (h ^ x.to_u64()) * 1099511628211 }
+
+/// What labels call a model and everything that shows it: a name such as "wolf" and a class such as "animal". Without it the name
+/// is that of the `geo.Model`, and the class "figure" for what has joints and "thing" for the rest.
+pub fn Batch.name(mut b: Batch, model: u32, name: str, class: str) {
+    while b.names.len() <= model.to_u64() * 2 + 1 { b.names.push("") }
+    b.names[model.to_u64() * 2] = name.clone()
+    b.names[model.to_u64() * 2 + 1] = class.clone()
+}
+/// Says which thing the pushes after this draw, until the next `thing` or `clear`: any number of your own but 0, the same in every frame. Everything with
+/// one key is one thing in labels, such as a car with its wheels. Without keys (0) every push is a thing, and it is followed from frame to frame by model and place.
+pub fn Batch.thing(mut b: Batch, key: u32) { b.keys.push((b.count, key)) }
+
+/// Leaves a note on how to draw what this pipeline draws again.
+fn Batch.note(b: Batch, mut c: rhi.Cmd, p: Part) {
+    let pipe = c.words[c.words.len() - 1]
+    // The contour is the far side of what has a note already.
+    if p.paint && pipe == b.pipes[p.kind * PIPES + INK].id { return }
+    // The second pass over cut-outs only lights what the first has cut.
+    if p.look == 1 && pipe != b.pipes[p.kind * PIPES + SHAPE].id { return }
+    let layouts: Vec<rhi.Layout> = [b.scene[1], b.scene[2]]
+    let desc = if p.look == LOOK_FAR { rhi.PipelineDesc { vs: rhi.Shader {}, vs_entry: "label", fs_entry: "fs_far", layouts, cull: .None } } else {
+        rhi.PipelineDesc { vs: rhi.Shader {}, vs_entry: ["label", "label_skin", "label_bent"][p.kind].clone(), fs_entry: if p.look == 1 { "fs_cut" } else { "fs" }, layouts, cull: .None, buffers: batch_vertices(p.kind != RIGID) }
+    }
+    let twin: Option<rhi.Twin> = if c.known.contains(pipe) { .None } else {
+        let past = "${BATCH_SKIN}${BATCH_BEND}".replace("palette", "past_palette").replace("skin_at(", "past_skin_at(").replace("firm_at(", "past_firm_at(").replace("mixed_at(", "past_mixed_at(").replace("bent(", "past_bent(")
+        let far = FAR_DRAW.replace("@vertex fn vs(@builtin(vertex_index) k: u32, @builtin(instance_index) id: u32)", "fn far_corner(k: u32, id: u32)")
+        .Some(rhi.Twin { wgsl: if p.look == LOOK_FAR { "${BATCH_IO}${BATCH_PAST}${FAR_MAP}${FAR_IO}${far}${FAR_LABEL}" } else { "${BATCH_IO}${BATCH_PAST}${past}${BATCH_LABEL}" }, desc })
+    }
+    c.notes.push(rhi.Note { at: c.words.len() - 2, pipe, twin, things: 1 })
+}
+/// The place in lot 0 of every push, as `upload` sorted them.
+fn Batch.places(b: Batch) -> Vec<u32> {
+    let next: Vec<u32> = Vec.filled(b.parts.len() + 1, 0u32)
+    for i in 0..b.count { next[b.part_of[i].to_u64() + 1] += 1 }
+    for p in 0..b.parts.len() { next[p + 1] += next[p] }
+    let start = next.clone()
+    let places: Vec<Vec<u32>> = []
+    for h in b.herds {
+        let spots: Vec<math.Vec3> = [x.at for x in h]
+        let v: Vec<u32> = Vec.filled(spots.len(), 0u32)
+        let i: u32 = 0
+        for o in near_order(spots) {
+            v[o.to_u64()] = i
+            i += 1
+        }
+        places.push(v)
+    }
+    let out: Vec<u32> = Vec.filled(b.count, 0u32)
+    for i in 0..b.count {
+        let p = b.part_of[i].to_u64()
+        let l = b.parts[p].ladder
+        out[i] = if l == NONE { next[p] } else { start[p] + places[l.to_u64()][(next[p] - start[p]).to_u64()] }
+        next[p] += 1
+    }
+    out
+}
+/// Puts everything `Frame.know` wants into `c`: places, first pushes, models and keys of the things pushed; then the placed lots.
+fn Batch.tell(b: Batch, mut c: rhi.Cmd) {
+    for s in c.casts { if s.of == b.layout.id { return } }
+    let owner: Vec<u32> = Vec.filled(b.parts.len(), NONE)
+    for m in 0..b.models.len() { if b.owned[m].live { for p in b.models[m] { owner[p.to_u64()] = m.to_u32() } } }
+    // The models that are levels of another are never pushed themselves.
+    for m in 0..b.models.len() { if b.owned[m].live && b.owned[m].levels.len() > 0 { for p in b.models[m] { owner[p.to_u64()] = m.to_u32() } } }
+    let (first, models, keys): (Vec<u32>, Vec<u32>, Vec<u32>) = ([], [], [])
+    let i: u64 = 0
+    let k: u64 = 0
+    let key: u32 = 0
+    while i < b.count {
+        while k < b.keys.len() && b.keys[k].0 <= i {
+            key = b.keys[k].1
+            k += 1
+        }
+        let m = owner[b.part_of[i].to_u64()]
+        first.push(i.to_u32())
+        models.push(m)
+        keys.push(key)
+        i += std.num.max(b.models[m.to_u64()].len(), 1)
+    }
+    let lots: Vec<u32> = []
+    for l in b.lots { for x in [if l.live { l.buf.id } else { 0 }, l.model, l.copies, (l.seal & 0xffffffff).to_u32(), (l.seal >> 32).to_u32()] { lots.push(x) } }
+    let names: Vec<str> = []
+    for m in 0..b.models.len() {
+        let given = m * 2 + 1 < b.names.len()
+        names.push(if given { b.names[m * 2].clone() } else { "" })
+        let posed = [p for p in b.models[m] if b.parts[p.to_u64()].kind != RIGID].len() > 0
+        names.push(if given && !b.names[m * 2 + 1].is_empty() { b.names[m * 2 + 1].clone() } else if posed { "figure" } else { "thing" })
+    }
+    let bits: Vec<u32> = Vec.filled(b.palette.len(), 0u32)
+    for j in 0..bits.len() { bits[j] = b.palette[j].to_bits() }
+    c.casts.push(rhi.Cast { of: b.layout.id, words: [b.places(), first, models, keys, b.sorted[0..b.count * 16].to_vec(), bits, lots], names })
+}
+
+/// How fast things are taken to be the same: metres a second, and metres at least.
+const FAST: f32 = 100.0
+/// How far a thing is from where it would be, had it gone on as it did.
+fn off(old: Seen, now: Seen) -> f32 { old.at.add(old.step).distance(now.at) }
+fn steady(old: Seen, now: Seen) -> bool { off(old, now) <= 0.02 + 0.3 * old.step.length() }
+/// Finds the things of the picture before again. `now` has places, models and keys; the numbers are filled in, and the answer says which it was before, or NONE.
+fn follow(mut now: [Seen], old: [Seen], dt: f32) -> Vec<u32> {
+    let was: Vec<u32> = Vec.filled(now.len(), NONE)
+    let taken: Vec<bool> = Vec.filled(old.len(), false)
+    // Keys leave no doubt. The n-th push with a key is the n-th with it before.
+    let nth: Map<(u32, u32), u32> = Map.new()
+    let by_key: Map<(u32, u32), u32> = Map.new()
+    for i in 0..old.len() { if old[i].key != 0 {
+        let n = nth.lookup((old[i].key, old[i].model)) ?? 0
+        nth.insert((old[i].key, old[i].model), n + 1)
+        by_key.insert((old[i].key, old[i].model * 4096 + n), i.to_u32())
+    } }
+    nth = Map.new()
+    for i in 0..now.len() { if now[i].key != 0 {
+        let n = nth.lookup((now[i].key, now[i].model)) ?? 0
+        nth.insert((now[i].key, now[i].model), n + 1)
+        if by_key.lookup((now[i].key, now[i].model * 4096 + n)) is .Some(j) {
+            was[i] = j
+            taken[j.to_u64()] = true
+        }
+    } }
+    // The rest by model. First whatever goes on as it did, in the order of the pushes.
+    let lists: Map<u32, Vec<u32>> = Map.new()
+    for i in 0..old.len() { if old[i].key == 0 {
+        let l = lists.remove(old[i].model) ?? []
+        l.push(i.to_u32())
+        lists.insert(old[i].model, l)
+    } }
+    let at: Map<u32, u64> = Map.new()
+    let rest: Map<u32, Vec<u32>> = Map.new()
+    for i in 0..now.len() {
+        if now[i].key != 0 { continue }
+        let m = now[i].model
+        let l = lists.lookup(m) ?? []
+        let from = at.lookup(m) ?? 0
+        let found = NONE
+        for k in from..std.num.min(from + 8, l.len()) { if found == NONE && !taken[l[k].to_u64()] && steady(old[l[k].to_u64()], now[i]) {
+            found = l[k]
+            at.insert(m, k + 1)
+        } }
+        if found == NONE && l.len() <= 2048 { for k in 0..l.len() { if found == NONE && !taken[l[k].to_u64()] && steady(old[l[k].to_u64()], now[i]) { found = l[k] } } }
+        if found != NONE {
+            was[i] = found
+            taken[found.to_u64()] = true
+        } else {
+            let r = rest.remove(m) ?? []
+            r.push(i.to_u32())
+            rest.insert(m, r)
+        }
+    }
+    // Then what started, turned or stopped: in order when as many are left as are missing, else the nearest.
+    for m in rest.keys_view() {
+        let r = rest.lookup(m) ?? []
+        let left = [j for j in lists.lookup(m) ?? [] if !taken[j.to_u64()]]
+        let limit = 1.0 + FAST * dt
+        if r.len() == left.len() {
+            for k in 0..r.len() { if off(old[left[k].to_u64()], now[r[k].to_u64()]) <= limit {
+                was[r[k].to_u64()] = left[k]
+                taken[left[k].to_u64()] = true
+            } }
+        } else if r.len() * left.len() < 4000000 { for i in r {
+            let best = NONE
+            let least = 0.5 + 0.2 * FAST * dt
+            for j in left { if !taken[j.to_u64()] && off(old[j.to_u64()], now[i.to_u64()]) < least {
+                least = off(old[j.to_u64()], now[i.to_u64()])
+                best = j
+            } }
+            if best != NONE {
+                was[i.to_u64()] = best
+                taken[best.to_u64()] = true
+            }
+        } }
+    }
+    was
+}
+fn write_grown(mut b: rhi.Buffer, mut room: u64, words: [u32]) -> bool needs { rhi.Host } {
+    let fresh = words.len() > room || room == 0
+    if fresh {
+        if b.id != 0 { rhi.destroy_buffer(b) }
+        room = std.num.max(words.len() * 2, 64)
+        b = rhi.buffer(room * 4, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
+    }
+    if words.len() > 0 { rhi.write_u32(b, 0, words) }
+    fresh
+}
+/// Numbers the things of a batch, sends where they were, and returns the groups for its lots.
+fn Frame.know(mut f: Frame, move s: rhi.Cast) -> Vec<rhi.Group> needs { rhi.Host } {
+    let which: u64 = 0
+    while which < f.track.herds.len() && f.track.herds[which].of != s.of { which += 1 }
+    if which == f.track.herds.len() { f.track.herds.push(Known { of: s.of }) }
+    let h = std.mem.replace(mut f.track.herds[which], Known { of: s.of })
+    if !f.track.has {
+        for x in h.seen { h.lost.push(x) }
+        h.seen.clear()
+    }
+    let (places, words) = (std.mem.take(mut s.words[0]), std.mem.take(mut s.words[4]))
+    let now: Vec<Seen> = []
+    for i in 0..s.words[1].len() {
+        let w = places[s.words[1][i].to_u64()].to_u64() * 16
+        now.push(Seen { id: 0, model: s.words[2][i], key: s.words[3][i], first: s.words[1][i], at: math.Vec3.new(f32.from_bits(words[w + 3]), f32.from_bits(words[w + 7]), f32.from_bits(words[w + 11])) })
+    }
+    if f.track.shift is .Some(m) {
+        for x in mut h.seen { x.at = m.transform_point3(x.at) }
+        for x in mut h.lost { x.at = m.transform_point3(x.at) }
+    }
+    let was = follow(mut now, h.seen, f.track.dt)
+    f.book.number(mut now, was, mut h, s.names, f.track.dt)
+    let past: Vec<u32> = Vec.filled(places.len() * 16, 0u32)
+    for i in 0..now.len() {
+        let end = if i + 1 < now.len() { now[i + 1].first.to_u64() } else { places.len() }
+        let kind = f.book.class_of(s.names, now[i].model)
+        // Farther than anything moves is not a movement.
+        let there = was[i] != NONE && h.seen[was[i].to_u64()].at.distance(now[i].at) <= std.f32.max(CUT_METRES, FAST * f.track.dt)
+        for j in now[i].first.to_u64()..end {
+            let o = places[j].to_u64() * 16
+            if there {
+                let q = h.slots[h.seen[was[i].to_u64()].first.to_u64() + j - now[i].first.to_u64()].to_u64() * 16
+                for k in 0..13u64 { past[o + k] = h.words[q + k] }
+                if f.track.shift is .Some(m) { shift_rows(mut past, o, m) }
+            } else { for k in 0..12u64 { past[o + k] = words[o + k] } }
+            past[o + 13] = now[i].id
+            past[o + 14] = kind
+            past[o + 15] = if there { 1 } else { 0 }
+        }
+    }
+    let old: Vec<u32> = std.mem.replace(mut h.joint_words, std.mem.take(mut s.words[5]))
+    let grown = write_grown(mut h.pasts, mut h.room, past)
+    let grown2 = write_grown(mut h.joints, mut h.joint_room, old)
+    if h.pushed.id == 0 { h.pushed = rhi.buffer(16, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST) }
+    if grown || grown2 || h.renumber {
+        h.renumber = false
+        if h.group.id != 0 { rhi.destroy_group(h.group) }
+        for l in h.lots {
+            rhi.destroy_buffer(l.1)
+            rhi.destroy_group(l.2)
+        }
+        h.lots.clear()
+        h.group = f.things_group(h, h.pushed)
+    }
+    let out: Vec<rhi.Group> = [h.group]
+    let kept: Vec<(u32, rhi.Buffer, rhi.Group)> = []
+    for i in 1..s.words[6].len() / 5 {
+        let l = s.words[6][i * 5..i * 5 + 5]
+        if l[0] == 0 {
+            out.push(h.group)
+            continue
+        }
+        let found: Option<(u32, rhi.Buffer, rhi.Group)> = Option.None
+        for x in h.lots { if x.0 == l[0] { found = .Some(x) } }
+        let x = found ?? f.new_lot(h, s, l)
+        kept.push(x)
+        out.push(x.2)
+    }
+    for x in h.lots { if [k for k in kept if k.0 == x.0].len() == 0 {
+        rhi.destroy_buffer(x.1)
+        rhi.destroy_group(x.2)
+    } }
+    h.lots = kept
+    h.seen = now
+    h.slots = places
+    h.words = words
+    f.track.herds[which] = h
+    out
+}
+fn Frame.things_group(f: Frame, h: Known, lot: rhi.Buffer) -> rhi.Group needs { rhi.Host } { rhi.group(f.track.things, [rhi.Bind.buffer(0, f.track.uni), rhi.Bind.buffer(1, h.pasts), rhi.Bind.buffer(2, h.joints), rhi.Bind.buffer(3, lot)]) }
+fn Frame.new_lot(mut f: Frame, h: Known, s: rhi.Cast, l: [u32]) -> (u32, rhi.Buffer, rhi.Group) needs { rhi.Host } {
+    let first = f.book.placed(s.of, s.names, l)
+    let b = rhi.buffer_u32([first, l[2], f.book.class_of(s.names, l[1]), 0], rhi.BUF_UNIFORM)
+    (l[0], b, f.things_group(h, b))
+}
+/// Moves the three rows at `o` by `m`.
+fn shift_rows(mut w: [u32], o: u64, m: math.Mat4) {
+    let r = [math.Vec4.new(f32.from_bits(w[o + i * 4]), f32.from_bits(w[o + i * 4 + 1]), f32.from_bits(w[o + i * 4 + 2]), f32.from_bits(w[o + i * 4 + 3])) for i in 0..3u64]
+    let moved = m.mul(math.Mat4.from_cols(r[0], r[1], r[2], math.Vec4.new(0.0, 0.0, 0.0, 1.0)).transpose())
+    let n = rows(moved)
+    for i in 0..3u64 { for x in [(0u64, n[i].x), (1, n[i].y), (2, n[i].z), (3, n[i].w)] { w[o + i * 4 + x.0] = x.1.to_bits() } }
+}

@@ -1,0 +1,292 @@
+namespace market_rules
+
+// The townspeople. A mind sees only what a player's machine sees too (itself, the hour, who stands near) and answers with a stride and
+// a wish, so the same minds can drive test players over the network.
+
+/// What somebody wants besides walking.
+@derive(Copy, Eq) pub enum Wish { None, Do, Sign(Act), Say(u32) }
+
+/// Ways to every goal: for each, the cost of walking there from every square metre.
+pub struct Roads {
+    cost: Vec<Vec<u16>>
+}
+const RW: u32 = 200
+const RD: u32 = 184
+const NO_WAY: u16 = 65535
+/// Goals: the piles, the stalls, the lantern stall, then the places to stand about.
+pub const FIRST_STALL: u32 = 4
+pub fn lamp_goal() -> u32 { FIRST_STALL + STALLS.len().to_u32() }
+pub fn first_spot() -> u32 { lamp_goal() + 1 }
+pub fn goals() -> u32 { first_spot() + SPOTS.len().to_u32() }
+pub fn goal(k: u32) -> (f32, f32) {
+    if k < FIRST_STALL { return PILES[k.to_u64()] }
+    if k < lamp_goal() { return (STALLS[(k - FIRST_STALL).to_u64()].0, STALLS[(k - FIRST_STALL).to_u64()].1) }
+    if k == lamp_goal() { return (LAMP_STALL.0, LAMP_STALL.1) }
+    let s = SPOTS[((k - first_spot()).to_u64()) % SPOTS.len()]
+    (s.0, s.1)
+}
+fn road_cell(x: f32, z: f32) -> u32 { (z - BACK).clamp(0.0, (RD - 1).to_f32()).to_u32() * RW + (x - LEFT).clamp(0.0, (RW - 1).to_f32()).to_u32() }
+fn middle(c: u32) -> (f32, f32) { (LEFT + (c % RW).to_f32() + 0.5, BACK + (c / RW).to_f32() + 0.5) }
+const STEPS: [(i32, i32, u32); 8] = [(1, 0, 5), (-1, 0, 5), (0, 1, 5), (0, -1, 5), (1, 1, 7), (1, -1, 7), (-1, 1, 7), (-1, -1, 7)]
+
+pub fn Roads.new(g: Ground) -> Roads {
+    // Close to walls is dearer: people keep to the middle of the street.
+    let dear: Vec<u32> = Vec.filled((RW * RD).to_u64(), 0u32)
+    for c in 0..RW * RD {
+        let (x, z) = middle(c)
+        let r = g.room(x, z)
+        dear[c.to_u64()] = if r < GIRTH { 999 } else if r < 0.7 { 9 } else if r < 1.2 { 3 } else { 0 }
+    }
+    Roads { cost: [ways(dear, k) for k in 0..goals()] }
+}
+fn ways(dear: [u32], to: u32) -> Vec<u16> {
+    let cost: Vec<u16> = Vec.filled(dear.len(), NO_WAY)
+    let wheel: Vec<Vec<u32>> = [[] for _i in 0..32u32]
+    let (x, z) = goal(to)
+    let start = road_cell(x, z)
+    // A goal may stand on something: begin with the free ground round it.
+    for dz in -2..=2i32 { for dx in -2..=2i32 {
+        let c = start.to_i32() + dz * RW.to_i32() + dx
+        if c >= 0 && c < dear.len().to_i32() && (dear[c.to_u64()] < 999 || dx == 0 && dz == 0) {
+            let far = ((dx * dx + dz * dz).to_f32().sqrt() * 5.0).to_u16()
+            cost[c.to_u64()] = far
+            wheel[far.to_u64() % 32].push(c.to_u32())
+        }
+    } }
+    let (now, idle): (u32, u32) = (0, 0)
+    while idle < 32 {
+        let ring = std.mem.take(mut wheel[(now % 32).to_u64()])
+        idle = if ring.is_empty() { idle + 1 } else { 0 }
+        for c in ring {
+            if cost[c.to_u64()].to_u32() != now { continue }
+            let (i, j) = ((c % RW).to_i32(), (c / RW).to_i32())
+            for s in STEPS {
+                let (a, b) = (i + s.0, j + s.1)
+                if a < 0 || b < 0 || a >= RW.to_i32() || b >= RD.to_i32() { continue }
+                let n = (b * RW.to_i32() + a).to_u64()
+                if dear[n] >= 999 { continue }
+                if s.0 != 0 && s.1 != 0 && (dear[(j * RW.to_i32() + a).to_u64()] >= 999 || dear[(b * RW.to_i32() + i).to_u64()] >= 999) { continue }
+                let v = now + s.2 + dear[n]
+                if v < cost[n].to_u32() && v < 65000 {
+                    cost[n] = v.to_u16()
+                    wheel[(v % 32).to_u64()].push(n.to_u32())
+                }
+            }
+        }
+        now += 1
+    }
+    cost
+}
+/// How far it is still, in fifths of a metre and more; `NO_WAY` from where no way leads there.
+pub fn Roads.far(r: Roads, to: u32, x: f32, z: f32) -> u16 { r.cost[to.to_u64()][road_cell(x, z).to_u64()] }
+/// The furthest place on the way that one can walk to straight on.
+pub fn Roads.aim(r: Roads, g: Ground, to: u32, x: f32, z: f32) -> (f32, f32) {
+    let f = r.cost[to.to_u64()]
+    let c = road_cell(x, z)
+    let best = middle(c)
+    let first = true
+    for step in 0..9u32 {
+        let low = f[c.to_u64()]
+        let next = c
+        for s in STEPS {
+            let n = c.to_i32() + s.1 * RW.to_i32() + s.0
+            if n >= 0 && n < f.len().to_i32() && f[n.to_u64()] < low {
+                low = f[n.to_u64()]
+                next = n.to_u32()
+            }
+        }
+        if next == c { break }
+        c = next
+        let q = middle(c)
+        if first || step % 2 == 1 {
+            if !first && !g.clear(x, z, q.0, q.1, GIRTH) { break }
+            best = q
+        }
+        first = false
+    }
+    best
+}
+
+@derive(Copy, Eq) enum Doing { Choose, Walk, Stand }
+/// One townsperson's head.
+pub struct Mind {
+    pub id: u32
+    dice: net.Rng
+    doing: Doing = Doing.Choose
+    goal: u32 = 0
+    /// Place in the goal's crowd, and where that is.
+    seat: u32 = 0
+    at: (f32, f32)
+    look: f32 = 0.0
+    until: u32 = 0
+    aim: (f32, f32)
+    aim_ends: u32 = 0
+    /// How fast this one likes to go, and how far to the side of the straight way.
+    gait: f32
+    side: f32
+    stuck: u32 = 0
+    /// Somebody greeted or spoke to them: when to answer, and which way.
+    answer: u32 = 0
+    toward: f32 = 0.0
+    said: u32 = 0
+}
+pub fn Mind.new(id: u32, seed: u64) -> Mind {
+    let d = net.Rng { state: (seed + id.to_u64() * 7919) | 1 }
+    let _ = d.next()
+    let (gait, side) = (0.62 + 0.38 * d.unit(), d.unit() * 1.8 - 0.9)
+    Mind { id, dice: d, gait, side, at: (0.0, 0.0), aim: (0.0, 0.0) }
+}
+fn Mind.porter(m: Mind) -> bool { m.id % 6 == 0 }
+/// Somebody near waved, bowed or spoke.
+pub fn Mind.hail(mut m: Mind, b: Body, x: f32, z: f32, tick: u32) {
+    if m.answer > tick { return }
+    m.answer = tick + 12 + m.dice.below(14).to_u32()
+    m.toward = facing(x - b.x, z - b.z)
+}
+/// Where the `seat`th of a crowd stands: rings of three to five, each looking at its middle.
+fn place_in(goal_: u32, seat: u32) -> (f32, f32, f32) {
+    let (x, z) = goal(goal_)
+    let ring = seat / 4
+    let wide = 1.75 * (ring.to_f32() + (if goal_ >= first_spot() && SPOTS[(goal_ - first_spot()).to_u64()].3 == 1 { 3.0 } else { 0.35 })).sqrt()
+    let a = ring.to_f32() * 2.39996 + goal_.to_f32()
+    let (cx, cz) = (x + a.sin() * wide, z + a.cos() * wide)
+    let b = (seat % 4).to_f32() * 1.5708 + ring.to_f32() * 0.9
+    let r: f32 = 0.72 + 0.12 * (ring % 3).to_f32()
+    (cx + b.sin() * r, cz + b.cos() * r, facing(-(b.sin()), -(b.cos())))
+}
+
+/// One tick of thinking. `others` are the places of those within a few metres.
+pub fn Mind.think(mut m: Mind, g: Ground, r: Roads, b: Body, goods: u8, lit: bool, hour: Hour, tick: u32, others: [(f32, f32)]) -> (Stride, Wish) {
+    let calm = Stride { yaw: b.yaw }
+    if m.answer != 0 && m.doing == .Stand || m.answer > tick {
+        let s = Stride { yaw: m.toward, push: if wrap(m.toward - b.yaw).abs() > 0.3 { 0.08 } else { 0.0 } }
+        if tick >= m.answer {
+            m.answer = 0
+            return (s, if goods > 0 { .Say(m.dice.below(LINES.len()).to_u32()) } else if m.dice.unit() < 0.3 { .Sign(.Bow) } else { .Sign(.Wave) })
+        }
+        if m.answer < tick + 14 { return (s, .None) }
+    }
+    // The bell calls: most of those with free hands go to the square.
+    if hour == .Gather && goods == 0 && !lit && !m.called() && m.id % 100 < 78 {
+        m.go(g, first_spot() + m.dice.below(CALLED).to_u32())
+        m.until = 0
+    }
+    match m.doing {
+        .Choose => {
+            m.choose(g, goods)
+            (calm, .None)
+        }
+        .Walk => m.walk(g, r, b, goods, lit, hour, tick, others)
+        .Stand => {
+            if tick >= m.until && !(lit && hour != .Quiet) { m.doing = .Choose }
+            // A small turn towards whom they talk with.
+            let off = wrap(m.look - b.yaw)
+            let s = Stride { yaw: m.look, push: if off.abs() > 0.25 { 0.08 } else { 0.0 } }
+            let u = m.dice.unit()
+            if goods > 0 || lit { return (s, .None) }
+            (s, if u < 0.0035 { .Sign(.Talk) } else if u < 0.0042 { .Say(m.dice.below(LINES.len()).to_u32()) } else if u < 0.0047 { .Sign(.Wave) } else if u < 0.0052 { .Sign(.Cheer) } else if u < 0.0070 && in_square(b) { .Sign(.Dance) } else { .None })
+        }
+    }
+}
+fn Mind.called(m: Mind) -> bool { m.goal >= first_spot() && m.goal < first_spot() + CALLED.to_u32() }
+/// No stroll and no chat: to the quay for the next crate, unless they are on their way there.
+pub fn Mind.fetch(mut m: Mind, g: Ground) { if m.doing != .Walk || m.goal >= 4 { m.go(g, m.dice.below(4).to_u32()) } }
+fn Mind.go(mut m: Mind, g: Ground, to: u32) {
+    m.goal = to
+    m.doing = .Walk
+    m.stuck = 0
+    m.aim_ends = 0
+    m.seat = m.dice.below(if to < first_spot() { 1 } else { 56 }).to_u32()
+    for _ in 0..12u32 {
+        let q = place_in(to, m.seat)
+        m.at = (q.0, q.1)
+        m.look = q.2
+        if to < first_spot() || g.room(q.0, q.1) > 0.4 && g.clear(goal(to).0, goal(to).1, q.0, q.1, 0.1) { return }
+        m.seat = m.dice.below(56).to_u32()
+    }
+    m.at = goal(to)
+}
+fn Mind.choose(mut m: Mind, g: Ground, goods: u8) {
+    let u = m.dice.unit()
+    if goods > 0 {
+        // To a stall that deals in this.
+        let k = goods.to_u32() - 1 + 4 * m.dice.below((STALLS.len() + 3 - (goods.to_u64() - 1)) / 4).to_u32()
+        return m.go(g, FIRST_STALL + std.num.min(k, STALLS.len().to_u32() - 1))
+    }
+    if m.porter() && u < 0.8 { return m.go(g, m.dice.below(4).to_u32()) }
+    // The square draws most, then the quay, then the streets.
+    let k = if u < 0.42 { m.dice.below(CALLED) } else { m.dice.below(SPOTS.len()) }
+    m.go(g, first_spot() + k.to_u32())
+}
+fn Mind.walk(mut m: Mind, g: Ground, r: Roads, b: Body, goods: u8, lit: bool, hour: Hour, tick: u32, others: [(f32, f32)]) -> (Stride, Wish) {
+    let (dx, dz) = (m.at.0 - b.x, m.at.1 - b.z)
+    let left = (dx * dx + dz * dz).sqrt()
+    if m.goal < first_spot() {
+        if deed_at(b, goods, lit, hour) is .Take(_) || deed_at(b, goods, lit, hour) is .Sell(_) {
+            if left < 2.0 || goods == 0 {
+                m.doing = .Stand
+                m.until = tick + 14 + m.dice.below(30).to_u32()
+                m.look = facing(dx, dz)
+                return (Stride { yaw: m.look, push: 0.08 }, .Do)
+            }
+        }
+    } else if left < 0.35 || m.stuck > 60 && left < 5.0 {
+        m.doing = .Stand
+        m.until = tick + 100 + m.dice.below(500).to_u32()
+        return (Stride { yaw: m.look }, if hour == .Gather && !lit && goods == 0 && in_square(b) { .Do } else { .None })
+    }
+    if m.stuck > 160 {
+        m.doing = .Choose
+        m.stuck = 0
+    }
+    if tick >= m.aim_ends {
+        m.aim_ends = tick + 6 + m.id % 5
+        m.aim = if left < 14.0 && g.clear(b.x, b.z, m.at.0, m.at.1, GIRTH) { m.at } else {
+            let q = r.aim(g, m.goal, b.x, b.z)
+            let (ax, az) = (q.0 - b.x, q.1 - b.z)
+            let l = (ax * ax + az * az).sqrt().max(0.1)
+            // Keep to one's own side of the street where there is room.
+            let k = m.side * ((g.room(q.0, q.1) - 0.6).clamp(0.0, 1.6))
+            let e = (q.0 - az / l * k, q.1 + ax / l * k)
+            if l > 2.0 && g.clear(b.x, b.z, e.0, e.1, GIRTH) { e } else { q }
+        }
+    }
+    let (wx, wz) = (m.aim.0 - b.x, m.aim.1 - b.z)
+    let l = (wx * wx + wz * wz).sqrt().max(0.01)
+    let (vx, vz) = (wx / l, wz / l)
+    // Round others: aside from those ahead, away from those too close.
+    let (px, pz, slow): (f32, f32, f32) = (0.0, 0.0, 1.0)
+    for o in others {
+        let (ox, oz) = (o.0 - b.x, o.1 - b.z)
+        let d = (ox * ox + oz * oz).sqrt()
+        if d < 0.02 || d > 1.9 { continue }
+        let ahead = (ox * vx + oz * vz) / d
+        if d < 0.75 {
+            px -= ox / d * (0.75 - d) * 2.4
+            pz -= oz / d * (0.75 - d) * 2.4
+        }
+        if ahead > 0.45 {
+            let across = ox * -vz + oz * vx
+            let k = (1.9 - d) * 0.65 * (if across > 0.0 { -1.0 } else { 1.0 })
+            px += -vz * k
+            pz += vx * k
+            if d < 1.0 { slow = slow.min(0.35 + 0.5 * d) }
+        }
+    }
+    let near = if m.goal >= first_spot() { (left / 1.2).clamp(0.3, 1.0) } else { 1.0 }
+    m.stuck = if b.speed < 0.3 { m.stuck + 1 } else if m.stuck > 0 { m.stuck - 1 } else { 0 }
+    let hurry = hour == .Gather && m.called() && left > 12.0 && m.id % 3 == 0
+    (Stride { yaw: facing(vx + px, vz + pz), push: m.gait * slow * near, run: hurry }, .None)
+}
+
+/// Names for townspeople and for players who do not think of one.
+const FIRST: [str; 40] = ["Ada", "Bram", "Cilla", "Dorn", "Edda", "Finn", "Greta", "Hob", "Ines", "Joss", "Kit", "Linnea", "Milo", "Nan", "Otto", "Pia", "Quill", "Rosa", "Sander", "Tilda", "Ulf", "Vera", "Wim", "Yara", "Zeno", "Alba", "Bo", "Clem", "Dita", "Emil", "Fenna", "Gus", "Hanne", "Ivo", "Juno", "Klaas", "Lotte", "Mats", "Nell", "Oskar"]
+const LAST: [str; 24] = ["Reed", "Tallow", "Marsh", "Cooper", "Finch", "Harbour", "Wick", "Pike", "Sedge", "Barley", "Flint", "Quay", "Thorn", "Gale", "Loom", "Copper", "Rook", "Hazel", "Drift", "Bell", "Moss", "Tern", "Vane", "Ashby"]
+pub fn folk_name(id: u32) -> str { "${FIRST[(id.to_u64() * 17 + 3) % 40]} ${LAST[(id.to_u64() * 7 + id.to_u64() / 40) % 24]}" }
+/// What people say in passing.
+pub const LINES: [str; 24] = [
+    "Fresh off the boat, that fish.", "Have you seen the lanterns last night?", "Mind the wet stones.", "Spice pays best tonight.", "My feet are killing me.", "They say the bell is older than the town."
+    "Good evening to you!", "Cloth from the south, soft as butter.", "The tide turns in an hour.", "A crate or two more, then supper.", "Listen, is that the bell?", "I would trade my lantern for a warm pie."
+    "What a crowd!", "The Drowsy Whale has soup.", "Light one for me, will you?", "Never seen so many ships in.", "Come to the square when it rings.", "Careful, that is heavy!"
+    "Plums, sweet plums!", "Best evening of the year.", "Pim's daughter paints the lanterns.", "Shall we dance?", "The stall by the well pays more.", "Smells like rain is over."
+]

@@ -1,0 +1,201 @@
+/// Weather for games made with Bones: it turns by itself, wets the ground, darkens the sky, and tells other organs what it is like outside.
+///
+///     @derive(organ.Set, logic.State) pub struct Organs { weather: weather.Weather = weather.Weather {} }
+namespace weather
+
+/// `Own` is the sky the game came with.
+@derive(Copy, Eq, logic.State) pub enum Kind { Own, Cloudy, Mist, Rain, Storm, Snow }
+pub const KINDS: [(str, Kind); 6] = [("own", Kind.Own), ("cloudy", Kind.Cloudy), ("mist", Kind.Mist), ("rain", Kind.Rain), ("storm", Kind.Storm), ("snow", Kind.Snow)]
+pub fn Kind.named(name: str) -> Option<Kind> {
+    for k in KINDS { if k.0 == name { return .Some(k.1) } }
+    .None
+}
+pub fn Kind.text(k: Kind) -> str {
+    for x in KINDS { if x.1 == k { return x.0.clone() } }
+    ""
+}
+
+/// What it is like outside in this tick. Other organs ask for it with `organ.Ask<weather.Report>`.
+@derive(Copy, logic.State) pub struct Report {
+    /// Where it is heading: the sky follows within half a minute.
+    pub kind: Kind = Kind.Own
+    /// 0..1, what falls, and how much of it is snow.
+    pub rain: f32 = 0.0
+    pub snow: f32 = 0.0
+    /// Metres per second, with its gusts.
+    pub wind: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// 0 clear, 1 one sees a stone's throw.
+    pub fog: f32 = 0.0
+    /// How wet the ground is, 0..1. It dries slowly.
+    pub wet: f32 = 0.0
+}
+/// An event: whoever says it (`organ.Say<weather.Wish>`) turns the weather. It then stays for `seconds`.
+@derive(Copy, logic.State) pub struct Wish { pub kind: Kind = Kind.Rain, pub seconds: f32 = 90.0 }
+
+/// The organ. What is `pub` here may be set in the game's struct, or by a `weather` block in its scene.
+@derive(logic.State) pub struct Weather {
+    pub now: organ.Tell<Report> = organ.tell(Report {})
+    pub wishes: organ.Hear<Wish> = organ.hear()
+    /// How a round begins.
+    pub first: Kind = Kind.Own
+    /// How long one kind stays, about. 0 leaves it as it is until somebody wishes.
+    pub minutes: f32 = 2.5
+    /// What may come by itself.
+    pub kinds: Vec<Kind> = [Kind.Own, Kind.Cloudy, Kind.Rain, Kind.Storm]
+    pub seed: u64 = 1
+    rng: logic.Rng = logic.Rng.new(1, "weather")
+    from: Kind = Kind.Own
+    to: Kind = Kind.Own
+    /// 0..1 on the way from one to the other.
+    turn: f32 = 1.0
+    /// Seconds until the next change.
+    left: f32 = 0.0
+    /// Where the wind blows to, radians from +X towards +Z.
+    toward: f32 = 0.4
+    clock: f32 = 0.0
+    /// What the player set, for the pictures.
+    @logic.State(skip: true) flashes: bool = true
+    @logic.State(skip: true) loud: f32 = 1.0
+    /// Lightning already seen, and the thunder on its way: when, and how loud.
+    @logic.State(skip: true) seen: u64 = 0
+    @logic.State(skip: true) rumble: Vec<(f64, f32)> = []
+}
+/// Seconds a change takes.
+const TURNING: f32 = 25.0
+
+/// What a kind means to the rules: rain, snow, wind, fog.
+fn Kind.report(k: Kind) -> Report {
+    match k {
+        .Own => outside(k, 0.0, 0.0, 2.5, 0.0)
+        .Cloudy => outside(k, 0.0, 0.0, 4.5, 0.05)
+        .Mist => outside(k, 0.0, 0.0, 0.8, 0.9)
+        .Rain => outside(k, 0.6, 0.0, 6.0, 0.2)
+        .Storm => outside(k, 1.0, 0.0, 14.0, 0.3)
+        .Snow => outside(k, 0.8, 1.0, 2.0, 0.35)
+    }
+}
+fn outside(kind: Kind, rain: f32, snow: f32, wind: f32, fog: f32) -> Report { Report { kind, rain, snow, wind: math.Vec3.new(wind, 0.0, 0.0), fog } }
+/// What it means to the sky, beginning from the game's own.
+fn Kind.sky(k: Kind, own: sky.Weather) -> sky.Weather {
+    match k {
+        .Own => own.clone()
+        .Cloudy => sky.Weather { rain: 0.0, ..sky.Weather.OVERCAST }
+        .Mist => sky.Weather { low: own.low, high: own.high, fog: 0.014, fog_falloff: 0.06, haze: 2.2, ..sky.Weather.MIST }
+        .Rain => sky.Weather { rain: 0.6, gust: 0.4, haze: 3.0, fog: 0.0035, fog_falloff: 0.01, ..sky.Weather.OVERCAST }
+        .Storm => sky.Weather { rain: 1.0, fog: 0.005, fog_falloff: 0.01, ..sky.Weather.STORM }
+        .Snow => sky.Weather { fog: 0.008, fog_falloff: 0.01, ..sky.Weather.SNOW }
+    }
+}
+fn lerp(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+
+/// Turns to a kind at once, with the ground as wet as it would be, or over the usual half minute, and lets it stay for `seconds`. For the game itself; organs say a `Wish`.
+pub fn Weather.set(mut w: Weather, k: Kind, seconds: f32, now: bool) {
+    w.left = seconds
+    if k != w.to {
+        // Turning back in the middle of a change begins from what is mostly there.
+        w.from = if w.turn < 0.5 { w.from } else { w.to }
+        w.to = k
+        w.turn = 0.0
+    }
+    if now {
+        w.from = k
+        w.turn = 1.0
+        w.now.value.wet = if k is .Rain | .Storm { 0.8 } else { 0.0 }
+    }
+}
+fn Weather.stay(mut w: Weather) -> f32 { w.minutes * 60.0 * w.rng.range(0.6, 1.4) }
+fn Weather.measure(mut w: Weather) {
+    let (a, b, t) = (w.from.report(), w.to.report(), std.f32.smoothstep(0.0, 1.0, w.turn))
+    let gust = 1.0 + 0.35 * (w.clock * 0.61).sin() * (w.clock * 0.23 + 1.0).sin() + 0.12 * (w.clock * 1.9).sin()
+    let speed = lerp(a.wind.x, b.wind.x, t) * gust
+    w.now.value = Report {
+        kind: w.to, rain: lerp(a.rain, b.rain, t), snow: lerp(a.snow, b.snow, t), fog: lerp(a.fog, b.fog, t), wet: w.now.value.wet
+        wind: math.Vec3.new(w.toward.cos() * speed, 0.0, w.toward.sin() * speed)
+    }
+}
+
+impl organ.Organ for Weather {
+    fn bring(_w: Self, mut b: organ.Bring) {
+        b.sound("rain", "rain")
+        b.sound("wind", "wind")
+        b.sound("thunder", "thunder")
+        b.toggle("flashes", "Lightning flashes", true)
+        b.slider("loud", "Rain and wind", 1.0, 0.0, 1.0, 0.0)
+        b.block(BLOCKS)
+    }
+    fn start(mut w: Self, mut o: organ.World) {
+        for p in o.places { if p.word == "weather" {
+            w.first = Kind.named(p.text("first")) ?? w.first
+            w.minutes = p.num("minutes")
+            w.kinds = [Kind.named(k.trim()) ?? Kind.Own for k in p.text("kinds").split(",")]
+            w.seed = p.num("seed").to_u64()
+        } }
+        w.rng = logic.Rng.new(w.seed, "weather")
+        w.toward = w.rng.range(0.0, std.f32.TAU)
+        w.clock = 0.0
+        let stay = w.stay()
+        w.set(w.first, stay, true)
+        w.measure()
+    }
+    fn before(mut w: Self, mut o: organ.World) {
+        w.clock += o.dt
+        w.turn = (w.turn + o.dt / TURNING).min(1.0)
+        if w.minutes > 0.0 && w.kinds.len() > 0 {
+            w.left -= o.dt
+            if w.left <= 0.0 {
+                // Something else than now, if there is anything else.
+                let others = [k for k in w.kinds if k != w.to]
+                let next = if others.len() > 0 { others[w.rng.below(others.len().to_u32()).to_u64()] } else { w.to }
+                let stay = w.stay()
+                w.set(next, stay, false)
+            }
+        }
+        w.toward += o.dt * 0.012 * (w.clock * 0.05).sin()
+        w.measure()
+        let r = w.now.value
+        let falling = r.rain * (1.0 - r.snow)
+        let wet = r.wet + o.dt * (falling / 30.0 - (if falling > 0.02 { 0.0 } else { 0.006 + r.wind.length() * 0.0006 }))
+        w.now.value.wet = wet.clamp(0.0, 1.0)
+    }
+    fn tick(mut w: Self, mut o: organ.World) {
+        for x in w.wishes.heard { w.set(x.kind, x.seconds, false) }
+        w.flashes = o.setting("flashes") > 0.5
+        w.loud = o.setting("loud")
+        o.note("weather", w.to.text())
+        o.probe("rain", w.now.value.rain)
+        o.probe("wet", w.now.value.wet)
+    }
+    fn show(mut w: Self, mut s: organ.Show) {
+        let r = w.now.value
+        let t = std.f32.smoothstep(0.0, 1.0, w.turn)
+        let air = w.from.sky(s.weather).mix(w.to.sky(s.weather), t)
+        // Drops come after the clouds, and stop before the sun is back.
+        air.rain = r.rain * std.f32.smoothstep(0.3, 0.7, air.low.cover)
+        air.snow = if r.rain > 0.0 { r.snow } else { 0.0 }
+        if r.kind != .Own || w.turn < 1.0 { air.wind = r.wind }
+        w.thunder(air, mut s)
+        if !w.flashes { air.lightning = 0.0 }
+        s.air(air, r.wet)
+        s.keep("rain", w.loud * 0.8 * (r.rain * (1.0 - r.snow)).sqrt(), .None)
+        s.keep("wind", w.loud * (0.5 * (r.wind.length() - 3.0) / 11.0).clamp(0.0, 0.8), .None)
+    }
+}
+/// Thunder follows its flash by the way sound has to go.
+fn Weather.thunder(mut w: Weather, air: sky.Weather, mut s: organ.Show) {
+    let f = air.flash(s.sky_time, math.Vec3.ZERO)
+    let slot = (s.sky_time / 2.0).floor().to_u64()
+    if f.strength > 0.0 && slot != w.seen {
+        w.seen = slot
+        let far = f.pos.distance(s.camera.eye)
+        w.rumble.push((s.sky_time + (far / 343.0).to_f64(), (1.25 - far / 9000.0).clamp(0.15, 1.0)))
+    }
+    for r in w.rumble { if r.0 <= s.sky_time { s.hear("thunder", r.1 * w.loud) } }
+    w.rumble = [r for r in w.rumble if r.0 > s.sky_time]
+}
+const BLOCKS: str = """
+block weather doc="How the weather begins here, and what may come. One in a scene."
+  field first text default=own doc="own (the sky of the game), cloudy, mist, rain, storm or snow"
+  field minutes number default=2.5 doc="how long one kind stays, about; 0 stays for good"
+  field kinds text default="own,cloudy,rain,storm" doc="what may come by itself"
+  field seed number default=1 doc="another number is another week of weather"
+"""

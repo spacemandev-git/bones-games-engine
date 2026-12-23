@@ -112,6 +112,12 @@ pub struct Session {
     pub refused: u64 = 0
     /// Unreliable messages left out because the line was full.
     pub skipped: u64 = 0
+    /// Packets of ours taken for lost, those of them that had arrived after all, and how often no news came for so long that all had to be.
+    pub lost_out: u64 = 0
+    pub needless: u64 = 0
+    pub waits: u64 = 0
+    /// The numbers of the last ones taken for lost, to tell when that was wrong. 0: none.
+    given_up: [u64; 8] = [0u64; 8]
     /// The passing key of whoever called, the same at both ends and never the same twice: what is signed together with it and the server's
     /// key is good for this session only.
     pub caller: [u8; 32] = [0u8; 32]
@@ -368,7 +374,8 @@ pub fn Session.tell(mut s: Session, call: u16, data: [u8], reliable: bool) -> bo
         s.line.push_bytes(data)
     } else {
         if n > MAX_LOOSE || s.loose.len() + n + 6 > 4 * MAX_LOOSE { return false }
-        s.loose.reserve_u8(n + 6)
+        // Filled here, emptied by whichever thread seals: see `par.room`.
+        s.loose.reserve_u8(std.num.max(n + 6, 72))
         s.loose.push_u32_le(n.to_u32())
         s.loose.push_u16_le(call)
         s.loose.push_bytes(data)
@@ -562,7 +569,7 @@ fn Session.keep(mut s: Session, call: u16, reliable: bool, data: [u8]) {
         return
     }
     s.unread += data.len() + 64
-    s.mail.push(Mail { from: 0, call, reliable, data: data.to_vec() })
+    s.mail.push(Mail { from: 0, call, reliable, data: par.parcel(data) })
 }
 fn Session.take_line(mut s: Session, from: u64, data: [u8]) {
     let end = from + data.len()
@@ -570,7 +577,7 @@ fn Session.take_line(mut s: Session, from: u64, data: [u8]) {
     if from > s.want {
         for p in s.pieces { if p.at == from && p.data.len() >= data.len() { return } }
         s.held += data.len()
-        s.pieces.push(Piece { at: from, data: data.to_vec() })
+        s.pieces.push(Piece { at: from, data: par.parcel(data) })
         return
     }
     s.build.push_bytes(data[s.want - from..])
@@ -679,6 +686,13 @@ fn Session.heed(mut s: Session, t: u64, i: Item) {
         }
     }
     s.trips.truncate(kept)
+    for k in 0..8u64 {
+        let n = s.given_up[k]
+        if n != 0 && i.has(n, top) {
+            s.needless += 1
+            s.given_up[k] = 0
+        }
+    }
     s.acked = std.num.max(s.acked, top)
     // Only for what we still waited for. On a line slower than our patience everything comes after we gave it up: then patience has to
     // grow until one is in time and tells how long the way is.
@@ -726,6 +740,8 @@ fn Session.arrived(mut s: Session, from: u64, to: u64) {
 }
 fn Session.lose(mut s: Session, r: Trip) {
     s.in_air -= r.size
+    s.given_up[s.lost_out % 8] = r.n
+    s.lost_out += 1
     s.loss += (1.0 - s.loss) * 0.02
     if r.len > 0 {
         let n = s.lost.len()
@@ -790,7 +806,10 @@ pub fn Session.flush(mut s: Session, now: u64, mut out: Vec<Vec<u8>>) {
         s.end("Nothing was heard for ${s.limits.patience / 1000} seconds: the connection is lost.")
         return
     }
-    if s.lose_old(t) { s.backoff += 1 }
+    if s.lose_old(t) {
+        s.backoff += 1
+        s.waits += 1
+    }
     s.renew(t)
     s.speak(t, mut out)
 }
@@ -968,7 +987,9 @@ fn Session.tell_have(mut s: Session, t: u64, mut g: Page) {
     s.owe = false
 }
 fn Session.post(mut s: Session, t: u64, g: Page, trip: Trip, asks: bool, mut out: Vec<Vec<u8>>) {
-    let p = zeros(OUTER + g.at + SEAL)
+    // Sealed by one thread, freed by another: see `par.room`.
+    let p = zeros(std.num.max(OUTER + g.at + SEAL, 72))
+    p.truncate(OUTER + g.at + SEAL)
     let head: [u8; 9] = [0u8; 9]
     head[0] = if s.out_odd { ODD } else { EVEN }
     std.bytes.store_u32_le_slice(mut head, 1, s.id)

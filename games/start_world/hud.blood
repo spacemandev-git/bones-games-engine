@@ -1,0 +1,106 @@
+/// What is written on the screen: names and words over heads, the stones, the line for words, and the door for those with an account.
+namespace start_world
+
+fn Game.hud(mut g: Game) needs { rhi.Plat, rhi.Net } {
+    g.heads()
+    let standing = [x for x in g.up if x >= 1.0].len()
+    g.k.ui.open("stones", ui.Area { anchor: .TopLeft, dx: 22.0, dy: 18.0, gap: 4.0 })
+    g.k.ui.scene_text(if standing == STONES { "The ring stands!" } else { "$standing of $STONES stones stand" }, 24.0)
+    if g.raised > 0 { g.k.ui.scene_text(if g.raised == 1 { "You helped with one" } else { "You helped with ${g.raised}" }, 16.0) }
+    g.k.ui.close()
+    g.k.ui.open("who", ui.Area { anchor: .TopRight, dx: 22.0, dy: 18.0, dir: .Row, gap: 10.0 })
+    if g.link.alone { g.k.ui.scene_text("On your own", 16.0) } else {
+        if g.link.v.uid != 0 { g.k.ui.scene_text("${g.bodies.len()} here", 16.0) }
+        // While somebody types, Enter must not press this.
+        if !g.talking && g.k.ui.button_as(if g.known() { g.link.v.name } else { "Log in" }, ui.Button { icon: .User }) { g.door.open = !g.door.open }
+    }
+    g.k.ui.close()
+    // Turned away: only the door leads on. Let in with a name: it closes.
+    if !g.link.alone && g.link.v.state() == .Over { g.door.open = true }
+    if g.door.asked && g.known() { g.door = Door {} }
+    let i = nearest(g.me, g.link.stones().0)
+    let words = g.link.v.words()
+    g.k.ui.open("line", ui.Area { anchor: .Bottom, dy: 30.0, gap: 10.0, align: .Some(.Center) })
+    if !g.link.alone && !words.is_empty() { g.k.ui.scene_text(words, 18.0) }
+    if g.talking { g.speak() } else if i > 0 {
+        let (hands, up) = (g.hands[i - 1], g.up[i - 1])
+        g.k.ui.bar("stone", up, .Up, .Accent, if hands == 0 { "Nobody pulls" } else if hands == 1 { "One pulls" } else { "$hands pull together" }, 260.0)
+        if g.k.ui.button_as(if g.pulling() { "Pulling" } else { "Take hold  E" }, ui.Button { tone: .Accent, off: g.pulling() }) { g.press |= HOLD }
+    } else if g.raised == 0 && standing < STONES && words.is_empty() { g.k.ui.scene_text("Walk to a glowing ring and take hold of the rope", 18.0) }
+    if !g.talking && !g.door.open && !g.k.ui.touch {
+        g.k.ui.open("keys", ui.Area { dir: .Row, gap: 14.0 })
+        g.k.ui.prompt("Enter", "Talk")
+        g.k.ui.prompt("Q", "Wave")
+        g.k.ui.close()
+    }
+    g.k.ui.close()
+    if g.door.open { g.at_the_door() }
+}
+fn Game.pulling(g: Game) -> bool {
+    let does = g.link.stones().1
+    does > 0 && does < WAVING
+}
+fn Game.known(g: Game) -> bool { g.link.v.uid > 0 && g.link.v.uid < realm.FIRST_GUEST }
+
+fn Game.speak(mut g: Game) {
+    let done = g.k.ui.field("words", mut g.line, "Say something to those near you")
+    g.k.ui.focus_last()
+    if g.line.len() > LETTERS { g.line = g.line[0..g.line.floor_char_boundary(LETTERS)].clone() }
+    if !done { return }
+    if !g.line.trim().is_empty() { g.link.tell(SAY, std.bytes.of_str(g.line.trim())) }
+    g.line = ""
+    g.talking = false
+}
+/// Guests need nothing, and nothing is kept of them. With a name and a password one finds again what one has done.
+fn Game.at_the_door(mut g: Game) needs { rhi.Plat, rhi.Net } {
+    g.k.ui.panel("door", ui.Area { anchor: .Right, dx: 22.0, w: .Px(330.0), gap: 10.0 })
+    if g.known() {
+        g.k.ui.heading(g.link.v.name)
+        g.k.ui.small("Your place on the hill and the stones you raised are kept.")
+        if g.k.ui.button_as("Log out everywhere", ui.Button { tone: .Normal, icon: .Lock }) { g.link.v.log_out() }
+    } else {
+        g.k.ui.heading("Come with a name")
+        g.k.ui.small("Then your place and your stones are kept. As a guest nothing is.")
+        let _ = g.k.ui.field("name", mut g.door.name, "Name, 3 to 20 letters")
+        let _ = g.k.ui.secret("password", mut g.door.password, "Password")
+        let off = g.door.name.is_empty() || g.door.password.is_empty()
+        g.k.ui.row(10.0)
+        let old = g.k.ui.button_as("Log in", ui.Button { tone: .Accent, off })
+        let fresh = g.k.ui.button_as("New account", ui.Button { off })
+        g.k.ui.close()
+        if old || fresh {
+            g.arrive(Link.online(.Password { name: g.door.name.clone(), password: std.mem.take(mut g.door.password), fresh }))
+            g.door.asked = true
+        }
+    }
+    if g.link.v.state() == .Over { if g.k.ui.button("Go on as a guest") { g.arrive(Link.online(.Guest { name: "" })) } }
+    if g.k.ui.button_as("Close", ui.Button { tone: .Quiet }) || g.k.ui.back { g.door.open = false }
+    g.k.ui.close()
+}
+
+/// Names of the nearest, and what they say.
+fn Game.heads(mut g: Game) {
+    let (w, h) = (g.k.app.w.to_f32(), g.k.app.h.to_f32())
+    let near = [(b.at.distance(g.place(g.me)), b.uid, b.at.add(math.Vec3.new(0.0, 2.05, 0.0))) for b in g.bodies]
+    near.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } }
+    let (px, wide) = (h / 720.0, w / h)
+    let taken: Vec<ui.Rect> = []
+    for n in near[0..std.num.min(HEADS, near.len())] {
+        let p = g.k.view.project(n.2, wide)
+        if p.z <= 0.0 || p.x.abs() > 1.1 || p.y.abs() > 1.1 { continue }
+        let (x, y) = ((p.x * 0.5 + 0.5) * w, (0.5 - p.y * 0.5) * h)
+        // Where a nearer one's name already is, there is no room for another.
+        let name = ui.rect(x - 60.0 * px, y - 18.0 * px, 120.0 * px, 18.0 * px)
+        if n.1 != g.link.v.uid && !taken.any({ r => { let c = r.cut(name); c.w > 0.0 && c.h > 0.0 } }) {
+            taken.push(name)
+            g.k.ui.canvas.text(g.name(n.1), x, y - 18.0 * px, ui.TextStyle { size: 14.0 * px, font: 1, align: .Center, outline: 1.5 * px, outline_color: ui.rgba(0x05070c, 0.85), color: ui.WHITE }, 0.0)
+        }
+        for s in g.said { if s.uid == n.1 {
+            let st = ui.TextStyle { size: 15.0 * px, color: ui.rgb(0x2a1a14), align: .Center }
+            let (tw, th) = g.k.ui.canvas.measure(s.text, st, 230.0 * px)
+            let r = ui.rect(x - tw * 0.5 - 10.0 * px, y - th - 32.0 * px, tw + 20.0 * px, th + 10.0 * px)
+            g.k.ui.canvas.rect(r, ui.Paint { fill: ui.rgba(0xfff6e4, 0.94), radius: 8.0 * px })
+            g.k.ui.canvas.text(s.text, r.x + 10.0 * px, r.y + 4.0 * px, st, tw + 1.0)
+        } }
+    }
+}
