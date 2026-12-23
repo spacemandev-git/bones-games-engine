@@ -52,6 +52,8 @@ const AWAY: u64 = 2500
 /// present one, so towards somebody who confirms nothing a key stays in use until the session ends.
 const KEY_PACKETS: u64 = 1048576
 const KEY_AGE: u64 = 600000
+/// News that only unreliable messages came waits this long for a packet that goes anyway: a little more than a tick of a server.
+const NEWS_WAIT: u64 = 60
 
 /// What one connection may take up. A server keeps these small: strangers fill them.
 @derive(Copy) pub struct Limits {
@@ -143,6 +145,8 @@ pub struct Session {
     floor: u64 = 0
     /// Something arrived that we did not confirm yet.
     owe: bool = false
+    /// When they have to know at the latest that their packets came.
+    owe_by: u64 = 0
     fresh: bool = false
     heard: u64 = 0
     /// When we last sent something that asks for an answer.
@@ -333,7 +337,7 @@ fn Session.dare_for(s: Session, to: u64) -> u64 {
 /// Packets now go to another address, `to`, or through another socket. The new way is tried gently, and a server sends little until
 /// that address has shown that it hears us, now or when `probe` asked there last.
 pub fn Session.moved(mut s: Session, to: u64 = 0) {
-    s.lose_until(std.u64.MAX)
+    for r in std.mem.take(mut s.trips) { s.lose(r) }
     s.calmed = s.seq
     s.window = FIRST_WINDOW
     s.slow = true
@@ -481,6 +485,7 @@ fn Session.take(mut s: Session, t: u64, packet: [u8]) -> bool {
     let unread = if s.mail.is_empty() { 0 } else { s.unread }
     if !sense.0 || sense.1 > 0 && unread + s.held + s.build.len() + sense.1 > s.limits.memory { return false }
     // From here on it is new, and will be kept.
+    let pressing = n != s.seen + 1 || s.owe || s.dare is .Some(_)
     if n > s.seen {
         s.fresh = true
         for i in 1..std.num.min(n / 64 - s.seen / 64, 16) + 1 { s.bits[(s.seen / 64 + i) % 16] = 0 }
@@ -504,7 +509,12 @@ fn Session.take(mut s: Session, t: u64, packet: [u8]) -> bool {
     loop {
         let i = item(p, mut at)
         if i.kind == 0 { break }
-        if i.kind != HAVE && i.kind != FAREWELL { s.owe = true }
+        if i.kind != HAVE && i.kind != FAREWELL {
+            // Whoever sent a part of the line, or lost something, waits for the news; and one packet may wait, not two.
+            let by = if (i.kind == LOOSE || i.kind == PING) && !pressing { t + NEWS_WAIT } else { t }
+            s.owe_by = if s.owe { std.num.min(s.owe_by, by) } else { by }
+            s.owe = true
+        }
         if i.kind == HAVE { s.heed(t, i) } else if i.kind == LINE { s.take_line(whole(i.a, s.want), i.data) } else if i.kind == LOOSE { s.keep(i.call, false, i.data) } else if i.kind == SPLIT { s.take_split(i) } else if i.kind == HELLO {
             if s.server && s.hello is .None && n <= BACK { s.hello = .Some(i.data.to_vec()) }
         } else if i.kind == DARE {
@@ -728,17 +738,21 @@ fn Session.lose(mut s: Session, r: Trip) {
         s.calmed = s.seq
     }
 }
-/// Gives up on all packets sent before `time`.
-fn Session.lose_until(mut s: Session, time: u64) {
+/// Gives up on all packets that nothing was heard of for too long. True when there were any.
+fn Session.lose_old(mut s: Session, t: u64) -> bool {
+    let patient = s.patient()
     let kept: u64 = 0
-    for k in 0..s.trips.len() {
+    let n = s.trips.len()
+    for k in 0..n {
         let r = s.trips[k]
-        if r.at < time { s.lose(r) } else {
+        // News of a packet without a part of the line may have waited.
+        if t > r.at + patient + (if r.len == 0 { NEWS_WAIT } else { 0 }) { s.lose(r) } else {
             s.trips[kept] = r
             kept += 1
         }
     }
     s.trips.truncate(kept)
+    kept < n
 }
 fn Session.patient(s: Session) -> u64 {
     let ms = if s.rtt == 0.0 { 600 } else { (s.rtt + s.rtt_var * 4.0 + 80.0).clamp(150.0, 6000.0).to_u64() }
@@ -776,10 +790,7 @@ pub fn Session.flush(mut s: Session, now: u64, mut out: Vec<Vec<u8>>) {
         s.end("Nothing was heard for ${s.limits.patience / 1000} seconds: the connection is lost.")
         return
     }
-    if !s.trips.is_empty() && t > s.trips[0].at + s.patient() {
-        s.lose_until(t - s.patient())
-        s.backoff += 1
-    }
+    if s.lose_old(t) { s.backoff += 1 }
     s.renew(t)
     s.speak(t, mut out)
 }
@@ -802,6 +813,8 @@ fn Session.speak(mut s: Session, t: u64, mut out: Vec<Vec<u8>>) {
     // The line is sure of half of what may go.
     let line = std.num.min(s.base + s.pending() - s.next, s.base + s.reach_out() - s.next) + s.lost.fold(0u64) { n, r => n + (r.1 - r.0) }
     let loosely = budget - std.num.min(line, budget / 2)
+    // Nothing but news, and that can wait: it goes with the next packet.
+    if s.loose.is_empty() && line == 0 && !greeting && !ping && s.owed is .None && s.dare is .None && t < s.owe_by { return }
     let loose = std.mem.take(mut s.loose)
     let li: u64 = 0
     let part: u64 = 0
