@@ -29,6 +29,8 @@ struct Shelf {
     lin: rhi.Sampler
     aniso: rhi.Sampler
     blank: rhi.Texture
+    /// Fingerprint and layer of every image stored.
+    prints: Vec<(u64, u32)> = []
 }
 fn page_format(colour: bool) -> rhi.Format { if colour { rhi.Format.RGBA8_SRGB } else { rhi.Format.RGBA8 } }
 fn mips_of(size: u32) -> u32 {
@@ -78,44 +80,71 @@ fn Shelf.bind(s: Shelf, size: u64) -> rhi.Group needs { rhi.Host } {
     }
     rhi.group(s.layout, [rhi.Bind.view(0, v[0]), rhi.Bind.view(1, v[1]), rhi.Bind.sampler(2, s.aniso)])
 }
-/// Copies an image into the array for `size` and returns its layer.
-fn Shelf.add(mut s: Shelf, img: geo.Image, size: u64, colour: bool) -> u32 needs { rhi.Host } {
+/// Makes room for one more layer in the array for `size` and returns its number.
+fn Shelf.reserve(mut s: Shelf, size: u64, colour: bool) -> u32 needs { rhi.Host } {
     let edge = SIZES[size]
-    let mips = mips_of(edge)
-    let kind: u64 = if colour { 0 } else { 1 }
-    let at = size * 2 + kind
-    let c = rhi.Cmd.new()
-    if s.pages[at].used == s.pages[at].room {
+    let at = size * 2 + if colour { 0 } else { 1 }
+    let layer = s.pages[at].used
+    if layer == s.pages[at].room {
         let old = s.pages[at]
         let room = if old.room == 0 { 2 } else { old.room * 2 }
+        let mips = mips_of(edge)
         let t = rhi.texture(rhi.TextureDesc { w: edge, h: edge, layers: room, mips, format: page_format(colour), usage: rhi.TEX_BIND | rhi.TEX_RENDER | rhi.TEX_COPY_SRC | rhi.TEX_COPY_DST })
+        let c = rhi.Cmd.new()
         if old.used > 0 { for m in 0..mips { c.copy_texture(old.tex, t, rhi.Region { mip: m, w: edge >> m, h: edge >> m, d: old.used }) } }
         let _ = c.submit()
-        c.reset()
         if old.tex.id != 0 { rhi.destroy_texture(old.tex) }
         s.pages[at] = Pages { tex: t, used: old.used, room }
         rhi.destroy_group(s.groups[size])
         s.groups[size] = s.bind(size)
     }
-    let layer = s.pages[at].used
     s.pages[at].used = layer + 1
+    layer
+}
+/// One mip of a layer.
+fn Shelf.layer(s: Shelf, size: u64, colour: bool, layer: u32, mip: u32) -> rhi.View needs { rhi.Host } {
+    rhi.view(s.pages[size * 2 + if colour { 0 } else { 1 }].tex, rhi.ViewDesc { mip, mips: 1, layer, layers: 1 })
+}
+/// Copies an image into the array for `size` and returns its layer.
+fn Shelf.add(mut s: Shelf, img: geo.Image, size: u64, colour: bool) -> u32 needs { rhi.Host } {
+    let print = fingerprint(img, size, colour)
+    for k in s.prints { if k.0 == print { return k.1 } }
+    let layer = s.reserve(size, colour)
+    s.prints.push((print, layer))
+    let kind: u64 = if colour { 0 } else { 1 }
     let own = rhi.texture(rhi.TextureDesc { w: img.w, h: img.h, format: page_format(colour), usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
     rhi.write_texture(own, rhi.Region { w: img.w, h: img.h }, img.w * 4, img.pixels)
-    let views: Vec<rhi.View> = []
+    let g = rhi.group(s.blit_layout, [rhi.Bind.texture(0, own), rhi.Bind.sampler(1, s.lin)])
+    let to = s.layer(size, colour, layer, 0)
+    let c = rhi.Cmd.new()
+    draw_to(mut c, to, false, s.fill[kind], g, 0)
+    let _ = c.submit()
+    rhi.destroy_group(g)
+    rhi.destroy_view(to)
+    rhi.destroy_texture(own)
+    s.shrink(size, colour, layer, true)
+    layer
+}
+/// Makes the mips of a layer. `leaves` keeps the opaque share of cut-outs; without it every mip is the plain mean.
+fn Shelf.shrink(s: Shelf, size: u64, colour: bool, layer: u32, leaves: bool) needs { rhi.Host } {
+    let kind: u64 = if colour { 0 } else { 1 }
+    let views = [s.layer(size, colour, layer, m) for m in 0..mips_of(SIZES[size])]
     let groups: Vec<rhi.Group> = []
-    for m in 0..mips {
-        let from = if m == 0 { own.view() } else { views[(m - 1).to_u64()] }
-        let g = rhi.group(s.blit_layout, [rhi.Bind.view(0, from), rhi.Bind.sampler(1, s.lin)])
-        let to = rhi.view(s.pages[at].tex, rhi.ViewDesc { mip: m, mips: 1, layer, layers: 1 })
-        views.push(to)
+    let c = rhi.Cmd.new()
+    for m in 1..views.len() {
+        let g = rhi.group(s.blit_layout, [rhi.Bind.view(0, views[m - 1]), rhi.Bind.sampler(1, s.lin)])
         groups.push(g)
-        draw_to(mut c, to, false, if m == 0 { s.fill[kind] } else { s.halve[kind] }, g, 0)
+        draw_to(mut c, views[m], false, if leaves { s.halve[kind] } else { s.fill[kind] }, g, 0)
     }
     let _ = c.submit()
     for g in groups { rhi.destroy_group(g) }
     for v in views { rhi.destroy_view(v) }
-    rhi.destroy_texture(own)
-    layer
+}
+/// Tells pictures apart, so that models which share one store it once.
+@overflow(wrap) fn fingerprint(img: geo.Image, size: u64, colour: bool) -> u64 {
+    let h = (14695981039346656037 ^ size ^ (if colour { 256 } else { 0 }) ^ (img.w.to_u64() << 32)) * 1099511628211
+    for x in img.pixels { h = (h ^ x.to_u64()) * 1099511628211 }
+    h
 }
 
 test "sizes round up and stop at the largest" {
