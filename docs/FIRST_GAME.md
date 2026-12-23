@@ -361,10 +361,10 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
         g.carry -= STEP
     }
     g.report()
-    if !g.agent.drawing() { return g.app.end() }
-
     let hero = g.rules.hero
     let cam = g.agent.view(gfx.Camera { eye: hero.add(v3(0.0, 5.0, 9.5)), target: hero.add(v3(0.0, 1.6, -5.0)) })
+    if !g.agent.drawing() { return g.app.end() }
+
     let lights: Vec<gfx.Light> = []
     show(mut g.batch, g.rules, g.look, g.app.time.to_f32(), mut lights)
     g.frame.begin(g.app.w, g.app.h, g.app.time, cam, gfx.Environment {}, lights)
@@ -573,10 +573,10 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
         }
     }
     g.report()
-    if !g.agent.drawing() { return g.app.end() }
-
     let hero = g.rules.hero
     let cam = g.agent.view(gfx.Camera { eye: hero.add(v3(0.0, 5.0, 9.5)), target: hero.add(v3(0.0, 1.6, -5.0)) })
+    if !g.agent.drawing() { return g.app.end() }
+
     // The sun sinks as the time runs out.
     let sun = sky.Heavens.angles(2.0 + 9.0 * g.rules.left / DUSK, 335.0)
     let air = sky.Weather.FAIR

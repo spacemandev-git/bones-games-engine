@@ -138,9 +138,9 @@ export function create(name, kind) {
         g.agent.marker("lantern \${k + 1}", g.world.ground(LANTERNS[k].0, LANTERNS[k].1))
         g.agent.goal("lantern \${k + 1}", g.lit[k])
     }
+    let camera = g.agent.view(g.hero.camera(g.world))
     if !g.agent.drawing() { return g.app.end() }
-    g.agent.zone_start("draw")
-    let camera = g.agent.view(g.hero.camera(g.world))\n`],
+    g.agent.zone_start("draw")\n`],
       ['    let _ = c.submit()\n', '    g.agent.count(c)\n    let _ = c.submit()\n    g.agent.zone_end()\n']])
   } catch (e) { rmSync(to, { recursive: true, force: true }); throw e }
   return rel(to)
