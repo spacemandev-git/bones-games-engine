@@ -15,7 +15,7 @@ tools/bones record --again DIR [--size WxH] [--layers L] [--fps N] [--out DIR]  
 tools/bones record --check DIR [--with OTHER] [--quick]                           looks for faults in a data set"
 
 /// Players know what happened in all episodes but the last this many. Fixed, so that up to 8 games at once give the same data as one.
-const LAG: u64 = 16
+const LAG: u64 = 24
 /// The options as given.
 struct Args { words: Vec<str>, named: Vec<(str, str)> }
 fn read_args(a: [str]) -> Args {
@@ -107,12 +107,14 @@ fn room(dir: str) -> Option<f64> needs { std.sys.Process } {
     .Some((std.num.parse_f64(f[3]) ?? 0.0) * 1024.0)
 }
 /// Bytes of a frame, milliseconds for it, and whether the game itself makes its variants, from two seconds of play.
-fn trial(l: Launch, p: Plan, t: Job, out: str) -> (f64, f64, bool) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Poll, std.os.Libc } fails { Gone } {
+fn trial(l: Launch, p: Plan, t: Job, out: str) -> (f64, f64, f64, bool) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Poll, std.os.Libc } fails { Gone } {
     let mine = l.clone()
-    mine.env.push("BONES_EPISODE=${t.seed} ${t.variant} ${t.given}")
+    mine.env.push("BONES_EPISODE=${t.line()}")
+    let begun = ms()
     let g = mine.start("trial")?
     defer Game.end(move g)
     let v = g.begin(t)? ?? fail Gone { why: "the game cannot start an episode, not even in a new process" }
+    let load = (ms() - begun).to_f64()
     let s = State.read(v)
     let have: Vec<str> = []
     if v.get_view("layers") is .Some(x) { for i in 0..x.len() { have.push(text(x.at_view(i))) } }
@@ -129,7 +131,7 @@ fn trial(l: Launch, p: Plan, t: Job, out: str) -> (f64, f64, bool) needs { std.s
     let each = (ms() - t0).to_f64() / n.to_f64()
     std.sys.Fs.remove("$out/.record/trial.tar") catch { std.sys.IoError { .. } => {} }
     let f = number(e.get_view("frames"), 1.0)
-    (number(e.get_view("bytes"), 0.0) / std.num.max(f, 1.0), each, own)
+    (number(e.get_view("bytes"), 0.0) / std.num.max(f, 1.0), each, load, own)
 }
 
 /// The episodes of a data set, read from the lines that describe them.
@@ -222,7 +224,7 @@ fn run(a: Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sy
     let about = std.json.Value.parse(std.sys.Fs.read_text("package.json") ?? "{}") ?? std.json.Value.Null
     let plan = Plan {
         game: game.clone(), build: sum[0..16].clone(), engine: text(about.get_view("version")), seed, every: 60 / fps, frames: std.num.max((length * fps.to_f64()).to_u64(), 2), want_frames: (hours * 3600.0 * fps.to_f64()).to_u64(), want_episodes: episodes, w, h,
-        layers: a.get("layers") ?? if again.is_empty() { "rgb" } else { text(head.get_view("layers")) }, kinds, shares, variants, hold_out: hold, val, light: a.get("plain").is_none(), camera: a.get("camera").is_some(), lag: std.num.max(jobs * 2, LAG), cut: 3.0, file: a.get("script") ?? "", yours: a.get("yours") ?? "", branches: a.num("branches", 1.0, 1.0, 1000.0)?.to_u64(),
+        layers: a.get("layers") ?? if again.is_empty() { "rgb" } else { text(head.get_view("layers")) }, kinds, shares, variants, hold_out: hold, val, light: a.get("plain").is_none(), camera: a.get("camera").is_some(), lag: std.num.max(jobs * 3, LAG), cut: 3.0, file: a.get("script") ?? "", yours: a.get("yours") ?? "", branches: a.num("branches", 1.0, 1.0, 1000.0)?.to_u64(),
     }
     std.sys.Fs.make_dir_all("$out/.record/logs")?
     if a.get("again") is .Some(dir) {
@@ -262,7 +264,7 @@ fn run(a: Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sy
         (std.tasks.Task.join_ok(move one), std.tasks.Task.join_ok(move two))
     }
     let model = learned?
-    let (bytes, each, own) = tried?
+    let (bytes, each, load, own) = tried?
     std.sys.Fs.write_atomic(kept, std.bytes.of_str(std.json.encode(model)))?
     // A game that builds light and weather from the number of the variant knows better than this program.
     if own && plan.light && again.is_empty() {
@@ -272,7 +274,7 @@ fn run(a: Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sy
     }
     let cell = model.cell()
     let script = if plan.file.is_empty() { [] } else { read_script(std.sys.Fs.read_text(plan.file) catch { _ => return bad("cannot read ${plan.file}")? }) }
-    let b = Board { again: again.clone(), plan: plan.clone(), model: model.clone(), out: out.clone(), script, counts: Vec.filled(plan.kinds.len(), 0u64), waiting: Map.new<u64, Outcome>(), base: Atlas.new(cell), shards: Map.new<str, Shard>(), shard_limit: 500000000 }
+    let b = Board { again: again.clone(), plan: plan.clone(), model: model.clone(), out: out.clone(), script, counts: Vec.filled(plan.kinds.len(), 0u64), waiting: Map.new<u64, Outcome>(), base: Atlas.new(cell), shards: Map.new<str, Shard>(), shard_limit: 500000000, seats: jobs }
     b.resume()?
     let want = if !again.is_empty() { frames_of(again) } else if plan.want_frames > 0 { plan.want_frames } else { plan.want_episodes * plan.frames }
     let more = if want > b.frames { want - b.frames } else { 0 }
@@ -284,13 +286,15 @@ fn run(a: Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sy
         say("${size_text(free)} are free")
     }
     let before = b.frames
+    // As many games more as load while the others play.
+    let spare = std.num.min(std.num.max(std.f64.ceil(jobs.to_f64() * load / std.num.max(plan.frames.to_f64() * each, 1.0)).to_u64(), 1), jobs)
     let m = std.sync.Mutex.new(move b)
     let t0 = ms()
     let tty = std.sys.Stdio.is_tty(2)
     let stopped = false
     scope {
         let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
-        for j in 0..jobs { tasks.push(fork { work(m, l, j) }) }
+        for j in 0..jobs + spare { tasks.push(fork { work(m, l, j) }) }
         let told = ms()
         loop {
             let sig = std.sys.Signals.wait(watch, .Some(500000000)) catch { std.sys.IoError { .. } => Option<std.sys.Signal>.None }
