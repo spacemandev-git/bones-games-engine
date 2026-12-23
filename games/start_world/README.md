@@ -37,6 +37,10 @@ those who are near; `see` and `Body.step` draw it. Raise `VERSION` when the rule
 - A stone and all who raised it are saved in one piece: after a crash both are there or neither.
 - When the connection breaks it comes back by itself. When the server begins again, stones that stood still stand.
 
+## People who live here
+`build/start_world serve --residents games/start_world/residents` lets three characters live on the hill: Oda counts the stones, Bram raises them, Nell keeps the fire company. Their names say that
+they are machines, and `/mute oda` quiets one. Say a name and that one answers or nobody does; without a name the nearest within 5 m does. `residents.blood` is what they can do here; the files in `residents/` are who they are. [The guide](../../docs/RESIDENTS.md).
+
 ## For others
 `tools/bones run` serves this machine only. For real, build the program and let it serve:
 ```sh

@@ -1,0 +1,89 @@
+namespace residents
+
+// A habit is a list of rules of `logic.Rules`; what they lead to is one step or several, which `logic.Tree` runs in order, and then again:
+//
+//     hour >= 21 -> walk mill; sleep
+//     flour < 1 and hour > 7 -> walk field; work for 2 h; walk mill
+//     -> walk square; talk weather; rest for 30 min
+//
+// The first rule that fits counts. Something begun that ends by itself is finished before a later rule is heard; an earlier one is heard at once.
+
+/// One thing to do: a verb of the world, where, and for how long at most (seconds of world time; 0: until it is done).
+@derive(Copy, Eq, logic.State) pub struct Step { pub verb: u32 = 0, pub to: u32 = 0, pub secs: u64 = 0, at: u32 = 0 }
+/// What a rule or a thinker leads to.
+pub struct Act { pub text: str, pub steps: Vec<Step>, tree: logic.Tree<Step> }
+pub struct Habit { rules: logic.Rules = logic.Rules {}, at: Vec<u32> = [], pub acts: Vec<Act> = [] }
+
+const STEPS_MOST: u64 = 6
+/// Reads `walk mill; work for 2 h`. Only verbs that `may` allows; places and topics must exist.
+fn Act.parse(text: str, k: Known, may: [bool], topics: [Topic]) -> Result<Act, str> {
+    let steps: Vec<Step> = []
+    for part in text.split(";") {
+        let w = words_of(part)
+        if w.is_empty() { continue }
+        if steps.len() == STEPS_MOST { return .Err("more than $STEPS_MOST steps are not a habit but a novel") }
+        let .Some(v) = k.verb(w[0]) else { return .Err("nobody can '${brief(w[0])}' here; there is ${k.verbs_text()}") }
+        if !may[v.to_u64()] { return .Err("they may not ${w[0]}") }
+        let s = Step { verb: v, at: steps.len().to_u32() }
+        let n: u64 = 1
+        let what = if n < w.len() && w[n] != "for" { w[n].clone() } else { "" }
+        match k.verbs[v.to_u64()].to {
+            .Nothing => {}
+            .Place => {
+                let .Some(p) = k.place(what) else { return .Err("`${w[0]}` needs a place, and '${brief(what)}' is none; there is ${std.text.join(k.places, ", ")}") }
+                s.to = p
+                n += 1
+            }
+            .Topic => {
+                let i = topics.find_index({ t => t.name == what }) ?? return .Err("`${w[0]}` needs a topic, and '${brief(what)}' is none; write `says TOPIC: words` in the resident file")
+                s.to = i.to_u32()
+                n += 1
+            }
+        }
+        if n < w.len() {
+            let unit: u64 = if w.len() == n + 3 && w[n] == "for" { if w[n + 2] == "h" { 3600 } else if w[n + 2] == "min" { 60 } else { 0 } } else { 0 }
+            if unit == 0 { return .Err("'${brief(part.trim())}' has something behind it that means nothing; write `for 30 min` or `for 2 h`") }
+            let .Some(x) = whole(w[n + 1], 1, 1440) else { return .Err("'${brief(w[n + 1])}' is no time; write a whole number from 1 to 1440") }
+            s.secs = x * unit
+        }
+        steps.push(s)
+    }
+    if steps.is_empty() { return .Err("there is nothing to do in it") }
+    let kids = [logic.Tree.act(s) for s in steps]
+    .Ok(Act { text: text.trim().clone(), steps, tree: logic.Tree.steps(move kids) })
+}
+fn Habit.parse(text: str, k: Known, may: [bool], topics: [Topic]) -> Result<Habit, str> {
+    if text.len() > FILE_MAX { return .Err("line 1: the habit has ${text.len()} bytes; $FILE_MAX are enough") }
+    let plain: Vec<str> = []
+    for raw in text.lines() { plain.push(uncomment(raw)) }
+    let rules = logic.Rules.parse(std.text.join(plain, "\n"))
+    if !rules.problem.is_empty() { return .Err(rules.problem) }
+    let h = Habit {}
+    for name in rules.acts {
+        match Act.parse(name, k, may, topics) {
+            .Ok(a) => h.acts.push(a)
+            .Err(e) => return .Err("line ${line_of(plain, name)}: $e")
+        }
+    }
+    if h.acts.is_empty() { return .Err("line 1: the habit is empty; write rules such as `hour >= 21 -> sleep`") }
+    match columns(rules, k) {
+        .Ok(at) => { h.at = at }
+        .Err(e) => return .Err("line ${fact_line(plain, rules, k)}: $e")
+    }
+    h.rules = rules
+    .Ok(h)
+}
+fn line_of(lines: [str], act: str) -> u64 {
+    for i in 0..lines.len() {
+        let cut = lines[i].find("->") ?? continue
+        if lines[i][cut + 2..].trim() == act { return i + 1 }
+    }
+    1
+}
+fn fact_line(lines: [str], r: logic.Rules, k: Known) -> u64 {
+    for f in r.facts { if k.fact(f) is .None { for i in 0..lines.len() {
+        let cut = lines[i].find("->") ?? continue
+        for w in words_of(lines[i][0..cut].clone()) { if w.replace("!", "") == f { return i + 1 } }
+    } } }
+    1
+}
