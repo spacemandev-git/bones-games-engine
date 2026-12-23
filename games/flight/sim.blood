@@ -1,0 +1,384 @@
+/// The rules, sixty ticks a second: aircraft, parcels, goals. No graphics, no clock, no network. The same inputs give the
+/// same bits on every machine, which is what replays and the race stand on.
+namespace flight
+
+pub const DT: f32 = 1.0 / 60.0
+/// Ticks between a crash and the next try, and what it costs.
+const WRECKED: u32 = 210
+const PENALTY: u32 = 900
+/// Metres within which two planes fly in formation.
+pub const WINGMAN: f32 = 90.0
+
+/// What the pilot does this tick, small enough for the network: five axes in hundredths, then buttons.
+@derive(Copy) pub struct Hands {
+    pub pitch: f32 = 0.0
+    pub roll: f32 = 0.0
+    pub yaw: f32 = 0.0
+    /// Throttle or collective, up and down.
+    pub lift: f32 = 0.0
+    pub brake: f32 = 0.0
+    pub flaps: bool = false
+    pub drop: bool = false
+    /// Sticks move the surfaces directly instead of asking for a bank and a climb.
+    pub direct: bool = false
+}
+fn axis(v: f32) -> u64 { (v.clamp(-1.0, 1.0) * 100.0 + 100.0).round().to_u64() }
+fn unaxis(w: u64, at: u64) -> f32 { ((w >> at & 255).to_f32() - 100.0) / 100.0 }
+pub fn Hands.pack(h: Hands) -> u64 {
+    axis(h.pitch) | axis(h.roll) << 8 | axis(h.yaw) << 16 | axis(h.lift) << 24 | axis(h.brake) << 32 | (if h.flaps { 1u64 << 40 } else { 0 }) | (if h.drop { 1u64 << 41 } else { 0 }) | (if h.direct { 1u64 << 42 } else { 0 })
+}
+pub fn Hands.unpack(w: u64) -> Hands { Hands { pitch: unaxis(w, 0), roll: unaxis(w, 8), yaw: unaxis(w, 16), lift: unaxis(w, 24), brake: unaxis(w, 32), flaps: w >> 40 & 1 == 1, drop: w >> 41 & 1 == 1, direct: w >> 42 & 1 == 1 } }
+/// What a late input may be guessed from the one before: the sticks, not the buttons.
+pub const HOLD: u64 = (1 << 40) - 1 | 1 << 42
+
+pub struct Craft {
+    pub copter: bool
+    pub body: vehicle.Body
+    pub plane: vehicle.Plane
+    pub heli: vehicle.Copter
+    /// Throttle lever and flap lever, 0..1.
+    pub lever: f32 = 0.0
+    pub flaps: f32 = 0.0
+    /// Ticks since it broke; 0 while whole.
+    pub wreck: u32 = 0
+    /// Goals done, the tick each was done at the latest, and the tick of the last one.
+    pub stage: u32 = 0
+    pub reached: u32 = 0
+    pub done: bool = false
+    /// Ticks added for crashes, and ticks flown in formation.
+    pub penalty: u32 = 0
+    pub formation: u32 = 0
+    /// Ticks at rest where the goal wants it.
+    pub rest: u32 = 0
+    pub people: u32 = 0
+    /// Points for drops and landings, up to 100 each.
+    pub points: f32 = 0.0
+    /// Whether it stood on the ground last tick, and how fast it came down last, m/s.
+    pub grounded: bool = true
+    pub touch: f32 = 0.0
+    held: u32 = 0
+}
+@derive(Copy) pub struct Parcel {
+    /// Body in the physics world.
+    pub id: u32
+    pub pos: math.Vec3
+    pub rot: math.Quat = math.Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+    pub vel: math.Vec3
+    /// Ticks since it left the plane, and since it came to rest (0 before).
+    pub age: u32 = 0
+    pub still: u32 = 0
+    /// Whether the ground near it has been given to the physics.
+    pub near: bool = false
+}
+pub struct Sim {
+    pub tick: u32 = 0
+    pub mission: Mission
+    pub crafts: Vec<Craft>
+    pub parcels: Vec<Parcel> = []
+    /// Boxes in motion. The ground is added in patches where something is about to land.
+    pub world: phys.World
+    /// The last thing worth telling, and when it happened.
+    pub news: str = ""
+    pub news_at: u32 = 0
+}
+
+fn Craft.new(copter: bool, body: vehicle.Body) -> Craft { Craft { copter, body, plane: vehicle.Plane.new(vehicle.trainer_plane()), heli: vehicle.Copter.new(vehicle.helicopter()) } }
+/// On a strip: aeroplanes at its near end, `side` metres off the middle line.
+fn Craft.parked(l: Land, copter: bool, strip: u64, side: f32) -> Craft {
+    let s = l.strips[strip]
+    let ground = s.point(if copter || s.length <= s.width { 0.0 } else { -(s.length * 0.5) + 14.0 }, side)
+    Craft.new(copter, if copter { vehicle.helicopter().body(ground, s.heading) } else { vehicle.trainer_plane().body(ground, s.heading) })
+}
+/// In the air `back` metres before a ring, heading for it.
+fn Craft.flying(l: Land, g: Goal, back: f32, side: f32) -> Craft {
+    let flat = v3(g.dir.x, 0.0, g.dir.z).normalize_or_zero()
+    let c = Craft.new(false, vehicle.trainer_plane().body(math.Vec3.ZERO, flat.x.atan2(-flat.z)))
+    c.body.pos = g.pos.sub(flat.scale(back)).add(v3(-flat.z, 0.0, flat.x).scale(side))
+    c.body.pos.y = std.f32.max(c.body.pos.y, l.height(c.body.pos.x, c.body.pos.z) + 80.0)
+    c.body.vel = flat.scale(50.0)
+    c.lever = 0.75
+    c.plane.throttle = 0.75
+    c.grounded = false
+    c
+}
+/// In the air on the long way in to a strip.
+fn Craft.approach(l: Land, strip: Strip) -> Craft {
+    let s = strip.inward()
+    Craft.flying(l, Goal { act: .Gate, pos: s.point(-s.length * 0.5, 0.0).add(v3(0.0, 200.0, 0.0)), dir: s.along(), say: "" }, 2300.0, 0.0)
+}
+pub fn Sim.new(l: Land, task: Task) -> Sim {
+    let m = Mission.of(l, task)
+    let crafts: Vec<Craft> = []
+    if task == .Race { for side in [-14.0f32, 14.0f32] { crafts.push(Craft.flying(l, m.goals[0], 700.0, side)) } } else if m.flying { crafts.push(Craft.flying(l, m.goals[0], 700.0, 0.0)) } else { crafts.push(Craft.parked(l, m.copter, m.start, 0.0)) }
+    Sim { mission: move m, crafts: move crafts, world: phys.World.new() }
+}
+pub fn Sim.tell(mut s: Sim, text: str) {
+    s.news = text.clone()
+    s.news_at = s.tick
+}
+/// Mean wind and gusts at a place, m/s: the same for everyone, stronger higher up.
+pub fn Sim.wind(s: Sim, p: math.Vec3) -> math.Vec3 {
+    let t = s.tick.to_f32() * DT
+    let k = 0.7 + 0.6 * std.f32.smoothstep(100.0, 1500.0, p.y)
+    let g = s.mission.gust * s.mission.wind.length() * 0.8
+    let (a, b) = ((p.x * 0.004 + t * 0.61).sin() + (p.z * 0.011 - t * 0.37).sin(), (p.z * 0.005 + t * 0.53).sin() + (p.x * 0.013 + t * 0.71).sin())
+    s.mission.wind.scale(k).add(v3(a * g * 0.5, (a * b) * g * 0.22, b * g * 0.5))
+}
+pub fn Craft.upright(c: Craft) -> bool { c.body.up().y > 0.5 }
+/// Standing on its wheels or skids.
+pub fn Craft.stands(c: Craft) -> bool { if c.copter { c.heli.height < 0.15 } else { c.plane.wheels[1].touching || c.plane.wheels[2].touching } }
+
+/// Moves one craft. Answers what broke it, if anything did this tick.
+fn Craft.fly(mut c: Craft, l: Land, h: Hands, wind: math.Vec3) -> str {
+    if c.wreck > 0 {
+        c.wreck += 1
+        // What is left tumbles to a stop.
+        let v = c.body.vel
+        c.body.step(vehicle.Wrench { force: v.scale(-v.length() * 1.2), torque: c.body.spin.scale(-900.0) }, DT)
+        let _ = c.body.collide([v3(-1.4, -0.6, 0.0), v3(1.4, -0.6, 0.0), v3(0.0, -0.6, -2.2), v3(0.0, -0.4, 2.6), v3(0.0, 0.9, 0.0)], 0.7, DT) { p, _d, m => l.below(p, m) }
+        return ""
+    }
+    c.held = if h.flaps { c.held + 1 } else { 0 }
+    let fall = -c.body.vel.y
+    if c.copter {
+        // A resting stick on the ground lets the rotor idle.
+        let s = vehicle.Sticks { pitch: -h.pitch, roll: h.roll, yaw: h.yaw, climb: if c.grounded && h.lift <= 0.05 { -0.2 } else { h.lift } }
+        c.heli.step(mut c.body, s, wind, DT) { p, _d, m => l.below(p, m) }
+    } else {
+        c.lever = (c.lever + h.lift * DT * 0.7).clamp(0.0, 1.0)
+        let s = vehicle.Stick { pitch: h.pitch, roll: h.roll, yaw: h.yaw }
+        if h.direct { if c.held == 1 { c.flaps = if c.flaps > 0.75 { 0.0 } else { c.flaps + 0.5 } } } else {
+            // The stick asks for a bank and a climb; on the ground it only lifts the nose. Flaps look after themselves.
+            // Half for a slow climb, all of them to come down with the throttle closed.
+            let quick = c.plane.airspeed
+            c.flaps = if c.lever < 0.3 && !c.grounded { if quick < 46.0 { 1.0 } else if quick > 50.0 { 0.0 } else { c.flaps } } else if quick > 43.0 { 0.0 } else if quick < 38.0 { 0.5 } else { c.flaps }
+            let taxi = c.grounded && h.pitch < 0.1
+            if taxi { s = vehicle.Stick { yaw: h.yaw } } else {
+                let quick = c.body.vel.length()
+                s = c.plane.guide(c.body, h.roll * 1.0, h.pitch * std.f32.max(quick * 0.32, 6.0), DT)
+                s.yaw = (s.yaw + h.yaw * 0.7).clamp(-1.0, 1.0)
+            }
+        }
+        c.plane.step(mut c.body, vehicle.Stick { throttle: c.lever, flaps: c.flaps, brake: h.brake, ..s }, wind, DT) { p, _d, m => l.below(p, m) }
+    }
+    let now = c.stands()
+    if now && !c.grounded { c.touch = fall }
+    c.grounded = now
+    let hard = if c.copter { c.heli.impact } else { c.plane.impact }
+    let nose = c.body.at(v3(0.0, 0.2, -2.6))
+    let wet = if l.below(c.body.pos, 1.3) is .Some(q) { q.ground == geo.WATER } else { false }
+    let struck = l.in_block(c.body.pos, 1.0) || l.in_block(nose, 0.4)
+    if !struck {
+        for p in if c.copter { [v3(0.0, 0.0, -1.5), v3(0.0, 0.3, 5.0), v3(0.0, 1.6, 0.0)] } else { [v3(0.0, 0.0, -2.4), v3(-3.6, 0.7, 0.2), v3(3.6, 0.7, 0.2)] } { if l.in_trees(c.body.at(p), 0.5) { struck = true } }
+    }
+    let why = if struck { "Into the trees." } else if wet { "In the water." } else if hard > 4.5 || (c.stands() && c.touch > 5.5) { "Too hard." } else { "" }
+    if !why.is_empty() { c.wreck = 1 }
+    why
+}
+/// Puts a broken craft back where its present goal can be tried again.
+fn Sim.again(mut s: Sim, l: Land, i: u64) {
+    let (stage, old) = (s.crafts[i].stage.to_u64(), s.crafts[i].penalty)
+    let (reached, points, people, formation) = (s.crafts[i].reached, s.crafts[i].points, s.crafts[i].people, s.crafts[i].formation)
+    let side: f32 = if s.crafts.len() == 1 { 0.0 } else if i == 0 { -14.0 } else { 14.0 }
+    // Back to the last strip that was landed on, or before the ring that comes next.
+    let from = s.mission.start
+    for k in 0..std.num.min(stage, s.mission.goals.len()) { if s.mission.goals[k].act == .Land || s.mission.goals[k].act == .Board { from = s.mission.goals[k].strip } }
+    let landing = stage < s.mission.goals.len() && s.mission.goals[stage].act == .Land
+    let c = if landing { Craft.approach(l, l.strips[s.mission.goals[stage].strip]) } else if stage < s.mission.goals.len() && s.mission.goals[stage].act == .Gate { Craft.flying(l, s.mission.goals[stage], if stage == 0 { 700.0 } else { 420.0 }, side) } else { Craft.parked(l, s.mission.copter, from, side) }
+    c.stage = stage.to_u32()
+    c.reached = reached
+    c.points = points
+    c.people = people
+    c.formation = formation
+    c.penalty = old + if s.mission.task == .Free { 0 } else { PENALTY }
+    s.crafts[i] = move c
+}
+/// Points for a landing: gentle, and in the middle of the strip.
+fn Craft.grade(c: Craft, s: Strip) -> f32 {
+    let (_, off) = s.local(c.body.pos.x, c.body.pos.z)
+    (100.0 - std.f32.max(c.touch - 0.8, 0.0) * 28.0 - off.abs() * 2.0).clamp(5.0, 100.0)
+}
+fn Sim.advance(mut s: Sim, i: u64, points: f32, say: str) {
+    s.crafts[i].stage += 1
+    s.crafts[i].reached = s.tick
+    s.crafts[i].rest = 0
+    s.crafts[i].points += points
+    if s.crafts[i].stage.to_u64() >= s.mission.goals.len() {
+        s.crafts[i].done = true
+        s.tell("${say} That was the last one.")
+    } else { s.tell(say) }
+}
+fn Sim.goals(mut s: Sim, l: Land, i: u64, before: math.Vec3) {
+    let k = s.crafts[i].stage.to_u64()
+    if s.crafts[i].done || s.crafts[i].wreck > 0 || k >= s.mission.goals.len() { return }
+    let g = s.mission.goals[k].clone()
+    let at = s.crafts[i].body.pos
+    match g.act {
+        .Gate => {
+            let (a, b) = (before.sub(g.pos).dot(g.dir), at.sub(g.pos).dot(g.dir))
+            if (a < 0.0) != (b < 0.0) {
+                let t = a / (a - b)
+                if before.lerp(at, t).distance(g.pos) < g.radius { s.advance(i, 0.0, "Ring ${k + 1} of ${s.mission.goals.len()}.") }
+            }
+        }
+        .Drop => {
+            let best: f32 = std.f32.INFINITY
+            for p in s.parcels { if p.still == 1 { best = std.f32.min(best, (p.pos.x - g.pos.x).hypot(p.pos.z - g.pos.z)) } }
+            if best < g.radius { s.advance(i, 100.0 * (1.0 - best / g.radius * 0.8), "Delivered, ${best.round().to_u32()} metres off.") } else if best < std.f32.INFINITY { s.tell("Missed by ${(best - g.radius).round().to_u32()} metres. There are more in the back.") }
+        }
+        .Land | .Board | .Alight => {
+            let pad = l.strips[g.strip]
+            let ok = s.crafts[i].stands() && pad.holds(at.x, at.z) && s.crafts[i].body.vel.length() < 1.2
+            let wait: u32 = if g.act == .Land { 40 } else { 240 }
+            s.crafts[i].rest = if ok { s.crafts[i].rest + 1 } else { 0 }
+            if s.crafts[i].rest < wait { return }
+            let points = s.crafts[i].grade(pad)
+            if g.act == .Board { s.crafts[i].people = 3 }
+            if g.act == .Alight { s.crafts[i].people = 0 }
+            if g.act == .Land && k + 1 < s.mission.goals.len() {
+                // Hands on the ground turn the plane round for the next take-off.
+                let fresh = Craft.parked(l, false, g.strip, 0.0)
+                s.crafts[i].body = fresh.body
+                s.crafts[i].plane = move fresh.plane
+                s.crafts[i].lever = 0.0
+            }
+            s.advance(i, points, match g.act { .Board => "All aboard.", .Alight => "Safe and sound.", _ => "Down at ${pad.name}, ${points.round().to_u32()} points." })
+        }
+    }
+}
+/// One tick of the aircraft and their goals. `hands` has one entry per craft.
+pub fn Sim.step(mut s: Sim, l: Land, hands: [u64]) {
+    s.tick += 1
+    for i in 0..s.crafts.len() {
+        let before = s.crafts[i].body.pos
+        let wind = s.wind(before)
+        let why = s.crafts[i].fly(l, Hands.unpack(hands[i]), wind)
+        if !why.is_empty() { s.tell("${why} Back in a moment.") }
+        s.goals(l, i, before)
+        if s.crafts[i].wreck > WRECKED { s.again(l, i) }
+    }
+    if s.crafts.len() == 2 {
+        let apart = s.crafts[0].body.pos.distance(s.crafts[1].body.pos)
+        let racing = true
+        for c in s.crafts { if c.wreck > 0 || c.done { racing = false } }
+        if racing && apart < WINGMAN {
+            s.crafts[0].formation += 1
+            s.crafts[1].formation += 1
+        }
+    }
+}
+/// Drops and moves parcels. Apart from `step` because the race, which rolls back, has none.
+pub fn Sim.step_parcels(mut s: Sim, l: Land, hands: [u64], before: [u64]) needs { std.tasks.Tasks } {
+    let press = Hands.unpack(hands[0]).drop && !Hands.unpack(before[0]).drop
+    let c = s.crafts[0].body
+    if press && s.crafts[0].wreck == 0 && !s.crafts[0].grounded && s.parcels.len() < 24 {
+        let at = c.at(v3(0.0, -1.5, 0.6))
+        let shape = s.world.box(v3(0.8, 0.6, 0.8))
+        let id = s.world.add(phys.BodyDesc { shape, pos: at, rot: c.rot, vel: c.vel.add(c.up().scale(-2.0)), mass: 30.0, friction: 0.8, damping: 0.0, spin_damping: 0.6 })
+        s.parcels.push(Parcel { id, pos: at, vel: c.vel })
+        s.tell("Parcel away.")
+    }
+    if s.parcels.len() == 0 { return }
+    for i in 0..s.parcels.len() {
+        let p = s.parcels[i]
+        if p.still > 0 {
+            s.parcels[i].still = p.still + 1
+            continue
+        }
+        s.parcels[i].age += 1
+        let air = p.vel.sub(s.wind(p.pos))
+        // The canopy opens over a second and a half, and falls at six metres a second with the parcel under it.
+        let open = std.f32.smoothstep(25.0, 110.0, p.age.to_f32())
+        s.world.push(p.id, air.scale(-air.length() * (0.25 + 8.0 * open)))
+        let high = p.pos.y - l.height(p.pos.x, p.pos.z)
+        if !p.near && high < 34.0 {
+            s.parcels[i].near = true
+            let to = p.pos.add(p.vel.scale(2.5))
+            let g = geo.Heights { ground: Vec.filled(33 * 33, geo.GRASS.to_u8()), origin_x: to.x - 48.0, origin_z: to.z - 48.0, ..geo.Heights.flat(33, 3.0) }
+            for k in 0..g.h.len() { g.h[k] = l.height(g.origin_x + (k % 33).to_f32() * 3.0, g.origin_z + (k / 33).to_f32() * 3.0) }
+            let shape = s.world.heights(g)
+            let _ = s.world.add(phys.BodyDesc { shape, kind: .Static, friction: 0.9, ground: geo.GRASS })
+        }
+    }
+    s.world.step()
+    for p in mut s.parcels {
+        if p.still > 0 { continue }
+        p.pos = s.world.position(p.id)
+        p.rot = s.world.rotation(p.id)
+        p.vel = s.world.velocity(p.id)
+        let high = p.pos.y - l.height(p.pos.x, p.pos.z)
+        if (high < 1.2 && p.vel.length() < 0.4) || high < -1.0 || p.age > 7200 { p.still = 1 }
+    }
+}
+/// Ticks on the clock: flown, plus crashes, less half of what was flown in formation.
+pub fn Sim.clock(s: Sim, i: u64) -> u32 {
+    let c = s.crafts[i]
+    let end = if c.done { c.reached } else { s.tick }
+    end + c.penalty - std.num.min(c.formation / 2, end)
+}
+/// 3 gold, 2 silver, 1 bronze, 0 none.
+pub fn Sim.medal(s: Sim, i: u64) -> u32 {
+    let t = s.clock(i).to_f32() * DT
+    let p = s.mission.par_time
+    if !s.crafts[i].done { 0 } else if t <= p.x { 3 } else if t <= p.y { 2 } else if t <= p.z { 1 } else { 0 }
+}
+
+// Saving. Everything the rules read is a number, so one list serves replays, rollback and hashes.
+
+fn count(n: u32) -> f32 { n.to_f32() }
+fn flag(b: bool) -> f32 { if b { 1.0 } else { 0.0 } }
+pub fn Craft.numbers(c: Craft) -> Vec<f32> {
+    let b = c.body
+    let out = [b.pos.x, b.pos.y, b.pos.z, b.rot.x, b.rot.y, b.rot.z, b.rot.w, b.vel.x, b.vel.y, b.vel.z, b.spin.x, b.spin.y, b.spin.z, flag(c.copter), c.lever, c.flaps, count(c.wreck), count(c.stage), count(c.reached), flag(c.done), count(c.penalty), count(c.formation), count(c.rest), count(c.people), c.points, flag(c.grounded), c.touch, count(c.held)]
+    for x in c.plane.state() { out.push(x) }
+    for x in c.heli.state() { out.push(x) }
+    out
+}
+pub fn Craft.set_numbers(mut c: Craft, v: [f32]) {
+    if v.len() < 28 { return }
+    c.copter = v[13] > 0.5
+    let d = if c.copter { vehicle.helicopter().body(math.Vec3.ZERO, 0.0) } else { vehicle.trainer_plane().body(math.Vec3.ZERO, 0.0) }
+    c.body = vehicle.Body { pos: v3(v[0], v[1], v[2]), rot: math.Quat { x: v[3], y: v[4], z: v[5], w: v[6] }, vel: v3(v[7], v[8], v[9]), spin: v3(v[10], v[11], v[12]), ..d }
+    c.lever = v[14]
+    c.flaps = v[15]
+    c.wreck = v[16].to_u32()
+    c.stage = v[17].to_u32()
+    c.reached = v[18].to_u32()
+    c.done = v[19] > 0.5
+    c.penalty = v[20].to_u32()
+    c.formation = v[21].to_u32()
+    c.rest = v[22].to_u32()
+    c.people = v[23].to_u32()
+    c.points = v[24]
+    c.grounded = v[25] > 0.5
+    c.touch = v[26]
+    c.held = v[27].to_u32()
+    let n = 28 + c.plane.state().len()
+    c.plane.set_state(v[28..n])
+    c.heli.set_state(v[n..v.len()])
+}
+impl logic.State for Craft {
+    fn put(c: Craft, mut o: logic.Out) { logic.State.put(c.numbers(), mut o) }
+    fn get(mut c: Craft, mut i: logic.In) {
+        let v = c.numbers()
+        logic.State.get(mut v, mut i)
+        c.set_numbers(v)
+    }
+    fn blank() -> Craft { Craft.new(false, vehicle.Body {}) }
+    fn fixed() -> u64 { 0 }
+}
+/// What a tape keeps and compares. Parcels in the air are not restored: a tape starts before the first.
+@derive(logic.State) pub struct Record {
+    pub tick: u32 = 0
+    pub task: str = ""
+    pub crafts: Vec<Craft> = []
+    pub parcels: Vec<math.Vec3> = []
+}
+pub fn Sim.record(s: Sim) -> Record { Record { tick: s.tick, task: MISSIONS[s.mission.task.code()].clone(), crafts: s.crafts.clone(), parcels: [p.pos for p in s.parcels] } }
+pub fn Task.code(t: Task) -> u64 { match t { .Free => 0, .Mail => 1, .Canyon => 2, .Rescue => 3, .Short => 4, .Race => 5 } }
+pub fn Task.named(name: str) -> Task {
+    for t in [Task.Free, Task.Mail, Task.Canyon, Task.Rescue, Task.Short, Task.Race] { if MISSIONS[t.code()] == name { return t } }
+    .Free
+}
+/// A fingerprint of everything the rules know.
+pub fn Sim.hash(s: Sim) -> u64 { logic.hash(s.record()) }

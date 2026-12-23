@@ -1,0 +1,211 @@
+/// Everything one sees of the country: ground, sky, water, woods and what is built on it, in the order a frame needs.
+namespace flight
+
+/// How much work a picture is worth. Chosen in the settings; most of it takes effect at the next start.
+@derive(Copy, Eq) pub enum Quality { Low, Medium, High }
+pub fn Quality.from(n: u64) -> Quality { if n == 0 { .Low } else if n == 1 { .Medium } else { .High } }
+pub fn Quality.code(q: Quality) -> u64 { match q { .Low => 0, .Medium => 1, .High => 2 } }
+@derive(Copy) struct Tuning { clouds: u32, trees: f32, ground: f32, sea: f32, mirror: bool, shadow: f32, scale: f32, pages: u32, error: f32, grain: f32 }
+fn Quality.tuning(q: Quality) -> Tuning {
+    match q {
+        .Low => Tuning { clouds: 56, trees: 0.4, ground: 0.28, sea: 70.0, mirror: false, shadow: 260.0, scale: 0.7, pages: 192, error: 2.5, grain: 0.12 }
+        .Medium => Tuning { clouds: 80, trees: 0.65, ground: 0.32, sea: 90.0, mirror: false, shadow: 420.0, scale: 0.85, pages: 256, error: 1.8, grain: 0.12 }
+        .High => Tuning { clouds: 112, trees: 1.0, ground: 0.36, sea: 110.0, mirror: false, shadow: 600.0, scale: 1.0, pages: 384, error: 1.3, grain: 0.06 }
+    }
+}
+
+const TIMER_GROUND: u32 = 4
+
+pub struct Scene {
+    pub frame: gfx.Frame
+    pub sky: sky.Sky
+    pub ground: terrain.View
+    pub water: water.Water
+    pub forest: foliage.Forest
+    /// Crags and hamlets: many triangles, of which only as many are drawn as the screen shows.
+    pub fine: vgeo.Vgeo
+    /// Things that never move, and things pushed anew each frame.
+    pub still: gfx.Batch
+    pub things: gfx.Batch
+    pub lights: Vec<gfx.Light> = []
+    pub quality: Quality
+    pub skip: u32 = 0
+    pub env: gfx.Environment = gfx.Environment {}
+}
+
+fn inside(o: [math.Vec2], x: f32, z: f32) -> bool {
+    let odd = false
+    let j = o.len() - 1
+    for i in 0..o.len() {
+        if (o[i].y > z) != (o[j].y > z) && x < (o[j].x - o[i].x) * (z - o[i].y) / (o[j].y - o[i].y) + o[i].x { odd = !odd }
+        j = i
+    }
+    odd
+}
+/// The terrain's drainage as rivers and lakes of the water system: large ones only, rivers cut where a lake takes over.
+fn waters(m: terrain.Map) -> (Vec<water.River>, Vec<water.Lake>) {
+    let lakes: Vec<water.Lake> = []
+    for p in m.water.lakes {
+        if p.area < 60000.0 { continue }
+        let line: Vec<math.Vec2> = []
+        for k in 0..p.outline.len() / 2 { if k % 2 == 0 { line.push(math.Vec2.new(p.outline[k * 2], p.outline[k * 2 + 1])) } }
+        lakes.push(water.Lake { outline: move line, level: p.level, style: if p.level > 500.0 { water.Style.still() } else { water.Style.mountain() } })
+    }
+    let rivers: Vec<water.River> = []
+    for r in m.water.rivers {
+        let (line, wide): (Vec<math.Vec3>, Vec<f32>) = ([], [])
+        for i in 0..r.points.len() {
+            let p = r.points[i]
+            let still = p.y < 0.0
+            for l in lakes { if inside(l.outline, p.x, p.z) { still = true } }
+            if !still && (i % 3 == 0 || i + 1 == r.points.len()) {
+                let y = if line.len() > 0 { std.f32.min(p.y, line[line.len() - 1].y) } else { p.y }
+                line.push(v3(p.x, y, p.z))
+                wide.push(std.f32.clamp(p.width * 0.8, 5.0, 46.0))
+            }
+            if (still || i + 1 == r.points.len()) && line.len() > 0 {
+                if line.len() > 6 && rivers.len() + lakes.len() < 32 {
+                    let w = wide[wide.len() - 1]
+                    rivers.push(water.River { points: line.clone(), width: wide.clone(), flow: w * 1.6, style: water.Style.mountain() })
+                }
+                line.clear()
+                wide.clear()
+            }
+        }
+    }
+    (move rivers, move lakes)
+}
+
+pub fn Scene.new(mut l: Land, q: Quality) -> Scene needs { rhi.Host, std.tasks.Tasks } {
+    let t = q.tuning()
+    let f = gfx.Frame.new()
+    // Shade under a clear sky is blue; a little warmth and lift keep it from turning teal on grass.
+    f.post = gfx.Post { scale: t.scale, saturation: 0.98, temperature: 0.12, shadows: 0.5, contrast: 1.0, lift: v3(0.012, 0.005, 0.0) }
+    let s = sky.Sky.new(mut f, sky.SkyDesc { steps: t.clouds, air_w: 128, air_h: 72, air_d: 60 })
+    let ground = terrain.View.of_world(f, l.world, terrain.ViewDesc { reach: 26000.0, detail: t.ground, spacing: 0.7 })
+    let sea = water.Water.new(f, water.WaterDesc { detail: t.sea, mirror: t.mirror })
+    sea.set_ground(l.world.map.heights, .None)
+    let (rivers, lakes) = waters(l.world.map)
+    sea.set_inland(move rivers, move lakes, .Some(l.world.map.heights.clone()))
+    let forest = foliage.Forest.new(f, tree_recipes(), foliage.ForestDesc { detail: t.trees, shade: 0.5 })
+    forest.place(mut l.woods)
+    let (still, things) = (gfx.Batch.new(f), gfx.Batch.new(f))
+    let fine = vgeo.Vgeo.new(f, vgeo.Desc { pages: t.pages, pixels: t.error, shadow_texels: 3.0, triangles: 1000000, shadow_triangles: 400000, clusters: 32768, nodes: 65536 })
+    fill_fine(mut fine, l, t.grain)
+    fill_still(mut still, l)
+    Scene { frame: move f, sky: move s, ground: move ground, water: move sea, forest: move forest, fine: move fine, still, things, quality: q }
+}
+
+/// Rocks for the cliffs and whole hamlets.
+fn fill_fine(mut v: vgeo.Vgeo, l: Land, grain: f32) needs { std.tasks.Tasks } {
+    let kinds: Vec<u32> = []
+    let stone = geo.Material { albedo: v3(0.2, 0.19, 0.18), rough: 0.92 }
+    for i in 0..CRAGS {
+        let kind = if i % 3 == 1 { terrain.RockKind.Overhang } else if i == 3 { terrain.RockKind.Stack } else { terrain.RockKind.Boulder }
+        let r = terrain.Rock { kind, seed: 7 + i.to_u32() * 5, size: 14.0, height: 9.0 + i.to_f32() * 1.5, rough: 0.8, layers: 0.7, cells: 64, foot: 0.0 }
+        let m = r.build(0.0, 0.0, 0.0) { _, _ => -4.0 }
+        kinds.push(v.add(vgeo.build(geo.Model { name: "crag", meshes: [m.mesh.clone()], materials: [stone], nodes: [geo.Node { name: "crag", local: math.Transform.IDENTITY, mesh: 0 }] })))
+    }
+    for c in l.crags {
+        let k = 0.85 + (c.yaw * 7.0).sin() * 0.15
+        let _ = v.place(kinds[c.kind], vgeo.Place { pos: c.pos, rot: math.Quat.from_rotation_y(c.yaw), scale: c.scale, tint: v3(k, k, k) })
+    }
+    for i in 0..l.hamlets.len() {
+        let h = l.hamlets[i]
+        let id = v.add(vgeo.build(whole(l.towns[i], grain)))
+        let _ = v.place(id, vgeo.Place { pos: v3(h.x, h.y - 0.05, h.z), rot: math.Quat.from_rotation_y(h.turn) })
+    }
+}
+/// Strips and the buildings beside them.
+fn fill_still(mut b: gfx.Batch, l: Land) needs { rhi.Host } {
+    for s in l.strips {
+        let id = b.add(strip_model(s))
+        let _ = b.place(id, [s.frame(0.0, 0.0, 0.0)], [])
+        if s.paved || s.length <= s.width { continue }
+        let (sheet, picture) = turf(s)
+        let grass = b.add_textured(sheet, geo.Material { albedo: math.Vec3.ONE, rough: 0.95, alpha: .Mask, albedo_tex: 0 }, [picture])
+        let _ = b.place(grass, [s.frame(0.0, 0.0, 0.0)], [])
+    }
+    let home = l.strips[HOME]
+    let hangar = b.add(hangar_model())
+    let _ = b.place(hangar, [home.frame(HANGAR.0, HANGAR.1, 0.0), home.frame(HANGAR.0 - 34.0, HANGAR.1, 0.0)], [])
+    let tower = b.add(tower_model())
+    let _ = b.place(tower, [home.frame(TOWER.0, TOWER.1, 0.0)], [])
+    let tank = b.add(tank_model())
+    let _ = b.place(tank, [home.frame(-112.0, 58.0, 0.0)], [])
+    let huts: Vec<math.Mat4> = []
+    for i in [GULL, LEDGE] { huts.push(l.strips[i].frame(-l.strips[i].length * 0.36, 28.0, -QUARTER)) }
+    huts.push(l.strips[SUMMIT].frame(4.0, 17.5, -QUARTER))
+    let hut = b.add(hut_model())
+    let _ = b.place(hut, huts, [])
+    let pole = b.add(pole_model())
+    let feet: Vec<math.Mat4> = [math.Mat4.from_translation(p) for p in l.poles()]
+    let _ = b.place(pole, feet, [])
+}
+/// Takes up what of a quality can change while running: resolution and the reach of shadows. The rest waits for a new start.
+pub fn Scene.retune(mut s: Scene, q: Quality) {
+    s.quality = q
+    s.frame.post.scale = q.tuning().scale
+}
+/// What the picture shows besides the things pushed into the batches.
+pub struct Shot {
+    pub camera: gfx.Camera
+    pub time: f64
+    pub weather: sky.Weather
+    pub heavens: sky.Heavens
+}
+/// Uploads and records everything up to the late pass, which is left open for what belongs in front of the water.
+pub fn Scene.begin(mut s: Scene, mut l: Land, mut a: Actors, w: u32, h: u32, move shot: Shot) -> rhi.Cmd needs { rhi.Host } {
+    s.water.tick(shot.time)
+    s.water.upload(shot.camera, w, h)
+    s.things.upload()
+    s.still.upload()
+    a.drape.upload()
+    a.fx.lights(mut s.lights)
+    a.fx.upload()
+    s.env = s.sky.prepare(w, h, sky.View { time: shot.time, eye: shot.camera.eye, heavens: shot.heavens, weather: shot.weather })
+    s.env.shadow_distance = s.quality.tuning().shadow
+    s.frame.begin(w, h, shot.time, shot.camera, s.env, s.lights)
+    s.ground.update_world(mut l.world, s.frame)
+    s.forest.sync(mut l.woods)
+    s.fine.upload(s.frame)
+    let c = rhi.Cmd.new()
+    s.ground.compute(mut c, TIMER_GROUND)
+    s.forest.compute(s.frame, mut c)
+    s.fine.compute(s.frame, mut c)
+    s.water.compute(mut c)
+    a.fx.compute(s.frame, mut c, true)
+    for k in s.frame.shadows() {
+        s.frame.begin_shadow(mut c, k)
+        s.ground.cast(mut c, k)
+        s.forest.cast(mut c, k)
+        s.fine.cast(mut c, k)
+        s.still.cast(mut c)
+        s.things.cast(mut c)
+        a.drape.cast(mut c)
+        c.end()
+    }
+    s.sky.compute(s.frame, mut c)
+    s.frame.begin_opaque(mut c)
+    if s.skip & 1 == 0 { s.things.draw(mut c) }
+    a.drape.draw(mut c)
+    a.fx.draw(mut c)
+    if s.skip & 2 == 0 { s.still.draw(mut c) }
+    if s.skip & 4 == 0 { s.fine.draw(mut c) }
+    if s.skip & 8 == 0 { s.forest.draw(mut c) }
+    if s.skip & 16 == 0 { s.ground.draw(mut c) }
+    if s.skip & 32 == 0 { s.sky.draw(mut c) }
+    c.end()
+    s.frame.begin_late(mut c)
+    // Clouds lie over whatever has written depth, so the water comes before them.
+    s.water.draw_late(mut c)
+    s.sky.draw_late(mut c)
+    c
+}
+pub fn Scene.finish(mut s: Scene, a: Actors, mut c: rhi.Cmd) {
+    s.things.draw_late(mut c)
+    s.still.draw_late(mut c)
+    a.fx.draw_late(mut c)
+    c.end()
+    s.frame.finish(mut c)
+}

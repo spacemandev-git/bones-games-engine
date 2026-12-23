@@ -8,8 +8,9 @@ pub struct Sky {
     pub wgsl: str = SKY_DEFAULT
     pub layout: rhi.Layout = rhi.Layout {}
     pub group: rhi.Group = rhi.Group {}
-    /// Captures again every this many frames, for a sky that moves by itself (clouds). 0: only when a sky field of
-    /// `Environment` changes, or after `Frame.refresh_sky`.
+    /// Captures again every this many frames, for a sky that moves by itself (clouds), and eases what it feeds from one
+    /// capture to the next so that nothing steps. 0: only when a sky field of `Environment` changes. A sudden change
+    /// (lightning, a cut) and `Frame.refresh_sky` always show at once.
     pub every: u32 = 0
     /// Captures only at the start and after `Frame.refresh_sky`: for a moving sky in a game whose own shaders light everything.
     pub still: bool = false
@@ -53,7 +54,11 @@ fn cube_dir(face: u32, uv: vec2f) -> vec3f { let p = uv * 2.0 - 1.0; switch (fac
 """
 const SKY_CAPTURE: str = """
 @group(2) @binding(0) var face_out: texture_storage_2d_array<rgba16float, write>;
+@group(2) @binding(1) var face_last: texture_cube<f32>;
 @compute @workgroup_size(8, 8) fn capture(@builtin(global_invocation_id) id: vec3u) { let c = sky(cube_dir(id.z, (vec2f(id.xy) + 0.5) / 256.0)); textureStore(face_out, vec2i(id.xy), id.z, vec4f(clamp(c, vec3f(0), vec3f(2000)), 1)); }
+@compute @workgroup_size(8, 8) fn ease(@builtin(global_invocation_id) id: vec3u) {
+  let d = cube_dir(id.z, (vec2f(id.xy) + 0.5) / 256.0); let c = clamp(sky(d), vec3f(0), vec3f(2000)); textureStore(face_out, vec2i(id.xy), id.z, vec4f(mix(textureSampleLevel(face_last, bones_linear, d, 0.0).rgb, c, 0.14), 1));
+}
 """
 // Mips by box filter, then each reflection level by sampling the GGX lobe (Karis 2013, with mip-filtered importance
 // sampling after Krivanek and Colbert 2008), then nine spherical harmonics of irradiance (Ramamoorthi and Hanrahan 2001).
@@ -102,6 +107,7 @@ struct SkyMap {
     total: rhi.Group
     draw: rhi.Pipeline = rhi.Pipeline {}
     capture: rhi.Pipeline = rhi.Pipeline {}
+    ease: rhi.Pipeline = rhi.Pipeline {}
     source: Sky = Sky {}
     key: Vec<f32> = []
     turn: u32 = 0
@@ -115,7 +121,7 @@ fn SkyMap.new() -> SkyMap needs { rhi.Host } {
     let sh = rhi.buffer(144, rhi.BUF_STORAGE | rhi.BUF_COPY_SRC)
     let lin = rhi.sampler(rhi.SamplerDesc {})
     let filter = rhi.layout([rhi.Slot.texture(0, rhi.COMPUTE, .Cube), rhi.Slot.sampler(1, rhi.COMPUTE), rhi.Slot.image_write(2, rhi.COMPUTE, .D2Array, HDR), rhi.Slot.storage(3, rhi.COMPUTE)])
-    let out = rhi.layout([rhi.Slot.image_write(0, rhi.COMPUTE, .D2Array, HDR)])
+    let out = rhi.layout([rhi.Slot.image_write(0, rhi.COMPUTE, .D2Array, HDR), rhi.Slot.texture(1, rhi.COMPUTE, .Cube)])
     let empty = rhi.layout([])
     let s = rhi.shader("${CUBE_DIR}${SKY_FILTER}")
     let down: Vec<rhi.Group> = []
@@ -134,7 +140,7 @@ fn SkyMap.new() -> SkyMap needs { rhi.Host } {
         shrink: rhi.compute(s, "shrink", [filter])
         blur: rhi.compute(s, "blur", [filter])
         harmonics: rhi.compute(s, "harmonics", [filter])
-        face: rhi.group(out, [rhi.Bind.view(0, rhi.view(raw, rhi.ViewDesc { dim: .D2Array, mip: 0, mips: 1 }))])
+        face: rhi.group(out, [rhi.Bind.view(0, rhi.view(raw, rhi.ViewDesc { dim: .D2Array, mip: 0, mips: 1 })), rhi.Bind.view(1, rhi.view(cube, rhi.ViewDesc { dim: .Cube, mips: 1 }))])
         down
         level
         total: sky_group(filter, all, lin, rhi.view(scrap, rhi.ViewDesc { dim: .D2Array }), sh)
@@ -145,31 +151,48 @@ fn sky_group(l: rhi.Layout, src: rhi.View, lin: rhi.Sampler, dst: rhi.View, sh: 
 }
 fn SkyMap.set(mut m: SkyMap, frame: rhi.Layout, move s: Sky) needs { rhi.Host } {
     if m.draw.id != 0 { rhi.destroy_pipeline(m.draw) }
-    if m.capture.id != 0 { rhi.destroy_pipeline(m.capture) }
+    for p in [m.capture, m.ease] { if p.id != 0 { rhi.destroy_pipeline(p) } }
     let own = if s.layout.id == 0 { m.empty } else { s.layout }
     let d = rhi.shader("${PRELUDE}${s.wgsl}${SKY_DRAW}")
     m.draw = rhi.pipeline(rhi.PipelineDesc { vs: d, fs: d, layouts: [frame, own], depth_format: DEPTH, depth_write: false, depth_cmp: .Always, samples: SAMPLES, targets: [rhi.Target { format: HDR }] })
-    m.capture = rhi.compute(rhi.shader("${PRELUDE}${s.wgsl}${CUBE_DIR}${SKY_CAPTURE}"), "capture", [frame, own, m.out])
+    let k = rhi.shader("${PRELUDE}${s.wgsl}${CUBE_DIR}${SKY_CAPTURE}")
+    m.capture = rhi.compute(k, "capture", [frame, own, m.out])
+    m.ease = rhi.compute(k, "ease", [frame, own, m.out])
     m.source = s
     m.key.clear()
+}
+/// The largest change between two skies as a share of the values themselves; 1 when they cannot be compared.
+fn sky_step(a: [f32], b: [f32]) -> f32 {
+    if a.len() != b.len() || a.len() == 0 || a[0] != b[0] { return 1.0 }
+    let most: f32 = 0.0
+    for i in 0..a.len() { if a[i] != b[i] { most = std.f32.max(most, (a[i] - b[i]).abs() / (std.f32.max(a[i].abs(), b[i].abs()) + 0.05)) } }
+    most
+}
+test "a sky eases through small changes and jumps with large ones" {
+    assert sky_step([], [0.0, 1.0]) == 1.0
+    assert sky_step([1.0, 0.5], [2.0, 0.5]) == 1.0
+    assert sky_step([1.0, 0.5, 0.0], [1.0, 0.5, 0.0]) == 0.0
+    assert sky_step([1.0, 0.50, 3.0], [1.0, 0.51, 3.0]) < 0.1
+    assert sky_step([1.0, 0.5, 3.0], [1.0, 0.9, 3.0]) > 0.1
 }
 fn SkyMap.own(m: SkyMap) -> rhi.Group { if m.source.group.id == 0 { m.empty_group } else { m.source.group } }
 /// Records a capture when the sky changed, and puts the harmonics into the frame uniform.
 fn SkyMap.update(mut m: SkyMap, mut c: rhi.Cmd, frame: rhi.Group, key: [f32], uni: rhi.Buffer, sh_at: u64) {
-    let same = m.key.len() == key.len()
-    if same { for i in 0..key.len() { if m.key[i] != key[i] { same = false } } }
+    let step = sky_step(m.key, key)
     m.turn += 1
-    if same && (m.source.every == 0 || m.turn < m.source.every) { return }
+    // A sky that moves by itself takes small changes in its stride.
+    let calm = if m.source.every == 0 { step == 0.0 } else { step < 0.1 }
+    if calm && (m.source.every == 0 || m.turn < m.source.every) { return }
     // The first number of the key is the count of `refresh_sky` calls.
     if m.source.still && m.key.len() > 0 && m.key[0] == key[0] { return }
     m.turn = 0
     m.key = [k for k in key]
-    m.record(mut c, frame, uni, sh_at)
+    m.record(mut c, if calm { m.ease } else { m.capture }, frame, uni, sh_at)
 }
-/// Records one capture.
-fn SkyMap.record(m: SkyMap, mut c: rhi.Cmd, frame: rhi.Group, uni: rhi.Buffer, sh_at: u64) {
+/// Records one capture, `how` says whether it replaces the last or moves towards it.
+fn SkyMap.record(m: SkyMap, mut c: rhi.Cmd, how: rhi.Pipeline, frame: rhi.Group, uni: rhi.Buffer, sh_at: u64) {
     c.compute(TIMER_SKY)
-    c.pipeline(m.capture)
+    c.pipeline(how)
     c.group(0, frame)
     c.group(1, m.own())
     c.group(2, m.face)

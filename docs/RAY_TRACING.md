@@ -39,7 +39,7 @@ libraries (52 MB each, one per platform) and pin their checksums in `fetch-nativ
 
 ## To check on a Mac (nothing here has run on Metal)
 1. macOS 15 or later: `tools/build-wgpu-rays.sh` builds, links without warnings about versions, and ends with "ray tracing works".
-2. `tools/test-host.sh ray_calls`, `tools/blood test games/gputest`: the two tests in `rays_tests.blood` cover standing, moving and bent meshes, mirrors and cut-outs.
+2. `tools/test-host.sh ray_calls`, `tools/blood test games/gputest`: the tests in `rays_tests.blood` cover standing, moving and bent meshes, mirrors, cut-outs and what casts no shadow.
 3. `tools/shot.sh render_demo build/a.png 60 1920x1080` with `TIME=15` and `RAYS=0`, `1` and `3`, `VIEW=0` to `5`: same shadows in the same places; in the car paint (`VIEW=1`)
    pergola, lamps and floor the right way round, with the right colours. Wrong colours would mean instance numbers arrive wrong; solid cards for leaves, that cut-outs fail.
 4. `WALKERS=200 MOVERS=3000`: shadows follow. The `build` and `pose` timers show numbers, not 999.

@@ -28,6 +28,9 @@ w.follow(x, z)                                 // each tick
 v.update_world(mut w, frame)                   // instead of update
 ```
 
+`Flatten` and `Road` ground stays level in fine tiles, and so does paint (`Map.calm`, `Map.painted`); a road with
+`grade=0` is one level strip, for a runway. `canyon x= z= reach=` keeps a canyon in one part of a large map.
+
 Steps: level slope valley noise mountains island canyon dunes terraces crater volcano erode thermal smooth flatten road
 river rivers lake shore import. Ground rules choose rock, dirt, grass, sand, snow, mud, gravel or asphalt by height,
 slope, moisture, flow, curvature and noise. `Map.heights` is the ground as drawn to 7 cm, and `Map.surface` adds those
@@ -61,6 +64,7 @@ size and load without a jump; the most that was left is a few pixels on stones f
 
 - Drainage follows brushes only when `drain` is called, and it looks at the whole map (about 0.15 s). Fine tiles are cut
   from the map as it was when they loaded.
+- When the sun moves by a quarter of a degree the far shadows follow it over eight frames, an eighth of the map in each.
 - A height edit works out far shadows and mip levels for the whole map again; its GPU time was not measured.
 - The coarse map of a world stays in memory; only the fine tiles come and go.
 - `describe` knows about a hundred words. Close-up grass is a texture; blades belong to a plant system.

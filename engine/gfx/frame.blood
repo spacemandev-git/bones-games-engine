@@ -338,7 +338,7 @@ pub fn gpu_ms() -> f32 needs { rhi.Host } {
     let _ = rhi.Host.timings(mut v)
     let sum: f32 = 0.0
     for t in [TIMER_OPAQUE, TIMER_LATE, TIMER_TONE, TIMER_CLUSTERS, TIMER_AO, TIMER_RESOLVE, TIMER_BLOOM, TIMER_EXPOSURE, TIMER_FINAL, TIMER_COPY, TIMER_ROOF] { sum += v[t.to_u64() - 1] }
-    for t in TIMER_SHADOW..TIMER_COPY { sum += v[t.to_u64() - 1] }
+    for t in TIMER_SHADOW..TIMER_LAMPS + LAMPS_TIMED { sum += v[t.to_u64() - 1] }
     let whole = v[rhi.TIMER_FRAME.to_u64() - 1]
     if whole > 0.0 { std.f32.min(sum, whole) } else { sum }
 }
@@ -352,18 +352,19 @@ fn Frame.pick_scale(mut f: Frame) needs { rhi.Host } {
     f.calm += 1
     if f.scale > top { f.scale = top }
     if f.calm < 30 { return }
+    let low = std.f32.min(f.post.least_scale.clamp(0.4, 1.0), top)
     // Slots of passes that ran at once add up to more than the frame took, so they are only for hosts without the whole.
     let whole = rhi.timing(rhi.TIMER_FRAME)
-    let next = next_scale(f.scale, top, if whole > 0.0 { whole } else { gpu_ms() + f.behind_ms() }, f.post.target_ms)
+    let next = next_scale(f.scale, low, top, if whole > 0.0 { whole } else { gpu_ms() + f.behind_ms() }, f.post.target_ms)
     if next != f.scale {
         f.scale = next
         f.calm = 0
     }
 }
 /// The render scale after one that took `ms`: a step down when that is too long, a step up when even then there is time to spare.
-fn next_scale(scale: f32, top: f32, ms: f32, target: f32) -> f32 {
+fn next_scale(scale: f32, low: f32, top: f32, ms: f32, target: f32) -> f32 {
     let up = std.f32.min(scale + 0.1, top)
-    if ms > target * 1.03 && scale > 0.45 { return std.f32.max(scale - 0.1, 0.4) }
+    if ms > target * 1.03 && scale > low + 0.05 { return std.f32.max(scale - 0.1, low) }
     if up > scale + 0.01 && ms * (up / scale) * (up / scale) < target * 0.9 { up } else { scale }
 }
 /// Fits a cascade around its slice of the view, unless the last one still serves.
@@ -598,17 +599,28 @@ pub fn Frame.shadows(mut f: Frame) -> Vec<u32> {
     f.managed = true
     f.due.clone()
 }
+/// The timer slot of a shadow view. Lamp views have more layers than slots, so they are counted within the frame.
+fn Frame.timer_of(f: Frame, view: u32) -> u32 {
+    if view == ROOF_VIEW { return TIMER_ROOF }
+    if view < CASCADES { return TIMER_SHADOW + view }
+    let k: u32 = 0
+    for v in f.due {
+        if v == view { return if k < LAMPS_TIMED { TIMER_LAMPS + k } else { 0 } }
+        if v >= CASCADES && v != ROOF_VIEW { k += 1 }
+    }
+    0
+}
 /// Starts a depth-only shadow pass for one cascade or lamp view. Shadow depth is standard (near 0, `Less`).
 pub fn Frame.begin_shadow(f: Frame, mut c: rhi.Cmd, view: u32) {
     let i = view.to_u64()
-    c.render([], .Some(rhi.Depth { view: f.shadow_views[i], clear: .Some(1.0f32) }), if view == ROOF_VIEW { TIMER_ROOF } else { TIMER_SHADOW + view })
+    c.render([], .Some(rhi.Depth { view: f.shadow_views[i], clear: .Some(1.0f32) }), f.timer_of(view))
     c.group_at(0, f.cast_group, view * 256)
     record_view(mut c, f.casts[i].vp, f.casts[i].eye, f.casts[i].least, if view < CASCADES || view == ROOF_VIEW { OF_SUN } else { OF_LAMP })
 }
 /// Starts the opaque pass with the sky already drawn and group 0 bound.
 pub fn Frame.begin_opaque(f: Frame, mut c: rhi.Cmd) {
     // `begin` captured a lent sky before the first `compute` had filled it: without this the first picture has no ambient light.
-    if f.lent is .Some(_) && f.index == 1 { f.sky.record(mut c, f.build, f.uni, SH_AT) }
+    if f.lent is .Some(_) && f.index == 1 { f.sky.record(mut c, f.sky.capture, f.build, f.uni, SH_AT) }
     c.render([rhi.Color { view: f.ms_color.view(), resolve: f.chain.haze[0], clear: .Some((0.0f32, 0.0f32, 0.0f32, 1.0f32)) }], .Some(rhi.Depth { view: f.ms_depth.view(), clear: .Some(0.0f32) }), TIMER_OPAQUE)
     c.group(0, f.early)
     if f.lent is .None {
@@ -641,13 +653,14 @@ pub fn Frame.finish(f: Frame, mut c: rhi.Cmd) { f.chain.finish(mut c, f.post) }
 pub fn Frame.group(f: Frame, late: bool) -> rhi.Group { if late { f.late } else { f.early } }
 
 test "the picture gets coarser when a frame takes too long, and finer when there is time" {
-    assert next_scale(1.0, 1.0, 20.0, 12.0) == 0.9
-    assert next_scale(1.0, 1.0, 12.2, 12.0) == 1.0
-    assert next_scale(0.4, 1.0, 50.0, 12.0) == 0.4
+    assert next_scale(1.0, 0.4, 1.0, 20.0, 12.0) == 0.9
+    assert next_scale(1.0, 0.4, 1.0, 12.2, 12.0) == 1.0
+    assert next_scale(0.4, 0.4, 1.0, 50.0, 12.0) == 0.4
     // One step up from 0.8 costs a quarter more: only when that fits.
-    assert next_scale(0.8, 1.0, 8.0, 12.0) == 0.8 + 0.1
-    assert next_scale(0.8, 1.0, 9.0, 12.0) == 0.8
-    assert next_scale(0.8, 0.8, 1.0, 12.0) == 0.8
+    assert next_scale(0.7, 0.7, 1.0, 50.0, 12.0) == 0.7
+    assert next_scale(0.8, 0.4, 1.0, 8.0, 12.0) == 0.8 + 0.1
+    assert next_scale(0.8, 0.4, 1.0, 9.0, 12.0) == 0.8
+    assert next_scale(0.8, 0.4, 0.8, 1.0, 12.0) == 0.8
 }
 test "shader time stays exact for days" {
     let day: f64 = 86400.0 * 9.0

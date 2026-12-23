@@ -45,7 +45,7 @@ programs still used the GPU now and then, which moves single numbers by up to a 
 |---|---|---|---|---|---|
 | whole opaque pass (timer 1) | 5.8 -> 3.2 | 6.9 -> 2.0 | 8.7 -> 3.5 | 10.7 -> 3.6 | 3.1 -> 2.0 |
 | four shadow passes, as an average frame pays them | 2.5 -> 0.3 | 2.8 -> 0.4 | 4.7 -> 3.5 | 3.0 -> 0.4 | 0.1 |
-| cull (timer 10) / grass growth (timer 11) | 0.15 / 0.19 | 0.19 / 0.17 | 0.12 / 0.15 | 0.16 / - | 0.08 / 0.16 |
+| cull (`TIMER_FOREST`) / grass growth (`TIMER_GRASS`) | 0.15 / 0.19 | 0.19 / 0.17 | 0.12 / 0.15 | 0.16 / - | 0.08 / 0.16 |
 
 Shadow passes overlap on Apple chips, so their sum overstates: drawn one at a time, those of the forest take about 1.9 ms.
 Earlier in the work, on a busy plain M4, the opaque pass of the edge went from about 24 ms to 8.3.
@@ -67,6 +67,7 @@ Scattering takes 72 ms of CPU for 162k plants and 435 ms for 1.14M; growing and 
 - Past the edge of the land its mirror image goes on to the horizon (`TurfDesc.horizon`), flattening out, without plants.
 - What stands behind something that vanished from one frame to the next shows up one frame late.
 - `sync` appends; a scene that keeps adding more than `ForestDesc.spare` plants pays for a full upload now and then.
+- `ForestDesc.shade` lowers the detail of shadows alone. In rally's wood 0.4 took the frame from 25.6 to 23.1 ms (M4, 1080p) without a visible change.
 - Impostors are 128 px a view: up close (`ForestDesc.detail` under 0.5) they look soft.
 - Trunks are capsules without branches. No seasons, growth over time, or breaking.
 

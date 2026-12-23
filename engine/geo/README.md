@@ -1,0 +1,32 @@
+# geo
+
+The shapes that packages hand to each other: meshes, materials, skeletons, clips, ground and hits. Plain data without a graphics card, so a generator, a file reader and the physics can share a model without knowing each other.
+
+```blood
+pub fn a_hill_with_a_roof() -> geo.Model {
+    let land = geo.Heights.from_fn(65, 1.0) { x, z => (x * 0.1).sin() * 2.0 + z * 0.05 }     // 64 m a side, a sample each metre
+    let hill = land.mesh()
+    let roof = geo.Mesh { name: "roof" }
+    let up = math.Vec3.new(0.0, 1.0, 0.0)
+    let y = land.height(8.0, 8.0) + 3.0
+    let a = roof.add(math.Vec3.new(6.0, y, 6.0), up, 0.0, 0.0)                               // place, normal, texture u and v
+    let b = roof.add(math.Vec3.new(6.0, y, 10.0), up, 0.0, 1.0)
+    let c = roof.add(math.Vec3.new(10.0, y, 6.0), up, 1.0, 0.0)
+    roof.tri(a, b, c)
+    roof.material = 1
+    assert roof.problem() == ""                                                               // or what is wrong, in words
+    geo.Model { meshes: [hill, roof], materials: [geo.Material {}, geo.Material { rough: 0.3, metal: 1.0 }] }
+}
+```
+
+- **`Model`**: meshes, materials, textures, a tree of `Node`s, skeletons and clips. [`gltf`](../gltf/README.md) reads and writes it, [`model`](../model/README.md) makes it from text, `gfx.Batch` draws it.
+- **`Mesh`**: flat arrays. `box`, `sphere`, `add`, `tri`, `bounds`, `smooth_normals`, `problem`; `morphs` for faces and other shapes to blend.
+- **`Material`**: colour, `rough`, `metal`, `clearcoat`, `sheen`, `translucency` (leaves, skin), `transmission` (glass), light of its own, textures.
+- **`Heights`**: a square map of the ground. `height`, `normal`, `kind` (grass, sand, ice, …), `ray`. `terrain` makes it; plants, houses, physics, paths and effects stand on it.
+- **`Hit`**: what a ray met: `t`, `pos`, `nrm`, `id`, `ground`. Every package that can be asked answers with this.
+- **`from_srgb`, `to_srgb`**: the colours of materials are linear light. Turn a hex code round first.
+
+## Limits
+- `Heights` is one height for each place: no caves and no overhangs. Outside the map it answers with the edge.
+- Metres, y up, counter-clockwise triangles; models face -z.
+- `Mesh.problem` finds broken arrays, not ugly shapes.

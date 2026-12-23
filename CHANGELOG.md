@@ -9,6 +9,15 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 ## [Unreleased]
 
 ### Added
+- The game `games/flight`: fly a small plane and a helicopter from a mountain airfield. Mail drops, a canyon run, a rescue above the clouds, short strips, and a formation race for two over the network. It uses 21 engine packages at once.
+- `gfx`: `Post.least_scale` sets how far dynamic resolution may go down.
+- `terrain`: `canyon x= z= reach=` keeps a canyon in one part of a large map, a `road` with `grade=0` is one level strip, for a runway, and levelled or painted ground stays so in fine tiles (`Map.calm`, `Map.painted`).
+- `net`: `Online.enter` opens or joins a room from inside a game, not only from the settings at its start.
+- `vehicle`: `Plane.state`, `Plane.set_state`, `Copter.state` and `Copter.set_state` give and take everything about a craft, for rollback and replays.
+- `games/rally`, Tarn Valley: a hill rally over 4.3 km with three cars, three kinds of weather, rivals, ghosts, pace notes, medals and replays. It puts terrain, foliage, town, sky, vehicle, phys, vfx, mixer, ui, seq, logic and agent to work together.
+- `phys`: `World.ballast` gives a shape another centre of mass and inertia, as a low car needs.
+- `foliage`: `ForestDesc.shade` lowers the detail of tree shadows alone; 0.4 is hard to tell from 1 and costs about half.
+- `tools/bones playtest` drives: it holds the throttle and steers after a marker that keeps ahead of a vehicle.
 - Threads in the browser: `par.chunks` runs on up to four threads there, with no change to your game and with the same bits. Build again with `tools/build-web.sh` or `tools/pack.sh` and publish the whole folder: it holds a second game file and `isolate.js`. A static host needs no settings, and threads start with a player's second visit; on itch.io switch on "SharedArrayBuffer support". Without them the game runs on one thread as before. [How it works](docs/WEB_THREADS.md).
 - A small game, [Low Tide](games/low_tide/README.md): carry five bells home over the sand before the sea returns. It shows a tide that rises over a beach, wet sand as a surface shader, and a start behind a picture.
 
@@ -24,6 +33,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
   Big crowds, much physics and the making of large worlds gain. Light scenes do not, nor do those that wait for the graphics card.
 - `foliage.grow_in` grows a plant in a bark that you made yourself, and `geo.Steps` is an exact, quick table for a rising function from 0..1 to a byte, such as a colour curve.
+- READMEs for [`app`](engine/app/README.md), [`geo`](engine/geo/README.md) and [`par`](engine/par/README.md).
 - `tools/test.sh`: every test side by side; `--changed` runs only those your changes touch.
 - Ten small complete games to start from: `tools/bones new NAME --kind first`, or `third`, `side`, `top`, `boat`, `flight`, `race`, `tiles`, `click`, `coop`. Six of them keep their world in a scene file that the running game follows.
 - [`kit`](engine/kit/README.md): the wiring every game shares, so that a small game fits in 200 lines: window, sky, camera, keys and gamepad, menus, settings, heroes, vehicles, creatures that chase, levels with pickups, goals, gates and people, films, and `kit.Country` for landscapes.
@@ -78,7 +88,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Linux releases from `tools/pack.sh` start on every system with glibc 2.31 or newer, not only on ones as new as yours. Run `tools/fetch-native.sh` once more before you pack: it fetches what this needs.
 - `vfx`: smoke throws a soft shadow of the sun on the scene and is lit by the glow of other effects. Look at your effects again: scenes with much smoke become darker below it.
 - Errors about a wrong buffer, texture or pipeline name the kind of thing that was expected.
-- GPU timer slots: `ui` now times in 61 and 62, `sprite` in 63 and 64, `gfx` in 1 to 3, 16, 18 and 24 to 60. If you read a slot by its number, use the name instead, such as `gfx.TIMER_FINAL`.
+- GPU timer slots: no two systems share one any more, so every time is the time of one pass. 4 to 12 are yours. `gfx` has 1 to 3, 16, 18, 24 to 46, 59 and 60, `vfx` 13 to 15, `gi` 47 to 51, `vgeo` 52 to 55, `water` 56, `foliage` 57 and 58, `ui` 61 and 62, `sprite` 63 and 64. If you read a slot by its number, use the name instead, such as `gfx.TIMER_FINAL` or `water.TIMER`.
 - Glass whose material has `alpha: .Blend` is drawn as a thin wall. Leave `alpha` as it is for solid glass that acts as a lens.
 - `gfx`: lamps cast shadows in every demo now. If your game loops over `0..gfx.CASCADES`, loop over `frame.shadows()` instead to get them; give lamps that only tint `shadow: false`.
 - Model recipes: a `loft` with a negative size, or with an empty section in the middle, is refused; it used to give a wrong shape. For a line of points use `pipe`.
@@ -91,6 +101,18 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `tools/bones playtest` looks for one goal by random moves for a minute at most, and says when a slow start of the game makes the test long.
 
 ### Fixed
+- `terrain`: tiles change their level of detail without a visible jump, steep slopes show no saw teeth, and far mountains keep their shadows.
+- `foliage`: distant trees no longer flash or get holes when they turn into images, and their shadows fade instead of jumping.
+- `vgeo`: no cracks where simplified vertices left the packing grid.
+- `sky`: clouds stand in front of water where they are nearer, and the light of the sky follows the hour smoothly instead of in steps.
+- `gfx`: the last shadow cascade fades out at its end.
+- `vehicle`: replacing skid marks while a `MarksView` draws them no longer stops the game.
+- `gfx`: rain leaves soil and turf rough, puddles have ragged edges and stand on level ground only.
+- `terrain`: a moving sun no longer costs one slow frame in eight; far shadows follow it over eight frames.
+- Isles: the underside of a coat no longer flickers, best seen from below while gliding.
+- The Last Lamps (`games/voyage`): the "Next" button of a talk works with a finger and the mouse; before, only the E key went on.
+- `sky`: with the camera just inside the edge of a cloud, its haze over the land no longer ends in steps and holes.
+- The agent tools (`tools/bones` and its MCP server) refuse a setting that names a file outside your project inside a list too, such as `VFX=fire,../../other/file.vfx`.
 - `net`: a room or watch code typed with letters outside ASCII is refused; it used to stop the game. A match message of one byte cannot stop a guest any more.
 - `globe`: map lists and building plans refuse numbers such as `nan` or `1e39` and stairs of impossible size, and name the line. `mixer`: a damaged Ogg file cannot put samples into the mix that are not numbers.
 - `anim`: held feet roll over heel and ball instead of sliding (5 mm a step, was 56), feet no longer jump between walk and run, paws no longer drag in fast gaits, and distant people in crowds move evenly.
@@ -113,8 +135,13 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Meadow: a phone sees the whole word BONES, and the first step glides into the view behind the walker instead of cutting away from the word.
 - Neon: the courier stops at walls and at the ends of the street instead of running on the spot, and the hint is large enough to read.
 - The cast: neighbours who stand between the camera and the chosen character step out of the picture.
+- The jungle: the edge of the ledge holds; nobody walks up, down or along a cliff any more, and whoever gets onto one slides down to where feet hold.
+- The isle: the camera stays out of tree crowns, house corners, market awnings and the washing on the line.
+- The ruins: when only the guardian behind the start still sleeps, the hint says where that one stands.
+- `rays`: things that cast no shadow, such as a lamp's shade with `casts: false`, no longer block the traced sun.
 
 ### Faster
+- `vgeo.build` takes about half the time for models of many small loose pieces, such as a village.
 - `net`: snapshots for players in a crowd take less than half the time.
 - Pictures and tests of native games compile only the shaders they use, and keep them between runs on macOS.
 - Light, shadows and cut-out leaves cost a quarter to a third less on the GPU, and far shadows of the sun are redrawn less often.
@@ -122,7 +149,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `vgeo` scenes take about a third less GPU time. Call `v.light(frame, mut cmd)` after the shadow passes and before `begin_opaque` to get all of it.
 - Water takes about a sixth less GPU time; particle fluids skip empty blocks and hidden drops.
 - Scattering plants takes half the time in browsers.
-- Loading: models are shaded in half the time, plants are painted faster, and a browser game with sound no longer stands still for up to a second while the sound starts.
+- Loading: models are shaded in half the time, plants are painted faster, and a browser game with sound no longer stands still for up to a second while the sound starts. On a first visit the meadow is ready in 5.7 s instead of 10.0, the Jungle in 3.4 instead of 6.7.
 
 ## [0.1.0] - 2026-12-22
 
