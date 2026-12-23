@@ -96,7 +96,16 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   const events = [], size = /^([1-9]\d*)x([1-9]\d*)$/.exec(params.get('BONES_SIZE') || ''), most = v => Math.min(D.limits.maxTextureDimension2D, Math.max(1, Math.round(v)))
   if (params.has('BONES_SIZE') && !size) console.warn('[bones] BONES_SIZE should look like 1280x720')
   const ev = (k, c = 0, x = 0, y = 0) => events.push([k, c, U(x), U(y), 0, performance.now() >>> 0])
-  const fit = () => { const d = devicePixelRatio || 1, w = most(size ? +size[1] : canvas.clientWidth * d), h = most(size ? +size[2] : canvas.clientHeight * d); if (w !== W || h !== H) { W = canvas.width = w; H = canvas.height = h; target(); events.push([8, 0, W, H, 0, 0]) } }
+  // One pixel of the canvas is one of the screen, or pixel art goes soft. The browser says how many its box covers (`exact`), except Safari, and except where a tool
+  // only plays a finer screen: there it counts CSS pixels, so it is believed only when it is near. Otherwise the canvas has the nearest whole size, and the browser may not
+  // smooth away the part of a pixel that is left; ending the box on a whole pixel does not help, for Safari and Chromium lay it out in whole CSS pixels.
+  let exact = null; const smooth = canvas.style.imageRendering, near = (a, css) => Math.abs(a - css * (devicePixelRatio || 1)) <= (devicePixelRatio || 1) / 2 + 1
+  if (!size) try { new ResizeObserver(([e]) => { const b = e.devicePixelContentBoxSize[0]; exact = [b.inlineSize, b.blockSize] }).observe(canvas, { box: 'device-pixel-content-box' }) } catch {}
+  const room = () => {
+    const c = [canvas.clientWidth, canvas.clientHeight], d = devicePixelRatio || 1; if (size) return [+size[1], +size[2]]
+    const told = exact && near(exact[0], c[0]) && near(exact[1], c[1]), s = told || getComputedStyle(canvas), v = told ? exact : [s.width, s.height].map((v, i) => Math.ceil((Math.abs(parseFloat(v) - c[i]) < 0.51 ? parseFloat(v) : c[i]) * d - 0.5))
+    const how = told || most(v[0]) < v[0] || most(v[1]) < v[1] ? smooth : 'pixelated'; if (canvas.style.imageRendering !== how) canvas.style.imageRendering = how; return v }
+  const fit = () => { const [w, h] = room().map(most); if (w !== W || h !== H) { W = canvas.width = w; H = canvas.height = h; target(); events.push([8, 0, W, H, 0, 0]) } }
   fit()
   const view = id => { id >>>= 0; if (!id) return undefined; if (id & 0x80000000) { const x = get(TEX, id & 0x7fffffff); return x.v ??= x.t.createView() } return get(VIEW, id) }
   // Timestamps, when the browser allows them.
