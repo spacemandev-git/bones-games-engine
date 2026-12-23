@@ -39,38 +39,61 @@ pub fn Cams.knock(mut c: Cams, hard: f32) {
     c.far.shake.add((hard * 0.05).clamp(0.0, 0.5))
     c.jolt = std.f32.max(c.jolt, (hard * 0.02).clamp(0.0, 0.12))
 }
-/// How much stands between a post and the road it films: trunks close to the line of sight.
-fn blocked(s: Stage, trunks: [foliage.Capsule], eye: math.Vec3, run: f32) -> f32 {
+/// Metres of road for each camera post.
+const POSTS: f32 = 100.0
+/// How much stands between a post and the road it films: trunks close to the line of sight, and banks.
+fn blocked(s: Stage, l: Layout, eye: math.Vec3, run: f32) -> f32 {
     let bad: f32 = 0.0
-    for q in [-46.0f32, -30.0, -16.0, 0.0, 16.0, 34.0] {
+    for q in [-58.0f32, -42.0, -28.0, -14.0, 0.0, 14.0, 28.0] {
         let to = s.place(run + q, 0.0)
         let (dx, dz) = (to.x - eye.x, to.z - eye.z)
         let len = std.f32.max(dx.hypot(dz), 0.1)
-        for t in trunks {
+        for h in 1..8u32 {
+            let f = h.to_f32() / 8.0
+            if s.height(eye.x + dx * f, eye.z + dz * f) > mix(eye.y, to.y + 1.0, f) {
+                bad += 1.6
+                break
+            }
+        }
+        for t in l.trunks {
             let (px, pz) = (t.a.x - eye.x, t.a.z - eye.z)
             let along = (px * dx + pz * dz) / len
             if along < -2.5 || along > len { continue }
             let off = ((px * dz - pz * dx) / len).abs()
             // A trunk near the lens hides more, and so do its branches.
-            if off < t.radius + 0.25 + 2.6 * smooth(9.0, 1.0, along) { bad += if along < 9.0 { 3.0 } else { 1.0 } }
+            if off < t.radius + 0.7 + 2.4 * smooth(10.0, 1.0, along) { bad += if along < 9.0 { 3.0 } else { 1.0 } }
+        }
+    }
+    // Houses, barriers and vans: not inside them, and not behind them.
+    let at = s.place(run, 0.0)
+    for b in l.solids {
+        let r = std.f32.max(b.half.x, b.half.z)
+        let gap = v3(b.pos.x - eye.x, 0.0, b.pos.z - eye.z).length()
+        if gap < r + 1.0 { bad += 12.0 }
+        if b.half.y > 1.2 && gap < 60.0 {
+            let (dx, dz) = (at.x - eye.x, at.z - eye.z)
+            let len = std.f32.max(dx.hypot(dz), 0.1)
+            let along = ((b.pos.x - eye.x) * dx + (b.pos.z - eye.z) * dz) / len
+            let off = (((b.pos.x - eye.x) * dz - (b.pos.z - eye.z) * dx) / len).abs()
+            if along > 0.0 && along < len && off < r { bad += 8.0 }
         }
     }
     bad
 }
 /// Free places for a camera man: outside the bend, off the road, looking at where the car comes from. Tries a few and
 /// takes the one with the best view.
-fn Cams.post_at(mut c: Cams, s: Stage, trunks: [foliage.Capsule], k: i32) {
+fn Cams.post_at(mut c: Cams, s: Stage, l: Layout, k: i32) {
     c.post = k
     let least = std.f32.MAX
-    for j in 0..14u32 {
-        let run = std.f32.min((k.to_f32() + 0.62) * 130.0 + (j / 2).to_f32() * (if j % 4 < 2 { 6.0 } else { -6.0 }), s.finish + 30.0)
+    for j in 0..20u32 {
+        let run = std.f32.min((k.to_f32() + 0.62) * POSTS + (j / 2).to_f32() * (if j % 4 < 2 { 6.0 } else { -6.0 }), s.finish + 30.0)
         let i = std.num.min((std.f32.max(run, 0.0) / GAP).to_u64(), s.bend.len() - 1)
         let bend = s.bend[i]
         let outside: f32 = if bend.abs() > 0.004 { -std.f32.signum(bend) } else if k % 2 == 0 { 1.0 } else { -1.0 }
         let side = if (k % 3 == 2) == (j % 2 == 0) { -outside } else { outside }
         let high: f32 = match k % 3 { 0 => 1.9, 1 => 3.6, _ => 2.6 }
         let eye = s.place(run, side * (s.road.half[i] + if k % 3 == 1 { 5.0 } else { 2.2 })).add(v3(0.0, high, 0.0))
-        let bad = blocked(s, trunks, eye, run) + j.to_f32() * 0.12
+        let bad = blocked(s, l, eye, run) + j.to_f32() * 0.12
         if bad < least {
             least = bad
             c.stand = eye
@@ -78,7 +101,7 @@ fn Cams.post_at(mut c: Cams, s: Stage, trunks: [foliage.Capsule], k: i32) {
     }
     c.zoom = 0.5
 }
-pub fn Cams.tick(mut c: Cams, s: Stage, trunks: [foliage.Capsule], body: vehicle.Body, d: vehicle.CarDesc, grounded: bool, dt: f32) -> seq.View {
+pub fn Cams.tick(mut c: Cams, s: Stage, l: Layout, body: vehicle.Body, d: vehicle.CarDesc, grounded: bool, dt: f32) -> seq.View {
     let base = body.pos.sub(body.up().scale(d.cg))
     let f = body.forward()
     let who = [seq.Subject { name: "car", pos: base, yaw: seq.yaw_of(f), size: d.size, vel: body.vel, grounded }]
@@ -98,8 +121,8 @@ pub fn Cams.tick(mut c: Cams, s: Stage, trunks: [foliage.Capsule], body: vehicle
         }
         .Trackside => {
             let run = if s.find(body.pos.x, body.pos.z) is .Some(p) { p.run } else { 0.0 }
-            let k = (run / 130.0).floor().to_i32()
-            if k != c.post { c.post_at(s, trunks, k) }
+            let k = (run / POSTS).floor().to_i32()
+            if k != c.post { c.post_at(s, l, k) }
             let gap = c.stand.distance(body.pos)
             let want = (7.5 / std.f32.max(gap, 4.0)).atan() * 1.5
             c.zoom += (want.clamp(0.12, 0.95) - c.zoom) * std.f32.min(dt * 3.5, 1.0)

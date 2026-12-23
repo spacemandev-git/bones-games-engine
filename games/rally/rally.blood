@@ -72,6 +72,8 @@ pub struct Game {
     sheet: str = ""
     from: f32 = START
     most: u32 = 1000
+    /// A page to open at once: setup, times, settings, pause, results or replay.
+    open: str = ""
     shots: u32 = 0
     late: u32 = 0
     best: Vec<f32>
@@ -96,7 +98,7 @@ pub fn init(web: bool) -> Game needs { rhi.Host, rhi.Plat } {
     let link = agent.Agent.open()
     let quick = app.env("BONES_LINK").is_some() || app.env("RALLY_BOT").is_some()
     // Tools start from the same page every time.
-    if !quick && app.env("BONES_RECORD").is_none() && app.env("BONES_REPLAY").is_none() { let _ = logic.load("rally", mut book) }
+    if !quick && app.env("RALLY_PAGE").is_none() && app.env("BONES_RECORD").is_none() && app.env("BONES_REPLAY").is_none() { let _ = logic.load("rally", mut book) }
     let set = ui.Settings { quality: if web { 1 } else { 2 }, theme: 2 }
     set.load(book.settings)
     let setup = book.setup
@@ -105,7 +107,7 @@ pub fn init(web: bool) -> Game needs { rhi.Host, rhi.Plat } {
     if app.env("QUALITY").is_some() { set.quality = number("QUALITY", 2.0).to_u64() }
     let g = Game {
         app: a, ui: u, paint: ui.Painter.new(), pad: ui.Pad.new(), hands: hands_of(), keys: keys_of(), clock: logic.Clock {}, sounds: Sounds.new(), agent: link, web, settings: set, book, setup
-        mine: Ghost { model: 0, time: 0.0, splits: [], poses: [] }, tape: logic.Recorder.open(), cams: Cams.new(), fast: number("BONES_FAST", 0.0).to_u32(), quick, sheet: app.env("SHEET") ?? "", from: number("RALLY_FROM", START), most: number("SHEET_MAX", 1000.0).to_u32(), best: Vec.filled(33, 1000.0f32)
+        mine: Ghost { model: 0, time: 0.0, splits: [], poses: [] }, tape: logic.Recorder.open(), cams: Cams.new(), fast: number("BONES_FAST", 0.0).to_u32(), quick, sheet: app.env("SHEET") ?? "", from: number("RALLY_FROM", START), open: app.env("RALLY_PAGE") ?? "", most: number("SHEET_MAX", 1000.0).to_u32(), best: Vec.filled(33, 1000.0f32)
     }
     if app.env("RALLY_BOT").is_some() { g.setup.help = 3 }
     if app.env("RALLY_CAM") is .Some(c) { g.cams.seat = match c { "bonnet" => .Bonnet, "far" => .Far, "side" => .Trackside, _ => .Chase } }
@@ -127,7 +129,7 @@ fn Game.look(mut g: Game) {
 }
 fn Game.keep(mut g: Game) needs { rhi.Plat } {
     g.book.settings = g.settings.text()
-    if g.quick { return }
+    if g.quick || !g.open.is_empty() { return }
     let bad = logic.save("rally", g.book, VERSION)
     if !bad.is_empty() { g.ui.toast(bad, .Info, .Danger) }
 }
@@ -169,11 +171,30 @@ fn Game.build(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
         g.look()
         if g.tape.mode is .Play {
             g.begin(.Drive)
-        } else if g.quick || g.tape.mode is .Record { g.begin(.Drive) } else { g.menu() }
+        } else if g.quick || g.tape.mode is .Record { g.begin(.Drive) } else { g.open_page() }
+    }
+}
+/// The menu, or the page a tool asked for.
+fn Game.open_page(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    match g.open {
+        "pause" => {
+            g.begin(.Drive)
+            g.race[0].tick = COUNT
+            g.pause(true)
+        }
+        "results" | "replay" => {
+            g.setup.help = 3
+            g.begin(.Drive)
+        }
+        _ => {
+            g.menu()
+            g.page = match g.open { "setup" => .Setup, "times" => .Times, "settings" => .Settings, _ => .Title }
+            if g.page is .Setup { g.show() }
+        }
     }
 }
 /// The menu, with a drive going on behind it.
-fn Game.menu(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+fn Game.menu(mut g: Game) needs { rhi.Host, rhi.Plat } {
     g.mode = .Menu
     g.page = .Title
     g.clock.paused = false
@@ -202,7 +223,7 @@ fn Game.show(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
 fn Game.begin(mut g: Game, how: Mode) needs { rhi.Host, rhi.Plat } {
     g.world[0].fx.clear()
     g.world[0].scene.marks = vehicle.Marks.new(6000, 20)
-    let first = Trace { setup: g.setup }
+    let first = Trace { setup: g.setup, run: g.from }
     // Tools do not wait for the lights.
     if g.quick { first.tick = COUNT - 6 }
     if how is .Replay {
@@ -212,7 +233,7 @@ fn Game.begin(mut g: Game, how: Mode) needs { rhi.Host, rhi.Plat } {
     let setup = first.setup
     let r = Race.new(g.world[0].stage, g.world[0].layout, setup)
     r.tick = first.tick
-    if g.quick && g.from > START { r.jump(g.world[0].stage, g.from, 20.0) }
+    if first.run > START { r.jump(g.world[0].stage, first.run, 20.0) }
     g.world[0].garage.ready(mut g.world[0].scene.batch, r)
     if how is .Drive {
         g.mine = Ghost { model: setup.car, time: 0.0, splits: [], poses: [] }
@@ -388,6 +409,7 @@ fn Game.screens(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
             if g.settle > 2.6 && !g.quick {
                 if g.tape.mode is .Record { g.last_tape = .Some(g.tape.tape.clone()) }
                 g.mode = .Results
+                if g.open == "replay" { g.begin(.Replay) }
             }
         }
         .Results => {
@@ -495,7 +517,7 @@ fn Game.picture(mut g: Game, t0: f64) needs { rhi.Host, rhi.Plat, std.tasks.Task
         if want != g.cams.seat { g.cams.sit(want, true) }
     }
     let d = g.race[0].racers[0].car.desc.clone()
-    let v = if still { orbit(g.world[0].stage, body.pos, seq.yaw_of(body.forward()), g.app.time.to_f32(), if d.size.z > 4.4 { 1.12 } else { 1.0 }) } else { g.cams.tick(g.world[0].stage, g.world[0].layout.trunks, body, d, g.race[0].racers[0].air == 0.0, dt) }
+    let v = if still { orbit(g.world[0].stage, body.pos, seq.yaw_of(body.forward()), g.app.time.to_f32(), if d.size.z > 4.4 { 1.12 } else { 1.0 }) } else { g.cams.tick(g.world[0].stage, g.world[0].layout, body, d, g.race[0].racers[0].air == 0.0, dt) }
     // Before the start the camera comes round from the front.
     if g.mode is .Drive && t < -1.2 && g.cams.seat != .Trackside {
         let k = seq.smooth(((t + 3.6) / 2.4).clamp(0.0, 1.0))
