@@ -91,6 +91,7 @@ static void path_of(char *o, size_t cap, const char *root, const uint8_t *p, siz
 // Assets come from $BONES_ASSETS, or the working folder, or beside the program (Contents/Resources in an app folder).
 static void asset_path(char *o, size_t cap, const uint8_t *p, size_t n) {
   const char *r = getenv("BONES_ASSETS"), *base; char root[1024]; struct stat st; snprintf(root, sizeof root, "%s/", r ? r : "."); path_of(o, cap, root, p, n);
+  const char *s = getenv("BONES_SCRIPT"); if (r && s && strlen(s) == n && !memcmp(s, p, n) && !stat(s, &st)) { snprintf(o, cap, "%s", s); return; } // named by whoever starts the game, from where they are
   if (!r && n && !full_path(p, n) && stat(o, &st) && (base = SDL_GetBasePath())) path_of(o, cap, base, p, n); }
 static int64_t slurp(int i) { struct stat st; if (stat(files[i].path, &st) || (st.st_mode & S_IFMT) != S_IFREG || st.st_size > INT32_MAX) return -2; FILE *h = fopen(files[i].path, "rb"); if (!h) return -2;
   size_t m = (size_t)st.st_size, got = 0; if ((files[i].p = malloc(m ? m : 1))) got = fread(files[i].p, 1, m, h); int ok = files[i].p && !ferror(h); fclose(h); if (!ok) { free(files[i].p); files[i].p = NULL; } return ok ? (int64_t)got : -2; }

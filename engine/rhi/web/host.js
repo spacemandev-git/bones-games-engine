@@ -38,7 +38,7 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   // An id is a slot, and above it (bit 20 to 30) how often the slot was used before, so that a freed id does not reach what came after it.
   const SLOT = 0xfffff, gen = Array.from({ length: 9 }, () => [])
   const put = (k, v) => { const i = free[k].length ? free[k].pop() : T[k].length; if (i > SLOT) { fail('too many objects of kind ' + k); throw 0 } T[k][i] = v; return i | (gen[k][i] ??= 0) << 20 }
-  const get = (k, i) => { i >>>= 0; const s = i & SLOT, v = T[k][s]; if (!v || (gen[k][s] ?? 0) !== i >>> 20) { fail(`bad handle: kind ${k} id ${i}`); throw 0 } return v }
+  const get = (k, i) => { i >>>= 0; const s = i & SLOT, v = T[k][s]; if (!v || (gen[k][s] ?? 0) !== i >>> 20) { fail(`bad handle: ${['', 'buffer', 'texture', 'view', 'sampler', 'shader', 'layout', 'group', 'pipeline'][k]} ${i}${i ? ' is gone, or never was' : ', which stands for none: it was not made, or making it failed'}`); throw 0 } return v }
   const safe = (f, bad = 0) => (...a) => { try { return f(...a) } catch (e) { if (e !== 0) fail(String(e)); return bad } }
   const keep = (list, v) => { let i = list.indexOf(null, 1); if (i < 0) i = Math.max(1, list.length); list[i] = v; return i } // tickets start at 1 and are used again
   const u8 = (p, n) => new Uint8Array(mem.buffer, p >>> 0, n >>> 0), u32 = (p, n) => new Uint32Array(mem.buffer, p >>> 0, n >>> 0), f32 = (p, n) => new Float32Array(mem.buffer, p >>> 0, n >>> 0)

@@ -40,7 +40,8 @@ static uint32_t put(int k, void *v) { Tab *t = &T[k]; if (!v) return 0;
   if (t->n >= t->cap) { t->cap = t->cap ? t->cap * 2 : 64; t->p = realloc(t->p, t->cap * sizeof *t->p); t->g = realloc(t->g, t->cap * sizeof *t->g); } t->p[t->n] = v; t->g[t->n] = 0; return t->n++; }
 static int alive(int k, uint32_t i) { uint32_t s = i & (SLOTS - 1); return s && s < T[k].n && T[k].p[s] && T[k].g[s] == i >> SLOT_BITS; }
 // Without a device (no GPU, or none that will do) every call answers quietly with nothing, so that a game gets to where it can close.
-static void *get(int k, uint32_t i) { if (!D) return NULL; if (!alive(k, i)) { bones_fail("bad handle: kind %d id %u", k, i); return NULL; } return T[k].p[i & (SLOTS - 1)]; }
+static const char *KIND[] = { "", "buffer", "texture", "view", "sampler", "shader", "layout", "group", "pipeline", "traced mesh", "traced scene" };
+static void *get(int k, uint32_t i) { if (!D) return NULL; if (!alive(k, i)) { bones_fail(i ? "bad handle: %s %u is gone, or never was" : "bad handle: %s 0, which stands for none: it was not made, or making it failed", KIND[k], i); return NULL; } return T[k].p[i & (SLOTS - 1)]; }
 // The entry of a table for a code from outside; code 0 may be undefined.
 #define PICK(table, i, what) ((i) < sizeof table / sizeof *table ? table[i] : (bones_fail("bad " what " %u", (uint32_t)(i)), 0))
 // Reads `n` more words, or gives up.
