@@ -111,6 +111,10 @@ pub struct Actors {
     known: Effects
     models: Models
     socks: cloth.World
+    /// One sock as it was sewn, at the origin along +x.
+    sewn: cloth.Body
+    /// Whether the socks have moved since they were last out of sight.
+    blowing: bool = false
     chutes: Vec<Chute> = []
     wreck: cloth.Rubble
     broken: Vec<(cloth.Broken, math.Vec3)>
@@ -128,10 +132,12 @@ pub struct Actors {
     flare_for: u32 = 0xffffffffu32
 }
 
+const SOCK_RINGS: u32 = 12
+const SOCK_SIDES: u32 = 14
 fn sock_mesh() -> geo.Mesh {
     // A tapered sleeve along +x from the origin.
     let m = geo.Mesh { name: "sock" }
-    let (rings, sides) = (12u32, 14u32)
+    let (rings, sides) = (SOCK_RINGS, SOCK_SIDES)
     for i in 0..=rings { for j in 0..=sides {
         let t = i.to_f32() / rings.to_f32()
         let (s, c) = (j.to_f32() / sides.to_f32() * std.f32.TAU).sin_cos()
@@ -260,20 +266,16 @@ pub fn Actors.new(mut f: gfx.Frame, mut b: gfx.Batch, l: Land, many: u32) -> Act
     let silk = drape.look(cloth.Look { color: v3(0.82, 0.20, 0.03), second: v3(0.88, 0.86, 0.78), pattern: .Bands, scale: 2.0, w: 10.0, h: 1.0, translucency: 0.6, threads: 0.0 })
     let skin = drape.look(cloth.Look { color: red.body, rough: 0.4, threads: 0.0, translucency: 0.0, sheen: 0.0 })
     let inside = drape.look(cloth.Look { color: v3(0.35, 0.36, 0.36), rough: 0.5, metal: 0.6, threads: 0.0, translucency: 0.0, sheen: 0.0 })
+    let sewn = cloth.Body.from_mesh(sock_mesh(), cloth.Fabric { density: 0.1, drag: 1.6, stretch: 0.002 })
+    sewn.look = orange
     let socks = cloth.World {}
-    for p in l.poles() {
-        let s = cloth.Body.from_mesh(sock_mesh(), cloth.Fabric { drag: 1.5, lift: 0.8, ..cloth.CANVAS })
-        s.look = orange
-        s.teleport(math.Mat4.from_translation(p.add(v3(0.0, SOCK, 0.0))))
-        s.pin_where { q => q.x < p.x + 0.02 }
-        let _ = socks.add(move s)
-    }
+    for _p in l.poles() { let _ = socks.add(sewn.clone()) }
     // What a crash leaves: an airframe in the sizes of the aeroplane, broken along its grain.
     let broken: Vec<(cloth.Broken, math.Vec3)> = [
         (broken_piece(v3(1.0, 1.2, 3.2), math.Vec3.Z, 16, 1, skin, inside), v3(0.0, 0.0, -0.8)), (broken_piece(v3(0.5, 0.6, 3.0), math.Vec3.Z, 8, 2, skin, inside), v3(0.0, 0.1, 2.4))
         (broken_piece(v3(5.0, 0.18, 1.4), math.Vec3.X, 12, 3, skin, inside), v3(-3.0, 0.9, -0.1)), (broken_piece(v3(5.0, 0.18, 1.4), math.Vec3.X, 12, 4, skin, inside), v3(3.0, 0.9, -0.1)), (broken_piece(v3(3.4, 0.12, 0.9), math.Vec3.X, 6, 5, skin, inside), v3(0.0, 0.2, 4.4))
     ]
-    Actors { fx: move fx, drape: move drape, known, models, socks: move socks, wreck: cloth.Rubble.new(), broken: move broken, silk }
+    Actors { fx: move fx, drape: move drape, known, models, socks: move socks, sewn: move sewn, wreck: cloth.Rubble.new(), broken: move broken, silk }
 }
 
 /// Forgets the last mission.
@@ -288,6 +290,7 @@ pub fn Actors.reset(mut a: Actors, s: Sim) {
     a.washing = []
     a.chutes = []
     a.wreck = cloth.Rubble.new()
+    a.blowing = false
     a.grounded = [c.grounded for c in s.crafts]
     a.turn = [0.0f32 for _c in s.crafts]
     a.remember(s)
@@ -369,26 +372,47 @@ pub fn Actors.tick(mut a: Actors, s: Sim, l: Land, eye: math.Vec3) needs { std.t
     a.tick_cloth(s, l, eye)
     let _ = a.fx.tick()
 }
+/// Hoops hold a sock open: it lies along the wind, and its end sinks when there is little of it.
+fn hang_sock(mut b: cloth.Body, top: math.Vec3, wind: math.Vec3) {
+    let sink = 1.25 / (1.0 + wind.dot(wind) * 0.12)
+    let yaw = math.Quat.from_rotation_y((-wind.z).atan2(wind.x))
+    let at = top
+    for ring in 0..=SOCK_RINGS {
+        let t = ring.to_f32() / SOCK_RINGS.to_f32()
+        let q = yaw.mul(math.Quat.from_rotation_z(-sink * t.sqrt()))
+        if ring > 0 { at = at.add(q.mul_vec3(v3(3.4 / SOCK_RINGS.to_f32(), 0.0, 0.0))) }
+        if ring % 3 != 0 { continue }
+        for j in 0..SOCK_SIDES {
+            let (y, z) = (j.to_f32() / SOCK_SIDES.to_f32() * std.f32.TAU).sin_cos()
+            b.pin(ring * SOCK_SIDES + j, at.add(q.mul_vec3(v3(0.0, y, z).scale(0.48 - 0.24 * t))))
+        }
+    }
+}
 fn Actors.tick_cloth(mut a: Actors, s: Sim, l: Land, eye: math.Vec3) needs { std.tasks.Tasks } {
     let near: f32 = 100000.0
+    let wind = a.socks.air.wind
     for p in l.poles() {
         let d = p.distance(eye)
         if d < near {
             near = d
-            a.socks.air = cloth.Air { wind: s.wind(p), gust: 0.5 }
+            wind = s.wind(p)
         }
     }
     if near < 900.0 {
-        // The mouth turns into the wind.
-        let w = a.socks.air.wind
-        let q = math.Quat.from_rotation_y((-w.z).atan2(w.x))
+        // Nylon swings after the wind.
+        let w = if a.blowing { a.socks.air.wind.lerp(wind, 0.03) } else { wind }
+        a.socks.air = cloth.Air { wind: w, gust: 0.4 }
         let poles = l.poles()
-        for i in 0..poles.len() { for j in 0..14u32 {
-            let (y, z) = (j.to_f32() / 14.0 * std.f32.TAU).sin_cos()
-            a.socks.bodies[i].pin(j, poles[i].add(v3(0.0, SOCK, 0.0)).add(q.mul_vec3(v3(0.0, y * 0.48, z * 0.48))))
-        } }
+        for i in 0..poles.len() {
+            if !a.blowing {
+                a.socks.bodies[i] = a.sewn.clone()
+                a.socks.bodies[i].teleport(math.Mat4.from_translation(poles[i].add(v3(0.0, SOCK, 0.0))))
+            }
+            hang_sock(mut a.socks.bodies[i], poles[i].add(v3(0.0, SOCK, 0.0)), w)
+        }
         a.socks.tick([])
     }
+    a.blowing = near < 900.0
     for i in 0..s.parcels.len() {
         let p = s.parcels[i]
         let has = false
