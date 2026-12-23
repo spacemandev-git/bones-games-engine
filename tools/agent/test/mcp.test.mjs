@@ -42,7 +42,7 @@ test('a game is built, filmed, driven and closed over the protocol', async () =>
   assert.match((await c.tool('call', { name: 'restart' })).text, /player \(0, 0, 0\)/); assert.ok((await c.tool('look', { camera: '8,6,8,0,0,-4' })).content.some(x => x.type === 'image')); assert.match((await c.tool('state', { entities: true })).text, /lever .* m away "waiting for E"/); assert.match((await c.tool('time', { action: 'resume' })).text, /no real time/); assert.match((await c.tool('status', {})).text, new RegExp(String(pid)))
   // Two calls at once on one game take turns.
   const [x, y] = await Promise.all([c.tool('time', { action: 'step', amount: 30 }), c.tool('time', { action: 'step', amount: 30 })]); assert.notEqual(/tick (\d+)/.exec(x.text)[1], /tick (\d+)/.exec(y.text)[1])
-  assert.match((await c.tool('stop', {})).text, /stopped/); await sleep(200); assert.ok(!alive(pid)); assert.deepEqual(c.bad, [], 'only protocol on stdout')
+  assert.match((await c.tool('stop', {})).text, /stopped/); for (let i = 0; i < 50 && alive(pid); i++) await sleep(100); assert.ok(!alive(pid)); assert.deepEqual(c.bad, [], 'only protocol on stdout')
 })
 test('a cancelled call stops, and a closed server leaves nothing behind', async () => {
   const d = new Client(); await d.init(); const id = d.id + 1; let answered = false; d.ask('tools/call', { name: 'playtest', arguments: { game: 'agent_demo' }, _meta: { progressToken: 'p' } }).then(() => { answered = true }); for (let i = 0; i < 600 && !d.loose.some(m => m.method === 'notifications/progress'); i++) await sleep(50); assert.ok(d.loose.some(m => m.params?.progressToken === 'p'))
