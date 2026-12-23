@@ -51,6 +51,9 @@ are the least over at least 640 frames; an unloaded machine was not available an
 
 `ViewDesc.detail` trades triangles for pixels: most of the cost is small triangles shading pixels more than once.
 
+`ViewDesc { fine: 1.0, spacing: 0.12, detail: 1.5, page: 2048 }` is for films: snow with drifts, wind ridges and glitter, rock with cracks,
+sharp borders between them. It needs a strong GPU, `Map.surface` does not know its relief (up to 0.4 m), and `fine: 0` changes nothing.
+
 ## Limits
 
 - Brushes do not change drainage, and fine tiles are cut from the map as it was when they loaded.
