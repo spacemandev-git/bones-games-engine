@@ -89,9 +89,11 @@ pub struct Job {
     pieces: Vec<Vec<Piece>> = []
     scale: f32 = 1.0
     seed: u32
+    grip: [f32; 2] = [-1.0; 2]
+    glows: Vec<math.Vec3> = []
 }
 /// Segment counts of the three levels.
-const LEVELS: [f32; 3] = [0.60, 0.36, 0.20]
+const LEVELS: [f32; 3] = [0.55, 0.34, 0.20]
 
 /// Starts a character. Call `step` until it is true, then `finish`. `make` does all at once.
 pub fn begin(name: str, o: Options) -> Job fails { Bad } { from_text(name, recipe(name)?, o)? }
@@ -145,8 +147,15 @@ fn Job.col(j: Job, l: Line, key: str, d: str) -> math.Vec3 fails { Bad } {
     for p in j.paints { if p.0 == q[0] { return p.1.scale(k) } }
     fail Bad { why: "${l.part}: no colour called \"${q[0]}\"; there are ${std.text.join([p.0.clone() for p in j.paints], ", ")}" }
 }
+/// The material that shines with this light; at most four in one character.
+fn Job.glow(mut j: Job, c: math.Vec3) -> u32 fails { Bad } {
+    for i in 0..j.glows.len() { if j.glows[i].distance(c) < 0.0001 { return GLOWS[i] } }
+    if j.glows.len() == GLOWS.len() { fail Bad { why: "${j.name}: at most ${GLOWS.len()} colours can glow" } }
+    j.glows.push(c)
+    GLOWS[j.glows.len() - 1]
+}
 fn cloth_of(w: str) -> u32 fails { Bad } {
-    if w == "linen" { LINEN } else if w == "wool" { WOOL } else if w == "leather" { LEATHER } else if w == "steel" { STEEL } else if w == "hair" { HAIR } else if w == "horn" { HORN } else { fail Bad { why: "of=${w}: materials are linen, wool, leather, steel, hair, horn" } }
+    if w == "skin" { SKIN } else if w == "linen" { LINEN } else if w == "wool" { WOOL } else if w == "leather" { LEATHER } else if w == "steel" { STEEL } else if w == "hair" { HAIR } else if w == "horn" { HORN } else { fail Bad { why: "of=${w}: materials are skin, linen, wool, leather, steel, hair, horn" } }
 }
 fn Job.first(j: Job, name: str) -> u32 {
     for i in 0..j.joints.len() { if j.joints[i].name == name { return i.to_u32() } }
@@ -184,13 +193,15 @@ pub struct Cast {
     pub eyes: f32
     pub pieces: Vec<Vec<Piece>> = []
     pub seed: u32
+    /// How far each hand stays closed round something, 0..1; below 0 it follows the move.
+    pub grip: [f32; 2] = [-1.0; 2]
 }
 pub fn Job.finish(move j: Job) -> Cast fails { Bad } {
     for q in mut j.joints { q.at = q.at.scale(j.scale) }
     let rig = anim.Rig.build(j.joints) catch { anim.Bad { why } => { fail Bad { why } } }
     let models: Vec<geo.Model> = []
     for k in 0..j.done.len() {
-        let (mats, tex) = materials(k == 0)
+        let (mats, tex) = materials(k == 0, j.glows)
         let meshes = std.mem.take(mut j.done[k])
         let c = anim.Character.new(j.name, rig, move meshes, move mats)
         let m = c.model.clone()
@@ -200,7 +211,7 @@ pub fn Job.finish(move j: Job) -> Cast fails { Bad } {
     let springs: Vec<anim.Spring> = []
     for s in j.springs { springs.push(anim.Spring.new(rig, s.0, s.1 * j.scale, s.2) catch { anim.Bad { why } => { fail Bad { why } } }) }
     let b = j.body
-    Cast { name: j.name.clone(), rig, models, springs, height: b.height, eyes: (b.head_at().y + EYE_AT.y * b.head) * j.scale, pieces: j.pieces.clone(), seed: j.seed }
+    Cast { name: j.name.clone(), rig, models, springs, height: b.height, eyes: (b.head_at().y + EYE_AT.y * b.head) * j.scale, pieces: j.pieces.clone(), seed: j.seed, grip: j.grip }
 }
 /// A ready character by name.
 pub fn make(name: str, o: Options) -> Cast fails { Bad } {
@@ -220,24 +231,55 @@ fn Job.plan(mut j: Job, l: Line) fails { Bad } {
     if l.part == "cloak" {
         cloak_joints(b, l.num("low", 0.28)?, mut j.joints)
         for c in ["a", "b", "c"] { j.springs.push(("cloak_${c}1", 0.2, anim.SpringDesc { hertz: 1.5, damping: 0.42, gravity: 7.0, bend: 48.0 })) }
+    } else if l.part == "helmet" {
+        for k in 0..3u32 { j.joints.push(anim.Joint { name: "plume${k + 1}", parent: if k == 0 { "head" } else { "plume${k}" }, at: b.head_at().add(v3(0.0, 0.250 - 0.075 * (k * k).to_f32() * 0.7, 0.085 + 0.060 * k.to_f32()).scale(b.head)) }) }
+        j.springs.push(("plume1", 0.10, anim.SpringDesc { hertz: 2.6, damping: 0.28, gravity: 3.0, bend: 40.0 }))
+    } else if l.part == "hat" {
+        for k in 0..3u32 { j.joints.push(anim.Joint { name: "hat${k + 1}", parent: if k == 0 { "head" } else { "hat${k}" }, at: b.head_at().add(HAT[k.to_u64() + 1].scale(b.head)) }) }
+        j.springs.push(("hat1", 0.09, anim.SpringDesc { hertz: 2.4, damping: 0.30, gravity: 2.0, bend: 26.0 }))
+    } else if l.part == "braids" {
+        for i in 0..2u64 {
+            let path = braid_path(b, i)
+            let n = ["l", "r"][i]
+            for k in 0..3u32 { j.joints.push(anim.Joint { name: "braid_${n}${k + 1}", parent: if k == 0 { "head" } else { "braid_${n}${k}" }, at: path[k.to_u64() + 2] }) }
+            j.springs.push(("braid_${n}1", 0.12, anim.SpringDesc { hertz: 1.7, damping: 0.35, gravity: 8.0, bend: 50.0 }))
+        }
+    } else if l.part == "tail" {
+        for k in 0..5u32 { j.joints.push(anim.Joint { name: "tail${k + 1}", parent: if k == 0 { "hips" } else { "tail${k}" }, at: tail_at(b, k) }) }
+        j.springs.push(("tail1", 0.12, anim.SpringDesc { hertz: 1.5, damping: 0.30, gravity: 1.5, bend: 40.0 }))
+    } else if l.part == "ears" {
+        for i in 0..2u64 {
+            let n = ["l", "r"][i]
+            for k in 0..2u32 { j.joints.push(anim.Joint { name: "ear_${n}${k + 1}", parent: if k == 0 { "head" } else { "ear_${n}1" }, at: tall_ear_at(b, i, k) }) }
+            j.springs.push(("ear_${n}1", 0.08, anim.SpringDesc { hertz: 4.2, damping: 0.25, gravity: 0.0, bend: 30.0 }))
+        }
+    } else if l.part == "robot" {
+        for k in 0..2u32 { j.joints.push(anim.Joint { name: "antenna${k + 1}", parent: if k == 0 { "head" } else { "antenna1" }, at: antenna_at(b, k) }) }
+        j.springs.push(("antenna1", 0.08, anim.SpringDesc { hertz: 4.5, damping: 0.10, gravity: 0.0, bend: 34.0 }))
+    } else if l.part == "lantern" {
+        let i: u64 = if l.word("hand", "l") == "r" { 1 } else { 0 }
+        let at = lantern_at(b, i)
+        j.joints.push(anim.Joint { name: "lantern", parent: "hand_${["l", "r"][i]}", at })
+        j.joints.push(anim.Joint { name: "lantern_low", parent: "lantern", at: at.sub(v3(0.0, 0.18, 0.0)) })
+        j.grip[i] = 0.92
     }
 }
 /// Builds one line at the level in hand.
 fn Job.build(mut j: Job, l: Line) fails { Bad } {
     let b = j.body
     let g = j.level
-    let near = g == 0
     let p = l.part
     if p == "body" { return }
     if p == "face" {
         let k = Looks {
             skin: j.col(l, "skin", "skin")?, eyes: j.col(l, "eyes", "eyes")?, hair: j.col(l, "hair", "hair")?, lips: j.col(l, "lips", "lips")?
             eye: l.num("eye", 1.12)?, nose: l.num("nose", 1.0)?, jaw: l.num("jaw", 1.0)?, chin: l.num("chin", 1.0)?, cheeks: l.num("cheeks", 1.0)?, brow: l.num("brow", 1.0)?
-            lip: l.num("lip", 1.0)?, lash: l.num("lash", 0.5)?, freckles: l.num("freckles", 0.0)?, stubble: l.num("stubble", 0.0)?, point: l.num("point", 0.0)?, age: l.num("age", 0.0)?
+            lip: l.num("lip", 1.0)?, lash: l.num("lash", 0.5)?, freckles: l.num("freckles", 0.0)?, stubble: l.num("stubble", 0.0)?, point: l.num("point", 0.0)?, iris: l.num("iris", 1.0)?, age: l.num("age", 0.0)?
+            snout: l.num("snout", 0.0)?, snout_wide: l.num("snout_wide", 0.026)?, pale: j.col(l, "pale", "skin")?, mat: cloth_of(l.word("of", "skin"))?
         }
         j.looks = k
         j.sculpt[g].head(b, k, l.word("ears", "yes") == "yes")
-    } else if p == "hands" { j.sculpt[g].hands(b, SKIN, j.col(l, "color", "skin")?, 0.0) } else if p == "arms" { j.sculpt[g].arms(b, SKIN, j.col(l, "color", "skin")?, l.num("from", -0.06)?) } else if p == "gloves" {
+    } else if p == "hands" { j.sculpt[g].hands(b, cloth_of(l.word("of", "skin"))?, j.col(l, "color", "skin")?, 0.0) } else if p == "arms" { j.sculpt[g].arms(b, cloth_of(l.word("of", "skin"))?, j.col(l, "color", "skin")?, l.num("from", -0.06)?) } else if p == "gloves" {
         let c = j.col(l, "color", "leather")?
         j.sculpt[g].hands(b, LEATHER, c, 0.0022)
         let cuff = Garment { mat: LEATHER, color: c, trim: c.scale(0.5), ease: 0.016, trim_wide: 0.006 }
@@ -273,15 +315,32 @@ fn Job.build(mut j: Job, l: Line) fails { Bad } {
         j.sculpt[g].cowl(b, cloth_of(l.word("of", "wool"))?, j.col(l, "color", "cloak")?, l.num("size", 1.0)?, l.num("back", if p == "cowl" { 1.0 } else { 0.0 })?)
     } else if p == "pack" {
         j.sculpt[g].pack(b, j.col(l, "color", "leather")?, j.col(l, "roll", "second")?, j.col(l, "metal", "metal")?, l.num("size", 1.0)?, l.num("ease", 0.030)?)
-    } else { fail Bad { why: "no part called \"${p}\"; parts are body, face, hair, hands, arms, gloves, shirt, tunic, robe, coat, vest, trousers, boots, belt, pouch, strap, cloak, cowl, scarf, pack" } }
+    } else if p == "cuirass" || p == "pauldrons" || p == "plates" || p == "helmet" {
+        let k = Plate { color: j.col(l, "color", "steel")?, trim: j.col(l, "trim", "metal")?, rust: l.num("rust", 0.0)?, ease: l.num("ease", if p == "cuirass" { 0.030 } else { 0.016 })?, mat: cloth_of(l.word("of", "steel"))? }
+        if p == "cuirass" { j.sculpt[g].cuirass(b, k) } else if p == "pauldrons" { j.sculpt[g].pauldrons(b, k, l.num("layers", 4.0)?.to_u32(), l.num("size", 1.0)?) } else if p == "plates" { j.sculpt[g].limb_plates(b, k) } else { j.sculpt[g].helmet(b, k, j.col(l, "plume", "main")?, j.first("plume1")) }
+    } else if p == "hat" { j.sculpt[g].hat(b, cloth_of(l.word("of", "wool"))?, j.col(l, "color", "main")?, j.col(l, "band", "second")?, j.col(l, "metal", "metal")?, l.num("brim", 0.215)?, j.first("hat1")) } else if p == "braids" { j.sculpt[g].braids(b, j.col(l, "color", "hair")?, j.col(l, "ribbon", "trim")?, j.first("braid_l1")) } else if p == "flask" {
+        let shine = j.glow(j.col(l, "glow", "glow")?.scale(2.2))?
+        j.sculpt[g].flask(b, l.num("side", 1.2)?, l.num("at", 0.965)?, l.num("ease", 0.026)?, shine)
+    } else if p == "tail" { j.sculpt[g].tail(b, j.col(l, "color", "skin")?, j.col(l, "tip", "pale")?, l.num("size", 1.0)?, j.first("tail1")) } else if p == "ears" { j.sculpt[g].tall_ears(b, j.col(l, "color", "skin")?, j.col(l, "inside", "pale")?, j.col(l, "tip", "dark")?, l.num("size", 1.0)?, j.first("ear_l1")) } else if p == "horns" { j.sculpt[g].horns(b, j.col(l, "color", "horn")?, l.num("size", 1.0)?) } else if p == "lantern" {
+        let shine = j.glow(j.col(l, "glow", "glow")?.scale(7.0))?
+        j.sculpt[g].lantern(b, if l.word("hand", "l") == "r" { 1 } else { 0 }, j.col(l, "metal", "metal")?, j.first("lantern"), l.num("size", 1.0)?, shine)
+    } else if p == "sword" { j.sculpt[g].sword(b, j.col(l, "metal", "metal")?, j.col(l, "grip", "leather")?, j.col(l, "color", "leather")?, l.num("ease", 0.030)?) } else if p == "torso" { j.sculpt[g].torso(b, cloth_of(l.word("of", "skin"))?, j.col(l, "color", "skin")?, j.col(l, "pale", "skin")?) } else if p == "legs" { j.sculpt[g].legs(b, cloth_of(l.word("of", "skin"))?, j.col(l, "color", "skin")?) } else if p == "feet" { j.sculpt[g].feet(b, cloth_of(l.word("of", "skin"))?, j.col(l, "color", "skin")?, j.col(l, "nail", "horn")?, l.num("toes", 4.0)?.to_u32()) } else if p == "fur" {
+        j.sculpt[g].fur(b, l.word("on", "trunk"), l.num("from", 1.2)?, l.num("to", 1.45)?, l.num("n", 200.0)?.to_u32(), l.num("long", 0.06)?, l.num("wide", 0.012)?, j.col(l, "color", "skin")?, j.col(l, "pale", "skin")?)
+    } else if p == "robot" {
+        let shell = Plate { mat: HORN, color: j.col(l, "color", "main")?, trim: j.col(l, "color", "main")?, rust: l.num("rust", 0.6)? }
+        let bare = Plate { color: j.col(l, "metal", "metal")?, trim: j.col(l, "metal", "metal")?, rust: l.num("rust", 0.6)? * 0.5 }
+        let eye = j.col(l, "eye", "eyes")?
+        let shine = [j.glow(eye.scale(3.0))?, j.glow(j.col(l, "coil", "glow")?.scale(2.0))?, j.glow(v3(6.0, 0.8, 0.3))?]
+        j.sculpt[g].robot(b, shell, bare, shine, j.col(l, "stripe", "second")?, j.first("antenna1"))
+    } else { fail Bad { why: "no part called \"${p}\"; parts are body, face, hair, hands, arms, gloves, shirt, tunic, robe, coat, vest, trousers, boots, belt, pouch, strap, cloak, cowl, scarf, pack, cuirass, pauldrons, plates, helmet, hat, braids, flask, tail, ears, horns, lantern, sword, torso, legs, feet, fur, robot" } }
 }
 fn Job.hair(mut j: Job, l: Line) fails { Bad } {
     let b = j.body
     let g = j.level
     let c = j.col(l, "color", "hair")?
     let head = Bones.one(b.j(J_HEAD))
-    let cut = Cut { long: l.num("long", 0.09)?, full: l.num("full", 0.014)?, flick: l.num("flick", 0.012)?, wide: l.num("wide", 0.0135)?, locks: l.num("locks", 120.0)?.to_u32(), part: l.num("part", 0.35)?, sweep: l.num("sweep", 0.8)?, curl: l.num("curl", 0.0)?, seed: l.num("seed", 3.0)?.to_u32(), line: v3(l.num("front", 0.168)?, l.num("sides", 0.108)?, l.num("back", 0.010)?) }
-    j.sculpt[g].scalp(b, c, cut.line, 0.006)
+    let cut = Cut { long: l.num("long", 0.09)?, full: l.num("full", 0.014)?, flick: l.num("flick", 0.012)?, wide: l.num("wide", 0.0135)?, locks: l.num("locks", 120.0)?.to_u32(), part: l.num("part", 0.35)?, sweep: l.num("sweep", 0.8)?, curl: l.num("curl", 0.0)?, seed: l.num("seed", 3.0)?.to_u32(), top: l.num("top", 0.2284)?, line: v3(l.num("front", 0.168)?, l.num("sides", 0.108)?, l.num("back", 0.010)?) }
+    j.sculpt[g].scalp(b, c, cut.line, cut.top, 0.006)
     j.sculpt[g].locks(b, c, cut) { _p => head }
     if cut.sweep > 0.0 { j.sculpt[g].fringe(b, c, cut) }
 }
