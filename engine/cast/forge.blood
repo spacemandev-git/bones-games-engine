@@ -1,0 +1,340 @@
+/// Low-poly building blocks: every plane is flat and has corners of its own, edges run along the form, and every piece has
+/// thickness and a bevel that catches the light.
+namespace cast
+
+/// A colour and the lighter one along its edges.
+@derive(Copy) pub struct Dye { pub c: math.Vec3, pub edge: math.Vec3 }
+pub fn Dye.of(c: math.Vec3) -> Dye { Dye { c, edge: c.scale(1.45).add(grey(0.012)) } }
+pub fn Dye.dark(d: Dye, k: f32) -> Dye { Dye { c: d.c.scale(k), edge: d.edge.scale(k) } }
+/// A place on a surface and the way out of it.
+@derive(Copy) pub struct On { pub q: Pt, pub out: math.Vec3 }
+fn On.up(o: On, h: f32) -> On { On { q: Pt { p: o.q.p.add(o.out.scale(h)), ..o.q }, out: o.out } }
+fn On.tint(o: On, c: math.Vec3) -> On { On { q: Pt { c, ..o.q }, out: o.out } }
+
+/// The surfaces of a body that gear is laid on.
+pub struct Fit { pub body: Body, trunk: Form, arms: Vec<Form>, legs: Vec<Form> }
+pub fn Fit.of(b: Body) -> Fit { Fit { body: b.clone(), trunk: b.form(.Trunk, 0, 0), arms: [b.form(.Arm, i, 0) for i in 0..2u64], legs: [b.form(.Leg, i, 0) for i in 0..2u64] } }
+fn Form.on(f: Form, a: f32, t: f32, ease: f32) -> On {
+    let (p, n, _, _) = f.frame(a, t, ease)
+    On { q: Pt { p, c: grey(1.0), b: f.bones(p, t) }, out: n }
+}
+/// `ease` metres above the trunk at the angle `a`, 0 in front, positive to the right, and a height before `legs` moves it.
+fn Fit.on_trunk(b: Fit, a: f32, y: f32, ease: f32) -> On { b.trunk.on(a, y, ease) }
+fn Fit.on_arm(b: Fit, i: u64, t: f32, a: f32, ease: f32) -> On { b.arms[i].on(a, t, ease) }
+fn Fit.on_leg(b: Fit, i: u64, y: f32, a: f32, ease: f32) -> On { b.legs[i].on(a, y, ease) }
+/// Angles of the corners round the trunk.
+fn Fit.col(b: Fit, i: u32) -> f32 { b.trunk.angles[(i % ROUND).to_u64()] }
+
+/// 0 near, 1 a dozen steps away, 2 far: how much of a piece is worth building. Outlines stay, seams and thickness go first.
+fn Sculpt.far(s: Sculpt) -> u32 { if s.fine > 0.45 { 0 } else if s.fine > 0.3 { 1 } else { 2 } }
+/// Which of `n` steps the `i`th of `few` is.
+fn pick(i: u32, few: u32, n: u32) -> u32 { (i * n * 2 + few) / (few * 2) }
+/// One flat plane: a polygon whose corners belong to nothing else, so its shade ends at its edges.
+pub fn Sculpt.plane(mut s: Sculpt, mat: u32, p: [Pt]) {
+    let q: Vec<Pt> = []
+    for i in 0..p.len() { if p[i].p.distance(p[(i + 1) % p.len()].p) > 0.00002 { q.push(p[i]) } }
+    if q.len() < 3 { return }
+    // The shorter diagonal folds a bent quad along the form.
+    if q.len() == 4 && q[0].p.distance(q[2].p) > q[1].p.distance(q[3].p) { q = [q[1], q[2], q[3], q[0]] }
+    let g = mat.to_u64()
+    let first = s.same[g].len().to_u32()
+    for x in q {
+        let i = s.vertex(mat, x, 0.0, 0.0)
+        s.same[g][i.to_u64()] = first
+    }
+    for i in 1..q.len().to_u32() - 1 { s.meshes[g].tri(first, first + i, first + i + 1) }
+}
+fn hue(q: Pt, c: math.Vec3) -> Pt { Pt { c, ..q } }
+fn Pt.dim(q: Pt, k: f32) -> Pt { Pt { c: q.c.scale(k), ..q } }
+fn rim(low: [On], top: [Pt], edge: math.Vec3, a: u64, b: u64) -> [Pt; 4] { [hue(low[a].q, edge.scale(0.75)), hue(low[b].q, edge.scale(0.75)), hue(top[b], edge), hue(top[a], edge)] }
+/// The same plane seen from the other side when `yes` is false.
+fn faced(p: [Pt; 4], yes: bool) -> [Pt; 4] { if yes { p } else { [p[3], p[2], p[1], p[0]] } }
+fn mean(p: [Pt]) -> Pt {
+    let m = math.Vec3.ZERO
+    let c = math.Vec3.ZERO
+    for q in p {
+        m = m.add(q.p.scale(1.0 / p.len().to_f32()))
+        c = c.add(q.c.scale(1.0 / p.len().to_f32()))
+    }
+    Pt { p: m, c, b: p[0].b }
+}
+/// A closed body: `rows` rings of `n` corners, `f(corner, row)`. Ends that do not shrink to a point get a lid.
+pub fn Sculpt.hull(mut s: Sculpt, mat: u32, n: u32, rows: u32, f: |u32, u32| -> Pt from {}) {
+    let first = s.start(mat)
+    let p: Vec<Pt> = []
+    for j in 0..rows { for i in 0..n { p.push(f(i, j)) } }
+    let w = n.to_u64()
+    for j in 0..rows.to_u64() - 1 { for i in 0..w {
+        let k = (i + 1) % w
+        s.plane(mat, [p[j * w + i], p[j * w + k], p[(j + 1) * w + k], p[(j + 1) * w + i]])
+    } }
+    let top = (rows.to_u64() - 1) * w
+    let foot = [p[w - 1 - i] for i in 0..w]
+    let lid = [p[top + i] for i in 0..w]
+    s.plane(mat, foot)
+    s.plane(mat, lid)
+    s.close(mat, first)
+}
+/// A round thing on an axis, such as a grip or a pommel: `hull`, with fewer sides and rows from afar.
+fn Sculpt.turned(mut s: Sculpt, mat: u32, n: u32, rows: u32, f: |u32, u32| -> Pt from {}) {
+    let far = s.far().to_u64()
+    let sides = std.num.min(n, [n, 4, 3][far])
+    // Ridges of a wrapping go, the swell of a pommel stays.
+    let some = std.num.min(rows, if rows > 6 { [rows, 3, 2][far] } else { [rows, 4, 3][far] })
+    s.hull(mat, sides, some) { i, j => f(pick(i, sides, n), pick(j, some - 1, rows - 1)) }
+}
+/// What a slab is made of. `bevel` is how far the outer face draws back from the rim; `puff` lifts the middle of every cell,
+/// which quilts it.
+@derive(Copy) pub struct Slab { pub mat: u32 = 3, pub thick: f32 = 0.006, pub bevel: f32 = 0.005, pub edge: math.Vec3, pub ring: bool = false, pub puff: f32 = 0.0, pub inside: f32 = 0.45, pub lining: Option<math.Vec3> = .None }
+/// Cloth, leather or plate with thickness: `n` by `m` cells, `f(column, row)` gives the inner face and the way out.
+pub fn Sculpt.slab(mut s: Sculpt, k: Slab, n: u32, m: u32, f: |u32, u32| -> On from {}) {
+    let far = s.far()
+    if far > 0 {
+        let m2 = if m >= 4 { 2u32 } else if far == 1 { std.num.min(m, 2) } else { 1 }
+        if k.ring {
+            // What it goes round fills it: a tube without an inner wall.
+            let n2 = if far == 1 { if n > 8 { n } else { 6 } } else if n > 8 { 6 } else { 4 }
+            s.hull(k.mat, n2, m2 + 1) { i, j =>
+                let o = f(pick(i, n2, n) % n, pick(j, m2, m))
+                Pt { p: o.q.p.add(o.out.scale(k.thick)), c: if m2 > 1 && (j == 0 || j == m2) { o.q.c.lerp(k.edge, 0.4) } else { o.q.c }, b: o.q.b }
+            }
+            return
+        }
+        let n2 = if far == 1 { if n > 4 { n } else { std.num.min(n, 2) } } else if n > 4 { n / 2 } else { 1 }
+        s.board(k, n2, m2) { i, j => f(pick(i, n2, n), pick(j, m2, m)) }
+        return
+    }
+    s.board(k, n, m, f)
+}
+fn Sculpt.board(mut s: Sculpt, k: Slab, n: u32, m: u32, f: |u32, u32| -> On from {}) {
+    let first = s.start(k.mat)
+    let (w, h) = ((n + 1).to_u64(), (m + 1).to_u64())
+    let low: Vec<On> = []
+    for j in 0..=m { for i in 0..=n { low.push(f(if k.ring { i % n } else { i }, j)) } }
+    // The outer face, drawn back at the rim.
+    let top: Vec<Pt> = []
+    for j in 0..h { for i in 0..w {
+        let o = low[j * w + i]
+        let p = o.q.p
+        let back = math.Vec3.ZERO
+        if j == 0 { back = back.add(low[w + i].q.p.sub(p).normalize_or_zero()) }
+        if j == h - 1 { back = back.add(low[(j - 1) * w + i].q.p.sub(p).normalize_or_zero()) }
+        if !k.ring && i == 0 { back = back.add(low[j * w + 1].q.p.sub(p).normalize_or_zero()) }
+        if !k.ring && i == w - 1 { back = back.add(low[j * w + i - 1].q.p.sub(p).normalize_or_zero()) }
+        top.push(Pt { p: p.add(o.out.scale(k.thick)).add(back.scale(k.bevel)), ..o.q })
+    } }
+    for j in 0..h - 1 { for i in 0..w - 1 {
+        let (a, b, c, d) = (j * w + i, j * w + i + 1, (j + 1) * w + i + 1, (j + 1) * w + i)
+        if k.puff > 0.0 && s.fine > 0.45 {
+            let o = low[a].out.add(low[b].out).add(low[c].out).add(low[d].out).normalize_or_zero()
+            let x = mean([top[a], top[b], top[c], top[d]])
+            x.p = x.p.add(o.scale(k.puff))
+            for e in [(a, b), (b, c), (c, d), (d, a)] { s.plane(k.mat, [top[e.0].dim(0.62), top[e.1].dim(0.62), x]) }
+        } else { s.plane(k.mat, [top[a], top[b], top[c], top[d]]) }
+        let back = [low[d].q.dim(k.inside), low[c].q.dim(k.inside), low[b].q.dim(k.inside), low[a].q.dim(k.inside)]
+        if k.lining is .Some(x) { for e in 0..4u64 { back[e].c = x } }
+        s.plane(k.mat, back)
+    } }
+    for i in 0..w - 1 {
+        s.plane(k.mat, rim(low, top, k.edge, i, i + 1))
+        s.plane(k.mat, rim(low, top, k.edge, (h - 1) * w + i + 1, (h - 1) * w + i))
+    }
+    if !k.ring { for j in 0..h - 1 {
+        s.plane(k.mat, rim(low, top, k.edge, (j + 1) * w, j * w))
+        s.plane(k.mat, rim(low, top, k.edge, j * w + w - 1, (j + 1) * w + w - 1))
+    } }
+    s.close(k.mat, first)
+}
+/// A plate cut to an outline of points round (0, 0); `lay` puts one on the surface. Its middle rises by `crown`.
+pub fn Sculpt.tile(mut s: Sculpt, mat: u32, line: [(f32, f32)], thick: f32, bevel: f32, crown: f32, d: Dye, lay: |f32, f32| -> On from {}) {
+    if s.far() > 1 { return }
+    let first = s.start(mat)
+    let low = [lay(q.0, q.1) for q in line]
+    let mid = lay(0.0, 0.0)
+    let top: Vec<Pt> = []
+    for o in low {
+        let back = mid.q.p.sub(o.q.p).normalize_or_zero()
+        top.push(Pt { p: o.q.p.add(o.out.scale(thick)).add(back.scale(bevel)), c: d.c, b: o.q.b })
+    }
+    let peak = Pt { p: mid.q.p.add(mid.out.scale(thick + crown)), c: d.c.scale(1.08), b: mid.q.b }
+    let n = line.len()
+    for i in 0..n {
+        let k = (i + 1) % n
+        s.plane(mat, [peak, top[i], top[k]])
+        s.plane(mat, [hue(top[i], d.edge), hue(low[i].q, d.edge.scale(0.75)), hue(low[k].q, d.edge.scale(0.75)), hue(top[k], d.edge)])
+        s.plane(mat, [hue(mid.q, d.c.scale(0.4)), hue(low[k].q, d.c.scale(0.4)), hue(low[i].q, d.c.scale(0.4))])
+    }
+    s.close(mat, first)
+}
+@derive(Copy) struct Crate { at: math.Vec3, q: math.Quat, half: math.Vec3, cut: f32, taper: f32, b: Bones }
+/// The corner of a box in the direction (x, y, z), on the face across x (0), y (1) or z (2).
+fn Crate.spot(k: Crate, x: f32, y: f32, z: f32, face: u32, c: math.Vec3) -> Pt {
+    let t = if y > 0.0 { k.taper } else { 1.0 }
+    let h = v3(k.half.x * t, k.half.y, k.half.z * (0.5 + 0.5 * t))
+    let i = v3(if face == 0 { h.x } else { h.x - k.cut }, if face == 1 { h.y } else { h.y - k.cut }, if face == 2 { h.z } else { h.z - k.cut })
+    Pt { p: k.at.add(anim.rot(k.q, v3(x * i.x, y * i.y, z * i.z))), c, b: k.b }
+}
+/// A box with cut edges. `taper` is the width of its top against its foot; its own axes are turned by `q`.
+pub fn Sculpt.block(mut s: Sculpt, mat: u32, at: math.Vec3, q: math.Quat, half: math.Vec3, cut: f32, taper: f32, d: Dye, b: Bones) {
+    let k = Crate { at, q, half, cut: if s.far() > 0 { 0.0 } else { cut }, taper, b }
+    if s.far() > 0 {
+        s.hull(mat, 4, 2) { i, j =>
+            let (x, z) = [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)][i.to_u64()]
+            k.spot(x, if j == 0 { -1.0 } else { 1.0 }, z, 0, d.c)
+        }
+        return
+    }
+    let first = s.start(mat)
+    let (c, e) = (d.c, d.edge)
+    for g in [-1.0f32, 1.0] {
+        s.plane(mat, faced([k.spot(g, -1.0, 1.0, 0, c), k.spot(g, -1.0, -1.0, 0, c), k.spot(g, 1.0, -1.0, 0, c), k.spot(g, 1.0, 1.0, 0, c)], g > 0.0))
+        s.plane(mat, faced([k.spot(-1.0, g, 1.0, 1, c), k.spot(1.0, g, 1.0, 1, c), k.spot(1.0, g, -1.0, 1, c), k.spot(-1.0, g, -1.0, 1, c)], g > 0.0))
+        s.plane(mat, faced([k.spot(-1.0, -1.0, g, 2, c), k.spot(1.0, -1.0, g, 2, c), k.spot(1.0, 1.0, g, 2, c), k.spot(-1.0, 1.0, g, 2, c)], g > 0.0))
+        for h in [-1.0f32, 1.0] {
+            s.plane(mat, faced([k.spot(g, h, 1.0, 0, e), k.spot(g, h, -1.0, 0, e), k.spot(g, h, -1.0, 1, e), k.spot(g, h, 1.0, 1, e)], g * h > 0.0))
+            s.plane(mat, faced([k.spot(g, 1.0, h, 0, e), k.spot(g, 1.0, h, 2, e), k.spot(g, -1.0, h, 2, e), k.spot(g, -1.0, h, 0, e)], g * h > 0.0))
+            s.plane(mat, faced([k.spot(1.0, g, h, 1, e), k.spot(-1.0, g, h, 1, e), k.spot(-1.0, g, h, 2, e), k.spot(1.0, g, h, 2, e)], g * h > 0.0))
+            for i in [-1.0f32, 1.0] {
+                let p = [k.spot(g, h, i, 0, e), k.spot(g, h, i, 1, e), k.spot(g, h, i, 2, e)]
+                if g * h * i > 0.0 { s.plane(mat, p) } else { s.plane(mat, [p[2], p[1], p[0]]) }
+            }
+        }
+    }
+    s.close(mat, first)
+}
+/// A straight bar with `n` sides from `a` to `b`, `ra` and `rb` thick.
+pub fn Sculpt.rod(mut s: Sculpt, mat: u32, n: u32, a: Pt, b: Pt, ra: f32, rb: f32) {
+    let n = if s.far() > 0 { 3 } else { n }
+    let dir = b.p.sub(a.p).normalize_or_zero()
+    let x = dir.cross(if dir.y.abs() < 0.9 { math.Vec3.Y } else { math.Vec3.X }).normalize_or_zero()
+    let z = x.cross(dir)
+    s.hull(mat, n, 2) { i, j =>
+        let (sn, cs) = std.f32.sin_cos((i.to_f32() + 0.5) / n.to_f32() * std.f32.TAU)
+        let (e, r) = if j == 0 { (a, ra) } else { (b, rb) }
+        Pt { p: e.p.add(x.scale(cs * r)).add(z.scale(sn * r)), c: e.c, b: e.b }
+    }
+}
+/// A bar that follows a path: `size(t)` is its half width and half depth and `t` goes from 0 to 1. Six or eight sides suit limbs of bows.
+pub fn Sculpt.bar(mut s: Sculpt, mat: u32, n: u32, path: [Pt], out: math.Vec3, size: |f32| -> (f32, f32) from {}) {
+    let n = std.num.min(n, [8u32, 4, 3][s.far().to_u64()])
+    let last = path.len() - 1
+    s.hull(mat, n, path.len().to_u32()) { i, j =>
+        let k = j.to_u64()
+        let dir = path[std.num.min(k + 1, last)].p.sub(path[if k > 0 { k - 1 } else { 0 }].p).normalize_or_zero()
+        let x = dir.cross(out).normalize_or_zero()
+        let z = x.cross(dir)
+        let (sn, cs) = std.f32.sin_cos((i.to_f32() + 0.5) / n.to_f32() * std.f32.TAU)
+        let (w, d) = size(j.to_f32() / last.to_f32())
+        Pt { p: path[k].p.add(x.scale(cs * w)).add(z.scale(sn * d)), ..path[k] }
+    }
+}
+/// A rivet: a low stud with five sides.
+fn Sculpt.rivet(mut s: Sculpt, o: On, r: f32, metal: math.Vec3) {
+    if s.fine < 0.45 { return }
+    let x = o.out.cross(if o.out.y.abs() < 0.9 { math.Vec3.Y } else { math.Vec3.X }).normalize_or_zero()
+    let y = x.cross(o.out)
+    s.hull(STEEL, 5, 3) { i, j =>
+        let (sn, cs) = std.f32.sin_cos(i.to_f32() / 5.0 * std.f32.TAU)
+        let w = [r, r, r * 0.45][j.to_u64()]
+        let h = [-0.002f32, r * 0.35, r * 0.85][j.to_u64()]
+        Pt { p: o.q.p.add(x.scale(cs * w)).add(y.scale(sn * w)).add(o.out.scale(h)), c: metal.scale([0.7f32, 1.0, 1.25][j.to_u64()]), b: o.q.b }
+    }
+}
+/// A band along a path of places on a surface: a flat face between two bevels. `ring` joins its ends.
+pub fn Sculpt.girdle(mut s: Sculpt, mat: u32, path: [On], wide: f32, thick: f32, ring: bool, d: Dye) {
+    let far = s.far()
+    // Bindings and laces are the first to go.
+    if far > 0 {
+        if wide < [0.0f32, 0.018, 0.030][far.to_u64()] { return }
+        let n = path.len().to_u32()
+        if ring {
+            let few = std.num.min(n, if far == 1 { 8 } else { 6 })
+            s.hull(mat, few, 2) { i, j =>
+                let o = path[(pick(i, few, n) % n).to_u64()]
+                let (a, b) = (path[((pick(i, few, n) + n - 1) % n).to_u64()], path[((pick(i, few, n) + 1) % n).to_u64()])
+                let x = b.q.p.sub(a.q.p).normalize_or_zero().cross(o.out).normalize_or_zero()
+                Pt { p: o.q.p.add(x.scale(if j == 0 { -wide * 0.5 } else { wide * 0.5 })).add(o.out.scale(thick)), c: d.c, b: o.q.b }
+            }
+            return
+        }
+        // Three sides: the two edges and a ridge between them.
+        let few = std.num.min(n - 1, if far == 1 { 5 } else { 3 })
+        s.hull(mat, 3, few + 1) { i, j =>
+            let k = pick(j, few, n - 1).to_u64()
+            let o = path[k]
+            let x = path[std.num.min(k + 1, path.len() - 1)].q.p.sub(path[if k > 0 { k - 1 } else { 0 }].q.p).normalize_or_zero().cross(o.out).normalize_or_zero()
+            let (u, h) = [(-0.5f32, 0.0f32), (0.5, 0.0), (0.0, 1.6)][i.to_u64()]
+            Pt { p: o.q.p.add(x.scale(u * wide)).add(o.out.scale(h * thick)), c: d.c, b: o.q.b }
+        }
+        return
+    }
+    let first = s.start(mat)
+    let n = path.len()
+    let cut = std.f32.min(wide * 0.16, thick * 0.9)
+    let sec: Vec<[Pt; 4]> = []
+    for k in 0..n {
+        let next = if k + 1 < n { k + 1 } else if ring { 0 } else { k }
+        let prev = if k > 0 { k - 1 } else if ring { n - 1 } else { 0 }
+        let o = path[k]
+        let dir = path[next].q.p.sub(path[prev].q.p).normalize_or_zero()
+        let x = dir.cross(o.out).normalize_or_zero()
+        // At a corner of the path the band keeps its width.
+        let h = wide * 0.5
+        sec.push([Pt { p: o.q.p.sub(x.scale(h)), c: d.edge.scale(0.7), b: o.q.b }, Pt { p: o.q.p.sub(x.scale(h - cut)).add(o.out.scale(thick)), c: d.c, b: o.q.b }, Pt { p: o.q.p.add(x.scale(h - cut)).add(o.out.scale(thick)), c: d.c, b: o.q.b }, Pt { p: o.q.p.add(x.scale(h)), c: d.edge.scale(0.7), b: o.q.b }])
+    }
+    for k in 0..(if ring { n } else { n - 1 }) {
+        let (a, b) = (sec[k], sec[(k + 1) % n])
+        s.plane(mat, [hue(a[0], d.edge.scale(0.8)), hue(a[1], d.edge), hue(b[1], d.edge), hue(b[0], d.edge.scale(0.8))])
+        s.plane(mat, [a[1], a[2], b[2], b[1]])
+        s.plane(mat, [hue(a[2], d.edge), hue(a[3], d.edge.scale(0.8)), hue(b[3], d.edge.scale(0.8)), hue(b[2], d.edge)])
+        s.plane(mat, [hue(a[3], d.c.scale(0.4)), hue(a[0], d.c.scale(0.4)), hue(b[0], d.c.scale(0.4)), hue(b[3], d.c.scale(0.4))])
+    }
+    if !ring {
+        let (a, b) = (sec[0], sec[n - 1])
+        s.plane(mat, [hue(a[3], d.edge), hue(a[2], d.edge), hue(a[1], d.edge), hue(a[0], d.edge)])
+        s.plane(mat, [hue(b[0], d.edge), hue(b[1], d.edge), hue(b[2], d.edge), hue(b[3], d.edge)])
+    }
+    s.close(mat, first)
+}
+/// The forms of a buckle: outlines round (0, 0), a unit wide and high.
+@derive(Copy, Eq) pub enum Clasp { Square, Oval, Horned }
+fn clasp_of(w: str) -> Clasp fails { Bad } {
+    if w == "square" { .Square } else if w == "oval" { .Oval } else if w == "horned" { .Horned } else { fail Bad { why: "buckle=${w}: there are square, oval, horned" } }
+}
+/// A buckle: a frame of metal, `w` by `h` half as big inside its band, with a prong. `x` runs along the strap.
+fn Sculpt.clasp(mut s: Sculpt, o: On, along_it: math.Vec3, w: f32, h: f32, how: Clasp, metal: math.Vec3) {
+    let x = flat(along_it, o.out)
+    let y = o.out.cross(x)
+    if s.far() > 0 {
+        // From afar a buckle is a glint, and a small one nothing.
+        if s.far() == 1 && w > 0.024 { s.block(STEEL, o.q.p, anim.quat_of(x, y, x.cross(y)), v3(w * 0.9, h * 0.9, 0.004), 0.0, 1.0, Dye.of(metal), o.q.b) }
+        return
+    }
+    let line: Vec<(f32, f32)> = match how {
+        .Square => [(-1.0, -0.72), (-0.78, -1.0), (0.78, -1.0), (1.0, -0.72), (1.0, 0.72), (0.78, 1.0), (-0.78, 1.0), (-1.0, 0.72)]
+        .Oval => [(-1.0, -0.42), (-0.5, -1.0), (0.5, -1.0), (1.0, -0.42), (1.0, 0.42), (0.5, 1.0), (-0.5, 1.0), (-1.0, 0.42)]
+        .Horned => [(-1.0, -0.45), (-0.45, -0.92), (0.0, -1.28), (0.45, -0.92), (1.0, -0.45), (1.0, 0.45), (0.45, 0.92), (0.0, 1.28), (-0.45, 0.92), (-1.0, 0.45)]
+    }
+    let n = line.len()
+    let band = std.f32.min(w, h) * 0.34
+    let d = Dye { c: metal, edge: metal.scale(1.3) }
+    let deep = std.f32.max(band * 0.55, 0.003)
+    // Inner and outer corners, on the strap and above it.
+    let p: Vec<Pt> = []
+    for up in [-0.001f32, deep] { for k in 0..2u64 { for q in line {
+        let (m, r) = if k == 0 { (w, h) } else { (w - band, h - band) }
+        let yy = if k == 1 { q.1.clamp(-1.0, 1.0) } else { q.1 }
+        p.push(Pt { p: o.q.p.add(x.scale(q.0 * m)).add(y.scale(yy * r)).add(o.out.scale(up)), c: metal, b: o.q.b })
+    } } }
+    let first = s.start(STEEL)
+    for i in 0..n {
+        let k = (i + 1) % n
+        let (lo, li, ho, hi) = (0u64, n, 2 * n, 3 * n)
+        s.plane(STEEL, [p[ho + i], p[ho + k], p[hi + k], p[hi + i]])
+        s.plane(STEEL, [hue(p[lo + i], d.edge.scale(0.7)), hue(p[lo + k], d.edge.scale(0.7)), hue(p[ho + k], d.edge), hue(p[ho + i], d.edge)])
+        s.plane(STEEL, [p[hi + i].dim(0.7), p[hi + k].dim(0.7), p[li + k].dim(0.45), p[li + i].dim(0.45)])
+        s.plane(STEEL, [p[li + i], p[li + k], p[lo + k], p[lo + i]])
+    }
+    s.close(STEEL, first)
+    s.block(STEEL, o.q.p.add(x.scale(w * 0.20)).add(o.out.scale(deep * 0.9)), anim.quat_of(x, y, x.cross(y)), v3(w * 0.78, band * 0.30, deep * 0.45), band * 0.10, 1.0, d, o.q.b)
+}
