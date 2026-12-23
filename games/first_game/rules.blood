@@ -1,0 +1,158 @@
+/// The rules: no window, no graphics card, no sound. The same wishes always give the same game.
+namespace first_game
+
+/// The rules advance in steps of this many seconds, whatever the screen does.
+pub const STEP: f32 = 0.016666668
+pub const STARS: u64 = 10
+/// Seconds until night.
+pub const DUSK: f32 = 60.0
+/// How far from the middle anyone can walk.
+const EDGE: f32 = 25.0
+/// Hero and shadow count as touching at this distance.
+const REACH: f32 = 1.3
+
+@derive(Copy) pub enum Phase { Play, Won, Caught, Night }
+@derive(Copy) pub struct Star { pub at: math.Vec3, pub taken: bool = false }
+/// A standing stone: a circle nobody can walk through.
+@derive(Copy) pub struct Stone { pub at: math.Vec3, pub r: f32, pub turn: f32 }
+/// What the player wants in one tick.
+@derive(Copy) pub struct Wish { pub x: f32 = 0.0, pub z: f32 = 0.0, pub dash: bool = false, pub again: bool = false }
+/// What just happened, for sounds and effects.
+@derive(Copy) pub enum Event { Nothing, Dash, Star(math.Vec3), Won, Lost }
+
+pub struct Rules {
+    pub land: geo.Heights
+    pub stars: Vec<Star>
+    pub stones: Vec<Stone>
+    pub hero: math.Vec3
+    /// Where the hero looks, in radians; 0 is -Z.
+    pub face: f32 = 0.0
+    pub shadow: math.Vec3
+    pub phase: Phase = .Play
+    pub score: u32 = 0
+    /// Seconds left before night, of the running dash, and until the next dash.
+    pub left: f32 = DUSK
+    pub dash: f32 = 0.0
+    pub rest: f32 = 0.0
+    /// Seconds since the end, so that the last dash does not also start the next game.
+    pub over: f32 = 0.0
+    /// No hunter and no nightfall: to look around, and for the playtester, which walks straight to its goals.
+    pub calm: bool = false
+}
+
+/// Point `i` of a sunflower spiral: spread evenly, never in rows.
+fn spiral(i: u64, from: f32, step: f32) -> (f32, f32) {
+    let a = i.to_f32() * 2.3999632 + from
+    let r = 6.0 + i.to_f32() * step
+    (a.cos() * r, a.sin() * r)
+}
+
+fn on(land: geo.Heights, x: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, land.height(x, z), z) }
+
+pub fn Rules.new() -> Rules {
+    let land = geo.Heights.from_fn(129, 1.0) { x, z =>
+        let rim = std.f32.max((x * x + z * z).sqrt() - 27.0, 0.0)
+        (x * 0.16).sin() * (z * 0.13).cos() * 1.1 + (x * 0.05 + z * 0.07).sin() * 1.2 - rim * rim * 0.012
+    }
+    let stars: Vec<Star> = []
+    let stones: Vec<Stone> = []
+    for i in 0..STARS {
+        let (x, z) = spiral(i, 0.4, 1.75)
+        stars.push(Star { at: on(land, x, z) })
+        let (u, v) = spiral(i, 2.0, 1.6)
+        stones.push(Stone { at: on(land, u, v), r: 0.8 + (i % 3).to_f32() * 0.25, turn: i.to_f32() })
+    }
+    Rules { hero: on(land, 0.0, 1.0), shadow: on(land, 0.0, -20.0), stars, stones, land }
+}
+
+/// Moves on the ground, keeps inside the edge and slides around stones.
+fn Rules.walk(r: Rules, from: math.Vec3, by: math.Vec3) -> math.Vec3 {
+    let p = from.add(by)
+    p.y = 0.0
+    for s in r.stones {
+        let off = math.Vec3.new(p.x - s.at.x, 0.0, p.z - s.at.z)
+        let gap = s.r + 0.55
+        if off.length() < gap { p = math.Vec3.new(s.at.x, 0.0, s.at.z).add(off.normalize_or_zero().scale(gap)) }
+    }
+    if p.length() > EDGE { p = p.normalize_or_zero().scale(EDGE) }
+    p.y = r.land.height(p.x, p.z)
+    p
+}
+
+pub fn Rules.found(r: Rules) -> u64 { [s for s in r.stars if s.taken].len() }
+
+pub fn Rules.restart(mut r: Rules) {
+    let calm = r.calm
+    r = Rules.new()
+    r.calm = calm
+}
+
+/// One sixtieth of a second.
+pub fn Rules.tick(mut r: Rules, w: Wish) -> Event {
+    if r.phase is .Play {} else {
+        r.over += STEP
+        if w.again || w.dash && r.over > 0.8 { r.restart() }
+        return .Nothing
+    }
+    let event: Event = .Nothing
+    if !r.calm { r.left -= STEP }
+    r.dash -= STEP
+    r.rest -= STEP
+    let go = math.Vec3.new(w.x, 0.0, w.z).normalize_or_zero()
+    if w.dash && r.rest <= 0.0 && go.length() > 0.0 {
+        r.dash = 0.22
+        r.rest = 1.5
+        event = .Dash
+    }
+    if go.length() > 0.0 { r.face = std.f32.atan2(-go.x, -go.z) }
+    r.hero = r.walk(r.hero, go.scale(STEP * if r.dash > 0.0 { 17.0 } else { 6.0 }))
+    // The shadow comes straight at you, and faster with every star you carry.
+    let hunt = r.hero.sub(r.shadow)
+    hunt.y = 0.0
+    r.shadow = r.walk(r.shadow, hunt.normalize_or_zero().scale(if r.calm { 0.0 } else { STEP * (2.6 + r.found().to_f32() * 0.28) }))
+    for i in 0..r.stars.len() {
+        let s = r.stars[i]
+        if !s.taken && s.at.distance(r.hero) < 1.3 {
+            r.stars[i].taken = true
+            r.score += 100
+            event = .Star(s.at)
+        }
+    }
+    if r.found() == STARS {
+        r.phase = .Won
+        r.score += r.left.to_u32() * 10
+        return .Won
+    }
+    if !r.calm && r.shadow.distance(r.hero) < REACH {
+        r.phase = .Caught
+        return .Lost
+    }
+    if r.left <= 0.0 {
+        r.phase = .Night
+        return .Lost
+    }
+    event
+}
+
+test "whoever stands still is caught" {
+    let r = Rules.new()
+    for _ in 0..(DUSK * 60.0).to_u32() { let _ = r.tick(Wish {}) }
+    assert r.phase is .Caught
+    let _ = r.tick(Wish { again: true })
+    assert r.phase is .Play
+    assert r.found() == 0 && r.left == DUSK
+}
+
+test "walking from star to star with a dash now and then wins" {
+    let r = Rules.new()
+    let ticks = 0u32
+    while r.phase is .Play && ticks < 3600 {
+        let next = r.hero
+        for s in r.stars { if !s.taken { next = s.at; break } }
+        let d = next.sub(r.hero)
+        let _ = r.tick(Wish { x: d.x, z: d.z, dash: r.shadow.distance(r.hero) < 4.0 })
+        ticks += 1
+    }
+    assert r.phase is .Won
+    assert r.score > 1000
+}
