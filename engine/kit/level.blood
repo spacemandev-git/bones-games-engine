@@ -79,6 +79,7 @@ pub struct Level {
     built: Option<scene.Built> = Option.None
     assets: Vec<Asset> = []
     props: Vec<Prop> = []
+    skins: Vec<Skin> = []
     models: Map<str, u32> = Map.new()
     shapes: Map<str, u32> = Map.new()
     things: Vec<Thing> = []
@@ -158,7 +159,7 @@ pub fn Level.save(l: Level) -> str { if l.editor is .Some(e) { e.doc.text() } el
 /// True when every file the scene names is here, or known to be missing.
 fn Level.fetch(mut l: Level, k: Kit, d: scene.Doc) -> bool needs { rhi.Plat } {
     let want: Vec<str> = []
-    for i in d.flatten(l.schemas).items { for b in i.blocks { if b.word == "model" || b.word == "sound" { if b.has("file") { want.push(b.raw("file").to_owned()) } } } }
+    for i in d.flatten(l.schemas).items { for b in i.blocks { if b.word == "model" || b.word == "sound" || b.word == "material" { if b.has("file") { want.push(b.raw("file").to_owned()) } } } }
     for w in want { if !l.has(w) { l.assets.push(Asset { name: w.clone(), ticket: rhi.Plat.file_open(k.path(w)) }) } }
     let all = true
     for a in mut l.assets {
@@ -244,16 +245,28 @@ fn box_of(all: [(str, math.Aabb)], file: str) -> Option<math.Aabb> {
     .None
 }
 /// The ground for physics, for walking and for the eye. True when it changed.
-fn Level.shape_ground(mut l: Level, mut k: Kit, f: scene.Flat) -> bool needs { rhi.Host } {
+fn Level.shape_ground(mut l: Level, mut k: Kit, f: scene.Flat) -> bool needs { rhi.Host, rhi.Plat } {
     let trails: Vec<Trail> = []
+    let basins: Vec<Basin> = []
     let (a, b) = (math.Vec3.ONE, math.Vec3.ONE)
     let key = ""
+    let worn: Option<u64> = .None
     for i in f.items {
         if i.block("terrain") is .Some(t) {
             for x in t.args { key.push("${x.key}=${x.value} ") }
             key.push(scene.vec3_text(i.pos()))
             a = l.schemas.color(t, "color")
             b = l.schemas.color(t, "second")
+            if i.block("material") is .Some(q) {
+                for x in q.args { key.push("${x.key}=${x.value} ") }
+                worn = l.skin(q)
+            }
+        }
+        if i.block("water") is .Some(w) {
+            for x in w.args { key.push("${x.key}=${x.value} ") }
+            key.push(scene.vec3_text(i.pos()))
+            let q = scene.parse_numbers(l.schemas.value(w, "size"), "m") ?? [10.0f32, 10.0f32]
+            basins.push(Basin { at: i.pos(), half: math.Vec2.new(q[0] * 0.5, q[1] * 0.5), depth: l.schemas.num(w, "depth") })
         }
         if i.block("path") is .Some(p) && !i.tags.contains("plan") {
             key.push("${p.raw("points")} ${p.raw("width")}")
@@ -270,7 +283,19 @@ fn Level.shape_ground(mut l: Level, mut k: Kit, f: scene.Flat) -> bool needs { r
     l.ground = .None
     if !l.land.on { return true }
     let g = l.land.map()
-    l.ground_model = k.batch.add_mesh(ground_mesh(g, a, b, trails), geo.Material { albedo: math.Vec3.ONE, rough: 0.95 })
+    // A sea is wider than the land and only fills what lies low.
+    for b in basins { if b.half.x.max(b.half.y) < l.land.size * 0.4 { dig(mut g, b) } }
+    let land = ground_mesh(g, a, b, trails)
+    l.ground_model = if worn is .Some(n) {
+        // The texture gives the grain, the block's colours stay what they are.
+        let (grain, lift) = l.skins[n].grain()
+        for v in 0..land.vertex_count() {
+            let p = land.at(v)
+            land.uv[v * 2] = p.x
+            land.uv[v * 2 + 1] = p.z
+        }
+        k.batch.add(grain.on(land, math.Vec3.splat(lift)))
+    } else { k.batch.add_mesh(land, geo.Material { albedo: math.Vec3.ONE, rough: 0.95 }) }
     l.ground_body = l.world.add(phys.BodyDesc { shape: l.world.heights(g), kind: .Static, ground: geo.GRASS, friction: 0.8 })
     k.fx.set_ground(g)
     l.ground = .Some(g)
@@ -353,20 +378,26 @@ fn Level.solid_shape(mut l: Level, kind: scene.Shape, s: math.Vec3) -> (u32, f32
 }
 fn shape_word(k: scene.Shape) -> str { match k { .Box => "box", .Sphere => "sphere", .Cylinder => "cylinder", .Cone => "cone", .Capsule => "capsule", .Dome => "dome", .Wedge => "wedge", .Roof => "roof", .Arch => "arch", .Tube => "tube", .Rock => "rock" } }
 /// The batch model of a `mesh` block, shared by all that look alike.
-fn Level.solid_model(mut l: Level, mut k: Kit, kind: scene.Shape, b: scene.Block) -> u32 needs { rhi.Host } {
+fn Level.solid_model(mut l: Level, mut k: Kit, kind: scene.Shape, b: scene.Block, worn: Option<u64>) -> u32 needs { rhi.Host } {
     let s = l.schemas
     // Bevels depend on the size, so a size is a part of what a model is.
     let size = s.vec(b, "size")
     let key = "${s.value(b, "kind")} ${scene.vec3_text(size)} ${s.value(b, "color")} ${s.value(b, "rough")} ${s.value(b, "metal")} ${s.value(b, "glow")} ${s.value(b, "alpha")}"
+    if worn is .Some(n) { key.push(" skin $n") }
     if l.models.get_cloned(key) is .Some(m) { return m }
     let (c, alpha) = (s.color(b, "color"), s.num(b, "alpha"))
     let m = geo.Material { albedo: c, rough: s.num(b, "rough"), metal: s.num(b, "metal"), emissive: c.scale(s.num(b, "glow")), opacity: alpha, alpha: if alpha < 1.0 { .Blend } else { .Opaque } }
-    let made = k.batch.add_mesh(kind.mesh(size, if size.x.max(size.z) > 0.6 { 40 } else { 16 }), m)
+    let mesh = kind.mesh(size, if size.x.max(size.z) > 0.6 { 40 } else { 16 })
+    let made = if worn is .Some(n) {
+        let q = apart(mesh)
+        metre_uv(mut q, size)
+        k.batch.add(l.skins[n].on(q, if b.has("color") { c } else { math.Vec3.ONE }))
+    } else { k.batch.add_mesh(mesh, m) }
     l.models.insert(key, made)
     made
 }
 /// Makes one entity: what it looks like, what it bumps into, what it sounds like.
-fn Level.spawn(mut l: Level, mut k: Kit, b: scene.Built, n: u32, carried: bool) -> Thing needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+fn Level.spawn(mut l: Level, mut k: Kit, b: scene.Built, n: u32, carried: bool) -> Thing needs { rhi.Host, rhi.Plat } {
     let i = b.flat.items[n.to_u64()]
     let t = Thing { id: i.id.clone() }
     let s = l.schemas.clone()
@@ -374,6 +405,7 @@ fn Level.spawn(mut l: Level, mut k: Kit, b: scene.Built, n: u32, carried: bool) 
     let parts: Vec<(u32, math.Vec3, math.Quat)> = []
     let pickup = i.block("pickup").is_some()
     let ghost = pickup || b.flat.tagged(n, "ghost")
+    let worn: Option<u64> = if i.block("material") is .Some(q) { l.skin(q) } else { .None }
     let range = b.solids.range(n)
     for q in range.0..range.1 {
         let o = b.solids.all[q]
@@ -399,7 +431,7 @@ fn Level.spawn(mut l: Level, mut k: Kit, b: scene.Built, n: u32, carried: bool) 
         }
         // Neighbours never have quite the same colour.
         let (v, warm) = (0.9 + 0.2 * scene.chance(n, o.block, 9), 0.97 + 0.06 * scene.chance(n, o.block, 10))
-        t.draws.push(Draw { model: l.solid_model(mut k, o.kind, g), at: o.unit, tint: math.Vec4.new(v * warm, v, v / warm, 1.0) })
+        t.draws.push(Draw { model: l.solid_model(mut k, o.kind, g, worn), at: o.unit, tint: math.Vec4.new(v * warm, v, v / warm, 1.0) })
         if ghost { continue }
         let (pos, rot, size) = split(o.unit)
         let (shape, up) = l.solid_shape(o.kind, size)

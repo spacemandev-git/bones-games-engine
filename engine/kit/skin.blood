@@ -1,0 +1,111 @@
+namespace kit
+
+/// Textures of a material, ready for any mesh whose UVs count in metres.
+pub struct Skin {
+    key: str
+    images: Vec<geo.Image>
+    /// Metres a tile.
+    pub size: f32
+    traits: mat.Traits
+}
+/// Makes a material from a name of the library, words, or the text of a `.mat` file. `side` is in pixels.
+/// Weather in the words (`wet`, `mossy`, `snowy`) is painted into the textures.
+pub fn Skin.make(words: str, file: str, side: u64) -> Skin fails { mat.Bad } {
+    let over = mat.Layers {}
+    let text = file.clone()
+    if text.is_empty() {
+        let m = if mat.names().contains(words) { mat.Material { name: words.clone() } } else { mat.Material.describe(words)? }
+        over = m.layers
+        text = m.recipe()
+    }
+    let p = mat.compile(text, [], 1)?
+    let i = p.run(side).images()
+    dress(mut i, over)
+    Skin { key: "", images: [i.albedo.clone(), i.normal.clone(), i.orm.clone()], size: p.traits.size.max(0.01), traits: p.traits }
+}
+fn linear(b: u8) -> f32 {
+    let x = b.to_f32() / 255.0
+    x * x * (0.7 + 0.3 * x)
+}
+/// Weather over textures: low places fill with moss and dirt, high ones carry snow, water darkens and shines.
+pub fn dress(mut i: mat.Images, w: mat.Layers) {
+    if w.wet + w.moss + w.dirt + w.snow <= 0.0 { return }
+    for q in 0..i.albedo.pixels.len() / 4 {
+        let h = i.relief.pixels[q * 4].to_f32() / 255.0
+        let moss = (w.moss * 1.6 - h * 0.6).clamp(0.0, 1.0)
+        let dirt = (w.dirt * 1.6 - h * 0.6).clamp(0.0, 1.0)
+        let snow = (w.snow * 1.6 - (1.0 - h) * 0.6).clamp(0.0, 1.0)
+        for (k, green, brown) in [(0u64, 74.0f32, 92.0f32), (1u64, 92.0f32, 74.0f32), (2u64, 38.0f32, 54.0f32)] {
+            let x = i.albedo.pixels[q * 4 + k].to_f32() * (1.0 - 0.4 * w.wet)
+            x += (green - x) * moss
+            x += (brown - x) * dirt
+            x += (240.0 - x) * snow
+            i.albedo.pixels[q * 4 + k] = x.clamp(0.0, 255.0).to_u8()
+        }
+        let r = i.orm.pixels[q * 4 + 1].to_f32() * (1.0 - 0.8 * w.wet)
+        r += (235.0 - r) * std.f32.max(moss, std.f32.max(dirt, snow)) * (1.0 - 0.5 * w.wet)
+        i.orm.pixels[q * 4 + 1] = r.clamp(0.0, 255.0).to_u8()
+    }
+}
+/// A model of one mesh that wears the skin. `tint` multiplies its colour. UVs of the mesh count in metres.
+pub fn Skin.on(s: Skin, m: geo.Mesh, tint: math.Vec3) -> geo.Model {
+    let mesh = m.clone()
+    for v in mut mesh.uv { v = v / s.size }
+    let t = s.traits
+    let look = geo.Material { albedo: tint, rough: 1.0, metal: 1.0, albedo_tex: 0, normal_tex: 1, orm_tex: 2, clearcoat: t.clearcoat, sheen: t.sheen }
+    geo.Model { textures: s.images.clone(), materials: [look], meshes: [mesh], nodes: [geo.Node { name: "skin", local: math.Transform.IDENTITY, mesh: 0 }] }
+}
+/// The skin without its colours, for a mesh that brings its own: light and dark around a middle of 1.
+fn Skin.grain(s: Skin) -> (Skin, f32) {
+    let o = Skin { key: "", images: s.images.clone(), size: s.size, traits: s.traits }
+    let sum: f32 = 0.0
+    let n = o.images[0].pixels.len() / 4
+    for q in 0..n {
+        let v = o.images[0].pixels[q * 4].to_f32() * 0.3 + o.images[0].pixels[q * 4 + 1].to_f32() * 0.59 + o.images[0].pixels[q * 4 + 2].to_f32() * 0.11
+        for k in 0..3u64 { o.images[0].pixels[q * 4 + k] = v.to_u8() }
+        sum += linear(v.to_u8()) * o.images[2].pixels[q * 4].to_f32() / 255.0
+    }
+    (o, n.to_f32() / sum.max(0.001))
+}
+/// Gives a unit solid UVs in metres for the size it will have: flat from the side each face looks at.
+fn metre_uv(mut m: geo.Mesh, size: math.Vec3) {
+    m.uv = Vec.filled(m.vertex_count() * 2, 0.0f32)
+    for t in 0..m.idx.len() / 3 {
+        // By face, not by vertex, so that a rounded edge does not smear.
+        let (a, b, c) = (m.at(m.idx[t * 3].to_u64()), m.at(m.idx[t * 3 + 1].to_u64()), m.at(m.idx[t * 3 + 2].to_u64()))
+        let n = b.sub(a).cross(c.sub(a))
+        let (x, y, z) = ((n.x / size.x.max(0.001)).abs(), (n.y / size.y.max(0.001)).abs(), (n.z / size.z.max(0.001)).abs())
+        for k in 0..3u64 {
+            let i = m.idx[t * 3 + k].to_u64()
+            let p = math.Vec3.new(m.pos[i * 3] * size.x, m.pos[i * 3 + 1] * size.y, m.pos[i * 3 + 2] * size.z)
+            let (u, v) = if y >= x && y >= z { (p.x, p.z) } else if x >= z { (p.z, -p.y) } else { (p.x, -p.y) }
+            m.uv[i * 2] = u
+            m.uv[i * 2 + 1] = v
+        }
+    }
+}
+/// Every triangle with corners of its own, keeping normals.
+fn apart(m: geo.Mesh) -> geo.Mesh {
+    let o = geo.Mesh { name: m.name.clone() }
+    for i in m.idx {
+        let q = i.to_u64()
+        o.idx.push(o.add(m.at(q), m.normal_at(q), 0.0, 0.0))
+    }
+    o
+}
+
+/// The skin a `material` block asks for, made once.
+fn Level.skin(mut l: Level, b: scene.Block) -> Option<u64> needs { rhi.Plat } {
+    let s = l.schemas
+    let (words, file, side) = (b.raw("say").to_owned(), b.raw("file").to_owned(), s.num(b, "grain").to_u64())
+    let key = "$words|$file|$side|${s.num(b, "size")}"
+    for i in 0..l.skins.len() { if l.skins[i].key == key { return .Some(i) } }
+    let made = try { Skin.make(words, std.text.from_utf8(l.bytes(file)) ?? "", side)? } catch { mat.Bad { why, .. } => {
+        app.log("level: material \"$words$file\": $why")
+        return .None
+    } }
+    made.key = key
+    if s.num(b, "size") > 0.0 { made.size = s.num(b, "size") }
+    l.skins.push(made)
+    .Some(l.skins.len() - 1)
+}
