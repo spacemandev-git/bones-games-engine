@@ -234,6 +234,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Windmill Village: the child you play is low-poly, `rambler` of `cast`: a face you can read from afar, and a scarf that flies.
 
 ### Fixed
+- `cast`: no face made by chance or from words in the look `real` has a jaw too long and heavy for its eyes: from the nose to the chin it is about as far as up to the brows. A `chin=` of your own stays as it is; `face long=0.8` to `1.3`, so far only for flat planes, now sets the length of the jaw of natural faces too.
 - `cast`: aprons lie over what moves below them. The apron of townspeople with a skirt bends at the same corners as the skirt, so no stride tears a notch into it; bibs and straps of all aprons lie on the shirt; and thin leather no longer shows dark patches of its inner side when it is twisted.
 - `anim`: when a sprint stops the arms come down with elbows bent instead of pointing ahead.
 - `cast`: the cloak of somebody who fell on the back lies spread out below the body; its edge no longer stands up beside the neck with shoulder and arm in it.
