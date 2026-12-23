@@ -58,6 +58,14 @@ pub fn lake() -> Vec<Fish> {
     pub book: Vec<Entry> = []
     pub stage: Stage = Stage.Rest
     pub seed: u64 = 1
+    /// One press of the key casts, and the rest happens by itself, soon. The player can choose the same in the settings.
+    @logic.State(skip: true) pub easy: bool = false
+    /// Where the angler's fist is, for a game that shows somebody fishing: `hero.grip(alpha).w_axis`. The rod is then in it, not on its fork.
+    @logic.State(skip: true) pub fist: Option<math.Vec3> = Option.None
+    /// Where the water is from the rod in use, in radians, for turning whoever holds it.
+    pub toward: f32 = 0.0
+    /// In this tick, by the game or by the player.
+    @logic.State(skip: true) gentle: bool = false
     rng: logic.Rng = logic.Rng.new(1, "fishing")
     /// Which spot is in use, by its place in `World.places`.
     spot: u32 = 0
@@ -118,7 +126,7 @@ fn Fishing.wait(mut f: Fishing) {
     f.go(.Wait)
     // Rain drums on the water: the fish come up, and do not see the angler.
     let rain = if f.sky.value is .Some(s) { s.rain * (1.0 - s.snow) } else { 0.0 }
-    f.until = (f.rng.range(150.0, 540.0) * (1.0 - 0.5 * rain)).to_u32()
+    f.until = (f.rng.range(150.0, 540.0) * (1.0 - 0.5 * rain) * (if f.gentle { 0.25 } else { 1.0 })).to_u32()
 }
 /// Chooses who has bitten. `only` names what lives at this spot; empty is everything.
 fn Fishing.choose(mut f: Fishing, only: str) {
@@ -201,6 +209,7 @@ impl organ.Organ for Fishing {
         b.model("line", LINE)
         b.model("bobber", BOBBER)
         b.model("fish", FISH)
+        b.toggle("easy", "Easy fishing: one press does it all", false)
         b.block(BLOCKS)
     }
     fn start(mut f: Self, mut _w: organ.World) {
@@ -212,9 +221,12 @@ impl organ.Organ for Fishing {
     fn tick(mut f: Self, mut w: organ.World) {
         f.ticks += 1
         if f.saying > 0 { f.saying -= 1 }
+        f.gentle = f.easy || w.setting("easy") > 0.5
         if w.pressed("book") { f.open = !f.open }
         w.goal("catch_fish", f.count("") > 0)
         w.probe("fish", f.count("").to_f32())
+        // For whoever plays without eyes: how far the first fish still is.
+        if f.count("") == 0 { w.probe("catch_fish distance", match f.stage { .Rest => 5.0, .Cast => 4.0, .Wait => 3.0, .Bite => 2.0, .Reel => 1.0 + f.line, .Landed => 0.0 }) }
         w.note("fishing", match f.stage { .Rest => "rest", .Cast => "cast", .Wait => "wait", .Bite => "bite: press the rod's key now", .Reel => "reel: hold the key while the strain is low", .Landed => "landed ${f.name}" })
         w.probe("strain", f.strain)
         w.probe("line", f.line)
@@ -227,6 +239,7 @@ impl organ.Organ for Fishing {
         if f.stage == .Rest {
             if press && f.near(w) is .Some(i) {
                 f.spot = i
+                f.toward = w.places[i.to_u64()].yaw
                 f.go(.Cast)
                 f.saying = 0
                 w.hear("cast")
@@ -246,7 +259,7 @@ impl organ.Organ for Fishing {
                 w.hear_at("plop", far(p), 1.0)
                 f.wait()
             }
-            .Wait => if press {
+            .Wait => if press && !f.gentle {
                 f.tell("Too early: wait until the float goes under")
                 f.go(.Rest)
             } else if f.ticks >= f.until {
@@ -255,7 +268,7 @@ impl organ.Organ for Fishing {
                 f.until = STRIKE
                 w.hear_at("bite", far(p), 1.0)
             } else if f.nibbles() && f.until - f.ticks == 107 { w.hear_at("plop", far(p), 0.6) }
-            .Bite => if press {
+            .Bite => if press || f.gentle && f.ticks > 20 {
                 f.line = 1.0
                 f.strain = 0.25
                 f.go(.Reel)
@@ -266,7 +279,7 @@ impl organ.Organ for Fishing {
             }
             .Reel => {
                 let pull = f.pull()
-                if w.held("rod") {
+                if if f.gentle { f.strain < 0.6 } else { w.held("rod") } {
                     f.line -= 0.0052 * (1.0 - 0.6 * pull)
                     f.strain += 0.002 + 0.019 * pull
                     if f.ticks % 9 == 0 { w.hear("reel") }

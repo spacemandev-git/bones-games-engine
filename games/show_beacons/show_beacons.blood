@@ -71,7 +71,8 @@ pub struct Game {
     drive_time: f32 = 0.0
     /// 0 sunset .. 1 night. Follows the fires.
     dusk: f32 = 0.0
-    carry: f32 = 0.0
+    ticks: app.Ticks = app.Ticks {}
+    moved: View = View {}
     clock: f64 = 0.0
     shown: f32 = 0.0
     thumb: Option<app.Touch> = Option<app.Touch>.None
@@ -81,7 +82,7 @@ fn number(name: str, other: f32) -> f32 needs { rhi.Plat } { if app.env(name) is
 pub fn init() -> Shell needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let a = app.App.open("The Beacons", 1280, 720)
     let f = gfx.Frame.new()
-    f.post.target_ms = number("TARGET_MS", 11.0)
+    f.post.target_ms = number("TARGET_MS", if a.headless { 0.0 } else { 11.0 })
     f.post.bloom = 0.075
     f.post.contrast = 1.08
     f.post.vignette = 0.28
@@ -216,6 +217,22 @@ fn Game.guide(g: Game) -> Option<math.Vec3> {
         return .Some(if here + 1 < there { g.trail[here + 2] } else if here > there + 1 { g.trail[here - 2] } else { t.at })
     }
     .None
+}
+/// The way on foot to a tower: along the path as far as it leads there.
+fn Game.way(g: Game, to: math.Vec3) -> Vec<math.Vec3> {
+    let at = g.keeper.walker.at
+    let (here, there): (u64, u64) = (0, 0)
+    for i in 0..g.trail.len() {
+        if g.trail[i].distance(at) < g.trail[here].distance(at) { here = i }
+        if g.trail[i].distance(to) < g.trail[there].distance(to) { there = i }
+    }
+    let way = [at]
+    while here != there {
+        here = if here < there { here + 1 } else { here - 1 }
+        way.push(g.trail[here])
+    }
+    way.push(to)
+    way
 }
 /// Metres a second of a keeper left alone: a calm walk.
 const WALK: f32 = 1.5
@@ -377,16 +394,20 @@ fn Shell.play(mut s: Shell, mut g: Game) needs { rhi.Plat, std.tasks.Tasks } {
         g.pitch = (g.pitch + dy * 0.0025).clamp(-0.30, 1.0)
         g.looked = 0.0
     }
-    g.carry = std.f32.min(g.carry + s.app.dt, 0.1)
-    while g.carry > TICK * 0.99 {
-        g.tick(stick, run)
-        g.carry -= TICK
+    let due = g.ticks.due(s.app)
+    let was = g.view_now()
+    for _ in 0..due { g.tick(stick, run) }
+    if due > 0 {
+        let now = g.view_now()
+        g.moved = View { at: now.at.sub(was.at), yaw: now.yaw - was.yaw, pitch: now.pitch - was.pitch, far: now.far - was.far, away: now.away - was.away }
     }
-    s.report(g.keeper.walker.at, g.keeper.walker.yaw, g.towers)
+    s.agent.player(g.keeper.walker.at, g.keeper.walker.yaw)
+    s.report(g.towers)
+    s.agent.heading(g.yaw)
+    if s.agent.wants_way() is .Some(q) { s.agent.way(q.0, g.way(q.1)) }
 }
-/// Tells the tools what there is to do; from the first frame on, before the world stands.
-fn Shell.report(mut s: Shell, at: math.Vec3, yaw: f32, towers: [Tower]) {
-    s.agent.player(at, yaw)
+/// Tells the tools what there is to do; from the first frame on, before the world stands and anybody stands in it.
+fn Shell.report(mut s: Shell, towers: [Tower]) {
     for (name, key) in [("left", app.KEY_A), ("right", app.KEY_D), ("forward", app.KEY_W), ("back", app.KEY_S), ("run", app.KEY_LSHIFT)] { s.agent.control(name, key) }
     for n in 0..TOWERS.len() {
         let (at, lit) = if n < towers.len() { (towers[n].at, towers[n].since >= 2.0) } else { (v3(TOWERS[n].0, 0.0, TOWERS[n].1), false) }
@@ -395,14 +416,24 @@ fn Shell.report(mut s: Shell, at: math.Vec3, yaw: f32, towers: [Tower]) {
     }
 }
 
+/// What the ticks move of the view, beside the player's hand.
+@derive(Copy) struct View { at: math.Vec3 = math.Vec3.ZERO, yaw: f32 = 0.0, pitch: f32 = 0.0, far: f32 = 0.0, away: f32 = 0.0 }
+fn Game.view_now(g: Game) -> View { View { at: g.keeper.walker.steady(), yaw: g.yaw, pitch: g.pitch, far: g.far, away: g.away } }
+/// The view of this picture, which may lie between two ticks.
+fn Game.view_shown(g: Game) -> View {
+    let (t, now, by) = (g.ticks, g.view_now(), g.moved)
+    View { at: t.mix(now.at.sub(by.at), now.at), yaw: t.mix_f(now.yaw - by.yaw, now.yaw), pitch: t.mix_f(now.pitch - by.pitch, now.pitch), far: t.mix_f(now.far - by.far, now.far), away: t.mix_f(now.away - by.away, now.away) }
+}
+
 fn Shell.draw(mut s: Shell, mut g: Game, mut c: rhi.Cmd) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let (w, h) = (s.app.w, s.app.h)
-    let at = g.keeper.walker.steady()
-    let (sn, cs) = (g.yaw.sin(), g.yaw.cos())
-    let back = v3(sn * g.pitch.cos(), g.pitch.sin(), cs * g.pitch.cos())
+    let seen = g.view_shown()
+    let at = seen.at
+    let (sn, cs) = (seen.yaw.sin(), seen.yaw.cos())
+    let back = v3(sn * seen.pitch.cos(), seen.pitch.sin(), cs * seen.pitch.cos())
     let head = at.add(v3(0.0, 1.5, 0.0)).add(v3(cs, 0.0, -sn).scale(0.55))
     // Tall screens step back, so that there is land on both sides.
-    let far = g.far * std.f32.max(1.0, 1.15 * h.to_f32() / w.to_f32())
+    let far = seen.far * std.f32.max(1.0, 1.15 * h.to_f32() / w.to_f32())
     let eye = head.add(back.scale(far))
     for t in g.towers {
         // The camera slides round a tower rather than into it.
@@ -412,7 +443,7 @@ fn Shell.draw(mut s: Shell, mut g: Game, mut c: rhi.Cmd) needs { rhi.Host, rhi.P
     }
     eye.y = std.f32.max(eye.y, g.map.surface(eye.x, eye.z) + 0.45)
     let target = head.sub(back.scale(3.0)).add(v3(0.0, 0.25, 0.0))
-    let k = soft(0.0, 1.0, g.away)
+    let k = soft(0.0, 1.0, seen.away)
     let drift = g.over().clamp(0.0, 600.0) * 0.05
     let top = g.towers[4].at
     eye = eye.lerp(top.add(v3(12.0 + 2.5 * drift.sin(), 8.0, -15.0)), k)
@@ -430,7 +461,7 @@ fn Shell.draw(mut s: Shell, mut g: Game, mut c: rhi.Cmd) needs { rhi.Host, rhi.P
     let time = g.clock.to_f32()
     // The light stands a little ahead of the flame, or it would bleach the keeper's own sleeve.
     let ahead = v3(-g.keeper.walker.yaw.sin(), 0.0, -g.keeper.walker.yaw.cos())
-    lights.push(firelight(g.keeper.flame().add(ahead.scale(0.45)).add(v3(0.0, 0.45, 0.0)), mix(3.4, 2.4, night), 17.0, time, 1.0))
+    lights.push(firelight(g.keeper.flame().add(at.sub(g.keeper.walker.steady())).add(ahead.scale(0.45)).add(v3(0.0, 0.45, 0.0)), mix(3.4, 2.4, night), 17.0, time, 1.0))
     for t in g.towers { if t.since >= 0.0 {
         lights.push(firelight(t.at.add(v3(0.0, 9.9, 0.0)), 210.0, 62.0, time + t.at.x, soft(2.0, 2.8, t.since)))
         // The letters light the foot of the tower.
@@ -445,7 +476,13 @@ fn Shell.draw(mut s: Shell, mut g: Game, mut c: rhi.Cmd) needs { rhi.Host, rhi.P
         g.batch.between(t, fresh)
         g.keeper.drape.between(t, fresh)
         g.fx.look_back((1.0 - t) / 30.0)
+    } else {
+        let (t, fresh) = g.ticks.between()
+        g.batch.between(t, fresh)
+        g.keeper.drape.between(t, fresh)
+        g.fx.look_back(g.ticks.back())
     }
+    s.agent.label(mut s.frame)
     s.frame.begin(w, h, s.app.time, cam, env, lights)
     g.view.update(mut g.map, s.frame)
     g.sea.upload(cam, w, h)
@@ -503,31 +540,58 @@ pub fn frame(mut s: Shell) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
                 let c = rhi.Cmd.new()
                 s.draw(mut g, mut c)
                 s.ui.finish()
-                s.paint.draw(mut s.ui.canvas, mut c, .None)
+                if !s.agent.bare() { s.paint.draw(mut s.ui.canvas, mut c, .None) }
                 s.agent.count(c)
                 let _ = c.submit()
+                s.agent.labelled(mut s.frame)
                 s.film.end(mut s.app)
             } else { s.ui.finish() }
             s.stage = .Play(move g)
         }
         other => {
             s.stage = move other
+            s.agent.loading(mut s.app)
             let c = rhi.Cmd.new()
             s.ui.finish()
             loading(mut s.ui.canvas, s.app.w.to_f32(), s.app.h.to_f32(), s.step.to_f32() / STEPS.to_f32())
             s.paint.draw(mut s.ui.canvas, mut c, .Some(ui.rgb(0x0c1424)))
             let _ = c.submit()
-            s.report(v3(START.0, 0.0, START.1), 0.35, [])
+            s.report([])
             s.build()
         }
     }
     s.app.end()
 }
 
+/// After going back to a copy: what lies on the graphics card stays what it is now.
+fn Shell.stay(mut s: Shell, move now: Shell) {
+    s.frame = now.frame
+    s.paint = now.paint
+    s.frame.renew()
+    s.stage = match std.mem.replace(mut s.stage, Stage.Gone) {
+        .Play(g) => {
+            if now.stage is .Play(there) {
+                g.fx.keep(there.fx)
+                g.batch = there.batch
+                g.sky = there.sky
+                g.sea = there.sea
+                g.view = there.view
+                g.turf = there.turf
+                g.sky.renew()
+            }
+            .Play(move g)
+        }
+        other => other
+    }
+}
 pub fn main() -> u8 {
     provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
         let s = init()
-        while !s.app.quit { frame(mut s) }
+        let saves: Vec<Shell> = []
+        while !s.app.quit {
+            frame(mut s)
+            if agent.rewind(s.agent.wish(), mut s, mut saves) is .Some(now) { s.stay(now) }
+        }
         let all = "gpu ms:"
         for i in 1..rhi.TIMER_FRAME { if i != 4 && rhi.timing(i) > 0.0 { all = "$all s$i ${rhi.timing(i)}" } }
         app.log(all)

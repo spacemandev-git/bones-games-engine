@@ -8,6 +8,8 @@ namespace graft
     pub all: u64 = 6_000_000
     /// The most memory a graft gets, in MB. It has one, unless its graft.toml says for example `memory = 2`.
     pub memory: u32 = 4
+    /// The most memory of all grafts together, in MB. A game with rollback keeps a copy of it for each of its last ticks.
+    pub together: u32 = 24
     /// The largest code, in bytes.
     pub size: u32 = 1_000_000
     /// Asks of each graft in one tick.
@@ -45,6 +47,8 @@ struct Held {
     name: str
     print: str
     may: Vec<str>
+    /// In MB, as its graft.toml says.
+    memory: u32
     m: wasm.Machine
     /// The graft's own state, a number that only its code understands.
     state: u64 = 0
@@ -80,11 +84,17 @@ pub fn Grafts.attach(mut g: Grafts, p: Parcel) {
         g.refuse(p, "wants ${p.about.memory} MB of memory, and this game gives ${g.rules.memory}", "Let it keep less, and say so in its graft.toml.")
         return
     }
+    let sum = p.about.memory
+    for h in g.held { if h.name != name { sum += h.memory } }
+    if sum > g.rules.together {
+        g.refuse(p, "is one too many: together the grafts want $sum MB of memory, and this game gives ${g.rules.together}", "Switch another one off.")
+        return
+    }
     let code = wasm.Code.load(p.code, wasm.Limits { pages: p.about.memory * 16, size: g.rules.size, depth: 512, places: 65536 }) catch { f => {
         g.refuse(p, "cannot run here: it ${f.show()}", "Build it again with bones graft build, or get a newer version.")
         return
     } }
-    let h = g.wake(Held { name: name.clone(), print: p.print.clone(), may: p.about.asks.clone(), m: wasm.Machine.new(move code), dice: logic.Rng.new(g.seed, name) })
+    let h = g.wake(Held { name: name.clone(), print: p.print.clone(), may: p.about.asks.clone(), memory: p.about.memory, m: wasm.Machine.new(move code), dice: logic.Rng.new(g.seed, name) })
     let old: Vec<u8> = []
     for o in g.held { if o.name == name && o.off.is_empty() {
         old = o.plain(g.rules)
@@ -107,7 +117,7 @@ pub fn Grafts.again(mut g: Grafts, seed: u64) {
     g.heard = 0
     for i in 0..g.held.len() {
         let was = g.held[i].clone()
-        let h = g.wake(Held { name: was.name.clone(), print: was.print.clone(), may: was.may.clone(), m: wasm.Machine.new(was.m.code.clone()), dice: logic.Rng.new(seed, was.name) })
+        let h = g.wake(Held { name: was.name.clone(), print: was.print.clone(), may: was.may.clone(), memory: was.memory, m: wasm.Machine.new(was.m.code.clone()), dice: logic.Rng.new(seed, was.name) })
         h.state = h.whole(nerve.START, [], g.rules, 0, mut g.said)
         g.held[i] = h
     }
@@ -254,6 +264,7 @@ fn Held.run(mut h: Held, move first: wasm.Step, r: Rules, tick: u64, mut said: V
                 } else if door == "bones_graft_ask" && a.len() == 4 {
                     if a[1] > LONG_NAME { return h.lied(tick, mut said) }
                     let name = if h.m.read(a[0], a[1]) is .Some(b) { std.text.from_utf8_lossy(b) } else { return h.lied(tick, mut said) }
+                    if h.m.read(a[2], a[3]) is .None { return h.lied(tick, mut said) }
                     // Only its state may be long, and that costs it. A log line is cut anyway.
                     let size = if name == ".log" { std.num.min(a[3], 2000) } else { a[3] }
                     if name != ".state" && size.to_u64() > LONG_ASK {
@@ -264,7 +275,7 @@ fn Held.run(mut h: Held, move first: wasm.Step, r: Rules, tick: u64, mut said: V
                         s = .Tired
                         continue
                     }
-                    let data = if h.m.read(a[2], a[3]) is .Some(b) { b[0..size.to_u64()].to_vec() } else { return h.lied(tick, mut said) }
+                    let data = if h.m.read(a[2], size) is .Some(b) { b.to_vec() } else { return h.lied(tick, mut said) }
                     h.asked += 1
                     if h.asked > r.asks {
                         h.leave("asked the game for more than ${r.asks} things in one tick", "Let it ask less, or spread the work over several ticks.", tick, mut said)

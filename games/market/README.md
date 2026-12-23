@@ -48,12 +48,13 @@ that look alike are one.
 | records | one of about 10 bytes for each account, never deleted; accounts are limited by the realm | |
 | records that wait for a store which takes none | 5,000 | nobody new comes in |
 | words | 120 letters, five sentences at once, then one in two seconds, heard within 14 m; none for the first two seconds | "One thing at a time" |
+| words of guests from one address | all of them together three times as much as one person; so several guests from one address can still write more chat than one may | "One thing at a time" |
 | signs nobody sees, accents on one letter | none, two | left out |
 | wishes of any kind | 50 at once, then ten a second | not heard |
 | questions to trade | one of each person, one to each person, 20 s, within 4 m | "They are busy trading" |
 | the same question after a no | after 15 s, then 1 min, 4 min, 16 min; 2,000 refusals are remembered | "They would rather not trade just now" |
 | an open table | 90 s, 6 m apart | the trade is off |
-| names and bubbles on the screen, cards kept by the client | 7, 24, 600 | the nearest first |
+| names and bubbles on the screen, cards kept by the client | 7, 24, 4,000 | the nearest first |
 
 The tests of `market_rules` try to make or lose coins with 12,000 messages in any order, let two players walk about over a bad line and compare
 them with the server, and run the attacks of the security review. Those of `market_server` trade over real sockets, by UDP and WebSocket,
@@ -62,4 +63,5 @@ stop the server and look again.
 ## Settings
 `QUALITY=low|medium|high`, `MARKET_FOLK=200` townspeople without a server, `MARKET_BELL=20` seconds until the first bell (server and
 offline), `OFFLINE_WEATHER="120 20 5"` a bad line without a server (milliseconds, jitter, per cent lost), `START=1` goes ashore at once, `PILOT=1` walks by itself.
-`BAKE=1` writes the map of the town anew for the rules after the town was changed. `VIEWS`, `LINEUP`, `RECORD` and `FILM` are for pictures.
+`BAKE=1` writes the map of the town anew for the rules after the town was changed. `VIEWS`, `LINEUP`, `RECORD`, `MAIL` and `FILM` are for pictures:
+how a film of 1,020 players and of two who trade is recorded from the real server stands in `tools/market-crowd.sh`.

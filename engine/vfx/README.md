@@ -26,7 +26,7 @@ Work in this order: `describe`, open the sheet, `refine`; for a reference, `fit`
 let fx = vfx.Vfx.new(frame, vfx.VfxDesc {})
 let boom = fx.define(vfx.preset("explosion") ?? vfx.Effect {})     // or vfx.parse(text).effect, Effect.describe(..).effect
 let h = fx.play(boom, vfx.Place { pos, dir, scale: 1.5, seed: 7 }) // move_to, stop, kill, alive, blade
-let _ = fx.tick()              // once per 60 Hz step, at most 8 a frame
+let _ = fx.tick()              // once per 60 Hz step; particles show at most 8 a frame
 fx.lights(mut lights)          // before Frame.begin; fx.shake(eye) moves the camera
 fx.upload(); fx.compute(frame, mut cmd, true)
 fx.cast(mut cmd)               // in shadow passes; draw in the opaque pass; draw_late in the late pass
@@ -53,10 +53,10 @@ A mistake is answered with its line, what is wrong and what to write. Metres, se
 - **When** `delay`, `burst N over S`, `every S times N`, `rate`, `until`, `from LAYER death|trail|hit N`
 - **Where** `shape point|sphere|cone|ring|disc|box|line|mesh X Y Z` (bolts in a `sphere` strike out in all directions), `shell`, `offset`, `surface`
 - **Motion** `dir`, `spread`, `speed`, `out`, `swirl`, `inherit`, `ride`, `life`, `gravity`, `drag`, `wind`, `noise STRENGTH SIZE RATE`, `vortex`, `pull STRENGTH X Y Z`, `collide ground|scene bounce|stick|die 0.3`
-- **Looks** `look` (glow smoke fireball flame spark star ring glyph rune leaf chip bubble drop snow wisp splash swirl heat shock orb rock shard petal scorch crack splat blade energy), `facing camera|motion|flat|upright`, `size`, `grow`, `aspect`, `stretch`, `angle`, `spin`, `color` (lit), `glow` (light), `alpha`, `cover` (0 additive, 1 opaque), `erode`, `lit`, `soft`, `detail`, `ramp`, `flicker`, `vary`, `front`, `trail`
+- **Looks** `look` (glow smoke fireball flame spark star ring glyph rune leaf chip bubble drop snow wisp splash swirl heat shock orb rock shard petal scorch crack splat blade energy dust), `facing camera|motion|flat|upright`, `size`, `grow`, `aspect`, `stretch`, `angle`, `spin`, `color` (lit), `glow` (light), `alpha`, `cover` (0 additive, 1 opaque), `erode`, `lit`, `soft`, `detail`, `ramp`, `flicker`, `vary`, `front`, `trail`
 - **Others** `arc`, `width`, `chaos`, `branches`, `reach`, `shake`
 
-Smoke throws a soft shadow of the sun on the scene and takes the light of other effects: of their `light` layers, or of their glowing particles if they have none. `heat` and `shock` bend the scene behind them. `struct Layer` documents each field.
+Smoke throws a soft shadow of the sun on the scene and takes the light of other effects: of their `light` layers, or of their glowing particles if they have none. The look `dust` is a haze with no outline: use hundreds of small sprites a second at an `alpha` near 0.15, not a few dense ones. The cloud as a whole is bright at its rim when the sun is behind it, and it thins out within six metres of the camera. `heat` and `shock` bend the scene behind them. `struct Layer` documents each field.
 
 ## Numbers
 

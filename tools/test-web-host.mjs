@@ -1,25 +1,30 @@
 // node tools/test-web-host.mjs [PART OF A NAME]: drives engine/rhi/web/host.js in headless Chromium the way no game should. The browser half of tools/test-host.sh.
 // A hand-made module stands in for the game; the tests call the functions the host would give it.
-import { createServer } from 'node:http'; import { readFileSync } from 'node:fs'; import { join } from 'node:path'
+import { createServer } from 'node:http'; import { readFileSync } from 'node:fs'; import { join } from 'node:path'; import { execFileSync } from 'node:child_process'
 import { launch } from './browser.mjs'
 // (module (memory (export "memory") 4) (func (export "bones_start") (result i32) i32.const 0) (func (export "bones_frame") (param i32)))
 const str = s => [s.length, ...Buffer.from(s)], sec = (id, b) => [id, b.length, ...b]
 const wasm = Buffer.from([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, ...sec(1, [2, 0x60, 0, 1, 0x7f, 0x60, 1, 0x7f, 0]), ...sec(3, [2, 0, 1]), ...sec(5, [1, 0, 4]), ...sec(7, [3, ...str('memory'), 2, 0, ...str('bones_start'), 0, 0, ...str('bones_frame'), 0, 1]), ...sec(10, [2, 4, 0, 0x41, 0, 0x0b, 2, 0, 0x0b])])
-const web = join(import.meta.dirname, '../engine/rhi/web'), files = { '/': [readFileSync(join(web, 'index.html')), 'text/html'], '/host.js': [readFileSync(join(web, 'host.js')), 'text/javascript'], '/game.wasm': [wasm, 'application/wasm'], '/a.txt': [Buffer.from('hello'), 'text/plain'] }
+const web = join(import.meta.dirname, '../engine/rhi/web'), files = { '/': [readFileSync(join(web, 'index.html')), 'text/html'], '/host.js': [readFileSync(join(web, 'host.js')), 'text/javascript'], '/webgl.js': [readFileSync(join(web, 'webgl.js')), 'text/javascript'], '/game.wasm': [wasm, 'application/wasm'], '/a.txt': [Buffer.from('hello'), 'text/plain'] }
 const srv = createServer((q, r) => { const f = files[new URL(q.url, 'http://x').pathname]; r.statusCode = f ? 200 : 404; if (f) r.setHeader('content-type', f[1]); r.end(f?.[0]) }).listen(0, '127.0.0.1'); await new Promise(r => srv.once('listening', r))
-const b = await launch()
+const asked = []; srv.on('request', q => asked.push(q.url)); const b = await launch()
 // Runs in the page: `G` calls the host with words and strings placed in the module's memory.
 const setup = () => { const real = WebAssembly.instantiate; WebAssembly.instantiate = async (m, i) => { const r = await real(m, i); window.H = i.env; window.M = r.exports.memory; return { exports: { ...r.exports, bones_frame: () => window.frame?.() } } }
   if (location.search === '?loads') window.ran = 0, window.frame = () => { ran++; if (!window.loaded) H.bones_gpu_buffer(16, 12) }
   window.words = (at, w) => { new Uint32Array(M.buffer, at, w.length).set(w); return [at, w.length] }; window.text = (at, s) => { const e = new TextEncoder().encode(s); new Uint8Array(M.buffer, at, e.length).set(e); return [at, e.length] }
   window.errors = () => H.bones_gpu_error(60000, 0) || (window.was ??= 0, window.n = bones.errors() - was, window.was = bones.errors(), n); window.tick = ms => new Promise(r => setTimeout(r, ms))
   window.until = async f => { for (let i = 0; i < 6000; i++) { if (await f()) return true; await tick(10) } return false }
+  // Chromium without a window never gives a page the mouse on macOS (WrongDocumentError: it asks the system for an active window). After `lend()` the test plays that part of the browser there, and only there.
+  window.lend = () => { const c = document.getElementById('c'), real = c.requestPointerLock.bind(c); let held = null; const tell = e => setTimeout(() => { held = e; document.dispatchEvent(new Event('pointerlockchange')) })
+    c.requestPointerLock = () => real().catch(e => { if (e.name !== 'WrongDocumentError') throw e; window.lent = true; Object.defineProperty(document, 'pointerLockElement', { configurable: true, get: () => held }); document.exitPointerLock = () => { if (held) tell(null) }; tell(c) }) }
   window.poll = () => { const n = H.bones_plat_poll(4096, 1536), u = new Uint32Array(M.buffer, 4096, n * 6); return Array.from({ length: n }, (_, i) => [...u.slice(i * 6, i * 6 + 2)]) } }
 const cases = {
   'a rejected submit says so': async p => p.evaluate(() => { const cut = H.bones_gpu_submit(...words(0, [2, 99])), odd = H.bones_gpu_submit(...words(0, [77])), good = H.bones_gpu_submit(...words(0, [13, 0, 12])); return cut < 0 && odd < 0 && good === 0 }),
   'a freed id does not reach the next object': async p => p.evaluate(() => { const a = H.bones_gpu_buffer(16, 12); H.bones_gpu_destroy(1, a); const c = H.bones_gpu_buffer(16, 12); errors(); H.bones_gpu_destroy(1, a); return a !== c && errors() === 1 && (H.bones_gpu_write_buffer(c, 0, ...text(0, 'abcd')), errors() === 0) }),
   'a destroyed shader is not ready': async p => p.evaluate(() => { const s = H.bones_gpu_try_shader(...text(0, 'fn a() {}')); H.bones_gpu_destroy(5, s); return H.bones_gpu_shader_state(s, 1000, 200) !== 0 }),
   'tickets are used again': async p => p.evaluate(async () => { const b = H.bones_gpu_buffer(16, 12); let top = 0; for (let i = 0; i < 40; i++) { const t = H.bones_gpu_read(b, 0, 16), f = H.bones_plat_file_open(...text(0, 'a.txt')); while (!H.bones_gpu_read_poll(t, 0, 100, 16)) await tick(1); while (H.bones_plat_file_size(f) === -1) await tick(1); if (H.bones_plat_file_read(f, 200, 9) !== 5) return 'read'; top = Math.max(top, t, f) } return top < 5 || top }),
+  'a frame has the time of its picture': async p => p.evaluate(async () => { const n = []; for (let i = 0; i < 5; i++) await new Promise(r => requestAnimationFrame(t => { n.push([t, H.bones_plat_frame_ms(), H.bones_plat_now_ms()]); r() }))
+    const on = await until(() => H.bones_plat_frame_ms() > n[4][1]); return on && n.every(([t, f, now], i) => f <= now && Math.abs(t - f) < 500 && (!i || f >= n[i - 1][1])) || n }),
   'the game waits while a new pipeline is made': async p => p.evaluate(async () => {
     const Q = bones.device.queue; let done, asked = 0; Q.onSubmittedWorkDone = () => { asked++; return new Promise(r => { done = r }) }
     const s = H.bones_gpu_shader(...text(0, '@compute @workgroup_size(1) fn a() {}')), pipe = H.bones_gpu_compute_pipeline(s, 400, 0, ...text(200, 'a')), draw = () => H.bones_gpu_submit(...words(400, [13, 0, 2, pipe, 14, 1, 1, 1, 12]))
@@ -32,6 +37,11 @@ const cases = {
     set(b, 5); twice(b); t.push(H.bones_gpu_read(b, 0, 4)); set(b, 7); twice(b); t.push(H.bones_gpu_read(b, 0, 4)); H.bones_gpu_destroy(1, b)
     const c = buf(); set(c, 1); t.push(H.bones_gpu_read(c, 0, 4)); set(c, 2); await until(() => bones.busy()); const n = bones.frames; await tick(200); const held = bones.busy() && bones.frames === n && !H.bones_gpu_read_poll(t[0], 0, 600, 4); go(); const out = []
     for (const k of t) { while (!H.bones_gpu_read_poll(k, 0, 600, 4)) await tick(5); out.push(new Uint32Array(M.buffer, 600, 1)[0]) } const on = await until(() => !bones.busy() && bones.frames > n); return held && on && errors() === 0 && out.join() === '10,14,1' || [held, on, out.join(), bones.text()].join(' ') }),
+  'parts of a shader wait until somebody asks for more': async p => p.evaluate(async () => {
+    const T = '@group(0) @binding(0) var<storage, read_write> v: array<u32>;\n//#more\nfn g() -> u32 { return 9; }\n//#end\n@compute @workgroup_size(1) fn a() { v[0] = 7;\n//#more\n v[0] = g();\n//#end\n }'
+    const l = H.bones_gpu_layout(...words(400, [0, 4, 1, 0, 0, 0])), make = s => H.bones_gpu_compute_pipeline(s, ...words(400, [l]), ...text(200, 'a')), b = H.bones_gpu_buffer(16, 140), g = H.bones_gpu_group(l, ...words(800, [0, 0, b, 0, 0])), out = []
+    const run = async q => { H.bones_gpu_submit(...words(400, [13, 0, 2, q, 3, 0, g, 0, 14, 1, 1, 1, 12])); const k = H.bones_gpu_read(b, 0, 4); while (!H.bones_gpu_read_poll(k, 0, 600, 4)) await tick(5); out.push(new Uint32Array(M.buffer, 600, 1)[0]) }
+    const s = H.bones_gpu_shader(...text(1000, T)), q = make(s); await run(q); H.bones_gpu_destroy(5, s); H.bones_gpu_more(); await run(q); await run(q); await run(make(H.bones_gpu_shader(...text(1000, T)))); return errors() === 0 && out.join() === '7,9,9,9' || [out.join(), bones.text()].join(' ') }),
   'some pipelines are made at a time, and next those that a submit needs': async p => p.evaluate(async () => {
     // The host starts more of them the longer a frame takes, so its clock stands still here: a busy machine has long frames.
     const at = performance.now(); performance.now = () => at
@@ -54,16 +64,23 @@ const cases = {
     const own = await load('a.txt'); H.bones_plat_file_put(...text(0, 'a.txt'), ...text(100, 'other')); const other = await load('a.txt'); H.bones_plat_file_put(...text(0, 'a.txt'), 0, 0); const back = await load('a.txt')
     const d = new DataTransfer(); d.items.add(new File(['wolf'], 'w.graft')); dispatchEvent(new DragEvent('drop', { dataTransfer: d })); let n; await until(() => (n = H.bones_plat_dropped(500, 64)) > 0); const name = new TextDecoder().decode(new Uint8Array(M.buffer, 500, n).slice())
     return other === 'other' && back === own && name === 'dropped/w.graft' && await load(name) === 'wolf' && H.bones_plat_dropped(500, 64) === -1 && H.bones_plat_dir_list(...text(0, 'x'), 500, 64) === -1 || [own, other, back, name].join() }),
+  'behind the fence only names below the root are asked for': async p => p.evaluate(async () => {
+    const real = window.fetch, asked = []; window.fetch = (u, o) => { asked.push(u); return real(u, o) }; const open = async n => { const f = H.bones_plat_file_open(...text(0, n)); await until(() => H.bones_plat_file_size(f) !== -1); const k = H.bones_plat_file_size(f); H.bones_plat_file_read(f, 0, 0); return k }
+    H.bones_plat_file_put(...text(0, 'box/new'), ...text(100, 'put')); H.bones_plat_file_fence(...text(0, ''), 1); const mine = await open('a.txt'); let shut = 0; const bad = ['http://other.test/x', 'HTTP://other.test', '//other.test/x', '/x', '\\\\other.test\\x', 'ht\ntp://other.test', '../x', 'a/%2e%2e/x', 'data:,x', 'a.txt?who', '', ' /x', ' a.txt', '\t/\t/other.test/x', '.\t./.\t./x', '\n/x', 'a/aux', 'Con.txt', 'a/com1.x/b']; for (const n of bad) shut += await open(n) === -2
+    H.bones_plat_file_fence(...text(0, 'box/'), 1); const outside = await open('a.txt'), put = await open('box/new'); H.bones_plat_file_fence(...text(0, ''), 0); const again = await open('a.txt'); window.fetch = real; H.bones_plat_file_put(...text(0, 'box/new'), 0, 0)
+    return mine > 0 && again === mine && shut === bad.length && outside === -2 && put === 3 && asked.join() === 'a.txt,a.txt' || [mine, shut, outside, put, again, asked].join(' ') }),
   'a pad with two axes gives numbers': async p => p.evaluate(() => { navigator.getGamepads = () => [{ axes: [0.5, 0], buttons: [{ value: 1 }] }]; H.bones_plat_gamepad(0, 0, 21); return new Float32Array(M.buffer, 0, 21).every(Number.isFinite) }),
   'every mouse button goes down and up': async p => { await p.evaluate(() => poll()); const m = p.mouse; await m.move(50, 50); await m.down({ button: 'left' }); await m.down({ button: 'right' }); await m.up({ button: 'left' }); await m.up({ button: 'right' }); return p.evaluate(async () => { await tick(100); const e = poll().filter(e => e[0] === 5 || e[0] === 6).join(' '); return e === '5,1 5,3 6,1 6,3' || e }) },
   'a mouse that was refused is asked for again at the next press': async p => {
     await p.evaluate(() => { window.asked = 0; window.loose = 0; addEventListener('unhandledrejection', () => loose++); document.getElementById('c').requestPointerLock = () => { asked++; return Promise.reject(Error('no press yet')) }; H.bones_plat_capture_mouse(1) })
     const press = async () => { await p.mouse.move(50, 50); await p.mouse.down(); await p.mouse.up() }; await press(); await p.evaluate(() => H.bones_plat_capture_mouse(0)); await press()
     return p.evaluate(async () => { await tick(50); return asked === 2 && loose === 0 || [asked, loose] }) },
-  // Chromium without a window never gives a page the mouse on macOS (WrongDocumentError: it asks the system for an active window). There the test plays that part of the browser.
+  'a finger plays on without giving up the mouse it does not have': async p => {
+    await p.evaluate(() => { poll(); window.asked = 0; document.getElementById('c').requestPointerLock = () => { asked++; return Promise.resolve() } })
+    const push = type => p.evaluate(type => { const c = document.getElementById('c'); for (const n of ['pointerdown', 'pointerup']) c.dispatchEvent(new PointerEvent(n, { pointerId: 7, pointerType: type, buttons: n === 'pointerdown' ? 1 : 0, clientX: 40, clientY: 40 })); H.bones_plat_capture_mouse(0); H.bones_plat_capture_mouse(1); return asked }, type)
+    const one = await push('touch'), two = await push('mouse'); return one === 0 && two > 0 || [one, two] },
   'a mouse the browser took back is an Escape, once': async p => {
-    await p.evaluate(() => { const c = document.getElementById('c'), real = c.requestPointerLock.bind(c); let held = null; const tell = e => setTimeout(() => { held = e; document.dispatchEvent(new Event('pointerlockchange')) })
-      c.requestPointerLock = () => real().catch(e => { if (e.name !== 'WrongDocumentError') throw e; Object.defineProperty(document, 'pointerLockElement', { configurable: true, get: () => held }); document.exitPointerLock = () => { if (held) tell(null) }; tell(c) }) })
+    await p.evaluate(() => lend())
     const got = () => p.evaluate(async () => { await tick(100); return poll().filter(e => e[0] === 1 && e[1] === 41).length }), locked = on => p.evaluate(on => until(() => !!document.pointerLockElement === on), on)
     await p.evaluate(() => H.bones_plat_capture_mouse(1)); await p.mouse.move(50, 50); await p.mouse.down(); await p.mouse.up(); if (!await locked(true)) return 'the mouse was never caught'
     // Some browsers tell the page about the key as well, right after: that is the same Escape. One pressed later is another.
@@ -71,6 +88,23 @@ const cases = {
     await p.evaluate(() => tick(400)); await p.keyboard.press('Escape'); const later = await got()
     await p.evaluate(() => tick(1500)); await p.mouse.down(); await p.mouse.up(); if (!await locked(true)) return 'the mouse was not caught again'
     await p.evaluate(() => { poll(); H.bones_plat_capture_mouse(0) }); await locked(false); const own = await got(); return taken === 1 && later === 1 && own === 0 || [taken, later, own].join() },
+  'a finger does not catch the mouse, and lets go of a caught one without an Escape': async p => {
+    const c = await p.context().newCDPSession(p), touch = async (x, y) => { await c.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] }); await c.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }) }
+    const locked = () => p.evaluate(async () => { await tick(200); return !!document.pointerLockElement }), got = () => p.evaluate(() => poll().map(e => e.join()))
+    await p.evaluate(() => lend()); await touch(20, 30); await p.evaluate(() => H.bones_plat_capture_mouse(1)); if (await locked()) return 'caught for a finger'
+    await p.mouse.move(50, 50); await p.mouse.down(); await p.mouse.up(); if (!await p.evaluate(() => until(() => !!document.pointerLockElement))) return 'not caught for the mouse'
+    await got(); await touch(20, 30); if (await locked()) return 'still caught under a finger'; const e = await got(); return !e.includes('1,41') || e.join(' ') },
+  'a phone types with its own keyboard while a text field waits, and only then': async p => {
+    const c = await p.context().newCDPSession(p), touch = async (x, y) => { await c.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] }); await c.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }) }
+    const on = () => p.evaluate(async () => { await tick(100); return document.activeElement.tagName === 'INPUT' }), ask = k => p.evaluate(k => H.bones_plat_keyboard(k), k), got = () => p.evaluate(async () => { await tick(50); return poll().filter(e => e[0] === 1 || e[0] === 14).map(e => e.join()).join(' ') })
+    await p.mouse.move(50, 50); await p.mouse.down(); await p.mouse.up(); await ask(1); if (await on()) return 'open for a mouse'; await ask(0)
+    await touch(20, 30); await ask(1); await touch(20, 30); if (!await on()) return 'not open for a finger'
+    await got(); await p.keyboard.type('a 7'); await p.keyboard.press('Backspace'); await p.keyboard.insertText('né'); const plain = await got()
+    // A keyboard that corrects what it wrote: the word under the finger is taken back and written anew.
+    await c.send('Input.imeSetComposition', { text: 'te', selectionStart: 2, selectionEnd: 2 }); await c.send('Input.imeSetComposition', { text: 'to', selectionStart: 2, selectionEnd: 2 }); await c.send('Input.insertText', { text: 'to' }); const mended = await got()
+    for (let i = 0; i < 50; i++) await p.keyboard.press('Backspace'); const many = (await got()).split(' ').filter(e => e === '1,42').length
+    await p.keyboard.press('Enter'); const enter = await got(); if (await on()) return 'still open after Enter'
+    await touch(20, 30); if (!await on()) return 'not open again'; await ask(0); return !await on() && plain === '14,97 14,32 14,55 1,42 14,110 14,233' && mended === '14,116 14,101 1,42 14,111' && many === 50 && enter === '1,40' || [plain, mended, many, enter].join(' | ') },
   'the number pad has keys': async p => { await p.evaluate(() => poll()); await p.keyboard.press('Numpad5'); await p.keyboard.press('Insert'); return p.evaluate(async () => { await tick(50); const e = poll().filter(e => e[0] === 1).join(' '); return e === '1,93 1,73' || e }) },
   'saves come back': async p => p.evaluate(() => H.bones_plat_store_set(...text(0, 'lv.1'), 200, 0) === 0 && H.bones_plat_store_get(0, 4, 300, 10) === 0 && H.bones_plat_store_get(...text(0, 'zz'), 300, 10) === -1),
   // The host takes the canvas's size at the start of a frame, and the browser gives none while a neighbour's page opens its device.
@@ -79,11 +113,38 @@ const cases = {
     const show = d => p.evaluate(d => { document.getElementById('c').style.display = d }, d); await step(1, 1, '1x1', () => p.setViewportSize({ width: 1, height: 1 })); await step(0, 0, '1x1', () => show('none')); await step(1, 1, '1x1', () => show('')); await step(640, 480, '640x480', () => p.setViewportSize({ width: 640, height: 480 })); return !wrong.length && await p.evaluate(() => errors()) === 0 || wrong.join() },
   'a lost GPU stops the game and says so': async p => p.evaluate(async () => { bones.device.destroy(); const m = document.getElementById('m'); for (let i = 0; i < 300 && m.style.display !== 'grid'; i++) await tick(100); const n = bones.frames; await tick(200); return n === bones.frames && m.style.display === 'grid' && /GPU/.test(m.textContent) || m.textContent }) }
 const starts = { 'BONES_SIZE=0x0': 'size', 'BONES_SIZE=abc': 'size', 'BONES_SIZE=99999x4': 'size', 'BONES_GPU=low': 'low', 'BONES_GPU=none': 'none' }
-let bad = 0; const say = (name, r) => { if (r !== true) bad++; console.log(`${r === true ? 'ok  ' : 'FAIL'} ${name}${r === true ? '' : ': ' + r}`) }
-const visit = async (query, run) => { const p = await b.newPage({ viewport: { width: 320, height: 200 } }); await p.addInitScript(setup); try { await p.goto(`http://127.0.0.1:${srv.address().port}/?${query}`); await p.waitForFunction(() => window.bones?.frames > 1 || document.getElementById('m').textContent, null, { timeout: 60000 }); return await run(p) } catch (e) { return String(e.message).split('\n')[0] } finally { await p.close() } }
+let bad = 0, lent = false; const say = (name, r) => { if (r !== true) bad++; console.log(`${r === true ? 'ok  ' : 'FAIL'} ${name}${r === true ? '' : ': ' + r}`) }
+const visit = async (query, run) => { const p = await b.newPage({ viewport: { width: 320, height: 200 } }); await p.addInitScript(setup); try { await p.goto(`http://127.0.0.1:${srv.address().port}/?${query}`); await p.waitForFunction(() => window.bones?.frames > 1 || document.getElementById('m').textContent, null, { timeout: 60000 }); const r = await run(p); if (await p.evaluate(() => window.lent)) lent = true; return r } catch (e) { return String(e.message).split('\n')[0] } finally { await p.close() } }
 // Chromium on Linux may find the graphics card only when asked again; and four pages at once, for a driver opens one
 // device after the other, also for everybody else on this machine: a page may be long in starting.
 { const p = await b.newPage(); await p.goto(`http://127.0.0.1:${srv.address().port}/a.txt`); await p.evaluate(async () => { for (let i = 0; i < 20 && !await navigator.gpu?.requestAdapter(); i++) await new Promise(r => setTimeout(r, 200)) }); await p.close() }
 const only = process.argv[2] ?? '', todo = [...Object.entries(cases).filter(([n]) => n.includes(only)).map(([n, f]) => async () => say(n, await visit(n[0] === '?' ? 'loads' : '', f))), ...Object.entries(starts).filter(([n]) => n.includes(only)).map(([q, how]) => async () => say(q, await visit(q, p => p.evaluate(how => { if (how === 'none') return /GPU/.test(document.getElementById('m').textContent); H.bones_plat_size(0, 2); const [w, h] = new Uint32Array(M.buffer, 0, 2); H.bones_gpu_caps(0, 12); const c = new Uint32Array(M.buffer, 0, 12); H.bones_plat_present(); return w > 0 && h > 0 && w <= c[2] && bones.errors() === 0 && (how !== 'low' || c[10] === 16 && c[1] === 0 && c[7] === 0) || `${w}x${h}, ${bones.errors()} errors` }, how))))]
 await Promise.all(Array.from({ length: 4 }, async () => { while (todo.length) await todo.shift()() }))
-await b.close(); srv.close(); process.exit(bad ? 1 : 0)
+if (lent) console.log('note: this browser gives no page the mouse (WrongDocumentError, as Chromium without a window on macOS); the test played that part where a case needs the mouse caught')
+if (asked.some(u => /webgl|wgsl/.test(u))) say('a browser with WebGPU fetches nothing of the way without it', asked.join(' '))
+await b.close()
+// The way without WebGPU: webgl.js and the translator, in a browser started for it. `Q` draws squares out of a storage buffer, two on the page.
+const Q = `struct Item { at: vec4f, color: vec4f }; struct O { @builtin(position) p: vec4f, @location(0) @interpolate(flat) i: u32 };
+@group(0) @binding(0) var<storage, read> items: array<Item>; @group(0) @binding(1) var<uniform> gain: vec4f; @group(0) @binding(2) var dots: texture_2d<f32>;
+@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> O { let c = vec2f(f32((0x32u >> v) & 1u), f32((0x2cu >> v) & 1u)); let q = items[i].at.xy + c * items[i].at.zw; return O(vec4f(q.x * 2 - 1, 1 - q.y * 2, 0, 1), i); }
+@fragment fn fs(o: O) -> @location(0) vec4f { return items[o.i].color * gain * textureLoad(dots, vec2i(i32(o.p.y) / 100, 0), 0); }
+@fragment fn odd(o: O) -> @location(0) vec4f {
+  return vec4f(f32(countOneBits(o.i))); }
+@compute @workgroup_size(1) fn work() {}`
+const old = { 'gpu=webgl2': async p => p.evaluate(async Q => { const L = H.bones_gpu_layout(...words(400, [0, 3, 2, 0, 0, 0, 1, 2, 0, 0, 0, 0, 2, 2, 3, 0, 2, 0])), s = H.bones_gpu_shader(...text(4000, Q)), pipe = f => H.bones_gpu_render_pipeline(...words(400, [s, s, 1, L, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 5, 0, 15, 0]), ...text(600, 'vs ' + f))
+    const put = (b, v) => { new Float32Array(M.buffer, 400, v.length).set(v); H.bones_gpu_write_buffer_f32(b, 0, 400, v.length) }, items = H.bones_gpu_buffer(64, 136), gain = H.bones_gpu_buffer(16, 72), t = H.bones_gpu_texture(...words(400, [2, 2, 1, 1, 1, 1, 3, 6]))
+    put(items, [0, 0, .5, .5, 1, 0, 0, 1, .5, .5, .5, .5, 0, 1, 1, 1]); put(gain, [1, .4, 1, 1]); new Uint8Array(M.buffer, 600, 8).set([255, 255, 255, 255, 255, 255, 0, 255]); H.bones_gpu_write_texture(t, ...words(400, [0, 0, 0, 0, 2, 1, 1, 8, 1]), 600, 8)
+    const g = H.bones_gpu_group(L, ...words(400, [0, 0, items, 0, 0, 1, 0, gain, 0, 0, 2, 2, (t | 0x80000000) >>> 0, 0, 0])), P = pipe('fs'), one = new Uint32Array(new Float32Array([1]).buffer)[0]
+    const draw = (q, first, many, more = []) => { H.bones_gpu_submit(...words(400, [1, 1, 0x80000001, 0, 1, 1, 0, 0, 0, one, 0, 0, 0, 0, 0, 0, 2, q, 3, 0, g, 0, ...more, 8, 6, many, 0, first, 12])); H.bones_plat_present() }
+    const at = async (x, y) => { const { w, rgba } = await bones.picture(), i = (y * w + x) * 4; return [...rgba.slice(i, i + 3)].join() }, out = []
+    draw(P, 0, 2); await tick(100); out.push(await at(20, 20), await at(300, 180), await at(300, 20)); draw(P, 1, 1); await tick(50); out.push(await at(20, 20), await at(300, 180)); draw(P, 0, 2, [7, 0, 0, 40, 200]); await tick(50); out.push(await at(20, 20), await at(60, 20))
+    const fine = errors() === 0 && !!bones.device.webgl; draw(pipe('odd'), 0, 1); await tick(300); const says = document.getElementById('m').textContent, why = bones.text()
+    return fine && out.join(' ') === '255,0,0 0,102,0 0,0,0 0,0,0 0,102,0 255,0,0 0,0,0' && says === 'This game needs WebGPU, which this browser does not have. A newer browser shows it.' && why.includes('odd, line 6: `countOneBits` is not translated') || [fine, ...out, says, why].join(' | ') }, Q),
+  'gpu=webgl2&compute': async p => p.evaluate(async Q => { const l = H.bones_gpu_layout(...words(400, [0, 4, 1, 0, 0, 0])), s = H.bones_gpu_shader(...text(4000, Q)), c = H.bones_gpu_compute_pipeline(s, ...words(400, [l]), ...text(600, 'work')), b = H.bones_gpu_buffer(64, 136), g = H.bones_gpu_group(l, ...words(400, [0, 0, b, 0, 0]))
+    H.bones_gpu_submit(...words(400, [13, 0, 2, c, 3, 0, g, 0, 14, 1, 1, 1, 12])); H.bones_plat_present(); await tick(200); if (errors() || document.getElementById('m').textContent) return 'work that nobody draws ended the game'
+    const L = H.bones_gpu_layout(...words(400, [0, 1, 2, 0, 0, 0])), v = H.bones_gpu_shader(...text(4000, '@group(0) @binding(0) var<storage, read> a: array<vec4f>; @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f { return a[i]; } @fragment fn fs() -> @location(0) vec4f { return vec4f(1); }')), P = H.bones_gpu_render_pipeline(...words(400, [v, v, 1, L, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 5, 0, 15, 0]), ...text(600, 'vs fs')), h = H.bones_gpu_group(L, ...words(400, [0, 0, b, 0, 0]))
+    H.bones_gpu_submit(...words(400, [1, 1, 0x80000001, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, P, 3, 0, h, 0, 8, 3, 1, 0, 0, 12])); await tick(300); const says = document.getElementById('m').textContent; return says.startsWith('This game needs WebGPU') && bones.text().includes('the compute shader work writes') || [says, bones.text()].join(' | ') }, Q) }
+const names = { 'gpu=webgl2': 'without WebGPU, WebGL2 draws the same, and what it cannot is named', 'gpu=webgl2&compute': 'without WebGPU, compute shaders are missed only where something drawn reads their work' }
+if (Object.values(names).some(n => n.includes(only))) { files['/wgsl.wasm'] = [readFileSync(execFileSync('tools/wgsl-wasm.sh', { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }).trim()), 'application/wasm']
+  const c = await launch(true); for (const [q, f] of Object.entries(old)) { if (!names[q].includes(only)) continue; const p = await c.newPage({ viewport: { width: 320, height: 200 } }); await p.addInitScript(setup); let r; try { await p.goto(`http://127.0.0.1:${srv.address().port}/?BONES_SIZE=320x200&${q}`); await p.waitForFunction(() => window.bones?.frames > 1); r = await f(p) } catch (e) { r = e.message } say(names[q], r); await p.close() } await c.close() }
+srv.close(); process.exit(bad ? 1 : 0)

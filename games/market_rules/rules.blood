@@ -61,6 +61,8 @@ pub struct Person {
     /// Words and wishes left, in ticks: each costs some, every tick gives one back. Whoever comes in has none yet, so that nobody gains by
     /// going out and in.
     breath: u32 = 0
+    /// The door of a guest, 0 for none: see `Door`.
+    door: u64 = 0
     haste: u32 = 20
     /// Whom they asked to trade and until when that stands, who has asked them, and from when on another may. 0 is nobody.
     pub asks: u32 = 0
@@ -96,6 +98,9 @@ pub struct Say { pub to: u32, pub word: Word }
 /// What is somebody's while they are away.
 @derive(Copy) pub struct Kept { pub coins: u32, pub goods: u8, pub lamp: u8, pub x: f32, pub z: f32 }
 
+/// Where guests come from, a number from outside (`Login.place`): all who share one door also share breath for talking, three times one
+/// person's, so that nobody fills the square with words by sending in a dozen guests. Gone with the last of them.
+struct Door { place: u64 = 0, breath: u32 = 0, guests: u32 = 1 }
 pub struct Market {
     pub ground: Ground
     pub tick: u32 = 0
@@ -111,6 +116,7 @@ pub struct Market {
     pub deals: Vec<Deal> = []
     last_deal: u32 = 0
     refusals: Vec<Refusal> = []
+    doors: Vec<Door> = []
     pub hour: Hour = Hour.Quiet
     pub hour_ends: u32 = FIRST_HOUR
     pub lit: u32 = 0
@@ -139,9 +145,9 @@ fn Market.purse(mut m: Market, i: u64) { if !m.people[i].folk { m.say(m.people[i
 
 /// Somebody comes to the market, new or home again with what they `had`. A newcomer owns nothing: the first coins are earned. False when
 /// it is full or they are here already.
-pub fn Market.enter(mut m: Market, id: u32, name: str, look: Look, folk: bool, had: Option<Kept> = .None) -> bool {
+pub fn Market.enter(mut m: Market, id: u32, name: str, look: Look, folk: bool, had: Option<Kept> = .None, door: u64 = 0) -> bool {
     if m.people.len() >= MOST_PEOPLE || m.find(id).is_some() { return false }
-    let p = Person { id, name: name.clone(), look: Look { figure: look.figure % FIGURES, colours: look.colours }, folk }
+    let p = Person { id, name: name.clone(), look: Look { figure: look.figure % FIGURES, colours: look.colours }, folk, door }
     let q = ARRIVE[m.dice.below(ARRIVE.len())]
     p.body = Body { x: ((q.0 + m.dice.unit() * 3.0 - 1.5) / PLACE).round() * PLACE, z: ((q.1 + m.dice.unit() * 3.0 - 1.5) / PLACE).round() * PLACE }
     if had is .Some(k) { if k.coins.to_u64() <= m.away {
@@ -155,6 +161,7 @@ pub fn Market.enter(mut m: Market, id: u32, name: str, look: Look, folk: bool, h
     let at: u64 = m.people.len()
     while at > 0 && m.people[at - 1].id > id { at -= 1 }
     m.people.insert(at, move p) catch { std.NotFound { .. } => return false }
+    if door != 0 { if m.doors.find_index({ d => d.place == door }) is .Some(k) { m.doors[k].guests += 1 } else { m.doors.push(Door { place: door }) } }
     m.near.sort(m.people)
     if !folk { for w in [Word.Card(id), Word.Purse, Word.Hour, Word.Prices] { m.say(id, w.clone()) } }
     true
@@ -168,6 +175,10 @@ pub fn Market.leave(mut m: Market, id: u32, keeps: bool) -> Option<Kept> {
     let p = m.people.remove(i) catch { std.NotFound { .. } => return .None }
     m.near.sort(m.people)
     if p.lit { m.lit -= 1 }
+    if m.doors.find_index({ d => d.place == p.door }) is .Some(k) {
+        m.doors[k].guests -= 1
+        if m.doors[k].guests == 0 { let _ = m.doors.swap_remove(k) catch { std.NotFound { .. } => Door {} } }
+    }
     if p.folk || !keeps {
         m.chest += p.coins.to_u64()
         return .None
@@ -312,6 +323,14 @@ pub fn Market.talk(mut m: Market, id: u32, text: str) -> bool {
     if m.people[i].breath < 40 {
         m.note(i, .Slow, 0)
         return false
+    }
+    let door = m.people[i].door
+    if m.doors.find_index({ d => d.place == door }) is .Some(k) {
+        if m.doors[k].breath < 40 {
+            m.note(i, .Slow, 0)
+            return false
+        }
+        m.doors[k].breath -= 40
     }
     m.people[i].breath -= 40
     if m.people[i].act == .None && m.people[i].goods == 0 { m.gesture(id, .Talk) }
@@ -485,6 +504,7 @@ pub fn Market.step(mut m: Market) {
         m.people[i].breath = std.num.min(m.people[i].breath + 1, 200u32)
         m.people[i].haste = std.num.min(m.people[i].haste + 1, 100u32)
     }
+    for k in 0..m.doors.len() { m.doors[k].breath = std.num.min(m.doors[k].breath + 3, 600u32) }
     m.near.sort(m.people)
     // Ships unload and customers buy.
     if m.tick % 50 == 0 { for k in 0..4u64 { m.piles[k] = std.num.min(m.piles[k] + 1, PILE_MOST) } }

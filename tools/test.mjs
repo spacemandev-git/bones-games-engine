@@ -1,5 +1,5 @@
 // tools/test.sh [NAME…] [--changed[=REF]] [--no-gpu] [--jobs=N] [--list] [-v]: every test to run before a commit, side by side in one checkout.
-//   NAME       a package (geo, engine/geo, games/fuzz) or a suite (check, lint, host, net, relay, workgroup, web-host, graft, docs, tools, mcp, library, make, playtest, …); all of
+//   NAME       a package (geo, engine/geo, games/fuzz) or a suite (check, lint, host, net, relay, workgroup, web-host, graft, docs, tools, mcp, world, library, make, playtest, …); all of
 //              them without one. Only by name: same (one simulation natively and in wasm), threads (several in a browser), graft-room (a guest gets the host's graft), native and web (tools/check-all.sh), and `all` for really everything
 //   --changed  only what differs from main (or REF), committed or not, and the packages that depend on it
 //   --no-gpu   leaves out what opens a graphics card or a browser          --jobs=N  compilers at once; without it as many as cores and memory allow
@@ -21,11 +21,12 @@ for (const a of process.argv.slice(2)) { const m = /^--?([a-z-]+)(?:=(.+))?$/.ex
 for (const f of Object.keys(flags)) if (!['changed', 'no-gpu', 'jobs', 'list', 'v'].includes(f)) stop(readFileSync(import.meta.filename, 'utf8').split('\n').filter((l, i) => i < 10).map(l => l.slice(3)).join('\n'), f === 'help' || f === 'h' ? 0 : 2)
 
 // The packages: their tests, what they need, and which of those open a GPU.
+// A test inside a text, as in the template of a new organ, is none: long strings are left out.
 const pkgs = new Map(), drawing = new Set(), files = (d, out = []) => { for (const e of readdirSync(d, { withFileTypes: true })) if (e.isDirectory()) { if (!/^(third_party|assets|node_modules)$/.test(e.name)) files(join(d, e.name), out) } else if (e.name.endsWith('.blood')) out.push(join(d, e.name)); return out }
 for (const top of ['engine', 'organs', 'games', 'tools']) for (const d of existsSync(top) ? readdirSync(top) : []) {
   const dir = `${top}/${d}`; if (!existsSync(`${dir}/package.blood`)) continue
   const text = readFileSync(`${dir}/package.blood`, 'utf8'), name = /name:\s*"([^"]+)"/.exec(text)[1], tests = []
-  for (const f of files(dir)) { const s = readFileSync(f, 'utf8'), ns = /^namespace\s+([\w.]+)/m.exec(s)?.[1] ?? name; for (const m of s.matchAll(/^\s*test\s+"((?:[^"\\]|\\.)*)"/gm)) { const t = `${ns}.${m[1]}`; tests.push(t); if (/provide \{[^}]*rhi\.Host/.test(s.slice(m.index, s.indexOf('\n}', m.index)))) drawing.add(t) } }
+  for (const f of files(dir)) { const s = readFileSync(f, 'utf8').replace(/"""[^]*?"""/g, '""'), ns = /^namespace\s+([\w.]+)/m.exec(s)?.[1] ?? name; for (const m of s.matchAll(/^\s*test\s+"((?:[^"\\]|\\.)*)"/gm)) { const t = `${ns}.${m[1]}`; tests.push(t); if (/provide \{[^}]*rhi\.Host/.test(s.slice(m.index, s.indexOf('\n}', m.index)))) drawing.add(t) } }
   if (flags['no-gpu']) tests.splice(0, tests.length, ...tests.filter(t => !drawing.has(t)))
   pkgs.set(name, { name, dir, tests, deps: [...text.matchAll(/Dep \{[^}]*?name:\s*"([^"]+)"(?![^}]*source:\s*\.(?!Path))/g)].map(m => m[1]), gpu: tests.some(t => drawing.has(t)) })
 }
@@ -41,10 +42,12 @@ const suites = {
   check: { run: ['tools/blood', 'check'], of: ['*'], guess: 6 },
   lint: { run: ['tools/blood', 'lint'], of: ['*'], guess: 8, judge: lint },
   host: { run: ['tools/test-host.sh'], of: ['engine/rhi', 'tools/test-host.sh'], guess: 13, card: true,
-    bare: ['sh', '-c', 'tools/test-host.sh files && for c in link_lines odd_numbers no_gpu no_adapter; do build/host_test $c || exit 1; done'] },
+    bare: ['sh', '-c', 'tools/test-host.sh files && for c in link_lines odd_numbers no_gpu no_adapter not_drawn unopened; do build/host_test $c || exit 1; done'] },
   net: { run: ['tools/test/net.sh'], of: ['engine/rhi', 'tools/test/net'], guess: 1 },
   graft: { run: ['node', 'tools/test/graft.mjs'], of: ['graft', 'nerve', 'wasm', 'logic', 'graft_lab', 'graft_bad', 'grafts/', 'tools/graft.sh', 'tools/wasm-ld-graft.sh', 'tools/test/graft.mjs'], guess: 45, card: true, bare: ['node', 'tools/test/graft.mjs', '--no-web'] },
   relay: { run: ['sh', '-c', 'tools/blood build relay.main -o build/relay && exec node tools/test/relay.mjs'], of: ['relay', 'tools/test/relay.mjs'], guess: 11 },
+  'world-data': { run: ['node', 'tools/test/world_data.mjs'], of: ['tools/record_check', 'docs/WORLD_DATA.md', 'docs/world_data.py', 'tools/test/world_data.mjs'], guess: 12 },
+  record: { run: ['node', 'tools/test/record.mjs'], of: [...played, 'episode', 'record', 'record_check', 'show_neon', 'tools/test/record.mjs'], guess: 20, card: true },
   // Hundreds of players and some villains against a world server, all in Blood.
   realm: { run: ['tools/test/realm.sh'], of: ['swarm', 'realm', 'ws', 'net', 'tools/test/realm.sh'], guess: 18 },
   // One world in five processes: players cross its borders, first in peace, then while one zone after the other is killed.
@@ -54,8 +57,12 @@ const suites = {
   // It makes games and takes them away again, so it works in a copy, out of sight of the other compilers.
   docs: { run: ['sh', '-c', `d=build/test/copy; rm -rf $d; mkdir -p $d; { git ls-files -coz --exclude-standard -- . ':!site' ':!*/assets/*'; printf '.blood/pkgs\\0'; } | tar cf - --null -T - | tar xf - -C $d &&
     { cp -cR engine/rhi/third_party $d/engine/rhi/ 2>/dev/null || cp -Rl engine/rhi/third_party $d/engine/rhi/; } && node $d/tools/test/docs.mjs; r=$?; rm -rf $d; exit $r`], of: ['*', 'docs/', 'skills/'], guess: 70 },
-  tools: { run: node('tools'), of: ['*'], guess: 1 },
+  tools: { run: node('tools', 'tools/agent/test/start.test.mjs'), of: ['*'], guess: 1 },
   mcp: { run: node('mcp'), of: [...played, 'games/starter', 'tools/bones', 'tools/browser.mjs', 'tools/build-web.sh'], guess: 45, card: true },
+  world: { run: node('world'), of: ['tools/agent', 'start_world'], guess: 40 },
+  // What a machine without a screen and a graphics card can do; then every kind of `bones new`, playtested as it is made.
+  bare: { run: node('bare'), of: [...played, 'terrain_demo', 'town_demo', 'hotload', 'tools/dev.sh', 'tools/play.sh'], guess: 60 },
+  kinds: { run: node('kinds'), of: [...played, 'engine/kit', 'games/start_'], guess: 170, extra: true },
   library: { run: node('library'), of: [...played, 'library/', 'games/studio'], guess: 40, card: true },
   make: { run: node('make'), of: [...played, 'games/studio'], guess: 40, card: true },
   snippets: { run: ['node', 'tools/recipes.mjs', '--check'], of: ['recipes', 'docs/RECIPES.md', 'tools/recipes.mjs'], guess: 1 },
@@ -75,7 +82,7 @@ let some = [...pkgs.values()].filter(p => p.tests.length), others = Object.keys(
 if (names.length && !names.includes('all')) {
   const known = n => suites[n] || pkgs.has(n.split('/').pop()) && (!n.includes('/') || pkgs.get(n.split('/').pop()).dir === n), odd = names.filter(n => !known(n))
   if (odd.length) stop(`no package or suite "${odd.join('", "')}". Suites: ${Object.keys(suites).join(', ')}, all`)
-  others = names.filter(n => suites[n]); some = names.filter(n => pkgs.get(n.split('/').pop())?.tests.length || !suites[n]).map(n => pkgs.get(n.split('/').pop()))
+  others = names.filter(n => suites[n]); some = names.filter(n => pkgs.get(n.split('/').pop())?.tests.length || !suites[n]).map(n => pkgs.get(n.split('/').pop())); some = [...new Set(some)]   // a package and a suite may share a name
   const empty = some.filter(p => !p.tests.length); if (empty.length && !flags['no-gpu']) stop(`no tests in ${empty.map(p => p.dir).join(', ')}`); some = some.filter(p => p.tests.length)
 } else if (names.includes('all')) others = Object.keys(suites)
 if (flags.changed) {
@@ -140,7 +147,7 @@ for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, () => { end([...r
 let failed = 0, slots = width + 2
 const run = j => new Promise(done => {
   j.log = join(OUT, `${j.name}.log`); const fd = openSync(j.log, 'w'), at = Date.now()
-  const p = spawn(j.run[0], j.run.slice(1), { env: { ...process.env, BLOOD_DB: join(ROOT, '.blood/test', j.name), BLOOD_NO_VERDICT_CACHE: '1' }, stdio: ['ignore', fd, fd], detached: true }); closeSync(fd); j.pid = p.pid; running.add(j)
+  const p = spawn(j.run[0], j.run.slice(1), { env: { BONES_HEADLESS: '1', ...process.env, BLOOD_DB: join(ROOT, '.blood/test', j.name), BLOOD_NO_VERDICT_CACHE: '1' }, stdio: ['ignore', fd, fd], detached: true }); closeSync(fd); j.pid = p.pid; running.add(j)
   const timer = setTimeout(() => { j.late = true; end([p.pid]) }, (j.extra || j.card ? 40 : 15) * 60000) // others may hold the graphics card
   p.on('error', e => { j.code = 127; writeFileSync(j.log, String(e)) })
   p.on('close', code => {

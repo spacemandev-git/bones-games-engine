@@ -1,5 +1,6 @@
 // Starts games and talks to them. A native game listens on a private Unix socket itself; a web game is held by
 // web-host.mjs, which listens on the same kind of socket and passes the lines to the page.
+import { PATIENCE } from './web-start.mjs'
 import { spawn, execFileSync } from 'node:child_process'
 import { connect as dial } from 'node:net'
 import { randomBytes } from 'node:crypto'
@@ -18,25 +19,26 @@ export const reason = r => { const l = readLog(r, 400).split('\n'), hit = l.filt
 // Games of this process that nobody asked to keep: they end with it.
 const mine = new Set(); process.on('exit', () => { for (const r of mine) forget(r) })
 
-/// Starts a built game. Options: exe or web (folder), size, env, headless, paused, script, frames, shot, idle.
+/// Starts a built game. Options: exe or web (folder), size, env, headless, paused, script, frames, shot, idle, blind (natively without a graphics card).
 /// The record it returns is plain data: any process that can read it can connect.
 export function start(session, game, o) {
   const id = `${game}-${randomBytes(3).toString('hex')}`, dir = mkdtempSync(join(tmpdir(), 'bones-')), token = randomBytes(24).toString('hex'), sock = join(dir, 's'), log = session.path('logs', id + '.log'), save = session.path('save', id, 'x').slice(0, -2)
   mkdirSync(save, { recursive: true }); const assets = join(ROOT, 'games', game, 'assets')
-  const set = { ...o.env, ...(o.size ? { BONES_SIZE: o.size } : {}), ...(o.headless !== false ? { BONES_HEADLESS: '1' } : {}), ...(o.paused ? { BONES_PAUSED: '1' } : {}), ...(o.lazy ? { BONES_LAZY: '1' } : {}), ...(o.frames ? { BONES_FRAMES: String(o.frames) } : {}) }
-  const env = { ...process.env }; for (const k of Object.keys(env)) if (k.startsWith('BONES_')) delete env[k]
+  const set = { ...o.env, ...(o.size ? { BONES_SIZE: o.size } : {}), ...(o.headless !== false ? { BONES_HEADLESS: '1' } : {}), ...(o.paused ? { BONES_PAUSED: '1' } : {}), ...(o.lazy ? { BONES_LAZY: '1' } : {}), ...(o.blind ? { BONES_DRAW: '0' } : {}), ...(o.frames ? { BONES_FRAMES: String(o.frames) } : {}) }
+  const env = { ...process.env }; for (const k of Object.keys(env)) if (/^(BONES|REALM)_/.test(k)) delete env[k]
   Object.assign(env, { BONES_LINK: sock, BONES_LINK_TOKEN: token })
-  let cmd = o.exe, args = []
+  let cmd = o.exe, args = o.args ?? []
   if (o.web) { cmd = process.execPath; args = [join(ROOT, 'tools/agent/web-host.mjs')]; env.BONES_WEB = JSON.stringify({ dir: o.web, set: { ...set, ...(hasAgent(game) ? { BONES_LINK: '1', BONES_LINK_IDLE: '0' } : {}) }, size: o.size || '1280x720', script: o.script }) }
   else { Object.assign(env, set, { BONES_SAVE: save, BONES_LINK_IDLE: String(o.idle ?? 900) }); if (existsSync(assets)) env.BONES_ASSETS = assets; if (o.script) env.BONES_SCRIPT = o.script; if (o.shot) env.BONES_SHOT = o.shot }
   const fd = openSync(log, 'w', 0o600), p = spawn(cmd, args, { cwd: ROOT, env, stdio: ['ignore', fd, fd], detached: true }); closeSync(fd)
-  const r = { id, game, pid: p.pid, sock, token, log, dir, save, web: !!o.web, window: o.headless === false && !o.web, linked: !!o.web || hasAgent(game), started: Date.now(), env: o.env || {} }
+  const r = { id, game, pid: p.pid, sock, token, log, dir, save, web: !!o.web, blind: !!o.blind && !o.web, window: o.headless === false && !o.web, part: o.part, linked: !o.part && (!!o.web || hasAgent(game)), started: Date.now(), env: o.env || {} }
   const state = { r, code: undefined, sig: null, exited: null }; mine.add(r)
   state.exited = new Promise(ok => { p.on('error', e => { state.code = 127; state.sig = e.message; ok(state) }); p.on('exit', (code, sig) => { state.code = code; state.sig = sig; ok(state) }) })
   return state
 }
-/// Native games turn SIGTERM into a quit event they may never read, so they are killed; the web host closes its browser first.
-export function discard(r) { mine.delete(r); killGroup(r.pid, r.web ? 'SIGTERM' : 'SIGKILL'); rmSync(r.dir, { recursive: true, force: true }); rmSync(r.save, { recursive: true, force: true }) }
+/// Native games turn SIGTERM into a quit event they may never read, so they are killed; the web host closes its browser first,
+/// and the server of a world saves it.
+export function discard(r) { mine.delete(r); killGroup(r.pid, r.web || r.part ? 'SIGTERM' : 'SIGKILL'); rmSync(r.dir, { recursive: true, force: true }); rmSync(r.save, { recursive: true, force: true }) }
 /// Removes the logs of finished one-off runs.
 export const forget = r => { discard(r); rmSync(r.log, { force: true }) }
 
@@ -48,8 +50,10 @@ export const Runs = {
     const d = join(s.dir, 'run'); if (!existsSync(d)) return []
     return readdirSync(d).filter(f => f.endsWith('.json')).flatMap(f => { try { const r = JSON.parse(readFileSync(join(d, f), 'utf8')); if (alive(r.pid) && (!r.born || born(r.pid) === r.born)) return [r]; rmSync(r.dir, { recursive: true, force: true }); rmSync(join(d, f), { force: true }) } catch {} return [] }).sort((a, b) => a.started - b.started)
   },
+  /// The servers or crowds of a shared world, see world.mjs.
+  parts(s, g, part) { return this.list(s).filter(r => r.game === g && r.part === part) },
   /// The live run a command means: by game or id; the only one when nothing is named.
-  find(s, name) { const all = this.list(s), hit = name ? all.filter(r => r.id === name || r.game === name) : all; return hit.at(-1) },
+  find(s, name) { const all = this.list(s).filter(r => !r.part), hit = name ? all.filter(r => r.id === name || r.game === name) : all; return hit.at(-1) },
   need(s, name) { const r = this.find(s, name); if (!r) throw new Refusal(`${name || 'no game'} is ${name ? 'not ' : ''}running in session "${s.name}"`, `start it with: bones run ${name || 'GAME'}`); return r },
   stop(s, r) { discard(r); rmSync(this.file(s, r.id), { force: true }) }
 }
@@ -60,15 +64,15 @@ const STALL = 600000
 export function progress(r) { try { const f = r.sock + '.start', [n, d] = readFileSync(f, 'utf8').split(' ').map(Number); return { n, drawn: d === 1, age: Date.now() - statSync(f).mtimeMs } } catch { return { n: 0, drawn: false, age: Date.now() - r.started } } }
 /// True while a game that has not drawn yet may still be compiling.
 export const starting = r => { const s = progress(r); return !r.web && !s.drawn && s.age < STALL }
-const waitingFor = r => `${r.game}: ${Math.round((Date.now() - r.started) / 1000)} s, waiting for ${r.web ? 'the browser to load it' : `the system to compile its shaders (${progress(r).n} pipelines ready); later starts are faster`}`
+export const waitingFor = r => `${r.game}: ${Math.round((Date.now() - r.started) / 1000)} s, waiting for ${r.web ? 'the browser to load it' : r.blind ? 'it to load' : `the system to compile its shaders (${progress(r).n} pipelines ready); later starts are faster`}`
 /// Shows such a line: to an MCP client or a terminal through `ctx`, else as plain text.
 export const teller = ctx => t => { ctx.progress?.(t); if (!process.stderr.isTTY) process.stderr.write(t + '\n') }
 
 /// Speaks to one game. Requests may be sent without waiting; replies come back in order.
 export class Link {
   /// Waits as long as the game lives and its start makes progress; `say` hears every 10 s what it waits for. Gives up on a
-  /// browser after `timeout`, and on a game that has drawn frames for 10 s without opening its link.
-  static async open(r, { timeout = 90000, dead, say = teller({}) } = {}) {
+  /// browser after `timeout`, a little later than web-host.mjs, which knows more, and on a game that has drawn frames for 10 s without opening its link.
+  static async open(r, { timeout = PATIENCE + 60000, dead, say = teller({}) } = {}) {
     if (!r.linked) throw new Refusal(`${r.game} has no link, so it can only be started, filmed and stopped`, 'add engine/agent to it (docs/AGENTS_GUIDE.md, "Make it observable"): Dep "agent", Agent.open() in init, agent.begin after app.begin')
     for (let t0 = Date.now(), told = t0; ;) {
       if (dead?.() || !alive(r.pid)) throw new Refusal(`${r.game} stopped before it could be reached`, `read its log:\n${reason(r)}`)

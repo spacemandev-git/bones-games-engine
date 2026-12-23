@@ -35,7 +35,7 @@ for w in std.mem.take(mut s.outbox) { .. }      // what `tell` has for them
 `publish` does the middle part on one thread. `forget(uid)` when somebody leaves; `remove(id)` takes their things away.
 - **What goes first:** what is near, in view (`look_from`) and has waited longest; everything gets its turn. Far things come every `far_every` ticks. `kind(k, Kind { weight, reach })` makes a kind matter more or be seen from less far; `most` caps how many one player sees.
 - **Always seen:** their own things, and with `Place.group` those of their group. `Place.layer` keeps floors or instances apart; `ServerDesc.height` limits what is seen above and below.
-- **Lost packets** need no waiting: each thing is the difference from a state the client surely has. A `budget` above `packet` (1150 bytes) makes several packets, and each can be read when the others are lost.
+- **Lost packets** need no waiting: each thing is the difference from a state the client surely has. A `budget` above `packet` (1150 bytes) makes several packets, and each can be read when the others are lost. Your own thing is in the first, so when that is lost `client.own`, the tick of the news about yourself, stays behind `client.tick`.
 - **`Shape`** says how many bits a number needs and which are `rare` (name, clothes): those travel only when they change.
 - **Clients** call `Client.show(mut seen)` once a frame for everything in view; it allocates nothing once `seen` has grown.
 
@@ -112,7 +112,7 @@ s.tell(call, data, true)                                    // reliable: once, i
 s.flush(now, mut out)                                       // once per frame or tick: send all of `out`, each up to 1200 bytes
 if s.state is .Closed(why) { .. }                           // a sentence for the player
 ```
-How a server sorts packets to its sessions, and how a player comes back after a break or from another address, stands in `engine/realm/DESIGN.md`.
+How a server sorts packets to its sessions, and how a player comes back after a break or from another address, stands in [engine/realm/INSIDE.md](../realm/INSIDE.md).
 Getting in takes three questions and answers: a cookie, the keys, then `login` inside the first sealed packet. Long messages are split, lost parts of
 reliable ones are sent again, and the speed follows what the line carries (a 200 KB/s line with two downloads was 96 % used, 3 % of its packets lost).
 
@@ -189,11 +189,12 @@ Whoever is turned away is told why: the log of the game, the WebSocket's close r
 - **Cheating.** In rollback every machine knows the whole state, a player can wait up to `max_prediction` ticks to see what others do before answering, and one who tells each of the others different inputs splits the match; `Desync` then names somebody who may be honest.
 - **Floods.** Memory has limits (8 newcomers at a time, 32 MB of unread mail, 6 inputs per packet; the relay's are above), so somebody without the code cannot fill it. For each member at most 20 MB of reliable `tell` wait (40 MB with the room's own messages); beyond that `tell` returns false. The host drops who confirms nothing for a minute. Reliable mail that a game does not read waits with its sender after 4,096 messages or 32 MB from one member, so none is lost while no more than 128 MB lie unread in all (`room.mail_lost`). Many addresses together can still take all places of a relay, and one address with the code all 16 of its room.
 - **Large shows.** One packet of the show holds 1080 bytes and is not repeated when lost; larger states must be split by the game. The relay does not send what a viewer missed.
-- No NAT traversal or WebRTC: across the internet you need a relay, and TCP makes loss there show up as delay. Native clients speak `ws://` only, so `wss://` works only from browsers. Sockets on Windows compile and are untried there.
+- No NAT traversal or WebRTC: across the internet you need a relay, and TCP makes loss there show up as delay. Native clients speak `ws://` only, so `wss://` works only from browsers. On Windows two players on one PC were tried, by UDP and through the relay, but not two computers.
 - Not tried: two physical machines on a LAN, and `net-two.sh` with windows (the test machine had no display; headless is what ran).
 - Several games started at once may sit still for 30 to 40 s before the match begins: macOS holds one of them up while it compiles shaders, and the others wait in the lobby.
 - A player who is connected and sends no inputs, or never agrees that somebody else is gone, holds a match up for `RoomDesc.patience` (20 s), then it goes on without them. Back in, they get 10 s, then 5 s, and after that they only watch until the next match. Counted is also a match that runs below a quarter of its speed; above that a slow player slows everybody, for as long as they like. A host who stops the match is not dropped by the others, and somebody with a new token starts afresh.
-- When the host vanishes, the match pauses for `timeout` (3 s) and goes on under the next member. In authoritative rooms the new host must rebuild the world itself. A network cut in two can become two matches.
+- Whoever says nothing for `timeout` (3 s) counts as gone. In a room or a match, until somebody has talked for five seconds it is 20 s, for a phone that makes its first pictures says nothing; if the match waited for them all that time and they are still silent, that counts as the first of the three times above. Late arrivals watch until they talk without a break, so they hold up nobody.
+- When the host vanishes, the match pauses for as long and goes on under the next member. In authoritative rooms the new host must rebuild the world itself. A network cut in two can become two matches.
 - A hidden browser tab stops ticking, is dropped, and rejoins from a snapshot when shown (tested in simulation, not with a real tab).
 
 Built on published ideas: the Noise protocol framework (Perrin, revision 34), RFC 7748 (X25519), RFC 8439 (ChaCha20-Poly1305), RFC 5869 (HKDF), stateless cookies (RFC 9147, WireGuard's paper), loss recovery by packet numbers (RFC 9002), rollback with input prediction (T. Cannon's GGPO article, 2012), Time Warp (Jefferson, 1985), client prediction and lag compensation (Bernier, 2001), RFC 9106 (Argon2), the BLAKE3 paper, additive-increase congestion control (Chiu and Jain, 1989).

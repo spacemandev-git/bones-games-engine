@@ -13,6 +13,8 @@ engine/par         threads natively, and on the web where the page may share mem
 engine/rhi         typed GPU API over one host ABI
   native/*.c       ABI over wgpu-native and SDL3
   web/host.js      the same ABI over WebGPU and the DOM
+  web/webgl.js     a device over WebGL2 for browsers without WebGPU, 2D only so far
+engine/wgsl        WGSL to GLSL, for that device
 ```
 
 ## Conventions
@@ -21,7 +23,7 @@ Depth is reverse-Z (clear 0, `Greater`); shadow maps are standard (clear 1, `Les
 
 ## A frame
 ```
-systems tick (0..n fixed 60 Hz steps) → batch.upload / system.upload → Frame.begin
+systems tick (`app.Ticks.due`: 0..n fixed 60 Hz steps, drawn between the last two) → batch.upload / system.upload → Frame.begin
 compute passes of your own (particles, culling, water)
 4 × begin_shadow … end        depth only, bind group 0 = bones_cast
 begin_opaque … end            HDR, group 0 = bones

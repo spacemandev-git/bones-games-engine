@@ -83,6 +83,11 @@ fn parts(list: str) -> Vec<str> {
     out
 }
 pub struct Need { pub name: str, pub source: str, pub ffi: bool }
+/// Every capability Blood has.
+const CAPS: [str; 10] = ["Scheduler", "Fs", "Net", "Process", "Env", "Stdio", "Tty", "Clock", "Random", "Db"]
+/// The fields of a package that we know the meaning of.
+const FIELDS: [str; 11] = ["name", "version", "src", "entry", "caps", "test_caps", "deps", "test_deps", "ffi", "trust", "grants"]
+const DEP_FIELDS: [str; 4] = ["name", "source", "caps", "allow_ffi"]
 /// What package.blood says.
 pub struct Manifest {
     pub name: str = ""
@@ -90,8 +95,81 @@ pub struct Manifest {
     /// `.None` when it does not say, which means everything.
     pub caps: Option<Vec<str>> = Option.None
     pub needs: Vec<Need> = []
+    /// What its tests may use beyond that.
+    pub test_caps: Vec<str> = []
+    pub test_needs: Vec<Need> = []
     /// It has C code or symbols of its own, or trusts itself with more than others may.
     pub c_code: bool = false
+    /// Why it cannot be read for certain, "" when it can. What Blood would make of it is then not what we would say about it.
+    pub odd: str = ""
+}
+/// Nothing but plain letters and texts between two quotes: no raw or long texts, no escapes, no letters in single quotes, which would all shift
+/// where a text ends.
+fn simple(s: str) -> bool {
+    let quoted = false
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == 34 {
+            if !quoted && i > 0 && (letter(s.byte(i - 1)) || s.byte(i - 1) == 34) { return false }
+            quoted = !quoted
+        }
+        if c == 92 || c == 39 || c == 35 || c == 36 || c == 96 || c > 126 || c < 32 && c != 10 && c != 13 && c != 9 { return false }
+    }
+    !quoted
+}
+/// `s` is one pair of braces with what stands in them, and nothing else.
+fn closes(s: str) -> bool {
+    let t = s.trim()
+    if !t.starts_with("{") { return false }
+    let (depth, quoted) = (0u32, false)
+    for i in 0..t.len() {
+        let c = t.byte(i)
+        if c == 34 { quoted = !quoted }
+        if quoted { continue }
+        if c == 123 { depth += 1 } else if c == 125 {
+            depth -= 1
+            if depth == 0 { return i + 1 == t.len() }
+        }
+    }
+    false
+}
+/// The names in front of the colons directly inside the braces of `s`, and whether there is nothing else.
+fn keys(s: str) -> Option<Vec<str>> {
+    let k = find(s, "{", 0) ?? return .None
+    let out: Vec<str> = []
+    for x in parts("${s[k..s.len()]}") {
+        let c = find(x, ":", 0) ?? return .None
+        let name = "${x[0..c].trim()}"
+        if !good_name(name) || out.contains(name) { return .None }
+        out.push(name)
+    }
+    .Some(out)
+}
+/// `[.Fs, .Net]` as names. `.None` when anything else stands there.
+fn caps_of(list: str) -> Option<Vec<str>> {
+    if !list.starts_with("[") || !list.ends_with("]") { return .None }
+    let out: Vec<str> = []
+    for x in parts(list) {
+        let c = "${x[1..x.len()]}"
+        if !x.starts_with(".") || !CAPS.any({ k => k == c }) { return .None }
+        out.push(c)
+    }
+    .Some(out)
+}
+fn Manifest.needs_of(mut m: Manifest, key: str, list: str) -> Vec<Need> {
+    let out: Vec<Need> = []
+    if !list.is_empty() && (!list.starts_with("[") || !list.ends_with("]")) { m.odd = key.clone() }
+    for x in parts(list) {
+        let ok = x.starts_with("Dep") && closes("${x[3..x.len()]}")
+        if keys(x) is .Some(k) { if !k.all({ f => DEP_FIELDS.any({ k => k == f }) }) { ok = false } } else { ok = false }
+        let n = Need { name: unquote(field(x, "name") ?? ""), source: field(x, "source") ?? "", ffi: (field(x, "allow_ffi") ?? "false") != "false" }
+        if field(x, "caps") is .Some(c) && caps_of(c).is_none() { ok = false }
+        let kind = "${n.source.split("{")[0].trim()}"
+        if !good_name(n.name) || !(kind is "" | ".Blood" | ".Path" | ".Git") { ok = false }
+        if !ok { m.odd = key.clone() }
+        out.push(n)
+    }
+    out
 }
 pub fn Manifest.read(text: str) -> Manifest {
     let s = bare(text)
@@ -100,8 +178,16 @@ pub fn Manifest.read(text: str) -> Manifest {
         let t = "${l[4..l.len()]}"
         m.about = if find(t, ": ", 0) is .Some(k) && t.starts_with("`") { "${t[k + 2..t.len()]}" } else { t }
     } }
-    if field(s, "caps") is .Some(c) { m.caps = .Some(["${x[1..x.len()]}" for x in parts(c) if x.starts_with(".")]) }
-    if field(s, "deps") is .Some(d) { for x in parts(d) { m.needs.push(Need { name: unquote(field(x, "name") ?? ""), source: field(x, "source") ?? "", ffi: (field(x, "allow_ffi") ?? "") == "true" }) } }
+    // Only the plainest writing is taken: texts in one pair of quotes, one struct, no field twice. Whoever wants to hide something needs more.
+    let t = s.trim()
+    if !simple(s) { m.odd = "the way it is written" }
+    if !t.starts_with("Package") || !closes("${t[7..t.len()]}") { m.odd = "something beside `Package { … }`" }
+    if keys(t) is .Some(k) { for f in k { if !FIELDS.any({ k => k == f }) { m.odd = f.clone() } } } else { m.odd = "its fields" }
+    if field(s, "caps") is .Some(c) { if caps_of(c) is .Some(all) { m.caps = .Some(all) } else { m.odd = "caps" } }
+    if field(s, "test_caps") is .Some(c) { if caps_of(c) is .Some(all) { m.test_caps = all } else { m.odd = "test_caps" } }
+    let (deps, tests) = (field(s, "deps") ?? "", field(s, "test_deps") ?? "")
+    m.needs = m.needs_of("deps", deps)
+    m.test_needs = m.needs_of("test_deps", tests)
     let ffi = field(s, "ffi") ?? ""
     m.c_code = !ffi.is_empty() || field(s, "trust").is_some() || field(s, "grants").is_some()
     m
@@ -118,8 +204,8 @@ pub fn entry(text: str, key: str) -> str {
     }
     ""
 }
-/// What an organ brings, from the calls in its source.
-@derive(std.Eq, std.Show) pub struct Brings { pub organ: str = "", pub opens: bool = false, pub controls: Vec<str> = [], pub settings: Vec<str> = [], pub blocks: Vec<str> = [], pub words: str = "", pub sounds: u64 = 0, pub models: u64 = 0 }
+/// What an organ brings, from the calls in its source. `asks`: it names services that reach outside the game.
+@derive(std.Eq, std.Show) pub struct Brings { pub organ: str = "", pub opens: bool = false, pub controls: Vec<str> = [], pub settings: Vec<str> = [], pub blocks: Vec<str> = [], pub words: str = "", pub sounds: u64 = 0, pub models: u64 = 0, pub asks: bool = false }
 /// The texts in quotes on this line behind `call`.
 fn said(line: str, call: str) -> Vec<str> {
     let out: Vec<str> = []
@@ -138,6 +224,7 @@ pub fn Brings.read(mut b: Brings, name: str, text: str) {
         inside = l.starts_with("block ") || inside && l.starts_with("  field ")
         if inside { b.words.push("${l.replace("\\\"", "\"")}\n") }
         if t.starts_with("//") { continue }
+        if ["rhi.Host", "rhi.Plat", "rhi.Net", "std.sys.", "std.os."].any({ s => t.contains(s) }) { b.asks = true }
         if b.organ.is_empty() && t.starts_with("impl ") && t.contains("Organ for ") {
             let w = t.split("Organ for ")
             let who = "${w[1].split(" ")[0]}"
@@ -160,6 +247,26 @@ pub fn Brings.read(mut b: Brings, name: str, text: str) {
         let short = b.organ.split(".")
         if text.contains("pub fn ${short[short.len() - 1]}.open(") { b.opens = true }
     }
+}
+/// The name of the struct may go into the source of a game: `package.Struct`, and nothing else.
+fn Brings.sound(b: Brings, name: str) -> bool {
+    let p = b.organ.split(".")
+    p.len() == 2 && p[0] == name && all_of(p[1], "_") && p[1].byte(0) >= 65 && p[1].byte(0) <= 90
+}
+/// What an author wrote, for one place in a line: no letters that move the cursor or cannot be seen, no gaps that look like a new line.
+fn tidy(s: str) -> str {
+    let words: Vec<str> = [w.clone() for w in visible(s).replace("\n", " ").replace("\t", " ").split(" ") if !w.is_empty()]
+    let t = std.text.join(words, " ")
+    if t.len() > 240 { "${t[0..t.floor_char_boundary(240)]}…" } else { t }
+}
+/// `s` with every letter that a terminal obeys instead of showing it turned into `?`, but for line ends and tabs.
+fn visible(s: str) -> str {
+    let o = std.text.Builder.new()
+    for c in s.chars() {
+        let hidden = c < 32 && c != 10 && c != 9 || c >= 127 && c < 160 || c == 0xad || c == 0x61c || c >= 0x200b && c <= 0x200f || c >= 0x2028 && c <= 0x202e || c >= 0x2060 && c <= 0x206f || c == 0xfeff
+        if hidden { o.push_ascii('?') } else { o.push_char(std.text.Char(c)) }
+    }
+    o.to_str()
 }
 /// A capability in plain words. The second is true when the owner of the game has to allow it by name.
 fn plain(cap: str) -> (str, bool) {

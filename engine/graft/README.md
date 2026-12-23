@@ -9,7 +9,7 @@ grafts are written with [`nerve`](../nerve/README.md). Both sides step by step: 
 let shelf = graft.Shelf.new<World.Ask>("my_game", k.path(""))     // finds grafts: folder `grafts`, $BONES_GRAFTS, dropped files
 if shelf.tick(mut grafts) { … }                                   // each frame; true: files changed, open the level again
 shelf.items, shelf.turn(name, on), shelf.changes                  // for the menu; who replaced what
-let grafts = shelf.round(graft.Rules { fuel: 3_000_000, all: 6_000_000, memory: 4, size: 1_000_000, asks: 2000 }, seed)
+let grafts = shelf.round(graft.Rules { fuel: 3_000_000, all: 6_000_000, memory: 4, together: 24, size: 1_000_000, asks: 2000 }, seed)
 
 grafts.tick(); grafts.post(Event.Tick { n })                      // each tick
 while grafts.next<World.Ask>() is .Some(a) { grafts.reply(answer(a)) }     // `to.give(value)`, `to.done()`, or `to.refuse("why")`, which lets go of the graft
@@ -22,6 +22,7 @@ shelf.worn(); shelf.borrow(files, agreed); shelf.give_back()      // for `net.On
 
 ## Holds
 - The same input gives the same state on every machine, also when saved, taken back or replaced in the middle.
+- Files of a graft reach no further than its code: from the first one on, `rhi.Plat.file_fence` lets the game open names below its own folder and nothing else, whoever asks.
 - Whatever a graft does, the game goes on: it runs out of time, memory or asks, or breaks, and is let go of with a sentence. `Graft rejected: ghost_wolf ran out of time (tick 812, on Killed). The game goes on without it. …`
 - `tools/test.sh graft` plays grafts plain, saved, rolled back every tick and replaced, natively and in Chromium, and one that misbehaves in thirteen ways; `open_tests.blood` holds the attacks: long answers, unpacking bombs, false names, odd file names.
 

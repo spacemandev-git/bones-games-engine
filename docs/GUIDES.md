@@ -1,6 +1,6 @@
 # Guides by topic
 
-`tools/bones guide TOPIC` prints one of these with the README of the package behind it. Each section is a loop: make, look, change one thing, look again.
+`tools/bones guide TOPIC` prints one of these with the README of the package behind it. `3d`, `2d` and `many` say where to begin; the others are about one thing. Each section is a loop: make, look, change one thing, look again.
 
 ## start
 packages: kit
@@ -11,6 +11,46 @@ input, sound, menus) and a `kit.Level` read from `assets/NAME.scene`.
 2. Change the rules in `NAME.blood`: `step` runs 60 times a second, `hud` draws the interface.
 3. `bones check`, `bones screenshot NAME`, `bones playtest NAME`, at the end `bones preflight NAME`.
 `bones docs WORDS` finds signatures, `bones docs gfx.Batch` explains one type.
+
+## 3d
+packages: kit
+about: games in 3D, from nothing to a game others can play
+`docs/uses/games-in-3d.md` is this path with what each step prints. Kinds: `third`, `first`, `boat`, `flight`, `race`; each is a small finished game, so start from the nearest one and change it.
+```
+bones new my_game --kind third
+bones screenshot my_game --play "hold W 1s"      open the picture and judge it
+bones scene edit my_game --say "move well by 2,0,0"
+bones assets search "something to sit on"
+bones playtest my_game
+```
+Land: `bones guide terrain`. Villages: `towns`. Your own objects: `models`. People: package `cast`. Cars, boats, planes: package `vehicle`.
+
+## 2d
+packages: sprite
+about: games in 2D: sprites, tile maps, lights, platform movement
+`docs/uses/games-in-2d.md` is this path with what each step prints. `tiles` is a finished pixel-art game with menus. A platform game to copy is `games/sprite_demo`. `side`, `top` and `click` are played flat, in a world modelled in 3D.
+```
+bones new my_tiles --kind tiles
+bones screenshot my_tiles --play "hold D 1s"
+bones check
+```
+The level is text in the code, a sign for each cell. Rules live in a struct without graphics: test them with `tools/blood test games/my_tiles`. `bones scene` is for 3D worlds only.
+
+## many
+packages: net
+about: worlds for many: two friends in a room, or strangers on a server
+`docs/uses/worlds-for-many.md` has both paths. First question: do the players trust each other?
+- **Friends who trust each other, 2 to 8, for a match**: a room of `net`. Everybody's machine plays the same game and only keys travel, so a changed game can cheat.
+- **Strangers, or a world that goes on without them**: a server with `realm`. It decides everything and has accounts and a store. `bones guide realm` prints its README.
+```
+bones new my_coop --kind coop
+tools/net-two.sh my_coop "120 20 5"                                       two windows, 120 ms there and back, 5 % lost
+bones new my_world --kind world                                           a small world on a server, with accounts and saving
+bones run my_world                                                        its server and a player; again: another player; --window to play
+bones run my_world --crowd 100                                            simulated players
+bones stop my_world
+```
+Say how many players it carries only with numbers you measured, and say how.
 
 ## scenes
 packages: scene
@@ -27,13 +67,13 @@ Every block at work: `games/scene_view/assets/yard.scene`. `bones scene guide` p
 
 ## library
 packages: asset
-about: ready models, materials, effects and sounds, found by words
+about: ready models, materials, decals, effects and sounds, found by words
 Look here before you make something. Everything is small text you may change after copying.
 ```
 bones assets search "something to sit on"       names, sizes and a picture
 bones assets show chair                         one entry closely
 bones assets use chair GAME                     copies it into games/GAME/assets, with the line for a scene
-bones assets sheet models                       everything of a kind; also materials, effects, sounds
+bones assets sheet models                       everything of a kind; also materials, decals, effects, sounds
 ```
 For files from elsewhere: `bones assets check|info|convert FILE.glb`. To add your own: the file under `library/KIND/`, a line in `library/words/KIND.txt`, `bones assets index`.
 
@@ -58,6 +98,18 @@ bones mat refine brick --say "darker, cracked" --save games/NAME/assets/wall.mat
 bones mat list                                  names of the library; bones mat print NAME shows a recipe
 ```
 In a scene: `material say="old mossy brick"` or `material file=wall.mat` beside a `mesh` or the `terrain`. In code: `kit.Skin.make("planks", "", 256)`, then `on(mesh, tint)`.
+
+## characters
+packages: cast
+about: people and other figures: put one in, change them, make them move
+In a scene file one line makes a person: `npc who=ranger color=#6a2f4a seed=5 does=stand say="Mind the well."` Eight are ready: ranger, explorer, knight, witch, robot, fox, giant, keeper. Without `who` the seed chooses.
+```
+bones scene blocks                                                      every field of npc
+bones screenshot my_game --play "hold W 0.6s"
+WHO=ranger MOVE=wave tools/shot.sh cast_view build/ranger.png 60        one figure under studio light; AT=face|hands|feet|back
+```
+The player: `kit.Hero.cast(mut k, mut world, "knight", cast.Options { height: 1.75, without: ["sword"] }, at, yaw)`. In code of your own: `cast.make`, then `cast.Actor`. All moves of `anim` work on all of them.
+Your own figure: take the text that `cast.recipe("ranger")` gives, one part a line, change it, and build it with `cast.from_text`. Look at face, hands and back separately.
 
 ## effects
 packages: vfx
@@ -123,7 +175,8 @@ Tell it what matters with `agent.goal`, `agent.marker`, `agent.probe`; `docs/AGE
 ## grafts
 packages: graft, nerve
 about: mods for a finished game: write one, or let a game take them
-A graft is a mod: a player adds it to a finished game, and it runs in a closed box with only what the game offers. `docs/GRAFTS.md` has both sides step by step.
+A graft is a mod: a player adds it to a finished game, and it runs in a closed box with only what the game offers.
+Nobody independent has checked that box yet: switch on only grafts from authors you trust. `docs/uses/worlds-that-others-change.md` is the walk from nothing, `docs/GRAFTS.md` has both sides step by step.
 ```
 bones graft new my_first start_top              grafts/my_first, which already does something
 bones graft build my_first                      build/grafts/my_first.graft
@@ -133,6 +186,19 @@ bones graft pack my_first                       one file for players to drop on 
 ```
 `games/GAME_api/api.blood` lists what grafts of a game hear and may ask for. What is not there cannot be done: add a function to its `World`, and answer it in the game.
 Which grafts are on: `BONES_GRAFTS=path,path`. The log has a line `[graft]` for each file they replace and for each graft that was let go, with the reason.
+
+## organs
+packages: organ
+about: modules that a game takes in, such as weather and fishing: add one, or write one
+An organ is source code that is built into your game: read it, and add only organs from authors you trust. For players of a finished game there are grafts. `docs/ORGANS.md` has every step.
+```
+bones organ list                                what there is, who uses it, what it may touch
+bones organ add weather my_game                 shows what it brings; the same with --yes does it
+bones organ undo                                takes back the last add or remove
+bones organ new glow                            organs/glow, which works, with tests and a demo
+bones organ demo glow                           games/glow_demo, to play it
+```
+`add` writes the organ into the game's code. Blocks that it brings go into the scene, for example `weather first=rain minutes=0` under an entity.
 
 ## speed
 packages: gfx

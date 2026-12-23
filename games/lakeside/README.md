@@ -22,9 +22,10 @@ The game is an example of [organs](../../docs/ORGANS.md), modules that extend th
 | | |
 | --- | --- |
 | `WEATHER=storm` | begins with it, for pictures: own, cloudy, mist, rain, storm or snow |
+| `CALM=1` | easy fishing: one press does it all. `tools/bones playtest lakeside --env CALM=1`; players find the same in the settings |
 | `DEMO=1` | it rains, and she fishes alone until the soup is done |
 
 ## Limits
 
-- `tools/bones playtest lakeside` walks to the rod but cannot fish, since a bite wants a quick answer, and reports `catch_fish` and `soup` as not reached, and E as dead, which only works at the stone. With `--env DEMO=1` the game is played to its end.
+- The playtester cannot wait for a bite and strike in time. Give it `--env CALM=1`: it then reaches every goal.
 - The grass is a texture and tufts of a model, not `engine/foliage`.

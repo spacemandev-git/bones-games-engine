@@ -2,7 +2,7 @@
 // An operation gets checked arguments and a context { session, signal, progress } and returns { text, images?, ok? }.
 import { writeFileSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { ROOT, Refusal, game, games, pkg, packages, summary, hasAgent, settings, inside, output, rel, lock, busy, gpuBusy } from './core.mjs'
+import { ROOT, Refusal, game, games, pkg, packages, summary, hasAgent, settings, inside, output, rel, lock, busy, gpuBusy, exec, alive, sleep } from './core.mjs'
 import { start, forget, Runs, Link, using, readLog, reason, progress, starting, teller } from './link.mjs'
 import { compile, fromFile, isFile, toFile, keyName, HELP, LOOK } from './script.mjs'
 import * as blood from './build.mjs'
@@ -11,13 +11,15 @@ import { load, save, shrink, compare, sheet, suspicious } from './png.mjs'
 import { playtest } from './playtest.mjs'
 import { MAKE } from './make.mjs'
 import { LIBRARY } from './library.mjs'
-import { GRAFT } from './graft.mjs'
 import { ORGAN } from './organ.mjs'
+import { GRAFT } from './graft.mjs'
 import { preflight } from './preflight.mjs'
+import { isWorld, serverOf, crowd } from './world.mjs'
 import { guide } from './guide.mjs'
 import { digest, report, trace, regressions, saveBaseline } from './profile.mjs'
 
 const GAME = { type: 'string', pos: 0, required: true, about: 'game name, a folder in games/' }, LIVE = { type: 'string', pos: 0, about: 'running game; may be left out when only one runs' }
+const DRAW = { type: 'boolean', about: 'no: draw nothing, for a machine without a graphics chip; default yes' }
 const WEB = { type: 'boolean', about: 'use the browser build in headless Chromium instead of the native one' }
 const SIZE = { type: 'string', about: 'WIDTHxHEIGHT, such as 1280x720' }
 const ENV = { type: 'object', about: 'settings the game reads with app.env' }
@@ -84,6 +86,7 @@ function describe(s, part) {
   list('sounds', Object.entries(s.cues).map(([k, [c, , peak]]) => `${k} x${c}${peak < 0.001 ? ' SILENT' : ''}`)); if (rows.length) o.push('entities, nearest first:', ...rows); if (s.gpuErrors) o.push(`GPU ERRORS: ${s.gpuErrors} (see: bones log)`); return o.join('\n')
 }
 const live = (ctx, a) => Runs.need(ctx.session, a.game)
+const seen = r => { if (r.blind) throw new Refusal(`${r.game} runs without drawing, so there is no picture`, `start it without --draw=false: bones run ${r.game}`); return r }
 const liveShot = async (ctx, l, g, out) => { const f = shotFile(ctx, g, out); await l.ask('shot ' + f); return f }
 
 export const OPS = {
@@ -92,7 +95,7 @@ export const OPS = {
   new: {
     about: 'Creates games/NAME: with a kind a small complete game on engine/kit (world in a scene file, menus, sound, goals), without one the starter: a landscape, a walking hero, something to do. Both are wired for tools.',
     args: { name: { type: 'string', pos: 0, required: true, about: 'small letters, digits and _' }, kind: { type: 'string', about: `game to begin from: ${Object.keys(blood.kinds()).join(', ')}` } },
-    run: (ctx, a) => lock('new', () => { const to = blood.create(a.name, a.kind); return { text: `made ${to}\nnext: edit ${to}/${a.name}.blood${a.kind === undefined ? '' : ` and ${to}/assets/`}, then: bones check, bones screenshot ${a.name}, bones playtest ${a.name}` } })
+    run: (ctx, a) => lock('new', () => { const to = blood.create(a.name, a.kind); return { text: `made ${to}\nnext: edit ${to}/${a.name}.blood${a.kind === undefined ? '' : ` and ${to}/assets/`}, then: bones check, bones screenshot ${a.name}, bones playtest ${a.name}${a.kind === 'world' ? `\nshared: bones run ${a.name} starts its server and a player, again another player, with --crowd 100 simulated ones` : ''}` } })
   },
   check: { about: 'Type checks the whole workspace (about a second). Errors come as file:line:col, reason, source line and fix.', args: {}, run: async ctx => ({ text: await blood.check(ctx) }) },
   test: { about: 'Runs the tests of one package, or of all.', args: { package: { type: 'string', pos: 0, about: 'engine/NAME, games/NAME or just NAME' }, name: { type: 'string', about: 'only tests whose title contains this' } }, run: async (ctx, a) => ({ text: await blood.test(ctx, a.package && pkg(a.package), a.name) }) },
@@ -125,30 +128,41 @@ export const OPS = {
     run: (ctx, a) => { const r = compare(load(inside(a.a)), load(inside(a.b)), range(a.tolerance ?? 8, 0, 255, 'tolerance')), out = shotFile(ctx, 'compare', a.out); if (!r.box) return { text: `same: no pixel differs by more than ${a.tolerance ?? 8}` }; save(out, r.image); return { text: `${(r.changed * 100).toFixed(r.changed < 0.01 ? 3 : 1)}% of the pixels changed, mean difference ${r.mean.toFixed(2)} of 255, inside x ${r.box[0]}..${r.box[2]}, y ${r.box[1]}..${r.box[3]}\n${rel(out)}`, images: [out] } }
   },
   run: {
-    about: 'Starts a game that stays running for play, look, state, set, call, time and log. Without window it is headless and waits, paused at tick 0, for play or time.',
-    args: { game: GAME, window: { type: 'boolean', about: 'open a real window that runs in real time, for a person to watch' }, web: WEB, size: SIZE, env: ENV },
+    about: 'Starts a game that stays running for play, look, state, set, call, time and log. Without window it is headless and waits, paused at tick 0, for play or time. A shared world gets a server on this machine, and each further run another player.',
+    args: { game: GAME, window: { type: 'boolean', about: 'open a real window that runs in real time, for a person to watch' }, crowd: { type: 'number', about: 'for a shared world (bones new NAME --kind world): so many simulated players instead of one of your own' }, web: WEB, size: SIZE, env: ENV, draw: DRAW },
     run: async (ctx, a) => {
-      game(a.game); if (a.window && a.web) throw new Refusal('window and web cannot be combined'); if (!hasAgent(a.game) && !a.window) throw new Refusal(`${a.game} has no link, so it cannot be driven while it runs`, `use screenshot, sheet or profile, open it with --window, or add engine/agent to it: docs/AGENTS_GUIDE.md`)
-      const env = settings(a.game, a.env), t = await target(ctx, a.game, a.web), old = Runs.list(ctx.session).filter(r => r.game === a.game); for (const r of old) Runs.stop(ctx.session, r)
-      const p = start(ctx.session, a.game, { ...t, size: sized(a.size), env, headless: !a.window, paused: !a.window, lazy: !a.window }); Runs.keep(ctx.session, p.r)
-      try { if (p.r.linked) { const l = await Link.open(p.r, { dead: () => p.code !== undefined, say: teller(ctx) }); await l.ask('state'); l.close() } else await Promise.race([p.exited, new Promise(r => setTimeout(r, 700))]); if (p.code !== undefined) throw new Refusal(`${a.game} stopped at once`, `read what it said:\n${reason(p.r)}`) } catch (e) { Runs.stop(ctx.session, p.r); throw e }
-      return { text: `${p.r.id} is running (process ${p.r.pid})${a.window ? ' in a window' : a.web ? ', web, paused at tick 0' : ', headless, paused at tick 0'}${old.length ? '; the older one was stopped' : ''}\nnext: bones play ${a.game} "hold W 2s", bones look, bones state, bones stop` }
+      game(a.game); if (a.draw === false && (a.window || a.web)) throw new Refusal('a window and a browser always draw', 'leave out --draw=false, or --window and --web'); if (a.window && a.web) throw new Refusal('window and web cannot be combined'); if (!hasAgent(a.game) && !a.window) throw new Refusal(`${a.game} has no link, so it cannot be driven while it runs`, `use screenshot, sheet or profile, open it with --window, or add engine/agent to it: docs/AGENTS_GUIDE.md`)
+      const env = settings(a.game, a.env), t = await target(ctx, a.game, a.web), shared = isWorld(a.game), world = shared && !env.REALM_URL
+      if (a.crowd !== undefined && !world) throw new Refusal(`${a.game} has no server of its own to send a crowd to`, 'make a shared world with: bones new NAME --kind world'); if (a.crowd !== undefined) range(a.crowd, 1, 500, 'crowd')
+      const old = shared ? [] : Runs.list(ctx.session).filter(r => r.game === a.game); for (const r of old) Runs.stop(ctx.session, r); let served = '', fresh
+      if (world) {
+        const exe = await blood.build(ctx, a.game, false), s = await serverOf(ctx, a.game, exe); Object.assign(env, s.env); fresh = s.fresh; served = `the server ${s.fresh ? 'has started' : 'is running'}: REALM_URL=${s.env.REALM_URL} REALM_KEY=${s.env.REALM_KEY}\n`
+        if (a.crowd !== undefined) { crowd(ctx, a.game, exe, s.env, Math.round(a.crowd)); return { text: `${served}${Math.round(a.crowd)} simulated players are on their way\nnext: bones run ${a.game} --window, bones stop ${a.game}` } }
+      }
+      const p = start(ctx.session, a.game, { ...t, size: sized(a.size), env, headless: !a.window, paused: !a.window && !shared, lazy: !a.window, blind: a.draw === false }); Runs.keep(ctx.session, p.r)
+      try { if (p.r.linked) { const l = await Link.open(p.r, { dead: () => p.code !== undefined, say: teller(ctx) }); await l.ask('state'); l.close() } else await Promise.race([p.exited, new Promise(r => setTimeout(r, 700))]); if (p.code !== undefined) throw new Refusal(`${a.game} stopped at once`, `read what it said:\n${reason(p.r)}`) } catch (e) {
+        Runs.stop(ctx.session, p.r)
+        // The server that was started for this player goes with them; one that ran before stays.
+        if (fresh) { const parts = Runs.parts(ctx.session, a.game, 'server'); for (const r of parts) Runs.stop(ctx.session, r); e.message += '\nthe server that was started for it has been stopped too' }
+        throw e
+      }
+      return { text: `${served}${p.r.id} is running (process ${p.r.pid})${a.window ? ' in a window' : `${a.web ? ', web' : ', headless'}${shared ? '' : ', paused at tick 0'}${a.draw === false ? ', drawing nothing' : ''}`}${old.length ? '; the older one was stopped' : ''}\nnext: bones play ${a.game} "hold W 2s"${a.draw === false ? '' : ', bones look'}, bones state, bones stop` }
     }
   },
-  status: { about: 'Games running in this session.', args: {}, run: ctx => { const l = Runs.list(ctx.session); return { text: l.length ? l.map(r => `${r.id}: process ${r.pid}, ${r.web ? 'web' : r.window ? 'window' : 'headless'}, ${Math.round((Date.now() - r.started) / 1000)} s${Object.keys(r.env).length ? ', ' + Object.entries(r.env).map(([k, v]) => `${k}=${v}`).join(' ') : ''}, log ${rel(r.log)}`).join('\n') : `nothing is running in session "${ctx.session.name}"` } } },
-  stop: { about: 'Stops a running game, or all of this session.', args: { game: { type: 'string', pos: 0, about: 'game or run id; all when left out' } }, run: (ctx, a) => { const l = Runs.list(ctx.session).filter(r => !a.game || a.game === 'all' || r.game === a.game || r.id === a.game); if (!l.length && a.game && a.game !== 'all') throw new Refusal(`${a.game} is not running`, 'see: bones status'); for (const r of l) Runs.stop(ctx.session, r); return { text: l.length ? `stopped ${l.map(r => r.id).join(', ')}` : 'nothing was running' } } },
+  status: { about: 'Games running in this session.', args: {}, run: ctx => { const l = Runs.list(ctx.session); return { text: l.length ? l.map(r => `${r.id}: process ${r.pid}, ${r.part ?? (r.web ? 'web' : r.window ? 'window' : 'headless')}, ${Math.round((Date.now() - r.started) / 1000)} s${Object.keys(r.env).length ? ', ' + Object.entries(r.env).map(([k, v]) => `${k}=${v}`).join(' ') : ''}, log ${rel(r.log)}`).join('\n') : `nothing is running in session "${ctx.session.name}"` } } },
+  stop: { about: 'Stops a running game, or all of this session.', args: { game: { type: 'string', pos: 0, about: 'game or run id; all when left out' } }, run: async (ctx, a) => { const l = Runs.list(ctx.session).filter(r => !a.game || a.game === 'all' || r.game === a.game || r.id === a.game); if (!l.length && a.game && a.game !== 'all') throw new Refusal(`${a.game} is not running`, 'see: bones status'); for (const r of l) Runs.stop(ctx.session, r); for (const t0 = Date.now(); l.some(r => r.part && alive(r.pid)) && Date.now() - t0 < 10000;) await sleep(20); return { text: l.length ? `stopped ${l.map(r => r.id).join(', ')}` : 'nothing was running' } } },
   play: {
     about: 'Plays input. On the running game when there is one, else on a fresh one that is closed afterwards. Returns the state after it and a picture.',
     args: { game: { ...LIVE, about: 'game name; the running one when left out' }, input: { type: 'string', pos: 1, about: HELP }, script: SCRIPT, frame: { type: 'number', about: 'stop at this frame instead of the end of the input' }, fresh: { type: 'boolean', about: 'start a new game even if one runs' }, env: ENV, web: WEB, size: SIZE, out: OUT },
     run: async (ctx, a) => {
       const r = a.fresh || a.env || a.web ? null : Runs.find(ctx.session, a.game); if (!r && !a.game) throw new Refusal('no game is running', 'name one: bones play GAME "hold W 2s"'); if (a.input === undefined && a.script === undefined) throw new Refusal('there is no input to play', HELP)
       if (!r) return OPS.screenshot.run(ctx, { game: a.game, play: a.script === undefined ? a.input : undefined, script: a.script, frame: a.frame, env: a.env, web: a.web, size: a.size, out: a.out })
-      return using(r, async l => { const s = await l.ask('state'), i = input({ play: a.script === undefined ? a.input : undefined, script: a.script }, s.look); await l.play(i.events, Math.max(1, a.frame ?? i.frames)); const after = await l.ask('state'), f = await liveShot(ctx, l, r.game, a.out); if (!s.paused) await l.ask('resume'); const v = verdict([f], complaints(r)); return { ok: v.ok, text: `${describe(after)}\n${rel(f)}${v.text}`, images: [f] } })
+      return using(r, async l => { const s = await l.ask('state'), i = input({ play: a.script === undefined ? a.input : undefined, script: a.script }, s.look); await l.play(i.events, Math.max(1, a.frame ?? i.frames)); const after = await l.ask('state'); if (r.blind) return { ok: true, text: describe(after) }; const f = await liveShot(ctx, l, r.game, a.out); if (!s.paused) await l.ask('resume'); const v = verdict([f], complaints(r)); return { ok: v.ok, text: `${describe(after)}\n${rel(f)}${v.text}`, images: [f] } })
     }
   },
   look: {
     about: 'Films the running game as it is now, optionally from a free camera, which stays until camera "off".', args: { game: LIVE, camera: { type: 'string', about: '"eyeX,eyeY,eyeZ,targetX,targetY,targetZ" or "off"' }, out: OUT },
-    run: (ctx, a) => { const r = live(ctx, a), cam = a.camera === undefined ? null : a.camera === 'off' ? 'off' : vec(a.camera, 6, 'camera').join(' '); return using(r, async l => { if (cam) await l.ask('camera ' + cam); const f = await liveShot(ctx, l, r.game, a.out), v = verdict([f], complaints(r)); return { ok: v.ok, text: rel(f) + v.text, images: [f] } }) }
+    run: (ctx, a) => { const r = seen(live(ctx, a)), cam = a.camera === undefined ? null : a.camera === 'off' ? 'off' : vec(a.camera, 6, 'camera').join(' '); return using(r, async l => { if (cam) await l.ask('camera ' + cam); const f = await liveShot(ctx, l, r.game, a.out), v = verdict([f], complaints(r)); return { ok: v.ok, text: rel(f) + v.text, images: [f] } }) }
   },
   state: { about: 'Everything the running game shows about itself: player, values, goals, commands, controls, sounds, entities.', args: { game: LIVE, entities: { type: 'boolean', about: 'only the list of entities' } }, run: (ctx, a) => using(live(ctx, a), async l => ({ text: describe(await l.ask('state'), a.entities ? 'entities' : '') })) },
   set: { about: 'Changes a value the running game offers with agent.tune.', args: { name: { type: 'string', pos: 0, required: true, about: 'name of the value' }, value: { type: 'number', pos: 1, required: true, about: 'new value; it is clamped to the range of the game' }, game: { ...LIVE, pos: undefined } }, run: (ctx, a) => using(live(ctx, a), async l => ({ text: `${a.name} is ${n((await l.ask(`set ${a.value} ${a.name}`)).value)} from the next frame` })) },
@@ -170,13 +184,29 @@ export const OPS = {
   },
   playtest: {
     about: 'Plays the game by itself, thousands of ticks per second, towards its declared goals, and reports crashes, falls, stuck players, soft locks, dead controls, unreachable goals, silent sounds, slow frames, GPU errors, broken numbers and non-determinism, each with time, picture and a replayable input file. With web it then repeats every control and the best run in the browser build and compares the states.',
-    args: { game: GAME, strategy: { type: 'string', choices: ['all', 'seek', 'climb', 'monkey', 'scripted'], about: 'all (default); seek walks to markers, climb searches at random for shorter distances, monkey presses anything, scripted only plays the input' }, play: PLAY, script: SCRIPT, seconds: { type: 'number', about: 'game time to try each goal for, default 60' }, spike: { type: 'number', about: 'a frame slower than this many ms is a spike, default 25' }, web: { type: 'boolean', about: 'also check the browser build: real key presses, the pad, the best run, page and GPU errors' }, draw: { type: 'boolean', about: 'no: draw nothing, for a machine without a graphics chip; default yes' }, paths: { type: 'boolean', about: 'also write where the player went in every run, as text' }, env: ENV },
+    args: { game: GAME, strategy: { type: 'string', choices: ['all', 'seek', 'climb', 'monkey', 'scripted'], about: 'all (default); seek walks to markers, climb searches at random for shorter distances, monkey presses anything, scripted only plays the input' }, play: PLAY, script: SCRIPT, seconds: { type: 'number', about: 'game time to try each goal for, default 60' }, spike: { type: 'number', about: 'a frame slower than this many ms is a spike, default 25' }, web: { type: 'boolean', about: 'also check the browser build: real key presses, the pad, the best run, page and GPU errors' }, draw: DRAW, paths: { type: 'boolean', about: 'also write where the player went in every run, as text' }, env: ENV },
     run: async (ctx, a) => {
       game(a.game); if (!hasAgent(a.game)) throw new Refusal(`${a.game} cannot be playtested: it has no engine/agent`, 'add it, with player, control, goal and marker: docs/AGENTS_GUIDE.md, "Make it observable"'); if (a.strategy === 'scripted' && a.play === undefined && a.script === undefined) throw new Refusal('the scripted strategy needs play or script'); const env = settings(a.game, a.env); if (a.play !== undefined && a.script !== undefined) throw new Refusal('give play or script, not both')
       const { exe } = await target(ctx, a.game, false), { web } = a.web ? await target(ctx, a.game, true) : {}, r = await playtest(ctx, a.game, { exe, web, draw: a.draw, paths: a.paths, env, strategy: a.strategy, seconds: range(a.seconds ?? 60, 5, 600, 'seconds'), spike: a.spike, script: a.script !== undefined ? readText(a.script) : a.play }); return { ok: r.ok, text: r.text, images: r.images.slice(0, 6) }
     }
   },
-  ...MAKE, ...LIBRARY, ...GRAFT, ...ORGAN,
+  record: {
+    about: 'Records many episodes of a game for models that learn worlds: varied players in varied worlds, with pictures, actions, exact labels and a recipe that makes each episode again. Needs game; or check, a data set to look for faults in; or again, one to draw once more. In a terminal "bones record --help" lists every option. docs/WORLD_DATA.md says what the files hold.',
+    args: {
+      game: { ...GAME, required: false }, check: { type: 'string', about: 'folder of a data set: looks for faults instead of recording' }, again: { type: 'string', about: 'folder of a data set: the same episodes once more, compared state by state, with other size or layers' },
+      hours: { type: 'number', about: 'how much play, default 0.1' }, episodes: { type: 'number', about: 'how many episodes, instead of hours' }, length: { type: 'number', about: 'seconds of an episode, default 60' }, size: { type: 'string', about: 'WIDTHxHEIGHT of the pictures, default 256x256' },
+      layers: { type: 'string', about: 'of rgb,depth,ids,classes,normals,flow,hud,sound, or none; default rgb' }, fps: { type: 'number', about: '60, 30, 20, 15, 12 or 10; default 20' }, players: { type: 'string', about: 'random, explore, goals, mix, with shares: explore=2,goals=1' },
+      branches: { type: 'number', about: 'continuations of each moment, with other actions' }, seed: { type: 'number', about: 'another number gives another data set' }, jobs: { type: 'number', about: 'games at once' }, out: { type: 'string', about: 'folder to write, default data/GAME; the same command goes on where a stopped one ended' }
+    },
+    run: async (ctx, a) => {
+      if ([a.game, a.check, a.again].filter(x => x !== undefined).length !== 1) throw new Refusal('record needs one of game, check and again'); if (a.game !== undefined) game(a.game)
+      const words = a.game !== undefined ? [a.game] : a.check !== undefined ? ['--check', inside(a.check, ROOT, 'check')] : ['--again', inside(a.again, ROOT, 'again')]
+      for (const k of ['hours', 'episodes', 'length', 'size', 'layers', 'fps', 'players', 'branches', 'seed', 'jobs']) if (a[k] !== undefined) words.push('--' + k, String(a[k])); if (a.out !== undefined) words.push('--out', inside(a.out, ROOT, 'out'))
+      const b = await exec('tools/blood', ['build', 'record.main', '-o', 'build/record', '--release'], { signal: ctx.signal }); if (b.code) throw new Refusal(`the recorder does not build\n${b.all.slice(-2000)}`)
+      const r = await exec('build/record', words, { signal: ctx.signal, timeout: 86400000 }); return { ok: r.code === 0, text: r.all.trim().split('\n').slice(-40).join('\n') }
+    }
+  },
+  ...MAKE, ...LIBRARY, ...ORGAN, ...GRAFT,
   ...preflight({ session, target, complaints, shotFile }),
   guide
 }

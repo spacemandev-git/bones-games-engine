@@ -8,6 +8,8 @@
 #           2015) or ARMv8.2, so a Raspberry Pi 4 is too old.
 #   Web:    web/ and Title-web.zip with a loading bar; put it on any static host.
 #   size.txt says what every part weighs.
+# tools/pack.sh GAME "Title" windows: only Title-windows-x64.zip, on any system that can build for Windows (docs/WINDOWS.md).
+#           Its icon is games/GAME/icon.png, or the picture named by ICON; without either it has none.
 # Games that load through engine/asset get their games/GAME/assets as one game.pack, following assets/pack.rules;
 # others get the loose files. The icon is games/GAME/icon.png, or else a picture of the game.
 set -eu
@@ -17,6 +19,15 @@ case $g in "" | *[!a-z0-9_]*) echo "a game name has small letters, digits and _"
 [ -f "$src/package.blood" ] || { echo "there is no $src/package.blood" >&2; exit 1; }
 title=${2:-$(echo "$g" | tr _ ' ' | awk '{ for (i = 1; i <= NF; i++) $i = toupper(substr($i, 1, 1)) substr($i, 2) } 1')}
 case "$title" in *[!A-Za-z0-9\ ._-]*) echo "a title may hold letters, digits, spaces, dots, dashes and underscores" >&2; exit 1 ;; esac
+# What is missing is said at once and all together, not one by one after minutes of building.
+short=; packages=; miss() { short=1; echo "missing: $1" >&2; }; tool() { command -v "$1" >/dev/null || { miss "$1 (package $2)"; packages=1; }; }
+if [ "$(uname -s)" = Darwin ]; then d=macos-arm64; from=brew; node=node; else d=linux; from="apt, dnf or pacman"; node=nodejs; fi
+[ "${3:-}" != windows ] || d=windows
+lib=engine/rhi/third_party; for f in "wgpu/$d" "sdl3/$d" $([ "$d" != linux ] || echo sysroot); do [ -d "$lib/$f" ] || miss "$lib/$f (run tools/fetch-native.sh$([ $d != windows ] || echo " windows"))"; done
+[ "$d" != windows ] || tool clang "clang, 16 or newer"
+[ "$d" != linux ] || { tool clang "clang, 16 or newer"; tool "$(clang -print-prog-name=ld.lld 2>/dev/null || echo ld.lld)" lld; tool readelf binutils; }
+tool "${BONES_WASM_LD:-wasm-ld}" "lld, 23 for browser builds"; tool node "$node, 20.14 or newer"; tool zip zip
+[ -z "$packages" ] || echo "Packages come from $from; docs/LINUX.md says what to do when those are too old." >&2; [ -z "$short" ] || exit 1
 file=$(echo "$title" | tr ' ' -); out=build/release/$g; rm -rf "$out"; mkdir -p "$out/assets"
 bytes() { wc -c < "$1" | tr -d ' '; }
 # The licences go with every release, because it holds the engine, its fonts and the libraries.
@@ -29,10 +40,16 @@ if [ -d "$src/assets" ]; then
 fi
 list() { (cd "$out/assets" && find . -type f ! -name '.*' | sed 's|^\./||' | sort); }
 
+if [ "${3:-}" = windows ]; then
+  sdl=engine/rhi/third_party/sdl3/windows/lib/SDL3.dll; [ -f "$sdl" ] || { echo "a release for Windows needs $sdl: run tools/fetch-native.sh windows" >&2; exit 1; }
+  tools/blood build "$g.main" --target x86_64-pc-windows-msvc -o "$out/$g.exe" >&2
+  node tools/pack-windows.mjs "$out/$g.exe" "$sdl" "$out/assets" "$out" "$title" "${ICON:-$src/icon.png}"
+  rm -rf "$out/assets" "$out/assets.txt" "$out/$g.exe"; echo "$out"; exit
+fi
 if [ "$(uname -s)" = Linux ]; then
   # Linked against the old C library in third_party/sysroot, or the game would ask players for one as new as this machine's. The packed
   # relocations Blood likes need glibc 2.36, so they are off.
-  root=$PWD/engine/rhi/third_party/sysroot; [ -d "$root" ] || { echo "a release needs $root: run tools/fetch-native.sh" >&2; exit 1; }
+  root=$PWD/engine/rhi/third_party/sysroot
   gcc=$(clang --rtlib=libgcc -print-libgcc-file-name); cc=$PWD/build/cc-release.sh
   printf '#!/bin/sh\nexec clang -fuse-ld=lld --sysroot="%s" --gcc-install-dir="%s" "$@"\n' "$root" "$(dirname "$gcc")" > "$cc"; chmod +x "$cc"
   BLOOD_CC=$cc BLOOD_NO_RELR=1 tools/blood build "$g.main" -o "$out/$g" >&2
@@ -110,7 +127,7 @@ TEXT
 esac
 
 tools/build-web.sh "$g" >&2
-mkdir "$out/web"; for f in game.wasm game.threads.wasm host.js isolate.js; do [ ! -f "build/web/$g/$f" ] || cp "build/web/$g/$f" "$out/web/"; done; cp -R "$out/assets/." "$out/web/"; licences "$out/web/licences"
+mkdir "$out/web"; for f in game.wasm game.threads.wasm host.js isolate.js webgl.js wgsl.wasm; do [ ! -f "build/web/$g/$f" ] || cp "build/web/$g/$f" "$out/web/"; done; cp -R "$out/assets/." "$out/web/"; licences "$out/web/licences"
 # What the page fetches before it starts: name and size, so the bar is right even when the host compresses.
 parts="[\"game.wasm\",$(bytes "$out/web/game.wasm")]"
 [ ! -f "$out/web/game.threads.wasm" ] || parts="$parts,[\"game.threads.wasm\",$(bytes "$out/web/game.threads.wasm")]"
@@ -122,7 +139,7 @@ sed -e "s|@TITLE@|$title|g" -e "s|@PARTS@|$parts|" tools/pack.html > "$out/web/i
   echo "$title"; echo; echo "$system"; row "  program" "$native"
   for f in $(list | tr ' ' '?'); do row "  $f" "$(bytes "$out/assets/"$f)"; done
   row "  $archive" "$(bytes "$out/$archive")"
-  echo; echo "Web"; row "  game.wasm" "$(bytes "$out/web/game.wasm")"; [ ! -f "$out/web/game.threads.wasm" ] || row "  game.threads.wasm, instead" "$(bytes "$out/web/game.threads.wasm")"; row "  game.wasm, gzip" "$(gzip -9c "$out/web/game.wasm" | wc -c)"; row "  host.js and index.html" "$(( $(bytes "$out/web/host.js") + $(bytes "$out/web/index.html") ))"
+  echo; echo "Web"; row "  game.wasm" "$(bytes "$out/web/game.wasm")"; [ ! -f "$out/web/game.threads.wasm" ] || row "  game.threads.wasm, instead" "$(bytes "$out/web/game.threads.wasm")"; row "  game.wasm, gzip" "$(gzip -9c "$out/web/game.wasm" | wc -c)"; row "  for browsers without WebGPU alone, gzip" "$(cat "$out/web/webgl.js" "$out/web/wgsl.wasm" | gzip -9c | wc -c)"; row "  host.js and index.html" "$(( $(bytes "$out/web/host.js") + $(bytes "$out/web/index.html") ))"
   for f in $(list | tr ' ' '?'); do row "  $f" "$(bytes "$out/assets/"$f)"; done
   row "  $file-web.zip" "$(bytes "$out/$file-web.zip")"
   [ ! -f "$out/assets.txt" ] || { echo; echo "Assets, before and after packing"; cat "$out/assets.txt"; }

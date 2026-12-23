@@ -26,7 +26,7 @@ const past = (events, t) => events.filter(e => e.t < t).map(e => `${e.t}:${e.kin
 
 /// One process. `saves` are its copies: the tick, the input that led there, when last used.
 class Host {
-  constructor(w) { this.w = w; this.saves = []; this.used = 0; this.t = 0; this.p = start(w.session, w.game, { exe: w.exe, web: w.webDir, size: SIZE, env: w.env, paused: true, idle: 600, lazy: true }); this.born = Date.now(); w.runs.add(this.p.r); this.up = this.boot(); this.up.catch(() => {}) }
+  constructor(w) { this.w = w; this.saves = []; this.used = 0; this.t = 0; this.p = start(w.session, w.game, { exe: w.exe, web: w.webDir, size: SIZE, env: w.env, paused: true, idle: 600, lazy: true, blind: w.blind }); this.born = Date.now(); w.runs.add(this.p.r); this.up = this.boot(); this.up.catch(() => {}) }
   async boot() {
     const { w } = this; this.link = await Link.open(this.p.r, { dead: () => this.p.code !== undefined, say: t => { if (!w.told) { w.told = true; w.say(t) } } }); w.starts.push(Date.now() - this.born); this.first = await this.link.ask('state')
   }
@@ -86,6 +86,7 @@ export class Run {
       if (base.t > from) { r.state = await h.link.play(r.events, base.t, { from, draw: 'none' }); w.ticks += base.t - from }
       if (early && !fresh && i < 0 && w.copies !== false) try { await h.link.ask('save 0'); h.saves = [{ t: base.t, past: past(base.events, base.t), used: 0 }]; w.copies = true } catch (e) { if (e.gone) throw e; w.copies = false }
       if (h.saves.length && base.t - from > 60) await r.keep()
+      r.round = r.state.notes?.['last round']
       if (w.paths) { r.path = { lap: w.lap, t: r.t, at: [] }; w.paths.push(r.path); r.mark() }
       return r
     } catch (e) { r.close(); throw e }
@@ -109,6 +110,8 @@ export class Run {
     try { this.state = await this.link.ask(`step ${n} none ${list.map(e => `${e.kind}:${e.code}:${e.x}:${e.y}`).join(' ')}`) } catch (e) {
       if (e.gone) { await Promise.race([this.p.exited, new Promise(r => setTimeout(r, 500))]); e.crash = { tick: from, code: this.p.code, log: readLog(this.p.r, 40) } } throw e
     }
+    // Games on kit say when a round has ended, and begin the next at once.
+    const round = this.state.notes['last round']; if (round !== this.round) { this.round = round; if (round) this.w.ends?.push({ t: this.t, text: round.replace(/^\d+: /, '') }) }
     for (const [k, done] of Object.entries(this.state.goals)) if (done) this.met.add(k)
     for (const [k, [count, tick, peak]] of Object.entries(this.state.cues)) { const c = this.w.cues[k] ??= { peak: 0 }; c.peak = Math.max(c.peak, peak); if (tick !== c.tick) Object.assign(c, { tick, count, history: this.history }) }
     this.mark()

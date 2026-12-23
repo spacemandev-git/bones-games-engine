@@ -1,0 +1,268 @@
+/// The rules of the hill, the same for a server and for a game that is played alone. They know no files, no sockets and no pictures.
+/// What players send are wishes; what is true is decided here.
+namespace start_world
+
+/// Ticks a second.
+pub const RATE: u32 = 20
+/// Raise it when anything here changes: older games are then told that they are another version.
+pub const VERSION: u32 = 2
+pub const STONES: u64 = 7
+/// Metres from the middle to the stones, to the place where one pulls, and to the edge of the meadow.
+pub const RING: f32 = 9.0
+pub const ROPES: f32 = 4.6
+pub const EDGE: f32 = 34.0
+/// How near a rope one must stand to take hold of it, how far a voice carries, and how far one sees.
+pub const REACH: f32 = 1.9
+pub const VOICE: f32 = 22.0
+pub const SIGHT: f32 = 45.0
+/// What it takes to raise a stone. One person does 4 a tick and needs 45 seconds, two need half of that, three a third; everybody after them
+/// adds 1, so that a crowd is quicker still and yet has time to come together.
+pub const WORK: u32 = 3600
+fn strength(hands: u32) -> u32 { if hands <= 3 { hands * 4 } else { hands + 9 } }
+/// Ticks that the finished ring stands before the stones lie down again, and that somebody waves.
+const FEAST: u32 = 900
+const WAVES: u32 = 40
+const STRIDE: f32 = 0.24
+
+/// An input: where to, in sevenths, and two presses. 0 is standing still.
+pub const HOLD: u64 = 256
+pub const WAVE: u64 = 512
+pub fn input(x: f32, z: f32) -> u64 { seventh(x) | (seventh(z) << 4) }
+fn seventh(v: f32) -> u64 { ((v.clamp(-1.0, 1.0) * 7.0).round().to_i32() & 15).to_u64() }
+fn way(q: u64) -> f32 { (if q & 15 > 7 { (q & 15).to_f32() - 16.0 } else { (q & 15).to_f32() }) / 7.0 }
+
+/// Both sides move people by this: the player's game at once, the server when the input arrives. Where they differ the server is right.
+@derive(Copy, Eq) pub struct Walker { pub x: f32 = 0.0, pub z: f32 = 0.0 }
+impl net.Mover for Walker {
+    fn step(mut w: Walker, input: u64) {
+        let (x, z) = (way(input), way(input >> 4))
+        let l = (x * x + z * z).sqrt().max(1.0)
+        w.x += x / l * STRIDE
+        w.z += z / l * STRIDE
+        for s in 0..STONES { w.keep(foot(s), 0.9, 1.0) }
+        for t in TABLES { w.keep(gap(t, 7.9), 1.35, 1.0) }
+        w.keep(Walker {}, EDGE, -1.0)
+    }
+    fn correct(mut w: Walker, fields: [i32]) { w = Walker { x: net.unquant(fields[0], 0.01), z: net.unquant(fields[1], 0.01) } }
+}
+/// Stays outside (`side` 1) or inside (-1) of a circle.
+fn Walker.keep(mut w: Walker, o: Walker, radius: f32, side: f32) {
+    let d = w.far(o).max(0.001)
+    if (radius - d) * side > 0.0 { w = Walker { x: o.x + (w.x - o.x) / d * radius, z: o.z + (w.z - o.z) / d * radius } }
+}
+pub fn Walker.far(w: Walker, o: Walker) -> f32 { ((w.x - o.x) * (w.x - o.x) + (w.z - o.z) * (w.z - o.z)).sqrt() }
+/// Where stone `s` stands, and where its rope ends.
+pub fn foot(s: u64) -> Walker { around(s, RING) }
+pub fn rope(s: u64) -> Walker { around(s, ROPES) }
+fn around(s: u64, r: f32) -> Walker { gap(s.to_f32() + 0.5, r) }
+/// The middle of the gap before stone `s`, `r` metres from the fire.
+fn gap(s: f32, r: f32) -> Walker {
+    let a = s / STONES.to_f32() * std.f32.TAU
+    Walker { x: a.sin() * r, z: -a.cos() * r }
+}
+/// The gaps with a table: `assets/ring.scene` has them in the same places.
+const TABLES: [f32; 4] = [1.0, 2.0, 5.0, 6.0]
+
+/// What the players' games are told of, by `net.Server.put`: a kind, and these numbers for each.
+pub const PERSON: u8 = 1
+pub const STONE: u8 = 2
+/// x and z in centimetres; what a person does (0 nothing, 1 to 7 pulls that stone, 8 waves) or how many pull a stone; the stones a person
+/// has raised, or how far a stone is, 0 to `WORK`.
+pub const WAVING: i32 = 8
+pub fn world_desc() -> net.ServerDesc {
+    let place = net.Field { least: -4000, most: 4000 }
+    net.ServerDesc { shape: net.Shape.of([place, place, net.Field { least: 0, most: 4095, soon: true }, net.Field { least: 0, most: 65535, rare: true }]), radius: SIGHT, most: 150, presses: HOLD | WAVE }
+}
+/// Ids of stones: far from those of accounts, which count from 1, and of guests, which count from 2147483648.
+const STONE_IDS: u32 = 0x70000000
+const FOLK_IDS: u32 = 0x60000000
+
+/// Words, both ways. SAY: text, and to players the id of who says it before that. NAME: ids that one would like to know, and back an id and its name.
+pub const SAY: u16 = 1
+pub const NAME: u16 = 2
+pub const LETTERS: u64 = 120
+/// Everybody has a purse of ticks. A word costs 20 of them and asking for names 4, and nobody saves up more than 80: without
+/// this a few who never stop would fill everybody's line, and whose line is full has to leave.
+const PURSE: u32 = 80
+
+pub struct Person {
+    pub uid: u32
+    pub name: str
+    pub at: Walker
+    /// Stones they helped to raise.
+    pub raised: u32 = 0
+    /// 1 and more: pulls stone 0 and more.
+    pub pulls: u64 = 0
+    waves: u32 = 0
+    purse: u32 = PURSE
+    /// Their last input, and for how many ticks no new one has come.
+    last: u64 = 0
+    late: u32 = 0
+    /// Whoever walks by themselves has a mind here: company for somebody who plays alone.
+    folk: Vec<Mind> = []
+}
+pub struct Hill {
+    pub people: Vec<Person> = []
+    pub work: [u32; 7] = [0, 0, 0, 0, 0, 0, 0]
+    pub feast: u32 = 0
+    pub tick: u32 = 0
+    /// Something happened in this tick that must not be forgotten.
+    pub news: bool = false
+    /// Who has just been let in: `realm` calls `enter` right after `admit`.
+    pub coming: str = ""
+}
+
+/// `saved` is what `record` gave when they left, or nothing.
+pub fn Hill.enter(mut h: Hill, uid: u32, name: str, saved: [u8]) {
+    let a = chance(uid) * std.f32.TAU
+    let p = Person { uid, name: name.clone(), at: Walker { x: a.sin() * 2.5, z: 17.0 + a.cos() * 2.5 } }
+    if saved.len() == 12 {
+        p.at = Walker { x: std.f32.from_bits(std.bytes.load_u32_le(saved, 0)), z: std.f32.from_bits(std.bytes.load_u32_le(saved, 4)) }
+        p.raised = std.bytes.load_u32_le(saved, 8)
+    }
+    h.people.push(p)
+}
+pub fn Person.record(p: Person) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(p.at.x.to_bits())
+    b.push_u32_le(p.at.z.to_bits())
+    b.push_u32_le(p.raised)
+    b.view_of().to_vec()
+}
+pub fn Hill.leave(mut h: Hill, mut s: net.Server, uid: u32) {
+    h.people.retain { p => p.uid != uid }
+    s.remove(uid)
+}
+fn Hill.find(h: Hill, uid: u32) -> Option<u64> { h.people.find_index({ p => p.uid == uid }) }
+
+/// A word from a player. Believe nothing: it may come from a program that somebody wrote to annoy others.
+pub fn Hill.hear(mut h: Hill, mut s: net.Server, uid: u32, m: net.Mail) {
+    let me = h.find(uid) ?? return
+    let price: u32 = if m.call == SAY { 20 } else { 4 }
+    if h.people[me].purse < price { return }
+    h.people[me].purse -= price
+    if m.call == SAY && m.data.len() <= LETTERS {
+        let text = std.text.from_utf8_slice(m.data) ?? ""
+        if text.trim().is_empty() || m.data.any({ b => b < 32 }) { return }
+        // To those near, never to everybody: a thousand who talk to a thousand are a million words.
+        for p in h.people { if p.at.far(h.people[me].at) < VOICE { s.tell(p.uid, SAY, labelled(uid, text), true) } }
+    }
+    if m.call == NAME && m.data.len() <= 64 { for i in 0..m.data.len() / 4 {
+        let who = std.bytes.load_u32_le(m.data, i * 4)
+        if h.find(who) is .Some(k) { s.tell(uid, NAME, labelled(who, h.people[k].name), true) }
+    } }
+}
+/// An id and a text, as they travel.
+fn labelled(uid: u32, text: str) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(uid)
+    b.push_str(text)
+    b.view_of().to_vec()
+}
+
+/// One tick: everybody does what they wish, then the stones move.
+pub fn Hill.step(mut h: Hill, mut s: net.Server) {
+    h.tick += 1
+    h.news = false
+    for p in mut h.people {
+        p.purse = std.num.min(p.purse + 1, PURSE)
+        p.waves -= std.num.min(p.waves, 1)
+        let got = s.input(p.uid)
+        let (at, pulls) = (p.at, p.pulls > 0)
+        for m in mut p.folk { got = .Some(m.think(at, h.work, pulls, h.tick)) }
+        p.late = if got is .None { p.late + 1 } else { 0 }
+        // Nothing has come from them in time: they go on as before for half a second, but press nothing.
+        let q = got ?? (if p.late < RATE / 2 { p.last & 255 } else { 0 })
+        p.last = q
+        net.Mover.step(mut p.at, q)
+        if q & 255 != 0 { p.pulls = 0 }
+        if q & HOLD != 0 { p.pulls = nearest(p.at, h.work) }
+        if q & WAVE != 0 { p.waves = WAVES }
+    }
+    let hands: [u32; 7] = [0, 0, 0, 0, 0, 0, 0]
+    for p in h.people { if p.pulls > 0 { hands[p.pulls - 1] += 1 } }
+    for i in 0..STONES {
+        if h.work[i] == WORK { continue }
+        // Nobody holds it: it sinks back slowly.
+        h.work[i] = if hands[i] > 0 { std.num.min(h.work[i] + strength(hands[i]), WORK) } else { h.work[i] - std.num.min(h.work[i], 2) }
+        if h.work[i] < WORK { continue }
+        h.news = true
+        for p in mut h.people { if p.pulls == i + 1 {
+            p.raised += 1
+            p.pulls = 0
+        } }
+    }
+    h.feast = if h.work.all({ w => w == WORK }) { h.feast + 1 } else { 0 }
+    if h.feast > FEAST {
+        h.work = [0, 0, 0, 0, 0, 0, 0]
+        h.news = true
+    }
+    for p in h.people {
+        let does = if p.waves > 0 { WAVING } else { p.pulls.to_i32() }
+        s.put(p.uid, PERSON, p.uid, p.at.x, p.at.z, [net.quant(p.at.x, 0.01), net.quant(p.at.z, 0.01), does, std.num.min(p.raised, 65535).to_i32()])
+        if p.folk.is_empty() { s.look(p.uid, p.at.x, p.at.z) }
+    }
+    for i in 0..STONES {
+        let at = foot(i)
+        s.put(STONE_IDS + i.to_u32(), STONE, 0, at.x, at.z, [net.quant(at.x, 0.01), net.quant(at.z, 0.01), std.num.min(hands[i], 4095).to_i32(), h.work[i].to_i32()])
+    }
+}
+/// The stone, from 1 on, whose rope is in reach and that still lies; 0: none.
+pub fn nearest(at: Walker, work: [u32; 7]) -> u64 {
+    for i in 0..STONES { if work[i] < WORK && at.far(rope(i)) < REACH { return i + 1 } }
+    0
+}
+
+/// Somebody who plays by themselves: the company of a single player, and the crowd that tries out a server. `who` counts from 0.
+/// Four are a team, and two teams share a rope; whom no rope has room for goes to the fire.
+@derive(Copy) pub struct Mind {
+    who: u32
+    /// Had hold of a rope a tick ago, and for how many ticks they stay to be glad that the stone stands.
+    held: bool = false
+    glad: u32 = 0
+}
+/// Their next input. `pulls`: they have hold of a rope.
+pub fn Mind.think(mut m: Mind, at: Walker, work: [u32; 7], pulls: bool, tick: u32) -> u64 {
+    if m.held && !pulls { m.glad = 50 }
+    m.held = pulls
+    if m.glad > 0 {
+        m.glad -= 1
+        return 0
+    }
+    let (n, lying) = ((m.who % 100).to_u64(), [i for i in 0..STONES if work[i] < WORK])
+    let team = n / 4
+    if team < lying.len() * 2 {
+        let to = seat(lying[team % lying.len()], n % 4 + (if team < lying.len() { 0 } else { 4 }))
+        if at.far(to) > 0.2 {
+            m.held = false
+            return heading(at, to)
+        }
+        return if pulls { 0 } else { HOLD }
+    }
+    let to = by_fire(n)
+    if at.far(to) > 0.2 { heading(at, to) } else if (tick + m.who % 400 * 37) % 400 == 0 { WAVE } else { 0 }
+}
+/// Place `k` of 8 along the rope of stone `s`, left and right of it in turn, the first nearest to the stone.
+fn seat(s: u64, k: u64) -> Walker {
+    let (o, side) = (around(s, ROPES + 1.5 - 0.46 * k.to_f32()), if k % 2 == 0 { 0.40f32 } else { -0.40 })
+    Walker { x: o.x + o.z / o.far(Walker {}) * side, z: o.z - o.x / o.far(Walker {}) * side }
+}
+/// Place `n` of 100 around the fire: 41 in the gaps between the ropes, the rest outside the ring. The first eight pull the last stone when
+/// others feast already, so the gaps beside that rope are theirs.
+fn by_fire(n: u64) -> Walker {
+    let (a, b) = (chance(n.to_u32()), chance(n.to_u32() + 7777))
+    if n > 40 { return beside(Walker {}, a * std.f32.TAU, 11.5 + 3.5 * b) }
+    // In each gap one stands in front, then two, then three.
+    let (turn, k) = if n < 8 { (6 + n % 3, n / 3) } else if n < 20 { (2 + n % 4, n / 4 - 2) } else if n < 26 { (4 + n % 2, n / 2 - 7) } else if n < 32 { (2 + n % 2, n / 2 - 10) } else { (6 + (n - 32) % 3, 3 + (n - 32) / 3) }
+    let row: u64 = if k == 0 { 0 } else if k < 3 { 1 } else { 2 }
+    let across = ((k - row * (row + 1) / 2).to_f32() - row.to_f32() * 0.5) * 1.25 + 0.2 * (a - 0.5)
+    let o = gap(turn.to_f32(), 2.35 + 1.3 * row.to_f32() + 0.25 * b)
+    Walker { x: o.x - o.z / o.far(Walker {}) * across, z: o.z + o.x / o.far(Walker {}) * across }
+}
+fn beside(w: Walker, turn: f32, far: f32) -> Walker { Walker { x: w.x + turn.sin() * far, z: w.z + turn.cos() * far } }
+/// The same number from 0 to 1 for the same person, always.
+pub fn chance(n: u32) -> f32 { (std.hash.mix64(n.to_u64()) >> 44).to_f32() / 1048576.0 }
+fn heading(at: Walker, to: Walker) -> u64 {
+    let d = at.far(to).max(0.001)
+    input((to.x - at.x) / d, (to.z - at.z) / d)
+}

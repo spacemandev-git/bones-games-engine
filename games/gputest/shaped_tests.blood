@@ -1,0 +1,143 @@
+namespace gputest
+
+/// A wall 1 m behind the origin, seen by lights given in turn; answers the green of its middle.
+fn wall_lit(mut f: gfx.Frame, mut b: gfx.Batch, wall: u32, lights: [gfx.Light]) -> Vec<i32> needs { rhi.Host } {
+    b.clear()
+    b.push(wall, math.Mat4.from_translation(math.Vec3.new(0.0, 0.0, -1.0)))
+    let seen: Vec<i32> = []
+    for l in lights { seen.push(middle(shoot(mut f, mut b, dim(), [l])).g) }
+    seen
+}
+test "a flat light shines where it faces, and a group only on its own" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let b = gfx.Batch.new(f)
+        let walls = [b.add_mesh(geo.box(math.Vec3.new(6.0, 6.0, 0.1)), geo.Material { rough: 0.9, groups: g }) for g in [1u32, 2, 3]]
+        for form in [gfx.Form.Rect, .Disc] {
+            let to = gfx.Light { pos: math.Vec3.new(0.0, 0.0, 1.0), range: 12.0, color: math.Vec3.splat(3.0), form, size: math.Vec2.new(0.8, 0.6), dir: math.Vec3.NEG_Z, shadow: false }
+            let away = gfx.Light { dir: math.Vec3.Z, ..to }
+            let a = wall_lit(mut f, mut b, walls[0], [to, away, gfx.Light { two_sided: true, ..away }])
+            assert a[0] > a[1] + 60
+            assert (a[2] - a[0]).abs() < 4
+        }
+        // A tube, a lamp and a rectangle of group 2: the first wall has group 1, the others have it.
+        for form in [gfx.Form.Lamp, .Rect, .Tube] {
+            let l = gfx.Light { pos: math.Vec3.new(0.0, 0.0, 1.0), range: 12.0, color: math.Vec3.splat(3.0), form, size: math.Vec2.new(0.8, 0.1), dir: if form == .Tube { math.Vec3.X } else { math.Vec3.NEG_Z }, shadow: false, groups: 2 }
+            let seen = [wall_lit(mut f, mut b, w, [l])[0] for w in walls]
+            assert seen[1] > seen[0] + 60
+            assert seen[1] == seen[2]
+        }
+    }
+}
+test "a wide light gives a soft shadow and a small one a hard one" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let b = gfx.Batch.new(f)
+        let wall = b.add_mesh(geo.box(math.Vec3.new(8.0, 8.0, 0.1)), geo.Material { rough: 0.9 })
+        let block = b.add_mesh(geo.box(math.Vec3.splat(0.6)), geo.Material { albedo: math.Vec3.ZERO })
+        b.push(wall, math.Mat4.from_translation(math.Vec3.new(0.0, 0.0, -1.0)))
+        b.push(block, math.Mat4.from_translation(math.Vec3.new(-0.9, 0.0, 0.4)))
+        let half: Vec<u32> = []
+        let dark: Vec<i32> = []
+        for wide in [0.05f32, 1.4] {
+            // Straight on from the left, so that the shadow lies beside the block.
+            let l = gfx.Light { pos: math.Vec3.new(-2.6, 0.0, 2.6), range: 16.0, color: math.Vec3.splat(12.0), form: .Rect, size: math.Vec2.new(wide, wide), dir: math.Vec3.new(0.6, 0.0, -0.8) }
+            let px = shoot(mut f, mut b, dim(), [l])
+            l.shadow = false
+            let open = shoot(mut f, mut b, dim(), [l])
+            let n: u32 = 0
+            let least: i32 = 100
+            for x in 0..SIDE {
+                let share = pixel(px, x, SIDE / 2).g * 100 / std.num.max(pixel(open, x, SIDE / 2).g, 1)
+                if share > 40 && share < 85 { n += 1 }
+                least = std.num.min(least, share)
+            }
+            half.push(n)
+            dark.push(least)
+        }
+        assert dark[0] < 45
+        assert half[1] > half[0] * 2 + 2
+    }
+}
+test "a spot throws its picture the right way round" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let b = gfx.Batch.new(f)
+        let wall = b.add_mesh(geo.box(math.Vec3.new(8.0, 8.0, 0.1)), geo.Material { rough: 0.9 })
+        b.push(wall, math.Mat4.from_translation(math.Vec3.new(0.0, 0.0, -1.0)))
+        // Red and green above, blue and black below.
+        let slide = f.add_picture(geo.Image { w: 2, h: 2, pixels: [255u8, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 0, 0, 0, 255] })
+        assert slide == 1
+        let px = shoot(mut f, mut b, dim(), [gfx.Light { pos: math.Vec3.new(0.0, 0.0, 3.0), range: 12.0, color: math.Vec3.splat(30.0), spot: true, dir: math.Vec3.NEG_Z, angle: 0.4, picture: slide, shadow: false }])
+        let (lo, hi) = (SIDE / 2 - 12, SIDE / 2 + 12)
+        let (a, c, d, e) = (pixel(px, lo, lo), pixel(px, hi, lo), pixel(px, lo, hi), pixel(px, hi, hi))
+        assert a.r > a.g + 60 && a.r > a.b + 60
+        assert c.g > c.r + 60 && c.g > c.b + 60
+        assert d.b > d.r + 60 && d.b > d.g + 60
+        assert e.r < 60 && e.g < 60 && e.b < 60
+        // Names are taken once.
+        assert f.picture("leaves") == 2 && f.picture("leaves") == 2 && f.picture("nothing") == 0
+        assert f.profile("street") == 1 && f.profile("street") == 1 && f.profile("none") == 0
+    }
+}
+test "an inner cone and a profile shape the beam" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let b = gfx.Batch.new(f)
+        let wall = b.add_mesh(geo.box(math.Vec3.new(8.0, 8.0, 0.1)), geo.Material { rough: 0.9 })
+        b.push(wall, math.Mat4.from_translation(math.Vec3.new(0.0, 0.0, -1.0)))
+        let base = gfx.Light { pos: math.Vec3.new(0.0, 0.0, 1.0), range: 12.0, color: math.Vec3.splat(4.0), dir: math.Vec3.NEG_Z, shadow: false }
+        let beam = gfx.Light { spot: true, angle: 0.6, ..base }
+        let side = SIDE / 2 + 24
+        let soft = shoot(mut f, mut b, dim(), [beam])
+        let crisp = shoot(mut f, mut b, dim(), [gfx.Light { inner: 0.58, ..beam }])
+        assert (middle(soft).g - middle(crisp).g).abs() < 4
+        assert pixel(crisp, side, SIDE / 2).g > pixel(soft, side, SIDE / 2).g + 25
+        let bulb = shoot(mut f, mut b, dim(), [base])
+        let down = shoot(mut f, mut b, dim(), [gfx.Light { profile: f.profile("downlight"), ..base }])
+        assert (middle(bulb).g - middle(down).g).abs() < 20
+        assert pixel(down, side + 6, SIDE / 2).g + 60 < pixel(bulb, side + 6, SIDE / 2).g
+    }
+}
+test "small things leave contact shadows, and a polished floor mirrors the picture" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let b = gfx.Batch.new(f)
+        let wall = b.add_mesh(geo.box(math.Vec3.new(6.0, 6.0, 0.1)), geo.Material { rough: 0.9 })
+        let block = b.add_mesh(geo.box(math.Vec3.splat(0.3)), geo.Material { rough: 0.9 })
+        b.push(wall, math.Mat4.from_translation(math.Vec3.new(0.0, 0.0, -1.0)))
+        b.push(block, math.Mat4.from_translation(math.Vec3.new(0.0, 0.0, -0.8)))
+        let l = gfx.Light { pos: math.Vec3.new(-2.5, 0.0, 0.6), range: 12.0, color: math.Vec3.splat(20.0), shadow: false }
+        // Just right of the block, away from the lamp; and the same with a sun from there.
+        let x = SIDE / 2 + 5
+        let bare = pixel(shoot(mut f, mut b, dim(), [l]), x, SIDE / 2).g
+        let held = pixel(shoot(mut f, mut b, dim(), [gfx.Light { contact: 0.5, ..l }]), x, SIDE / 2).g
+        assert held + 40 < bare
+        let day = gfx.Environment { sun_dir: math.Vec3.new(-0.85, 0.0, 0.5), sun_color: math.Vec3.splat(2.0), shadow_distance: 0.0, ..dim() }
+        let noon = pixel(shoot(mut f, mut b, day, []), x, SIDE / 2).g
+        let firm = pixel(shoot(mut f, mut b, gfx.Environment { contact: 0.5, ..day }, []), x, SIDE / 2).g
+        assert firm + 25 < noon
+        // A floor and a red block standing on it.
+        let floor = b.add_mesh(geo.box(math.Vec3.new(8.0, 0.1, 12.0)), geo.Material { rough: 0.08, albedo: math.Vec3.splat(0.05), metal: 1.0 })
+        let red = b.add_mesh(geo.box(math.Vec3.new(2.0, 2.0, 0.4)), glowing(math.Vec3.new(1.0, 0.0, 0.0)))
+        b.clear()
+        b.push(floor, math.Mat4.from_translation(math.Vec3.new(0.0, -1.0, 0.0)))
+        b.push(red, math.Mat4.from_translation(math.Vec3.new(0.0, 0.1, -2.0)))
+        let bright = geo.Material { rough: 0.08, albedo: math.Vec3.splat(0.9), metal: 1.0 }
+        let steel = b.add_mesh(geo.box(math.Vec3.new(8.0, 0.1, 12.0)), bright)
+        b.push(steel, math.Mat4.from_translation(math.Vec3.new(0.0, -0.98, 0.0)))
+        let y = SIDE / 2 + 28
+        let dull = pixel(shoot(mut f, mut b, dim(), []), SIDE / 2, y)
+        let shiny = pixel(shoot(mut f, mut b, gfx.Environment { mirror: 1.0, ..dim() }, []), SIDE / 2, y)
+        assert shiny.r > dull.r + 80 && shiny.g < dull.g + 20
+        // With `taa` the last picture lies in another texture.
+        f.post.taa = true
+        let calm = pixel(shoot(mut f, mut b, gfx.Environment { mirror: 1.0, ..dim() }, []), SIDE / 2, y)
+        assert calm.r > dull.r + 80 && calm.g < dull.g + 20
+    }
+}

@@ -63,8 +63,7 @@ The first two rows gain more than the work itself does, which is about two to tw
 to three ticks in one frame to catch up, and so falls behind further. With threads it no longer does. A few fps up or down at 60 are chance.
 
 How much, depends on the machine. On a 24-core Linux PC the walkers do the same (18 to 60 fps, 55.4 to 9.9 ms), but the heap of 6,000 goes only
-from 10 to 14 fps (103.8 to 70.5 ms): four threads are 1.5 times as fast there, too little to catch up while the bodies fall. The heap comes to
-rest, and the game back to 60 fps, after 8.8 s instead of 11.9.
+from 10 to 14 fps (103.8 to 70.5 ms): four threads are 1.5 times as fast there, too little to catch up while the bodies fall.
 
 ## Jobs too small to share
 Waking a helper costs some microseconds. A place in the code whose work took under 0.03 ms the last time is begun alone, and
