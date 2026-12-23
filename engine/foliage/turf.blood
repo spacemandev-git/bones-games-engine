@@ -1,0 +1,144 @@
+namespace foliage
+
+/// The ground as shaders see it, at group 1: heights, normals, what grows where, and one colour for near and far, so
+/// grass can melt into it. Append after `gfx.PRELUDE` and `WIND`.
+pub const TURF: str = """
+struct FTurf { origin: vec2f, size: f32, cell: f32, n: vec4f, grass: vec4f, dry: vec4f, dirt: vec4f, litter: vec4f, moss: vec4f, canopy: vec4f };
+@group(1) @binding(0) var<uniform> turf: FTurf;
+@group(1) @binding(1) var turf_heights: texture_2d<f32>;
+@group(1) @binding(2) var turf_masks: texture_2d<f32>;
+@group(1) @binding(3) var turf_sampler: sampler;
+fn turf_h(i: vec2i) -> f32 { return textureLoad(turf_heights, clamp(i, vec2i(0), vec2i(i32(turf.n.x) - 1)), 0).x; }
+fn turf_height(xz: vec2f) -> f32 { let u = clamp((xz - turf.origin) / turf.cell, vec2f(0), vec2f(turf.n.x - 1.0)); let i = vec2i(floor(u)); let f = u - floor(u); return mix(mix(turf_h(i), turf_h(i + vec2i(1, 0)), f.x), mix(turf_h(i + vec2i(0, 1)), turf_h(i + vec2i(1, 1)), f.x), f.y); }
+fn turf_normal(xz: vec2f) -> vec3f { let e = turf.cell; return normalize(vec3f(turf_height(xz - vec2f(e, 0)) - turf_height(xz + vec2f(e, 0)), 2.0 * e, turf_height(xz - vec2f(0, e)) - turf_height(xz + vec2f(0, e)))); }
+// Grass, crown cover, bare earth, flowers: each 0..1.
+fn turf_mask(xz: vec2f) -> vec4f { return textureSampleLevel(turf_masks, turf_sampler, (xz - turf.origin) / turf.size, 0.0); }
+fn turf_dry(xz: vec2f) -> f32 { return smoothstep(0.35, 0.8, fw_noise(xz * 0.045) * 0.6 + fw_noise(xz * 0.17 + 9.0) * 0.4); }
+fn turf_meadow(xz: vec2f) -> vec3f { return mix(turf.grass.rgb, turf.dry.rgb, turf_dry(xz)); }
+// px: metres one pixel covers here; finer detail than that fades out.
+fn turf_albedo(xz: vec2f, m: vec4f, px: f32) -> vec3f {
+  let near = saturate(0.016 / max(px, 1e-4) - 0.12); let mid = saturate(0.10 / max(px, 1e-4)); let a = mix(0.5, fw_noise(xz * 2.3), mid); let b = mix(0.5, fw_noise(xz * 11.0 + 5.0), mid * saturate(0.05 / max(px, 1e-4))); var c = 0.5; var speck = 0.5; let d = mix(0.5, fw_noise(xz * 0.31), 1.0);
+  if (near > 0.03) { c = mix(0.5, fw_noise(xz * 47.0), near); speck = mix(0.5, fw_hash(floor(xz * 26.0 + 3.0 * vec2f(fw_noise(xz * 9.0), fw_noise(xz * 9.0 + 40.0)))), near); }
+  let litter = turf.litter.rgb * mix(vec3f(0.55, 0.50, 0.45), vec3f(1.45, 1.30, 1.05), speck * 0.6 + b * 0.4) * (0.6 + 0.8 * c); let moss = turf.moss.rgb * (0.55 + 0.6 * b + 0.45 * c);
+  let floor_ = mix(litter, moss, smoothstep(0.50, 0.66, d * 0.6 + a * 0.4)); let dirt = turf.dirt.rgb * (0.55 + 0.45 * a + 0.35 * b + 0.25 * c);
+  var g = turf_meadow(xz) * (0.72 + 0.36 * b + 0.2 * c); g = mix(floor_, g, smoothstep(0.1, 0.6, m.r + (b - 0.5) * 0.3)); g = mix(g, turf.canopy.rgb, m.g * saturate((px - 0.15) * 3.0)); return mix(g, dirt, smoothstep(0.35, 0.65, m.b + (a - 0.5) * 0.35 + (b - 0.5) * 0.25));
+}
+"""
+const GROUND: str = """
+struct O { @builtin(position) p: vec4f, @location(0) w: vec3f };
+@vertex fn vs(@builtin(vertex_index) v: u32, @location(0) tile: u32) -> O {
+  let g = vec2f(f32(v % 65u + (tile & 0xffffu) * 64u), f32(v / 65u + (tile >> 16u) * 64u)); let i = min(g, vec2f(turf.n.x - 1.0)); var xz = turf.origin + i * turf.cell; let y = turf_h(vec2i(i));
+  // The outermost ring reaches to the horizon.
+  xz += select(vec2f(0), vec2f(-30000), i == vec2f(0)) + select(vec2f(0), vec2f(30000), i == vec2f(turf.n.x - 1.0)); let w = vec3f(xz.x, y, xz.y); return O(bones.vp * vec4f(w, 1), w);
+}
+fn rough_at(q: vec2f) -> f32 { return 0.35 * fw_noise(q * 7.0 + 2.0 * fw_noise(q * 3.0)) + 0.4 * fw_noise(q * 19.0) + 0.25 * fw_noise(q * 41.0); }
+@fragment fn fs(i: O) -> @location(0) vec4f {
+  let d = distance(i.w, bones.eye.xyz); let px = d * 2.0 / (bones.proj[1][1] * bones.screen.y); let m = turf_mask(i.w.xz); let c = turf_albedo(i.w.xz, m, px); let q = i.w.xz;
+  let fine = saturate(0.06 / px - 1.0); var bump = vec2f(0); if (fine > 0.0) { let e = 0.03 + px; let at = rough_at(q); bump = 2.0 * fine * (vec2f(rough_at(q + vec2f(e, 0)), rough_at(q + vec2f(0, e))) - at); }
+  let n = normalize(turf_normal(q) - vec3f(bump.x, 0, bump.y) * 0.5); let far = smoothstep(0.75, 1.0, d / bones.cascade_far.w); var s = bones_surface(c * mix(1.0, mix(1.0, 0.5, m.g), far) * mix(1.0, 0.42, m.r * (1.0 - m.b) * saturate(1.0 - px * 12.0)), n, 1.0, 0.0);
+  s.ao = mix(1.0, 0.45, m.g) * mix(1.0, 0.7, m.r * saturate(1.0 - px * 12.0)); s.ior = 1.25; return vec4f(bones_fog(bones_light(s, i.w, i.p.xy), i.w), 1);
+}
+"""
+
+pub struct TurfDesc {
+    /// Linear colours: fresh and dry grass seen from afar, bare earth, fallen leaves, moss.
+    pub grass: math.Vec3 = math.Vec3 { x: 0.085, y: 0.135, z: 0.028 }
+    pub dry: math.Vec3 = math.Vec3 { x: 0.175, y: 0.170, z: 0.050 }
+    pub dirt: math.Vec3 = math.Vec3 { x: 0.150, y: 0.105, z: 0.065 }
+    pub litter: math.Vec3 = math.Vec3 { x: 0.105, y: 0.062, z: 0.032 }
+    pub moss: math.Vec3 = math.Vec3 { x: 0.045, y: 0.075, z: 0.014 }
+    /// Woods too far away to draw as trees.
+    pub canopy: math.Vec3 = math.Vec3 { x: 0.045, y: 0.075, z: 0.022 }
+}
+/// Ground data on the GPU: heights, masks and colours. `Grass` grows from it; `draw` shows plain ground beneath.
+pub struct Turf {
+    pub layout: rhi.Layout
+    /// Bind at group 1 of any pipeline that includes `TURF`.
+    pub group: rhi.Group
+    pub desc: TurfDesc
+    n: u32
+    cell: f32
+    x0: f32
+    z0: f32
+    ib: rhi.Buffer
+    tiles: rhi.Buffer
+    pipe: rhi.Pipeline
+    visible: u32 = 0
+    bounds: Vec<(f32, f32)>
+}
+
+/// `mask(x, z)` answers (grass, crown cover, bare earth, flowers), each 0..1.
+pub fn Turf.new(f: gfx.Frame, land: geo.Heights, d: TurfDesc, mask: |f32, f32| -> (f32, f32, f32, f32) from {}) -> Turf needs { rhi.Host } {
+    let use_ = rhi.TEX_BIND | rhi.TEX_COPY_DST
+    let heights = rhi.texture(rhi.TextureDesc { w: land.n, h: land.n, format: rhi.Format.R32F, usage: use_ })
+    rhi.write_texture_f32(heights, rhi.Region { w: land.n, h: land.n }, land.n * 4, land.h)
+    let k: u64 = 1024
+    let size = (land.n - 1).to_f32() * land.cell
+    let px: Vec<u8> = Vec.filled(k * k * 4, 0u8)
+    for j in 0..k { for i in 0..k {
+        let m = mask(land.origin_x + (i.to_f32() + 0.5) / k.to_f32() * size, land.origin_z + (j.to_f32() + 0.5) / k.to_f32() * size)
+        let o = (j * k + i) * 4
+        px[o] = unorm8(m.0)
+        px[o + 1] = unorm8(m.1)
+        px[o + 2] = unorm8(m.2)
+        px[o + 3] = unorm8(m.3)
+    } }
+    let masks = rhi.texture(rhi.TextureDesc { w: 1024, h: 1024, format: rhi.Format.RGBA8, usage: use_ })
+    rhi.write_texture(masks, rhi.Region { w: 1024, h: 1024 }, 4096, px)
+    let all = rhi.VERTEX | rhi.FRAGMENT | rhi.COMPUTE
+    let layout = rhi.layout([rhi.Slot.uniform(0, all), rhi.Slot.texture_raw(1, all, .D2), rhi.Slot.texture(2, all, .D2), rhi.Slot.sampler(3, all)])
+    let u: Vec<f32> = [land.origin_x, land.origin_z, size, land.cell, land.n.to_f32(), 0.0, 0.0, 0.0]
+    for c in [d.grass, d.dry, d.dirt, d.litter, d.moss, d.canopy] { for v in [c.x, c.y, c.z, 0.0f32] { u.push(v) } }
+    let ix: Vec<u32> = []
+    for j in 0..64u32 { for i in 0..64u32 {
+        let a = j * 65 + i
+        for v in [a, a + 65, a + 1, a + 1, a + 65, a + 66] { ix.push(v) }
+    } }
+    let s = rhi.shader("${gfx.PRELUDE}${WIND}${TURF}${GROUND}")
+    let side = (land.n + 62) / 64
+    let bounds: Vec<(f32, f32)> = []
+    for tj in 0..side { for ti in 0..side {
+        let lo: f32 = 1000000.0
+        let hi: f32 = -1000000.0
+        for j in tj * 64..=std.num.min(tj * 64 + 64, land.n - 1) { for i in ti * 64..=std.num.min(ti * 64 + 64, land.n - 1) {
+            let h = land.h[(j * land.n + i).to_u64()]
+            lo = std.f32.min(lo, h)
+            hi = std.f32.max(hi, h)
+        } }
+        bounds.push((lo, hi))
+    } }
+    Turf {
+        layout, desc: d.clone(), n: land.n, cell: land.cell, x0: land.origin_x, z0: land.origin_z, bounds
+        group: rhi.group(layout, [rhi.Bind.buffer(0, rhi.buffer_f32(u, rhi.BUF_UNIFORM)), rhi.Bind.texture(1, heights), rhi.Bind.texture(2, masks), rhi.Bind.sampler(3, rhi.sampler(rhi.SamplerDesc {}))])
+        ib: rhi.buffer_u32(ix, rhi.BUF_INDEX)
+        tiles: rhi.buffer((side * side).to_u64() * 4, rhi.BUF_VERTEX | rhi.BUF_COPY_DST)
+        pipe: rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [f.layout, layout], depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }], buffers: slot_layout() })
+    }
+}
+fn behind(p: [f32], c: math.Vec3, r: f32) -> bool {
+    for i in 0..5u64 { if p[i * 4] * c.x + p[i * 4 + 1] * c.y + p[i * 4 + 2] * c.z + p[i * 4 + 3] < -r { return true } }
+    false
+}
+/// Picks the visible ground tiles. Call after `Frame.begin`.
+pub fn Turf.upload(mut t: Turf, f: gfx.Frame) needs { rhi.Host } {
+    let planes = view_planes(f.view_proj)
+    let side = (t.n + 62) / 64
+    let w = t.cell * 64.0
+    let out: Vec<u32> = []
+    for j in 0..side { for i in 0..side {
+        let b = t.bounds[(j * side + i).to_u64()]
+        let edge = i == 0 || j == 0 || i + 1 == side || j + 1 == side
+        let c = math.Vec3.new(t.x0 + (i.to_f32() + 0.5) * w, (b.0 + b.1) * 0.5, t.z0 + (j.to_f32() + 0.5) * w)
+        if edge || !behind(planes, c, (w * w * 0.5 + (b.1 - b.0) * (b.1 - b.0) * 0.25).sqrt()) { out.push(i | j << 16) }
+    } }
+    t.visible = out.len().to_u32()
+    if out.len() > 0 { rhi.write_u32(t.tiles, 0, out) }
+}
+/// Inside `Frame.begin_opaque`. Leave it out when a terrain system draws the ground.
+pub fn Turf.draw(t: Turf, mut c: rhi.Cmd) {
+    c.pipeline(t.pipe)
+    c.group(1, t.group)
+    c.vertices(0, t.tiles, 0)
+    c.indices(t.ib)
+    c.draw_indexed(64 * 64 * 6, t.visible, 0, 0, 0)
+}

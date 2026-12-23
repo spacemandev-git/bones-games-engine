@@ -1,0 +1,432 @@
+/// Draws every plant of a `Scatter`: culled and given a level of detail on the GPU, impostors baked at start.
+namespace foliage
+
+const VIEWS: u32 = 5
+const FAR_SIZE: u32 = 1024
+const FAR_MIPS: u32 = 5
+const PICTURE_MIPS: u32 = 9
+
+@derive(Copy) pub struct ForestDesc {
+    /// Scales every distance at which detail drops, 0.3 (fast) .. 2 (fine).
+    pub detail: f32 = 1.0
+    /// Plants to leave room for beyond those first placed.
+    pub spare: u32 = 8192
+}
+pub struct Forest {
+    pub plants: Vec<Plant> = []
+    desc: ForestDesc
+    kinds: u32
+    counts: Vec<u32> = []
+    // Shared geometry of all species and levels.
+    vb: rhi.Buffer
+    ib: rhi.Buffer
+    /// Per species and level: index count, first index, base vertex.
+    ranges: Vec<(u32, u32, u32)>
+    kind_buf: rhi.Buffer
+    pictures: rhi.Texture
+    far_color: rhi.Texture
+    far_normal: rhi.Texture
+    // Per scatter.
+    plant_buf: rhi.Buffer = rhi.Buffer {}
+    chunk_buf: rhi.Buffer = rhi.Buffer {}
+    list: rhi.Buffer = rhi.Buffer {}
+    bucket_buf: rhi.Buffer = rhi.Buffer {}
+    slots: rhi.Buffer = rhi.Buffer {}
+    args: rhi.Buffer = rhi.Buffer {}
+    args_zero: rhi.Buffer = rhi.Buffer {}
+    groups: rhi.Buffer
+    groups_zero: rhi.Buffer
+    params: rhi.Buffer
+    bases: Vec<u32> = []
+    chunks: u32 = 0
+    used: u32 = 0
+    room: u32 = 0
+    /// Where each plant of the scatter went in `plant_buf`.
+    where_is: Vec<u32> = []
+    repeat: rhi.Sampler
+    clamp: rhi.Sampler
+    layout: rhi.Layout
+    find_layout: rhi.Layout
+    cull_layout: rhi.Layout
+    group: rhi.Group = rhi.Group {}
+    find_group: rhi.Group = rhi.Group {}
+    cull_group: rhi.Group = rhi.Group {}
+    find: rhi.Pipeline
+    cull: rhi.Pipeline
+    near_draw: rhi.Pipeline
+    far_draw: rhi.Pipeline
+    near_cast: rhi.Pipeline
+    far_cast: rhi.Pipeline
+}
+
+fn vertex_layout(with_slot: bool) -> Vec<rhi.VertexBuffer> {
+    let v: Vec<rhi.VertexBuffer> = [rhi.VertexBuffer { stride: 32, attrs: [rhi.Attr { format: rhi.VF_F32X3, offset: 0, location: 0 }, rhi.Attr { format: rhi.VF_SNORM8X4, offset: 12, location: 1 }, rhi.Attr { format: rhi.VF_F32X2, offset: 16, location: 2 }, rhi.Attr { format: rhi.VF_UNORM8X4, offset: 24, location: 3 }, rhi.Attr { format: rhi.VF_UNORM8X4, offset: 28, location: 4 }] }]
+    if with_slot { v.push(rhi.VertexBuffer { stride: 4, instance: true, attrs: [rhi.Attr { format: rhi.VF_U32, offset: 0, location: 5 }] }) }
+    v
+}
+fn slot_layout() -> Vec<rhi.VertexBuffer> { [rhi.VertexBuffer { stride: 4, instance: true, attrs: [rhi.Attr { format: rhi.VF_U32, offset: 0, location: 0 }] }] }
+fn byte4(a: f32, b: f32, c: f32, d: f32) -> u32 { unorm8(a).to_u32() | unorm8(b).to_u32() << 8 | unorm8(c).to_u32() << 16 | unorm8(d).to_u32() << 24 }
+fn snorm(x: f32) -> u32 { ((x.clamp(-1.0, 1.0) * 127.0).round().to_i32() + 256).to_u32() & 255 }
+
+/// Lays the meshes of all plants and levels into one vertex and one index list.
+fn pack_meshes(plants: [Plant]) -> (Vec<u32>, Vec<u32>, Vec<(u32, u32, u32)>) {
+    let v: Vec<u32> = []
+    let ix: Vec<u32> = []
+    let ranges: Vec<(u32, u32, u32)> = []
+    for p in plants { for l in p.lods {
+        let base = (v.len() / 8).to_u32()
+        let first = ix.len().to_u32()
+        for k in 0..l.parts.len() {
+            let m = l.parts[k]
+            let w = l.wind[k]
+            let own = (v.len() / 8).to_u32() - base
+            for i in 0..m.vertex_count() {
+                for j in 0..3u64 { v.push(m.pos[i * 3 + j].to_bits()) }
+                v.push(snorm(m.nrm[i * 3]) | snorm(m.nrm[i * 3 + 1]) << 8 | snorm(m.nrm[i * 3 + 2]) << 16)
+                v.push(m.uv[i * 2].to_bits())
+                v.push(m.uv[i * 2 + 1].to_bits())
+                v.push(byte4(w[i * 4], w[i * 4 + 1], w[i * 4 + 2], w[i * 4 + 3]))
+                v.push(byte4(m.color[i * 4], 0.0, m.material.to_f32() / 255.0, 0.0))
+            }
+            for i in m.idx { ix.push(i + own) }
+        }
+        ranges.push((ix.len().to_u32() - first, first, base))
+    } }
+    (v, ix, ranges)
+}
+
+/// Grows many recipes at once, on every core there is.
+pub fn grow_all(recipes: [Recipe]) -> Vec<Plant> needs { std.tasks.Tasks } {
+    let out: Vec<Plant> = [Plant { recipe: r } for r in recipes]
+    par.chunks(mut out, 1) { _i, mut c => c[0] = grow(c[0].recipe) }
+    out
+}
+/// Grows every recipe, uploads it and bakes its impostor. At most 32 recipes; a plant's species is its place here.
+pub fn Forest.new(f: gfx.Frame, recipes: [Recipe], d: ForestDesc) -> Forest needs { rhi.Host, std.tasks.Tasks } {
+    let plants = grow_all(recipes)
+    let n = plants.len().to_u32()
+    let (v, ix, ranges) = pack_meshes(plants)
+    for q in [0u32, 1, 2, 2, 1, 3] { ix.push(q) }
+    let kinds: Vec<f32> = []
+    for p in plants {
+        let r = p.recipe
+        let height = std.f32.max(p.high, 0.05)
+        let size = std.f32.max(height, p.radius)
+        let half = (p.high - p.low) * 0.5
+        // An impostor has 128 pixels: it takes over where a plant is about that big at 1080p.
+        let far = std.f32.max(size * 6.5, 14.0)
+        for k in [p.radius, half, p.low + half, r.stiff, r.leaf.color.x, r.leaf.color.y, r.leaf.color.z, r.leaf.through, far * 0.22, far * 0.5, far, if height < 3.0 { 40.0 + height * 60.0 } else { 100000.0 }, height, r.reach + r.fronds.length * 0.5, 0.0f32, if r.fronds.count > 0 { 0.0 } else { 1.0 }] { kinds.push(k) }
+    }
+    let vert = rhi.VERTEX | rhi.FRAGMENT
+    let layout = rhi.layout([rhi.Slot.read(0, vert), rhi.Slot.read(1, vert), rhi.Slot.texture(2, rhi.FRAGMENT, .D2Array), rhi.Slot.sampler(3, rhi.FRAGMENT), rhi.Slot.texture(4, rhi.FRAGMENT, .D2Array), rhi.Slot.texture(5, rhi.FRAGMENT, .D2Array), rhi.Slot.sampler(6, rhi.FRAGMENT)])
+    let c = rhi.COMPUTE
+    let find_layout = rhi.layout([rhi.Slot.uniform(0, c), rhi.Slot.read(1, c), rhi.Slot.storage(2, c), rhi.Slot.storage(3, c)])
+    let cull_layout = rhi.layout([rhi.Slot.uniform(0, c), rhi.Slot.read(1, c), rhi.Slot.storage(2, c), rhi.Slot.read(4, c), rhi.Slot.read(5, c), rhi.Slot.read(6, c), rhi.Slot.storage(7, c), rhi.Slot.storage(8, c)])
+    let draw = rhi.shader("${gfx.PRELUDE}${WIND}${PLANT}${PLANT_IN}${PLANT_DRAW}")
+    let cast = rhi.shader("${gfx.SHADOW_PRELUDE}${WIND}${PLANT}${PLANT_IN}${PLANT_CAST}")
+    let cull = rhi.shader("${gfx.PRELUDE}${WIND}${PLANT}${PLANT_CULL}")
+    let hdr = rhi.Target { format: gfx.HDR }
+    let use_ = rhi.TEX_BIND | rhi.TEX_COPY_DST | rhi.TEX_RENDER
+    let far = rhi.TextureDesc { w: FAR_SIZE, h: FAR_SIZE, layers: std.num.max(n, 2), mips: FAR_MIPS, format: rhi.Format.RGBA8, usage: use_ }
+    let o = Forest {
+        desc: d, kinds: n, ranges
+        vb: rhi.buffer_u32(v, rhi.BUF_VERTEX)
+        ib: rhi.buffer_u32(ix, rhi.BUF_INDEX)
+        kind_buf: rhi.buffer_f32(kinds, rhi.BUF_STORAGE | rhi.BUF_COPY_SRC)
+        pictures: rhi.texture(rhi.TextureDesc { w: PICTURE, h: PICTURE, layers: n * 4, mips: PICTURE_MIPS, format: rhi.Format.RGBA8, usage: use_ })
+        far_color: rhi.texture(far)
+        far_normal: rhi.texture(far)
+        groups: rhi.buffer(12, rhi.BUF_STORAGE | rhi.BUF_INDIRECT | rhi.BUF_COPY_DST)
+        groups_zero: rhi.buffer_u32([0, 1, 1], rhi.BUF_COPY_SRC)
+        params: rhi.buffer(96, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+        repeat: rhi.sampler(rhi.SamplerDesc { wrap: .Repeat, aniso: 4 })
+        clamp: rhi.sampler(rhi.SamplerDesc {})
+        layout, find_layout, cull_layout
+        find: rhi.compute(cull, "chunks_cs", [f.layout, find_layout])
+        cull: rhi.compute(cull, "plants_cs", [f.layout, cull_layout])
+        near_draw: rhi.pipeline(rhi.PipelineDesc { vs: draw, fs: draw, layouts: [f.layout, layout], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [hdr], buffers: vertex_layout(true) })
+        far_draw: rhi.pipeline(rhi.PipelineDesc { vs: draw, fs: draw, vs_entry: "far_vs", fs_entry: "far_fs", layouts: [f.layout, layout], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [hdr], buffers: slot_layout() })
+        near_cast: rhi.pipeline(rhi.PipelineDesc { vs: cast, fs: cast, layouts: [f.cast_layout, layout], cull: .None, depth_format: gfx.DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0, buffers: vertex_layout(true) })
+        far_cast: rhi.pipeline(rhi.PipelineDesc { vs: cast, fs: cast, vs_entry: "far_vs", fs_entry: "far_fs", layouts: [f.cast_layout, layout], cull: .None, depth_format: gfx.DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0, buffers: slot_layout() })
+    }
+    let halve = Halver.new()
+    for i in 0..plants.len() { for k in 0..4u64 {
+        let layer = (i * 4 + k).to_u32()
+        rhi.write_texture(o.pictures, rhi.Region { z: layer, w: PICTURE, h: PICTURE }, PICTURE * 4, plants[i].textures[k].pixels)
+        halve.chain(o.pictures, layer, PICTURE_MIPS)
+    } }
+    o.bake(halve)
+    o.plants = move plants
+    o
+}
+
+/// Makes mips with small render passes, and frees what it used when done.
+@derive(Copy) priv struct Halver { layout: rhi.Layout, pipe: rhi.Pipeline }
+fn Halver.new() -> Halver needs { rhi.Host } {
+    let layout = rhi.layout([rhi.Slot.texture(0, rhi.FRAGMENT, .D2)])
+    let s = rhi.shader(HALVE)
+    Halver { layout, pipe: rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [layout], targets: [rhi.Target { format: rhi.Format.RGBA8 }] }) }
+}
+fn Halver.step(h: Halver, from: rhi.View, to: rhi.View) needs { rhi.Host } {
+    let g = rhi.group(h.layout, [rhi.Bind.view(0, from)])
+    let c = rhi.Cmd.new()
+    c.render([rhi.Color { view: to, clear: .Some((0.0f32, 0.0f32, 0.0f32, 0.0f32)) }], .None, 0)
+    c.pipeline(h.pipe)
+    c.group(0, g)
+    c.draw(3, 1)
+    c.end()
+    let _ = c.submit()
+    rhi.destroy_group(g)
+}
+fn one_mip(t: rhi.Texture, layer: u32, mip: u32) -> rhi.View needs { rhi.Host } { rhi.view(t, rhi.ViewDesc { dim: .D2, mip, mips: 1, layer, layers: 1 }) }
+fn Halver.chain(h: Halver, t: rhi.Texture, layer: u32, mips: u32) needs { rhi.Host } {
+    let views = [one_mip(t, layer, m) for m in 0..mips]
+    for m in 1..views.len() { h.step(views[m - 1], views[m]) }
+    for v in views { rhi.destroy_view(v) }
+}
+
+/// Photographs every species from 64 directions of the upper hemisphere.
+fn Forest.bake(o: Forest, halve: Halver) needs { rhi.Host } {
+    let big = FAR_SIZE * 2
+    let use_ = rhi.TEX_BIND | rhi.TEX_RENDER
+    let color = rhi.texture(rhi.TextureDesc { w: big, h: big, format: rhi.Format.RGBA8, usage: use_ })
+    let normal = rhi.texture(rhi.TextureDesc { w: big, h: big, format: rhi.Format.RGBA8, usage: use_ })
+    let depth = rhi.texture(rhi.TextureDesc { w: big, h: big, format: gfx.DEPTH, usage: rhi.TEX_RENDER })
+    let layout = rhi.layout([rhi.Slot.uniform(0, rhi.VERTEX | rhi.FRAGMENT), rhi.Slot.uniform(1, rhi.FRAGMENT), rhi.Slot.texture(2, rhi.FRAGMENT, .D2Array), rhi.Slot.sampler(3, rhi.FRAGMENT)])
+    let s = rhi.shader("${PLANT}${PLANT_BAKE}")
+    let t = rhi.Target { format: rhi.Format.RGBA8 }
+    let pipe = rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, vs_entry: "bake_vs", fs_entry: "bake_fs", layouts: [layout], cull: .None, depth_format: gfx.DEPTH, targets: [t, t], buffers: vertex_layout(false) })
+    let kind = rhi.buffer(64, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+    let which = rhi.buffer(16, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+    let group = rhi.group(layout, [rhi.Bind.buffer(0, kind), rhi.Bind.buffer(1, which), rhi.Bind.view(2, rhi.view(o.pictures, rhi.ViewDesc { dim: .D2Array })), rhi.Bind.sampler(3, o.repeat)])
+    for k in 0..o.kinds {
+        rhi.write_u32(which, 0, [k, 0, 0, 0])
+        let c = rhi.Cmd.new()
+        c.copy_buffer(o.kind_buf, k.to_u64() * 64, kind, 0, 64)
+        let none = rhi.Color { view: color.view(), clear: .Some((0.0f32, 0.0f32, 0.0f32, 0.0f32)) }
+        c.render([none, rhi.Color { view: normal.view(), ..none }], .Some(rhi.Depth { view: depth.view(), clear: .Some(0.0f32) }), 0)
+        c.pipeline(pipe)
+        c.group(0, group)
+        c.vertices(0, o.vb, 0)
+        c.indices(o.ib)
+        let r = o.ranges[k.to_u64() * LODS]
+        c.draw_indexed(r.0, 64, r.1, r.2.to_i32(), 0)
+        c.end()
+        let _ = c.submit()
+        for (from, to) in [(color, o.far_color), (normal, o.far_normal)] {
+            let v = one_mip(to, k, 0)
+            halve.step(from.view(), v)
+            rhi.destroy_view(v)
+            halve.chain(to, k, FAR_MIPS)
+        }
+    }
+    for x in [color, normal, depth] { rhi.destroy_texture(x) }
+    for x in [kind, which] { rhi.destroy_buffer(x) }
+}
+
+fn pack_plant(s: Scatter, p: Plant.Spot) -> u32 {
+    let yaw = (std.f32.rem_euclid(p.yaw, 6.2831853) * 40.743665).to_u32() & 255
+    let scale = std.num.min((p.scale * 100.0 + 0.5).to_u32(), 255)
+    let cover = (s.cover_at(p.pos.x, p.pos.z) * 31.0 + 0.5).to_u32()
+    p.species | yaw << 5 | scale << 13 | cover << 21 | (mix(p.id) & 63) << 26
+}
+/// Spreads the low 16 bits to even places: neighbours on the map become neighbours in memory (Morton 1966).
+fn spread(x: u32) -> u32 {
+    let v = x & 0xffff
+    v = (v | v << 8) & 0x00ff00ff
+    v = (v | v << 4) & 0x0f0f0f0f
+    v = (v | v << 2) & 0x33333333
+    (v | v << 1) & 0x55555555
+}
+struct Loaded { words: Vec<u32>, chunks: Vec<u32> = [], where_is: Vec<u32>, counts: Vec<u32> }
+fn arrange(s: Scatter, plants: [Plant], kinds: u32) -> Loaded {
+    let n = s.plants.len()
+    let keys: Vec<u64> = Vec.filled(n, 0u64)
+    for i in 0..n {
+        let p = s.plants[i].pos
+        let (x, z) = (std.f32.max((p.x - s.x0) * 0.25, 0.0).to_u32(), std.f32.max((p.z - s.z0) * 0.25, 0.0).to_u32())
+        keys[i] = (spread(x) | spread(z) << 1).to_u64() << 32 | i
+    }
+    keys.sort()
+    let l = Loaded { words: Vec.filled(n * 4, 0u32), where_is: Vec.filled(n, 0u32), counts: Vec.filled(kinds.to_u64(), 0u32) }
+    for i in 0..n {
+        let k = keys[i] & 0xffffffff
+        let p = s.plants[k]
+        l.words[i * 4] = p.pos.x.to_bits()
+        l.words[i * 4 + 1] = p.pos.y.to_bits()
+        l.words[i * 4 + 2] = p.pos.z.to_bits()
+        l.words[i * 4 + 3] = pack_plant(s, p)
+        l.where_is[k] = i.to_u32()
+        l.counts[p.species.to_u64()] += 1
+    }
+    let at: u64 = 0
+    while at < n {
+        let end = std.num.min(at + 64, n)
+        chunk_bounds(mut l.chunks, l.words, plants, at, end - at)
+        at = end
+    }
+    l
+}
+/// Appends one chunk: its bounding sphere, first plant and count.
+fn chunk_bounds(mut out: Vec<u32>, words: [u32], plants: [Plant], first: u64, count: u64) {
+    let lo = math.Vec3.splat(1000000.0)
+    let hi = math.Vec3.splat(-1000000.0)
+    for i in first..first + count {
+        let k = words[i * 4 + 3]
+        let g = plants[(k & 31).to_u64()]
+        let c = ((k >> 13) & 255).to_f32() * 0.01
+        let p = math.Vec3.new(std.f32.from_bits(words[i * 4]), std.f32.from_bits(words[i * 4 + 1]), std.f32.from_bits(words[i * 4 + 2]))
+        let r = g.radius * c
+        lo = lo.min(p.add(math.Vec3.new(-r, g.low * c, -r)))
+        hi = hi.max(p.add(math.Vec3.new(r, g.high * c, r)))
+    }
+    let m = lo.add(hi).scale(0.5)
+    for w in [m.x.to_bits(), m.y.to_bits(), m.z.to_bits(), (hi.distance(lo) * 0.5).to_bits(), first.to_u32(), count.to_u32(), 0u32, 0u32] { out.push(w) }
+}
+
+/// Sends a whole scatter to the GPU, replacing the last one. Afterwards `sync` sends only what changed.
+pub fn Forest.place(mut o: Forest, mut s: Scatter) needs { rhi.Host } {
+    s.changed.clear()
+    let l = arrange(s, o.plants, o.kinds)
+    let n = s.plants.len().to_u32()
+    for b in [o.plant_buf, o.chunk_buf, o.list, o.bucket_buf, o.slots, o.args, o.args_zero] { if b.id != 0 { rhi.destroy_buffer(b) } }
+    for g in [o.group, o.find_group, o.cull_group] { if g.id != 0 { rhi.destroy_group(g) } }
+    o.used = n
+    o.room = n + o.desc.spare
+    o.chunks = (l.chunks.len() / 8).to_u32()
+    // Chunks added later may hold a single plant each.
+    let chunk_room = (o.chunks + o.desc.spare).to_u64()
+    let st = rhi.BUF_STORAGE | rhi.BUF_COPY_DST
+    o.plant_buf = rhi.buffer(o.room.to_u64() * 16, st)
+    o.chunk_buf = rhi.buffer(chunk_room * 32, st)
+    o.list = rhi.buffer(chunk_room * 4, st)
+    if n > 0 {
+        rhi.write_u32(o.plant_buf, 0, l.words)
+        rhi.write_u32(o.chunk_buf, 0, l.chunks)
+    }
+    let buckets: Vec<u32> = []
+    let args: Vec<u32> = []
+    o.bases.clear()
+    let at: u32 = 0
+    for view in 0..VIEWS { for k in 0..o.kinds { for lod in 0..4u32 {
+        let all = l.counts[k.to_u64()] + o.desc.spare
+        let most: u32 = if view == 0 { if lod == 0 { 4096 } else if lod == 1 { 16384 } else if lod == 2 { 65536 } else { all } } else if lod == 0 { 0 } else if lod < 3 { 16384 } else { 262144 }
+        let cap = std.num.min(all, most)
+        buckets.push(at)
+        buckets.push(cap)
+        o.bases.push(at)
+        at += cap
+        let r = if lod < 3 { o.ranges[k.to_u64() * LODS + lod.to_u64()] } else { (6u32, o.last_quad(), 0u32) }
+        for w in [r.0, 0u32, r.1, r.2, 0u32] { args.push(w) }
+    } } }
+    o.bucket_buf = rhi.buffer_u32(buckets, rhi.BUF_STORAGE)
+    o.slots = rhi.buffer(at.to_u64() * 4, st | rhi.BUF_VERTEX)
+    o.args = rhi.buffer(args.len() * 4, st | rhi.BUF_INDIRECT)
+    o.args_zero = rhi.buffer_u32(args, rhi.BUF_COPY_SRC)
+    let array = rhi.ViewDesc { dim: .D2Array }
+    o.group = rhi.group(o.layout, [rhi.Bind.buffer(0, o.plant_buf), rhi.Bind.buffer(1, o.kind_buf), rhi.Bind.view(2, rhi.view(o.pictures, array)), rhi.Bind.sampler(3, o.repeat), rhi.Bind.view(4, rhi.view(o.far_color, array)), rhi.Bind.view(5, rhi.view(o.far_normal, array)), rhi.Bind.sampler(6, o.clamp)])
+    o.find_group = rhi.group(o.find_layout, [rhi.Bind.buffer(0, o.params), rhi.Bind.buffer(1, o.chunk_buf), rhi.Bind.buffer(2, o.list), rhi.Bind.buffer(3, o.groups)])
+    o.cull_group = rhi.group(o.cull_layout, [rhi.Bind.buffer(0, o.params), rhi.Bind.buffer(1, o.chunk_buf), rhi.Bind.buffer(2, o.list), rhi.Bind.buffer(4, o.plant_buf), rhi.Bind.buffer(5, o.kind_buf), rhi.Bind.buffer(6, o.bucket_buf), rhi.Bind.buffer(7, o.args), rhi.Bind.buffer(8, o.slots)])
+    o.counts = l.counts.clone()
+    o.where_is = l.where_is.clone()
+}
+fn Forest.last_quad(o: Forest) -> u32 {
+    let r = o.ranges[o.ranges.len() - 1]
+    r.0 + r.1
+}
+/// Sends plants added, removed or repainted since the last call. Cheap when nothing changed.
+pub fn Forest.sync(mut o: Forest, mut s: Scatter) needs { rhi.Host } {
+    if s.changed.len() == 0 { return }
+    if s.plants.len().to_u32() > o.room || o.chunks + s.changed.len().to_u32() > (o.used + 63) / 64 + o.desc.spare {
+        o.place(mut s)
+        return
+    }
+    let fresh = o.where_is.len()
+    for i in s.changed {
+        let p = s.plants[i.to_u64()]
+        let word = pack_plant(s, p)
+        if i.to_u64() < fresh { rhi.write_u32(o.plant_buf, o.where_is[i.to_u64()].to_u64() * 16 + 12, [word]) }
+    }
+    // New plants fill chunks of their own at the end.
+    let words: Vec<u32> = []
+    for i in fresh..s.plants.len() {
+        let p = s.plants[i]
+        for w in [p.pos.x.to_bits(), p.pos.y.to_bits(), p.pos.z.to_bits(), pack_plant(s, p)] { words.push(w) }
+        o.where_is.push(o.used + (i - fresh).to_u32())
+        o.counts[p.species.to_u64()] += 1
+    }
+    let n = words.len() / 4
+    if n > 0 {
+        let chunks: Vec<u32> = []
+        let at: u64 = 0
+        while at < n {
+            let k = std.num.min(n - at, 64)
+            chunk_bounds(mut chunks, words, o.plants, at, k)
+            let c = chunks.len() - 8
+            chunks[c + 4] += o.used
+            at += k
+        }
+        rhi.write_u32(o.plant_buf, o.used.to_u64() * 16, words)
+        rhi.write_u32(o.chunk_buf, o.chunks.to_u64() * 32, chunks)
+        o.chunks += (chunks.len() / 8).to_u32()
+        o.used += n.to_u32()
+    }
+    s.changed.clear()
+}
+
+/// Planes of a view that a sphere must not lie behind: left, right, bottom, top, near.
+fn view_planes(m: math.Mat4) -> Vec<f32> {
+    let out: Vec<f32> = []
+    let (a, b, c, d) = (m.x_axis, m.y_axis, m.z_axis, m.w_axis)
+    let w = math.Vec4.new(a.w, b.w, c.w, d.w)
+    let x = math.Vec4.new(a.x, b.x, c.x, d.x)
+    let y = math.Vec4.new(a.y, b.y, c.y, d.y)
+    for p in [w.add(x), w.sub(x), w.add(y), w.sub(y), w] {
+        let l = 1.0 / std.f32.max((p.x * p.x + p.y * p.y + p.z * p.z).sqrt(), 0.000001)
+        for v in [p.x * l, p.y * l, p.z * l, p.w * l] { out.push(v) }
+    }
+    out
+}
+/// Culls and sorts all plants for the camera and the four shadow cascades. Record it after `Frame.begin` and before the
+/// first shadow pass. GPU timer 10.
+pub fn Forest.compute(o: Forest, f: gfx.Frame, mut c: rhi.Cmd) needs { rhi.Host } {
+    if o.used == 0 { return }
+    let px = f.h.to_f32() * 0.5 / (f.camera.fov * 0.5).tan()
+    rhi.write_u32(o.params, 0, [o.chunks, (o.desc.detail * px / 1118.0).to_bits(), px.to_bits(), o.kinds])
+    rhi.write_f32(o.params, 16, view_planes(f.view_proj))
+    c.copy_buffer(o.groups_zero, 0, o.groups, 0, 12)
+    c.copy_buffer(o.args_zero, 0, o.args, 0, o.bases.len() * 20)
+    c.compute(10)
+    c.group(0, f.group(false))
+    c.pipeline(o.find)
+    c.group(1, o.find_group)
+    c.dispatch((o.chunks + 63) / 64, 1, 1)
+    c.pipeline(o.cull)
+    c.group(1, o.cull_group)
+    c.dispatch_indirect(o.groups, 0)
+    c.end()
+}
+fn Forest.record(o: Forest, mut c: rhi.Cmd, view: u32, near: rhi.Pipeline, far: rhi.Pipeline) {
+    if o.used == 0 { return }
+    c.group(1, o.group)
+    c.indices(o.ib)
+    c.pipeline(near)
+    c.vertices(0, o.vb, 0)
+    for lod in 0..3u32 { for k in 0..o.kinds {
+        let b = (view * o.kinds + k) * 4 + lod
+        if o.counts[k.to_u64()] == 0 || (view > 0 && (lod == 0 || (view > 2 && lod == 1))) { continue }
+        c.vertices(1, o.slots, o.bases[b.to_u64()].to_u64() * 4)
+        c.draw_indexed_indirect(o.args, b.to_u64() * 20)
+    } }
+    c.pipeline(far)
+    for k in 0..o.kinds {
+        let b = (view * o.kinds + k) * 4 + 3
+        if o.counts[k.to_u64()] == 0 { continue }
+        c.vertices(0, o.slots, o.bases[b.to_u64()].to_u64() * 4)
+        c.draw_indexed_indirect(o.args, b.to_u64() * 20)
+    }
+}
+/// Inside `Frame.begin_shadow(cascade)`.
+pub fn Forest.cast(o: Forest, mut c: rhi.Cmd, cascade: u32) { o.record(mut c, cascade + 1, o.near_cast, o.far_cast) }
+/// Inside `Frame.begin_opaque`.
+pub fn Forest.draw(o: Forest, mut c: rhi.Cmd) { o.record(mut c, 0, o.near_draw, o.far_draw) }
