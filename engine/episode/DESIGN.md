@@ -165,12 +165,15 @@ if s.agent.begins() { s.sky.renew() }               // forget what the graphics 
 ### The link, line by line (`ID VERB …`, answered by one JSON line)
 - `episode SEED VARIANT [name=number …]`: starts an episode at tick 0. `{"ok":true,"again":true}`: the game is back at its start, send the same line once more.
   Then the full state with `hash`, `seed`, `variant`, `varied`, `layers` (what this game can record) and `actions` (as in `dataset.json`, and with `key` and `pad`).
-  `{"ok":false,"fresh":true}`: only a new process can play this; put the same line in `BONES_EPISODE` too, for games that use their seed while they start.
+  `{"ok":false,"fresh":true}`: only a new process can play this. **Start every process with the line of its first episode in `BONES_EPISODE`**: a game that asks for `variant` or `seed` builds its world from it at once, and refuses without.
+- Back to the start, three ways compared in `start_third`. *A copy of the game* (`agent.rewind`) is quick, and exact to the byte for the same variant. For another variant it is not safe: the copy holds buffers and textures which the
+  world built since has given back, and after four variants in a row the hash was right and the pictures were wrong (121 errors of the graphics card). *A game's own reset* leaves whatever its maker forgot. *A new process* leaves nothing.
+  So another variant always is a new process, and the copy serves for the same world again: other players, other seeds, branches. It is refused, too, once the graphics card has reported an error. To lose no time, start the next process while one still plays.
 - `act N [kind:code:x:y[@TICK] …]`: input, at that tick of these `N`, then `N` ticks. Answers the state, `hash`, `reward` (sums since the last answer), and `done` (with `cut`) once the episode is over: it stops in that very tick.
 - `watch LAYERS WxH EVERY PATH`: from now on a picture every `EVERY` ticks, the first of this very moment; answers `tick` and `actions`. The game writes `PATH.tar` itself: `E….actions.npy`, `E….objects.json`, `E….wav`, then the frames,
   named after the last part of `PATH`. With `-` for PATH pictures come over the link: a JSON line without `id`, with `layers` and `bytes`, then that many bytes and a line break: the layers one after another, as they are in memory
   (rgb 3 bytes a pixel, depth `<f4`, ids `<u4`, classes 1, normals 3, flow 3 `<f4`). An `act` answers after its last picture. Besides the layers there are the words `hud`, `sound` and `none` (states only, nothing is drawn).
-- `watch off`: writes the file, then answers what `episodes.jsonl` needs: `frames`, `first` (= `t0`), `every`, `ticks`, `hash` (a list), `player_id`, `idle`, `still`, `light`; `classes` (name and number of those seen), `lost` (pictures that never came; not 0: throw it away), `bytes`.
+- `watch off`: writes the file, then answers what `episodes.jsonl` needs: `frames`, `first` (= `t0`), `every`, `ticks`, `hash` (a list), `player_id`, `idle`, `still`, `light`; `classes` (name and number of those seen), `lost` (pictures that never came) and `errors` (of the graphics card): when either is not 0, throw the episode away, `bytes`.
   `step 24 all` before `watch` lets light and exposure settle.
 - `hash`: covers every value, note, goal, marker, cue and the player after every tick since the start, so one hash speaks for all ticks before it. Not the picture, and not the seed: two episodes that went alike have one hash.
 - `save K`, `load K` (from 1; 0 is the start): branches, in games that call `agent.rewind`.
