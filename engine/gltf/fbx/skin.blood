@@ -169,6 +169,57 @@ fn Building.skeletons(mut u: Building, s: Scene) fails { gltf.Error } {
     u.m.skeletons = done
 }
 
+/// Files keep the pose of the frame at which they were saved, often the middle of a step. Whoever has moves stands at rest as when the
+/// skin was bound instead, which is what other figures are measured by; a clip without keys for such a joint gets the old place as one.
+fn Building.rest(mut u: Building, s: Scene) fails { gltf.Error } {
+    let n = u.obj.len()
+    if u.m.clips.len() == 0 || u.frames.len() == 0 { return }
+    u.r.charge(n * 240)?
+    let bound: Vec<Option<M>> = Vec.filled(n, Option<M>.None)
+    for f in u.frames { if !f.1 { for i in 0..f.0.nodes.len() {
+        let q = f.0.nodes[i].to_u64()
+        if bound[q] is .None { bound[q] = .Some(f.0.links[i]) }
+    } } }
+    let now: Vec<M> = []
+    let was: Vec<(u64, math.Transform)> = []
+    for i in 0..n {
+        let up = u.m.nodes[i].parent
+        let over = if up < 0 { SAME } else { now[up.to_u64()] }
+        now.push(over.mul(u.local[i].whole()))
+        let .Some(w) = bound[i] else { continue }
+        if w.like(now[i]) { continue }
+        let x = (over.inverse() ?? continue).mul(w).parts()
+        let there = over.mul(x.whole())
+        let mine = s.axes.trs(x)
+        let local = math.Transform.from_scale_rotation_translation(mine.s.small(), math.Quat.from_xyzw(mine.q.x.to_f32(), mine.q.y.to_f32(), mine.q.z.to_f32(), mine.q.w.to_f32()).normalize_or_identity(), mine.t.small())
+        // A place that turn, size and shift cannot express stays as it was.
+        if !there.is_finite() || !there.like(w) || !local.is_finite() { continue }
+        now[i] = there
+        was.push((i, u.m.nodes[i].local))
+        u.m.nodes[i].local = local
+    }
+    if was.len() == 0 { return }
+    for c in 0..u.m.clips.len() {
+        u.spend(n + u.m.clips[c].tracks.len() + was.len() * 20)?
+        u.r.charge(n * 3)?
+        let has: Vec<[bool; 3]> = Vec.filled(n, [false; 3])
+        for k in u.m.clips[c].tracks {
+            let w: u64 = if k.path is .Translation { 0 } else if k.path is .Rotation { 1 } else { 2 }
+            has[k.node.to_u64()][w] = true
+        }
+        for (i, old) in was {
+            let (s0, r0, t0, _) = gltf.decompose(old)
+            let (s1, r1, t1, _) = gltf.decompose(u.m.nodes[i].local)
+            let still: Vec<(geo.Path, Vec<f32>)> = []
+            if !has[i][0] && t0.distance(t1) > 0.000005 { still.push((.Translation, [t0.x, t0.y, t0.z])) }
+            if !has[i][1] && (r0.x * r1.x + r0.y * r1.y + r0.z * r1.z + r0.w * r1.w).abs() < 0.9999999 { still.push((.Rotation, [r0.x, r0.y, r0.z, r0.w])) }
+            if !has[i][2] && s0.distance(s1) > 0.00001 { still.push((.Scale, [s0.x, s0.y, s0.z])) }
+            u.r.charge(still.len() * 96)?
+            for (path, values) in still { u.m.clips[c].tracks.push(geo.Track { node: i.to_u32(), path, times: [0.0], values: values.clone() }) }
+        }
+    }
+}
+
 /// A slider of the file and the shapes it drives: `first` is the morph of its first shape, `full` where each is reached, in percent.
 struct Slider { channel: u32, meshes: (u64, u64), first: u64, full: Vec<f64> }
 /// How much of shape `k` a slider at `p` percent shows. Between two shapes, or a shape and the bare mesh at 0, it goes straight from
