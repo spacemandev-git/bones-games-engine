@@ -51,12 +51,15 @@ fn sway(c: Corner, w: vec3f) -> vec3f {
   return O(bones.vp * vec4f(w, 1), w, c.p + l.at.xyz, c.uv + tile_shift(c.face, l.at.xyz), vec4u(c.block, c.face, li, 0), normalize((l.m * vec4f(c.n, 0)).xyz), c.day);
 }
 fn tile_shift(face: u32, at: vec3f) -> vec2f { let q = at - floor(at / 16.0) * 16.0; return select(select(q.xy, q.xz, face < 4u), q.zy, face < 2u); }
-fn mess(p: vec3f) -> f32 { let q = vec3u(vec3i(p)); var h = q.x * 0x8DA6B343u ^ q.y * 0xD8163841u ^ q.z * 0xCB1AB31Fu; h = (h ^ (h >> 15u)) * 0x2C1B3C6Du; h = (h ^ (h >> 12u)) * 0x297A2D39u; return f32((h ^ (h >> 15u)) >> 8u) / 16777216.0; }
+fn mess(p: vec3f) -> f32 { let q = vec3u(vec3i(p)); var h = (q.x * 0x8DA6B343u) ^ (q.y * 0xD8163841u) ^ (q.z * 0xCB1AB31Fu); h = (h ^ (h >> 15u)) * 0x2C1B3C6Du; h = (h ^ (h >> 12u)) * 0x297A2D39u; return f32((h ^ (h >> 15u)) >> 8u) / 16777216.0; }
+// Browsers allow derivatives only where every pixel passes, so each entry takes them first, with `slopes`.
+var<private> uv_dx: vec2f; var<private> uv_dy: vec2f;
+fn slopes(i: O) { uv_dx = dpdx(i.uv); uv_dy = dpdy(i.uv); }
 struct Tile { color: vec4f, relief: vec4f, n: vec3f };
 // Sharp texels up close, smooth between them by one pixel, and the smaller pictures from afar.
 fn tile_of(i: O, look: Look) -> Tile {
   let face = i.what.y; let cell = floor(i.c - select(i.n * 0.5, vec3f(0), face == 6u) + vec3f(0.0)); let layer = select(select(look.side, look.bottom, face == 3u), look.top, face == 2u);
-  var uv = i.uv * world.k.x; var dx = dpdx(uv); var dy = dpdy(uv); let h = u32(mess(cell) * 8.0);
+  var uv = i.uv * world.k.x; var dx = uv_dx * world.k.x; var dy = uv_dy * world.k.x; let h = u32(mess(cell) * 8.0);
   if ((look.flags & 1u) != 0u && world.k.x >= 1.0) { let f = fract(uv); if ((h & 1u) != 0u) { uv.x = -uv.x; dx.x = -dx.x; dy.x = -dy.x; } if ((h & 2u) != 0u) { uv.y = -uv.y; dx.y = -dx.y; dy.y = -dy.y; } if ((h & 4u) != 0u) { uv = uv.yx; dx = dx.yx; dy = dy.yx; } }
   let t = uv * 16.0 - 0.5; let wide = clamp((abs(dx) + abs(dy)) * 16.0, vec2f(1e-4), vec2f(1)); let f = fract(t); let q = (floor(t) + 0.5 + saturate((f - 0.5) / wide + 0.5)) / 16.0;
   var r: Tile; r.color = textureSampleGrad(tile_color, tile_near, q, layer, dx, dy); r.relief = textureSampleGrad(tile_relief, tile_near, q, layer, dx, dy);
@@ -86,7 +89,7 @@ fn surface(i: O, front: bool) -> BonesSurface {
   n = normalize(n - normalize((lot.m * vec4f(t.n + vec3f(1e-6), 0)).xyz) * min(length(t.n) * 0.9, 0.6));
   // Cells of fine things catch the light on their edges.
   if (world.k.w > 0.0 && i.what.y != 6u) {
-    let e = i.uv - floor(i.uv); let wide = fwidth(i.uv); let near = saturate(1.0 - 3.0 * max(wide.x, wide.y)); let b = (smoothstep(vec2f(0.86), vec2f(1.0), e) - smoothstep(vec2f(0.14), vec2f(0.0), e)) * world.k.w * near;
+    let e = i.uv - floor(i.uv); let wide = abs(uv_dx) + abs(uv_dy); let near = saturate(1.0 - 3.0 * max(wide.x, wide.y)); let b = (smoothstep(vec2f(0.86), vec2f(1.0), e) - smoothstep(vec2f(0.14), vec2f(0.0), e)) * world.k.w * near;
     let v = select(select(vec3f(b, 0), vec3f(b.x, 0, b.y), i.what.y < 4u), vec3f(0, b.y, b.x), i.what.y < 2u); n = normalize(n + (lot.m * vec4f(v, 0)).xyz / world.lo.w);
   }
   let a = air_at(i.w, i.n, i.day); var s = bones_surface(c, n, clamp(t.relief.y, 0.03, 1.0), t.relief.w);
@@ -94,8 +97,8 @@ fn surface(i: O, front: bool) -> BonesSurface {
   s.emissive = c * a.lamp * (world.hi.w * mix(1.0, a.ao, 0.6) * mix(1.0, 0.1, a.day)) + look.light * t.relief.z * c * (world.hi.w * 1.6);
   if (look.kind == 2.0 || look.kind == 4.0) { s.translucency = 0.45; } return s;
 }
-@fragment fn fs(i: O, @builtin(front_facing) front: bool) -> @location(0) vec4f { return vec4f(bones_fog(bones_light(surface(i, front), i.w, i.p.xy), i.w), 1.0); }
-@fragment fn holed(i: O, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+@fragment fn fs(i: O, @builtin(front_facing) front: bool) -> @location(0) vec4f { slopes(i); return vec4f(bones_fog(bones_light(surface(i, front), i.w, i.p.xy), i.w), 1.0); }
+@fragment fn holed(i: O, @builtin(front_facing) front: bool) -> @location(0) vec4f { slopes(i);
   let look = looks[i.what.x]; if (look.kind != 1.0 && tile_of(i, look).color.a < 0.5) { discard; } return vec4f(bones_fog(bones_light(surface(i, front), i.w, i.p.xy), i.w), 1.0);
 }
 /// Water out to the horizon, round what is loaded.
@@ -103,14 +106,14 @@ fn surface(i: O, front: bool) -> BonesSurface {
   let c = vec2f(select(-1.0, 1.0, i == 1u || i == 2u || i == 4u), select(-1.0, 1.0, i == 2u || i >= 4u)); let w = vec3f(world.sea.x + c.x * 6000.0, world.sea.z, world.sea.y + c.y * 6000.0);
   return O(bones.vp * vec4f(w, 1), w, w, vec2f(0), vec4u(u32(world.more.x), 2u, 0u, 0u), vec3f(0, 1, 0), 1.0);
 }
-@fragment fn ocean(i: O, @builtin(front_facing) front: bool) -> @location(0) vec4f { if (distance(i.w.xz, world.sea.xy) < world.sea.w) { discard; } return clear(i, bones.eye.y > i.w.y); }
+@fragment fn ocean(i: O, @builtin(front_facing) front: bool) -> @location(0) vec4f { slopes(i); if (distance(i.w.xz, world.sea.xy) < world.sea.w) { discard; } return clear(i, bones.eye.y > i.w.y); }
 fn wave(p: vec2f, t: f32) -> f32 { return bones_spots(p * 0.42 + vec2f(t * 0.32, t * 0.17)) * 0.55 + bones_spots(p * 0.9 - vec2f(t * 0.41, t * -0.23)) * 0.3 + bones_spots(p * 2.1 + vec2f(-t * 0.5, t * 0.6)) * 0.15; }
 fn behind(i: O, n: vec3f, bend: f32) -> vec4f {  // colour behind the surface and how many metres of it lie before that
   let far = length(bones.eye.xyz - i.w); let shift = (bones.view * vec4f(n - i.n, 0)).xy * vec2f(1, -1) * bend / max(far, 1.0); let at = i.p.xy * bones.screen.zw; var uv = clamp(at + shift, vec2f(0), vec2f(1));
   var z = textureLoad(bones_scene_depth, vec2i(uv * bones.screen.xy), 0).x; if (z > i.p.z) { uv = at; z = textureLoad(bones_scene_depth, vec2i(i.p.xy), 0).x; }
   let deep = select(distance(bones_world_from_depth(uv, z), i.w), 1000.0, z <= 0.0); return vec4f(textureSampleLevel(bones_scene_color, bones_linear, uv, 0.0).rgb, deep);
 }
-@fragment fn clear_fs(i: O, @builtin(front_facing) front: bool) -> @location(0) vec4f { return clear(i, front); }
+@fragment fn clear_fs(i: O, @builtin(front_facing) front: bool) -> @location(0) vec4f { slopes(i); return clear(i, front); }
 fn clear(i: O, front: bool) -> vec4f {
   let look = looks[i.what.x]; let v = normalize(bones.eye.xyz - i.w); let a = air_at(i.w, i.n, i.day);
   if ((look.flags & 2u) == 0u) {
@@ -135,8 +138,8 @@ fn label(i: O, front: bool) -> BonesLabel {
   let l = lots[i.what.z]; let n = select(-i.n, i.n, front || i.what.y == 6u); if (l.at.w == 0.0) { return bones_label(i.p, n, BONES_GROUND, BONES_GROUND, vec4f(i.w, 1)); }
   let was = l.was * vec4f(i.c - l.at.xyz, 1); return bones_label(i.p, n, u32(l.at.w), BONES_THING, vec4f(was.xyz, select(0.0, 1.0, l.was[3].w > 0.5)));
 }
-@fragment fn known_fs(i: O, @builtin(front_facing) front: bool) -> BonesLabel { return label(i, front); }
-@fragment fn known_holed(i: O, @builtin(front_facing) front: bool) -> BonesLabel { let look = looks[i.what.x]; if (look.kind != 1.0 && tile_of(i, look).color.a < 0.5) { discard; } return label(i, front); }
+@fragment fn known_fs(i: O, @builtin(front_facing) front: bool) -> BonesLabel { slopes(i); return label(i, front); }
+@fragment fn known_holed(i: O, @builtin(front_facing) front: bool) -> BonesLabel { slopes(i); let look = looks[i.what.x]; if (look.kind != 1.0 && tile_of(i, look).color.a < 0.5) { discard; } return label(i, front); }
 """
 const CAST: str = """
 @group(1) @binding(4) var tile_color: texture_2d_array<f32>;
