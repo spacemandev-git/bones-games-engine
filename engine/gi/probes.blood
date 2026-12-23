@@ -1,0 +1,77 @@
+namespace gi
+
+/// Probes hold what a ray cast from them would see, stored in octahedral maps (Majercik et al. 2019, "Dynamic Diffuse
+/// Global Illumination with Ray-Traced Irradiance Fields").
+const PROBE_RAYS: u32 = 64
+/// The first rays of every probe always point the same way. They tell a real change of light from noise
+/// (the idea of temporal gradients, Schied et al. 2018) and find probes stuck inside solids.
+fn probe_data(group: u32) -> str { """
+const RAYS = 64u; const FIXED = 10u;
+struct GiPass { spin: array<vec4f, 3>, size: vec4u, per_metre: vec4f, most: u32, frame: u32, aimed: u32, glowing: u32 };  // most: probes per frame, aimed: how many of a probe's rays (its last) go towards glowing things
+@group(${group}) @binding(0) var<uniform> job: GiPass;
+@group(${group}) @binding(1) var<storage, read> list: array<u32>;             // probe | updates so far << 24
+@group(${group}) @binding(2) var<storage, read_write> rays: array<vec4f>;     // most * RAYS results, then per listed probe (heat, usable), then 3 per probe: fixed rays' brightness, heat
+/// Rays from FIXED up to this one are spread evenly; aimed ones follow.
+fn free_end() -> u32 { return RAYS - job.aimed; }
+/// An even spiral over the sphere, turned as a whole every frame and shifted along itself for every probe.
+fn ray_dir(i: u32, probe: u32) -> vec3f {
+  let fixed_ray = i < FIXED; let k = f32(select(i - FIXED, i, fixed_ray)) + select(fract(f32(probe % 4096u) * 0.7548777 + f32(job.frame % 1024u) * 0.6180340), 0.5, fixed_ray); let z = 1.0 - 2.0 * k / f32(select(free_end() - FIXED, FIXED, fixed_ray)); let a = k * 2.39996323; let r = sqrt(1.0 - z * z); let d = vec3f(cos(a) * r, z, sin(a) * r);
+  if (fixed_ray) { return d; } return vec3f(dot(job.spin[0].xyz, d), dot(job.spin[1].xyz, d), dot(job.spin[2].xyz, d));
+}
+""" }
+const PROBE_TRACE: str = """
+var<workgroup> lum: array<f32, 11>; var<workgroup> backs: atomic<u32>;
+@compute @workgroup_size(64) fn cs(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) i: u32) {
+  let probe = list[wg.x] & 0xffffffu; let size = vec3i(bones_gi_info.size.xyz); let c = probe / u32(size.x * size.y * size.z); let k = i32(probe) % (size.x * size.y * size.z); let slot = vec3i(k % size.x, (k / size.x) % size.y, k / (size.x * size.y));
+  let o = bones_gi_info.origin[c]; let at = o.xyz + vec3f((slot - bones_gi_info.cell[c].xyz) & (size - 1)) * o.w; let d = ray_dir(i, probe);
+  var l = vec3f(0.0); var t = 1e4; let free = f32(free_end() - FIXED) / 12.5663706;
+  if (i >= free_end()) {
+    // Aimed rays: the light, over the density of all rays that could have found it (Veach and Guibas 1995). The first always
+    // aims at the same spot, so that it can tell a change.
+    let still = i == free_end(); gi_seed = gi_hash(probe * 97u + i) + select(job.frame * 7919u, 0u, still); var g = gi_aim(at, job.glowing); for (var j = 0; j < 6 && still && g.chance == 0.0; j++) { g = gi_aim(at, job.glowing); }
+    if (g.chance > 0.0 && !gi_dark(at, g.dir, g.dist * 0.998)) { l = g.light / (free + f32(job.aimed - 1u) * g.chance); } let q = vec2u(round((bones_gi_oct(g.dir) * 0.5 + 0.5) * 4095.0)); t = f32(q.x * 4096u + q.y);
+    if (still) { lum[FIXED] = dot(l, vec3f(0.3, 0.5, 0.2)) * f32(job.aimed) * f32(FIXED) / 12.5663706; }
+  } else { let h = gi_trace(at, d, 1e4, false); if (h.tri == GI_NONE) { l = bones_sky_reflection(d, 0.3, at); } else {
+    let s = gi_surface(at, d, h); if (s.back) { t = -h.t; } else { t = h.t; l = gi_radiance(s, d, select(probe * 97u + i + job.frame * 7919u, probe * 97u + i, i < FIXED));
+    if (i >= FIXED && job.aimed > 0u && !s.lamp) { let k = f32(job.aimed - 1u) * gi_aim_chance(d, h); l -= s.emissive * (k / (free + k)); } }
+  } }
+  rays[wg.x * RAYS + i] = vec4f(l, t); if (i < FIXED) { lum[i] = dot(l, vec3f(0.3, 0.5, 0.2)); if (t < 0.0) { atomicAdd(&backs, 1u); } }
+  workgroupBarrier();
+  if (i == 0u) {
+    let base = job.most * (RAYS + 1u) + probe * 3u; var diff = 0.0; var sum = 1e-4; var heat = 0.0;
+    for (var j = 0u; j < 3u; j++) { let old = rays[base + j]; var now = old; for (var q = 0u; q < 4u; q++) { if (j * 4u + q <= FIXED) { now[q] = lum[j * 4u + q]; diff += abs(now[q] - old[q]); sum += max(now[q], old[q]); } else { heat = old[q]; } }
+      if (j == 2u) { heat = max(saturate(diff / sum * 8.0 - 0.1), heat * 0.75); now.w = heat; } rays[base + j] = now; }
+    rays[job.most * RAYS + wg.x] = vec4f(heat, select(0.0, 1.0, atomicLoad(&backs) * 4u < FIXED), 0.0, 0.0);
+  }
+}
+"""
+const PROBE_BLEND: str = """
+@group(0) @binding(3) var<storage, read_write> state: array<vec2u>;    // 24x16 texels per probe, half floats
+@group(0) @binding(4) var probes: texture_storage_2d<rgba16float, write>;
+fn from_oct(q: vec2f) -> vec3f { let z = 1.0 - abs(q.x) - abs(q.y); let t = max(-z, 0.0); return normalize(vec3f(q.x + select(t, -t, q.x >= 0.0), q.y + select(t, -t, q.y >= 0.0), z)); }
+/// Direction of a texel in a map of `n` texels a side whose outermost ring repeats the far side, so bilinear filtering wraps.
+fn texel_dir(t: vec2u, n: f32) -> vec3f {
+  var q = (vec2f(t) - 0.5) / (n - 2.0) * 2.0 - 1.0; if (abs(q.x) > 1.0) { q = vec2f(sign(q.x) * (2.0 - abs(q.x)), -q.y); } if (abs(q.y) > 1.0) { q = vec2f(-q.x, sign(q.y) * (2.0 - abs(q.y))); } return from_oct(q);
+}
+fn home(probe: u32) -> vec2u { let size = job.size; let k = probe % (size.x * size.y * size.z); let page = probe / (size.x * size.y * size.z) * size.y + (k / size.x) % size.y; return vec2u(k % size.x + page % 8u * size.x, k / (size.x * size.y) + page / 8u * size.z) * vec2u(24u, 16u); }
+@compute @workgroup_size(8, 8) fn cs(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_id) lid: vec3u) {
+  let probe = list[wg.z] & 0xffffffu; let seen = f32(list[wg.z] >> 24u); let t = wg.xy * 8u + lid.xy; let at = probe * 384u + t.y * 24u + t.x; let info = rays[job.most * RAYS + wg.z];
+  let free = free_end(); let old = vec4f(unpack2x16float(state[at].x), unpack2x16float(state[at].y)); let fresh = 1.0 - 1.0 / (seen + 1.0); let first = wg.z * RAYS; var new_ = vec4f(0.0); var sum = 0.0; var keep = 0.0; let scale = job.per_metre[probe / (job.size.x * job.size.y * job.size.z)];
+  if (t.x >= 8u) {
+    // Near hits count for more: where a texel sees both a wall's edge and the distance past it, light must not slip through.
+    let d = texel_dir(vec2u(t.x - 8u, t.y), 16.0); for (var i = FIXED; i < free; i++) { let far = min(abs(rays[first + i].w) * select(1.0, 0.2, rays[first + i].w < 0.0) * scale, 2.0); let near = 1.0 / (0.15 + far); let w = pow(max(dot(d, ray_dir(i, probe)), 0.0), 120.0) * near * near; new_ += vec4f(far, far * far, 0.0, 0.0) * w; sum += w; }
+    keep = min(fresh, 0.96);
+  } else {
+    let wide = t.y < 8u; let d = texel_dir(vec2u(t.x, t.y % 8u), 8.0);
+    for (var i = FIXED; i < free; i++) { let r = rays[first + i]; var w = max(dot(d, ray_dir(i, probe)), 0.0); if (!wide) { w = pow(w, 14.0); } let sky = r.w >= 9999.0; new_ += vec4f(select(r.rgb, vec3f(0.0), sky && !wide), select(0.0, 1.0, sky)) * w; sum += w; }
+    // Aimed rays carry their own density, so they add to the integral over the lobe instead of its mean.
+    for (var i = free + 1u; i < RAYS; i++) { let r = rays[first + i]; let q = u32(r.w); var w = max(dot(d, from_oct(vec2f(vec2u(q / 4096u, q % 4096u)) / 4095.0 * 2.0 - 1.0)), 0.0); if (!wide) { w = pow(w, 14.0); } new_ += vec4f(r.rgb, 0.0) * (w * sum * select(2.3873241, 0.3183099, wide)); }
+    keep = min(fresh, mix(0.98, 0.4, info.x));
+  }
+  var v = old; if (sum > 0.01) { v = mix(old, new_ / sum, select(1.0 - keep, (1.0 - keep) * min(sum * 2.0, 1.0), t.x >= 8u && seen > 8.0)); }
+  if (t.x < 8u && t.y < 8u) { v.a = info.y; }
+  state[at] = vec2u(pack2x16float(v.xy), pack2x16float(v.zw)); textureStore(probes, vec2i(home(probe) + t), v);
+}
+/// Marks probes that have just come into range as unusable until their first update.
+@compute @workgroup_size(8, 8) fn reset(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_id) lid: vec3u) { textureStore(probes, vec2i(home(list[job.most + wg.z]) + lid.xy), vec4f(0.0)); }
+"""

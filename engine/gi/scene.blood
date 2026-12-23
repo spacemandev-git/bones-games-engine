@@ -1,0 +1,378 @@
+namespace gi
+
+/// Floats per triangle and per instance on the GPU. See `RAYS` for the layout.
+const TRI_FLOATS: u64 = 16
+const INST_FLOATS: u64 = 32
+const MESH_LEAF: u32 = 4
+/// Glowing instances rays can be aimed at; light from any beyond these is still found by chance.
+const GLOWING: u64 = 1024
+
+/// `glow` of `glows` entries and `power` (area times brightness) describe the triangles that shine.
+@derive(Copy) priv struct Shape { root: u32, first: u32, count: u32, box: math.Aabb, glow: u32, glows: u32, power: f32 }
+priv struct Item { shape: u32, m: math.Mat4, inv: math.Mat4, tint: math.Vec3, lamp: bool }
+
+/// The world as rays see it: one BVH per model, built once, and one over the instances, built every frame.
+/// Triangles carry their material as flat colours; textures are averaged over each triangle.
+pub struct Scene {
+    pub layout: rhi.Layout
+    pub group: rhi.Group = rhi.Group {}
+    /// Triangles in all models, and instances pushed this frame.
+    pub triangles: u32 = 0
+    pub max_instances: u32
+    /// Instances this frame that rays are aimed at.
+    pub glowing: u32 = 0
+    shapes: Vec<Shape> = []
+    items: Vec<Item> = []
+    top: Tree = Tree {}
+    lo: Vec<f32> = []
+    hi: Vec<f32> = []
+    nodes: Vec<f32> = []
+    tris: Vec<f32> = []
+    words: Vec<f32> = []
+    /// Pairs of running share and number: this frame's glowing instances, and per model its glowing triangles.
+    shines: Vec<f32> = []
+    glows: Vec<f32> = []
+    glow_buf: rhi.Buffer = rhi.Buffer {}
+    node_buf: rhi.Buffer = rhi.Buffer {}
+    tri_buf: rhi.Buffer = rhi.Buffer {}
+    inst_buf: rhi.Buffer
+    node_cap: u64 = 0
+    tri_cap: u64 = 0
+    dirty: bool = true
+    pub full: bool = false
+}
+
+pub fn Scene.new(max_instances: u32) -> Scene needs { rhi.Host } {
+    let all = rhi.VERTEX | rhi.FRAGMENT | rhi.COMPUTE
+    Scene {
+        layout: rhi.layout([rhi.Slot.read(0, all), rhi.Slot.read(1, all), rhi.Slot.read(2, all), rhi.Slot.read(3, all)])
+        max_instances
+        inst_buf: rhi.buffer(max_instances.to_u64() * INST_FLOATS * 4, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
+    }
+}
+fn unit8(x: f32) -> u32 { (std.f32.min(std.f32.max(x, 0.0), 1.0) * 255.0 + 0.5).to_u32() }
+fn snorm16(x: f32) -> u32 { ((std.f32.min(std.f32.max(x, -1.0), 1.0) * 32767.0).round().to_i32() + 65536).to_u32() & 0xffffu32 }
+/// Octahedral unit vector in two 16-bit halves.
+fn pack_normal(n: math.Vec3) -> u32 {
+    let s = std.f32.max(n.x.abs() + n.y.abs() + n.z.abs(), 1e-8)
+    let (x, y) = (n.x / s, n.y / s)
+    if n.z < 0.0 {
+        let (a, b) = ((1.0 - y.abs()) * if x >= 0.0 { 1.0f32 } else { -1.0f32 }, (1.0 - x.abs()) * if y >= 0.0 { 1.0f32 } else { -1.0f32 })
+        x = a
+        y = b
+    }
+    snorm16(x) | snorm16(y) << 16
+}
+/// Shared-exponent colour for emission.
+fn pack_hdr(c: math.Vec3) -> u32 {
+    let m = std.f32.max(c.x, std.f32.max(c.y, c.z))
+    if m <= 1e-6 { return 0 }
+    let e: i32 = 0
+    let k: f32 = 1.0
+    while m * k > 1.0 && e < 30 {
+        k *= 0.5
+        e += 1
+    }
+    while m * k <= 0.5 && e > -30 {
+        k *= 2.0
+        e -= 1
+    }
+    unit8(c.x * k) | unit8(c.y * k) << 8 | unit8(c.z * k) << 16 | (e + 128).to_u32() << 24
+}
+/// Weighted brightness of a packed emission, exactly as shaders read it.
+fn brightness(e: u32) -> f32 {
+    if e == 0 { return 0.0 }
+    ((e & 255).to_f32() * 0.3 + (e >> 8 & 255).to_f32() * 0.5 + (e >> 16 & 255).to_f32() * 0.2) / 255.0 * 2.0f32.pow((e >> 24).to_f32() - 128.0)
+}
+fn linear(x: f32) -> f32 { if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).pow(2.4) } }
+fn texel(t: geo.Image, u: f32, v: f32) -> math.Vec3 {
+    let x = ((u - u.floor()) * t.w.to_f32()).to_u64() % t.w.to_u64()
+    let y = ((v - v.floor()) * t.h.to_f32()).to_u64() % t.h.to_u64()
+    let i = (y * t.w.to_u64() + x) * 4
+    let c = math.Vec3.new(t.pixels[i].to_f32() / 255.0, t.pixels[i + 1].to_f32() / 255.0, t.pixels[i + 2].to_f32() / 255.0)
+    if t.srgb { math.Vec3.new(linear(c.x), linear(c.y), linear(c.z)) } else { c }
+}
+
+/// Adds a model and builds its BVH; returns its handle. Blended materials are left out: rays pass through glass.
+/// Skinned meshes are taken in their bind pose; push a simple stand-in for moving characters instead.
+pub fn Scene.add(mut s: Scene, m: geo.Model) -> u32 {
+    let first = (s.tris.len() / TRI_FLOATS).to_u32()
+    let raw: Vec<f32> = []
+    if m.nodes.len() == 0 {
+        for i in 0..m.meshes.len() { gather(mut raw, m, m.meshes[i], math.Mat4.IDENTITY) }
+    } else {
+        let world: Vec<math.Mat4> = []
+        for n in m.nodes {
+            let l = n.local.to_mat4()
+            let w = if n.parent < 0 { l } else { world[n.parent.to_u64()].mul(l) }
+            world.push(w)
+            if n.mesh >= 0 { gather(mut raw, m, m.meshes[n.mesh.to_u64()], w) }
+        }
+    }
+    let n = (raw.len() / TRI_FLOATS).to_u32()
+    let lo: Vec<f32> = Vec.filled(n.to_u64() * 3, 0.0f32)
+    let hi: Vec<f32> = Vec.filled(n.to_u64() * 3, 0.0f32)
+    let box = VOID_BOX
+    for i in 0..n.to_u64() {
+        let o = i * TRI_FLOATS
+        for a in 0..3u64 {
+            let (p, q, r) = (raw[o + a], raw[o + a] + raw[o + 4 + a], raw[o + a] + raw[o + 8 + a])
+            lo[i * 3 + a] = std.f32.min(p, std.f32.min(q, r))
+            hi[i * 3 + a] = std.f32.max(p, std.f32.max(q, r))
+        }
+        box.min = box.min.min(vec_at(lo, i))
+        box.max = box.max.max(vec_at(hi, i))
+    }
+    let t = Tree {}
+    t.build(lo, hi, n, MESH_LEAF, MESH_DEPTH)
+    // Rebase child references onto the shared arrays; the instance tree owns the first `max_instances` nodes.
+    let root = s.max_instances + (s.nodes.len() / NODE_FLOATS).to_u32()
+    for i in 0..t.count.to_u64() {
+        for w in 0..NODE_FLOATS {
+            let v = t.nodes[i * NODE_FLOATS + w]
+            if w == 3 || w == 7 {
+                let b = v.to_bits()
+                v = std.f32.from_bits(if (b & LEAF) != 0 { b + first } else { b + root })
+            }
+            s.nodes.push(v)
+        }
+    }
+    for i in 0..n.to_u64() { for w in 0..TRI_FLOATS { s.tris.push(raw[t.order[i].to_u64() * TRI_FLOATS + w]) } }
+    let glow = (s.glows.len() / 2).to_u32()
+    let power: f32 = 0.0
+    for i in 0..n.to_u64() {
+        let o = s.tris.len() - (n.to_u64() - i) * TRI_FLOATS
+        let p = brightness(s.tris[o + 13].to_bits()) * math.Vec3.new(s.tris[o + 4], s.tris[o + 5], s.tris[o + 6]).cross(math.Vec3.new(s.tris[o + 8], s.tris[o + 9], s.tris[o + 10])).length() * 0.5
+        if p > 0.0 {
+            power += p
+            s.glows.push(power)
+            s.glows.push(std.f32.from_bits(first + i.to_u32()))
+        }
+    }
+    let glows = (s.glows.len() / 2).to_u32() - glow
+    for i in 0..glows.to_u64() { s.glows[(glow.to_u64() + i) * 2] /= power }
+    s.triangles += n
+    s.shapes.push(Shape { root, first, count: n, box, glow, glows, power })
+    s.dirty = true
+    (s.shapes.len() - 1).to_u32()
+}
+pub fn Scene.add_mesh(mut s: Scene, m: geo.Mesh, k: geo.Material) -> u32 {
+    s.add(geo.Model { meshes: [geo.Mesh { material: 0, ..m.clone() }], materials: [k] })
+}
+fn gather(mut out: Vec<f32>, m: geo.Model, g: geo.Mesh, w: math.Mat4) {
+    let k = if m.materials.len() > 0 { m.materials[g.material.to_u64()] } else { geo.Material {} }
+    if k.alpha is .Blend { return }
+    let normal = w.try_inverse() ?? math.Mat4.IDENTITY
+    normal = normal.transpose()
+    for t in 0..g.triangle_count() {
+        let i: [u64; 3] = [g.idx[t * 3].to_u64(), g.idx[t * 3 + 1].to_u64(), g.idx[t * 3 + 2].to_u64()]
+        let p = w.transform_point3(g.at(i[0]))
+        let (e1, e2) = (w.transform_point3(g.at(i[1])).sub(p), w.transform_point3(g.at(i[2])).sub(p))
+        if e1.cross(e2).length() < 1e-12 { continue }
+        let c = k.albedo
+        let e = k.emissive
+        if g.color.len() > 0 {
+            let v = math.Vec3.ZERO
+            for j in 0..3u64 { v = v.add(math.Vec3.new(g.color[i[j] * 4], g.color[i[j] * 4 + 1], g.color[i[j] * 4 + 2])) }
+            c = c.mul(v.scale(1.0 / 3.0))
+        }
+        if g.uv.len() > 0 {
+            if k.albedo_tex >= 0 { c = c.mul(average(m.textures[k.albedo_tex.to_u64()], g, i)) }
+            if k.emissive_tex >= 0 { e = e.mul(average(m.textures[k.emissive_tex.to_u64()], g, i)) }
+        }
+        let bits: [u32; 6] = [0; 6]
+        for j in 0..3u64 { bits[j] = pack_normal(normal.transform_vector3(g.normal_at(i[j])).normalize_or_zero()) }
+        bits[3] = unit8(c.x.max(0.0).sqrt()) | unit8(c.y.max(0.0).sqrt()) << 8 | unit8(c.z.max(0.0).sqrt()) << 16 | unit8(k.rough) << 24
+        bits[4] = pack_hdr(e)
+        bits[5] = unit8(k.metal)
+        for v in [p.x, p.y, p.z, std.f32.from_bits(bits[0]), e1.x, e1.y, e1.z, std.f32.from_bits(bits[1]), e2.x, e2.y, e2.z, std.f32.from_bits(bits[2]), std.f32.from_bits(bits[3]), std.f32.from_bits(bits[4]), std.f32.from_bits(bits[5]), 0.0] { out.push(v) }
+    }
+}
+/// Mean of a texture over a triangle, from 16 samples.
+fn average(t: geo.Image, g: geo.Mesh, i: [u64]) -> math.Vec3 {
+    let sum = math.Vec3.ZERO
+    for a in 0..4u64 { for b in 0..4u64 {
+        let (x, y) = ((a.to_f32() + 0.5) / 4.0, (b.to_f32() + 0.5) / 4.0)
+        if x + y > 1.0 {
+            x = 1.0 - x
+            y = 1.0 - y
+        }
+        let z = 1.0 - x - y
+        let u = g.uv[i[0] * 2] * z + g.uv[i[1] * 2] * x + g.uv[i[2] * 2] * y
+        let v = g.uv[i[0] * 2 + 1] * z + g.uv[i[1] * 2 + 1] * x + g.uv[i[2] * 2 + 1] * y
+        sum = sum.add(texel(t, u, v))
+    } }
+    sum.scale(1.0 / 16.0)
+}
+
+pub fn Scene.clear(mut s: Scene) { s.items.clear() }
+pub fn Scene.instances(s: Scene) -> u32 { s.items.len().to_u32() }
+/// `lamp` marks the visible body of a light: seen by rays, but it does not block light.
+pub fn Scene.push(mut s: Scene, model: u32, m: math.Mat4, tint: math.Vec3, lamp: bool) {
+    if s.shapes[model.to_u64()].count == 0 { return }
+    s.full = s.items.len() >= s.max_instances.to_u64()
+    if s.full { return }
+    if m.try_inverse() is .Some(inv) { s.items.push(Item { shape: model, m, inv, tint, lamp }) }
+}
+/// Builds the instance tree and sends what changed to the GPU.
+pub fn Scene.upload(mut s: Scene) needs { rhi.Host } {
+    let n = s.items.len()
+    if s.words.len() < n * INST_FLOATS {
+        let room = n * 3 / 2
+        s.lo = Vec.filled(room * 3, 0.0f32)
+        s.hi = Vec.filled(room * 3, 0.0f32)
+        s.words = Vec.filled(room * INST_FLOATS, 0.0f32)
+    }
+    for i in 0..n {
+        let (shape, m) = (s.items[i].shape.to_u64(), s.items[i].m)
+        let b = s.shapes[shape].box
+        let c = m.transform_point3(b.min.add(b.max).scale(0.5))
+        let h = b.max.sub(b.min).scale(0.5)
+        let e = math.Vec3.new(
+            m.x_axis.x.abs() * h.x + m.y_axis.x.abs() * h.y + m.z_axis.x.abs() * h.z,
+            m.x_axis.y.abs() * h.x + m.y_axis.y.abs() * h.y + m.z_axis.y.abs() * h.z,
+            m.x_axis.z.abs() * h.x + m.y_axis.z.abs() * h.y + m.z_axis.z.abs() * h.z)
+        for a in 0..3u64 {
+            s.lo[i * 3 + a] = axis_of(c, a) - axis_of(e, a)
+            s.hi[i * 3 + a] = axis_of(c, a) + axis_of(e, a)
+        }
+        let o = i * INST_FLOATS
+        for (k, x) in [(0u64, m), (12u64, s.items[i].inv)] {
+            let cols = [x.x_axis, x.y_axis, x.z_axis, x.w_axis]
+            for j in 0..4u64 {
+                s.words[o + k + j] = cols[j].x
+                s.words[o + k + 4 + j] = cols[j].y
+                s.words[o + k + 8 + j] = cols[j].z
+            }
+        }
+        s.words[o + 24] = s.items[i].tint.x
+        s.words[o + 25] = s.items[i].tint.y
+        s.words[o + 26] = s.items[i].tint.z
+        s.words[o + 27] = std.f32.from_bits(s.shapes[shape].root)
+        s.words[o + 28] = std.f32.from_bits(if s.items[i].lamp { 1 } else { 0 })
+    }
+    s.find_glowing()
+    s.top.build(s.lo, s.hi, n.to_u32(), 1, TOP_DEPTH)
+    // Tree leaves hold positions in `order`; instances are found by number, so resolve them here.
+    for i in 0..s.top.count.to_u64() {
+        for w in [3u64, 7u64] {
+            let b = s.top.nodes[i * NODE_FLOATS + w].to_bits()
+            if (b & LEAF) != 0 { s.top.nodes[i * NODE_FLOATS + w] = std.f32.from_bits(LEAF | s.top.order[(b & 0xfffffffu32).to_u64()]) }
+        }
+    }
+    if s.dirty { s.send_meshes() }
+    rhi.write_f32(s.node_buf, 0, s.top.nodes.view_of()[0..s.top.count.to_u64() * NODE_FLOATS])
+    if s.shines.len() > 0 { rhi.write_f32(s.glow_buf, 0, s.shines) }
+    if n > 0 { rhi.write_f32(s.inst_buf, 0, s.words.view_of()[0..n * INST_FLOATS]) }
+}
+/// Lists the instances that shine, each with a chance in proportion to the light it gives off.
+fn Scene.find_glowing(mut s: Scene) {
+    s.shines.clear()
+    let total: f32 = 0.0
+    for i in 0..s.items.len() {
+        let k = s.shapes[s.items[i].shape.to_u64()]
+        let o = i * INST_FLOATS
+        s.words[o + 29] = std.f32.from_bits(k.glow + GLOWING.to_u32())
+        s.words[o + 30] = std.f32.from_bits(k.glows)
+        s.words[o + 31] = 0.0
+        if k.glows == 0 || s.items[i].lamp || s.shines.len() == GLOWING * 2 { continue }
+        let m = s.items[i].m
+        let grown = m.determinant().abs().pow(2.0 / 3.0)
+        total += k.power * grown
+        s.shines.push(total)
+        s.shines.push(std.f32.from_bits(i.to_u32()))
+        s.words[o + 31] = grown
+    }
+    s.glowing = (s.shines.len() / 2).to_u32()
+    for i in 0..s.glowing.to_u64() {
+        s.words[s.shines[i * 2 + 1].to_bits().to_u64() * INST_FLOATS + 31] /= total
+        s.shines[i * 2] /= total
+    }
+}
+fn Scene.send_meshes(mut s: Scene) needs { rhi.Host } {
+    let use = rhi.BUF_STORAGE | rhi.BUF_COPY_DST
+    let top = s.max_instances.to_u64() * NODE_FLOATS
+    if top + s.nodes.len() > s.node_cap || s.tris.len() > s.tri_cap || s.tri_cap == 0 {
+        if s.tri_cap != 0 {
+            rhi.destroy_buffer(s.node_buf)
+            rhi.destroy_buffer(s.tri_buf)
+            rhi.destroy_buffer(s.glow_buf)
+            rhi.destroy_group(s.group)
+        }
+        s.node_cap = top + s.nodes.len() * 3 / 2 + NODE_FLOATS
+        s.tri_cap = s.tris.len() * 3 / 2 + TRI_FLOATS
+        s.node_buf = rhi.buffer(s.node_cap * 4, use)
+        s.tri_buf = rhi.buffer(s.tri_cap * 4, use)
+        // Room for every triangle to glow: two of a triangle's sixteen floats.
+        s.glow_buf = rhi.buffer(GLOWING * 8 + s.tri_cap / 2, use)
+        s.group = rhi.group(s.layout, [rhi.Bind.buffer(0, s.node_buf), rhi.Bind.buffer(1, s.tri_buf), rhi.Bind.buffer(2, s.inst_buf), rhi.Bind.buffer(3, s.glow_buf)])
+    }
+    rhi.write_f32(s.node_buf, top * 4, s.nodes)
+    rhi.write_f32(s.tri_buf, 0, s.tris)
+    if s.glows.len() > 0 { rhi.write_f32(s.glow_buf, GLOWING * 8, s.glows) }
+    s.dirty = false
+}
+/// Draws every instance from the ray scene's own buffers: vertex index = triangle * 3 + corner, instance index = instance.
+/// Bind `group` first.
+pub fn Scene.draw(s: Scene, mut c: rhi.Cmd) {
+    let i: u64 = 0
+    while i < s.items.len() {
+        let k = s.items[i].shape
+        let n: u64 = 1
+        while i + n < s.items.len() && s.items[i + n].shape == k { n += 1 }
+        c.draw_range(s.shapes[k.to_u64()].count * 3, n.to_u32(), s.shapes[k.to_u64()].first * 3, i.to_u32())
+        i += n
+    }
+}
+
+/// The nearest triangle on the CPU, for tools and tests. `id` is the instance number. Call after `upload`.
+pub fn Scene.cast(s: Scene, from: math.Vec3, dir: math.Vec3, max: f32) -> Option<geo.Hit> {
+    let best = geo.Hit { t: max, pos: from, nrm: dir }
+    let found = false
+    let todo: Vec<u32> = [0]
+    let inst: u32 = LEAF
+    while todo.len() > 0 {
+        let cur = todo.pop() ?? 0
+        if cur == LEAF - 1 {
+            inst = LEAF
+            continue
+        }
+        let (o, d) = if inst == LEAF { (from, dir) } else { (s.items[inst.to_u64()].inv.transform_point3(from), s.items[inst.to_u64()].inv.transform_vector3(dir)) }
+        if (cur & LEAF) == 0 {
+            let top = cur < s.max_instances
+            let base = if top { cur.to_u64() } else { (cur - s.max_instances).to_u64() } * NODE_FLOATS
+            for k in 0..2u64 {
+                let w: Vec<f32> = [if top { s.top.nodes[base + j] } else { s.nodes[base + j] } for j in 0..NODE_FLOATS]
+                let t0 = math.Vec3.new((w[k * 8] - o.x) / d.x, (w[k * 8 + 1] - o.y) / d.y, (w[k * 8 + 2] - o.z) / d.z)
+                let t1 = math.Vec3.new((w[k * 8 + 4] - o.x) / d.x, (w[k * 8 + 5] - o.y) / d.y, (w[k * 8 + 6] - o.z) / d.z)
+                let (a, b) = (t0.min(t1), t0.max(t1))
+                if std.f32.max(a.x, std.f32.max(a.y, std.f32.max(a.z, 0.0))) <= std.f32.min(b.x, std.f32.min(b.y, std.f32.min(b.z, best.t))) { todo.push(w[3 + k * 4].to_bits()) }
+            }
+        } else if inst == LEAF {
+            if s.items.len() == 0 { continue }
+            inst = cur & 0xfffffffu32
+            todo.push(LEAF - 1)
+            todo.push(s.shapes[s.items[inst.to_u64()].shape.to_u64()].root)
+        } else {
+            let first = (cur & 0xfffffffu32).to_u64()
+            for i in first..first + ((cur >> 28) & 7).to_u64() + 1 {
+                let q = i * TRI_FLOATS
+                let p = math.Vec3.new(s.tris[q], s.tris[q + 1], s.tris[q + 2])
+                let (e1, e2) = (math.Vec3.new(s.tris[q + 4], s.tris[q + 5], s.tris[q + 6]), math.Vec3.new(s.tris[q + 8], s.tris[q + 9], s.tris[q + 10]))
+                let h = d.cross(e2)
+                let k = 1.0 / e1.dot(h)
+                let r = o.sub(p)
+                let u = r.dot(h) * k
+                let x = r.cross(e1)
+                let v = d.dot(x) * k
+                let t = e2.dot(x) * k
+                if u >= 0.0 && v >= 0.0 && u + v <= 1.0 && t > 0.0 && t < best.t {
+                    found = true
+                    let n = s.items[inst.to_u64()].inv.transpose().transform_vector3(e1.cross(e2)).normalize_or_zero()
+                    best = geo.Hit { t, pos: from.add(dir.scale(t)), nrm: if n.dot(dir) > 0.0 { n.neg() } else { n }, id: inst }
+                }
+            }
+        }
+    }
+    if found { .Some(best) } else { .None }
+}

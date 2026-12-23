@@ -93,7 +93,11 @@ pub struct Frame {
     sky: SkyMap
     sky_turn: f32 = 0.0
     env_view: rhi.View
-    gi_view: rhi.View
+    gi_none: GiInput
+    gi_input: Option<GiInput> = Option.None
+    no_sky: SkyViews
+    lent: Option<SkyViews> = Option.None
+    lent_layout: rhi.Layout
     cells: rhi.Texture
     cluster: rhi.Pipeline
     cluster_group: rhi.Group
@@ -136,10 +140,17 @@ pub fn Frame.new() -> Frame needs { rhi.Host } {
         rhi.Slot.texture(5, all, .D2),
         rhi.Slot.texture_raw(6, all, .D2),
         rhi.Slot.texture(7, all, .Cube),
-        rhi.Slot.texture(8, all, .D3),
+        rhi.Slot.texture(8, all, .D2),
         rhi.Slot.depth(9, all, .D2Array),
         rhi.Slot.texture_uint(10, all, .D2),
         rhi.Slot.texture(11, all, .D2),
+        rhi.Slot.uniform(12, all),
+        rhi.Slot.texture(13, all, .D2),
+        rhi.Slot.texture(14, all, .D2),
+        rhi.Slot.texture(15, all, .D2),
+        rhi.Slot.texture(16, all, .D3),
+        rhi.Slot.texture(17, all, .D2),
+        rhi.Slot.uniform(18, all),
     ])
     let cast_layout = rhi.layout([rhi.Slot.uniform_dynamic(0, rhi.VERTEX)])
     let shadow = rhi.texture(rhi.TextureDesc { w: SHADOW_SIZE, h: SHADOW_SIZE, layers: CASCADES, format: DEPTH, usage: rhi.TEX_RENDER | rhi.TEX_BIND })
@@ -148,9 +159,11 @@ pub fn Frame.new() -> Frame needs { rhi.Host } {
     for i in 0..CASCADES { views.push(rhi.view(shadow, rhi.ViewDesc { dim: .D2, layer: i, layers: 1 })) }
     for i in 0..LAMP_LAYERS { views.push(rhi.view(lamps, rhi.ViewDesc { dim: .D2, layer: i, layers: 1 })) }
     let cast = rhi.buffer(256 * SHADOW_VIEWS.to_u64(), rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
-    let gi = rhi.texture(rhi.TextureDesc { w: 1, h: 1, d3: true, format: HDR, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
+    let blank = rhi.texture(rhi.TextureDesc { w: 1, h: 1, format: HDR, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
+    let blank3 = rhi.texture(rhi.TextureDesc { w: 1, h: 1, d3: true, format: HDR, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
     let sky = SkyMap.new()
     sky.set(layout, Sky {})
+    let env_view = rhi.view(sky.cube, rhi.ViewDesc { dim: .Cube })
     let cells = rhi.texture(rhi.TextureDesc { w: CLUSTER_W, h: CLUSTER_H, format: rhi.Format.RGBA32U, usage: rhi.TEX_BIND | rhi.TEX_STORAGE })
     let own = rhi.layout([rhi.Slot.image_write(0, rhi.COMPUTE, .D2, rhi.Format.RGBA32U)])
     Frame {
@@ -167,12 +180,14 @@ pub fn Frame.new() -> Frame needs { rhi.Host } {
         slots: Vec.filled((SHADOW_POINTS + SHADOW_SPOTS).to_u64(), Slot {})
         cmp: rhi.sampler(rhi.SamplerDesc { compare: .LessEqual })
         linear: rhi.sampler(rhi.SamplerDesc {})
-        blank: rhi.texture(rhi.TextureDesc { w: 1, h: 1, format: HDR, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
+        blank
         blank_depth: rhi.texture(rhi.TextureDesc { w: 1, h: 1, format: rhi.Format.R32F, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
         blank_cells: rhi.texture(rhi.TextureDesc { w: 1, h: 1, format: rhi.Format.RGBA32U, usage: rhi.TEX_BIND })
-        env_view: rhi.view(sky.cube, rhi.ViewDesc { dim: .Cube })
+        env_view
         sky
-        gi_view: rhi.view(gi, rhi.ViewDesc { dim: .D3 })
+        gi_none: GiInput { probes: blank, info: rhi.buffer(256, rhi.BUF_UNIFORM), mirror: blank, diffuse: blank, shape: blank }
+        no_sky: SkyViews { env: env_view, air: rhi.view(blank3, rhi.ViewDesc { dim: .D3 }), clouds: blank.view(), data: rhi.buffer(48, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST) }
+        lent_layout: rhi.layout([rhi.Slot.texture(0, all, .Cube)])
         cells
         cluster: rhi.compute(rhi.shader("${PRELUDE}${CLUSTER_WGSL}"), "cluster", [layout, own])
         cluster_group: rhi.group(own, [rhi.Bind.texture(0, cells)])
@@ -184,18 +199,23 @@ pub fn Frame.new() -> Frame needs { rhi.Host } {
 pub fn Frame.set_sky(mut f: Frame, move s: Sky) needs { rhi.Host } { f.sky.set(f.layout, move s) }
 /// Captures the sky again at the next `begin`. Call it when something your own sky reads has changed.
 pub fn Frame.refresh_sky(mut f: Frame) { f.sky_turn += 1.0 }
-/// Binds a 3D texture as `bones_gi`. For the global illumination system.
-pub fn Frame.set_gi(mut f: Frame, v: rhi.View) needs { rhi.Host } {
-    f.gi_view = v
+/// Lends the frame the textures of a sky system: call once, when the game starts. `Sky` then draws the background itself.
+pub fn Frame.use_sky(mut f: Frame, v: SkyViews) needs { rhi.Host } {
+    f.lent = .Some(v)
+    f.sky.set(f.layout, Sky { wgsl: SKY_LENT, layout: f.lent_layout, group: rhi.group(f.lent_layout, [rhi.Bind.view(0, v.env)]), every: 3 })
     if f.w != 0 { f.regroup() }
 }
+/// Group 0 without the sky's own textures: for the compute passes that write them.
+pub fn Frame.group_for_sky(f: Frame) -> rhi.Group { f.build }
 fn Frame.regroup(mut f: Frame) needs { rhi.Host } {
     for g in [f.build, f.early, f.late] { if g.id != 0 { rhi.destroy_group(g) } }
-    f.build = f.group0(f.blank, f.blank_depth, f.blank_cells)
-    f.early = f.group0(f.blank, f.blank_depth, f.cells)
-    f.late = f.group0(f.scene_color, f.scene_depth, f.cells)
+    let sky = f.lent ?? f.no_sky
+    f.build = f.group0(f.blank, f.blank_depth, f.blank_cells, f.no_sky)
+    f.early = f.group0(f.blank, f.blank_depth, f.cells, sky)
+    f.late = f.group0(f.scene_color, f.scene_depth, f.cells, sky)
 }
-fn Frame.group0(f: Frame, color: rhi.Texture, depth: rhi.Texture, cells: rhi.Texture) -> rhi.Group needs { rhi.Host } {
+fn Frame.group0(f: Frame, color: rhi.Texture, depth: rhi.Texture, cells: rhi.Texture, sky: SkyViews) -> rhi.Group needs { rhi.Host } {
+    let gi = f.gi_input ?? f.gi_none
     rhi.group(f.layout, [
         rhi.Bind.buffer(0, f.uni),
         rhi.Bind.view(1, f.shadow.view()),
@@ -205,10 +225,17 @@ fn Frame.group0(f: Frame, color: rhi.Texture, depth: rhi.Texture, cells: rhi.Tex
         rhi.Bind.texture(5, color),
         rhi.Bind.texture(6, depth),
         rhi.Bind.view(7, f.env_view),
-        rhi.Bind.view(8, f.gi_view),
+        rhi.Bind.texture(8, gi.probes),
         rhi.Bind.view(9, f.lamps.view()),
         rhi.Bind.texture(10, cells),
         rhi.Bind.texture(11, f.chain.ao),
+        rhi.Bind.buffer(12, gi.info),
+        rhi.Bind.texture(13, gi.mirror),
+        rhi.Bind.texture(14, gi.diffuse),
+        rhi.Bind.texture(15, gi.shape),
+        rhi.Bind.view(16, sky.air),
+        rhi.Bind.view(17, sky.clouds),
+        rhi.Bind.buffer(18, sky.data),
     ])
 }
 fn Frame.resize(mut f: Frame, w: u32, h: u32) needs { rhi.Host } {
@@ -437,10 +464,12 @@ pub fn Frame.begin_shadow(f: Frame, mut c: rhi.Cmd, view: u32) {
 /// Starts the opaque pass with the sky already drawn and group 0 bound.
 pub fn Frame.begin_opaque(f: Frame, mut c: rhi.Cmd) {
     c.render([rhi.Color { view: f.ms_color.view(), resolve: f.chain.haze[0], clear: .Some((0.0f32, 0.0f32, 0.0f32, 1.0f32)) }], .Some(rhi.Depth { view: f.ms_depth.view(), clear: .Some(0.0f32) }), TIMER_OPAQUE)
-    c.pipeline(f.sky.draw)
     c.group(0, f.early)
-    c.group(1, f.sky.own())
-    c.draw(3, 1)
+    if f.lent is .None {
+        c.pipeline(f.sky.draw)
+        c.group(1, f.sky.own())
+        c.draw(3, 1)
+    }
     f.watch(mut c)
 }
 fn Frame.watch(f: Frame, mut c: rhi.Cmd) { record_view(mut c, f.view_proj, f.camera.eye, (f.camera.fov * 0.5).tan() / f.h.to_f32(), false) }

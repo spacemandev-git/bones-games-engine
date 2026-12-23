@@ -1,0 +1,205 @@
+/// GPU tests of `gi`: what light must and must not do.
+namespace gi_test
+
+const SIZE: u32 = 96
+
+struct Stage { frame: gfx.Frame, batch: gfx.Batch, gi: gi.Gi, parts: Vec<(u32, u32, math.Mat4)>, lights: Vec<gfx.Light>, env: gfx.Environment }
+
+fn v(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
+fn Stage.new(q: gi.Quality) -> Stage needs { rhi.Host, rhi.Plat } {
+    assert rhi.Plat.open("gi_test", SIZE, SIZE, 1) == 0
+    let f = gfx.Frame.new()
+    let light = gi.Gi.new(mut f, gi.GiDesc { quality: q, timer: 0 })
+    Stage { batch: gfx.Batch.new(f), gi: light, frame: f, parts: [], lights: [], env: gfx.Environment { sun_dir: v(0.3, 0.8, 0.2), fog_density: 0.0 } }
+}
+fn Stage.place(mut s: Stage, size: math.Vec3, at: math.Vec3, k: geo.Material) needs { rhi.Host } {
+    let m = geo.box(size)
+    s.parts.push((s.batch.add_mesh(m, k), s.gi.add_mesh(m, k), math.Mat4.from_translation(at)))
+}
+/// A closed room around the origin, 4 m wide, with walls 0.3 m thick. Without the roof the sky shines in.
+fn Stage.shell(mut s: Stage, k: geo.Material, roof: bool) needs { rhi.Host } {
+    for side in [-1.0f32, 1.0] {
+        s.place(v(0.3, 4.6, 4.6), v(side * 2.15, 0.0, 0.0), k)
+        s.place(v(4.6, 4.6, 0.3), v(0.0, 0.0, side * 2.15), k)
+        if side < 0.0 || roof { s.place(v(4.6, 0.3, 4.6), v(0.0, side * 2.15, 0.0), k) }
+    }
+}
+fn Stage.run(mut s: Stage, frames: u32) needs { rhi.Host } {
+    for _i in 0..frames {
+        s.batch.clear()
+        s.gi.clear()
+        for p in s.parts {
+            s.batch.push(p.0, p.2)
+            s.gi.push(p.1, p.2)
+        }
+        s.batch.upload()
+        s.frame.begin(SIZE, SIZE, 0.0, gfx.Camera { eye: v(0.0, 0.0, 1.8), target: v(0.0, -0.2, 0.0), fov: 1.2, near: 0.05 }, s.env, s.lights)
+        s.gi.upload(mut s.frame)
+        let c = rhi.Cmd.new()
+        s.gi.compute(s.frame, mut c)
+        for i in 0..gfx.CASCADES {
+            s.frame.begin_shadow(mut c, i)
+            s.batch.cast(mut c)
+            c.end()
+        }
+        s.frame.begin_opaque(mut c)
+        s.batch.draw(mut c)
+        c.end()
+        s.frame.begin_late(mut c)
+        c.end()
+        s.frame.finish(mut c)
+        assert c.submit()
+    }
+}
+/// Mean linear colour of a rectangle of the HDR picture, in fractions of its size.
+fn Stage.mean(s: Stage, x0: f32, y0: f32, x1: f32, y1: f32) -> math.Vec3 needs { rhi.Host } {
+    let row: u32 = 768
+    let b = rhi.buffer((row * SIZE).to_u64(), rhi.BUF_COPY_DST | rhi.BUF_COPY_SRC)
+    let c = rhi.Cmd.new()
+    c.copy_to_buffer(s.frame.scene_color, rhi.Region { w: SIZE, h: SIZE }, b, 0, row)
+    assert c.submit()
+    let raw = rhi.read_now(b, 0, (row * SIZE).to_u64())
+    rhi.destroy_buffer(b)
+    let k = SIZE.to_f32()
+    let sum: [f32; 3] = [0.0; 3]
+    let n: f32 = 0.0
+    for y in (y0 * k).to_u64()..(y1 * k).to_u64() { for x in (x0 * k).to_u64()..(x1 * k).to_u64() {
+        for a in 0..3u64 {
+            let i = y * row.to_u64() + x * 8 + a * 2
+            sum[a] += half(raw[i].to_u32() | raw[i + 1].to_u32() << 8)
+        }
+        n += 1.0
+    } }
+    v(sum[0], sum[1], sum[2]).scale(1.0 / n)
+}
+fn half(b: u32) -> f32 {
+    let (e, m) = ((b >> 10) & 31, (b & 1023).to_f32())
+    if e == 0 { m / 16777216.0 } else { (1.0 + m / 1024.0) * (1u32 << e).to_f32() / 32768.0 }
+}
+const GREY: geo.Material = geo.Material { albedo: math.Vec3 { x: 0.6, y: 0.6, z: 0.6 }, rough: 0.9 }
+
+test "a closed room in sunlight stays dark" {
+    provide { rhi.Host, rhi.Plat } {
+        for q in [gi.Quality.Low, gi.Quality.Medium, gi.Quality.High] {
+            let s = Stage.new(q)
+            s.shell(GREY, true)
+            s.run(80)
+            let c = s.mean(0.0, 0.0, 1.0, 1.0)
+            s.gi.desc.quality = .Off
+            s.run(2)
+            let off = s.mean(0.0, 0.0, 1.0, 1.0)
+            assert c.x < off.x * 0.02
+            assert rhi.take_error() == ""
+        }
+    }
+}
+test "a red wall colours the grey one beside it" {
+    provide { rhi.Host, rhi.Plat } {
+        let s = Stage.new(.Medium)
+        s.shell(GREY, false)
+        s.place(v(0.05, 3.9, 3.9), v(-1.95, 0.0, 0.0), geo.Material { albedo: v(0.8, 0.02, 0.02), rough: 0.9 })
+        s.run(80)
+        let near = s.mean(0.24, 0.40, 0.30, 0.60)
+        let far = s.mean(0.60, 0.40, 0.70, 0.60)
+        assert near.x / near.z > far.x / far.z * 1.15
+        assert rhi.take_error() == ""
+    }
+}
+test "a lamp switched on shows in bounce light within 8 frames, and leaves again" {
+    provide { rhi.Host, rhi.Plat } {
+        let s = Stage.new(.Medium)
+        s.shell(GREY, true)
+        // The lamp shines away from the part of the picture that is measured.
+        let lamp = gfx.Light { pos: v(0.0, 0.5, 0.0), range: 12.0, color: v(6.0, 6.0, 6.0), spot: true, dir: v(0.0, 1.0, 0.0), angle: 1.0 }
+        s.run(60)
+        let dark = s.mean(0.3, 0.6, 0.7, 0.9).x
+        s.lights = [lamp]
+        s.run(8)
+        let soon = s.mean(0.3, 0.6, 0.7, 0.9).x
+        s.run(150)
+        let whole = s.mean(0.3, 0.6, 0.7, 0.9).x
+        s.lights = []
+        s.run(150)
+        let after = s.mean(0.3, 0.6, 0.7, 0.9).x
+        assert whole > 0.01 && dark < whole * 0.02
+        assert soon > whole * 0.4
+        assert after < whole * 0.05
+        assert rhi.take_error() == ""
+    }
+}
+test "a glowing panel lights a closed room" {
+    provide { rhi.Host, rhi.Plat } {
+        let s = Stage.new(.Medium)
+        s.shell(GREY, true)
+        s.place(v(0.5, 0.05, 0.5), v(0.0, 1.9, 0.0), geo.Material { albedo: v(0.0, 0.0, 0.0), emissive: v(20.0, 10.0, 5.0) })
+        s.run(120)
+        let c = s.mean(0.3, 0.6, 0.7, 0.9)
+        assert c.x > 0.05
+        assert c.x / c.y > 1.7 && c.x / c.y < 2.3
+        assert rhi.take_error() == ""
+    }
+}
+test "switching off gives the sky ambient of a frame without gi" {
+    provide { rhi.Host, rhi.Plat } {
+        let s = Stage.new(.Medium)
+        s.shell(GREY, false)
+        s.run(10)
+        s.gi.desc.quality = .Off
+        s.run(2)
+        let off = s.mean(0.0, 0.0, 1.0, 1.0)
+        s.frame.set_gi(.None)
+        s.run(1)
+        let none = s.mean(0.0, 0.0, 1.0, 1.0)
+        assert off.sub(none).length() < 1e-5
+        assert rhi.take_error() == ""
+    }
+}
+
+fn fixed(seed: u32) -> f32 { ((seed.to_f32() * 12.9898).sin() * 43758.547).fract().abs() }
+/// Every triangle of every instance, one by one.
+fn slow_cast(m: [geo.Mesh], at: [(u32, math.Mat4)], from: math.Vec3, dir: math.Vec3) -> f32 {
+    let best: f32 = 1e9
+    for p in at {
+        let g = m[p.0.to_u64()]
+        for t in 0..g.triangle_count() {
+            let q = p.1.transform_point3(g.at(g.idx[t * 3].to_u64()))
+            let (a, b) = (p.1.transform_point3(g.at(g.idx[t * 3 + 1].to_u64())).sub(q), p.1.transform_point3(g.at(g.idx[t * 3 + 2].to_u64())).sub(q))
+            let h = dir.cross(b)
+            let k = 1.0 / a.dot(h)
+            let r = from.sub(q)
+            let x = r.cross(a)
+            let (u, v, d) = (r.dot(h) * k, dir.dot(x) * k, b.dot(x) * k)
+            if u >= 0.0 && v >= 0.0 && u + v <= 1.0 && d > 0.0 && d < best { best = d }
+        }
+    }
+    best
+}
+test "rays find the same surface as trying every triangle" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("gi_test", SIZE, SIZE, 1) == 0
+        let s = gi.Scene.new(64)
+        let m = [geo.sphere(0.8, 12), geo.box(math.Vec3.new(1.0, 2.0, 0.6))]
+        for g in m { let _ = s.add_mesh(g, geo.Material {}) }
+        let at: Vec<(u32, math.Mat4)> = []
+        for i in 0..40u32 {
+            let p = math.Vec3.new(fixed(i * 3) * 12.0 - 6.0, fixed(i * 3 + 1) * 6.0 - 3.0, fixed(i * 3 + 2) * 12.0 - 6.0)
+            at.push((i % 2, math.Mat4.from_translation(p).mul(math.Mat4.from_rotation_y(i.to_f32()))))
+        }
+        for p in at { s.push(p.0, p.1, math.Vec3.ONE, false) }
+        s.upload()
+        let hits: u32 = 0
+        for i in 0..800u32 {
+            let from = math.Vec3.new(fixed(i + 1000) * 16.0 - 8.0, fixed(i + 2000) * 8.0 - 4.0, fixed(i + 3000) * 16.0 - 8.0)
+            let dir = math.Vec3.new(fixed(i + 4000) - 0.5, fixed(i + 5000) - 0.5, fixed(i + 6000) - 0.5).normalize_or_zero()
+            let want = slow_cast(m, at, from, dir)
+            match s.cast(from, dir, 1e9) {
+                .Some(h) => {
+                    hits += 1
+                    assert (h.t - want).abs() < 1e-3 * (1.0 + want)
+                }
+                .None => { assert want == 1e9 }
+            }
+        }
+        assert hits > 100
+    }
+}
