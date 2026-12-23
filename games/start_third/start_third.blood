@@ -1,0 +1,107 @@
+/// A third-person game: walk through a village, find its coins, bring them to the windmill.
+/// The world is `assets/village.scene`: edit it while the game runs.
+namespace start_third
+
+pub struct Game {
+    k: kit.Kit
+    level: kit.Level
+    hero: kit.Hero
+    coins: u32 = 0
+    /// Metres walked since the last footstep.
+    stride: f32 = 0.0
+}
+
+pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
+    let k = kit.Kit.open(kit.KitDesc {
+        title: "Windmill Village", tagline: "Find the coins and bring them to the mill", assets: "games/start_third/assets"
+        camera: "orbit distance 5.2 height 1.5 pitch -14 recenter 2.5", song: .Some(mixer.SongDesc { mood: .Happy, key: 7, seed: 4 })
+    })
+    k.bind("jump", "Jump", app.KEY_SPACE, kit.PAD_A)
+    k.bind("run", "Run", app.KEY_LSHIFT, kit.PAD_X)
+    k.ready()
+    k.sound("coin", "coin")
+    k.sound("jump", "jump")
+    k.sound("step", "soft footstep on gravel")
+    k.sound("win", "fanfare")
+    k.effect("sparkle", "small burst of golden sparks")
+    k.effect("dust", "small puff of brown dust")
+    let l = kit.Level.open(k, "village")
+    let h = kit.Hero.new(mut k, mut l.world, anim.HumanDesc { height: 1.7, hair_style: .Ponytail, hair: math.Vec3.new(0.30, 0.09, 0.02), shirt: math.Vec3.new(0.05, 0.24, 0.34) }, math.Vec3.ZERO, 0.0)
+    Game { k, level: l, hero: h }
+}
+fn Game.restart(mut g: Game) {
+    let (pos, yaw) = g.level.spawn_of("player")
+    g.hero.place(mut g.level.world, pos, yaw)
+    g.k.rig.face(yaw, -0.2)
+    g.level.reset()
+    g.coins = 0
+}
+fn Game.step(mut g: Game) needs { std.tasks.Tasks } {
+    if g.k.ticks == 1 { g.restart() }
+    let jump = g.k.actions.pressed("jump")
+    if jump && g.hero.body.grounded { g.k.hear("jump") }
+    let before = g.hero.body.pos
+    g.hero.step(mut g.level.world, g.k.move_world(), g.k.actions.held("run"), jump, true)
+    let feet = g.hero.body.pos
+    g.level.step(mut g.k, feet)
+    // Steps, landings and dust.
+    if g.hero.body.grounded { g.stride += feet.distance(before) }
+    if g.stride > 1.1 {
+        g.stride = 0.0
+        g.k.hear_at("step", feet)
+    }
+    if g.hero.body.landed > 3.0 { let _ = g.k.burst("dust", feet) }
+    for c in g.level.take(feet, 0.7) {
+        g.coins += c.1
+        g.k.hear("coin")
+        let _ = g.k.burst("sparkle", c.2.add(math.Vec3.new(0.0, 0.5, 0.0)))
+    }
+    if feet.y < -20.0 { g.restart() }
+    g.k.agent.goal("mill", g.level.left() == 0 && g.level.at_goal("mill", feet, 3.0))
+    if g.level.left() == 0 && g.level.at_goal("mill", feet, 3.0) {
+        g.k.hear("win")
+        g.k.over("The mill turns again", if g.k.ticks < 3600 { 3 } else { 2 }, [ui.Score { label: "Coins", value: "${g.coins}" }, ui.Score { label: "Time", value: ui.clock(g.k.ticks.to_f32() / 60.0) }])
+    }
+}
+fn Game.hud(mut g: Game) {
+    let u = g.k.ui
+    u.open("coins", ui.Area { anchor: .TopLeft, dx: 22.0, dy: 18.0, dir: .Row, gap: 10.0 })
+    u.icon(.Coin, 30.0, u.theme.accent)
+    u.scene_text("${g.coins}", 28.0)
+    u.close()
+    let line = if g.level.left() == 0 { "Go to the windmill" } else { "${g.level.left()} coins to find" }
+    let feet = g.hero.body.pos
+    if g.level.talker(feet, 2.4) is .Some(t) { line = t.1 }
+    u.open("line", ui.Area { anchor: .Bottom, dy: 30.0 })
+    u.scene_text(line, 22.0)
+    u.close()
+    g.k.ui = u
+}
+
+pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    if !g.k.begin() { return }
+    if g.level.follow(mut g.k) { g.restart() }
+    if g.level.ready { while g.k.tick() { g.step() } }
+    g.hero.film(mut g.k, g.level.world)
+    if !g.k.drawing() { return }
+    g.level.draw(mut g.k)
+    g.hero.draw(mut g.k)
+    if g.k.playing() { g.hud() }
+    g.k.show()
+}
+pub fn main() -> u8 {
+    provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
+        let g = init()
+        while !g.k.app.quit { frame(mut g) }
+        app.log("gpu ms: opaque ${rhi.timing(1)} late ${rhi.timing(2)} post ${rhi.timing(3)} sky ${rhi.timing(20) + rhi.timing(21) + rhi.timing(22) + rhi.timing(23)}, cpu ${g.k.cpu_ns / 1000} us")
+        0
+    }
+}
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat } { std.hot.box_new(init()) } }
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { rhi.Host, rhi.Plat, par.Web } {
+        let g: Game = std.hot.box_take(h)
+        frame(mut g)
+        std.hot.box_put(h, move g)
+    }
+}
