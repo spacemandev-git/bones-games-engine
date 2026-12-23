@@ -114,13 +114,18 @@ function judged(j) {
 /// Lint exits with 1 for advice too. A finding is an error when it says so; the rest is counted.
 function lint(j) { const s = read(j).split('\n').filter(l => /: (error|warning|advice) lint\[/.test(l) && !l.includes('.blood/pkgs')), bad = s.filter(l => /: error lint\[/.test(l)); j.note = `${s.length} lint findings`; return bad.length ? bad.slice(0, 10).join('\n') : j.code > 1 || j.code && !s.length ? tail(read(j), 12) : '' }
 
-const running = new Set(), end = sig => { for (const j of running) try { process.kill(-j.pid, sig) } catch { } }
-for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, () => { end('SIGKILL'); process.exit(130) })
+const running = new Set()
+/// Stops programs with everything they started; games and browsers lead process groups of their own.
+function end(pids) {
+  const kids = execFileSync('ps', ['-A', '-o', 'pid=,ppid='], { encoding: 'utf8' }).trim().split('\n').map(l => l.trim().split(/\s+/).map(Number))
+  for (const p of closure(pids, p => kids.filter(k => k[1] === p).map(k => k[0]))) try { process.kill(p, 'SIGKILL') } catch { }
+}
+for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, () => { end([...running].map(j => j.pid)); process.exit(130) })
 let failed = 0, slots = width + 2
 const run = j => new Promise(done => {
   j.log = join(OUT, `${j.name}.log`); const fd = openSync(j.log, 'w'), at = Date.now()
   const p = spawn(j.run[0], j.run.slice(1), { env: { ...process.env, BLOOD_DB: join(ROOT, '.blood/test', j.name), BLOOD_NO_VERDICT_CACHE: '1' }, stdio: ['ignore', fd, fd], detached: true }); closeSync(fd); j.pid = p.pid; running.add(j)
-  const timer = setTimeout(() => { j.late = true; try { process.kill(-p.pid, 'SIGKILL') } catch { } }, (j.extra ? 40 : 15) * 60000)
+  const timer = setTimeout(() => { j.late = true; end([p.pid]) }, (j.extra ? 40 : 15) * 60000)
   p.on('error', e => { j.code = 127; writeFileSync(j.log, String(e)) })
   p.on('close', code => {
     clearTimeout(timer); running.delete(j); j.code ??= code ?? 128; j.s = (Date.now() - at) / 1000
