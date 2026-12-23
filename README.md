@@ -57,7 +57,7 @@ tools/bones new my_game --kind coop    # or two players over the network
 ```
 
 <br clear="right">
-<img align="right" width="300" alt="A street at night, half of it as a depth picture" src="site/img/use-learn.webp">
+<img align="right" width="300" alt="One frame of a street at night in three strips: the picture, the distances, the things" src="docs/learn.webp">
 
 ### 4. Worlds to learn from
 
@@ -70,7 +70,7 @@ tools/bones record my_game --hours 10 --layers rgb,depth,ids,classes,normals,flo
 
 <br clear="right">
 <!-- grafts: this block, up to its end, can be cut -->
-<img align="right" width="300" alt="A garden at night, half of it under snow" src="site/img/use-grafts.webp">
+<img align="right" width="300" alt="A garden at night, half of it under snow" src="docs/graft.webp">
 
 ### 5. Worlds that others change
 
