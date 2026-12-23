@@ -60,12 +60,12 @@ game('packages', (name, dir) => { loose(name, dir, blocks(read(refs + 'packages.
 game('base', (name, dir) => { loose(name, dir, ['app', 'geo', 'par'].flatMap(p => blocks(read(`engine/${p}/README.md`)).map(b => b.code))); check('the READMEs of app, geo and par') })
 game('blood', (name, dir) => { loose(name, dir, blocks(read(refs + 'blood.md')).map(b => b.code)); check('blood.md, the shapes') })
 game('characters', (name, dir) => { loose(name, dir, blocks(read('docs/CHARACTERS.md')).map(b => b.code)); check('CHARACTERS.md, the functions') })
-game('recipes', name => {   // every recipe of the guide is built and drawn once, in one picture; without a graphics card (--no-draw) it is only checked
+game('recipes', name => {   // `check` finds no fault with any recipe of the guide, for people copy them; with a graphics card they are drawn, too, in one picture
   const all = [...read('docs/CHARACTERS.md').matchAll(/^```recipe\n([\s\S]*?)^```/gm)].map(m => m[1]), f = 'build/docs_recipes.txt'; mkdirSync(join(root, 'build'), { recursive: true })
   writeFileSync(join(root, f), all.map((r, i) => `=== r${i + 1}\n${r}`).join(''))
-  const r = spawnSync('tools/bones', ['character', ...(drawn ? ['sheet', f, '--view', 'three,portrait', '--out', 'build/docs_recipes.png'] : ['check', f])], { cwd: root, encoding: 'utf8' })
-  // `check` finds fault with the looks of a recipe, too; here it counts that it was built.
-  if (drawn ? r.status : all.some((_, i) => !r.stdout.includes(` r${i + 1}: `))) { bad++; console.log(`FAIL CHARACTERS.md, the recipes\n  ${(r.stdout + r.stderr).trim().split('\n').slice(0, 4).join('\n  ')}`) } else console.log(`ok   CHARACTERS.md, ${all.length} recipes${drawn ? ': build/docs_recipes.png' : ', not drawn'}`)
+  const run = (...a) => spawnSync('tools/bones', ['character', ...a], { cwd: root, encoding: 'utf8' })
+  let r = run('check', f); if (!r.status && drawn) r = run('sheet', f, '--view', 'three,portrait', '--out', 'build/docs_recipes.png')
+  if (r.status) { bad++; console.log(`FAIL CHARACTERS.md, the recipes\n  ${(r.stdout + r.stderr).trim().split('\n').filter(l => !/^ok /.test(l)).slice(0, 8).join('\n  ')}`) } else console.log(`ok   CHARACTERS.md, ${all.length} recipes${drawn ? ': build/docs_recipes.png' : ', not drawn'}`)
 })
 game('words', () => {
   const r = spawnSync('node', ['tools/character-words.mjs', 'check'], { cwd: root, encoding: 'utf8' })
