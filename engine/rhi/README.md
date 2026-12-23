@@ -20,14 +20,15 @@ wgpu-native 29.0.1.1 never names `CopyDst` in what a surface can do, though it w
 
 | | |
 | --- | --- |
-| Works, and looks the same: at most 1 step of 255 apart in the pictures compared | `sprite`, `ui`, and what a `kit` game draws without a 3D scene: `sprite_demo`, `start_tiles`, every widget of `ui_demo` |
-| Works, and looks nearly the same: 0.4 to 2 steps of 255 apart on average, from the list below | `gfx`, `sky`, `cast`, and still or gently moving `water`: `start_third`, `start_click`, `start_top`, `start_first`, `start_side`, `start_world` |
+| Works, and looks the same: at most 1 step of 255 apart in the pictures compared | `sprite`, `ui`, `puppet`, and what a `kit` game draws without a 3D scene: `sprite_demo`, `puppet_demo`, `start_tiles`, every widget of `ui_demo` |
+| Works, and looks nearly the same: 0.4 to 2 steps of 255 apart on average, from the list below | `gfx`, `sky`, `cast`, and still or gently moving `water`: `start_third`, `start_click`, `start_top`, `start_first`, `start_side`, `start_coop`; `start_world` too, which leaves out its meadow there |
 | Says that it needs WebGPU, while it loads | forests and grass (`foliage`), clusters of triangles (`vgeo`), `fluid`: `start_race`, `start_boat`, `start_flight` |
-| Tried in | Chromium 1248 on Linux, x86-64, NVIDIA, with keys, fingers and sound; Chromium 148 and the WebKit of Safari 27.3 on macOS, Apple GPU, the latter with keys, made-up fingers and sound; Safari in the simulator of iOS 27.2, without sound; the six 3D starters in both, too. **Not yet in Firefox or on a real phone** |
+| Tried in | Chromium 1248 on Linux, x86-64, NVIDIA, with keys, fingers and sound; Chromium 148 and the WebKit of Safari 27.3 on macOS, Apple GPU, the latter with keys, made-up fingers and sound; Safari in the simulator of iOS 27.2, without sound. In 3D: all seven starters above in Chromium, all but `start_coop` in both Safaris, `start_world` there before it had its meadow. **Not yet in Firefox or on a real phone** |
 
-- **Left out in 3D**: particles (fire, smoke, sparks; their lights stay), light that bounces (`Gi`), soft edges of the four samples in very bright places, some
+- **Left out in 3D**: particles from the GPU (fire, smoke, dust, sparks; their lights stay), light that bounces (`Gi`), soft edges of the four samples in very bright places, some
   steps of fog and clouds. Lamps, shadows, clouds, fog, exposure and bloom are there.
-- `caps().compute` is false there. A game that can do without a thing that needs it asks for it, as `ui_demo` does, and does not make that thing.
+- `caps().compute` is false there. A game that can do without a thing that needs it asks for it, as `ui_demo` and `start_world` do, and does not make that thing.
+- The memory of the page may climb to 1.5 GB in the first seconds of `start_world`: much for a phone.
 - Only those compute shaders run in which each invocation writes one texel, the one with its own number: they are drawn. The others count as **owed**, below.
   `gfx` and `sky` have a second text for each of theirs that does more (`twins.blood`). `const WEBGL2` in a shader with `gfx.PRELUDE` is true there.
 - Asking for other compute work is no fault: what it would have written counts as owed. The first draw that reads such a thing, or whose shader cannot be translated,
@@ -35,8 +36,8 @@ wgpu-native 29.0.1.1 never names `CopyDst` in what a surface can do, though it w
   `BUF_INDIRECT` ends it when it is made, before the first picture. It never shows a black picture instead.
 - Shaders are translated when their pipeline is made, a few milliseconds each. Compressed textures, storage buffers bound from their middle and GPU times are missing.
 - A browser that has `navigator.gpu` but no adapter is asked ten times, 2.3 seconds in all; the two files are fetched after the second refusal.
-- `node tools/test/webgl.mjs GAME` compares one frame of a build both ways. While a game loads, frames run ahead uncounted, so the two may be moments apart: waves and
-  clouds then differ more (up to 6 steps in `start_side`), and a second run tells. `tools/test-web-host.mjs "without WebGPU"` tests the way itself.
+- `node tools/test/webgl.mjs GAME` compares the same frame of a build both ways: slowly at first, so that both build the world in the same frame of the game, or waves and
+  clouds would be moments apart. `tools/test-web-host.mjs "without WebGPU"` tests the way itself.
 
 Speed at 1920x1080: medians of three runs, both ways in turn, in Chromium on Linux, x86-64, 24 cores, NVIDIA. **The machine was busy with other work** (load 25 to 55),
 so compare the two ways, not these numbers with another machine's.
