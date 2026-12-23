@@ -1,0 +1,68 @@
+namespace kit
+
+/// The ground of a scene, read from its `terrain` block.
+@derive(Copy, Eq) pub struct Land {
+    pub on: bool = false
+    pub at: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub size: f32 = 100.0
+    pub relief: f32 = 0.0
+    pub scale: f32 = 40.0
+    pub flat: f32 = 0.0
+    pub seed: u32 = 1
+}
+/// A stretch of trodden path: from, to, width.
+@derive(Copy, Eq) struct Trail { a: math.Vec3, b: math.Vec3, width: f32 }
+
+/// The `terrain` block of a scene, or none.
+pub fn land_of(f: scene.Flat, s: scene.Schemas) -> Land {
+    for i in f.items {
+        if i.block("terrain") is .Some(b) { return Land { on: true, at: i.pos(), size: s.num(b, "size"), relief: s.num(b, "relief"), scale: s.num(b, "scale"), flat: s.num(b, "flat"), seed: s.num(b, "seed").to_u32() } }
+    }
+    Land {}
+}
+/// Smooth noise on the plane, 0..1.
+pub fn noise(x: f32, z: f32, seed: u32) -> f32 {
+    let (i, j) = (x.floor(), z.floor())
+    let (u, v) = (x - i, z - j)
+    let (a, b) = (u * u * (3.0 - 2.0 * u), v * v * (3.0 - 2.0 * v))
+    let (ii, jj) = ((i + 40000.0).to_u32(), (j + 40000.0).to_u32())
+    let p = scene.chance(ii, jj, seed) * (1.0 - a) + scene.chance(ii + 1, jj, seed) * a
+    let q = scene.chance(ii, jj + 1, seed) * (1.0 - a) + scene.chance(ii + 1, jj + 1, seed) * a
+    p * (1.0 - b) + q * b
+}
+/// Height of the ground in metres.
+pub fn Land.height(l: Land, x: f32, z: f32) -> f32 {
+    if l.relief == 0.0 { return l.at.y }
+    let (u, v) = ((x - l.at.x) / l.scale, (z - l.at.z) / l.scale)
+    let h = noise(u, v, l.seed) + noise(u * 2.1, v * 2.1, l.seed + 1) * 0.4 + noise(u * 4.3, v * 4.3, l.seed + 2) * 0.12
+    let r = ((x - l.at.x) * (x - l.at.x) + (z - l.at.z) * (z - l.at.z)).sqrt()
+    l.at.y + h * l.relief * std.f32.smoothstep(l.flat, l.flat + l.scale * 0.8 + 1.0, r)
+}
+/// The same as samples, about half a metre apart, for physics and drawing.
+fn Land.map(l: Land) -> geo.Heights {
+    let n = std.num.clamp((l.size / 0.5).to_u32() + 1, 33, 385)
+    let cell = l.size / (n - 1).to_f32()
+    let g = geo.Heights { n, cell, origin_x: l.at.x - l.size * 0.5, origin_z: l.at.z - l.size * 0.5, h: Vec.filled(n.to_u64() * n.to_u64(), 0.0f32) }
+    for j in 0..n { for i in 0..n { g.h[(j * n + i).to_u64()] = l.height(g.origin_x + i.to_f32() * cell, g.origin_z + j.to_f32() * cell) } }
+    g
+}
+/// The ground to look at: its colours drift between two, paths are trodden into it, and it is bare where it is steep.
+fn ground_mesh(g: geo.Heights, a: math.Vec3, b: math.Vec3, trails: [Trail]) -> geo.Mesh {
+    let m = g.mesh()
+    m.color = Vec.filled(m.vertex_count() * 4, 1.0f32)
+    for i in 0..m.vertex_count() {
+        let p = m.at(i)
+        let k = std.f32.smoothstep(0.45, 0.75, noise(p.x * 0.35, p.z * 0.35, 77) * 0.6 + noise(p.x * 1.7, p.z * 1.7, 78) * 0.4)
+        k = k.max(std.f32.smoothstep(0.80, 0.62, m.normal_at(i).y))
+        for t in trails {
+            let run = math.Vec3.new(t.b.x - t.a.x, 0.0, t.b.z - t.a.z)
+            let s = (((p.x - t.a.x) * run.x + (p.z - t.a.z) * run.z) / run.length_sq().max(0.0001)).clamp(0.0, 1.0)
+            let (dx, dz) = (p.x - t.a.x - run.x * s, p.z - t.a.z - run.z * s)
+            let edge = (dx * dx + dz * dz).sqrt() + (noise(p.x * 1.3, p.z * 1.3, 79) - 0.5) * 0.7
+            k = k.max(1.0 - std.f32.smoothstep(t.width * 0.35, t.width * 0.5 + 0.35, edge))
+        }
+        let c = a.lerp(b, k).scale(0.82 + 0.36 * noise(p.x * 2.9, p.z * 2.9, 80))
+        for (x, v) in [(0u64, c.x), (1u64, c.y), (2u64, c.z)] { m.color[i * 4 + x] = v }
+    }
+    m
+}
