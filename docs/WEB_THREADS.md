@@ -25,21 +25,21 @@ Browsers share memory only on pages sent with these two headers:
 - **In a frame of your own page**: the page around it must be isolated as well.
 
 ## What it gives
-Least of 2 or 3 runs in Chromium, 1280x720, on a 24-core machine that others were using, so take them as a rough guide.
+Least of 3 runs in Chromium, 1280x720, on a 24-core machine that others were using, so take them as a rough guide.
 "Script" is the start and the first 30 frames without the waits between them.
 
-| | script, 1 thread | 4 threads | a later frame, 1 thread | 4 threads |
-| --- | --- | --- | --- | --- |
-| terrain_demo | 4.1 s | 2.9 s | 0.5 ms | 0.5 ms |
-| show_beacons | 2.5 s | 2.0 s | 4.6 ms | 3.3 ms |
-| starter | 1.9 s | 1.4 s | 0.7 ms | 0.8 ms |
-| show_ruins | 2.2 s | 1.9 to 2.1 s | 0.6 ms | 0.5 ms |
-| show_jungle | 3.8 s | 3.8 s | 0.9 ms | 1.0 ms |
-| phys_demo | 0.09 s | 0.10 s | 0.6 ms | 0.6 ms |
+| | frame 30 stands after, 1 thread | 4 threads | script of that, 1 thread | 4 threads | a later frame, 1 thread | 4 threads |
+| --- | --- | --- | --- | --- | --- | --- |
+| terrain_demo | 5.9 s | 4.3 s | 4.1 s | 2.9 s | 0.5 ms | 0.5 ms |
+| show_beacons | 4.4 s | 3.5 s | 2.5 s | 2.0 s | 3.4 ms | 3.6 ms |
+| starter | 2.7 s | 2.1 s | 1.5 s | 1.0 s | 1.0 ms | 0.9 ms |
+| show_ruins | 3.3 s | 3.0 s | 2.2 s | 2.0 s | 1.1 ms | 1.1 ms |
+| show_jungle | 4.4 s | 4.4 s | 3.8 s | 3.9 s | 1.2 ms | 1.0 ms |
+| phys_demo | 0.9 s | 0.9 s | 0.1 s | 0.1 s | 0.5 ms | 0.5 ms |
 
-So the gain is modest: up to a third of the script's loading time, and little or nothing per frame where the simulation is small.
-The time until the picture stands is mostly the graphics card making pipelines, which threads do not touch. Heavy simulation gains
-more: in `node tools/test-threads.mjs --time` cloth takes 110 ms instead of 252 on four threads and 100 fighters 97 instead of 280.
+So threads shorten loading, by up to a quarter, where a game makes its world with `par.chunks`, and do nothing for the frames of these
+games: their script takes a millisecond or a few. Heavy simulation gains: in `node tools/test-threads.mjs --time` cloth takes 110 ms
+instead of 252 on four threads, and the arena scenario 97 instead of 280.
 
 ## Jobs too small to share
 Waking a helper costs some microseconds. A place in the code whose work took under 0.03 ms the last time is begun alone, and
