@@ -64,23 +64,28 @@ test "an address that is being tried proves itself with what was asked there, ho
     let first = h.here[0].asks(2000, 666)
     assert first.len() <= 40
     // To say that packets came, also ones that were never sent, proves nothing.
-    for k in 0..40u64 { assert h.here[0].receive(2000, forge(mut c, have(c.seen + k))) && !h.here[0].proven() }
+    for k in 0..40u64 { assert h.here[0].receive(2000, forge(mut c, have(c.seen + k))) && h.here[0].proven(666) is .None }
     // The answer for one address is none for another.
     let _ = h.here[0].asks(2200, 777)
     assert c.receive(2300, first)
     let answer = one(mut c, 2300)
-    assert h.here[0].receive(2300, answer) && !h.here[0].proven()
+    assert h.here[0].receive(2300, answer) && h.here[0].proven(777) is .None
     // It is one for the address that it was asked at, also when that was asked again since, a long time ago.
     let again = h.here[0].asks(2400, 666)
     for k in 0..30u64 { let _ = h.here[0].asks(2600 + k * 200, 666) }
-    assert c.receive(9000, again) && h.here[0].receive(9000, one(mut c, 9000)) && h.here[0].proven()
-    // And not for the next time. Nothing is held back at the address that proved itself.
+    assert c.receive(9000, again) && h.here[0].receive(9000, one(mut c, 9000)) && h.here[0].proven(666) == .Some(true)
+    // Nothing is held back at the address that proved itself, and it does not hold for the next time.
     h.here[0].moved(666)
-    assert !h.here[0].proven() && h.here[0].dare is .None
+    assert h.here[0].proven(666) is .None && h.here[0].dare is .None
     let last = h.here[0].asks(9100, 666)
-    assert h.here[0].receive(9100, forge(mut c, c.answer_to(first))) && !h.here[0].proven()
-    assert h.here[0].receive(9100, forge(mut c, c.answer_to(last))) && h.here[0].proven()
+    assert h.here[0].receive(9100, forge(mut c, c.answer_to(first))) && h.here[0].proven(666) is .None
+    // An answer from elsewhere is worth nothing, not even when it comes once more from where it should.
+    assert h.here[0].receive(9100, forge(mut c, c.answer_to(last))) && h.here[0].proven(7) == .Some(false) && h.here[0].proven(666) is .None
+    let _ = h.here[0].asks(9200, 666)
+    assert h.here[0].receive(9200, forge(mut c, c.answer_to(last))) && h.here[0].proven(666) is .None
     // Who proved one address and moves to another starts from nothing.
+    let more = h.here[0].asks(9300, 666)
+    assert h.here[0].receive(9300, forge(mut c, c.answer_to(more))) && h.here[0].proven(666) == .Some(true)
     h.here[0].moved(777)
     assert h.here[0].dare is .Some(_)
 }
@@ -96,4 +101,45 @@ fn Session.answer_to(c: Session, p: [u8]) -> Vec<u8> {
     assert ok && b[0] == DARE
     b[0] = DARED
     b
+}
+/// Hears everything on the way, holds no key, and is always a moment quicker.
+test "a stranger who repeats every packet from elsewhere ends nobody's session, however long" {
+    let (h, c, sea) = inside(3)
+    let now: u64 = 2000
+    let out: Vec<Vec<u8>> = []
+    let start = h.here[0].seq
+    let got: u64 = 0
+    for k in 0..1200u64 {
+        now += 50
+        let _ = c.tell(1, words(40, k), true)
+        let _ = h.here[0].tell(3, zeros(300), false)
+        // Six packets a tick; each comes from the stranger first, and in between from the player.
+        for i in 0..6u64 {
+            let _ = c.tell(3, [1], false)
+            out.clear()
+            c.flush(now, mut out)
+            for p in out {
+                if i % 2 == 0 { h.take(now, 666, p, mut sea) }
+                h.take(now, 7, p, mut sea)
+            }
+        }
+        out.clear()
+        h.here[0].flush(now, mut out)
+        // The last word of a tick was the player's, so they hear the answer; for 15 s in between they do not.
+        if k < 400 || k > 700 { for p in out { let _ = c.receive(now, p) } }
+        c.mail.clear()
+        for m in std.mem.take(mut h.here[0].mail) { if m.reliable { got += 1 } }
+    }
+    assert h.here[0].state is .Open && c.state is .Open && got > 1190
+    // The two ends must never be half of 32 bits apart, or they no longer know which number is meant.
+    assert h.here[0].seq - start < (1u64 << 20) * 1300
+}
+
+test "what is asked at one address is no answer for another" {
+    let s = Session.serve(1, [1u8; 32], [2u8; 32], [3, 4], Limits {}, 0)
+    let out: Vec<Vec<u8>> = []
+    s.last_size = 40
+    s.moved(8)
+    s.probe(10, 7, mut out)
+    assert s.dare is .Some(_) && s.asked is .Some(_) && s.dare != s.asked
 }

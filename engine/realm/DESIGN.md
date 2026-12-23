@@ -49,7 +49,7 @@ pub fn Session.gone(s: Session) -> bool           // closed, and said so: the se
 pub fn Session.silence(s: Session) -> u64         // milliseconds since anything was heard
 pub fn Session.newest(s: Session) -> bool         // the packet just received is the newest so far
 pub fn Session.probe(mut s: Session, now: u64, to: u64, mut out: Vec<Vec<u8>>)    // one small packet that asks the address `to` whether it is them
-pub fn Session.proven(s: Session) -> bool         // what `probe` asked last was said back
+pub fn Session.proven(mut s: Session, from: u64) -> Option<bool>    // this packet says back what `probe` asked: true from there, false from elsewhere
 pub fn Session.moved(mut s: Session, to: u64 = 0) // packets now go to another address: start gently there
 pub fn session_id(packet: [u8]) -> u32            // which session a packet is for; 0: none yet, ask the Porter
 // The server's first answer keeps no state and is no larger than the question (cookie), so forged senders cost nothing.
@@ -91,7 +91,7 @@ How it stands in `mmo` now (`games/realm_demo` is the smallest world, `games/rea
 let id = net.session_id(packet)
 if sessions has id {
     if s.receive(now, packet) && from != route(id) && s.newest() { claim(id) = from }    // s.probe(now, claim(id), out) every 200 ms, sent there
-    if claim(id) was asked && s.proven() { set route(id) = claim(id); s.moved(route(id)) }    // a broken WebSocket has no route: then at once
+    if s.proven(from) == .Some(true) { set route(id) = from; s.moved(from) }             // a broken WebSocket has no route: then at once
 }
 else { match porter.answer(now, from, packet) { .Reply(b) => send(from, b), .Welcome { session, hello } => admit, or session.close(why), .Drop => {} } }
 ```
