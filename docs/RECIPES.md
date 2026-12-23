@@ -6,7 +6,7 @@ Copy a snippet into a file of your game under its own `namespace` line, and add 
 `games/recipes/package.blood` show how). The game around it has the shape of `games/starter`. "Every tick" means 60 times a second: `logic.Clock`
 counts ticks for you. For `needs { std.tasks.Tasks }`, `main` provides `std.tasks.PoolTasks` and the web exports `par.Web`. Look at one with `RECIPE=door tools/shot.sh recipes build/door.png 120`, or play with it: `RECIPE=car build/recipes`.
 
-**Things in the world:** [a door that opens when I come near](#a-door-that-opens-when-i-come-near), [a lamp that flickers and casts a shadow](#a-lamp-that-flickers-and-casts-a-shadow), [coins to collect, with a score](#coins-to-collect-with-a-score), [a flag in the wind](#a-flag-in-the-wind), [smoke from a chimney](#smoke-from-a-chimney), [crates that fall over when I throw something](#crates-that-fall-over-when-i-throw-something), [an explosion that throws things about](#an-explosion-that-throws-things-about), [marks that stay where something hit](#marks-that-stay-where-something-hit).
+**Things in the world:** [a door that opens when I come near](#a-door-that-opens-when-i-come-near), [a lamp that flickers and casts a shadow](#a-lamp-that-flickers-and-casts-a-shadow), [coins to collect, with a score](#coins-to-collect-with-a-score), [a flag in the wind](#a-flag-in-the-wind), [smoke from a chimney](#smoke-from-a-chimney), [crates that fall over when I throw something](#crates-that-fall-over-when-i-throw-something), [a house that breaks where I hit it](#a-house-that-breaks-where-i-hit-it), [any model of mine that breaks and falls like a building](#any-model-of-mine-that-breaks-and-falls-like-a-building), [an explosion that throws things about](#an-explosion-that-throws-things-about), [marks that stay where something hit](#marks-that-stay-where-something-hit).
 
 **Land, sky and weather:** [mountains made from a sentence](#mountains-made-from-a-sentence), [a forest with a clearing](#a-forest-with-a-clearing), [a land and its plants from one sentence](#a-land-and-its-plants-from-one-sentence), [a village I can walk through](#a-village-i-can-walk-through), [day and night](#day-and-night), [rain that wets the ground](#rain-that-wets-the-ground).
 
@@ -151,6 +151,43 @@ pub fn Yard.throw(mut y: Yard, from: math.Vec3, dir: math.Vec3) {
 pub fn Yard.tick(mut y: Yard) needs { std.tasks.Tasks } { y.world.step() }
 ```
 Change 25 for the speed of the throw, `density` for the weight (wood 600, steel 7800), `friction` and `restitution` for slip and bounce.
+
+## A house that breaks where I hit it
+Packages: `gfx` `math` `phys` `rhi` `ruin`
+```blood
+const COT: str = "room stone from 0 0 to 5 4 high 2.4 thick 0.4\ndoor south at 1.5 wide 1 high 2\nwindow south at 3.7 wide 0.9 high 0.9 sill 1 glass\nroof tile from 0 0 to 5 4 up 2.4 high 2 over 0.3 along x gables stone"
+pub struct Wreck { pub world: phys.World, pub ruins: ruin.Ruins, house: u32 }
+pub fn Wreck.new(mut b: gfx.Batch, pos: math.Vec3) -> Wreck needs { rhi.Host } fails { ruin.Bad } {
+    let w = phys.World.new()
+    let _ = w.add(phys.BodyDesc { shape: w.box(math.Vec3.new(80.0, 1.0, 80.0)), kind: .Static, pos: math.Vec3.new(0.0, -0.5, 0.0) })
+    let (r, plan) = (ruin.Ruins.new(mut w, ruin.Options {}), ruin.build(COT)?)
+    let _ = r.add(mut w, plan, pos, math.Quat.IDENTITY)?
+    Wreck { house: b.add(plan.model([])), ruins: r, world: w }
+}
+/// A shot along `dir`, wherever it lands. Heavy bodies of the same world break the house by themselves.
+pub fn Wreck.shoot(mut h: Wreck, from: math.Vec3, dir: math.Vec3) {
+    if h.world.ray(from, dir, 100.0, phys.Filter {}) is .Some(at) { let _ = h.ruins.hit(mut h.world, at.pos, dir, 60000.0) }
+}
+/// Every tick, instead of `world.step()`. Then `ruins.events` says where to puff dust and what to play, `ruins.changed` which boxes ways must avoid.
+pub fn Wreck.tick(mut h: Wreck) needs { std.tasks.Tasks } { h.ruins.step(mut h.world) }
+pub fn Wreck.draw(h: Wreck, mut b: gfx.Batch) { b.push_skinned(h.house, math.Mat4.IDENTITY, h.ruins.joints(h.world, 0, 1.0)) }
+```
+Change the text for other buildings (`ruin.help()` lists the words, `ruin.TOWER`, `BRIDGE` and `HALL` are ready), 60000 for the joules of a shot: a hammer has 500, a cannonball 100000.
+
+## Any model of mine that breaks and falls like a building
+Packages: `cloth` `geo` `ruin`
+```blood
+/// Cuts a closed mesh with `cloth.fracture`. What touches the ground at y = 0 is held by it.
+pub fn breakable(m: geo.Mesh, stuff: ruin.Stuff, pieces: u32) -> ruin.Plan {
+    let kind = match stuff { .Wood => cloth.Break.Wood, .Glass => cloth.Break.Glass, _ => cloth.Break.Stone }
+    let b = cloth.fracture(m, cloth.Fracture { kind, pieces })
+    let p = ruin.Plan { name: m.name.clone() }
+    for q in b.pieces { let _ = p.chunk(stuff, q.mesh, q.fresh, q.at, q.volume, q.at.y + q.mesh.bounds().min.y < 0.02) }
+    for k in b.bonds { p.join(k.a, k.b, k.area, k.at, k.n) }
+    p
+}
+```
+Change `pieces` for finer rubble. Then `ruins.add(mut world, plan, pos, rot)` and `plan.model([])`, as for a house that breaks where I hit it.
 
 ## An explosion that throws things about
 Packages: `math` `mixer` `phys` `vfx`

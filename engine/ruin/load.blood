@@ -1,0 +1,328 @@
+namespace ruin
+
+// Where the weight goes. Pieces are stiff, joints give a little: each piece moves and turns until its joints carry it. That is one large
+// set of equations, solved by conjugate gradients from where the last solution was, a few rounds each tick.
+
+/// The joints of one structure and what they carry. Everything is in the space of the structure.
+struct Truss {
+    at: Vec<math.Vec3>
+    /// Newtons.
+    weight: Vec<f32>
+    /// Down, in the space of the structure.
+    down: math.Vec3 = math.Vec3 { x: 0.0, y: -1.0, z: 0.0 }
+    /// On the ground: does not give.
+    fixed: Vec<bool>
+    /// No longer part of what stands.
+    out: Vec<bool>
+    bonds: Vec<Bond>
+    /// Stiffness along the normal, across it and against turning.
+    k: Vec<math.Vec3> = []
+    /// Pascals its material takes: pulled, pressed, slid.
+    most: Vec<math.Vec3> = []
+    /// 1 sound, 0 parted.
+    health: Vec<f32>
+    /// How near it is to giving way under a load that is too much, 0..1, and how much of what it can take it carries (1 is all).
+    strain: Vec<f32>
+    ratio: Vec<f32>
+    /// The joints that still hold, in order.
+    live: Vec<u32>
+    /// The same joints as the search wants them, side by side.
+    links: Vec<Link> = []
+    /// The solution: moves and turns. Then what is still wrong, and the way the search goes.
+    u: Vec<math.Vec3>
+    t: Vec<math.Vec3>
+    ru: Vec<math.Vec3>
+    rt: Vec<math.Vec3>
+    pu: Vec<math.Vec3>
+    pt: Vec<math.Vec3>
+    rz: f64 = 0.0
+    goal: f64 = 0.0
+    /// Answers to `apply`, and one over the stiffness each piece sees.
+    yu: Vec<math.Vec3>
+    yt: Vec<math.Vec3>
+    du: Vec<f32>
+    dt: Vec<f32>
+    /// What to change next for what is wrong: a guess from each piece alone, and one from whole clumps.
+    zu: Vec<math.Vec3>
+    zt: Vec<math.Vec3>
+    clumps: Clumps
+}
+/// A joint that holds: its two pieces, the ways from their middles to it, its normal, and its stiffness across it, how much more along
+/// the normal, and against turning.
+@derive(Copy) struct Link { a: u32, b: u32, ra: math.Vec3, rb: math.Vec3, n: math.Vec3, across: f32, along: f32, turn: f32 }
+/// Pieces in at most 32 clumps that move stiffly: a small set of equations solved outright, which carries loads across the structure at
+/// once. Without it the search takes ten times as many rounds.
+struct Clumps {
+    of: Vec<u32>
+    mid: Vec<math.Vec3>
+    /// The lower triangle of the factor, row after row, and one over its diagonal.
+    l: Vec<f64> = []
+    d: Vec<f64> = []
+    x: Vec<f64>
+}
+/// Metres per second squared; a structure is made for this pull.
+const EARTH: f32 = 9.81
+/// A joint carries this many times what it must at rest: made stronger where the material alone would not do.
+const SAFE: f32 = 2.4
+
+fn Truss.new(p: Plan, makes: [Make]) -> Truss {
+    let (n, m) = (p.pieces.len(), p.bonds.len())
+    let known = p.sag.len() == n
+    let at: Vec<math.Vec3> = [q.at for q in p.pieces]
+    let clumps = Clumps.new(at)
+    let s = Truss {
+        at, weight: [q.volume * makes[q.stuff.at()].density * EARTH for q in p.pieces], fixed: [q.fixed for q in p.pieces], out: Vec.filled(n, false), bonds: p.bonds.clone()
+        health: Vec.filled(m, 1.0), strain: Vec.filled(m, 0.0), ratio: Vec.filled(m, 0.0), live: [i.to_u32() for i in 0..m]
+        u: if known { p.sag.clone() } else { Vec.filled(n, V0) }, t: if known { p.lean.clone() } else { Vec.filled(n, V0) }
+        ru: Vec.filled(n, V0), rt: Vec.filled(n, V0), pu: Vec.filled(n, V0), pt: Vec.filled(n, V0), yu: Vec.filled(n, V0), yt: Vec.filled(n, V0)
+        du: Vec.filled(n, 0.0), dt: Vec.filled(n, 0.0), zu: Vec.filled(n, V0), zt: Vec.filled(n, V0), clumps
+    }
+    for b in p.bonds {
+        let (x, y) = (makes[p.pieces[b.a.to_u64()].stuff.at()], makes[p.pieces[b.b.to_u64()].stuff.at()])
+        let long = fmax(s.at[b.a.to_u64()].distance(s.at[b.b.to_u64()]), 0.05)
+        let e = 1.0e8 * fmin(x.stiff, y.stiff) * b.area / long
+        s.k.push(v3(e, e * 0.4, e * b.area / 12.0))
+        s.most.push(v3(fmin(x.pull, y.pull), fmin(x.push, y.push), fmin(x.shear, y.shear)))
+    }
+    s
+}
+/// Finds the joints that hold between pieces that stand.
+fn Truss.renew(mut s: Truss) {
+    s.live.clear()
+    for i in 0..s.bonds.len() { if s.health[i] > 0.0 && !s.out[s.bonds[i].a.to_u64()] && !s.out[s.bonds[i].b.to_u64()] { s.live.push(i.to_u32()) } }
+}
+/// Works out how stiff the joints of each piece are together.
+fn Truss.ready(mut s: Truss) {
+    let n = s.at.len()
+    for i in 0..n {
+        s.du[i] = 0.0
+        s.dt[i] = 0.0
+    }
+    s.links.clear()
+    for l in s.live {
+        let (b, k) = (s.bonds[l.to_u64()], s.k[l.to_u64()])
+        s.links.push(Link { a: b.a, b: b.b, ra: b.at.sub(s.at[b.a.to_u64()]), rb: b.at.sub(s.at[b.b.to_u64()]), n: b.n, across: k.y, along: k.x - k.y, turn: k.z })
+        for i in [b.a.to_u64(), b.b.to_u64()] {
+            s.du[i] += (k.x + k.y * 2.0) / 3.0
+            s.dt[i] += k.z + b.at.sub(s.at[i]).length_sq() * (k.x + k.y * 2.0) / 3.0
+        }
+    }
+    for i in 0..n {
+        if s.fixed[i] || s.du[i] <= 0.0 {
+            // Nothing holds it, or the ground does: it takes no part.
+            s.du[i] = 0.0
+            s.dt[i] = 0.0
+            s.u[i] = V0
+            s.t[i] = V0
+        } else {
+            s.du[i] = 1.0 / s.du[i]
+            s.dt[i] = 1.0 / s.dt[i]
+        }
+    }
+    s.gather()
+}
+/// Starts the search again from the last solution. Call it after anything changed.
+fn Truss.start(mut s: Truss) {
+    s.ready()
+    for i in 0..s.at.len() {
+        s.ru[i] = if s.du[i] > 0.0 { s.down.scale(s.weight[i]) } else { V0 }
+        s.rt[i] = V0
+    }
+    // Good is what leaves a thousandth of the work the whole weight does.
+    s.goal = s.guess() * 0.000004
+    s.apply(false)
+    for i in 0..s.at.len() {
+        s.ru[i] = s.ru[i].sub(s.yu[i])
+        s.rt[i] = s.yt[i].neg()
+    }
+    s.rz = s.guess()
+    for i in 0..s.at.len() {
+        s.pu[i] = s.zu[i]
+        s.pt[i] = s.zt[i]
+    }
+}
+/// The forces that moves and turns call up: of the solution, or of the way the search goes.
+fn Truss.apply(mut s: Truss, search: bool) {
+    for i in 0..s.at.len() {
+        s.yu[i] = V0
+        s.yt[i] = V0
+    }
+    for l in s.links {
+        let (i, j) = (l.a.to_u64(), l.b.to_u64())
+        let (ui, ti, uj, tj) = if search { (s.pu[i], s.pt[i], s.pu[j], s.pt[j]) } else { (s.u[i], s.t[i], s.u[j], s.t[j]) }
+        let d = uj.add(tj.cross(l.rb)).sub(ui).sub(ti.cross(l.ra))
+        let f = d.scale(l.across).add(l.n.scale(d.dot(l.n) * l.along))
+        let m = tj.sub(ti).scale(l.turn)
+        s.yu[i] = s.yu[i].sub(f)
+        s.yt[i] = s.yt[i].sub(m).sub(l.ra.cross(f))
+        s.yu[j] = s.yu[j].add(f)
+        s.yt[j] = s.yt[j].add(m).add(l.rb.cross(f))
+    }
+    // What does not give takes any force.
+    for i in 0..s.at.len() { if s.du[i] == 0.0 {
+        s.yu[i] = V0
+        s.yt[i] = V0
+    } }
+}
+fn Truss.done(s: Truss) -> bool { s.rz <= s.goal }
+/// Goes on searching for up to `rounds`; true once the solution is good.
+fn Truss.solve(mut s: Truss, rounds: u32) -> bool {
+    let n = s.at.len()
+    for _r in 0..rounds {
+        if s.done() { return true }
+        s.apply(true)
+        let pap: f64 = 0.0
+        for i in 0..n { pap += (s.pu[i].dot(s.yu[i]) + s.pt[i].dot(s.yt[i])).to_f64() }
+        // Rounding can spoil a long search: begin it again from here.
+        if !(pap > 0.0) {
+            s.start()
+            return s.done()
+        }
+        let step = (s.rz / pap).to_f32()
+        for i in 0..n {
+            if s.du[i] == 0.0 { continue }
+            s.u[i] = s.u[i].add(s.pu[i].scale(step))
+            s.t[i] = s.t[i].add(s.pt[i].scale(step))
+            s.ru[i] = s.ru[i].sub(s.yu[i].scale(step))
+            s.rt[i] = s.rt[i].sub(s.yt[i].scale(step))
+        }
+        let next = s.guess()
+        let keep = (next / s.rz).to_f32()
+        s.rz = next
+        for i in 0..n {
+            s.pu[i] = s.zu[i].add(s.pu[i].scale(keep))
+            s.pt[i] = s.zt[i].add(s.pt[i].scale(keep))
+        }
+    }
+    s.done()
+}
+fn Clumps.new(at: [math.Vec3]) -> Clumps {
+    let lots: Vec<Vec<u32>> = []
+    halve(at, [i.to_u32() for i in 0..at.len()], std.num.max(at.len() / 32 + 1, 10u64), mut lots)
+    let c = Clumps { of: Vec.filled(at.len(), 0), mid: [], x: Vec.filled(lots.len() * 6, 0.0) }
+    for k in 0..lots.len() {
+        let m = V0
+        for i in lots[k] {
+            c.of[i.to_u64()] = k.to_u32()
+            m = m.add(at[i.to_u64()])
+        }
+        c.mid.push(m.scale(1.0 / lots[k].len().to_f32()))
+    }
+    c
+}
+/// Sets up the equations of the clumps from the joints between them, and takes them apart (Cholesky).
+fn Truss.gather(mut s: Truss) {
+    let n = s.clumps.mid.len() * 6
+    let m: Vec<f64> = Vec.filled(n * n, 0.0)
+    for q in s.live {
+        let (b, k) = (s.bonds[q.to_u64()], s.k[q.to_u64()])
+        let (i, j) = (b.a.to_u64(), b.b.to_u64())
+        let (gi, gj) = (s.clumps.of[i].to_u64(), s.clumps.of[j].to_u64())
+        let (mi, mj) = (s.du[i] > 0.0, s.du[j] > 0.0)
+        if (gi == gj && mi == mj) || (!mi && !mj) { continue }
+        for from in 0..2u64 {
+            if !(if from == 0 { mi } else { mj }) { continue }
+            let g = if from == 0 { gi } else { gj }
+            let sign = if from == 0 { -1.0f32 } else { 1.0f32 }
+            for c in 0..6u64 {
+                // The clump moves or turns by one: the forces at the joint.
+                let e = [math.Vec3.X, UP, math.Vec3.Z][c % 3]
+                let d = if c < 3 { e } else { e.cross(b.at.sub(s.clumps.mid[g])) }
+                let f = d.scale(k.y).add(b.n.scale(d.dot(b.n) * (k.x - k.y))).scale(sign)
+                let t = if c < 3 { V0 } else { e.scale(k.z * sign) }
+                for to in 0..2u64 {
+                    if !(if to == 0 { mi } else { mj }) { continue }
+                    let h = if to == 0 { gi } else { gj }
+                    let w = if to == 0 { -1.0f32 } else { 1.0f32 }
+                    let r = b.at.sub(s.clumps.mid[h]).cross(f).add(t)
+                    let row = [f.x, f.y, f.z, r.x, r.y, r.z]
+                    for a in 0..6u64 { m[(h * 6 + a) * n + g * 6 + c] += (row[a] * w).to_f64() }
+                }
+            }
+        }
+    }
+    s.clumps.d = Vec.filled(n, 0.0)
+    for i in 0..n {
+        for j in 0..=i {
+            let x = m[i * n + j]
+            for q in 0..j { x -= m[i * n + q] * m[j * n + q] }
+            if i == j {
+                // A clump that nothing holds takes no part.
+                let ok = x > 0.001
+                m[i * n + i] = if ok { std.f64.sqrt(x) } else { 0.0 }
+                s.clumps.d[i] = if ok { 1.0 / m[i * n + i] } else { 0.0 }
+            } else { m[i * n + j] = x * s.clumps.d[j] }
+        }
+    }
+    s.clumps.l = move m
+}
+/// Fills `zu` and `zt` from what is still wrong, and returns the product of the two.
+fn Truss.guess(mut s: Truss) -> f64 {
+    let n = s.clumps.x.len()
+    for i in 0..n { s.clumps.x[i] = 0.0 }
+    for i in 0..s.at.len() { if s.du[i] > 0.0 {
+        let g = s.clumps.of[i].to_u64()
+        let (f, t) = (s.ru[i], s.rt[i].add(s.at[i].sub(s.clumps.mid[g]).cross(s.ru[i])))
+        let all = [f.x, f.y, f.z, t.x, t.y, t.z]
+        for a in 0..6u64 { s.clumps.x[g * 6 + a] += all[a].to_f64() }
+    } }
+    for i in 0..n {
+        let x = s.clumps.x[i]
+        for j in 0..i { x -= s.clumps.l[i * n + j] * s.clumps.x[j] }
+        s.clumps.x[i] = x * s.clumps.d[i]
+    }
+    for q in 0..n {
+        let i = n - 1 - q
+        let x = s.clumps.x[i] * s.clumps.d[i]
+        s.clumps.x[i] = x
+        for j in 0..i { s.clumps.x[j] -= s.clumps.l[i * n + j] * x }
+    }
+    let sum: f64 = 0.0
+    for i in 0..s.at.len() {
+        if s.du[i] == 0.0 {
+            s.zu[i] = V0
+            s.zt[i] = V0
+            continue
+        }
+        let g = s.clumps.of[i].to_u64() * 6
+        let (m, r) = (v3(s.clumps.x[g].to_f32(), s.clumps.x[g + 1].to_f32(), s.clumps.x[g + 2].to_f32()), v3(s.clumps.x[g + 3].to_f32(), s.clumps.x[g + 4].to_f32(), s.clumps.x[g + 5].to_f32()))
+        s.zu[i] = s.ru[i].scale(s.du[i]).add(m).add(r.cross(s.at[i].sub(s.clumps.mid[g / 6])))
+        s.zt[i] = s.rt[i].scale(s.dt[i]).add(r)
+        sum += (s.ru[i].dot(s.zu[i]) + s.rt[i].dot(s.zt[i])).to_f64()
+    }
+    sum
+}
+/// Works out how much of what it can take each joint carries. True when some carry too much.
+fn Truss.weigh(mut s: Truss) -> bool {
+    let over = false
+    for l in s.live {
+        let w = l.to_u64()
+        let (b, k, most) = (s.bonds[w], s.k[w], s.most[w])
+        let (i, j) = (b.a.to_u64(), b.b.to_u64())
+        let d = s.u[j].add(s.t[j].cross(b.at.sub(s.at[j]))).sub(s.u[i]).sub(s.t[i].cross(b.at.sub(s.at[i])))
+        // Above 0 it is pulled apart.
+        let pull = d.dot(b.n) * k.x / b.area
+        let slide = d.sub(b.n.scale(d.dot(b.n))).length() * k.y / b.area
+        // Turning pulls at one rim and presses at the other.
+        let rim = s.t[j].sub(s.t[i]).length() * k.z * 6.0 / (b.area * b.area.sqrt())
+        let a = fmax(pull + rim, 0.0) / most.x + slide / (most.z + 0.6 * fmax(-pull, 0.0))
+        s.ratio[w] = fmax(a, fmax(rim - pull, 0.0) / most.y) / (fmax(s.health[w], 0.05) * b.hold)
+        if s.ratio[w] > 1.0 { over = true }
+    }
+    over
+}
+
+/// Lets the plan bear its own weight and strengthens the joints that could not, so that a whole structure stands for good. `build` has
+/// done it; `Ruins.add` does it for plans of your own.
+fn Plan.settle(mut p: Plan, makes: [Make]) {
+    let s = Truss.new(p, makes)
+    s.start()
+    // A search ends after as many rounds as there are unknowns, and in practice long before.
+    for _i in 0..60u32 { if s.solve(100) { break } }
+    let _ = s.weigh()
+    for i in 0..p.bonds.len() { p.bonds[i].hold *= fmax(s.ratio[i] * SAFE, 1.0) }
+    p.sag = move s.u
+    p.lean = move s.t
+}
+/// What the materials are, in the order of `STUFFS`.
+pub fn makes() -> Vec<Make> { [make(s) for s in ALL] }

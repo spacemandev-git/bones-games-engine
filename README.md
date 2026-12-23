@@ -266,6 +266,7 @@ Each name links to a README with the API by example, and with measured costs and
 - **[phys](engine/phys/README.md)**: rigid bodies, joints, ragdolls, casts, events, a walking character. The same bits on any number of threads, native and in the browser.
 - **[vehicle](engine/vehicle/README.md)**: cars, trucks, motorcycles, karts, boats, aeroplanes, helicopters, drones, hovercraft, tanks, and drivers for them.
 - **[cloth](engine/cloth/README.md)**: flags, capes, ropes, hair, jelly, balloons, and walls that break into pieces.
+- **[ruin](engine/ruin/README.md)**: buildings from a short text that break where they are hit, bear their own weight and come down when it finds no way to the ground.
 
 ### Animation
 - **[anim](engine/anim/README.md)**: people and animals generated from numbers, walking on real ground without sliding, 30 ready moves, clips from text or glTF, blending, state machines, inverse kinematics. People who are hit stagger, fall and get up.
@@ -417,14 +418,14 @@ The package READMEs name further limits.
 
 ## Packages
 
-57 packages under `engine/`. Most depend only on the foundation ones and take plain data from the others. `stage`, `cast`, `kit` and `theatre` are built from several.
+58 packages under `engine/`. Most depend only on the foundation ones and take plain data from the others. `stage`, `cast`, `kit` and `theatre` are built from several.
 
 | Group | Packages |
 | --- | --- |
 | Foundation | `rhi` graphics card and platform · `app` window, loop, input · `geo` meshes, ground, rays · `par` threads · `gfx` renderer |
 | Look | `sky` `gi` `rays` `mat` `press` `vgeo` `vfx` `wgsl` |
 | World | `globe` `stage` `terrain` `foliage` `town` `plans` `floorplan` `city` `water` `scene` |
-| Motion | `phys` `vehicle` `cloth` `fluid` `anim` `cast` |
+| Motion | `phys` `vehicle` `cloth` `ruin` `fluid` `anim` `cast` |
 | Play | `kit` `logic` `nav` `net` `ws` `realm` `organ` `graft` `nerve` `wasm` `residents` |
 | Senses | `mixer` `ui` `sprite` `art` `puppet` `letters` `lines` `seq` `theatre` |
 | Making | `model` `asset` `blocks` `gltf` `agent` `hotload` `episode` `bench` |

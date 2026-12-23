@@ -1,0 +1,126 @@
+/// Materials and ground of the demo.
+namespace ruin_demo
+
+fn v(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
+
+/// The library material of each look of `ruin`: name, how it is tinted, how many metres one tile covers.
+const SKINS: [(str, math.Vec3, f32); 15] = [
+    ("rock", math.Vec3 { x: 1.5, y: 1.36, z: 1.15 }, 1.6), ("rock", math.Vec3 { x: 2.0, y: 1.85, z: 1.6 }, 1.1)
+    ("terracotta", math.Vec3 { x: 0.62, y: 0.42, z: 0.36 }, 0.7), ("plaster", math.Vec3 { x: 0.62, y: 0.58, z: 0.52 }, 0.8)
+    ("concrete", math.Vec3 { x: 1.0, y: 1.0, z: 0.98 }, 2.0), ("gravel", math.Vec3 { x: 0.9, y: 0.88, z: 0.84 }, 0.6)
+    ("timber", math.Vec3 { x: 0.55, y: 0.45, z: 0.38 }, 1.0), ("timber", math.Vec3 { x: 1.05, y: 0.92, z: 0.75 }, 0.5)
+    ("plaster", math.Vec3 { x: 1.05, y: 0.98, z: 0.84 }, 1.5), ("plaster", math.Vec3 { x: 0.8, y: 0.62, z: 0.42 }, 0.5)
+    ("", math.Vec3 { x: 0.75, y: 0.88, z: 0.85 }, 1.0), ("", math.Vec3 { x: 0.75, y: 0.88, z: 0.85 }, 1.0)
+    ("terracotta", math.Vec3 { x: 0.52, y: 0.37, z: 0.32 }, 0.8), ("timber", math.Vec3 { x: 0.42, y: 0.34, z: 0.28 }, 0.6)
+    ("rust", math.Vec3 { x: 0.42, y: 0.38, z: 0.36 }, 0.5)
+]
+struct Skins { maps: Vec<gfx.Maps> = [], stuff: Vec<geo.Material> = [], tiles: Vec<f32> = [], baked: Vec<(str, mat.Baked)> = [], baker: mat.Baker }
+fn Skins.new() -> Skins needs { rhi.Host, rhi.Plat } {
+    let s = Skins { baker: mat.Baker.new() }
+    for k in SKINS {
+        s.tiles.push(k.2)
+        let .Some(b) = s.bake(k.0) else {
+            // Glass has no pictures.
+            s.maps.push(gfx.Maps { size: 0, albedo: rhi.Texture {}, normal: rhi.Texture {}, orm: rhi.Texture {}, glow: rhi.Texture {} })
+            s.stuff.push(geo.Material { albedo: k.1, rough: 0.04, alpha: .Blend, opacity: 0.35, transmission: 1.0, double_sided: true })
+            continue
+        }
+        s.maps.push(b.maps())
+        let m = b.material()
+        s.stuff.push(geo.Material { albedo: m.albedo.mul(k.1), ..m })
+    }
+    s
+}
+fn Skins.bake(mut s: Skins, name: str) -> Option<mat.Baked> needs { rhi.Host, rhi.Plat } {
+    if name.is_empty() { return .None }
+    for b in s.baked { if b.0 == name { return .Some(b.1) } }
+    let p = mat.library(name, [], 1) catch { mat.Bad { why, .. } => {
+        app.log(why)
+        return .None
+    } }
+    let b = s.baker.bake(p, 1024, .Fine, 0)
+    s.baked.push((name.clone(), b))
+    .Some(b)
+}
+/// All structures as one model of the batch, in the materials above.
+fn Skins.add(s: Skins, mut b: gfx.Batch, plans: [ruin.Plan]) -> u32 needs { rhi.Host } {
+    let m = ruin.model(plans, s.tiles)
+    for i in 0..m.materials.len() { m.materials[i] = s.stuff[i] }
+    b.add_mapped(m, s.maps)
+}
+/// One of the props in a baked material.
+fn Skins.thing(mut s: Skins, mut b: gfx.Batch, m: geo.Mesh, name: str, tint: math.Vec3) -> u32 needs { rhi.Host, rhi.Plat } {
+    let .Some(k) = s.bake(name) else { return b.add_mesh(m, geo.Material { albedo: tint }) }
+    let c = k.material()
+    b.add_maps(m, geo.Material { albedo: c.albedo.mul(tint), ..c }, k.maps())
+}
+fn ring(mut m: geo.Mesh, y0: f32, r0: f32, y1: f32, r1: f32, tile: f32) {
+    let n: u32 = 24
+    let first = m.vertex_count().to_u32()
+    let lean = (r0 - r1) / (y1 - y0).abs().max(0.001)
+    for i in 0..=n {
+        let a = i.to_f32() / n.to_f32() * std.f32.TAU
+        let (s, c) = a.sin_cos()
+        let out = v(c, lean, s).normalize_or_zero()
+        let _ = m.add(v(c * r0, y0, s * r0), out, a * r0 / tile, y0 / tile)
+        let _ = m.add(v(c * r1, y1, s * r1), out, a * r0 / tile, y1 / tile)
+    }
+    for i in 0..n {
+        let k = first + i * 2
+        m.tri(k, k + 1, k + 3)
+        m.tri(k, k + 3, k + 2)
+    }
+}
+fn lid(mut m: geo.Mesh, y: f32, r: f32, up: bool, tile: f32) {
+    let n: u32 = 24
+    let k = v(0.0, if up { 1.0 } else { -1.0 }, 0.0)
+    let first = m.add(v(0.0, y, 0.0), k, 0.0, 0.0)
+    for i in 0..=n {
+        let (s, c) = (i.to_f32() / n.to_f32() * std.f32.TAU).sin_cos()
+        let _ = m.add(v(c * r, y, s * r), k, c * r / tile, s * r / tile)
+    }
+    for i in 0..n { if up { m.tri(first, first + i + 2, first + i + 1) } else { m.tri(first, first + i + 1, first + i + 2) } }
+}
+/// Staves of a barrel, or its hoops; it fits a cylinder of radius 0.3 and height 0.86.
+fn cask(hoops: bool) -> geo.Mesh {
+    let m = geo.Mesh { name: if hoops { "hoops" } else { "cask" } }
+    let belly = [0.245f32, 0.28, 0.298, 0.298, 0.28, 0.245]
+    for i in 0..5u64 {
+        let (y0, y1) = (i.to_f32() * 0.172 - 0.43, (i + 1).to_f32() * 0.172 - 0.43)
+        if !hoops { ring(mut m, y0, belly[i], y1, belly[i + 1], 0.8) } else if i == 1 || i == 3 { ring(mut m, y0 + 0.05, (belly[i] + belly[i + 1]) * 0.5 + 0.006, y0 + 0.1, (belly[i] + belly[i + 1]) * 0.5 + 0.006, 0.5) }
+    }
+    if !hoops {
+        lid(mut m, 0.4, 0.25, true, 0.8)
+        lid(mut m, -0.4, 0.25, false, 0.8)
+    }
+    m
+}
+fn trunk() -> geo.Mesh {
+    let m = geo.Mesh { name: "log" }
+    ring(mut m, -1.1, 0.16, 1.1, 0.155, 0.8)
+    lid(mut m, 1.1, 0.155, true, 0.6)
+    lid(mut m, -1.1, 0.16, false, 0.6)
+    m
+}
+/// Boards in a frame, 0.7 m a side.
+fn crate() -> geo.Mesh {
+    let m = geo.Mesh { name: "crate" }
+    let put = [(v(0.0, 0.0, 0.0), v(0.65, 0.65, 0.65))]
+    for p in put { block(mut m, p.0, p.1) }
+    for a in [-0.31f32, 0.31f32] { for b in [-0.31f32, 0.31f32] {
+        block(mut m, v(a, 0.0, b), v(0.08, 0.7, 0.08))
+        block(mut m, v(0.0, a, b), v(0.7, 0.08, 0.08))
+        block(mut m, v(a, b, 0.0), v(0.08, 0.08, 0.7))
+    } }
+    m
+}
+fn block(mut m: geo.Mesh, at: math.Vec3, size: math.Vec3) {
+    let b = geo.box(size)
+    let first = m.vertex_count().to_u32()
+    for i in 0..b.vertex_count() {
+        let (p, n) = (b.at(i).add(at), b.normal_at(i))
+        let (s, t) = if n.y.abs() > 0.5 { (p.x, p.z) } else if n.x.abs() > 0.5 { (p.z, -p.y) } else { (p.x, -p.y) }
+        let _ = m.add(p, n, s / 0.8, t / 0.8)
+    }
+    for i in b.idx { m.idx.push(first + i) }
+}

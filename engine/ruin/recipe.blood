@@ -1,0 +1,223 @@
+namespace ruin
+
+// The text: one thing a line, metres, x to the east, z to the south, y up. See the README, or `help()`.
+
+/// What is wrong with a recipe: the line, counted from 1 (0 for the whole), and what to do about it.
+pub struct Bad { pub line: u32, pub what: str }
+pub fn Bad.text(b: Bad) -> str { if b.line == 0 { b.what.clone() } else { "line ${b.line}: ${b.what}" } }
+
+@derive(Copy, Eq) enum Thing { Wall, Room, Floor, Column, Beam, Roof, Stairs, Tower, Spire, Bridge }
+/// Its word, the materials it can be of, the settings it must have, an example.
+const THINGS: [(str, str, str, str); 10] = [
+    ("wall", "stone brick concrete wood plaster frame", "from to high", "wall stone from 0 0 to 6 0 high 2.6 thick 0.45")
+    ("room", "stone brick concrete wood plaster frame", "from to high", "room stone from 0 0 to 6 5 high 2.6 thick 0.45")
+    ("floor", "wood concrete stone", "from to up", "floor wood from 0 0 to 6 5 up 2.6")
+    ("column", "stone brick concrete wood", "at high", "column concrete at 3 2.5 high 3 size 0.35 round")
+    ("beam", "wood concrete stone", "from to", "beam wood from 0 2.6 0 to 0 2.6 5 size 0.2")
+    ("roof", "tile wood", "from to up high", "roof tile from 0 0 to 6 5 up 2.6 high 2 over 0.4 along x gables stone")
+    ("stairs", "stone concrete wood", "from to high", "stairs stone from 1 1 to 1 4 high 2.6 wide 1")
+    ("tower", "stone brick concrete", "at radius high", "tower stone at 0 0 radius 2 high 8 thick 0.6")
+    ("spire", "tile wood", "at radius up high", "spire tile at 0 0 radius 2.6 up 8 high 3")
+    ("bridge", "stone", "from to rise wide", "bridge stone from 0 0 to 9 0 rise 2.2 wide 3")
+]
+const KINDS: [Thing; 10] = [Thing.Wall, Thing.Room, Thing.Floor, Thing.Column, Thing.Beam, Thing.Roof, Thing.Stairs, Thing.Tower, Thing.Spire, Thing.Bridge]
+/// Settings with one number: word, least, most, default.
+const NUMBERS: [(str, f32, f32, f32); 12] = [
+    ("high", 0.1, 60.0, 0.0), ("thick", 0.03, 3.0, 0.0), ("up", -20.0, 60.0, 0.0), ("size", 0.04, 4.0, 0.0), ("over", 0.0, 3.0, 0.35), ("rise", 0.2, 30.0, 0.0)
+    ("wide", 0.1, 60.0, 0.0), ("radius", 0.6, 30.0, 0.0), ("sill", 0.0, 60.0, 0.0), ("deep", 0.1, 60.0, 0.0), ("piece", 0.15, 3.0, 0.0), ("at", -1000.0, 1000.0, 0.0)
+]
+const HIGH: u64 = 0
+const THICK: u64 = 1
+const LIFT: u64 = 2
+const SIZE: u64 = 3
+const OVER: u64 = 4
+const RISE: u64 = 5
+const WIDE: u64 = 6
+const RADIUS: u64 = 7
+const SILL: u64 = 8
+const DEEP: u64 = 9
+const CELL: u64 = 10
+const PLACE: u64 = 11
+
+/// A door, a window or a hole in a floor.
+@derive(Copy) struct Gap { side: u32 = 4, at: f32 = 0.0, z: f32 = 0.0, wide: f32 = 1.0, high: f32 = 2.1, sill: f32 = 0.0, deep: f32 = 1.0, glass: bool = false, line: u32 = 0 }
+struct Item {
+    kind: Thing
+    line: u32
+    stuff: Stuff
+    /// Timbers with plaster between them.
+    framed: bool = false
+    from: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    to: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    n: [f32; 12]
+    round: bool = false
+    /// 0 whichever is longer, 1 x, 2 z.
+    along: u32 = 0
+    gables: Option<Stuff> = .None
+    gable_frame: bool = false
+    gaps: Vec<Gap> = []
+}
+struct Recipe { name: str = "structure", seed: u32 = 1, foot: f32 = 0.0, items: Vec<Item> = [] }
+
+/// The language on one screen, with an example of everything.
+pub fn help() -> str {
+    let s = "name TEXT, seed N, foot METRES (walls go that deep into the ground)\n"
+    for t in THINGS { s.push("${t.3}      ${t.0} of: ${t.1}\n") }
+    s.push("door at 2 wide 1 high 2.1; window at 4 wide 0.9 high 1 sill 1 glass: in the last wall, room (say which side: door south at 2) or tower (at DEGREES)\n")
+    s.push("hole at 3 2 wide 1 deep 2: in the last floor\n")
+    s.push("piece METRES: size of the pieces of concrete and plaster; north is towards -z\n")
+    s
+}
+fn stuff_of(w: str) -> Option<Stuff> {
+    for i in 0..STUFFS.len() { if STUFFS[i] == w { return .Some(ALL[i]) } }
+    .None
+}
+fn listed(words: str) -> str { words.replace(" ", ", ") }
+fn say(line: u32, what: str) -> Bad { Bad { line, what: what.clone() } }
+/// Words of a line, read one after the other.
+struct Words { w: Vec<str>, at: u64 = 0, line: u32 }
+fn Words.done(t: Words) -> bool { t.at >= t.w.len() }
+fn Words.peek(t: Words) -> str { if t.done() { "" } else { t.w[t.at].clone() } }
+fn Words.next(mut t: Words) -> str {
+    let s = t.peek()
+    t.at += 1
+    s
+}
+fn short(s: str) -> str { if s.len() <= 40 { s.clone() } else { "${s[0..s.floor_char_boundary(40)]}…" } }
+fn Words.number(mut t: Words, what: str, lo: f32, hi: f32) -> f32 fails { Bad } {
+    if t.done() { fail say(t.line, "`$what` wants a number after it, such as `$what ${middling(lo, hi)}`") }
+    let s = t.next()
+    let x = (std.num.parse_f64(s) catch { std.Malformed { .. } => fail say(t.line, "`${short(s)}` after `$what` is not a number; write it like `$what ${middling(lo, hi)}`") }).to_f32()
+    if !(x >= lo && x <= hi) { fail say(t.line, "`$what ${short(s)}` is out of range: use $lo to $hi") }
+    x
+}
+fn middling(lo: f32, hi: f32) -> f32 { if lo < 0.0 { 2.0 } else if hi > 10.0 { 2.5 } else { ((lo + hi) * 5.0).round() * 0.1 } }
+
+fn parse(text: str) -> Recipe fails { Bad } {
+    let r = Recipe {}
+    let line: u32 = 0
+    for raw in text.lines() {
+        line += 1
+        let s = raw.trim()
+        if s.is_empty() || s.starts_with("#") { continue }
+        let t = Words { w: [w.clone() for w in s.replace("\t", " ").replace(",", " ").split(" ") if !w.is_empty() ], line }
+        // A remark at the end.
+        for i in 0..t.w.len() { if t.w[i].starts_with("#") {
+            t.w.truncate(i)
+            break
+        } }
+        let first = t.next()
+        if first == "name" {
+            if t.done() { fail say(line, "`name` wants a word after it") }
+            r.name = short(s[4..s.len()].trim())
+            continue
+        }
+        if first == "seed" {
+            r.seed = t.number("seed", 0.0, 1000000.0)?.to_u32()
+            t.end()?
+            continue
+        }
+        if first == "foot" {
+            r.foot = t.number("foot", 0.0, 5.0)?
+            t.end()?
+            continue
+        }
+        if first == "door" || first == "window" || first == "hole" {
+            if r.items.len() == 0 { fail say(line, "a $first belongs to the thing before it: write a wall, room, tower or floor first") }
+            let last = r.items.len() - 1
+            let g = t.gap(first, r.items[last])?
+            r.items[last].gaps.push(g)
+            if r.items[last].gaps.len() > 200 { fail say(line, "more than 200 openings in one ${THINGS[r.items[last].kind.at()].0}: split it") }
+            continue
+        }
+        let which = THINGS.len()
+        for i in 0..THINGS.len() { if THINGS[i].0 == first { which = i } }
+        if which == THINGS.len() { fail say(line, "`${short(first)}` is not a word here; use wall, room, floor, column, beam, roof, stairs, tower, spire, bridge, door, window, hole, name, seed or foot") }
+        let item = t.item(which)?
+        r.items.push(move item)
+        if r.items.len() > 500 { fail say(line, "more than 500 things in one structure: split it into several") }
+    }
+    if r.items.len() == 0 { fail say(0, "the recipe is empty: write something like `${THINGS[0].3}`") }
+    r
+}
+fn Thing.at(k: Thing) -> u64 {
+    for i in 0..KINDS.len() { if KINDS[i] == k { return i } }
+    0
+}
+fn Words.end(t: Words) fails { Bad } { if !t.done() { fail say(t.line, "`${short(t.peek())}` is too much here: one thing a line") } }
+fn Words.item(mut t: Words, which: u64) -> Item fails { Bad } {
+    let (word, of, needs_, example) = THINGS[which]
+    let of_ = of.split(" ")
+    let s = t.next()
+    if s.is_empty() || !of_.contains(s) { fail say(t.line, "a $word is made of ${listed(of)}, not of `${if s.is_empty() { "nothing" } else { short(s) }}`: write it like `$example`") }
+    let k = Item { kind: KINDS[which], line: t.line, stuff: if s == "frame" { .Wood } else { stuff_of(s) ?? Stuff.Stone }, framed: s == "frame", n: [0.0; 12] }
+    for i in 0..NUMBERS.len() { k.n[i] = NUMBERS[i].3 }
+    let deep = k.kind is .Beam
+    let had: Vec<str> = []
+    while !t.done() {
+        let w = t.next()
+        if had.contains(w) { fail say(t.line, "`$w` stands here twice") }
+        had.push(w.clone())
+        if w == "from" || w == "to" || (w == "at" && (k.kind is .Column | .Tower | .Spire)) {
+            let x = t.number(w, -1000.0, 1000.0)?
+            let y = if deep { t.number(w, -1000.0, 1000.0)? } else { 0.0 }
+            let p = v3(x, y, t.number(w, -1000.0, 1000.0)?)
+            if w == "to" { k.to = p } else { k.from = p }
+            continue
+        }
+        if w == "round" && k.kind is .Column {
+            k.round = true
+            continue
+        }
+        if w == "along" && (k.kind is .Roof | .Floor) {
+            let a = t.next()
+            if a != "x" && a != "z" { fail say(t.line, "`along` wants x or z after it") }
+            k.along = if a == "x" { 1 } else { 2 }
+            continue
+        }
+        if w == "gables" && k.kind is .Roof {
+            let a = t.next()
+            if !THINGS[0].1.split(" ").contains(a) { fail say(t.line, "`gables` wants a material after it: ${listed(THINGS[0].1)}") }
+            k.gables = .Some(stuff_of(a) ?? Stuff.Plaster)
+            k.gable_frame = a == "frame"
+            continue
+        }
+        let found = false
+        for i in 0..NUMBERS.len() - 1 { if NUMBERS[i].0 == w && !(i == SILL) {
+            k.n[i] = t.number(w, NUMBERS[i].1, NUMBERS[i].2)?
+            found = true
+        } }
+        if !found { fail say(t.line, "`${short(w)}` is not a setting of a $word; write it like `$example`") }
+    }
+    for w in needs_.split(" ") { if !had.contains(w) { fail say(t.line, "the $word needs `$w`: write it like `$example`") } }
+    if had.contains("from") {
+        let d = k.to.sub(k.from).abs()
+        if k.kind is .Room | .Floor | .Roof { if d.x < 0.3 || d.z < 0.3 { fail say(t.line, "the $word runs from one corner to the opposite one, at least 0.3 m in x and z") } } else if d.length() < 0.2 { fail say(t.line, "the $word is shorter than 0.2 m: move `to` away from `from`") }
+        if d.length() > 200.0 { fail say(t.line, "the $word is longer than 200 m: split it") }
+    }
+    k
+}
+fn Words.gap(mut t: Words, what: str, on: Item) -> Gap fails { Bad } {
+    let floor = what == "hole"
+    if floor != (on.kind is .Floor) || !(on.kind is .Wall | .Room | .Tower | .Floor) { fail say(t.line, if floor { "a hole belongs to a floor; walls have `door` and `window`" } else { "a $what belongs to a wall, room or tower, not to a ${THINGS[on.kind.at()].0}; floors have `hole`" }) }
+    let g = Gap { line: t.line, wide: if what == "window" { 0.9 } else { 1.0 }, high: if what == "window" { 1.0 } else { 2.1 }, sill: if what == "window" { 1.0 } else { 0.0 } }
+    if on.kind is .Room {
+        let s = t.next()
+        let sides = ["north", "east", "south", "west"]
+        for i in 0..4u32 { if sides[i.to_u64()] == s { g.side = i } }
+        if g.side == 4 { fail say(t.line, "say in which wall of the room: `$what south at 2`; north is -z, east is x") }
+    }
+    let placed = false
+    while !t.done() {
+        let w = t.next()
+        if w == "at" {
+            g.at = t.number(w, -1000.0, 1000.0)?
+            if floor { g.z = t.number(w, -1000.0, 1000.0)? }
+            placed = true
+        } else if w == "wide" { g.wide = t.number(w, 0.2, 40.0)? } else if w == "deep" && floor { g.deep = t.number(w, 0.2, 40.0)? } else if w == "high" && !floor { g.high = t.number(w, 0.2, 40.0)? } else if w == "sill" && what == "window" { g.sill = t.number(w, 0.0, 60.0)? } else if w == "glass" && what == "window" { g.glass = true } else {
+            fail say(t.line, "`${short(w)}` is not a setting of a $what; write it like `${if floor { "hole at 3 2 wide 1 deep 2" } else if what == "door" { "door at 2 wide 1 high 2.1" } else { "window at 4 wide 0.9 high 1 sill 1 glass" }}`")
+        }
+    }
+    if !placed { fail say(t.line, "the $what needs a place: `at` and ${if floor { "x and z" } else if on.kind is .Tower { "degrees around the tower, 0 is east, 90 south" } else { "metres from the start of the wall to its middle" }}") }
+    g
+}
