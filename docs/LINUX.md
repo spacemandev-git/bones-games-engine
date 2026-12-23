@@ -1,0 +1,76 @@
+# Bones on Linux
+
+Native games run through Vulkan (wgpu-native) and SDL3, browser games in Chromium with WebGPU. Measured on two machines:
+
+| Card | Processor | Driver | System |
+| --- | --- | --- | --- |
+| RTX 5090 | x86-64 | NVIDIA 620.85 | an Arch relative |
+| GB10 | aarch64 | NVIDIA 580.178 | Ubuntu 24.04 |
+
+RESULTS
+
+## From a fresh clone
+
+1. Tools: `git`, `curl`, `unzip`, `cmake`, Node with `npm`, Clang and LLD. Clang and LLD 23.1 from conda-forge are what we test with.
+   LLD 20 could not link browser builds on aarch64 (`undefined symbol: __truncsfhf2`); 23 can.
+2. Headers that decide what SDL can do. Without the first line there is no window, without the second no sound.
+
+   | | Ubuntu, Debian | Arch |
+   | --- | --- | --- |
+   | Windows | `libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libegl-dev` | `libx11 libxext libxrandr libxcursor libxi libxfixes libxss libxtst libxkbcommon wayland wayland-protocols` |
+   | Sound | `libasound2-dev libpulse-dev libpipewire-0.3-dev` | `alsa-lib libpulse pipewire` |
+   | Tools | `git curl unzip cmake ninja-build` | `git curl unzip cmake ninja` |
+
+   No administrator rights? Everything can come from conda-forge with `micromamba` (this is how we built):
+   `clang clangxx lld cmake ninja zip unzip xorg-libx11 xorg-libxext xorg-libxrandr xorg-libxcursor xorg-libxi xorg-libxfixes xorg-libxrender xorg-libxscrnsaver xorg-libxtst xorg-xorgproto libxkbcommon alsa-lib pulseaudio-client`,
+   then `export CMAKE_PREFIX_PATH=$PREFIX PKG_CONFIG_PATH=$PREFIX/lib/pkgconfig` before step 4.
+3. The Blood compiler, as in the README, and `export PATH="$HOME/.blood/bin:$PATH"`.
+4. In the clone:
+
+   ```sh
+   npm ci                                   # playwright-core
+   npx playwright-core install chromium     # only for browser pictures
+   sh tools/fetch-native.sh                 # wgpu-native, and SDL3 built from source
+   blood pkg fetch                          # the libraries in package.lock
+   tools/blood check
+   tools/shot.sh starter build/s.png        # a native picture, no display needed
+   tools/build-web.sh starter && node tools/web-shot.mjs starter build/w.png
+   ```
+
+A finished game needs only glibc, a Vulkan driver and its loader (`libvulkan.so.1`). X11, Wayland and sound libraries are loaded when present.
+
+## Choosing the card
+
+A machine with two cards uses the fast one. To force one, name its driver file:
+`VK_DRIVER_FILES=/usr/share/vulkan/icd.d/nvidia_icd.json build/starter`.
+
+## Browsers
+
+- Chromium finds no WebGPU adapter the first time a page asks on an NVIDIA card, and finds it the next time. `web/host.js` asks up to ten times.
+- `tools/browser.mjs` passes `--enable-unsafe-webgpu --ignore-gpu-blocklist --enable-features=Vulkan --use-angle=vulkan --disable-vulkan-surface`.
+  Without the last one, on a machine with an Intel and an NVIDIA card, every frame fails with `Requested allocation size … is smaller than the image requires`.
+- Chrome on Linux may keep WebGPU switched off for players: `chrome://flags/#enable-unsafe-webgpu`.
+
+## Two things Vulkan does not forgive
+
+Both looked fine on macOS. Keep them in mind when something works there and not here.
+
+- **Timers.** Resolving a timestamp query that was never written makes the GPU wait for ever: wgpu asks Vulkan to wait for each result.
+  On NVIDIA the game stops after its first frames and the kernel log says `NVRM: Xid … 32`. The host resolves only the timers a frame wrote.
+- **Workgroup memory.** WGSL says `var<workgroup>` starts at zero. wgpu-native v29.0.1.1 compiles every pipeline with
+  `zero_initialize_workgroup_memory: false` and its C API cannot change that, so natively it holds leftovers. Clear it in the shader, then
+  `workgroupBarrier()`. `node tools/test/workgroup.mjs` finds shaders that forget.
+
+## When something is wrong
+
+- `[bones gpu] the GPU has finished nothing for 20 seconds`: the driver stopped. `journalctl -k | grep -E 'Xid|amdgpu|i915'` often says why.
+- The Vulkan validation layer names most mistakes: install `vulkan-validation-layers`, then `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation build/starter`.
+  It always reports `VUID-StandaloneSpirv-None-10684` for shaders made by wgpu; that one does no harm we know of.
+
+## Not tested, and known limits
+
+- Games in a real window, with sound, or with a gamepad: all runs here were without a display.
+- AMD cards, and Intel ones beyond a few pictures. Mesa's software renderer on aarch64 ends the program at the start.
+- The package names for Ubuntu, Debian and Arch come from their lists; the builds here used the conda-forge set for tools.
+- A game runs only where glibc is at least as new as on the machine that built it.
+- GPU frame times are not recorded here yet.
