@@ -306,17 +306,28 @@ fn run(a: record.Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock,
         let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
         for j in 0..std.num.min(jobs, many) { tasks.push(fork { work(q, l, c, mm, model, own, j) }) }
         let told = record.ms()
+        // On a terminal the table fills while the runs come in.
+        let (live, lines, drawn) = (std.sys.Stdio.is_tty(1) && many > 0, 0u64, many + 1)
         while (q.with { mut w => !w.stop && w.scores.len() + w.broke.len() < many }) {
-            if (std.sys.Signals.wait(watch, .Some(200000000)) catch { std.sys.IoError { .. } => Option<std.sys.Signal>.None }).is_some() {
+            if live {
+                let (l, n) = q.with { mut w => (w.scores.clone(), w.scores.len() + w.broke.len()) }
+                if n != drawn {
+                    drawn = n
+                    for s in old.scores { l.push(s.clone()) }
+                    lines = redrawn(bench.table(t, m.game, c.build, c.engine, l), lines, "$n of $many runs, ${bench.short(std.f64.round((record.ms() - t0).to_f64() / 100.0) / 10.0)} s")
+                }
+            }
+            if (std.sys.Signals.wait(watch, .Some(if live { 50000000 } else { 200000000 })) catch { std.sys.IoError { .. } => Option<std.sys.Signal>.None }).is_some() {
                 q.with { mut w => w.stop = true }
                 stopped = true
             }
-            if record.ms() - told > 15000 {
+            if !live && record.ms() - told > 15000 {
                 told = record.ms()
                 say("${q.with { mut w => w.scores.len() + w.broke.len() }} of $many runs, ${(told - t0) / 1000} s")
             }
         }
         for x in move tasks { std.tasks.Task.join_ok(move x) }
+        if lines > 0 { out("\u{1b}[${lines}A\u{1b}[J") }
     }
     let w = std.sync.Mutex.into_inner(move q)
     if many > 0 { say("$many runs in ${bench.short(record.round2((record.ms() - t0).to_f64() / 1000.0))} s") }
@@ -333,6 +344,13 @@ fn run(a: record.Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock,
 fn about(game: str) -> str needs { std.sys.Fs } {
     let t = std.text.from_utf8_lossy(std.sys.Fs.read("games/$game/bench/handbook.txt") ?? [])
     t[0..t.floor_char_boundary(std.num.min(t.len(), MAX_ABOUT))].trim().clone()
+}
+/// Draws the rows over those of the last time, `lines` of them; gives how many there are now.
+fn redrawn(b: bench.Table, lines: u64, below: str) -> u64 needs { std.sys.Stdio } {
+    let rows = b.rows_text()
+    // Lines wider than the terminal are cut, not folded: else the count would be wrong.
+    out("${if lines > 0 { "\u{1b}[${lines}A" } else { "" }}\u{1b}[J\u{1b}[?7l$rows\n$below\n\u{1b}[?7h")
+    rows.lines().len() + 2
 }
 /// The players that come with the bench, and those played when nobody says which.
 const OURS: str = "random,explore,goals,newcomer"
