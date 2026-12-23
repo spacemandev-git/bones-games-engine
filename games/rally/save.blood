@@ -1,0 +1,104 @@
+/// Best times and ghosts: what is kept between sessions, and the car that shows the way.
+namespace rally
+
+/// Ticks between the poses of a ghost.
+const BEAT: u64 = 6
+/// A drive kept as six numbers every tenth of a second: centimetres, the turn in 16-bit parts, metres along the road.
+@derive(logic.State, std.Default) pub struct Ghost {
+    pub model: u32
+    pub time: f32
+    pub splits: Vec<f32>
+    pub poses: Vec<i32>
+}
+@derive(logic.State, std.Default) pub struct Record { pub key: u32, pub ghost: Ghost }
+@derive(logic.State, std.Default) pub struct Book {
+    pub records: Vec<Record>
+    /// The last choices, and the settings screen as text.
+    pub setup: Setup
+    pub follow: u32
+    pub settings: str
+    pub runs: u32
+}
+const VERSION: u32 = 2
+fn cm(x: f32) -> i32 { (x * 100.0).round().to_i32() }
+fn pack2(a: f32, b: f32) -> i32 { ((a * 32000.0).round().to_i32() << 16) | ((b * 32000.0).round().to_i32() & 0xffff) }
+fn low16(x: i32) -> f32 { ((x << 16) >> 16).to_f32() / 32000.0 }
+/// Adds a pose of the car when one is due.
+pub fn Ghost.note(mut g: Ghost, r: Race) {
+    if !r.started() || (r.tick - COUNT) % BEAT != 0 || g.poses.len() > 60000 { return }
+    let b = r.racers[0].body
+    for x in [cm(b.pos.x), cm(b.pos.y), cm(b.pos.z), pack2(b.rot.x, b.rot.y), pack2(b.rot.z, b.rot.w), cm(r.racers[0].run)] { g.poses.push(x) }
+}
+@derive(Copy) pub struct Pose { pub pos: math.Vec3, pub rot: math.Quat, pub run: f32 }
+fn Ghost.at(g: Ghost, k: u64) -> Pose {
+    let o = k * 6
+    let p = g.poses
+    Pose { pos: v3(p[o].to_f32() * 0.01, p[o + 1].to_f32() * 0.01, p[o + 2].to_f32() * 0.01), rot: math.Quat { x: (p[o + 3] >> 16).to_f32() / 32000.0, y: low16(p[o + 3]), z: (p[o + 4] >> 16).to_f32() / 32000.0, w: low16(p[o + 4]) }, run: p[o + 5].to_f32() * 0.01 }
+}
+/// Where the ghost was `t` seconds after GO.
+pub fn Ghost.pose(g: Ghost, t: f32) -> Option<Pose> {
+    let n = g.poses.len() / 6
+    if n == 0 { return .None }
+    let f = std.f32.max(t, 0.0) * 60.0 / BEAT.to_f32()
+    let i = f.floor().to_u64()
+    if i + 1 >= n { return .Some(g.at(n - 1)) }
+    let (a, b, k) = (g.at(i), g.at(i + 1), f - i.to_f32())
+    if a.pos.distance(b.pos) > 12.0 { return .Some(b) }
+    .Some(Pose { pos: a.pos.lerp(b.pos, k), rot: a.rot.nlerp(b.rot, k), run: mix(a.run, b.run, k) })
+}
+/// Runs with the car steering itself are kept apart from the others.
+pub fn key_of(s: Setup) -> u32 { s.car + s.weather * 4 + (if s.help >= 2 { 16 } else { 0 }) }
+pub fn Book.best(b: Book, s: Setup) -> Option<Ghost> {
+    for r in b.records { if r.key == key_of(s) { return .Some(r.ghost.clone()) } }
+    .None
+}
+pub fn Book.best_time(b: Book, s: Setup) -> Option<f32> {
+    for r in b.records { if r.key == key_of(s) { return .Some(r.ghost.time) } }
+    .None
+}
+/// Keeps a run when it is the best one. True when it was.
+pub fn Book.keep(mut b: Book, s: Setup, g: Ghost) -> bool {
+    for k in 0..b.records.len() {
+        if b.records[k].key != key_of(s) { continue }
+        if b.records[k].ghost.time <= g.time { return false }
+        b.records[k].ghost = g.clone()
+        return true
+    }
+    b.records.push(Record { key: key_of(s), ghost: g.clone() })
+    true
+}
+/// The co-driver's own run, driven just ahead of the player so that there is always someone to follow.
+pub struct Pacer { pub race: Race, pub ghost: Ghost, pub done: bool = false }
+pub fn Pacer.new(s: Stage, l: Layout, setup: Setup) -> Pacer {
+    let r = Race.new(s, l, Setup { help: 3, rivals: 0, ..setup })
+    Pacer { race: move r, ghost: Ghost { model: setup.car, time: 0.0, splits: [], poses: [] } }
+}
+pub fn Pacer.step(mut p: Pacer, s: Stage, ticks: u32) needs { std.tasks.Tasks } {
+    for _ in 0..ticks {
+        if p.done { return }
+        p.race.step(s, Hands {})
+        p.ghost.note(p.race)
+        if p.race.over || p.race.tick > 60 * 600 {
+            p.done = true
+            p.ghost.time = p.race.racers[0].time
+        }
+        p.ghost.splits = p.race.racers[0].splits.clone()
+    }
+}
+
+test "a pose survives being packed" {
+    let g = Ghost { model: 0, time: 1.0, splits: [], poses: [cm(-812.337), cm(101.5), cm(77.25), pack2(-0.5, 0.5), pack2(0.1, -0.7), cm(1234.5)] }
+    let p = g.at(0)
+    assert (p.pos.x + 812.337).abs() < 0.01 && (p.pos.y - 101.5).abs() < 0.01
+    assert (p.rot.x + 0.5).abs() < 0.001 && (p.rot.y - 0.5).abs() < 0.001 && (p.rot.z - 0.1).abs() < 0.001 && (p.rot.w + 0.7).abs() < 0.001
+    assert (p.run - 1234.5).abs() < 0.01
+}
+test "only a better run replaces the best" {
+    let b = Book { records: [], setup: Setup.default(), follow: 0, settings: "", runs: 0 }
+    let s = Setup.default()
+    assert b.keep(s, Ghost { model: 0, time: 200.0, splits: [], poses: [] })
+    assert !b.keep(s, Ghost { model: 0, time: 210.0, splits: [], poses: [] })
+    assert b.keep(s, Ghost { model: 0, time: 190.0, splits: [], poses: [] })
+    assert b.best_time(s) == .Some(190.0)
+    assert b.best_time(Setup { car: 1, ..s }) is .None
+}

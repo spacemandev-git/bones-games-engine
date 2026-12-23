@@ -1,0 +1,309 @@
+/// Models of the stage furniture and the people, all made here from simple shapes, and the drawing of what moves.
+namespace rally
+
+pub struct Props {
+    people: Vec<u32> = []
+    loose: Vec<u32> = []
+    /// Triangles that stand still.
+    pub still: u64 = 0
+}
+fn paint(r: f32, g: f32, b: f32) -> geo.Material { geo.Material { albedo: v3(r, g, b), rough: 0.55, clearcoat: 0.2 } }
+fn matt(r: f32, g: f32, b: f32) -> geo.Material { geo.Material { albedo: v3(r, g, b), rough: 0.9 } }
+fn steel(r: f32, g: f32, b: f32) -> geo.Material { geo.Material { albedo: v3(r, g, b), rough: 0.42, metal: 0.9 } }
+
+/// A flat picture of `w` by `h` metres facing +Z, middle at the origin.
+fn card(w: f32, h: f32) -> geo.Mesh {
+    let m = geo.Mesh { name: "card" }
+    for q in [(-0.5f32, -0.5f32), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)] { let _ = m.add(v3(q.0 * w, q.1 * h, 0.0), math.Vec3.Z, q.0 + 0.5, 0.5 - q.1) }
+    m.tri(0, 1, 2)
+    m.tri(0, 2, 3)
+    m
+}
+/// Paints a sign: ground colour, a band at both ends, and bold words in the middle.
+fn sign(w: u32, h: u32, ground: (u8, u8, u8), band: (u8, u8, u8), ink: (u8, u8, u8), words: str) -> geo.Image {
+    let im = image.Image { w, h, pixels: Vec.filled((w * h * 4).to_u64(), 255u8) }
+    for j in 0..h { for i in 0..w {
+        let at = ((j * w + i) * 4).to_u64()
+        // Slanted bands, checked where the word is short.
+        let slant = i.to_i32() + j.to_i32() / 2
+        let edge = slant < h.to_i32() || slant > w.to_i32() - h.to_i32() / 2
+        let stripe = (slant / (h.to_i32() / 3)) % 2 == 0
+        let c = if edge && stripe { band } else { ground }
+        im.pixels[at] = c.0
+        im.pixels[at + 1] = c.1
+        im.pixels[at + 2] = c.2
+    } }
+    let size = h.to_f32() * 0.5
+    let x = (w.to_f32() - seq.text_width(words, size)) * 0.5
+    // The font is one stroke wide: a few passes make it bold.
+    for o in [(-2.0f32, 0.0f32), (2.0, 0.0), (0.0, -2.0), (0.0, 2.0), (0.0, 0.0)] { seq.draw_text(mut im, x + o.0 * h.to_f32() / 100.0, h.to_f32() * 0.74 + o.1 * h.to_f32() / 100.0, size, words, ink.0, ink.1, ink.2) }
+    geo.Image { w, h, pixels: im.pixels.clone() }
+}
+/// Chevrons pointing left, or right.
+fn chevrons(right: bool) -> geo.Image {
+    let (w, h) = (128u32, 64u32)
+    let p: Vec<u8> = []
+    for j in 0..h { for i in 0..w {
+        let x = if right { i.to_i32() } else { (w - 1 - i).to_i32() }
+        let k = x + (j.to_i32() - 32).abs()
+        let red = ((k + 8) / 21) % 2 == 0
+        for c in (if red { [200u8, 16, 14, 255] } else { [245u8, 245, 240, 255] }) { p.push(c) }
+    } }
+    geo.Image { w, h, pixels: p }
+}
+fn checks() -> geo.Image {
+    let (w, h) = (128u32, 32u32)
+    let p: Vec<u8> = []
+    for j in 0..h { for i in 0..w { for c in (if (i / 8 + j / 8) % 2 == 0 { [18u8, 18, 20, 255] } else { [240u8, 240, 240, 255] }) { p.push(c) } } }
+    geo.Image { w, h, pixels: p }
+}
+/// A gate as two models: the frame, and the printed cloth on both sides.
+fn gate_frame(high: f32, half: f32, fat: f32, c: geo.Material) -> geo.Model {
+    let k = vehicle.Kit.new("gate", [c, matt(0.06, 0.06, 0.07)], math.Vec3.ZERO)
+    for s in [-1.0f32, 1.0f32] {
+        k.box(0, v3(s * half, high * 0.5 - 0.4, 0.0), v3(fat, high + 0.8, fat), fat * 0.32)
+        k.box(1, v3(s * half, 0.14, 0.0), v3(fat * 1.5, 0.28, fat * 1.9), 0.06)
+    }
+    k.box(0, v3(0.0, high + 0.35, 0.0), v3(half * 2.0 + fat, 1.25, fat * 0.9), fat * 0.3)
+    k.finish()
+}
+/// Takes the x axis of a lathed shape to the line from `a` to `b`.
+fn limb(a: math.Vec3, b: math.Vec3) -> math.Mat4 { math.Mat4.from_rotation_translation(math.Quat.from_rotation_arc(math.Vec3.X, b.sub(a).normalize_or_zero()), a) }
+/// A person of about 400 triangles: 1.75 m tall, arms up when `cheer`.
+fn person(coat: geo.Material, legs: geo.Material, hair: geo.Material, hat: bool, cheer: bool) -> geo.Model {
+    let k = vehicle.Kit.new("person", [coat, legs, matt(0.62, 0.42, 0.31), hair, matt(0.04, 0.035, 0.03)], math.Vec3.ZERO)
+    // Lathes spin round x; this turns them upright.
+    let up = math.Mat4.from_rotation_z(std.f32.HALF_PI)
+    k.put(0, vehicle.lathe([(0.0, 0.0), (0.0, 0.15), (0.12, 0.175), (0.42, 0.21), (0.58, 0.185), (0.66, 0.07), (0.70, 0.055)], 9), math.Mat4.from_translation(v3(0.0, 0.80, 0.0)).mul(math.Mat4.from_scale(v3(1.0, 1.0, 0.72))).mul(up))
+    k.put(2, vehicle.lathe([(0.0, 0.0), (0.02, 0.07), (0.10, 0.095), (0.18, 0.09), (0.235, 0.0)], 9), math.Mat4.from_translation(v3(0.0, 1.49, 0.0)).mul(up))
+    k.put(3, vehicle.lathe(if hat { [(0.10, 0.12), (0.12, 0.125), (0.20, 0.115), (0.265, 0.06), (0.275, 0.0)] } else { [(0.09, 0.099), (0.17, 0.104), (0.23, 0.07), (0.25, 0.0), (0.25, 0.0)] }, 9), math.Mat4.from_translation(v3(0.0, 1.49, 0.012)).mul(up))
+    for s in [-1.0f32, 1.0f32] {
+        k.put(1, vehicle.lathe([(0.0, 0.055), (0.40, 0.068), (0.80, 0.095), (0.80, 0.0)], 7), limb(v3(s * 0.105, 0.05, 0.0), v3(s * 0.09, 0.86, 0.0)))
+        k.box(4, v3(s * 0.105, 0.045, -0.05), v3(0.10, 0.09, 0.27), 0.02)
+        let (hand, elbow) = if cheer { (v3(s * 0.33, 1.88, -0.06), v3(s * 0.36, 1.50, -0.05)) } else { (v3(s * 0.20, 1.05, -0.22), v3(s * 0.30, 1.13, 0.02)) }
+        let shoulder = v3(s * 0.20, 1.37, 0.0)
+        k.put(0, vehicle.lathe([(0.0, 0.0), (0.0, 0.062), (elbow.sub(shoulder).length(), 0.05)], 7), limb(shoulder, elbow))
+        k.put(0, vehicle.lathe([(0.0, 0.05), (hand.sub(elbow).length(), 0.04), (hand.sub(elbow).length() + 0.05, 0.0)], 7), limb(elbow, hand))
+    }
+    k.finish()
+}
+/// The side of a van at `x`, pulled in by `k`.
+fn van_ring(x: f32, k: f32) -> Vec<math.Vec3> {
+    let side = [(0.42f32, 2.60f32), (0.42, -2.55), (0.95, -2.66), (1.18, -2.45), (1.95, -1.72), (2.18, -1.40), (2.22, 2.40), (2.10, 2.60)]
+    [v3(x * (if p.0 > 1.2 { 1.0 - (p.0 - 1.2) * 0.09 } else { 1.0 }), 0.42 + (p.0 - 0.42) * k, p.1 * k) for p in side]
+}
+fn van(c: geo.Material) -> geo.Model {
+    let k = vehicle.Kit.new("van", [c, geo.Material { albedo: v3(0.012, 0.015, 0.018), rough: 0.05, clearcoat: 0.4 }, matt(0.02, 0.02, 0.022), steel(0.7, 0.7, 0.72), geo.Material { albedo: v3(0.9, 0.9, 0.9), rough: 0.2 }, matt(0.5, 0.02, 0.01)], math.Vec3.ZERO)
+    let rings: Vec<Vec<math.Vec3>> = [van_ring(-0.98, 0.97), van_ring(-1.0, 1.0), van_ring(1.0, 1.0), van_ring(0.98, 0.97)]
+    k.loft(rings, true) { _, _ => 0 }
+    k.cap(0, rings[0], v3(-1.0, 0.0, 0.0))
+    k.cap(0, rings[3], v3(1.0, 0.0, 0.0))
+    k.box_turned(1, v3(0.0, 1.59, -2.09), v3(1.66, 0.95, 0.05), 0.02, math.Quat.from_rotation_x(0.76))
+    for s in [-1.0f32, 1.0f32] {
+        k.box(1, v3(s * 0.965, 1.58, -1.28), v3(0.05, 0.52, 0.80), 0.02)
+        k.box(4, v3(s * 0.74, 0.88, -2.60), v3(0.34, 0.20, 0.12), 0.04)
+        k.box(5, v3(s * 0.86, 1.1, 2.60), v3(0.14, 0.42, 0.06), 0.02)
+        for z in [-1.72f32, 1.62f32] {
+            k.put(2, vehicle.lathe([(-0.12, 0.0), (-0.12, 0.33), (0.12, 0.33), (0.12, 0.0)], 18), math.Mat4.from_translation(v3(s * 0.88, 0.33, z)))
+            k.put(3, vehicle.lathe([(-0.125, 0.0), (-0.125, 0.19), (0.125, 0.19), (0.125, 0.0)], 14), math.Mat4.from_translation(v3(s * 0.88, 0.33, z)))
+        }
+    }
+    k.box(2, v3(0.0, 0.52, -2.62), v3(1.9, 0.22, 0.14), 0.05)
+    k.box(2, v3(0.0, 0.52, 2.62), v3(1.9, 0.2, 0.12), 0.05)
+    k.finish()
+}
+fn square(r: f32, y: f32) -> Vec<math.Vec3> { [v3(((i.to_f32() + 0.5) / 4.0 * std.f32.TAU).cos() * r, y, ((i.to_f32() + 0.5) / 4.0 * std.f32.TAU).sin() * r) for i in 0..4u32] }
+fn tent(c: geo.Material) -> geo.Model {
+    let k = vehicle.Kit.new("tent", [geo.Material { translucency: 0.35, double_sided: true, rough: 0.8, ..c }, steel(0.6, 0.6, 0.62), matt(0.35, 0.24, 0.14), matt(0.03, 0.03, 0.035)], math.Vec3.ZERO)
+    for q in [(-1.4f32, -1.4f32), (1.4, -1.4), (-1.4, 1.4), (1.4, 1.4)] { k.bar(1, v3(q.0, 0.0, q.1), v3(q.0, 2.2, q.1), 0.03) }
+    // A roof with a soft peak and a hanging hem.
+    k.loft([square(2.16, 2.0), square(2.16, 2.26), square(1.1, 2.62), square(0.05, 3.25)], true) { _, _ => 0 }
+    k.box(2, v3(0.0, 0.74, 0.3), v3(2.0, 0.05, 0.75), 0.01)
+    k.box(3, v3(-0.4, 0.92, 0.3), v3(0.42, 0.3, 0.04), 0.01)
+    for x in [-0.85f32, 0.85f32] { k.bar(1, v3(x, 0.0, 0.3), v3(x, 0.74, 0.3), 0.02) }
+    k.finish()
+}
+fn flag(c: geo.Material) -> geo.Model {
+    let k = vehicle.Kit.new("flag", [geo.Material { double_sided: true, translucency: 0.4, rough: 0.8, ..c }, steel(0.75, 0.75, 0.77)], math.Vec3.ZERO)
+    k.bar(1, v3(0.0, -0.3, 0.0), v3(0.0, 4.4, 0.0), 0.028)
+    // A sail of cloth with ripples across it.
+    let rows: Vec<Vec<math.Vec3>> = []
+    for i in 0..9u32 {
+        let x = i.to_f32() / 8.0
+        rows.push([v3(0.03 + x * 0.78, 1.25 + x * 0.30 + (4.32 - 1.25 - x * (0.30 + 0.75 * x)) * j.to_f32() / 6.0, (x * 6.4 + j.to_f32() * 0.35).sin() * 0.10 * x) for j in 0..7u32])
+    }
+    k.loft(rows, false) { _, _ => 0 }
+    k.finish()
+}
+fn pole() -> geo.Model {
+    let k = vehicle.Kit.new("pole", [matt(0.16, 0.115, 0.08), matt(0.30, 0.36, 0.34)], math.Vec3.ZERO)
+    k.bar(0, v3(0.0, -0.8, 0.0), v3(0.0, 7.4, 0.0), 0.13)
+    k.box(0, v3(0.0, 6.9, 0.0), v3(1.8, 0.12, 0.10), 0.02)
+    for x in [-0.8f32, -0.3, 0.3, 0.8] { k.bar(1, v3(x, 6.95, 0.0), v3(x, 7.13, 0.0), 0.04) }
+    k.finish()
+}
+fn sag(t: f32) -> f32 { 7.13 - 0.7 * 4.0 * t * (1.0 - t) }
+/// Wires sag; one metre long along -Z, stretched to the gap.
+fn wires() -> geo.Model {
+    let k = vehicle.Kit.new("wires", [matt(0.03, 0.03, 0.032)], math.Vec3.ZERO)
+    for x in [-0.8f32, -0.3, 0.3, 0.8] { for i in 0..8u32 {
+        let (a, b) = (i.to_f32() / 8.0, (i + 1).to_f32() / 8.0)
+        // Thin across, whatever the stretch along.
+        let m = geo.box(v3(0.022, 0.022, b - a))
+        k.put(0, m, math.Mat4.from_rotation_translation(math.Quat.from_rotation_x(0.0), v3(x, (sag(a) + sag(b)) * 0.5, -(a + b) * 0.5)))
+    } }
+    k.finish()
+}
+fn rail() -> geo.Model {
+    // A metre of beam along -Z: a W seen from the end.
+    let k = vehicle.Kit.new("rail", [steel(0.56, 0.58, 0.60)], math.Vec3.ZERO)
+    let shape = [(0.0f32, 0.28f32), (0.05, 0.33), (0.05, 0.40), (-0.01, 0.45), (0.05, 0.50), (0.05, 0.57), (0.0, 0.62)]
+    k.loft([[v3(-p.0, p.1, 0.0) for p in shape], [v3(-p.0, p.1, -1.0) for p in shape]], false) { _, _ => 0 }
+    k.loft([[v3(-p.0 + 0.012, p.1, -1.0) for p in shape], [v3(-p.0 + 0.012, p.1, 0.0) for p in shape]], false) { _, _ => 0 }
+    k.finish()
+}
+fn bale() -> geo.Model {
+    // Round the edges and roughen the straw.
+    let m = vehicle.rounded_box(v3(1.1, 0.9, 0.9), 0.12)
+    let k = vehicle.Kit.new("bale", [geo.Material { albedo: v3(0.52, 0.38, 0.15), rough: 0.95, sheen: 0.4 }, matt(0.75, 0.10, 0.06)], math.Vec3.ZERO)
+    k.put(0, m, math.Mat4.IDENTITY)
+    for x in [-0.27f32, 0.27f32] { k.box(1, v3(x, 0.0, 0.0), v3(0.035, 0.915, 0.915), 0.12) }
+    k.finish()
+}
+fn post() -> geo.Model {
+    let k = vehicle.Kit.new("post", [paint(0.85, 0.85, 0.83), geo.Material { albedo: v3(0.8, 0.03, 0.02), rough: 0.4, emissive: v3(0.10, 0.0, 0.0) }], math.Vec3.ZERO)
+    k.bar(0, v3(0.0, -0.65, 0.0), v3(0.0, 0.65, 0.0), 0.045)
+    k.bar(1, v3(0.0, 0.30, 0.0), v3(0.0, 0.50, 0.0), 0.052)
+    k.finish()
+}
+
+fn spots(l: Layout, k: Kind, look: u32) -> Vec<math.Mat4> { [math.Mat4.from_rotation_translation(turned(s.yaw), s.pos) for s in l.sites if s.kind == k && s.look == look] }
+fn stretched(l: Layout, k: Kind) -> Vec<math.Mat4> { [math.Mat4.from_rotation_translation(turned(s.yaw), s.pos).mul(math.Mat4.from_scale(v3(1.0, 1.0, s.size))) for s in l.sites if s.kind == k && s.size > 0.0] }
+fn cloth(mut b: gfx.Batch, move im: geo.Image, w: f32, h: f32) -> u32 needs { rhi.Host } { b.add_textured(card(w, h), geo.Material { albedo: math.Vec3.ONE, albedo_tex: 0, rough: 0.7 }, [im]) }
+fn still(mut b: gfx.Batch, id: u32, at: [math.Mat4]) needs { rhi.Host } { if at.len() > 0 { let _ = b.place(id, at, Vec.filled(at.len(), math.Vec4.splat(1.0))) } }
+
+/// Uploads the models and puts down everything that never moves.
+pub fn Props.new(mut b: gfx.Batch, l: Layout, houses: [town.Town]) -> Props needs { rhi.Host } {
+    let p = Props {}
+    // The village: every part of every house, as one instanced run each.
+    for h in 0..houses.len() {
+        let ids = [b.add(m) for m in houses[h].models]
+        for i in 0..ids.len() {
+            let (at, tint): (Vec<math.Mat4>, Vec<math.Vec4>) = ([], [])
+            for t in houses[h].placed { if t.model.to_u64() == i { for c in l.houses { if c.model.to_u64() == h {
+                at.push(c.at.mul(t.at))
+                tint.push(math.Vec4.new(t.tint.x, t.tint.y, t.tint.z, 1.0))
+            } } } }
+            if at.len() > 0 { let _ = b.place(ids[i], at, tint) }
+        }
+    }
+    let red = paint(0.62, 0.035, 0.025)
+    let blue = paint(0.02, 0.10, 0.42)
+    // Gates with printed cloth.
+    for g in [(Kind.StartGate, 0u32), (Kind.FinishGate, 1)] {
+        let frame = b.add(gate_frame(4.4, 5.9, 0.95, if g.1 == 0 { paint(0.02, 0.24, 0.10) } else { red }))
+        let words = cloth(mut b, if g.1 == 0 { sign(1024, 128, (14, 92, 44), (240, 240, 236), (255, 255, 255), "START  TARN VALLEY") } else { sign(1024, 128, (150, 20, 16), (240, 240, 236), (255, 255, 255), "FINISH") }, 9.6, 1.2)
+        let check = cloth(mut b, checks(), 10.6, 0.34)
+        let at = spots(l, g.0, 0)
+        still(mut b, frame, at)
+        for s in [1.0f32, -1.0f32] {
+            let face = math.Mat4.from_rotation_translation(turned(if s > 0.0 { 0.0 } else { std.f32.PI }), v3(0.0, 4.75, s * 0.445))
+            let faces: Vec<math.Mat4> = [m.mul(face) for m in at]
+            still(mut b, words, faces)
+            let low = math.Mat4.from_rotation_translation(turned(if s > 0.0 { 0.0 } else { std.f32.PI }), v3(0.0, 5.52, s * 0.36))
+            let lows: Vec<math.Mat4> = [m.mul(low) for m in at]
+            still(mut b, check, lows)
+        }
+    }
+    let split = b.add(gate_frame(4.0, 5.6, 0.34, paint(0.75, 0.42, 0.02)))
+    let at = spots(l, .SplitGate, 0)
+    still(mut b, split, at)
+    let words = cloth(mut b, sign(1024, 128, (222, 150, 12), (30, 28, 26), (255, 255, 255), "TIMING"), 7.0, 0.9)
+    for s in [1.0f32, -1.0f32] {
+        let faces: Vec<math.Mat4> = [m.mul(math.Mat4.from_rotation_translation(turned(if s > 0.0 { 0.0 } else { std.f32.PI }), v3(0.0, 4.35, s * 0.18))) for m in at]
+        still(mut b, words, faces)
+    }
+    let id = b.add(van(paint(0.78, 0.79, 0.80)))
+    still(mut b, id, spots(l, .Van, 0))
+    let id = b.add(van(blue))
+    still(mut b, id, spots(l, .Van, 1))
+    let id = b.add(tent(matt(0.75, 0.74, 0.70)))
+    still(mut b, id, spots(l, .Tent, 0))
+    let colours = [matt(0.70, 0.05, 0.04), matt(0.85, 0.84, 0.80), matt(0.04, 0.16, 0.50)]
+    for c in 0..3u32 {
+        let id = b.add(flag(colours[c.to_u64()]))
+        still(mut b, id, spots(l, .Flag, c))
+    }
+    let id = b.add(pole())
+    still(mut b, id, spots(l, .Pole, 0))
+    let id = b.add(wires())
+    still(mut b, id, stretched(l, .Pole))
+    // Tape between posts.
+    let tape = vehicle.Kit.new("tape", [matt(0.80, 0.05, 0.04), matt(0.88, 0.88, 0.86), matt(0.30, 0.20, 0.12)], math.Vec3.ZERO)
+    for i in 0..12u32 { tape.put(i % 2, geo.box(v3(0.012, 0.075, 1.0 / 12.0)), math.Mat4.from_translation(v3(0.0, 0.93 - 0.18 * (1.0 - ((i.to_f32() - 5.5) / 5.5) * ((i.to_f32() - 5.5) / 5.5)), 0.5 - (i.to_f32() + 0.5) / 12.0))) }
+    let id = b.add(tape.finish())
+    still(mut b, id, stretched(l, .Tape))
+    let peg = vehicle.Kit.new("peg", [matt(0.30, 0.20, 0.12)], math.Vec3.ZERO)
+    peg.bar(0, v3(0.0, -0.4, 2.5), v3(0.0, 1.05, 2.5), 0.03)
+    let id = b.add(peg.finish())
+    still(mut b, id, spots(l, .Tape, 0))
+    // Rails follow the slope of the road.
+    let beams: Vec<math.Mat4> = []
+    let feet: Vec<math.Mat4> = []
+    for r in l.rails {
+        let d = r.b.sub(r.a)
+        let q = turned((-d.x).atan2(-d.z)).mul(math.Quat.from_rotation_x((d.y / d.length()).asin()))
+        beams.push(math.Mat4.from_rotation_translation(q, r.a).mul(math.Mat4.from_scale(v3(1.0, 1.25, d.length() + 0.05))))
+        feet.push(math.Mat4.from_translation(r.a))
+        feet.push(math.Mat4.from_translation(r.a.lerp(r.b, 0.5)))
+    }
+    let id = b.add(rail())
+    still(mut b, id, beams)
+    let foot = vehicle.Kit.new("foot", [steel(0.45, 0.46, 0.48)], math.Vec3.ZERO)
+    foot.box(0, v3(0.0, 0.12, 0.0), v3(0.09, 1.1, 0.09), 0.01)
+    let id = b.add(foot.finish())
+    still(mut b, id, feet)
+    // What can be knocked over, drawn where the physics has it.
+    p.loose.push(b.add(bale()))
+    p.loose.push(b.add(post()))
+    for right in [false, true] {
+        let k = vehicle.Kit.new("board", [matt(0.10, 0.10, 0.11)], math.Vec3.ZERO)
+        k.box(0, math.Vec3.ZERO, v3(1.5, 0.8, 0.06), 0.02)
+        for x in [-0.55f32, 0.55f32] { k.box(0, v3(x, -0.35, -0.05), v3(0.07, 0.9, 0.05), 0.01) }
+        p.loose.push(b.add(k.finish()))
+        p.loose.push(cloth(mut b, chevrons(right), 1.44, 0.74))
+    }
+    // The crowd: six people in different coats, three of them cheering.
+    let coats = [paint(0.70, 0.06, 0.04), paint(0.05, 0.22, 0.55), paint(0.80, 0.50, 0.03), paint(0.06, 0.34, 0.16), paint(0.55, 0.56, 0.58), paint(0.50, 0.12, 0.35)]
+    let trousers = [matt(0.05, 0.07, 0.13), matt(0.09, 0.08, 0.07), matt(0.20, 0.17, 0.11)]
+    for i in 0..6u64 { p.people.push(b.add(person(coats[i], trousers[i % 3], if i % 2 == 0 { matt(0.05, 0.03, 0.02) } else { matt(0.28, 0.16, 0.07) }, i % 3 == 1, i % 2 == 0))) }
+    p
+}
+/// Queues what moves: loose things from the race, and the crowd near the camera, hopping as cars come by.
+pub fn Props.push(p: Props, mut b: gfx.Batch, l: Layout, r: Race, eye: math.Vec3, seconds: f32) {
+    for i in 0..r.loose.len() {
+        let at = r.world.position(r.loose[i])
+        if at.distance(eye) > 260.0 { continue }
+        let m = math.Mat4.from_rotation_translation(r.world.rotation(r.loose[i]), at)
+        match l.loose[i].kind {
+            BALE => b.push(p.loose[0], m)
+            POST => b.push(p.loose[1], m)
+            BOARD => {
+                b.push(p.loose[2], m)
+                b.push(p.loose[3], m.mul(math.Mat4.from_translation(v3(0.0, 0.0, 0.034))))
+            }
+            _ => {
+                b.push(p.loose[4], m)
+                b.push(p.loose[5], m.mul(math.Mat4.from_translation(v3(0.0, 0.0, 0.034))))
+            }
+        }
+    }
+    for q in l.people {
+        if q.pos.distance(eye) > 190.0 { continue }
+        let near: f32 = 0.0
+        for c in r.racers { near = std.f32.max(near, 1.0 - (c.run - q.run).abs() / 65.0) }
+        let hop = (seconds * (7.0 + q.luck * 2.5) + q.luck * 20.0).sin().abs() * 0.16 * near * (if q.look % 2 == 0 { 1.0 } else { 0.35 })
+        let sway = (seconds * (1.1 + q.luck) + q.luck * 40.0).sin() * 0.05
+        b.push(p.people[std.num.min(q.look, 5).to_u64()], math.Mat4.from_rotation_translation(turned(q.yaw + sway * 3.0).mul(math.Quat.from_rotation_z(sway * 0.4)), q.pos.add(v3(0.0, hop, 0.0))).mul(math.Mat4.from_scale(v3(1.0, q.tall, 1.0))))
+    }
+}

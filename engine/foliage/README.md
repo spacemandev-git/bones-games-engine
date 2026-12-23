@@ -67,6 +67,7 @@ Scattering takes 72 ms of CPU for 162k plants and 435 ms for 1.14M; growing and 
 - Past the edge of the land its mirror image goes on to the horizon (`TurfDesc.horizon`), flattening out, without plants.
 - What stands behind something that vanished from one frame to the next shows up one frame late.
 - `sync` appends; a scene that keeps adding more than `ForestDesc.spare` plants pays for a full upload now and then.
+- `ForestDesc.shade` lowers the detail of shadows alone. In rally's wood 0.4 took the frame from 25.6 to 23.1 ms (M4, 1080p) without a visible change.
 - Impostors are 128 px a view: up close (`ForestDesc.detail` under 0.5) they look soft.
 - Trunks are capsules without branches. No seasons, growth over time, or breaking.
 

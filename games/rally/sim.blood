@@ -1,0 +1,435 @@
+/// The race itself: cars on `phys`, the clock, splits, penalties. No drawing here; the same setup and inputs give the
+/// same bits on every machine, which is what replays and ghosts stand on.
+namespace rally
+
+pub const PLAYER: u64 = 0
+/// Ticks from the first light to GO.
+pub const COUNT: u64 = 240
+/// Seconds for being put back on the road.
+pub const PENALTY: f32 = 5.0
+
+/// What was chosen before the start. A tape keeps it.
+@derive(Copy, logic.State, std.Default) pub struct Setup {
+    pub car: u32
+    /// Weather and time of day, see `conditions`.
+    pub weather: u32
+    /// 0 none, 1 some (stability, countersteer), 2 full (steers and brakes for you), 3 the car drives itself.
+    pub help: u32
+    /// Rivals on the road, 0..3.
+    pub rivals: u32
+}
+/// One tick of the player's hands.
+@derive(Copy) pub struct Hands {
+    pub throttle: f32 = 0.0
+    pub brake: f32 = 0.0
+    pub steer: f32 = 0.0
+    pub hand: f32 = 0.0
+    pub reset: bool = false
+}
+/// Something fixed: a wall, a house, a barrier.
+@derive(Copy) pub struct Solid { pub pos: math.Vec3, pub half: math.Vec3, pub rot: math.Quat, pub ground: u32 }
+/// Something that can be knocked about. `kind` picks the shape and the model.
+@derive(Copy) pub struct Loose { pub kind: u32, pub pos: math.Vec3, pub yaw: f32 }
+pub const BALE: u32 = 0
+pub const POST: u32 = 1
+/// Boards with arrows to the left and to the right.
+pub const BOARD: u32 = 2
+pub const BOARD_RIGHT: u32 = 3
+
+/// `user` numbers of the bodies: what a car ran into.
+pub const HIT_GROUND: u32 = 0
+pub const HIT_TREE: u32 = 1
+pub const HIT_WALL: u32 = 2
+pub const HIT_BOARD: u32 = 3
+pub const HIT_CAR: u32 = 4
+pub const HIT_METAL: u32 = 5
+pub const HIT_STRAW: u32 = 6
+
+pub struct Racer {
+    pub car: vehicle.Car
+    pub body: vehicle.Body
+    /// The place one tick ago, to draw between ticks.
+    pub last: vehicle.Body
+    pub driver: vehicle.Driver
+    pub id: u32
+    /// Which of the three cars, and its colours.
+    pub model: u32
+    pub paint: u32
+    /// Metres along the road and right of its middle; the nearest road point.
+    pub run: f32 = 0.0
+    pub across: f32 = 0.0
+    pub at: u64 = 0
+    /// Farthest metre so far: a reset puts the car back there.
+    pub best: f32 = 0.0
+    /// Stage time in seconds with penalties, from its own start.
+    pub time: f32 = 0.0
+    pub penalty: f32 = 0.0
+    pub splits: Vec<f32> = []
+    pub done: bool = false
+    pub resets: u32 = 0
+    /// Seconds out of the race: far off the road, on the roof, in the lake.
+    pub lost: f32 = 0.0
+    /// Seconds in the air, and the hardest knock this tick in m/s.
+    pub air: f32 = 0.0
+    pub knock: f32 = 0.0
+    pub knock_at: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub knock_on: u32 = 0
+    pub nerve: f32 = 0.9
+    /// Seconds it has pushed without moving.
+    pub stuck: f32 = 0.0
+}
+pub struct Race {
+    pub setup: Setup
+    pub tick: u64 = 0
+    pub world: phys.World
+    pub racers: Vec<Racer> = []
+    /// The line each racer drives, with its planned speeds.
+    pub lines: Vec<vehicle.Path> = []
+    /// Bodies of the loose things, in the order of the layout.
+    pub loose: Vec<u32> = []
+    pub wet: f32 = 0.0
+    /// What the wheels saw last: grip follows the rain in steps.
+    wet_set: f32 = -1.0
+    pub over: bool = false
+}
+
+fn approach(x: f32, to: f32, step: f32) -> f32 { x + (to - x).clamp(-step, step) }
+pub fn car_name(i: u32) -> str { match i { 0 => "Tarn R4", 1 => "Vesper GT", _ => "Boulder" } }
+/// The three cars. The rally car is the engine's preset; the others are set up for loose roads.
+pub fn car_desc(i: u32) -> vehicle.CarDesc {
+    match i {
+        0 => {
+            let d = vehicle.rally_car()
+            for a in mut d.axles { a.tyre.loose = 1.45 }
+            d
+        }
+        1 => {
+            let d = vehicle.sports_car()
+            // Lifted, on gravel tyres, with less power than on a track.
+            d.cg = 0.48
+            d.clearance = 0.19
+            for a in mut d.axles {
+                a.tyre.mu = 1.02
+                a.tyre.loose = 1.36
+                a.tyre.peak_angle = 0.13
+                a.freq = 1.6
+                a.damp = 0.5
+                a.bump = 0.14
+                a.droop = 0.14
+                a.width = 0.23
+            }
+            for t in mut d.torque { t.nm = t.nm * 0.72 }
+            d.traction = 0.8
+            d
+        }
+        _ => {
+            let d = vehicle.off_road()
+            for a in mut d.axles {
+                a.tyre.loose = 1.5
+                a.freq = 1.45
+                a.damp = 0.5
+                a.bar = 1.0
+            }
+            d.cg = 0.70
+            for t in mut d.torque { t.nm = t.nm * 1.1 }
+            d
+        }
+    }
+}
+/// The share of the planned speed at which each car stays on the road in any weather when it drives itself.
+fn steady(model: u32) -> f32 { match model { 0 => 0.74, 1 => 0.69, _ => 0.79 } }
+/// Grip in the wet as a share of dry grip.
+fn wet_grip(kind: u32, wet: f32) -> f32 {
+    let loss: f32 = match kind { geo.ASPHALT => 0.26, geo.GRAVEL => 0.12, geo.DIRT => 0.24, geo.MUD => 0.20, geo.GRASS => 0.28, _ => 0.15 }
+    1.0 - loss * wet
+}
+/// Fills `line.speed`: like `Path.plan`, with the grip of each surface along the way.
+fn plan(stage: Stage, mut line: vehicle.Path, d: vehicle.CarDesc) {
+    let n = line.points.len()
+    let tyre = d.axles[0].tyre
+    let v: Vec<f32> = Vec.filled(n, 60.0f32)
+    for i in 0..n {
+        let kind = stage.kinds[i]
+        let s = d.surfaces[kind.to_u64()]
+        let grip = s.grip * tyre.mu * (if s.loose { tyre.loose } else { 1.0 })
+        let (a, c) = (if i > 1 { i - 2 } else { 0 }, std.num.min(i + 2, n - 1))
+        let k = (line.bend(if i > 0 { i - 1 } else { 0 }).abs() + line.bend(i).abs() + line.bend(std.num.min(i + 1, n - 1)).abs()) / 3.0
+        let half = std.f32.max(line.points[a].distance(line.points[c]) * 0.5, 0.1)
+        let crest = std.f32.max(2.0 * (line.points[i].y - (line.points[a].y + line.points[c].y) * 0.5) / (half * half), 0.0)
+        // A crest may be flown over when the road goes on straight.
+        let light = crest * (k * 60.0).clamp(0.12, 1.0)
+        v[i] = std.f32.min(62.0, (1.0 / std.f32.max(k / (grip * 9.0) + light / 9.81, 0.00001)).sqrt())
+    }
+    for r in 1..n {
+        let i = n - 1 - r
+        let s = d.surfaces[stage.kinds[i].to_u64()]
+        let brake = s.grip * tyre.mu * (if s.loose { tyre.loose } else { 1.0 }) * 6.6
+        v[i] = std.f32.min(v[i], (v[i + 1] * v[i + 1] + 2.0 * brake * GAP).sqrt())
+    }
+    line.speed = v
+}
+/// Seconds a car needs from `a` to `b` metres at its planned speeds, about.
+fn eta(line: vehicle.Path, a: f32, b: f32) -> f32 {
+    let t: f32 = 0.0
+    let v: f32 = 12.0
+    for i in (a / GAP).to_u64()..std.num.min((b / GAP).to_u64(), line.speed.len()) {
+        v = std.f32.min((v * v + 2.0 * 3.4 * GAP).sqrt(), line.speed[i] * 0.86)
+        t += GAP / std.f32.max(v, 5.0)
+    }
+    t
+}
+
+pub fn Race.new(stage: Stage, layout: Layout, setup: Setup) -> Race {
+    let w = phys.World.new()
+    w.add(phys.BodyDesc { shape: w.heights(stage.ground), kind: .Static, friction: 0.6 })
+    // Trunks share a few shapes: a car cannot tell 31 from 33 centimetres.
+    let sizes: Map<u32, u32> = Map.new()
+    for t in layout.trunks {
+        let k = std.num.max((t.radius * 20.0 + 0.5).to_u32(), 1)
+        let shape = if sizes.get_cloned(k) is .Some(s) { s } else {
+            let s = w.capsule(k.to_f32() * 0.05, 5.0)
+            sizes.insert(k, s)
+            s
+        }
+        w.add(phys.BodyDesc { shape, kind: .Static, pos: t.a.add(v3(0.0, 1.6, 0.0)), ground: geo.WOOD, friction: 0.5, user: HIT_TREE })
+    }
+    for s in layout.solids { w.add(phys.BodyDesc { shape: w.box(s.half.scale(2.0)), kind: .Static, pos: s.pos, rot: s.rot, ground: s.ground, friction: if s.ground == geo.METAL { 0.2 } else { 0.45 }, user: if s.ground == geo.METAL { HIT_METAL } else { HIT_WALL } }) }
+    let shapes = [w.box(v3(1.1, 0.9, 0.9)), w.cylinder(0.05, 1.3), w.box(v3(1.5, 0.8, 0.24)), w.box(v3(1.5, 0.8, 0.24))]
+    let r = Race { setup, world: move w }
+    for l in layout.loose {
+        let up: f32 = match l.kind { BALE => 0.45, POST => 0.65, _ => 0.4 }
+        let mass: f32 = match l.kind { BALE => 180.0, POST => 2.5, _ => 9.0 }
+        r.loose.push(r.world.add(phys.BodyDesc { shape: shapes[std.num.min(l.kind, 3).to_u64()], pos: l.pos.add(v3(0.0, up, 0.0)), rot: math.Quat.from_rotation_y(l.yaw), mass, friction: 0.9, rolling: 0.12, ground: if l.kind == BALE { geo.GRASS } else { geo.WOOD }, user: if l.kind == BALE { HIT_STRAW } else { HIT_BOARD } }))
+    }
+    r.join(stage, setup.car, setup.car, START, 0.0, steady(setup.car))
+    let nerves: [f32; 3] = [0.92, 0.98, 1.03]
+    let gaps: [f32; 3] = [150.0, 330.0, 540.0]
+    for k in 0..std.num.min(setup.rivals, 3).to_u64() {
+        let model = (setup.car + k.to_u32() + 1) % 3
+        r.join(stage, model, 3 + k.to_u32(), START + gaps[k], 1.0, nerves[k] * steady(model))
+    }
+    r.weather(stage)
+    for i in 1..r.racers.len() {
+        let c = r.racers[i]
+        // Rivals left earlier: their clocks already show the way they came.
+        r.racers[i].time = eta(r.lines[i], START, c.run) + 3.0
+    }
+    r
+}
+/// A car on the road at metre `run`.
+fn Race.join(mut r: Race, stage: Stage, model: u32, paint: u32, run: f32, rolling: f32, nerve: f32) {
+    let d = car_desc(model)
+    let help = if r.racers.len() == 0 { r.setup.help } else { 2 }
+    d.stability = match help { 0 => 0.0, 1 => 0.45, _ => 1.0 }
+    d.counter = match help { 0 => 0.35, 1 => 0.6, _ => 0.6 }
+    if help == 0 { d.traction = d.traction * 0.5 }
+    let body = stand(stage, d, run, 0.0)
+    let half = d.size.scale(0.5)
+    let shape = r.world.hull(d.corners()) ?? r.world.box(d.size)
+    let turn = body.inertia.scale(1.0 / body.mass)
+    let shape = r.world.ballast(shape, math.Vec3.ZERO, turn)
+    let id = r.world.add(phys.BodyDesc { shape, pos: body.pos, rot: body.rot, mass: d.mass, friction: 0.35, restitution: 0.1, ground: geo.METAL, damping: 0.0, spin_damping: 0.0, can_sleep: false, events: true, layer: 2, user: HIT_CAR })
+    let line = stage.road.racing_line(half.x + 0.85, 24)
+    let at = (run / GAP).to_u64()
+    let x = Racer { car: vehicle.Car.new(move d), body, last: body, driver: vehicle.Driver { at, look: 0.5, nerve }, id, model, paint, run, best: run, at, nerve }
+    if rolling > 0.0 { x.body.vel = body.forward().scale(rolling) }
+    r.racers.push(move x)
+    r.lines.push(move line)
+}
+/// A car at rest on the road, along it and on its slope.
+fn stand(stage: Stage, d: vehicle.CarDesc, run: f32, across: f32) -> vehicle.Body {
+    let at = stage.place(run, across)
+    let along = stage.along(run)
+    let b = d.body(at, along.x.atan2(-along.z))
+    let up = stage.ground.normal(at.x, at.z)
+    b.rot = math.Quat.from_rotation_arc(math.Vec3.Y, up).mul(b.rot)
+    b.pos = at.add(up.scale(d.cg + 0.03))
+    b
+}
+/// Rain changes the grip of every surface and with it the speeds the drivers plan.
+fn Race.weather(mut r: Race, stage: Stage) {
+    r.wet = wetness(r.setup.weather, r.seconds())
+    if (r.wet - r.wet_set).abs() < 0.04 { return }
+    r.wet_set = r.wet
+    let dry = vehicle.surfaces()
+    for i in 0..r.racers.len() {
+        for k in 0..dry.len() { r.racers[i].car.desc.surfaces[k].grip = dry[k].grip * wet_grip(k.to_u32(), r.wet) }
+        plan(stage, mut r.lines[i], r.racers[i].car.desc)
+    }
+}
+/// Seconds since GO; negative before.
+pub fn Race.seconds(r: Race) -> f32 { (r.tick.to_i64() - COUNT.to_i64()).to_f32() / 60.0 }
+pub fn Race.started(r: Race) -> bool { r.tick >= COUNT }
+
+/// One sixtieth of a second.
+pub fn Race.step(mut r: Race, stage: Stage, hands: Hands) needs { std.tasks.Tasks } {
+    if r.tick % 30 == 0 { r.weather(stage) }
+    let go = r.started()
+    let bodies = [c.body for c in r.racers]
+    let floor = stage.floor
+    for i in 0..r.racers.len() {
+        let others: Vec<vehicle.Body> = []
+        for k in 0..bodies.len() { if k != i && bodies[k].pos.distance(bodies[i].pos) < 40.0 { others.push(bodies[k]) } }
+        let me = bodies[i]
+        let speed = me.speed()
+        let drive = vehicle.Drive { throttle: hands.throttle, brake: hands.brake, steer: hands.steer, hand: hands.hand }
+        if i > 0 || r.setup.help >= 2 {
+            let nerve = r.racers[i].nerve
+            let (lane, pace) = (0.0f32, 0.02f32)
+            if i > 0 && bodies[0].pos.distance(me.pos) < 14.0 && r.racers[0].run < r.racers[i].run {
+                // Someone quicker is behind: make room and lift a little.
+                lane = if r.racers[0].across > r.racers[i].across { -1.9 } else { 1.9 }
+                pace = 0.03
+                nerve *= 0.9
+            }
+            r.racers[i].driver.lane = approach(r.racers[i].driver.lane, lane, pace)
+            r.racers[i].driver.nerve = nerve
+            let lock = r.racers[i].car.steer_limit(speed)
+            let base = r.racers[i].car.desc.wheelbase()
+            let b = r.racers[i].driver.drive(r.lines[i], me, lock, base, others, vehicle.TICK)
+            if i > 0 || r.setup.help == 3 { drive = b } else {
+                // Full help: the car finds the road and brakes in time, the player holds the throttle and may lean on the wheel.
+                drive.steer = (b.steer + hands.steer * 0.35).clamp(-1.0, 1.0)
+                if hands.throttle > 0.05 && hands.brake < 0.05 {
+                    drive.throttle = hands.throttle * b.throttle
+                    drive.brake = b.brake
+                }
+            }
+        }
+        if !go && i == 0 { drive = vehicle.Drive { throttle: hands.throttle * 0.7, hand: 1.0, clutch: 1.0, steer: hands.steer } }
+        if r.racers[i].done { drive = vehicle.Drive { brake: if speed > 1.0 { 0.55 } else { 0.0 }, hand: if speed > 1.0 { 0.0 } else { 1.0 }, steer: drive.steer } }
+        r.racers[i].last = me
+        let x = r.racers[i].car.tick(me, drive, vehicle.TICK) { a, d, m => stage.ground.ray(a, d, m) }
+        r.world.push(r.racers[i].id, x.force)
+        r.world.twist(r.racers[i].id, x.torque)
+        r.racers[i].knock = 0.0
+    }
+    r.world.step()
+    for i in 0..r.racers.len() {
+        let id = r.racers[i].id
+        r.racers[i].body.pos = r.world.center(id)
+        r.racers[i].body.rot = r.world.rotation(id)
+        r.racers[i].body.vel = r.world.velocity(id)
+        r.racers[i].body.spin = r.world.spin_of(id)
+    }
+    for e in r.world.events {
+        if e.phase is .Exit { continue }
+        for c in mut r.racers {
+            if e.a != c.id && e.b != c.id { continue }
+            let hit = e.impulse / c.body.mass
+            if hit > c.knock {
+                c.knock = hit
+                c.knock_at = e.pos
+                c.knock_on = if e.a == c.id { e.b } else { e.a }
+            }
+        }
+    }
+    for i in 0..r.racers.len() { r.follow(stage, i, i == 0 && hands.reset && go, floor) }
+    r.tick += 1
+    if r.racers[0].done { r.over = true }
+}
+/// Where a car is on the road, its clock, and whether it needs help.
+fn Race.follow(mut r: Race, stage: Stage, i: u64, ask: bool, floor: f32) {
+    let c = r.racers[i]
+    let p = stage.road.points
+    let at = c.at
+    // The road comes near itself at hairpins, so look only close to the last place.
+    let far = std.f32.MAX
+    for k in (if c.at > 10 { c.at - 10 } else { 0 })..std.num.min(c.at + 11, p.len()) {
+        let (dx, dz) = (p[k].x - c.body.pos.x, p[k].z - c.body.pos.z)
+        if dx * dx + dz * dz < far {
+            far = dx * dx + dz * dz
+            at = k
+        }
+    }
+    let s = stage.spot(at, c.body.pos.x, c.body.pos.z)
+    let running = if i == 0 { r.started() } else { true }
+    let done = c.done
+    let wheels: u32 = 0
+    for w in c.car.wheels { if w.touching && w.load > 0.0 { wheels += 1 } }
+    let air = if wheels == 0 { c.air + vehicle.TICK } else { 0.0 }
+    let time = if running && !done { c.time + vehicle.TICK } else { c.time }
+    let wrong = s.across.abs() > 24.0 || c.body.up().y < 0.25 || c.body.pos.y < floor
+    let lost = if wrong { c.lost + vehicle.TICK } else { 0.0 }
+    let stuck = if running && !done && c.car.throttle > 0.25 && c.body.vel.length() < 1.5 { c.stuck + vehicle.TICK } else if c.body.vel.length() > 3.0 { 0.0 } else { c.stuck }
+    let best = std.f32.max(c.best, s.run)
+    r.racers[i].at = at
+    r.racers[i].run = s.run
+    r.racers[i].across = s.across
+    r.racers[i].best = best
+    r.racers[i].air = air
+    r.racers[i].time = time
+    r.racers[i].lost = lost
+    r.racers[i].stuck = stuck
+    let k = r.racers[i].splits.len()
+    if k < SPLITS.len() && s.run >= SPLITS[k] { r.racers[i].splits.push(time) }
+    if !done && s.run >= stage.finish && k >= SPLITS.len() {
+        r.racers[i].done = true
+        r.racers[i].splits.push(time)
+    }
+    if !done && running && (ask || lost > 2.5 || stuck > 3.0) { r.reset(stage, i) }
+}
+/// Sets the player's car down on the move at metre `run`, for tools that look at one place.
+pub fn Race.jump(mut r: Race, stage: Stage, run: f32, speed: f32) {
+    let b = stand(stage, r.racers[0].car.desc, run, 0.0)
+    b.vel = b.forward().scale(speed)
+    let at = (run / GAP).to_u64()
+    r.racers[0] = Racer { body: b, last: b, run, best: run, at, driver: vehicle.Driver { at, ..r.racers[0].driver }, splits: [], ..r.racers[0].clone() }
+    let id = r.racers[0].id
+    r.world.teleport(id, b.pos, b.rot)
+    r.world.set_velocity(id, b.vel)
+}
+/// Puts a car back on the road where it left it, at rest.
+fn Race.reset(mut r: Race, stage: Stage, i: u64) {
+    let run = r.racers[i].run
+    let b = stand(stage, r.racers[i].car.desc, run, 0.0)
+    let surfaces = r.racers[i].car.desc.clone()
+    r.racers[i].car = vehicle.Car.new(move surfaces)
+    r.racers[i].body = b
+    r.racers[i].last = b
+    r.racers[i].lost = 0.0
+    r.racers[i].stuck = 0.0
+    r.racers[i].resets += 1
+    r.racers[i].driver.at = (run / GAP).to_u64()
+    if i == 0 {
+        r.racers[i].time += PENALTY
+        r.racers[i].penalty += PENALTY
+    }
+    let id = r.racers[i].id
+    r.world.teleport(id, b.pos, b.rot)
+    r.world.set_velocity(id, math.Vec3.ZERO)
+    r.world.set_spin(id, math.Vec3.ZERO)
+}
+/// Place of racer `i` in the running order: by finish time once done, else by the time at the last beam all passed.
+pub fn Race.place(r: Race, i: u64) -> u32 {
+    let me = r.racers[i]
+    let better: u32 = 1
+    for k in 0..r.racers.len() {
+        if k == i { continue }
+        let c = r.racers[k]
+        let n = std.num.min(me.splits.len(), c.splits.len())
+        if n > 0 && c.splits[n - 1] < me.splits[n - 1] { better += 1 }
+    }
+    better
+}
+
+/// What a tape compares every tick. `print` folds the bits of every car and every loose thing.
+@derive(Copy, logic.State) pub struct Trace { pub setup: Setup, pub tick: u64 = 0, pub run: f32 = 0.0, pub time: f32 = 0.0, pub speed: f32 = 0.0, pub print: u64 = 0 }
+
+@overflow(wrap) fn fold(h: u64, x: f32) -> u64 { (h ^ x.to_bits().to_u64()) * 0x100000001b3u64 }
+fn fold3(h: u64, v: math.Vec3) -> u64 { fold(fold(fold(h, v.x), v.y), v.z) }
+pub fn Race.print(r: Race) -> u64 {
+    let h: u64 = 0xcbf29ce484222325
+    for c in r.racers {
+        h = fold3(fold3(fold3(h, c.body.pos), c.body.vel), c.body.spin)
+        h = fold(fold(fold(fold(h, c.body.rot.x), c.body.rot.y), c.body.rot.z), c.body.rot.w)
+        h = fold(fold(h, c.car.rpm), c.time)
+        for w in c.car.wheels { h = fold(h, w.spin) }
+    }
+    for id in r.loose { h = fold3(h, r.world.position(id)) }
+    h
+}
+pub fn Race.trace(r: Race) -> Trace {
+    let c = r.racers[0]
+    Trace { setup: r.setup, tick: r.tick, run: c.run, time: c.time, speed: c.body.speed(), print: r.print() }
+}
