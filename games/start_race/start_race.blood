@@ -38,7 +38,7 @@ pub struct Game {
     racers: Vec<Racer>
     lap_start: u64 = 0
     best: f32 = 0.0
-    /// 1 lets the player's car drive itself: for tools, and to watch. Set PILOT=1.
+    /// 1 lets the player's car drive itself: to watch, and for the playtester where it lost by itself. Set PILOT=1 or CALM=1.
     pilot: f32 = 0.0
     /// What tools see of rounds already over: laps ever finished in one race, and how the last race went.
     laps: u32 = 0
@@ -85,7 +85,7 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
         racers.push(Racer { ride, driver: vehicle.Driver {}, motor })
     }
     let g = Game { k, land, track, racers }
-    if app.env("PILOT") is .Some(_) { g.pilot = 1.0 }
+    if app.env("PILOT") is .Some(_) || app.env("CALM") is .Some(_) { g.pilot = 1.0 }
     g
 }
 fn Game.restart(mut g: Game) {
@@ -107,6 +107,19 @@ fn Game.place(g: Game) -> u32 {
     let ahead: u32 = 1
     for i in 1..g.racers.len() { if (g.racers[i].done.is_some() && g.racers[0].done.is_none()) || (g.racers[i].done.is_none() && g.progress(i) > g.progress(0)) { ahead += 1 } }
     ahead
+}
+/// Where the playtester steers: on the road, a little ahead of the car, further when it is fast.
+fn Game.ahead(g: Game) -> math.Vec3 {
+    let body = g.racers[0].ride.body
+    let (i, left) = (g.track.road.nearest(body.pos), 12.0 + body.speed().abs() * 0.9)
+    loop {
+        let j = (i + 1) % g.track.road.points.len()
+        let (a, b) = (g.track.road.points[i], g.track.road.points[j])
+        let step = a.distance(b)
+        if left <= step { return a.lerp(b, left / step.max(0.01)) }
+        left -= step
+        i = j
+    }
 }
 fn Game.seconds(g: Game) -> f32 { (g.k.ticks.to_f32() - COUNTDOWN.to_f32()).max(0.0) / 60.0 }
 
@@ -131,21 +144,22 @@ fn Game.step(mut g: Game) {
     }
     g.rub()
     g.skids()
-    if g.k.actions.pressed("reset") { g.back_on_road(0) }
+    if g.k.actions.pressed("reset") && g.k.ticks >= COUNTDOWN { g.back_on_road(0) }
     g.laps = std.num.max(g.laps, g.racers[0].gates / GATES)
     for lap in 1..=LAPS {
         g.k.agent.goal("lap $lap", g.laps >= lap)
-        if lap == g.racers[0].gates / GATES + 1 { g.k.agent.marker("lap $lap", g.track.road.points[g.next_gate(0)]) }
+        if g.laps < lap { g.k.agent.marker("lap $lap", g.ahead()) }
+        g.k.agent.probe("lap $lap distance", if g.laps < lap { lap.to_f32() * GATES.to_f32() * 1000.0 - g.progress(0) } else { 0.0 })
     }
-    // Tools that drive ask for the way to the next gate: it is the road.
+    g.k.agent.marker("win", g.ahead())
+    // The road ahead, so that it sees a bend before it is in it.
     if g.k.agent.wants_way() is .Some(m) {
-        let n = g.track.road.points.len()
-        let from = g.track.road.nearest(g.racers[0].ride.body.pos)
-        let far = (g.next_gate(0) + n - from) % n
-        // The gate just behind is reached by going back to it, not once around.
-        let points: Vec<math.Vec3> = [g.track.road.points[(from + i) % n] for i in 0..far + 1]
-        if far < n / 2 { g.k.agent.way(m.0, points) }
+        let (at, n) = (g.track.road.nearest(g.racers[0].ride.body.pos), g.track.road.points.len())
+        let way: Vec<math.Vec3> = []
+        for i in 1..41u64 { way.push(g.track.road.points[(at + i) % n]) }
+        g.k.agent.way(m.0, way)
     }
+    g.k.agent.probe("win distance", if g.result == "won" { 0.0 } else { LAPS.to_f32() * GATES.to_f32() * 1000.0 - g.progress(0) })
     g.k.agent.goal("win", g.result == "won")
     let first: u64 = 1000000
     for r in g.racers { if r.done is .Some(t) { first = std.num.min(first, t) } }
@@ -261,6 +275,8 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     g.k.follow_over(g.racers[0].ride.subject(g.k.alpha()), g.track.ground)
     let me = g.racers[0].ride.body
     g.k.agent.player(me.pos, -me.heading())
+    // The land falls far below the start; off the road the game itself puts the car back.
+    g.k.agent.bounds(v3(-600.0, -60.0, -600.0), v3(600.0, 300.0, 600.0))
     g.k.agent.tune("autopilot", mut g.pilot, 0.0, 1.0)
     g.k.agent.probe("speed", me.speed())
     g.k.agent.probe("place", g.place().to_f32())

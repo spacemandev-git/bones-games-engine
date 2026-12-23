@@ -1,13 +1,13 @@
 // node tools/test-web-host.mjs [PART OF A NAME]: drives engine/rhi/web/host.js in headless Chromium the way no game should. The browser half of tools/test-host.sh.
 // A hand-made module stands in for the game; the tests call the functions the host would give it.
-import { createServer } from 'node:http'; import { readFileSync } from 'node:fs'; import { join } from 'node:path'
+import { createServer } from 'node:http'; import { readFileSync } from 'node:fs'; import { join } from 'node:path'; import { execFileSync } from 'node:child_process'
 import { launch } from './browser.mjs'
 // (module (memory (export "memory") 4) (func (export "bones_start") (result i32) i32.const 0) (func (export "bones_frame") (param i32)))
 const str = s => [s.length, ...Buffer.from(s)], sec = (id, b) => [id, b.length, ...b]
 const wasm = Buffer.from([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, ...sec(1, [2, 0x60, 0, 1, 0x7f, 0x60, 1, 0x7f, 0]), ...sec(3, [2, 0, 1]), ...sec(5, [1, 0, 4]), ...sec(7, [3, ...str('memory'), 2, 0, ...str('bones_start'), 0, 0, ...str('bones_frame'), 0, 1]), ...sec(10, [2, 4, 0, 0x41, 0, 0x0b, 2, 0, 0x0b])])
-const web = join(import.meta.dirname, '../engine/rhi/web'), files = { '/': [readFileSync(join(web, 'index.html')), 'text/html'], '/host.js': [readFileSync(join(web, 'host.js')), 'text/javascript'], '/game.wasm': [wasm, 'application/wasm'], '/a.txt': [Buffer.from('hello'), 'text/plain'] }
+const web = join(import.meta.dirname, '../engine/rhi/web'), files = { '/': [readFileSync(join(web, 'index.html')), 'text/html'], '/host.js': [readFileSync(join(web, 'host.js')), 'text/javascript'], '/webgl.js': [readFileSync(join(web, 'webgl.js')), 'text/javascript'], '/game.wasm': [wasm, 'application/wasm'], '/a.txt': [Buffer.from('hello'), 'text/plain'] }
 const srv = createServer((q, r) => { const f = files[new URL(q.url, 'http://x').pathname]; r.statusCode = f ? 200 : 404; if (f) r.setHeader('content-type', f[1]); r.end(f?.[0]) }).listen(0, '127.0.0.1'); await new Promise(r => srv.once('listening', r))
-const b = await launch()
+const asked = []; srv.on('request', q => asked.push(q.url)); const b = await launch()
 // Runs in the page: `G` calls the host with words and strings placed in the module's memory.
 const setup = () => { const real = WebAssembly.instantiate; WebAssembly.instantiate = async (m, i) => { const r = await real(m, i); window.H = i.env; window.M = r.exports.memory; return { exports: { ...r.exports, bones_frame: () => window.frame?.() } } }
   if (location.search === '?loads') window.ran = 0, window.frame = () => { ran++; if (!window.loaded) H.bones_gpu_buffer(16, 12) }
@@ -37,6 +37,11 @@ const cases = {
     set(b, 5); twice(b); t.push(H.bones_gpu_read(b, 0, 4)); set(b, 7); twice(b); t.push(H.bones_gpu_read(b, 0, 4)); H.bones_gpu_destroy(1, b)
     const c = buf(); set(c, 1); t.push(H.bones_gpu_read(c, 0, 4)); set(c, 2); await until(() => bones.busy()); const n = bones.frames; await tick(200); const held = bones.busy() && bones.frames === n && !H.bones_gpu_read_poll(t[0], 0, 600, 4); go(); const out = []
     for (const k of t) { while (!H.bones_gpu_read_poll(k, 0, 600, 4)) await tick(5); out.push(new Uint32Array(M.buffer, 600, 1)[0]) } const on = await until(() => !bones.busy() && bones.frames > n); return held && on && errors() === 0 && out.join() === '10,14,1' || [held, on, out.join(), bones.text()].join(' ') }),
+  'parts of a shader wait until somebody asks for more': async p => p.evaluate(async () => {
+    const T = '@group(0) @binding(0) var<storage, read_write> v: array<u32>;\n//#more\nfn g() -> u32 { return 9; }\n//#end\n@compute @workgroup_size(1) fn a() { v[0] = 7;\n//#more\n v[0] = g();\n//#end\n }'
+    const l = H.bones_gpu_layout(...words(400, [0, 4, 1, 0, 0, 0])), make = s => H.bones_gpu_compute_pipeline(s, ...words(400, [l]), ...text(200, 'a')), b = H.bones_gpu_buffer(16, 140), g = H.bones_gpu_group(l, ...words(800, [0, 0, b, 0, 0])), out = []
+    const run = async q => { H.bones_gpu_submit(...words(400, [13, 0, 2, q, 3, 0, g, 0, 14, 1, 1, 1, 12])); const k = H.bones_gpu_read(b, 0, 4); while (!H.bones_gpu_read_poll(k, 0, 600, 4)) await tick(5); out.push(new Uint32Array(M.buffer, 600, 1)[0]) }
+    const s = H.bones_gpu_shader(...text(1000, T)), q = make(s); await run(q); H.bones_gpu_destroy(5, s); H.bones_gpu_more(); await run(q); await run(q); await run(make(H.bones_gpu_shader(...text(1000, T)))); return errors() === 0 && out.join() === '7,9,9,9' || [out.join(), bones.text()].join(' ') }),
   'some pipelines are made at a time, and next those that a submit needs': async p => p.evaluate(async () => {
     // The host starts more of them the longer a frame takes, so its clock stands still here: a busy machine has long frames.
     const at = performance.now(); performance.now = () => at
@@ -116,4 +121,30 @@ const visit = async (query, run) => { const p = await b.newPage({ viewport: { wi
 const only = process.argv[2] ?? '', todo = [...Object.entries(cases).filter(([n]) => n.includes(only)).map(([n, f]) => async () => say(n, await visit(n[0] === '?' ? 'loads' : '', f))), ...Object.entries(starts).filter(([n]) => n.includes(only)).map(([q, how]) => async () => say(q, await visit(q, p => p.evaluate(how => { if (how === 'none') return /GPU/.test(document.getElementById('m').textContent); H.bones_plat_size(0, 2); const [w, h] = new Uint32Array(M.buffer, 0, 2); H.bones_gpu_caps(0, 12); const c = new Uint32Array(M.buffer, 0, 12); H.bones_plat_present(); return w > 0 && h > 0 && w <= c[2] && bones.errors() === 0 && (how !== 'low' || c[10] === 16 && c[1] === 0 && c[7] === 0) || `${w}x${h}, ${bones.errors()} errors` }, how))))]
 await Promise.all(Array.from({ length: 4 }, async () => { while (todo.length) await todo.shift()() }))
 if (lent) console.log('note: this browser gives no page the mouse (WrongDocumentError, as Chromium without a window on macOS); the test played that part where a case needs the mouse caught')
-await b.close(); srv.close(); process.exit(bad ? 1 : 0)
+if (asked.some(u => /webgl|wgsl/.test(u))) say('a browser with WebGPU fetches nothing of the way without it', asked.join(' '))
+await b.close()
+// The way without WebGPU: webgl.js and the translator, in a browser started for it. `Q` draws squares out of a storage buffer, two on the page.
+const Q = `struct Item { at: vec4f, color: vec4f }; struct O { @builtin(position) p: vec4f, @location(0) @interpolate(flat) i: u32 };
+@group(0) @binding(0) var<storage, read> items: array<Item>; @group(0) @binding(1) var<uniform> gain: vec4f; @group(0) @binding(2) var dots: texture_2d<f32>;
+@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> O { let c = vec2f(f32((0x32u >> v) & 1u), f32((0x2cu >> v) & 1u)); let q = items[i].at.xy + c * items[i].at.zw; return O(vec4f(q.x * 2 - 1, 1 - q.y * 2, 0, 1), i); }
+@fragment fn fs(o: O) -> @location(0) vec4f { return items[o.i].color * gain * textureLoad(dots, vec2i(i32(o.p.y) / 100, 0), 0); }
+@fragment fn odd(o: O) -> @location(0) vec4f {
+  return vec4f(f32(countOneBits(o.i))); }
+@compute @workgroup_size(1) fn work() {}`
+const old = { 'gpu=webgl2': async p => p.evaluate(async Q => { const L = H.bones_gpu_layout(...words(400, [0, 3, 2, 0, 0, 0, 1, 2, 0, 0, 0, 0, 2, 2, 3, 0, 2, 0])), s = H.bones_gpu_shader(...text(4000, Q)), pipe = f => H.bones_gpu_render_pipeline(...words(400, [s, s, 1, L, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 5, 0, 15, 0]), ...text(600, 'vs ' + f))
+    const put = (b, v) => { new Float32Array(M.buffer, 400, v.length).set(v); H.bones_gpu_write_buffer_f32(b, 0, 400, v.length) }, items = H.bones_gpu_buffer(64, 136), gain = H.bones_gpu_buffer(16, 72), t = H.bones_gpu_texture(...words(400, [2, 2, 1, 1, 1, 1, 3, 6]))
+    put(items, [0, 0, .5, .5, 1, 0, 0, 1, .5, .5, .5, .5, 0, 1, 1, 1]); put(gain, [1, .4, 1, 1]); new Uint8Array(M.buffer, 600, 8).set([255, 255, 255, 255, 255, 255, 0, 255]); H.bones_gpu_write_texture(t, ...words(400, [0, 0, 0, 0, 2, 1, 1, 8, 1]), 600, 8)
+    const g = H.bones_gpu_group(L, ...words(400, [0, 0, items, 0, 0, 1, 0, gain, 0, 0, 2, 2, (t | 0x80000000) >>> 0, 0, 0])), P = pipe('fs'), one = new Uint32Array(new Float32Array([1]).buffer)[0]
+    const draw = (q, first, many, more = []) => { H.bones_gpu_submit(...words(400, [1, 1, 0x80000001, 0, 1, 1, 0, 0, 0, one, 0, 0, 0, 0, 0, 0, 2, q, 3, 0, g, 0, ...more, 8, 6, many, 0, first, 12])); H.bones_plat_present() }
+    const at = async (x, y) => { const { w, rgba } = await bones.picture(), i = (y * w + x) * 4; return [...rgba.slice(i, i + 3)].join() }, out = []
+    draw(P, 0, 2); await tick(100); out.push(await at(20, 20), await at(300, 180), await at(300, 20)); draw(P, 1, 1); await tick(50); out.push(await at(20, 20), await at(300, 180)); draw(P, 0, 2, [7, 0, 0, 40, 200]); await tick(50); out.push(await at(20, 20), await at(60, 20))
+    const fine = errors() === 0 && !!bones.device.webgl; draw(pipe('odd'), 0, 1); await tick(300); const says = document.getElementById('m').textContent, why = bones.text()
+    return fine && out.join(' ') === '255,0,0 0,102,0 0,0,0 0,0,0 0,102,0 255,0,0 0,0,0' && says === 'This game needs WebGPU, which this browser does not have. A newer browser shows it.' && why.includes('odd, line 6: `countOneBits` is not translated') || [fine, ...out, says, why].join(' | ') }, Q),
+  'gpu=webgl2&compute': async p => p.evaluate(async Q => { const l = H.bones_gpu_layout(...words(400, [0, 4, 1, 0, 0, 0])), s = H.bones_gpu_shader(...text(4000, Q)), c = H.bones_gpu_compute_pipeline(s, ...words(400, [l]), ...text(600, 'work')), b = H.bones_gpu_buffer(64, 136), g = H.bones_gpu_group(l, ...words(400, [0, 0, b, 0, 0]))
+    H.bones_gpu_submit(...words(400, [13, 0, 2, c, 3, 0, g, 0, 14, 1, 1, 1, 12])); H.bones_plat_present(); await tick(200); if (errors() || document.getElementById('m').textContent) return 'work that nobody draws ended the game'
+    const L = H.bones_gpu_layout(...words(400, [0, 1, 2, 0, 0, 0])), v = H.bones_gpu_shader(...text(4000, '@group(0) @binding(0) var<storage, read> a: array<vec4f>; @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f { return a[i]; } @fragment fn fs() -> @location(0) vec4f { return vec4f(1); }')), P = H.bones_gpu_render_pipeline(...words(400, [v, v, 1, L, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 5, 0, 15, 0]), ...text(600, 'vs fs')), h = H.bones_gpu_group(L, ...words(400, [0, 0, b, 0, 0]))
+    H.bones_gpu_submit(...words(400, [1, 1, 0x80000001, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, P, 3, 0, h, 0, 8, 3, 1, 0, 0, 12])); await tick(300); const says = document.getElementById('m').textContent; return says.startsWith('This game needs WebGPU') && bones.text().includes('the compute shader work writes') || [says, bones.text()].join(' | ') }, Q) }
+const names = { 'gpu=webgl2': 'without WebGPU, WebGL2 draws the same, and what it cannot is named', 'gpu=webgl2&compute': 'without WebGPU, compute shaders are missed only where something drawn reads their work' }
+if (Object.values(names).some(n => n.includes(only))) { files['/wgsl.wasm'] = [readFileSync(execFileSync('tools/wgsl-wasm.sh', { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }).trim()), 'application/wasm']
+  const c = await launch(true); for (const [q, f] of Object.entries(old)) { if (!names[q].includes(only)) continue; const p = await c.newPage({ viewport: { width: 320, height: 200 } }); await p.addInitScript(setup); let r; try { await p.goto(`http://127.0.0.1:${srv.address().port}/?BONES_SIZE=320x200&${q}`); await p.waitForFunction(() => window.bones?.frames > 1); r = await f(p) } catch (e) { r = e.message } say(names[q], r); await p.close() } await c.close() }
+srv.close(); process.exit(bad ? 1 : 0)
