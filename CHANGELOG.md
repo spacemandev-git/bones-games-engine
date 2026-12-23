@@ -14,11 +14,14 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - The `tiles` starter pauses for two ticks when a dash connects. Set `HIT_STOP` or `SHAKE` to zero to disable either effect.
 - `phys.CharacterDesc.coyote` and `jump_buffer` set separate late and early jump windows. `Character.jumped` signals the actual takeoff tick.
 - `seq.View.billboard` aligns a unit quad to the camera at a chosen world size.
+- `rays.Rays.with_mode` selects maps, sun shadows, reflections or both. `tools/test/rays.mjs` compares timings and pictures on supported GPUs.
+- The optional ray library can be probed, packed, installed with a checksum and restored with `tools/build-wgpu-rays.sh`.
 
 ### Changed
 - On the web, synchronous `rhi.read_now` and `read_pixels` return zero-filled buffers. Use `read_start` and `read_done` across frames to read GPU data.
 - In Voyage, check the string returned by `Sim.thaw` and `Play.resume`. An empty string means success.
 - Stop running games before upgrading. The agent tools leave older sessions without an ownership record alone.
+- The render demo starts with shadow maps. Set `RAYS=1`, `2` or `3` to try hardware sun shadows, reflections or both.
 
 ### Fixed
 - `Server.hurry` keeps a lone input even with zero spare inputs. The relay discards messages when nobody can receive them.
@@ -40,6 +43,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Resident requests wait until their cost is saved. Voyage preserves the active game when a save or checkpoint fails to load and reuses cloth resources on reload.
 - `tools/test.sh` includes tests under `grafts/` and checks full runs against the compiler’s list. Large test groups get separate logs and deadlines even with one worker.
 - Spawning in midair gives no free jump. Teleporting clears queued jumps, and the `side` starter plays the sound at takeoff.
+- Hardware rays decode packed texture layers correctly for cutouts and reflections, and release temporary shaders and layouts after setup.
 
 ### Faster
 - Realm handles a batch of WebSocket closures in one pass over connected players.

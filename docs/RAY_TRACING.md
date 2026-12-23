@@ -5,7 +5,7 @@ adds what is missing; `tools/build-wgpu-rays.sh` applies it and builds the libra
 draw as they always did. Package: `engine/rays`.
 
 ## What is missing in the release, and how we know
-wgpu-native v29.0.1.1, the newest when this was written. `engine/rhi/native/rays/probe.c` traces three rays at two triangles.
+Bones pins wgpu-native v29.0.1.1. `engine/rhi/native/rays/probe.c` traces three rays at two triangles.
 
 | Question | Answer |
 | --- | --- |
@@ -21,15 +21,29 @@ Ways not taken:
 - **Waiting**: the main branch of wgpu-native still has the switch off.
 
 ## Getting it
+
+Start with the normal libraries from `tools/fetch-native.sh`. The source build needs Git, Rust and libclang. The installer links and runs a probe
+against a staged candidate before replacing anything. It saves the standard library for rollback.
+
 ```sh
-tools/fetch-native.sh            # as before
-tools/build-wgpu-rays.sh         # needs git, Rust (rustup.rs) and libclang; half a minute on 20 cores plus the downloads
-tools/build-wgpu-rays.sh test    # runs the probe again
-tools/fetch-native.sh            # back to the release
+tools/build-wgpu-rays.sh
+tools/build-wgpu-rays.sh test
+tools/build-wgpu-rays.sh pack
 ```
-`gpu.c` looks for `webgpu/wgpu_rays.h`, so the same source builds with either library. People who only fetch lose nothing. To give rays to them too, host the built
-libraries (52 MB each, one per platform) and pin their checksums in `fetch-native.sh`. The patch must be carried to each new version of wgpu-native.
-`BONES_RAYS=0` turns rays off for one run.
+
+The last command makes an archive for this OS and architecture and prints its SHA-256. For a trusted archive from a matching build,
+`tools/build-wgpu-rays.sh install ARCHIVE SHA256` uses the supplied digest, checks the patch and runs the same probe without Rust.
+Obtain the digest from a trusted source. No binaries are downloaded by this command. Use `tools/build-wgpu-rays.sh restore` for the saved
+standard library, or `tools/fetch-native.sh` for a fresh one. Rebuild the game after switching libraries. A previously linked executable keeps its own version.
+
+## Choosing a mode
+
+`rays.Rays.with_mode(frame, mut batch, .Sun, rays.RaysDesc {})` selects the sun. The alternatives are `.Off`, `.Reflections` and `.Both`.
+Choose when creating the batch, before adding models. `.Off` skips all tracing structures and shaders. The existing `Rays.new` keeps its original defaults.
+Unsupported devices, browsers, `BONES_GPU=low` and `BONES_RAYS=0` use the standard renderer. Keep shadow maps for terrain, water and other non-batch geometry.
+
+The render demo starts with maps. Set `RAYS=1` for shadows, `RAYS=2` for reflections, `RAYS=3` for both.
+The report's `rays true` describes device capability. With `RAYS=0` there should still be zero traced instances.
 
 ## Limits that come from below
 - wgpu never refits a structure: it builds it anew each time. Bent meshes are built for speed instead, and `rays` spends a budget per frame.
@@ -37,11 +51,19 @@ libraries (52 MB each, one per platform) and pin their checksums in `fetch-nativ
 - On Metal naga runs a whole ray at once, so a shader cannot turn down a hit half way. Cut-outs start a new ray behind each hole, on every platform.
 - A scene costs about 0.8 us of CPU time per instance each time it is built, and it is built whenever something moves.
 
-## To check on a Mac (nothing here has run on Metal)
-1. macOS 15 or later: `tools/build-wgpu-rays.sh` builds, links without warnings about versions, and ends with "ray tracing works".
-2. `tools/test-host.sh ray_calls`, `tools/blood test games/gputest`: the tests in `rays_tests.blood` cover standing, moving and bent meshes, mirrors, cut-outs and what casts no shadow.
-3. `tools/shot.sh render_demo build/a.png 60 1920x1080` with `TIME=15` and `RAYS=0`, `1` and `3`, `VIEW=0` to `5`: same shadows in the same places; in the car paint (`VIEW=1`)
-   pergola, lamps and floor the right way round, with the right colours. Wrong colours would mean instance numbers arrive wrong; solid cards for leaves, that cut-outs fail.
-4. `WALKERS=200 MOVERS=3000`: shadows follow. The `build` and `pose` timers show numbers, not 999.
-5. Times of `sun`, `opaque` and `late` against `BONES_RAYS=0`. M1 and M2 have no hardware for rays: Metal then does it in software, so also decide whether to leave it on there.
-6. With the released library: everything as before, `rays false` in the demo's report.
+## Verification on Apple M4
+
+On a 10-core GPU running macOS 26.2, Blood 0.0.20 and the pinned Metal build, the probe hit instance 7 at distance 5 and instance 9 at distance 8,
+then missed. All 110 GPU and ray tests passed. Test the patched build with the host checks and GPU suite, then repeat the render comparison.
+
+```sh
+tools/test-host.sh ray_calls
+BONES_HEADLESS=1 BLOOD_NO_VERDICT_CACHE=1 tools/blood test --release -k 'gputest.' -k 'rays.'
+tools/blood build render_demo.main --release -o build/render_demo
+node tools/test/rays.mjs build/render_demo build/ray-check --views
+```
+
+The runner records screenshots, logs and JSON. It checks for real instances in traced runs and verifies the forced fallback. The optional views cover all six cameras.
+Inspect foliage cutouts and shadows, and check the reflected beams and lamps in the red and blue paint. The stress case adds 200 skinned walkers and 3,000 movers.
+On this Mac the acceleration-structure build slot was unavailable (`999` in the demo). The pose and frame timers worked.
+See [measured times and limits](../engine/rays/README.md#numbers). Test on your own hardware before enabling an effect.

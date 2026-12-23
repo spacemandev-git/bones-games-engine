@@ -27,6 +27,21 @@ traced.desc.shadows = false                           // any time: back to the m
 `Batch.extend` in `gfx` is the hook: it gives the shaders of a batch another prelude and a fourth bind group.
 
 ## Numbers
+Apple M4, 10 GPU cores, Metal, 1920×1080, 48 frames per run, `TIME=15 VIEW=1`. Median GPU busy time (`any pass`), best CPU frame and process peak footprint.
+GPU passes overlap. The peak covers the whole process, including startup.
+
+| Mode | GPU ms | CPU ms | Peak MiB |
+| --- | ---: | ---: | ---: |
+| Maps | 6.24 | 0.46 | 619 |
+| Sun | 22.88 | 0.77 | 1083 |
+| Reflections | 269.94 | 0.90 | 1000 |
+| Both | 268.22 | 0.77 | 1169 |
+| Both, one mirror ray and roughness cutoff 0.16 | 262.90 | 0.78 | 1162 |
+| Sun, 4,222 instances including 200 skinned walkers and 3,000 movers | 25.67 | 2.30 | 1114 |
+
+In a separate 36-frame run at `SCALE=0.75`, the sun took 14.37 ms for the frame and both effects took 151.27 ms.
+Start with maps. For hardware shadows try a lower internal scale and measure several views. Reflections on this device suit stills.
+
 One NVIDIA GPU with Vulkan, `games/render_demo` at 1920x1080 with 4x MSAA, 1022 instances, least time seen per timer slot. GPU ms, whole frame (`sun` + `opaque` + `late` in brackets):
 
 | | Maps (`BONES_RAYS=0`) | Traced shadows (`RAYS=1`) | And reflections (`RAYS=3`) |
@@ -47,4 +62,4 @@ A wet ground turns every pixel into a mirror: over 20 ms. Repeat with `RAYS`, `S
 - Reflections make the shader of every surface in the batch heavier, polished or not. Shadows alone do not.
 - A model with levels of detail is traced at its finest. Joints bend what rays see, morph weights do not. The far pictures of a model are shaded with traced shadows too.
 - Meshes are built anew when they bend, not refitted: wgpu cannot. At most 512 skinned instances; `instances` of the largest are in the scene.
-- Run on one NVIDIA GPU with Vulkan. Not yet run on Metal.
+- Measured on one NVIDIA GPU with Vulkan and one M4 with Metal. Other devices may differ.

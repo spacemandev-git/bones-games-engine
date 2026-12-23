@@ -17,11 +17,13 @@ struct RayInfo { sun: u32, mirror: u32, rough: f32, reach: f32, cone: f32, coars
 struct RayMaterial { a: vec4f, b: vec4f, e: vec4f, f: vec4f, t: vec4f };
 @group(3) @binding(15) var<storage, read> bones_ray_materials: array<RayMaterial>;
 @group(3) @binding(16) var bones_ray_sun: texture_2d<f32>;  // sun that reaches each pixel, and its view depth, 0 for none
-fn ray_colour(size: u32, layer: f32, uv: vec2f, lod: f32) -> vec4f {
-  let l = i32(layer); switch (size) { case 0u: { return textureSampleLevel(ray_c0, bones_ray_lin, uv, l, lod); } case 1u: { return textureSampleLevel(ray_c1, bones_ray_lin, uv, l, lod); } case 2u: { return textureSampleLevel(ray_c2, bones_ray_lin, uv, l, lod); } case 3u: { return textureSampleLevel(ray_c3, bones_ray_lin, uv, l, lod); } default: { return textureSampleLevel(ray_c4, bones_ray_lin, uv, l, lod); } }
+// Same two packed pairs as gfx.layers_of. Zero means the material has no map in that slot.
+fn ray_layers(t: vec4f) -> vec4i { let a = u32(t.x); let b = u32(t.y); return vec4i(vec4u(a & 4095u, a >> 12u, b & 4095u, b >> 12u)) - 1; }
+fn ray_colour(size: u32, layer: i32, uv: vec2f, lod: f32) -> vec4f {
+  let l = layer; switch (size) { case 0u: { return textureSampleLevel(ray_c0, bones_ray_lin, uv, l, lod); } case 1u: { return textureSampleLevel(ray_c1, bones_ray_lin, uv, l, lod); } case 2u: { return textureSampleLevel(ray_c2, bones_ray_lin, uv, l, lod); } case 3u: { return textureSampleLevel(ray_c3, bones_ray_lin, uv, l, lod); } default: { return textureSampleLevel(ray_c4, bones_ray_lin, uv, l, lod); } }
 }
-fn ray_data(size: u32, layer: f32, uv: vec2f, lod: f32) -> vec4f {
-  let l = i32(layer); switch (size) { case 0u: { return textureSampleLevel(ray_d0, bones_ray_lin, uv, l, lod); } case 1u: { return textureSampleLevel(ray_d1, bones_ray_lin, uv, l, lod); } case 2u: { return textureSampleLevel(ray_d2, bones_ray_lin, uv, l, lod); } case 3u: { return textureSampleLevel(ray_d3, bones_ray_lin, uv, l, lod); } default: { return textureSampleLevel(ray_d4, bones_ray_lin, uv, l, lod); } }
+fn ray_data(size: u32, layer: i32, uv: vec2f, lod: f32) -> vec4f {
+  let l = layer; switch (size) { case 0u: { return textureSampleLevel(ray_d0, bones_ray_lin, uv, l, lod); } case 1u: { return textureSampleLevel(ray_d1, bones_ray_lin, uv, l, lod); } case 2u: { return textureSampleLevel(ray_d2, bones_ray_lin, uv, l, lod); } case 3u: { return textureSampleLevel(ray_d3, bones_ray_lin, uv, l, lod); } default: { return textureSampleLevel(ray_d4, bones_ray_lin, uv, l, lod); } }
 }
 
 struct RayHit { t: f32, item: u32, tri: u32, b: vec2f };  // t < 0: nothing
@@ -42,8 +44,8 @@ fn ray_point(v: u32) -> vec3f { return bitcast<vec3f>(vec3u(bones_ray_mesh[v], b
 fn ray_tint(v: u32) -> vec4f { return vec4f(unpack2x16float(bones_ray_mesh[v + 6u]), unpack2x16float(bones_ray_mesh[v + 7u])); }
 /// Whether a cut-out is there at all where it was hit.
 fn ray_solid(h: RayHit) -> bool {
-  let i = &bones_ray_items[h.item]; let m = (*i).m; if ((m.z & 2u) == 0u) { return true; } let v = ray_corners(m, h.tri); let w = vec3f(1.0 - h.b.x - h.b.y, h.b); let k = (*i).k; let mat = &bones_ray_materials[k.y];
-  var a = dot(w, vec3f(ray_tint(v.x).a, ray_tint(v.y).a, ray_tint(v.z).a)) * unpack2x16float(k.w).y; if ((*mat).t.x >= 0.0) { a *= ray_colour(m.w, (*mat).t.x, ray_uv(v.x) * w.x + ray_uv(v.y) * w.y + ray_uv(v.z) * w.z, 1.0).a; } return a >= (*mat).f.y;
+  let i = &bones_ray_items[h.item]; let m = (*i).m; if ((m.z & 2u) == 0u) { return true; } let v = ray_corners(m, h.tri); let w = vec3f(1.0 - h.b.x - h.b.y, h.b); let k = (*i).k; let mat = &bones_ray_materials[k.y]; let maps = ray_layers((*mat).t);
+  var a = dot(w, vec3f(ray_tint(v.x).a, ray_tint(v.y).a, ray_tint(v.z).a)) * unpack2x16float(k.w).y; if (maps.x >= 0) { a *= ray_colour(m.w, maps.x, ray_uv(v.x) * w.x + ray_uv(v.y) * w.y + ray_uv(v.z) * w.z, 1.0).a; } return a >= (*mat).f.y;
 }
 /// The first thing on a ray that is there. Rays start again behind each hole: candidates that a shader confirms are not to be had on every GPU API.
 fn ray_find(o: vec3f, d: vec3f, far: f32, mask: u32) -> RayHit {
@@ -86,14 +88,14 @@ fn ray_lamps(s: BonesSurface, v: vec3f, world: vec3f) -> vec3f {
 /// Light that a ray brings back: sky, or a surface lit by the same function as those the camera sees. `wide` is how far the ray spreads per metre.
 fn ray_seen(o: vec3f, d: vec3f, wide: f32, rough: f32) -> vec3f {
   let h = ray_find(o, d, bones_ray_k.reach, RAY_ALL); if (h.t < 0.0) { return bones_sky_reflection(d, rough, o); }
-  let i = &bones_ray_items[h.item]; let m = (*i).m; let k = (*i).k; let v = ray_corners(m, h.tri); let w = vec3f(1.0 - h.b.x - h.b.y, h.b); let mat = &bones_ray_materials[k.y]; let world = o + d * h.t;
+  let i = &bones_ray_items[h.item]; let m = (*i).m; let k = (*i).k; let v = ray_corners(m, h.tri); let w = vec3f(1.0 - h.b.x - h.b.y, h.b); let mat = &bones_ray_materials[k.y]; let maps = ray_layers((*mat).t); let world = o + d * h.t;
   let e = ray_uv(v.y) - ray_uv(v.x); let g = ray_uv(v.z) - ray_uv(v.x); let uv = ray_uv(v.x) + e * h.b.x + g * h.b.y;
   let r = mat3x3f((*i).x.xyz, (*i).y.xyz, (*i).z.xyz); let p = ray_point(v.x); let flat_n = cross((ray_point(v.y) - p) * r, (ray_point(v.z) - p) * r); let area = max(length(flat_n), 1e-12);
   var n = normalize(ray_bent(v.x, r) * w.x + ray_bent(v.y, r) * w.y + ray_bent(v.z, r) * w.z); if (dot(n, d) > 0.0) { n = -n; } var face = flat_n / area; if (dot(face, d) > 0.0) { face = -face; }
   // Texels per metre from the triangle itself, times how wide the ray has become.
   let foot = wide * h.t / max(-dot(face, d), 0.15); let lod = max(0.5 * log2(max(abs(e.x * g.y - e.y * g.x) / area, 1e-12)) + log2(128.0 * f32(1u << m.w) * max(foot, 1e-6)), 0.0);
   var c = (*mat).a.rgb * (ray_tint(v.x).rgb * w.x + ray_tint(v.y).rgb * w.y + ray_tint(v.z).rgb * w.z) * vec3f(unpack2x16float(k.z), unpack2x16float(k.w).x); var orm = vec3f(1.0, (*mat).b.x, (*mat).b.y); var glow = (*mat).e.rgb;
-  if ((*mat).t.x >= 0.0) { c *= ray_colour(m.w, (*mat).t.x, uv, lod).rgb; } if ((*mat).t.z >= 0.0) { let q = ray_data(m.w, (*mat).t.z, uv, lod).rgb; orm = vec3f(q.r, q.g * (*mat).b.x, q.b * (*mat).b.y); } if ((*mat).t.w >= 0.0) { glow *= ray_colour(m.w, (*mat).t.w, uv, lod).rgb; }
+  if (maps.x >= 0) { c *= ray_colour(m.w, maps.x, uv, lod).rgb; } if (maps.z >= 0) { let q = ray_data(m.w, maps.z, uv, lod).rgb; orm = vec3f(q.r, q.g * (*mat).b.x, q.b * (*mat).b.y); } if (maps.w >= 0) { glow *= ray_colour(m.w, maps.w, uv, lod).rgb; }
   var s = bones_surface(c, n, clamp(orm.g, 0.03, 1.0), saturate(orm.b)); s.ao = orm.r; s.emissive = glow; s.clearcoat = (*mat).b.z; s.sheen = (*mat).b.w; s.translucency = (*mat).e.w; s.ior = (*mat).f.x;
   let coat = bones_coat_normal; let mesh = bones_flat_normal; bones_coat_normal = n; bones_flat_normal = face; bones_ray_view = -d; let light = bones_ray_light(s, world, bones_pixel); bones_coat_normal = coat; bones_flat_normal = mesh;
   let haze = min(1.0 - exp(-bones.fog.x * h.t), bones.fog.w); return mix(light, textureSampleLevel(bones_env, bones_linear, vec3f(d.x, max(d.y, 0.05), d.z), 2.5).rgb, haze);
