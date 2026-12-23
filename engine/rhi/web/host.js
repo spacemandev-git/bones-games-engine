@@ -38,11 +38,11 @@ export async function boot(wasmUrl, canvas) {
   fit()
   const view = id => { id >>>= 0; if (!id) return undefined; if (id & 0x80000000) { const x = get(TEX, id & 0x7fffffff); return x.v ??= x.t.createView() } return get(VIEW, id) }
   // Timestamps, when the browser allows them.
-  const ts = D.features.has('timestamp-query'), ms = new Float32Array(32); let qs, qres, qmap, qbusy = false, qused = 0
-  if (ts) { qs = D.createQuerySet({ type: 'timestamp', count: 64 }); qres = D.createBuffer({ size: 512, usage: 0x204 }); qmap = D.createBuffer({ size: 512, usage: 9 }) }
+  const ts = D.features.has('timestamp-query'), ms = new Float32Array(64); let qs, qres, qmap, qbusy = false, qused = new Set()
+  if (ts) { qs = D.createQuerySet({ type: 'timestamp', count: 128 }); qres = D.createBuffer({ size: 1024, usage: 0x204 }); qmap = D.createBuffer({ size: 1024, usage: 9 }) }
   // Timers of every submit since the last present are read together.
-  const readTimers = () => { if (!qused || qbusy) return; const used = qused, E = D.createCommandEncoder(); E.resolveQuerySet(qs, 0, 64, qres, 0); E.copyBufferToBuffer(qres, 0, qmap, 0, 512); Q.submit([E.finish()]); qbusy = true; qused = 0
-    qmap.mapAsync(1).then(() => { const t = new BigUint64Array(qmap.getMappedRange()); for (let k = 0; k < 32; k++) if (used >>> k & 1) ms[k] = Number(t[k * 2 + 1] - t[k * 2]) / 1e6; qmap.unmap(); qbusy = false }, () => { qbusy = false }) }
+  const readTimers = () => { if (!qused.size || qbusy) return; const used = qused, E = D.createCommandEncoder(); E.resolveQuerySet(qs, 0, 128, qres, 0); E.copyBufferToBuffer(qres, 0, qmap, 0, 1024); Q.submit([E.finish()]); qbusy = true; qused = new Set()
+    qmap.mapAsync(1).then(() => { const t = new BigUint64Array(qmap.getMappedRange()); for (const k of used) ms[k] = Number(t[k * 2 + 1] - t[k * 2]) / 1e6; qmap.unmap(); qbusy = false }, () => { qbusy = false }) }
   const writeBuf = (id, off, bytes) => { const b = get(BUF, id), n = bytes.length & ~3; if (n) Q.writeBuffer(b, off >>> 0, bytes, 0, n); if (bytes.length > n) { const t = new Uint8Array(4); t.set(bytes.subarray(n)); Q.writeBuffer(b, (off >>> 0) + n, t) } }
   const writeTex = (id, r, bytes) => Q.writeTexture({ texture: get(TEX, id).t, mipLevel: r[0], origin: [r[1], r[2], r[3]] }, bytes, { bytesPerRow: r[7], rowsPerImage: r[8] }, [r[4], r[5], r[6]])
   const stage = (l) => l.length ? D.createPipelineLayout({ bindGroupLayouts: l.map(i => get(LAY, i)) }) : 'auto'
@@ -69,7 +69,7 @@ export async function boot(wasmUrl, canvas) {
       return put(PIPE, { p: D.createRenderPipeline({ layout: stage(ls), vertex: { module: get(SHAD, vs), entryPoint: ve, buffers }, fragment: fs ? { module: get(SHAD, fs), entryPoint: fe, targets } : undefined, primitive: { topology: ['triangle-list', 'triangle-strip', 'line-list', 'line-strip', 'point-list'][topo], cullMode: ['none', 'back', 'front'][cull], frontFace: front ? 'cw' : 'ccw' }, depthStencil: df ? { format: FMT[df], depthWriteEnabled: !!dw, depthCompare: CMP[dc] || 'always', depthBias: bias, depthBiasSlopeScale: slope } : undefined, multisample: { count, alphaToCoverageEnabled: !!a2c } }) }) },
     compute_pipeline: (s, lp, ln, p, n) => put(PIPE, { p: D.createComputePipeline({ layout: stage([...u32(lp, ln)]), compute: { module: get(SHAD, s), entryPoint: str(p, n) } }) }),
     destroy: (k, id) => { if (k === TEX && id === 1) return; const v = get(k, id); if (k === BUF) v.destroy(); if (k === TEX) v.t.destroy(); T[k][id] = null; free[k].push(id) },
-    submit: (ptr, len) => { const w = u32(ptr, len), before = errCount, E = D.createCommandEncoder(); let i = 0, P = null; const x = () => w[i++], tw = s => { if (!ts || !s || s > 32) return undefined; qused |= 1 << (s - 1); return { querySet: qs, beginningOfPassWriteIndex: s * 2 - 2, endOfPassWriteIndex: s * 2 - 1 } }
+    submit: (ptr, len) => { const w = u32(ptr, len), before = errCount, E = D.createCommandEncoder(); let i = 0, P = null; const x = () => w[i++], tw = s => { if (!ts || !s || s > 64) return undefined; qused.add(s - 1); return { querySet: qs, beginningOfPassWriteIndex: s * 2 - 2, endOfPassWriteIndex: s * 2 - 1 } }
       while (i < w.length) { const op = x(); switch (op) {
         case 1: { const colorAttachments = Array.from({ length: x() }, () => ({ view: view(x()), resolveTarget: view(x()), loadOp: x() ? 'clear' : 'load', storeOp: x() ? 'store' : 'discard', clearValue: [F(x()), F(x()), F(x()), F(x())] })), dv = x(), dl = x(), ds = x(), dc = F(x()), ro = x(), t = x(); P = E.beginRenderPass({ colorAttachments, depthStencilAttachment: dv ? { view: view(dv), depthReadOnly: !!ro, ...(ro ? {} : { depthLoadOp: dl ? 'clear' : 'load', depthStoreOp: ds ? 'store' : 'discard', depthClearValue: dc }) } : undefined, timestampWrites: tw(t) }); break }
         case 2: P.setPipeline(get(PIPE, x()).p); break
@@ -94,7 +94,7 @@ export async function boot(wasmUrl, canvas) {
         default: throw Error('submit: bad opcode ' + op) } }
       Q.submit([E.finish()])
       return errCount === before ? 0 : -1 },
-    timings: (p, n) => { f32(p, n).set(ms.subarray(0, n)); return +ts },
+    timings: (p, n) => { f32(p, n).set(ms.subarray(0, Math.min(n, 64))); return +ts },
     read: (b, off, size) => { size = ((size >>> 0) + 3) & ~3; const m = D.createBuffer({ size, usage: 9 }), E = D.createCommandEncoder(); E.copyBufferToBuffer(get(BUF, b), off >>> 0, m, 0, size); Q.submit([E.finish()]); const r = { m, s: 0 }; m.mapAsync(1).then(() => r.s = 1, () => r.s = -1); return reads.push(r) - 1 },
     read_poll: (t, _wait, p, n) => { const r = reads[t]; if (!r) return -1; if (!r.s) return 0; if (r.s === 1) { const b = new Uint8Array(r.m.getMappedRange()); u8(p, n).set(b.subarray(0, n >>> 0)) } r.m.destroy(); reads[t] = null; return r.s }
   }
