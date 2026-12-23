@@ -18,14 +18,30 @@ fn hit_key(k: u32) -> Vec<app.Event> { [press(k), lift(k)] }
 fn spoken() -> Ui {
     let u = Ui.new()
     u.canvas.fonts.uni = .Some(lines.Tables.new())
+    u.canvas.on = true
     u
+}
+/// Lays out a field's line, as `Canvas.speak` does at the end of a frame, and remembers it.
+fn learn(mut c: Canvas, t: str, s: TextStyle) -> Layout {
+    let known = c.field_line(t, s)
+    if !known.waits { return known }
+    let l = c.fonts.arrange(t, s, 0.0, .None)
+    // Letters without a font take room as well.
+    l.waits = false
+    let key = c.asks[c.asks.len() - 1].key
+    c.asks.clear()
+    c.cache[key % CACHE] = Cached { key, text: t.clone(), layout: l }
+    c.field_line(t, s)
 }
 test "a field deletes and passes whole letters, with their accents and joined emoji" {
     let (u, i, t) = (spoken(), app.Input.new(), "")
     for _ in 0..2u32 { let _ = write_page(mut u, mut i, mut t, []) }
     // e with a combining accent, a family of three joined by U+200D, and Devanagari kshi.
     let _ = write_page(mut u, mut i, mut t, typed("ae\u{301}\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f466}क्षि"))
+    // Of a syllable Backspace takes the sign typed last, and only then the rest.
     let _ = write_page(mut u, mut i, mut t, hit_key(app.KEY_BACKSPACE))
+    assert t == "ae\u{301}\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f466}क्ष"
+    let _ = write_page(mut u, mut i, mut t, press_often(app.KEY_BACKSPACE, 3))
     assert t == "ae\u{301}\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f466}"
     let _ = write_page(mut u, mut i, mut t, hit_key(app.KEY_LEFT))
     let _ = write_page(mut u, mut i, mut t, hit_key(app.KEY_BACKSPACE))
@@ -448,4 +464,93 @@ test "the name of a player turns nothing but itself" {
         for i in line.len() - 13..line.len() { assert level[i] == 0 }
     }
     assert name("") == "" && name("a") == "\u{2068}a\u{2069}"
+}
+/// Presses `n` times in one frame.
+fn press_often(k: u32, n: u64) -> Vec<app.Event> {
+    let out: Vec<app.Event> = []
+    for _ in 0..n { out.append_move(hit_key(k)) }
+    out
+}
+test "arrows pass every place of a line in both directions once, from edge to edge and back" {
+    let u = spoken()
+    provide { std.sys.Host } {
+        for name in ["arabic", "hebrew", "latin", "devanagari"] { assert u.canvas.fonts.add(name, std.sys.Fs.read("engine/ui/packs/${name}.ttf") ?? []).is_ok() }
+    }
+    let words = ["Hello", "مرحبا", "Anna 25", "يا", "(7)", "שלום", "क्षि", "12.5", "سلام 3", "e\u{301}a", "-", "Bob!", "محمد (2)", "ab"]
+    let lines_: Vec<str> = ["مرحبا Anna 25 يا", "Hello مرحبا Bob"]
+    let seed: u64 = 7
+    while lines_.len() < 50 {
+        let t: str = ""
+        for _ in 0..2 + seed % 5 {
+            seed = (seed * 1103515245 + 12345) % 2147483648
+            t = "$t${if t.is_empty() { "" } else { " " }}${words[seed / 64 % words.len()]}"
+        }
+        lines_.push(t)
+    }
+    let mixed: u64 = 0
+    for t in lines_ {
+        let l = learn(mut u.canvas, t, TextStyle { size: 16.0 })
+        let letters: u64 = 0
+        let (first, last) = (1.0e9f32, 0.0f32)
+        let (on, back) = (false, false)
+        for p in l.spots {
+            if (p.x1 - p.x0).abs() >= 0.1 { letters += 1 }
+            if p.x1 < p.x0 { back = true } else { on = true }
+            first = std.f32.min(first, std.f32.min(p.x0, p.x1))
+            last = std.f32.max(last, std.f32.max(p.x0, p.x1))
+        }
+        if on && back { mixed += 1 }
+        for right in [true, false] {
+            // Any place will do to begin at; then from one edge to the other.
+            let at = (0u64, false)
+            while l.beside(at.0, at.1, !right) is .Some(p) { at = p }
+            let n: u64 = 0
+            while l.beside(at.0, at.1, right) is .Some(p) {
+                assert (l.edge(p.0, p.1) > l.edge(at.0, at.1)) == right
+                at = p
+                n += 1
+            }
+            assert n == letters && near(l.edge(at.0, at.1), if right { last } else { first }, 0.1)
+        }
+    }
+    assert mixed > 30
+}
+/// Where the caret of the field in use stands in `l`.
+fn caret_x(u: Ui, l: Layout) -> f32 {
+    for s in u.states { if s.id == u.focus { return l.edge(s.caret, s.lead) } }
+    -1.0
+}
+test "arrow keys and Shift do not stop where both directions meet" {
+    for t0 in ["مرحبا Anna 25 يا", "Hello مرحبا Bob"] {
+        let (u, i, t) = (spoken(), app.Input.new(), "")
+        for _ in 0..2u32 { let _ = write_page(mut u, mut i, mut t, []) }
+        let _ = write_page(mut u, mut i, mut t, typed(t0))
+        let n = t0.char_count()
+        let s = TextStyle {}
+        for q in u.nodes { if q.kind is .Field { s = q.style } }
+        let l = learn(mut u.canvas, t, s)
+        let _ = write_page(mut u, mut i, mut t, press_often(app.KEY_LEFT, n))
+        assert near(caret_x(u, l), 0.0, 0.1)
+        let _ = write_page(mut u, mut i, mut t, press_often(app.KEY_RIGHT, n))
+        assert near(caret_x(u, l), l.w, 0.1)
+        let _ = write_page(mut u, mut i, mut t, [press(app.KEY_LSHIFT)])
+        let _ = write_page(mut u, mut i, mut t, press_often(app.KEY_LEFT, n))
+        assert near(caret_x(u, l), 0.0, 0.1) && t == t0
+    }
+}
+test "Backspace takes the last sign of a syllable, and accents, emoji and flags with their letter" {
+    let (u, i, t) = (spoken(), app.Input.new(), "")
+    for _ in 0..2u32 { let _ = write_page(mut u, mut i, mut t, []) }
+    for q in [("श्री", "श्र"), ("ผู้", "ผู"), ("ผู", "ผ"), ("مُ", "م"), ("ae\u{301}", "a"), ("aй\u{301}", "a"), ("a\u{1f1e9}\u{1f1ea}", "a"), ("a\u{1f44d}\u{1f3fd}", "a"), ("a1\u{fe0f}\u{20e3}", "a")] {
+        t = ""
+        let _ = write_page(mut u, mut i, mut t, typed(q.0))
+        let _ = write_page(mut u, mut i, mut t, hit_key(app.KEY_BACKSPACE))
+        assert t == q.1
+    }
+    // Delete takes the whole syllable, and the caret goes over it in one step.
+    t = ""
+    let _ = write_page(mut u, mut i, mut t, typed("श्री"))
+    let _ = write_page(mut u, mut i, mut t, hit_key(app.KEY_LEFT))
+    let _ = write_page(mut u, mut i, mut t, hit_key(KEY_DELETE))
+    assert t == ""
 }
