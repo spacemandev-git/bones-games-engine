@@ -21,7 +21,10 @@ You need no tools and no compiler. A graft is one file that ends in `.graft`.
 - **Drop the file on the game's window**, or on its page in the browser. It is on at once and stays with your saves.
 - **The page Mods in the title menu** lists what you have and switches it. The next round has it.
 - **Many at once**: put the files into the folder `grafts` beside the game's other files.
-- **On the web** a link can bring them: `…/index.html?BONES_GRAFTS=https://example.org/ghost_wolf.graft`. The other server must allow that (CORS).
+- **On the web** whoever publishes a game can put grafts beside it, and a link switches them on: `…/index.html?BONES_GRAFTS=grafts/ghost_wolf.graft`. A link cannot bring files from
+  anywhere else, for anybody can write one: get the file and drop it on the page.
+
+**Whom to trust.** It runs in a closed box and can reach only what the game offers, but nobody independent has checked that box yet, so switch on grafts from authors you trust.
 
 A graft that breaks is let go of, and the game goes on without it. Its line on the page Mods says why.
 
@@ -154,10 +157,10 @@ It cannot draw by itself, add buttons, or change rules the game does not ask abo
 **It cannot reach anything else.** No files, no network, no clock, no keys, no other graft, nothing of the machine: a graft sees its own memory and the answers of the game. What it asks for
 stands in its `graft.toml`, and the game refuses anything more. A game in turn must take care what it offers and doubt what comes: a position may be "not a number".
 
-**It has a share, and no more.** 3 million instructions a tick, 2,000 asks, 1 MB of memory unless it says otherwise (4 at most), 1 MB of code. The game's author can change these numbers. A graft that takes
+**It has a share, and no more.** 3 million instructions a tick (6 million for all grafts together, of which each is sure of its part), 2,000 asks of 16 KB, 1 MB of memory unless it says otherwise (4 at most), 1 MB of code. The game's author can change these numbers. A graft that takes
 more is let go of, at the same instruction on every machine.
 
-**What this does not promise.** The box is our own work, tested with thousands of damaged and hostile modules and with the public test suite of WebAssembly, but nobody outside has audited it. And a graft may still
+**What this does not promise.** The box is our own work, tested with thousands of damaged and hostile modules and with the public test suite of WebAssembly, but nobody independent has checked it yet: switch on grafts from authors you trust. And a graft may still
 be ugly, unfair or rude in what it says and shows.
 
 **Not there yet**: grafts cannot talk to each other, come in several languages, or bring sounds as code. There is no catalogue to download from.
@@ -227,14 +230,19 @@ let extras = [net.Extra { name: w.name.clone(), print: w.print.clone(), size: w.
 let o = net.Online.open(net.RoomDesc { game: "my_game", extras, … })
 let _ = o.lend([w.data.clone() for w in worn])                         // the host only
 
-// The guest, turned away: `o.room.wanted` names what the host has, with sizes. Show that, and only after a yes:
-if !o.fetch(20_000_000) { … }                                          // false: more than 20 MB, or too large to send
-if o.files[0].done() { let why = g.shelf.borrow(o.files[0].got, [w.print.clone() for w in o.room.wanted]) }  // then enter again, with the new `extras`
+// The guest, turned away, once a frame. The engine writes the question; a yes counts once somebody can have read it.
+match o.room.offer(20_000_000) {                                       // at most so many bytes
+    .Ask { question } => if show(question) is .Some(yes) { if o.answer(yes) { … } }     // true: they are coming
+    .TooLarge | .Nothing => { … }
+}
+let agreed = [(w.name.clone(), w.print.clone()) for w in o.room.wanted]
+if o.files[0].done() { let why = g.shelf.borrow(o.files[0].got, agreed) }    // then enter again, with the new `extras`; `files[0].failed` says why not
 g.shelf.give_back()                                                    // afterwards: the player's own are on again
 ```
 With rollback, `Grafts` belongs into the state that is saved and loaded: `to.bytes(g.grafts.save())`, and `g.grafts.back(bytes)`. For another round inside a tick there is `g.grafts.again(seed)`.
-Borrowed grafts are gone when the round is over; nothing is written to the guest's disk. What came is compared with what was announced, and runs in the same closed box.
-At most 12 grafts can be lent, of 8 MB each. Large shared worlds ([`realm`](../engine/realm/README.md)) run grafts on the server only, for now: players see what they do and need none themselves.
+Borrowed grafts are gone when the round is over; nothing is written to the guest's disk. What came must have the name and the content that were announced, and runs in the same closed box.
+At most 12 grafts can be lent, of 8 MB each, and 64 MB together once unpacked; with more than 12, everybody needs the same files beforehand.
+Rooms are for people who trust each other: everybody inside has the same code. If somebody poses as the host at the door and offers other grafts, the guest gets none and is told; once the host is gone, nobody can tell. Large shared worlds ([`realm`](../engine/realm/README.md)) run grafts on the server only, for now: players see what they do and need none themselves.
 
 ## Speed
 On an Apple M4 with other work going on, one core:

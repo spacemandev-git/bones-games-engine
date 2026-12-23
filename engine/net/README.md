@@ -15,7 +15,7 @@ let dt = o.begin()                              // each frame: receive
 let _ = o.room.step(mut arena, dt, input)       // run ticks, rolling back as needed
 o.end()                                         // send
 ```
-`RoomDesc.extras` names the grafts (mods) a round is played with; whoever has others is turned away and told which. `Online.lend` and `fetch` hand them over to players who agree (`docs/GRAFTS.md`).
+`RoomDesc.extras` names the grafts (mods) a round is played with; whoever has others is turned away and told which. `Online.lend` hands them over to players who agree: `room.offer` has the question for them, `Online.answer` takes their yes (`docs/GRAFTS.md`). Refusals at the door are heard for 1.5 s: an admission by the host wins over them, and two that differ hand over nothing.
 `o.room.events` tells what happened (`.Started(seed)`, `.Joined`, `.Hosting`, `.Desync { with, at }`...). `set_ready`, `start`, `chat`, `kick`, `tell` (your own remote calls, read from `room.mail`), `report()`.
 Replication (`RoomDesc { authoritative: true }`): server `pull`, `input(uid)`, `put(id, kind, owner, x, z, fields)`, `look`, `push`; client `pull`, `drive` (own entity: predict and reconcile through `Mover`), `sample` (others: interpolated), `push`.
 `Rollback`, `Link`, `Server` and `Client` know no sockets; `SimNet` acts out latency, jitter, loss, reordering and repeats for tests.

@@ -4,6 +4,8 @@ namespace graft
 @derive(Copy) pub struct Rules {
     /// Instructions for each graft in one tick.
     pub fuel: u64 = 3_000_000
+    /// Instructions for all grafts together in one tick. Each is sure of its part of it, and may have more of what the others leave.
+    pub all: u64 = 6_000_000
     /// The most memory a graft gets, in MB. It has one, unless its graft.toml says for example `memory = 2`.
     pub memory: u32 = 4
     /// The largest code, in bytes.
@@ -34,6 +36,9 @@ pub struct Grafts {
     /// What grafts logged and why they were let go, for `news`.
     said: Vec<str> = []
 }
+/// Bytes a graft may say with one ask, and letters of its name.
+const LONG_ASK: u64 = 16384
+const LONG_NAME: u32 = 64
 struct Event { name: str, data: Vec<u8> }
 /// One graft at work.
 struct Held {
@@ -44,8 +49,9 @@ struct Held {
     /// The graft's own state, a number that only its code understands.
     state: u64 = 0
     dice: logic.Rng
-    /// Left of this tick's share when the open call began, and what that call paid for copies.
+    /// Left of this tick's share when the open call began, how much of it that call may use, and what it paid for copies.
     fuel: u64 = 0
+    most: u64 = 0
     paid: u64 = 0
     asked: u32 = 0
     /// Waits for the game's answer.
@@ -109,6 +115,7 @@ pub fn Grafts.again(mut g: Grafts, seed: u64) {
 /// Runs what a module does before anything is asked of it.
 fn Grafts.wake(mut g: Grafts, move h: Held) -> Held {
     h.fuel = g.rules.fuel
+    h.most = h.fuel
     h.event = "the start"
     let begun = h.m.begin(h.fuel)
     let _ = h.run(begun, g.rules, g.ticks, mut g.said)
@@ -149,15 +156,27 @@ pub fn Grafts.next<A: Asks>(mut g: Grafts) -> Option<A> {
         g.held[g.heard].leave(why, "Build it again with bones graft build.", g.ticks, mut g.said)
     }
 }
-/// What the game says to the ask that `next` gave.
+/// What the `i`th graft may still use in this tick, without what the others are sure of.
+fn Grafts.share(g: Grafts, i: u64) -> u64 {
+    let on = std.num.max(g.held.fold(0u64) { n, h => if h.off.is_empty() { n + 1 } else { n } }, 1)
+    let sure = g.rules.all / on
+    let taken: u64 = 0
+    for k in 0..g.held.len() {
+        let used = g.rules.fuel - std.num.min(g.rules.fuel, g.held[k].fuel)
+        taken += if k == i || !g.held[k].off.is_empty() { used } else { std.num.max(used, sure) }
+    }
+    std.num.min(g.held[i].fuel, g.rules.all - std.num.min(g.rules.all, taken))
+}
+/// What the game says to the ask that `next` gave. The graft pays for a long answer.
 pub fn Grafts.reply(mut g: Grafts, move a: nerve.Answer) {
     if g.heard >= g.held.len() || !g.held[g.heard].waits { return }
-    if !a.no.is_empty() { g.held[g.heard].leave(a.no, "", g.ticks, mut g.said) } else { g.held[g.heard].inbox = a.bytes }
+    if !a.no.is_empty() { g.held[g.heard].leave(a.no, "", g.ticks, mut g.said) } else if !g.held[g.heard].pay(a.bytes.len()) { g.held[g.heard].late(g.ticks, mut g.said) } else { g.held[g.heard].inbox = a.bytes }
 }
 /// The next ask of a graft that the game must answer.
 fn Grafts.turn(mut g: Grafts) -> Option<(str, Vec<u8>)> {
     while !g.queue.is_empty() {
         while g.heard < g.held.len() {
+            if !g.held[g.heard].waits { g.held[g.heard].most = g.share(g.heard) }
             let went = g.held[g.heard].hear(g.queue[0], g.rules, g.ticks, mut g.said)
             if went is .Asks { name, data } { return .Some((name, data)) }
             g.heard += 1
@@ -177,7 +196,7 @@ fn Held.hear(mut h: Held, e: Event, r: Rules, tick: u64, mut said: Vec<str>) -> 
     } else {
         h.event = "on ${e.name}"
         h.inbox = e.data.clone()
-        h.m.start("graft_call", [.I32(nerve.EVENT), .I64(h.state), .I32(h.inbox.len().to_u32())], h.fuel)
+        h.m.start("graft_call", [.I32(nerve.EVENT), .I64(h.state), .I32(h.inbox.len().to_u32())], h.most)
     }
     h.run(first, r, tick, mut said)
 }
@@ -186,6 +205,7 @@ fn Held.whole(mut h: Held, what: u32, data: [u8], r: Rules, tick: u64, mut said:
     if !h.off.is_empty() { return 0 }
     h.inbox = data.to_vec()
     h.fuel = r.fuel * 8
+    h.most = h.fuel
     let first = h.m.start("graft_call", [.I32(what), .I64(h.state), .I32(h.inbox.len().to_u32())], h.fuel)
     let went = h.run(first, r, tick, mut said)
     h.fuel = r.fuel
@@ -215,7 +235,7 @@ fn Held.run(mut h: Held, move first: wasm.Step, r: Rules, tick: u64, mut said: V
                 return Went.Done { value: if values.is_empty() { 0 } else { values[0].u64() } }
             }
             .Tired => {
-                h.leave("ran out of time", "It may use ${r.fuel} instructions in a tick: let it do less for one event, or spread the work over several.", tick, mut said)
+                h.late(tick, mut said)
                 return .Off
             }
             .Broken(fault) => {
@@ -232,12 +252,19 @@ fn Held.run(mut h: Held, move first: wasm.Step, r: Rules, tick: u64, mut said: V
                     let bytes = h.inbox.slice(0, n)
                     if !h.pay(n) { s = .Tired } else if !h.m.write(a[0], bytes) { return h.lied(tick, mut said) } else { s = h.m.answer([], 0) }
                 } else if door == "bones_graft_ask" && a.len() == 4 {
-                    if !h.pay(a[1].to_u64() + a[3].to_u64()) {
+                    if a[1] > LONG_NAME { return h.lied(tick, mut said) }
+                    let name = if h.m.read(a[0], a[1]) is .Some(b) { std.text.from_utf8_lossy(b) } else { return h.lied(tick, mut said) }
+                    // Only its state may be long, and that costs it. A log line is cut anyway.
+                    let size = if name == ".log" { std.num.min(a[3], 2000) } else { a[3] }
+                    if name != ".state" && size.to_u64() > LONG_ASK {
+                        h.leave("said ${size / 1024} KB at once with `${short(name)}`; it may be ${LONG_ASK / 1024}", "Let it say less, or in parts.", tick, mut said)
+                        return .Off
+                    }
+                    if !h.pay(a[1].to_u64() + size.to_u64()) {
                         s = .Tired
                         continue
                     }
-                    let name = if h.m.read(a[0], a[1]) is .Some(b) { std.text.from_utf8_lossy(b) } else { return h.lied(tick, mut said) }
-                    let data = if h.m.read(a[2], a[3]) is .Some(b) { b.to_vec() } else { return h.lied(tick, mut said) }
+                    let data = if h.m.read(a[2], a[3]) is .Some(b) { b[0..size.to_u64()].to_vec() } else { return h.lied(tick, mut said) }
                     h.asked += 1
                     if h.asked > r.asks {
                         h.leave("asked the game for more than ${r.asks} things in one tick", "Let it ask less, or spread the work over several ticks.", tick, mut said)
@@ -274,9 +301,10 @@ fn Held.run(mut h: Held, move first: wasm.Step, r: Rules, tick: u64, mut said: V
 }
 /// Copying costs time too. False when the graft cannot pay.
 fn Held.pay(mut h: Held, bytes: u64) -> bool {
-    h.paid += 100 + bytes / 8
-    h.m.used() + h.paid <= h.fuel
+    h.paid += 100 + bytes / 4
+    h.m.used() + h.paid <= h.most
 }
+fn Held.late(mut h: Held, tick: u64, mut said: Vec<str>) { h.leave("ran out of time", "It had ${h.most} instructions left for this: let it do less for one event, or spread the work over several ticks.", tick, mut said) }
 /// What this call used comes off the tick's share.
 fn Held.settle(mut h: Held) {
     h.fuel -= std.num.min(h.fuel, h.m.used() + h.paid)

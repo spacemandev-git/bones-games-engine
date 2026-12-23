@@ -186,9 +186,18 @@ pub struct Room {
     /// Members who were here and are not any more. Nobody honest uses their number again, but whoever recorded their
     /// packets could play them back.
     retired: Vec<u32> = []
-    /// After the host turned us away because the extras differ: what it plays with, up to 12. `Online.fetch` gets them.
+    /// After the host turned us away because the extras differ: what it plays with, up to 12. `offer` has the question for the player.
     pub wanted: Vec<Extra> = []
+    /// When `offer` first gave that question.
+    offered_at: u64 = 0
+    /// Those who said at the door that we cannot come in, and when the first did.
+    nos: Vec<No> = []
+    no_at: u64 = 0
 }
+/// `hash` stands for the extras that came along.
+struct No { why: str, extras: Vec<Extra>, hash: u64 }
+/// How long we hear them out, milliseconds.
+const HEAR_OUT: u64 = 1500
 
 fn Room.base(move d: RoomDesc, code: str, entropy: u64, now: u64) -> Room {
     // Member numbers are public, so nothing secret may come from where they come from.
@@ -508,6 +517,8 @@ fn Room.take_roster(mut r: Room, from: u32, mut d: Reader) {
     r.host = host
     r.desc.rollback = roll
     if r.state == .Joining { r.state = .Lobby }
+    r.nos = []
+    r.no_at = 0
     r.roll.authority = false
     let old = std.mem.take(mut r.members)
     for e in list {
@@ -608,10 +619,15 @@ fn Room.take_letter(mut r: Room, from: u64, e: Envelope, content: [u8]) {
     let from_host = r.members.any { m => m.uid == r.host && m.uid == e.from && m.addr == from }
     if kind == LETTER_REFUSED && e.to == r.me && (r.state == .Joining || from_host) {
         let why = d.text(300)
-        let extras = if d.flag() { get_extras(mut d).0 } else { [] }
+        let x = if d.flag() { get_extras(mut d) } else { Extras {} }
         if d.bad { return }
-        if r.state == .Joining { r.wanted = extras }
-        r.close(move why)
+        if r.state != .Joining {
+            r.close(move why)
+            return
+        }
+        // At the door nobody knows yet who the host is, and everybody inside has the key: hear all, and `decide`.
+        if r.nos.is_empty() { r.no_at = std.num.max(r.now, 1) }
+        if r.nos.len() < 8 && !r.nos.any({ n => n.hash == x.hash && n.why == why }) { r.nos.push(No { why, extras: if x.count > NAMED { [] } else { x.named }, hash: x.hash }) }
     } else if kind == LETTER_GONE && e.to == r.me && r.state != .Joining {
         let epoch = d.u32()
         let .Some(i) = r.find(e.from) else { return }
@@ -627,7 +643,7 @@ fn Room.take_letter(mut r: Room, from: u64, e: Envelope, content: [u8]) {
         for i in 0..32u64 { public[i] = d.get(8).to_u8() }
         let plays = d.flag()
         let name = d.text(64)
-        let (extras, hash) = get_extras(mut d)
+        let x = get_extras(mut d)
         if d.bad || content.len() < 64 || r.find(e.from) is .Some(_) || r.retired.contains(e.from) { return }
         let cut = content.len() - 64
         if std.crypto.ed25519_verify_bytes(public, hello_text(r.key, e.from, content[0..cut]), content[cut..]) != .Valid { return }
@@ -640,9 +656,9 @@ fn Room.take_letter(mut r: Room, from: u64, e: Envelope, content: [u8]) {
             r.refuse(e.from, from, "The host lets nobody new in.")
         } else if r.full(who) {
             r.refuse(e.from, from, "The room is full.")
-        } else if hash != hash_of(r.desc.extras) {
+        } else if x.hash != hash_of(r.desc.extras) {
             // The last reason of all, so whoever then gets them comes in. They never were a member: no place, no event, nothing kept.
-            r.refuse_with(e.from, from, "The host plays with other grafts. ${apart(r.desc.extras, extras)}", true)
+            r.refuse_with(e.from, from, "The host plays with other grafts. ${apart(r.desc.extras, x)}", true)
         } else {
             // They hold no place yet: hellos alone, new or played back, cannot fill the room.
             let knocking = r.members.fold(0u64) { n, m => if m.met { n } else { n + 1 } }
@@ -724,6 +740,17 @@ fn Room.close(mut r: Room, move why: str) {
     r.state = .Closed
     r.events.push(.Closed(why))
 }
+/// Turned away, by all who answered in a while. Had the host let us in meanwhile, that would count and not this: a player who only says
+/// they are the host can neither keep others out nor hand them grafts, as long as the host itself answers.
+fn Room.decide(mut r: Room) {
+    let first = r.nos[0].clone()
+    if r.nos.any({ n => n.hash != first.hash }) {
+        r.close("Two in this room say that they are its host, and they play with other grafts. Nothing was fetched. Try again, or ask for a room with a new code.")
+        return
+    }
+    r.wanted = first.extras.clone()
+    r.close(first.why.clone())
+}
 /// The others went on without us.
 fn Room.dropped(mut r: Room) {
     r.events.push(.Dropped)
@@ -741,6 +768,8 @@ fn Room.dropped(mut r: Room) {
     r.retired.clear()
     r.joining_since = r.now
     r.asked_at = 0
+    r.nos = []
+    r.no_at = 0
 }
 
 fn Room.take_message(mut r: Room, from: u32, m: Message) {
@@ -879,6 +908,10 @@ pub fn Room.update(mut r: Room, now: u64) {
     r.now = std.num.max(r.now, now)
     if r.state == .Closed { return }
     if r.state == .Joining {
+        if r.no_at != 0 && r.now >= r.no_at + HEAR_OUT {
+            r.decide()
+            return
+        }
         if r.now >= r.asked_at + 400 || r.asked_at == 0 {
             r.asked_at = std.num.max(r.now, 1)
             let name = r.desc.name[0..r.desc.name.floor_char_boundary(std.num.min(r.desc.name.len(), 40))].clone()
