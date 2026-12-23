@@ -84,7 +84,7 @@ the chin), `layers`, `waves` and `long` (to the shoulders), `back` or `swept` (c
 
 It is a cap that covers the whole scalp, broad locks in three rows, and narrow ones over them, all cut out of one computed
 picture of hairs (no file); the nearest level has 320 narrow ones (200 where the hair covers the ears) and 90 single hairs, about 7,000 to 14,000 triangles, the farthest 500. Hats and helmets press it flat, and skin takes its colour under it.
-It follows the shape of every head, painted ones too. Beards grow on the cheeks and go with the jaw, moustaches with the upper lip. Hair takes a sixth of the time in which a person is built.
+It follows the shape of every head, painted ones too. A beard (`fur on=beard`) is combed ground from the cheeks to a point under the chin with narrow locks on it, single hairs where it thins out, a moustache and a tint on the skin; under `long=0.012` it is stubble; the broader the locks (`wide`), the wilder. It goes with the jaw, the moustache with the upper lip. Hair takes a sixth of the time in which a person is built.
 Tails, braids and hair longer than 0.15 swing on joints (`pony1..3`, `braid_l1..3`, `braid_r1..3`, `hair_l1..2`, `hair_r1..2`, `hair_b1..2`) and are kept off chest and arms.
 Fur (`fur on=beard|mane|brow|cheeks|trunk|arms|legs`) and plumes are bands of the same picture; `Root.long` shortens a tuft of your own `tufts`.
 
