@@ -18,7 +18,8 @@ static int lfd = -2, cfd = -1, authed; static char tok[128], in[65536]; static s
 
 // $BONES_LINK.start holds the pipelines compiled so far and whether a frame was drawn.
 void bones_link_start(uint32_t pipelines, int drawn) { const char *p = getenv("BONES_LINK"); char f[256]; if (!p || !*p || (size_t)snprintf(f, sizeof f, "%s.start", p) >= sizeof f) return; FILE *h = fopen(f, "w"); if (h) { fprintf(h, "%u %d\n", pipelines, drawn); fclose(h); } }
-static void hang_up(void) { if (cfd >= 0) close(cfd); cfd = -1; authed = 0; inn = 0; }
+// With BONES_LINK_ONCE=1 the first client is the only one: when it is gone, by a crash too, so is the link, and the game ends.
+static void hang_up(void) { const char *o = getenv("BONES_LINK_ONCE"); if (authed && o && *o == '1') { close(lfd); lfd = -1; } if (cfd >= 0) close(cfd); cfd = -1; authed = 0; inn = 0; }
 static void start(void) {
   lfd = -1; const char *p = getenv("BONES_LINK"), *t = getenv("BONES_LINK_TOKEN"); struct sockaddr_un a = { .sun_family = AF_UNIX };
   if (!p || !*p) return;
@@ -34,6 +35,7 @@ static int64_t now_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, 
 int32_t bones_plat_link_recv(uint32_t wait_ms, uint8_t *o, size_t n) {
   if (lfd == -2) start(); if (lfd < 0) return -1; if (!n) return 0; int64_t until = now_ms() + wait_ms, left;
   for (;;) {
+    if (lfd < 0) return -1;
     char *e = inn ? memchr(in, '\n', inn) : NULL;
     if (e) { size_t k = (size_t)(e - in), all = k + 1; if (!authed) { if (!same(in, k)) { hang_up(); continue; } authed = 1; k = 0; } if (k > n) k = n; memcpy(o, in, k); inn -= all; memmove(in, in + all, inn); if (k) return (int32_t)k; continue; }
     if (inn == sizeof in) { hang_up(); continue; }

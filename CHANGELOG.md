@@ -142,6 +142,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `kit`: `Level.reset` puts people and doors back too, so a new round goes like the first.
 - `games/show_neon`: in a small window the rain was dark dashes; now it is light at every size.
 - `kit`: the roofs of a level's houses are solid. Balls and heroes fell through them, and the camera went inside under the eaves.
+- `agent`: a game that a program steps through its link ends with that program, by a crash too, when it was started with `BONES_LINK_ONCE=1`; before, it stayed for 15 minutes.
 - `kit`: the hero is not drawn while a wall pushes the camera into its body, and the beams under a ceiling are solid, so the camera stays below them. In `games/start_third` the trees are solid too.
 - Browser: games in which the mouse looks around can be played by finger. The first touch caught the mouse, and every later touch then counted in one place.
 - Touch screens on Linux and Windows: a finger no longer arrives as a mouse too, which clicked twice and hid the buttons for fingers, and a touch that the system cancels is lifted.
