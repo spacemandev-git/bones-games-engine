@@ -1,6 +1,6 @@
 # cast
 
-Finished characters from text recipes: bodies with faces that blink, hands with fingers, hair in locks, clothes with
+Finished characters from text recipes: bodies with faces that blink, hands with fingers, hair in fine strands, clothes with
 thickness and hems, gear that is worn at its edges. No files are loaded: every surface is a function of (u, v), and
 the skeleton is the one `anim` uses, so every move, gait and clip of `anim` works on them.
 
@@ -45,14 +45,14 @@ picture of hairs (no file); the nearest level has 320 narrow ones and 120 single
 
 | | triangles near / middle / far | made in |
 | --- | --- | --- |
-| ranger | 60,932 / 23,850 / 8,950 | 24 ms |
-| explorer | 43,102 / 16,516 / 6,144 | 17 ms |
-| knight | 72,110 / 27,950 / 10,474 | 27 ms |
-| witch | 57,922 / 22,674 / 8,662 | 27 ms |
+| ranger | 65,880 / 23,534 / 8,718 | 24 ms |
+| explorer | 48,362 / 16,212 / 5,888 | 17 ms |
+| knight | 73,060 / 27,822 / 10,502 | 27 ms |
+| witch | 61,366 / 22,512 / 8,534 | 27 ms |
 | robot | 19,832 / 7,110 / 2,612 | 14 ms |
-| fox | 48,068 / 20,560 / 9,422 | 25 ms |
-| giant | 40,354 / 17,904 / 9,026 | 25 ms |
-| keeper | 49,806 / 19,198 / 7,326 | 22 ms |
+| fox | 60,220 / 20,432 / 8,646 | 25 ms |
+| giant | 56,346 / 17,760 / 7,994 | 25 ms |
+| keeper | 56,306 / 19,362 / 7,158 | 22 ms |
 
 Measured natively with all three levels together; `step` cuts it into small pieces. Levels change at `hero.levels`, in heights of the character.
 
