@@ -1,6 +1,6 @@
 namespace sky
 
-/// The visible sky behind the scene, clouds in front of it, and the stars.
+/// The visible sky behind the scene, clouds in front of it, stars, lightning, rain and snow.
 const DRAW: str = """
 @group(1) @binding(1) var trans: texture_2d<f32>;
 @group(1) @binding(2) var view_tex: texture_2d<f32>;
@@ -65,4 +65,45 @@ struct S { @builtin(position) p: vec4f, @location(0) q: vec2f, @location(1) c: v
   return S(vec4f(n + q * px * 2.0 * bones.screen.zw, 0.0, 1.0), q, c);
 }
 @fragment fn star(i: S) -> @location(0) vec4f { let r = dot(i.q, i.q); return vec4f(i.c * max(exp(-r * 4.5) - 0.011, 0.0), 0.0); }
+fn dice(a: u32, b: u32) -> f32 { var h = a * 0x9E3779B1u + b * 0x85EBCA77u; h = (h ^ (h >> 15u)) * 0x2C1B3C6Du; h = (h ^ (h >> 12u)) * 0x297A2D39u; return f32((h ^ (h >> 15u)) >> 8u) / 16777216.0; }
+/// How much light of something `t` metres away passes the clouds in front of it.
+fn past_clouds(uv: vec2f, t: f32) -> f32 { let d = textureSampleLevel(cloud_depth, clamped, uv, 0.0).rg * 1000.0; let a = textureSampleLevel(cloud_tex, clamped, uv, 0.0).a; return pow(max(a, 1e-4), clamp((t - d.x) / max(2.0 * (d.y - d.x), 60.0), 0.0, 1.0)); }
+
+const TWIGS = 9u; const TWIG = 14u; const TRUNK = 128u;
+/// A broken line with ever smaller kinks, 0 at its start.
+fn kinks(seed: u32, s: f32) -> vec2f { var p = vec2f(0); var a = 0.10; var n = 4.0; for (var o = 0u; o < 6u; o++) { let x = s * n; let i = u32(floor(x)) + o * 97u; let f = fract(x); p += a * (mix(vec2f(dice(seed, i * 2u), dice(seed, i * 2u + 1u)), vec2f(dice(seed, i * 2u + 2u), dice(seed, i * 2u + 3u)), f) - 0.5); a *= 0.52; n *= 2.0; } return p * min(s * 8.0, 1.0); }
+fn trunk(seed: u32, s: f32) -> vec3f { let h = k.flash.y - k.bolt.y; let j = kinks(seed, s) * h; return vec3f(k.flash.x + j.x, k.flash.y - h * s, k.flash.z + j.y); }
+fn channel(seed: u32, twig: u32, s: f32) -> vec3f {
+  if (twig == 0u) { return trunk(seed, s); } let q = seed + twig * 7919u; let from_ = 0.08 + 0.72 * dice(q, 1u); let turn = dice(q, 2u) * 2.0 * PI; let l = (k.flash.y - k.bolt.y) * (0.10 + 0.28 * dice(q, 3u)) * (1.1 - from_);
+  let j = kinks(q, s) * l * 1.6; return trunk(seed, from_) + vec3f(cos(turn) * l * s + j.x, -l * s * (0.35 + 0.6 * dice(q, 4u)), sin(turn) * l * s + j.y);
+}
+struct L { @builtin(position) p: vec4f, @location(0) x: f32, @location(1) uv: vec2f, @location(2) @interpolate(flat) c: vec2f, @location(3) t: f32 };
+/// One piece of the channel per instance; neighbours share their corners, so nothing is counted twice.
+@vertex fn vs_bolt(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> L {
+  let seed = u32(k.bolt.x * 65536.0); var twig = 0u; var n = TRUNK; var at = i; if (i >= TRUNK) { twig = (i - TRUNK) / TWIG + 1u; at = (i - TRUNK) % TWIG; n = TWIG; }
+  let s = f32(at + (v >> 1u)) / f32(n); let w = channel(seed, twig, s); let a = bones.vp * vec4f(channel(seed, twig, max(s - 1.0 / f32(n), 0.0)), 1); let b = bones.vp * vec4f(channel(seed, twig, min(s + 1.0 / f32(n), 1.0)), 1); let c = bones.vp * vec4f(w, 1);
+  if (min(c.w, min(a.w, b.w)) < 1.0) { return L(vec4f(0, 0, -1, 1), 0.0, vec2f(0), vec2f(0), 0.0); } let along = (b.xy / b.w - a.xy / a.w) * bones.screen.xy; let side = normalize(vec2f(-along.y, along.x) + vec2f(1e-5, 0));
+  let thin = select(1.0, 0.45 * (1.0 - 0.8 * s), twig > 0u); let core = max(2.2 * thin * bones.proj[1][1] * bones.screen.y * 0.5 / c.w, 0.6); let e = f32(v & 1u) * 2.0 - 1.0; let q = c.xy + side * e * core * 14.0 * 2.0 * bones.screen.zw * c.w;
+  return L(vec4f(q, c.zw), e, q / c.w * vec2f(0.5, -0.5) + 0.5, vec2f(select(1.0, 0.30 * (1.0 - s), twig > 0u) * min(2.2 * thin * bones.proj[1][1] * bones.screen.y * 0.5 / c.w / 0.6, 1.0), 0.0), distance(w, bones.eye.xyz));
+}
+@fragment fn bolt(i: L) -> @location(0) vec4f {
+  let x = abs(i.x) * 14.0; let b = smoothstep(1.4, 0.6, x) * 9.0 + 0.32 * max(1.0 / (1.0 + x * x * 0.35) - 0.0144, 0.0); return vec4f(vec3f(0.62, 0.74, 1.0) * b * i.c.x * k.flash.w * past_clouds(i.uv, i.t) * air_to(i.uv, i.t).a, 0.0);
+}
+
+struct R { @builtin(position) p: vec4f, @location(0) q: vec2f, @location(1) @interpolate(flat) c: vec4f };
+/// Drops and flakes in three boxes around the eye, one within the other. They repeat, so the boxes follow without a seam.
+@vertex fn vs_fall(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> R {
+  let off = R(vec4f(0, 0, -1, 1), vec2f(0), vec4f(0)); let h = vec3f(dice(i, 1u), dice(i, 2u), dice(i, 3u)); let snow = dice(i, 4u) < k.fall.y; let size = array<f32, 6>(8.0, 18.0, 18.0, 40.0, 40.0, 40.0)[i % 6u] * select(1.0, 0.7, snow); let time = k.star_z.w;
+  let speed = select(7.0 + 2.5 * dice(i, 5u), 0.9 + 0.7 * dice(i, 5u), snow); let vel = vec3f(k.fall.z * 0.55, -speed, k.fall.w * 0.55); var w = h * size + vel * time; if (snow) { w += 0.18 * sin(time * (0.7 + h.y) + h.zxy * 40.0) * vec3f(1.0, 0.3, 1.0); }
+  let r = (fract((w - bones.eye.xyz) / size + 0.5) - 0.5) * size; let p = bones.eye.xyz + r; let t = length(r); if (t > size * 0.5 || t < 0.35) { return off; }
+  for (var j = 0u; j < 8u; j++) { if (all(abs(p - k.dry[j * 2u].xyz) < k.dry[j * 2u + 1u].xyz)) { return off; } }
+  let px = bones.proj[1][1] * bones.screen.y * 0.5 / t; let real = select(0.0011, 0.0045 + 0.004 * h.x, snow); let half_ = max(real, 0.55 / px); let to = r / t;
+  var along = normalize(cross(to, vec3f(0, 1, 0.01))) * half_; var side = cross(to, along); if (!snow) { along = vel * 0.009; side = normalize(cross(vel, to)) * half_; }
+  let q = vec2f(f32(v & 1u), f32(v >> 1u)) * 2.0 - 1.0; let sky_ = mix(k.up.rgb, k.under.rgb, k.under.w); let cs = dot(to, k.key.xyz); let sun = k.key_e.rgb * light_from(k.key.xyz) * (1.0 - k.under.w);
+  let lit = select(sky_ * 1.25 + sun * hg(0.75, cs) * 0.5, sky_ * 0.95 + sun * 0.16, snow); let fade = smoothstep(0.5, 0.36, t / size) * smoothstep(0.35, 1.0, t) * sqrt(min(real / half_, 1.0));
+  return R(bones.vp * vec4f(p + along * q.y + side * q.x, 1), q, vec4f(lit, fade * select(0.42, 0.95, snow) * select(1.0, -1.0, snow)));
+}
+@fragment fn fall(i: R) -> @location(0) vec4f {
+  let a = select((1.0 - i.q.x * i.q.x) * (1.0 - i.q.y * i.q.y * i.q.y * i.q.y), smoothstep(1.0, 0.35, length(i.q)), i.c.a < 0.0) * abs(i.c.a); return vec4f(i.c.rgb * a, a);
+}
 """

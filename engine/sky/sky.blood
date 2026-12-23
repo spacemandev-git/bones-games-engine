@@ -45,7 +45,10 @@ const SHAPE_SIZE: u32 = 128
 const SHAPE_LEVELS: u32 = 5
 const FINE_SIZE: u32 = 64
 const FINE_LEVELS: u32 = 4
-const UNIFORMS: u64 = 1264
+const UNIFORMS: u64 = 1552
+/// Drops drawn at `rain` 1 (snow takes twice as many), and pieces of a lightning channel: a trunk and nine twigs.
+const DROPS: f32 = 40000.0
+const BOLT: u32 = 128 + 9 * 14
 /// Metres after which cloud noise repeats exactly.
 const DRIFT: f64 = 213200.0
 const MAP_TILE: f64 = 96000.0
@@ -57,7 +60,9 @@ pub struct Sky {
     /// Up to 8 of each; extra ones are ignored.
     pub placed: Vec<PlacedCloud> = []
     pub boxes: Vec<FogBox> = []
-    /// Lightning falls within 9 km of this point.
+    /// Boxes that stay dry, for rooms the camera enters: up to 8, `centre` and `size` count.
+    pub dry: Vec<FogBox> = []
+    /// Lightning falls within 9 km of this point, to its height.
     pub storm_centre: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
     /// This frame's flash; add thunder by the distance to it.
     pub flash: Flash = Flash {}
@@ -99,6 +104,9 @@ pub struct Sky {
     sky_pipe: rhi.Pipeline
     front_pipe: rhi.Pipeline
     star_pipe: rhi.Pipeline
+    bolt_pipe: rhi.Pipeline
+    rain_pipe: rhi.Pipeline
+    drops: u32 = 0
     // Made for the size of the screen.
     w: u32 = 0
     h: u32 = 0
@@ -113,6 +121,7 @@ pub struct Sky {
     last_time: f64 = 0.0
     last_eye: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
     last_haze: f32 = -1.0
+    last_flash: f32 = 0.0
     redo_tables: bool = true
     /// The last frame's picture is of use to this one.
     kept: bool = false
@@ -215,7 +224,6 @@ pub fn Sky.new(mut f: gfx.Frame, desc: SkyDesc) -> Sky needs { rhi.Host } {
     // Drawn at the far plane, so only samples no geometry covers pass; the front pass takes exactly the others.
     let behind = rhi.PipelineDesc { vs: draw_shader, fs: draw_shader, fs_entry: "sky", layouts: [f.layout, draw_layout], cull: .None, depth_format: gfx.DEPTH, depth_write: false, depth_cmp: .GreaterEqual, samples: gfx.SAMPLES, targets: [rhi.Target { format: hdr }] }
     let front = rhi.PipelineDesc { vs: draw_shader, fs: draw_shader, vs_entry: "vs_front", fs_entry: "front", layouts: [f.layout, draw_layout], topology: .TriangleStrip, cull: .None, depth_format: gfx.DEPTH, depth_write: false, depth_cmp: .Less, samples: gfx.SAMPLES, targets: [rhi.Target { format: hdr, blend: .Premul }] }
-    let dots = rhi.PipelineDesc { vs: draw_shader, fs: draw_shader, vs_entry: "vs_star", fs_entry: "star", layouts: [f.layout, draw_layout], topology: .TriangleStrip, cull: .None, depth_format: gfx.DEPTH, depth_write: false, depth_cmp: .GreaterEqual, samples: gfx.SAMPLES, targets: [rhi.Target { format: hdr, blend: .Additive }] }
     let stars = star_data()
     let cube_all = rhi.view(cube, rhi.ViewDesc { dim: .Cube })
     let cube_top = level(cube, .D2Array, 0)
@@ -263,10 +271,16 @@ pub fn Sky.new(mut f: gfx.Frame, desc: SkyDesc) -> Sky needs { rhi.Host } {
         draw_layout
         sky_pipe: rhi.pipeline(behind)
         front_pipe: rhi.pipeline(front)
-        star_pipe: rhi.pipeline(dots)
+        star_pipe: small_things(draw_shader, f.layout, draw_layout, "star", .Additive)
+        bolt_pipe: small_things(draw_shader, f.layout, draw_layout, "bolt", .Additive)
+        rain_pipe: small_things(draw_shader, f.layout, draw_layout, "fall", .Premul)
     }
     sky.shade_group = sky.cloud_group(shadow, dummy2, cube_top)
     sky
+}
+/// Quads that are placed by their vertex shader `vs_NAME`: stars, lightning, rain.
+fn small_things(m: rhi.Shader, frame: rhi.Layout, own: rhi.Layout, name: str, blend: rhi.Blend) -> rhi.Pipeline needs { rhi.Host } {
+    rhi.pipeline(rhi.PipelineDesc { vs: m, fs: m, vs_entry: "vs_${name}", fs_entry: name.clone(), layouts: [frame, own], topology: .TriangleStrip, cull: .None, depth_format: gfx.DEPTH, depth_write: false, depth_cmp: .GreaterEqual, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR, blend }] })
 }
 fn table_group(l: rhi.Layout, data: rhi.Buffer, s: rhi.Sampler, a: rhi.Texture, b: rhi.Texture, out: rhi.Texture) -> rhi.Group needs { rhi.Host } {
     rhi.group(l, [rhi.Bind.buffer(0, data), rhi.Bind.texture(1, a), rhi.Bind.texture(2, b), rhi.Bind.sampler(3, s), rhi.Bind.texture(4, out)])
@@ -482,11 +496,21 @@ pub fn Sky.prepare(mut s: Sky, w: u32, h: u32, v: View) -> gfx.Environment needs
     put(mut u, phase.0, phase.1, d.steps.to_f32(), (s.index % 1024).to_f32())
     let move_by = if layers.len() > 0 { layers[0].wind.scale(dt.to_f32()) } else { math.Vec3.ZERO }
     put3(mut u, move_by, if kept { (s.index % 6).to_f32() } else { 0.0 })
-    put(mut u, d.air_far, 10.0, 0.0, if kept { 1.0 } else { 0.0 })
+    let struck = (s.flash.strength - s.last_flash).abs() > 0.002 * std.f32.max(s.flash.strength, s.last_flash)
+    s.last_flash = s.flash.strength
+    put(mut u, d.air_far, 10.0, if struck { 1.0 } else { 0.0 }, if kept { 1.0 } else { 0.0 })
     put3(mut u, v.heavens.star_x, night)
     put3(mut u, v.heavens.star_y, night * 0.055)
     put3(mut u, v.heavens.star_z, std.f64.rem_euclid(v.time, 3600.0).to_f32())
     s.starry = night > 0.0
+    put(mut u, e.rain, e.snow, e.wind.x, e.wind.z)
+    put(mut u, s.flash.bolt, s.storm_centre.y - 20.0, 0.0, 0.0)
+    for i in 0..8u64 {
+        let x = if i < s.dry.len() { s.dry[i] } else { FogBox { centre: math.Vec3.ZERO, size: math.Vec3.ZERO } }
+        put3(mut u, x.centre, 0.0)
+        put3(mut u, x.size.scale(0.5), 0.0)
+    }
+    s.drops = (std.f32.clamp(e.rain, 0.0, 1.0) * (1.0 + std.f32.clamp(e.snow, 0.0, 1.0)) * DROPS).to_u32()
     rhi.write_f32(s.data, 0, u)
     rhi.write_f32(s.frame_data, 0, [1.0, d.air_far, 10.0, 0.0, cx, cz, 1.0 / width, beyond, sx, 0.0, sz, 0.0])
     s.index += 1
@@ -561,10 +585,22 @@ pub fn Sky.draw(s: Sky, mut c: rhi.Cmd) {
         c.draw(4, s.star_count)
     }
 }
-/// Clouds between the eye and the scene. First in the late pass.
+/// Clouds between the eye and the scene, and lightning. First in the late pass; see-through things that lie behind those
+/// clouds go before it.
 pub fn Sky.draw_late(s: Sky, mut c: rhi.Cmd) {
     if !s.cloudy { return }
     c.group(1, s.draw_groups[((s.index - 1) % 2).to_u64()])
+    if s.flash.strength > 0.0 && s.flash.bolt > 0.0 {
+        c.pipeline(s.bolt_pipe)
+        c.draw(4, BOLT)
+    }
     c.pipeline(s.front_pipe)
     c.draw(4, ((s.mw * 2 + 7) / 8) * ((s.mh * 2 + 7) / 8))
+}
+/// Falling rain and snow around the eye, by `Weather.rain`, `snow` and `wind`. Last in the late pass, if you want them.
+pub fn Sky.draw_rain(s: Sky, mut c: rhi.Cmd) {
+    if s.drops == 0 { return }
+    c.group(1, s.draw_groups[((s.index - 1) % 2).to_u64()])
+    c.pipeline(s.rain_pipe)
+    c.draw(4, s.drops)
 }
