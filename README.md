@@ -36,7 +36,7 @@ tools/blood check                     # type checks everything
 
 # 3. A native game
 tools/shot.sh starter build/starter.png        # builds it, runs it without a window, writes a picture
-build/starter                                  # the same game in a window: WASD drives the crate
+build/starter                                  # the same game in a window: WASD walks, Shift runs, drag to look round
 
 # 4. The same game in a browser
 tools/build-web.sh starter                     # writes build/web/starter
@@ -85,23 +85,28 @@ The skill is [skills/bones](skills/bones/SKILL.md). It works as plain reading fo
 
 ## The starter game
 
-[`games/starter/starter.blood`](games/starter/starter.blood) is one file of 70 lines: hills, a crate and a glass ball. It has three parts.
+![The starter: a traveller in a red cloak on a path through an autumn valley](site/img/starter.webp)
+
+[`games/starter/starter.blood`](games/starter/starter.blood) is one file of about 100 lines: someone in a cloak walks a path through a valley and wakes seven stone lanterns. It has three parts.
 
 ```blood
-pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
-    let a = app.App.open("Bones starter", 1280, 720)
-    let f = gfx.Frame.new()                                   // the renderer
-    let b = gfx.Batch.new(f)                                  // holds meshes, draws copies of them
-    let g = geo.Heights.from_fn(129, 1.0) { x, z => (x * 0.11).sin() * (z * 0.09).cos() * 2.5 }
-    let hills = b.add_mesh(g.mesh(), geo.Material { albedo: math.Vec3.new(0.16, 0.30, 0.09), rough: 0.9 })
+pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    let window = app.App.open("Bones starter", 1280, 720)
+    // Land, sky, trees and grass. `stage.Scene` lists what else you can change: seed, hills, trees, sun, weather.
+    let world = stage.Stage.new(stage.Scene { path: [p for p in PATH], hills: 5.0, sun_height: 23.0 })
+    let person = anim.HumanDesc { height: 1.72, hair_style: .Bun, … }
+    let hero = stage.Hero.new(mut world, person.make(), 0.3, 9.0, 0.15)
     …
+    let (lantern, lantern_lit) = (world.build(LANTERN, "lit=0"), world.build(LANTERN, "lit=1"))   // a model from text
 ```
 
-- **`init`** opens the window and makes the meshes. `needs { … }` names the services a function uses: here the graphics card and the platform.
-- **`frame`** reads the keys, moves the crate, tells the batch what stands where, and records the passes: shadows, opaque things, see-through things, then the finished picture.
+- **`init`** opens the window and makes the land, the hero, the sounds and the lanterns. `needs { … }` names the services a function uses: the graphics card, the platform, and threads.
+- **`frame`** moves the hero, wakes a lantern that the hero comes near, says what stands where, and draws. [`stage`](engine/stage/README.md) records the passes; read its `Stage.draw` when you want to do that yourself.
 - **`main`** loops over `frame`. Two small exports, `bones_start` and `bones_frame`, let a browser do the same.
 
-A game made with `tools/bones new` also separates rules from pictures: `tick` runs exactly 60 times a second and decides everything, `frame` only draws. The same input then always gives the same game, which is what
+The lantern and its light are text in [`recipes.blood`](games/starter/recipes.blood). Change a word and `tools/dev.sh starter` shows it.
+
+A game made with `tools/bones new` is this one, wired to the tools: they can drive it, look at it and check its goals. As a game grows, separate rules from pictures: a `tick` that runs exactly 60 times a second decides everything, `frame` only draws. The same input then always gives the same game, which is what
 replays, playtests and rollback need. [A complete small game](skills/bones/references/frame.md) with physics, sky, a model, effects, sound and a HUD is in the skill.
 
 ## Features
@@ -118,6 +123,7 @@ Each name links to a one-screen README with the API by example, measured costs a
 ### World building
 - **[terrain](engine/terrain/README.md)**: land from a sentence or a list of steps, with erosion, rivers and lakes; brushes; large worlds in tiles.
 - **[foliage](engine/foliage/README.md)**: trees, bushes, grass and flowers grown from recipes and planted by rule.
+- **[stage](engine/stage/README.md)**: a finished landscape with path, trees, grass, mountains and sky from a few settings, and a hero in a cloak to walk in it.
 - **[town](engine/town/README.md)**: villages that follow the land, houses with rooms and stairs, floating islands.
 - **[city](engine/city/README.md)**: roads, bridges, blocks and traffic, generated or read from an OpenStreetMap extract.
 - **[water](engine/water/README.md)**: sea, breakers, rivers, lakes, wakes. Physics can ask for the height of the waves.

@@ -88,23 +88,26 @@ export function create(name) {
   const from = join(ROOT, 'games/starter'), to = join(ROOT, 'games', name); cpSync(from, to, { recursive: true })
   const swap = (f, pairs) => { let s = readFileSync(f, 'utf8'); for (const [a, b] of pairs) { if (!s.includes(a)) throw new Refusal(`games/starter has changed: "${a}" is missing`, 'update create() in tools/agent/build.mjs'); s = s.replaceAll(a, b) } writeFileSync(f, s) }
   try {
-    swap(join(to, 'package.blood'), [['/// `starter`: the smallest lit game. Copy this folder to begin a new one.', `/// \`${name}\`: say here what the game is.`], ['"starter"', `"${name}"`], ['"starter.main"', `"${name}.main"`], ['deps: [', 'deps: [Dep { name: "agent" }, ']])
+    swap(join(to, 'package.blood'), [['/// `starter`: a small finished game to read first. Copy this folder to begin a new one.', `/// \`${name}\`: say here what the game is.`], ['"starter"', `"${name}"`], ['"starter.main"', `"${name}.main"`], ['deps: [', 'deps: [Dep { name: "agent" }, ']])
+    swap(join(to, 'recipes.blood'), [['namespace starter', `namespace ${name}`], ['What the starter makes from text', 'What the game makes from text']])
     const src = join(to, name + '.blood'); cpSync(join(to, 'starter.blood'), src); rmSync(join(to, 'starter.blood'))
-    swap(src, [['namespace starter', `namespace ${name}`], ['/// The smallest lit game: hills, a crate you drive with WASD, a glass ball. Copy it to begin a new one.', `/// ${name}: hills, a crate you drive with WASD, a glass ball. Change it into your game.`], ['"Bones starter"', `"${name}"`],
-      ['    app: app.App\n', '    app: app.App\n    agent: agent.Agent\n'], ['Game { app: a,', 'Game { agent: agent.Agent.open(), app: a,'],
+    swap(src, [['namespace starter', `namespace ${name}`], ['/// The starter: an evening walk along a path, waking stone lanterns. Copy it to begin a new game.', `/// ${name}: an evening walk along a path, waking stone lanterns. Change it into your game.`], ['"Bones starter"', `"${name}"`],
+      ['    app: app.App\n', '    app: app.App\n    agent: agent.Agent\n'], ['Game { app: window,', 'Game { agent: agent.Agent.open(), app: window,'],
       ['    if !g.app.begin() { return }\n', '    if !g.app.begin() { return }\n    if !g.agent.begin(mut g.app) { return }\n'],
-      ['    g.batch.clear()\n', `    // What tools and the playtester may see. Add a line for everything worth checking.
-    g.agent.player(g.pos, 0.0)
+      ['    let camera = g.hero.camera(g.world)\n', `    // What tools and the playtester may see. Add a line for everything worth checking.
+    g.agent.player(me, g.hero.walker.yaw)
     g.agent.control("left", app.KEY_A)
     g.agent.control("right", app.KEY_D)
     g.agent.control("forward", app.KEY_W)
     g.agent.control("back", app.KEY_S)
-    g.agent.marker("ball", math.Vec3.new(3.0, g.ground.height(3.0, 0.0), 0.0))
-    g.agent.goal("ball", (g.pos.x - 3.0).abs() + g.pos.z.abs() < 2.0)
+    for k in 0..LANTERNS.len() {
+        g.agent.marker("lantern \${k + 1}", g.world.ground(LANTERNS[k].0, LANTERNS[k].1))
+        g.agent.goal("lantern \${k + 1}", g.lit[k])
+    }
     if !g.agent.drawing() { return g.app.end() }
     g.agent.zone_start("draw")
-    g.batch.clear()\n`],
-      ['g.app.time, cam,', 'g.app.time, g.agent.view(cam),'], ['    let _ = c.submit()\n', '    g.agent.count(c)\n    let _ = c.submit()\n    g.agent.zone_end()\n']])
+    let camera = g.agent.view(g.hero.camera(g.world))\n`],
+      ['    let _ = c.submit()\n', '    g.agent.count(c)\n    let _ = c.submit()\n    g.agent.zone_end()\n']])
   } catch (e) { rmSync(to, { recursive: true, force: true }); throw e }
   return rel(to)
 }

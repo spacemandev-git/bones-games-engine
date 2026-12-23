@@ -1,0 +1,171 @@
+/// A person under the player's control, and the camera that follows. All steering lives in this one file.
+namespace stage
+
+pub struct Hero {
+    /// Where the feet are, which way it faces, how fast it goes.
+    pub walker: anim.Walker
+    /// True in the frame a foot comes down, for the sound of steps.
+    pub stepped: bool = false
+    /// True once the player has done something.
+    pub awake: bool = false
+    pub walk_speed: f32 = 1.9
+    pub run_speed: f32 = 5.0
+    /// Metres from the camera to the hero.
+    pub distance: f32 = 4.6
+    model: u32
+    rig: anim.Rig
+    pose: Vec<anim.Xf>
+    world: Vec<anim.Xf>
+    skin: Vec<math.Mat4>
+    view_yaw: f32
+    view_pitch: f32 = 0.03
+    /// Where the camera looks, following the hero softly.
+    focus: math.Vec3
+    time: f32 = 0.0
+    /// Seconds since the player last turned the view.
+    rested: f32 = 0.0
+    contacts: u8 = 3
+    /// The finger that walks and where it came down, and the finger that turns the view and where it was last. Id 0xffffffff: none.
+    walk_finger: app.Touch = NO_TOUCH
+    look_finger: app.Touch = NO_TOUCH
+    /// None or one.
+    cloaks: Vec<Cloak> = []
+}
+const NO_TOUCH: app.Touch = app.Touch { id: 0xffffffff, x: 0.0, y: 0.0 }
+/// Puts a character on the ground at x, z. `yaw` 0 faces -Z, positive turns left.
+pub fn Hero.new(mut s: Stage, who: anim.Character, x: f32, z: f32, yaw: f32) -> Hero needs { rhi.Host } {
+    let at = s.ground(x, z)
+    Hero {
+        model: s.batch.add(who.model), rig: who.rig.clone(), pose: who.rig.rest.clone(), world: who.rig.rest.clone(), skin: Vec.filled(who.rig.skin.len(), math.Mat4.IDENTITY)
+        walker: anim.Walker { at, yaw }, view_yaw: yaw, focus: at
+    }
+}
+/// Hangs a cloak of cloth round the hero's shoulders.
+pub fn Hero.wear_cloak(mut h: Hero, mut s: Stage, color: math.Vec3, trim: math.Vec3) needs { rhi.Host } {
+    let c = sew(h.rig, h.walker.place())
+    c.dye(mut s, h.rig, color, trim)
+    h.cloaks = [move c]
+}
+pub fn Hero.pos(h: Hero) -> math.Vec3 { h.walker.at }
+
+fn turn_to(from: f32, to: f32) -> f32 {
+    let d = to - from
+    d - (d / std.f32.TAU + 0.5).floor() * std.f32.TAU
+}
+/// Fingers: one that comes down on the left half walks, drawn away from where it came down; one on the right half
+/// turns the view. Returns right and forward -1..1, and how far the view turned, in pixels.
+fn Hero.fingers(mut h: Hero, a: app.App) -> (f32, f32, f32, f32) {
+    let (x, y, dx, dy) = (0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    let (walks, looks) = (false, false)
+    let reach = std.f32.min(a.w.to_f32(), a.h.to_f32()) * 0.14
+    for t in a.input.touches {
+        if t.id == h.walk_finger.id {
+            walks = true
+            x = ((t.x - h.walk_finger.x) / reach).clamp(-1.0, 1.0)
+            y = ((h.walk_finger.y - t.y) / reach).clamp(-1.0, 1.0)
+        } else if t.id == h.look_finger.id {
+            looks = true
+            dx = t.x - h.look_finger.x
+            dy = t.y - h.look_finger.y
+            h.look_finger = t
+        } else if t.x < a.w.to_f32() * 0.5 && h.walk_finger.id == NO_TOUCH.id {
+            walks = true
+            h.walk_finger = t
+        } else if h.look_finger.id == NO_TOUCH.id {
+            looks = true
+            h.look_finger = t
+        }
+    }
+    if !walks { h.walk_finger = NO_TOUCH }
+    if !looks { h.look_finger = NO_TOUCH }
+    (x, y, dx, dy)
+}
+/// Reads the player's wish: right and forward -1..1 and whether to run. Keys, a gamepad's left stick, or a finger.
+fn Hero.wish(mut h: Hero, a: app.App) -> (f32, f32, bool) needs { rhi.Plat } {
+    let i = a.input
+    let x = (i.axis(app.KEY_A, app.KEY_D) + i.axis(app.KEY_LEFT, app.KEY_RIGHT)).clamp(-1.0, 1.0)
+    let y = (i.axis(app.KEY_S, app.KEY_W) + i.axis(app.KEY_DOWN, app.KEY_UP)).clamp(-1.0, 1.0)
+    let run = i.held(app.KEY_LSHIFT)
+    let (turn, tilt) = (0.0f32, 0.0f32)
+    if i.button[1] || i.button[3] {
+        turn += i.mouse_dx * 0.0045
+        tilt += i.mouse_dy * 0.003
+    }
+    let (fx, fy, dx, dy) = h.fingers(a)
+    if std.f32.hypot(fx, fy) > 0.12 {
+        x = fx
+        y = fy
+        run = std.f32.hypot(fx, fy) > 0.95
+    }
+    turn += dx * 0.0055
+    tilt += dy * 0.004
+    let pad: Vec<f32> = Vec.filled(21, 0.0f32)
+    if rhi.Plat.gamepad(0, mut pad) > 0 {
+        let stick = std.f32.hypot(pad[0], pad[1])
+        if stick > 0.18 {
+            x = pad[0]
+            y = -pad[1]
+            run = stick > 0.92
+        }
+        if pad[2].abs() > 0.12 { turn += pad[2] * 2.6 * a.dt }
+        if pad[3].abs() > 0.12 { tilt += pad[3] * 1.6 * a.dt }
+    }
+    if turn != 0.0 || tilt != 0.0 {
+        h.rested = 0.0
+        h.awake = true
+    }
+    h.view_yaw -= turn
+    h.view_pitch = (h.view_pitch + tilt).clamp(-0.22, 1.0)
+    (x, y, run)
+}
+/// Moves the hero as the player wishes. Once a frame, after `Stage.begin`.
+pub fn Hero.play(mut h: Hero, mut s: Stage, a: app.App) needs { rhi.Plat, std.tasks.Tasks } {
+    let (x, y, run) = h.wish(a)
+    let wish = std.f32.min(std.f32.hypot(x, y), 1.0)
+    if wish > 0.0 { h.awake = true }
+    h.stepped = false
+    let dt: f32 = 1.0 / 60.0
+    let land = s.land
+    let edge = (land.n - 1).to_f32() * land.cell * 0.5 - 30.0
+    for _ in 0..s.steps {
+        h.time += dt
+        h.rested += dt
+        let (speed, turn) = (0.0f32, 0.0f32)
+        if wish > 0.0 {
+            let off = turn_to(h.walker.yaw, h.view_yaw + std.f32.atan2(-x, y))
+            turn = (off * 6.0).clamp(-5.0, 5.0)
+            speed = if run { h.run_speed } else { h.walk_speed * wish } * smooth(2.6, 0.9, off.abs())
+            // The view swings round behind the hero by itself.
+            if h.rested > 1.2 { h.view_yaw += turn_to(h.view_yaw, h.walker.yaw) * dt * 0.9 }
+        }
+        h.walker.tick(h.rig, anim.Move { forward: speed, turn }, dt, mut h.pose, mut h.world) { u, v => land.height(u, v) }
+        h.walker.at.x = h.walker.at.x.clamp(-edge, edge)
+        h.walker.at.z = h.walker.at.z.clamp(-edge, edge)
+        if h.walker.go.forward > 0.4 && (h.walker.contacts & ~h.contacts) != 0 { h.stepped = true }
+        h.contacts = h.walker.contacts
+        for c in mut h.cloaks { c.tick(h.walker.place(), h.world, s.scene.weather.wind) }
+        h.focus = h.focus.lerp(h.walker.at, 1.0 - (-dt * 9.0).exp())
+    }
+}
+/// Shows the hero in this frame.
+pub fn Hero.show(mut h: Hero, mut s: Stage) needs { rhi.Host, std.tasks.Tasks } {
+    let pose = h.pose.clone()
+    let world = h.world.clone()
+    anim.set_face(h.rig, anim.Face.of(.Proud).with(anim.BLINK_L, 0.0).with(anim.BLINK_R, 0.0).blinking(5, h.time), mut pose)
+    anim.to_world(h.rig, pose, mut world)
+    h.rig.palette(world, mut h.skin)
+    s.batch.push_skinned(h.model, h.walker.place().to_mat4(), h.skin)
+    for c in mut h.cloaks { c.show(mut s, h.walker.place(), h.world, h.walker.at) }
+    s.press(h.walker.at, 0.55)
+}
+/// The view over the hero's shoulder. Until the player does something it sways slowly.
+pub fn Hero.camera(h: Hero, s: Stage) -> gfx.Camera {
+    let sway = if h.awake { 0.0 } else { (h.time * 0.22).sin() * 0.07 }
+    let yaw = h.view_yaw + sway
+    let back = v3(yaw.sin() * h.view_pitch.cos(), h.view_pitch.sin(), yaw.cos() * h.view_pitch.cos())
+    let right = v3(yaw.cos(), 0.0, -yaw.sin())
+    let target = h.focus.add(v3(0.0, 1.6, 0.0)).add(right.scale(0.55))
+    let eye = target.add(back.scale(h.distance))
+    eye.y = std.f32.max(eye.y, s.land.height(eye.x, eye.z) + 0.45)
+    gfx.Camera { eye, target, fov: 0.82 }
+}

@@ -72,7 +72,7 @@ all('.copy').forEach(c => { const b = $('button', c), t = $('code', c).textConte
     try { if (await navigator.gpu.requestAdapter()) return '' } catch {}
     return 'This browser has WebGPU, but found no graphics card it can use.'
   }
-  const keys = { meadow: 'Walk: WASD or arrow keys. Shift runs. Drag to look round. A finger walks and looks.', starter: 'Drive the crate: WASD.' }
+  const keys = { meadow: 'Walk: WASD or arrow keys. Shift runs. Drag to look round. A finger walks and looks.', starter: 'Walk up to the stone lanterns: WASD or arrow keys, Shift runs, drag to look round. A finger or a gamepad works too.' }
   all('[data-live]').forEach(b => {
     const label = b.textContent; b.title = `Loads ${b.dataset.size}`
     b.addEventListener('click', async () => {
