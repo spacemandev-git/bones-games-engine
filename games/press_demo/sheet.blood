@@ -73,11 +73,13 @@ struct Source { name: str, pixels: Vec<u8>, kind: blocks.Kind, u: f32, v: f32, z
 
 /// The same textures plain and in every format that the card has, enlarged: colour, skin, bark, a sign, a slope, leaves, normals and roughness.
 /// `DIFF=8` shows eight times the difference to the plain one instead.
-pub fn sheet(mut a: app.App) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+struct Sheet { app: app.App, pipe: rhi.Pipeline, groups: Vec<rhi.Group>, heads: Vec<str>, names: Vec<str>, ink: ui.Canvas, paint: ui.Painter }
+/// `live` is for browsers: pictures cannot be read back there at once, so only those drawn here are shown, and the encoders hurry.
+fn sheet(move a: app.App, live: bool) -> Sheet needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let baker = mat.Baker.new()
     let p = press.Press.new([rhi.Format.BC7])
     let from: Vec<Source> = []
-    for (name, what, at) in [("bark", 0u32, 0.3f32), ("skin", 0, 0.4), ("wicker", 3, 0.3), ("brick", 1, 0.1), ("rust", 2, 0.2)] {
+    if !live { for (name, what, at) in [("bark", 0u32, 0.3f32), ("skin", 0, 0.4), ("wicker", 3, 0.3), ("brick", 1, 0.1), ("rust", 2, 0.2)] {
         let prog = mat.library(name, [], 1) catch { mat.Bad { why, .. } => {
             app.log(why)
             continue
@@ -92,7 +94,7 @@ pub fn sheet(mut a: app.App) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
         } } }
         from.push(Source { name: "$name, ${["colour", "normals", "occlusion, roughness, metal", "colour with holes"][what.to_u64()]}", pixels: px, kind: [blocks.Kind.Color, .Normal, .Data, .ColorAlpha][what.to_u64()], u: at, v: at, zoom: 0.25 })
         m.destroy()
-    }
+    } }
     from.push(Source { name: "sign", pixels: sign(SIDE), kind: .Color, u: 0.1, v: 0.42, zoom: 0.45 })
     from.push(Source { name: "slope", pixels: slope(SIDE), kind: .Color, u: 0.0, v: 0.0, zoom: 1.0 })
     let caps = rhi.caps()
@@ -116,7 +118,7 @@ pub fn sheet(mut a: app.App) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
             // Old desktop formats by kind; normals in BC7 keep all three numbers.
             let f: blocks.Format = if f is .Bc1 { match s.kind { .ColorAlpha => .Bc3, .Normal => .Bc5, _ => .Bc1 } } else if f is .Etc2Rgb { blocks.Family.Etc2.format(s.kind) } else { f }
             let kind = if f is .Bc7 && s.kind is .Normal { blocks.Kind.Data } else { s.kind }
-            let made = blocks.cook(s.pixels, SIDE.to_u64(), SIDE.to_u64(), f, kind, .Fine) catch { blocks.Bad { message } => {
+            let made = blocks.cook(s.pixels, SIDE.to_u64(), SIDE.to_u64(), f, kind, if live { .Quick } else { .Fine }) catch { blocks.Bad { message } => {
                 app.log(message)
                 continue
             } }
@@ -144,21 +146,23 @@ pub fn sheet(mut a: app.App) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
         let u = rhi.buffer_f32([ x.to_f32() * wide + 0.001, 0.04 + y.to_f32() * high + 0.002, wide - 0.002, high - 0.004, rows[y].u, rows[y].v, rows[y].zoom, tall, s.how, rows[y].cells[0].how, if x == 0 { 0.0 } else { diff }, 0.0], rhi.BUF_UNIFORM)
         groups.push(rhi.group(layout, [rhi.Bind.buffer(0, u), rhi.Bind.texture(1, s.tex), rhi.Bind.texture(2, rows[y].cells[0].tex)]))
     } }
-    let (ink, paint) = (ui.Canvas.new(), ui.Painter.new())
-    while a.begin() {
-        let c = rhi.Cmd.new()
-        c.render([rhi.Color { view: rhi.SCREEN_VIEW, clear: .Some((0.02f32, 0.02f32, 0.03f32, 1.0f32)) }], .None, 0)
-        c.pipeline(pipe)
-        for g in groups {
-            c.group(0, g)
-            c.draw(6, 1)
-        }
-        c.end()
-        ink.begin(a.w.to_f32(), a.h.to_f32())
-        for x in 0..heads.len() { ink.text(heads[x], x.to_f32() * wide * a.w.to_f32() + 6.0, 8.0, ui.TextStyle { size: a.h.to_f32() / 60.0 }, 0.0) }
-        for y in 0..rows.len() { ink.text(rows[y].name, 8.0, (0.045 + y.to_f32() * high) * a.h.to_f32(), ui.TextStyle { size: a.h.to_f32() / 70.0 }, 0.0) }
-        paint.draw(mut ink, mut c, .None)
-        let _ = c.submit()
-        a.end()
+    Sheet { app: move a, pipe, groups, heads, names: [y.name.clone() for y in rows], ink: ui.Canvas.new(), paint: ui.Painter.new() }
+}
+fn show(mut s: Sheet) needs { rhi.Host, rhi.Plat } {
+    if !s.app.begin() { return }
+    let c = rhi.Cmd.new()
+    c.render([rhi.Color { view: rhi.SCREEN_VIEW, clear: .Some((0.02f32, 0.02f32, 0.03f32, 1.0f32)) }], .None, 0)
+    c.pipeline(s.pipe)
+    for g in s.groups {
+        c.group(0, g)
+        c.draw(6, 1)
     }
+    c.end()
+    let (w, h) = (s.app.w.to_f32(), s.app.h.to_f32())
+    s.ink.begin(w, h)
+    for x in 0..s.heads.len() { s.ink.text(s.heads[x], x.to_f32() / s.heads.len().to_f32() * w + 6.0, 8.0, ui.TextStyle { size: h / 60.0 }, 0.0) }
+    for y in 0..s.names.len() { s.ink.text(s.names[y], 8.0, (0.045 + y.to_f32() * 0.96 / s.names.len().to_f32()) * h, ui.TextStyle { size: h / 70.0 }, 0.0) }
+    s.paint.draw(mut s.ink, mut c, .None)
+    let _ = c.submit()
+    s.app.end()
 }
