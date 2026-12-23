@@ -71,6 +71,25 @@ pub const LEAF: u32 = 9
 pub const EARTH: u32 = 10
 pub const GOLD: u32 = 11
 priv const KINDS: u32 = 12
+// Whole walls and roofs as one face: `View` lays a picture of the stones, boards or tiles over them.
+const RUBBLE: u32 = 12
+const ASHLAR: u32 = 13
+const BRICK: u32 = 14
+const PLANKS: u32 = 15
+const LOGS: u32 = 16
+const TILES: u32 = 17
+const SLATES: u32 = 18
+const BARRELS: u32 = 19
+const REEDS: u32 = 20
+const GLAZED: u32 = 21
+const COBBLES: u32 = 22
+const ALL_KINDS: u32 = 23
+
+/// What a `Pen` is drawing: the same strokes give a model with every stone and tile, a plain one for the middle
+/// distance, and a shell of few faces for far away. Set `Pen.on` to some of them to draw something in those only.
+pub const FULL: u32 = 1
+pub const PLAIN: u32 = 2
+pub const SHELL: u32 = 4
 
 /// The materials every model of this package shares, in the order of the constants above. Colour is in the vertices.
 pub fn materials() -> Vec<geo.Material> {
@@ -108,69 +127,101 @@ pub fn Axes.mat(a: Axes) -> math.Mat4 { math.Mat4.from_cols(a.x.extend(0.0), a.y
 pub struct Pen {
     pub meshes: Vec<geo.Mesh>
     pub at: Axes = Axes {}
+    /// The levels of detail to draw in: `FULL`, `PLAIN`, `SHELL` or a sum of them.
+    pub on: u32 = 7
+    plain: Vec<geo.Mesh>
+    shell: Vec<geo.Mesh>
 }
-pub fn Pen.new() -> Pen {
-    let m: Vec<geo.Mesh> = []
-    for k in 0..KINDS { m.push(geo.Mesh { material: k }) }
-    Pen { meshes: m }
+priv fn blanks(n: u32) -> Vec<geo.Mesh> { [geo.Mesh { material: k } for k in 0..n] }
+pub fn Pen.new() -> Pen { Pen { meshes: blanks(KINDS), plain: blanks(ALL_KINDS), shell: blanks(ALL_KINDS) } }
+priv fn filled(move v: Vec<geo.Mesh>) -> Vec<geo.Mesh> {
+    let out: Vec<geo.Mesh> = []
+    for m in move v { if m.idx.len() > 0 { out.push(m) } }
+    out
 }
 /// The finished model, without empty meshes.
-pub fn Pen.model(move p: Pen, name: str) -> geo.Model {
-    let out: Vec<geo.Mesh> = []
-    for m in move p.meshes { if m.idx.len() > 0 { out.push(m) } }
-    geo.Model { name: name.clone(), meshes: out, materials: materials() }
-}
+pub fn Pen.model(move p: Pen, name: str) -> geo.Model { geo.Model { name: name.clone(), meshes: filled(move p.meshes), materials: materials() } }
 pub fn Pen.triangles(p: Pen) -> u64 {
     let n: u64 = 0
     for m in p.meshes { n += m.triangle_count() }
     n
 }
-priv fn vert(mut m: geo.Mesh, p: math.Vec3, n: math.Vec3, c: math.Vec3) {
-    // Texture coordinates are metres on the plane the face looks along, so any tiling texture fits.
-    let (ax, ay, az) = (n.x.abs(), n.y.abs(), n.z.abs())
-    let (u, v) = if ay > ax && ay > az { (p.x, p.z) } else if ax > az { (p.z, p.y) } else { (p.x, p.y) }
+priv fn vert(mut m: geo.Mesh, p: math.Vec3, n: math.Vec3, uv: (f32, f32), c: math.Vec3) {
     m.pos.push(p.x)
     m.pos.push(p.y)
     m.pos.push(p.z)
     m.nrm.push(n.x)
     m.nrm.push(n.y)
     m.nrm.push(n.z)
-    m.uv.push(u)
-    m.uv.push(v)
+    m.uv.push(uv.0)
+    m.uv.push(uv.1)
     m.color.push(c.x)
     m.color.push(c.y)
     m.color.push(c.z)
     m.color.push(1.0)
 }
-priv fn ring(mut m: geo.Mesh, b: u32) {
+priv fn quad_into(mut m: geo.Mesh, q: [math.Vec3; 4], n: [math.Vec3; 4], uv: [(f32, f32); 4], c: [math.Vec3; 4]) {
+    let b = m.vertex_count().to_u32()
+    for i in 0..4u64 { vert(mut m, q[i], n[i], uv[i], c[i]) }
     for i in [b, b + 1, b + 2, b, b + 2, b + 3] { m.idx.push(i) }
+}
+/// Four finished corners, into every level being drawn.
+fn Pen.put(mut p: Pen, k: u32, q: [math.Vec3; 4], n: [math.Vec3; 4], uv: [(f32, f32); 4], c: [math.Vec3; 4]) {
+    let t = k.to_u64()
+    if p.on & FULL != 0 && k < KINDS { quad_into(mut p.meshes[t], q, n, uv, c) }
+    if p.on & PLAIN != 0 { quad_into(mut p.plain[t], q, n, uv, c) }
+    if p.on & SHELL != 0 { quad_into(mut p.shell[t], q, n, uv, c) }
+}
+/// Metres along the grain and across it, so any tiling texture fits. Timber and thatch run along their longer side.
+priv fn grain(k: u32, q: [math.Vec3; 4], n: math.Vec3) -> [(f32, f32); 4] {
+    let (a, b) = (q[1].sub(q[0]), q[3].sub(q[0]))
+    let side = if (k == TIMBER || k == THATCH) && b.length_sq() > a.length_sq() || a.length_sq() < 0.0000001 { b } else { a }
+    let u = side.normalize_or_zero()
+    let v = n.cross(u)
+    [(q[0].dot(u), q[0].dot(v)), (q[1].dot(u), q[1].dot(v)), (q[2].dot(u), q[2].dot(v)), (q[3].dot(u), q[3].dot(v))]
 }
 /// Four corners with a colour each and one normal.
 pub fn Pen.quad4(mut p: Pen, k: u32, q: [math.Vec3; 4], c: [math.Vec3; 4]) {
     let n = p.at.dir(q[1].sub(q[0]).cross(q[3].sub(q[0])).add(q[3].sub(q[2]).cross(q[1].sub(q[2])))).normalize_or_zero()
     if n.length_sq() < 0.5 { return }
     let a = p.at
-    let t = k.to_u64()
-    let b = p.meshes[t].vertex_count().to_u32()
-    for i in 0..4u64 { vert(mut p.meshes[t], a.point(q[i]), n, c[i]) }
-    ring(mut p.meshes[t], b)
+    let w = [a.point(q[0]), a.point(q[1]), a.point(q[2]), a.point(q[3])]
+    p.put(k, w, [n, n, n, n], grain(k, w, n), c)
 }
 pub fn Pen.quad(mut p: Pen, k: u32, a: math.Vec3, b: math.Vec3, c: math.Vec3, d: math.Vec3, col: math.Vec3) { p.quad4(k, [a, b, c, d], [col, col, col, col]) }
 /// Four corners with a normal each: a piece of a curved surface.
 pub fn Pen.soft(mut p: Pen, k: u32, q: [math.Vec3; 4], n: [math.Vec3; 4], c: [math.Vec3; 4]) {
     let a = p.at
-    let t = k.to_u64()
-    let b = p.meshes[t].vertex_count().to_u32()
-    for i in 0..4u64 { vert(mut p.meshes[t], a.point(q[i]), a.dir(n[i]).normalize_or_zero(), c[i]) }
-    ring(mut p.meshes[t], b)
+    let w = [a.point(q[0]), a.point(q[1]), a.point(q[2]), a.point(q[3])]
+    let m = [a.dir(n[0]).normalize_or_zero(), a.dir(n[1]).normalize_or_zero(), a.dir(n[2]).normalize_or_zero(), a.dir(n[3]).normalize_or_zero()]
+    let flat = w[1].sub(w[0]).cross(w[3].sub(w[0])).add(w[3].sub(w[2]).cross(w[1].sub(w[2]))).normalize_or_zero()
+    p.put(k, w, m, grain(k, w, flat), c)
+}
+/// Four corners that show the picture of kind `k`, `uv` counting its repeats.
+fn Pen.sheet(mut p: Pen, k: u32, q: [math.Vec3; 4], n: [math.Vec3; 4], uv: [(f32, f32); 4], c: [math.Vec3; 4]) {
+    let a = p.at
+    p.put(k, [a.point(q[0]), a.point(q[1]), a.point(q[2]), a.point(q[3])], [a.dir(n[0]).normalize_or_zero(), a.dir(n[1]).normalize_or_zero(), a.dir(n[2]).normalize_or_zero(), a.dir(n[3]).normalize_or_zero()], uv, c)
+}
+priv fn tri_into(mut m: geo.Mesh, q: [math.Vec3; 4], n: math.Vec3, uv: [(f32, f32); 4], c: math.Vec3) {
+    let b = m.vertex_count().to_u32()
+    for i in [0u64, 1, 3] { vert(mut m, q[i], n, uv[i], c) }
+    m.tri(b, b + 1, b + 2)
 }
 pub fn Pen.tri(mut p: Pen, k: u32, a: math.Vec3, b: math.Vec3, c: math.Vec3, col: math.Vec3) {
     let n = p.at.dir(b.sub(a).cross(c.sub(a))).normalize_or_zero()
     let w = p.at
+    let q = [w.point(a), w.point(b), w.point(c), w.point(c)]
+    let uv = grain(k, q, n)
     let t = k.to_u64()
-    let i = p.meshes[t].vertex_count().to_u32()
-    for q in [a, b, c] { vert(mut p.meshes[t], w.point(q), n, col) }
-    p.meshes[t].tri(i, i + 1, i + 2)
+    if p.on & FULL != 0 { tri_into(mut p.meshes[t], q, n, uv, col) }
+    if p.on & PLAIN != 0 { tri_into(mut p.plain[t], q, n, uv, col) }
+    if p.on & SHELL != 0 { tri_into(mut p.shell[t], q, n, uv, col) }
+}
+/// Leaves out some levels until `on` is set back to what this returns.
+fn Pen.only(mut p: Pen, levels: u32) -> u32 {
+    let old = p.on
+    p.on = old & levels
+    old
 }
 /// A box from corner to corner; colours vary a little per face so edges read in the shade.
 pub fn Pen.slab(mut p: Pen, k: u32, lo: math.Vec3, hi: math.Vec3, c: math.Vec3) {
@@ -179,14 +230,26 @@ pub fn Pen.slab(mut p: Pen, k: u32, lo: math.Vec3, hi: math.Vec3, c: math.Vec3) 
     p.cube(k, hi.sub(lo).scale(0.5), c)
     p.at = old
 }
-fn Pen.cube(mut p: Pen, k: u32, h: math.Vec3, c: math.Vec3) {
-    let lo = c.scale(0.86)
-    p.quad(k, v3(h.x, -h.y, h.z), v3(h.x, -h.y, -h.z), v3(h.x, h.y, -h.z), v3(h.x, h.y, h.z), c)
-    p.quad(k, v3(-h.x, -h.y, -h.z), v3(-h.x, -h.y, h.z), v3(-h.x, h.y, h.z), v3(-h.x, h.y, -h.z), c)
-    p.quad(k, v3(-h.x, h.y, h.z), v3(h.x, h.y, h.z), v3(h.x, h.y, -h.z), v3(-h.x, h.y, -h.z), c.scale(1.06))
-    p.quad(k, v3(-h.x, -h.y, -h.z), v3(h.x, -h.y, -h.z), v3(h.x, -h.y, h.z), v3(-h.x, -h.y, h.z), lo)
-    p.quad(k, v3(-h.x, -h.y, h.z), v3(h.x, -h.y, h.z), v3(h.x, h.y, h.z), v3(-h.x, h.y, h.z), c)
-    p.quad(k, v3(h.x, -h.y, -h.z), v3(-h.x, -h.y, -h.z), v3(-h.x, h.y, -h.z), v3(h.x, h.y, -h.z), c)
+// Faces of a box: right, left, top, bottom, front, back.
+const EVERY: u32 = 63
+const FRONT: u32 = 16
+fn Pen.cube(mut p: Pen, k: u32, h: math.Vec3, c: math.Vec3) { p.box(k, h, c, EVERY) }
+/// A box about the origin. Levels where it would be thinner than a pixel leave it out.
+fn Pen.box(mut p: Pen, k: u32, h: math.Vec3, c: math.Vec3, faces: u32) {
+    let long = h.x.max(h.y).max(h.z)
+    let mid = h.x + h.y + h.z - long - h.x.min(h.y).min(h.z)
+    let old = p.on
+    if long < 0.035 || mid < 0.0085 { p.on &= ~PLAIN }
+    if long < 0.2 || mid < 0.045 { p.on &= ~SHELL }
+    if p.on != 0 {
+        if faces & 1 != 0 { p.quad(k, v3(h.x, -h.y, h.z), v3(h.x, -h.y, -h.z), v3(h.x, h.y, -h.z), v3(h.x, h.y, h.z), c) }
+        if faces & 2 != 0 { p.quad(k, v3(-h.x, -h.y, -h.z), v3(-h.x, -h.y, h.z), v3(-h.x, h.y, h.z), v3(-h.x, h.y, -h.z), c) }
+        if faces & 4 != 0 { p.quad(k, v3(-h.x, h.y, h.z), v3(h.x, h.y, h.z), v3(h.x, h.y, -h.z), v3(-h.x, h.y, -h.z), c.scale(1.06)) }
+        if faces & 8 != 0 { p.quad(k, v3(-h.x, -h.y, -h.z), v3(h.x, -h.y, -h.z), v3(h.x, -h.y, h.z), v3(-h.x, -h.y, h.z), c.scale(0.86)) }
+        if faces & 16 != 0 { p.quad(k, v3(-h.x, -h.y, h.z), v3(h.x, -h.y, h.z), v3(h.x, h.y, h.z), v3(-h.x, h.y, h.z), c) }
+        if faces & 32 != 0 { p.quad(k, v3(h.x, -h.y, -h.z), v3(-h.x, -h.y, -h.z), v3(-h.x, h.y, -h.z), v3(h.x, h.y, -h.z), c) }
+    }
+    p.on = old
 }
 /// A box with its centre, size and turn about +Y.
 pub fn Pen.block(mut p: Pen, k: u32, centre: math.Vec3, size: math.Vec3, yaw: f32, c: math.Vec3) {
@@ -196,13 +259,15 @@ pub fn Pen.block(mut p: Pen, k: u32, centre: math.Vec3, size: math.Vec3, yaw: f3
     p.at = old
 }
 /// A squared timber from `a` to `b`, `w` wide and `h` deep, its depth along `up`.
-pub fn Pen.beam(mut p: Pen, k: u32, a: math.Vec3, b: math.Vec3, w: f32, h: f32, up: math.Vec3, c: math.Vec3) {
+pub fn Pen.beam(mut p: Pen, k: u32, a: math.Vec3, b: math.Vec3, w: f32, h: f32, up: math.Vec3, c: math.Vec3) { p.bar(k, a, b, (w, h), up, c, EVERY) }
+/// A beam with only some of its faces; its front looks along `up`.
+fn Pen.bar(mut p: Pen, k: u32, a: math.Vec3, b: math.Vec3, size: (f32, f32), up: math.Vec3, c: math.Vec3, faces: u32) {
     let y = b.sub(a).normalize_or_zero()
     let x = y.cross(up).normalize_or_zero()
     if x.length_sq() < 0.5 { return }
     let old = p.at
     p.at = old.then(Axes { o: a.add(b).scale(0.5), x, y, z: x.cross(y) })
-    p.cube(k, v3(w * 0.5, a.distance(b) * 0.5, h * 0.5), c)
+    p.box(k, v3(size.0 * 0.5, a.distance(b) * 0.5, size.1 * 0.5), c, faces)
     p.at = old
 }
 /// A round bar or cone from `a` to `b`; ends are closed.
@@ -216,7 +281,44 @@ pub fn Pen.tube(mut p: Pen, k: u32, a: math.Vec3, b: math.Vec3, r0: f32, r1: f32
     p.at = old
 }
 /// Turns a profile of (radius, height) about +Y. Repeat a point to make a crease there.
-pub fn Pen.lathe(mut p: Pen, k: u32, prof: [(f32, f32)], sides: u32, c: math.Vec3) {
+pub fn Pen.lathe(mut p: Pen, k: u32, line: [(f32, f32)], sides: u32, c: math.Vec3) {
+    // A profile drawn from the top down would be inside out.
+    let climb: f32 = 0.0
+    for i in 0..line.len() - 1 { climb += (line[i].0 + line[i + 1].0) * (line[i + 1].1 - line[i].1) }
+    let prof = if climb < 0.0 { [line[line.len() - 1 - i] for i in 0..line.len()] } else { [q for q in line] }
+    let (wide, lo, hi) = (0.0f32, prof[0].1, prof[0].1)
+    for q in prof {
+        wide = wide.max(q.0)
+        lo = lo.min(q.1)
+        hi = hi.max(q.1)
+    }
+    let long = (hi - lo).max(wide * 2.0)
+    let old = p.on
+    if old & FULL != 0 {
+        p.on = FULL
+        p.turn(k, prof, sides, c)
+    }
+    if old & PLAIN != 0 && wide > 0.011 && long > 0.07 {
+        p.on = PLAIN
+        p.turn(k, fewer(prof, 0.02), std.num.min(sides, std.num.max(if wide < 0.04 { 3 } else { 6 }, sides * 3 / 5)), c)
+    }
+    if old & SHELL != 0 && wide > 0.055 && long > 0.35 {
+        p.on = SHELL
+        p.turn(k, fewer(prof, 0.12), std.num.min(sides, if wide > 1.2 { 12 } else if wide > 0.3 { 7 } else { 4 }), c)
+    }
+    p.on = old
+}
+/// A profile without the points closer than `step` to the one before them. Creases stay.
+priv fn fewer(prof: [(f32, f32)], step: f32) -> Vec<(f32, f32)> {
+    let out: Vec<(f32, f32)> = [prof[0]]
+    for i in 1..prof.len() {
+        let (a, b) = (out[out.len() - 1], prof[i])
+        let d = (a.0 - b.0).abs() + (a.1 - b.1).abs()
+        if d < 0.00001 || d > step || i + 1 == prof.len() { out.push(b) }
+    }
+    out
+}
+fn Pen.turn(mut p: Pen, k: u32, prof: [(f32, f32)], sides: u32, c: math.Vec3) {
     let n = sides.to_f32()
     for i in 0..prof.len() - 1 {
         let (a, b) = (prof[i], prof[i + 1])
@@ -242,6 +344,15 @@ priv fn bend(a: (f32, f32), b: (f32, f32), flat: math.Vec3) -> math.Vec3 {
 priv fn sky(y: f32) -> f32 { 0.72 + 0.28 * (y * 0.5 + 0.5) }
 /// A lumpy ball: bushes, boulders, bread.
 pub fn Pen.blob(mut p: Pen, k: u32, centre: math.Vec3, r: math.Vec3, lump: f32, detail: u32, c: math.Vec3, seed: u32) {
+    let big = r.x.max(r.y).max(r.z)
+    let old = p.on
+    for q in [(FULL, detail, 0.0f32), (PLAIN, std.num.min(detail, std.num.max(4, detail * 2 / 3)), 0.03f32), (SHELL, std.num.min(detail, 4), 0.14f32)] {
+        p.on = old & q.0
+        if p.on != 0 && big > q.2 { p.lump(k, centre, r, lump, q.1, c, seed) }
+    }
+    p.on = old
+}
+fn Pen.lump(mut p: Pen, k: u32, centre: math.Vec3, r: math.Vec3, lump: f32, detail: u32, c: math.Vec3, seed: u32) {
     let rings = detail
     let segs = detail * 2
     let pts: Vec<math.Vec3> = []
@@ -263,17 +374,22 @@ pub fn Pen.blob(mut p: Pen, k: u32, centre: math.Vec3, r: math.Vec3, lump: f32, 
         }
     }
 }
-/// Appends another model's meshes at a place, tinted.
+/// Appends another model's meshes at a place, tinted, in every level being drawn.
 pub fn Pen.stamp(mut p: Pen, g: geo.Model, at: Axes, tint: math.Vec3) {
     let a = p.at.then(at)
-    for s in g.meshes {
+    if p.on & FULL != 0 { stamp_into(mut p.meshes, g.meshes, a, tint) }
+    if p.on & PLAIN != 0 { stamp_into(mut p.plain, g.meshes, a, tint) }
+    if p.on & SHELL != 0 { stamp_into(mut p.shell, g.meshes, a, tint) }
+}
+priv fn stamp_into(mut to: Vec<geo.Mesh>, from: [geo.Mesh], a: Axes, tint: math.Vec3) {
+    for s in from {
         let k = s.material.to_u64()
-        let b = p.meshes[k].vertex_count().to_u32()
+        let b = to[k].vertex_count().to_u32()
         for i in 0..s.vertex_count() {
             let c = v3(s.color[i * 4], s.color[i * 4 + 1], s.color[i * 4 + 2])
-            vert(mut p.meshes[k], a.point(s.at(i)), a.dir(s.normal_at(i)), c.mul(tint))
+            vert(mut to[k], a.point(s.at(i)), a.dir(s.normal_at(i)), (s.uv[i * 2], s.uv[i * 2 + 1]), c.mul(tint))
         }
-        for i in s.idx { p.meshes[k].idx.push(b + i) }
+        for i in s.idx { to[k].idx.push(b + i) }
     }
 }
 

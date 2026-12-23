@@ -220,13 +220,18 @@ pub fn Kit.build(move k: Kit) -> Town {
     let t = Town { name: k.name.clone(), buildings: 1 }
     let p = Pen.new()
     std.mem.swap(mut p, mut k.pen)
+    // What is only seen from inside. Rooms with an open front show theirs to the street.
+    let q = Pen.new()
+    q.on = FULL
+    let airy = [k.airy(i.to_u32()) for i in 0..k.cells.len()]
     for i in 0..k.cells.len() {
         let c = k.cells[i]
         t.rooms.push(Room { name: c.name.clone(), kind: c.kind.clone(), storey: c.storey, centre: v3((c.x0 + c.x1) * 0.5, c.y + c.h * 0.5, (c.z0 + c.z1) * 0.5), half: v3((c.x1 - c.x0) * 0.5, c.h * 0.5, (c.z1 - c.z0) * 0.5) })
-        k.floors(mut p, mut t, i)
+        if airy[i] { k.floors(mut p, mut t, i) } else { k.floors(mut q, mut t, i) }
+        k.soffit(mut p, i)
     }
-    for r in k.runs() { k.wall_run(mut p, mut t, r) }
-    for f in k.flights { k.flight(mut p, mut t, f) }
+    for r in k.runs() { k.wall_run(mut p, mut q, mut t, r, airy) }
+    for f in k.flights { if airy[f.from.to_u64()] { k.flight(mut p, mut t, f) } else { k.flight(mut q, mut t, f) } }
     let gable = k.coat(1)
     for i in 0..k.roofs.len() {
         let r = k.roofs[i]
@@ -245,22 +250,32 @@ pub fn Kit.build(move k: Kit) -> Town {
     for b in k.bits {
         let n = t.placed.len()
         if t.put(b.part, Axes.yaw(b.pos, b.yaw), b.tint) && b.room >= 0 {
+            t.placed[n].inside = !airy[b.room.to_u64()]
             let .Some(i) = Part.named(b.part) else { continue }
             t.slots.push(Slot { kind: b.part.clone(), pos: b.pos, yaw: b.yaw, size: i.size, room: b.room, placed: n.to_u32() })
         }
     }
-    let shell = Pen.model(move p, "")
-    shell.name = "shell ${fingerprint(shell)}"
-    let id = t.add_model(move shell)
+    let (shell, inside) = ("shell ${fingerprint(p.meshes)}", "inside ${fingerprint(q.meshes)}")
+    let id = t.add(move p, shell)
     t.placed.push(Placed { model: id, at: math.Mat4.IDENTITY })
+    id = t.add(move q, inside)
+    t.placed.push(Placed { model: id, at: math.Mat4.IDENTITY, inside: true })
     let extra = Town {}
     std.mem.swap(mut extra, mut k.extra)
+    t.buildings = 0
     t.join(move extra, math.Vec3.ZERO, 0.0)
+    t.buildings = 1
+    for p in mut t.placed { p.building = 0 }
     t
 }
-@overflow(wrap) priv fn fingerprint(m: geo.Model) -> u32 {
+/// True for a room one looks into from the street without a door or a window between.
+fn Kit.airy(k: Kit, room: u32) -> bool {
+    for h in k.holes { if h.room == room && h.fit is .Opening && k.next(room, h.side, h.at) < 0 { return true } }
+    false
+}
+@overflow(wrap) priv fn fingerprint(meshes: [geo.Mesh]) -> u32 {
     let h: u32 = 17
-    for g in m.meshes {
+    for g in meshes {
         for f in g.pos { h = (h ^ f.to_bits()) * 16777619 }
         for f in g.color { h = (h ^ f.to_bits()) * 16777619 }
     }
@@ -311,9 +326,6 @@ fn Kit.floors(k: Kit, mut p: Pen, mut t: Town, i: u64) {
     }
     for r in cut((c.x0, c.z0, c.x1, c.z1), below) {
         p.lay_floor(r, c.y, c.floor, k.seed + i.to_u32(), if k.style.floor is .Boards { k.board } else { rgb(OAK) }, k.stone)
-        // Edges of the slab show at stair wells and under overhangs.
-        let y0 = c.y - SLAB + 0.02
-        if c.storey > 0 { p.quad(TIMBER, v3(r.0, y0, r.1), v3(r.2, y0, r.1), v3(r.2, y0, r.3), v3(r.0, y0, r.3), k.wood) }
         t.solids.push(Solid { pos: v3((r.0 + r.2) * 0.5, c.y - SLAB * 0.5, (r.1 + r.3) * 0.5), half: v3((r.2 - r.0) * 0.5, SLAB * 0.5, (r.3 - r.1) * 0.5), ground: if c.floor is .Boards { geo.WOOD } else { geo.ROCK } })
         t.walks.push(Walk { corners: [v3(r.0, c.y, r.3), v3(r.2, c.y, r.3), v3(r.2, c.y, r.1), v3(r.0, c.y, r.1)], room: i.to_i32() })
     }
@@ -356,6 +368,17 @@ fn Kit.floors(k: Kit, mut p: Pen, mut t: Town, i: u64) {
         for r in cut(line, above) { if (r.2 - r.0).max(r.3 - r.1) > 0.3 { p.slab(TIMBER, v3(r.0, y - 0.15, r.1), v3(r.2, y, r.3), vary(k.wood.scale(1.2), 0.15, rnd(j, 3, k.seed), 0.5)) } }
     }
 }
+/// The underside of an upper floor, seen where it hangs over the street.
+fn Kit.soffit(k: Kit, mut p: Pen, i: u64) {
+    let c = k.cells[i]
+    if c.storey == 0 { return }
+    let wells: Vec<(f32, f32, f32, f32)> = []
+    for f in k.flights { if f.to.to_u64() == i { wells.push(k.well(f)) } }
+    let y = c.y - 0.005
+    // Out to the faces of the walls, which are open below.
+    let e = WALL * 0.5 - 0.005
+    for r in cut((c.x0 - e, c.z0 - e, c.x1 + e, c.z1 + e), wells) { p.quad(TIMBER, v3(r.0, y, r.1), v3(r.2, y, r.1), v3(r.2, y, r.3), v3(r.0, y, r.3), k.wood) }
+}
 /// Lays a floor finish over (x0, z0, x1, z1) with its top at `y`.
 pub fn Pen.lay_floor(mut p: Pen, r: (f32, f32, f32, f32), y: f32, floor: Floor, seed: u32, wood: math.Vec3, stone: math.Vec3) {
     let f = Face { o: v3(r.0, y - 0.012, r.3), u: math.Vec3.X, v: math.Vec3.NEG_Z, n: math.Vec3.Y }
@@ -377,8 +400,8 @@ pub fn Pen.lay_floor(mut p: Pen, r: (f32, f32, f32, f32), y: f32, floor: Floor, 
                 }
             }
         }
-        .Flags => p.stones(STONE, f, rect(0.0, 0.0, w, d), Coat { finish: .Rubble, color: stone.scale(0.8), joint: stone.scale(0.3), seed }, v3(0.62, 0.5, 0.012), 0.16)
-        .Tiles => p.stones(TILE, f, rect(0.0, 0.0, w, d), Coat { finish: .Ashlar, color: rgb(0xb8694a), joint: rgb(0x7a5a48), seed }, v3(0.3, 0.3, 0.012), 0.2)
+        .Flags => p.stones(STONE, f, rect(0.0, 0.0, w, d), Coat { finish: .Rubble, color: stone.scale(0.8), joint: stone.scale(0.3), seed }, Bond { len: 0.62, row: 0.5, out: 0.012, cols: 10, rows: 8 }, 0.16)
+        .Tiles => p.stones(TILE, f, rect(0.0, 0.0, w, d), Coat { finish: .Ashlar, color: rgb(0xb8694a), joint: rgb(0x7a5a48), seed }, Bond { len: 0.3, row: 0.3, out: 0.012, cols: 12, rows: 12 }, 0.2)
         .Marble => {
             let (n, m) = ((w / 0.9).round().max(1.0).to_u32(), (d / 0.9).round().max(1.0).to_u32())
             for i in 0..n {
@@ -392,7 +415,8 @@ pub fn Pen.lay_floor(mut p: Pen, r: (f32, f32, f32, f32), y: f32, floor: Floor, 
     }
 }
 
-fn Kit.wall_run(mut k: Kit, mut p: Pen, mut t: Town, r: Run) {
+/// Draws a stretch of wall: what the street sees into `p`, and rooms into `q` unless they are airy.
+fn Kit.wall_run(mut k: Kit, mut p: Pen, mut q: Pen, mut t: Town, r: Run, airy: [bool]) {
     let c = k.cells[r.a].clone()
     let len = r.t1 - r.t0
     let out = r.b < 0
@@ -421,7 +445,7 @@ fn Kit.wall_run(mut k: Kit, mut p: Pen, mut t: Town, r: Run) {
     let own = if r.side.along_x() { (c.x0, c.x1) } else { (c.z0, c.z1) }
     let (i0, i1) = (if (r.t0 - own.0).abs() < 0.02 { trim } else { 0.0f32 }, if (r.t1 - own.1).abs() < 0.02 { trim } else { 0.0f32 })
     let (l0, l1) = if r.u(r.t0) < 0.01 { (i1, i0) } else { (i0, i1) }
-    for q in panels(rect(l0, 0.0, len - l1, c.h), mirrored(gaps, len)) { p.paint(mine, q, a_plain) }
+    for e in panels(rect(l0, 0.0, len - l1, c.h), mirrored(gaps, len)) { if airy[r.a] { p.paint(mine, e, a_plain) } else { q.paint(mine, e, a_plain) } }
     let high = k.top(r.a) - c.y
     if out {
         let coat = k.coat(c.storey)
@@ -466,7 +490,7 @@ fn Kit.wall_run(mut k: Kit, mut p: Pen, mut t: Town, r: Run) {
         let ob = if r.side.along_x() { (o.x0, o.x1) } else { (o.z0, o.z1) }
         let (e0, e1) = (if (r.t0 - ob.0).abs() < 0.02 { trim } else { 0.0f32 }, if (r.t1 - ob.1).abs() < 0.02 { trim } else { 0.0f32 })
         let (m0, m1) = if r.u(r.t0) < 0.01 { (e0, e1) } else { (e1, e0) }
-        for q in panels(rect(m0, 0.0, len - m1, o.h), gaps) { p.paint(theirs, q, across) }
+        for e in panels(rect(m0, 0.0, len - m1, o.h), gaps) { if airy[r.b.to_u64()] { p.paint(theirs, e, across) } else { q.paint(theirs, e, across) } }
         // Where one side is taller, its wall shows outside above the lower roof.
         let (ta, tb) = (k.top(r.a) - c.y, k.top(r.b.to_u64()) - c.y)
         if ta > tb + 0.05 { p.paint(shift(f, 0.0, WALL * 0.5), rect(0.0, tb - 0.3, len, ta), k.coat(1)) }
@@ -478,10 +502,11 @@ fn Kit.wall_run(mut k: Kit, mut p: Pen, mut t: Town, r: Run) {
         let (hu, hv) = ((q.r0 - q.l0) * 0.5 + (if out { 0.05f32 } else { 0.0f32 }), (q.v1 - q.v0) * 0.5)
         t.solids.push(Solid { pos: mid, half: if r.side.along_x() { v3(hu, hv, thick * 0.5) } else { v3(thick * 0.5, hv, hu) }, ground: if k.style.ground is .Rubble { geo.ROCK } else { geo.WOOD } })
     }
-    for i in 0..gaps.len() { k.fit(mut p, mut t, r, shift(f, 0.0, thick * 0.5), gaps[i], fits[i], thick) }
+    let open = out || airy[r.a] || airy[r.b.to_u64()]
+    for i in 0..gaps.len() { if open { k.fit(mut p, mut t, r, shift(f, 0.0, thick * 0.5), gaps[i], fits[i], thick, true) } else { k.fit(mut q, mut t, r, shift(f, 0.0, thick * 0.5), gaps[i], fits[i], thick, false) } }
 }
 /// Fills an opening: reveals, trim, and the window or door that hangs in it.
-fn Kit.fit(mut k: Kit, mut p: Pen, mut t: Town, r: Run, f: Face, g: Gap, h: Hole, thick: f32) {
+fn Kit.fit(mut k: Kit, mut p: Pen, mut t: Town, r: Run, f: Face, g: Gap, h: Hole, thick: f32, seen: bool) {
     let out = r.b < 0
     let storey = k.cells[r.a].storey
     let coat = if out { k.coat(storey) } else { Coat { finish: .Plaster, color: k.inside, joint: k.inside } }
@@ -499,14 +524,14 @@ fn Kit.fit(mut k: Kit, mut p: Pen, mut t: Town, r: Run, f: Face, g: Gap, h: Hole
         let sill = if k.style.trim is .Stone || coat.finish is .Rubble { STONE } else { TIMBER }
         let name = "window ${(w * 100.0).round().to_u32()} ${(high * 100.0).round().to_u32()} ${k.style.name} ${arch_name(h.arch)} $sill"
         let tone = if k.style.trim is .Band || k.style.name == "alpine" || k.style.name == "stone" { rgb(0xe9e2d2) } else if k.style.name == "sky" { rgb(0xc8a860) } else { k.wood }
-        let id = t.find(name) ?? t.add_model(window_model(name, w, high, h.arch, bars, tone, sill, thick))
-        t.placed.push(Placed { model: id, at: here.mat() })
+        let id = t.find(name) ?? t.add(window_pen(w, high, h.arch, bars, tone, sill, thick), name)
+        t.placed.push(Placed { model: id, at: here.mat(), inside: !seen })
         t.solids.push(Solid { pos: here.point(v3(0.0, high * 0.5, -thick * 0.5)), half: if r.side.along_x() { v3(w * 0.5, high * 0.5, 0.05) } else { v3(0.05, high * 0.5, w * 0.5) }, ground: geo.WOOD })
         if !out { return }
         let room = (g.u0 - 0.1).min((r.t1 - r.t0) - g.u1 - 0.1)
         if h.arch is .Square && k.dice.chance(k.style.shutters) && room > w * 0.5 {
             let s = "shutters ${(w * 100.0).round().to_u32()} ${(high * 100.0).round().to_u32()}"
-            let id = t.find(s) ?? t.add_model(shutters_model(s, w, high))
+            let id = t.find(s) ?? t.add(shutters_pen(w, high), s)
             t.placed.push(Placed { model: id, at: here.mat(), tint: k.paint })
         }
         if k.dice.chance(k.style.boxes) { let _ = t.put("flower box", here.then(Axes { o: v3(0.0, -0.16, 0.17) }), math.Vec3.ONE) }
@@ -528,7 +553,7 @@ fn Kit.fit(mut k: Kit, mut p: Pen, mut t: Town, r: Run, f: Face, g: Gap, h: Hole
     let lw = w / leaves.to_f32()
     let lh = top - g.v0
     let name = "leaf ${(lw * 100.0).round().to_u32()} ${(lh * 100.0).round().to_u32()} ${if k.style.bars is .Paper { "paper" } else { "plank" }}"
-    let id = t.find(name) ?? t.add_model(leaf_model(name, lw, lh, k.style.bars))
+    let id = t.find(name) ?? t.add(leaf_pen(lw, lh, k.style.bars), name)
     let tint = if out { k.paint } else { k.wood.scale(1.6) }
     for i in 0..leaves {
         let at = if i == 0 { g.u0 } else { g.u1 }
@@ -548,11 +573,13 @@ fn Pen.slab_on(mut p: Pen, f: Face, a: (f32, f32), b: (f32, f32), d: f32, c: mat
     p.at = old
 }
 fn Pen.lathe_end(mut p: Pen, o: math.Vec3, n: math.Vec3, r: f32, c: math.Vec3) {
+    let old = p.only(FULL | PLAIN)
     let u = math.Vec3.Y.cross(n)
     for i in 0..9u32 {
         let (a, b) = (i.to_f32() / 9.0 * std.f32.TAU, (i + 1).to_f32() / 9.0 * std.f32.TAU)
         p.tri(TIMBER, o, o.add(u.scale(r * a.cos())).add(v3(0.0, r * a.sin(), 0.0)), o.add(u.scale(r * b.cos())).add(v3(0.0, r * b.sin(), 0.0)), c)
     }
+    p.on = old
 }
 /// What edges an opening on the outside.
 fn Kit.trim(k: Kit, mut p: Pen, f: Face, g: Gap, window: bool) {
@@ -565,6 +592,9 @@ fn Kit.trim(k: Kit, mut p: Pen, f: Face, g: Gap, window: bool) {
             if g.arch is .Square { p.batten(f, (g.u0 - 0.2, top + 0.09), (g.u1 + 0.2, top + 0.09), 0.19, 0.075, k.wood) }
         }
         .Stone => {
+            let old = p.only(SHELL)
+            for u in [g.u0 - 0.21, g.u1] { p.quad(STONE, f.at(u, low, 0.04), f.at(u + 0.21, low, 0.04), f.at(u + 0.21, top, 0.04), f.at(u, top, 0.04), k.stone.scale(1.1)) }
+            p.on = old & (FULL | PLAIN)
             let n = ((top - low) / 0.3).round().max(1.0).to_u32()
             for i in 0..n {
                 let (a, b) = (low + (top - low) * i.to_f32() / n.to_f32() + 0.006, low + (top - low) * (i + 1).to_f32() / n.to_f32() - 0.006)
@@ -573,6 +603,7 @@ fn Kit.trim(k: Kit, mut p: Pen, f: Face, g: Gap, window: bool) {
                 p.stone(STONE, f, [(g.u0 - w, a), (g.u0, a), (g.u0, b), (g.u0 - w, b)], 0.055, 0.012, c)
                 p.stone(STONE, f, [(g.u1, a), (g.u1 + w, a), (g.u1 + w, b), (g.u1, b)], 0.055, 0.012, c)
             }
+            p.on = old
             if g.arch is .Square { p.stone(STONE, f, [(g.u0 - 0.24, top), (g.u1 + 0.24, top), (g.u1 + 0.24, top + 0.24), (g.u0 - 0.24, top + 0.24)], 0.06, 0.014, k.stone.scale(1.1)) }
         }
         .Band => {
@@ -712,6 +743,10 @@ pub fn Pen.rail(mut p: Pen, mut t: Town, a: math.Vec3, b: math.Vec3, high: f32, 
     p.beam(TIMBER, a.add(up), b.add(up), 0.08, 0.06, math.Vec3.Y, c)
     p.beam(TIMBER, a.add(v3(0.0, 0.1, 0.0)), b.add(v3(0.0, 0.1, 0.0)), 0.05, 0.05, math.Vec3.Y, c)
     for e in [a, b] { p.beam(TIMBER, e, e.add(v3(0.0, high + 0.1, 0.0)), 0.09, 0.09, v3(d.z, 0.0, -d.x), c) }
+    // From afar the bars run together.
+    let old = p.only(SHELL)
+    for e in [(a, b), (b, a)] { p.quad(TIMBER, e.0, e.1, e.1.add(up), e.0.add(up), c) }
+    p.on = old
     let n = (l / 0.16).round().max(1.0).to_u32()
     for i in 1..n {
         let q = a.lerp(b, i.to_f32() / n.to_f32())
