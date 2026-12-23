@@ -8,6 +8,8 @@
 #           2015) or ARMv8.2, so a Raspberry Pi 4 is too old.
 #   Web:    web/ and Title-web.zip with a loading bar; put it on any static host.
 #   size.txt says what every part weighs.
+# tools/pack.sh GAME "Title" windows: only Title-windows-x64.zip, on any system that can build for Windows (docs/WINDOWS.md).
+#           Its icon is games/GAME/icon.png, or the picture named by ICON; without either it has none.
 # Games that load through engine/asset get their games/GAME/assets as one game.pack, following assets/pack.rules;
 # others get the loose files. The icon is games/GAME/icon.png, or else a picture of the game.
 set -eu
@@ -36,6 +38,12 @@ if [ -d "$src/assets" ]; then
 fi
 list() { (cd "$out/assets" && find . -type f ! -name '.*' | sed 's|^\./||' | sort); }
 
+if [ "${3:-}" = windows ]; then
+  sdl=engine/rhi/third_party/sdl3/windows/lib/SDL3.dll; [ -f "$sdl" ] || { echo "a release for Windows needs $sdl: run tools/fetch-native.sh windows" >&2; exit 1; }
+  tools/blood build "$g.main" --target x86_64-pc-windows-msvc -o "$out/$g.exe" >&2
+  node tools/pack-windows.mjs "$out/$g.exe" "$sdl" "$out/assets" "$out" "$title" "${ICON:-$src/icon.png}"
+  rm -rf "$out/assets" "$out/assets.txt" "$out/$g.exe"; echo "$out"; exit
+fi
 if [ "$(uname -s)" = Linux ]; then
   # Linked against the old C library in third_party/sysroot, or the game would ask players for one as new as this machine's. The packed
   # relocations Blood likes need glibc 2.36, so they are off.
