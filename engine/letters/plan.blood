@@ -1,0 +1,244 @@
+namespace letters
+
+/// A script by its four letters in ISO 15924, as Unicode's Script property names them: `letters.script("Arab")`.
+@derive(Copy, Eq) pub struct Script { pub tag: u32 }
+pub fn script(name: str) -> Script { Script { tag: tag(name) } }
+
+/// What a caller may ask for beyond `shape`.
+pub struct Options {
+    pub script: Script
+    pub rtl: bool = false
+    /// BCP 47, "sr-Latn" or just "sr"; "" for none.
+    pub lang: str = ""
+    /// Top to bottom, with upright forms. `advance` then goes down.
+    pub column: bool = false
+    /// OpenType features to turn on (`"ss01"`) or off (`"-liga"`), separated by spaces.
+    pub features: str = ""
+}
+
+@derive(Copy, Eq) enum Way { Plain, Arabic, Hebrew, Thai, Hangul, Indic, Khmer, Myanmar, Use }
+
+/// Everything about a face, a script and a language that does not depend on the text.
+struct Plan {
+    script: u32
+    way: Way = Way.Plain
+    column: bool = false
+    /// The font's script tag that was chosen, for the scripts with an older and a newer one.
+    chosen: u32 = 0
+    subs: Vec<Look> = []
+    places: Vec<Look> = []
+    /// 16 words for each lookup: which glyphs it can start with, by their last ten bits.
+    sub_bits: Vec<u64> = []
+    place_bits: Vec<u64> = []
+    stages: u32 = 1
+    /// Features the font has here, for the machines that ask.
+    found: Vec<u32> = []
+    marks: bool = false
+    kerns: bool = false
+    fallback: bool = false
+}
+struct Want { tag: u32, mask: u32 = 1, zwnj: bool = true, zwj: bool = true, syllable: bool = false, stage: u32 = 0 }
+
+fn has(list: [u32], x: u32) -> bool {
+    for v in list { if v == x { return true } }
+    false
+}
+/// Scripts written from right to left.
+fn leftward(s: u32) -> bool {
+    has([0x41726162, 0x48656272, 0x53797263, 0x54686161, 0x4e6b6f6f, 0x41646c6d, 0x526f6867, 0x4d616e64, 0x53616d72, 0x4d616e69, 0x50686c70, 0x536f6764, 0x536f676f, 0x43687273, 0x4f756772, 0x59657a69, 0x47617261,
+        0x4d656e64, 0x43707274, 0x50686e78, 0x4b686172, 0x4c796469, 0x41767374, 0x41726d69, 0x50686c69, 0x50727469, 0x53617262, 0x4f726b68, 0x4d657263, 0x4d65726f, 0x4e626174, 0x4e617262, 0x50616c6d, 0x48617472, 0x456c796d, 0x53696474], s)
+}
+const ARAB: u32 = 0x41726162
+const SYRC: u32 = 0x53797263
+const MONG: u32 = 0x4d6f6e67
+fn way_of(s: u32) -> Way {
+    if s == ARAB || s == SYRC { return .Arabic }
+    if s == 0x48656272 { return .Hebrew }
+    if s == 0x54686169 || s == 0x4c616f6f { return .Thai }
+    if s == 0x48616e67 { return .Hangul }
+    if indic_of(s) is .Some(_) { return .Indic }
+    if s == 0x4b686d72 { return .Khmer }
+    if s == 0x4d796d72 { return .Myanmar }
+    if has(USE_SCRIPTS, s) { return .Use }
+    .Plain
+}
+/// The scripts that Microsoft names for its Universal Shaping Engine.
+const USE_SCRIPTS: [u32; 88] = [0x53696e68, 0x41646c6d, 0x41686f6d, 0x42616c69, 0x4261746b, 0x42657266, 0x42686b73, 0x42726168, 0x42756769, 0x42756864, 0x43616b6d, 0x4368616d, 0x43687273, 0x43706d6e, 0x4469616b, 0x446f6772, 0x4475706c, 0x45677970, 0x456c796d,
+    0x47617261, 0x4772616e, 0x476f6e67, 0x47756b68, 0x526f6867, 0x48616e6f, 0x4a617661, 0x4a757263, 0x4b746869, 0x4b617769, 0x4b616c69, 0x4b686172, 0x4b697473, 0x4b686f6a, 0x53696e64, 0x4b726169, 0x4c657063, 0x4c696d62, 0x4d61686a, 0x4d616b61, 0x4d616e64, 0x4d616e69,
+    0x4d617263, 0x476f6e6d, 0x4d656466, 0x4d746569, 0x506c7264, 0x4d6f6469, 0x4d6f6e67, 0x4d756c74, 0x4e61676d, 0x4e616e64, 0x4e657761, 0x4e6b6f6f, 0x486d6e70, 0x536f676f, 0x4f756772, 0x4f6e616f, 0x486d6e67, 0x50686167, 0x50686c70, 0x526a6e67, 0x53617572, 0x53687264,
+    0x53696464, 0x53696474, 0x536f6764, 0x536f796f, 0x53756e75, 0x53756e64, 0x53796c6f, 0x54676c67, 0x54616762, 0x54616c65, 0x4c616e61, 0x54617674, 0x5461796f, 0x54616b72, 0x546e7361, 0x54696274, 0x54666e67, 0x54697268, 0x546f6472, 0x546f746f, 0x54757467, 0x56697468, 0x5763686f, 0x59657a69, 0x5a616e62]
+/// The tags a font may file a script under, the best first.
+fn font_scripts(s: u32) -> Vec<u32> {
+    let own = s | 0x20202020
+    let two: u32 = if s == 0x44657661 { tag("dev2") } else if s == 0x42656e67 { tag("bng2") } else if s == 0x47757275 { tag("gur2") } else if s == 0x47756a72 { tag("gjr2") } else if s == 0x4f727961 { tag("ory2") }
+        else if s == 0x54616d6c { tag("tml2") } else if s == 0x54656c75 { tag("tel2") } else if s == 0x4b6e6461 { tag("knd2") } else if s == 0x4d6c796d { tag("mlm2") } else if s == 0x4d796d72 { tag("mym2") } else { 0 }
+    if two != 0 { return [two, own] }
+    if s == 0x48697261 || s == 0x4b616e61 || s == 0x4a70616e { return [tag("kana"), tag("hani")] }
+    if s == 0x4c616f6f { return [tag("lao ")] }
+    if s == 0x4e6b6f6f { return [tag("nko ")] }
+    if s == 0x59696969 { return [tag("yi  ")] }
+    if s == 0x56616969 { return [tag("vai ")] }
+    if s == 0x48616e73 || s == 0x48616e74 { return [tag("hani")] }
+    if s == 0x4b6f7265 { return [tag("hang"), tag("hani")] }
+    [own]
+}
+/// Languages whose OpenType tag is not their ISO 639-3 code in capitals: BCP 47, then the tag.
+const LANGUAGES: str = "af AFK ar ARA az AZE ba BSH be BEL bg BGR bn BEN bo TIB br BRE bs BOS ca CAT ckb KUR cs CSY cy WEL da DAN de DEU dv DIV el ELL en ENG eo NTO es ESP et ETI eu EUQ fa FAR fi FIN fr FRA fy FRI ga IRI gd GAE gl GAL gu GUJ ha HAU he IWR hi HIN hr HRV hu HUN hy HYE id IND ig IBO is ISL it ITA ja JAN ka KAT kk KAZ km KHM kn KAN ko KOR ks KSH ku KUR ky KIR lb LTZ lo LAO lt LTH lv LVI mg MLG mi MRI mk MKD ml MAL mn MNG mr MAR ms MLY mt MTS my BRM nb NOR ne NEP nl NLD nn NYN no NOR nv NAV or ORI pa PAN pl PLK ps PAS pt PTG ro ROM ru RUS sa SAN sd SND se NSM si SNH sk SKY sl SLV sq SQI sr SRB sv SVE sw SWK syr SYR ta TAM te TEL tg TAJ th THA ti TGY tk TKM tr TRK tt TAT ug UYG uk UKR ur URD uz UZB vi VIT yi JII yo YBA zu ZUL mo MOL crh CRT am AMH as ASM"
+fn font_languages(lang: str, s: u32) -> Vec<u32> {
+    let low: Vec<u8> = []
+    for i in 0..std.num.min(lang.len(), 32) {
+        let b = lang.byte(i)
+        low.push(if b >= 'A' && b <= 'Z' { b + 32 } else if b == '_' { '-' } else { b })
+    }
+    let t = std.text.from_utf8_lossy(low)
+    let parts = t.split("-")
+    if parts.len() == 0 || parts[0].len() < 2 { return [] }
+    let head = parts[0].clone()
+    if head == "zh" || head == "yue" || head == "cmn" {
+        if parts.contains("hk") || head == "yue" { return [tag("ZHH "), tag("ZHT ")] }
+        if parts.contains("mo") { return [tag("ZHTM"), tag("ZHH "), tag("ZHT ")] }
+        return if parts.contains("tw") || parts.contains("hant") || s == 0x48616e74 { [tag("ZHT ")] } else { [tag("ZHS ")] }
+    }
+    let words = LANGUAGES.split(" ")
+    let i = 0u64
+    while i + 1 < words.len() {
+        if words[i] == head { return if head == "ro" && parts.contains("md") || head == "mo" { [tag("MOL "), tag("ROM ")] } else { [tag(words[i + 1])] } }
+        i += 2
+    }
+    if head.len() == 3 { [tag(head) & 0xdfdfdfff] } else { [] }
+}
+/// The feature lists. Masks above bit 0 are per glyph; the machines set them.
+const M_RTLM: u32 = 1 << 30
+const M_FRAC: u32 = 1 << 29
+const M_NUMR: u32 = 1 << 28
+const M_DNOM: u32 = 1 << 27
+fn Plan.wants(mut p: Plan, rtl: bool) -> Vec<Want> {
+    let w: Vec<Want> = []
+    if rtl {
+        w.push(Want { tag: tag("rtla") })
+        w.push(Want { tag: tag("rtlm"), mask: M_RTLM })
+    } else { for t in ["ltra", "ltrm"] { w.push(Want { tag: tag(t) }) } }
+    w.push(Want { tag: tag("frac"), mask: M_FRAC })
+    w.push(Want { tag: tag("numr"), mask: M_NUMR })
+    w.push(Want { tag: tag("dnom"), mask: M_DNOM })
+    let liga = true
+    match p.way {
+        .Arabic => arabic_wants(mut w, mut p)
+        .Indic => {
+            indic_wants(mut w, mut p)
+            liga = false
+        }
+        .Khmer => {
+            khmer_wants(mut w, mut p)
+            liga = false
+        }
+        .Myanmar => myanmar_wants(mut w, mut p)
+        .Use => use_wants(mut w, mut p)
+        .Hangul => hangul_wants(mut w)
+        _ => {}
+    }
+    // What every script gets, unless its own list has placed it already.
+    let last = p.stages - 1
+    let all = if p.column { "abvm blwm ccmp locl mark mkmk rlig vert" } else if liga { "abvm blwm ccmp locl mark mkmk rlig calt clig curs dist kern rclt liga" } else { "abvm blwm ccmp locl mark mkmk rlig calt clig curs dist kern rclt" }
+    let own = w.len()
+    for t in all.split(" ") {
+        let x = tag(t)
+        let known = false
+        for i in 0..own { known = known || w[i].tag == x }
+        if !known { w.push(Want { tag: x, zwj: x != tag("mark") && x != tag("mkmk"), stage: last }) }
+    }
+    w
+}
+fn Plan.new(f: Face, o: Options, rtl: bool) -> Plan {
+    let p = Plan { script: o.script.tag, way: way_of(o.script.tag), column: o.column }
+    let scripts = font_scripts(p.script)
+    let langs = font_languages(o.lang, p.script)
+    let (s, chosen) = find_script(f.gsub, scripts)
+    let (ps, place_chosen) = find_script(f.gpos, scripts)
+    p.chosen = chosen
+    if p.way == Way.Use && p.script != 0x54696274 && has([DFLT, LATN, 0x64666c74], chosen) && !leftward(p.script) && p.script != MONG { p.way = .Plain }
+    if p.way == Way.Myanmar && chosen == tag("mymr") { p.way = .Plain }
+    let wants = p.wants(rtl)
+    if o.features.len() > 0 {
+        for t in o.features.split(" ") {
+            let off = t.starts_with("-")
+            let x = tag(if off { t[1..].clone() } else { t.clone() })
+            wants.retain { v => v.tag != x || !off }
+            if !off && t.len() > 0 { wants.push(Want { tag: x, stage: p.stages - 1 }) }
+        }
+    }
+    let left: i64 = 400000
+    p.subs = gather(f.gsub, f, find_language(f.gsub, s, langs), wants, false, mut p.found)
+    p.sub_bits = digest(f.gsub, p.subs, mut left)
+    p.places = gather(f.gpos, f, find_language(f.gpos, ps, langs), wants, true, mut p.found)
+    p.place_bits = digest(f.gpos, p.places, mut left)
+    p.marks = p.has_place("mark", ps, f, langs) || p.has_place("abvm", ps, f, langs) || p.has_place("blwm", ps, f, langs)
+    p.kerns = p.has_place("kern", ps, f, langs)
+    p.fallback = !p.marks && (p.way == Way.Plain || p.way == Way.Arabic || p.way == Way.Hebrew)
+    p
+}
+fn Plan.has_place(p: Plan, t: str, script: u64, f: Face, langs: [u32]) -> bool { find_feature(f.gpos, find_language(f.gpos, script, langs), tag(t)).is_some() }
+/// The lookups behind the wanted features, by stage and then in the font's order, each once in a stage.
+fn gather(d: [u8], f: Face, lang: u64, wants: [Want], gpos: bool, mut found: Vec<u32>) -> Vec<Look> {
+    let all: Vec<Look> = []
+    if lang == 0 || d.len() < 10 { return all }
+    let must = at16(d, lang + 2)
+    let t = at16(d, 6)
+    if must != 0xffff && must < at16(d, t) { add_lookups(d, f, t + at16(d, t + 6 + must * 6), Want { tag: 0 }, gpos, mut all) }
+    for w in wants {
+        if find_feature(d, lang, w.tag) is .Some(q) {
+            if !gpos && !found.contains(w.tag) { found.push(w.tag) }
+            add_lookups(d, f, q, w, gpos, mut all)
+        }
+    }
+    all.sort_by { (a: Look, b: Look) -> Ordering => if a.stage != b.stage && !gpos { a.stage.cmp(b.stage) } else { a.index.cmp(b.index) } }
+    let out: Vec<Look> = []
+    for l in all {
+        let n = out.len()
+        if n > 0 && out[n - 1].index == l.index && (gpos || out[n - 1].stage == l.stage) {
+            out[n - 1].mask = out[n - 1].mask | l.mask
+            out[n - 1].zwnj = out[n - 1].zwnj && l.zwnj
+            out[n - 1].zwj = out[n - 1].zwj && l.zwj
+            out[n - 1].syllable = out[n - 1].syllable && l.syllable
+        } else { out.push(l) }
+    }
+    out
+}
+fn add_lookups(d: [u8], f: Face, q: u64, w: Want, gpos: bool, mut all: Vec<Look>) {
+    for k in 0..std.num.min(at16(d, q + 2), 2048) {
+        if all.len() > 8192 { return }
+        let index = b16(d, q + 4 + k * 2)
+        let at = lookup_at(d, index)
+        if at == 0 { continue }
+        let l = Look { index, mask: w.mask, zwnj: w.zwnj, zwj: w.zwj, syllable: w.syllable, gpos, stage: w.stage }
+        l.read(d, f, at)
+        all.push(l)
+    }
+}
+/// For each lookup, which glyphs it can start with. When `left` runs out the rest say yes to all.
+fn digest(d: [u8], looks: [Look], mut left: i64) -> Vec<u64> {
+    let v: Vec<u64> = Vec.filled(looks.len() * 16, 0u64)
+    for i in 0..looks.len() {
+        let at = lookup_at(d, looks[i].index)
+        for s in 0..at16(d, at + 4) {
+            left -= 1
+            if left < 0 { break }
+            let (kind, t) = subtable(d, at, s, if looks[i].gpos { 9 } else { 7 })
+            let context = if looks[i].gpos { kind - (if kind > 6 { 2 } else { 0 }) } else { kind }
+            let third = b16(d, t) == 3 && (if looks[i].gpos { kind == 7 || kind == 8 } else { kind == 5 || kind == 6 })
+            let c = if !third { t + at16(d, t + 2) } else if context == 5 { t + at16(d, t + 6) } else { t + at16(d, t + 4 + at16(d, t + 2) * 2 + 2) }
+            let form = b16(d, c)
+            for k in 0..at16(d, c + 2) {
+                let (a, b) = if form == 1 { (b16(d, c + 4 + k * 2), b16(d, c + 4 + k * 2)) } else { (b16(d, c + 4 + k * 6), b16(d, c + 6 + k * 6)) }
+                left -= 1
+                if left < 0 { break }
+                if b >= a + 1023 { for w in 0..16u64 { v[i * 16 + w] = ~0u64 } } else if b >= a {
+                    left -= ((b - a) / 8).to_i64()
+                    for g in a..=b { v[i * 16 + (g >> 6 & 15).to_u64()] |= 1u64 << (g & 63).to_u64() }
+                }
+            }
+        }
+        if left < 0 { for w in 0..16u64 { v[i * 16 + w] = ~0u64 } }
+    }
+    v
+}

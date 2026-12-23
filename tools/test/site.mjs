@@ -85,6 +85,8 @@ const cases = [
   ['no adapter', 'chromium', pocket, 'starter', '', noAdapter, 'film'], ['no device', 'chromium', pocket, 'starter', '', noDevice, 'film'], ['device lost', 'chromium', pocket, 'starter', '', lost, 'film'], ['trapped', 'chromium', pocket, 'starter', '', trap, 'film'],
   ['blank picture', 'chromium', pocket, 'starter', '', blank, 'film'], ['start hangs', 'chromium', pocket, 'starter', '', still, 'offer'], ['five frames a second', 'chromium', pocket, 'starter', '', slow, 'offer']]
 const page = readFileSync(join(root, 'index.html'), 'utf8'); for (const id of new Set([...page.matchAll(/data-live="(\w+)"/g)].map(m => m[1]))) if (id !== 'meadow' && id !== 'starter') cases.push([`${id} on a phone`, 'chromium', pocket, id, '', null, 'live'])
+// Demos without a 3D scene play without WebGPU too, and take the one copy of what that needs.
+for (const [, id] of page.matchAll(/data-live="(\w+)"[^>]*? data-flat/g)) cases.push([`${id} without WebGPU`, 'chromium', desk, id, '', strip, 'live'], [`${id} without WebGPU on a phone`, 'chromium', pocket, id, '', strip, 'live'], [`${id} without an adapter`, 'chromium', desk, id, '', noAdapter, 'live'])
 async function demo([name, engine, how, id, query, broken, want], b) {
   const c = await b.newContext(how), p = await c.newPage(); let note = ''; p.on('pageerror', e => { if (!/out of bounds/.test(e.message)) note += ' ' + e.message }); if (broken) await p.addInitScript(broken)
   try {

@@ -16,6 +16,7 @@ wgpu-native 29.0.1.1 never names `CopyDst` in what a surface can do, though it w
 ## Browsers without WebGPU
 `host.js` then fetches `webgl.js`, a device shaped like WebGPU's over WebGL2, and `wgsl.wasm`, which turns the shaders into its language
 ([wgsl](../wgsl/README.md)). Experimental. Nobody else loads them: 27 KB and 0.48 MB, together 195 KB with gzip. `?gpu=webgl2` in the address takes this way anywhere.
+**Never make shaders from text that came from a player, a graft or a room.**
 
 | | |
 | --- | --- |
@@ -28,6 +29,7 @@ wgpu-native 29.0.1.1 never names `CopyDst` in what a surface can do, though it w
   ends the game with a sentence for the player, "This game needs WebGPU, …", and names shader, line and reason on the console. It never shows a black picture instead.
 - Pipelines are translated when first drawn with, a few milliseconds each. Four samples a pixel become one. Compressed textures, one layer of an array as a
   texture, storage buffers bound from their middle and GPU times are missing.
+- A browser that has `navigator.gpu` but no adapter is asked ten times, 2.3 seconds in all; the two files are fetched after the second refusal.
 - `node tools/test/webgl.mjs GAME` compares one frame of a build both ways; `tools/test-web-host.mjs "without WebGPU"` tests the way itself.
 
 ## Compressed textures

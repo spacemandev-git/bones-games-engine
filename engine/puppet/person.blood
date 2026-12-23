@@ -1,0 +1,513 @@
+/// Two legs, two arms: the plan `person`, and what people wear and carry.
+namespace puppet
+
+/// Where the middle joint of two bones lies between `a` and `b`; `side` 1 puts it to the front.
+fn joint(a: (f32, f32), b: (f32, f32), l1: f32, l2: f32, side: f32) -> (f32, f32) {
+    let (x, y) = (b.0 - a.0, b.1 - a.1)
+    let d = std.f32.max(std.f32.hypot(x, y), 1.0e-4)
+    let u = ((l1 * l1 + d * d - l2 * l2) / (2.0 * d)).clamp(-l1, l1)
+    let h = (l1 * l1 - u * u).max(0.0).sqrt() * side
+    // The side of the front, for a leg that hangs down.
+    (a.0 + x / d * u + y / d * h, a.1 + y / d * u - x / d * h)
+}
+fn Maker.span(mut m: Maker, name: str, parent: u64, a: (f32, f32), b: (f32, f32)) -> u64 {
+    m.bone(name, parent.to_i32(), a.0, a.1, (b.1 - a.1).atan2(b.0 - a.0) / 0.017453293, std.f32.hypot(b.0 - a.0, b.1 - a.1))
+}
+/// A leg with its goal, reach and foot. Ankle and toe at rest are given.
+fn Work.leg(mut w: Work, side: str, parent: u64, hip: (f32, f32), ankle: (f32, f32), toe: f32, heel: f32, share: f32, slack: f32, knee: f32, beats: (f32, f32, f32), front: bool) {
+    let d = std.f32.hypot(ankle.0 - hip.0, ankle.1 - hip.1) * slack
+    let (l1, l2) = (d * share, d * (1.0 - share))
+    let k = joint(hip, ankle, l1, l2, knee)
+    let up = w.m.span("leg_$side", parent, hip, k)
+    let low = w.m.span("shin_$side", up, k, ankle)
+    let goal = w.m.bone("step_$side", 0, ankle.0, ankle.1, 0.0, 0.0)
+    w.m.p.reaches.push(Reach { name: "leg_$side", first: up, second: low.to_i32(), to: goal, bend: knee })
+    if ankle.1 < -0.5 {
+        let foot = w.m.span("foot_$side", low, ankle, (ankle.0 + toe, 0.0))
+        // The foot holds the angle that its step says, whatever the leg does.
+        let a = w.m.rest[foot].angle()
+        w.m.p.follows.push(Follow { name: "foot_$side", bones: [foot], to: goal, offset: Local { angle: a }, turn: 1.0, place: 0.0 })
+    }
+    w.g.legs.push(Leg { up, goal, hip, ankle, long: l1 + l2, ball: toe, heel, beats, front })
+}
+fn Work.person(mut w: Work, l: Line) fails { Bad } {
+    l.only(["tall", "head", "legs", "wide", "arms", "skin"])?
+    let t = l.num("tall", 120.0, 4.0, 2000.0)?
+    let legs = l.num("legs", 1.0, 0.5, 1.5)?
+    w.build = .Person
+    w.t = t
+    w.head = l.num("head", 1.0, 0.5, 2.0)?
+    w.wide = l.num("wide", 1.0, 0.5, 2.0)?
+    let arms = l.num("arms", 1.0, 0.6, 1.5)?
+    if w.colours.len() == 0 || !has_colour(w.colours, "skin") { w.colours.insert(0, ("skin", ui.rgb(0xe9b18a))) ?? () }
+    let skin = w.colour(l, "skin", "skin")?
+    let k = w.wide
+    // Everything above the hips moves up with longer legs.
+    let up = (legs - 1.0) * 0.41 * t
+    let root = w.m.bone("root", -1, 0.0, 0.0, 0.0, 0.0)
+    let hips = w.m.bone("hips", root.to_i32(), 0.0, -0.46 * t - up, -90.0, 0.09 * t)
+    let chest = w.m.bone("chest", hips.to_i32(), 0.0, -0.55 * t - up, -90.0, 0.16 * t)
+    let neck = w.m.bone("neck", chest.to_i32(), 0.004 * t, -0.705 * t - up, -82.0, 0.05 * t)
+    let head = w.m.bone("head", neck.to_i32(), 0.010 * t, -0.750 * t - up, -90.0, 0.20 * t * w.head)
+    for s in [("f", 0.044f32), ("n", -0.020)] {
+        w.leg(s.0, hips, (s.1 * t, -0.455 * t - up), (s.1 * t, -0.045 * t), 0.050 * t, -0.026 * t, 0.5, 1.012, 1.0, (if s.0 == "n" { 0.0 } else { 0.5 }, if s.0 == "n" { 0.0 } else { 0.5 }, if s.0 == "n" { 0.0 } else { 0.5 }), false)
+        let a = (s.1 * t * 0.9 - 0.004 * t, -0.682 * t - up)
+        let e = (a.0 - 0.022 * t * arms, a.1 + 0.142 * t * arms)
+        let h = (e.0 + 0.024 * t * arms, e.1 + 0.124 * t * arms)
+        let u = w.m.span("arm_${s.0}", chest, a, e)
+        let f = w.m.span("fore_${s.0}", u, e, h)
+        let g = w.m.span("hand_${s.0}", f, h, (h.0 + 0.010 * t, h.1 + 0.050 * t))
+        w.g.arms.push(Arm { up: u, low: f, hand: g, beat: if s.0 == "n" { 0.0 } else { 0.5 } })
+        w.m.p.points.push(Point { name: if s.0 == "n" { "hand" } else { "hand_far" }, bone: g, x: 0.024 * t })
+    }
+    // The near leg first, as the walk counts.
+    w.g.legs.reverse()
+    w.g.arms.reverse()
+    w.g.build = .Person
+    w.g.hips = hips
+    w.g.chest = chest
+    w.g.neck = .Some(neck)
+    w.g.head = .Some(head)
+    w.g.size = 0.455 * t + up
+    let hem = w.m.bone("hem", hips.to_i32(), -0.004 * t, -0.45 * t - up, 91.0, 0.13 * t)
+    let front = w.m.bone("hem_f", hips.to_i32(), 0.004 * t, -0.45 * t - up, 89.0, 0.13 * t)
+    for z in [(hem, false), (front, true)] {
+        w.m.p.swings.push(Swing { name: if z.1 { "hem_f" } else { "hem" }, bones: [z.0], stiff: 0.30, keep: 0.72, weight: 0.004, drag: 0.7, most: 0.5 })
+        w.m.p.drapes.push(Drape { bone: z.0, legs: [w.b_of("leg_n"), w.b_of("leg_f")], front: z.1 })
+    }
+    // From back to front.
+    for s in [("back", chest), ("arm_f", 0u64), ("shield", 0), ("leg_f", 0), ("cloak", chest), ("hair_back", head), ("seat", hips), ("leg_n", 0), ("hips", hips), ("torso", chest), ("neck", neck), ("scarf", chest), ("head", head), ("eyes", head), ("hair", head), ("hat", head), ("item", 0), ("arm_n", 0)] {
+        let bone = match s.0 { "arm_f" => w.b_of("arm_f"), "shield" => w.b_of("fore_f"), "leg_f" => w.b_of("leg_f"), "leg_n" => w.b_of("leg_n"), "item" => w.b_of("hand_n"), "arm_n" => w.b_of("arm_n"), _ => s.1 }
+        let _ = w.m.slot(s.0, bone)
+    }
+    let ln = w.chain("leg_n", "shin_n", "foot_n")
+    let an = w.chain("arm_n", "fore_n", "hand_n")
+    w.flesh_on("leg_n", "", ln, w.legging(skin, .Skin, 1.0, 0.0, 1.0))
+    w.flesh_on("arm_n", "", an, w.sleeve(skin, .Skin, 1.0, 1.0))
+    w.lap("arm_n", [oval(w.hand().0, w.hand().1, 0.027 * t, 0.030 * t, 10.0, skin, .Skin).melting(0.02 * t)])
+    w.flesh_on("torso", "", [hips, chest], [w.trunk(skin, .Skin, 1.0, -0.040)])
+    w.flesh_on("seat", "", [hips], [oval(0.0, -0.440 * t - up, 0.068 * t * k, 0.056 * t, 0.0, skin, .Skin)])
+    w.flesh_on("neck", "", [neck], [sweep([(0.0, -0.690 * t - up, 0.030 * t), (0.010 * t, -0.765 * t - up, 0.028 * t)], skin.darker(0.10), .Skin)])
+    w.face_of(l, skin)
+    w.m.p.hits.push(Hit { name: "head", bone: head, at: [(0.10 * t * w.head, 0.0)], r: 0.10 * t * w.head })
+    w.m.p.hits.push(Hit { name: "body", bone: chest, at: [(-0.08 * t, 0.0), (0.12 * t, 0.0)], r: 0.085 * t * k })
+    for n in ["leg_n", "shin_n", "leg_f", "shin_f"] { let q = w.b_of(n); w.m.p.hits.push(Hit { name: "leg", bone: q, at: [(0.0, 0.0), (w.m.p.bones[q].len, 0.0)], r: 0.035 * t }) }
+}
+fn has_colour(l: [(str, ui.Color)], n: str) -> bool { for c in l { if c.0 == n { return true } }; false }
+fn Work.b_of(w: Work, n: str) -> u64 { w.m.p.bone(n) ?? 0 }
+fn Work.chain(w: Work, a: str, b: str, c: str) -> Vec<u64> { [w.b_of(a), w.b_of(b), w.b_of(c)] }
+/// More shapes for the flesh of a slot.
+fn Work.lap(mut w: Work, slot: str, shapes: Vec<Shape>) {
+    let s = w.m.p.slot(slot) ?? 0
+    for i in 0..w.flesh.len() { if w.flesh[i].slot == s && w.flesh[i].show.is_empty() { for k in shapes { w.flesh[i].shapes.push(k.clone()) } } }
+}
+/// How far the body stands higher than in the plan, for long legs.
+fn Work.up(w: Work) -> f32 { w.g.size - 0.455 * w.t }
+fn Work.hand(w: Work) -> (f32, f32) { let b = w.b_of("hand_n"); let m = w.m.rest[b]; m.at(w.m.p.bones[b].len * 0.45, 0.0) }
+/// A leg from `from` to `to` of its way, as thick as `k`, with a foot when it reaches the ground.
+fn Work.legging(w: Work, c: ui.Color, stuff: Stuff, k: f32, from: f32, to: f32) -> Vec<Shape> {
+    let t = w.t
+    let (h, n, a) = (w.m.start_of(w.b_of("leg_n")), w.m.start_of(w.b_of("shin_n")), w.m.start_of(w.b_of("foot_n")))
+    let way: [(f32, f32, f32); 7] = [(h.0 - 0.004 * t, h.1 - 0.010 * t, 0.058), (mix(h.0, n.0, 0.45), mix(h.1, n.1, 0.45), 0.053), (n.0, n.1, 0.038), (mix(n.0, a.0, 0.30) - 0.010 * t, mix(n.1, a.1, 0.30), 0.037), (mix(n.0, a.0, 0.62) - 0.006 * t, mix(n.1, a.1, 0.62), 0.030), (a.0 - 0.002 * t, a.1 - 0.012 * t, 0.024), (a.0 - 0.002 * t, a.1 + 0.004 * t, 0.024)]
+    let pts: Vec<(f32, f32, f32)> = []
+    for i in 0..7u64 { let s = i.to_f32() / 6.0; if s >= from - 0.01 && s <= to + 0.01 { pts.push((way[i].0, way[i].1, way[i].2 * t * k)) } }
+    let out = [sweep(pts, c, stuff)]
+    if to >= 1.0 { out.push(sweep([(a.0 - 0.012 * t, -0.024 * t * k, 0.024 * t * k), (a.0 + 0.030 * t, -0.022 * t * k, 0.022 * t * k), (a.0 + 0.062 * t, -0.016 * t * k, 0.016 * t * k)], c, stuff).melting(0.016 * t)) }
+    out
+}
+/// An arm down to `to` of its way.
+fn Work.sleeve(w: Work, c: ui.Color, stuff: Stuff, k: f32, to: f32) -> Vec<Shape> {
+    let t = w.t
+    let (a, e, h) = (w.m.start_of(w.b_of("arm_n")), w.m.start_of(w.b_of("fore_n")), w.m.start_of(w.b_of("hand_n")))
+    let way: [(f32, f32, f32); 6] = [(a.0, a.1 + 0.006 * t, 0.040), (mix(a.0, e.0, 0.45), mix(a.1, e.1, 0.45), 0.034), (e.0, e.1, 0.027), (mix(e.0, h.0, 0.35), mix(e.1, h.1, 0.35), 0.029), (mix(e.0, h.0, 0.8), mix(e.1, h.1, 0.8), 0.022), (h.0, h.1, 0.020)]
+    let pts: Vec<(f32, f32, f32)> = []
+    for i in 0..6u64 { if i.to_f32() / 5.0 <= to + 0.01 { pts.push((way[i].0, way[i].1, way[i].2 * t * k)) } }
+    [sweep(pts, c, stuff)]
+}
+/// The trunk, wider by `k`, its hem `drop` below the hips.
+fn Work.trunk(w: Work, c: ui.Color, stuff: Stuff, k: f32, drop: f32) -> Shape {
+    let (t, up, b) = (w.t, w.up(), w.wide * k)
+    let l: [(f32, f32); 12] = [(-0.040, -0.722), (0.020, -0.728), (0.062, -0.700), (0.082, -0.640), (0.078, -0.570), (0.060, -0.505), (0.068, -0.440), (0.030, -0.412), (-0.040, -0.412), (-0.066, -0.448), (-0.058, -0.520), (-0.078, -0.630)]
+    let q = [(p.0 * b * t, p.1 * t - up + (if p.1 > -0.45 { drop * t } else { 0.0 })) for p in l]
+    q.push((-0.066 * b * t, -0.695 * t - up))
+    blob(q, c, stuff).rounded(0.075 * t * b)
+}
+/// The head as a place: middle and size.
+fn Work.skull(w: Work) -> (f32, f32, f32) { let h = w.m.start_of(w.b_of("head")); (h.0 + 0.004 * w.t, h.1 - 0.098 * w.t * w.head, w.t * w.head) }
+fn Work.face_of(mut w: Work, l: Line, skin: ui.Color) {
+    let (x, y, s) = w.skull()
+    let head = w.b_of("head")
+    let blush = skin.mix(ui.rgb(0xe0604a), 0.42)
+    w.flesh_on("head", "", [head], [
+        oval(x - 0.006 * s, y - 0.012 * s, 0.096 * s, 0.098 * s, 0.0, skin, .Skin)
+        sweep([(x + 0.020 * s, y + 0.030 * s, 0.070 * s), (x + 0.040 * s, y + 0.056 * s, 0.045 * s)], skin, .Skin).melting(0.05 * s)
+        // Nose, cheek, ear and mouth.
+        oval(x + 0.098 * s, y + 0.022 * s, 0.014 * s, 0.012 * s, 0.0, skin.mix(blush, 0.3), .Skin).melting(0.02 * s)
+        oval(x + 0.034 * s, y + 0.036 * s, 0.026 * s, 0.017 * s, 0.0, blush.alpha(0.55), .Skin).marked().soft(0.014 * s)
+        oval(x - 0.030 * s, y + 0.020 * s, 0.018 * s, 0.024 * s, -12.0, skin.darker(0.06), .Skin)
+        oval(x - 0.027 * s, y + 0.021 * s, 0.009 * s, 0.014 * s, -12.0, blush.darker(0.25), .Skin).marked().soft(0.004 * s)
+        sweep([(x + 0.052 * s, y + 0.057 * s, 0.0032 * s), (x + 0.066 * s, y + 0.062 * s, 0.0040 * s), (x + 0.082 * s, y + 0.056 * s, 0.0030 * s)], ui.rgb(0x7a3030), .Flat).marked()
+    ])
+    w.eyes_of("#2b2230", "#3a2618")
+    let e = w.m.p.slot("eyes") ?? 0
+    w.g.eyes = .Some((e, 1))
+}
+/// Both eyes and brows, open and shut.
+fn Work.eyes_of(mut w: Work, iris: str, brow: str) {
+    let (x, y, s) = w.skull()
+    let head = w.b_of("head")
+    let (i, b) = (ui.Color.parse(iris) ?? ui.BLACK, ui.Color.parse(brow) ?? ui.BLACK)
+    let (open, shut): (Vec<Shape>, Vec<Shape>) = ([], [])
+    for e in [(0.034f32, 1.0f32), (0.080, 0.78)] {
+        let (ex, k) = (x + e.0 * s, e.1)
+        open.push(oval(ex, y + 0.004 * s, 0.0165 * s * k, 0.024 * s, 0.0, ui.rgb(0xfff8f0), .Flat))
+        open.push(oval(ex + 0.004 * s, y + 0.007 * s, 0.0115 * s * k, 0.0185 * s, 0.0, i, .Flat))
+        open.push(oval(ex + 0.0075 * s, y - 0.001 * s, 0.0045 * s, 0.0058 * s, 0.0, ui.WHITE, .Flat))
+        shut.push(sweep([(ex - 0.014 * s * k, y + 0.010 * s, 0.0030 * s), (ex, y + 0.017 * s, 0.0040 * s), (ex + 0.015 * s * k, y + 0.009 * s, 0.0030 * s)], ui.rgb(0x3a2430), .Flat))
+        let lid = sweep([(ex - 0.018 * s * k, y - 0.030 * s, 0.0040 * s), (ex, y - 0.037 * s, 0.0058 * s), (ex + 0.018 * s * k, y - 0.033 * s, 0.0036 * s)], b, .Flat)
+        open.push(lid.clone())
+        shut.push(lid)
+    }
+    let slot = w.m.p.slot("eyes") ?? 0
+    drop_slot(mut w.flesh, slot)
+    w.flesh_on("eyes", "on", [head], open)
+    w.flesh_on("eyes", "shut", [head], shut)
+}
+fn Work.swinging(mut w: Work, name: str, parent: u64, at: [(f32, f32)], stiff: f32, keep: f32, weight: f32, most: f32) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if w.m.p.bone("${name}_1") is .Some(_) { for i in 1..at.len() { out.push(w.b_of("${name}_$i")) }; return out }
+    let up = parent
+    for i in 1..at.len() { up = w.m.span("${name}_$i", up, at[i - 1], at[i]); out.push(up) }
+    w.m.p.swings.push(Swing { name: name.clone(), bones: out.clone(), stiff, keep, weight, most })
+    out
+}
+fn slot_of(w: Work, n: str) -> u64 { w.m.p.slot(n) ?? 0 }
+
+/// Clothes, hair and things in the hand.
+fn Work.dress_person(mut w: Work, l: Line) fails { Bad } {
+    let (t, up) = (w.t, w.up())
+    let (hips, chest, head) = (w.g.hips, w.g.chest, w.b_of("head"))
+    let (x, y, s) = w.skull()
+    let c = w.named(l, l.word(if l.has("color") { "color" } else { "colour" }, match l.part { "hair" | "beard" => "#4a2c1a", "boots" | "belt" | "gloves" | "pack" | "scarf" => "#6b4428", "armour" | "armor" | "helmet" | "sword" | "axe" | "spear" => "#a9b8cc", "crown" => "#e8b84a", "shield" => "#a8323a", "staff" | "bow" => "#7a5230", _ => "#a8473a" }))?
+    let trim = w.named(l, l.word("trim", match l.part { "armour" | "armor" | "helmet" => "#d8a848", "belt" => "#e0b860", "cloak" => l.word("colour", "#a8473a"), "shield" => "#e8d8b0", _ => "#e8cf9a" }))?
+    match l.part {
+        "face" => {
+            l.only(["eyes", "brows"])?
+            let e = w.colour(l, "eyes", "#2b2230")?
+            let b = w.colour(l, "brows", "#3a2618")?
+            w.eyes_of(e.hex(), b.hex())
+        }
+        "hair" => {
+            let kind = l.style(["short", "long", "tail", "bun", "wild"])?
+            l.only(["colour", "color"])?
+            let top: Vec<Shape> = [
+                blob([(x + 0.074 * s, y - 0.046 * s), (x + 0.036 * s, y - 0.050 * s), (x - 0.004 * s, y - 0.026 * s), (x - 0.028 * s, y + 0.010 * s), (x - 0.052 * s, y + 0.050 * s), (x - 0.090 * s, y + 0.036 * s), (x - 0.112 * s, y - 0.020 * s), (x - 0.092 * s, y - 0.088 * s), (x - 0.030 * s, y - 0.128 * s), (x + 0.040 * s, y - 0.120 * s), (x + 0.088 * s, y - 0.084 * s)], c, .Fur).rounded(0.04 * s)
+                sweep([(x + 0.020 * s, y - 0.106 * s, 0.022 * s), (x + 0.074 * s, y - 0.084 * s, 0.022 * s), (x + 0.092 * s, y - 0.036 * s, 0.006 * s)], c.lighter(0.06), .Fur)
+            ]
+            if kind == "wild" { for q in [(-0.10f32, -0.05f32, -0.155f32, -0.085f32), (-0.075, -0.095, -0.125, -0.150), (-0.02, -0.115, -0.045, -0.178), (0.04, -0.11, 0.055, -0.166), (-0.10, 0.01, -0.150, 0.004)] { top.push(sweep([(x + q.0 * s, y + q.1 * s, 0.030 * s), (x + q.2 * s, y + q.3 * s, 0.003 * s)], c, .Fur).melting(0.02 * s)) } }
+            w.put(slot_of(w, "hair"), top)
+            let hb = "hair_back"
+            match kind {
+                "long" => {
+                    let b = w.swinging("hair", head, [(x - 0.060 * s, y - 0.02 * s), (x - 0.082 * s, y + 0.09 * s), (x - 0.090 * s, y + 0.19 * s)], 0.16, 0.86, 0.012, 1.0)
+                    w.lay(hb, [head, b[0], b[1]], [sweep([(x - 0.030 * s, y - 0.050 * s, 0.075 * s), (x - 0.062 * s, y + 0.040 * s, 0.062 * s), (x - 0.078 * s, y + 0.130 * s, 0.046 * s), (x - 0.092 * s, y + 0.215 * s, 0.012 * s)], c.darker(0.12), .Fur)])
+                }
+                "tail" => {
+                    let b = w.swinging("hair", head, [(x - 0.092 * s, y - 0.058 * s), (x - 0.160 * s, y - 0.020 * s), (x - 0.186 * s, y + 0.060 * s), (x - 0.190 * s, y + 0.140 * s)], 0.15, 0.87, 0.014, 1.3)
+                    w.lay(hb, [head, b[0], b[1], b[2]], [
+                        sweep([(x - 0.085 * s, y - 0.060 * s, 0.022 * s), (x - 0.140 * s, y - 0.042 * s, 0.036 * s), (x - 0.178 * s, y + 0.020 * s, 0.040 * s), (x - 0.190 * s, y + 0.090 * s, 0.028 * s), (x - 0.186 * s, y + 0.160 * s, 0.004 * s)], c, .Fur)
+                        oval(x - 0.100 * s, y - 0.058 * s, 0.012 * s, 0.024 * s, -20.0, trim, .Cloth)
+                    ])
+                }
+                "bun" => w.lay(hb, [head], [oval(x - 0.108 * s, y - 0.072 * s, 0.044 * s, 0.042 * s, 0.0, c, .Fur)])
+                _ => {}
+            }
+        }
+        "beard" => {
+            l.only(["colour", "color"])?
+            w.put(slot_of(w, "hair"), [blob([(x - 0.030 * s, y + 0.014 * s), (x + 0.010 * s, y + 0.040 * s), (x + 0.052 * s, y + 0.040 * s), (x + 0.092 * s, y + 0.036 * s), (x + 0.094 * s, y + 0.070 * s), (x + 0.066 * s, y + 0.128 * s), (x + 0.040 * s, y + 0.150 * s), (x + 0.004 * s, y + 0.110 * s), (x - 0.034 * s, y + 0.060 * s)], c, .Fur).rounded(0.04 * s)])
+        }
+        "trousers" => {
+            l.only(["colour", "color"])?
+            w.put(slot_of(w, "leg_n"), w.legging(c, .Cloth, 1.10, 0.0, 0.84))
+            w.put(slot_of(w, "seat"), [oval(0.0, -0.436 * t - up, 0.076 * t * w.wide, 0.072 * t, 0.0, c, .Cloth)])
+        }
+        "tunic" | "shirt" => {
+            l.style(["plain", "long"])?
+            l.only(["colour", "color", "trim", "sleeves"])?
+            w.put(slot_of(w, "torso"), [w.trunk(c, .Cloth, 1.06, if l.part == "tunic" { 0.010 } else { -0.036 })])
+            let long = if named(l.words, "long") { 0.070f32 } else if l.part == "tunic" { 0.0 } else { -0.055 }
+            let b = w.wide * t
+            let y0 = -0.470 * t - up
+            let y1 = -0.335 * t - up + long * t
+            if l.part == "tunic" { w.lay("hips", [hips, w.b_of("hem"), w.b_of("hem_f")], [
+                blob([(-0.062 * b, y0 - 0.02 * t), (0.0, y0 - 0.026 * t), (0.066 * b, y0 - 0.02 * t), (0.082 * b, mix(y0, y1, 0.6)), (0.094 * b, y1), (0.040 * b, y1 + 0.014 * t), (-0.020 * b, y1 + 0.004 * t), (-0.092 * b, y1 + 0.010 * t), (-0.080 * b, mix(y0, y1, 0.5))], c, .Cloth).rounded(0.05 * t)
+                sweep([(-0.094 * b, y1 - 0.004 * t, 0.0075 * t), (-0.020 * b, y1 - 0.006 * t, 0.0075 * t), (0.040 * b, y1 + 0.002 * t, 0.0075 * t), (0.096 * b, y1 - 0.012 * t, 0.0075 * t)], trim, .Cloth).marked()
+            ]) }
+            w.put(slot_of(w, "torso"), [sweep([(-0.030 * b, -0.722 * t - up, 0.010 * t), (0.022 * b, -0.700 * t - up, 0.011 * t), (0.056 * b, -0.716 * t - up, 0.009 * t)], trim, .Cloth)])
+            let sl = l.num("sleeves", 1.0, 0.0, 1.0)?
+            if sl > 0.05 { w.put(slot_of(w, "arm_n"), w.sleeve(c, .Cloth, 1.14, if sl > 0.7 { 0.8 } else { 0.4 })) }
+        }
+        "sleeves" => { l.only(["colour", "color"])?; w.put(slot_of(w, "arm_n"), w.sleeve(c, .Cloth, 1.12, 0.8)) }
+        "boots" => {
+            l.only(["colour", "color", "trim"])?
+            let list = w.legging(c, .Leather, 1.16, 0.62, 1.0)
+            let a = w.m.start_of(w.b_of("foot_n"))
+            let n = w.m.start_of(w.b_of("shin_n"))
+            let k = (mix(n.0, a.0, 0.50) - 0.006 * t, mix(n.1, a.1, 0.50))
+            list.push(sweep([(k.0 - 0.034 * t, k.1 - 0.004 * t, 0.013 * t), (k.0 + 0.032 * t, k.1 + 0.004 * t, 0.013 * t)], if l.has("trim") { trim } else { c.lighter(0.16) }, .Leather))
+            list.push(sweep([(a.0 - 0.030 * t, -0.004 * t, 0.005 * t), (a.0 + 0.074 * t, -0.004 * t, 0.005 * t)], c.darker(0.55), .Leather))
+            w.put(slot_of(w, "leg_n"), list)
+        }
+        "gloves" => {
+            l.only(["colour", "color"])?
+            let h = w.hand()
+            let q = w.m.start_of(w.b_of("hand_n"))
+            w.put(slot_of(w, "arm_n"), [oval(h.0, h.1, 0.031 * t, 0.034 * t, 10.0, c, .Leather), sweep([(q.0 - 0.012 * t, q.1 - 0.030 * t, 0.026 * t), (q.0, q.1, 0.024 * t)], c, .Leather).melting(0.01 * t)])
+        }
+        "belt" => {
+            l.only(["colour", "color", "trim"])?
+            let b = w.wide * t
+            w.put(slot_of(w, "hips"), [])
+            let line: Vec<Shape> = [sweep([(-0.070 * b, -0.484 * t - up, 0.014 * t), (0.0, -0.474 * t - up, 0.015 * t), (0.072 * b, -0.486 * t - up, 0.014 * t)], c, .Leather), oval(0.040 * b, -0.478 * t - up, 0.016 * t, 0.018 * t, 0.0, trim, .Metal), oval(0.040 * b, -0.478 * t - up, 0.008 * t, 0.010 * t, 0.0, c.darker(0.3), .Leather).marked()]
+            w.put(slot_of(w, "torso"), line.clone())
+            if w.jobs[w.at_job(slot_of(w, "hips"), "")].shapes.len() > 0 { w.put(slot_of(w, "hips"), line) }
+        }
+        "skirt" => {
+            l.only(["colour", "color", "trim"])?
+            let b = w.wide * t
+            let (y0, y1) = (-0.480 * t - up, -0.190 * t - up * 0.5)
+            w.lay("hips", [hips, w.b_of("hem"), w.b_of("hem_f")], [
+                blob([(-0.058 * b, y0), (0.0, y0 - 0.008 * t), (0.062 * b, y0), (0.092 * b, mix(y0, y1, 0.5)), (0.126 * b, y1), (0.050 * b, y1 + 0.016 * t), (-0.040 * b, y1 + 0.006 * t), (-0.130 * b, y1 + 0.012 * t), (-0.094 * b, mix(y0, y1, 0.5))], c, .Cloth).rounded(0.06 * t)
+                sweep([(-0.130 * b, y1 - 0.006 * t, 0.009 * t), (0.0, y1 - 0.002 * t, 0.009 * t), (0.128 * b, y1 - 0.012 * t, 0.009 * t)], trim, .Cloth).marked()
+            ])
+        }
+        "armour" | "armor" => {
+            l.style(["full", "chest"])?
+            l.only(["colour", "color", "trim"])?
+            let b = w.wide * t
+            let edge = c.darker(0.35)
+            w.put(slot_of(w, "torso"), [
+                w.trunk(c, .Metal, 1.10, 0.012)
+                sweep([(-0.076 * b, -0.560 * t - up, 0.006 * t), (0.010 * b, -0.545 * t - up, 0.006 * t), (0.084 * b, -0.564 * t - up, 0.006 * t)], trim, .Metal).marked()
+                sweep([(-0.066 * b, -0.522 * t - up, 0.0035 * t), (0.010 * b, -0.508 * t - up, 0.0035 * t), (0.076 * b, -0.526 * t - up, 0.0035 * t)], edge, .Metal).marked()
+                sweep([(0.030 * b, -0.706 * t - up, 0.0035 * t), (0.050 * b, -0.640 * t - up, 0.0035 * t), (0.046 * b, -0.560 * t - up, 0.0035 * t)], edge, .Metal).marked()
+                sweep([(-0.036 * b, -0.722 * t - up, 0.013 * t), (0.022 * b, -0.706 * t - up, 0.014 * t), (0.060 * b, -0.718 * t - up, 0.012 * t)], trim, .Metal)
+            ])
+            w.lay("hips", [hips, w.b_of("hem"), w.b_of("hem_f")], [
+                blob([(-0.070 * b, -0.480 * t - up), (0.0, -0.486 * t - up), (0.074 * b, -0.480 * t - up), (0.094 * b, -0.400 * t - up), (0.084 * b, -0.372 * t - up), (0.020 * b, -0.384 * t - up), (-0.030 * b, -0.372 * t - up), (-0.090 * b, -0.384 * t - up)], c, .Metal).rounded(0.05 * t)
+                sweep([(-0.090 * b, -0.430 * t - up, 0.0035 * t), (0.0, -0.424 * t - up, 0.0035 * t), (0.092 * b, -0.432 * t - up, 0.0035 * t)], edge, .Metal).marked()
+                sweep([(-0.074 * b, -0.478 * t - up, 0.013 * t), (0.0, -0.470 * t - up, 0.014 * t), (0.078 * b, -0.480 * t - up, 0.013 * t)], ui.rgb(0x5a3a28), .Leather)
+                oval(0.040 * b, -0.474 * t - up, 0.017 * t, 0.018 * t, 0.0, trim, .Metal)
+            ])
+            let (a, e, h) = (w.m.start_of(w.b_of("arm_n")), w.m.start_of(w.b_of("fore_n")), w.m.start_of(w.b_of("hand_n")))
+            if !named(l.words, "chest") {
+                let arm = w.sleeve(c.darker(0.12), .Metal, 1.14, 1.0)
+                arm.push(oval(e.0 - 0.002 * t, e.1, 0.030 * t, 0.026 * t, 0.0, c, .Metal))
+                arm.push(sweep([(mix(e.0, h.0, 0.45), mix(e.1, h.1, 0.45), 0.034 * t), (h.0, h.1, 0.027 * t)], c, .Metal))
+                arm.push(oval(w.hand().0, w.hand().1, 0.032 * t, 0.034 * t, 10.0, c.darker(0.08), .Metal))
+                w.put(slot_of(w, "arm_n"), arm)
+                let k = w.m.start_of(w.b_of("shin_n"))
+                let n = w.m.start_of(w.b_of("foot_n"))
+                let leg = w.legging(c.darker(0.10), .Metal, 1.12, 0.0, 1.0)
+                leg.push(sweep([(mix(k.0, n.0, 0.15) + 0.004 * t, mix(k.1, n.1, 0.15), 0.036 * t), (mix(k.0, n.0, 0.75) + 0.002 * t, mix(k.1, n.1, 0.75), 0.029 * t)], c, .Metal))
+                leg.push(oval(k.0 + 0.010 * t, k.1, 0.033 * t, 0.034 * t, 0.0, c.lighter(0.05), .Metal))
+                leg.push(oval(k.0 + 0.016 * t, k.1, 0.010 * t, 0.012 * t, 0.0, trim, .Metal).marked())
+                w.put(slot_of(w, "leg_n"), leg)
+            }
+            // The shoulder lies over the arm.
+            w.put(slot_of(w, "arm_n"), [oval(a.0 - 0.002 * t, a.1 + 0.018 * t, 0.058 * t, 0.044 * t, -8.0, c.darker(0.06), .Metal), oval(a.0 - 0.004 * t, a.1 - 0.004 * t, 0.060 * t, 0.044 * t, -8.0, c, .Metal), sweep([(a.0 - 0.058 * t, a.1 + 0.010 * t, 0.005 * t), (a.0, a.1 + 0.030 * t, 0.005 * t), (a.0 + 0.054 * t, a.1 + 0.002 * t, 0.005 * t)], trim, .Metal).marked()])
+        }
+        "helmet" => {
+            let kind = l.style(["open", "closed", "horned"])?
+            l.only(["colour", "color", "trim", "plume"])?
+            for n in ["hair", "hair_back"] { w.bare.push(slot_of(w, n)) }
+            let hat = slot_of(w, "hat")
+            let list: Vec<Shape> = []
+            if l.has("plume") {
+                let p = w.colour(l, "plume", "#a8323a")?
+                let b = w.swinging("plume", head, [(x - 0.010 * s, y - 0.150 * s), (x - 0.080 * s, y - 0.196 * s), (x - 0.165 * s, y - 0.150 * s), (x - 0.206 * s, y - 0.060 * s)], 0.16, 0.86, 0.010, 1.0)
+                w.lay("plume", [head, b[0], b[1], b[2]], [sweep([(x + 0.016 * s, y - 0.128 * s, 0.016 * s), (x - 0.050 * s, y - 0.186 * s, 0.040 * s), (x - 0.130 * s, y - 0.180 * s, 0.044 * s), (x - 0.188 * s, y - 0.110 * s, 0.032 * s), (x - 0.212 * s, y - 0.030 * s, 0.005 * s)], p, .Fur)])
+            }
+            if kind == "horned" { for q in [1.0f32, 0.0] { list.push(sweep([(x + (0.05 - 0.10 * q) * s, y - 0.080 * s, 0.026 * s), (x + (0.10 - 0.24 * q) * s, y - 0.118 * s, 0.021 * s), (x + (0.115 - 0.27 * q) * s, y - 0.200 * s, 0.003 * s)], ui.rgb(0xe8dcc0), .Shine)) } }
+            if kind == "closed" {
+                w.bare.push(slot_of(w, "eyes"))
+                list.push(blob([(x - 0.116 * s, y - 0.030 * s), (x - 0.080 * s, y - 0.112 * s), (x + 0.004 * s, y - 0.140 * s), (x + 0.084 * s, y - 0.104 * s), (x + 0.116 * s, y - 0.020 * s), (x + 0.112 * s, y + 0.070 * s), (x + 0.060 * s, y + 0.118 * s), (x - 0.040 * s, y + 0.110 * s), (x - 0.104 * s, y + 0.072 * s)], c, .Metal).rounded(0.075 * s))
+                list.push(plate([(x + 0.010 * s, y - 0.018 * s), (x + 0.120 * s, y - 0.024 * s), (x + 0.120 * s, y + 0.004 * s), (x + 0.010 * s, y + 0.006 * s)], ui.rgb(0x140e1c), .Flat).marked())
+                list.push(sweep([(x + 0.062 * s, y - 0.130 * s, 0.007 * s), (x + 0.070 * s, y + 0.000 * s, 0.008 * s), (x + 0.058 * s, y + 0.112 * s, 0.006 * s)], trim, .Metal).marked())
+                for i in 0..4u32 { let v = i.to_f32(); list.push(oval(x + (0.088 + 0.004 * v) * s, y + (0.032 + 0.018 * v) * s, 0.0045 * s, 0.0055 * s, 0.0, ui.rgb(0x140e1c), .Flat).marked()); list.push(oval(x + 0.036 * s, y + (0.032 + 0.018 * v) * s, 0.0045 * s, 0.0055 * s, 0.0, ui.rgb(0x140e1c), .Flat).marked()) }
+                list.push(sweep([(x - 0.104 * s, y + 0.078 * s, 0.009 * s), (x - 0.020 * s, y + 0.108 * s, 0.009 * s), (x + 0.070 * s, y + 0.108 * s, 0.009 * s), (x + 0.114 * s, y + 0.066 * s, 0.008 * s)], trim, .Metal))
+            } else {
+                list.push(blob([(x + 0.104 * s, y - 0.044 * s), (x + 0.040 * s, y - 0.038 * s), (x - 0.010 * s, y - 0.030 * s), (x - 0.028 * s, y + 0.060 * s), (x - 0.076 * s, y + 0.084 * s), (x - 0.114 * s, y + 0.020 * s), (x - 0.104 * s, y - 0.080 * s), (x - 0.030 * s, y - 0.142 * s), (x + 0.056 * s, y - 0.126 * s)], c, .Metal).rounded(0.06 * s))
+                list.push(sweep([(x + 0.106 * s, y - 0.048 * s, 0.010 * s), (x + 0.030 * s, y - 0.042 * s, 0.011 * s), (x - 0.012 * s, y - 0.030 * s, 0.010 * s), (x - 0.030 * s, y + 0.058 * s, 0.008 * s)], trim, .Metal))
+                list.push(sweep([(x + 0.074 * s, y - 0.046 * s, 0.009 * s), (x + 0.092 * s, y + 0.020 * s, 0.006 * s)], trim, .Metal))
+            }
+            w.put(hat, list)
+        }
+        "hat" => {
+            let kind = l.style(["wide", "point", "cap"])?
+            l.only(["colour", "color", "trim"])?
+            let list: Vec<Shape> = []
+            // Clear of the eyes.
+            let y = y - 0.028 * s
+            match kind {
+                "wide" => {
+                    list.push(blob([(x - 0.082 * s, y - 0.074 * s), (x - 0.066 * s, y - 0.150 * s), (x - 0.004 * s, y - 0.172 * s), (x + 0.056 * s, y - 0.150 * s), (x + 0.076 * s, y - 0.080 * s)], c, .Cloth).rounded(0.05 * s))
+                    list.push(sweep([(x - 0.080 * s, y - 0.082 * s, 0.013 * s), (x, y - 0.074 * s, 0.013 * s), (x + 0.076 * s, y - 0.088 * s, 0.013 * s)], trim, .Cloth).marked())
+                    list.push(sweep([(x - 0.176 * s, y - 0.030 * s, 0.006 * s), (x - 0.090 * s, y - 0.064 * s, 0.015 * s), (x + 0.010 * s, y - 0.064 * s, 0.018 * s), (x + 0.110 * s, y - 0.062 * s, 0.014 * s), (x + 0.176 * s, y - 0.036 * s, 0.006 * s)], c, .Cloth))
+                }
+                "point" => {
+                    let b = w.swinging("tip", head, [(x - 0.010 * s, y - 0.100 * s), (x - 0.040 * s, y - 0.210 * s), (x - 0.120 * s, y - 0.290 * s)], 0.22, 0.82, 0.010, 0.8)
+                    w.lay("hat", [head, b[0], b[1]], [
+                        sweep([(x + 0.002 * s, y - 0.070 * s, 0.084 * s), (x - 0.010 * s, y - 0.140 * s, 0.058 * s), (x - 0.040 * s, y - 0.220 * s, 0.032 * s), (x - 0.090 * s, y - 0.282 * s, 0.017 * s), (x - 0.140 * s, y - 0.292 * s, 0.006 * s)], c, .Cloth)
+                        sweep([(x - 0.074 * s, y - 0.088 * s, 0.014 * s), (x + 0.004 * s, y - 0.078 * s, 0.014 * s), (x + 0.080 * s, y - 0.094 * s, 0.014 * s)], trim, .Cloth).marked()
+                        sweep([(x - 0.190 * s, y - 0.014 * s, 0.006 * s), (x - 0.090 * s, y - 0.056 * s, 0.015 * s), (x + 0.010 * s, y - 0.058 * s, 0.018 * s), (x + 0.110 * s, y - 0.054 * s, 0.014 * s), (x + 0.190 * s, y - 0.020 * s, 0.006 * s)], c, .Cloth)
+                    ])
+                }
+                _ => { list.push(blob([(x + 0.098 * s, y - 0.050 * s), (x - 0.020 * s, y - 0.040 * s), (x - 0.106 * s, y - 0.020 * s), (x - 0.116 * s, y - 0.080 * s), (x - 0.050 * s, y - 0.142 * s), (x + 0.040 * s, y - 0.136 * s)], c, .Cloth).rounded(0.05 * s)); list.push(sweep([(x + 0.060 * s, y - 0.050 * s, 0.012 * s), (x + 0.130 * s, y - 0.044 * s, 0.008 * s)], c.darker(0.15), .Leather)) }
+            }
+            if list.len() > 0 { w.put(slot_of(w, "hat"), list) }
+        }
+        "hood" => {
+            l.only(["colour", "color"])?
+            for n in ["hair_back", "hair"] { w.bare.push(slot_of(w, n)) }
+            w.put(slot_of(w, "hat"), [
+                blob([(x + 0.084 * s, y - 0.070 * s), (x + 0.046 * s, y - 0.052 * s), (x + 0.004 * s, y - 0.010 * s), (x + 0.004 * s, y + 0.060 * s), (x + 0.040 * s, y + 0.112 * s), (x - 0.030 * s, y + 0.142 * s), (x - 0.106 * s, y + 0.100 * s), (x - 0.128 * s, y + 0.000 * s), (x - 0.126 * s, y - 0.086 * s), (x - 0.050 * s, y - 0.146 * s), (x + 0.050 * s, y - 0.128 * s)], c, .Cloth).rounded(0.05 * s)
+                sweep([(x + 0.088 * s, y - 0.076 * s, 0.011 * s), (x + 0.044 * s, y - 0.054 * s, 0.012 * s), (x + 0.002 * s, y - 0.008 * s, 0.012 * s), (x + 0.002 * s, y + 0.062 * s, 0.012 * s), (x + 0.038 * s, y + 0.112 * s, 0.012 * s)], c.lighter(0.12), .Cloth)
+            ])
+        }
+        "crown" => {
+            l.only(["colour", "color", "trim"])?
+            w.put(slot_of(w, "hat"), [plate([(x - 0.084 * s, y - 0.074 * s), (x - 0.096 * s, y - 0.164 * s), (x - 0.050 * s, y - 0.128 * s), (x - 0.012 * s, y - 0.180 * s), (x + 0.026 * s, y - 0.128 * s), (x + 0.074 * s, y - 0.168 * s), (x + 0.070 * s, y - 0.078 * s), (x - 0.006 * s, y - 0.066 * s)], c, .Metal).rounded(0.02 * s), oval(x + 0.004 * s, y - 0.094 * s, 0.011 * s, 0.013 * s, 0.0, trim, .Shine)])
+        }
+        "cloak" => {
+            l.only(["colour", "color", "trim", "long"])?
+            let n = l.num("long", 1.0, 0.3, 1.3)?
+            let (x0, y0) = (-0.040 * t, -0.690 * t - up)
+            let len = (0.60 * t + up) * n
+            let b = w.swinging("cloak", chest, [(x0, y0), (x0 - 0.050 * t, y0 + len * 0.30), (x0 - 0.090 * t, y0 + len * 0.64), (x0 - 0.120 * t, y0 + len * 0.98)], 0.14, 0.80, 0.010, 0.95)
+            let k = w.wide * t
+            let yb = y0 + len
+            w.lay("cloak", [chest, b[0], b[1], b[2]], [
+                blob([(x0 + 0.074 * k, y0 - 0.030 * t), (x0 + 0.080 * k, mix(y0, yb, 0.35)), (x0 + 0.064 * k, mix(y0, yb, 0.70)), (x0 + 0.030 * k, yb - 0.010 * t), (x0 - 0.040 * k, yb + 0.012 * t), (x0 - 0.110 * k, yb - 0.004 * t), (x0 - 0.196 * k, yb + 0.010 * t), (x0 - 0.150 * k, mix(y0, yb, 0.62)), (x0 - 0.092 * k, mix(y0, yb, 0.28)), (x0 - 0.052 * k, y0 - 0.010 * t)], c, .Cloth).rounded(0.05 * t)
+                // Folds.
+                sweep([(x0 - 0.020 * k, mix(y0, yb, 0.16), 0.002 * t), (x0 - 0.050 * k, mix(y0, yb, 0.55), 0.007 * t), (x0 - 0.090 * k, yb, 0.010 * t)], c.darker(0.38), .Cloth).marked().soft(0.008 * t)
+                sweep([(x0 + 0.028 * k, mix(y0, yb, 0.22), 0.002 * t), (x0 + 0.012 * k, mix(y0, yb, 0.60), 0.006 * t), (x0 - 0.014 * k, yb, 0.009 * t)], c.darker(0.34), .Cloth).marked().soft(0.008 * t)
+                sweep([(x0 - 0.060 * k, mix(y0, yb, 0.30), 0.002 * t), (x0 - 0.100 * k, mix(y0, yb, 0.62), 0.007 * t), (x0 - 0.146 * k, yb, 0.009 * t)], c.lighter(0.18), .Cloth).marked().soft(0.010 * t)
+                sweep([(x0 + 0.036 * k, yb - 0.012 * t, 0.009 * t), (x0 - 0.040 * k, yb + 0.004 * t, 0.009 * t), (x0 - 0.110 * k, yb - 0.010 * t, 0.009 * t), (x0 - 0.194 * k, yb + 0.004 * t, 0.009 * t)], if l.has("trim") { trim } else { c.darker(0.2) }, .Cloth).marked()
+            ])
+            // What lies over the shoulders.
+            w.lay("scarf", [chest], [blob([(-0.074 * k, -0.690 * t - up), (-0.040 * k, -0.738 * t - up), (0.024 * k, -0.742 * t - up), (0.066 * k, -0.706 * t - up), (0.054 * k, -0.672 * t - up), (0.004 * k, -0.660 * t - up), (-0.050 * k, -0.650 * t - up)], c.lighter(0.05), .Cloth).rounded(0.034 * t), oval(0.040 * k, -0.686 * t - up, 0.013 * t, 0.013 * t, 0.0, if l.has("trim") { trim } else { ui.rgb(0xe0b050) }, .Metal)])
+        }
+        "scarf" => {
+            l.only(["colour", "color", "trim"])?
+            let (x0, y0) = (-0.040 * t, -0.716 * t - up)
+            let b = w.swinging("ribbon", chest, [(x0, y0), (x0 - 0.090 * t, y0 + 0.020 * t), (x0 - 0.180 * t, y0 + 0.050 * t), (x0 - 0.260 * t, y0 + 0.090 * t)], 0.07, 0.90, 0.008, 1.5)
+            w.lay("ribbon", [chest, b[0], b[1], b[2]], [sweep([(x0 + 0.010 * t, y0, 0.018 * t), (x0 - 0.090 * t, y0 + 0.018 * t, 0.021 * t), (x0 - 0.180 * t, y0 + 0.050 * t, 0.024 * t), (x0 - 0.258 * t, y0 + 0.086 * t, 0.024 * t)], c, .Cloth), sweep([(x0 - 0.236 * t, y0 + 0.048 * t, 0.007 * t), (x0 - 0.244 * t, y0 + 0.112 * t, 0.007 * t)], if l.has("trim") { trim } else { c.lighter(0.3) }, .Cloth).marked()])
+            w.lay("scarf", [chest], [sweep([(-0.052 * t, -0.712 * t - up, 0.026 * t), (0.004 * t, -0.692 * t - up, 0.031 * t), (0.056 * t, -0.716 * t - up, 0.024 * t)], c, .Cloth)])
+        }
+        "pack" => {
+            l.only(["colour", "color"])?
+            w.lay("back", [chest], [blob([(-0.066 * t, -0.720 * t - up), (-0.140 * t, -0.716 * t - up), (-0.166 * t, -0.640 * t - up), (-0.160 * t, -0.520 * t - up), (-0.100 * t, -0.490 * t - up), (-0.050 * t, -0.510 * t - up)], c, .Leather).rounded(0.04 * t), sweep([(-0.152 * t, -0.640 * t - up, 0.007 * t), (-0.100 * t, -0.626 * t - up, 0.007 * t), (-0.054 * t, -0.640 * t - up, 0.007 * t)], c.darker(0.4), .Leather).marked(), sweep([(-0.120 * t, -0.746 * t - up, 0.026 * t), (-0.070 * t, -0.750 * t - up, 0.026 * t)], ui.rgb(0x7f9068), .Cloth)])
+            w.put(slot_of(w, "torso"), [sweep([(-0.030 * t, -0.722 * t - up, 0.010 * t), (0.034 * t, -0.660 * t - up, 0.010 * t), (0.010 * t, -0.560 * t - up, 0.010 * t), (-0.060 * t, -0.530 * t - up, 0.010 * t)], c.darker(0.12), .Leather).marked()])
+        }
+        "shield" => {
+            let kind = l.style(["kite", "round"])?
+            l.only(["colour", "color", "trim", "letters", "size"])?
+            let k = l.num("size", 1.0, 0.4, 2.0)? * t
+            let b = w.b_of("fore_f")
+            let o = w.m.rest[b].at(w.m.p.bones[b].len * 0.75, 0.0)
+            let (cx, cy) = (o.0 + 0.035 * t, o.1)
+            let list: Vec<Shape> = if kind == "round" { [oval(cx, cy, 0.105 * k, 0.118 * k, 0.0, trim.darker(0.1), .Metal), oval(cx, cy, 0.090 * k, 0.103 * k, 0.0, c, .Leather), oval(cx, cy, 0.026 * k, 0.030 * k, 0.0, trim, .Metal)] } else {
+                [kite_of(cx, cy, k, trim).rounded(0.02 * k), kite_of(cx, cy, k * 0.86, c), stick([(cx, cy - 0.105 * k, 0.010 * k), (cx + 0.004 * k, cy + 0.110 * k, 0.007 * k)], trim, .Metal).marked(), stick([(cx - 0.080 * k, cy - 0.030 * k, 0.009 * k), (cx + 0.080 * k, cy - 0.030 * k, 0.009 * k)], trim, .Metal).marked()]
+            }
+            let j = l.word("letters", "")
+            if !j.is_empty() {
+                if j.len() > 3 { return l.bad("carries at most 3 letters; letters=${short(j)} has more")? }
+                list = [list[0].clone(), list[1].clone()]
+                list.append_cloned(lettering(j, cx, cy, 0.085 * k, trim))
+            }
+            w.lay("shield", [b], list)
+            if !j.is_empty() { let s_ = slot_of(w, "shield"); let q = w.at_job(s_, ""); w.jobs[q].letters = true }
+        }
+        _ => w.arms_of(l, c, trim)?
+    }
+}
+fn kite_of(x: f32, y: f32, k: f32, c: ui.Color) -> Shape { blob([(x - 0.088 * k, y - 0.112 * k), (x, y - 0.124 * k), (x + 0.088 * k, y - 0.112 * k), (x + 0.086 * k, y - 0.010 * k), (x + 0.044 * k, y + 0.090 * k), (x, y + 0.146 * k), (x - 0.044 * k, y + 0.090 * k), (x - 0.086 * k, y - 0.010 * k)], c, .Leather).rounded(0.035 * k) }
+/// Things in the near hand, along the line of the fist.
+fn Work.arms_of(mut w: Work, l: Line, c: ui.Color, trim: ui.Color) fails { Bad } {
+    l.only(["colour", "color", "trim", "long", "grip"])?
+    let t = w.t
+    let n = l.num("long", 1.0, 0.3, 2.0)?
+    let (x, y) = w.hand()
+    let b = w.b_of("hand_n")
+    let wood = w.named(l, l.word("grip", "#6b4428"))?
+    // Held upwards and forwards, away from the leg.
+    let (ux, uy) = (0.80f32, -0.60f32)
+    let v = Haft { x, y, ux, uy, k: t }
+    let end = 0.40f32 * n
+    let list: Vec<Shape> = match l.part {
+        "sword" => [
+            stick([v.at(0.03, 0.0, 0.0165), v.at(end - 0.05, 0.0, 0.0145), v.at(end, 0.0, 0.0010)], c, .Metal)
+            stick([v.at(0.05, 0.0, 0.0030), v.at(end - 0.07, 0.0, 0.0020)], c.darker(0.4), .Metal).marked()
+            stick([v.at(-0.065, 0.0, 0.0095), v.at(0.02, 0.0, 0.0095)], wood, .Leather)
+            sweep([v.at(0.030, -0.052, 0.0090), v.at(0.024, 0.0, 0.0125), v.at(0.030, 0.052, 0.0090)], trim, .Metal)
+            v.ball(-0.074, 0.016, trim, .Metal)
+        ]
+        "axe" => { end = 0.30 * n; [
+            stick([v.at(-0.10, 0.0, 0.0100), v.at(end, 0.0, 0.0095)], wood, .Leather)
+            blob([v.dot(end - 0.090, 0.006), v.dot(end - 0.110, 0.090), v.dot(end - 0.040, 0.108), v.dot(end + 0.036, 0.086), v.dot(end + 0.006, 0.004), v.dot(end - 0.040, -0.020)], c, .Metal).rounded(0.03 * t)
+        ] }
+        "spear" => { end = 0.52 * n; [
+            stick([v.at(-0.36, 0.0, 0.0080), v.at(end - 0.05, 0.0, 0.0080)], wood, .Leather)
+            stick([v.at(end - 0.070, 0.0, 0.0060), v.at(end - 0.040, 0.0, 0.0200), v.at(end + 0.050, 0.0, 0.0010)], c, .Metal)
+        ] }
+        "staff" => { end = 0.42 * n; [
+            stick([v.at(-0.42, 0.0, 0.0090), v.at(-0.10, 0.003, 0.0105), v.at(end, 0.0, 0.0120)], c, .Leather)
+            sweep([v.at(end - 0.02, 0.0, 0.0110), v.at(end + 0.040, 0.034, 0.0090), v.at(end + 0.090, 0.014, 0.0060)], c, .Leather)
+            sweep([v.at(end - 0.02, 0.0, 0.0110), v.at(end + 0.040, -0.034, 0.0090), v.at(end + 0.090, -0.014, 0.0060)], c, .Leather)
+            v.ball(end + 0.044, 0.024, if l.has("trim") { trim } else { ui.rgb(0x7fd8ff) }, .Shine)
+        ] }
+        "bow" => { end = 0.20 * n; [
+            stick([v.at(-end, -0.055, 0.0016), v.at(end, -0.055, 0.0016)], ui.rgb(0xf0e8d8), .Flat)
+            sweep([v.at(-end - 0.02, -0.060, 0.0050), v.at(-end * 0.55, 0.010, 0.0105), v.at(0.0, 0.0, 0.0130), v.at(end * 0.55, 0.010, 0.0105), v.at(end + 0.02, -0.060, 0.0050)], c, .Leather)
+        ] }
+        "lantern" => { end = 0.10; [
+            stick([(x, y, 0.0040 * t), (x + 0.004 * t, y + 0.050 * t, 0.0040 * t)], trim, .Metal)
+            oval(x + 0.005 * t, y + 0.095 * t, 0.036 * t, 0.044 * t, 0.0, ui.rgb(0xffc860), .Shine)
+            sweep([(x - 0.026 * t, y + 0.054 * t, 0.010 * t), (x + 0.036 * t, y + 0.054 * t, 0.010 * t)], c, .Metal)
+            sweep([(x - 0.026 * t, y + 0.138 * t, 0.009 * t), (x + 0.036 * t, y + 0.138 * t, 0.009 * t)], c, .Metal)
+        ] }
+        _ => l.bad("is nothing for the plan person")?
+    }
+    w.lay("item", [b], list)
+    // Where it strikes, throws or shines, for games.
+    let e = if l.part == "lantern" { (x + 0.005 * t, y + 0.095 * t) } else { (x + ux * end * t, y + uy * end * t) }
+    let q = w.m.rest[b].back()
+    let z = q.at(e.0, e.1)
+    let turn = wrap(uy.atan2(ux) - w.m.rest[b].angle())
+    w.no_point(l.part)
+    w.m.p.points.push(Point { name: l.part.clone(), bone: b, x: z.0, y: z.1, angle: turn })
+}
+/// Measures along something held in a fist: how far out, and how far to the side.
+@derive(Copy) struct Haft { x: f32, y: f32, ux: f32, uy: f32, k: f32 }
+fn Haft.dot(v: Haft, a: f32, s: f32) -> (f32, f32) { (v.x + (v.ux * a - v.uy * s) * v.k, v.y + (v.uy * a + v.ux * s) * v.k) }
+fn Haft.at(v: Haft, a: f32, s: f32, r: f32) -> (f32, f32, f32) { let d = v.dot(a, s); (d.0, d.1, r * v.k) }
+fn Haft.ball(v: Haft, a: f32, r: f32, c: ui.Color, stuff: Stuff) -> Shape { let d = v.dot(a, 0.0); oval(d.0, d.1, r * v.k, r * v.k, 0.0, c, stuff) }
+/// Capitals and digits from strokes on a grid of three by five.
+fn lettering(text: str, x: f32, y: f32, size: f32, c: ui.Color) -> Vec<Shape> {
+    let glyphs: [(str, str); 36] = [("A", "0412,1432,0333"), ("B", "0004,0010,1021,2102,0222,2223,2314,1404"), ("C", "2010,1001,0103,0314,1424"), ("D", "0004,0010,1021,2123,2314,1404"), ("E", "2000,0004,0424,0222"), ("F", "2000,0004,0222"), ("G", "2010,1001,0103,0314,1424,2422,2212"), ("H", "0004,2024,0222"), ("I", "1014"), ("J", "2023,2314,1403"), ("K", "0004,2002,0224"), ("L", "0004,0424"), ("M", "0400,0012,1220,2024"), ("N", "0400,0024,2420"), ("O", "1001,0103,0314,1423,2321,2110"), ("P", "0400,0010,1021,2112,1202"), ("Q", "1001,0103,0314,1423,2321,2110,1324"), ("R", "0400,0010,1021,2112,1202,1224"), ("S", "2010,1001,0112,1223,2314,1404"), ("T", "0020,1014"), ("U", "0003,0314,1423,2320"), ("V", "0014,1420"), ("W", "0004,0412,1224,2420"), ("X", "0024,2004"), ("Y", "0012,2012,1214"), ("Z", "0020,2004,0424"), ("0", "1001,0103,0314,1423,2321,2110"), ("1", "0110,1014"), ("2", "0110,1021,2104,0424"), ("3", "0020,2012,1223,2314,1404"), ("4", "2024,2003,0323"), ("5", "2000,0002,0212,1223,2314,1404"), ("6", "2002,0203,0314,1423,2312,1202"), ("7", "0020,2014"), ("8", "1001,0112,1223,2314,1403,0312,1221,2110"), ("9", "2221,2110,1001,0112,1222,2214")]
+    let out: Vec<Shape> = []
+    let n = text.len()
+    for i in 0..n {
+        let g = text[i..i + 1]
+        for k in glyphs { if k.0 == g {
+            let left = x + (i.to_f32() - (n - 1).to_f32() * 0.5) * size * 0.9 - size * 0.30
+            for s in k.1.split(",") {
+                let q = [(s.byte(j) - '0').to_f32() for j in 0..4u64]
+                out.push(stick([(left + q[0] * size * 0.30, y + (q[1] - 2.0) * size * 0.34, size * 0.085), (left + q[2] * size * 0.30, y + (q[3] - 2.0) * size * 0.34, size * 0.085)], c, .Metal).marked())
+            }
+        } }
+    }
+    out
+}

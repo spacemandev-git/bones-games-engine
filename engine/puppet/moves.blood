@@ -1,0 +1,206 @@
+/// Movements as text: what the body has reached at a second, in words.
+///
+///     move wave 1.4: 0 rest; 0.3 arm_n up 130 elbow_n bend 30; 0.6 elbow_n bend 60; 0.9 elbow_n bend 20; 1.4 rest
+///
+/// A key begins with its time. What it does not mention stays as the key before left it; `rest` lets go of everything.
+/// PART WORD NUMBER: angles in degrees; places of `hips`, `feet` and `all` in hundredths of the leg.
+///   parts   hips chest neck head jaw arm_n arm_f arms elbow_n elbows hand_n foot_n feet tail wings, `all`, or any bone; _n is the near side, _f the far one
+///   words   forward back up down (towards where its end goes), turn (clockwise), bend, lean (forwards), stretch, grow (in hundredths), tip (a foot, over its ball)
+///   ways    snap (hits the key at full speed), over (shoots over it and comes back), line, soft (as without a word)
+///   also    `show SLOT PICTURE`, `say WORD` (an event), `hold`. Legs bend by themselves: feet stay on the ground while hips move.
+namespace puppet
+
+const SNAP_EASE: Ease = Ease.Curve(0.6, 0.05, 0.95, 0.55)
+const OVER_EASE: Ease = Ease.Curve(0.3, 0.6, 0.35, 1.45)
+struct Beat { t: f32, ease: Ease, rows: Vec<Local>, tips: Vec<f32> }
+
+/// The bones that a word means.
+fn Puppet.part(p: Puppet, g: Gait, w: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if w == "all" { return [0] }
+    let name = match w { "arm" => "arm_n", "elbow" => "fore_n", "elbow_n" => "fore_n", "elbow_f" => "fore_f", "hand" => "hand_n", _ => w }
+    if p.bone(name) is .Some(b) { if name != "tail" && name != "neck" { return [b] } }
+    let l = if name.ends_with("s") { name[0..name.len() - 1] } else { name }
+    let l = if l == "elbow" { "fore" } else { l }
+    for i in 0..p.bones.len() {
+        let n = p.bones[i].name
+        if n == "${l}_n" || n == "${l}_f" { out.push(i) }
+        if (name == "tail" || name == "neck") && (n == name || n.starts_with("${name}_")) { out.push(i) }
+    }
+    out
+}
+/// The feet that a word means: foot_n, feet, hind, fore, or foot_1n for the many legs of a bug.
+fn Puppet.feet(p: Puppet, g: Gait, w: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..g.legs.len() {
+        let n = p.bones[g.legs[i].goal].name
+        let end = n[5..n.len()]
+        if w == "feet" || w == "foot_$end" || w == "hind" && !g.legs[i].front || w == "fore" && g.legs[i].front || w == "fore_feet" && g.legs[i].front || w == "hind_feet" && !g.legs[i].front { out.push(i) }
+    }
+    out
+}
+fn Puppet.move_from(p: Puppet, l: Line, quiet: bool) -> Clip fails { Bad } {
+    if l.words.len() < 1 { return l.bad("needs a name: move wave 1.2: 0 rest; 0.4 arm_n up 120; 1.2 rest")? }
+    let c = Clip { name: l.words[0].clone(), loops: named(l.words, "loop") }
+    let none = Gait {}
+    let g = match p.gait { .Some(g) => g, .None => none }
+    let rest = p.rest()
+    let n = p.bones.len()
+    let beats: Vec<Beat> = []
+    let shows: Vec<(u64, f32, i32)> = []
+    for raw in l.rest.split(";") {
+        let w = split_words(raw)
+        if w.len() == 0 { continue }
+        let .Some(t) = number(w[0]) else { return l.bad("the key \"${short(raw.trim())}\" should begin with its second, as in 0.4 arm_n up 90")? }
+        if t < 0.0 || t > 600.0 { return l.bad("the key at $t s; keys lie between 0 and 600 s")? }
+        let b = if beats.len() > 0 { let o = beats[beats.len() - 1]; Beat { t, ease: SOFT_EASE, rows: o.rows.clone(), tips: o.tips.clone() } } else { Beat { t, ease: SOFT_EASE, rows: Vec.filled(n, STILL), tips: Vec.filled(g.legs.len(), 0.0f32) } }
+        if beats.len() > 0 && t <= beats[beats.len() - 1].t { return l.bad("the key at $t s comes after one at ${beats[beats.len() - 1].t} s; times must grow")? }
+        if beats.len() >= 200 { return l.bad("has more than 200 keys")? }
+        let part = ""
+        let i: u64 = 1
+        while i < w.len() {
+            let x = w[i]
+            i += 1
+            match x {
+                "hold" => continue
+                "rest" => { b.rows = Vec.filled(n, STILL); b.tips = Vec.filled(g.legs.len(), 0.0f32); continue }
+                "snap" => { b.ease = SNAP_EASE; continue }
+                "over" => { b.ease = OVER_EASE; continue }
+                "line" => { b.ease = .Line; continue }
+                "soft" => { b.ease = SOFT_EASE; continue }
+                "say" => {
+                    if i >= w.len() { return l.bad("\"say\" needs a word after it, as in say hit")? }
+                    c.events.push(Event { t, name: w[i].clone() })
+                    i += 1
+                    continue
+                }
+                "show" => {
+                    if i + 1 >= w.len() { return l.bad("\"show\" needs a slot and a picture, as in show eyes shut")? }
+                    let (s, k) = (w[i].clone(), w[i + 1].clone())
+                    i += 2
+                    let .Some(slot) = p.slot(s) else { if quiet { continue }; return l.bad("there is no slot \"${short(s)}\"; there are ${std.text.join([a.name.clone() for a in p.slots], ", ")}")? }
+                    let at: i32 = -1
+                    for z in 0..p.slots[slot].shows.len() { if p.slots[slot].shows[z] == k { at = z.to_i32() } }
+                    if at < 0 && k != "nothing" { if quiet { continue }; return l.bad("the slot $s has no picture \"${short(k)}\"; it has ${std.text.join([a.clone() for a in p.slots[slot].shows], ", ")}, nothing")? }
+                    shows.push((slot, t, at))
+                    continue
+                }
+                _ => {}
+            }
+            if !named(["forward", "back", "up", "down", "turn", "bend", "lean", "lean_back", "stretch", "grow", "tip"], x) {
+                part = x.clone()
+                if p.part(g, part).len() == 0 && p.feet(g, part).len() == 0 && !quiet {
+                    return l.bad("\"${short(x)}\" is no part of ${p.name} and no word; bones are ${std.text.join([a.name.clone() for a in p.bones], ", ")}; words are forward, back, up, down, turn, bend, lean, stretch, grow, tip")?
+                }
+                continue
+            }
+            if part.is_empty() { return l.bad("\"$x\" in \"${short(raw.trim())}\" has no part before it, as in arm_n $x 40")? }
+            if i >= w.len() { return l.bad("\"$part $x\" needs a number after it")? }
+            let .Some(v) = number(w[i]) else { return l.bad("\"$part $x ${short(w[i])}\": ${short(w[i])} is not a number")? }
+            i += 1
+            if v.abs() > 2000.0 { return l.bad("\"$part $x $v\" is too much; angles are degrees, places hundredths of the leg")? }
+            let feet = p.feet(g, part)
+            if feet.len() > 0 && x != "turn" {
+                for f in feet {
+                    let k = g.legs[f].goal
+                    let q = g.size * v / 100.0
+                    match x { "forward" => { b.rows[k].x = q }, "back" => { b.rows[k].x = -q }, "up" => { b.rows[k].y = -q }, "down" => { b.rows[k].y = q }, "tip" => { b.tips[f] = rad(v) }, _ => return l.bad("a foot knows forward, back, up, down, tip, not $x")? }
+                }
+                continue
+            }
+            let bones = p.part(g, part)
+            for k in bones {
+                let share = v / bones.len().to_f32()
+                let share = if part.starts_with("tail") || part.starts_with("neck") { share } else { v }
+                let place = k == 0 || k == g.hips && g.legs.len() > 0
+                let q = std.f32.max(g.size, 1.0) * v / 100.0
+                let m = rest[k]
+                let l_ = std.f32.max(std.f32.hypot(m.a, m.b), 1.0e-6)
+                // Which way its end goes when it turns clockwise.
+                let (gx, gy) = (-m.b / l_, m.a / l_)
+                match x {
+                    "stretch" => { b.rows[k].sx = std.f32.max(1.0 + v / 100.0, 0.05) }
+                    "grow" => { b.rows[k].sx = std.f32.max(1.0 + v / 100.0, 0.05); b.rows[k].sy = b.rows[k].sx }
+                    "turn" => { b.rows[k].angle = rad(share) }
+                    "bend" => { b.rows[k].angle = rad(if p.bones[k].name.starts_with("fore") { -share } else { share }) }
+                    "tip" => { b.rows[k].angle = rad(share) }
+                    "lean" => { b.rows[k].angle = rad(share) }
+                    "lean_back" => { b.rows[k].angle = rad(-share) }
+                    "forward" => if place { b.rows[k].x = q } else { b.rows[k].angle = rad(share * sign_of(gx)) }
+                    "back" => if place { b.rows[k].x = -q } else { b.rows[k].angle = rad(-share * sign_of(gx)) }
+                    "up" => if place { b.rows[k].y = -q } else { b.rows[k].angle = rad(share * upward(gx, gy)) }
+                    _ => if place { b.rows[k].y = q } else { b.rows[k].angle = rad(-share * upward(gx, gy)) }
+                }
+            }
+        }
+        beats.push(move b)
+    }
+    if beats.len() < 2 { return l.bad("needs at least two keys, as in 0 rest; 0.4 arm_n up 90; 1 rest")? }
+    let first = beats[0].t
+    if first > 0.0 { return l.bad("the first key must be at 0")? }
+    c.seconds = beats[beats.len() - 1].t
+    if l.words.len() > 1 { if number(l.words[1]) is .Some(s) {
+        if s < c.seconds { return l.bad("lasts $s s, but its last key is at ${c.seconds} s")? }
+        c.seconds = s
+    } }
+    for f in 0..g.legs.len() { for i in 0..beats.len() {
+        let a = beats[i].tips[f]
+        if a == 0.0 { continue }
+        let e = g.legs[f]
+        let at = e.over(e.ankle.0, 0.0, a)
+        beats[i].rows[e.goal].x += at.0 - e.ankle.0
+        beats[i].rows[e.goal].y += at.1 - e.ankle.1
+        beats[i].rows[e.goal].angle = a
+    } }
+    for b in 0..n { for k in 0..5u32 {
+        let still: f32 = if k > 2 { 1.0 } else { 0.0 }
+        let busy = false
+        let keys: Vec<Key> = []
+        // What hangs further out comes a little later: that is what makes a body of it.
+        let late = if k == 2 { lag(p.bones[b].name) } else { 0.0 }
+        for i in 0..beats.len() {
+            let r = beats[i].rows[b]
+            let v = match k { 0 => r.x, 1 => r.y, 2 => r.angle, 3 => r.sx, _ => r.sy }
+            if v != still { busy = true }
+            let end = i == 0 || i + 1 == beats.len()
+            let gap = if end { 0.0 } else { std.f32.min(beats[i + 1].t - beats[i].t, beats[i].t - beats[i - 1].t) }
+            keys.push(Key { t: beats[i].t + std.f32.min(late, gap * 0.4), v, ease: if i + 1 < beats.len() { beats[i + 1].ease } else { .Line } })
+        }
+        if !busy { continue }
+        let j = b.to_u32()
+        c.tracks.push(Track { what: match k { 0 => Channel.X(j), 1 => Channel.Y(j), 2 => Channel.Angle(j), 3 => Channel.SizeX(j), _ => Channel.SizeY(j) }, keys })
+    } }
+    for s in shows {
+        let at: i64 = -1
+        for i in 0..c.shows.len() { if c.shows[i].slot.to_u64() == s.0 { at = i.to_i64() } }
+        if at < 0 { c.shows.push(ShowTrack { slot: s.0.to_u32(), keys: [(s.1, s.2)] }) } else { c.shows[at.to_u64()].keys.push((s.1, s.2)) }
+    }
+    c
+}
+/// Which turn lifts the end of a bone. What hangs or stands goes up over the front.
+fn upward(gx: f32, gy: f32) -> f32 { if gy.abs() < 0.55 { sign_of(gx) } else { sign_of(-gy) } }
+fn sign_of(x: f32) -> f32 { if x < -0.05 { -1.0 } else { 1.0 } }
+fn lag(bone: str) -> f32 {
+    if bone.starts_with("fore_") { 0.035 } else if bone.starts_with("hand") { 0.06 } else if bone == "head" { 0.045 } else if bone.starts_with("neck") { 0.03 } else if bone.starts_with("tail") || bone.starts_with("wing") { 0.05 } else { 0.0 }
+}
+const PERSON_MOVES: [str; 6] = [
+    "move jump 1.12: 0 rest; 0.16 hips down 24 back 5 chest lean 24 head up 12 arms back 46 elbows bend 34; 0.24 snap all up 8 hips up 4 forward 2 chest lean -2 arms up 128 elbows bend 26 hands back 104 feet tip 58; 0.46 all up 74 hips down 0 chest lean 8 foot_n forward 16 up 24 tip 22 foot_f back 14 up 10 tip 50 arms up 96 elbows bend 40 hands back 96; 0.66 all up 36 foot_n forward 9 up 6 tip 4 foot_f back 9 up 2 tip 20 arms up 78 elbows bend 28 hands back 84; 0.76 snap all up 0 foot_n up 0 tip 0 foot_f up 0 tip 0 hips down 8; 0.84 hips down 26 back 3 chest lean 26 head up 10 arms down 0 forward 26 elbows bend 40 hands back 50 say land; 1.12 rest",
+    "move hit 0.52: 0 rest; 0.06 snap hips back 12 down 4 chest lean -24 head back 22 arms forward 44 elbows bend 40 hands back 60 foot_f back 16 show eyes shut; 0.16 hips back 15 down 7 chest lean -16 head forward 8 arms forward 26 elbows bend 60; 0.30 hips back 7 chest lean 10 head forward 4 arms forward 8 elbows bend 34 show eyes on; 0.52 rest",
+    "move attack 0.74: 0 rest; 0.20 hips back 9 down 9 chest lean -17 head forward 9 arm_n up 150 elbow_n bend 58 hand_n back 66 arm_f forward 38 elbow_f bend 42 foot_f back 10; 0.25 hold; 0.32 snap hips forward 17 down 13 chest lean 26 head up 13 arm_n forward 58 elbow_n bend 4 hand_n back 96 arm_f back 34 elbow_f bend 30 foot_n forward 30 foot_f back 14 tip 34 say strike; 0.42 hips forward 19 down 15 chest lean 31 arm_n forward 26 hand_n back 88; 0.74 rest",
+    "move wave 1.6: 0 rest; 0.28 arm_n up 146 elbow_n bend 30 hand_n back 150 chest lean -4 head back 5; 0.48 elbow_n bend 62 hand_n back 176; 0.68 elbow_n bend 14 hand_n back 132; 0.88 elbow_n bend 62 hand_n back 176; 1.08 elbow_n bend 14 hand_n back 132; 1.24 elbow_n bend 40 hand_n back 120; 1.6 rest",
+    "move cheer 1.2: 0 rest; 0.16 hips down 16 chest lean 14 arms back 26 elbows bend 50; 0.32 snap all up 14 hips up 3 chest lean -8 head back 10 arms up 164 elbows bend 12 hands back 160 feet tip 40; 0.48 all up 20; 0.62 snap all up 0 feet tip 0 hips down 12; 0.76 hips down 4 arms up 150 elbows bend 34 hands back 150; 1.2 rest",
+    "move fall 1.3: 0 rest; 0.12 snap hips back 14 chest lean -26 head back 24 arms forward 58 show eyes shut; 0.5 hips back 26 down 40 chest lean 34 head forward 24 arms down 0 forward 30 elbows bend 30 foot_f back 24 tip 60; 0.86 snap all turn 80 forward 34 up 4 hips down 0 back 0 chest lean 2 head back 6 arm_n forward 6 arm_f forward 150 elbow_n bend 12 elbow_f bend 16 hand_n forward 50 feet tip 40 say fall; 0.96 all up 15 turn 86; 1.06 all up 10; 1.3 hold"
+]
+const BEAST_MOVES: [str; 6] = [
+    "move jump 1.06: 0 rest; 0.18 hips down 20 back 6 chest turn 10 neck down 14 tail down 20; 0.28 snap all up 10 turn -22 hips up 0 chest turn -6 neck up 14 hind tip 40 back 14 fore up 34 back 6; 0.50 all up 62 turn -2 chest turn 0 fore up 14 forward 26 tip 30 hind up 12 back 28 tip 60 tail up 16; 0.70 all up 30 turn 18 fore up 0 forward 20 tip 0 hind up 24 forward 10 neck up 8; 0.80 snap all up 0 turn 6 hips down 6 fore forward 6 hind up 0 forward 4 tip 0; 0.88 all turn 0 hips down 20 chest turn 7 neck down 10 say land; 1.06 rest",
+    "move hit 0.5: 0 rest; 0.06 snap hips back 14 down 8 chest turn -8 neck back 24 head up 20 fore forward 10 tail down 26 show eyes shut; 0.18 hips back 17 down 12 neck down 12 head down 14; 0.32 hips back 7 neck forward 5 show eyes on; 0.5 rest",
+    "move attack 0.78: 0 rest; 0.24 hips back 16 down 14 chest turn 8 neck back 26 head up 10 jaw turn 8 tail up 24; 0.30 hold; 0.38 snap hips forward 20 up 2 chest turn -6 neck forward 34 head down 10 jaw turn 26 fore forward 26 say bite; 0.44 snap jaw turn 2; 0.52 hips forward 16 neck forward 22 head down 16; 0.78 rest",
+    "move roar 2.4: 0 rest; 0.5 hips back 14 down 24 chest turn 12 neck down 30 head down 12 jaw turn 4 wings down 14 tail down 20; 0.62 hold; 1.02 over hips back 6 up 2 turn -34 chest turn -22 neck up 40 head up 14 fore up 72 forward 24 tip 40 wings up 74 tail down 4; 1.12 jaw turn 27 wingtips up 34 say roar; 1.36 neck up 34 head up 20 wings up 46; 1.56 neck up 40 wings up 78 jaw turn 30 wingtips up 44; 1.72 jaw turn 22; 1.98 snap hips turn 0 down 14 back 0 chest turn 4 neck up 0 down 10 head down 6 jaw turn 6 fore up 0 forward 6 tip 0 wings up 8 wingtips up 0 say stamp; 2.4 rest",
+    "move sit 1.2: 0 rest; 0.5 hips down 52 back 4 turn -30 chest turn -6 neck up 16 head down 22 hind forward 26 tail up 12; 1.2 hold",
+    "move pounce 1.1: 0 rest; 0.26 hips down 14 back 10 chest turn 16 neck down 20 head up 18 tail up 26; 0.4 hold; 0.52 snap all up 26 forward 30 turn -14 hips down 0 chest turn 0 neck up 6 fore up 22 forward 30 hind tip 50 back 20; 0.68 all up 34 forward 62 turn 16 fore up 6 forward 24 hind up 26; 0.80 snap all up 0 forward 76 turn 4 hips down 16 fore up 0 forward 8 hind up 0 back 0 tip 0 neck down 16 say land; 1.1 all forward 76 turn 0 hips down 0 neck down 0 chest turn 0 fore forward 0 tail up 0"
+]
+const BUG_MOVES: [str; 3] = [
+    "move jump 0.9: 0 rest; 0.2 hips down 26 turn -4; 0.28 snap all up 10 turn -14 hips down 0; 0.46 all up 58 turn 0 feet up 22; 0.62 all up 26 turn 6 feet up 4; 0.7 snap all up 0 turn 0 feet up 0 hips down 24 say land; 0.9 rest",
+    "move hit 0.44: 0 rest; 0.06 snap hips back 20 down 16 turn -10; 0.18 hips back 22 down 24 turn 4; 0.44 rest",
+    "move attack 0.7: 0 rest; 0.22 hips back 22 up 8 turn -20; 0.28 hold; 0.36 snap hips forward 30 down 14 turn 12 jaw turn 20 say bite; 0.46 hips forward 24 down 18; 0.7 rest"
+]
