@@ -88,7 +88,8 @@ Unpack the whole folder and start ${title}.exe.
 
 It needs 64-bit Windows 10 (from version 1903) or 11, a processor with AVX2 (Intel from 2013, AMD from 2015) and
 a graphics driver with Vulkan: the newest one from NVIDIA, AMD or Intel brings it.${runtime ? `\nIf Windows says that VCRUNTIME140.dll is missing, install Microsoft's https://aka.ms/vs/17/release/vc_redist.x64.exe once.` : ''}
-Windows may say that it protected your PC, because the program is not signed: "More info", then "Run anyway".
+Windows may say that it protected your PC, because the program is not signed. Choose "More info", then "Run anyway",
+only if you got it from the game's own page.
 
 Saves are in %APPDATA%\\bones. The licences are in licences.
 `

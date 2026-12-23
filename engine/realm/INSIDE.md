@@ -69,4 +69,9 @@ world may read them and must not write them. A field called `secret` is never sh
 ## Next
 - `Visit` in a package of its own. Today `realm` depends on `rhi` for it, so a server links the graphics frameworks on macOS, and a client that uses nothing but `Visit`
   has to grant the server's whole list of capabilities. The zones' player side has to move with it.
+- A shorter wait after a change of address. Over UDP it is 150 to 250 ms where nothing gets lost: up to a tick each until the player speaks, is
+  asked, and has answered. Asking again after 50 ms instead of 200 did not change it. Players who answer at once, not with their next packet,
+  waited at most 201 and 154 ms in two runs, against 263 and 252. Asking sooner could only help where the question gets lost.
+- A lower limit for the wait after losses. When no news comes of what was sent, the wait before it counts as lost doubles up to four times: from 150
+  ms to 2.4 s on a fast line, to 10 s at most. Reliable messages that got lost wait that long, and snapshots too once the window is full.
 - Accounts for worlds of several zones.

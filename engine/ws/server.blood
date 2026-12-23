@@ -66,6 +66,8 @@ const SWEEP_MS: u64 = 250
 /// Most taken from one connection at a time; and from one whose messages are small, because each of them costs memory of its own.
 const GULP: u64 = 16384
 const SIP: u64 = 2048
+/// How many times that is read of somebody who has gone.
+const LAST_READS: u64 = 8
 /// Connections read before what they said is looked at, and the fewest worth a thread of their own.
 const ROUND: u64 = 256
 const PER_LANE: u64 = 16
@@ -74,6 +76,8 @@ const CROWD: u64 = 16384
 /// Bytes of datagrams that wait for `flush`, and the fewest worth a thread of their own.
 const MAIL: u64 = 4194304
 const PER_POST: u64 = 64
+/// Milliseconds that a datagram waits for room in the system.
+const KEEP_MS: u64 = 40
 /// What a connection is counted for per message read, beside its bytes.
 const TOLL: u64 = 64
 
@@ -123,8 +127,11 @@ pub struct Server {
     pub crowded: u64 = 0
     /// The same because they are not in `allow`.
     pub foreign: u64 = 0
-    /// Datagrams the system did not take.
+    /// Datagrams the system did not take, and those it took only when asked again.
     pub unsent: u64 = 0
+    pub resent: u64 = 0
+    /// Why it refused them at first: the system's error number, and how often.
+    pub refusals: Vec<(i32, u64)> = []
     /// Times nobody could be let in, most likely for want of file handles (`ulimit -n`).
     pub starved: u64 = 0
 }
@@ -308,8 +315,8 @@ fn Server.wake(mut s: Server, i: u64) {
     s.conns[i].due = true
     s.due.push(i)
 }
-/// Queues one packet for the UDP socket; it leaves with the next `flush` or `wait`. What the system does not take is counted in `unsent`,
-/// and what there is no room for. False when there is no socket or too much is waiting.
+/// Queues one packet for the UDP socket; it leaves with the next `flush` or `wait`. What the system has no room for
+/// is tried again for a moment; what it does not take is counted in `unsent`, and what there is no room for here. False when there is no socket or too much is waiting.
 pub fn Server.udp_send(mut s: Server, to: u64, data: [u8]) -> bool {
     if s.udp < 0 { return false }
     if s.mail.len() + data.len() > MAIL {
@@ -320,23 +327,70 @@ pub fn Server.udp_send(mut s: Server, to: u64, data: [u8]) -> bool {
     s.mail.push_bytes(data)
     true
 }
-@derive(Copy) struct Letter { to: u64, at: u64, len: u64, lost: bool = false }
-fn Server.post(mut s: Server) needs { std.sys.Net, std.tasks.Tasks } {
+/// `code`: why the system did not take it, 0 when it did. `since`: when it was refused first.
+@derive(Copy) struct Letter { to: u64, at: u64, len: u64, code: i32 = 0, since: u64 = 0 }
+fn code_of(kind: std.sys.IoKind) -> i32 { match kind { .WouldBlock => std.os.EAGAIN, .Other(c) => c, .Denied => std.os.EACCES, _ => std.os.EINVAL } }
+/// The system has no room at this moment, or another thread is just sending through the same socket: nothing is wrong with the packet.
+/// ENOBUFS is 105 on Linux and 55 on macOS.
+fn for_now(code: i32) -> bool { code == std.os.EAGAIN || code == 105 || code == 55 }
+fn hand_over(f: std.os.Fd, to: u64, data: [u8]) -> i32 needs { std.sys.Net } {
+    let n = std.sys.Net.send_to(f, socket_of(to), data) catch { std.sys.IoError { kind, .. } => { return code_of(kind) } }
+    if n == data.len() { 0 } else { std.os.EINVAL }
+}
+fn Server.post(mut s: Server) needs { std.sys.Net, std.sys.Clock, std.tasks.Tasks } {
     let n = s.letters.len()
     if n == 0 { return }
-    let threads = std.num.max(s.d.threads, 1)
+    // On macOS one who sends holds the socket, and it refuses the others meanwhile.
+    let threads = if std.os.target() is .MacOs { 1 } else { std.num.max(s.d.threads, 1) }
     let each = std.num.max((n + threads - 1) / threads, PER_POST)
     let fd = s.udp
     let mail: [u8] = s.mail
     par.chunks(mut s.letters, each) { _, mut some =>
         let f = std.os.from_raw(fd)
-        for l in mut some { l.lost = (std.sys.Net.send_to(f, socket_of(l.to), mail[l.at..l.at + l.len]) ?? std.u64.MAX) != l.len }
+        for l in mut some { l.code = hand_over(f, l.to, mail[l.at..l.at + l.len]) }
         let _ = std.os.into_raw(move f)
     }
-    for l in s.letters { if l.lost { s.unsent += 1 } }
-    s.letters.clear()
-    if s.mail.cap() > 65536 { s.mail = std.bytes.Bytes.new() } else { s.mail.clear() }
+    if s.letters.all({ l => l.code == 0 }) {
+        s.letters.clear()
+        if s.mail.cap() > 65536 { s.mail = std.bytes.Bytes.new() } else { s.mail.clear() }
+        return
+    }
+    let f = std.os.from_raw(fd)
+    s.second_try(now_ms()) { to, data => hand_over(f, to, data) }
+    let _ = std.os.into_raw(move f)
 }
+/// Goes once more through what was refused, one after the other. What still finds no room stays for the next `flush` or `wait`, but not
+/// for long: old news is worth nothing, and who waits for it has asked again.
+fn Server.second_try(mut s: Server, now: u64, send: |u64, [u8]| -> i32) {
+    let mail = std.mem.replace(mut s.mail, std.bytes.Bytes.new())
+    let full = false
+    for l in std.mem.take(mut s.letters) {
+        if l.code == 0 { continue }
+        let data = mail.view_range(l.at, l.at + l.len)
+        if l.since == 0 { s.refuse(l.code) }
+        let code = if for_now(l.code) && !full { send(l.to, data) } else { l.code }
+        if code == 0 {
+            s.resent += 1
+            continue
+        }
+        if !for_now(code) || l.since != 0 && now > l.since + KEEP_MS {
+            s.unsent += 1
+            continue
+        }
+        full = true
+        s.letters.push(Letter { to: l.to, at: s.mail.len(), len: l.len, code, since: if l.since == 0 { std.num.max(now, 1) } else { l.since } })
+        s.mail.push_bytes(data)
+    }
+}
+fn Server.refuse(mut s: Server, code: i32) {
+    for r in mut s.refusals { if r.0 == code {
+        r.1 += 1
+        return
+    } }
+    s.refusals.push((code, 1))
+}
+/// Whether datagrams wait that the system had no room for.
+fn Server.stuck(s: Server) -> bool { !s.letters.is_empty() && s.letters[0].since != 0 }
 
 /// Holds back what is sent until `flush`, also over several `wait`s: for a server that sends once in a tick.
 pub fn Server.cork(mut s: Server) { s.corked = true }
@@ -372,8 +426,13 @@ fn Server.write(mut s: Server, i: u64, now: u64) needs { std.sys.Net, std.sys.Po
 /// What follows from a write.
 fn Server.wrote(mut s: Server, i: u64, now: u64) needs { std.sys.Net, std.sys.Poll } {
     if s.conns[i].broken {
-        // What they said before they went lies there still.
-        if s.conns[i].stage == .Open { s.conns[i].read(mut s.gulp, mut s.late, now, s.d.text, s.d.max_waiting) }
+        // What they said before they went lies there still, the last word at the end. No more than a few reads: this goes past what `rate` allows.
+        for _ in 0..LAST_READS {
+            if s.conns[i].stage != .Open { break }
+            s.conns[i].toll = 0
+            s.conns[i].read(mut s.gulp, mut s.late, now, s.d.text, s.d.max_waiting)
+            if s.conns[i].toll == 0 { break }
+        }
         s.lose(i, "the connection is gone")
         return
     }
@@ -436,11 +495,11 @@ pub fn Server.wait(mut s: Server, ms: u64, mut events: Vec<Event>) needs { std.s
     let end = now + ms
     let speak: Vec<u64> = []
     while true {
-        if !s.corked { s.flush() }
+        if !s.corked { s.flush() } else if s.stuck() { s.post() }
         events.append_move(std.mem.take(mut s.late))
         if s.ready_at == s.ready.len() {
             s.ready_at = 0
-            let most = if events.is_empty() { std.num.min(end - std.num.min(now, end), SWEEP_MS) } else { 0 }
+            let most = if events.is_empty() { std.num.min(end - std.num.min(now, end), if s.stuck() { 1 } else { SWEEP_MS }) } else { 0 }
             let _ = std.sys.Poll.wait(mut s.poll, mut s.ready, .Some(most * 1000000))?
             now = now_ms()
         }
