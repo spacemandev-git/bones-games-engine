@@ -1,0 +1,124 @@
+namespace gfx
+
+// Decals in shaders. They need no binding of their own, because heavy shaders already hold the 16 textures a stage may see:
+//  - `bones_clusters` grows below the rows of the lights while decals are in use. From row `bones.decals.y` on, slice * 18 + tile row;
+//    columns 0..288 are the lists (9 texels a cell: the count, then 64 indices of 16 bits), columns 288..543 the decals themselves, 5 texels each.
+//  - `bones_scene_color` holds the pictures during the opaque pass, where the scene does not exist yet. With `Environment.mirror` it holds
+//    the last picture, and those of decals are in `bones_scene_depth`, which cannot be filtered and takes four looks for one.
+// `bones.decals.x` is how many decals are in view. While it is 0 nothing enters here.
+const DECAL_ROWS: u32 = 432
+const DECALS_PER_ROW: u32 = 51
+
+const DECAL_GROUPS: str = """
+/// Optional: the groups of decals this surface takes, a bit each (`gfx.ON_WORLD` 1, `gfx.ON_ACTORS` 2). 0 takes none. Set before `bones_light`.
+var<private> bones_decal_groups: u32 = 1u;
+"""
+/// The part of `PRELUDE`, left out until the first picture is loaded (`rhi.more`), that lays decals onto a surface before it is lit.
+const DECAL_LIGHT: str = """
+/// Colour with coverage, and normal, roughness and metal (below the middle) or glow (above it), from a picture of `side` texels.
+/// A stretched pixel takes up to six looks along its long side. Every look stays inside the picture at its own mip, so neighbours never show.
+fn bones_decal_texel(at: vec2f, lod: f32, held: bool) -> vec4f {
+  if (!held) { return textureSampleLevel(bones_scene_color, bones_linear, at / vec2f(textureDimensions(bones_scene_color)), lod); }
+  let l = i32(round(lod)); let q = max(at * exp2(-f32(l)) - 0.5, vec2f(0)); let f = fract(q); let i = vec2i(q);
+  return mix(mix(textureLoad(bones_scene_depth, i, l), textureLoad(bones_scene_depth, i + vec2i(1, 0), l), f.x), mix(textureLoad(bones_scene_depth, i + vec2i(0, 1), l), textureLoad(bones_scene_depth, i + vec2i(1, 1), l), f.x), f.y);
+}
+struct BonesPrint { c: vec4f, d: vec4f };
+fn bones_decal_print(corner: vec2f, side: f32, uv: vec2f, dx: vec2f, dy: vec2f, held: bool) -> BonesPrint {
+  let a = dx * side; let b = dy * side; let la = dot(a, a); let lb = dot(b, b); let long = sqrt(max(max(la, lb), 1e-8)); let short = sqrt(max(min(la, lb), 1e-8)); let way = select(dy, dx, la > lb);
+  let n = clamp(ceil(long / max(short, 1.0) - 0.2), 1.0, 6.0); let lod = clamp(log2(max(short, long / n)), 0.0, log2(side) - 1.0); let rim = 0.5 * exp2(ceil(lod)) / side;
+  var c = vec4f(0); var d = vec4f(0);
+  for (var i = 0.0; i < n; i += 1.0) {
+    let q = clamp(uv + way * ((i + 0.5) / n - 0.5), vec2f(rim), vec2f(1.0 - rim)) * side; let t = bones_decal_texel(corner + q, lod, held);
+    c += vec4f(t.rgb * t.rgb * t.a, t.a); d += bones_decal_texel(corner + q + vec2f(side, 0), lod, held) * (t.a + 1e-3);
+  }
+  return BonesPrint(vec4f(c.rgb / max(c.a, 1e-4), c.a / n), (d / (c.a + 1e-3 * n) * 255.0 - 128.0) / 127.0);
+}
+/// Lays the decals of a place onto a surface facing `flat_n`, in their order. How far a pixel reaches over the surface is worked out from
+/// the camera instead of from neighbouring pixels, so edges of things show no lines and it runs in compute shaders too.
+fn bones_decals(surface: BonesSurface, world: vec3f, flat_n: vec3f) -> BonesSurface {
+  // The late pass, which has the depth of the scene there, takes none.
+  let held = textureNumLevels(bones_scene_depth) > 1u; if (!held && textureDimensions(bones_scene_depth).x > 1u) { return surface; }
+  var s = surface; let p = bones.vp * vec4f(world, 1.0); if (p.w <= 0.0 || max(abs(p.x), abs(p.y)) > p.w || bones_decal_groups == 0u) { return s; }
+  let t = vec2i(clamp((p.xy / p.w * 0.5 + 0.5) * vec2f(32, 18), vec2f(0), vec2f(31, 17))); let top = i32(bones.decals.y); let row = top + i32(clamp(log2(p.w) * bones.slices.x + bones.slices.y, 0.0, 23.0)) * 18 + t.y;
+  let count = textureLoad(bones_clusters, vec2i(t.x * 9, row), 0).x; if (count == 0u) { return s; }
+  let d = world - bones.eye.xyz; let v = bones.view; let reach = 2.0 * p.w * bones.screen.zw / vec2f(bones.proj[0][0], bones.proj[1][1]); let dn = dot(d, flat_n); let lean = 1.0 / select(min(dn, -0.03 * p.w), max(dn, 0.03 * p.w), dn > 0.0);
+  var ex = vec3f(v[0].x, v[1].x, v[2].x) * reach.x; var ey = vec3f(v[0].y, v[1].y, v[2].y) * reach.y; ex -= d * (dot(ex, flat_n) * lean); ey -= d * (dot(ey, flat_n) * lean);
+  var pack = vec4u(0);
+  for (var j = 0u; j < count; j++) {
+    if ((j & 7u) == 0u) { pack = textureLoad(bones_clusters, vec2i(t.x * 9 + 1 + i32(j >> 3u), row), 0); } let i = i32((pack[(j & 7u) >> 1u] >> ((j & 1u) * 16u)) & 0xffffu);
+    let at = vec2i(288 + (i - i / 51 * 51) * 5, top + i / 51); let k0 = bitcast<vec4f>(textureLoad(bones_clusters, at, 0)); let k1 = textureLoad(bones_clusters, at + vec2i(1, 0), 0); if (((k1.w >> 24u) & bones_decal_groups) == 0u) { continue; }
+    let q = world - k0.xyz; let ax = bitcast<vec3f>(k1.xyz); let x = dot(q, ax); let wx = abs(dot(ex, ax)) + abs(dot(ey, ax)); if (abs(x) > 1.0 + 0.5 * wx) { continue; }
+    let k3 = textureLoad(bones_clusters, at + vec2i(3, 0), 0); let az = bitcast<vec3f>(k3.xyz); let z = dot(q, az); let wz = abs(dot(ex, az)) + abs(dot(ey, az)); if (abs(z) > 1.0 + 0.5 * wz) { continue; }
+    let k2 = textureLoad(bones_clusters, at + vec2i(2, 0), 0); let ay = bitcast<vec3f>(k2.xyz); let y = dot(q, ay); if (abs(y) > 1.0) { continue; }
+    let up = ay * inverseSqrt(dot(ay, ay)); let steep = unpack2x16unorm(k2.w); let more = unpack4x8unorm(k3.w);
+    var a = k0.w * smoothstep(steep.x, steep.y, dot(up, flat_n)) * saturate((1.0 - abs(y)) * 4.0) * saturate((1.0 - abs(x)) / max(wx, 1e-5) + 0.5) * saturate((1.0 - abs(z)) / max(wz, 1e-5) + 0.5); if (a <= 0.002) { continue; }
+    let k4 = textureLoad(bones_clusters, at + vec2i(4, 0), 0); let part = vec2f(0.5, f32(k4.z >> 16u) / 131070.0); let mark = bones_decal_print(vec2f(f32(k1.w & 0xffu), f32((k1.w >> 8u) & 0xffu)) * 32.0, f32(1u << ((k1.w >> 16u) & 0xffu)), (vec2f(x, z) + 1.0) * part, vec2f(dot(ex, ax), dot(ex, az)) * part, vec2f(dot(ey, ax), dot(ey, az)) * part, held);
+    a *= mark.c.a; if (a <= 0.002) { continue; } let tint = vec4f(unpack2x16float(k4.x), unpack2x16float(k4.y)); let extra = unpack4x8unorm(k4.z);
+    let paint = mark.c.rgb * tint.rgb; let stain = more.y; let hide = a * (1.0 - stain); let rough = saturate((mark.d.z * 127.0 + 128.0) / 255.0 * extra.x * 2.0);
+    s.emissive = s.emissive * (1.0 - hide) + paint * (max(mark.d.w, 0.0) * tint.w * a);
+    s.albedo = mix(s.albedo, mix(paint, s.albedo * paint, stain), a); s.rough = mix(s.rough, rough, a); s.metal = mix(s.metal, max(max(-mark.d.w, 0.0), extra.y), hide); s.sheen *= 1.0 - hide; s.translucency *= 1.0 - hide; s.clearcoat *= 1.0 - hide; s.ao = mix(s.ao, 1.0, a * more.z);
+    // The picture's bumps go on top of the surface's own, unless the decal lies level, as water does.
+    let base = normalize(mix(s.normal, up, more.z * a)); let tx = normalize(ax); let tz = normalize(az); s.normal = normalize(base + ((tx - base * dot(tx, base)) * mark.d.x - (tz - base * dot(tz, base)) * mark.d.y) * (more.x * 4.0 * a));
+  }
+  return s;
+}
+"""
+
+/// `store` copies the decals from their buffer to where surfaces read them; `sort` then gives every cell of the view those that touch it, in their order.
+const DECAL_SORT: str = """
+@group(1) @binding(0) var cells: texture_storage_2d<rgba32uint, write>;
+@group(1) @binding(1) var<storage, read> marks: array<array<vec4u, 5>>;
+@compute @workgroup_size(64) fn store(@builtin(global_invocation_id) id: vec3u) {
+  let i = id.x; if (i >= bones.decals.x) { return; } for (var k = 0u; k < 5u; k++) { textureStore(cells, vec2u(288u + (i % 51u) * 5u + k, bones.decals.y + i / 51u), marks[i][k]); }
+}
+var<workgroup> mask: array<atomic<u32>, 128>;
+fn slice_z(i: u32) -> f32 { return select(exp2((f32(i) - bones.slices.y) / bones.slices.x), 0.0, i == 0u); }
+struct Box { c: vec3f, x: vec3f, y: vec3f, z: vec3f };  // in view space; axes over half their length
+fn box_of(i: u32) -> Box { let m = &marks[i]; let v = mat3x3f(bones.view[0].xyz, bones.view[1].xyz, bones.view[2].xyz); return Box((bones.view * vec4f(bitcast<vec3f>((*m)[0].xyz), 1)).xyz, v * bitcast<vec3f>((*m)[1].xyz), v * bitcast<vec3f>((*m)[2].xyz), v * bitcast<vec3f>((*m)[3].xyz)); }
+fn span(b: Box) -> vec3f { return abs(b.x) / dot(b.x, b.x) + abs(b.y) / dot(b.y, b.y) + abs(b.z) / dot(b.z, b.z); }
+fn touches(i: u32, mid: vec3f, half: vec3f) -> bool {
+  let b = box_of(i); let d = mid - b.c; if (any(abs(d) > half + span(b))) { return false; }
+  return abs(dot(d, b.x)) <= 1.0 + dot(half, abs(b.x)) && abs(dot(d, b.y)) <= 1.0 + dot(half, abs(b.y)) && abs(dot(d, b.z)) <= 1.0 + dot(half, abs(b.z));
+}
+@compute @workgroup_size(16, 9, 1) fn sort(@builtin(global_invocation_id) id: vec3u, @builtin(local_invocation_index) me: u32) {
+  if (me < 128u) { atomicStore(&mask[me], 0u); } workgroupBarrier();
+  let n = bones.decals.x; let near = slice_z(id.z); let far = select(slice_z(id.z + 1u), 1e6, id.z == 23u);
+  for (var i = me; i < n; i += 144u) { let b = box_of(i); let r = span(b).z; if (r - b.c.z > near && -b.c.z - r < far) { atomicOr(&mask[i >> 5u], 1u << (i & 31u)); } }
+  workgroupBarrier();
+  let t = vec2f(1.0 / bones.proj[0][0], 1.0 / bones.proj[1][1]); let a = (vec2f(id.xy) / vec2f(32, 18) * 2.0 - 1.0) * t; let b = (vec2f(id.xy + 1u) / vec2f(32, 18) * 2.0 - 1.0) * t;
+  let lo = vec3f(min(a * near, a * far), -far); let hi = vec3f(max(b * near, b * far), -near); let mid = (lo + hi) * 0.5; let half = (hi - lo) * 0.5;
+  let at = vec2i(i32(id.x) * 9, i32(bones.decals.y + id.z * 18u + id.y)); var found = 0u;
+  for (var w = 0u; w < (n + 31u) / 32u; w++) { var m = atomicLoad(&mask[w]); while (m != 0u) { let i = w * 32u + firstTrailingBit(m); m &= m - 1u; if (touches(i, mid, half)) { found++; } } }
+  // A crowded cell keeps the ones on top.
+  var skip = max(found, 64u) - 64u; var count = 0u; var pack = vec4u(0); if (found == 0u) { textureStore(cells, at, vec4u(0)); return; }
+  for (var w = 0u; w < (n + 31u) / 32u; w++) { var m = atomicLoad(&mask[w]); while (m != 0u) {
+    let i = w * 32u + firstTrailingBit(m); m &= m - 1u; if (!touches(i, mid, half)) { continue; } if (skip > 0u) { skip--; continue; }
+    let e = count & 7u; pack[e >> 1u] |= i << ((e & 1u) * 16u); count++; if (e == 7u) { textureStore(cells, at + vec2i(i32(count >> 3u), 0), pack); pack = vec4u(0); }
+  } }
+  if ((count & 7u) != 0u) { textureStore(cells, at + vec2i(i32(count >> 3u) + 1, 0), pack); } textureStore(cells, at, vec4u(count, 0, 0, 0));
+}
+"""
+
+/// Fills a picture's two squares side by side, colour and then data, and makes their mips.
+const DECAL_PRINT: str = """
+@group(0) @binding(0) var a: texture_2d<f32>;
+@group(0) @binding(1) var b: texture_2d<f32>;
+@group(0) @binding(2) var c: texture_2d<f32>;
+@group(0) @binding(3) var e: texture_2d<f32>;
+@group(0) @binding(4) var lin: sampler;
+struct O { @builtin(position) p: vec4f, @location(0) uv: vec2f };
+@vertex fn vs(@builtin(vertex_index) i: u32) -> O { let q = vec2f(f32((i << 1u) & 2u), f32(i & 2u)); return O(vec4f(q * 2.0 - 1.0, 0.0, 1.0), vec2f(q.x, 1.0 - q.y)); }
+/// Colour is kept as its root, with the creases of the picture darkened. In data 128 is the middle of a byte, so that flat stays flat.
+@fragment fn first(i: O) -> @location(0) vec4f {
+  let uv = vec2f(fract(i.uv.x * 2.0), i.uv.y); let t = textureSampleLevel(a, lin, uv, 0.0); let m = textureSampleLevel(c, lin, uv, 0.0); let n = textureSampleLevel(b, lin, uv, 0.0).xy * 255.0 - 127.5; let g = textureSampleLevel(e, lin, uv, 0.0).g;
+  if (i.uv.x < 0.5) { return vec4f(sqrt(saturate(t.rgb * m.r)), t.a); } return vec4f((select(n, vec2f(0), abs(n) < vec2f(0.6)) + 128.0) / 255.0, m.g, (128.0 + 127.0 * select(-m.b, g, g > 0.004)) / 255.0);
+}
+/// A mip from the one above it. What is covered counts most, so nothing bleeds in from the empty parts.
+@fragment fn halve(i: O) -> @location(0) vec4f {
+  let p = vec2i(i.p.xy) * 2; let side = vec2i(i32(round(1.0 / dpdx(i.uv.x))), 0); let left = i.uv.x < 0.5; var sum = vec4f(0); var w = 0.0;
+  for (var k = 0; k < 4; k++) {
+    let q = p + vec2i(k & 1, k >> 1u); let t = textureLoad(a, q, 0); if (left) { let g = t.a + 0.002; sum += vec4f(t.rgb * t.rgb * g, t.a); w += g; } else { let g = textureLoad(a, q - side, 0).a + 0.002; sum += t * g; w += g; }
+  }
+  if (left) { return vec4f(sqrt(sum.rgb / w), sum.a * 0.25); } return sum / w;
+}
+"""

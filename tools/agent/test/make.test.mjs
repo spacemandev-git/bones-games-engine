@@ -80,3 +80,10 @@ test('a new character is a game that compiles', async () => {
     assert.ok((await tool('character', { do: 'new', what: g })).bad)
   } finally { rmSync(d, { recursive: true, force: true }) }
 })
+test('scenes may hold the blocks of the organs a game uses', async () => {
+  const r = await tool('scene', { do: 'check', what: 'games/lakeside/assets/lake.scene' }); assert.ok(!r.bad, r.text); assert.doesNotMatch(r.text, /not a block/); assert.match(r.text, /0 errors/)
+  assert.match((await tool('scene', { do: 'blocks', what: 'lakeside' })).text, /fishing_spot/); assert.doesNotMatch((await tool('scene', { do: 'blocks' })).text, /fishing_spot/)
+})
+test('organs are listed with what they may touch, and refusals say what to do', async () => {
+  assert.match((await tool('organ', { do: 'list' })).text, /weather[\s\S]*used by[\s\S]*may touch/); const r = await tool('organ', { do: 'remove', what: 'nothing_like_it' }); assert.ok(r.bad); assert.match(r.text, /Do: bones organ list/)
+})

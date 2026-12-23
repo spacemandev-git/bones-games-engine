@@ -1,0 +1,94 @@
+namespace zones_walkers
+
+@derive(Copy) struct Played { uid: u32, from: u64, until: u64, zone: u64, epoch: u32 }
+/// Everybody must be in exactly one zone's books, no coin made or lost, and nobody played in two zones at once.
+fn audit(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+    let people = std.num.parse_u64(args[0]) ?? 0
+    let books: Vec<realm.Keeper> = []
+    let ids: Vec<u8> = []
+    let bad: u64 = 0
+    for k in 1..args.len() {
+        // The folder is named after the number of the zone.
+        let id = (std.num.parse_u64(args[k][args[k].len() - 1..]) ?? 0).to_u8()
+        let keeper = realm.Keeper.new(id)
+        try { read_books(args[k], mut keeper)? } catch { realm.Trouble { why, .. } => {
+            say("${args[k]}: $why")
+            bad += 1
+        } }
+        books.push(move keeper)
+        ids.push(id)
+    }
+    let (coins, rows, trips): (u64, u64, u64) = (0, 0, 0)
+    let epochs: u64 = 0
+    for uid in 1..people.to_u32() + 1 {
+        let (here, given, newest, at): (u64, u64, u32, u64) = (0, 0, 0, 0)
+        for i in 0..books.len() { newest = std.num.max(newest, books[i].epoch(uid)) }
+        if newest == 0 { continue }
+        rows += 1
+        epochs += newest.to_u64()
+        for i in 0..books.len() { if books[i].here(uid) {
+            here += 1
+            at = i
+        } }
+        // On their way: they are in the books of the zone they left, until the next one has them.
+        if here == 0 { for i in 0..books.len() { if books[i].place(uid) is .Some(.Given(_)) && books[i].epoch(uid) == newest {
+            given += 1
+            at = i
+        } } }
+        if here + given != 1 || books[at].epoch(uid) != newest {
+            say("walker $uid is in $here zones and on the way out of $given; the newest row is number $newest")
+            bad += 1
+            continue
+        }
+        trips += given
+        let r = books[at].kept(uid)
+        if r.len() == 16 { coins += std.bytes.load_u32_le(r, 12).to_u64() } else { bad += 1 }
+    }
+    if coins != rows * zones_demo.COINS.to_u64() {
+        say("$coins coins, but there should be ${rows * zones_demo.COINS.to_u64()}")
+        bad += 1
+    }
+    let (stays, doubles) = diaries(args[1..])
+    bad += doubles
+    say("$rows of $people walkers in the books, $trips of them between two zones, $coins coins; moved $epochs times; $stays stays in a zone, $doubles at the same time as another")
+    if bad == 0 && rows > 0 { 0 } else { 1 }
+}
+fn read_books(folder: str, mut k: realm.Keeper) needs { std.sys.Fs, std.sys.Stdio } fails { realm.Trouble } {
+    let disk = realm.Disk.open("$folder/world")?
+    defer realm.Disk.close(move disk) catch { realm.Trouble { why, .. } => say("$folder: $why") }
+    disk.each { key, v => if key.starts_with("zone/") { let _ = k.load((std.num.parse_u64(key[5..]) ?? 0).to_u32(), v) } }?
+}
+/// `ns + uid epoch`, `ns - uid epoch`, and `ns killed` from whoever killed the process.
+fn diaries(folders: [str]) -> (u64, u64) needs { std.sys.Fs, std.sys.Stdio } {
+    let all: Vec<Played> = []
+    for zone in 0..folders.len() {
+        let text = std.sys.Fs.read_text("${folders[zone]}/moves.txt") catch { _ => {
+            say("${folders[zone]} has no diary: nobody was there, or REALM_MOVES was not set")
+            continue
+        } }
+        let open: Map<u32, (u64, u32)> = Map.new<u32, (u64, u32)>()
+        for l in text.lines() {
+            let w = l.split(" ")
+            let at = std.num.parse_u64(w[0]) ?? 0
+            if w.len() == 2 {
+                for uid in open.keys() { if open.lookup(uid) is .Some(o) { all.push(Played { uid, from: o.0, until: at, zone, epoch: o.1 }) } }
+                open.clear()
+                continue
+            }
+            if w.len() != 4 { continue }
+            let uid = (std.num.parse_u64(w[2]) ?? 0).to_u32()
+            if w[1] == "+" { open.insert(uid, (at, (std.num.parse_u64(w[3]) ?? 0).to_u32())) } else if open.remove(uid) is .Some(o) { all.push(Played { uid, from: o.0, until: at, zone, epoch: o.1 }) }
+        }
+        for uid in open.keys() { if open.lookup(uid) is .Some(o) { all.push(Played { uid, from: o.0, until: std.u64.MAX, zone, epoch: o.1 }) } }
+    }
+    all.sort_by({ (a: Played, b: Played) -> std.Ordering => if a.uid == b.uid { a.from.cmp(b.from) } else { a.uid.cmp(b.uid) } })
+    let doubles: u64 = 0
+    for i in 1..all.len() {
+        let (a, b) = (all[i - 1], all[i])
+        if a.uid == b.uid && b.from < a.until {
+            doubles += 1
+            if doubles < 10 { say("walker ${a.uid} was in zone ${a.zone + 1} (move ${a.epoch}) and ${b.zone + 1} (move ${b.epoch}) for ${(a.until - b.from) / 1000} us") }
+        }
+    }
+    (all.len(), doubles)
+}

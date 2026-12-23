@@ -311,6 +311,40 @@ test "more than a viewer may have at once: the nearest, and nobody flickers at t
     dbg("100 of 500: ${q.least} to ${q.most} seen, $each come into view a tick, news at most ${q.oldest} old, near ${q.oldest_near}")
     assert q.least >= 60 && q.most <= 125 && each < 1.5 && q.oldest_near <= 12
 }
+test "where people press into the corners, those who stay do not keep out who is nearer" {
+    let (s, r) = (Server.new(ServerDesc { fields: 2, radius: 80.0, margin: 10.0 }), Rng { state: 5 })
+    let (at, way): (Vec<(f32, f32)>, Vec<f32>) = ([], [])
+    for _ in 0..1000u32 {
+        at.push((r.unit() * 40.0 - 20.0, r.unit() * 40.0 - 20.0))
+        way.push(r.unit() * 6.28)
+    }
+    let clients: Vec<Client> = []
+    for _ in 0..20u32 { clients.push(Client.new(ClientDesc {})) }
+    let (since, longest): (Vec<u32>, u32) = (Vec.filled(20000, 0u32), 0)
+    for t in 1..=300u32 {
+        s.tick = t
+        for i in 0..1000u64 {
+            way[i] += (r.unit() - 0.5) * 0.3
+            at[i] = ((at[i].0 + way[i].cos() * 0.2).clamp(-20.0, 20.0), (at[i].1 + way[i].sin() * 0.2).clamp(-20.0, 20.0))
+            s.put(i.to_u32() + 1, 0, i.to_u32() + 1, at[i].0, at[i].1, [quant(at[i].0, 0.01), quant(at[i].1, 0.01)])
+        }
+        for k in 0..20u64 {
+            s.look(k.to_u32() + 1, at[k].0, at[k].1)
+            assert clients[k].read(s.snapshot(k.to_u32() + 1)) && s.hear(k.to_u32() + 1, clients[k].report())
+            let far: Vec<f32> = [(at[i].0 - at[k].0) * (at[i].0 - at[k].0) + (at[i].1 - at[k].1) * (at[i].1 - at[k].1) for i in 0..1000u64]
+            let order = far.clone()
+            order.sort_by({ (a: f32, b: f32) -> std.Ordering => a.cmp(b) })
+            // Those in one corner are all equally far; nobody can say which of them are the nearest.
+            for i in 0..1000u64 {
+                let j = k * 1000 + i
+                if i == k || far[i].sqrt() >= order[350].sqrt() - 1.0 || clients[k].latest(i.to_u32() + 1) is .Some(_) { since[j] = t } else { longest = std.num.max(longest, t - since[j]) }
+            }
+        }
+    }
+    dbg("one of the 350 nearest was missing for up to $longest ticks")
+    assert longest <= 20
+}
+
 test "distance, kind and rest decide how often there is news; own things and the group's are always there" {
     let s = Server.new(ServerDesc { fields: 2, radius: 50.0, far_every: 5 })
     let c = Client.new(ClientDesc {})
@@ -455,4 +489,26 @@ test "500 visible things are shown in one go, and nothing is allocated for it" {
         assert v[3] == seen.ids[i].to_f32() && v[0] == one[0] && seen.kinds[i] == (seen.ids[i] & 7).to_u8()
         assert (v[0] - seen.ids[i].to_f32() * c.clock.to_f32()).abs() < 0.5
     }
+}
+test "a client knows how old its news about itself is when the first packet of a snapshot is lost" {
+    let s = Server.new(ServerDesc { fields: 3, budget: 600, packet: 100, far_every: 1 })
+    let c = Client.new(ClientDesc {})
+    for tick in 1..7u32 {
+        s.tick = tick
+        for id in 1..=40u32 { s.put(id, 0, if id == 1 { 1 } else { 0 }, id.to_f32() * 0.1, 0.0, [tick.to_i32() * 100 + id.to_i32(), 7, tick.to_i32()]) }
+        s.look(1, 0.0, 0.0)
+        s.publish()
+        let first = true
+        let parts: u64 = 0
+        for p in move std.mem.take(mut s.outbox) {
+            parts += 1
+            // The first packet of the last snapshot is lost.
+            if !(first && tick == 6) { assert c.read(p.data) }
+            first = false
+        }
+        assert parts > 1 && s.hear(1, c.report())
+        if tick < 6 { assert c.own == tick }
+    }
+    let mine = c.latest(1) ?? []
+    assert c.tick == 6 && c.own == 5 && mine[2] == 5
 }

@@ -1,4 +1,4 @@
-// node tools/test/docs.mjs [new|first|frame|packages|base|blood|characters|recipes|words]: does the code in the guides compile? Makes each game as a reader would, in games/docs_*,
+// node tools/test/docs.mjs [new|first|graft|frame|packages|base|blood|characters|recipes|words|organ]: does the code in the guides compile? Makes each game as a reader would, in games/docs_*,
 // type checks it and takes it away again. FIRST_GAME.md is followed step by step, checked wherever the page says the game runs.
 import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -42,6 +42,15 @@ game('first', (name, dir) => {
     if (/^[1345]/.test(part)) check(`FIRST_GAME.md, step ${part.split('\n')[0]}`)
   }
 })
+// The first graft of docs/GRAFTS.md: made, its struct and function replaced as the page says, built and packed.
+game('graft', name => {
+  const dir = join(root, 'grafts', name), f = join(dir, name + '.blood'), bones = (...a) => execFileSync('tools/bones', ['graft', ...a], { cwd: root, stdio: 'pipe', encoding: 'utf8' })
+  if (existsSync(dir)) throw new Error(`${dir} is in the way: look at it, then remove it`)
+  try {
+    bones('new', name, 'start_top'); const old = readFileSync(f, 'utf8'), at = old.indexOf('/// What the graft remembers'), end = old.indexOf('\n}\n', at) + 3
+    writeFileSync(f, old.slice(0, at) + blocks(read('docs/GRAFTS.md'))[0].code + old.slice(end)); check('GRAFTS.md, the first graft'); if (!/may: heal, player, put, remove, say, sound/.test(bones('check', name))) throw new Error('it does not build')
+  } finally { rmSync(dir, { recursive: true, force: true }); for (const e of ['graft', 'wasm']) rmSync(join(root, `build/grafts/${name}.${e}`), { force: true }) }
+})
 game('frame', (name, dir) => {
   const [pack, code] = blocks(read(refs + 'frame.md').replaceAll('beacons', name)).map(b => b.code)
   mkdirSync(dir); writeFileSync(join(dir, 'package.blood'), pack); writeFileSync(join(dir, name + '.blood'), code); check('frame.md, the whole small game')
@@ -60,4 +69,16 @@ game('words', () => {
   const r = spawnSync('node', ['tools/character-words.mjs', 'check'], { cwd: root, encoding: 'utf8' })
   if (r.status) { bad++; console.log(`FAIL ${(r.stdout + r.stderr).trim()}`) } else console.log('ok   CHARACTER_WORDS.md says what the engine knows')
 })
+// ORGANS.md: the first organ, made and changed as the page says. Each block goes below the line that the text before it names.
+if (!want.length || want.includes('organ')) {
+  const name = 'docs_organ', dir = join(root, 'organs', name); if (existsSync(dir)) throw new Error(`${dir} is in the way: look at it, then remove it`)
+  try {
+    execFileSync('tools/bones', ['organ', 'new', name], { cwd: root, stdio: 'pipe' }); let file
+    for (const { code, before } of blocks(read('docs/ORGANS.md').replaceAll('rain_bell', name).replaceAll('RainBell', 'DocsOrgan'))) {
+      file = before.match(/in `([\w/.]+\.blood)`/)?.[1] ?? file; const line = before.match(/below `([^`]+)`/)[1], old = read(file), at = old.indexOf(line); if (at < 0) throw new Error(`${file} has no line with "${line}"`)
+      const end = old.indexOf('\n', at) + 1; writeFileSync(join(root, file), old.slice(0, end) + code + old.slice(end))
+    }
+    check('ORGANS.md, the first organ'); const r = spawnSync('tools/blood', ['test', 'organs/' + name], { cwd: root, encoding: 'utf8' }); if (r.status) { bad++; console.log(`FAIL ORGANS.md, its tests\n${(r.stdout + r.stderr).slice(0, 2000)}`) } else console.log('ok   ORGANS.md, its tests')
+  } catch (e) { bad++; console.log(`FAIL organ: ${e.message}`) } finally { rmSync(dir, { recursive: true, force: true }) }
+}
 process.exit(bad ? 1 : 0)

@@ -1,0 +1,102 @@
+namespace blocks
+
+/// What a picture holds: it decides how the bits of a block are shared out, and what error counts.
+@derive(Copy, Eq) pub enum Kind {
+    /// Red, green and blue in sRGB. Alpha is not kept.
+    Color
+    /// The same with opacity in alpha.
+    ColorAlpha
+    /// Three measures that have nothing to do with each other, such as occlusion, roughness and metal. Not sRGB.
+    Data
+    /// The x and y of a normal in red and green, 0.5 for zero. Work out z in the shader: `sqrt(1 - x * x - y * y)`.
+    /// BC5 and EAC give them back in red and green, ASTC in red and alpha: see `Format.normal_y_in_alpha`.
+    Normal
+    /// One channel, taken from red.
+    Mask
+}
+pub fn Kind.srgb(k: Kind) -> bool { k is .Color | .ColorAlpha }
+
+/// How long an encoder may look.
+@derive(Copy, Eq) pub enum Effort {
+    /// For textures made while a game starts.
+    Quick
+    /// For tools that write files: many times slower, and better.
+    Fine
+}
+
+/// The formats a texture may have.
+@derive(Copy, Eq) pub enum Format { Etc2Rgb, Etc2Rgba, EacR11, EacRg11, Astc4x4, Astc6x6, Astc8x8, Bc1, Bc3, Bc4, Bc5, Bc6h, Bc7 }
+pub const FORMATS: [Format; 13] = [.Etc2Rgb, .Etc2Rgba, .EacR11, .EacRg11, .Astc4x4, .Astc6x6, .Astc8x8, .Bc1, .Bc3, .Bc4, .Bc5, .Bc6h, .Bc7]
+/// Pixels on each side of a block.
+pub fn Format.side(f: Format) -> u64 { match f { .Astc6x6 => 6, .Astc8x8 => 8, _ => 4 } }
+/// Bytes in a block.
+pub fn Format.bytes(f: Format) -> u64 { if f is .Etc2Rgb | .EacR11 | .Bc1 | .Bc4 { 8 } else { 16 } }
+pub fn Format.is_astc(f: Format) -> bool { f is .Astc4x4 | .Astc6x6 | .Astc8x8 }
+pub fn Format.is_bc(f: Format) -> bool { f is .Bc1 | .Bc3 | .Bc4 | .Bc5 | .Bc6h | .Bc7 }
+/// Bytes a picture of this size takes: its last blocks may reach over the border.
+pub fn Format.size(f: Format, w: u64, h: u64) -> u64 { f.across(w) * f.across(h) * f.bytes() }
+/// Blocks along a side of `n` pixels.
+pub fn Format.across(f: Format, n: u64) -> u64 { (n + f.side() - 1) / f.side() }
+/// Whether a texture of `Kind.Normal` gives y in alpha (ASTC) rather than in green (EAC, BC5).
+pub fn Format.normal_y_in_alpha(f: Format) -> bool { f.is_astc() }
+pub fn Format.name(f: Format) -> str {
+    match f {
+        .Etc2Rgb => "ETC2 RGB", .Etc2Rgba => "ETC2 RGBA", .EacR11 => "EAC R11", .EacRg11 => "EAC RG11"
+        .Astc4x4 => "ASTC 4x4", .Astc6x6 => "ASTC 6x6", .Astc8x8 => "ASTC 8x8"
+        .Bc1 => "BC1", .Bc3 => "BC3", .Bc4 => "BC4", .Bc5 => "BC5", .Bc6h => "BC6H", .Bc7 => "BC7"
+    }
+}
+
+/// A picture in blocks: rows of blocks from the top left, as graphics cards want them.
+pub struct Blocks {
+    pub format: Format
+    /// Colours are sRGB: ask for the format's sRGB variant.
+    pub srgb: bool
+    /// Size in pixels.
+    pub w: u64
+    pub h: u64
+    pub data: Vec<u8>
+}
+/// What is wrong with some blocks or a file, in words.
+pub struct Bad { pub message: str }
+
+/// Says what is wrong with a picture of RGBA, 8 bits each.
+fn check(pixels: [u8], w: u64, h: u64) fails { Bad } {
+    if w == 0 || h == 0 || w > 65536 || h > 65536 { fail Bad { message: "a picture of $w x $h cannot be compressed: each side must be 1 to 65536 pixels" } }
+    if pixels.len() != w * h * 4 { fail Bad { message: "a picture of $w x $h needs ${w * h * 4} bytes of RGBA, but there are ${pixels.len()}" } }
+}
+
+/// Decodes to RGBA, 8 bits each, as a shader would see it: channels a format lacks are 0, a missing alpha is 255.
+/// Blocks that a graphics card must not accept become opaque magenta, as the specifications ask; `decode_strict` refuses them.
+pub fn Blocks.decode(b: Blocks) -> Vec<u8> fails { Bad } { b.unpack(false)? }
+/// Decodes as `decode` does, but fails at the first block that is not allowed and says which and why.
+pub fn Blocks.decode_strict(b: Blocks) -> Vec<u8> fails { Bad } { b.unpack(true)? }
+fn Blocks.unpack(b: Blocks, strict: bool) -> Vec<u8> fails { Bad } {
+    let (f, w, h) = (b.format, b.w, b.h)
+    if w == 0 || h == 0 || w > 65536 || h > 65536 { fail Bad { message: "a picture of $w x $h cannot be decoded: each side must be 1 to 65536 pixels" } }
+    if f == .Bc6h { fail Bad { message: "BC6H holds light brighter than 1: use decode_light" } }
+    if b.data.len() != f.size(w, h) { fail Bad { message: "$w x $h pixels of ${f.name()} take ${f.size(w, h)} bytes, but there are ${b.data.len()}" } }
+    let (n, across, bytes) = (f.side(), f.across(w), f.bytes())
+    let out: Vec<u8> = Vec.filled(w * h * 4, 0u8)
+    let px: [u8; 256] = [0; 256]
+    for i in 0..b.data.len() / bytes {
+        let part = b.data.view_of()[i * bytes..(i + 1) * bytes]
+        if f.is_bc() { bc_block(part, f, mut px) }
+        let fault = if f.is_bc() { 0u64 } else if f.is_astc() { astc_block(part, n, b.srgb, mut px) } else { etc_block(part, f, mut px) }
+        if fault != 0 && strict { fail Bad { message: "block $i of the ${f.name()} picture (at pixel ${i % across * n}, ${i / across * n}) is not allowed: ${FAULTS[fault]}" } }
+        let (x0, y0) = (i % across * n, i / across * n)
+        for y in 0..std.num.min(n, h - y0) {
+            let at = ((y0 + y) * w + x0) * 4
+            for k in 0..std.num.min(n, w - x0) * 4 { out[at + k] = px[y * n * 4 + k] }
+        }
+    }
+    out
+}
+
+/// The 8 bytes at `at` as one number, first byte highest.
+@inline fn big(b: [u8], at: u64) -> u64 {
+    let v: u64 = 0
+    for i in 0..8u64 { v = (v << 8) | b[at + i].to_u64() }
+    v
+}
+@inline fn put_big(mut b: [u8], at: u64, v: u64) { for i in 0..8u64 { b[at + i] = ((v >> (56 - i * 8)) & 255).to_u8() } }

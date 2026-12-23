@@ -1,7 +1,7 @@
 /// A game for two over the network: carry a blanket between you, catch the owlets that jump from the tree, fill the nest.
 /// Alone, a bot holds the other end. The rules are in `rules.blood`, the garden is `assets/garden.scene`.
 ///
-/// Together:   tools/net-two.sh start_coop                      two windows on this machine
+/// Together:   "Play together" in the title, or tools/net-two.sh start_coop for two windows on this machine
 ///             BONES_NET=host BONES_ROOM=OWLETS build/start_coop      and the other with BONES_NET=join
 /// Further away, and in browsers: see BONES_RELAY in engine/net/README.md.
 /// For scripts: BONES_AUTO=1 plays by itself (2 stands still), BONES_TICKS=n stops after tick n and prints its hash.
@@ -14,7 +14,7 @@ const EYE: math.Vec3 = math.Vec3 { x: 0.0, y: 5.6, z: 13.2 }
 const LOOK: math.Vec3 = math.Vec3 { x: 0.0, y: 2.35, z: -0.6 }
 
 /// A keeper as we see them: glides over the network's corrections instead of jumping.
-struct Body { look: kit.Actor, walker: anim.Walker = anim.Walker {}, at: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 } }
+struct Body { look: kit.Actor, walker: anim.Walker = anim.Walker {}, at: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, was: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 } }
 pub struct Game {
     k: kit.Kit
     level: kit.Level
@@ -33,6 +33,16 @@ pub struct Game {
     auto: u64
     stop: u32
     linger: u32 = 0
+    /// The grafts, mods that players add, and how we meet somebody who has others: see grafts.blood.
+    shelf: graft.Shelf
+    door: Door
+    /// How we enter, as BONES_NET says it, and the code of the room, or "" for a new one.
+    mode: str
+    at: str
+    /// How far the second keeper has come, 0 to 1: nobody stands there while a room waits for its friend.
+    here: f32 = 1.0
+    /// What was typed so far on the page "Play together".
+    pub code: str = ""
 }
 fn number(s: Option<str>) -> u64 { std.num.parse_u64(s ?? "") ?? 0 }
 
@@ -40,10 +50,8 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, rhi.Net } {
     let k = kit.Kit.open(kit.KitDesc { title: "Owlets", tagline: "Two keepers, one blanket, $NEED small birds", assets: "games/start_coop/assets", mouse_look: false, song: .Some(mixer.SongDesc { mood: .Playful, key: 2, seed: 9 }) })
     k.bind("dash", "Dash", app.KEY_SPACE, kit.PAD_A)
     k.ready()
-    for s in [("catch", "coin"), ("hoot", "whistle"), ("miss", "soft thud on grass"), ("dash", "whoosh"), ("win", "fanfare"), ("lost", "gong")] { k.sound(s.0, s.1) }
-    k.effect("feathers", "small burst of white feathers, slow")
-    k.effect("dust", "small puff of brown dust")
-    let l = kit.Level.open(k, "garden")
+    let shelf = graft.Shelf.new<owlery.World.Ask>("start_coop", k.path(""))
+    let l = stage(mut k)
     let bodies: Vec<Body> = []
     for s in 0..2u64 {
         let look = k.actor(WHO[s], cast.Options { height: 1.62, seed: s.to_u32() + 1 })
@@ -52,22 +60,51 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, rhi.Net } {
     }
     let cloth: [u32; 2] = [k.batch.add_mesh(squares(0), geo.Material { albedo: math.Vec3.new(0.78, 0.07, 0.06), rough: 0.9 }), k.batch.add_mesh(squares(1), geo.Material { albedo: math.Vec3.new(0.86, 0.83, 0.76), rough: 0.9 })]
     let ring = k.batch.add_mesh(circle(), geo.Material { albedo: math.Vec3.new(1.0, 0.95, 0.75), emissive: math.Vec3.new(0.9, 0.75, 0.35), rough: 0.9 })
-    let online = net.Online.open(room(if app.env("BONES_NET").is_some() { 2 } else { 0 }))
-    // Whoever comes to meet somebody does not want the front page, and the match goes on while they are away.
-    if online.wire is .Some(_) {
-        k.start()
-        k.desc.pause_away = false
-    }
-    let g = Game { k, level: l, online, yard: Yard.new(7), bodies, cloth, ring, auto: number(app.env("BONES_AUTO")), stop: number(app.env("BONES_TICKS")).to_u32() }
+    // A browser reaches others only through a relay.
+    if rhi.Plat.is_web() == 0 || app.env("BONES_RELAY").is_some() { k.desc.more = ["Play together"] }
+    // The room is entered when the grafts are there: its host wants to know which.
+    let door = if app.env("BONES_NET").is_some() { Door.Waits } else { Door.Open }
+    let g = Game { k, level: l, online: net.Online.enter(room(0), "", ""), yard: Yard.new(7), bodies, cloth, ring, auto: number(app.env("BONES_AUTO")), stop: number(app.env("BONES_TICKS")).to_u32(), shelf, door, mode: app.env("BONES_NET") ?? "", at: app.env("BONES_ROOM") ?? "" }
     for _ in 0..20u32 { g.walk() }
     g
 }
-fn room(delay: u32) -> net.RoomDesc { net.RoomDesc { game: "bones owlets", version: 1, name: "keeper", rollback: net.RollbackDesc { players: 2, hold: HOLD, delay } } }
+/// The garden, and what is heard and seen in it.
+fn stage(mut k: kit.Kit) -> kit.Level needs { rhi.Host, rhi.Plat } {
+    for s in [("catch", "coin"), ("hoot", "whistle"), ("miss", "soft thud on grass"), ("dash", "whoosh"), ("win", "fanfare"), ("lost", "gong")] { k.sound(s.0, s.1) }
+    k.effect("feathers", "small burst of white feathers, slow")
+    k.effect("dust", "small puff of brown dust")
+    kit.Level.open(k, "garden")
+}
+fn room(delay: u32) -> net.RoomDesc { net.RoomDesc { game: "bones owlets", version: 1, name: "keeper", members: 2, rollback: net.RollbackDesc { players: 2, hold: HOLD, delay } } }
+/// The page "Play together": open a room, or join one with its code.
+fn Game.together(mut g: Game) needs { rhi.Plat, rhi.Net } {
+    let u = g.k.ui
+    let (mode, back) = ("", u.back)
+    u.dialog("together", ui.Area { w: .Px(400.0), gap: 12.0 })
+    u.heading("Play together")
+    if u.button_as("Host a game", ui.Button { tone: .Accent }) { mode = "lan-host" }
+    u.offer_last()
+    u.text("Or enter the code that stands on your friend's screen:")
+    let entered = u.code_field("Room code", mut g.code, net.CODE_LETTERS, net.CODE_LEN)
+    if (u.button_as("Join", ui.Button { off: g.code.is_empty() }) || entered) && !g.code.is_empty() { mode = "lan-join" }
+    if u.button_as("@ui.back", ui.Button { tone: .Quiet }) { back = true }
+    u.close()
+    g.k.ui = u
+    if back || !mode.is_empty() { g.k.aside = false }
+    if mode.is_empty() { return }
+    // With BONES_RELAY set the same room is reached through the relay.
+    g.online.leave()
+    g.mode = mode.clone()
+    g.at = if mode == "lan-join" { g.code.clone() } else { "" }
+    g.door = .Waits
+}
 /// Leaves the room, if there is one, and goes on alone with a bot.
 fn Game.part(mut g: Game) needs { rhi.Plat, rhi.Net } {
     g.online.leave()
     g.online = net.Online.enter(room(0), "", "")
     g.k.desc.pause_away = true
+    g.door = .Open
+    g.shelf.give_back()
 }
 /// Every second square of a hanging cloth, seen from both sides. x runs from hand to hand; a sag of 1 hangs one metre.
 fn squares(odd: u32) -> geo.Mesh {
@@ -113,6 +150,7 @@ fn Game.meet(mut g: Game) needs { rhi.Plat, rhi.Net } {
     if g.online.wire is .Some(_) && g.k.menu == .Title { g.part() }
     if g.online.wire is .Some(_) && g.k.starting() && g.online.room.state == .Playing { if g.online.room.is_host() { g.online.room.stop() } else { g.k.ui.toast("Only the host can start again", .Info, .Warn) } }
     let closed = false
+    let begins: Option<u64> = .None
     let luck = g.luck()
     let r = g.online.room
     if r.state == .Lobby {
@@ -121,20 +159,24 @@ fn Game.meet(mut g: Game) needs { rhi.Plat, rhi.Net } {
         if r.is_host() && r.all_ready() && (alone || r.present() >= 2) { let _ = r.start(luck) }
     }
     for e in std.mem.take(mut r.events) { match e {
-        .Started(seed) => g.yard = Yard.new(seed)
+        .Started(seed) => begins = .Some(seed)
         .Joined(name) => app.log("net: $name joined")
         .Left(name) => app.log("net: $name left, a bot takes over")
         .Closed(why) => {
             app.log("net: closed: $why")
-            g.k.ui.toast(why, .Info, .Warn)
+            // Such as "The room is full.": a third person would only watch, and has a blanket of their own instead.
+            if r.wanted.is_empty() { g.k.ui.toast("$why You play on with a bot.", .Info, .Warn) }
             closed = true
         }
         .Desync { with, at } => app.log("net: DESYNC with $with at tick ${at.tick}")
         _ => {}
     } }
     g.online.room = r
-    if closed { g.part() }
+    if begins is .Some(seed) { g.fresh(seed) }
+    if closed && !g.offered() { g.part() }
 }
+/// Another round, with the grafts that are on.
+fn Game.fresh(mut g: Game, seed: u64) needs { rhi.Plat } { g.yard = Yard.with(seed, g.shelf.round(graft.Rules { memory: 2, together: 6 }, seed)) }
 /// Plays the match up to now: `dt` seconds.
 fn Game.play(mut g: Game, dt: f32) {
     let m = if g.k.playing() { g.k.move_stick() } else { math.Vec2.ZERO }
@@ -142,25 +184,30 @@ fn Game.play(mut g: Game, dt: f32) {
     if g.online.room.step(mut g.yard, dt, bits) > 0 { g.press = false }
 }
 
-/// Where the hands of keeper `s` hold the blanket: left, right.
-fn Game.hands(g: Game, s: u64) -> (math.Vec3, math.Vec3) {
-    let (a, b) = (g.bodies[s].at, g.bodies[1 - s].at)
+/// Where keeper `s` is drawn, between the last two ticks.
+fn Game.seen(g: Game, s: u64) -> math.Vec3 { g.bodies[s].was.lerp(g.bodies[s].at, g.k.ease()) }
+/// Where the hands of a keeper at `a` hold the blanket, the other one being at `b`: left, right.
+fn hands(a: math.Vec3, b: math.Vec3) -> (math.Vec3, math.Vec3) {
     let f = b.sub(a).normalize_or_zero()
     let mid = a.add(f.scale(0.40)).add(math.Vec3.new(0.0, HIGH + 0.05, 0.0))
     let right = math.Vec3.new(-f.z, 0.0, f.x).scale(0.36)
     (mid.sub(right), mid.add(right))
 }
-/// Walks a body to `at` with its hands on the blanket.
-fn Body.step(mut b: Body, go: anim.Move, at: math.Vec3, yaw: f32, left: math.Vec3, right: math.Vec3) {
+/// Walks a body to `at`, with its hands on the blanket if there is one.
+fn Body.step(mut b: Body, go: anim.Move, at: math.Vec3, yaw: f32, left: math.Vec3, right: math.Vec3, holds: bool) {
     b.walker.grip = 30.0
     b.walker.tick(b.look.rig, go, TICK, mut b.look.pose, mut b.look.world, { _x, _z => 0.0 })
     b.walker.at = at
     b.walker.yaw = yaw
     let back = math.Quat.from_rotation_y(-yaw)
-    b.look.reach(0, back.mul_vec3(left.sub(at)), math.Vec3.NEG_Z)
-    b.look.reach(1, back.mul_vec3(right.sub(at)), math.Vec3.NEG_Z)
+    if holds {
+        b.look.reach(0, back.mul_vec3(left.sub(at)), math.Vec3.NEG_Z)
+        b.look.reach(1, back.mul_vec3(right.sub(at)), math.Vec3.NEG_Z)
+    }
     b.look.settle(at, yaw)
 }
+/// Nobody holds the other end: a page to meet somebody is open, grafts are on their way, or the room still waits.
+fn Game.alone(g: Game) -> bool { g.k.aside || !(g.door is .Open) || g.online.wire is .Some(_) && g.online.room.state != .Playing }
 /// One tick of both bodies, after the keepers of the rules.
 fn Game.walk(mut g: Game) {
     let was = [g.bodies[0].at, g.bodies[1].at]
@@ -168,22 +215,30 @@ fn Game.walk(mut g: Game) {
         let q = g.yard.keepers[s]
         let to = math.Vec3.new(q.x, 0.0, q.z)
         g.bodies[s].at = if to.distance(was[s]) > 2.0 { to } else { was[s].lerp(to, 0.5) }
+        g.bodies[s].was = if to.distance(was[s]) > 2.0 { to } else { was[s] }
     }
     for s in 0..2u64 {
-        let (left, right) = g.hands(s)
+        let (left, right) = hands(g.bodies[s].at, g.bodies[1 - s].at)
         let me = g.bodies[s].at
         let v = me.sub(was[s]).scale(1.0 / TICK)
         let yaw = seq.yaw_of(g.bodies[1 - s].at.sub(me))
         let (f, r) = (seq.heading(yaw, 0.0), math.Vec3.new(yaw.cos(), 0.0, -(yaw.sin())))
         let turn = (seq.wrap(yaw - g.bodies[s].walker.yaw) / TICK).clamp(-6.0, 6.0)
         let go = anim.Move { forward: v.dot(f).clamp(-4.0, 9.0), right: v.dot(r).clamp(-4.0, 4.0), turn }
-        g.bodies[s].step(go, me, yaw, left, right)
+        g.bodies[s].step(go, me, yaw, left, right, g.here > 0.0)
     }
 }
 /// One tick of what is only seen and heard: bodies, sounds, effects.
 fn Game.live(mut g: Game) needs { std.tasks.Tasks } {
     g.press = g.press || g.k.actions.pressed("dash")
     if g.k.actions.pressed("dash") { g.k.hear("dash") }
+    if g.alone() { g.here = 0.0 } else {
+        if g.here == 0.0 {
+            g.k.hear("hoot")
+            let _ = g.k.burst("dust", g.bodies[1 - g.me()].at.add(math.Vec3.new(0.0, 0.1, 0.0)))
+        }
+        g.here = (g.here + TICK * 7.0).min(1.0)
+    }
     g.walk()
     // Compare with the last tick: rollback may play a tick twice, but it is heard once.
     let y = g.yard
@@ -213,7 +268,7 @@ fn Game.tell(mut g: Game) {
     for name in ["first owlet", "full nest"] { g.k.agent.marker(name, math.Vec3.new(to.0, 0.0, to.1)) }
     g.k.agent.goal("first owlet", g.yard.caught > 0)
     g.k.agent.goal("full nest", g.yard.won())
-    g.k.agent.probe("full nest distance", (NEED - std.num.min(g.yard.caught, NEED)).to_f32())
+    g.k.agent.probe("full nest distance", (g.yard.need - std.num.min(g.yard.caught, g.yard.need)).to_f32())
     g.k.agent.probe("caught", g.yard.caught.to_f32())
     g.k.agent.probe("missed", g.yard.missed.to_f32())
     g.k.agent.note("round", if g.yard.won() { "won" } else if g.yard.lost() { "lost" } else { "playing" })
@@ -236,7 +291,10 @@ fn Game.owls(mut g: Game) {
         g.k.batch.push(bird, math.Mat4.from_scale_rotation_translation(math.Vec3.splat(0.72), math.Quat.from_rotation_y(std.f32.PI + 0.5 + nod * 0.25 + (i % 3).to_f32() * 0.3), seat(i).add(math.Vec3.new(0.0, nod.max(0.0) * 0.03, 0.0))))
     }
     let place = seated
-    for o in g.yard.owls {
+    // The rules move owlets in ticks; the picture shows them a moment before the newest one.
+    let back = if g.online.wire is .Some(_) && g.k.app.live { (1.0 - g.online.room.fraction()) * TICK } else { g.k.back() }
+    for q in g.yard.owls {
+        let o = Owlet { t: (q.t - back * q.pace()).max(0.0), ..q }
         let n = o.id.to_f32()
         let (pos, turn, size) = match o.way {
             0 => {
@@ -260,12 +318,17 @@ fn Game.owls(mut g: Game) {
 }
 fn Game.people(mut g: Game) {
     for s in 0..2u64 {
-        let at = math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(g.bodies[s].walker.yaw), g.bodies[s].at)
+        let size = if s == g.me() { 1.0f32 } else { 0.55 * std.f32.smoothstep(0.0, 0.1, g.here) + 0.45 * std.f32.smoothstep(0.0, 1.0, g.here) }
+        if size <= 0.0 { continue }
+        let at = math.Mat4.from_scale_rotation_translation(math.Vec3.splat(size), math.Quat.from_rotation_y(g.bodies[s].walker.yaw), g.seen(s))
         g.bodies[s].look.show(mut g.k, at)
     }
-    let (l0, r0) = g.hands(0)
-    let (l1, r1) = g.hands(1)
+    if g.here <= 0.0 { return }
+    let (l0, r0) = hands(g.seen(0), g.seen(1))
+    let (l1, r1) = hands(g.seen(1), g.seen(0))
     let (a, b) = (l0.lerp(r0, 0.5), l1.lerp(r1, 0.5))
+    // Whoever has just come brings the cloth over.
+    if g.here < 1.0 { if g.me() == 0 { b = a.lerp(b, g.here) } else { a = b.lerp(a, g.here) } }
     let d = a.distance(b)
     let sag = 0.10 + (APART_MAX - 0.8 - d).max(0.0) * 0.20 + g.yard.dip * 0.35
     let turn = math.Quat.from_rotation_y(seq.yaw_of(b.sub(a)) + std.f32.PI * 0.5)
@@ -277,12 +340,12 @@ fn Game.hud(mut g: Game) {
     let y = g.yard
     let room = g.online.room
     u.open("nest", ui.Area { anchor: .TopLeft, dx: 22.0, dy: 18.0, gap: 8.0 })
-    u.scene_text("${y.caught} / $NEED owlets", 26.0)
+    u.scene_text("${y.caught} / ${y.need} owlets", 26.0)
     u.open("misses", ui.Area { dir: .Row, gap: 5.0 })
-    for i in 0..MISSES { u.icon(.Heart, 24.0, if i + y.missed < MISSES { ui.rgb(0xff5d6c) } else { ui.rgba(0x1a1020, 0.55) }) }
+    for i in 0..y.misses { u.icon(.Heart, 24.0, if i + y.missed < y.misses { ui.rgb(0xff5d6c) } else { ui.rgba(0x1a1020, 0.55) }) }
     u.close()
     u.close()
-    let line = if room.state == .Joining { "Looking for room ${room.code}" } else if room.state == .Lobby { "Room ${room.code}: waiting for a friend. Dash starts with a bot" } else if y.tick < 420 { "Hold the blanket under the ring, one of you on each side" } else { "" }
+    let line = if room.state == .Joining && g.k.ticks > 600 { "No answer from room ${net.show_code(room.code)} yet. Is the code right?" } else if room.state == .Joining { "Looking for room ${net.show_code(room.code)}" } else if room.state == .Lobby { "Room ${net.show_code(room.code)}: waiting for a friend. ${if u.touch { "Dash" } else { u.control(g.k.settings.bindings, "dash") }} starts with a bot" } else if y.tick < y.said_until { y.said.clone() } else if y.tick < 420 { "Hold the blanket under the ring, one of you on each side" } else { "" }
     if !line.is_empty() {
         u.open("line", ui.Area { anchor: .Bottom, dy: 30.0 })
         u.scene_text(line, 20.0)
@@ -307,12 +370,23 @@ fn Game.finish(mut g: Game) needs { rhi.Plat } {
 
 pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, rhi.Net, std.tasks.Tasks } {
     if !g.k.begin() { return }
+    if g.k.picked is .Some(_) { g.k.aside = true }
+    if g.k.aside { g.together() }
     let dt = g.online.begin()
+    g.mods()
+    // Other grafts bring other files: open the garden again with them.
+    if g.shelf.tick(mut g.yard.grafts) {
+        g.k.unlearn()
+        g.level = stage(mut g.k)
+        g.fresh(g.luck())
+    }
+    if g.shelf.busy() { g.k.loading() }
     let _ = g.level.follow(mut g.k)
+    g.knock()
     g.meet()
     // Offline a menu stops the game; with somebody else in it, it goes on.
     let offline = g.online.wire is .None
-    if g.k.starting() && offline { g.yard = Yard.new(g.luck()) }
+    if g.k.starting() && offline { g.fresh(g.luck()) }
     while g.k.tick() {
         if offline { g.play(TICK) }
         g.live()
@@ -327,7 +401,7 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, rhi.Net, std.tasks.Tasks }
     g.level.draw(mut g.k)
     g.people()
     g.owls()
-    if g.k.playing() { g.hud() }
+    if g.k.playing() && !g.k.aside { g.hud() }
     g.k.show()
 }
 pub fn main() -> u8 {
