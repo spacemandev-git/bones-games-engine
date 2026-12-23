@@ -60,7 +60,7 @@ M4, least of 30, other builds running. Reading and placing in the sheet:
 ## Limits
 
 - A small file can use one picture, tile, name or template over and over. That ends at sums no drawn game reaches: 4 million pictures and events in all clips of a file, 64 MB of repeated names, 256 MB of what tiles and templates give to objects, 64 million pixels of tiles in one map. A file above them is refused, or read without the rest and `notes` says so.
-- A file may unpack to 67 million pixels, all frames together: 290 frames of 640 x 360, or 32 of 1920 x 1080. More needs a larger `Options.max_pixels`, and memory.
+- A file may unpack to 67 million pixels, all frames and their layers together: about 250 frames of 640 x 360, or 25 of 1920 x 1080. More needs a larger `Options.max_pixels`, and memory.
 - One picture is at most 2046 x 2046; a sheet has up to 8 pages of that size (`sheet.most`), 16 MB each.
 - Animated WebP and PNG files give their first picture. Take `.gif` or `.aseprite`.
 - Files are watched natively only, not in browsers. Files inside an `asset` pack are not found: leave them loose in `assets`.
