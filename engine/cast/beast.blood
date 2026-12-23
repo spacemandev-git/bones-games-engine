@@ -2,11 +2,23 @@
 namespace cast
 
 /// Bare trunk, arms or legs.
-fn Sculpt.torso(mut s: Sculpt, b: Body, mat: u32, c: math.Vec3, pale: math.Vec3) {
-    s.tube(mat, 56, 46) { u, v =>
+/// `arms` is the colour of arms that grow out of it; without them it is a body for other parts to cover, or a close shirt
+/// over bare arms. `coat` are the lowest height and the colour of fur on it: the skin below has its colour, so that nothing
+/// shines through between the tufts.
+fn Sculpt.torso(mut s: Sculpt, b: Body, mat: u32, c: math.Vec3, pale: math.Vec3, arms: Option<math.Vec3>, legs: Option<math.Vec3>, coat: Option<(f32, math.Vec3)>) {
+    let solid = arms is .Some(_)
+    let ease: f32 = if solid { 0.0 } else { 0.003 }
+    let limb = arms ?? c.scale(0.8)
+    let k = if solid { Sleeves { cuff: b.arm_end(), rows: 34, thick: 0.0, ring: true, legs } } else { Sleeves { cuff: 0.13, rows: 14, thick: 0.003, ring: true, legs } }
+    let grown = legs is .Some(_)
+    let place = Rows { top: 1.50, low: 1.28, end: 0.80, first: 0.30 }
+    s.jacket(b, mat, 72, 50, k, { u, v =>
         let a = u * std.f32.TAU - std.f32.PI
-        let y = anim.lerp(0.80, 1.50, v)
-        let p = b.trunk(a, y, 0.0)
+        let y = place.at(v)
+        // Legs begin at the fold of the groin, and behind under the seat.
+        if grown && y < 1.02 { y = 1.02 - (1.02 - y) * (1.02 - groin(a)) / (1.02 - place.end) }
+        let p = b.torso_at(a, y, ease)
+        if grown { p = b.seat(p) }
         // Chest, belly and the shoulder blades.
         let x = p.x / std.f32.max(b.chest, 0.6)
         let front = std.f32.max(a.cos(), 0.0)
@@ -15,14 +27,37 @@ fn Sculpt.torso(mut s: Sculpt, b: Body, mat: u32, c: math.Vec3, pale: math.Vec3)
         p.z += std.f32.max(-a.cos(), 0.0) * blade - front * chest
         let light = front * bell(x, 0.10) * anim.smooth(1.42, 1.30, y)
         let navel = 1.0 - 0.6 * bell(x, 0.007) * bell(y - 1.03, 0.008) * front
-        Pt { p, c: c.lerp(pale, 0.8 * light).scale(navel * (0.85 + 0.3 * noise(p.scale(12.0)))), b: b.trunk_bones(p) }
+        let own = c.lerp(pale, 0.8 * light)
+        if coat is .Some(f) { own = own.lerp(f.1, anim.smooth(f.0 - 0.035, f.0 + 0.02, y)) }
+        Pt { p, c: own.scale(navel * (0.85 + 0.3 * noise(p.scale(12.0)))), b: if grown { b.seat_bones(p) } else { b.trunk_bones(p) }, hid: b.hid_trunk(a, y) }
+    }, { u, v => b.armhole(u * std.f32.TAU - std.f32.PI, place.at(v), ease) }) { i, t, a, from =>
+        let own = if coat is .Some(f) { f.1.lerp(limb, anim.smooth(0.0, 0.06, from)) } else { limb }
+        if solid { b.bare_arm(i, t, a, own) } else { (b.arm_at(i, t, a, ease + 0.001), own) }
     }
+}
+/// Height of the line where the legs begin, at the angle `a` round the trunk.
+fn groin(a: f32) -> f32 { 0.800 + anim.lerp(0.060, 0.115, 0.5 + 0.5 * a.cos()) * a.sin().abs().pow(1.2) }
+/// The lower trunk widens to the thighs that carry it.
+fn Body.seat(b: Body, p: math.Vec3) -> math.Vec3 {
+    let k = anim.smooth(b.hip_y() + 0.10, b.hip_y() - 0.02, p.y) * anim.smooth(0.02, 0.09, p.x.abs())
+    if k <= 0.0 { return p }
+    let s: u64 = if p.x < 0.0 { 0 } else { 1 }
+    let q = b.leg_at(s, p.y, b.round_leg(s, p).1, 0.0)
+    let mid = v3(side(s) * b.leg_x(), p.y, 0.004)
+    if q.distance(mid) > p.distance(mid) { p.lerp(q, k) } else { p }
+}
+/// Where the skin of an arm ends, metres from the shoulder: just past the edge of the hand.
+fn Body.arm_end(b: Body) -> f32 { UPPER + LOWER + (HAND_START + 0.0075) * b.hands }
+/// Place and colour of the skin of an arm.
+fn Body.bare_arm(b: Body, i: u64, t: f32, a: f32, c: math.Vec3) -> (math.Vec3, math.Vec3) {
+    let p = b.arm_at(i, t, a, 0.0)
+    (p, c.lerp(c.mul(v3(1.0, 0.74, 0.70)), 0.6 * bell(t - UPPER, 0.03) * std.f32.max(-a.cos(), 0.0)).scale(0.85 + 0.3 * noise(p.scale(12.0))))
 }
 fn Sculpt.legs(mut s: Sculpt, b: Body, mat: u32, c: math.Vec3) {
     for i in 0..2u64 { s.tube(mat, 30, 40) { u, v =>
         let y = anim.lerp((0.955 + b.up), 0.055, v)
         let p = b.leg_at(i, y, u * std.f32.TAU, 0.0)
-        Pt { p, c: c.scale(0.85 + 0.3 * noise(p.scale(12.0))), b: b.leg_bones(i, y) }
+        Pt { p, c: c.scale(0.85 + 0.3 * noise(p.scale(12.0))), b: b.leg_skin(i, p) }
     } }
 }
 /// Bare feet or paws with toes and nails.
@@ -49,13 +84,22 @@ fn Sculpt.feet(mut s: Sculpt, b: Body, mat: u32, c: math.Vec3, nail: math.Vec3, 
     }
 }
 /// Fur over a region: `on` trunk, arms, legs, beard or mane, between two heights or distances.
-fn Sculpt.fur(mut s: Sculpt, b: Body, on: str, from: f32, to: f32, n: u32, long: f32, wide: f32, c: math.Vec3, pale: math.Vec3) {
+fn Sculpt.fur(mut s: Sculpt, b: Body, k: Looks, on: str, from: f32, to: f32, n: u32, long: f32, wide: f32, c: math.Vec3, pale: math.Vec3) {
     let h = b.head
+    if on == "beard" { return s.whiskers(b, k, n, long, wide, c, pale) }
     if on == "trunk" { s.tufts(n, long, wide, 51) { u, v =>
-        let (a, y) = (v * std.f32.TAU, anim.lerp(to, from, u))
-        let p = b.trunk(a, y, 0.0)
-        let out = outward(p, b.trunk(a + 0.05, y, 0.0), b.trunk(a, y - 0.008, 0.0), v3(a.sin(), 0.25, -a.cos()))
-        Root { q: Pt { p, c: c.lerp(pale, bell(p.x, 0.08) * std.f32.max(a.cos(), 0.0)), b: b.trunk_bones(p) }, out, flow: flat(v3(a.sin() * 0.35, -1.0, -a.cos() * 0.35), out) }
+        let a = v * std.f32.TAU
+        // The shoulders are flat: much skin for little height.
+        let y = anim.lerp(to, from, u.pow(1.0 + 0.7 * a.sin().abs()))
+        // Where the arm begins there is no trunk: what would grow there grows on top of the shoulder.
+        if b.armhole(a, y, 0.0) < 0.015 { y = 1.468 }
+        let p = b.torso_at(a, y, 0.0)
+        // On the shoulder it lies along the round of it.
+        let high = anim.smooth(1.36, 1.42, y)
+        let out = b.outside(if p.x < 0.0 { 0 } else { 1 }, p)
+        let away = anim.lerp(0.35, 1.8, high)
+        let flow = flat(v3(a.sin() * away, -1.0, -a.cos() * away), out)
+        Root { q: Pt { p, c: c.lerp(pale, bell(p.x, 0.08) * std.f32.max(a.cos(), 0.0)), b: b.trunk_bones(p) }, out, flow, long: 1.0 - 0.2 * high, tip: .Some(b.trunk_bones(p.add(flow.scale(long * 0.75)))) }
     } } else if on == "arms" { for i in 0..2u64 { s.tufts(n / 2, long, wide, 52 + i.to_u32()) { u, v =>
         let (a, t) = (v * std.f32.TAU, anim.lerp(from, to, u))
         let p = b.arm_at(i, t, a, 0.0)
@@ -64,42 +108,26 @@ fn Sculpt.fur(mut s: Sculpt, b: Body, on: str, from: f32, to: f32, n: u32, long:
     } } } else if on == "legs" { for i in 0..2u64 { s.tufts(n / 2, long, wide, 54 + i.to_u32()) { u, v =>
         let (a, y) = (v * std.f32.TAU, anim.lerp(to, from, u))
         let p = b.leg_at(i, y, a, 0.0)
-        Root { q: Pt { p, c: c.lerp(pale, anim.smooth(0.6, 1.0, u)), b: b.leg_bones(i, y) }, out: v3(a.sin(), 0.0, -a.cos()), flow: v3(0.0, -1.0, 0.0) }
-    } } } else if on == "beard" { s.tufts(n, long * h, wide * h, 56) { u, v =>
-        // Every sixth grows on the upper lip and falls to both sides of the mouth.
-        if (u * 997.0) % 1.0 < 0.16 {
-            let x = v * 2.0 - 1.0
-            let (a, y) = (x * 0.42, MOUTH_Y + 0.0135 - 0.012 * x * x)
-            let p = b.head_at().add(b.soft(skull(a, y, 0.004)).scale(h))
-            return Root { q: Pt { p, c: c.lerp(pale, 0.3), b: Bones.one(b.j(J_HEAD)) }, out: v3(a.sin(), 0.15, -a.cos()).normalize_or_zero(), flow: v3(std.f32.copysign(0.35 + 0.5 * x.abs(), x), -0.65, -0.15).normalize_or_zero(), long: 0.40 + 0.15 * x.abs() }
-        }
-        // From the sideburns over the cheeks round the mouth to the jaw, longest under the chin.
-        let a = (v * 2.0 - 1.0) * 1.62
-        let x = a.abs()
-        let top = if x < 0.55 { anim.lerp(MOUTH_Y - 0.016, MOUTH_Y + 0.004, anim.smooth(0.22, 0.50, x)) } else { anim.lerp(MOUTH_Y + 0.004, 0.112, anim.smooth(0.50, 1.55, x)) }
-        let y = anim.lerp(top, -0.032 + 0.030 * (x / 1.62).pow(2.0), u.pow(0.8))
-        let p = b.head_at().add(b.soft(skull(a, y, 0.0)).scale(h))
-        let low = anim.smooth(0.040, -0.028, y)
-        Root { q: Pt { p, c: c.lerp(pale, u * 0.6), b: Bones.two(b.j(J_HEAD), b.j(J_JAW), 0.8 * anim.smooth(1.4, 0.6, x) * anim.smooth(MOUTH_Y + 0.004, MOUTH_Y - 0.010, y)) }, out: v3(a.sin(), 0.1, -a.cos()).normalize_or_zero(), flow: v3(a.sin() * 0.20, -0.9, -a.cos() * anim.lerp(0.10, 0.62, low)).normalize_or_zero(), long: 0.42 + 0.58 * low * anim.smooth(1.9, 0.7, x) }
-    } } else if on == "cheeks" { s.tufts(n, long * h, wide * h, 57) { u, v =>
+        Root { q: Pt { p, c: c.lerp(pale, anim.smooth(0.6, 1.0, u)), b: b.leg_skin(i, p) }, out: v3(a.sin(), 0.0, -a.cos()), flow: v3(0.0, -1.0, 0.0) }
+    } } } else if on == "cheeks" { s.tufts(n, long * h, wide * h, 57) { u, v =>
         let o: f32 = if (v * 2.0) < 1.0 { -1.0 } else { 1.0 }
         let q = v * 2.0 % 1.0
         let (a, y) = (o * anim.lerp(1.15, 2.05, u), anim.lerp(-0.015, 0.105, q))
-        let p = b.head_at().add(skull(a, y, -0.002).scale(h))
+        let p = b.on_head(skull(a, y, -0.002))
         let out = v3(a.sin(), 0.0, -a.cos()).normalize_or_zero()
         Root { q: Pt { p, c: pale.lerp(c, anim.smooth(0.035, 0.065, y)), b: Bones.one(b.j(J_HEAD)) }, out: out, flow: v3(o * 0.62, -0.55, 0.55).normalize_or_zero() }
     } } else if on == "brow" { s.tufts(n, long * h, wide * h, 59) { u, v =>
         // From above the eyes back over the forehead, flat to the skull.
         let a = (v * 2.0 - 1.0) * 1.5
         let y = anim.lerp(0.118 - 0.02 * a.abs(), 0.2280, u.pow(0.8))
-        let p = b.head_at().add(skull(a, y, -0.002).scale(h))
+        let p = b.on_head(skull(a, y, -0.002))
         let out = outward(skull(a, y, 0.0), skull(a + 0.05, y, 0.0), skull(a, y - 0.004, 0.0), skull(a, y, 0.0).sub(v3(0.0, 0.10, 0.0)))
         Root { q: Pt { p, c, b: Bones.one(b.j(J_HEAD)) }, out, flow: flat(v3(a.sin() * 0.5, 0.8 - u * 0.6, 0.5 + 0.5 * u), out) }
     } } else { s.tufts(n, long * h, wide * h, 58) { u, v =>
         // Over the crown, down the back of the head and neck.
         let a = std.f32.PI + (v * 2.0 - 1.0) * anim.lerp(2.9, 1.7, anim.smooth(0.0, 0.5, u))
         let y = anim.lerp(0.2282, -0.02, u)
-        let p = b.head_at().add(skull(a, y, -0.002).scale(h))
+        let p = b.on_head(skull(a, y, -0.002))
         let out = outward(skull(a, y, 0.0), skull(a + 0.05, y, 0.0), skull(a, y - 0.004, 0.0), skull(a, y, 0.0).sub(v3(0.0, 0.09, 0.0)))
         Root { q: Pt { p, c, b: Bones.one(b.j(J_HEAD)) }, out, flow: flat(v3(a.sin() * 0.3, -0.75, 0.55), out) }
     } }

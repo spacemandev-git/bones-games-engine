@@ -1,0 +1,180 @@
+/// A person who leans on a thing and pushes it: palms held on its edge, back and hips in one line with the leg behind.
+namespace anim
+
+/// Keep one per person. Each tick: `follow` before the walker's, which then goes to the place it returns, and `pose` after it.
+/// The walker stands further back than the body that pushes, so that its own steps make room for the lean.
+@derive(Copy) pub struct Brace {
+    /// 0 walks freely .. 1 pushes.
+    pub weight: f32 = 0.0
+    gain: f32 = 0.0
+    /// Where the hands are, in the frame of the thing.
+    hold: [math.Vec3; 2] = [math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }; 2]
+    round: bool = false
+    side: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// A hand that is being set down elsewhere, 2 for none: from where, and how far it has come.
+    moving: u64 = 2
+    from: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    done: f32 = 0.0
+    deep: f32 = 0.0
+    thing: Xf = Xf {}
+    idle: f32 = 9.0
+    spent: bool = false
+}
+/// What is pushed: its middle and turn, half its size, whether it is round like a barrel, and how far below the top of that
+/// the edge is that hands find, for a crate with something piled on it.
+@derive(Copy) pub struct Load { pub at: Xf, pub half: math.Vec3, pub round: bool = false, pub piled: f32 = 0.0 }
+/// How far the soles stand from what is pushed, and how wide apart the hands are, for somebody 1.75 m tall.
+const STAND_OFF: f32 = 0.68
+const HANDS_APART: f32 = 0.19
+/// Where a hand of somebody at `me`, in the frame of the thing, goes.
+fn Brace.reach_for(b: Brace, l: Load, me: math.Vec3, s: u64, k: f32) -> math.Vec3 {
+    let wide = if b.side.x.abs() > 0.5 && !l.round { l.half.z } else { l.half.x }
+    // To the right of who looks at it.
+    let right = v3(b.side.z, 0.0, -b.side.x)
+    let apart = std.f32.min(HANDS_APART * k, if l.round { wide * 0.6 } else { wide - 0.05 })
+    let mid = if l.round { 0.0 } else { me.dot(right).clamp(apart - wide + 0.05, wide - apart - 0.05) }
+    let x = mid + (if s == 0 { -apart } else { apart })
+    let out = if l.round { (b.deep * b.deep - x * x).sqrt() } else { b.deep }
+    right.scale(x).add(b.side.scale(out)).add(v3(0.0, std.f32.min(l.half.y - l.piled - 0.07 * k, me.y + 1.18 * k), 0.0))
+}
+/// `at` is the body on its soles, `way` where it pushes, level, one long, or zero when it does not. Returns where to walk to.
+pub fn Brace.follow(mut b: Brace, r: Rig, at: math.Vec3, way: math.Vec3, load: Option<Load>, dt: f32) -> math.Vec3 {
+    let k = r.hip_height / 0.93
+    let push = false
+    if load is .Some(l) && way.length_sq() > 0.5 {
+        let mine = rot(l.at.q.conjugate(), way.neg())
+        let me = l.at.inverse().point(at)
+        if b.weight < 0.02 {
+            b.side = if mine.x.abs() * l.half.z > mine.z.abs() * l.half.x { v3(std.f32.copysign(1.0, mine.x), 0.0, 0.0) } else { v3(0.0, 0.0, std.f32.copysign(1.0, mine.z)) }
+            if l.round { b.side = v3(mine.x, 0.0, mine.z).normalize_or_zero() }
+            b.deep = if b.side.x.abs() > 0.5 { l.half.x } else { l.half.z }
+            for s in 0..2u64 { b.hold[s] = b.reach_for(l, me, s, k) }
+            b.moving = 2
+            b.round = l.round
+            b.spent = false
+        }
+        // Round the corner: let go and take hold again.
+        if mine.dot(b.side) < 0.6 { b.spent = true }
+        // Who has come too far to one side sets one hand after the other elsewhere, the one that lags first.
+        if b.moving == 2 && !l.round {
+            let gone = b.reach_for(l, me, 0, k).sub(b.hold[0]).dot(v3(b.side.z, 0.0, -b.side.x))
+            let s: u64 = if gone > 0.0 { 1 } else { 0 }
+            let far = b.reach_for(l, me, s, k).distance(b.hold[s])
+            if far < 0.12 * k { s = 1 - s }
+            if b.reach_for(l, me, s, k).distance(b.hold[s]) > 0.12 * k {
+                b.moving = s
+                b.from = b.hold[s]
+                b.done = 0.0
+            }
+        }
+        if b.moving < 2 {
+            b.done = std.f32.min(b.done + dt / 0.26, 1.0)
+            let t = smooth(0.0, 1.0, b.done)
+            b.hold[b.moving] = b.from.lerp(b.reach_for(l, me, b.moving, k), t).add(b.side.scale(0.05 * k * (b.done * 3.1415927).sin()))
+            if b.done >= 1.0 { b.moving = 2 }
+        }
+        push = !b.spent
+        b.thing = l.at
+    } else if load is .Some(l) { b.thing = l.at }
+    b.idle = if push { 0.0 } else { b.idle + dt }
+    let (w, v) = (b.weight, b.gain)
+    glide(mut w, mut v, if push || (b.idle < 0.25 && !b.spent) { 1.0 } else { 0.0 }, if push { 11.0 } else { 9.0 }, dt)
+    b.weight = sat(w)
+    b.gain = v
+    if b.weight < 0.0005 && !push {
+        b.weight = 0.0
+        return at
+    }
+    let out = rot(b.thing.q, b.side)
+    let flat = v3(out.x, 0.0, out.z).normalize_or_zero()
+    let gap = at.sub(b.thing.p).dot(flat) - b.deep
+    at.add(flat.scale(std.f32.max(STAND_OFF * k - gap, 0.0) * b.weight))
+}
+/// Out of the thing where a hand is.
+fn Brace.faces(b: Brace, s: u64) -> math.Vec3 { if b.round { v3(b.hold[s].x, 0.0, b.hold[s].z).normalize_or_zero() } else { b.side } }
+/// The way of walking that goes with it: short steps on bent knees.
+pub fn Brace.style(b: Brace, st: Style) -> Style {
+    let w = b.weight
+    Style { stride: st.stride * lerp(1.0, 0.72, w), crouch: st.crouch + 0.10 * w, bounce: st.bounce * lerp(1.0, 0.35, w), sway: st.sway * lerp(1.0, 0.6, w), swing: st.swing * (1.0 - w), width: st.width * lerp(1.0, 1.25, w), ..st }
+}
+/// Where an ankle comes to when its heel rises `up` degrees and the ball of the foot stays.
+fn over(ankle: math.Vec3, own: math.Quat, ball: math.Vec3, axis: math.Vec3, up: f32) -> math.Vec3 { ankle.add(rot(own, ball)).sub(rot(math.Quat.from_axis_angle(axis, deg(up)).mul(own), ball)) }
+/// Leans, takes hold and pushes off. `at` is where the pose stands in the world.
+pub fn Brace.pose(b: Brace, r: Rig, mut pose: [Xf], mut world: [Xf], at: Xf) {
+    let w = b.weight
+    if w <= 0.0 || !r.is_humanoid() { return }
+    let k = r.hip_height / 0.93
+    let home = at.inverse()
+    let turn = home.q.mul(b.thing.q)
+    let way = rot(turn, b.side.neg())
+    let ahead = v3(way.x, 0.0, way.z).normalize_or_zero()
+    let axis = math.Vec3.Y.cross(ahead)
+    let feet = [world[r.of(FOOT).to_u64()], world[r.of(FOOT + RIGHT).to_u64()]]
+    let hips = r.of(HIPS).to_u64()
+    let goal: [math.Vec3; 2] = [math.Vec3.ZERO; 2]
+    for s in 0..2u64 { goal[s] = home.point(b.thing.point(b.hold[s])).add(rot(turn, b.faces(s)).scale(0.024 * k)) }
+    // Hips ahead of the feet, and lower the lower the hands are.
+    let low = sat((1.05 * k - goal[0].y) / (0.5 * k))
+    let base = if r.parent[hips] < 0 { Xf {} } else { world[r.parent[hips].to_u64()] }
+    pose[hips].p = base.inverse().point(world[hips].p.add(ahead.scale(0.13 * k * w)).add(v3(0.0, -(0.05 + 0.10 * low) * k * w, 0.0)))
+    pose[hips].q = local_rot(base, math.Quat.from_axis_angle(axis, deg(17.0 + 9.0 * low) * w).mul(world[hips].q))
+    to_world(r, pose, mut world)
+    if r.of(CHEST) >= 0 {
+        let chest = r.of(CHEST).to_u64()
+        turn_to(r, mut pose, mut world, chest, math.Quat.from_axis_angle(axis, deg(5.0 + 15.0 * low) * w).mul(world[chest].q))
+    }
+    // Arms nearly straight: what is missing or too much, the hips make up for, by the arm that has further to go.
+    let (need, down): (f32, f32) = (-1.0, 0.0)
+    for s in 0..2u64 {
+        let o = s.to_u32() * RIGHT
+        let (a, f, h) = (r.of(ARM + o).to_u64(), r.of(FORE + o).to_u64(), r.of(HAND + o).to_u64())
+        let long = (world[a].p.distance(world[f].p) + world[f].p.distance(world[h].p)) * 0.95
+        let d = goal[s].sub(world[a].p)
+        // Shoulders come down until the arms point at least a third forwards.
+        let drop = std.f32.max(-d.y - long * 0.86, 0.0)
+        down = std.f32.max(down, drop)
+        let aside = d.sub(ahead.scale(d.dot(ahead)))
+        need = std.f32.max(need, d.dot(ahead) - std.f32.max(long * long - (d.y + drop) * (d.y + drop) - aside.x * aside.x - aside.z * aside.z, 0.0).sqrt())
+    }
+    let base2 = if r.parent[hips] < 0 { Xf {} } else { world[r.parent[hips].to_u64()] }
+    pose[hips].p = base2.inverse().point(world[hips].p.add(ahead.scale(need.clamp(-0.12 * k, 0.22 * k) * w)).add(v3(0.0, -std.f32.min(down, 0.16 * k) * w, 0.0)))
+    to_world(r, pose, mut world)
+    let head = r.of(HEAD).to_u64()
+    turn_to(r, mut pose, mut world, head, math.Quat.from_axis_angle(axis, -deg(14.0 + 18.0 * low) * w).mul(world[head].q))
+    for s in 0..2u64 {
+        let o = s.to_u32() * RIGHT
+        let foot = r.of(FOOT + o).to_u64()
+        let thigh = r.of(THIGH + o).to_u64()
+        let shin = r.of(SHIN + o).to_u64()
+        let sole = r.sole(s)
+        let ball = sole.ball.sub(sole.ankle)
+        let own = feet[s].q.mul(r.world[foot].q.conjugate())
+        let long = (world[thigh].p.distance(world[shin].p) + r.rest[foot].p.length()) * 0.985
+        // The leg behind stays straight and its heel comes up as far as it must.
+        let (few, much) = (0.0f32, 65.0f32)
+        if over(feet[s].p, own, ball, axis, 0.0).distance(world[thigh].p) > long {
+            for _n in 0..9u32 {
+                let mid = (few + much) * 0.5
+                if over(feet[s].p, own, ball, axis, mid).distance(world[thigh].p) > long { few = mid } else { much = mid }
+            }
+        } else { much = 0.0 }
+        let q = math.Quat.from_axis_angle(axis, deg(much)).mul(feet[s].q)
+        reach(r, mut pose, mut world, thigh, shin, foot, over(feet[s].p, own, ball, axis, much), math.Vec3.ZERO, 1.0)
+        turn_to(r, mut pose, mut world, foot, q)
+        if r.of(TOE + o) >= 0 {
+            let toe = r.of(TOE + o).to_u64()
+            turn_to(r, mut pose, mut world, toe, own.mul(r.world[toe].q))
+        }
+    }
+    for s in 0..2u64 {
+        let out: f32 = if s == 0 { -1.0 } else { 1.0 }
+        let into = rot(turn, b.faces(s).neg()).normalize_or_zero()
+        // The palm on the edge, the fingers up, a little outwards and over it.
+        let side = into.cross(math.Vec3.Y).scale(out)
+        let up = v3(0.0, 1.0, 0.0).add(side.scale(0.22)).normalize_or_zero()
+        let (x, y) = (into.scale(-out), up.neg())
+        let hand = r.of(HAND + s.to_u32() * RIGHT).to_u64()
+        shape_hand(r, mut pose, s, Hand { close: lerp(0.3, 0.38, w), spread: 0.2 * w })
+        hand_to(r, mut pose, mut world, s.to_u32(), goal[s], .Some(quat_of(x, y, x.cross(y)).mul(r.stand[hand])), w)
+    }
+}
