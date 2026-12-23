@@ -119,6 +119,7 @@ A `live` round lasts as long as its play: 8 rounds of 180 s, 4 at once, up to 6 
   | as large | 32 | 48 |
   | half as large | 128 | 160 |
 
+  Two players, one of which always finishes and the other half the time: with two measures, about 10 of 100 tables tell them apart with 5 seeds, 40 with 8 and 98 with 20; with three measures 5, 20 and 95. **So a tie at 8 seeds does not mean equally good.**
   `--seeds 101..132` plays others than the task names.
 - **Two versions of a program are two players.** The bench knows them by the command and the files it names, so `python3 me.py` is another one after you change `me.py`, but not after you change what `me.py` loads. They get a row each, as `me#1a2b` and `me#9f0e`. A row with runs from more than one `bench run` has a remark, for the program may have changed in between.
 - **`!`** behind a name: something was wrong with its runs. The remarks under the table say what, for which seeds, the runs' own first.
@@ -187,7 +188,7 @@ same blurred. A number that is not clearly above these two says nothing for your
 | --- | --- | --- |
 | action | Do other actions lead to another future, and to the right one? | 25 is guessing among four |
 | memory | Is a thing still there after one has looked away? | about 50 and less: not there, or not sharp, or not in its exact place |
-| space | Does the picture move as the camera does? | 0 stands still or moves without sense |
+| space | Does the picture move as the camera does? | 0 stands still or moves without sense. A small delay already costs nearly everything: true pictures, a quarter of a second late, get 6 |
 | events | Does the coin vanish, the reward come, the goal fall, and just then? | 0 says nothing; false alarms cost points |
 | drift | How long does it hold? | a curve second by second. Blur helps here: who does not know does better to blur than to guess sharply |
 | worlds | Does it hold where it was never trained? | a share of drift in known worlds. Read both drifts, and no number if it is not good in known worlds either |
