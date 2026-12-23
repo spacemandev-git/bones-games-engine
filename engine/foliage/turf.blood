@@ -40,11 +40,33 @@ const RINGS = 14u;
   let xz = turf.origin + half + edge * (half + away); let from_ = turf_mirror(xz); let k = smoothstep(0.0, turf.size * 0.6, away); var w = vec3f(xz.x, mix(turf_height(from_), turf.n.y, k), xz.y); if (ring == 0u) { w.y = turf_h(vec2i(round((xz - turf.origin) / turf.cell))); }
   let s = sign(turf_mirror(xz + 0.01) - from_); let n = turf_normal(from_); return O(bones.vp * vec4f(w, 1), w, normalize(vec3f(n.x * s.x * (1.0 - k), n.y, n.z * s.y * (1.0 - k))));
 }
+// Loose stones, `scale` cells to a metre, of which a share `fill` holds one. xy: slope, z: 1 on a stone, w: its tone, or the shade it throws beside itself.
+fn pebbles(q: vec2f, scale: f32, fill: f32) -> vec4f {
+  let p = q * scale; let c = floor(p); var top = 0.0; var near = 9.0; var out_ = vec4f(0);
+  for (var j = -1; j <= 1; j++) { for (var i = -1; i <= 1; i++) {
+    let k = c + vec2f(f32(i), f32(j)); let h = fw_hash(k); if (h > fill) { continue; }
+    let h2 = fw_hash(k + 71.0); let h3 = fw_hash(k + 233.0); let o = p - k - 0.5 - (vec2f(h2, h3) - 0.5) * 0.6; let a = h3 * 6.28; let r = 0.20 + 0.30 * h2 * h2;
+    let e = vec2f(cos(a) * o.x + sin(a) * o.y, (cos(a) * o.y - sin(a) * o.x) * 1.45) / r; let d = length(e); near = min(near, d);
+    if (d < 1.0) { let y = r * sqrt(1.0 - d * d); if (y > top) { top = y; out_ = vec4f(o / r * min(1.0 / sqrt(1.02 - d * d), 2.5), 1.0, h / fill); } }
+  } }
+  if (top == 0.0) { out_.w = smoothstep(0.95, 1.5, near); } return out_;
+}
 fn rough_at(q: vec2f) -> f32 { return 0.35 * fw_noise(q * 7.0 + 2.0 * fw_noise(q * 3.0)) + 0.4 * fw_noise(q * 19.0) + 0.25 * fw_noise(q * 41.0); }
 @fragment fn fs(i: O) -> @location(0) vec4f {
   let d = distance(i.w, bones.eye.xyz); let px = d * 2.0 / (bones.proj[1][1] * bones.screen.y); let q = i.w.xz; let off = max(abs(q.x - turf.origin.x - turf.size * 0.5), abs(q.y - turf.origin.y - turf.size * 0.5)) - turf.size * 0.5;
-  var m = turf_mask(q); if (off > 0.0) { m = mix(turf_mask(turf_mirror(q)), vec4f(turf.n.zw, 0, 0), smoothstep(0.2, 1.5, off / turf.size)); } let c = turf_albedo(q, m, px);
+  var m = turf_mask(q); if (off > 0.0) { m = mix(turf_mask(turf_mirror(q)), vec4f(turf.n.zw, 0, 0), smoothstep(0.2, 1.5, off / turf.size)); } var c = turf_albedo(q, m, px);
   let fine = saturate(0.06 / px - 1.0); var bump = vec2f(0); if (fine > 0.0) { let e = 0.03 + px; let at = rough_at(q); bump = 2.0 * fine * (vec2f(rough_at(q + vec2f(e, 0)), rough_at(q + vec2f(0, e))) - at); }
+  let trod = turf.dirt.a * smoothstep(0.45, 0.75, m.b);
+  if (trod > 0.0) {
+    // A trodden path: packed smooth in the middle, stones pushed to its sides, weeds where fewer feet go.
+    let side = 1.0 - smoothstep(0.80, 1.0, m.b); let patch_ = fw_noise(q * 0.9 + 31.0); bump *= 1.0 - 0.72 * trod;
+    c = mix(c, turf.dirt.rgb * (0.66 + 0.30 * fw_noise(q * 0.55) + 0.24 * fw_noise(q * 3.1 + 7.0)), trod * 0.8);
+    c = mix(c, turf_meadow(q) * 0.55, trod * smoothstep(0.55, 0.72, patch_ * 0.55 + side * 0.35 + fw_noise(q * 6.0) * 0.25) * 0.75);
+    let big = saturate(0.020 / px - 0.35); let small = saturate(0.008 / px - 0.35);
+    if (big > 0.0) { let a = pebbles(q, 9.0, 0.10 + 0.42 * side * patch_); let b = pebbles(q + 3.7, 27.0, 0.28 + 0.4 * side); let tint = mix(vec3f(0.24, 0.21, 0.19), vec3f(0.35, 0.29, 0.22), b.w);
+      if (b.z > 0.0) { c = mix(c, tint, 0.7 * small * trod); bump -= b.xy * 0.55 * small * trod; } else { c *= mix(1.0, 0.72 + 0.28 * b.w, small * trod); }
+      if (a.z > 0.0) { c = mix(c, mix(vec3f(0.20, 0.185, 0.18), vec3f(0.31, 0.27, 0.225), a.w), 0.85 * big * trod); bump = mix(bump, -a.xy * 0.9, big * trod); } else { c *= mix(1.0, 0.6 + 0.4 * a.w, big * trod); } }
+  }
   bones_flat_normal = normalize(i.n); let n = normalize(bones_flat_normal - vec3f(bump.x, 0, bump.y) * 0.5); let far = smoothstep(0.75, 1.0, d / bones.cascade_far.w); var s = bones_surface(c * mix(1.0, mix(1.0, 0.5, m.g), far) * mix(1.0, 0.42, m.r * (1.0 - m.b) * saturate(1.0 - px * 12.0)), n, 1.0, 0.0);
   s.ao = mix(1.0, 0.45, m.g) * mix(1.0, 0.7, m.r * saturate(1.0 - px * 12.0)); s.ior = 1.25; return vec4f(bones_fog(f_light(s, i.w, i.p.xy, F_FINE), i.w), 1);
 }
@@ -59,6 +81,8 @@ pub struct TurfDesc {
     pub moss: math.Vec3 = math.Vec3 { x: 0.045, y: 0.075, z: 0.014 }
     /// Woods too far away to draw as trees.
     pub canopy: math.Vec3 = math.Vec3 { x: 0.045, y: 0.075, z: 0.022 }
+    /// 1 makes bare earth a trodden path with loose stones and weeds; 0 leaves it plain soil.
+    pub gravel: f32 = 0.0
 }
 /// Ground data on the GPU: heights, masks and colours. `Grass` grows from it; `draw` shows plain ground beneath.
 pub struct Turf {
@@ -99,7 +123,7 @@ pub fn Turf.new(f: gfx.Frame, land: geo.Heights, d: TurfDesc, mask: |f32, f32| -
     let all = rhi.VERTEX | rhi.FRAGMENT | rhi.COMPUTE
     let layout = rhi.layout([rhi.Slot.uniform(0, all), rhi.Slot.texture_raw(1, all, .D2), rhi.Slot.texture(2, all, .D2), rhi.Slot.sampler(3, all)])
     let u: Vec<f32> = [land.origin_x, land.origin_z, size, land.cell, land.n.to_f32(), (mean / land.h.len().to_f64()).to_f32(), grass * share, crowns * share]
-    for c in [d.grass, d.dry, d.dirt, d.litter, d.moss, d.canopy] { for v in [c.x, c.y, c.z, 0.0f32] { u.push(v) } }
+    for (c, w) in [(d.grass, 0.0f32), (d.dry, 0.0), (d.dirt, d.gravel), (d.litter, 0.0), (d.moss, 0.0), (d.canopy, 0.0)] { for v in [c.x, c.y, c.z, w] { u.push(v) } }
     let ix: Vec<u32> = []
     for j in 0..64u32 { for i in 0..64u32 {
         let a = j * 65 + i
