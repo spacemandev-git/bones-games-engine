@@ -10,8 +10,10 @@ export async function launch() {
   if (!exe) { console.error(`no Chromium in ${cache}. Do: npx playwright-core install chromium, or set CHROME to a browser with WebGPU`); process.exit(1) }
   return chromium.launch({ executablePath: exe, ...(nvidia && { env: { ...process.env, VK_DRIVER_FILES: nvidia } }), args: ['--headless=new', '--enable-unsafe-webgpu', '--enable-gpu', '--enable-features=Vulkan', ...(mac ? ['--use-angle=metal'] : ['--use-angle=vulkan', '--disable-vulkan-surface', '--ignore-gpu-blocklist'])] })
 }
-/** Takes a picture of the page. Headless Chromium on Linux leaves the WebGPU canvas black, so there the finished frame is read back and laid over it. */
+/** Takes a picture of the page. Headless Chromium on Linux leaves the WebGPU canvas black, so there the finished frame is read back and laid over it.
+ *  False when that frame is one flat colour. */
 export async function shoot(page, path) {
-  if (!mac) await page.evaluate(async () => { if (!window.bones?.picture) return; const { w, h, rgba } = await window.bones.picture(), s = document.createElement('canvas'); s.id = 'still'; s.width = w; s.height = h; s.style.cssText = 'position:fixed;inset:0'; s.getContext('2d').putImageData(new ImageData(rgba, w, h), 0, 0); document.getElementById('c').after(s) })
+  const drawn = mac || await page.evaluate(async () => { if (!window.bones?.picture) return false; const { w, h, rgba } = await window.bones.picture(), all = new Uint32Array(rgba.buffer), s = document.createElement('canvas'); s.id = 'still'; s.width = w; s.height = h; s.style.cssText = 'position:fixed;inset:0'; s.getContext('2d').putImageData(new ImageData(rgba, w, h), 0, 0); document.getElementById('c').after(s); return all.some(x => x !== all[0]) })
   await page.screenshot({ path }); if (!mac) await page.evaluate(() => document.getElementById('still')?.remove())
+  return drawn
 }

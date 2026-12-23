@@ -50,6 +50,7 @@ A machine with two cards uses the fast one. To force one, name its driver file:
 - Headless Chromium leaves the WebGPU canvas black in screenshots; the tools read the finished frame back and lay it over the page. With a display (also `Xvfb`) the canvas shows.
 - `tools/browser.mjs` passes `--enable-unsafe-webgpu --ignore-gpu-blocklist --enable-features=Vulkan --use-angle=vulkan --disable-vulkan-surface`.
   With an Intel and an NVIDIA card in one machine it also gives Chromium only the NVIDIA driver (`VK_DRIVER_FILES`), or frames fail with
+  `Requested allocation size … is smaller than the image requires`.
 - Chrome on Linux may keep WebGPU switched off for players: `chrome://flags/#enable-unsafe-webgpu`.
 
 ## Two things Vulkan does not forgive

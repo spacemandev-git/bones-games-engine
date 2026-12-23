@@ -9,5 +9,5 @@ const b = await launch()
 let bad = 0
 try { const p = await b.newPage({ viewport: { width: 1280, height: 720 } }); p.on('console', m => { if (m.type() === 'error' && !m.text().includes('404')) { bad++; console.error('[page]', m.text()) } else if (process.env.LOG) console.log('[page]', m.text()) }); p.on('pageerror', e => { bad++; console.error('[page]', e.message) })
   await p.goto(`http://127.0.0.1:${srv.address().port}/?${query}`); await p.waitForFunction(n => window.bones?.frames >= n, +frames, { timeout: 45000 })
-  await shoot(p, out); console.log(JSON.stringify({ frames: await p.evaluate(() => bones.frames), gpuErrors: await p.evaluate(() => bones.errors()) })) } catch (e) { bad++; console.error(String(e.message)) } finally { await b.close(); srv.close() }
+  if (!await shoot(p, out)) { bad++; console.error('the picture is one flat colour') } console.log(JSON.stringify({ frames: await p.evaluate(() => bones.frames), gpuErrors: await p.evaluate(() => bones.errors()) })) } catch (e) { bad++; console.error(String(e.message)) } finally { await b.close(); srv.close() }
 process.exit(bad ? 1 : 0)
