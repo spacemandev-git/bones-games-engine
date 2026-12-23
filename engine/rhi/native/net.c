@@ -45,7 +45,7 @@ static void sockets_on(void) { }
 
 enum { CONNECTING, OPEN_, CLOSED, MAX_FRAME = 65536, IN_CAP = 1 << 20, OUT_CAP = 1 << 20 };
 // What came in and was not read yet is in[in_at..in_n]. `over`: the other side sends nothing more.
-typedef struct { int fd, used, ws, state, greeted, connected, over; char host[256], path[512]; uint8_t *in, *out; size_t in_at, in_n, out_n; } Sock;
+typedef struct { int fd, used, ws, state, greeted, connected, over; char host[256], path[512], accept[29]; uint8_t *in, *out; size_t in_at, in_n, out_n; } Sock;
 static Sock S[64];
 
 static Sock *get(int32_t h) { return h > 0 && h <= 64 && S[h - 1].used ? &S[h - 1] : NULL; }
@@ -94,18 +94,110 @@ static void drain(Sock *s) { size_t k = 0; int flags = 0;
   memmove(s->out, s->out + k, s->out_n - k); s->out_n -= k; }
 static int frame(Sock *s, uint8_t op, const uint8_t *p, size_t n) { uint8_t h[8]; size_t k = 2; h[0] = 0x80 | op; if (n < 126) h[1] = 0x80 | (uint8_t)n; else { h[1] = 0x80 | 126; h[2] = (uint8_t)(n >> 8); h[3] = (uint8_t)n; k = 4; }
   if (n >= MAX_FRAME || s->out_n + k + 4 + n > OUT_CAP) return 0; uint8_t m[4]; bones_plat_net_random(m, 4); put(s, h, k); put(s, m, 4); for (size_t i = 0; i < n; i++) s->out[s->out_n++] = p[i] ^ m[i & 3]; return 1; }
+static void ws_base64(const uint8_t *src, size_t n, char *out) {
+  static const char letters[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  for (size_t i = 0; i < n; i += 3) {
+    uint32_t v = (uint32_t)src[i] << 16;
+    if (i + 1 < n) v |= (uint32_t)src[i + 1] << 8;
+    if (i + 2 < n) v |= src[i + 2];
+    *out++ = letters[v >> 18]; *out++ = letters[v >> 12 & 63];
+    *out++ = i + 1 < n ? letters[v >> 6 & 63] : '='; *out++ = i + 2 < n ? letters[v & 63] : '=';
+  }
+  *out = 0;
+}
+
+// RFC 6455, section 4.1. SHA-1 is required here for protocol identification only.
+// A 24-byte client key and the 36-byte GUID always occupy two padded blocks.
+static uint32_t ws_rol(uint32_t x, unsigned n) { return (x << n) | (x >> (32 - n)); }
+static void ws_accept(const char key[24], char out[29]) {
+  uint8_t msg[128] = {0}, digest[20];
+  memcpy(msg, key, 24); memcpy(msg + 24, "258EAFA5-E914-47DA-95CA-C5AB0DC85B11", 36);
+  msg[60] = 0x80; msg[126] = 1; msg[127] = 0xe0; // 480 bits
+  uint32_t h[] = { 0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0 };
+  for (int off = 0; off < 128; off += 64) {
+    uint32_t w[80] = {0}, a = h[0], b = h[1], c = h[2], d = h[3], e = h[4];
+    for (int i = 0; i < 64; i++) w[i/4] = w[i/4] << 8 | msg[off + i];
+    for (int i = 16; i < 80; i++) w[i] = ws_rol(w[i-3] ^ w[i-8] ^ w[i-14] ^ w[i-16], 1);
+    for (int i = 0; i < 80; i++) {
+      uint32_t f;
+      if (i < 20) f = 0x5a827999u + ((b & c) | (~b & d));
+      else if (i < 40) f = 0x6ed9eba1u + (b ^ c ^ d);
+      else if (i < 60) f = 0x8f1bbcdcu + ((b & c) | (b & d) | (c & d));
+      else f = 0xca62c1d6u + (b ^ c ^ d);
+      uint32_t t = ws_rol(a, 5) + f + e + w[i]; e = d; d = c; c = ws_rol(b, 30); b = a; a = t;
+    }
+    h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e;
+  }
+  for (int i = 0; i < 20; i++) digest[i] = (uint8_t)(h[i/4] >> (24 - 8*(i%4)));
+  ws_base64(digest, sizeof digest, out);
+}
+
+static int ws_word(const uint8_t *a, const uint8_t *end, const char *lower) {
+  if ((size_t)(end - a) != strlen(lower)) return 0;
+  for (; a < end; a++) if ((*a >= 'A' && *a <= 'Z' ? *a + 32 : *a) != *lower++) return 0;
+  return 1;
+}
+static int ws_has(const uint8_t *a, const uint8_t *end, const char *word) {
+  while (a < end) {
+    const uint8_t *comma = memchr(a, ',', (size_t)(end - a)), *b = comma ? comma : end;
+    while (a < b && (*a == ' ' || *a == '\t')) a++;
+    while (b > a && (b[-1] == ' ' || b[-1] == '\t')) b--;
+    if (ws_word(a, b, word)) return 1;
+    if (!comma) break;
+    a = comma + 1;
+  }
+  return 0;
+}
+static int ws_upgrade(const uint8_t *p, size_t n, const char *accept) {
+  if (n < 17 || memcmp(p, "HTTP/1.1 101 ", 13)) return 0;
+  const uint8_t *end = p + n;
+  int first = 1, upgrade = 0, connection = 0, answer = 0;
+  while (p < end) {
+    const uint8_t *line = p;
+    while (p < end && *p != '\r') {
+      if ((*p < 32 && *p != '\t') || *p == 127) return 0;
+      p++;
+    }
+    const uint8_t *b = p;
+    if (end - p < 2 || p[1] != '\n') return 0;
+    p += 2;
+    if (first) { first = 0; continue; }
+    if (line == b) return p == end && upgrade && connection && answer;
+    const uint8_t *colon = memchr(line, ':', (size_t)(b - line));
+    if (!colon || colon == line) return 0;
+    for (const uint8_t *k = line; k < colon; k++) if (*k == ' ' || *k == '\t') return 0;
+    const uint8_t *a = colon + 1;
+    while (a < b && (*a == ' ' || *a == '\t')) a++;
+    while (b > a && (b[-1] == ' ' || b[-1] == '\t')) b--;
+    if (ws_word(line, colon, "upgrade")) upgrade |= ws_has(a, b, "websocket");
+    else if (ws_word(line, colon, "connection")) connection |= ws_has(a, b, "upgrade");
+    else if (ws_word(line, colon, "sec-websocket-accept")) {
+      if (answer || b - a != 28 || memcmp(a, accept, 28)) return 0;
+      answer = 1;
+    } else if (ws_word(line, colon, "sec-websocket-protocol") || ws_word(line, colon, "sec-websocket-extensions")) return 0;
+  }
+  return 0;
+}
+
 static void turn(Sock *s) { // connect, greet, read, write
   if (s->state == CLOSED) return;
   if (!s->connected) { int e = 0; socklen_t l = sizeof e; if (getsockopt(s->fd, SOL_SOCKET, SO_ERROR, (void *)&e, &l) || e) { fail(s); return; } struct sockaddr_storage a; l = sizeof a; if (getpeername(s->fd, (struct sockaddr *)&a, &l)) return; s->connected = 1;
-    uint8_t r[16]; char key[25], req[1400]; bones_plat_net_random(r, 16); static const char *b64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"; int o = 0;
-    for (int i = 0; i < 15; i += 3) { uint32_t v = (uint32_t)r[i] << 16 | (uint32_t)r[i + 1] << 8 | r[i + 2]; for (int j = 18; j >= 0; j -= 6) key[o++] = b64[v >> j & 63]; } key[o++] = b64[r[15] >> 2]; key[o++] = b64[(r[15] & 3) << 4]; key[o++] = '='; key[o++] = '='; key[o] = 0;
+    uint8_t r[16]; char key[25], req[1400]; bones_plat_net_random(r, sizeof r); ws_base64(r, sizeof r, key); ws_accept(key, s->accept);
     int n = snprintf(req, sizeof req, "GET %s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n", s->path, s->host, key); put(s, req, (size_t)n); }
   drain(s);
   // Moving the rest down only now and then keeps a flood of tiny frames cheap.
   if (s->in_at == s->in_n) s->in_at = s->in_n = 0; else if (s->in_at > IN_CAP / 2) { s->in_n -= s->in_at; memmove(s->in, s->in + s->in_at, s->in_n); s->in_at = 0; }
+  size_t before = s->in_n;
   while (s->in_n < IN_CAP && !s->over) { ssize_t k = recv(s->fd, (void *)(s->in + s->in_n), IN_CAP - s->in_n, 0); if (k > 0) s->in_n += (size_t)k; else { if (k == 0 || !again()) s->over = 1; break; } }
   if (s->over && s->in_at == s->in_n) fail(s);
-  if (!s->greeted) { for (size_t i = 3; i < s->in_n; i++) if (!memcmp(s->in + i - 3, "\r\n\r\n", 4)) { if (s->in_n < 12 || memcmp(s->in + 8, " 101", 4)) { fail(s); return; } s->greeted = 1; if (s->state != CLOSED) s->state = OPEN_; s->in_at = i + 1; return; } if (s->in_n > 16384 || s->over) fail(s); } }
+  if (!s->greeted) {
+    for (size_t i = before > 3 ? before : 3; i < s->in_n && i < 16384; i++) if (!memcmp(s->in + i - 3, "\r\n\r\n", 4)) {
+      if (!ws_upgrade(s->in, i + 1, s->accept)) { fail(s); return; }
+      s->greeted = 1; if (s->state != CLOSED) s->state = OPEN_; s->in_at = i + 1; return;
+    }
+    if (s->in_n >= 16384 || s->over) fail(s);
+  }
+}
 
 // 0 connecting, 1 open, 2 closed.
 int32_t bones_plat_net_state(int32_t h) { Sock *s = get(h); if (!s) return 2; if (s->ws) turn(s); return s->state; }

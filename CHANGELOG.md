@@ -18,6 +18,9 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 ### Faster
 - Realm handles a batch of WebSocket closures in one pass over connected players.
 
+### Security
+- The native WebSocket client checks the upgrade headers and the answer to its key. It refuses extensions and subprotocols it did not request.
+
 ## [0.2.1] - 2026-12-23
 
 ### Fixed

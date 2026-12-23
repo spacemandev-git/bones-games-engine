@@ -12,14 +12,39 @@ static int door; static char url[64];
 static void listen_here(void) { door = socket(AF_INET, SOCK_STREAM, 0); struct sockaddr_in a = { .sin_family = AF_INET }; a.sin_addr.s_addr = htonl(INADDR_LOOPBACK); socklen_t l = sizeof a; assert(!bind(door, (struct sockaddr *)&a, sizeof a) && !listen(door, 8) && !getsockname(door, (struct sockaddr *)&a, &l)); snprintf(url, sizeof url, "ws://127.0.0.1:%d/x", ntohs(a.sin_port)); }
 static int32_t call(int *peer) { int32_t h = bones_plat_net_ws((uint8_t *)url, strlen(url)); assert(h > 0); *peer = accept(door, NULL, NULL); return h; }
 static void say(int fd, const void *p, size_t n) { const char *c = p; while (n) { ssize_t k = send(fd, c, n, 0); if (k <= 0) return; c += k; n -= (size_t)k; } }
-static const char *HELLO = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n";
+#define STATUS "HTTP/1.1 101 Switching Protocols\r\n"
+#define HEADERS "Upgrade: WebSocket\r\nConnection: keep-alive, UpGrade\r\n"
+#define ACCEPT "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n"
+static void handshake(void) {
+  title = "the upgrade must answer this client's key";
+  char answer[29]; ws_accept("dGhlIHNhbXBsZSBub25jZQ==", answer);
+  CHECK(!strcmp(answer, "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="));
+  const char *cases[] = { STATUS HEADERS ACCEPT "\r\n", STATUS HEADERS "\r\n", STATUS ACCEPT "\r\n",
+    STATUS HEADERS ACCEPT ACCEPT "\r\n", STATUS HEADERS ACCEPT "Sec-WebSocket-Extensions: zip\r\n\r\n",
+    STATUS HEADERS ACCEPT "Sec-WebSocket-Protocol: chat\r\n\r\n", "HTTP/1.1 1010 ok\r\n" HEADERS ACCEPT "\r\n",
+    STATUS "Upgrade: websocket\r\nConnection: notupgrade\r\n" ACCEPT "\r\n", STATUS HEADERS "Sec-WebSocket-Accept: wrong\r\n\r\n" };
+  for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) CHECK(ws_upgrade((const uint8_t *)cases[i], strlen(cases[i]), answer) == (i == 0));
+}
 static int32_t state_soon(int32_t h, int32_t want) { int32_t s = -1; for (int i = 0; i < 3000 && (s = bones_plat_net_state(h)) != want; i++) bones_plat_net_wait(2); return s; }
-static int32_t open_one(int *peer) { int32_t h = call(peer); say(*peer, HELLO, strlen(HELLO)); assert(state_soon(h, 1) == 1); char junk[2048]; recv(*peer, junk, sizeof junk, 0); return h; }
+static int32_t open_one(int *peer) {
+  int32_t h = call(peer);
+  assert(bones_plat_net_state(h) == 0);
+  char request[2048] = {0}, answer[29], response[256]; size_t n = 0;
+  while (!strstr(request, "\r\n\r\n")) { ssize_t k = recv(*peer, request + n, sizeof request - n - 1, 0); assert(k > 0); n += (size_t)k; }
+  const char *key = strstr(request, "Sec-WebSocket-Key: "); assert(key); key += strlen("Sec-WebSocket-Key: ");
+  assert(strcspn(key, "\r\n") == 24); ws_accept(key, answer);
+  snprintf(response, sizeof response, STATUS HEADERS "Sec-WebSocket-Accept:\t%s \r\n\r\n", answer);
+  say(*peer, response, 23); CHECK(bones_plat_net_state(h) == 0); say(*peer, response + 23, strlen(response) - 23);
+  assert(state_soon(h, 1) == 1); return h;
+}
 static int s_open(int32_t h) { return !get(h)->ws || bones_plat_net_state(h) != 2; }
 static uint8_t box[70000]; static uint32_t from[2];
 static int32_t take_one(int32_t h, size_t cap) { int32_t n = -1; for (int i = 0; i < 3000 && (n = bones_plat_net_recv(h, from, 2, box, cap)) < 0 && (s_open(h) || !i); i++) bones_plat_net_wait(1); return n; }
 
 static void half_answers(void) {
+  title = "an incomplete upgrade never opens"; int peer; int32_t socket = call(&peer);
+  const char *partial = STATUS HEADERS "\r\n"; say(peer, partial, strlen(partial));
+  CHECK(state_soon(socket, 2) == 2); close(peer); bones_plat_net_close(socket);
   title = "a server that stops half way is closed"; int p; int32_t h = call(&p); say(p, "HTTP/1.1 1", 10); close(p); CHECK(state_soon(h, 2) == 2); bones_plat_net_close(h);
   h = open_one(&p); say(p, "\x82\x05""ab", 4); close(p); CHECK(take_one(h, sizeof box) == -1); CHECK(bones_plat_net_state(h) == 2); bones_plat_net_close(h);
   h = open_one(&p); say(p, "\x82\x02hi\x82\x05""ab", 8); close(p); CHECK(take_one(h, sizeof box) == 2 && box[1] == 'i'); CHECK(take_one(h, sizeof box) == -1 && bones_plat_net_state(h) == 2); bones_plat_net_close(h); }
@@ -48,5 +73,5 @@ static void udp(void) {
   int32_t all[70]; int n = 0; while (n < 70 && (all[n] = bones_plat_net_udp(0, 0)) > 0) n++; CHECK(n == 62); while (n) bones_plat_net_close(all[--n]); bones_plat_net_close(a); bones_plat_net_close(b); }
 
 int main(void) {
-  signal(SIGCHLD, SIG_IGN); signal(SIGPIPE, SIG_IGN); listen_here(); half_answers(); pieces(); sizes(); noise(); urls(); udp(); many_small();
+  signal(SIGCHLD, SIG_IGN); signal(SIGPIPE, SIG_IGN); listen_here(); handshake(); half_answers(); pieces(); sizes(); noise(); urls(); udp(); many_small();
   if (!bad) fprintf(stderr, "net.c: all fine\n"); return bad ? 1 : 0; }
