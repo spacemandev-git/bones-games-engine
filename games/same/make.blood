@@ -1,0 +1,338 @@
+/// Everything made from a seed or a few words: one piece per tick, all into one hash.
+namespace same
+
+@derive(Copy, Eq) pub enum Work { Land, Town, City, Plants, Models, Sounds }
+pub struct Works { work: Work, sum: Sum = Sum {}, n: u64 = 0, kept: Vec<(Sum, u64)> = [] }
+pub fn Works.new(work: Work) -> Works { Works { work } }
+
+fn Sum.mesh(mut s: Sum, m: geo.Mesh) {
+    for v in [m.pos.view_of(), m.nrm.view_of(), m.uv.view_of(), m.color.view_of(), m.weights.view_of()] { s.fs(v) }
+    s.us(m.idx)
+}
+fn Sum.model(mut s: Sum, m: geo.Model) {
+    s.text(m.name)
+    for x in m.meshes { s.mesh(x) }
+    for x in m.materials { for f in [x.albedo.x, x.albedo.y, x.albedo.z, x.rough, x.metal, x.opacity, x.emissive.x] { s.f(f) } }
+    for x in m.textures { s.bytes(x.pixels) }
+    for x in m.nodes {
+        for v in [x.local.x_axis, x.local.y_axis, x.local.z_axis, x.local.translation] { s.v(v) }
+    }
+    for c in m.clips { for t in c.tracks { s.fs(t.values) } }
+}
+fn Sum.heights(mut s: Sum, g: geo.Heights) {
+    s.fs(g.h)
+    s.bytes(g.ground)
+}
+
+const LANDS: [str; 9] = ["alpine valley with a lake and snowy peaks", "volcanic island with cliffs", "desert canyon with mesas", "sand dunes", "gentle hills with rivers and a village clearing", "arctic fjords by the sea", "moon with craters", "terraced green mountains with a river", "tropical archipelago with beaches"]
+fn Sum.map(mut s: Sum, m: terrain.Map) {
+    s.heights(m.heights)
+    for v in [m.flow.view_of(), m.pool.view_of(), m.wet.view_of()] { s.fs(v) }
+    s.bytes(m.splat_a)
+    s.bytes(m.splat_b)
+    s.bytes(m.painted)
+    for r in m.water.rivers { for p in r.points { for f in [p.x, p.y, p.z, p.width, p.discharge] { s.f(f) } } }
+    for l in m.water.lakes {
+        s.f(l.level)
+        s.f(l.area)
+        s.fs(l.outline)
+        for i in l.islands { s.fs(i) }
+    }
+}
+fn Sum.land(mut s: Sum, n: u64) needs { std.tasks.Tasks } fails { terrain.Bad } {
+    let r = terrain.Recipe.describe(LANDS[n % LANDS.len()])?
+    r.samples = 256
+    s.text(r.print())
+    let m = terrain.build(r)?
+    s.map(m)
+    let d = dice(101, n)
+    for tool in [terrain.Tool.Raise, terrain.Tool.Smooth, terrain.Tool.Flatten, terrain.Tool.Paint, terrain.Tool.Erase] {
+        let _ = m.brush(terrain.Brush { tool, x: d.span(-900.0, 900.0), z: d.span(-900.0, 900.0), radius: d.span(60.0, 300.0), strength: 3.0, ground: geo.SAND })
+        s.map(m)
+    }
+    let kind = [terrain.RockKind.Boulder, terrain.RockKind.Arch, terrain.RockKind.Stack, terrain.RockKind.Overhang][n % 4]
+    let rock = terrain.Rock { kind, seed: n.to_u32() + 1, cells: 32 }.build(10.0, 20.0, d.unit()) { x, z => m.surface(x, z) }
+    s.mesh(rock.mesh)
+    s.mesh(rock.collider)
+    let w = terrain.World.new(m, terrain.WorldDesc { split: 2, tile: 64 })?
+    for _i in 0..4u32 { w.follow(d.span(-900.0, 900.0), d.span(-900.0, 900.0)) }
+    for t in w.tiles { s.heights(t.heights) }
+}
+const TOWNS: [str; 7] = ["river village with a chapel", "walled alpine town with an inn", "six floating islands in the sky", "mediterranean harbour village", "adobe desert village with a market", "stone temple town", "timber hamlet with a mill"]
+fn rolling() -> geo.Heights { geo.Heights.from_fn(301, 1.0) { x, z => 5.0 * (x * 0.031).sin() * (z * 0.027).cos() + 1.2 * (x * 0.11 + z * 0.07).sin() + x * 0.02 } }
+fn Sum.town(mut s: Sum, n: u64) {
+    let r = town.Town.describe(TOWNS[n % TOWNS.len()])
+    r.seed = n.to_u32() + 1
+    s.text(r.text())
+    let g = rolling()
+    let t = r.build(g)
+    t.terrace(mut g)
+    s.heights(g)
+    for l in t.check(.Some(g)) { s.text(l) }
+    t.pack(48.0)
+    for m in t.models { s.model(m) }
+    for p in t.placed { s.m(p.at) }
+    for x in t.solids {
+        s.v(x.pos)
+        s.v(x.half)
+        s.q(x.rot)
+    }
+    for h in t.hulls { s.vs(h) }
+    for m in t.meshes { s.mesh(m) }
+    for w in t.walks { for c in w.corners { s.v(c) } }
+    for x in t.lamps { s.v(x.pos) }
+    for x in t.places { s.text(x.name) }
+    for x in t.roads { s.vs(x.points) }
+}
+fn a_city(n: u64, radius: f32) -> city.City {
+    let g = geo.Heights.from_fn(257, 8.0) { x, z => 14.0 * (x * 0.004).sin() * (z * 0.0031).cos() + (x * 0.03).sin() - 1.0 }
+    city.generate(city.Recipe { pattern: [city.Pattern.Grid, city.Pattern.Radial, city.Pattern.Organic, city.Pattern.Coastal, city.Pattern.Valley][n % 5], style: [city.Region.European, city.Region.American, city.Region.Asian, city.Region.Mediterranean][n % 4], seed: n.to_u32() + 1, radius, water: -8.0 }, g)
+}
+fn Sum.city(mut s: Sum, n: u64) {
+    let c = a_city(n, 500.0)
+    s.heights(c.ground)
+    for r in c.roads {
+        for p in r.pts {
+            s.f(p.x)
+            s.f(p.y)
+        }
+        s.fs(r.s)
+    }
+    for x in c.sites {
+        for p in x.ring {
+            s.f(p.x)
+            s.f(p.y)
+        }
+        for f in [x.floor, x.foot, x.base, x.height, x.look.bay] { s.f(f) }
+    }
+    for x in c.lamps { s.v(x.pos) }
+    for x in c.trees { s.v(x.pos) }
+    s.mesh(c.collision(math.Vec2.new(-150.0, -150.0), math.Vec2.new(150.0, 150.0)))
+    let d = dice(103, n)
+    for _i in 0..20u32 { if c.route(d.below(c.nodes.len().to_u32()), d.below(c.nodes.len().to_u32())) is .Some(r) { s.vs(r.line(c)) } }
+}
+const PLANTS: [str; 12] = ["oak", "birch", "pine", "spruce", "palm", "willow", "cherry", "dead_tree", "bush", "fern", "reeds", "flowers"]
+fn Sum.plants(mut s: Sum, n: u64) needs { std.tasks.Tasks } {
+    let recipes: Vec<foliage.Recipe> = []
+    for k in 0..3u64 { if foliage.preset(PLANTS[(n * 3 + k) % 12]) is .Some(r) { recipes.push(foliage.Recipe { seed: (n + k).to_u32(), ..r }) } }
+    for p in foliage.grow_all(recipes) {
+        for l in p.lods {
+            for m in l.parts { s.mesh(m) }
+            for w in l.wind { s.fs(w) }
+        }
+        for t in p.textures { s.bytes(t.pixels) }
+    }
+    let g = rolling()
+    let plan = foliage.Planting {
+        seed: n.to_u32() + 3, kinds: [r.kind() for r in recipes]
+        rules: [
+            foliage.Rule { species: [foliage.Share { species: 0 }, foliage.Share { species: 1, weight: 0.5 }], spacing: 4.0, bare: 0.3 }
+            foliage.Rule { species: [foliage.Share { species: 2 }], spacing: 0.9, near: 0, near_max: 6.0 }
+        ]
+        clearings: [foliage.Clearing { x: 0.0, z: 0.0, radius: 20.0 }], paths: [foliage.Path { points: [(-90.0, -90.0), (0.0, 30.0), (90.0, 20.0)] }]
+    }
+    let land = foliage.Scatter.new(move plan, g)
+    let d = dice(104, n)
+    for _i in 0..6u32 {
+        let _ = land.erase(d.span(-90.0, 90.0), d.span(-90.0, 90.0), 12.0)
+        let _ = land.paint(g, d.below(2), d.span(-90.0, 90.0), d.span(-90.0, 90.0), 15.0, 0.8)
+    }
+    for x in land.plants {
+        s.u((x.id.to_u64() << 32) | x.species.to_u64())
+        s.v(x.pos)
+        s.f(x.yaw)
+        s.f(x.scale)
+    }
+    for i in land.near(5.0, 5.0, 40.0) { s.u(i.to_u64()) }
+}
+fn Sum.models(mut s: Sum, n: u64) needs { std.tasks.Tasks } fails { model.Bad } {
+    let k = model.build_text([ROBOT, DRAGON, LETTERS][n % 3], "")?
+    s.text(model.check(k))
+    let m = k.finish(model.Bake { ao_rays: 12, texture: 64 })
+    s.model(m)
+    for l in model.lods(m, [0.4, 0.15]) { s.model(l) }
+    for h in k.hulls(24) { s.mesh(h) }
+    for c in m.clips { for w in model.pose(m, c.name, 0.37) { s.m(w) } }
+    s.bytes(model.turntable(m, 96).pixels)
+}
+const MOODS: [mixer.Mood; 8] = [mixer.Mood.Calm, mixer.Mood.Happy, mixer.Mood.Sad, mixer.Mood.Tense, mixer.Mood.Epic, mixer.Mood.Mystery, mixer.Mood.Action, mixer.Mood.Playful]
+fn Sum.clip(mut s: Sum, c: mixer.Clip) {
+    s.fs(c.l)
+    s.fs(c.r)
+}
+fn Sum.sounds(mut s: Sum, n: u64) {
+    for k in 0..6u64 { if mixer.Sfx.preset(mixer.PRESETS[(n * 6 + k) % mixer.PRESETS.len()], n.to_u32()) is .Some(r) { s.clip(r.render()) } }
+    s.clip(mixer.Sfx.footstep((n % 12).to_u32(), 0.5, n.to_u32()).render())
+    s.clip(mixer.Sfx.impact(geo.METAL, (n % 12).to_u32(), 0.7, 1).render())
+    s.clip(mixer.Sfx.describe(["heavy metal door slam with long echo", "tiny glass bell", "distant thunder", "retro laser", "big splash in a cave"][n % 5]).render())
+    // A whole mix: a song, an engine that revs, a voice that circles, a room, and one-shots.
+    let m = mixer.Mixer.new()
+    let song = mixer.compose(mixer.SongDesc { mood: MOODS[n % 8], key: (n * 5 % 12).to_u32(), seed: n.to_u32() })
+    s.text(song.text())
+    let v = m.play_music(mixer.Player.new(move song))
+    let motor = m.play_motor([mixer.MotorDesc.car(), mixer.MotorDesc.muscle(), mixer.MotorDesc.kart(), mixer.MotorDesc.jet(), mixer.MotorDesc.boat()][n % 5].clone(), mixer.Play { place: .Some(mixer.Place { near: 4.0, far: 200.0 }) })
+    let hit = m.add_recipe(mixer.Sfx.describe("wooden knock"))
+    m.zones = [mixer.ReverbZone { pos: v3(0.0, 0.0, -20.0), half: v3(15.0, 12.0, 25.0), fade: 6.0, room: mixer.Room { size: v3(30.0, 16.0, 50.0), walls: geo.ROCK, floor: geo.ROCK, soft: 0.0 } }]
+    let out: Vec<f32> = Vec.filled(1600, 0.0f32)
+    for i in 0..240u64 {
+        let t = i.to_f32() / 60.0
+        m.intensity(v, t / 4.0)
+        m.listener.pos = v3(0.0, 0.0, -t * 8.0)
+        m.move_to(motor, v3(-60.0 + 40.0 * t, 0.0, -5.0), v3(40.0, 0.0, 0.0))
+        m.drive(motor, mixer.Drive { rpm: 900.0 + 1400.0 * t, load: 0.8, throttle: 0.7, speed: 12.0 * t, slip: if i > 180 { 0.8 } else { 0.0 }, surface: geo.ASPHALT })
+        if i % 40 == 10 { let _ = m.play_at(hit, v3(t, 0.0, -t * 9.0)) }
+        m.render(mut out)
+        s.fs(out)
+    }
+}
+fn Works.tick(mut p: Works) needs { std.tasks.Tasks } {
+    match p.work {
+        .Land => { p.sum.land(p.n) catch { terrain.Bad { why } => assert why == "" } }
+        .Town => p.sum.town(p.n)
+        .City => p.sum.city(p.n)
+        .Plants => p.sum.plants(p.n)
+        .Models => { p.sum.models(p.n) catch { model.Bad { text } => assert text == "" } }
+        .Sounds => p.sum.sounds(p.n)
+    }
+    p.n += 1
+}
+impl Play for Works {
+    fn hash(mut p: Self) -> u64 { p.sum.h }
+    fn save(mut p: Self) { p.kept = [(p.sum, p.n)] }
+    fn load(mut p: Self) {
+        p.sum = p.kept[0].0
+        p.n = p.kept[0].1
+    }
+    fn fresh(p: Self) -> Self { Works { work: p.work, sum: p.kept[0].0, n: p.kept[0].1 } }
+}
+
+const LETTERS: str = """
+model sign
+param words=3
+board: box (1.4,0.5,0.06) at=(0,1,0) round=0.03 mat=oak
+cut board: cylinder 0.05 0.2 at=(0.6,1.15,0) rot=(90,0,0)
+post: cylinder 0.04 1.0 at=(0,0.5,0.05) mat=iron sides=16
+ring i words r=0.4 at=(0,0.1,0)
+  stone: ball (0.12,0.08,0.1) at=(0,0,0) mat=granite
+gear: torus 0.2 0.03 at=(-0.5,1.4,0) mat=brass
+"""
+const ROBOT: str = """
+model robot
+material shell = paint color=#f0a020 wear=0.9
+material grey = paint color=#3b4350 wear=0.8
+material joint = steel
+style mat=shell
+torso: box (0.5,0.46,0.38) at=(0,0.86,0) round=(0.09,4) taper=(y,0.86,1.05)
+chest: box (0.32,0.2,0.05) at=(0,0.93,-0.185) round=(0.02,3) mat=grey
+dial: cylinder 0.055 0.02 at=(-0.08,0.93,-0.21) rot=(90,0,0) mat=enamel
+needle: box (0.006,0.045,0.006) at=(-0.09,0.945,-0.222) rot=(0,0,30) mat=glow color=#ff4020
+repeat i 3
+  lamp: ball 0.017 at=(0.03+i*0.05,0.97,-0.212) mat=glow color=at([red,yellow,lime],i)
+  slot: box (0.12,0.01,0.01) at=(0.08,0.915-i*0.022,-0.212) mat=black
+belt: box (0.42,0.07,0.33) at=(0,0.63,0) round=0.025 mat=grey
+pelvis: box (0.36,0.1,0.28) at=(0,0.57,0) round=0.04
+neck: cylinder 0.07 0.1 at=(0,1.12,0) mat=joint
+repeat i 3
+  ruff: torus 0.075 0.012 at=(0,1.1+i*0.022,0) mat=grey
+group head at=(0,1.16,0)
+  skull: box (0.44,0.34,0.36) at=(0,0.18,0) round=(0.1,4)
+  face: box (0.35,0.22,0.06) at=(0,0.17,-0.165) round=(0.055,4) mat=darkglass
+  mirror x
+    eye: cylinder 0.043 0.02 at=(0.08,0.185,-0.192) rot=(90,0,0) mat=glow color=#50e0ff round=0.008
+    ear: cylinder 0.07 0.06 at=(0.235,0.18,0) rot=(0,0,90) mat=grey round=0.015
+    cap: cylinder 0.04 0.03 at=(0.27,0.18,0) rot=(0,0,90) mat=joint
+  smile: pipe [(-0.05,0.115,-0.197),(0,0.1,-0.198),(0.05,0.115,-0.197)] r=0.006 mat=glow color=#50e0ff
+  mast: cylinder 0.01 0.14 at=(0.1,0.41,0) mat=joint
+  foot1: cylinder 0.028 0.02 at=(0.1,0.35,0) mat=grey
+  bulb: ball 0.03 at=(0.1,0.49,0) mat=glow color=#ff5030
+mirror x
+  group arm at=(0.31,1.0,0)
+    ball1: ball 0.09 mat=grey
+    pad: ball (0.115,0.1,0.125) at=(0.03,0.035,0)
+    upper: capsule 0.045 0.2 at=(0.055,-0.12,0) rot=(0,0,8) mat=joint
+    group fore at=(0.075,-0.22,0)
+      elbow: ball 0.06 mat=grey
+      lower: cylinder 0.06 0.2 bottom=0.085 at=(0.01,-0.13,-0.02) rot=(8,0,0) round=0.02
+      cuff: torus 0.078 0.016 at=(0.01,-0.225,-0.035) rot=(8,0,0) mat=grey
+      palm: ball (0.055,0.045,0.055) at=(0.01,-0.26,-0.04) mat=grey
+      ring i 3 r=0.035 at=(0.01,-0.275,-0.04)
+        finger: pipe [(0,0,0),(0.03,-0.04,0),(0.012,-0.085,0)] r=0.017 smooth=3 mat=joint
+  thigh: cylinder 0.05 0.18 at=(0.12,0.46,0) mat=joint
+  knee: ball 0.07 at=(0.12,0.38,0) mat=grey
+  shin: cylinder 0.075 0.24 bottom=0.11 at=(0.12,0.24,0) round=0.02
+  boot: box (0.2,0.12,0.32) at=(0.125,0.06,-0.035) round=(0.045,3) mat=grey
+  toe: box (0.17,0.07,0.1) at=(0.125,0.05,-0.165) round=(0.03,3)
+pack: box (0.34,0.32,0.14) at=(0,0.88,0.24) round=0.04 mat=grey
+mirror x
+  tank: capsule 0.06 0.3 at=(0.09,0.88,0.33) mat=joint
+  bolt: cylinder 0.018 0.02 at=(0.2,1.0,-0.19) rot=(90,0,0) mat=joint sides=6
+anim wave arm_a rz=[0,150,130,150,130,0] time=2.4
+anim wave fore_a rz=[0,10,35,-5,35,0] time=2.4
+anim idle head swing=(y,14) time=4
+anim idle arm swing=(x,8) time=2
+"""
+const DRAGON: str = """
+model dragon
+material hide = scales color=#2f8a5b
+material horn1 = horn color=#e6d6ae
+material skinw = skin color=#d0703a
+style mat=hide
+blob body skin=yes blend=0.09 cell=0.03 mat=hide
+  chest: ball (0.34,0.36,0.42) at=(0,0.92,-0.1)
+  belly: ball (0.28,0.3,0.36) at=(0,0.78,0.3)
+  plate: ball (0.2,0.27,0.5) at=(0,0.7,0.02) color=#e8cf8e blend=0.05
+  hips: ball (0.3,0.28,0.3) at=(0,0.74,0.62)
+  tail: limb points=[(0,0.74,0.8),(0,0.5,1.25),(0.1,0.24,1.7),(0.34,0.14,2.1),(0.62,0.16,2.3)] r=[0.22,0.16,0.11,0.06,0.03]
+  neck: limb points=[(0,1.05,-0.3),(0,1.4,-0.5),(0,1.72,-0.55),(0,1.86,-0.72)] r=[0.24,0.17,0.145,0.16]
+  throat: limb points=[(0,0.95,-0.5),(0,1.3,-0.65),(0,1.62,-0.68)] r=[0.14,0.1,0.08] color=#e8cf8e blend=0.05
+  head: ball (0.2,0.17,0.22) at=(0,1.93,-0.8)
+  snout: limb from=(0,1.89,-0.92) to=(0,1.84,-1.18) r=[0.135,0.1]
+  jaw: limb from=(0,1.8,-0.85) to=(0,1.755,-1.12) r=[0.09,0.065] blend=0.03
+  cut mouth: box (0.26,0.012,0.36) at=(0,1.805,-1.14) rot=(7,0,0) blend=0.008
+  mirror x
+    brow: limb from=(0.1,2.02,-0.96) to=(0.15,2.05,-0.76) r=[0.035,0.05] blend=0.03
+    nose: ball 0.035 at=(0.05,1.92,-1.22) blend=0.03
+    shoulder: ball (0.13,0.2,0.18) at=(0.28,0.82,-0.22)
+    foreleg: limb points=[(0.33,0.72,-0.25),(0.37,0.42,-0.16),(0.35,0.13,-0.27),(0.35,0.08,-0.34)] r=[0.14,0.09,0.07,0.09]
+    thigh: ball (0.16,0.27,0.25) at=(0.3,0.62,0.66)
+    hindleg: limb points=[(0.35,0.5,0.6),(0.39,0.3,0.78),(0.37,0.12,0.6),(0.37,0.08,0.5)] r=[0.15,0.09,0.075,0.1]
+    root: ball (0.12,0.12,0.16) at=(0.2,1.18,-0.02)
+bone hips from=(0,0.8,0.7) to=(0,0.95,-0.1)
+bone neck1 to=(0,1.45,-0.5) in=hips
+bone head1 to=(0,1.9,-0.72) in=neck1
+bone jawb to=(0,1.8,-1.2) in=head1
+bone tail1 from=(0,0.7,0.85) to=(0,0.45,1.35) in=hips
+bone tail2 to=(0.15,0.2,1.75) in=tail1
+bone tail3 to=(0.62,0.16,2.3) in=tail2
+mirror x
+  eye: ball 0.042 at=(0.155,1.965,-0.92) mat=glow color=#ffc020 bone=head1
+  pupil: ball (0.008,0.034,0.014) at=(0.19,1.966,-0.94) rot=(0,-25,0) mat=black bone=head1
+  horn: pipe [(0.09,2.05,-0.72),(0.15,2.2,-0.58),(0.2,2.28,-0.38),(0.19,2.42,-0.24)] r=0.045 size=[1,0.85,0.55,0.08] smooth=6 mat=horn1 bone=head1
+  horn2: pipe [(0.15,1.9,-0.7),(0.25,1.94,-0.6),(0.3,2.03,-0.5)] r=0.028 size=[1,0.7,0.08] smooth=5 mat=horn1 bone=head1
+  fang: cone 0.014 0.06 at=(0.065,1.785,-1.15) rot=(180,0,0) mat=horn1 bone=head1
+  fang2: cone 0.011 0.045 at=(0.08,1.79,-1.06) rot=(180,0,0) mat=horn1 bone=head1
+  nostril: ball (0.012,0.012,0.01) at=(0.055,1.935,-1.25) mat=black bone=head1
+  repeat i 3
+    claw: cone 0.024 0.09 at=(0.3+i*0.05,0.045,-0.43-(i==1)*0.02) rot=(-105,0,0) mat=horn1
+    claw2: cone 0.026 0.09 at=(0.31+i*0.055,0.045,0.4-(i==1)*0.02) rot=(-105,0,0) mat=horn1
+  group wing at=(0.22,1.22,0)
+    arm: pipe [(0,0,0),(0.42,0.42,0.12),(0.62,0.95,0.02)] r=0.05 size=[1.2,0.8,0.6] smooth=3
+    knob: ball 0.045 at=(0.62,0.95,0.02)
+    thumb: cone 0.025 0.12 at=(0.61,1.02,-0.03) rot=(-20,0,0) mat=horn1
+    f1: pipe [(0.62,0.95,0.02),(1.15,1.05,0.1),(1.75,0.72,0.3)] r=0.026 size=[1,0.7,0.2] smooth=4
+    f2: pipe [(0.62,0.95,0.02),(1.05,0.75,0.3),(1.38,0.22,0.62)] r=0.024 size=[1,0.7,0.2] smooth=4
+    f3: pipe [(0.62,0.95,0.02),(0.78,0.5,0.4),(0.88,-0.12,0.78)] r=0.022 size=[1,0.7,0.2] smooth=4
+    web: sheet [[(0.62,0.95,0.02),(1.15,1.05,0.1),(1.75,0.72,0.3)],[(0.62,0.93,0.03),(1.1,0.88,0.16),(1.42,0.55,0.36)],[(0.62,0.95,0.02),(1.05,0.75,0.3),(1.38,0.22,0.62)]] thick=0.012 smooth=4 mat=skinw
+    web2: sheet [[(0.62,0.95,0.02),(1.05,0.75,0.3),(1.38,0.22,0.62)],[(0.62,0.92,0.05),(0.92,0.6,0.33),(1.06,0.18,0.6)],[(0.62,0.95,0.02),(0.78,0.5,0.4),(0.88,-0.12,0.78)]] thick=0.012 smooth=4 mat=skinw
+    web3: sheet [[(0.62,0.95,0.02),(0.78,0.5,0.4),(0.88,-0.12,0.78)],[(0.5,0.66,0.09),(0.52,0.35,0.36),(0.48,0.0,0.6)],[(0,0,0),(0.06,0,0.3),(0.02,-0.1,0.55)]] thick=0.012 smooth=4 mat=skinw
+along i 15 points=[(0,1.98,-0.66),(0,1.72,-0.38),(0,1.4,-0.32),(0,1.24,-0.05),(0,1.12,0.35),(0,0.98,0.7),(0,0.68,1.15),(0.08,0.38,1.62),(0.3,0.22,2.05)]
+  let s = 0.6+0.6*sin(20+i*11)
+  spike: extrude points=[(-0.06,-0.04),(0.07,-0.04),(-0.05,0.12)] depth=0.03 scale=s bevel=0.008 mat=horn1 color=#e8a03c
+anim fly wing swing=(z,24) time=1.4
+anim idle neck1 swing=(y,6) time=4
+anim idle head1 swing=(x,5) time=4 phase=0.2
+anim idle tail1 swing=(y,8) time=3
+anim idle tail2 swing=(y,12) time=3 phase=0.15
+anim idle tail3 swing=(y,14) time=3 phase=0.3
+anim idle wing swing=(z,6) time=4
+"""

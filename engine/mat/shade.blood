@@ -49,7 +49,14 @@ pub struct Checked {
     code: str
     decls: Vec<Decl>
 }
-pub fn Checked.report(c: Checked) -> str { std.text.join([p.text() for p in c.problems], "\n") }
+pub fn Checked.report(c: Checked) -> str {
+    let n = std.num.min(c.problems.len(), MOST_TOLD)
+    let out = std.text.join([p.text() for p in c.problems[0..n]], "\n")
+    if n < c.problems.len() { out.push("\nand ${c.problems.len() - n} more") }
+    out
+}
+const MOST_TOLD: u64 = 12
+const MOST_NAME: u64 = 100
 
 struct Reader { s: str, toks: Vec<Tok> = [], notes: Vec<(u64, u64, u64)> = [] }
 fn Reader.new(s: str) -> Reader {
@@ -75,7 +82,8 @@ fn Reader.new(s: str) -> Reader {
             while i < n && (letter(s.byte(i)) || digit(s.byte(i)) || s.byte(i) == '.' || ((s.byte(i) == '-' || s.byte(i) == '+') && (s.byte(i - 1) == 'e' || s.byte(i - 1) == 'E') && !(i > a + 1 && s.byte(a + 1) == 'x'))) { i += 1 }
             r.toks.push(Tok { t: T.Number, a, b: i, line })
         } else {
-            i += 1
+            i = s.floor_char_boundary(std.num.min(i + 4, n))
+            while i > a + 1 && s.floor_char_boundary(i - 1) > a { i = s.floor_char_boundary(i - 1) }
             r.toks.push(Tok { t: T.Mark, a, b: i, line })
         }
     }
@@ -205,9 +213,11 @@ fn turns(r: Reader, i: u64) -> u32 {
         k += 1
     }
     if semi != 2 || last == -1.0 { return 0 }
-    std.f32.max(((if below { last - first } else { first - last }) / step).ceil() + 1.0, 1.0).to_u32()
+    ((if below { last - first } else { first - last }) / step).ceil().clamp(0.0, 99999.0).to_u32() + 1
 }
 
+/// `a * b`, but never so much that adding up a file of them overflows.
+fn many(a: u32, b: u32) -> u32 { std.num.min(a.to_u64() * b.to_u64(), 10000).to_u32() }
 /// Prices one function body and gathers what it calls. `strict` also records mistakes.
 fn study(r: Reader, d: Decl, known: Book, strict: bool, mut bad: Vec<Bad>) -> Func {
     let f = Func { name: d.name.clone(), cost: Cost {}, derives: false, calls: [] }
@@ -222,7 +232,7 @@ fn study(r: Reader, d: Decl, known: Book, strict: bool, mut bad: Vec<Bad>) -> Fu
         times = 1
         let inside = split
         for o in open {
-            times = std.num.min(times * o.1, 1000000)
+            times = std.num.min(times * std.num.min(o.1, 4000), 1000000)
             inside = inside || o.2
         }
         let w = if r.toks[i].t == T.Word { r.text(i) } else { "" }
@@ -245,7 +255,11 @@ fn study(r: Reader, d: Decl, known: Book, strict: bool, mut bad: Vec<Bad>) -> Fu
             let depth: u64 = 0
             while k < d.b && !(r.is(k, '{') && depth == 0) {
                 if r.is(k, '(') { depth += 1 }
-                if r.is(k, ')') { depth -= 1 }
+                if r.is(k, ')') {
+                    // The bracket this `if` stands in ends here: there is no block.
+                    if depth == 0 { break }
+                    depth -= 1
+                }
                 k += 1
             }
             open.push((r.close(k), 1, true))
@@ -256,8 +270,8 @@ fn study(r: Reader, d: Decl, known: Book, strict: bool, mut bad: Vec<Bad>) -> Fu
             let j = known.at.lookup(w) ?? std.u64.MAX
             if j != std.u64.MAX {
                 let g = known.funcs[j]
-                f.cost.samples += g.cost.samples * times
-                f.cost.ops += g.cost.ops * times
+                f.cost.samples += many(g.cost.samples, times)
+                f.cost.ops += many(g.cost.ops, times)
                 f.derives = f.derives || g.derives
                 if strict && inside && g.derives { bad.push(Bad { line: r.line(i), why: "`${w}` compares neighbouring pixels, so it must not sit inside `if`, a loop, or after an early return; call it first and keep the result" }) }
             } else if w.starts_with("textureSample") || w == "textureLoad" || w.starts_with("textureGather") {
@@ -322,6 +336,7 @@ trait FirstOr { fn first_or(v: Self, other: f32) -> f32; }
 impl FirstOr for Vec<f32> { fn first_or(v: Vec<f32>, other: f32) -> f32 { if v.len() > 0 { v[0] } else { other } } }
 fn fill(mut p: Param, v: [f32]) { for k in 0..4u64 { if v.len() > 0 { p.value[k] = if k < v.len() { v[k] } else { v[v.len() - 1] } } } }
 
+const MOST_SOURCE: u64 = 60000
 /// Reads and checks author code without touching the GPU. Never fails: look at `problems`.
 pub fn check(kind: Kind, source: str) -> Checked {
     let b = Book.new(kind)
@@ -330,7 +345,12 @@ pub fn check(kind: Kind, source: str) -> Checked {
 fn Book.check(mut book: Book, source: str) -> Checked {
     let kind = book.kind
     let bad: Vec<Bad> = []
+    if source.len() > MOST_SOURCE { return refused(kind, [Bad { line: 0, why: "the shader is ${source.len()} bytes long; stay under $MOST_SOURCE" }]) }
     let r = Reader.new(source)
+    for k in 0..r.toks.len() {
+        let n = r.toks[k].b - r.toks[k].a
+        if n > MOST_NAME { return refused(kind, [Bad { line: r.line(k), why: "`${brief(r.text(k))}` is ${n} letters long; stay under $MOST_NAME" }]) }
+    }
     let entry = if kind == Kind.Surface { "surface" } else { "effect" }
     // `param` lines become module variables, on the same line.
     let params: Vec<Param> = []
@@ -420,16 +440,16 @@ fn Book.check(mut book: Book, source: str) -> Checked {
         bad.push(Bad { line: 0, why: "define `${want}`" })
     }
     // Everything the author names, wherever it is declared.
-    let local: Vec<str> = []
+    let local: std.Set<str> = std.Set.new()
     for k in 0..c.toks.len() {
         if c.toks[k].t != T.Word { continue }
         let w = c.text(k)
         if w == "let" || w == "var" || w == "const" || w == "fn" || w == "struct" || w == "alias" {
             let q = k + 1
             if c.is(q, '<') { while q < c.toks.len() && !c.is(q, '>') { q += 1 } ; q += 1 }
-            local.push(c.text(q))
+            let _ = local.insert(c.text(q))
         } else if c.is(k + 1, ':') {
-            local.push(w)
+            let _ = local.insert(w)
         }
     }
     for k in 0..c.toks.len() {
@@ -451,9 +471,10 @@ fn Book.check(mut book: Book, source: str) -> Checked {
             let e = f.split("=")
             if e[0] == w { tip = "`${w}` is not WGSL; use `${e[1]}`" }
         }
+        if tip.is_empty() && bad.len() >= MOST_TOLD { tip = "nothing is called `${w}`" }
         if tip.is_empty() {
             let all: Vec<str> = words(FUNCTIONS)
-            for x in local { all.push(x.clone()) }
+            for x in local.items_view() { all.push(x.clone()) }
             for x in book.names.items_view() { if !x.starts_with("mat_") { all.push(x.clone()) } }
             let near = suggest(w, all)
             tip = if near.contains("Choices") { "nothing is called `${w}`" } else { "nothing is called `${w}`.${near}" }

@@ -5,7 +5,7 @@ Finds ways through the world and walks crowds along them. Meshes of convex polyg
 ```blood
 let w = nav.World.new()
 w.ground(heights)                                   // SAND, SNOW, MUD arrive as ROUGH, WATER as SHALLOWS
-let crate = w.add(geo.box(size), at)                // solid, walked on; `w.place(mesh, at, nav.BLOCKED, true)` for walls
+let crate = w.add(geo.box(size), at)                // solid, walked on; `w.place(w.mesh(wall), at, nav.BLOCKED, true)` for walls
 let door = w.door(center, half, yaw)                // the leaf itself is not placed
 w.link(nav.Author { from, to, kind: nav.LADDER })
 let m = nav.Mesh.bake(w, nav.Bake { walker: nav.Walker { radius: 0.35, jump_up: 1.0, jump_far: 3.2, drop: 4.0 } })
@@ -51,6 +51,8 @@ Against a 10 cm grid of any-angle paths: mean length 1.003, worst 1.10; routes 1
 - A path to a goal that is cut off searches all the ground it can reach.
 - Drivers and flyers do not avoid each other or the crowd. `Mesh.drive` searches over poses and is the dearest call here: plan once, then `pursue`.
 - Moving platforms are no ground: use a door zone and an authored link.
+- There is no snapshot in bytes: for rollback keep a `clone()` of the crowd, and of the world and mesh if doors or things move.
+- `Crowd.remove` does not free the number, so a crowd that people keep joining and leaving grows; make a new one now and then.
 - The web runs on one thread: count on the right-hand column or worse there.
 
 ## Papers

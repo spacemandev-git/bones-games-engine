@@ -2,25 +2,32 @@ namespace fluid
 
 /// Writes a description as lines of `name value ...`, or reads such lines back into one. The same list of fields
 /// (`fields`) does both, so what is written can always be read.
-struct Io { reading: bool, out: str = "", names: Vec<str> = [], values: Vec<Vec<str>> = [], used: Vec<bool> = [], error: str = "" }
+struct Io { reading: bool, out: str = "", names: Vec<str> = [], values: Vec<Vec<str>> = [], used: Vec<bool> = [], error: str = "", lines: Vec<u64> = [], line: u64 = 0 }
 
-fn Io.read(text: str) -> Io {
+/// `above` is how many lines of the whole text come before this part.
+fn Io.read(text: str, above: u64) -> Io {
     let io = Io { reading: true }
+    let n = above
     for line in text.lines() {
+        n += 1
         let w = [p.clone() for p in line.replace("\t", " ").trim().split(" ") if !p.is_empty()]
         if w.len() == 0 || w[0].starts_with("#") { continue }
         io.names.push(w[0].clone())
         io.values.push(w.slice(1, w.len()))
         io.used.push(false)
+        io.lines.push(n)
     }
     io
 }
-fn Io.fail(mut io: Io, why: str) { if io.error.is_empty() { io.error = why.clone() } }
+/// The first complaint, about the line taken last.
+fn Io.fail(mut io: Io, why: str) { if io.error.is_empty() { io.error = "line ${io.line}: ${why}" } }
+fn brief(s: str) -> str { if s.len() <= 60 { s.clone() } else { "${s[0..s.floor_char_boundary(56)]}..." } }
 /// The words after the next unused `name`, if there is one.
 fn Io.take(mut io: Io, name: str) -> Option<Vec<str>> {
     for i in 0..io.names.len() {
         if !io.used[i] && io.names[i] == name {
             io.used[i] = true
+            io.line = io.lines[i]
             return .Some(io.values[i].clone())
         }
     }
@@ -29,8 +36,8 @@ fn Io.take(mut io: Io, name: str) -> Option<Vec<str>> {
 fn Io.number(mut io: Io, name: str, word: str) -> f32 {
     let bad: f64 = std.f64.NAN
     let v = std.num.parse_f64(word) ?? bad
-    if !v.is_finite() {
-        io.fail("${name}: '${word}' is not a number")
+    if !(v.to_f32().abs() < 1.0e9) {
+        io.fail("${name}: '${brief(word)}' is not a number")
         return 0.0
     }
     v.to_f32()
@@ -80,7 +87,10 @@ fn Io.quality(mut io: Io, mut q: Quality) {
 }
 /// Every line must have been used: a misspelt name is reported, not ignored.
 fn Io.finish(mut io: Io) -> str {
-    for i in 0..io.names.len() { if !io.used[i] { io.fail("unknown or repeated line '${io.names[i]}'") } }
+    for i in 0..io.names.len() { if !io.used[i] {
+        io.line = io.lines[i]
+        io.fail("unknown or repeated line '${brief(io.names[i])}'")
+    } }
     io.error.clone()
 }
 
@@ -99,7 +109,7 @@ fn Io.source(mut io: Io, name: str, w: [str]) -> Source {
         let key = w[i].clone()
         let n: u64 = match key { "at" | "size" | "vel" => 3, "turn" => 4, "rate" | "temperature" => 1, _ => 0 }
         if n == 0 || i + n >= w.len() {
-            io.fail("${name}: '${key}' is not one of at, size, vel (3 numbers), turn (4), rate, temperature (1)")
+            io.fail("${name}: '${brief(key)}' is not one of at, size, vel (3 numbers), turn (4), rate, temperature (1)")
             break
         }
         let v: Vec<f32> = []
@@ -172,7 +182,7 @@ pub fn LiquidDesc.to_text(d: LiquidDesc) -> str {
 /// Reads a description. `matter honey` starts from a preset; `fill box at 0 1 0 size 1 1 1` adds a lump and may
 /// repeat; other lines set one field; `#` starts a comment. The error says what to change.
 pub fn LiquidDesc.parse(text: str) -> Result<LiquidDesc, str> {
-    let io = Io.read(text)
+    let io = Io.read(text, 0)
     let d = LiquidDesc {}
     if io.take("matter") is .Some(w) {
         if w.len() == 1 && Matter.named(w[0]) is .Some(m) { d.matter = m } else { return .Err("matter is water, honey, mud, lava, slime, sand or snow") }
@@ -241,21 +251,27 @@ pub fn GasDesc.to_text(d: GasDesc) -> str {
 pub fn GasDesc.parse(text: str) -> Result<GasDesc, str> {
     let head: str = ""
     let blocks: Vec<str> = []
+    let above: Vec<u64> = []
+    let n: u64 = 0
     for line in text.lines() {
-        if line.trim().starts_with("source ") { blocks.push("") }
+        if line.trim().starts_with("source ") {
+            blocks.push("")
+            above.push(n)
+        }
+        n += 1
         if blocks.len() == 0 { head.push("${line}\n") } else { blocks[blocks.len() - 1].push("${line}\n") }
     }
-    let io = Io.read(head)
+    let io = Io.read(head, 0)
     let d = GasDesc {}
     d.fields(mut io)
     let e = io.finish()
     if !e.is_empty() { return .Err(e) }
-    for b in blocks {
-        let one = Io.read(b)
+    for k in 0..blocks.len() {
+        let one = Io.read(blocks[k], above[k])
         let s = GasSource {}
         s.fields(mut one)
         let bad = one.finish()
-        if !bad.is_empty() { return .Err("source ${d.sources.len() + 1}: ${bad}") }
+        if !bad.is_empty() { return .Err(bad) }
         d.sources.push(s)
     }
     let p = d.problem()
@@ -297,7 +313,7 @@ pub fn StrandDesc.to_text(d: StrandDesc) -> str {
 }
 /// Reads a description. `kind long_hair` starts from that preset instead of fur.
 pub fn StrandDesc.parse(text: str) -> Result<StrandDesc, str> {
-    let io = Io.read(text)
+    let io = Io.read(text, 0)
     let d = StrandDesc {}
     if io.take("kind") is .Some(w) {
         if w.len() == 1 && w[0] == "long_hair" { d = StrandDesc.long_hair() } else if w.len() != 1 || w[0] != "fur" { return .Err("kind is fur or long_hair") }
@@ -328,11 +344,11 @@ test "descriptions survive a trip through text" {
 }
 fn complaint(text: str) -> str { match LiquidDesc.parse(text) { .Ok(_) => "", .Err(e) => e } }
 test "bad text says what to change" {
-    assert complaint("matter honey\nviscosity 20 # thick") == "viscosity takes one number"
+    assert complaint("matter honey\nviscosity 20 # thick") == "line 2: viscosity takes one number"
     assert complaint("matter honey\nviscosity 20") == ""
-    assert complaint("viscocity 3") == "unknown or repeated line 'viscocity'"
+    assert complaint("viscocity 3") == "line 1: unknown or repeated line 'viscocity'"
     assert complaint("cell 0.001") == "cell must be at least 0.001 m" || complaint("cell 0.001").starts_with("the volume has")
-    assert complaint("fill cone at 0 0 0") == "fill starts with sphere, box or capsule"
+    assert complaint("fill cone at 0 0 0") == "line 1: fill starts with sphere, box or capsule"
 }
 test "fills are counted, placed inside the volume and repeatable" {
     let d = LiquidDesc { fills: [Source { shape: .Box, pos: math.Vec3.new(0.0, 0.5, 0.0), size: math.Vec3.new(0.5, 0.5, 0.5) }] }

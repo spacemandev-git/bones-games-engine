@@ -105,6 +105,8 @@ struct Build {
     at: u64 = 0
     line: u64 = 1
     deep: u64 = 0
+    /// Values inside values, to stop before the stack does.
+    nest: u64 = 0
     names: Vec<Name> = []
     nodes: Vec<Vec<u32>> = []
     /// Generators named but not yet asked for one output: words, and the table line they came from.
@@ -136,7 +138,7 @@ fn distance(a: str, b: str) -> u64 {
 /// " Did you mean `x`?" or a list of the choices.
 fn suggest(word: str, all: [str]) -> str {
     let best: str = ""
-    let d = word.len() / 2 + 1
+    let d = std.num.min(word.len() / 2 + 1, 7)
     for a in all {
         let k = distance(word, a)
         if k < d {
@@ -144,11 +146,12 @@ fn suggest(word: str, all: [str]) -> str {
             best = a.clone()
         }
     }
-    if !best.is_empty() { return " Did you mean `${best}`?" }
+    if !best.is_empty() { return " Did you mean `${brief(best)}`?" }
+    if all.len() == 0 { return "" }
     let list: str = ""
     for i in 0..std.num.min(all.len(), 40) {
         if i > 0 { list.push(", ") }
-        list.push(all[i])
+        list.push(brief(all[i]))
     }
     " Choices: ${list}."
 }
@@ -215,12 +218,17 @@ fn Build.word(mut b: Build) -> str {
     let v: view str = b.s[a..b.at]
     v.to_owned()
 }
-fn Build.number(mut b: Build) -> f32 {
+fn Build.number(mut b: Build) -> f32 fails { Bad } {
     b.skip()
     let a = b.at
     while digit(b.peek()) || (b.peek() == '.' && !(b.at + 1 < b.s.len() && b.s.byte(b.at + 1) == '.')) { b.at += 1 }
-    num(b.s[a..b.at])
+    let word = b.s[a..b.at].clone()
+    let x = std.num.parse_f64(word) ?? std.f64.INFINITY
+    if !(x < 1.0e9) { fail b.bad("`${brief(word)}` is not a number this can use") }
+    x.to_f32()
 }
+/// Enough of a word or text to find it again.
+fn brief(s: str) -> str { if s.len() <= 60 { s.clone() } else { "${s[0..s.floor_char_boundary(56)]}..." } }
 /// Linear colour from "aabbcc".
 pub fn hex_color(s: str) -> Option<math.Vec3> {
     if s.len() != 6 { return .None }
@@ -267,7 +275,7 @@ fn Build.output(mut b: Build, v: Val, name: str) -> Val fails { Bad } {
     let k: u64 = 0
     if !name.is_empty() {
         while k < outs.len() && outs[k] != name { k += 1 }
-        if k == outs.len() { fail b.bad("there is no output `.${name}` here.${suggest(name, outs)}") }
+        if k == outs.len() { fail b.bad("there is no output `.${brief(name)}` here.${suggest(name, outs)}") }
     }
     let w = b.gens[v.gen.to_u64()].clone()
     w[59] = k.to_f32().to_bits()
@@ -307,7 +315,18 @@ fn Build.math(mut b: Build, op: u32, x: Val, y: Val) -> Val fails { Bad } {
     b.emit(op, std.num.max(l.n, r.n), 0, [l, r], [])
 }
 fn scalar(x: f32) -> Val { Val { c: math.Vec3.splat(x) } }
+/// Most values inside each other, and most steps in one recipe.
+const MOST_NESTED: u64 = 60
+const MOST_NODES: u64 = 1000
 fn Build.factor(mut b: Build) -> Val fails { Bad } {
+    if b.nest >= MOST_NESTED { fail b.bad("values lie more than $MOST_NESTED deep inside each other; give the inner ones names on lines of their own") }
+    if b.nodes.len() + b.gens.len() > MOST_NODES { fail b.bad("the recipe takes more than $MOST_NODES steps; make it simpler") }
+    b.nest += 1
+    let v = b.one()?
+    b.nest -= 1
+    v
+}
+fn Build.one(mut b: Build) -> Val fails { Bad } {
     b.skip()
     let c = b.peek()
     if c == '-' {
@@ -315,9 +334,9 @@ fn Build.factor(mut b: Build) -> Val fails { Bad } {
         let v = b.factor()?
         return b.math(2, scalar(0.0), v)?
     }
-    if digit(c) || c == '.' { return scalar(b.number()) }
+    if digit(c) || c == '.' { return scalar(b.number()?) }
     if c == '#' {
-        let end = std.num.min(b.at + 7, b.s.len())
+        let end = b.s.floor_char_boundary(std.num.min(b.at + 7, b.s.len()))
         let h = hex_color(b.s[b.at + 1..end])
         let .Some(k) = h else { fail b.bad("a colour is `#` and six hex digits, like #8a6f4d") }
         b.at = end
@@ -355,7 +374,7 @@ fn Build.find(mut b: Build, w: str) -> Val fails { Bad } {
     if w == "v" { return b.emit(41, 1, 0, [], []) }
     if !node_line(w).is_empty() { fail b.bad("`${w}` is a node; call it with brackets, like ${w}()") }
     let all: Vec<str> = [n.name.clone() for n in b.names]
-    fail b.bad("nothing is called `${w}` yet.${suggest(w, all)}")
+    fail b.bad("nothing is called `${brief(w)}` yet.${suggest(w, all)}")
 }
 fn whole(name: str) -> bool { for n in ["freq", "y", "cols", "rows", "columns", "octaves", "layers", "steps", "repeat", "turns"] { if n == name { return true } } ; false }
 fn Build.call(mut b: Build, name: str) -> Val fails { Bad } {
@@ -375,7 +394,7 @@ fn Build.ramp(mut b: Build) -> Val fails { Bad } {
     while b.eat(',') {
         b.skip()
         let at: f32 = -1.0
-        if digit(b.peek()) || b.peek() == '.' { at = b.number() }
+        if digit(b.peek()) || b.peek() == '.' { at = b.number()? }
         let c = b.value()?
         if c.node != NONE || c.n != 3 { fail b.bad("ramp stops are fixed colours like #8a6f4d, with an optional position 0..1 before") }
         pos.push(at)
@@ -390,7 +409,7 @@ fn Build.ramp(mut b: Build) -> Val fails { Bad } {
 }
 fn Build.node(mut b: Build, name: str) -> Val fails { Bad } {
     let spec = node_line(name)
-    if spec.is_empty() { fail b.bad("there is no node `${name}`.${suggest(name, node_names())}") }
+    if spec.is_empty() { fail b.bad("there is no node `${brief(name)}`.${suggest(name, node_names())}") }
     let w = words(spec.split("|")[0])
     let code = w[1].split(".")
     let op = num(code[0]).to_u32()
@@ -418,7 +437,7 @@ fn Build.node(mut b: Build, name: str) -> Val fails { Bad } {
             while k < keys.len() && keys[k] != key { k += 1 }
             if k == keys.len() {
                 let open = [q.clone() for q in keys if !q.ends_with("!")]
-                fail b.bad("${name} has no setting `${key}`.${suggest(key, open)}")
+                fail b.bad("${name} has no setting `${brief(key)}`.${suggest(key, open)}")
             }
             p[k] = b.setting(name, w[2 + ins.len() + k])?
             next = keys.len()
@@ -476,17 +495,16 @@ fn Build.setting(mut b: Build, node: str, spec: str) -> f32 fails { Bad } {
         let w = b.word()
         let all = e[1].split("/")
         for i in 0..all.len() { if all[i] == w { return i.to_f32() } }
-        fail b.bad("${e[0]} of ${node} cannot be `${w}`.${suggest(w, all)}")
+        fail b.bad("${e[0]} of ${node} cannot be `${brief(w)}`.${suggest(w, all)}")
     }
     let v = b.value()?
     if v.node != NONE || v.n != 1 { fail b.bad("${e[0]} of ${node} must be a fixed number: use numbers and fields only") }
     let r = e[1].split(":")
     let x = if whole(e[0]) && !(node == "move" && e[0] == "y") { v.c.x.round() } else { v.c.x }
-    if x < num(r[1]) || x > num(r[2]) { fail b.bad("${e[0]} of ${node} is ${x}; keep it between ${r[1]} and ${r[2]}") }
+    if !(x >= num(r[1]) && x <= num(r[2])) { fail b.bad("${e[0]} of ${node} is ${x}; keep it between ${r[1]} and ${r[2]}") }
     x
 }
 
-const OUTPUTS: [str; 9] = ["color", "height", "rough", "metal", "occlusion", "glow", "opacity", "coat", "detail"]
 const TRAITS: [str; 9] = ["size", "depth", "clearcoat", "sheen", "translucency", "transmission", "ior", "emission", "aniso"]
 
 /// Compiles recipe text. `sets` change its fields; `seed` gives another piece of the same material.
@@ -521,14 +539,14 @@ pub fn compile(text: str, sets: [Set], seed: u32) -> Program fails { Bad } {
             if name == "about" { b.about = rest.clone() } else { b.field(rest)? }
             continue
         }
-        if !b.eat('=') { fail b.bad("expected `=` after `${name}`") }
+        if !b.eat('=') { fail b.bad("expected `=` after `${brief(name)}`") }
         let v = b.expr()?
         b.skip()
-        if b.at < b.s.len() && b.peek() != '\n' { fail b.bad("did not understand the rest of the line: `${b.s[b.at..].lines()[0].trim()}`") }
+        if b.at < b.s.len() && b.peek() != '\n' { fail b.bad("did not understand the rest of the line: `${brief(b.s[b.at..].lines()[0].trim())}`") }
         let k: u64 = 0
         while k < TRAITS.len() && TRAITS[k] != name { k += 1 }
         if k < TRAITS.len() {
-            if v.node != NONE || v.gen != NONE || v.n != 1 { fail b.bad("${name} must be a fixed number") }
+            if v.node != NONE || v.gen != NONE || v.n != 1 || !v.c.x.is_finite() { fail b.bad("${name} must be a fixed number") }
             let x = v.c.x
             match k { 0 => t.size = x, 1 => t.depth = x, 2 => t.clearcoat = x, 3 => t.sheen = x, 4 => t.translucency = x, 5 => t.transmission = x, 6 => t.ior = x, 7 => t.emission = x, _ => t.aniso = x }
             if t.size <= 0.0 || t.depth < 0.0 { fail b.bad("size must be above 0 and depth at least 0, in metres") }
@@ -547,6 +565,8 @@ fn Build.field(mut b: Build, rest: str) fails { Bad } {
     let w = words(rest)
     if w.len() < 4 || w[1] != "=" || !w[3].contains("..") { fail b.bad("a field is `field name = value low..high what it does`") }
     let r = w[3].split("..")
+    for x in [w[2].clone(), r[0].clone(), r[1].clone()] { if !((std.num.parse_f64(x) ?? std.f64.INFINITY).abs() < 1.0e9) { fail b.bad("`${brief(x)}` is not a number; a field is `field name = value low..high what it does`") } }
+    if num(r[0]) > num(r[1]) || num(w[2]) < num(r[0]) || num(w[2]) > num(r[1]) { fail b.bad("field `${brief(w[0])}` is ${num(w[2])}, outside its range ${num(r[0])}..${num(r[1])}") }
     let f = Field { name: w[0].clone(), value: num(w[2]), lo: num(r[0]), hi: num(r[1]), doc: std.text.join(w.slice(4, w.len()), " ") }
     for s in b.sets { if s.name == f.name { f.value = s.value.clamp(f.lo, f.hi) } }
     b.names.push(Name { name: f.name.clone(), val: scalar(f.value) })

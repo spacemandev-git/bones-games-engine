@@ -47,8 +47,10 @@ A machine with two cards uses the fast one. To force one, name its driver file:
 ## Browsers
 
 - Chromium finds no WebGPU adapter the first time a page asks on an NVIDIA card, and finds it the next time. `web/host.js` asks up to ten times.
+- Headless Chromium leaves the WebGPU canvas black in screenshots; the tools read the finished frame back and lay it over the page. With a display (also `Xvfb`) the canvas shows.
 - `tools/browser.mjs` passes `--enable-unsafe-webgpu --ignore-gpu-blocklist --enable-features=Vulkan --use-angle=vulkan --disable-vulkan-surface`.
-  Without the last one, on a machine with an Intel and an NVIDIA card, every frame fails with `Requested allocation size … is smaller than the image requires`.
+  With an Intel and an NVIDIA card in one machine it also gives Chromium only the NVIDIA driver (`VK_DRIVER_FILES`), or frames fail with
+  `Requested allocation size … is smaller than the image requires`.
 - Chrome on Linux may keep WebGPU switched off for players: `chrome://flags/#enable-unsafe-webgpu`.
 
 ## Two things Vulkan does not forgive
@@ -63,8 +65,8 @@ Both looked fine on macOS. Keep them in mind when something works there and not 
 
 ## When something is wrong
 
-- `[bones gpu] the GPU has finished nothing for 20 seconds`: the driver stopped. `journalctl -k | grep -E 'Xid|amdgpu|i915'` often says why.
-- The Vulkan validation layer names most mistakes: install `vulkan-validation-layers`, then `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation build/starter`.
+- `[bones gpu] the GPU has finished nothing for 120 seconds`: the driver stopped. `journalctl -k | grep -E 'Xid|amdgpu|i915'` often says why.
+- The Vulkan validation layer names most mistakes: install `vulkan-validation-layers` (Ubuntu: `vulkan-validationlayers`), then `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation build/starter`.
   It always reports `VUID-StandaloneSpirv-None-10684` for shaders made by wgpu; that one does no harm we know of.
 
 ## Not tested, and known limits

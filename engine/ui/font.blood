@@ -103,7 +103,7 @@ pub fn Font.glyph(f: Font, cp: u32) -> u32 {
         while lo < hi {
             let m = (lo + hi) / 2
             let r = c + 16 + m * 12
-            if cp > b32(d, r + 4) { lo = m + 1 } else if cp < b32(d, r) { hi = m } else { return b32(d, r + 8) + cp - b32(d, r) }
+            if cp > b32(d, r + 4) { lo = m + 1 } else if cp < b32(d, r) { hi = m } else { return ((b32(d, r + 8).to_u64() + (cp - b32(d, r)).to_u64()) & 0xffffffff).to_u32() }
         }
         return 0
     }
@@ -135,20 +135,25 @@ pub fn Font.advance(f: Font, g: u32) -> f32 {
 fn Font.find_pairs(mut f: Font, gpos: u64) {
     let feats = gpos + at16(f.data, gpos + 6)
     let looks = gpos + at16(f.data, gpos + 8)
+    // Real fonts name a few dozen lookups. Counts in a damaged one can ask for billions.
+    let left: u64 = 200000
     let used: Vec<u64> = []
     for i in 0..at16(f.data, feats) {
+        if left == 0 { break }
+        left -= 1
         if b32(f.data, feats + 2 + i * 6) != 0x6b65726e { continue }
         let t = feats + at16(f.data, feats + 6 + i * 6)
-        for k in 0..at16(f.data, t + 2) {
+        for k in 0..std.num.min(at16(f.data, t + 2), left) {
+            left -= 1
             let l = at16(f.data, t + 4 + k * 2)
-            if !used.contains(l) { used.push(l) }
+            if used.len() < 256 && !used.contains(l) { used.push(l) }
         }
     }
     used.sort()
     for l in used {
         let t = looks + at16(f.data, looks + 2 + l * 2)
         let kind = b16(f.data, t)
-        for s in 0..at16(f.data, t + 4) {
+        for s in 0..std.num.min(at16(f.data, t + 4), 1024 - f.pairs.len()) {
             let o = t + at16(f.data, t + 6 + s * 2)
             if kind == 9 && b16(f.data, o + 2) == 2 { f.pairs.push(o + at32(f.data, o + 4)) }
             if kind == 2 { f.pairs.push(o) }
@@ -266,19 +271,22 @@ pub fn Font.outline(f: Font, g: u32) -> Outline {
     if f.cff is .Some(c) {
         c.outline(f.data, g, 1.0 / f.units, mut o)
     } else {
-        f.trace(g, Affine {}, 0, mut o)
+        let parts: u32 = 0
+        f.trace(g, Affine {}, 0, mut parts, mut o)
     }
     o
 }
-fn Font.trace(f: Font, g: u32, m: Affine, depth: u32, mut o: Outline) {
-    if g >= f.glyphs || depth > 5 { return }
+/// `parts` counts every piece of a glyph made of glyphs, which in a damaged font could contain one another without end.
+fn Font.trace(f: Font, g: u32, m: Affine, depth: u32, mut parts: u32, mut o: Outline) {
+    parts += 1
+    if g >= f.glyphs || depth > 5 || parts > 256 { return }
     let i = g.to_u64()
     let (a, b) = if f.long_loca { (at32(f.data, f.loca + i * 4), at32(f.data, f.loca + i * 4 + 4)) } else { (at16(f.data, f.loca + i * 2) * 2, at16(f.data, f.loca + i * 2 + 2) * 2) }
     if b <= a { return }
     let p = f.glyf + a
     let contours = b16(f.data, p).to_i16().to_i32()
     if contours < 0 {
-        f.composite(p + 10, m, depth, mut o)
+        f.composite(p + 10, m, depth, mut parts, mut o)
         return
     }
     let nc = contours.to_u64()
@@ -368,7 +376,7 @@ fn contour(xs: [f32], ys: [f32], flags: [u32], from: u64, to: u64, mut o: Outlin
     }
     o.close()
 }
-fn Font.composite(f: Font, start: u64, m: Affine, depth: u32, mut o: Outline) {
+fn Font.composite(f: Font, start: u64, m: Affine, depth: u32, mut parts: u32, mut o: Outline) {
     let q = start
     loop {
         let k = b16(f.data, q)
@@ -392,8 +400,8 @@ fn Font.composite(f: Font, start: u64, m: Affine, depth: u32, mut o: Outline) {
             e = i16at(f.data, q + 6) / 16384.0
             q += 8
         }
-        f.trace(g, Affine { a: m.a * a + m.c * b, b: m.b * a + m.d * b, c: m.a * c + m.c * e, d: m.b * c + m.d * e, x: m.a * dx + m.c * dy + m.x, y: m.b * dx + m.d * dy + m.y }, depth + 1, mut o)
-        if k & 32 == 0 || q >= f.data.len() { break }
+        f.trace(g, Affine { a: m.a * a + m.c * b, b: m.b * a + m.d * b, c: m.a * c + m.c * e, d: m.b * c + m.d * e, x: m.a * dx + m.c * dy + m.x, y: m.b * dx + m.d * dy + m.y }, depth + 1, mut parts, mut o)
+        if k & 32 == 0 || q >= f.data.len() || parts > 256 { break }
     }
 }
 
