@@ -53,11 +53,13 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   fit()
   const view = id => { id >>>= 0; if (!id) return undefined; if (id & 0x80000000) { const x = get(TEX, id & 0x7fffffff); return x.v ??= x.t.createView() } return get(VIEW, id) }
   // Timestamps, when the browser allows them.
-  const ts = D.features.has('timestamp-query'), ms = new Float32Array(32); let qs, qres, qmap, qbusy = false, qused = 0
+  const ts = D.features.has('timestamp-query'), ms = new Float32Array(33); let qs, qres, qmap, qbusy = false, qused = 0
   if (ts) { qs = D.createQuerySet({ type: 'timestamp', count: 64 }); qres = D.createBuffer({ size: 512, usage: 0x204 }); qmap = D.createBuffer({ size: 512, usage: 9 }) }
   // Timers of every submit since the last present are read together.
+  // Nanoseconds in which any timed pass ran: passes may overlap and count once.
+  const busy = (t, used) => { let sum = 0n, at = 0n; for (const [a, b] of Array.from({ length: 32 }, (_, k) => k).filter(k => used >>> k & 1).map(k => [t[k * 2], t[k * 2 + 1]]).sort((p, q) => p[0] < q[0] ? -1 : 1)) if (b > at) { sum += b - (a > at ? a : at); at = b } return sum }
   const readTimers = () => { if (!qused || qbusy) return; const used = qused, E = D.createCommandEncoder(); E.resolveQuerySet(qs, 0, 64, qres, 0); E.copyBufferToBuffer(qres, 0, qmap, 0, 512); Q.submit([E.finish()]); qbusy = true; qused = 0
-    qmap.mapAsync(1).then(() => { const t = new BigUint64Array(qmap.getMappedRange()); for (let k = 0; k < 32; k++) if (used >>> k & 1) ms[k] = Number(t[k * 2 + 1] - t[k * 2]) / 1e6; qmap.unmap(); qbusy = false }, () => { qbusy = false }) }
+    qmap.mapAsync(1).then(() => { const t = new BigUint64Array(qmap.getMappedRange()); for (let k = 0; k < 32; k++) if (used >>> k & 1) ms[k] = Number(t[k * 2 + 1] - t[k * 2]) / 1e6; ms[32] = Number(busy(t, used)) / 1e6; qmap.unmap(); qbusy = false }, () => { qbusy = false }) }
   const writeBuf = (id, off, bytes) => { const b = get(BUF, id), n = bytes.length & ~3; if (n) Q.writeBuffer(b, off >>> 0, bytes, 0, n); if (bytes.length > n) { const t = new Uint8Array(4); t.set(bytes.subarray(n)); Q.writeBuffer(b, (off >>> 0) + n, t) } }
   const writeTex = (id, r, bytes) => Q.writeTexture({ texture: get(TEX, id).t, mipLevel: r[0], origin: [r[1], r[2], r[3]] }, bytes, { bytesPerRow: r[7], rowsPerImage: r[8] }, [r[4], r[5], r[6]])
   const stage = (l) => l.length ? D.createPipelineLayout({ bindGroupLayouts: l.map(i => get(LAY, i)) }) : 'auto'
