@@ -64,6 +64,8 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Glass whose material has `alpha: .Blend` is drawn as a thin wall. Leave `alpha` as it is for solid glass that acts as a lens.
 - `gfx`: lamps cast shadows in every demo now. If your game loops over `0..gfx.CASCADES`, loop over `frame.shadows()` instead to get them; give lamps that only tint `shadow: false`.
 - Model recipes: a `loft` with a negative size, or with an empty section in the middle, is refused; it used to give a wrong shape. For a line of points use `pipe`.
+- Five Beacons: the mountains behind the coast have gullies, ledges and scree, where one smooth orange wall stood.
+- Five Beacons: the five dots that count the beacons can be seen, and the touch hint fits on a phone.
 
 ### Fixed
 - `anim`: held feet roll over heel and ball instead of sliding (5 mm a step, was 56), feet no longer jump between walk and run, paws no longer drag in fast gaits, and distant people in crowds move evenly.
@@ -79,6 +81,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `mixer`: the report on a sound names only tones that are really in it.
 - `foliage`: flowers keep their shape further away on large pictures.
 - Demos: no slit of sky under the islands of Isle, no holes in the mist of Jungle, no sky in the puddles beside the walls of Ruins.
+- Five Beacons: the keeper's thighs no longer come through the tunic; the cloak makes room for the swinging hem.
 
 ### Faster
 - `net`: snapshots for players in a crowd take less than half the time.
