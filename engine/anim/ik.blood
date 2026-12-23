@@ -262,6 +262,8 @@ pub fn aim(r: Rig, mut pose: [Xf], mut world: [Xf], yaw: f32, pitch: f32, weight
     duty: f32
     /// How much longer the legs are than they must be as a foot lands, in the middle of its stance and as it leaves, metres.
     room: [f32; 3]
+    /// How soon a foot that let go forgets where it stood, per second.
+    let_go: f32 = 13.0
 }
 /// Moves `x` to `goal` without a jerk or a swing past it, `w` times a second.
 fn glide(mut x: f32, mut v: f32, goal: f32, w: f32, dt: f32) {
@@ -315,7 +317,7 @@ fn edge_under(p: math.Vec3, fx: f32, fz: f32, toe: f32, heel: f32, chose: i32, g
     let (h, l) = (ground(p.x + fx * near, p.z + fz * near), ground(p.x + fx * far, p.z + fz * far))
     // A slope would not rise all of it within half a centimetre.
     if (h - l).abs() < (a - b).abs() * 0.7 { return .None }
-    let (up, down) = if a < b { (-std.f32.max(0.7 * toe - near, 0.0), near + heel + 0.3 * toe) } else { (std.f32.max(near - 0.45 * toe, 0.0), near - 1.2 * toe) }
+    let (up, down) = if a < b { (-std.f32.max(0.7 * toe - near, 0.0), near + heel + 0.45 * toe) } else { (std.f32.max(near - 0.45 * toe, 0.0), near - 1.2 * toe) }
     let higher = up.abs() < down.abs() + 0.5 * toe * chose.to_f32()
     .Some((higher, if higher { up } else { down }))
 }
@@ -384,9 +386,11 @@ fn Feet.place(mut f: Feet, r: Rig, mut pose: [Xf], mut world: [Xf], at: Xf, cont
         }
         // A released foot returns to the motion as smoothly as it left the ground.
         if !g.held {
-            glide(mut g.slip.x, mut g.slide.x, g.aim.x, 13.0, dt)
-            glide(mut g.slip.z, mut g.slide.z, g.aim.z, 13.0, dt)
-            glide(mut g.twist, mut g.twirl, 0.0, 13.0, dt)
+            // One that finds the edge of a step just before it lands has to hurry.
+            let quick: f32 = if ahead is .Some(a) && g.chose != 0 { (9.0 / std.f32.max(1.0 - a.air[s], 0.1)).clamp(13.0, 90.0) } else if ahead is .Some(a) { a.let_go } else { 13.0 }
+            glide(mut g.slip.x, mut g.slide.x, g.aim.x, quick, dt)
+            glide(mut g.slip.z, mut g.slide.z, g.aim.z, quick, dt)
+            glide(mut g.twist, mut g.twirl, 0.0, if ahead is .Some(a) { a.let_go } else { 13.0 }, dt)
         }
         g.step = if planted { std.f32.max(g.step - dt / 0.30, 0.0) } else { 0.0 }
         let hop = 0.055 * k * (g.step * std.f32.PI).sin() * (g.step * std.f32.PI).sin()
@@ -454,6 +458,9 @@ fn Feet.place(mut f: Feet, r: Rig, mut pose: [Xf], mut world: [Xf], at: Xf, cont
         let o = (s * 8).to_u32()
         let foot = r.of(FOOT + o).to_u64()
         let q = turn[s].mul(world[foot].q)
+        // A leg that is nearly straight does not show which way its knee bends; the shin does.
+        let shin = r.of(SHIN + o).to_u64()
+        let knee = rot(world[shin].q.mul(r.stand[shin].conjugate()), math.Vec3.NEG_Z)
         // A leg too short for its foothold behind the body rises on the ball of the foot.
         if f.grip[s].held || f.grip[s].tip > 0.002 {
             let sole = r.sole(s)
@@ -469,14 +476,14 @@ fn Feet.place(mut f: Feet, r: Rig, mut pose: [Xf], mut world: [Xf], at: Xf, cont
                 goal[s] = goal[s].add(rot(plain, sole.ball.sub(sole.ankle))).sub(rot(more, rot(plain, sole.ball.sub(sole.ankle))))
                 let toe = r.of(TOE + o)
                 let flat = if toe >= 0 { turn[s].mul(world[toe.to_u64()].q) } else { q }
-                reach(r, mut pose, mut world, r.of(THIGH + o).to_u64(), r.of(SHIN + o).to_u64(), foot, goal[s], math.Vec3.ZERO, 1.0)
+                reach(r, mut pose, mut world, r.of(THIGH + o).to_u64(), shin, foot, goal[s], knee, 1.0)
                 turn_to(r, mut pose, mut world, foot, more.mul(q))
                 if toe >= 0 { turn_to(r, mut pose, mut world, toe.to_u64(), flat) }
                 continue
             }
         }
         f.grip[s].tip = 0.0
-        reach(r, mut pose, mut world, r.of(THIGH + o).to_u64(), r.of(SHIN + o).to_u64(), foot, goal[s], math.Vec3.ZERO, 1.0)
+        reach(r, mut pose, mut world, r.of(THIGH + o).to_u64(), shin, foot, goal[s], knee, 1.0)
         turn_to(r, mut pose, mut world, foot, q)
     }
 }
