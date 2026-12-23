@@ -170,6 +170,20 @@ fn Game.ring(mut g: Game, at: math.Vec3, strength: f32) {
     g.next_ring = (g.next_ring + 1) % g.rings.len()
 }
 fn Game.standing(g: Game) -> anim.Walker { if g.hero.len() > 0 { g.hero[0].walker } else { g.start } }
+/// How much of the way from `a` to `b` is free of things that would fill the picture, from 0.2 to 1.
+fn free_way(a: math.Vec3, b: math.Vec3) -> f32 {
+    let last: f32 = 0.2
+    for i in 5..=24u32 {
+        let k = i.to_f32() / 24.0
+        let q = a.lerp(b, k)
+        let hit = std.f32.hypot(q.x - TREE.x, q.z - TREE.z) < 1.5
+        for j in 0..9i32 { for side in [-1.0f32, 1.0f32] { if std.f32.hypot(q.x - side * NAVE, q.z - line(j)) < 1.0 { hit = true } } }
+        for s in STATUES { if q.y < 3.4 && std.f32.hypot(q.x - s.0, q.z - s.1) < 0.7 { hit = true } }
+        if hit { return last }
+        last = k
+    }
+    1.0
+}
 fn Game.film(mut g: Game, dt: f32) -> gfx.Camera needs { rhi.Plat } {
     let p = g.standing().at
     let eye = math.Vec3.ZERO
@@ -179,7 +193,6 @@ fn Game.film(mut g: Game, dt: f32) -> gfx.Camera needs { rhi.Plat } {
         look = p.add(v3(0.0, 1.75, 0.0)).add(d.scale(3.0))
         eye = p.add(v3(0.0, 1.70, 0.0)).sub(d.scale(3.4)).add(v3(g.yaw.cos(), 0.0, g.yaw.sin()).scale(0.45))
         eye = v3(std.f32.clamp(eye.x, -9.0, 9.0), 0.0, std.f32.clamp(eye.z, -23.0, 23.0)).add(v3(0.0, eye.y, 0.0))
-        for j in 0..9i32 { for side in [-1.0f32, 1.0f32] { eye = push_out(eye, side * NAVE, line(j), 0.95) } }
         eye.y = std.f32.max(eye.y, ground_at(eye.x, eye.z) + 0.3)
         // While the great window lights up, the camera steps back and lifts its gaze to it.
         let lift = smooth(0.0, 0.2, g.rose) * smooth(1.0, 0.8, g.rose)
@@ -193,6 +206,12 @@ fn Game.film(mut g: Game, dt: f32) -> gfx.Camera needs { rhi.Plat } {
     let k = if g.clock == 0.0 { 1.0 } else { 1.0 - (-dt * 5.0).exp() }
     g.eye = g.eye.add(eye.sub(g.eye).scale(k))
     g.look = g.look.add(look.sub(g.look).scale(k))
+    if g.played {
+        // Round the hero, not through; and nearer when a pillar, a guardian or the oak would come between.
+        let head = p.add(v3(0.0, 1.70, 0.0))
+        g.eye = push_out(g.eye, p.x, p.z, 1.0)
+        g.eye = head.lerp(g.eye, free_way(head, g.eye))
+    }
     let (a, b) = (numbers("EYE"), numbers("LOOK"))
     if a.len() == 3 { g.eye = v3(a[0], a[1], a[2]) }
     if b.len() == 3 { g.look = v3(b[0], b[1], b[2]) }
@@ -320,7 +339,8 @@ fn Game.panel(mut g: Game) needs { rhi.Plat } {
     }
     g.ui.close()
     if !g.played && g.clock > 1.5 {
-        g.ui.open("keys", ui.Area { dir: .Row, anchor: .Bottom, dy: 26.0, gap: 18.0, appear: true })
+        // Under a thumb nothing can be read, so on a touch screen the words stand above.
+        g.ui.open("keys", if g.ui.touch { ui.Area { anchor: .Top, dy: 70.0, gap: 6.0, pad: 12.0, look: .Panel, appear: true } } else { ui.Area { dir: .Row, anchor: .Bottom, dy: 26.0, gap: 18.0, appear: true } })
         if g.ui.touch { g.ui.text("Left thumb walks, right thumb looks") } else {
             g.ui.prompt("WASD", "walk")
             g.ui.prompt("Drag", "look")
@@ -329,11 +349,35 @@ fn Game.panel(mut g: Game) needs { rhi.Plat } {
         g.ui.close()
     }
 }
-/// The picture shown while the stones are laid.
+/// The picture shown while the stones are laid: the great window, one pane of light after another.
 fn Game.curtain(mut g: Game) needs { rhi.Host, rhi.Plat } {
     g.ui.begin(g.app.input, g.pad, g.app.w, g.app.h, 0.016)
-    g.ui.loading_screen(g.step.to_f32() / STEPS.to_f32(), "Laying stones: ${g.unique / 1000} thousand triangles carved")
+    let (w, h, share) = (g.app.w.to_f32(), g.app.h.to_f32(), g.step.to_f32() / STEPS.to_f32())
+    let (x, y, r) = (w * 0.5, h * 0.42, std.f32.min(w, h) * 0.27)
     g.ui.finish()
+    g.ui.canvas.rect(ui.rect(0.0, 0.0, w, h), ui.Paint { fill: ui.rgb(0x0b0e0b), fill2: .Some(ui.rgb(0x2b3526)), angle: 1.5708 })
+    g.ui.canvas.shadow(ui.rect(x - r, y - r, r * 2.0, r * 2.0), r, r * 1.3, ui.rgba(0xe8c27a, 0.10 + 0.40 * share))
+    g.ui.canvas.circle(x, y, r * 1.10, ui.Paint { fill: ui.rgb(0x14170f), border: r * 0.05, border_color: ui.rgb(0x6d6650) })
+    let glass: [u32; 4] = [0x2f62c9, 0xc8323a, 0xe3a32c, 0x2f8f5b]
+    for i in 0..24u32 {
+        // Twelve long panes inside, twelve small round ones between them at the rim.
+        let on = smooth(0.0, 1.0, share * 24.0 - i.to_f32() + 1.0)
+        let tone = ui.rgb(0x23271d).mix(ui.rgb(glass[(i % 4).to_u64()]), on)
+        let a = (i % 12).to_f32() / 12.0 * TAU + (if i < 12 { 0.0 } else { TAU / 24.0 })
+        let (s, c) = std.f32.sin_cos(a)
+        if i < 12 {
+            let pts: Vec<f32> = []
+            for q in [(0.27f32, 0.0f32), (0.52, 0.085), (0.76, 0.105), (0.90, 0.06), (0.95, 0.0), (0.90, -0.06), (0.76, -0.105), (0.52, -0.085)] {
+                pts.push(x + (s * q.0 + c * q.1) * r)
+                pts.push(y - (c * q.0 - s * q.1) * r)
+            }
+            g.ui.canvas.polygon(pts, ui.Paint { fill: tone })
+        } else { g.ui.canvas.circle(x + s * r * 0.90, y - c * r * 0.90, r * 0.07, ui.Paint { fill: tone }) }
+    }
+    g.ui.canvas.circle(x, y, r * 0.20, ui.Paint { fill: ui.rgb(0x23271d).mix(ui.rgb(0xf3d48a), share), border: r * 0.03, border_color: ui.rgb(0x6d6650) })
+    let size = std.f32.min(w * 0.075, h * 0.06)
+    g.ui.canvas.text("Raising the ruin", 0.0, y + r * 1.35, ui.TextStyle { font: ui.SERIF, size, color: ui.rgb(0xeee4c8), align: .Center }, w)
+    g.ui.canvas.text("${g.unique / 1000} thousand triangles carved", 0.0, y + r * 1.35 + size * 1.5, ui.TextStyle { size: size * 0.42, color: ui.rgba(0xeee4c8, 0.75), align: .Center }, w)
     let c = rhi.Cmd.new()
     g.pen.draw(mut g.ui.canvas, mut c, .Some(ui.rgb(0x0c0f0c)))
     let _ = c.submit()
