@@ -14,17 +14,17 @@ const KINDS: str = "  connects   connects and hangs up, as fast as it goes
   deaf       real players who never read what they are sent"
 
 struct Harm { did: u64 = 0, opened: u64 = 0, shut: u64 = 0, failed: u64 = 0, bytes: u64 = 0, shown: u64 = 0, wanted: u64 = 0, why: str = "" }
-struct Foe { port: u16, kind: str, count: u64, addresses: u32, rate: u64, end: u64, r: net.Rng, plan: Plan, harm: Harm = Harm {} }
+struct Foe { port: u16, kind: str, count: u64, addresses: u32, rate: u64, end: u64, r: net.Rng, plan: Plan, harm: Harm = Harm {}, brake: Brake = Brake {} }
 
 fn noise(mut r: net.Rng, n: u64) -> Vec<u8> {
     let d: Vec<u8> = Vec.filled(n, 0u8)
     for i in 0..n { d[i] = (r.next() >> 33 & 255).to_u8() }
     d
 }
-fn hostile(a: Asked) -> u8 needs { std.sys.Net, std.sys.Clock, std.sys.Stdio } {
+fn hostile(a: Asked) -> u8 needs { std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Fs } {
     let seconds = a.number("seconds", 10)
     let f = Foe {
-        port: a.number("port", 24700).to_u16(), kind: a.text("kind", ""), count: std.num.clamp(a.number("count", 100), 1, 60000), rate: std.num.max(a.number("rate", 5000), 1)
+        port: a.number("port", 24700).to_u16(), kind: a.text("kind", ""), count: std.num.clamp(a.number("count", 100), 1, 60000), rate: std.num.clamp(a.number("rate", 5000), 1, 100000)
         addresses: std.num.clamp(a.number("addresses", 4), 1, 200).to_u32()
         end: now_us() / 1000 + seconds * 1000, r: net.Rng { state: a.number("seed", 1) * 7919 + 5 }
         plan: Plan { key: a.text("key", ""), port: a.number("port", 24700).to_u16(), players: 20000, weather: net.Weather {} }
@@ -35,7 +35,7 @@ fn hostile(a: Asked) -> u8 needs { std.sys.Net, std.sys.Clock, std.sys.Stdio } {
     }
     if f.kind == "noise" || f.kind == "hellos" { f.packets() } else if f.kind == "begun" { f.beginners() } else if f.kind == "replay" || f.kind == "spam" || f.kind == "deaf" { f.insiders() } else { f.strangers() }
     let h = f.harm
-    print("  ${f.kind.clone()}: ${h.did} times in $seconds s, ${h.bytes / 1024} KB; ${h.opened} connections, ${h.shut} shut by the server, ${h.failed} not possible${if h.why.is_empty() { "" } else { ": ${h.why}" }}")
+    print("  ${f.kind.clone()}: ${h.did} times in $seconds s, ${h.bytes / 1024} KB; ${h.opened} connections, ${h.shut} shut by the server, ${h.failed} not possible${if f.brake.held > 0 { "; for ${f.brake.held} ms none was opened, to leave this machine's connection table room" } else { "" }}${if h.why.is_empty() { "" } else { ": ${h.why}" }}")
     // Ten a second is what everyone gets who is not under attack; one turn takes 20 ms or a little more.
     if f.kind == "replay" { print("  replay: the players whose packets were copied got ${h.shown * 100 * 5 / std.num.max(h.wanted, 1)} % of their snapshots") }
     if h.did == 0 { 1 } else { 0 }
@@ -76,10 +76,10 @@ fn Foe.packets(mut f: Foe) needs { std.sys.Net, std.sys.Clock } {
 }
 
 /// Handshakes that cost the server something and are then left alone.
-fn Foe.beginners(mut f: Foe) needs { std.sys.Net, std.sys.Clock } {
+fn Foe.beginners(mut f: Foe) needs { std.sys.Net, std.sys.Clock, std.sys.Fs } {
     let fds: Vec<std.os.Fd> = Vec.new_linear<std.os.Fd>()
     let asked: Vec<net.Session> = []
-    for i in 0..f.count { if dial(false, f.port, 40001 + i.to_u32() % f.addresses) is .Some(fd) {
+    for i in 0..f.count { if !f.brake.take(now_us() / 1000) { break } else if dial(false, f.port, 40001 + i.to_u32() % f.addresses) is .Some(fd) {
         fds.push_linear(move fd)
         asked.push(greet(f.plan, [], 1, 0))
     } }
@@ -117,7 +117,7 @@ fn Foe.beginners(mut f: Foe) needs { std.sys.Net, std.sys.Clock } {
 }
 
 /// TCP from strangers: many connections, each with its own bad manners.
-fn Foe.strangers(mut f: Foe) needs { std.sys.Net, std.sys.Clock } {
+fn Foe.strangers(mut f: Foe) needs { std.sys.Net, std.sys.Clock, std.sys.Fs } {
     let fds: Vec<Option<std.os.Fd>> = Vec.new_linear<Option<std.os.Fd>>()
     let at: Vec<u64> = Vec.filled(f.count, 0u64)
     let next: Vec<u64> = Vec.filled(f.count, 0u64)
@@ -149,7 +149,7 @@ fn Foe.strangers(mut f: Foe) needs { std.sys.Net, std.sys.Clock } {
                 }
             } else {
                 // No faster than asked, over all of them.
-                if f.harm.opened >= 1 + (now_us() - begun) * f.rate / 1000000 { continue }
+                if f.harm.opened >= 1 + (now_us() - begun) * f.rate / 1000000 || !f.brake.take(now) { continue }
                 match dial(true, f.port, 50000 + (i % 1000).to_u32()) {
                     .Some(fd) => {
                         f.harm.opened += 1
@@ -201,7 +201,7 @@ fn Foe.manners(mut f: Foe, n: u64) -> Vec<u8> {
 }
 
 /// Those who are let in like anyone else, and then misbehave.
-fn Foe.insiders(mut f: Foe) needs { std.sys.Net, std.sys.Clock } {
+fn Foe.insiders(mut f: Foe) needs { std.sys.Net, std.sys.Clock, std.sys.Fs } {
     let fds: Vec<Option<std.os.Fd>> = Vec.new_linear<Option<std.os.Fd>>()
     let bots: Vec<Bot> = []
     for i in 0..f.count {
@@ -252,7 +252,7 @@ fn Foe.insiders(mut f: Foe) needs { std.sys.Net, std.sys.Clock } {
                         f.harm.did += 1
                     } }
                 } }
-            } else if dial(bots[i].line.web, f.port, 45000 + (i % 1000).to_u32()) is .Some(fd) {
+            } else if !f.brake.take(now) { continue } else if dial(bots[i].line.web, f.port, 45000 + (i % 1000).to_u32()) is .Some(fd) {
                 let old = std.mem.replace(mut fds[i], .Some(move fd))
                 if move old is .Some(x) { std.sys.Net.close_quiet(move x) }
                 f.harm.opened += 1
