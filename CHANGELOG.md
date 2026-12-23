@@ -15,6 +15,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Large character IDs work during saves and snapshots. Visitors wait between failed WebSocket connections.
 - Repeated saves or deletions of the same record no longer grow the queue while the disk is busy.
 - `Grafts.back` leaves all mods and queued events intact when a snapshot is incomplete, damaged or for a different set of mods.
+- Building a graft with `BLOOD_DB` set gives the same file across checkouts. Parallel test builds use separate compiler stores.
 
 ### Faster
 - Realm handles a batch of WebSocket closures in one pass over connected players.
