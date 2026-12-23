@@ -94,7 +94,7 @@ and, when something is wrong, the note `interface`: clipped, overlapping, too sm
 | the same, GPU | **not known**: other programs held 88 to 100 % of the GPU at every try. Measure again on a quiet machine |
 | start_split on an RTX 5090, GPU, 1920x1080: 1, 2, 4 views | 1.12, 1.26, 2.00 ms; two cost 1.13 x one |
 | the same at 3840x2160 | 2.75, 2.62, 3.72 ms |
-| the same with its monitor, mirror and map: 1080p; 2160p | 1.14, 1.36, 2.28 ms; 2.75, 2.73, 4.02 ms |
+| the same with its monitor, mirror and map: 1080p; 2160p | 1.18, 1.42, 2.39 ms; 2.79, 2.79, 4.15 ms |
 | one further camera of 480x270 in every frame | 0.16 ms |
 | recording these views, CPU, median on a busy machine: 1, 2, 4 | 1.5, 3.3, 4.6 ms |
 | start_third in the browser | 6 MB with its files |
