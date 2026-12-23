@@ -118,7 +118,7 @@ my_world 2 on port 24700 of this machine, 20 ticks a second, up to 2000 players,
 - **32 players from one address** are let in. Whoever comes after them reads why not, and gets in when there is room. For a school, an event or a crowd of your own: `--per-address 200`.
   `REALM_URL=… REALM_KEY=… build/my_world crowd 120` sends one to your server, and says so when it meets this limit.
 - **The saved world**: `tools/blood build realm_data.main -o build/realm-data`, then `build/realm-data check build/my-world/world`. The same tool lists, copies, bans, makes the first admin
-  and gives a new password, some of it only while the server is stopped.
+  and gives a new password, some of it only while the server is stopped. For a backup choose a new name. The tool leaves an existing destination or its `.part` folder alone.
 - A service for Linux, browsers on `https://` pages, firewalls: [Running it](../../engine/realm/README.md#running-it).
 
 ## Will it carry them?

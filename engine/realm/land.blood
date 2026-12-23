@@ -134,6 +134,7 @@ impl<G: Land> World for Province<G> {
                 s.forget(uid)
                 continue
             }
+            let phase = tick.to_u64() + uid.to_u64()
             match p.zones.walk(uid, x, y) {
                 .Stay => {}
                 .Stop { x, z } => {
@@ -148,12 +149,12 @@ impl<G: Land> World for Province<G> {
                         continue
                     }
                     // Their record is too large to travel. They stay on this side, and the log says why.
-                    if t.data.len() + 12 > MAX_RECORD && (tick + uid) % 200 == 0 { p.zones.news.push("player $uid cannot cross: ${t.data.len()} bytes to carry, up to ${MAX_RECORD - 12} fit") }
+                    if t.data.len() + 12 > MAX_RECORD && phase % 200 == 0 { p.zones.news.push("player $uid cannot cross: ${t.data.len()} bytes to carry, up to ${MAX_RECORD - 12} fit") }
                     let at = p.zones.wall(x, y)
                     G.stop(mut p.game, mut s, uid, at.0, at.1)
                 }
             }
-            if (tick + uid) % SAVE_EVERY == 0 { p.save(uid) }
+            if phase % SAVE_EVERY.to_u64() == 0 { p.save(uid) }
         }
         p.show_all(mut s)
         p.zones.finish(p.now, mut s)
@@ -258,7 +259,11 @@ struct Ledger { waiting: Vec<(u64, u64)> = [] }
 fn Ledger.keep(mut l: Ledger, mut k: Keeper, mut store: Store, desk: Desk, now: u64) {
     for w in move std.mem.take(mut k.writes) {
         for r in w.rows { let _ = store.set("zone/${r.0}", r.1) }
-        l.waiting.push((w.n, store.round))
+        // All writes in a round become safe at once. A stalled disk may see many saves per player.
+        let n = l.waiting.len()
+        if n != 0 && l.waiting[n - 1].1 == store.round {
+            l.waiting[n - 1].0 = w.n
+        } else { l.waiting.push((w.n, store.round)) }
     }
     // Once a second is enough, but not while somebody stands at a border.
     store.every = if k.in_haste() { 0 } else { 1000 }
@@ -272,6 +277,15 @@ fn Ledger.keep(mut l: Ledger, mut k: Keeper, mut store: Store, desk: Desk, now: 
     }
     l.waiting.drop_front(done)
     if done > 0 { k.on_disk(safe) }
+}
+/// A missing row at the desk would make a returning player look new. Stop before admitting anyone.
+fn Keeper.read_zone(mut k: Keeper, store: Store) fails { Trouble } {
+    let bad = ""
+    store.each("zone/") { key, row =>
+        let uid = std.num.parse_u64(key[5..]) ?? 0
+        if uid == 0 || uid > TALLIES.to_u64() + 255 || key != "zone/$uid" || !k.load(uid.to_u32(), row) { bad = key.clone() }
+    }
+    if !bad.is_empty() { fail Trouble { why: "cannot read zone record '$bad'" } }
 }
 fn run_zone<G: Land>(move d: RealmDesc, zd: ZonesDesc, map: str, name: str, move game: G) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Env, std.sys.Fs, std.sys.Dns, std.sys.Signals, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError, std.os.Errno, BadChart, Trouble } {
     let text = std.sys.Fs.read_text(map) catch { std.Malformed { .. } => fail BadChart { line: 0, why: "not text" }, _ => ? }
@@ -296,10 +310,7 @@ fn run_zone<G: Land>(move d: RealmDesc, zd: ZonesDesc, map: str, name: str, move
         let saver = fork { save(books, desk) }
         defer desk.close(move saver)
         let store = Store.start(books, desk)?
-        store.each("zone/") { k, v =>
-            let uid = std.num.parse_u64(k.replace("zone/", "")) ?? 0
-            if uid != 0 { let _ = world.zones.keeper.load(uid.to_u32(), v) }
-        }
+        world.zones.keeper.read_zone(store)?
         let links = Links.open(world.zones)?
         let r = Realm.open(move d)?
         say("zone $name (${world.zones.me}), ${world.zones.keeper.rows.len()} players in the books, port ${r.port()}\nkey ${r.key()}")

@@ -76,7 +76,7 @@ pub trait World {
     /// As a rule that is `who.uid`. It may be another number, not 0, as long as it is one person's alone: whoever comes in under an id that is
     /// in the world already takes its place, and the older connection is ended.
     fn admit(mut w: Self, mut store: Store, who: Login) -> Result<u32, str>;
-    /// They are in. When the same id came in while an older connection of theirs still stood, `leave` was called first.
+    /// They are in. An older connection with their account or world id got `leave` first.
     fn enter(mut w: Self, mut s: net.Server, mut store: Store, uid: u32);
     fn leave(mut w: Self, mut s: net.Server, mut store: Store, uid: u32);
     /// A message of theirs, as sent with `Visit.tell`. Believe nothing in it. `RealmDesc.words` rations them, 20 a second for each visitor;
@@ -269,15 +269,20 @@ fn Gate.welcome(mut g: Gate, now: u64, share: u64, from: u64, move session: net.
     g.where.insert(session.id.to_u64(), g.guests.len())
     g.guests.push(Guest { from, share, session, hello: hello.to_vec() })
 }
-/// A WebSocket broke. Whose it was stays in the world and may come back through another.
-fn Gate.lost(mut g: Gate, from: u64) {
-    let _ = g.homes.remove(from)
-    for v in mut g.guests { v.without(from) }
+/// A visitor whose WebSocket broke may come back through another. Visit each guest once per poll.
+fn Gate.lost(mut g: Gate, ways: [u64]) needs { std.tasks.Tasks } {
+    if ways.is_empty() { return }
+    let gone = Set.with_capacity<u64>(ways.len())
+    for way in ways {
+        let _ = g.homes.remove(way)
+        let _ = gone.insert(way)
+    }
+    par.chunks(mut g.guests, TEAM) { _, mut team => for v in mut team { v.without(gone) } }
 }
-fn Guest.without(mut v: Guest, way: u64) {
-    if v.from == way { v.from = NOWHERE }
-    if v.claim.to == way { v.claim = Claim {} }
-    v.old.retain({ o => o.0 != way })
+fn Guest.without(mut v: Guest, gone: Set<u64>) {
+    if gone.contains(v.from) { v.from = NOWHERE }
+    if gone.contains(v.claim.to) { v.claim = Claim {} }
+    v.old.retain({ o => !gone.contains(o.0) })
 }
 /// Hangs up on WebSockets that have long been open and belong to nobody.
 fn Gate.sweep(mut g: Gate, now: u64) {
@@ -317,8 +322,7 @@ fn Gate.admit<W: World>(mut g: Gate, mut w: W, mut store: Store, i: u64, now: u6
     let who = std.mem.replace(mut g.guests[i].login, Option<Login>.None) ?? Login { extra: hello }
     who.place = g.veiled(g.guests[i].share)
     // Whoever takes over from themselves needs no other place.
-    let twice = who.uid != 0 && g.guests.any({ v => v.uid != 0 && v.account == who.uid })
-    if g.inside >= g.players && !twice {
+    if g.inside >= g.players && !(who.uid != 0 && g.guests.any({ v => v.uid != 0 && v.account == who.uid })) {
         g.refused.full += 1
         g.send_off(i, now, GATE_LATER, "The world is full.")
         return
@@ -333,10 +337,17 @@ fn Gate.admit<W: World>(mut g: Gate, mut w: W, mut store: Store, i: u64, now: u6
             g.send_off(i, now, GATE_NO, why)
         }
         .Ok(uid) => {
-            for k in 0..g.guests.len() { if k != i && g.guests[k].uid == uid && uid != 0 {
+            if uid == 0 {
+                g.refused.by_world += 1
+                g.send_off(i, now, GATE_NO, "The world gave you no id.")
+                return
+            }
+            for k in 0..g.guests.len() {
+                if k == i || g.guests[k].uid == 0 { continue }
+                if g.guests[k].uid != uid && (who.uid == 0 || g.guests[k].account != who.uid) { continue }
                 g.out_of_world(mut w, mut store, k)
                 g.send_off(k, now, GATE_TWICE, "You came in from somewhere else.")
-            } }
+            }
             g.guests[i].uid = uid
             g.guests[i].account = if who.uid != 0 { who.uid } else { uid }
             g.guests[i].words = 2 * g.words * g.rate.to_u64()
@@ -564,7 +575,7 @@ fn Gate.show(mut g: Gate) needs { std.tasks.Tasks } {
     let due: Vec<(u64, u32)> = []
     for i in 0..g.guests.len() {
         let v = g.guests[i]
-        if v.uid != 0 && (g.server.tick + v.uid) % g.snapshot_every == 0 && v.from != NOWHERE && v.session.silence() <= QUIET_MS { due.push((i, v.uid)) }
+        if v.uid != 0 && (g.server.tick.to_u64() + v.uid.to_u64()) % g.snapshot_every.to_u64() == 0 && v.from != NOWHERE && v.session.silence() <= QUIET_MS { due.push((i, v.uid)) }
     }
     for d in due { g.server.ask(d.1) }
     g.server.prepare()

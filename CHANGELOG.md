@@ -10,6 +10,13 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ### Fixed
 - `Server.hurry` keeps a lone input even with zero spare inputs. The relay discards messages when nobody can receive them.
+- Realm backups leave existing `.part` folders alone. `realm-data` reports a truncated export and zones stop on unreadable ownership records.
+- Realm checks capacity when registration finishes and enforces the player limit when an account switches characters.
+- Large character IDs work during saves and snapshots. Visitors wait between failed WebSocket connections.
+- Repeated saves or deletions of the same record no longer grow the queue while the disk is busy.
+
+### Faster
+- Realm handles a batch of WebSocket closures in one pass over connected players.
 
 ## [0.2.1] - 2026-12-23
 

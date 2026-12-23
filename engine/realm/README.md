@@ -280,6 +280,7 @@ Underneath is Blood's `kv`: a log with checksums, sorted tables, and compaction,
 ### The tool: `tools/realm-data`
 `tools/blood build realm_data.main -o build/realm-data`, then `build/realm-data` says what it can do. `list`, `show`, `backup` and `check`
 also work while the server runs, without holding it up: they read a copy. To restore, put the copy in the place of the folder `world`.
+Choose a fresh destination for `backup`. A backup to `copy` stops if either `copy` or `copy.part` already exists. It leaves both alone.
 **A copy does not hold `server.key`, which lies beside `world`: keep one of it yourself, and guard it like the passwords.** With a new key no game
 that carries the old one can connect. Worlds of several zones: stop all of them before you copy, and restore all from the same time, or
 players who crossed a border in between are there twice or not at all.
