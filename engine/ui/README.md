@@ -46,6 +46,8 @@ u.canvas.speak()                           // each frame, before `paint.draw`; w
 - `ui.check_languages(mut u, sizes) { v => my_screen(mut v) }` is `check_screen` in each of your languages with its fonts, and once more from right to left. It names letters no font has, texts too long, words not translated. Fonts in `games/my_game/assets/fonts` are found when `BONES_ASSETS=games/my_game/assets` stands before the test command.
 - **Fields** move, select (Shift, double click, Ctrl or Command A) and delete by whole letters, copy, cut and paste, and take input methods in browsers.
 - **What strangers write** stays in its place: at most three marks on a letter (eight of a script's own), kept inside their line; direction signs end with their text; 20,000 letters in a text, 2,000 on one line, eight glyphs a letter. With a hostile font 20,000 letters can still take 0.75 s: cut lines of a chat at a few hundred.
+- **A player's name inside a sentence** can turn the words around it, when it is Hebrew or Arabic or holds direction signs. `u.strings.fill("opens", [("who", name)])` closes it off by itself. In a sentence put together in code write `"${ui.name(who)} opens the door"`: it puts U+2068 before the name and U+2069 behind it, and leaves out signs in the name that would end that early.
+- **More letters than fit**: the atlas holds some 1,800 different signs of small text, 1,100 where the browser draws them. When it is full it is emptied, at most every two seconds, and what is on the screen is drawn anew. A screen that alone has more keeps those that fit and lacks the rest.
 
 The demo is [`games/languages`](../../games/languages/README.md), 51 languages on one page.
 

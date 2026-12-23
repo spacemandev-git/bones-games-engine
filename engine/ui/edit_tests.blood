@@ -240,17 +240,73 @@ fn all_glyphs(mut c: Canvas) {
         c.glyph_run(all, 0.0, 0.0, TextStyle { size: 150.0 })
     }
 }
-test "a screen with more letters than the atlas holds does not draw them anew in every frame" {
+test "a screen with more letters than the atlas holds draws what fits once and leaves it" {
     let c = Canvas.new()
     all_glyphs(mut c)
     assert c.fonts.full
-    // The second frame may start afresh, as the first may have held letters of before.
-    all_glyphs(mut c)
     let n = c.fonts.slots.len()
-    for _ in 0..50u32 {
-        c.begin(1280.0, 720.0)
-        assert c.fonts.full && c.fonts.slots.len() == n
+    // Nothing on it is old, so emptying would only stop the game for a moment, again and again.
+    for _ in 0..3u32 {
+        c.fonts.kept = 1000
+        all_glyphs(mut c)
+        assert c.fonts.full && c.fonts.slots.len() == n && c.fonts.kept == 1000
     }
-    for _ in 0..100u32 { c.begin(1280.0, 720.0) }
+    // Another screen gets the room, but not twice within two seconds.
+    c.begin(1280.0, 720.0)
+    c.begin(1280.0, 720.0)
     assert !c.fonts.full && c.fonts.slots.len() == 2
+    all_glyphs(mut c)
+    for _ in 0..100u32 { c.begin(1280.0, 720.0) }
+    assert c.fonts.full && c.fonts.slots.len() == n
+    for _ in 0..30u32 { c.begin(1280.0, 720.0) }
+    assert !c.fonts.full && c.fonts.slots.len() == 2
+}
+/// Draws what was asked for, as a browser does, each letter 60 by 60. How many it was.
+fn browser(mut c: Canvas) -> u64 {
+    let n: u64 = 0
+    let bits: Vec<u8> = Vec.filled(3600, 255u8)
+    for i in 0..c.fonts.chain.inks.len() {
+        if c.fonts.chain.inks[i].state != 0 || c.fonts.full { continue }
+        n += 1
+        if c.fonts.store(bits, 60, 60) is .Some(at) {
+            c.fonts.chain.inks[i].state = 1
+            c.fonts.chain.inks[i].slot = Slot { u: at.0.to_f32(), v: at.1.to_f32(), w: 60.0, h: 60.0 }
+        }
+    }
+    c.fonts.chain.busy = false
+    n
+}
+test "letters of old pages do not come back when the atlas is emptied, those of this page do" {
+    let c = Canvas.new()
+    // Pages of 300 signs each; the atlas holds some 1,100.
+    for page in 0..12u32 {
+        for frame in 0..130u32 {
+            c.begin(1280.0, 720.0)
+            let ids = [c.fonts.ink("$page/$k", false, false) ?? 0 for k in 0..300u32]
+            let drawn = browser(mut c)
+            assert drawn <= 301 && (frame == 0 || frame == 1 || drawn == 0)
+            let all: Vec<Glyph> = [Glyph { x: 0.0, y: 0.0, face: INKED, glyph: i } for i in ids]
+            c.glyph_run(all, 0.0, 0.0, TextStyle {})
+            if frame > 1 { for i in ids { assert c.fonts.chain.inks[i.to_u64()].state == 1 } }
+        }
+    }
+}
+test "the name of a player turns nothing but itself" {
+    let .Ok(s) = Strings.parse("[en]\nsay = {who} opens door {n}\n[ar]\nsay = فتح {who} الباب {n}") else { assert false; return }
+    // What writes from the left alone stays as it was.
+    assert s.fill("say", [("who", "Zoë"), ("n", "7")]) == "Zoë opens door 7"
+    assert s.fill("say", [("who", "דנה"), ("n", "7")]) == "\u{2068}דנה\u{2069} opens door 7"
+    assert s.use_language("ar") && s.fill("say", [("who", "Zoë!"), ("n", "7")]) == "فتح \u{2068}Zoë!\u{2069} الباب 7"
+    // Neither a sign that turns everything, nor one that closes too early or never, nor a new line gets out.
+    let t = lines.Tables.new()
+    for bad in ["\u{202e}eve", "\u{2069}\u{202e}eve", "\u{2067}\u{2067}eve", "\u{2069}\u{2069}\u{202e}\u{2066}eve", "דנה", "eve\n\u{202e}", "\u{202b}\u{2069}\u{202e}\u{2067}"] {
+        let whole = "${name(bad)} opens door 7"
+        let x = lines.Text.of(whole)
+        let first = 0u64
+        for i in 0..x.cps.len() { if x.cps[i] == 10 || x.cps[i] == 0x2029 { first = i + 1 } }
+        let line = x.cps[first..x.cps.len()].to_vec()
+        let level = lines.levels(t, line, .Ltr).level
+        for i in line.len() - 13..line.len() { assert level[i] == 0 }
+    }
+    assert name("") == "" && name("a") == "\u{2068}a\u{2069}"
 }
