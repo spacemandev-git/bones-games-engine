@@ -1,7 +1,7 @@
 #!/bin/sh
 # tools/site-kinds.sh [KIND…]: takes the pictures of the starter games for the web site, site/img/kind-KIND.webp (960 x 540).
 # Each line below is a game: its kind | the frame of the picture, 60 a second | keys as "frame+key" (press) and "frame-key" (let go),
-# by the numbers of engine/app (26 W, 4 A, 22 S, 7 D, 44 Space). Look at the pictures afterwards: a changed game may need another moment.
+# by the numbers of engine/app (26 W, 4 A, 22 S, 7 D, 44 Space, 40 Enter). Look at the pictures afterwards: a changed game may need another moment.
 set -eu
 cd "$(dirname "$0")/.."; command -v cwebp >/dev/null || { echo "cwebp is missing" >&2; exit 1; }
 w=build/site-kinds; mkdir -p "$w"
@@ -28,5 +28,6 @@ tiles  | 110 | 40+7
 click  | 160 | 40+26
 coop   | 440 | 40+26
 world  | 1500 | 40+26 130-26
+split  | 396 | 130+40 134-40 200+26 240+81 270-26 268+229 272-229 300-81 340+4 352+22 366+225 370-225 380-4
 KINDS
 wait; echo "Now: node tools/site-pictures.mjs"

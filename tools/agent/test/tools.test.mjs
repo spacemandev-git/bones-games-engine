@@ -151,8 +151,18 @@ test('every checkpoint reached gets as much time as the first', () => {
   const far = checkpoints(100), jump = (t, mark) => far({ t, state: { player: [0, 0, 0, 0] } }, [mark, 0, 0]); jump(0, 500); jump(50, 560); assert.ok(!jump(100, 500), 'a marker that jumps about far away buys no time')
 })
 test('the demos of the site type check in the small workspace they are built in', async () => {
-  const to = join(ROOT, 'build/test/small-ws'), demos = readFileSync(join(ROOT, 'site/demos.txt'), 'utf8').split('\n').filter(l => l.trim() && !l.startsWith('#')).map(l => l.split('|')[0].trim()); assert.ok(demos.length > 9)
+  const to = join(ROOT, 'build/test/site-ws'), demos = readFileSync(join(ROOT, 'site/demos.txt'), 'utf8').split('\n').filter(l => l.trim() && !l.startsWith('#')).map(l => l.split('|')[0].trim()); assert.ok(demos.length > 9)
   const made = await exec('tools/small-ws.sh', [to, ...demos]); assert.equal(made.code, 0, made.all)
   const r = await exec('tools/blood', ['check'], { cwd: to, env: { BLOOD_DB: join(to, '.blood/db') } }); assert.equal(r.code, 0, r.all)
   const web = await exec('tools/wgsl-wasm.sh', [], { cwd: to, env: { BLOOD_DB: join(to, '.blood/db') } }); assert.equal(web.code, 0, web.all)
+})
+test('the small workspace is never made over a folder with something in it', async () => {
+  // In a workspace of its own: were the script wrong, it would delete this one.
+  const at = mkdtempSync(join(tmpdir(), 'bones-ws-')), put = (...f) => { for (const x of f) { mkdirSync(join(at, x, '..'), { recursive: true }); writeFileSync(join(at, x), 'here') } }, all = ['ws/engine/a', 'ws/games/film/a', 'ws/games/wgsl_lab/a', 'ws/tools/a', 'ws/package.lock', 'other/engine/mine']; put(...all)
+  try {
+    writeFileSync(join(at, 'ws/tools/small-ws.sh'), readFileSync(join(ROOT, 'tools/small-ws.sh'))); const make = to => exec('sh', ['tools/small-ws.sh', to], { cwd: join(at, 'ws') })
+    symlinkSync(join(at, 'ws'), join(at, 'link'))
+    for (const [to, why] of [['.', /holds it/], ['..', /holds it/], ['/', /holds it/], ['../link', /holds it/], ['games', /to be copied/], ['engine/new', /to be copied/], ['../other', /not empty/]]) { const r = await make(to); assert.equal(r.code, 1, `${to}: ${r.all}`); assert.match(r.all, why); for (const f of all) assert.equal(readFileSync(join(at, f), 'utf8'), 'here', `${f} after ${to}`) }
+    for (let k = 0; k < 2; k++) { const r = await make('build/new'); assert.equal(r.code, 0, r.all); assert.ok(existsSync(join(at, 'ws/build/new/engine/a'))) }
+  } finally { rmSync(at, { recursive: true, force: true }) }
 })
