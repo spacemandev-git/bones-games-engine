@@ -1,0 +1,286 @@
+namespace realm
+
+/// Where a zone's books say somebody is.
+@derive(Copy, Eq) pub enum Place {
+    /// This zone decides about them, playing or not.
+    Here
+    /// On their way: the record waits in this store until that zone has it.
+    Given(u8)
+    /// They went there; whoever looks for them is sent on.
+    Gone(u8)
+}
+@derive(Copy, Eq) pub enum Say {
+    /// May this player come? Holds a seat; nothing is decided.
+    Ask
+    /// Their client stands ready here: send them any time.
+    Ready
+    /// No seat, or their client left again.
+    No
+    /// They are not coming after all.
+    Never
+    /// They are yours. Said until answered.
+    Give
+    /// We have them, on disk.
+    Got
+}
+/// What zones say to each other about one player.
+pub struct Word { pub say: Say, pub uid: u32, pub epoch: u32, pub record: Vec<u8> = [] }
+/// Largest record of a player.
+pub const MAX_RECORD: u64 = 262144
+/// Nobody moves this often. Beyond it a zone that talks nonsense could make another one count too far.
+const MAX_EPOCH: u32 = 0x7fffffff
+
+/// Rows to put in the store, all of them or none. `n` counts up from 1 in every run.
+pub struct BookWrite { pub n: u64, pub rows: Vec<(u32, Vec<u8>)> }
+
+/// What to do with a client that shows a ticket.
+@derive(Copy, Eq) pub enum Entry {
+    /// They play here: `wake` them if they sleep.
+    Yours
+    /// Another zone still decides about them. Let them watch.
+    Watch
+    /// They are not here: give them a ticket for that zone with this epoch.
+    Onwards { to: u8, epoch: u32 }
+    /// The ticket fits nothing we know.
+    Refused
+}
+priv struct BookRow {
+    epoch: u32
+    place: Place
+    /// As last saved. Empty once they are gone.
+    record: Vec<u8>
+    /// The write that brought this epoch and place.
+    moved: u64 = 0
+}
+@derive(Copy) priv struct Seat { uid: u32, to: u8, ready: bool = false, refused: bool = false }
+@derive(Copy) priv struct Expected { uid: u32, epoch: u32, from: u8 }
+@derive(Copy) priv struct Owed { n: u64, to: u8, uid: u32, epoch: u32 }
+
+/// Who is in this zone, and the only way in and out of it. Every player is in the books of exactly one zone as `Here`,
+/// or `Given` in one and not yet taken by the other; any process may die at any moment without changing that.
+///
+/// Pure. Hand `writes` to the store in order and say with `on_disk` how far they are safe; send `out` over the roads,
+/// feed `hear`; call `retry` every second. Words may be lost, repeated and overtake each other.
+pub struct Keeper {
+    pub me: u8
+    /// Guests that still find a seat.
+    pub seats: u64 = 256
+    rows: Map<u32, BookRow>
+    /// Seats asked for in other zones, for people here.
+    asks: Vec<Seat> = []
+    /// People here who are `Given` and not yet confirmed.
+    giving: Vec<u32> = []
+    /// People of other zones who may come.
+    guests: Vec<Expected> = []
+    /// Who has a client connected to this zone, playing or watching.
+    clients: Set<u32>
+    owed: Vec<Owed> = []
+    count: u64 = 0
+    disk: u64 = 0
+    pub writes: Vec<BookWrite> = []
+    pub out: Vec<(u8, Word)> = []
+    /// Who has just come from another zone, to be put into the world.
+    pub arrived: Vec<u32> = []
+}
+pub fn Keeper.new(me: u8) -> Keeper { Keeper { me, rows: Map.new<u32, BookRow>(), clients: Set.new<u32>() } }
+
+fn row_bytes(r: BookRow) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(r.record.len() + 6)
+    let (kind, zone): (u8, u8) = match r.place { .Here => (0, 0), .Given(z) => (1, z), .Gone(z) => (2, z) }
+    b.push_byte(kind)
+    b.push_byte(zone)
+    b.push_u32_le(r.epoch)
+    b.push_bytes(r.record)
+    std.bytes.Bytes.into_vec(move b)
+}
+/// Takes a row as it was written, before anything else. False if it is not one of ours.
+pub fn Keeper.load(mut k: Keeper, uid: u32, row: [u8]) -> bool {
+    if row.len() < 6 || row[0] > 2 || std.bytes.load_u32_le(row, 2) > MAX_EPOCH { return false }
+    let place = if row[0] == 0 { Place.Here } else if row[0] == 1 { Place.Given(row[1]) } else { Place.Gone(row[1]) }
+    if place is .Given(_) { k.giving.push(uid) }
+    k.rows.insert(uid, BookRow { epoch: std.bytes.load_u32_le(row, 2), place, record: row[6..].to_vec() })
+    true
+}
+fn Keeper.place_row(mut k: Keeper, uid: u32, epoch: u32, place: Place, record: [u8]) {
+    k.count += 1
+    let r = BookRow { epoch, place, record: record.to_vec(), moved: k.count }
+    k.writes.push(BookWrite { n: k.count, rows: [(uid, row_bytes(r))] })
+    k.rows.insert(uid, r)
+    k.giving.retain({ g => g != uid })
+    if place is .Given(_) { k.giving.push(uid) }
+}
+
+pub fn Keeper.place(k: Keeper, uid: u32) -> Option<Place> { if k.rows.get_view(uid) is .Some(r) { .Some(r.place) } else { .None } }
+pub fn Keeper.epoch(k: Keeper, uid: u32) -> u32 { if k.rows.get_view(uid) is .Some(r) { r.epoch } else { 0 } }
+pub fn Keeper.here(k: Keeper, uid: u32) -> bool { k.place(uid) == .Some(.Here) }
+/// What was last saved of somebody who is here.
+pub fn Keeper.record(k: Keeper, uid: u32) -> Option<Vec<u8>> {
+    if k.rows.get_view(uid) is .Some(r) { if r.place == .Here { return .Some(r.record.clone()) } }
+    .None
+}
+/// How many are on their way out of here and not yet confirmed.
+pub fn Keeper.leaving(k: Keeper) -> u64 { k.giving.len() }
+
+/// A new player, here. False if the number is taken.
+pub fn Keeper.born(mut k: Keeper, uid: u32, record: [u8]) -> bool {
+    if uid == 0 || k.rows.contains(uid) || record.len() > MAX_RECORD { return false }
+    k.place_row(uid, 1, .Here, record)
+    true
+}
+/// Saves people who are here, all in one write: a trade saves both sides. If one of them is not here, nothing is saved.
+pub fn Keeper.save(mut k: Keeper, people: [(u32, Vec<u8>)]) -> bool {
+    for p in people { if !k.here(p.0) || p.1.len() > MAX_RECORD { return false } }
+    k.count += 1
+    let rows: Vec<(u32, Vec<u8>)> = []
+    for p in people {
+        let _ = k.rows.modify(p.0, { r => r.record = p.1.clone() })
+        if k.rows.get_view(p.0) is .Some(r) { rows.push((p.0, row_bytes(r))) }
+    }
+    k.writes.push(BookWrite { n: k.count, rows })
+    true
+}
+
+fn Keeper.seat(k: Keeper, uid: u32, to: u8) -> Option<u64> { k.asks.find_index({ s => s.uid == uid && s.to == to }) }
+/// Asks a zone for a seat for somebody here. Asking again does nothing.
+pub fn Keeper.ask(mut k: Keeper, uid: u32, to: u8) {
+    if to == k.me || !k.here(uid) || k.seat(uid, to) is .Some(_) { return }
+    k.asks.push(Seat { uid, to })
+    k.out.push((to, Word { say: .Ask, uid, epoch: k.epoch(uid) + 1 }))
+}
+/// Gives the seat back.
+pub fn Keeper.withdraw(mut k: Keeper, uid: u32, to: u8) {
+    let .Some(i) = k.seat(uid, to) else { return }
+    let _ = k.asks.swap_remove(i) catch { std.NotFound { .. } => return }
+    k.out.push((to, Word { say: .Never, uid, epoch: k.epoch(uid) + 1 }))
+}
+pub fn Keeper.asked(k: Keeper, uid: u32, to: u8) -> bool { k.seat(uid, to) is .Some(_) }
+/// Seats that have been asked for and are not ready.
+pub fn Keeper.waiting(k: Keeper) -> Vec<(u32, u8)> { [(s.uid, s.to) for s in k.asks if !s.ready] }
+/// Whether `give` would work: the zone has a seat, and the player's client is connected to it.
+pub fn Keeper.ready(k: Keeper, uid: u32, to: u8) -> bool { if k.seat(uid, to) is .Some(i) { k.asks[i].ready } else { false } }
+pub fn Keeper.refused(k: Keeper, uid: u32, to: u8) -> bool { if k.seat(uid, to) is .Some(i) { k.asks[i].refused } else { false } }
+/// Hands somebody over, with everything they have. From here on this zone must not move them, save them or take anything
+/// from them. False, and nothing has happened, unless `ready`.
+pub fn Keeper.give(mut k: Keeper, uid: u32, to: u8, record: [u8]) -> bool { k.ready(uid, to) && k.post(uid, to, record) }
+/// Hands over somebody who is not playing: no seat is needed, and it works while the other zone is down.
+pub fn Keeper.post(mut k: Keeper, uid: u32, to: u8, record: [u8]) -> bool {
+    if to == k.me || !k.here(uid) || record.len() > MAX_RECORD { return false }
+    let epoch = k.epoch(uid) + 1
+    for s in k.asks { if s.uid == uid && s.to != to { k.out.push((s.to, Word { say: .Never, uid, epoch })) } }
+    k.asks.retain({ s => s.uid != uid })
+    k.place_row(uid, epoch, .Given(to), record)
+    true
+}
+/// Says `Give`, if what it says is on disk.
+fn Keeper.offer(mut k: Keeper, uid: u32) {
+    let .Some(r) = k.rows.get_view(uid) else { return }
+    let .Given(to) = r.place else { return }
+    if r.moved <= k.disk { k.out.push((to, Word { say: .Give, uid, epoch: r.epoch, record: r.record.clone() })) }
+}
+/// Every write up to `n` is safe from now on.
+pub fn Keeper.on_disk(mut k: Keeper, n: u64) {
+    if n <= k.disk { return }
+    let was = k.disk
+    k.disk = n
+    for uid in k.giving.clone() { if (if k.rows.get_view(uid) is .Some(r) { r.moved > was } else { false }) { k.offer(uid) } }
+    k.confirm()
+}
+fn Keeper.confirm(mut k: Keeper) {
+    for o in k.owed { if o.n <= k.disk { k.out.push((o.to, Word { say: .Got, uid: o.uid, epoch: o.epoch })) } }
+    let disk = k.disk
+    k.owed.retain({ o => o.n > disk })
+}
+/// Says again what has not been answered.
+pub fn Keeper.retry(mut k: Keeper) {
+    for s in k.asks { if !s.ready { k.out.push((s.to, Word { say: .Ask, uid: s.uid, epoch: k.epoch(s.uid) + 1 })) } }
+    for uid in k.giving.clone() { k.offer(uid) }
+}
+/// The road to a zone broke: seats there and guests from there are void. When it opens again, call `retry`.
+pub fn Keeper.cut(mut k: Keeper, zone: u8) {
+    for s in mut k.asks { if s.to == zone { s.ready = false } }
+    k.guests.retain({ g => g.from != zone })
+}
+
+/// What another zone says.
+pub fn Keeper.hear(mut k: Keeper, from: u8, w: Word) {
+    let have = k.epoch(w.uid)
+    match w.say {
+        .Ask => {
+            if have >= w.epoch { return }
+            if k.guests.find_index({ g => g.uid == w.uid }) is .Some(i) {
+                if k.guests[i].epoch > w.epoch { return }
+                k.guests[i] = Expected { uid: w.uid, epoch: w.epoch, from }
+            } else if k.guests.len() < k.seats { k.guests.push(Expected { uid: w.uid, epoch: w.epoch, from }) } else {
+                k.out.push((from, Word { say: .No, uid: w.uid, epoch: w.epoch }))
+                return
+            }
+            if k.clients.contains(w.uid) { k.out.push((from, Word { say: .Ready, uid: w.uid, epoch: w.epoch })) }
+        }
+        .Ready | .No => {
+            let .Some(i) = k.seat(w.uid, from) else { return }
+            if have + 1 != w.epoch { return }
+            k.asks[i].ready = w.say == .Ready
+            k.asks[i].refused = w.say == .No
+        }
+        .Never => k.guests.retain({ g => g.uid != w.uid || g.from != from || g.epoch > w.epoch })
+        .Give => {
+            if have < w.epoch {
+                k.place_row(w.uid, w.epoch, .Here, w.record)
+                k.guests.retain({ g => g.uid != w.uid || g.epoch > w.epoch })
+                k.arrived.push(w.uid)
+            }
+            // Answered even if they have moved on since. Our newest row covers what came before it.
+            let n = if k.rows.get_view(w.uid) is .Some(r) { r.moved } else { 0 }
+            if !k.owed.any({ o => o.uid == w.uid && o.epoch == w.epoch }) { k.owed.push(Owed { n, to: from, uid: w.uid, epoch: w.epoch }) }
+            k.confirm()
+        }
+        .Got => {
+            if have != w.epoch || k.place(w.uid) != .Some(.Given(from)) { return }
+            k.place_row(w.uid, w.epoch, .Gone(from), [])
+        }
+    }
+}
+
+/// A client shows a ticket for `uid` as of `epoch` (0: from a login).
+pub fn Keeper.enter(mut k: Keeper, uid: u32, epoch: u32) -> Entry {
+    let have = k.epoch(uid)
+    if have != 0 && have >= epoch {
+        match k.place(uid) ?? .Here {
+            .Given(to) | .Gone(to) => return .Onwards { to, epoch: have }
+            .Here => {
+                let _ = k.clients.insert(uid)
+                return .Yours
+            }
+        }
+    }
+    if k.here(uid) { return .Refused }
+    k.watch(uid)
+}
+fn Keeper.watch(mut k: Keeper, uid: u32) -> Entry {
+    if k.clients.insert(uid) { if k.guests.find_index({ g => g.uid == uid }) is .Some(i) { k.out.push((k.guests[i].from, Word { say: .Ready, uid, epoch: k.guests[i].epoch })) } }
+    .Watch
+}
+/// The client's session here has ended.
+pub fn Keeper.exit(mut k: Keeper, uid: u32) {
+    if !k.clients.remove(uid) { return }
+    if k.guests.find_index({ g => g.uid == uid }) is .Some(i) { k.out.push((k.guests[i].from, Word { say: .No, uid, epoch: k.guests[i].epoch })) }
+}
+/// Whether a watching client still has something to wait for.
+pub fn Keeper.expected(k: Keeper, uid: u32) -> bool { k.guests.any({ g => g.uid == uid }) }
+
+pub fn Word.write(w: Word) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(w.record.len() + 9)
+    b.push_byte(match w.say { .Ask => 0, .Ready => 1, .No => 2, .Never => 3, .Give => 4, .Got => 5 })
+    b.push_u32_le(w.uid)
+    b.push_u32_le(w.epoch)
+    b.push_bytes(w.record)
+    std.bytes.Bytes.into_vec(move b)
+}
+pub fn Word.read(d: [u8]) -> Option<Word> {
+    if d.len() < 9 || d[0] > 5 || d.len() > MAX_RECORD + 9 || d[0] != 4 && d.len() != 9 { return .None }
+    let say: Say = match d[0] { 0 => .Ask, 1 => .Ready, 2 => .No, 3 => .Never, 4 => .Give, _ => .Got }
+    let uid = std.bytes.load_u32_le(d, 1)
+    let epoch = std.bytes.load_u32_le(d, 5)
+    if uid == 0 || epoch == 0 || epoch > MAX_EPOCH { return .None }
+    .Some(Word { say, uid, epoch, record: d[9..].to_vec() })
+}

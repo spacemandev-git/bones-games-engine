@@ -1,0 +1,139 @@
+namespace net
+
+const NONE: u32 = std.u32.MAX
+
+/// Numbers found by number, in a few steps whatever the count: ids to slots, members to viewers.
+struct Index { keys: Vec<u32> = [], at: Vec<u32> = [], count: u64 = 0 }
+@overflow(wrap) @inline fn spread(key: u32) -> u64 {
+    let h = key * 0x9e3779b1
+    (h ^ (h >> 15)).to_u64()
+}
+@inline fn Index.find(x: Index, key: u32) -> u32 {
+    let n = x.at.len()
+    if n == 0 { return NONE }
+    let i = spread(key) & (n - 1)
+    while x.at[i] != NONE {
+        if x.keys[i] == key { return x.at[i] }
+        i = (i + 1) & (n - 1)
+    }
+    NONE
+}
+/// Empties it and makes room for `many`.
+fn Index.clear(mut x: Index, many: u64) {
+    let n: u64 = 16
+    while n < many * 2 { n *= 2 }
+    if x.at.len() == n { for i in 0..n { x.at[i] = NONE } } else {
+        x.keys = Vec.filled(n, 0u32)
+        x.at = Vec.filled(n, NONE)
+    }
+    x.count = 0
+}
+fn Index.set(mut x: Index, key: u32, at: u32) {
+    if (x.count + 1) * 2 > x.at.len() {
+        let old = std.mem.replace(mut x, Index {})
+        x.clear((old.count + 1) * 2)
+        for i in 0..old.at.len() { if old.at[i] != NONE { x.set(old.keys[i], old.at[i]) } }
+    }
+    let n = x.at.len()
+    let i = spread(key) & (n - 1)
+    while x.at[i] != NONE && x.keys[i] != key { i = (i + 1) & (n - 1) }
+    if x.at[i] == NONE { x.count += 1 }
+    x.keys[i] = key
+    x.at[i] = at
+}
+fn Index.remove(mut x: Index, key: u32) {
+    let n = x.at.len()
+    if n == 0 { return }
+    let i = spread(key) & (n - 1)
+    while x.keys[i] != key || x.at[i] == NONE {
+        if x.at[i] == NONE { return }
+        i = (i + 1) & (n - 1)
+    }
+    x.count -= 1
+    // Whatever stood behind it moves up, so that nothing is ever lost behind a hole.
+    let j = i
+    loop {
+        j = (j + 1) & (n - 1)
+        if x.at[j] == NONE { break }
+        let home = spread(x.keys[j]) & (n - 1)
+        if ((j + n - home) & (n - 1)) >= ((j + n - i) & (n - 1)) {
+            x.keys[i] = x.keys[j]
+            x.at[i] = x.at[j]
+            i = j
+        }
+    }
+    x.at[i] = NONE
+}
+
+/// One thing as the grid keeps it, next to its neighbours in memory. `kind` has above its 8 bits how many eras ago it `acted`, up to `LONG_AGO`.
+const LONG_AGO: u32 = 255
+@derive(Copy) struct Spot { x: f32 = 0.0, z: f32 = 0.0, y: f32 = 0.0, layer: u32 = 0, slot: u32 = 0, born: u32 = 0, changed: u32 = 0, kind: u32 = 0 }
+/// Squares of the world, each with the things in it. The table covers `side` x `side` squares and repeats beyond, so a world has no
+/// edge; whoever looks measures the distance. Filled anew when something changed: that costs less than keeping it right.
+struct Grid { cell: f32, side: u32 = 16, from: Vec<u32> = [], spots: Vec<Spot> = [], tied: Vec<u32> = [] }
+
+/// The square a coordinate lies in, never negative.
+@inline fn Grid.square(g: Grid, v: f32) -> u32 {
+    let q = v / g.cell
+    if q != q { return 0 }
+    (q.clamp(-1000000.0, 1000000.0).floor() + 1048576.0).to_u32()
+}
+/// Layers lie shifted against each other, so that rooms built one above the other do not crowd the same squares.
+@overflow(wrap) @inline fn Grid.bucket(g: Grid, cx: u32, cz: u32, layer: u32) -> u32 {
+    let h = layer * 0x9e3779b1
+    ((cz + (h >> 8)) & (g.side - 1)) * g.side + ((cx + (h >> 20)) & (g.side - 1))
+}
+fn Grid.fill(mut g: Grid, things: [Thing], live: u64, era: u32) {
+    while g.side.to_u64() * g.side.to_u64() < live && g.side < 256 { g.side *= 2 }
+    let n = g.side.to_u64() * g.side.to_u64()
+    if g.from.len() != n + 2 { g.from = Vec.filled(n + 2, 0u32) } else { for i in 0..n + 2 { g.from[i] = 0 } }
+    if g.spots.len() != live { g.spots = Vec.filled(live, Spot {}) }
+    // from[b + 2] counts bucket b; after the sum from[b + 1] is where b begins, and the filling moves it to where b ends.
+    g.tied.clear()
+    for i in 0..things.len() {
+        let t = things[i]
+        if !t.live { continue }
+        g.from[g.bucket(t.cx, t.cz, t.at.layer).to_u64() + 2] += 1
+        if t.owner != 0 || t.at.group != 0 { g.tied.push(i.to_u32()) }
+    }
+    for b in 2..n + 2 { g.from[b] += g.from[b - 1] }
+    for i in 0..things.len() {
+        let t = things[i]
+        if !t.live { continue }
+        let b = g.bucket(t.cx, t.cz, t.at.layer).to_u64() + 1
+        let at = g.from[b]
+        g.spots[at.to_u64()] = Spot { x: t.at.x, z: t.at.z, y: t.at.y, layer: t.at.layer, slot: i.to_u32(), born: t.born, changed: t.changed, kind: t.kind.to_u32() | std.num.min(if t.acted == 0 { LONG_AGO } else { era - t.acted }, LONG_AGO) << 8 }
+        g.from[b] = at + 1
+    }
+}
+
+/// Which things belong to a member or a group: they are seen from everywhere.
+@derive(Copy) struct Tie { key: u32 = 0, group: bool = false, slot: u32 = 0 }
+struct Ties { from: Vec<u32> = [], list: Vec<Tie> = [] }
+@inline fn Ties.bucket(t: Ties, key: u32, group: bool) -> u64 { spread(if group { key ^ 0x5bd1e995 } else { key }) & (t.from.len() - 3) }
+/// `tied`: the slots of all things that have an owner or a group.
+fn Ties.fill(mut t: Ties, things: [Thing], tied: [u32]) {
+    let count: u64 = 0
+    for i in tied { count += (if things[i.to_u64()].owner != 0 { 1 } else { 0 }) + (if things[i.to_u64()].at.group != 0 { 1 } else { 0 }) }
+    let n: u64 = 16
+    while n < count { n *= 2 }
+    t.from = Vec.filled(n + 2, 0u32)
+    t.list = Vec.filled(count, Tie {})
+    for i in tied {
+        let x = things[i.to_u64()]
+        if x.owner != 0 { t.from[t.bucket(x.owner, false) + 2] += 1 }
+        if x.at.group != 0 { t.from[t.bucket(x.at.group, true) + 2] += 1 }
+    }
+    for b in 2..n + 2 { t.from[b] += t.from[b - 1] }
+    for i in tied {
+        let x = things[i.to_u64()]
+        if x.owner != 0 { t.add(x.owner, false, i) }
+        if x.at.group != 0 { t.add(x.at.group, true, i) }
+    }
+}
+fn Ties.add(mut t: Ties, key: u32, group: bool, slot: u32) {
+    let b = t.bucket(key, group) + 1
+    let at = t.from[b]
+    t.list[at.to_u64()] = Tie { key, group, slot }
+    t.from[b] = at + 1
+}

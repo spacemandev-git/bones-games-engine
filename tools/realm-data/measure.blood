@@ -1,0 +1,87 @@
+namespace realm_data
+
+/// Memory this process holds, in MB.
+fn resident() -> u64 needs { std.sys.Fs } {
+    let text = (try std.sys.Fs.read_text("/proc/self/statm")).ok() ?? ""
+    let part = text.split(" ").get_cloned(1) ?? "0"
+    (std.num.parse_u64(part) ?? 0) * 4096 / 1_000_000
+}
+fn hundredths(us: u64) -> str { "${us / 1000}.${us % 1000 / 100}${us % 100 / 10} ms" }
+fn us_since(t: u64) -> u64 needs { std.sys.Clock } { (std.sys.Clock.now() - t) / 1000 }
+fn upto(mut v: Vec<u64>, percent: u64) -> u64 {
+    v.sort()
+    if v.is_empty() { 0 } else { v[(v.len() - 1) * percent / 100] }
+}
+
+/// Fills a new folder with characters, opens it again, then lets 1000 of them change in every one of 20 ticks a second.
+fn measure(folder: str, heroes: u64) needs { std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { realm.Trouble, std.sys.IoError } {
+    if std.sys.Fs.exists(folder)? { fail realm.Trouble { why: "'$folder' is there already; measuring needs a new folder" } }
+    out("$heroes characters of 600 bytes\n")?
+    let r = std.rand.seeded(5)
+    let value: Vec<u8> = []
+    for _ in 0..600u64 { value.push(r.below(256).to_u8()) }
+    session(folder, 1000) { mut s, desk =>
+        let t = std.sys.Clock.now()
+        for i in 0..heroes {
+            value.put_u64_le(0, i)
+            let _ = s.set("hero/$i", value)
+        }
+        let set = us_since(t)
+        let round = s.round
+        t = std.sys.Clock.now()
+        s.pump(desk, t / 1_000_000 + 5000)
+        let gave = us_since(t)
+        while !s.is_safe(round) {
+            std.sys.Clock.sleep(std.time.millis(1))
+            s.pump(desk, std.sys.Clock.now() / 1_000_000)
+        }
+        line("made in ${hundredths(set)}, handed over in $gave us, safe on the disk after ${hundredths(us_since(t))}, ${resident()} MB of memory")
+    }?
+    let t = std.sys.Clock.now()
+    session(folder, 1000) { mut s, desk =>
+        line("opened again in ${hundredths(us_since(t))}: ${s.len()} records, ${resident()} MB of memory, ${size_of(folder) ?? 0} bytes on the disk")
+        let (sets, pumps, lags): (Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [])
+        let (round, since): (u64, u64) = (0, 0)
+        for tick in 0..400u64 {
+            t = std.sys.Clock.now()
+            for k in 0..1000u64 {
+                value.put_u64_le(0, tick)
+                let _ = s.set("hero/${k * 7 % heroes}", value)
+            }
+            if round == 0 {
+                round = s.round
+                since = t
+            }
+            sets.push(us_since(t))
+            let mid = std.sys.Clock.now()
+            s.pump(desk, t / 1_000_000)
+            pumps.push(us_since(mid))
+            if round > 0 && s.is_safe(round) {
+                lags.push(us_since(since))
+                round = 0
+            }
+            let used = us_since(t)
+            if used < 50_000 { std.sys.Clock.sleep(std.time.millis(((50_000 - used) / 1000).to_i64())) }
+        }
+        line("1000 changed in each of 400 ticks: setting them takes ${upto(mut sets, 50)} us (half), ${upto(mut sets, 99)} us (99 %)")
+        line("pump takes ${upto(mut pumps, 50)} us (half), ${upto(mut pumps, 99)} us (99 %), ${upto(mut pumps, 100)} us (worst)")
+        line("a change is safe after ${hundredths(upto(mut lags, 50))} (half), ${hundredths(upto(mut lags, 100))} (worst); the longest write took ${s.worst_ms} ms")
+    }?
+    t = std.sys.Clock.now()
+    let n = realm.back_up(folder, "$folder.copy")?
+    out("copied and read through in ${hundredths(us_since(t))}: $n records\n")?
+    std.sys.Fs.remove_tree("$folder.copy")?
+}
+fn session(folder: str, every_ms: u64, play: |mut realm.Store, realm.Desk| -> ()) needs { std.sys.Clock, std.sys.Fs, std.sys.Random, std.tasks.Tasks } fails { realm.Trouble } {
+    let d = realm.StoreDesc { folder: folder.clone(), every_ms }
+    let line = realm.Line.new()
+    defer realm.Line.close(move line)
+    let desk = line.desk()
+    scope {
+        let saver = fork { realm.save(d, desk) }
+        defer desk.close(move saver)
+        let s = realm.Store.start(d, desk)?
+        play(mut s, desk)
+        s.stop(d, desk)?
+    }
+}

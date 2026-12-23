@@ -1,0 +1,75 @@
+namespace realm_data
+
+// What the people who run a server do about its players while it is stopped. In the game a world does the same with `World.wishes`.
+
+fn close(move d: realm.Disk) needs { std.sys.Fs } { let _ = (try realm.Disk.close(move d)).is_ok() }
+/// All records, in memory.
+fn read_all(d: realm.Disk) -> realm.Store needs { std.sys.Fs, std.sys.Random } fails { realm.Trouble } {
+    let s = realm.Store.in_memory()?
+    d.each { k, v => let _ = s.set(k, v) }?
+    s
+}
+fn write_one(mut d: realm.Disk, s: realm.Store, key: str) needs { std.sys.Fs } fails { realm.Trouble } {
+    let w = if s.get(key) is .Some(v) { realm.Write { key: key.clone(), value: v.to_vec() } } else { realm.Write { key: key.clone(), gone: true } }
+    d.write([w])?
+}
+/// The account called `name`, or a word about there being none.
+fn whose(s: realm.Store, name: str) -> u32 fails { realm.Trouble } { realm.account_called(s, name) ?? fail realm.Trouble { why: "nobody here is called '$name'" } }
+
+/// `who`: a name, or an address. `hours`: empty for good, 0 to let them in again.
+fn ban(folder: str, who: str, hours: str, why: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { realm.Trouble, std.sys.IoError } {
+    if who.is_empty() { fail realm.Trouble { why: "ban FOLDER WHO: whom?" } }
+    let n: u64 = 24 * 36500
+    if !hours.is_empty() { n = (try std.num.parse_u64(hours)).ok() ?? fail realm.Trouble { why: "'$hours' is no number of hours" } }
+    if n > 24 * 36500 { fail realm.Trouble { why: "that is longer than anybody lives; leave the hours out" } }
+    let until = if n == 0 { 0 } else { (std.sys.Clock.wall().ns / 1_000_000_000).to_u64() + n * 3600 }
+    let disk = realm.Disk.open(folder)?
+    defer close(move disk)
+    let s = read_all(disk)?
+    if ws.address(who) is .Some(a) {
+        realm.ban_address(mut s, a, until, why)
+        write_one(mut disk, s, realm.ban_key(a))?
+    } else {
+        let uid = whose(s, who)?
+        let _ = realm.ban(mut s, uid, until, why)
+        write_one(mut disk, s, "account/$uid")?
+    }
+    out(if n == 0 { "$who may come in\n" } else if hours.is_empty() { "$who is kept out for good\n" } else { "$who is kept out for $n hours\n" })?
+}
+fn role(folder: str, name: str, text: str) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { realm.Trouble, std.sys.IoError } {
+    let r = realm.Role.parse(text) ?? fail realm.Trouble { why: "role FOLDER NAME ROLE: player, moderator or admin" }
+    let disk = realm.Disk.open(folder)?
+    defer close(move disk)
+    let s = read_all(disk)?
+    let uid = whose(s, name)?
+    let _ = realm.give_role(mut s, uid, r)
+    write_one(mut disk, s, "account/$uid")?
+    out("$name is ${r.text()} from the next login on\n")?
+}
+/// Ends the account's tickets. Whoever knows the password comes in again.
+fn log_out(folder: str, name: str) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { realm.Trouble, std.sys.IoError } {
+    let disk = realm.Disk.open(folder)?
+    defer close(move disk)
+    let s = read_all(disk)?
+    let uid = whose(s, name)?
+    if !realm.log_out(mut s, uid) { fail realm.Trouble { why: "the account of $name cannot be read" } }
+    write_one(mut disk, s, "account/$uid")?
+    out("$name is logged out everywhere\n")?
+}
+/// Twenty letters and numbers that are not mistaken for each other.
+fn password(folder: str, name: str) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { realm.Trouble, std.sys.IoError } {
+    let disk = realm.Disk.open(folder)?
+    defer close(move disk)
+    let s = read_all(disk)?
+    let uid = whose(s, name)?
+    let dice = (try std.sys.Random.bytes(36)).ok() ?? fail realm.Trouble { why: "no random numbers from the system" }
+    let letters = "abcdefghjkmnpqrstuvwxyz23456789+"
+    let fresh = ""
+    for k in 0..20u64 {
+        let i = (dice[16 + k] & 31).to_u64()
+        fresh.push(letters[i..i + 1])
+    }
+    if !realm.new_password(mut s, realm.AccountsDesc {}, uid, fresh, dice[0..16]) { fail realm.Trouble { why: "the password of $name could not be changed" } }
+    write_one(mut disk, s, "account/$uid")?
+    out("The new password of $name is $fresh\nIt is shown this once. Let them change it.\n")?
+}
