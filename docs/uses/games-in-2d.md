@@ -25,6 +25,9 @@ controls: forward W, back S, left A, right D, dash Space
 ```
 Open the picture. One heart is gone already: walking right leads into the first gloom. `tools/dev.sh my_tiles` opens the game in a window, and it takes every change you save.
 
+Dash into a gloom to feel a two-tick pause on impact. Set `HIT_STOP` to zero for uninterrupted movement or `SHAKE` to zero for a steady camera.
+The pause affects the round alone. Input, the camera and menus keep updating. The dash test checks that the sound plays only once.
+
 **2. Change the level.** It is a text at the top of `games/my_tiles/my_tiles.blood`, one sign for each cell. `*` is a star, `T` a tree, `g` a gloom, `@` the start. Put a star beside the start, and give the hero five hearts:
 ```
 ~*.@..*..T~~~~~~~~~~~~~~~~~~~~        (this line was  ~..@..*..T~~~…)

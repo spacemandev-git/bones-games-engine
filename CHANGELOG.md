@@ -10,6 +10,8 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ### Added
 - `rhi.Plat.asset_start` and `asset_time` check paths against the asset folder and any active file fence.
+- `logic.HitStop`, `Strike`, `squash` and `Slicer` support short pauses, one hit per target, sprite deformation and a fixed work budget per tick.
+- The `tiles` starter pauses for two ticks when a dash connects. Set `HIT_STOP` or `SHAKE` to zero to disable either effect.
 
 ### Changed
 - On the web, synchronous `rhi.read_now` and `read_pixels` return zero-filled buffers. Use `read_start` and `read_done` across frames to read GPU data.

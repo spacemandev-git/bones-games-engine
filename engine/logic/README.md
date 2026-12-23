@@ -31,6 +31,12 @@ logic.save("slot1", s, 3); let l = logic.load("slot1", mut s); logic.dump(s); lo
 | `Rules` | `danger < 2.6 -> flee` lines, compiled, for crowds on all cores |
 | `Facts` `Dialogue` `Quests` | text files with conditions and changes: `? [gold >= 1] A coin. {gold -= 1} -> coin` |
 | `Health` `Inventory` `Waves` `Score` | small parts most games need |
+| `HitStop` `Strike` `squash` `Slicer` | impact pauses, one hit per target, area-preserving drawing scale and bounded work per tick |
+
+Sample input before `if stop.step() { return }` and keep drawing. On an attack's first active tick use `strike.begin(3)`.
+For each overlapping hurtbox, apply damage if `strike.touch(target)`. Call `stop.hold(2)` on a confirmed hit and `strike.step()` once after all contacts.
+Strike remembers a small list of live entity IDs per swing and scans it linearly. For a landing, draw with `logic.squash(0.2)` and ease the amount back to zero.
+To budget route updates, take `let (lo, hi) = jobs.take(agents.len(), 8)` and loop over `lo..hi` in stable order. The last slice may be shorter.
 
 **Tools.** `tools/play.sh GAME record|watch|check FILE [web]` keeps, shows and tests runs. `tools/dev.sh GAME` plays while you edit: compile errors are
 printed and the game goes on; a changed type carries its state over by field name; after a trap the next edit brings the game back where it was.
