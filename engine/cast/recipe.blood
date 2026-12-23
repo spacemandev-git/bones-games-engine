@@ -12,6 +12,8 @@ pub struct Line {
     pub text: str = ""
     /// The garment, haircut or thing the line came from, or "".
     pub name: str = ""
+    /// It came through `Options.extra`, which `Options.without` leaves alone.
+    pub added: bool = false
 }
 fn hex(c: u8) -> i32 { if c >= '0' && c <= '9' { (c - '0').to_i32() } else if c >= 'a' && c <= 'f' { (c - 'a').to_i32() + 10 } else { -1 } }
 /// A colour written as #rrggbb or as a plain word such as navy, as light.
@@ -98,6 +100,8 @@ pub struct Job {
     manner: Manner = Manner {}
     meshes: Vec<(str, geo.Mesh)> = []
     words: Vec<Word> = []
+    /// `look painted`: shapes of clay and shading as if by hand, see painted.blood.
+    painted: bool = false
     /// `look facet`: flat planes.
     facet: bool = false
     weapons: Vec<Weapon> = []
@@ -153,6 +157,7 @@ pub fn from_text_with(name: str, text: str, o: Options, own: |mut Job, mut Sculp
         if heads > 0.0 { b.head = b.neck_y() / (0.263 * std.f32.max(heads, 2.0) - 0.228) }
     } else if l.part == "robot" { b.stiff = true } }
     j.joints = b.joints()
+    if j.painted { b.shape() }
     j.body = b.clone()
     j.scale = b.height / b.tall()
     j.plan_skirt()?
@@ -171,21 +176,32 @@ pub fn from_text_with(name: str, text: str, o: Options, own: |mut Job, mut Sculp
 /// Reads the recipe into lines the builders understand: names looked up, words turned into numbers, layers laid over each other.
 fn Job.read(mut j: Job, text: str, o: Options) fails { Bad } {
     let all = parse(text)?
-    for l in parse(o.extra) catch { Bad { why } => { fail Bad { why: "in the added lines, ${why}" } } } { all.push(l.clone()) }
+    for l in parse(o.extra) catch { Bad { why } => { fail Bad { why: "in the added lines, ${why}" } } } {
+        let q = l.clone()
+        q.added = true
+        all.push(q)
+    }
     for l in mut all { l.check(o.words)? }
     for l in all { if l.part == "look" { j.look = Look.of(l.word("name", "")) } }
     j.facet = j.look == .Facet
+    j.painted = j.look == .Painted
     let seeded = false
     for l in all { if l.part == "seed" {
         seeded = true
         // What the recipe does not mention comes from a person met by chance.
         let have = [q.part.clone() for q in all]
+        let (dressed, covered) = all_covers(all, j.look.name(), o)?
         for q in parse(random(l.num("n", 1.0)?.to_u32(), "", l.word("style", "folk")))? {
             let clothes = q.part == "wear" || q.part == "gear"
-            if have.contains(q.part) || (clothes && (have.contains("wear") || have.contains("trousers") || have.contains("robe"))) { if q.part != "colours" { continue } }
+            if !clothes && have.contains(q.part) && q.part != "colours" { continue }
             let x = q.clone()
             x.check([])?
             x.at = 0
+            // Beside clothes of the recipe only what covers something else, so that nobody goes without trousers.
+            if clothes && dressed {
+                let (_, more) = all_covers([x.clone()], j.look.name(), o)?
+                if more.is_empty() || [c.clone() for c in more if covered.contains(c)].len() > 0 { continue }
+            }
             // Colours of the recipe come later and win.
             if q.part == "colours" { all = first(x, all) } else { all.push(x) }
         }
@@ -203,7 +219,7 @@ fn Job.read(mut j: Job, text: str, o: Options) fails { Bad } {
         for i in 0..made.len() {
         let q = made[i].clone()
         q.check(o.words)?
-        if o.without.contains(q.part) || (!q.name.is_empty() && o.without.contains(q.name)) { continue }
+        if !l.added && (o.without.contains(q.part) || (!q.name.is_empty() && o.without.contains(q.name))) { continue }
         if q.part == "colours" { for k in q.keys {
             let c = q.tint(k.1)?
             let found = false
@@ -230,6 +246,20 @@ fn Job.fill_person(_j: Job, mut all: Vec<Line>, own: [Word]) {
     if !have.contains("body") { all = first(Line { part: "body", text: "body" }, all) }
     if !have.contains("face") { all.push(Line { part: "face", text: "face" }) }
 }
+/// Whether lines hold clothes, and what of the body those cover.
+fn all_covers(all: [Line], look: str, o: Options) -> (bool, Vec<str>) fails { Bad } {
+    let (dressed, out) = (false, [l.part.clone() for l in all if l.part == "none"])
+    for l in all {
+        if l.part == "gear" || l.part == "hair" || l.part == "beard" { continue }
+        for q in l.expand(look, o)? {
+            let w = word_of(q.part, o.words) catch { std.NotFound { .. } => { continue } }
+            if w.group == "wear" || !w.covers.is_empty() { dressed = true }
+            if !w.covers.is_empty() && !out.contains(w.covers) { out.push(w.covers.clone()) }
+            if w.covers == "top" && q.num("low", low_of(q.part))? < 0.4 && !out.contains("legs") { out.push("legs") }
+        }
+    }
+    (dressed, out)
+}
 fn first(l: Line, rest: [Line]) -> Vec<Line> {
     let out: Vec<Line> = [l.clone()]
     for q in rest { out.push(q.clone()) }
@@ -241,6 +271,10 @@ fn whole_body(all: [Line], own: [Word]) -> bool {
         if l.part == "robot" { return true }
         for w in own { if w.part == l.part && w.group == "creature" { return true } }
     }
+    false
+}
+fn have_part(all: [Line], part: str) -> bool {
+    for l in all { if l.part == part { return true } }
     false
 }
 /// Skin wherever no garment lies.
@@ -255,6 +289,22 @@ fn Job.fill_skin(mut j: Job, own: [Word]) fails { Bad } {
             if l.num("low", low_of(l.part))? < 0.25 { legs = true }
         } else if covers == "legs" { if l.num("low", 0.45)? < 0.7 { legs = true } } else if covers == "feet" { feet = true } else if covers == "hands" { hands = true }
         if l.part == "arms" { arms = 1.0 } else if l.part == "legs" { legs = true } else if l.part == "feet" { feet = true } else if l.part == "hands" { hands = true } else if l.part == "torso" { neck = 2.0 }
+    }
+    // The painted body has trunk and arms in one piece, seen beside its own tops, which have no sleeves.
+    if j.painted {
+        // Under other clothes only the neck of it.
+        let (low, to): (f32, f32) = if neck < 1.40 { (0.80, 0.52) } else { (1.40, -0.035) }
+        for l in j.lines { if l.part == "tunic" || l.part == "bodice" {
+            low = std.f32.min(low, if l.part == "tunic" { 1.22 } else { l.num("from", 1.10)? - 0.19 })
+            to = 0.52
+        } }
+        if !have_part(j.lines, "skin") {
+            let l = Line { part: "skin", text: "skin", keys: [("low", "${low}")] }
+            if to < 0.5 { l.set("to", "${to}") }
+            j.lines.push(l)
+        }
+        neck = 2.0
+        if to > 0.5 { arms = 1.0 }
     }
     for q in [(neck < 1.40, "torso"), (arms < 0.92, "arms"), (!legs, "legs"), (!feet, "feet"), (!hands, "hands")] { if q.0 { j.lines.push(Line { part: q.1.clone(), text: q.1.clone() }) } }
 }
@@ -345,9 +395,8 @@ pub fn Job.step_with(mut j: Job, own: |mut Job, mut Sculpt, Line| -> bool from {
         j.done.push(meshes)
     } else {
         j.pieces.push(s.pieces.clone())
-        let m = s.finish(j.scale)
-        dress(j.look, mut m)
-        j.done.push(m)
+        if j.painted { s.glaze() }
+        j.done.push(s.finish(j.scale))
     }
     j.level += 1
     j.at = 0
@@ -383,14 +432,19 @@ pub struct Cast {
     /// What each fist closes on, in the bind pose: +Y out of it on the side of the thumb, +X where the knuckles look.
     pub fists: [anim.Xf; 2] = [anim.Xf {}; 2]
 }
+fn hairy(done: [Vec<geo.Mesh>]) -> bool {
+    for l in done { for m in l { if m.material == STRANDS { return true } } }
+    false
+}
 pub fn Job.finish(move j: Job) -> Cast fails { Bad } {
     for q in mut j.joints { q.at = q.at.scale(j.scale) }
     let rig = anim.Rig.build(j.joints) catch { anim.Bad { why } => { fail Bad { why } } }
     let models: Vec<geo.Model> = []
+    let strands: Vec<geo.Image> = if hairy(j.done) { strand_maps() } else { [] }
     // The two nearer levels wear the same weaves, which a batch keeps only once. Far away none would show.
-    let woven = materials(j.look == .Plain || j.look == .Real, j.glows)
+    let woven = materials(!j.facet && !j.painted, j.glows, strands)
     for k in 0..j.done.len() {
-        let (mats, tex) = materials_of(j.look, k < 2, j.glows, woven)
+        let (mats, tex) = materials_of(j.look, k < 2, j.glows, woven, strands)
         let meshes = std.mem.take(mut j.done[k])
         let c = anim.Character.new(j.name, rig, move meshes, move mats)
         let m = c.model.clone()
@@ -441,7 +495,7 @@ fn Job.bones_below(j: Job, sort: Cloth, low: f32) -> Vec<Cone> fails { Bad } {
     let (leg, shin, arm, trunk, cop, tip) = (0.004f32, 0.004f32, 0.004f32, 0.004f32, 0.0f32, 0.0f32)
     for l in j.lines {
         if l.part == "trousers" {
-            leg = std.f32.max(leg, l.num("ease", 0.012)? + 0.008)
+            leg = std.f32.max(leg, l.num("ease", 0.012)? + (if j.painted { 0.022 } else { 0.008 }))
             shin = std.f32.max(shin, leg)
         } else if l.part == "boots" {
             shin = std.f32.max(shin, 0.026 + (if l.num("cuff", 0.0)? > 0.0 { 0.014 } else { 0.0 }))
@@ -499,7 +553,7 @@ fn Job.plan_skirt(mut j: Job) fails { Bad } {
             low = y
             at = i.to_i32()
             depth = l.num("depth", 0.022)?
-            flare = l.num("flare", 0.22)?
+            flare = l.num("flare", if j.painted { 0.05 } else { 0.22 })?
         }
     }
     if at < 0 { return }
@@ -596,7 +650,7 @@ fn Job.build(mut j: Job, l: Line) fails { Bad } {
             snout: l.num("snout", 0.0)?, snout_wide: l.num("snout_wide", 0.026)?, pale: j.col(l, "pale", "skin")?, mat: cloth_of(l.word("of", "skin"))?
         }
         j.looks = k.clone()
-        j.sculpt[g].head(b, k, l.word("ears", "yes") == "yes")
+        if j.painted { j.sculpt[g].portrait(b, k, l.word("ears", "yes") == "yes") } else { j.sculpt[g].head(b, k, l.word("ears", "yes") == "yes") }
     } else if p == "hands" { j.sculpt[g].hands(b, cloth_of(l.word("of", "skin"))?, j.col(l, "color", "skin")?, 0.0) } else if p == "arms" { j.sculpt[g].arms(b, cloth_of(l.word("of", "skin"))?, j.col(l, "color", "skin")?, l.num("from", -0.06)?) } else if p == "gloves" {
         let c = j.col(l, "color", "leather")?
         j.sculpt[g].hands(b, LEATHER, c, 0.0022)
@@ -666,9 +720,17 @@ fn Job.hair(mut j: Job, l: Line) fails { Bad } {
     let b = j.body
     let g = j.level
     let c = j.col(l, "color", "hair")?
-    let head = Bones.one(b.j(J_HEAD))
-    let cut = Cut { long: l.num("long", 0.09)?, full: l.num("full", 0.014)?, flick: l.num("flick", 0.012)?, wide: l.num("wide", 0.0135)?, locks: l.num("locks", 120.0)?.to_u32(), part: l.num("part", 0.35)?, sweep: l.num("sweep", 0.8)?, curl: l.num("curl", 0.0)?, seed: l.num("seed", 3.0)?.to_u32(), top: l.num("top", 0.2284)?, line: v3(l.num("front", 0.168)?, l.num("sides", 0.108)?, l.num("back", 0.010)?) }
-    j.sculpt[g].scalp(b, c, cut.line, cut.top, 0.006)
-    j.sculpt[g].locks(b, c, cut) { _p => head }
-    if cut.sweep > 0.0 { j.sculpt[g].fringe(b, c, cut) }
+    let name = l.word("cut", "plain")
+    let .Some(d) = cut_named(name, l.num("long", 0.09)?) else { fail Bad { why: "cut=${name}: haircuts are ${std.text.join(HAIRCUTS.to_vec(), ", ")}" } }
+    let cut = Cut {
+        long: l.num("long", d.long)?, full: l.num("full", d.full)?, flick: l.num("flick", d.flick)?, wide: l.num("wide", d.wide)?, locks: l.num("locks", d.locks)?, curl: l.num("curl", d.curl)?,
+        part: l.num("part", d.part)?, sweep: l.num("sweep", d.sweep)?.clamp(0.0, 1.0), open: l.num("open", d.open)?, over: l.num("over", d.over)?, fringe: l.num("fringe", d.fringe)?, wisps: l.num("wisps", d.wisps)?,
+        layers: l.num("layers", d.layers)?, rough: l.num("rough", d.rough)?, sides: l.num("short", d.sides)?, seed: l.num("seed", 3.0)?.to_u32(),
+        line: v3(l.num("front", d.line.x)?, l.num("sides", d.line.y)?, l.num("back", d.line.z)?), ..d
+    }
+    for q in j.lines { if q.part == "helmet" { cut.under = .Helmet } else if q.part == "hat" {
+        cut.under = .Hat
+        cut.top = l.num("top", 0.158)?
+    } }
+    j.sculpt[g].hair(b, c, cut)
 }
