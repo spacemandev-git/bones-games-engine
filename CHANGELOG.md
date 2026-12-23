@@ -12,6 +12,8 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `rhi.Plat.asset_start` and `asset_time` check paths against the asset folder and any active file fence.
 - `logic.HitStop`, `Strike`, `squash` and `Slicer` support short pauses, one hit per target, sprite deformation and a fixed work budget per tick.
 - The `tiles` starter pauses for two ticks when a dash connects. Set `HIT_STOP` or `SHAKE` to zero to disable either effect.
+- `phys.CharacterDesc.coyote` and `jump_buffer` set separate late and early jump windows. `Character.jumped` signals the actual takeoff tick.
+- `seq.View.billboard` aligns a unit quad to the camera at a chosen world size.
 
 ### Changed
 - On the web, synchronous `rhi.read_now` and `read_pixels` return zero-filled buffers. Use `read_start` and `read_done` across frames to read GPU data.
@@ -37,6 +39,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Agents stop when they are already at the destination and choose the nearest goal when several share a polygon.
 - Resident requests wait until their cost is saved. Voyage preserves the active game when a save or checkpoint fails to load and reuses cloth resources on reload.
 - `tools/test.sh` includes tests under `grafts/` and checks full runs against the compiler’s list. Large test groups get separate logs and deadlines even with one worker.
+- Spawning in midair gives no free jump. Teleporting clears queued jumps, and the `side` starter plays the sound at takeoff.
 
 ### Faster
 - Realm handles a batch of WebSocket closures in one pass over connected players.

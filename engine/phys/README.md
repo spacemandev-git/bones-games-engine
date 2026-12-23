@@ -17,6 +17,8 @@ let motor = w.hinge(phys.WORLD, arm, v(5.0, 4.0, 0.0), math.Vec3.Z, -1.0, 1.0)
 w.drive(motor, 3, phys.Drive { mode: .Speed, target: 2.0, most: 50.0 })     // axes 0-2 slide, 3-5 turn
 let doll = w.ragdoll(phys.person(v(-4.0, 1.0, 0.0), math.Quat.IDENTITY, 1.8), phys.RagdollDesc {})
 let hero = w.character(phys.CharacterDesc { pos: v(0.0, 0.0, 8.0) })
+// hero.d.coyote and hero.d.jump_buffer allow late and early jump presses in seconds (0.1 each, zero disables).
+// Send the press once. Play takeoff effects when hero.jumped is true after the step.
 // Every tick: move platforms (`move_to`), then characters, then the world.
 hero.step(mut w, phys.Walk { go: v(0.0, 0.0, -3.0), jump: false })
 w.step()

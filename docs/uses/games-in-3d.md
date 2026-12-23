@@ -13,6 +13,9 @@ Two words that come up all the time: a **scene** is the text file that says what
 
 ## From nothing to a game you can play
 
+For a platform game, `side` uses the 3D character controller. Its `COYOTE` and `JUMP_BUFFER` values set separate late and early windows in seconds.
+Both default to 0.1. Zero disables a window. Use `hero.body.jumped` after stepping the hero to time a takeoff sound even for an early press.
+
 **1. Make it.**
 ```sh
 tools/bones new my_game --kind third
@@ -100,6 +103,9 @@ The tester (`tools/bones playtest`) plays the first player and goes for the goal
 Without `--kind` you get the bare starter: a landscape and a walking hero. To understand every line of a game instead, follow [Your first game](../FIRST_GAME.md).
 
 ## What else is possible
+
+For a sign that always faces the player, add one unit quad with `gfx.face(1.0, 1.0, false)` and push it with
+`view.billboard(centre, size)` every frame. Use the current `seq.View` for each camera. The size is in metres.
 
 | You want | Begin with | More |
 | --- | --- | --- |

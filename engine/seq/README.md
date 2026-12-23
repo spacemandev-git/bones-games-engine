@@ -8,6 +8,7 @@ Everything but the overlay and the recorder is plain CPU code: same input, same 
 let .Ok(desc) = seq.RigDesc.parse("chase distance 8 speed_fov 20") else { … }   // the error says what to change
 let rig = seq.Rig.new(desc)
 let view = rig.tick([hero, foe], input, dt, { from, dir, max => world.cast(from, dir, max) })
+let at = view.billboard(hero.pos, math.Vec2.new(1.0, 0.5))   // transform of a unit +Z quad in this view, size in metres
 rig.shake.add(0.5); rig.kick(0.2)
 switch.want(1, 10); let v = switch.tick([a.out(), b.out()], dt)   // priorities and blends
 ```
