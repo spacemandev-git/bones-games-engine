@@ -45,6 +45,12 @@ fn Note.atlas(n: Note, cell: f64) -> Atlas {
     a
 }
 pub struct Shard { name: str = "", bytes: u64 = 0, frames: u64 = 0, episodes: u64 = 0 }
+/// `gfx.CLASSES`: this program has nothing to do with graphics besides.
+fn own_classes() -> Vec<(str, u64)> {
+    let o: Vec<(str, u64)> = []
+    for w in ["nothing", "unsaid", "ground", "water", "plant", "thing", "figure", "vehicle", "building", "road", "cloth"] { o.push(("$w", o.len())) }
+    o
+}
 /// Everything the workers share, under one lock.
 pub struct Board {
     plan: Plan
@@ -78,9 +84,10 @@ pub struct Board {
     seats: u64 = 1
     stop: bool = false
     why: str = ""
-    /// The list of actions, as JSON, and the classes of things by number: the engine's own (`gfx.CLASSES`), then those the game names.
+    /// The list of actions, as JSON, and the numbers of the classes by name: the engine's own (`gfx.CLASSES`), then those of
+    /// all episodes together.
     actions: str = ""
-    classes: Vec<str> = ["nothing", "unsaid", "ground", "water", "plant", "thing", "figure", "vehicle", "building", "road", "cloth"]
+    classes: Vec<(str, u64)> = own_classes()
 }
 
 fn put(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -160,6 +167,7 @@ fn Board.settle(mut b: Board, o: Outcome) needs { std.sys.Fs } fails { std.sys.I
         goals: o.goals.clone(), offered: o.offered.clone(), light: o.light, actions: if o.actions_are == b.actions { "" } else { o.actions_are.clone() }, classes: [c.0.clone() for c in o.classes], numbers: [c.1 for c in o.classes],
     }
     b.learn_words(n)
+    if b.stop { return }
     if !o.broke.is_empty() {
         n.dropped = "broke"
         b.broke += 1
@@ -209,8 +217,18 @@ fn Board.shard(b: Board, split: str) -> Shard { b.shards.lookup(split) ?? Shard 
 fn Board.learn_words(mut b: Board, n: Note) {
     if !n.actions.is_empty() { b.actions = n.actions.clone() }
     for i in 0..n.classes.len() {
-        while b.classes.len() <= n.numbers[i] { b.classes.push("") }
-        b.classes[n.numbers[i]] = n.classes[i].clone()
+        let (name, number) = (n.classes[i].clone(), n.numbers[i])
+        let known = false
+        for c in b.classes {
+            if c.0 == name && c.1 == number { known = true } else if c.0 == name || c.1 == number {
+                // Labels could no longer be told apart: such a set must not be made.
+                known = true
+                b.stop = true
+                b.why = "stopped at ${n.name}: the class \"$name\" has the number $number, but \"${c.0}\" has ${c.1}. Rename one of the game's classes"
+                break
+            }
+        }
+        if !known { b.classes.push((name, number)) }
     }
 }
 /// Puts the files of an episode into the archive of its split. Gives the archive's name.
@@ -540,4 +558,16 @@ test "no seed, variant or moment is in two splits, and branches share theirs" {
     let c: Vec<u64> = [0, 0]
     for k in 0..100u64 { c[plan_of(1).kind(c, k)] += 1 }
     assert c[0] == 75
+}
+fn named(c: [str], k: [u64]) -> Note { Note { k: 0, name: "E000000", kind: .Random, split: "train", classes: c.to_vec(), numbers: k.to_vec() } }
+test "a class with two numbers, or a number with two classes, stops the run" {
+    let b = board_of("nowhere")
+    b.learn_words(named(["ground", "tree"], [2, 5521]))
+    b.learn_words(named(["tree", "gate"], [5521, 70]))
+    assert !b.stop && b.classes.len() == 13
+    b.learn_words(named(["tree"], [5522]))
+    assert b.stop && b.why.contains("\"tree\"")
+    let c = board_of("nowhere")
+    c.learn_words(named(["lamp"], [9]))
+    assert c.stop && c.why.contains("\"road\"")
 }
