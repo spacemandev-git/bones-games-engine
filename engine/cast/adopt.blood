@@ -1,0 +1,653 @@
+/// Characters made elsewhere. `adopt` puts the skin of a rigged model on our skeleton, standing the way ours stand, so that every
+/// move, gait, face, socket and spring works on it. `Cast.export` writes one of ours as a model with a skeleton and moves.
+namespace cast
+
+/// How to take in a model.
+pub struct Adopt {
+    /// Which joint is which, where names and shape do not tell: lines `arm_l = LeftUpperArm`, `toe_l = none`, and
+    /// `shape blink_l = Wink` for shapes of the face; `#` begins a remark. `Adopted.map` is such a table.
+    pub map: str = ""
+    /// Metres, soles to crown; 0 keeps the size of the file.
+    pub height: f32 = 0.0
+    pub seed: u32 = 1
+}
+pub struct Adopted {
+    pub cast: Cast
+    /// Which joint was taken for which, as a table to correct and give back.
+    pub map: str
+    /// What was missing, guessed or left out, a sentence each.
+    pub notes: Vec<str> = []
+    /// The clips of the file, for `Actor.play_clip`.
+    pub moves: Vec<anim.Anim> = []
+}
+@derive(Copy) struct Share { j: u32, w: f32 }
+/// A mesh being taken over, with the joints each corner follows.
+struct Skin { mesh: geo.Mesh, on: Vec<Vec<Share>> }
+struct Taking {
+    bones: Vec<Alien>
+    map: Mapping
+    /// Where the joints of the file were once it faces -Z, and what brings them from there into our stance.
+    was: Vec<math.Vec3> = []
+    pose: Vec<anim.Xf> = []
+    /// Our joints, then what else hangs on the file's skeleton.
+    names: Vec<str> = []
+    parent: Vec<str> = []
+    at: Vec<math.Vec3> = []
+    /// What each joint of the file became, and a second one that shares its skin, or -1.
+    goal: Vec<(i32, i32)> = []
+    /// Joints of the file that go on as they are: which of ours, which of theirs.
+    extra: Vec<(u64, u64)> = []
+    skins: Vec<Skin> = []
+    notes: Vec<str> = []
+    /// Metres from soles to crown, and that against our average.
+    tall: f32 = 1.8
+    size: f32 = 1.0
+    /// Which joints of the file have skin of their own.
+    holds: Vec<bool>
+    /// How large the hands are against ours, and how far their skin reaches from the wrist.
+    hand: [f32; 2] = [1.0; 2]
+    reach: [f32; 2] = [0.0; 2]
+}
+const LR: [str; 2] = ["l", "r"]
+
+/// Takes in a rigged model, such as `gltf.read` gives, as a character of ours. Joints are found by the table, then by their
+/// names, then by where they are. Proportions, rest pose, joint axes and units are the file's own business.
+pub fn adopt(m: geo.Model, name: str, o: Adopt) -> Adopted fails { Bad } {
+    if m.skeletons.len() == 0 { fail Bad { why: "\"${name}\" has no skeleton: bind its skin to joints and export it with them" } }
+    let world: Vec<math.Mat4> = []
+    for n in m.nodes { world.push(if n.parent >= 0 { world[n.parent.to_u64()].mul(n.local.to_mat4()) } else { n.local.to_mat4() }) }
+    // The joints and all nodes above them.
+    let used: Vec<u32> = Vec.filled(m.nodes.len(), 0u32)
+    for k in m.skeletons { for j in k.joints {
+        used[j.to_u64()] = 2
+        let n = m.nodes[j.to_u64()].parent
+        while n >= 0 {
+            if used[n.to_u64()] == 0 { used[n.to_u64()] = 1 }
+            n = m.nodes[n.to_u64()].parent
+        }
+    } }
+    let slot: Vec<i32> = Vec.filled(m.nodes.len(), -1i32)
+    let bones: Vec<Alien> = []
+    for i in 0..m.nodes.len() {
+        if used[i] == 0 { continue }
+        slot[i] = bones.len().to_i32()
+        let w = world[i].w_axis
+        bones.push(Alien { name: m.nodes[i].name.clone(), parent: if m.nodes[i].parent < 0 { -1 } else { slot[m.nodes[i].parent.to_u64()] }, at: v3(w.x, w.y, w.z), skinned: used[i] == 2 })
+    }
+    let shapes: Vec<str> = []
+    for g in m.meshes { for s in anim.mesh_shapes(g) { if !shapes.contains(s) { shapes.push(s.clone()) } } }
+    let map = map_joints(bones, o.map, shapes)?
+    let notes = map.notes.clone()
+    let holds = held(m, slot, bones.len())
+    let t = Taking { bones, map, notes, holds }
+    let turn = t.stand()
+    t.plan()
+    t.bake(m, world, slot, turn)?
+    t.settle(o.height)?
+    t.place()
+    for i in 0..t.skins.len() { t.share(i) }
+    t.finish(m, name, o, slot)?
+}
+/// Which joints hold any skin.
+fn held(m: geo.Model, slot: [i32], n: u64) -> Vec<bool> {
+    let out: Vec<bool> = Vec.filled(n, false)
+    for i in 0..m.nodes.len() {
+        if m.nodes[i].mesh < 0 { continue }
+        let g = m.meshes[m.nodes[i].mesh.to_u64()]
+        if g.weights.len() == 0 {
+            let j = i.to_i32()
+            while j >= 0 && slot[j.to_u64()] < 0 { j = m.nodes[j.to_u64()].parent }
+            if j >= 0 { out[slot[j.to_u64()].to_u64()] = true }
+            continue
+        }
+        let k = m.skeletons[std.num.max(m.nodes[i].skin, 0).to_u64()]
+        for c in 0..g.weights.len() { if g.weights[c] > 0.01 { out[slot[k.joints[g.joints[c].to_u64()].to_u64()].to_u64()] = true } }
+    }
+    out
+}
+
+fn Taking.old(t: Taking, ours: str) -> Option<math.Vec3> {
+    let i = t.map.find(ours)
+    if i < 0 { .None } else if t.was.len() > 0 { .Some(t.was[i.to_u64()]) } else { .Some(t.bones[i.to_u64()].at) }
+}
+/// True when no skin of the file follows this joint of ours.
+fn Taking.bare(t: Taking, ours: str) -> bool {
+    let i = t.map.find(ours)
+    i < 0 || !t.holds[i.to_u64()]
+}
+fn Taking.sure(t: Taking, ours: str) -> math.Vec3 { t.old(ours) ?? math.Vec3.ZERO }
+/// The turn that brings one direction onto another.
+fn arc(from: math.Vec3, to: math.Vec3) -> math.Quat { math.Quat.from_rotation_arc(from.normalize_or_zero(), to) }
+fn framed(along: math.Vec3, by: math.Vec3) -> math.Quat {
+    let y = along.normalize_or_zero()
+    let x = by.sub(y.scale(by.dot(y))).normalize_or_zero()
+    anim.quat_of(x, y, x.cross(y))
+}
+/// Turns the model upright and to -Z, then every limb into the stance of our people: arms straight and half down, palms to the
+/// body, legs and feet straight. Returns the first turn; `pose` holds the rest.
+fn Taking.stand(mut t: Taking) -> math.Quat {
+    let d = t.sure("head").sub(t.sure("hips"))
+    let up = math.Quat.IDENTITY
+    if d.y < d.length() * 0.7 {
+        let a = v3(d.x.abs(), d.y.abs(), d.z.abs())
+        let axis = if a.x >= a.y && a.x >= a.z { v3(std.f32.copysign(1.0, d.x), 0.0, 0.0) } else if a.z >= a.y { v3(0.0, 0.0, std.f32.copysign(1.0, d.z)) } else { v3(0.0, std.f32.copysign(1.0, d.y), 0.0) }
+        up = arc(axis, math.Vec3.Y)
+        t.notes.push("the file does not stand upright: turned so that the head is above the hips")
+    }
+    let x = anim.rot(up, t.sure("thigh_r").sub(t.sure("thigh_l")))
+    x = v3(x.x, 0.0, x.z).normalize_or_zero()
+    let turn = anim.unit(anim.quat_of(x, math.Vec3.Y, x.cross(math.Vec3.Y)).conjugate().mul(up))
+    // Toes that point backwards tell that left and right are meant from in front of the figure.
+    let ahead: f32 = 0.0
+    for s in LR { if t.old("toe_${s}") is .Some(p) { ahead += anim.rot(turn, p.sub(t.sure("foot_${s}"))).z } }
+    if ahead > d.length() * 0.05 {
+        for n in mut t.map.of { if n.ends_with("_l") { n = "${n[0..n.len() - 2]}_r" } else if n.ends_with("_r") { n = "${n[0..n.len() - 2]}_l" } }
+        turn = anim.unit(math.Quat.from_rotation_y(std.f32.PI).mul(turn))
+        t.notes.push("left and right are swapped in the file: the toes tell")
+    }
+    t.was = [anim.rot(turn, b.at) for b in t.bones]
+    let want: Vec<Option<math.Quat>> = [Option<math.Quat>.None for _b in t.bones]
+    for s in 0..2u64 {
+        let n = LR[s]
+        let (hip, knee, foot) = (t.sure("thigh_${n}"), t.sure("shin_${n}"), t.sure("foot_${n}"))
+        let yaw = math.Quat.IDENTITY
+        if t.old("toe_${n}") is .Some(toe) {
+            let h = toe.sub(foot)
+            yaw = math.Quat.from_rotation_y(std.f32.atan2(h.x, -h.z).clamp(-0.9, 0.9))
+        }
+        // Exactly as our own legs stand.
+        let me = Body {}
+        let (thigh, shin) = (me.place(J_SHIN, s).sub(me.place(J_THIGH, s)).normalize_or_zero(), me.place(J_FOOT, s).sub(me.place(J_SHIN, s)).normalize_or_zero())
+        want[t.map.find("thigh_${n}").to_u64()] = .Some(arc(anim.rot(yaw, knee.sub(hip)), thigh).mul(yaw))
+        want[t.map.find("shin_${n}").to_u64()] = .Some(arc(anim.rot(yaw, foot.sub(knee)), shin).mul(yaw))
+        want[t.map.find("foot_${n}").to_u64()] = .Some(yaw)
+        let (arm, elbow, hand, dir) = (t.sure("arm_${n}"), t.sure("fore_${n}"), t.sure("hand_${n}"), arm_dir(s))
+        let upper = arc(elbow.sub(arm), dir)
+        // A bent elbow shows which way it bends, and ours bends forwards.
+        let bent = anim.rot(upper, hand.sub(elbow).normalize_or_zero())
+        let off = bent.sub(dir.scale(bent.dot(dir)))
+        if off.length() > 0.2 { upper = framed(dir, v3(0.0, 0.0, -1.0)).mul(framed(dir, off).conjugate()).mul(upper) }
+        let fore = arc(anim.rot(upper, hand.sub(elbow)), dir).mul(upper)
+        // The hand from its knuckles, or else as the forearm goes. First theirs, then the same of ours.
+        let (along, across, our_along, our_across) = (hand.sub(elbow), math.Vec3.ZERO, dir, v3(0.0, 0.0, -1.0))
+        let wrist = me.wrist(s)
+        for k in [2u64, 1] { if t.old(digit_names(k, n)[0]) is .Some(p) {
+            along = p.sub(hand)
+            our_along = me.digit(s, k, 0).sub(wrist)
+            break
+        } }
+        if t.old("index_${n}") is .Some(p) { for k in [4u64, 3, 2] { if t.old(digit_names(k, n)[0]) is .Some(q) {
+            across = p.sub(q)
+            our_across = me.digit(s, 1, 0).sub(me.digit(s, k, 0))
+            break
+        } } }
+        if across.length_sq() == 0.0 { if t.old("thumb_${n}") is .Some(p) {
+            across = p.sub(hand)
+            our_across = me.digit(s, 0, 1).sub(wrist)
+        } }
+        let palm = if across.length_sq() > 0.0 { framed(our_along, our_across).mul(framed(along, across).conjugate()) } else { arc(anim.rot(fore, along), our_along.normalize_or_zero()).mul(fore) }
+        // The forearm goes half of the way that the hand turns about it.
+        let r = palm.mul(fore.conjugate())
+        let roll = 2.0 * std.f32.atan2(v3(r.x, r.y, r.z).dot(dir), r.w)
+        if roll > std.f32.PI { roll -= std.f32.TAU } else if roll < -std.f32.PI { roll += std.f32.TAU }
+        want[t.map.find("arm_${n}").to_u64()] = .Some(upper)
+        want[t.map.find("fore_${n}").to_u64()] = .Some(math.Quat.from_axis_angle(dir, roll * 0.5).mul(fore))
+        want[t.map.find("hand_${n}").to_u64()] = .Some(palm)
+    }
+    for i in 0..t.bones.len() {
+        let p = t.bones[i].parent
+        let base = if p < 0 { anim.Xf {} } else { t.pose[p.to_u64()] }
+        if want[i] is .Some(q0) {
+            let q = anim.unit(q0)
+            base = anim.Xf { p: base.point(t.was[i]).sub(anim.rot(q, t.was[i])), q }
+        }
+        t.pose.push(base)
+    }
+    turn
+}
+
+/// Decides which joints there will be, and which of them takes the skin of each joint of the file.
+fn Taking.plan(mut t: Taking) {
+    for q in our_joints() {
+        let face = q.1 == "head"
+        if face && t.map.find(q.0) < 0 { continue }
+        t.names.push(q.0.clone())
+        t.parent.push(q.1.clone())
+    }
+    let n = t.bones.len()
+    let full = t.holds.clone()
+    for k in 0..n {
+        let i = n - 1 - k
+        if full[i] && t.bones[i].parent >= 0 { full[t.bones[i].parent.to_u64()] = true }
+    }
+    for i in 0..n {
+        let ours = t.map.of[i].clone()
+        if !ours.is_empty() {
+            t.goal.push((t.named(ours), -1))
+            continue
+        }
+        let up = t.bones[i].parent
+        while up >= 0 && t.map.of[up.to_u64()].is_empty() { up = t.bones[up.to_u64()].parent }
+        let below: i32 = -1
+        for j in 0..n { if below < 0 && !t.map.of[j].is_empty() && is_above(t.bones, i, j) { below = j.to_i32() } }
+        if up < 0 && below >= 0 {
+            // Wrappers and roots above the hips.
+            t.goal.push((0, -1))
+            continue
+        }
+        let over = if up < 0 { "hips" } else { t.map.of[up.to_u64()].clone() }
+        let own = said(t.bones[i].name)
+        let small = over.starts_with("toe") || over.starts_with("foot") || is_digit(over)
+        if below >= 0 || is_helper(own) || small || !full[i] {
+            // Between two of ours it shares; helpers go with what they help.
+            let trunk = below >= 0 && !over.starts_with("hand") && !t.map.of[below.to_u64()].contains("_")
+            t.goal.push(if t.bones[i].parent >= 0 && below < 0 && !small { t.goal[t.bones[i].parent.to_u64()] } else { (t.named(over), if trunk { t.named(t.map.of[below.to_u64()]) } else { -1 }) })
+            continue
+        }
+        // Hair, tails, capes, things carried.
+        let name = t.bones[i].name.clone()
+        if name.is_empty() || t.named(name) >= 0 || has_one(own.core, ["spine", "chest", "torso", "abdomen"]) { name = "part_${i}" }
+        let p = t.bones[i].parent
+        let on = if p < 0 { 0i32 } else { t.goal[p.to_u64()].0 }
+        t.extra.push((t.names.len(), i))
+        t.goal.push((t.names.len().to_i32(), -1))
+        t.parent.push(t.names[on.to_u64()].clone())
+        t.names.push(name)
+    }
+}
+fn is_digit(ours: str) -> bool {
+    for f in 0..5u64 { for s in LR { for q in digit_names(f, s) { if q == ours { return true } } } }
+    false
+}
+fn Taking.named(t: Taking, ours: str) -> i32 {
+    for i in 0..t.names.len() { if t.names[i] == ours { return i.to_i32() } }
+    -1
+}
+
+/// Moves every mesh into our stance.
+fn Taking.bake(mut t: Taking, m: geo.Model, world: [math.Mat4], slot: [i32], turn: math.Quat) fails { Bad } {
+    let face = math.Mat4.from_quat(turn)
+    for i in 0..m.nodes.len() {
+        if m.nodes[i].mesh < 0 { continue }
+        let g = m.meshes[m.nodes[i].mesh.to_u64()].clone()
+        let n = g.vertex_count()
+        let by: Vec<math.Mat4> = []
+        let goal: Vec<(i32, i32)> = []
+        let rigid = g.weights.len() == 0
+        if rigid {
+            let j = i.to_i32()
+            while j >= 0 && slot[j.to_u64()] < 0 { j = m.nodes[j.to_u64()].parent }
+            if j < 0 {
+                t.notes.push("mesh \"${m.nodes[i].name}\" is left out: it hangs on no joint")
+                continue
+            }
+            let b = slot[j.to_u64()].to_u64()
+            by.push(t.pose[b].to_mat4().mul(face).mul(world[i]))
+            goal.push(t.goal[b])
+        } else {
+            let k = m.skeletons[std.num.max(m.nodes[i].skin, 0).to_u64()]
+            for q in 0..k.joints.len() {
+                let j = k.joints[q].to_u64()
+                let b = slot[j].to_u64()
+                by.push(t.pose[b].to_mat4().mul(face).mul(world[j]).mul(k.inverse_bind[q]))
+                goal.push(t.goal[b])
+            }
+        }
+        let on: Vec<Vec<Share>> = []
+        let mirrored = by[0].determinant() < 0.0
+        for v in 0..n {
+            let (p0, n0) = (g.at(v), g.normal_at(v))
+            let (p, q, sum) = (math.Vec3.ZERO, math.Vec3.ZERO, 0.0f32)
+            let has: Vec<Share> = []
+            for c in 0..4u64 {
+                let (j, w) = if rigid { (0u64, if c == 0 { 1.0f32 } else { 0.0 }) } else { (g.joints[v * 4 + c].to_u64(), g.weights[v * 4 + c]) }
+                if w <= 0.0 || j >= by.len() { continue }
+                p = p.add(by[j].transform_point3(p0).scale(w))
+                q = q.add(by[j].transform_vector3(n0).scale(w))
+                sum += w
+                let (a, b) = goal[j]
+                has.push(Share { j: a.to_u32(), w: if b >= 0 { w * 0.5 } else { w } })
+                if b >= 0 { has.push(Share { j: b.to_u32(), w: w * 0.5 }) }
+            }
+            if sum <= 0.0 { fail Bad { why: "corner ${v} of mesh \"${g.name}\" follows no joint: give every corner a weight" } }
+            // Shapes turn with the skin they lie on.
+            for h in mut g.morphs {
+                for part in 0..2u32 {
+                    if part == 1 && h.nrm.len() == 0 { continue }
+                    let d = if part == 0 { v3(h.pos[v * 3], h.pos[v * 3 + 1], h.pos[v * 3 + 2]) } else { v3(h.nrm[v * 3], h.nrm[v * 3 + 1], h.nrm[v * 3 + 2]) }
+                    if d.length_sq() == 0.0 { continue }
+                    let e = math.Vec3.ZERO
+                    for c in 0..4u64 {
+                        let (j, w) = if rigid { (0u64, if c == 0 { 1.0f32 } else { 0.0 }) } else { (g.joints[v * 4 + c].to_u64(), g.weights[v * 4 + c]) }
+                        if w > 0.0 && j < by.len() { e = e.add(by[j].transform_vector3(d).scale(w / sum)) }
+                    }
+                    if part == 1 { e = e.scale(1.0 / std.f32.max(q.length() / sum, 0.000001)) }
+                    for (k, x) in [(0u64, e.x), (1, e.y), (2, e.z)] { if part == 0 { h.pos[v * 3 + k] = x } else { h.nrm[v * 3 + k] = x } }
+                }
+            }
+            p = p.scale(1.0 / sum)
+            q = q.normalize_or_zero()
+            for (k, x) in [(0u64, p.x), (1, p.y), (2, p.z)] { g.pos[v * 3 + k] = x }
+            for (k, x) in [(0u64, q.x), (1, q.y), (2, q.z)] { g.nrm[v * 3 + k] = x }
+            on.push(has)
+        }
+        if mirrored { for k in 0..g.idx.len() / 3 {
+            let a = g.idx[k * 3 + 1]
+            g.idx[k * 3 + 1] = g.idx[k * 3 + 2]
+            g.idx[k * 3 + 2] = a
+        } }
+        g.joints = []
+        g.weights = []
+        t.skins.push(Skin { mesh: g, on })
+    }
+    if t.skins.len() == 0 { fail Bad { why: "the file has a skeleton but no skin on it" } }
+}
+/// How much of a corner follows joints whose name begins with one of `ours`.
+fn Taking.follows(t: Taking, has: [Share], ours: [str]) -> f32 {
+    let w: f32 = 0.0
+    for q in has { for o in ours { if t.names[q.j.to_u64()].starts_with(o) { w += q.w } } }
+    w
+}
+/// Soles on the ground, hips in the middle, metres.
+fn Taking.settle(mut t: Taking, height: f32) fails { Bad } {
+    let (sole, low, top, high) = (std.f32.INFINITY, std.f32.INFINITY, -std.f32.INFINITY, -std.f32.INFINITY)
+    for s in t.skins { for v in 0..s.on.len() {
+        let y = s.mesh.pos[v * 3 + 1]
+        low = std.f32.min(low, y)
+        high = std.f32.max(high, y)
+        if t.follows(s.on[v], ["foot", "toe"]) > 0.5 { sole = std.f32.min(sole, y) }
+        if t.follows(s.on[v], ["head", "jaw", "eye", "lid", "brow", "lip"]) > 0.5 { top = std.f32.max(top, y) }
+    } }
+    if !(sole < std.f32.INFINITY) { sole = low }
+    if !(top > -std.f32.INFINITY) { top = high }
+    let tall = top - sole
+    if !(tall > 0.000001) { fail Bad { why: "the skin has no height: is the file empty?" } }
+    let k: f32 = 1.0
+    if height > 0.0 { k = height / tall } else if tall < 0.3 || tall > 4.0 {
+        k = if tall * 0.01 >= 0.3 && tall * 0.01 <= 4.0 { 0.01 } else { 1.75 / tall }
+        t.notes.push(if k == 0.01 { "the file is in centimetres: ${anim.fixed(tall * k, 2)} m tall now" } else { "the file is ${anim.fixed(tall, 3)} units tall: made 1.75 m; give `height` for another" })
+    }
+    let hips = t.map.find("hips").to_u64()
+    let mid = t.pose[hips].point(t.was[hips])
+    mid = v3(mid.x, sole, mid.z)
+    for s in mut t.skins {
+        for v in 0..s.on.len() { for (c, o) in [(0u64, mid.x), (1, mid.y), (2, mid.z)] { s.mesh.pos[v * 3 + c] = (s.mesh.pos[v * 3 + c] - o) * k } }
+        for h in mut s.mesh.morphs { for x in mut h.pos { x *= k } }
+    }
+    for i in 0..t.bones.len() { t.was[i] = t.pose[i].point(t.was[i]).sub(mid).scale(k) }
+    t.tall = tall * k
+    t.size = t.tall / 1.857
+}
+
+/// Puts every joint where the file has it, and those it lacks where a body of these proportions has them.
+fn Taking.place(mut t: Taking) {
+    let k = t.size
+    t.at = Vec.filled(t.names.len(), math.Vec3.ZERO)
+    let (hips, head) = (t.sure("hips"), t.sure("head"))
+    let mid = t.sure("arm_l").add(t.sure("arm_r")).scale(0.5)
+    let chest = t.old("chest") ?? (if t.old("spine") is .Some(p) { p.lerp(mid, 0.5) } else { hips.lerp(mid, 0.62) })
+    t.put("hips", hips)
+    t.put("spine", t.old("spine") ?? hips.lerp(chest, 0.39))
+    t.put("chest", chest)
+    t.put("neck", t.old("neck") ?? mid.lerp(head, 0.35))
+    t.put("head", head)
+    let lost: Vec<str> = []
+    for q in ["spine", "chest", "neck"] { if t.map.find(q) < 0 { lost.push(q.clone()) } }
+    for s in 0..2u64 {
+        let n = LR[s]
+        let (arm, fore, hand) = (t.sure("arm_${n}"), t.sure("fore_${n}"), t.sure("hand_${n}"))
+        t.put("clavicle_${n}", t.old("clavicle_${n}") ?? mid.lerp(arm, 0.17).add(v3(0.0, 0.023 * k, 0.0)))
+        t.put("arm_${n}", arm)
+        t.put("arm_twist_${n}", arm)
+        t.put("fore_${n}", fore)
+        t.put("fore_twist_${n}", fore.lerp(hand, 0.5))
+        t.put("hand_${n}", hand)
+        let foot = t.sure("foot_${n}")
+        t.put("thigh_${n}", t.sure("thigh_${n}"))
+        t.put("thigh_twist_${n}", t.sure("thigh_${n}"))
+        t.put("shin_${n}", t.sure("shin_${n}"))
+        t.put("foot_${n}", foot)
+        let (tip, reach) = (foot.z, 0.0f32)
+        for q in t.skins { for v in 0..q.on.len() {
+            if t.follows(q.on[v], ["foot_${n}", "toe_${n}"]) > 0.5 { tip = std.f32.min(tip, q.mesh.pos[v * 3 + 2]) }
+            if t.follows(q.on[v], ["hand_${n}"]) > 0.5 { reach = std.f32.max(reach, q.mesh.at(v).sub(hand).dot(arm_dir(s))) }
+        } }
+        t.put("toe_${n}", t.old("toe_${n}") ?? v3(foot.x, 0.026 * k, anim.lerp(foot.z, tip, 0.66)))
+        if t.map.find("clavicle_${n}") < 0 { lost.push("clavicle_${n}") }
+        if t.map.find("toe_${n}") < 0 { lost.push("toe_${n}") }
+        t.reach[s] = reach
+        t.hand[s] = if t.old("fingers_${n}") is .Some(p) { p.distance(hand) / 0.092 } else if reach > 0.0 { reach / 0.185 } else { k }
+        let b = Body { hands: t.hand[s] }
+        for f in 0..5u64 {
+            let names = digit_names(f, n)
+            let last = hand
+            for i in 0..3u64 {
+                let far = b.digit(s, f, i).sub(if i == 0 { b.wrist(s) } else { b.digit(s, f, i - 1) })
+                last = t.old(names[i]) ?? last.add(far)
+                t.put(names[i], last)
+            }
+        }
+        if t.map.find("fingers_${n}") < 0 { lost.push("fingers_${n}") }
+    }
+    for i in 0..t.names.len() { if t.parent[i] == "head" { if t.old(t.names[i]) is .Some(p) { t.at[i] = p } } }
+    for q in t.extra { t.at[q.0] = t.was[q.1] }
+    if lost.len() > 0 { t.notes.push("not in the file, so placed by the proportions of the body: ${std.text.join(lost, ", ")}") }
+}
+fn Taking.put(mut t: Taking, ours: str, p: math.Vec3) {
+    let i = t.named(ours)
+    if i >= 0 { t.at[i.to_u64()] = p }
+}
+/// Where a point is along the way from `a` to `b`: 0 to 1 between them, and how far beside it.
+fn part_way(p: math.Vec3, a: math.Vec3, b: math.Vec3) -> (f32, f32) {
+    let d = b.sub(a)
+    let x = p.sub(a).dot(d) / std.f32.max(d.length_sq(), 0.0000001)
+    (x, p.distance(a.add(d.scale(anim.sat(x)))))
+}
+/// Hands the skin of mesh `g` to our joints, also to those the file did not have.
+fn Taking.share(mut t: Taking, g: u64) {
+    let n = t.names.len()
+    let w: Vec<f32> = Vec.filled(n, 0.0f32)
+    let k = t.size
+    let id = [t.named(q).to_u64() for q in ["hips", "spine", "chest", "neck", "head"]]
+    let limb = [[t.named("${q}_${s}").to_u64() for q in ["arm", "arm_twist", "fore", "fore_twist", "hand", "thigh", "thigh_twist", "shin", "foot", "toe"]] for s in LR]
+    let digit: Vec<Vec<u64>> = []
+    for s in LR { for f in 0..5u64 { digit.push([t.named(q).to_u64() for q in digit_names(f, s)]) } }
+    let (no_spine, no_chest, no_neck) = (t.bare("spine"), t.bare("chest"), t.bare("neck"))
+    let no_toe = [t.bare("toe_${s}") for s in LR]
+    // A hand without fingers of its own gets ours, if there is a hand to speak of.
+    let no_digits = [t.bare("fingers_${LR[s]}") && t.bare("index_${LR[s]}") && t.reach[s] > 0.13 * k for s in 0..2u64]
+    let (joints, weights): (Vec<u32>, Vec<f32>) = ([], [])
+    for v in 0..t.skins[g].on.len() {
+        for i in 0..n { w[i] = 0.0 }
+        for q in t.skins[g].on[v] { w[q.j.to_u64()] += q.w }
+        let p = t.skins[g].mesh.at(v)
+        for s in 0..2u64 {
+            let l = limb[s]
+            for (a, b, end, from, long) in [(0u64, 1u64, 2u64, 0.105f32, 0.65f32), (3, 2, 4, 0.196, 0.686), (5, 6, 7, 0.05, 0.70)] {
+                // Twist joints lead at the shoulder and the hip, and towards the hand.
+                let sum = w[l[a]] + w[l[b]]
+                if sum <= 0.0 { continue }
+                let x = anim.sat((part_way(p, t.at[l[if a == 3 { 2 } else { a }]], t.at[l[end]]).0 - from) / long)
+                w[l[a]] = sum * x
+                w[l[b]] = sum * (1.0 - x)
+            }
+            if no_toe[s] && w[l[8]] > 0.0 {
+                let z = t.at[l[9]].z
+                let x = anim.smooth(z + 0.03 * k, z - 0.03 * k, p.z)
+                w[l[9]] += w[l[8]] * x
+                w[l[8]] *= 1.0 - x
+            }
+            if no_digits[s] && w[l[4]] > 0.0 {
+                let (near, where) = (std.f32.INFINITY, (0u64, 0u64, 0.0f32))
+                for f in 0..5u64 {
+                    let d = digit[s * 5 + f]
+                    let end = t.at[d[2]].add(t.at[d[2]].sub(t.at[d[1]]).scale(0.85))
+                    for i in 0..4u64 {
+                        let (x, off) = part_way(p, if i == 0 { t.at[l[4]] } else { t.at[d[i - 1]] }, if i == 3 { end } else { t.at[d[i]] })
+                        if off < near {
+                            near = off
+                            where = (f, i, anim.sat(x))
+                        }
+                    }
+                }
+                let (f, i, x) = where
+                let d = digit[s * 5 + f]
+                let hand = w[l[4]]
+                if i > 0 {
+                    // Close to a knuckle the bone before it has a share.
+                    let y = 0.5 + 0.5 * anim.smooth(0.0, 0.4, x)
+                    w[l[4]] = 0.0
+                    w[d[i - 1]] += hand * y
+                    w[if i == 1 { l[4] } else { d[i - 2] }] += hand * (1.0 - y)
+                } else if x > 0.75 {
+                    let y = 0.5 * anim.smooth(0.75, 1.0, x)
+                    w[l[4]] = hand * (1.0 - y)
+                    w[d[0]] += hand * y
+                }
+            }
+        }
+        let (hy, sy, cy, ny) = (t.at[id[0]].y, t.at[id[1]].y, t.at[id[2]].y, t.at[id[3]].y)
+        if no_spine && no_chest {
+            let x = anim.smooth(hy + (sy - hy) * 0.2, sy + (cy - sy) * 0.2, p.y)
+            w[id[1]] += w[id[0]] * x
+            w[id[0]] *= 1.0 - x
+        }
+        if no_spine || no_chest {
+            let sum = w[id[1]] + w[id[2]]
+            let x = anim.smooth(sy + (cy - sy) * 0.4, cy + 0.06 * k, p.y)
+            w[id[1]] = sum * (1.0 - x)
+            w[id[2]] = sum * x
+        }
+        if no_neck {
+            let x = anim.smooth(t.at[id[4]].y + 0.02 * k, ny, p.y)
+            w[id[3]] += w[id[4]] * x
+            w[id[4]] *= 1.0 - x
+        }
+        // The four that count.
+        let sum: f32 = 0.0
+        let best: Vec<Share> = []
+        for _c in 0..4u32 {
+            let (at, most) = (0u64, 0.0f32)
+            for i in 0..n { if w[i] > most {
+                most = w[i]
+                at = i
+            } }
+            best.push(Share { j: at.to_u32(), w: most })
+            sum += most
+            w[at] = 0.0
+        }
+        for q in best {
+            joints.push(q.j)
+            weights.push(q.w / sum)
+        }
+    }
+    t.skins[g].mesh.joints = joints
+    t.skins[g].mesh.weights = weights
+    // Limbs keep their thickness where they bend, as those of our people do.
+    t.skins[g].mesh.firm = true
+}
+
+fn Taking.finish(mut t: Taking, m: geo.Model, name: str, o: Adopt, slot: [i32]) -> Adopted fails { Bad } {
+    let joints: Vec<anim.Joint> = [anim.Joint { name: t.names[i].clone(), parent: t.parent[i].clone(), at: t.at[i] } for i in 0..t.names.len()]
+    let rig = anim.Rig.build(joints) catch { anim.Bad { why } => { fail Bad { why } } }
+    for s in mut t.skins { for h in mut s.mesh.morphs { for q in t.map.shapes { if h.name == q.1 { h.name = q.0.clone() } } } }
+    let hide = Hide.of(t)
+    let meshes = [s.mesh.clone() for s in t.skins]
+    let model = anim.Character.new(name, rig, move meshes, m.materials.clone()).model.clone()
+    model.textures = m.textures.clone()
+    let shapes: Vec<str> = [q.clone() for q in anim.SHAPE_NAMES]
+    let fits = [anim.Fit.new(shapes, g) for g in model.meshes]
+    let driven: u64 = 0
+    for f in fits { driven += f.len() }
+    if driven == 0 { fits = [] }
+    if driven == 0 && rig.find("jaw") < 0 && rig.find("lid_l") < 0 { t.notes.push("no jaw, lids or known shapes: the face stays still. A table can name shapes, `shape blink_l = NAME`${t.unnamed(m)}") }
+    if rig.find("eye_l") < 0 { t.notes.push("no joints for the eyes: only the head follows what it looks at") }
+    let c = Cast { name: name.clone(), rig, models: [model], springs: t.springs(rig), limbs: hide.limbs(rig), sockets: hide.places(rig), height: t.tall, eyes: hide.eyes(), seed: o.seed, fists: hide.fists(), fits }
+    let moves = t.moves(m, slot, c.rig)
+    Adopted { cast: c, map: t.map.table(t.bones), notes: t.notes.clone(), moves }
+}
+fn Taking.unnamed(t: Taking, m: geo.Model) -> str {
+    let out: Vec<str> = []
+    for g in m.meshes { for s in anim.mesh_shapes(g) { if !out.contains(s) && out.len() < 12 { out.push(s.clone()) } } }
+    if out.len() == 0 { "" } else { "; the file has ${std.text.join(out, ", ")}" }
+}
+/// What swings, by a word in its name: swings per second and how far it bends.
+const LOOSE: [(str, f32, f32); 17] = [("hair", 3.0, 45.0), ("bang", 4.0, 25.0), ("braid", 2.4, 60.0), ("pony", 2.4, 60.0), ("tail", 2.0, 60.0), ("ear", 4.0, 35.0), ("cape", 1.8, 50.0), ("cloak", 1.8, 50.0), ("skirt", 2.6, 30.0), ("coat", 2.6, 30.0), ("cloth", 2.4, 40.0), ("ribbon", 2.2, 60.0), ("scarf", 2.0, 60.0), ("strap", 3.0, 40.0), ("antenna", 3.0, 40.0), ("tassel", 2.4, 60.0), ("feather", 3.0, 40.0)]
+/// What hangs loose by its name swings.
+fn Taking.springs(mut t: Taking, rig: anim.Rig) -> Vec<anim.Spring> {
+    let out: Vec<anim.Spring> = []
+    let names: Vec<str> = []
+    let on: Vec<u32> = []
+    for q in t.extra {
+        let j = q.0.to_u32()
+        if on.contains(j) { continue }
+        let core = said(t.bones[q.1].name).core
+        for l in LOOSE {
+            if !core.contains(l.0) || (l.0 == "ear" && core != "ear" && core != "ears") { continue }
+            let s = anim.Spring.new(rig, t.names[q.0], 0.05 * t.size, anim.SpringDesc { hertz: l.1, bend: l.2 }) catch { anim.Bad { .. } => { break } }
+            for c in s.chain { on.push(c) }
+            // "skirt_0_1" and its neighbours are told once.
+            if !names.contains(core) { names.push(core.clone()) }
+            out.push(move s)
+            break
+        }
+    }
+    if names.len() > 0 { t.notes.push("${on.len()} joints swing by themselves: ${std.text.join(names, ", ")}") }
+    out
+}
+/// The clips of the file on our skeleton.
+fn Taking.moves(mut t: Taking, m: geo.Model, slot: [i32], rig: anim.Rig) -> Vec<anim.Anim> {
+    let out: Vec<anim.Anim> = []
+    if m.clips.len() == 0 { return out }
+    let k = m.clone()
+    for i in 0..k.nodes.len() {
+        let ours = if slot[i] >= 0 { t.map.of[slot[i].to_u64()].clone() } else { "" }
+        k.nodes[i].name = if ours.is_empty() { "x${i}" } else { ours }
+    }
+    let which: u64 = 0
+    for i in 0..m.skeletons.len() { if m.skeletons[i].joints.len() > m.skeletons[which].joints.len() { which = i } }
+    for i in 0..m.clips.len() {
+        let why = try {
+            let from = anim.Rig.from_model(k, which)?
+            out.push(anim.Anim.from_clip(k, i, from, anim.Import { looped: comes_round(m.clips[i]) })?.retargeted(from, rig)?)
+            ""
+        } catch { anim.Bad { why } => why }
+        if !why.is_empty() { t.notes.push("clip \"${m.clips[i].name}\" is left out: ${why}") }
+    }
+    out
+}
+/// True when a clip ends as it begins.
+fn comes_round(c: geo.Clip) -> bool {
+    for t in c.tracks {
+        if !(t.path is .Rotation) || t.times.len() < 2 { continue }
+        let (n, d) = (t.values.len() - 4, 0.0f32)
+        for k in 0..4u64 { d += t.values[k] * t.values[n + k] }
+        if d.abs() < 0.995 { return false }
+    }
+    true
+}
+
+/// The character as one model with a skeleton and clips, for `gltf.write` and other programs: level 0, and `moves` by the names
+/// of `anim.move_names()`. Cloaks, hair and pouches hang as they were built, since they swing only in the engine.
+pub fn Cast.export(c: Cast, moves: [str]) -> geo.Model fails { Bad } {
+    let m = c.models[0].clone()
+    m.name = c.name.clone()
+    let r = c.rig
+    for name in moves {
+        let a = anim.clip(r, name) catch { anim.Bad { why } => { fail Bad { why } } }
+        // Elsewhere nothing spreads the turn of a limb along it: the clip has to say where those joints are.
+        let raw = anim.record(name, r, a.duration, a.looped) { x, mut p =>
+            a.sample(x, mut p)
+            let w: Vec<anim.Xf> = Vec.filled(r.len(), anim.Xf {})
+            anim.to_world(r, p, mut w)
+            for t in r.twists {
+                let j = t.joint.to_u64()
+                p[j] = w[r.parent[j].to_u64()].inverse().mul(r.twisted(w, t))
+            }
+            a.travel(x)
+        }
+        raw.shapes = a.shapes.clone()
+        m.clips.push(raw.pack(r, 0.002).to_clip(r))
+    }
+    m
+}
