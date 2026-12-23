@@ -8,12 +8,12 @@ replayable, testable by the playtester, and the same natively and in a browser.
 ```
 app.begin                         input and time; returns false when there is nothing to do
 agent.begin                       lets tools pause, step, film
-tick × n                          60 a second: characters, world.step, rules, fx.tick
+tick × n                          60 a second, n from ticks.due(app): characters, world.step, rules, fx.tick
 report                            agent.player, goal, marker, control…; ease the camera, agent.view(cam); then: if !agent.drawing() { return app.end() }
 sky.prepare                       gives the Environment
 fx.lights(mut lights)             lights of the effects join yours
 Frame.begin(w, h, time, camera, environment, lights)
-batch.clear, push…, batch.upload
+batch.clear, push…, batch.between, batch.upload
 X.upload or X.sync                every visual package, after Frame.begin
 X.compute(frame, mut c)           foliage, grass, gi, vfx, fluid, vgeo: before any pass
 for k in frame.shadows()          begin_shadow(mut c, k); X.cast…; c.end()
@@ -28,6 +28,9 @@ c.submit, app.end
 - `frame.shadows()` lists the views to draw this frame: sun cascades, some only now and then, and lamps. A package whose `cast` takes a cascade number, such as `foliage` or `vgeo`, needs `0..gfx.CASCADES` instead.
 - `sky.draw_late` draws only the clouds between the eye and the scene; a game that stays under them can leave it out. With a sea, water goes first. That is tried from the ground, not yet from above the clouds.
 - Create GPU objects in `init`, never per frame.
+- **Even motion:** `app.Ticks` gives every picture of a 60 Hz screen exactly one tick. On others (59.94, 75, 120, 144 Hz) pictures lie between ticks: `ticks.mix(was, now)` gives the place
+  of the camera and of what it follows, `batch.between`, `cloth.Drape.between` and `fx.look_back` move the rest. Push models where the newest tick put them, and those that move by the clock at
+  `ticks.time(app)`. A loop of your own over `app.dt` gives pictures of 0, 1 and 2 ticks, which people see as jitter. Headless runs always see the newest tick.
 
 ## Joining systems without coupling them
 
@@ -87,7 +90,8 @@ pub struct Game {
     crates: Vec<u32>
     beacons: Vec<Beacon>
     jump: bool = false
-    carry: f32 = 0.0
+    ticks: app.Ticks = app.Ticks {}
+    was: math.Vec3 = math.Vec3.ZERO
     // Things to show.
     turf: foliage.Turf
     grass: foliage.Grass
@@ -187,11 +191,9 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     if !g.app.begin() { return }
     if !g.agent.begin(mut g.app) { return }
     if g.app.input.hit(app.KEY_SPACE) { g.jump = true }
-    g.carry = std.f32.min(g.carry + g.app.dt, 0.1)
-    while g.carry > STEP * 0.99 {
-        g.tick()
-        g.carry -= STEP
-    }
+    let due = g.ticks.due(g.app)
+    if due > 0 { g.was = g.hero.pos }
+    for _ in 0..due { g.tick() }
     let lit = [b for b in g.beacons if b.lit].len()
     g.agent.player(g.hero.pos, 0.0)
     for (name, key) in [("left", app.KEY_A), ("right", app.KEY_D), ("forward", app.KEY_W), ("back", app.KEY_S), ("jump", app.KEY_SPACE)] { g.agent.control(name, key) }
@@ -200,7 +202,8 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
         g.agent.goal("beacon ${n + 1}", g.beacons[n].lit)
     }
     g.agent.bounds(v3(-64.0, -20.0, -64.0), v3(64.0, 40.0, 64.0))
-    let at = g.hero.pos
+    // The moment of this picture, which may lie between two ticks: camera and models show the same one, or the hero shivers.
+    let at = g.ticks.mix(g.was, g.hero.pos)
     // Before `drawing`: tools hear of the camera on frames that are not drawn too, and one that eases with app.dt would lag.
     let cam = g.agent.view(gfx.Camera { eye: at.add(v3(0.0, 2.6, 5.5)), target: at.add(v3(0.0, 1.3, -3.0)) })
     if !g.agent.drawing() { return g.app.end() }
@@ -213,7 +216,10 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     for a in g.people { a.draw(mut g.batch, cam.eye) }
     for id in g.crates { g.batch.push(g.m_crate, g.world.transform(id)) }
     for b in g.beacons { g.batch.push(g.m_post, math.Mat4.from_translation(b.at)) }
+    let (t, fresh) = g.ticks.between()
+    g.batch.between(t, fresh)
     g.batch.upload()
+    g.fx.look_back(g.ticks.back())
     g.fx.upload()
     g.turf.upload(g.frame)
     g.grass.upload(g.frame, g.land, [math.Vec4.new(at.x, at.y, at.z, 0.5)])
