@@ -32,6 +32,8 @@ Characters with faces and cloth, landscapes with weather, cars, boats and aeropl
 tools/bones new my_game --kind third   # or first, race, boat, flight
 ```
 
+Step by step: [docs/uses/games-in-3d.md](docs/uses/games-in-3d.md)
+
 <br clear="right">
 <img align="right" width="300" alt="A pixel hero runs over tiles before a violet sunset" src="site/img/use-2d.webp">
 
@@ -42,6 +44,8 @@ Square, isometric and hex tiles, pixel art written as text, lamps whose light st
 ```sh
 tools/bones new my_game --kind side    # or top, tiles, click
 ```
+
+Step by step: [docs/uses/games-in-2d.md](docs/uses/games-in-2d.md)
 
 <br clear="right">
 <img align="right" width="300" alt="A market square at dusk with hundreds of people" src="site/img/use-many.webp">
@@ -56,6 +60,8 @@ tools/bones new my_world --kind world  # a shared world, small enough to read
 tools/bones new my_game --kind coop    # or two players over the network
 ```
 
+Step by step: [docs/uses/worlds-for-many.md](docs/uses/worlds-for-many.md)
+
 <br clear="right">
 <img align="right" width="300" alt="One frame of a street at night in three strips: the picture, the distances, the things" src="docs/learn.webp">
 
@@ -68,19 +74,23 @@ A number builds each world, so there are as many as you ask for, and the same se
 tools/bones record my_game --hours 10 --layers rgb,depth,ids,classes,normals,flow
 ```
 
+Step by step: [docs/uses/worlds-to-learn-from.md](docs/uses/worlds-to-learn-from.md)
+
 <br clear="right">
 <!-- grafts: this block, up to its end, can be cut -->
 <img align="right" width="300" alt="A garden at night, half of it under snow" src="docs/graft.webp">
 
 ### 5. Worlds that others change
 
-A **graft** is a mod for players: one small file in Blood, dropped on the window of the game, in the browser too. It runs in a box and can do only what the game offers it: [docs/GRAFTS.md](docs/GRAFTS.md).
+A **graft** is a mod for players: one small file in Blood, dropped on the window of the game, in the browser too. It runs in a box and can do only what the game offers it: [docs/GRAFTS.md](docs/GRAFTS.md). Nobody outside has checked that box yet, so for now switch on only grafts by people you trust.
 An **organ** is a part for people who make games, such as weather or a fishing rod, added with one command: [docs/ORGANS.md](docs/ORGANS.md).
 
 ```sh
 tools/bones graft new my_first start_top
 tools/bones organ add fishing my_game
 ```
+
+Step by step: [docs/uses/worlds-that-others-change.md](docs/uses/worlds-that-others-change.md)
 
 <br clear="right">
 <!-- end of grafts -->
