@@ -1,0 +1,56 @@
+/// Players that are programs of their own: one line of JSON to them, one line back.
+namespace players
+
+/// Bytes a program may say without an end of line, and lines beside an answer.
+const TALK: u64 = 20000
+const BESIDE: u32 = 20
+pub linear struct Program { child: std.sys.IoChild, rx: std.bytes.Bytes }
+pub enum Said { Words(str), Silent, Ended }
+
+/// Starts the command in a group of its own; what it says about errors goes to `log`. It is told nothing of where the board lies.
+pub fn Program.start(cmd: str, log: str) -> Program needs { std.sys.Process } fails { record.Gone } {
+    let c = std.sys.command("sh")
+    c.args = ["-c", cmd.clone()]
+    let child = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .File { path: log.clone() }, own_group: true, reset_sigpipe: true }) catch { std.sys.IoError { .. } => fail record.Gone { why: "cannot start the player '$cmd'" } }
+    Program { child: move child, rx: std.bytes.Bytes.new() }
+}
+pub fn Program.tell(mut p: Program, line: str) -> bool needs { std.sys.Process, std.sys.Clock } {
+    p.child.write_all(std.bytes.of_str("$line\n")) catch { std.sys.IoError { .. } => return false }
+    true
+}
+/// Its next line, for which it has until `end` (of `std.sys.Clock.now()`).
+fn Program.hear(mut p: Program, end: u64) -> Said needs { std.sys.Process, std.sys.Clock } {
+    loop {
+        let cut = std.bytes.find_byte(p.rx, 0, p.rx.len(), '\n')
+        if cut < p.rx.len() {
+            let t = std.text.from_utf8_lossy(p.rx.view_range(0, cut))
+            p.rx.consume(cut + 1)
+            return .Words(t)
+        }
+        if p.rx.len() > TALK { return .Ended }
+        let now = std.sys.Clock.now()
+        if now >= end { return .Silent }
+        let had = p.rx.len()
+        let n = p.child.read_stdout_within(mut p.rx, std.num.min(end - now, 200000000)) catch { std.sys.IoError { .. } => return .Ended }
+        if n == 0 && p.rx.len() == had && (p.child.try_wait() ?? Option<std.sys.Exit>.None).is_some() { return .Ended }
+        continue
+    }
+}
+/// Tells it the line and waits for its answer. What it says beside it comes first, the answer last.
+pub fn Program.ask(mut p: Program, line: str, seconds: f64) -> (Vec<str>, Said) needs { std.sys.Process, std.sys.Clock } {
+    let beside: Vec<str> = []
+    if !p.tell(line) { return (beside, .Ended) }
+    let end = std.sys.Clock.now() + (seconds * 1.0e9).to_u64()
+    loop {
+        let q = p.hear(end)
+        if q is .Words(t) { if t.trim().starts_with("{") {
+            if beside.len().to_u32() < BESIDE { beside.push(t.clone()) }
+            continue
+        } }
+        return (beside, q)
+    }
+}
+pub fn Program.end(move p: Program) needs { std.sys.Process } {
+    let Program { child, .. } = move p
+    child.abort()
+}

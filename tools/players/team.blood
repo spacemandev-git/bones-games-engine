@@ -1,0 +1,230 @@
+/// What the players of a run share: the board, the findings, and the notes kept for each. All of it lies in a folder no player is told of.
+namespace players
+
+/// Letters of a note, an opinion or a claim.
+const SAID: u64 = 200
+/// A line on the board, for all others to read.
+@derive(std.Json) pub struct Post { who: str, kind: str, what: str, why: str = "", round: u64, tick: u64, pos: Vec<f64> = [] }
+/// A small note of one player. A newer one about the same replaces it.
+@derive(std.Json) pub struct Note { about: str, note: str, source: str, round: u64, tick: u64, pos: Vec<f64> = [] }
+pub struct Journal { notes: Vec<Note> = [], most: u64 = 40 }
+pub fn Journal.add(mut j: Journal, move n: Note) {
+    for i in 0..j.notes.len() { if j.notes[i].about == n.about {
+        let _ = j.notes.remove(i) ?? n.clone()
+        break
+    } }
+    if j.most == 0 { return }
+    if j.notes.len() >= j.most { let _ = j.notes.remove(0) ?? n.clone() }
+    j.notes.push(n)
+}
+
+/// A way to a goal that was tried in vain, and how near it came.
+pub struct Try { goal: str, near: f64, who: str, round: u64, tick: u64, at: record.Spot }
+/// The inputs of a round.
+pub struct Track { who: str, round: u64, line: str, log: Vec<record.Event> }
+/// How a player did in all its rounds.
+@derive(std.Json) pub struct Score { who: str, rounds: u64 = 0, ticks: u64 = 0, lines: u64 = 0, verbs: u64 = 0, well: u64 = 0, falls: u64 = 0, goals: Vec<str> = [], ends: Vec<str> = [], tokens: f64 = 0.0, money: f64 = 0.0, ended: str = "" }
+pub struct Met { goal: str, who: str, round: u64, tick: u64 }
+
+pub struct Team {
+    board: Vec<Post> = []
+    met: Vec<Met> = []
+    tries: Vec<Try> = []
+    tracks: Vec<Track> = []
+    finds: Vec<Finding> = []
+    opinions: Vec<Post> = []
+    scores: Vec<Score> = []
+    /// All goals of the game, and those some player was told of.
+    goals: Vec<str> = []
+    known: Vec<str> = []
+    values: Vec<str> = []
+    /// Lines for `board.jsonl` not written yet.
+    fresh: Vec<str> = []
+}
+fn Team.post(mut t: Team, p: Post) {
+    t.fresh.push(std.json.encode(p))
+    t.board.push(p.clone())
+}
+/// What others have posted since `from`, the latest twelve.
+fn Team.news(t: Team, who: str, from: u64) -> str {
+    let l = [std.json.encode(t.board[i]) for i in std.num.min(from, t.board.len())..t.board.len() if t.board[i].who != who]
+    let first = if l.len() > 12 { l.len() - 12 } else { 0 }
+    std.text.join([l[i].clone() for i in first..l.len()], ",")
+}
+fn place(p: record.Spot) -> Vec<f64> { [record.round2(p.x), record.round2(p.y), record.round2(p.z)] }
+
+/// One seat at the table.
+struct Seat {
+    who: str
+    round: u64 = 0
+    journal: Journal = Journal {}
+    /// How much of the board, of this round's goals and tries has been dealt with.
+    read: u64 = 0
+    goals: u64 = 0
+    tries: u64 = 0
+    opinions: u64 = 0
+    score: Score
+    /// The verbs since the last goal: a route, when they lead to one.
+    route: Vec<str> = []
+    /// It says that the figure is stuck, which the next line will tell.
+    stuck: bool = false
+    /// Sorts of things that have hurt it.
+    foes: Vec<str> = []
+}
+/// Writes down what a round has brought since the last line.
+fn Team.follow(mut t: Team, mut s: Seat, b: Body) {
+    if b.did is .Some(d) {
+        if !d.verb.is_empty() { s.route.push(d.verb.clone()) }
+        if s.route.len() > 6 { let _ = s.route.remove(0) ?? "" }
+        if !d.ok && b.tried > 0 { s.journal.add(Note { about: tidy(d.verb, 60), note: tidy(d.why, SAID), source: "did", round: s.round, tick: b.tick, pos: place(b.state.player ?? record.Spot {}) }) }
+    }
+    while s.goals < b.goals.len() {
+        let (g, at) = (b.goals[s.goals].0.clone(), b.goals[s.goals].1)
+        s.goals += 1
+        if !s.score.goals.contains(g) { s.score.goals.push(g.clone()) }
+        let pos = place(b.state.player ?? record.Spot {})
+        s.journal.add(Note { about: "goal $g", note: "reached by ${std.text.join(s.route, "; ")}", source: "did", round: s.round, tick: at, pos: pos.clone() })
+        if !t.met.any({ m => m.goal == g }) {
+            t.met.push(Met { goal: g.clone(), who: s.who.clone(), round: s.round, tick: at })
+            t.post(Post { who: s.who.clone(), kind: "route", what: g.clone(), why: tidy(std.text.join(s.route, "; "), SAID), round: s.round, tick: at, pos })
+        }
+        s.route.clear()
+    }
+    while s.tries < b.tries.len() {
+        let q = (b.tries[s.tries].0.clone(), b.tries[s.tries].1, b.tries[s.tries].2)
+        s.tries += 1
+        let near = if b.state.marker(q.0) is .Some(m) { space(m, q.2) } else { FAR }
+        t.tries.push(Try { goal: q.0.clone(), near, who: s.who.clone(), round: s.round, tick: q.1, at: q.2 })
+        if !t.board.any({ p => p.kind == "dead_end" && p.who == s.who && p.what == q.0 }) {
+            let why = if b.did is .Some(d) { d.why.clone() } else { "" }
+            t.post(Post { who: s.who.clone(), kind: "dead_end", what: q.0.clone(), why: tidy(why, SAID), round: s.round, tick: q.1, pos: place(q.2) })
+        }
+    }
+    for g in b.state.goals { if !t.goals.contains(g.0) { t.goals.push(g.0.clone()) } }
+    for v in b.state.values { if !t.values.contains(v.0) { t.values.push(v.0.clone()) } }
+    for v in b.state.notes { if !t.values.contains(v.0) { t.values.push(v.0.clone()) } }
+    for k in b.known { if !t.known.contains(k.name) { t.known.push(k.name.clone()) } }
+}
+/// What a member of its line says, cut to size.
+fn said(v: std.json.Value, key: str) -> str { tidy(record.text(v.get_view(key)), SAID) }
+/// A line that begins with `{`: costs, notes, claims, findings and opinions. Nothing in it is a path or a command to us.
+fn Team.side(mut t: Team, mut s: Seat, b: Body, line: str) {
+    let v = std.json.Value.parse(line) catch { _ => return }
+    let at = place(b.state.player ?? record.Spot {})
+    for (key, cost) in [("tokens", 0u32), ("money", 1)] {
+        let x = record.number(v.get_view(key), 0.0)
+        if x.is_finite() && x > 0.0 && x < 1.0e12 { if cost == 0 { s.score.tokens += x } else { s.score.money += x } }
+    }
+    if !said(v, "note").is_empty() {
+        let note = said(v, "note")
+        let source = said(v, "source")
+        s.journal.add(Note { about: if said(v, "about").is_empty() { note[0..std.text.floor_char_boundary(note, 24)].clone() } else { tidy(said(v, "about"), 60) }, note, source: if ["saw", "heard", "read", "guess"].any({ q => q == source }) { source } else { "own" }, round: s.round, tick: b.tick, pos: at.clone() })
+    }
+    if !said(v, "claim").is_empty() && !t.board.any({ p => p.kind == "claim" && p.who == s.who && p.what == said(v, "claim") && p.round == s.round }) { t.post(Post { who: s.who.clone(), kind: "claim", what: said(v, "claim"), round: s.round, tick: b.tick, pos: at.clone() }) }
+    let (kind, words) = if !said(v, "found").is_empty() { ("found", said(v, "found")) } else { ("opinion", said(v, "opinion")) }
+    if words.is_empty() { return }
+    // A figure that cannot move can be looked at. Everything else a player says is what it thinks.
+    if kind == "found" && std.text.ascii_lower_str(words).starts_with("stuck") {
+        s.stuck = true
+        return
+    }
+    if s.opinions < 20 {
+        s.opinions += 1
+        t.opinions.push(Post { who: s.who.clone(), kind: "opinion", what: words, why: said(v, "why"), round: s.round, tick: b.tick, pos: at })
+    }
+}
+/// Takes what a round leaves behind.
+fn Team.close(mut t: Team, mut s: Seat, b: Body, line: str, broke: str) {
+    s.score.rounds += 1
+    s.score.ticks += b.tick
+    s.score.verbs += b.tried.to_u64()
+    s.score.well += b.well.to_u64()
+    s.score.falls += b.falls.to_u64()
+    if s.score.ends.len() < 100 { s.score.ends.push(if !broke.is_empty() { "broke" } else if b.over() { tidy(b.end(), 60) } else { "time" }) }
+    t.tracks.push(Track { who: s.who.clone(), round: s.round, line: line.clone(), log: b.log.clone() })
+    let saw = b.saw.clone()
+    if !broke.is_empty() && !saw.any({ q => q.fault == .Number }) { saw.push(Seen { fault: .Crash, what: crash_name(broke), at: b.state.player ?? record.Spot {}, tick: b.tick }) }
+    for q in saw {
+        t.finds.push(Finding { seen: q.clone(), who: s.who.clone(), round: s.round, line: line.clone(), log: [e for e in b.log if e.tick < q.tick] })
+        t.post(Post { who: s.who.clone(), kind: "found", what: q.fault.name(), why: q.what.clone(), round: s.round, tick: q.tick, pos: place(q.at) })
+    }
+    s.goals = 0
+    s.tries = 0
+    s.route.clear()
+    s.stuck = false
+}
+fn Team.vain(t: Team, goal: str) -> u64 { [i for i in 0..t.tries.len() if t.tries[i].goal == goal].len() }
+/// Goals nobody got to although it was tried again and again after everything else in reach was done. The nearest try stands for all.
+fn Team.unreached(t: Team) -> Vec<(Finding, u64)> {
+    let out: Vec<(Finding, u64)> = []
+    for g in t.goals {
+        if t.met.any({ m => m.goal == g }) { continue }
+        let l = [i for i in 0..t.tries.len() if t.tries[i].goal == g]
+        if l.len() < 4 { continue }
+        let best = l[0]
+        for i in l { if t.tries[i].near < t.tries[best].near { best = i } }
+        let q = t.tries[best].clone()
+        for k in t.tracks { if k.who == q.who && k.round == q.round {
+            out.push((Finding { seen: Seen { fault: .Goal, what: g.clone(), at: q.at, tick: q.tick }, who: q.who.clone(), round: q.round, line: k.line.clone(), log: [e for e in k.log if e.tick < q.tick] }, l.len()))
+            break
+        } }
+    }
+    out
+}
+
+/// What came of the findings.
+pub struct Verdict { finding: Finding, proven: bool, times: u64 }
+/// Proves findings, the earliest first. What is the same as something proven counts there and is not credited again; what cannot be shown again is not
+/// credited at all, but another of its kind may still be. `show` plays one again.
+pub fn judge(l: [Finding], show: |Finding| -> bool) -> Vec<Verdict> {
+    let order: Vec<u64> = [i for i in 0..l.len()]
+    order.sort_by { a, b => if l[a].seen.tick == l[b].seen.tick { a.cmp(b) } else { l[a].seen.tick.cmp(l[b].seen.tick) } }
+    let out: Vec<Verdict> = []
+    for i in order {
+        let f = l[i].clone()
+        let old = out.find_index({ v => v.finding.seen.same(f.seen) })
+        if old is .Some(k) {
+            out[k].times += 1
+            // Three tries for a thing that does not show itself again.
+            if !out[k].proven && out[k].times <= 3 { if show(f) {
+                out[k].proven = true
+                out[k].finding = f
+            } }
+            continue
+        }
+        let proven = show(f)
+        out.push(Verdict { finding: f, proven, times: 1 })
+    }
+    out
+}
+fn found(who: str, what: str, tick: u64) -> Finding { Finding { seen: Seen { fault: .Crash, what: what.clone(), tick }, who: who.clone(), round: 1, line: "1 0", log: [] } }
+test "only what shows itself again is credited, once, to whoever met it first" {
+    let shown = 0u32
+    let l = judge([found("b", "trap", 90), found("a", "trap", 50), found("c", "ghost", 10), found("c", "ghost", 20)], { f =>
+        shown += 1
+        f.seen.what == "trap"
+    })
+    assert l.len() == 2 && l[0].finding.seen.what == "ghost" && !l[0].proven && l[0].times == 2
+    assert l[1].proven && l[1].finding.who == "a" && l[1].times == 2
+    // The second trap was not played again: it is known.
+    assert shown == 3
+}
+test "a newer note replaces an older one, and old ones make room" {
+    let j = Journal { most: 3 }
+    for i in 0..5u64 { j.add(Note { about: "n${i % 4}", note: "$i", source: "own", round: 1, tick: i }) }
+    assert j.notes.len() == 3 && j.notes[2].about == "n0" && j.notes[2].note == "4" && !j.notes.any({ n => n.note == "0" })
+}
+test "a player's words are cut, and nobody is told its own" {
+    let t = Team {}
+    let s = Seat { who: "a", score: Score { who: "a" } }
+    let b = Body.new(record.Model { controls: [] }, "near", 1, 640.0, 360.0)
+    let long = ""
+    for _ in 0..900u64 { long.push("x") }
+    t.side(mut s, b, "{\"note\":\"$long\",\"about\":\"bridge\",\"tokens\":12}")
+    t.side(mut s, b, "{\"note\":\"up\",\"about\":\"bridge\",\"tokens\":-5,\"money\":0.5}")
+    t.side(mut s, b, "{\"claim\":\"../../etc\"}")
+    t.side(mut s, b, "{\"found\":\"the colours are ugly\"}")
+    t.side(mut s, b, "{broken")
+    assert s.journal.notes.len() == 1 && s.journal.notes[0].note == "up" && s.score.tokens == 12.0 && s.score.money == 0.5
+    assert t.board.len() == 1 && t.news("a", 0).is_empty() && !t.news("b", 0).is_empty() && t.opinions.len() == 1 && t.finds.is_empty()
+}

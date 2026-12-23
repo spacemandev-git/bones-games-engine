@@ -1,0 +1,135 @@
+/// What is wrong with a game, and the proof: the same inputs in a fresh game show it once more.
+namespace players
+
+@derive(Copy, Eq) pub enum Fault {
+    /// The game ended or hung.
+    Crash,
+    /// A number in the state is not one.
+    Number,
+    /// `Agent.promise` did not hold.
+    Promise,
+    /// The figure fell and fell.
+    Fell,
+    /// The figure moved before, and no key moves it any more.
+    Stuck,
+    /// A goal nobody got to, however often they tried.
+    Goal
+}
+const FAULTS: [(str, Fault); 6] = [("crash", Fault.Crash), ("number", Fault.Number), ("promise", Fault.Promise), ("fell", Fault.Fell), ("stuck", Fault.Stuck), ("goal", Fault.Goal)]
+pub fn Fault.name(f: Fault) -> str {
+    for q in FAULTS { if q.1 == f { return "${q.0}" } }
+    ""
+}
+/// Something seen during a round, from tick `from` to `tick`.
+pub struct Seen { fault: Fault, what: str, at: record.Spot = record.Spot {}, from: u64 = 0, tick: u64 = 0 }
+/// The same with all that is needed to see it again.
+pub struct Finding { seen: Seen, who: str, round: u64, line: str, log: Vec<record.Event> }
+
+/// Whether two are the same thing met twice.
+pub fn Seen.same(a: Seen, b: Seen) -> bool { a.fault == b.fault && match a.fault { .Fell | .Stuck => space(a.at, b.at) < 3.0, _ => a.what == b.what } }
+/// The last words of a game without what differs from run to run: numbers, folders.
+pub fn crash_name(why: str) -> str {
+    let o = std.bytes.Bytes.new()
+    let digit = false
+    let t = record.clean(why)
+    for i in 0..std.num.min(t.len(), 160) {
+        let c = t.byte(i)
+        let now = c >= '0' && c <= '9'
+        if !now { o.push_byte(c) } else if !digit { o.push_byte('#') }
+        digit = now
+    }
+    std.text.from_utf8_lossy(o)
+}
+fn bad_number(s: record.State) -> str {
+    for v in s.values { if !v.1.is_finite() { return v.0.clone() } }
+    "a place"
+}
+fn promises(v: std.json.Value) -> Vec<str> {
+    let o: Vec<str> = []
+    if v.get_view("broken") is .Some(l) { for i in 0..l.len() { o.push(record.text(l.at_view(i))) } }
+    o
+}
+/// Longer and deeper than any fall that ends on ground.
+const DEEP: f64 = 60.0
+const FALLING: u64 = 180
+
+/// Plays the inputs in a fresh game, and says whether they show it again.
+pub fn prove(l: record.Launch, f: Finding, name: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Poll, std.os.Libc } {
+    try { again(l, f, name)? } catch { record.Gone { why } => f.seen.fault == .Crash && crash_name(why) == f.seen.what }
+}
+fn again(l: record.Launch, f: Finding, name: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Poll, std.os.Libc } fails { record.Gone } {
+    let g = begin(l, f.line, name)?
+    defer record.Game.end(move g)
+    let q = f.seen
+    let (t, last) = (record.State.read(g.need("state")?).tick, record.State {})
+    let (moved, first, top, top_at) = (0.0f64, Option<record.Spot>.None, -1.0e30f64, t)
+    while t < q.tick {
+        // The ends of the time that counts are looked at exactly.
+        let to = std.num.min(t + 30, if t < q.from { q.from } else { q.tick })
+        let part = [e for e in f.log if e.tick >= t && e.tick < to]
+        let v = g.need("act ${to - t} ${record.wire(part, t)}")?
+        let s = record.State.read(v)
+        if s.broken { return q.fault == .Number && bad_number(s) == q.what }
+        if q.fault == .Promise && promises(v).contains(q.what) { return true }
+        if s.player is .Some(p) {
+            if s.tick >= q.from {
+                if first is .Some(a) { moved = std.num.max(moved, space(a, p)) } else { first = .Some(p) }
+            }
+            if last.player is .None || p.y > (last.player ?? p).y - 0.01 {
+                top = p.y
+                top_at = s.tick
+            }
+        }
+        if s.tick <= t { return false }
+        t = s.tick
+        last = s
+        if !last.done.is_empty() { break }
+    }
+    let .Some(p) = last.player else { return false }
+    match q.fault {
+        .Stuck => t >= q.tick && first.is_some() && moved < STILL && space(p, q.at) < STILL
+        .Fell => t >= q.tick && top - p.y >= DEEP * 0.9 && t - top_at + 30 >= FALLING
+        .Goal => last.goals.any({ x => x.0 == q.what && !x.1 }) && space(p, q.at) < STILL
+        _ => false
+    }
+}
+
+/// A finding as a file: `tools/bones players GAME --replay FILE` shows it again.
+pub fn Finding.write(f: Finding) -> str {
+    let q = f.seen
+    let o = "# episode ${f.line}\n# finding ${q.fault.name()} ${record.plain(q.at.x)} ${record.plain(q.at.y)} ${record.plain(q.at.z)} ${q.from} ${q.tick} ${q.what}\n# player ${f.who} ${f.round}\n"
+    for e in f.log { o.push("${e.tick} ${e.kind} ${e.code} ${record.plain(e.x)} ${record.plain(e.y)}\n") }
+    o
+}
+pub fn read_finding(t: str) -> Option<Finding> {
+    let f = Finding { seen: Seen { fault: .Goal, what: "" }, who: "", round: 0, line: "", log: record.read_script(t) }
+    let ok = false
+    for x in t.lines() {
+        let l = x.clone()
+        if l.starts_with("# episode ") { f.line = tidy(l[10..l.len()], 200) }
+        if l.starts_with("# finding ") {
+            let w = words(l[10..l.len()])
+            if w.len() < 7 { return .None }
+            let n: Vec<f64> = [std.num.parse_f64(w[i]) ?? 0.0 for i in 1..6]
+            let kind = FAULTS.find_index({ q => q.0 == w[0] })
+            let .Some(k) = kind else { return .None }
+            f.seen = Seen { fault: FAULTS[k].1, what: std.text.join([w[i].clone() for i in 6..w.len()], " "), at: record.Spot { x: n[0], y: n[1], z: n[2] }, from: n[3].to_u64(), tick: n[4].to_u64() }
+            ok = true
+        }
+    }
+    if ok && !f.line.is_empty() { .Some(f) } else { .None }
+}
+test "a finding survives its file, and two of a kind at one place are one" {
+    let a = Finding { seen: Seen { fault: .Stuck, what: "no key moves it", at: record.Spot { x: 1.5, y: 0.0, z: -2.0 }, from: 10, tick: 200 }, who: "newcomer", round: 2, line: "3 0 senses=1", log: [record.Event { tick: 12, kind: 1, code: 26 }] }
+    let .Some(b) = read_finding(a.write()) else {
+        assert false
+        return
+    }
+    assert b.seen.same(a.seen) && b.seen.at.x == 1.5 && b.seen.from == 10 && b.seen.tick == 200 && b.line == a.line && b.log.len() == 1 && b.log[0].code == 26 && b.seen.what == a.seen.what
+    b.seen.at.x += 2.0
+    assert b.seen.same(a.seen)
+    b.seen.at.x += 2.0
+    assert !b.seen.same(a.seen)
+    assert crash_name("index 7 of 3 in /home/x/a.blood") == crash_name("index 12 of 3 in /home/y/a.blood")
+    assert read_finding("1 1 26 0 0").is_none()
+}
