@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url'
 import { loadavg, availableParallelism } from 'node:os'
 
 export const ROOT = realpathSync(join(dirname(fileURLToPath(import.meta.url)), '../..'))
+/** The version of the engine this copy holds. */
+export const VERSION = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).version
 export const sleep = ms => new Promise(r => setTimeout(r, ms))
 
 /// An answer that is "no": what is wrong and what to do about it. Never a stack trace.
