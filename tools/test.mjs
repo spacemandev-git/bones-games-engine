@@ -23,7 +23,7 @@ for (const f of Object.keys(flags)) if (!['changed', 'no-gpu', 'jobs', 'list', '
 // The packages: their tests, what they need, and which of those open a GPU.
 // A test inside a text, as in the template of a new organ, is none: long strings are left out.
 const pkgs = new Map(), drawing = new Set(), files = (d, out = []) => { for (const e of readdirSync(d, { withFileTypes: true })) if (e.isDirectory()) { if (!/^(third_party|assets|node_modules)$/.test(e.name)) files(join(d, e.name), out) } else if (e.name.endsWith('.blood')) out.push(join(d, e.name)); return out }
-for (const top of ['engine', 'organs', 'games', 'tools']) for (const d of existsSync(top) ? readdirSync(top) : []) {
+for (const top of ['engine', 'organs', 'games', 'grafts', 'tools']) for (const d of existsSync(top) ? readdirSync(top) : []) {
   const dir = `${top}/${d}`; if (!existsSync(`${dir}/package.blood`)) continue
   const text = readFileSync(`${dir}/package.blood`, 'utf8'), name = /name:\s*"([^"]+)"/.exec(text)[1], tests = []
   for (const f of files(dir)) { const s = readFileSync(f, 'utf8').replace(/"""[^]*?"""/g, '""'), ns = /^namespace\s+([\w.]+)/m.exec(s)?.[1] ?? name; for (const m of s.matchAll(/^\s*test\s+"((?:[^"\\]|\\.)*)"/gm)) { const t = `${ns}.${m[1]}`; tests.push(t); if (/provide \{[^}]*rhi\.Host/.test(s.slice(m.index, s.indexOf('\n}', m.index)))) drawing.add(t) } }
@@ -91,13 +91,14 @@ if (names.length && !names.includes('all')) {
   others = names.filter(n => suites[n]); some = names.filter(n => pkgs.get(n.split('/').pop())?.tests.length || !suites[n]).map(n => pkgs.get(n.split('/').pop())); some = [...new Set(some)]   // a package and a suite may share a name
   const empty = some.filter(p => !p.tests.length); if (empty.length && !flags['no-gpu']) stop(`no tests in ${empty.map(p => p.dir).join(', ')}`); some = some.filter(p => p.tests.length)
 } else if (names.includes('all')) others = Object.keys(suites)
+let whole = !names.length || names.includes('all')
 if (flags.changed) {
   const git = (...a) => execFileSync('git', a, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).split('\n').filter(Boolean)
   let base; for (const r of flags.changed === true ? ['origin/main', 'main'] : [flags.changed]) try { base ??= git('merge-base', 'HEAD', r)[0] } catch { }
   if (!base) stop(`cannot compare with ${flags.changed === true ? 'main' : flags.changed}`)
   const moved = [...git('diff', '--name-only', base), ...git('ls-files', '-o', '--exclude-standard')], all = moved.some(f => /^(package\.lock|workspace\.blood|tools\/(blood|test\.(sh|mjs)))$/.test(f))
   const near = closure([...pkgs.values()].filter(p => moved.some(f => f.startsWith(p.dir + '/') && !f.endsWith('.md'))).map(p => p.name), users)
-  if (!all) { some = some.filter(p => near.has(p.name)); others = others.filter(s => suites[s].of.some(o => o === '*' ? near.size || moved.some(f => f.startsWith('tools/')) : near.has(o) || moved.some(f => f.startsWith(o)))) }
+  if (!all) { whole = false; some = some.filter(p => near.has(p.name)); others = others.filter(s => suites[s].of.some(o => o === '*' ? near.size || moved.some(f => f.startsWith('tools/')) : near.has(o) || moved.some(f => f.startsWith(o)))) }
 }
 if (flags['no-gpu']) { others = others.filter(s => !suites[s].card || suites[s].bare); for (const s of others) if (suites[s].bare) Object.assign(suites[s], { run: suites[s].bare, card: false }) }
 if (!some.length && !others.length) { console.log('nothing to test'); process.exit(0) }
@@ -111,7 +112,10 @@ const width = flags.jobs ? +flags.jobs : room; if (!(width >= 1)) stop('--jobs n
 const timesFile = join(OUT, 'times.json'); let times = {}; try { times = JSON.parse(readFileSync(timesFile, 'utf8')) } catch { }
 const cost = p => { const t = p.tests.map(n => times[n] ?? (drawing.has(n) ? 2000 : 300)); return 500 + Math.max(...t, t.reduce((a, b) => a + b, 0) / 6) }
 function deal(list, n, label) {
-  const lanes = Array.from({ length: Math.min(n, list.length) }, () => ({ ms: 0, list: [] }))
+  // Blood reports results at the end of the invocation. Give large suites separate logs and deadlines
+  // even on a machine with room for only one compiler. Keep each package together.
+  const groups = Math.max(n, Math.ceil(list.reduce((sum, p) => sum + p.tests.length, 0) / 550))
+  const lanes = Array.from({ length: Math.min(groups, list.length) }, () => ({ ms: 0, list: [] }))
   for (const p of list.toSorted((a, b) => cost(b) - cost(a) || (a.name < b.name ? -1 : 1))) { const l = lanes.reduce((a, b) => b.ms < a.ms ? b : a); l.ms += cost(p); l.list.push(p) }
   return lanes.map((l, i) => { const tests = l.list.flatMap(p => p.tests); return { name: `${label}${i + 1}`, tests, guess: 6 + l.ms / 1000, says: l.list.map(p => p.name).join(' '),
     run: ['tools/blood', 'test', '--release', '--exact', '--timeout', '120', '--slowest', '9999', ...tests.flatMap(t => ['-k', t])], card: l.list.some(p => p.gpu), judge: judged } })
@@ -167,10 +171,15 @@ const run = j => new Promise(done => {
 })
 // Longest first, and never more than two that open a GPU: opening one takes the driver a third of a second, one program after the other,
 // and dozens at once make browsers and games miss their time. The pictures of all demos wait until nothing else runs.
-const queue = jobs.filter(j => !j.alone); let cards = 2
+const queue = jobs.filter(j => !j.alone); let cards = 2, testing = width
 await new Promise(done => {
   const next = () => {
-    for (let k = 0; k < queue.length && slots;) { const j = queue[k]; if (j.card && !cards) { k++; continue } queue.splice(k, 1); slots--; if (j.card) cards--; run(j).then(() => { slots++; if (j.card) cards++; next() }) }
+    for (let k = 0; k < queue.length && slots;) {
+      const j = queue[k]
+      if (j.card && !cards || j.tests && !testing) { k++; continue }
+      queue.splice(k, 1); slots--; if (j.card) cards--; if (j.tests) testing--
+      run(j).then(() => { slots++; if (j.card) cards++; if (j.tests) testing++; next() })
+    }
     if (!queue.length && !running.size) done()
   }; next()
 })
@@ -178,7 +187,7 @@ for (const j of jobs.filter(j => j.alone)) await run(j)
 
 if (some.length) {
   const list = jobs.find(j => j.name === 'list'), want = [...read(list).matchAll(/^(.+) \(depth \d+, \w+\) \w+$/gm)].map(m => m[1]), mine = new Set(some.map(p => p.name)), asked = new Set(jobs.flatMap(j => j.tests ?? []))
-  const lost = want.filter(n => mine.has(n.split('.')[0]) && !asked.has(n) && !(flags['no-gpu'] && drawing.has(n))); if (lost.length || !want.length) { failed++; console.log(want.length ? `FAIL these tests did not run: ${lost.join('; ')}` : `FAIL list\n${tail(read(list), 12)}`) }
+  const lost = want.filter(n => (whole || mine.has(n.split('.')[0])) && !asked.has(n) && !(flags['no-gpu'] && drawing.has(n))); if (lost.length || !want.length) { failed++; console.log(want.length ? `FAIL these tests did not run: ${lost.join('; ')}` : `FAIL list\n${tail(read(list), 12)}`) }
   writeFileSync(timesFile, JSON.stringify(times))
   if (flags.v) console.log(`slowest: ${[...asked].filter(n => times[n]).sort((a, b) => times[b] - times[a]).slice(0, 10).map(n => `${n} ${(times[n] / 1000).toFixed(1)} s`).join('; ')}`)
 }

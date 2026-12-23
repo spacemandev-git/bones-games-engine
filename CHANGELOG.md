@@ -33,6 +33,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Cancelling a scheduled stream frees its decoder. Ties at the voice limit no longer silence a higher-priority sound.
 - Agents stop when they are already at the destination and choose the nearest goal when several share a polygon.
 - Resident requests wait until their cost is saved. Voyage preserves the active game when a save or checkpoint fails to load and reuses cloth resources on reload.
+- `tools/test.sh` includes tests under `grafts/` and checks full runs against the compiler’s list. Large test groups get separate logs and deadlines even with one worker.
 
 ### Faster
 - Realm handles a batch of WebSocket closures in one pass over connected players.
