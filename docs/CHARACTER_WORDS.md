@@ -75,6 +75,7 @@ Lengths are metres on a person of 1.86.
 | `shrug` | -10 to 15 | shoulders raised, degrees |
 | `toes` | -8 to 20 | toes turned out, degrees |
 | `crouch` | 0 to 1 | knees kept bent |
+| `limp` | -1 to 1 | a leg that hurts, 1 the right, -1 the left |
 | `grip` | 0 to 1 | 0 open hands, 1 fists |
 
 **`mood NAME`** How it carries itself, walks and looks.
@@ -84,6 +85,19 @@ Lengths are metres on a person of 1.86.
 | `name` | neutral, happy, sad, angry, proud, tired, scared, sneaky |  |
 | `weight` | 0.5 to 2.5 | mass of the body for its steps, 1 average |
 | `amount` | 0 to 1 | 0 nothing to 1 all of the mood |
+
+**`hold`** How an arm without a tool is held.
+
+| | | |
+| --- | --- | --- |
+| `hand` | l, r |  |
+| `way` | staff, basket, shoulder, front, hip, hang, cane, read |  |
+
+**`stoop`** A back bent by age.
+
+| | | |
+| --- | --- | --- |
+| `by` | 0 to 45 | degrees |
 
 ## Bare body
 
@@ -674,6 +688,16 @@ Lengths are metres on a person of 1.86.
 | `glow` | colour |  |
 | `size` | 0.2 to 4 |  |
 
+**`tool`** Something in one hand or both; the arms hold it.
+
+| | | |
+| --- | --- | --- |
+| `kind` | spear, crook, fork, broom, rod, pinwheel, horse, cane, hammer, axe, hoe, plank, basket, bucket, fish, tray, crate, ball, book, mug, none |  |
+| `hand` | l, r |  |
+| `color` | colour |  |
+| `metal` | colour |  |
+| `fill` | colour |  |
+
 **`glasses`** Glasses on the nose.
 
 | | | |
@@ -990,29 +1014,6 @@ Lengths are metres on a person of 1.86.
 | `strap` | colour |  |
 | `fill` | colour |  |
 
-**`tool`** Something in one hand or both; the arms hold it.
-
-| | | |
-| --- | --- | --- |
-| `kind` | spear, crook, fork, broom, rod, pinwheel, horse, cane, hammer, axe, hoe, plank, basket, bucket, fish, tray, crate, ball, book, mug, none |  |
-| `hand` | l, r |  |
-| `color` | colour |  |
-| `metal` | colour |  |
-| `fill` | colour |  |
-
-**`hold`** How an arm without a tool is held.
-
-| | | |
-| --- | --- | --- |
-| `hand` | l, r |  |
-| `way` | staff, basket, shoulder, front, hip, hang, cane, read |  |
-
-**`stoop`** A back bent by age.
-
-| | | |
-| --- | --- | --- |
-| `by` | 0 to 45 | degrees |
-
 ## Made for painted people
 
 **`bodice`** A close top without sleeves.
@@ -1107,7 +1108,7 @@ Lengths are metres on a person of 1.86.
 
 | | | |
 | --- | --- | --- |
-| `on` | trunk, arms, legs, cheeks, brow, mane, beard |  |
+| `on` | trunk, arms, legs, cheeks, brow, mane, beard, goatee, moustache |  |
 | `from` | -0.2 to 2 |  |
 | `to` | 0 to 2 |  |
 | `n` | 0 to 4000 | how many tufts |
@@ -1221,6 +1222,8 @@ A name marked with a look is built only in that look, or differs there.
 | `short` | any | Trimmed close |
 | `full` | any | Broad, down to the collar |
 | `long` | any | To the chest |
+| `goatee` | any | Chin and lip only |
+| `moustache` | any | Lip only |
 | `none` | any | No beard |
 | `stubble` | facet | Three days old |
 | `short` | facet | Trimmed close |
@@ -1229,6 +1232,8 @@ A name marked with a look is built only in that look, or differs there.
 | `goatee` | facet | Chin and lip only |
 | `moustache` | facet | Lip only |
 | `short` | painted | Trimmed close |
+| `goatee` | painted | Chin and lip only |
+| `moustache` | painted | Lip only |
 | `full` | painted | Broad, down to the collar |
 | `long` | painted | To the chest |
 
@@ -1375,4 +1380,4 @@ skin `#d49a78`, eyes `#5a4630`, hair `#4a3020`, lips `#b0685a`, main `#4a6078`, 
 
 Moves: `jump`, `fall`, `land`, `crouch`, `turn_l`, `climb`, `swim`, `sit_down`, `sit`, `stand_up`, `wave`, `punch`, `jab`, `kick`, `throw`, `hit`, `death`, `death_front`, `get_up_back`, `get_up_front`, `cheer`, `dance_step`, `dance_disco`, `dance_bounce`, `dance_twist`, `bow`, `pick_up`, `talk`, `salute`, `block`, `guard`, `shiver`.
 
-Ready characters: `ranger`, `explorer`, `knight`, `witch`, `robot`, `fox`, `giant`, `keeper`, `nora`, `tomas`, `wayfarer`, `wanderer`, `rambler`, `fighter`, `archer`, `mender`, `veteran`, `smith`, `courier`, `falconer`, `ferryman`. Creatures: `thornback`, `gustling`, `ashwarden`, `grumm`, `palemaw`.
+Ready characters: `ranger`, `explorer`, `knight`, `witch`, `robot`, `fox`, `giant`, `keeper`, `nora`, `tomas`, `wayfarer`, `wanderer`, `rambler`, `fighter`, `archer`, `mender`, `veteran`, `smith`, `courier`, `falconer`, `ferryman`. Creatures: `thornback`, `gustling`, `ashwarden`, `grumm`, `palemaw`, `wolf`, `fox`, `hound`, `cat`, `tiger`, `lion`, `bear`, `horse`, `stag`, `bull`, `boar`, `hare`, `elephant`, `caiman`, `dragon`, `songbird`, `heron`, `raptor`.

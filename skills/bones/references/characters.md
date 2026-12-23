@@ -21,6 +21,7 @@ let hero = kit.Hero.cast(mut k, mut level.world, "knight", cast.Options { height
 **Your own figure.** A picture takes seconds, and nothing is built after an edit:
 ```sh
 tools/bones character new hero --look facet     # games/hero: a figure to walk and turn; its recipe is the text in hero.blood
+tools/bones character describe "old smith with a grey beard and a limp|fat ginger cat" --look facet   # recipes from sentences, with a picture
 tools/bones character sheet hero                # all sides in one picture
 tools/bones character sheet hero --view portrait,nape,hands
 tools/bones character check hero                # what comes through clothes, budgets, flicker, weights

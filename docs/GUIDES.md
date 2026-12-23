@@ -125,6 +125,7 @@ In a scene file one line makes a person: `npc who=ranger color=#6a2f4a seed=5 do
 bones scene blocks                                    every field of npc
 bones character new hero --look facet                 a game with one figure to change: games/hero/hero.blood; looks: facet, painted, real
 bones character sheet hero                            the figure from all sides; --view portrait,nape,hands for parts, larger
+bones character describe "tired old wizard, blue robe"   somebody from a sentence: picture and recipe
 bones character check hero                            faults: what comes through clothes, budgets, flicker
 bones character film hero --move wave                 a move from start to end
 bones character list haircuts --look facet            what there is, with pictures: wardrobe, gear, poses, moods, moves

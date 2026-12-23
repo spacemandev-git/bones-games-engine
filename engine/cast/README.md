@@ -150,6 +150,17 @@ gives its text. With `look real` lips take their colour from the skin unless `co
 `cast.words()` is the whole language as a table, `cast.ready("cut" | "beard" | "garment" | "gear" | "pose")` the ready things, `cast.sockets()` the
 places for gear. A slip is answered with its line, what is allowed and the nearest word: `line 3, "hair bobb": no cut called "bobb"; did you mean "bob"?`
 
+**From a sentence.** `cast.described(text, look, seed)` writes the recipe for you, of a person or of an animal:
+
+```blood
+let t = cast.described("old blacksmith with a grey beard and a limp", "facet", 7)
+let him = cast.build("smith", t.recipe, cast.Options {})?        // t.animal: then cast.creature_from
+```
+
+It knows some 1,500 words: 34 trades, eight peoples (elf, dwarf, orc, goblin, giant …), 50 animals, ages, builds, moods, clothes, colours, hair, scars, things to hold.
+Colours belong to the noun beside them ("a red hat and blue boots"), `no`, `without` and `very` count, mistyped words are guessed.
+It never fails: what the words leave open is dealt by the seed, and what it could not use stands in `t.missed`. The recipe is text like any other: keep it, change its lines.
+
 **Of your own.** Three ways, all without a change in the engine:
 
 | what | how |
@@ -262,6 +273,31 @@ To make gear or a haircut in this look, write a function on `Sculpt` with these 
 | `s.hair_cap`, `s.hair_comb`, `s.lock` | the ground of a haircut, hair combed to one place, a broad lock through (degrees, height 0..1, lift) |
 
 `ease` is the distance from the skin in metres: shirt 0.010, belt 0.022, armour 0.030 and more. All surfaces are shaded flat at the end.
+
+**Animals.** One generator for beasts, birds and dragons, in the three looks. The form gives a whole animal, every further line changes it:
+
+```blood
+let recipe = """
+look name=real
+beast form=canine height=0.8
+colours coat=#6b6358 under=#cfc6b4 mark=#2b2723
+coat kind=fur pattern=saddle
+tail kind=brush
+"""
+let wolf = cast.creature_from("greyback", recipe, cast.Options {})?     // then a `Being`, as below
+```
+
+Forms: canine feline bear horse deer cattle boar hare lizard dragon bird wader raptor elephant. Lines: `beast body neck head ears horns legs tail wings spikes coat mane colours`;
+the choices of each stand at the top of `wild.blood`, and a slip names them. Ready ones: wolf fox hound cat tiger lion bear horse stag bull boar hare elephant caiman dragon songbird heron raptor.
+They walk, trot and gallop by their speed. All know notice, hit, die, eat, rest, shake and attack; by their build also roar, sit, rear, pounce, fly and more (`creature.moves`).
+
+| look | triangles near / middle / far | build | one tick |
+| --- | --- | --- | --- |
+| facet | 2,600–5,000 / 1,200–3,100 / 650–1,200 | 9–21 ms | 4–6 µs |
+| painted | 24,000–41,000 / 7,900–12,800 / 3,300–5,600 | 30–80 ms | the same |
+| real | 25,000–88,000 / 8,000–22,000 / 2,700–9,800 | 40–140 ms | the same |
+
+Measured on an M4 with other work running. No insects, fish or snakes yet; fur is strands of geometry, so a real bear is dear up close.
 
 **Creatures.** Bodies that are not human have recipes too. The first line names the kind of body; every part takes its colours and measures.
 
