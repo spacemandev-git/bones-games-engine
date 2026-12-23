@@ -2,6 +2,7 @@ namespace water
 
 /// Bindings of every water draw, and how water looks: shared by sea, rivers, lakes and the view from below.
 const LOOK: str = """
+${SKY_SEEN}
 @group(1) @binding(1) var moves: texture_2d_array<f32>;
 @group(1) @binding(2) var slopes: texture_2d_array<f32>;
 @group(1) @binding(3) var rings_at: texture_2d_array<f32>;  // a layer per ring: three of shape, then three of foam
@@ -68,10 +69,27 @@ fn sunlit(q: vec3f) -> f32 {
   let depth = dot(bones.eye.xyz - q, vec3f(bones.view[0][2], bones.view[1][2], bones.view[2][2])); var c = 0u; while (c < 4u && depth >= bones.cascade_far[c]) { c++; } if (c == 4u) { return 1.0; }
   let p = bones.cascade_vp[c] * vec4f(q + vec3f(0, 0.2 + 0.0015 * bones.cascade_far[c], 0), 1); return textureSampleCompareLevel(bones_shadow_map, bones_shadow_cmp, p.xy * vec2f(0.5, -0.5) + 0.5, c, p.z);
 }
+// Distance to the middle of the nearest bubble and to its wall, in cells; and a number for the bubble.
+fn bubble(p: vec2f, s: u32) -> vec3f {
+  let b = vec2i(floor(p)); var d = vec2f(9); var id = 0u;
+  for (var y = -1; y <= 1; y++) { for (var x = -1; x <= 1; x++) { let i = b + vec2i(x, y); let r = w_hash(i.x, i.y, s); let o = vec2f(i) + vec2f(w_unit(r), w_unit(r * 3u + 11u)) - p; let e = dot(o, o); if (e < d.x) { d = vec2f(e, d.x); id = r; } else if (e < d.y) { d.y = e; } } }
+  return vec3f(sqrt(d.x), sqrt(d.y) - sqrt(d.x), w_unit(id * 7u + 5u));
+}
+// Foam made of bubbles of two sizes, thinning to lace: cover and brightness. `foot` is what a pixel covers.
+fn foam_fine(at: vec2f, c: f32, h: f32, grain: f32, w: f32, foot: f32) -> vec2f {
+  let near = smoothstep(0.03, 0.006, foot); let a = bubble(at * 42.0, 61u); let b = bubble(at * 130.0, 62u); let big = smoothstep(0.30, 0.02, a.y); let small = smoothstep(0.35, 0.03, b.y); let fine = near * smoothstep(0.009, 0.002, foot);
+  let k = h + near * (0.16 * (big - 0.45) + 0.12 * (w_noise(at * 19.0, 63u) - 0.5)) + fine * 0.10 * (small - 0.45);
+  let thick = smoothstep(1.0 - c, 1.0 - c + w * 0.6 + 0.3 * c, k) * smoothstep(0.0, 0.08, c);
+  let shell = mix(0.62, 1.0, big) * mix(1.0, mix(0.78, 1.05, small), fine) + 0.35 * near * smoothstep(0.20, 0.05, length(vec2f(a.x - 0.22, a.y - 0.5))); let g = mix(grain, 0.5 + 0.5 * (shell - 0.75), near);
+  // Heaps and hollows of thick foam, down to a hand.
+  let heap = 0.5 * w_noise(at * vec2f(1.3, 2.1), 64u) + 0.3 * w_noise(at * vec2f(4.1, 6.3), 65u) + 0.2 * w_noise(at * 15.0, 66u);
+  return vec2f(thick * mix(0.70 + 0.5 * g, 1.0, thick * thick), (0.55 + 0.35 * thick + 0.7 * (g - 0.5)) * mix(0.62, 1.38, smoothstep(0.25, 0.75, heap)) * mix(1.0, mix(0.70, 1.12, big) * mix(1.0, mix(0.80, 1.08, small), fine), near));
+}
 fn foam_cover(f: vec2f, at: vec2f, flat: f32, x: vec2f, y: vec2f) -> vec2f {
   if (f.x + f.y < 0.1) { return vec2f(0); }
   let a = textureSampleGrad(pattern, wrap, at / 5.3, x / 5.3, y / 5.3); let b = textureSampleGrad(pattern, wrap, vec2f(at.y, -at.x) / 1.37, vec2f(x.y, -x.x) / 1.37, vec2f(y.y, -y.x) / 1.37); let big = textureSampleGrad(pattern, wrap, at / 41.0, x / 41.0, y / 41.0).b;
   let h = mix(a.r * 0.72 + b.r * 0.28, 0.5, flat); let c = clamp(f.x * 0.8 + f.y * 0.5 * (0.45 + big), 0.0, 1.0); let w = mix(0.14, 0.5, flat);
+  if (water.surf.y > 0.0) { return foam_fine(at, c * mix(0.80, 1.0, smoothstep(0.75, 1.0, c)), h, mix(b.g * 0.6 + a.g * 0.4, 0.5, flat), w, max(length(x), length(y))); }
   let thick = smoothstep(1.0 - c, 1.0 - c + w + 0.3 * c, h) * smoothstep(0.0, 0.08, c); let grain = mix(b.g * 0.6 + a.g * 0.4, 0.5, flat); return vec2f(thick * mix(0.75 + 0.5 * grain, 1.0, thick * thick), 0.55 + 0.35 * thick + 0.7 * (grain - 0.5));
 }
 fn shade(b: Body, px: vec2f, under: bool) -> vec3f {
@@ -102,20 +120,25 @@ fn shade(b: Body, px: vec2f, under: bool) -> vec3f {
   // Light through thin crests, seen towards the sun.
   let facing = pow(saturate(dot(-v, normalize(vec3f(sun.x, sun.y * 0.3, sun.z))) * 0.5 + 0.5), 4.0); let thin = b.crest * b.crest / (0.3 + b.crest); c += bones.sun_color.rgb * bones.sun_dir.w * shadow * exp(-b.absorb * 3.0) * b.scatter * thin * facing * (0.35 + 0.65 * saturate(1.0 - b.n.y) * 2.5) * 0.9;
   // Above it: sky, mirrored scene, sun.
-  let lift = normalize(b.n + v * max(0.0, sigma - nv) * 0.8); var m = reflect(-v, lift); let blur = saturate(sigma * 1.6); m.y = max(abs(m.y) + sigma * 0.12, 0.025 + 0.58 * blur); m = normalize(m); var sky = bones_reflection(m, blur, b.world);
+  let lift = normalize(b.n + v * max(0.0, sigma - nv) * 0.8); var m = reflect(-v, lift); let blur = saturate(sigma * 1.6); m.y = max(abs(m.y) + sigma * 0.12, mix(0.025 + 0.58 * blur, 0.012 + 0.35 * blur, water.surf.y)); m = normalize(m); var sky = bones_reflection(m, blur, b.world); if (water.surf.y > 0.0) { let s = sky_seen(m, blur * 0.5); sky = mix(sky, s.rgb, s.a * smoothstep(0.35, 0.15, blur)); }
   let see = smoothstep(0.04, 0.12, F) * smoothstep(0.05, 0.03, spread) * smoothstep(400.0, 300.0, dist); if (water.lens.y > 0.5 && see > 0.0) { let s = mirror(b.world, reflect(-v, normalize(b.n + vec3f(0, 0.8, 0)))); sky = mix(sky, s.rgb, s.a * see); }
   c = mix(c, sky, F);
   let h = normalize(v + sun); let nh = max(dot(b.n, h), 0.0); let nl = max(dot(b.n, sun), 0.0); let a2 = clamp(spread * 1.1, 0.0006, 0.3); let g = nh * nh * (a2 - 1.0) + 1.0; let D = a2 / (3.14159265 * g * g); let k = sqrt(a2) * 0.5; let G = 0.25 / ((nl * (1.0 - k) + k) * (nv * (1.0 - k) + k)); let fh = 0.02 + 0.98 * pow(1.0 - max(dot(v, h), 0.0), 5.0);
   c += bones.sun_color.rgb * bones.sun_dir.w * shadow * min(D * G * fh * nl, 60.0);
   for (var i = 0u; i < bones.counts.x; i++) { let L = bones_lights[i]; let d = L.pos - b.world; let r2 = dot(d, d); if (r2 > L.range * L.range) { continue; } var s = bones_surface(vec3f(0), b.n, pow(a2, 0.25), 0.0); s.ior = 1.333; let l = d / sqrt(r2); let w = saturate(1.0 - pow(r2 / (L.range * L.range), 2.0)); c += bones_brdf(s, v, l) * L.color * w * w / max(r2, 0.05) * select(1.0, smoothstep(L.cone, mix(L.cone, 1.0, 0.3), dot(-l, L.dir)), L.kind > 0.5); }
-  let plain = smoothstep(60.0, 400.0, dist); var f = foam_cover(b.foam, b.at, plain, b.dx, b.dy); if (b.turn > 0.0) { f = mix(f, foam_cover(b.foam, b.at2, plain, b.dx, b.dy), b.turn); } if (f.x > 0.002) { let wrapn = saturate(dot(b.n, sun) * 0.6 + 0.4); let white = 0.78 * f.y * (bones.sun_color.rgb * bones.sun_dir.w * shadow * (wrapn * 0.31831 + 0.10 * saturate(dot(-v, sun))) + bones_irradiance(b.n, b.world)); c = mix(c, white, f.x * mix(0.62, 0.96, smoothstep(0.05, 0.5, b.foam.x))); }
+  let plain = smoothstep(60.0, 400.0, dist); var f = foam_cover(b.foam, b.at, plain, b.dx, b.dy); if (b.turn > 0.0) { f = mix(f, foam_cover(b.foam, b.at2, plain, b.dx, b.dy), b.turn); } if (f.x > 0.002) { let wrapn = saturate(dot(b.n, sun) * 0.6 + 0.4); let white = mix(0.78, 0.95, water.surf.y) * f.y * (bones.sun_color.rgb * mix(vec3f(1), vec3f(0.86, 0.98, 1.22), water.surf.y) * bones.sun_dir.w * shadow * (wrapn * 0.31831 + mix(0.10, 0.24, water.surf.y) * saturate(dot(-v, sun))) + bones_irradiance(b.n, b.world)); let grey = vec3f(dot(white, vec3f(0.2126, 0.7152, 0.0722))); c = mix(c, mix(white, grey, 0.5 * water.surf.y), f.x * mix(0.62, 0.96, smoothstep(0.05, 0.5, b.foam.x))); }
   // The last centimetres fade out, so the edge is soft.
-  if (z > 0.0) { let raw = distance(bones_world_from_depth(uv, z), b.world); c = mix(textureLoad(bones_scene_color, vec2i(px), 0).rgb, c, smoothstep(0.0, 0.05, raw * max(v.y, 0.1))); }
+  if (z > 0.0) { let raw = distance(bones_world_from_depth(uv, z), b.world); c = mix(textureLoad(bones_scene_color, vec2i(px), 0).rgb, c, smoothstep(0.0, mix(0.05, 0.0009, water.surf.y), raw * max(v.y, 0.1))); }
   return bones_fog(c, b.world);
 }
 """
 
+const SHORE_BOUND: str = """
+@group(1) @binding(9) var<storage, read> shore_map: array<vec4f>;
+"""
 const SEA: str = """
+// Height of the small ripples that run over a thin sheet, metres.
+fn w_ripple(p: vec2f, t: f32) -> f32 { return 0.0011 * sand_noise(p * vec2f(11.0, 14.0) + vec2f(0.0, t * 0.7), 81u) + 0.00045 * sand_noise(p * 34.0 - vec2f(t * 0.9, 0.0), 82u) + 0.00016 * sand_noise(p * 95.0 + vec2f(t, t), 83u); }
 @group(1) @binding(8) var<storage, read> nodes: array<vec4f>;  // corner, cell, range
 struct O { @builtin(position) pos: vec4f, @location(0) world: vec3f, @location(1) rest: vec2f, @location(2) crest: f32 };
 @vertex fn vs(@builtin(vertex_index) i: u32, @builtin(instance_index) n: u32) -> O {
@@ -124,6 +147,8 @@ struct O { @builtin(position) pos: vec4f, @location(0) world: vec3f, @location(1
   for (var c = 0u; c < 4u; c++) { let l = log2(max(cell * 256.0 / water.side[c], 1.0)); if (k[c] <= 0.0 || l > 6.0) { continue; } m += textureSampleLevel(moves, wrap, w_patch(c, p), c, l).xyz * k[c]; }
   let w = (p - water.wake.xy) / WAKE_SIZE; let edge = max(abs(w.x), abs(w.y)); if (edge < 0.5) { m.y += textureSampleLevel(wakes, wrap, p / WAKE_SIZE, 0).x * smoothstep(0.5, 0.42, edge); }
   let crest = m.y; if (ground > -3.0) { m.y = max(m.y, w_sheet(ground, s.w)); if (ground > m.y) { m.y = ground - clamp((ground - s.w) * 0.5, 0.02, 4.0); } }
+  // Where the edge is found per pixel, the sheet goes on along the ground beyond it.
+  if (water.surf.y > 0.0 && ground > -0.6 && ground - s.w < 0.35) { m.y = max(m.y, ground + 0.007); }
   // Thin sheets lie a hair above ground that is drawn with other triangles, more so far away.
   if (ground > -1.5) { m.y += min(d * 0.0007, 0.4); }
   let world = vec3f(p.x + m.x, water.now.x + m.y, p.y + m.z); var o = O(bones.vp * vec4f(world, 1), world, p, crest);
@@ -141,12 +166,17 @@ fn level_at(p: vec2f, l: u32) -> vec3f { let s = textureSampleLevel(rings_at, wr
   let w = (p - water.wake.xy) / WAKE_SIZE; let edge = max(abs(w.x), abs(w.y)); if (edge < 0.5) { let g = textureSampleLevel(wakes, wrap, p / WAKE_SIZE, 0).yz * smoothstep(0.5, 0.42, edge); tx.y += g.x; tz.y += g.y; }
   if (water.state.z > 0.0) { let g = rings(p, max(length(dx), length(dy))); tx.y += g.x; tz.y += g.y; }
   for (var h = 0u; h < 8u; h++) { let H = water.hulls[h]; if (H.size.w > 0.5) { let d = i.world.xz - H.at.xy; let a = dot(d, H.at.zw) / H.size.x; let e = abs(dot(d, vec2f(-H.at.w, H.at.z))) / H.size.y; if (abs(a) < 0.985 && e < 0.97 * (1.0 - pow(max(a, 0.0), 3.0))) { discard; } } }
-  if (f.w > -3.0) { let y = max(i.crest, w_sheet(f.w, s.w)); if (y < f.w) { discard; } }
+  var rim = 0.0; if (f.w > -3.0) { let y = max(i.crest, w_sheet(f.w, s.w)); if (water.surf.y > 0.0) {
+      // The true edge: lobed, and around whatever stands up from the sand.
+      let foot = max(length(dx), length(dy)); let g = place(p); let line = sand_line(g, p); let dry = sand_dry(line, g.ground); var stand = s.w; if (g.ground > -0.4 && foot < 0.08) { stand = swash(g, p).x; } let e = stand + sand_lobes(p) - sand_relief(p, dry, foot) * 1.4; let deep = max(select(i.crest - g.ground, -1.0, g.ground > 0.05 && foot < 0.08), e - g.ground); if (deep < 0.0) { discard; }
+      if (g.ground > -0.6) { let lace = sand_noise(p * vec2f(2.2, 1.6) + g.dir * 0.4 * water.now.z, 73u) + 0.6 * sand_noise(p * 6.5, 74u); rim = max(smoothstep(0.011, 0.001, deep), 0.80 * smoothstep(0.055, 0.012, deep) * smoothstep(-0.35, 0.55, lace)) * smoothstep(-0.02, 0.03, g.ground); let t = water.now.z; let q = p + 0.03 * vec2f(sand_noise(p * 4.0, 71u), sand_noise(p * 4.0, 72u)); let run = g.dir * t * 0.35; let still = smoothstep(0.0, 0.03, deep) * smoothstep(0.6, 0.1, -g.ground) * smoothstep(0.03, 0.006, foot);
+        let e2 = 0.004; let a = vec2f(w_ripple(q - run, t), 0.0); let u = vec2f(w_ripple(q + vec2f(e2, 0) - run, t) - a.x, w_ripple(q + vec2f(0, e2) - run, t) - a.x) / e2 * still; tx.y += u.x; tz.y += u.y; }
+    } else if (y < f.w) { discard; } }
   tx.x = max(tx.x, 0.15); tz.z = max(tz.z, 0.15); var n = normalize(cross(tz, tx)); let under = !front && water.lens.x > 0.5; let v = normalize(bones.eye.xyz - i.world);
   if (!under && dot(n, v) < 0.0) { n = normalize(n - v * dot(n, v) * 1.05); }
   // Waves thrown back by rock leave foam that drifts in patches, thickest behind each crest at the foot.
   var surf = 0.0; if (water.surf.x > 0.0 && f.w > -9.0) { let q = p + vec2f(1.7, -1.1) * sin(water.now.z * 0.31 + p.yx * 0.05); let near = smoothstep(-9.0, -3.2, f.w); let patchy = w_noise(q / 9.0, 71u) * 0.75 + w_noise(q / 3.1, 72u) * 0.35 + w_noise(q / 26.0, 73u) * 0.45 - 0.2; surf = water.surf.x * smoothstep(0.1, 0.6, near) * (1.0 - smoothstep(0.25, 0.85, patchy - 0.26 * near * near - 0.10 * i.crest)); }
-  var b: Body; b.world = i.world; b.focus = 0.6; b.deep = select(0.0, max(i.world.y - water.now.x - f.w, 0.01), f.w > -30.0); b.n = n; b.spread = spread; b.foam = f.xy + vec2f(0.52, 0.6) * surf; let gale = smoothstep(9.0, 24.0, water.wind.x); let along = mat2x2f(blow.x * (1.0 - 0.65 * gale), -blow.y, blow.y * (1.0 - 0.65 * gale), blow.x); b.at = along * p; b.crest = max(i.crest + 0.1 * water.state.w, 0.0); b.absorb = water.absorb.rgb; b.scatter = water.scatter.rgb; b.turbid = f.z * 0.35; b.dx = along * dx; b.dy = along * dy;
+  var b: Body; b.world = i.world; b.focus = 0.6; b.deep = select(0.0, max(i.world.y - water.now.x - f.w, 0.01), f.w > -30.0); b.n = n; b.spread = spread; b.foam = max(f.xy + vec2f(0.52, 0.6) * surf, vec2f(rim * 0.9, rim * 0.5)); let gale = smoothstep(9.0, 24.0, water.wind.x); let along = mat2x2f(blow.x * (1.0 - 0.65 * gale), -blow.y, blow.y * (1.0 - 0.65 * gale), blow.x); b.at = along * p; b.crest = max(i.crest + 0.1 * water.state.w, 0.0); b.absorb = water.absorb.rgb; b.scatter = water.scatter.rgb; b.turbid = f.z * 0.35; b.dx = along * dx; b.dy = along * dy;
   return vec4f(shade(b, i.pos.xy, under), 1);
 }
 """

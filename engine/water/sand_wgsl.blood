@@ -1,0 +1,59 @@
+namespace water
+
+/// The small shapes of a beach, for `WaterDesc.shore_detail`. Everything is a function of the place alone, so the sand
+/// a game draws, the film of water on it and the edge of the sheet agree to the millimetre. Lengths in metres.
+const SAND: str = """
+// Smooth noise with gradients at the corners (Perlin 2002), about -1..1.
+fn sand_noise(p: vec2f, s: u32) -> f32 {
+  let f = floor(p); let i = vec2i(f); let t = p - f; let k = t * t * t * (t * (t * 6.0 - 15.0) + 10.0); var g = vec4f(0);
+  for (var j = 0; j < 4; j++) { let o = vec2i(j & 1, j >> 1); let a = w_unit(w_hash(i.x + o.x, i.y + o.y, s)) * TAU; g[j] = dot(vec2f(cos(a), sin(a)), t - vec2f(o)); }
+  return 1.5 * mix(mix(g.x, g.y, k.x), mix(g.z, g.w, k.x), k.y);
+}
+// Height over still water that the strongest waves reach: dry sand lies above it.
+fn sand_line(g: Place, p: vec2f) -> f32 { return g.climb * g.calm * sqrt(water.state.w) * 1.12 + 0.035 * sand_noise(p * 0.31, 101u) + 0.014 * sand_noise(p * 1.3, 102u) + 0.004 * sand_noise(p * 5.1, 103u); }
+// 0 where waves smooth the sand, 1 where wind shapes it. `e` is the height over still water.
+fn sand_dry(line: f32, e: f32) -> f32 { return smoothstep(-0.012, 0.045, e - line); }
+// Small lobes of the edge of a sheet of water, as a height.
+fn sand_lobes(p: vec2f) -> f32 { return 0.013 * sand_noise(p * 0.9, 111u) + 0.007 * sand_noise(p * 2.7, 112u) + 0.0026 * sand_noise(p * 8.0, 113u) + 0.0009 * sand_noise(p * 27.0, 114u); }
+// Relief over the smooth ground. `foot` is what a pixel covers: finer shapes are left out.
+fn sand_relief(p: vec2f, dry: f32, foot: f32) -> f32 {
+  var h = 0.0;
+  if (dry < 1.0) {
+    // Smoothed by the last wave: faint swells, and the diamonds that water draws while it runs back.
+    let w = 1.0 - dry; h += w * (0.0045 * sand_noise(p * 1.7, 121u) + 0.0020 * sand_noise(p * 5.3, 122u));
+    if (foot < 0.05) { let q = p + 0.05 * vec2f(sand_noise(p * 2.1, 123u), sand_noise(p * 2.1, 124u)); let a = dot(q, vec2f(0.34, 0.94)) * 34.0; let b = dot(q, vec2f(-0.42, 0.91)) * 31.0; let u = sin(a) * sin(b);
+      h += w * 0.0011 * u * smoothstep(-0.25, 0.45, sand_noise(p * 0.8, 125u)); }
+    if (foot < 0.012) { h += w * (0.0007 * sand_noise(p * 23.0, 126u) + 0.00035 * sand_noise(p * 61.0, 127u)); }
+  }
+  if (dry > 0.0) {
+    // Wind ripples in patches, between heaps and dents.
+    let blow = vec2f(cos(water.wind.y), sin(water.wind.y)); let q = p + 0.09 * vec2f(sand_noise(p * 1.4, 131u), sand_noise(p * 1.4, 132u)) + 0.02 * vec2f(sand_noise(p * 6.0, 133u), 0.0); let a = dot(q, blow) * 62.0 + 1.6 * sand_noise(p * 0.9, 134u);
+    let patches = smoothstep(-0.35, 0.35, sand_noise(p * 0.55, 135u)); h += dry * (0.016 * sand_noise(p * 1.9, 136u) + 0.008 * sand_noise(p * 4.7, 137u));
+    if (foot < 0.05) { h += dry * patches * 0.0042 * sin(a + 0.55 * sin(a)); }
+    if (foot < 0.03) { let l = sand_noise(p * 14.0, 138u); h += dry * mix(0.0065, 0.0022, patches) * (0.6 - abs(l)) ; }
+    if (foot < 0.008) { h += dry * (0.0022 * sand_noise(p * 37.0, 139u) + 0.0011 * sand_noise(p * 90.0, 140u)); }
+  }
+  // Breathing holes of the small things that live in wet sand.
+  if (foot < 0.004 && dry < 0.9) { let q = p * 3.3; let c = floor(q); let i = vec2i(c); let r = w_hash(i.x, i.y, 151u); if (w_unit(r) < 0.35) { let o = c + 0.15 + 0.7 * vec2f(w_unit(r * 3u + 1u), w_unit(r * 5u + 7u)); let d = length(q - o) / 3.3; let R = 0.0022 + 0.0035 * w_unit(r * 9u + 5u); h += (0.0016 * exp(-pow((d - R * 1.7) / (R * 0.7), 2.0)) - 0.0045 * smoothstep(R, R * 0.35, d)) * (1.0 - dry); } }
+  return h;
+}
+fn sand_slope(p: vec2f, dry: f32, foot: f32, e: f32) -> vec2f { let h = sand_relief(p, dry, foot); return vec2f(sand_relief(p + vec2f(e, 0), dry, foot) - h, sand_relief(p + vec2f(0, e), dry, foot) - h) / e; }
+"""
+
+/// What the picture itself shows in a direction, so that water mirrors the drawn sky and not the small captured one.
+const SKY_SEEN: str = """
+fn sky_seen(d: vec3f, rough: f32) -> vec4f {  // light, and how much of it is known
+  let c = bones.vp * vec4f(d, 0.0); if (c.w <= 0.02) { return vec4f(0); } let uv = c.xy / c.w * vec2f(0.5, -0.5) + 0.5; let e = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y)); if (e <= 0.0) { return vec4f(0); }
+  // Far land counts as sky: from the shore it is mirrored where it stands.
+  let z = textureLoad(bones_scene_depth, vec2i(uv * bones.screen.xy), 0).r; var far = 1.0; if (z > 0.0) { far = smoothstep(25.0, 60.0, distance(bones_world_from_depth(uv, z), bones.eye.xyz)); if (far <= 0.0) { return vec4f(0); } }
+  return vec4f(min(textureSampleLevel(bones_scene_color, bones_linear, uv, clamp(log2(1.0 + rough * bones.screen.y * 0.35), 0.0, 4.0)).rgb, vec3f(12.0)), smoothstep(0.0, 0.06, e) * far);
+}
+fn sky_mirror(d: vec3f, rough: f32, world: vec3f) -> vec3f { let s = sky_seen(d, rough); return mix(bones_reflection(d, rough, world), s.rgb, s.a); }
+"""
+
+/// Declares the shared uniform as `water` and the traced shore as `shore_map` in bind group `group`, bindings 0 and 1,
+/// with the functions `place`, `swash`, `sand_line`, `sand_dry` and `sand_relief`: for a game that draws its own beach
+/// under `shore_detail`. Bind `Water.shore_buffers` there.
+pub fn sand_wgsl(group: u32) -> str { "${common("$group")}@group($group) @binding(1) var<storage, read> shore_map: array<vec4f>;\n${SHORE}${SAND}" }
+/// The uniform and the map that `sand_wgsl` declares. Ask again after `set_ground`.
+pub fn Water.shore_buffers(w: Water) -> (rhi.Buffer, rhi.Buffer) { (w.uni, w.shore_buf) }

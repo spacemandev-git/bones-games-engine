@@ -13,6 +13,7 @@ struct S { @builtin(position) pos: vec4f };
   let face = cross(dpdx(w), dpdy(w)); let level = abs(face.y) / max(length(face), 1e-9);
   if (z <= 0.0) { discard; } let e = w.y - water.now.x; if (water.lens.x > 0.5 && e < 0.3) { discard; } if (e < -0.4 || e > 5.0) { discard; }
   let p = w.xz; let r = ring(p); if (r.x > 2.5) { discard; } let g = place(p); if (g.climb * g.calm < 0.01) { discard; } let s = swash(Place(max(e, 0.0), g.arrive, g.gain, g.calm, g.dir, g.edge, g.climb), p);
+  if (water.surf.y > 0.0) { return wet_fine(i.pos.xy, w, e, g, s, r); }
   let soft = 0.06 * w_noise(p * 0.9, 21u) + 0.05 * w_noise(p * 3.1, 22u); let wet = smoothstep(s.y * 1.06 + 0.10, s.y * 0.96 + 0.01, e + soft); if (wet <= 0.0) { discard; }
   let c = CELL * pow(4.0, r.x); let l = u32(r.x); let slope = vec2f(ring_foam(p + vec2f(c, 0), r).w - ring_foam(p - vec2f(c, 0), r).w, ring_foam(p + vec2f(0, c), r).w - ring_foam(p - vec2f(0, c), r).w) / (2.0 * c);
   let n = normalize(vec3f(-slope.x, 1, -slope.y)); let v = normalize(bones.eye.xyz - w); let film = wet * select(clamp(1.15 - s.z / 5.5, 0.0, 1.0), 1.0, e < s.x + 0.02) * smoothstep(0.75, 0.95, min(n.y, level)); let nv = max(dot(n, v), 0.02); let F = (0.02 + 0.98 * pow(1.0 - nv, 5.0)) * film;
@@ -20,6 +21,20 @@ struct S { @builtin(position) pos: vec4f };
   let dark = wet * 0.45; return vec4f(bones_reflection(vec3f(m.x, abs(m.y), m.z), 0.08, w) * F + sun, 1.0 - (1.0 - dark) * (1.0 - F));
 }
 
+// The same with the relief of the sand: water stays longest in the hollows, and mirrors the drawn sky.
+fn wet_fine(px: vec2f, w: vec3f, e: f32, g: Place, s: vec3f, r: vec2f) -> vec4f {
+  let p = w.xz; let to = bones.eye.xyz - w; let dist = length(to); let v = to / dist; let foot = dist / (bones.screen.y * abs(bones.proj[1][1]) * 0.5); let line = sand_line(g, p); let dry = sand_dry(line, g.ground);
+  // Shells and weed stand out of the film.
+  let stands = w.y - water.now.x - g.ground; let clear = smoothstep(0.007, 0.003, stands - sand_relief(p, dry, foot)); if (clear <= 0.0) { discard; }
+  let edge = s.y + sand_lobes(p); let wet = smoothstep(edge + 0.006, edge - 0.004, g.ground) * (1.0 - dry); var damp = max(wet, smoothstep(line + 0.02, line - 0.05, g.ground) * 0.75); damp *= clear; if (damp <= 0.0) { discard; }
+  let c = CELL * pow(4.0, r.x); let tilt = vec2f(ring_foam(p + vec2f(c, 0), r).w - ring_foam(p - vec2f(c, 0), r).w, ring_foam(p + vec2f(0, c), r).w - ring_foam(p - vec2f(0, c), r).w) / (2.0 * c);
+  let h = sand_relief(p, dry, foot); let drain = max(clamp(1.1 - s.z / 6.5, 0.0, 1.0), smoothstep(-0.001, 0.002, s.x + sand_lobes(p) - h * 1.4 - g.ground)); let film = wet * smoothstep(-0.25, 0.75, drain * 1.5 - 0.35 + 0.10 * sand_noise(p * 2.3, 91u) - h * 110.0 * (1.15 - drain));
+  let slope = sand_slope(p, dry, foot, max(foot, 0.0025)); let n = normalize(vec3f(-tilt - slope * mix(1.0, 0.16, film), 1).xzy); if (n.y < 0.75) { discard; }
+  let nv = max(dot(n, v), 0.03); let gloss = mix(0.16, 1.0, film) * damp; let F = (0.02 + 0.98 * pow(1.0 - nv, 5.0)) * gloss; let rough = mix(0.30, 0.015, film); var m = reflect(-v, n); m = normalize(vec3f(m.x, 0.5 * (m.y + sqrt(m.y * m.y + 0.0016)), m.z));
+  var sky = sky_mirror(m, rough, w); if (film > 0.2) { let q = mirror(w + vec3f(0, 0.004, 0), m); sky = mix(sky, q.rgb, q.a * smoothstep(0.2, 0.6, film)); }
+  let hv = normalize(v + bones.sun_dir.xyz); let a2 = mix(0.03, 0.0016, film); let d = pow(max(dot(n, hv), 0.0), 2.0) * (a2 - 1.0) + 1.0; let sun = bones.sun_color.rgb * bones.sun_dir.w * bones_shadow(w, vec3f(0, 1, 0)) * bones_cloud_shadow(w) * min(a2 / (12.566 * d * d) * max(dot(n, bones.sun_dir.xyz), 0.0) * (0.02 + 0.98 * pow(1.0 - max(dot(v, hv), 0.0), 5.0)) / nv, 24.0) * gloss;
+  let dark = damp * 0.42; return vec4f(sky * F + sun, 1.0 - (1.0 - dark) * (1.0 - F));
+}
 @fragment fn below(i: S) -> @location(0) vec4f {
   let uv = i.pos.xy * bones.screen.zw; let ray = normalize(bones_world_from_depth(uv, 0.5) - bones.eye.xyz); let high = over(i.pos.xy);
   // Just above the water the nearest triangles are clipped. What lies under the sea, or down a ray that starts this low, is still seen through water.
@@ -42,9 +57,15 @@ struct D { @builtin(position) pos: vec4f, @location(0) uv: vec2f, @location(1) w
   let w = d.at.xyz + (side * q.x * (1.0 + min(sp * 0.10, 1.2)) + up * q.y) * d.vel.w; return D(bones.vp * vec4f(w, 1), q, w, vec3f(min(d.at.w * 2.2, 1.0), d.vel.w, f32(n % 97u) / 97.0));
 }
 @fragment fn drop_fs(i: D) -> @location(0) vec4f {
-  let r = dot(i.uv, i.uv); let q = i.uv * 0.03 + i.k.z * vec2f(3.7, 9.1); let g = textureSampleLevel(pattern, wrap, q, 0.0).a + 0.6 * textureSampleLevel(pattern, wrap, q * 2.7, 0.0).a; if (water.lens.x > 0.5 && over(i.pos.xy) < 0.0) { discard; } var a = smoothstep(0.35 + 0.75 * r, 1.25, g + 0.12) * saturate(1.0 - r) * i.k.x * 0.6 * smoothstep(0.8, 5.0, distance(i.world, bones.eye.xyz)); if (a < 0.004) { discard; }
+  let r = dot(i.uv, i.uv); let q = i.uv * 0.03 + i.k.z * vec2f(3.7, 9.1); let g = textureSampleLevel(pattern, wrap, q, 0.0).a + 0.6 * textureSampleLevel(pattern, wrap, q * 2.7, 0.0).a; if (water.lens.x > 0.5 && over(i.pos.xy) < 0.0) { discard; } var a = smoothstep(0.35 + 0.75 * r, 1.25, g + 0.12) * saturate(1.0 - r) * i.k.x * 0.6 * smoothstep(0.8, 5.0, distance(i.world, bones.eye.xyz));
+  if (water.surf.y > 0.0) {
+    // Close by, a puff is made of drops of its own: each cell of three sizes holds one.
+    var c = 0.0; let id = u32(i.k.z * 97.0 + 0.5); for (var s = 0u; s < 3u; s++) { let p = i.uv * array<f32, 3>(4.0, 8.0, 15.0)[s] + i.k.z * 31.0; let o = vec2i(floor(p)); let h = w_hash(o.x, o.y, 301u + s + id * 5u); let d = length(p - floor(p) - vec2f(0.35 + 0.3 * w_unit(h), 0.35 + 0.3 * w_unit(h * 3u + 1u))); let size = 0.10 + 0.22 * w_unit(h * 5u + 3u); c = max(c, smoothstep(size, size * 0.4, d) * step(r * 1.1, w_unit(h * 7u + 5u))); }
+    a = i.k.x * smoothstep(0.8, 5.0, distance(i.world, bones.eye.xyz)) * (0.75 * c * step(r, 1.0) + 0.16 * smoothstep(1.0, 0.1, r));
+  }
+  if (a < 0.004) { discard; }
   let z = textureLoad(bones_scene_depth, vec2i(i.pos.xy), 0).r; if (z > 0.0) { a *= saturate((bones.proj[3][2] / i.pos.z - bones.proj[3][2] / z) / -0.3); }
-  let v = normalize(i.world - bones.eye.xyz); let k = saturate(dot(v, bones.sun_dir.xyz)); let c = 0.8 * (bones.sun_color.rgb * bones.sun_dir.w * bones_shadow(i.world, vec3f(0, 1, 0)) * (0.14 + 0.16 * pow(k, 8.0)) + bones_irradiance(vec3f(0, 1, 0), i.world)); return vec4f(bones_fog(c, i.world) * a, a);
+  let v = normalize(i.world - bones.eye.xyz); let k = saturate(dot(v, bones.sun_dir.xyz)); var c = 0.8 * (bones.sun_color.rgb * bones.sun_dir.w * bones_shadow(i.world, vec3f(0, 1, 0)) * (0.14 + 0.16 * pow(k, 8.0)) + bones_irradiance(vec3f(0, 1, 0), i.world)); c = mix(c, vec3f(dot(c, vec3f(0.2126, 0.7152, 0.0722))) * 1.35, 0.6 * water.surf.y); return vec4f(bones_fog(c, i.world) * a, a);
 }
 """
 

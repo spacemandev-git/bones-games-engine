@@ -14,6 +14,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `Stage.exposure`, `Stage.shadows`, `Stage.steady`, and lamps of your own in `Stage.lights`.
 - Plants for close 4K pictures, off by default: `ForestDesc.picture`, `TurfDesc.floor`, `GrassDesc.fine`, `bark_pictures` and `fallen_leaf`.
 - `terrain.ViewDesc.fine`: snow drifts, glitter and cracked rock close to the lens. Off by default.
+- `water.WaterDesc.shore_detail` draws a beach down to bubbles and wet ripples, `fine_drops` in `fluid` drops that fill the picture. Off by default.
 
 ## [0.1.0] - 2026-12-22
 
