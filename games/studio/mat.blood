@@ -1,0 +1,99 @@
+namespace studio
+
+/// A material by library name, `.mat` file, or words.
+fn material(what: str, words: str) -> mat.Material fails { mat.Bad } {
+    let m = if mat.names().contains(what) { mat.Material { name: what.clone() } } else { mat.Material.describe(what)? }
+    if !words.is_empty() { m.refine(words) }
+    m
+}
+fn materials(a: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    if a[1] == "list" {
+        for n in mat.names() { say(n) }
+        return 0
+    }
+    if a[1] == "nodes" {
+        say(mat.node_help(a[2]))
+        return 0
+    }
+    let text = ""
+    let over = mat.Layers {}
+    if a[2].ends_with(".mat") {
+        text = read(a[2])
+        if text.is_empty() {
+            say("cannot read ${a[2]}")
+            return 1
+        }
+    } else {
+        let m = material(a[2], a[3]) catch { mat.Bad { line: _, why } => {
+            say(why)
+            return 1
+        } }
+        if a[1] != "print" { say(m.text()) }
+        text = m.recipe()
+        over = m.layers
+    }
+    let p = mat.compile(text, [], 1) catch { mat.Bad { line, why } => {
+        say("line $line: $why")
+        return 1
+    } }
+    if a[1] == "print" {
+        say(text)
+        return 0
+    }
+    if a[1] == "save" { save(a[5], std.bytes.of_str(text)) }
+    let n = number(a[6], 256.0).to_u64()
+    let t0 = std.perf.now_ns()
+    let i = p.run(n).images()
+    if over.wet + over.moss + over.snow + over.dirt > 0.0 { say("wet, dirt, snow and moss lie over it. A scene paints them in: material say=\"${a[2]}\"; code can change them live: paint.set_layers(wall, m.layers)") }
+    say("${p.nodes()} nodes, ${kit_number(p.traits.size)} m a tile, relief ${kit_number(p.traits.depth * 1000.0)} mm, ${n}x$n baked in ${(std.perf.now_ns() - t0) / 1000000} ms on the CPU")
+    // `thumb`, or the pixels a side of a ball alone.
+    let side = if a[7] == "thumb" { 256u32 } else { number(a[7], 0.0).to_u32() }
+    kit.dress(mut i, over)
+    save(a[4], if side > 0 { small_png(swatch(p, i, side)) } else { model.png(portrait(p, i)) })
+    0
+}
+fn kit_number(x: f32) -> str { scene.number_text((x * 100.0).round() / 100.0) }
+
+/// A model wearing the material: a ball, or a slab, `side` metres across.
+fn wearing(p: mat.Program, i: mat.Images, slab: bool) -> geo.Model {
+    let t = p.traits
+    // Whole tiles around the ball, so that no seam shows.
+    let k = 1.0 / t.size.max(0.05)
+    let (round, up) = ((3.14 * k).round().max(1.0), (1.57 * k).round().max(1.0))
+    let m = if slab { geo.box(math.Vec3.new(1.6, 0.12, 1.6)) } else { geo.sphere(0.5, 64) }
+    // The ball is a metre across; texels keep their real size on both.
+    for v in 0..m.vertex_count() {
+        m.uv[v * 2] = m.uv[v * 2] * if slab { 1.6 * k } else { round }
+        m.uv[v * 2 + 1] = m.uv[v * 2 + 1] * if slab { 1.6 * k } else { up }
+    }
+    let g = geo.Material { albedo: math.Vec3.ONE, rough: 1.0, metal: 1.0, albedo_tex: 0, normal_tex: 1, orm_tex: 2, clearcoat: t.clearcoat, sheen: t.sheen, alpha: if p.holes { .Mask } else { .Opaque } }
+    let o = geo.Model {}
+    o.textures = [i.albedo.clone(), i.normal.clone(), i.orm.clone()]
+    o.materials.push(g)
+    o.meshes.push(m)
+    o.nodes.push(geo.Node { name: "swatch", local: math.Transform.IDENTITY, mesh: 0 })
+    o
+}
+fn swatch(p: mat.Program, i: mat.Images, side: u32) -> geo.Image needs { std.tasks.Tasks } { model.Scene.new(wearing(p, i, false), "", 0.0).render(model.View { yaw: 25.0, pitch: 12.0, zoom: 0.94, floor: false, fine: 2 }, side, side) }
+/// Ball, slab, and the three textures as they are.
+fn portrait(p: mat.Program, i: mat.Images) -> geo.Image needs { std.tasks.Tasks } {
+    let c: u64 = 480
+    let o = geo.Image { w: (c * 2).to_u32(), h: (c + c * 2 / 3 + 0).to_u32(), pixels: Vec.filled(c * 2 * (c + c * 2 / 3) * 4, 30u8) }
+    paste(mut o, swatch(p, i, c.to_u32()), 0, 0, c)
+    paste(mut o, model.Scene.new(wearing(p, i, true), "", 0.0).render(model.View { yaw: 30.0, pitch: 38.0, zoom: 1.0, floor: false, fine: 2 }, c.to_u32(), c.to_u32()), c, 0, c)
+    let s = c * 2 / 3
+    paste(mut o, i.albedo, 0, c, s)
+    paste(mut o, i.normal, s, c, s)
+    paste(mut o, i.orm, s * 2, c, s)
+    let y = c.to_f32() + 8.0
+    for (k, w) in [(0u64, "colour"), (1u64, "normal"), (2u64, "shade rough metal")] { let _ = model.write_text(mut o, w, (k * s).to_f32() + 8.0, y, 14.0, math.Vec3.ONE) }
+    o
+}
+/// Copies a square picture into another, resized to `side`.
+fn paste(mut o: geo.Image, m: geo.Image, x0: u64, y0: u64, side: u64) {
+    for y in 0..side { for x in 0..side {
+        let q = (y * m.h.to_u64() / side * m.w.to_u64() + x * m.w.to_u64() / side) * 4
+        for k in 0..3u64 { o.pixels[((y0 + y) * o.w.to_u64() + x0 + x) * 4 + k] = m.pixels[q + k] }
+        o.pixels[((y0 + y) * o.w.to_u64() + x0 + x) * 4 + 3] = 255
+    } }
+}

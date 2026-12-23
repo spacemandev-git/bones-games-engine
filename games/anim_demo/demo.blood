@@ -1,16 +1,19 @@
-/// Shows engine/anim. `SCENE` picks what runs: hills (default), walk, crowd, animals, faces, sheet.
+/// Shows engine/anim. `SCENE` picks what runs: hills (default), walk, crowd, animals, faces, morphs, ragdoll, sheet.
 ///
 ///   SCENE=hills    a runner, her dog and a bird over uneven ground, all generated live
 ///   SCENE=walk     WASD, shift to run, space to jump, E to wave, F to punch: a state machine over blend spaces, stairs and a ramp
 ///   SCENE=crowd    PEOPLE=1000 dancers from compressed clips; those beyond NEAR=25 metres update less often
 ///   SCENE=animals  horse, dog, cat, birds and a beetle walking circles
 ///   SCENE=faces    moods, blinking and talking
+///   SCENE=morphs   faces made of morph targets, driven by a clip: as written, mirrored, and back from a glTF file
+///   SCENE=ragdoll  people hit by balls stagger, or fall and get up; space throws a heavy one, a click a light one
 ///   SCENE=bench    prints what each part costs (native only)
 ///   SCENE=sheet    contact sheets on a wall; SHEET=walk,run,dance_disco picks clips; writes build/sheet.png when run natively
 namespace anim_demo
 
 pub struct Game {
     app: app.App
+    film: film.Film
     frame: gfx.Frame
     batch: gfx.Batch
     scene: str
@@ -20,6 +23,8 @@ pub struct Game {
     dance: Vec<Dance> = []
     farm: Vec<Farm> = []
     talk: Vec<Talk> = []
+    morphs: Vec<Morphs> = []
+    brawl: Vec<Brawl> = []
     wall: Vec<Wall> = []
     left: f32 = 0.0
     /// Nanoseconds spent animating and on filling the batch, summed, and the frames they cover.
@@ -38,15 +43,16 @@ fn number(name: str, d: f32) -> f32 needs { rhi.Plat } {
     d
 }
 
-pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
+pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let a = app.App.open("Bones animation", 1280, 720)
     let f = gfx.Frame.new()
     f.set_sky(gfx.Sky { wgsl: gfx.SKY_PAINTED })
     f.post = gfx.Post { contrast: 1.12, saturation: 1.12, highlights: 0.85 }
+    let crew = film.Film.open(mut a, mut f)
     let b = gfx.Batch.new(f)
-    let g = Game { app: a, frame: f, batch: b, scene: app.env("SCENE") ?? "hills" }
+    let g = Game { app: a, film: crew, frame: f, batch: b, scene: app.env("SCENE") ?? "hills" }
     let why = try {
-        if g.scene == "walk" { g.walk.push(Walk.new(mut g.batch)?) } else if g.scene == "crowd" { g.dance.push(Dance.new(mut g.batch, number("PEOPLE", 1000.0).to_u32(), number("NEAR", 25.0))?) } else if g.scene == "animals" { g.farm.push(Farm.new(mut g.batch)?) } else if g.scene == "faces" { g.talk.push(Talk.new(mut g.batch)) } else if g.scene == "sheet" { g.wall.push(Wall.new(mut g.batch, app.env("SHEET") ?? "", number("TURN", 60.0))?) } else { g.hills.push(Hills.new(mut g.batch)?) }
+        if g.scene == "walk" { g.walk.push(Walk.new(mut g.batch)?) } else if g.scene == "crowd" { g.dance.push(Dance.new(mut g.batch, number("PEOPLE", 1000.0).to_u32(), number("NEAR", 25.0))?) } else if g.scene == "animals" { g.farm.push(Farm.new(mut g.batch)?) } else if g.scene == "faces" { g.talk.push(Talk.new(mut g.batch)) } else if g.scene == "morphs" { g.morphs.push(Morphs.new(mut g.batch, g.frame)?) } else if g.scene == "ragdoll" { g.brawl.push(Brawl.new(mut g.batch)?) } else if g.scene == "sheet" { g.wall.push(Wall.new(mut g.batch, app.env("SHEET") ?? "", number("TURN", 60.0))?) } else { g.hills.push(Hills.new(mut g.batch)?) }
         ""
     } catch { anim.Bad { why } => why }
     if !why.is_empty() {
@@ -64,17 +70,21 @@ fn Game.step(mut g: Game) needs { std.tasks.Tasks } {
     for x in mut g.dance { x.tick(STEP) }
     for x in mut g.farm { x.tick(STEP) }
     for x in mut g.talk { x.tick(STEP) }
+    for x in mut g.morphs { x.tick(STEP) }
+    for x in mut g.brawl { x.tick(STEP) }
 }
 const STEP: f32 = 1.0 / 60.0
 
 pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     if !g.app.begin() { return }
+    g.film.begin(mut g.app)
     let t0 = now()
     if g.app.input.button[1] {
         g.orbit.x = g.orbit.x - g.app.input.mouse_dx * 0.005
         g.orbit.y = (g.orbit.y + g.app.input.mouse_dy * 0.004).clamp(-0.5, 0.9)
     }
     g.left = std.f32.min(g.left + g.app.dt, STEP * 4.0)
+    for x in mut g.brawl { x.aim(g.app.input) }
     while g.left >= STEP * 0.999 {
         g.step()
         g.left -= STEP
@@ -83,6 +93,10 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     g.batch.clear()
     let cam = gfx.Camera {}
     let env = gfx.Environment { sun_dir: math.Vec3.new(0.62, 0.42, 0.30), sun_color: math.Vec3.new(8.0, 6.2, 4.2), zenith: math.Vec3.new(0.10, 0.32, 0.85), horizon: math.Vec3.new(0.92, 0.92, 0.92), fog_density: 0.007, shadow_distance: 60.0, exposure: 1.1 }
+    if g.film.on {
+        for x in mut g.hills { x.late = g.left }
+        for x in mut g.farm { x.late = g.left }
+    }
     for x in mut g.hills { cam = x.draw(mut g.batch) }
     for x in mut g.walk { cam = x.draw(mut g.batch) }
     for x in mut g.dance {
@@ -93,6 +107,14 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     for x in mut g.talk {
         cam = x.draw(mut g.batch)
         env.shadow_distance = 14.0
+    }
+    for x in mut g.morphs {
+        cam = x.draw(mut g.batch)
+        env.shadow_distance = 14.0
+    }
+    for x in mut g.brawl {
+        cam = x.draw(mut g.batch)
+        env.shadow_distance = 24.0
     }
     for x in mut g.wall { cam = x.draw(mut g.batch) }
     let off = cam.eye.sub(cam.target)
@@ -111,21 +133,28 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
             if ms > 0.0 { g.gpu[k] = std.f32.min(g.gpu[k], ms) }
         }
     }
-    g.frame.begin(g.app.w, g.app.h, g.app.time, cam, env, [])
+    let (lens, air) = g.film.view(mut g.frame, g.app, cam, env)
+    g.frame.begin(g.app.w, g.app.h, g.app.time, lens, air, [])
     let c = rhi.Cmd.new()
-    for k in 0..gfx.CASCADES {
+    for k in g.frame.shadows() {
         g.frame.begin_shadow(mut c, k)
         g.batch.cast(mut c)
+        for x in g.morphs { x.flesh.cast(mut c) }
         c.end()
     }
+    g.film.compute(g.frame, mut c)
     g.frame.begin_opaque(mut c)
     g.batch.draw(mut c)
+    for x in g.morphs { x.flesh.draw(mut c) }
+    g.film.sky_draw(mut c)
     c.end()
     g.frame.begin_late(mut c)
+    g.film.sky_late(mut c)
     g.batch.draw_late(mut c)
     c.end()
     g.frame.finish(mut c)
     let _ = c.submit()
+    g.film.end(mut g.app)
     g.app.end()
 }
 fn now() -> u64 { if std.os.target() is .Wasm { 0 } else { std.perf.now_ns() } }
@@ -145,7 +174,7 @@ pub fn main() -> u8 {
         0
     }
 }
-@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat } { std.hot.box_new(init()) } }
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat, par.Web } { std.hot.box_new(init()) } }
 @export("bones_frame") pub fn web_frame(h: u64) {
     provide { rhi.Host, rhi.Plat, par.Web } {
         let g: Game = std.hot.box_take(h)

@@ -12,7 +12,51 @@ struct Matter {
 };
 """
 
-/// Particle passes: APIC transfers (Jiang et al. 2015) in the MLS-MPM form (Hu et al. 2018).
+/// Fixed point: mass and momentum are summed as integers, so the order of the particles does not matter.
+const KERNEL: str = """
+const FM = 4194304.0; const FV = 2097152.0;
+fn kernel(f: vec3f) -> array<vec3f, 3> { return array<vec3f, 3>(0.5 * (1.5 - f) * (1.5 - f), 0.75 - (f - 1.0) * (f - 1.0), 0.5 * (f - 0.5) * (f - 0.5)); }
+"""
+
+/// Particles to grid. Each cell gets a list of its particles; then every 4x4x4 block sums them in workgroup memory and
+/// adds the result to the grid once, instead of 27 nodes for every particle.
+const SCATTER: str = """
+@group(1) @binding(0) var<uniform> M: Matter;
+@group(1) @binding(1) var<storage, read> pos: array<vec4f>;
+@group(1) @binding(2) var<storage, read> vel: array<vec4f>;
+@group(1) @binding(3) var<storage, read> aff: array<vec4f>;
+@group(1) @binding(4) var<storage, read> ela: array<vec4f>;
+@group(1) @binding(5) var<storage, read_write> head: array<atomic<u32>>;  // first particle of a cell + 1
+@group(1) @binding(6) var<storage, read_write> after: array<u32>;         // the one after a particle, + 1
+@group(1) @binding(7) var<storage, read_write> acc: array<atomic<i32>>;
+fn low(p: vec3f) -> vec3f { return floor((p - T.origin) / T.cell - 0.5); }
+@compute @workgroup_size(64) fn link(@builtin(global_invocation_id) id: vec3u) {
+  let i = id.x; if (i >= T.part.x || pos[i].w < 0.0) { return; } let b = vec3u(low(pos[i].xyz)); let d = vec3u(T.dims); after[i] = atomicExchange(&head[b.x + d.x * (b.y + d.y * b.z)], i + 1u);
+}
+var<workgroup> sums: array<atomic<i32>, 1080>;  // 5 for each of 6x6x6 nodes
+@compute @workgroup_size(4, 4, 4) fn p2g(@builtin(global_invocation_id) id: vec3u, @builtin(local_invocation_id) l: vec3u, @builtin(local_invocation_index) me: u32) {
+  for (var k = me; k < 1080u; k += 64u) { atomicStore(&sums[k], 0); }
+  workgroupBarrier();
+  let d = vec3u(T.dims); let c = id.x + d.x * (id.y + d.y * id.z); var next = atomicLoad(&head[c]); if (next != 0u) { atomicStore(&head[c], 0u); }
+  while (next != 0u) {
+    let i = next - 1u; next = after[i]; let f = (pos[i].xyz - T.origin) / T.cell - vec3f(id); let w = kernel(f); let v = vel[i];
+    var A = mat3x3f(aff[i * 3u].xyz, aff[i * 3u + 1u].xyz, aff[i * 3u + 2u].xyz) * T.cell;
+    if (M.elastic > 0.0) { let e = ela[i * 2u].xyz; let s = ela[i * 2u + 1u].xyz; A -= mat3x3f(vec3f(e.x, s.x, s.z), vec3f(s.x, e.y, s.y), vec3f(s.z, s.y, e.z)) * (T.dt * 4.0 / T.cell * M.elastic); }
+    for (var z = 0u; z < 3u; z++) { for (var y = 0u; y < 3u; y++) { for (var x = 0u; x < 3u; x++) {
+      let m = w[x].x * w[y].y * w[z].z * M.mass; let q = vec3i((v.xyz + A * (vec3f(f32(x), f32(y), f32(z)) - f)) * m * FV); let k = (l.x + x + 6u * (l.y + y + 6u * (l.z + z))) * 5u;
+      atomicAdd(&sums[k], q.x); atomicAdd(&sums[k + 1u], q.y); atomicAdd(&sums[k + 2u], q.z); atomicAdd(&sums[k + 3u], i32(m * FM));
+      if (M.thermal > 0.5) { atomicAdd(&sums[k + 4u], i32(m * v.w * 1024.0)); }
+    } } }
+  }
+  workgroupBarrier();
+  for (var k = me; k < 216u; k += 64u) {
+    if (atomicLoad(&sums[k * 5u + 3u]) == 0) { continue; } let n = id - l + vec3u(k % 6u, k / 6u % 6u, k / 36u); let o = (n.x + d.x * (n.y + d.y * n.z)) * 5u;
+    for (var j = 0u; j < 5u; j++) { atomicAdd(&acc[o + j], atomicLoad(&sums[k * 5u + j])); }
+  }
+}
+"""
+
+/// Other particle passes: APIC transfers (Jiang et al. 2015) in the MLS-MPM form (Hu et al. 2018).
 const PARTICLES: str = """
 @group(1) @binding(0) var<uniform> M: Matter;
 @group(1) @binding(1) var<storage, read_write> pos: array<vec4f>;   // w: foam 0..1, or -1 when unused
@@ -25,7 +69,6 @@ const PARTICLES: str = """
 @group(1) @binding(8) var solid: texture_3d<f32>;
 @group(1) @binding(9) var solid_vel: texture_3d<f32>;
 @group(1) @binding(10) var smp: sampler;
-const FM = 4194304.0; const FV = 2097152.0;
 fn shape_point(s: Source, r: vec3f) -> vec3f {
   if (s.kind > 0.5 && s.kind < 1.5) { return (r * 2.0 - 1.0) * s.size; }
   let z = r.x * 2.0 - 1.0; let a = r.y * 6.2831853; let q = sqrt(max(1.0 - z * z, 0.0)); let b = vec3f(q * cos(a), z, q * sin(a)) * pow(r.z, 0.33333) * s.size.x;
@@ -39,19 +82,6 @@ fn shape_point(s: Source, r: vec3f) -> vec3f {
   let p = src.pos + qrot(src.rot, shape_point(src, even)) + v * T.dt * rand(h + 7u);
   pos[i] = vec4f(p, 0.0); vel[i] = vec4f(v, src.temp); look[i] = vec4f(0, 0, 0, 1);
   for (var c = 0u; c < 3u; c++) { aff[i * 3u + c] = vec4f(0, 0, 0, p[c]); } ela[i * 2u] = vec4f(0); ela[i * 2u + 1u] = vec4f(0);
-}
-fn kernel(f: vec3f) -> array<vec3f, 3> { return array<vec3f, 3>(0.5 * (1.5 - f) * (1.5 - f), 0.75 - (f - 1.0) * (f - 1.0), 0.5 * (f - 0.5) * (f - 0.5)); }
-@compute @workgroup_size(64) fn p2g(@builtin(global_invocation_id) id: vec3u) {
-  let i = id.x; if (i >= T.part.x) { return; } let p = pos[i]; if (p.w < 0.0) { return; }
-  let g = (p.xyz - T.origin) / T.cell; let b = floor(g - 0.5); let f = g - b; let w = kernel(f); let v = vel[i]; let d = vec3u(T.dims);
-  var A = mat3x3f(aff[i * 3u].xyz, aff[i * 3u + 1u].xyz, aff[i * 3u + 2u].xyz) * T.cell;
-  if (M.elastic > 0.0) { let e = ela[i * 2u].xyz; let s = ela[i * 2u + 1u].xyz; A -= mat3x3f(vec3f(e.x, s.x, s.z), vec3f(s.x, e.y, s.y), vec3f(s.z, s.y, e.z)) * (T.dt * 4.0 / T.cell * M.elastic); }
-  let base = vec3u(b);
-  for (var z = 0u; z < 3u; z++) { for (var y = 0u; y < 3u; y++) { for (var x = 0u; x < 3u; x++) {
-    let m = w[x].x * w[y].y * w[z].z * M.mass; let q = v.xyz + A * (vec3f(f32(x), f32(y), f32(z)) - f); let n = base + vec3u(x, y, z); let k = (n.x + d.x * (n.y + d.y * n.z)) * 5u;
-    atomicAdd(&acc[k], i32(q.x * m * FV)); atomicAdd(&acc[k + 1u], i32(q.y * m * FV)); atomicAdd(&acc[k + 2u], i32(q.z * m * FV)); atomicAdd(&acc[k + 3u], i32(m * FM));
-    if (M.thermal > 0.5) { atomicAdd(&acc[k + 4u], i32(m * v.w * 1024.0)); }
-  } } }
 }
 @compute @workgroup_size(64) fn g2p(@builtin(global_invocation_id) id: vec3u) {
   let i = id.x; if (i >= T.part.x) { return; } var p = pos[i]; if (p.w < 0.0) { return; }
@@ -85,29 +115,26 @@ fn kernel(f: vec3f) -> array<vec3f, 3> { return array<vec3f, 3>(0.5 * (1.5 - f) 
 }
 """
 
-/// Finds the 4x4x4 blocks that hold matter, so the solver skips empty space.
+/// Finds the 4x4x4 blocks that hold matter, so the solver skips empty space. A cell reaches the nodes one further along
+/// each axis, so the blocks before them count too; and a block that matter just left is listed once more, to be cleared.
 const BLOCKS: str = """
 @group(1) @binding(0) var<storage, read_write> acc: array<atomic<i32>>;
-@group(1) @binding(1) var<storage, read_write> flag: array<u32>;
+@group(1) @binding(1) var<storage, read_write> flag: array<atomic<u32>>;     // 1 holds matter, 2 listed in the step before, 4 listed now
 @group(1) @binding(2) var<storage, read_write> list: array<u32>;
 @group(1) @binding(3) var<storage, read_write> args: array<atomic<u32>, 4>;
-@group(1) @binding(4) var<storage, read_write> press: array<vec2f>;
 @group(1) @binding(5) var out_field: texture_storage_3d<rgba16float, write>;
 @group(1) @binding(6) var<storage, read_write> lamps: array<atomic<i32>>; // 8 of: surface, heat / 16, x, y, z in 4 cells, unused
 var<workgroup> any_mass: atomic<u32>;
-@compute @workgroup_size(64) fn clear(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) n: vec3u) {
-  let i = id.x + id.y * 64u * n.x; if (i >= arrayLength(&press)) { return; } if (atomicLoad(&acc[i * 5u + 3u]) == 0) { press[i] = vec2f(0); }
-  for (var k = 0u; k < 5u; k++) { atomicStore(&acc[i * 5u + k], 0); } if (i == 0u) { atomicStore(&args[0], 0u); atomicStore(&args[1], 1u); atomicStore(&args[2], 1u); }
-}
+@compute @workgroup_size(1) fn restart() { atomicStore(&args[0], 0u); atomicStore(&args[1], 1u); atomicStore(&args[2], 1u); }
 @compute @workgroup_size(4, 4, 4) fn mark(@builtin(global_invocation_id) id: vec3u, @builtin(workgroup_id) b: vec3u, @builtin(local_invocation_index) l: u32) {
   if (l == 0u) { atomicStore(&any_mass, 0u); } workgroupBarrier();
   let d = vec3u(T.dims); if (atomicLoad(&acc[(id.x + d.x * (id.y + d.y * id.z)) * 5u + 3u]) > 0) { atomicStore(&any_mass, 1u); }
-  workgroupBarrier(); if (l == 0u) { let e = d / 4u; flag[b.x + e.x * (b.y + e.y * b.z)] = atomicLoad(&any_mass); }
+  workgroupBarrier(); if (l == 0u) { let e = d / 4u; let k = b.x + e.x * (b.y + e.y * b.z); atomicStore(&flag[k], atomicLoad(&any_mass) | ((atomicLoad(&flag[k]) >> 1u) & 2u)); }
 }
 @compute @workgroup_size(4, 4, 4) fn collect(@builtin(global_invocation_id) id: vec3u) {
-  let e = vec3i(T.dims) / 4; let b = vec3i(id); if (any(b >= e)) { return; } var on = 0u;
-  for (var z = -1; z <= 1; z++) { for (var y = -1; y <= 1; y++) { for (var x = -1; x <= 1; x++) { let q = b + vec3i(x, y, z); if (all(q >= vec3i(0)) && all(q < e)) { on |= flag[u32(q.x + e.x * (q.y + e.y * q.z))]; } } } }
-  if (on != 0u) { let k = atomicAdd(&args[0], 1u); list[k] = id.x | (id.y << 10u) | (id.z << 20u); }
+  let e = vec3u(T.dims) / 4u; if (any(id >= e)) { return; } let me = id.x + e.x * (id.y + e.y * id.z); var on = atomicLoad(&flag[me]) & 2u;
+  for (var k = 0u; k < 8u; k++) { let q = id + vec3u(k & 1u, (k >> 1u) & 1u, k >> 2u); if (all(q < e)) { on |= atomicLoad(&flag[q.x + e.x * (q.y + e.y * q.z)]) & 1u; } }
+  if (on != 0u) { atomicOr(&flag[me], 4u); let k = atomicAdd(&args[0], 1u); list[k] = id.x | (id.y << 10u) | (id.z << 20u); }
 }
 @compute @workgroup_size(4, 4, 4) fn field(@builtin(global_invocation_id) id: vec3u) {
   let d = vec3u(T.dims); let k = (id.x + d.x * (id.y + d.y * id.z)) * 5u; let m = f32(atomicLoad(&acc[k + 3u])) / 4194304.0; let t = f32(atomicLoad(&acc[k + 4u])) / 1024.0;
@@ -123,7 +150,7 @@ var<workgroup> any_mass: atomic<u32>;
 const SOLVER: str = """
 @group(1) @binding(0) var<uniform> M: Matter;
 @group(1) @binding(1) var<storage, read_write> acc: array<atomic<i32>>;
-@group(1) @binding(2) var<storage, read_write> star: array<vec4f>;  // velocity before stress, 1 / mass
+@group(1) @binding(2) var<storage, read_write> star: array<vec4f>;  // velocity before stress, 1 / mass, negative inside solids
 @group(1) @binding(3) var<storage, read_write> gv: array<vec4f>;    // velocity, mass
 @group(1) @binding(4) var<storage, read_write> press: array<vec2f>; // pressure, extrapolated pressure
 @group(1) @binding(5) var<storage, read_write> dev: array<vec4f>;   // 4 per cell: shear stress, extrapolated shear stress
@@ -137,14 +164,23 @@ fn idx(p: vec3u) -> u32 { return p.x + u32(T.dims.x) * (p.y + u32(T.dims.y) * p.
 fn place(b: u32, l: vec3u) -> vec3u { let k = list[b]; return vec3u(k & 1023u, (k >> 10u) & 1023u, k >> 20u) * 4u + l; }
 fn corner(k: u32) -> vec3u { return vec3u(k & 1u, (k >> 1u) & 1u, k >> 2u); }
 fn sgn(k: u32) -> vec3f { return vec3f(corner(k)) * 2.0 - 1.0; }
+fn hold(p: vec3u, v: vec3f) -> vec3f {
+  let s = textureLoad(solid, p, 0); if (s.w > 0.0) { return v; } let sv = textureLoad(solid_vel, p, 0); var r = (v - sv.xyz) * (1.0 - M.stick); let n = dot(r, s.xyz);
+  if (n < 0.0) { r -= s.xyz * n; let mu = select(0.0, T.colliders[u32(min(sv.w, 23.0))].friction, sv.w < 254.0); let l = length(r); r *= max(0.0, 1.0 + max(mu, M.friction) * n / max(l, 1e-6)); }
+  return sv.xyz + r;
+}
+/// Forgets the matter of the step before, in the blocks that were listed for it.
+@compute @workgroup_size(4, 4, 4) fn wipe(@builtin(workgroup_id) w: vec3u, @builtin(local_invocation_id) l: vec3u) {
+  let i = idx(place(w.x, l)); if (atomicLoad(&acc[i * 5u + 3u]) == 0) { press[i] = vec2f(0); } for (var k = 0u; k < 5u; k++) { atomicStore(&acc[i * 5u + k], 0); }
+}
 @compute @workgroup_size(4, 4, 4) fn node_init(@builtin(workgroup_id) w: vec3u, @builtin(local_invocation_id) l: vec3u) {
   let p = place(w.x, l); let i = idx(p); let m = f32(atomicLoad(&acc[i * 5u + 3u])) / 4194304.0; if (m < 1e-5) { star[i] = vec4f(0); gv[i] = vec4f(0); return; }
   let v = vec3f(f32(atomicLoad(&acc[i * 5u])), f32(atomicLoad(&acc[i * 5u + 1u])), f32(atomicLoad(&acc[i * 5u + 2u]))) / (2097152.0 * m) + T.gravity * T.dt;
-  star[i] = vec4f(v, 1.0 / max(m, 0.05)); gv[i] = vec4f(v, m);
+  star[i] = vec4f(v, select(1.0, -1.0, textureLoad(solid, p, 0).w <= 0.0) / max(m, 0.05)); gv[i] = vec4f(v, m);
 }
 @compute @workgroup_size(4, 4, 4) fn cell_init(@builtin(workgroup_id) w: vec3u, @builtin(local_invocation_id) l: vec3u) {
   let p = place(w.x, l); let i = idx(p); var m = 0.0; var inv = 0.0; var heat = 0.0;
-  if (all(p + 1u < vec3u(T.dims))) { for (var k = 0u; k < 8u; k++) { let j = idx(p + corner(k)); m += gv[j].w; inv += star[j].w; if (M.thermal > 0.5) { heat += f32(atomicLoad(&acc[j * 5u + 4u])) / 1024.0; } } }
+  if (all(p + 1u < vec3u(T.dims))) { for (var k = 0u; k < 8u; k++) { let j = idx(p + corner(k)); m += gv[j].w; inv += abs(star[j].w); if (M.thermal > 0.5) { heat += f32(atomicLoad(&acc[j * 5u + 4u])) / 1024.0; } } }
   let fill = m * 0.125 / max(textureLoad(open_map, p, 0).x, 0.15); if (fill < 0.03 || inv <= 0.0) { cells[i] = vec4f(0); press[i] = vec2f(0); if (VISCOUS) { for (var k = 0u; k < 4u; k++) { dev[i * 4u + k] = vec4f(0); } } return; }
   let over = fill - 1.0; let b = select(over / fill, min(over, 0.3) * M.swell, over > 0.0) / T.dt;
   var visc = M.visc; var hard = 1.0; if (M.thermal > 0.5) { let t = heat / max(m, 1e-5); hard = exp(clamp(M.thicken * (M.hot - t) / 100.0, 0.0, 5.0)); visc *= hard; }
@@ -155,15 +191,10 @@ fn pushed(p: vec3u, i: u32) -> vec3f {
   let s = star[i]; var f = vec3f(0);
   for (var k = 0u; k < 8u; k++) { let c = idx(p - corner(k)); let g = sgn(k); let y = press[c].y;
     if (VISCOUS) { let a = dev[c * 4u + 2u].xyz; let b = dev[c * 4u + 3u].xyz; f += vec3f((a.x - y) * g.x + b.x * g.y + b.z * g.z, b.x * g.x + (a.y - y) * g.y + b.y * g.z, b.z * g.x + b.y * g.y + (a.z - y) * g.z); } else { f -= g * y; } }
-  return s.xyz - f * (T.dt * s.w / (4.0 * T.cell));
-}
-fn hold(p: vec3u, v: vec3f) -> vec3f {
-  let s = textureLoad(solid, p, 0); if (s.w > 0.0) { return v; } let sv = textureLoad(solid_vel, p, 0); var r = (v - sv.xyz) * (1.0 - M.stick); let n = dot(r, s.xyz);
-  if (n < 0.0) { r -= s.xyz * n; let mu = select(0.0, T.colliders[u32(min(sv.w, 23.0))].friction, sv.w < 254.0); let l = length(r); r *= max(0.0, 1.0 + max(mu, M.friction) * n / max(l, 1e-6)); }
-  return sv.xyz + r;
+  return s.xyz - f * (T.dt * abs(s.w) / (4.0 * T.cell));
 }
 @compute @workgroup_size(4, 4, 4) fn node(@builtin(workgroup_id) w: vec3u, @builtin(local_invocation_id) l: vec3u) {
-  let p = place(w.x, l); let i = idx(p); let m = gv[i].w; if (m <= 0.0 || any(p == vec3u(0))) { return; } gv[i] = vec4f(hold(p, pushed(p, i)), m);
+  let p = place(w.x, l); let i = idx(p); let m = gv[i].w; if (m <= 0.0 || any(p == vec3u(0))) { return; } var v = pushed(p, i); if (star[i].w < 0.0) { v = hold(p, v); } gv[i] = vec4f(v, m);
 }
 @compute @workgroup_size(4, 4, 4) fn finish(@builtin(workgroup_id) w: vec3u, @builtin(local_invocation_id) l: vec3u) {
   let p = place(w.x, l); let i = idx(p); let m = gv[i].w; if (m <= 0.0 || any(p == vec3u(0))) { return; } let a = pushed(p, i); let b = hold(p, a); gv[i] = vec4f(b, m);
@@ -180,7 +211,6 @@ fn hold(p: vec3u, v: vec3f) -> vec3f {
     let a0 = dev[i * 4u]; let b0 = dev[i * 4u + 1u]; var a = dev[i * 4u + 2u].xyz; var b = dev[i * 4u + 3u].xyz; let t = c.y; let e = div / 3.0;
     a += t * (vec3f(gx.x, gy.y, gz.z) - e); b += t * 0.5 * vec3f(gy.x + gx.y, gz.y + gy.z, gx.z + gz.x);
     let mag = sqrt(0.5 * dot(a, a) + dot(b, b)); let lim = M.yield_ * b0.w * min(c.w, 1.0) + M.friction * max(pn, length(T.gravity) * T.cell * min(c.w, 1.0));  // loose top layers rub as if one cell lay on them
-   
     if (mag > lim) { let k = (lim + (mag - lim) / (1.0 + t / max(2.0 * c.z, 1e-9))) / mag; a *= k; b *= k; }
     dev[i * 4u] = vec4f(a, 0); dev[i * 4u + 1u] = vec4f(b, b0.w); let da = a - a0.xyz; let db = b - b0.xyz; let up = select(M.momentum, 0.0, dot(da, dev[i * 4u + 2u].xyz - a) + 2.0 * dot(db, dev[i * 4u + 3u].xyz - b) > 0.0);
     dev[i * 4u + 2u] = vec4f(a + up * da, 0); dev[i * 4u + 3u] = vec4f(b + up * db, b0.w);

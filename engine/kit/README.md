@@ -1,0 +1,54 @@
+# kit: a game in under 200 lines
+
+The wiring every game shares, over the other packages: window, frame, sky, camera, input on keys and gamepad, sound, effects, menus, settings, and a world read from a
+scene file that changes while the game runs. Whole games: `games/start_*` (`tools/bones new NAME --kind KIND` copies one). Every block at once: `games/scene_view/assets/yard.scene`.
+
+```
+let k = kit.Kit.open(kit.KitDesc { title: "Mill", assets: "games/mill/assets", camera: "orbit distance 5" })
+k.bind("jump", "Jump", app.KEY_SPACE, kit.PAD_A)        // move_x, move_y and looking around are there already
+k.ready()                                                // once everything is bound: loads the player's own keys and settings
+k.sound("coin", "coin")    k.effect("hit", "small burst of golden sparks")          // presets or words
+let l = kit.Level.open(k, "village")                     // assets/village.scene
+let h = kit.Hero.new(mut k, mut l.world, anim.HumanDesc {}, pos, yaw)               // or kit.Ride.new for a car
+
+if !g.k.begin() { return }                               // each frame
+if g.level.follow(mut g.k) { g.restart() }               // reads files that changed; true when the level stands
+while g.k.tick() { g.hero.step(…, g.k.move_world(), …)  g.level.step(mut g.k, feet) }          // 60 a second, never in a menu
+g.hero.film(mut g.k, g.level.world)                      // or k.follow(subjects) { from, dir, max => first wall }
+if !g.k.drawing() { return }                             // a tool only wants the simulation
+g.level.draw(mut g.k)    g.hero.draw(mut g.k)    g.k.batch.push(…)    g.k.show()
+```
+**Rules of a game**: `level.take(feet, 0.7)` collects pickups, `left()`, `at_goal`, `entered` (triggers), `talker`, `way` (walkable route), `spawn_of`, `find`, `tagged` (where all with a tag are now, scripts included), `route`, `reset`.
+`tagged` finds hazards and platforms, `slide` moves a gate. `Chaser` is a creature that follows somebody. `Hero.learn`, `act` and `grip` give a hero gestures and a thing to hold; `k.hearts` and `caption` a simple display.
+**Menus**: title, pause, settings and rebinding exist; `k.over(title, stars, rows)` ends a round. `k.hear`, `hear_at`, `burst`, `light`, `intensity` (of the music).
+**Own passes**: instead of `show`, call `open_scene`, `cast_shadows`, `solids`, `clear_things`, `close_scene` with yours between them.
+**Films**: `kit.Film.open(k, "intro")`, `follow`, then `show` instead of `Hero.film`.
+
+## Blocks added to scene files
+`model` (recipe or GLB), `material`, `building`, `effect`, `sound`, `vehicle`, `npc`, `pickup`, `script` (bob, sway, spin, flicker, lift, slide), beside the standard `mesh`, `light`,
+`terrain`, `water`, `path`, `body`, `spawn`, `trigger`, `goal`, `sun`, `sky`. `tools/bones scene blocks` prints every field.
+A GLB with levels of detail (`tools/bones model export X --lods 1,0.3,0.08`) changes level with distance, where the difference is about a pixel.
+An edit, in the file or through `Level.edit`, rebuilds only the entities it changed; a problem leaves the last good world standing and is printed.
+
+## For tools
+The kit declares everything `tools/bones` needs: goals and pickups as markers, controls, bounds, zones for the profiler (simulate, gather, record, interface, submit), commands `restart` and `menu title|play|pause|settings|over`,
+and, when something is wrong, the note `interface`: clipped, overlapping, too small or low-contrast widgets of the present screen.
+
+## Numbers (M4)
+| | |
+| --- | --- |
+| `yard.scene`: 30 things, house, 6 materials | 1.8 s to build (ground 0.8, things 0.7, models 0.25) |
+| `village.scene` after an edit of 2 of its 48 things | 11 ms |
+| 1920x1080, CPU, median: third, first, side, top | 1.6, 1.6, 1.5, 1.3 ms |
+| the same, triangles with shadows | 2.8, 5.1, 2.2, 6.0 million |
+| the same, GPU | **not known**: other programs held 88 to 100 % of the GPU at every try. Measure again on a quiet machine |
+| start_third in the browser | 6 MB with its files |
+
+## Limits
+- One player and one screen in the kit's own input and camera.
+- Pools are flat rippled water; waves that carry boats are `engine/water`. Land comes from the small `terrain` block; `engine/terrain` is not a block.
+- A `material` covers solids and the ground, not models or houses; weather in its words is painted in, so it does not change in play.
+- Rigged models of a scene stand at rest; clips inside model files are not played. Move things with `script`.
+- A house has no footprint on the map of `bones scene check`; check around houses with `scene view`.
+- Cars of a scene stand until the game drives one with `Ride`. People walk, wait and speak; they do not fight.
+- `Level.way` bakes its mesh on the main thread: 10 ms for a yard, more for a big land.

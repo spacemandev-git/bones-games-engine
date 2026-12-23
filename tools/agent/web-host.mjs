@@ -5,7 +5,7 @@ import { createServer } from 'node:net'
 import { timingSafeEqual } from 'node:crypto'
 import { readFileSync, realpathSync } from 'node:fs'
 import { join, extname, sep } from 'node:path'
-import { launch, shoot } from '../browser.mjs'
+import { launch, shoot, ISOLATED } from '../browser.mjs'
 
 const { dir, set, size, script } = JSON.parse(process.env.BONES_WEB), token = Buffer.from(process.env.BONES_LINK_TOKEN), [width, height] = size.split('x').map(Number), root = realpathSync(dir)
 const mime = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm' }
@@ -14,7 +14,7 @@ const srv = http((q, r) => {
     if (q.headers.host !== `127.0.0.1:${srv.address().port}`) throw 0
     const p = decodeURIComponent(new URL(q.url, 'http://x').pathname); if (p === '/bones-script') { r.end(readFileSync(script)); return }
     const f = realpathSync(join(root, p === '/' ? 'index.html' : p)); if (!f.startsWith(root + sep)) throw 0
-    const b = readFileSync(f); r.setHeader('content-type', mime[extname(f)] || 'application/octet-stream'); r.end(b)
+    const b = readFileSync(f); for (const k in ISOLATED) r.setHeader(k, ISOLATED[k]); r.setHeader('content-type', mime[extname(f)] || 'application/octet-stream'); r.end(b)
   } catch { r.statusCode = 404; r.end() }
 }).listen(0, '127.0.0.1')
 await new Promise(r => srv.once('listening', r))
@@ -36,16 +36,21 @@ await page.waitForFunction(() => window.bones || document.getElementById('m')?.t
 const failed = await page.evaluate(() => window.bones ? '' : document.getElementById('m').textContent); if (failed) { console.log('page error: ' + failed); await browser.close(); process.exit(1) }
 const linked = await page.evaluate(() => { const l = window.bones.link; if (!l) return false; l.send = t => { l.fast = false; window.bonesReply(t) }; return true })
 
-// Requests the page itself does not know: `frames N` waits, `picture FILE` films a game without a link.
+/// DOM names of the key codes games know (USB usages).
+const DOM = { 40: 'Enter', 41: 'Escape', 42: 'Backspace', 43: 'Tab', 44: 'Space', 45: 'Minus', 46: 'Equal', 54: 'Comma', 55: 'Period', 56: 'Slash', 79: 'ArrowRight', 80: 'ArrowLeft', 81: 'ArrowDown', 82: 'ArrowUp', 224: 'ControlLeft', 225: 'ShiftLeft', 226: 'AltLeft', 229: 'ShiftRight' }
+const dom = k => DOM[k] ?? (k >= 4 && k < 30 ? 'Key' + String.fromCharCode(61 + k) : k >= 30 && k < 40 ? 'Digit' + (k - 29) % 10 : k >= 58 && k < 70 ? 'F' + (k - 57) : null)
+// Requests the page itself does not know: `frames N` waits, `picture FILE` films a game without a link, `key down|up CODE`
+// presses a key on the page's real keyboard. The game stands still from there to its next request, so that the key falls into that step.
 async function own(verb, arg) {
   if (verb === 'frames') { await page.waitForFunction(n => window.bones.frames >= n, +arg, { timeout: 120000 }); return { ok: true, frames: await page.evaluate(() => window.bones.frames), gpuErrors: await page.evaluate(() => window.bones.errors()), errors } }
+  if (verb === 'key') { const [way, code] = arg.split(' '), k = dom(+code); if (!k) throw Error(`no key has code ${code}`); await page.evaluate(() => { window.bones.link.hold = true }); await page.keyboard[way](k); return { ok: true } }
   await shoot(page, arg); return { ok: true, w: width, h: height }
 }
 async function request(c, line) {
   const [, id, verb, arg] = /^(\d+) (\S+) ?(.*)$/.exec(line) || []; if (!id) return; const n = ++serial, no = e => say(n, { ok: false, error: e.message }); asked.set(n, { c, id, file: verb === 'shot' ? arg : '' })
-  if (verb === 'frames' || verb === 'picture') own(verb, arg).then(o => say(n, o), no)
+  if (verb === 'frames' || verb === 'picture' || (verb === 'key' && linked)) own(verb, arg).then(o => say(n, o), no)
   else if (!linked) no({ message: 'this game has no link' })
-  else await page.evaluate(l => { const k = window.bones.link; k.in.push(l); if (/^\d+ step \d+ none/.test(l)) k.fast = true }, `${n} ${verb} ${arg}`).catch(no)
+  else await page.evaluate(l => { const k = window.bones.link; k.in.push(l); k.hold = false; if (/^\d+ step \d+ none/.test(l)) k.fast = true }, `${n} ${verb} ${arg}`).catch(no)
 }
 createServer(c => {
   let buf = '', in_ = false; c.setEncoding('utf8'); c.on('error', () => {})

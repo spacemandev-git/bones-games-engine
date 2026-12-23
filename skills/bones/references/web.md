@@ -12,7 +12,7 @@ To play it yourself: `python3 -m http.server -d build/web/my_game 8000`, then op
 
 | | Browser |
 | --- | --- |
-| Threads | none: `par` runs the same work on one thread. Move long generation to `init`, make it smaller, or bake it |
+| Threads | up to four where the page may share memory, else one, with the same results. Plan for one: move long generation to `init`, make it smaller, or bake it |
 | Files | fetched beside `index.html`; put them in `games/NAME/assets`. Saves go to the browser's local storage |
 | Settings | URL parameters instead of environment variables: `?SEED=4` for `app.env("SEED")` |
 | Sound | starts after the first key, click or touch, as browsers require |
@@ -25,7 +25,7 @@ Rules give the same bits in both, so a replay recorded natively checks in the br
 ## Hosting
 
 Any static host will do. All paths are relative, so a sub-folder works. Requirements: https (or localhost), `.wasm` sent as `application/wasm`, and compression, which more than halves the wasm.
-No special headers are needed, because there are no threads.
+No special headers are needed. For threads the page must be isolated: `isolate.js`, which lies beside the game, sees to that from the second visit on; or send `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`. On itch.io switch on "SharedArrayBuffer support". Without them the game runs on one thread.
 
 ## Size
 

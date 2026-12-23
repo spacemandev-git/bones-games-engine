@@ -1,0 +1,190 @@
+namespace mixer
+
+// A head to hear with: a table of outer-ear filters by direction, made once from published findings, not from a recording.
+// Everything is relative to a sound straight ahead at ear height, which passes unchanged.
+
+const TURNS: u64 = 25
+const RISES: u64 = 11
+/// Three second-order filters per direction, each b0 b1 b2 a1 a2.
+const CUE: u64 = 15
+/// Filters for 25 directions around (every 15 degrees, from behind over the far ear, 0 ahead, over the near ear, to behind)
+/// at 11 heights (every 15 degrees from 60 below to straight up).
+struct Pinnae { cue: Vec<f32> = [], shoulder: Vec<(f32, f32)> = [] }
+
+/// Linear between points (x, y).
+fn along(p: [(f32, f32)], x: f32) -> f32 {
+    if x <= p[0].0 { return p[0].1 }
+    for k in 1..p.len() { if x <= p[k].0 { return p[k - 1].1 + (p[k].1 - p[k - 1].1) * (x - p[k - 1].0) / (p[k].0 - p[k - 1].0) } }
+    p[p.len() - 1].1
+}
+fn Pinnae.new() -> Pinnae {
+    let t = Pinnae {}
+    for e in 0..RISES { for a in 0..TURNS {
+        let up = e.to_f32() * 15.0 - 60.0
+        let turn = (a.to_f32() * 15.0 - 180.0) / 57.29578
+        // Straight up, front and side and back are one place.
+        let flat = (up / 57.29578).cos()
+        let (ahead, near) = (turn.cos() * flat, turn.sin() * flat)
+        let behind = std.f32.max(-ahead, 0.0)
+        // The far ear hears round the head, and its folds matter less.
+        let own = 1.0 - 0.45 * std.f32.max(-near, 0.0)
+        // The rim of the ear shell cancels one frequency, higher the higher the sound (Hebrank and Wright 1974; Raykar et al. 2005).
+        let hz = along([(-60.0f32, 5600.0f32), (-30.0, 6400.0), (0.0, 7400.0), (30.0, 8900.0), (60.0, 10600.0), (90.0, 11500.0)], up) * (1.0 + 0.08 * near)
+        let deep = along([(-60.0f32, 15.0f32), (-30.0, 13.0), (0.0, 0.0), (15.0, 7.0), (45.0, 11.0), (75.0, 6.0), (90.0, 3.0)], up)
+        // Sideways and behind the notch is there at ear height too, though weaker.
+        deep = std.f32.max(deep * (1.0 - 0.45 * behind), 6.0 * (1.0 - std.f32.max(ahead, 0.0)) * flat)
+        // Where the notch of a sound ahead would be there is a hill instead; from above it is the "above" band at 8 kHz (Blauert 1969).
+        let hill = along([(-60.0f32, 2.0f32), (0.0, 0.0), (15.0, 3.0), (45.0, 6.5), (90.0, 8.0)], up) * (1.0 - 0.5 * behind)
+        // The flap of the ear shades what is behind and helps what is beside it.
+        let shade = 2.0 * std.f32.max(near, 0.0) - 8.5 * behind + along([(-60.0f32, -5.0f32), (-20.0, 0.0), (90.0, 0.0)], up)
+        let filters = [Biquad.new(.Peak, hz, 3.2, -deep * own), Biquad.new(.Peak, 7800.0, 1.8, hill * own), Biquad.new(.HighShelf, 3400.0, 0.7, shade * own)]
+        for f in filters { for v in [f.b0, f.b1, f.b2, f.a1, f.a2] { t.cue.push(v) } }
+        // The shoulders send a second copy, the later the higher the sound; from below they are in the way (Algazi et al. 2001).
+        let late = along([(-60.0f32, 0.1f32), (0.0, 0.35), (45.0, 0.58), (90.0, 0.75)], up) * 0.001 * SR
+        let loud = along([(-60.0f32, 0.0f32), (0.0, 0.0), (30.0, 0.2), (60.0, 0.32), (90.0, 0.36)], up)
+        t.shoulder.push((late, loud))
+    } }
+    t
+}
+/// Blends the four table directions around (`turn` from -pi to pi, `up`) into `out`, `much` of the full effect.
+/// Between two stable filters lies a stable one, so blending the numbers is safe.
+@overflow(wrap) fn Pinnae.blend(t: Pinnae, turn: f32, up: f32, much: f32, mut out: [f32]) -> (f32, f32) {
+    let x = ((turn * 57.29578 + 180.0) / 15.0).clamp(0.0, 23.999)
+    let y = ((up * 57.29578 + 60.0) / 15.0).clamp(0.0, 9.999)
+    let (i, j) = (x.to_u64(), y.to_u64())
+    let (u, v) = (x - i.to_f32(), y - j.to_f32())
+    let k = j * TURNS + i
+    let w = [(1.0 - u) * (1.0 - v), u * (1.0 - v), (1.0 - u) * v, u * v]
+    let (a, b, c, d) = (t.cue[k * CUE..k * CUE + CUE], t.cue[k * CUE + CUE..k * CUE + 2 * CUE], t.cue[(k + TURNS) * CUE..(k + TURNS + 1) * CUE], t.cue[(k + TURNS + 1) * CUE..(k + TURNS + 2) * CUE])
+    for n in 0..CUE { out[n] = a[n] * w[0] + b[n] * w[1] + c[n] * w[2] + d[n] * w[3] }
+    // Towards the filter that does nothing: the feedback numbers on both sides.
+    for f in 0..3u64 {
+        let g = f * 5
+        out[g] = 1.0 + (out[g] - 1.0) * much
+        out[g + 1] = out[g + 3] + (out[g + 1] - out[g + 3]) * much
+        out[g + 2] = out[g + 4] + (out[g + 2] - out[g + 4]) * much
+    }
+    let (s0, s1, s2, s3) = (t.shoulder[k], t.shoulder[k + 1], t.shoulder[k + TURNS], t.shoulder[k + TURNS + 1])
+    (s0.0 * w[0] + s1.0 * w[1] + s2.0 * w[2] + s3.0 * w[3], (s0.1 * w[0] + s1.1 * w[1] + s2.1 * w[2] + s3.1 * w[3]) * much)
+}
+
+/// The running filters of one voice: head shadow and three outer-ear filters for each ear, eight in all, as two rows of
+/// four that take their turns in one go. Lanes: left and right shadow, left and right notch; then hill, then shade.
+struct EarFilters {
+    /// Rows of b0 b1 b2 a1 a2 for the two vectors, as they are and as they are going to be.
+    now: [f32; 40] = [0.0; 40]
+    goal: [f32; 40] = [0.0; 40]
+    z: [f32; 24] = [0.0; 24]
+    late: f32 = 0.0
+    loud: f32 = 0.0
+    late_to: f32 = 0.0
+    loud_to: f32 = 0.0
+}
+/// Aims the filters at a direction. `turn` is how far to the right of straight ahead, `shadow` the two ears' alpha.
+fn EarFilters.aim(mut s: EarFilters, t: Pinnae, turn: f32, up: f32, much: f32, al: f32, ar: f32, radius: f32, fresh: bool) {
+    let (l, r) = ([0.0f32; 15], [0.0f32; 15])
+    let shoulder = t.blend(turn, up, much, mut r)
+    let _ = t.blend(-turn, up, much, mut l)
+    // Bilinear form of (alpha s + b) / (s + b) with b twice the speed of sound over the head's radius.
+    let b = 2.0 * SOUND_SPEED / radius
+    let k = 2.0 * SR
+    let u = 1.0 / (b + k)
+    let (p, q, z) = (b * u, k * u, (b - k) * u)
+    let to: [f32; 40] = [0.0; 40]
+    to[0] = p + al * q
+    to[1] = p + ar * q
+    to[4] = p - al * q
+    to[5] = p - ar * q
+    to[12] = z
+    to[13] = z
+    for n in 0..5u64 {
+        to[n * 4 + 2] = l[n]
+        to[n * 4 + 3] = r[n]
+        to[20 + n * 4] = l[5 + n]
+        to[21 + n * 4] = r[5 + n]
+        to[22 + n * 4] = l[10 + n]
+        to[23 + n * 4] = r[10 + n]
+    }
+    if fresh {
+        s.now = to
+        s.goal = to
+        s.late = shoulder.0
+        s.loud = shoulder.1
+        s.late_to = s.late
+        s.loud_to = s.loud
+        for n in 0..24u64 { s.z[n] = 0.0 }
+        return
+    }
+    // The same easing as gains and delays have; the shadow comes in eased already.
+    for n in 0..40u64 { s.goal[n] = if n < 20 && n % 4 < 2 { to[n] } else { s.now[n] + (to[n] - s.now[n]) * 0.2 } }
+    s.late_to = s.late + (shoulder.0 - s.late) * 0.2
+    s.loud_to = s.loud + (shoulder.1 - s.loud) * 0.2
+}
+@inline fn row(a: [f32; 40], n: u64) -> simd<f32, 4> { std.simd.f32x4.from_array([a[n * 4], a[n * 4 + 1], a[n * 4 + 2], a[n * 4 + 3]]) }
+@inline fn hold(a: [f32; 24], n: u64) -> simd<f32, 4> { std.simd.f32x4.from_array([a[n * 4], a[n * 4 + 1], a[n * 4 + 2], a[n * 4 + 3]]) }
+/// Two ears for a block: `x` holds `HISTORY` older samples, then the new ones. Every number glides.
+@overflow(wrap) fn EarFilters.run(mut s: EarFilters, e0: Ears, e1: Ears, x: [f32], mut l: [f32], mut r: [f32]) {
+    let n = 1.0 / BLOCK.to_f32()
+    let (dl, ddl, dr, ddr) = (e0.dl, (e1.dl - e0.dl) * n, e0.dr, (e1.dr - e0.dr) * n)
+    let (gl, dgl, gr, dgr) = (e0.gl, (e1.gl - e0.gl) * n, e0.gr, (e1.gr - e0.gr) * n)
+    let (late, dlate, loud, dloud) = (s.late, (s.late_to - s.late) * n, s.loud, (s.loud_to - s.loud) * n)
+    let w = x[0..HISTORY + BLOCK]
+    // The shoulders' copy is added first, to both ears alike.
+    let y: [f32; 256] = [0.0; 256]
+    if loud > 0.0 || s.loud_to > 0.0 {
+        for i in 64..HISTORY + BLOCK {
+            // The older part was heard under the settings that were; one block of error is a fraction of a sample.
+            let t = if i >= HISTORY { (i - HISTORY + 1).to_f32() } else { 0.0 }
+            let d = late + dlate * t
+            let a = d.to_i32().to_u64() & 63
+            let f = d - a.to_f32()
+            y[i] = w[i] + (w[i - a] + (w[i - a - 1] - w[i - a]) * f) * (loud + dloud * t)
+        }
+    } else { for i in 0..HISTORY + BLOCK { y[i] = w[i] } }
+    let k = std.simd.f32x4.splat(n)
+    let (a0, a1, a2, a3, a4) = (row(s.now, 0), row(s.now, 1), row(s.now, 2), row(s.now, 3), row(s.now, 4))
+    let (b0, b1, b2, b3, b4) = (row(s.now, 5), row(s.now, 6), row(s.now, 7), row(s.now, 8), row(s.now, 9))
+    let (da0, da1, da2, da3, da4) = ((row(s.goal, 0) - a0) * k, (row(s.goal, 1) - a1) * k, (row(s.goal, 2) - a2) * k, (row(s.goal, 3) - a3) * k, (row(s.goal, 4) - a4) * k)
+    let (db0, db1, db2, db3, db4) = ((row(s.goal, 5) - b0) * k, (row(s.goal, 6) - b1) * k, (row(s.goal, 7) - b2) * k, (row(s.goal, 8) - b3) * k, (row(s.goal, 9) - b4) * k)
+    let (z1, z2, z3, z4, ya, yb) = (hold(s.z, 0), hold(s.z, 1), hold(s.z, 2), hold(s.z, 3), hold(s.z, 4), hold(s.z, 5))
+    let tiny = std.simd.f32x4.splat(TINY)
+    for i in 0..BLOCK {
+        dl += ddl
+        dr += ddr
+        gl += dgl
+        gr += dgr
+        let (a, c) = (dl.to_i32().to_u64() & 63, dr.to_i32().to_u64() & 63)
+        let (i0, i1) = (HISTORY + i - a, HISTORY + i - c)
+        let vl = y[i0] + (y[i0 - 1] - y[i0]) * (dl - a.to_f32())
+        let vr = y[i1] + (y[i1 - 1] - y[i1]) * (dr - c.to_f32())
+        a0 = a0 + da0
+        a1 = a1 + da1
+        a2 = a2 + da2
+        a3 = a3 + da3
+        a4 = a4 + da4
+        b0 = b0 + db0
+        b1 = b1 + db1
+        b2 = b2 + db2
+        b3 = b3 + db3
+        b4 = b4 + db4
+        // Each stage takes what the one before it gave a sample ago.
+        let xb = std.simd.f32x4.from_array([std.simd.f32x4.lane(ya, 2), std.simd.f32x4.lane(ya, 3), std.simd.f32x4.lane(yb, 0), std.simd.f32x4.lane(yb, 1)])
+        let xa = std.simd.f32x4.from_array([vl, vr, std.simd.f32x4.lane(ya, 0), std.simd.f32x4.lane(ya, 1)])
+        ya = a0 * xa + z1
+        z1 = a1 * xa - a3 * ya + z2 + tiny
+        z2 = a2 * xa - a4 * ya + tiny
+        yb = b0 * xb + z3
+        z3 = b1 * xb - b3 * yb + z4 + tiny
+        z4 = b2 * xb - b4 * yb + tiny
+        l[i] += std.simd.f32x4.lane(yb, 2) * gl
+        r[i] += std.simd.f32x4.lane(yb, 3) * gr
+    }
+    s.now = s.goal
+    s.late = s.late_to
+    s.loud = s.loud_to
+    let at: u64 = 0
+    for v in [z1, z2, z3, z4, ya, yb] { for q in std.simd.f32x4.to_array(v) {
+        s.z[at] = q
+        at += 1
+    } }
+}

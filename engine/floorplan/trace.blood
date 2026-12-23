@@ -1,0 +1,151 @@
+namespace floorplan
+
+/// A straight stretch of the border of the ink. Ink lies to the right of the way from `a` to `b`.
+@derive(Copy) struct Side { a: math.Vec2, b: math.Vec2, d: math.Vec2 }
+fn Side.length(s: Side) -> f32 { s.a.distance(s.b) }
+
+/// Walks once around every patch of the mask and returns the border points, to a fraction of a pixel.
+fn Sheet.borders(s: Sheet, m: Mask) -> Vec<Vec<math.Vec2>> {
+    let seen: Vec<u8> = Vec.filled(m.on.len(), 0u8)
+    let out: Vec<Vec<math.Vec2>> = []
+    // Heading 0 right, 1 down, 2 left, 3 up; the paper is on the left hand.
+    let fx: [i32; 4] = [1, 0, -1, 0]
+    let fy: [i32; 4] = [0, 1, 0, -1]
+    for sy in 0..m.h { for sx in 0..m.w {
+        if !m.has(sx, sy) || m.has(sx, sy - 1) || seen[s.idx(sx, sy)] & 1 != 0 { continue }
+        let line: Vec<math.Vec2> = []
+        let (x, y, h) = (sx, sy, 0u64)
+        while seen[s.idx(x, y)] & (1u8 << h.to_u8()) == 0 {
+            let i = s.idx(x, y)
+            seen[i] = seen[i] | (1u8 << h.to_u8())
+            let (ox, oy) = (fy[h], -fx[h])
+            // Where between this pixel and the paper beside it the darkness passes one half.
+            let k: f32 = 0.5
+            if s.has(x + ox, y + oy) {
+                let (g, o) = (s.soft[i].to_f32(), s.soft[s.idx(x + ox, y + oy)].to_f32())
+                if g > 127.5 && o < 127.5 { k = (g - 127.5) / (g - o) }
+            }
+            line.push(v2(x.to_f32() + 0.5 + ox.to_f32() * k, y.to_f32() + 0.5 + oy.to_f32() * k))
+            if !m.has(x + fx[h], y + fy[h]) {
+                h = (h + 1) % 4
+            } else if !m.has(x + fx[h] + ox, y + fy[h] + oy) {
+                x += fx[h]
+                y += fy[h]
+            } else {
+                x += fx[h] + ox
+                y += fy[h] + oy
+                h = (h + 3) % 4
+            }
+        }
+        if line.len() > 7 { out.push(line) }
+    } }
+    out
+}
+/// Straightens a border (Douglas and Peucker 1973), then fits a line through the points of each stretch.
+fn straighten(p: [math.Vec2], slack: f32) -> Vec<Side> {
+    let n = p.len()
+    let (first, far) = (0u64, -1.0f32)
+    for i in 0..n { if p[i].distance(p[0]) > far {
+        far = p[i].distance(p[0])
+        first = i
+    } }
+    let (second, away) = (first, -1.0f32)
+    for i in 0..n { if p[i].distance(p[first]) > away {
+        away = p[i].distance(p[first])
+        second = i
+    } }
+    // Corners as steps from `first`; the walk ends where it began.
+    let half = (second + n - first) % n
+    if half == 0 { return [] }
+    let corners: Vec<u64> = [0, half, n]
+    let work: Vec<(u64, u64)> = [(0, half), (half, n)]
+    while work.len() > 0 {
+        let (i, j) = work[work.len() - 1]
+        work.truncate(work.len() - 1)
+        if j - i < 2 { continue }
+        let (a, b) = (p[(first + i) % n], p[(first + j) % n])
+        let (at, most) = (i, slack)
+        for k in i + 1..j {
+            let d = plans.to_line(p[(first + k) % n], a, b)
+            if d > most {
+                most = d
+                at = k
+            }
+        }
+        if at != i {
+            corners.push(at)
+            work.push((i, at))
+            work.push((at, j))
+        }
+    }
+    corners.sort()
+    let out: Vec<Side> = []
+    for c in 1..corners.len() {
+        let (i, j) = (corners[c - 1], corners[c])
+        let (a, b) = (p[(first + i) % n], p[(first + j) % n])
+        if a.distance(b) < 2.5 { continue }
+        // Corners are round after smoothing: leave their points out of the fit.
+        let trim = std.num.min((j - i) / 5, 4)
+        let (lo, hi) = (i + trim, j - trim)
+        let mid = math.Vec2.ZERO
+        for k in lo..=hi { mid = mid.add(p[(first + k) % n]) }
+        mid = mid.scale(1.0 / (hi - lo + 1).to_f32())
+        let (xx, xy, yy) = (0.0f32, 0.0f32, 0.0f32)
+        for k in lo..=hi {
+            let q = p[(first + k) % n].sub(mid)
+            xx += q.x * q.x
+            xy += q.x * q.y
+            yy += q.y * q.y
+        }
+        let t = 0.5 * std.f32.atan2(2.0 * xy, xx - yy)
+        let d = v2(t.cos(), t.sin())
+        if d.dot(b.sub(a)) < 0.0 { d = d.neg() }
+        out.push(Side { a: mid.add(d.scale(a.sub(mid).dot(d))), b: mid.add(d.scale(b.sub(mid).dot(d))), d })
+    }
+    out
+}
+/// How far the drawing lies turned, in radians: the direction most border runs along, up to 45 degrees.
+fn crooked(sides: [Side]) -> f32 {
+    let bins: Vec<f32> = Vec.filled(180, 0.0f32)
+    let q = std.f32.PI * 0.5
+    for s in sides { bins[std.num.min((std.f32.rem_euclid(std.f32.atan2(s.d.y, s.d.x), q) / q * 180.0).to_u64(), 179)] += s.length() }
+    let (best, most) = (0u64, -1.0f32)
+    for i in 0..180u64 {
+        let v = bins[(i + 179) % 180] + bins[i] * 1.5 + bins[(i + 1) % 180]
+        if v > most {
+            most = v
+            best = i
+        }
+    }
+    let mid = (best.to_f32() + 0.5) / 180.0 * q
+    let (sum, weight) = (0.0f32, 0.0f32)
+    for s in sides {
+        let d = std.f32.rem_euclid(std.f32.atan2(s.d.y, s.d.x) - mid + q * 0.5, q) - q * 0.5
+        // Long sides know the direction best: the error of a fit falls with the length.
+        let w = s.length() * s.length()
+        if d.abs() < 0.03 {
+            sum += d * w
+            weight += w
+        }
+    }
+    let a = mid + (if weight > 0.0 { sum / weight } else { 0.0 })
+    if a > q * 0.5 { a - q } else { a }
+}
+fn turned(p: math.Vec2, s: f32, c: f32) -> math.Vec2 { v2(p.x * c - p.y * s, p.x * s + p.y * c) }
+/// Turns the sides level and makes those that are nearly level or upright exactly so.
+fn level(sides: [Side], angle: f32) -> Vec<Side> {
+    let (s, c) = (-angle).sin_cos()
+    let out: Vec<Side> = []
+    for e in sides {
+        let (a, b) = (turned(e.a, s, c), turned(e.b, s, c))
+        let d = b.sub(a).normalize_or_zero()
+        let m = a.add(b).scale(0.5)
+        let slack = 0.02 + 0.9 / a.distance(b)
+        if d.y.abs() < slack && d.x.abs() > d.y.abs() {
+            out.push(Side { a: v2(a.x, m.y), b: v2(b.x, m.y), d: v2(if d.x > 0.0 { 1.0 } else { -1.0 }, 0.0) })
+        } else if d.x.abs() < slack {
+            out.push(Side { a: v2(m.x, a.y), b: v2(m.x, b.y), d: v2(0.0, if d.y > 0.0 { 1.0 } else { -1.0 }) })
+        } else { out.push(Side { a, b, d }) }
+    }
+    out
+}

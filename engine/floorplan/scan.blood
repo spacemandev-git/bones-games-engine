@@ -1,0 +1,221 @@
+namespace floorplan
+
+/// Why a drawing cannot be read, and what to change, in one sentence.
+pub struct Unreadable { pub why: str }
+
+/// The drawing as darkness, 0 paper to 255 ink.
+struct Sheet {
+    w: i32
+    h: i32
+    /// As drawn, and with grain and thin lines smoothed away.
+    raw: Vec<u8>
+    soft: Vec<u8>
+    /// How often the picture was halved.
+    shrunk: u32
+}
+fn Sheet.idx(s: Sheet, x: i32, y: i32) -> u64 { y.to_u64() * s.w.to_u64() + x.to_u64() }
+fn Sheet.has(s: Sheet, x: i32, y: i32) -> bool { x >= 0 && y >= 0 && x < s.w && y < s.h }
+/// Largest darkness of the pixels nearest to a point.
+fn Sheet.near(s: Sheet, p: math.Vec2) -> f32 {
+    let (x, y) = ((p.x - 0.5).floor().to_i32(), (p.y - 0.5).floor().to_i32())
+    let m: u8 = 0
+    for j in 0..2i32 { for i in 0..2i32 { if s.has(x + i, y + j) { m = std.num.max(m, s.raw[s.idx(x + i, y + j)]) } } }
+    m.to_f32() / 255.0
+}
+/// Darkness between pixels, 0..1.
+fn Sheet.sample(s: Sheet, p: math.Vec2) -> f32 {
+    let (x, y) = ((p.x - 0.5).floor(), (p.y - 0.5).floor())
+    let (u, v, i, j) = (p.x - 0.5 - x, p.y - 0.5 - y, x.to_i32(), y.to_i32())
+    let sum: f32 = 0.0
+    for q in [(0i32, 0i32, (1.0 - u) * (1.0 - v)), (1i32, 0i32, u * (1.0 - v)), (0i32, 1i32, (1.0 - u) * v), (1i32, 1i32, u * v)] {
+        if s.has(i + q.0, j + q.1) { sum += s.raw[s.idx(i + q.0, j + q.1)].to_f32() * q.2 }
+    }
+    sum / 255.0
+}
+
+/// Longest side worked on, pixels. Larger scans are halved until they fit.
+const LARGEST: u32 = 2400
+
+priv fn grey_of(im: image.Image) -> (u32, u32, Vec<u8>) {
+    let n = im.w.to_u64() * im.h.to_u64()
+    let g: Vec<u8> = Vec.filled(n, 0u8)
+    for i in 0..n {
+        let (r, gr, b, a) = (im.pixels[i * 4].to_u32(), im.pixels[i * 4 + 1].to_u32(), im.pixels[i * 4 + 2].to_u32(), im.pixels[i * 4 + 3].to_u32())
+        // On white paper where the picture is see-through.
+        g[i] = ((r * 54 + gr * 183 + b * 19) / 256 * a / 255 + 255 - a).to_u8()
+    }
+    (im.w, im.h, g)
+}
+priv fn halve(w: u32, h: u32, g: [u8]) -> (u32, u32, Vec<u8>) {
+    let (a, b) = (w / 2, h / 2)
+    let o: Vec<u8> = Vec.filled(a.to_u64() * b.to_u64(), 0u8)
+    for y in 0..b { for x in 0..a {
+        let i = (y * 2 * w + x * 2).to_u64()
+        let r = w.to_u64()
+        o[(y * a + x).to_u64()] = ((g[i].to_u32() + g[i + 1].to_u32() + g[i + r].to_u32() + g[i + r + 1].to_u32() + 2) / 4).to_u8()
+    } }
+    (a, b, o)
+}
+/// The value that `share` of the counted pixels stay below.
+priv fn quantile(h: [u32], share: f32) -> u32 {
+    let total: u32 = 0
+    for c in h { total += c }
+    let want = (total.to_f32() * share).to_u32()
+    let sum: u32 = 0
+    for i in 0..h.len() {
+        sum += h[i]
+        if sum > want { return i.to_u32() }
+    }
+    (h.len() - 1).to_u32()
+}
+/// The paper's own brightness everywhere: the middle of the lighter pixels per tile, smoothly joined, so shadows of a scan disappear.
+priv fn paper_level(w: u32, h: u32, g: [u8]) -> Vec<u8> {
+    let t = std.num.max(48, std.num.max(w, h) / 12)
+    let (nx, ny) = ((w + t - 1) / t, (h + t - 1) / t)
+    let lv: Vec<f32> = Vec.filled((nx * ny).to_u64(), 0.0f32)
+    let best: f32 = 0.0
+    for j in 0..ny { for i in 0..nx {
+        let hist: Vec<u32> = Vec.filled(256, 0u32)
+        for y in j * t..std.num.min(h, (j + 1) * t) { for x in i * t..std.num.min(w, (i + 1) * t) { hist[g[(y * w + x).to_u64()].to_u64()] += 1 } }
+        lv[(j * nx + i).to_u64()] = quantile(hist, 0.6).to_f32()
+        best = best.max(lv[(j * nx + i).to_u64()])
+    } }
+    // A tile full of ink says nothing about the paper.
+    for k in 0..lv.len() { if lv[k] < best * 0.55 { lv[k] = best } }
+    let out: Vec<u8> = Vec.filled(g.len(), 0u8)
+    for y in 0..h { for x in 0..w {
+        let (u, v) = (((x.to_f32() + 0.5) / t.to_f32() - 0.5).clamp(0.0, (nx - 1).to_f32()), ((y.to_f32() + 0.5) / t.to_f32() - 0.5).clamp(0.0, (ny - 1).to_f32()))
+        let (i, j) = (u.to_u32(), v.to_u32())
+        let (i1, j1) = (std.num.min(i + 1, nx - 1), std.num.min(j + 1, ny - 1))
+        let (fu, fv) = (u - i.to_f32(), v - j.to_f32())
+        let a = lv[(j * nx + i).to_u64()] * (1.0 - fu) + lv[(j * nx + i1).to_u64()] * fu
+        let b = lv[(j1 * nx + i).to_u64()] * (1.0 - fu) + lv[(j1 * nx + i1).to_u64()] * fu
+        out[(y * w + x).to_u64()] = (a * (1.0 - fv) + b * fv).to_u8()
+    } }
+    out
+}
+priv fn three(g: [u8], i: u64) -> u32 { g[i - 1].to_u32() + g[i].to_u32() * 2 + g[i + 1].to_u32() }
+priv fn lift(v: u8, ink: f32) -> u8 { (v.to_f32() * 255.0 / ink).min(255.0).to_u8() }
+/// The middle value of each 3 x 3 pixels, then a small blur: specks and hair lines go, straight edges stay where they are.
+priv fn smooth(w: u32, h: u32, g: [u8]) -> Vec<u8> {
+    let (sw, sh) = (w.to_u64(), h.to_u64())
+    let mid: Vec<u8> = Vec.filled(g.len(), 0u8)
+    let v: [u8; 9] = [0; 9]
+    for y in 1..sh - 1 { for x in 1..sw - 1 {
+        let i = y * sw + x
+        let k: u64 = 0
+        for j in [i - sw - 1, i - 1, i + sw - 1] { for q in 0..3u64 {
+            let c = g[j + q]
+            let m = k
+            while m > 0 && v[m - 1] > c {
+                v[m] = v[m - 1]
+                m -= 1
+            }
+            v[m] = c
+            k += 1
+        } }
+        mid[i] = v[4]
+    } }
+    let out: Vec<u8> = Vec.filled(g.len(), 0u8)
+    for y in 1..sh - 1 { for x in 1..sw - 1 {
+        let i = y * sw + x
+        out[i] = ((three(mid, i - sw) + three(mid, i) * 2 + three(mid, i + sw) + 8) / 16).to_u8()
+    } }
+    out
+}
+/// Turns a picture into darkness, or says why it cannot be a plan.
+fn Sheet.of(im: image.Image) -> Sheet fails { Unreadable } {
+    if im.w < 80 || im.h < 80 { fail Unreadable { why: "the picture is ${im.w} x ${im.h} pixels; a plan needs at least 80 each way, better 1000" } }
+    let (w, h, g) = grey_of(im)
+    let shrunk: u32 = 0
+    while w > LARGEST || h > LARGEST {
+        let half = halve(w, h, g)
+        w = half.0
+        h = half.1
+        g = half.2.clone()
+        shrunk += 1
+    }
+    let hist: Vec<u32> = Vec.filled(256, 0u32)
+    for c in g { hist[c.to_u64()] += 1 }
+    if quantile(hist, 0.995).to_i32() - quantile(hist, 0.005).to_i32() < 40 { fail Unreadable { why: "the picture is empty or too faint: the lines are hardly darker than the paper; raise the contrast" } }
+    if quantile(hist, 0.5) < 110 { fail Unreadable { why: "the ground is dark; walls must be dark on a light ground, so invert the picture" } }
+    let paper = paper_level(w, h, g)
+    let raw: Vec<u8> = Vec.filled(g.len(), 0u8)
+    for i in 0..g.len() { raw[i] = (255u32 - std.num.min(255u32, g[i].to_u32() * 255 / std.num.max(1u32, paper[i].to_u32()))).to_u8() }
+    let soft = smooth(w, h, raw)
+    // The cut that parts paper from ink best (Otsu 1979), and the mean darkness of the ink.
+    let dark: Vec<u32> = Vec.filled(256, 0u32)
+    for c in soft { dark[c.to_u64()] += 1 }
+    let (n, all) = (g.len().to_f32(), 0.0f32)
+    for i in 0..256u64 { all += i.to_f32() * dark[i].to_f32() / n }
+    let (cut, most, ink, below, sum) = (0u64, -1.0f32, 0.0f32, 0.0f32, 0.0f32)
+    for i in 0..255u64 {
+        below += dark[i].to_f32() / n
+        sum += i.to_f32() * dark[i].to_f32() / n
+        if below <= 0.0 || below >= 0.9999 { continue }
+        let (a, b) = (sum / below, (all - sum) / (1.0 - below))
+        let gain = below * (1.0 - below) * (a - b) * (a - b)
+        if gain > most {
+            most = gain
+            cut = i
+            ink = b
+        }
+    }
+    // Edges are neither paper nor ink, so the middle of the dark pixels says better how dark ink is.
+    for i in 0..cut + 1 { dark[i] = 0 }
+    if most > 0.0 { ink = quantile(dark, 0.6).to_f32() }
+    if ink < 45.0 { fail Unreadable { why: "no dark walls stand out from the paper: fill the walls in black or dark grey" } }
+    let (grey, black) = (0u32, 0u32)
+    for c in soft { if c.to_u64() <= cut { dark[c.to_u64()] += 1 } }
+    for i in 0..256u64 {
+        let k = i.to_f32() / ink
+        if k > 0.22 && k < 0.75 { grey += dark[i] }
+        if i > cut { black += dark[i] }
+    }
+    if grey.to_f32() / n > 0.16 { fail Unreadable { why: "this looks like a photo or a shaded picture, ${(grey.to_f32() / n * 100.0).to_u32()} % of it is neither paper nor ink; use a flat drawing or a scan" } }
+    if black.to_f32() / n > 0.5 { fail Unreadable { why: "more than half of the picture is dark; only the walls may be filled" } }
+    // Walls drawn in grey count as full ink.
+    for i in 0..raw.len() {
+        raw[i] = lift(raw[i], ink)
+        soft[i] = lift(soft[i], ink)
+    }
+    Sheet { w: w.to_i32(), h: h.to_i32(), raw, soft, shrunk }
+}
+
+/// Which pixels are wall: ink at least `cut` pixels thick.
+struct Mask { w: i32, h: i32, on: Vec<bool> }
+fn Mask.has(m: Mask, x: i32, y: i32) -> bool { x >= 0 && y >= 0 && x < m.w && y < m.h && m.on[(y * m.w + x).to_u64()] }
+fn Mask.at(m: Mask, p: math.Vec2) -> bool { m.has(p.x.floor().to_i32(), p.y.floor().to_i32()) }
+/// Thickness of the ink at each pixel: the shorter of its runs along x and y.
+fn Sheet.thickness(s: Sheet) -> Vec<u16> {
+    let n = s.soft.len()
+    let t: Vec<u16> = Vec.filled(n, 0u16)
+    let (w, h) = (s.w.to_u64(), s.h.to_u64())
+    for y in 0..h {
+        let x: u64 = 0
+        while x < w {
+            let a = x
+            while x < w && s.soft[y * w + x] > 127 { x += 1 }
+            for q in a..x { t[y * w + q] = (x - a).to_u16() }
+            x += 1
+        }
+    }
+    for x in 0..w {
+        let y: u64 = 0
+        while y < h {
+            let a = y
+            while y < h && s.soft[y * w + x] > 127 { y += 1 }
+            for q in a..y { t[q * w + x] = std.num.min(t[q * w + x], (y - a).to_u16()) }
+            y += 1
+        }
+    }
+    t
+}
+/// The thickness that `share` of the ink thicker than `from` pixels stays below.
+fn thick_quantile(t: [u16], from: f32, share: f32) -> f32 {
+    let hist: Vec<u32> = Vec.filled(2500, 0u32)
+    for v in t { if v > 0 && v.to_f32() > from { hist[v.to_u64()] += 1 } }
+    let any = false
+    for c in hist { if c > 0 { any = true } }
+    if any { quantile(hist, share).to_f32() } else { 0.0 }
+}

@@ -82,7 +82,16 @@ test "forged, repeated and broken packets are refused" (seed: u64) {
 }
 test "codes read the same however they are typed" {
     assert tidy_code(" ab-c de2 ") == "ABCDE2"
-    assert new_code(7).len() == 6 && new_code(7) != new_code(8)
+    assert new_code(7).len() == 16 && new_code(7) != new_code(8) && tidy_code(new_code(7)) == new_code(7)
+    assert show_code("ABCDEFGHJ") == "ABCD-EFGH-J" && tidy_code(show_code(new_code(9))) == new_code(9)
+    // Every bit of 80 counts.
+    let b: Vec<u8> = Vec.filled(10, 0u8)
+    let none = spell(b, CODE_LEN)
+    for i in 0..80u64 {
+        b[i / 8] = (1u32 << (i % 8).to_u32()).to_u8()
+        assert spell(b, CODE_LEN) != none
+        b[i / 8] = 0
+    }
     assert RoomKey.new("g", "ab cdef").tag == RoomKey.new("g", "ABCDEF").tag
 }
 
@@ -95,4 +104,32 @@ test "a message over the limit is dropped whole" {
     assert l.inbox.is_empty() && l.build.is_empty()
     l.take_frag(n, true, [5u8])
     assert l.inbox.len() == 1 && l.inbox[0].data == [5u8]
+}
+
+test "a show can be watched and not faked" (seed: u64) {
+    let room = RoomKey.new("t", "abc")
+    let show = Show.new(room)
+    let code = show.key.code()
+    let k = WatchKey.parse(show_code(code)) ?? WatchKey { place: 0, print: 0 }
+    assert code.len() == 26 && k == show.key && k.place != room.tag
+    assert WatchKey.parse("ABC") is .None && WatchKey.parse("ABCDEFGHJKLMNPQRSTUVWXYZ01") is .None
+    let p = show.seal(5, [1u8, 2, 3]) ?? []
+    let .Some(got) = k.open(4, p) else {
+        assert false
+        return
+    }
+    assert got.0 == 5 && got.1 == [1u8, 2, 3]
+    // Old ones, other rooms and changed ones do not count.
+    assert k.open(5, p) is .None && Show.new(RoomKey.new("t", "abd")).key.open(0, p) is .None
+    let r = Rng { state: seed }
+    for _ in 0..40u32 {
+        let q = p.clone()
+        let i = r.below(q.len())
+        q[i] = q[i] ^ (1 + r.below(255)).to_u8()
+        assert k.open(0, q) is .None && k.open(0, p[0..r.below(p.len())]) is .None
+    }
+    // Somebody else's signature, even with our place.
+    let fake = Show { key: k, ..Show.new(RoomKey.new("t", "evil")) }
+    assert k.open(0, fake.seal(9, [1u8]) ?? []) is .None
+    assert show.seal(1, Vec.filled(MAX_SHOW + 1, 0u8)) is .None && (show.seal(1, Vec.filled(MAX_SHOW, 0u8)) ?? []).len() <= MTU
 }

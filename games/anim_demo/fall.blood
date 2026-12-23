@@ -1,0 +1,171 @@
+namespace anim_demo
+
+/// Someone who can be knocked over.
+struct Victim { actor: Actor, walker: anim.Walker, puppet: Puppet, home: math.Vec3, pace: f32, place: anim.Xf }
+fn Victim.new(mut b: gfx.Batch, mut w: phys.World, seed: u32, home: math.Vec3, yaw: f32, pace: f32) -> Victim needs { rhi.Host } fails { anim.Bad } {
+    let d = anim.HumanDesc.random(seed)
+    let a = Actor.new(mut b, d.make())
+    let k = anim.Walker { at: home, yaw }
+    Victim { puppet: Puppet.new(mut w, a.rig, 72.0 * (d.height / 1.75).pow(3.0))?, actor: a, walker: k, home, pace, place: k.place() }
+}
+fn level(x: f32, z: f32) -> f32 { 0.0 * x * z }
+/// Animates, before the world steps.
+fn Victim.lead(mut v: Victim, mut w: phys.World, dt: f32) {
+    let s = v.puppet.doll.shove
+    if s.length_sq() > 0.0 {
+        v.walker.shove(s)
+        v.puppet.doll.shove = math.Vec3.ZERO
+    }
+    let want = anim.Move { forward: 0.0 }
+    if v.puppet.doll.steady() {
+        if v.pace > 0.0 { want = anim.Move { forward: v.pace, turn: v.pace / 1.9 } } else {
+            // Back to its own spot, facing where it faced.
+            let back = v.walker.place().inverse().point(v.home)
+            if back.length() > 0.35 { want = anim.Move { forward: (-back.z * 1.2).clamp(-0.8, 1.2), right: (back.x * 1.2).clamp(-0.8, 0.8) } }
+        }
+    }
+    v.walker.tick(v.actor.rig, want, dt, mut v.actor.pose, mut v.actor.world) { x, z => level(x, z) }
+    v.place = v.walker.place()
+    v.puppet.before(mut w, v.actor.rig, v.actor.pose, v.place)
+}
+fn Victim.follow(mut v: Victim, mut w: phys.World, dt: f32) {
+    let going = v.walker.place().q.mul_vec3(math.Vec3.new(v.walker.go.right, 0.0, -v.walker.go.forward))
+    v.place = v.puppet.after(mut w, v.actor.rig, v.place, going, dt, mut v.actor.pose) { x, z => level(x, z) }
+    if !v.puppet.doll.steady() {
+        v.walker.at = v.place.p
+        v.walker.yaw = 2.0 * std.f32.atan2(v.place.q.y, v.place.q.w)
+        v.walker.go = anim.Move { forward: 0.0 }
+        v.walker.feet.reset()
+    }
+    anim.to_world(v.actor.rig, v.actor.pose, mut v.actor.world)
+}
+/// The way a ball must leave `from` to meet `to` at `speed`.
+fn lob(from: math.Vec3, to: math.Vec3, speed: f32) -> math.Vec3 {
+    let t = to.distance(from) / speed
+    to.sub(from).scale(1.0 / t).add(math.Vec3.new(0.0, 4.905 * t, 0.0))
+}
+
+/// One person in an empty world, hit once at second 1: for films and tests.
+@derive(Copy) pub struct Trial { pub angle: f32 = 0.0, pub height: f32 = 1.25, pub kilos: f32 = 22.0, pub speed: f32 = 8.0, pub pace: f32 = 0.0 }
+struct Stage { world: phys.World, who: Victim, tick: u32 = 0 }
+fn Stage.new(c: anim.Character, t: Trial) -> Stage fails { anim.Bad } {
+    let w = phys.World.new()
+    let _ = w.add(phys.BodyDesc { shape: w.box(math.Vec3.new(60.0, 1.0, 60.0)), kind: .Static, pos: math.Vec3.new(0.0, -0.5, 0.0), friction: 0.8 })
+    let v = Victim { actor: Actor { model: 0, rig: c.rig.clone(), pose: c.rig.rest.clone(), world: c.rig.rest.clone(), skin: [] }, walker: anim.Walker {}, puppet: Puppet.new(mut w, c.rig, 75.0)?, home: math.Vec3.ZERO, pace: t.pace, place: anim.Xf {} }
+    Stage { world: w, who: v }
+}
+fn Stage.run(mut s: Stage, t: Trial) needs { std.tasks.Tasks } {
+    if s.tick == 60 {
+        let a = anim.deg(t.angle)
+        let away = s.who.place.q.mul_vec3(math.Vec3.new(a.sin(), 0.0, -a.cos()))
+        let going = s.who.place.q.mul_vec3(math.Vec3.new(0.0, 0.0, -s.who.walker.go.forward))
+        let goal = s.who.place.p.add(math.Vec3.new(0.0, t.height, 0.0)).add(going.scale(1.0 / t.speed))
+        let from = goal.add(away.scale(1.2))
+        let _ = s.world.add(phys.BodyDesc { shape: s.world.sphere(0.1 * (t.kilos / 4.0).cbrt()), pos: from, vel: lob(from, goal, t.speed), mass: t.kilos })
+    }
+    s.tick += 1
+    s.who.lead(mut s.world, STEP)
+    s.world.step()
+    s.who.follow(mut s.world, STEP)
+}
+/// `hit/ANGLE/HEIGHT/KILOS/SPEED/PACE/FROM/TO`: thrown from that angle (0 the front, 90 its right) at that height.
+fn knock(t: Trial, from: f32, to: f32, desc: anim.SheetDesc) -> geo.Image needs { std.tasks.Tasks } fails { anim.Bad } {
+    let c = anim.HumanDesc {}.make()
+    let g = Stage.new(c, t)?
+    let s = anim.Sheet.new(desc)
+    let due = from
+    for i in 0..(to / STEP).to_u32() + 1 {
+        g.run(t)
+        if i.to_f32() * STEP < due { continue }
+        // The camera stays with the hips.
+        let h = g.who.place.mul(g.who.actor.world[0]).p
+        let eye = anim.Motion { x: h.x, z: h.z }
+        let p = g.who.actor.pose.clone()
+        p[0] = eye.to_xf().inverse().mul(g.who.place).mul(p[0])
+        s.add(c, p, eye, i.to_f32() * STEP, 0)
+        due += (to - from) / (desc.cols * desc.rows).to_f32()
+    }
+    s.image()
+}
+
+@derive(Copy) struct Ball { body: u32, radius: f32, born: f32 }
+/// Three people who will not leave: one gets light knocks, one walks into heavy balls, one is knocked flat from both sides.
+/// Space throws a heavy ball from the camera at the one who walks, a click a light one.
+pub struct Brawl {
+    world: phys.World
+    who: Vec<Victim> = []
+    balls: Vec<Ball> = []
+    floor: u32
+    light: u32
+    heavy: u32
+    crate: u32
+    crates: Vec<u32> = []
+    time: f32 = 0.0
+    thrown: u32 = 0
+    eye: math.Vec3 = math.Vec3 { x: 0.0, y: 2.5, z: 6.6 }
+}
+pub fn Brawl.new(mut b: gfx.Batch) -> Brawl needs { rhi.Host } fails { anim.Bad } {
+    let w = phys.World.new()
+    let _ = w.add(phys.BodyDesc { shape: w.box(math.Vec3.new(80.0, 1.0, 80.0)), kind: .Static, pos: math.Vec3.new(0.0, -0.5, 0.0), friction: 0.8 })
+    let box = w.box(math.Vec3.splat(0.5))
+    let s = Brawl {
+        floor: floor(mut b, 14, math.Vec3.new(0.42, 0.43, 0.40), math.Vec3.new(0.36, 0.37, 0.35))
+        light: b.add_mesh(geo.sphere(1.0, 24), geo.Material { albedo: math.Vec3.new(0.95, 0.55, 0.10), rough: 0.5 })
+        heavy: b.add_mesh(geo.sphere(1.0, 32), geo.Material { albedo: math.Vec3.new(0.12, 0.13, 0.16), rough: 0.35, metal: 0.6 })
+        crate: b.add_mesh(geo.box(math.Vec3.splat(0.5)), geo.Material { albedo: math.Vec3.new(0.50, 0.34, 0.18), rough: 0.8 })
+        crates: [w.add(phys.BodyDesc { shape: box, pos: math.Vec3.new(x, 0.25 + y, z), density: 160.0 }) for (x, y, z) in [(-3.6f32, 0.0f32, -2.4f32), (-3.05, 0.0, -2.5), (-3.3, 0.5, -2.45), (3.4, 0.0, -2.2)]]
+        world: w
+    }
+    s.who.push(Victim.new(mut b, mut s.world, 41, math.Vec3.new(-2.3, 0.0, 0.6), 3.0, 0.0)?)
+    s.who.push(Victim.new(mut b, mut s.world, 47, math.Vec3.new(1.9, 0.0, -1.2), 0.0, 1.5)?)
+    s.who.push(Victim.new(mut b, mut s.world, 44, math.Vec3.new(2.3, 0.0, 1.2), 2.6, 0.0)?)
+    s
+}
+/// A ball for one person, from `angle` around it (0 its front, 90 its right), `far` metres off.
+fn Brawl.throw_at(mut s: Brawl, who: u64, angle: f32, far: f32, height: f32, kilos: f32, speed: f32) {
+    let v = s.who[who]
+    let h = v.place.mul(v.actor.world[0]).p
+    let a = anim.deg(angle)
+    let lead = v.place.q.mul_vec3(math.Vec3.new(v.walker.go.right, 0.0, -v.walker.go.forward)).scale(far / speed)
+    let goal = math.Vec3.new(h.x, height, h.z).add(lead)
+    s.throw(goal.add(v.place.q.mul_vec3(math.Vec3.new(a.sin() * far, 0.3, -a.cos() * far))), goal, kilos, speed)
+}
+fn Brawl.throw(mut s: Brawl, from: math.Vec3, to: math.Vec3, kilos: f32, speed: f32) {
+    let r = 0.1 * (kilos / 4.0).cbrt()
+    s.balls.push(Ball { body: s.world.add(phys.BodyDesc { shape: s.world.sphere(r), pos: from, vel: lob(from, to, speed), mass: kilos, rolling: 0.05 }), radius: r, born: s.time })
+}
+/// Throws from the camera.
+pub fn Brawl.aim(mut s: Brawl, i: app.Input) {
+    if !i.hit(app.KEY_SPACE) && !i.button_pressed[1] { return }
+    let v = s.who[1].place.mul(s.who[1].actor.world[0]).p
+    s.throw(s.eye, v.add(math.Vec3.new(0.0, 0.3, 0.0)), if i.hit(app.KEY_SPACE) { 26.0 } else { 6.0 }, 11.0)
+}
+pub fn Brawl.tick(mut s: Brawl, dt: f32) needs { std.tasks.Tasks } {
+    s.time += dt
+    let beat = (s.time * 60.0 + 0.5).floor().to_u32()
+    // A light ball every 2.3 seconds, a heavy one for the walker every 7 and for the third every 6.5.
+    if beat % 138 == 60 {
+        s.thrown += 1
+        s.throw_at(0, [0.0f32, 95.0, 180.0, 250.0, 20.0][(s.thrown % 5).to_u64()], 2.6, 1.2, [6.0f32, 5.0, 7.0][(s.thrown % 3).to_u64()], 9.0)
+    }
+    if beat % 420 == 100 && s.who[1].puppet.doll.steady() { s.throw_at(1, [80.0f32, 185.0, 330.0][(beat / 420 % 3).to_u64()], 3.0, if beat / 420 % 3 == 2 { 0.4 } else { 1.25 }, 26.0, 9.0) }
+    if beat % 390 == 30 && s.who[2].puppet.doll.steady() { s.throw_at(2, if beat / 390 % 2 == 0 { 0.0 } else { 180.0 }, 3.0, 1.25, 26.0, 9.0) }
+    // Old balls go.
+    if s.balls.len() > 0 && s.time - s.balls[0].born > 6.0 {
+        for l in s.balls { if s.time - l.born > 6.0 { s.world.remove(l.body) } }
+        s.balls = [l for l in s.balls if s.time - l.born <= 6.0]
+    }
+    for v in mut s.who { v.lead(mut s.world, dt) }
+    s.world.step()
+    for v in mut s.who { v.follow(mut s.world, dt) }
+}
+pub fn Brawl.draw(mut s: Brawl, mut b: gfx.Batch) -> gfx.Camera {
+    b.push(s.floor, math.Mat4.IDENTITY)
+    for c in s.crates { b.push(s.crate, s.world.transform(c)) }
+    for l in s.balls { b.push(if l.radius > 0.15 { s.heavy } else { s.light }, s.world.transform(l.body).mul(math.Mat4.from_scale(math.Vec3.splat(l.radius)))) }
+    for v in mut s.who {
+        let at = v.place
+        v.actor.draw(mut b, at)
+    }
+    gfx.Camera { eye: s.eye, target: math.Vec3.new(0.0, 0.55, 0.0), fov: 0.62 }
+}

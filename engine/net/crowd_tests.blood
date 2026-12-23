@@ -1,0 +1,67 @@
+namespace net
+
+/// One tick of a world with `viewers` players, each owning one of the first things, among `things` in all.
+struct Crowd { s: Server, r: Rng, things: u32, viewers: u32, side: f32, last: Vec<Vec<u8>> = [] }
+fn Crowd.new(viewers: u32, things: u32, side: f32) -> Crowd {
+    let c = Crowd { s: Server.new(ServerDesc { fields: 6, radius: 60.0, budget: 1000 }), r: Rng { state: 77 }, things, viewers, side, last: Vec.filled(viewers.to_u64(), []) }
+    for id in 1..=things { c.move_to(id, (c.r.unit() - 0.5) * side, (c.r.unit() - 0.5) * side) }
+    c
+}
+fn Crowd.move_to(mut c: Crowd, id: u32, x: f32, z: f32) {
+    c.s.put(id, 1, if id <= c.viewers { id } else { 0 }, x, z, [quant(x, 0.01), 0, quant(z, 0.01), (id % 360).to_i32(), 100, 3])
+    if id <= c.viewers { c.s.look(id, x, z) }
+}
+/// Everybody walks, a third of the other things move, and every viewer is sent a snapshot. Returns bytes sent.
+fn Crowd.tick(mut c: Crowd) -> u64 {
+    c.s.tick += 1
+    for id in 1..=c.things {
+        if id > c.viewers && (id + c.s.tick) % 3 != 0 { continue }
+        let i = id.to_u64() - 1
+        let p = c.s.places[i]
+        c.move_to(id, p.x + (c.r.unit() - 0.5) * 0.4, p.z + (c.r.unit() - 0.5) * 0.4)
+    }
+    let sum: u64 = 0
+    for uid in 1..=c.viewers {
+        let data = c.s.snapshot(uid)
+        sum += data.len()
+        c.last[uid.to_u64() - 1] = data
+    }
+    sum
+}
+
+test "1024 viewers on one server each see their own surroundings" {
+    let c = Crowd.new(1024, 4096, 1600.0)
+    let clients: Vec<Client> = []
+    for _ in 0..1024u32 { clients.push(Client.new(ClientDesc {})) }
+    let (bytes, most): (u64, u64) = (0, 0)
+    for _ in 0..12u32 {
+        bytes += c.tick()
+        for i in 0..1024u64 {
+            most = std.num.max(most, c.last[i].len())
+            assert clients[i].read(c.last[i])
+            assert c.s.hear(i.to_u32() + 1, clients[i].report())
+        }
+    }
+    // Everything stands still for a moment, so what did not fit before arrives.
+    for _ in 0..6u32 {
+        c.s.tick += 1
+        for i in 0..1024u64 {
+            let _ = clients[i].read(c.s.snapshot(i.to_u32() + 1))
+            let _ = c.s.hear(i.to_u32() + 1, clients[i].report())
+        }
+    }
+    let wrong = [i for i in 0..1024u64 if !agree(c.s, clients[i], i.to_u32() + 1)]
+    dbg("1024 viewers, 4096 things: ${bytes / 12 / 1024} bytes a viewer a tick, at most $most; ${wrong.len()} disagree")
+    assert wrong.is_empty() && most <= 1040 && c.s.viewers.len() == 1024
+}
+
+test "a tick for 1024 viewers in a crowd" {
+    let c = Crowd.new(1024, 4096, 500.0)
+    let bytes: u64 = 0
+    for _ in 0..3u32 { let _ = c.tick() }
+    let t0 = std.perf.now_ns().to_i64()
+    for _ in 0..10u32 { bytes += c.tick() }
+    let t1 = std.perf.now_ns().to_i64()
+    dbg("crowd: ${(t1 - t0) / 10000} us a tick, ${bytes / 10240} bytes a viewer")
+    assert bytes / 10240 < 1040
+}

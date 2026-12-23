@@ -1,5 +1,5 @@
 /// Simulated matter in small scenes. SCENE picks one (see `build`); QUALITY=low, medium, high or ultra; CELL=metres;
-/// SHOTS=folder with EVERY=n saves every n-th frame. Space pauses, dragging turns the camera.
+/// WAIT=ticks holds everything still that long at the start; SHOTS=folder with EVERY=n saves every n-th frame. Space pauses, dragging turns the camera.
 namespace fluid_demo
 
 /// A visible thing, and what matter feels of it. With a mass it moves, pushed by gravity and the first liquid.
@@ -10,6 +10,7 @@ struct Limb { model: u32, part: u32, local: math.Mat4 }
 
 pub struct Game {
     app: app.App
+    film: film.Film
     frame: gfx.Frame
     batch: gfx.Batch
     solids: fluid.Solids
@@ -30,6 +31,7 @@ pub struct Game {
     shots: str = ""
     every: u64 = 60
     tick: u32 = 0
+    wait: u64 = 0
     /// The tick at which the first liquid stops pouring; 0 never.
     stop: u32 = 0
     cpu_ms: f64 = 0.0
@@ -67,11 +69,13 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     let a = app.App.open("Bones matter", 1280, 720)
     let f = gfx.Frame.new()
     f.set_sky(gfx.Sky { wgsl: gfx.SKY_PAINTED })
-    f.post = gfx.Post { contrast: 1.12, saturation: 1.15, highlights: 0.85 }
-    let g = Game { app: a, batch: gfx.Batch.new(f), solids: fluid.Solids.none(), scene: app.env("SCENE") ?? "dam", frame: f }
+    f.post = if app.env("STILL") is .Some(_) { gfx.Post.STILL } else { gfx.Post { contrast: 1.12, saturation: 1.15, highlights: 0.85 } }
+    let crew = film.Film.open(mut a, mut f)
+    let g = Game { app: a, film: crew, batch: gfx.Batch.new(f), solids: fluid.Solids.none(), scene: app.env("SCENE") ?? "dam", frame: f }
     g.shots = app.env("SHOTS") ?? ""
     if app.env("BONES_HEADLESS").is_some() { g.pace = .Some(rhi.buffer(4, rhi.BUF_COPY_SRC | rhi.BUF_COPY_DST)) }
     g.every = number(app.env("EVERY"), 60.0).to_u64()
+    g.wait = number(app.env("WAIT"), 0.0).to_u64()
     g.build()
     g
 }
@@ -455,11 +459,13 @@ fn Game.step(mut g: Game) {
 
 pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     if !g.app.begin() { return }
+    g.film.begin(mut g.app)
     if g.app.input.hit(app.KEY_SPACE) { g.paused = !g.paused }
     if g.app.input.button[1] { g.turn += g.app.input.mouse_dx * 0.005 }
     let t0 = rhi.Plat.now_ms()
     if !g.paused {
         let want = (g.app.time * 60.0 + 0.5).to_u64()
+        want = if want > g.wait { want - g.wait } else { 0 }
         let n: u32 = 0
         while g.tick.to_u64() < want && n < 3 {
             g.step()
@@ -479,7 +485,8 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     let lights: Vec<gfx.Light> = []
     for x in g.gases { for l in x.lights() { lights.push(l) } }
     for x in g.liquids { for l in x.lights() { lights.push(l) } }
-    g.frame.begin(g.app.w, g.app.h, g.app.time, cam, g.env, lights)
+    let (lens, air) = g.film.view(mut g.frame, g.app, cam, g.env)
+    g.frame.begin(g.app.w, g.app.h, g.app.time, lens, air, lights)
     let c = rhi.Cmd.new()
     for x in mut g.liquids {
         x.upload(g.frame)
@@ -493,19 +500,22 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
         x.upload(g.frame)
         x.compute(mut c)
     }
-    for k in 0..gfx.CASCADES {
+    for k in g.frame.shadows() {
         g.frame.begin_shadow(mut c, k)
         g.batch.cast(mut c)
         for l in g.liquids { l.cast(mut c) }
         if k < 2 { for x in g.strands { x.cast(mut c) } }
         c.end()
     }
+    g.film.compute(g.frame, mut c)
     g.frame.begin_opaque(mut c)
     g.batch.draw(mut c)
     for l in g.liquids { l.draw(mut c) }
     for x in g.strands { x.draw(mut c) }
+    g.film.sky_draw(mut c)
     c.end()
     g.frame.begin_late(mut c)
+    g.film.sky_late(mut c)
     g.batch.draw_late(mut c)
     for l in g.liquids { l.draw_late(mut c) }
     for x in g.gases { x.draw_late(mut c) }
@@ -517,6 +527,7 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     if !g.shots.is_empty() && (g.app.frame + 1) % g.every == 0 { app.screenshot("${g.shots}/${1000 + (g.app.frame + 1) / g.every}.png", g.app.w, g.app.h) }
     if g.app.frame % 120 == 0 { g.best = Vec.filled(10, 1000.0f32) }
     for k in 1..10u32 { g.best[k.to_u64()] = std.f32.min(g.best[k.to_u64()], rhi.timing(k)) }
+    g.film.end(mut g.app)
     g.app.end()
 }
 pub fn main() -> u8 {

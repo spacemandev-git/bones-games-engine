@@ -1,0 +1,97 @@
+namespace gputest
+
+/// Runs `bones_brdf` and its parts over directions that cancel out, missing normals and extreme materials.
+const BRDF_WGSL: str = """
+@group(1) @binding(0) var<storage, read_write> out: array<vec4f>;
+fn way(i: u32) -> vec3f { if (i == 6u) { return vec3f(0.6, 0.8, 0.0); } let s = select(-1.0, 1.0, (i & 1u) == 1u); return select(vec3f(0), vec3f(s), vec3<bool>(i / 2u == 0u, i / 2u == 1u, i / 2u == 2u)); }
+@compute @workgroup_size(1) fn main(@builtin(global_invocation_id) id: vec3u) {
+  let k = id.x; let v = way(k % 7u); let l = way(k / 7u % 7u); var n = way(k / 49u % 7u); if (id.y >= 4u) { n = vec3f(0); }
+  var s = bones_surface(vec3f(0.9, 0.0, 0.5), n, select(0.0, 1.0, (id.y & 1u) == 1u), select(0.0, 1.0, (id.y & 2u) == 2u)); s.clearcoat = f32(id.z & 1u); s.sheen = f32(id.z >> 1u & 1u); s.translucency = f32(id.z >> 2u);
+  let at = (id.z * 8u + id.y) * 343u + k; out[at] = vec4f(bones_brdf_front(s, v, l) + bones_brdf_through(s, v, l) + bones_brdf(s, v, l), 1.0);
+}
+"""
+test "the surface maths stays finite whatever it is given" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let b = gfx.Batch.new(f)
+        let _ = shoot(mut f, mut b, dim(), [])
+        let own = rhi.layout([rhi.Slot.storage(0, rhi.COMPUTE)])
+        let n: u64 = 343 * 64
+        let to = rhi.buffer(n * 16, rhi.BUF_STORAGE | rhi.BUF_COPY_SRC)
+        let c = rhi.Cmd.new()
+        c.compute(0)
+        c.pipeline(rhi.compute(rhi.shader("${gfx.PRELUDE}${BRDF_WGSL}"), "main", [f.layout, own]))
+        c.group(0, f.group(false))
+        c.group(1, rhi.group(own, [rhi.Bind.buffer(0, to)]))
+        c.dispatch(343, 8, 8)
+        c.end()
+        assert c.submit()
+        assert rhi.take_error() == ""
+        let got = rhi.read_now(to, 0, n * 16)
+        for i in 0..n * 4 {
+            let bits = got[i * 4].to_u32() | got[i * 4 + 1].to_u32() << 8 | got[i * 4 + 2].to_u32() << 16 | got[i * 4 + 3].to_u32() << 24
+            // An exponent of all ones means infinity or not a number.
+            assert (bits >> 23) & 255 != 255
+            if i % 4 == 3 { assert bits == 0x3f800000 }
+        }
+    }
+}
+test "a roof keeps the light of the sky out when asked to" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let b = gfx.Batch.new(f)
+        let pale = geo.Material { rough: 0.9, albedo: math.Vec3.splat(0.8) }
+        let wall = b.add_mesh(geo.box(math.Vec3.new(6.0, 6.0, 0.1)), pale)
+        let roof = b.add_mesh(geo.box(math.Vec3.new(30.0, 0.2, 30.0)), pale)
+        b.push(wall, math.Mat4.from_translation(math.Vec3.new(0.0, 0.0, -1.0)))
+        let sky = gfx.Environment { zenith: math.Vec3.splat(0.2), horizon: math.Vec3.splat(0.2), ground: math.Vec3.splat(0.2), ..dim() }
+        let open = gfx.Environment { roofs: 0.9, ..sky }
+        let bare = middle(shoot(mut f, mut b, open, []))
+        b.push(roof, math.Mat4.from_translation(math.Vec3.new(0.0, 4.0, 0.0)))
+        let before = middle(shoot(mut f, mut b, sky, []))
+        let after = middle(shoot(mut f, mut b, open, []))
+        assert (bare.g - before.g).abs() < 8
+        assert after.g + 40 < before.g
+    }
+}
+test "a cell with too many lights keeps the brightness and shows no tiles" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let b = gfx.Batch.new(f)
+        let wall = b.add_mesh(geo.box(math.Vec3.new(9.0, 9.0, 0.1)), geo.Material { rough: 1.0, albedo: math.Vec3.splat(0.8) })
+        b.push(wall, math.Mat4.from_translation(math.Vec3.new(0.0, 0.0, -1.0)))
+        // The same light in all, from 100 lamps and from 1600.
+        let few: Vec<gfx.Light> = []
+        let many: Vec<gfx.Light> = []
+        for i in 0..100u32 { few.push(lamp(i % 10, i / 10, 0.7, 0.32)) }
+        for i in 0..1600u32 { many.push(lamp(i % 40, i / 40, 0.175, 0.02)) }
+        let a = shoot(mut f, mut b, dim(), few)
+        let z = shoot(mut f, mut b, dim(), many)
+        assert (middle(a).g - middle(z).g).abs() < 26
+        for y in 30..60u32 { for x in 30..60u32 { assert (pixel(z, x, y).g - pixel(z, x + 1, y).g).abs() < 5 } }
+    }
+}
+fn lamp(x: u32, y: u32, step: f32, power: f32) -> gfx.Light { gfx.Light { pos: math.Vec3.new((x.to_f32() + 0.5) * step - 3.5, (y.to_f32() + 0.5) * step - 3.5, 0.5), range: 3.0, color: math.Vec3.splat(power), shadow: false } }
+test "a lamp shines out of its own glowing bulb" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let b = gfx.Batch.new(f)
+        let wall = b.add_mesh(geo.box(math.Vec3.new(6.0, 6.0, 0.1)), geo.Material { rough: 0.9 })
+        let bulb = b.add_mesh(geo.sphere(0.2, 24), geo.Material { emissive: math.Vec3.splat(5.0) })
+        let shell = b.add_mesh(geo.sphere(0.2, 24), geo.Material {})
+        let at = math.Vec3.new(1.6, 0.0, 1.0)
+        let lamp = gfx.Light { pos: at, range: 8.0, color: math.Vec3.splat(3.0) }
+        let seen: Vec<i32> = []
+        for k in [bulb, shell] {
+            b.clear()
+            b.push(wall, math.Mat4.from_translation(math.Vec3.new(0.0, 0.0, -0.5)))
+            b.push(k, math.Mat4.from_translation(at))
+            seen.push(middle(shoot(mut f, mut b, dim(), [lamp])).g)
+        }
+        assert seen[0] > seen[1] + 40
+    }
+}

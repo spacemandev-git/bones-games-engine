@@ -45,14 +45,23 @@ fn placed_at(i: i32, p: vec3f, detail: f32, lod: f32, swell: f32) -> f32 {
 fn cloud_at(p: vec3f, detail: f32, lod: f32, swell: f32) -> f32 {
   var d = 0.0; for (var i = 0; i < i32(k.band.z); i++) { d += layer_at(i, p, detail, lod, swell); } for (var i = 0; i < i32(k.band.w); i++) { d = max(d, placed_at(i, p, detail, lod, swell)); } return min(d, 1.5);
 }
-/// How far away the nearest volume that may hold cloud is, at least.
-fn gap_at(p: vec3f) -> f32 {
-  var g = 1e9; for (var i = 0; i < i32(k.band.z); i++) { let a = k.layers[i].a; g = min(g, max(a.z - p.y, p.y - a.z - a.w)); }
-  for (var i = 0; i < i32(k.band.w); i++) { let c = k.placed[i]; let o = abs(p - c.p.xyz - vec3f(0.0, c.s.y * 0.5, 0.0)); g = min(g, max(length(o.xz) - length(c.s.xz) * 0.5, o.y - c.s.y * 0.5)); }
+var<private> spans: array<vec2f, 10>;  // where the ray is inside each layer, then over each placed cloud
+/// Fills `spans`. Like the whole march, a ray counts a layer only until it first leaves it.
+fn find_spans(eye: vec3f, d: vec3f, e: f32) {
+  for (var i = 0; i < i32(k.band.z); i++) { let l = k.layers[i].a; let a = shell(e, d.y, l.z); let b = shell(e, d.y, l.z + l.w); var s = vec2f(1.0, -1.0);
+    if (e < l.z) { if (!hits_ground(e, d.y)) { s = vec2f(a.y, b.y); } } else if (e <= l.z + l.w) { s = vec2f(0.0, select(b.y, a.x, d.y < 0.0 && a.x > 0.0)); } else if (b.y > 0.0 && b.x <= b.y) { s = vec2f(b.x, select(b.y, a.x, a.x > 0.0)); } spans[i] = s; }
+  for (var i = 0; i < i32(k.band.w); i++) { let c = k.placed[i]; let o = eye.xz - c.p.xz; let a = max(dot(d.xz, d.xz), 1e-9); let b = dot(o, d.xz); let r2 = dot(c.s.xz, c.s.xz) * 0.25; let q = b * b - a * (dot(o, o) - r2);
+    spans[i + 2] = select(vec2f(1.0, -1.0), (vec2f(-1.0, 1.0) * sqrt(max(q, 0.0)) - b) / a, q > 0.0); }
+}
+/// Metres along the ray to the next volume that may hold cloud: 0 inside one, very far when none is left.
+fn gap_at(p: vec3f, t: f32, dy: f32) -> f32 {
+  var g = 1e9; for (var i = 0; i < i32(k.band.z); i++) { let s = spans[i]; if (t < s.y) { g = min(g, s.x - t); } }
+  // The height over the sea changes a little faster than the ray climbs, because the ground falls away.
+  for (var i = 0; i < i32(k.band.w); i++) { let s = spans[i + 2]; if (t >= s.y) { continue; } let c = k.placed[i]; let v = max(c.p.y - p.y, p.y - c.p.y - c.s.y); if (p.y > c.p.y + c.s.y && dy > 0.0) { continue; } g = min(g, max(s.x - t, v / (abs(dy) + 0.05))); }
   return max(g, 0.0);
 }
 fn depth_to_light(p: vec3f, lod: f32) -> f32 {
-  var t = 0.0; var s = 45.0; var at = 0.0; for (var i = 0; i < 6; i++) { let q = p + k.key.xyz * (at + s * 0.5); t += cloud_at(q, 0.0, lod + f32(i) * 0.4, 0.0) * s; at += s; s *= 1.9; if (q.y > k.band.y) { break; } } return t * THICK;
+  var t = 0.0; var s = 45.0; var at = 0.0; for (var i = 0; i < 6; i++) { let q = p + k.key.xyz * (at + s * 0.5); t += cloud_at(q, 0.0, lod + 0.5 + f32(i) * 0.5, 0.0) * s; at += s; s *= 1.9; if (q.y > k.band.y) { break; } } return t * THICK;
 }
 /// Light scattered towards the eye by dense cloud: a few octaves stand in for many bounces (Wrenninge 2013).
 fn cloud_light(p: vec3f, up_y: f32, dens: f32, cs: f32, lod: f32) -> vec3f {
@@ -86,19 +95,19 @@ fn march(eye: vec3f, d: vec3f, noise: f32, steps: i32, loose: f32) -> March {
   // From orbit the noise averages out: `plump` thickens what is left.
   let plump = 0.14 * ramp(30000.0, 300000.0, eye.y); var near = 0.0; var sum = 0.0; var weight = 0.0;
   if (t1 > t0) {
-    var t = t0; var search = true; var empty = 0; var done = t0; t += noise * max(90.0, t0 * 0.03) * loose;
+    find_spans(eye, d, e); var t = t0; var search = true; var l = vec3f(0); var lit = -9; var empty = 0; var done = t0; t += noise * max(90.0, t0 * 0.03) * loose;
     for (var i = 0; i < steps; i++) {
       if (t >= t1 || r.t < 0.012) { break; } var small = max(24.0, t * 0.0075) * loose;
       // Long looks along a deck: stretch the steps so that the last one arrives.
       var big = max(95.0, t * max(0.03, pow(t1 / max(t, 400.0), 1.1 / f32(steps - i)) - 1.0)) * loose;
       let span = t1 - t0; small = min(small, max(span * 0.05, 24.0)); big = min(big, max(span * 0.12, 60.0));
-      let q = vec3f(d.x * t, eye.y + d.y * t, d.z * t); let p = vec3f(eye.x + q.x, altitude(q), eye.z + q.z); let g = gap_at(p);
-      if (g > 0.0) { t += max(g * 0.98, big * 0.5); search = true; continue; }
+      let q = vec3f(d.x * t, eye.y + d.y * t, d.z * t); let p = vec3f(eye.x + q.x, altitude(q), eye.z + q.z); let g = gap_at(p, t, d.y);
+      if (g > 0.0) { t += g + big * (0.02 + 0.5 * noise); search = true; continue; }
       let lod = clamp(log2(max(t * 0.002 * loose, 1.0) / 40.0), 0.0, 4.0);
-      if (search) { if (cloud_at(p, 0.0, lod, 0.09 + plump) > 0.0) { search = false; empty = 0; t = max(t - big * (0.75 + 0.25 * noise), done); } else { t += big; } continue; }
+      if (search) { if (cloud_at(p, 0.0, lod + 1.0, 0.09 + plump) > 0.0) { search = false; empty = 0; t = max(t - big * (0.75 + 0.25 * noise), done); } else { t += big; } continue; }
       let c = cloud_at(p, select(0.0, 1.0 + ramp(5000.0, 1200.0, t), t < 40000.0), lod, plump); done = t;
       if (c <= 0.002) { empty++; if (empty > 5) { search = true; } t += small * 1.6; continue; }
-      empty = 0; let up = dot(vec3f(q.x, q.y + RG, q.z) / (RG + p.y), k.key.xyz); let l = cloud_light(p, up, c, cs, lod); let x = exp(-c * THICK * small);
+      empty = 0; let up = dot(vec3f(q.x, q.y + RG, q.z) / (RG + p.y), k.key.xyz); if (i - lit > 1 || (i & 1) == 0) { lit = i; l = cloud_light(p + d * small * 0.5, up, c, cs, lod); } let x = exp(-c * THICK * small);
       let w = r.t * (1.0 - x); r.l += l * w; if (weight == 0.0) { near = t; } sum += t * w; weight += w; r.t *= x; t += small;
     }
   }
@@ -109,8 +118,9 @@ fn march(eye: vec3f, d: vec3f, noise: f32, steps: i32, loose: f32) -> March {
 }
 """
 const MARCH: str = """
+/// Every second block of 8 by 8 rays is marched in a frame, all of them after a cut and during lightning.
 @compute @workgroup_size(8, 8) fn screen(@builtin(global_invocation_id) id: vec3u) {
-  if (any(vec2f(id.xy) >= k.size.xy)) { return; } let uv = (vec2f(id.xy) * 2.0 + k.step.xy + 0.5) / k.size.zw; let d = screen_ray(uv).xyz;
+  if (any(vec2f(id.xy) >= k.size.xy) || !marched(vec2i(id.xy))) { return; } let uv = (vec2f(id.xy) * 2.0 + k.step.xy + 0.5) / k.size.zw; let d = screen_ray(uv).xyz;
   let r = march(bones.eye.xyz, d, fract(ign(vec2f(id.xy)) + k.step.w * 0.61803399), i32(k.step.z), 1.0);
   textureStore(dst, id.xy, vec4f(min(r.l, vec3f(200.0)), r.t)); textureStore(dst_depth, id.xy, vec4f(r.near * 0.001, r.mean * 0.001, 0, 0));
 }
@@ -122,11 +132,11 @@ const MARCH: str = """
   textureStore(dst, id.xy, vec4f(exp(-tau * THICK * slant * 0.6), select(vec2f(top, bottom), vec2f(k.band.y, k.band.x), top < bottom), 1.0));
 }
 fn sky_seen(eye_y: f32, d: vec3f) -> vec3f { return textureSampleLevel(view_tex, clamped, view_uv(d, eye_y), 0.0).rgb; }
-/// The environment cube, faces side by side; only the face named by `k.wind.w` unless that is negative.
+/// The environment cube from the face `k.wind.w` on.
 @compute @workgroup_size(8, 8) fn cube_face(@builtin(global_invocation_id) id: vec3u) {
-  let n = textureDimensions(dst_cube).x; let f = id.x / n; if (k.wind.w >= 0.0 && f != u32(k.wind.w)) { return; } let at = vec2u(id.x % n, id.y); let u = (vec2f(at) + 0.5) / f32(n) * 2.0 - 1.0; var d = vec3f(-u.x, -u.y, -1.0);
+  let n = textureDimensions(dst_cube).x; let f = u32(k.wind.w) + id.z; let at = id.xy; let u = (vec2f(at) + 0.5) / f32(n) * 2.0 - 1.0; var d = vec3f(-u.x, -u.y, -1.0);
   if (f == 0u) { d = vec3f(1.0, -u.y, -u.x); } else if (f == 1u) { d = vec3f(-1.0, -u.y, u.x); } else if (f == 2u) { d = vec3f(u.x, 1.0, u.y); } else if (f == 3u) { d = vec3f(u.x, -1.0, -u.y); } else if (f == 4u) { d = vec3f(u.x, -u.y, 1.0); }
-  d = normalize(d); let r = march(bones.eye.xyz, d, 0.5, 40, 3.0); textureStore(dst_cube, at, f, vec4f(min(sky_seen(bones.eye.y, d) * r.t + r.l, vec3f(60.0)), 1.0));
+  d = normalize(d); let r = march(bones.eye.xyz, d, 0.5, 64, 1.5); textureStore(dst_cube, at, f, vec4f(min(sky_seen(bones.eye.y, d) * r.t + r.l, vec3f(60.0)), 1.0));
 }
 """
 /// Fills in the pixels this frame did not march from the last picture.
@@ -138,28 +148,22 @@ const RESOLVE: str = """
 @group(1) @binding(5) var old_depth: texture_2d<f32>;
 @group(1) @binding(6) var dst: texture_storage_2d<rgba16float, write>;
 @group(1) @binding(7) var dst_depth: texture_storage_2d<rgba16float, write>;
-@compute @workgroup_size(8, 8) fn resolve(@builtin(global_invocation_id) id: vec3u) {
-  if (any(vec2f(id.xy) >= k.size.zw)) { return; } let at = vec2f(id.xy); let c = vec2i(floor((at - k.step.xy) * 0.5 + 0.5)); let top = vec2i(k.size.xy) - 1; var lo = vec4f(1e9); var hi = vec4f(-1e9); var sum = vec4f(0); var sq = vec4f(0); var now = vec4f(0); var dep = vec2f(0); var dw = 0.0; var w = 0.0;
+@group(1) @binding(8) var dst_tile: texture_storage_2d<rgba8unorm, write>;
+var<workgroup> most: atomic<u32>;
+/// Also notes how much cloud each tile of 8 by 8 holds at most, for the pass in front of the scene.
+@compute @workgroup_size(8, 8) fn resolve(@builtin(global_invocation_id) id: vec3u, @builtin(workgroup_id) tile: vec3u, @builtin(local_invocation_index) li: u32) {
+  if (li == 0u) { atomicStore(&most, 0u); } workgroupBarrier(); if (all(vec2f(id.xy) < k.size.zw)) { atomicMax(&most, u32(ceil(saturate(1.0 - blend(id) - 1e-4) * 255.0))); } workgroupBarrier(); if (li == 0u) { textureStore(dst_tile, tile.xy, vec4f(f32(atomicLoad(&most)) / 255.0)); }
+}
+/// Writes one pixel and returns how much light the clouds let through there.
+fn blend(id: vec3u) -> f32 {
+  let at = vec2f(id.xy); let c = vec2i(floor((at - k.step.xy) * 0.5 + 0.5)); let top = vec2i(k.size.xy) - 1; var lo = vec4f(1e9); var hi = vec4f(-1e9); var sum = vec4f(0); var sq = vec4f(0); var now = vec4f(0); var dep = vec2f(0); var dw = 0.0; var w = 0.0;
   for (var y = -1; y <= 1; y++) { for (var x = -1; x <= 1; x++) {
     let q = clamp(c + vec2i(x, y), vec2i(0), top); let v = textureLoad(fresh, q, 0); let z = textureLoad(fresh_depth, q, 0).rg; let o = vec2f(q) * 2.0 + k.step.xy - at; let g = exp(-dot(o, o) * 0.55); now += v * g; let s = g * (1.0 - v.a) + 1e-6; if (z.y > 0.0) { dep += z * s; dw += s; } w += g; sum += v; sq += v * v; lo = min(lo, v); hi = max(hi, v);
   } }
   now /= w; dep /= max(dw, 1e-9); let mean = sum / 9.0; let dev = sqrt(max(sq / 9.0 - mean * mean, vec4f(0))); let uv = (at + 0.5) / k.size.zw; let r = screen_ray(uv); let t = select(60000.0, dep.y * 1000.0, dep.y > 0.0);
-  let q = bones.prev_vp * vec4f(bones.eye.xyz + r.xyz * t - k.wind.xyz * step(1.0, t), 1.0); let p = q.xy / q.w * vec2f(0.5, -0.5) + 0.5; var a = 1.0;
-  let hit = all(vec2i(vec2f(c) * 2.0 + k.step.xy) == vec2i(id.xy)); if (k.vol.w > 0.0 && q.w > 0.0 && all(p > vec2f(0.0)) && all(p < vec2f(1.0))) { a = select(0.04, 0.12, hit) + min(length((p - uv) * k.size.zw) * 0.035, 0.16); }
+  let q = bones.prev_vp * vec4f(bones.eye.xyz + r.xyz * t - k.wind.xyz * step(1.0, t), 1.0); let p = q.xy / q.w * vec2f(0.5, -0.5) + 0.5; var a = 1.0; let old_ok = k.vol.w > 0.0 && q.w > 0.0 && all(p > vec2f(0.0)) && all(p < vec2f(1.0));
+  let hit = all(vec2i(vec2f(c) * 2.0 + k.step.xy) == vec2i(id.xy)); if (old_ok) { a = select(0.0, select(0.08, 0.24, hit) + min(length((p - uv) * k.size.zw) * 0.07, 0.3) + 0.35 * k.vol.z, marched(c)); }
   let h = clamp(textureSampleLevel(old, clamped, p, 0.0), max(mean - dev * 2.0, lo) - 0.002, min(mean + dev * 2.0, hi) + 0.002); let hz = textureSampleLevel(old_depth, clamped, p, 0.0).rg;
-  textureStore(dst, id.xy, mix(h, now, a)); textureStore(dst_depth, id.xy, vec4f(select(dep, mix(hz, dep, max(a, 0.1)), hz.y > 0.0 && dw > 0.0), 0, 0));
-}
-"""
-/// Rougher copies of the environment cube.
-const CUBE_MIPS: str = """
-@group(0) @binding(0) var src: texture_cube<f32>;
-@group(0) @binding(1) var clamped: sampler;
-@group(0) @binding(2) var dst: texture_storage_2d_array<rgba16float, write>;
-@compute @workgroup_size(4, 4, 6) fn blur(@builtin(global_invocation_id) id: vec3u) {
-  let n = textureDimensions(dst).x; if (id.x >= n || id.y >= n) { return; } let u = (vec2f(id.xy) + 0.5) / f32(n) * 2.0 - 1.0; var d = vec3f(-u.x, -u.y, -1.0); let f = id.z;
-  if (f == 0u) { d = vec3f(1.0, -u.y, -u.x); } else if (f == 1u) { d = vec3f(-1.0, -u.y, u.x); } else if (f == 2u) { d = vec3f(u.x, 1.0, u.y); } else if (f == 3u) { d = vec3f(u.x, -1.0, -u.y); } else if (f == 4u) { d = vec3f(u.x, -u.y, 1.0); }
-  d = normalize(d); let a = normalize(cross(d, select(vec3f(0, 1, 0), vec3f(1, 0, 0), abs(d.y) > 0.9))); let b = cross(d, a); var s = vec3f(0); var w = 0.0;
-  for (var i = 0; i < 16; i++) { let r = sqrt((f32(i) + 0.5) / 16.0) * 1.7 / f32(n); let t = f32(i) * 2.39996323; let g = exp(-r * r * f32(n * n) * 0.6); s += g * textureSampleLevel(src, clamped, normalize(d + (a * cos(t) + b * sin(t)) * r * 1.4), 0.0).rgb; w += g; }
-  textureStore(dst, id.xy, id.z, vec4f(s / w, 1.0));
+  let c1 = mix(h, now, a); textureStore(dst, id.xy, c1); textureStore(dst_depth, id.xy, vec4f(select(dep, mix(hz, dep, max(a, 0.1)), hz.y > 0.0 && dw > 0.0), 0, 0)); return c1.a;
 }
 """

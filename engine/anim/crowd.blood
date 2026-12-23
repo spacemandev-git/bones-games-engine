@@ -16,10 +16,15 @@ namespace anim
     fade: f32 = 0.0
     span: f32 = 1.0
     due: bool = true
+    /// Ticks until the next refresh. A new member starts at 0 and shows its pose at once.
+    left: u32 = 0
+    fresh: bool = true
 }
 @derive(Copy) pub struct CrowdDesc {
     /// Members nearer than this many metres update every tick, then every 2nd, 4th and 8th at each doubling.
     pub near: f32 = 25.0
+    /// Moves those further away evenly between refreshes; off, they step. A change of clip shows up to 8 ticks late out there.
+    pub smooth: bool = true
 }
 /// A thousand characters that share a rig and clips. `tick` gives the same result on any number of threads.
 pub struct Crowd {
@@ -29,11 +34,16 @@ pub struct Crowd {
     pub palette: Vec<math.Mat4> = []
     pub per: u64
     tick: u32 = 0
+    /// What each matrix gains per tick.
+    gain: Vec<math.Mat4> = []
 }
 pub fn Crowd.new(rig: Rig, desc: CrowdDesc) -> Crowd { Crowd { desc, per: rig.skin.len() } }
 pub fn Crowd.add(mut c: Crowd, m: Member) -> u64 {
     c.members.push(m)
-    for _i in 0..c.per { c.palette.push(math.Mat4.IDENTITY) }
+    for _i in 0..c.per {
+        c.palette.push(math.Mat4.IDENTITY)
+        c.gain.push(math.Mat4.ZERO)
+    }
     c.members.len() - 1
 }
 /// Switches a member to another clip over `fade` seconds.
@@ -63,30 +73,56 @@ pub fn Crowd.tick(mut c: Crowd, rig: Rig, clips: [Anim], eye: math.Vec3, dt: f32
         m.old_time = clips[m.old.to_u64()].wrap(m.old_time + dt * m.rate)
         m.fade = std.f32.max(m.fade - dt, 0.0)
         let d = m.at.distance(eye) / c.desc.near
-        let every: u32 = if d < 1.0 { 1 } else if d < 2.0 { 2 } else if d < 4.0 { 4 } else { 8 }
-        m.due = c.tick == 0 || (c.tick + i.to_u32()) % every == 0
+        let every: u32 = if m.fresh || d < 1.0 { 1 } else if d < 2.0 { 2 } else if d < 4.0 { 4 } else { 8 }
+        let slot = (c.tick + i.to_u32()) % every
+        m.due = m.left == 0 || slot == 0
+        if m.due { m.left = every - slot }
+        m.left -= 1
+        m.fresh = false
         c.members[i] = m
     }
     c.tick += 1
+    let even = c.desc.smooth
     let (per, n) = (c.per, rig.len())
     let members = c.members.view_of()
     let batch: u64 = 16
-    par.chunks(mut c.palette, per * batch) { k, mut out =>
+    // Those due aim for the pose of the tick before their next refresh; everyone then moves one step closer.
+    let shown = c.palette.view_of()
+    par.chunks(mut c.gain, per * batch) { k, mut out =>
         let pose: Vec<Xf> = Vec.filled(n, Xf {})
         let spare: Vec<Xf> = Vec.filled(n, Xf {})
         for i in 0..out.len() / per {
             let m = members[k * batch + i]
             if !m.due { continue }
-            clips[m.clip.to_u64()].sample(m.time, mut pose)
-            if m.fade > 0.0 {
-                clips[m.old.to_u64()].sample(m.old_time, mut spare)
-                blend(mut pose, spare, smooth(0.0, 1.0, m.fade / m.span))
+            let ahead = if even { m.left.to_f32() * dt } else { 0.0 }
+            clips[m.clip.to_u64()].sample(m.time + ahead * m.rate, mut pose)
+            if m.fade > ahead {
+                clips[m.old.to_u64()].sample(m.old_time + ahead * m.rate, mut spare)
+                blend(mut pose, spare, smooth(0.0, 1.0, (m.fade - ahead) / m.span))
             }
             to_world(rig, pose, mut spare)
             rig.palette(spare, mut out[i * per..i * per + per])
+            let share = if even { 1.0 / (m.left + 1).to_f32() } else { 1.0 }
+            let at = (k * batch + i) * per
+            for j in i * per..i * per + per { out[j] = part_way(shown[at + j - i * per], out[j], share) }
+        }
+    }
+    let gain = c.gain.view_of()
+    par.chunks(mut c.palette, per * batch) { k, mut out =>
+        let at = k * batch * per
+        for i in 0..out.len() / per {
+            if !even && !members[k * batch + i].due { continue }
+            for j in i * per..i * per + per { out[j] = plus(out[j], gain[at + j]) }
         }
     }
 }
+// Skinning matrices are affine: their last row never changes.
+@inline fn part_way(a: math.Mat4, b: math.Mat4, k: f32) -> math.Mat4 {
+    math.Mat4 { x_axis: part4(a.x_axis, b.x_axis, k), y_axis: part4(a.y_axis, b.y_axis, k), z_axis: part4(a.z_axis, b.z_axis, k), w_axis: part4(a.w_axis, b.w_axis, k) }
+}
+@inline fn part4(a: math.Vec4, b: math.Vec4, k: f32) -> math.Vec4 { math.Vec4 { x: (b.x - a.x) * k, y: (b.y - a.y) * k, z: (b.z - a.z) * k, w: 0.0 } }
+@inline fn plus(a: math.Mat4, b: math.Mat4) -> math.Mat4 { math.Mat4 { x_axis: plus4(a.x_axis, b.x_axis), y_axis: plus4(a.y_axis, b.y_axis), z_axis: plus4(a.z_axis, b.z_axis), w_axis: plus4(a.w_axis, b.w_axis) } }
+@inline fn plus4(a: math.Vec4, b: math.Vec4) -> math.Vec4 { math.Vec4 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z, w: a.w } }
 /// World matrix of a member.
 pub fn Member.place(m: Member) -> math.Mat4 { Xf { p: m.at, q: math.Quat.from_rotation_y(m.yaw), s: m.scale }.to_mat4() }
 /// This member's skinning matrices.

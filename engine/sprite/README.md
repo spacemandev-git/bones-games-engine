@@ -27,6 +27,7 @@ paint.draw(mut b, sprite.Sky {}, mut cmd)
 - **Walker**: late and early jumps, short hops, one-way planks, moving platforms, corner slip, extra jumps. `landed`, `jumped`, `wall` are for effects.
 - **World**: balls and boxes with stacking, friction and bounce, against square tiles. `knock` is for sounds.
 - **Light**: `Sprite.glow` 0 is lit, 1 keeps its own colours, above 1 blooms. `Sky.haze` shows lit air.
+- **Isometric art**: `Art.solids([sprite.Lump.box(..), sprite.Lump.ball(..)], w, h, foot, false)` paints houses, trees and people from small solids, all in one light. `games/start_tiles` shows it.
 - **Also**: `Anim`, `Batch.parallax`, `rect`, `blob`, `Camera.kick`, `View.to_world`, `noise`, `debug_text`, `debug_rect`, `debug_world`.
 
 Movement, physics and paths use no clock and no random numbers: the same input gives the same game.
@@ -40,7 +41,7 @@ Movement, physics and paths use no clock and no random numbers: the same input g
 | platformer + 20 000 | 20 152 | 0.67 ms | 0.30 ms | 0.03 ms |
 | the same at 4K | 20 152 | 0.87 ms | 0.32 ms | 0.03 ms |
 
-Enlarging to the screen adds 0.31 ms at 4K; the small bloom passes are not timed. All sprites are one draw. 200 stacked boxes take 1.5 ms a tick, a path across 116 x 32 cells 0.12 ms, a new `Field` for that map 7.6 ms. Timer slots 29 (lights) and 28 (sprites).
+Enlarging to the screen adds 0.31 ms at 4K; the small bloom passes are not timed. All sprites are one draw. 200 stacked boxes take 1.5 ms a tick, a path across 116 x 32 cells 0.12 ms, a new `Field` for that map 7.6 ms. Timer slots 63 (lights) and 64 (sprites).
 
 ## Limits
 

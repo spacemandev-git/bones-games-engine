@@ -80,6 +80,39 @@ test "feet stand on slopes and steps, and stay put" {
     assert slide < 0.02
 }
 
+fn stair(z: f32) -> f32 { ((-z - 2.0) / 0.28).ceil().clamp(0.0, 14.0) * 0.17 }
+test "a body moved by physics walks up stairs without jolts or sliding feet" {
+    let r = HumanDesc { detail: 0 }.make().rig
+    let (p, w) = (r.rest.clone(), r.rest.clone())
+    let k = Walker {}
+    // Level, then steps of 17 cm every 28 cm; the capsule snaps up each one, and shakes a little.
+    let (jolt, slide, last_y, near): (f32, f32, f32, f32) = (0.0, 0.0, 0.0, 0.0)
+    let last: [math.Vec3; 2] = [math.Vec3.ZERO; 2]
+    let held: [bool; 2] = [false; 2]
+    for i in 0..300u32 {
+        let z = -(i.to_f32() / 60.0) * 1.5 + (if i % 2 == 0 { 0.002f32 } else { -0.002f32 })
+        let to = v3(0.0, stair(z), z)
+        k.follow(r, to, 0.0, Style {}, 1.0 / 60.0, mut p, mut w) { x, z => stair(z) }
+        if i > 30 { jolt = std.f32.max(jolt, (k.at.y - last_y).abs()) }
+        near = std.f32.max(near, (k.at.y - to.y).abs())
+        last_y = k.at.y
+        for s in 0..2u64 {
+            let q = k.place().point(w[r.of(TOE + (s * 8).to_u32()).to_u64()].p)
+            let on = (k.contacts >> s.to_u8()) & 1 == 1
+            if i > 60 && i < 85 && on && held[s] { slide = std.f32.max(slide, std.f32.hypot(q.x - last[s].x, q.z - last[s].z)) }
+            last[s] = q
+            held[s] = on
+        }
+    }
+    assert (k.go.forward - 1.5).abs() < 0.12
+    assert jolt < 0.055
+    assert near < 0.3
+    assert slide < 0.02
+    // A leap elsewhere is a new start, not a sprint.
+    k.follow(r, v3(40.0, 3.0, 0.0), 1.0, Style {}, 1.0 / 60.0, mut p, mut w) { x, z => 3.0 }
+    assert k.at.distance(v3(40.0, 3.0, 0.0)) < 0.001 && k.go.forward == 0.0
+}
+
 const MACHINE: str = """
     param speed
     param jump trigger
@@ -146,6 +179,47 @@ test "a crowd is the same on every run and updates far members less" {
         for i in 0..made[0].palette.len() { assert made[0].palette[i].w_axis.x == made[1].palette[i].w_axis.x && made[0].palette[i].x_axis.y == made[1].palette[i].x_axis.y }
     }
 }
+/// Mean and largest distance, metres, of points 10 cm along each bone from where a crowd at full rate has them, and the largest
+/// jump of such a point in one tick beyond the full-rate crowd's own.
+fn crowd_error(r: Rig, clips: [Anim], smooth: bool, far: f32) -> (f32, f32, f32) needs { std.tasks.Tasks } {
+    let (a, b) = (Crowd.new(r, CrowdDesc { near: 1.0e9 }), Crowd.new(r, CrowdDesc { near: 1.0, smooth }))
+    for i in 0..40u32 {
+        let m = Member { at: v3(far, 0.0, 0.0), clip: i % 5, time: i.to_f32() * 0.17 }
+        let _ = a.add(m)
+        let _ = b.add(m)
+    }
+    let (sum, worst, jump, n) = (0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    let at: Vec<math.Vec3> = [r.world[j.to_u64()].p.add(v3(0.06, 0.06, 0.06)) for j in r.skin]
+    let last: Vec<math.Vec3> = Vec.filled(a.palette.len(), math.Vec3.ZERO)
+    for t in 0..64 {
+        a.tick(r, clips, math.Vec3.ZERO, 1.0 / 60.0)
+        b.tick(r, clips, math.Vec3.ZERO, 1.0 / 60.0)
+        for i in 0..a.palette.len() {
+            let p = at[i % at.len()]
+            let gap = b.palette[i].transform_point3(p).sub(a.palette[i].transform_point3(p))
+            if t > 8 {
+                sum += gap.length()
+                worst = std.f32.max(worst, gap.length())
+                jump = std.f32.max(jump, gap.distance(last[i]))
+                n += 1.0
+            }
+            last[i] = gap
+        }
+    }
+    (sum / n, worst, jump)
+}
+test "distant members move evenly and stay close to the full rate" {
+    let r = HumanDesc { detail: 0 }.make().rig
+    let clips = few(r)?
+    provide { std.tasks.PoolTasks } {
+        for far in [1.5f32, 3.0, 9.0] {
+            let (step, even) = (crowd_error(r, clips, false, far), crowd_error(r, clips, true, far))
+            assert even.0 < step.0 * 0.5 && even.2 < step.2 * 0.5
+        }
+        let near = crowd_error(r, clips, true, 0.5)
+        assert near.1 < 0.00001
+    }
+}
 test "a ragdoll weighs what it should and its targets hold the pose" {
     let r = HumanDesc { detail: 0 }.make().rig
     let bones = ragdoll(r, 80.0)?
@@ -199,7 +273,6 @@ test "characters keep moving after days of play" {
     for _i in 0..2 { w.tick(r, Move {}, dt, mut pose, mut world) { _x, _z => 0.0 } }
     assert (w.time - dt * 1.5).abs() < 0.0001
 }
-
 test "hours in one state move as smoothly as the first seconds" {
     let r = HumanDesc { detail: 0 }.make().rig
     let clips = few(r)?
@@ -223,4 +296,46 @@ test "hours in one state move as smoothly as the first seconds" {
         }
     }
     assert near(c.members[0].at.z, -far, 0.01)
+}
+test "a walker changes into a run without a foot jumping, and staggers from a shove" {
+    let r = HumanDesc { detail: 0 }.make().rig
+    let (p, w, was) = (r.rest.clone(), r.rest.clone(), r.rest.clone())
+    let k = Walker {}
+    let jump: f32 = 0.0
+    for i in 0..240 {
+        k.tick(r, Move { forward: if i > 60 { 2.8 } else { 0.0 } }, 1.0 / 60.0, mut p, mut w) { x, z => flat_ground(x, z) }
+        for j in 0..r.len() {
+            let q = k.place().mul(w[j])
+            if i > 0 { jump = std.f32.max(jump, q.p.distance(was[j].p) - k.go.forward / 60.0) }
+            was[j] = q
+        }
+    }
+    assert jump < 0.11
+    let s = Walker {}
+    s.shove(v3(0.0, 0.0, 1.0))
+    for _i in 0..150 { s.tick(r, Move { forward: 0.0 }, 1.0 / 60.0, mut p, mut w) { x, z => flat_ground(x, z) } }
+    // Pushed back a step or two, then standing.
+    assert s.at.z > 0.25 && s.at.z < 1.2 && s.go.forward.abs() < 0.001
+}
+test "a held foot rolls from heel to ball without sliding" {
+    let r = HumanDesc { detail: 0 }.make().rig
+    let (p, w) = (r.rest.clone(), r.rest.clone())
+    let sole = r.sole(0)
+    let foot = r.of(FOOT).to_u64()
+    for go in [Move {}, Move { forward: 4.0 }, Move { forward: 1.4, turn: 1.0 }, Move { forward: 0.4, right: -1.0 }] {
+        let k = Walker { go }
+        let (ball, heel, slid, on) = (math.Vec3.ZERO, math.Vec3.ZERO, 0.0f32, false)
+        for i in 0..150u32 {
+            k.tick(r, go, 1.0 / 60.0, mut p, mut w) { x, z => flat_ground(x, z) }
+            let q = k.place().mul(w[foot]).mul(Xf { p: sole.ankle, q: r.world[foot].q }.inverse())
+            let (b, h) = (q.point(sole.ball), q.point(sole.heel))
+            let now = k.contacts & CONTACT_L != 0
+            // Whichever of the two carries the foot must stand still, once the walker has fallen into step.
+            slid = if on && now { slid + std.f32.min(b.distance(ball), h.distance(heel)) } else { 0.0 }
+            assert i < 40 || slid < 0.004
+            ball = b
+            heel = h
+            on = now
+        }
+    }
 }
