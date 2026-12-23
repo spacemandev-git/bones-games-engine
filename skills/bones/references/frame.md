@@ -43,7 +43,7 @@ Packages do not know each other. Pass plain values:
 
 ## A whole small game
 
-Three beacons on the hills at dusk; walk to each to light it, kick crates on the way. It uses `phys sky model vfx mixer ui agent` together, natively and in the browser.
+Three beacons on the hills at dusk; walk to each to light it, kick crates on the way. It uses `phys cast foliage sky model vfx mixer ui agent` together, natively and in the browser.
 `games/beacons/package.blood`:
 
 ```blood
@@ -52,7 +52,7 @@ Package {
     name: "beacons"
     entry: "beacons.main"
     caps: [.Scheduler]
-    deps: [Dep { name: "agent" }, Dep { name: "app" }, Dep { name: "gfx" }, Dep { name: "geo" }, Dep { name: "model", caps: [.Scheduler] }, Dep { name: "phys", caps: [.Scheduler] }, Dep { name: "sky" }, Dep { name: "vfx" }, Dep { name: "mixer" }, Dep { name: "ui" }, Dep { name: "par", caps: [.Scheduler] }, Dep { name: "rhi", allow_ffi: true }, Dep { name: "math", source: .Blood }]
+    deps: [Dep { name: "agent" }, Dep { name: "app" }, Dep { name: "cast", caps: [.Scheduler] }, Dep { name: "anim", caps: [.Scheduler] }, Dep { name: "foliage", caps: [.Scheduler] }, Dep { name: "gfx" }, Dep { name: "geo" }, Dep { name: "model", caps: [.Scheduler] }, Dep { name: "phys", caps: [.Scheduler] }, Dep { name: "sky" }, Dep { name: "vfx" }, Dep { name: "mixer" }, Dep { name: "ui" }, Dep { name: "par", caps: [.Scheduler] }, Dep { name: "rhi", allow_ffi: true }, Dep { name: "math", source: .Blood }]
     ffi: Ffi { symbols: ["bones_start", "bones_frame"] }
 }
 ```
@@ -82,13 +82,15 @@ pub struct Game {
     land: geo.Heights
     world: phys.World
     hero: phys.Character
+    /// The person seen where `hero` is; more could walk beside.
+    people: Vec<cast.Actor>
     crates: Vec<u32>
     beacons: Vec<Beacon>
     jump: bool = false
     carry: f32 = 0.0
     // Things to show.
-    m_land: u32
-    m_hero: u32
+    turf: foliage.Turf
+    grass: foliage.Grass
     m_crate: u32
     m_post: u32
     fire: vfx.Known
@@ -97,16 +99,24 @@ pub struct Game {
 
 fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
 
+const BRAZIER: str = """
+    model brazier
+    foot: cylinder 0.42 0.16 at=(0,0.08,0) round=0.03 mat=stone
+    stem: cylinder 0.16 0.8 at=(0,0.55,0) mat=stone
+    bowl: lathe [(0,0.9),(0.3,0.95),(0.46,1.2),(0.4,1.2),(0.26,1.02),(0,1)] mat=iron
+    """
+const CRATE: str = """
+    model crate
+    repeat i 5
+      board: box (0.72,0.13,0.72) at=(0,(i-2)*0.145,0) mat=oak bevel=0.015 tint=rand(0.8,1.2)
+    ring i 4 r=0.36 start=45
+      post: box (0.1,0.8,0.1) at=(0.13,0,0) mat=walnut bevel=0.015
+    """
 /// Recipes are text. One that does not compile says why, and a box stands in for it.
-fn brazier(mut b: gfx.Batch) -> u32 needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
-    try { b.add(model.build_text("""
-        model brazier
-        foot: cylinder 0.42 0.16 at=(0,0.08,0) round=0.03 mat=stone
-        stem: cylinder 0.16 0.8 at=(0,0.55,0) mat=stone
-        bowl: lathe [(0,0.9),(0.3,0.95),(0.46,1.2),(0.4,1.2),(0.26,1.02),(0,1)] mat=iron
-        """, "")?.finish(model.Bake {})) } catch { model.Bad { text } => {
-        app.log("brazier: ${text}")
-        b.add_mesh(geo.box(v3(0.6, 1.2, 0.6)), geo.Material {})
+fn made(mut b: gfx.Batch, recipe: str) -> u32 needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    try { b.add(model.build_text(recipe, "")?.finish(model.Bake {})) } catch { model.Bad { text } => {
+        app.log(text)
+        b.add_mesh(geo.box(math.Vec3.splat(0.8)), geo.Material {})
     } }
 }
 
@@ -115,7 +125,7 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let f = gfx.Frame.new()
     let s = sky.Sky.new(mut f, sky.SkyDesc { sun_light: v3(9.0, 7.0, 4.8) })
     let b = gfx.Batch.new(f)
-    let land = geo.Heights.from_fn(129, 1.0) { x, z => (x * 0.13).sin() * (z * 0.11).cos() * 1.6 + (x * 0.05 + 1.0).sin() * 2.0 }
+    let land = geo.Heights.from_fn(129, 1.0) { x, z => (x * 0.13).sin() * (z * 0.11).cos() * 1.6 + (x * 0.05 + 1.0).sin() * 2.0 + (z * 0.04).sin() * 3.0 }
     let w = phys.World.new()
     let _ = w.add(phys.BodyDesc { shape: w.heights(land), kind: .Static })
     let box = w.box(math.Vec3.splat(0.8))
@@ -124,20 +134,33 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let fx = vfx.Vfx.new(f, vfx.VfxDesc {})
     fx.set_ground(land)
     let mix = mixer.Mixer.new()
-    let skin = geo.Material { albedo: v3(0.65, 0.12, 0.05), rough: 0.6 }
+    let people: Vec<cast.Actor> = try { [cast.Actor.new(mut b, cast.make("ranger", cast.Options {})?)] } catch { cast.Bad { why } => {
+        app.log(why)
+        []
+    } }
+    // How much grass, litter, moss and flowers grow at x, z.
+    let turf = foliage.Turf.new(f, land, foliage.TurfDesc {}) { _x, _z => (1.0, 0.0, 0.0, 0.5) }
     Game {
         agent: agent.Agent.open(), frame: f, sky: s, ui: ui.Ui.new(), paint: ui.Painter.new(), pad: ui.Pad.new()
         beacons: [Beacon { at: v3(x, land.height(x, z), z) } for (x, z) in [(-9.0f32, -6.0f32), (8.0, -12.0), (0.0, -22.0)]]
-        m_land: b.add_mesh(land.mesh(), geo.Material { albedo: v3(0.13, 0.19, 0.06), rough: 0.95 })
-        m_hero: b.add_mesh(w.shape_mesh(w.shape_of(hero.body)), skin)
-        m_crate: b.add_mesh(geo.box(math.Vec3.splat(0.8)), geo.Material { albedo: v3(0.45, 0.27, 0.12), rough: 0.8 })
-        m_post: brazier(mut b)
+        grass: foliage.Grass.new(f, turf, foliage.GrassDesc {}), turf, people
+        m_crate: made(mut b, CRATE), m_post: made(mut b, BRAZIER)
         fire: fx.define(vfx.Effect.describe("fire with sparks").effect)
         whoosh: mix.add_recipe(mixer.Sfx.describe("soft fire whoosh"))
         app: a, batch: b, fx, mix, land, world: w, hero, crates
     }
 }
 
+/// Physics says where; the body turns that way and finds its steps.
+fn follow(mut people: [cast.Actor], at: math.Vec3, go: math.Vec3, land: geo.Heights) {
+    let up = at.y - land.height(at.x, at.z)
+    for a in mut people {
+        let turn = if go.length() > 0.1 { std.f32.atan2(-go.x, -go.z) - a.walker.yaw } else { 0.0 }
+        a.walker.yaw += std.f32.atan2(turn.sin(), turn.cos()) * 0.2
+        a.walker.at = at
+        a.tick(cast.Act { go: anim.Move { forward: go.length() } }, STEP) { x, z => land.height(x, z) + up }
+    }
+}
 /// One sixtieth of a second. The same input always gives the same game.
 fn Game.tick(mut g: Game) needs { std.tasks.Tasks } {
     let i = g.app.input
@@ -147,6 +170,7 @@ fn Game.tick(mut g: Game) needs { std.tasks.Tasks } {
     g.hero = hero
     g.jump = false
     g.world.step()
+    follow(mut g.people, hero.pos, go, g.land)
     for n in 0..g.beacons.len() {
         let b = g.beacons[n]
         if !b.lit && g.hero.pos.sub(b.at).length() < 1.6 {
@@ -179,21 +203,23 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     if !g.agent.drawing() { return g.app.end() }
 
     let at = g.hero.pos
-    let cam = g.agent.view(gfx.Camera { eye: at.add(v3(0.0, 4.5, 9.0)), target: at.add(v3(0.0, 1.2, -2.0)) })
-    let env = g.sky.prepare(g.app.w, g.app.h, sky.View { time: g.app.time, eye: cam.eye, heavens: sky.Heavens.angles(16.0, 285.0), weather: sky.Weather.FAIR })
+    let cam = g.agent.view(gfx.Camera { eye: at.add(v3(0.0, 2.6, 5.5)), target: at.add(v3(0.0, 1.3, -3.0)) })
+    let env = g.sky.prepare(g.app.w, g.app.h, sky.View { time: g.app.time, eye: cam.eye, heavens: sky.Heavens.angles(7.0, 300.0), weather: sky.Weather.FAIR })
     let lights: Vec<gfx.Light> = []
     g.fx.lights(mut lights)
     g.frame.begin(g.app.w, g.app.h, g.app.time, cam, env, lights)
     g.batch.clear()
-    g.batch.push(g.m_land, math.Mat4.IDENTITY)
-    g.batch.push(g.m_hero, g.world.transform(g.hero.body))
+    for a in g.people { a.draw(mut g.batch, cam.eye) }
     for id in g.crates { g.batch.push(g.m_crate, g.world.transform(id)) }
     for b in g.beacons { g.batch.push(g.m_post, math.Mat4.from_translation(b.at)) }
     g.batch.upload()
     g.fx.upload()
+    g.turf.upload(g.frame)
+    g.grass.upload(g.frame, g.land, [math.Vec4.new(at.x, at.y, at.z, 0.5)])
 
     let c = rhi.Cmd.new()
     g.fx.compute(g.frame, mut c, true)
+    g.grass.compute(g.frame, g.turf, mut c)
     for k in g.frame.shadows() {
         g.frame.begin_shadow(mut c, k)
         g.batch.cast(mut c)
@@ -203,6 +229,8 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     g.sky.compute(g.frame, mut c)
     g.frame.begin_opaque(mut c)
     g.batch.draw(mut c)
+    g.turf.draw(mut c)
+    g.grass.draw(g.turf, mut c)
     g.fx.draw(mut c)
     g.sky.draw(mut c)
     c.end()

@@ -54,7 +54,7 @@ A machine with two cards uses the fast one. To force one, name its driver file:
   `Requested allocation size … is smaller than the image requires`.
 - Chrome on Linux may keep WebGPU switched off for players: `chrome://flags/#enable-unsafe-webgpu`.
 
-## Two things Vulkan does not forgive
+## Four things Vulkan does not forgive
 
 Both looked fine on macOS. Keep them in mind when something works there and not here.
 
@@ -63,6 +63,11 @@ Both looked fine on macOS. Keep them in mind when something works there and not 
 - **Workgroup memory.** WGSL says `var<workgroup>` starts at zero. wgpu-native v29.0.1.1 compiles every pipeline with
   `zero_initialize_workgroup_memory: false` and its C API cannot change that, so natively it holds leftovers. Clear it in the shader, then
   `workgroupBarrier()`. `node tools/test/workgroup.mjs` finds shaders that forget.
+- **Remainders of negative numbers.** WGSL says `-1 % 6` is -1. wgpu turns it into SPIR-V's `OpSRem`, which Vulkan leaves undefined for
+  negative operands; NVIDIA answers 3. Division is defined: `let r = a - a / n * n; select(r, r + n, r < 0)`.
+- **Reading back.** Vulkan wants a barrier before the CPU reads mapped memory and wgpu leaves it out. On an NVIDIA GB10 the bytes landed some
+  microseconds after the fence, so a read could show what the memory held before. The host sends a second small submission behind every read
+  (`settle` in `gpu.c`); `games/gputest` tests it.
 
 ## When something is wrong
 
