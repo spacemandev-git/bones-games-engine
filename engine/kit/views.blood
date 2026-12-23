@@ -66,7 +66,7 @@ struct Room {
     from: Part = Part {}
     goal: Part = Part {}
     now: Part = Part {}
-    whose: u64 = 0
+    whose: Option<u64> = Option.None
 }
 
 /// How a further camera draws. As it comes it is cheap: a small picture in every second frame, with the shadows of the main view.
@@ -217,10 +217,15 @@ fn Kit.arrange(mut k: Kit) {
     let anew = n != k.shares
     let still = k.shares == 0 || k.split.slide <= 0.0
     if anew {
+        // Whoever stays takes their picture along to the new part.
+        for i in 0..n { for j in i + 1..k.shares { if k.rooms[j].whose == .Some(who[i]) && k.rooms[i].whose != .Some(who[i]) { k.rooms.swap(i, j) } } }
         for i in 0..n {
-            k.rooms[i].from = if still { goals[i] } else if i < k.shares { k.rooms[i].now } else { goals[i].born() }
+            k.rooms[i].from = if still { goals[i] } else if i < k.shares && k.rooms[i].whose == .Some(who[i]) { k.rooms[i].now } else { goals[i].born() }
             k.rooms[i].goal = goals[i]
         }
+        // The last picture of whoever left lies below until the others have covered it.
+        for i in n..k.shares { k.rooms[i].from = k.rooms[i].now }
+        k.leavers = if still || k.shares <= n { 0 } else { k.shares - n }
         k.sliding = if still { 1.0 } else { 0.0 }
     }
     k.shares = n
@@ -239,6 +244,8 @@ fn Kit.arrange(mut k: Kit) {
         k.rooms[i].eye.w = std.num.max(w, 1)
         k.rooms[i].eye.h = std.num.max(h, 1)
     }
+    if k.sliding >= 1.0 { k.leavers = 0 }
+    for i in n..n + k.leavers { k.rooms[i].now = k.rooms[i].from.lerp(k.rooms[i].from.born(), t) }
 }
 /// True while the window shows more than one picture, or still did a moment ago.
 fn Kit.shared(k: Kit) -> bool { !k.lone && (k.shares > 1 || (!k.rooms.is_empty() && k.sliding < 1.0)) }
@@ -306,11 +313,15 @@ pub fn Kit.open_view(mut k: Kit, v: Shown) -> rhi.Cmd needs { rhi.Host, rhi.Plat
             k.rooms[r].eye.post.target_ms = budget
             k.rooms[r].eye.shadow = shadow_for(w, h, whole, gfx.SHADOW_SIZE)
             k.frame.trade(mut k.rooms[r].eye)
-            if k.rooms[r].whose != v.player { k.frame.cut() }
+            if k.rooms[r].whose != .Some(v.player) { k.frame.cut() }
             if k.air.len() > 0 { k.air[0].trade(mut k.frame, mut k.rooms[r].air, again) }
         }
-        k.rooms[r].whose = v.player
+        k.rooms[r].whose = .Some(v.player)
     } else if !k.rooms.is_empty() { k.frame.set_shadow_size(gfx.SHADOW_SIZE) }
+    if v.camera.is_none() && v.room == 0 {
+        if k.main_of is .Some(p) { if p != v.player { k.frame.cut() } }
+        k.main_of = .Some(v.player)
+    }
     k.hang(v)
     let e = k.weather_for(w, h, cam)
     // Labels are of one view: with several there are none.
@@ -375,7 +386,8 @@ fn Kit.leave_view(mut k: Kit) needs { rhi.Host } {
 /// The players' pictures side by side.
 fn Kit.compose(mut k: Kit, mut c: rhi.Cmd) needs { rhi.Host } {
     let panes: Vec<gfx.Hang> = []
-    for r in 0..k.shares {
+    for q in 0..k.shares + k.leavers {
+        let r = if q < k.leavers { k.shares + q } else { q - k.leavers }
         let (x, y, w, h) = k.rooms[r].now.pixels(k.app.w, k.app.h, k.gap())
         let e = k.rooms[r].eye
         let (from, to) = cover(e.w.to_f32(), e.h.to_f32(), w.to_f32(), h.to_f32())
