@@ -251,6 +251,9 @@ struct Part {
     /// Skin, eyes or hair: drawn by a shader that knows them.
     living: bool = false
     ink: bool = false
+    /// Room in the buffers for so many vertices and indices, once `remesh` had to make larger ones.
+    room: u64 = 0
+    room_idx: u64 = 0
 }
 /// What a model holds besides its parts: its first material and how many, its first skeleton and how many, its texture layers
 /// (size, whether colour, layer), and the models that are its levels.
@@ -730,11 +733,13 @@ pub fn Batch.repaint(mut b: Batch, model: u32, m: geo.Model) needs { rhi.Host } 
         b.parts[p].stamp = b.changed
     }
 }
-fn vertex_words(m: geo.Mesh) -> Vec<u32> {
+fn vertex_words(m: geo.Mesh) -> Vec<u32> { vertices_from(m, 0) }
+/// The vertices of a mesh from `first` on, as the card keeps them.
+fn vertices_from(m: geo.Mesh, first: u64) -> Vec<u32> {
     let n = m.vertex_count()
-    let v: Vec<u32> = Vec.filled(n * 8, 0u32)
-    for i in 0..n {
-        let o = i * 8
+    let v: Vec<u32> = Vec.filled((n - first) * 8, 0u32)
+    for i in first..n {
+        let o = (i - first) * 8
         for k in 0..3u64 { v[o + k] = m.pos[i * 3 + k].to_bits() }
         v[o + 3] = fold(m.normal_at(i))
         if m.uv.len() > 0 {
@@ -747,26 +752,30 @@ fn vertex_words(m: geo.Mesh) -> Vec<u32> {
     }
     v
 }
+/// The joints and weights of a mesh from vertex `first` on.
+fn skin_from(m: geo.Mesh, first: u64) -> Vec<u32> {
+    let n = m.vertex_count()
+    let w: Vec<u32> = Vec.filled((n - first) * 3, 0u32)
+    if m.joints.len() > 0 { for i in first..n {
+        let o = (i - first) * 3
+        // The top bit of the first joint marks a firm mesh.
+        w[o] = m.joints[i * 4] | (m.joints[i * 4 + 1] << 16) | (if m.firm { 0x8000 } else { 0 })
+        w[o + 1] = m.joints[i * 4 + 2] | (m.joints[i * 4 + 3] << 16)
+        if m.firm && i < m.loose.len() {
+            let k = (m.loose[i].clamp(0.0, 0.875) * 8.0).round().to_u32()
+            w[o] |= (k & 1) << 31
+            w[o + 1] |= ((k >> 1) & 1) << 15 | (k >> 2) << 31
+        }
+        for k in 0..4u64 { w[o + 2] |= (m.weights[i * 4 + k].clamp(0.0, 1.0) * 255.0).round().to_u32() << (k * 8).to_u32() }
+    } }
+    w
+}
 fn Batch.part(mut b: Batch, m: geo.Mesh, mats: [geo.Material], shelves: [u64], base: u32, local: math.Mat4) -> u32 needs { rhi.Host } {
     let n = m.vertex_count()
     let v = vertex_words(m)
     let skin = rhi.Buffer {}
     let kind = if m.morphs.len() > 0 { BENT } else if m.joints.len() > 0 { SKINNED } else { RIGID }
-    if kind != RIGID {
-        let w: Vec<u32> = Vec.filled(n * 3, 0u32)
-        if m.joints.len() > 0 { for i in 0..n {
-            // The top bit of the first joint marks a firm mesh.
-            w[i * 3] = m.joints[i * 4] | (m.joints[i * 4 + 1] << 16) | (if m.firm { 0x8000 } else { 0 })
-            w[i * 3 + 1] = m.joints[i * 4 + 2] | (m.joints[i * 4 + 3] << 16)
-            if m.firm && i < m.loose.len() {
-                let k = (m.loose[i].clamp(0.0, 0.875) * 8.0).round().to_u32()
-                w[i * 3] |= (k & 1) << 31
-                w[i * 3 + 1] |= ((k >> 1) & 1) << 15 | (k >> 2) << 31
-            }
-            for k in 0..4u64 { w[i * 3 + 2] |= (m.weights[i * 4 + k].clamp(0.0, 1.0) * 255.0).round().to_u32() << (k * 8).to_u32() }
-        } }
-        skin = rhi.buffer_u32(w, rhi.BUF_VERTEX)
-    }
+    if kind != RIGID { skin = rhi.buffer_u32(skin_from(m, 0), rhi.BUF_VERTEX) }
     let short = n < 65536
     let ib = if short { rhi.buffer_u32(pack_short(m.idx), rhi.BUF_INDEX) } else { rhi.buffer_u32(m.idx, rhi.BUF_INDEX) }
     let which = std.num.min(m.material.to_u64(), mats.len() - 1)
