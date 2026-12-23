@@ -145,6 +145,8 @@ fn Building.take(mut u: Building, s: Scene, stack: u32) -> Take fails { gltf.Err
     let known: Map<u32, u32> = Map.new()
     for layer in s.owned(stack, .Layer) {
         let l = t.layers.len().to_u32()
+        let (e, f) = s.under(layer)
+        u.spend(s.objs[layer.to_u64()].look + (f - e) * 2 + 100)?
         u.r.charge(64)?
         t.layers.push(Over { weight: std.f64.clamp(s.num(layer, "Weight", 100.0) * 0.01, 0.0, 1.0), add: s.num(layer, "BlendMode", 0.0) == 0.0, by_channel: s.num(layer, "RotationAccumulationMode", 0.0) == 1.0, sum: s.num(layer, "ScaleAccumulationMode", 0.0) == 1.0 })
         if s.num(layer, "Mute", 0.0) != 0.0 { continue }
@@ -172,8 +174,11 @@ fn Building.take(mut u: Building, s: Scene, stack: u32) -> Take fails { gltf.Err
                 let k = s.links[s.up[q].to_u64()]
                 let word = s.link_word(k)
                 if s.kind(k.parent) is .Channel {
-                    for i in 0..u.sliders.len() { if u.sliders[i].channel == k.parent && curve[0] != NOBODY { t.slides.push(Slide { slider: i.to_u32(), layer: l, curve: curve[0] }) } }
                     u.spend(u.sliders.len())?
+                    for i in 0..u.sliders.len() { if u.sliders[i].channel == k.parent && curve[0] != NOBODY {
+                        u.r.charge(24)?
+                        t.slides.push(Slide { slider: i.to_u32(), layer: l, curve: curve[0] })
+                    } }
                     continue
                 }
                 if !(s.kind(k.parent) is .Model) || u.node[k.parent.to_u64()] == NOBODY { continue }
@@ -229,11 +234,14 @@ fn Take.own(t: Take, all: [Chan], j: Joint, at: f64) -> (V, Q, V) {
 /// Also whether all of them only hold.
 fn Building.moments(mut u: Building, s: Scene, t: Take, curves: [u32], bends: bool) -> (Vec<f64>, bool) fails { gltf.Error } {
     let at: Vec<f64> = [t.from]
-    let (hold, line) = (true, true)
+    let (hold, line, held) = (true, true, 0u64)
     for k in curves {
         if k == NOBODY { continue }
         let c = t.curves[k.to_u64()]
         u.spend(c.t.len() * 4 + 16)?
+        // One curve may stand here many times over.
+        u.r.charge(c.t.len() * 16)?
+        held += c.t.len() * 16
         for i in 0..c.t.len() {
             let h = c.how[i]
             if i + 1 < c.t.len() {
@@ -249,6 +257,7 @@ fn Building.moments(mut u: Building, s: Scene, t: Take, curves: [u32], bends: bo
     }
     if t.to > t.from { at.push(t.to) }
     at.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    u.r.budget += held
     let few: Vec<f64> = []
     let rate = std.f64.clamp(u.o.sample_rate.to_f64(), 1.0, 240.0)
     let whole = hold || line && !bends
@@ -278,6 +287,7 @@ fn Building.moments(mut u: Building, s: Scene, t: Take, curves: [u32], bends: bo
 }
 fn Building.clip(mut u: Building, s: Scene, t0: Take) fails { gltf.Error } {
     let t = t0.clone()
+    u.spend(u.m.nodes.len() * 4 + 1000)?
     let (lo, hi) = (std.f64.INFINITY, -std.f64.INFINITY)
     for c in t.curves { if c.t.len() > 0 {
         lo = std.f64.min(lo, c.t[0])
@@ -318,7 +328,7 @@ fn Building.clip(mut u: Building, s: Scene, t0: Take) fails { gltf.Error } {
             let (at, hold) = u.moments(s, t, use, what == 1 || what == 0 && j.pivots || t.layers.len() > 1)?
             let width: u64 = if what == 1 { 4 } else { 3 }
             u.r.charge(at.len() * (4 + width * 4) + 64)?
-            u.spend(at.len() * 20 * mine.len())?
+            u.spend(at.len() * 20 * (mine.len() + if scaled { theirs.len() } else { 0 }))?
             let k = geo.Track { node: n.to_u32(), path: if what == 0 { .Translation } else if what == 1 { .Rotation } else { .Scale }, times: Vec.filled(at.len(), 0.0f32), values: Vec.filled(at.len() * width, 0.0f32), step: hold }
             let rest = u.m.nodes[n].local
             let (still, steady) = (true, true)
@@ -375,14 +385,17 @@ fn Building.faces(mut u: Building, s: Scene, t: Take, mut clip: geo.Clip) fails 
         let (at, hold) = u.moments(s, t, use, steps)?
         let n = u.m.meshes[g].morphs.len()
         u.r.charge(at.len() * (4 + n * 4))?
-        u.spend(at.len() * (n + which.len() * 20))?
+        let shapes: u64 = 0
+        for q in which { shapes += u.sliders[q.slider.to_u64()].full.len() * 3 }
+        u.spend(at.len() * (n + which.len() * 20 + shapes))?
         let k = geo.MorphTrack { mesh: g.to_u32(), times: [(x - t.from).to_f32() for x in at], values: Vec.filled(at.len() * n, 0.0f32), step: hold }
         for i in 0..at.len() {
             for h in 0..n { k.values[i * n + h] = u.m.meshes[g].morphs[h].weight }
             for q in which {
                 let s = u.sliders[q.slider.to_u64()]
                 let p = t.curves[q.curve.to_u64()].at(at[i])
-                for h in 0..s.full.len() { if s.first + h < n { k.values[i * n + s.first + h] = std.f32.clamp(s.at(p, h), -100.0, 100.0) } }
+                let stops = s.around(p)
+                for h in 0..s.full.len() { if s.first + h < n { k.values[i * n + s.first + h] = std.f32.clamp(s.share(stops, p, h), -100.0, 100.0) } }
             }
         }
         clip.morphs.push(k)

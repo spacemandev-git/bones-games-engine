@@ -2,7 +2,15 @@ namespace gltf.fbx
 
 @derive(Copy, Eq) enum Kind { Other, Mesh, Shape, Model, Attribute, Material, Texture, Layered, Video, Skin, Cluster, Blend, Channel, Pose, Stack, Layer, CurveNode, Curve }
 /// An object of the file: a figure's node, a mesh, a curve and so on.
-@derive(Copy) struct Obj { id: i64, rec: u32, kind: Kind, props: u32, template: u32 }
+@derive(Copy) struct Obj {
+    id: i64
+    rec: u32
+    kind: Kind
+    props: u32
+    template: u32
+    /// Bytes to look through for one property.
+    look: u64 = 0
+}
 /// `child` belongs to `parent`; `prop` is where in the file the name of the property stands that it drives, or nothing.
 @derive(Copy) struct Link { child: u32, parent: u32, prop: (u64, u64) }
 const NOBODY: u32 = 0xFFFFFFFF
@@ -63,6 +71,17 @@ fn id_of(t: Tree, v: Option<Val>) -> i64 {
 fn Tree.props(t: Tree, rec: u32) -> u32 {
     let p = t.child(rec, "Properties70")
     if p == 0 { t.child(rec, "Properties60") } else { p }
+}
+/// The bytes from the first property to the end of the last one.
+fn Tree.span(t: Tree, props: u32) -> u64 {
+    let first = t.inner(props)
+    let c = first
+    let last = first
+    while c != 0 {
+        last = c
+        c = t.after(c)
+    }
+    if first == 0 { 0 } else { t.recs[last.to_u64()].end - t.recs[first.to_u64()].name_at }
 }
 /// The values of the property `name`, or `.None`.
 fn Tree.prop(t: Tree, props: u32, name: str) -> Option<Vals> {
@@ -131,13 +150,14 @@ fn Scene.read_settings(mut s: Scene, mut r: gltf.Reader, unit: f32) {
 fn Scene.read_objects(mut s: Scene, mut r: gltf.Reader) fails { gltf.Error } {
     let t = s.t
     // What every object of a sort has unless it says otherwise.
-    let templates: Vec<(str, u32)> = []
+    let templates: Vec<(str, u32, u64)> = []
+    let looks: u64 = 0
     let d = t.inner(t.path(["Definitions"]))
     if t.path(["Definitions"]) == 0 { d = 0 }
     while d != 0 && templates.len() < 64 {
         if t.is(d, "ObjectType") {
             let p = t.props(t.child(d, "PropertyTemplate"))
-            if p != 0 { templates.push((t.word(d), p)) }
+            if p != 0 { templates.push((t.word(d), p, t.span(p))) }
         }
         d = t.after(d)
     }
@@ -151,8 +171,15 @@ fn Scene.read_objects(mut s: Scene, mut r: gltf.Reader) fails { gltf.Error } {
         if !s.old { let _ = v.next() }
         let kind = kind_of(t, c, v)
         let template: u32 = 0
-        for q in templates { if t.is(c, q.0) { template = q.1 } }
-        list.push(Obj { id, rec: c, kind, props: t.props(c), template })
+        let props = t.props(c)
+        let look = if props == 0 { 0 } else { t.span(props) }
+        for q in templates { if t.is(c, q.0) {
+            template = q.1
+            look += q.2
+        } }
+        looks += look
+        if looks > 100_000_000 + t.b.len() * 100 { fail bad("the templates of the FBX are so large that reading it would take minutes; it is damaged") }
+        list.push(Obj { id, rec: c, kind, props, template, look })
         // Old files keep a mesh inside its node.
         if s.old && kind is .Model && t.child(c, "Vertices") != 0 { list.push(Obj { id: mesh_id(id), rec: c, kind: .Mesh, props: 0, template: 0 }) }
         c = t.after(c)
