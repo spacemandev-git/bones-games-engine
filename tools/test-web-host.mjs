@@ -39,6 +39,10 @@ const cases = {
     await p.evaluate(() => { window.asked = 0; window.loose = 0; addEventListener('unhandledrejection', () => loose++); document.getElementById('c').requestPointerLock = () => { asked++; return Promise.reject(Error('no press yet')) }; H.bones_plat_capture_mouse(1) })
     const press = async () => { await p.mouse.move(50, 50); await p.mouse.down(); await p.mouse.up() }; await press(); await p.evaluate(() => H.bones_plat_capture_mouse(0)); await press()
     return p.evaluate(async () => { await tick(50); return asked === 2 && loose === 0 || [asked, loose] }) },
+  'a finger plays on without giving up the mouse it does not have': async p => {
+    await p.evaluate(() => { poll(); window.asked = 0; document.getElementById('c').requestPointerLock = () => { asked++; return Promise.resolve() } })
+    const push = type => p.evaluate(type => { const c = document.getElementById('c'); for (const n of ['pointerdown', 'pointerup']) c.dispatchEvent(new PointerEvent(n, { pointerId: 7, pointerType: type, buttons: n === 'pointerdown' ? 1 : 0, clientX: 40, clientY: 40 })); H.bones_plat_capture_mouse(0); H.bones_plat_capture_mouse(1); return asked }, type)
+    const one = await push('touch'), two = await push('mouse'); return one === 0 && two > 0 || [one, two] },
   'the number pad has keys': async p => { await p.evaluate(() => poll()); await p.keyboard.press('Numpad5'); await p.keyboard.press('Insert'); return p.evaluate(async () => { await tick(50); const e = poll().filter(e => e[0] === 1).join(' '); return e === '1,93 1,73' || e }) },
   'saves come back': async p => p.evaluate(() => H.bones_plat_store_set(...text(0, 'lv.1'), 200, 0) === 0 && H.bones_plat_store_get(0, 4, 300, 10) === 0 && H.bones_plat_store_get(...text(0, 'zz'), 300, 10) === -1),
   // The host takes the canvas's size at the start of a frame, and the browser gives none while a neighbour's page opens its device.
