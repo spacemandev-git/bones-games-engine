@@ -1,0 +1,72 @@
+namespace realm_demo
+
+const STEP: f32 = 0.2
+pub const CALL_SAY: u16 = 1
+
+/// Both sides move a walker by the same rule: the visitor at once, the server when the input arrives.
+@derive(Copy) pub struct Walker { pub x: f32 = 0.0, pub z: f32 = 0.0 }
+impl net.Mover for Walker {
+    fn step(mut w: Walker, input: u64) {
+        w.x += ((input & 3).to_f32() - 1.0) * STEP
+        w.z += ((input >> 2 & 3).to_f32() - 1.0) * STEP
+    }
+    fn correct(mut w: Walker, fields: [i32]) { w = Walker { x: net.unquant(fields[0], 0.01), z: net.unquant(fields[1], 0.01) } }
+}
+/// `words`: ticks' worth of talking they still have.
+struct Player { uid: u32, at: Walker, last: u64 = 5, words: u32 = TALK }
+/// Ticks that one word costs, and most that anyone saves up: four at once, then one a second. Without this a few who never stop would
+/// fill everybody's line, and whose line is full has to leave.
+const WORD: u32 = 20
+const TALK: u32 = 80
+/// How far a voice carries, as far as one sees.
+pub const NEAR: f32 = 40.0
+
+/// Everybody is a dot that walks and may say something to those nearby. Who has an account comes back to where they left.
+/// Nothing is kept of guests: names cost nothing, so a stranger could fill the disk with them.
+pub struct Plaza { players: Vec<Player> = [], guests: u32 = 0 }
+/// Numbers from here on are guests'.
+const GUEST: u32 = 0x80000000
+impl realm.World for Plaza {
+    fn admit(mut p: Plaza, mut store: realm.Store, who: realm.Login) -> Result<u32, str> {
+        if who.uid != 0 { return .Ok(who.uid) }
+        if who.extra.is_empty() || who.extra.len() > 40 { return .Err("Tell us a name of 1 to 40 letters.") }
+        p.guests += 1
+        .Ok(GUEST + p.guests)
+    }
+    fn enter(mut p: Plaza, mut s: net.Server, mut store: realm.Store, uid: u32) {
+        let at = Walker { x: (uid % 40).to_f32(), z: (uid / 40 % 40).to_f32() }
+        if store.get("walker/$uid") is .Some(b) { if b.len() == 8 { at = Walker { x: std.f32.from_bits(std.bytes.load_u32_le(b, 0)), z: std.f32.from_bits(std.bytes.load_u32_le(b, 4)) } } }
+        p.players.push(Player { uid, at })
+    }
+    fn leave(mut p: Plaza, mut s: net.Server, mut store: realm.Store, uid: u32) {
+        for q in p.players { if q.uid == uid && uid < GUEST {
+            let b = std.bytes.Bytes.new()
+            b.push_u32_le(q.at.x.to_bits())
+            b.push_u32_le(q.at.z.to_bits())
+            let _ = store.set("walker/$uid", b)
+        } }
+        p.players.retain({ q => q.uid != uid })
+        s.remove(uid)
+    }
+    fn mail(mut p: Plaza, mut s: net.Server, mut store: realm.Store, uid: u32, m: net.Mail) {
+        if m.call != CALL_SAY || m.data.len() > 200 { return }
+        let k = p.players.find_index({ q => q.uid == uid }) ?? return
+        if p.players[k].words < WORD { return }
+        p.players[k].words -= WORD
+        let me = p.players[k].at
+        for q in p.players {
+            let (dx, dz) = (q.at.x - me.x, q.at.z - me.z)
+            if dx * dx + dz * dz <= NEAR * NEAR { let _ = s.tell(q.uid, CALL_SAY, m.data, true) }
+        }
+    }
+    fn tick(mut p: Plaza, mut s: net.Server, mut store: realm.Store, tick: u32) {
+        for q in mut p.players {
+            q.words = std.num.min(q.words + 1, TALK)
+            // Late inputs: go on as before.
+            q.last = s.input(q.uid) ?? q.last
+            q.at.step(q.last)
+            s.put(q.uid, 1, q.uid, q.at.x, q.at.z, [net.quant(q.at.x, 0.01), net.quant(q.at.z, 0.01)])
+            s.look(q.uid, q.at.x, q.at.z)
+        }
+    }
+}

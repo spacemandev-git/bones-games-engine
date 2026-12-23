@@ -1,0 +1,107 @@
+namespace ws
+
+/// What happened, in the order it did for each connection. A connection's `Opened` comes first and its `Closed` last, once,
+/// also after `Server.close`. Ids are never used again.
+pub enum Event {
+    Opened(u64)
+    /// A binary message, whole.
+    Message { id: u64, data: Vec<u8> }
+    /// A text message, whole and valid. Only with `ServerDesc.text`.
+    Text { id: u64, text: str }
+    /// The code and reason the other side gave (RFC 6455, 7.4.1). 1005: no code; 1006: the connection broke off or fell silent;
+    /// 1008: it did not take what was sent to it; else what was wrong, or what `Server.close` said.
+    Closed { id: u64, code: u16, why: str }
+    /// A UDP packet from `place(ip, port)`. Anyone can write any sender on it.
+    Datagram { from: u64, data: Vec<u8> }
+}
+
+@derive(Copy, Eq) enum Phase { Free, Greeting, Open, Closing }
+
+/// One connection of a server, without its socket: `feed` it what came in, send what is in `tx`.
+struct Conn {
+    id: u64 = 0
+    stage: Phase = .Free
+    fd: i32 = -1
+    /// Bytes that are not a whole head or control frame yet: under `REST`, or `MAX_HEAD` while greeting.
+    rest: std.bytes.Bytes
+    read: Reader
+    tx: std.bytes.Bytes
+    /// The last sign of life; since when, for those that are greeting or closing. Milliseconds.
+    heard: u64 = 0
+    pinged: u64 = 0
+    /// Greeting: how much of `rest` holds no end of the request.
+    searched: u64 = 0
+    /// Since when `tx` has not been empty after a write, or 0.
+    behind: u64 = 0
+    /// Since when a message has been unfinished, or 0.
+    since: u64 = 0
+    /// Bytes in `Server.held`.
+    weight: u64 = 0
+    /// Read but not yet paid for; when it all will be, in microseconds; not read until then.
+    toll: u64 = 0
+    owed: u64 = 0
+    paused: bool = false
+    /// The last messages were large.
+    wide: bool = false
+    /// Whose place this is, once `counted`.
+    address: u64 = 0
+    counted: bool = false
+    /// Closing: what still comes in does not matter; the other side said goodbye as well; our half is shut.
+    deaf: bool = false
+    done: bool = false
+    shut: bool = false
+    /// The socket failed or is at its end.
+    broken: bool = false
+    /// In `Server.due`; the socket is full; what the poller looks for.
+    due: bool = false
+    blocked: bool = false
+    watched: u32 = 0
+}
+fn Conn.new(max: u64) -> Conn { Conn { rest: std.bytes.Bytes.new(), read: Reader { masked: true, max }, tx: std.bytes.Bytes.new() } }
+
+/// Says goodbye (with `said`) and tells the program (`why`). What comes in from now on is thrown away.
+fn Conn.end(mut c: Conn, code: u16, why: str, said: str, mut out: Vec<Event>, now: u64) {
+    if c.stage != .Open { return }
+    put_close(mut c.tx, code, said, .None)
+    c.stage = .Closing
+    c.heard = now
+    c.read.part = []
+    out.push(.Closed { id: c.id, code, why: why.clone() })
+}
+/// Handles everything complete in `data`, which begins with what was in `rest`. `texts`: text messages are welcome;
+/// `most`: bytes that may wait to be sent.
+fn Conn.feed(mut c: Conn, data: std.bytes.Bytes, mut out: Vec<Event>, now: u64, texts: bool, most: u64) {
+    let used: u64 = 0
+    let n = data.len()
+    while !c.deaf {
+        let found = c.read.next(data, mut used)
+        c.toll += TOLL
+        match move found {
+            .More => break,
+            .Message { text, data: body } => {
+                c.since = 0
+                if c.stage != .Open { continue }
+                if !text { out.push(.Message { id: c.id, data: body }) } else if texts { out.push(.Text { id: c.id, text: std.text.from_utf8(body) ?? "" }) } else { c.end(1003, "this takes binary messages", "this takes binary messages", mut out, now) }
+            }
+            // Only the last ping needs an answer (5.5.3), so whoever takes none gets none.
+            .Ping(word) => { if c.stage == .Open && c.tx.len() + 127 <= most { put_frame(mut c.tx, PONG, word, .None) } }
+            .Pong => {}
+            .Close { code, why } => {
+                c.end(code, why, "", mut out, now)
+                c.done = true
+                c.deaf = true
+            }
+            .Bad { code, why } => {
+                c.end(code, why, why, mut out, now)
+                c.deaf = true
+            }
+        }
+    }
+    if !c.read.begun { c.since = 0 } else if c.since == 0 { c.since = now }
+    if c.deaf || used == n { if c.rest.cap() > 0 { c.rest = std.bytes.Bytes.new() } } else { c.keep(data, used) }
+}
+fn Conn.keep(mut c: Conn, data: std.bytes.Bytes, from: u64) {
+    let b = std.bytes.Bytes.with_capacity(data.len() - from)
+    b.push_bytes(data.view_range(from, data.len()))
+    c.rest = b
+}
