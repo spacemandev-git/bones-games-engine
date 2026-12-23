@@ -1,0 +1,102 @@
+namespace mod
+
+/// `@derive(mod.Api)` on a service makes it something mods may call. For `service World` it writes
+/// `World.Mod`, the layer that a mod provides; `World.Ask`, one variant for each function, which the game matches on; and
+/// `World.read`, which gives the game that value. Each variant carries `to`: `to.give(answer)`, with the type the service says.
+@deriver(mod.derive_api, outputs: ["layer {T}.Mod", "enum {T}.Ask", "fn {T}.read"], uses: [Reply, Option, Host, Out, In, Done])
+pub trait Api {}
+
+/// Holds the type of the answer.
+@derive(Copy) pub struct Reply<T> { _of: Option<fn() -> T> = Option.None }
+/// What the game says to an ask.
+pub struct Answer { pub bytes: Vec<u8>, pub no: str = "" }
+pub fn Reply.give<T: Data>(r: Reply<T>, x: T) -> Answer { Answer { bytes: to_bytes(x) } }
+/// For calls that return nothing.
+pub fn Reply.done(r: Reply<Done>) -> Answer { Answer { bytes: [] } }
+/// The mod asked for something that breaks the rules of the game: it is switched off, and `why` is what its author reads.
+/// For what may happen in a fair game, give an answer that says so instead.
+pub fn Reply.refuse<T>(r: Reply<T>, why: str) -> Answer { Answer { bytes: [], no: why.clone() } }
+
+/// `give_item` as a variant: `GiveItem`.
+fn camel(s: str) -> str {
+    let out = ""
+    for w in s.split("_") { if !w.is_empty() { out.push("${std.text.upper(w[0..1])}${w[1..w.len()]}") } }
+    out
+}
+@budget(max_steps: 4000000)
+pub fn derive_api(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try { api_plan(s)? } catch { std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason } }
+}
+/// One argument on its way out.
+pub fn send<T: Data>(mut o: Out, id: u64, x: T) {
+    o.key(id)
+    Data.put(x, mut o)
+    o.end()
+}
+/// One argument on its way in.
+pub fn field<T: Data>(mut i: In, id: u64, name: str) -> T {
+    let x: T = Data.blank()
+    if i.key(id) {
+        Data.get(mut x, mut i)
+        i.end()
+    } else { i.miss(name) }
+    x
+}
+fn api_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let info = std.meta.def_info(s, s.target)
+    let std.meta.DefShape.Service { ops, .. } = info.shape else { fail std.meta.Refused { field: "", reason: "mod.Api needs a service: `pub service World { fn spawn(kind: str, at: math.Vec3) -> u32 }`" } }
+    let b = std.meta.builder(s)
+    let (reply, option, host, out, input, done) = (std.meta.declared_use(s, "mod.Reply")?, std.meta.declared_use(s, "std.Option")?, std.meta.declared_use(s, "mod.Host")?, std.meta.declared_use(s, "mod.Out")?, std.meta.declared_use(s, "mod.In")?, std.meta.declared_use(s, "mod.Done")?)
+    let mode = std.meta.OverflowMode.Default
+    let out_ty = std.meta.named_ty(mut b, out)
+    let done_ty = std.meta.named_ty(mut b, done)
+    let bodies: Vec<std.meta.ImplFn> = []
+    let variants: Vec<std.meta.Variant> = []
+    let asks = std.meta.emitted_def(0)
+    let asks_ty = std.meta.push_ty(mut b, std.meta.TyNode.Emitted { item: 0 })
+    let found = std.meta.push_expr(mut b, std.meta.ExprNode.EnumInit { ty: option, variant: "None", type_args: [asks_ty], fields: [] })
+    for op in ops {
+        let f = op.sig
+        if !f.fails.is_empty() { fail std.meta.Refused { field: f.name.clone(), reason: "a mod cannot catch a failure of the game: answer with an Option instead" } }
+        let name = std.meta.str_lit(mut b, f.name)
+        let unit = std.meta.ty_node(s, f.return_type) is std.meta.TyNode.Unit
+        let back = if unit { done_ty } else { f.return_type }
+        let o = std.meta.local(mut b, "o_")
+        let steps: Vec<std.meta.Step> = [std.meta.Step.Let { name: "o_", ty: out_ty, value: quote { mod.Out.new() } }]
+        let fields: Vec<std.meta.Field> = []
+        let inits: Vec<std.meta.FieldInit> = []
+        for p in f.params {
+            if !(p.convention is .Read) { fail std.meta.Refused { field: f.name.clone(), reason: "arguments are copies: leave out `mut` and `move`" } }
+            let v = std.meta.local(mut b, p.name)
+            let id = std.meta.u64_lit(mut b, name_id(p.name))
+            let text = std.meta.str_lit(mut b, p.name)
+            let i = std.meta.param(mut b, 1)
+            steps.push(std.meta.Step.Do { expr: quote { mod.send(mut $o, $id, $v) } })
+            fields.push(std.meta.Field { name: p.name.clone(), ty: p.ty, born: p.name.clone(), attrs: [], refined: .None })
+            inits.push(std.meta.FieldInit { name: p.name.clone(), value: quote { mod.field(mut $i, $id, $text) } })
+        }
+        let to = std.meta.push_ty(mut b, std.meta.TyNode.Named { def: reply, args: [back] })
+        fields.push(std.meta.Field { name: "to", ty: to, born: "to", attrs: [], refined: .None })
+        inits.push(std.meta.FieldInit { name: "to", value: quote { mod.Reply {} } })
+        let call = if unit { quote { mod.tell($name, $o) } } else { quote { mod.ask($name, $o) } }
+        bodies.push(std.meta.ImplFn { name: f.name.clone(), overflow: mode, body: std.meta.seq(mut b, steps, call) })
+        variants.push(std.meta.Variant { name: camel(f.name), fields, attrs: [] })
+        let made = std.meta.push_expr(mut b, std.meta.ExprNode.EnumInit { ty: asks, variant: camel(f.name), type_args: [], fields: inits })
+        let some = std.meta.push_expr(mut b, std.meta.ExprNode.EnumInit { ty: option, variant: "Some", type_args: [asks_ty], fields: [std.meta.FieldInit { name: "value", value: made }] })
+        let which = std.meta.param(mut b, 0)
+        let is = quote { $which == $name }
+        found = std.meta.if_expr(mut b, is, some, found)
+    }
+    let str_ty = std.meta.push_ty(mut b, std.meta.TyNode.Str)
+    let in_ty = std.meta.named_ty(mut b, input)
+    let back = std.meta.push_ty(mut b, std.meta.TyNode.Named { def: option, args: [asks_ty] })
+    let host_ty = std.meta.named_ty(mut b, host)
+    std.meta.DerivePlan.Items { types: b.types, pats: b.pats, exprs: b.exprs, items: [
+        std.meta.Item.Type { name: "${info.name}.Ask", linear: false, variants },
+        std.meta.Item.Layer { name: "${info.name}.Mod", params: [], needs: [host_ty], ops: bodies },
+        std.meta.Item.Fn { name: "${info.name}.read", params: [
+            std.meta.ParamSig { name: "name", ty: str_ty, convention: .Read, attrs: [], refined: .None },
+            std.meta.ParamSig { name: "i", ty: in_ty, convention: .Inout, attrs: [], refined: .None },
+        ], return_type: back, needs: [], overflow: mode, body: found },
+    ] }
+}
