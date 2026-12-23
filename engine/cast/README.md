@@ -347,6 +347,9 @@ Cloth is measured on the middle level and, as "near the camera", on the nearest.
 forgives nothing that is inside the layer below already in the bind pose, as `Probe` does. What is worn over something else counts in `drape_tests`; `pierce_tests` adds up the steel that lies outside the cloth meant to cover it.
 Creases count where they can be seen: `limb_tests` tells those more than 5 mm inside other cloth in lines that begin with `HIDDEN`, and does not fail for them.
 
+`drawn_tests` counts what every line of a recipe draws, for the ready characters, for everything ready made in every look and for 60 townspeople: a part that is named and draws nothing is an error,
+and so is a belt without its buckle or a pack without its straps (table `PIECES`).
+
 A whole tick takes 47 µs for the ranger, 66 µs for the knight and 74 µs for the witch (native, best of three runs).
 
 **From elsewhere.** `cast.adopt(model, name, cast.Adopt { map })` hangs the skin of any rigged person on this skeleton (`adopt.blood`, `mapping.blood`, `hide.blood`): it finds the joints by a table, by
