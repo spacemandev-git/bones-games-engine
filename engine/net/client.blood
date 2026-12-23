@@ -25,6 +25,8 @@ struct Body {
     first: u64 = 0
     count: u64 = 0
     ticks: Vec<u32> = []
+    /// In which packet each came.
+    from: Vec<u32> = []
     past: Vec<i32> = []
     rare: Vec<i32> = []
 }
@@ -53,8 +55,9 @@ pub struct Client {
     numbers: Vec<i32> = []
     /// Tick of the first snapshot.
     first: u32 = 0
-    /// Which of the 32 ticks before `tick` came with a snapshot.
-    mask: u32 = 0
+    /// Newest packet, and which of the 64 before it came.
+    packet: u32 = 0
+    mask: u64 = 0
     /// Newest snapshot.
     pub tick: u32 = 0
     /// The moment being shown, in server ticks.
@@ -66,22 +69,23 @@ pub struct Client {
 }
 pub fn Client.new(d: ClientDesc) -> Client { Client { desc: d } }
 
-fn whole(s: Shape, f: u64, mut d: Reader) -> i32 { if s.bits[f] != 0 { small(d.get(s.bits[f].to_u64()).to_i64() + s.least[f].to_i64()) } else { small(d.signed()) } }
+fn read_whole(s: Shape, f: u64, mut d: Reader) -> i32 { if s.bits[f] != 0 { small(d.get(s.bits[f].to_u64()).to_i64() + s.least[f].to_i64()) } else { small(d.signed()) } }
 fn small(v: i64) -> i32 { std.num.clamp(v, -2147483648, 2147483647).to_i32() }
 /// Place in the ring of the `i`th state, oldest first.
 @inline fn Body.place(b: Body, i: u64) -> u64 { (b.first + i) & (b.ticks.len() - 1) }
 
-/// Takes a `Server.snapshot`. False if it is old, malformed, or builds on something we no longer have; then nothing changes.
+/// Takes a packet of `Server.snapshot` or `Server.take`. False if it is old, malformed, or builds on something we no longer have; then nothing changes.
 pub fn Client.read(mut c: Client, data: [u8]) -> bool {
     let d = Reader.new(data)
+    let packet = d.u32()
     let tick = d.u32()
-    let used = d.u32()
-    if d.bad || tick <= c.tick { return false }
+    if d.bad { return false }
     let shape = c.shape
     let begun = c.begun
     let base: u32 = 0
     if d.flag() {
         begun = d.u32()
+        if begun < c.begun { return false }
         shape = Shape { count: d.get(5).to_u8() + 1, often: d.get(6).to_u8() }
         if shape.often > shape.count { return false }
         for f in 0..shape.count.to_u64() {
@@ -92,10 +96,12 @@ pub fn Client.read(mut c: Client, data: [u8]) -> bool {
         }
     } else {
         let back = d.varint()
-        if c.begun == 0 || back >= tick.to_u64() { return false }
-        base = tick - back.to_u32()
+        if c.begun == 0 || back >= packet.to_u64() { return false }
+        base = packet - back.to_u32()
     }
     let anew = begun != c.begun
+    if !anew && (packet <= c.packet || tick < c.tick) { return false }
+    let used = if d.flag() { d.u32() } else { 0 }
     let (m, n) = (shape.often.to_u64(), shape.count.to_u64())
     c.entries.clear()
     c.numbers.clear()
@@ -124,7 +130,7 @@ pub fn Client.read(mut c: Client, data: [u8]) -> bool {
                     e.dressed = true
                     e.kind = d.get(8).to_u8()
                     e.id = d.upto(0xffffffff).to_u32()
-                    for f in 0..n { c.numbers.push(whole(shape, f, mut d)) }
+                    for f in 0..n { c.numbers.push(read_whole(shape, f, mut d)) }
                 }
                 c.entries.push(e)
                 continue
@@ -132,19 +138,19 @@ pub fn Client.read(mut c: Client, data: [u8]) -> bool {
             // The newest state the server knew us to have.
             if !known || c.bodies[h].gone != 0 { return false }
             let k = c.bodies[h].count
-            while k > 0 && c.bodies[h].ticks[c.bodies[h].place(k - 1)] > base { k -= 1 }
+            while k > 0 && c.bodies[h].from[c.bodies[h].place(k - 1)] > base { k -= 1 }
             if k == 0 { return false }
             let from = c.bodies[h].place(k - 1) * m
             let mask = if d.flag() { d.get(flags) } else { usual }
             for f in 0..m {
                 let old = c.bodies[h].past[from + f]
-                if (mask >> f) & 1 == 0 { c.numbers.push(old) } else if shape.bits[f] != 0 && shape.bits[f].to_u64() <= widths[f] { c.numbers.push(whole(shape, f, mut d)) } else {
+                if (mask >> f) & 1 == 0 { c.numbers.push(old) } else if shape.bits[f] != 0 && shape.bits[f].to_u64() <= widths[f] { c.numbers.push(read_whole(shape, f, mut d)) } else {
                     let by = if d.flag() { d.signed() } else { unzigzag(d.get(widths[f])) }
                     c.numbers.push(small(old.to_i64() + std.num.clamp(by, -4294967296, 4294967296)))
                 }
             }
             e.dressed = (mask >> m) & 1 == 1
-            if e.dressed { for f in m..n { c.numbers.push(whole(shape, f, mut d)) } }
+            if e.dressed { for f in m..n { c.numbers.push(read_whole(shape, f, mut d)) } }
             c.entries.push(e)
         }
     }
@@ -156,10 +162,10 @@ pub fn Client.read(mut c: Client, data: [u8]) -> bool {
         c.bodies.clear()
         c.ids.clear(16)
         c.first = tick
-        c.mask = 0
     }
-    let back = tick - c.tick
-    c.mask = if c.tick == 0 || anew { 0 } else if back > 32 { 0 } else if back == 32 { 0x80000000 } else { ((c.mask.to_u64() << back.to_u64()) & 0xffffffff).to_u32() | (1u32 << (back - 1)) }
+    let back = if anew { 65 } else { std.num.min(packet - c.packet, 65).to_u64() }
+    c.mask = if back > 64 { 0 } else { (if back == 64 { 0 } else { c.mask << back }) | (1u64 << (back - 1)) }
+    c.packet = packet
     c.tick = tick
     for i in 0..c.entries.len() { c.take(c.entries[i], base) }
     if used > c.used && used <= c.seq {
@@ -194,11 +200,11 @@ fn Client.take(mut c: Client, e: Told, base: u32) {
         }
     }
     // States that are neither built upon nor shown any more make room.
-    let done = std.num.min(base.to_f64(), c.clock)
-    while c.bodies[h].count > 1 && c.bodies[h].ticks[c.bodies[h].place(1)].to_f64() <= done { c.bodies[h].drop() }
+    while c.bodies[h].count > 1 && c.bodies[h].from[c.bodies[h].place(1)] <= base && c.bodies[h].ticks[c.bodies[h].place(1)].to_f64() <= c.clock { c.bodies[h].drop() }
     if c.bodies[h].count == c.bodies[h].ticks.len() { if c.bodies[h].count < STATES { c.bodies[h].grow(m) } else { c.bodies[h].drop() } }
     let at = c.bodies[h].place(c.bodies[h].count)
     c.bodies[h].ticks[at] = c.tick
+    c.bodies[h].from[at] = c.packet
     for f in 0..m { c.bodies[h].past[at * m + f] = c.numbers[e.from + f] }
     c.bodies[h].count += 1
     if e.dressed {
@@ -212,13 +218,15 @@ fn Body.drop(mut b: Body) {
 }
 fn Body.grow(mut b: Body, m: u64) {
     let size = std.num.max(b.ticks.len() * 2, 4)
-    let (ticks, past): (Vec<u32>, Vec<i32>) = (Vec.filled(size, 0u32), Vec.filled(size * m, 0i32))
+    let (ticks, came, past): (Vec<u32>, Vec<u32>, Vec<i32>) = (Vec.filled(size, 0u32), Vec.filled(size, 0u32), Vec.filled(size * m, 0i32))
     for i in 0..b.count {
         let from = b.place(i)
         ticks[i] = b.ticks[from]
+        came[i] = b.from[from]
         for f in 0..m { past[i * m + f] = b.past[from * m + f] }
     }
     b.ticks = ticks
+    b.from = came
     b.past = past
     b.first = 0
 }
@@ -305,11 +313,14 @@ pub fn Client.drive<M: Mover>(mut c: Client, mut me: M, id: u32, input: u64) {
     }
     M.step(mut me, input)
 }
-/// What `Server.hear` wants: the inputs it may not have, and which snapshots came.
+/// Another number than last time means that there is something to `report`: inputs that `drive` took, or packets that came. The server
+/// must hear of those also from someone who stands still.
+pub fn Client.sent(c: Client) -> u32 { c.seq + c.packet }
+/// What `Server.hear` wants: the inputs it may not have, and which packets came.
 pub fn Client.report(c: Client) -> Vec<u8> {
     let w = Writer.new()
-    w.put(c.tick.to_u64(), 32)
-    w.put(c.mask.to_u64(), 32)
+    w.put(c.packet.to_u64(), 32)
+    w.put(c.mask, 64)
     w.put((c.used + 1).to_u64(), 32)
     w.varint(c.pending.len())
     for q in c.pending { write_input(mut w, q) }

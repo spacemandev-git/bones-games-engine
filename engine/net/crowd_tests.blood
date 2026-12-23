@@ -67,6 +67,7 @@ test "a tick for 1024 viewers in a crowd" {
 
 /// The snapshots for everybody on at most `threads` threads.
 fn publish_on(mut s: Server, threads: u64) needs { std.tasks.Tasks } {
+    s.ask_all()
     s.prepare()
     let each = s.viewers.len() / threads + 1
     let stage = s.stage
@@ -79,7 +80,7 @@ const IDS: u64 = 160
 struct Fair { s: Server, r: Rng, at: Vec<Place>, here: Vec<bool>, looks: Vec<i32>, eyes: Vec<Place>, past: Vec<Vec<i32>> = [] }
 fn Fair.new(seed: u64, budget: u64, players: u64) -> Fair {
     let shape = Shape.of([Field { least: -20000, most: 20000 }, Field { rare: true }, Field {}, Field { least: 0, most: 3 }, Field { least: -5, most: 1000000, rare: true }, Field {}])
-    let f = Fair { s: Server.new(ServerDesc { shape, radius: 40.0, margin: 8.0, height: 5.0, budget, far_every: 4 }), r: Rng { state: seed }, at: Vec.filled(IDS, Place {}), here: Vec.filled(IDS, false), looks: Vec.filled(IDS, 0), eyes: Vec.filled(players, Place {}) }
+    let f = Fair { s: Server.new(ServerDesc { shape, radius: 40.0, margin: 8.0, height: 5.0, budget, packet: 300, far_every: 4 }), r: Rng { state: seed }, at: Vec.filled(IDS, Place {}), here: Vec.filled(IDS, false), looks: Vec.filled(IDS, 0), eyes: Vec.filled(players, Place {}) }
     f.s.kind(3, Kind { reach: 0.5 })
     f.s.kind(2, Kind { weight: 0.3 })
     for i in 0..IDS { f.at[i] = Place { x: f.r.unit() * 160.0 - 80.0, z: f.r.unit() * 160.0 - 80.0, layer: if i % 5 == 4 { 7 } else { 0 }, y: (i % 3).to_f32() * 3.0, group: if i % 40 == 39 { 5 } else { 0 } } }
@@ -151,8 +152,8 @@ test "over a bad network every client holds only what was true, and in the end a
                 f.tick(t < 640)
                 publish_on(mut f.s, threads)
                 // For a while nothing gets through to two of them, longer than anybody remembers.
-                for p in move std.mem.take(mut f.s.out) {
-                    assert p.data.len() <= f.s.desc.budget
+                for p in move std.mem.take(mut f.s.outbox) {
+                    assert p.data.len() <= 300
                     for b in p.data { sum = sum.wrapping_mul(31).wrapping_add(b.to_u64()) }
                     if p.to <= 2 && t > 200 && t < 300 { continue }
                     sea.send(t * 50, 0, p.to.to_u64(), p.data)
@@ -160,8 +161,8 @@ test "over a bad network every client holds only what was true, and in the end a
                 while sea.arrive(t * 50) is .Some(p) {
                     if p.to == 0 { assert f.s.hear(p.from.to_u32(), p.data) } else if clients[p.to - 1].read(p.data) { assert f.true_to(clients[p.to - 1]) }
                 }
-                // And for a while the server hears nothing of two others.
-                for k in 0..players { if t < 400 || t > 470 || k < 4 || k > 5 { sea.send(t * 50, k + 1, 0, clients[k].report()) } }
+                // And again and again the server hears nothing of some others, longer than it remembers what it sent.
+                for k in 0..players { if t > 640 || t % 100 < 30 || k < 4 || k > 9 { sea.send(t * 50, k + 1, 0, clients[k].report()) } }
             }
             for k in 0..players { assert agree(f.s, clients[k], k.to_u32() + 1) }
             sums.push(sum)
@@ -187,7 +188,7 @@ test "the edges of squares hide nothing" (seed: u64) {
     for k in 1..=60u32 { s.look(k, (r.below(20).to_f32() - 10.0) * cell + (if k % 2 == 0 { 0.0 } else { r.unit() }), (r.below(20).to_f32() - 10.0) * cell) }
     s.tick = 1
     s.publish()
-    for p in s.out {
+    for p in s.outbox {
         let c = Client.new(ClientDesc {})
         assert c.read(p.data) && agree(s, c, p.to)
     }
@@ -196,7 +197,7 @@ test "the edges of squares hide nothing" (seed: u64) {
 test "with the budget full, over a bad network, nothing on a client ever goes back in time" (seed: u64) {
     let r = Rng { state: seed }
     let things: u64 = 120
-    let s = Server.new(ServerDesc { fields: 3, budget: 150 + r.below(200), far_every: 1 })
+    let s = Server.new(ServerDesc { fields: 3, budget: 150 + r.below(300), packet: 100 + r.below(200), far_every: 1 })
     let c = Client.new(ClientDesc {})
     let sea = SimNet.new(Weather { latency: 80, jitter: 70, loss: 15.0, repeat: 5.0 }, seed)
     let (newest, shown): (Vec<i32>, Vec<f32>) = (Vec.filled(things + 1, 0), Vec.filled(things + 1, 0.0))
@@ -208,7 +209,7 @@ test "with the budget full, over a bad network, nothing on a client ever goes ba
         for id in 1..=things.to_u32() { s.put(id, 0, 0, (id % 12).to_f32() * 5.0 - 30.0, (id / 12).to_f32() * 5.0 - 25.0, [t.to_i32() * 9, 1, t.to_i32()]) }
         s.look(1, 0.0, 0.0)
         s.publish()
-        for p in move std.mem.take(mut s.out) { sea.send(t.to_u64() * 50, 0, 1, p.data) }
+        for p in move std.mem.take(mut s.outbox) { sea.send(t.to_u64() * 50, 0, 1, p.data) }
         while sea.arrive(t.to_u64() * 50) is .Some(p) {
             if p.to == 0 { let _ = s.hear(1, p.data) } else if c.read(p.data) {
                 reads += 1

@@ -1,0 +1,283 @@
+namespace ws
+
+@derive(Eq) pub enum State {
+    Connecting
+    Open
+    /// `close` was called; the server has not answered yet.
+    Closing
+    /// For good. The code is the server's (RFC 6455, 7.4.1) or: 1006 for no connection or a broken one, and what was wrong with what the server sent.
+    Closed { code: u16, why: str }
+}
+@derive(Copy)
+pub struct ClientDesc {
+    pub max_message: u64 = 1048576
+    /// Bytes that may wait to be sent. `send` refuses what goes beyond.
+    pub max_waiting: u64 = 1048576
+    /// Milliseconds: until the connection stands; of silence until a ping is sent, and until the connection counts as broken; to answer a goodbye.
+    pub greet_ms: u64 = 10000
+    pub ping_ms: u64 = 10000
+    pub silent_ms: u64 = 30000
+    pub bye_ms: u64 = 2000
+}
+
+/// A WebSocket client that never waits, but for the name of the server in `dial`.
+///
+///   let c = ws.Client.dial("ws://127.0.0.1:47900")
+///   c.poll(now, mut messages)          // every frame: what came in, whole, binary and text alike
+///   if c.state() == .Open { let _ = c.send(data) }
+pub struct Client {
+    d: ClientDesc
+    state: State = .Connecting
+    fd: i32 = -1
+    /// Where else the name leads.
+    others: Vec<std.sys.SocketAddr> = []
+    host: str = ""
+    path: str = ""
+    key: str = ""
+    connected: bool = false
+    greeted: bool = false
+    read: Reader
+    rx: std.bytes.Bytes
+    searched: u64 = 0
+    tx: std.bytes.Bytes
+    /// Fresh random bytes for masks.
+    chance: Vec<u8> = []
+    heard: u64 = 0
+    pinged: u64 = 0
+    /// When the goodbye was first looked after.
+    leaving: u64 = 0
+}
+
+/// A `ws://` or `wss://` address in its parts.
+struct Url { secure: bool, host: str, port: u16, path: str }
+fn Url.parse(url: str) -> Option<Url> {
+    for k in 0..url.len() { if url.byte(k) <= ' ' || url.byte(k) == '#' || url.byte(k) >= 127 { return .None } }
+    let secure = url.starts_with("wss://")
+    if !secure && !url.starts_with("ws://") { return .None }
+    let rest = url[if secure { 6 } else { 5 }..].clone()
+    let end = rest.len()
+    for k in 0..rest.len() { if rest.byte(k) == '/' || rest.byte(k) == '?' {
+        end = k
+        break
+    } }
+    let path = rest[end..].clone()
+    let place = rest[..end].clone()
+    if place.contains("@") { return .None }
+    let port: u16 = if secure { 443 } else { 80 }
+    let host = place.clone()
+    // An IPv6 address stands in brackets.
+    let from = if place.starts_with("[") { place.find("]") ?? return .None } else { 0 }
+    if (try place.find_from(":", from)) is .Ok(k) {
+        let n = std.num.parse_u64(place[k + 1..]) ?? return .None
+        if n == 0 || n > 65535 { return .None }
+        port = n.to_u16()
+        host = place[..k].clone()
+    }
+    if host.is_empty() { return .None }
+    .Some(Url { secure, host, port, path: if path.starts_with("/") { path } else { "/${path}" } })
+}
+/// What goes into the `Host` header (RFC 9110, 7.2).
+fn Url.name(u: Url) -> str { if u.port == (if u.secure { 443 } else { 80 }) { u.host.clone() } else { "${u.host}:${u.port}" } }
+
+pub fn Client.dial(url: str) -> Client needs { std.sys.Net, std.sys.Dns, std.sys.Random } { Client.dial_with(url, ClientDesc {}) }
+/// Starts to connect. It never fails here: see `state`.
+pub fn Client.dial_with(url: str, move d: ClientDesc) -> Client needs { std.sys.Net, std.sys.Dns, std.sys.Random } {
+    let max = d.max_message
+    let c = Client { d, read: Reader { masked: false, max }, rx: std.bytes.Bytes.new(), tx: std.bytes.Bytes.new() }
+    let .Some(u) = Url.parse(url) else {
+        c.fail_with("this is not the address of a WebSocket: ${url}")
+        return c
+    }
+    if u.secure {
+        c.fail_with("wss:// is not built in")
+        return c
+    }
+    c.host = u.name()
+    c.path = u.path.clone()
+    c.others = find(u.host, u.port)
+    let b = std.sys.Random.bytes(16) catch { std.os.Errno { .. } => {
+        c.fail_with("this machine gives no random numbers")
+        return c
+    } }
+    c.key = std.enc.base64_str(b, .Standard)
+    c.next_address("there is no ${u.host}")
+    c
+}
+/// All addresses of a name, IPv4 first.
+fn find(host: str, port: u16) -> Vec<std.sys.SocketAddr> needs { std.sys.Dns } {
+    let names: Vec<str> = []
+    if host.starts_with("[") { names.push(host[1..host.len() - 1].clone()) } else if (try std.sys.Ipv4Addr.parse(host)) is .Ok(_) { names.push(host.clone()) } else { names = std.sys.Dns.resolve(host) ?? [] }
+    let four: Vec<std.sys.SocketAddr> = []
+    let six: Vec<std.sys.SocketAddr> = []
+    for n in names { if (try std.sys.Ipv4Addr.parse(n)) is .Ok(a) { four.push(std.sys.SocketAddr.v4(a, port)) } else if (try std.sys.Ipv6Addr.parse(n)) is .Ok(a) { six.push(std.sys.SocketAddr.v6(a, port)) } }
+    four.append_move(six)
+    // Taken from the end.
+    four.reverse()
+    four
+}
+fn Client.next_address(mut c: Client, why: str) needs { std.sys.Net } {
+    shut(c.fd)
+    c.fd = -1
+    let last = why.clone()
+    while !c.others.is_empty() {
+        let a = c.others.pop() ?? std.sys.SocketAddr.localhost(0)
+        let started = std.sys.Net.connect_start(a) catch { std.sys.IoError { .. } => {
+            last = "no connection to ${c.host}"
+            continue
+        } }
+        let f = match move started {
+            .Connected { fd } => fd,
+            .InProgress { fd } => fd,
+        }
+        c.fd = std.os.into_raw(move f)
+        c.tx.clear()
+        put_request(mut c.tx, c.host, c.path, c.key)
+        return
+    }
+    c.fail_with(last)
+}
+fn Client.fail_with(mut c: Client, why: str) { c.state = .Closed { code: 1006, why: why.clone() } }
+/// Closes the socket. The state is the one already set, or 1006 with this reason.
+fn Client.gone(mut c: Client, why: str) needs { std.sys.Net } {
+    shut(c.fd)
+    c.fd = -1
+    c.rx = std.bytes.Bytes.new()
+    c.tx = std.bytes.Bytes.new()
+    if !(c.state is .Closed { .. }) { c.fail_with(why) }
+}
+
+pub fn Client.state(c: Client) -> State { c.state.clone() }
+/// Bytes that wait to be sent, beside those the system holds.
+pub fn Client.waiting(c: Client) -> u64 { if c.greeted { c.tx.len() } else { 0 } }
+/// Sends a binary message. False when the connection is not open or too much is waiting: then nothing of it is sent.
+pub fn Client.send(mut c: Client, data: [u8]) -> bool needs { std.sys.Net, std.sys.Random } { c.put(BINARY, data) }
+pub fn Client.send_text(mut c: Client, text: str) -> bool needs { std.sys.Net, std.sys.Random } { c.put(TEXT, std.bytes.of_str(text)) }
+fn Client.put(mut c: Client, op: u8, data: [u8]) -> bool needs { std.sys.Net, std.sys.Random } {
+    if c.state != .Open || c.tx.len() + data.len() + 14 > c.d.max_waiting { return false }
+    let .Some(k) = c.fresh() else { return false }
+    let clear = c.tx.is_empty()
+    put_frame(mut c.tx, op, data, .Some(k))
+    if clear { c.push_out() }
+    true
+}
+/// A mask nobody can foresee (5.3).
+fn Client.fresh(mut c: Client) -> Option<u32> needs { std.sys.Random } {
+    if c.chance.len() < 4 { c.chance = std.sys.Random.bytes(256) catch { std.os.Errno { .. } => return .None } }
+    let at = c.chance.len() - 4
+    let k = std.bytes.load_u32_le(c.chance, at)
+    c.chance.truncate(at)
+    .Some(k)
+}
+fn Client.control(mut c: Client, op: u8, data: [u8]) needs { std.sys.Random } { if c.fresh() is .Some(k) { put_frame(mut c.tx, op, data, .Some(k)) } }
+/// Says goodbye. Go on calling `poll` until the state is `Closed`, or `stop` at once.
+pub fn Client.close(mut c: Client, code: u16, why: str) needs { std.sys.Net, std.sys.Random } {
+    if c.state == .Connecting { c.gone("closed before it was open") }
+    if c.state != .Open { return }
+    if c.fresh() is .Some(k) { put_close(mut c.tx, code, why, .Some(k)) }
+    c.state = .Closing
+    c.read.part = []
+    c.push_out()
+}
+/// Ends the connection at once, whatever its state.
+pub fn Client.stop(mut c: Client) needs { std.sys.Net } { if c.fd >= 0 { c.gone("stopped") } }
+
+/// Gives what waits to the system, as far as it takes it.
+fn Client.push_out(mut c: Client) needs { std.sys.Net } {
+    if c.fd < 0 || c.tx.is_empty() { return }
+    // A broken connection is found by reading, after what the server said last.
+    let n = transmit(c.fd, c.tx) catch { std.sys.IoError { .. } => 0 }
+    if n == 0 { return }
+    c.connected = true
+    c.tx.consume(n)
+}
+
+/// Moves everything on: connects, reads, answers pings. `now`: milliseconds of any clock that only goes forward.
+/// `messages` is emptied first.
+pub fn Client.poll(mut c: Client, now: u64, mut messages: Vec<Vec<u8>>) needs { std.sys.Net, std.sys.Random } {
+    messages.clear()
+    if c.fd < 0 { return }
+    if c.heard == 0 { c.heard = now }
+    if !c.connected {
+        let f = std.os.from_raw(c.fd)
+        let bad = false
+        std.sys.Net.connect_finish(f) catch { std.sys.IoError { .. } => { bad = true } }
+        let _ = std.os.into_raw(move f)
+        if bad {
+            c.next_address("no connection to ${c.host}")
+            return
+        }
+    }
+    c.push_out()
+    if c.connected { for _ in 0..256u32 {
+        let n = receive(c.fd, mut c.rx, 4096) catch { std.sys.IoError { kind, .. } => {
+            if kind != .WouldBlock {
+                c.gone("the connection is gone")
+                return
+            }
+            break
+        } }
+        if n == 0 {
+            c.gone("the server hung up")
+            return
+        }
+        c.heard = now
+        if !c.greeted && !c.greet() { break }
+        c.feed(mut messages)
+        if c.fd < 0 { return }
+    } }
+    c.push_out()
+    if c.state == .Closing && c.leaving == 0 { c.leaving = now }
+    let silent = now - std.num.min(now, c.heard)
+    if c.state == .Connecting { if silent > c.d.greet_ms { c.gone("no answer from ${c.host}") } } else if c.state == .Closing { if now > c.leaving + c.d.bye_ms { c.finish(1006, "no answer to the goodbye") } } else if silent > c.d.silent_ms { c.gone("nothing was heard for too long") } else if now > std.num.max(c.heard, c.pinged) + c.d.ping_ms {
+        c.pinged = now
+        c.control(PING, [])
+        c.push_out()
+    }
+}
+fn Client.finish(mut c: Client, code: u16, why: str) needs { std.sys.Net } {
+    c.state = .Closed { code, why: why.clone() }
+    c.gone("")
+}
+/// Reads the server's answer. True once the WebSocket is open.
+fn Client.greet(mut c: Client) -> bool needs { std.sys.Net } {
+    let .Some(end) = head_end(c.rx, c.searched) else {
+        c.searched = c.rx.len()
+        if c.rx.len() > MAX_HEAD { c.gone("the server's answer is too long") }
+        return false
+    }
+    let wrong = answer(c.rx.view_range(0, end), c.key)
+    if !wrong.is_empty() {
+        c.gone(wrong)
+        return false
+    }
+    c.rx.consume(end)
+    c.greeted = true
+    c.state = .Open
+    true
+}
+fn Client.feed(mut c: Client, mut messages: Vec<Vec<u8>>) needs { std.sys.Net, std.sys.Random } {
+    let used: u64 = 0
+    let n = c.rx.len()
+    while true {
+        let found = c.read.next(mut c.rx.slice_mut(0, n), mut used)
+        match move found {
+            .More => break,
+            .Message { text: _, data } => { if c.state == .Open { messages.push(data) } }
+            .Ping(data) => { if c.state == .Open && c.tx.len() < c.d.max_waiting { c.control(PONG, data) } }
+            .Pong => {}
+            .Close { code, why } => {
+                if c.state == .Open { if c.fresh() is .Some(k) { put_close(mut c.tx, code, "", .Some(k)) } }
+                c.push_out()
+                c.finish(code, why)
+                return
+            }
+            .Bad { code, why } => {
+                if c.state == .Open { if c.fresh() is .Some(k) { put_close(mut c.tx, code, why, .Some(k)) } }
+                c.push_out()
+                c.finish(code, "the server broke the rules: ${why}")
+                return
+            }
+        }
+    }
+    c.rx.consume(used)
+}

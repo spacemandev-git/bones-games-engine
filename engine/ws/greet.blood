@@ -1,0 +1,101 @@
+/// The HTTP request that turns into a WebSocket (RFC 6455, 4), and the answer to it.
+namespace ws
+
+/// Longest request or answer, with all its headers.
+const MAX_HEAD: u64 = 8192
+
+/// What a request asks for.
+enum Greeting {
+    Welcome { accept: str, protocol: str, named: str }
+    /// A plain HTTP answer, and goodbye.
+    Refuse { status: str, more: str, text: str }
+}
+/// Where the head ends that begins `b`: behind the empty line. `seen` bytes were searched before.
+fn head_end(b: [u8], seen: u64) -> Option<u64> {
+    let k = std.num.max(seen, 3)
+    while k < b.len() {
+        if b[k] == 10 && b[k - 1] == 13 && b[k - 2] == 10 && b[k - 3] == 13 { return .Some(k + 1) }
+        k += 1
+    }
+    .None
+}
+/// `base64(SHA1(key + GUID))` (4.2.2).
+fn accept_of(key: str) -> str { std.enc.base64_str(std.crypto.sha1(std.bytes.of_str("${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11")), .Standard) }
+/// Whether a header that is a list, such as `Connection`, has this word in it.
+fn lists(value: str, word: str) -> bool {
+    for w in value.split(",") { if std.text.eq_ignore_ascii_case(w.trim(), word) { return true } }
+    false
+}
+/// The headers that matter. One that comes twice is joined with a comma, as HTTP has it.
+struct Headers { first: str = "", host: str = "", upgrade: str = "", connection: str = "", key: str = "", version: str = "", accept: str = "", origin: str = "", protocol: str = "", extensions: str = "", named: str = "" }
+/// None when `head` is not the head of an HTTP message.
+fn Headers.read(head: [u8], proxy: str) -> Option<Headers> {
+    let text = std.text.from_utf8_slice(head) ?? return .None
+    let h = Headers {}
+    for line in text.lines() {
+        if h.first.is_empty() {
+            h.first = line.clone()
+            continue
+        }
+        if line.is_empty() { break }
+        let colon = line.find(":") ?? return .None
+        let part = line[0..colon].clone()
+        let name = std.text.ascii_lower_str(part)
+        // Blanks before the colon are how one server is made to read what another did not (RFC 9112, 5.1).
+        if name.is_empty() || name.contains(" ") || name.contains("\t") { return .None }
+        let value: view str = line[colon + 1..]
+        let v = value.trim()
+        if name == "host" { join(mut h.host, v) } else if name == "upgrade" { join(mut h.upgrade, v) } else if name == "connection" { join(mut h.connection, v) } else if name == "origin" { join(mut h.origin, v) } else if name == "sec-websocket-key" { join(mut h.key, v) } else if name == "sec-websocket-version" { join(mut h.version, v) } else if name == "sec-websocket-accept" { join(mut h.accept, v) } else if name == "sec-websocket-protocol" { join(mut h.protocol, v) } else if name == "sec-websocket-extensions" { join(mut h.extensions, v) }
+        if !proxy.is_empty() && name == proxy { join(mut h.named, v) }
+    }
+    .Some(h)
+}
+fn join(mut to: str, value: str) {
+    if !to.is_empty() { to.push(",") }
+    to.push(value)
+}
+fn refuse(status: str, text: str) -> Greeting { .Refuse { status: status.clone(), more: "", text: text.clone() } }
+/// Reads a request. `proxy`: the header in which a proxy names the caller, lower case, or empty. `origins`: pages that may
+/// connect, empty for all. `page`: what a request gets that wants no WebSocket.
+fn greeting(head: [u8], proxy: str, origins: [str], protocol: str, page: str) -> Greeting {
+    let .Some(h) = Headers.read(head, proxy) else { return refuse("400 Bad Request", "This is not HTTP.\n") }
+    let words = h.first.split(" ")
+    if words.len() != 3 || !words[2].starts_with("HTTP/1.") || words[2] == "HTTP/1.0" { return refuse("400 Bad Request", "This takes HTTP/1.1.\n") }
+    if words[0] != "GET" { return refuse("405 Method Not Allowed", "This takes GET.\n") }
+    if h.host.is_empty() { return refuse("400 Bad Request", "The Host header is missing.\n") }
+    if !lists(h.upgrade, "websocket") || !lists(h.connection, "upgrade") {
+        if page.is_empty() { return .Refuse { status: "426 Upgrade Required", more: "Upgrade: websocket\r\nConnection: Upgrade\r\n", text: "This is a WebSocket.\n" } }
+        return refuse("200 OK", page)
+    }
+    if h.version != "13" { return .Refuse { status: "426 Upgrade Required", more: "Sec-WebSocket-Version: 13\r\n", text: "This takes version 13.\n" } }
+    if !is_key(h.key) { return refuse("400 Bad Request", "Sec-WebSocket-Key is not 16 bytes in base64.\n") }
+    if origins.len() > 0 && !origins.any({ o => std.text.eq_ignore_ascii_case(o, h.origin) }) { return refuse("403 Forbidden", "This page may not connect here.\n") }
+    .Welcome { accept: accept_of(h.key), protocol: if !protocol.is_empty() && lists(h.protocol, protocol) { protocol.clone() } else { "" }, named: h.named }
+}
+fn is_key(key: str) -> bool {
+    if key.len() != 24 { return false }
+    let b: [u8; 16] = [0u8; 16]
+    let n = std.enc.base64_decode_into(std.bytes.of_str(key), .Standard, mut b) ?? return false
+    n == 16
+}
+fn put_welcome(mut to: std.bytes.Bytes, accept: str, protocol: str) {
+    to.push_str("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n")
+    if !protocol.is_empty() { to.push_str("Sec-WebSocket-Protocol: ${protocol}\r\n") }
+    to.push_str("\r\n")
+}
+fn put_refusal(mut to: std.bytes.Bytes, status: str, more: str, text: str) {
+    to.push_str("HTTP/1.1 ${status}\r\n${more}Content-Type: text/plain\r\nContent-Length: ${text.len()}\r\n${if more.contains("Connection:") { "" } else { "Connection: close\r\n" }}\r\n${text}")
+}
+
+/// A client's request. `key` is 16 fresh random bytes in base64.
+fn put_request(mut to: std.bytes.Bytes, host: str, path: str, key: str) {
+    to.push_str("GET ${path} HTTP/1.1\r\nHost: ${host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n")
+}
+/// Why the server's answer does not open a WebSocket, or nothing when it does (4.1).
+fn answer(head: [u8], key: str) -> str {
+    let .Some(h) = Headers.read(head, "") else { return "the server does not speak HTTP" }
+    if !h.first.starts_with("HTTP/1.1 101") { return if h.first.starts_with("HTTP/") { "the server refused: ${h.first}" } else { "the server does not speak HTTP" } }
+    if !lists(h.upgrade, "websocket") || !lists(h.connection, "upgrade") || h.accept != accept_of(key) { return "the server's answer is not that of a WebSocket" }
+    if !h.extensions.is_empty() || !h.protocol.is_empty() { return "the server uses what was not asked for" }
+    ""
+}
