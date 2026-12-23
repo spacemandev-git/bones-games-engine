@@ -1,0 +1,88 @@
+namespace anim_demo
+
+fn meadow_at(x: f32, z: f32) -> f32 { (x * 0.23).sin() * (z * 0.19).cos() * 0.55 + (x * 0.6 + z * 0.4).sin() * 0.08 }
+struct Runner { beast: anim.Beast, actor: Actor, radius: f32, speed: f32, angle: f32, phase: f32 = 0.0, tail: anim.Spring }
+struct Flyer { bird: anim.Bird, actor: Actor, angle: f32, high: f32, radius: f32 }
+/// Animals on circles of different size and speed: a gallop, a trot, walks, a crawl and flight.
+pub struct Farm {
+    ground: u32
+    runners: Vec<Runner> = []
+    birds: Vec<Flyer> = []
+    bug: anim.Bug
+    bug_actor: Actor
+    feelers: Vec<anim.Spring>
+    bug_angle: f32 = 1.75
+    bug_phase: f32 = 0.0
+    time: f32 = 0.0
+}
+pub fn Farm.new(mut b: gfx.Batch) -> Farm needs { rhi.Host } fails { anim.Bad } {
+    let g = geo.Heights.from_fn(161, 0.5) { x, z => meadow_at(x, z) }
+    let bug = anim.BugDesc { length: 0.9 }.make()
+    let f = Farm {
+        ground: meadow(mut b, g), bug_actor: Actor.new(mut b, bug.body)
+        feelers: [anim.Spring.new(bug.body.rig, "feeler2_l", 0.12, anim.SpringDesc { hertz: 4.0, damping: 0.15, gravity: 1.0 })?, anim.Spring.new(bug.body.rig, "feeler2_r", 0.12, anim.SpringDesc { hertz: 4.0, damping: 0.15, gravity: 1.0 })?]
+        bug
+    }
+    for d in [(anim.BeastDesc.horse(), 9.5f32, 8.5f32, 1.2f32), (anim.BeastDesc { ..anim.BeastDesc.horse() }, 7.4, 1.7, 1.9), (anim.BeastDesc.dog(), 5.2, 2.6, 1.25), (anim.BeastDesc.cat(), 3.6, 0.8, 1.35), (anim.BeastDesc { height: 0.36, length: 1.15, drop: true, snout: 0.16, tail: 0.4, coat: math.Vec3.new(0.62, 0.55, 0.46), dark: math.Vec3.new(0.05, 0.03, 0.025) }, 3.9, 1.1, 2.1)] {
+        let desc = d.0
+        if d.1 == 7.4 {
+            desc.coat = math.Vec3.new(0.52, 0.50, 0.47)
+            desc.belly = math.Vec3.new(0.45, 0.42, 0.40)
+            desc.dark = math.Vec3.new(0.12, 0.11, 0.11)
+        }
+        let x = desc.make()
+        f.runners.push(Runner { actor: Actor.new(mut b, x.body), tail: anim.Spring.new(x.body.rig, "tail1", 0.2 * desc.height, anim.SpringDesc { hertz: if desc.hoof { 1.6 } else { 3.5 }, damping: 0.3, gravity: if desc.hoof { 6.0 } else { 1.0 }, bend: 35.0 })?, beast: x, radius: d.1, speed: d.2, angle: d.3 })
+    }
+    for i in 0..3u32 {
+        let x = anim.BirdDesc { span: 0.9 + 0.35 * i.to_f32() }.make()
+        f.birds.push(Flyer { actor: Actor.new(mut b, x.body), bird: x, angle: 0.4 + 0.45 * i.to_f32(), high: 2.7 + 0.5 * i.to_f32(), radius: 4.0 + 0.8 * i.to_f32() })
+    }
+    f
+}
+/// On a circle, facing along it counter-clockwise seen from above.
+fn ring(angle: f32, r: f32, y: f32) -> anim.Xf { anim.Xf { p: math.Vec3.new(angle.sin() * r, y, angle.cos() * r), q: math.Quat.from_rotation_y(angle - 1.5707964) } }
+fn on_ground(angle: f32, r: f32) -> anim.Xf {
+    let x = ring(angle, r, 0.0)
+    x.p.y = meadow_at(x.p.x, x.p.z)
+    x
+}
+fn Runner.tick(mut r: Runner, dt: f32) {
+    r.angle += r.speed / r.radius * dt
+    let s = r.beast.plan(anim.Move { forward: r.speed, turn: r.speed / r.radius })
+    r.phase = anim.wrap01(r.phase + dt / s.period)
+    let at = on_ground(r.angle, r.radius)
+    let a = r.actor
+    r.beast.pose(s, r.phase, mut a.pose, mut a.world)
+    r.beast.settle(mut a.pose, mut a.world, at) { x, z => meadow_at(x, z) }
+    r.tail.tick(a.rig, mut a.pose, mut a.world, at, dt, [])
+    r.actor = a
+}
+fn Flyer.tick(mut r: Flyer, time: f32, dt: f32) {
+    r.angle += 5.0 / r.radius * dt
+    let a = r.actor
+    r.bird.pose(time * r.bird.beat_rate(), 0.3 + 0.7 * anim.smooth(-0.4, 0.4, (time * 1.1).sin()), -20.0, mut a.pose, mut a.world)
+    r.actor = a
+}
+pub fn Farm.tick(mut f: Farm, dt: f32) {
+    f.time += dt
+    for r in mut f.runners { r.tick(dt) }
+    for i in 0..f.birds.len() { f.birds[i].tick(f.time + i.to_f32(), dt) }
+    let go = anim.Move { forward: 0.7, turn: 0.7 / 2.2 }
+    f.bug_angle += 0.7 / 2.2 * dt
+    f.bug_phase = anim.wrap01(f.bug_phase + dt / f.bug.period(go))
+    let a = f.bug_actor
+    let at = on_ground(f.bug_angle, 2.2)
+    f.bug.pose(go, f.bug_phase, mut a.pose, mut a.world)
+    f.bug.settle(mut a.pose, mut a.world, at) { x, z => meadow_at(x, z) }
+    for i in 0..2u64 { f.feelers[i].tick(a.rig, mut a.pose, mut a.world, at, dt, []) }
+    f.bug_actor = a
+}
+pub fn Farm.draw(mut f: Farm, mut b: gfx.Batch) -> gfx.Camera {
+    b.push(f.ground, math.Mat4.IDENTITY)
+    for r in mut f.runners { r.actor.draw(mut b, on_ground(r.angle, r.radius)) }
+    for i in 0..f.birds.len() { f.birds[i].actor.draw(mut b, ring(f.birds[i].angle, f.birds[i].radius, f.birds[i].high + 0.3 * (f.time + i.to_f32()).sin())) }
+    f.bug_actor.draw(mut b, on_ground(f.bug_angle, 2.2))
+    // Rides round with the herd.
+    let a = f.time * 0.3 + 1.45
+    gfx.Camera { eye: math.Vec3.new((a + 0.35).sin() * 12.8, 2.5, (a + 0.35).cos() * 12.8), target: math.Vec3.new(a.sin() * 4.5, 1.0, a.cos() * 4.5), fov: 0.72 }
+}

@@ -1,0 +1,314 @@
+namespace anim
+
+// Humanoid roles: what a joint is for, whatever the file calls it. Generated motion and retargeting work through these.
+pub const HIPS: u32 = 0
+pub const SPINE: u32 = 1
+pub const CHEST: u32 = 2
+pub const NECK: u32 = 3
+pub const HEAD: u32 = 4
+/// Limb roles for the left side; add `RIGHT` for the right.
+pub const CLAVICLE: u32 = 5
+pub const ARM: u32 = 6
+pub const FORE: u32 = 7
+pub const HAND: u32 = 8
+pub const THIGH: u32 = 9
+pub const SHIN: u32 = 10
+pub const FOOT: u32 = 11
+pub const TOE: u32 = 12
+pub const RIGHT: u32 = 8
+/// Joints that close the hand; found by name (`fingers_l`, `fingers_r`).
+pub const FINGERS: u32 = 21
+pub const FINGERS_R: u32 = 22
+pub const ROLES: u64 = 23
+pub const ROLE_NAMES: [str; 23] = ["hips", "spine", "chest", "neck", "head", "clavicle_l", "arm_l", "fore_l", "hand_l", "thigh_l", "shin_l", "foot_l", "toe_l", "clavicle_r", "arm_r", "fore_r", "hand_r", "thigh_r", "shin_r", "foot_r", "toe_r", "fingers_l", "fingers_r"]
+
+/// A skeleton ready to animate. Joints are ordered parents first.
+pub struct Rig {
+    pub names: Vec<str> = []
+    pub parent: Vec<i32> = []
+    /// The bind pose relative to the parent, turned to face -Z.
+    pub rest: Vec<Xf> = []
+    /// The bind pose in model space, exactly as authored.
+    pub world: Vec<Xf> = []
+    /// Turns the authored model to face -Z; applied to root joints.
+    pub face: math.Quat = math.Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+    /// Palette entry i follows joint `skin[i]` with `inv_bind[i]`.
+    pub skin: Vec<u32> = []
+    pub inv_bind: Vec<math.Mat4> = []
+    /// Joint for each humanoid role, or -1.
+    pub role: Vec<i32> = []
+    /// The role of each joint, or -1.
+    pub job: Vec<i32> = []
+    /// The joint on the other side, or itself.
+    pub twin: Vec<u32> = []
+    /// `geo.Model` node of each joint.
+    pub node: Vec<u32> = []
+    /// Model-space rotation of each joint when the character stands facing -Z with arms and legs straight down.
+    pub stand: Vec<math.Quat> = []
+    /// Height of the hips above the soles in the bind pose, metres.
+    pub hip_height: f32 = 1.0
+}
+/// A joint for `Rig.build`, placed in model space.
+pub struct Joint { pub name: str, pub parent: str = "", pub at: math.Vec3 }
+
+pub fn Rig.len(r: Rig) -> u64 { r.parent.len() }
+/// The joint called `name`, or -1.
+pub fn Rig.find(r: Rig, name: str) -> i32 {
+    for i in 0..r.names.len() { if r.names[i] == name { return i.to_i32() } }
+    -1
+}
+pub fn Rig.of(r: Rig, role: u32) -> i32 { r.role[role.to_u64()] }
+/// True when hips, head, both arms and both legs were recognised, so humanoid motion applies.
+pub fn Rig.is_humanoid(r: Rig) -> bool {
+    for k in [HIPS, HEAD, ARM, FORE, HAND, THIGH, SHIN, FOOT, ARM + RIGHT, FORE + RIGHT, HAND + RIGHT, THIGH + RIGHT, SHIN + RIGHT, FOOT + RIGHT] { if r.of(k) < 0 { return false } }
+    true
+}
+/// Weights for `blend_masked`: `weight` on each named joint and everything below it, 0 elsewhere.
+pub fn Rig.mask(r: Rig, roots: [str], weight: f32) -> Vec<f32> fails { Bad } {
+    let m: Vec<f32> = Vec.filled(r.len(), 0.0f32)
+    for n in roots {
+        let j = r.find(n)
+        if j < 0 { fail Bad { why: "no joint called \"${n}\"; joints are ${std.text.join(r.names, ", ")}" } }
+        m[j.to_u64()] = weight
+    }
+    for i in 0..r.len() { if r.parent[i] >= 0 && m[r.parent[i].to_u64()] > 0.0 { m[i] = weight } }
+    m
+}
+
+/// Builds a rig from joints placed in model space, all with identity rotation. Parents must come first.
+pub fn Rig.build(joints: [Joint]) -> Rig fails { Bad } {
+    let r = Rig {}
+    for i in 0..joints.len() {
+        let j = joints[i]
+        let p = if j.parent.is_empty() { -1i32 } else { r.find(j.parent) }
+        if p < 0 && !j.parent.is_empty() { fail Bad { why: "joint \"${j.name}\" needs its parent \"${j.parent}\" listed before it" } }
+        r.names.push(j.name.clone())
+        r.parent.push(p)
+        r.rest.push(Xf { p: if p < 0 { j.at } else { j.at.sub(joints[p.to_u64()].at) } })
+        r.skin.push(i.to_u32())
+        r.inv_bind.push(math.Mat4.from_translation(j.at.neg()))
+        r.node.push(i.to_u32())
+    }
+    r.finish()
+    r
+}
+/// For joint lists this package writes itself, whose names and order are known to be right.
+fn Rig.sure(joints: [Joint]) -> Rig { Rig.build(joints) catch { Bad { .. } => Rig {} } }
+/// Reads skeleton `which` of a model, with every ancestor node, so exporter wrapper nodes keep their effect.
+pub fn Rig.from_model(m: geo.Model, which: u64) -> Rig fails { Bad } {
+    if which >= m.skeletons.len() { fail Bad { why: "model \"${m.name}\" has ${m.skeletons.len()} skeletons; index ${which} does not exist" } }
+    let k = m.skeletons[which]
+    if k.joints.len() == 0 || k.joints.len() != k.inverse_bind.len() { fail Bad { why: "a skeleton needs one inverse bind matrix per joint" } }
+    let used: Vec<bool> = Vec.filled(m.nodes.len(), false)
+    for j in k.joints {
+        let n = j.to_i32()
+        while n >= 0 && !used[n.to_u64()] {
+            used[n.to_u64()] = true
+            n = m.nodes[n.to_u64()].parent
+        }
+    }
+    let r = Rig {}
+    let slot: Vec<i32> = Vec.filled(m.nodes.len(), -1i32)
+    for i in 0..m.nodes.len() {
+        if !used[i] { continue }
+        let n = m.nodes[i]
+        if n.parent >= i.to_i32() { fail Bad { why: "node \"${n.name}\" must come after its parent" } }
+        slot[i] = r.names.len().to_i32()
+        r.names.push(n.name.clone())
+        r.parent.push(if n.parent < 0 { -1 } else { slot[n.parent.to_u64()] })
+        r.rest.push(Xf.from_transform(n.local))
+        r.node.push(i.to_u32())
+    }
+    for i in 0..k.joints.len() {
+        r.skin.push(slot[k.joints[i].to_u64()].to_u32())
+        r.inv_bind.push(k.inverse_bind[i])
+    }
+    r.finish()
+    r
+}
+
+fn lower(s: str) -> str {
+    let b: Vec<u8> = []
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c >= 'A' && c <= 'Z' {
+            // "LeftUpLeg" reads as "left up leg".
+            if i > 0 && s.byte(i - 1) >= 'a' && s.byte(i - 1) <= 'z' { b.push(' ') }
+            b.push(c + 32)
+        } else if c >= 'a' && c <= 'z' || c >= '0' && c <= '9' { b.push(c) } else { b.push(' ') }
+    }
+    std.text.from_utf8(b) ?? ""
+}
+/// -1 left, 1 right, 0 neither.
+fn side_of(low: str) -> i32 {
+    for w in low.split(" ") {
+        if w == "l" || w == "left" || w == "lft" { return -1 }
+        if w == "r" || w == "right" || w == "rgt" { return 1 }
+    }
+    0
+}
+fn has_any(s: str, words: [str]) -> bool {
+    for w in words { if s.contains(w) { return true } }
+    false
+}
+/// Role of a joint from common naming styles; 100 marks spine joints, which are sorted out by order. -1 is unknown.
+fn role_of(low: str) -> i32 {
+    let side = side_of(low)
+    if has_any(low, ["twist", "roll", " ik", "pole", " end", "nub", "thumb", "finger", "index", "middle", "ring", "pinky", "target", "ctrl", "eye", "jaw"]) { return -1 }
+    if side == 0 {
+        if has_any(low, ["hips", "pelvis"]) || low == "hip" { return HIPS.to_i32() }
+        if has_any(low, ["spine", "chest", "torso", "abdomen"]) { return 100 }
+        if low.contains("neck") { return NECK.to_i32() }
+        if low == "head" || low.ends_with(" head") { return HEAD.to_i32() }
+        return -1
+    }
+    let k = if has_any(low, ["toe", "ball"]) { TOE } else if has_any(low, ["foot", "ankle"]) { FOOT } else if has_any(low, ["thigh", "up leg", "upleg", "upperleg", "upper leg"]) { THIGH } else if has_any(low, ["shin", "calf", "knee", "leg"]) { SHIN } else if has_any(low, ["hand", "wrist"]) { HAND } else if has_any(low, ["fore", "lower arm", "lowerarm", "elbow"]) { FORE } else if has_any(low, ["clavicle", "shoulder", "collar"]) { CLAVICLE } else if low.contains("arm") { ARM } else { return -1 }
+    k.to_i32() + if side > 0 { RIGHT.to_i32() } else { 0 }
+}
+/// The same name for the other side.
+fn twin_name(low: str) -> str {
+    let out: Vec<str> = []
+    for w in low.split(" ") {
+        out.push(if w == "l" { "r" } else if w == "r" { "l" } else if w == "left" { "right" } else if w == "right" { "left" } else { w.clone() })
+    }
+    std.text.join(out, " ")
+}
+fn Rig.finish(mut r: Rig) {
+    let n = r.len()
+    r.world = Vec.filled(n, Xf {})
+    to_world(r, r.rest.clone(), mut r.world)
+    r.role = Vec.filled(ROLES, -1i32)
+    let low: Vec<str> = [lower(x) for x in r.names]
+    let first: i32 = -1
+    let last: i32 = -1
+    for i in 0..n {
+        let k = role_of(low[i])
+        if k == 100 {
+            if first < 0 { first = i.to_i32() }
+            last = i.to_i32()
+        } else if k >= 0 && r.role[k.to_u64()] < 0 { r.role[k.to_u64()] = i.to_i32() }
+    }
+    r.role[FINGERS.to_u64()] = r.find("fingers_l")
+    r.role[FINGERS_R.to_u64()] = r.find("fingers_r")
+    r.role[SPINE.to_u64()] = first
+    r.role[CHEST.to_u64()] = if last == first { -1 } else { last }
+    for i in 0..n {
+        r.twin.push(i.to_u32())
+        let t = twin_name(low[i])
+        if t != low[i] { for j in 0..n { if low[j] == t { r.twin[i] = j.to_u32() } } }
+    }
+    r.job = Vec.filled(n, -1i32)
+    for k in 0..ROLES { if r.role[k] >= 0 { r.job[r.role[k].to_u64()] = k.to_i32() } }
+    r.calibrate()
+}
+/// Model-space position of a role's joint in the bind pose.
+fn Rig.rest_at(r: Rig, role: u32) -> math.Vec3 { r.world[r.of(role).to_u64()].p }
+fn Rig.calibrate(mut r: Rig) {
+    r.stand = [w.q for w in r.world]
+    if !r.is_humanoid() {
+        for w in r.world { r.hip_height = std.f32.max(r.hip_height, w.p.y) }
+        return
+    }
+    let across = r.rest_at(THIGH + RIGHT).sub(r.rest_at(THIGH))
+    let x = v3(across.x, 0.0, across.z).normalize_or_zero()
+    // Turns the character to face -Z.
+    let face = quat_of(x, math.Vec3.Y, x.cross(math.Vec3.Y)).conjugate()
+    r.face = face
+    let done: Vec<math.Quat> = Vec.filled(r.len(), math.Quat.IDENTITY)
+    for i in 0..r.len() { if r.parent[i] >= 0 { done[i] = done[r.parent[i].to_u64()] } else { done[i] = face }
+        // Limbs turn to hang straight; whatever hangs from them follows.
+        for side in [0u32, RIGHT] {
+            for k in [(ARM, FORE), (FORE, HAND), (THIGH, SHIN), (SHIN, FOOT)] {
+                if r.of(k.0 + side) == i.to_i32() {
+                    let d = rot(face, r.rest_at(k.1 + side).sub(r.rest_at(k.0 + side)))
+                    done[i] = math.Quat.from_rotation_arc(d, math.Vec3.NEG_Y).mul(face)
+                }
+            }
+            if r.of(FOOT + side) == i.to_i32() { done[i] = face }
+        }
+    }
+    for i in 0..r.len() { if r.parent[i] < 0 { r.rest[i] = Xf { q: face }.mul(r.rest[i]) } }
+    for i in 0..r.len() { r.stand[i] = unit(done[i].mul(r.world[i].q)) }
+    let sole = std.f32.INFINITY
+    for k in [FOOT, TOE, FOOT + RIGHT, TOE + RIGHT] { if r.of(k) >= 0 { sole = std.f32.min(sole, r.rest_at(k).y) } }
+    r.hip_height = r.rest_at(HIPS).y - std.f32.min(sole, 0.0)
+}
+
+/// Model-space transforms of a pose.
+pub fn to_world(r: Rig, pose: [Xf], mut out: [Xf]) {
+    for i in 0..pose.len() {
+        let p = r.parent[i]
+        out[i] = if p < 0 { pose[i] } else { out[p.to_u64()].mul(pose[i]) }
+    }
+}
+/// Model-space transform of one joint without computing the others.
+pub fn Rig.at(r: Rig, pose: [Xf], joint: u64) -> Xf {
+    let x = pose[joint]
+    let p = r.parent[joint]
+    while p >= 0 {
+        x = pose[p.to_u64()].mul(x)
+        p = r.parent[p.to_u64()]
+    }
+    x
+}
+/// Skinning matrices for `gfx.Batch.push_skinned` from model-space transforms.
+pub fn Rig.palette(r: Rig, world: [Xf], mut out: [math.Mat4]) {
+    for i in 0..r.skin.len() {
+        let w = world[r.skin[i].to_u64()]
+        let b = r.inv_bind[i]
+        // Inverse binds are affine: transform their columns instead of multiplying 4x4s.
+        let x = rot(w.q, v3(b.x_axis.x, b.x_axis.y, b.x_axis.z)).scale(w.s)
+        let y = rot(w.q, v3(b.y_axis.x, b.y_axis.y, b.y_axis.z)).scale(w.s)
+        let z = rot(w.q, v3(b.z_axis.x, b.z_axis.y, b.z_axis.z)).scale(w.s)
+        let t = w.point(v3(b.w_axis.x, b.w_axis.y, b.w_axis.z))
+        out[i] = math.Mat4 { x_axis: x.extend(0.0), y_axis: y.extend(0.0), z_axis: z.extend(0.0), w_axis: t.extend(1.0) }
+    }
+}
+/// The whole way from a pose to a palette. Allocates; crowds should use `to_world` and `Rig.palette` with their own memory.
+pub fn Rig.skinning(r: Rig, pose: [Xf]) -> Vec<math.Mat4> {
+    let w: Vec<Xf> = Vec.filled(r.len(), Xf {})
+    to_world(r, pose, mut w)
+    let m: Vec<math.Mat4> = Vec.filled(r.skin.len(), math.Mat4.IDENTITY)
+    r.palette(w, mut m)
+    m
+}
+/// The pose seen in a mirror: left and right swap.
+pub fn Rig.mirror(r: Rig, pose: [Xf], mut out: [Xf]) {
+    let w: Vec<Xf> = Vec.filled(r.len(), Xf {})
+    to_world(r, pose, mut w)
+    let m: Vec<Xf> = Vec.filled(r.len(), Xf {})
+    for i in 0..r.len() {
+        let t = r.twin[i].to_u64()
+        let (a, ra) = (w[t], r.world[t].q)
+        // Rotation away from the bind pose, reflected across x = 0, applied to this side's bind rotation.
+        let d = a.q.mul(ra.conjugate())
+        m[i] = Xf { p: v3(-a.p.x, a.p.y, a.p.z), q: unit(math.Quat { x: d.x, y: -d.y, z: -d.z, w: d.w }.mul(r.world[i].q)), s: a.s }
+    }
+    for i in 0..r.len() {
+        let p = r.parent[i]
+        out[i] = if p < 0 { m[i] } else { m[p.to_u64()].inverse().mul(m[i]) }
+    }
+}
+/// Moves a pose from one humanoid to another of any proportions, bind pose, axes or names. Rotations carry over by role;
+/// hip travel scales with leg length, so feet stay near the ground. Joints without a role take a joint of the same name, if any.
+pub fn retarget(from: Rig, pose: [Xf], to: Rig, mut out: [Xf]) {
+    let w: Vec<Xf> = Vec.filled(from.len(), Xf {})
+    to_world(from, pose, mut w)
+    let source: Vec<i32> = [from.find(n) for n in to.names]
+    for k in 0..ROLES { if to.role[k] >= 0 { source[to.role[k].to_u64()] = from.role[k] } }
+    let done: Vec<Xf> = Vec.filled(to.len(), Xf {})
+    for i in 0..to.len() {
+        let p = to.parent[i]
+        let x = to.rest[i]
+        let base = if p < 0 { Xf {} } else { done[p.to_u64()] }
+        if source[i] >= 0 {
+            let s = source[i].to_u64()
+            x.q = unit(base.q.conjugate().mul(w[s].q.mul(from.stand[s].conjugate()).mul(to.stand[i])))
+            if to.of(HIPS) == i.to_i32() { x.p = base.inverse().point(w[s].p.scale(to.hip_height / from.hip_height)) }
+        }
+        out[i] = x
+        done[i] = base.mul(x)
+    }
+}
+/// Sets one joint's model-space rotation, given the model-space transform of its parent.
+pub fn local_rot(parent: Xf, world_q: math.Quat) -> math.Quat { unit(parent.q.conjugate().mul(world_q)) }

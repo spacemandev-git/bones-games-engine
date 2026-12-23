@@ -1,0 +1,169 @@
+/// Contact sheets: many moments of a motion in one picture, drawn on the CPU, so an agent can judge it without a GPU.
+namespace anim
+
+@derive(Copy) pub struct SheetDesc {
+    pub cols: u32 = 8
+    pub rows: u32 = 2
+    /// Pixels per frame.
+    pub cell_w: u32 = 160
+    pub cell_h: u32 = 220
+    /// Metres shown from bottom to top of a cell.
+    pub span: f32 = 2.15
+    /// Metres of ground shown below the feet.
+    pub below: f32 = 0.2
+    /// Camera: 0 looks at the front, 90 at the character's right side; pitch looks down.
+    pub turn: f32 = 65.0
+    pub pitch: f32 = 10.0
+    /// Seconds covered; `to` below 0 means the whole clip.
+    pub from: f32 = 0.0
+    pub to: f32 = -1.0
+}
+/// A sheet being filled, one frame at a time.
+pub struct Sheet {
+    pub desc: SheetDesc
+    w: u64
+    h: u64
+    color: Vec<math.Vec3>
+    depth: Vec<f32>
+    next: u32 = 0
+}
+const AA: u32 = 2
+pub fn Sheet.new(desc: SheetDesc) -> Sheet {
+    let (w, h) = ((desc.cols * desc.cell_w * AA).to_u64(), (desc.rows * desc.cell_h * AA).to_u64())
+    let s = Sheet { desc, w, h, color: Vec.filled(w * h, math.Vec3.ZERO), depth: Vec.filled(w * h, 1.0e9f32) }
+    for y in 0..h { for x in 0..w {
+        let cell = (x.to_u32() / (desc.cell_w * AA) + y.to_u32() / (desc.cell_h * AA)) % 2
+        s.color[y * w + x] = if cell == 0 { v3(0.60, 0.66, 0.72) } else { v3(0.54, 0.60, 0.67) }
+    } }
+    s
+}
+/// Pixel position and depth in the current cell for a point relative to the character.
+fn Sheet.project(s: Sheet, p: math.Vec3) -> math.Vec3 {
+    let d = s.desc
+    let q = rx(-d.pitch).conjugate().mul(ry(180.0 - d.turn).conjugate())
+    let v = rot(q, p)
+    let k = (d.cell_h * AA).to_f32() / d.span
+    v3((d.cell_w * AA).to_f32() * 0.5 + v.x * k, (d.cell_h * AA).to_f32() - (v.y + d.below) * k, -v.z)
+}
+fn Sheet.plot(mut s: Sheet, x: i32, y: i32, z: f32, c: math.Vec3) {
+    let d = s.desc
+    let (cw, ch) = ((d.cell_w * AA).to_i32(), (d.cell_h * AA).to_i32())
+    if x < 0 || y < 0 || x >= cw || y >= ch { return }
+    let cell = std.num.min(s.next, d.cols * d.rows - 1)
+    let i = ((y + (cell / d.cols).to_i32() * ch) * s.w.to_i32() + x + (cell % d.cols).to_i32() * cw).to_u64()
+    if z < s.depth[i] {
+        s.depth[i] = z
+        s.color[i] = c
+    }
+}
+fn Sheet.line(mut s: Sheet, a: math.Vec3, b: math.Vec3, c: math.Vec3, wide: i32) {
+    let (p, q) = (s.project(a), s.project(b))
+    let n = (std.f32.max((q.x - p.x).abs(), (q.y - p.y).abs()).ceil().to_u32() + 1).to_f32()
+    for i in 0..=n.to_u32() {
+        let u = mix_v(p, q, i.to_f32() / n)
+        for dx in 0..wide { for dy in 0..wide { s.plot(u.x.to_i32() + dx, u.y.to_i32() + dy, u.z, c) } }
+    }
+}
+fn Sheet.triangle(mut s: Sheet, a: math.Vec3, b: math.Vec3, c: math.Vec3, ca: math.Vec3, cb: math.Vec3, cc: math.Vec3) {
+    let area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+    if area.abs() < 1.0e-6 { return }
+    let (lx, hx) = (std.f32.min(a.x, std.f32.min(b.x, c.x)).floor().to_i32(), std.f32.max(a.x, std.f32.max(b.x, c.x)).ceil().to_i32())
+    let (ly, hy) = (std.f32.min(a.y, std.f32.min(b.y, c.y)).floor().to_i32(), std.f32.max(a.y, std.f32.max(b.y, c.y)).ceil().to_i32())
+    for y in std.num.max(ly, 0)..=hy { for x in std.num.max(lx, 0)..=hx {
+        let (px, py) = (x.to_f32() + 0.5, y.to_f32() + 0.5)
+        let u = ((b.x - px) * (c.y - py) - (b.y - py) * (c.x - px)) / area
+        let v = ((c.x - px) * (a.y - py) - (c.y - py) * (a.x - px)) / area
+        let w = 1.0 - u - v
+        if u < 0.0 || v < 0.0 || w < 0.0 { continue }
+        s.plot(x, y, a.z * u + b.z * v + c.z * w, ca.scale(u).add(cb.scale(v)).add(cc.scale(w)))
+    } }
+}
+const DIGITS: [u32; 11] = [31599, 11415, 29671, 29647, 23497, 31183, 31215, 29257, 31727, 31695, 2]
+fn Sheet.text(mut s: Sheet, t: str, x: i32, y: i32) {
+    for i in 0..t.len() {
+        let c = t.byte(i)
+        if c != '.' && (c < '0' || c > '9') { continue }
+        let g = DIGITS[if c == '.' { 10 } else { (c - '0').to_u64() }]
+        for k in 0..15i32 { if (g >> (14 - k).to_u32()) & 1 == 1 {
+            for dx in 0..4i32 { for dy in 0..4i32 { s.plot(x + i.to_i32() * 16 + (k % 3) * 4 + dx, y + (k / 3) * 4 + dy, -1.0e8, v3(0.02, 0.03, 0.05)) } }
+        } }
+    }
+}
+/// Draws one character pose in the next cell. `travel` moves the ground under it; `mark` labels the cell with a number;
+/// `contacts` puts a dot under each planted foot.
+pub fn Sheet.add(mut s: Sheet, c: Character, pose: [Xf], travel: Motion, mark: f32, contacts: u8) {
+    if s.next >= s.desc.cols * s.desc.rows { return }
+    let w: Vec<Xf> = Vec.filled(c.rig.len(), Xf {})
+    to_world(c.rig, pose, mut w)
+    let m: Vec<math.Mat4> = Vec.filled(c.rig.skin.len(), math.Mat4.IDENTITY)
+    c.rig.palette(w, mut m)
+    // Ground lines every quarter metre stay fixed in the world, so sliding feet show.
+    let back = travel.to_xf().inverse()
+    let (cx, cz) = ((travel.x * 4.0).round() / 4.0, (travel.z * 4.0).round() / 4.0)
+    for i in -4..=4i32 {
+        let o = i.to_f32() * 0.25
+        let tone = v3(0.36, 0.41, 0.46)
+        s.line(back.point(v3(cx + o, 0.0, cz - 1.0)), back.point(v3(cx + o, 0.0, cz + 1.0)), tone, if (cx + o).fract().abs() < 0.01 { 3 } else { 1 })
+        s.line(back.point(v3(cx - 1.0, 0.0, cz + o)), back.point(v3(cx + 1.0, 0.0, cz + o)), tone, if (cz + o).fract().abs() < 0.01 { 3 } else { 1 })
+    }
+    let sun = rot(ry(180.0 - s.desc.turn), v3(-0.45, 0.7, 0.55))
+    for g in c.model.meshes {
+        let n = g.vertex_count()
+        let at: Vec<math.Vec3> = Vec.filled(n, math.Vec3.ZERO)
+        let lit: Vec<math.Vec3> = Vec.filled(n, math.Vec3.ZERO)
+        let base = if g.material.to_u64() < c.model.materials.len() { c.model.materials[g.material.to_u64()].albedo } else { math.Vec3.ONE }
+        for i in 0..n {
+            let (p, q) = (g.at(i), g.normal_at(i))
+            let (sp, sq) = (math.Vec3.ZERO, math.Vec3.ZERO)
+            for k in 0..4u64 {
+                let u = g.weights[i * 4 + k]
+                if u <= 0.0 { continue }
+                let b = m[g.joints[i * 4 + k].to_u64()]
+                sp = sp.add(b.transform_point3(p).scale(u))
+                sq = sq.add(b.transform_vector3(q).scale(u))
+            }
+            let nn = sq.normalize_or_zero()
+            let l = 0.30 + 0.16 * nn.y + 0.85 * std.f32.max(nn.dot(sun), 0.0)
+            at[i] = s.project(sp)
+            let tint = if g.color.len() > 0 { v3(g.color[i * 4], g.color[i * 4 + 1], g.color[i * 4 + 2]) } else { math.Vec3.ONE }
+            lit[i] = tint.mul(base).scale(l)
+        }
+        for t in 0..g.triangle_count() {
+            let (a, b, d) = (g.idx[t * 3].to_u64(), g.idx[t * 3 + 1].to_u64(), g.idx[t * 3 + 2].to_u64())
+            s.triangle(at[a], at[b], at[d], lit[a], lit[b], lit[d])
+        }
+    }
+    for f in [(CONTACT_L, TOE, v3(0.0, 0.7, 0.1)), (CONTACT_R, TOE + RIGHT, v3(0.9, 0.05, 0.05))] {
+        if contacts & f.0 != 0 && c.rig.of(f.1) >= 0 {
+            let p = w[c.rig.of(f.1).to_u64()].p
+            s.line(v3(p.x, 0.0, p.z - 0.1), v3(p.x, 0.0, p.z + 0.1), f.2, 6)
+        }
+    }
+    s.text(fixed(mark, 2), 8, 8)
+    s.next += 1
+}
+/// The finished picture.
+pub fn Sheet.image(s: Sheet) -> geo.Image {
+    let (w, h) = (s.w / 2, s.h / 2)
+    let out: Vec<u8> = Vec.filled(w * h * 4, 255u8)
+    for y in 0..h { for x in 0..w {
+        let i = y * 2 * s.w + x * 2
+        let c = s.color[i].add(s.color[i + 1]).add(s.color[i + s.w]).add(s.color[i + s.w + 1]).scale(0.25)
+        for q in [(0u64, c.x), (1u64, c.y), (2u64, c.z)] { out[(y * w + x) * 4 + q.0] = (sat(q.1).pow(0.4545) * 255.0 + 0.5).to_u32().to_u8() }
+    } }
+    geo.Image { w: w.to_u32(), h: h.to_u32(), pixels: out }
+}
+/// Evenly spaced moments of a clip, left to right, top to bottom, each labelled with its time in seconds. Green and red
+/// marks show which feet the clip counts as planted; ground lines are 0.25 m apart.
+pub fn contact_sheet(c: Character, a: Anim, d: SheetDesc) -> geo.Image {
+    let s = Sheet.new(d)
+    let n = d.cols * d.rows
+    let end = if d.to < 0.0 { a.duration } else { d.to }
+    let p: Vec<Xf> = Vec.filled(c.rig.len(), Xf {})
+    for i in 0..n {
+        let t = lerp(d.from, end, i.to_f32() / (if a.looped { n } else { n - 1 }).to_f32())
+        a.sample(t, mut p)
+        s.add(c, p, a.travel(t), t, a.contacts(t))
+    }
+    s.image()
+}

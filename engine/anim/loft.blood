@@ -1,0 +1,212 @@
+/// Skinned shapes from cross-sections: tubes, blobs and patches with colours and joint weights.
+namespace anim
+
+/// One cross-section of a tube. Its plane faces along the path through the neighbouring sections.
+@derive(Copy) pub struct Ring {
+    pub at: math.Vec3
+    /// Half-width across (x for an upright tube) and half-depth (z for an upright tube), metres.
+    pub w: f32
+    pub d: f32
+    /// 2 is an ellipse, 4 almost a rounded box.
+    pub square: f32 = 2.0
+    pub color: math.Vec3 = math.Vec3 { x: 0.8, y: 0.8, z: 0.8 }
+    /// Follows joint `a`, with a share `k` of joint `b`.
+    pub a: u32 = 0
+    pub b: u32 = 0
+    pub k: f32 = 0.0
+    /// Starts a new colour and a shading edge here.
+    pub edge: bool = false
+    /// Colour of the underside, mixed in by `pale` (0..1). Down is -z of the section: the belly of a tube lying along z.
+    pub under: math.Vec3 = math.Vec3 { x: 1.0, y: 1.0, z: 1.0 }
+    pub pale: f32 = 0.0
+}
+/// Collects shapes into one mesh per material.
+pub struct Maker {
+    pub meshes: Vec<geo.Mesh> = []
+    /// Material that new shapes go to.
+    pub material: u32 = 0
+    /// Shape each vertex belongs to; normals are smoothed within a shape only.
+    part: Vec<Vec<u32>> = []
+    parts: u32 = 0
+}
+pub fn Maker.new(materials: u32) -> Maker {
+    let m = Maker {}
+    for i in 0..materials {
+        m.meshes.push(geo.Mesh { name: "body", material: i })
+        m.part.push([])
+    }
+    m
+}
+/// Adds a vertex with up to four joint weights.
+fn Maker.vertex(mut m: Maker, p: math.Vec3, color: math.Vec3, bones: [(u32, f32); 4]) -> u32 {
+    let g = m.material.to_u64()
+    let i = m.meshes[g].add(p, math.Vec3.Y, 0.0, 0.0)
+    for f in [color.x, color.y, color.z, 1.0] { m.meshes[g].color.push(f) }
+    let sum: f32 = 0.0
+    for b in bones { sum += b.1 }
+    for b in bones {
+        m.meshes[g].joints.push(b.0)
+        m.meshes[g].weights.push(b.1 / sum)
+    }
+    m.part[g].push(m.parts)
+    i
+}
+fn Maker.quad(mut m: Maker, a: u32, b: u32, c: u32, d: u32) {
+    let g = m.material.to_u64()
+    m.meshes[g].tri(a, b, c)
+    m.meshes[g].tri(a, c, d)
+}
+fn curve(a: f32, b: f32, c: f32, d: f32, t: f32) -> f32 {
+    let (m, n) = ((c - a) * 0.5, (d - b) * 0.5)
+    let (t2, t3) = (t * t, t * t * t)
+    b * (2.0 * t3 - 3.0 * t2 + 1.0) + m * (t3 - 2.0 * t2 + t) + c * (3.0 * t2 - 2.0 * t3) + n * (t3 - t2)
+}
+fn curve_v(a: math.Vec3, b: math.Vec3, c: math.Vec3, d: math.Vec3, t: f32) -> math.Vec3 { v3(curve(a.x, b.x, c.x, d.x, t), curve(a.y, b.y, c.y, d.y, t), curve(a.z, b.z, c.z, d.z, t)) }
+/// The section a fraction `t` after section `i`, on a smooth curve through all of them.
+pub fn ring_at(r: [Ring], i: u64, t: f32) -> Ring {
+    let j = std.num.min(i + 1, r.len() - 1)
+    let h = if i == 0 || r[i].edge { i } else { i - 1 }
+    let k = if j + 1 >= r.len() || r[j].edge { j } else { j + 1 }
+    let c = r[i]
+    c.at = curve_v(r[h].at, r[i].at, r[j].at, r[k].at, t)
+    c.w = std.f32.max(curve(r[h].w, r[i].w, r[j].w, r[k].w, t), 0.0002)
+    c.d = std.f32.max(curve(r[h].d, r[i].d, r[j].d, r[k].d, t), 0.0002)
+    c.square = lerp(r[i].square, r[j].square, t)
+    c
+}
+/// A tube through the sections, closed at both ends. `sides` around, `sub` steps between sections.
+/// Tubes whose path runs along z measure `w` across x and `d` up and down.
+pub fn Maker.tube(mut m: Maker, r: [Ring], sides: u32, sub: u32) {
+    m.parts += 1
+    let last = r.len() - 1
+    // Path directions at the sections, blended in between.
+    let along: Vec<math.Vec3> = [r[std.num.min(i + 1, last)].at.sub(r[if i == 0 { 0 } else { i - 1 }].at).normalize_or_zero() for i in 0..r.len()]
+    let side = if r[last].at.sub(r[0].at).normalize_or_zero().z.abs() > 0.8 { math.Vec3.Y } else { math.Vec3.Z }
+    let prev: u32 = 0
+    let have = false
+    for i in 0..last {
+        for s in 0..=sub {
+            if s == 0 && i > 0 && !r[i].edge { continue }
+            if s == 0 && r[i].edge {
+                have = false
+                m.parts += 1
+            }
+            let t = s.to_f32() / sub.to_f32()
+            let c = ring_at(r, i, t)
+            let dir = mix_v(along[i], along[i + 1], t).normalize_or_zero()
+            let x = dir.cross(side).normalize_or_zero()
+            let z = x.cross(dir)
+            let color = if r[i + 1].edge { r[i].color } else { mix_v(r[i].color, r[i + 1].color, t) }
+            let (u, v) = (r[i], r[i + 1])
+            let bones = merge([(u.a, (1.0 - u.k) * (1.0 - t)), (u.b, u.k * (1.0 - t)), (v.a, (1.0 - v.k) * t), (v.b, v.k * t)])
+            let first: u32 = 0
+            for q in 0..sides {
+                let (sn, cs) = std.f32.sin_cos((q.to_f32() + 0.5) / sides.to_f32() * std.f32.TAU)
+                let e = 2.0 / c.square
+                let px = cs.abs().pow(e) * std.f32.signum(cs)
+                let pz = sn.abs().pow(e) * std.f32.signum(sn)
+                let n = m.vertex(c.at.add(x.scale(px * c.w)).add(z.scale(pz * c.d)), if r[i].pale > 0.0 { mix_v(color, r[i].under, r[i].pale * smooth(-0.15, -0.6, sn)) } else { color }, bones)
+                if q == 0 { first = n }
+            }
+            if have {
+                for q in 0..sides {
+                    let o = (q + 1) % sides
+                    m.quad(prev + q, first + q, first + o, prev + o)
+                }
+            }
+            if !have && i == 0 { m.fan(first, sides, c.at, color, bones, false) }
+            if i + 1 == last && s == sub { m.fan(first, sides, c.at, color, bones, true) }
+            prev = first
+            have = true
+        }
+    }
+}
+fn merge(b: [(u32, f32); 4]) -> [(u32, f32); 4] {
+    let r = b
+    for i in 1..4u64 { for j in 0..i {
+        if r[j].0 == r[i].0 {
+            r[j].1 = r[j].1 + r[i].1
+            r[i] = (0, 0.0)
+        }
+    } }
+    r
+}
+fn Maker.fan(mut m: Maker, first: u32, sides: u32, at: math.Vec3, color: math.Vec3, bones: [(u32, f32); 4], end: bool) {
+    let g = m.material.to_u64()
+    let c = m.vertex(at, color, bones)
+    for q in 0..sides {
+        let o = (q + 1) % sides
+        if end { m.meshes[g].tri(first + q, c, first + o) } else { m.meshes[g].tri(first + q, first + o, c) }
+    }
+}
+/// An ellipsoid with half-sizes `size`, turned by `q`, that follows one joint. `from`..`to` in 0..1 keeps a slice of it, bottom to top.
+pub fn Maker.blob(mut m: Maker, at: math.Vec3, size: math.Vec3, q: math.Quat, color: math.Vec3, joint: u32, sides: u32, from: f32, to: f32) {
+    m.parts += 1
+    let rows = std.num.max(sides / 2, 3)
+    let bones: [(u32, f32); 4] = [(joint, 1.0), (0, 0.0), (0, 0.0), (0, 0.0)]
+    let base: u32 = 0
+    for r in 0..=rows {
+        let (sn, cs) = std.f32.sin_cos(lerp(from, to, r.to_f32() / rows.to_f32()) * std.f32.PI)
+        for s in 0..=sides {
+            let (sa, ca) = std.f32.sin_cos(s.to_f32() / sides.to_f32() * std.f32.TAU)
+            let i = m.vertex(at.add(rot(q, v3(sn * ca, -cs, sn * sa).mul(size))), color, bones)
+            if r == 0 && s == 0 { base = i }
+        }
+    }
+    for r in 0..rows { for s in 0..sides {
+        let i = base + r * (sides + 1) + s
+        m.quad(i, i + sides + 1, i + sides + 2, i + 1)
+    } }
+}
+/// Smooths normals within each shape and returns the meshes, leaving out empty ones.
+pub fn Maker.finish(move m: Maker) -> Vec<geo.Mesh> {
+    let out: Vec<geo.Mesh> = []
+    for g in 0..m.meshes.len() {
+        let n = m.meshes[g].vertex_count()
+        if n == 0 { continue }
+        let seen: Map<(u32, i32, i32, i32), u32> = Map.new()
+        let group: Vec<u32> = []
+        let sum: Vec<math.Vec3> = Vec.filled(n, math.Vec3.ZERO)
+        for i in 0..n {
+            let p = m.meshes[g].at(i).scale(20000.0)
+            let key = (m.part[g][i], (p.x + 0.5).floor().to_i32(), (p.y + 0.5).floor().to_i32(), (p.z + 0.5).floor().to_i32())
+            match seen.get_cloned(key) {
+                .Some(v) => group.push(v)
+                .None => {
+                    seen.insert(key, i.to_u32())
+                    group.push(i.to_u32())
+                }
+            }
+        }
+        for t in 0..m.meshes[g].triangle_count() {
+            let v = [m.meshes[g].idx[t * 3 + k].to_u64() for k in 0..3u64]
+            let (a, b, c) = (m.meshes[g].at(v[0]), m.meshes[g].at(v[1]), m.meshes[g].at(v[2]))
+            let f = b.sub(a).cross(c.sub(a))
+            for i in v { sum[group[i].to_u64()] = sum[group[i].to_u64()].add(f) }
+        }
+        let k = m.meshes[g].clone()
+        for i in 0..n {
+            let u = sum[group[i].to_u64()].try_normalize() ?? math.Vec3.Y
+            k.nrm[i * 3] = u.x
+            k.nrm[i * 3 + 1] = u.y
+            k.nrm[i * 3 + 2] = u.z
+        }
+        out.push(move k)
+    }
+    out
+}
+
+/// A generated or imported character: what to draw and how to move it.
+pub struct Character { pub model: geo.Model, pub rig: Rig }
+/// Wraps meshes and a rig as a model any renderer or exporter understands.
+pub fn Character.new(name: str, rig: Rig, move meshes: Vec<geo.Mesh>, move materials: Vec<geo.Material>) -> Character {
+    let nodes: Vec<geo.Node> = [geo.Node { name: rig.names[i].clone(), parent: rig.parent[i], local: rig.rest[i].to_transform() } for i in 0..rig.len()]
+    for i in 0..meshes.len() { nodes.push(geo.Node { name: "skin", local: math.Transform.IDENTITY, mesh: i.to_i32() }) }
+    let model = geo.Model { name: name.clone(), meshes, materials, nodes, skeletons: [geo.Skeleton { joints: rig.skin.clone(), inverse_bind: rig.inv_bind.clone() }] }
+    Character { model, rig: rig.clone() }
+}
+pub fn Character.triangles(c: Character) -> u64 {
+    let n: u64 = 0
+    for m in c.model.meshes { n += m.triangle_count() }
+    n
+}

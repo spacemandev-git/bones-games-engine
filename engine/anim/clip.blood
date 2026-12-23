@@ -1,0 +1,450 @@
+namespace anim
+
+/// A named moment, in seconds from the start of a clip: footsteps, hits, sounds.
+pub struct Event { pub t: f32, pub name: str }
+/// Ground motion: metres right and back (so forward is -z) in the frame it starts from, and a turn about +Y (left) in radians.
+@derive(Copy) pub struct Motion { pub x: f32 = 0.0, pub z: f32 = 0.0, pub yaw: f32 = 0.0 }
+/// `b` carried out after `a`.
+pub fn Motion.then(a: Motion, b: Motion) -> Motion {
+    let (s, c) = std.f32.sin_cos(a.yaw)
+    Motion { x: a.x + b.x * c + b.z * s, z: a.z - b.x * s + b.z * c, yaw: a.yaw + b.yaw }
+}
+/// The motion that leads from `a` to `b`.
+pub fn Motion.since(b: Motion, a: Motion) -> Motion {
+    let (s, c) = std.f32.sin_cos(-a.yaw)
+    let (x, z) = (b.x - a.x, b.z - a.z)
+    Motion { x: x * c + z * s, z: -x * s + z * c, yaw: b.yaw - a.yaw }
+}
+pub fn Motion.scale(a: Motion, k: f32) -> Motion { Motion { x: a.x * k, z: a.z * k, yaw: a.yaw * k } }
+pub fn Motion.to_xf(a: Motion) -> Xf { Xf { p: v3(a.x, 0.0, a.z), q: math.Quat.from_rotation_y(a.yaw) } }
+
+pub const CONTACT_L: u8 = 1
+pub const CONTACT_R: u8 = 2
+
+/// A compressed clip for one rig: evenly spaced samples, 6 bytes per moving rotation, 6 per moving translation, and
+/// nothing for what stands still. Travel over the ground is taken out of the pose and kept in `root`.
+pub struct Anim {
+    pub name: str = ""
+    /// Seconds.
+    pub duration: f32 = 1.0
+    pub looped: bool = false
+    pub events: Vec<Event> = []
+    /// Cumulative travel at each sample.
+    pub root: Vec<Motion> = []
+    /// Which feet stand on the ground at each sample: `CONTACT_L | CONTACT_R`.
+    pub contact: Vec<u8> = []
+    /// Largest joint error against the source, metres.
+    pub error: f32 = 0.0
+    samples: u64 = 0
+    fixed: Vec<Xf> = []
+    rot_joint: Vec<u32> = []
+    rot: Vec<u16> = []
+    pos_joint: Vec<u32> = []
+    pos_lo: Vec<math.Vec3> = []
+    pos_step: Vec<math.Vec3> = []
+    pos: Vec<u16> = []
+    size_joint: Vec<u32> = []
+    size: Vec<f32> = []
+}
+/// Uncompressed poses: `joints` transforms per frame, frame after frame, evenly spaced over `duration`.
+pub struct Raw {
+    pub name: str = ""
+    pub duration: f32
+    pub looped: bool = false
+    pub poses: Vec<Xf>
+    pub root: Vec<Motion> = []
+    pub events: Vec<Event> = []
+}
+
+const HALF_ROOT: f32 = 0.70710678
+/// Three smallest components in 15 bits each; two spare bits name the largest.
+fn put_quat(mut out: Vec<u16>, q0: math.Quat) {
+    let q = [q0.x, q0.y, q0.z, q0.w]
+    let big: u64 = 0
+    for i in 1..4u64 { if q[i].abs() > q[big].abs() { big = i } }
+    let s: f32 = if q[big] < 0.0 { -1.0 } else { 1.0 }
+    let k: u64 = 0
+    for i in 0..4u64 {
+        if i == big { continue }
+        let v = (sat((q[i] * s / HALF_ROOT) * 0.5 + 0.5) * 32767.0 + 0.5).floor().to_u32()
+        let flag: u32 = if k == 0 { big.to_u32() & 1 } else if k == 1 { big.to_u32() >> 1 } else { 0 }
+        out.push((v | (flag << 15)).to_u16())
+        k += 1
+    }
+}
+@inline fn get_quat(a: u16, b: u16, c: u16) -> math.Quat {
+    let k: f32 = HALF_ROOT * 2.0 / 32767.0
+    let x = (a & 32767).to_f32() * k - HALF_ROOT
+    let y = (b & 32767).to_f32() * k - HALF_ROOT
+    let z = (c & 32767).to_f32() * k - HALF_ROOT
+    let w = std.f32.max(1.0 - x * x - y * y - z * z, 0.0).sqrt()
+    let big = (a >> 15) + (b >> 15) * 2
+    if big == 0 { math.Quat { x: w, y: x, z: y, w: z } } else if big == 1 { math.Quat { x, y: w, z: y, w: z } } else if big == 2 { math.Quat { x, y, z: w, w: z } } else { math.Quat { x, y, z, w } }
+}
+
+/// Compresses poses. Keeps the lowest sample rate whose error at the joints stays below `tolerance` metres (0.006 is
+/// invisible across a room). Sample counts of 1 + a multiple of 8 can be reduced the furthest.
+pub fn Raw.pack(raw: Raw, rig: Rig, tolerance: f32) -> Anim {
+    let n = rig.len()
+    let frames = raw.poses.len() / n
+    for step in [8u64, 4u64, 2u64] {
+        if frames < step + 1 || (frames - 1) % step != 0 { continue }
+        let a = raw.pack_every(rig, step)
+        a.error = raw.error_of(a, rig)
+        if a.error <= tolerance { return a }
+    }
+    let a = raw.pack_every(rig, 1)
+    a.error = raw.error_of(a, rig)
+    a
+}
+fn Raw.error_of(raw: Raw, a: Anim, rig: Rig) -> f32 {
+    let n = rig.len()
+    let frames = raw.poses.len() / n
+    let p: Vec<Xf> = Vec.filled(n, Xf {})
+    let (u, v): (Vec<Xf>, Vec<Xf>) = (p.clone(), p.clone())
+    let worst: f32 = 0.0
+    for f in 0..frames {
+        a.sample(raw.duration * f.to_f32() / (frames - 1).to_f32(), mut p)
+        to_world(rig, p, mut u)
+        to_world(rig, raw.poses[f * n..f * n + n], mut v)
+        // A point 10 cm along each axis catches rotation errors at the ends of chains.
+        for j in 0..n { worst = std.f32.max(worst, u[j].point(v3(0.06, 0.06, 0.06)).distance(v[j].point(v3(0.06, 0.06, 0.06)))) }
+    }
+    worst
+}
+fn Raw.pack_every(raw: Raw, rig: Rig, step: u64) -> Anim {
+    let n = rig.len()
+    let frames = raw.poses.len() / n
+    let at = [i * step for i in 0..(frames - 1) / step + 1]
+    let a = Anim { name: raw.name.clone(), duration: raw.duration, looped: raw.looped, events: raw.events.clone(), samples: at.len() }
+    for f in at { a.root.push(if raw.root.len() > f { raw.root[f] } else { Motion {} }) }
+    let hi: Vec<math.Vec3> = []
+    for j in 0..n {
+        let first = raw.poses[j]
+        a.fixed.push(first)
+        let (lo, top) = (first.p, first.p)
+        let (turns, sizes) = (false, false)
+        for f in 0..frames {
+            let x = raw.poses[f * n + j]
+            lo = lo.min(x.p)
+            top = top.max(x.p)
+            if x.q.dot(first.q).abs() < 0.9999999 { turns = true }
+            if (x.s - first.s).abs() > 0.0005 { sizes = true }
+        }
+        if turns { a.rot_joint.push(j.to_u32()) }
+        if sizes { a.size_joint.push(j.to_u32()) }
+        if top.sub(lo).length() > 0.0002 {
+            a.pos_joint.push(j.to_u32())
+            a.pos_lo.push(lo)
+            hi.push(top)
+            a.pos_step.push(top.sub(lo).scale(1.0 / 65535.0))
+        }
+    }
+    for f in at {
+        for j in a.rot_joint { put_quat(mut a.rot, raw.poses[f * n + j.to_u64()].q) }
+        for i in 0..a.pos_joint.len() {
+            let (p, lo, s) = (raw.poses[f * n + a.pos_joint[i].to_u64()].p, a.pos_lo[i], a.pos_step[i])
+            for t in [(p.x - lo.x, s.x), (p.y - lo.y, s.y), (p.z - lo.z, s.z)] {
+                a.pos.push(if t.1 > 0.0 { std.f32.min(t.0 / t.1 + 0.5, 65535.0).floor().to_u32().to_u16() } else { 0 })
+            }
+        }
+        for j in a.size_joint { a.size.push(raw.poses[f * n + j.to_u64()].s) }
+    }
+    a.mark_contacts(rig)
+    a
+}
+
+/// Samples about 120 evenly spaced poses a second from `f(seconds, pose)`, which also returns the travel since the start.
+/// `pose` arrives holding the rest pose.
+pub fn record(name: str, rig: Rig, duration: f32, looped: bool, f: |f32, mut [Xf]| -> Motion from {}) -> Raw {
+    let n = rig.len()
+    let steps = std.num.max((duration * 120.0 / 8.0).ceil().to_u32().to_u64(), 1) * 8
+    let poses: Vec<Xf> = Vec.filled((steps + 1) * n, Xf {})
+    let root: Vec<Motion> = []
+    let p = rig.rest.clone()
+    for s in 0..=steps {
+        for j in 0..n { p[j] = rig.rest[j] }
+        root.push(f(duration * s.to_f32() / steps.to_f32(), mut p))
+        for j in 0..n { poses[s * n + j] = p[j] }
+    }
+    Raw { name: name.clone(), duration, looped, poses, root }
+}
+
+/// Where `t` seconds falls: two samples and the fraction between.
+@inline fn Anim.locate(a: Anim, t: f32) -> (u64, u64, f32) {
+    let last = (a.samples - 1).to_f32()
+    let x = if a.looped { wrap01(t / a.duration) } else { sat(t / a.duration) } * last
+    let i = std.f32.min(x.floor(), last)
+    let i0 = i.to_u32().to_u64()
+    (i0, std.num.min(i0 + 1, a.samples - 1), x - i)
+}
+/// The pose at `t` seconds. Loops wrap, others hold their ends.
+pub fn Anim.sample(a: Anim, t: f32, mut out: [Xf]) {
+    let (f0, f1, k) = a.locate(t)
+    for j in 0..a.fixed.len() { out[j] = a.fixed[j] }
+    let n = a.rot_joint.len()
+    let (p, q) = (f0 * n * 3, f1 * n * 3)
+    for i in 0..n {
+        let (u, v) = (p + i * 3, q + i * 3)
+        out[a.rot_joint[i].to_u64()].q = mix_q(get_quat(a.rot[u], a.rot[u + 1], a.rot[u + 2]), get_quat(a.rot[v], a.rot[v + 1], a.rot[v + 2]), k)
+    }
+    let m = a.pos_joint.len()
+    for i in 0..m {
+        let (u, v) = ((f0 * m + i) * 3, (f1 * m + i) * 3)
+        let g = 1.0 - k
+        let e = v3(a.pos[u].to_f32() * g + a.pos[v].to_f32() * k, a.pos[u + 1].to_f32() * g + a.pos[v + 1].to_f32() * k, a.pos[u + 2].to_f32() * g + a.pos[v + 2].to_f32() * k)
+        out[a.pos_joint[i].to_u64()].p = a.pos_lo[i].add(e.mul(a.pos_step[i]))
+    }
+    let z = a.size_joint.len()
+    for i in 0..z { out[a.size_joint[i].to_u64()].s = lerp(a.size[f0 * z + i], a.size[f1 * z + i], k) }
+}
+/// Travel from the start to `t` seconds, over as many loops as it takes.
+pub fn Anim.travel(a: Anim, t: f32) -> Motion {
+    let (f0, f1, k) = a.locate(t)
+    let (p, q) = (a.root[f0], a.root[f1])
+    let here = Motion { x: lerp(p.x, q.x, k), z: lerp(p.z, q.z, k), yaw: lerp(p.yaw, q.yaw, k) }
+    if !a.looped { return here }
+    let total = Motion {}
+    for _i in 0..std.f32.max((t / a.duration).floor(), 0.0).to_u32() { total = total.then(a.root[a.samples - 1]) }
+    total.then(here)
+}
+/// Root motion to add to a character that plays from `t0` to `t1` (`t1 >= t0`, not wrapped).
+pub fn Anim.root_step(a: Anim, t0: f32, t1: f32) -> Motion {
+    let base = if a.looped { (t0 / a.duration).floor() * a.duration } else { 0.0 }
+    a.travel(t1 - base).since(a.travel(t0 - base))
+}
+/// Average ground speed, metres per second.
+pub fn Anim.speed(a: Anim) -> f32 {
+    let d: f32 = 0.0
+    for i in 1..a.root.len() { d += std.f32.hypot(a.root[i].x - a.root[i - 1].x, a.root[i].z - a.root[i - 1].z) }
+    d / a.duration
+}
+/// Feet on the ground at `t` seconds.
+pub fn Anim.contacts(a: Anim, t: f32) -> u8 {
+    let (f0, f1, k) = a.locate(t)
+    if a.contact.len() == 0 { 0 } else if k < 0.5 { a.contact[f0] } else { a.contact[f1] }
+}
+/// Indices of the events passed when playing from `t0` to `t1` (`t0` excluded, `t1` included, neither wrapped).
+pub fn Anim.fired(a: Anim, t0: f32, t1: f32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for i in 0..a.events.len() {
+        let e = a.events[i].t
+        let hit = if a.looped { ((t1 - e) / a.duration).floor() > ((t0 - e) / a.duration).floor() } else { e > t0 && e <= t1 || t0 <= 0.0 && e == 0.0 && t1 > 0.0 }
+        if hit { out.push(i.to_u32()) }
+    }
+    out
+}
+/// Finds planted feet from the motion itself and adds a `step_l` or `step_r` event where each lands.
+fn Anim.mark_contacts(mut a: Anim, rig: Rig) {
+    if !rig.is_humanoid() || a.samples < 3 { return }
+    let n = rig.len()
+    a.contact = Vec.filled(a.samples, 0u8)
+    let p: Vec<Xf> = Vec.filled(n, Xf {})
+    let w: Vec<Xf> = Vec.filled(n, Xf {})
+    let dt = a.duration / (a.samples - 1).to_f32()
+    let own = a.looped
+    a.looped = false
+    for side in [0u32, 1u32] {
+        let bit = if side == 0 { CONTACT_L } else { CONTACT_R }
+        let foot = rig.of(FOOT + side * RIGHT).to_u64()
+        let toe = if rig.of(TOE + side * RIGHT) >= 0 { rig.of(TOE + side * RIGHT).to_u64() } else { foot }
+        let track: Vec<math.Vec3> = []
+        for f in 0..a.samples {
+            a.sample(f.to_f32() * dt, mut p)
+            to_world(rig, p, mut w)
+            let g = a.root[f].to_xf()
+            track.push(g.point(w[toe].p))
+            track.push(g.point(w[foot].p))
+        }
+        let (t0, f0) = (rig.world[toe].p.y, rig.world[foot].p.y)
+        for f in 0..a.samples {
+            let (b, c) = (if f == 0 { 0u64 } else { f - 1 }, std.num.min(f + 1, a.samples - 1))
+            for k in [(0u64, t0), (1u64, f0)] {
+                let v = track[c * 2 + k.0].distance(track[b * 2 + k.0]) / (dt * (c - b).to_f32())
+                if v < 0.25 * rig.hip_height && track[f * 2 + k.0].y < k.1 + 0.035 * rig.hip_height { a.contact[f] = a.contact[f] | bit }
+            }
+        }
+        // A foot rolling from heel to toe has a moment when neither end is still: bridge gaps under 0.12 s.
+        let bridge = (0.12 / dt).ceil().to_u32().to_u64()
+        let m = a.samples - 1
+        for f in 0..a.samples {
+            if a.contact[f] & bit == 0 { continue }
+            for g in 2..=bridge {
+                let e = if own { (f + g) % m } else { f + g }
+                if e >= a.samples || a.contact[e] & bit == 0 { continue }
+                for h in 1..g { a.contact[if own { (f + h) % m } else { f + h }] = a.contact[if own { (f + h) % m } else { f + h }] | bit }
+                break
+            }
+        }
+        if own { a.contact[m] = a.contact[0] }
+        // Falling and gesturing on the spot is not walking.
+        if !own && std.f32.hypot(a.root[m].x, a.root[m].z) < 0.1 * rig.hip_height { continue }
+        for f in 0..a.samples - 1 {
+            let before = if f > 0 { a.contact[f - 1] } else if own { a.contact[a.samples - 2] } else { 255 }
+            if a.contact[f] & bit != 0 && before & bit == 0 { a.events.push(Event { t: f.to_f32() * dt, name: if side == 0 { "step_l" } else { "step_r" } }) }
+        }
+    }
+    a.looped = own
+}
+pub fn Anim.bytes(a: Anim) -> u64 { a.rot.len() * 2 + a.pos.len() * 2 + a.size.len() * 4 + a.fixed.len() * 32 + a.pos_joint.len() * 28 + a.root.len() * 12 + a.contact.len() }
+/// One line about a clip, for logs and agents.
+pub fn Anim.show(a: Anim) -> str {
+    let raw = a.fixed.len() * 32 * ((a.duration * 60.0).to_u32().to_u64() + 1)
+    let e: str = ""
+    for x in a.events { e = "${e} ${x.name}@${fixed(x.t, 2)}" }
+    let m = a.root[a.samples - 1]
+    "${a.name}: ${fixed(a.duration, 2)} s${if a.looped { " loop" } else { "" }}, ${a.samples} samples, ${a.bytes()} bytes (1/${raw / a.bytes()} of raw), error ${fixed(a.error * 1000.0, 1)} mm, travel ${fixed(-m.z, 2)} m forward ${fixed(m.x, 2)} m right, turn ${fixed(m.yaw * 57.29578, 0)} deg, events${if e.is_empty() { " none" } else { e }}"
+}
+/// A number with `places` decimals.
+pub fn fixed(x: f32, places: u32) -> str {
+    let k: f32 = 1.0
+    for _i in 0..places { k = k * 10.0 }
+    if !x.is_finite() { return "nan" }
+    let v = (x.abs() * k + 0.5).floor().to_i64()
+    let u = k.to_i64()
+    let s: str = if x < 0.0 && v > 0 { "-${v / u}" } else { "${v / u}" }
+    if places == 0 { return s }
+    let r = "${v % u}"
+    while r.len() < places.to_u64() { r = "0${r}" }
+    "${s}.${r}"
+}
+
+/// How to read a `geo.Clip`.
+@derive(Copy) pub struct Import {
+    pub looped: bool = true
+    /// Moves hip travel (and turning) out of the pose into `Anim.root`.
+    pub root_travel: bool = true
+    pub root_turn: bool = false
+    /// Seconds over which a loop that does not quite close is eased shut.
+    pub seam: f32 = 0.15
+    pub tolerance: f32 = 0.006
+}
+fn key_at(t: geo.Track, x: f32) -> (u64, u64, f32) {
+    let n = t.times.len()
+    let (lo, hi) = (0u64, n)
+    while lo < hi {
+        let m = (lo + hi) / 2
+        if t.times[m] <= x { lo = m + 1 } else { hi = m }
+    }
+    if lo == 0 { return (0, 0, 0.0) }
+    if lo == n { return (n - 1, n - 1, 0.0) }
+    let (a, b) = (t.times[lo - 1], t.times[lo])
+    (lo - 1, lo, if t.step || b <= a { 0.0 } else { (x - a) / (b - a) })
+}
+/// Compresses clip `which` of a model for a rig made from the same model. The result faces -Z.
+pub fn Anim.from_clip(m: geo.Model, which: u64, rig: Rig, how: Import) -> Anim fails { Bad } {
+    if which >= m.clips.len() { fail Bad { why: "model \"${m.name}\" has ${m.clips.len()} clips; index ${which} does not exist" } }
+    let c = m.clips[which]
+    let joint: Vec<i32> = Vec.filled(m.nodes.len(), -1i32)
+    for i in 0..rig.len() { if rig.node[i].to_u64() < joint.len() { joint[rig.node[i].to_u64()] = i.to_i32() } }
+    for t in c.tracks {
+        let w: u64 = if t.path is .Rotation { 4 } else { 3 }
+        if t.values.len() != t.times.len() * w || t.times.len() == 0 { fail Bad { why: "clip \"${c.name}\": the track of node ${t.node} needs ${w} values per key" } }
+        if t.node.to_u64() >= joint.len() { fail Bad { why: "clip \"${c.name}\" moves node ${t.node}, which the model does not have" } }
+    }
+    let raw = record(c.name.clone(), rig, std.f32.max(c.duration, 0.01), how.looped) { x, mut p =>
+        for t in c.tracks {
+            let j = joint[t.node.to_u64()]
+            if j < 0 { continue }
+            let i = j.to_u64()
+            let (a, b, k) = key_at(t, x)
+            let top = rig.parent[i] < 0
+            if t.path is .Rotation {
+                let q = mix_q(quat_at(t.values, a), quat_at(t.values, b), k)
+                p[i].q = if top { unit(rig.face.mul(unit(q))) } else { unit(q) }
+            } else {
+                let v = mix_v(v3(t.values[a * 3], t.values[a * 3 + 1], t.values[a * 3 + 2]), v3(t.values[b * 3], t.values[b * 3 + 1], t.values[b * 3 + 2]), k)
+                if t.path is .Scale { p[i].s = (v.x + v.y + v.z) / 3.0 } else { p[i].p = if top { rot(rig.face, v) } else { v } }
+            }
+        }
+        Motion {}
+    }
+    raw.take_root(rig, how)
+    if how.looped { raw.close(rig.len(), how.seam) }
+    raw.pack(rig, how.tolerance)
+}
+fn quat_at(v: [f32], i: u64) -> math.Quat { math.Quat { x: v[i * 4], y: v[i * 4 + 1], z: v[i * 4 + 2], w: v[i * 4 + 3] } }
+fn Raw.take_root(mut r: Raw, rig: Rig, how: Import) {
+    if !how.root_travel && !how.root_turn { return }
+    let n = rig.len()
+    let hips = if rig.of(HIPS) >= 0 { rig.of(HIPS).to_u64() } else { 0 }
+    let start = rig.at(r.poses[0..n], hips)
+    for f in 0..r.poses.len() / n {
+        let h = rig.at(r.poses[f * n..f * n + n], hips)
+        let d = h.q.mul(start.q.conjugate())
+        let yaw = if how.root_turn { 2.0 * std.f32.atan2(d.y, d.w) } else { 0.0 }
+        let m = if how.root_travel { Motion { x: h.p.x - start.p.x, z: h.p.z - start.p.z, yaw } } else { Motion { yaw } }
+        r.root[f] = m
+        for j in 0..n { if rig.parent[j] < 0 { r.poses[f * n + j] = m.to_xf().inverse().mul(r.poses[f * n + j]) } }
+    }
+}
+/// Eases the end of a loop into its start.
+fn Raw.close(mut r: Raw, n: u64, seam: f32) {
+    let last = r.poses.len() / n - 1
+    let span = std.f32.min(seam / r.duration, 0.5) * last.to_f32()
+    if span < 1.0 { return }
+    let fix: Vec<Xf> = [r.poses[j] for j in 0..n]
+    make_additive(mut fix, r.poses[last * n..last * n + n])
+    for f in 0..=last {
+        let k = smooth(last.to_f32() - span, last.to_f32(), f.to_f32())
+        if k > 0.0 { add(mut r.poses[f * n..f * n + n], fix, [], k) }
+    }
+}
+/// Back to plain keyframes, with travel put back on the root joints, for export.
+pub fn Anim.to_clip(a: Anim, rig: Rig) -> geo.Clip {
+    let n = rig.len()
+    let c = geo.Clip { name: a.name.clone(), duration: a.duration, tracks: [] }
+    for j in 0..n {
+        for path in [geo.Path.Translation, geo.Path.Rotation, geo.Path.Scale] { c.tracks.push(geo.Track { node: rig.node[j], path, times: [], values: [] }) }
+    }
+    let p: Vec<Xf> = Vec.filled(n, Xf {})
+    for f in 0..a.samples {
+        let t = a.duration * f.to_f32() / (a.samples - 1).to_f32()
+        a.sample(if f == a.samples - 1 { 0.99999 * t } else { t }, mut p)
+        for j in 0..n {
+            let x = if rig.parent[j] < 0 { a.root[f].to_xf().mul(p[j]) } else { p[j] }
+            let put: Vec<Vec<f32>> = [[x.p.x, x.p.y, x.p.z], [x.q.x, x.q.y, x.q.z, x.q.w], [x.s, x.s, x.s]]
+            for k in 0..3u64 {
+                c.tracks[j * 3 + k].times.push(t)
+                for v in put[k] { c.tracks[j * 3 + k].values.push(v) }
+            }
+        }
+    }
+    c
+}
+/// The clip as plain poses again.
+pub fn Anim.unpack(a: Anim) -> Raw {
+    let n = a.fixed.len()
+    let r = Raw { name: a.name.clone(), duration: a.duration, looped: a.looped, poses: Vec.filled(n * a.samples, Xf {}), root: a.root.clone() }
+    for f in 0..a.samples {
+        // The exact end of a loop would wrap to its start, which is the same pose.
+        a.sample(if f == a.samples - 1 && a.looped { 0.0 } else { a.duration * f.to_f32() / (a.samples - 1).to_f32() }, mut r.poses[f * n..f * n + n])
+    }
+    for e in a.events { if e.name != "step_l" && e.name != "step_r" { r.events.push(e.clone()) } }
+    r
+}
+/// The same motion with left and right swapped.
+pub fn Anim.mirrored(a: Anim, rig: Rig) -> Anim {
+    let r = a.unpack()
+    let n = rig.len()
+    let p: Vec<Xf> = Vec.filled(n, Xf {})
+    r.name = "${a.name}_mirror"
+    for f in 0..a.samples {
+        for j in 0..n { p[j] = r.poses[f * n + j] }
+        rig.mirror(p, mut r.poses[f * n..f * n + n])
+        r.root[f] = Motion { x: -r.root[f].x, z: r.root[f].z, yaw: -r.root[f].yaw }
+    }
+    r.pack(rig, 0.006)
+}
+/// The same motion for another humanoid. Travel scales with leg length.
+pub fn Anim.retargeted(a: Anim, from: Rig, to: Rig) -> Anim fails { Bad } {
+    for r in [(from.is_humanoid(), "source"), (to.is_humanoid(), "target")] {
+        if !r.0 { fail Bad { why: "retargeting needs hips, head, arms and legs on both rigs; the ${r.1} rig lacks some. Name them like hips, head, arm_l, fore_l, hand_l, thigh_l, shin_l, foot_l" } }
+    }
+    let k = to.hip_height / from.hip_height
+    let s = a.unpack()
+    let (n, m) = (from.len(), to.len())
+    let r = Raw { name: a.name.clone(), duration: a.duration, looped: a.looped, poses: Vec.filled(m * a.samples, Xf {}), root: [Motion { x: x.x * k, z: x.z * k, yaw: x.yaw } for x in a.root], events: s.events.clone() }
+    for f in 0..a.samples { retarget(from, s.poses[f * n..f * n + n], to, mut r.poses[f * m..f * m + m]) }
+    r.pack(to, 0.006)
+}

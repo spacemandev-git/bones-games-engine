@@ -1,0 +1,152 @@
+/// Secondary motion and hand-over to physics.
+namespace anim
+
+@derive(Copy) pub struct SpringDesc {
+    /// How fast the tail wants back to its animated place, swings per second, 0.5..12.
+    pub hertz: f32 = 3.0
+    /// 0 swings for ever, 1 settles without swinging.
+    pub damping: f32 = 0.35
+    /// Metres per second squared, downwards.
+    pub gravity: f32 = 4.0
+    /// Largest angle away from the animated direction at each joint, degrees.
+    pub bend: f32 = 60.0
+}
+/// Something soft parts must stay outside of, in world space.
+@derive(Copy) pub struct Ball { pub at: math.Vec3, pub radius: f32 }
+/// A chain of joints that lags, swings and settles: tails, ears, hair, antennae, straps.
+pub struct Spring {
+    pub desc: SpringDesc
+    pub chain: Vec<u32> = []
+    tip: Vec<math.Vec3> = []
+    vel: Vec<math.Vec3> = []
+    offset: Vec<math.Vec3> = []
+    fresh: bool = true
+}
+/// Springs from joint `root` down its first children to the end. `end` is how far the last joint's flesh reaches beyond it, metres.
+pub fn Spring.new(r: Rig, root: str, end: f32, desc: SpringDesc) -> Spring fails { Bad } {
+    let at = r.find(root)
+    if at < 0 { fail Bad { why: "no joint called \"${root}\"; joints are ${std.text.join(r.names, ", ")}" } }
+    let s = Spring { desc }
+    let j = at
+    while j >= 0 {
+        s.chain.push(j.to_u32())
+        let next: i32 = -1
+        for i in 0..r.len() { if r.parent[i] == j && next < 0 { next = i.to_i32() } }
+        // The last joint keeps the direction it came from.
+        s.offset.push(if next >= 0 { r.rest[next.to_u64()].p } else { r.rest[j.to_u64()].p.normalize_or_zero().scale(end) })
+        s.tip.push(math.Vec3.ZERO)
+        s.vel.push(math.Vec3.ZERO)
+        j = next
+    }
+    s
+}
+/// Moves the chain by `dt` seconds. `at` places the character in the world, so running, turning and stopping all show.
+pub fn Spring.tick(mut s: Spring, r: Rig, mut pose: [Xf], mut world: [Xf], at: Xf, dt: f32, avoid: [Ball]) {
+    let w = s.desc.hertz * std.f32.TAU
+    for i in 0..s.chain.len() {
+        let j = s.chain[i].to_u64()
+        let here = at.mul(world[j])
+        let aim = here.point(s.offset[i])
+        if s.fresh { s.tip[i] = aim }
+        let pull = aim.sub(s.tip[i]).scale(w * w).sub(s.vel[i].scale(2.0 * s.desc.damping * w)).add(v3(0.0, -s.desc.gravity, 0.0))
+        let v = s.vel[i].add(pull.scale(dt))
+        let p = s.tip[i].add(v.scale(dt))
+        for b in avoid { if p.distance(b.at) < b.radius { p = b.at.add(p.sub(b.at).normalize_or_zero().scale(b.radius)) } }
+        let (rest, len) = (aim.sub(here.p), aim.distance(here.p))
+        let dir = p.sub(here.p).normalize_or_zero()
+        let q = quat_log(math.Quat.from_rotation_arc(rest, dir))
+        let (a, most) = (q.length(), deg(s.desc.bend))
+        let turn = if a > most { quat_exp(q.scale(most / a)) } else { quat_exp(q) }
+        p = here.p.add(rot(turn, rest.normalize_or_zero()).scale(len))
+        s.vel[i] = p.sub(s.tip[i]).scale(1.0 / dt)
+        s.tip[i] = p
+        turn_to(r, mut pose, mut world, j, unit(at.q.conjugate().mul(turn).mul(here.q)))
+    }
+    s.fresh = false
+}
+
+/// A rigid body that stands for one joint and what hangs from it, in the bind pose.
+@derive(Copy) pub struct Bone {
+    pub joint: u32
+    /// Index of the parent bone, or -1.
+    pub parent: i32
+    /// Capsule along local +Y of `centre` (which is relative to the joint): half the length between the round ends, and radius, metres.
+    pub centre: Xf
+    pub half: f32
+    pub radius: f32
+    /// Kilograms.
+    pub mass: f32
+    /// Cone and twist limits against the parent, radians.
+    pub limit: Limit
+}
+/// What a powered ragdoll steers one bone towards: a rotation relative to the parent, how fast it turns, and suggested
+/// drive strength. Torque = stiffness * rotation error + damping * speed error, newton metres.
+@derive(Copy) pub struct Drive { pub joint: u32, pub q: math.Quat, pub spin: math.Vec3, pub stiffness: f32, pub damping: f32 }
+
+/// Capsules for a humanoid of the given weight in kilograms, for any physics engine.
+pub fn ragdoll(r: Rig, weight: f32) -> Vec<Bone> fails { Bad } {
+    if !r.is_humanoid() { fail Bad { why: "a ragdoll needs a rig with hips, head, arms and legs" } }
+    let k = r.hip_height / 0.93
+    let out: Vec<Bone> = []
+    // Role, role at its far end, radius, share of the weight, swing and twist in degrees. Shares after Winter, "Biomechanics", 1990.
+    for b in [(HIPS, SPINE, 0.125f32, 0.142f32, 0.0f32, 0.0f32), (SPINE, CHEST, 0.12, 0.139, 25.0, 20.0), (CHEST, NECK, 0.13, 0.216, 25.0, 25.0), (HEAD, HEAD, 0.10, 0.081, 40.0, 50.0)] { push_bone(mut out, r, b, k, weight) }
+    for s in [0u32, RIGHT] { for b in [(ARM, FORE, 0.048f32, 0.028f32, 95.0f32, 60.0f32), (FORE, HAND, 0.038, 0.016, 75.0, 60.0), (HAND, HAND, 0.040, 0.006, 40.0, 20.0), (THIGH, SHIN, 0.075, 0.100, 60.0, 30.0), (SHIN, FOOT, 0.050, 0.0465, 70.0, 10.0), (FOOT, TOE, 0.040, 0.0145, 35.0, 15.0)] { push_bone(mut out, r, (b.0 + s, b.1 + s, b.2, b.3, b.4, b.5), k, weight) } }
+    out
+}
+fn push_bone(mut out: Vec<Bone>, r: Rig, b: (u32, u32, f32, f32, f32, f32), k: f32, weight: f32) {
+    if r.of(b.0) < 0 { return }
+    let j = r.of(b.0).to_u64()
+    let radius = b.2 * k
+    let end = if b.0 != b.1 && r.of(b.1) >= 0 { r.world[r.of(b.1).to_u64()].p } else { r.world[j].p.add(rot(r.world[j].q, rot(r.stand[j].conjugate(), if b.0 == HEAD { v3(0.0, 0.18 * k, 0.0) } else { v3(0.0, -0.12 * k, 0.0) }))) }
+    let local = r.world[j].inverse().point(end)
+    let parent: i32 = -1
+    let up = r.parent[j]
+    while up >= 0 && parent < 0 {
+        for i in 0..out.len() { if out[i].joint.to_i32() == up { parent = i.to_i32() } }
+        up = r.parent[up.to_u64()]
+    }
+    out.push(Bone { joint: j.to_u32(), parent, centre: Xf { p: local.scale(0.5), q: math.Quat.from_rotation_arc(math.Vec3.Y, local) }, half: std.f32.max(local.length() * 0.5 - radius * 0.5, 0.01), radius, mass: b.3 * weight, limit: Limit { swing: deg(b.4), twist: deg(b.5) } })
+}
+/// Drive targets that make physics follow the animation from pose `last` to pose `now`, `dt` seconds apart. `strength`
+/// 1 holds a pose firmly, 0.1 is a stagger, 0 is limp.
+pub fn drives(r: Rig, bones: [Bone], last: [Xf], now: [Xf], dt: f32, strength: f32) -> Vec<Drive> {
+    let (a, b): (Vec<Xf>, Vec<Xf>) = (Vec.filled(r.len(), Xf {}), Vec.filled(r.len(), Xf {}))
+    to_world(r, last, mut a)
+    to_world(r, now, mut b)
+    let out: Vec<Drive> = []
+    for x in bones {
+        let j = x.joint.to_u64()
+        let (p, q) = if x.parent < 0 { (math.Quat.IDENTITY, math.Quat.IDENTITY) } else {
+            let i = bones[x.parent.to_u64()].joint.to_u64()
+            (a[i].q, b[i].q)
+        }
+        let (u, v) = (unit(p.conjugate().mul(a[j].q)), unit(q.conjugate().mul(b[j].q)))
+        // Mass carried by this joint sets the drive, so one strength suits hands and hips.
+        let load: f32 = 0.0
+        for y in bones {
+            let up = y.joint.to_i32()
+            while up >= 0 && up != j.to_i32() { up = r.parent[up.to_u64()] }
+            if up >= 0 { load += y.mass }
+        }
+        let stiff = 45.0 * load * strength
+        out.push(Drive { joint: x.joint, q: v, spin: quat_log(v.mul(u.conjugate())).scale(1.0 / dt), stiffness: stiff, damping: 0.09 * stiff })
+    }
+    out
+}
+/// Writes simulated joint transforms (world space, one per bone, at the joint) back into a pose, blended by `weight`:
+/// 1 is all physics, 0 all animation. Joints without a bone keep their animation.
+pub fn from_bodies(r: Rig, bones: [Bone], bodies: [Xf], at: Xf, mut pose: [Xf], weight: f32) {
+    let back = at.inverse()
+    let w: Vec<Xf> = Vec.filled(r.len(), Xf {})
+    for j in 0..r.len() {
+        let p = r.parent[j]
+        let base = if p < 0 { Xf {} } else { w[p.to_u64()] }
+        for i in 0..bones.len() {
+            if bones[i].joint.to_u64() != j { continue }
+            let l = base.inverse().mul(back.mul(bodies[i]))
+            pose[j].q = mix_q(pose[j].q, l.q, weight)
+            if bones[i].parent < 0 { pose[j].p = mix_v(pose[j].p, l.p, weight) }
+        }
+        w[j] = base.mul(pose[j])
+    }
+}

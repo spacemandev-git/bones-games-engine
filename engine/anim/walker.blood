@@ -1,0 +1,94 @@
+/// Characters steered live, straight from the gait generator: no clips, any speed, real ground.
+namespace anim
+
+/// A person walking about under control. Set `go` for how it should move; `tick` does the rest.
+@derive(Copy) pub struct Walker {
+    /// On the ground, under the hips.
+    pub at: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// Radians, 0 faces -Z, positive turns left.
+    pub yaw: f32 = 0.0
+    /// How it moves at this moment, following what `tick` is asked for.
+    pub go: Move = Move { forward: 0.0 }
+    /// Metres per second gained or lost each second, and the same for turning in radians.
+    pub grip: f32 = 6.0
+    pub twist: f32 = 14.0
+    pub feet: Feet = Feet {}
+    /// Phase of the stride, 0 as the left foot lands; and seconds lived.
+    pub phase: f32 = 0.0
+    pub time: f32 = 0.0
+    /// Feet on the ground now, bit 0 left, bit 1 right.
+    pub contacts: u8 = 3
+    climb: f32 = 0.0
+}
+fn towards(a: f32, b: f32, most: f32) -> f32 { a + (b - a).clamp(-most, most) }
+/// The world transform that belongs under the pose.
+pub fn Walker.place(w: Walker) -> Xf { Xf { p: w.at, q: math.Quat.from_rotation_y(w.yaw) } }
+/// Moves by `dt` towards the wanted movement and writes the pose. `ground` gives the height at a world x, z.
+pub fn Walker.tick(mut w: Walker, r: Rig, want: Move, dt: f32, mut pose: [Xf], mut world: [Xf], ground: |f32, f32| -> f32 from {}) {
+    w.go.forward = towards(w.go.forward, want.forward, w.grip * dt)
+    w.go.right = towards(w.go.right, want.right, w.grip * dt)
+    w.go.turn = towards(w.go.turn, want.turn, w.twist * dt)
+    w.go.style = Style.mix(w.go.style, want.style, 1.0 - (-dt * 5.0).exp())
+    let q = math.Quat.from_rotation_y(w.yaw)
+    let step = body_path(w.go, dt)
+    w.at = w.at.add(rot(q, v3(step.x, 0.0, -step.y)))
+    w.yaw += w.go.turn * dt
+    w.time += dt
+    w.at.y = ground(w.at.x, w.at.z)
+    // Lean into a climb and shorten the steps.
+    let fwd = rot(q, math.Vec3.NEG_Z)
+    let slope = (ground(w.at.x + fwd.x * 0.4, w.at.z + fwd.z * 0.4) - ground(w.at.x - fwd.x * 0.4, w.at.z - fwd.z * 0.4)) / 0.8
+    w.climb = lerp(w.climb, slope.clamp(-0.8, 0.8), 1.0 - (-dt * 6.0).exp())
+    let go = w.go
+    let moving = smooth(0.05, 0.6, std.f32.hypot(go.forward, go.right) + go.turn.abs() * 0.3)
+    let uphill = w.climb * moving * std.f32.signum(go.forward)
+    go.style.slump = go.style.slump + 13.0 * uphill
+    go.style.stride = go.style.stride * (1.0 - 0.25 * uphill.abs())
+    go.style.lift = go.style.lift + 0.05 * std.f32.max(uphill, 0.0)
+    let s = Stride.plan(r, go)
+    w.phase = wrap01(w.phase + dt / s.period * smooth(0.0, 0.05, moving))
+    solve(r, go.style.idle(w.time).mix(s.pose(w.phase), moving), mut pose, mut world)
+    w.contacts = if moving < 0.5 { CONTACT_L | CONTACT_R } else { s.contacts(w.phase) }
+    w.feet.tick(r, mut pose, mut world, w.place(), w.contacts, dt, ground)
+}
+
+/// Lays an animal or insect on uneven ground: the body takes the slope under its feet, and every foot its own height.
+/// `legs` lists root, middle and end joint of each leg; joint 0 is the body.
+fn lay(r: Rig, mut pose: [Xf], mut world: [Xf], legs: [[u64; 3]], at: Xf, ground: |f32, f32| -> f32 from {}) {
+    let n = legs.len().to_f32()
+    let tips: Vec<Xf> = [world[l[2]] for l in legs]
+    let centre = math.Vec3.ZERO
+    for t in tips { centre = centre.add(t.p.scale(1.0 / n)) }
+    let rise: Vec<f32> = []
+    let (mean, xh, zh, xx, zz) = (0.0f32, 0.0f32, 0.0f32, 1.0e-6f32, 1.0e-6f32)
+    for t in tips {
+        let g = at.point(v3(t.p.x, 0.0, t.p.z))
+        let h = ground(g.x, g.z) - at.p.y
+        let (x, z) = (t.p.x - centre.x, t.p.z - centre.z)
+        rise.push(h)
+        mean += h / n
+        xh += x * h
+        zh += z * h
+        xx += x * x
+        zz += z * z
+    }
+    let up = v3(-(xh / xx).clamp(-0.7, 0.7), 1.0, -(zh / zz).clamp(-0.9, 0.9)).normalize_or_zero()
+    let tilt = math.Quat.from_rotation_arc(math.Vec3.Y, up)
+    pose[0].p = v3(centre.x, 0.0, centre.z).add(rot(mix_q(math.Quat.IDENTITY, tilt, 0.85), pose[0].p.sub(v3(centre.x, 0.0, centre.z)))).add(v3(0.0, mean, 0.0))
+    pose[0].q = mix_q(math.Quat.IDENTITY, tilt, 0.85).mul(pose[0].q)
+    to_world(r, pose, mut world)
+    for i in 0..legs.len() {
+        let l = legs[i]
+        reach(r, mut pose, mut world, l[0], l[1], l[2], tips[i].p.add(v3(0.0, rise[i], 0.0)), math.Vec3.ZERO, 1.0)
+        turn_to(r, mut pose, mut world, l[2], tilt.mul(tips[i].q))
+    }
+}
+/// Fits a pose made by `Beast.pose` or a clip to the ground under it.
+pub fn Beast.settle(b: Beast, mut pose: [Xf], mut world: [Xf], at: Xf, ground: |f32, f32| -> f32 from {}) {
+    let legs: Vec<[u64; 3]> = [[l.upper.to_u64(), l.middle.to_u64(), l.lower.to_u64()] for l in b.legs]
+    lay(b.body.rig, mut pose, mut world, legs, at, ground)
+}
+pub fn Bug.settle(b: Bug, mut pose: [Xf], mut world: [Xf], at: Xf, ground: |f32, f32| -> f32 from {}) {
+    let legs: Vec<[u64; 3]> = [[l.hip.to_u64(), l.hip.to_u64() + 1, l.hip.to_u64() + 2] for l in b.legs]
+    lay(b.body.rig, mut pose, mut world, legs, at, ground)
+}

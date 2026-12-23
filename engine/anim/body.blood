@@ -1,0 +1,261 @@
+/// The control panel of a humanoid: about sixty plain numbers that describe any pose, solved onto any humanoid rig.
+/// Generated gaits and text recipes both write `Controls`; `solve` turns them into joint rotations.
+namespace anim
+
+// Channels of `Controls`. Angles in degrees; lengths in metres for a person whose hips are 0.93 m high (they scale with the rig).
+/// Hips: right, up and forward of standing.
+pub const HIP_X: u64 = 0
+pub const HIP_Y: u64 = 1
+pub const HIP_Z: u64 = 2
+/// Forward lean, tilt to the right, turn to the left.
+pub const HIP_LEAN: u64 = 3
+pub const HIP_TILT: u64 = 4
+pub const HIP_TURN: u64 = 5
+/// Chest relative to the hips; the spine takes half.
+pub const SPINE_LEAN: u64 = 6
+pub const SPINE_TILT: u64 = 7
+pub const SPINE_TURN: u64 = 8
+/// Head relative to the chest; the neck takes 40 percent. Nod is down.
+pub const HEAD_NOD: u64 = 9
+pub const HEAD_TILT: u64 = 10
+pub const HEAD_TURN: u64 = 11
+/// Lifts the whole body, feet included.
+pub const BODY_Y: u64 = 12
+/// Arm channels of the left side start here; add `ARM_SIZE` for the right.
+pub const ARM_BASE: u64 = 13
+pub const SHRUG: u64 = 0
+pub const REACH: u64 = 1
+/// Upper arm: raised sideways, raised forward, rolled inward. Forward applies after sideways, about the shoulder line.
+pub const ARM_OUT: u64 = 2
+pub const ARM_FWD: u64 = 3
+pub const ARM_ROLL: u64 = 4
+pub const ELBOW: u64 = 5
+pub const FORE_ROLL: u64 = 6
+/// Wrist towards the palm; hand towards the thumb side.
+pub const WRIST: u64 = 7
+pub const WRIST_SIDE: u64 = 8
+/// 0 open, 1 fist.
+pub const GRIP: u64 = 9
+/// 0 uses the angles above, 1 puts the wrist at HAND_X (outward), HAND_Y (above the ground), HAND_Z (forward).
+pub const HAND_IK: u64 = 10
+pub const HAND_X: u64 = 11
+pub const HAND_Y: u64 = 12
+pub const HAND_Z: u64 = 13
+pub const ARM_SIZE: u64 = 14
+/// Leg channels of the left side start here; add `LEG_SIZE` for the right.
+pub const LEG_BASE: u64 = 41
+/// 1 plants the sole at FOOT_X (outward), FOOT_Y, FOOT_Z (forward) from standing; 0 uses the leg angles.
+pub const LEG_IK: u64 = 0
+pub const FOOT_X: u64 = 1
+pub const FOOT_Y: u64 = 2
+pub const FOOT_Z: u64 = 3
+/// Toes outward.
+pub const FOOT_YAW: u64 = 4
+/// Above 0 raises the heel around the ball of the foot, below 0 raises the toes around the heel.
+pub const FOOT_ROLL: u64 = 5
+pub const KNEE_OUT: u64 = 6
+pub const LEG_FWD: u64 = 7
+pub const LEG_OUT: u64 = 8
+pub const KNEE: u64 = 9
+/// Toes pointed, for leg angles.
+pub const FOOT_POINT: u64 = 10
+pub const LEG_SIZE: u64 = 11
+pub const CHANNELS: u64 = 63
+
+@derive(Copy) pub struct Controls { pub c: [f32; 63] = [0.0; 63] }
+/// Channel `ch` of an arm; side 0 is left, 1 is right.
+@inline pub fn arm(side: u64, ch: u64) -> u64 { ARM_BASE + side * ARM_SIZE + ch }
+@inline pub fn leg(side: u64, ch: u64) -> u64 { LEG_BASE + side * LEG_SIZE + ch }
+
+/// Relaxed standing.
+pub fn Controls.stand() -> Controls {
+    let k = Controls {}
+    k.c[HIP_Y] = -0.012
+    k.c[SPINE_LEAN] = 2.0
+    k.c[HEAD_NOD] = -1.0
+    for s in 0..2u64 {
+        k.c[arm(s, ARM_OUT)] = 7.0
+        k.c[arm(s, ARM_FWD)] = 2.0
+        k.c[arm(s, ARM_ROLL)] = 12.0
+        k.c[arm(s, ELBOW)] = 14.0
+        k.c[arm(s, GRIP)] = 0.3
+        k.c[leg(s, LEG_IK)] = 1.0
+        k.c[leg(s, FOOT_X)] = 0.015
+        k.c[leg(s, FOOT_YAW)] = 7.0
+    }
+    k
+}
+pub fn Controls.mix(a: Controls, b: Controls, t: f32) -> Controls {
+    let r = a
+    for i in 0..CHANNELS { r.c[i] = a.c[i] + (b.c[i] - a.c[i]) * t }
+    r
+}
+/// Left and right swapped.
+pub fn Controls.mirror(a: Controls) -> Controls {
+    let r = a
+    for i in 0..ARM_SIZE {
+        r.c[arm(0, i)] = a.c[arm(1, i)]
+        r.c[arm(1, i)] = a.c[arm(0, i)]
+    }
+    for i in 0..LEG_SIZE {
+        r.c[leg(0, i)] = a.c[leg(1, i)]
+        r.c[leg(1, i)] = a.c[leg(0, i)]
+    }
+    for i in [HIP_X, HIP_TILT, HIP_TURN, SPINE_TILT, SPINE_TURN, HEAD_TILT, HEAD_TURN] { r.c[i] = -a.c[i] }
+    r
+}
+
+/// The size of a rig's feet and where they stand, in rig metres.
+@derive(Copy) pub struct Sole {
+    /// Ankle, heel and ball of the foot below the hip joint's rest position, soles at y = 0.
+    pub ankle: math.Vec3
+    pub heel: math.Vec3
+    pub ball: math.Vec3
+}
+/// Side 0 is left, 1 is right.
+pub fn Rig.sole(r: Rig, side: u64) -> Sole {
+    let o = (side * 8).to_u32()
+    let base = r.at(r.rest, r.of(FOOT + o).to_u64()).p
+    let toe = if r.of(TOE + o) >= 0 { r.at(r.rest, r.of(TOE + o).to_u64()).p } else { base.add(v3(0.0, -0.06, -0.13).scale(r.hip_height / 0.93)) }
+    let reach = std.f32.hypot(toe.x - base.x, toe.z - base.z)
+    Sole { ankle: base, heel: v3(base.x, 0.0, base.z + reach * 0.42), ball: v3(toe.x, 0.0, toe.z) }
+}
+/// Where the ankle goes, and how the foot is turned, for a sole set by FOOT_* channels.
+fn ankle_for(s: Sole, side: u64, c: Controls, k: f32) -> (math.Vec3, math.Quat, math.Quat) {
+    let out: f32 = if side == 0 { -1.0 } else { 1.0 }
+    let yaw = ry(-out * c.c[leg(side, FOOT_YAW)])
+    let roll = c.c[leg(side, FOOT_ROLL)]
+    let q = yaw.mul(rx(-roll))
+    let pivot = if roll > 0.0 { s.ball } else { s.heel }
+    let flat = v3(s.ankle.x + out * c.c[leg(side, FOOT_X)] * k, (c.c[leg(side, FOOT_Y)] + c.c[BODY_Y]) * k, s.ankle.z - c.c[leg(side, FOOT_Z)] * k)
+    let centre = v3(s.ankle.x, 0.0, s.ankle.z)
+    let at = flat.add(rot(yaw, pivot.sub(centre))).add(rot(q, s.ankle.sub(pivot)))
+    // While the heel is up the toes stay flat on the ground; in the air they follow the foot.
+    let bend = if roll > 0.0 { std.f32.min(roll, 55.0) * (1.0 - smooth(0.0, 0.05, c.c[leg(side, FOOT_Y)])) } else { 0.0 }
+    (at, q, q.mul(rx(bend)))
+}
+
+/// Shoulder-elbow-wrist or hip-knee-ankle: rotations for both bones, as frames whose -Y runs along the bone and whose
+/// -Z faces the way the joint points. `pole` is the direction the middle joint should bulge. Stretch eases in near full length.
+pub fn two_bone(root: math.Vec3, tip: math.Vec3, l1: f32, l2: f32, pole: math.Vec3) -> (math.Quat, math.Quat) {
+    let to = tip.sub(root)
+    let d0 = std.f32.max(to.length(), 1.0e-4)
+    let full = l1 + l2
+    // Soft limit: the last percent of reach is approached, never hit, so the joint does not snap straight.
+    let (edge, soft) = (full * 0.988, full * 0.011)
+    let d = std.f32.max(if d0 > edge { edge + soft * (1.0 - (-(d0 - edge) / soft).exp()) } else { d0 }, (l1 - l2).abs() + 0.02 * full)
+    let u = to.scale(1.0 / d0)
+    let side = pole.cross(u.neg()).normalize_or_zero()
+    let x = if side.length_sq() < 0.5 { math.Vec3.X } else { side }
+    let ahead = u.neg().cross(x)
+    let ca = ((d * d + l1 * l1 - l2 * l2) / (2.0 * d * l1)).clamp(-1.0, 1.0)
+    let sa = std.f32.max(1.0 - ca * ca, 0.0).sqrt()
+    let mid = u.scale(ca * l1).add(ahead.scale(sa * l1))
+    let y1 = mid.scale(-1.0 / l1)
+    let y2 = mid.sub(u.scale(d)).normalize_or_zero()
+    (quat_of(x, y1, x.cross(y1)), quat_of(x, y2, x.cross(y2)))
+}
+
+const HALF_TURN: math.Quat = math.Quat { x: 0.0, y: 1.0, z: 0.0, w: 0.0 }
+/// Solves controls onto a humanoid rig. `pose` receives local transforms, `world` model-space ones; both hold `rig.len()`.
+pub fn solve(r: Rig, c: Controls, mut pose: [Xf], mut world: [Xf]) {
+    let k = r.hip_height / 0.93
+    let v = c.c
+    let hips = ry(v[HIP_TURN]).mul(rz(-v[HIP_TILT])).mul(rx(-v[HIP_LEAN]))
+    let bend = ry(v[SPINE_TURN]).mul(rz(-v[SPINE_TILT])).mul(rx(-v[SPINE_LEAN]))
+    let chest = hips.mul(bend)
+    let spine = hips.mul(mix_q(math.Quat.IDENTITY, bend, 0.5))
+    let look = ry(v[HEAD_TURN]).mul(rz(-v[HEAD_TILT])).mul(rx(-v[HEAD_NOD]))
+    let neck = chest.mul(mix_q(math.Quat.IDENTITY, look, 0.4))
+    let head = chest.mul(look)
+    let fore: [math.Quat; 2] = [math.Quat.IDENTITY; 2]
+    let shin: [math.Quat; 2] = [math.Quat.IDENTITY; 2]
+    let hand: [math.Quat; 2] = [math.Quat.IDENTITY; 2]
+    let foot: [math.Quat; 2] = [math.Quat.IDENTITY; 2]
+    let toe: [math.Quat; 2] = [math.Quat.IDENTITY; 2]
+    for i in 0..r.len() {
+        let x = r.rest[i]
+        let p = r.parent[i]
+        let base = if p < 0 { Xf {} } else { world[p.to_u64()] }
+        let job = r.job[i]
+        if job >= 0 {
+            let role = job.to_u32()
+            let want = r.stand[i]
+            if role == HIPS {
+                x.p = base.inverse().point(r.at(r.rest, i).p.add(v3(v[HIP_X], v[HIP_Y] + v[BODY_Y], -v[HIP_Z]).scale(k)))
+                want = hips.mul(want)
+            } else if role == SPINE {
+                want = (if r.of(CHEST) < 0 { chest } else { spine }).mul(want)
+            } else if role == CHEST {
+                want = chest.mul(want)
+            } else if role == NECK {
+                want = neck.mul(want)
+            } else if role == HEAD {
+                want = head.mul(want)
+            } else if role >= FINGERS {
+                let s = (role - FINGERS).to_u64()
+                let out: f32 = if s == 0 { -1.0 } else { 1.0 }
+                want = hand[s].mul(rz(-out * 95.0 * v[arm(s, GRIP)])).mul(want)
+            } else {
+                let s: u64 = if role >= CLAVICLE + RIGHT { 1 } else { 0 }
+                let part = role - (s * 8).to_u32()
+                let out: f32 = if s == 0 { -1.0 } else { 1.0 }
+                if part == CLAVICLE {
+                    // Raising an arm past the shoulder lifts the shoulder with it.
+                    let lift = std.f32.max(v[arm(s, ARM_OUT)] - 60.0, 0.0) * 0.3 + std.f32.max(v[arm(s, ARM_FWD)] - 80.0, 0.0) * 0.2
+                    want = chest.mul(rz(out * (v[arm(s, SHRUG)] + lift))).mul(ry(out * v[arm(s, REACH)])).mul(want)
+                } else if part == ARM {
+                    let a = chest.mul(rx(v[arm(s, ARM_FWD)])).mul(rz(out * v[arm(s, ARM_OUT)])).mul(ry(out * v[arm(s, ARM_ROLL)]))
+                    let f = a.mul(rx(v[arm(s, ELBOW)]))
+                    let w = v[arm(s, HAND_IK)]
+                    if w > 0.0 {
+                        let l1 = r.rest[r.of(FORE + (s * 8).to_u32()).to_u64()].p.length() * base.s
+                        let l2 = r.rest[r.of(HAND + (s * 8).to_u32()).to_u64()].p.length() * base.s
+                        let goal = v3(out * v[arm(s, HAND_X)], v[arm(s, HAND_Y)] + v[BODY_Y], -v[arm(s, HAND_Z)]).scale(k)
+                        // Elbows point down, back and a little out; arm frames face the other way.
+                        let (g, h) = two_bone(base.point(x.p), goal, l1, l2, rot(chest, v3(0.45 * out, -0.75, 0.5)))
+                        a = mix_q(a, g.mul(HALF_TURN), w)
+                        f = mix_q(f, h.mul(HALF_TURN), w)
+                    }
+                    fore[s] = f
+                    hand[s] = f.mul(ry(out * v[arm(s, FORE_ROLL)])).mul(rz(-out * v[arm(s, WRIST)])).mul(rx(v[arm(s, WRIST_SIDE)]))
+                    want = a.mul(want)
+                } else if part == FORE {
+                    want = fore[s].mul(ry(out * 0.5 * v[arm(s, FORE_ROLL)])).mul(want)
+                } else if part == HAND {
+                    want = hand[s].mul(want)
+                } else if part == THIGH {
+                    let a = hips.mul(rx(v[leg(s, LEG_FWD)])).mul(rz(out * v[leg(s, LEG_OUT)]))
+                    let b = a.mul(rx(-v[leg(s, KNEE)]))
+                    let f = b.mul(rx(-v[leg(s, FOOT_POINT)]))
+                    let t = f
+                    let w = v[leg(s, LEG_IK)]
+                    if w > 0.0 {
+                        let l1 = r.rest[r.of(SHIN + (s * 8).to_u32()).to_u64()].p.length() * base.s
+                        let l2 = r.rest[r.of(FOOT + (s * 8).to_u32()).to_u64()].p.length() * base.s
+                        let (goal, fq, tq) = ankle_for(r.sole(s), s, c, k)
+                        let pole = rot(ry(-out * v[leg(s, KNEE_OUT)]), rot(hips, math.Vec3.NEG_Z).add(rot(ry(-out * v[leg(s, FOOT_YAW)]), math.Vec3.NEG_Z)))
+                        let (g, h) = two_bone(base.point(x.p), goal, l1, l2, pole)
+                        a = mix_q(a, g, w)
+                        b = mix_q(b, h, w)
+                        f = mix_q(f, fq, w)
+                        t = mix_q(t, tq, w)
+                    }
+                    shin[s] = b
+                    foot[s] = f
+                    toe[s] = t
+                    want = a.mul(want)
+                } else if part == SHIN {
+                    want = shin[s].mul(want)
+                } else if part == FOOT {
+                    want = foot[s].mul(want)
+                } else if part == TOE {
+                    want = toe[s].mul(want)
+                }
+            }
+            x.q = local_rot(base, want)
+        }
+        pose[i] = x
+        world[i] = base.mul(x)
+    }
+}

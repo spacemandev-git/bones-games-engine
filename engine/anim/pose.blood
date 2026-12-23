@@ -1,0 +1,186 @@
+/// Characters face -Z, right is +X, up is +Y. Angles in files, recipes and `Controls` are degrees; everything else is radians.
+namespace anim
+
+/// What was wrong with an input, as a sentence that says what to change.
+pub struct Bad { pub why: str }
+
+/// A joint transform: translation, unit rotation, uniform scale. A pose is a `[Xf]`: one per joint, relative to its parent.
+@derive(Copy) pub struct Xf {
+    pub p: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub q: math.Quat = math.Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+    pub s: f32 = 1.0
+}
+
+pub fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3 { x, y, z } }
+/// Rotates by a unit quaternion.
+@inline pub fn rot(q: math.Quat, v: math.Vec3) -> math.Vec3 {
+    let tx = (q.y * v.z - q.z * v.y) * 2.0
+    let ty = (q.z * v.x - q.x * v.z) * 2.0
+    let tz = (q.x * v.y - q.y * v.x) * 2.0
+    math.Vec3 {
+        x: v.x + q.w * tx + q.y * tz - q.z * ty
+        y: v.y + q.w * ty + q.z * tx - q.x * tz
+        z: v.z + q.w * tz + q.x * ty - q.y * tx
+    }
+}
+/// Normalises; a zero quaternion becomes the identity.
+@inline pub fn unit(q: math.Quat) -> math.Quat {
+    let l = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w
+    if l < 1.0e-20 { return math.Quat.IDENTITY }
+    let k = 1.0 / l.sqrt()
+    math.Quat { x: q.x * k, y: q.y * k, z: q.z * k, w: q.w * k }
+}
+/// Shortest-path blend of unit quaternions. Close to a slerp up to about 90 degrees.
+@inline pub fn mix_q(a: math.Quat, b: math.Quat, t: f32) -> math.Quat {
+    let d = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w
+    let u = if d < 0.0 { -t } else { t }
+    let k = 1.0 - t
+    unit(math.Quat { x: a.x * k + b.x * u, y: a.y * k + b.y * u, z: a.z * k + b.z * u, w: a.w * k + b.w * u })
+}
+@inline pub fn mix_v(a: math.Vec3, b: math.Vec3, t: f32) -> math.Vec3 {
+    math.Vec3 { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, z: a.z + (b.z - a.z) * t }
+}
+@inline pub fn lerp(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+@inline pub fn sat(x: f32) -> f32 { if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x } }
+/// 0 at `a`, 1 at `b`, eased at both ends. `a` may be above `b`.
+@inline pub fn smooth(a: f32, b: f32, x: f32) -> f32 {
+    let t = sat((x - a) / (b - a))
+    t * t * (3.0 - 2.0 * t)
+}
+@inline pub fn deg(d: f32) -> f32 { d * 0.017453292 }
+pub fn rx(degrees: f32) -> math.Quat { math.Quat.from_rotation_x(deg(degrees)) }
+pub fn ry(degrees: f32) -> math.Quat { math.Quat.from_rotation_y(deg(degrees)) }
+pub fn rz(degrees: f32) -> math.Quat { math.Quat.from_rotation_z(deg(degrees)) }
+/// The part of a phase inside 0..1.
+@inline pub fn wrap01(x: f32) -> f32 {
+    let f = x - x.floor()
+    if f >= 1.0 { 0.0 } else { f }
+}
+
+@inline pub fn Xf.mul(a: Xf, b: Xf) -> Xf { Xf { p: a.p.add(rot(a.q, b.p.scale(a.s))), q: a.q.mul(b.q), s: a.s * b.s } }
+pub fn Xf.inverse(a: Xf) -> Xf {
+    let q = a.q.conjugate()
+    let s = 1.0 / a.s
+    Xf { p: rot(q, a.p).scale(-s), q, s }
+}
+@inline pub fn Xf.point(a: Xf, v: math.Vec3) -> math.Vec3 { a.p.add(rot(a.q, v.scale(a.s))) }
+@inline pub fn Xf.mix(a: Xf, b: Xf, t: f32) -> Xf { Xf { p: mix_v(a.p, b.p, t), q: mix_q(a.q, b.q, t), s: a.s + (b.s - a.s) * t } }
+pub fn Xf.to_mat4(a: Xf) -> math.Mat4 { math.Mat4.from_scale_rotation_translation(math.Vec3.splat(a.s), a.q, a.p) }
+pub fn Xf.from_transform(t: math.Transform) -> Xf {
+    let (a, b, c) = (t.x_axis.length(), t.y_axis.length(), t.z_axis.length())
+    let s = (a + b + c) / 3.0
+    if s < 1.0e-8 { return Xf { p: t.translation, s: 1.0e-8 } }
+    Xf { p: t.translation, q: quat_of(t.x_axis.normalize_or_zero(), t.y_axis.normalize_or_zero(), t.z_axis.normalize_or_zero()), s }
+}
+pub fn Xf.to_transform(a: Xf) -> math.Transform { math.Transform.from_scale_rotation_translation(math.Vec3.splat(a.s), a.q, a.p) }
+/// The rotation whose axes are `x`, `y`, `z` (orthonormal, right-handed).
+pub fn quat_of(x: math.Vec3, y: math.Vec3, z: math.Vec3) -> math.Quat {
+    let t = x.x + y.y + z.z
+    let q = if t > 0.0 {
+        math.Quat { x: y.z - z.y, y: z.x - x.z, z: x.y - y.x, w: 1.0 + t }
+    } else if x.x > y.y && x.x > z.z {
+        math.Quat { x: 1.0 + x.x - y.y - z.z, y: x.y + y.x, z: z.x + x.z, w: y.z - z.y }
+    } else if y.y > z.z {
+        math.Quat { x: x.y + y.x, y: 1.0 + y.y - x.x - z.z, z: y.z + z.y, w: z.x - x.z }
+    } else {
+        math.Quat { x: z.x + x.z, y: y.z + z.y, z: 1.0 + z.z - x.x - y.y, w: x.y - y.x }
+    }
+    unit(q)
+}
+/// Rotation whose +Y axis points along `up` and whose -Z axis leans towards `forward`.
+pub fn quat_up_forward(up: math.Vec3, forward: math.Vec3) -> math.Quat {
+    let y = up.normalize_or_zero()
+    let x = forward.cross(y).normalize_or_zero()
+    if x.length_sq() < 0.5 { return math.Quat.from_rotation_arc(math.Vec3.Y, y) }
+    quat_of(x, y, x.cross(y))
+}
+/// Rotation vector (axis times angle, radians) of a unit quaternion, by the short way round.
+pub fn quat_log(q0: math.Quat) -> math.Vec3 {
+    let q = if q0.w < 0.0 { q0.neg() } else { q0 }
+    let v = v3(q.x, q.y, q.z)
+    let l = v.length()
+    if l < 1.0e-6 { return v.scale(2.0) }
+    v.scale(2.0 * std.f32.atan2(l, q.w) / l)
+}
+pub fn quat_exp(r: math.Vec3) -> math.Quat {
+    let a = r.length()
+    if a < 1.0e-6 { return unit(math.Quat { x: r.x * 0.5, y: r.y * 0.5, z: r.z * 0.5, w: 1.0 }) }
+    math.Quat.from_axis_angle(r.scale(1.0 / a), a)
+}
+
+/// Blends pose `b` into `a`: 0 keeps `a`, 1 gives `b`.
+pub fn blend(mut a: [Xf], b: [Xf], t: f32) {
+    if t <= 0.0 { return }
+    for i in 0..a.len() { a[i] = a[i].mix(b[i], t) }
+}
+/// As `blend`, with each joint's share scaled by `mask` (one weight per joint, 0..1). Masks come from `Rig.mask`.
+pub fn blend_masked(mut a: [Xf], b: [Xf], mask: [f32], t: f32) {
+    for i in 0..a.len() { if mask[i] > 0.0 { a[i] = a[i].mix(b[i], t * mask[i]) } }
+}
+/// Turns `pose` into the difference from `base`, ready for `add`.
+pub fn make_additive(mut pose: [Xf], base: [Xf]) {
+    for i in 0..pose.len() { pose[i] = Xf { p: pose[i].p.sub(base[i].p), q: base[i].q.conjugate().mul(pose[i].q), s: pose[i].s / base[i].s } }
+}
+/// Layers a difference from `make_additive` over a pose. An empty mask means every joint.
+pub fn add(mut a: [Xf], delta: [Xf], mask: [f32], t: f32) {
+    for i in 0..a.len() {
+        let w = if mask.len() == 0 { t } else { t * mask[i] }
+        if w <= 0.0 { continue }
+        let d = delta[i]
+        a[i] = Xf { p: a[i].p.add(d.p.scale(w)), q: unit(a[i].q.mul(mix_q(math.Quat.IDENTITY, d.q, w))), s: a[i].s * lerp(1.0, d.s, w) }
+    }
+}
+
+/// Smooths every pose change over a short time without evaluating the old motion: remembers where each joint was and
+/// how fast it moved, and decays that difference to zero. After Bollo, "Inertialization" (GDC 2018).
+///
+/// Call `start` with the last two poses shown and the first pose of the new motion, then `apply` to every new pose.
+pub struct Inertia {
+    rot0: Vec<math.Vec3> = []
+    rot_v: Vec<f32> = []
+    pos0: Vec<math.Vec3> = []
+    pos_v: Vec<f32> = []
+    age: f32 = 0.0
+    span: f32 = 0.0
+}
+pub fn Inertia.new(joints: u64) -> Inertia {
+    Inertia { rot0: Vec.filled(joints, math.Vec3.ZERO), rot_v: Vec.filled(joints, 0.0f32), pos0: Vec.filled(joints, math.Vec3.ZERO), pos_v: Vec.filled(joints, 0.0f32) }
+}
+/// `prev` and `last` are the two most recent poses shown, `dt` seconds apart; `next` is the target's current pose.
+/// Fades over `span` seconds.
+pub fn Inertia.start(mut n: Inertia, prev: [Xf], last: [Xf], next: [Xf], dt: f32, span: f32) {
+    for i in 0..n.rot0.len() {
+        let r = quat_log(last[i].q.mul(next[i].q.conjugate()))
+        let r1 = quat_log(prev[i].q.mul(next[i].q.conjugate()))
+        n.rot0[i] = r
+        n.rot_v[i] = (r.length() - r1.dot(r.normalize_or_zero())) / dt
+        let p = last[i].p.sub(next[i].p)
+        n.pos0[i] = p
+        n.pos_v[i] = (p.length() - prev[i].p.sub(next[i].p).dot(p.normalize_or_zero())) / dt
+    }
+    n.age = 0.0
+    n.span = span
+}
+/// Quintic from `x0` moving at `v0` to rest at zero after `t1`, never overshooting.
+fn settle(x0: f32, v0: f32, t1: f32, t: f32) -> f32 {
+    if x0 < 1.0e-6 { return 0.0 }
+    let v = std.f32.min(v0, 0.0)
+    let e = if v < 0.0 { std.f32.min(t1, -5.0 * x0 / v) } else { t1 }
+    if t >= e { return 0.0 }
+    let a0 = std.f32.max((-8.0 * v * e - 20.0 * x0) / (e * e), 0.0)
+    let (e2, e3) = (e * e, e * e * e)
+    let a = -(a0 * e2 + 6.0 * v * e + 12.0 * x0) / (2.0 * e3 * e2)
+    let b = (3.0 * a0 * e2 + 16.0 * v * e + 30.0 * x0) / (2.0 * e2 * e2)
+    let c = -(3.0 * a0 * e2 + 12.0 * v * e + 20.0 * x0) / (2.0 * e3)
+    std.f32.max(((((a * t + b) * t + c) * t + a0 * 0.5) * t + v) * t + x0, 0.0)
+}
+pub fn Inertia.active(n: Inertia) -> bool { n.age < n.span }
+pub fn Inertia.apply(mut n: Inertia, mut pose: [Xf], dt: f32) {
+    if !n.active() { return }
+    n.age += dt
+    for i in 0..pose.len() {
+        let (r, p) = (n.rot0[i].length(), n.pos0[i].length())
+        if r > 1.0e-5 { pose[i].q = unit(quat_exp(n.rot0[i].scale(settle(r, n.rot_v[i], n.span, n.age) / r)).mul(pose[i].q)) }
+        if p > 1.0e-6 { pose[i].p = pose[i].p.add(n.pos0[i].scale(settle(p, n.pos_v[i], n.span, n.age) / p)) }
+    }
+}

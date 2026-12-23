@@ -1,0 +1,87 @@
+namespace anim
+
+/// Up to four clips and how much of each.
+@derive(Copy) pub struct Mixture { pub id: [u32; 4] = [0; 4], pub w: [f32; 4] = [0.0; 4] }
+
+/// Clips placed on a line or a plane of parameters, such as speed, or sideways and forward speed.
+/// Any scattered points work; no triangles to draw up.
+pub struct Space {
+    pub at: Vec<math.Vec2> = []
+    /// Index of the clip for each point.
+    pub clip: Vec<u32> = []
+}
+/// Weights at a point by gradient bands (Johansen, "Automated Semi-Procedural Animation", 2009): exact at every sample,
+/// continuous, and never drawing on clips in the opposite direction. On a line it is plain linear blending.
+pub fn Space.weigh(s: Space, p: math.Vec2) -> Mixture {
+    let out = Mixture {}
+    let n = s.at.len()
+    for i in 0..n {
+        let a = s.at[i]
+        let w: f32 = 1.0
+        for j in 0..n {
+            if i == j { continue }
+            let (dx, dy) = (s.at[j].x - a.x, s.at[j].y - a.y)
+            let l = dx * dx + dy * dy
+            if l > 0.0 { w = std.f32.min(w, 1.0 - ((p.x - a.x) * dx + (p.y - a.y) * dy) / l) }
+        }
+        if w <= 0.0001 { continue }
+        // Keep the four largest.
+        let low: u64 = 0
+        for k in 1..4u64 { if out.w[k] < out.w[low] { low = k } }
+        if w > out.w[low] {
+            out.w[low] = w
+            out.id[low] = s.clip[i]
+        }
+    }
+    let sum: f32 = 0.0
+    for k in 0..4u64 { sum += out.w[k] }
+    if sum <= 0.0 { return Mixture { id: [if n > 0 { s.clip[0] } else { 0 }, 0, 0, 0], w: [1.0, 0.0, 0.0, 0.0] } }
+    for k in 0..4u64 { out.w[k] = out.w[k] / sum }
+    out
+}
+/// One clip on its own.
+pub fn Mixture.one(clip: u32) -> Mixture { Mixture { id: [clip, 0, 0, 0], w: [1.0, 0.0, 0.0, 0.0] } }
+/// Seconds per cycle of the blend. Moving clips keep step with each other; standing ones do not count.
+pub fn Mixture.period(m: Mixture, clips: [Anim]) -> f32 {
+    let (sum, w) = (0.0f32, 0.0f32)
+    for k in 0..4u64 {
+        if m.w[k] <= 0.0 { continue }
+        let a = clips[m.id[k].to_u64()]
+        if a.speed() < 0.01 && a.root[a.root.len() - 1].yaw.abs() < 0.01 { continue }
+        sum += m.w[k] * a.duration
+        w += m.w[k]
+    }
+    if w > 0.0 { sum / w } else { clips[m.id[0].to_u64()].duration }
+}
+/// Samples the blend. `phase` (0..1) drives clips that travel, `time` (seconds) those that stand. `spare` is scratch memory.
+pub fn Mixture.sample(m: Mixture, clips: [Anim], phase: f32, time: f32, mut out: [Xf], mut spare: [Xf]) {
+    let done: f32 = 0.0
+    for k in 0..4u64 {
+        if m.w[k] <= 0.0 { continue }
+        let a = clips[m.id[k].to_u64()]
+        let t = if a.speed() < 0.01 { time } else { phase * a.duration }
+        if done == 0.0 { a.sample(t, mut out) } else {
+            a.sample(t, mut spare)
+            blend(mut out, spare, m.w[k] / (done + m.w[k]))
+        }
+        done += m.w[k]
+    }
+}
+/// Ground covered while the phase moves from `p0` to `p1` (not wrapped).
+pub fn Mixture.root_step(m: Mixture, clips: [Anim], p0: f32, p1: f32) -> Motion {
+    let r = Motion {}
+    for k in 0..4u64 {
+        if m.w[k] <= 0.0 { continue }
+        let a = clips[m.id[k].to_u64()]
+        let s = a.root_step(p0 * a.duration, p1 * a.duration)
+        r = Motion { x: r.x + s.x * m.w[k], z: r.z + s.z * m.w[k], yaw: r.yaw + s.yaw * m.w[k] }
+    }
+    r
+}
+/// Feet planted in the clip that weighs most.
+pub fn Mixture.contacts(m: Mixture, clips: [Anim], phase: f32, time: f32) -> u8 {
+    let b: u64 = 0
+    for k in 1..4u64 { if m.w[k] > m.w[b] { b = k } }
+    let a = clips[m.id[b].to_u64()]
+    a.contacts(if a.speed() < 0.01 { time } else { phase * a.duration })
+}

@@ -1,0 +1,129 @@
+namespace anim_demo
+
+const MOVES: str = """
+    param x
+    param z
+    param jump trigger
+    param wave trigger
+    param punch trigger
+    state move blend x z: idle 0 0, walk 0 1.5, run 0 4.2, back 0 -1.2, left -1.2 0, right 1.2 0
+    state air clip jump
+    from move to air when jump fade 0.1
+    from air to move when done fade 0.25
+    layer arms mask chest
+    state rest empty
+    state wave clip wave
+    state punch clip punch
+    from rest to punch when punch fade 0.08
+    from rest to wave when wave fade 0.2
+    from wave to rest when done fade 0.3
+    from punch to rest when done fade 0.3
+    """
+/// Stairs up, a landing and a ramp down, along -z; flat elsewhere.
+fn ledge(x: f32, z: f32) -> f32 {
+    if x.abs() > 1.6 || z > -3.0 || z < -13.2 { return 0.0 }
+    if z > -6.0 { return ((-3.0 - z) / 0.3).floor() * 0.15 + 0.15 }
+    if z > -8.0 { return 1.5 }
+    1.5 * (1.0 - (-8.0 - z) / 5.2)
+}
+
+/// Someone driven by the keyboard, or walking a round by themselves until a key is pressed.
+pub struct Walk {
+    floor: u32
+    block: u32
+    ramp: u32
+    who: Actor
+    clips: Vec<anim.Anim>
+    machine: anim.Machine
+    player: anim.Player
+    feet: anim.Feet = anim.Feet {}
+    at: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 1.0 }
+    yaw: f32 = 0.0
+    go: math.Vec2 = math.Vec2 { x: 0.0, y: 0.0 }
+    time: f32 = 0.0
+    driven: bool = false
+}
+pub fn Walk.new(mut b: gfx.Batch) -> Walk needs { rhi.Host } fails { anim.Bad } {
+    let c = anim.HumanDesc { shirt: math.Vec3.new(0.55, 0.42, 0.10), trousers: math.Vec3.new(0.07, 0.09, 0.13), hair_style: .Short }.make()
+    let r = c.rig
+    let clips: Vec<anim.Anim> = [
+        anim.bake_idle(r, "idle", anim.Style {})
+        anim.bake_stride(r, "walk", anim.Move { forward: 1.5 })
+        anim.bake_stride(r, "run", anim.Move { forward: 4.2 })
+        anim.bake_stride(r, "back", anim.Move { forward: -1.2 })
+        anim.bake_stride(r, "left", anim.Move { forward: 0.0, right: -1.2 })
+        anim.bake_stride(r, "right", anim.Move { forward: 0.0, right: 1.2 })
+        anim.clip(r, "jump")?
+        anim.clip(r, "wave")?
+        anim.clip(r, "punch")?
+    ]
+    let machine = anim.Machine.parse(MOVES, clips, r)?
+    let stone = geo.Material { albedo: math.Vec3.new(0.42, 0.40, 0.37), rough: 0.85 }
+    let slab = geo.Mesh { name: "ramp" }
+    let p = [math.Vec3.new(-1.6, 1.5, -8.0), math.Vec3.new(1.6, 1.5, -8.0), math.Vec3.new(1.6, 0.0, -13.2), math.Vec3.new(-1.6, 0.0, -13.2), math.Vec3.new(-1.6, 0.0, -8.0), math.Vec3.new(1.6, 0.0, -8.0)]
+    for f in [[0u64, 1, 2, 3], [4u64, 0, 3, 3], [1u64, 5, 2, 2]] {
+        let n = p[f[2]].sub(p[f[0]]).cross(p[f[1]].sub(p[f[0]])).normalize_or_zero()
+        let v = slab.add(p[f[0]], n, 0.0, 0.0)
+        for k in 1..4u64 { let _ = slab.add(p[f[k]], n, 0.0, 0.0) }
+        slab.tri(v, v + 2, v + 1)
+        slab.tri(v, v + 3, v + 2)
+    }
+    Walk {
+        floor: floor(mut b, 24, math.Vec3.new(0.36, 0.40, 0.43), math.Vec3.new(0.29, 0.33, 0.37))
+        block: b.add_mesh(geo.box(math.Vec3.ONE), stone), ramp: b.add_mesh(slab, stone)
+        who: Actor.new(mut b, c), player: anim.Player.new(machine, r), machine, clips
+    }
+}
+pub fn Walk.tick(mut w: Walk, i: app.Input, dt: f32) {
+    w.time += dt
+    let x = i.axis(app.KEY_A, app.KEY_D)
+    let z = i.axis(app.KEY_S, app.KEY_W)
+    if x != 0.0 || z != 0.0 { w.driven = true }
+    let speed: f32 = if i.held(app.KEY_LSHIFT) { 4.2 } else { 1.5 }
+    let goal = math.Vec2 { x: 0.0, y: z * (if z > 0.0 { speed } else { 1.2 }) }
+    let turn = -x * 2.2
+    if i.held(app.KEY_Q) { goal.x = -1.2 }
+    if i.held(app.KEY_R) { goal.x = 1.2 }
+    if !w.driven {
+        // Over the stairs, round and back.
+        let t = w.time
+        goal = math.Vec2 { x: 0.0, y: if t < 1.0 { 0.0 } else { 1.5 } }
+        turn = if w.at.z < -15.0 && w.at.x < 5.0 && w.at.z < -14.0 && w.yaw > -3.1 { -1.0 } else { 0.0 }
+        if w.at.z > 1.0 && w.yaw < -3.0 && w.yaw > -6.283 { turn = -1.0 }
+    }
+    let ease = 1.0 - (-dt * 7.0).exp()
+    w.go = math.Vec2 { x: w.go.x + (goal.x - w.go.x) * ease, y: w.go.y + (goal.y - w.go.y) * ease }
+    let _ = w.player.set(w.machine, "x", w.go.x)
+    let _ = w.player.set(w.machine, "z", w.go.y)
+    if i.hit(app.KEY_SPACE) { let _ = w.player.set(w.machine, "jump", 1.0) }
+    if i.hit(app.KEY_E) { let _ = w.player.set(w.machine, "wave", 1.0) }
+    if i.hit(app.KEY_F) { let _ = w.player.set(w.machine, "punch", 1.0) }
+    w.player.tick(w.machine, w.clips, dt)
+    let s = w.player.step
+    // A jump keeps the speed it started with.
+    if w.player.state(w.machine, 0) == "air" { s = anim.Motion { x: w.go.x * dt, z: -w.go.y * dt } }
+    w.at = w.at.add(math.Quat.from_rotation_y(w.yaw).mul_vec3(math.Vec3.new(s.x, 0.0, s.z)))
+    w.yaw += s.yaw + turn * dt
+    let h = ledge(w.at.x, w.at.z)
+    w.at.y = w.at.y + (h - w.at.y).clamp(-3.0 * dt, 2.2 * dt)
+    let at = w.place()
+    let a = w.who
+    for j in 0..a.pose.len() { a.pose[j] = w.player.pose[j] }
+    anim.to_world(a.rig, a.pose, mut a.world)
+    w.feet.tick(a.rig, mut a.pose, mut a.world, at, w.player.contacts, dt) { x, z => ledge(x, z) }
+    w.who = a
+}
+fn Walk.place(w: Walk) -> anim.Xf { anim.Xf { p: w.at, q: math.Quat.from_rotation_y(w.yaw) } }
+pub fn Walk.draw(mut w: Walk, mut b: gfx.Batch) -> gfx.Camera {
+    b.push(w.floor, math.Mat4.IDENTITY)
+    for i in 0..10u32 {
+        let h = 0.15 * (i + 1).to_f32()
+        b.push(w.block, math.Mat4.from_scale_rotation_translation(math.Vec3.new(3.2, h, 0.3), math.Quat.IDENTITY, math.Vec3.new(0.0, h * 0.5, -3.15 - 0.3 * i.to_f32())))
+    }
+    b.push(w.block, math.Mat4.from_scale_rotation_translation(math.Vec3.new(3.2, 1.5, 2.0), math.Quat.IDENTITY, math.Vec3.new(0.0, 0.75, -7.0)))
+    b.push(w.ramp, math.Mat4.IDENTITY)
+    let at = w.place()
+    w.who.draw(mut b, at)
+    let off = if w.driven { at.q.mul_vec3(math.Vec3.new(0.9, 1.9, 4.2)) } else { math.Vec3.new(4.4, 1.6, 2.0) }
+    gfx.Camera { eye: w.at.add(off), target: w.at.add(math.Vec3.new(0.0, 0.95, 0.0)), fov: 0.8 }
+}
