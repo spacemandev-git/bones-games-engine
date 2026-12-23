@@ -1,0 +1,603 @@
+namespace market_rules
+
+// The market, whole: who is here, what they carry, what things cost, how two people trade, and the lantern hour.
+// The server runs this and nothing else decides anything. A client sends strides and wishes; what it says about itself is never believed.
+//
+// Coins are never made or lost: `purses + chest + kept` stays the same from the first tick to the last. Every coin that moves goes
+// through `Market.pay`.
+
+pub const TICKS: u32 = 20
+/// What is carried from the ships to the stalls, and what a stall gives for the first of each.
+pub const GOODS: [str; 5] = ["nothing", "fish", "cloth", "spice", "fruit"]
+pub const WORTH: [u32; 5] = [0, 4, 6, 9, 5]
+/// Hand signs. `Talk` comes by itself with words.
+@derive(Copy, Eq) pub enum Act { None, Wave, Bow, Dance, Cheer, Talk }
+pub const ACTS: [Act; 6] = [Act.None, Act.Wave, Act.Bow, Act.Dance, Act.Cheer, Act.Talk]
+pub fn Act.code(a: Act) -> u64 { match a { .None => 0, .Wave => 1, .Bow => 2, .Dance => 3, .Cheer => 4, .Talk => 5 } }
+/// Ticks each lasts. A dance ends when one walks away.
+const LASTS: [u32; 6] = [0, 44, 50, 1200, 60, 40]
+
+/// Limits. Each has a test that reaches it.
+pub const MOST_PEOPLE: u64 = 4000
+/// How often one may ask the same person who said no: after so many ticks, and four times as long after each further no.
+const PAUSE: u32 = 300
+const LONGEST_PAUSE: u32 = 19200
+/// Nobody is asked by the next one sooner than so many ticks after the last.
+const BREAK: u32 = 80
+/// Refusals the market remembers; the oldest goes first.
+const MOST_REFUSALS: u64 = 2000
+pub const MOST_LETTERS: u64 = 120
+pub const NAME_LETTERS: u64 = 16
+/// Words are heard this far, metres.
+pub const EARSHOT: f32 = 14.0
+/// How near one must be to act, and to trade.
+pub const ARM: f32 = 2.4
+pub const HANDSHAKE: f32 = 4.0
+pub const PILE_MOST: u32 = 30
+pub const LAMP_PRICE: u32 = 8
+pub const LAMPS: u32 = 6
+
+/// How somebody looks: which figure, and three colours for its clothes, five bits a channel.
+@derive(Copy) pub struct Look { pub figure: u8 = 0, pub colours: [u16; 3] = [0, 0, 0] }
+pub const FIGURES: u8 = 14
+
+pub struct Person {
+    pub id: u32
+    pub name: str
+    pub look: Look = Look {}
+    /// A townsperson: moved by `folk.blood`, not by a player.
+    pub folk: bool = false
+    pub body: Body = Body {}
+    pub stride: Stride = Stride {}
+    pub coins: u32 = 0
+    /// Index into `GOODS`; one crate at a time.
+    pub goods: u8 = 0
+    /// A painted lantern of one's own: 0 none, else its pattern.
+    pub lamp: u8 = 0
+    /// Holds a paper lantern in the lantern hour.
+    pub lit: bool = false
+    pub act: Act = Act.None
+    pub act_ends: u32 = 0
+    /// Words and wishes left, in ticks: each costs some, every tick gives one back. Whoever comes in has none yet, so that nobody gains by
+    /// going out and in.
+    breath: u32 = 0
+    /// The door of a guest, 0 for none: see `Door`.
+    door: u64 = 0
+    haste: u32 = 20
+    /// Whom they asked to trade and until when that stands, who has asked them, and from when on another may. 0 is nobody.
+    pub asks: u32 = 0
+    asks_end: u32 = 0
+    pub asked: u32 = 0
+    calm: u32 = 0
+    /// The trade they are in, by number; 0 is none.
+    pub deal: u32 = 0
+}
+/// What a person gives in a trade.
+@derive(Copy, Eq) pub struct Offer { pub coins: u32 = 0, pub goods: bool = false, pub lamp: bool = false }
+/// Two people trading. `round` grows with every change; a yes counts only for the round it was given to.
+@derive(Copy) pub struct Deal { pub number: u32, pub ids: [u32; 2], pub gives: [Offer; 2], pub round: u32 = 1, pub yes: [u32; 2] = [0, 0], pub ends: u32 = 0 }
+
+/// The lantern hour. The bell rings, whoever stands in the square lights a lantern, then all rise together.
+@derive(Copy, Eq) pub enum Hour { Quiet, Gather, Rise }
+pub const QUIET_TICKS: u32 = 3600
+pub const GATHER_TICKS: u32 = 700
+pub const RISE_TICKS: u32 = 500
+/// In the hour of rising, those by the fountain let go first and those at the edge this much later.
+const WAVE_TICKS: u32 = 90
+pub const FIRST_HOUR: u32 = 1100
+/// Seconds in words as ticks, for the setting `MARKET_BELL`; without one the usual first hour.
+pub fn ticks_from(seconds: str) -> u32 { (std.num.min(std.num.parse_u64(seconds) ?? (FIRST_HOUR / TICKS).to_u64(), 3600) * TICKS.to_u64()).to_u32() }
+
+/// Things the market has to say: to one person, about something. `world.blood` puts them into bytes.
+pub enum Word { Card(u32), Heard(u32, str), Purse, Hour, Deal, Note(Note, u32), Prices }
+@derive(Copy, Eq) pub enum Note { Took, Sold, Bought, Lit, Empty, Poor, Full, Traded, Parted, Asked, Gift, Slow, Refused, Enough }
+pub struct Say { pub to: u32, pub word: Word }
+
+/// Somebody said no to somebody, so many times.
+@derive(Copy) struct Refusal { from: u32, to: u32, times: u32, until: u32 }
+/// What is somebody's while they are away.
+@derive(Copy) pub struct Kept { pub coins: u32, pub goods: u8, pub lamp: u8, pub x: f32, pub z: f32 }
+
+/// Where guests come from, a number from outside (`Login.place`): all who share one door also share breath for talking, three times one
+/// person's, so that nobody fills the square with words by sending in a dozen guests. Gone with the last of them.
+struct Door { place: u64 = 0, breath: u32 = 0, guests: u32 = 1 }
+pub struct Market {
+    pub ground: Ground
+    pub tick: u32 = 0
+    /// In order of `id`.
+    pub people: Vec<Person> = []
+    /// Coins of the players who are not here. They are theirs: nobody else can have them, however long they are gone.
+    pub away: u64 = 0
+    pub chest: u64
+    /// Crates on the quay, one pile for each of the goods.
+    pub piles: [u32; 4] = [20, 20, 20, 20]
+    /// Crates at each stall not yet sold on: the more, the less it pays.
+    pub stock: Vec<u32>
+    pub deals: Vec<Deal> = []
+    last_deal: u32 = 0
+    refusals: Vec<Refusal> = []
+    doors: Vec<Door> = []
+    pub hour: Hour = Hour.Quiet
+    pub hour_ends: u32 = FIRST_HOUR
+    pub lit: u32 = 0
+    pub out: Vec<Say> = []
+    pub near: Near = Near {}
+    dice: net.Rng
+}
+pub fn Market.new(move ground: Ground, coins: u64, seed: u64) -> Market { Market { ground: move ground, chest: coins, stock: Vec.filled(STALLS.len(), 0u32), dice: net.Rng { state: seed | 1 } } }
+/// All the coins there are.
+pub fn Market.coins(m: Market) -> u64 {
+    let n = m.chest + m.away
+    for p in m.people { n += p.coins.to_u64() }
+    n
+}
+pub fn Market.find(m: Market, id: u32) -> Option<u64> {
+    let (lo, hi): (u64, u64) = (0, m.people.len())
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if m.people[mid].id < id { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < m.people.len() && m.people[lo].id == id { .Some(lo) } else { .None }
+}
+fn Market.say(mut m: Market, to: u32, move word: Word) { m.out.push(Say { to, word }) }
+fn Market.note(mut m: Market, i: u64, n: Note, k: u32) { if !m.people[i].folk { m.say(m.people[i].id, .Note(n, k)) } }
+fn Market.purse(mut m: Market, i: u64) { if !m.people[i].folk { m.say(m.people[i].id, .Purse) } }
+
+/// Somebody comes to the market, new or home again with what they `had`. A newcomer owns nothing: the first coins are earned. False when
+/// it is full or they are here already.
+pub fn Market.enter(mut m: Market, id: u32, name: str, look: Look, folk: bool, had: Option<Kept> = .None, door: u64 = 0) -> bool {
+    if m.people.len() >= MOST_PEOPLE || m.find(id).is_some() { return false }
+    let p = Person { id, name: name.clone(), look: Look { figure: look.figure % FIGURES, colours: look.colours }, folk, door }
+    let q = ARRIVE[m.dice.below(ARRIVE.len())]
+    p.body = Body { x: ((q.0 + m.dice.unit() * 3.0 - 1.5) / PLACE).round() * PLACE, z: ((q.1 + m.dice.unit() * 3.0 - 1.5) / PLACE).round() * PLACE }
+    if had is .Some(k) { if k.coins.to_u64() <= m.away {
+        m.away -= k.coins.to_u64()
+        p.coins = k.coins
+        p.goods = k.goods
+        p.lamp = k.lamp
+        p.body = Body { x: k.x, z: k.z }
+    } }
+    if m.ground.room(p.body.x, p.body.z) < GIRTH { p.body = Body { x: ARRIVE[0].0, z: ARRIVE[0].1 } }
+    let at: u64 = m.people.len()
+    while at > 0 && m.people[at - 1].id > id { at -= 1 }
+    m.people.insert(at, move p) catch { std.NotFound { .. } => return false }
+    if door != 0 { if m.doors.find_index({ d => d.place == door }) is .Some(k) { m.doors[k].guests += 1 } else { m.doors.push(Door { place: door }) } }
+    m.near.sort(m.people)
+    if !folk { for w in [Word.Card(id), Word.Purse, Word.Hour, Word.Prices] { m.say(id, w.clone()) } }
+    true
+}
+/// Somebody goes, and takes home what is theirs, the crate in their arms too. What a townsperson or a guest had goes back to the market.
+pub fn Market.leave(mut m: Market, id: u32, keeps: bool) -> Option<Kept> {
+    let .Some(i) = m.find(id) else { return .None }
+    m.part(m.people[i].deal, 0)
+    m.unask(i, true)
+    if m.find(m.people[i].asked) is .Some(k) { m.unask(k, false) }
+    let p = m.people.remove(i) catch { std.NotFound { .. } => return .None }
+    m.near.sort(m.people)
+    if p.lit { m.lit -= 1 }
+    if m.doors.find_index({ d => d.place == p.door }) is .Some(k) {
+        m.doors[k].guests -= 1
+        if m.doors[k].guests == 0 { let _ = m.doors.swap_remove(k) catch { std.NotFound { .. } => Door {} } }
+    }
+    if p.folk || !keeps {
+        m.chest += p.coins.to_u64()
+        return .None
+    }
+    m.away += p.coins.to_u64()
+    .Some(Kept { coins: p.coins, goods: p.goods, lamp: p.lamp, x: p.body.x, z: p.body.z })
+}
+/// Letters and digits the picture has shapes for: Latin, Greek, Cyrillic.
+fn letter(c: u32) -> bool { c >= 48 && c < 58 || c >= 65 && c < 91 || c >= 97 && c < 123 || c >= 0xc0 && c < 0x180 && c != 0xd7 && c != 0xf7 || c >= 0x391 && c < 0x3ca || c >= 0x410 && c < 0x450 }
+pub fn tidy_name(name: str) -> str {
+    let out = ""
+    let n: u64 = 0
+    let gap = true
+    for c in name.chars() {
+        if n >= NAME_LETTERS { break }
+        if c == 32 {
+            if gap { continue }
+            gap = true
+        } else if letter(c) || c == 45 || c == 39 { gap = false } else { continue }
+        out.push(std.text.from_scalar(c))
+        n += 1
+    }
+    let t = out.trim().clone()
+    if t.is_empty() { "Visitor" } else { t }
+}
+/// Signs that nobody sees, or that turn the line around: they can hide words, or make two different lines look the same.
+const UNSEEN: [(u32, u32); 21] = [
+    (0xad, 0xad), (0x34f, 0x34f), (0x600, 0x605), (0x61c, 0x61c), (0x6dd, 0x6dd), (0x70f, 0x70f), (0x115f, 0x1160), (0x17b4, 0x17b5), (0x180b, 0x180f), (0x200b, 0x200f), (0x202a, 0x202e), (0x2060, 0x206f), (0x2800, 0x2800)
+    (0x3164, 0x3164), (0xd800, 0xf8ff), (0xfe00, 0xfe0f), (0xfeff, 0xfeff), (0xffa0, 0xffa0), (0xfff0, 0xfffb), (0x1bca0, 0x1bca3), (0x1d173, 0x1d17a)
+]
+/// Gaps of any width, and what would end the line.
+const GAPS: [(u32, u32); 8] = [(0, 0x20), (0x7f, 0xa0), (0x1680, 0x1680), (0x2000, 0x200a), (0x2028, 0x2029), (0x202f, 0x202f), (0x205f, 0x205f), (0x3000, 0x3000)]
+/// Signs that sit on the letter before them.
+const MARKS: [(u32, u32); 16] = [
+    (0x300, 0x36f), (0x483, 0x489), (0x591, 0x5c7), (0x610, 0x61a), (0x64b, 0x65f), (0x6d6, 0x6ed), (0x900, 0x903), (0x93a, 0x94f), (0xe31, 0xe3a), (0xe47, 0xe4e), (0xeb1, 0xebc), (0x1ab0, 0x1aff), (0x1dc0, 0x1dff), (0x20d0, 0x20ff), (0x302a, 0x302f), (0xfe20, 0xfe2f)
+]
+fn among(c: u32, some: [(u32, u32)]) -> bool { some.any({ r => c >= r.0 && c <= r.1 }) }
+/// Words as others may see them: one line of at most `MOST_LETTERS` letters, nothing that nobody sees, two accents on a letter.
+pub fn tidy_words(text: str) -> str {
+    let out = ""
+    let (n, marks): (u64, u32) = (0, 0)
+    let gap = true
+    for c in text.chars() {
+        if n >= MOST_LETTERS { break }
+        if among(c, GAPS) {
+            if gap { continue }
+            gap = true
+            out.push(" ")
+        } else if c >= 0xe0000 || among(c, UNSEEN) { continue } else {
+            // An accent needs a letter to sit on.
+            let mark = among(c, MARKS)
+            if mark && (gap || marks >= 2) { continue }
+            marks = if mark { marks + 1 } else { 0 }
+            gap = false
+            out.push(std.text.from_scalar(c))
+        }
+        n += 1
+    }
+    out.trim().clone()
+}
+
+/// Moves coins, or nothing at all. `None` is the market's own chest.
+fn Market.pay(mut m: Market, from: Option<u64>, to: Option<u64>, n: u32) -> bool {
+    let has = match from { .Some(i) => m.people[i].coins.to_u64(), .None => m.chest }
+    if has < n.to_u64() { return false }
+    match to { .Some(i) => if m.people[i].coins > 1000000000 { return false }, .None => {} }
+    match from { .Some(i) => m.people[i].coins -= n, .None => m.chest -= n.to_u64() }
+    match to { .Some(i) => m.people[i].coins += n, .None => m.chest += n.to_u64() }
+    true
+}
+
+// ---- what one can do
+
+/// What the one button does where somebody stands. The player's side asks the same question to show what it would do.
+@derive(Copy, Eq) pub enum Deed { None, Light, Take(u8), Sell(u32), Buy, Wrong(u32) }
+pub fn deed_at(b: Body, goods: u8, lit: bool, hour: Hour) -> Deed {
+    if goods > 0 {
+        for i in 0..STALLS.len() { if within(b, STALLS[i].0, STALLS[i].1, ARM) { return if wants(i.to_u32()) == goods { .Sell(i.to_u32()) } else { .Wrong(i.to_u32()) } } }
+    } else { for i in 0..PILES.len() { if within(b, PILES[i].0, PILES[i].1, ARM + 0.4) { return .Take(i.to_u8() + 1) } } }
+    if hour == .Gather && !lit && goods == 0 && in_square(b) { return .Light }
+    if goods == 0 && within(b, LAMP_STALL.0, LAMP_STALL.1, ARM) { return .Buy }
+    .None
+}
+fn within(b: Body, x: f32, z: f32, r: f32) -> bool { (b.x - x) * (b.x - x) + (b.z - z) * (b.z - z) < r * r }
+pub fn in_square(b: Body) -> bool { within(b, SQUARE.0, SQUARE.1, SQUARE.2) }
+/// Which of the goods a stall deals in.
+pub fn wants(stall: u32) -> u8 { (stall % 4 + 1).to_u8() }
+/// What a stall gives now. The chest is never overdrawn.
+pub fn Market.price(m: Market, stall: u32) -> u32 {
+    let worth = WORTH[wants(stall).to_u64()]
+    worth - std.num.min(m.stock[stall.to_u64()] / 3, worth - 1)
+}
+pub fn Market.act_on(mut m: Market, id: u32) {
+    let .Some(i) = m.find(id) else { return }
+    match deed_at(m.people[i].body, m.people[i].goods, m.people[i].lit, m.hour) {
+        .Take(g) => {
+            let k = g.to_u64() - 1
+            if m.piles[k] == 0 { return m.note(i, .Empty, g.to_u32()) }
+            m.piles[k] -= 1
+            m.people[i].goods = g
+            m.people[i].act = .None
+            m.note(i, .Took, g.to_u32())
+        }
+        .Sell(s) => {
+            let price = m.price(s)
+            if !m.pay(.None, .Some(i), price) { return m.note(i, .Poor, 0) }
+            m.people[i].goods = 0
+            m.stock[s.to_u64()] += 1
+            m.note(i, .Sold, price)
+        }
+        .Buy => {
+            if !m.pay(.Some(i), .None, LAMP_PRICE) { return m.note(i, .Poor, LAMP_PRICE) }
+            m.people[i].lamp = (m.dice.below(LAMPS.to_u64()) + 1).to_u8()
+            m.note(i, .Bought, LAMP_PRICE)
+        }
+        .Light => {
+            m.people[i].lit = true
+            m.people[i].act = .None
+            m.lit += 1
+            m.note(i, .Lit, m.lit)
+        }
+        .Wrong(s) => return m.note(i, .Refused, wants(s).to_u32())
+        .None => return
+    }
+    // A trade over something that has just changed hands starts again.
+    m.stir(m.people[i].deal)
+    m.purse(i)
+}
+/// A hand sign. Whoever stands near and is greeted by a player may well greet back: see `folk.blood`.
+pub fn Market.gesture(mut m: Market, id: u32, a: Act) {
+    let .Some(i) = m.find(id) else { return }
+    if m.people[i].goods > 0 || m.people[i].lit && a == .Dance { return }
+    m.people[i].act = a
+    m.people[i].act_ends = m.tick + LASTS[a.code()]
+}
+/// Says something to those near by. False when they talk too much.
+pub fn Market.talk(mut m: Market, id: u32, text: str) -> bool {
+    let .Some(i) = m.find(id) else { return false }
+    let words = tidy_words(text)
+    if words.is_empty() { return false }
+    // Five sentences at once, then one every two seconds.
+    if m.people[i].breath < 40 {
+        m.note(i, .Slow, 0)
+        return false
+    }
+    let door = m.people[i].door
+    if m.doors.find_index({ d => d.place == door }) is .Some(k) {
+        if m.doors[k].breath < 40 {
+            m.note(i, .Slow, 0)
+            return false
+        }
+        m.doors[k].breath -= 40
+    }
+    m.people[i].breath -= 40
+    if m.people[i].act == .None && m.people[i].goods == 0 { m.gesture(id, .Talk) }
+    let b = m.people[i].body
+    for k in m.near.around(b.x, b.z, EARSHOT) { if !m.people[k.to_u64()].folk && within(m.people[k.to_u64()].body, b.x, b.z, EARSHOT) { m.say(m.people[k.to_u64()].id, .Heard(id, words.clone())) } }
+    true
+}
+/// Every wish costs a little; more than ten a second are not heard.
+pub fn Market.heed(mut m: Market, id: u32) -> bool {
+    let .Some(i) = m.find(id) else { return false }
+    if m.people[i].haste < 2 { return false }
+    m.people[i].haste -= 2
+    true
+}
+
+// ---- trading: both see the same two offers, both say yes to the same round, and then everything changes hands at once or not at all
+
+pub fn Market.deal_of(m: Market, number: u32) -> Option<Deal> {
+    for d in m.deals { if d.number == number { return .Some(d) } }
+    .None
+}
+fn Market.deal_at(m: Market, number: u32) -> Option<u64> {
+    if number == 0 { return .None }
+    m.deals.find_index { d => d.number == number }
+}
+/// Asks somebody near to trade; asking someone who has asked you says yes to that. A question binds nobody: whoever is asked goes on with
+/// what they do, and may ask others or begin a trade with them.
+pub fn Market.ask(mut m: Market, id: u32, other: u32) {
+    let (.Some(i), .Some(j)) = (m.find(id), m.find(other)) else { return }
+    if i == j || m.people[i].deal != 0 || m.people[i].asks == other || !within(m.people[i].body, m.people[j].body.x, m.people[j].body.z, HANDSHAKE) { return }
+    if m.people[i].asked == other { return m.open(j, i) }
+    if m.people[j].deal != 0 || m.people[j].asked != 0 || m.tick < m.people[j].calm { return m.note(i, .Full, other) }
+    if m.refusals.any({ r => r.from == id && r.to == other && r.until > m.tick }) { return m.note(i, .Enough, other) }
+    m.unask(i, true)
+    m.people[i].asks = other
+    m.people[i].asks_end = m.tick + 20 * TICKS
+    m.people[j].asked = id
+    m.tell_table(i)
+    m.tell_table(j)
+}
+/// Both want to: the table is laid. Whatever else the two were asking or asked is off.
+fn Market.open(mut m: Market, i: u64, j: u64) {
+    let ids = [m.people[i].id, m.people[j].id]
+    m.people[i].asks = 0
+    m.people[j].asked = 0
+    for k in [i, j] {
+        m.unask(k, false)
+        if m.find(m.people[k].asked) is .Some(q) { m.unask(q, false) }
+    }
+    m.refusals.retain { r => !(r.from == ids[0] && r.to == ids[1] || r.from == ids[1] && r.to == ids[0]) }
+    m.last_deal += 1
+    m.deals.push(Deal { number: m.last_deal, ids, gives: [Offer {}, Offer {}], ends: m.tick + 90 * TICKS })
+    for k in [i, j] { m.people[k].deal = m.last_deal }
+    m.tell_deal(m.deals.len() - 1)
+}
+/// The question of `i` is off. After a no, and that is also no answer, or walking away, the same person cannot be asked again for a while.
+fn Market.unask(mut m: Market, i: u64, no: bool) {
+    let (id, other) = (m.people[i].id, m.people[i].asks)
+    if other == 0 { return }
+    m.people[i].asks = 0
+    m.tell_table(i)
+    if m.find(other) is .Some(j) {
+        m.people[j].asked = 0
+        m.people[j].calm = m.tick + BREAK
+        m.tell_table(j)
+    }
+    if !no { return }
+    m.note(i, .Parted, other)
+    let times: u32 = 0
+    if m.refusals.find_index({ r => r.from == id && r.to == other }) is .Some(k) {
+        times = m.refusals[k].times
+        let _ = m.refusals.remove(k) catch { std.NotFound { .. } => return }
+    }
+    if m.refusals.len() >= MOST_REFUSALS { m.refusals.drop_front(1) }
+    m.refusals.push(Refusal { from: id, to: other, times: times + 1, until: m.tick + std.num.min(PAUSE << (2 * std.num.min(times, 6u32)), LONGEST_PAUSE) })
+}
+fn Market.tell_table(mut m: Market, i: u64) { if !m.people[i].folk { m.say(m.people[i].id, .Deal) } }
+fn Market.tell_deal(mut m: Market, k: u64) { for id in m.deals[k].ids { if m.find(id) is .Some(i) { if !m.people[i].folk { m.say(id, .Deal) } } } }
+/// Changes one's own side of the trade. Every yes given so far is void.
+pub fn Market.offer(mut m: Market, id: u32, o: Offer) {
+    let .Some(i) = m.find(id) else { return }
+    let .Some(k) = m.deal_at(m.people[i].deal) else { return }
+    let side: u64 = if m.deals[k].ids[0] == id { 0 } else { 1 }
+    m.deals[k].gives[side] = Offer { coins: std.num.min(o.coins, m.people[i].coins), goods: o.goods && m.people[i].goods > 0, lamp: o.lamp && m.people[i].lamp > 0 }
+    m.deals[k].round += 1
+    m.deals[k].yes = [0, 0]
+    m.tell_deal(k)
+}
+/// Yes to what lies on the table in this round. The second yes makes the trade.
+pub fn Market.agree(mut m: Market, id: u32, round: u32) {
+    let .Some(i) = m.find(id) else { return }
+    let .Some(k) = m.deal_at(m.people[i].deal) else { return }
+    if m.deals[k].round != round { return }
+    let side: u64 = if m.deals[k].ids[0] == id { 0 } else { 1 }
+    m.deals[k].yes[side] = round
+    if m.deals[k].yes[1 - side] != round { return m.tell_deal(k) }
+    let d = m.deals[k]
+    let (.Some(a), .Some(b)) = (m.find(d.ids[0]), m.find(d.ids[1])) else { return }
+    if m.swap(a, b, d.gives[0], d.gives[1]) {
+        for q in [a, b] {
+            m.note(q, .Traded, 0)
+            m.purse(q)
+        }
+        m.part(d.number, 1)
+    } else { m.stir(d.number) }
+}
+/// The one transaction. It looks at everything first and then changes everything.
+fn Market.swap(mut m: Market, a: u64, b: u64, x: Offer, y: Offer) -> bool {
+    let (p, q) = (m.people[a].clone(), m.people[b].clone())
+    if p.coins < x.coins || q.coins < y.coins || q.coins > 1000000000 || p.coins > 1000000000 { return false }
+    if x.goods && p.goods == 0 || y.goods && q.goods == 0 || x.lamp && p.lamp == 0 || y.lamp && q.lamp == 0 { return false }
+    // Nobody has more than one pair of hands, or more than one lantern.
+    if x.goods && !y.goods && (q.goods > 0 || q.lit) || y.goods && !x.goods && (p.goods > 0 || p.lit) { return false }
+    if x.lamp && !y.lamp && q.lamp > 0 || y.lamp && !x.lamp && p.lamp > 0 { return false }
+    let (goods, lamps) = ([p.goods, q.goods], [p.lamp, q.lamp])
+    if !m.pay(.Some(a), .Some(b), x.coins) { return false }
+    if !m.pay(.Some(b), .Some(a), y.coins) {
+        let _ = m.pay(.Some(b), .Some(a), x.coins)
+        return false
+    }
+    if x.goods != y.goods || x.goods {
+        m.people[a].goods = if y.goods { goods[1] } else if x.goods { 0 } else { goods[0] }
+        m.people[b].goods = if x.goods { goods[0] } else if y.goods { 0 } else { goods[1] }
+    }
+    if x.lamp || y.lamp {
+        m.people[a].lamp = if y.lamp { lamps[1] } else if x.lamp { 0 } else { lamps[0] }
+        m.people[b].lamp = if x.lamp { lamps[0] } else if y.lamp { 0 } else { lamps[1] }
+    }
+    for i in [a, b] { if m.people[i].goods > 0 { m.people[i].act = .None } }
+    true
+}
+/// Something changed: both offers are cut to what is there, and both must say yes again.
+fn Market.stir(mut m: Market, number: u32) {
+    let .Some(k) = m.deal_at(number) else { return }
+    for s in 0..2u64 { if m.find(m.deals[k].ids[s]) is .Some(i) {
+        let o = m.deals[k].gives[s]
+        m.deals[k].gives[s] = Offer { coins: std.num.min(o.coins, m.people[i].coins), goods: o.goods && m.people[i].goods > 0, lamp: o.lamp && m.people[i].lamp > 0 }
+    } }
+    m.deals[k].round += 1
+    m.deals[k].yes = [0, 0]
+    m.tell_deal(k)
+}
+/// Ends a trade. `done` 0: nothing changed hands.
+fn Market.part(mut m: Market, number: u32, done: u32) {
+    let .Some(k) = m.deal_at(number) else { return }
+    let d = m.deals.swap_remove(k) catch { std.NotFound { .. } => return }
+    for id in d.ids { if m.find(id) is .Some(i) {
+        m.people[i].deal = 0
+        if !m.people[i].folk { m.say(id, .Deal) }
+        if done == 0 { m.note(i, .Parted, 0) }
+    } }
+}
+/// No: to the trade one is in, else to whoever asks, else to one's own question.
+pub fn Market.walk_off(mut m: Market, id: u32) {
+    let .Some(i) = m.find(id) else { return }
+    if m.people[i].deal != 0 { return m.part(m.people[i].deal, 0) }
+    if m.find(m.people[i].asked) is .Some(k) { return m.unask(k, true) }
+    m.unask(i, true)
+}
+
+// ---- time
+
+/// One twentieth of a second. The strides are set before.
+pub fn Market.step(mut m: Market) {
+    m.tick += 1
+    for i in 0..m.people.len() {
+        let b = m.people[i].body.step(m.ground, m.people[i].stride, m.people[i].goods > 0)
+        let a = m.people[i].act
+        if a != .None && (m.tick >= m.people[i].act_ends || b.speed > 0.6 && a != .Wave && a != .Talk) { m.people[i].act = .None }
+        m.people[i].body = b
+        m.people[i].breath = std.num.min(m.people[i].breath + 1, 200u32)
+        m.people[i].haste = std.num.min(m.people[i].haste + 1, 100u32)
+    }
+    for k in 0..m.doors.len() { m.doors[k].breath = std.num.min(m.doors[k].breath + 3, 600u32) }
+    m.near.sort(m.people)
+    // Ships unload and customers buy.
+    if m.tick % 50 == 0 { for k in 0..4u64 { m.piles[k] = std.num.min(m.piles[k] + 1, PILE_MOST) } }
+    if m.tick % 160 == 0 { for s in mut m.stock { if s > 0 { s -= 1 } } }
+    if m.tick % 40 == 0 { m.tell_all(1) }
+    for i in 0..m.people.len() {
+        if m.people[i].asks == 0 { continue }
+        let near = if m.find(m.people[i].asks) is .Some(j) { within(m.people[i].body, m.people[j].body.x, m.people[j].body.z, HANDSHAKE + 2.0) } else { false }
+        if !near || m.tick > m.people[i].asks_end { m.unask(i, true) }
+    }
+    let k: u64 = 0
+    while k < m.deals.len() {
+        let d = m.deals[k]
+        let far = match (m.find(d.ids[0]), m.find(d.ids[1])) { (.Some(a), .Some(b)) => !within(m.people[a].body, m.people[b].body.x, m.people[b].body.z, HANDSHAKE + 2.0), _ => true }
+        if far || m.tick > d.ends { m.part(d.number, 0) } else { k += 1 }
+    }
+    if m.tick >= m.hour_ends { m.turn() }
+    if m.hour == .Rise { m.let_go() }
+}
+/// Rings the bell now; in so many ticks the lanterns rise.
+pub fn Market.call(mut m: Market, ticks: u32) {
+    m.hour = .Gather
+    m.hour_ends = m.tick + ticks
+    m.tell_all(0)
+}
+/// The lanterns rise in a wave from the middle of the square outwards. Whoever lets one go gets two coins for luck, as long as the
+/// chest has them.
+fn Market.let_go(mut m: Market) {
+    let since = m.tick + RISE_TICKS - m.hour_ends
+    if since > WAVE_TICKS { return }
+    for i in 0..m.people.len() {
+        if !m.people[i].lit { continue }
+        let b = m.people[i].body
+        let far = ((b.x - SQUARE.0) * (b.x - SQUARE.0) + (b.z - SQUARE.1) * (b.z - SQUARE.1)).sqrt() / SQUARE.2
+        let turn = (far.min(1.0) * (WAVE_TICKS - 25).to_f32()).to_u32() + m.people[i].id % 25 * 7 % 25
+        if since < turn && since < WAVE_TICKS { continue }
+        m.people[i].lit = false
+        m.gesture(m.people[i].id, .Cheer)
+        if !m.people[i].folk && m.pay(.None, .Some(i), 2) {
+            m.note(i, .Gift, 2)
+            m.purse(i)
+        }
+    }
+}
+/// The next part of the lantern hour.
+fn Market.turn(mut m: Market) {
+    match m.hour {
+        .Quiet => {
+            m.hour = .Gather
+            m.hour_ends = m.tick + GATHER_TICKS
+        }
+        .Gather => {
+            m.hour = .Rise
+            m.hour_ends = m.tick + RISE_TICKS
+        }
+        .Rise => {
+            m.hour = .Quiet
+            m.hour_ends = m.tick + QUIET_TICKS
+            m.lit = 0
+        }
+    }
+    m.tell_all(0)
+}
+fn Market.tell_all(mut m: Market, what: u32) { for i in 0..m.people.len() { if !m.people[i].folk { m.say(m.people[i].id, if what == 0 { Word.Hour } else { Word.Prices }) } } }
+
+/// Who is where, so that nobody has to look at everybody: people sorted into squares of four metres.
+pub struct Near { start: Vec<u32> = [], who: Vec<u32> = [] }
+const SIDE: f32 = 4.0
+const COLS: u32 = 50
+const ROWS: u32 = 46
+fn square_of(x: f32, z: f32) -> u64 { (((z - BACK) / SIDE).clamp(0.0, (ROWS - 1).to_f32()).to_u32() * COLS + ((x - LEFT) / SIDE).clamp(0.0, (COLS - 1).to_f32()).to_u32()).to_u64() }
+pub fn Near.sort(mut n: Near, people: [Person]) {
+    let cells = (COLS * ROWS).to_u64()
+    n.start = Vec.filled(cells + 1, 0u32)
+    for p in people { n.start[square_of(p.body.x, p.body.z) + 1] += 1 }
+    for c in 0..cells { n.start[c + 1] += n.start[c] }
+    let at = n.start.clone()
+    n.who = Vec.filled(people.len(), 0u32)
+    for i in 0..people.len() {
+        let c = square_of(people[i].body.x, people[i].body.z)
+        n.who[at[c].to_u64()] = i.to_u32()
+        at[c] += 1
+    }
+}
+/// Indices of everybody in the squares that touch a circle.
+pub fn Near.around(n: Near, x: f32, z: f32, r: f32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    if n.start.is_empty() { return out }
+    let (i0, i1) = (((x - r - LEFT) / SIDE).clamp(0.0, (COLS - 1).to_f32()).to_u32(), ((x + r - LEFT) / SIDE).clamp(0.0, (COLS - 1).to_f32()).to_u32())
+    let (j0, j1) = (((z - r - BACK) / SIDE).clamp(0.0, (ROWS - 1).to_f32()).to_u32(), ((z + r - BACK) / SIDE).clamp(0.0, (ROWS - 1).to_f32()).to_u32())
+    for j in j0..=j1 { for i in i0..=i1 {
+        let c = (j * COLS + i).to_u64()
+        for k in n.start[c]..n.start[c + 1] { out.push(n.who[k.to_u64()]) }
+    } }
+    out
+}

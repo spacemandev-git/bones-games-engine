@@ -1,0 +1,202 @@
+namespace app
+
+/// Seconds of one tick. Games move in ticks, 60 a second, whatever the screen does.
+pub const TICK: f32 = 0.016666668
+/// Frames that are looked at before a beat is trusted.
+const LEARN: u64 = 16
+
+/// Finds the beat of the screen in frame times that come a little early or late, and gives every frame a steady step.
+/// It counts in ticks. `beat` runs along with the screen; `shown` is the time handed to the game, and follows it. Where the
+/// pictures fit the ticks (30, 60, 120, 240 Hz) `shown` stays on whole ticks or even parts of them, so that at 60 Hz every
+/// picture gets exactly one. A screen of 59.94 Hz then costs a second in which everything moves 2 % faster, four times a minute.
+struct Pulse {
+    last: f64 = -1.0
+    /// The distances of the last frames, for learning.
+    gaps: Vec<f64> = []
+    /// Ticks from one picture of the screen to the next, and how many frames that rests on: 0 before it is known.
+    period: f64 = 1.0
+    seen: f64 = 0.0
+    /// The most it may rest on: few where the beat keeps changing.
+    most: f64 = 60.0
+    beat: f64 = 0.0
+    shown: f64 = 0.0
+    /// Frames since the beat was last learned, and how badly the newest ones fit.
+    calm: u32 = 0
+    lost: u32 = 0
+    /// Pictures of the screen since the last frame.
+    skipped: f64 = 1.0
+    settled: bool = false
+    away: bool = false
+    /// Ticks run so far, and how many of them in this frame.
+    ran: f64 = 0.0
+    due: u32 = 0
+}
+/// The beat as a part or a multiple of a tick, or 0 when it is neither.
+fn Pulse.even(p: Pulse) -> f64 {
+    for q in [0.25f64, 0.5, 1.0, 2.0, 3.0, 4.0] { if (p.period - q).abs() < q * 0.004 { return q } }
+    0.0
+}
+/// How far the gaps are from whole multiples of `one`: 0 when all fit, about 0.25 when none does.
+fn Pulse.misfit(p: Pulse, one: f64) -> f64 {
+    let sum: f64 = 0.0
+    for g in p.gaps { sum += (g / one - (g / one).round()).abs() }
+    sum / p.gaps.len().to_f64()
+}
+/// Takes the beat from the last frames. One that skipped a picture counts for two.
+fn Pulse.learn(mut p: Pulse) {
+    let sorted = p.gaps.clone()
+    sorted.sort()
+    let one = std.f64.max(sorted[LEARN / 2], 0.05)
+    // A machine that skips every other picture.
+    let short = std.f64.max(sorted[LEARN / 5], 0.05)
+    if short < one * 0.7 && p.misfit(short) < p.misfit(one) * 0.5 { one = short }
+    let (sum, n) = (0.0f64, 0.0f64)
+    for g in p.gaps {
+        sum += g
+        n += (g / one).round()
+    }
+    p.period = std.f64.max(sum / n, 0.05)
+    if p.seen > 0.0 && p.calm < 120 { p.most = std.f64.max(p.most * 0.5, 4.0) }
+    p.seen = std.f64.min(LEARN.to_f64(), p.most)
+    p.calm = 0
+    p.lost = 0
+}
+/// The step of the frame that began at `ms`, in ticks.
+fn Pulse.step(mut p: Pulse, ms: f64) -> f64 {
+    let now = ms * 0.06
+    if p.last < 0.0 {
+        p.last = now
+        p.beat = now
+        p.shown = now
+        p.ran = now.ceil()
+    }
+    let gap = std.f64.max(now - p.last, 0.0)
+    p.last = now
+    if gap > 6.0 {
+        // Nobody saw a tab that was away. A machine that is always so slow gets its time, up to 0.1 s a picture.
+        let step: f64 = if gap > 15.0 && !p.away { 1.0 } else { 6.0 }
+        p.away = gap > 15.0
+        // What is left out is gone: both clocks go on together.
+        p.shown = now - step
+        p.ran = (p.shown - 0.000001).ceil()
+        p.beat = now
+        p.settled = false
+        return p.go(step)
+    }
+    p.away = false
+    if p.gaps.len() == LEARN { let _ = p.gaps.remove(0) catch { std.NotFound => 0.0 } }
+    p.gaps.push(gap)
+    if p.seen == 0.0 {
+        p.beat = now
+        if p.gaps.len() == LEARN { p.learn() }
+        return p.go(gap)
+    }
+    p.follow(now)
+    p.go(p.pick())
+}
+/// Moves the beat on to this frame.
+fn Pulse.follow(mut p: Pulse, now: f64) {
+    // How many pictures of the screen have gone by: a frame that is only late counts for one. Frames that come in a bunch
+    // after a hiccup are still shown one by one.
+    let k = std.f64.max(((now - p.beat) / p.period + 0.25).floor(), 1.0)
+    let off = now - p.beat - k * p.period
+    p.beat += k * p.period
+    p.skipped = k
+    p.calm += 1
+    if off.abs() > p.period * 0.4 {
+        // One late frame says nothing about the screen. Many do.
+        p.lost += 2
+        if p.lost >= 9 {
+            p.learn()
+            p.beat = now
+            return
+        }
+    } else if p.lost > 0 { p.lost -= 1 }
+    if p.calm % 120 == 0 { p.most = std.f64.min(p.most * 2.0, 60.0) }
+    // A straight line through all frames seen, the old ones fading.
+    p.seen = std.f64.min(p.seen + 1.0, p.most)
+    let n = p.seen
+    let by = off.clamp(-p.period * 0.4, p.period * 0.4)
+    p.beat += by * 2.0 * (2.0 * n - 1.0) / (n * (n + 1.0))
+    p.period += by / k * 6.0 / (n * (n + 1.0))
+}
+/// The step that keeps `shown` with the beat, never much longer or shorter than the pictures themselves.
+fn Pulse.pick(mut p: Pulse) -> f64 {
+    let even = p.even()
+    let step = p.skipped * if even > 0.0 { even } else { p.period }
+    let goal = p.beat
+    if even > 0.0 {
+        let grid = std.f64.min(even, 1.0)
+        if p.settled && (p.beat - p.shown - step).abs() <= 0.6 * grid { return step }
+        goal = (p.beat / grid).round() * grid
+    }
+    let off = goal - p.shown - step
+    // Far ahead, as after many frames at once: wait.
+    if off < -3.0 { return 0.0 }
+    let most = step * std.f64.min(0.01 + 0.02 * off.abs(), 0.1)
+    p.settled = even > 0.0 && off.abs() <= most
+    if p.settled { return goal - p.shown }
+    step + off.clamp(-most, most)
+}
+/// Hands out `step`, and runs every tick that has begun by then: the picture lies within the newest one.
+fn Pulse.go(mut p: Pulse, step: f64) -> f64 {
+    p.shown += step
+    p.due = std.f64.max((p.shown - 0.000001).ceil() - p.ran, 0.0).to_u32()
+    p.ran += p.due.to_f64()
+    step
+}
+
+/// Turns frames into ticks. On a screen that shows 60 pictures a second every one gets exactly one tick; on others the ticks
+/// fall unevenly, so draw what moves between the last two of them:
+///
+///     let n = g.ticks.due(g.app)
+///     if n > 0 { g.was = g.at }
+///     for _ in 0..n { tick(mut g) }
+///     let at = g.ticks.mix(g.was, g.at)          // the camera must show the same moment as what it follows
+///
+/// `let (t, fresh) = g.ticks.between()` and `batch.between(t, fresh)` do that for all models at once. What you push there must
+/// stand where the newest tick put it: for things that move by the clock, take `g.ticks.time(g.app)`, not `g.app.time`.
+/// Runs without a screen, films and runs led by a tool get their ticks from `App.dt` alone and always see the newest one.
+@derive(Copy) pub struct Ticks {
+    /// How far the picture lies between the last two ticks, over 0 up to 1.
+    pub alpha: f32 = 1.0
+    /// Ticks of the last frame that had any, 0 before the first, and whether this one had.
+    many: f32 = 0.0
+    fresh: bool = true
+    carry: f32 = 0.0
+}
+/// How many ticks to run now, at most 6. Call it once a frame, but not while the game is paused.
+pub fn Ticks.due(mut t: Ticks, a: App) -> u32 {
+    let n: u32 = 0
+    if a.live {
+        n = std.num.min(a.pulse.due, 6)
+        t.alpha = (1.0 - (a.pulse.ran - a.pulse.shown)).to_f32().clamp(0.0, 1.0)
+    } else {
+        t.carry = std.f32.min(t.carry + a.dt, 0.1)
+        while t.carry > 0.0166 {
+            t.carry -= TICK
+            n += 1
+        }
+        t.alpha = 1.0
+    }
+    t.fresh = n > 0
+    if n > 0 { t.many = n.to_f32() }
+    // Nothing has moved yet: there is only one moment to show.
+    if t.many == 0.0 { t.alpha = 1.0 }
+    n
+}
+/// For `gfx.Batch.between`, `cloth.Drape.between`, which remember what was drawn after the last ticks: how far
+/// the picture lies from there to the newest tick, and whether new ticks ran in this frame.
+pub fn Ticks.between(t: Ticks) -> (f32, bool) {
+    let n = std.f32.max(t.many, 1.0)
+    ((n - 1.0 + t.alpha) / n, t.fresh)
+}
+/// The place of a thing in this picture: `was` before this frame's ticks (or the last frame's that had any), `now` after them.
+/// Exactly `now` where only the newest tick is seen.
+pub fn Ticks.mix(t: Ticks, was: math.Vec3, now: math.Vec3) -> math.Vec3 { if t.between().0 == 1.0 { now } else { was.lerp(now, t.between().0) } }
+/// The same for a number.
+pub fn Ticks.mix_f(t: Ticks, was: f32, now: f32) -> f32 { if t.between().0 == 1.0 { now } else { was + (now - was) * t.between().0 } }
+/// Seconds since start at the newest tick, where `App.time` is the moment of the picture.
+pub fn Ticks.time(t: Ticks, a: App) -> f64 { a.time + t.back().to_f64() }
+/// Seconds from the moment of the picture to the newest tick, for `vfx.Vfx.look_back`.
+pub fn Ticks.back(t: Ticks) -> f32 { (1.0 - t.alpha) * TICK }

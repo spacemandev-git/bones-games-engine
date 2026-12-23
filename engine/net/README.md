@@ -15,6 +15,7 @@ let dt = o.begin()                              // each frame: receive
 let _ = o.room.step(mut arena, dt, input)       // run ticks, rolling back as needed
 o.end()                                         // send
 ```
+`RoomDesc.extras` names the grafts (mods) a round is played with; whoever has others is turned away and told which. `Online.lend` hands them over to players who agree: `room.offer` has the question for them, `Online.answer` takes their yes (`docs/GRAFTS.md`). Refusals at the door are heard for 1.5 s: an admission by the host wins over them, and two that differ hand over nothing.
 `o.room.events` tells what happened (`.Started(seed)`, `.Joined`, `.Hosting`, `.Desync { with, at }`...). `set_ready`, `start`, `chat`, `kick`, `tell` (your own remote calls, read from `room.mail`), `report()`.
 Replication (`RoomDesc { authoritative: true }`): server `pull`, `input(uid)`, `put(id, kind, owner, x, z, fields)`, `look`, `push`; client `pull`, `drive` (own entity: predict and reconcile through `Mover`), `sample` (others: interpolated), `push`.
 `Rollback`, `Link`, `Server` and `Client` know no sockets; `SimNet` acts out latency, jitter, loss, reordering and repeats for tests.
@@ -34,7 +35,7 @@ for w in std.mem.take(mut s.outbox) { .. }      // what `tell` has for them
 `publish` does the middle part on one thread. `forget(uid)` when somebody leaves; `remove(id)` takes their things away.
 - **What goes first:** what is near, in view (`look_from`) and has waited longest; everything gets its turn. Far things come every `far_every` ticks. `kind(k, Kind { weight, reach })` makes a kind matter more or be seen from less far; `most` caps how many one player sees.
 - **Always seen:** their own things, and with `Place.group` those of their group. `Place.layer` keeps floors or instances apart; `ServerDesc.height` limits what is seen above and below.
-- **Lost packets** need no waiting: each thing is the difference from a state the client surely has. A `budget` above `packet` (1150 bytes) makes several packets, and each can be read when the others are lost.
+- **Lost packets** need no waiting: each thing is the difference from a state the client surely has. A `budget` above `packet` (1150 bytes) makes several packets, and each can be read when the others are lost. Your own thing is in the first, so when that is lost `client.own`, the tick of the news about yourself, stays behind `client.tick`.
 - **`Shape`** says how many bits a number needs and which are `rare` (name, clothes): those travel only when they change.
 - **Clients** call `Client.show(mut seen)` once a frame for everything in view; it allocates nothing once `seen` has grown.
 
@@ -111,7 +112,7 @@ s.tell(call, data, true)                                    // reliable: once, i
 s.flush(now, mut out)                                       // once per frame or tick: send all of `out`, each up to 1200 bytes
 if s.state is .Closed(why) { .. }                           // a sentence for the player
 ```
-How a server sorts packets to its sessions, and how a player comes back after a break or from another address, stands in `engine/realm/DESIGN.md`.
+How a server sorts packets to its sessions, and how a player comes back after a break or from another address, stands in [engine/realm/INSIDE.md](../realm/INSIDE.md).
 Getting in takes three questions and answers: a cookie, the keys, then `login` inside the first sealed packet. Long messages are split, lost parts of
 reliable ones are sent again, and the speed follows what the line carries (a 200 KB/s line with two downloads was 96 % used, 3 % of its packets lost).
 
@@ -180,16 +181,18 @@ A viewer: up to 10 KB and 64 KB. The show is kept once per room, up to 128 KB; a
 Whoever is turned away is told why: the log of the game, the WebSocket's close reason, or HTTP 429 say it.
 
 ## What it does not do
-- **Secrecy in rooms.** Packets of a `Room` are signed with a key made from the room code (Argon2id, BLAKE3, 8-byte tags), not encrypted. The signature stops people without the code from forging or altering packets; sequence numbers, and visits that count once, stop them from playing back old ones. Anyone with the code can join, and can pose as others in the room.
+- **Rooms are for people who trust each other.** The code is the only key, and everyone in the room has the same. With a changed program any of them can speak as any other, the host included: end the room for others, take over as host (also from the machine that decides in an authoritative room), or end another player's stay. `kick` keeps out their token and their address for the life of the room, whoever is host: without a relay that is their machine, through a relay only their connection, so there a new connection with a new token gets in; `room.locked = true` lets nobody new in at all, under the next host too. They keep the key: to be rid of them, open a room with a new code. Do not post codes in public, and do not build matchmaking between strangers on rooms.
+- **Secrecy in rooms.** Packets of a `Room` are signed with a key made from the room code (Argon2id, BLAKE3, 8-byte tags), not encrypted. The signature stops people without the code from forging or altering packets; sequence numbers, and visits that count once, stop them from playing back old ones. Anyone with the code can join.
 - **The room code** has 80 bits when the game makes it: recorded traffic does not lead to it. A code you choose yourself (`BONES_ROOM`) is as weak as you make it; under 13 letters the log warns.
 - **The rejoin token** never leaves the machine. A hello carries an Ed25519 public key made from token and room, and a signature that is good for that room and member number.
 - **What only TLS gives:** nobody on the way can read names, chat and inputs, see the 8-byte room tag that opens the room on the relay (with it a stranger can listen and take places, though not play), or stand in for the relay. The relay itself, and whoever runs it, sees all of that with TLS too. Native games have no TLS yet.
-- **Cheating.** In rollback every machine knows the whole state.
-- **Floods.** Memory has limits (8 newcomers at a time, 32 MB of unread mail, 6 inputs per packet; the relay's are above), so one sender cannot fill it. Many addresses together can still take all places of a relay.
+- **Cheating.** In rollback every machine knows the whole state, a player can wait up to `max_prediction` ticks to see what others do before answering, and one who tells each of the others different inputs splits the match; `Desync` then names somebody who may be honest.
+- **Floods.** Memory has limits (8 newcomers at a time, 32 MB of unread mail, 6 inputs per packet; the relay's are above), so somebody without the code cannot fill it. For each member at most 20 MB of reliable `tell` wait (40 MB with the room's own messages); beyond that `tell` returns false. The host drops who confirms nothing for a minute. Reliable mail that a game does not read waits with its sender after 4,096 messages or 32 MB from one member, so none is lost while no more than 128 MB lie unread in all (`room.mail_lost`). Many addresses together can still take all places of a relay, and one address with the code all 16 of its room.
 - **Large shows.** One packet of the show holds 1080 bytes and is not repeated when lost; larger states must be split by the game. The relay does not send what a viewer missed.
-- No NAT traversal or WebRTC: across the internet you need a relay, and TCP makes loss there show up as delay. Native clients speak `ws://` only, so `wss://` works only from browsers. Sockets on Windows compile and are untried there.
+- No NAT traversal or WebRTC: across the internet you need a relay, and TCP makes loss there show up as delay. Native clients speak `ws://` only, so `wss://` works only from browsers. On Windows two players on one PC were tried, by UDP and through the relay, but not two computers.
 - Not tried: two physical machines on a LAN, and `net-two.sh` with windows (the test machine had no display; headless is what ran).
 - Several games started at once may sit still for 30 to 40 s before the match begins: macOS holds one of them up while it compiles shaders, and the others wait in the lobby.
+- A player who is connected and sends no inputs, or never agrees that somebody else is gone, holds a match up for `RoomDesc.patience` (20 s), then it goes on without them. Back in, they get 10 s, then 5 s, and after that they only watch until the next match. Counted is also a match that runs below a quarter of its speed; above that a slow player slows everybody, for as long as they like. A host who stops the match is not dropped by the others, and somebody with a new token starts afresh.
 - When the host vanishes, the match pauses for `timeout` (3 s) and goes on under the next member. In authoritative rooms the new host must rebuild the world itself. A network cut in two can become two matches.
 - A hidden browser tab stops ticking, is dropped, and rejoins from a snapshot when shown (tested in simulation, not with a real tab).
 

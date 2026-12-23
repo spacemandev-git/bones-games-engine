@@ -1,0 +1,302 @@
+namespace sprite_demo
+
+const FLOOR: u8 = 1
+const TOP: u8 = 2
+const FACE: u8 = 3
+const PILLAR: u8 = 4
+const CANAL: u8 = 5
+@derive(Copy) priv struct Skeleton { x: f32, y: f32, hp: i32 = 2, face: f32 = -1.0, walk: f32 = 0.0, flash: f32 = 0.0, awake: bool = false }
+@derive(Copy) priv struct Bolt { x: f32, y: f32, vx: f32, vy: f32, age: f32 = 0.0 }
+
+/// A crypt from above: a mage whose fire is the only light that moves. Rules only.
+pub struct Crypt {
+    map: sprite.Tiles
+    x: f32 = 88.0
+    y: f32 = 170.0
+    face: f32 = 1.0
+    walk: f32 = 0.0
+    /// Where the next bolt goes.
+    aim: (f32, f32)
+    rest: u32 = 0
+    cast: f32 = 0.0
+    camera: sprite.Camera = sprite.Camera { x: 88.0, y: 170.0, min_w: 274.0, min_h: 154.0, slack_x: 10.0, slack_y: 8.0, shake: 5.0, glide: true, bounds: ui.rect(0.0, 0.0, 928.0, 384.0) }
+    foes: Vec<Skeleton> = []
+    bolts: Vec<Bolt> = []
+    booms: Vec<Boom> = []
+    coins: Vec<Coin> = []
+    motes: Vec<Mote> = []
+    torches: Vec<(f32, f32)> = []
+    gems: Vec<(f32, f32)> = []
+    tick: u32 = 0
+    got: u32 = 0
+    hearts: u32 = 3
+    hurt: f32 = 0.0
+    won: bool = false
+    won_at: f32 = 0.0
+}
+pub fn Crypt.new() -> Crypt {
+    let m = sprite.Tiles.new(58, 24, .Square, 16.0, 16.0)
+    for k in [FLOOR, TOP, FACE, PILLAR, CANAL] {
+        let wall = k == TOP || k == FACE || k == PILLAR
+        let _ = m.add(sprite.Kind { auto: k == TOP, solid: if wall { .Full } else { .None }, opaque: wall, cost: if k == FLOOR { 1.0 } else { 0.0 } })
+    }
+    for y in 0..m.h { for x in 0..m.w { m.set(x, y, TOP) } }
+    // Rooms and passages: left, top, width, height.
+    for r in [(3i32, 7i32, 8i32, 8i32), (11, 9, 6, 3), (17, 5, 19, 13), (36, 9, 5, 3), (41, 6, 13, 11)] { for y in r.1..r.1 + r.3 { for x in r.0..r.0 + r.2 { m.set(x, y, FLOOR) } } }
+    for y in 5..18i32 { for x in 26..28i32 { if y < 9 || y > 11 { m.set(x, y, CANAL) } } }
+    for x in [20i32, 23, 30, 33, 45, 49] { for y in [8i32, 13] { m.set(x, y, PILLAR) } }
+    for y in 0..m.h - 1 { for x in 0..m.w { if m.get(x, y) == TOP && (m.get(x, y + 1) == FLOOR || m.get(x, y + 1) == CANAL) { m.set(x, y, FACE) } } }
+    let r = Crypt { map: m, aim: (1.0, 0.0) }
+    for p in [(5i32, 6i32), (8, 6), (13, 8), (19, 4), (24, 4), (30, 4), (34, 4), (38, 8), (44, 5), (51, 5)] { r.torches.push((p.0.to_f32() * 16.0 + 8.0, p.1.to_f32() * 16.0 + 9.0)) }
+    for p in [(4i32, 13i32), (18, 16), (34, 16), (42, 15), (52, 14), (24, 16)] { r.gems.push((p.0.to_f32() * 16.0 + 8.0, p.1.to_f32() * 16.0 + 14.0)) }
+    for p in [(21i32, 10i32), (24, 7), (24, 13), (29, 10), (31, 7), (32, 13), (35, 10), (44, 11), (47, 8), (48, 13), (51, 10)] { r.foes.push(Skeleton { x: p.0.to_f32() * 16.0 + 8.0, y: p.1.to_f32() * 16.0 + 12.0 }) }
+    for x in [12i32, 14, 27, 37, 39, 46, 50, 52] { r.coins.push(Coin { x: x.to_f32() * 16.0 + 8.0, y: 168.0 }) }
+    r
+}
+/// Gives the tiles their pictures.
+pub fn Crypt.dress(mut r: Crypt, l: Look) {
+    r.map.kinds[FLOOR.to_u64()].cells = l.slabs.clone()
+    r.map.kinds[TOP.to_u64()].cells = l.tops.clone()
+    r.map.kinds[FACE.to_u64()].cells = l.bricks.clone()
+    r.map.kinds[PILLAR.to_u64()].cells = l.slabs.clone()
+}
+/// Whether feet fit here; whoever flies also crosses water.
+fn Crypt.free(r: Crypt, x: f32, y: f32, half: f32, flies: bool) -> bool {
+    for q in [(-half, -4.0f32), (half, -4.0), (-half, 1.0), (half, 1.0)] {
+        let k = r.map.get(((x + q.0) / 16.0).floor().to_i32(), ((y + q.1) / 16.0).floor().to_i32())
+        if k != FLOOR && !(flies && k == CANAL) { return false }
+    }
+    true
+}
+/// Where a step leads: along what is in the way, and around its corners towards the middle of an open cell.
+fn Crypt.slip(r: Crypt, x: f32, y: f32, dx: f32, dy: f32) -> (f32, f32) {
+    let (mx, my) = ((x / 16.0).floor() * 16.0 + 8.0, ((y - 2.0) / 16.0).floor() * 16.0 + 10.0)
+    let (a, b) = (x, y)
+    if r.free(x + dx, y, 4.0, false) { a += dx } else if dx.abs() > dy.abs() { b += (my - y).clamp(-dx.abs(), dx.abs()) }
+    if r.free(a, y + dy, 4.0, false) { b += dy } else if dy.abs() > dx.abs() { a += (mx - x).clamp(-dy.abs(), dy.abs()) }
+    if r.free(a, b, 4.0, false) { (a, b) } else { (x, y) }
+}
+/// Whether nothing stands between two places.
+fn Crypt.sees(r: Crypt, x0: f32, y0: f32, x1: f32, y1: f32) -> bool {
+    let n = (std.f32.hypot(x1 - x0, y1 - y0) / 6.0).ceil().max(1.0)
+    for i in 1..n.to_i32() { if !r.free(std.f32.lerp(x0, x1, i.to_f32() / n), std.f32.lerp(y0, y1, i.to_f32() / n), 2.0, true) { return false } }
+    true
+}
+/// The nearest one that a bolt can reach.
+fn Crypt.target(r: Crypt) -> Option<u64> {
+    let best: Option<u64> = .None
+    let far: f32 = 165.0
+    for i in 0..r.foes.len() {
+        let d = std.f32.hypot(r.foes[i].x - r.x, r.foes[i].y - r.y)
+        if d < far && r.sees(r.x, r.y - 2.0, r.foes[i].x, r.foes[i].y - 2.0) {
+            far = d
+            best = .Some(i)
+        }
+    }
+    best
+}
+pub fn Crypt.step(mut r: Crypt, w: Steer) {
+    r.tick += 1
+    let k = r.tick.to_i32()
+    r.hurt = (r.hurt - TICK).max(0.0)
+    r.cast = (r.cast - TICK * 5.0).max(0.0)
+    r.rest -= std.num.min(r.rest, 1)
+    let push = std.f32.hypot(w.x, w.y)
+    if push > 0.2 && !r.won {
+        let s = 82.0 * TICK / push.max(1.0)
+        let to = r.slip(r.x, r.y, w.x * s, w.y * s)
+        r.x = to.0
+        r.y = to.1
+        r.walk += TICK
+        r.aim = (w.x / push, w.y / push)
+        if w.x.abs() > 0.2 { r.face = if w.x < 0.0 { -1.0 } else { 1.0 } }
+    } else { r.walk = 0.0 }
+    if w.fire && r.rest == 0 && !r.won {
+        // The staff finds its mark by itself.
+        if r.target() is .Some(i) {
+            let (dx, dy) = (r.foes[i].x - r.x, r.foes[i].y - r.y)
+            let d = std.f32.hypot(dx, dy).max(1.0)
+            r.aim = (dx / d, dy / d)
+            r.face = if dx < 0.0 { -1.0 } else { 1.0 }
+        }
+        r.rest = 17
+        r.cast = 1.0
+        r.bolts.push(Bolt { x: r.x + r.aim.0 * 8.0, y: r.y - 3.0 + r.aim.1 * 6.0, vx: r.aim.0 * 215.0, vy: r.aim.1 * 215.0 })
+    }
+    for i in 0..r.bolts.len() {
+        let q = r.bolts[i]
+        q.age += TICK
+        q.x += q.vx * TICK
+        q.y += q.vy * TICK
+        r.motes.push(Mote { x: q.x + (sprite.noise(k, i.to_i32(), 80) - 0.5) * 5.0, y: q.y - 8.0 + (sprite.noise(k, i.to_i32(), 81) - 0.5) * 5.0, vx: q.vx * 0.15, vy: q.vy * 0.15 - 10.0, life: 0.4, full: 0.4, size: 1.0 + (sprite.noise(k, i.to_i32(), 82) * 2.0).floor(), color: c(if k % 2 == 0 { 0xffb040 } else { 0xff6a2a }), glow: 2.2, kind: 1 })
+        let hit = !r.free(q.x, q.y, 1.0, true)
+        for j in 0..r.foes.len() {
+            let s = r.foes[j]
+            if hit || s.hp <= 0 || (s.x - q.x).abs() > 9.0 || (s.y - q.y).abs() > 11.0 { continue }
+            hit = true
+            s.hp -= 1
+            s.flash = 1.0
+            s.awake = true
+            for _ in 0..4u32 { if r.free(s.x + q.vx * 0.006, s.y + q.vy * 0.006, 4.0, false) {
+                s.x += q.vx * 0.006
+                s.y += q.vy * 0.006
+            } }
+            r.foes[j] = s
+            if s.hp <= 0 { r.fall(s) }
+        }
+        if hit || q.age > 1.4 {
+            q.age = 9.0
+            r.booms.push(Boom { x: q.x, y: q.y - 8.0, size: 0.6 })
+            spray(mut r.motes, k + i.to_i32(), q.x, q.y - 8.0, 14, 95.0, c(0xffa03a), 2.2, 1)
+            r.camera.kick(0.16)
+        }
+        r.bolts[i] = q
+    }
+    r.bolts.retain { q => q.age < 2.0 }
+    r.foes.retain { s => s.hp > 0 }
+    for i in 0..r.foes.len() { r.hunt(i) }
+    for i in 0..r.coins.len() {
+        let q = r.coins[i]
+        if !q.taken && (q.x - r.x).abs() < 11.0 && (q.y - r.y).abs() < 11.0 {
+            r.coins[i].taken = true
+            r.got += 1
+            spray(mut r.motes, k, q.x, q.y - 6.0, 9, 60.0, c(0xffd65c), 1.8, 1)
+        }
+    }
+    r.coins.retain { q => !q.taken }
+    for b in mut r.booms { b.age += TICK }
+    r.booms.retain { b => b.age < 0.6 }
+    for i in 0..r.torches.len() { if (k + i.to_i32() * 5) % 11 == 0 { r.motes.push(Mote { x: r.torches[i].0 + (sprite.noise(k, i.to_i32(), 84) - 0.5) * 5.0, y: r.torches[i].1 - 8.0, vx: 0.0, vy: -20.0, life: 0.8, full: 0.8, size: 1.0, color: c(0xffa040), glow: 2.0, kind: 2 }) } }
+    drift(mut r.motes)
+    if r.foes.len() == 0 && !r.won {
+        r.won = true
+        r.won_at = r.tick.to_f32() * TICK
+    }
+    if r.hearts == 0 {
+        let (map, fresh) = (r.map.kinds.len(), Crypt.new())
+        for i in 0..map { fresh.map.kinds[i].cells = r.map.kinds[i].cells.clone() }
+        r = fresh
+    }
+    r.camera.follow(r.x + r.face * 30.0, r.y - 8.0, 4.0, TICK)
+}
+/// Somebody goes to pieces.
+fn Crypt.fall(mut r: Crypt, s: Skeleton) {
+    let k = r.tick.to_i32()
+    for i in 0..11i32 {
+        let a = sprite.noise(k, i, 85) * std.f32.TAU
+        r.motes.push(Mote { x: s.x, y: s.y - 10.0, vx: a.cos() * 70.0, vy: a.sin() * 50.0 - 50.0, life: 0.8, full: 0.8, size: 2.0 + (sprite.noise(k, i, 86) * 2.0).floor(), color: c(0xe8e0cc), glow: 0.3, kind: 0 })
+    }
+    r.coins.push(Coin { x: s.x, y: s.y })
+    r.camera.kick(0.3)
+}
+fn Crypt.hunt(mut r: Crypt, i: u64) {
+    let s = r.foes[i]
+    s.flash = (s.flash - TICK * 6.0).max(0.0)
+    let (dx, dy) = (r.x - s.x, r.y - s.y)
+    let d = std.f32.hypot(dx, dy).max(1.0)
+    if !s.awake { s.awake = d < 80.0 || d < 150.0 && r.sees(s.x, s.y - 2.0, r.x, r.y - 2.0) }
+    if s.awake && s.flash < 0.4 && !r.won {
+        let to = (dx / d, dy / d)
+        if !r.sees(s.x, s.y - 2.0, r.x, r.y - 2.0) {
+            let (a, b) = (r.map.cell_at(s.x, s.y - 2.0), r.map.cell_at(r.x, r.y - 2.0))
+            let way = r.map.path(a.0, a.1, b.0, b.1)
+            if way.len() > 0 {
+                let g = r.map.center(way[0].0, way[0].1)
+                let e = std.f32.hypot(g.0 - s.x, g.1 + 2.0 - s.y).max(1.0)
+                to = ((g.0 - s.x) / e, (g.1 + 2.0 - s.y) / e)
+            }
+        }
+        let v = 38.0 * TICK
+        // They keep a little apart.
+        for j in 0..r.foes.len() { if j != i && (r.foes[j].x - s.x).abs() < 12.0 && (r.foes[j].y - s.y).abs() < 9.0 { to = (to.0, to.1 + (if j < i { 0.8 } else { -0.8 })) } }
+        let at = r.slip(s.x, s.y, to.0 * v, to.1 * v)
+        s.x = at.0
+        s.y = at.1
+        s.face = if dx < 0.0 { -1.0 } else { 1.0 }
+        s.walk += TICK
+        if d < 11.0 && r.hurt == 0.0 {
+            r.hurt = 1.4
+            r.hearts -= std.num.min(r.hearts, 1)
+            r.camera.kick(0.6)
+            spray(mut r.motes, r.tick.to_i32(), r.x, r.y - 8.0, 12, 90.0, c(0xff5a5a), 1.0, 0)
+        }
+    } else { s.walk = 0.0 }
+    r.foes[i] = s
+}
+/// Plays by itself: goes to the nearest foe, throws fire as soon as it sees one, and keeps its distance.
+pub fn Crypt.bot(r: Crypt) -> Steer {
+    let (tx, ty, near) = (r.x, r.y, 1.0e9f32)
+    for s in r.foes {
+        let d = std.f32.hypot(s.x - r.x, s.y - r.y)
+        if d < near {
+            near = d
+            tx = s.x
+            ty = s.y
+        }
+    }
+    let aims = r.target().is_some()
+    if near < 48.0 && aims { return Steer { x: (r.x - tx) / near, y: (r.y - ty) / near, fire: aims } }
+    if near < 80.0 && aims { return Steer { fire: true } }
+    let (a, b) = (r.map.cell_at(r.x, r.y - 2.0), r.map.cell_at(tx, ty - 2.0))
+    let way = r.map.path(a.0, a.1, b.0, b.1)
+    if way.len() == 0 { return Steer { fire: aims } }
+    let g = r.map.center(way[0].0, way[0].1)
+    let (dx, dy) = (g.0 - r.x, g.1 + 2.0 - r.y)
+    let d = std.f32.hypot(dx, dy).max(1.0)
+    Steer { x: dx / d, y: dy / d, fire: aims }
+}
+
+/// Hardly any light but that of fire.
+pub fn gloom() -> sprite.Sky { sprite.Sky { open: c(0x434a86), deep: c(0x434a86), bloom: 0.6, haze: 0.12 } }
+pub fn Crypt.draw(mut r: Crypt, l: Look, mut b: sprite.Batch, v: sprite.View) {
+    b.begin(v)
+    let t = r.tick.to_f32() * TICK
+    b.rect(ui.rect(v.left, v.top, v.w, v.h), c(0x0c0a18), -30, 1.0)
+    r.map.kinds[CANAL.to_u64()].cells = [l.canal[(t * 4.0).to_u64() % 4]]
+    b.tiles(r.map, 0, false)
+    for y in 5..18i32 { if (y < 9 || y > 11) && y % 3 == 0 { b.lights.push(sprite.Light { x: 432.0, y: y.to_f32() * 16.0 + 8.0, r: 84.0, color: c(0x30e0b0), power: 1.1 + 0.1 * (t * 2.0 + y.to_f32()).sin(), size: 10.0, shadows: false }) } }
+    // Its banks lie in shade; planks lead across.
+    for q in [(5i32, 4i32), (12, 6)] {
+        let (y, h) = (q.0.to_f32() * 16.0, q.1.to_f32() * 16.0)
+        for x in [416.0f32, 445.0] { b.rect(ui.rect(x, y, 3.0, h), ui.rgba(0x041c28, 0.75), 0, 0.0) }
+        b.rect(ui.rect(416.0, y, 32.0, 5.0), ui.rgba(0x041c28, 0.75), 0, 0.0)
+    }
+    for y in 9..12i32 { b.put(sprite.Sprite { cell: l.boards, x: 432.0, y: y.to_f32() * 16.0 + 16.0, layer: 1 }) }
+    for x in [20i32, 23, 30, 33, 45, 49] { for y in [8i32, 13] { b.put(sprite.Sprite { cell: l.pillar, x: x.to_f32() * 16.0 + 8.0, y: y.to_f32() * 16.0 + 16.0, layer: 2, order: y.to_f32() * 16.0 + 14.0 }) } }
+    for i in 0..r.torches.len() {
+        let (x, y) = r.torches[i]
+        let k = flicker(t, i.to_i32())
+        b.put(sprite.Sprite { cell: l.torch, x, y: y + 5.0, layer: 1 })
+        b.put(sprite.Sprite { cell: l.flame.at(t + i.to_f32() * 0.17), x, y: y - 2.0, layer: 1, glow: 1.8 })
+        b.lights.push(sprite.Light { x, y: y + 11.0, r: 104.0 * k, color: c(0xff9a48), power: 1.25 * k, size: 5.0 })
+    }
+    for i in 0..r.gems.len() {
+        let (x, y) = r.gems[i]
+        b.put(sprite.Sprite { cell: l.gem, x, y, layer: 2, order: y, glow: 1.2 })
+        b.lights.push(sprite.Light { x, y: y - 3.0, r: 58.0, color: c(0xb060ff), power: 1.0 + 0.15 * (t * 1.9 + i.to_f32()).sin(), size: 6.0 })
+    }
+    for q in r.coins { b.put(sprite.Sprite { cell: l.coin.at(t + q.x * 0.01), x: q.x, y: q.y - 4.0 + (t * 3.0 + q.x).sin(), py: 0.5, layer: 2, order: q.y, glow: 0.9 }) }
+    for s in r.foes {
+        foot(mut b, s.x, s.y)
+        b.put(sprite.Sprite { cell: l.bones[(s.walk * 7.0).to_u64() % 4], x: s.x, y: s.y + 1.0, sx: s.face, layer: 2, order: s.y, upright: true, flash: s.flash * 0.8 })
+        if s.awake { b.put(sprite.Sprite { cell: l.eyes, x: s.x, y: s.y + 1.0, sx: s.face, layer: 2, order: s.y + 0.05, glow: 2.4 }) }
+    }
+    if (r.hurt * 12.0).fract() < 0.55 {
+        foot(mut b, r.x, r.y)
+        b.put(sprite.Sprite { cell: l.mage[(r.walk * 8.0).to_u64() % 4], x: r.x, y: r.y + 1.0, sx: r.face, layer: 2, order: r.y, upright: true })
+        b.blob(r.x + r.face * 8.0, r.y - 16.0, 7.0 + 9.0 * r.cast, c(0xffb050).alpha(0.8), 3, 2.0)
+    }
+    b.lights.push(sprite.Light { x: r.x + r.face * 7.0, y: r.y - 2.0, r: 104.0 + 30.0 * r.cast, color: c(0xffb060), power: 0.95 + 0.7 * r.cast + 0.08 * (t * 9.0).sin(), size: 4.0 })
+    for q in r.bolts {
+        b.put(sprite.Sprite { cell: l.fire[(q.age * 18.0).to_u64() % 3], x: q.x, y: q.y - 8.0, py: 0.5, angle: q.vy.atan2(q.vx), layer: 4, glow: 2.0 })
+        b.blob(q.x, q.y - 8.0, 17.0, c(0xff8030).alpha(0.65), 4, 1.8)
+        b.lights.push(sprite.Light { x: q.x, y: q.y, r: 118.0, color: c(0xff7a2a), power: 1.7, size: 3.0 })
+    }
+    for q in r.booms {
+        bang(q, l, mut b, 5)
+        b.lights.push(sprite.Light { x: q.x, y: q.y + 8.0, r: 130.0, color: c(0xff8a38), power: 1.9 * (1.0 - q.age / 0.6).max(0.0), size: 5.0 })
+    }
+    for m in r.motes { speck(m, mut b, 6) }
+}
+/// The shadow under somebody's feet.
+fn foot(mut b: sprite.Batch, x: f32, y: f32) { b.put(sprite.Sprite { cell: sprite.SOFT, x, y, py: 0.5, sx: 0.5, sy: 0.26, tint: ui.rgba(0x000010, 0.6), glow: 1.0, layer: 1 }) }

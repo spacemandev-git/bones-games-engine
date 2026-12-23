@@ -64,6 +64,12 @@ fn crew(p: Plan, first: u64, step: u64, truth: [std.sync.Atomic<u64>], gone: [st
         for k in 0..bots.len() {
             let due = match bots[k].life { .Away => bots[k].call_at, _ => bots[k].next }
             if due <= now { turn(p, now, k, mut bots, mut fds, mut poll, truth, gone, mut out, mut t) } else if due < soon { soon = due }
+            // Who hears nothing looks whether something lies there that the poller kept silent about.
+            if bots[k].life is .In && !bots[k].line.web && now >= bots[k].news_at + QUIET_MS {
+                bots[k].unasked = true
+                arrivals(p, now, k, mut bots, mut fds, mut poll, truth, gone, mut got, mut out, mut t)
+                bots[k].unasked = false
+            }
             if !bots[k].line.calm { arrivals(p, now, k, mut bots, mut fds, mut poll, truth, gone, mut got, mut out, mut t) }
         }
         let after = now_us()
@@ -77,6 +83,7 @@ fn crew(p: Plan, first: u64, step: u64, truth: [std.sync.Atomic<u64>], gone: [st
     }
     for k in 0..bots.len() {
         bots[k].settle(mut t)
+        t.count(bots[k].session, bots[k].line.web)
         if fds[k] is .Some(fd) {
             bots[k].session.close("the end")
             out.clear()
@@ -151,9 +158,10 @@ fn call(p: Plan, now: u64, k: u64, mut bots: Vec<Bot>, mut fds: Vec<Option<std.o
     }
     // Thirty bots share an address, 127.0.1.1 and up.
     let from = 256 + bots[k].uid / 30 + 1
-    let .Some(fd) = dial(bots[k].line.web, p.port, from) else {
+    let why = ""
+    let .Some(fd) = call_from(bots[k].line.web, p.port, from, mut why) else {
         t.lost += 1
-        t.note("no socket: raise the limit of open files (ulimit -n)")
+        t.note("no socket: ${why}")
         bots[k].call_at = now + 1000
         return
     }
@@ -162,6 +170,7 @@ fn call(p: Plan, now: u64, k: u64, mut bots: Vec<Bot>, mut fds: Vec<Option<std.o
     if move old is .Some(f) { std.sys.Net.close_quiet(move f) }
     let at = bots[k].start()
     bots[k].line.begin()
+    t.count(bots[k].session, bots[k].line.web)
     bots[k].session = greet(p, hello_of(bots[k].uid, at.x, at.z), bots[k].r.next(), now)
     bots[k].word = ""
     bots[k].client = net.Client.new(net.ClientDesc { delay: 3.0 })
@@ -187,6 +196,7 @@ fn move_on(p: Plan, now: u64, k: u64, mut bots: Vec<Bot>, mut fds: Vec<Option<st
     if move old is .Some(f) { std.sys.Net.close_quiet(move f) }
     bots[k].line.begin()
     bots[k].session.moved()
+    bots[k].moved_at = now
     t.moved += 1
 }
 fn away(now: u64, pause: u64, k: u64, mut bots: Vec<Bot>, mut fds: Vec<Option<std.os.Fd>>, mut poll: std.sys.Poller) needs { std.sys.Net, std.sys.Poll } {
@@ -215,10 +225,15 @@ fn send(now: u64, k: u64, mut bots: Vec<Bot>, fds: Vec<Option<std.os.Fd>>, mut o
 fn arrivals(p: Plan, now: u64, k: u64, mut bots: Vec<Bot>, mut fds: Vec<Option<std.os.Fd>>, mut poll: std.sys.Poller, truth: [std.sync.Atomic<u64>], gone: [std.sync.Atomic<u64>], mut got: Vec<Vec<u8>>, mut out: Vec<Vec<u8>>, mut t: Tally) needs { std.sys.Net, std.sys.Poll } {
     got.clear()
     let alive = false
+    let before = bots[k].line.came
     if fds[k] is .Some(fd) { alive = bots[k].line.receive(fd, now, mut got) } else { return }
+    bots[k].lump = bots[k].line.came - before
     for d in got { let _ = bots[k].session.receive(now, d) }
     for m in move std.mem.take(mut bots[k].session.mail) {
-        if m.call == CALL_SNAPSHOT { if bots[k].client.read(m.data) { bots[k].look(p, now, truth, mut t) } else { t.unread += 1 } } else if m.call == CALL_HEARD { bots[k].hear(now, m.data, p, mut t) } else if m.call == CALL_GATE && m.data.len() > 1 && m.data[0] != 0 {
+        if m.call == CALL_SNAPSHOT { if bots[k].client.read(m.data) { bots[k].look(p, now, truth, mut t) } else {
+            t.unread += 1
+            bots[k].unread += 1
+        } } else if m.call == CALL_HEARD { bots[k].hear(now, m.data, p, mut t) } else if m.call == CALL_GATE && m.data.len() > 1 && m.data[0] != 0 {
             bots[k].word = std.text.from_utf8_lossy(m.data[1..])
             alive = false
         }

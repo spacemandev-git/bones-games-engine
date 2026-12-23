@@ -36,6 +36,7 @@ tools/blood test games/rally --release    the rules (building the stage is too s
 - **Settings** has a quality choice: Low, Medium, High or Auto. Each holds 14.5 ms of GPU time by lowering the resolution when
   needed. Auto, the default, steps down a level when that would blur the picture too much, and climbs again with time to
   spare. It starts on High, in the browser on Medium, and on phones (`BONES_LIGHT=1`) on Low.
+  `TOUCH=1` shows the buttons for fingers before the first touch.
 
 ## How it is put together
 
@@ -94,6 +95,11 @@ changes). The budget keeps the frame rate by drawing smaller. Which level Auto s
 
 **Browser.** Chromium on the same Mac, 960x540, Auto, while other programs used the graphics card: 54 to 60 frames a second,
 ready 3 s after the page. Download 4.4 MB, 1.7 with gzip.
+
+**Dust** of three cars, NVIDIA GB10 shared with other programs, 1920x1080 at full resolution, median and 95th percentile of the same 180
+frames: from the driver's camera the late pass takes 0.41 / 0.87 ms with it and 0.16 / 0.21 without, from a camera low in the dust
+0.52 / 1.60 and 0.22 / 0.32. Moving and lighting it takes 0.17 ms more. That is High; Medium makes 65 % of the puffs, Low 35 %,
+each a little larger. Not yet measured on an M4.
 
 ## Limits
 
