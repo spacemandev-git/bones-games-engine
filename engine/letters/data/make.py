@@ -106,6 +106,7 @@ def use(c):
     lo = g == 'Lo'
     if c == 0x34F: return 'CGJ'
     if c == 0x1A60: return 'SAKOT'
+    if c == 0xDCA: return 'HVM'
     if 0xFE00 <= c <= 0xFE0F or 0xE0100 <= c <= 0xE01EF or c in (0x180B, 0x180C, 0x180D, 0x180F): return 'VS'
     if c == 0x2060: return 'O'
     if c in di and s not in ('Joiner', 'Non_Joiner', 'Invisible_Stacker', 'Hieroglyph_Joiner', 'Virama'): return 'O'
