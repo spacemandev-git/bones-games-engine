@@ -1,0 +1,88 @@
+namespace realm
+
+/// Milliseconds between two logins at the desk.
+const LOGIN_MS: u64 = 2000
+
+priv struct Stay { zone: u8, visit: Visit }
+/// A player's side of a world that is divided into zones: like `Visit`, natively and in browsers. It connects to the zones around by itself
+/// and moves by the one that decides.
+///
+///   let j = realm.Journey.open("udp://203.0.113.5:47900", key, "market", 1, hello)     // the desk
+///   j.pump(now)                                              // each frame, first
+///   for _ in 0..j.steps() { j.drive(mut me, input) }
+///   j.tour.sample(id); j.tour.present(); j.tell(call, data, true); j.mail
+///   j.flush(now)                                             // each frame, last
+pub struct Journey {
+    pub tour: Tour
+    /// What the world told us. Take it with `std.mem.take`.
+    pub mail: Vec<net.Mail> = []
+    /// Who we are; 0 until the desk has said so.
+    pub uid: u32 = 0
+    /// Zone 0 is the desk, as long as we only log in there.
+    stays: Vec<Stay> = []
+    desk: str
+    key: str
+    game: str
+    version: u32
+    hello: Vec<u8>
+    again: u64 = 0
+    pub crossings: u64 = 0
+    why: str = ""
+    over: bool = false
+}
+pub fn Journey.open(desk: str, key: str, game: str, version: u32, hello: [u8]) -> Journey {
+    Journey { tour: Tour.new(net.ClientDesc {}), desk: desk.clone(), key: key.clone(), game: game.clone(), version, hello: hello.to_vec() }
+}
+fn Journey.stay(j: Journey, zone: u8) -> Option<u64> { j.stays.find_index({ s => s.zone == zone }) }
+fn Journey.go(mut j: Journey, zone: u8, url: str, hello: [u8]) needs { rhi.Net } {
+    j.drop(zone)
+    j.tour.open(zone)
+    j.stays.push(Stay { zone, visit: Visit.open(url, j.key, j.game, j.version, hello) })
+}
+fn Journey.drop(mut j: Journey, zone: u8) needs { rhi.Net } {
+    j.tour.close(zone)
+    let .Some(i) = j.stay(zone) else { return }
+    j.stays[i].visit.hang_up()
+    let _ = j.stays.swap_remove(i) catch { std.NotFound { .. } => return }
+}
+/// The client of a zone belongs to `tour`; a `Visit` borrows it while it works.
+fn Journey.lend(mut j: Journey, i: u64) { if j.tour.leg(j.stays[i].zone) is .Some(k) { std.mem.swap(mut j.stays[i].visit.client, mut j.tour.legs[k].client) } }
+/// First in the frame: takes in what arrived. `now` in milliseconds.
+pub fn Journey.pump(mut j: Journey, now: u64) needs { rhi.Net } {
+    if j.over { return }
+    if (j.tour.home == 0 || j.tour.lost()) && j.stay(0) is .None && now >= j.again {
+        j.again = now + LOGIN_MS
+        j.go(0, j.desk, j.hello)
+    }
+    let was = j.tour.home
+    let i: u64 = 0
+    while i < j.stays.len() {
+        let known = j.stays[i].visit.uid
+        j.lend(i)
+        j.stays[i].visit.pump(now)
+        j.lend(i)
+        let zone = j.stays[i].zone
+        if known == 0 && j.stays[i].visit.uid != 0 {
+            j.uid = j.stays[i].visit.uid
+            j.tour.renew(zone)
+        }
+        let mail = std.mem.take(mut j.stays[i].visit.mail)
+        for m in move mail { j.read(zone, move m) }
+        i += 1
+    }
+    let gone: Vec<u8> = []
+    for s in j.stays {
+        // The desk is called again and again by its own `Visit`; any other zone tells us through a neighbour when it is back.
+        if s.visit.now is .Over || s.zone != 0 && s.visit.now is .Waiting { gone.push(s.zone) }
+        if s.zone == 0 && s.visit.now is .Over {
+            j.why = s.visit.why.clone()
+            // Turned away before we ever were in.
+            if j.uid == 0 { j.over = true }
+        }
+    }
+    for z in gone { j.drop(z) }
+    for t in std.mem.take(mut j.tickets()) { let _ = t }
+    if j.tour.home != was && was != 0 { j.crossings += 1 }
+    // Home in a zone: the desk has done its part.
+    if j.tour.home != 0 && !j.tour.lost() && j.stay(0) is .Some(_) { j.drop(0) }
+}
