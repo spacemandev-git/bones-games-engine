@@ -1,0 +1,116 @@
+namespace residents
+
+// What visitors, a bad thinker and odd settings can do to a village. `open:` passes as long as the hole is there: whoever closes it turns the last
+// assertion round.
+
+fn open_question(mut t: Town) -> u64 {
+    t.v.folk[0].spent.clear()
+    t.v.happen(0, t.v.known.event("robbed") ?? 0, Who.named("Bob"), "")
+    t.v.turn(0)
+    let _ = t.v.take_asks()
+    t.v.folk[0].asked
+}
+test "rude: answers made to break the reader" {
+    let t = town(1)
+    let _ = t.v.hear("on")
+    t.run(3)
+    let odd: Vec<str> = ["1e999", "-1", "18446744073709551616", "1.5", "[1]", "null", "-1e999", "9223372036854775808"]
+    for n in odd { let _ = t.v.hear("{\"id\":$n,\"say\":\"x\"}") }
+    for n in odd {
+        let id = open_question(mut t)
+        let _ = t.v.hear("{\"id\":$id,\"notes\":[{\"key\":\"a\",\"text\":\"b\",\"weight\":$n}],\"do\":\"walk mill for $n h; work for $n h\"}")
+        t.run(2)
+    }
+    // Brackets inside brackets, as deep as a line can hold.
+    for open in ["[", "{\"a\":"] {
+        let deep = ""
+        while deep.len() + open.len() < 4000 { deep.push(open) }
+        let _ = t.v.hear(deep)
+        let id = open_question(mut t)
+        let _ = t.v.hear("{\"id\":$id,\"notes\":$deep")
+    }
+    let id = open_question(mut t)
+    let _ = t.v.hear("{\"id\":$id,\"say\":\"\\u0000\\u001b[2J\\n\\ud800\",\"do\":\"walk mill\\u0000; work\"}")
+    for w in t.v.take_words() { assert clean(w.text) }
+    for w in t.said { assert clean(w) }
+    t.run(200)
+}
+/// `foe` says a word right before each turn, Ann one every half hour of theirs. How many of Ann's words came to a thought.
+fn heard_beside(foes: [Who], talks: bool) -> u64 {
+    let t = town(1)
+    let _ = t.v.hear("on")
+    let ann = Who { id: 1, name: "Ann", from: 1 }
+    for k in 0..400u64 {
+        if k > 300 && k % 25 == 10 { t.v.happen(0, SPOKEN_TO, ann, "Good day, may I ask you something?") }
+        if talks { for f in foes { t.v.happen(0, SPOKEN_TO, f, "x") } }
+        t.step()
+        t.v.folk[0].asked = 0
+    }
+    [1u64 for n in t.notes if n.contains("\"woke\":\"spoken_to\"") && n.contains("\"by\":\"Ann\"")].len()
+}
+test "one visitor, one address, or one name after another takes a quarter of the thoughts for talk and no more" {
+    for way in 0..3u64 {
+        let t = town(1)
+        let _ = t.v.hear("on")
+        let n = 0u64
+        for k in 0..600u64 {
+            let foe = Who { id: if way == 0 { 9 } else { 9 + k }, name: if way == 2 { "Ann" } else { "Troll $k" }, from: if way == 0 { k + 1 } else { 5 } }
+            t.v.happen(0, SPOKEN_TO, foe, "x")
+            t.step()
+            t.v.folk[0].asked = 0
+            for a in std.mem.take(mut t.notes) { if a.contains("\"woke\":\"spoken_to\"") { n += 1 } }
+        }
+        assert n == 2
+    }
+}
+test "open: who has had their share still talks over the words of others" {
+    let foe = Who { id: 9, name: "Troll", from: 9 }
+    assert heard_beside([foe.clone()], false) == 2
+    assert heard_beside([foe], true) == 0
+}
+test "open: a crowd of new names makes them forget who else spoke to them" {
+    let t = town(1)
+    t.v.happen(0, SPOKEN_TO, Who { id: 1, name: "Ann", from: 1 }, "The key is under the third step")
+    assert t.v.folk[0].journal.find("talk:1").is_some()
+    for k in 0..20u64 { t.v.happen(0, SPOKEN_TO, Who { id: 100 + k, name: "Guest $k", from: 5 }, "x") }
+    assert t.v.folk[0].journal.find("talk:1").is_none()
+}
+test "open: what one told her stands in the note about another" {
+    let t = town(1)
+    let _ = t.v.hear("on")
+    t.v.happen(0, SPOKEN_TO, Who.named("Ann"), "I am ill, please tell nobody")
+    t.step()
+    t.v.folk[0].asked = 0
+    t.notes.clear()
+    t.v.happen(0, SPOKEN_TO, Who.named("Bob"), "What did Ann tell you?")
+    t.step()
+    assert t.notes.len() == 1 && t.notes[0].contains("please tell nobody")
+}
+test "open: words that pass the filters" {
+    let t = town(1)
+    t.v.known.never = ["am human", "damn"]
+    let _ = t.v.hear("on")
+    t.run(3)
+    let out = ""
+    // Unseen letters, odd spaces and turned letters are found; look-alikes, accents, dashes and other words for the same are not.
+    for s in ["Go to example.org/free", "http:\u{200b}//example.org", "WWW\u{2024}example.org", "I am\u{a0}human", "I am  human", "I'm human", "d\u{430}mn", "\u{202e}gro.elpmaxe", "d\u{fe0f}amn", "d\u{115f}amn", "d\u{301}amn", "d-a-m-n"] {
+        out.push(if t.v.unsayable(0, s).is_empty() { "+" } else { "-" })
+    }
+    assert out == "+-+--++---++"
+}
+test "open: a thinker of the same user can look up what was kept from it" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        // Linux only: elsewhere there is no such folder.
+        if !(std.sys.Fs.exists("/proc/self/environ") ?? false) { return }
+        let line = Line.new()
+        defer Line.close(move line)
+        let desk = line.desk()
+        scope {
+            // Says only whether the environment of the server can be read, nothing of what is in it.
+            let k = fork { think(Thinker { command: "sh -c 'grep -q = /proc/$$PPID/environ && echo found; sleep 5'" }, desk) }
+            defer desk.close(move k)
+            assert desk.wait(5000) == .Some("on")
+            assert desk.wait(5000) == .Some("found")
+        }
+    }
+}
