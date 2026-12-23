@@ -115,10 +115,19 @@ fn hairline(a: f32, line: math.Vec3) -> f32 {
     let temple = if line.y < over { 0.38f32 } else { 0.42 }
     if t < 0.5 { anim.lerp(anim.lerp(line.x, line.y, anim.smooth(0.16, temple, t)), over, anim.smooth(0.42, 0.47, t)) } else { anim.lerp(over, line.z, anim.smooth(0.55, 0.80, t)) }
 }
+/// How much the hair at angle `a` falls into the forehead, 0..1.
+fn Cut.fringed(k: Cut, a: f32) -> f32 { if k.back || k.parted() || k.tied() { 0.0 } else { anim.smooth(1.42, 1.12, a.abs()) } }
+/// How near a free ear angle `a` is, 0..1.
+fn Cut.at_ear(k: Cut, a: f32) -> f32 { (1.0 - k.over) * bell(a.abs() - 1.78, 0.50) }
 /// Where the cap ends: at the hairline over the face, and as low as locks reach at the sides and behind.
 fn Cut.edge(k: Cut, a: f32) -> f32 {
     let line = hairline(a, k.line)
-    std.f32.min(line, anim.lerp(line, k.low(a) + (if k.tied() { 0.010 } else { 0.003 }), anim.smooth(1.12, 1.42, a.abs())))
+    if k.tied() { return std.f32.min(line, anim.lerp(line, k.low(a) + 0.010, anim.smooth(1.12, 1.42, a.abs()))) }
+    // Above a free ear the last centimetre belongs to single locks, or it would end there like the edge of a cap.
+    let low = k.low(a) + 0.003 + 0.010 * k.at_ear(a) * noise(v3(a.sin() * 9.0, a.cos() * 9.0, 4.0))
+    // Hair that falls into the forehead has the cap under it: behind the fringe there would be black holes.
+    let front = std.f32.max(line - 0.85 * k.long, k.low(a) + 0.008)
+    std.f32.min(line, anim.lerp(anim.lerp(line, front, k.fringed(a)), low, anim.smooth(1.12, 1.42, a.abs())))
 }
 /// The way hair lies from whorl or parting to the hairline, as a bend of three points in the flat map, and its length.
 @derive(Copy) struct Flow {
@@ -214,8 +223,8 @@ fn Cut.on(k: Cut, q: math.Vec2, off0: f32) -> math.Vec3 {
     }
     let hold = anim.lerp(y, std.f32.max(y, 0.045), k.over)
     // Round a free ear it lies close to the skull.
-    let side = (1.0 - k.over) * bell(a.abs() - 1.78, 0.50)
-    let up = off * (if side > 0.01 { anim.lerp(1.0, 0.30, side * anim.smooth(0.050, 0.0, y - k.low(a))) } else { 1.0 })
+    let side = k.at_ear(a)
+    let up = off * (if side > 0.01 { anim.lerp(1.0, 0.11 + 32.0 * k.edge_thick, side * (1.0 - (y - k.low(a)) / 0.130).clamp(0.0, 1.0)) } else { 1.0 })
     let ear = 0.017 * k.over * bell(a.abs() - 1.74, 0.42) * bell(hold - 0.066, 0.045)
     // In a helmet and above the edge of a hat there is little room.
     let most = if k.under is .Helmet { 0.0075 } else if k.under is .Hat { anim.lerp(0.003, 0.030, anim.smooth(-0.004, 0.035, k.brim(a) - y)) } else { 1.0 }
@@ -264,8 +273,8 @@ fn Sculpt.hair_vertex(mut s: Sculpt, b: Body, k: Cut, p: math.Vec3, n: math.Vec3
     s.strand_vertex(Pt { p: b.on_head(s.grounded(p)), c, b: k.bones(b, p) }, n, way, u, v)
 }
 /// A tuft of fur, a feather or a wisp of beard: a band of strands along `path`, `half` metres to each side. `out` points
-/// away from the body, `r` 0..1 picks its part of the picture.
-fn Sculpt.tuft(mut s: Sculpt, path: [math.Vec3], out: math.Vec3, half: f32, rows: u32, r: f32, root: math.Vec3, tip: math.Vec3, bones: |f32| -> Bones from {}) {
+/// away from the body, `r` 0..1 picks its part of the picture, `ends` say how much of its width is left at root and tip.
+fn Sculpt.tuft(mut s: Sculpt, path: [math.Vec3], out: math.Vec3, half: f32, ends: (f32, f32), rows: u32, r: f32, root: math.Vec3, tip: math.Vec3, bones: |f32| -> Bones from {}) {
     let g = STRANDS.to_u64()
     let base = s.same[g].len().to_u32()
     let u = 0.25 * (r * 3.99).floor() + 0.004
@@ -275,7 +284,7 @@ fn Sculpt.tuft(mut s: Sculpt, path: [math.Vec3], out: math.Vec3, half: f32, rows
         let way = along(path, t + 0.04).sub(along(path, t - 0.04)).normalize_or_zero()
         let x = way.cross(out).normalize_or_zero()
         let up = x.cross(way).add(out).normalize_or_zero()
-        let wide = if t < 0.35 { 0.6 + 0.4 * t / 0.35 } else { 1.0 - 0.7 * bowed((t - 0.35) / 0.65) }
+        let wide = if t < 0.35 { ends.0 + (1.0 - ends.0) * t / 0.35 } else { 1.0 - (1.0 - ends.1) * bowed((t - 0.35) / 0.65) }
         for o in [-1.0f32, 1.0] {
             let q = Pt { p: p.add(x.scale(o * half * wide)).add(up.scale(-0.2 * half)), c: root.lerp(tip, t), b: bones(t) }
             let _ = s.strand_vertex(q, up.add(x.scale(0.45 * o)).normalize_or_zero(), way, u + 0.242 * (0.5 + 0.5 * o * wide), 0.02 + 0.96 * t)
@@ -350,7 +359,10 @@ fn Cut.cap(k: Cut, x: f32, t: f32) -> (math.Vec3, f32) {
 /// The same for hair `f` whose cap is `to` long.
 fn Cut.cap_on(k: Cut, f: Flow, to: f32, t: f32) -> (math.Vec3, f32) {
     let d = to * t
-    let rise = anim.lerp(anim.lerp(0.75, 0.25, f.on), 1.0, anim.smooth(0.0, 0.04, d)) * anim.smooth(0.0, 0.050, to - d)
+    // Where it sinks to its end the locks on it come out: over ears and in a fringe late, or their roots would show in a row.
+    let end = std.f32.atan2(f.p[2].x, -f.p[2].y)
+    let fall = 0.050 - 0.032 * std.f32.max(k.fringed(end), if k.tied() { 0.0 } else { k.at_ear(end) })
+    let rise = anim.lerp(anim.lerp(0.75, 0.25, f.on), 1.0, anim.smooth(0.0, 0.04, d)) * anim.smooth(0.0, fall, to - d)
     let q = f.at(d).0
     // Drawn back, it grows out of the skin at the hairline and leaves no ledge there.
     let ledge = if k.back || k.tied() { anim.lerp(1.0, anim.smooth(-0.006, 0.026, d), k.brow(f.p[0])) } else { 1.0 }
@@ -377,7 +389,10 @@ fn Cut.reach(k: Cut, f: Flow, d: f32, more: f32, far: f32) -> f32 {
 fn Cut.length(k: Cut, f: Flow, from: f32, short: f32, r: f32) -> f32 {
     if k.tied() { return f.way - from }
     let most = k.reach(f, from, 0.4, if k.long <= 0.055 { short * 1.2 } else { 9.0 }) - from
-    let all = most * (1.06 - 0.10 * r - 0.42 * k.layers * r.pow(3.0))
+    // Over a free ear they end at all heights, fewer and fewer.
+    let end = f.p[2]
+    let ear = if k.over < 1.0 { k.at_ear(std.f32.atan2(end.x, -end.y)) * std.f32.min(0.030 / std.f32.max(most, 0.001), 0.5) } else { 0.0 }
+    let all = most * (1.06 - 0.10 * r - 0.42 * k.layers * r.pow(3.0) - ear * r)
     anim.lerp(std.f32.min(short, most * (0.84 + 0.24 * r)), all, anim.smooth(0.055, 0.085, k.long))
 }
 /// `Tress.out` for one that begins at that part of the way: on top its root would stand up from the parting.
@@ -556,13 +571,13 @@ fn Sculpt.cap_part(mut s: Sculpt, b: Body, c: math.Vec3, k: Cut, cols: u32, rows
             covered.push(k.covered(p))
             let (q, on) = if j < rows { (k.cap_on(f, to, t + 0.02).0, 1.0f32) } else { (k.cap_on(f, to, t - 0.02).0, -1.0f32) }
             // Fine roots stand in the parting and along the forehead; elsewhere the ends of the picture lie on the last
-            // centimetres.
-            let brow = if k.back || k.tied() { 0.0 } else { 1.0 - anim.smooth(0.9, 1.25, std.f32.atan2(p.x, -p.z).abs()) }
-            let ends = 0.98 - left / 0.022 * 0.38
+            // centimetres. Before them it stays where the picture is closed.
+            let brow = if k.back || k.tied() || !k.parted() { 0.0 } else { 1.0 - anim.smooth(0.9, 1.25, std.f32.atan2(p.x, -p.z).abs()) }
+            let ends = 0.98 - left / 0.022 * 0.48
             let roots = 0.02 + std.f32.min(left / 0.014, 1.0) * 0.58
             // Both sides of a parting begin closed and meet in one line; ragged ones would leave a zigzag of skin.
             let start = if k.tie is .Braids { anim.lerp(0.29, 0.05, anim.smooth(0.004, 0.012, f.p[0].x.abs())) } else if k.back || k.tied() { 0.05 } else { 0.24 + 0.05 * f.on }
-            let v = if left > 0.022 || k.tied() { anim.lerp(start, 0.29 + 0.31 * t, anim.smooth(0.0, 0.07, t)) } else { anim.lerp(ends, roots, brow) }
+            let v = if left > 0.022 || k.tied() { anim.lerp(start, 0.29 + (if k.tied() { 0.31 } else { 0.21 }) * t, anim.smooth(0.0, 0.07, t)) } else { anim.lerp(ends, roots, brow) }
             // It is dark in a hat.
             let shade = (0.80 + 0.20 * clump) * anim.lerp(if k.back || k.tied() { 0.86 } else { 0.8 - 0.3 * f.on }, 1.0, anim.smooth(0.0, 0.16 + 0.84 * (1.0 - f.on), t)) * anim.lerp(0.10, 1.0, anim.smooth(-0.012, 0.0, k.brim(std.f32.atan2(p.x, -p.z)) - p.y))
             if k.puff > 0.0 || k.ring > 0.0 {
