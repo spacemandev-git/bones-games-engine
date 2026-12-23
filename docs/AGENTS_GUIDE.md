@@ -68,6 +68,7 @@ g.agent.zone_start("ai") … g.agent.zone_end(); g.agent.count(c)      what the 
   The tester learns the keys against it; with the wrong one it walks past its markers.
 - **A playtest starts the game about 20 times**, more when a goal is hard to reach, so a start of 4 s costs over a minute. Offer a setting that does less in `init` (no baked shade, smaller textures)
   and give it with `--env`. `CALM` takes the danger away: where a goal is missed without it, `playtest` plays such a game once more with `CALM=1` and says so.
+  A pass with `CALM=1` tests the controls and that the goals can be reached, not that the game can be won at normal difficulty.
   With an autopilot, `agent.tune("autopilot", …)` at 1, the tester keeps its hands off.
 
 A goal without a place can offer `probe("key distance", d)`: the tester then searches for input that makes it smaller. With a place too, as for a wave of enemies, it goes there and keeps hitting while the number falls.
