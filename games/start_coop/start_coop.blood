@@ -33,8 +33,10 @@ pub struct Game {
     auto: u64
     stop: u32
     linger: u32 = 0
+    /// How far the second keeper has come, 0 to 1: nobody stands there while a room waits for its friend.
+    here: f32 = 1.0
     /// What was typed so far on the page "Play together".
-    code: str = ""
+    pub code: str = ""
 }
 fn number(s: Option<str>) -> u64 { std.num.parse_u64(s ?? "") ?? 0 }
 
@@ -178,17 +180,21 @@ fn Game.hands(g: Game, s: u64) -> (math.Vec3, math.Vec3) {
     let right = math.Vec3.new(-f.z, 0.0, f.x).scale(0.36)
     (mid.sub(right), mid.add(right))
 }
-/// Walks a body to `at` with its hands on the blanket.
-fn Body.step(mut b: Body, go: anim.Move, at: math.Vec3, yaw: f32, left: math.Vec3, right: math.Vec3) {
+/// Walks a body to `at`, with its hands on the blanket if there is one.
+fn Body.step(mut b: Body, go: anim.Move, at: math.Vec3, yaw: f32, left: math.Vec3, right: math.Vec3, holds: bool) {
     b.walker.grip = 30.0
     b.walker.tick(b.look.rig, go, TICK, mut b.look.pose, mut b.look.world, { _x, _z => 0.0 })
     b.walker.at = at
     b.walker.yaw = yaw
     let back = math.Quat.from_rotation_y(-yaw)
-    b.look.reach(0, back.mul_vec3(left.sub(at)), math.Vec3.NEG_Z)
-    b.look.reach(1, back.mul_vec3(right.sub(at)), math.Vec3.NEG_Z)
+    if holds {
+        b.look.reach(0, back.mul_vec3(left.sub(at)), math.Vec3.NEG_Z)
+        b.look.reach(1, back.mul_vec3(right.sub(at)), math.Vec3.NEG_Z)
+    }
     b.look.settle(at, yaw)
 }
+/// Nobody holds the other end: a page to meet somebody is open, or the room still waits.
+fn Game.alone(g: Game) -> bool { g.k.aside || g.online.wire is .Some(_) && g.online.room.state != .Playing }
 /// One tick of both bodies, after the keepers of the rules.
 fn Game.walk(mut g: Game) {
     let was = [g.bodies[0].at, g.bodies[1].at]
@@ -205,13 +211,20 @@ fn Game.walk(mut g: Game) {
         let (f, r) = (seq.heading(yaw, 0.0), math.Vec3.new(yaw.cos(), 0.0, -(yaw.sin())))
         let turn = (seq.wrap(yaw - g.bodies[s].walker.yaw) / TICK).clamp(-6.0, 6.0)
         let go = anim.Move { forward: v.dot(f).clamp(-4.0, 9.0), right: v.dot(r).clamp(-4.0, 4.0), turn }
-        g.bodies[s].step(go, me, yaw, left, right)
+        g.bodies[s].step(go, me, yaw, left, right, g.here > 0.0)
     }
 }
 /// One tick of what is only seen and heard: bodies, sounds, effects.
 fn Game.live(mut g: Game) needs { std.tasks.Tasks } {
     g.press = g.press || g.k.actions.pressed("dash")
     if g.k.actions.pressed("dash") { g.k.hear("dash") }
+    if g.alone() { g.here = 0.0 } else {
+        if g.here == 0.0 {
+            g.k.hear("hoot")
+            let _ = g.k.burst("dust", g.bodies[1 - g.me()].at.add(math.Vec3.new(0.0, 0.1, 0.0)))
+        }
+        g.here = (g.here + TICK * 7.0).min(1.0)
+    }
     g.walk()
     // Compare with the last tick: rollback may play a tick twice, but it is heard once.
     let y = g.yard
@@ -288,12 +301,17 @@ fn Game.owls(mut g: Game) {
 }
 fn Game.people(mut g: Game) {
     for s in 0..2u64 {
-        let at = math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(g.bodies[s].walker.yaw), g.bodies[s].at)
+        let size = if s == g.me() { 1.0f32 } else { 0.55 * std.f32.smoothstep(0.0, 0.1, g.here) + 0.45 * std.f32.smoothstep(0.0, 1.0, g.here) }
+        if size <= 0.0 { continue }
+        let at = math.Mat4.from_scale_rotation_translation(math.Vec3.splat(size), math.Quat.from_rotation_y(g.bodies[s].walker.yaw), g.bodies[s].at)
         g.bodies[s].look.show(mut g.k, at)
     }
+    if g.here <= 0.0 { return }
     let (l0, r0) = g.hands(0)
     let (l1, r1) = g.hands(1)
     let (a, b) = (l0.lerp(r0, 0.5), l1.lerp(r1, 0.5))
+    // Whoever has just come brings the cloth over.
+    if g.here < 1.0 { if g.me() == 0 { b = a.lerp(b, g.here) } else { a = b.lerp(a, g.here) } }
     let d = a.distance(b)
     let sag = 0.10 + (APART_MAX - 0.8 - d).max(0.0) * 0.20 + g.yard.dip * 0.35
     let turn = math.Quat.from_rotation_y(seq.yaw_of(b.sub(a)) + std.f32.PI * 0.5)
@@ -357,7 +375,7 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, rhi.Net, std.tasks.Tasks }
     g.level.draw(mut g.k)
     g.people()
     g.owls()
-    if g.k.playing() { g.hud() }
+    if g.k.playing() && !g.k.aside { g.hud() }
     g.k.show()
 }
 pub fn main() -> u8 {
