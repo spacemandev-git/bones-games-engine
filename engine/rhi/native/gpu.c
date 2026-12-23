@@ -60,7 +60,13 @@ void bones_gpu_lose(void) { wgpuDeviceDestroy(D); wgpuDevicePoll(D, 0, NULL); }
 #endif
 static void on_err(WGPUDevice const *d, WGPUErrorType t, WGPUStringView m, void *u, void *v) { if (lost) { errcount++; return; } if (in_try) { if (!trying) { if ((trying = calloc(1, m.length + 1))) memcpy(trying, m.data, m.length); } return; } bones_fail("%.*s", (int)m.length, m.data); }
 
-WGPUInstance bones_gpu_instance(void) { if (!I) I = wgpuCreateInstance(NULL); return I; }
+// On Linux only Vulkan will do: OpenGL cannot draw what the engine asks for, and offered in its place it would only hide what is missing.
+WGPUInstance bones_gpu_instance(void) { if (I) return I;
+#if defined(__linux__)
+  WGPUInstanceExtras x = { .chain = { .sType = (WGPUSType)WGPUSType_InstanceExtras }, .backends = WGPUInstanceBackend_Vulkan }; WGPUInstanceDescriptor d = { .nextInChain = &x.chain }; return I = wgpuCreateInstance(&d); }
+#else
+  return I = wgpuCreateInstance(NULL); }
+#endif
 static void make_target(void) { TexRec *r = T[TEX].n > 1 ? T[TEX].p[1] : calloc(1, sizeof *r); if (r->v) wgpuTextureViewRelease(r->v); if (r->t) wgpuTextureRelease(r->t);
   WGPUTextureDescriptor d = { .usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_CopySrc | WGPUTextureUsage_CopyDst | WGPUTextureUsage_TextureBinding, .dimension = WGPUTextureDimension_2D, .size = { W, H, 1 }, .format = WGPUTextureFormat_BGRA8Unorm, .mipLevelCount = 1, .sampleCount = 1 };
   r->t = wgpuDeviceCreateTexture(D, &d); r->v = wgpuTextureCreateView(r->t, NULL); if (T[TEX].n <= 1) put(TEX, r); }
@@ -77,9 +83,9 @@ int32_t bones_gpu_start(WGPUInstance inst, WGPUSurface surf, uint32_t w, uint32_
   if (mode && !strcmp(mode, "low")) { nf = 0; has_ts = 0; lim = (WGPULimits)WGPU_LIMITS_INIT; } // what every browser has, and nothing more
   WGPUDeviceDescriptor d = { .requiredFeatureCount = nf, .requiredFeatures = f, .requiredLimits = &lim, .uncapturedErrorCallbackInfo = { .callback = on_err }, .deviceLostCallbackInfo = { .mode = WGPUCallbackMode_AllowSpontaneous, .callback = on_lost } };
   wgpuAdapterRequestDevice(A, &d, (WGPURequestDeviceCallbackInfo){ .mode = WGPUCallbackMode_AllowSpontaneous, .callback = on_device }); if (!D) return -2; wgpuDeviceGetLimits(D, &lim); lim.nextInChain = NULL;
-  if (S) { WGPUSurfaceCapabilities k = { 0 }; wgpuSurfaceGetCapabilities(S, A, &k); int ok = 0; for (size_t i = 0; i < k.formatCount; i++) ok |= k.formats[i] == SF; ok = ok && k.usages & WGPUTextureUsage_CopyDst; wgpuSurfaceCapabilitiesFreeMembers(k);
+  if (S) { WGPUSurfaceCapabilities k = { 0 }; wgpuSurfaceGetCapabilities(S, A, &k); int ok = 0; for (size_t i = 0; i < k.formatCount; i++) ok |= k.formats[i] == SF; wgpuSurfaceCapabilitiesFreeMembers(k); // k.usages never names CopyDst, which wgpu-native 29.0.1.1 forgets
     if (!ok) { bones_fail("this window takes no BGRA8 pictures"); wgpuDeviceRelease(D); D = NULL; return -3; } }
-  Q = wgpuDeviceGetQueue(D); W = fit(w); H = fit(h); config_surface(); make_target();
+  Q = wgpuDeviceGetQueue(D); W = fit(w); H = fit(h); uint32_t e = errcount; config_surface(); if (errcount != e) { wgpuDeviceRelease(D); D = NULL; return -3; } make_target();
   if (has_ts) { WGPUQuerySetDescriptor q = { .type = WGPUQueryType_Timestamp, .count = 64 }; qs = wgpuDeviceCreateQuerySet(D, &q);
     WGPUBufferDescriptor b = { .usage = WGPUBufferUsage_QueryResolve | WGPUBufferUsage_CopySrc, .size = 32 * 256 }; qres = wgpuDeviceCreateBuffer(D, &b); b.usage = WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst; qmap = wgpuDeviceCreateBuffer(D, &b); }
   return 0; }
