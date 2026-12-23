@@ -3,6 +3,7 @@
 Rigid bodies at a fixed 60 ticks per second. The same calls give the same bits on 1 or 10 threads, native and wasm.
 
 - **Shapes**: sphere, box, capsule, cylinder, convex hull (`World.hull`, `Hull.from_points`), compound, triangle mesh, height field.
+- **Weight**: `World.ballast(shape, center, inertia)` copies a shape with its centre of mass and inertia set by you: cars, boats, tumblers.
 - **Joints**: `ball_joint`, `hinge`, `slider`, `weld`, `rope` (distance), `cone_twist`, and `join` for any mix of six axes. Limits, motors, springs, breaking. `ragdoll` builds a jointed person.
 - **World**: triggers, layers and masks, enter/stay/exit events with impulse, kinematic platforms, forces, impulses, blasts, surface kinds, sleep.
 - **Casts**: `ray`, `sweep`, `overlap`, `closest`; `_if` takes a filter closure, `_all` returns every hit. All answer with `geo.Hit`.
@@ -49,7 +50,7 @@ Heap of 5,000 by threads: 1: 29.5, 2: 18.7, 4: 12.7, 8: 10.0. A 100-ragdoll pile
 - Fast bodies are swept against fixed ones always, against moving ones only with `bullet`.
 - A tower of 20 one-metre boxes sinks about 7 mm per box. Rolling resistance belongs to a body, not to a pair.
 - Snapshots do not hold shapes: make the same shapes in the same order before `restore`.
-- No soft bodies, cloth, fluids or vehicles.
+- No soft bodies, cloth or fluids. Vehicles: push a ballasted body with the wrench `vehicle` returns (`games/rally`).
 
 ## Papers
 
