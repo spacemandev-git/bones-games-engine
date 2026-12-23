@@ -5,6 +5,7 @@ inputs and wishes. Native games come over UDP, browsers and strict networks over
 between the game and the server. For up to 16 players without a server, take `net.Room` ([net](../net/README.md)).
 
 ```sh
+tools/bones new my_world --kind world && tools/bones run my_world --window                # a small game to begin from, with its server
 tools/blood build realm_demo.server.main -o build/plaza-server && build/plaza-server       # prints its key
 REALM_KEY=… tools/blood run realm_visitor.main                                              # a window into it; start several
 ```
