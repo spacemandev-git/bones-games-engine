@@ -219,7 +219,9 @@ fn Run.think(mut r: Run, i: u64) {
     r.glooms[i] = g
 }
 
-pub struct Game { k: kit.Kit, run: Run, look: Look, batch: sprite.Batch, paint: sprite.Painter, camera: sprite.Camera }
+pub struct Game { k: kit.Kit, run: Run, look: Look, batch: sprite.Batch, paint: sprite.Painter, camera: sprite.Camera, was: Option<Seen> = Option.None }
+/// Where things were before the last tick, to draw them between ticks on fast screens.
+struct Seen { hero: (f32, f32), view: (f32, f32), glooms: Vec<(f32, f32)> }
 pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     let k = kit.Kit.open(kit.KitDesc { title: "Fallen Stars", tagline: "Gather $NEED stars and light the beacon", sky: false, mouse_look: false, song: .Some(mixer.SongDesc { mood: .Mystery, key: 9, seed: 6 }) })
     k.bind("dash", "Dash", app.KEY_SPACE, kit.PAD_A)
@@ -239,12 +241,14 @@ fn Game.restart(mut g: Game) {
     let p = spot(g.run.x, g.run.y)
     g.camera.x = p.0 + 60.0
     g.camera.y = p.1 - 20.0
+    g.was = .None
 }
 /// Where a place on the map is in the picture.
 fn spot(x: f32, y: f32) -> (f32, f32) { ((x - y) * 16.0, (x + y) * 8.0) }
 
 fn Game.step(mut g: Game) {
     if g.k.ticks == 1 { g.restart() }
+    g.was = .Some(Seen { hero: (g.run.x, g.run.y), view: (g.camera.x, g.camera.y), glooms: [(q.x, q.y) for q in g.run.glooms] })
     // The screen's right is the map's x and -y; its up is -x and -y.
     let m = g.k.move_stick()
     g.run.step(Wish { x: (m.x - m.y) * 0.7071, y: (-m.x - m.y) * 0.7071, dash: g.k.actions.pressed("dash") })
@@ -403,11 +407,35 @@ fn Game.hud(mut g: Game) {
     g.k.ui = u
 }
 
+fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+/// Draws the round as it is between the last two ticks, which on a screen of 60 pictures a second is the last tick itself.
+fn Game.picture(mut g: Game) {
+    let (time, w, h, k) = (g.k.app.time.to_f32(), g.k.app.w, g.k.app.h, g.k.ease())
+    let s = g.was.clone() ?? Seen { hero: (0.0, 0.0), view: (0.0, 0.0), glooms: [] }
+    if k >= 1.0 || s.glooms.len() != g.run.glooms.len() { return draw(g.run, g.look, time, mut g.batch, g.camera.view(w, h)) }
+    let (r, cam) = (g.run.clone(), g.camera)
+    r.x = mix(s.hero.0, r.x, k)
+    r.y = mix(s.hero.1, r.y, k)
+    for i in 0..r.glooms.len() {
+        r.glooms[i].x = mix(s.glooms[i].0, r.glooms[i].x, k)
+        r.glooms[i].y = mix(s.glooms[i].1, r.glooms[i].y, k)
+    }
+    let back = g.k.back()
+    for m in mut r.motes {
+        m.x -= m.vx * back
+        m.y -= m.vy * back
+        m.z -= m.vz * back
+    }
+    cam.x = mix(s.view.0, cam.x, k)
+    cam.y = mix(s.view.1, cam.y, k)
+    draw(r, g.look, time, mut g.batch, cam.view(w, h))
+}
+
 pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     if !g.k.begin() { return }
     while g.k.tick() { g.step() }
     if !g.k.drawing() { return }
-    draw(g.run, g.look, g.k.app.time.to_f32(), mut g.batch, g.camera.view(g.k.app.w, g.k.app.h))
+    g.picture()
     if g.k.playing() { g.hud() }
     let cmd = rhi.Cmd.new()
     g.paint.draw(mut g.batch, NIGHT, mut cmd)
