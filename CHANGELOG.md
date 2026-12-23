@@ -216,6 +216,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Windmill Village: the child you play is low-poly, `rambler` of `cast`: a face you can read from afar, and a scarf that flies.
 
 ### Fixed
+- `kit`: a move of the whole body (`Hero.learn_whole`) takes the hero along where it travels: a `hit` throws a hero one step back, about a third of a metre, and walls still stop it. Until now the feet slid on the spot.
 - `anim`, `cast`: heavy builds no longer fold their knees flat or put their feet into the belly when they fall or get up, nobody bends a wrist past what a hand can do, the right hand leans on the raised knee in `get_up_back`, `throw` follows through across the body, and moves blend out before they end, so a jab no longer jerks.
 - `anim`: `punch` and `jab` land in front of the chest. They went 42 and 34 cm past it, across the body.
 - `tools/bones playtest` drives on winding roads, brakes before a bend when the game shows it the road with `agent.way`, sails to crates that lie still, and flies: up, down, with more power for climbing, and slow enough to land. It answers people who talk to the player.
