@@ -34,4 +34,4 @@ offer besides, in functions that the game calls, is limited by the `caps` of its
 - One player: `World.who` is a list, but `kit.Body` fills in one.
 - One organ twice in a set brings its scene blocks twice, and the second is left out with a complaint. Make one organ that knows several places instead.
 
-A game without organs is not slower: `Body.show` is `Kit.show` then, and its picture is the same to the last bit.
+A game without organs is not slower: `Body.show` is `Kit.show` then, and its picture is the same to the last bit. What stays is three calls a frame that return at once, together about 0.5 ns, and 32 KB of code. `games/start_third` with an empty set against the same game before organs, five pairs of 900 frames in turns on a busy M-series Mac: 46.3 against 46.6 thousand million instructions (median), 6.8 against 6.9 s of processor time; the runs of one side differ by 5 to 8 %.
