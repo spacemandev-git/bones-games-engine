@@ -71,7 +71,8 @@ pub struct Game {
     drive_time: f32 = 0.0
     /// 0 sunset .. 1 night. Follows the fires.
     dusk: f32 = 0.0
-    carry: f32 = 0.0
+    ticks: app.Ticks = app.Ticks {}
+    moved: View = View {}
     clock: f64 = 0.0
     shown: f32 = 0.0
     thumb: Option<app.Touch> = Option<app.Touch>.None
@@ -368,10 +369,12 @@ fn Shell.play(mut s: Shell, mut g: Game) needs { rhi.Plat, std.tasks.Tasks } {
         g.pitch = (g.pitch + dy * 0.0025).clamp(-0.30, 1.0)
         g.looked = 0.0
     }
-    g.carry = std.f32.min(g.carry + s.app.dt, 0.1)
-    while g.carry > TICK * 0.99 {
-        g.tick(stick, run)
-        g.carry -= TICK
+    let due = g.ticks.due(s.app)
+    let was = g.view_now()
+    for _ in 0..due { g.tick(stick, run) }
+    if due > 0 {
+        let now = g.view_now()
+        g.moved = View { at: now.at.sub(was.at), yaw: now.yaw - was.yaw, pitch: now.pitch - was.pitch, far: now.far - was.far, away: now.away - was.away }
     }
     s.report(g.keeper.walker.at, g.keeper.walker.yaw, g.towers)
 }
@@ -386,14 +389,24 @@ fn Shell.report(mut s: Shell, at: math.Vec3, yaw: f32, towers: [Tower]) {
     }
 }
 
+/// What the ticks move of the view, beside the player's hand.
+@derive(Copy) struct View { at: math.Vec3 = math.Vec3.ZERO, yaw: f32 = 0.0, pitch: f32 = 0.0, far: f32 = 0.0, away: f32 = 0.0 }
+fn Game.view_now(g: Game) -> View { View { at: g.keeper.walker.at, yaw: g.yaw, pitch: g.pitch, far: g.far, away: g.away } }
+/// The view of this picture, which may lie between two ticks.
+fn Game.view_shown(g: Game) -> View {
+    let (t, now, by) = (g.ticks, g.view_now(), g.moved)
+    View { at: t.mix(now.at.sub(by.at), now.at), yaw: t.mix_f(now.yaw - by.yaw, now.yaw), pitch: t.mix_f(now.pitch - by.pitch, now.pitch), far: t.mix_f(now.far - by.far, now.far), away: t.mix_f(now.away - by.away, now.away) }
+}
+
 fn Shell.draw(mut s: Shell, mut g: Game, mut c: rhi.Cmd) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let (w, h) = (s.app.w, s.app.h)
-    let at = g.keeper.walker.at
-    let (sn, cs) = (g.yaw.sin(), g.yaw.cos())
-    let back = v3(sn * g.pitch.cos(), g.pitch.sin(), cs * g.pitch.cos())
+    let seen = g.view_shown()
+    let at = seen.at
+    let (sn, cs) = (seen.yaw.sin(), seen.yaw.cos())
+    let back = v3(sn * seen.pitch.cos(), seen.pitch.sin(), cs * seen.pitch.cos())
     let head = at.add(v3(0.0, 1.5, 0.0)).add(v3(cs, 0.0, -sn).scale(0.55))
     // Tall screens step back, so that there is land on both sides.
-    let far = g.far * std.f32.max(1.0, 1.15 * h.to_f32() / w.to_f32())
+    let far = seen.far * std.f32.max(1.0, 1.15 * h.to_f32() / w.to_f32())
     let eye = head.add(back.scale(far))
     for t in g.towers {
         // The camera slides round a tower rather than into it.
@@ -403,7 +416,7 @@ fn Shell.draw(mut s: Shell, mut g: Game, mut c: rhi.Cmd) needs { rhi.Host, rhi.P
     }
     eye.y = std.f32.max(eye.y, g.map.surface(eye.x, eye.z) + 0.45)
     let target = head.sub(back.scale(3.0)).add(v3(0.0, 0.25, 0.0))
-    let k = soft(0.0, 1.0, g.away)
+    let k = soft(0.0, 1.0, seen.away)
     let drift = g.over().clamp(0.0, 600.0) * 0.05
     let top = g.towers[4].at
     eye = eye.lerp(top.add(v3(12.0 + 2.5 * drift.sin(), 8.0, -15.0)), k)
@@ -421,7 +434,7 @@ fn Shell.draw(mut s: Shell, mut g: Game, mut c: rhi.Cmd) needs { rhi.Host, rhi.P
     let time = g.clock.to_f32()
     // The light stands a little ahead of the flame, or it would bleach the keeper's own sleeve.
     let ahead = v3(-g.keeper.walker.yaw.sin(), 0.0, -g.keeper.walker.yaw.cos())
-    lights.push(firelight(g.keeper.flame().add(ahead.scale(0.45)).add(v3(0.0, 0.45, 0.0)), mix(3.4, 2.4, night), 17.0, time, 1.0))
+    lights.push(firelight(g.keeper.flame().add(at.sub(g.keeper.walker.at)).add(ahead.scale(0.45)).add(v3(0.0, 0.45, 0.0)), mix(3.4, 2.4, night), 17.0, time, 1.0))
     for t in g.towers { if t.since >= 0.0 {
         lights.push(firelight(t.at.add(v3(0.0, 9.9, 0.0)), 210.0, 62.0, time + t.at.x, soft(2.0, 2.8, t.since)))
         // The letters light the foot of the tower.
@@ -436,6 +449,11 @@ fn Shell.draw(mut s: Shell, mut g: Game, mut c: rhi.Cmd) needs { rhi.Host, rhi.P
         g.batch.between(t, fresh)
         g.keeper.drape.between(t, fresh)
         g.fx.look_back((1.0 - t) / 30.0)
+    } else if s.app.live {
+        let (t, fresh) = g.ticks.between()
+        g.batch.between(t, fresh)
+        g.keeper.drape.between(t, fresh)
+        g.fx.look_back(g.ticks.back())
     }
     s.frame.begin(w, h, s.app.time, cam, env, lights)
     g.view.update(mut g.map, s.frame)
