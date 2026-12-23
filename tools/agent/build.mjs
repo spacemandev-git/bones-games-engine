@@ -1,7 +1,7 @@
 // Compiler front end: check, test, lint, build, with answers cut down to file, line, reason and fix.
-import { existsSync, readFileSync, rmSync, cpSync, writeFileSync, readdirSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync, cpSync, writeFileSync, readdirSync, statSync, linkSync } from 'node:fs'
 import { createHash } from 'node:crypto'
-import { join } from 'node:path'
+import { join, dirname } from 'node:path'
 import { ROOT, Refusal, exec, lock, game, games, rel } from './core.mjs'
 import { signature } from './docs.mjs'
 
@@ -62,18 +62,27 @@ function stamp(g) {
   const walk = d => { for (const e of readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : 1)) if (e.isDirectory()) { if (e.name !== 'third_party') walk(join(d, e.name)) } else if (e.isFile()) add(join(d, e.name)) }
   walk(join(ROOT, 'engine')); walk(join(ROOT, 'games', g)); for (const f of ['package.lock', 'workspace.blood', 'tools/build-web.sh']) add(join(ROOT, f)); return h.digest('hex')
 }
+/// Where a program is started from. macOS keeps compiled shaders between runs only for programs with a bundle identity;
+/// all sessions share one name for a game, so they share its shaders.
+function home(ctx, g, exe) {
+  if (process.platform !== 'darwin') return exe
+  const app = ctx.session.path('apps', `${g}.app`, 'Contents', 'MacOS', g); if (existsSync(app) && statSync(app).ino === statSync(exe).ino) return app
+  rmSync(app, { force: true }); linkSync(exe, app)
+  writeFileSync(join(dirname(app), '../Info.plist'), `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>bones.dev.${g.replaceAll('_', '-')}</string><key>CFBundleExecutable</key><string>${g}</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>\n`)
+  return app
+}
 /// Builds into the session's own folder and returns the program, or the folder of the web build. Does nothing when no
 /// source has changed since, so an unchanged game starts at once even when every compiler slot is taken.
 export function build(ctx, g, web) {
   game(g)
   return lock(`${ctx.session.name}-${g}-${web ? 'web' : 'native'}`, async () => {
     const mark = ctx.session.path('stamps', `${g}-${web ? 'web' : 'native'}`), now = stamp(g), exe = ctx.session.path('bin', g), dir = ctx.session.path('web', g, 'game.wasm').slice(0, -10)
-    if (existsSync(mark) && readFileSync(mark, 'utf8') === now && existsSync(web ? join(dir, 'game.wasm') : exe)) return web ? dir : exe
+    if (existsSync(mark) && readFileSync(mark, 'utf8') === now && existsSync(web ? join(dir, 'game.wasm') : exe)) return web ? dir : home(ctx, g, exe)
     rmSync(mark, { force: true })
     if (!web) {
       const r = await exec(BLOOD, ['build', `${g}.main`, '-o', exe], ctx)
       if (r.code) throw new Refusal(`${g} does not build\n${refusals(r.all).slice(0, 8).join('\n')}`)
-      writeFileSync(mark, now); return exe
+      writeFileSync(mark, now); return home(ctx, g, exe)
     }
     const r = await exec(join(ROOT, 'tools/build-web.sh'), [g, dir], ctx)
     if (r.code) throw new Refusal(`${g} does not build for the web\n${refusals(r.all).slice(0, 8).join('\n')}`)
