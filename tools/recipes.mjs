@@ -6,7 +6,7 @@ const root = join(import.meta.dirname, '..'), out = join(root, 'docs/RECIPES.md'
 const GROUPS = {
   'Things in the world': ['door', 'lamp', 'coins', 'flag', 'chimney', 'crates', 'explosion', 'marks'],
   'Land, sky and weather': ['mountains', 'forest', 'village', 'daynight', 'rain'],
-  'Moving about': ['hills', 'jump', 'camera', 'car', 'boat'],
+  'Moving about': ['hills', 'jump', 'camera', 'pad', 'car', 'boat'],
   'Others': ['guard', 'chase', 'talk', 'net', 'realm'],
   'Screen, sound and story': ['pixels', 'health', 'pause', 'save', 'music', 'footsteps', 'cutscene'],
 }
