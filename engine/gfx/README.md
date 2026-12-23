@@ -37,12 +37,12 @@ Whole frames on an **Apple M4 Max** at 1920x1080 with `BONES_TIMES=1`; before an
 |---|---|---|---|---|---|
 | `render_demo`, 428 lights | 5.3 | 4.1 | `net_demo` | 1.2 | 1.1 |
 | `vehicle_demo` | 2.5 | 2.2 | `vfx_demo` | 1.6 | 1.4 |
-| `seq_demo` | 2.5 | 2.2 | `starter`, `mixer_demo` | 1.6 | 1.6 |
+| `seq_demo` | 2.5 | 2.2 | `mixer_demo` | 1.6 | 1.6 |
 | `nav_demo` | 1.8 | 1.5 | `logic_demo` | 1.9 | 2.0 |
 | `gi_demo` | 2.7 | 2.6 | `town_demo` | 5.6 | 6.2 |
-| `mat_demo`, 66 materials | 6.5 | 6.5 | `model_demo` | 2.0 | 3.4 |
+| `mat_demo`, 66 materials | 6.5 | 6.5 | `model_demo` | 2.8 | 3.5 |
 
-"Now" includes lamp shadows, which none of them had before. `model_demo` pays most: two lamps redraw 628,000 triangles, 4 views a frame; without them it costs what it did. Give such models levels, or `shadow: false` to lamps that only tint.
+"Now" includes lamp shadows, which none of them had before. `model_demo` pays most: two lamps redraw 628,000 triangles, 4 views a frame; without them it takes 2.7. Give such models levels, or `shadow: false` to lamps that only tint.
 
 A plain M4 has a quarter of the GPU cores. Four times these numbers keeps all but `mat_demo` and `town_demo` within 16 ms, with `render_demo` just at it. That is an estimate.
 
