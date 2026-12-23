@@ -15,7 +15,7 @@ a.zone_start("ai")     a.zone_end()            a.gpu_zone(4, "water")    a.count
 ```
 
 ## The link
-Native: a Unix socket, mode 0600 in a 0700 folder, from `BONES_LINK`; the first line must be the 48-digit `BONES_LINK_TOKEN` of this run, compared in constant time; one client at a time.
+Native: a Unix socket, mode 0600 in a 0700 folder, from `BONES_LINK`; the first line must be the 48-digit `BONES_LINK_TOKEN` of this run, compared in constant time; one client at a time, the next is served when it leaves.
 Web: `tools/agent/web-host.mjs` holds the page and offers the same socket; the page itself opens no port. No variables, no link: nothing listens.
 Requests are lines, `ID VERB arguments`; replies are one JSON line each, in order, so they can be sent without waiting.
 Verbs: `state`, `step N none|last|all [kind:code:x:y …]`, `input`, `pause`, `resume`, `speed`, `set VALUE NAME`, `call NAME`, `camera`, `shot FILE`, `profile start|stop`, `quit`.
@@ -48,4 +48,6 @@ only if two runs that differ in that input end in the same state everywhere trie
 - Steering is on the ground plane with keys (mouse look only in random input); no gamepad, no flying, no menus beyond one key that starts the game.
 - Playtests run natively; the web build is filmed, driven and profiled through the same link.
 - Frame time ends at the last zone, so waiting for the display is left out. The profiler says when other programs use the GPU or all cores. Browsers round clocks to 0.1 ms and report no memory.
+- `bones` stops its games when it is interrupted; if it is killed outright, a filmed game runs to its last frame and a linked one up to 15 minutes. `mcp` games end with the next server.
+- macOS sometimes holds a game up for 30 to 40 s while it compiles shaders, so tools wait 90 s for one to open its link.
 - The link needs Unix sockets: macOS and Linux, not Windows.

@@ -34,7 +34,7 @@ const complaints = r => [...new Set(readLog(r, 400).split('\n').filter(l => /\[b
 /// Starts a game paused, plays `events` for `frames`, hands the link to `f`, and cleans up. Needs engine/agent.
 async function session(ctx, g, o, f) {
   const p = start(ctx.session, g, { ...o, paused: true, idle: 120 }), stop = () => forget(p.r); ctx.signal?.addEventListener('abort', stop)
-  try { const l = await Link.open(p.r, { dead: () => p.code !== undefined, timeout: o.web ? 90000 : 30000 }); try { return await f(l, p.r) } finally { l.close() } } finally { ctx.signal?.removeEventListener('abort', stop); stop() }
+  try { const l = await Link.open(p.r, { dead: () => p.code !== undefined }); try { return await f(l, p.r) } finally { l.close() } } finally { ctx.signal?.removeEventListener('abort', stop); stop() }
 }
 /// The input of a command. Turning by degrees needs the mouse speed of the game, which it tells after its first tick.
 async function prepare(ctx, g, a, o) {
@@ -51,14 +51,16 @@ async function film(ctx, g, a, frames) {
     return { files, notes: complaints(r), state: { ...state, ...(await l.ask('state')) } }
   })
   if (a.camera) throw new Refusal(`${g} has no free camera`, 'add engine/agent to it: docs/AGENTS_GUIDE.md, "Make it observable"')
-  const script = i ? ctx.session.path('scripts', g + '.txt') : undefined; if (i) writeFileSync(script, toFile(i.events)); const notes = []
+  const script = i ? ctx.session.path('scripts', g + '.txt') : undefined; if (i) writeFileSync(script, toFile(i.events)); const notes = [], live = new Set(), stopAll = () => { for (const r of live) forget(r) }
+  const begin = o => { if (ctx.signal?.aborted) throw new Refusal('cancelled'); const p = start(ctx.session, g, { ...t, size, env, script, ...o }); live.add(p.r); return p }
+  ctx.signal?.addEventListener('abort', stopAll); try {
   if (a.web) for (const [k, n] of frames.entries()) {
-    const p = start(ctx.session, g, { ...t, size, env, script, frames: n })
-    try { const l = await Link.open(p.r, { dead: () => p.code !== undefined, timeout: 90000 }); await l.ask(`frames ${n + 1}`); await l.ask('picture ' + files[k]); l.close(); notes.push(...complaints(p.r)) } finally { forget(p.r) }
+    const p = begin({ frames: n })
+    try { const l = await Link.open(p.r, { dead: () => p.code !== undefined }); await l.ask(`frames ${n + 1}`); await l.ask('picture ' + files[k]); l.close(); notes.push(...complaints(p.r)) } finally { forget(p.r) }
   } else for (let k = 0; k < frames.length; k += 3) await Promise.all(frames.slice(k, k + 3).map(async (n, j) => {
-    const p = start(ctx.session, g, { ...t, size, env, script, frames: n, shot: files[k + j] }), timer = setTimeout(() => forget(p.r), 120000); await p.exited; clearTimeout(timer)
-    const log = reason(p.r); notes.push(...complaints(p.r)); forget(p.r); if (p.code !== 0) throw new Refusal(`${g} stopped before frame ${n} (${p.sig || 'exit code ' + p.code})`, `read what it said:\n${log}`)
-  }))
+    const p = begin({ frames: n, shot: files[k + j] }), timer = setTimeout(() => forget(p.r), 120000); await p.exited; clearTimeout(timer)
+    const log = reason(p.r); notes.push(...complaints(p.r)); forget(p.r); if (ctx.signal?.aborted) throw new Refusal('cancelled'); if (p.code !== 0) throw new Refusal(`${g} stopped before frame ${n} (${p.sig || 'exit code ' + p.code})`, `read what it said:\n${log}`)
+  })) } finally { ctx.signal?.removeEventListener('abort', stopAll); stopAll() }
   return { files, notes: [...new Set(notes)], end }
 }
 const verdict = (files, notes) => { const bad = [...notes, ...files.map(f => { const s = suspicious(load(f)); return s && `${rel(f)}: ${s}` }).filter(Boolean)]; return { ok: !bad.length, text: bad.length ? '\nPROBLEM ' + bad.join('\nPROBLEM ') : '' } }
@@ -119,7 +121,7 @@ export const OPS = {
       game(a.game); if (a.window && a.web) throw new Refusal('window and web cannot be combined'); if (!hasAgent(a.game) && !a.window) throw new Refusal(`${a.game} has no link, so it cannot be driven while it runs`, `use screenshot, sheet or profile, open it with --window, or add engine/agent to it: docs/AGENTS_GUIDE.md`)
       const env = settings(a.game, a.env), t = await target(ctx, a.game, a.web), old = Runs.list(ctx.session).filter(r => r.game === a.game); for (const r of old) Runs.stop(ctx.session, r)
       const p = start(ctx.session, a.game, { ...t, size: sized(a.size), env, headless: !a.window, paused: !a.window }); Runs.keep(ctx.session, p.r)
-      try { if (p.r.linked) { const l = await Link.open(p.r, { dead: () => p.code !== undefined, timeout: a.web ? 90000 : 30000 }); await l.ask('state'); l.close() } else await Promise.race([p.exited, new Promise(r => setTimeout(r, 700))]); if (p.code !== undefined) throw new Refusal(`${a.game} stopped at once`, `read what it said:\n${reason(p.r)}`) } catch (e) { Runs.stop(ctx.session, p.r); throw e }
+      try { if (p.r.linked) { const l = await Link.open(p.r, { dead: () => p.code !== undefined }); await l.ask('state'); l.close() } else await Promise.race([p.exited, new Promise(r => setTimeout(r, 700))]); if (p.code !== undefined) throw new Refusal(`${a.game} stopped at once`, `read what it said:\n${reason(p.r)}`) } catch (e) { Runs.stop(ctx.session, p.r); throw e }
       return { text: `${p.r.id} is running (process ${p.r.pid})${a.window ? ' in a window' : a.web ? ', web, paused at tick 0' : ', headless, paused at tick 0'}${old.length ? '; the older one was stopped' : ''}\nnext: bones play ${a.game} "hold W 2s", bones look, bones state, bones stop` }
     }
   },
