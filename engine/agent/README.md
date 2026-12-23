@@ -111,7 +111,7 @@ In browsers there are no senses, no promises and no `busy`, and the build holds 
 ## The playtester (`tools/agent/playtest.mjs`)
 It learns what each key does (moves, turns, jumps, in the frame of the player or of the world), walks to markers with A* over a grid it fills by bumping into things, jumps what it can, and tries every
 other key on arrival. A goal that takes many blows says what is left of it with `probe("NAME distance", x)`; the tester goes on as long as that falls. If that fails it searches with random moves, keeping the best (hill climbing over replays). Random input runs beside it. Proofs are replays: a control is dead, and a game locked,
-only if two runs that differ in that input end in the same state everywhere tried. Slow frames count only when slow in four replays, and are only told, not judged,
+only if two runs that differ in that input end in the same state everywhere tried. Frames are timed, here and in `bones profile`, in a process that compiles all shaders at its start, as for a player; the others compile what they first use (`BONES_LAZY`), which would stop the picture in the middle of play. Slow frames count only when slow in four replays, and are only told, not judged,
 while other programs use the GPU (asked of macOS, and of `nvidia-smi` on Linux); so is one lone slow frame while the load is above the number of cores. Without a terminal it prints one line a phase to stderr. Interrupted, it tells the goals and findings it has.
 The random search for one goal ends after a minute.
 

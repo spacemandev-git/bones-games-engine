@@ -34,6 +34,8 @@ test('the healthy game passes and is won', async () => { const r = await run('')
     if (bug === 'fall') { const s = await replay(f, bug); assert.ok(s.player[1] < -9) } if (bug === 'stuck') { const a = await replay(f, bug), b = await replay(f, bug); assert.equal(signature(a), signature(b)); assert.ok(a.player[2] < -33.9) }
   })
 })
+// The driver keeps what it once compiled: without its memory every run is somebody's first.
+test('a pipeline first drawn with in the middle of play is no slow frame: players have it from the start', async () => { const r = await playtest(own('late'), 'agent_demo', { exe, env: { LATE: '1', __GL_SHADER_DISK_CACHE: '0', MESA_SHADER_CACHE_DISABLE: 'true' }, crowded: '', load: '' }); assert.ok(r.ok, r.text) })
 test('without copies of the game the same is found', async () => { const r = await playtest(ctx, 'agent_demo', { exe, copies: false, env: { BUG: 'unreachable' } }); assert.deepEqual(r.findings.map(f => f.kind), ['goal not reached'], r.text); assert.equal(r.done.length, 1) })
 test('paths are written for every run', async () => { const r = await playtest(own('paths'), 'agent_demo', { exe, draw: false, paths: true }), t = readFileSync(own('paths').session.path('playtest', 'agent_demo-paths.txt'), 'utf8'); assert.match(r.text, /\npaths: /); assert.ok(t.split('\n').filter(l => /^run /.test(l)).length > 10); assert.equal(t.split('\n').filter(l => /^reached /.test(l)).length, 2) })
 test('without drawing goals and controls are still judged', async () => { const r = await playtest(ctx, 'agent_demo', { exe, draw: false, env: { BUG: 'dead' } }); assert.deepEqual(r.findings.map(f => f.kind), ['dead control'], r.text); assert.deepEqual(r.images, []); assert.match(r.text, /nothing was drawn/) })

@@ -340,7 +340,7 @@ async function climb(w, goal, find, distance, m, seed) {
 /// about one a second to the end, so that a GPU error late in the run is seen on a slow machine too.
 /// Returns the time of each tick [[tick, ms]], how many were drawn in a row, the GPU errors [{ t, n }], the log and the last state.
 async function film(w, h, ticks, seconds = 8) {
-  const r = await Run.open(w, { events: [], t: 0 }, { fresh: true }), errors = []; let t0 = Date.now(), last = 0, row = 0, drawn = 0, state
+  const r = await Run.open(w, { events: [], t: 0 }, { fresh: true, timed: true }), errors = []; let t0 = Date.now(), last = 0, row = 0, drawn = 0, state
   try {
     await r.link.ask('profile start')
     for (const [n, e] of chunks(h.events, ticks)) for (let left = n, ev = e; left > 0; left -= EVERY, ev = '') {

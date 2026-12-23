@@ -31,7 +31,8 @@ const past = (events, t) => events.filter(e => e.t < t).map(e => `${e.t}:${e.kin
 
 /// One process. `saves` are its copies: the tick, the input that led there, when last used.
 class Host {
-  constructor(w) { this.w = w; this.saves = []; this.used = 0; this.t = 0; this.p = start(w.session, w.game, { exe: w.exe, web: w.webDir, size: SIZE, env: w.env, paused: true, idle: 600, lazy: true, blind: w.blind }); this.born = Date.now(); w.runs.add(this.p.r); this.up = this.boot(); this.up.catch(() => {}) }
+  /// Shaders are compiled when first used, or a process would take seconds to begin. That stops the picture in the middle of play, so one whose frames are `timed` compiles all at the start, as for a player.
+  constructor(w, timed = false) { this.w = w; this.saves = []; this.used = 0; this.t = 0; this.p = start(w.session, w.game, { exe: w.exe, web: w.webDir, size: SIZE, env: w.env, paused: true, idle: 600, lazy: !timed, blind: w.blind }); this.born = Date.now(); w.runs.add(this.p.r); this.up = this.boot(); this.up.catch(() => {}) }
   async boot() {
     const { w } = this; this.link = await Link.open(this.p.r, { dead: () => this.p.code !== undefined, say: t => { if (!w.told) { w.told = true; w.say(t) } } }); w.starts.push(Date.now() - this.born); this.first = await this.link.ask('state')
   }
@@ -56,16 +57,16 @@ export class Lab {
   constructor(w, size) { this.w = w; this.size = size; this.all = new Set(); this.free = []; this.queue = []; this.closed = false }
   /// More than two only where memory is plentiful or games are light: a big one takes a few hundred megabytes.
   static room() { return process.platform === 'linux' && freemem() > 12e9 ? 4 : 2 }
-  add() { if (this.w.signal?.aborted) throw new Refusal('cancelled'); const h = new Host(this.w); this.all.add(h); return h }
-  /// A process for `base`; `fresh` asks for one that has simulated nothing yet.
-  async take(base, fresh, early) {
+  add(timed) { if (this.w.signal?.aborted) throw new Refusal('cancelled'); const h = new Host(this.w, timed); this.all.add(h); return h }
+  /// A process for `base`; `fresh` asks for one that has simulated nothing yet, `timed` for a new one whose frame times count.
+  async take(base, fresh, early, timed) {
     for (;;) {
       if (this.w.signal?.aborted) throw new Refusal('cancelled')
       for (const h of this.free.filter(h => h.p.code !== undefined)) { this.free.splice(this.free.indexOf(h), 1); h.end() }
-      const fits = h => fresh ? h.t === 0 : early ? h.t === 0 || h.best(base) >= 0 : h.t === 0 || h.saves.length || h.t === 1 && !h.used, list = this.free.filter(fits)
+      const fits = h => fresh ? h.t === 0 : early ? h.t === 0 || h.best(base) >= 0 : h.t === 0 || h.saves.length || h.t === 1 && !h.used, list = timed ? [] : this.free.filter(fits)
       const h = list.toSorted((a, b) => { const [i, k] = [a.best(base), b.best(base)]; return (b.saves[k]?.t ?? 0) - (a.saves[i]?.t ?? 0) })[0]
       if (h) { this.free.splice(this.free.indexOf(h), 1); return h }
-      if (this.all.size < this.size) return this.add()
+      if (this.all.size < this.size) return this.add(timed)
       if (this.free.length) { this.free.pop().end(); continue }
       await new Promise(ok => this.queue.push(ok))
     }
@@ -80,9 +81,9 @@ export class Lab {
 
 /// A game being played, and the input it has received. `base` is a history to replay first.
 export class Run {
-  static async open(w, base = { events: [], t: 0 }, { fresh = false } = {}) {
+  static async open(w, base = { events: [], t: 0 }, { fresh = false, timed = false } = {}) {
     // Input in the very first tick: only a new process, or one that has been there, will do.
-    const early = base.events.some(e => e.t < 1), h = await w.lab.take(base, fresh, early), r = new Run(); r.w = w; r.host = h
+    const early = base.events.some(e => e.t < 1), h = await w.lab.take(base, fresh, early, timed), r = new Run(); r.w = w; r.host = h
     try {
       await h.up; if (!fresh && !early && base.t > 0) await h.ready()
       const i = fresh ? -1 : h.best(base); let from = h.t; r.link = h.link; r.p = h.p; r.state = h.first
