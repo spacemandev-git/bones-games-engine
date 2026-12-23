@@ -1,0 +1,201 @@
+/// A game seen from above: jellies climb out of three wells in a garden at night. Strike them, roll out of their leaps,
+/// and outlast three waves. The world is `assets/garden.scene`: edit it while the game runs.
+namespace start_top
+
+const WELLS: [str; 3] = ["well_1", "well_2", "well_3"]
+/// Small jellies and kings of each wave.
+const WAVES: [(u32, u32); 3] = [(3, 0), (4, 1), (5, 2)]
+const HEARTS: u32 = 5
+/// Seconds of a sword stroke and of a roll, and metres the sword reaches.
+const STROKE: f32 = 0.36
+const ROLL: f32 = 0.32
+const REACH: f32 = 2.3
+const SLASH: str = """
+    0 hips turn_r 24 spine turn_r 34 lean 6 arm_r up 78 back 34 elbow_r bend 40 hand_r grip 1 arm_l forward 30 elbow_l bend 60
+    0.08 snap hips turn_l 10 spine turn_l 20 lean 12 arm_r up 74 forward 74 elbow_r bend 4 arm_l back 20 out 24
+    0.2 hips turn_l 26 spine turn_l 44 lean 14 arm_r up 40 forward 88 in 30 elbow_r bend 24
+    0.36 idle hand_r grip 1
+"""
+
+/// What starts anew with every round. `swing` and `rolled` are seconds since the last stroke and roll, `safe` those
+/// nothing can hurt the player, `coming` the jellies still in the wells, kings last.
+@derive(Copy) struct Round { wave: u32 = 0, coming: u32 = 3, hearts: u32 = HEARTS, felled: u32 = 0, swing: f32 = 9.0, rolled: f32 = 9.0, safe: f32 = 0.0, way: math.Vec3 = math.Vec3.NEG_Z }
+pub struct Game { k: kit.Kit, level: kit.Level, hero: kit.Hero, stroke: anim.Anim, arms: Vec<f32>, hand: u64, jellies: Vec<Jelly> = [], r: Round = Round {} }
+
+pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
+    let k = kit.Kit.open(kit.KitDesc {
+        title: "Moon Garden", tagline: "Outlast three waves of jellies", assets: "games/start_top/assets", sky: false, mouse_look: false
+        camera: "top distance 14.5 pitch -54 fov 40 lead 0.25", song: .Some(mixer.SongDesc { mood: .Mystery, key: 9, seed: 3 })
+    })
+    k.bind("strike", "Strike", app.KEY_SPACE, kit.PAD_X)
+    k.bind("roll", "Roll", app.KEY_LSHIFT, kit.PAD_A)
+    k.ready()
+    k.sound("swing", "sword swing")
+    k.sound("squish", "slime squish")
+    k.sound("pop", "big slime splash")
+    k.sound("hurt", "punch hit")
+    k.sound("roll", "cloth whoosh")
+    k.sound("wave", "deep gong")
+    k.sound("win", "fanfare")
+    k.effect("dust", "small puff of light grey dust")
+    let l = kit.Level.open(k, "garden")
+    let h = kit.Hero.new(mut k, mut l.world, anim.HumanDesc { height: 1.75, hair_style: .Short, hair: math.Vec3.new(0.55, 0.42, 0.2), shirt: math.Vec3.new(0.62, 0.10, 0.09), trousers: math.Vec3.new(0.16, 0.12, 0.10), shoes: math.Vec3.new(0.12, 0.06, 0.03), sleeves: 1.0 }, math.Vec3.ZERO, 0.0)
+    let rig = h.look.rig.clone()
+    let stroke = anim.Recipe.parse(SLASH).clip(rig) catch { anim.Bad { .. } => anim.bake_stride(rig, "still", anim.Move { forward: 0.0 }) }
+    let arms = rig.mask(["spine"], 1.0) catch { anim.Bad { .. } => Vec.filled(rig.len(), 0.0) }
+    Game { k, level: l, hero: h, stroke, arms, hand: std.num.max(rig.find("hand_r"), 0).to_u64() }
+}
+fn Game.restart(mut g: Game) {
+    let (pos, yaw) = g.level.spawn_of("player")
+    g.hero.place(mut g.level.world, pos, yaw)
+    g.level.reset()
+    for j in g.jellies { g.level.world.remove(j.body.body) }
+    g.jellies = []
+    g.r = Round {}
+}
+fn Game.step(mut g: Game) needs { std.tasks.Tasks } {
+    if g.k.ticks == 1 { g.restart() }
+    let r = g.r
+    r.swing += kit.TICK
+    r.rolled += kit.TICK
+    r.safe -= kit.TICK
+    let go = g.k.move_world()
+    if go.length() > 0.1 { r.way = go.normalize_or_zero() }
+    if g.k.actions.pressed("roll") && r.rolled > 0.7 {
+        r.rolled = 0.0
+        r.safe = r.safe.max(ROLL + 0.1)
+        g.k.hear("roll")
+        let _ = g.k.burst("dust", g.hero.body.pos)
+    }
+    let rolling = r.rolled < ROLL
+    g.hero.run = if rolling { 11.0 } else if r.swing < STROKE { 2.0 } else { 5.2 }
+    g.hero.step(mut g.level.world, if rolling { r.way } else { go }, true, false, r.swing > STROKE)
+    if g.k.actions.buffered("strike") && r.swing > STROKE {
+        g.k.actions.consume("strike")
+        r.swing = 0.0
+        r.felled += g.strike()
+    }
+    if r.swing < STROKE {
+        let up: Vec<anim.Xf> = g.hero.look.pose.clone()
+        g.stroke.sample(r.swing, mut up)
+        anim.blend_masked(mut g.hero.look.pose, up, g.arms, ((STROKE - r.swing) * 12.0).min(1.0))
+        anim.to_world(g.hero.look.rig, g.hero.look.pose, mut g.hero.look.world)
+    }
+    for i in 0..g.jellies.len() { if g.think(i) && r.safe < 0.0 {
+        r.hearts -= 1
+        r.safe = 1.2
+        g.k.hear("hurt")
+        g.k.rig.shake.trauma = 0.6
+    } }
+    g.level.step(mut g.k, g.hero.body.pos)
+    if r.coming > 0 && g.k.ticks % 45 == 0 {
+        g.hatch(r.coming <= WAVES[r.wave].1)
+        r.coming -= 1
+    }
+    let left = g.jellies.len().to_u32() + r.coming
+    if left == 0 {
+        r.wave += 1
+        r.hearts = std.num.min(r.hearts + 2, HEARTS)
+        if r.wave < 3 { r.coming = WAVES[r.wave].0 + WAVES[r.wave].1 }
+        g.k.hear(if r.wave < 3 { "wave" } else { "win" })
+    }
+    // What is left of a wave falls with every blow: the playtester goes on as long as it does.
+    let blows = if r.wave < 3 { r.coming * 2 + std.num.min(r.coming, WAVES[r.wave].1) * 3 } else { 0 }
+    for j in g.jellies { blows += j.hp }
+    for i in 0..3u32 {
+        if i > r.wave { blows += WAVES[i].0 * 2 + WAVES[i].1 * 5 }
+        g.k.agent.probe("wave_${i + 1} distance", if r.wave > i { 0.0 } else { blows.to_f32() })
+        g.k.agent.goal("wave_${i + 1}", r.wave > i)
+        g.k.agent.marker("wave_${i + 1}", g.nearest(99.0) ?? g.hero.body.pos)
+    }
+    g.k.agent.probe("hearts", r.hearts.to_f32())
+    g.r = r
+    if r.wave == 3 || r.hearts == 0 {
+        let (title, stars): (str, u32) = if r.wave < 3 { ("The jellies win", 0) } else { ("The garden sleeps", if r.hearts > 3 { 3 } else { 2 }) }
+        g.k.over(title, stars, [ui.Score { label: "Jellies", value: "${r.felled}" }, ui.Score { label: "Time", value: ui.clock(g.k.ticks.to_f32() / 60.0) }])
+    }
+}
+/// The place of the nearest jelly.
+fn Game.nearest(g: Game, reach: f32) -> Option<math.Vec3> {
+    let (best, far): (Option<math.Vec3>, f32) = (.None, reach)
+    for j in g.jellies { if j.body.pos.distance(g.hero.body.pos) < far {
+        far = j.body.pos.distance(g.hero.body.pos)
+        best = .Some(j.body.pos)
+    } }
+    best
+}
+/// Turns to the nearest jelly and hits everything in front. Returns how many that was the end of.
+fn Game.strike(mut g: Game) -> u32 {
+    g.k.hear("swing")
+    let at = g.hero.body.pos
+    if g.nearest(REACH + 1.0) is .Some(p) { g.hero.yaw = seq.yaw_of(p.sub(at)) }
+    let alive: Vec<Jelly> = []
+    for j in g.jellies {
+        let to = j.body.pos.sub(at)
+        if to.length() > REACH + j.body.d.radius || to.normalize_or_zero().dot(seq.heading(g.hero.yaw, 0.0)) < -0.2 {
+            alive.push(j.clone())
+            continue
+        }
+        let _ = g.k.burst_as("slime_burst", vfx.Place { pos: j.body.pos, tint: if j.king { math.Vec3.new(4.0, 0.4, 1.2) } else { math.Vec3.ONE }, seed: g.k.ticks.to_u32() })
+        g.k.rig.shake.trauma = 0.25
+        g.k.hear_at(if j.hp > 1 { "squish" } else { "pop" }, j.body.pos)
+        if j.hp > 1 { alive.push(Jelly { hp: j.hp - 1, hurt: 0.22, aim: to.normalize_or_zero(), mood: .Rest, left: 0.35, ..j.clone() }) } else { g.level.world.remove(j.body.body) }
+    }
+    let felled = g.jellies.len() - alive.len()
+    g.jellies = alive
+    felled.to_u32()
+}
+/// The jellies; the sword follows the hand, a trail of light follows the sword.
+fn Game.cast(mut g: Game) {
+    let alpha = g.k.alpha()
+    for j in g.jellies { if g.level.model(if j.king { "king.txt" } else { "slime.txt" }) is .Some(m) { j.draw(mut g.k, m) } }
+    let body = math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(g.hero.yaw), g.hero.at(alpha))
+    if g.level.model("sword.txt") is .Some(m) { g.k.batch.push(m, body.mul(g.hero.look.world[g.hand].to_mat4()).mul(math.Mat4.from_rotation_translation(math.Quat.from_rotation_x(-1.57), math.Vec3.new(0.07, 0.0, 0.0)))) }
+    let t = (g.r.swing - 0.05) / 0.2
+    if t > 0.0 && t < 1.0 { if g.level.model("slash.txt") is .Some(m) {
+        g.k.batch.push_tinted(m, body.mul(math.Mat4.from_scale_rotation_translation(math.Vec3.splat(0.9 + t * 0.25), math.Quat.from_rotation_y(0.9 - t * 1.5), math.Vec3.new(0.0, 1.0, 0.0))), math.Vec4.splat(1.0 - t))
+    } }
+}
+fn Game.hud(mut g: Game) {
+    let u = g.k.ui
+    u.open("hearts", ui.Area { anchor: .TopLeft, dx: 22.0, dy: 18.0, dir: .Row, gap: 6.0 })
+    for i in 0..HEARTS { u.icon(.Heart, 32.0, if i < g.r.hearts { ui.rgb(0xff4d6a) } else { ui.rgb(0x2a2d44) }) }
+    u.close()
+    u.open("wave", ui.Area { anchor: .TopRight, dx: 22.0, dy: 18.0 })
+    u.scene_text("Wave ${std.num.min(g.r.wave + 1, 3)} of 3", 26.0)
+    u.close()
+    g.k.ui = u
+}
+
+pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    if !g.k.begin() { return }
+    if g.level.follow(mut g.k) { g.restart() }
+    if g.level.ready { while g.k.tick() { g.step() } }
+    g.hero.film(mut g.k, g.level.world)
+    if !g.k.drawing() { return }
+    g.level.draw(mut g.k)
+    g.hero.draw(mut g.k)
+    g.cast()
+    if g.k.playing() { g.hud() }
+    g.k.show()
+}
+pub fn main() -> u8 {
+    provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
+        let g = init()
+        let saves: Vec<Game> = []
+        while !g.k.app.quit {
+            frame(mut g)
+            agent.rewind(g.k.agent.wish(), mut g, mut saves)
+        }
+        app.log("gpu ms: opaque ${rhi.timing(1)} late ${rhi.timing(2)} post ${rhi.timing(3)} sky ${rhi.timing(20) + rhi.timing(21) + rhi.timing(22) + rhi.timing(23)}, cpu ${g.k.cpu_ns / 1000} us")
+        0
+    }
+}
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat } { std.hot.box_new(init()) } }
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { rhi.Host, rhi.Plat, par.Web } {
+        let g: Game = std.hot.box_take(h)
+        frame(mut g)
+        std.hot.box_put(h, move g)
+    }
+}
