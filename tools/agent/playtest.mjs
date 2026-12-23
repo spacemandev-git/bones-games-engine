@@ -54,6 +54,9 @@ async function learn(w, base, controls) {
   return { idle, controls: list, yaw, movers, turners: list.filter(c => Math.abs(c.turn) > 0.002), jumps: list.filter(c => c.rise > 0.15 && speed(c) < 0.004), speed: speed(best), mouse: Math.abs(mouse) > 1e-4 ? mouse : 0, best }
 }
 
+/// True when a marker went along with the player: a point kept ahead of a vehicle, not a place to walk to.
+export const keepsAhead = (p0, p1, m0, m1) => { const [x, z] = [p1[0] - p0[0], p1[2] - p0[2]], n = Math.hypot(x, z); return n > 2 && ((m1[0] - m0[0]) * x + (m1[2] - m0[2]) * z) / (n * n) > 0.6 }
+
 /// Steers with a learned model over a map it draws by walking into things.
 class Pilot {
   constructor(w, model, run) { this.w = w; this.m = model; this.run = run; this.deadly = new Set(); this.combos = [[], ...model.movers.map(c => [c]), ...model.turners.filter(c => !model.movers.includes(c)).map(c => [c]), ...pairs([...new Set([...model.movers, ...model.turners])])].map(l => ({ keys: l.map(c => c.key), move: clamp(l.reduce((s, c) => [s[0] + c.move[0], s[1] + c.move[1]], [0, 0]), model.speed), turn: l.reduce((s, c) => s + c.turn, 0) })) }
@@ -76,10 +79,26 @@ class Pilot {
   /// Walks to `goal`'s marker and does what may be needed there. Resolves to { done } or { why }.
   async seek(goal, find, limit) {
     const { m } = this; this.least = this.rest(goal); this.useful = null; this.vain = this.lost = 0; let cell = Math.min(4, Math.max(0.5, m.speed * 15)), tries = 0
-    while (tries < 3) { const r = await this.leg(goal, find, limit, cell); if (r.done || r.stop) return r; this.why = r.why; tries++; cell *= tries === 1 ? 0.6 : 1.4 }
+    while (tries < 3) { let r = await this.leg(goal, find, limit, cell); if (r.ahead) { this.drives = await this.drive(goal, find, limit); r = this.drives; this.walks = !r.done } if (r.done || r.stop) return r; this.why = r.why; tries++; cell *= tries === 1 ? 0.6 : 1.4 }
     return { why: this.why }
   }
+  /// Follows a marker that keeps ahead, as on a road: holds the key that goes, and turns only when it points well away.
+  async drive(goal, find, limit) {
+    const { w, m } = this, go = m.movers.toSorted((a, b) => Math.hypot(...b.move) - Math.hypot(...a.move))[0], t0 = this.run.t; let last = this.run.state.player, since = t0
+    while (this.run.t - t0 < limit) {
+      const s = this.run.state, p = s.player, to = find(s); if (this.run.met.has(goal)) return { done: true }
+      if (this.run.t - (this.run.kept ?? 0) > 240) await this.run.keep()
+      const bad = hazard(w, s); if (bad) { w.report(bad.kind, bad.text, this.run.history, bad.hint, s); return { stop: true, why: bad.text } }
+      if (!p || !to) return { why: 'its marker disappeared' }
+      const d = flat(p, to); if (d < w.closest.d) w.closest = { d, history: this.run.history, p, state: s }
+      if (flat(p, last) > 1) { last = p; since = this.run.t } else if (this.run.t - since > 600) return { why: `holding "${go.name}" moves the player no more` }
+      const off = wrap(Math.atan2(p[0] - to[0], p[2] - to[2]) - m.yaw(s)), side = Math.abs(off) > 0.6 ? m.turners.find(c => c !== go && Math.sign(c.turn) === Math.sign(off)) : null
+      await this.run.step(EVERY, side ? [go.key, side.key] : [go.key])
+    }
+    return this.run.met.has(goal) ? { done: true } : { why: `not there after ${secs(limit)} of driving` }
+  }
   async leg(goal, find, limit, cell) {
+    const first = this.run.state.player, mark = find(this.run.state)
     const run = () => this.run, blocked = new Set(),  key = (x, z) => `${Math.floor(x / cell)},${Math.floor(z / cell)}`, t0 = this.run.t; let trail = [], bumps = [], cleared = 0, off = 0, near = Infinity, seenGoals = JSON.stringify(this.run.state.goals)
     const deadly = new Set([...this.deadly].map(s => key(...JSON.parse(s))))
     for (;;) {
@@ -92,6 +111,7 @@ class Pilot {
       const was = trail.at(-1); if (was && p && Math.hypot(p[0] - was.p[0], p[1] - was.p[1], p[2] - was.p[2]) > Math.max(3, this.m.speed * (run().t - was.t) * 5) && ++this.w.falls < 40) { if (await this.leap(trail, find)) { trail = []; bumps = []; continue } const again = await this.retreat(trail); deadly.add(key(...again)); trail = []; bumps = []; continue }
       const bad = hazard(this.w, s); if (bad) { if (bad.kind === 'fell out of the world' && await this.leap(trail, find)) { trail = []; bumps = []; continue } const again = await this.recover(bad, trail, cell); if (!again) return { stop: true, why: bad.text }; deadly.add(key(...again)); trail = []; bumps = []; continue }
       if (!target) return { why: 'its marker disappeared' }
+      if (!this.walks && first && mark && (this.drives || keepsAhead(first, p, mark, target))) return { ahead: true }
       if (run().t - t0 > limit) return { why: `not there after ${secs(limit)} of trying` }
       if (JSON.stringify(s.goals) !== seenGoals) { seenGoals = JSON.stringify(s.goals); blocked.clear(); cleared = 0 }
       const d = flat(p, target); near = Math.min(near, d); if (d < this.w.closest.d) this.w.closest = { d, history: run().history, p, state: s }
@@ -221,15 +241,16 @@ async function climb(w, goal, find, distance, m, seed) {
   w.closest = { d: best.d, history: best.h }; return { h: best.h }
 }
 
-/// Plays a run once more in a new process and draws it: every tick for `seconds`, then every sixth for as long again.
+/// Plays a run once more in a new process and draws it: every tick for `seconds`, then every sixth for as long again, then
+/// about one a second to the end, so that a GPU error late in the run is seen on a slow machine too.
 /// Returns the time of each tick [[tick, ms]], how many were drawn in a row, the GPU errors [{ t, n }], the log and the last state.
 async function film(w, h, ticks, seconds = 8) {
-  const r = await Run.open(w, { events: [], t: 0 }, { fresh: true }), errors = []; let t0 = Date.now(), last = 0, row = 0, state
+  const r = await Run.open(w, { events: [], t: 0 }, { fresh: true }), errors = []; let t0 = Date.now(), last = 0, row = 0, drawn = 0, state
   try {
     await r.link.ask('profile start')
     for (const [n, e] of chunks(h.events, ticks)) for (let left = n, ev = e; left > 0; left -= EVERY, ev = '') {
-      const age = (Date.now() - t0) / 1000, how = w.blind ? 'none' : age < seconds ? 'all' : age < seconds * 2 ? 'last' : 'none'
-      state = await r.link.ask(`step ${Math.min(left, EVERY)} ${how} ${ev}`); if (how === 'all') row = state.tick; if (state.gpuErrors > last) { errors.push({ t: state.tick, n: state.gpuErrors - last }); last = state.gpuErrors }
+      const age = (Date.now() - t0) / 1000, how = w.blind ? 'none' : age < seconds ? 'all' : age < seconds * 2 || !state || state.tick - drawn >= 60 ? 'last' : 'none'
+      state = await r.link.ask(`step ${Math.min(left, EVERY)} ${how} ${ev}`); if (how === 'all') row = state.tick; if (how !== 'none') drawn = state.tick; if (state.gpuErrors > last) { errors.push({ t: state.tick, n: state.gpuErrors - last }); last = state.gpuErrors }
       // The first picture waits for shaders: that is not play.
       if (state.tick <= EVERY) t0 = Date.now()
     }

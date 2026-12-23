@@ -145,6 +145,8 @@ pub struct View {
     /// Samples whose slopes are stale, and whether the far shadows are.
     stale: Option<Rect> = Option.None
     dark: bool = true
+    /// The next band of the far shadows to work out again; `BANDS` when none is left.
+    band: u32 = BANDS
     lit_for: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
     /// Whole tiles and quarter tiles for the camera, then for each cascade.
     counts: [u32; 10] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
@@ -435,9 +437,17 @@ pub fn View.update(mut v: View, mut m: Map, f: gfx.Frame) needs { rhi.Host } {
     for k in 1..5u64 { v.cast_triangles += (v.counts[k * 2].to_u64() * 4 + v.counts[k * 2 + 1].to_u64()) * q }
 }
 /// Records what must be worked out before drawing: materials once, slopes after edits, far shadows when the sun moves.
+/// Frames over which the far shadows follow a sun that moved: all at once they cost milliseconds.
+const BANDS: u32 = 8
+/// First row of samples of band `k` of `n` rows, and its groups of eight rows.
+fn band_of(n: u32, k: u32) -> (u32, u32) {
+    let groups = (n + 7) / 8
+    let (a, b) = (groups * k / BANDS, groups * (k + 1) / BANDS)
+    (a * 8, b - a)
+}
 /// `timer` is a GPU timer slot, 0 for none.
 pub fn View.compute(mut v: View, mut c: rhi.Cmd, timer: u32) needs { rhi.Host } {
-    if v.baked && v.stale is .None && !v.dark && !v.near.stale { return }
+    if v.baked && v.stale is .None && !v.dark && !v.near.stale && v.band >= BANDS { return }
     c.compute(timer)
     if !v.baked {
         c.pipeline(v.bake_pipe)
@@ -465,11 +475,20 @@ pub fn View.compute(mut v: View, mut c: rhi.Cmd, timer: u32) needs { rhi.Host } 
         c.group_at(0, v.job_group, 256)
         c.dispatch((v.n + 7) / 8, (v.n + 7) / 8, 1)
     }
-    if v.dark || edited {
+    let whole = edited || !v.baked
+    if v.dark && v.band >= BANDS && !whole {
+        v.band = 0
+        v.dark = false
+    }
+    if whole || v.band < BANDS {
+        let (row, rows) = if whole { (0u32, (v.n + 7) / 8) } else { band_of(v.n, v.band) }
+        jobs[129] = row
         c.pipeline(v.sun_pipe)
         c.group(1, v.ground_group)
         c.group_at(0, v.job_group, 512)
-        c.dispatch((v.n + 7) / 8, (v.n + 7) / 8, 1)
+        if rows > 0 { c.dispatch((v.n + 7) / 8, rows, 1) }
+        v.band = if whole { BANDS } else { v.band + 1 }
+        if whole { v.dark = false }
     }
     for h in v.halves {
         if (h.once && v.baked) || (!h.once && !edited && !v.near.stale) { continue }
@@ -481,7 +500,6 @@ pub fn View.compute(mut v: View, mut c: rhi.Cmd, timer: u32) needs { rhi.Host } 
     rhi.write_u32(v.job, 0, jobs)
     v.baked = true
     v.stale = .None
-    v.dark = false
     v.near.stale = false
 }
 /// Tiles of the camera (0) or of a cascade (1 and up).
@@ -518,6 +536,17 @@ test "tiles cover the ground around the eye once, without gaps" {
     for j in 5..70i32 { for i in 3..60i32 { assert g.sample(i, j) >= lo && g.sample(i, j) <= hi } }
     let (a, z) = b.span(-300.0, -300.0, 500.0, 500.0, true)
     assert a <= -60.0 && z >= 60.0
+}
+test "the bands of the far shadows cover every row once" {
+    for n in [1u32, 7, 64, 100, 1025, 2049] {
+        let next: u32 = 0
+        for k in 0..BANDS {
+            let (row, rows) = band_of(n, k)
+            assert row == next
+            next += rows * 8
+        }
+        assert next >= n && next < n + 8
+    }
 }
 test "ground wholly under the floor is left out, seen or casting" {
     let none = math.Vec4.new(0.0, 0.0, 0.0, 1.0)

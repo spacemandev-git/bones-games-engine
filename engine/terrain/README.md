@@ -64,6 +64,7 @@ size and load without a jump; the most that was left is a few pixels on stones f
 
 - Drainage follows brushes only when `drain` is called, and it looks at the whole map (about 0.15 s). Fine tiles are cut
   from the map as it was when they loaded.
+- When the sun moves by a quarter of a degree the far shadows follow it over eight frames, an eighth of the map in each.
 - A height edit works out far shadows and mip levels for the whole map again; its GPU time was not measured.
 - The coarse map of a world stays in memory; only the fine tiles come and go.
 - `describe` knows about a hundred words. Close-up grass is a texture; blades belong to a plant system.
