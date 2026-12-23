@@ -34,7 +34,7 @@ const key = read(`${set}/questions.key`).trim().split('\n').slice(1).map(l => JS
 tell(key.length > 1 && !key.some(a => key.some(b => a.id !== b.id && a.episode === b.episode && a.from < b.from + b.seen + b.frames && b.from + b.seen < a.from + a.seen)), 'no shown frame lies in the answer to another question', JSON.stringify(key))
 const given = kind => { const f = ask('fake', kind, set, `${set}/${kind}`), r = ask('score', set, `${set}/${kind}`); tell(f.ok && r.ok, `the answers of ${kind} are read`, f.text + r.text); return +r.text.match(/^drift +([\d.]+)/m)?.[1] }
 const [truth, late] = [given('truth'), given('late')]; tell(truth === 100 && late < 90, 'the truth gets 100, a second too late does not', `${truth} and ${late}`)
-const proof = ask('proof', set); tell(proof.ok && /\nok: the truth is first/.test(proof.text), 'each fault that can be tried is found', proof.text)
+const proof = ask('proof', set); tell(proof.ok && /\nno verdict, for there are too few worlds/.test(proof.text) && !/WRONG/.test(proof.text), 'proof finds nothing wrong, and gives no verdict from one world', proof.text)
 const none = ask('score', set, 'docs'); tell(!none.ok && /holds no answer/.test(none.text), 'a folder without answers is refused', none.text)
 mkdirSync(join(root, `${set}/odd`)); run('mkfifo', `${set}/odd/a.tar`); run('ln', '-s', '/dev/zero', `${set}/odd/b.tar`)
 const odd = run('timeout', '20', 'build/bench_models', 'score', set, `${set}/odd`)

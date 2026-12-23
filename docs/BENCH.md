@@ -135,22 +135,20 @@ To judge runs somebody sent you: `tools/bones bench score their_folder`. It read
 
 ## World models: does yours know the game?
 You have trained a model that sees a first stretch of a game and the actions, and predicts the pictures that follow. `bench models` compares its predictions with what the game really did. Your model
-runs on your side; here only files are read. No real learned model has been measured with it yet: what the tests have shown so far is that they find faults that were built in on purpose.
-
-**First a small one**, to see each step work before you record for hours:
-```
-tools/bones record start_third --hours 0.08 --variants 6 --hold-out 3 --branches 4 --size 128x128 --layers rgb,depth,ids,classes --out data/small
-tools/bones bench models proof data/small
-```
-With so few worlds the report calls its numbers too few to trust, and is right.
+runs on your side; here only files are read. **It is a check for your own model, against its last version, and not a ranking of models**: whoever has the data has the answers too. No real learned model has been
+measured with it yet: what the tests have shown so far is that they find faults that were built in on purpose, and that tricks which know nothing get nothing.
 
 **1. Record.** Train on the split `train` alone; the questions come from `test`, whose worlds the model has never seen. `--branches 4` goes on from each moment in four ways, which the test of actions needs.
 The second set is for the test of new worlds: the same options, another seed.
 ```
-tools/bones record start_third --hours 20 --branches 4 --size 128x128 --layers rgb,depth,ids,classes --out data/village
-tools/bones record start_third --hours 1 --branches 4 --size 128x128 --layers rgb,depth,ids,classes --seed 2 --out data/village_again
+tools/bones record start_third --hours 2 --length 12 --branches 4 --hold-out 20 --size 128x128 --layers rgb,depth,ids,classes --out data/village
+tools/bones record start_third --hours 0.5 --length 12 --branches 4 --hold-out 20 --size 128x128 --layers rgb,depth,ids,classes --seed 2 --out data/village_again
 ```
-**2. Ask.** `tools/bones bench models plan data/village --known data/village_again` writes `data/village/questions`. `plan.jsonl` has a question a line: `id`, how many frames are shown (`seen`), how many to
+An hour takes about 4 GB at this size, so these are 10 GB. Of 100 worlds 20 are held out. More hours give your model more to learn from; what makes the numbers surer is more worlds with questions in them. To try the way
+first, take `--hours 0.2 --length 8 --variants 10 --hold-out 5` for both: 1.5 GB, a few minutes, and numbers that rest on about four worlds, too few to trust, as the report will say.
+
+**2. Ask.** `tools/bones bench models plan data/village --known data/village_again` writes the folder `data/village/questions`, which is for your model, and `data/village/questions.key`, which is not: it says where
+the questions come from, and the true pictures lie in `data/village` itself. So give the model that folder alone. `plan.jsonl` has a question a line: `id`, how many frames are shown (`seen`), how many to
 predict (`frames`), and the `actions` that lead from each frame to the next, in the order of `actions` in `plan.json`. `shown.tar` holds the shown frames. A question about branches shows one picture, since
 the four ways share no more than that.
 
@@ -176,21 +174,25 @@ with tarfile.open(f"{out}/answers.tar", "w") as tar:
             b.seek(0)
             tar.addfile(t, b)
 ```
-**4. Score.** `tools/bones bench models score data/village my_answers`. Every number goes from 0 to 100 and stands there with its spread and what it means:
+**4. Score.** `tools/bones bench models score data/village my_answers`. Every number goes from 0 to 100 and stands there with its spread, with what it means, and with what those get who know nothing: the last picture, held, and the
+same blurred. A number that is not clearly above these two says nothing for your model.
 
 | Test | Question | Good to know |
 | --- | --- | --- |
 | action | Do other actions lead to another future, and to the right one? | 25 is guessing among four |
-| memory | Is a thing still there after one has looked away? | under 50 it is not |
-| space | Does the picture move as the camera does? | 0 stands still, 50 to 75 moves without sense |
-| events | Does the coin vanish, the reward come, the goal fall, and just then? | 0 never says anything; false alarms cost points |
-| drift | How long does it hold? | a curve second by second, and when it falls apart |
-| worlds | Does it hold where it was never trained? | only for a model that is clearly better at home than who knows nothing |
+| memory | Is a thing still there after one has looked away? | about 50 and less: not there, or not sharp, or not in its exact place |
+| space | Does the picture move as the camera does? | 0 stands still or moves without sense |
+| events | Does the coin vanish, the reward come, the goal fall, and just then? | 0 says nothing; false alarms cost points |
+| drift | How long does it hold? | a curve second by second. Blur helps here: who does not know does better to blur than to guess sharply |
+| worlds | Does it hold where it was never trained? | a share of drift in known worlds. Read both drifts, and no number if it is not good in known worlds either |
 
-Two models differ only when their numbers are further apart than their spreads. The report says when a number rests on too few stretches of play, and how many the test of new worlds would need.
-A future that is possible but not the true one counts as wrong: nobody can know where a passer will go. So 100 is not to be reached, and two models on the same questions tell more than one number alone: `tools/bones bench models compare data/village answers_a answers_b`.
+The spread comes from the scatter between worlds, not between pictures: a hundred questions in two villages are two villages. Under five worlds the report says "too few to trust"; five to twenty of either kind show a
+difference of 10 points. A future that is possible but not the true one counts as wrong: nobody can know where a passer will go. So 100 is not to be reached.
 
-`tools/bones bench models proof data/village` tries the tests themselves on your set: eight predictors with known faults, no training needed. What each number cannot tell stands in
+Is the new version better than the last? `tools/bones bench models compare data/village answers_new answers_old` goes question by question, which sees much smaller differences than two reports side by side, and says
+"tie" where the difference is within the spread. Do not choose among many versions by it and then quote the best number: record questions with another `--seed` for that.
+
+`tools/bones bench models proof data/village` tries the tests themselves on your set: predictors with known faults, no training needed. It says where the set has too few worlds for a verdict. What each number cannot tell stands in
 [tools/bench_models](../tools/bench_models/README.md).
 
 **5. The last test: does it teach?** A model that knows the game can stand in for it. Train an agent in the model alone, and a second one, for as many steps, in the [real game](../engine/episode/README.md#live).
