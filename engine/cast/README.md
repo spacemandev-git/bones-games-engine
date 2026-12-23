@@ -1,6 +1,6 @@
 # cast
 
-Finished characters from text recipes: bodies with faces that blink, hands with fingers, hair in locks, clothes with
+Finished characters from text recipes: bodies with faces that blink, hands with fingers, hair in fine strands, clothes with
 thickness and hems, gear that is worn at its edges. No files are loaded: every surface is a function of (u, v), and
 the skeleton is the one `anim` uses, so every move, gait and clip of `anim` works on them.
 
@@ -21,25 +21,49 @@ Built over several frames: `let job = cast.begin("ranger", …)?`, each frame `i
 `job.progress()` for a loading picture. `Actor.share(a)` makes a second one with the same models.
 
 **Recipes.** `cast.recipe("ranger")` is the text: one part a line, `part key=value`. `cast.from_text(name, text, options)`
-builds your own. `Options.extra` adds lines, `Options.without` leaves parts out, `cast.colours(name)` lists the colours to
+builds your own. `Options.without` leaves parts of it out, `Options.extra` adds lines: both together put your own part in the place of one, `cast.colours(name)` lists the colours to
 change. `games/cast_view` takes pictures: `WHO=ranger AT=face|chest|hands|feet TURN=30 MOVE=wave LEVEL=0`;
 `MOVE=stress` goes through hard poses, `WHO=adult|woman|child|stout|thin` shows bodies without clothes over them, and
 `WHO=wayfarer,wayfarer AT=face EXTRA="-hair;hair cut=bun|beard"` tries lines.
+
+**Hair.** `hair cut=NAME`: `curtain` (parted in the middle, ears free), `side` (side parting), `crop` (short, rough top), `chin` (one edge at the
+chin), `layers` (to the shoulders), `back` (combed back) or `plain`. Every number of a cut can be changed, and so makes a new one:
+
+| | |
+| --- | --- |
+| `long` `full` `flick` | length, volume, how far tips stand off, in metres for a head of 0.26 |
+| `front` `sides` `back` | heights of the hairline over the jaw, `fringe`: the lowest hair over the brows |
+| `part` `sweep` `open` | the parting as an angle from the middle of the forehead, how clear it is (0 none, 1), how far aside hair is drawn from the face |
+| `over` `short` `layers` | 0 frees the ears, 1 covers them; what is left of length and volume at the sides; 0 cuts all to one edge |
+| `rough` `curl` `wisps` | tips that stand every way, waves, loose hairs |
+| `wide` `locks` `seed` | half the width of a lock, how many (120), another throw of the same cut |
+
+It is a cap that covers the whole scalp, broad locks in three rows, and narrow ones over them, all cut out of one computed
+picture of hairs (no file); the nearest level has 320 narrow ones and 120 single hairs, about 9,000 to 14,000 triangles, the farthest 480. Hats and helmets press it flat. Fur (`fur on=beard|mane|brow|cheeks|trunk|arms|legs`) and plumes are bands of the same picture; `Root.long` shortens a tuft of your own `tufts`.
 
 `hero.repaint(mut batch, other)` dresses an actor in the colours of the same character made again, without new GPU memory.
 
 | | triangles near / middle / far | made in |
 | --- | --- | --- |
-| ranger | 60,932 / 23,850 / 8,950 | 24 ms |
-| explorer | 43,102 / 16,516 / 6,144 | 17 ms |
-| knight | 72,110 / 27,950 / 10,474 | 27 ms |
-| witch | 57,922 / 22,674 / 8,662 | 27 ms |
+| ranger | 65,880 / 23,534 / 8,718 | 24 ms |
+| explorer | 48,362 / 16,212 / 5,888 | 17 ms |
+| knight | 73,060 / 27,822 / 10,502 | 27 ms |
+| witch | 61,366 / 22,512 / 8,534 | 27 ms |
 | robot | 19,832 / 7,110 / 2,612 | 14 ms |
-| fox | 48,068 / 20,560 / 9,422 | 25 ms |
-| giant | 40,354 / 17,904 / 9,026 | 25 ms |
-| keeper | 49,806 / 19,198 / 7,326 | 22 ms |
+| fox | 60,220 / 20,432 / 8,646 | 25 ms |
+| giant | 56,346 / 17,760 / 7,994 | 25 ms |
+| keeper | 56,306 / 19,362 / 7,158 | 22 ms |
 
 Measured natively with all three levels together; `step` cuts it into small pieces. Levels change at `hero.levels`, in heights of the character.
+
+**What dangles.** Scarf ends, belt ends, pouches and flasks are chains of joints with weight (`dangle.blood`): they trail in the air, lie on
+the body and the skirt below them, and come to rest. A new one is `j.dangle(name, slot, pins, path, Swing { … })` in `Job.plan` and
+`chain_bones(…)` where its surface is made; it knows joints only, so it serves every look. Arms keep clear of trunk, thighs and pouches (`clear_arms`).
+
+**What comes through.** `Probe` skins any model whose parts are closed surfaces and measures how deep they cross, and which faces lie in one
+plane and flicker: `let p = Probe.of(c, 1)`, then `p.look(c.models[1], actor.skin, "run")` or `p.tour(…)` for every way of going and every move,
+then `p.worst()`. `Probe.new(model, joint names, surfaces, rules)` takes parts and rules of your own. All of it without a picture:
+`BONES_HEADLESS=1 BONES_DRAW=0 POKES=1 WHO=ranger build/cast_view`, two to ten seconds a character. `POKES=run,sit` looks at some moves only.
 
 **Joints.** Every character has these, whatever its look; more hang below them for skirts, cloaks, hair and tails. `_l` stands for `_r` too.
 
@@ -71,8 +95,10 @@ open and closed), or `anim.shape_hand(rig, mut pose, side, anim.Hand { close: 0.
 `hips`, `limbs`, `belly`, `hands`, `feet`, `neck`, `bust`, `baby`.
 
 **Low-poly people.** The line `look facet` in a recipe builds body, face, hair, hands, clothes and boots from few large planes, on the
-same skeleton and with the same moves. `wayfarer` and `wanderer` are such people without gear, to start from.
+same skeleton and with the same moves. `wayfarer` and `wanderer` are such people without gear, to start from. `rambler` is a child in coat and scarf, the hero of `games/start_third`.
 `hair` then reads a cut: `hair cut=crop|swept|parted|long|ponytail|braid|bun|curls|shaved color= tip= volume= length= parting= front= temple= side= nape=`.
+Brows take the colour of the hair line unless `face` gets its own `hair`. Children: `body baby=1 head=1.4 neck=0.1`; old people: `face age=1`, which hollows the cheeks
+and lets every plane of the skin show.
 `beard full=0.008 length=0.02 droop=0.012 moustache=no jaw=no cheeks=no` lies on the jaw and moves with it. `face anger=1` draws the brows down, below 0 lifts
 them; `face smile=0.6` lifts the corners of the mouth.
 
@@ -131,6 +157,24 @@ palemaw's petals on it, as near as arms and stem reach: about 1.7 m and 2.5 m fr
 palemaw's stem is up to an eighth shorter where it winds tightly. They meet neither walls nor each other, and their legs do not
 avoid their own claws and wings.
 
+**Gear and heroes.** With `look facet` a recipe also takes belts with buckles, `pouch`, `strap`, `harness`, `jerkin`, `shoulders`, `panels`, `bracers`,
+`gauntlets`, `cloak`, `hood`, `scarf`, `tabard`, `apron`, `braid`, `scar`, and things to hold: `sword`, `axe`, `hammer`, `bow` with `quiver`, `staff`, `shield`,
+`lantern`. The top of `armoury.blood` lists their settings. `fighter`, `archer`, `mender`, `veteran` and `smith` wear them; copy one and change it. They
+have 7,000 to 12,500 triangles near, 1,900 to 3,000 a dozen steps away and up to 900 far off.
+
+```blood
+let hero = cast.Fighter.new(cast.Actor.new(mut batch, cast.make("fighter", cast.Options {})?))?
+hero.play("draw")?                                  // hero.moves() names all
+hero.tick(act, dt) { x, z => ground(x, z) }         // instead of actor.tick
+for e in hero.said { if e == "hit" { … } }          // take, stow, hit, leap, block, fetch, nock, loose, gather, cast
+hero.actor.draw(mut batch, eye)
+```
+
+A weapon has a joint of its own, a place where it is stowed and a way it lies in the hand (`Cast.weapons`). Each move is a recipe of `anim.describe` for the
+body and a path for the weapon through space; the arms follow the weapon, so both hands stay on it. `hero.learn(name, body, path)` adds or replaces a
+move, and the top of `fight.blood` explains paths. `hero.tip()` is the point of the blade or the crystal of a staff, `hero.light()` how strongly it shines,
+`hero.arrow()` an arrow in the air, which `hero.stuck()` stops. Fingers do not avoid what they do not hold, and blades do not feel walls or each other.
+
 **Cloth.** Cloaks and the skirts of tunics, robes, vests and coats are grids of joints (`cloak_{column}_{row}`,
 `skirt_{column}_{row}`) that hang, trail in the wind of walking, and then open until they are clear of legs, trunk, arms, sword
 and pack. `drape_tests.blood` skins cloth and body through every way of walking and every move, and measures the deepest crossing:
@@ -151,4 +195,5 @@ and may pass through cloth. Colours are per vertex, so patterns finer than the m
 Parts: body face hair hands torso arms legs feet; ears braids fur tail horns; shirt tunic vest coat robe cloak scarf cowl
 trousers boots gloves; belt strap pouch pack flask lantern hat sword; helmet cuirass pauldrons plates; robot.
 
-Source: S. Worley, "A Cellular Texture Basis Function" (1996), for the grain of leather and horn.
+Sources: S. Worley, "A Cellular Texture Basis Function" (1996), for the grain of leather and horn; J. Kajiya and T. Kay, "Rendering Fur with Three
+Dimensional Textures" (1989), and S. Marschner et al., "Light Scattering from Human Hair Fibers" (2003), for the light on hair.

@@ -26,5 +26,5 @@ All shapes, people, movements, sounds and colours come from the code in this fol
 On the machine it was built on (a desktop NVIDIA GPU) 1920x1080 takes 1.3 to 1.8 ms of GPU time, day or night, and about 1 ms of script time.
 Up to 410,000 triangles stand in the world; far grass is thinned. Resolution follows the measured time.
 
-Limits: villagers walk set paths, the glider has one speed, and the people have no fingers.
+Limits: villagers walk set paths, and the glider has one speed.
 Settings: `HOUR=0..1`, `CAM=ex,ey,ez,tx,ty,tz`, `HERO=x,y,z,yaw`, `RUNG=1` (flowers open) or `RUNG=4` (lanterns too).
