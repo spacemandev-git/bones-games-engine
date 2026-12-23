@@ -9,12 +9,26 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 ## [Unreleased]
 
 ### Added
+- Threads in the browser: `par.chunks` runs on up to four threads there, with no change to your game and with the same bits. Build again with `tools/build-web.sh` or `tools/pack.sh` and publish the whole folder: it holds a second game file and `isolate.js`. A static host needs no settings, and threads start with a player's second visit; on itch.io switch on "SharedArrayBuffer support". Without them the game runs on one thread as before. [How it works](docs/WEB_THREADS.md).
+
+  What it gives, in Chromium on an M4 Mac at 960x540:
+
+  | Scene | Frames per second, 1 thread | 4 threads | Game code per frame, 1 thread | 4 threads |
+  | --- | --- | --- | --- | --- |
+  | 25,000 walkers finding their way | 18 | 60 | 53.3 ms | 7.7 ms |
+  | 6,000 falling bodies | 10 | 48 | 95.4 ms | 13.8 ms |
+  | 3,000 falling bodies | 55 | 60 | 12.6 ms | 7.0 ms |
+  | 10,000 walkers | 59 | 60 | 6.5 ms | 2.8 ms |
+  | A cloth curtain; 4,000 dancers | 56 to 60 | 54 to 56 | 3 to 4 ms | no gain |
+
+  Big crowds, much physics and the making of large worlds gain. Light scenes do not, nor do those that wait for the graphics card.
+- `foliage.grow_in` grows a plant in a bark that you made yourself, and `geo.Steps` is an exact, quick table for a rising function from 0..1 to a byte, such as a colour curve.
 - `swift tools/test/safari.swift build/web/GAME` runs a web build, or every scene of a built site, in Safari's engine on a Mac: first picture, frame rate, GPU errors, a screenshot.
+- `tools/test.sh`: every test side by side; `--changed` runs only those your changes touch.
 
 ### Faster
-- Games load sooner, above all in browsers: models are shaded in half the time, leaves and bark are painted faster, and plants without bark no longer paint one. The pictures are the same.
+- Loading: models are shaded in half the time, plants are painted faster, and a browser game with sound no longer stands still for up to a second while the sound starts.
 - The first visit in Safari is shorter: a game that loads goes on while its shaders are prepared, those of the first picture come first, and grass takes two pipelines instead of six.
-- In Chrome a game with sound no longer stands still for up to a second when it opens the sound.
 
 ## [0.1.0] - 2026-12-22
 

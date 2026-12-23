@@ -53,7 +53,7 @@ Against a 10 cm grid of any-angle paths: mean length 1.003, worst 1.10; routes 1
 - Moving platforms are no ground: use a door zone and an authored link.
 - There is no snapshot in bytes: for rollback keep a `clone()` of the crowd, and of the world and mesh if doors or things move.
 - `Crowd.remove` does not free the number, so a crowd that people keep joining and leaving grows; make a new one now and then.
-- The web runs on one thread: count on the right-hand column or worse there.
+- The web may have only one thread: count on the right-hand column or worse there.
 
 ## Papers
 Euclidean distance transform for shrinking walkable ground: Danielsson 1980. Convex merging: Hertel and Mehlhorn 1983. String pulling: Lee and Preparata 1984. Avoidance: van den Berg, Guy, Lin and Manocha, *Reciprocal n-body collision avoidance*, 2011. Volumes: Nash, Daniel, Koenig and Felner, *Theta\**, 2007; Amanatides and Woo 1987. Cars: Dubins 1957; Dolgov, Thrun, Montemerlo and Diebel 2008; Coulter 1992 (pure pursuit).

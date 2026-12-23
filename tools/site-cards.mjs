@@ -15,7 +15,8 @@ for (const line of readFileSync('site/demos.txt', 'utf8').split('\n')) {
   if (!what) throw Error(`site/demos.txt: "${line}" needs a folder, a name and what one does there`)
   if (!existsSync(join(build, 'game.wasm.gzip'))) { left.push(`${id}: no build`); continue }
   const part = f => existsSync(join(build, f)) ? statSync(join(build, f)).size : 0, film = part('film.mp4')
-  const n = bytes(build) - part('small.webp') - film - part('film.webp'), to = join(out, 'demo', id)
+  // A visitor loads the game for one thread or the one for several, not both.
+  const n = bytes(build) - part('small.webp') - part('game.threads.wasm.gzip') - film - part('film.webp'), to = join(out, 'demo', id)
   if (film > 2.5e6) throw Error(`the film of ${id} is over 2.5 MB`)
   cpSync('site/player.html', join(to, 'index.html'))
   const d = { id, folder, name, what, keys, touch, n, film, still: existsSync(still) }

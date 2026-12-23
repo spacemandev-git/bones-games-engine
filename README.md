@@ -212,7 +212,7 @@ From start to finish: [docs/AGENTS_GUIDE.md](docs/AGENTS_GUIDE.md). Rules of thi
 | Platform | State |
 | --- | --- |
 | macOS, Apple silicon | Works. Most of the engine was made on it, and the numbers below are from it. |
-| Browser: Chromium | Works, through WebGPU. One thread. |
+| Browser: Chromium | Works, through WebGPU. Up to four threads where the page may share memory, else one. |
 | Linux, x86-64 and arm64 | Native: every demo runs on an NVIDIA GB10 (arm64) through Vulkan, most were also run on an RTX 5090 (x86-64). Tried without a window so far. Most run in Chromium there too: [docs/LINUX.md](docs/LINUX.md). |
 | Windows | No build yet. |
 | Browser: Safari's engine | The eight demos of the web site ran in WebKit on macOS 27 (M4 Max) without a GPU error; Safari itself has not been tried. It compiles shaders one at a time, so the first start of a demo can take a minute. |
@@ -231,14 +231,14 @@ One Apple M4 with 10 cores, 1920 × 1080, **while many other programs were using
 | Meadow with 162,000 plants | 16 ms opaque pass | uses up the goal of 16 ms for a whole game by itself |
 | 5,000 rigid bodies in a heap, all awake | 7.4 to 9.5 ms a tick | 10 threads; 29.5 ms on one |
 | 1,000 animated people | 0.13 ms CPU | all cores, best; 0.23 ms typical |
-| 10,000 walkers in a crowd | 1.3 to 2.2 ms a tick | all threads; 12 to 18 ms on one, as in a browser |
+| 10,000 walkers in a crowd | 1.3 to 2.2 ms a tick | all threads; 12 to 18 ms on one, as in a browser that shares no memory |
 | City with 4,125 buildings and 50,500 trees | 260 to 400 ms, once | to generate |
 | Rollback for two players | 4.9 KB/s each | simulated 120 ms round trip, 20 ms jitter, 5 % loss |
 | Starter game for the browser | 2.8 MB of wasm | 1.1 MB with gzip |
 
 ## Limits
 
-- Browser builds run on one thread: what takes 5 ms on many cores can take 40 ms there.
+- Browser builds run on one thread, or on up to four where the page may share memory ([how](docs/WEB_THREADS.md)): what takes 5 ms on many cores can take 40 ms there.
 - No hardware ray tracing. No block-compressed textures from files.
 - Audio has been checked by analysis, never by ear.
 - Play across the internet needs a relay that you run ([tools/relay](tools/relay)). Packets are signed, not encrypted. Two physical machines have not been tried.
@@ -263,7 +263,7 @@ The package READMEs name further limits.
 | Senses | `mixer` `ui` `sprite` `seq` |
 | Making | `model` `asset` `gltf` `agent` `hotload` |
 
-How they fit together: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Commands for people: `tools/blood check`, `tools/blood test engine/NAME`, `tools/blood lint`.
+How they fit together: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Commands for people: `tools/blood check`, `tools/test.sh NAME` (tests of one package; all without a name), `tools/blood lint`.
 Use `tools/blood` instead of `blood`: it limits how many compilers run at once.
 
 ## Contributing
