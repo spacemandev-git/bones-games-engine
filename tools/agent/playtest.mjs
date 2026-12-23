@@ -2,7 +2,7 @@
 // each finding by replaying the same input from the start: games are deterministic, so two replays that differ in one key
 // differ only because of that key.
 import { writeFileSync } from 'node:fs'
-import { Refusal, rel, busy, gpuBusy } from './core.mjs'
+import { Refusal, rel, busy, gpuBusy, reads } from './core.mjs'
 import { start, Link, forget, readLog } from './link.mjs'
 import { compile, fromFile, isFile, toFile, keyName, padName, EV, chunks } from './script.mjs'
 import { Lab, Run, EVERY, PAD, AXIS, SIZE, heldAt, released } from './lab.mjs'
@@ -38,7 +38,9 @@ async function learn(w, base, controls) {
   const face = s => s.player?.[3] ?? 0, view = s => s.heading ?? face(s), v0 = view(idle[0]), refs = [view, face, () => v0]; let yaw = view
   const toLocal = (dx, dz, a) => [dx * Math.cos(a) - dz * Math.sin(a), dx * Math.sin(a) + dz * Math.cos(a)]
   const read = (seen, ref) => { const a = seen[k].player, b = ref[k].player; if (!a || !b || a.includes(null) || b.includes(null)) return { move: [0, 0], turn: 0, rise: 0 }; const [x, z] = toLocal(a[0] - b[0], a[2] - b[2], v0); return { move: [x / HOLD, z / HOLD], turn: wrap(yaw(seen[k]) - yaw(ref[k])) / HOLD, rise: Math.max(...seen.map((s, i) => (s.player?.[1] ?? 0) - (ref[i].player?.[1] ?? 0))) } }
-  for (const c of list) { Object.assign(c, read(c.seen, idle)); c.alive = !same(c.seen, idle); if (c.alive) c.proof = { base, with: [] } }
+  // Put elsewhere at once, as by a key that brings a car back to the road, is not walking.
+  const jumped = seen => { const [p, a, q, b] = [seen[0], idle[0], seen[k], idle[k]].map(x => x.player); return p && a && q && b && flat(p, a) > 0.5 && flat(p, a) > flat(q, b) * 0.6 }
+  for (const c of list) { Object.assign(c, read(c.seen, idle)); if (jumped(c.seen)) c.move = [0, 0]; c.alive = !same(c.seen, idle); if (c.alive) c.proof = { base, with: [] } }
   const speed = c => Math.hypot(...c.move), movers = list.filter(c => speed(c) > 0.004), best = movers.toSorted((a, b) => speed(b) - speed(a))[0]
   if (!best) return { idle, controls: list, yaw, movers, turners: [], jumps: [], speed: 0, mouse: 0 }
   // Steering wheels and sprint keys only show while something moves the player.
@@ -54,8 +56,24 @@ async function learn(w, base, controls) {
   return { idle, controls: list, yaw, movers, turners: list.filter(c => Math.abs(c.turn) > 0.002), jumps: list.filter(c => c.rise > 0.15 && speed(c) < 0.004), speed: speed(best), mouse: Math.abs(mouse) > 1e-4 ? mouse : 0, best }
 }
 
+/// What to say when rounds were lost on the way to a goal that was not reached.
+export const lostText = ends => ends.length ? `; the round ended${ends.length > 1 ? ` ${ends.length} times, first` : ''} at ${secs(ends[0].t)} ("${ends[0].text}") and began again` : ''
+/// The way out: a world in which nobody loses, for tests only.
+export const calm = (g, env = {}) => env.CALM !== undefined ? 'even with CALM the round is lost: look at what ends it' : reads(g, 'CALM') ? `let the tester play without losing: bones playtest ${g} --env CALM=1` : `if a player can lose here, give the tester a calm world: where the game decides that a round is lost, ask \`app.env("CALM") is .Some(_)\` first, then run bones playtest ${g} --env CALM=1`
+
 /// True when a marker went along with the player: a point kept ahead of a vehicle, not a place to walk to.
 export const keepsAhead = (p0, p1, m0, m1) => { const [x, z] = [p1[0] - p0[0], p1[2] - p0[2]], n = Math.hypot(x, z); return n > 2 && ((m1[0] - m0[0]) * x + (m1[2] - m0[2]) * z) / (n * n) > 0.6 }
+
+/// Says whether there is time left to reach a marker. A marker that jumps on once the player is there is a checkpoint, and the next
+/// one gets as much time again, up to ten times.
+export const checkpoints = limit => {
+  let t0, first, was, near = Infinity
+  return (run, mark) => {
+    const { t } = run, p = run.state.player; t0 ??= t; first ??= t; if (!p || !mark) return t - t0 < limit
+    if (was && flat(was, mark) > 8 && near < flat(was, mark) && t - first < limit * 10) t0 = t
+    if (!was || flat(was, mark) > 8) near = Infinity; was = mark; near = Math.min(near, flat(p, mark)); return t - t0 < limit
+  }
+}
 
 /// Steers with a learned model over a map it draws by walking into things.
 class Pilot {
@@ -79,14 +97,26 @@ class Pilot {
   /// Walks to `goal`'s marker and does what may be needed there. Resolves to { done } or { why }.
   async seek(goal, find, limit) {
     const { m } = this; this.least = this.rest(goal); this.useful = null; this.vain = this.lost = 0; let cell = Math.min(4, Math.max(0.5, m.speed * 15)), tries = 0
-    while (tries < 3) { let r = await this.leg(goal, find, limit, cell); if (r.ahead) { this.drives = await this.drive(goal, find, limit); r = this.drives; this.walks = !r.done } if (r.done || r.stop) return r; this.why = r.why; tries++; cell *= tries === 1 ? 0.6 : 1.4 }
+    while (tries < (this.w.losses > 2 ? 3 : 1)) { let r = await this.leg(goal, find, limit, cell); if (r.ahead) { this.drives = await this.drive(goal, find, limit); r = this.drives; this.walks = !r.done } if (r.done || r.stop) return r; this.why = r.why; tries++; cell *= tries === 1 ? 0.6 : 1.4 }
     return { why: this.why }
+  }
+  /// Lets the autopilot of the game play on, with the hands off the keys.
+  async ride(goal, find, limit) {
+    const { w } = this, clock = checkpoints(limit), round = this.run.round
+    while (clock(this.run, find(this.run.state))) {
+      if (this.run.met.has(goal)) return { done: true }; if (this.run.round !== round) return { why: 'the round ended under the autopilot' }
+      if (this.run.t - (this.run.kept ?? 0) > 240) await this.run.keep()
+      const s = this.run.state, bad = hazard(w, s), to = find(s); if (bad) { w.report(bad.kind, bad.text, this.run.history, bad.hint, s); return { stop: true, why: bad.text } }
+      if (to && s.player && flat(s.player, to) < w.closest.d) w.closest = { d: flat(s.player, to), history: this.run.history, p: s.player, state: s }
+      await this.run.step(EVERY, [])
+    }
+    return this.run.met.has(goal) ? { done: true } : { why: `the autopilot was not there after ${secs(limit)}` }
   }
   /// Follows a marker that keeps ahead, as on a road: holds the key that goes, and turns only when it points well away.
   async drive(goal, find, limit) {
-    const { w, m } = this, go = m.movers.toSorted((a, b) => Math.hypot(...b.move) - Math.hypot(...a.move))[0], t0 = this.run.t; let last = this.run.state.player, since = t0
-    while (this.run.t - t0 < limit) {
-      const s = this.run.state, p = s.player, to = find(s); if (this.run.met.has(goal)) return { done: true }
+    const { w, m } = this, clock = checkpoints(limit), round = this.run.round, go = m.movers.toSorted((a, b) => Math.hypot(...b.move) - Math.hypot(...a.move))[0], t0 = this.run.t; let last = this.run.state.player, since = t0
+    while (clock(this.run, find(this.run.state))) {
+      const s = this.run.state, p = s.player, to = find(s); if (this.run.met.has(goal)) return { done: true }; if (this.run.round !== round) return { why: 'the round was lost on the way' }
       if (this.run.t - (this.run.kept ?? 0) > 240) await this.run.keep()
       const bad = hazard(w, s); if (bad) { w.report(bad.kind, bad.text, this.run.history, bad.hint, s); return { stop: true, why: bad.text } }
       if (!p || !to) return { why: 'its marker disappeared' }
@@ -99,23 +129,24 @@ class Pilot {
   }
   async leg(goal, find, limit, cell) {
     const first = this.run.state.player, mark = find(this.run.state)
-    const run = () => this.run, blocked = new Set(),  key = (x, z) => `${Math.floor(x / cell)},${Math.floor(z / cell)}`, t0 = this.run.t; let trail = [], bumps = [], cleared = 0, off = 0, near = Infinity, seenGoals = JSON.stringify(this.run.state.goals)
+    const run = () => this.run, blocked = new Set(),  key = (x, z) => `${Math.floor(x / cell)},${Math.floor(z / cell)}`, clock = checkpoints(limit); let trail = [], bumps = [], cleared = 0, off = 0, near = Infinity, seenGoals = JSON.stringify(this.run.state.goals), round = this.run.round
     const deadly = new Set([...this.deadly].map(s => key(...JSON.parse(s))))
     for (;;) {
       await run().guide(goal); const s = run().state, p = s.player, target = find(s)
       if (run().met.has(goal)) return { done: true }
       if (run().t - (run().kept ?? 0) > 240) await run().keep()
-      // More is left than before: the fight was lost. Once more from some seconds earlier, a little later each time.
-      const left = this.rest(goal); if (left !== null && left > this.least && ++this.lost < 9) { await this.back(run().t - 180 * this.lost); await run().step(12 * this.lost); this.least = this.rest(goal); this.vain = 0; trail = []; bumps = []; continue }
+      // The round has ended, or more is left than before: the fight was lost. Once more from some seconds earlier, a little later each time.
+      const left = this.rest(goal), ended = run().round !== round; if (ended && this.lost >= this.w.losses) return { why: 'the round was lost again and again' }
+      if ((ended || left !== null && left > this.least) && ++this.lost <= this.w.losses) { await this.back(run().t - 180 * this.lost); await run().step(12 * this.lost); this.least = this.rest(goal); this.vain = 0; trail = []; bumps = []; continue }
       // Sent back to a start or a checkpoint: something here is deadly.
       const was = trail.at(-1); if (was && p && Math.hypot(p[0] - was.p[0], p[1] - was.p[1], p[2] - was.p[2]) > Math.max(3, this.m.speed * (run().t - was.t) * 5) && ++this.w.falls < 40) { if (await this.leap(trail, find)) { trail = []; bumps = []; continue } const again = await this.retreat(trail); deadly.add(key(...again)); trail = []; bumps = []; continue }
       const bad = hazard(this.w, s); if (bad) { if (bad.kind === 'fell out of the world' && await this.leap(trail, find)) { trail = []; bumps = []; continue } const again = await this.recover(bad, trail, cell); if (!again) return { stop: true, why: bad.text }; deadly.add(key(...again)); trail = []; bumps = []; continue }
       if (!target) return { why: 'its marker disappeared' }
       if (!this.walks && first && mark && (this.drives || keepsAhead(first, p, mark, target))) return { ahead: true }
-      if (run().t - t0 > limit) return { why: `not there after ${secs(limit)} of trying` }
+      if (!clock(run(), target)) return { why: `not there after ${secs(limit)} of trying` }
       if (JSON.stringify(s.goals) !== seenGoals) { seenGoals = JSON.stringify(s.goals); blocked.clear(); cleared = 0 }
       const d = flat(p, target); near = Math.min(near, d); if (d < this.w.closest.d) this.w.closest = { d, history: run().history, p, state: s }
-      if (d < cell * 0.45 || d < cell * 1.6 && bumps.length && bumps.at(-1).t === run().t) { if (await this.act(goal)) return { done: true }; if (hazard(this.w, run().state)) continue; if (this.fight(goal)) continue; const still = flat(run().state.player, target) < cell * 2; if (still) return { why: `at the marker (${d.toFixed(1)} m away) nothing the player can press completes it` } }
+      if (d < cell * 0.45 || d < cell * 1.6 && bumps.length && bumps.at(-1).t === run().t) { if (await this.act(goal)) return { done: true }; if (hazard(this.w, run().state) || run().round !== round) continue; if (this.fight(goal)) continue; const still = flat(run().state.player, target) < cell * 2; if (still) return { why: `at the marker (${d.toFixed(1)} m away) nothing the player can press completes it` } }
       // The game's own way first, unless it has just led into something.
       const way = run().t >= off && s.way?.length > 1 ? s.way.slice(1).find((c, i, l) => i === l.length - 1 || Math.hypot(c[0] - p[0], c[2] - p[2]) > Math.max(0.5, this.m.speed * 5)) : null
       const path = way ? [] : route(p, target, cell, key, blocked, deadly, this.w.bounds)
@@ -280,7 +311,9 @@ export async function playtest(ctx, g, o = {}) {
   w.report = (kind, text, h, hint, state, web) => { const same = w.findings.find(f => f.kind === kind && (kind !== 'goal not reached' || f.text === text)); if (same) { same.more = (same.more || 0) + 1; return } w.findings.push({ kind, text, hint, web, proof: state && proof(state), history: { events: [...h.events].filter(e => e.t < h.t), t: h.t } }) }
   // A cancelled playtest stops its games at once: the server may be about to end.
   const halt = () => { for (const r of w.runs) forget(r); w.runs.clear() }; w.signal?.addEventListener('abort', halt)
-  const strategies = new Set(o.strategy && o.strategy !== 'all' ? [o.strategy] : ['seek', 'climb', 'monkey']), facts = []
+  // A round of a game with a calm world for the tester is lost twice at most, and each goal tried once, before it is played in there.
+  const helped = () => w.env.CALM === undefined && reads(g, 'CALM'); w.losses = helped() ? 2 : 8
+  const strategies = new Set(o.strategy && o.strategy !== 'all' ? [o.strategy] : ['seek', 'climb', 'monkey']), facts = o.calmed ? [`played with CALM=1, because without it ${o.calmed}`] : []
   try {
     say('starting'); w.lab.free.push(w.lab.add()); let base = { events: [], t: 30 }; const first = await Run.open(w, base), zero = await first.link.ask('state'); first.close()
     w.bounds = zero.bounds; w.look = zero.look; const names = Object.keys(zero.goals), declared = Object.keys(zero.controls).length > 0, controls = Object.entries(declared ? zero.controls : DEFAULT).map(([name, key]) => ({ name, key })); w.start = zero.player; w.floor = Math.min(zero.player?.[1] ?? 0, ...Object.values(zero.markers).map(m => m[1])) - 15
@@ -289,22 +322,27 @@ export async function playtest(ctx, g, o = {}) {
     if (!sure) w.report('not deterministic', `two runs with the same input differ in: ${differs(a, b).join(', ')}`, { events: [], t: 60 }, 'look for clocks, unseeded random numbers or work that depends on threads')
     else if (w.copies) { const c = await mixed(); if (!same(a, c)) { facts.push(`going back with agent.rewind changed ${differs(a, c).join(', ')}, so every trial started the game anew`); w.copies = false; for (const h of w.lab.all) h.saves = []; w.lab.finish(); w.lab.closed = false } }
     say('learning the controls'); let model = await learn(w, base, controls)
+    // Nothing moves yet, as in the countdown of a race: once more a little later.
+    const waited = async () => { for (const t of [120, 240, 420]) { const h = { events: [], t }, m = await learn(w, h, controls); if (m.movers.length) { base = h; model = m; return } } }
     // A title screen: some key starts the game. A script knows its own way in.
     if (!model.movers.length && !strategies.has('scripted')) for (const c of model.controls.filter(c => c.alive)) { const h = { events: [{ t: 30, kind: EV.down, code: c.key, x: 0, y: 0 }, { t: 36, kind: EV.up, code: c.key, x: 0, y: 0 }], t: 90 }, m = await learn(w, h, controls); if (m.movers.length) { base = h; Object.assign(m.controls.find(x => x.key === c.key), { alive: true, proof: c.proof }); model = m; break } }
+    if (!model.movers.length && !strategies.has('scripted')) await waited()
     let run = await Run.open(w, base); const done = [], missed = []; w.far = () => `goals reached so far ${done.length}/${names.length}${done.length ? ': ' + done.map(([n, t]) => `${n} at ${secs(t)}`).join(', ') : ''}`; w.closest = { d: Infinity }
     if (o.script) { say('playing the script'); const s = isFile(o.script) ? fromFile(o.script) : compile(o.script, { look: w.look || undefined }); run.close(); run = await Run.open(w, { events: s.events.filter(e => e.t < 1), t: 1 }); try { await run.follow(s.events.filter(e => e.t >= 1).map(e => ({ ...e, t: e.t - 1 })), s.frames - 1, 30, x => { const bad = hazard(w, x); if (bad) w.report(bad.kind, bad.text, run.history, bad.hint, x); return bad }) } catch (e) { if (!e.crash) throw e; crash(w, e, run.history); run.close(); run = null } }
     const pilot = new Pilot(w, model, run)
     for (const goal of run ? names : []) {
       if (w.findings.some(f => f.kind === 'crash' || f.kind === 'soft lock')) { missed.push(goal); continue }
       if (pilot.run.state.goals[goal] || pilot.run.met.has(goal)) { done.push([goal, pilot.run.t]); continue }
-      say(`goal "${goal}"`); w.closest = { d: Infinity }; const mark = s => s.markers[goal], measured = `${goal} distance` in pilot.run.state.values, distance = s => measured ? s.values[goal + ' distance'] : mark(s) && s.player ? Math.hypot(flat(s.player, mark(s)), Math.max(0, Math.abs(s.player[1] - mark(s)[1]) - 1)) : Infinity, before = w.findings.length, from = pilot.run.t; let r = { why: 'it has no marker and no value named "' + goal + ' distance" to walk towards' }
+      say(`goal "${goal}"`); w.ends = []; w.closest = { d: Infinity }; const mark = s => s.markers[goal], measured = `${goal} distance` in pilot.run.state.values, distance = s => measured ? s.values[goal + ' distance'] : mark(s) && s.player ? Math.hypot(flat(s.player, mark(s)), Math.max(0, Math.abs(s.player[1] - mark(s)[1]) - 1)) : Infinity, before = w.findings.length, from = pilot.run.t; let r = { why: 'it has no marker and no value named "' + goal + ' distance" to walk towards' }
       try {
-        if (strategies.has('seek') && model.movers.length && mark(pilot.run.state)) r = await pilot.seek(goal, mark, limit); else if (measured) w.closest = { d: distance(pilot.run.state), history: { events: [...pilot.run.events], t: pilot.run.t } }
-        if (!r.done && !r.stop && strategies.has('climb') && Number.isFinite(w.closest.d)) { say(`goal "${goal}": searching`); if (w.closest.state) w.closest.d = distance(w.closest.state); pilot.run.close(); const c = await climb(w, goal, mark, distance, model, 7); pilot.run = await Run.open(w, c?.h ?? pilot.run.history); if (c?.done) r = { done: true }; else if (c?.h && strategies.has('seek') && mark(pilot.run.state) && model.movers.length) { const again = await pilot.leg(goal, mark, limit / 2, Math.max(0.5, model.speed * 10)); if (again.done) r = again } }
+        if (strategies.has('seek') && pilot.run.state.values.autopilot > 0.5) r = await pilot.ride(goal, mark, limit); else if (strategies.has('seek') && model.movers.length && mark(pilot.run.state)) r = await pilot.seek(goal, mark, limit); else if (measured) w.closest = { d: distance(pilot.run.state), history: { events: [...pilot.run.events], t: pilot.run.t } }
+        if (!r.done && !r.stop && !helped() && strategies.has('climb') && Number.isFinite(w.closest.d)) { say(`goal "${goal}": searching`); if (w.closest.state) w.closest.d = distance(w.closest.state); pilot.run.close(); const c = await climb(w, goal, mark, distance, model, 7); pilot.run = await Run.open(w, c?.h ?? pilot.run.history); if (c?.done) r = { done: true }; else if (c?.h && strategies.has('seek') && mark(pilot.run.state) && model.movers.length) { const again = await pilot.leg(goal, mark, limit / 2, Math.max(0.5, model.speed * 10)); if (again.done) r = again } }
       } catch (e) { if (!e.crash) throw e; crash(w, e, e.history ?? pilot.run.history); missed.push(goal); continue }
       if (r.done) { done.push([goal, pilot.run.t]); continue }
+      // The game has a calm world for the tester: play all of it once more in there.
+      if (!w.findings.length && helped()) { say('once more with CALM=1'); return await playtest(ctx, g, { ...o, env: { ...w.env, CALM: '1' }, calmed: `"${goal}" was not reached${lostText(w.ends)}` }) }
       missed.push(goal); const c = w.closest.history || pilot.run.history
-      if (w.findings.length === before) w.report('goal not reached', `"${goal}": ${r.why}${Number.isFinite(w.closest.d) ? `; closest ${w.closest.d.toFixed(1)} m${w.closest.p ? ` at ${at(w.closest.p)}` : ''}` : ''}, tried for ${secs(pilot.run.t - from)}`, c, 'open the way, or move the goal; look at the picture of the closest approach')
+      if (w.findings.length === before) w.report('goal not reached', `"${goal}": ${r.why}${Number.isFinite(w.closest.d) ? `; closest ${w.closest.d.toFixed(1)} m${w.closest.p ? ` at ${at(w.closest.p)}` : ''}` : ''}, tried for ${secs(pilot.run.t - from)}${lostText(w.ends)}`, c, w.ends.length ? calm(g, o.env) : 'open the way, or move the goal; look at the picture of the closest approach')
       else w.findings[before].text += `; goal "${goal}" was not reached`
     }
     const broken = w.findings.some(f => f.kind === 'crash'), final = w.findings.find(f => f.kind === 'crash')?.history ?? pilot.run?.history ?? base, ended = !broken && pilot.run && proof(pilot.run.state); if (!broken && pilot.run) { try { await pilot.run.keep(); await pilot.run.step(60) } catch {} } pilot.run?.close()

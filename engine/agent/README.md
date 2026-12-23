@@ -54,7 +54,7 @@ the direction of the view, and `Agent.loading` says that files are still on thei
 | pad, web | dead gamepad control, browser differs (with `--web`) |
 
 ## Limits
-- Steering is on the ground plane, with keys and, where the mouse turns the view, the mouse; no flying, no menus beyond one key that starts the game. The pad is checked button by button, not used to play.
+- Steering is on the ground plane, with keys and, where the mouse turns the view, the mouse; no menus beyond one key that starts the game. The pad is checked button by button, not used to play. Racing, sailing and flying are left to the game's own autopilot, see `CALM` in the guide.
 - The browser is not explored on its own: `--web` repeats there what was played natively. Its real keyboard is pressed; pad and mouse are fed in behind the browser's own events.
 - Copies hold the whole game: about 15 MB each for a game on engine/kit, at most ten per process.
 - Frame time ends at the last zone, so waiting for the display is left out. The profiler says when other programs use the GPU (macOS, NVIDIA on Linux) or all cores. Browsers round clocks to 0.1 ms and report no memory.

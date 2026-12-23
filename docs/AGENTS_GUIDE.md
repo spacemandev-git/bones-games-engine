@@ -67,7 +67,8 @@ g.agent.zone_start("ai") … g.agent.zone_end(); g.agent.count(c)      what the 
 - **`yaw` is the direction in which "forward" walks**, 0 along -Z, positive to the left. When the keys follow a camera that turns freely, that is the camera's yaw, not the way the figure faces.
   The tester learns the keys against it; with the wrong one it walks past its markers.
 - **A playtest starts the game about 20 times**, more when a goal is hard to reach, so a start of 4 s costs over a minute. Offer a setting that does less in `init` (no baked shade, smaller textures)
-  and give it with `--env`; `CALM`, which takes the danger away, is a good place for it.
+  and give it with `--env`. `CALM` takes the danger away: where a goal is missed without it, `playtest` plays such a game once more with `CALM=1` and says so.
+  With an autopilot, `agent.tune("autopilot", …)` at 1, the tester keeps its hands off.
 
 A goal without a place can offer `probe("key distance", d)`: the tester then searches for input that makes it smaller. With a place too, as for a wave of enemies, it goes there and keeps hitting while the number falls.
 
