@@ -14,7 +14,27 @@ struct V { @location(0) p: vec3f, @location(1) n: vec2f, @location(2) uv: vec2f,
 struct Skin { @location(4) j: vec4u, @location(5) w: vec4f };
 fn place(t: BonesItem, p: vec3f) -> vec3f { let q = vec4f(p, 1); return vec3f(dot(t.x, q), dot(t.y, q), dot(t.z, q)); }
 const STILL = mat3x4f(vec4f(1, 0, 0, 0), vec4f(0, 1, 0, 0), vec4f(0, 0, 1, 0));
-fn skin_at(base: u32, s: Skin) -> mat3x4f { if (base == 0u) { return STILL; } let b = base - 1u; let w = s.w / max(s.w.x + s.w.y + s.w.z + s.w.w, 1e-4); return palette[b + s.j.x] * w.x + palette[b + s.j.y] * w.y + palette[b + s.j.z] * w.z + palette[b + s.j.w] * w.w; }
+/// The turn of a joint as a quaternion, and its size.
+fn turn_of(m: mat3x4f, size: f32) -> vec4f {
+  let x = m[0] / size; let y = m[1] / size; let z = m[2] / size; let d = vec4f(1.0 + x.x - y.y - z.z, 1.0 - x.x + y.y - z.z, 1.0 - x.x - y.y + z.z, 1.0 + x.x + y.y + z.z);
+  let a = vec3f(z.y - y.z, x.z - z.x, y.x - x.y); let b = vec3f(z.y + y.z, x.z + z.x, y.x + x.y); let most = max(max(d.x, d.y), max(d.z, d.w));
+  if (most == d.w) { return normalize(vec4f(a, d.w)); } if (most == d.x) { return normalize(vec4f(d.x, b.z, b.y, a.x)); } if (most == d.y) { return normalize(vec4f(b.z, d.y, b.x, a.y)); } return normalize(vec4f(b.y, b.x, d.z, a.z));
+}
+fn times(a: vec4f, b: vec4f) -> vec4f { return vec4f(a.w * b.xyz + b.w * a.xyz + cross(a.xyz, b.xyz), a.w * b.w - dot(a.xyz, b.xyz)); }
+/// Joints of a firm mesh mix as dual quaternions (Kavan et al. 2007), so what lies between two of them turns about where they meet.
+fn firm_at(b: u32, j: vec4u, w: vec4f) -> mat3x4f {
+  var real = vec4f(0); var dual = vec4f(0); var size = 0.0; var first = vec4f(0);
+  for (var k = 0u; k < 4u; k++) {
+    if (w[k] == 0.0) { continue; } let m = palette[b + j[k]]; let s = length(m[0].xyz); var q = turn_of(m, s); if (all(first == vec4f(0))) { first = q; } if (dot(q, first) < 0.0) { q = -q; }
+    real += q * w[k]; dual += times(vec4f(m[0].w, m[1].w, m[2].w, 0), q) * (0.5 * w[k]); size += s * w[k];
+  }
+  let l = 1.0 / length(real); let q = real * l; let t = 2.0 * times(dual * l, vec4f(-q.xyz, q.w)).xyz; let d = q.xyz * 2.0; let xx = q.xyz * d; let xy = q.xyz * d.yzx; let wx = q.w * d;
+  return mat3x4f(vec4f(vec3f(1.0 - xx.y - xx.z, xy.x - wx.z, xy.z + wx.y) * size, t.x), vec4f(vec3f(xy.x + wx.z, 1.0 - xx.x - xx.z, xy.y - wx.x) * size, t.y), vec4f(vec3f(xy.z - wx.y, xy.y + wx.x, 1.0 - xx.x - xx.y) * size, t.z));
+}
+fn skin_at(base: u32, s: Skin) -> mat3x4f {
+  if (base == 0u) { return STILL; } let b = base - 1u; let w = s.w / max(s.w.x + s.w.y + s.w.z + s.w.w, 1e-4); if ((s.j.x & 0x8000u) != 0u && w.x < 1.0) { return firm_at(b, s.j & vec4u(0x7fffu), w); }
+  let j = s.j & vec4u(0x7fffu); return palette[b + j.x] * w.x + palette[b + j.y] * w.y + palette[b + j.z] * w.z + palette[b + j.w] * w.w;
+}
 fn skin_of(t: BonesItem, s: Skin) -> mat3x4f { return skin_at(t.k.x, s); }
 struct Bent { p: vec3f, n: vec3f, joints: u32 };
 /// A vertex with its morph targets mixed in. The palette then starts with: first shift, vertices, targets in use, joints;
@@ -583,7 +603,8 @@ fn Batch.part(mut b: Batch, m: geo.Mesh, mats: [geo.Material], shelves: [u64], b
     if kind != RIGID {
         let w: Vec<u32> = Vec.filled(n * 3, 0u32)
         if m.joints.len() > 0 { for i in 0..n {
-            w[i * 3] = m.joints[i * 4] | (m.joints[i * 4 + 1] << 16)
+            // The top bit of the first joint marks a firm mesh.
+            w[i * 3] = m.joints[i * 4] | (m.joints[i * 4 + 1] << 16) | (if m.firm { 0x8000 } else { 0 })
             w[i * 3 + 1] = m.joints[i * 4 + 2] | (m.joints[i * 4 + 3] << 16)
             for k in 0..4u64 { w[i * 3 + 2] |= (m.weights[i * 4 + k].clamp(0.0, 1.0) * 255.0).round().to_u32() << (k * 8).to_u32() }
         } }

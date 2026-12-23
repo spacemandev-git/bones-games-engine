@@ -20,7 +20,7 @@ pub fn a_hill_with_a_roof() -> geo.Model {
 ```
 
 - **`Model`**: meshes, materials, textures, a tree of `Node`s, skeletons and clips. [`gltf`](../gltf/README.md) reads and writes it, [`model`](../model/README.md) makes it from text, `gfx.Batch` draws it.
-- **`Mesh`**: flat arrays. `box`, `sphere`, `add`, `tri`, `bounds`, `smooth_normals`, `problem`; `morphs` for faces and other shapes to blend.
+- **`Mesh`**: flat arrays. `box`, `sphere`, `add`, `tri`, `bounds`, `smooth_normals`, `problem`; `morphs` for faces and other shapes to blend; `firm: true` keeps the thickness of skinned limbs where they bend and twist.
 - **`Material`**: colour, `rough`, `metal`, `clearcoat`, `sheen`, `translucency` (leaves, skin), `strands` (hair), `transmission` (glass), light of its own, textures.
 - **`Heights`**: a square map of the ground. `height`, `normal`, `kind` (grass, sand, ice, …), `ray`. `terrain` makes it; plants, houses, physics, paths and effects stand on it.
 - **`Hit`**: what a ray met: `t`, `pos`, `nrm`, `id`, `ground`. Every package that can be asked answers with this.
