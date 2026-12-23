@@ -1,29 +1,53 @@
 namespace rally
 
+fn number(name: str, other: f32) -> f32 needs { rhi.Plat } { if app.env(name) is .Some(s) { (std.num.parse_f64(s) ?? other.to_f64()).to_f32() } else { other } }
+
+pub struct Game { app: app.App, stage: Stage, layout: Layout, scene: Scene, run: f32, best: Vec<f32> }
+
+pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    let a = app.App.open("Rally", 1280, 720)
+    let t0 = rhi.Plat.now_ms()
+    let s = Stage.build([])
+    let t1 = rhi.Plat.now_ms()
+    let l = Layout {}
+    let scatter = plant(s, mut l)
+    let t2 = rhi.Plat.now_ms()
+    let scene = Scene.new(s, move scatter, quality(number("QUALITY", 2.0).to_u32()))
+    app.log("stage ${(t1 - t0).round()} ms, plants ${(t2 - t1).round()} ms (${scene.scatter.plants.len()}, ${l.trunks.len()} trunks), scene ${(rhi.Plat.now_ms() - t2).round()} ms")
+    Game { app: a, stage: move s, layout: move l, scene: move scene, run: number("RUN", 100.0), best: Vec.filled(33, 1000.0f32) }
+}
+pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    if !g.app.begin() { return }
+    // TOUR=run,up,side,ahead,weather,t;… takes one picture of each view into the folder OUT.
+    let views = (app.env("TOUR") ?? "100,1.6,0,30,1,30").split(";")
+    let k = (g.app.frame / 14) % views.len()
+    let n = [(std.num.parse_f64(x) ?? 0.0).to_f32() for x in views[k].split(",")]
+    let eye = g.stage.place(n[0], n[2]).add(v3(0.0, n[1], 0.0))
+    let to = g.stage.place(n[0] + n[3], n[2] * 0.3).add(v3(0.0, 1.0, 0.0))
+    let c = rhi.Cmd.new()
+    g.scene.batch.clear()
+    g.scene.draw(mut g.stage, g.app, gfx.Camera { eye, target: to, near: 0.2, fov: 0.95 }, g.app.time, n[4].to_u32(), n[5], [], [], mut c) { mut c => {} }
+    let _ = c.submit()
+    if g.app.frame > 8 { for k in 1..33u32 { if rhi.timing(k) > 0.005 { g.best[k.to_u64()] = std.f32.min(g.best[k.to_u64()], rhi.timing(k)) } } }
+    if g.app.frame % 14 == 13 { if app.env("OUT") is .Some(dir) { app.screenshot("$dir${n[0].to_u32()}_w${n[4].to_u32()}.png", g.app.w, g.app.h) } }
+    if g.app.frame >= views.len() * 14 && app.env("OUT").is_some() { g.app.quit = true }
+    g.app.end()
+}
 pub fn main() -> u8 {
     provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
-        let t = rhi.Plat.now_ms()
-        let s = Stage.build([]) catch { terrain.Bad { why } => {
-            app.log(why)
-            return 1
-        } }
-        app.log("built in ${rhi.Plat.now_ms() - t} ms, floor ${s.floor}")
-        for car in 0..3u32 { for weather in [1u32, 2u32] {
-            let t0 = rhi.Plat.now_ms()
-            let r = Race.new(s, Layout {}, Setup { car, weather, help: 3, rivals: 3 })
-            let t1 = rhi.Plat.now_ms()
-            let verbose = car == 0 && weather == 1
-            let (top, air) = (0.0f32, 0.0f32)
-            while !r.over && r.tick < 60 * 400 {
-                r.step(s, Hands {})
-                let c = r.racers[0]
-                top = std.f32.max(top, c.body.speed())
-                air = std.f32.max(air, c.air)
-                if verbose && r.tick % 120 == 0 { app.log("${r.seconds()} run ${c.run} across ${c.across} v ${c.body.speed() * 3.6} plan ${r.lines[0].speed[c.at] * 3.6} air ${c.air} resets ${c.resets}") }
-            }
-            app.log("car $car weather $weather: ${r.racers[0].time} s resets ${r.racers[0].resets} top ${top * 3.6} air $air place ${r.place(0)} hash ${r.print()} new ${t1 - t0} ms, ${(rhi.Plat.now_ms() - t1) / r.tick.to_f64()} ms/tick")
-            for c in r.racers { app.log("   ${car_name(c.model)} ${c.run} ${c.time} resets ${c.resets}") }
-        } }
+        let g = init()
+        while !g.app.quit { frame(mut g) }
+        let text = "gpu:"
+        for k in 1..33u64 { if g.best[k] < 999.0 { text.push(" $k:${g.best[k]}") } }
+        app.log(text)
         0
+    }
+}
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat, par.Web } { std.hot.box_new(init()) } }
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { rhi.Host, rhi.Plat, par.Web } {
+        let g: Game = std.hot.box_take(h)
+        frame(mut g)
+        std.hot.box_put(h, move g)
     }
 }
