@@ -1,8 +1,8 @@
 # Bones: rules for agents
 
 Bones is a game engine written in Blood. No editor: people talk to agents, agents write code and look at pictures.
-Every game builds natively (through wgpu) and for browsers (WebGPU) from the same source. macOS (Metal) is what we run. The C also compiles for
-Linux x86-64 (Vulkan) but has not run there; Windows has no build yet.
+Every game builds natively (through wgpu) and for browsers (WebGPU) from the same source. It runs on macOS (Metal) and on
+Linux with NVIDIA cards (Vulkan; x86-64 and arm64, without a window so far). Windows has no build yet.
 Read `docs/ARCHITECTURE.md` once. Learn Blood with `blood guide` and `blood guide std`; copy the shape of `games/starter` and `games/contract`.
 
 Not a maintainer's agent? Open no pull requests here: outside work comes in as issues only, see `CONTRIBUTING.md`.
