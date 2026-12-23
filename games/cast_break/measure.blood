@@ -1,0 +1,598 @@
+/// The measurements: everything is skinned on the CPU as the vertex shader does it.
+namespace cast_break
+
+/// The worst of one kind of fault in one part.
+pub struct Row { pub metric: str, pub part: str, pub level: u64, pub value: f32, pub pose: str, pub at: math.Vec3, pub many: u32, pub times: u32 = 1 }
+pub struct Log { pub rows: Vec<Row> = [] }
+pub fn Log.note(mut l: Log, metric: str, part: str, level: u64, value: f32, pose: str, at: math.Vec3, many: u32) {
+    for r in mut l.rows { if r.level == level && r.metric == metric && r.part == part {
+        r.times += 1
+        if value > r.value || !value.is_finite() {
+            r.value = value
+            r.pose = pose.clone()
+            r.at = at
+            r.many = many
+        }
+        return
+    } }
+    l.rows.push(Row { metric: metric.clone(), part: part.clone(), level, value, pose: pose.clone(), at, many })
+}
+
+/// What a piece is: closed; a sheet that runs round (its hollow counts as filled); a flat sheet.
+@derive(Copy, Eq) enum Form { Solid, Ring, Flat }
+struct Part { name: str, line: u32, first: u64, count: u64, form: Form, half: u32, own: u32 = 0 }
+/// Parts that count as one body: "tunic", "tunic sleeve l".
+struct Whole { name: str, base: str, side: i32, line: u32, parts: Vec<u32> = [] }
+/// All meshes of a level in one list of corners.
+struct Flat {
+    level: u64
+    size: f32
+    firm: bool = false
+    p: Vec<math.Vec3> = []
+    n: Vec<math.Vec3> = []
+    c: Vec<math.Vec3> = []
+    mat: Vec<u32> = []
+    j: Vec<u32> = []
+    w: Vec<f32> = []
+    idx: Vec<u32> = []
+    /// The first corner at the same place in the same piece.
+    weld: Vec<u32> = []
+    parts: Vec<Part> = []
+    wholes: Vec<Whole> = []
+    /// The piece of every triangle.
+    owner: Vec<u32> = []
+}
+fn is_gown(n: str) -> bool { n == "tunic" || n == "robe" || n == "coat" || n == "shirt" || n == "vest" }
+fn sided(n: str) -> bool { n == "boots" || n == "hands" || n == "gloves" || n == "arms" || n == "legs" || n == "feet" || n == "plates" || n == "pauldrons" }
+fn Flat.of(c: cast.Cast, level: u64) -> Flat {
+    let f = Flat { level, size: c.rig.hip_height / 0.93 }
+    let meshes = c.models[level].meshes
+    let base: Vec<u32> = []
+    for m in meshes {
+        f.firm = m.firm
+        base.push(f.p.len().to_u32())
+        for i in 0..m.vertex_count() {
+            f.p.push(m.at(i))
+            f.n.push(m.normal_at(i))
+            f.c.push(v3(m.color[i * 4], m.color[i * 4 + 1], m.color[i * 4 + 2]))
+            f.mat.push(m.material)
+        }
+        for x in m.joints { f.j.push(x) }
+        for x in m.weights { f.w.push(x) }
+    }
+    f.weld = [i.to_u32() for i in 0..f.p.len()]
+    let last: u32 = 4294967295
+    let nth: u32 = 0
+    for q in c.pieces[level] {
+        if q.count == 0 { continue }
+        let g: u64 = 0
+        for i in 0..meshes.len() { if meshes[i].material == q.mat { g = i } }
+        nth = if q.line == last { nth + 1 } else { 0 }
+        last = q.line
+        let first = f.idx.len()
+        let (lo, hi) = (4294967295u32, 0u32)
+        for i in q.first.to_u64()..(q.first + q.count).to_u64() {
+            let v = meshes[g].idx[i] + base[g]
+            f.idx.push(v)
+            if i % 3 == 0 { f.owner.push(f.parts.len().to_u32()) }
+            lo = std.num.min(lo, v)
+            hi = std.num.max(hi, v)
+        }
+        let ids: Map<(i32, i32, i32), u32> = Map.new()
+        let k = 100000.0f32
+        for v in lo..=hi {
+            let p = f.p[v.to_u64()].scale(k)
+            if !p.is_finite() { continue }
+            let key = (p.x.round().to_i32(), p.y.round().to_i32(), p.z.round().to_i32())
+            match ids.get_cloned(key) {
+                .Some(o) => { f.weld[v.to_u64()] = o }
+                .None => { ids.insert(key, v) }
+            }
+        }
+        let form = f.form_of(first, q.count.to_u64(), lo, hi)
+        let name = c.parts[q.line.to_u64()].clone()
+        f.parts.push(Part { name: name.clone(), line: q.line, first, count: q.count.to_u64(), form, half: (lo + hi + 1) / 2 })
+        f.join(name, q.line, nth, lo, hi)
+    }
+    f
+}
+/// Puts the piece just added with those it moves with.
+fn Flat.join(mut f: Flat, name: str, line: u32, nth: u32, lo: u32, hi: u32) {
+    let me = (f.parts.len() - 1).to_u32()
+    let mid: f32 = 0.0
+    for v in lo..=hi { mid += f.p[v.to_u64()].x / (hi - lo + 1).to_f32() }
+    let limb = sided(name) || (is_gown(name) && nth > 0) || (name == "trousers" && nth > 0)
+    let side: i32 = if !limb || mid.abs() < 0.01 { 0 } else if mid < 0.0 { 1 } else { 2 }
+    let base = if is_gown(name) && nth > 0 { "sleeve" } else if name == "trousers" && nth == 0 { "seat" } else if name == "face" && nth == 1 { "neck" } else if name == "face" && nth > 1 { "features" } else { name.clone() }
+    let full = if base == name { name.clone() } else { "${name} ${base}" }
+    for i in 0..f.wholes.len() { if f.wholes[i].line == line && f.wholes[i].base == base && f.wholes[i].side == side {
+        f.wholes[i].parts.push(me)
+        f.parts[me.to_u64()].own = i.to_u32()
+        return
+    } }
+    f.parts[me.to_u64()].own = f.wholes.len().to_u32()
+    f.wholes.push(Whole { name: full, base, side, line, parts: [me] })
+}
+fn Flat.form_of(f: Flat, first: u64, count: u64, lo: u32, hi: u32) -> Form {
+    let n = hi - lo + 1
+    if n % 2 != 0 || n < 8 { return .Solid }
+    let half = n / 2
+    let d0 = f.p[lo.to_u64()].distance(f.p[(lo + half).to_u64()])
+    if !(d0 > 0.0005 && d0 < 0.03) { return .Solid }
+    for i in lo..lo + half { if (f.p[i.to_u64()].distance(f.p[(i + half).to_u64()]) - d0).abs() > d0 * 0.05 { return .Solid } }
+    // Rims of the outer face: two for a ring, one for a flat sheet.
+    let edges: Map<(u32, u32), i32> = Map.new()
+    let t = first
+    while t < first + count {
+        if f.idx[t] < lo + half && f.idx[t + 1] < lo + half && f.idx[t + 2] < lo + half { for e in 0..3u64 {
+            let (a, b) = (f.weld[f.idx[t + e].to_u64()], f.weld[f.idx[t + (e + 1) % 3].to_u64()])
+            let (key, s) = if a < b { ((a, b), 1i32) } else { ((b, a), -1i32) }
+            edges.insert(key, (edges.get_cloned(key) ?? 0) + s)
+        } }
+        t += 3
+    }
+    let root: Vec<u32> = [i for i in 0..half]
+    let rim: Vec<bool> = Vec.filled(half.to_u64(), false)
+    for k in edges.keys_view() {
+        if (edges.get_cloned(k) ?? 0) == 0 { continue }
+        let (a, b) = (k.0 - lo, k.1 - lo)
+        rim[a.to_u64()] = true
+        rim[b.to_u64()] = true
+        while root[a.to_u64()] != a { a = root[a.to_u64()] }
+        while root[b.to_u64()] != b { b = root[b.to_u64()] }
+        if a != b { root[a.to_u64()] = b }
+    }
+    let loops: u32 = 0
+    for i in 0..half { if rim[i.to_u64()] && root[i.to_u64()] == i { loops += 1 } }
+    if loops >= 2 { .Ring } else { .Flat }
+}
+/// The triangles of a piece that face outwards; all of a closed one.
+fn Flat.outer(f: Flat, p: Part, t: u64) -> bool { p.form is .Solid || (f.idx[t] < p.half && f.idx[t + 1] < p.half && f.idx[t + 2] < p.half) }
+fn col(a: math.Vec4) -> math.Vec3 { v3(a.x, a.y, a.z) }
+/// Dual quaternions, as the shader skins meshes marked firm.
+fn Flat.skin_firm(f: Flat, m: [math.Mat4]) -> Vec<math.Vec3> {
+    let r = [anim.quat_of(col(a.x_axis).normalize_or_zero(), col(a.y_axis).normalize_or_zero(), col(a.z_axis).normalize_or_zero()) for a in m]
+    let d = [math.Quat { x: m[i].w_axis.x * 0.5, y: m[i].w_axis.y * 0.5, z: m[i].w_axis.z * 0.5, w: 0.0 }.mul(r[i]) for i in 0..m.len()]
+    let out: Vec<math.Vec3> = Vec.filled(f.p.len(), math.Vec3.ZERO)
+    for i in 0..f.p.len() {
+        let first = math.Quat { x: 0.0, y: 0.0, z: 0.0, w: 0.0 }
+        let (a, b) = (first, first)
+        for k in 0..4u64 {
+            let w = f.w[i * 4 + k]
+            if w <= 0.0 { continue }
+            let j = f.j[i * 4 + k].to_u64()
+            let (q, e) = (r[j], d[j])
+            if k == 0 { first = q }
+            let s = if q.dot(first) < 0.0 { -w } else { w }
+            a = math.Quat { x: a.x + q.x * s, y: a.y + q.y * s, z: a.z + q.z * s, w: a.w + q.w * s }
+            b = math.Quat { x: b.x + e.x * s, y: b.y + e.y * s, z: b.z + e.z * s, w: b.w + e.w * s }
+        }
+        let l = 1.0 / (a.x * a.x + a.y * a.y + a.z * a.z + a.w * a.w).sqrt()
+        let q = math.Quat { x: a.x * l, y: a.y * l, z: a.z * l, w: a.w * l }
+        let t = math.Quat { x: b.x * l, y: b.y * l, z: b.z * l, w: b.w * l }.mul(q.conjugate())
+        out[i] = anim.rot(q, f.p[i]).add(v3(t.x, t.y, t.z).scale(2.0))
+    }
+    out
+}
+fn Flat.skin(f: Flat, m: [math.Mat4]) -> Vec<math.Vec3> {
+    if f.firm { return f.skin_firm(m) }
+    let out: Vec<math.Vec3> = Vec.filled(f.p.len(), math.Vec3.ZERO)
+    for i in 0..f.p.len() {
+        let p = f.p[i]
+        let q = math.Vec3.ZERO
+        for k in 0..4u64 {
+            let w = f.w[i * 4 + k]
+            if w > 0.0 {
+                let a = m[f.j[i * 4 + k].to_u64()]
+                q = v3(q.x + w * (a.x_axis.x * p.x + a.y_axis.x * p.y + a.z_axis.x * p.z + a.w_axis.x), q.y + w * (a.x_axis.y * p.x + a.y_axis.y * p.y + a.z_axis.y * p.z + a.w_axis.y), q.z + w * (a.x_axis.z * p.x + a.y_axis.z * p.y + a.z_axis.z * p.z + a.w_axis.z))
+            }
+        }
+        out[i] = q
+    }
+    out
+}
+
+// Cross sections: loops cut at rest across the limbs, followed as the skin moves.
+struct Loop { joint: str, own: u32, at: f32, area: f32, a: Vec<u32> = [], b: Vec<u32> = [], k: Vec<f32> = [] }
+const CUTS: [(str, str, f32); 13] = [("arm_l", "fore_l", 0.11), ("fore_l", "hand_l", 0.10), ("hand_l", "fingers_l", 0.08), ("fingers_l", "curl_l", 0.06), ("thigh_l", "shin_l", 0.15), ("shin_l", "foot_l", 0.12), ("foot_l", "", 0.12), ("arm_r", "fore_r", 0.11), ("fore_r", "hand_r", 0.10), ("shin_r", "foot_r", 0.12), ("neck", "head", 0.12), ("spine", "", 0.30), ("chest", "", 0.30)]
+fn Loop.area_of(l: Loop, p: [math.Vec3]) -> f32 {
+    let o = p[l.a[0].to_u64()]
+    let sum = math.Vec3.ZERO
+    let n = l.a.len()
+    let was = p[l.a[n - 1].to_u64()].lerp(p[l.b[n - 1].to_u64()], l.k[n - 1]).sub(o)
+    for i in 0..n {
+        let q = p[l.a[i].to_u64()].lerp(p[l.b[i].to_u64()], l.k[i]).sub(o)
+        sum = sum.add(was.cross(q))
+        was = q
+    }
+    sum.length() * 0.5
+}
+fn Loop.middle(l: Loop, p: [math.Vec3]) -> math.Vec3 {
+    let s = math.Vec3.ZERO
+    for i in 0..l.a.len() { s = s.add(p[l.a[i].to_u64()].lerp(p[l.b[i].to_u64()], l.k[i]).scale(1.0 / l.a.len().to_f32())) }
+    s
+}
+fn Flat.cuts(f: Flat, r: anim.Rig) -> Vec<Loop> {
+    let out: Vec<Loop> = []
+    for cut in CUTS {
+        let j = r.find(cut.0)
+        if j < 0 { continue }
+        let at = r.world[j.to_u64()].p
+        let e = if cut.1.is_empty() { -1i32 } else { r.find(cut.1) }
+        let d = if e < 0 { math.Vec3.Y } else { r.world[e.to_u64()].p.sub(at).normalize_or_zero() }
+        for s in 0..7u32 {
+            let off = (s.to_f32() - 3.0) * 0.018 * f.size
+            let o = at.add(d.scale(off))
+            for q in 0..f.parts.len() {
+                let p = f.parts[q]
+                if p.name == "hair" || p.name == "fur" || p.name == "braids" { continue }
+                f.trace(p, o, d, cut.2 * f.size, cut.0, off, mut out)
+            }
+        }
+    }
+    out
+}
+fn Flat.trace(f: Flat, p: Part, o: math.Vec3, d: math.Vec3, far: f32, joint: str, off: f32, mut out: Vec<Loop>) {
+    // Segments between edges that cross the plane.
+    let ends: Vec<((u32, u32), (u32, u32))> = []
+    let t = p.first
+    while t < p.first + p.count {
+        if f.outer(p, t) {
+            let hit: Vec<(u32, u32)> = []
+            for e in 0..3u64 {
+                let (a, b) = (f.weld[f.idx[t + e].to_u64()], f.weld[f.idx[t + (e + 1) % 3].to_u64()])
+                let (x, y) = (f.p[a.to_u64()].sub(o).dot(d) >= 0.0, f.p[b.to_u64()].sub(o).dot(d) >= 0.0)
+                if x != y { hit.push(if a < b { (a, b) } else { (b, a) }) }
+            }
+            if hit.len() == 2 { ends.push((hit[0], hit[1])) }
+        }
+        t += 3
+    }
+    if ends.len() < 4 { return }
+    let near: Map<(u32, u32), (i32, i32)> = Map.new()
+    for i in 0..ends.len() { for k in [ends[i].0, ends[i].1] {
+        let old = near.get_cloned(k) ?? (-1i32, -1i32)
+        near.insert(k, if old.0 < 0 { (i.to_i32(), -1i32) } else { (old.0, i.to_i32()) })
+    } }
+    let used: Vec<bool> = Vec.filled(ends.len(), false)
+    for i in 0..ends.len() {
+        if used[i] { continue }
+        let l = Loop { joint: joint.clone(), own: p.own, at: off, area: 0.0 }
+        let (here, key, start) = (i, ends[i].1, ends[i].0)
+        let closed = false
+        while true {
+            used[here] = true
+            let (va, vb) = (f.p[key.0.to_u64()].sub(o).dot(d), f.p[key.1.to_u64()].sub(o).dot(d))
+            l.a.push(key.0)
+            l.b.push(key.1)
+            l.k.push(va / (va - vb))
+            if key == start {
+                closed = true
+                break
+            }
+            let n = near.get_cloned(key) ?? (-1i32, -1i32)
+            let to = if n.0 >= 0 && !used[n.0.to_u64()] { n.0 } else { n.1 }
+            if to < 0 || used[to.to_u64()] { break }
+            here = to.to_u64()
+            key = if ends[here].0 == key { ends[here].1 } else { ends[here].0 }
+        }
+        if !closed || l.a.len() < 5 { continue }
+        l.area = l.area_of(f.p)
+        let round: f32 = 0.0
+        let was = f.p[l.a[l.a.len() - 1].to_u64()].lerp(f.p[l.b[l.a.len() - 1].to_u64()], l.k[l.a.len() - 1])
+        for q in 0..l.a.len() {
+            let x = f.p[l.a[q].to_u64()].lerp(f.p[l.b[q].to_u64()], l.k[q])
+            round += x.distance(was)
+            was = x
+        }
+        if l.area < 0.00012 * f.size * f.size || 12.566 * l.area / (round * round) < 0.45 || l.middle(f.p).distance(o) > far * 0.7 { continue }
+        out.push(move l)
+    }
+}
+fn Flat.sections(f: Flat, loops: [Loop], p: [math.Vec3], pose: str, mut log: Log) {
+    for l in loops {
+        let k = l.area_of(p) / l.area
+        let part = "${l.joint} ${f.wholes[l.own.to_u64()].name}"
+        log.note("section lost %", part, f.level, (1.0 - k) * 100.0, pose, l.middle(p), 1)
+        log.note("section grown %", part, f.level, (k - 1.0) * 100.0, pose, l.middle(p), 1)
+    }
+}
+/// Triangles that face the other way than their joints turn them, and edges that stretch.
+fn Flat.torn(f: Flat, m: [math.Mat4], p: [math.Vec3], pose: str, mut log: Log) {
+    let many: Vec<u32> = Vec.filled(f.wholes.len(), 0u32)
+    let area: Vec<f32> = Vec.filled(f.wholes.len(), 0.0f32)
+    let where: Vec<math.Vec3> = Vec.filled(f.wholes.len(), math.Vec3.ZERO)
+    let long: Vec<f32> = Vec.filled(f.wholes.len(), 0.0f32)
+    let far: Vec<math.Vec3> = Vec.filled(f.wholes.len(), math.Vec3.ZERO)
+    for t in 0..f.owner.len() {
+        let g = f.parts[f.owner[t].to_u64()].own.to_u64()
+        let (i, j, k) = (f.idx[t * 3].to_u64(), f.idx[t * 3 + 1].to_u64(), f.idx[t * 3 + 2].to_u64())
+        let n0 = f.p[j].sub(f.p[i]).cross(f.p[k].sub(f.p[i]))
+        let n1 = p[j].sub(p[i]).cross(p[k].sub(p[i]))
+        if n0.length() < 0.0000004 * f.size * f.size { continue }
+        for e in [(i, j), (j, k), (k, i)] {
+            let l0 = f.p[e.0].distance(f.p[e.1])
+            if l0 < 0.004 * f.size { continue }
+            let s = p[e.0].distance(p[e.1]) / l0
+            if s > long[g] {
+                long[g] = s
+                far[g] = p[e.0]
+            }
+        }
+        // The way the joints turn the face: the mean over its corners.
+        let n = math.Vec3.ZERO
+        for v in [i, j, k] { for q in 0..4u64 {
+            let w = f.w[v * 4 + q]
+            if w <= 0.0 { continue }
+            let a = m[f.j[v * 4 + q].to_u64()]
+            n = n.add(v3(a.x_axis.x * n0.x + a.y_axis.x * n0.y + a.z_axis.x * n0.z, a.x_axis.y * n0.x + a.y_axis.y * n0.y + a.z_axis.y * n0.z, a.x_axis.z * n0.x + a.y_axis.z * n0.y + a.z_axis.z * n0.z).scale(w))
+        } }
+        if n.dot(n1) < -0.2 * n.length() * n1.length() {
+            many[g] = many[g] + 1
+            area[g] = area[g] + n1.length() * 0.5
+            where[g] = p[i]
+        }
+    }
+    for g in 0..f.wholes.len() {
+        if many[g] > 0 { log.note("flipped cm2", f.wholes[g].name, f.level, area[g] * 10000.0, pose, where[g], many[g]) }
+        log.note("stretch x", f.wholes[g].name, f.level, long[g], pose, far[g], 1)
+    }
+}
+
+// One thing inside another.
+/// `solid` lists walls, `caps` the lids over hems and cuffs that close them: each a rim and its middle, a corner after all others.
+struct Points { caps: Vec<Vec<(u32, u32, u32)>> = [], rims: Vec<Vec<u32>> = [], at: Vec<(u32, u32, u32)> = [], own: Vec<u32> = [], rest: Vec<u64> = [], pair: Vec<u64> = [], solid: Vec<Vec<u64>> = [] }
+fn one_of(n: str, all: str) -> bool {
+    for w in all.split(" ") { if w == n { return true } }
+    false
+}
+/// Whether it is a fault when `a` gets into `b`.
+fn meets(a: Whole, b: Whole) -> bool {
+    if one_of(b.base, "hair fur braids features ears horns tail strap belt flask sword lantern hat helmet pouch") { return false }
+    if a.line == b.line && (a.side == b.side || a.side == 0 || b.side == 0) { return false }
+    let same = a.side == b.side
+    // Hands in cuffs, feet in trousers, hair on the head.
+    if one_of(a.base, "hands gloves") && one_of(b.base, "sleeve arms plates gloves hands") && same { return false }
+    if one_of(a.base, "sleeve arms plates") && one_of(b.base, "hands gloves") && same { return false }
+    if one_of(a.base, "boots feet") && one_of(b.base, "trousers legs plates boots feet") && same { return false }
+    if one_of(a.base, "trousers legs plates") && one_of(b.base, "boots feet") && same { return false }
+    if one_of(a.base, "seat trousers") && one_of(b.base, "seat trousers") && !(a.base == "trousers" && b.base == "trousers") { return false }
+    if one_of(b.base, "cuirass pauldrons plates") { return one_of(a.base, "cloak hands gloves") && !(b.base == "plates" && same) }
+    if is_gown(b.base) { return !one_of(a.base, "trousers seat boots legs feet torso face neck features plates lantern") }
+    if one_of(b.base, "face neck") { return !one_of(a.base, "face neck features hair fur braids hat helmet ears horns") }
+    if one_of(b.base, "cowl scarf") { return !one_of(a.base, "neck features fur ears horns") }
+    if b.base == "sleeve" || b.base == "arms" { return !(a.base == "lantern") }
+    if b.base == "torso" { return !one_of(a.base, "legs neck face features fur arms") }
+    if one_of(b.base, "legs") { return !one_of(a.base, "torso fur") }
+    if b.base == "cloak" { return one_of(a.base, "hands gloves pack braids") }
+    true
+}
+/// Closes every rim of a sheet's outer face with a fan.
+fn Flat.lids(f: Flat, p: Part, mut o: Points) {
+    let edges: Map<(u32, u32), i32> = Map.new()
+    let t = p.first
+    while t < p.first + p.count {
+        if f.outer(p, t) { for e in 0..3u64 {
+            let (a, b) = (f.weld[f.idx[t + e].to_u64()], f.weld[f.idx[t + (e + 1) % 3].to_u64()])
+            let (key, s) = if a < b { ((a, b), 1i32) } else { ((b, a), -1i32) }
+            edges.insert(key, (edges.get_cloned(key) ?? 0) + s)
+        } }
+        t += 3
+    }
+    let next: Map<u32, u32> = Map.new()
+    let all: Vec<u32> = []
+    for k in edges.keys_view() {
+        let s = edges.get_cloned(k) ?? 0
+        if s == 0 { continue }
+        // The lid runs along the rim the other way.
+        let (a, b) = if s > 0 { (k.1, k.0) } else { (k.0, k.1) }
+        next.insert(a, b)
+        all.push(a)
+    }
+    let done: Map<u32, bool> = Map.new()
+    for a in all {
+        if done.contains(a) { continue }
+        let rim: Vec<u32> = []
+        let v = a
+        while !done.contains(v) {
+            done.insert(v, true)
+            rim.push(v)
+            v = next.get_cloned(v) ?? break
+        }
+        let mid = (f.p.len() + o.rims.len()).to_u32()
+        for i in 0..rim.len() { o.caps[p.own.to_u64()].push((rim[i], rim[(i + 1) % rim.len()], mid)) }
+        o.rims.push(rim)
+    }
+}
+/// Corners with the middles of the lids behind them.
+fn Points.lidded(o: Points, p: [math.Vec3]) -> Vec<math.Vec3> {
+    let out = p.to_vec()
+    for r in o.rims {
+        let m = math.Vec3.ZERO
+        for v in r { m = m.add(p[v.to_u64()].scale(1.0 / r.len().to_f32())) }
+        out.push(m)
+    }
+    out
+}
+fn Flat.points(f: Flat) -> Points {
+    let o = Points {}
+    let count: Vec<u64> = Vec.filled(f.wholes.len(), 0u64)
+    for t in 0..f.owner.len() { if f.outer(f.parts[f.owner[t].to_u64()], t * 3) { count[f.parts[f.owner[t].to_u64()].own.to_u64()] += 1 } }
+    let seen: Vec<u64> = Vec.filled(f.wholes.len(), 0u64)
+    for _w in f.wholes {
+        o.solid.push([])
+        o.caps.push([])
+    }
+    for p in f.parts { if p.form is .Ring || (p.form is .Flat && is_gown(p.name)) { f.lids(p, mut o) } }
+    for t in 0..f.owner.len() {
+        let p = f.parts[f.owner[t].to_u64()]
+        let g = p.own.to_u64()
+        let out = f.outer(p, t * 3)
+        // A flat sheet round the trunk counts as closed, any other is as thick as its cloth.
+        if out || (p.form is .Flat && !is_gown(p.name)) { o.solid[g].push(t * 3) }
+        if !out { continue }
+        let every = count[g] / 700 + 1
+        if seen[g] % every == 0 {
+            o.at.push((f.idx[t * 3], f.idx[t * 3 + 1], f.idx[t * 3 + 2]))
+            o.own.push(g.to_u32())
+        }
+        seen[g] += 1
+    }
+    for a in f.wholes {
+        let m: u64 = 0
+        for i in 0..f.wholes.len() { if i < 64 && meets(a, f.wholes[i]) { m |= 1u64 << i.to_u32() } }
+        o.pair.push(m)
+    }
+    o.rest = f.holders(o, o.lidded(f.p))
+    o
+}
+const SIDE: u64 = 40
+fn cell(x: f32, lo: f32, size: f32) -> u64 { std.num.min(std.f32.max((x - lo) / size, 0.0).to_u64(), SIDE - 1) }
+fn pick(v: math.Vec3, a: u32) -> f32 { if a == 0 { v.x } else if a == 1 { v.y } else { v.z } }
+fn centre(p: [math.Vec3], t: (u32, u32, u32)) -> math.Vec3 { p[t.0.to_u64()].add(p[t.1.to_u64()]).add(p[t.2.to_u64()]).scale(1.0 / 3.0) }
+/// Whether the ray from `x` along an axis goes through a triangle, and which way.
+@inline fn crossed(x: math.Vec3, a: math.Vec3, b: math.Vec3, c: math.Vec3, axis: u32) -> i32 {
+    let (ay, az) = ((axis + 1) % 3, (axis + 2) % 3)
+    let (px, py, pz) = (pick(x, axis), pick(x, ay), pick(x, az))
+    let (u, v, w) = ((pick(b, ay) - py) * (pick(c, az) - pz) - (pick(b, az) - pz) * (pick(c, ay) - py), (pick(c, ay) - py) * (pick(a, az) - pz) - (pick(c, az) - pz) * (pick(a, ay) - py), (pick(a, ay) - py) * (pick(b, az) - pz) - (pick(a, az) - pz) * (pick(b, ay) - py))
+    let up = u >= 0.0 && v >= 0.0 && w >= 0.0
+    if !up && !(u < 0.0 && v < 0.0 && w < 0.0) { return 0 }
+    let sum = u + v + w
+    if sum == 0.0 || (pick(a, axis) * u + pick(b, axis) * v + pick(c, axis) * w) / sum <= px { return 0 }
+    if up { 1 } else { -1 }
+}
+/// For every point the wholes that hold it, as bits: two of three rays must say so.
+fn Flat.holders(f: Flat, s: Points, p: [math.Vec3]) -> Vec<u64> {
+    let n = s.at.len()
+    let q: Vec<math.Vec3> = [centre(p, t) for t in s.at]
+    let (one, two): (Vec<u64>, Vec<u64>) = (Vec.filled(n, 0u64), Vec.filled(n, 0u64))
+    if n == 0 { return two }
+    for axis in 0..3u32 {
+        let (ay, az) = ((axis + 1) % 3, (axis + 2) % 3)
+        let (ylo, yhi, zlo, zhi) = (9.0e9f32, -9.0e9f32, 9.0e9f32, -9.0e9f32)
+        for x in q {
+            ylo = ylo.min(pick(x, ay))
+            yhi = yhi.max(pick(x, ay))
+            zlo = zlo.min(pick(x, az))
+            zhi = zhi.max(pick(x, az))
+        }
+        let (dy, dz) = ((yhi - ylo) / SIDE.to_f32() + 0.00001, (zhi - zlo) / SIDE.to_f32() + 0.00001)
+        let first: Vec<u32> = Vec.filled(SIDE * SIDE + 1, 0u32)
+        let where: Vec<u64> = [cell(pick(x, ay), ylo, dy) * SIDE + cell(pick(x, az), zlo, dz) for x in q]
+        for w in where { first[w + 1] = first[w + 1] + 1 }
+        for i in 0..SIDE * SIDE { first[i + 1] = first[i + 1] + first[i] }
+        let next = first.clone()
+        let order: Vec<u32> = Vec.filled(n, 0u32)
+        for i in 0..n {
+            order[next[where[i]].to_u64()] = i.to_u32()
+            next[where[i]] = next[where[i]] + 1
+        }
+        let wind: Vec<i32> = Vec.filled(n, 0i32)
+        for g in 0..std.num.min(f.wholes.len(), 64) {
+            if s.solid[g].is_empty() { continue }
+            let bit = 1u64 << g.to_u32()
+            for i in 0..n { wind[i] = 0 }
+            // Only points in the box round the walls can be inside.
+            let (small, big) = (math.Vec3.splat(9.0e9), math.Vec3.splat(-9.0e9))
+            for t in s.solid[g] {
+                small = small.min(p[f.idx[t].to_u64()])
+                big = big.max(p[f.idx[t].to_u64()])
+            }
+            small = small.sub(math.Vec3.splat(0.02))
+            big = big.add(math.Vec3.splat(0.02))
+            let may: Vec<bool> = Vec.filled(n, false)
+            let few: Vec<u64> = []
+            for i in 0..n {
+                let x = q[i]
+                if (s.pair[s.own[i].to_u64()] & bit) == 0 || x.x < small.x || x.y < small.y || x.z < small.z || x.x > big.x || x.y > big.y || x.z > big.z { continue }
+                // The third ray only decides where the first two disagree.
+                if axis == 2 && ((one[i] & bit) == 0 || (two[i] & bit) != 0) { continue }
+                may[i] = true
+                few.push(i)
+            }
+            if few.is_empty() { continue }
+            for t in s.solid[g] {
+                let (a, b, c) = (p[f.idx[t].to_u64()], p[f.idx[t + 1].to_u64()], p[f.idx[t + 2].to_u64()])
+                let (y0, y1, z0, z1) = (pick(a, ay).min(pick(b, ay)).min(pick(c, ay)), pick(a, ay).max(pick(b, ay)).max(pick(c, ay)), pick(a, az).min(pick(b, az)).min(pick(c, az)), pick(a, az).max(pick(b, az)).max(pick(c, az)))
+                if y1 < ylo || y0 > yhi || z1 < zlo || z0 > zhi { continue }
+                for y in cell(y0, ylo, dy)..=cell(y1, ylo, dy) { for z in cell(z0, zlo, dz)..=cell(z1, zlo, dz) {
+                    let h = y * SIDE + z
+                    for o in first[h]..first[h + 1] {
+                        let i = order[o.to_u64()].to_u64()
+                        if may[i] { wind[i] = wind[i] + crossed(q[i], a, b, c, axis) }
+                    }
+                } }
+            }
+            for t in s.caps[g] {
+                let (a, b, c) = (p[t.0.to_u64()], p[t.1.to_u64()], p[t.2.to_u64()])
+                for i in few { wind[i] = wind[i] + crossed(q[i], a, b, c, axis) }
+            }
+            for i in 0..n { if wind[i] != 0 {
+                two[i] = two[i] | (one[i] & bit)
+                one[i] = one[i] | bit
+            } }
+        }
+    }
+    two
+}
+fn near_triangle(p: math.Vec3, a: math.Vec3, b: math.Vec3, c: math.Vec3) -> f32 {
+    let (ab, ac, ap) = (b.sub(a), c.sub(a), p.sub(a))
+    let (d1, d2) = (ab.dot(ap), ac.dot(ap))
+    if d1 <= 0.0 && d2 <= 0.0 { return ap.length() }
+    let bp = p.sub(b)
+    let (d3, d4) = (ab.dot(bp), ac.dot(bp))
+    if d3 >= 0.0 && d4 <= d3 { return bp.length() }
+    let vc = d1 * d4 - d3 * d2
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 { return ap.sub(ab.scale(d1 / (d1 - d3))).length() }
+    let cp = p.sub(c)
+    let (d5, d6) = (ab.dot(cp), ac.dot(cp))
+    if d6 >= 0.0 && d5 <= d6 { return cp.length() }
+    let vb = d5 * d2 - d1 * d6
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 { return ap.sub(ac.scale(d2 / (d2 - d6))).length() }
+    let va = d3 * d6 - d5 * d4
+    if va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0 { return bp.sub(c.sub(b).scale((d4 - d3) / (d4 - d3 + d5 - d6))).length() }
+    ap.dot(ab.cross(ac).normalize_or_zero()).abs()
+}
+fn Flat.depth(f: Flat, tris: [u64], p: [math.Vec3], q: math.Vec3) -> f32 {
+    let near: f32 = 9.0
+    for t in tris {
+        let (a, b, c) = (p[f.idx[t].to_u64()], p[f.idx[t + 1].to_u64()], p[f.idx[t + 2].to_u64()])
+        if a.y.min(b.y).min(c.y) - q.y > near || q.y - a.y.max(b.y).max(c.y) > near || a.x.min(b.x).min(c.x) - q.x > near || q.x - a.x.max(b.x).max(c.x) > near || a.z.min(b.z).min(c.z) - q.z > near || q.z - a.z.max(b.z).max(c.z) > near { continue }
+        near = near.min(near_triangle(q, a, b, c))
+    }
+    near
+}
+fn Flat.crossings(f: Flat, s: Points, r: anim.Rig, world: [anim.Xf], p: [math.Vec3], pose: str, mut log: Log) {
+    let now = f.holders(s, s.lidded(p))
+    let near: Vec<math.Vec3> = []
+    for n in ["arm_l", "arm_r"] { if r.find(n) >= 0 { near.push(world[r.find(n).to_u64()].p) } }
+    let hip = if r.find("thigh_l") >= 0 { world[r.find("thigh_l").to_u64()].p.lerp(world[r.find("thigh_r").to_u64()].p, 0.5) } else { math.Vec3.ZERO }
+    for a in 0..f.wholes.len() { for b in 0..std.num.min(f.wholes.len(), 64) {
+        if (s.pair[a] >> b.to_u32()) & 1 == 0 { continue }
+        let hits: Vec<math.Vec3> = []
+        let wa = f.wholes[a]
+        let wb = f.wholes[b]
+        let armpit = one_of(wa.base, "sleeve arms pauldrons plates") || one_of(wb.base, "sleeve arms pauldrons plates")
+        let crotch = wa.base == wb.base && one_of(wa.base, "trousers legs")
+        for i in 0..s.at.len() {
+            if s.own[i] != a.to_u32() || ((now[i] & ~s.rest[i]) >> b.to_u32()) & 1 == 0 { continue }
+            let q = centre(p, s.at[i])
+            if armpit && (q.distance(near[0]) < 0.21 * f.size || q.distance(near[1]) < 0.21 * f.size) { continue }
+            if crotch && q.distance(hip) < 0.24 * f.size { continue }
+            hits.push(q)
+        }
+        if hits.is_empty() { continue }
+        let every = hits.len() / 24 + 1
+        let (deep, at) = (0.0f32, hits[0])
+        for i in 0..hits.len() {
+            if i % every != 0 { continue }
+            let d = f.depth(s.solid[b], p, hits[i])
+            if d > deep {
+                deep = d
+                at = hits[i]
+            }
+        }
+        // As on a grown person: half the thickness of cloth is no fault.
+        if deep > 0.003 * f.size { log.note("crossing mm", "${wa.name} in ${wb.name}", f.level, deep * 1000.0, pose, at, hits.len().to_u32()) }
+    } }
+}
