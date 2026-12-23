@@ -6,10 +6,10 @@ import { Session } from '../core.mjs'
 import { build } from '../build.mjs'
 import { start, Link, forget } from '../link.mjs'
 import { fromFile } from '../script.mjs'
-import { playtest, signature } from '../playtest.mjs'
+import { playtest, judged, signature } from '../playtest.mjs'
 
 const ctx = { session: new Session(process.env.BONES_SESSION || 'test-play') }; let exe; before(async () => { exe = await build(ctx, 'agent_demo', false) })
-const run = async bug => { const r = await playtest(ctx, 'agent_demo', { exe, env: bug ? { BUG: bug } : {}, crowded: '' }); console.log(r.text.split('\n').slice(0, 3).join('\n')); return r }
+const run = async bug => { const r = await playtest(ctx, 'agent_demo', { exe, env: bug ? { BUG: bug } : {}, ...(bug === 'spike' ? { crowded: '', load: '' } : {}) }); console.log(r.text.split('\n').slice(0, 3).join('\n')); return r }
 /// Replays the input file of a finding on a fresh game.
 async function replay(f, bug) { const p = start(ctx.session, 'agent_demo', { exe, size: '64x64', env: { BUG: bug }, paused: true }); try { const l = await Link.open(p.r), h = fromFile(readFileSync(f.script, 'utf8')); return await l.play(h.events, Math.max(1, f.history.t), { draw: 'none' }) } finally { forget(p.r) } }
 
@@ -19,8 +19,13 @@ for (const [bug, [kind, text]] of Object.entries(want)) test(`BUG=${bug} is foun
   const r = await run(bug), f = r.findings.find(f => f.kind === kind); assert.ok(f, r.text); assert.match(f.text, text); assert.ok(f.script); if (bug !== 'crash') assert.ok(f.picture); assert.deepEqual(r.findings.filter(x => x !== f).map(x => `${x.kind}: ${x.text}`), [], 'no false alarms')
   if (bug === 'fall') { const s = await replay(f, bug); assert.ok(s.player[1] < -9) } if (bug === 'stuck') { const a = await replay(f, bug), b = await replay(f, bug); assert.equal(signature(a), signature(b)); assert.ok(a.player[2] < -33.9) }
 })
-test('slow frames are told but not judged while others use the GPU', async () => { const r = await playtest(ctx, 'agent_demo', { exe, env: { BUG: 'spike' }, crowded: 'other programs already use 90% of the GPU: x' }); assert.ok(r.ok, r.text); assert.match(r.text, /slow frames? not judged, because other programs already use 90% of the GPU: test again/) })
+test('slow frames are told but not judged while others use the GPU', async () => { const r = await playtest(ctx, 'agent_demo', { exe, env: { BUG: 'spike' }, crowded: 'other programs already use 90% of the GPU: x' }); assert.ok(r.ok, r.text); assert.match(r.text, /slow frames? \(\d+ ms at [\d.]+ s\) not judged, because other programs already use 90% of the GPU: test again/) })
 test('a cancelled test tells what it knows by then', async () => {
   const stop = new AbortController(), said = [], progress = t => { said.push(t); if (t === 'random input') stop.abort() }
   await assert.rejects(playtest({ ...ctx, signal: stop.signal, progress }, 'agent_demo', { exe }), e => e.refusal && /cancelled after \d+ s; goals reached so far 2\/2: /.test(e.message)); assert.ok(said.includes('learning the controls'))
+})
+test('one lone slow frame on a busy machine is a note; several, or one on a calm machine, count', () => {
+  const load = 'the machine is busy (load 41 on 10 cores): times are too high', one = [[323, 27.2]], two = [...one, [400, 60]]
+  assert.deepEqual(judged(one, '', load), { spikes: [], note: 'one slow frame (27 ms at 5.4 s) not judged, because the machine is busy (load 41 on 10 cores): test again when it is calm' })
+  assert.deepEqual(judged(one, '', ''), { spikes: one }); assert.deepEqual(judged(two, '', load), { spikes: two }); assert.deepEqual(judged([], 'x', load), { spikes: [] })
 })

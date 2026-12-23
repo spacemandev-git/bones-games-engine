@@ -37,7 +37,7 @@ A headless game that is paused sleeps on the socket and ends after 15 minutes wi
 It learns what each key does (moves, turns, jumps, in the frame of the player or of the world), walks to markers with A* over a grid it fills by bumping into things, jumps what it can, and tries every
 other key on arrival. If that fails it searches with random moves, keeping the best (hill climbing over replays). Random input runs beside it. Proofs are replays: a control is dead, and a game locked,
 only if two runs that differ in that input end in the same state everywhere tried. Slow frames count only when slow in four replays, and are only told, not judged,
-while other programs use the GPU (asked of macOS, and of `nvidia-smi` on Linux). Without a terminal it prints one line a phase to stderr. Interrupted, it tells the goals and findings it has.
+while other programs use the GPU (asked of macOS, and of `nvidia-smi` on Linux); so is one lone slow frame while the load is above the number of cores. Without a terminal it prints one line a phase to stderr. Interrupted, it tells the goals and findings it has.
 The random search for one goal ends after a minute.
 
 | `BUG=` in agent_demo | reported as |

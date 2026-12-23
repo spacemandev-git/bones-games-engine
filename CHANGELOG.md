@@ -8,6 +8,13 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ## [Unreleased]
 
+### Added
+- `tools/bones playtest` tells what it is doing without a terminal too, and what it has found when it is interrupted.
+
+### Changed
+- `tools/bones playtest` no longer fails a game for slow frames while other programs use the GPU, or for one lone slow frame while the machine is overloaded: it notes them. On Linux with an NVIDIA card it can now tell, and so can `profile`.
+- `tools/bones playtest` looks for one goal by random moves for a minute at most, and says when a slow start of the game makes the test long.
+
 ## [0.1.0] - 2026-12-22
 
 The first complete version, kept private: 0.2.0 is the first public one. Needs the Blood compiler 0.0.19.

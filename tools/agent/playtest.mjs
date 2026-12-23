@@ -214,6 +214,14 @@ async function film(w, h, ticks) {
   } finally { r.close() }
 }
 
+/// Which slow frames, [tick, ms], count against the game, and what to say about the others. While other programs use the GPU any frame may wait for them, however
+/// often it is drawn; and one lone frame can be late every time when more programs want to run than there are cores.
+export function judged(spikes, crowded, load) {
+  const why = crowded || (spikes.length === 1 && load); if (!why || !spikes.length) return { spikes }
+  const [k, ms] = spikes.toSorted((x, y) => y[1] - x[1])[0]
+  return { spikes: [], note: `${spikes.length === 1 ? 'one slow frame' : `${spikes.length} slow frames`} (${ms.toFixed(0)} ms at ${secs(k)}) not judged, because ${why.split(':')[0]}: test again when it is calm` }
+}
+
 export async function playtest(ctx, g, o = {}) {
   const w = { session: ctx.session, signal: ctx.signal, game: g, exe: o.exe, env: o.env || {}, runs: new Set(), ticks: 0, cues: {}, findings: [], falls: 0, jams: 0, closest: { d: Infinity }, look: 0, starts: [], say: t => ctx.progress?.(t) }, t0 = Date.now(), limit = (o.seconds || 60) * 60, { say } = w; let crowded = o.crowded ?? gpuBusy()
   w.report = (kind, text, h, hint) => { const same = w.findings.find(f => f.kind === kind && (kind !== 'goal not reached' || f.text === text)); if (same) { same.more = (same.more || 0) + 1; return } w.findings.push({ kind, text, hint, history: { events: [...h.events].filter(e => e.t < h.t), t: h.t } }) }
@@ -262,11 +270,11 @@ export async function playtest(ctx, g, o = {}) {
     if (!broken) {
       say('drawing the run'); const ticks = Math.min(Math.max(best.t, 300), 3600), gpu = await scan(w, best, best.t), one = await film(w, best, ticks), slow = new Map(crowded ? one : await film(w, best, ticks)), t = one.slice(30).map(f => f[1]).sort((x, y) => x - y), mid = t[t.length >> 1] || 0, line = Math.max(o.spike ?? 25, mid * 5); frames = t
       let spikes = one.filter(([k, ms]) => k > 30 && ms > line && slow.get(k) > line).map(([k, ms]) => [k, Math.min(ms, slow.get(k))])
-      // While others use the GPU every frame may wait for them, however often it is drawn.
       if (spikes.length && !crowded && o.crowded === undefined) { await new Promise(r => setTimeout(r, 1500)); crowded = gpuBusy() }   // others may have begun since; our own games are closed by now
-      if (crowded && spikes.length) { facts.push(`${spikes.length} slow frame${spikes.length > 1 ? 's' : ''} not judged, because ${crowded.split(':')[0]}: test again when it is idle`); spikes = [] }
+      const judge = load => { const j = judged(spikes, crowded, load); if (j.note) facts.push(j.note); spikes = j.spikes }; judge('')
       // On a busy machine two hiccups can meet by chance; four do not.
       for (let i = 0; i < 2 && spikes.length; i++) { const again = new Map(await film(w, best, ticks)); spikes = spikes.filter(([k]) => again.get(k) > line).map(([k, ms]) => [k, Math.min(ms, again.get(k))]) }
+      judge(o.load ?? busy())
       if (spikes.length) { const [k, ms] = spikes.toSorted((x, y) => y[1] - x[1])[0]; w.report('frame spike', `${spikes.length} slow frame${spikes.length > 1 ? 's' : ''}, every time the run was drawn; worst ${ms.toFixed(0)} ms at ${secs(k)}, usual ${mid.toFixed(1)} ms`, { events: best.events, t: k }, `profile it: bones profile ${g}`) }
       if (gpu.errors.length) w.report('GPU error', `${gpu.errors.reduce((s, e) => s + e.n, 0)} errors, first at ${secs(gpu.errors[0].t)}: ${/\[bones gpu\] (.*)/.exec(gpu.log)?.[1]?.slice(0, 200) || 'see the log'}`, { events: best.events, t: gpu.errors[0].t }, 'the message names the call; look for bad handles, sizes and layouts')
     }
