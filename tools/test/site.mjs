@@ -1,15 +1,36 @@
 // node tools/test/site.mjs OUT [--pictures=DIR] [--only=TEXT] | --serve[=PORT] OUT: tries the page that tools/build-site.sh put into OUT.
 // Layout at phone, tablet and desk sizes in Chromium and WebKit (nothing cut off, touch targets, weight, layout jumps), then the
 // three ways to show a demo, and every failure that must end in the film. --serve only serves OUT, with the byte ranges that
-// Safari wants for films. WebKit: npx playwright-core install webkit
+// Safari wants for films; there, ?try=NAME presses the button of a demo by itself, uses its stick, and prints what became of it,
+// for browsers that no tool can drive, such as the iPhone simulator: xcrun simctl openurl booted ADDRESS?try=starter. WebKit: npx playwright-core install webkit
 import { createServer } from 'node:http'; import { readFileSync, existsSync, mkdirSync } from 'node:fs'; import { join, extname } from 'node:path'; import { gzipSync } from 'node:zlib'
 import { webkit } from 'playwright-core'; import { launch } from '../browser.mjs'
 const args = process.argv.slice(2), opt = n => args.find(a => a === '--' + n || a.startsWith(`--${n}=`))?.replace(/^[^=]*=?/, ''), root = args.find(a => !a.startsWith('--')), only = opt('only') || '', dir = opt('pictures')
 if (!root || !existsSync(join(root, 'index.html'))) { console.error('usage: node tools/test/site.mjs OUT [--pictures=DIR] [--only=TEXT] | --serve[=PORT] OUT'); process.exit(2) }
 const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.webp': 'image/webp', '.png': 'image/png', '.jpg': 'image/jpeg', '.mp4': 'video/mp4', '.m4a': 'audio/mp4', '.woff2': 'font/woff2' }
+/** Runs in the page: presses, waits, pushes the stick, tells. A press by a script is no finger: full screen and sound stay shut. */
+const drive = async id => {
+  const wait = ms => new Promise(r => setTimeout(r, ms)), tell = o => fetch('/told', { method: 'POST', body: JSON.stringify(o) }), t0 = Date.now(), live = () => document.querySelector('.live'), css = getComputedStyle(document.documentElement)
+  let limits; try { const a = await navigator.gpu?.requestAdapter(); limits = a && { textures: a.limits.maxSampledTexturesPerShaderStage, buffer: a.limits.maxBufferSize, card: a.info?.vendor + ' ' + a.info?.architecture } } catch (e) { limits = String(e) }
+  await tell({ window: `${innerWidth}x${innerHeight} at ${devicePixelRatio}`, wide: document.documentElement.scrollWidth, side: css.getPropertyValue('--side'), secure: isSecureContext, gpu: !!navigator.gpu, limits, share: !!navigator.share, fullscreen: !!(document.body.requestFullscreen || document.body.webkitRequestFullscreen), memory: navigator.deviceMemory })
+  if (!id) return; await wait(500); document.querySelector(`[data-live="${id}"]`).click()
+  for (let last; Date.now() - t0 < 50000; await wait(250)) {
+    const l = live(), v = l?.querySelector('video'), w = l?.querySelector('iframe')?.contentWindow, now = !l ? 'closed' : v ? (v.currentTime > .3 ? 'film plays' : 'film waits') : l.classList.contains('ready') ? 'live' : 'loading'
+    if (now !== last) await tell({ after: ((Date.now() - t0) / 1000).toFixed(1), now, says: l?.querySelector('[role=status]').textContent, problem: w?.player?.problem, errors: w?.bones?.text?.().slice(0, 300) }); last = now
+    if (now === 'film plays') break
+    if (now === 'live') {
+      const k = w.document.getElementById('c'), box = w.document.getElementById('thumbs'), keys = [], n0 = w.bones.frames, t1 = Date.now(); for (const n of ['keydown', 'keyup']) w.addEventListener(n, e => keys.push(n[3] + e.code))
+      const push = (n, x, y) => box.dispatchEvent(new w.PointerEvent(n, { pointerId: 5, pointerType: 'touch', clientX: x, clientY: y, bubbles: true })), H = w.innerHeight
+      push('pointerdown', 80, H - 100); push('pointermove', 80, H - 145); await wait(1500); push('pointerup', 80, H - 145); await wait(2500)
+      await tell({ canvas: `${k.width}x${k.height}`, frame: `${w.innerWidth}x${H}`, rate: +((w.bones.frames - n0) * 1000 / (Date.now() - t1)).toFixed(1), keys: keys.join(' '), errors: w.bones.errors() }); break
+    }
+  }
+}
 const srv = createServer((q, r) => {
+  if (q.url === '/told') { let t = ''; q.on('data', d => { t += d }).on('end', () => { console.log(t); r.end() }); return }
   let p = decodeURIComponent(new URL(q.url, 'http://x').pathname); if (p.endsWith('/')) p += 'index.html'; const f = join(root, p); let b
   try { if (p.includes('..')) throw 0; b = readFileSync(f) } catch { r.statusCode = 404; return r.end() }
+  const id = opt('serve') !== undefined && new URL(q.url, 'http://x').searchParams.get('try'); if (id !== null && id !== false && p.endsWith('index.html')) b = Buffer.from(String(b).replace('</body>', `<script>addEventListener('load', () => (${drive})(${JSON.stringify(id.replace(/\W/g, ''))}))</script></body>`))
   const type = mime[extname(f)] || 'application/octet-stream', m = /^bytes=(\d+)-(\d*)$/.exec(q.headers.range || ''); r.setHeader('content-type', type); r.setHeader('accept-ranges', 'bytes')
   if (m) { const from = +m[1], to = m[2] ? Math.min(+m[2], b.length - 1) : b.length - 1; r.statusCode = 206; r.setHeader('content-range', `bytes ${from}-${to}/${b.length}`); b = b.subarray(from, to + 1) } else if (/text|javascript/.test(type)) { b = gzipSync(b); r.setHeader('content-encoding', 'gzip') }
   r.setHeader('content-length', b.length); r.end(q.method === 'HEAD' ? undefined : b)
