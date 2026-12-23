@@ -20,20 +20,23 @@ fn V.unit(a: V) -> V { a.scale(1.0 / std.f64.max(a.dot(a).sqrt(), 1e-300)) }
 @derive(Copy) struct Lobe { v: V, a: f64 }
 /// Light sent on towards the eye from direction `l`, times the cosine, for a surface that reflects everything; and the chance of `half`.
 fn Lobe.at(k: Lobe, l: V) -> (f64, f64) {
-    if l.z <= 0.0 { return (0.0, 0.0) }
     let h = k.v.add(l).unit()
+    if h.z <= 0.0 { return (0.0, 0.0) }
     let a2 = k.a * k.a
     let e = (h.z * a2 - h.z) * h.z + 1.0
     let d = a2 / (PI * e * e)
+    // What the facets send under the surface is lost, but a sample may still go there.
+    if l.z <= 0.0 { return (0.0, d * h.z / std.f64.max(4.0 * k.v.dot(h), 1e-9)) }
     let nv = std.f64.max(k.v.z, 1e-4)
     let mixed = 2.0 * l.z * nv * (1.0 - k.a) + (l.z + nv) * k.a
     (d * 0.5 / mixed * l.z, d * h.z / std.f64.max(4.0 * k.v.dot(h), 1e-9))
 }
-/// Direction `l` for two numbers in 0..1, spread as the facets of the surface are.
+/// Direction `l` for two numbers in 0..1, spread as the facets of the surface are; zero for a facet that is turned away from the eye.
 fn Lobe.sample(k: Lobe, s: f64, t: f64) -> V {
     let r = k.a * (s / (1.0 - s)).sqrt()
     let n = 1.0 / (1.0 + r * r).sqrt()
     let h = V { x: r * (2.0 * PI * t).cos() * n, y: r * (2.0 * PI * t).sin() * n, z: n }
+    if k.v.dot(h) <= 0.0 { return V { x: 0.0, y: 0.0, z: 0.0 } }
     h.scale(2.0 * k.v.dot(h)).add(k.v.scale(-1.0))
 }
 
@@ -65,6 +68,7 @@ fn miss(k: Lobe, f: Fit, total: f64) -> f64 {
     for i in 0..GRID { for j in 0..GRID {
         let (s, t) = ((i.to_f64() + 0.5) / GRID.to_f64(), (j.to_f64() + 0.5) / GRID.to_f64())
         for l in [k.sample(s, t), f.sample(s, t)] {
+            if l.dot(l) == 0.0 { continue }
             let (value, chance) = k.at(l)
             let q = f.at(l)
             let d = (value / total - q).abs()
@@ -73,36 +77,43 @@ fn miss(k: Lobe, f: Fit, total: f64) -> f64 {
     } }
     sum / (GRID * GRID).to_f64()
 }
-/// Downhill simplex (Nelder and Mead 1965) over a, c and b. A lobe seen from straight above is round: one number then.
-@derive(Copy) struct Corner { p: V, cost: f64 }
-fn fit_of(p: V, mid: V, round: bool) -> Fit {
-    let a = std.f64.max(p.x.abs(), 1e-5)
-    if round { Fit { a, c: a, b: 0.0, mid } } else { Fit { a, c: std.f64.max(p.y.abs(), 1e-5), b: p.z, mid } }
-}
+/// The four numbers of a fit: a, c, b and how far the middle is tilted from the mean direction of the lobe.
+@derive(Copy) struct P4 { a: f64, c: f64, b: f64, tilt: f64 }
+fn P4.add(p: P4, q: P4) -> P4 { P4 { a: p.a + q.a, c: p.c + q.c, b: p.b + q.b, tilt: p.tilt + q.tilt } }
+fn P4.scale(p: P4, s: f64) -> P4 { P4 { a: p.a * s, c: p.c * s, b: p.b * s, tilt: p.tilt * s } }
+@derive(Copy) struct Corner { p: P4, cost: f64 }
+/// A lobe seen from straight above is round: one number then.
 @derive(Copy) struct Job { k: Lobe, mid: V, total: f64, round: bool }
-fn Job.at(j: Job, p: V) -> Corner { Corner { p, cost: miss(j.k, fit_of(p, j.mid, j.round), j.total) } }
+fn Job.fit(j: Job, p: P4) -> Fit {
+    let a = std.f64.max(p.a.abs(), 1e-5)
+    if j.round { return Fit { a, c: a, b: 0.0, mid: j.mid } }
+    let (s, c) = (p.tilt.sin(), p.tilt.cos())
+    Fit { a, c: std.f64.max(p.c.abs(), 1e-5), b: p.b, mid: V { x: j.mid.x * c + j.mid.z * s, y: 0.0, z: j.mid.z * c - j.mid.x * s } }
+}
+fn Job.at(j: Job, p: P4) -> Corner { Corner { p, cost: miss(j.k, j.fit(p), j.total) } }
+/// Downhill simplex (Nelder and Mead 1965).
 fn improve(k: Lobe, start: Fit, total: f64, round: bool) -> Fit {
     let j = Job { k, mid: start.mid, total, round }
-    let s = V { x: start.a, y: start.c, z: start.b }
-    let step = 0.05
-    let q: Vec<Corner> = [j.at(s), j.at(V { x: s.x * (1.0 + step) + 1e-4, ..s }), j.at(V { y: s.y * (1.0 + step) + 1e-4, ..s }), j.at(V { z: s.z + step * std.f64.max(s.x, 0.02), ..s })]
-    for _n in 0..90u32 {
+    let s = P4 { a: start.a, c: start.c, b: start.b, tilt: 0.0 }
+    let wide = std.f64.max(s.a, 0.02)
+    let q: Vec<Corner> = [j.at(s), j.at(P4 { a: s.a * 1.08 + 1e-4, ..s }), j.at(P4 { c: s.c * 1.08 + 1e-4, ..s }), j.at(P4 { b: s.b + 0.05 * wide, ..s }), j.at(P4 { tilt: 0.05 * wide, ..s })]
+    for _n in 0..300u32 {
         q.sort_by(|a, b| if a.cost < b.cost { .Less } else if a.cost > b.cost { .Greater } else { .Equal })
-        if q[3].cost - q[0].cost < 1e-7 * q[0].cost { break }
-        let mid = q[0].p.add(q[1].p).add(q[2].p).scale(1.0 / 3.0)
-        let away = mid.add(q[3].p.scale(-1.0))
+        if q[4].cost - q[0].cost < 1e-8 * q[0].cost { break }
+        let mid = q[0].p.add(q[1].p).add(q[2].p).add(q[3].p).scale(0.25)
+        let away = mid.add(q[4].p.scale(-1.0))
         let one = j.at(mid.add(away))
         if one.cost < q[0].cost {
             let two = j.at(mid.add(away.scale(2.0)))
-            q[3] = if two.cost < one.cost { two } else { one }
-        } else if one.cost < q[2].cost { q[3] = one } else {
-            let half = j.at(mid.add(away.scale(if one.cost < q[3].cost { 0.5 } else { -0.5 })))
-            if half.cost < std.f64.min(one.cost, q[3].cost) { q[3] = half } else { for i in 1..4u64 { q[i] = j.at(q[0].p.add(q[i].p).scale(0.5)) } }
+            q[4] = if two.cost < one.cost { two } else { one }
+        } else if one.cost < q[3].cost { q[4] = one } else {
+            let half = j.at(mid.add(away.scale(if one.cost < q[4].cost { 0.5 } else { -0.5 })))
+            if half.cost < std.f64.min(one.cost, q[4].cost) { q[4] = half } else { for i in 1..5u64 { q[i] = j.at(q[0].p.add(q[i].p).scale(0.5)) } }
         }
     }
     let best = q[0]
     for c in q { if c.cost < best.cost { best = c } }
-    fit_of(best.p, start.mid, round)
+    j.fit(best.p)
 }
 
 /// Light the highlight sends on in all, the same weighed by Schlick's (1 - v.h)^5, and the middle of the lobe.
@@ -112,6 +123,7 @@ fn whole(k: Lobe) -> (f64, f64, V) {
     let mid = V { x: 0.0, y: 0.0, z: 0.0 }
     for i in 0..n { for j in 0..n {
         let l = k.sample((i.to_f64() + 0.5) / n.to_f64(), (j.to_f64() + 0.5) / n.to_f64())
+        if l.dot(l) == 0.0 { continue }
         let (value, chance) = k.at(l)
         if chance <= 0.0 { continue }
         let w = value / chance / (n * n).to_f64()
@@ -122,6 +134,20 @@ fn whole(k: Lobe) -> (f64, f64, V) {
     (sum.0, sum.1, V { x: mid.x, y: 0.0, z: mid.z }.unit())
 }
 
+/// The share of the highlight that a fit puts in the wrong place, 0..1.
+fn astray(k: Lobe, f: Fit, total: f64) -> f64 {
+    let sum = 0.0
+    for i in 0..64u64 { for j in 0..64u64 {
+        let (s, t) = ((i.to_f64() + 0.5) / 64.0, (j.to_f64() + 0.5) / 64.0)
+        for l in [k.sample(s, t), f.sample(s, t)] {
+            if l.dot(l) == 0.0 { continue }
+            let (value, chance) = k.at(l)
+            let q = f.at(l)
+            if chance + q > 0.0 { sum += (value / total - q).abs() / (chance + q) }
+        }
+    } }
+    sum / 4096.0 * 0.5
+}
 fn hex4(x: f64) -> str {
     let bits = x.to_f32().to_f16().to_bits().to_u32()
     let digits = "0123456789abcdef"
@@ -136,12 +162,13 @@ fn hex4(x: f64) -> str {
 pub fn main() needs { std.sys.Host } {
     let rows: Vec<str> = Vec.filled(SIDE, "")
     let before: Vec<Fit> = Vec.filled(SIDE, Fit {})
-    let worst = 0.0
+    let wrong: Vec<str> = []
     for r in 0..SIDE {
         // From rough to smooth, so that every fit starts from a wider one.
         let i = SIDE - 1 - r
         let rough = std.f64.max(i.to_f64() / (SIDE - 1).to_f64(), 0.045)
         let line = ""
+        let seen = "roughness ${rough.to_f32()}:"
         let last = Fit {}
         for t in 0..SIDE {
             let x = t.to_f64() / (SIDE - 1).to_f64()
@@ -157,18 +184,20 @@ pub fn main() needs { std.sys.Host } {
             }
             last = one
             before[t] = one
-            worst = std.f64.max(worst, miss(k, one, total))
+            if t % 6 == 0 { seen = "${seen} ${(astray(k, one, total) * 100.0).to_f32()}" }
             // The inverse of M, over its middle number: only the direction of what it gives matters.
             let (ax, az) = (one.mid.z, one.mid.x)
             let m = [ax / one.a - one.b * az / one.a, 0.0 - az / one.a - one.b * ax / one.a, az, ax]
             for v in [m[0] * one.c, m[1] * one.c, m[2] * one.c, m[3] * one.c, total, edge] { line = "${line}${hex4(v)}" }
         }
         rows[i] = line
+        if i % 3 == 0 { wrong.push(seen) }
     }
     let quotes = "\"\"\""
     let out = "namespace gfx\n\n/// Written by `games/light_tables`. A line for every step of roughness, in it 32 steps of sqrt(1 - n.v), each six half floats: the inverse\n/// matrix [x x + y z, y, z x + w z], the highlight's whole light, and its share by (1 - v.h)^5.\nconst AREA_TABLE: str = ${quotes}\n"
     for l in rows { out = "${out}${l}\n" }
     out = "${out}${quotes}\n"
     let _ = try { std.sys.Stdio.write_out(std.bytes.of_str(out))? } catch { std.sys.IoError { .. } => () }
-    std.sys.Stdio.eprintln("worst miss ${worst.to_f32()}")
+    std.sys.Stdio.eprintln("Per cent of the highlight in the wrong place, from straight above to grazing:")
+    for l in wrong { std.sys.Stdio.eprintln(l) }
 }

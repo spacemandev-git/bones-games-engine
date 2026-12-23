@@ -87,6 +87,8 @@ pub struct Level {
     props: Vec<Prop> = []
     skins: Vec<Skin> = []
     models: Map<str, u32> = Map.new()
+    /// Light profiles by file.
+    profiles: Map<str, u32> = Map.new()
     shapes: Map<str, u32> = Map.new()
     things: Vec<Thing> = []
     movers: Vec<Mover> = []
@@ -436,11 +438,11 @@ fn Level.solid_model(mut l: Level, mut k: Kit, kind: scene.Shape, b: scene.Block
     let s = l.schemas
     // Bevels depend on the size, so a size is a part of what a model is.
     let size = s.vec(b, "size")
-    let key = "${s.value(b, "kind")} ${scene.vec3_text(size)} ${s.value(b, "color")} ${s.value(b, "rough")} ${s.value(b, "metal")} ${s.value(b, "glow")} ${s.value(b, "alpha")}"
+    let key = "${s.value(b, "kind")} ${scene.vec3_text(size)} ${s.value(b, "color")} ${s.value(b, "rough")} ${s.value(b, "metal")} ${s.value(b, "glow")} ${s.value(b, "alpha")} ${s.value(b, "groups")}"
     if worn is .Some(n) { key.push(" skin $n") }
     if l.models.get_cloned(key) is .Some(m) { return m }
     let (c, alpha) = (s.color(b, "color"), s.num(b, "alpha"))
-    let m = geo.Material { albedo: c, rough: s.num(b, "rough"), metal: s.num(b, "metal"), emissive: c.scale(s.num(b, "glow")), opacity: alpha, alpha: if alpha < 1.0 { .Blend } else { .Opaque } }
+    let m = geo.Material { albedo: c, rough: s.num(b, "rough"), metal: s.num(b, "metal"), emissive: c.scale(s.num(b, "glow")), opacity: alpha, alpha: if alpha < 1.0 { .Blend } else { .Opaque }, groups: s.num(b, "groups").to_u32_sat() }
     let mesh = kind.mesh(size, if size.x.max(size.z) > 0.6 { 40 } else { 16 })
     let made = if worn is .Some(n) {
         let q = apart(mesh)
@@ -449,6 +451,34 @@ fn Level.solid_model(mut l: Level, mut k: Kit, kind: scene.Shape, b: scene.Block
     } else { k.batch.add_mesh(mesh, m) }
     l.models.insert(key, made)
     made
+}
+/// What a `light` block of the scene says.
+fn Level.lamp(mut l: Level, mut k: Kit, i: scene.Item, g: scene.Block) -> gfx.Light needs { rhi.Plat } {
+    let s = l.schemas
+    let kind = s.value(g, "kind")
+    let form: gfx.Form = match kind { "rect" => .Rect, "disc" => .Disc, "tube" => .Tube, _ => .Lamp }
+    let angle = s.num(g, "angle") * std.f32.PI / 180.0
+    let (lumen, u) = (s.num(g, "lumen"), gfx.Units { lux: 1.0 })
+    let power = if lumen <= 0.0 { s.num(g, "power") } else { match form {
+        .Lamp => if kind == "spot" { u.lumen_spot(lumen, angle) } else { u.lumen(lumen) }
+        .Tube => u.lumen_tube(lumen)
+        _ => u.lumen_flat(if s.yes(g, "both") { lumen * 0.5 } else { lumen })
+    } }
+    let color = if s.num(g, "kelvin") > 0.0 { gfx.kelvin(s.num(g, "kelvin")) } else { s.color(g, "color") }
+    let size = scene.parse_numbers(s.value(g, "size"), "m") ?? [1.0f32, 1.0]
+    let profile = k.frame.profile(s.value(g, "profile"))
+    let file = g.raw("ies").to_owned()
+    if !file.is_empty() {
+        if l.profiles.get_cloned(file) is .Some(id) { profile = id } else {
+            try { profile = k.frame.add_profile(gfx.Profile.from_ies(l.text_of(file))?) } catch { _ => app.log("level: $file is not an IES file of type C") }
+            l.profiles.insert(file.clone(), profile)
+        }
+    }
+    gfx.Light {
+        pos: i.world.transform_point3(s.vec(g, "offset")), range: s.num(g, "range"), color: color.scale(power), spot: kind == "spot", dir: i.world.transform_vector3(s.vec(g, "aim")).normalize_or_zero(), angle,
+        form, size: math.Vec2.new(size[0], size[1]), up: i.world.transform_vector3(s.vec(g, "up")).normalize_or_zero(), two_sided: s.yes(g, "both"), inner: s.num(g, "inner") * std.f32.PI / 180.0, shadow: s.yes(g, "shadow"),
+        contact: s.num(g, "contact"), profile, picture: k.frame.picture(s.value(g, "picture")), groups: s.num(g, "groups").to_u32_sat()
+    }
 }
 /// Makes one entity: what it looks like, what it bumps into, what it sounds like.
 fn Level.spawn(mut l: Level, mut k: Kit, b: scene.Built, n: u32, carried: bool) -> Thing needs { rhi.Host, rhi.Plat } {
@@ -496,7 +526,7 @@ fn Level.spawn(mut l: Level, mut k: Kit, b: scene.Built, n: u32, carried: bool) 
     l.give_body(mut t, i, parts, carried)
     for g in i.blocks { match g.word {
         "light" => {
-            let light = gfx.Light { pos: i.world.transform_point3(s.vec(g, "offset")), range: s.num(g, "range"), color: s.color(g, "color").scale(s.num(g, "power")), spot: s.value(g, "kind") == "spot", dir: i.world.transform_vector3(s.vec(g, "aim")).normalize_or_zero(), angle: s.num(g, "angle") * std.f32.PI / 180.0 }
+            let light = l.lamp(mut k, i, g)
             let flicker: f32 = 0.0
             for x in i.blocks { if x.word == "script" && x.raw("name") == "flicker" { flicker = s.num(x, "amount") } }
             t.lamps.push(Lamp { light, flicker })
@@ -697,6 +727,7 @@ fn Level.weather(l: Level, mut k: Kit, f: scene.Flat) {
             let (x, y) = (a * std.f32.PI / 180.0, h * std.f32.PI / 180.0)
             k.env.sun_dir = math.Vec3.new(x.sin() * y.cos(), y.sin(), -x.cos() * y.cos())
             k.env.sun_color = s.color(b, "color").scale(s.num(b, "power"))
+            k.env.contact = s.num(b, "contact")
         }
         if i.block("sky") is .Some(b) {
             k.env.zenith = s.color(b, "zenith")
@@ -704,6 +735,7 @@ fn Level.weather(l: Level, mut k: Kit, f: scene.Flat) {
             k.env.ground = s.color(b, "ground")
             k.env.fog_density = s.num(b, "fog")
             k.env.exposure = s.num(b, "exposure")
+            k.env.mirror = s.num(b, "mirror")
         }
     }
 }
