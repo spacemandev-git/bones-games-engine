@@ -208,6 +208,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - The isle: people have whites round their eyes, lids, solid brows, elbows and five fingers, and a beard no longer hides the mouth.
 
 ### Faster
+- `anim`: turning a joint moves only what hangs from it, not the whole rest of the skeleton. People of `cast` take 5 to 15 % less time a tick, with the same poses to the last bit.
 - `water`: a tick of the `Sea` that boats float on takes about a third less time on the processor, with the same waves to the last bit.
 - `foliage`: a dense wood takes about 1 ms less of 20 on an M4 at 1080p: leaves beyond 25 m fill whole pixels, and only leaves within 8 m get the finest light.
 - `vgeo.build` takes about half the time for models of many small loose pieces, such as a village.
