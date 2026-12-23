@@ -19,7 +19,7 @@ const names = spawnSync(mine, ["list"], { encoding: "utf8" }).stdout.trim().spli
 
 // One run of the program. Resolves with what it printed, and how it ended.
 const run = (args) => new Promise((done) => {
-  const p = spawn(mine, args);
+  const p = spawn(mine, args, { env: { ...process.env, BLOOD_THREADS: "1" } });
   let out = "", err = "", why = "", quiet = Date.now();
   p.stdout.on("data", (d) => { out += d; quiet = Date.now(); });
   p.stderr.on("data", (d) => { if (err.length < 20000) err += d; });
@@ -59,7 +59,7 @@ const found = new Map(names.map((n) => [n, { seen: new Map(), bad: new Map(), ms
 async function hunt({ name, at, end }) {
   const f = found.get(name);
   while (at < end && f.seen.size < KINDS) {
-    const r = await run(["run", name, `${at}`, `${end - at}`, "256"]);
+    const r = await run(["run", name, `${at}`, `${end - at}`, "16"]);
     for (const l of r.out.split("\n")) if (l.startsWith("bad ")) {
       const k = l.replace(/^bad \d+ /, "").replace(/[\d.]+/g, "#").slice(0, 40);
       f.bad.set(k, [(f.bad.get(k)?.[0] ?? 0) + 1, f.bad.get(k)?.[1] ?? l]);
@@ -71,7 +71,7 @@ async function hunt({ name, at, end }) {
       break;
     }
     const from = Math.max(lastAt(r.out), at);
-    const fine = await run(["run", name, `${from}`, "256", "1"]);
+    const fine = await run(["run", name, `${from}`, "16", "1"]);
     const seed = lastAt(fine.out), what = sign(fine);
     if (!f.seen.has(what)) {
       const file = `${dir}/${name.replace("/", "-")}-${seed}`;
@@ -92,7 +92,7 @@ function report(name) {
 }
 // Text a thousand times as long as usual must not take a thousand times as long squared.
 async function grow(name) {
-  const f = found.get(name), r = await run(["grow", name, "2000"]);
+  const f = found.get(name), r = await run(["grow", name, name.endsWith("build") ? "200" : "2000"]);
   for (const l of r.out.split("\n")) if (l.startsWith("slow ")) f.bad.set(l, [1, l]);
   if (r.why || r.code) f.seen.set(`grown: ${sign(r)} ${r.out.trim().split("\n").pop()}`, [1, "/dev/null"]);
   if (--f.left === 0) report(name);

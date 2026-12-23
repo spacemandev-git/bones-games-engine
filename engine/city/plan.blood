@@ -86,6 +86,14 @@ pub fn Way.half(w: Way) -> f32 { ((w.fwd + w.back).to_f32() * w.lane + w.median)
 pub fn RoadKind.label(k: RoadKind) -> str { match k { .Highway => "highway", .Avenue => "avenue", .Street => "street", .Alley => "alley", .Track => "track" } }
 fn road_kind(s: str) -> Option<RoadKind> { match s { "highway" => .Some(RoadKind.Highway), "avenue" => .Some(RoadKind.Avenue), "street" => .Some(RoadKind.Street), "alley" => .Some(RoadKind.Alley), "track" => .Some(RoadKind.Track), _ => .None } }
 fn Use.label(u: Use) -> str { match u { .Homes => "homes", .House => "house", .Shops => "shops", .Office => "office", .Tower => "tower", .Industry => "industry", .Civic => "civic" } }
+const REGIONS: [str; 4] = ["european", "american", "asian", "mediterranean"]
+const USES: [str; 7] = ["homes", "house", "shops", "office", "tower", "industry", "civic"]
+const ROOFS: [str; 5] = ["auto", "flat", "gable", "hip", "mansard"]
+/// Refuses a word that is not on the list, instead of quietly taking another.
+fn one_of(what: str, word: str, list: [str], line: u64) fails { Bad } {
+    for w in list { if w == word { return } }
+    fail Bad { line, why: "unknown ${what} `${brief(word)}`: use ${std.text.join([w.clone() for w in list], ", ")}" }
+}
 fn use_kind(s: str) -> Use { match s { "house" => .House, "shops" => .Shops, "office" => .Office, "tower" => .Tower, "industry" => .Industry, "civic" => .Civic, _ => .Homes } }
 fn AreaKind.label(a: AreaKind) -> str { match a { .Park => "park", .Water => "water", .Parking => "parking", .Plaza => "plaza", .Forest => "forest", .Grass => "grass", .Sand => "sand", .Farm => "farm" } }
 fn area_kind(s: str) -> Option<AreaKind> { match s { "park" => .Some(AreaKind.Park), "water" => .Some(AreaKind.Water), "parking" => .Some(AreaKind.Parking), "plaza" => .Some(AreaKind.Plaza), "forest" => .Some(AreaKind.Forest), "grass" => .Some(AreaKind.Grass), "sand" => .Some(AreaKind.Sand), "farm" => .Some(AreaKind.Farm), _ => .None } }
@@ -98,9 +106,16 @@ pub fn region_named(s: str) -> Region { match s { "american" => .American, "asia
 pub struct Bad { pub line: u64, pub why: str }
 
 fn num(s: str) -> Option<f32> {
-    let v = std.num.parse_f64(s) catch { std.Malformed { .. } => return .None }
-    .Some(v.to_f32())
+    let v = (std.num.parse_f64(s) catch { std.Malformed { .. } => return .None }).to_f32()
+    if v.is_finite() { .Some(v) } else { .None }
 }
+/// Metres from the origin that a plan may reach. Beyond this, positions are no longer exact to the centimetre.
+const REACH: f32 = 100000.0
+/// A word quoted in a message, cut when it is very long.
+fn brief(s: str) -> str { if s.len() <= 80 { s.clone() } else { "${s[0..s.floor_char_boundary(76)]}..." } }
+/// A name as one word: spaces become `_`, and the signs the format uses `%3A` and the like.
+fn one_word(s: str) -> str { s.replace("%", "%25").replace("_", "%5F").replace(":", "%3A").replace("\n", " ").replace("\r", " ").replace("\t", " ").trim().replace(" ", "_") }
+fn name_of(s: str) -> str { s.replace("_", " ").trim().replace("%3A", ":").replace("%5F", "_").replace("%25", "%") }
 fn points(s: str) -> Option<Vec<math.Vec2>> {
     let v: Vec<f32> = []
     for w in s.split(" ") {
@@ -135,23 +150,26 @@ pub fn parse_plan(text: str) -> Plan fails { Bad } {
         if words.len() == 0 { fail Bad { line: n, why: "start the line with road, building, area, signal, tree, region, name or drive" } }
         let kind = if words.len() > 1 { words[1].clone() } else { "" }
         if words[0] == "region" {
+            one_of("region", kind, REGIONS, n)?
             p.style = region_named(kind)
             continue
         }
         if words[0] == "name" {
-            p.name = kind
+            p.name = name_of(std.text.join(words.slice(1, words.len()), " "))
             continue
         }
         if words[0] == "drive" {
+            one_of("side to drive on", kind, ["left", "right"], n)?
             p.left_hand = kind == "left"
             continue
         }
         if cut == line.len() { fail Bad { line: n, why: "put `:` and then x z pairs in metres after the settings" } }
         let .Some(pts) = points(line[cut + 1..line.len()]) else { fail Bad { line: n, why: "coordinates must be pairs of numbers: x z x z" } }
+        for q in pts { if q.x.abs() > REACH || q.y.abs() > REACH { fail Bad { line: n, why: "${q.x} ${q.y} is more than 100 km from the origin; move the plan to the middle" } } }
         if words[0] == "signal" || words[0] == "tree" {
             for q in pts { if words[0] == "tree" { p.trees.push(q) } else { p.signals.push(q) } }
         } else if words[0] == "road" {
-            let .Some(k) = road_kind(kind) else { fail Bad { line: n, why: "unknown road kind `${kind}`: use highway, avenue, street, alley or track" } }
+            let .Some(k) = road_kind(kind) else { fail Bad { line: n, why: "unknown road kind `${brief(kind)}`: use highway, avenue, street, alley or track" } }
             if pts.len() < 2 { fail Bad { line: n, why: "a road needs at least two points" } }
             let w = Way.of(k)
             for i in 2..words.len() { set_way(mut w, words[i], n)? }
@@ -163,21 +181,21 @@ pub fn parse_plan(text: str) -> Plan fails { Bad } {
             for i in 1..words.len() { set_building(mut b, words[i], n)? }
             p.buildings.push(b)
         } else if words[0] == "area" {
-            let .Some(k) = area_kind(kind) else { fail Bad { line: n, why: "unknown area `${kind}`: use park, water, parking, plaza, forest, grass, sand or farm" } }
+            let .Some(k) = area_kind(kind) else { fail Bad { line: n, why: "unknown area `${brief(kind)}`: use park, water, parking, plaza, forest, grass, sand or farm" } }
             if pts.len() < 3 { fail Bad { line: n, why: "an area needs at least three corners" } }
             p.areas.push(Area { kind: k, ring: pts })
         } else {
-            fail Bad { line: n, why: "unknown word `${words[0]}`: use road, building, area, signal, tree, region, name or drive" }
+            fail Bad { line: n, why: "unknown word `${brief(words[0])}`: use road, building, area, signal, tree, region, name or drive" }
         }
     }
     p
 }
 fn setting(word: str, line: u64) -> (str, str) fails { Bad } {
-    let e = word.find("=") catch { _ => fail Bad { line, why: "write settings as key=value, not `${word}`" } }
+    let e = word.find("=") catch { _ => fail Bad { line, why: "write settings as key=value, not `${brief(word)}`" } }
     (word[0..e].clone(), word[e + 1..word.len()].clone())
 }
 fn amount(key: str, value: str, lo: f32, hi: f32, line: u64) -> f32 fails { Bad } {
-    let .Some(v) = num(value) else { fail Bad { line, why: "`${key}` needs a number, not `${value}`" } }
+    let .Some(v) = num(value) else { fail Bad { line, why: "`${key}` needs a number, not `${brief(value)}`" } }
     if !(v >= lo && v <= hi) { fail Bad { line, why: "`${key}` must be between ${lo} and ${hi}" } }
     v
 }
@@ -196,22 +214,34 @@ fn set_way(mut w: Way, word: str, line: u64) fails { Bad } {
         "walk" => { w.walk = amount(k, v, 0.0, 20.0, line)? }
         "speed" => { w.speed = amount(k, v, 1.0, 60.0, line)? }
         "level" => { w.level = amount(k, v, -5.0, 5.0, line)?.to_i32() }
-        "form" => { w.form = if v == "bridge" { .Bridge } else if v == "tunnel" { .Tunnel } else { .Ground } }
-        "lit" => { w.lit = v == "1" || v == "yes" }
-        "name" => { w.name = v.replace("_", " ") }
-        _ => { fail Bad { line, why: "a road has no setting `${k}`: use lanes, lane, edge, median, walk, speed, level, form, lit or name" } }
+        "form" => {
+            one_of("form", v, ["ground", "bridge", "tunnel"], line)?
+            w.form = if v == "bridge" { .Bridge } else if v == "tunnel" { .Tunnel } else { .Ground }
+        }
+        "lit" => {
+            one_of("value for lit", v, ["yes", "no", "1", "0"], line)?
+            w.lit = v == "1" || v == "yes"
+        }
+        "name" => { w.name = name_of(v) }
+        _ => { fail Bad { line, why: "a road has no setting `${brief(k)}`: use lanes, lane, edge, median, walk, speed, level, form, lit or name" } }
     }
 }
 fn set_building(mut b: Building, word: str, line: u64) fails { Bad } {
     let (k, v) = setting(word, line)?
     match k {
-        "use" => { b.role = use_kind(v) }
+        "use" => {
+            one_of("use", v, USES, line)?
+            b.role = use_kind(v)
+        }
         "height" => { b.height = amount(k, v, 1.0, 1000.0, line)? }
         "levels" => { b.levels = amount(k, v, 0.0, 300.0, line)?.to_u32() }
         "base" => { b.base = amount(k, v, 0.0, 1000.0, line)? }
-        "roof" => { b.roof = roof_kind(v) }
+        "roof" => {
+            one_of("roof", v, ROOFS, line)?
+            b.roof = roof_kind(v)
+        }
         "seed" => { b.seed = amount(k, v, 0.0, 1000000.0, line)?.to_u32() }
-        _ => { fail Bad { line, why: "a building has no setting `${k}`: use use, height, levels, base, roof or seed" } }
+        _ => { fail Bad { line, why: "a building has no setting `${brief(k)}`: use use, height, levels, base, roof or seed" } }
     }
 }
 fn put_points(mut s: str, pts: [math.Vec2]) {
@@ -222,7 +252,7 @@ fn put_points(mut s: str, pts: [math.Vec2]) {
 fn cm(x: f32) -> f64 { (x.to_f64() * 100.0 + 0.5).floor() / 100.0 }
 /// Writes the compact format that `parse_plan` reads, to the centimetre.
 pub fn Plan.write(p: Plan) -> str {
-    let s = "name ${p.name.replace(" ", "_")}\nregion ${p.style.label()}\n"
+    let s = "name ${one_word(p.name)}\nregion ${p.style.label()}\n"
     if p.left_hand { s.push("drive left\n") }
     for w in p.ways {
         s.push("road ${w.kind.label()} lanes=${w.fwd}+${w.back} lane=${cm(w.lane)} edge=${cm(w.edge)} median=${cm(w.median)} walk=${cm(w.walk)} speed=${cm(w.speed)}")
@@ -230,7 +260,7 @@ pub fn Plan.write(p: Plan) -> str {
         if w.form is .Bridge { s.push(" form=bridge") }
         if w.form is .Tunnel { s.push(" form=tunnel") }
         s.push(if w.lit { " lit=1" } else { " lit=0" })
-        if !w.name.is_empty() { s.push(" name=${w.name.replace(" ", "_")}") }
+        if !w.name.is_empty() { s.push(" name=${one_word(w.name)}") }
         put_points(mut s, w.pts)
     }
     for b in p.buildings {
@@ -254,7 +284,9 @@ pub fn Plan.write(p: Plan) -> str {
 
 test "a plan survives writing and reading" {
     let p = parse_plan("region asian\ndrive left\nroad avenue lanes=2+1 name=High_Street : 0 0 120 4.5\nbuilding use=tower height=90 : 0 9 9 9 9 20\narea park : 1 1 2 1 2 2\nsignal : 0 0\n")?
+    p.name = "Old_Town: 100 %3A"
     let q = parse_plan(p.write())?
+    assert q.name == p.name
     assert q.write() == p.write()
     assert q.style is .Asian && q.left_hand && q.ways[0].back == 1 && q.ways[0].name == "High Street"
     assert q.buildings[0].role is .Tower && q.areas.len() == 1 && q.signals.len() == 1
@@ -265,4 +297,12 @@ test "a bad plan says what to change" {
         ""
     } catch { Bad { line, why } => "${line}: ${why}" }
     assert why == "1: write lanes as forward+back, such as lanes=2+1"
+    for bad in ["region europe", "drive middle", "road street form=brigde : 0 0 1 1", "building use=ofice : 0 0 1 1 2 0", "building roof=dome : 0 0 1 1 2 0", "tree : nan 0", "tree : 1e9 0"] {
+        let refused = false
+        let _ = parse_plan(bad) catch { Bad { why, .. } => {
+            refused = why.len() > 20
+            Plan {}
+        } }
+        assert refused
+    }
 }
