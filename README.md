@@ -16,7 +16,7 @@ Every game builds natively and for the browser (WebGPU) from the same source. It
 
 Every picture is a frame from the engine. More pictures, sounds and eight scenes to play in the browser: [bloodandbones.dev](https://bloodandbones.dev/).
 
-**Contents:** [Quick start](#quick-start) · [Use it with your agent](#use-it-with-your-agent) · [The starter game](#the-starter-game) · [Features](#features) · [How agents work with it](#how-agents-work-with-it) · [Where it runs](#where-it-runs) · [Numbers](#numbers) · [Limits](#limits) · [Packages](#packages) · [Contributing](#contributing) · [Licence](#licence)
+**Contents:** [Quick start](#quick-start) · [Use it with your agent](#use-it-with-your-agent) · [The starter game](#the-starter-game) · [Features](#features) · [How agents work with it](#how-agents-work-with-it) · [Where it runs](#where-it-runs) · [Numbers](#numbers) · [Limits](#limits) · [Packages](#packages) · [Changelog](CHANGELOG.md) · [Contributing](#contributing) · [Licence](#licence)
 
 ## Quick start
 
