@@ -25,6 +25,18 @@ bones scene undo GAME
 ```
 Every block at work: `games/stage/assets/yard.scene`. `bones scene guide` prints the edit and place commands. Give places as relations ("place along the street, every 6 m"), not as numbers: the rules keep them true.
 
+## library
+packages: asset
+about: ready models, materials, effects and sounds, found by words
+Look here before you make something. Everything is small text you may change after copying.
+```
+bones assets search "something to sit on"       names, sizes and a picture
+bones assets show chair                         one entry closely
+bones assets use chair GAME                     copies it into games/GAME/assets, with the line for a scene
+bones assets sheet models                       everything of a kind; also materials, effects, sounds
+```
+For files from elsewhere: `bones assets check|info|convert FILE.glb`. To add your own: the file under `library/KIND/`, a line in `library/words/KIND.txt`, `bones assets index`.
+
 ## models
 packages: model
 about: shapes from text recipes
@@ -35,7 +47,7 @@ bones model view FILE --view "35 20" --zoom 2   one closer picture
 bones model compare FILE --ref photo.png        what differs, in words
 bones model lods FILE                           how it looks with fewer triangles
 ```
-In a scene: `model file=chair.txt with="height=0.9"`.
+In a scene: `model file=chair.txt with="height=0.9"`. For other programs, or for levels of detail in a big world: `bones model export FILE --lods 1,0.3,0.08 --save build/chair.glb`.
 
 ## materials
 packages: mat
