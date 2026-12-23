@@ -19,6 +19,7 @@ if !g.k.drawing() { return }                             // a tool only wants th
 g.level.draw(mut g.k)    g.hero.draw(mut g.k)    g.k.batch.push(…)    g.k.show()
 ```
 **Rules of a game**: `level.take(feet, 0.7)` collects pickups, `left()`, `at_goal`, `entered` (triggers), `talker`, `way` (walkable route), `spawn_of`, `find`, `tagged` (where all with a tag are now, scripts included), `route`, `reset`.
+`tagged` finds hazards and platforms, `slide` moves a gate. `Chaser` is a creature that follows somebody. `Hero.learn`, `act` and `grip` give a hero gestures and a thing to hold; `k.hearts` and `caption` a simple display.
 **Menus**: title, pause, settings and rebinding exist; `k.over(title, stars, rows)` ends a round. `k.hear`, `hear_at`, `burst`, `light`, `intensity` (of the music).
 **Own passes**: instead of `show`, call `open_scene`, `cast_shadows`, `solids`, `clear_things`, `close_scene` with yours between them.
 **Films**: `kit.Film.open(k, "intro")`, `follow`, then `show` instead of `Hero.film`.
@@ -38,9 +39,9 @@ and, when something is wrong, the note `interface`: clipped, overlapping, too sm
 | --- | --- |
 | `yard.scene`: 30 things, house, 6 materials | 1.8 s to build (ground 0.8, things 0.7, models 0.25) |
 | `village.scene` after an edit of 2 of its 48 things | 11 ms |
-| start_third at 1920x1080, CPU, median | 2.2 ms: submit 1.5, record 0.3, simulate 0.16, interface 0.04, gather 0.03 |
-| the same, what it draws | 1106 draws, 2.8 M triangles with shadows, 41 passes |
-| the same, GPU | **not known**: other programs held 88 to 100 % of the GPU at every try. Opaque was 8 ms at best; measure again on a quiet machine |
+| 1920x1080, CPU, median: third, first, side, top | 1.6, 1.6, 1.5, 1.3 ms |
+| the same, triangles with shadows | 2.8, 5.1, 2.2, 6.0 million |
+| the same, GPU | **not known**: other programs held 88 to 100 % of the GPU at every try. Measure again on a quiet machine |
 | start_third in the browser | 6 MB with its files |
 
 ## Limits
