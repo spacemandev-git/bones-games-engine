@@ -1,7 +1,20 @@
 /// `tools/bones players`: programs and scripted roles play a game with verbs, share a board, and get credit for what replays.
 namespace players
 
-const HELP: str = "x"
+const HELP: str = "tools/bones players GAME [options]: programs and scripted roles play a game with verbs, find what is wrong with it, and show it again.
+  --team R,R,..   1 to 5 of newcomer, explorer, hurried, rule_breaker (all four)
+  --yours CMD     your program plays, one line of JSON in, one line of verbs out; may stand up to five times (see docs/PLAYERS.md)
+  --level L       what players are told: near, handbook or all (near)
+  --minutes N     of play for each player (5)      --round S     seconds of one round at most (300)
+  --lines N       a player may be asked (2000)     --notes N     kept for each player (40)
+  --think S       a program may take for a line (60)
+  --seed N        other dice, other rounds (1)     --variant N   of the world (0)
+  --out DIR       where board, journals and findings go (data/players/GAME)
+tools/bones players GAME --verbs FILE         plays the verbs in FILE, or 'go star; take star | explore', and shows each line a player is told
+tools/bones players GAME --replay FILE        shows a finding once more, in a fresh game
+At level near players are told what the figure sees, hears and remembers: no values, no places not seen, no goals of which nobody has seen the
+place. That goes for you as well: what they were not told stands at the end of the summary. --level handbook adds the names, --level all everything.
+A finding counts only when its inputs show it again in a fresh game, and once. Ends with 1 when something was found."
 
 pub struct Bad { why: str }
 fn bad<T>(why: str) -> T fails { Bad } { fail Bad { why: why.clone() } }
@@ -35,14 +48,118 @@ fn run(a: record.Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock,
     let kept = "$out/controls.json"
     let model = if (try std.json.decode<record.Model>(std.sys.Fs.read_text(kept) ?? "")).ok() is .Some(m) { m } else { record.study(l)? }
     std.sys.Fs.write_atomic(kept, std.bytes.of_str(std.json.encode(model)))?
-    let s = Setup { launch: l, model, level, seed, variant }
+    let s = Setup { launch: l.clone(), model, level, seed, variant }
+    if a.get("replay") is .Some(file) {
+        let .Some(f) = read_finding(std.sys.Fs.read_text(file) catch { _ => return bad("cannot read $file")? }) else { return bad("$file holds no finding")? }
+        let again = prove(l, f, "replay")
+        say("${if again { "shown again" } else { "NOT shown again" }}: ${f.seen.text()}")
+        return if again { 0 } else { 1 }
+    }
     if a.get("verbs") is .Some(t) {
         let lines = [x.clone() for x in (if std.sys.Fs.exists(t)? { std.sys.Fs.read_text(t) catch { _ => return bad("cannot read $t")? } } else { t.replace("|", "\n") }).split("\n") if !x.trim().is_empty()]
         let b = by_lines(s, lines, |said, told| { if !said.is_empty() { say("> $said") }; say(told) })?
-        say("goals: ${std.text.join(["${g.0} at ${record.round2(g.1.to_f64() / 60.0)} s" for g in b.goals], ", ")}; ${b.well} of ${b.tried} verbs went well; ${record.round2(b.tick.to_f64() / 60.0)} s, ${b.falls} falls")
+        say("goals ${b.goals.len()}/${b.state.goals.len()}: ${std.text.join(["${g.0} at ${seconds(g.1)}" for g in b.goals], ", ")}; ${b.well} of ${b.tried} verbs went well; ${seconds(b.tick)}, ${b.falls} falls")
         return 0
     }
-    0
+    let who: Vec<Who> = []
+    for t in (a.get("team") ?? if a.get("yours").is_some() { "" } else { "newcomer,explorer,hurried,rule_breaker" }).split(",") {
+        if t.trim().is_empty() { continue }
+        let .Some(i) = KINDS.find_index({ k => k.0 == t.trim() }) else { return bad("'${t.trim()}' is no role: newcomer, explorer, hurried, rule_breaker")? }
+        who.push(Who { name: free(who, KINDS[i].0), kind: .Some(KINDS[i].1) })
+    }
+    for n in a.named { if n.0 == "yours" { who.push(Who { name: free(who, "yours"), kind: .None, cmd: n.1.clone() }) } }
+    if who.is_empty() || who.len() > 5 { return bad("1 to 5 players, not ${who.len()}")? }
+    let minutes = a.num("minutes", 5.0, 0.1, 600.0)?
+    let p = Plan { setup: s, who, ticks: (minutes * 3600.0).to_u64(), round: (a.num("round", 300.0, 5.0, 3600.0)? * 60.0).to_u64(), lines: a.num("lines", 2000.0, 1.0, 1.0e6)?.to_u64(), notes: a.num("notes", 40.0, 0.0, 1000.0)?.to_u64(), think: a.num("think", 60.0, 0.1, 3600.0)?, out: out.clone() }
+    let t0 = std.sys.Clock.now()
+    let m = std.sync.Mutex.new(Team {})
+    scope {
+        let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
+        for i in 0..p.who.len() { tasks.push(fork { sit(m, p, i) }) }
+        for t in move tasks { std.tasks.Task.join_ok(move t) }
+    }
+    let t = std.sync.Mutex.into_inner(move m)
+    let spent = (std.sys.Clock.now() - t0).to_f64() / 1.0e9
+    p.report(game, t, spent)?
+}
+fn free(l: [Who], name: str) -> str {
+    let n: u64 = 1
+    for w in l { if w.name == name || w.name.starts_with("$name-") { n += 1 } }
+    if n == 1 { name.clone() } else { "$name-$n" }
+}
+/// `time, Lost in the dark (3 times)`
+fn tally(l: [str]) -> str {
+    let names: Vec<str> = []
+    for x in l { if !names.contains(x) { names.push(x.clone()) } }
+    let out: Vec<str> = []
+    for x in names {
+        let n: u64 = 0
+        for y in l { if x == y { n += 1 } }
+        out.push(if n == 1 { x.clone() } else { "$x ($n times)" })
+    }
+    std.text.join(out, ", ")
+}
+fn seconds(t: u64) -> str { "${record.plain(std.f64.round(t.to_f64() / 6.0) / 10.0)} s" }
+fn Seen.text(q: Seen) -> str {
+    let at = "at ${record.plain(record.round2(q.at.x))} ${record.plain(record.round2(q.at.y))} ${record.plain(record.round2(q.at.z))}"
+    match q.fault {
+        .Crash => "the game stops: ${q.what}"
+        .Number => "a number that is none: ${q.what}"
+        .Promise => "a promise is broken: ${q.what}"
+        .Fell => "the figure falls out of the world $at"
+        .Stuck => "the figure is stuck $at"
+        .Goal => "goal ${q.what} is not reached; the nearest try ended $at"
+    }
+}
+/// Proves what was found, writes everything down and prints the summary. 1 when something is wrong with the game.
+fn Plan.report(p: Plan, game: str, t: Team, spent: f64) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Poll, std.os.Libc, std.sys.Stdio } fails { std.sys.IoError } {
+    let l = t.finds.clone()
+    let vain = t.unreached()
+    for v in vain { l.push(v.0.clone()) }
+    let verdicts = judge(l, { f => prove(p.setup.launch, f, "proof") })
+    let played: u64 = 0
+    for s in t.scores { played += s.ticks }
+    let s = p.setup
+    let minutes = record.round2(played.to_f64() / 3600.0)
+    say("$game at level ${s.level}, seed ${s.seed}: ${p.who.len()} players, ${record.plain(minutes)} min of play in ${record.plain(record.round2(spent))} s")
+    say("goals ${t.met.len()}/${t.goals.len()}${if t.met.is_empty() { "" } else { ": " }}${std.text.join(["${m.goal} (${m.who}, round ${m.round}, ${seconds(m.tick)})" for m in t.met], ", ")}")
+    let missing = [g.clone() for g in t.goals if !t.met.any({ m => m.goal == g })]
+    if !missing.is_empty() { say("not reached: ${std.text.join(["$g (${t.vain(g)} tries)" for g in missing], ", ")}") }
+    for q in t.scores {
+        let cost = if q.tokens + q.money > 0.0 { "; it reports ${record.plain(q.tokens)} tokens, ${record.plain(q.money)} of money" } else { "" }
+        say("  ${q.who}: ${q.rounds} rounds, ${seconds(q.ticks)}, ${q.lines} lines, ${q.well} of ${q.verbs} verbs went well, ${q.goals.len()} goals, ${q.falls} falls; rounds ended: ${tally(q.ends)}$cost; ${q.ended}")
+    }
+    let old = "${p.out}/findings"
+    if std.sys.Fs.exists(old)? { for e in std.sys.Fs.list(old)? { if e.name.ends_with(".txt") { std.sys.Fs.remove("$old/${e.name}")? } } }
+    std.sys.Fs.make_dir_all(old)?
+    let (good, n) = (0u32, 0u32)
+    let lines = ""
+    for v in verdicts {
+        n += 1
+        if v.proven { good += 1 }
+        let file = "$old/${if v.proven { "" } else { "unproven-" }}$n.txt"
+        std.sys.Fs.write_atomic(file, std.bytes.of_str(v.finding.write()))?
+        let f = v.finding
+        lines.push("{\"kind\":\"${f.seen.fault.name()}\",\"what\":${std.json.encode(f.seen.what)},\"who\":${std.json.encode(f.who)},\"round\":${f.round},\"tick\":${f.seen.tick},\"pos\":${std.json.encode(place(f.seen.at))},\"proven\":${v.proven},\"times\":${v.times},\"file\":\"findings/${if v.proven { "" } else { "unproven-" }}$n.txt\"}\n")
+        if v.proven { say("FOUND ${f.seen.text()}\n  first by ${f.who}, round ${f.round}, ${seconds(f.seen.tick)}; met ${v.times} times, credited once\n  again: tools/bones players $game --replay $file") }
+    }
+    for v in verdicts { if !v.proven { say("not proven, not counted: ${v.finding.seen.text()} (${v.finding.who}, round ${v.finding.round})") } }
+    if !t.opinions.is_empty() {
+        say("opinions, not checked and not counted:")
+        for o in t.opinions { say("  ${o.who}: ${o.what}${if o.why.is_empty() { "" } else { " (${o.why})" }}") }
+    }
+    if s.level != "all" {
+        let unseen = [g.clone() for g in missing if !t.known.contains(g)]
+        let l: Vec<str> = []
+        if !t.values.is_empty() { l.push("the values ${std.text.join(t.values, ", ")}") }
+        if !unseen.is_empty() && s.level == "near" { l.push("that there are the goals ${std.text.join(unseen, ", ")}: nobody saw them") }
+        if !l.is_empty() { say("not told at level ${s.level}: ${std.text.join(l, "; ")}") }
+    }
+    std.sys.Fs.write_atomic("${p.out}/findings.jsonl", std.bytes.of_str(lines))?
+    std.sys.Fs.write_atomic("${p.out}/board.jsonl", std.bytes.of_str("${std.text.join(t.fresh, "\n")}\n"))?
+    std.sys.Fs.write_atomic("${p.out}/opinions.jsonl", std.bytes.of_str(std.text.join(["${std.json.encode(o)}\n" for o in t.opinions], "")))?
+    std.sys.Fs.write_atomic("${p.out}/scores.jsonl", std.bytes.of_str(std.text.join(["${std.json.encode(o)}\n" for o in t.scores], "")))?
+    if good > 0 { 1 } else { 0 }
 }
 pub fn main() -> u8 {
     provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, std.tasks.PoolTasks } {
