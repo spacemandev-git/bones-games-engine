@@ -4,7 +4,8 @@
 # The demo is built natively and plays by itself, or by the script site/film/NAME.txt: lines of "frame kind code x y" as for
 # BONES_SCRIPT. Such a file may also hold "# from: 90" (first frame of the film, 60 a second), "# seconds: 9" and
 # "# set: NAME=VALUE" (a setting of the demo). "# still: 1080" names the frame for the picture in the gallery, still.webp in the
-# folder of the demo (1920 x 1080, under 400 KB), which is then taken too; --still takes only that.
+# folder of the demo (1920 x 1080, under 400 KB), which is then taken too, with HUD=0 for
+# demos that can leave out their words; --still takes only that.
 set -eu
 cd "$(dirname "$0")/.."; only=; [ "${1:-}" != --still ] || { only=1; shift; }; g=${1:?usage: tools/film-demo.sh [--still] NAME [FOLDER]}; root=$PWD
 d=${2:-$(sed -e '/^#/d' -e 's/ *|.*//' site/demos.txt | grep "/$g\$" | head -1)}; d=${d:-games/$g}
@@ -23,7 +24,7 @@ rm -rf "$w/png"; mkdir -p "$w/png"
 for kv in $(say set); do export "$kv"; done
 still=$(say still); export BONES_HEADLESS=1
 if [ -n "$still" ]; then
-  BONES_SIZE=1920x1080 BONES_FRAMES=$still BONES_SHOT="$root/$w/still.png" "$w/game" >&2
+  HUD=0 BONES_SIZE=1920x1080 BONES_FRAMES=$still BONES_SHOT="$root/$w/still.png" "$w/game" >&2
   for q in 80 74 68 60 50; do cwebp -quiet -q $q "$w/still.png" -o "$d/still.webp"; [ "$(wc -c < "$d/still.webp")" -gt 400000 ] || break; done
   echo "$d/still.webp ($(($(wc -c < "$d/still.webp") / 1000)) KB)"
 elif [ -n "$only" ]; then echo "$s names no frame for a still" >&2; exit 1; fi
