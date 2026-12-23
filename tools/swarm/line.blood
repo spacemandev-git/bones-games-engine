@@ -1,0 +1,176 @@
+/// One bot's connection below the session: a UDP socket, or a TCP socket that speaks WebSocket (RFC 6455, the client's side),
+/// with acted-out weather. Written apart from `engine/ws` on purpose, so that a mistake there is not made here as well.
+namespace swarm
+
+@derive(Copy) enum Stage { Shut, Calling, Asking, Ready }
+struct Line {
+    web: bool
+    stage: Stage = .Shut
+    rx: std.bytes.Bytes
+    tx: std.bytes.Bytes
+    /// Both ways go through the same weather; `to` is 0 for out and 1 for in.
+    sea: net.SimNet
+    calm: bool = true
+    mask: net.Rng
+    down: u64 = 0
+    up: u64 = 0
+    /// The other side's reason for hanging up.
+    why: str = ""
+}
+fn Line.new(web: bool, w: net.Weather, seed: u64) -> Line {
+    let calm = w.latency == 0 && w.jitter == 0 && w.loss == 0.0 && w.repeat == 0.0
+    // What TCP loses it sends again, so loss is not acted out there.
+    let weather = if web { net.Weather { latency: w.latency } } else { w }
+    Line { web, rx: std.bytes.Bytes.new(), tx: std.bytes.Bytes.new(), sea: net.SimNet.new(weather, seed), calm, mask: net.Rng { state: seed ^ 0x5bd1e995 } }
+}
+/// Calls the server from one of the many addresses of this machine, so that bots are not all one stranger.
+fn dial(web: bool, port: u16, from: u32) -> Option<std.os.Fd> needs { std.sys.Net } {
+    let kind: std.sys.SockKind = if web { .Stream } else { .Datagram }
+    let fd = std.sys.Net.socket(.V4, kind) catch { std.sys.IoError { .. } => return .None }
+    let ok = try {
+        std.sys.Net.set_nonblocking(fd, true)?
+        std.sys.Net.bind(fd, std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(0x7f000000 | from), 0))?
+        std.sys.Net.connect_fd(fd, std.sys.SocketAddr.localhost(port))?
+        true
+    } catch { std.sys.IoError { kind, .. } => kind is .Other(115) || kind is .WouldBlock }
+    if ok { return .Some(move fd) }
+    std.sys.Net.close_quiet(move fd)
+    .None
+}
+fn Line.begin(mut l: Line) {
+    l.rx.clear()
+    l.tx.clear()
+    l.why = ""
+    l.stage = if l.web { .Calling } else { .Ready }
+}
+/// One packet of the session on its way.
+fn Line.send(mut l: Line, fd: std.os.Fd, now: u64, data: [u8]) -> bool needs { std.sys.Net } {
+    if !l.calm {
+        l.sea.send(now, 0, 0, data)
+        return true
+    }
+    l.put(fd, data)
+}
+fn Line.put(mut l: Line, fd: std.os.Fd, data: [u8]) -> bool needs { std.sys.Net } {
+    if !l.web {
+        l.up += data.len() + 28
+        std.sys.Net.send(fd, data) catch { std.sys.IoError { kind, .. } => return kind is .WouldBlock }
+        return true
+    }
+    l.up += data.len() + 52
+    frame(mut l.tx, 2, data, .Some((l.mask.next() >> 32).to_u32()))
+    l.drain(fd)
+}
+fn Line.drain(mut l: Line, fd: std.os.Fd) -> bool needs { std.sys.Net } {
+    if l.tx.is_empty() || l.stage is .Calling { return true }
+    let n = std.sys.Net.send_from(fd, l.tx, 0) catch { std.sys.IoError { kind, .. } => return kind is .WouldBlock }
+    l.tx.consume(n)
+    true
+}
+fn frame(mut out: std.bytes.Bytes, op: u8, data: [u8], mask: Option<u32>) {
+    let n = data.len()
+    let bit: u8 = if mask is .Some(_) { 128 } else { 0 }
+    out.push_byte(128 | op)
+    if n < 126 { out.push_byte(bit | n.to_u8()) } else if n < 65536 {
+        out.push_byte(bit | 126)
+        out.push_u16_be(n.to_u16())
+    } else {
+        out.push_byte(bit | 127)
+        out.push_u64_be(n)
+    }
+    if mask is .Some(m) {
+        out.push_u32_le(m)
+        for i in 0..n { out.push_byte(data[i] ^ (m >> (i % 4 * 8).to_u32() & 255).to_u8()) }
+    } else { out.push_bytes(data) }
+}
+const ASK: str = "GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+/// The answer that belongs to that key (RFC 6455, 1.3).
+const ANSWER: str = "s3pplmbitxaq9kygzzhzrbk+xoo="
+
+/// Everything that has arrived, as packets. False once the connection is gone.
+fn Line.receive(mut l: Line, fd: std.os.Fd, now: u64, mut got: Vec<Vec<u8>>) -> bool needs { std.sys.Net } {
+    let alive = true
+    if l.web {
+        if l.stage is .Calling {
+            std.sys.Net.connect_finish(fd) catch { std.sys.IoError { kind, .. } => return kind is .WouldBlock || kind is .Other(115) }
+            l.stage = .Asking
+            l.tx.push_str(ASK)
+        }
+        for _ in 0..8u32 {
+            let n = std.sys.Net.recv_upto(fd, mut l.rx, 65536) catch { std.sys.IoError { kind, .. } => {
+                alive = kind is .WouldBlock
+                break
+            } }
+            if n == 0 {
+                alive = false
+                break
+            }
+            if n < 65536 { break }
+        }
+        if l.stage is .Asking && !l.answered() { return false }
+        if l.stage is .Ready && !l.unpack(now, mut got) { alive = false }
+        if !l.drain(fd) { alive = false }
+    } else {
+        for _ in 0..64u32 {
+            l.rx.clear()
+            let n = std.sys.Net.recv_upto(fd, mut l.rx, 2048) catch { std.sys.IoError { kind, .. } => {
+                // A closed port answers with an ICMP message, which says nothing about later.
+                break
+            } }
+            l.down += n + 28
+            if l.calm { got.push(l.rx.view_of().to_vec()) } else { l.sea.send(now, 0, 1, l.rx) }
+        }
+    }
+    if !l.calm { alive = l.pass(fd, now, mut got) && alive }
+    alive
+}
+/// Lets through what the weather has held back long enough.
+fn Line.pass(mut l: Line, fd: std.os.Fd, now: u64, mut got: Vec<Vec<u8>>) -> bool needs { std.sys.Net } {
+    while l.sea.arrive(now) is .Some(p) { if p.to == 1 { got.push(p.data.clone()) } else if !l.put(fd, p.data) { return false } }
+    true
+}
+/// Reads the server's answer to the upgrade. False when it is not one.
+fn Line.answered(mut l: Line) -> bool {
+    let d = l.rx.view_of()
+    let end = std.bytes.find(d, 0, d.len(), b"\r\n\r\n")
+    if end == d.len() { return d.len() < 4096 }
+    let head = std.text.ascii_lower_str(std.text.from_utf8_lossy(d[0..end]))
+    if !head.starts_with("http/1.1 101") || !head.contains(ANSWER) {
+        l.why = "${head[0..std.num.min(head.len(), 60)]}"
+        return false
+    }
+    l.rx.consume(end + 4)
+    l.stage = .Ready
+    true
+}
+/// Takes whole frames off the front. False when the server says goodbye or breaks the rules.
+fn Line.unpack(mut l: Line, now: u64, mut got: Vec<Vec<u8>>) -> bool {
+    let at: u64 = 0
+    let ok = true
+    while ok && l.rx.len() >= at + 2 {
+        let d = l.rx.view_of()
+        let (a, b) = (d[at], d[at + 1])
+        let head: u64 = if b == 126 { 4 } else if b == 127 { 10 } else { 2 }
+        // The server masks nothing and sends whole messages.
+        if b >= 128 || a & 0x70 != 0 || a < 128 {
+            l.why = "a frame against the rules"
+            return false
+        }
+        if d.len() < at + head { break }
+        let n = if b == 126 { std.bytes.load_u16_be(d, at + 2).to_u64() } else if b == 127 { std.bytes.load_u64_be(d, at + 2) } else { b.to_u64() }
+        if n > 1048576 { return false }
+        if d.len() < at + head + n { break }
+        let body = d[at + head..at + head + n]
+        let op = a & 15
+        if op == 2 {
+            l.down += n + head + 52
+            if l.calm { got.push(body.to_vec()) } else { l.sea.send(now, 0, 1, body) }
+        } else if op == 9 { frame(mut l.tx, 10, body, .Some((l.mask.next() >> 32).to_u32())) } else if op == 8 {
+            l.why = if n >= 2 { "${std.bytes.load_u16_be(body, 0)} ${std.text.from_utf8_lossy(body[2..])}" } else { "closed" }
+            ok = false
+        }
+        at += head + n
+    }
+    l.rx.consume(at)
+    ok
+}
