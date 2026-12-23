@@ -47,6 +47,7 @@ fn bones_surface(albedo: vec3f, normal: vec3f, rough: f32, metal: f32) -> BonesS
 var<private> bones_coat_normal: vec3f;
 /// Optional: the normal of the mesh itself, when `normal` comes from a normal map. Keeps shadows clean.
 var<private> bones_flat_normal: vec3f;
+var<private> bones_own_rain: bool;
 var<private> bones_pixel: vec2f;
 
 fn bones_noise(pixel: vec2f) -> f32 { return fract(52.9829189 * fract(dot(pixel, vec2f(0.06711056, 0.00583715))) + bones.look.w); }
@@ -94,7 +95,7 @@ fn bones_cascade_tap(c: u32, world: vec3f, normal: vec3f) -> f32 {
 }
 /// x = cascade (4 = none), y = how far into the rim, 0..1.
 fn bones_cascade(world: vec3f) -> vec2f {
-  for (var i = 0u; i < 4u; i++) { let p = bones.cascade_vp[i] * vec4f(world, 1.0); let e = max(abs(p.x), abs(p.y)); if (e < 0.97 && p.z > 0.0 && p.z < 1.0) { return vec2f(f32(i), saturate((e - 0.87) * 10.0)); } } return vec2f(4.0, 0.0);
+  for (var i = 0u; i < 4u; i++) { let p = bones.cascade_vp[i] * vec4f(world, 1.0); let e = max(max(abs(p.x), abs(p.y)), 1.0 - (1.0 - p.z) * bones.cascade_depth[i] * 2.0 / bones.cascade_size[i]); if (e < 0.97 && p.z > 0.0) { return vec2f(f32(i), saturate((e - 0.87) * 10.0)); } } return vec2f(4.0, 0.0);
 }
 /// How much of the sun reaches a point, 0..1. Soft in proportion to the distance to whatever casts the shadow.
 fn bones_shadow(world: vec3f, n: vec3f) -> f32 {
@@ -183,15 +184,21 @@ fn bones_open_sky(world: vec3f) -> f32 {
     let q = bones_turned(BONES_DISC16[i], turn); s += textureSampleCompareLevel(bones_lamp_map, bones_shadow_cmp, p + q * bones.roof.z + 0.5, 24, (bones.roof.w - world.y - 0.3 - 0.5 * length(q)) * k.x);
   } return 1.0 - k.y * rim * (1.0 - s / 16.0);
 }
-/// Rain on a surface: darker, smoother, puddles where it is flat. `bones_light` applies `Environment.wetness` itself.
+/// Smooth noise 0..1, one bump a metre.
+fn bones_spots(p: vec2f) -> f32 {
+  let i = floor(p); let f = p - i; let u = f * f * (3.0 - 2.0 * f); var h = vec4f(0); for (var k = 0; k < 4; k++) { let c = i + vec2f(f32(k & 1), f32(k >> 1u)); var q = fract(vec3f(c.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); h[k] = fract((q.x + q.y) * q.z); }
+  return mix(mix(h.x, h.y, u.x), mix(h.z, h.w, u.x), u.y);
+}
+/// Rain on a surface: darker, smoother (soil and turf soak it up and stay rough), puddles where it is level. `bones_light` applies `Environment.wetness` itself,
+/// unless the shader sets `bones_own_rain` because it draws its water its own way.
 fn bones_wet(s: BonesSurface, world: vec3f, amount: f32) -> BonesSurface {
-  var o = s; let up = saturate(s.normal.y); let q = world.xz * 0.35; let blob = sin(q.x * 1.7 + 1.3 * sin(q.y * 1.1)) * sin(q.y * 1.9 + 1.7 * sin(q.x * 0.8)) * 0.5 + 0.5;
-  let puddle = smoothstep(0.93, 0.985, up) * smoothstep(1.0 - amount * 0.75, 1.15 - amount * 0.75, blob); let soak = amount * (0.35 + 0.65 * up) * (1.0 - s.metal) * saturate(s.rough * 1.6 - 0.3);
-  o.albedo = s.albedo * mix(vec3f(1), 0.35 + 0.45 * s.albedo, max(soak, puddle * soak)); o.rough = mix(mix(s.rough, s.rough * 0.45, amount * (0.4 + 0.6 * up)), 0.04, puddle); o.normal = normalize(mix(s.normal, vec3f(0, 1, 0), puddle)); return o;
+  var o = s; let up = saturate(s.normal.y); let q = world.xz; let blob = saturate((bones_spots(q * 0.31) * 0.62 + bones_spots(q * 1.13 + 7.0) * 0.28 + bones_spots(q * 4.7) * 0.10 - 0.5) * 1.9 + 0.5);
+  let puddle = smoothstep(0.96, 0.995, up) * smoothstep(1.0 - amount * 0.75, 1.15 - amount * 0.75, blob); let soak = amount * (0.35 + 0.65 * up) * (1.0 - s.metal) * saturate(s.rough * 1.6 - 0.3);
+  o.albedo = s.albedo * mix(vec3f(1), 0.35 + 0.45 * s.albedo, max(soak, puddle * soak)); o.rough = mix(mix(s.rough, s.rough * mix(0.45, 0.8, smoothstep(0.75, 0.95, s.rough)), amount * (0.4 + 0.6 * up)), 0.04, puddle); o.normal = normalize(mix(s.normal, vec3f(0, 1, 0), puddle)); return o;
 }
 /// All direct and ambient light reaching the eye from a surface, HDR, without fog.
 fn bones_light(surface: BonesSurface, world: vec3f, pixel: vec2f) -> vec3f {
-  bones_pixel = pixel; var s = surface; if (bones.look.x > 0.0) { s = bones_wet(s, world, bones.look.x); }
+  bones_pixel = pixel; var s = surface; if (bones.look.x > 0.0 && !bones_own_rain) { s = bones_wet(s, world, bones.look.x); }
   let v = normalize(bones.eye.xyz - world); let flat_n = select(s.normal, bones_flat_normal, dot(bones_flat_normal, bones_flat_normal) > 0.5); var c = s.emissive; let sun = bones.sun_dir.xyz;
   if (bones.sun_dir.w > 0.0) {
     var d = bones_brdf_front(s, v, sun); if (max(d.x, max(d.y, d.z)) > 0.0) { d *= bones_shadow(world, flat_n); }

@@ -4,14 +4,14 @@
 # site/demos.txt lists the demos. --demos first builds them all again, or only those named, and stores them compressed in
 # site/demo/NAME, to be committed. Without it the stored ones are used, so that publishing needs no Blood toolchain.
 # On phones the page shows the copies of its pictures in site/img/small (tools/site-pictures.mjs), and where a demo cannot run
-# its film (tools/film-demo.sh NAME). The trailer appears on the page when site/video/trailer.mp4 exists. To see the page: python3 -m http.server -d OUT
+# its film (tools/film-demo.sh NAME). The trailer appears on the page when its address stands in site/trailer.txt; the version comes from package.json. To see the page: python3 -m http.server -d OUT
 set -eu
 cd "$(dirname "$0")/.."; here=$PWD
 want=; case "${1:-}" in --demos) want=all; shift ;; --demos=*) want=${1#--demos=}; shift ;; esac
 out=${1:?usage: tools/build-site.sh [--demos[=NAME,NAME]] OUT}
 if [ -n "$want" ]; then
   # The meadow is no game of the engine's own, so demos are built in a copy of the workspace that holds only them, and the film crew they share.
-  w=build/site-demos; rm -rf "$w"; mkdir -p "$w/games"; tar cf - --exclude engine/rhi/third_party engine tools workspace.blood package.lock | tar xf - -C "$w"; cp -R games/film "$w/games/"
+  w=build/site-demos; rm -rf "$w"; mkdir -p "$w/games"; tar cf - --exclude engine/rhi/third_party engine tools workspace.blood package.lock | tar xf - -C "$w"; [ ! -d .blood/pkgs ] || { mkdir "$w/.blood"; cp -R .blood/pkgs "$w/.blood/"; }; cp -R games/film "$w/games/"
   for d in $(sed -e '/^#/d' -e 's/|.*//' site/demos.txt); do
     g=${d##*/}; [ "$want" = all ] || case ",$want," in *",$g,"*) ;; *) continue ;; esac
     if [ ! -f "$d/package.blood" ]; then echo "$g: there is no $d yet"; continue; fi
@@ -26,16 +26,16 @@ if [ -n "$want" ]; then
   rm -rf "$w"
 fi
 if [ -e "$out" ] && [ -n "$(ls -A "$out")" ]; then echo "$out is not empty" >&2; exit 1; fi
-mkdir -p "$out"; cp -R site/. engine/rhi/web/isolate.js "$out/"; rm -rf "$out/address.txt" "$out/scene" "$out/demos.txt" "$out/player.html"; find "$out" -name .DS_Store -delete
+mkdir -p "$out"; cp -R site/. engine/rhi/web/isolate.js "$out/"; rm -rf "$out/address.txt" "$out/trailer.txt" "$out/scene" "$out/demos.txt" "$out/player.html"; find "$out" -name .DS_Store -delete
 a=${SITE_ADDRESS:-$(cat site/address.txt)}; a=${a%/}
 case $a in http://*|https://*) ;; *) echo "not an address: $a" >&2; exit 1;; esac
 for f in index.html sitemap.xml; do sed -e "s|@ADDRESS@|$a|g" "site/$f" > "$out/$f"; done
-node tools/site-pictures.mjs --check
+node tools/site-pictures.mjs --check; node tools/site-shelf.mjs --check; cp tools/agent/search.mjs "$out/shelf/search.js"
 rm -rf "$out/film" "$out/img/small/from.json"
 node tools/site-cards.mjs "$out"
 sed "s|href=\"index.html\"|href=\"$a/\"|" site/404.html > "$out/404.html"
-if [ -f site/video/trailer.mp4 ]; then sed '/id="trailer"/s/ hidden>/>/' "$out/index.html" > "$out/index.tmp" && mv "$out/index.tmp" "$out/index.html"; fi
 echo "Sitemap: $a/sitemap.xml" > "$out/robots.txt"
 big=$(find "$out/img" -size +400k); [ -z "$big" ] || { echo "over 400 KB: $big" >&2; exit 1; }
-kb=$(du -sk "$out" | cut -f1); [ "$kb" -lt 61440 ] || { echo "the site is over 60 MB: $kb KB" >&2; exit 1; }
+# A generous limit: the page itself is light, and visitors load only the scenes and films they press.
+kb=$(du -sk "$out" | cut -f1); [ "$kb" -lt 92160 ] || { echo "the site is over 90 MB: $kb KB" >&2; exit 1; }
 echo "$out ($kb KB) for $a"

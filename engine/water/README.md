@@ -47,8 +47,8 @@ times as much:
 
 | | ocean | gale | beach | river | boat | lens half sunk |
 |---|---|---|---|---|---|---|
-| waves, foam, spray, wake (slot 10) | 0.3 | 0.2 | 0.25 | 0.2 | 0.3 | 0.2 |
-| late pass (slot 2) | 0.7 | 0.7 | 1.8 | 0.5 | 1.1 | 0.8 |
+| waves, foam, spray, wake (slot `water.TIMER`) | 0.3 | 0.2 | 0.25 | 0.2 | 0.3 | 0.2 |
+| late pass (`gfx.TIMER_LATE`) | 0.7 | 0.7 | 1.8 | 0.5 | 1.1 | 0.8 |
 
 Apple's timer counts the wait for the opaque pass into the late one: on the beach up to 0.9 ms of the 1.8.
 Mirror rays stop above the highest thing seen in their direction, so an empty horizon costs nothing.
