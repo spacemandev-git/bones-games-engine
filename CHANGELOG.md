@@ -12,7 +12,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `cast`: people who stand are alive: they breathe, shift their weight from leg to leg with planted feet, and change between ways of resting their hands, each in an order of their own. Walking, no two people and no two steps are quite alike, and arms swing beside the body and its clothes.
 - `cast`: the line `gait` in a recipe says how somebody walks and stands: `gait tempo=0.9 weight=1.4 age=70`. Without it the body decides.
 - `cast`: `hero.hold("NAME", cast.Zone.ArmR, 0.9)` keeps a pose or a looping move over one part of the body until `release`, under whatever `play` brings.
-- `anim`: a recipe may say `stay`: its last pose lasts until the next move. `death` and `death_front` do, so the fallen lie where they fell until `get_up_back`, `get_up_front`, another move or `stop`.
+- `anim`: a recipe may say `stay`: its last pose lasts until the next move. `death`, `death_front` and `sit_down` do, so the fallen lie where they fell until `get_up_back`, `get_up_front`, another move or `stop`.
 - `cast.adopt`: a rigged model made elsewhere, on the skeleton of our people: it walks, looks, talks, holds things and plays its own clips. Joints are found by name, by place or by a small table; rest pose, units, axes and proportions may be anything, missing fingers, toes and spines are added. `Cast.export` writes a character with skeleton and moves. In the tool: `bones character adopt hero.glb`, `bones character export ranger`.
 - [Characters](docs/CHARACTERS.md): a guide from the first figure to a finished hero in each look, with garments, haircuts, parts and creatures of your own, and [every word of a recipe](docs/CHARACTER_WORDS.md) with its range.
 - `tools/bones character`: people made of words without opening a game. `new` writes a recipe and a small viewer, `sheet` shows it from all sides in one picture, `film` a move, `check` names every fault with its place, `list` shows haircuts, clothes, gear and faces, `random` invents people. Also over MCP.
@@ -147,6 +147,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ### Fixed
 - `cast`: bodies that kneel, fall, lie and get up rest on the ground with their own thickness, also a giant's; backs, hands and feet no longer sink into it, and it may be uneven.
+- `cast`: in moves too the arms keep clear of the body, its coat and its skirt: broad people sit, crouch, bow and pick up with their hands beside or on their thighs, not in them. `sit_down` stays seated until the next move; play `stand_up` or call `stop`.
 - `cast`: one move goes over into the next from the pose it finds: who gets up starts from the ground, not from standing, and arms no longer flip through the body.
 - `cast`: run, stop, turn and curves with less knee: legs swing low as people's do, feet land where they stay, and heavy bodies walk upright.
 - `town`: where a wing meets a higher house, its eaves no longer hang through the ceiling of the room behind the wall.
