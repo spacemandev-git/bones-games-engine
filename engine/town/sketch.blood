@@ -1,0 +1,337 @@
+namespace town
+
+const ROOM_KINDS: [str; 14] = ["hall", "kitchen", "bedroom", "attic", "study", "shop", "tavern", "store", "smithy", "barn", "chapel", "temple", "throne", "corridor"]
+const SKETCH_WORDS: [str; 13] = ["name", "style", "seed", "cell", "roof", "floor", "room", "door", "opening", "window", "windows", "stairs", "bare"]
+
+/// A room as drawn: a letter and the cells it fills, last ones not included.
+@derive(Copy) priv struct Patch { letter: u8, storey: u32, x0: u64, z0: u64, x1: u64, z1: u64 }
+/// A line that waits until the rooms are known.
+priv struct Later { line: u32, w: Vec<str> }
+
+/// A building from a floor plan drawn in letters. Each floor is a picture seen from above, its top edge to the north and
+/// the street, if any, below; a letter is a room, a dot is outside. One cell is 0.5 m wide and 1 m deep unless `cell` says so.
+///
+/// ```
+/// name Miller's house
+/// style stone
+/// floor
+/// |hhhhhhhhhhhkkkkkkk|
+/// |hhhhhhhhhhhkkkkkkk|
+/// |hhhhhhhhhhhkkkkkkk|
+/// |hhhhhhhhhhhkkkkkkk|
+/// |hhhhhhhhhhh.......|
+/// floor
+/// |bbbbbbbbbbb.......|
+/// |bbbbbbbbbbb.......|
+/// |bbbbbbbbbbb.......|
+/// |bbbbbbbbbbb.......|
+/// |bbbbbbbbbbb.......|
+/// room h hall
+/// room k kitchen
+/// room b bedroom "Miller's room"
+/// door h south
+/// door h k
+/// stairs h b
+/// ```
+///
+/// Doors, windows and stairs find their own places; `door h south 0.25` puts one a quarter of the way from the west (or
+/// north) end. `opening h k` is a wide way without a door. Without any `window h south 2` line every outer wall gets its
+/// windows; `windows none` leaves them out. `bare` leaves out the furniture. An error names the line and says what to change.
+pub fn Kit.sketch(text: str) -> Result<Kit, str> {
+    let (name, style, roof, seed, cw, cd) = ("house", "timber", "", 1u32, 0.5f32, 1.0f32)
+    let (furniture, auto) = (true, true)
+    let floors: Vec<Vec<str>> = []
+    let later: Vec<Later> = []
+    let n: u32 = 0
+    for raw in text.lines() {
+        n += 1
+        let line = raw.trim()
+        if line == "" || line.starts_with("#") { continue }
+        if line.starts_with("|") {
+            if floors.is_empty() { return .Err("Line $n: a row of the picture comes before any `floor` line.") }
+            floors[floors.len() - 1].push(line.replace("|", "").replace(" ", "."))
+            continue
+        }
+        let w = words(line)
+        let k = w[0].clone()
+        if !known(SKETCH_WORDS, k) { return .Err("Line $n: '$k' is not a word of a floor plan; ${suggest(k, SKETCH_WORDS)}. Rows of the picture start with `|`.") }
+        let rest = line[k.len()..line.len()].trim()
+        match k {
+            "floor" => floors.push([])
+            "bare" => furniture = false
+            "name" => name = rest
+            "style" => {
+                if Style.named(rest) is .None { return .Err("Line $n: there is no style '$rest'; ${suggest(rest, STYLES)}.") }
+                style = rest
+            }
+            "roof" => {
+                if shape_named(rest) is .None { return .Err("Line $n: there is no roof '$rest'; use gable, hip, gambrel, hipgable or flat.") }
+                roof = rest
+            }
+            "seed" => match whole(rest) {
+                .Some(v) => seed = v
+                .None => return .Err("Line $n: '$rest' after 'seed' is not a whole number.")
+            }
+            "cell" => {
+                let (a, b) = if w.len() == 3 { (number(w[1]) ?? 0.0, number(w[2]) ?? 0.0) } else { (0.0f32, 0.0f32) }
+                if a < 0.1 || b < 0.1 || a > 10.0 || b > 10.0 { return .Err("Line $n: 'cell' needs the width and depth of one letter in metres, 0.1 to 10, such as `cell 0.5 1`.") }
+                cw = a
+                cd = b
+            }
+            "windows" => {
+                if rest != "none" { return .Err("Line $n: write `windows none`, or `window h south 2` for one wall.") }
+                auto = false
+            }
+            _ => {
+                if k == "window" { auto = false }
+                later.push(Later { line: n, w: move w })
+            }
+        }
+    }
+    let rooms = patches(floors)?
+    let look = Style.named(style) ?? Style { name: "plain" }
+    if shape_named(roof) is .Some(s) { look.shape = s }
+    let k = Kit.new(name, look, seed)
+    // The middle of the drawing is the middle of the house.
+    let (nx, nz) = (0u64, 0u64)
+    for r in rooms {
+        nx = std.num.max(nx, r.x1)
+        nz = std.num.max(nz, r.z1)
+    }
+    let (ox, oz) = (nx.to_f32() * cw * -0.5, nz.to_f32() * cd * -0.5)
+    let used: Vec<bool> = Vec.filled(later.len(), false)
+    for r in rooms {
+        let (title, kind) = ("", "")
+        for i in 0..later.len() {
+            let l = later[i].w
+            if l[0] != "room" || l.len() < 3 || std.bytes.of_str(l[1]) != [r.letter] { continue }
+            if !known(ROOM_KINDS, l[2]) { return .Err("Line ${later[i].line}: there is no kind of room '${l[2]}'; ${suggest(l[2], ROOM_KINDS)}.") }
+            used[i] = true
+            kind = l[2].clone()
+            title = if l.len() > 3 { l[3].replace("\"", "") } else { kind.clone() }
+        }
+        if kind == "" { return .Err("Letter '${letter(r.letter)}' of floor ${r.storey + 1} has no meaning yet; add a line such as `room ${letter(r.letter)} bedroom`.") }
+        let _ = k.room(title, kind, r.storey, ox + r.x0.to_f32() * cw, oz + r.z0.to_f32() * cd, ox + r.x1.to_f32() * cw, oz + r.z1.to_f32() * cd)
+    }
+    // Doors first, then stairs clear of them, then windows clear of both.
+    for turn in ["door opening", "stairs", "window"] {
+        for i in 0..later.len() {
+            let w = later[i].w
+            if !known(turn.split(" "), w[0]) { continue }
+            used[i] = true
+            if k.obey(rooms, w) is .Some(e) { return .Err("Line ${later[i].line}: $e") }
+        }
+    }
+    for i in 0..later.len() { if !used[i] { return .Err("Line ${later[i].line}: `room` needs a letter from the picture and a kind, such as `room b bedroom`.") } }
+    if auto {
+        for i in 0..rooms.len() { for side in [Side.South, Side.East, Side.North, Side.West] { k.windows(i.to_u32(), side, 2.4) } }
+    }
+    k.cover(rooms, ox, oz, cw, cd)
+    if furniture { k.furnish() }
+    .Ok(k)
+}
+priv fn letter(b: u8) -> str { std.bytes.to_str([b]) ?? "?" }
+
+/// The rooms of all floors, in the order they are met. Every letter must fill one rectangle.
+priv fn patches(floors: Vec<Vec<str>>) -> Result<Vec<Patch>, str> {
+    let out: Vec<Patch> = []
+    for f in 0..floors.len() {
+        let first = out.len()
+        for z in 0..floors[f].len() {
+            let row = std.bytes.of_str(floors[f][z])
+            for x in 0..row.len() {
+                let c = row[x]
+                if c == 46 { continue }
+                if c < 33 || c > 126 { return .Err("Floor ${f + 1}, row ${z + 1}: use plain letters or digits for rooms and dots for outside.") }
+                let i = out.find_index { q => q.letter == c } ?? out.len()
+                if i < first { return .Err("Letter '${letter(c)}' is on floors ${out[i].storey + 1} and ${f + 1}; give the upper room its own letter.") }
+                if i == out.len() { out.push(Patch { letter: c, storey: f.to_u32(), x0: x, z0: z, x1: x + 1, z1: z + 1 }) }
+                out[i].x0 = std.num.min(out[i].x0, x)
+                out[i].x1 = std.num.max(out[i].x1, x + 1)
+                out[i].z1 = z + 1
+            }
+        }
+        for i in first..out.len() {
+            let q = out[i]
+            for z in q.z0..q.z1 {
+                let row = std.bytes.of_str(floors[f][z])
+                for x in q.x0..q.x1 {
+                    if x < row.len() && row[x] == q.letter { continue }
+                    return .Err("Room '${letter(q.letter)}' is not a rectangle: floor ${f + 1}, row ${z + 1}, column ${x + 1} is missing. Give the rest of it another letter and join them with `opening`.")
+                }
+            }
+        }
+    }
+    if out.is_empty() { return .Err("There is no picture: write `floor`, then rows such as `|hhhhkkk|`.") }
+    .Ok(out)
+}
+priv fn side_of(s: str) -> Option<Side> { match s { "south" => .Some(Side.South), "east" => .Some(Side.East), "north" => .Some(Side.North), "west" => .Some(Side.West), _ => .None } }
+
+/// Carries out one line about an opening or a stair; what is wrong with it, if anything.
+fn Kit.obey(mut k: Kit, rooms: Vec<Patch>, w: Vec<str>) -> Option<str> {
+    let what = w[0]
+    let find = [rooms.find_index({ r => i < w.len() && std.bytes.of_str(w[i]) == [r.letter] }) for i in 1..3u64]
+    let .Some(a) = find[0] else { return .Some("'$what' starts with the letter of a room, such as `$what h south`.") }
+    let room = a.to_u32()
+    if what == "stairs" {
+        let .Some(b) = find[1] else { return .Some("'stairs' needs the lower and the upper room, such as `stairs h b`.") }
+        let (low, high) = if k.cells[a].storey <= k.cells[b].storey { (a, b) } else { (b, a) }
+        if k.cells[high].storey != k.cells[low].storey + 1 { return .Some("Stairs join rooms one floor apart; '${w[1]}' and '${w[2]}' are not.") }
+        return if k.climb(low, high) { .None } else { .Some("No straight stair fits between '${w[1]}' and '${w[2]}': both rooms must share a strip 1.2 m wide and ${cm((k.cells[high].y - k.cells[low].y) / 1.32 + 2.1)} m long, clear of doors.") }
+    }
+    let side: Option<Side> = if w.len() > 2 { side_of(w[2]) } else { .None }
+    let mate = -1i32
+    if side is .None {
+        let .Some(b) = find[1] else { return .Some("'$what ${w[1]}' needs a side (south, east, north, west) or the letter of the next room.") }
+        mate = b.to_i32()
+        for r in k.runs() {
+            if r.a == a && r.b == mate { side = .Some(r.side) }
+            if r.a == b && r.b == a.to_i32() { side = .Some(r.side.back()) }
+        }
+    }
+    let .Some(s) = side else { return .Some("Rooms '${w[1]}' and '${w[2]}' do not share a wall.") }
+    let extra: Option<f32> = if w.len() > 3 { number(w[3]) } else { .None }
+    if w.len() > 3 && extra is .None { return .Some("'${w[3]}' is not a number.") }
+    if what == "window" {
+        let n = (extra ?? 1.0).round().max(1.0).to_u32()
+        for i in 0..n { if !k.set_in(room, s, mate, what, (i.to_f32() + 0.5) / n.to_f32()) { return .Some("Only $i of $n windows fit the ${side_name(s)} wall of '${w[1]}'.") } }
+        return .None
+    }
+    let at = extra ?? 0.5
+    if at < 0.0 || at > 1.0 { return .Some("A place along the wall is a share from 0 to 1, not ${w[3]}.") }
+    if k.set_in(room, s, mate, what, at) { .None } else { .Some("No $what fits the ${side_name(s)} wall of '${w[1]}'; it needs about 1.3 m of free wall.") }
+}
+
+/// Puts an opening as near as it can to a share of the wall that leads to `mate` (-1: outside). False if nowhere fits.
+fn Kit.set_in(mut k: Kit, room: u32, side: Side, mate: i32, what: str, share: f32) -> bool {
+    let here = [r for r in k.runs() if (r.a == room.to_u64() && r.side == side && r.b == mate) || (r.b == room.to_i32() && r.a.to_i32() == mate && r.side == side.back())]
+    let (t0, t1) = (1.0e9f32, -1.0e9f32)
+    for r in here {
+        t0 = t0.min(r.t0)
+        t1 = t1.max(r.t1)
+    }
+    if here.is_empty() { return false }
+    let want = t0 + (t1 - t0) * share
+    // Tried from the wished place outwards, a hand's breadth at a time.
+    for i in 0..((t1 - t0) / 0.05).to_u32() + 1 {
+        let at = want + (if i % 2 == 0 { 0.05f32 } else { -0.05f32 }) * (i + 1).to_f32()
+        if i == 0 { at = want }
+        let count = k.holes.len()
+        match what {
+            "door" => k.door(room, side, at)
+            "window" => k.window(room, side, at)
+            _ => k.hole(Hole { room, side, at, fit: .Opening, w: (t1 - t0 - 0.6).clamp(0.9, 2.6), h: 2.2, arch: k.style.door_arch })
+        }
+        let h = k.holes[count]
+        let ok = false
+        for r in here { if r.has(h) { ok = true } }
+        for j in 0..count {
+            let o = k.holes[j]
+            if ((o.room == room && o.side == side) || (o.room.to_i32() == mate && o.side == side.back())) && (o.at - at).abs() < (o.w + h.w) * 0.5 + 0.2 { ok = false }
+        }
+        for f in k.flights {
+            let q = f.box()
+            let e = edge(k.cells[room.to_u64()], side)
+            let (gap, s0, s1) = if side.along_x() { ((q.1 - e).abs().min((q.3 - e).abs()), q.0, q.2) } else { ((q.0 - e).abs().min((q.2 - e).abs()), q.1, q.3) }
+            if (f.from == room || f.to == room) && gap < 0.9 && at + h.w * 0.5 > s0 - 0.1 && at - h.w * 0.5 < s1 + 0.1 { ok = false }
+        }
+        if ok { return true }
+        k.holes.truncate(count)
+    }
+    false
+}
+
+/// Finds a stair a place along a wall that both rooms have room for, clear of doors and other stairs.
+fn Kit.climb(mut k: Kit, low: u64, high: u64) -> bool {
+    let (a, b) = (k.cells[low].clone(), k.cells[high].clone())
+    let (x0, z0, x1, z1) = (a.x0.max(b.x0), a.z0.max(b.z0), a.x1.min(b.x1), a.z1.min(b.z1))
+    let shut = k.keep_clear(low, 0.8)
+    for q in k.keep_clear(high, 0.8) { shut.push(q) }
+    // Easy steps first, steep ones where the room is short.
+    for slope in [1.15f32, 1.32] {
+        let run = ((b.y - a.y) / slope).max(2.6)
+        for back in [0.0f32, 0.4, 0.8, 1.2, 1.6, 2.0] {
+            for up in [Side.West, Side.East, Side.North, Side.South] {
+                let n = up.normal()
+                for far in [false, true] {
+                    // `back` metres nearer the middle than the head of the stair needs.
+                    let (x, z) = if up.along_x() { (if far { x1 - 0.7 } else { x0 + 0.7 }, if n.z > 0.0 { z1 - 1.1 - back - run } else { z0 + 1.1 + back + run }) } else { (if n.x > 0.0 { x1 - 1.1 - back - run } else { x0 + 1.1 + back + run }, if far { z1 - 0.7 } else { z0 + 0.7 }) }
+                    let f = Flight { from: low.to_u32(), to: high.to_u32(), climb: up, x, z, run }
+                    let q = f.box()
+                    // Steps, and a person's length before and behind them.
+                    let (px, pz) = (n.x.abs(), n.z.abs())
+                    let whole = Plot { x: (q.0 + q.2) * 0.5, z: (q.1 + q.3) * 0.5, hx: (q.2 - q.0) * 0.5 + px * 0.8, hz: (q.3 - q.1) * 0.5 + pz * 0.8 }
+                    if whole.x - whole.hx < x0 + 0.16 || whole.x + whole.hx > x1 - 0.16 || whole.z - whole.hz < z0 + 0.16 || whole.z + whole.hz > z1 - 0.16 { continue }
+                    let ok = true
+                    for s in shut { if s.overlap(whole) > 0.0 { ok = false } }
+                    if !ok { continue }
+                    k.stairs(f)
+                    return true
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Roofs over everything no floor covers: the open cells of each floor in the largest rectangles, smaller ones running
+/// into the bigger one beside them so that their ridges meet.
+fn Kit.cover(mut k: Kit, rooms: Vec<Patch>, ox: f32, oz: f32, cw: f32, cd: f32) {
+    let (nx, nz, top) = (0u64, 0u64, 0u32)
+    for r in rooms {
+        nx = std.num.max(nx, r.x1)
+        nz = std.num.max(nz, r.z1)
+        top = std.num.max(top, r.storey)
+    }
+    for s in 0..=top {
+        let open: Vec<bool> = Vec.filled(nx * nz, false)
+        for above in [false, true] {
+            for r in rooms { if r.storey == (if above { s + 1 } else { s }) { for z in r.z0..r.z1 { for x in r.x0..r.x1 { open[z * nx + x] = !above } } } }
+        }
+        let made: Vec<Patch> = []
+        while biggest(open, nx, nz) is .Some(q) {
+            for z in q.z0..q.z1 { for x in q.x0..q.x1 { open[z * nx + x] = false } }
+            let room = rooms.find_index({ r => r.storey == s && r.x0 < q.x1 && r.x1 > q.x0 && r.z0 < q.z1 && r.z1 > q.z0 }) ?? 0
+            let i = k.roof_over([room.to_u32()]).to_u64()
+            let h = WALL * 0.5
+            let (x0, z0, x1, z1) = (ox + q.x0.to_f32() * cw, oz + q.z0.to_f32() * cd, ox + q.x1.to_f32() * cw, oz + q.z1.to_f32() * cd)
+            let along = x1 - x0 >= z1 - z0
+            for m in made {
+                let (cx, cz) = ((m.x0 + m.x1).to_f32() * 0.5 * cw + ox, (m.z0 + m.z1).to_f32() * 0.5 * cd + oz)
+                if q.x0 >= m.x0 && q.x1 <= m.x1 && (q.z1 == m.z0 || q.z0 == m.z1) {
+                    if q.z1 == m.z0 { z1 = cz } else { z0 = cz }
+                    along = false
+                } else if q.z0 >= m.z0 && q.z1 <= m.z1 && (q.x1 == m.x0 || q.x0 == m.x1) {
+                    if q.x1 == m.x0 { x1 = cx } else { x0 = cx }
+                    along = true
+                }
+            }
+            k.roofs[i].x0 = x0 - h
+            k.roofs[i].z0 = z0 - h
+            k.roofs[i].x1 = x1 + h
+            k.roofs[i].z1 = z1 + h
+            k.roofs[i].along_x = along
+            made.push(q)
+        }
+    }
+}
+/// The largest rectangle of true cells.
+priv fn biggest(open: Vec<bool>, nx: u64, nz: u64) -> Option<Patch> {
+    let (best, size): (Option<Patch>, u64) = (.None, 0)
+    for z in 0..nz {
+        for x in 0..nx {
+            let wide = nx - x
+            for z1 in z..nz {
+                let n: u64 = 0
+                while n < wide && open[z1 * nx + x + n] { n += 1 }
+                wide = n
+                if wide == 0 { break }
+                if wide * (z1 + 1 - z) > size {
+                    size = wide * (z1 + 1 - z)
+                    best = .Some(Patch { letter: 0, storey: 0, x0: x, z0: z, x1: x + wide, z1: z1 + 1 })
+                }
+            }
+        }
+    }
+    best
+}
