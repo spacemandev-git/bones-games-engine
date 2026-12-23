@@ -83,6 +83,12 @@ static void on_err(WGPUDevice const *d, WGPUErrorType t, WGPUStringView m, void 
 WGPUInstance bones_gpu_instance(void) { if (I) return I;
 #if defined(__linux__)
   WGPUInstanceExtras x = { .chain = { .sType = (WGPUSType)WGPUSType_InstanceExtras }, .backends = WGPUInstanceBackend_Vulkan }; WGPUInstanceDescriptor d = { .nextInChain = &x.chain }; return I = wgpuCreateInstance(&d); }
+#elif defined(_WIN32)
+  // wgpu takes Vulkan where there is a driver for it, else Direct3D 12. BONES_BACKEND=dx12 or vulkan asks for one, and says what was found.
+  const char *b = getenv("BONES_BACKEND"); int dx = b && !strcmp(b, "dx12"); if (!dx && !(b && !strcmp(b, "vulkan"))) return I = wgpuCreateInstance(NULL);
+  WGPUInstanceExtras x = { .chain = { .sType = (WGPUSType)WGPUSType_InstanceExtras }, .backends = dx ? WGPUInstanceBackend_DX12 : WGPUInstanceBackend_Vulkan }; WGPUInstanceDescriptor d = { .nextInChain = &x.chain }; return I = wgpuCreateInstance(&d); }
+static void name_adapter(void) { WGPUAdapterInfo i = { 0 }; if (!getenv("BONES_BACKEND") || wgpuAdapterGetInfo(A, &i) != WGPUStatus_Success) return;
+  fprintf(stderr, "[bones gpu] %.*s, %s, driver %.*s\n", (int)i.device.length, i.device.data, i.backendType == WGPUBackendType_D3D12 ? "Direct3D 12" : i.backendType == WGPUBackendType_Vulkan ? "Vulkan" : "another backend", (int)i.description.length, i.description.data); wgpuAdapterInfoFreeMembers(i); }
 #else
   return I = wgpuCreateInstance(NULL); }
 #endif
@@ -100,6 +106,9 @@ int32_t bones_gpu_start(WGPUInstance inst, WGPUSurface surf, uint32_t w, uint32_
   if (D) return 0; I = inst; S = surf; SF = WGPUTextureFormat_BGRA8Unorm;
   WGPURequestAdapterOptions o = { .compatibleSurface = S, .powerPreference = WGPUPowerPreference_HighPerformance, .featureLevel = WGPUFeatureLevel_Core };
   wgpuInstanceRequestAdapter(I, &o, (WGPURequestAdapterCallbackInfo){ .mode = WGPUCallbackMode_AllowSpontaneous, .callback = on_adapter }); if (!A || (getenv("BONES_GPU") && !strcmp(getenv("BONES_GPU"), "none"))) return -1;
+#if defined(_WIN32)
+  name_adapter();
+#endif
   WGPUFeatureName want[] = { WGPUFeatureName_TimestampQuery, WGPUFeatureName_Float32Filterable, WGPUFeatureName_RG11B10UfloatRenderable, WGPUFeatureName_IndirectFirstInstance, WGPUFeatureName_TextureCompressionBC, WGPUFeatureName_BGRA8UnormStorage }, f[10]; size_t nf = 0;
   for (size_t i = 0; i < sizeof want / sizeof *want; i++) if (wgpuAdapterHasFeature(A, want[i])) f[nf++] = want[i];
   has_ts = wgpuAdapterHasFeature(A, WGPUFeatureName_TimestampQuery);
