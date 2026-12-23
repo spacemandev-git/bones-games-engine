@@ -4,7 +4,8 @@
 /// settings for playing across machines and in browsers. This demo's own: BONES_PLAYERS=n starts the match by itself
 /// once n are here, BONES_AUTO=1 plays by itself, BONES_COOP=1 puts everyone against the bots, BONES_TICKS=n stops after
 /// tick n and prints its hash, BONES_SYNC=n rolls back n ticks every tick to look for nondeterminism,
-/// BONES_COST=1 only measures.
+/// BONES_COST=1 only measures. BONES_WATCH=code with BONES_RELAY watches a match without being in its room; the host logs
+/// the code. Any number can, and the host sends no more for it.
 namespace net_demo
 
 pub struct Game {
@@ -12,6 +13,12 @@ pub struct Game {
     frame: gfx.Frame
     batch: gfx.Batch
     online: net.Online
+    /// Set when we only watch.
+    tv: Option<net.Watch>
+    /// Next tick to show to those who watch.
+    next_shown: u32 = 0
+    showing: u32 = 0
+    watched: u64 = 0
     arena: Arena
     set: Set
     /// Where bodies are drawn: glides over corrections instead of jumping.
@@ -48,9 +55,12 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, rhi.Net } {
     let players = number("BONES_PLAYERS")
     let sync = number("BONES_SYNC").to_u32()
     let online = net.Online.open(net.RoomDesc { game: "bones bumpers", version: 1, name: "craft", rollback: net.RollbackDesc { players: SEATS, hold: HOLD, sync_test: sync } })
+    let tv: Option<net.Watch> = .None
+    if app.env("BONES_WATCH") is .Some(code) { if net.WatchKey.parse(code) is .Some(k) { tv = .Some(net.Watch.open(app.env("BONES_RELAY") ?? "", k)) } else { app.log("net: BONES_WATCH is not a watch code") } }
+    if online.room.is_host() && !(online.wire is .None) { app.log("net: watch code ${online.show.key.code()}") }
     let arena = Arena.new(6)
     let shown = [k.at for k in arena.bodies]
-    Game { app: a, frame: f, batch: b, set, arena, shown, lean: Vec.filled(SEATS + 1, math.Vec3.ZERO), dice: net.Rng { state: online.room.me.to_u64() }, auto: number("BONES_AUTO") == 1, want: players, coop: number("BONES_COOP") == 1, goal: number("BONES_TICKS").to_u32(), online }
+    Game { app: a, frame: f, batch: b, set, arena, shown, lean: Vec.filled(SEATS + 1, math.Vec3.ZERO), dice: net.Rng { state: online.room.me.to_u64() }, auto: number("BONES_AUTO") == 1, want: players, coop: number("BONES_COOP") == 1, goal: number("BONES_TICKS").to_u32(), online, tv }
 }
 fn glow(c: math.Vec3, k: f32) -> geo.Material { geo.Material { albedo: c.scale(0.4), emissive: c.scale(k), rough: 0.4 } }
 fn build(mut b: gfx.Batch) -> Set needs { rhi.Host } {
@@ -148,6 +158,43 @@ fn Game.host_and_greet(mut g: Game) needs { rhi.Plat } {
 }
 fn net_seed(g: Game) -> u64 { std.hash.mix64(g.online.room.me.to_u64()) }
 
+/// Host: shows every third tick to whoever watches, once nothing in it will change.
+fn Game.present(mut g: Game) needs { rhi.Net, rhi.Plat } {
+    let room = g.online.room
+    if !room.is_host() || room.state != .Playing || g.online.wire is .None { return }
+    let round = room.round
+    let done = room.roll.confirmed
+    if g.showing != round {
+        g.showing = round
+        g.next_shown = done
+    }
+    g.next_shown = std.num.max(g.next_shown, done - std.num.min(done, 12))
+    while g.next_shown <= done {
+        let t = g.next_shown
+        g.next_shown += 1
+        if t % 3 != 0 { continue }
+        if g.online.room.roll.state_at(t) is .Some(s) { let _ = g.online.present(round.to_u64() << 32 | t.to_u64(), s) }
+    }
+}
+/// Everything a viewer does: takes the newest state. The drawing glides from one to the next.
+fn Game.watch(mut g: Game) needs { rhi.Net, rhi.Plat } {
+    let w = std.mem.replace(mut g.tv, Option<net.Watch>.None)
+    let .Some(tv) = w else { return }
+    let was = tv.wire.refused.clone()
+    for s in tv.pump(rhi.Plat.now_ms().to_u64()) {
+        let l = net.Loader.new(s)
+        net.Game.load(mut g.arena, mut l)
+        g.watched += 1
+        if g.goal > 0 && g.arena.tick >= g.goal && !g.done {
+            g.done = true
+            app.log("net: watched {\"tick\":${g.arena.tick},\"hash\":${net.state_hash(s)},\"packets\":${g.watched}}")
+            g.app.quit = true
+        }
+    }
+    if tv.wire.refused != was && !tv.wire.refused.is_empty() { app.log("net: the relay says: ${tv.wire.refused}") }
+    g.tv = .Some(tv)
+}
+
 /// Ends an automated run at its goal and prints what a script compares.
 fn Game.finish(mut g: Game) needs { rhi.Plat } {
     let r = g.online.room.roll
@@ -181,6 +228,7 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, rhi.Net } {
     if !g.app.begin() { return }
     let dt = g.online.begin()
     g.host_and_greet()
+    g.watch()
     let input = g.input()
     let before = rhi.Plat.now_ms()
     if g.online.room.state == .Playing {
@@ -193,7 +241,7 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, rhi.Net } {
             app.log("net: NONDETERMINISM at tick ${m.tick}, byte ${m.byte}")
             g.app.quit = true
         }
-    } else {
+    } else if g.tv is .None {
         // Bots keep the lobby company.
         g.idle += dt
         while g.idle > 1.0 / 60.0 {
@@ -201,6 +249,7 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, rhi.Net } {
             net.Game.tick(mut g.arena, [])
         }
     }
+    g.present()
     g.online.end()
     g.finish()
     g.draw(dt)
@@ -249,7 +298,7 @@ fn Game.draw(mut g: Game, dt: f32) needs { rhi.Host, rhi.Plat } {
     let orb = g.shown[SEATS]
     g.batch.push(g.set.orb, math.Mat4.from_translation(orb.add(math.Vec3.new(0.0, 0.2, 0.0))))
     lights.push(gfx.Light { pos: orb.add(math.Vec3.new(0.0, 1.3, 0.0)), color: math.Vec3.new(16.0, 11.0, 6.0), range: 9.0 })
-    board(g.online.room, g.arena, g.set, mut g.batch)
+    board(g.online.room, g.tv is .Some(_) && g.watched > 0, g.arena, g.set, mut g.batch)
     g.batch.upload()
     let own = if g.online.room.roll.me < SEATS && g.online.room.state == .Playing { g.shown[g.online.room.roll.me] } else { math.Vec3.ZERO }
     let look = math.Vec3.new(own.x * 0.12, -0.6, own.z * 0.10 - 1.2)
@@ -274,14 +323,18 @@ fn Game.draw(mut g: Game, dt: f32) needs { rhi.Host, rhi.Plat } {
     let _ = c.submit()
 }
 /// The sign behind the disc: the room code while people gather, scores while they play.
-fn board(room: net.Room, arena: Arena, set: Set, mut b: gfx.Batch) {
+fn board(room: net.Room, watching: bool, arena: Arena, set: Set, mut b: gfx.Batch) {
     let at = math.Vec3.new(0.0, 1.2, -13.5)
-    if room.state == .Playing {
+    if room.state == .Playing || watching {
         for i in 0..SEATS { write_blocks(mut b, set.dots[i], "${arena.bodies[i].score}", at.add(math.Vec3.new(i.to_f32() * 6.0 - 9.0, 0.0, 0.0)), 0.5) }
     } else if room.state == .Closed {
         write_blocks(mut b, set.white, "NO ROOM", at, 0.5)
     } else {
-        write_blocks(mut b, set.white, room.code, at.add(math.Vec3.new(0.0, 1.0, 0.0)), 0.5)
+        // Two lines of eight letters.
+        let code = net.show_code(room.code)
+        let cut = if code.len() > 10 { 9 } else { code.len() }
+        write_blocks(mut b, set.white, code[0..cut], at.add(math.Vec3.new(0.0, 2.6, 0.0)), 0.38)
+        if code.len() > 10 { write_blocks(mut b, set.white, code[10..], at.add(math.Vec3.new(0.0, 0.2, 0.0)), 0.38) }
         write_blocks(mut b, set.dots[1], if room.state == .Joining { "LOOKING" } else { "${room.present()} HERE" }, at.add(math.Vec3.new(0.0, -0.9, 0.0)), 0.24)
     }
 }
