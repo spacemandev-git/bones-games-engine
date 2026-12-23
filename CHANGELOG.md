@@ -27,12 +27,14 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Replacing a model with one that has more parts no longer stops the renderer. Repeated keys stay distinct beyond 4,096 instances.
 - Removing a model or freeing a batch releases its GPU resources and clears stale placement labels.
 - Scripted quit closes the game before another frame is drawn. Browsers ignore native film and screenshot settings.
+- Physics rollback clears discarded shape IDs and geometry. Sleeping bodies wake when their support moves or stops colliding.
 
 ### Faster
 - Realm handles a batch of WebSocket closures in one pass over connected players.
 - Asset registration takes an available slot directly. Keep the whole handle when tracking an asset, since slots may be reused in any order.
 - Motion tracking borrows the previous instance list and looks up placed groups by slot.
 - Input replay sorts events once and advances a cursor. Events in the same frame keep their order, including after a rewind.
+- Physics steps reuse storage for sleeping contacts and avoid copying the active pair list.
 
 ### Security
 - The native WebSocket client checks the upgrade headers and the answer to its key. It refuses extensions and subprotocols it did not request.

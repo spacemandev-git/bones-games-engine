@@ -294,3 +294,67 @@ test "a floating deck turns and drifts as pushed, whatever loose cargo stands on
     assert (w.velocity(ship).x - 1.0).abs() < 0.03
     assert w.spin_of(ship).y > 0.09 && w.spin_of(ship).y < 0.101
 }
+
+test "rollback forgets primitive names and geometry made after the snapshot" {
+    let w = World.new()
+    let first = w.box(v3(2.0, 2.0, 2.0))
+    let snap = w.snapshot()
+    let cube = v3(1.0, 1.0, 1.0)
+    let id = w.box(cube)
+    let _ = w.heights(geo.Heights.from_fn(17, 1.0) { _x, _z => 0.0 })
+    assert w.restore(snap) == ""
+    assert w.pool.fields.is_empty() && w.pool.hulls.len() == 1
+    assert w.box(cube) == id
+    let _ = w.add(BodyDesc { shape: id })
+    assert w.restore(snap) == ""
+    let ball = w.sphere(0.5)
+    assert ball != w.box(cube)
+    assert first == w.box(v3(2.0, 2.0, 2.0))
+    assert w.pool.hulls.len() == 2
+}
+
+test "changing a support releases bodies sleeping on it" {
+    let w = World.new()
+    let floor = w.box(v3(100.0, 1.0, 100.0))
+    let support = w.add(BodyDesc { shape: floor, kind: .Static, pos: v3(0.0, -0.5, 0.0) })
+    let cube = w.box(v3(1.0, 1.0, 1.0))
+    let body = w.add(BodyDesc { shape: cube, pos: v3(4.0, 1.0, 0.0) })
+    provide { std.tasks.PoolTasks } { run(mut w, 500) }
+    let snap = w.snapshot()
+    for change in 0..3u32 {
+        assert w.restore(snap) == ""
+        assert !w.is_awake(body) && !w.rest_m.is_empty()
+        if change == 0 { w.set_layer(support, 1, 0) }
+        if change == 1 { w.teleport(support, v3(200.0, 0.0, 0.0), QI) }
+        if change == 2 { w.set_shape(support, cube) }
+        provide { std.tasks.PoolTasks } { run(mut w, 120) }
+        assert w.position(body).y < 0.0 && w.rest_m.is_empty()
+    }
+}
+
+test "sleeping contacts survive a gap when another shelf moves" {
+    let w = World.new()
+    let shelf = w.box(v3(3.0, 1.0, 3.0))
+    let cube = w.box(v3(1.0, 1.0, 1.0))
+    let supports: Vec<u32> = []
+    let boxes: Vec<u32> = []
+    for x in [-5.0f32, 0.0, 5.0] {
+        supports.push(w.add(BodyDesc { shape: shelf, kind: .Static, pos: v3(x, -0.5, 0.0) }))
+        boxes.push(w.add(BodyDesc { shape: cube, pos: v3(x, 0.5, 0.0) }))
+    }
+    provide { std.tasks.PoolTasks } {
+        run(mut w, 120)
+        assert w.rest.len() == 3
+        w.teleport(supports[1], v3(0.0, -10.0, 0.0), QI)
+        w.step()
+        assert w.rest.len() == 2 && w.rest_m.len() == 2
+        assert !w.is_awake(boxes[0]) && !w.is_awake(boxes[2])
+        let snap = w.snapshot()
+        let at = w.hash()
+        assert w.restore(snap) == "" && w.hash() == at
+        w.wake(boxes[2])
+        w.step()
+        assert w.rest.len() == 1 && w.rest_m.len() == 1
+        assert (w.position(boxes[2]).y - 0.5).abs() < 0.01
+    }
+}
