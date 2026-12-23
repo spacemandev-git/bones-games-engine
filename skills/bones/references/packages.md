@@ -45,6 +45,7 @@ fn stool(mut b: gfx.Batch) -> u32 needs { rhi.Host, std.tasks.Tasks } fails { mo
 ```
 
 ### mat: surfaces from words, 66 ready ones, screen effects
+Names, and how to write a surface shader: `engine/mat/README.md`.
 ```blood
 fn wall_material(mut paint: mat.Painter) -> u32 needs { rhi.Host } fails { mat.Bad } {
     let baker = mat.Baker.new()
@@ -103,7 +104,7 @@ The `starter` game is made with it. It draws the frame itself: use it instead of
 
 ### terrain: landscapes from words or steps
 ```blood
-fn valley() -> terrain.Map needs { std.tasks.Tasks } fails { terrain.Bad } {
+fn alpine() -> terrain.Map needs { std.tasks.Tasks } fails { terrain.Bad } {
     terrain.build(terrain.Recipe.describe("alpine valley with a lake and snowy peaks")?)?      // .heights is the ground for everything else
 }
 ```
