@@ -1,9 +1,10 @@
 namespace letters
 
 /// Rules of a font made ready for one script, language and direction.
-struct Kept { face: u64, script: u32, rtl: bool, column: bool, lang: str, features: str, plan: Plan }
-/// One run shaped before: its text with `lead` bytes in front that it was joined to, and its glyphs.
-@derive(Copy) struct Seen { plan: u64, lead: u64, size: u64, first: bool, text: (u64, u64), glyphs: (u64, u64) }
+struct Kept { used: u64, face: u64, script: u32, rtl: bool, column: bool, lang: str, features: str, plan: Plan }
+/// One run shaped before: its text with `lead` bytes in front that it was joined to, and its glyphs. `kind` is script and direction, `words` a number
+/// for language and features. It does not point at a plan, so it stays known when its plan has given way.
+@derive(Copy) struct Seen { face: u64, kind: u64, words: u64, lead: u64, size: u64, first: bool, text: (u64, u64), glyphs: (u64, u64) }
 struct Shelf { at: Map<u64, u64>, seen: Vec<Seen> = [], text: Vec<u8> = [], glyphs: Vec<Shaped> = [] }
 fn Shelf.new() -> Shelf { Shelf { at: Map.new() } }
 
@@ -16,6 +17,8 @@ pub struct Shaper {
     pub worked: u64 = 0
     pub known: u64 = 0
     plans: Vec<Kept> = []
+    /// Counts the plans asked for.
+    asked: u64 = 0
     young: Shelf
     old: Shelf
     run: Run
@@ -40,12 +43,12 @@ fn Shaper.look_up(mut s: Shaper, face: Face, text: str, from: u64, to: u64, how:
     let end = text.floor_char_boundary(std.num.min(to, text.len()))
     let start = text.floor_char_boundary(std.num.min(from, end))
     if start == end { return }
-    let k = s.plan_of(face, how, lang, features)
     // Letters that join look at their neighbours outside the run; nothing else does.
-    let joined = s.plans[k].plan.way == Way.Arabic || joins(how.0.tag)
+    let joined = way_of(how.0.tag) == Way.Arabic || joins(how.0.tag)
     let (a, b) = if joined { (text.floor_char_boundary(start - std.num.min(start, 20)), text.floor_char_boundary(std.num.min(end + 20, text.len()))) } else { (start, end) }
-    let want = Seen { plan: k, lead: start - a, size: end - start, first: start == 0, text: (a, b), glyphs: (0, 0) }
-    let h = mix(mix(mix(k + 1, want.lead * 2 + (if want.first { 1 } else { 0 })), want.size), hash_text(text, a, b))
+    let kind = how.0.tag.to_u64() | (if how.1 { 1u64 << 32 } else { 0 }) | (if how.2 { 1u64 << 33 } else { 0 })
+    let want = Seen { face: face.key, kind, words: mix(hash_text(lang, 0, lang.len()), hash_text(features, 0, features.len())), lead: start - a, size: end - start, first: start == 0, text: (a, b), glyphs: (0, 0) }
+    let h = mix(mix(mix(mix(mix(face.key, kind), want.words), want.lead * 2 + (if want.first { 1 } else { 0 })), want.size), hash_text(text, a, b))
     if s.young.find(h, want, text) is .Some(q) {
         s.known += 1
         give(s.young.glyphs, q.glyphs, start, mut out)
@@ -58,31 +61,43 @@ fn Shaper.look_up(mut s: Shaper, face: Face, text: str, from: u64, to: u64, how:
         return
     }
     s.worked += 1
+    let k = s.plan_of(face, how, lang, features)
     let n = out.len()
     s.plans[k].plan.run(face, text, start, end, how.1, mut s.run, mut out)
     s.keep(h, want, text, start, out[n..out.len()])
 }
 fn Shaper.plan_of(mut s: Shaper, face: Face, how: (Script, bool, bool), lang: str, features: str) -> u64 {
+    s.asked += 1
     for i in 0..s.plans.len() {
         let p = s.plans[i]
-        if p.face == face.key && p.script == how.0.tag && p.rtl == how.1 && p.column == how.2 && p.lang == lang && p.features == features { return i }
+        if p.face == face.key && p.script == how.0.tag && p.rtl == how.1 && p.column == how.2 && p.lang == lang && p.features == features {
+            s.plans[i].used = s.asked
+            return i
+        }
     }
-    // Far more fonts than a game shows: start over.
-    if s.plans.len() >= 64 { s.clear() }
     let o = Options { script: how.0, rtl: how.1, column: how.2, lang: lang.clone(), features: features.clone() }
-    s.plans.push(Kept { face: face.key, script: how.0.tag, rtl: how.1, column: how.2, lang: lang.clone(), features: features.clone(), plan: Plan.new(face, o, how.1) })
-    s.plans.len() - 1
+    let new = Kept { used: s.asked, face: face.key, script: how.0.tag, rtl: how.1, column: how.2, lang: lang.clone(), features: features.clone(), plan: Plan.new(face, o, how.1) }
+    if s.plans.len() < 64 {
+        s.plans.push(move new)
+        return s.plans.len() - 1
+    }
+    // Only the one not asked for the longest goes: a stranger may write in seventy scripts in every picture.
+    let k = 0u64
+    for i in 1..s.plans.len() { if s.plans[i].used < s.plans[k].used { k = i } }
+    s.plans[k] = move new
+    k
 }
 fn Shelf.find(s: Shelf, h: u64, want: Seen, text: str) -> Option<Seen> {
     let q = s.seen[(try s.at.get(h)).ok()?]
-    let same = q.plan == want.plan && q.lead == want.lead && q.size == want.size && q.first == want.first && q.text.1 - q.text.0 == want.text.1 - want.text.0
+    let same = q.face == want.face && q.kind == want.kind && q.words == want.words && q.lead == want.lead && q.size == want.size && q.first == want.first && q.text.1 - q.text.0 == want.text.1 - want.text.0
     if !same { return .None }
     for i in 0..q.text.1 - q.text.0 { if s.text[q.text.0 + i] != text.byte(want.text.0 + i) { return .None } }
     .Some(q)
 }
 /// Puts a shaped run on the young shelf; clusters are kept as bytes from its start.
 fn Shaper.keep(mut s: Shaper, h: u64, want: Seen, text: str, start: u64, glyphs: [Shaped]) {
-    if glyphs.len() > s.room / 4 { return }
+    // What does not fit at all is shaped each time.
+    if glyphs.len() > s.room { return }
     if s.young.glyphs.len() + glyphs.len() > s.room || s.young.text.len() > s.room * 16 || s.young.seen.len() >= s.room {
         s.old = std.mem.replace(mut s.young, Shelf.new())
     }
@@ -113,18 +128,4 @@ fn hash_text(t: str, a: u64, b: u64) -> u64 {
         }
     }
     mix(h, v)
-}
-/// A number for some bytes, eight at a time.
-fn hash_of(d: [u8]) -> u64 {
-    let h = mix(0x51ed270b, d.len())
-    let i = 0u64
-    while i + 8 <= d.len() {
-        h = mix(h, at32(d, i) << 32 | at32(d, i + 4))
-        i += 8
-    }
-    while i < d.len() {
-        h = mix(h, d[i].to_u64())
-        i += 1
-    }
-    h
 }
