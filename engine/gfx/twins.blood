@@ -10,13 +10,30 @@ const CLUSTER_TWIN: str = """
 @compute @workgroup_size(16, 16) fn cluster(@builtin(global_invocation_id) id: vec3u) {
   let part = id.x % 17u; let cell = vec3u(id.x / 17u, id.y % 18u, id.y / 18u); if (cell.x >= 32u || cell.z >= 24u) { return; }
   let plain = bones.counts.x; let n = plain + bones.counts.w; let near = slice_z(cell.z); let far = select(slice_z(cell.z + 1u), 1e6, cell.z == 23u);
-  let t = vec2f(1.0 / bones.proj[0][0], 1.0 / bones.proj[1][1]); let a = (vec2f(cell.xy) / vec2f(32, 18) * 2.0 - 1.0) * t; let b = (vec2f(cell.xy + 1u) / vec2f(32, 18) * 2.0 - 1.0) * t;
+  let t = vec2f(1.0 / bones.proj[0][0], 1.0 / bones.proj[1][1]); let m = vec2f(bones.sun_color.w, bones.sky_zenith.w); let a = (vec2f(cell.xy) / vec2f(32, 18) * 2.0 - 1.0 - m) * t; let b = (vec2f(cell.xy + 1u) / vec2f(32, 18) * 2.0 - 1.0 - m) * t;
   let lo = vec3f(min(a * near, a * far), -far); let hi = vec3f(max(b * near, b * far), -near); let mid = (lo + hi) * 0.5; let rad = length(hi - lo) * 0.5;
   var found = 0u; var must = 0u; for (var i = 0u; i < n; i++) { if (touches(i, lo, hi, mid, rad)) { found++; must += u32(i < bones.counts.z || i >= plain); } }
   let rest = found - must; let room = 128u - min(must, 128u); let thin = rest > room; let few = 0.85 * f32(room) / f32(max(rest, 1u)); var count = 0u; var usual = 0u; var pack = vec4u(0);
   for (var i = 0u; i < n; i++) { if (count >= 128u || (part > 0u && count >= part * 8u)) { break; } if ((thin && i >= bones.counts.z && i < plain && bones_lamp_turn(i) >= few) || !touches(i, lo, hi, mid, rad)) { continue; }
     if (part > 0u && (count >> 3u) + 1u == part) { let e = count & 7u; pack[e >> 1u] |= i << ((e & 1u) * 16u); } count++; if (i < plain) { usual = count; } }
   if (part == 0u) { pack = vec4u(usual, bitcast<u32>(select(1.0, 1.0 / (0.875 * few), thin)), count, 0u); }
+  textureStore(cells, vec2i(id.xy), pack);
+}
+"""
+/// `store` and `sort` of the decals in one: right of the cells the decals themselves, in the cells the count and then eight indices a texel. See `DECAL_SORT`.
+const DECAL_TWIN: str = """
+@compute @workgroup_size(16, 16) fn lay(@builtin(global_invocation_id) id: vec3u) {
+  if (id.y < bones.decals.y) { return; } let y = id.y - bones.decals.y; let n = bones.decals.x; var pack = vec4u(0);
+  if (id.x >= 288u) { let c = id.x - 288u; let i = y * 51u + c / 5u; if (c >= 255u || i >= n) { return; } pack = marks[i][c % 5u]; } else {
+    let part = id.x % 9u; let cell = vec3u(id.x / 9u, y % 18u, y / 18u); if (cell.z >= 24u) { return; }
+    let r = room_of(cell); var found = 0u; for (var i = 0u; i < n; i++) { if (touches(i, r.mid, r.half)) { found++; } }
+    if (part == 0u) { pack.x = min(found, 64u); } else {
+      // A crowded cell keeps the ones on top.
+      var skip = max(found, 64u) - 64u; var count = 0u; let most = min(found, part * 8u);
+      for (var i = 0u; i < n; i++) { if (count >= most) { break; } if (!touches(i, r.mid, r.half)) { continue; } if (skip > 0u) { skip--; continue; }
+        if ((count >> 3u) + 1u == part) { let e = count & 7u; pack[e >> 1u] |= i << ((e & 1u) * 16u); } count++; }
+    }
+  }
   textureStore(cells, vec2i(id.xy), pack);
 }
 """

@@ -64,35 +64,42 @@ fn bones_decals(surface: BonesSurface, world: vec3f, flat_n: vec3f) -> BonesSurf
 }
 """
 
-/// `store` copies the decals from their buffer to where surfaces read them; `sort` then gives every cell of the view those that touch it, in their order.
-const DECAL_SORT: str = """
+/// What the decals are to the cells of the view.
+const DECAL_TOUCH: str = """
 @group(1) @binding(0) var cells: texture_storage_2d<rgba32uint, write>;
 @group(1) @binding(1) var<storage, read> marks: array<array<vec4u, 5>>;
-@compute @workgroup_size(64) fn store(@builtin(global_invocation_id) id: vec3u) {
-  let i = id.x; if (i >= bones.decals.x) { return; } for (var k = 0u; k < 5u; k++) { textureStore(cells, vec2u(288u + (i % 51u) * 5u + k, bones.decals.y + i / 51u), marks[i][k]); }
-}
-var<workgroup> mask: array<atomic<u32>, 128>;
 fn slice_z(i: u32) -> f32 { return select(exp2((f32(i) - bones.slices.y) / bones.slices.x), 0.0, i == 0u); }
 struct Box { c: vec3f, x: vec3f, y: vec3f, z: vec3f };  // in view space; axes over half their length
-fn box_of(i: u32) -> Box { let m = &marks[i]; let v = mat3x3f(bones.view[0].xyz, bones.view[1].xyz, bones.view[2].xyz); return Box((bones.view * vec4f(bitcast<vec3f>((*m)[0].xyz), 1)).xyz, v * bitcast<vec3f>((*m)[1].xyz), v * bitcast<vec3f>((*m)[2].xyz), v * bitcast<vec3f>((*m)[3].xyz)); }
+fn box_of(i: u32) -> Box { let v = mat3x3f(bones.view[0].xyz, bones.view[1].xyz, bones.view[2].xyz); return Box((bones.view * vec4f(bitcast<vec3f>(marks[i][0].xyz), 1)).xyz, v * bitcast<vec3f>(marks[i][1].xyz), v * bitcast<vec3f>(marks[i][2].xyz), v * bitcast<vec3f>(marks[i][3].xyz)); }
 fn span(b: Box) -> vec3f { return abs(b.x) / dot(b.x, b.x) + abs(b.y) / dot(b.y, b.y) + abs(b.z) / dot(b.z, b.z); }
 fn touches(i: u32, mid: vec3f, half: vec3f) -> bool {
   let b = box_of(i); let d = mid - b.c; if (any(abs(d) > half + span(b))) { return false; }
   return abs(dot(d, b.x)) <= 1.0 + dot(half, abs(b.x)) && abs(dot(d, b.y)) <= 1.0 + dot(half, abs(b.y)) && abs(dot(d, b.z)) <= 1.0 + dot(half, abs(b.z));
 }
+struct Room { mid: vec3f, half: vec3f, near: f32, far: f32 };  // a cell in view space
+fn room_of(cell: vec3u) -> Room {
+  let near = slice_z(cell.z); let far = select(slice_z(cell.z + 1u), 1e6, cell.z == 23u); let t = vec2f(1.0 / bones.proj[0][0], 1.0 / bones.proj[1][1]); let m = vec2f(bones.sun_color.w, bones.sky_zenith.w);
+  let a = (vec2f(cell.xy) / vec2f(32, 18) * 2.0 - 1.0 - m) * t; let b = (vec2f(cell.xy + 1u) / vec2f(32, 18) * 2.0 - 1.0 - m) * t;
+  let lo = vec3f(min(a * near, a * far), -far); let hi = vec3f(max(b * near, b * far), -near); return Room((lo + hi) * 0.5, (hi - lo) * 0.5, near, far);
+}
+"""
+/// `store` copies the decals from their buffer to where surfaces read them; `sort` then gives every cell of the view those that touch it, in their order.
+const DECAL_SORT: str = """
+@compute @workgroup_size(64) fn store(@builtin(global_invocation_id) id: vec3u) {
+  let i = id.x; if (i >= bones.decals.x) { return; } for (var k = 0u; k < 5u; k++) { textureStore(cells, vec2u(288u + (i % 51u) * 5u + k, bones.decals.y + i / 51u), marks[i][k]); }
+}
+var<workgroup> mask: array<atomic<u32>, 128>;
 @compute @workgroup_size(16, 9, 1) fn sort(@builtin(global_invocation_id) id: vec3u, @builtin(local_invocation_index) me: u32) {
   if (me < 128u) { atomicStore(&mask[me], 0u); } workgroupBarrier();
-  let n = bones.decals.x; let near = slice_z(id.z); let far = select(slice_z(id.z + 1u), 1e6, id.z == 23u);
-  for (var i = me; i < n; i += 144u) { let b = box_of(i); let r = span(b).z; if (r - b.c.z > near && -b.c.z - r < far) { atomicOr(&mask[i >> 5u], 1u << (i & 31u)); } }
+  let n = bones.decals.x; let r = room_of(id);
+  for (var i = me; i < n; i += 144u) { let b = box_of(i); let deep = span(b).z; if (deep - b.c.z > r.near && -b.c.z - deep < r.far) { atomicOr(&mask[i >> 5u], 1u << (i & 31u)); } }
   workgroupBarrier();
-  let t = vec2f(1.0 / bones.proj[0][0], 1.0 / bones.proj[1][1]); let a = (vec2f(id.xy) / vec2f(32, 18) * 2.0 - 1.0) * t; let b = (vec2f(id.xy + 1u) / vec2f(32, 18) * 2.0 - 1.0) * t;
-  let lo = vec3f(min(a * near, a * far), -far); let hi = vec3f(max(b * near, b * far), -near); let mid = (lo + hi) * 0.5; let half = (hi - lo) * 0.5;
   let at = vec2i(i32(id.x) * 9, i32(bones.decals.y + id.z * 18u + id.y)); var found = 0u;
-  for (var w = 0u; w < (n + 31u) / 32u; w++) { var m = atomicLoad(&mask[w]); while (m != 0u) { let i = w * 32u + firstTrailingBit(m); m &= m - 1u; if (touches(i, mid, half)) { found++; } } }
+  for (var w = 0u; w < (n + 31u) / 32u; w++) { var m = atomicLoad(&mask[w]); while (m != 0u) { let i = w * 32u + firstTrailingBit(m); m &= m - 1u; if (touches(i, r.mid, r.half)) { found++; } } }
   // A crowded cell keeps the ones on top.
   var skip = max(found, 64u) - 64u; var count = 0u; var pack = vec4u(0); if (found == 0u) { textureStore(cells, at, vec4u(0)); return; }
   for (var w = 0u; w < (n + 31u) / 32u; w++) { var m = atomicLoad(&mask[w]); while (m != 0u) {
-    let i = w * 32u + firstTrailingBit(m); m &= m - 1u; if (!touches(i, mid, half)) { continue; } if (skip > 0u) { skip--; continue; }
+    let i = w * 32u + firstTrailingBit(m); m &= m - 1u; if (!touches(i, r.mid, r.half)) { continue; } if (skip > 0u) { skip--; continue; }
     let e = count & 7u; pack[e >> 1u] |= i << ((e & 1u) * 16u); count++; if (e == 7u) { textureStore(cells, at + vec2i(i32(count >> 3u), 0), pack); pack = vec4u(0); }
   } }
   if ((count & 7u) != 0u) { textureStore(cells, at + vec2i(i32(count >> 3u) + 1, 0), pack); } textureStore(cells, at, vec4u(count, 0, 0, 0));
