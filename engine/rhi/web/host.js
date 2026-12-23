@@ -53,11 +53,11 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   fit()
   const view = id => { id >>>= 0; if (!id) return undefined; if (id & 0x80000000) { const x = get(TEX, id & 0x7fffffff); return x.v ??= x.t.createView() } return get(VIEW, id) }
   // Timestamps, when the browser allows them.
-  const ts = D.features.has('timestamp-query'), ms = new Float32Array(64); let qs, qres, qmap, qbusy = false, qused = new Set()
+  const ts = D.features.has('timestamp-query'), ms = new Float32Array(65); let qs, qres, qmap, qbusy = false, qused = new Set()
   if (ts) { qs = D.createQuerySet({ type: 'timestamp', count: 128 }); qres = D.createBuffer({ size: 1024, usage: 0x204 }); qmap = D.createBuffer({ size: 1024, usage: 9 }) }
   // Timers of every submit since the last present are read together.
   const readTimers = () => { if (!qused.size || qbusy) return; const used = qused, E = D.createCommandEncoder(); E.resolveQuerySet(qs, 0, 128, qres, 0); E.copyBufferToBuffer(qres, 0, qmap, 0, 1024); Q.submit([E.finish()]); qbusy = true; qused = new Set()
-    qmap.mapAsync(1).then(() => { const t = new BigUint64Array(qmap.getMappedRange()); for (const k of used) ms[k] = Number(t[k * 2 + 1] - t[k * 2]) / 1e6; qmap.unmap(); qbusy = false }, () => { qbusy = false }) }
+    qmap.mapAsync(1).then(() => { const t = new BigUint64Array(qmap.getMappedRange()); let lo = 0n, hi = 0n; for (const k of used) { const a = t[k * 2], b = t[k * 2 + 1]; ms[k] = Number(b - a) / 1e6; if (b >= a) { if (!lo || a < lo) lo = a; if (b > hi) hi = b } } ms[64] = Number(hi - lo) / 1e6; qmap.unmap(); qbusy = false }, () => { qbusy = false }) }
   const writeBuf = (id, off, bytes) => { const b = get(BUF, id), n = bytes.length & ~3; if (n) Q.writeBuffer(b, off >>> 0, bytes, 0, n); if (bytes.length > n) { const t = new Uint8Array(4); t.set(bytes.subarray(n)); Q.writeBuffer(b, (off >>> 0) + n, t) } }
   const writeTex = (id, r, bytes) => Q.writeTexture({ texture: get(TEX, id).t, mipLevel: r[0], origin: [r[1], r[2], r[3]] }, bytes, { bytesPerRow: r[7], rowsPerImage: r[8] }, [r[4], r[5], r[6]])
   const stage = (l) => l.length ? D.createPipelineLayout({ bindGroupLayouts: l.map(i => get(LAY, i)) }) : 'auto'
@@ -109,7 +109,7 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
         default: throw Error('submit: bad opcode ' + op) } }
       Q.submit([E.finish()])
       return errCount === before ? 0 : -1 },
-    timings: (p, n) => { f32(p, n).set(ms.subarray(0, Math.min(n, 64))); return +ts },
+    timings: (p, n) => { f32(p, n).set(ms.subarray(0, Math.min(n, 65))); return +ts },
     read: (b, off, size) => { size = ((size >>> 0) + 3) & ~3; get(BUF, b); const m = D.createBuffer({ size, usage: 9 }), E = D.createCommandEncoder(); E.copyBufferToBuffer(get(BUF, b), off >>> 0, m, 0, size); Q.submit([E.finish()]); const r = { m, s: 0 }; m.mapAsync(1).then(() => r.s = 1, () => r.s = -1); return keep(reads, r) },
     read_poll: (t, _wait, p, n) => { const r = reads[t]; if (!r) return -1; if (!r.s) return 0; if (r.s === 1) { const b = new Uint8Array(r.m.getMappedRange()); u8(p, n).set(b.subarray(0, n >>> 0)) } r.m.destroy(); reads[t] = null; return r.s }
   }
