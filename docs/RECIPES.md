@@ -8,7 +8,7 @@ counts ticks for you. For `needs { std.tasks.Tasks }`, `main` provides `std.task
 
 **Things in the world:** [a door that opens when I come near](#a-door-that-opens-when-i-come-near), [a lamp that flickers and casts a shadow](#a-lamp-that-flickers-and-casts-a-shadow), [coins to collect, with a score](#coins-to-collect-with-a-score), [a flag in the wind](#a-flag-in-the-wind), [smoke from a chimney](#smoke-from-a-chimney), [crates that fall over when I throw something](#crates-that-fall-over-when-i-throw-something), [an explosion that throws things about](#an-explosion-that-throws-things-about), [marks that stay where something hit](#marks-that-stay-where-something-hit).
 
-**Land, sky and weather:** [mountains made from a sentence](#mountains-made-from-a-sentence), [a forest with a clearing](#a-forest-with-a-clearing), [a village I can walk through](#a-village-i-can-walk-through), [day and night](#day-and-night), [rain that wets the ground](#rain-that-wets-the-ground).
+**Land, sky and weather:** [mountains made from a sentence](#mountains-made-from-a-sentence), [a forest with a clearing](#a-forest-with-a-clearing), [a land and its plants from one sentence](#a-land-and-its-plants-from-one-sentence), [a village I can walk through](#a-village-i-can-walk-through), [day and night](#day-and-night), [rain that wets the ground](#rain-that-wets-the-ground).
 
 **Moving about:** [a character that walks on hills](#a-character-that-walks-on-hills), [a player that jumps and cannot walk through walls](#a-player-that-jumps-and-cannot-walk-through-walls), [a camera that follows me](#a-camera-that-follows-me), [a gamepad that shakes, turns the camera and shows its own signs](#a-gamepad-that-shakes-turns-the-camera-and-shows-its-own-signs), [a car that drives](#a-car-that-drives), [a boat on the sea](#a-boat-on-the-sea).
 
@@ -227,6 +227,23 @@ pub fn plant_forest(f: gfx.Frame, land: geo.Heights, seed: u32) -> (foliage.Fore
 }
 ```
 Change the species (pine, spruce, palm, willow, cherry, bush, reeds, flowers …) and `spacing`; `scatter.trunks(x, z, 3.0)` gives the trunks to bump into.
+
+## A land and its plants from one sentence
+Packages: `foliage` `gfx` `rhi` `terrain` `water`
+```blood
+/// Say "autumn forest with a waterfall" or "desert oasis with palm trees": land, species, season and where each kind stands
+/// come from the same words. Draw the land as in `mountains` and the plants as in `forest`; `wild.recipes` holds the species.
+pub fn wild_land(f: gfx.Frame, words: str) -> (terrain.Map, foliage.Forest, foliage.Scatter) needs { rhi.Host, std.tasks.Tasks } fails { terrain.Bad } {
+    let m = terrain.build(terrain.Recipe.describe(words)?)?
+    let wild = foliage.Wild.describe(words, foliage.Site { size: m.recipe.size, sea: m.water.sea, snow: m.recipe.snow_line() })
+    wild.water(m.heights, m.damp())
+    let scatter = foliage.Scatter.new(wild.plan, m.heights)
+    let forest = foliage.Forest.new(f, wild.recipes, foliage.ForestDesc {})
+    forest.place(mut scatter)
+    (m, forest, scatter)
+}
+```
+Change the words (`LAND="…" build/terrain_demo` shows them), or `wild.plan.rules` before planting. Ferns and flowers keep to `Site.reach` metres round `Site.x`, `z`.
 
 ## A village I can walk through
 Packages: `geo` `gfx` `math` `rhi` `town`

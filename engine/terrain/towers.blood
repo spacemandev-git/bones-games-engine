@@ -1,0 +1,120 @@
+namespace terrain
+
+/// Steep rocks over a plain. `mean` is the height their tops are measured from.
+@derive(Copy) struct TowersAt { k: Towers, mean: f32, sea: f32 }
+/// Height of one rock, 0 on the plain .. 1 on top, at `d` metres from its middle: a cap, a cliff, a slope of fallen rock.
+fn stand(d: f32, r: f32, high: f32, top: f32, foot: f32) -> f32 {
+    if d <= 0.0 { return 1.0 }
+    if d < r {
+        let t = d / r
+        return 1.0 - (1.0 - top) * 0.7 * t * t * t.sqrt()
+    }
+    let edge = 1.0 - (1.0 - top) * 0.7
+    let cliff = std.f32.max(high * (1.0 - foot) * 0.16, 3.0)
+    if d < r + cliff { return lerp(edge, std.f32.min(foot, edge), smooth(0.0, 1.0, (d - r) / cliff)) }
+    // Rubble lies at about 33 degrees and runs out flatter.
+    let s = 1.0 - (d - r - cliff) / std.f32.max(high * foot * 2.0, 1.0)
+    if s <= 0.0 { 0.0 } else { std.f32.min(foot, edge) * s * (0.35 + 0.65 * s) }
+}
+impl Shape for TowersAt {
+    fn at(i: TowersAt, x: f32, z: f32, h: f32, base: u32) -> f32 {
+        let (k, seed) = (i.k, base + 1400)
+        let wade = if k.shallow > 0.0 { smooth(-k.shallow, -k.shallow * 0.75, h - i.sea) * (1.0 - smooth(1.0, 5.0, h - i.sea)) } else { 1.0 }
+        if wade <= 0.0 { return h }
+        let group = if k.patch > 0.0 { smooth(-0.10, 0.22, fbm(x / k.patch, z / k.patch, seed + 1, 2, 0.5)) } else { 1.0 }
+        if group <= 0.0 { return h }
+        let (px, pz) = (x / k.spacing, z / k.spacing)
+        let (cx, cz) = (px.floor().to_i32(), pz.floor().to_i32())
+        // Two sizes of raggedness: bays and noses, then ribs.
+        let rag = fbm(x / k.width * 1.7, z / k.width * 1.7, seed + 2, 3, 0.5) * 0.34 + fbm(x / k.width * 7.0, z / k.width * 7.0, seed + 3, 3, 0.55) * 0.10
+        let (best, tall): (f32, f32) = (0.0, 0.0)
+        for j in -1i32..=1 { for q in -1i32..=1 {
+            let a = hash(cx + q, cz + j, seed + 4)
+            if unit(a) >= k.cover { continue }
+            let (b, c, d) = (unit(hash(cx + q, cz + j, seed + 5)), unit(hash(cx + q, cz + j, seed + 6)), unit(hash(cx + q, cz + j, seed + 7)))
+            let (ox, oz) = (((cx + q).to_f32() + 0.2 + 0.6 * b - px) * k.spacing, ((cz + j).to_f32() + 0.2 + 0.6 * c - pz) * k.spacing)
+            let size = 1.0 - k.vary * 0.7 * d
+            let r = std.f32.min(k.width * 0.5 * size, k.spacing * 0.6)
+            // Longer one way than the other.
+            let (tc, ts) = turn(b * 180.0)
+            let (u, v) = ((ox * tc + oz * ts) * (1.0 - 0.28 * c), (-ox * ts + oz * tc) * (1.0 + 0.28 * c))
+            let far = std.f32.sqrt(u * u + v * v) + rag * r * 2.0
+            let high = k.height * (1.0 - k.vary * 0.55 * unit(hash(cx + q, cz + j, seed + 8)))
+            let reach = k.spacing * 1.15
+            let e = stand(std.f32.max(far, 0.0), r, high, k.top, k.foot) * (1.0 - smooth(reach * 0.8, reach, far)) * high
+            if e > best {
+                best = e
+                tall = high
+            }
+        } }
+        if best <= 0.0 { return h }
+        // Flat tops lie level with each other, whatever the plain does: they were one plateau.
+        let level = lerp(h, i.mean + tall, best / tall)
+        let y = lerp(h + best, if level > h { level } else { h }, if k.shallow > 0.0 { 1.0 } else { k.top * k.top })
+        lerp(h, y, wade * group)
+    }
+}
+impl Shape for Scarp {
+    fn at(k: Scarp, x: f32, z: f32, h: f32, base: u32) -> f32 {
+        let seed = base + 1510
+        let (c, s) = turn(k.angle)
+        let (u, v) = (x - k.x, z - k.z)
+        let d = u * c + v * s + (fbm(x / 900.0, z / 900.0, seed, 3, 0.5) * 520.0 + fbm(x / 150.0, z / 150.0, seed + 1, 4, 0.55) * 80.0) * k.wander + (0.35 - fbm(x / 42.0, z / 42.0, seed + 2, 3, 0.5).abs()) * 26.0 * std.f32.min(k.wander * 3.0, 1.0)
+        let high = std.f32.max(k.height * (1.0 + 0.3 * k.wander * fbm(x / 700.0, z / 700.0, seed + 3, 2, 0.5)), 0.01)
+        h + high * stand(-d, 0.0, high, 1.0, k.foot)
+    }
+}
+@derive(Copy) struct AtollAt { k: Atoll, sea: f32 }
+impl Shape for AtollAt {
+    fn at(i: AtollAt, x: f32, z: f32, h: f32, base: u32) -> f32 {
+        let (k, seed) = (i.k, base + 1620)
+        let (px, pz) = ((x - k.x) / k.radius, (z - k.z) / k.radius)
+        let far = std.f32.sqrt(px * px + pz * pz)
+        let off = (far * (1.0 + 0.20 * fbm(px * 1.1, pz * 1.1, seed, 4, 0.5)) - 1.0) * k.radius
+        // Along the ring, noise read on a circle: islets with passes between them.
+        let (ux, uz) = (px / (far + 0.02), pz / (far + 0.02))
+        let islet = smooth(-0.24, 0.12, fbm(ux * 2.1 + 3.0, uz * 2.1, seed + 3, 3, 0.55))
+        let wide = k.width * (0.55 + 0.45 * islet)
+        let t = off / wide
+        let reef = -1.2 + (k.height + 1.2) * islet * (1.0 + 0.5 * fbm(x / 90.0, z / 90.0, seed + 5, 3, 0.5))
+        let ring = std.f32.exp(-t * t * 2.2)
+        let floor = if off < 0.0 { lerp(-k.lagoon, -1.2, std.f32.exp(off / (k.width * 1.4))) } else { lerp(-k.depth, -1.2, std.f32.exp(-off / (k.width * 2.2))) }
+        std.f32.max(h, i.sea + lerp(floor, reef, ring))
+    }
+}
+
+test "towers stand on a plain, flat-topped ones level with each other" {
+    let r = Recipe { size: 2048.0, samples: 257, steps: [.Level(Level { height: 20.0 }), .Towers(Towers { height: 150.0, width: 260.0, spacing: 600.0, vary: 0.0 })] }
+    let m = provide { std.tasks.PoolTasks } { build(r)? }
+    let (plain, top): (u32, u32) = (0, 0)
+    for y in m.heights.h {
+        assert y > 17.0 && y < 173.0
+        if y < 21.0 { plain += 1 }
+        if (y - 170.0).abs() < 2.5 { top += 1 }
+    }
+    assert plain > 8000 && top > 4000
+}
+test "sea stacks keep to shallow water" {
+    let r = Recipe { size: 1024.0, samples: 257, sea: 0.0, steps: [.Level(Level { height: -20.0 }), .Slope(Slope { rise: 60.0 }), .Towers(Towers { height: 30.0, width: 30.0, spacing: 90.0, shallow: 12.0, foot: 0.1 })] }
+    let flat = Recipe { steps: [r.steps[0].clone(), r.steps[1].clone()], ..r.clone() }
+    provide { std.tasks.PoolTasks } {
+        let (a, b) = (build(r)?, build(flat)?)
+        let count: u32 = 0
+        for i in 0..a.heights.h.len() {
+            let ground = b.heights.h[i]
+            if a.heights.ground[i] != geo.ROCK.to_u8() && (ground < -12.5 || ground > 5.5) { assert (a.heights.h[i] - ground).abs() < 2.0 }
+            if a.heights.h[i] > 15.0 && ground < 0.0 { count += 1 }
+        }
+        assert count > 20
+    }
+}
+test "an atoll is a ring of land with a lagoon inside" {
+    let r = Recipe { size: 4096.0, samples: 257, sea: 0.0, steps: [.Level(Level { height: -60.0 }), .Atoll(Atoll { radius: 1200.0 })] }
+    let m = provide { std.tasks.PoolTasks } { build(r)? }
+    let mid = m.heights.height(0.0, 0.0)
+    assert mid < -3.0 && mid > -15.0
+    let land: u32 = 0
+    for i in 0..360u32 { for d in 80..130u32 { if m.heights.height((i.to_f32() * 0.01745).cos() * d.to_f32() * 10.0, (i.to_f32() * 0.01745).sin() * d.to_f32() * 10.0) > 1.0 { land += 1 } } }
+    assert land > 800
+    assert m.heights.height(2000.0, 0.0) < -30.0
+}

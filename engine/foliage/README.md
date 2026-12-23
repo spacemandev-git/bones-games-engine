@@ -33,9 +33,36 @@ a recipe in a bark you painted, and `blank()` gives pictures for a part without 
 `forest.refine(detail, shade)` changes the detail while the game runs, as `grass.share` does for blades. `forest.push([ball])` (xyz, radius; at most 8) presses stems and leaves aside where somebody walks, `forest.open_view(eye,
 to, radius)` leaves out what hides a figure from the camera, and `Recipe.gloss` 0..1 makes leaves waxy or wet.
 
-Presets: oak, birch, pine, spruce, palm, willow, cherry, dead_tree, bush, fern, reeds, flowers. `WIND` (`fw_*`) and
+Presets: oak, birch, pine, spruce, palm, willow, cherry, dead_tree, bush, fern, reeds, flowers, maple, acacia, baobab, cypress,
+kapok, banana, bamboo, cactus, agave, tussock, heather, mushroom. `recipe.in_season(.Autumn)` colours the leaves, `.Winter` drops them and
+lays snow (`snow: 0` for none), `.Spring` brings blossom; `aged(0..2)` makes a sapling or an ancient tree, `sibling(i)` another of the kind.
+
+**From a sentence.** The words that made a land with `terrain.Recipe.describe` also choose its plants:
+
+```blood
+let wild = foliage.Wild.describe("autumn forest with a waterfall", foliage.Site { size: m.recipe.size, sea: m.water.sea, snow: m.recipe.snow_line() })
+wild.water(m.heights, m.damp())                                 // reeds on the banks, no tree in a lake or on a road
+let scatter = foliage.Scatter.new(wild.plan.clone(), m.heights) // change wild.recipes and wild.plan.rules first if you like
+let turf = foliage.Turf.new(frame, m.heights, wild.turf) { x, z => wild.grows(m.heights, scatter, x, z) }   // and wild.grass
+```
+
+By hand the same is `Planting.damp` with `Rule.damp_min`, `damp_max`, `fade` (metres over which a rule thins out towards its height limits)
+and `only` (circles it keeps to).
+
+**Climbing and felling.** Plain data for any physics:
+
+```blood
+let bones = [r.bones(0.1) for r in recipes]                     // trunk and thick boughs of each species
+scatter.boughs(bones, x, z, 3.0)                                // the same as capsules in the world, with plant ids
+let f = plant.fell(0.7, 0.05)                                   // f.stump and f.log are models, f.stays and f.falls the pieces to collide with
+```
+
+Both halves keep the plant's origin: `scatter.remove(id)`, draw them with the plant's matrix, make a body of `f.falls` and give it a turn about the
+foot. With `phys`, set `rolling: 0.0` on that body. `games/foliage_demo/chop.blood` does all of it (`SCENE=nursery CHOP=-8,0`).
+
+`WIND` (`fw_*`) and
 `TURF` (`turf_*`) are WGSL other packages may use, so cloth or water can feel the same gusts.
-Pictures: `games/foliage_demo`, `SCENE=meadow|forest|edge|aerial|nursery`; `FINE=1` with the forest or the meadow is the film version.
+Pictures: `games/foliage_demo`, `SCENE=meadow|forest|edge|aerial|nursery` (the nursery takes `SPECIES=oak,maple SEASON=autumn AGE=0.3 SIBLINGS=3`), and `LAND="…"` with `terrain_demo`; `FINE=1` with the forest or the meadow is the film version.
 
 For slow films in 4K, not for play: `ForestDesc.picture: 2048` paints larger leaves and bark, gives bark real depth and
 grows round trunks with roots; `TurfDesc.floor: 4096` turns the ground into leaves, path and moss that the eye's ray is
@@ -63,6 +90,15 @@ sun's shadow map once or twice instead of 16 times or more. Trees whose shadow c
 Scattering takes 72 ms of CPU for 162k plants and 435 ms for 1.14M; growing and baking 7 species 0.2 s; the ground mask
 0.3 s. Blades use 20 MB of GPU memory.
 
+Plants from a sentence (`terrain_demo`, 1920x1080, a plain M4 that other programs shared, least of 120 frames, with and without plants in turn, twice):
+
+| | alpine, 148k plants | karst jungle, 623k | savanna, 167k | autumn wood, 303k |
+|---|---|---|---|---|
+| opaque pass, land alone -> with plants and grass | 5.5 -> 10.9 ms | 3.7 -> 5.8 | 5.4 -> 7.0 | 5.1 -> 5.4 |
+| scatter / grow and bake, once | 0.33 / 0.19 s | 0.33 / 0.26 | 0.19 / 0.16 | 0.43 / 0.25 |
+
+Growing and cutting an oak takes about 55 ms of CPU: do it once for a species, before it is needed.
+
 ## Limits
 
 - 32 species; 15 rules (the sixteenth id range is for `add`); 8 grasses, 8 flowers, 32 movers.
@@ -76,7 +112,9 @@ Scattering takes 72 ms of CPU for 162k plants and 435 ms for 1.14M; growing and 
   takes its colour from the plain ground.
 - `ForestDesc.shade` lowers the detail of shadows alone. In rally's wood 0.4 took the frame from 25.6 to 23.1 ms (M4, 1080p) without a visible change.
 - Impostors are 128 px a view: up close (`ForestDesc.detail` under 0.5) they look soft.
-- Trunks are capsules without branches. No seasons, growth over time, or breaking.
+- `trunks` are capsules without branches; `boughs` has them. Seasons and ages are recipes, not growth over time: a change means a new `Forest`.
+- A felled tree is an ordinary model: it does not sway, and its leaves look a little duller than those of the `Forest`.
+- `Wild` plants ferns, flowers and mushrooms only within `Site.reach` of one place.
 
 ## Papers
 

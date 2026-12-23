@@ -5,7 +5,7 @@ import { readFileSync, writeFileSync } from 'node:fs'; import { join } from 'nod
 const root = join(import.meta.dirname, '..'), out = join(root, 'docs/RECIPES.md'), MOST = 25
 const GROUPS = {
   'Things in the world': ['door', 'lamp', 'coins', 'flag', 'chimney', 'crates', 'explosion', 'marks'],
-  'Land, sky and weather': ['mountains', 'forest', 'village', 'daynight', 'rain'],
+  'Land, sky and weather': ['mountains', 'forest', 'wild', 'village', 'daynight', 'rain'],
   'Moving about': ['hills', 'jump', 'camera', 'pad', 'car', 'boat'],
   'Others': ['guard', 'chase', 'talk', 'net', 'realm', 'fbx_figure', 'split'],
   'Screen, sound and story': ['pixels', 'figure', 'health', 'pause', 'save', 'music', 'footsteps', 'cutscene', 'caret', 'tongues', 'ownart'],

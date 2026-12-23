@@ -78,6 +78,17 @@ fn grow_limb(mut g: Rng, from: math.Vec3, dir: math.Vec3, len: f32, r0: f32, ste
     }
     l
 }
+/// Keeps a limb `r0` thick up to a round head, as succulents are.
+fn Limb.round_off(mut l: Limb, r0: f32, much: f32) {
+    let last = l.r.len() - 1
+    for j in 0..=last { l.r[j] = lerp(l.r[j], r0, much) }
+    let (end, d, wide) = (l.p[last], l.dir(1.0), l.r[last])
+    for (up, r) in [(0.45f32, 0.86f32), (0.80, 0.55), (0.98, 0.10)] {
+        l.p.push(end.add(d.scale(wide * up)))
+        l.r.push(wide * r)
+    }
+    l.len += wide
+}
 /// Direction of a child leaving `axis` at `angle`, turned `around` it; `flat` presses it into the horizontal plane.
 fn branch_dir(axis: math.Vec3, angle: f32, around: f32, flat: f32) -> math.Vec3 {
     let u = any_perp(axis)
@@ -122,8 +133,9 @@ fn skeleton(r: Recipe) -> Skeleton {
         trunk.sway1 = if r.stems > 1 { 0.8 } else { 0.0 }
         for i in 0..trunk.r.len() {
             let h = i.to_f32() / steps.to_f32()
-            trunk.r[i] = if r.fronds.count > 0 { r.trunk * small * lerp(1.0, 0.72, h) } else { r.trunk * small * (1.0 - h).pow(0.85) + 0.012 * r.trunk }
+            trunk.r[i] = if r.fronds.count > 0 { r.trunk * small * lerp(1.0, 0.72, h) } else { r.trunk * small * (1.0 - h).pow(r.taper) * (1.0 + r.swell * (h * std.f32.PI).sin()) + 0.012 * r.trunk }
         }
+        if r.blunt > 0.0 { trunk.round_off(r.trunk * small, r.blunt) }
         if r.boughs.count > 0 { grow_boughs(mut s, mut g, r, trunk, small) }
         for i in 0..r.fronds.count {
             let f = r.fronds
@@ -147,9 +159,10 @@ fn grow_boughs(mut s: Skeleton, mut g: Rng, r: Recipe, trunk: Limb, small: f32) 
         let around = if r.whorl > 0 { turn + (i % r.whorl).to_f32() * 6.2832 / r.whorl.to_f32() + (i / r.whorl).to_f32() * 0.7 + g.about(0.25) } else { turn + i.to_f32() * GOLDEN + g.about(0.4) }
         let d = branch_dir(trunk.dir(t), lerp(b.angle, b.angle_tip, c) + g.about(0.12), around, 0.0)
         let len = r.reach * small * outline(r.crown, c) * (0.8 + 0.35 * g.next())
-        let r0 = std.f32.min(trunk.radius(t) * 0.62, 0.006 + len * 0.021)
+        let r0 = std.f32.min(trunk.radius(t) * if r.blunt > 0.0 { 0.8 } else { 0.62 }, (0.006 + len * 0.021) * r.thick)
         let l = grow_limb(mut g, trunk.at(t), d, len, r0, 7, b.lift, b.tip_lift, b.wiggle)
         l.level = 1
+        if r.blunt > 0.0 { l.round_off(r0, r.blunt) }
         l.phase = g.next()
         l.sway0 = trunk.sway(t)
         l.sway1 = saturate(l.sway0 + len / r.reach * 0.7)
@@ -165,7 +178,7 @@ fn grow_boughs(mut s: Skeleton, mut g: Rng, r: Recipe, trunk: Limb, small: f32) 
                 let u = lerp(a.start, 0.97, (j.to_f32() + 0.2 + 0.6 * g.next()) / m.to_f32())
                 let d2 = branch_dir(l.dir(u), lerp(a.angle, a.angle_tip, u) + g.about(0.15), spin + j.to_f32() * if a.flat > 0.5 { std.f32.PI } else { GOLDEN }, a.flat)
                 let len2 = len * a.length * (1.15 - 0.65 * u) * (0.75 + 0.5 * g.next())
-                let q = grow_limb(mut g, l.at(u), d2, len2, std.f32.min(l.radius(u) * 0.65, 0.004 + len2 * 0.014), 4, a.lift, a.tip_lift, a.wiggle)
+                let q = grow_limb(mut g, l.at(u), d2, len2, std.f32.min(l.radius(u) * 0.65, (0.004 + len2 * 0.014) * std.f32.min(r.thick, 2.0)), 4, a.lift, a.tip_lift, a.wiggle)
                 q.level = 2
                 q.phase = l.phase + g.about(0.08)
                 q.sway0 = l.sway(u)
@@ -204,7 +217,7 @@ fn Lod.tube(mut b: Lod, l: Limb, part: u32, sides: u32, skip: u64, r: Recipe, pu
     let last = l.p.len() - 1
     let rings: Vec<f32> = [0.0]
     // Two extra rings shape the flare at the foot of a trunk.
-    if l.level == 0 && r.flare > 0.0 && skip == 1 {
+    if l.level == 0 && r.flare > 0.0 && (skip == 1 || r.flare * l.r[0] > 0.9) {
         rings.push(std.f32.min(l.r[0] * 0.7 / l.len, 0.03) * last.to_f32())
         rings.push(std.f32.min(l.r[0] * 2.2 / l.len, 0.07) * last.to_f32())
     }
@@ -382,6 +395,25 @@ fn Lod.head(mut b: Lod, t: Tip, r: Recipe, sides: u32, puff: Puff) {
         b.tube(l, BARK, sides, 1, r, puff)
         return
     }
+    if h.kind is .Cap {
+        // A dome seen from above, then the gills below: v 0..0.7 from the top to the rim, 0.7..1 back to the stalk.
+        let rows: [(f32, f32, f32); 6] = [(0.0, 1.0, 0.0), (0.45, 0.88, 0.25), (0.80, 0.55, 0.45), (1.0, 0.05, 0.68), (0.96, -0.06, 0.74), (0.12, 0.10, 1.0)]
+        let base: u32 = 0
+        for i in 0..6u64 { for k in 0..=sides {
+            let a = k.to_f32() / sides.to_f32() * 6.2831853
+            let o = u.scale(a.cos()).add(v.scale(a.sin()))
+            let (wide, up, tv) = rows[i]
+            let n = if i < 4 { o.scale(wide).add(t.d.scale(up + 0.15)) } else { o.scale(0.2).sub(t.d) }
+            let q = b.put(BARK, t.p.add(o.scale(h.size * wide)).add(t.d.scale(h.size * h.cup * up)), n.normalize_or_zero(), k.to_f32() / sides.to_f32(), tv, if i < 4 { 1.0 } else { 0.45 }, (t.sway, t.phase, 0.0))
+            if i == 0 && k == 0 { base = q }
+        } }
+        for i in 0..5u32 { for k in 0..sides {
+            let a = base + i * (sides + 1) + k
+            b.parts[BARK.to_u64()].tri(a, a + sides + 1, a + 1)
+            b.parts[BARK.to_u64()].tri(a + 1, a + sides + 1, a + sides + 2)
+        } }
+        return
+    }
     let c = b.put(BARK, t.p, t.d, 0.5, 0.5, 1.0, (t.sway, t.phase, 0.3))
     for k in 0..=sides {
         let a = k.to_f32() / sides.to_f32() * 6.2831853
@@ -391,6 +423,21 @@ fn Lod.head(mut b: Lod, t: Tip, r: Recipe, sides: u32, puff: Puff) {
     for k in 0..sides { b.parts[BARK.to_u64()].tri(c, c + 1 + k, c + 2 + k) }
 }
 
+/// The trunk in six pieces, then in two each every bough that starts at least `least` metres thick in radius. They lie where
+/// `grow` draws them. Work them out once for each species.
+pub fn Recipe.bones(r: Recipe, least: f32) -> Vec<Bone> {
+    let out: Vec<Bone> = []
+    let s = skeleton(r)
+    for level in 0..2u32 { for l in s.limbs {
+        if l.level != level || (level > 0 && l.r[0] < least) { continue }
+        let n: u32 = if level == 0 { 6 } else { 2 }
+        for i in 0..n {
+            let (from, to) = (i.to_f32() / n.to_f32(), (i + 1).to_f32() / n.to_f32())
+            out.push(Bone { a: l.at(from), b: l.at(to), ra: l.radius(from), rb: l.radius(to) })
+        }
+    } }
+    out
+}
 fn puff_of(r: Recipe, s: Skeleton) -> Puff {
     let lo = math.Vec3.splat(1000.0)
     let hi = math.Vec3.splat(-1000.0)
@@ -416,15 +463,15 @@ fn grow_at(r: Recipe, size: u32, move bark: Option<(geo.Image, geo.Image)>) -> P
     let puff = puff_of(r, s)
     let p = Plant { recipe: r.clone(), low: 0.0 }
     // A stem without bark: grasses and flowers.
-    let trunk_part = if r.trunk < 0.02 { STEM } else { BARK }
+    let trunk_part = if r.trunk < 0.02 || r.head.kind is .Cap { STEM } else { BARK }
     for lod in 0..LODS {
         let b = Lod { parts: [geo.Mesh { name: "bark", material: BARK }, geo.Mesh { name: "leaves", material: LEAF }, geo.Mesh { name: "stems", material: STEM }], wind: [[], [], []] }
         let thin = r.trunk < 0.06
         let sides: [u32; 3] = if lod == 0 { [if thin { 4 } else { 14 }, 6, 3] } else if lod == 1 { [if thin { 3 } else { 8 }, 4, 0] } else { [if thin { 3 } else { 5 }, 3, 0] }
         for l in s.limbs {
             // Without leaves the branches are all there is to see.
-            let bare = r.leaf.count == 0 && l.level == 2 && lod < 2
-            let n = if bare { 3 } else { sides[l.level.to_u64()] }
+            let bare = (r.leaf.count == 0 || r.leaf.shape is .Twig) && l.level == 2 && lod < 2
+            let n = if bare { 3 } else if r.blunt > 0.0 && l.level == 1 { [12u32, 8, 5][lod] } else { sides[l.level.to_u64()] }
             if n == 0 || (lod == 2 && l.level == 1 && l.r[0] < 0.035) || (lod == 2 && r.stems > 8 && r.trunk < 0.02 && l.phase > 0.6) { continue }
             if deep > 0.0 && l.level == 0 && lod < 2 {
                 b.trunk(l, lod == 0, r, puff, relief)

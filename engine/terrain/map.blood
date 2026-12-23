@@ -51,6 +51,7 @@ pub struct Builder {
     row: u32 = 0
     flow: Vec<Flow> = []
     map: Vec<Map> = []
+    damp: Vec<f32> = []
 }
 pub fn Builder.new(r: Recipe, files: [File]) -> Builder fails { Bad } {
     let why = r.problem()
@@ -86,11 +87,13 @@ pub fn Builder.step(mut b: Builder) -> bool needs { std.tasks.Tasks } fails { Ba
             b.flow = [move f]
         }
         1 => {
-            let f = b.flow[0]
+            let f = b.flow.pop() ?? Flow.new(n)
             let water = Water { sea }
+            // Ribs of rock keep clear of every hollow, also of those that stay dry: `pond` changes the water, never the heights.
+            if b.recipe.pond > 0.0 && rain > 0.0 && b.w.cell <= HOLDS { b.damp = moisture(f, b.w.h, b.w.cell, sea, rain) }
             if rain > 0.0 {
-                water.lakes = ponds(f, b.w.h, b.w.cell, half, sea, std.f32.max(300.0, square * 12.0))
-                water.rivers = if b.w.rivers.len() > 0 { b.w.rivers.clone() } else { trace(f, b.w.cell, half, sea, 400000.0, 6.0, rain) }
+                water.lakes = ponds(mut f, b.w.h, b.w.cell, half, b.recipe)
+                water.rivers = if b.w.rivers.len() > 0 { b.w.rivers.clone() } else { trace(f, b.w.cell, half, sea, b.recipe.streams(), 6.0, rain) }
             }
             let c = b.w.h.len()
             b.map = [Map {
@@ -104,14 +107,18 @@ pub fn Builder.step(mut b: Builder) -> bool needs { std.tasks.Tasks } fails { Ba
                 water
                 calm: std.mem.take(mut b.w.calm)
             }]
-            b.flow.clear()
         }
-        3 if b.w.cell <= HOLDS => { b.map[0].roughen() }
+        3 if b.w.cell <= HOLDS => {
+            if b.damp.len() == 0 { b.damp = b.map[0].wet.clone() }
+            b.map[0].roughen(b.damp)
+            b.damp.clear()
+        }
         2 | 4 => {
             if b.at - b.recipe.steps.len() == 4 && b.w.cell > HOLDS { return true }
             // A band of rows at a time.
             let to = std.num.min(b.row + std.num.max(262144 / n, 1), n)
-            b.map[0].cover(Rect { x0: 0, z0: b.row, x1: n, z1: to })
+            // Before the ribs the rules see every slope as it is: snow that bridges rock must not move the heights.
+            b.map[0].spread(Rect { x0: 0, z0: b.row, x1: n, z1: to }, b.at - b.recipe.steps.len() == 4 || b.w.cell > HOLDS)
             b.row = if to == n { 0 } else { to }
             if to < n { return false }
         }
@@ -120,6 +127,23 @@ pub fn Builder.step(mut b: Builder) -> bool needs { std.tasks.Tasks } fails { Ba
     }
     b.at += 1
     false
+}
+/// Square metres of land from which a river of this recipe starts. Where `pond` keeps the land clean it also takes rain:
+/// with a tenth of a wet land's rain, ten times the land.
+fn Recipe.streams(r: Recipe) -> f32 {
+    let (least, drawn): (f32, bool) = (if r.pond > 0.0 { 400000.0 * std.f32.max(0.9 / std.f32.max(r.rain, 0.001), 1.0) } else { 400000.0 }, false)
+    for s in r.steps { match s {
+        .Rivers(k) => { return k.catchment * 1000000.0 }
+        .River(_) => { drawn = true }
+        _ => {}
+    } }
+    if drawn && r.pond > 0.0 { std.f32.INFINITY } else { least }
+}
+/// The average height of the land so far.
+fn Work.mean(w: Work) -> f32 {
+    let sum: f64 = 0.0
+    for y in w.h { sum += y.to_f64() }
+    (sum / std.num.max(w.h.len(), 1).to_f64()).to_f32()
 }
 /// One step of the recipe.
 fn Builder.carve(mut b: Builder, s: Step) needs { std.tasks.Tasks } fails { Bad } {
@@ -154,12 +178,15 @@ fn Builder.carve(mut b: Builder, s: Step) needs { std.tasks.Tasks } fails { Bad 
         .Lake(k) => b.w.lake(k)
         .Shore(k) => if b.recipe.sea > -9998.0 { b.w.each(ShoreAt { k, sea: b.recipe.sea }, b.w.seed) }
         .Import(k) => b.w.load(k, b.files)?
+        .Towers(k) => if k.shallow <= 0.0 { b.w.each(TowersAt { k, mean: b.w.mean(), sea: 0.0 }, b.w.seed + k.seed * 131) } else if b.recipe.sea > -9998.0 { b.w.each(TowersAt { k, mean: b.recipe.sea, sea: b.recipe.sea }, b.w.seed + k.seed * 131) }
+        .Scarp(k) => b.w.each(k, b.w.seed)
+        .Atoll(k) => b.w.each(AtollAt { k, sea: if b.recipe.sea <= -9998.0 { 0.0 } else { b.recipe.sea } }, b.w.seed)
     }
 }
 /// Breaks bare rock into ribs, except along water, whose ways stay open.
-fn Map.roughen(mut m: Map) needs { std.tasks.Tasks } {
+fn Map.roughen(mut m: Map, wet: [f32]) needs { std.tasks.Tasks } {
     let (n, cell, x0) = (m.heights.n.to_u64(), m.heights.cell, m.heights.origin_x)
-    let (rock, wet) = (m.splat_a.view_of(), m.wet.view_of())
+    let rock = m.splat_a.view_of()
     par.chunks(mut m.heights.h, n * 4) { c, mut rows =>
         for q in 0..rows.len() {
             let i = c * n * 4 + q
@@ -176,7 +203,7 @@ pub fn Map.drain(mut m: Map) -> Rect needs { std.tasks.Tasks } {
     let f = Flow.new(n)
     f.route(m.heights.h, sea, 0.0, 1)
     if rain > 0.0 {
-        m.water.lakes = ponds(f, m.heights.h, cell, half, sea, std.f32.max(300.0, cell * cell * 12.0))
+        m.water.lakes = ponds(mut f, m.heights.h, cell, half, m.recipe)
         m.water.rivers = m.rivers(f)
     }
     let wet = moisture(f, m.heights.h, cell, sea, rain)
@@ -202,7 +229,7 @@ fn Map.rivers(m: Map, f: Flow) -> Vec<Stream> {
         if s is .River(_) { if bed is .None { before += 1 } else { after += 1 } }
     }
     let old = m.water.rivers
-    let .Some(k) = bed else { return if before > 0 { old.clone() } else { trace(f, cell, half, m.recipe.sea, 400000.0, 6.0, rain) } }
+    let .Some(k) = bed else { return if before > 0 { old.clone() } else { trace(f, cell, half, m.recipe.sea, m.recipe.streams(), 6.0, rain) } }
     let out: Vec<Stream> = [old[i].clone() for i in 0..before]
     for t in move trace(f, cell, half, m.recipe.sea, k.catchment * 1000000.0, k.width, rain) {
         for j in 0..t.points.len() {
@@ -229,9 +256,11 @@ pub fn over(r: Recipe, h: geo.Heights) -> Map needs { std.tasks.Tasks } {
 /// Damp ground: along channels, around lakes and just above the sea.
 fn moisture(f: Flow, h: [f32], cell: f32, sea: f32, rain: f32) -> Vec<f32> needs { std.tasks.Tasks } {
     let w = Work { n: f.n, cell, half: 0.0, seed: 0, sea, h: Vec.filled(h.len(), 0.0f32) }
+    // Where it hardly ever rains, valleys without a lake are as dry as the rest.
+    let some = std.f32.min(rain / 0.08, 1.0)
     for i in 0..h.len() {
         let run = smooth(5.0, 17.0, std.f32.log2(f.area[i] * cell * cell + 1.0) - 3.0)
-        w.h[i] = if rain <= 0.0 { 0.0 } else if f.fill[i] - h[i] > 0.1 || h[i] <= sea { 1.2 } else { run }
+        w.h[i] = if rain <= 0.0 { 0.0 } else if f.fill[i] - h[i] > 0.1 || h[i] <= sea { 1.2 } else { run * some }
     }
     w.blur(std.num.max((12.0 / cell).to_u32(), 2), 1.0)
     w.h
@@ -248,11 +277,11 @@ pub fn default_ground(sea: f32) -> Vec<Rule> {
     g
 }
 /// The eight weights the rules give one spot. They always add up to one.
-fn weigh(rules: [Rule], seed: u32, x: f32, z: f32, h: f32, slope: f32, wet: f32, flow: f32, curve: f32) -> [f32; 8] {
+fn weigh(rules: [Rule], seed: u32, x: f32, z: f32, h: f32, slope: f32, wide: f32, wet: f32, flow: f32, curve: f32) -> [f32; 8] {
     let w: [f32; 8] = [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]
     for g in 0..rules.len() {
         let t = rules[g]
-        let s = t.strength * t.height.at(h) * t.slope.at(slope) * t.wet.at(wet) * t.flow.at(flow) * t.curve.at(curve)
+        let s = t.strength * t.height.at(h) * t.slope.at(if t.ground == geo.SNOW { wide } else { slope }) * t.wet.at(wet) * t.flow.at(flow) * t.curve.at(curve)
         if s <= 0.0 { continue }
         if t.cover < 1.0 {
             let v = fbm(x / t.patch, z / t.patch, seed + 2000 + g.to_u32() * 17, 4, 0.55) * 0.7 + 0.5
@@ -263,8 +292,29 @@ fn weigh(rules: [Rule], seed: u32, x: f32, z: f32, h: f32, slope: f32, wet: f32,
     }
     w
 }
+/// `wet` for whoever plants the land (`foliage.Wild.water`, `foliage.Planting.damp`): 1 and more wherever water stands, by its
+/// depth, and 99 where the ground was levelled for a road or a yard, so that nothing roots there.
+pub fn Map.damp(m: Map) -> Vec<f32> {
+    let out: Vec<f32> = m.wet.clone()
+    for i in 0..out.len() {
+        // A hollow a few centimetres deep holds no lake, but the rim of a lake is no deeper.
+        let lake = m.pool[i] > 0.3 || m.pool[i] > 0.0 && m.by_lake(i)
+        let deep = std.f32.max(if lake { std.f32.max(m.pool[i], 0.03) } else { 0.0 }, m.water.sea - m.heights.h[i])
+        if deep > 0.02 { out[i] = std.f32.max(out[i], 1.0 + 0.4 * std.f32.min(deep, 1.0)) }
+        if m.calm.len() > 0 && m.calm[i] > 128 { out[i] = 99.0 }
+    }
+    out
+}
+fn Map.by_lake(m: Map, i: u64) -> bool {
+    let n = m.heights.n.to_u64()
+    let (x, z) = (i % n, i / n)
+    for b in (if z > 0 { z - 1 } else { 0 })..std.num.min(z + 2, n) { for a in (if x > 0 { x - 1 } else { 0 })..std.num.min(x + 2, n) { if m.pool[b * n + a] > 0.3 { return true } } }
+    false
+}
 /// Applies the ground rules to a rectangle of samples.
-pub fn Map.cover(mut m: Map, area: Rect) needs { std.tasks.Tasks } {
+pub fn Map.cover(mut m: Map, area: Rect) needs { std.tasks.Tasks } { m.spread(area, true) }
+/// `bridge`: snow holds by the slope of its wider surroundings.
+fn Map.spread(mut m: Map, area: Rect, bridge: bool) needs { std.tasks.Tasks } {
     let rules = m.rules()
     let (n, ni) = (m.heights.n.to_u64(), m.heights.n.to_i32())
     let (cell, half, seed) = (m.heights.cell, -m.heights.origin_x, m.recipe.seed)
@@ -284,7 +334,9 @@ pub fn Map.cover(mut m: Map, area: Rect) needs { std.tasks.Tasks } {
             let (l3, r3) = (h[(z * ni + std.num.max(x - 3, 0)).to_u64()], h[(z * ni + std.num.min(x + 3, ni - 1)).to_u64()])
             let (u3, d3) = (h[(std.num.max(z - 3, 0) * ni + x).to_u64()], h[(std.num.min(z + 3, ni - 1) * ni + x).to_u64()])
             let curve = h[i] - (l3 + r3 + u3 + d3) * 0.25
-            let w = weigh(rules, seed, x.to_f32() * cell - half, z.to_f32() * cell - half, h[i], slope, wet[i], flow[i], curve)
+            let (wx, wz) = ((r3 - l3) / (6.0 * cell), (d3 - u3) / (6.0 * cell))
+            let wide = if bridge { std.f32.atan(std.f32.sqrt(wx * wx + wz * wz)) * 57.29578 } else { slope }
+            let w = weigh(rules, seed, x.to_f32() * cell - half, z.to_f32() * cell - half, h[i], slope, wide, wet[i], flow[i], curve)
             for k in 0..8u64 { rows[q * 8 + k] = (w[k] * 255.0 + 0.5).to_u8() }
         }
     }

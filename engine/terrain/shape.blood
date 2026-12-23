@@ -250,8 +250,8 @@ impl Shape for ShoreAt {
         sea + lerp(y, flat, calm * (1.0 - smooth(reach * 0.6, reach * 1.6, y.abs())))
     }
 }
-/// One place on a bed: position, height of its middle, half its width.
-@derive(Copy) struct Spot { x: f32, z: f32, y: f32, half: f32 }
+/// One place on a bed: position, height of its middle, half its width, and how much of the bowl it has.
+@derive(Copy) struct Spot { x: f32, z: f32, y: f32, half: f32, bowl: f32 = 1.0 }
 /// Presses a bed through the ground: level across `half`, bowl-shaped by `bowl` metres, eased out over `blend`. `calm`
 /// beds keep level in fine tiles too.
 fn Work.press(mut w: Work, line: [Spot], blend: f32, bowl: f32, calm: bool) {
@@ -280,7 +280,7 @@ fn Work.press(mut w: Work, line: [Spot], blend: f32, bowl: f32, calm: bool) {
                 let c = (j * n + i).to_u64()
                 if u < far[c] {
                     far[c] = u
-                    bed[c] = lerp(a.y, b.y, t) + bowl * std.f32.min(u * u, 1.0)
+                    bed[c] = lerp(a.y, b.y, t) + bowl * lerp(a.bowl, b.bowl, t) * std.f32.min(u * u, 1.0)
                 }
             }
         }
@@ -329,13 +329,62 @@ fn Work.road(mut w: Work, k: Road) {
     }
     w.press(line, k.blend, 0.0, true)
 }
+/// Loops along a line: a river's heading swings as a sine of the way it has come (Langbein and Leopold 1966).
+fn wind(line: [(f32, f32)], gap: f32, width: f32, much: f32, seed: u32) -> Vec<(f32, f32)> {
+    let out: Vec<(f32, f32)> = []
+    let (along, side, phase): (f32, f32, f32) = (0.0, 0.0, 0.0)
+    let (loop_, way): (i32, f32) = (0, 1.0)
+    let last = (line.len() - 1).to_f32() * gap
+    while along < last {
+        let i = std.num.min((along / gap).to_u64(), line.len() - 2)
+        let t = along / gap - i.to_f32()
+        let (a, b) = (line[i], line[i + 1])
+        // The bends of the way itself, taken wide, so loops do not jump at its corners.
+        let (p, q) = (line[if i > 8 { i - 8 } else { 0 }], line[std.num.min(i + 9, line.len() - 1)])
+        let (ex, ez) = (q.0 - p.0, q.1 - p.1)
+        let e = std.f32.max(std.f32.sqrt(ex * ex + ez * ez), 0.001)
+        out.push((lerp(a.0, b.0, t) - ez / e * side, lerp(a.1, b.1, t) + ex / e * side))
+        // Each half swing has a length and a strength of its own, and swings wane at both ends.
+        let own = unit(hash(loop_, 5, seed))
+        let ends = smooth(0.0, width * 14.0, std.f32.min(along, last - along))
+        let swing = much * way * ends * (1.25 + 0.65 * own) * (phase * std.f32.PI).cos()
+        along += swing.cos() * gap
+        side += swing.sin() * gap
+        side *= 1.0 - 0.5 * gap / (width * 24.0)
+        phase += gap / (width * (7.0 + 7.0 * unit(hash(loop_, 6, seed))) * (1.0 + much))
+        if phase >= 1.0 {
+            loop_ += 1
+            phase -= 1.0
+            way = -way
+        }
+        if out.len() > 60000 { break }
+    }
+    out.push(line[line.len() - 1])
+    out
+}
 fn Work.river(mut w: Work, k: River) {
-    let line: Vec<Spot> = [Spot { x: p.0, z: p.1, y: w.height(p.0, p.1), half: k.width * 0.5 } for p in follow(k.path, std.f32.max(w.cell, 1.0))]
+    let gap = std.f32.max(w.cell, 1.0)
+    let way = follow(k.path, gap)
+    if k.meander > 0.0 { way = wind(way, gap, k.width, k.meander, w.seed + 1730) }
+    let line: Vec<Spot> = [Spot { x: p.0, z: p.1, y: w.height(p.0, p.1), half: k.width * 0.5 } for p in way]
     let up = line[0].y < line[line.len() - 1].y
     if up { line.reverse() }
     for i in 1..line.len() { line[i].y = std.f32.min(line[i].y, line[i - 1].y) }
+    // A winding river ends where it meets the sea: its bed runs out on the sea floor.
+    if k.meander > 0.0 {
+        let (out, reach) = (0.0f32, k.width * 2.0 + 20.0)
+        for i in 0..line.len() {
+            // The sea, not a low place inland.
+            out = if w.height(line[i].x, line[i].z) < w.sea - 0.3 { out + gap } else { 0.0 }
+            line[i].bowl = std.f32.max(1.0 - out / reach, 0.0)
+            if out >= reach {
+                line.truncate(i + 1)
+                break
+            }
+        }
+    }
     let points: Vec<RiverPoint> = [RiverPoint { x: s.x, z: s.z, y: s.y - k.depth * 0.35, width: k.width, discharge: k.width * k.depth * 0.6 } for s in line]
-    for s in mut line { s.y -= k.depth }
+    for s in mut line { s.y -= k.depth * s.bowl }
     w.press(line, k.blend, k.depth, false)
     w.rivers.push(Stream { points })
 }

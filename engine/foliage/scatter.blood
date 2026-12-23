@@ -30,6 +30,13 @@ pub struct Rule {
     pub verge: f32 = 0.5
     /// Ignore clearings: for the plants that belong in them.
     pub in_clearings: bool = false
+    /// Metres inside `height_min` and `height_max` over which plants grow fewer and smaller, as at a tree line. 0: a sharp edge.
+    pub fade: f32 = 0.0
+    /// How damp the ground must be and may be, by `Planting.damp`: 0 dry .. 1 the water's edge, above it standing water.
+    pub damp_min: f32 = -1.0
+    pub damp_max: f32 = 100.0
+    /// Only inside these circles; empty means everywhere. Small plants for the part of a large map where the game is played.
+    pub only: Vec<Clearing> = []
 }
 @derive(Copy) pub struct Clearing { pub x: f32, pub z: f32, pub radius: f32 }
 /// A path as x, z pairs, `width` metres wide.
@@ -47,6 +54,8 @@ pub struct Planting {
     pub rules: Vec<Rule>
     pub clearings: Vec<Clearing> = []
     pub paths: Vec<Path> = []
+    /// How damp the ground is at every sample of the land, such as `terrain.Map.damp()`. Empty: nothing is known, and rules do not ask.
+    pub damp: Vec<f32> = []
 }
 @derive(Copy) pub struct Plant.Spot {
     /// Stable: the same place in the same rule has the same id whatever happens around it.
@@ -112,6 +121,7 @@ pub fn Planting.clearing_at(d: Planting, x: f32, z: f32) -> f32 {
 /// Empty when the plan can be planted; otherwise what to change.
 pub fn Planting.problem(d: Planting, g: geo.Heights) -> str {
     if d.rules.len() > 15 { return "at most 15 rules" }
+    if d.damp.len() > 0 && d.damp.len() != g.h.len() { return "damp needs one number for each of the land's ${g.h.len()} samples" }
     if d.kinds.len() == 0 || d.kinds.len() > 32 { return "kinds must list 1..32 species" }
     let size = (g.n - 1).to_f32() * g.cell
     for i in 0..d.rules.len() {
@@ -142,14 +152,28 @@ fn Scatter.any_within(s: Scatter, r: u64, x: f32, z: f32, d: f32) -> bool {
     } }
     false
 }
+/// How well this rule's plants do at a height, 0 at its limits .. 1 `fade` metres inside them.
+fn Rule.vigour(q: Rule, h: f32) -> f32 { if q.fade > 0.0 { saturate(std.f32.min(h - q.height_min, q.height_max - h) / q.fade) } else { 1.0 } }
 /// Whether rule `r` lets something grow at (x, z), measured from the map's corner.
 fn Scatter.allows(s: Scatter, land: geo.Heights, r: u64, x: f32, z: f32, chance: f32) -> bool {
     let q = s.plan.rules[r]
     // What costs least is asked first: most places fail there.
     if chance >= q.density { return false }
     let (wx, wz) = (x + s.x0, z + s.z0)
+    if q.only.len() > 0 {
+        let inside = false
+        for c in q.only { if (wx - c.x) * (wx - c.x) + (wz - c.z) * (wz - c.z) < c.radius * c.radius { inside = true } }
+        if !inside { return false }
+    }
     let h = land.height(wx, wz)
     if h < q.height_min || h > q.height_max { return false }
+    if q.fade > 0.0 && chance >= q.density * q.vigour(h) { return false }
+    if s.plan.damp.len() > 0 {
+        let top = (land.n - 1).to_f32()
+        let (i, j) = ((x / land.cell).round().clamp(0.0, top).to_u64(), (z / land.cell).round().clamp(0.0, top).to_u64())
+        let w = s.plan.damp[j * land.n.to_u64() + i]
+        if w < q.damp_min || w > q.damp_max { return false }
+    }
     let kind = land.kind(wx, wz)
     let fits = false
     for k in q.grounds { if k == kind { fits = true } }
@@ -180,7 +204,8 @@ fn Scatter.spot(s: Scatter, land: geo.Heights, r: u64, h: u32, cx: u32, cz: u32)
         pick -= w.weight
     }
     let (wx, wz) = (x + s.x0, z + s.z0)
-    Plant.Spot { id: r.to_u32() << 28 | cz << 14 | cx, species, pos: math.Vec3.new(wx, land.height(wx, wz), wz), yaw: unit(mix2(h, 6)) * 6.2831853, scale: lerp(q.scale_min, q.scale_max, unit(mix2(h, 7))) }
+    let small = if q.fade > 0.0 { lerp(0.4, 1.0, q.vigour(land.height(wx, wz))) } else { 1.0 }
+    Plant.Spot { id: r.to_u32() << 28 | cz << 14 | cx, species, pos: math.Vec3.new(wx, land.height(wx, wz), wz), yaw: unit(mix2(h, 6)) * 6.2831853, scale: std.f32.max(lerp(q.scale_min, q.scale_max, unit(mix2(h, 7))) * small, 0.1) }
 }
 
 /// Plants the whole map. The same plan and ground give the same plants on any machine and thread count.

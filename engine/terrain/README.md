@@ -1,7 +1,7 @@
 # terrain
 
 Land from a list of steps, or from a few words: heights, drainage, ground cover, renderer, rocks, brushes, large worlds.
-The same recipe gives the same bits natively and in the browser (compared for nine lands).
+The same recipe gives the same bits natively and in the browser (compared for thirteen lands).
 
 ```
 let r = terrain.Recipe.describe("alpine valley with a lake and snowy peaks")?   // plain rules; r.print() is text to tune
@@ -25,6 +25,9 @@ let _ = m.drain()                              // when a stroke ends: rivers, la
 let b = terrain.Rock { kind: .Arch, size: 60.0, height: 40.0 }.build(x, z, yaw) { a, b => m.surface(a, b) }
 v.add_rock(b.mesh, [terrain.Place { pos: math.Vec3.new(x, 0.0, z) }], 6000.0)          // b.collider is for physics
 
+let wild = foliage.Wild.describe(words, foliage.Site { size: m.recipe.size, sea: m.water.sea, snow: m.recipe.snow_line() })
+wild.water(m.heights, m.damp())                // plants for the same words: see engine/foliage
+
 let w = terrain.World.new(m, terrain.WorldDesc { split: 4 })?                   // fine tiles around the player
 let v = terrain.View.of_world(frame, w, terrain.ViewDesc {})
 w.follow(x, z)                                 // each tick
@@ -35,7 +38,9 @@ v.update_world(mut w, frame)                   // instead of update
 `grade=0` is one level strip, for a runway. `canyon x= z= reach=` keeps a canyon in one part of a large map.
 
 Steps: level slope valley noise mountains island canyon dunes terraces crater volcano erode thermal smooth flatten road
-river rivers lake shore import. Ground rules choose rock, dirt, grass, sand, snow, mud, gravel or asphalt by height,
+river rivers lake shore import towers scarp atoll. `towers` are mesas, buttes, karst or, with `shallow`, sea stacks: flat tops,
+walls and fallen rock at the foot. `river meander=0..1` winds and ends where it meets the sea. `pond=` in the first line is the
+smallest lake kept, in square metres; it never moves the heights. Ground rules choose rock, dirt, grass, sand, snow, mud, gravel or asphalt by height,
 slope, moisture, flow, curvature and noise. `Map.heights` is the ground as drawn to 7 cm, and `Map.surface` adds those
 last small bumps, where samples are 4 m apart or closer. Between 4 and 8 m the drawn ground curves smoothly between
 samples; beyond 8 m bare rock gets crags of up to 2 m that only `surface` knows. `Map.patch` cuts a square of `surface`
@@ -54,6 +59,7 @@ frames; CPU times are from a busy M4.
 | Fine tiles | up to 3 ms more on the M4, not measured again |
 | Materials, slopes, far shadows | about 0.45 s once at start |
 | CPU per frame | 0.13 to 0.35 ms |
+| Build, new landforms | 0.2 s karst, savanna or delta |
 | Build | 0.2 s dunes, 1 s canyon, 1.6 to 3 s alpine; browser 0.6 to 3.4 s |
 | One fine tile, 128 m a side | 1.5 ms |
 | One brush dab, 16 m radius | 0.06 ms |
@@ -75,7 +81,9 @@ snow rule a wide `soft` for height and slope (say 900 m and 30 degrees): it then
 - When the sun moves by a quarter of a degree the far shadows follow it over eight frames, an eighth of the map in each.
 - A height edit works out far shadows and mip levels for the whole map again; its GPU time was not measured.
 - The coarse map of a world stays in memory; only the fine tiles come and go.
-- `describe` knows about a hundred words. Close-up grass is a texture; blades belong to a plant system.
+- `describe` knows about 290 words, 200 of them for landforms and climate and the rest for plants, seasons and colours; `Recipe.unknown` lists
+  those it did not use. Close-up grass is a texture; blades belong to `foliage`.
+- Heights are one value a place: towers and sea cliffs do not overhang. Set a `Rock` beside them for that.
 - Rivers are carved to the width of a sample at least. The water in the demo is only for looking at.
 
 ## Built on
