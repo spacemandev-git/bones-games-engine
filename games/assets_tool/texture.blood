@@ -1,0 +1,88 @@
+namespace assets_tool
+
+/// Below this many decibels a texture stays as it is: small letters and hard masks, where blocks would show.
+const CLOSE: f32 = 30.0
+/// Longest side of the plain copy that stays in a model beside each compressed texture, for bounced light and for cards without the blocks.
+const STAND_IN: u32 = 64
+
+fn has_holes(pixels: [u8]) -> bool {
+    for i in 0..pixels.len() / 4 { if pixels[i * 4 + 3] != 255 { return true } }
+    false
+}
+fn cooked(pixels: [u8], w: u32, h: u32, family: blocks.Family, kind: blocks.Kind) -> blocks.Cooked needs { std.tasks.Tasks } fails { Failed } {
+    let k = if kind is .Color && has_holes(pixels) { blocks.Kind.ColorAlpha } else { kind }
+    blocks.cook(pixels, w.to_u64(), h.to_u64(), family.format(k), k, .Fine) catch { e => fail Failed { why: e.message } }
+}
+/// A tenth of a decibel is plenty.
+fn short(db: f32) -> str { "${(db * 10.0).round().to_i64() / 10}.${(db * 10.0).round().to_i64() % 10}" }
+fn texture(from: str, to: str, family: str, kind: str) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Failed } {
+    let f = match family { "bc" => blocks.Family.Bc, "astc" => blocks.Family.Astc, "etc2" => blocks.Family.Etc2, _ => fail Failed { why: "\"$family\" is no family of graphics cards: use bc, astc or etc2" } }
+    let k = match kind { "colour" | "color" => blocks.Kind.Color, "normal" => blocks.Kind.Normal, "data" => blocks.Kind.Data, "mask" => blocks.Kind.Mask, _ => fail Failed { why: "\"$kind\" is no kind of texture: use colour, normal, data or mask" } }
+    let end = std.text.ascii_lower_str(std.path.extension(to) ?? "")
+    if end == "glb" { return whole(from, to, f)? }
+    if end != "ktx2" { fail Failed { why: "$to must end in .ktx2 for a picture or .glb for a model" } }
+    let p = image.decode(load(from)?, image.Caps {}) catch { _ => fail Failed { why: "$from is not a PNG, JPEG or WebP that can be read" } }
+    let c = cooked(p.pixels, p.w, p.h, f, k)?
+    let file = c.texture.write() catch { e => fail Failed { why: e.message } }
+    save(to, file)?
+    if c.texture.w != p.w.to_u64() || c.texture.h != p.h.to_u64() { say("made ${c.texture.w} x ${c.texture.h} out of ${p.w} x ${p.h}: sides must be whole blocks") }
+    if c.closeness < CLOSE { say("warning: only ${short(c.closeness)} dB close to the picture. Small letters and hard edges are better left as PNG") }
+    say("wrote $to: ${c.texture.format.name()}, ${c.texture.levels.len()} levels, ${file.len() / 1024} KB on disk and on the card (plain: ${p.w * p.h * 16 / 3 / 1024} KB), ${short(c.closeness)} dB")
+}
+/// Compresses every texture of a model by what its materials use it for.
+fn whole(from: str, to: str, family: blocks.Family) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Failed } {
+    let bytes = load(from)?
+    let r = read_model(from, bytes, side_files(from, bytes)?)?
+    for w in r.warnings { say("warning: $w") }
+    let m = r.model
+    let (plain, packed): (u64, u64) = (0, 0)
+    for i in 0..m.textures.len() {
+        let t = i.to_i32()
+        let (colour, normal, data) = (false, false, false)
+        for k in m.materials {
+            if k.albedo_tex == t || k.emissive_tex == t { colour = true }
+            if k.normal_tex == t { normal = true }
+            if k.orm_tex == t { data = true }
+        }
+        let p = m.textures[i].clone()
+        let what = if colour { "colour" } else if normal { "normals" } else { "data" }
+        if p.ktx.len() > 0 {
+            say("  texture $i is a KTX2 file already")
+            continue
+        }
+        if (colour && (normal || data)) || (normal && data) || !(colour || normal || data) || std.num.max(p.w, p.h) <= 16 {
+            say("  texture $i, ${p.w} x ${p.h}, stays as it is: ${if std.num.max(p.w, p.h) <= 16 { "it is tiny" } else if colour || normal || data { "it is used for two things" } else { "nothing uses it" }}")
+            continue
+        }
+        // On desktops the engine keeps normals with all three numbers: how short they are far away says how rough a bumpy surface looks.
+        let c = cooked(p.pixels, p.w, p.h, family, if colour { blocks.Kind.Color } else if normal && !(family is .Bc) { .Normal } else { .Data })?
+        if c.closeness < CLOSE {
+            say("  texture $i, ${p.w} x ${p.h}, $what, stays as it is: only ${short(c.closeness)} dB close")
+            continue
+        }
+        let file = c.texture.write() catch { e => fail Failed { why: e.message } }
+        plain += p.pixels.len() * 4 / 3
+        packed += file.len()
+        say("  texture $i, ${p.w} x ${p.h}, $what: ${c.texture.format.name()}, ${short(c.closeness)} dB")
+        m.textures[i] = geo.Image { ktx: move file, ..shrunk(p) }
+    }
+    let out = gltf.write(m) catch { e => fail Failed { why: e.message } }
+    save(to, out)?
+    say("wrote $to: ${out.len() / 1024} KB (was ${bytes.len() / 1024} KB); its textures take ${packed / 1024} KB in blocks, plain ${plain / 1024} KB")
+}
+/// The mean of each square of pixels, until the picture is small.
+fn shrunk(p: geo.Image) -> geo.Image {
+    let s: u32 = 1
+    while std.num.max(p.w, p.h) / s > STAND_IN { s *= 2 }
+    let (w, h) = (std.num.max(p.w / s, 1), std.num.max(p.h / s, 1))
+    let out: Vec<u8> = Vec.with_capacity((w * h * 4).to_u64())
+    for y in 0..h { for x in 0..w { for c in 0..4u32 {
+        let (sum, many): (u32, u32) = (0, 0)
+        for j in y * s..std.num.min(y * s + s, p.h) { for i in x * s..std.num.min(x * s + s, p.w) {
+            sum += p.pixels[((j * p.w + i) * 4 + c).to_u64()].to_u32()
+            many += 1
+        } }
+        out.push(((sum + many / 2) / many).to_u8())
+    } } }
+    geo.Image { w, h, srgb: p.srgb, pixels: move out }
+}
