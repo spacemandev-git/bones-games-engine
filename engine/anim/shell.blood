@@ -19,6 +19,8 @@ pub struct Shell {
     pub long: f32 = 0.17
     /// The points of each shoe that lie furthest out, all round as seen from the side: `EDGE` that go with the foot, then as many of the toes.
     pub shoe: [Vec<math.Vec3>; 2] = [[], []]
+    /// How thick the thighs are with what clothes them, from the hip joint to the knee.
+    pub thigh: [f32; 5] = [0.0; 5]
 }
 const EDGE: u64 = 8
 /// How far a point lies out in one of these directions.
@@ -77,6 +79,19 @@ pub fn Shell.of(r: Rig, meshes: [geo.Mesh], loose: [str]) -> Shell {
             }
         }
     }
+    let (thigh, legs) = (hanging(r, ["thigh"]), hanging(r, ["shin", "calf"]))
+    for m in meshes {
+        if m.joints.len() < m.vertex_count() * 4 { continue }
+        for v in 0..m.vertex_count() {
+            let j = heaviest(m, v)
+            if !thigh[j] || legs[j] { continue }
+            let p = m.at(v)
+            let o = if p.x < 0.0 { 0 } else { RIGHT }
+            let (t, far) = beside(p, r.world[r.of(THIGH + o).to_u64()].p, r.world[r.of(SHIN + o).to_u64()].p)
+            let i = (t * 4.0 + 0.5).floor().to_u64()
+            s.thigh[i] = std.f32.max(s.thigh[i], far.length())
+        }
+    }
     if fore.1 > 0.0 { s.fore = std.f32.min(fore.0 / fore.1, 0.09 * k) }
     s.cuff = std.f32.max(s.fore, std.f32.min(cuff * 0.85, 0.12 * k))
     // The last joint of a finger sits a good finger's breadth before its end.
@@ -85,6 +100,18 @@ pub fn Shell.of(r: Rig, meshes: [geo.Mesh], loose: [str]) -> Shell {
     s.long = if long > 0.0 { std.f32.min(long + 0.025 * k, 0.34 * k) } else { 0.19 * k }
     if hand.1 > 0.0 { s.hand = std.f32.min(hand.0 / hand.1, 0.05 * k) }
     s
+}
+/// The joint that moves a corner most; it does not always come first.
+fn heaviest(m: geo.Mesh, v: u64) -> u64 {
+    let best: u64 = 0
+    for w in 1..4u64 { if m.weights[v * 4 + w] > m.weights[v * 4 + best] { best = w } }
+    m.joints[v * 4 + best].to_u64()
+}
+/// Where a point lies along the line from `a` to `b`, 0..1, and its way out from there.
+fn beside(p: math.Vec3, a: math.Vec3, b: math.Vec3) -> (f32, math.Vec3) {
+    let d = b.sub(a)
+    let t = sat(p.sub(a).dot(d) / std.f32.max(d.length_sq(), 1.0e-6))
+    (t, p.sub(a.add(d.scale(t))))
 }
 /// Measures the shoes anew, on finer meshes than the rest needs: coarse ones are flatter.
 pub fn Shell.shod(mut s: Shell, r: Rig, meshes: [geo.Mesh]) {
@@ -97,10 +124,7 @@ pub fn Shell.shod(mut s: Shell, r: Rig, meshes: [geo.Mesh]) {
     for m in meshes {
         if m.joints.len() < m.vertex_count() * 4 { continue }
         for v in 0..m.vertex_count() {
-            // The joint with the largest share does not always come first.
-            let best: u64 = 0
-            for w in 1..4u64 { if m.weights[v * 4 + w] > m.weights[v * 4 + best] { best = w } }
-            let job = r.job[m.joints[v * 4 + best].to_u64()]
+            let job = r.job[heaviest(m, v)]
             for side in 0..2u64 { for e in 0..2u64 { if job == ((if e == 0 { FOOT } else { TOE }) + side.to_u32() * RIGHT).to_i32() {
                 let p = m.at(v)
                 for i in 0..EDGE { if outward(p, i) > outward(s.shoe[side][e * EDGE + i], i) { s.shoe[side][e * EDGE + i] = p } }
@@ -153,11 +177,18 @@ pub fn Shell.part(s: Shell, r: Rig, mut pose: [Xf], mut world: [Xf], free: [f32;
             let t = smooth(waist, waist + 0.3 * k, a.y)
             let q = mix_v(a, b, t)
             let far = std.f32.max(std.f32.hypot(q.x, q.z), 0.01)
-            let deep = soft_plus(std.f32.max(s.at(q.x, q.y, q.z) - far, cloth(p)) + x.1 + 0.009 * k, 0.012 * k) * free[side]
+            // The thigh of that side has moved away from where it was at rest.
+            let (u, off) = beside(p, world[r.of(THIGH + o).to_u64()].p, world[r.of(SHIN + o).to_u64()].p)
+            let i = std.num.min((u * 4.0).floor().to_u64(), 3)
+            let wide = lerp(s.thigh[i], s.thigh[i + 1], u * 4.0 - i.to_f32()) * smooth(0.0, 0.12, u)
+            let leg = wide - off.length()
+            let trunk = std.f32.max(s.at(q.x, q.y, q.z) - far, cloth(p))
+            let deep = soft_plus(std.f32.max(trunk, leg) + x.1 + 0.009 * k, 0.012 * k) * free[side]
             if deep <= 0.0 { continue }
             deepest = std.f32.max(deepest, deep)
             let n = v3(q.x / far, 0.0, q.z / far)
             let out = mix_v(rot(low_back, n), rot(high_back, n), t)
+            if leg > trunk { out = mix_v(out, off.scale(1.0 / std.f32.max(off.length(), 0.01)), smooth(0.0, 0.03 * k, leg - trunk)) }
             let from = p.sub(root)
             all = math.Quat.from_rotation_arc(from, from.add(out.scale(deep))).mul(all)
         }
