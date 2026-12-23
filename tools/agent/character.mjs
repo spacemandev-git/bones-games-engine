@@ -237,7 +237,7 @@ Package {
 }
 `
 /** The recipe a new game begins with, for each look. */
-export const FIRST = { facet: 'look facet\nbody age=32 sex=female build=athletic height=1.72\nhair ponytail color=chestnut\nwear longsleeve color=cream low=1.05\nwear jerkin color=forest ease=0.03\nwear trousers color=umber\nwear long_boots\nwear sword_belt\npose relaxed', painted: 'look painted\nbody age=26 sex=female build=athletic height=1.72\nhair swept color=auburn\nwear tunic color=teal\nwear trousers color=umber\nwear belt\nwear boots\nwear scarf color=ochre\npose relaxed', real: 'look real\nbody age=34 sex=male build=average height=1.80\nhair side color=chestnut\nface stubble=0.7\nwear tshirt color=white\nwear jacket color=navy low=0.80 flare=0.12\nwear jeans ease=0.004\nwear work_boots\npose relaxed' }
+export const FIRST = { facet: 'look facet\nbody age=32 sex=female build=athletic height=1.72\nhair ponytail color=chestnut\nwear longsleeve color=cream low=1.05 ease=0.004\nwear jerkin color=forest ease=0.04\nwear trousers color=umber\nwear long_boots\nwear sword_belt\npose relaxed', painted: 'look painted\nbody age=26 sex=female build=athletic height=1.72\nhair swept color=auburn\nwear tunic color=teal\nwear trousers color=umber\nwear belt\nwear boots\nwear scarf color=ochre\npose relaxed', real: 'look real\nbody age=34 sex=male build=average height=1.80\nhair side color=chestnut\nface stubble=0.7\nwear tshirt color=white low=0.98\nwear jacket color=navy low=0.80 flare=0.12\nwear jeans ease=0.004\nwear work_boots\npose relaxed' }
 
 export const CHARACTER = {
   character: {
