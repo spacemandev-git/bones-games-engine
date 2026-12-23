@@ -20,7 +20,7 @@ Without them the same hill is inside the game, with six who walk by themselves. 
 | `rules.blood` | what is true: walking, ropes, stones, who hears whom. The same code on the server and in the game. Knows no files, sockets or pictures. Begin here |
 | `server.blood` | who may come in, what is kept, and `serve` and `crowd` |
 | `link.blood` | the way to the server, or the hill in here |
-| `folk.blood` | who one meets there: 28 finished characters in clothes of their own, plain people beyond that; how they pull, dance, drink and cheer |
+| `folk.blood` | who one meets there: 28 finished characters in clothes of their own, four of them (`SETTLED`) only for residents, plain people beyond that; how they pull, dance, drink and cheer |
 | `start_world.blood`, `hud.blood` | what one sees, hears and presses |
 | `assets/ring.scene` | the place: edit it while the game runs. Where tables stand is said in `rules.blood` too (`TABLES`), so that nobody walks through them |
 
@@ -39,7 +39,7 @@ those who are near; `see` and `Body.step` draw it. Raise `VERSION` when the rule
 
 ## People who live here
 `build/start_world serve --residents games/start_world/residents` lets three characters live on the hill: Oda counts the stones, Bram raises them, Nell keeps the fire company. Their names say that
-they are machines, and `/mute oda` quiets one. Say a name and that one answers or nobody does; without a name the nearest within 5 m does. `residents.blood` is what they can do here; the files in `residents/` are who they are. [The guide](../../docs/RESIDENTS.md).
+they are machines, and `/mute oda` quiets one. Say a name and that one answers or nobody does; without a name the nearest within 5 m does. Each looks the same to everybody, and no guest looks like them. `residents.blood` is what they can do here; the files in `residents/` are who they are. [The guide](../../docs/RESIDENTS.md).
 
 ## For others
 `tools/bones run` serves this machine only. For real, build the program and let it serve:
