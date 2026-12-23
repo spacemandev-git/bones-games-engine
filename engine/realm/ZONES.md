@@ -60,6 +60,7 @@ zone  5 cave   apart                 play=udp://127.0.0.1:24704  link=127.0.0.1:
 neighbour, read there by a `net.Client`. With people goes the number of their newest input that counts, so what any zone shows of a player is true at every
 moment, and it does not matter when their client changes over. These *mirrored* things are read-only; the neighbour `put`s them beside its own. Ids are the same everywhere:
 people are 1 to 2^24-1, what a zone makes itself is `zone << 24 | n`. When the link breaks, its mirrored things go.
+Whom no neighbour shows any more, and who has not come here, stands where they were for ten more ticks, and for as long as a neighbour says nothing: they may be on their way to it.
 
 **Handing over.** A player is a row in a store, `uid -> (epoch, place, record)`, with place `Here`, `Given(to)` or `Gone(to)`. The epoch grows by one at each move.
 Each step is *one* write in *one* store (the row, and the count below), so no transaction ever spans two processes.
