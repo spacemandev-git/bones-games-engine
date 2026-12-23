@@ -1,4 +1,5 @@
-// tools/web-fonts.mjs GAME OUT: puts the font packs a game's texts need into OUT/fonts and their names into OUT/host.js.
+// tools/web-fonts.mjs GAME OUT: puts the font packs a game's texts need into OUT/fonts, with their licence, and their names into OUT/host.js if
+// that is there: `tools/build-web.sh` calls it for a page, `tools/pack.sh` for the folder of a native game.
 // A game that never calls `speak` gets none. BONES_FONTS=all or "arabic thai" adds packs for what players may type; without them
 // letters no text of the game has are drawn with the browser's own fonts.
 import { readdirSync, readFileSync, writeFileSync, mkdirSync, copyFileSync, existsSync, statSync } from 'node:fs'
@@ -13,5 +14,6 @@ if (texts.some(t => /\.speak\(\)/.test(t))) for (const t of texts) for (const c 
 const own = files(`${out}/fonts`).map(f => f.slice(out.length + 7)).filter(f => /\.(ttf|otf)$/.test(f))
 if (need.size) mkdirSync(`${out}/fonts`, { recursive: true })
 for (const k of need) copyFileSync(`${packs}/${k}.ttf`, `${out}/fonts/${k}.ttf`)
+if (need.size) copyFileSync(`${packs}/OFL.txt`, `${out}/fonts/OFL.txt`)
 const list = [...new Set([...own, ...[...need].map(k => k + '.ttf')])].sort()
-if (list.length) { writeFileSync(`${out}/host.js`, readFileSync(`${out}/host.js`, 'utf8').replace('const FONTS = []', `const FONTS = ${JSON.stringify(list)}`)); console.log(`fonts, each loaded when a text first needs it: ${list.join(' ')}`) }
+if (list.length) { if (existsSync(`${out}/host.js`)) writeFileSync(`${out}/host.js`, readFileSync(`${out}/host.js`, 'utf8').replace('const FONTS = []', `const FONTS = ${JSON.stringify(list)}`)); console.log(`fonts, each loaded when a text first needs it: ${list.join(' ')}`) }

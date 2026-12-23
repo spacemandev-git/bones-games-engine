@@ -38,6 +38,7 @@ if [ -d "$src/assets" ]; then
   if grep -q 'name: "asset"' "$src/package.blood"; then tools/assets.sh pack "$src/assets" "$out/assets/game.pack" "$out/manifest.json" > "$out/assets.txt"
   else cp -R "$src/assets/." "$out/assets/"; fi
 fi
+node tools/web-fonts.mjs "$g" "$out/assets" >&2 # the packs its texts need, for `speak`
 list() { (cd "$out/assets" && find . -type f ! -name '.*' | sed 's|^\./||' | sort); }
 
 if [ "${3:-}" = windows ]; then
