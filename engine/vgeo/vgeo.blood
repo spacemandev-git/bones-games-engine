@@ -77,9 +77,7 @@ pub struct Vgeo {
     w: u32 = 0
     h: u32 = 0
     mips: u32 = 0
-    ticket: u32 = 0
-    ticket_draws: u32 = 0
-    ticket_ctl: u32 = 0
+    counters: Counters = Counters {}
     page: Vec<u32> = []
     item_cap: u64 = 0
     b: Buffers
@@ -125,7 +123,9 @@ fn Pipes.new(f: gfx.Frame) -> Pipes needs { rhi.Host } {
     let tris = rhi.shader("${COMMON}${TRIANGLES}")
     let cast = rhi.shader("${gfx.SHADOW_PRELUDE}${COMMON}${FETCH}${CAST}")
     let depth = rhi.shader("${gfx.PRELUDE}${COMMON}${FETCH}${DEPTH}")
-    Pipes {
+    let down = rhi.shader(PYRAMID)
+    let shade = rhi.shader("${prelude()}${SHADE}")
+    let p = Pipes {
         l_setup, l_cull, l_step, l_tris, l_cast, l_draw, l_down
         setup: rhi.compute(setup, "setup", [f.layout, l_setup])
         start: rhi.compute(cull, "start", [l_cull])
@@ -136,11 +136,13 @@ fn Pipes.new(f: gfx.Frame) -> Pipes needs { rhi.Host } {
         next_draw: rhi.compute(step, "next_draw", [l_step])
         triangles: rhi.compute(tris, "triangles", [l_tris])
         seal: rhi.compute(tris, "seal", [l_tris])
-        down: rhi.compute(rhi.shader(PYRAMID), "reduce", [l_down])
+        down: rhi.compute(down, "reduce", [l_down])
         cast: rhi.pipeline(rhi.PipelineDesc { vs: cast, layouts: [f.cast_layout, l_cast], cull: .None, depth_format: gfx.DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0 })
         depth: rhi.pipeline(rhi.PipelineDesc { vs: depth, layouts: [f.layout, l_draw], cull: .None, depth_format: gfx.DEPTH })
-        shade: rhi.compute(rhi.shader("${prelude()}${SHADE}"), "shade", [f.layout, l_down])
+        shade: rhi.compute(shade, "shade", [f.layout, l_down])
     }
+    for s in [setup, cull, step, tris, cast, depth, down, shade] { rhi.destroy_shader(s) }
+    p
 }
 
 /// The prelude with room for `SHADOW`: the filter of gfx under another name.
@@ -155,6 +157,7 @@ fn Vgeo.pick_look(mut v: Vgeo, f: gfx.Frame) needs { rhi.Host } {
     if own { layouts.push(v.dress_layout) }
     let s = rhi.shader("${prelude()}${COMMON}${FETCH}${SHADOW}${DRAW}${if v.coated { COATED } else { PLAIN }}${if own { "${v.dressing}${DRESSED}" } else { "" }}")
     v.looks[v.using] = rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, fs_entry: entry, layouts, cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }] })
+    rhi.destroy_shader(s)
 }
 
 pub fn Vgeo.new(f: gfx.Frame, d: Desc) -> Vgeo needs { rhi.Host } {
@@ -391,10 +394,13 @@ pub fn Vgeo.upload(mut v: Vgeo, f: gfx.Frame) needs { rhi.Host } {
         v.told = true
         return
     }
-    if v.shelves.len() == 0 { return }
+    if v.stale { v.counters.discard = true }
+    if v.shelves.len() == 0 {
+        v.counters.poll()
+        return
+    }
     let bind = v.stale
     if v.stale {
-        v.listen(true)
         v.tables()
         v.stale = false
     }
@@ -416,7 +422,7 @@ pub fn Vgeo.upload(mut v: Vgeo, f: gfx.Frame) needs { rhi.Host } {
     v.pick_look(f)
     v.lit = false
     v.frame += 1
-    v.stream(v.listen(false))
+    v.stream(v.listen())
     let d = v.desc
     // The camera, and the shadow cascades that this frame draws again.
     let views: u32 = 1
@@ -433,42 +439,77 @@ pub fn Vgeo.upload(mut v: Vgeo, f: gfx.Frame) needs { rhi.Host } {
 /// where frames are recorded faster than they are drawn. Native only.
 pub fn Vgeo.wait(v: Vgeo) needs { rhi.Host } { if v.frame > 0 { let _ = rhi.read_now(v.b.ctl, 0, 4) } }
 
+/// Three reads of one frame. They may finish in any order, even after their page table has gone.
+priv struct Counters {
+    tickets: [u32; 3] = [0, 0, 0]
+    data: [Vec<u8>; 3] = [[], [], []]
+    discard: bool = false
+}
+fn Counters.busy(c: Counters) -> bool { c.tickets != [0, 0, 0] }
+fn Counters.finish(mut c: Counters, i: u64, status: i32) {
+    if status == 0 { return }
+    c.tickets[i] = 0
+    if status < 0 { c.discard = true }
+}
+fn Counters.poll(mut c: Counters) needs { rhi.Host } {
+    for i in 0..3u64 { if c.tickets[i] != 0 {
+        let status = rhi.Host.read_poll(c.tickets[i], 0, mut c.data[i])
+        c.finish(i, status)
+    } }
+}
 /// Collects last frames' counters when they have arrived, and asks for new ones. Returns the pages in use, or nothing yet.
-fn Vgeo.listen(mut v: Vgeo, drop: bool) -> Vec<u32> needs { rhi.Host } {
-    let none: Vec<u32> = []
-    if v.b.uses.id == 0 { return none }
-    if v.ticket == 0 {
-        if v.frame == 0 || drop { return none }
-        v.ticket = rhi.read_start(v.b.uses, 0, v.shelves.len() * 4)
-        v.ticket_draws = rhi.read_start(v.b.draws, 0, REGIONS * 32)
-        v.ticket_ctl = rhi.read_start(v.b.ctl, 0, 32)
-        return none
-    }
-    let raw: Vec<u8> = Vec.filled(v.stats.pages_total.to_u64() * 4, 0u8)
-    if !rhi.read_done(v.ticket, mut raw) {
-        if drop { v.ticket = 0 }
-        return none
-    }
-    v.ticket = 0
-    let d: Vec<u8> = Vec.filled(REGIONS * 32, 0u8)
-    let e: Vec<u8> = Vec.filled(32, 0u8)
-    if rhi.read_done(v.ticket_draws, mut d) && rhi.read_done(v.ticket_ctl, mut e) {
-        let n = words_of(d)
-        let q = words_of(e)
-        v.stats.triangles = n[6].to_u64()
-        v.stats.late_triangles = n[46].to_u64()
-        v.stats.shadow_triangles = (n[14] + n[22] + n[30] + n[38]).to_u64()
-        v.stats.clusters = (n[7] + n[47]).to_u64()
-        // The queues count what did not fit as well.
-        let full = std.f32.max(std.num.max(q[0], q[3]).to_f32() / v.desc.nodes.to_f32(), q[4].to_f32() / v.desc.clusters.to_f32())
-        for r in 0..REGIONS {
-            let room = if r == 0 { v.desc.triangles } else if r == 5 { v.desc.triangles / 3 } else { v.desc.shadow_triangles }
-            full = std.f32.max(full, n[r * 8 + 6].to_f32() / room.to_f32())
+fn Vgeo.listen(mut v: Vgeo) -> Vec<u32> needs { rhi.Host } {
+    if !v.counters.busy() {
+        let buffers = [v.b.uses, v.b.draws, v.b.ctl]
+        let sizes = [v.shelves.len() * 4, REGIONS * 32, 32]
+        v.counters.discard = false
+        for i in 0..3u64 {
+            if v.counters.data[i].len() != sizes[i] { v.counters.data[i] = Vec.filled(sizes[i], 0u8) }
+            v.counters.tickets[i] = rhi.read_start(buffers[i], 0, sizes[i])
+            if v.counters.tickets[i] == 0 { v.counters.discard = true }
         }
-        // Triangles fall off with the square of the error, so this settles in a few steps.
-        if full > 0.95 { v.stats.pressure = std.f32.min(v.stats.pressure * std.f32.min((full / 0.85).sqrt(), 1.5), 64.0) } else if full < 0.75 { v.stats.pressure = std.f32.max(v.stats.pressure * 0.97, 1.0) }
+        return []
     }
-    words_of(raw)
+    v.counters.poll()
+    if v.counters.busy() || v.counters.discard { return [] }
+    v.count(words_of(v.counters.data[1]), words_of(v.counters.data[2]))
+    words_of(v.counters.data[0])
+}
+fn Vgeo.count(mut v: Vgeo, n: [u32], q: [u32]) {
+    v.stats.triangles = n[6].to_u64()
+    v.stats.late_triangles = n[46].to_u64()
+    v.stats.shadow_triangles = (n[14] + n[22] + n[30] + n[38]).to_u64()
+    v.stats.clusters = (n[7] + n[47]).to_u64()
+    // The queues count what did not fit as well.
+    let full = std.f32.max(std.num.max(q[0], q[3]).to_f32() / v.desc.nodes.to_f32(), q[4].to_f32() / v.desc.clusters.to_f32())
+    for r in 0..REGIONS {
+        let room = if r == 0 { v.desc.triangles } else if r == 5 { v.desc.triangles / 3 } else { v.desc.shadow_triangles }
+        full = std.f32.max(full, n[r * 8 + 6].to_f32() / room.to_f32())
+    }
+    // Triangles fall off with the square of the error, so this settles in a few steps.
+    if full > 0.95 { v.stats.pressure = std.f32.min(v.stats.pressure * std.f32.min((full / 0.85).sqrt(), 1.5), 64.0) } else if full < 0.75 { v.stats.pressure = std.f32.max(v.stats.pressure * 0.97, 1.0) }
+}
+test "counters retire each ticket once, including after a failure or a page table change" {
+    let c = Counters { tickets: [1, 2, 3] }
+    c.finish(0, 1)
+    c.finish(1, 0)
+    c.finish(2, 1)
+    assert c.busy() && c.tickets == [0, 2, 0] && !c.discard
+    c.finish(1, 1)
+    assert !c.busy() && !c.discard
+    c.tickets = [4, 5, 6]
+    c.finish(1, -1)
+    assert c.discard && c.tickets == [4, 0, 6]
+    c.finish(0, 1)
+    c.finish(2, 1)
+    assert !c.busy() && c.discard
+    c = Counters { tickets: [7, 8, 9], discard: true }
+    c.finish(2, 1)
+    c.finish(0, 0)
+    c.finish(1, 1)
+    assert c.busy() && c.discard
+    c.finish(0, 1)
+    assert !c.busy() && c.discard
 }
 fn words_of(b: [u8]) -> Vec<u32> { [b[i * 4].to_u32() | b[i * 4 + 1].to_u32() << 8 | b[i * 4 + 2].to_u32() << 16 | b[i * 4 + 3].to_u32() << 24 for i in 0..b.len() / 4] }
 

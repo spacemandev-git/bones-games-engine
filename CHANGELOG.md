@@ -11,6 +11,9 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 ### Added
 - `rhi.Plat.asset_start` and `asset_time` check paths against the asset folder and any active file fence.
 
+### Changed
+- On the web, synchronous `rhi.read_now` and `read_pixels` return zero-filled buffers. Use `read_start` and `read_done` across frames to read GPU data.
+
 ### Fixed
 - `Server.hurry` keeps a lone input even with zero spare inputs. The relay discards messages when nobody can receive them.
 - Realm backups leave existing `.part` folders alone. `realm-data` reports a truncated export and zones stop on unreadable ownership records.
@@ -20,6 +23,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `Grafts.back` leaves all mods and queued events intact when a snapshot is incomplete, damaged or for a different set of mods.
 - Building a graft with `BLOOD_DB` set gives the same file across checkouts. Parallel test builds use separate compiler stores.
 - `Store.tick` signals failed reads. Cyclic lists can be evicted under memory pressure once all callers release them.
+- Virtual geometry releases all outstanding readback tickets after a page table change or a failed read.
 
 ### Faster
 - Realm handles a batch of WebSocket closures in one pass over connected players.
