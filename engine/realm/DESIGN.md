@@ -48,7 +48,9 @@ pub fn Session.close(mut s: Session, why: str)    // the reason travels: flush g
 pub fn Session.gone(s: Session) -> bool           // closed, and said so: the server may forget it
 pub fn Session.silence(s: Session) -> u64         // milliseconds since anything was heard
 pub fn Session.newest(s: Session) -> bool         // the packet just received is the newest so far
-pub fn Session.moved(mut s: Session)              // packets now go to another address: start gently there
+pub fn Session.probe(mut s: Session, now: u64, to: u64, mut out: Vec<Vec<u8>>)    // one small packet that asks the address `to` whether it is them
+pub fn Session.proven(mut s: Session, from: u64) -> Option<bool>    // this packet says back what `probe` asked: true from there, false from elsewhere
+pub fn Session.moved(mut s: Session, to: u64 = 0) // packets now go to another address: start gently there
 pub fn session_id(packet: [u8]) -> u32            // which session a packet is for; 0: none yet, ask the Porter
 // The server's first answer keeps no state and is no larger than the question (cookie), so forged senders cost nothing.
 pub struct PorterDesc { game, version, half_open = 4096, per_second = 1000, per_address = 50, limits: Limits }
@@ -87,14 +89,17 @@ How it stands in `mmo` now (`games/realm_demo` is the smallest world, `games/rea
 ### A packet arrives at the server
 ```blood
 let id = net.session_id(packet)
-if sessions has id { if s.receive(now, packet) && from != route(id) && s.newest() { set route(id) = from; s.moved() } }
+if sessions has id {
+    if s.receive(now, packet) && from != route(id) && s.newest() { claim(id) = from }    // s.probe(now, claim(id), out) every 200 ms, sent there
+    if s.proven(from) == .Some(true) { set route(id) = from; s.moved(from) }             // a broken WebSocket has no route: then at once
+}
 else { match porter.answer(now, from, packet) { .Reply(b) => send(from, b), .Welcome { session, hello } => admit, or session.close(why), .Drop => {} } }
 ```
 ### Coming back
 There is no ticket to hand out and none to steal: a session *is* its number and its keys, and not the address or socket it came through.
 Every packet carries the number, and only who holds the keys can seal one. So a player whose address changed, or whose WebSocket broke and was
 dialled again, just goes on sending the same `Session` through the new way. The gate finds it by `session_id`, sees that the packet is real and the
-newest, and answers there from now on. Nothing that was told reliably is lost or comes twice.
+newest, asks there for a number to be said back, and once that came, answers there from now on. Nothing that was told reliably is lost or comes twice.
 - A session stays for `Limits.patience` (20 s) of silence. While the other end is silent it sends about one small packet a second, not the world.
 - `moved` starts the speed anew and sends at most three times what came from the new address until somebody there has said back a number that
   only went to that address: neither a copied packet nor a player who forges a sender can point the server's stream at a stranger.
