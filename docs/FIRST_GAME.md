@@ -1,6 +1,6 @@
 # Your first game
 
-You build **Fallen stars**: gather ten stars on a hill at dusk while a shadow hunts you. It has a goal, controls, a score, sounds, effects, a win and two ways to lose, in about 430 lines.
+You build **Fallen stars**: gather ten stars on a hill at dusk while a shadow hunts you. It has a goal, controls, a score, sounds, effects, a pause menu, a win and two ways to lose, in about 450 lines.
 The finished game is [`games/first_game`](../games/first_game). You need a working checkout: [README, Quick start](../README.md#quick-start). Run every command from its folder.
 
 ![A small figure with a lamp among glowing stars, a dark shape behind](first_game.jpg)
@@ -436,6 +436,9 @@ pub struct Game {
     carry: f32 = 0.0
     dash: bool = false
     again: bool = false
+    pause: ui.Pause = ui.Pause {}
+    /// Where a thumb pushes on a touch screen.
+    stick: (f32, f32)
     look: Look
     play: Play
 }
@@ -462,13 +465,14 @@ fn hud(mut u: ui.Ui, r: Rules) -> bool {
     u.close()
     if r.left > DUSK - 6.0 && r.phase is .Play {
         u.open("help", ui.Area { anchor: .Bottom, dy: 40.0 })
-        u.scene_text("WASD to walk, Space to dash. Do not let the shadow touch you.", 22.0)
+        let keys = if u.touch { "Left thumb walks, the button dashes." } else { "WASD to walk, Space to dash." }
+        u.scene_text("$keys Do not let the shadow touch you.", 22.0)
         u.close()
     }
     let title = match r.phase { .Play => "", .Won => "Every star is home", .Caught => "The shadow got you", .Night => "Night fell" }
     if title == "" { return false }
     let rows = [ui.Score { label: "Stars", value: "${r.found()} of ${STARS}" }, ui.Score { label: "Score", value: "${r.score}" }]
-    u.results_screen(title, (r.found() * 3 / STARS).to_u32(), rows, ["Play again (Space)"]) is .Some(_)
+    u.results_screen(title, (r.found() * 3 / STARS).to_u32(), rows, [if u.touch { "Play again" } else { "Play again (Space)" }]) is .Some(_)
 }
 ```
 
@@ -508,7 +512,7 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
         party: fx.define(vfx.preset("fireworks") ?? vfx.Effect {})
         gloom: effect(mut fx, "dark purple smoke burst")
     }
-    Game { agent: agent.Agent.open(), ui: ui.Ui.new(), paint: ui.Painter.new(), pad: ui.Pad.new(), app: a, frame: f, sky: s, batch: b, fx, mix: m, rules, look, play }
+    Game { agent: agent.Agent.open(), ui: ui.Ui.new(), paint: ui.Painter.new(), pad: ui.Pad.new(), app: a, frame: f, sky: s, batch: b, fx, mix: m, stick: (0.0, 0.0), rules, look, play }
 }
 ```
 
@@ -518,7 +522,9 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
 /// One sixtieth of a second: the rules decide, then sounds and effects answer.
 fn Game.tick(mut g: Game) {
     let i = g.app.input
-    let w = Wish { x: i.axis(app.KEY_A, app.KEY_D), z: i.axis(app.KEY_W, app.KEY_S), dash: g.dash, again: g.again }
+    // A gamepad's stick never rests at exactly zero.
+    let (px, pz) = if std.f32.hypot(g.pad.lx, g.pad.ly) > 0.25 { (g.pad.lx, g.pad.ly) } else { g.stick }
+    let w = Wish { x: i.axis(app.KEY_A, app.KEY_D) + px, z: i.axis(app.KEY_W, app.KEY_S) + pz, dash: g.dash, again: g.again }
     g.dash = false
     g.again = false
     let at = g.rules.hero
@@ -548,18 +554,23 @@ fn Game.tick(mut g: Game) {
 ```
 
 **Replace `pub fn frame` in `my_stars.blood`**. The order of the calls is fixed; [frame.md](../skills/bones/references/frame.md#the-order) explains it.
+`ui.Pause` opens at Escape, when the player goes to another window, and from a button on a touch screen; `stick` and `touch_word` are there only for fingers.
 
 ```blood
 /// Runs the ticks that are due, tells the tools what happened, and draws.
 pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     if !g.app.begin() { return }
     if !g.agent.begin(mut g.app) { return }
-    if g.app.input.hit(app.KEY_SPACE) { g.dash = true }
     if g.agent.command("restart") { g.rules.restart() }
-    g.carry = std.f32.min(g.carry + g.app.dt, 0.1)
-    while g.carry > STEP * 0.99 {
-        g.tick()
-        g.carry -= STEP
+    g.pad.read()
+    // While the pause menu is open no time passes, and Space belongs to it.
+    if !g.pause.on {
+        if g.app.input.hit(app.KEY_SPACE) || g.pad.hit[ui.PAD_A.to_u64()] { g.dash = true }
+        g.carry = std.f32.min(g.carry + g.app.dt, 0.1)
+        while g.carry > STEP * 0.99 {
+            g.tick()
+            g.carry -= STEP
+        }
     }
     g.report()
     if !g.agent.drawing() { return g.app.end() }
@@ -597,9 +608,14 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     g.fx.draw_late(mut c)
     c.end()
     g.frame.finish(mut c)
-    g.pad.read()
     g.ui.begin(g.app.input, g.pad, g.app.w, g.app.h, g.app.dt)
-    if hud(mut g.ui, g.rules) { g.again = true }
+    if hud(mut g.ui, g.rules) && !g.pause.on { g.again = true }
+    if g.rules.phase is .Play {
+        // These two show themselves once a finger touches the screen.
+        g.stick = g.ui.stick("walk", .BottomLeft, 36.0, 36.0, 170.0)
+        if g.ui.touch_word("Dash", .BottomRight, 48.0, 60.0, 96.0) { g.dash = true }
+    }
+    if g.pause.step(mut g.ui, ["Start again"]) is .Some(_) { g.rules.restart() }
     g.ui.finish()
     if !g.agent.bare() { g.paint.draw(mut g.ui.canvas, mut c, .None) }          // a recorded picture shows the world alone
     g.agent.count(c)

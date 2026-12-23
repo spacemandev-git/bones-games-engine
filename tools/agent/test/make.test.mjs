@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { ROOT } from '../core.mjs'
-import { named } from '../preflight.mjs'
+import { named, flickering } from '../preflight.mjs'
 import { topics } from '../guide.mjs'
 
 const dir = join(ROOT, 'build/make-test'), wait = new Map(); let p, id = 0
@@ -57,4 +57,5 @@ test('nothing is written outside the places for assets, and refusals help', asyn
   for (const save of ['engine/kit/a.wav', '../a.wav', 'games/start_third/start_third.wav', '/tmp/a.wav']) { const r = await tool('sound', { do: 'render', what: 'coin', save }); assert.ok(r.bad, save); assert.match(r.text, /not a place|outside/); assert.ok(!existsSync(join(ROOT, save))) }
   for (const [n, a, re] of [['model', { do: 'look', what: 'no_such_model' }, /no model/], ['model', { do: 'look' }, /needs what/], ['scene', { do: 'check', what: 'build' }, /no game/], ['vfx', { do: 'describe' }, /needs say/], ['town', { do: 'burn' }, /must be one of/], ['preflight', { game: 'start_third', only: 'soul' }, /no part/]]) { const r = await tool(n, a); assert.ok(r.bad, n); assert.match(r.text, re) }
 })
+test('preflight lists each flickering model once', () => { const l = '[model] crate flickers: a and b lie in one plane'; assert.deepEqual(flickering(`fps 60\n${l}\n${l}`), ['crate flickers: a and b lie in one plane']); assert.equal(flickering(Array.from({ length: 20 }, (_, i) => `[model] m${i} flickers: x`).join('\n')).length, 13) })
 test('preflight finds what a game names', () => { const n = named('start_third'); assert.ok(n.files.includes('well.txt')); assert.ok(n.sounds.some(([k, w]) => k === 'step' && /gravel/.test(w))) })

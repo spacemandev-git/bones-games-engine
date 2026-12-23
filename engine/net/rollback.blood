@@ -105,6 +105,8 @@ pub struct Peer {
     their_lead: f32 = 0.0
     check: Option<(u32, u32)> = .None
     wrote: u32 = 0
+    /// Authority: they may be missing what others sent, so they get it from us as well.
+    help: bool = false
     /// A state hash of theirs differed from ours at this tick.
     pub differs: Option<u32> = .None
 }
@@ -285,6 +287,19 @@ pub fn Rollback.admit(mut r: Rollback, slot: u64, notice: u32) -> bool {
     r.have[slot] = r.slots[slot].need(r.have[slot])
     true
 }
+/// Authority: whether this one no longer stands in the way of dropping frozen slot `s`.
+fn Rollback.agrees(r: Rollback, p: Peer, s: u64) -> bool {
+    if p.slot >= MAX_PLAYERS || r.frozen >> p.slot.to_u32() & 1 == 1 || !r.slots[p.slot].at(r.tick) { return true }
+    p.frozen >> s.to_u32() & 1 == 1 && p.acked[s] == r.have[s]
+}
+/// Authority: whether the match waits for this one: for their input, or for their word that somebody else is dropped.
+fn Rollback.waits_for(r: Rollback, p: Peer) -> bool {
+    for s in 0..r.desc.players {
+        if r.known(s, r.confirmed) { continue }
+        if r.frozen >> s.to_u32() & 1 == 1 { if !r.agrees(p, s) { return true } } else if p.slot == s { return true }
+    }
+    false
+}
 /// Authority: ends the stay of frozen players once every remaining player holds the same last input from them.
 pub fn Rollback.decide(mut r: Rollback, peers: [Peer]) {
     if !r.authority || r.frozen == 0 { return }
@@ -292,10 +307,7 @@ pub fn Rollback.decide(mut r: Rollback, peers: [Peer]) {
         let bit = 1u32 << s.to_u32()
         if r.frozen & bit == 0 { continue }
         let agreed = true
-        for p in peers {
-            if p.slot >= MAX_PLAYERS || r.frozen >> p.slot.to_u32() & 1 == 1 || !r.slots[p.slot].at(r.tick) { continue }
-            if p.frozen & bit == 0 || p.acked[s] != r.have[s] { agreed = false }
-        }
+        for p in peers { if !r.agrees(p, s) { agreed = false } }
         if agreed {
             r.slots[s].now.cut = r.have[s]
             r.frozen &= ~bit
@@ -366,7 +378,7 @@ pub fn Rollback.write(r: Rollback, mut p: Peer, mut w: Writer) {
     }
     if p.heard {
         for s in 0..r.desc.players {
-            if s != r.me && r.frozen >> s.to_u32() & 1 == 0 && !(r.authority && (p.slot >= MAX_PLAYERS || !r.slots[p.slot].at(r.tick))) { continue }
+            if s != r.me && r.frozen >> s.to_u32() & 1 == 0 && !(r.authority && (p.help || p.slot >= MAX_PLAYERS || !r.slots[p.slot].at(r.tick))) { continue }
             let from = r.slots[s].need(p.acked[s])
             let to = std.num.min(r.have[s], r.slots[s].end(from))
             if r.slots[s].generation == 0 || from >= to || to - from > HISTORY.to_u32() - 64 { continue }

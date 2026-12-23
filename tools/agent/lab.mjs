@@ -26,7 +26,7 @@ const past = (events, t) => events.filter(e => e.t < t).map(e => `${e.t}:${e.kin
 
 /// One process. `saves` are its copies: the tick, the input that led there, when last used.
 class Host {
-  constructor(w) { this.w = w; this.saves = []; this.used = 0; this.t = 0; this.p = start(w.session, w.game, { exe: w.exe, web: w.webDir, size: SIZE, env: w.env, paused: true, idle: 600, lazy: true }); this.born = Date.now(); w.runs.add(this.p.r); this.up = this.boot(); this.up.catch(() => {}) }
+  constructor(w) { this.w = w; this.saves = []; this.used = 0; this.t = 0; this.p = start(w.session, w.game, { exe: w.exe, web: w.webDir, size: SIZE, env: w.env, paused: true, idle: 600, lazy: true, blind: w.blind }); this.born = Date.now(); w.runs.add(this.p.r); this.up = this.boot(); this.up.catch(() => {}) }
   async boot() {
     const { w } = this; this.link = await Link.open(this.p.r, { dead: () => this.p.code !== undefined, say: t => { if (!w.told) { w.told = true; w.say(t) } } }); w.starts.push(Date.now() - this.born); this.first = await this.link.ask('state')
   }
@@ -86,10 +86,13 @@ export class Run {
       if (base.t > from) { r.state = await h.link.play(r.events, base.t, { from, draw: 'none' }); w.ticks += base.t - from }
       if (early && !fresh && i < 0 && w.copies !== false) try { await h.link.ask('save 0'); h.saves = [{ t: base.t, past: past(base.events, base.t), used: 0 }]; w.copies = true } catch (e) { if (e.gone) throw e; w.copies = false }
       if (h.saves.length && base.t - from > 60) await r.keep()
+      if (w.paths) { r.path = { lap: w.lap, t: r.t, at: [] }; w.paths.push(r.path); r.mark() }
       return r
     } catch (e) { r.close(); throw e }
   }
   get history() { return { events: [...this.events], t: this.t } }
+  /// Notes where the player is, for `paths`.
+  mark() { const p = this.state.player; if (this.path && p && !p.includes(null)) this.path.at.push([this.t, ...p.slice(0, 3)]) }
   /// Remembers this moment, so that coming back to it is cheap.
   async keep() { this.kept = this.t; if (this.host.saves.length) await this.host.save(this) }
   /// Asks the game for the way to a marker; it shows in `state.way`.
@@ -108,6 +111,7 @@ export class Run {
     }
     for (const [k, done] of Object.entries(this.state.goals)) if (done) this.met.add(k)
     for (const [k, [count, tick, peak]] of Object.entries(this.state.cues)) { const c = this.w.cues[k] ??= { peak: 0 }; c.peak = Math.max(c.peak, peak); if (tick !== c.tick) Object.assign(c, { tick, count, history: this.history }) }
+    this.mark()
     return this.state
   }
   /// Plays recorded events in pieces of at most `piece` ticks; `each` may stop it by returning true.

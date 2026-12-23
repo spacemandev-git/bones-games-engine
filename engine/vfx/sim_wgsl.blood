@@ -127,6 +127,12 @@ fn visible(p: P) -> u32 {
   seen[l] = visible(pool[g.x * 64u + l]); workgroupBarrier(); if (l == 0u) { var n = 0u; for (var i = 0u; i < 64u; i++) { n += seen[i]; } offsets[g.x] = n; }
 }
 fn pack_rgb(c: vec3f) -> u32 { let m = max(max(c.r, c.g), max(c.b, 1e-6)); let e = clamp(ceil(log2(m)), -15.0, 16.0); let q = vec3u(saturate(c / exp2(e)) * 511.0 + 0.5); return q.x | (q.y << 9u) | (q.z << 18u) | (u32(e + 15.0) << 27u); }
+// Does something solid keep the sun from here? Smoke in the shadow map stops the light in a pattern of 4 by 4 texels, and
+// where it lets a tenth through some of them are open. Only what is solid closes them all.
+fn walled(x: vec3f) -> bool {
+  let c = u32(bones_cascade(x).x); if (c == 4u) { return false; } let p = bones.cascade_vp[c] * vec4f(x, 1.0); let dim = f32(textureDimensions(bones_shadow_map).x); let at = floor((p.xy * vec2f(0.5, -0.5) + 0.5) * dim * 0.25) * 4.0; let z = p.z - 0.05 / bones.cascade_depth[c];
+  for (var i = 0u; i < 4u; i++) { if (any(textureGatherCompare(bones_shadow_map, bones_shadow_cmp, (at + 1.0 + 2.0 * vec2f(f32(i & 1u), f32(i >> 1u))) / dim, c, z) > vec4f(0.0))) { return false; } } return true;
+}
 @compute @workgroup_size(64) fn write(@builtin(workgroup_id) g: vec3u, @builtin(local_invocation_index) l: u32) {
   let p = pool[g.x * 64u + l]; seen[l] = visible(p); workgroupBarrier(); if (seen[l] == 0u) { return; }
   var at = offsets[g.x]; for (var i = 0u; i < l; i++) { at += seen[i]; } if (at >= room.y) { return; }
@@ -139,9 +145,12 @@ fn pack_rgb(c: vec3f) -> u32 { let m = max(max(c.r, c.g), max(c.b, 1e-6)); let e
   if (defs[d + 11u].y > 0.0) {
     var outside = x; let slot = i32(r.k.y);
     // Smoke shades itself through its grid, so its own shadow in the map must not count: look from where the sunlight enters the grid.
+    // Something solid within the grid, such as the car that whirls up the dust, shades it all the same.
     if (slot >= 0) { let sd = bones.sun_dir.xyz; let e = (vec3f(vec3i(bounds[slot * 2 + select(0, 1, sd.x > 0.0)].x, bounds[slot * 2 + select(0, 1, sd.y > 0.0)].y, bounds[slot * 2 + select(0, 1, sd.z > 0.0)].z)) / 64.0 - x) / select(sd, vec3f(1e-4), abs(sd) < vec3f(1e-4)); outside = x + sd * (max(min(abs(e.x), min(abs(e.y), abs(e.z))), 0.0) + 0.05); }
-    sun = select(0.0, bones_shadow(outside, vec3f(0)), bones.sun_dir.w > 0.0);
-    if (slot >= 0) { let lo = vec3f(bounds[slot * 2].xyz) / 64.0; let hi = vec3f(bounds[slot * 2 + 1].xyz) / 64.0; let q = clamp((x - lo) / max(hi - lo, vec3f(0.01)), vec3f(0.03125), vec3f(0.96875)); let w = textureSampleLevel(shade, bones_linear, vec3f(q.xy, (q.z + f32(slot)) / 64.0), 0); sun *= w.x; sky = w.y; }
+    // Dust is a haze and not a thing with one side in the sun: it takes the mean over the room its sprite fills.
+    if (look == 28u) { let far = max(s.a.w * 1.5, 0.3); sun = 0.0; for (var i = 0u; i < 4u; i++) { sun += 0.25 * bones_shadow(outside + (vec3f(vec3u(i, i >> 1u, i ^ (i >> 1u)) & vec3u(1u)) * 2.0 - 1.0) * far * 0.6, vec3f(0)); } sun *= bones.sun_dir.w; }
+    else { sun = select(0.0, bones_shadow(outside, vec3f(0)), bones.sun_dir.w > 0.0); }
+    if (slot >= 0) { let lo = vec3f(bounds[slot * 2].xyz) / 64.0; let hi = vec3f(bounds[slot * 2 + 1].xyz) / 64.0; let q = clamp((x - lo) / max(hi - lo, vec3f(0.01)), vec3f(0.03125), vec3f(0.96875)); let w = textureSampleLevel(shade, bones_linear, vec3f(q.xy, (q.z + f32(slot)) / 64.0), 0); sun *= w.x; sky = w.y; if (sun > 0.0 && w.x > 0.1 && walled(x)) { sun = 0.0; } }
     var way = vec3f(0); for (var i = 0u; i < bones.counts.x; i++) { let b = bones_lights[i]; let v = b.pos - x; let r2 = dot(v, v); if (r2 > b.range * b.range) { continue; } let w = saturate(1.0 - pow(r2 / (b.range * b.range), 2.0)); let e = normalize(v + vec3f(0, 1e-4, 0)); var k = w * w / max(r2, 0.25); if (b.kind > 0.5) { k *= smoothstep(b.cone, mix(b.cone, 1.0, 0.3), dot(-e, b.dir)); } lamp += b.color * k; way += e * k * dot(b.color, vec3f(0.33)); }
     // What other effects give off, as one lamp each.
     let own = max(slot, i32(abs(r.k.w)) - 2);
@@ -186,7 +195,8 @@ var<workgroup> spot: array<vec4f, 64>;
 fn lo_of(k: u32) -> vec3f { return vec3f(f32(atomicLoad(&bounds[k])), f32(atomicLoad(&bounds[k + 1u])), f32(atomicLoad(&bounds[k + 2u]))) / 64.0; }
 @compute @workgroup_size(64) fn splat(@builtin(global_invocation_id) g: vec3u) {
   let p = pool[g.x]; let b = body(p); if (b.y <= 0.0) { return; } let slot = u32(runs[p.c.z].k.y); let lo = lo_of(slot * 8u); let hi = lo_of(slot * 8u + 4u); let cell = max(hi - lo, vec3f(0.01)) / 16.0;
-  let w = b.y * 2.2 * b.x * b.x / (cell.x * cell.y * cell.z) / 8.0;  // extinction added to each of 8 cells
+  // Dust holds the light back in its first half metre, so that seen against the sun its rim is the bright part.
+  let w = select(2.2, 6.0, u32(defs[runs[p.c.z].i.x * DEF + 10u].x) == 28u) * b.y * b.x * b.x / (cell.x * cell.y * cell.z) / 8.0;  // extinction added to each of 8 cells
   for (var i = 0u; i < 8u; i++) { let o = (vec3f(vec3u(i, i >> 1u, i >> 2u) & vec3u(1u)) - 0.5) * b.x * 0.9; let c = vec3u(clamp((p.a.xyz + o - lo) / cell, vec3f(0), vec3f(15))); atomicAdd(&grid[slot * 4096u + c.z * 256u + c.y * 16u + c.x], u32(min(w, 1000.0) * 1024.0)); }
 }
 fn through(slot: u32, at: vec3f, dir: vec3f, cell: vec3f) -> f32 { let len = max(min(cell.x, min(cell.y, cell.z)), length(cell) * 0.4); var tau = 0.0; for (var i = 1u; i < 12u; i++) { let c = at + dir * len * f32(i) / cell; if (any(c < vec3f(0)) || any(c >= vec3f(16))) { break; } let u = vec3u(c); tau += f32(atomicLoad(&grid[slot * 4096u + u.z * 256u + u.y * 16u + u.x])) / 1024.0 * len; } return 0.6 * exp(-tau * 0.7) + 0.4 * exp(-tau * 0.12); }

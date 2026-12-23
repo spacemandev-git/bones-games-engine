@@ -10,6 +10,9 @@ let m = terrain.build(r)?                      // m.heights is geo.Heights; m.wa
                                                // for engine/water: river.line(), .widths(), .flow() and lake.ring()
 let m = terrain.build_with(r, [terrain.File { name: "alps.png", bytes }])?      // for `import`: 16-bit PNG or square raw
 
+let b = terrain.Builder.new(r, [])?            // the same land in steps, for a loading picture that moves:
+if b.step()? { let m = move b.finish()? }      // step once or more a frame until it is true
+
 let v = terrain.View.new(frame, m, terrain.ViewDesc {})
 v.update(mut m, frame)                         // each frame, after Frame.begin
 v.compute(mut c, 0)                            // before the passes
@@ -59,6 +62,9 @@ frames; CPU times are from a busy M4.
 `ViewDesc.detail` trades triangles for pixels. Full sunlight (`bones_light`) is worked out within 24 m, a cheaper one
 beyond. Flights of up to 300 consecutive frames over alpine, canyon and dunes were compared frame by frame: tiles change
 size and load without a jump; the most that was left is a few pixels on stones far off.
+
+`ViewDesc { fine: 1.0, spacing: 0.12, detail: 1.5, page: 2048 }` is for films: snow with drifts, wind ridges and glitter, rock with cracks,
+sharp borders between them. It needs a strong GPU, `Map.surface` does not know its relief (up to 0.4 m), and `fine: 0` changes nothing.
 
 ## Limits
 
