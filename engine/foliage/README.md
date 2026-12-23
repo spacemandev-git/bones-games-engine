@@ -33,7 +33,11 @@ to, radius)` leaves out what hides a figure from the camera, and `Recipe.gloss` 
 
 Presets: oak, birch, pine, spruce, palm, willow, cherry, dead_tree, bush, fern, reeds, flowers. `WIND` (`fw_*`) and
 `TURF` (`turf_*`) are WGSL other packages may use, so cloth or water can feel the same gusts.
-Pictures: `games/foliage_demo`, `SCENE=meadow|forest|edge|aerial|nursery`.
+Pictures: `games/foliage_demo`, `SCENE=meadow|forest|edge|aerial|nursery`; `FINE=1` with the forest or the meadow is the film version.
+
+For slow films in 4K, not for play: `ForestDesc.picture: 2048` paints larger leaves and bark, gives bark real depth and
+grows round trunks with roots; `TurfDesc.floor: 4096` turns the ground into leaves, path and moss that the eye's ray is
+followed into; `GrassDesc.fine` gives blades and petals shapes of their own and shadows. `fallen_leaf` and `bark_pictures` make pictures for things lying about. All are off by default.
 
 ## Numbers
 
@@ -66,6 +70,8 @@ Scattering takes 72 ms of CPU for 162k plants and 435 ms for 1.14M; growing and 
 - Past the edge of the land its mirror image goes on to the horizon (`TurfDesc.horizon`), flattening out, without plants.
 - What stands behind something that vanished from one frame to the next shows up one frame late.
 - `sync` appends; a scene that keeps adding more than `ForestDesc.spare` plants pays for a full upload now and then.
+- `TurfDesc.floor` repeats every 3 m, takes 0.5 GB, and at very shallow angles smears the sides of steep leaves. Grass still
+  takes its colour from the plain ground.
 - Impostors are 128 px a view: up close (`ForestDesc.detail` under 0.5) they look soft.
 - Trunks are capsules without branches. No seasons, growth over time, or breaking.
 
