@@ -342,8 +342,8 @@ fn Kit.look(mut k: Kit, dt: f32) {
     if !k.desc.mouse_look { return }
     let speed = 0.3 + 1.4 * k.settings.sensitivity
     let i = k.app.input
-    let feel = if k.ui.touch { app.Feel {} } else { k.pads.feel(k.pad.info.id) }
-    let (x, y) = k.gazes.step(k.actions.value("look_x"), k.actions.value("look_y"), feel, dt)
+    let (sx, sy) = (k.actions.value("look_x"), k.actions.value("look_y"))
+    let (x, y) = if k.ui.touch { k.gazes.step(sx, sy, k.pads.usual, dt) } else { k.gazes.step(sx, sy, k.pads.list[k.pads.lead].feel, dt) }
     k.turn.x += (i.mouse_dx * LOOK + x) * speed
     let up = -(i.mouse_dy * LOOK + y) * speed
     k.turn.y += if k.settings.invert_y { -up } else { up }
@@ -352,21 +352,25 @@ fn Kit.look(mut k: Kit, dt: f32) {
 fn Kit.hold_pads(mut k: Kit) -> logic.Pad needs { rhi.Plat } {
     k.pads.read()
     if k.mine is .Some(i) { if k.menu == .Play && i < app.PADS { k.pads.lead = i } }
-    k.settings.tune(mut k.pads)
-    k.pad.tune(k.settings)
+    // In browsers `pads_page` does it: without that page nothing can be chosen.
+    if std.os.target() is .Wasm { k.pad.listen(k.settings) } else {
+        k.settings.tune(mut k.pads)
+        k.pad.tune(k.settings)
+    }
     k.pad.take(k.pads)
     let resting = k.menu != .Play
     k.shaker.strength = if k.settings.vibration && !k.agent.on { k.settings.strength } else { 0.0 }
     k.shaker.step(k.app.dt, resting)
-    if resting && !k.rested { for i in 0..app.PADS { if k.pads.list[i].on { rhi.Plat.pad_rumble(i.to_u32(), [0.0, 0.0, 0.0, 0.0], 0) } } }
+    if resting && !k.rested { for i in 0..8u32 { rhi.Plat.pad_rumble(i, [0.0, 0.0, 0.0, 0.0], 0) } }
     k.rested = resting
     let me = k.pads.list[k.pads.lead]
     if k.pad.on && !k.agent.on {
         if k.pads.came.contains(k.pads.lead) {
-            if !k.ui.notice.is_empty() { k.ui.toast("@ui.pad_back", .Gamepad, .Good) } else if me.info.unknown() { k.ui.toast("@ui.pad_new", .Gamepad, .Normal) }
+            if !k.ui.notice.is_empty() { k.ui.toast("@ui.pad_back", .Gamepad, .Good) } else if std.os.target() is .Wasm {} else if me.info.unknown() { k.ui.toast("@ui.pad_new", .Gamepad, .Normal) }
             k.ui.notice = ""
         }
-        if me.info.on_battery && me.info.battery <= 10 && !k.told.contains(me.info.stamp) {
+        // Browsers tell nothing of batteries.
+        if std.os.target() is .Wasm {} else if me.info.on_battery && me.info.battery <= 10 && !k.told.contains(me.info.stamp) {
             k.told.push(me.info.stamp)
             k.ui.toast("@ui.pad_low", .Gamepad, .Quiet)
         }
@@ -374,11 +378,21 @@ fn Kit.hold_pads(mut k: Kit) -> logic.Pad needs { rhi.Plat } {
     if !k.pad.on { return logic.Pad.none() }
     logic.Pad { v: me.v.clone() }
 }
+/// In browsers: gives the settings their page for the gamepad (dead zones, signs, *Set up the buttons* for devices without a known layout).
+/// Call it once a frame between `begin` and `end`. It is left out otherwise, for every player would download it. Native games always have it.
+pub fn Kit.pads_page(mut k: Kit) needs { rhi.Plat } {
+    if std.os.target() is .Wasm {
+        k.settings.tune(mut k.pads)
+        k.ui.pads_page(mut k.settings, mut k.pad)
+    }
+}
 /// Turning the pad turns the camera, for whoever switched it on.
 fn Kit.turned(mut k: Kit, dt: f32) needs { rhi.Plat } {
+    // No browser tells how a pad of today is turned.
+    if std.os.target() is .Wasm { return }
     if !k.desc.mouse_look || !k.pad.on || !k.pad.info.has(app.CAN_GYRO) { return }
-    let f = k.pads.feel(k.pad.info.id)
-    if f.gyro == 0 { return }
+    let (gyro, fast) = (k.pads.list[k.pads.lead].feel.gyro, k.pads.list[k.pads.lead].feel.gyro_speed * 1.6)
+    if gyro == 0 { return }
     let t = k.gyro.step(k.pads.lead, dt)
     if k.pad.hit[PAD_R3.to_u64()] && !(k.settings.bindings.list.any { b => b.pad == PAD_R3 }) { k.level = 0.3 }
     if k.level > 0.0 {
@@ -386,9 +400,9 @@ fn Kit.turned(mut k: Kit, dt: f32) needs { rhi.Plat } {
         let ahead = k.view.rot.mul_vec3(math.Vec3.new(0.0, 0.0, -1.0))
         k.turn.y += (k.rig.desc.pitch - ahead.y.clamp(-1.0, 1.0).asin()) * std.f32.min(dt * 14.0, 1.0)
     }
-    if f.gyro == 2 && !k.pad.down[app.PAD_LT.to_u64()] { return }
-    k.turn.x += t.0 * 1.6 * f.gyro_speed
-    k.turn.y += t.1 * 1.6 * f.gyro_speed
+    if gyro == 2 && !k.pad.down[app.PAD_LT.to_u64()] { return }
+    k.turn.x += t.0 * fast
+    k.turn.y += t.1 * fast
 }
 
 /// True once for every 60th of a second to simulate. Effects, actions and the round's clock move along.
