@@ -108,17 +108,21 @@ beast.draw(mut batch, eye)
 | --- | --- | --- |
 | `thornback`, kind `crawler` | `crawler height= legs=4..12`, `shell plates= spikes=0..3 wide=`, `head horns=`, `claws size= big=`, `legs long=`, `tail joints= long= spikes=`; colours shell rim horn belly joint eye | notice attack strike hit threat die feast |
 | `gustling`, kind `fledgling` | `fledgling height=`, `body ruff=`, `head size= ears= muzzle= eyes=`, `crest plumes= long=`, `wings long= wide=`, `legs long=`, `tail long= feathers=`; colours coat breast tip dark eye | notice attack hit threat open flutter fly groom call die |
+| `ashwarden`, kind `spirit` | `spirit height= hover=`, `hood deep= tail=`, `eyes size=`, `mantle rows=0..3`, `cloak folds=4..10 wide= torn=`, `sleeves long=`, `hands long=`, `cinders count=0..6`; colours cloak ember lining bone glow | notice attack hit haunt heap rise beckon mourn die |
 
 `play("open")` plays a move, `play_text("bow", "0; 0.4 nod -20; 0.9 rest")` one of your own out of the knobs in `creature.knobs`; `hurt(push, quiet)` knocks it
-back; `joint("sting")` is a joint in the world. Moves with `loop` (`fly`, `die`, `feast`) last until `stop`.
+back; `joint("sting")` is a joint in the world. Moves with `loop` (`fly`, `die`, `feast`, `heap`) last until `stop`.
+`play("heap")` leaves the spirit as a heap of dark cloth, and `play("rise")` lifts it out of it: the eyes catch fire at the mark `eyes`. Its cloak is cloth that hangs from the
+shoulders, so starts, turns and stops run down the folds.
 
 A new kind is one file: joints and `Facets` (`planes.blood`: `loft` through sections, `limb`, `horn`, `blade` for feathers, scales and leaves, `gem`, `eye`, `shade` for
 dark creases), a list of knobs, moves as text, and a function that turns knobs into a pose. `crawler.blood` is the one to copy.
 
 | | triangles near, middle, far | joints | one tick |
 | --- | --- | --- | --- |
-| thornback | 5106, 3042, 1158 | 58 | 13 µs |
-| gustling | 5376, 3260, 848 | 69 | 5 to 8 µs |
+| thornback | 5106, 3042, 1470 | 58 | 13 µs |
+| gustling | 5376, 3260, 1152 | 69 | 5 to 8 µs |
+| ashwarden | 2030, 1342, 874 | 118 | 13 µs |
 
 Native, one thread of an arm64 desktop, walking on uneven ground; making one takes 10 to 20 ms. They meet neither walls nor each other, and their legs do not
 avoid their own claws and wings.
