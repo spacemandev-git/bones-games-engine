@@ -107,12 +107,13 @@ means nothing happens.
    vertex stage that writes number, class, normal, depth and the former place in the world instead of light. A game changes nothing; a package with shaders of its own adds one call, `gfx.twin`, after `c.pipeline`.
 2. The second drawing has one sample a pixel at its middle and a depth buffer of its own: no smoothing, no jitter, no post effect can reach it. It may have another size than the picture; `rgb` is then averaged down.
 3. While labels are asked for, `gfx.Frame` itself sets the render scale to 1 and leaves out motion blur, depth of field, lens faults and grain, so picture and labels are the same pinhole picture.
-4. What no twin describes is found by comparing with the depth of the real picture: class 1 (`unsaid`), id 1, normal 0, `seen` 0, bit 2 in `marks`; its depth is right. Never the label of what lies behind.
+4. What no twin describes is found by comparing with the depth of the real picture: class 1 (`unsaid`), id 1, normal 0, `seen` 0, 2 in `marks`; its depth is right. Never the label of what lies behind.
 5. One number for all of a kind: 0 sky, 2 ground (with its rocks), 3 water, 4 plants of `foliage` (trees, grass, flowers), 10 `cloth`. Everything in a `gfx.Batch` has a number of its own from 256 on, every thing of a `town` one from 16777216 on.
 6. Things pushed anew every frame are followed by model, order and place; things out of sight keep their number. `Batch.thing(key)` makes it certain and joins parts into one thing. The same frames give the same numbers.
 7. Flow: each twin works out where its spot was in the last *labelled* frame, by the thing's own pose, joints, bend or wind then, seen by the camera then. Water and cloth have no known motion: `seen` 0.
 8. `seen` is 1 only if the labels of that frame show the same number at the depth expected there. After a jump of over 20 m or 90 degrees, after `cut` and in the first frame nothing is.
-9. See-through things (glass, smoke, particles, sprites) have no labels: the layers show the first solid surface behind, and bit 1 of `marks` where they changed the picture by over 2 %. Water counts as solid.
+9. See-through things (glass, smoke, particles, sprites) have no labels: the layers show the first solid surface behind, and 1 in `marks` where they changed the picture by over 2 %. To tell, the late draws that have a twin
+   are repeated on a copy of the opaque picture, and the result is compared with the finished scene, sample by sample. Water and whatever else has a twin counts as solid. What blends inside the opaque pass is not noticed. Clouds that the sky lays over the rim of an outline before it are an edge, not see-through. 4 in `marks` is an edge: the smoothed pixel holds another surface as well.
 10. One buffer holds all layers of a frame; copies of it come back while the next frames are drawn, 12 at most on their way, then the oldest is waited for. Without labels none of this is made.
 
 ## Agreement
@@ -126,7 +127,7 @@ f.labels(layers, w, h, tick)            // before every `begin` that is to be re
 f.take_labels(wait) -> Option<Shot>     // after the submit, until None; in order, none lost. At the end with wait = true until f.labels_waiting() is 0
 f.label_things() -> [Thing]             // the object table; f.forget_labels() starts numbering anew: call it with each new episode, before its first `labels`
 f.cut()                                 // the next frame has nothing to do with the last: nothing counts as seen
-gfx.CLASSES                             // names of classes 0..10; a game's own class is 64 + hash of its name % 192, the same in every run
+gfx.CLASSES                             // names of classes 0..10; a game's own class is 64 + hash of its name % 192, the same in every run; two names with one number: no shots, f.label_error() names both
 // agent link verbs: `episode seed variant`, `act …`, `watch layers w h every`, `hash`
 ```
 

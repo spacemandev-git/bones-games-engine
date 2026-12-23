@@ -45,6 +45,7 @@ test "label: labels give the distance, number, class and normal of what the midd
         let (door, back) = (f.label_things()[0].id, f.label_things()[1].id)
         assert f.label_things()[0].name == "door" && f.label_things()[0].kind == 8 && door != back
         let (wrong, doors, skies): (u32, u32, u32) = (0, 0, 0)
+        let edges: u32 = 0
         for y in 0..SIDE { for x in 0..SIDE {
             let i = (y * SIDE + x).to_u64()
             let r = ray_of(s.camera, x, y)
@@ -61,9 +62,20 @@ test "label: labels give the distance, number, class and normal of what the midd
                 skies += 1
                 if s.depth[i] != std.f32.INFINITY || s.classes[i] != 0 { wrong += 1 }
             }
-            if s.flow[i * 3 + 2] != 0.0 || s.marks[i] != 0 { wrong += 1 }
+            // An edge is a pixel with an outline of the door or of the wall in it, and nothing else is one.
+            let px = s.camera.k[0]
+            let of_door = std.f32.max(std.f32.max(-0.87 - d.x, d.x - 0.13), d.y.abs() - 1.0) * px / 2.75
+            let of_wall = std.f32.max(w.x.abs() - 1.5, w.y.abs() - 1.5) * px / 3.75
+            let off = if of_door < 0.0 { of_door.abs() } else { std.f32.min(of_door, of_wall.abs()) }
+            if off < 0.1 && s.marks[i] != 4 { wrong += 1 }
+            // The right side of the door is in view and takes some pixels more.
+            if off > 0.75 && !(d.x > 0.13 && d.x < 0.3) && s.marks[i] != 0 { wrong += 1 }
+            if s.marks[i] == 4 { edges += 1 }
+            if s.flow[i * 3 + 2] != 0.0 { wrong += 1 }
         } }
         dbg((wrong, doors, skies))
+        dbg(edges)
+        assert edges > 200 && edges < 900
         assert wrong == 0 && doors > 500 && skies > 1000
     }
 }
@@ -243,5 +255,96 @@ test "label: a meadow has the plane's distance between the blades, and is the sa
         assert wrong == 0 && unsaid == 0 && ground > 2000 && blades > 2000 && far == 0 && worst < 0.005
         let again = meadow()
         for k in 0..3u64 { assert again[k].ids == all[k].ids && again[k].depth == all[k].depth && again[k].normals == all[k].normals && again[k].flow == all[k].flow && again[k].rgb == all[k].rgb }
+    }
+}
+
+/// A flat square at a depth, from `x0` to `x1` of the picture's width: `lay` is a solid floor, `veil` and `tint` are to be seen through.
+const SHEET_WGSL: str = """
+@group(1) @binding(0) var<uniform> sheet: vec4f;  // x0, x1, depth
+struct SheetOut { @builtin(position) p: vec4f };
+@vertex fn sheet_vs(@builtin(vertex_index) i: u32) -> SheetOut { return SheetOut(vec4f(mix(sheet.x, sheet.y, f32(i & 1u)), f32(i >> 1u) * 1.8 - 0.9, sheet.z, 1)); }
+@fragment fn lay(v: SheetOut) -> @location(0) vec4f { return vec4f(textureLoad(bones_scene_color, vec2i(v.p.xy), 0).rgb * 0.3 + vec3f(0.2, 0.1, 0), 1); }
+@fragment fn veil(v: SheetOut) -> @location(0) vec4f { return vec4f(0.5, 0.5, 0.5, 0.4); }
+@fragment fn tint(v: SheetOut) -> @location(0) vec4f { return vec4f(1, 0.5, 0.5, 1); }
+"""
+const SHEET_LABEL: str = """
+@fragment fn known_sheet(v: SheetOut) -> BonesLabel { return bones_label(v.p, vec3f(0, 0, 1), BONES_GROUND, BONES_GROUND, vec4f(0)); }
+"""
+test "label: only what one can see through gets its mark, not a solid thing drawn late, and edges have their own" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let own = rhi.layout([rhi.Slot.uniform(0, rhi.VERTEX | rhi.FRAGMENT)])
+        let code = rhi.shader("${gfx.PRELUDE}${SHEET_WGSL}")
+        let pipes: Vec<rhi.Pipeline> = []
+        for i in 0..3u64 { pipes.push(rhi.pipeline(rhi.PipelineDesc { vs: code, fs: code, vs_entry: "sheet_vs", fs_entry: ["lay", "veil", "tint"][i].clone(), layouts: [f.layout, own], topology: .TriangleStrip, cull: .None, depth_format: gfx.DEPTH, depth_write: i == 0, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR, blend: [rhi.Blend.None, rhi.Blend.Alpha, rhi.Blend.Multiply][i] }] })) }
+        // The floor from -0.8 to 0.8, smoke before it from -0.5 to -0.2, smoke behind it from 0 to 0.3, coloured glass from 0.5 to 0.95, half of it over the sky.
+        let sheets: Vec<(u64, f32, f32, f32)> = [(0, -0.803, 0.803, 0.05), (1, -0.503, -0.203, 0.08), (1, 0.003, 0.303, 0.02), (2, 0.503, 0.953, 0.08)]
+        let groups = [rhi.group(own, [rhi.Bind.buffer(0, rhi.buffer_u32([s.1.to_bits(), s.2.to_bits(), s.3.to_bits(), 0], rhi.BUF_UNIFORM))]) for s in sheets]
+        f.labels(gfx.Layers.ALL, SIDE, SIDE, 0)
+        f.begin(SIDE, SIDE, 0.0, gfx.Camera { eye: math.Vec3.new(0.0, 0.0, 4.0) }, dim(), [])
+        let c = rhi.Cmd.new()
+        f.begin_opaque(mut c)
+        c.end()
+        f.begin_late(mut c)
+        for i in 0..sheets.len() {
+            c.pipeline(pipes[sheets[i].0])
+            if sheets[i].0 == 0 { gfx.twin(mut c, pipes[0]) { rhi.Twin { wgsl: "${SHEET_WGSL}${SHEET_LABEL}", desc: rhi.PipelineDesc { vs: rhi.Shader {}, vs_entry: "sheet_vs", fs_entry: "known_sheet", layouts: [own], topology: .TriangleStrip, cull: .None } } } }
+            c.group(1, groups[i])
+            c.draw(4, 1)
+        }
+        c.end()
+        f.finish(mut c)
+        assert c.submit()
+        let e = rhi.take_error()
+        if e != "" { dbg(e.clone()) }
+        assert e == ""
+        let .Some(s) = f.take_labels(true) else {
+            assert false
+            return
+        }
+        let (wrong, through, edges): (u32, u32, u32) = (0, 0, 0)
+        for y in 0..SIDE { for x in 0..SIDE {
+            let i = (y * SIDE + x).to_u64()
+            let (u, v) = ((x.to_f32() + 0.5) / SIDE.to_f32() * 2.0 - 1.0, 1.0 - (y.to_f32() + 0.5) / SIDE.to_f32() * 2.0)
+            let half = 1.5 / SIDE.to_f32()
+            // Leave out the pixels that an outline of a sheet may cross.
+            if (v.abs() - 0.9).abs() < half { continue }
+            let near = false
+            for k in sheets { if (u - k.1).abs() < half || (u - k.2).abs() < half { near = true } }
+            let high = v.abs() < 0.9
+            let floor = high && u.abs() < 0.803
+            if (s.ids[i] == 2) != floor { wrong += 1 }
+            if near {
+                if high && ((u.abs() - 0.803).abs() * SIDE.to_f32() * 0.5) < 0.1 && s.marks[i] & 4 == 0 { wrong += 1 }
+                continue
+            }
+            let smoke = high && ((u > -0.503 && u < -0.203) || (u > 0.503 && u < 0.953))
+            if smoke { through += 1 }
+            if s.marks[i] != (if smoke { 1 } else { 0 }) { wrong += 1 }
+        } }
+        for m in s.marks { if m & 4 != 0 { edges += 1 } }
+        dbg((wrong, through, edges))
+        assert wrong == 0 && through > 1000 && edges > 50 && edges < 1500
+    }
+}
+test "label: two classes with one number are refused by name" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let b = gfx.Batch.new(f)
+        let a = b.add_mesh(geo.box(math.Vec3.ONE), geo.Material {})
+        let o = b.add_mesh(geo.box(math.Vec3.ONE), geo.Material {})
+        b.name(a, "old oak", "tree")
+        b.name(o, "washing line", "rope")
+        b.push(a, math.Mat4.IDENTITY)
+        assert labelled(mut f, mut b, gfx.Camera { eye: math.Vec3.new(0.0, 0.0, 4.0) }, SIDE, SIDE, 0.0).w == SIDE && f.label_error() == ""
+        b.push(o, placed_at(1.0, 0.0, 0.0))
+        assert labelled(mut f, mut b, gfx.Camera { eye: math.Vec3.new(0.0, 0.0, 4.0) }, SIDE, SIDE, 0.1).w == 0 && f.labels_waiting() == 0
+        assert f.label_error().contains("\"tree\"") && f.label_error().contains("\"rope\"")
+        // Another name mends it.
+        b.name(o, "washing line", "cord")
+        f.forget_labels()
+        assert labelled(mut f, mut b, gfx.Camera { eye: math.Vec3.new(0.0, 0.0, 4.0) }, SIDE, SIDE, 0.2).w == SIDE && f.label_error() == ""
     }
 }
