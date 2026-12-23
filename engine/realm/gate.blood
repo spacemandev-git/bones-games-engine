@@ -194,8 +194,7 @@ fn Gate.out_of_world<W: World>(mut g: Gate, mut w: W, i: u64) {
     g.guests[i].uid = 0
     g.inside -= 1
     W.leave(mut w, mut g.server, uid)
-    g.server.leave(uid)
-    if !g.closed { g.server.out.retain({ p => p.to != uid }) }
+    g.server.forget(uid)
 }
 fn Gate.admit<W: World>(mut g: Gate, mut w: W, i: u64, now: u64) {
     let hello = std.mem.take(mut g.guests[i].hello)
@@ -330,16 +329,16 @@ fn Gate.attend<W: World>(mut g: Gate, mut w: W, i: u64, now: u64) {
         g.send_off(i, now, GATE_NO, "Too many messages.")
     } else { g.guests[i].session.mail = kept }
 }
-/// Hands the world's words and the snapshots to the sessions. Who does not take theirs is too slow and must come again.
+/// Hands the world's words to the sessions. Who does not take theirs is too slow and must come again.
 fn Gate.deliver(mut g: Gate, now: u64) {
-    if g.server.out.is_empty() { return }
+    if g.server.outbox.is_empty() { return }
     let place: Map<u32, u64> = Map.new<u32, u64>()
     for i in 0..g.guests.len() { if g.guests[i].uid != 0 { place.insert(g.guests[i].uid, i) } }
-    for m in move std.mem.take(mut g.server.out) {
+    for m in move std.mem.take(mut g.server.outbox) {
         if m.to != 0 { if place.lookup(m.to) is .Some(i) { g.say(i, now, m) } } else { for i in 0..g.guests.len() { if g.guests[i].uid != 0 { g.say(i, now, m) } } }
     }
 }
-fn Gate.say(mut g: Gate, i: u64, now: u64, m: net.Post) {
+fn Gate.say(mut g: Gate, i: u64, now: u64, m: net.Word) {
     if !g.guests[i].session.tell(m.call, m.data, m.reliable) && m.reliable {
         g.refused.slow += 1
         g.guests[i].session.close("Your connection is too slow.")
@@ -347,14 +346,11 @@ fn Gate.say(mut g: Gate, i: u64, now: u64, m: net.Post) {
 }
 /// Everyone's snapshot, half of them in one tick and half in the next when `snapshot_every` is 2.
 fn Gate.show(mut g: Gate) needs { std.tasks.Tasks } {
-    for v in g.guests {
-        if v.uid == 0 { continue }
-        g.server.idle(v.uid, (g.server.tick + v.uid) % g.snapshot_every != 0 || v.from == NOWHERE || v.session.silence() > QUIET_MS)
-    }
+    for v in g.guests { if v.uid != 0 && (g.server.tick + v.uid) % g.snapshot_every == 0 && v.from != NOWHERE && v.session.silence() <= QUIET_MS { g.server.ask(v.uid) } }
     g.server.prepare()
     let stage = g.server.stage
     par.chunks(mut g.server.viewers, TEAM) { _, mut team => net.write_all(stage, mut team) }
-    g.server.post()
+    for v in mut g.guests { if v.uid != 0 { for p in g.server.take(v.uid) { let _ = v.session.tell(net.CALL_SNAPSHOT, p, false) } } }
 }
 fn Gate.remove(mut g: Gate, i: u64) {
     let (from, share) = (g.guests[i].from, g.guests[i].share)

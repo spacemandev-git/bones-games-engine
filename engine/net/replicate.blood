@@ -50,7 +50,9 @@ pub fn Shape.of(fields: [Field]) -> Shape {
     pub height: f32 = 0.0
     /// Bytes per snapshot, 100 to 60000. When more has changed, near and long-neglected entities go first.
     pub budget: u64 = 1000
-    /// Entities a viewer has at once. Where more are near, the nearest are sent.
+    /// Bytes in one packet: a larger snapshot travels as several, each of which can be read without the others. See `Server.take`.
+    pub packet: u64 = 1150
+    /// Entities a viewer has at once, but for those still being taken away. Where more are near, the nearest are sent.
     pub most: u64 = 500
     /// Entities at the edge of `radius` are sent at most every so many ticks, those in between more often. 1: all alike.
     pub far_every: u32 = 3
@@ -88,17 +90,18 @@ pub struct Stage {
     grid: Grid
     ties: Ties = Ties {}
 }
-/// Something to send: `to` is the member, or 0 for everybody. `Session.tell` takes the rest.
-pub struct Post { pub to: u32, pub call: u16, pub reliable: bool, pub data: Vec<u8> }
+/// Words for one member, or for everybody (`to` is 0).
+pub struct Word { pub to: u32, pub call: u16, pub reliable: bool, pub data: Vec<u8> }
 
 /// The machine that decides. Each tick: `pull`, simulate with `input`, `put` what changed, `push`.
 /// Every viewer gets only what is near, as differences from what they confirmed to have.
 ///
-/// Without a `Room`, for thousands: `hear` what clients report, add 1 to `tick`, simulate, `publish`, and send what is in `out`.
+/// Without a `Room`, for thousands: `hear` what clients report, add 1 to `tick`, simulate, `publish`, and send what is in `outbox`.
 pub struct Server {
     pub desc: ServerDesc
     pub tick: u32 = 0
-    pub out: Vec<Post> = []
+    /// Words from `tell` that nobody has sent yet: `push` does it in a room, `realm.serve` in a world of its own.
+    pub outbox: Vec<Word> = []
     pub stage: Stage
     pub viewers: Vec<Viewer> = []
     ids: Index = Index {}
@@ -112,7 +115,7 @@ pub fn Server.new(d: ServerDesc) -> Server {
     let n = std.num.clamp(if d.shape.count > 0 { d.shape.count.to_u64() } else { d.fields }, 1, 32)
     let shape = if d.shape.count > 0 { d.shape } else { Shape.of(Vec.filled(n, Field {})) }
     let radius = d.radius.clamp(1.0, 100000.0)
-    let desc = ServerDesc { fields: n, shape, radius, margin: d.margin.clamp(0.0, 100000.0), budget: std.num.clamp(d.budget, 100, 60000), most: std.num.clamp(d.most, 1, 8000), far_every: std.num.clamp(d.far_every, 1, 60), ..d }
+    let desc = ServerDesc { fields: n, shape, radius, margin: d.margin.clamp(0.0, 100000.0), budget: std.num.clamp(d.budget, 100, 60000), packet: std.num.clamp(d.packet, 100, 60000), most: std.num.clamp(d.most, 1, 8000), far_every: std.num.clamp(d.far_every, 1, 60), ..d }
     Server { desc, stage: Stage { desc, shape, kinds: Vec.filled(256, Kind {}), grid: Grid { cell: (desc.radius + desc.margin) / 3.0 } } }
 }
 /// Says how much things of this kind matter.
@@ -192,8 +195,10 @@ pub fn Server.look_from(mut s: Server, uid: u32, eye: Place, ahead_x: f32, ahead
     s.viewers[i].ahead_x = ahead_x
     s.viewers[i].ahead_z = ahead_z
 }
-/// Forgets a member: they left, or came back as a new one. Their things stay until you `remove` them.
-pub fn Server.leave(mut s: Server, uid: u32) {
+/// Forgets a member who left, or comes back as a new one: what they saw, their inputs and what they were still to be told.
+/// Their things stay until you `remove` them.
+pub fn Server.forget(mut s: Server, uid: u32) {
+    s.outbox.retain({ w => w.to != uid || uid == 0 })
     let i = s.uids.find(uid)
     if i == NONE { return }
     s.uids.remove(uid)
@@ -213,13 +218,13 @@ pub fn Server.input(mut s: Server, uid: u32) -> Option<u64> {
 pub fn Server.hear(mut s: Server, uid: u32, data: [u8]) -> bool {
     let d = Reader.new(data)
     let seen = d.u32()
-    let mask = d.u32()
+    let mask = d.get(64)
     let first = d.u32()
     let got: Vec<u64> = []
     for _ in 0..d.upto(64) { got.push(read_input(mut d)) }
     if d.bad || first > FAR { return false }
     let i = s.viewer(uid)
-    if seen > s.viewers[i].seen && seen <= s.tick {
+    if seen > s.viewers[i].seen && seen <= s.viewers[i].seq {
         s.viewers[i].seen = seen
         s.viewers[i].mask = mask
     }
@@ -233,30 +238,35 @@ pub fn Server.hear(mut s: Server, uid: u32, data: [u8]) -> bool {
     true
 }
 
-/// What to send one member now. Once a tick: asked again in the same tick, it gives the same bytes.
+/// What to send one member now, in one piece of up to `budget` bytes. Once a tick: asked again in the same tick, it has nothing to add.
 pub fn Server.snapshot(mut s: Server, uid: u32) -> Vec<u8> {
     let i = s.viewer(uid)
     s.prepare()
-    s.viewers[i].write(s.stage, mut s.desk)
-    s.viewers[i].packet.clone()
+    s.viewers[i].asked = true
+    s.viewers[i].write(s.stage, mut s.desk, s.desc.budget)
+    let one = s.take(uid)
+    one.pop() catch { NotFound {} => [] }
 }
-/// Leaves a member out of `publish` until told otherwise: their turn is in another tick, or nothing was heard from them for a while.
-pub fn Server.idle(mut s: Server, uid: u32, idle: bool) {
-    let i = s.viewer(uid)
-    s.viewers[i].idle = idle
-}
-/// Puts a snapshot for every member into `out`, one after the other on this thread. On many threads, with the same bytes:
+/// Puts a snapshot for every member into `outbox`, one after the other on this thread. On many threads, with the same bytes:
 /// ```
+/// for uid in whoever_gets_one { s.ask(uid) }
 /// s.prepare()
 /// let stage = s.stage
 /// par.chunks(mut s.viewers, 8) { _, mut some => net.write_all(stage, mut some) }
-/// s.post()
+/// for uid in whoever_gets_one { for p in s.take(uid) { .. } }      // or all of them into `outbox`: s.post()
 /// ```
 pub fn Server.publish(mut s: Server) {
+    s.ask_all()
     s.prepare()
-    for i in 0..s.viewers.len() { if !s.viewers[i].idle { s.viewers[i].write(s.stage, mut s.desk) } }
+    for i in 0..s.viewers.len() { s.viewers[i].write(s.stage, mut s.desk, s.desc.packet) }
     s.post()
 }
+/// This member is to have a snapshot from the next `write_all`.
+pub fn Server.ask(mut s: Server, uid: u32) {
+    let i = s.viewer(uid)
+    s.viewers[i].asked = true
+}
+pub fn Server.ask_all(mut s: Server) { for v in mut s.viewers { v.asked = true } }
 /// First part of `publish`: sorts all things by where they are.
 pub fn Server.prepare(mut s: Server) {
     s.stage.tick = s.tick
@@ -269,38 +279,22 @@ pub fn Server.prepare(mut s: Server) {
 /// Second part: the snapshots of some viewers. They touch nothing but themselves.
 pub fn write_all(w: Stage, mut some: [Viewer]) {
     let desk = Desk {}
-    for i in 0..some.len() { if !some[i].idle { some[i].write(w, mut desk) } }
+    for v in mut some { v.write(w, mut desk, w.desc.packet) }
 }
-/// Last part: moves the snapshots into `out`.
+/// The packets of the snapshot written for a member. Each can be read without the others, so send them apart from each other.
+pub fn Server.take(mut s: Server, uid: u32) -> Vec<Vec<u8>> {
+    let i = s.uids.find(uid).to_u64()
+    if i < s.viewers.len() { std.mem.take(mut s.viewers[i].packets) } else { [] }
+}
+/// Moves all packets into `outbox`.
 pub fn Server.post(mut s: Server) {
     for i in 0..s.viewers.len() {
-        if s.viewers[i].last != s.tick { continue }
-        s.out.push(Post { to: s.viewers[i].uid, call: CALL_SNAPSHOT, reliable: false, data: std.mem.take(mut s.viewers[i].packet) })
+        let to = s.viewers[i].uid
+        for data in move std.mem.take(mut s.viewers[i].packets) { s.outbox.push(Word { to, call: CALL_SNAPSHOT, reliable: false, data: move data }) }
     }
 }
-/// Bytes of words for one member that may be told in one tick.
-const MOST_TOLD: u64 = 1048576
-/// From here on calls belong to the engine.
-const OWN_CALLS: u16 = 65000
-/// Your own words to a member (0: to everybody), through `out`: they come out of `Session.mail` or `Room.mail` over there. `call` is below 65000.
-/// False when they are not here, or were told more than a megabyte in this tick.
-pub fn Server.tell(mut s: Server, uid: u32, call: u16, data: [u8], reliable: bool) -> bool {
-    if call >= OWN_CALLS { return false }
-    if uid == 0 {
-        s.out.push(Post { to: 0, call, reliable, data: data.to_vec() })
-        return true
-    }
-    let i = s.uids.find(uid).to_u64()
-    if i >= s.viewers.len() { return false }
-    if s.viewers[i].told_at != s.tick {
-        s.viewers[i].told_at = s.tick
-        s.viewers[i].told = 0
-    }
-    if s.viewers[i].told + data.len() > MOST_TOLD { return false }
-    s.viewers[i].told += data.len() + 16
-    s.out.push(Post { to: uid, call, reliable, data: data.to_vec() })
-    true
-}
+/// Says something to a member (0: to everybody): it reaches their `mail` under your number `call`, below 65000.
+pub fn Server.tell(mut s: Server, uid: u32, call: u16, data: [u8], reliable: bool) { s.outbox.push(Word { to: uid, call, reliable, data: copy(data) }) }
 
 /// Starts a tick: reads everybody's inputs from the room.
 pub fn Server.pull(mut s: Server, mut room: Room) {
@@ -309,11 +303,11 @@ pub fn Server.pull(mut s: Server, mut room: Room) {
     let here = Index {}
     for m in room.members { if !m.gone { here.set(m.uid, 0) } }
     let i: u64 = 0
-    while i < s.viewers.len() { if here.find(s.viewers[i].uid) == NONE { s.leave(s.viewers[i].uid) } else { i += 1 } }
+    while i < s.viewers.len() { if here.find(s.viewers[i].uid) == NONE { s.forget(s.viewers[i].uid) } else { i += 1 } }
 }
 /// Ends a tick: sends every member their snapshot, and what `tell` has for them. Calling it every second or third tick saves bandwidth.
 pub fn Server.push(mut s: Server, mut room: Room) {
-    for p in move std.mem.take(mut s.out) { let _ = room.tell(p.to, p.call, p.data, p.reliable) }
+    for p in move std.mem.take(mut s.outbox) { let _ = room.tell(p.to, p.call, p.data, p.reliable) }
     let list = [m.uid for m in room.members if m.uid != room.me && m.met && !m.gone]
     for uid in list {
         let data = s.snapshot(uid)

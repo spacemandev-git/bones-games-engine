@@ -36,6 +36,8 @@ fn Pen.finish(move p: Pen) -> Vec<u8> {
 
 /// Ticks after which a snapshot nobody confirmed counts as lost for good.
 const LOST: u32 = 60
+/// Ticks after which a newcomer nobody confirmed is sent again.
+const AGAIN: u32 = 20
 /// Changes on their way to one viewer, at most.
 const FLYING: u64 = 4096
 /// A handle rests this long before another thing gets it, so that the client has stopped showing the old one.
@@ -44,16 +46,16 @@ const REST: u32 = 10
 /// A thing the viewer has, or will have.
 @derive(Copy) struct Held {
     id: u32 = 0, slot: u32 = 0, born: u32 = 0
-    /// The snapshot with the newest state they surely have (0: none), and the newest that was sent.
-    base: u32 = 0, sent: u32 = 0
-    /// `Stage.era` of what was sent last, 0 when that was lost; the same for the rare numbers, and in which snapshot those went.
+    /// The packet with the newest state they surely have (0: none), the newest that was sent, and in which tick that was.
+    base: u32 = 0, sent: u32 = 0, tick: u32 = 0
+    /// `Stage.era` of what was sent last, 0 when that was lost; the same for the rare numbers, and in which packet those went.
     era: u32 = 0, dressed: u32 = 0, dressed_at: u32 = 0
     since: u32 = 0
     kind: u8 = 0, live: bool = false, leaving: bool = false
 }
 /// A change on its way.
 @derive(Copy) struct Row { handle: u32, dressed: bool, gone: bool }
-@derive(Copy) struct Batch { tick: u32, rows: u32 }
+@derive(Copy) struct Batch { packet: u32, tick: u32, rows: u32 }
 
 /// What the server knows of one member.
 pub struct Viewer {
@@ -70,9 +72,10 @@ pub struct Viewer {
     rows: Vec<Row> = []
     /// The numbers sent with each of `rows`.
     said: Vec<i32> = []
-    /// The newest snapshot confirmed, and which of the 32 ticks before it.
+    /// The last packet sent, the newest confirmed, and which of the 64 before that.
+    seq: u32 = 0
     seen: u32 = 0
-    mask: u32 = 0
+    mask: u64 = 0
     begun: u32 = 0
     /// More is near than `most`: only what is nearer than the root of `reach` comes in.
     crowded: bool = false
@@ -83,14 +86,11 @@ pub struct Viewer {
     /// Newest input handed to the simulation.
     used: u32 = 0
     last: u32 = std.u32.MAX
-    packet: Vec<u8> = []
-    told: u64 = 0
-    told_at: u32 = 0
-    /// Gets no snapshot from `publish` for now.
-    idle: bool = false
+    asked: bool = false
     /// For `Server.hurry`: the fewest inputs that waited lately, and for how many ticks that was watched.
     least: u64 = 0
     watched: u32 = 0
+    packets: Vec<Vec<u8>> = []
 }
 @derive(Copy) struct Near { slot: u32, far: f32, back: bool }
 @derive(Copy) struct Wish { handle: u32, step: u32 }
@@ -100,21 +100,27 @@ struct Desk {
     /// For each handle: how far, squared and in proportion to its kind's reach (-1: not near); whether behind; `changed`; tied to the viewer.
     far: Vec<f32> = [], back: Vec<bool> = [], news: Vec<u32> = [], own: Vec<bool> = []
     /// What to do with it: 0 nothing, 1 the changes in `marks`, 2 all of it, 3 take it away.
-    act: Vec<u8> = [], marks: Vec<u64> = []
+    act: Vec<u8> = [], marks: Vec<u64> = [], part: Vec<u32> = [], parts: u32 = 0
+    /// How many changes of each size there were, for each number.
+    sizes: Vec<u32> = []
     near: Vec<Near> = []
     wishes: Vec<Wish> = [], order: Vec<u32> = [], steps: Vec<u32> = []
     rings: Vec<u32> = []
 }
-const RINGS: u64 = 64
+const RINGS: u64 = 1024
 const STEPS: u64 = 256
+const SIZES: u64 = 36
 
-fn Viewer.write(mut v: Viewer, w: Stage, mut d: Desk) {
-    if v.last == w.tick { return }
+/// Writes their snapshot as packets of up to `packet` bytes.
+fn Viewer.write(mut v: Viewer, w: Stage, mut d: Desk, packet: u64) {
+    let asked = v.asked
+    v.asked = false
+    if !asked || v.last == w.tick { return }
     v.last = w.tick
     v.settle(w.tick, w.shape.often.to_u64())
     v.survey(w, mut d)
-    v.choose(w, mut d)
-    v.packet = v.encode(w, mut d)
+    v.choose(w, mut d, std.num.min(packet, w.desc.budget))
+    v.encode(w, mut d)
 }
 
 /// Works out what became of the snapshots sent before.
@@ -122,12 +128,12 @@ fn Viewer.settle(mut v: Viewer, tick: u32, m: u64) {
     let (done, row): (u64, u64) = (0, 0)
     while done < v.flights.len() {
         let f = v.flights[done]
-        let known = v.seen != 0 && f.tick <= v.seen
+        let known = f.packet <= v.seen
         if !known && tick - std.num.min(f.tick, tick) <= LOST && v.rows.len() - row <= FLYING { break }
-        let back = if known { v.seen - f.tick } else { NONE }
-        let got = back == 0 || back <= 32 && (v.mask >> (back - 1)) & 1 == 1
+        let back = if known { v.seen - f.packet } else { NONE }
+        let got = back == 0 || back <= 64 && (v.mask >> (back - 1).to_u64()) & 1 == 1
         // Neither confirmed nor denied: the client may have it or not, so nothing can build on it nor on what was before.
-        let unknown = !got && back > 32
+        let unknown = !got && back > 64
         for k in row..row + f.rows.to_u64() {
             let r = v.rows[k]
             let h = r.handle.to_u64()
@@ -135,14 +141,14 @@ fn Viewer.settle(mut v: Viewer, tick: u32, m: u64) {
             if got {
                 if r.gone {
                     v.held[h].base = 0
-                    if v.held[h].leaving && v.held[h].sent == f.tick { v.free(h) }
+                    if v.held[h].leaving && v.held[h].sent == f.packet { v.free(h) }
                     continue
                 }
-                v.held[h].base = f.tick
+                v.held[h].base = f.packet
                 for f in 0..m { v.have[h * m + f] = v.said[k * m + f] }
             } else {
-                if v.held[h].sent == f.tick { v.held[h].era = 0 }
-                if r.dressed && v.held[h].dressed_at == f.tick {
+                if v.held[h].sent == f.packet { v.held[h].era = 0 }
+                if r.dressed && v.held[h].dressed_at == f.packet {
                     v.held[h].dressed = 0
                     v.held[h].era = 0
                 }
@@ -184,6 +190,7 @@ fn Desk.lay(mut d: Desk, w: Stage, v: Viewer) {
     d.own.clear()
     d.act.clear()
     d.marks.clear()
+    d.part.clear()
     for h in 0..v.held.len() {
         d.add()
         let x = v.held[h]
@@ -197,6 +204,7 @@ fn Desk.add(mut d: Desk) {
     d.own.push(false)
     d.act.push(0)
     d.marks.push(0)
+    d.part.push(0)
 }
 
 /// Finds what is near: things come in within `radius`, and leave beyond `radius + margin`.
@@ -300,8 +308,8 @@ fn Viewer.survey(mut v: Viewer, w: Stage, mut d: Desk) {
     }
 }
 
-/// Weighs what is new and takes what fits: departures, their own, then by nearness and by how long nothing was heard of it.
-fn Viewer.choose(mut v: Viewer, w: Stage, mut d: Desk) {
+/// Weighs what is new and takes what fits: their own, departures, then by nearness and by how long nothing was heard of it.
+fn Viewer.choose(mut v: Viewer, w: Stage, mut d: Desk, packet: u64) {
     let tick = w.tick
     let radius = w.desc.radius
     let slow = (w.desc.far_every - 1).to_f32()
@@ -313,15 +321,17 @@ fn Viewer.choose(mut v: Viewer, w: Stage, mut d: Desk) {
         let step: u32 = 0
         if x.leaving {
             if x.era != 0 { continue }
-            step = 255
+            step = 254
         } else if d.own[h] {
             // Their own is repeated until it is confirmed: what they predict starts from it.
             if d.news[h] <= x.era && x.base == x.sent { continue }
-            step = 254
+            step = 255
         } else {
-            if d.news[h] <= x.era || x.base == 0 && x.era != 0 { continue }
+            // Of a newcomer everything is on its way: nothing can be added before that is confirmed.
+            let coming = x.base == 0 && x.era != 0
+            let age = tick - (if x.base == 0 && !coming { x.since } else { x.tick })
+            if coming && age < AGAIN || !coming && d.news[h] <= x.era { continue }
             let far = d.far[h].sqrt() / radius
-            let age = tick - (if x.base == 0 { x.since } else { x.sent })
             if x.era != 0 && age < 1 + (slow * far + 0.5).to_u32() { continue }
             let weight = w.kinds[x.kind.to_u64()].weight / (1.0 + 4.0 * far) * (if d.back[h] { 0.4 } else { 1.0 })
             // Eight steps for each doubling.
@@ -345,12 +355,12 @@ fn Viewer.choose(mut v: Viewer, w: Stage, mut d: Desk) {
         d.order[d.steps[i].to_u64()] = q.handle
         d.steps[i] += 1
     }
-    let room = w.desc.budget * 8
-    // The frame around it, and for each entry some bits to say which it is.
-    let used: u64 = 160 + w.shape.often.to_u64() * 5
-    if v.seen == 0 { used += 48 + w.shape.count.to_u64() * 43 }
+    // The frame around each packet, and for each entry some bits to say which it is.
+    let frame: u64 = 170 + w.shape.often.to_u64() * 6 + (if v.seen == 0 { 48 + w.shape.count.to_u64() * 43 } else { 0 })
     let step_size = 4 + size_of(v.held.len() / (d.wishes.len() + 1))
-    let (new, first) = (0u64, true)
+    let (total, limit) = (w.desc.budget * 8, packet * 8)
+    let (used, before, new, first) = (frame, 0u64, 0u64, true)
+    d.parts = 1
     for pass in 0..2u64 {
         let skipped = false
         for i in 0..d.order.len() {
@@ -363,15 +373,23 @@ fn Viewer.choose(mut v: Viewer, w: Stage, mut d: Desk) {
                 v.changes_size(w, x, h, d.marks[h])
             })
             // Newcomers take at most half at first, so that those already there keep moving.
-            if act == 2 && pass == 0 && new + cost > room / 2 && !d.own[h] {
+            if act == 2 && pass == 0 && new + cost > total / 2 && !d.own[h] {
                 skipped = true
                 continue
             }
-            if used + cost > room && !first { return }
+            if !first && before + used + cost > total { return }
+            if !first && used + cost > limit {
+                // The next packet.
+                if before + used + frame + cost > total { return }
+                before += used
+                used = frame
+                d.parts += 1
+            }
             first = false
             used += cost
             if act == 2 { new += cost }
             d.act[h] = act
+            d.part[h] = d.parts - 1
         }
         if !skipped { return }
     }
@@ -413,41 +431,49 @@ fn Viewer.changes_size(v: Viewer, w: Stage, x: Held, h: u64, mask: u64) -> u64 {
     if s.bits[f] != 0 { p.put((v.to_i64() - s.least[f].to_i64()).to_u64(), s.bits[f].to_u64()) } else { p.varint(zigzag(v.to_i64())) }
 }
 
-fn Viewer.encode(mut v: Viewer, w: Stage, mut d: Desk) -> Vec<u8> {
+fn Viewer.encode(mut v: Viewer, w: Stage, mut d: Desk) {
     let (m, n) = (w.shape.often.to_u64(), w.shape.count.to_u64())
-    let p = Pen { bytes: std.bytes.Bytes.with_capacity(w.desc.budget + 64) }
-    p.put(w.tick.to_u64(), 32)
-    p.put(v.used.to_u64(), 32)
-    // Until something is confirmed: a new beginning, and how to read what follows.
-    p.put(if v.seen == 0 { 1 } else { 0 }, 1)
-    if v.seen == 0 {
-        p.put(v.begun.to_u64(), 32)
-        p.put(n - 1, 5)
-        p.put(m, 6)
-        for f in 0..n {
-            p.put(w.shape.order[f].to_u64(), 5)
-            p.put(w.shape.bits[f].to_u64(), 6)
-            if w.shape.bits[f] != 0 { p.put(rhi.i32_bits(w.shape.least[f]).to_u64(), 32) }
-        }
-    } else { p.varint((w.tick - v.seen).to_u64()) }
     let flags = if m < n { m + 1 } else { m }
-    let count: u64 = 0
-    for a in d.act { if a != 0 { count += 1 } }
-    p.varint(count)
-    let rows = v.rows.len()
-    if count > 0 {
+    if d.sizes.len() != m * SIZES { d.sizes = Vec.filled(m * SIZES, 0u32) } else { for i in 0..m * SIZES { d.sizes[i] = 0 } }
+    let (usual, votes): (u64, i64) = (v.usual, 0)
+    v.packets.clear()
+    let counts: Vec<u64> = Vec.filled(d.parts.to_u64(), 0)
+    for h in 0..v.held.len() { if d.act[h] != 0 { counts[d.part[h].to_u64()] += 1 } }
+    for part in 0..d.parts {
+        v.seq += 1
+        let p = Pen { bytes: std.bytes.Bytes.with_capacity(std.num.min(w.desc.packet, w.desc.budget) + 64) }
+        p.put(v.seq.to_u64(), 32)
+        p.put(w.tick.to_u64(), 32)
+        // Until something is confirmed: a new beginning, and how to read what follows.
+        p.put(if v.seen == 0 { 1 } else { 0 }, 1)
+        if v.seen == 0 {
+            p.put(v.begun.to_u64(), 32)
+            p.put(n - 1, 5)
+            p.put(m, 6)
+            for f in 0..n {
+                p.put(w.shape.order[f].to_u64(), 5)
+                p.put(w.shape.bits[f].to_u64(), 6)
+                if w.shape.bits[f] != 0 { p.put(rhi.i32_bits(w.shape.least[f]).to_u64(), 32) }
+            }
+        } else { p.varint((v.seq - v.seen).to_u64()) }
+        // The inputs used go with their own thing, so that a client never repeats too few of them on an old state.
+        p.put(if part == 0 { 1 } else { 0 }, 1)
+        if part == 0 { p.put(v.used.to_u64(), 32) }
+        let count = counts[part.to_u64()]
+        p.varint(count)
+        v.flights.push(Batch { packet: v.seq, tick: w.tick, rows: count.to_u32() })
+        if count == 0 {
+            v.packets.push(p.finish())
+            continue
+        }
         let far = size_of(v.held.len() / count / 2)
         p.put(far, 5)
         for f in 0..m { p.put(v.widths[f].to_u64(), 5) }
         p.put(v.usual, flags)
-        // How large the changes are this time, for next time's widths.
-        let sizes: [u32; 32] = [0u32; 32]
-        let times: [u32; 32] = [0u32; 32]
-        let (usual, votes): (u64, i64) = (v.usual, 0)
         let next: u64 = 0
         for h in 0..v.held.len() {
             let act = d.act[h]
-            if act == 0 { continue }
+            if act == 0 || d.part[h] != part { continue }
             // How many handles were left out: whole times 2^far as ones, then the rest.
             let gap = h - next
             next = h + 1
@@ -455,9 +481,16 @@ fn Viewer.encode(mut v: Viewer, w: Stage, mut d: Desk) -> Vec<u8> {
             p.put(0, 1)
             p.put(gap, far)
             let x = v.held[h]
-            v.held[h].sent = w.tick
+            v.held[h].sent = v.seq
+            v.held[h].tick = w.tick
             v.held[h].era = w.era
-            v.rows.push(Row { handle: h.to_u32(), dressed: act == 2 || act == 1 && (d.marks[h] >> m) & 1 == 1, gone: act == 3 })
+            let mask = d.marks[h]
+            let dressed = act == 2 || act == 1 && (mask >> m) & 1 == 1
+            v.rows.push(Row { handle: h.to_u32(), dressed, gone: act == 3 })
+            if dressed {
+                v.held[h].dressed = w.era
+                v.held[h].dressed_at = v.seq
+            }
             let a = x.slot.to_u64() * n
             if act == 3 {
                 p.put(3, 2)
@@ -470,12 +503,9 @@ fn Viewer.encode(mut v: Viewer, w: Stage, mut d: Desk) -> Vec<u8> {
                 p.put(x.kind.to_u64(), 8)
                 p.varint(x.id.to_u64())
                 for f in 0..n { p.whole(w.shape, f, w.values[a + f]) }
-                v.held[h].dressed = w.era
-                v.held[h].dressed_at = w.tick
                 continue
             }
             p.put(0, 1)
-            let mask = d.marks[h]
             if votes == 0 { usual = mask }
             votes += if mask == usual { 1 } else { -1 }
             p.put(if mask == v.usual { 0 } else { 1 }, 1)
@@ -484,8 +514,7 @@ fn Viewer.encode(mut v: Viewer, w: Stage, mut d: Desk) -> Vec<u8> {
             for f in 0..m {
                 if (mask >> f) & 1 == 0 { continue }
                 let z = zigzag(w.values[a + f].to_i64() - v.have[b + f].to_i64())
-                sizes[f] += size_of(z).to_u32()
-                times[f] += 1
+                d.sizes[f * SIZES + size_of(z)] += 1
                 if w.shape.bits[f] != 0 && w.shape.bits[f] <= v.widths[f] {
                     p.whole(w.shape, f, w.values[a + f])
                 } else if size_of(z) <= v.widths[f].to_u64() {
@@ -496,19 +525,29 @@ fn Viewer.encode(mut v: Viewer, w: Stage, mut d: Desk) -> Vec<u8> {
                     p.varint(z)
                 }
             }
-            if (mask >> m) & 1 == 1 {
-                for f in m..n { p.whole(w.shape, f, w.values[a + f]) }
-                v.held[h].dressed = w.era
-                v.held[h].dressed_at = w.tick
+            if dressed { for f in m..n { p.whole(w.shape, f, w.values[a + f]) } }
+        }
+        v.packets.push(p.finish())
+    }
+    // What would have been shortest this time is what the next one uses.
+    v.usual = usual
+    for f in 0..m {
+        let sizes = d.sizes[f * SIZES..(f + 1) * SIZES]
+        let (small, large): (u64, u64) = (0, 0)
+        for k in 0..SIZES { large += sizes[k].to_u64() * ((k + 3) / 4 * 5) }
+        if large == 0 { continue }
+        let least = std.u64.MAX
+        for k in 1..32u64 {
+            small += sizes[k].to_u64()
+            large -= sizes[k].to_u64() * ((k + 3) / 4 * 5)
+            if small * k + large < least {
+                least = small * k + large
+                v.widths[f] = k.to_u8()
             }
         }
-        v.usual = usual
-        for f in 0..m { if times[f] > 0 { v.widths[f] = std.num.clamp(sizes[f] / times[f] + 1, 2, 31).to_u8() } }
-        v.flights.push(Batch { tick: w.tick, rows: (v.rows.len() - rows).to_u32() })
-    } else { v.flights.push(Batch { tick: w.tick, rows: 0 }) }
-    p.finish()
+    }
 }
 /// Bytes the server keeps for this member.
 pub fn Viewer.memory(v: Viewer) -> u64 {
-    512 + v.held.cap() * 48 + v.have.cap() * 4 + v.resting.cap() * 8 + v.flights.cap() * 8 + v.rows.cap() * 8 + v.said.cap() * 4 + v.packet.cap()
+    512 + v.held.cap() * 52 + v.have.cap() * 4 + v.resting.cap() * 8 + v.flights.cap() * 12 + v.rows.cap() * 8 + v.said.cap() * 4
 }
