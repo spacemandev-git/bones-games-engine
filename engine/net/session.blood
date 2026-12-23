@@ -153,6 +153,9 @@ pub struct Session {
     acked: u64 = 0
     /// A packet from here on has to be confirmed before more than `credit` goes to a new address. 0: no doubt.
     proving: u64 = 0
+    /// Numbers of the packets that `probe` made (0: none), and whether one of them arrived.
+    probes: [u64; 8] = [0u64; 8]
+    probed: bool = false
     credit: u64 = 0
     last_size: u64 = 0
     /// Of a server: where the numbers left out at a new address come from, and which were left out last.
@@ -279,6 +282,25 @@ fn Session.end(mut s: Session, why: str) {
     s.halves = []
     s.held = 0
 }
+/// Makes one small packet for an address that a packet came from, but that has not shown yet that it belongs to the other end: anybody
+/// on the way can send a copy from an address of their own. `anew`: this address was not tried before. Send nothing else there until
+/// `proven` is true; everything else goes on the old way.
+pub fn Session.probe(mut s: Session, now: u64, anew: bool, mut out: Vec<Vec<u8>>) {
+    let t = s.pace.tick(now)
+    if anew {
+        s.probes = [0u64; 8]
+        s.probed = false
+    }
+    if s.dial is .Some(_) || s.state is .Closed(_) { return }
+    s.probes[s.seq % 8] = s.seq
+    let g = Page { b: [0u8; 1175] }
+    g.u8(PING)
+    // It is not among the `trips`: when it gets lost, that says nothing about the way in use.
+    s.post(t, g, Trip { n: 0, at: t, size: 0, from: 0, len: 0, told: 0 }, false, mut out)
+}
+/// Whether the other end says that a packet of `probe` arrived: a copier cannot. Then route there and call `moved`, which has its own
+/// proof before much is sent, for the other end itself may lie about where it is.
+pub fn Session.proven(s: Session) -> bool { s.probed }
 /// Packets now go to another address, or through another socket. The new way is tried gently, and a server sends little until the
 /// new address has shown that it hears us.
 pub fn Session.moved(mut s: Session) {
@@ -288,6 +310,8 @@ pub fn Session.moved(mut s: Session) {
     s.said = 0
     s.lose_until(std.u64.MAX)
     s.calmed = s.seq
+    s.probed = false
+    s.probes = [0u64; 8]
     if s.server {
         // Up to a million numbers are left out, so that only who hears us there can say which one arrived.
         s.dice = std.hash.blake3_derive_key("bones net session gap 1", s.dice)
@@ -568,6 +592,19 @@ fn Session.drop_half(mut s: Session, k: u64) {
     let _ = s.halves.try_remove(k)
 }
 
+/// Whether a HAVE whose newest is `top` says that packet `n` arrived.
+fn Item.has(i: Item, n: u64, top: u64) -> bool {
+    if n > top { return false }
+    let (high, low) = (top, top - std.num.min(top, i.c))
+    for j in 0..i.data.len() / 4 + 1 {
+        // From `high` down to just above `low`.
+        if n > low { return n <= high }
+        if j == i.data.len() / 4 { break }
+        high = low - std.num.min(low, std.bytes.load_u16_le(i.data, j * 4).to_u64())
+        low = high - std.num.min(high, std.bytes.load_u16_le(i.data, j * 4 + 2).to_u64())
+    }
+    false
+}
 /// The other end says what it has: the newest, how many without a gap before it, then gaps and runs in turn.
 fn Session.heed(mut s: Session, t: u64, i: Item) {
     let top = whole(i.a, s.seq)
@@ -577,25 +614,12 @@ fn Session.heed(mut s: Session, t: u64, i: Item) {
         s.close("Something was confirmed that was never sent.")
         return
     }
-    let runs = i.data.len() / 4
     let busy = s.in_air * 2 >= s.window
     let kept: u64 = 0
+    for n in s.probes { if n != 0 && i.has(n, top) { s.probed = true } }
     for k in 0..s.trips.len() {
         let r = s.trips[k]
-        let got = false
-        if r.n <= top {
-            let (high, low) = (top, top - std.num.min(top, i.c))
-            for j in 0..runs + 1 {
-                // From `high` down to just above `low`.
-                if r.n > low {
-                    got = r.n <= high
-                    break
-                }
-                if j == runs { break }
-                high = low - std.num.min(low, std.bytes.load_u16_le(i.data, j * 4).to_u64())
-                low = high - std.num.min(high, std.bytes.load_u16_le(i.data, j * 4 + 2).to_u64())
-            }
-        }
+        let got = i.has(r.n, top)
         if got {
             s.in_air -= r.size
             s.floor = std.num.max(s.floor, r.told)
