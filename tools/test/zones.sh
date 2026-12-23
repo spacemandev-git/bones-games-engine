@@ -4,6 +4,7 @@
 #   walk   nobody may jump, vanish or lose their zone (default: 96 walkers, 40 s)
 #   stay   the same away from the borders, to see what a busy machine does by itself
 #   kill   meanwhile one zone after the other is killed with -9, two seconds later it starts again; at the end everybody is there, once
+# WAY=ws: players come by WebSocket instead of UDP.
 set -eu
 cd "$(dirname "$0")/../.."; mkdir -p build
 how=${1:-walk}; walkers=${2:-96}; seconds=${3:-40}; crews=$((walkers / 12))
@@ -16,8 +17,8 @@ trap cleanup EXIT; trap 'exit 130' INT TERM
 head -c 32 /dev/urandom >"$dir/realm.key"; chmod 600 "$dir/realm.key"
 { echo "key realm.key"; echo "desk 1"; n=0
   for area in "-200 -200 0 0" "0 -200 200 0" "-200 0 0 200" "0 0 200 200"; do
-    n=$((n + 1)); echo "zone $n zone$n $area play=udp://127.0.0.1:$((port + n)) link=127.0.0.1:$((port + 10 + n))"
-  done; echo "zone 5 zone5 apart play=udp://127.0.0.1:$((port + 5)) link=127.0.0.1:$((port + 15))"; } >"$dir/zones.map"
+    n=$((n + 1)); echo "zone $n zone$n $area play=${WAY:-udp}://127.0.0.1:$((port + n)) link=127.0.0.1:$((port + 10 + n))"
+  done; echo "zone 5 zone5 apart play=${WAY:-udp}://127.0.0.1:$((port + 5)) link=127.0.0.1:$((port + 15))"; } >"$dir/zones.map"
 open() { "$ZONES_SERVER" --map "$dir/zones.map" --zone "zone$1" --data "$dir/$1" 2>>"$dir/$1.log" & eval "z$1=$!"; }
 for n in 1 2 3 4 5; do open $n; done
 i=0; key=; while [ $i -lt 50 ] && [ -z "$key" ]; do sleep 0.1; key=$(sed -n 's/^key //p' "$dir/1.log" | head -1); i=$((i + 1)); done
@@ -25,7 +26,7 @@ i=0; key=; while [ $i -lt 50 ] && [ -z "$key" ]; do sleep 0.1; key=$(sed -n 's/^
 sleep 0.3; for n in 1 2 3 4 5; do eval "kill -0 \$z$n" || { cat "$dir/$n.log"; exit 1; }; done
 crowd=; bad=0; k=0
 while [ $k -lt $crews ]; do
-  "$WALKERS" $how "udp://127.0.0.1:$((port + 1))" "$key" $((walkers / crews)) "$seconds" $((1 + k * (walkers / crews))) >"$dir/crew$k" 2>&1 & crowd="$crowd $!"; k=$((k + 1))
+  "$WALKERS" $how "${WAY:-udp}://127.0.0.1:$((port + 1))" "$key" $((walkers / crews)) "$seconds" $((1 + k * (walkers / crews))) >"$dir/crew$k" 2>&1 & crowd="$crowd $!"; k=$((k + 1))
 done
 kills=0
 if [ "$how" = kill ]; then
