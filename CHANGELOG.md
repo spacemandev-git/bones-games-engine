@@ -233,6 +233,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Windmill Village: the child you play is low-poly, `rambler` of `cast`: a face you can read from afar, and a scarf that flies.
 
 ### Fixed
+- `cast`: aprons lie over what moves below them. The apron of townspeople with a skirt bends at the same corners as the skirt, so no stride tears a notch into it; bibs and straps of all aprons lie on the shirt; and thin leather no longer shows dark patches of its inner side when it is twisted.
 - `anim`, `cast`: a frame of no length, of a negative or unknown one, or of many seconds no longer breaks a figure: walkers, springs, cloaks, crowds and creatures stay as they were or go on calmly. The tails of `thornback` and `gustling` no longer flip about at 30 ticks a second.
 - `cast`: clothes fit closer and keep apart in motion. Belts sit at the crest of the hips, pouches, swords and plates ride on the skirt below them, a lap rises over a lifted thigh without lifting the belt, sleeves close at the shoulder, and arms and calves give way instead of passing through. In the lap of who sits, crouches or gets up a skirt lies on the thighs and falls between them. Leather is dull, no longer as if wet. A hood thrown back starts at the nape, and the cloth round the neck is whole on all sides.
 - `cast`: skirts, kilts and cloaks of somebody who lies, sits on the ground or gets up fall to the ground or lie on the thighs, instead of standing off like a barrel, and stay above the ground.
