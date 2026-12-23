@@ -19,6 +19,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - The Bones skill, CLI and MCP share 39 gameplay and rendering techniques. `guide --idea` finds relevant APIs and tests. `new --idea` selects a starter and tunes jump, impact and shake settings in `side` and `tiles`.
 - `gfx.Baked` loads a saved probe volume once and lights static and moving objects. Brightness is adjustable and direct lights and shadows stay live.
 - `gi.Gi.bake` saves one to four cascades after a native render. `gi_demo` can bake a room and play it back with or without the wandering lamp.
+- Scenes can attach a baked volume with `sky bake=room.bgi`, tune its strength with `bounce`, and set sun width, roof darkening, ambient occlusion and its radius. The scene viewer can bake static geometry and lamps.
 
 ### Changed
 - On the web, synchronous `rhi.read_now` and `read_pixels` return zero-filled buffers. Use `read_start` and `read_done` across frames to read GPU data.
@@ -47,6 +48,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `tools/test.sh` includes tests under `grafts/` and checks full runs against the compiler’s list. Large test groups get separate logs and deadlines even with one worker.
 - Spawning in midair gives no free jump. Teleporting clears queued jumps, and the `side` starter plays the sound at takeoff.
 - Hardware rays decode packed texture layers correctly for cutouts and reflections, and release temporary shaders and layouts after setup.
+- Levels now load IES lamp profiles from the asset folder. The weather sky respects scene contact shadows and screen reflections.
 
 ### Faster
 - Realm handles a batch of WebSocket closures in one pass over connected players.

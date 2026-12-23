@@ -96,6 +96,10 @@ pub struct Level {
     editor: Option<scene.Editor> = Option.None
     built: Option<scene.Built> = Option.None
     assets: Vec<Asset> = []
+    /// Offline tools can opt into retaining model data before the first `follow`.
+    pub baking: bool = false
+    bad_placement: bool = false
+    originals: Vec<(u32, geo.Model)> = []
     props: Vec<Prop> = []
     skins: Vec<Skin> = []
     models: Map<str, u32> = Map.new()
@@ -212,13 +216,18 @@ pub fn Level.save(l: Level) -> str { if l.editor is .Some(e) { e.doc.text() } el
 /// True when every file the scene names is here, or known to be missing.
 fn Level.fetch(mut l: Level, k: Kit, d: scene.Doc) -> bool needs { rhi.Plat } {
     let want: Vec<str> = []
-    for i in d.flatten(l.schemas).items { for b in i.blocks { if b.word == "model" || b.word == "sound" || b.word == "material" || b.word == "decal" { if b.has("file") { want.push(b.raw("file").to_owned()) } } } }
-    for i in d.flatten(l.schemas).items { if i.block("building") is .Some(b) { if l.schemas.num(b, "worn") > 0.0 { for w in town.WEAR { want.push("$w.mat") } } } }
-    for w in want { if !l.has(w) { l.assets.push(Asset { name: w.clone(), ticket: rhi.Plat.file_open(k.path(w)) }) } }
-    for i in d.flatten(l.schemas).items { for b in i.blocks {
-        let w = b.raw("file").to_owned()
-        if b.word == "effect" && !w.is_empty() && !l.has(w) { l.assets.push(Asset { name: w.clone(), ticket: rhi.Plat.file_open(k.path(w)) }) }
+    let flat = d.flatten(l.schemas)
+    for i in flat.items { for b in i.blocks {
+        if b.word == "model" || b.word == "sound" || b.word == "material" || b.word == "decal" || b.word == "effect" {
+            if !b.raw("file").is_empty() { want.push(b.raw("file").to_owned()) }
+        }
+        if b.word == "light" && b.has("ies") && lighting_file(b.raw("ies"), ".ies") { want.push(b.raw("ies").to_owned()) }
+        if b.word == "sky" && b.has("bake") && !l.baking {
+            if lighting_file(b.raw("bake"), ".bgi") { want.push(b.raw("bake").to_owned()) } else { app.log("level: bake needs a relative .bgi path under assets") }
+        }
+        if b.word == "building" && l.schemas.num(b, "worn") > 0.0 { for w in town.WEAR { want.push("$w.mat") } }
     } }
+    for w in want { if !l.has(w) { l.assets.push(Asset { name: w.clone(), ticket: rhi.Plat.file_open(k.path(w)) }) } }
     let all = true
     let sides: Vec<Asset> = []
     for a in mut l.assets {
@@ -228,7 +237,8 @@ fn Level.fetch(mut l: Level, k: Kit, d: scene.Doc) -> bool needs { rhi.Plat } {
             all = false
             continue
         }
-        a.bytes = Vec.filled(if n < 0 { 0 } else { n.to_u64() }, 0u8)
+        let too_big = n > 0 && n.to_u64() > gfx.bake_size(gfx.PROBE_CASCADES) + 64 && std.text.ascii_lower_str(a.name).ends_with(".bgi")
+        a.bytes = Vec.filled(if n < 0 || too_big { 0 } else { n.to_u64() }, 0u8)
         let _ = rhi.Plat.file_read(a.ticket, mut a.bytes)
         if n < 0 && a.else_at.len() > 0 {
             let next = a.else_at[0].clone()
@@ -282,7 +292,11 @@ fn Level.rebuild(mut l: Level, mut k: Kit) needs { rhi.Host, rhi.Plat, std.tasks
     let boxes: Vec<(str, math.Aabb)> = [(p.key.clone(), p.box) for p in l.props]
     let bad: Vec<scene.Problem> = []
     let _ = e.settle({ m => box_of(boxes, m) }, { x, z => height_of(map, land, x, z) }, mut bad)
-    for p in bad { app.log(p.text()) }
+    l.bad_placement = false
+    for p in bad {
+        if p.severity is .Error { l.bad_placement = true }
+        app.log(p.text())
+    }
     let b = e.doc.build(l.schemas, { m => box_of(boxes, m) }, { x, z => height_of(map, land, x, z) })
     for p in b.flat.problems { app.log(p.text()) }
     l.movers.clear()
@@ -377,8 +391,8 @@ fn Level.shape_ground(mut l: Level, mut k: Kit, f: scene.Flat) -> bool needs { r
             land.uv[v * 2] = p.x + 3.0 * noise(p.x * 0.13, p.z * 0.13, 81)
             land.uv[v * 2 + 1] = p.z + 3.0 * noise(p.x * 0.13, p.z * 0.13, 82)
         }
-        k.batch.add(grain.on(land, math.Vec3.splat(lift)))
-    } else { k.batch.add_mesh(land, geo.Material { albedo: math.Vec3.ONE, rough: 0.95 }) }
+        l.add_model(mut k, grain.on(land, math.Vec3.splat(lift)))
+    } else { l.add_mesh(mut k, land, geo.Material { albedo: math.Vec3.ONE, rough: 0.95 }) }
     k.batch.name(l.ground_model, "ground", "ground")
     l.ground_body = l.world.add(phys.BodyDesc { shape: l.world.heights(g), kind: .Static, ground: geo.GRASS, friction: 0.8 })
     k.fx.set_ground(g)
@@ -399,7 +413,7 @@ fn Level.load_prop(mut l: Level, mut k: Kit, b: scene.Block) needs { rhi.Host, r
             return
         } }
         let m = made.finish(BAKE)
-        let id = k.batch.add(still(m))
+        let id = l.add_model(mut k, still(m))
         k.batch.name(id, stem(file), class_of(file))
         l.props.push(Prop { key, model: id, hulls: made.hulls(24), box: made.bounds() })
         return
@@ -432,7 +446,7 @@ fn Level.load_prop(mut l: Level, mut k: Kit, b: scene.Block) needs { rhi.Host, r
         let from = coarse_from(hi.sub(lo).length(), triangles(q).to_f32() / std.num.max(triangles(m), 1).to_f32())
         coarse.push(Coarse { model: k.batch.add(still(q)), from })
     }
-    let id = k.batch.add(still(m))
+    let id = l.add_model(mut k, still(m))
     k.batch.name(id, stem(file), class_of(file))
     for c in coarse { k.batch.name(c.model, stem(file), class_of(file)) }
     l.props.push(Prop { key, model: id, hulls: parts, box: math.Aabb { min: lo, max: hi }, coarse })
@@ -532,8 +546,9 @@ fn Level.solid_model(mut l: Level, mut k: Kit, kind: scene.Shape, b: scene.Block
     let made = if worn is .Some(n) {
         let q = apart(mesh)
         metre_uv(mut q, size)
-        k.batch.add(l.skins[n].on(q, if b.has("color") { c } else { math.Vec3.ONE }))
-    } else { k.batch.add_mesh(mesh, m) }
+        let painted = l.skins[n].on(q, if b.has("color") { c } else { math.Vec3.ONE })
+        l.add_model(mut k, painted)
+    } else { l.add_mesh(mut k, mesh, m) }
     k.batch.name(made, shape_word(kind), "thing")
     l.models.insert(key, made)
     made
@@ -554,7 +569,9 @@ fn Level.lamp(mut l: Level, mut k: Kit, i: scene.Item, g: scene.Block) -> gfx.Li
     let size = scene.parse_numbers(s.value(g, "size"), "m") ?? [1.0f32, 1.0]
     let profile = k.frame.profile(s.value(g, "profile"))
     let file = g.raw("ies").to_owned()
-    if !file.is_empty() {
+    if !file.is_empty() && !lighting_file(file, ".ies") {
+        app.log("level: ies needs a relative .ies path under assets")
+    } else if !file.is_empty() {
         if l.profiles.get_cloned(file) is .Some(id) { profile = id } else {
             try { profile = k.frame.add_profile(gfx.Profile.from_ies(l.text_of(file))?) } catch { _ => app.log("level: $file is not an IES file of type C") }
             l.profiles.insert(file.clone(), profile)
@@ -696,7 +713,7 @@ fn Level.build_house(mut l: Level, mut k: Kit, mut t: Thing, i: scene.Item, g: s
     q.pack(48.0)
     let ids: Vec<u32> = []
     for m in q.models {
-        ids.push(k.batch.add(m))
+        ids.push(l.add_model(mut k, m))
         k.batch.name(ids[ids.len() - 1], h.kind, "building")
     }
     for p in q.placed { t.draws.push(Draw { model: ids[p.model.to_u64()], at: i.world.mul(p.at), tint: p.tint.extend(1.0) }) }
@@ -809,7 +826,13 @@ fn Level.waters(l: Level, mut k: Kit, f: scene.Flat) needs { rhi.Host } {
     k.pools.set(all)
 }
 /// The scene's `sun` and `sky` blocks set the kit's; without them the kit keeps its own.
-fn Level.weather(l: Level, mut k: Kit, f: scene.Flat) {
+fn Level.weather(l: Level, mut k: Kit, f: scene.Flat) needs { rhi.Host, rhi.Plat } {
+    let path = ""
+    let strength: f32 = 1.0
+    if k.saved_ao.take() is .Some(old) {
+        k.frame.post.ao = old.0
+        k.frame.post.ao_radius = old.1
+    }
     let s = l.schemas
     for i in f.items {
         if i.block("sun") is .Some(b) {
@@ -820,6 +843,7 @@ fn Level.weather(l: Level, mut k: Kit, f: scene.Flat) {
             k.env.sun_dir = math.Vec3.new(x.sin() * y.cos(), y.sin(), -x.cos() * y.cos())
             k.env.sun_color = s.color(b, "color").scale(s.num(b, "power"))
             k.env.contact = s.num(b, "contact")
+            k.env.sun_width = s.num(b, "width")
         }
         if i.block("sky") is .Some(b) {
             k.env.zenith = s.color(b, "zenith")
@@ -828,8 +852,17 @@ fn Level.weather(l: Level, mut k: Kit, f: scene.Flat) {
             k.env.fog_density = s.num(b, "fog")
             k.env.exposure = s.num(b, "exposure")
             k.env.mirror = s.num(b, "mirror")
+            k.env.roofs = s.num(b, "roofs")
+            if b.has("ao") || b.has("ao_radius") {
+                if k.saved_ao.is_none() { k.saved_ao = .Some((k.frame.post.ao, k.frame.post.ao_radius)) }
+                if b.has("ao") { k.frame.post.ao = s.num(b, "ao") }
+                if b.has("ao_radius") { k.frame.post.ao_radius = s.num(b, "ao_radius") }
+            }
+            path = b.raw("bake").to_owned()
+            strength = s.num(b, "bounce")
         }
     }
+    if !l.baking { l.lighting(mut k, path, strength) }
 }
 /// Bakes or refreshes the walkable mesh.
 fn Level.map_walks(mut l: Level) needs { std.tasks.Tasks } {

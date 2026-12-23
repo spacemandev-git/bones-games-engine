@@ -1,5 +1,9 @@
 # scene
 
+For lighting, `sun width=3 contact=0.3` sets the apparent width in degrees and the contact distance in metres.
+`sky ao=0.9 ao_radius=0.6 roofs=0.9` darkens corners and blocks sky under roofs.
+For baked bounce put `sky bake=hall.bgi bounce=1` in the scene. See [baking a room](../../docs/uses/games-in-3d.md#lighting-a-room).
+
 Worlds as text that agents write, check and change, and that a running game follows. No editor. See `games/scene_demo`.
 
 ```

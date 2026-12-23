@@ -1,0 +1,78 @@
+namespace kit
+
+/// Only relative lighting assets belong in a level. The kit supplies the game folder.
+fn lighting_file(path: view str, suffix: str) -> bool {
+    if !std.text.ascii_lower_str(path.to_owned()).ends_with(suffix) || path.starts_with("/") || path.contains("\\") || path.contains(":") || path.contains("%") { return false }
+    for part in path.to_owned().split("/") { if part.is_empty() || part == "." || part == ".." { return false } }
+    true
+}
+
+/// A level owns the asset bytes. The frame keeps just one volume, even across edits or changes of level.
+fn Level.lighting(l: Level, mut k: Kit, name: str, strength: f32) needs { rhi.Host, rhi.Plat } {
+    let path = if !lighting_file(name, ".bgi") { "" } else { k.path(name) }
+    if path != k.volume_path {
+        if k.volume.take() is .Some(old) {
+            k.frame.set_gi(.None)
+            old.destroy()
+        }
+        k.volume_path = path
+        if !k.volume_path.is_empty() {
+            for a in l.assets { if a.name == name {
+                k.volume = gfx.Baked.open(a.bytes)
+                break
+            } }
+            if k.volume is .Some(v) {
+                v.apply(mut k.frame)
+                app.log("level: $name lights the scene with ${v.cascades} probe cascades")
+            } else {
+                k.volume_path = ""
+                app.log("level: cannot load $name, using sky lighting")
+            }
+        }
+    }
+    if k.volume is .Some(v) { v.strength(strength) }
+}
+
+fn Level.add_model(mut l: Level, mut k: Kit, m: geo.Model) -> u32 needs { rhi.Host } {
+    let id = k.batch.add(m)
+    if l.baking { l.originals.push((id, m.clone())) }
+    id
+}
+fn Level.add_mesh(mut l: Level, mut k: Kit, m: geo.Mesh, material: geo.Material) -> u32 needs { rhi.Host } {
+    if !l.baking { return k.batch.add_mesh(m, material) }
+    l.add_model(mut k, geo.Model { meshes: [geo.Mesh { material: 0, ..m.clone() }], materials: [material] })
+}
+
+/// The static part of a level at load time. Models and instances share batch IDs.
+pub struct StaticScene {
+    pub models: Vec<(u32, geo.Model)>
+    pub instances: Vec<(u32, math.Mat4, math.Vec3)> = []
+    pub lights: Vec<gfx.Light> = []
+    pub valid: bool = false
+}
+/// Set `baking` before `follow`, then take this once when the level is ready.
+/// Leave out moving, flickering and explicitly excluded things. A door leaf or character is never in `draws`.
+pub fn Level.take_static(mut l: Level) -> StaticScene {
+    let scene = StaticScene { models: std.mem.take(mut l.originals) }
+    let .Some(b) = l.built else { return scene }
+    if l.bad_placement { return scene }
+    for p in b.flat.problems { if p.severity is .Error { return scene } }
+    if l.editor is .Some(e) { for p in e.doc.problems { if p.severity is .Error { return scene } } }
+    if l.ground_model != NONE { scene.instances.push((l.ground_model, math.Mat4.IDENTITY, math.Vec3.ONE)) }
+    for n in 0..l.things.len() {
+        let t = l.things[n]
+        if t.gone || t.loose != NONE || t.mover >= 0 || b.flat.tagged(n.to_u32(), "no_bake") { continue }
+        let item = b.flat.items[n]
+        if item.block("pickup").is_some() { continue }
+        if item.block("body") is .Some(body) && l.schemas.value(body, "kind") != "static" { continue }
+        for block in item.blocks { if block.word == "model" {
+            let key = prop_key(block)
+            let found = for p in l.props { if p.key == key { break true } } else { false }
+            if !found { return scene }
+        } }
+        for d in t.draws { scene.instances.push((d.model, b.flat.items[n].world.mul(d.at), axis(d.tint))) }
+        for lamp in t.lamps { if lamp.flicker == 0.0 { scene.lights.push(lamp.light) } }
+    }
+    scene.valid = true
+    scene
+}

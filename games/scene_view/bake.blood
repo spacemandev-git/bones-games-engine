@@ -1,0 +1,65 @@
+namespace scene_view
+
+/// Offline probe bake. Use the level's fixed sky colours and sun, without clouds or a moving camera.
+fn bake(args: [str]) -> u8 needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    if args.len() != 4 { return 1 }
+    let count = std.num.parse_u64(args[1]) ?? 0
+    let spacing = (std.num.parse_f64(args[2]) ?? 0.0).to_f32()
+    if count < 1 || count > 4 || !spacing.is_finite() || spacing < 0.25 || spacing > 4.0 { return 1 }
+    let g = open_scene(true)
+    let start = std.perf.now_ns()
+    // Native file_open finishes synchronously. Extra passes resolve FBX side files and alternate paths.
+    for _ in 0..16u32 { if g.level.follow(mut g.k) { break } }
+    if !g.level.ready {
+        app.log("The scene or one of its includes could not be loaded.")
+        return 1
+    }
+    let centre = g.level.bounds().center()
+    if !args[3].is_empty() {
+        let v = [(std.num.parse_f64(p) ?? 0.0).to_f32() for p in args[3].split(",")]
+        if v.len() != 3 { return 1 }
+        for x in v { if !x.is_finite() || x.abs() > 1000000.0 { return 1 } }
+        centre = math.Vec3.new(v[0], v[1], v[2])
+    }
+    let parts = g.level.take_static()
+    if !parts.valid {
+        app.log("Fix the scene or its missing models before baking.")
+        return 1
+    }
+    if parts.instances.is_empty() || parts.instances.len() > 65536 {
+        app.log("A bake needs between 1 and 65536 static instances.")
+        return 1
+    }
+    let camera = gfx.Camera { eye: centre, target: centre.sub(math.Vec3.Z) }
+    let light = gi.Gi.new(mut g.k.frame, gi.GiDesc { spacing, quality: .High, max_instances: parts.instances.len().to_u32() })
+    let ids: Map<u32, u32> = Map.new()
+    for m in parts.models { ids.insert(m.0, light.add(m.1)) }
+    for t in parts.instances {
+        let .Some(id) = ids.get_cloned(t.0) else { return 1 }
+        light.push_tinted(id, t.1, t.2)
+    }
+    if light.scene.instances() == 0 {
+        app.log("The bake has no opaque geometry.")
+        return 1
+    }
+    let n = count.to_u32()
+    for step in 0..128u32 {
+        g.k.frame.begin(64, 64, 0.0, camera, g.k.env, parts.lights)
+        light.upload(mut g.k.frame)
+        let cmd = rhi.Cmd.new()
+        light.compute_probes(g.k.frame, mut cmd)
+        if !cmd.submit() { return 1 }
+        if step >= 63 && step % 8 == 7 && light.bake_samples(n) >= 16 { break }
+    }
+    let samples = light.bake_samples(n)
+    let .Some(data) = light.bake(n) else {
+        app.log("The GPU could not finish all probes.")
+        return 1
+    }
+    let error = rhi.take_error()
+    if !error.is_empty() { app.log(error); return 1 }
+    if rhi.Plat.file_write("build/light.bgi", data) != 0 { return 1 }
+    app.log("baked static instances ${light.scene.instances()}, static lights ${parts.lights.len()}, centre ${centre.x},${centre.y},${centre.z} in ${(std.perf.now_ns() - start) / 1000000} ms")
+    app.log("cascades $n at ${spacing} m, at least $samples updates per probe, ${data.len()} bytes")
+    0
+}
