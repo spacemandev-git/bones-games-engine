@@ -7,7 +7,8 @@ cd "$(dirname "$0")/../engine/rhi/third_party" 2>/dev/null || { mkdir -p "$(dirn
 ver=v29.0.1.1
 case "$(uname -sm)" in
   "Darwin arm64") a=wgpu-macos-aarch64-release.zip; d=macos-arm64; h=a5797a37b1adf720bcd5dcffb291edbbd5b7b14be0a3874c28e6393a655a7a3e ;;
-  "Linux x86_64") a=wgpu-linux-x86_64-release.zip; d=linux-x64; h=95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a ;;
+  "Linux x86_64") a=wgpu-linux-x86_64-release.zip; d=linux; h=95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a ;;
+  "Linux aarch64") a=wgpu-linux-aarch64-release.zip; d=linux; h=015fcdf1dbae82e614a783cc38017e5399ae0927a889fe9b69c9b664bc61b47a ;;
   *) echo "no pinned wgpu-native for $(uname -sm)" >&2; exit 1 ;;
 esac
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT

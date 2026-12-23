@@ -203,7 +203,7 @@ int32_t bones_gpu_submit(const uint32_t *c, size_t n) { if (!D || lost) return -
       case 20: { WGPUBuffer b = get(BUF, c[0]); NEED(b); wgpuCommandEncoderClearBuffer(E, b, c[1], c[2] ? c[2] : WGPU_WHOLE_SIZE); c += 3; break; }
       default: goto bad; } }
   NEED(!R && !C);
-  WGPUCommandBuffer b = wgpuCommandEncoderFinish(E, NULL); wgpuCommandEncoderRelease(E); if (!b) return -1;
+  WGPUCommandBuffer b = wgpuCommandEncoderFinish(E, NULL); wgpuCommandEncoderRelease(E); if (!b) { qused = used; return -1; }
   if (errcount != e0) { wgpuCommandBufferRelease(b); qused = used; return -1; } // sending it would end the program
   wgpuQueueSubmit(Q, 1, &b); wgpuCommandBufferRelease(b); return errcount == e0 ? 0 : -1;
 bad: qused = used; bones_fail("submit: command %u at word %zu of %zu is cut short, out of place or names something that is gone", op, at, n); if (R) { wgpuRenderPassEncoderEnd(R); wgpuRenderPassEncoderRelease(R); } if (C) { wgpuComputePassEncoderEnd(C); wgpuComputePassEncoderRelease(C); } wgpuCommandEncoderRelease(E); return -1; }

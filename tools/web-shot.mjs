@@ -1,6 +1,6 @@
 // node tools/web-shot.mjs GAME OUT.png [frames] [query]: runs a web build in headless Chromium, fails on any GPU error. LOG=1 also prints what the page logs.
 import { createServer } from 'node:http'; import { readFileSync } from 'node:fs'; import { join, extname } from 'node:path'
-import { launch } from './chromium.mjs'
+import { launch } from './browser.mjs'
 const [game, out, frames = '30', query = ''] = process.argv.slice(2), root = join('build/web', game)
 const mime = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm' }
 const srv = createServer((q, r) => { try { const p = decodeURIComponent(new URL(q.url, 'http://x').pathname); if (p.includes('..')) throw 0; const f = join(root, p === '/' ? 'index.html' : p); const b = readFileSync(f); r.setHeader('content-type', mime[extname(f)] || 'application/octet-stream'); r.end(b) } catch { r.statusCode = 404; r.end() } }).listen(0, '127.0.0.1')

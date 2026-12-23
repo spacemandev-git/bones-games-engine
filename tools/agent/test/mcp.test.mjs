@@ -6,7 +6,7 @@ import { connect } from 'node:net'
 import { statSync, existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { ROOT, Session, alive, sleep, exec } from '../core.mjs'
-import { start, Link, discard, forget } from '../link.mjs'
+import { start, Link, Runs, discard, forget } from '../link.mjs'
 import { build } from '../build.mjs'
 import { decode } from '../png.mjs'
 
@@ -53,13 +53,33 @@ test('several assistants build and run the same game at once', async () => {
   const l = [new Client(), new Client(), new Client()]; await Promise.all(l.map(x => x.init())); const r = await Promise.all(l.map((x, i) => x.tool('screenshot', { game: 'agent_demo', size: '320x180', play: `hold W ${i * 300 + 300}ms` }))); r.forEach(x => assert.ok(!x.isError, x.text)); assert.equal(new Set(r.map(x => /player \S+ \S+ \S+/.exec(x.text)[0])).size, 3); for (const x of l) x.p.stdin.end()
 })
 
+/// Processes of the program at `path`.
+const running = async path => (await exec('pgrep', ['-f', path])).out.split('\n').filter(Boolean).length
+const until = async (f, ms) => { for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) if (await f()) return true; return false }
+test('an interrupted command takes its game with it', async () => {
+  const s = 'test-int', exe = join(new Session(s).dir, 'bin/starter'); await build({ session: new Session(s) }, 'starter', false)
+  const p = spawn(join(ROOT, 'tools/bones'), ['screenshot', 'starter', '--frame', '20000'], { env: { ...process.env, BONES_SESSION: s }, stdio: 'ignore' }), gone = new Promise(ok => p.on('exit', ok))
+  assert.ok(await until(async () => await running(exe) > 0, 60000)); p.kill('SIGTERM'); assert.ok(await Promise.race([gone.then(() => true), sleep(8000)]), 'the command ended'); assert.ok(await until(async () => await running(exe) === 0, 3000), 'the game ended')
+})
+test('a new server stops the games of one that was killed', async () => {
+  const dead = spawn('true'); await new Promise(ok => dead.on('exit', ok)); const s = new Session('mcp-' + dead.pid), exe = await build({ session: new Session('test') }, 'agent_demo', false), p = start(s, 'agent_demo', { exe, size: '64x64', paused: true })
+  Runs.keep(s, p.r); const d = new Client(); await d.init(); assert.ok(await until(() => p.code !== undefined || p.sig, 5000)); assert.ok(await until(() => !existsSync(s.dir), 3000))
+})
+test('a web game serves its callers in turn', async () => {
+  const s = new Session('test'), p = start(s, 'agent_demo', { web: await build({ session: s }, 'agent_demo', true), size: '64x64', paused: true })
+  try {
+    const a = await Link.open(p.r); await a.ask('state'); const long = a.ask('step 3000 none', { timeout: 60000 }), b = Link.open(p.r).then(l => l.ask('speed 0.5', { timeout: 60000 }))
+    assert.equal((await long).tick, 3000); assert.equal((await a.ask('state')).tick, 3000); a.close(); assert.equal((await b).tick, undefined)
+  } finally { discard(p.r) }
+})
+
 test('the socket of a game lets only the token in', async () => {
   const ctx = { session: new Session('test') }, exe = await build(ctx, 'agent_demo', false), p = start(ctx.session, 'agent_demo', { exe, size: '64x64', paused: true })
   try {
     const l = await Link.open(p.r); await l.ask('state'); assert.equal(statSync(p.r.sock).mode & 0o777, 0o600); assert.equal(statSync(p.r.dir).mode & 0o777, 0o700); l.close()
     const say = t => new Promise(ok => { const s = connect(p.r.sock); let got = ''; s.on('connect', () => s.write(t)); s.on('data', d => { got += d; if (got.includes('\n')) { s.destroy(); ok(got) } }); s.on('error', () => {}); s.on('close', () => ok(got)); setTimeout(() => { s.destroy(); ok(got) }, 1500) })
     assert.equal(await say('1 state\n'), ''); assert.equal(await say('x'.repeat(48) + '\n1 state\n'), ''); assert.equal(await say(p.r.token.slice(0, -1) + '\n1 state\n'), ''); assert.equal(await say(p.r.token + 'x\n1 state\n'), ''); assert.equal(await say('\n1 state\n'), ''); assert.match(await say(p.r.token + '\n1 state\n'), /"ok":true/)
-    assert.match(await say(p.r.token + '\nrubbish\n'), /"ok":false/); assert.match(await say(p.r.token + '\n1 step 999999999999999999999 none\n'), /from 1 to 36000/); assert.match(await say(p.r.token + '\n1 step 2 none 9999999999999:1:nan:x 1:999999:0:0\n'), /"id":1/); assert.match(await say(p.r.token + '\n1 camera 1 2\n'), /needs eye/); assert.match(await say(p.r.token + '\n1 speed -4\n'), /0.01 to 4/); assert.equal(await say(p.r.token + '\n' + 'y'.repeat(70000)), '')
+    assert.match(await say(p.r.token + '\nrubbish\n'), /"ok":false/); assert.match(await say(p.r.token + '\n1 step 999999999999999999999 none\n'), /from 1 to 36000/); assert.match(await say(p.r.token + '\n1 step 2 none 9999999999999:1:nan:x 1:999999:0:0\n'), /"id":1/); assert.match(await say(p.r.token + '\n1 camera 1 2\n'), /needs eye/); assert.match(await say(p.r.token + '\n1 speed -4\n'), /0.01 to 4/); assert.match(await say(p.r.token + '\n1 speed nan\n'), /0.01 to 4/); assert.match(await say(p.r.token + '\n1 camera 1e999 0 0 0 0 nan\n'), /needs eye/); assert.equal(await say(p.r.token + '\n' + 'y'.repeat(70000)), '')
     assert.match(await say(p.r.token + '\n2 state\n'), /"ok":true/); assert.equal(p.code, undefined)
     const w = await Link.open(p.r); process.kill(p.r.pid, 'SIGKILL'); await assert.rejects(w.ask('state'), /stopped while/)
   } finally { discard(p.r) }

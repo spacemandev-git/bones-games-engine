@@ -5,6 +5,8 @@ Every game builds natively (through wgpu) and for browsers (WebGPU) from the sam
 Linux x86-64 (Vulkan) but has not run there; Windows has no build yet.
 Read `docs/ARCHITECTURE.md` once. Learn Blood with `blood guide` and `blood guide std`; copy the shape of `games/starter` and `games/contract`.
 
+Not a maintainer's agent? Open no pull requests here: outside work comes in as issues only, see `CONTRIBUTING.md`.
+
 ## Commands
 Always use `tools/blood`, not `blood`: it caps how many compilers run at once on this machine.
 

@@ -1,7 +1,7 @@
 // node tools/test-web-host.mjs: drives engine/rhi/web/host.js in headless Chromium the way no game should. The browser half of tools/test-host.sh.
 // A hand-made module stands in for the game; the tests call the functions the host would give it.
 import { createServer } from 'node:http'; import { readFileSync } from 'node:fs'; import { join } from 'node:path'
-import { launch } from './chromium.mjs'
+import { launch } from './browser.mjs'
 // (module (memory (export "memory") 4) (func (export "bones_start") (result i32) i32.const 0) (func (export "bones_frame") (param i32)))
 const str = s => [s.length, ...Buffer.from(s)], sec = (id, b) => [id, b.length, ...b]
 const wasm = Buffer.from([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, ...sec(1, [2, 0x60, 0, 1, 0x7f, 0x60, 1, 0x7f, 0]), ...sec(3, [2, 0, 1]), ...sec(5, [1, 0, 4]), ...sec(7, [3, ...str('memory'), 2, 0, ...str('bones_start'), 0, 0, ...str('bones_frame'), 0, 1]), ...sec(10, [2, 4, 0, 0x41, 0, 0x0b, 2, 0, 0x0b])])

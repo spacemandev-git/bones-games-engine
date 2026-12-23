@@ -2,7 +2,7 @@
 # tools/test-host.sh [CASE]: drives engine/rhi/native/*.c with bad input, built with the address and undefined-behaviour sanitizers.
 set -eu
 cd "$(dirname "$0")/.."; n=engine/rhi/native; mkdir -p build
-case "$(uname -s)" in Darwin) d=macos-arm64; l="-framework Metal -framework QuartzCore -framework Foundation -framework CoreFoundation -framework CoreGraphics -framework IOKit -framework CoreMedia -framework CoreVideo -framework Cocoa -framework UniformTypeIdentifiers -framework ForceFeedback -framework Carbon -framework CoreAudio -framework AudioToolbox -framework AVFoundation -framework GameController -framework CoreHaptics" ;; *) d=linux-x64; l="-lm -ldl -lpthread" ;; esac
+case "$(uname -s)" in Darwin) d=macos-arm64; l="-framework Metal -framework QuartzCore -framework Foundation -framework CoreFoundation -framework CoreGraphics -framework IOKit -framework CoreMedia -framework CoreVideo -framework Cocoa -framework UniformTypeIdentifiers -framework ForceFeedback -framework Carbon -framework CoreAudio -framework AudioToolbox -framework AVFoundation -framework GameController -framework CoreHaptics" ;; *) d=linux; l="-lm -ldl -lpthread" ;; esac
 t=engine/rhi/third_party
 # shellcheck disable=SC2086
 ${CC:-clang} -g -O1 -std=gnu17 -DBONES_HOST_TEST -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -Wno-misleading-indentation -I$n -I$t/wgpu/$d/include -I$t/sdl3/$d/include \
