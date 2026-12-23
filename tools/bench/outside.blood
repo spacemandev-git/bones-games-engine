@@ -11,14 +11,19 @@ const LAST_WORDS: u64 = 5
 /// A player that is a program of its own: a line of JSON to it, a line of text back. Nothing it does can hold the bench up for longer than its patience.
 pub linear struct Outside {
     child: std.sys.IoChild
-    /// Stands in the environment of all it starts.
-    mark: str
+    /// Its number, which is its group's too, for as long as somebody of the group lives.
+    id: i32
+    /// It has ended and was waited for: its own number may be another's by now.
+    gone: bool
     rx: std.bytes.Bytes
     log: str
     /// What it said it used; below 0 while it said nothing.
     tokens: f64
     money: f64
     beside: u64
+    /// Lines that were there before it was asked, and the last of them.
+    extra: u64
+    dropped: str
 }
 pub enum Said {
     Line(str)
@@ -27,18 +32,24 @@ pub enum Said {
     /// It is of no more use: why.
     Lost(str)
 }
-fn started(cmd: str, log: str) -> Outside needs { std.sys.Process, std.sys.ProcSys, std.sys.Random } fails { record.Gone } {
+/// What all rounds of one player have in their environment, and what they start.
+fn new_mark() -> str needs { std.sys.Random } fails { record.Gone } { "BENCH_PLAYER=${std.enc.hex_str(std.sys.Random.bytes(12) catch { _ => fail record.Gone { why: "this machine gives no random numbers" } })}" }
+fn started(cmd: str, log: str, mark: str) -> Outside needs { std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { record.Gone } {
     let c = std.sys.command("sh")
     c.args = ["-c", cmd.clone()]
-    let mark = "BENCH_PLAYER=${std.enc.hex_str(std.sys.Random.bytes(12) catch { _ => fail record.Gone { why: "this machine gives no random numbers" } })}"
     let env = record.clean_env()
     env.push(mark.clone())
     c.env = .Some(env)
+    // A helper of an earlier round may still write to the old one.
+    std.sys.Fs.remove(log) catch { std.sys.IoError { .. } => {} }
     let child = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .File { path: log.clone() }, own_group: true, reset_sigpipe: true }) catch { std.sys.IoError { .. } => fail record.Gone { why: "cannot start the player's program" } }
-    Outside { child: move child, mark, rx: std.bytes.Bytes.new(), log: log.clone(), tokens: -1.0, money: -1.0, beside: 0 }
+    let id = child.pid().to_i32()
+    Outside { child: move child, id, gone: false, rx: std.bytes.Bytes.new(), log: log.clone(), tokens: -1.0, money: -1.0, beside: 0, extra: 0, dropped: "" }
 }
 /// Sends a line; says what is wrong when it does not take it within `patience` seconds.
 fn Outside.tell(mut c: Outside, line: str, patience: f64) -> str needs { std.sys.Clock, std.sys.Fs } {
+    let late = c.drop_waiting()
+    if !late.is_empty() { return late }
     let b = std.bytes.of_str("$line\n")
     let at: u64 = 0
     let t0 = record.ms()
@@ -55,8 +66,32 @@ fn Outside.tell(mut c: Outside, line: str, patience: f64) -> str needs { std.sys
     }
     ""
 }
+/// Each question has one answer. What waits before the next question is none: read as one it would put the player a turn behind, and one more with every such line.
+fn Outside.drop_waiting(mut c: Outside) -> str needs { std.sys.Fs } {
+    let many: u64 = 0
+    loop {
+        let end = std.bytes.find_byte(c.rx, 0, c.rx.len(), '\n')
+        if end < c.rx.len() {
+            let t = std.text.from_utf8_lossy(c.rx.view_range(0, end)).trim()
+            c.rx.consume(end + 1)
+            many += 1
+            if many > MAX_BESIDE { return "it said more than $MAX_BESIDE lines without being asked" }
+            if t.starts_with("{") { c.cost(t) } else {
+                c.extra += 1
+                c.dropped = t[0..t.floor_char_boundary(std.num.min(t.len(), 80))].clone()
+            }
+            continue
+        }
+        // What is wrong with a line without an end, and with a program that is gone, is told when its answer is waited for.
+        if c.rx.len() > MAX_LINE { return "" }
+        let n = c.child.read_stdout_within(mut c.rx, 0) catch { std.sys.IoError { .. } => 0 }
+        if n == 0 { return "" }
+        continue
+    }
+}
 fn Outside.ended(mut c: Outside) -> str needs { std.sys.Fs } {
     let how = c.child.wait_within(1000000000) catch { std.sys.IoError { .. } => Option<std.sys.Exit>.None }
+    if how.is_some() { c.gone = true }
     let last = last_line(c.log)
     "its program ${if how is .Some(e) { "ended ($e)" } else { "closed its output" }}${if last.is_empty() { "" } else { ": $last" }}"
 }
@@ -90,7 +125,13 @@ fn Outside.hear(mut c: Outside, wait: u64) -> Said needs { std.sys.Clock, std.sy
         if c.rx.len() > MAX_LINE { return .Lost("it wrote ${c.rx.len()} bytes without the end of a line, at most $MAX_LINE are read") }
         let now = std.sys.Clock.now()
         let n = c.child.read_stdout_within(mut c.rx, if now < until { until - now } else { 0 }) catch {
-            std.sys.IoError { kind, .. } => if kind == .TimedOut { return .Silent } else { 0 }
+            std.sys.IoError { kind, .. } => if kind == .TimedOut {
+                // A helper it has started may hold its output open. What it said last is still read.
+                if c.gone { return .Lost(c.ended()) }
+                c.gone = (c.child.try_wait() catch { std.sys.IoError { .. } => Option<std.sys.Exit>.None }).is_some()
+                if !c.gone { return .Silent }
+                continue
+            } else { 0 }
         }
         if n == 0 { return .Lost(c.ended()) }
         continue
@@ -113,10 +154,18 @@ fn Outside.over(mut c: Outside, line: str) needs { std.sys.Process, std.sys.Cloc
     let t0 = record.ms()
     while record.ms() - t0 < LAST_WORDS * 1000 { if c.hear(200000000) is .Lost(_) { return } }
 }
-/// Ends it with its group; on Linux also what it left behind in a session of its own.
-fn Outside.end(move c: Outside) needs { std.sys.Process, std.sys.ProcSys, std.sys.Fs } {
-    let Outside { child, mark, .. } = move c
-    child.abort()
+/// Ends the program of a round, but not what it has started: that may serve the other rounds. Gives the group in which something of it still lives, or 0.
+fn Outside.end(move c: Outside) -> i32 needs { std.sys.Process, std.sys.ProcSys, std.sys.Fs } {
+    let loud = c.shouts()
+    let Outside { child, id, gone, .. } = move c
+    // One that fills the disk goes with all of its group.
+    if loud { let _ = std.sys.ProcSys.kill(-id, 9) } else if !gone { let _ = std.sys.ProcSys.kill(id, 9) }
+    try { let _ = child.wait()? } catch { std.sys.IoError { .. } => {} }
+    if !loud && std.sys.ProcSys.kill(-id, 0) == 0 { id } else { 0 }
+}
+/// After the last round of a player: ends all that its rounds have left behind, by group, and on Linux also what is in a session of its own.
+fn clear_up(mark: str, groups: [i32]) needs { std.sys.ProcSys, std.sys.Fs } {
+    for g in groups { if g > 1 { let _ = std.sys.ProcSys.kill(-g, 9) } }
     // While one is ended another may begin.
     for _ in 0..20 {
         let found = false
@@ -137,8 +186,13 @@ fn Outside.end(move c: Outside) needs { std.sys.Process, std.sys.ProcSys, std.sy
 priv fn try_out(cmd: str, turns: u64, patience: f64) -> (Vec<str>, str, f64) needs { std.sys.Random, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.sys.Fs, std.sys.Env } fails { record.Gone, std.sys.IoError } {
     let d = std.r#test.TempDir.with_prefix("bench")?
     defer std.r#test.TempDir.close_quiet(move d)
-    let c = started(cmd, "${d.path()}/log")?
-    defer Outside.end(move c)
+    let mark = new_mark()?
+    let c = started(cmd, "${d.path()}/log", mark)?
+    let o = asked(mut c, turns, patience)
+    clear_up(mark, [Outside.end(move c)])
+    o
+}
+priv fn asked(mut c: Outside, turns: u64, patience: f64) -> (Vec<str>, str, f64) needs { std.sys.Clock, std.sys.Fs } {
     let l: Vec<str> = []
     for _ in 0..turns {
         // As long as the line of a large game.
@@ -185,5 +239,43 @@ test "what thinking cost is added up, and nonsense about it is not" {
     provide { std.sys.Host, std.sys.ProcSys } {
         let a = try_out("while read a; do echo '{\"tokens\":100,\"money\":0.5}'; echo '{\"tokens\":-5}'; echo '{\"tokens\":\"many\"}'; echo '{tokens'; echo '{\"tokens\":1e999}'; echo wait; done", 3, 5.0)?
         assert a.0.len() == 3 && a.2 == 300.0
+    }
+}
+test "one line answers each turn: what waits before the next question is dropped and counted" {
+    provide { std.sys.Host, std.sys.ProcSys } {
+        let d = std.r#test.TempDir.with_prefix("bench")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let mark = new_mark()?
+        let c = started("n=0; while read a; do n=$((n+1)); printf \"go $$n\\nlook $$n\\n\"; done", "${d.path()}/log", mark)?
+        let (l, why, _) = asked(mut c, 4, 5.0)
+        let (extra, dropped) = (c.extra, c.dropped.clone())
+        clear_up(mark, [Outside.end(move c)])
+        assert why.is_empty()
+        assert extra == 3
+        assert dropped == "look 3"
+        assert l == ["go 1", "go 2", "go 3", "go 4"]
+    }
+}
+test "a helper that the first round starts serves the others, and goes after the last" {
+    provide { std.sys.Host, std.sys.ProcSys } {
+        let d = std.r#test.TempDir.with_prefix("bench")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let (word, mark) = ("${d.path()}/word", new_mark()?)
+        // It holds the output of its round open, as a server does that was started without a thought about it.
+        let a = started("while :; do echo helped > $word; sleep 0.05; done & read a; echo one", "${d.path()}/a", mark)?
+        let first = asked(mut a, 2, 5.0)
+        let left = Outside.end(move a)
+        assert first.0 == ["one"]
+        assert first.1.contains("ended")
+        assert left > 0
+        std.sys.Fs.remove(word) catch { std.sys.IoError { .. } => {} }
+        let b = started("read a; sleep 0.5; cat $word", "${d.path()}/b", mark)?
+        let second = asked(mut b, 1, 5.0)
+        clear_up(mark, [left, Outside.end(move b)])
+        record.nap(200)
+        std.sys.Fs.remove(word) catch { std.sys.IoError { .. } => {} }
+        record.nap(500)
+        assert second.0 == ["helped"]
+        assert !std.sys.Fs.exists(word)?
     }
 }

@@ -58,9 +58,10 @@ The first line it gets, shortened:
  "hears":[],"reads":["0","5 coins to find"],"remembers":[],"keys":{"forward":"W","jump":"Space", …},"verbs":["go","take","talk", …]}
 ```
 - `say` is the task and `left` the seconds that remain. `did` tells how the last answer went, with a reason when it failed. The last line has `over`; no answer to it is read.
-- An answer is verbs with `;` between: `go mill; use; wait 1.5`. Raw keys and an empty line are answers too. All fields and verbs: [engine/agent](../engine/agent/README.md#what-an-outside-player-is-told-and-what-it-answers).
+- **Exactly one line answers each turn.** Several verbs go into it with `;` between: `go mill; use; wait 1.5`. A second line is not kept for the next turn: what was there before the question is dropped, and a remark under the table says so. Raw keys and an empty line are answers too. All fields and verbs: [engine/agent](../engine/agent/README.md#what-an-outside-player-is-told-and-what-it-answers).
 - **Cost.** Print `{"tokens":1200,"money":0.004}` on a line of its own, whenever you like: what thinking cost since the last such line. The table then has columns for it. Whoever says nothing is shown as "not told".
 - Print an answer at once (`flush`). What you write to stderr lies in `data/bench/GAME/.work/`, and its last line is shown when your program breaks.
+- Every round starts your program anew, and several rounds run at once. What a round starts, such as a server that holds your model, may serve the others: it is ended after your program's last round. A server you start before the bench is left alone.
 - `--pictures` adds `picture`, the path of a PNG of the moment. That needs a graphics card.
 - Keys, accounts and model names stay in your program. Bench has no network and asks for none.
 

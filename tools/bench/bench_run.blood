@@ -247,25 +247,29 @@ fn program_id(cmd: str) -> str needs { std.sys.Fs } {
 }
 /// What several workers do together. Rounds of an outside program come first and wait in `due`. When the last of them is over and the program is gone, they are
 /// counted out of memory, and only then do ours play: so nobody else's program runs beside a count or beside one of ours.
-struct Work { todo: Vec<Todo>, next: u64 = 0, yours: u64 = 0, due: Vec<Todo> = [], played: u64 = 0, scores: Vec<bench.Score> = [], broke: Vec<str> = [], stop: bool = false, spoilt: bool = false }
+struct Work { todo: Vec<Todo>, next: u64 = 0, yours: u64 = 0, open: bool = false, left: Vec<i32> = [], due: Vec<Todo> = [], played: u64 = 0, scores: Vec<bench.Score> = [], broke: Vec<str> = [], stop: bool = false, spoilt: bool = false }
 enum Turn { Do(Todo), Wait, Done }
 fn Work.turn(mut w: Work) -> Turn {
-    if w.stop || w.next >= w.todo.len() && w.yours == 0 { return .Done }
+    if w.stop || w.next >= w.todo.len() && w.open { return .Done }
     if w.next >= w.todo.len() { return .Wait }
     let d = w.todo[w.next].clone()
-    if !(d.way.who is .Yours(_)) && w.yours > 0 { return .Wait }
+    if !(d.way.who is .Yours(_)) && !w.open { return .Wait }
     w.next += 1
     .Do(d)
 }
-/// One round of an outside program is over.
-fn Work.over(mut w: Work, d: Todo) {
+/// One round of an outside program is over; true for the last of them.
+fn Work.over(mut w: Work, d: Todo) -> bool {
     w.due.push(d.clone())
     w.yours -= 1
-    if w.yours > 0 { return }
+    w.yours == 0
+}
+/// The program and all it started are gone: now its rounds are counted.
+fn Work.count(mut w: Work) {
     let l = [x.clone() for x in w.todo[0..w.next]]
     for x in w.due { l.push(x.clone()) }
     for x in w.todo[w.next..w.todo.len()] { l.push(x.clone()) }
     w.todo = l
+    w.open = true
 }
 /// Plays and counts until nothing is left to do.
 fn work(m: std.sync.Mutex<Work>, l: record.Launch, c: Clean, meant: Meant, model: record.Model, own: str, place: u64) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Poll, std.os.Libc, std.sys.ProcSys } {
@@ -286,14 +290,28 @@ fn work(m: std.sync.Mutex<Work>, l: record.Launch, c: Clean, meant: Meant, model
             let mine = l.clone()
             if d.way.pictures { mine.env = [e.clone() for e in mine.env if e != "BONES_DRAW=0"] }
             let o = bench.Run { game: meant.game.clone(), task: t.name.clone(), task_is: is_of(t), build: own.clone(), engine: c.engine.clone(), player: d.way.name.clone(), program: d.way.program.clone(), sees: d.way.sees.name(), clock: d.way.clock.name(), seed: d.seed, senses: !d.way.who.plain() }
-            try { played(mine, t, d.way, model, d.seed, "game-$place", mut o, || !m.with { mut w => w.stop })? } catch { record.Gone { why } => {
-                if (m.with { mut w => w.stop }) { return }
+            let left: Vec<i32> = []
+            try { played(mine, t, d.way, model, d.seed, "game-$place", mut o, mut left, || !m.with { mut w => w.stop })? } catch { record.Gone { why } => {
+                if (m.with { mut w =>
+                    for g in left { w.left.push(g) }
+                    w.stop
+                }) { return }
                 d.lost = record.clean(why)
             } }
             d.played = .Some(o)
             m.with { mut w => w.played += 1 }
             if d.way.who is .Yours(_) {
-                m.with { mut w => w.over(d) }
+                // What its rounds have started may serve the others, so it goes after the last one.
+                let last = m.with { mut w =>
+                    for g in left { w.left.push(g) }
+                    w.over(d)
+                }
+                if last {
+                    let all: Vec<i32> = []
+                    m.with { mut w => for g in w.left { all.push(g) } }
+                    clear_up(d.way.mark, all)
+                    m.with { mut w => w.count() }
+                }
                 continue
             }
         }
@@ -378,6 +396,7 @@ fn run(a: record.Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock,
     let id = ours_id()
     for y in mut ways {
         y.program = if y.who is .Yours(cmd) { program_id(cmd) } else { id.clone() }
+        y.mark = new_mark()?
         // Runs of another program lie beside ours, not in their place.
         if a.get("exe").is_some() { y.name.push("-copy") }
     }
@@ -396,7 +415,7 @@ fn run(a: record.Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock,
     // Read before anybody plays: whoever plays could take a run that lies there for its own.
     let before: Vec<(str, u64, str, str)> = []
     for f in lying(m.game, t.name) { if bench.read_run(std.sys.Fs.read_text(f) ?? "") is .Ok(o) { if !did_of(o).is_empty() { before.push((o.player.clone(), o.seed, did_of(o), o.program.clone())) } } }
-    let w = Work { todo: [] }
+    let w = Work { todo: [], open: a.get("yours").is_none() }
     for y in ways { for seed in t.seeds {
         if y.who is .Yours(_) { w.yours += 1 }
         w.todo.push(Todo { way: y.clone(), seed, file: "$dir/${y.name}.${y.sees.name()}.${y.clock.name()}.$seed.run" })
@@ -437,6 +456,8 @@ fn run(a: record.Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock,
         if lines > 0 { out("\u{1b}[${lines}A\u{1b}[J") }
     }
     let w = std.sync.Mutex.into_inner(move q)
+    // Whoever was stopped in the middle leaves nothing either.
+    if w.stop { for y in ways { if y.who is .Yours(_) { clear_up(y.mark, w.left) } } }
     if w.spoilt || assets_id(m.game) != c.assets {
         for f in files { std.sys.Fs.remove(f) catch { std.sys.IoError { .. } => {} } }
         say("bench: ${c.launch.exe} or games/${m.game}/assets was changed while the runs were played. There is no table, and none of these runs is kept. If you did not do it, look at what the players do")

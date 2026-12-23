@@ -22,6 +22,8 @@ pub struct Way {
     patience: f64 = 120.0
     /// It gets a picture with every line.
     pictures: bool = false
+    /// Its rounds and what they start are known by this.
+    mark: str = ""
     /// What the author wrote for players: games/NAME/bench/handbook.txt.
     about: str = ""
 }
@@ -116,8 +118,8 @@ fn Round.on(mut r: Round, mut g: record.Game, to: u64) -> std.json.Value needs {
     v
 }
 
-/// Plays one run. What the player's copy of the game says of itself is kept as a claim only.
-pub fn played(l: record.Launch, t: bench.Task, w: Way, m: record.Model, seed: u64, name: str, mut o: bench.Run, go_on: || -> bool) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Poll, std.os.Libc, std.sys.ProcSys } fails { record.Gone } {
+/// Plays one run. What the player's copy of the game says of itself is kept as a claim only. `left` gets the groups in which something lives on.
+pub fn played(l: record.Launch, t: bench.Task, w: Way, m: record.Model, seed: u64, name: str, mut o: bench.Run, mut left: Vec<i32>, go_on: || -> bool) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Poll, std.os.Libc, std.sys.ProcSys } fails { record.Gone } {
     let (g, full) = opened(l, t, seed, o.senses, name)?
     defer record.Game.end(move g)
     match w.who {
@@ -147,7 +149,7 @@ pub fn played(l: record.Launch, t: bench.Task, w: Way, m: record.Model, seed: u6
             }
             q.kept(mut o)
         }
-        .Yours(cmd) => yours(mut g, t, w, cmd, m, seed, l, name, mut o, go_on)?
+        .Yours(cmd) => yours(mut g, t, w, cmd, m, seed, l, name, mut o, mut left, go_on)?
     }
 }
 /// Our own begin at the tick at which outside programs are asked first.
@@ -244,19 +246,26 @@ fn Guest.kept(q: Guest, mut o: bench.Run) {
     // What was paid between two answers is not known here.
     if o.fault.is_empty() && !q.task.score.any({ x => x.what is .Reward }) { o.claims = q.tally.score(q.task) }
 }
-fn yours(mut g: record.Game, t: bench.Task, w: Way, cmd: str, m: record.Model, seed: u64, l: record.Launch, name: str, mut o: bench.Run, go_on: || -> bool) needs { std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Poll, std.os.Libc, std.sys.ProcSys } fails { record.Gone } {
+fn yours(mut g: record.Game, t: bench.Task, w: Way, cmd: str, m: record.Model, seed: u64, l: record.Launch, name: str, mut o: bench.Run, mut left: Vec<i32>, go_on: || -> bool) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Poll, std.os.Libc, std.sys.ProcSys } fails { record.Gone } {
     let q = guest(mut g, t, w, m, seed, if w.pictures { "${l.logs}/$name.png" } else { "" })?
-    let c = started(cmd, "${l.logs}/yours-$name.log")?
-    defer Outside.end(move c)
+    let c = started(cmd, "${l.logs}/yours-$name.log", w.mark)?
+    let stopped = false
     // Whoever stops its game in a bad moment has played all the same: what it did until then counts.
-    try { if w.clock == .Paused { paused(mut q, mut g, mut c, mut o, go_on)? } else { live(mut q, mut g, mut c, mut o, go_on)? } } catch { record.Gone { why } => {
-        if why.is_empty() { fail record.Gone { why } }
+    try {
+        if w.clock == .Paused { paused(mut q, mut g, mut c, mut o, go_on)? } else { live(mut q, mut g, mut c, mut o, go_on)? }
+        if o.fault.is_empty() { c.over(q.line(mut g, false)?) }
+    } catch { record.Gone { why } => {
+        stopped = why.is_empty()
         o.fault = why
     } }
-    if o.fault.is_empty() { c.over(q.line(mut g, false)?) }
-    q.kept(mut o)
     o.tokens = c.tokens
     o.money = c.money
+    o.extra = c.extra
+    o.dropped = c.dropped.clone()
+    let group = Outside.end(move c)
+    if group > 0 { left.push(group) }
+    if stopped { fail record.Gone { why: "" } }
+    q.kept(mut o)
 }
 fn thought(mut o: bench.Run, since: u64) needs { std.sys.Clock } {
     let s = (record.ms() - since).to_f64() / 1000.0

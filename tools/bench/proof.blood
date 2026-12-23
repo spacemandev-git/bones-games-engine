@@ -47,6 +47,25 @@ fn proof() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Ran
         out("${if fine { "ok    " } else { "WRONG " }} a program that ${q.0}: ${if s.notes.is_empty() { "nothing said" } else { s.notes[0].clone() }}\n")
         if !fine { failed += 1 }
     }
+    let honest = Way { who: .Yours("while read a; do echo explore 2; done"), name: "honest", sees: .Near, clock: .Paused, patience: 5.0 }
+    let twice = Way { who: .Yours("while read a; do printf 'explore 2\\npress escape\\n'; done"), name: "twice", sees: .Near, clock: .Paused, patience: 5.0 }
+    let (a, b) = (one(c, m, honest, model, 1)?, one(c, m, twice, model, 1)?)
+    let in_step = a.fault.is_empty() && a.inputs == b.inputs && a.extra == 0 && b.extra + 1 >= b.answers && counted(c, m.task, b, "", "proof")?.notes.any({ n => n.contains("exactly one line") })
+    out("${if in_step { "ok    " } else { "WRONG " }} a program that answers with two lines plays as with the first alone: ${b.extra} lines dropped in ${b.answers} turns\n")
+    if !in_step { failed += 1 }
+
+    let word = "${c.launch.logs}/word"
+    for f in [word.clone(), "$word.on"] { std.sys.Fs.remove(f) catch { std.sys.IoError { .. } => {} } }
+    // Its first round starts a helper, and every answer comes from there.
+    let served = rounds(c, m, Way { who: .Yours("if [ ! -e $word.on ]; then touch $word.on; (while :; do echo explore 2 > $word.new; mv $word.new $word; sleep 0.1; done) & fi; while read a; do rm -f $word; until [ -e $word ]; do sleep 0.05; done; cat $word; done"), name: "served", sees: .Near, clock: .Paused, patience: 5.0 }, model, [1, 2])?
+    record.nap(300)
+    for f in [word.clone(), "$word.on"] { std.sys.Fs.remove(f) catch { std.sys.IoError { .. } => {} } }
+    record.nap(500)
+    let still_there = std.sys.Fs.exists(word)?
+    let serves = served.all({ o => o.fault.is_empty() && o.answers > 3 }) && !still_there
+    out("${if serves { "ok    " } else { "WRONG " }} a helper that the first round starts serves the second too, and is gone after the last${if served[1].fault.is_empty() { "" } else { ": ${served[1].fault}" }}\n")
+    if !serves { failed += 1 }
+
     // The last one, for after it there is no clean build any more.
     let o = one(c, m, Way { who: .Yours("read a; rm -f ${c.launch.exe}; cp /bin/sh ${c.launch.exe}; echo explore 2; read a"), name: "hostile", sees: .Near, clock: .Paused, patience: 1.0 }, model, 1)?
     let why = try { "it was counted: ${counted(c, m.task, o, "", "proof")?.why}" } catch { record.Gone { why } => why }
@@ -56,8 +75,17 @@ fn proof() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Ran
     if !caught_it { failed += 1 }
     if failed > 0 { 1 } else { 0 }
 }
-fn one(c: Clean, m: Meant, w: Way, model: record.Model, seed: u64) -> bench.Run needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Poll, std.os.Libc, std.sys.ProcSys } fails { record.Gone } {
-    let o = bench.Run { game: m.game.clone(), task: m.task.name.clone(), task_is: is_of(m.task), build: c.build.clone(), engine: c.engine.clone(), player: w.name.clone(), sees: w.sees.name(), clock: w.clock.name(), seed, senses: !w.who.plain() }
-    played(c.launch, m.task, w, model, seed, "proof", mut o, || true)?
-    o
+fn one(c: Clean, m: Meant, w: Way, model: record.Model, seed: u64) -> bench.Run needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Poll, std.os.Libc, std.sys.ProcSys } fails { record.Gone } { rounds(c, m, w, model, [seed])?[0].clone() }
+/// Rounds of one player, one after the other; what they have started ends after the last.
+fn rounds(c: Clean, m: Meant, w: Way, model: record.Model, seeds: [u64]) -> Vec<bench.Run> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Poll, std.os.Libc, std.sys.ProcSys } fails { record.Gone } {
+    let (l, left): (Vec<bench.Run>, Vec<i32>) = ([], [])
+    let way = w.clone()
+    way.mark = new_mark()?
+    for seed in seeds {
+        let o = bench.Run { game: m.game.clone(), task: m.task.name.clone(), task_is: is_of(m.task), build: c.build.clone(), engine: c.engine.clone(), player: w.name.clone(), sees: w.sees.name(), clock: w.clock.name(), seed, senses: !w.who.plain() }
+        played(c.launch, m.task, way, model, seed, "proof", mut o, mut left, || true)?
+        l.push(o)
+    }
+    clear_up(way.mark, left)
+    l
 }
