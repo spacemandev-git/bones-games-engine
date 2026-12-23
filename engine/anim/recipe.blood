@@ -16,7 +16,7 @@ namespace anim
     pub t: f32
     pub body: Controls
     pub at: Motion = Motion {}
-    /// Reached at full speed, for blows and stamps, instead of easing in.
+    /// Reached with speed, for blows and stamps, instead of easing in.
     pub snap: bool = false
 }
 /// A parsed recipe.
@@ -148,7 +148,7 @@ fn apply_words(mut k: Pose, w: [str], at: str) fails { Bad } {
         let (name, l, h) = part_of(x)
         let known = false
         for v in VERBS { if v.part == name { known = true } }
-        if known && !(part != "" && has_verb(part, x)) {
+        if known && !(part != "" && has_verb(part, x)) && !(part == "root" && x == "back") {
             part = name
             lo = l
             hi = h
@@ -333,7 +333,10 @@ fn Recipe.along(r: Recipe, t: f32, ch: u64) -> f32 {
     let h = r.keys[i + 1].t - r.keys[i].t
     let u = sat((t - r.keys[i].t) / h)
     if a == b { return a }
-    if r.keys[i + 1].snap { return a + (b - a) * u * u * u }
+    // What is thrown up rises and falls as thrown things do.
+    if ch == BODY_Y && a == 0.0 && b > 0.0 { return b * u * (2.0 - u) }
+    if ch == BODY_Y && b == 0.0 && a > 0.0 { return a * (1.0 - u * u) }
+    if r.keys[i + 1].snap { return a + (b - a) * u * u * (1.5 - 0.5 * u) }
     let slope = (b - a) / h
     let before = if i > 0 { (a - r.value(i - 1, ch)) / (r.keys[i].t - r.keys[i - 1].t) } else if r.looped { (r.value(n - 1, ch) - r.value(n - 2, ch)) / (r.keys[n - 1].t - r.keys[n - 2].t) } else { 0.0 }
     let after = if i + 2 < n { (r.value(i + 2, ch) - b) / (r.keys[i + 2].t - r.keys[i + 1].t) } else if r.looped { (r.value(1, ch) - r.value(0, ch)) / (r.keys[1].t - r.keys[0].t) } else { 0.0 }
@@ -367,18 +370,35 @@ pub fn Recipe.pose(r: Recipe, t: f32) -> (Controls, Motion) {
     }
     (c, Motion { x: r.along(t, CHANNELS), z: r.along(t, CHANNELS + 1), yaw: r.along(t, CHANNELS + 2) })
 }
-/// Legs set by angles can push toes into the ground; the ankle gives way.
-fn keep_toes_up(r: Rig, mut pose: [Xf], mut world: [Xf]) {
-    for s in [0u32, RIGHT] {
-        if r.of(TOE + s) < 0 { continue }
-        let (f, t) = (r.of(FOOT + s).to_u64(), r.of(TOE + s).to_u64())
-        let low = r.world[t].p.y
-        if world[t].p.y >= low || world[f].p.y < low { continue }
-        let d = world[t].p.sub(world[f].p)
-        let y = low - world[f].p.y
-        let (flat, now) = (std.f32.max(d.length_sq() - y * y, 0.0).sqrt(), std.f32.max(std.f32.hypot(d.x, d.z), 1.0e-4))
-        turn_to(r, mut pose, mut world, f, math.Quat.from_rotation_arc(d, v3(d.x / now * flat, y, d.z / now * flat)).mul(world[f].q))
+/// Limbs set by angles do not know where the ground is, and it is elsewhere for every build: knees, soles, elbows and hands are
+/// lifted to lie on it. A foot keeps its angle and is raised at the ankle, so that it rolls over the toes when a body goes down on its knees.
+fn keep_above(r: Rig, mut pose: [Xf], mut world: [Xf]) {
+    let k = r.hip_height / 0.93
+    for s in 0..2u64 {
+        let o = (s * 8).to_u32()
+        let (thigh, shin, foot) = (r.of(THIGH + o).to_u64(), r.of(SHIN + o).to_u64(), r.of(FOOT + o).to_u64())
+        lift_end(r, mut pose, mut world, thigh, shin, 0.055 * k)
+        // The heel goes with the foot, the ball and the tip with the toes, which may lie flat under a raised heel.
+        let sole = r.sole(s)
+        let toe = if r.of(TOE + o) >= 0 { r.of(TOE + o).to_u64() } else { foot }
+        let (heel, front) = (world[foot].q.mul(r.world[foot].q.conjugate()), world[toe].q.mul(r.world[toe].q.conjugate()))
+        let low = std.f32.min(world[foot].p.y + rot(heel, sole.heel.sub(r.world[foot].p)).y, 0.0)
+        for z in [0.0f32, 0.38] { low = std.f32.min(low, world[toe].p.y + rot(front, sole.ball.sub(r.world[toe].p).add(v3(0.0, 0.0, (sole.ball.z - sole.heel.z) * z))).y) }
+        if low < 0.0 { reach(r, mut pose, mut world, thigh, shin, foot, world[foot].p.sub(v3(0.0, low, 0.0)), math.Vec3.ZERO, 1.0) }
+        let (arm, fore, hand) = (r.of(ARM + o).to_u64(), r.of(FORE + o).to_u64(), r.of(HAND + o).to_u64())
+        lift_end(r, mut pose, mut world, arm, fore, 0.045 * k)
+        let tip = world[hand].p.y + rot(world[hand].q.mul(r.stand[hand].conjugate()), v3(0.0, -0.10 * k, 0.0)).y
+        let under = 0.03 * k - std.f32.min(world[hand].p.y, tip)
+        if under > 0.0 { reach(r, mut pose, mut world, arm, fore, hand, world[hand].p.add(v3(0.0, under, 0.0)), math.Vec3.ZERO, 1.0) }
     }
+}
+/// Turns `joint` so that the end of its bone, the joint `end`, is not below `least`.
+fn lift_end(r: Rig, mut pose: [Xf], mut world: [Xf], joint: u64, end: u64, least: f32) {
+    let d = world[end].p.sub(world[joint].p)
+    let y = std.f32.min(least - world[joint].p.y, d.length() * 0.9)
+    if d.y >= y { return }
+    let (flat, now) = (std.f32.max(d.length_sq() - y * y, 0.0).sqrt(), std.f32.max(std.f32.hypot(d.x, d.z), 1.0e-4))
+    turn_to(r, mut pose, mut world, joint, math.Quat.from_rotation_arc(d, v3(d.x / now * flat, y, d.z / now * flat)).mul(world[joint].q))
 }
 /// Compresses a recipe into a clip for a humanoid rig.
 pub fn Recipe.clip(r: Recipe, rig: Rig) -> Anim fails { Bad } {
@@ -388,7 +408,7 @@ pub fn Recipe.clip(r: Recipe, rig: Rig) -> Anim fails { Bad } {
     let raw = record(r.name, rig, r.duration, r.looped) { t, mut p =>
         let (c, m) = r.pose(t)
         solve(rig, c, mut p, mut w)
-        keep_toes_up(rig, mut p, mut w)
+        keep_above(rig, mut p, mut w)
         Motion { x: m.x * k, z: m.z * k, yaw: m.yaw }
     }
     raw.shapes = r.tracks()
