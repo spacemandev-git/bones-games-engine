@@ -64,7 +64,7 @@ One line of JSON each time it is its turn, one line back. `tools/bones players` 
 | `press KEY` · `press jump 0.5` · `press right+jump 0.4` | holds a key or a control of the game, 0.1 s unless told |
 | `look left 90` (`right`, `up`, `down`) · `look NAME` · `look around` | turns the view |
 | `jump` · `jump right` · `jump ahead` | a jump, also towards a side; for games seen from the side |
-| `explore` · `explore 20` | goes where it has not been, and ends as soon as something new comes in sight |
+| `explore` · `explore for 20` | goes where it has not been, and ends as soon as something new comes in sight |
 | `wait 1.5` | seconds, 1 unless told |
 
 `within 40` behind `go`, `take`, `talk`, `use` or `fight` gives it 40 s instead of 20. Numbers end at 120 s. A line holds at most 32 verbs and 2000 letters, a name 60 letters. A script is a list: no variables, no loops.
