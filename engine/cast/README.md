@@ -39,6 +39,26 @@ change. `games/cast_view` takes pictures: `WHO=ranger AT=face|chest|hands|feet T
 
 Measured natively with all three levels together; `step` cuts it into small pieces. Levels change at `hero.levels`, in heights of the character.
 
+**Low-poly people.** The line `look facet` in a recipe builds body, face, hair, hands, clothes and boots from few large planes, on the
+same skeleton and with the same moves. `wayfarer` and `wanderer` are such people without gear, to start from. `body` then also reads `waist`,
+and `hair` a cut: `hair cut=crop|swept|ponytail|shaved color= tip= volume= length= parting= front= temple= side= nape=`.
+
+To make gear or a haircut in this look, write a function on `Sculpt` with these pieces (`facet.blood`, `facet_hair.blood`):
+
+| call | makes |
+| --- | --- |
+| `body.form(.Trunk, 0, level)`, also `.Neck`, `.Arm`, `.Leg` with side 0 or 1 | the planes of a part, on which everything lies: angle 0 in front, rising to the right; a place along it |
+| `s.wrap(mat, form, [(place, ease), …], thick, c0, c1)` | a ring round a limb or the trunk: sleeve, belt, cuff, bracer |
+| `s.shell(mat, form, angles, [(place, ease), …], thick, c0, c1)` | a piece of a ring: vest, half a bracer, breastplate; `form.arc(a0, a1)` gives the angles |
+| `s.plate(mat, form, angle, place, outline, ease, thick, crown, c)` | a flat outline on one point: badge, knee cap, shoulder plate |
+| `s.sling(mat, form, [(angle, place), …], wide, ease, thick, c)` | a strap over the form |
+| `s.buckle(form, …)`, `s.stud(form, …)` | a frame with its tongue, a rivet |
+| `s.solid(mat, rings)`, `s.strip(…)`, `s.wedge(…)` | free in space: a closed body through rings, a flat band, a ridged lock that ends in a point |
+| `form.spot(angle, place, ease)`, `spot.pt(across, along, out, c)` | a point of the body as a small table to build on |
+| `s.hair_cap`, `s.hair_comb`, `s.lock` | the ground of a haircut, hair combed to one place, a broad lock through (degrees, height 0..1, lift) |
+
+`ease` is the distance from the skin in metres: shirt 0.010, belt 0.022, armour 0.030 and more. All surfaces are shaded flat at the end.
+
 **Cloth.** Cloaks and the skirts of tunics, robes, vests and coats are grids of joints (`cloak_{column}_{row}`,
 `skirt_{column}_{row}`) that hang, trail in the wind of walking, and then open until they are clear of legs, trunk, arms, sword
 and pack. `drape_tests.blood` skins cloth and body through every way of walking and every move, and measures the deepest crossing:
