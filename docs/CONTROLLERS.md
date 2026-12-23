@@ -65,7 +65,7 @@ In a browser a page learns of a pad only after a press on it, and only while the
 ## Numbers
 
 Everything for pads adds 17.5 KB (gzip) to the browser build of `start_tiles`, 1.9 %: drawn signs, reading eight pads, families, shakes, the pointer, menus. With `k.pads_page()`, as it ships, it is 32.4 KB, 3.6 %. A frame of `start_tiles` without a pad takes 0.148 ms with it and without it (nothing drawn, best of five runs, a busy Linux PC).
-`tools/bones playtest NAME --pad` reaches every goal in all eleven starters that have goals, without a key: `start_first`, `third`, `side`, `top`, `tiles`, `click`, `race`, `flight`, `boat`, `coop` and `world` (`top`, `tiles` and `boat` with `CALM=1`; without it the tester lost). In `first` and `third` the same presses also lead from the title to the results.
+`tools/bones playtest NAME --pad` reaches every goal in all eleven starters that have goals, without a key: `start_first`, `third`, `side`, `top`, `tiles`, `click`, `race`, `flight`, `boat`, `coop` and `world` (`top`, `tiles` and `boat` with `CALM=1`; without it the tester lost). `blocks` is not among them: the tester cannot dig. In `first` and `third` the same presses also lead from the title to the results.
 
 ## Ten minutes with a real pad
 

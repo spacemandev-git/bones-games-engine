@@ -94,6 +94,23 @@ if k.camera_image(map) is .Some(i) { k.ui.picture(i, 160.0, 160.0) }  // the sam
 | organs (`kit.Body`) | yes | they compute once a frame |
 | labels and recordings (`tools/bones record`) | **no** | only while the window has one view |
 
+## Things that break
+`kit.Voxels` is a world of cells ([voxel](../voxel/README.md)), `kit.Wrecks` buildings that bear their weight and come down ([ruin](../ruin/README.md)). Both bring drawing, collision, dust and noise.
+```blood
+let land = kit.Voxels.new(mut k, kit.VoxelsDesc { map: voxel.MapDesc { recipe: .Some(voxel.describe("hills with caves", 1).0) } })
+land.step(mut world, [me])                               // each tick instead of world.step(); then land.broken, for scores
+let _ = land.blast(mut world, at, 4.0, 9.0)              // metres, and the hardest block it breaks in the middle; or dig
+land.draw(mut k, world); land.show(mut k)                // instead of k.show()
+
+let wrecks = kit.Wrecks.new(mut k, mut world, ruin.Options {})
+let inn = wrecks.house(mut k, mut world, town.House { kind: "inn", style: "timber", seed: 4 }, pos, yaw)?   // any house of `town`, in pieces
+let _ = wrecks.ruins.blast(mut world, at, 4.0, 2000000.0)   // metres, joules; a cannonball is a body with speed
+wrecks.step(mut k, mut world)                            // each tick instead of world.step()
+wrecks.draw(mut k, world)                                // before k.show()
+```
+`kit.blueprint(house)` is the text `ruin` builds it from, to change before `wrecks.add`. Rooms, walls, openings, floors and stairs are those of the house; hipped and curved roofs become gables, and porches,
+chimneys, doors and furniture stay behind. A cottage has about 750 pieces and is ready in 40 ms, a house of three storeys 2,800 in 190 ms: make them while loading. `games/wreck_demo` is a street of five, 10,400 pieces: blowing up two costs at most 7.9 ms a tick.
+
 ## Blocks added to scene files
 `model` (recipe or GLB), `material`, `decal` (recipe or PNG), `building`, `effect`, `sound`, `vehicle`, `npc`, `pickup`, `script` (bob, sway, spin, flicker, lift, slide), beside the standard `mesh`, `light`,
 `terrain`, `water`, `path`, `body`, `spawn`, `trigger`, `goal`, `sun`, `sky`. `tools/bones scene blocks` prints every field.
@@ -122,6 +139,7 @@ For [players who are programs](../../docs/PLAYERS.md) it also tells the camera, 
 | start_third in the browser | 6 MB with its files |
 
 ## Limits
+- `Voxels` and `Wrecks` each step the world themselves, so a game has one of them. Neither is a block in scene files, and a brick palace or castle is more than the 6,000 pieces `ruin` allows.
 - Four players at one screen, and a game for several is not one over the network: that is `--kind coop`, and the two are not joined.
 - The first player's keys can be changed in the settings, the arrows' only by the game (`bind_right`). Aiming by tilting the gamepad works in games for one.
 - With a finger there is one player. The interface shows the pictures of three cameras at most, models of any number. A mirror seen in another mirror or on a monitor is dull glass.

@@ -12,9 +12,12 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `voxel`: worlds of cells. Land from a sentence that loads as one walks, sketches in words (`box`, `tube`, `roof`, `stairs`, `part`), `.vox` files, models turned into cells; daylight and lamps that spread, water, plants, 54 painted blocks without a picture file, saves that hold only what changed.
 - Cells break: `dig` and `blast` by hardness, what nothing holds comes loose, towers topple when their foot is shot away, pieces crack where they land, sand runs.
 - `kit.Voxels` puts cells into a game: drawn, solid, dug, broken, with dust and sound. `tools/bones new NAME --kind blocks` copies “Three Vaults”, a game of digging, building and blasting; `voxel_demo` has a land and a yard to shoot at.
-- Recipe “A world of blocks to dig and blow up”.
+- Recipes “A world of blocks to dig and blow up” and “A house of the town that comes down when I blow it up”.
 - `phys.World.grid` is a shape of cells that `set_cells` changes in place; `drop_shape` gives back the memory of shapes no body uses.
 - `ruin`: buildings from a short text (stone, brick, concrete, wood, half-timber, glass, tile) or from your own cut meshes that break where they are hit, carry their weight to the ground and collapse when it finds no way, with budgets for debris, events, snapshots, damage in a few bytes and repair.
+- `kit.Wrecks` puts `ruin` into a game, with materials, dust and noise. `house` makes any house of `town` breakable, in its own colours; `kit.blueprint` is its text. `wreck_demo` is a street of them.
+- `ruin`: separate walls take turns at corners, stop at the side of others and carry a roof on their outer edge.
+- Effects `masonry_puff`, `dust_billow`, `splinters` and `glass_shards`.
 - `ruin_demo`: a corner of a hamlet to shoot at, roll boulders into, blow up and build again.
 - Recipes “A house that breaks where I hit it” and “Any model of mine that breaks and falls like a building”.
 - `phys.World.recompound` gives a compound shape other parts in place, for walls that lose bricks and wrecks that lose panels.

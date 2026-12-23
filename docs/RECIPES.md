@@ -6,9 +6,9 @@ Copy a snippet into a file of your game under its own `namespace` line, and add 
 `games/recipes/package.blood` show how). The game around it has the shape of `games/starter`. "Every tick" means 60 times a second: `logic.Clock`
 counts ticks for you. For `needs { std.tasks.Tasks }`, `main` provides `std.tasks.PoolTasks` and the web exports `par.Web`. Look at one with `RECIPE=door tools/shot.sh recipes build/door.png 120`, or play with it: `RECIPE=car build/recipes`.
 
-**Things in the world:** [a door that opens when I come near](#a-door-that-opens-when-i-come-near), [a lamp that flickers and casts a shadow](#a-lamp-that-flickers-and-casts-a-shadow), [coins to collect, with a score](#coins-to-collect-with-a-score), [a flag in the wind](#a-flag-in-the-wind), [smoke from a chimney](#smoke-from-a-chimney), [crates that fall over when I throw something](#crates-that-fall-over-when-i-throw-something), [a house that breaks where I hit it](#a-house-that-breaks-where-i-hit-it), [any model of mine that breaks and falls like a building](#any-model-of-mine-that-breaks-and-falls-like-a-building), [an explosion that throws things about](#an-explosion-that-throws-things-about), [marks that stay where something hit](#marks-that-stay-where-something-hit).
+**Things in the world:** [a door that opens when I come near](#a-door-that-opens-when-i-come-near), [a lamp that flickers and casts a shadow](#a-lamp-that-flickers-and-casts-a-shadow), [coins to collect, with a score](#coins-to-collect-with-a-score), [a flag in the wind](#a-flag-in-the-wind), [smoke from a chimney](#smoke-from-a-chimney), [crates that fall over when I throw something](#crates-that-fall-over-when-i-throw-something), [a house that breaks where I hit it](#a-house-that-breaks-where-i-hit-it), [a house of the town that comes down when I blow it up](#a-house-of-the-town-that-comes-down-when-i-blow-it-up), [any model of mine that breaks and falls like a building](#any-model-of-mine-that-breaks-and-falls-like-a-building), [an explosion that throws things about](#an-explosion-that-throws-things-about), [marks that stay where something hit](#marks-that-stay-where-something-hit).
 
-**Land, sky and weather:** [mountains made from a sentence](#mountains-made-from-a-sentence), [a forest with a clearing](#a-forest-with-a-clearing), [a land and its plants from one sentence](#a-land-and-its-plants-from-one-sentence), [a village I can walk through](#a-village-i-can-walk-through), [day and night](#day-and-night), [rain that wets the ground](#rain-that-wets-the-ground).
+**Land, sky and weather:** [a world of blocks to dig and blow up](#a-world-of-blocks-to-dig-and-blow-up), [mountains made from a sentence](#mountains-made-from-a-sentence), [a forest with a clearing](#a-forest-with-a-clearing), [a land and its plants from one sentence](#a-land-and-its-plants-from-one-sentence), [a village I can walk through](#a-village-i-can-walk-through), [day and night](#day-and-night), [rain that wets the ground](#rain-that-wets-the-ground).
 
 **Moving about:** [a character that walks on hills](#a-character-that-walks-on-hills), [a player that jumps and cannot walk through walls](#a-player-that-jumps-and-cannot-walk-through-walls), [a camera that follows me](#a-camera-that-follows-me), [a gamepad that shakes, turns the camera and shows its own signs](#a-gamepad-that-shakes-turns-the-camera-and-shows-its-own-signs), [a car that drives](#a-car-that-drives), [a boat on the sea](#a-boat-on-the-sea).
 
@@ -174,6 +174,31 @@ pub fn Wreck.draw(h: Wreck, mut b: gfx.Batch) { b.push_skinned(h.house, math.Mat
 ```
 Change the text for other buildings (`ruin.help()` lists the words, `ruin.TOWER`, `BRIDGE` and `HALL` are ready), 60000 for the joules of a shot: a hammer has 500, a cannonball 100000.
 
+## A house of the town that comes down when I blow it up
+Packages: `kit` `math` `phys` `rhi` `ruin` `town`
+```blood
+pub struct Street { pub k: kit.Kit, pub world: phys.World, pub houses: kit.Wrecks }
+/// Generated houses in a row, whole until something breaks them.
+pub fn Street.new(kinds: [str], style: str) -> Street needs { rhi.Host, rhi.Plat } fails { ruin.Bad } {
+    let k = kit.Kit.open(kit.KitDesc { title: "Street" })
+    let w = phys.World.new()
+    let _ = w.add(phys.BodyDesc { shape: w.box(math.Vec3.new(200.0, 1.0, 200.0)), kind: .Static, pos: math.Vec3.new(0.0, -0.5, 0.0) })
+    let houses = kit.Wrecks.new(mut k, mut w, ruin.Options {})
+    for i in 0..kinds.len() {
+        let house = town.House { kind: kinds[i].clone(), style: style.clone(), seed: i.to_u32() + 1 }
+        let _ = houses.house(mut k, mut w, house, math.Vec3.new(i.to_f32() * 13.0, 0.0, 0.0), 0.0)?
+    }
+    Street { k, world: w, houses }
+}
+/// A barrel of powder: metres, and joules. A cannonball is a body with speed: `world.add` one, and it breaks what it hits.
+pub fn Street.blast(mut s: Street, at: math.Vec3) { let _ = s.houses.ruins.blast(mut s.world, at, 4.0, 2500000.0) }
+/// Every tick, in place of `world.step()`, dust and noise included.
+pub fn Street.tick(mut s: Street) needs { std.tasks.Tasks } { s.houses.step(mut s.k, mut s.world) }
+/// Every frame, before `k.show()`.
+pub fn Street.draw(mut s: Street) { s.houses.draw(mut s.k, s.world) }
+```
+Change the style: stone, timber, brick, nordic, colonial, mediterranean, alpine, adobe. `houses.add(mut k, mut w, ruin.TOWER, pos, yaw)` puts up a structure of your own words.
+
 ## Any model of mine that breaks and falls like a building
 Packages: `cloth` `geo` `ruin`
 ```blood
@@ -230,6 +255,33 @@ pub fn Marks.leave(m: Marks, mut f: gfx.Frame, at: math.Vec3, normal: math.Vec3,
 }
 ```
 Change `life: 20.0` into the decal to let each mark fade after 20 seconds; `f.decals.add` lays one that stays, such as a poster or a puddle.
+
+## A world of blocks to dig and blow up
+Packages: `kit` `math` `phys` `rhi` `voxel`
+```blood
+pub struct Digging { pub k: kit.Kit, pub world: phys.World, pub land: kit.Voxels, pub eye: math.Vec3 }
+/// Land from a sentence, one metre a block. It loads around `eye`.
+pub fn Digging.new(words: str, seed: u32) -> Digging needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    let k = kit.Kit.open(kit.KitDesc { title: "Digging", camera: "first" })
+    let recipe = voxel.describe(words, seed).0
+    let land = kit.Voxels.new(mut k, kit.VoxelsDesc { map: voxel.MapDesc { recipe: .Some(recipe) } })
+    let foot = recipe.start(land.map.palette, 0, 0)
+    let eye = math.Vec3.new(foot[0].to_f32(), foot[1].to_f32() + 9.0, foot[2].to_f32())
+    land.arrive(eye)
+    Digging { k, world: phys.World.new(), land, eye }
+}
+/// Every tick, in place of `world.step()`: what nothing holds any more falls, and breaks where it lands.
+pub fn Digging.tick(mut d: Digging) needs { std.tasks.Tasks } { d.land.step(mut d.world, [d.eye]) }
+/// Takes out what lies ahead: 9 breaks stone (4) almost to the rim. `blast` in place of `dig` throws it about.
+pub fn Digging.dig(mut d: Digging, dir: math.Vec3, radius: f32) {
+    if d.land.ray(d.world, d.eye, dir, 60.0) is .Some(h) { let _ = d.land.dig(mut d.world, h.pos, radius, 9.0) }
+}
+pub fn Digging.draw(mut d: Digging) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    d.land.draw(mut d.k, d.world)
+    d.land.show(mut d.k)
+}
+```
+Change the words: "snowy mountains with caves", "floating islands", "desert canyon". `land.map.sketch("box brick at=0,0,0 size=8,3,6 hollow=1", at)` builds, `map.save()` keeps what was changed.
 
 ## Mountains made from a sentence
 Packages: `gfx` `math` `rhi` `terrain`

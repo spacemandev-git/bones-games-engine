@@ -1,0 +1,172 @@
+namespace kit
+
+/// Buildings that break, in a game: drawn in baked materials, solid, with the dust and the noise of their fall. Each tick call `step` in
+/// place of `World.step`, each frame `draw`. Everything `ruin` can do is in `ruins`: `hit`, `blast`, `mend`, `snapshot`, `events`.
+///
+/// ```
+/// let wrecks = kit.Wrecks.new(mut k, mut w, ruin.Options {})
+/// let inn = wrecks.house(mut k, mut w, town.House { kind: "inn", seed: 4 }, pos, 0.3)?
+/// let tower = wrecks.add(mut k, mut w, ruin.TOWER, pos, 0.0)?
+/// let _ = wrecks.ruins.blast(mut w, at, 4.0, 2000000.0)
+/// ```
+pub struct Wrecks {
+    pub ruins: ruin.Ruins
+    skins: Vec<Coating> = []
+    baked: Vec<Coat> = []
+    baker: mat.Baker
+    /// The model of each structure.
+    models: Vec<u32> = []
+    n: u32 = 0
+    /// Where dust rose lately, and ticks until it may again.
+    spots: Vec<(math.Vec3, u32)> = []
+    /// Ticks until the next groan.
+    hush: u32 = 0
+}
+/// What a look of `ruin` is drawn with.
+/// `mean` is the average colour of its picture.
+struct Coating { maps: gfx.Maps, stuff: geo.Material, tile: f32, mean: math.Vec3 = math.Vec3 { x: 1.0, y: 1.0, z: 1.0 } }
+struct Coat { name: str, map: mat.Baked, mean: math.Vec3 }
+/// Colours of a structure, linear, in place of the usual ones.
+@derive(Copy) pub struct Paint { pub plaster: Option<math.Vec3> = .None, pub wood: Option<math.Vec3> = .None, pub roof: Option<math.Vec3> = .None }
+
+/// For each look of `ruin`: the material of the library, its tint, metres a tile covers.
+const COATINGS: [(str, math.Vec3, f32); 15] = [
+    ("rock", math.Vec3 { x: 1.5, y: 1.36, z: 1.15 }, 1.6), ("rock", math.Vec3 { x: 2.0, y: 1.85, z: 1.6 }, 1.1)
+    ("terracotta", math.Vec3 { x: 0.62, y: 0.42, z: 0.36 }, 0.7), ("plaster", math.Vec3 { x: 0.62, y: 0.58, z: 0.52 }, 0.8)
+    ("concrete", math.Vec3 { x: 1.0, y: 1.0, z: 0.98 }, 2.0), ("gravel", math.Vec3 { x: 0.9, y: 0.88, z: 0.84 }, 0.6)
+    ("timber", math.Vec3 { x: 0.55, y: 0.45, z: 0.38 }, 1.0), ("timber", math.Vec3 { x: 1.05, y: 0.92, z: 0.75 }, 0.5)
+    ("plaster", math.Vec3 { x: 1.05, y: 0.98, z: 0.84 }, 1.5), ("plaster", math.Vec3 { x: 0.8, y: 0.62, z: 0.42 }, 0.5)
+    ("", math.Vec3 { x: 0.75, y: 0.88, z: 0.85 }, 1.0), ("", math.Vec3 { x: 0.75, y: 0.88, z: 0.85 }, 1.0)
+    ("terracotta", math.Vec3 { x: 0.52, y: 0.37, z: 0.32 }, 0.8), ("timber", math.Vec3 { x: 0.42, y: 0.34, z: 0.28 }, 0.6)
+    ("rust", math.Vec3 { x: 0.42, y: 0.38, z: 0.36 }, 0.5)
+]
+const STRENGTHS: [f32; 3] = [0.25, 0.6, 1.0]
+
+pub fn Wrecks.new(mut k: Kit, mut w: phys.World, o: ruin.Options) -> Wrecks needs { rhi.Host } {
+    for e in ["masonry_puff", "dust_billow", "splinters", "glass_shards"] { k.add_effect(e, vfx.preset(e) ?? vfx.Effect {}) }
+    for s in [("wreck creak", "slow wood creak"), ("wreck groan", "low stone grinding rumble"), ("wreck fall", "heavy stone landslide rumble"), ("wreck glass", "glass shatter")] { k.sound(s.0, s.1) }
+    for m in [("stone", geo.ROCK), ("wood", geo.WOOD)] { for e in 0..3u64 { for take in 0..3u32 { k.add_sound("wreck ${m.0} $e $take", mixer.Sfx.impact(m.1, geo.ROCK, STRENGTHS[e], take * 7 + 3)) } } }
+    let s = Wrecks { ruins: ruin.Ruins.new(mut w, o), baker: mat.Baker.new() }
+    for q in COATINGS {
+        s.skins.push(match s.bake(q.0) {
+            .Some(b) => Coating { maps: b.map.maps(), stuff: geo.Material { albedo: q.1, ..b.map.material() }, tile: q.2, mean: b.mean }
+            // Glass has no pictures.
+            .None => Coating { maps: gfx.Maps { size: 0, albedo: rhi.Texture {}, normal: rhi.Texture {}, orm: rhi.Texture {}, glow: rhi.Texture {} }, stuff: geo.Material { albedo: q.1, rough: 0.04, alpha: .Blend, opacity: 0.35, transmission: 1.0, double_sided: true }, tile: q.2 }
+        })
+    }
+    s
+}
+fn Wrecks.bake(mut s: Wrecks, name: str) -> Option<Coat> needs { rhi.Host } {
+    if name.is_empty() { return .None }
+    for b in s.baked { if b.name == name { return .Some(b.clone()) } }
+    let p = mat.library(name, [], 1) catch { mat.Bad { .. } => return .None }
+    let i = p.run(32).images()
+    let sum = math.Vec3.ZERO
+    let n = i.albedo.pixels.len() / 4
+    for q in 0..n { sum = sum.add(math.Vec3.new(linear(i.albedo.pixels[q * 4]), linear(i.albedo.pixels[q * 4 + 1]), linear(i.albedo.pixels[q * 4 + 2]))) }
+    let b = Coat { name: name.clone(), map: s.baker.bake(p, 1024, .Fine, 0), mean: sum.scale(1.0 / n.to_f32()) }
+    s.baked.push(b.clone())
+    .Some(b)
+}
+/// Puts up what a text of `ruin` describes, turned by `yaw`. What is wrong with it comes back with its line.
+pub fn Wrecks.add(mut s: Wrecks, mut k: Kit, mut w: phys.World, text: str, pos: math.Vec3, yaw: f32) -> u32 needs { rhi.Host } fails { ruin.Bad } { s.put(mut k, mut w, ruin.build(text)?, Paint {}, pos, yaw)? }
+/// Puts up a house of `town` in pieces, in its own colours. See `blueprint` for what becomes of it.
+pub fn Wrecks.house(mut s: Wrecks, mut k: Kit, mut w: phys.World, h: town.House, pos: math.Vec3, yaw: f32) -> u32 needs { rhi.Host } fails { ruin.Bad } {
+    let t = h.kit()
+    let paint = Paint { plaster: .Some(t.wall), wood: .Some(t.wood), roof: .Some(t.tile) }
+    for q in t.structure().walls { if q.beyond < 0 && (q.finish is .Planks | .Logs) { paint.wood = .Some(q.color) } }
+    s.put(mut k, mut w, ruin.build(blueprint(h))?, paint, pos, yaw)?
+}
+/// The same for a plan, such as one of your own meshes cut with `cloth.fracture`.
+pub fn Wrecks.put(mut s: Wrecks, mut k: Kit, mut w: phys.World, p: ruin.Plan, paint: Paint, pos: math.Vec3, yaw: f32) -> u32 needs { rhi.Host } fails { ruin.Bad } {
+    let id = s.ruins.add(mut w, p, pos, math.Quat.from_rotation_y(yaw))?
+    let tiles: Vec<f32> = [c.tile for c in s.skins]
+    let m = p.model(tiles)
+    for i in 0..m.materials.len() {
+        m.materials[i] = s.skins[i].stuff
+        let own: Option<math.Vec3> = match i.to_u32() {
+            x if x == ruin.skin_of(.Plaster) => paint.plaster
+            x if x == ruin.skin_of(.Wood) => paint.wood
+            x if x == ruin.skin_of(.Tile) => paint.roof
+            _ => .None
+        }
+        let mean = s.skins[i].mean
+        if own is .Some(c) { m.materials[i].albedo = math.Vec3.new(c.x / mean.x.max(0.02), c.y / mean.y.max(0.02), c.z / mean.z.max(0.02)) }
+    }
+    let maps: Vec<gfx.Maps> = [c.maps for c in s.skins]
+    let model = k.batch.add_mapped(m, maps)
+    while s.models.len() <= id.to_u64() { s.models.push(0) }
+    s.models[id.to_u64()] = model
+    id
+}
+
+/// One tick: everything moves on, what bears too much gives way, and the dust and noise of it go to the kit.
+pub fn Wrecks.step(mut s: Wrecks, mut k: Kit, mut w: phys.World) needs { std.tasks.Tasks } {
+    s.ruins.step(mut w)
+    s.tell(mut k)
+}
+/// Draws every structure, between the last two ticks.
+pub fn Wrecks.draw(s: Wrecks, mut k: Kit, w: phys.World) { for i in 0..s.ruins.len() { k.batch.push_skinned(s.models[i.to_u64()], math.Mat4.IDENTITY, s.ruins.joints(w, i, k.alpha())) } }
+
+fn Wrecks.tell(mut s: Wrecks, mut k: Kit) {
+    for q in mut s.spots { q.1 -= 1 }
+    s.spots = [q for q in s.spots if q.1 > 0]
+    if s.hush > 0 { s.hush -= 1 }
+    let (clouds, sounds): (u32, u32) = (0, 0)
+    // When a house goes up there are hundreds: take them from all over it, and make fewer, larger clouds.
+    let n = s.ruins.events.len()
+    let (many, jump) = (n > 60, if n % 37 == 0 { 41u64 } else { 37 })
+    for j in 0..n {
+        let e = s.ruins.events[j * jump % n]
+        s.n += 1
+        let size = e.volume.max(0.0001).cbrt()
+        let wood = e.stuff is .Wood
+        let tint = match e.stuff { .Brick | .Tile => math.Vec3.new(1.0, 0.83, 0.75), .Plaster => math.Vec3.new(1.25, 1.22, 1.15), _ => math.Vec3.splat(1.0) }
+        let there = Option.Some(mixer.Place { pos: e.pos, near: 7.0, far: 200.0 })
+        match e.what {
+            .Break | .Dust => {
+                if clouds < 7 && s.free(e.pos, if many { 1.4 } else { 0.55 }, 6) {
+                    clouds += 1
+                    let up = e.dir.scale(0.6).add(math.Vec3.new(0.0, 0.8, 0.0)).normalize_or_zero()
+                    let _ = k.burst_as(if wood { "splinters" } else if e.stuff is .Glass { "glass_shards" } else if many { "dust_billow" } else { "masonry_puff" }, vfx.Place { pos: e.pos, dir: up, scale: (0.5 + size * 1.7).clamp(0.6, 1.7), tint, seed: s.n })
+                }
+                if sounds < 3 {
+                    sounds += 1
+                    if e.stuff is .Glass { k.play("wreck glass", mixer.Play { gain: 0.5, pitch: 0.9 + 0.05 * (s.n % 7).to_f32(), place: there }) } else { s.knock(mut k, e.pos, wood, 0.5) }
+                }
+            }
+            .Land => {
+                let loud = (e.energy.max(1.0).ln() / 11.0 - 0.15).clamp(0.0, 1.0)
+                if e.energy > 900.0 && !wood && clouds < 7 && s.free(e.pos, 1.3, 14) {
+                    clouds += 1
+                    let _ = k.burst_as(if e.energy > 9000.0 { "dust_billow" } else { "masonry_puff" }, vfx.Place { pos: e.pos, scale: (loud * 1.35).clamp(0.5, 1.5), tint, alpha: 0.85, seed: s.n })
+                }
+                if loud > 0.1 && sounds < 4 {
+                    sounds += 1
+                    s.knock(mut k, e.pos, wood, loud)
+                }
+            }
+            .Creak => { if s.hush == 0 {
+                s.hush = 22
+                k.play(if wood { "wreck creak" } else { "wreck groan" }, mixer.Play { gain: 0.7, pitch: 0.75 + 0.06 * (s.n % 6).to_f32(), place: there })
+            } }
+            .Fall => {
+                if e.volume > 0.3 { k.play("wreck fall", mixer.Play { gain: (e.volume * 0.25).clamp(0.3, 1.0), place: there }) }
+                if clouds < 7 && s.free(e.pos, 1.0, 20) {
+                    clouds += 1
+                    let _ = k.burst_as("dust_billow", vfx.Place { pos: e.pos, scale: (0.4 + size * 0.5).clamp(0.5, 1.4), tint, alpha: 0.6, seed: s.n })
+                }
+            }
+            .Crack => {}
+        }
+    }
+}
+/// Whether no dust rose there lately; it does now.
+fn Wrecks.free(mut s: Wrecks, p: math.Vec3, near: f32, ticks: u32) -> bool {
+    for q in s.spots { if q.0.distance(p) < near { return false } }
+    s.spots.push((p, ticks))
+    true
+}
+fn Wrecks.knock(s: Wrecks, mut k: Kit, p: math.Vec3, wood: bool, loud: f32) {
+    k.play("wreck ${if wood { "wood" } else { "stone" }} ${(loud * 2.99).to_u32()} ${s.n % 3}", mixer.Play { gain: 0.35 + 0.65 * loud, pitch: (if wood { 0.95f32 } else { 0.7 }) + 0.05 * (s.n % 8).to_f32(), place: .Some(mixer.Place { pos: p, near: 5.0, far: 160.0 }) })
+}

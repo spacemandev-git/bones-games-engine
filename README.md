@@ -29,7 +29,7 @@ Every picture is a frame from the engine. More pictures, sounds and scenes to pl
 Characters with faces and cloth, landscapes with weather, cars, boats and aeroplanes, physics, and people who fall and get up again. Keys, mouse, touch and gamepads (no real pad has been tried yet: [Controllers](docs/CONTROLLERS.md)); two to four play at one screen with `--kind split`. Three to play on the [site](https://bloodandbones.dev/#games-3d): a rally over a pass, mail for the mountains, a sailing boat before the storm.
 
 ```sh
-tools/bones new my_game --kind third   # or first, race, boat, flight
+tools/bones new my_game --kind third   # or first, blocks, race, boat, flight
 ```
 
 Step by step: [docs/uses/games-in-3d.md](docs/uses/games-in-3d.md)
@@ -255,6 +255,7 @@ Each name links to a README with the API by example, and with measured costs and
 - **[terrain](engine/terrain/README.md)**: land from a sentence or a list of steps, with erosion, rivers and lakes; brushes; large worlds in tiles.
 - **[foliage](engine/foliage/README.md)**: trees, bushes, grass and flowers grown from recipes and planted by rule.
 - **[stage](engine/stage/README.md)**: a finished landscape with path, trees, grass, mountains and sky from a few settings, and a hero in a cloak to walk in it.
+- **[voxel](engine/voxel/README.md)**: worlds of blocks from a sentence, to dig, build and blow up; what nothing holds falls, and breaks where it lands.
 - **[town](engine/town/README.md)**: villages that follow the land, houses with rooms and stairs in ten styles, ruins, a castle, floating islands.
 - **[dungeon](engine/dungeon/README.md)**: levels under a roof from a recipe or a sentence: crypt, sewer, mine, bunker or space station, with storeys, locks and keys, foes and lamps.
 - **[floorplan](engine/floorplan/README.md)**: a drawing of a floor plan read into walls, doors and rooms, then built as a house to walk through.

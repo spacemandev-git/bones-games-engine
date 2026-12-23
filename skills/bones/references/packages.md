@@ -226,6 +226,19 @@ fn drive(mut car: vehicle.Car, mut body: vehicle.Body, i: app.Input, land: geo.H
 }   // vehicle.Car.new(vehicle.rally_car()), car.desc.body(position, heading)
 ```
 
+### voxel: worlds of blocks to dig, build and blow up
+In a kit game `kit.Voxels` does everything (`games/start_blocks`); this is the bare package. Words for land: `voxel.known_words()`; forms for buildings: engine/voxel/README.md.
+```blood
+fn diggings(at: math.Vec3) -> voxel.Map needs { std.tasks.Tasks } fails { voxel.Bad } {
+    let m = voxel.Map.new(voxel.MapDesc { recipe: .Some(voxel.describe("green hills with caves and a lake", 3).0) })
+    let _ = m.follow(at, 6, 1000)                                      // every tick with 1: a column at a time
+    let _ = m.sketch("box brick at=0,0,0 size=8,4,6 hollow=1\nbox air at=3,1,-0.5 size=2,2,2", at)?
+    let _ = m.dig(at, 3.0, 9.0)                                        // metres, hardest block it takes in the middle; stone is 4
+    for p in m.loose() { let _ = p.kilograms }                         // what nothing holds now, out of the map
+    m
+}
+```
+
 ### ruin: buildings that break, bear their weight and come down
 ```blood
 fn cottage(mut w: phys.World, mut b: gfx.Batch) -> (ruin.Ruins, u32) needs { rhi.Host } fails { ruin.Bad } {
@@ -240,6 +253,8 @@ fn cottage_tick(mut r: ruin.Ruins, mut w: phys.World, mut b: gfx.Batch, model: u
     b.push_skinned(model, math.Mat4.IDENTITY, r.joints(w, 0, 1.0))
 }
 ```
+
+A kit game takes `kit.Wrecks`: materials, dust, noise, and `wrecks.house(mut k, mut w, town.House { kind: "inn" }, pos, yaw)?` for any generated house (`games/wreck_demo`).
 
 ### cloth: flags, ropes, soft bodies, things that shatter
 ```blood

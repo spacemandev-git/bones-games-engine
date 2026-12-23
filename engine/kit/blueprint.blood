@@ -1,0 +1,88 @@
+namespace kit
+
+/// A house of `town` as a recipe for `ruin.build`: the same rooms, walls, doors, windows, floors and stairs, in pieces that break. Rubble and
+/// ashlar become stones, bricks bricks, boards and logs wood, clay and plaster plaster, between timbers where the style shows them.
+/// Every roof becomes a gable of the same height; porches, chimneys and furniture stay behind.
+pub fn blueprint(house: town.House) -> str {
+    let k = house.kit()
+    let s = k.structure()
+    let out = "name ${if house.kind == "" { "house" } else { house.kind }}\nseed ${house.seed % 1000000}\n"
+    for i in 0..s.walls.len() {
+        let w = s.walls[i]
+        let stuff = if w.beyond >= 0 { "plaster" } else { match w.finish {
+            .Rubble | .Ashlar => "stone"
+            .Brick => "brick"
+            .Planks | .Logs => "wood"
+            .Plaster | .Adobe => if k.style.frame { "frame" } else { "plaster" }
+        } }
+        // A floor that reaches out over this wall lies on it.
+        let high = w.high
+        let mid = w.from.add(w.to).scale(0.5)
+        for d in s.floors { if (d.y - w.from.y - w.high).abs() < 0.05 && mid.x > d.x0 + 0.05 && mid.x < d.x1 - 0.05 && mid.z > d.z0 + 0.05 && mid.z < d.z1 - 0.05 { high = w.high - d.thick } }
+        out.push("wall $stuff from ${flat(w.from)} to ${flat(w.to)} up ${cm(w.from.y)} high ${cm(high)} thick ${cm(w.thick)}\n")
+        for o in w.openings { match o.fit {
+            .Window => out.push("window at ${cm(o.at)} wide ${cm(o.w)} high ${cm(o.h)} sill ${cm(o.sill)} glass\n")
+            _ => out.push("door at ${cm(o.at)} wide ${cm(o.w)} high ${cm(o.h)}\n")
+        } }
+    }
+    for d in s.floors {
+        // The ground carries the lowest.
+        if d.y < 0.1 { continue }
+        let r = [d.x0, d.z0, d.x1, d.z1]
+        for e in 0..4u64 { r[e] += edge_of(s, d, e) }
+        if r[2] - r[0] < 0.3 || r[3] - r[1] < 0.3 { continue }
+        out.push("floor wood from ${cm(r[0])} ${cm(r[1])} to ${cm(r[2])} ${cm(r[3])} up ${cm(d.y)} thick ${cm(d.thick)}\n")
+    }
+    for r in s.roofs {
+        let half = town.WALL * 0.5
+        let (x0, z0, x1, z1) = (r.x0 + half, r.z0 + half, r.x1 - half, r.z1 - half)
+        let span = if r.along_x { r.z1 - r.z0 } else { r.x1 - r.x0 }
+        let high = (span * 0.5 * r.pitch * r.upto).max(0.4)
+        let gables = "plaster"
+        for w in s.walls { if w.beyond < 0 { gables = match w.finish { .Rubble | .Ashlar => "stone", .Brick => "brick", .Planks | .Logs => "wood", _ => if k.style.frame { "frame" } else { "plaster" } } } }
+        // Halls of columns, such as temples, carry their roof without walls.
+        if !carried(s, r) {
+            let n = (((if r.along_x { x1 - x0 } else { z1 - z0 }) / 3.0).ceil()).max(1.0).to_u32()
+            for i in 0..=n { for e in 0..2u32 {
+                let t = i.to_f32() / n.to_f32()
+                let (x, z) = if r.along_x { (x0 + (x1 - x0) * t, if e == 0 { z0 } else { z1 }) } else { (if e == 0 { x0 } else { x1 }, z0 + (z1 - z0) * t) }
+                out.push("column wood at ${cm(x)} ${cm(z)} high ${cm(r.y)} size 0.3 round\n")
+            } }
+        }
+        out.push("roof ${if r.cover is .Thatch { "wood" } else { "tile" }} from ${cm(x0)} ${cm(z0)} to ${cm(x1)} ${cm(z1)} up ${cm(r.y)} high ${cm(high)} over ${cm(r.eave)} along ${if r.along_x { "x" } else { "z" }} gables $gables\n")
+    }
+    for f in s.stairs {
+        let (lo, hi) = (k.cells[f.from.to_u64()].y, k.cells[f.to.to_u64()].y)
+        let n = f.climb.normal()
+        let a = math.Vec3.new(f.x, 0.0, f.z)
+        out.push("stairs wood from ${flat(a)} to ${flat(a.add(n.scale(f.run)))} up ${cm(lo)} high ${cm(hi - lo)} wide ${cm(f.w)}\n")
+    }
+    out
+}
+/// Metres with two digits.
+fn cm(x: f32) -> str { "${(x * 100.0).round() / 100.0}" }
+fn flat(p: math.Vec3) -> str { "${cm(p.x)} ${cm(p.z)}" }
+/// How far a side of a floor moves: back to the face of a wall that goes past it, out under a wall that stands on it.
+fn edge_of(s: town.Structure, d: town.Deck, side: u64) -> f32 {
+    let line = [d.x0, d.z0, d.x1, d.z1][side]
+    let along_z = side % 2 == 0
+    let (a, b) = if along_z { (d.z0, d.z1) } else { (d.x0, d.x1) }
+    let inward: f32 = if side < 2 { 1.0 } else { -1.0 }
+    let out: f32 = 0.0
+    for w in s.walls {
+        let (p, q, l0, l1) = if along_z { (w.from.x, w.to.x, w.from.z, w.to.z) } else { (w.from.z, w.to.z, w.from.x, w.to.x) }
+        if (p - line).abs() > 0.03 || (q - line).abs() > 0.03 || l0.max(l1).min(b) - l0.min(l1).max(a) < 0.1 { continue }
+        if (w.from.y + w.high - d.y).abs() < 0.05 { return inward * w.thick * 0.5 }
+        if (w.from.y - d.y).abs() < 0.05 && w.beyond < 0 { out = -inward * w.thick * 0.5 }
+    }
+    out
+}
+/// Whether a wall stands under one of the roof's long sides.
+fn carried(s: town.Structure, r: town.Roof) -> bool {
+    for w in s.walls {
+        if (w.from.y + w.high - r.y).abs() > 0.05 { continue }
+        let far = if r.along_x { ((w.from.z - r.z0).abs().min((w.from.z - r.z1).abs())).max((w.from.z - w.to.z).abs()) } else { ((w.from.x - r.x0).abs().min((w.from.x - r.x1).abs())).max((w.from.x - w.to.x).abs()) }
+        if far < 0.3 { return true }
+    }
+    false
+}

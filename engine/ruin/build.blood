@@ -137,7 +137,7 @@ fn Builder.item(mut b: Builder, r: Recipe, i: u64) fails { Bad } {
         .Wall => {
             let d = k.to.sub(k.from)
             for g in k.gaps { if g.at < 0.0 || g.at > d.length() { fail say(g.line, "`at ${g.at}` lies outside this wall, which is ${d.length()} long") } }
-            let w = Run { f: frame(k.from.add(v3(0.0, up, 0.0)), d, UP), long: d.length(), high: k.n[HIGH], thick: k.thick(), stuff: k.stuff, framed: k.framed, part, cell: k.n[CELL] }
+            let w = Run { f: frame(k.from.add(v3(0.0, up, 0.0)), d, UP), long: d.length(), high: k.n[HIGH], thick: k.thick(), stuff: k.stuff, framed: k.framed, part, lap: r.meets(i, k.from, k.to), lap1: r.meets(i, k.to, k.from), cell: k.n[CELL] }
             b.wall(w, k.gaps)
         }
         .Room => {
@@ -152,7 +152,7 @@ fn Builder.item(mut b: Builder, r: Recipe, i: u64) fails { Bad } {
                 for g in gaps { if g.at < 0.0 || g.at > long { fail say(g.line, "`at ${g.at}` lies outside this wall, which is $long long") } }
                 // Corners: in every other course one wall runs through and the other stops, as masons do.
                 let lap = if s % 2 == 0 { v2(t * 0.5, -t * 0.5) } else { v2(-t * 0.5, t * 0.5) }
-                b.wall(Run { f: frame(o, x, UP), long, high: k.n[HIGH], thick: t, stuff: k.stuff, framed: k.framed, part, lap, cell: k.n[CELL] }, gaps)
+                b.wall(Run { f: frame(o, x, UP), long, high: k.n[HIGH], thick: t, stuff: k.stuff, framed: k.framed, part, lap, lap1: lap, cell: k.n[CELL] }, gaps)
             }
         }
         .Floor => b.floor(r, i)
@@ -181,25 +181,55 @@ struct Run {
     stuff: Stuff
     framed: bool = false
     part: u32
-    /// How far it reaches past its ends in even and in odd courses.
+    /// How far it reaches past its start, and past its end, in even and in odd courses.
     lap: math.Vec2 = math.Vec2 { x: 0.0, y: 0.0 }
+    lap1: math.Vec2 = math.Vec2 { x: 0.0, y: 0.0 }
     /// Runs to a point at the top.
     gable: bool = false
     cell: f32 = 0.0
+}
+/// What does not come in courses goes with the even ones.
+fn Run.ends(w: Run) -> (f32, f32) { (w.lap.x, w.lap1.x) }
+/// How a wall ends at `p`, seen from its other end: at a corner two walls take turns, against the side of another it stops at its face,
+/// and where another goes on in the same line they meet end to end.
+fn Recipe.meets(r: Recipe, i: u64, p: math.Vec3, other: math.Vec3) -> math.Vec2 {
+    let k = r.items[i]
+    let way = p.sub(other).normalize_or_zero()
+    let (corner, side, first): (f32, f32, bool) = (0.0, 0.0, false)
+    let turns: u32 = 0
+    for j in 0..r.items.len() {
+        let o = r.items[j]
+        if j == i || !(o.kind is .Wall) || o.n[LIFT] > k.n[LIFT] + k.n[HIGH] - 0.05 || o.n[LIFT] + o.n[HIGH] < k.n[LIFT] + 0.05 { continue }
+        let d = o.to.sub(o.from)
+        let long = d.length()
+        let along = d.scale(1.0 / long)
+        let u = p.sub(o.from).dot(along)
+        if u < -0.05 || u > long + 0.05 || p.distance(o.from.add(along.scale(u))) > 0.05 { continue }
+        let straight = along.dot(way).abs() > 0.8
+        if u > 0.05 && u < long - 0.05 {
+            if !straight { side = fmax(side, o.thick() * 0.5) }
+            continue
+        }
+        if straight { return v2(0.0, 0.0) }
+        turns += 1
+        corner = fmax(corner, o.thick() * 0.5)
+        first = i < j
+    }
+    if side > 0.0 { return v2(-side, -side) }
+    if turns > 1 { return v2(-corner, -corner) }
+    if first { v2(corner, -corner) } else { v2(-corner, corner) }
 }
 fn Builder.wall(mut b: Builder, w: Run, gaps: [Gap]) {
     let holes: Vec<Hole> = []
     for g in gaps { holes.push(Hole { x0: g.at - g.wide * 0.5, x1: g.at + g.wide * 0.5, y0: g.sill, y1: fmin(g.sill + g.high, w.high), glass: g.glass }) }
     if w.framed { b.framed(w, holes) } else if w.stuff is .Stone | .Brick { b.courses(w, mut holes) } else if w.stuff is .Wood {
-        let l = fmax(w.lap.x, w.lap.y)
-        let e = if w.lap.x > w.lap.y { l } else { -l }
         // Boards stand upright: their x runs up.
         let up = Frame { o: w.f.o, x: w.f.y, y: w.f.x, z: w.f.z.neg() }
-        b.boards(w, up, e, holes)
+        b.boards(w, up, w.ends(), holes)
     } else {
-        let e = if w.lap.x > w.lap.y { w.lap.x } else { -w.lap.y }
+        let (e, g) = w.ends()
         let low = if w.f.o.y == 0.0 { -b.foot } else { 0.0 }
-        let l: Vec<math.Vec2> = if w.gable { [v2(-e, 0.0), v2(w.long + e, 0.0), v2(w.long * 0.5, w.high)] } else { [v2(-e, low), v2(w.long + e, low), v2(w.long + e, w.high), v2(-e, w.high)] }
+        let l: Vec<math.Vec2> = if w.gable { [v2(-e, 0.0), v2(w.long + g, 0.0), v2(w.long * 0.5, w.high)] } else { [v2(-e, low), v2(w.long + g, low), v2(w.long + g, w.high), v2(-e, w.high)] }
         b.plate(w.stuff, w.part, w.f, l, holes, v2(-w.thick * 0.5, w.thick * 0.5), w.cell)
     }
     for h in holes { if h.glass { b.pane(w.part, w.f, h) } }
@@ -237,8 +267,7 @@ fn Builder.courses(mut b: Builder, w: Run, mut holes: Vec<Hole>) {
     for j in 0..levels.len() - 1 {
         if b.full() { return }
         let (y0, y1) = (levels[j], levels[j + 1])
-        let reach = if j % 2 == 0 { w.lap.x } else { w.lap.y }
-        let (lo, hi) = (-reach, w.long + reach)
+        let (lo, hi) = if j % 2 == 0 { (-w.lap.x, w.long + w.lap1.x) } else { (-w.lap.y, w.long + w.lap1.y) }
         if w.gable {
             // Bricks step up inside the slope; stones are cut to it.
             lo = w.long * 0.5 * (if w.stuff == .Brick { y1 } else { y0 }) / w.high
@@ -368,8 +397,8 @@ fn turned(c: [math.Vec3; 8]) -> [math.Vec3; 8] { [c[4], c[0], c[6], c[2], c[5], 
 /// Posts, rails and plaster between them.
 fn Builder.framed(mut b: Builder, w: Run, holes: [Hole]) {
     let t = w.thick
-    let e = if w.lap.x > w.lap.y { w.lap.x } else { -w.lap.y }
-    let (lo, hi, top) = (-e, w.long + e, w.high)
+    let (e, g) = w.ends()
+    let (lo, hi, top) = (-e, w.long + g, w.high)
     let half = t * 0.5
     let zs = v2(-half, half)
     let fill = v2(-half + 0.025, half - 0.025)
@@ -436,9 +465,9 @@ fn Builder.framed(mut b: Builder, w: Run, holes: [Hole]) {
     }
 }
 /// Upright boards on three rails.
-fn Builder.boards(mut b: Builder, w: Run, up: Frame, e: f32, holes: [Hole]) {
+fn Builder.boards(mut b: Builder, w: Run, up: Frame, e: (f32, f32), holes: [Hole]) {
     let half = w.thick * 0.5
-    let (lo, hi) = (-e, w.long + e)
+    let (lo, hi) = (-e.0, w.long + e.1)
     let n = ((hi - lo) / 0.2).round().max(1.0).to_u32()
     for i in 0..n {
         if b.full() { return }
@@ -540,7 +569,6 @@ fn Builder.shards(mut b: Builder, stuff: Stuff, part: u32, f: Frame, outline: [m
             if q.len() < 3 || area_of(q) < 0.0006 { continue }
             let s = prism(q, f, z.x, z.y)
             let p = Piece { stuff, at: V0, volume: 0.0, part }
-            if stuff == .Glass { for c in mut s.cut { c = false } }
             facets(mut p, s, if stuff == .Concrete { 0.05 } else { 0.012 }, shift, shade)
             if stuff == .Concrete && z.y - z.x > 0.09 { rods(mut p, q, f, (z.x + z.y) * 0.5, outline, holes) }
             b.keep(move p, move s, .None)
@@ -733,6 +761,11 @@ fn Builder.roof(mut b: Builder, r: Recipe, i: u64) {
     for o in r.items { if o.kind is .Room {
         let level = (o.n[LIFT] + o.n[HIGH] - k.n[LIFT]).abs() < 0.05
         if level && (fmin(o.from.x, o.to.x) - x0).abs() < 0.02 && (fmax(o.from.x, o.to.x) - x1).abs() < 0.02 { edge = o.thick() * 0.5 }
+    } else if o.kind is .Wall {
+        // Or of the walls that stand under its sides.
+        let level = (o.n[LIFT] + o.n[HIGH] - k.n[LIFT]).abs() < 0.05
+        let on = [(o.from.x - x0).abs() < 0.02 && (o.to.x - x0).abs() < 0.02, (o.from.x - x1).abs() < 0.02 && (o.to.x - x1).abs() < 0.02, (o.from.z - z0).abs() < 0.02 && (o.to.z - z0).abs() < 0.02, (o.from.z - z1).abs() < 0.02 && (o.to.z - z1).abs() < 0.02]
+        if level && (on[0] || on[1] || on[2] || on[3]) { edge = fmax(edge, o.thick() * 0.5) }
     } }
     let (long, span) = if along_x { (x1 - x0, z1 - z0) } else { (z1 - z0, x1 - x0) }
     // x along the ridge, y up, z to one side; the origin is under the middle of the ridge at its start.

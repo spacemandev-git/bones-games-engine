@@ -18,7 +18,7 @@ const genres = [
   ['split', 'split screen', 'couch co op'], ['coop', 'online co op', 'online coop'],
   ['first', 'first person'], ['third', 'third person'], ['tiles', 'isometric', 'tile based', 'pixel adventure'],
   ['side', 'side scroller', 'side scrolling', 'platformer', 'platform game'], ['top', 'top down'], ['flight', 'flight simulator'],
-  ['race', 'racing game', 'kart racer'], ['boat', 'sailing game'], ['click', 'point and click']
+  ['blocks', 'voxel', 'voxels', 'block world', 'blocky world', 'digging game', 'sandbox building'], ['race', 'racing game', 'kart racer'], ['boat', 'sailing game'], ['click', 'point and click']
 ]
 export function plan(idea) {
   if (idea.length > 4096) throw new Refusal('the idea is too long', 'give up to 4096 characters at a time')
