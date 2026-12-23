@@ -11,6 +11,8 @@ tools/bones record sheep_run --hours 0.1 --size 256x256 --fps 20 --out data/shee
 tools/bones record --check data/sheep_run                    does everything fit together?
 python3 docs/world_data.py data/sheep_run                    what is in it, read from outside
 ```
+[tools/record](../tools/record/README.md) explains the players, how to let your own program play, how a run goes on after a stop, and what is left out.
+
 Look at the pictures before you record for days. A set in which every episode shows the same hill teaches one hill.
 
 **Give it variety.** A game that says nothing records the same world each time. One question changes that:
