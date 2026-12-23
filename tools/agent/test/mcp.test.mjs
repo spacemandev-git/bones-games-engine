@@ -19,7 +19,8 @@ class Client {
   async init() { const r = await this.ask('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'test', version: '1' } }); this.raw('{"jsonrpc":"2.0","method":"notifications/initialized"}'); return r.result }
   async next(n = 1) { for (let i = 0; i < 100 && this.loose.length < n; i++) await sleep(20); return this.loose.splice(0) }
 }
-let c; before(async () => { c = new Client() }); after(() => { for (const x of all) x.p.kill('SIGTERM') })
+// The game is built before the clock of any test runs: sessions take turns with the compiler, and the first build is the long one.
+let c; before(async () => { for (const web of [false, true]) await build({ session: new Session('test') }, 'agent_demo', web); c = new Client() }); after(() => { for (const x of all) x.p.kill('SIGTERM') })
 
 /// Processes of the program at `path`.
 const running = async path => (await exec('pgrep', ['-f', path])).out.split('\n').filter(Boolean).length
