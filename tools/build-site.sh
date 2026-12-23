@@ -11,7 +11,7 @@ want=; case "${1:-}" in --demos) want=all; shift ;; --demos=*) want=${1#--demos=
 out=${1:?usage: tools/build-site.sh [--demos[=NAME,NAME]] OUT}
 if [ -n "$want" ]; then
   # The meadow is no game of the engine's own, so demos are built in a copy of the workspace that holds only them.
-  w=build/site-demos; rm -rf "$w"; mkdir -p "$w/games"; tar cf - --exclude engine/rhi/third_party engine tools workspace.blood package.lock | tar xf - -C "$w"
+  w=build/site-demos; rm -rf "$w"; mkdir -p "$w/games"; tar cf - --exclude engine/rhi/third_party engine games/film tools workspace.blood package.lock | tar xf - -C "$w"
   for d in $(sed -e '/^#/d' -e 's/|.*//' site/demos.txt); do
     g=${d##*/}; [ "$want" = all ] || case ",$want," in *",$g,"*) ;; *) continue ;; esac
     if [ ! -f "$d/package.blood" ]; then echo "$g: there is no $d yet"; continue; fi
