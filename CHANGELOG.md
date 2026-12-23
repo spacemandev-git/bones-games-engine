@@ -315,6 +315,9 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `gfx`: the edges of models came out a little different in every run, at a few pixels: `Batch` worked out derivatives from values that are undefined just outside a triangle. Without a window, the same frame now is the same picture in every run of the Isle, Low Tide, City Demo and most starters. Games with many trees, grass or spray (the Jungle, and the starters `race`, `boat` and `flight`) may still differ by a few pixels, and so may the first pictures of the neon street, which had the same mistake in its own shader.
 - `net`: a headless game that `Online` starts without a network uses the same seed every time, so its pictures can be compared. With a network, and in a window, every match keeps a seed of its own.
 - Headless, the Jungle builds its whole world before the first picture, so frame 90 shows the same moment on every machine.
+- `ui`: brackets and quotes beside words of the other direction open and close the right way: `مرحبا Anna (أحمد)`, `Anna مرحبا (Bob)`. They turn with the direction of the text they stand in, no longer with the script beside them.
+- `ui`: a mark of another script behind a Latin name or a number, as in `Anna。`, `「Level」`, `7॥`, takes the font of that script. Natively it was a box.
+- `ui.check`: letters that had no font before the first `speak` are no longer reported once they have one.
 
 ### Faster
 - `cast`: the grain of cloth, leather, steel and hair is worked out two to six times faster, with the same pictures.

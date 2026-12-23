@@ -11,6 +11,8 @@ const need = new Set((process.env.BONES_FONTS ?? '').split(/[ ,]+/).filter(Boole
 if (need.delete('all')) for (const k in RANGES) need.add(k)
 for (const k of need) if (!RANGES[k]) { console.error(`BONES_FONTS: no pack "${k}"; there are ${Object.keys(RANGES).join(', ')}, or all`); process.exit(2) }
 if (texts.some(t => /\.speak\(\)/.test(t))) for (const t of texts) for (const c of t) { const u = c.codePointAt(0); if (u >= 0x180) for (const k in RANGES) if (!need.has(k) && RANGES[k].some(([a, b]) => u >= a && u <= b)) need.add(k) }
+// The danda ends sentences in most scripts of India. Behind a Latin name alone, in a game with none of them, it needs a font too.
+if (texts.some(t => /\.speak\(\)/.test(t)) && texts.some(t => /[\u0964\u0965]/.test(t)) && !['devanagari', 'bengali', 'gurmukhi', 'gujarati', 'tamil', 'telugu', 'kannada', 'malayalam', 'sinhala'].some(k => need.has(k))) need.add('devanagari')
 const own = files(`${out}/fonts`).map(f => f.slice(out.length + 7)).filter(f => /\.(ttf|otf)$/.test(f))
 if (need.size) mkdirSync(`${out}/fonts`, { recursive: true })
 const taken = [...need].filter(k => !own.includes(k + '.ttf'))
