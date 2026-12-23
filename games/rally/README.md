@@ -68,10 +68,29 @@ metre, `RALLY_CAM=bonnet|far|side` picks a camera, `RALLY_PAGE=setup|times|setti
 
 ## Numbers
 
-NUMBERS
+- **Stage.** The driver finishes all 36 runs (3 cars, 3 weathers, 0 to 3 rivals) in 214 to 250 s, with at most one
+  reset. Hashes are the same on macOS arm64, Linux x86-64 and Linux arm64.
+- **Replay.** A storm run with three rivals, 13,536 ticks, gives the same bits natively and in the browser.
+- **Playtester.** Passes: 12 of 12 goals, 7 of 7 controls, holding the throttle with full help.
+- **Size.** 4.1 MB of wasm. **CPU:** 1.3 to 3.5 ms a frame.
+
+GPU on a plain M4 (10 cores), quality High, 1920x1080, load 5 to 14, best of three. Passes overlap on Apple chips, so the frame is less than
+their sum. Slots: 1 opaque, 2 late, 26 ambient occlusion (2 and 26 mostly wait for 1), 32 middle shadow.
+
+| Held scene, resolution fixed | Frame | Longest pass | Late | AO | Middle shadow |
+|---|---|---|---|---|---|
+| Wood, metre 1200 | 22.6 ms | opaque 14.5 | 13.4 | 14.1 | 2.6 |
+| Moor, metre 3000 | 14.6 ms | opaque 9.5 | 8.2 | 8.7 | 0.6 |
+| Wood on Medium (85 %) | 19.1 ms | AO 10.6 | 10.2 | 10.6 | 2.8 |
+| Wood on Low (66 %) | 13.4 ms | opaque 6.4 | 5.9 | 6.1 | 2.0 |
+
+**High misses 16 ms at full resolution in the wood**: driving there takes 27 to 32 ms a frame. With its budget on, as players have it,
+High holds 12 to 15 ms by drawing at about 45 % of the width and height. In the wood trees take about 7 ms, nearly all
+of it lighting leaf pixels, their shadows 2.5 and the land 3.7.
 
 ## Limits
 
+- High needs a faster GPU than a plain M4 to draw the wood sharply; see above.
 - One stage, driven one way. No damage: knocks cost time only.
 - Notes are tones and signs, not speech.
 - The drivers in rivals and full help keep a margin and brake early; they do not slide the car on purpose.
