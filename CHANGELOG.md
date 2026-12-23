@@ -9,6 +9,8 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 ## [Unreleased]
 
 ### Added
+- `tools/bones record GAME --hours 2`: records any game that uses `agent` as a data set, with players of several kinds (`random`, `explore`, `goals`, `mix`, a file of inputs, a program of yours), many games at once, varied light and weather, and splits for training and testing. It goes on where it was stopped, keeps crashes with their recipe, and tells at the end which keys, places and goals are thin. `--again` plays a set once more, `--branches` continues one moment in several ways: [tools/record](tools/record/README.md).
+- `kit`: a recorded game varies its sun, clouds, haze, fog, wind and exposure from the number of the variant without your doing; the lens and the height of the eye with `--camera`.
 - `agent`: five optional calls for games that are recorded as training data. `variant()` gives a number to build another world from, `varied`, `reward` and `done` say what was chosen, what was earned and why the run ended, `recording()` is true while a recorder is at work. `BONES_VARIANT=7` tries a variant without one.
 - `kit`: `Level.open_with` opens a scene with edits made before it is first built. The game `start_third` uses it to make another village from every number: houses, hills, season, weather, sun, people and camera.
 - [docs/WORLD_DATA.md](docs/WORLD_DATA.md): how to make training data for world models out of a game, what every file holds, and what to rely on. `docs/world_data.py` reads it with Python alone; `tools/record_check` checks a set, writes a small exact one to try a loader on, and lays all layers of many moments side by side in one picture.

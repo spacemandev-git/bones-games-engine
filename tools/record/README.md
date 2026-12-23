@@ -11,7 +11,7 @@ tools/bones record --again data/my_game --size 512x512        the same episodes,
 tools/bones record my_game --episodes 200 --branches 8        25 moments, each continued in 8 ways
 ```
 `tools/bones record --help` lists every option. The game needs [`agent`](../../engine/agent/README.md) (every `kit` game has it), and nothing else: the program finds
-out by itself what the keys do.
+out by itself what the keys do that the game declares with `agent.control`. It presses no others, and moves the mouse only in games that call `agent.mouse_look`, or that are played by pointing.
 
 ## What happens
 1. The game is built with `--release`. One copy tries every key and the mouse and sees what they move; another records two seconds. Now the program knows whether the
@@ -51,6 +51,7 @@ It has 10 seconds for an answer, and is started anew for each episode.
 `--plain` leaves them alone, `--camera` changes the lens and the height of the eye too. What was chosen stands in `varied` with each episode.
 
 `--hold-out` keeps variants for the split `test`: `10%`, a number, or which ones: `4,8-12`. Another twentieth goes to `val`. No seed, variant or moment is in two splits.
+Each episode draws its variant, so a set of a few episodes may have none for testing.
 
 `--branches N` plays up to a moment, and from there on in N ways: what would have happened with other actions. All N have the same `moment`, the same first frame and the same split.
 
@@ -69,3 +70,11 @@ that more hours show the same.
 ## Folder
 `dataset.json`, `episodes.jsonl`, `findings.jsonl` and the `.tar` files are the data. `.record/` holds what the program needs to go on: the plan, what the keys do, a note for each episode, and the logs of
 the games. Without it the data are whole, but cannot be added to.
+
+## Limits
+- Players know keys, places and markers, not rules. They light fires and pass gates, but seldom finish a game; a ship that must first be talked out of the harbour stays there (`voyage`).
+- In games seen from the side `explore` and `goals` still fall early.
+- A game that has no kit and does not ask for its variant shows the same world and the same light each time.
+- Rain is not varied by the program, since `kit` does not draw it.
+- When the program itself is killed (`kill -9`), its games end by themselves after two minutes.
+- The same data for any number of games at once holds up to `--jobs 8`; with more, players know what happened a little later.
