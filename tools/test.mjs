@@ -44,6 +44,8 @@ const suites = {
     bare: ['sh', '-c', 'tools/test-host.sh files && for c in link_lines odd_numbers no_gpu no_adapter; do build/host_test $c || exit 1; done'] },
   net: { run: ['tools/test/net.sh'], of: ['engine/rhi', 'tools/test/net'], guess: 1 },
   relay: { run: ['sh', '-c', 'tools/blood build relay.main -o build/relay && exec node tools/test/relay.mjs'], of: ['relay', 'tools/test/relay.mjs'], guess: 11 },
+  // Hundreds of players and some villains against a world server, all in Blood.
+  realm: { run: ['tools/test/realm.sh'], of: ['swarm', 'realm', 'ws', 'net', 'tools/test/realm.sh'], guess: 18 },
   workgroup: { run: ['node', 'tools/test/workgroup.mjs'], of: ['*'], guess: 1 },
   'web-host': { run: ['node', 'tools/test-web-host.mjs'], of: ['engine/rhi', 'tools/browser.mjs', 'tools/test-web-host.mjs'], guess: 13, card: true },
   // It makes games and takes them away again, so it works in a copy, out of sight of the other compilers.

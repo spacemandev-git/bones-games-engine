@@ -148,35 +148,106 @@ pub fn recipe() -> terrain.Recipe fails { terrain.Bad } {
     for s in strips() { steps.push(s.step()) }
     terrain.Recipe.parse(RECIPE.trim().replace("STRIPS", std.text.join(steps, "\n")))?
 }
+/// The land in the making: one short step at a time, so that a loading picture can move meanwhile. Everyone builds it this
+/// way, so it is the same for all.
+pub struct Survey {
+    builder: Vec<terrain.Builder>
+    map: Vec<terrain.Map> = []
+    world: Vec<terrain.World> = []
+    planter: Vec<foliage.Planter> = []
+    woods: Vec<foliage.Scatter> = []
+    strips: Vec<Strip>
+    hamlets: Vec<Hamlet>
+    towns: Vec<town.Town> = []
+    crags: Vec<Crag> = []
+    stage: u32 = 0
+    /// How far a stage of many steps has come.
+    at: u64 = 0
+}
+/// How many steps it takes, for a bar that shows how far things are.
+pub const SURVEY: u32 = 101
+/// Trees moved to the fine ground in one step.
+const SEATED: u64 = 40960
+/// What is alone in its list, as parts are that were made some steps ago.
+fn only<T>(mut v: Vec<T>) -> T {
+    let .Some(x) = (try v.pop()).ok() else { assert false }
+    x
+}
 pub fn Land.build() -> Land needs { std.tasks.Tasks } fails { terrain.Bad } {
-    let m = terrain.build(recipe()?)?
-    let (all, towns) = (strips(), hamlets())
-    for h in mut towns { h.y = m.heights.height(h.x, h.z) }
-    for s in mut all { s.y = m.heights.height(s.x, s.z) + KERB }
-    for s in mut all { if s.on is .Some(_) { s.y = m.heights.height(strips()[HOME].x, strips()[HOME].z) + KERB } }
-    for s in mut all {
+    let s = Survey.new()?
+    while !s.step()? {}
+    s.finish()
+}
+pub fn Survey.new() -> Survey fails { terrain.Bad } { Survey { builder: [terrain.Builder.new(recipe()?, [])?], strips: strips(), hamlets: hamlets() } }
+/// Goes on by one step. True when the land is there.
+pub fn Survey.step(mut v: Survey) -> bool needs { std.tasks.Tasks } fails { terrain.Bad } {
+    match v.stage {
+        0 => { if !v.builder[0].step()? { return false } }
+        1 => {
+            let m = move only(mut v.builder).finish()?
+            v.level(mut m)
+            v.map = [move m]
+        }
+        2 => {
+            v.world = [terrain.World.new(move only(mut v.map), terrain.WorldDesc { split: 4, tile: 128 })?]
+            v.planter = [foliage.Planter.new(planting(v.strips, v.hamlets), v.world[0].map.heights)]
+        }
+        3 => {
+            if !v.planter[0].step(v.world[0].map.heights) { return false }
+            v.woods = [move only(mut v.planter).finish(v.world[0].map.heights)]
+        }
+        4 => {
+            // Woods stand on the ground as it is drawn, which the coarse map misses by metres.
+            let to = std.num.min(v.at + SEATED, v.woods[0].plants.len())
+            let world = v.world[0]
+            par.chunks(mut v.woods[0].plants.items.slice_mut(v.at, to), 512) { _c, mut row => for p in mut row { p.pos.y = world.surface(p.pos.x, p.pos.z) - 0.15 } }
+            v.at = to
+            if to < v.woods[0].plants.len() { return false }
+        }
+        5 => {
+            // And never in a lake.
+            let wet: Vec<u32> = [p.id for p in v.woods[0].plants if p.pos.y < water_level(v.world[0].map, p.pos.x, p.pos.z) + 0.3]
+            for id in wet { let _ = v.woods[0].remove(id) }
+        }
+        6 => {
+            v.towns.push(v.hamlets[v.towns.len()].town())
+            if v.towns.len() < v.hamlets.len() { return false }
+        }
+        7 => { v.crags = cliffs(v.world[0].map) }
+        _ => { return true }
+    }
+    v.stage += 1
+    false
+}
+/// Heights and ways in of the strips and hamlets, and mown grass around the runways, whatever the rules say about the
+/// slope that was there.
+fn Survey.level(mut v: Survey, mut m: terrain.Map) needs { std.tasks.Tasks } {
+    for h in mut v.hamlets { h.y = m.heights.height(h.x, h.z) }
+    for s in mut v.strips { s.y = m.heights.height(s.x, s.z) + KERB }
+    let home = v.strips[HOME].y
+    for s in mut v.strips { if s.on is .Some(_) { s.y = home } }
+    for s in mut v.strips {
         let other = Strip { heading: s.heading + QUARTER * 2.0, ..s.clone() }
         s.back = other.blocked(m.heights) < s.blocked(m.heights) - 5.0
     }
-    for s in all {
-        // Mown grass around the runway, whatever the rules say about the slope that was here.
+    for s in v.strips {
         for i in 0..=(s.length / 24.0).to_u32() {
             let p = s.point(i.to_f32() * 24.0 - s.length * 0.5, 0.0)
             for _k in 0..4 { let _ = m.brush(terrain.Brush { tool: .Paint, x: p.x, z: p.z, radius: s.width * 0.5 + s.apron, ground: geo.GRASS }) }
         }
     }
-    let world = terrain.World.new(move m, terrain.WorldDesc { split: 4, tile: 128 })?
-    let woods = plant(world, all, towns)
-    let blocks = airfield_blocks(all[HOME])
-    let built = [h.town() for h in towns]
-    for i in 0..built.len() { for s in built[i].solids {
+}
+/// The land, once `step` has answered true.
+pub fn Survey.finish(move v: Survey) -> Land {
+    let Survey { world, woods, strips, hamlets, towns, crags, .. } = v
+    let blocks = airfield_blocks(strips[HOME])
+    for i in 0..towns.len() { for s in towns[i].solids {
         // Walls and roofs only: furniture and steps are not worth a test.
         if s.half.y < 0.9 || s.pos.y < 0.8 { continue }
         let f = s.rot.mul_vec3(math.Vec3.X)
-        blocks.push(Block { pos: towns[i].frame().transform_point3(s.pos), half: s.half, yaw: towns[i].turn + (-f.z).atan2(f.x) })
+        blocks.push(Block { pos: hamlets[i].frame().transform_point3(s.pos), half: s.half, yaw: hamlets[i].turn + (-f.z).atan2(f.x) })
     } }
-    let crags = cliffs(world.map)
-    Land { world, strips: all, hamlets: towns, woods, blocks, crags, towns: built }
+    Land { world: only(mut world), strips, hamlets, woods: only(mut woods), blocks, crags, towns }
 }
 pub fn Hamlet.frame(h: Hamlet) -> math.Mat4 { math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(h.turn), v3(h.x, h.y - 0.05, h.z)) }
 /// Rocks where the ground is steep, thickest on the canyon's walls: the same on every machine.
@@ -265,8 +336,7 @@ fn woods() -> Vec<foliage.Rule> {
     ]
 }
 pub fn tree_recipes() -> Vec<foliage.Recipe> { [foliage.spruce(), foliage.pine(), foliage.oak(), foliage.birch()] }
-/// Woods stand on the ground as it is drawn, which the coarse map misses by metres, and never in a lake.
-fn plant(world: terrain.World, all: [Strip], towns: [Hamlet]) -> foliage.Scatter needs { std.tasks.Tasks } {
+fn planting(all: [Strip], towns: [Hamlet]) -> foliage.Planting {
     let clear: Vec<foliage.Clearing> = [foliage.Clearing { x: h.x, z: h.z, radius: HAMLET + 10.0 } for h in towns]
     let paths: Vec<foliage.Path> = []
     for s in all {
@@ -280,13 +350,7 @@ fn plant(world: terrain.World, all: [Strip], towns: [Hamlet]) -> foliage.Scatter
         }
         paths.push(foliage.Path { points: [(a.x, a.z), (s.x, s.z), (b.x, b.z)], width: s.width + s.apron * 2.0 })
     }
-    let plan = foliage.Planting { seed: 4, kinds: [r.kind() for r in tree_recipes()], rules: woods(), clearings: clear, paths }
-    let s = foliage.Scatter.new(move plan, world.map.heights)
-    par.chunks(mut s.plants, 512) { _c, mut row => for p in mut row { p.pos.y = world.surface(p.pos.x, p.pos.z) - 0.15 } }
-    let wet: Vec<u32> = []
-    for p in s.plants { if p.pos.y < water_level(world.map, p.pos.x, p.pos.z) + 0.3 { wet.push(p.id) } }
-    for id in wet { let _ = s.remove(id) }
-    s
+    foliage.Planting { seed: 4, kinds: [r.kind() for r in tree_recipes()], rules: woods(), clearings: clear, paths }
 }
 
 /// Hangar, tower and fuel store beside the runway, in the runway's own directions: middle, half size.
