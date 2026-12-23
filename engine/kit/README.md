@@ -105,7 +105,7 @@ land.draw(mut k, world); land.show(mut k)                // instead of k.show()
 let wrecks = kit.Wrecks.new(mut k, mut world, ruin.Options {})
 let inn = wrecks.house(mut k, mut world, town.House { kind: "inn", style: "timber", seed: 4 }, pos, yaw)?   // any house of `town`, in pieces
 let _ = wrecks.ruins.blast(mut world, at, 4.0, 2000000.0)   // metres, joules; a cannonball is a body with speed
-wrecks.step(mut k, mut world)                            // each tick instead of world.step()
+wrecks.step(mut k, mut world)                            // each tick instead of world.step(); or before(mut world), world.step(), after(mut k, mut world)
 wrecks.draw(mut k, world)                                // before k.show()
 ```
 `kit.blueprint(house)` is the text `ruin` builds it from, to change before `wrecks.add`. Rooms, walls, openings, floors and stairs are those of the house; hipped and curved roofs become gables, and porches,

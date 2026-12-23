@@ -13,6 +13,7 @@ let house = batch.add(plan.model([]))                              // or batch.a
 ruins.hit(mut world, at, dir, 60000.0)                             // joules: hammer 500, bullet 3000, cannonball 100000
 ruins.blast(mut world, at, 4.0, 2000000.0)                         // radius, joules
 ruins.step(mut world)                                              // instead of world.step(): bodies that collide with it break it
+                                                                   // or, with others round the same step: before(mut world), world.step(), after(mut world)
 for e in ruins.events { }                                          // Crack Creak Break Fall Land Dust: stuff, pos, dir, energy, volume
 for b in ruins.changed { }                                         // boxes where the way is another now, for nav
 batch.push_skinned(house, math.Mat4.IDENTITY, ruins.joints(world, id, blend))
