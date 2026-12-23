@@ -15,7 +15,7 @@ for s in "$@"; do
   f="$PWD/games/trailer/shots/$s.shot"; [ -f "$f" ] || { echo "no such shot: $s"; bad=1; continue; }
   g=$(sed -n 's/^game //p' "$f"); fps=$(sed -n 's/^fps //p' "$f"); fps=${fps:-30}; start=$SECONDS
   # The demos of the site are built in a copy of the workspace that holds only them, as tools/build-site.sh does.
-  ws=.; if [ ! -d "games/$g" ] && [ -d "site/scene/$g" ]; then ws=build/ws/$g; mkdir -p "$ws/games"; rsync -a --delete engine tools workspace.blood package.lock "$ws/"; rsync -a --delete games/film "site/scene/$g" "$ws/games/"; fi
+  ws=.; if [ ! -d "games/$g" ] && [ -d "site/scene/$g" ]; then ws=build/ws/$g; mkdir -p "$ws/games"; rsync -a --delete engine tools workspace.blood package.lock "$ws/"; rsync -a --delete games/film "site/scene/$g" "$ws/games/"; [ ! -d .blood/pkgs ] || { mkdir -p "$ws/.blood"; rsync -a .blood/pkgs "$ws/.blood/"; }; fi
   [ -n "${BUILT:-}" ] && [ -x "build/$g" ] || (cd "$ws" && tools/blood build "$g.main" -o "$root/build/$g") >"$out/$s.log" 2>&1 || { tail -20 "$out/$s.log"; bad=1; continue; }
   set=(); while IFS= read -r l; do set+=("$l"); done < <(sed -n 's/^env //p' "$f")
   run="build/$g"
