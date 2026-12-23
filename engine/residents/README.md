@@ -13,6 +13,7 @@ if v.due(i) { v.set(i, COINS, 12.0)  v.turn(i) }               // once a second 
 v.folk[i].deed, v.verb(i)                                      // what they do now: your world does it, and says v.done(i) or v.failed(i, why)
 v.happen(i, residents.SPOKEN_TO, residents.Who { id: uid.to_u64(), name, from: login.place }, "Hello")       // what wakes them, words as nothing but words
 for w in v.take_words() { … }   for a in v.take_asks() { desk.ask(a.1) }
+for n in v.take_nods() { … }                                   // n.0 heard n.1 and has no words for it: show that, or it looks broken
 
 store.set("resident/mara", v.keep(i))   v.restore(i, bytes)    // and keep_hours, restore_hours
 v.away(seconds)                                                // the world was off: habits decide in one step what they did, one note for each
@@ -64,5 +65,11 @@ flooded; a thinker that obeyed all of them was refused every time, and nobody di
 - The words of a thinker are checked for length, web addresses, letters that turn the line, and your list `never`, not for sense or taste: rough, and no protection for children.
 - The thinker has the rights of whoever starts it; only the environment is kept from it (`Thinker.pass`). Four visitors from four addresses can still use up the talk of a day.
 - About as many new guest names as somebody has memories (40 for the three in `start_world`) push out their notes about who spoke to them.
-- No real model has been tried with it. A thinker needs processes: not in browsers, where the scripted one inside the game works.
+- A thinker needs processes: not in browsers, where the scripted one inside the game works.
 - They know the world by the places and facts you give them. They do not see, and do not talk to each other.
+
+## Not proven
+- **No real model has thought for them.** All numbers are of habits and of the scripted thinker. Whether a model makes them less repetitive, and what it costs, nobody has measured.
+- **No people have lived with them.** The visitors of `residents_day` are simulated, and the longest run was a week of their time in seconds of ours, not a server that was up for a week.
+- `start_world` with residents has not met the internet, and its tests ran on one machine. On a phone one can see them there but not talk to them: only the Enter key opens the line for words.
+- The numbers of speed come from one busy Linux machine.

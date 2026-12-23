@@ -84,8 +84,9 @@ others, and a family behind one address shares.
 ## What you owe your players
 
 - **Tell them that they talk to a machine.** The law asks for it in a growing number of countries, and decency everywhere. The engine helps: `Village.label` ends in "(machine)", `start_world` says it
-  once to everybody who talks to one, and the plainest claims to be a person ("I am a human") are not said. If you write your own name plates, keep it there.
-- **Let them be left alone**: `/mute oda` in `start_world`. Whoever mutes a resident is neither spoken to nor listened to.
+  once to everybody who talks to one, on the screen and not over a head, where the next words would cover it, and the plainest claims to be a person ("I am a human") are not said. If you write your own name plates, keep it there.
+- **Let them be left alone**: `/mute oda` in `start_world`. Whoever mutes a resident is neither spoken to nor listened to, and nobody else hears of the command.
+- **Never leave somebody without a sign.** Residents do not answer everything: after four answers comes `enough`, and of two who speak at once one is answered. `take_nods` tells you who got no words. Show it.
 - **What players say goes to the program**, with their names in the game. If it sends that to somebody else, say so before they play.
 - **Residents may repeat what they were told. Tell them nothing private**, and tell your players the same: what one of them says may come back in words to another.
 - The check of a thinker's words (length, web addresses, your list `never`) is a rough one. It sees through odd spaces and unseen letters, not through other spellings, and it is **no
