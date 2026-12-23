@@ -17,6 +17,7 @@ pub fn walk_about() needs { rhi.Host, rhi.Plat } {
 
 - **`App`**: `w`, `h`, `frame`, `time`, `dt` (seconds, never over 0.1), `quit`, `headless`. For rules that must repeat exactly, step 60 times a second yourself; [`kit`](../kit/README.md) does.
 - **`Input`**: keys, `button`, `button_pressed`, `mouse_x`, `mouse_dx`, `wheel`, `touches`, typed `text`, and the raw `events`. Actions with names, rebinding and gamepads are in [`logic`](../logic/README.md).
+- **`App.keyboard(on)`**: every frame, whether a text field waits for typing: `a.keyboard(ui.wants_keyboard())`. Phones show their keyboard then; typed characters come as `text`, corrections as Backspace.
 - **`app.env("NAME")`**: a setting, from the environment or from the address of the page. **`app.log`** writes a line to the terminal or console.
 - **`Pace`**: call `tick(a.dt)` once a frame; `level` falls while pictures come too slowly and climbs back after smooth seconds.
 - **Without a window**: `BONES_HEADLESS=1 BONES_FRAMES=90 BONES_SHOT=out.png build/GAME` plays 90 frames of 1/60 s and writes the last one. `BONES_SCRIPT=file` plays input, a line each: `frame kind code x y`; `30 1 26 0 0` presses W at frame 30.

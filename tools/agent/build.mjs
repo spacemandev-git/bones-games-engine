@@ -62,7 +62,7 @@ export async function lint(ctx, pkg) {
 function stamp(g) {
   const h = createHash('sha256'), add = f => { const s = statSync(f); h.update(`${f}:${s.mtimeMs}:${s.size}\n`) }
   const walk = d => { for (const e of readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : 1)) if (e.isDirectory()) { if (e.name !== 'third_party') walk(join(d, e.name)) } else if (e.isFile()) add(join(d, e.name)) }
-  walk(join(ROOT, 'engine')); walk(join(ROOT, 'games', g)); for (const f of ['package.lock', 'workspace.blood', 'tools/build-web.sh']) add(join(ROOT, f)); return h.digest('hex')
+  for (const d of ['engine', 'organs', join('games', g)]) if (existsSync(join(ROOT, d))) walk(join(ROOT, d)); for (const f of ['package.lock', 'workspace.blood', 'tools/build-web.sh']) add(join(ROOT, f)); return h.digest('hex')
 }
 /// Where a program is started from. macOS keeps compiled shaders between runs only for programs with a bundle identity;
 /// all sessions share one name for a game, so they share its shaders.
@@ -108,10 +108,11 @@ function kindOf(words) {
 /// Copies games/start_KIND, or without a kind games/starter with engine/agent wired in, under a new name.
 export function create(name, kind) {
   if (typeof name !== 'string' || !/^[a-z][a-z0-9_]{1,30}$/.test(name)) throw new Refusal(`"${name}" cannot be a game name`, 'use small letters, digits and _, starting with a letter')
-  if (existsSync(join(ROOT, 'games', name)) || existsSync(join(ROOT, 'engine', name)) || ['math', 'image', 'std', 'main'].includes(name)) throw new Refusal(`the name "${name}" is taken`, `pick another; games: ${games().join(', ')}`)
+  if (existsSync(join(ROOT, 'games', name)) || existsSync(join(ROOT, 'engine', name)) || existsSync(join(ROOT, 'organs', name)) || ['math', 'image', 'std', 'main'].includes(name)) throw new Refusal(`the name "${name}" is taken`, `pick another; games: ${games().join(', ')}`)
   const to = join(ROOT, 'games', name)
   if (kind !== undefined) {
     const old = 'start_' + kindOf(kind), word = new RegExp(`\\b${old}(?=\\b|_tests\\b)`, 'g'); cpSync(join(ROOT, 'games', old), to, { recursive: true })
+    rmSync(join(to, 'assets/grafts'), { recursive: true, force: true }) // made for that game, not for this one
     for (const f of readdirSync(to, { recursive: true }).map(f => join(to, f)).filter(f => /\.(blood|scene|film|txt|md)$/.test(f))) {
       const a = readFileSync(f, 'utf8'), b = a.replace(word, name); if (a !== b) writeFileSync(f, b); if (basename(f).includes(old)) renameSync(f, join(dirname(f), basename(f).replace(old, name)))
     }
@@ -138,9 +139,9 @@ export function create(name, kind) {
         g.agent.marker("lantern \${k + 1}", g.world.ground(LANTERNS[k].0, LANTERNS[k].1))
         g.agent.goal("lantern \${k + 1}", g.lit[k])
     }
+    let camera = g.agent.view(g.hero.camera(g.world))
     if !g.agent.drawing() { return g.app.end() }
-    g.agent.zone_start("draw")
-    let camera = g.agent.view(g.hero.camera(g.world))\n`],
+    g.agent.zone_start("draw")\n`],
       ['    let _ = c.submit()\n', '    g.agent.count(c)\n    let _ = c.submit()\n    g.agent.zone_end()\n']])
   } catch (e) { rmSync(to, { recursive: true, force: true }); throw e }
   return rel(to)

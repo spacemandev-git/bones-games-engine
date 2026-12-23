@@ -7,7 +7,7 @@ savable, hashable, printable, replayable and hot-reloadable. All of it counts ti
 ```blood
 @derive(logic.State) struct Sim { ids: logic.Ids, pos: logic.Column<math.Vec3>, tags: logic.Tags, events: logic.Queue<Event>, rng: logic.Rng, … }
 
-for _ in 0..g.clock.advance(g.app.dt) {            // Clock: pause, speed 0.25 for slow motion, step_once, alpha to draw between ticks
+for _ in 0..g.clock.advance(g.app.dt) {            // Clock: pause, speed 0.25 for slow motion, step_once, alpha to draw between ticks. Without those, `app.Ticks`
     g.tape.step(mut g.actions)                     // devices, or a recording
     g.sim.tick(mut g.actions)
     g.tape.check(g.sim)                            // one hash per tick

@@ -32,6 +32,10 @@ test('the commands in the guides exist', async () => {
   const { tools } = (await ask('tools/list')).result, text = Object.values(topics()).map(t => t.text).join('\n')
   for (const [, name, action] of text.matchAll(/\bbones ([a-z]+) ([a-z]+)?/g)) { if (name === 'help') continue; const t = tools.find(t => t.name === name); assert.ok(t, name); const all = t.inputSchema.properties.do?.enum; if (all) assert.ok(all.includes(action), `${name} ${action}`) }
 })
+test('recording is a tool, and says what it needs', async () => {
+  const t = (await ask('tools/list')).result.tools.find(t => t.name === 'record'); assert.ok(t.inputSchema.properties.layers); assert.match((await tool('record', {})).text, /one of game, check and again/)
+  assert.ok((await tool('record', { game: 'no_such_game' })).bad); assert.ok((await tool('record', { check: '/etc' })).bad)
+})
 test('a model, a material and a sound come back as pictures and words', async () => {
   const m = await tool('model', { do: 'look', what: 'games/start_third/assets/crate.txt' }); assert.ok(!m.bad, m.text); assert.match(m.text, /triangles/); assert.equal(m.pictures, 1)
   const a = await tool('mat', { do: 'show', what: 'old mossy brick', size: 64, save: 'build/make-test/a.mat' }); assert.ok(!a.bad, a.text); assert.equal(a.pictures, 1)
@@ -55,3 +59,10 @@ test('nothing is written outside the places for assets, and refusals help', asyn
 })
 test('preflight lists each flickering model once', () => { const l = '[model] crate flickers: a and b lie in one plane'; assert.deepEqual(flickering(`fps 60\n${l}\n${l}`), ['crate flickers: a and b lie in one plane']); assert.equal(flickering(Array.from({ length: 20 }, (_, i) => `[model] m${i} flickers: x`).join('\n')).length, 13) })
 test('preflight finds what a game names', () => { const n = named('start_third'); assert.ok(n.files.includes('well.txt')); assert.ok(n.sounds.some(([k, w]) => k === 'step' && /gravel/.test(w))) })
+test('scenes may hold the blocks of the organs a game uses', async () => {
+  const r = await tool('scene', { do: 'check', what: 'games/lakeside/assets/lake.scene' }); assert.ok(!r.bad, r.text); assert.doesNotMatch(r.text, /not a block/); assert.match(r.text, /0 errors/)
+  assert.match((await tool('scene', { do: 'blocks', what: 'lakeside' })).text, /fishing_spot/); assert.doesNotMatch((await tool('scene', { do: 'blocks' })).text, /fishing_spot/)
+})
+test('organs are listed with what they may touch, and refusals say what to do', async () => {
+  assert.match((await tool('organ', { do: 'list' })).text, /weather[\s\S]*used by[\s\S]*may touch/); const r = await tool('organ', { do: 'remove', what: 'nothing_like_it' }); assert.ok(r.bad); assert.match(r.text, /Do: bones organ list/)
+})

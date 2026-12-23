@@ -15,6 +15,7 @@ let dt = o.begin()                              // each frame: receive
 let _ = o.room.step(mut arena, dt, input)       // run ticks, rolling back as needed
 o.end()                                         // send
 ```
+`RoomDesc.extras` names the grafts (mods) a round is played with; whoever has others is turned away and told which. `Online.lend` hands them over to players who agree: `room.offer` has the question for them, `Online.answer` takes their yes (`docs/GRAFTS.md`). Refusals at the door are heard for 1.5 s: an admission by the host wins over them, and two that differ hand over nothing.
 `o.room.events` tells what happened (`.Started(seed)`, `.Joined`, `.Hosting`, `.Desync { with, at }`...). `set_ready`, `start`, `chat`, `kick`, `tell` (your own remote calls, read from `room.mail`), `report()`.
 Replication (`RoomDesc { authoritative: true }`): server `pull`, `input(uid)`, `put(id, kind, owner, x, z, fields)`, `look`, `push`; client `pull`, `drive` (own entity: predict and reconcile through `Mover`), `sample` (others: interpolated), `push`.
 `Rollback`, `Link`, `Server` and `Client` know no sockets; `SimNet` acts out latency, jitter, loss, reordering and repeats for tests.
@@ -34,7 +35,7 @@ for w in std.mem.take(mut s.outbox) { .. }      // what `tell` has for them
 `publish` does the middle part on one thread. `forget(uid)` when somebody leaves; `remove(id)` takes their things away.
 - **What goes first:** what is near, in view (`look_from`) and has waited longest; everything gets its turn. Far things come every `far_every` ticks. `kind(k, Kind { weight, reach })` makes a kind matter more or be seen from less far; `most` caps how many one player sees.
 - **Always seen:** their own things, and with `Place.group` those of their group. `Place.layer` keeps floors or instances apart; `ServerDesc.height` limits what is seen above and below.
-- **Lost packets** need no waiting: each thing is the difference from a state the client surely has. A `budget` above `packet` (1150 bytes) makes several packets, and each can be read when the others are lost.
+- **Lost packets** need no waiting: each thing is the difference from a state the client surely has. A `budget` above `packet` (1150 bytes) makes several packets, and each can be read when the others are lost. Your own thing is in the first, so when that is lost `client.own`, the tick of the news about yourself, stays behind `client.tick`.
 - **`Shape`** says how many bits a number needs and which are `rare` (name, clothes): those travel only when they change.
 - **Clients** call `Client.show(mut seen)` once a frame for everything in view; it allocates nothing once `seen` has grown.
 

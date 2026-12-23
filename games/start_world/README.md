@@ -55,4 +55,4 @@ it has not been tried with: it has not met the internet.
 101 players on loopback, on a machine that other work kept busy (load about 60 on 24 cores): half of the ticks took up to 1.3 ms, 99 % up to 14.5 ms, and the server sent
 268 KB a second in all.
 In the game, moving 41 people takes 4.2 ms a frame, in a browser 6.8 (half of the frames took less; load about 50).
-Not in it: a list of friends, words to somebody far away, and typing on a phone, which has no keyboard for games in browsers here.
+Not in it: a list of friends, words to somebody far away, and talking on a phone: only the Enter key opens the line for it.

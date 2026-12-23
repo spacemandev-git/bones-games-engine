@@ -7,8 +7,8 @@ holds the other end. `tools/bones new NAME --kind coop` copies it. The rules are
 
 ## Playing together
 
-"Play together" in the title opens a room or joins one: the host reads out the code that stands on the screen, the friend types it. It reaches everybody in the same home network,
-and with `BONES_RELAY=ws://address` everybody anywhere. Browsers have the item only with a relay (`?BONES_RELAY=…`), and typing the code takes a keyboard. The page is `Game.door`.
+"Play together" in the title opens a room or joins one: the host reads out the code that stands on the screen, the friend types it, or taps it on a phone (`Ui.code_field`). It reaches everybody in the same home network,
+and with `BONES_RELAY=ws://address` everybody anywhere. Browsers have the item only with a relay (`?BONES_RELAY=…`). The page is `Game.door`.
 
 Without the menu, for scripts and links:
 

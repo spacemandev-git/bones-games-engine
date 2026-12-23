@@ -20,7 +20,7 @@ Native: a Unix socket, mode 0600 in a 0700 folder, from `BONES_LINK`; the first 
 Web: `tools/agent/web-host.mjs` holds the page and offers the same socket; the page itself opens no port. No variables, no link: nothing listens.
 Requests are lines, `ID VERB arguments`; replies are one JSON line each, in order, so they can be sent without waiting.
 Verbs: `state`, `step N none|last|all [kind:code:x:y …]`, `input`, `pause`, `resume`, `speed`, `set VALUE NAME`, `call NAME`, `camera`, `shot FILE`, `profile start|stop`, `quit`.
-A headless game that is paused sleeps on the socket and ends after 15 minutes without a request.
+A headless game that is paused sleeps on the socket and ends after 15 minutes without a request. `BONES_LINK_ONCE=1` is for a program that holds its games for itself: a game ends at once when that program goes, also by a crash.
 
 ## Numbers (M4, release build, on a machine shared with 25 builds)
 | | |
@@ -42,7 +42,7 @@ only if two runs that differ in that input end in the same state everywhere trie
 while other programs use the GPU (asked of macOS, and of `nvidia-smi` on Linux); so is one lone slow frame while the load is above the number of cores. Without a terminal it prints one line a phase to stderr. Interrupted, it tells the goals and findings it has.
 The random search for one goal ends after a minute.
 
-Trials go back instead of starting over when `main` keeps copies of the game: `agent.rewind(g.agent.wish(), mut g, mut saves)` after each frame, with `let saves: Vec<Game> = []`.
+Trials go back instead of starting over when `main` keeps copies of the game: `if agent.rewind(g.k.agent.wish(), mut g, mut saves) is .Some(now) { g.k.keep(now.k) }` after each frame, with `let saves: Vec<Game> = []`. `now` is the game as it was before it went back: whatever lies on the graphics card must be taken from it, which `Kit.keep` does, for the copy's own may be gone.
 Without it every trial starts the game anew, which gives the same findings, minutes later. `Agent.way` answers `wants_way` with the way on foot, `Agent.pad` names the button of a control, `Agent.heading`
 the direction of the view, and `Agent.loading` says that files are still on their way, so that a tick is the same tick in a browser. `--draw=false` is for machines without a graphics chip.
 

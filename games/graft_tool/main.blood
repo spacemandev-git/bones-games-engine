@@ -1,0 +1,241 @@
+/// `tools/graft.sh VERB …`, also `bones graft VERB …`.
+namespace graft_tool
+
+/// Ends the tool with a sentence that says what to do.
+struct Stop { why: str }
+
+fn say(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$text\n") }
+fn stop<T>(why: str) -> T fails { Stop } { fail Stop { why: why.clone() } }
+fn read(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Stop } { std.sys.Fs.read(path) catch { _ => fail Stop { why: "$path cannot be read" } } }
+fn text(path: str) -> str needs { std.sys.Fs } fails { Stop } { std.text.from_utf8_lossy(read(path)?) }
+fn write(path: str, bytes: [u8]) needs { std.sys.Fs } fails { Stop } {
+    try {
+        let dir = std.path.parent(path) ?? ""
+        if !dir.is_empty() { std.sys.Fs.make_dir_all(dir)? }
+        std.sys.Fs.write(path, bytes.to_vec())?
+    } catch { _ => fail Stop { why: "$path cannot be written" } }
+}
+fn there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+fn names(dir: str) -> Vec<(str, bool)> needs { std.sys.Fs } {
+    let l = std.sys.Fs.list(dir) catch { _ => return [] }
+    let out = [(e.name.clone(), e.kind == .Dir) for e in l if !e.name.starts_with(".")]
+    out.sort_by({ a, b => a.0.cmp(b.0) })
+    out
+}
+/// Runs a program; its words, and whether it ended well.
+fn run(words: Vec<str>) -> (bool, str) needs { std.sys.Process } fails { Stop } {
+    let c = std.sys.command(words[0])
+    c.args = words.slice(1, words.len())
+    let o = std.sys.Process.run_status(c) catch { _ => fail Stop { why: "${words[0]} does not start; run this from the folder of the engine" } }
+    (o.status is .Code { code: 0 }, "${o.stdout}${o.stderr}")
+}
+
+/// Where the source of a graft is: a folder that was named, or one in `grafts/`.
+fn home(name: str) -> str needs { std.sys.Fs } fails { Stop } {
+    for d in ["grafts/$name", name.clone()] { if there("$d/graft.toml") { return if d.ends_with("/") { d[0..d.len() - 1].clone() } else { d.clone() } } }
+    let all = [n.0.clone() for n in names("grafts") if n.1]
+    stop("there is no graft $name; there are: ${std.text.join(all, ", ")}. Make one with: bones graft new $name GAME")?
+}
+fn about(dir: str) -> graft.Manifest needs { std.sys.Fs } fails { Stop } {
+    let t = text("$dir/graft.toml")?
+    graft.Manifest.parse(t, "$dir/graft.toml") catch { e => fail Stop { why: e.message.clone() } }
+}
+/// The package that says what grafts of a game may do: its folder and its name.
+fn api_of(game: str) -> (str, str) needs { std.sys.Fs } fails { Stop } {
+    let dir = "games/${game}_api"
+    if !there("$dir/package.blood") {
+        let able = [n.0[0..n.0.len() - 4].clone() for n in names("games") if n.0.ends_with("_api")]
+        return stop("the game \"$game\" takes no grafts; these do: ${std.text.join(able, ", ")}. docs/GRAFTS.md tells how a game learns it")?
+    }
+    let p = text("$dir/package.blood")?
+    let at = p.find("name: \"") ?? 0
+    let end = p.find_from("\"", at + 7) ?? p.len()
+    (dir, p[at + 7..end].clone())
+}
+fn files_of(dir: str, sub: str, mut to: Vec<graft.File>) needs { std.sys.Fs } fails { Stop } {
+    for n in names("$dir/$sub") { if n.1 { files_of(dir, "$sub${n.0}/", mut to)? } else { to.push(graft.File { name: "$sub${n.0}", data: read("$dir/$sub${n.0}")? }) } }
+}
+
+fn make(name: str, game: str) needs { std.sys.Fs, std.sys.Stdio } fails { Stop } {
+    if !graft.plain(name) { return stop("\"$name\" cannot be a name: use small letters, digits and _, and begin with a letter")? }
+    for d in ["grafts/$name", "games/$name", "engine/$name"] { if there(d) { return stop("the name $name is taken: $d")? } }
+    let (dir, api) = api_of(game)?
+    let to = "grafts/$name"
+    write("$to/graft.toml", "name = \"$name\"\ngame = \"$game\"\nabout = \"Say here what it does.\"\nversion = \"1.0\"\nauthor = \"\"\nasks = []        # what it may do in the game; bones graft build writes this line\n")?
+    write("$to/package.blood", "/// `$name`: a graft, which is a mod, for `$game`. Build it with: bones graft build $name\nPackage {\n    name: \"$name\"\n    deps: [Dep { name: \"$api\", allow_ffi: true, caps: [.Scheduler] }, Dep { name: \"nerve\", allow_ffi: true }, Dep { name: \"math\", source: .Blood }]\n    ffi: Ffi { symbols: [\"graft_call\"] }\n}\n")?
+    let body = if there("$dir/new.txt") { text("$dir/new.txt")? } else { "/// Say here what it does.\nnamespace NAME\n\n/// What the graft remembers. It is kept in saves, and when you build the graft again while the game runs.\n@derive(nerve.Data) pub struct Mine { events: u32 = 0 }\n\nfn on(mut m: Mine, e: $api.Event) needs { $api.World, nerve.Me } {\n    m.events += 1\n    match e { _ => {} }\n}\n" }
+    write("$to/$name.blood", "${body.replace("NAME", name)}@export(\"graft_call\") pub fn graft_call(what: u32, h: u64, n: u32) -> u64 {\n    provide { nerve.Live, $api.World.Graft } { nerve.run<Mine, $api.Event>(what, h, n) { m, e => on(mut m, e) } }\n}\n")?
+    say("made $to\nwhat it can see and do: $dir/api.blood\nnext: edit $to/$name.blood, then\n  bones graft build $name\n  bones graft play $name")
+}
+/// What the source calls, by the names of the game's service.
+fn asks_in(dir: str) -> Vec<str> needs { std.sys.Fs } fails { Stop } {
+    let out: Vec<str> = []
+    for n in names(dir) { if n.0.ends_with(".blood") && !n.0.ends_with("_tests.blood") {
+        for l in text("$dir/${n.0}")?.lines() {
+            let line = l[0..l.find("//") ?? l.len()].clone()
+            let at: u64 = 0
+            loop {
+                let k = line.find_from(".World.", at) catch { _ => break }
+                at = k + 7
+                let end = at
+                let b: [u8] = line
+                while end < b.len() && ((b[end] >= 'a' && b[end] <= 'z') || (b[end] >= '0' && b[end] <= '9') || b[end] == '_') { end += 1 }
+                if end > at && end < b.len() && b[end] == '(' && !out.contains(line[at..end]) { out.push(line[at..end].clone()) }
+            }
+        }
+    } }
+    out.sort()
+    out
+}
+/// Builds a graft into build/grafts/NAME.graft. `dev` keeps every function apart, so that messages name the right one; that build is
+/// only for tests, larger and with another print, so it lies in build/grafts/test.
+fn build(name: str, dev: bool) -> (graft.Parcel, str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Stop } {
+    let dir = home(name)?
+    let m = about(dir)?
+    let files: Vec<graft.File> = []
+    files_of(dir, "assets/", mut files)?
+    if there("$dir/package.blood") {
+        // The line of permissions follows the source, so that players read the truth.
+        let asks = asks_in(dir)?
+        if asks != m.asks {
+            let list = "[${std.text.join([toml.format_toml_string(a) for a in asks], ", ")}]"
+            let new = toml.set_value(text("$dir/graft.toml")?, "asks", list) catch { _ => fail Stop { why: "$dir/graft.toml: write a line asks = [] first" } }
+            write("$dir/graft.toml", new)?
+        }
+        let wasm = "build/grafts/${m.name}.wasm"
+        write(wasm, [])?
+        let words: Vec<str> = ["/usr/bin/env", "BLOOD_CPU=-mno-simd128", "BLOOD_WASM_LD=tools/wasm-ld-graft.sh", "tools/blood", "build", m.name.clone(), "--target", "wasm32-unknown-unknown", "--emit", "cdylib", "--symbols", "-o", wasm.clone()]
+        words.push("--opt")
+        words.push(if dev { "0" } else { "s" })
+        let (good, said) = run(words)?
+        if !good { return stop(said)? }
+        files.push(graft.File { name: "code.wasm", data: read(wasm)? })
+        let _ = try std.sys.Fs.remove(wasm)
+    }
+    files.push(graft.File { name: "graft.toml", data: read("$dir/graft.toml")? })
+    let p = graft.Parcel.of(files, dir) catch { e => fail Stop { why: e.message.clone() } }
+    if !p.code.is_empty() { let _ = wasm.Code.load(p.code, wasm.Limits {}) catch { f => fail Stop { why: "the machine refuses the code of ${m.name}: ${f.show()}" } } }
+    let to = "build/grafts/${if dev { "test/" } else { "" }}${m.name}.graft"
+    write("$to.new", p.pack())?
+    // In one step: a game that is watching must never read half a file.
+    std.sys.Fs.rename("$to.new", to) catch { _ => fail Stop { why: "$to cannot be written" } }
+    (p, to)
+}
+fn describe(p: graft.Parcel, from: str, size: u64) -> str {
+    let m = p.about.clone()
+    let out = "$from: ${m.name} ${m.version} for ${m.game}, ${size / 1000} KB, print ${p.print[0..8]}"
+    if !m.about.is_empty() { out.push("\n  ${m.about}") }
+    if !p.code.is_empty() { out.push("\n  may: ${if m.asks.is_empty() { "nothing but listen" } else { std.text.join(m.asks, ", ") }}") }
+    if !p.files.is_empty() { out.push("\n  brings: ${std.text.join([f.name.clone() for f in p.files], ", ")}") }
+    out
+}
+fn list(at: str) needs { std.sys.Fs, std.sys.Stdio } fails { Stop } {
+    let found: Vec<str> = []
+    let where_: Vec<str> = if at.is_empty() { ["build/grafts"] } else if at.ends_with(".graft") { [at.clone()] } else { ["games/$at/assets/grafts", at.clone(), "$at/grafts"] }
+    for d in where_ {
+        if d.ends_with(".graft") { found.push(d.clone()) } else { for n in names(d) { if n.0.ends_with(".graft") { found.push("$d/${n.0}") } } }
+    }
+    for f in found {
+        let b = read(f)?
+        let size = b.len()
+        let p = graft.Parcel.open(move b, f) catch { e => {
+            say("$f: ${e.message}")
+            continue
+        } }
+        say(describe(p, f, size))
+    }
+    if found.is_empty() { say("no packed grafts there") }
+    if at.is_empty() { say("sources: ${std.text.join([n.0.clone() for n in names("grafts") if n.1], ", ")}") }
+}
+fn play(name: str, frames: u64) -> (bool, str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Stop } {
+    let (p, to) = build(name, frames > 0)?
+    let game = p.about.game.clone()
+    let (api, _) = api_of(game)?
+    let (_, here) = run(["pwd"])?
+    let words: Vec<str> = ["/usr/bin/env", "BONES_GRAFTS=${here.trim()}/$to"]
+    if frames > 0 && there("$api/test.txt") { words.push("BONES_SCRIPT=${here.trim()}/$api/test.txt") }
+    let how: Vec<str> = if frames > 0 { ["tools/shot.sh", game, "build/grafts/$name.png", "$frames", "640x360"] } else { ["tools/play.sh", game] }
+    words.append_cloned(how)
+    run(words)?
+}
+fn try_out(name: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Stop } {
+    let dir = home(name)?
+    let good = true
+    for n in names(dir) { if n.0.ends_with("_tests.blood") {
+        let (fine, said) = run(["tools/blood", "test", dir.clone()])?
+        say(said.trim())
+        good = fine
+    } }
+    let (ended, said) = play(name, 1200)?
+    let lines = [l.clone() for l in said.lines() if l.starts_with("[graft] ")]
+    for l in lines { say(l) }
+    if !ended {
+        say(said)
+        say("The game itself stopped. That must not happen, whatever a graft does.")
+        return false
+    }
+    for l in lines { if l.contains("rejected") || l.contains("left out") { return false } }
+    say("$name lived through 20 seconds of the game; the last of it: build/grafts/$name.png${if good { "" } else { ", but its own tests fail" }}")
+    good
+}
+fn work(a: Vec<str>) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Stop } {
+    let verb = a.get_cloned(0) ?? ""
+    let what = a.get_cloned(1) ?? ""
+    let more = a.get_cloned(2) ?? ""
+    if verb != "list" && !verb.is_empty() && what.is_empty() { return stop("$verb needs the name of a graft")? }
+    match verb {
+        "new" => {
+            if more.is_empty() { return stop("say for which game: bones graft new $what start_top")? }
+            make(what, more)?
+        }
+        "build" => {
+            let one: Vec<str> = [what.clone()]
+            let all = if what == "all" { [n.0.clone() for n in names("grafts") if n.1] } else { one }
+            for g in all {
+                let (p, to) = build(g, false)?
+                say(describe(p, to, read(to)?.len()))
+            }
+        }
+        "check" => {
+            let dir = home(what)?
+            let m = about(dir)?
+            let (p, to) = build(what, false)?
+            let api = text("${api_of(m.game)?.0}/api.blood")?
+            for x in p.about.asks { if !api.contains("fn $x(") { return stop("$dir asks for `$x`, which ${m.game} does not offer")? } }
+            say("${describe(p, to, read(to)?.len())}\nfine")
+        }
+        "test" => return try_out(what)?
+        "play" => {
+            say("playing; edit the graft and run bones graft build $what in another window: the game takes it at once")
+            let (good, said) = play(what, 0)?
+            say(said.trim())
+            return good
+        }
+        "pack" => {
+            let (p, to) = build(what, false)?
+            let out = if more.is_empty() { "${p.about.name}-${p.about.version}.graft" } else if there("games/$more/package.blood") { "games/$more/assets/grafts/${p.about.name}.graft" } else { more.clone() }
+            if !out.ends_with(".graft") { return stop("the file must end in .graft, or name a game")? }
+            write(out, read(to)?)?
+            // For everybody to read: it may go to a server.
+            let _ = run(["chmod", "644", out.clone()])?
+            if there("games/$more/package.blood") {
+                let all = [n.0.clone() for n in names("games/$more/assets/grafts") if n.0.ends_with(".graft")]
+                write("games/$more/assets/grafts/list.txt", "${std.text.join(all, "\n")}\n")?
+                let _ = run(["chmod", "644", "games/$more/assets/grafts/list.txt"])?
+            }
+            say(describe(p, out, read(to)?.len()))
+        }
+        "list" => list(what)?
+        _ => return stop("bones graft new NAME GAME | build NAME | play NAME | check NAME | test NAME | pack NAME [FILE.graft or GAME] | list [GAME, FILE or FOLDER]\nGrafts are mods for Bones games; docs/GRAFTS.md begins at nothing.")?
+    }
+    true
+}
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let good = work(std.os.args()) catch { e => {
+            std.sys.Stdio.eprintln(e.why)
+            return 1
+        } }
+        if good { 0 } else { 1 }
+    }
+}

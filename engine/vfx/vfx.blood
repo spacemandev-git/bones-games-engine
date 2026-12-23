@@ -121,6 +121,7 @@ pub struct Vfx {
     g: Groups
     sim_layout: rhi.Layout
     late_layout: rhi.Layout
+    mesh_layout: rhi.Layout
     /// `p.late` for what is behind glass and before it. Made when first needed.
     back: Option<Late> = .None
     fore: Option<Late> = .None
@@ -230,7 +231,7 @@ pub fn Vfx.new(f: gfx.Frame, d: VfxDesc) -> Vfx needs { rhi.Host } {
     let cast_s = rhi.shader("${gfx.SHADOW_PRELUDE}${COMMON}${MESH_IO}${MESH_CAST}")
     let veil_s = rhi.shader("${gfx.SHADOW_PRELUDE}${VEIL}")
     let flash_s = rhi.shader("${gfx.PRELUDE}${FLASH}")
-    let verts: Vec<rhi.VertexBuffer> = [rhi.VertexBuffer { stride: 24, attrs: [rhi.Attr { format: rhi.VF_F32X3, offset: 0, location: 0 }, rhi.Attr { format: rhi.VF_F32X3, offset: 12, location: 1 }] }]
+    let verts = mesh_vertices()
     let p = Pipes {
         sim: rhi.compute(sim_s, "sim", [f.layout, sim_l])
         count: rhi.compute(gather_s, "count", [f.layout, gather_l])
@@ -281,6 +282,7 @@ pub fn Vfx.new(f: gfx.Frame, d: VfxDesc) -> Vfx needs { rhi.Host } {
         b, p, g
         sim_layout: sim_l
         late_layout: draw_l
+        mesh_layout: mesh_l
         curl
         tile
     }
@@ -336,6 +338,24 @@ pub fn Vfx.clear(mut v: Vfx) {
     v.records.clear()
     v.lists.clear()
     v.wipe = true
+}
+/// Keeps what plays, but trusts nothing that is on the graphics card: for a state of the game that was copied and comes back
+/// after the card has gone on. Particles begin empty.
+pub fn Vfx.renew(mut v: Vfx) {
+    v.wipe = true
+    v.changed = true
+    v.def_sent = 0
+    v.land_stale = true
+}
+/// After going back to a copy of the game: what plays is the copy's, what lies on the graphics card is that of `now`, the state just left. Particles begin empty.
+pub fn Vfx.keep(mut v: Vfx, move now: Vfx) {
+    v.b = now.b
+    v.g = now.g
+    v.p = now.p
+    v.back = now.back
+    v.fore = now.fore
+    v.solids = now.solids
+    v.renew()
 }
 /// `clear`, and forgets every definition too.
 pub fn Vfx.forget(mut v: Vfx) {
@@ -625,7 +645,7 @@ fn Vfx.emit(mut v: Vfx, i: u64, mut words: Vec<f32>) {
 /// Seeds depend on the place of the run in its effect, not on where it landed in memory.
 fn Run.slot_seed(r: Run, k: u64) -> u32 { (k * 64 + r.layer).to_u32() + 1 }
 
-/// For films made of subframes: draws sprites where they were `seconds` before the last tick, until it is called again.
+/// For pictures between ticks (`app.Ticks.back`) and films: draws sprites where they were `seconds` before the last tick, until it is called again.
 pub fn Vfx.look_back(mut v: Vfx, seconds: f32) needs { rhi.Host } {
     v.ago = seconds
     rhi.write_u32(v.b.small, 524, [seconds.to_bits()])
@@ -763,7 +783,8 @@ pub fn Vfx.compute(mut v: Vfx, f: gfx.Frame, mut c: rhi.Cmd, draw: bool) {
     }
     c.end()
 }
-fn Vfx.solids_of(v: Vfx, mut c: rhi.Cmd, p: rhi.Pipeline) {
+fn mesh_vertices() -> Vec<rhi.VertexBuffer> { [rhi.VertexBuffer { stride: 24, attrs: [rhi.Attr { format: rhi.VF_F32X3, offset: 0, location: 0 }, rhi.Attr { format: rhi.VF_F32X3, offset: 12, location: 1 }] }] }
+fn Vfx.solids_of(v: Vfx, mut c: rhi.Cmd, p: rhi.Pipeline, told: bool) {
     let bound = false
     for it in v.all {
         if !it.live || it.ticks == 0 { continue }
@@ -772,6 +793,7 @@ fn Vfx.solids_of(v: Vfx, mut c: rhi.Cmd, p: rhi.Pipeline) {
             if !(l.kind is .Meshes) || r.gone { continue }
             if !bound {
                 c.pipeline(p)
+                if told { gfx.twin(mut c, p) { rhi.Twin { wgsl: "${COMMON}${MESH_IO}${MESH}${MESH_LABEL}", desc: rhi.PipelineDesc { vs: rhi.Shader {}, fs_entry: "known_fs", layouts: [v.mesh_layout], cull: .None, buffers: mesh_vertices() } } } }
                 c.group(1, v.g.mesh)
             }
             bound = true
@@ -785,14 +807,14 @@ fn Vfx.solids_of(v: Vfx, mut c: rhi.Cmd, p: rhi.Pipeline) {
 }
 /// Shadows of debris and, from the sun, of smoke. Inside `Frame.begin_shadow`, after `compute`.
 pub fn Vfx.cast(v: Vfx, mut c: rhi.Cmd) {
-    v.solids_of(mut c, v.p.cast)
+    v.solids_of(mut c, v.p.cast, false)
     if v.veils == 0 { return }
     c.pipeline(v.p.veil)
     c.group(1, v.g.veil)
     c.draw(36, v.veils)
 }
 /// Debris. Inside `Frame.begin_opaque`.
-pub fn Vfx.draw(v: Vfx, mut c: rhi.Cmd) { v.solids_of(mut c, v.p.mesh) }
+pub fn Vfx.draw(v: Vfx, mut c: rhi.Cmd) { v.solids_of(mut c, v.p.mesh, true) }
 /// Puts smoke, sparks and marks behind the glass of `b`, which then tints them and, when rough, blurs them. One call in
 /// the late pass, after water and before `b.draw_late`; `draw_late` then draws the rest. Costs nothing without glass in
 /// view or without particles.
