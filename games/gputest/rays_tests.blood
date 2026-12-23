@@ -1,0 +1,124 @@
+namespace gputest
+
+/// Draws a few times with rays and without any shadow map, so that a shadow can only come from a ray.
+fn trace(mut f: gfx.Frame, mut b: gfx.Batch, mut r: rays.Rays, env: gfx.Environment) -> Vec<u8> needs { rhi.Host } {
+    b.upload()
+    for i in 0..3u32 {
+        f.begin(SIDE, SIDE, i.to_f64() * 0.016, gfx.Camera { eye: math.Vec3.new(0.0, 0.0, 4.0) }, env, [])
+        let c = rhi.Cmd.new()
+        r.update(mut b, f, mut c)
+        f.begin_opaque(mut c)
+        b.draw(mut c)
+        c.end()
+        f.begin_late(mut c)
+        b.draw_late(mut c)
+        c.end()
+        f.finish(mut c)
+        assert c.submit()
+    }
+    assert rhi.take_error() == ""
+    rhi.read_pixels(rhi.SCREEN, SIDE, SIDE, true)
+}
+/// The sun behind the camera's right shoulder: what stands off to the right shades the middle.
+fn from_right() -> gfx.Environment {
+    let grey = math.Vec3.splat(0.02)
+    gfx.Environment { sun_dir: math.Vec3.new(0.7071, 0.0, 0.7071), sun_color: math.Vec3.splat(3.0), zenith: grey, horizon: grey, ground: grey, fog_density: 0.0 }
+}
+fn at(x: f32, y: f32, z: f32) -> math.Mat4 { math.Mat4.from_translation(math.Vec3.new(x, y, z)) }
+
+test "rays shade what things that stand, move and bend hide from the sun" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let b = gfx.Batch.new(f)
+        let r = rays.Rays.new(f, mut b, rays.RaysDesc {})
+        let wall = b.add_mesh(geo.box(math.Vec3.new(8.0, 8.0, 0.2)), geo.Material { albedo: math.Vec3.splat(0.6) })
+        let block = b.add_mesh(geo.box(math.Vec3.splat(0.6)), geo.Material {})
+        let m = geo.box(math.Vec3.splat(0.6))
+        for _ in 0..m.vertex_count() {
+            for j in [0u32, 0u32, 0u32, 0u32] { m.joints.push(j) }
+            for w in [1.0f32, 0.0f32, 0.0f32, 0.0f32] { m.weights.push(w) }
+        }
+        let who = b.add_mesh(m, geo.Material {})
+        let _ = b.place(wall, [math.Mat4.IDENTITY], [])
+        let open = middle(trace(mut f, mut b, mut r, from_right()))
+        assert r.sun() == rhi.has_rays()
+        if rhi.has_rays() {
+            assert open.r > 100
+            // 3 m away towards the sun, out of the picture.
+            b.push(block, at(3.0, 0.0, 3.0))
+            assert middle(trace(mut f, mut b, mut r, from_right())).r < open.r - 60
+            b.clear()
+            b.push(block, at(3.0, 1.5, 3.0))
+            assert middle(trace(mut f, mut b, mut r, from_right())).r > open.r - 10
+            b.clear()
+            b.push_skinned(who, math.Mat4.IDENTITY, [at(3.0, 0.0, 3.0)])
+            assert middle(trace(mut f, mut b, mut r, from_right())).r < open.r - 60
+            b.clear()
+            b.push_skinned(who, math.Mat4.IDENTITY, [at(3.0, 1.5, 3.0)])
+            assert middle(trace(mut f, mut b, mut r, from_right())).r > open.r - 10
+        }
+    }
+}
+test "a mirror shows what is behind the camera, holes and all" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let b = gfx.Batch.new(f)
+        let r = rays.Rays.new(f, mut b, rays.RaysDesc { reflections: true })
+        let mirror = b.add_mesh(geo.box(math.Vec3.new(8.0, 8.0, 0.2)), geo.Material { albedo: math.Vec3.ONE, rough: 0.03, metal: 1.0 })
+        let green = b.add_mesh(geo.box(math.Vec3.new(6.0, 6.0, 0.2)), glowing(math.Vec3.new(0.0, 1.0, 0.0)))
+        // Its left half is there, its right half is not.
+        let img = geo.Image { w: 16, h: 16, pixels: [] }
+        for _ in 0..16u32 { for x in 0..16u32 { for v in [255u8, 255u8, 255u8, if x < 8 { 255u8 } else { 0u8 }] { img.pixels.push(v) } } }
+        let m = geo.Mesh {}
+        for q in [(-1.0f32, -1.0f32), (1.0f32, -1.0f32), (1.0f32, 1.0f32), (-1.0f32, 1.0f32)] { let _ = m.add(math.Vec3.new(q.0 * 2.0, q.1 * 2.0, 0.0), math.Vec3.Z, q.0 * 0.5 + 0.5, 0.5 - q.1 * 0.5) }
+        m.tri(0, 1, 2)
+        m.tri(0, 2, 3)
+        let card = b.add_textured(m, geo.Material { albedo: math.Vec3.ZERO, emissive: math.Vec3.new(1.0, 0.0, 0.0), alpha: .Mask, albedo_tex: 0 }, [img])
+        let _ = b.place(mirror, [math.Mat4.IDENTITY], [])
+        let _ = b.place(green, [at(0.0, 0.0, 8.0)], [])
+        let _ = b.place(card, [at(0.0, 0.0, 6.0)], [])
+        let px = trace(mut f, mut b, mut r, dim())
+        let left = pixel(px, SIDE / 2 - 12, SIDE / 2)
+        let right = pixel(px, SIDE / 2 + 12, SIDE / 2)
+        if rhi.has_rays() {
+            assert left.r > left.g + 80
+            assert right.g > right.r + 80
+        } else {
+            assert left.r < 80 && right.g < 80
+        }
+    }
+}
+test "rays forget what a batch gave away, and see what took its place" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let b = gfx.Batch.new(f)
+        let r = rays.Rays.new(f, mut b, rays.RaysDesc {})
+        let wall = b.add_mesh(geo.box(math.Vec3.new(8.0, 8.0, 0.2)), geo.Material { albedo: math.Vec3.splat(0.6) })
+        let _ = b.place(wall, [math.Mat4.IDENTITY], [])
+        let small = geo.Model { meshes: [geo.box(math.Vec3.splat(0.6))] }
+        let away = small.clone()
+        for i in 0..away.meshes[0].vertex_count() { away.meshes[0].pos[i * 3 + 1] += 1.5 }
+        let open = middle(trace(mut f, mut b, mut r, from_right()))
+        for round in 0..3u32 {
+            let block = b.add(small)
+            let _ = b.place(block, [at(3.0, 0.0, 3.0)], [])
+            let shaded = middle(trace(mut f, mut b, mut r, from_right()))
+            assert !rhi.has_rays() || shaded.r < open.r - 60
+            // Same mesh, other places: the shadow leaves the middle.
+            b.repaint(block, away)
+            let lifted = middle(trace(mut f, mut b, mut r, from_right()))
+            assert !rhi.has_rays() || lifted.r > open.r - 10
+            b.remove(block)
+            // A finer mesh takes its place, at the same height as the one that shaded.
+            let ball = b.add(geo.Model { meshes: [geo.sphere(0.4, 24 + round * 8)] })
+            assert ball == block
+            let _ = b.place(ball, [at(3.0, 0.0, 3.0)], [])
+            assert !rhi.has_rays() || middle(trace(mut f, mut b, mut r, from_right())).r < open.r - 60
+            b.remove(ball)
+            assert !rhi.has_rays() || middle(trace(mut f, mut b, mut r, from_right())).r > open.r - 10
+        }
+    }
+}

@@ -112,13 +112,16 @@ struct Part {
     radius: f32
     /// Packed thickness for refraction; see `glass_bits`.
     glass: u32
+    vertices: u32
+    /// Which change of the batch gave it its present mesh, 0 when its place is free. See `Batch.changes`.
+    stamp: u32
 }
 /// First material and how many, and the texture layers: size, whether colour, layer.
 struct Own { live: bool = false, first: u32 = 0, rows: u32 = 0, layers: Vec<(u64, bool, u32)> = [] }
 @derive(Copy) struct Ball { at: math.Vec3, radius: f32 }
 @derive(Copy) struct Run { part: u32, first: u32, count: u32, chunk: u64 }
 /// Instances on the GPU, sorted by part, with a bounding ball for every CHUNK of a run.
-struct Lot { buf: rhi.Buffer = rhi.Buffer {}, room: u64 = 0, group: rhi.Group = rhi.Group {}, runs: Vec<Run> = [], chunks: Vec<Ball> = [], glass: Vec<Pane> = [], live: bool = true }
+struct Lot { buf: rhi.Buffer = rhi.Buffer {}, room: u64 = 0, group: rhi.Group = rhi.Group {}, runs: Vec<Run> = [], chunks: Vec<Ball> = [], glass: Vec<Pane> = [], live: bool = true, words: Vec<u32> = [] }
 @derive(Copy) struct Pane { part: u32, slot: u32, at: math.Vec3 }
 
 /// Draws many models with few calls. Each frame: `clear`, `push` every object, `upload`, then `cast` in every shadow
@@ -156,6 +159,12 @@ pub struct Batch {
     /// PIPES rigid ones, then as many skinned: solid, cut-out, shadow, cut-out shadow, blended far side and near
     /// side, glass far side, glass colour, glass light. Id 0 until `prepare` is asked for one.
     pipes: Vec<rhi.Pipeline>
+    /// See `extend`.
+    prelude: str = ""
+    extra: Option<BatchGroup> = Option.None
+    changed: u32 = 0
+    /// Placed instances stay in memory too, for whoever builds a ray scene of them.
+    traced: bool
 }
 
 fn at(format: u32, offset: u32, location: u32) -> rhi.Attr { rhi.Attr { format, offset, location } }
@@ -170,7 +179,7 @@ pub fn Batch.new(f: Frame) -> Batch needs { rhi.Host } {
     let own = rhi.layout([rhi.Slot.read(0, rhi.VERTEX), rhi.Slot.read(1, rhi.VERTEX), rhi.Slot.read(2, vf)])
     let shelf = Shelf.new()
     let maps = shelf.layout
-    Batch { shelf, layout: own, scene: [f.layout, own, maps], shadow: [f.cast_layout, own, maps], pipes: Vec.filled(PIPES * 2, rhi.Pipeline {}), lots: [Lot {}] }
+    Batch { shelf, layout: own, scene: [f.layout, own, maps], shadow: [f.cast_layout, own, maps], pipes: Vec.filled(PIPES * 2, rhi.Pipeline {}), lots: [Lot {}], traced: rhi.has_rays() }
 }
 /// Builds the pipelines one kind of part needs, the first time a model brings such a part. A game without glass or
 /// skinned meshes never waits for theirs.
@@ -179,7 +188,7 @@ fn Batch.prepare(mut b: Batch, look: u32, skinned: bool) needs { rhi.Host } {
     let first = base + [0u64, 1u64, 4u64, 6u64][look.to_u64()]
     if b.pipes[first].id != 0 { return }
     if b.lit.id == 0 {
-        b.lit = rhi.shader("${PRELUDE}${BATCH_IO}${BATCH_DRAW}")
+        b.lit = rhi.shader(if b.extra.is_some() { "${b.prelude}${BATCH_IO}${BATCH_DRAW}" } else { "${PRELUDE}${BATCH_IO}${BATCH_DRAW}" })
         b.dark = rhi.shader("${SHADOW_PRELUDE}${BATCH_IO}${BATCH_CAST}")
     }
     let (s, k) = (b.lit, b.dark)
@@ -258,6 +267,7 @@ pub fn Batch.add(mut b: Batch, m: geo.Model) -> u32 needs { rhi.Host } {
             }
         }
     }
+    b.changed += 1
     if b.spare_models.len() > 0 {
         let at = b.spare_models.pop() ?? 0
         b.models[at.to_u64()] = parts
@@ -291,6 +301,7 @@ pub fn Batch.remove(mut b: Batch, model: u32) needs { rhi.Host } {
         let q = p.to_u64()
         for x in [b.parts[q].vb, b.parts[q].skin, b.parts[q].ib] { if x.id != 0 { rhi.destroy_buffer(x) } }
         gone[q] = true
+        b.parts[q].stamp = 0
         b.spare_parts.push(p)
     }
     for l in mut b.lots {
@@ -310,6 +321,7 @@ pub fn Batch.remove(mut b: Batch, model: u32) needs { rhi.Host } {
     b.spare_rows = [x for x in b.spare_rows if x.1 > 0]
     b.spare_rows.push((own.first, own.rows))
     b.spare_models.push(model)
+    b.changed += 1
 }
 fn usable(m: geo.Model, tex: i32) -> bool {
     if tex < 0 || tex.to_u64() >= m.textures.len() { return false }
@@ -345,9 +357,13 @@ pub fn Batch.repaint(mut b: Batch, model: u32, m: geo.Model) needs { rhi.Host } 
     // The same order as in `add`.
     let order: Vec<u64> = if m.nodes.len() == 0 { [i for i in 0..m.meshes.len()] } else { [n.mesh.to_u64() for n in m.nodes if n.mesh >= 0] }
     if parts.len() != order.len() { return }
+    b.changed += 1
     for i in 0..parts.len() {
         let v = vertex_words(m.meshes[order[i]])
-        if v.len() == b.parts[parts[i].to_u64()].words { rhi.write_u32(b.parts[parts[i].to_u64()].vb, 0, v) }
+        let p = parts[i].to_u64()
+        if v.len() != b.parts[p].words { continue }
+        rhi.write_u32(b.parts[p].vb, 0, v)
+        b.parts[p].stamp = b.changed
     }
 }
 fn vertex_words(m: geo.Mesh) -> Vec<u32> {
@@ -392,7 +408,7 @@ fn Batch.part(mut b: Batch, m: geo.Mesh, mats: [geo.Material], shelves: [u64], b
     b.prepare(look, skin.id != 0)
     let scale = largest_scale(local)
     let glass = if n == 0 { 0 } else { glass_bits(box.max.sub(box.min).scale(scale)) }
-    let part = Part { vb: rhi.buffer_u32(v, rhi.BUF_VERTEX), words: v.len(), skin, ib, count: m.idx.len().to_u32(), short, look, material: base + which.to_u32(), shelf: shelves[which], local, centre, radius, glass }
+    let part = Part { vb: rhi.buffer_u32(v, rhi.BUF_VERTEX), words: v.len(), skin, ib, count: m.idx.len().to_u32(), short, look, material: base + which.to_u32(), shelf: shelves[which], local, centre, radius, glass, vertices: n.to_u32(), stamp: b.changed + 1 }
     if b.spare_parts.len() > 0 {
         let at = b.spare_parts.pop() ?? 0
         b.parts[at.to_u64()] = part
@@ -508,6 +524,8 @@ pub fn Batch.place(mut b: Batch, model: u32, at: [math.Mat4], tint: [math.Vec4])
         lot.add_run(parts[p], q.look, (p * n).to_u32(), n.to_u32(), balls)
     }
     lot.buf = rhi.buffer_u32(words, rhi.BUF_STORAGE)
+    if b.traced { lot.words = words }
+    b.changed += 1
     // A handle freed by `unplace` is used again, so streaming parts of a world in and out does not grow the list.
     let slot = b.lots.len()
     for i in 1..b.lots.len() { if !b.lots[i].live { slot = i } }
@@ -522,6 +540,7 @@ pub fn Batch.unplace(mut b: Batch, handle: u32) needs { rhi.Host } {
     rhi.destroy_buffer(b.lots[i].buf)
     rhi.destroy_group(b.lots[i].group)
     b.lots[i] = Lot { live: false }
+    b.changed += 1
 }
 /// Instance order along a space-filling curve, so that neighbours share a chunk.
 fn near_order(at: [math.Mat4]) -> Vec<u32> {
@@ -683,6 +702,7 @@ pub fn Batch.cast(b: Batch, mut c: rhi.Cmd) {
 }
 /// Inside `Frame.begin_opaque`.
 pub fn Batch.draw(b: Batch, mut c: rhi.Cmd) {
+    b.bind_extra(mut c)
     b.record(mut c, 0, 0)
     b.record(mut c, 1, 1)
 }
@@ -703,6 +723,7 @@ pub fn Batch.draw_late(b: Batch, mut c: rhi.Cmd) {
     }
     order.sort_by() { p, q => if p.0 > q.0 { .Less } else if p.0 < q.0 { .Greater } else if p.1 != q.1 { p.1.cmp(q.1) } else { p.2.cmp(q.2) } }
     let lot = std.u32.MAX
+    b.bind_extra(mut c)
     for o in order {
         let g = b.lots[o.1.to_u64()].glass[o.2.to_u64()]
         let p = b.parts[g.part.to_u64()]

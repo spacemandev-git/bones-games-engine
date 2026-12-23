@@ -250,12 +250,12 @@ Each package README ends with its own limits.
 
 ## Packages
 
-39 packages under `engine/`. Each depends only on the foundation ones and takes plain data from the others.
+40 packages under `engine/`. Each depends only on the foundation ones and takes plain data from the others.
 
 | Group | Packages |
 | --- | --- |
 | Foundation | `rhi` graphics card and platform · `app` window, loop, input · `geo` meshes, ground, rays · `par` threads · `gfx` renderer |
-| Look | `sky` `gi` `mat` `vgeo` `vfx` |
+| Look | `sky` `gi` `rays` `mat` `vgeo` `vfx` |
 | World | `stage` `terrain` `foliage` `town` `plans` `floorplan` `city` `water` `scene` |
 | Motion | `phys` `vehicle` `cloth` `fluid` `anim` `cast` |
 | Play | `kit` `logic` `nav` `net` |

@@ -6,7 +6,7 @@ holds some of them, so `tools/pack.sh` puts this file and the licences beside ev
 | Part | Where it is | Licence |
 |---|---|---|
 | Bones Sans, Heavy and Serif: cut-down, renamed Inter, Overpass and STIX | `engine/ui/fonts`, `engine/ui/font_*.blood`, and any game that uses `ui` | SIL Open Font License 1.1, full text in `engine/ui/fonts/OFL.txt` |
-| wgpu-native 29.0.1.1, and the wgpu crates inside it | fetched by `tools/fetch-native.sh`, linked into native games | MIT or Apache-2.0; used here under MIT, below |
+| wgpu-native 29.0.1.1, and the wgpu crates inside it | fetched by `tools/fetch-native.sh`, or built with a patch of ours by `tools/build-wgpu-rays.sh`; linked into native games | MIT or Apache-2.0; used here under MIT, below |
 | SDL 3.4.14 | built by `tools/fetch-native.sh`, linked into native games | zlib, below |
 | Blood's standard library and runtime | linked into every game | MIT, below |
 | playwright-core 1.57.0 | development only, from npm; never in a game | Apache-2.0 |
