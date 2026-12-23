@@ -103,6 +103,7 @@ each a little larger. Not yet measured on an M4.
 
 ## Limits
 
+- In browsers the settings have no page for gamepads: pads the browser knows play as they come, and the feel or an unknown device is set up in the native game only. `u.pads_page()` would add it ([why not](../../docs/CONTROLLERS.md)).
 - High needs a faster GPU than a plain M4 to draw the wood sharply; see above.
 - One stage, driven one way. No damage: knocks cost time only.
 - Notes are tones and signs, not speech.

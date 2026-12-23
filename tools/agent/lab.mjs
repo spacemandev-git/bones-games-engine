@@ -4,13 +4,18 @@
 import { freemem } from 'node:os'
 import { Refusal } from './core.mjs'
 import { start, Link, forget, readLog } from './link.mjs'
-import { EV } from './script.mjs'
+import { EV, LOOK } from './script.mjs'
 
 export const EVERY = 6, SIZE = '320x180', KEEP = 10
 /// Gamepad input beside key codes: 1000 + button, 2000 + axis * 2 (towards -1) or + 1 (towards 1).
 export const PAD = 1000, AXIS = 2000
 export const press = k => k >= AXIS ? { kind: EV.axis, code: k - AXIS >> 1, x: k & 1 ? 1 : -1 } : k >= PAD ? { kind: EV.pad, code: k - PAD, x: 1 } : { kind: EV.down, code: k }
 export const release = k => k >= AXIS ? { kind: EV.axis, code: k - AXIS >> 1, x: 0 } : k >= PAD ? { kind: EV.pad, code: k - PAD, x: 0 } : { kind: EV.up, code: k }
+/// The same hands on a gamepad: WASD on the left stick, the mouse on the right one, every other key on the button the game bound to
+/// it, and Enter on the one that says yes. `keys` and `buttons` are a state's `controls` and `pads`.
+export const onPad = (keys, buttons) => new Map([[40, PAD], ...Object.entries(keys).filter(([n]) => buttons[n] !== undefined).map(([n, k]) => [k, PAD + buttons[n]]), [26, AXIS + 2], [22, AXIS + 3], [4, AXIS], [7, AXIS + 1]])
+/// How far the right stick goes out to turn, in one step, as far as the mouse would. A stick is slower: a wide turn takes several steps.
+const onStick = e => e.kind !== EV.delta || !e.x ? e : { kind: EV.axis, code: 2, x: +(Math.sign(e.x) * (0.15 + 0.8 * Math.min(1, Math.sqrt(Math.abs(e.x) * LOOK / (2.8 * EVERY / 60))))).toFixed(3) }
 /// Follows what is held down through a list of events.
 function hold(set, e) {
   if (e.kind === EV.down) set.add(e.code); else if (e.kind === EV.up) set.delete(e.code)
@@ -98,8 +103,9 @@ export class Run {
   async keep() { this.kept = this.t; if (this.host.saves.length) await this.host.save(this) }
   /// Asks the game for the way to a marker; it shows in `state.way`.
   async guide(name) { if (this.guided !== name) { this.guided = name; await this.link.ask('way ' + name) } }
-  /// Holds exactly `keys` for n ticks.
+  /// Holds exactly `keys` for n ticks; on a gamepad when the world has one, see `onPad`.
   step(n, keys = [], extra = []) {
+    if (this.w.pad) { keys = keys.map(k => this.w.pad.get(k) ?? k); extra = extra.map(onStick) }
     const want = new Set(keys)
     return this.send(n, [...[...this.held].filter(k => !want.has(k)).map(release), ...[...want].filter(k => !this.held.has(k)).map(press), ...extra])
   }

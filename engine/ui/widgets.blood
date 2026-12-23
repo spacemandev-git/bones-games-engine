@@ -128,12 +128,13 @@ pub fn Ui.slider(mut u: Ui, label: str, mut value: f32, lo: f32, hi: f32, step: 
     let a = u.act(i)
     let old = value
     if a.hold {
-        let b = track_of(u.states[u.nodes[i].state].r, tall)
-        value = std.f32.lerp(lo, hi, ((u.mx - b.x) / std.f32.max(b.w, 1.0)).clamp(0.0, 1.0))
+        let r = u.states[u.nodes[i].state].r
+        let b = track_of(r, tall)
+        value = std.f32.lerp(lo, hi, ((u.mouse_in(r) - b.x) / std.f32.max(b.w, 1.0)).clamp(0.0, 1.0))
     }
     if a.focus {
         u.eats_x = true
-        value += u.nav_x.to_f32() * (if step > 0.0 { std.f32.max(step, (hi - lo) * 0.02) } else { (hi - lo) * 0.05 })
+        value += u.steps_x().to_f32() * (if step > 0.0 { std.f32.max(step, (hi - lo) * 0.02) } else { (hi - lo) * 0.05 })
     }
     if value != old {
         if step > 0.0 { value = lo + ((value - lo) / step).round() * step }
@@ -154,10 +155,13 @@ pub fn Ui.choice(mut u: Ui, label: str, options: [str], mut index: u64) -> bool 
     let i = u.add(Node { id: 0, kind: .Choice, name: label.clone(), text: t, style: s, on: tall, nw: 320.0, nh: h }, u.top())
     let a = u.act(i)
     let by: i32 = 0
-    if a.click { by = if !u.accept && u.mx < choice_of(u.states[u.nodes[i].state].r, tall).cx() { -1 } else { 1 } }
+    if a.click {
+        let r = u.states[u.nodes[i].state].r
+        by = if !u.accept && u.mouse_in(r) < choice_of(r, tall).cx() { -1 } else { 1 }
+    }
     if a.focus {
         u.eats_x = true
-        if u.nav_x != 0 { by = u.nav_x }
+        if u.nav_x != 0 { by = u.steps_x() }
     }
     if by != 0 { index = (index + options.len() + (if by > 0 { 1 } else { options.len() - 1 })) % options.len() }
     u.nodes[i].more = u.shown(options[index])
@@ -179,8 +183,9 @@ pub fn Ui.tabs(mut u: Ui, names: [str], mut index: u64) -> bool {
         if u.act(i).click { index = k }
     }
     u.close()
-    if u.buttons.contains(PAD_LB) && index > 0 { index -= 1 }
-    if u.buttons.contains(PAD_RB) && index + 1 < names.len() { index += 1 }
+    if u.padded != 0 { return index != old }
+    if u.buttons.contains(if u.rtl { PAD_RB } else { PAD_LB }) && index > 0 { index -= 1 }
+    if u.buttons.contains(if u.rtl { PAD_LB } else { PAD_RB }) && index + 1 < names.len() { index += 1 }
     index != old
 }
 /// A list row, with an optional icon and text at its right end. True when chosen.
@@ -191,52 +196,50 @@ pub fn Ui.option(mut u: Ui, label: str, right: str, icon: Icon, selected: bool) 
     let i = u.add(Node { id: 0, kind: .Row, name: label.clone(), text: t, more: right.clone(), style: s, icon, on: selected, nw: m.0 + 90.0, nh: u.line_height() }, u.top())
     u.act(i).click
 }
-/// A one-line text field. True when Enter is pressed. A phone's own keyboard opens for it when the game calls
+/// A one-line text field. True when Enter is pressed. A gamepad opens a keyboard on the screen. A phone's own opens when the game calls
 /// `app.App.keyboard(ui.wants_keyboard())` after `finish`; `kit` does. For the code of a room take `code_field`.
-pub fn Ui.field(mut u: Ui, label: str, mut value: str, placeholder: str) -> bool {
+///
+/// The caret moves by whole letters, Ctrl or Alt with an arrow by words; Shift and the mouse select, Ctrl or Cmd with A, C, X and V do
+/// what they do everywhere. Input methods show what they compose, underlined.
+pub fn Ui.field(mut u: Ui, label: str, mut value: str, placeholder: str) -> bool { u.any_field(label, mut value, placeholder, false) }
+fn Ui.any_field(mut u: Ui, label: str, mut value: str, placeholder: str, hidden: bool) -> bool {
     let s = u.style(16.0, u.theme.body, u.theme.text)
     let i = u.add(Node { id: 0, kind: .Field, name: label.clone(), more: u.shown(placeholder), style: s, nw: 260.0, nh: u.line_height() }, u.top())
     let a = u.act(i)
-    let k = u.nodes[i].state
     let done = false
-    if a.focus {
+    let id = u.nodes[i].id
+    u.written = id
+    if u.padded == id {
+        u.pad_seen = u.frame
+        u.editing = true
+        u.veiled = hidden
+        if u.key_pad(u.shown(placeholder), mut value) {
+            done = true
+            u.padded = 0
+            u.focus = id
+        }
+        u.veiled = false
+        let k = u.nodes[i].state
+        u.states[k].caret = value.len()
+        u.states[k].mark = value.len()
+    } else if a.focus {
         u.editing = true
         u.typing = true
-        let at = value.floor_char_boundary(std.num.min(u.states[k].caret, value.len()))
-        for c in u.strokes.clone() {
-            if c < KEY_BIT {
-                let head = value[0..at].clone()
-                let tail = value[at..value.len()].clone()
-                push_char(mut head, c)
-                at = head.len()
-                head.push(tail)
-                value = head
-                continue
-            }
-            let q = c - KEY_BIT
-            if q == app.KEY_BACKSPACE && at > 0 {
-                let b = value.floor_char_boundary(at - 1)
-                value = "${value[0..b]}${value[at..value.len()]}"
-                at = b
-            } else if q == 76 && at < value.len() {
-                value = "${value[0..at]}${value[at + std.text.decode_char(value, at).len..value.len()]}"
-            } else if q == app.KEY_LEFT && at > 0 { at = value.floor_char_boundary(at - 1) } else if q == app.KEY_RIGHT && at < value.len() { at += std.text.decode_char(value, at).len } else if q == 74 { at = 0 } else if q == 77 { at = value.len() } else if q == app.KEY_ENTER { done = true }
+        done = u.edit(i, mut value, s, hidden)
+        if a.click && u.pad {
+            u.padded = id
+            u.pad_seen = u.frame
+            u.leaf = 0
+            u.caps = value.is_empty()
         }
-        if u.pressed && u.hot == u.nodes[i].id { at = value.len() }
-        u.states[k].caret = at
     }
-    u.nodes[i].text = value.clone()
+    // A star for each byte, so that the caret stands where it does in the word.
+    u.nodes[i].text = if hidden { "*".repeat(value.len()) } else { value.clone() }
     u.nodes[i].on = a.focus
     done
 }
-/// The same for a password: shows a star for each letter. True when Enter is pressed.
-pub fn Ui.secret(mut u: Ui, label: str, mut value: str, placeholder: str) -> bool {
-    let done = u.field(label, mut value, placeholder)
-    let i = u.nodes.len() - 1
-    // A star for each byte, so that the caret stands where it does in the word.
-    u.nodes[i].text = "*".repeat(value.len())
-    done
-}
+/// The same for a password: shows a star for each letter and does not let it be copied. True when Enter is pressed.
+pub fn Ui.secret(mut u: Ui, label: str, mut value: str, placeholder: str) -> bool { u.any_field(label, mut value, placeholder, true) }
 
 /// A bar from 0 to 1 with an icon and a text on it. Losses leave a trail that drains after them.
 pub fn Ui.bar(mut u: Ui, name: str, value: f32, icon: Icon, tone: Tone, text: str, w: f32) {

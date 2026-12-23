@@ -10,11 +10,11 @@ counts ticks for you. For `needs { std.tasks.Tasks }`, `main` provides `std.task
 
 **Land, sky and weather:** [mountains made from a sentence](#mountains-made-from-a-sentence), [a forest with a clearing](#a-forest-with-a-clearing), [a village I can walk through](#a-village-i-can-walk-through), [day and night](#day-and-night), [rain that wets the ground](#rain-that-wets-the-ground).
 
-**Moving about:** [a character that walks on hills](#a-character-that-walks-on-hills), [a player that jumps and cannot walk through walls](#a-player-that-jumps-and-cannot-walk-through-walls), [a camera that follows me](#a-camera-that-follows-me), [a car that drives](#a-car-that-drives), [a boat on the sea](#a-boat-on-the-sea).
+**Moving about:** [a character that walks on hills](#a-character-that-walks-on-hills), [a player that jumps and cannot walk through walls](#a-player-that-jumps-and-cannot-walk-through-walls), [a camera that follows me](#a-camera-that-follows-me), [a gamepad that shakes, turns the camera and shows its own signs](#a-gamepad-that-shakes-turns-the-camera-and-shows-its-own-signs), [a car that drives](#a-car-that-drives), [a boat on the sea](#a-boat-on-the-sea).
 
 **Others:** [a guard that notices me](#a-guard-that-notices-me), [enemies that find their way round walls](#enemies-that-find-their-way-round-walls), [somebody to talk to](#somebody-to-talk-to), [two players over the net](#two-players-over-the-net), [a world on a server that a thousand players share](#a-world-on-a-server-that-a-thousand-players-share), [a figure from an FBX file that moves](#a-figure-from-an-fbx-file-that-moves).
 
-**Screen, sound and story:** [a platform game in pixels](#a-platform-game-in-pixels), [a 2D figure that walks and changes clothes](#a-2d-figure-that-walks-and-changes-clothes), [a health bar](#a-health-bar), [a pause menu](#a-pause-menu), [save the game](#save-the-game), [music that follows the danger](#music-that-follows-the-danger), [footsteps that fit the ground](#footsteps-that-fit-the-ground), [a cutscene](#a-cutscene), [a line in any script, with a caret that never cuts a letter](#a-line-in-any-script-with-a-caret-that-never-cuts-a-letter).
+**Screen, sound and story:** [a platform game in pixels](#a-platform-game-in-pixels), [a 2D figure that walks and changes clothes](#a-2d-figure-that-walks-and-changes-clothes), [a health bar](#a-health-bar), [a pause menu](#a-pause-menu), [save the game](#save-the-game), [music that follows the danger](#music-that-follows-the-danger), [footsteps that fit the ground](#footsteps-that-fit-the-ground), [a cutscene](#a-cutscene), [a line in any script, with a caret that never cuts a letter](#a-line-in-any-script-with-a-caret-that-never-cuts-a-letter), [a menu in several languages, from right to left too](#a-menu-in-several-languages-from-right-to-left-too).
 
 ## A door that opens when I come near
 Packages: `geo` `gfx` `math` `rhi`
@@ -347,6 +347,28 @@ pub fn Follow.camera(mut f: Follow, a: app.App, feet: math.Vec3, vel: math.Vec3,
 }
 ```
 Change `.Orbit` to .Shoulder, .Chase, .First, .Top, .Iso or .Side, and any field of `RigDesc`; `f.rig.shake.add(0.5)` shakes it, `f.rig.heading()` turns stick input.
+
+## A gamepad that shakes, turns the camera and shows its own signs
+Packages: `app` `rhi` `ui`
+```blood
+/// What a game of your own keeps for gamepads. A game on `kit` has it all: `k.shake("hit", 1.0)`, `k.keys("jump")`.
+pub struct Hands { pub pads: app.Pads, pub pad: ui.Pad, pub turn: f32 = 0.0, shaker: app.Shaker, look: app.Look = app.Look {} }
+pub fn Hands.new() -> Hands { Hands { pads: app.Pads.new(), pad: ui.Pad.new(), shaker: app.Shaker.new() } }
+/// Once a frame after `App.begin`; then give `pad` to `Ui.begin`. The motors rest while `paused` is true.
+pub fn Hands.step(mut h: Hands, was_hit: bool, paused: bool, dt: f32) needs { rhi.Plat } {
+    h.pads.read()
+    h.pad.take(h.pads)
+    if was_hit { let _ = h.shaker.play("hit", h.pads.lead, 1.0) }
+    h.shaker.step(dt, paused)
+    // Two sticks and two triggers, then the buttons, of the pad that was used last. `h.pads.list[1]` is the second player's.
+    let me = h.pads.list[h.pads.lead]
+    let (right, _) = h.look.step(me.v[2], me.v[3], me.feel, dt)
+    if !paused { h.turn += right }
+}
+/// `Space jumps`, or the sign of the pad in the hand: a cross on one, A or B on others.
+pub fn jump_words(u: ui.Ui) -> str { "${if u.pad { ui.pad_sign(u.family, ui.PAD_A) } else { "Space" }} jumps" }
+```
+Change "hit" to tap, land, shot, blast, engine or heartbeat; the last two go on until `shaker.stop`. More in docs/CONTROLLERS.md.
 
 ## A car that drives
 Packages: `app` `geo` `gfx` `math` `rhi` `vehicle`
@@ -760,3 +782,34 @@ pub fn Line.hit(l: Line, x: f32) -> u64 {
 }
 ```
 Change `"Arab", true` into `"Deva", false` for Hindi, and give a font that has its letters; multiply by the size of the text for metres or pixels.
+
+## A menu in several languages, from right to left too
+Packages: `app` `rhi` `ui`
+```blood
+const GREETING: str = """
+[en]
+hello = Good evening, {who}!
+fish = {n} fish | {n} fish
+[ar]
+hello = مساء الخير يا {who}!
+fish = لا سمك | سمكة واحدة | سمكتان | {n} سمكات | {n} سمكة | {n} سمكة
+[ja]
+hello = {who}さん、こんばんは！
+fish = 魚{n}匹
+"""
+/// Once, after `Ui.new`: the words, in the language of the player's system or browser.
+pub fn learn(mut u: ui.Ui) needs { rhi.Plat } { match ui.Strings.parse("${ui.WORDS_EN}\n$GREETING") {
+    .Ok(w) => { u.strings = w; let _ = u.strings.choose(app.languages()) }
+    .Err(why) => app.log(why)
+} }
+/// Between `begin` and `finish`. After `finish` call `u.canvas.speak()`, with `kit` `k.speak()` before `k.show()`: it brings the fonts and turns the screen.
+pub fn greet(mut u: ui.Ui, who: str, fish: i64) {
+    u.panel("greet", ui.Area { anchor: .Center, w: .Px(360.0) })
+    u.label(u.strings.fill("hello", [("who", who.clone())]))
+    u.label(u.strings.plural("fish", fish))
+    if u.button("العربية") { let _ = u.strings.use_language("ar") }
+    if u.button("English") { let _ = u.strings.use_language("en") }
+    u.close()
+}
+```
+Change `GREETING` for your own words; `ui.check_languages` in a test names every letter without a font and every text that is too long.

@@ -39,7 +39,7 @@ namespace ui
 }
 @derive(Copy, Eq) pub enum Tone { Normal, Accent, Danger, Quiet, Good, Warn }
 
-@derive(Copy, Eq) priv enum Kind { Group, Text, Button, Toggle, Slider, Field, Choice, Tab, Row, Bar, Icon, Keys, Slot, Gauge, Speedo, Minimap, Rule, Space, Picture, Stick, Pad, Swatch }
+@derive(Copy, Eq) priv enum Kind { Group, Text, Button, Toggle, Slider, Field, Choice, Tab, Row, Bar, Icon, Keys, Slot, Gauge, Speedo, Minimap, Rule, Space, Picture, Stick, Pad, Swatch, PadPicture }
 const NONE: u32 = 0xffffffffu32
 
 priv struct Node {
@@ -96,6 +96,8 @@ priv struct Node {
     goal: f32 = 0.0
     range: f32 = 0.0
     caret: u64 = 0
+    /// The other end of the selection.
+    mark: u64 = 0
 }
 @derive(Copy) priv struct Hit { id: u64, r: Rect, layer: u32, acts: bool, parent: u64 }
 priv struct Toast { text: str, icon: Icon, tone: Tone, age: f32, life: f32 }
@@ -122,9 +124,34 @@ pub struct Ui {
     pub nav: bool = false
     /// The last input came from a gamepad: hints should name its buttons.
     pub pad: bool = false
+    /// Whose signs the pad in the hand wears, for `pad_sign`, and which of its buttons say yes and no.
+    pub family: app.Family = app.Family.Xbox
+    pub yes: u32 = PAD_A
+    pub no: u32 = PAD_B
+    /// The gamepad that was being used disappeared this frame.
+    pub unplugged: bool = false
+    /// A sentence that pause screens show under their title, such as why the game paused. Empty for none.
+    pub notice: str = ""
+    /// The device, how it is held now, and the right stick, for the settings page.
+    device: Option<app.PadInfo> = Option.None
+    live: Vec<f32> = []
+    raw: Vec<f32> = []
+    ry: f32 = 0.0
+    /// A drawing of the pad is on the screen.
+    pictured: bool = false
+    drawings: Vec<Drawing> = []
+    /// The page that asks for buttons is open: they mean nothing else then, and `deaf` says so in the next frame.
+    asking: bool = false
+    deaf: bool = false
+    /// When the game last called `pads_page`.
+    taught: u64 = 0
+    /// Capitals and page of the keyboard on the screen, and whether what it writes is hidden.
+    caps: bool = false
+    leaf: u32 = 0
+    veiled: bool = false
     /// The player went to another window this frame.
     pub away: bool = false
-    /// Escape or gamepad B was pressed this frame.
+    /// Escape or the gamepad's no (`no`, mostly B) was pressed this frame.
     pub back: bool = false
     /// Fingers that went down on a stick, a button or anything else of this interface and are still there: for the game they do not count.
     pub grabbed: Vec<u32> = []
@@ -159,6 +186,14 @@ pub struct Ui {
     focus: u64 = 0
     /// What Enter or A presses while nothing has focus, as last picture's screen offered it.
     offer: u64 = 0
+    /// The gamepad walks in a game just now: it reaches buttons only on a panel or a dialog, or after `reach`. `kit` says so.
+    pub walks: bool = false
+    /// The player let go of the hero to reach for the buttons on the screen; `kit` turns it on with the pad's View or Back button.
+    pub reach: bool = false
+    panels: u64 = 0
+    wrote: u64 = 0
+    /// The field made last.
+    written: u64 = 0
     accept: bool = false
     /// Enter or gamepad A while nothing is chosen yet: the ready screens take their main item.
     main: bool = false
@@ -167,7 +202,20 @@ pub struct Ui {
     tab: i32 = 0
     /// What was typed this frame, in order: code points, and keys as `KEY_BIT` and their number.
     strokes: Vec<u32> = []
+    /// `WITH_` signs of the keys that were held when the last frame ended.
+    signs: u32 = 0
     editing: bool = false
+    /// Whether the interface runs from right to left this frame, and the switch for it: `None` asks the language of `strings`.
+    pub rtl: bool = false
+    pub mirror: Option<bool> = Option.None
+    /// In a turned interface, groups anchored to a corner or side of the screen stay there; only what is in them turns.
+    pub keep_corners: bool = false
+    /// Held keys that change what others mean in a field.
+    shift: bool = false
+    press_x: f32 = 0.0
+    /// What an input method has composed so far, and the byte its caret stands at.
+    composing: str = ""
+    compose_at: u64 = 0
     /// A text field has the focus and takes what a keyboard types.
     typing: bool = false
     /// The field whose pad of letters is open, and the frame it was last there.
@@ -185,6 +233,19 @@ pub struct Ui {
 }
 /// Marks a key among `Ui.strokes`; code points are smaller.
 const KEY_BIT: u32 = 0x1000000
+/// Beside `KEY_BIT`: what was held when the key went down, which the end of the frame no longer knows.
+const WITH_SHIFT: u32 = 0x2000000
+const WITH_CTRL: u32 = 0x4000000
+const WITH_ALT: u32 = 0x8000000
+const WITH_COMMAND: u32 = 0x10000000
+const KEY_MASK: u32 = 0x1ffffff
+/// The `WITH_` sign of a key such as Ctrl, 0 for the others.
+fn sign_of(key: u32) -> u32 { if key == 225 || key == 229 { WITH_SHIFT } else if key == 224 || key == 228 { WITH_CTRL } else if key == 226 || key == 230 { WITH_ALT } else if key == 227 || key == 231 { WITH_COMMAND } else { 0 } }
+fn signs_held(i: app.Input) -> u32 {
+    let all: u32 = 0
+    for k in 224..232u32 { if i.held(k) { all |= sign_of(k) } }
+    all
+}
 pub fn Ui.new() -> Ui { Ui { canvas: Canvas.new(), theme: Theme {}, base: Theme {}, state_of: Map.new() } }
 /// Changes theme and accessibility. Cheap; call it when a setting changes.
 pub fn Ui.set_look(mut u: Ui, t: Theme, a: Access) {
@@ -212,6 +273,7 @@ fn Ui.on_controls(u: Ui, x: f32, y: f32) -> bool {
 fn Ui.on_widget(u: Ui, x: f32, y: f32) -> bool { u.hits.any { t => t.layer >= u.was_modal && t.r.has(x / u.scale, y / u.scale) } }
 /// Starts a frame. `w`, `h` are pixels.
 pub fn Ui.begin(mut u: Ui, i: app.Input, p: Pad, w: u32, h: u32, dt: f32) {
+    u.hear(p)
     u.dt = dt
     u.time = std.f32.rem_euclid(u.time + dt, 4096.0)
     u.frame += 1
@@ -223,8 +285,11 @@ pub fn Ui.begin(mut u: Ui, i: app.Input, p: Pad, w: u32, h: u32, dt: f32) {
         if e.kind == app.EV_KEY_DOWN || e.kind == app.EV_TOUCH_DOWN { u.pad = false }
         if e.kind == app.EV_KEY_DOWN {
             u.keys.push(e.code)
-            u.strokes.push(KEY_BIT + e.code)
+            u.signs |= sign_of(e.code)
+            u.strokes.push(KEY_BIT + e.code + u.signs)
         }
+        if e.kind == app.EV_KEY_UP { u.signs &= ~sign_of(e.code) }
+        if e.kind == app.EV_BLUR { u.signs = 0 }
         if e.kind == app.EV_TEXT && e.code >= 32 && e.code != 127 && e.code < KEY_BIT { u.strokes.push(e.code) }
         // A finger lifted before any came down is how a browser says that this is a phone.
         if e.kind == app.EV_TOUCH_DOWN || e.kind == app.EV_TOUCH_UP && !u.pad { u.touch = true }
@@ -236,7 +301,17 @@ pub fn Ui.begin(mut u: Ui, i: app.Input, p: Pad, w: u32, h: u32, dt: f32) {
             }
         }
     }
-    for k in 0..15u32 { if p.hit[k.to_u64()] { u.buttons.push(k) } }
+    if !u.deaf { for k in 0..p.hit.len() { if p.hit[k] { u.buttons.push(k.to_u32()) } } }
+    u.signs = signs_held(i)
+    u.shift = i.held(app.KEY_LSHIFT) || i.held(229)
+    u.compose(i.events)
+    let lang: str = if u.strings.langs.len() > 0 { u.strings.langs[u.strings.current].clone() } else { "" }
+    u.rtl = u.mirror ?? (leftward(lang) || u.strings.pseudo_rtl)
+    if u.canvas.fonts.rtl != u.rtl || u.canvas.fonts.lang != lang {
+        u.canvas.fonts.rtl = u.rtl
+        u.canvas.fonts.lang = lang
+        u.canvas.forget()
+    }
     if u.buttons.len() > 0 || std.f32.max(std.f32.hypot(p.lx, p.ly), std.f32.hypot(p.rx, p.ry)) > 0.6 || std.f32.max(p.lt, p.rt) > 0.6 {
         u.pad = true
         u.touch = false
@@ -282,6 +357,7 @@ pub fn Ui.begin(mut u: Ui, i: app.Input, p: Pad, w: u32, h: u32, dt: f32) {
     let (ox, oy) = (u.mx, u.my)
     u.mx = u.px / u.scale
     u.my = u.py / u.scale
+    if u.pressed { u.press_x = u.mx }
     u.dragged = if u.pressed { 0.0 } else { u.my - oy }
     let _ = ox
     u.wheel = i.wheel
@@ -308,6 +384,7 @@ pub fn Ui.begin(mut u: Ui, i: app.Input, p: Pad, w: u32, h: u32, dt: f32) {
     if u.active != 0 || u.was_modal > 0 { u.busy = true }
     u.canvas.begin(w.to_f32(), h.to_f32())
     u.nodes.clear()
+    u.drawings.clear()
     u.stack.clear()
     u.faults.clear()
     u.layer = 0
@@ -322,13 +399,38 @@ pub fn Ui.begin(mut u: Ui, i: app.Input, p: Pad, w: u32, h: u32, dt: f32) {
     u.nodes.push(Node { id: 1, kind: .Group, name: "screen", area: Area { dir: .Stack, w: .Px(root.w), h: .Px(root.h) }, r: root, nw: root.w, nh: root.h, clip: rect(0.0, 0.0, u.w, u.h) })
     u.stack.push(0)
 }
+/// Follows an input method: what it composes replaces what it had.
+fn Ui.compose(mut u: Ui, events: [app.Event]) {
+    let at: u64 = 0
+    let n: u64 = 0
+    for e in events {
+        if e.kind == app.EV_COMPOSE {
+            u.composing = ""
+            at = std.f32.max(e.x, 0.0).to_u64()
+            n = 0
+            u.compose_at = 0
+        }
+        if e.kind == app.EV_COMPOSE_TEXT && e.code >= 32 && u.composing.len() < 1024 {
+            push_char(mut u.composing, e.code)
+            n += 1
+            if n <= at { u.compose_at = u.composing.len() }
+        }
+    }
+    if u.away { u.composing = "" }
+}
 /// Turns keys, stick and d-pad into one step of focus movement.
 fn Ui.steer(mut u: Ui, i: app.Input, p: Pad) {
     let step: u32 = 0
+    let busy = u.walks && !u.reach && u.was_modal == 0 && u.panels + 1 < u.frame
+    if busy && u.pad {
+        u.focus = 0
+        u.nav = false
+    }
+    busy = busy || u.deaf
     for k in u.keys { if k == app.KEY_LEFT || k == app.KEY_RIGHT || k == app.KEY_UP || k == app.KEY_DOWN || k == app.KEY_TAB || k == app.KEY_BACKSPACE || k == 76 { step = k } }
-    for b in u.buttons { if b == PAD_UP { step = app.KEY_UP } else if b == PAD_DOWN { step = app.KEY_DOWN } else if b == PAD_LEFT { step = app.KEY_LEFT } else if b == PAD_RIGHT { step = app.KEY_RIGHT } }
-    let lean: u32 = if p.lx < -0.6 { app.KEY_LEFT } else if p.lx > 0.6 { app.KEY_RIGHT } else if p.ly < -0.6 { app.KEY_UP } else if p.ly > 0.6 { app.KEY_DOWN } else { 0 }
-    let pad_held = lean != 0 && lean == u.repeat_key || p.down[PAD_UP.to_u64()] || p.down[PAD_DOWN.to_u64()] || p.down[PAD_LEFT.to_u64()] || p.down[PAD_RIGHT.to_u64()]
+    if !busy { for b in u.buttons { if b == PAD_UP { step = app.KEY_UP } else if b == PAD_DOWN { step = app.KEY_DOWN } else if b == PAD_LEFT { step = app.KEY_LEFT } else if b == PAD_RIGHT { step = app.KEY_RIGHT } } }
+    let lean: u32 = if busy { 0 } else if p.lx < -0.6 { app.KEY_LEFT } else if p.lx > 0.6 { app.KEY_RIGHT } else if p.ly < -0.6 { app.KEY_UP } else if p.ly > 0.6 { app.KEY_DOWN } else { 0 }
+    let pad_held = !busy && (lean != 0 && lean == u.repeat_key || p.down[11..15].any { d => d })
     if step == 0 && lean != 0 && lean != u.repeat_key { step = lean }
     if step != 0 {
         u.repeat_key = step
@@ -342,24 +444,26 @@ fn Ui.steer(mut u: Ui, i: app.Input, p: Pad) {
     } else { u.repeat_key = 0 }
     if step == app.KEY_BACKSPACE || step == 76 { if !u.keys.contains(step) {
         u.keys.push(step)
-        u.strokes.push(KEY_BIT + step)
+        u.strokes.push(KEY_BIT + step + u.signs)
     } }
+    if u.editing && (step == app.KEY_LEFT || step == app.KEY_RIGHT) && !u.keys.contains(step) && i.held(step) { u.strokes.push(KEY_BIT + step + u.signs) }
     u.nav_x = if step == app.KEY_LEFT { -1 } else if step == app.KEY_RIGHT { 1 } else { 0 }
     u.nav_y = if step == app.KEY_UP { -1 } else if step == app.KEY_DOWN { 1 } else { 0 }
     u.tab = if step == app.KEY_TAB { if i.held(app.KEY_LSHIFT) { -1 } else { 1 } } else { 0 }
-    let go = u.buttons.contains(PAD_A) || u.keys.contains(app.KEY_ENTER) || u.keys.contains(app.KEY_SPACE) && !u.editing
-    u.back = u.keys.contains(app.KEY_ESCAPE) || u.buttons.contains(PAD_B)
+    let go = !busy && u.buttons.contains(u.yes) || u.keys.contains(app.KEY_ENTER) || u.keys.contains(app.KEY_SPACE) && !u.editing
+    u.back = u.keys.contains(app.KEY_ESCAPE) || u.buttons.contains(u.no)
     if u.editing { if u.nav_x != 0 && !p.on { u.nav_x = 0 } }
     let moved = u.nav_x != 0 || u.nav_y != 0 || u.tab != 0
-    u.main = (!u.nav || u.focus == 0) && !moved && (u.buttons.contains(PAD_A) || u.keys.contains(app.KEY_ENTER))
+    u.main = (!u.nav || u.focus == 0) && !moved && (u.buttons.contains(u.yes) || u.keys.contains(app.KEY_ENTER))
     if moved { u.nav = true }
     u.accept = go && u.nav && u.focus != 0
-    let start = u.buttons.contains(PAD_A) || u.keys.contains(app.KEY_ENTER)
+    let start = u.buttons.contains(u.yes) || u.keys.contains(app.KEY_ENTER)
     if start && u.offer != 0 && !u.editing && !moved && (!u.nav || u.focus == 0) {
         u.focus = u.offer
         u.nav = true
         u.accept = true
     }
+    let first = if u.padded != 0 { u.offer } else { 0 }
     u.offer = 0
     if go && !u.nav && u.buttons.len() > 0 { u.nav = true }
     let known = false
@@ -367,7 +471,7 @@ fn Ui.steer(mut u: Ui, i: app.Input, p: Pad) {
     if !known { if u.focus != 0 && u.nav || moved {
         // The focused widget is gone, or there was none: start from the first one.
         u.focus = 0
-        for t in u.hits { if t.acts && t.layer >= u.was_modal && u.focus == 0 { u.focus = t.id } }
+        for t in u.hits { if t.acts && t.layer >= u.was_modal && (u.focus == 0 || t.id == first) { u.focus = t.id } }
         return
     } }
     if moved && !(u.eats_x && u.nav_x != 0) { u.focus = u.next_focus() }
@@ -443,7 +547,7 @@ fn Ui.add(mut u: Ui, move n: Node, parent: u32) -> u64 {
         id = mix_id(id, "+")
         s = u.state(id)
     }
-    if u.states[s].seen + 1 < u.frame { u.states[s] = State { id, scroll: u.states[s].scroll, goal: u.states[s].goal, caret: u.states[s].caret } }
+    if u.states[s].seen + 1 < u.frame { u.states[s] = State { id, scroll: u.states[s].scroll, goal: u.states[s].goal, caret: u.states[s].caret, mark: u.states[s].mark } }
     u.states[s].seen = u.frame
     u.states[s].age += u.dt
     let i = u.nodes.len().to_u32()
@@ -475,7 +579,10 @@ pub fn Ui.row(mut u: Ui, gap: f32) { u.open("row", Area { dir: .Row, gap }) }
 pub fn Ui.column(mut u: Ui, gap: f32) { u.open("column", Area { gap }) }
 pub fn Ui.grid(mut u: Ui, columns: u32, gap: f32) { u.open("grid", Area { columns, gap }) }
 /// A framed panel with room around its content.
-pub fn Ui.panel(mut u: Ui, name: str, a: Area) { u.open(name, Area { pad: if a.pad > 0.0 { a.pad } else { 24.0 }, gap: if a.gap > 0.0 { a.gap } else { 12.0 }, look: if a.look is .None { Look.Panel } else { a.look }, ..a }) }
+pub fn Ui.panel(mut u: Ui, name: str, a: Area) {
+    u.panels = u.frame
+    u.open(name, Area { pad: if a.pad > 0.0 { a.pad } else { 24.0 }, gap: if a.gap > 0.0 { a.gap } else { 12.0 }, look: if a.look is .None { Look.Panel } else { a.look }, ..a })
+}
 /// A panel over everything else, centred, with the rest dimmed and out of reach until you stop calling it. End with `close`.
 pub fn Ui.dialog(mut u: Ui, name: str, a: Area) {
     u.modal = std.num.max(u.modal, u.layer) + 10

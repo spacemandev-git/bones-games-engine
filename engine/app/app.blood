@@ -10,6 +10,7 @@ pub const KEY_M: u32 = 16
 pub const KEY_Q: u32 = 20
 pub const KEY_R: u32 = 21
 pub const KEY_S: u32 = 22
+pub const KEY_V: u32 = 25
 pub const KEY_W: u32 = 26
 pub const KEY_1: u32 = 30
 pub const KEY_ENTER: u32 = 40
@@ -42,6 +43,10 @@ pub const EV_TEXT: u32 = 14
 /// `logic.Pad`) or axis (0..5) plus 256 times the pad's index, `x` its value.
 pub const EV_PAD_BUTTON: u32 = 15
 pub const EV_PAD_AXIS: u32 = 16
+/// An input method (Chinese, Japanese, Korean) composes: `code` letters follow as `EV_COMPOSE_TEXT`, `x` is where its caret stands among them.
+/// 0 letters end it; what was chosen comes as `EV_TEXT`.
+pub const EV_COMPOSE: u32 = 17
+pub const EV_COMPOSE_TEXT: u32 = 18
 
 @derive(Copy) pub struct Event { pub kind: u32, pub code: u32 = 0, pub x: f32 = 0.0, pub y: f32 = 0.0 }
 @derive(Copy) pub struct Touch { pub id: u32, pub x: f32, pub y: f32 }
@@ -152,8 +157,10 @@ pub struct App {
     shot: str = ""
     film: str = ""
     script: Vec<Scripted> = []
-    /// 21 numbers for each of four gamepads, once a script has touched one.
+    /// 21 numbers for each of eight gamepads, once a script has touched one.
     pads: Vec<f32> = []
+    /// Which of them it touched, a bit for each: the others are not there.
+    touched: u32 = 0
 }
 
 pub fn env(key: str) -> Option<str> needs { rhi.Plat } {
@@ -247,12 +254,13 @@ pub fn App.keyboard(mut a: App, on: bool) needs { rhi.Plat } {
 pub fn App.feed(mut a: App, e: Event) needs { rhi.Plat } {
     if e.kind != EV_PAD_BUTTON && e.kind != EV_PAD_AXIS { return a.input.apply(e) }
     let (pad, k) = ((e.code / 256).to_u64(), (e.code % 256).to_u64() + if e.kind == EV_PAD_BUTTON { 6 } else { 0 })
-    if pad > 3 || k > 20 { return }
-    if a.pads.is_empty() { a.pads = Vec.filled(84, 0.0f32) }
+    if pad > 7 || k > 20 { return }
+    if a.pads.is_empty() { a.pads = Vec.filled(168, 0.0f32) }
     a.pads[pad * 21 + k] = e.x
+    a.touched |= 1u32 << pad.to_u32()
     a.show_pads()
 }
-fn App.show_pads(a: App) needs { rhi.Plat } { for i in 0..a.pads.len() / 21 { rhi.Plat.gamepad_set(i.to_u32(), a.pads[i * 21..(i + 1) * 21]) } }
+fn App.show_pads(a: App) needs { rhi.Plat } { for i in 0..a.pads.len() / 21 { if a.touched >> i.to_u32() & 1 == 1 { rhi.Plat.gamepad_set(i.to_u32(), a.pads[i * 21..(i + 1) * 21]) } } }
 /// Starts a frame: polls input, advances time. False once the app should close.
 pub fn App.begin(mut a: App) -> bool needs { rhi.Plat } {
     if a.quit { return false }
@@ -265,12 +273,36 @@ pub fn App.begin(mut a: App) -> bool needs { rhi.Plat } {
         if e.kind == EV_QUIT { a.quit = true }
         a.input.apply(e)
     }
+    // Ctrl or Command counts also when it was let go within this frame.
+    let marked = [KEY_LCTRL, 228, 227, 231].any { k => a.input.held(k) || a.input.pressed[k.to_u64()] || a.input.released[k.to_u64()] }
+    if marked && a.keyboard_on == .Some(true) && a.input.hit(KEY_V) { a.paste() }
     a.show_pads()
     for i in 0..a.script.len() { if a.script[i].frame == a.frame { a.feed(a.script[i].event) } }
     a.refresh_size()
     a.dt = if a.headless { 1.0 / 60.0 } else { (a.pulse.step(rhi.Plat.frame_ms()) / 60.0).to_f32() }
     a.time += a.dt.to_f64()
     !a.quit
+}
+/// The clipboard as typed text, line ends as spaces. In a browser a paste comes as typed text by itself.
+fn App.paste(mut a: App) needs { rhi.Plat } {
+    let b: Vec<u8> = Vec.filled(65536, 0u8)
+    let n = rhi.Plat.clip_get(mut b)
+    if n < 1 || n > 65536 { return }
+    let t = std.text.from_utf8_slice(b[0..n.to_u64()]) catch { _ => return }
+    let left: u64 = 4000
+    for c in t.replace("\r\n", "\n").chars() {
+        let k: u32 = c
+        if left > 0 { a.input.apply(Event { kind: EV_TEXT, code: if k == 9 || k == 10 || k == 13 { 32 } else { k } }) }
+        left = if left > 0 { left - 1 } else { 0 }
+    }
+}
+/// The languages the player's system or browser prefers, best first: `["pt-BR", "en"]`.
+pub fn languages() -> Vec<str> needs { rhi.Plat } {
+    let b: Vec<u8> = Vec.filled(1024, 0u8)
+    let n = rhi.Plat.languages(mut b)
+    if n < 1 || n > 1024 { return [] }
+    let t = std.text.from_utf8_slice(b[0..n.to_u64()]) catch { _ => return [] }
+    [x.trim() for x in t.split(",") if !x.trim().is_empty()]
 }
 /// Presents the frame, and writes the screenshot after the last requested one.
 pub fn App.end(mut a: App) needs { rhi.Plat, rhi.Host } {

@@ -14,7 +14,7 @@
 #endif
 
 int bones_quit; // engine/hotload stops on it
-static SDL_Window *win; static int headless, opened; static SDL_AudioStream *au; static SDL_Gamepad *pad[4]; static char title_[256];
+static SDL_Window *win; static int headless, opened; static SDL_AudioStream *au; static char title_[256];
 // n: bytes, -1 while a thread reads, -2 when there is no such file, -3 when nobody wants it any more.
 static struct { uint8_t *p; int64_t n; int used, go; char path[2048]; } files[256];
 static char *drops[16]; static int dropped;
@@ -39,7 +39,7 @@ static int32_t open_all(const uint8_t *t, size_t tn, uint32_t w, uint32_t h, uin
   bones_quit = 1; // until all is open: without a window nobody could close the game that engine/hotload runs
   uint32_t W = w, H = h; const char *hl = getenv("BONES_HEADLESS"); headless = (flags & 1) || (hl && *hl == '1');
   const char *sz = getenv("BONES_SIZE"); if (sz) { unsigned a, b; if (sscanf(sz, "%5ux%5u", &a, &b) == 2 && a && b) { W = a; H = b; } else fprintf(stderr, "[bones] BONES_SIZE should look like 1280x720, not %s\n", sz); }
-  if (headless) { SDL_Init(SDL_INIT_EVENTS); int32_t r = bones_gpu_start(bones_gpu_instance(), NULL, W, H); if (r) no_gpu(r); else bones_quit = 0; return r; }
+  if (headless) { SDL_Init(SDL_INIT_EVENTS); if (getenv("BONES_PADS")) SDL_InitSubSystem(SDL_INIT_GAMEPAD); /* real pads would make a run differ from the next */ int32_t r = bones_gpu_start(bones_gpu_instance(), NULL, W, H); if (r) no_gpu(r); else bones_quit = 0; return r; }
   SDL_InitSubSystem(SDL_INIT_GAMEPAD); // a game plays on without gamepads, or without sound (see audio_open)
   SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0"); // a finger is a finger, as in browsers: sent as a mouse too, it would click twice and hide the buttons for fingers
   if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) { fprintf(stderr, "[bones] This game needs a screen to open its window on, and none was found (%s).\n", SDL_GetError()); return -10; }
@@ -66,10 +66,8 @@ int32_t bones_plat_open(const uint8_t *t, size_t tn, uint32_t w, uint32_t h, uin
 static int resized(void) { static const char *p; static uint32_t frame; if (!frame++) p = headless ? getenv("BONES_RESIZE") : NULL; unsigned at, w, h; if (!p || sscanf(p, "%9u:%5ux%5u", &at, &w, &h) != 3 || at != frame) return 0; bones_gpu_resize(w, h); p = strchr(p, ','); if (p) p++; return 1; }
 static uint32_t U(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
 // Each event is 6 words: kind, code, x bits, y bits, extra, milliseconds.
-// Pads played by a script or a tool. They last until the next poll.
-static float script_pad[4][21]; static int scripted[4];
-void bones_plat_gamepad_set(uint32_t i, const float *v, size_t n) { if (i < 4 && n >= 21) { memcpy(script_pad[i], v, sizeof script_pad[i]); scripted[i] = 1; } }
-uint32_t bones_plat_poll(uint32_t *o, size_t n) { memset(scripted, 0, sizeof scripted); uint32_t k = 0; SDL_Event e; float dpi = win ? SDL_GetWindowPixelDensity(win) : 1; uint32_t W, H; bones_gpu_size(&W, &H);
+void bones_pads_poll(void), bones_pads_still(void), bones_pads_event(const SDL_Event *e); // pads.c
+uint32_t bones_plat_poll(uint32_t *o, size_t n) { bones_pads_poll(); uint32_t k = 0; SDL_Event e; float dpi = win ? SDL_GetWindowPixelDensity(win) : 1; uint32_t W, H; bones_gpu_size(&W, &H);
 #define EV(a, b, x, y, z) do { uint32_t *q = o + k * 6; q[0] = a; q[1] = b; q[2] = x; q[3] = y; q[4] = z; q[5] = (uint32_t)(e.common.timestamp / 1000000u); k++; } while (0)
   if (bones_gpu_lost() && n >= 6) { e.common.timestamp = SDL_GetTicksNS(); bones_quit = 1; EV(9, 0, 0, 0, 0); return k; } // nothing can be drawn again: the game may save and close
   if (n >= 12 && resized()) { e.common.timestamp = SDL_GetTicksNS(); bones_gpu_size(&W, &H); EV(8, 0, W, H, 0); }
@@ -78,12 +76,13 @@ uint32_t bones_plat_poll(uint32_t *o, size_t n) { memset(scripted, 0, sizeof scr
       case SDL_EVENT_MOUSE_MOTION: EV(3, 0, U(e.motion.x * dpi), U(e.motion.y * dpi), 0); EV(4, 0, U(e.motion.xrel), U(e.motion.yrel), 0); break;
       case SDL_EVENT_MOUSE_BUTTON_DOWN: EV(5, e.button.button, U(e.button.x * dpi), U(e.button.y * dpi), 0); break; case SDL_EVENT_MOUSE_BUTTON_UP: EV(6, e.button.button, U(e.button.x * dpi), U(e.button.y * dpi), 0); break;
       case SDL_EVENT_MOUSE_WHEEL: EV(7, 0, U(e.wheel.x), U(e.wheel.y), 0); break; case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: bones_gpu_resize(e.window.data1 > 0 ? (uint32_t)e.window.data1 : 0, e.window.data2 > 0 ? (uint32_t)e.window.data2 : 0); bones_gpu_size(&W, &H); EV(8, 0, W, H, 0); break;
-      case SDL_EVENT_QUIT: bones_quit = 1; EV(9, 0, 0, 0, 0); break; case SDL_EVENT_WINDOW_FOCUS_LOST: EV(10, 0, 0, 0, 0); break;
+      case SDL_EVENT_QUIT: bones_quit = 1; bones_pads_still(); EV(9, 0, 0, 0, 0); break; case SDL_EVENT_WINDOW_FOCUS_LOST: bones_pads_still(); EV(10, 0, 0, 0, 0); break;
       case SDL_EVENT_FINGER_DOWN: EV(11, (uint32_t)e.tfinger.fingerID, U(e.tfinger.x * W), U(e.tfinger.y * H), 0); break; case SDL_EVENT_FINGER_MOTION: EV(12, (uint32_t)e.tfinger.fingerID, U(e.tfinger.x * W), U(e.tfinger.y * H), 0); break; case SDL_EVENT_FINGER_UP: case SDL_EVENT_FINGER_CANCELED: EV(13, (uint32_t)e.tfinger.fingerID, U(e.tfinger.x * W), U(e.tfinger.y * H), 0); break;
       case SDL_EVENT_DROP_FILE: drop_add(e.drop.data); break;
       case SDL_EVENT_TEXT_INPUT: { const char *s = e.text.text; size_t l = strlen(s); while (l && (size_t)(k + 2) * 6 <= n) { uint32_t cp = SDL_StepUTF8(&s, &l); if (cp) EV(14, cp, 0, 0, 0); else break; } break; }
-      case SDL_EVENT_GAMEPAD_ADDED: for (int i = 0; i < 4; i++) if (!pad[i]) { pad[i] = SDL_OpenGamepad(e.gdevice.which); break; } break;
-      case SDL_EVENT_GAMEPAD_REMOVED: for (int i = 0; i < 4; i++) if (pad[i] && SDL_GetGamepadID(pad[i]) == e.gdevice.which) { SDL_CloseGamepad(pad[i]); pad[i] = NULL; } break; }
+      case SDL_EVENT_TEXT_EDITING: { const char *s = e.edit.text; size_t l = strlen(s); uint32_t m = 0, head = k; EV(17, 0, U((float)(e.edit.start < 0 ? 0 : e.edit.start)), U((float)(e.edit.length < 0 ? 0 : e.edit.length)), 0); // an input method at work: the text it has so far
+        while (l && (size_t)(k + 2) * 6 <= n) { uint32_t cp = SDL_StepUTF8(&s, &l); if (!cp) break; EV(18, cp, 0, 0, 0); m++; } o[head * 6 + 1] = m; break; }
+      default: bones_pads_event(&e); }
   return k; }
 void bones_plat_size(uint32_t *o, size_t n) { if (n >= 2) bones_gpu_size(o, o + 1); }
 double bones_plat_now_ms(void) { return (double)SDL_GetTicksNS() / 1e6; }
@@ -91,10 +90,6 @@ double bones_plat_frame_ms(void) { return bones_plat_now_ms(); }
 void bones_plat_present(void) { bones_gpu_present(); }
 void bones_plat_capture_mouse(uint32_t on) { if (win) SDL_SetWindowRelativeMouseMode(win, on); }
 void bones_plat_keyboard(uint32_t on) { if (win) { if (on) SDL_StartTextInput(win); else SDL_StopTextInput(win); } }
-// 6 axes (lx, ly, rx, ry, lt, rt) then 15 buttons as 0/1. Returns 0 when absent.
-int32_t bones_plat_gamepad(uint32_t i, float *o, size_t n) { if (i < 4 && scripted[i] && n >= 21) { memcpy(o, script_pad[i], sizeof script_pad[i]); return 1; } if (i > 3 || !pad[i] || n < 21) return 0; for (int a = 0; a < 6; a++) o[a] = SDL_GetGamepadAxis(pad[i], a) / 32767.0f; for (int b = 0; b < 15; b++) o[6 + b] = SDL_GetGamepadButton(pad[i], b); return 1; }
-static Uint16 share(float f) { return f > 0 ? (Uint16)((f < 1 ? f : 1) * 65535) : 0; }
-void bones_plat_rumble(uint32_t i, float lo, float hi, uint32_t ms) { if (i < 4 && pad[i]) SDL_RumbleGamepad(pad[i], share(lo), share(hi), ms); }
 uint32_t bones_plat_audio_open(void) { if (headless || au) return 48000; if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) return 0; SDL_AudioSpec s = { SDL_AUDIO_F32, 2, 48000 }; au = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &s, NULL, NULL); if (!au) return 0; SDL_ResumeAudioStreamDevice(au); return 48000; }
 uint32_t bones_plat_audio_queued(void) { return au ? (uint32_t)(SDL_GetAudioStreamQueued(au) / 8) : 0; }
 // BONES_SOUND=out.f32 keeps what a game without a window plays: 48000 pairs of floats per second.
@@ -186,6 +181,40 @@ static int32_t put_file(const char *f, const uint8_t *v, size_t vn) { FILE *h = 
 int32_t bones_plat_store_set(const uint8_t *k, size_t kn, const uint8_t *v, size_t vn) { char f[2048], t[2056]; save_path(f, sizeof f, k, kn, 1); snprintf(t, sizeof t, "%s.new", f); if (put_file(t, v, vn) || !SDL_RenamePath(t, f)) { remove(t); return -1; } return 0; }
 int32_t bones_plat_store_get(const uint8_t *k, size_t kn, uint8_t *o, size_t n) { char f[2048]; save_path(f, sizeof f, k, kn, 0); FILE *h = fopen(f, "rb"); if (!h) return -1; fseek(h, 0, SEEK_END); long m = ftell(h); fseek(h, 0, SEEK_SET); if (m > INT32_MAX) m = -1; if (m >= 0 && n >= (size_t)m && fread(o, 1, m, h) != (size_t)m) m = -1; fclose(h); return (int32_t)m; }
 uint32_t bones_plat_is_web(void) { return 0; }
+void bones_plat_clip_set(const uint8_t *p, size_t n) { char *s = win ? malloc(n + 1) : NULL; if (!s) return; memcpy(s, p, n); s[n] = 0; SDL_SetClipboardText(s); free(s); }
+int32_t bones_plat_clip_get(uint8_t *o, size_t n) { if (!win || !SDL_HasClipboardText()) return -1; char *s = SDL_GetClipboardText(); if (!s) return -1; size_t m = strlen(s); if (m && m <= n) memcpy(o, s, m); SDL_free(s); return m > INT32_MAX ? -1 : (int32_t)m; }
+void bones_plat_typing_at(float x, float y, float w, float h) { if (!win) return; float d = SDL_GetWindowPixelDensity(win); if (!(d > 0)) d = 1; SDL_Rect r = { (int)(x / d), (int)(y / d), (int)(w / d), (int)(h / d) }; SDL_SetTextInputArea(win, &r, 0); }
+int32_t bones_plat_languages(uint8_t *o, size_t n) { int k = 0; SDL_Locale **l = SDL_GetPreferredLocales(&k); if (!l) return -1; char t[512]; size_t m = 0;
+  for (int i = 0; i < k && m < sizeof t - 32; i++) { int w = snprintf(t + m, sizeof t - m, "%s%.8s%s%.8s", i ? "," : "", l[i]->language, l[i]->country ? "-" : "", l[i]->country ? l[i]->country : ""); if (w > 0) m += (size_t)w; }
+  SDL_free(l); if (m && m <= n) memcpy(o, t, m); return m ? (int32_t)m : -1; }
+// Fonts by their bare name: the game's own (fonts/NAME beside its assets), the engine's packs in a clone, then the system's. No fence: only
+// these folders are looked into, and only font files are read.
+static int font_at(char *o, size_t cap, const char *dir, const char *sub, const char *name) { struct stat st; snprintf(o, cap, "%s%s%s", dir ? dir : "", sub, name); return dir && !stat(o, &st) && (st.st_mode & S_IFMT) == S_IFREG; }
+static int font_path(char *o, size_t cap, const char *name) {
+  const char *base = SDL_GetBasePath(), *r = getenv("BONES_ASSETS"); if (font_at(o, cap, r ? r : ".", "/fonts/", name) || font_at(o, cap, base, "fonts/", name)) return 1;
+  if (font_at(o, cap, ".", "/engine/ui/packs/", name) || font_at(o, cap, base, "../engine/ui/packs/", name)) return 1;
+#if defined(__APPLE__)
+  const char *home = getenv("HOME"); return font_at(o, cap, "/System/Library/Fonts/", "", name) || font_at(o, cap, "/System/Library/Fonts/Supplemental/", "", name) || font_at(o, cap, "/Library/Fonts/", "", name) || font_at(o, cap, home, "/Library/Fonts/", name);
+#elif defined(_WIN32)
+  return font_at(o, cap, getenv("WINDIR"), "\\Fonts\\", name) || font_at(o, cap, getenv("LOCALAPPDATA"), "\\Microsoft\\Windows\\Fonts\\", name);
+#else
+  // Every distribution sorts its fonts into other folders.
+  static char **all[4]; static int count[4], looked; const char *home = getenv("HOME"); char own[1024], old[1024]; snprintf(own, sizeof own, "%s/.local/share/fonts", home ? home : "/nowhere"); snprintf(old, sizeof old, "%s/.fonts", home ? home : "/nowhere");
+  const char *dirs[4] = { "/usr/share/fonts", "/usr/local/share/fonts", own, old }; if (!looked) { looked = 1; for (int i = 0; i < 4; i++) all[i] = SDL_GlobDirectory(dirs[i], NULL, 0, &count[i]); }
+  size_t n = strlen(name); for (int i = 0; i < 4; i++) for (int k = 0; all[i] && k < count[i]; k++) { size_t m = strlen(all[i][k]); if (m >= n && !strcmp(all[i][k] + m - n, name) && (m == n || all[i][k][m - n - 1] == '/')) { snprintf(o, cap, "%s/%s", dirs[i], all[i][k]); return 1; } }
+  return 0;
+#endif
+}
+static struct { SDL_IOStream *io; int64_t n; } faces[32];
+uint32_t bones_plat_font_open(const uint8_t *p, size_t n) { char name[256], f[2048]; if (!n || n > 255 || memchr(p, '/', n) || memchr(p, '\\', n) || memchr(p, 0, n)) return 0; memcpy(name, p, n); name[n] = 0; if (!font_path(f, sizeof f, name)) return 0;
+  uint32_t i = 1; while (i < 32 && faces[i].io) i++; if (i == 32) return 0; if (!(faces[i].io = SDL_IOFromFile(f, "rb"))) return 0; faces[i].n = SDL_GetIOSize(faces[i].io); return i; }
+int32_t bones_plat_font_size(uint32_t t) { return t && t < 32 && faces[t].io && faces[t].n >= 0 && faces[t].n < INT32_MAX ? (int32_t)faces[t].n : -2; }
+uint32_t bones_plat_font_part(uint32_t t, uint32_t at, uint8_t *o, size_t n) { if (!t || t >= 32 || !faces[t].io || SDL_SeekIO(faces[t].io, at, SDL_IO_SEEK_SET) < 0) return 0; return (uint32_t)SDL_ReadIO(faces[t].io, o, n); }
+void bones_plat_font_close(uint32_t t) { if (t && t < 32 && faces[t].io) { SDL_CloseIO(faces[t].io); faces[t].io = NULL; } }
+int32_t bones_plat_font_ink(const uint8_t *p, size_t n, float em, uint32_t thick, float *f, size_t fn, uint8_t *o, size_t cap) { (void)p; (void)n; (void)em; (void)thick; (void)f; (void)fn; (void)o; (void)cap; return -1; } // see engine/ui/chain.blood: natively the system's font files do
+int32_t bones_plat_font_png(const uint8_t *p, size_t n, uint32_t *wh, size_t k, uint8_t *o, size_t cap) { if (k < 2) return -1; SDL_IOStream *io = SDL_IOFromConstMem(p, n); SDL_Surface *a = io ? SDL_LoadPNG_IO(io, true) : NULL, *b = a ? SDL_ConvertSurface(a, SDL_PIXELFORMAT_RGBA32) : NULL; int32_t m = -1; SDL_DestroySurface(a);
+  if (b && b->w > 0 && b->h > 0 && b->w < 1024 && b->h < 1024 && (size_t)(b->w * b->h * 4) <= cap) { wh[0] = (uint32_t)b->w; wh[1] = (uint32_t)b->h; m = b->w * b->h * 4; for (int y = 0; y < b->h; y++) memcpy(o + y * b->w * 4, (uint8_t *)b->pixels + y * b->pitch, (size_t)b->w * 4); }
+  SDL_DestroySurface(b); return m; }
 uint32_t bones_plat_headless(void) { return headless; }
 // Makes the folders that are missing on the way.
 int32_t bones_plat_file_write(const uint8_t *p, size_t n, const uint8_t *v, size_t vn) { char f[2048]; path_of(f, sizeof f, "", p, n); if (!put_file(f, v, vn)) return 0; char *s = strrchr(f, '/');

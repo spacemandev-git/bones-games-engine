@@ -86,6 +86,7 @@ games/NAME/assets/          files it loads, if any
 - **Fair to the playtester**: after a win or a loss a key that you declared with `control` must start again, or it reports a soft lock. It walks straight to its goals and cannot flee or fight: offer a setting that takes the danger away, `app.env("CALM") is .Some(_)`. The tester uses it by itself when a goal is missed without it; all games of `bones new` have one where they can be lost.
   It starts the game some 20 times, so let that setting shorten `init` too. `agent.player` wants the yaw in which "forward" walks: the camera's, when the keys follow the camera.
 - **Order of a frame**: tick → report → sky → `Frame.begin` → uploads → compute → shadows → opaque → late → `finish` → UI → submit.
+- **Gamepads** play a kit game without your doing. Name controls with `k.keys("jump")`, never as "A"; `k.shake("hit", 1.0)` shakes; `tools/bones playtest NAME --pad` proves that a pad alone reaches the goals. Not tried with real pads yet (`docs/CONTROLLERS.md`).
 
 [references/frame.md](references/frame.md) has the exact order, how packages pass data to each other, and a whole small game with physics, sky, a model, effects, sound and a HUD. Start from that
 game when yours needs more than the starter.
@@ -183,7 +184,8 @@ Say this to the user early instead of working around it in silence:
 - Recorded pictures may differ in their last bits on another graphics card; the play does not.
 - A graft can do only what the game's author offers. Nobody independent has checked its box: for now, only grafts from authors you trust.
 - Generated people are stylised, not realistic. `describe` functions follow fixed rules and skip words they do not know: read what they say they understood.
-- `letters` shapes a run of one script, one direction and one font; it does not split mixed text, break lines or draw. Give it a font that has the letters: a missing one becomes glyph 0.
+- `letters` shapes a run of one script, one direction and one font; it does not split mixed text, break lines or draw. Give it a font that has the letters: a missing one becomes glyph 0. A font of megabytes shrinks with `tools/bones font cut`; cut it again when the texts grow.
+- Text of `ui` in Arabic, Hindi, Thai, Japanese … needs one call, `k.speak()` before `k.show()` (without kit `u.canvas.speak()` after `u.finish()`); without it only Latin, Greek and Cyrillic are drawn. There is no vertical text, no hyphenation, and breaking Lao, Khmer or Burmese lines can part a word.
 - Package limits are at the end of each README. Check them before promising a feature.
 
 ## 9. An engine bug or a gap

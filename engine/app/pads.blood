@@ -1,0 +1,613 @@
+namespace app
+
+/// How many gamepads a game can have.
+pub const PADS: u64 = 8
+/// The triggers as buttons: they follow the fifteen of `EV_PAD_BUTTON`.
+pub const PAD_LT: u32 = 15
+pub const PAD_RT: u32 = 16
+/// Whose signs a pad wears. `Generic` shows the place of a button instead of a letter.
+@derive(Copy, Eq) pub enum Family { Generic, Xbox, PlayStation, Nintendo, Deck }
+/// What a pad has: `PadInfo.has(app.CAN_GYRO)`.
+pub const CAN_RUMBLE: u32 = 1
+pub const CAN_TRIGGER_RUMBLE: u32 = 2
+pub const CAN_LIGHT: u32 = 4
+pub const CAN_PLAYER_LIGHT: u32 = 8
+pub const CAN_GYRO: u32 = 16
+pub const CAN_ACCEL: u32 = 32
+pub const CAN_TOUCHPAD: u32 = 64
+/// The system or the browser knows where its buttons are.
+pub const CAN_LAYOUT: u32 = 128
+/// The player has shown where they are.
+pub const CAN_MAP: u32 = 256
+/// What is known of a device.
+pub struct PadInfo {
+    pub family: Family = Family.Generic
+    pub name: str = ""
+    /// The same for every pad of its kind, without spaces: `054c:0ce6`. Settings are kept by it.
+    pub id: str = ""
+    pub can: u32 = 0
+    /// Percent, or 255 when nobody tells: browsers never do.
+    pub battery: u32 = 255
+    pub on_battery: bool = false
+    pub axes: u32 = 0
+    pub buttons: u32 = 0
+    /// New each time a device is plugged in.
+    pub stamp: u32 = 0
+}
+pub fn PadInfo.has(p: PadInfo, what: u32) -> bool { p.can & what != 0 }
+/// Nobody has said where its buttons are: only one stick and four buttons answer until the player has shown them (`Learn`).
+pub fn PadInfo.unknown(p: PadInfo) -> bool { p.can & (CAN_LAYOUT | CAN_MAP) == 0 && p.stamp > 0 }
+
+/// The family of a device by its numbers and its name. `kind` is what the system says, 0 when nothing.
+pub fn family_of(vendor: u32, product: u32, name: str, kind: u32) -> Family {
+    if vendor == 0x28de { return .Deck }
+    if kind == 2 || kind == 3 { return .Xbox }
+    if kind >= 4 && kind <= 6 { return .PlayStation }
+    if kind >= 7 && kind <= 11 { return .Nintendo }
+    if vendor == 0x045e || vendor == 0x046d && (product >= 0xc21d && product <= 0xc21f) { return .Xbox }
+    if vendor == 0x054c { return .PlayStation }
+    if vendor == 0x057e { return .Nintendo }
+    for (w, f) in CALLED { if holds(name, w) { return f } }
+    .Generic
+}
+/// Whether `n` contains `w`, which is in small letters, however it writes it.
+fn holds(n: str, w: str) -> bool {
+    let i: u64 = 0
+    while i + w.len() <= n.len() {
+        let k: u64 = 0
+        while k < w.len() && (n.byte(i + k) == w.byte(k) || w.byte(k) >= 97 && n.byte(i + k) == w.byte(k) - 32) { k += 1 }
+        if k == w.len() { return true }
+        i += 1
+    }
+    false
+}
+const CALLED: [(str, Family); 14] = [
+    ("xbox", .Xbox), ("x-box", .Xbox), ("xinput", .Xbox), ("playstation", .PlayStation), ("dualshock", .PlayStation), ("dualsense", .PlayStation), ("ps3", .PlayStation), ("ps4", .PlayStation), ("ps5", .PlayStation)
+    ("nintendo", .Nintendo), ("joy-con", .Nintendo), ("pro controller", .Nintendo), ("switch", .Nintendo), ("steam", .Deck)
+]
+/// What to call a device: browsers write its numbers before or behind the name.
+fn plain_name(n: str) -> str {
+    let t = if (try n.find(" (")).ok() is .Some(k) { if k > 0 { n[0..k].clone() } else { n.clone() } } else { n.clone() }
+    let parts = t.split("-")
+    if parts.len() > 2 && parts[0].len() == 4 && parts[1].len() == 4 { t = t[10..t.len()].clone() }
+    if t.trim().is_empty() { n.clone() } else { t.trim().clone() }
+}
+/// `xbox`, `playstation`, `nintendo`, `deck` or `generic`.
+pub fn family_named(name: str) -> Option<Family> { match name { "xbox" => .Some(Family.Xbox), "playstation" => .Some(Family.PlayStation), "nintendo" => .Some(Family.Nintendo), "deck" => .Some(Family.Deck), "generic" => .Some(Family.Generic), _ => .None } }
+fn four(n: u32) -> str {
+    let out: str = ""
+    for k in 0..4u32 {
+        let d = (n >> (12 - k * 4) & 15).to_u64()
+        out.push("0123456789abcdef"[d..d + 1])
+    }
+    out
+}
+@overflow(wrap) fn name_sum(s: str) -> u32 {
+    let h: u32 = 2166136261
+    for i in 0..s.len() { h = (h ^ s.byte(i).to_u32()) * 16777619 }
+    h
+}
+
+/// How a device feels: dead zones, triggers, speed. One for each kind of pad, changed on the settings page.
+/// `Feel.RAW` leaves everything as the device says it.
+pub struct Feel {
+    /// Sticks closer to their middle than this rest, and closer to their rim than `outer` are held out fully.
+    pub inner: f32 = 0.15
+    pub outer: f32 = 0.05
+    /// How the stick that looks around answers: 1 evenly, 2 gently near its middle.
+    pub curve: f32 = 2.0
+    /// How fast it turns, 1 as usual.
+    pub speed: f32 = 1.0
+    pub invert_x: bool = false
+    pub invert_y: bool = false
+    /// The right stick walks and the left one looks.
+    pub swap: bool = false
+    /// A trigger is pressed from here on, and let go a good way below.
+    pub trigger: f32 = 0.5
+    /// Turning the pad aims: 0 never, 1 always, 2 while the left trigger is held.
+    pub gyro: u64 = 0
+    pub gyro_speed: f32 = 1.0
+    /// Which signs to show: 0 those of the device, else 1 + the number of a `Family`.
+    pub signs: u64 = 0
+    /// Which button says yes: 0 where the family has it, 1 the lower one, 2 the right one.
+    pub yes: u64 = 0
+    /// The player's own map from `Learn`, or nothing.
+    pub map: Vec<f32> = []
+}
+pub fn Feel.raw() -> Feel { Feel { inner: 0.0, outer: 0.0 } }
+/// A stick with a round dead zone inside and outside: no direction is favoured, and a small push starts at zero.
+pub fn Feel.stick(f: Feel, x: f32, y: f32) -> (f32, f32) {
+    if f.inner == 0.0 && f.outer == 0.0 { return (x, y) }
+    let r = std.f32.hypot(x, y)
+    if !(r > std.f32.max(f.inner, 0.0001) && r.is_finite()) { return (0.0, 0.0) }
+    let k = std.f32.min((r - f.inner) / std.f32.max(1.0 - f.inner - f.outer, 0.05), 1.0) / r
+    (x * k, y * k)
+}
+/// Whether a trigger counts as a pressed button; `was` is what this said last.
+pub fn Feel.pulled(f: Feel, v: f32, was: bool) -> bool { if was { v > f.trigger * 0.6 } else { v >= f.trigger } }
+/// One line for a settings file, and back. Numbers that make no sense are put right.
+pub fn Feel.text(f: Feel) -> str {
+    let out: str = ""
+    for k in 0..12u64 {
+        if k > 0 { out.push(" ") }
+        out.push(number_name(k))
+        out.push(" ${f.number(k)}")
+    }
+    if f.map.len() == 63 {
+        out.push(" map")
+        for v in f.map { out.push(" ${v}") }
+    }
+    out
+}
+/// What a settings file calls the numbers of a feel, and between what they lie.
+fn number_name(k: u64) -> str { match k { 0 => "inner", 1 => "outer", 2 => "curve", 3 => "speed", 4 => "trigger", 5 => "invert_x", 6 => "invert_y", 7 => "swap", 8 => "gyro", 9 => "gyro_speed", 10 => "signs", _ => "yes" } }
+const LOWEST: [f32; 12] = [0.0, 0.0, 1.0, 0.25, 0.1, 0.0, 0.0, 0.0, 0.0, 0.25, 0.0, 0.0]
+const HIGHEST: [f32; 12] = [0.5, 0.3, 3.0, 3.0, 0.9, 1.0, 1.0, 1.0, 2.0, 4.0, 5.0, 2.0]
+/// The numbers of a feel in the order of its settings line: inner, outer, curve, speed, trigger, invert_x, invert_y, swap, gyro, gyro_speed, signs, yes.
+pub fn Feel.number(f: Feel, k: u64) -> f32 {
+    match k { 0 => f.inner, 1 => f.outer, 2 => f.curve, 3 => f.speed, 4 => f.trigger, 5 => one(f.invert_x), 6 => one(f.invert_y), 7 => one(f.swap), 8 => f.gyro.to_f32(), 9 => f.gyro_speed, 10 => f.signs.to_f32(), _ => f.yes.to_f32() }
+}
+pub fn Feel.range(k: u64) -> (f32, f32) { (LOWEST[k], HIGHEST[k]) }
+/// Changes one of them, within its `range`.
+pub fn Feel.put(mut f: Feel, k: u64, x: f32) {
+    let v = x.clamp(LOWEST[k], HIGHEST[k])
+    match k {
+        0 => { f.inner = v }
+        1 => { f.outer = v }
+        2 => { f.curve = v }
+        3 => { f.speed = v }
+        4 => { f.trigger = v }
+        5 => { f.invert_x = v > 0.5 }
+        6 => { f.invert_y = v > 0.5 }
+        7 => { f.swap = v > 0.5 }
+        8 => { f.gyro = v.to_u64() }
+        9 => { f.gyro_speed = v }
+        10 => { f.signs = v.to_u64() }
+        _ => { f.yes = v.to_u64() }
+    }
+}
+fn one(b: bool) -> f32 { if b { 1.0 } else { 0.0 } }
+pub fn Feel.parse(words: [str]) -> Feel {
+    let f = Feel {}
+    let k: u64 = 0
+    while k + 1 < words.len() {
+        let w = words[k].clone()
+        if w == "map" {
+            let map: Vec<f32> = []
+            for i in k + 1..words.len() {
+                let v = (std.num.parse_f64(words[i]) ?? -1.0).to_f32()
+                map.push(if v.is_finite() { v.clamp(-2.0, 2000.0) } else { -1.0 })
+            }
+            if map.len() == 63 { f.map = map }
+            break
+        }
+        let v = (std.num.parse_f64(words[k + 1]) ?? 0.0).to_f32()
+        k += 2
+        if !v.is_finite() { continue }
+        for i in 0..12u64 { if number_name(i) == w { f.put(i, v) } }
+    }
+    f
+}
+
+/// Turns a stick into the turning of a camera. Speed grows while the stick is held out, so that a small push aims and a long one
+/// looks behind. Keep one for each player; `step` answers radians to the right and downwards for this frame.
+@derive(Copy) pub struct Look { held: f32 = 0.0 }
+pub fn Look.step(mut l: Look, x: f32, y: f32, f: Feel, dt: f32) -> (f32, f32) {
+    let r = std.f32.min(std.f32.hypot(x, y), 1.0)
+    if r < 0.0001 {
+        l.held = 0.0
+        return (0.0, 0.0)
+    }
+    l.held = if r > 0.92 { std.f32.min(l.held + dt, 1.0) } else { std.f32.max(l.held - dt * 4.0, 0.0) }
+    let t = ((l.held - 0.2) / 0.6).clamp(0.0, 1.0)
+    let more = t * t * (3.0 - 2.0 * t)
+    let k = r.pow(f.curve - 1.0) * f.speed * dt
+    (x * k * 2.8 * (1.0 + more * 0.8) * (if f.invert_x { -1.0 } else { 1.0 }), y * k * 2.0 * (1.0 + more * 0.3) * (if f.invert_y { -1.0 } else { 1.0 }))
+}
+
+/// One pad as `Pads` reads it.
+pub struct PadState {
+    pub on: bool = false
+    pub info: PadInfo = PadInfo {}
+    /// 6 axes (lx, ly, rx, ry, lt, rt) after its `Feel`, then 15 buttons and the two triggers as buttons, 0 or 1.
+    pub v: Vec<f32>
+    /// The same as the device says it.
+    pub raw: Vec<f32>
+    /// It was used in this frame: a button went down, or a stick or trigger is held out.
+    pub used: bool = false
+    /// As the player wants it; `Pads.tune` changes it.
+    pub feel: Feel = Feel {}
+}
+struct Kind { id: str, feel: Feel }
+/// The gamepads of a game. Keep one, `read` it once a frame. `kit` has one: `k.pads`.
+///
+///     p.read()
+///     let me = p.list[p.lead]                      // the pad in the hand; or list[i] for player i
+///     if me.on { walk(me.v[0], me.v[1]) }
+pub struct Pads {
+    pub list: Vec<PadState>
+    /// The pad that was used last.
+    pub lead: u64 = 0
+    /// Pads that disappeared or came back in this frame.
+    pub gone: Vec<u64> = []
+    pub came: Vec<u64> = []
+    /// For kinds of pads that have no feel of their own yet.
+    pub usual: Feel = Feel {}
+    /// What a pad played by a script claims to be; `BONES_PAD=playstation` sets it.
+    pub played: Family = Family.Xbox
+    kinds: Vec<Kind> = []
+    /// Which state of the player's choices it was last tuned to.
+    pub tuned: u64 = 0
+    beat: u64 = 0
+}
+pub fn Pads.new() -> Pads { Pads { list: [PadState { v: Vec.filled(23, 0.0f32), raw: Vec.filled(21, 0.0f32) } for _ in 0..PADS] } }
+/// The feel of a kind of pad (`PadInfo.id`).
+pub fn Pads.feel(p: Pads, id: str) -> Feel {
+    for k in p.kinds { if k.id == id { return k.feel.clone() } }
+    p.usual.clone()
+}
+/// Gives a kind of pad its feel, with its map if it has one. Every pad of that kind answers at once.
+pub fn Pads.tune(mut p: Pads, id: str, f: Feel) needs { rhi.Plat } {
+    if id.is_empty() { return }
+    let known = false
+    for k in mut p.kinds { if k.id == id {
+        k.feel = f.clone()
+        known = true
+    } }
+    if !known { p.kinds.push(Kind { id: id.clone(), feel: f.clone() }) }
+    let i: u64 = 0
+    for s in mut p.list {
+        if s.on && s.info.id == id { s.settle(i, f) }
+        i += 1
+    }
+}
+/// Tells the device its map, if it has one or had one.
+fn PadState.settle(mut s: PadState, i: u64, f: Feel) needs { rhi.Plat } {
+    let mapped = f.map.len() == 63
+    if mapped || s.info.has(CAN_MAP) { rhi.Plat.pad_map(i.to_u32(), f.map) }
+    s.info.can = s.info.can & ~CAN_MAP | (if mapped { CAN_MAP } else { 0 })
+    s.feel = f.clone()
+}
+fn Pads.ask(p: Pads, i: u64) -> PadInfo needs { rhi.Plat } {
+    let o: Vec<u32> = Vec.filled(9, 0u32)
+    let b: Vec<u8> = Vec.filled(256, 0u8)
+    let n = rhi.Plat.pad_info(i.to_u32(), mut o, mut b)
+    if n < 0 { return PadInfo { family: p.played, name: "Played by a script", id: "script", can: CAN_LAYOUT, stamp: 1 } }
+    PadInfo.told(o, b[0..std.num.min(n.to_u64(), b.len())])
+}
+/// What a device says of itself, as `rhi.Plat.pad_info` gives it. Anybody can build a device: nothing in it is believed.
+pub fn PadInfo.told(o: [u32], name: [u8]) -> PadInfo {
+    if o.len() < 9 { return PadInfo {} }
+    let n = std.text.from_utf8_lossy(name)
+    let id = if o[1] != 0 { "${four(o[1])}:${four(o[2])}" } else { "n${name_sum(n)}" }
+    PadInfo { family: family_of(o[1], o[2], n, o[0]), name: plain_name(n), id, can: o[3], battery: if o[4] > 100 { 255 } else { o[4] }, on_battery: o[5] == 1, axes: o[6], buttons: o[7], stamp: o[8] }
+}
+/// Asks every device. Once a frame, after `App.begin`.
+pub fn Pads.read(mut p: Pads) needs { rhi.Plat } {
+    if p.beat == 0 { if env("BONES_PAD") is .Some(s) { if family_named(s) is .Some(f) { p.played = f } } }
+    p.gone.clear()
+    p.came.clear()
+    p.beat += 1
+    let best = PADS
+    let list = std.mem.take(mut p.list)
+    let i: u64 = 0
+    for s in mut list {
+        let was = s.on
+        s.on = rhi.Plat.gamepad(i.to_u32(), mut s.raw) != 0
+        // One pad for another between two frames, a battery that runs low: asked for twice a second.
+        if s.on && (!was || (p.beat + i * 4) % 32 == 0) {
+            let now = p.ask(i)
+            if !was || now.stamp != s.info.stamp {
+                let f = p.feel(now.id)
+                s.info = now
+                s.settle(i, f)
+                if s.info.has(CAN_MAP) { let _ = rhi.Plat.gamepad(i.to_u32(), mut s.raw) }
+                p.came.push(i)
+            } else {
+                s.info.battery = now.battery
+                s.info.on_battery = now.on_battery
+            }
+        }
+        if !s.on && was {
+            p.gone.push(i)
+            for v in mut s.raw { v = 0.0 }
+        }
+        if (s.on || was) && s.shape() && s.on && (best == PADS || i == p.lead) { best = i }
+        i += 1
+    }
+    // A pad that merely lies there is better than none.
+    if best == PADS && !list[p.lead].on && !p.gone.contains(p.lead) { for k in 0..PADS { if best == PADS && list[k].on { best = k } } }
+    if best < PADS { p.lead = best }
+    p.list = list
+}
+/// Fills `v` from `raw`. True when somebody uses it.
+fn PadState.shape(mut s: PadState) -> bool {
+    let at: [f32; 21] = [0.0; 21]
+    for k in 0..21u64 { at[k] = s.raw[k] }
+    let (l, r) = (s.feel.stick(at[0], at[1]), s.feel.stick(at[2], at[3]))
+    let (a, b) = if s.feel.swap { (r, l) } else { (l, r) }
+    s.used = std.f32.max(std.f32.hypot(a.0, a.1), std.f32.hypot(b.0, b.1)) > 0.6
+    let soft = s.feel.inner > 0.0
+    let k: u64 = 0
+    for v in mut s.v {
+        // The fifteen buttons, and behind them the triggers as buttons.
+        let on = if k < 6 { false } else if k < 21 { at[k] > 0.5 } else { s.feel.pulled(at[k - 17], v > 0.5) }
+        if on && v < 0.5 { s.used = true }
+        v = match k {
+            0 => a.0
+            1 => a.1
+            2 => b.0
+            3 => b.1
+            // Worn triggers do not come back all the way.
+            4 | 5 => if soft { ((at[k] - 0.04) / 0.94).clamp(0.0, 1.0) } else { at[k] }
+            _ => if on { 1.0 } else { 0.0 }
+        }
+        k += 1
+    }
+    s.used
+}
+/// The signs to show for pad `i`: its family, or what the player chose.
+pub fn Pads.family(p: Pads, i: u64) -> Family { p.list[i].feel.worn(p.list[i].info.family) }
+/// The family whose signs are shown for a device of family `f`.
+pub fn Feel.worn(f: Feel, own: Family) -> Family { match f.signs { 1 => .Generic, 2 => .Xbox, 3 => .PlayStation, 4 => .Nintendo, 5 => .Deck, _ => own } }
+/// The buttons that say yes and no: the lower and the right one, on Nintendo's pads the right and the lower one, unless the player chose.
+pub fn Feel.answers(f: Feel, own: Family) -> (u32, u32) { if f.yes == 2 || f.yes == 0 && f.worn(own) == .Nintendo { (1, 0) } else { (0, 1) } }
+/// Light bar as 0xrrggbb and the player light of pad `i`, on pads that have them.
+pub fn Pads.light(p: Pads, i: u64, rgb: u32, player: u32) needs { rhi.Plat } { if p.list[i].on { rhi.Plat.pad_light(i.to_u32(), rgb, player) } }
+
+@derive(Copy) pub struct Finger { pub down: bool = false, pub x: f32 = 0.0, pub y: f32 = 0.0 }
+/// Aiming by turning the pad. Keep one for each player who has it switched on; the first `step` wakes the sensors.
+/// While the pad lies still for half a second it measures how far its sensor is off, so there is nothing to calibrate by hand.
+pub struct Gyro {
+    /// What the sensor says when nothing moves, and whether it was measured yet.
+    off: [f32; 3] = [0.0, 0.0, 0.0]
+    pub calm: bool = false
+    low: [f32; 3] = [0.0, 0.0, 0.0]
+    high: [f32; 3] = [0.0, 0.0, 0.0]
+    sum: [f32; 3] = [0.0, 0.0, 0.0]
+    n: f32 = 0.0
+    time: f32 = 0.0
+    up: [f32; 3] = [0.0, 1.0, 0.0]
+    /// The finger on the touchpad: down, and where, 0 to 1.
+    pub finger: Finger = Finger {}
+}
+pub fn Gyro.new() -> Gyro { Gyro {} }
+/// Reads pad `i`: radians to the right and upwards that it was turned in this frame.
+pub fn Gyro.step(mut g: Gyro, i: u64, dt: f32) -> (f32, f32) needs { rhi.Plat } {
+    let m: Vec<f32> = Vec.filled(9, 0.0f32)
+    let has = rhi.Plat.pad_motion(i.to_u32(), mut m)
+    g.finger = Finger { down: m[6] > 0.5, x: m[7], y: m[8] }
+    if has & CAN_GYRO == 0 { return (0.0, 0.0) }
+    g.turn([m[0], m[1], m[2]], if has & CAN_ACCEL != 0 { [m[3], m[4], m[5]] } else { [0.0, 1.0, 0.0] }, dt)
+}
+/// The same from numbers: radians a second about the axes to the right, up and towards the player, and which way it is pulled at rest.
+pub fn Gyro.turn(mut g: Gyro, w: [f32; 3], pull: [f32; 3], dt: f32) -> (f32, f32) {
+    let still = true
+    for k in 0..3u64 {
+        g.low[k] = if g.n == 0.0 { w[k] } else { std.f32.min(g.low[k], w[k]) }
+        g.high[k] = if g.n == 0.0 { w[k] } else { std.f32.max(g.high[k], w[k]) }
+        g.sum[k] += w[k]
+        // A sensor at rest trembles a little and is off by a few degrees a second. More than that is a hand.
+        still = still && g.high[k] - g.low[k] < 0.025 && w[k].abs() < 0.2
+    }
+    g.n += 1.0
+    g.time += dt
+    if !still {
+        g.n = 0.0
+        g.time = 0.0
+        g.sum = [0.0, 0.0, 0.0]
+    } else if g.time > 0.5 {
+        for k in 0..3u64 { g.off[k] = g.sum[k] / g.n }
+        g.calm = true
+        g.n = 0.0
+        g.time = 0.0
+        g.sum = [0.0, 0.0, 0.0]
+    }
+    let l = (pull[0] * pull[0] + pull[1] * pull[1] + pull[2] * pull[2]).sqrt()
+    if l > 0.1 { for k in 0..3u64 { g.up[k] += (pull[k] / l - g.up[k]) * std.f32.min(dt * 4.0, 1.0) } }
+    let (x, y, z) = (w[0] - g.off[0], w[1] - g.off[1], w[2] - g.off[2])
+    // Turning about whatever is up in the room looks to the side, however the pad is held.
+    let side = -(x * g.up[0] + y * g.up[1] + z * g.up[2])
+    let speed = std.f32.hypot(side, x)
+    let k = std.f32.min(speed / 0.04, 1.0) * dt
+    (side * k, x * k)
+}
+
+/// Shaking by name: `tap`, `hit`, `land`, `shot`, `blast`, and `engine` and `heartbeat`, which go on until `stop`.
+pub const SHAKES: [str; 7] = ["tap", "hit", "land", "shot", "blast", "engine", "heartbeat"]
+@derive(Copy) struct Shake { pad: u64, kind: u64, power: f32, t: f32 }
+/// The motors of all pads. Keep one, `step` it every frame; `kit` does. It is silent while `step` is told that the game rests.
+pub struct Shaker {
+    /// 0 to 1, for all.
+    pub strength: f32 = 1.0
+    list: Vec<Shake> = []
+    /// How much every pad was told to shake, and how long ago.
+    sent: [f32; 8] = [0.0; 8]
+    ago: [f32; 8] = [0.0; 8]
+    loud: bool = false
+}
+pub fn Shaker.new() -> Shaker { Shaker {} }
+/// How strongly the motors run `t` seconds into a shake: deep, fine, left and right trigger. Nothing once it is over.
+fn shake_at(kind: u64, t: f32) -> Option<[f32; 4]> {
+    let long: f32 = [0.05f32, 0.24, 0.16, 0.14, 0.8, 1.0e9, 1.0e9][kind]
+    if t >= long { return .None }
+    let k = 1.0 - t / long
+    .Some(match kind {
+        0 => [0.0, 0.5, 0.0, 0.0]
+        1 => [k, 0.6 * k * k, 0.0, 0.0]
+        2 => [0.7 * k, 0.1, 0.0, 0.0]
+        3 => [0.5 * k, k, 0.0, 0.9 * k]
+        4 => [k * k, 0.8 * k * k * (0.7 + 0.3 * (t * 70.0).sin()), 0.4 * k, 0.4 * k]
+        5 => [0.22 + 0.06 * (t * 23.0).sin(), 0.14 + 0.05 * (t * 41.0).sin(), 0.0, 0.1]
+        _ => {
+            let b = t % 0.95
+            let one = if b < 0.11 { 0.9f32 } else if b >= 0.26 && b < 0.36 { 0.55 } else { 0.0 }
+            [one, one * 0.2, 0.0, 0.0]
+        }
+    })
+}
+/// Starts a shake on pad `pad`; `power` 0 to 1. One that goes on takes the new power. False when there is none of that name: see `SHAKES`.
+pub fn Shaker.play(mut s: Shaker, name: str, pad: u64, power: f32) -> bool {
+    let kind: u64 = 99
+    for k in 0..SHAKES.len() { if SHAKES[k] == name { kind = k } }
+    if kind == 99 || pad >= PADS { return false }
+    for x in mut s.list { if x.kind == kind && x.pad == pad {
+        x.power = power.clamp(0.0, 1.0)
+        if kind < 5 { x.t = 0.0 }
+        return true
+    } }
+    s.list.push(Shake { pad, kind, power: power.clamp(0.0, 1.0), t: 0.0 })
+    true
+}
+pub fn Shaker.stop(mut s: Shaker, name: str, pad: u64) { s.list = [x for x in s.list if x.pad != pad || SHAKES[x.kind] != name] }
+/// Ends them all, as after a round.
+pub fn Shaker.clear(mut s: Shaker) { s.list.clear() }
+/// What the motors of pad `pad` do now.
+pub fn Shaker.now(s: Shaker, pad: u64) -> [f32; 4] {
+    let out: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    for x in s.list { if x.pad == pad { if shake_at(x.kind, x.t) is .Some(m) { for k in 0..4u64 { out[k] = std.f32.max(out[k], m[k] * x.power * s.strength) } } } }
+    out
+}
+/// Moves all shakes on by `dt` seconds and tells the motors. While the game rests nothing moves and nothing shakes.
+pub fn Shaker.step(mut s: Shaker, dt: f32, resting: bool) needs { rhi.Plat } {
+    if s.list.is_empty() && !s.loud { return }
+    s.loud = false
+    for i in 0..PADS {
+        let m: [f32; 4] = if resting { [0.0, 0.0, 0.0, 0.0] } else { s.now(i) }
+        let sum = m[0] + m[1] * 1.1 + m[2] * 1.2 + m[3] * 1.3
+        let was = s.sent[i]
+        s.ago[i] += dt
+        // Radio pads take a few orders a second; each lasts a little longer than the pause between two.
+        if (sum > 0.0 || was > 0.0) && (sum == 0.0 || was == 0.0 || s.ago[i] > (if (sum - was).abs() > 0.08 { 0.03 } else { 0.12 })) {
+            rhi.Plat.pad_rumble(i.to_u32(), m, if sum > 0.0 { 200 } else { 0 })
+            s.sent[i] = sum
+            s.ago[i] = 0.0
+        }
+        if sum > 0.0 || s.sent[i] > 0.0 { s.loud = true }
+    }
+    if resting { return }
+    for x in mut s.list { x.t += dt }
+    s.list = [x for x in s.list if shake_at(x.kind, x.t).is_some()]
+}
+
+/// Which of the 21 numbers `Learn` asks for, in this order: the four buttons, shoulders, triggers, the two in the middle, the
+/// sticks pressed, the cross, then the sticks to the right and down.
+pub const ASKED: [u64; 20] = [6, 7, 8, 9, 15, 16, 4, 5, 10, 12, 13, 14, 17, 18, 19, 20, 0, 1, 2, 3]
+/// Learns where the buttons of an unknown device are: show the player which one is meant, `feed` what the device says, and what
+/// was pressed takes that place. Works for arcade sticks, wheels and pedals too: whatever moves can be anything.
+pub struct Learn {
+    /// The place in `ASKED` that is being asked for.
+    pub step: u64 = 0
+    /// 63 numbers for `Feel.map`.
+    pub map: Vec<f32>
+    /// Seconds without an answer.
+    pub idle: f32 = 0.0
+    rest: Vec<f32> = []
+    last: Vec<f32> = []
+    /// What is being held, and how far it went.
+    held: Option<u64> = Option.None
+    far: f32 = 0.0
+    calm: f32 = 0.0
+    ready: bool = false
+}
+/// Seconds after which a button that the device does not have is passed over.
+pub const LEARN_WAIT: f32 = 6.0
+pub fn Learn.new() -> Learn {
+    let m: Vec<f32> = Vec.filled(63, 0.0f32)
+    for k in 0..21u64 { m[k * 3] = -1.0 }
+    Learn { map: m }
+}
+pub fn Learn.done(l: Learn) -> bool { l.step >= ASKED.len() }
+/// The number that is asked for now: 0 to 3 a stick, 4 and 5 a trigger, from 6 on a button.
+pub fn Learn.wants(l: Learn) -> u64 { if l.done() { 0 } else { ASKED[l.step] } }
+/// Goes on without this one.
+pub fn Learn.skip(mut l: Learn) {
+    l.step += 1
+    l.idle = 0.0
+    l.held = .None
+}
+/// Asks for the one before once more.
+pub fn Learn.back(mut l: Learn) {
+    if l.step == 0 { return }
+    l.step -= 1
+    l.idle = 0.0
+    l.held = .None
+    l.map[ASKED[l.step] * 3] = -1.0
+}
+/// A hat on one axis rests outside of -1 to 1.
+fn is_hat(rest: f32) -> bool { rest > 1.05 }
+/// `raw` is what `rhi.Plat.pad_raw` gives. True when something was learned in this frame.
+pub fn Learn.feed(mut l: Learn, raw: [f32], dt: f32) -> bool {
+    if l.done() { return false }
+    if raw.len() == 0 {
+        // A device that says nothing must not hold anybody here.
+        l.idle += dt
+        if l.idle > LEARN_WAIT { l.skip() }
+        return false
+    }
+    if l.last.len() != raw.len() {
+        l.last = [x for x in raw]
+        l.rest = [x for x in raw]
+        l.ready = false
+        l.calm = 0.0
+    }
+    let moved = false
+    for k in 0..raw.len() {
+        if (raw[k] - l.last[k]).abs() > 0.03 { moved = true }
+        l.last[k] = raw[k]
+    }
+    l.calm = if moved { 0.0 } else { l.calm + dt }
+    // First everything must lie still: that is what it says when nobody touches it.
+    if !l.ready {
+        l.rest = [x for x in raw]
+        l.ready = l.calm > 0.25
+        return false
+    }
+    if l.held is .Some(k) {
+        if (raw[k] - l.rest[k]).abs() > (l.far - l.rest[k]).abs() && !is_hat(l.rest[k]) { l.far = raw[k] }
+        // Some pedals say 0 until they are first touched, and rest at their other end from then on.
+        let home = (raw[k] - l.rest[k]).abs() < 0.25
+        let other = !home && l.calm > 0.3 && (raw[k] - l.far).abs() > 0.8
+        if !home && !other { return false }
+        if other { l.rest[k] = raw[k] }
+        l.keep(k)
+        l.held = .None
+        l.step += 1
+        l.idle = 0.0
+        return true
+    }
+    l.idle += dt
+    if l.idle > LEARN_WAIT {
+        l.skip()
+        return false
+    }
+    let (best, by): (Option<u64>, f32) = (.None, 0.55)
+    for k in 0..raw.len() {
+        let d = (raw[k] - l.rest[k]).abs()
+        if d > by && !l.taken(k, raw[k]) {
+            best = .Some(k)
+            by = d
+        }
+    }
+    if best is .Some(k) {
+        l.held = best
+        l.far = raw[k]
+    }
+    false
+}
+/// Whether something already means this end of this source.
+fn Learn.taken(l: Learn, k: u64, v: f32) -> bool {
+    for i in 0..21u64 {
+        let s = l.map[i * 3]
+        if s < 0.0 || s.to_u64() % 1000 != k { continue }
+        if s >= 1000.0 { if (l.map[i * 3 + 2] - v).abs() < 0.2 { return true } } else if (l.map[i * 3 + 2] - l.map[i * 3 + 1]) * (v - l.rest[k]) > 0.0 { return true }
+    }
+    false
+}
+fn Learn.keep(mut l: Learn, k: u64) {
+    let i = ASKED[l.step] * 3
+    l.map[i] = k.to_f32() + (if is_hat(l.rest[k]) { 1000.0 } else { 0.0 })
+    // Halfway back to rest already counts as nothing for a stick that does not rest at zero.
+    l.map[i + 1] = l.rest[k]
+    l.map[i + 2] = if is_hat(l.rest[k]) { l.far } else { l.rest[k] + (l.far - l.rest[k]) * 0.96 }
+}
