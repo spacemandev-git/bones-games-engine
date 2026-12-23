@@ -1,0 +1,224 @@
+namespace wasm
+
+/// Whether a call is open, and what it waits for.
+@derive(Copy, Eq) enum Wait { Free, Asked, Tired }
+
+/// One running module: its memory, globals and table. It keeps its `Code`.
+pub struct Machine {
+    pub code: Code
+    mem: Vec<u8>
+    globals: Vec<u64>
+    table: Vec<u32>
+    dropped: Vec<bool>
+    places: Vec<u64>
+    calls: Vec<Back>
+    past: Past
+    rest: Rest
+    wait: Wait
+    /// The function called from outside, and the import that is asked.
+    func: u32
+    asked: u32
+    given: i64
+}
+/// A fresh machine: memory as the file says, nothing has run. Call `begin` once before anything else.
+pub fn Machine.new(move code: Code) -> Machine {
+    let mem: Vec<u8> = Vec.zeroed_u8(code.pages.to_u64() * PAGE)
+    let _ = std.slice.copy_from(mut mem, code.image)
+    let past = Past.new(mem.len())
+    let calls: Vec<Back> = Vec.filled(std.num.max(code.limits.depth, 1).to_u64(), Back { pc: 0, fp: 0 })
+    let (globals, table, dropped) = ([g.bits for g in code.globals], code.table.clone(), code.dropped.clone())
+    Machine { code: move code, mem, globals, table, dropped, places: Vec.filled(512, 0), calls, past, rest: Rest {}, wait: .Free, func: 0, asked: 0, given: 0 }
+}
+/// Runs what the module wants to run before its first call: its start function, or `__wasm_call_ctors` as Blood exports it. `Done` at once when there is neither.
+pub fn Machine.begin(mut m: Machine, fuel: u64) -> Step {
+    if m.code.start != NOBODY { return m.call(m.code.start, [], fuel) }
+    let .Some(f) = m.code.find("__wasm_call_ctors") else { return .Done([]) }
+    m.call(f, [], fuel)
+}
+/// Calls the exported function `name` with a budget of `fuel` instructions. Whatever was left of an earlier budget is gone.
+pub fn Machine.start(mut m: Machine, name: str, args: [Value], fuel: u64) -> Step {
+    let .Some(f) = m.code.find(name) else { return .Broken(Fault { text: "has no function \"${short(name)}\" to call" }) }
+    m.call(f, args, fuel)
+}
+/// The same with the number of the function, from `code.find`.
+pub fn Machine.call(mut m: Machine, func: u32, args: [Value], fuel: u64) -> Step {
+    if m.wait != .Free { return .Broken(Fault { text: "is still in an earlier call: answer it, go on, or stop it first" }) }
+    if func >= m.code.heads.len() { return .Broken(Fault { text: "has no function $func to call" }) }
+    let h = m.code.heads[func]
+    let s = m.code.types[h.sig]
+    if args.len() != s.pn { return .Broken(Fault { text: "takes ${s.pn} values, not ${args.len()}", place: m.code.name(func) }) }
+    for i in 0..args.len() { if args[i].kind() != m.code.pool[s.p + i] { return .Broken(Fault { text: "takes ${word(m.code.pool[s.p + i])} as value ${i + 1}, not ${word(args[i].kind())}", place: m.code.name(func) }) } }
+    if h.entry == HOST { return .Broken(Fault { text: "is a function of the host", place: m.code.name(func) }) }
+    m.given = std.num.min(fuel, 1u64 << 62).to_i64()
+    m.rest = Rest { pc: h.entry.to_u64(), fp: 0, left: m.given - h.cost.to_i64(), depth: 1 }
+    m.calls[0] = Back { pc: 0, fp: 0 }
+    m.func = func
+    if h.places > m.places.len() && !m.room(h.places.to_u64()) { return m.broken(.Deep) }
+    for i in 0..args.len() { m.places[i] = args[i].bits() }
+    for i in 0..h.clear.to_u64() { m.places[h.params.to_u64() + i] = 0 }
+    if m.rest.left <= 0 {
+        m.wait = .Tired
+        return .Tired
+    }
+    m.go()
+}
+/// Goes on after `Tired`, with `fuel` more.
+pub fn Machine.go_on(mut m: Machine, fuel: u64) -> Step {
+    if m.wait != .Tired { return .Broken(Fault { text: "has nothing to go on with" }) }
+    m.more(fuel)
+}
+/// Answers an `Ask` with the results of that import, and goes on with `fuel` more than what was left; 0 is fine.
+pub fn Machine.answer(mut m: Machine, values: [Value], fuel: u64) -> Step {
+    if m.wait != .Asked { return .Broken(Fault { text: "has asked nothing" }) }
+    let s = m.code.types[m.code.heads[m.asked].sig]
+    let fits = values.len() == s.rn
+    for i in 0..values.len() { if fits && values[i].kind() != m.code.pool[s.r + i] { fits = false } }
+    if !fits { return .Broken(Fault { text: "asked \"${m.code.name(m.asked)}\", and the answer has the wrong types" }) }
+    let to = m.rest.fp + m.code.code[m.rest.pc - 1].a.to_u64()
+    for i in 0..values.len() { m.places[to + i] = values[i].bits() }
+    m.more(fuel)
+}
+fn Machine.more(mut m: Machine, fuel: u64) -> Step {
+    let add = std.num.min(fuel, 1u64 << 61).to_i64()
+    m.given = std.num.min(m.given, 1i64 << 61) + add
+    m.rest.left = std.num.min(m.rest.left, 1i64 << 61) + add
+    if m.rest.left <= 0 {
+        m.wait = .Tired
+        return .Tired
+    }
+    m.go()
+}
+/// Gives up an open call. Memory stays as it is, which may be half way through a change: go back to a `mark` if the module is to be used again.
+pub fn Machine.stop(mut m: Machine) { m.wait = .Free }
+/// Whether no call is open.
+pub fn Machine.free(m: Machine) -> bool { m.wait == .Free }
+/// Instructions of the original code used since `start`, over all budgets. Copying and filling memory counts one more for every 16 bytes, new memory 4096 for a page,
+/// a call one more for every 16 local variables. `block`, `loop`, `else` and `end` count nothing.
+pub fn Machine.used(m: Machine) -> u64 { std.num.max(m.given - m.rest.left, 0).to_u64() }
+
+fn Machine.room(mut m: Machine, want: u64) -> bool {
+    let most = m.code.limits.places.to_u64()
+    if want > most { return false }
+    fit(mut m.places, std.num.min(most, std.num.max(want, m.places.len() * 2)), 0)
+    true
+}
+fn Machine.go(mut m: Machine) -> Step {
+    m.wait = .Free
+    loop {
+        let out = run(m.code.code, m.code.heads, m.table, mut m.places, mut m.calls, mut m.mem, mut m.globals, mut m.past, mut m.rest)
+        match out {
+            .Done => {
+                let s = m.code.types[m.code.heads[m.func].sig]
+                return .Done([Value.of(m.code.pool[s.r + i], m.places[i]) for i in 0..s.rn])
+            }
+            .Ask => {
+                let i = m.code.code[m.rest.pc - 1]
+                m.asked = if i.op == .Ask { i.x.to_u32() } else { m.table[m.places[m.rest.fp + i.b.to_u64()].to_u32()] }
+                m.wait = .Asked
+                let s = m.code.types[m.code.heads[m.asked].sig]
+                let at = m.rest.fp + i.a.to_u64()
+                return .Ask(Ask { import: m.asked, values: [Value.of(m.code.pool[s.p + j], m.places[at + j]) for j in 0..s.pn] })
+            }
+            .Tired => {
+                m.wait = .Tired
+                return .Tired
+            }
+            .Room => {
+                let i = m.code.code[m.rest.pc - 1]
+                let f = if i.op == .Call { i.x } else { m.table[m.places[m.rest.fp + i.b.to_u64()].to_u32()].to_u64() }
+                if !m.room(m.rest.fp + i.a.to_u64() + m.code.heads[f].places.to_u64()) { return m.broken(.Deep) }
+                m.rest.pc -= 1
+            }
+            .Aside => {
+                let bad = m.aside()
+                if bad != .Done { return m.broken(bad) }
+            }
+            _ => return m.broken(out)
+        }
+    }
+}
+fn Machine.broken(mut m: Machine, out: Out) -> Step {
+    let text = match out {
+        .Zero => "divides by zero"
+        .Big => "makes a whole number that is too large for its type"
+        .NotNumber => "makes a whole number of something that is not a number"
+        .Outside => "reads or writes outside its memory or table"
+        .Deep => "has too many calls inside each other"
+        .NoEntry => "calls through an empty entry of its table"
+        .WrongType => "calls a function through its table with other types than it has"
+        _ => "stopped itself"
+    }
+    let pc = std.num.max(m.rest.pc, 1) - 1
+    let n = m.code.notes[pc]
+    // Up to the instruction that broke it, the budget is paid exactly.
+    if out != .Deep || m.rest.depth > 1 { m.rest.left -= n.due.to_i64() }
+    .Broken(Fault { text: text.clone(), place: m.code.name(m.code.func_at(pc)), at: n.at })
+}
+/// The function whose inner instructions hold `pc`.
+fn Code.func_at(c: Code, pc: u64) -> u32 {
+    let (lo, hi) = (c.imports.len(), c.heads.len())
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2
+        if c.heads[mid].entry <= pc { lo = mid } else { hi = mid }
+    }
+    lo.to_u32()
+}
+/// The rare instructions that change more than numbers in memory.
+fn Machine.aside(mut m: Machine) -> Out {
+    let i = m.code.code[m.rest.pc - 1]
+    let a = m.rest.fp + i.a.to_u64()
+    if i.op == .MemoryGrow {
+        let (n, old) = (m.places[m.rest.fp + i.b.to_u64()].to_u32().to_u64(), m.mem.len() / PAGE)
+        let fits = old + n <= m.code.most
+        if fits && n > 0 {
+            m.rest.left -= (n * 4096).to_i64()
+            m.mem.resize_u8((old + n) * PAGE, 0)
+            m.past.resize(m.mem.len())
+        }
+        m.places[a] = if fits { old } else { 0xffffffff }
+        return .Done
+    }
+    if i.op == .DataDrop || i.op == .ElemDrop {
+        m.past.touch_table(m.table, m.dropped)
+        m.dropped[if i.op == .ElemDrop { i.x } else { m.code.elems.len() + i.x }] = true
+        return .Done
+    }
+    let (to, from, n) = (low(m.places, a).to_u64(), low(m.places, a + 1).to_u64(), low(m.places, a + 2).to_u64())
+    if i.op == .MemoryInit {
+        let d = if m.dropped[m.code.elems.len() + i.x] { 0 } else { m.code.datas[i.x].len() }
+        if from + n > d || to + n > m.mem.len() { return .Outside }
+        m.rest.left -= (n / 16).to_i64()
+        if n > 0 {
+            m.past.touch(m.mem, to, n)
+            for j in 0..n { m.mem[to + j] = m.code.datas[i.x][from + j] }
+        }
+        return .Done
+    }
+    let d = if i.op == .TableCopy { m.table.len() } else if m.dropped[i.x] { 0 } else { m.code.elems[i.x].len() }
+    if from + n > d || to + n > m.table.len() { return .Outside }
+    m.rest.left -= (n / 4).to_i64()
+    if n > 0 {
+        m.past.touch_table(m.table, m.dropped)
+        if i.op == .TableCopy { m.table.copy_within(to, from, n) } else { for j in 0..n { m.table[to + j] = m.code.elems[i.x][from + j] } }
+    }
+    .Done
+}
+
+/// The size of memory in bytes.
+pub fn Machine.size(m: Machine) -> u64 { m.mem.len() }
+/// `n` bytes of memory from `at` on, where they lie; `.None` when that reaches past its end.
+pub fn Machine.read(m: Machine, at: u32, n: u32) -> Option<[u8]> {
+    let (from, to) = (at.to_u64(), at.to_u64() + n.to_u64())
+    if to <= m.mem.len() { .Some(m.mem.view_of()[from..to]) } else { .None }
+}
+/// Writes `bytes` to memory from `at` on. Does nothing and gives `false` when they reach past its end.
+pub fn Machine.write(mut m: Machine, at: u32, bytes: [u8]) -> bool {
+    let to = at.to_u64()
+    if to + bytes.len() > m.mem.len() { return false }
+    if bytes.len() == 0 { return true }
+    m.past.touch(m.mem, to, bytes.len())
+    m.mem.copy_from_slice(to, bytes, 0, bytes.len())
+    true
+}
+/// The exported or inner global number `i`, for tools and tests.
+pub fn Machine.global(m: Machine, i: u64) -> Option<Value> { if i < m.globals.len() { .Some(Value.of(m.code.globals[i].kind, m.globals[i])) } else { .None } }

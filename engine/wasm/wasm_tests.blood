@@ -1,0 +1,207 @@
+namespace wasm
+
+/// Makes modules for tests: bytes of the binary format, put together by hand.
+struct File { types: Vec<u8> = [], many: u8 = 0, imports: Vec<u8> = [], wants: u8 = 0, funcs: Vec<u8> = [], own: u8 = 0, exports: Vec<u8> = [], shown: u8 = 0, code: Vec<u8> = [], middle: Vec<u8> = [], tail: Vec<u8> = [] }
+fn size(n: u64) -> Vec<u8> { if n < 128 { [n.to_u8()] } else { [(n & 127).to_u8() | 128, (n >> 7).to_u8()] } }
+fn with(a: [u8], b: [u8]) -> Vec<u8> {
+    let v = a.to_vec()
+    v.push_bytes(b)
+    v
+}
+fn part(id: u8, b: [u8]) -> Vec<u8> { with(with([id], size(b.len())), b) }
+fn named(s: str) -> Vec<u8> { with(size(s.len()), std.bytes.of_str(s)) }
+fn File.kind(mut f: File, params: [u8], results: [u8]) -> u8 {
+    f.types = with(with(with(with(with(f.types, [0x60]), size(params.len())), params), size(results.len())), results)
+    f.many += 1
+    f.many - 1
+}
+fn File.import(mut f: File, name: str, params: [u8], results: [u8]) {
+    let t = f.kind(params, results)
+    f.imports = with(with(with(f.imports, named("env")), named(name)), [0, t])
+    f.wants += 1
+}
+/// Adds an exported function; `locals` are groups as in the format, without their count.
+fn File.func(mut f: File, name: str, params: [u8], results: [u8], locals: [u8], body: [u8]) {
+    let t = f.kind(params, results)
+    f.funcs.push(t)
+    f.exports = with(with(f.exports, named(name)), [0, f.wants + f.own])
+    f.shown += 1
+    f.own += 1
+    let b = with(with(with([(locals.len() / 2).to_u8()], locals), body), [0x0b])
+    f.code = with(with(f.code, size(b.len())), b)
+}
+fn File.bytes(f: File) -> Vec<u8> {
+    let o = with(b"\x00asm\x01\x00\x00\x00", part(1, with([f.many], f.types)))
+    if f.wants > 0 { o = with(o, part(2, with([f.wants], f.imports))) }
+    o = with(with(o, part(3, with([f.own], f.funcs))), f.middle)
+    with(with(with(o, part(7, with([f.shown], f.exports))), part(10, with([f.own], f.code))), f.tail)
+}
+fn File.run(f: File) -> Machine fails { Fault } { Machine.new(Code.load(f.bytes(), Limits {})?) }
+const I: u8 = 0x7f
+const L: u8 = 0x7e
+const D: u8 = 0x7c
+/// One page of memory, a global i32 of 7 that changes.
+const MEMORY: [u8; 5] = [5, 3, 1, 0, 1]
+const GLOBAL: [u8; 8] = [6, 6, 1, 0x7f, 1, 0x41, 7, 0x0b]
+
+/// 1 + 2 + … + n, in a loop.
+fn sums() -> File {
+    let f = File {}
+    f.func("sum", [I], [I], [1, I], [0x03, 0x40, 0x20, 1, 0x20, 0, 0x6a, 0x21, 1, 0x20, 0, 0x41, 1, 0x6b, 0x22, 0, 0x0d, 0, 0x0b, 0x20, 1])
+    f
+}
+/// put(at, x): stores x at `at` and counts the calls in the global.
+fn puts() -> File {
+    let f = File { middle: with(MEMORY, GLOBAL), tail: [11, 9, 1, 0, 0x41, 16, 0x0b, 3, 'a', 'b', 'c'] }
+    f.func("put", [I, I], [I], [], [0x20, 0, 0x20, 1, 0x36, 2, 0, 0x23, 0, 0x41, 1, 0x6a, 0x24, 0, 0x23, 0])
+    f.func("grow", [I], [I], [], [0x20, 0, 0x40, 0])
+    f
+}
+fn says(s: Step) -> str { match s {
+    .Done(vs) => {
+        let o = "done"
+        for v in vs { o.push(" ${v.bits()}") }
+        o
+    }
+    .Ask(a) => "ask ${a.import} ${a.values.len()}"
+    .Tired => "tired"
+    .Broken(f) => f.show()
+} }
+fn refused(b: [u8]) -> str { match (try Code.load(b, Limits {})) { .Ok(_) => "", .Err(f) => f.show() } }
+
+test "a loop gives its sum and pays for every instruction" {
+    let m = sums().run()?
+    assert says(m.start("sum", [.I32(100)], 100000)) == "done 5050"
+    // Nine instructions a turn, and the value at the end.
+    assert m.used() == 901
+}
+test "the budget ends at the same place however it is cut, and costs the same" {
+    for cut in [1u64, 2, 9, 10, 11, 77, 100000] {
+        let m = sums().run()?
+        let s = m.start("sum", [.I32(100)], cut)
+        while s is .Tired { s = m.go_on(cut) }
+        assert says(s) == "done 5050"
+        assert m.used() == 901
+    }
+    let m = sums().run()?
+    assert says(m.start("sum", [.I32(100)], 25)) == "tired"
+    // It rests at the end of a turn, so what it used can be a little more than it was given.
+    assert m.used() == 27
+    assert says(m.start("sum", [.I32(1)], 25)).contains("earlier call")
+    m.stop()
+    assert says(m.start("sum", [.I32(1)], 25)) == "done 1"
+}
+test "a call into the host is an answer" {
+    let f = File {}
+    f.import("give", [I, D], [L])
+    f.func("take", [I], [L], [], [0x20, 0, 0x44, 0, 0, 0, 0, 0, 0, 0xe0, 0x3f, 0x10, 0, 0x42, 1, 0x7c])
+    let m = f.run()?
+    assert m.code.imports[0].name == "give" && m.code.imports[0].module == "env"
+    assert m.code.imports[0].shape == Shape { params: [.I32, .F64], results: [.I64] }
+    let s = m.start("take", [.I32(9)], 100)
+    assert s is .Ask(_)
+    if s is .Ask(a) {
+        assert a.import == 0
+        assert a.values == [Value.I32(9), Value.F64(0.5)]
+    }
+    assert m.hash() == 0
+    assert says(m.answer([.I32(1)], 0)).contains("wrong types")
+    assert says(m.answer([.I64(41)], 0)) == "done 42"
+    assert m.used() == 5
+    assert says(m.answer([.I64(41)], 0)).contains("asked nothing")
+}
+test "traps say what, in which function and where" {
+    let f = File { middle: MEMORY.to_vec() }
+    f.func("div", [I, I], [I], [], [0x20, 0, 0x20, 1, 0x6d])
+    f.func("far", [], [I], [], [0x41, 0x7f, 0x28, 2, 0])
+    f.func("deep", [], [], [], [0x10, 2])
+    f.func("stop", [], [], [], [0x00])
+    let m = f.run()?
+    assert says(m.start("div", [.I32(7), .I32(0)], 100)).starts_with("divides by zero, in div (byte ")
+    assert says(m.start("div", [.I32(0x80000000), .I32(0xffffffff)], 100)).contains("too large")
+    assert says(m.start("div", [.I32(0xfffffff9), .I32(2)], 100)) == "done 4294967293"
+    assert says(m.start("far", [], 100)).contains("outside its memory")
+    assert says(m.start("deep", [], 100000)).contains("too many calls")
+    assert m.used() == 1024
+    assert says(m.start("stop", [], 100)).contains("stopped itself, in stop")
+    assert says(m.start("none", [], 100)).contains("no function")
+    assert says(m.start("div", [.I32(7)], 100)).contains("takes 2 values")
+    assert says(m.start("div", [.I32(7), .I64(1)], 100)).contains("takes i32 as value 2")
+}
+test "marks go back, also twice and out of an open call" {
+    let m = puts().run()?
+    let fresh = m.hash()
+    assert m.read(16, 3) is .Some(t) && t == b"abc"[..]
+    let a = m.mark()
+    assert says(m.start("put", [.I32(16), .I32(1)], 100)) == "done 8"
+    let one = m.hash()
+    assert one != fresh
+    let b = m.mark()
+    assert says(m.start("put", [.I32(40000), .I32(5)], 100)) == "done 9"
+    assert m.write(16, b"xyz")
+    assert says(m.start("grow", [.I32(2)], 100)) == "done 1"
+    assert m.size() == 3 * 65536
+    assert m.kept() == 3 * 4096
+    assert m.back(b)
+    assert m.hash() == one && m.size() == 65536
+    assert says(m.start("put", [.I32(40000), .I32(5)], 100)) == "done 9"
+    assert m.back(b)
+    assert m.hash() == one
+    assert m.back(a)
+    assert m.hash() == fresh
+    assert m.read(16, 3) is .Some(t) && t == b"abc"[..]
+    assert !m.back(b)
+    assert says(m.start("put", [.I32(1), .I32(1)], 2)) == "done 8"
+    m.forget(a + 1)
+    assert !m.back(a)
+}
+test "a state is saved, sent and loaded" {
+    let m = puts().run()?
+    let empty = m.save()
+    let _ = m.start("put", [.I32(8), .I32(77)], 100)
+    let _ = m.start("grow", [.I32(1)], 100)
+    let bytes = m.save()
+    assert bytes.len() == empty.len() + 4100
+    let n = puts().run()?
+    n.load(bytes)?
+    assert n.hash() == m.hash()
+    assert says(n.start("put", [.I32(100000), .I32(1)], 100)) == "done 9"
+    // What was changed and changed back leaves nothing.
+    let _ = m.start("put", [.I32(8), .I32(0)], 100)
+    let o = puts().run()?
+    let _ = o.start("grow", [.I32(1)], 100)
+    let _ = o.start("put", [.I32(8), .I32(0)], 100)
+    let _ = o.start("put", [.I32(8), .I32(0)], 100)
+    assert o.hash() == m.hash()
+    assert m.save().len() == empty.len()
+    let before = m.hash()
+    for cut in 0..bytes.len() { if cut % 97 == 0 {
+        let r = try m.load(bytes.view_of()[0..cut])
+        if r is .Err(_) { assert m.hash() == before }
+    } }
+    let other = sums().run()?
+    assert (try other.load(bytes)).is_err()
+}
+test "what the machine does not know is refused with a word for it" {
+    assert refused([]).contains("not a WebAssembly file")
+    assert refused(b"\x00asm\x02\x00\x00\x00").contains("version")
+    let f = File {}
+    f.func("f", [], [], [], [0xfd, 0x0c])
+    assert refused(f.bytes()).contains("SIMD") && refused(f.bytes()).contains(", in f (byte")
+    let g = File {}
+    g.func("f", [], [I], [], [0x42, 1])
+    assert refused(g.bytes()).contains("wrong type")
+    let h = File { middle: [5, 4, 1, 3, 1, 2] }
+    assert refused(h.bytes()).contains("shared between threads")
+    let big = File { middle: [5, 5, 1, 0, 0x80, 0x80, 1] }
+    assert refused(big.bytes()).contains("more than the 256 allowed")
+    let jump = File {}
+    jump.func("f", [], [], [], [0x0c, 5])
+    assert refused(jump.bytes()).contains("jumps out")
+}
+test "NaNs have one form" {
+    let f = File {}
+    f.func("add", [D, D], [L], [], [0x20, 0, 0x20, 1, 0xa0, 0xbd])
+    let m = f.run()?
+    assert says(m.start("add", [.F64(std.f64.from_bits(0xfff8000000000001)), .F64(1.0)], 100)) == "done 9221120237041090560"
+}
