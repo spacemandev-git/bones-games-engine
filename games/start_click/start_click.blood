@@ -15,18 +15,10 @@ const LANDS: f32 = 0.27
 const REST: f32 = 1.1
 const SLASH: str = "0 guard; 0.13 hips turn_r 34 down 0.06 spine turn_r 30 arm_r up 118 back 16 elbow_r bend 84 head turn_l 40; 0.27 snap hips turn_l 24 down 0.10 forward 0.10 spine turn_l 34 lean 16 arm_r up 10 forward 74 in 26 elbow_r bend 8 head turn_r 30 event hit; 0.36 arm_r in 40 elbow_r bend 20; 0.6 guard"
 
-/// What a fighter is doing besides walking: these are also the places of its clips.
-const BLOW: u64 = 0
-const HURT: u64 = 1
-const DEAD: u64 = 2
-const FREE: u64 = 3
 /// The hero and the husks are the same thing with other numbers.
 struct Fighter {
     who: kit.Hero
-    clips: [anim.Anim; 3]
     health: u32 = 0
-    act: u64 = FREE
-    t: f32 = 0.0
     /// Corners still to walk to, the last one first; seconds until the next blow, and ticks until the way is searched again.
     way: Vec<math.Vec3> = []
     rest: f32 = 0.0
@@ -56,14 +48,13 @@ pub struct Game {
     stride: f32 = 0.0
 }
 
-fn Fighter.new(mut k: kit.Kit, mut l: kit.Level, d: anim.HumanDesc, blow: str, run: f32) -> Fighter needs { rhi.Host } {
-    let who = kit.Hero.new(mut k, mut l.world, d, math.Vec3.ZERO, 0.0)
+fn Fighter.new(mut k: kit.Kit, mut l: kit.Level, name: str, looks: cast.Options, blow: str, run: f32) -> Fighter needs { rhi.Host, rhi.Plat } {
+    let who = kit.Hero.cast(mut k, mut l.world, name, looks, math.Vec3.ZERO, 0.0)
     who.run = run
-    Fighter { clips: [clip(who.look.rig, blow), clip(who.look.rig, "hit"), clip(who.look.rig, "death")], who }
-}
-/// A built-in move by its name, or one described in words; see engine/anim.
-fn clip(rig: anim.Rig, words: str) -> anim.Anim {
-    if anim.move_names().contains(words) { anim.clip(rig, words) catch { anim.Bad { .. } => anim.Anim {} } } else { anim.describe(rig, words) catch { anim.Bad { .. } => anim.Anim {} } }
+    who.learn_whole("blow", blow, false)
+    who.learn_whole("hurt", "hit", false)
+    who.learn_whole("dead", "death", true)
+    Fighter { who }
 }
 fn Fighter.at(f: Fighter) -> math.Vec3 { f.who.body.pos }
 fn Fighter.alive(f: Fighter) -> bool { f.health > 0 }
@@ -71,7 +62,6 @@ fn Fighter.place(mut f: Fighter, mut l: kit.Level, spawn: str, health: u32) {
     let (pos, yaw) = l.spawn_of(spawn)
     f.who.place(mut l.world, pos, yaw)
     f.health = health
-    f.act = FREE
     f.way = []
     f.rest = 0.0
 }
@@ -97,27 +87,16 @@ fn Fighter.chase(mut f: Fighter, mut l: kit.Level, to: math.Vec3) {
         f.go(l.way(f.at(), to))
     }
 }
-fn Fighter.start(mut f: Fighter, act: u64) {
-    f.act = act
-    f.t = 0.0
-}
 /// One tick. True in the moment a blow lands.
 fn Fighter.step(mut f: Fighter, mut w: phys.World, go: math.Vec3) -> bool {
     f.rest = (f.rest - TICK).max(0.0)
+    let (act, was) = (f.who.doing(), f.who.acting())
     // The fallen lie still, and nobody stumbles over them.
-    if f.act == DEAD && f.t > 0.1 { w.teleport(f.who.body.body, f.at().sub(math.Vec3.new(0.0, 9.0, 0.0)), math.Quat.IDENTITY) } else { f.who.step(mut w, if f.act == FREE { go } else { math.Vec3.ZERO }, true, false, true) }
-    if f.act == FREE { return false }
-    let was = f.t
-    f.t += TICK
-    let long = f.clips[f.act].duration
-    let pose = f.who.look.pose.clone()
-    f.clips[f.act].sample(f.t.min(long), mut pose)
-    let out: f32 = if f.act == DEAD { 1.0 } else { ((long - f.t) * 7.0).clamp(0.0, 1.0) }
-    anim.blend(mut f.who.look.pose, pose, (f.t * 14.0).min(out))
-    anim.to_world(f.who.look.rig, f.who.look.pose, mut f.who.look.world)
-    let lands = f.act == BLOW && was < LANDS && f.t >= LANDS
-    if f.act != DEAD && f.t >= long { f.act = FREE }
-    lands
+    if act == "dead" && was > 0.1 {
+        w.teleport(f.who.body.body, f.at().sub(math.Vec3.new(0.0, 9.0, 0.0)), math.Quat.IDENTITY)
+        f.who.rest()
+    } else { f.who.step(mut w, if act.is_empty() { go } else { math.Vec3.ZERO }, true, false, true) }
+    act == "blow" && was < LANDS && f.who.acting() >= LANDS
 }
 /// Turns towards a point without walking.
 fn Fighter.face(mut f: Fighter, to: math.Vec3) { f.who.yaw += seq.wrap(seq.yaw_of(to.sub(f.at())) - f.who.yaw).clamp(-0.25, 0.25) }
@@ -135,10 +114,13 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     k.effect("smoke", "small puff of dark smoke")
     k.effect("blaze", "big fire")
     let l = kit.Level.open(k, "court")
-    let hero = Fighter.new(mut k, mut l, anim.HumanDesc { height: 1.75, muscle: 0.4, hair: math.Vec3.new(0.12, 0.05, 0.02), shirt: math.Vec3.new(0.04, 0.26, 0.36), trousers: math.Vec3.new(0.16, 0.10, 0.06), shoes: math.Vec3.new(0.07, 0.04, 0.03), sleeves: 0.9 }, SLASH, 4.2)
+    let hero = Fighter.new(mut k, mut l, "ranger", cast.Options { without: ["pack"], colours: [("main", math.Vec3.new(0.05, 0.22, 0.28)), ("cloak", math.Vec3.new(0.06, 0.13, 0.17))] }, SLASH, 4.2)
+    hero.who.look.hold(-1.0, 1.0)
     hero.steady = true
     let husks: Vec<Fighter> = []
-    for _ in 0..4u32 { husks.push(Fighter.new(mut k, mut l, anim.HumanDesc { height: 1.86, heft: -0.6, head: 1.0, face: false, hair_style: .None, skin: math.Vec3.new(0.30, 0.34, 0.42), shirt: math.Vec3.new(0.06, 0.045, 0.08), trousers: math.Vec3.new(0.03, 0.028, 0.035), shoes: math.Vec3.new(0.02, 0.02, 0.025), sleeves: 0.6 }, "punch", 2.6)) }
+    // Knights burnt to coal, one make for all four.
+    let coal: Vec<(str, math.Vec3)> = [("steel", math.Vec3.new(0.045, 0.04, 0.045)), ("metal", math.Vec3.new(0.30, 0.07, 0.02)), ("main", math.Vec3.new(0.03, 0.025, 0.03)), ("cloak", math.Vec3.new(0.05, 0.03, 0.035)), ("skin", math.Vec3.new(0.03, 0.03, 0.035)), ("trim", math.Vec3.new(0.35, 0.08, 0.02))]
+    for i in 0..4u32 { husks.push(Fighter.new(mut k, mut l, "knight", cast.Options { without: ["sword"], colours: coal.clone(), seed: i + 2 }, "punch", 2.6)) }
     let rings: [u32; 3] = [0, 0, 0]
     for c in [(0u64, math.Vec3.new(0.55, 0.02, 0.02)), (1, math.Vec3.new(2.4, 0.85, 0.08)), (2, math.Vec3.new(1.1, 1.0, 0.7))] { rings[c.0] = k.batch.add_mesh(circle(), geo.Material { albedo: math.Vec3.ZERO, emissive: c.1, rough: 1.0 }) }
     Game { k, level: l, hero, husks, rings }
@@ -239,15 +221,15 @@ fn Game.steer(mut g: Game) -> math.Vec3 {
     g.hero.along()
 }
 fn Game.strike(mut g: Game) {
-    if g.hero.act != FREE || g.hero.rest > 0.0 { return }
-    g.hero.start(BLOW)
+    if !g.hero.who.doing().is_empty() || g.hero.rest > 0.0 { return }
+    g.hero.who.act("blow")
     g.k.hear_at("swing", g.hero.at())
 }
 /// Takes one health. It breaks off a husk's blow; the hero carries theirs through.
 fn wound(mut k: kit.Kit, mut f: Fighter) {
     f.health -= 1
     f.way = []
-    if f.health == 0 { f.start(DEAD) } else if !f.steady || f.act != BLOW { f.start(HURT) }
+    if f.health == 0 { f.who.act("dead") } else if !f.steady || f.who.doing() != "blow" { f.who.act("hurt") }
     let _ = k.burst(if f.health == 0 { "smoke" } else { "sparks" }, f.at().add(math.Vec3.new(0.0, 1.1, 0.0)))
 }
 fn Game.step(mut g: Game) needs { std.tasks.Tasks } {
@@ -295,11 +277,11 @@ fn Fighter.hunt(mut f: Fighter, mut l: kit.Level, hero: math.Vec3, live: bool) -
     let d = f.at().distance(hero)
     let awake = live && f.alive() && (d < SIGHT || f.health < HUSK_HEALTH)
     if awake && d >= REACH { f.chase(mut l, hero) } else { f.way = [] }
-    if awake && d < REACH && f.act == FREE {
+    if awake && d < REACH && f.who.doing().is_empty() {
         f.face(hero)
         if f.rest == 0.0 {
             f.rest = REST
-            f.start(BLOW)
+            f.who.act("blow")
         }
     }
     let go = f.along()
