@@ -20,15 +20,16 @@ Always use `tools/blood`, not `blood`: it caps how many compilers run at once on
 | Build for the browser | `tools/build-web.sh GAME` |
 | Browser picture; fails on any GPU error | `node tools/web-shot.mjs GAME build/out.png [frames] [query]` |
 | Tests of the C and JavaScript hosts under `rhi` | `tools/test-host.sh` and `node tools/test-web-host.mjs` |
+| Long runs, bad treatment, sanitizers | `tools/soak.sh` (a minute), or `long`, `abuse`, `web`, `asan`, each with games to pick |
 | Everything as one tool or MCP server | `tools/bones help` (see `docs/AGENTS_GUIDE.md`) |
-| Picture every demo | `tools/check-all.sh native` or `web` |
+| Picture every demo | `tools/check-all.sh native` or `web` (with `BONES_GPU=low`) |
 | Edit while it runs | `tools/dev.sh GAME` |
 | Play in a window | `build/GAME` after `tools/shot.sh` or `tools/blood build GAME.main -o build/GAME` |
 
 Games read settings from environment variables natively and URL parameters on the web: `BONES_HEADLESS=1`, `BONES_SIZE=WxH`, `BONES_FRAMES=n`,
 `BONES_SHOT=out.png`, `BONES_SCRIPT=file` (lines of `frame kind code x y`, played as input), `BONES_ASSETS=dir`, `BONES_SAVE=dir`,
-`BONES_GPU=low` (only what WebGPU promises everywhere) or `none`. Native only: `BONES_RESIZE=30:400x300,60:1x1` (window sizes from those frames on) and
-`BONES_COUNT=n` (prints living GPU objects every n frames). Use `app.env("NAME")` for your own.
+`BONES_GPU=low` (only what WebGPU promises everywhere) or `none`. Native only: `BONES_RESIZE=30:400x300,60:1x1` (window sizes from those frames on),
+`BONES_COUNT=n` (prints living GPU objects every n frames) and `BONES_LOSE=n` (loses the GPU at frame n). Use `app.env("NAME")` for your own.
 
 Making a game rather than changing the engine? Follow the skill in `skills/bones/SKILL.md`.
 
@@ -37,7 +38,7 @@ Making a game rather than changing the engine? Follow the skill in `skills/bones
   piece you need: keep it additive, in its own commit, and say so in your report. Never change a public name others use.
 - Engine packages depend on foundation packages only; games combine them. An engine package that needs another system takes plain data or a function: `|x, z| -> f32` for ground, `geo.Hit` for casts, `geo.Heights`, `geo.Mesh`, `geo.Model`.
 - Simulation is deterministic: fixed 60 Hz ticks, seeded randomness, no clocks, no hash-map iteration order, results never depend on thread count. f32 maths is bit-identical native and in wasm.
-- Shaders are WGSL inside `const X: str = """…"""`, prefixed by `gfx.PRELUDE`. Browser limits apply: 8 storage buffers and 16 sampled textures per stage (the frame's group takes 13), 4 bind groups, no 64-bit, no subgroups, no hardware ray tracing.
+- Shaders are WGSL inside `const X: str = """…"""`, prefixed by `gfx.PRELUDE`. Browser limits apply: 8 storage buffers and 16 sampled textures per stage (the frame's group takes 11), 4 bind groups, no 64-bit, no subgroups, no hardware ray tracing.
 - Do not allocate GPU objects every frame. Do not read back from the GPU inside a frame except with `rhi.read_start`.
 - Everything here is original work. Use published papers and general knowledge, never another engine's source, shaders, assets or names. Record the paper in the package README.
 - Code is short and plain. Doc comments (`///`) say what a caller must know. No dead code, no TODO, no stubs that pretend: if something is missing, the README says so.
@@ -74,6 +75,7 @@ Making a game rather than changing the engine? Follow the skill in `skills/bones
 - `Vec` push in hot loops is slow: size with `Vec.filled` and index. Structs of arrays beat arrays of structs for thousands of items.
 - Browsers are stricter about WGSL than native: write `(a & b) << c` with its parentheses, and test shaders in both.
 - `var<workgroup>` memory does not start at zero natively (wgpu-native turns that off), though it does in browsers: clear it first, then `workgroupBarrier()`. `node tools/test/workgroup.mjs` finds shaders that forget.
+- `%` of a negative `i32` is wrong natively on NVIDIA (`-1 % 6` gives 3): wrap with `let r = a - a / n * n; select(r, r + n, r < 0)`.
 - A shader's own global must not carry the name of a WGSL function (`step`, `mix`, `sign`): the prelude uses them.
 - The `image` library's JPEG encoder and `image.resample` do not compile for wasm. Keep them out of code a browser build reaches.
 - Two builds in one worktree at once cancel each other. Run them one after the other.

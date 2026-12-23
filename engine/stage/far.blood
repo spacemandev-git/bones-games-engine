@@ -1,0 +1,48 @@
+namespace stage
+
+/// Meadow, woods, rock and snow on the far country, chosen for every pixel by height and slope.
+const FAR: str = """
+struct O { @builtin(position) p: vec4f, @location(0) w: vec3f, @location(1) n: vec3f };
+@vertex fn vs(@location(0) p: vec3f, @location(1) n: vec3f) -> O { return O(bones.vp * vec4f(p, 1), p, n); }
+fn far_hash(p: vec2f) -> f32 { let q = fract(p * vec2f(0.1031, 0.1130)); let k = q + dot(q, q.yx + 33.33); return fract((k.x + k.y) * k.x * 7.13); }
+fn far_noise(p: vec2f) -> f32 { let i = floor(p); let f = p - i; let u = f * f * (3.0 - 2.0 * f); return mix(mix(far_hash(i), far_hash(i + vec2f(1, 0)), u.x), mix(far_hash(i + vec2f(0, 1)), far_hash(i + vec2f(1, 1)), u.x), u.y); }
+/// Crags at a point: from above on gentle ground, from the side on steep faces, so that nothing is drawn out downwards.
+fn far_crag(p: vec3f, wall: vec2f, steep: f32) -> f32 {
+  let w = vec2f(dot(p.xz, wall), p.y * 0.8); return mix(far_noise(p.xz / 74.0), far_noise(w / 74.0), steep) * 0.6 + mix(far_noise(p.xz / 29.0 + 5.0), far_noise(w / 29.0 + 5.0), steep) * 0.4;
+}
+@fragment fn fs(i: O) -> @location(0) vec4f {
+  let q = i.w.xz; let away = distance(i.w, bones.eye.xyz); let big = far_noise(q / 90.0); let mid = far_noise(q / 27.0 + 7.0); let fine = far_noise(q / 7.0 + 3.0); let near = 1.0 - smoothstep(500.0, 2200.0, away);
+  let n0 = normalize(i.n); let steep0 = smoothstep(0.12, 0.40, 1.0 - n0.y); let wall = select(vec2f(0, 1), vec2f(1, 0), abs(n0.z) > abs(n0.x)); let high = smoothstep(180.0, 460.0, i.w.y);
+  let e = 3.0 + away * 0.002; let crag = far_crag(i.w, wall, steep0);
+  let rise = vec3f(far_crag(i.w + vec3f(e, 0, 0), wall, steep0), far_crag(i.w + vec3f(0, e, 0), wall, steep0), far_crag(i.w + vec3f(0, 0, e), wall, steep0)) - crag;
+  let n = normalize(n0 - (rise - n0 * dot(rise, n0)) / e * mix(6.0, 30.0, high));
+  let meadow = mix(vec3f(0.115, 0.155, 0.032), vec3f(0.20, 0.19, 0.055), big); let trees = mix(vec3f(0.022, 0.048, 0.024), vec3f(0.060, 0.092, 0.030), fine * near + (1.0 - near) * 0.5);
+  let wood = smoothstep(0.34, 0.50, big * 0.6 + mid * 0.4 + 0.12 * near * (fine - 0.5)) * (1.0 - smoothstep(420.0, 640.0, i.w.y + (mid - 0.5) * 160.0));
+  let rock = mix(vec3f(0.17, 0.15, 0.155), vec3f(0.30, 0.255, 0.235), crag * 0.7 + 0.3 * far_noise(vec2f(dot(q, wall) / 160.0, i.w.y / 16.0)));
+  var c = mix(meadow, trees, wood); let steep = 1.0 - mix(n0.y, n.y, 0.5);
+  c = mix(c, rock, smoothstep(0.24, 0.42, steep + 0.22 * smoothstep(300.0, 620.0, i.w.y) + (mid - 0.5) * 0.12));
+  let snow = smoothstep(0.0, 130.0, i.w.y - 430.0 - (big - 0.5) * 200.0) * (1.0 - smoothstep(0.34, 0.52, steep)); c = mix(c, vec3f(0.80, 0.83, 0.90), snow);
+  var s = bones_surface(c, n, mix(0.95, 0.6, snow), 0.0); s.ao = mix(1.0, 0.72 + 0.28 * fine, wood * near); bones_flat_normal = n0;
+  return vec4f(bones_fog(bones_light(s, i.w, i.p.xy), i.w), 1);
+}
+"""
+struct Far { pipe: rhi.Pipeline, vb: rhi.Buffer, ib: rhi.Buffer, count: u32 }
+fn Far.new(f: gfx.Frame, m: geo.Mesh) -> Far needs { rhi.Host } {
+    let n = m.vertex_count()
+    let v: Vec<f32> = Vec.filled(n * 6, 0.0f32)
+    for i in 0..n { for k in 0..3u64 {
+        v[i * 6 + k] = m.pos[i * 3 + k]
+        v[i * 6 + 3 + k] = m.nrm[i * 3 + k]
+    } }
+    let s = rhi.shader("${gfx.PRELUDE}${FAR}")
+    Far {
+        vb: rhi.buffer_f32(v, rhi.BUF_VERTEX), ib: rhi.buffer_u32(m.idx, rhi.BUF_INDEX), count: m.idx.len().to_u32()
+        pipe: rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [f.layout], depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }], buffers: [rhi.VertexBuffer { stride: 24, attrs: [rhi.Attr { format: rhi.VF_F32X3, offset: 0, location: 0 }, rhi.Attr { format: rhi.VF_F32X3, offset: 12, location: 1 }] }] })
+    }
+}
+fn Far.draw(m: Far, mut c: rhi.Cmd) {
+    c.pipeline(m.pipe)
+    c.vertices(0, m.vb, 0)
+    c.indices(m.ib)
+    c.draw_indexed(m.count, 1, 0, 0, 0)
+}
