@@ -1,0 +1,148 @@
+namespace nav
+
+/// How a squad stands. The first agent is in front.
+@derive(Copy, Eq) pub enum Formation {
+    /// Shoulder to shoulder.
+    Rank
+    /// One behind the other.
+    File
+    /// A V open to the back.
+    Wedge
+    /// As square as the number allows.
+    Block
+}
+/// Place `i` of `n` in a formation: metres to the right (`x`) and forward (`z`, 0 or less) of its head.
+pub fn Formation.place(f: Formation, i: u32, n: u32, gap: f32) -> math.Vec3 {
+    let (col, row): (f32, f32) = match f {
+        .Rank => (i.to_f32() - (n - 1).to_f32() * 0.5, 0.0)
+        .File => (0.0, i.to_f32())
+        .Wedge => (((i + 1) / 2).to_f32() * (if i % 2 == 0 { 1.0 } else { -1.0 }), ((i + 1) / 2).to_f32())
+        .Block => {
+            let across = n.to_f32().sqrt().ceil().to_u32()
+            let rows = (n + across - 1) / across
+            let here = if i / across + 1 == rows { n - (rows - 1) * across } else { across }
+            ((i % across).to_f32() - (here - 1).to_f32() * 0.5, (i / across).to_f32())
+        }
+    }
+    math.Vec3.new(col * gap, 0.0, -row * gap)
+}
+/// A formation on the move: a point that walks the path, and places around it.
+struct Squad {
+    members: Vec<u32>
+    path: Path
+    turn: u64 = 1
+    at: Spot
+    goal: math.Vec3
+    face_x: f32
+    face_z: f32
+    speed: f32
+    filter: u8
+    changes: u32
+}
+fn Squad.place(s: Squad, slot: math.Vec3) -> math.Vec3 {
+    math.Vec3.new(s.at.pos.x - s.face_z * slot.x + s.face_x * slot.z, s.at.pos.y, s.at.pos.z + s.face_x * slot.x + s.face_z * slot.z)
+}
+/// Marches agents to a goal in formation, `gap` metres apart. The head waits for stragglers; places that would be in a
+/// wall are pulled in. Returns the squad's number, or `NOWHERE` when no agent is on the mesh; the same agents marching on
+/// keep their number.
+pub fn Crowd.march(mut c: Crowd, m: Mesh, ids: [u32], goal: math.Vec3, shape: Formation, gap: f32) -> u32 {
+    if ids.len() == 0 { return NOWHERE }
+    let mid = math.Vec3.ZERO
+    let speed = std.f32.INFINITY
+    for i in ids {
+        mid = mid.add(c.pos(i))
+        speed = speed.min(c.agents[i.to_u64()].body.speed)
+    }
+    let filter = c.agents[ids[0].to_u64()].body.filter
+    let f = c.filters[filter.to_u64()]
+    let at = m.nearest(mid.scale(1.0 / ids.len().to_f32()), 6.0)
+    if !at.found() { return NOWHERE }
+    let path = m.path_between(mut c.planners[0].search, at, m.nearest_where(goal, 2.0, f.allow), f)
+    let to = if path.turns.len() > 1 { path.turns[1].pos.sub(at.pos) } else { math.Vec3.Z }
+    let l = (to.x * to.x + to.z * to.z).sqrt().max(0.0001)
+    let s = Squad { members: [], path, at, goal, face_x: to.x / l, face_z: to.z / l, speed: speed * 0.9, filter, changes: m.changes }
+    // The same agents marching on keep their number.
+    let last = c.agents[ids[0].to_u64()]
+    let same = last.aim == .Slot && c.squads[last.of.to_u64()].members.len() == ids.len()
+    for i in ids { if c.agents[i.to_u64()].aim != .Slot || c.agents[i.to_u64()].of != last.of { same = false } }
+    let number = if same { last.of } else { c.squads.len().to_u32() }
+    // Everybody takes the free place nearest to where they stand.
+    let left: Vec<u32> = [i for i in ids]
+    for k in 0..ids.len().to_u32() {
+        let slot = shape.place(k, ids.len().to_u32(), gap)
+        let want = s.place(slot)
+        let (best, d) = (0u64, std.f32.INFINITY)
+        for i in 0..left.len() {
+            let e = c.pos(left[i]).distance_sq(want)
+            if e < d {
+                d = e
+                best = i
+            }
+        }
+        let id = left[best]
+        let _ = try left.swap_remove(best)
+        s.members.push(id)
+        c.set(id, .Slot, number, want)
+        c.agents[id.to_u64()].slot = slot
+        c.agents[id.to_u64()].plan = false
+    }
+    if same { c.squads[number.to_u64()] = s } else { c.squads.push(s) }
+    number
+}
+/// Has the head of a squad arrived?
+pub fn Crowd.marched(c: Crowd, squad: u32) -> bool {
+    let s = c.squads[squad.to_u64()]
+    s.turn >= s.path.turns.len()
+}
+/// Moves the heads of all squads.
+fn Crowd.lead(mut c: Crowd, m: Mesh) {
+    for k in 0..c.squads.len() {
+        let f = c.filters[c.squads[k].filter.to_u64()]
+        if c.squads[k].changes != m.changes {
+            c.squads[k].changes = m.changes
+            if c.squads[k].path.partial || !m.fresh(c.squads[k].path, f) {
+                let at = m.nearest(c.squads[k].at.pos, 3.0)
+                c.squads[k].path = m.path_between(mut c.planners[0].search, at, m.nearest_where(c.squads[k].goal, 2.0, f.allow), f)
+                c.squads[k].at = at
+                c.squads[k].turn = 1
+            }
+        }
+        if c.squads[k].turn >= c.squads[k].path.turns.len() { continue }
+        let (lag, n) = (0.0f32, 0.0f32)
+        for i in c.squads[k].members {
+            let a = c.agents[i.to_u64()]
+            if a.aim != .Slot || a.of.to_u64() != k { continue }
+            lag += a.on.pos.distance(c.squads[k].place(a.slot))
+            n += 1.0
+        }
+        if n == 0.0 { continue }
+        let t = c.squads[k].path.turns[c.squads[k].turn]
+        let p = c.squads[k].at.pos
+        let (dx, dz) = (t.pos.x - p.x, t.pos.z - p.z)
+        let d = (dx * dx + dz * dz).sqrt()
+        let go = c.squads[k].speed * (1.6 - lag / n).max(0.1).min(1.0) * TICK
+        if d <= go {
+            c.squads[k].at = Spot { poly: t.poly, pos: t.pos }
+            c.squads[k].turn += 1
+            // Over a leap the head goes at once; the others follow each on their own.
+            if t.kind != WALK_LINK {
+                let l = c.squads[k].path.turns[c.squads[k].turn]
+                c.squads[k].at = Spot { poly: l.poly, pos: l.pos }
+                c.squads[k].turn += 1
+            }
+            continue
+        }
+        let to = m.slide(c.squads[k].at, p.x + dx / d * go, p.z + dz / d * go, f)
+        to.pos.y = m.height(to.pos.x, to.pos.z, p.y)
+        c.squads[k].at = to
+        let (fx, fz) = (c.squads[k].face_x + dx / d * 0.05, c.squads[k].face_z + dz / d * 0.05)
+        let l = (fx * fx + fz * fz).sqrt().max(0.0001)
+        c.squads[k].face_x = fx / l
+        c.squads[k].face_z = fz / l
+    }
+}
+/// A member's place, pulled in where the straight way to it from the head is blocked.
+fn Crowd.squad_place(c: Crowd, m: Mesh, squad: u32, slot: math.Vec3, f: Filter) -> math.Vec3 {
+    let s = c.squads[squad.to_u64()]
+    if s.at.found() { m.raycast(s.at, s.place(slot), f).at.pos } else { s.at.pos }
+}

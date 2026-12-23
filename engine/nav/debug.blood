@@ -1,0 +1,114 @@
+namespace nav
+
+/// One line: size, polygons, links by kind, islands.
+pub fn Mesh.report(m: Mesh) -> str {
+    if m.tiles.len() == 0 { return "nav: no mesh (see nav.problem_of)" }
+    let kinds: Vec<u32> = Vec.filled(256, 0u32)
+    let links: u64 = 0
+    let area: f32 = 0.0
+    let bytes: u64 = 0
+    for t in 0..m.tiles.len() {
+        let q = m.tiles[t]
+        for l in m.joins[t].link { kinds[l.kind.to_u64()] += 1 }
+        links += m.joins[t].link.len()
+        bytes += q.vert.len() * 12 + q.poly.len() * 72 + q.col.len() * 2 + q.lo.len() * 4 + m.joins[t].link.len() * 64 + m.joins[t].gate.len() * 40
+        for p in q.poly { area += q.area_of(p) }
+    }
+    let off = "${kinds[1]} jumps, ${kinds[2]} drops, ${kinds[3]} ladders, ${kinds[4]} custom"
+    "nav: radius ${m.bake.walker.radius} m, ${m.nx} x ${m.nz} tiles of ${m.side} m, ${m.polygons()} polygons, ${area.round().to_u64()} m2, ${links} links ($off), ${bytes / 1024} KB"
+}
+fn Tile.area_of(t: Tile, p: Poly) -> f32 {
+    let s: f32 = 0.0
+    let a = t.vert[p.v[0].to_u64()]
+    for k in 1..p.n.to_u64() - 1 {
+        let (b, c) = (t.vert[p.v[k].to_u64()], t.vert[p.v[k + 1].to_u64()])
+        s += ((b.z - a.z) * (c.x - a.x) - (b.x - a.x) * (c.z - a.z)) * 0.5
+    }
+    s
+}
+
+/// Colours of the overlay by area kind, linear.
+fn area_color(area: u8, door: u16, cluster: u32) -> math.Vec3 {
+    let c = if door != 0 { math.Vec3.new(0.85, 0.12, 0.45) } else if area == WALK { math.Vec3.new(0.03, 0.42, 0.62) } else if area == ROAD { math.Vec3.new(0.65, 0.45, 0.06) } else if area == ROUGH { math.Vec3.new(0.38, 0.22, 0.05) } else if area == SHALLOWS { math.Vec3.new(0.05, 0.14, 0.75) } else if area == DANGER { math.Vec3.new(0.75, 0.05, 0.02) } else { math.Vec3.new(0.35, 0.08, 0.6) }
+    c.scale(0.8 + (cluster % 5).to_f32() * 0.1)
+}
+struct Pen { mesh: geo.Mesh, lift: f32 }
+fn Pen.dot(mut p: Pen, v: math.Vec3, c: math.Vec4) -> u32 {
+    for f in [c.x, c.y, c.z, c.w] { p.mesh.color.push(f) }
+    p.mesh.add(math.Vec3.new(v.x, v.y + p.lift, v.z), math.Vec3.Y, v.x, v.z)
+}
+fn Pen.sheet(mut p: Pen, m: Mesh, a: math.Vec3, b: math.Vec3, c: math.Vec3, color: math.Vec4, depth: u32) {
+    let (ab, bc, ca) = (a.distance(b), b.distance(c), c.distance(a))
+    if depth < 9 && ab.max(bc).max(ca) > 0.8 {
+        let (u, v, w) = if ab >= bc && ab >= ca { (a, b, c) } else if bc >= ca { (b, c, a) } else { (c, a, b) }
+        let g = u.lerp(v, 0.5)
+        g.y = m.height(g.x, g.z, g.y)
+        p.sheet(m, u, g, w, color, depth + 1)
+        p.sheet(m, g, v, w, color, depth + 1)
+        return
+    }
+    let i = p.dot(a, color)
+    let j = p.dot(b, color)
+    let k = p.dot(c, color)
+    p.mesh.tri(i, j, k)
+}
+/// A flat ribbon along a line, following the ground when `m` is given a chance to.
+fn Pen.ribbon(mut p: Pen, m: Mesh, a: math.Vec3, b: math.Vec3, width: f32, color: math.Vec4, ground: bool) {
+    let (dx, dz) = (b.x - a.x, b.z - a.z)
+    let len = (dx * dx + dz * dz).sqrt()
+    let s = if len > 0.0001 { math.Vec3.new(-dz / len, 0.0, dx / len).scale(width * 0.5) } else { math.Vec3.new(width * 0.5, 0.0, 0.0) }
+    let n = if ground { (len / 0.6).ceil().max(1.0).to_u32() } else { 1 }
+    let last: (u32, u32) = (0, 0)
+    for i in 0..n + 1 {
+        let q = a.lerp(b, i.to_f32() / n.to_f32())
+        if ground { q.y = m.height(q.x, q.z, q.y) }
+        let e = (p.dot(q.sub(s), color), p.dot(q.add(s), color))
+        if i > 0 {
+            p.mesh.tri(last.0, last.1, e.1)
+            p.mesh.tri(last.0, e.1, e.0)
+        }
+        last = e
+    }
+}
+/// The mesh as something to look at: polygons by area kind, walls in white, jumps in green, drops in orange, ladders
+/// in violet. Draw it with a blended, double-sided material; colours and opacity are in the vertices.
+pub fn Mesh.overlay(m: Mesh) -> geo.Mesh {
+    let p = Pen { mesh: geo.Mesh { name: "navmesh" }, lift: 0.05 }
+    for t in 0..m.tiles.len() {
+        let q = m.tiles[t]
+        for i in 0..q.poly.len() {
+            let g = q.poly[i]
+            let c = area_color(g.area, g.door, i.to_u32())
+            let v: Vec<math.Vec3> = []
+            for k in 0..g.n.to_u64() {
+                let a = q.vert[g.v[k].to_u64()]
+                v.push(math.Vec3.new(a.x, m.height(a.x + (g.mid.x - a.x) * 0.02, a.z + (g.mid.z - a.z) * 0.02, a.y), a.z))
+            }
+            for k in 1..v.len() - 1 { p.sheet(m, v[0], v[k], v[k + 1], math.Vec4.new(c.x, c.y, c.z, 0.45), 0) }
+            p.lift = 0.07
+            for k in 0..v.len() {
+                let walled = (m.joins[t].wall[i] >> k.to_u8()) & 1 == 1
+                if walled { p.ribbon(m, v[k], v[(k + 1) % v.len()], 0.09, math.Vec4.new(0.9, 0.95, 1.0, 0.95), true) } else if g.beside[k] == NONE16 || g.beside[k].to_u64() > i { p.ribbon(m, v[k], v[(k + 1) % v.len()], 0.03, math.Vec4.new(0.0, 0.04, 0.08, 0.7), true) }
+            }
+            p.lift = 0.05
+        }
+        for l in m.joins[t].link {
+            if l.kind == WALK_LINK { continue }
+            let c = if l.kind == JUMP { math.Vec4.new(0.1, 0.8, 0.15, 0.9) } else if l.kind == DROP { math.Vec4.new(0.95, 0.35, 0.02, 0.9) } else { math.Vec4.new(0.6, 0.15, 0.9, 0.9) }
+            let wide = l.a.distance(l.b)
+            p.ribbon(m, l.a, l.b, 0.08, c, false)
+            let n = (wide / 1.2).floor().to_u32()
+            for i in 0..n + 1 {
+                let s = if n == 0 { 0.5 } else { i.to_f32() / n.to_f32() }
+                let (a, b) = (l.a.lerp(l.b, s), l.c.lerp(l.d, s))
+                let last = a
+                for k in 1..11u32 {
+                    let e = if l.kind == LADDER { a.lerp(b, k.to_f32() / 10.0) } else { arc(a, b, l.hop, k.to_f32() / 10.0) }
+                    p.ribbon(m, last, e, 0.06, c, false)
+                    last = e
+                }
+            }
+        }
+    }
+    p.mesh
+}

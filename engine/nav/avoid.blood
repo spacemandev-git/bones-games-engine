@@ -1,0 +1,113 @@
+namespace nav
+
+/// Velocities to the left of `dx, dz` from `x, z` are allowed.
+@derive(Copy) struct Line { x: f32, z: f32, dx: f32, dz: f32 }
+fn det(ax: f32, az: f32, bx: f32, bz: f32) -> f32 { ax * bz - az * bx }
+
+/// The half-plane of velocities that keeps two discs apart for `horizon` seconds when each does half the work
+/// (van den Berg, Guy, Lin and Manocha 2011). `px, pz` leads to the other, `vx, vz` is the speed relative to it.
+fn give_way(own_x: f32, own_z: f32, px: f32, pz: f32, vx: f32, vz: f32, reach: f32, horizon: f32, share: f32) -> Line {
+    let d2 = px * px + pz * pz
+    let r2 = reach * reach
+    // Discs that already touch part within a quarter second.
+    let time = if d2 > r2 { horizon } else { 0.25 }
+    let (wx, wz) = (vx - px / time, vz - pz / time)
+    let w2 = wx * wx + wz * wz
+    let along = wx * px + wz * pz
+    let (dx, dz, ux, uz) = if d2 <= r2 || (along < 0.0 && along * along > r2 * w2) {
+        let l = w2.sqrt().max(0.00001)
+        let (nx, nz) = (wx / l, wz / l)
+        let k = reach / time - l
+        (nz, -nx, nx * k, nz * k)
+    } else {
+        let leg = (d2 - r2).sqrt()
+        let (dx, dz) = if det(px, pz, wx, wz) > 0.0 { ((px * leg - pz * reach) / d2, (px * reach + pz * leg) / d2) } else { (-(px * leg + pz * reach) / d2, -(pz * leg - px * reach) / d2) }
+        let k = vx * dx + vz * dz
+        (dx, dz, dx * k - vx, dz * k - vz)
+    }
+    Line { x: own_x + ux * share, z: own_z + uz * share, dx, dz }
+}
+
+/// The best point on line `i` that satisfies the lines before it and the speed limit.
+fn on_line(lines: [Line], i: u64, limit: f32, wx: f32, wz: f32, far: bool) -> (bool, f32, f32) {
+    let l = lines[i]
+    let mid = l.x * l.dx + l.z * l.dz
+    let room = mid * mid + limit * limit - (l.x * l.x + l.z * l.z)
+    if room < 0.0 { return (false, 0.0, 0.0) }
+    let root = room.sqrt()
+    let (lo, hi) = (-mid - root, -mid + root)
+    for j in 0..i {
+        let o = lines[j]
+        let under = det(l.dx, l.dz, o.dx, o.dz)
+        let over = det(o.dx, o.dz, l.x - o.x, l.z - o.z)
+        if under.abs() <= 0.00001 {
+            if over < 0.0 { return (false, 0.0, 0.0) }
+            continue
+        }
+        let t = over / under
+        if under >= 0.0 { hi = hi.min(t) } else { lo = lo.max(t) }
+        if lo > hi { return (false, 0.0, 0.0) }
+    }
+    let t = if far { if wx * l.dx + wz * l.dz > 0.0 { hi } else { lo } } else { (l.dx * (wx - l.x) + l.dz * (wz - l.z)).max(lo).min(hi) }
+    (true, l.x + l.dx * t, l.z + l.dz * t)
+}
+/// The allowed velocity nearest to the wanted one, or the farthest along it with `far`. Returns how many lines held.
+fn best_velocity(lines: [Line], n: u64, limit: f32, wx: f32, wz: f32, far: bool) -> (u64, f32, f32) {
+    let (x, z) = (wx, wz)
+    let l = (wx * wx + wz * wz).sqrt()
+    if far || l > limit {
+        let k = limit / l.max(0.00001)
+        x = wx * k
+        z = wz * k
+    }
+    for i in 0..n {
+        if det(lines[i].dx, lines[i].dz, lines[i].x - x, lines[i].z - z) > 0.0 {
+            let (ok, a, b) = on_line(lines, i, limit, wx, wz, far)
+            if !ok { return (i, x, z) }
+            x = a
+            z = b
+        }
+    }
+    (n, x, z)
+}
+/// When no velocity pleases everybody: the one that breaks every line least, never the first `hard` ones, which are walls.
+fn least_bad(lines: [Line], n: u64, hard: u64, from: u64, limit: f32, x0: f32, z0: f32, mut tmp: [Line]) -> (f32, f32) {
+    let (x, z, worst) = (x0, z0, 0.0f32)
+    for i in from..n {
+        let l = lines[i]
+        if det(l.dx, l.dz, l.x - x, l.z - z) <= worst { continue }
+        for j in 0..hard { tmp[j] = lines[j] }
+        let k = hard
+        for j in hard..i {
+            let o = lines[j]
+            let d = det(l.dx, l.dz, o.dx, o.dz)
+            let (px, pz) = if d.abs() <= 0.00001 {
+                if l.dx * o.dx + l.dz * o.dz > 0.0 { continue }
+                ((l.x + o.x) * 0.5, (l.z + o.z) * 0.5)
+            } else {
+                let t = det(o.dx, o.dz, l.x - o.x, l.z - o.z) / d
+                (l.x + l.dx * t, l.z + l.dz * t)
+            }
+            let (ex, ez) = (o.dx - l.dx, o.dz - l.dz)
+            let e = (ex * ex + ez * ez).sqrt().max(0.00001)
+            tmp[k] = Line { x: px, z: pz, dx: ex / e, dz: ez / e }
+            k += 1
+        }
+        let (ok, a, b) = best_velocity(tmp, k, limit, -l.dz, l.dx, true)
+        if ok == k {
+            x = a
+            z = b
+        }
+        worst = det(l.dx, l.dz, l.x - x, l.z - z)
+    }
+    (x, z)
+}
+
+test "two walkers head on step aside to opposite hands" {
+    let l = give_way(1.0, 0.0, 4.0, 0.1, 2.0, 0.0, 0.8, 2.0, 0.5)
+    let (n, _, z) = best_velocity([l], 1, 1.5, 1.0, 0.0, false)
+    assert n == 1 && z < -0.01
+    let k = give_way(-1.0, 0.0, -4.0, -0.1, -2.0, 0.0, 0.8, 2.0, 0.5)
+    let (_, _, w) = best_velocity([k], 1, 1.5, -1.0, 0.0, false)
+    assert near(w, -z, 0.0001)
+}

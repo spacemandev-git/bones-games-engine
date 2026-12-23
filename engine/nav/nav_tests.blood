@@ -1,0 +1,332 @@
+namespace nav
+
+priv fn put(mut w: World, x0: f32, y0: f32, z0: f32, x1: f32, y1: f32, z1: f32) {
+    let _ = w.add(geo.box(math.Vec3.new(x1 - x0, y1 - y0, z1 - z0)), math.Mat4.from_translation(math.Vec3.new((x0 + x1) * 0.5, (y0 + y1) * 0.5, (z0 + z1) * 0.5)))
+}
+priv fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
+/// Floor 40 m square, a wall with a gap at x 6 to 8, a block, stairs up to a 2.4 m deck.
+priv fn yard() -> World {
+    let w = World.new()
+    put(mut w, -20.0, -1.0, -20.0, 20.0, 0.0, 20.0)
+    put(mut w, -20.0, 0.0, -0.2, 6.0, 3.0, 0.2)
+    put(mut w, 8.0, 0.0, -0.2, 20.0, 3.0, 0.2)
+    put(mut w, -5.0, 0.0, 5.0, -2.0, 3.0, 9.0)
+    for i in 0..12u32 { put(mut w, -18.0 + i.to_f32() * 0.4, 0.0, -18.0, -17.6 + i.to_f32() * 0.4, 0.2 + i.to_f32() * 0.2, -15.0) }
+    put(mut w, -13.2, 0.0, -18.0, -6.0, 2.4, -12.0)
+    w
+}
+/// Two 8 m floors `gap` metres apart, the second `rise` higher, and a pit too deep to climb.
+priv fn ledges(gap: f32, rise: f32) -> World {
+    let w = World.new()
+    put(mut w, -8.0, -9.0, -4.0, 0.0, 0.0, 4.0)
+    put(mut w, gap, -9.0, -4.0, gap + 8.0, rise, 4.0)
+    w
+}
+
+test "walkable area, storeys and stairs of a yard" {
+    provide { std.tasks.PoolTasks } {
+        let m = Mesh.bake(yard(), Bake {})
+        assert problem_of(yard(), Bake {}) == ""
+        // On the deck, under nothing; the block is filled, so nobody stands inside it.
+        let deck = m.nearest(v3(-9.0, 2.4, -15.0), 0.5)
+        assert deck.found() && near(deck.pos.y, 2.4, 0.02)
+        assert !m.nearest(v3(-3.5, 0.0, 7.0), 1.0).found()
+        let s = Search.new()
+        let p = m.path(mut s, v3(0.0, 0.0, 10.0), v3(-9.0, 2.4, -15.0), Filter { links: false })
+        assert p.found()
+        // Through the gap, then round to the foot of the stairs.
+        assert p.length > 45.0 && p.length < 58.0
+        let climbed = false
+        for t in p.turns { if t.pos.y > 1.0 { climbed = true } }
+        assert climbed
+        // The empty world explains itself.
+        assert problem_of(World.new(), Bake {}).contains("empty")
+        assert Mesh.bake(World.new(), Bake {}).polygons() == 0
+    }
+}
+test "gaps are jumped only as far and as high as the walker can" {
+    provide { std.tasks.PoolTasks } {
+        let s = Search.new()
+        let cases: Vec<(f32, f32, bool, bool)> = [(1.5, 0.0, true, true), (2.2, 0.0, true, true), (5.0, 0.0, false, false), (1.5, 0.8, true, true), (1.5, 1.6, false, true), (1.5, -3.0, true, false), (1.5, -6.0, false, false)]
+        for (gap, rise, there, back) in cases {
+            let m = Mesh.bake(ledges(gap, rise), Bake {})
+            let (a, b) = (v3(-6.0, 0.0, 0.0), v3(gap + 6.0, rise, 0.0))
+            assert m.reachable(mut s, a, b, Filter {}) == there
+            assert m.reachable(mut s, b, a, Filter {}) == back
+            assert m.path(mut s, a, b, Filter {}).found() == there
+            assert !m.reachable(mut s, a, b, Filter { links: false })
+        }
+    }
+}
+test "ladders and doors do what the author says" {
+    provide { std.tasks.PoolTasks } {
+        let w = ledges(6.0, 0.0)
+        w.link(Author { from: v3(-0.6, 0.0, 0.0), to: v3(6.6, 0.0, 0.0), kind: LADDER, both_ways: false })
+        let s = Search.new()
+        let m = Mesh.bake(w, Bake {})
+        assert m.path(mut s, v3(-6.0, 0.0, 0.0), v3(12.0, 0.0, 0.0), Filter {}).found()
+        assert !m.reachable(mut s, v3(12.0, 0.0, 0.0), v3(-6.0, 0.0, 0.0), Filter {})
+        let w = yard()
+        let door = w.door(v3(7.0, 0.5, 0.0), v3(1.0, 1.0, 0.3), 0.0)
+        let m = Mesh.bake(w, Bake {})
+        let (a, b) = (v3(0.0, 0.0, 10.0), v3(0.0, 0.0, -8.0))
+        let p = m.path(mut s, a, b, Filter {})
+        assert p.found() && m.fresh(p, Filter {})
+        m.set_door(door, false)
+        assert !m.fresh(p, Filter {}) && !m.reachable(mut s, a, b, Filter {})
+        assert m.path(mut s, a, b, Filter {}).partial
+        assert m.path(mut s, a, b, Filter { door_wait: 5.0 }).found()
+        assert m.raycast(m.nearest(v3(7.0, 0.0, 3.0), 1.0), v3(7.0, 0.0, -3.0), Filter {}).t < 0.6
+        m.set_door(door, true)
+        assert m.raycast(m.nearest(v3(7.0, 0.0, 3.0), 1.0), v3(7.0, 0.0, -3.0), Filter {}).t == 1.0
+        assert m.fresh(p, Filter {})
+    }
+}
+test "updating after a change equals baking anew" {
+    provide { std.tasks.PoolTasks } {
+        let w = yard()
+        let crate = w.add(geo.box(v3(2.4, 2.0, 2.4)), math.Mat4.from_translation(v3(7.0, 1.0, 1.0)))
+        let m = Mesh.bake(w, Bake {})
+        let s = Search.new()
+        let (a, b) = (v3(0.0, 0.0, 10.0), v3(0.0, 0.0, -8.0))
+        assert !m.reachable(mut s, a, b, Filter { links: false })
+        w.move_shape(crate, math.Mat4.from_translation(v3(14.0, 1.0, 12.0)))
+        let n = m.update(w)
+        assert n > 0 && n < 12
+        assert m.update(w) == 0
+        assert m.reachable(mut s, a, b, Filter { links: false })
+        // A spot whose polygon is gone leads nowhere, and breaks nothing.
+        let gone = Spot { poly: m.nearest(a, 1.0).poly + 1000, pos: a }
+        assert m.raycast(gone, b, Filter {}).t == 0.0 && !m.path_between(mut s, gone, m.nearest(b, 1.0), Filter {}).found()
+        let k = Mesh.bake(w, Bake {})
+        assert m.report() == k.report()
+        assert m.path(mut s, a, b, Filter {}).length == k.path(mut s, a, b, Filter {}).length
+    }
+}
+test "hills and dear ground" {
+    provide { std.tasks.PoolTasks } {
+        let w = World.new()
+        let g = geo.Heights.from_fn(65, 1.0) { x, z => (x * 0.15).sin() * 2.0 + (z * 0.11).cos() * 1.5 }
+        g.ground = Vec.filled(65 * 65, geo.GRASS.to_u8())
+        // A strip of mud across the way with one dry crossing far to the side.
+        for j in 30..35u64 { for i in 0..58u64 { g.ground[j * 65 + i] = geo.MUD.to_u8() } }
+        w.ground(g)
+        let m = Mesh.bake(w, Bake { cell: 0.25 })
+        for i in 0..200u64 {
+            let s = m.random(i)
+            assert s.found() && (s.pos.y - g.height(s.pos.x, s.pos.z)).abs() < 0.12
+        }
+        let s = Search.new()
+        let (a, b) = (v3(0.0, g.height(0.0, -12.0), -12.0), v3(0.0, g.height(0.0, 12.0), 12.0))
+        let f = Filter {}
+        let straight = m.path(mut s, a, b, f)
+        f.cost[ROUGH.to_u64()] = 20.0
+        let round = m.path(mut s, a, b, f)
+        assert straight.found() && round.found()
+        assert straight.length < 28.0 && round.length > 50.0
+        f.allow = 0xffff & ~(1u32 << ROUGH.to_u32())
+        assert m.path(mut s, a, b, f).length > 50.0
+        // Every point of a random walk nearby is within its radius of walking.
+        let home = m.nearest(a, 1.0)
+        for i in 0..40u64 {
+            let q = m.random_near(mut s, home, 8.0, Filter {}, i)
+            assert m.path_between(mut s, home, q, Filter {}).length < 8.0 + 14.0
+        }
+    }
+}
+/// Position bits of everybody, folded together.
+priv fn print_of(c: Crowd) -> u64 {
+    let h: u64 = 7
+    for i in 0..c.len() { for f in [c.pos(i).x, c.pos(i).y, c.pos(i).z] { h = mix(h ^ f.to_bits().to_u64()) } }
+    h
+}
+priv fn rush(m: Mesh) -> Crowd {
+    let c = Crowd.new()
+    c.filters.push(Filter { door_wait: 4.0 })
+    let r = c.route(m, [v3(15.0, 0.0, -10.0)], 0, 0.0)
+    for i in 0..72u64 {
+        let id = c.add(m, v3(noise(3, i) * 30.0 - 15.0, 0.0, 10.0 + noise(4, i) * 8.0), Body { filter: (i % 2).to_u8() })
+        if i % 3 == 0 { c.send(id, r) } else { c.go(id, v3(-15.0 + noise(8, i) * 30.0, 0.0, -4.0 - noise(9, i) * 6.0)) }
+    }
+    c
+}
+test "a crowd gets through a door and ends the same on any number of threads" {
+    let w = yard()
+    let door = w.door(v3(7.0, 0.5, 0.0), v3(1.0, 1.0, 0.3), 0.0)
+    let marks: Vec<u64> = []
+    provide { std.tasks.PoolTasks } {
+        let m = Mesh.bake(w, Bake {})
+        let c = rush(m)
+        for t in 0..4500u32 {
+            if t == 600 { m.set_door(door, false) }
+            if t == 900 { m.set_door(door, true) }
+            c.tick(m)
+            if t == 1200 { marks.push(print_of(c)) }
+        }
+        let (home, worst) = (0u32, 0.0f32)
+        for i in 0..c.len() {
+            assert m.nearest(c.pos(i), 0.1).found()
+            if c.pos(i).z < 0.0 { home += 1 }
+            for j in 0..i { worst = worst.max(0.7 - c.pos(i).distance(c.pos(j))) }
+        }
+        assert home == 72
+        assert worst < 0.12
+    }
+    provide { std.tasks.Tasks.Deterministic } {
+        let m = Mesh.bake(w, Bake {})
+        let c = rush(m)
+        for t in 0..1201u32 {
+            if t == 600 { m.set_door(door, false) }
+            if t == 900 { m.set_door(door, true) }
+            c.tick(m)
+        }
+        marks.push(print_of(c))
+    }
+    assert marks[0] == marks[1]
+}
+test "two crowds pass each other in a passage and round its corner" {
+    provide { std.tasks.PoolTasks } {
+        let w = World.new()
+        put(mut w, -20.0, -1.0, -20.0, 20.0, 0.0, 20.0)
+        let _ = w.place(w.mesh(geo.box(v3(20.0, 3.0, 20.0))), math.Mat4.from_translation(v3(-14.0, 1.5, -14.0)), BLOCKED, true)
+        let _ = w.place(w.mesh(geo.box(v3(20.0, 3.0, 20.0))), math.Mat4.from_translation(v3(10.0, 1.5, 10.0)), BLOCKED, true)
+        let m = Mesh.bake(w, Bake {})
+        let c = Crowd.new()
+        let (a, b) = (v3(-16.0, 0.0, 14.0), v3(14.0, 0.0, -14.0))
+        for i in 0..80u64 {
+            let (from, to) = if i % 2 == 0 { (a, b) } else { (b, a) }
+            let spread = v3((noise(1, i) - 0.5) * 7.0, 0.0, (noise(2, i) - 0.5) * 7.0)
+            c.go(c.add(m, from.add(spread), Body {}), to.add(spread))
+        }
+        for _t in 0..4200u32 { c.tick(m) }
+        for i in 0..80u32 { assert (c.pos(i).x > 0.0) == (i % 2 == 0) }
+    }
+}
+test "agents jump, follow and march" {
+    provide { std.tasks.PoolTasks } {
+        let m = Mesh.bake(ledges(1.6, 0.4), Bake {})
+        let c = Crowd.new()
+        let a = c.add(m, v3(-6.0, 0.0, 1.0), Body {})
+        let b = c.add(m, v3(-7.0, 0.0, -1.0), Body { speed: 2.0 })
+        c.go(a, v3(7.0, 0.4, 0.0))
+        c.follow(b, a, 1.0)
+        let jumped = false
+        for _t in 0..1200u32 {
+            c.tick(m)
+            if c.leap(a).0 == JUMP { jumped = true }
+        }
+        assert jumped
+        assert c.doing(a) == .Idle && c.pos(a).distance(v3(7.0, 0.4, 0.0)) < 0.3
+        assert c.pos(b).distance(c.pos(a)) < 1.6
+        let m = Mesh.bake(yard(), Bake {})
+        let c = Crowd.new()
+        let ids: Vec<u32> = [c.add(m, v3(-10.0 + i.to_f32(), 0.0, 14.0), Body {}) for i in 0..9u32]
+        let squad = c.march(m, ids, v3(0.0, 0.0, -9.0), .Block, 1.2)
+        for _t in 0..4500u32 { c.tick(m) }
+        assert c.marched(squad)
+        for i in ids { assert c.pos(i).distance(v3(0.0, 0.0, -9.0)) < 3.5 }
+    }
+}
+test "big worlds: the tile search finds nearly the shortest way" {
+    provide { std.tasks.PoolTasks } {
+        let w = World.new()
+        put(mut w, -150.0, -1.0, -150.0, 150.0, 0.0, 150.0)
+        for i in 0..260u64 {
+            let (x, z) = (noise(1, i) * 280.0 - 140.0, noise(2, i) * 280.0 - 140.0)
+            if i % 2 == 0 { put(mut w, x, 0.0, z, x + 22.0, 3.0, z + 1.0) } else { put(mut w, x, 0.0, z, x + 1.0, 3.0, z + 22.0) }
+        }
+        let m = Mesh.bake(w, Bake { cell: 0.3 })
+        let s = Search.new()
+        let (sum, n, quick, full): (f32, f32, u64, u64) = (0.0, 0.0, 0, 0)
+        for i in 0..30u64 {
+            let (a, b) = (m.random(i), m.random(i + 1000))
+            if a.pos.distance(b.pos) < 100.0 { continue }
+            s.hold = 0
+            let q = m.search(mut s, a, b, Filter {})
+            full += s.opened.to_u64()
+            let p = m.path_between(mut s, a, b, Filter {})
+            quick += s.opened.to_u64()
+            assert p.partial == q.partial && m.reachable(mut s, a.pos, b.pos, Filter {}) != p.partial
+            if p.partial { continue }
+            sum += p.length / q.length
+            n += 1.0
+        }
+        assert n > 10.0 && sum / n < 1.03
+        assert quick < full
+    }
+}
+test "flyers find the window, fish stay under water" {
+    provide { std.tasks.PoolTasks } {
+        let w = World.new()
+        put(mut w, -20.0, -1.0, -20.0, 20.0, 0.0, 20.0)
+        // A wall up to 12 m with one window 6 m up.
+        put(mut w, -20.0, 0.0, -0.5, 20.0, 5.0, 0.5)
+        put(mut w, -20.0, 8.0, -0.5, 20.0, 12.0, 0.5)
+        put(mut w, -20.0, 5.0, -0.5, 6.0, 8.0, 0.5)
+        put(mut w, 9.0, 5.0, -0.5, 20.0, 8.0, 0.5)
+        let v = Volume.bake(w, Flyer {}, { _, y, _ => y < 11.0 })
+        let s = Search.new()
+        let (a, b) = (v3(-10.0, 1.5, -10.0), v3(-10.0, 1.5, 10.0))
+        assert !v.sees(a, b) && v.sees(a, v3(10.0, 1.5, -10.0))
+        let p = v.path(mut s, a, b)
+        assert p.len() >= 3
+        let (length, through_window) = (0.0f32, false)
+        for i in 1..p.len() {
+            assert v.sees(p[i - 1], p[i])
+            length += p[i].distance(p[i - 1])
+            if p[i - 1].z * p[i].z <= 0.0 {
+                let q = p[i - 1].lerp(p[i], p[i - 1].z / (p[i - 1].z - p[i].z + 0.00001))
+                if q.x > 6.0 && q.x < 9.0 && q.y > 5.0 && q.y < 8.0 { through_window = true }
+            }
+        }
+        // By the window's corner: about 19.5 m to it and as much back.
+        assert through_window && length < 41.5
+        let (pos, vel, turn) = (a, math.Vec3.ZERO, 1u32)
+        for _t in 0..900u32 {
+            vel = v.steer(p, mut turn, pos, vel, 6.0, 12.0)
+            pos = pos.add(vel.scale(TICK))
+            assert v.is_open(pos)
+        }
+        assert pos.distance(b) < 0.6
+        let low = Volume.bake(w, Flyer {}, { _, y, _ => y < 4.0 })
+        assert low.path(mut s, a, b).len() == 0
+    }
+}
+test "cars drive ways they can steer, and back out of corners" {
+    provide { std.tasks.PoolTasks } {
+        let w = World.new()
+        put(mut w, -30.0, -1.0, -30.0, 30.0, 0.0, 30.0)
+        put(mut w, -30.0, 0.0, -1.0, 12.0, 3.0, 1.0)
+        put(mut w, -10.0, 0.0, 10.0, 30.0, 3.0, 12.0)
+        let m = Mesh.bake(w, Bake { cell: 0.4, walker: Walker { radius: 1.2, jump_far: 0.0, drop: 0.0 } })
+        let s = Search.new()
+        let car = Car {}
+        let from = Pose { pos: v3(10.0, 0.0, 20.0), heading: 0.0 }
+        let to = Pose { pos: v3(-10.0, 0.0, -20.0), heading: std.f32.HALF_PI }
+        let way = m.drive(mut s, from, to, car, Filter {})
+        assert way.len() > 20
+        for i in 1..way.len() {
+            let d = way[i].pos.distance(way[i - 1].pos)
+            assert d < 0.75
+            // Nowhere tighter than the car can turn.
+            assert wrap_angle(way[i].heading - way[i - 1].heading).abs() <= d / car.turn_radius * 1.05 + 0.002
+            assert m.nearest(way[i].pos, 0.3).found()
+        }
+        let end = way[way.len() - 1]
+        assert flat_near(end.pos, to.pos, 0.3) && wrap_angle(end.heading - to.heading).abs() < 0.06
+        // A car that steers after the path stays close to it and arrives.
+        let (p, at) = (from, 0u64)
+        for _t in 0..2400u32 {
+            if flat_near(p.pos, to.pos, 0.5) { break }
+            let (curve, back) = pursue(way, mut at, p, 2.0)
+            p = drive_on(p, curve.max(-1.0 / 4.5).min(1.0 / 4.5), if back { -4.0 * TICK } else { 4.0 * TICK })
+        }
+        assert flat_near(p.pos, to.pos, 1.0)
+        // Nose to the wall with the goal behind: it has to reverse.
+        let nose = Pose { pos: v3(-20.0, 0.0, 3.0), heading: 0.0 }
+        let way = m.drive(mut s, nose, Pose { pos: v3(-20.0, 0.0, 20.0), heading: std.f32.PI }, car, Filter {})
+        let backs = false
+        for q in way { if q.reverse { backs = true } }
+        assert way.len() > 5 && backs
+    }
+}

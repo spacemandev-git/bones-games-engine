@@ -1,0 +1,207 @@
+namespace nav_demo
+
+/// A place under construction: what is seen and what is walked on.
+pub struct Site { pub look: geo.Mesh = geo.Mesh {}, pub world: nav.World, pub count: u64 = 0 }
+
+fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
+fn rgb(hex: u32) -> math.Vec3 {
+    let c = [((hex >> k) & 255).to_f32() / 255.0 for k in [16u8, 8u8, 0u8]]
+    // Close enough to the sRGB curve.
+    v3(c[0] * c[0], c[1] * c[1], c[2] * c[2])
+}
+fn dot(mut m: geo.Mesh, p: math.Vec3, n: math.Vec3, c: math.Vec3) -> u32 {
+    for f in [c.x, c.y, c.z, 1.0] { m.color.push(f) }
+    m.add(p, n, 0.0, 0.0)
+}
+/// A triangle whose front looks along `out`.
+fn face(mut m: geo.Mesh, a: u32, b: u32, c: u32, out: math.Vec3) {
+    let (p, q, r) = (m.at(a.to_u64()), m.at(b.to_u64()), m.at(c.to_u64()))
+    if q.sub(p).cross(r.sub(p)).dot(out) >= 0.0 { m.tri(a, b, c) } else { m.tri(a, c, b) }
+}
+fn quad(mut m: geo.Mesh, p: [math.Vec3], out: math.Vec3, c: math.Vec3) {
+    let n = p[1].sub(p[0]).cross(p[2].sub(p[0])).normalize_or_zero()
+    if n.dot(out) < 0.0 { n = n.neg() }
+    let i = [dot(mut m, q, n, c) for q in p]
+    face(mut m, i[0], i[1], i[2], n)
+    face(mut m, i[0], i[2], i[3], n)
+}
+/// A box with rounded-looking edges, darker towards its foot.
+fn block(mut m: geo.Mesh, at: math.Mat4, size: math.Vec3, edge: f32, c: math.Vec3) {
+    let h = size.scale(0.5)
+    let e = edge.min(h.x * 0.5).min(h.y * 0.5).min(h.z * 0.5)
+    let id: Vec<u32> = []
+    for k in 0..8u32 {
+        let s = v3(if k & 1 == 0 { -1.0 } else { 1.0 }, if k & 2 == 0 { -1.0 } else { 1.0 }, if k & 4 == 0 { -1.0 } else { 1.0 })
+        let shade = if s.y < 0.0 && size.y > 0.8 { c.scale(0.72) } else { c }
+        for a in 0..3u32 {
+            let n = v3(if a == 0 { s.x } else { 0.0 }, if a == 1 { s.y } else { 0.0 }, if a == 2 { s.z } else { 0.0 })
+            let p = v3(s.x * (h.x - if a == 0 { 0.0 } else { e }), s.y * (h.y - if a == 1 { 0.0 } else { e }), s.z * (h.z - if a == 2 { 0.0 } else { e }))
+            id.push(dot(mut m, at.transform_point3(p), at.transform_vector3(n), shade))
+        }
+    }
+    let mid = at.transform_point3(math.Vec3.ZERO)
+    let side = [1u64, 2, 4]
+    for a in 0..3u64 {
+        let (u, v) = (side[(a + 1) % 3], side[(a + 2) % 3])
+        for s in [0u64, side[a]] {
+            let q = [id[(s + k) * 3 + a] for k in [0u64, u, u + v, v]]
+            let out = m.at(q[0].to_u64()).lerp(m.at(q[2].to_u64()), 0.5).sub(mid)
+            face(mut m, q[0], q[1], q[2], out)
+            face(mut m, q[0], q[2], q[3], out)
+        }
+        // The four edges along axis `a`.
+        for s in [0u64, u, v, u + v] {
+            let (b, d) = ((a + 1) % 3, (a + 2) % 3)
+            let q = [id[s * 3 + b], id[(s + side[a]) * 3 + b], id[(s + side[a]) * 3 + d], id[s * 3 + d]]
+            let out = m.at(q[0].to_u64()).lerp(m.at(q[2].to_u64()), 0.5).sub(mid)
+            face(mut m, q[0], q[1], q[2], out)
+            face(mut m, q[0], q[2], q[3], out)
+        }
+    }
+    for k in 0..8u64 { face(mut m, id[k * 3], id[k * 3 + 1], id[k * 3 + 2], m.at(id[k * 3].to_u64()).sub(mid)) }
+}
+/// Turns a profile of (radius, height) round the upright axis.
+fn lathe(mut m: geo.Mesh, at: math.Vec3, profile: [(f32, f32)], sides: u32, c: math.Vec3) {
+    let base = m.vertex_count().to_u32()
+    let n = profile.len()
+    for i in 0..n {
+        let (a, b) = (profile[if i > 0 { i - 1 } else { 0 }], profile[if i + 1 < n { i + 1 } else { i }])
+        let (dr, dy) = (b.0 - a.0, b.1 - a.1)
+        let l = (dr * dr + dy * dy).sqrt().max(0.0001)
+        for k in 0..sides {
+            let t = k.to_f32() / sides.to_f32() * std.f32.TAU
+            let _ = dot(mut m, at.add(v3(profile[i].0 * t.cos(), profile[i].1, profile[i].0 * t.sin())), v3(t.cos() * dy / l, -dr / l, t.sin() * dy / l), c)
+        }
+    }
+    for i in 0..n.to_u32() - 1 { for k in 0..sides {
+        let q = (k + 1) % sides
+        let (a, b, d, e) = (base + i * sides + k, base + i * sides + q, base + (i + 1) * sides + k, base + (i + 1) * sides + q)
+        m.tri(a, d, b)
+        m.tri(b, d, e)
+    } }
+}
+
+/// A colour a little off the given one, another for every call.
+fn Site.vary(mut s: Site, c: math.Vec3, by: f32) -> math.Vec3 {
+    s.count += 1
+    c.scale(1.0 + (nav.noise(91, s.count) - 0.5) * by)
+}
+/// A solid block, seen and walked on, turned by `yaw` about its middle. `lo` and `hi` are its corners before that.
+fn Site.solid(mut s: Site, lo: math.Vec3, hi: math.Vec3, yaw: f32, c: math.Vec3) -> u32 {
+    let at = math.Mat4.from_translation(lo.lerp(hi, 0.5)).mul(math.Mat4.from_rotation_y(yaw))
+    block(mut s.look, at, hi.sub(lo), 0.05, s.vary(c, 0.14))
+    s.world.add(geo.box(hi.sub(lo)), at)
+}
+/// The same, but nobody may stand on it: walls, houses, tables.
+fn Site.wall(mut s: Site, lo: math.Vec3, hi: math.Vec3, yaw: f32, c: math.Vec3) {
+    let at = math.Mat4.from_translation(lo.lerp(hi, 0.5)).mul(math.Mat4.from_rotation_y(yaw))
+    block(mut s.look, at, hi.sub(lo), 0.05, s.vary(c, 0.14))
+    s.block_off(hi.sub(lo), at)
+}
+fn Site.block_off(mut s: Site, size: math.Vec3, at: math.Mat4) {
+    let i = s.world.mesh(geo.box(size))
+    let _ = s.world.place(i, at, nav.BLOCKED, true)
+}
+/// Something only looked at.
+fn Site.trim(mut s: Site, lo: math.Vec3, hi: math.Vec3, c: math.Vec3) { block(mut s.look, math.Mat4.from_translation(lo.lerp(hi, 0.5)), hi.sub(lo), 0.03, s.vary(c, 0.1)) }
+/// A floor with its top at `hi.y`, laid with stones in rows.
+fn Site.floor(mut s: Site, lo: math.Vec3, hi: math.Vec3, stone: f32, c: math.Vec3) {
+    let _ = s.world.add(geo.box(hi.sub(lo)), math.Mat4.from_translation(lo.lerp(hi, 0.5)))
+    block(mut s.look, math.Mat4.from_translation(lo.lerp(hi, 0.5).sub(v3(0.0, 0.03, 0.0))), hi.sub(lo), 0.02, c.scale(0.45))
+    let rows = ((hi.z - lo.z) / stone).round().max(1.0)
+    let deep = (hi.z - lo.z) / rows
+    for r in 0..rows.to_u32() {
+        let z = lo.z + r.to_f32() * deep
+        let x = lo.x
+        while x < hi.x - 0.01 {
+            s.count += 1
+            let w = if x == lo.x { stone * (0.4 + nav.noise(92, s.count)) } else { stone * (1.1 + nav.noise(92, s.count) * 0.7) }
+            let e = if x + w > hi.x - stone * 0.4 { hi.x } else { x + w }
+            let g: f32 = 0.025
+            let tone = s.vary(c, 0.22)
+            quad(mut s.look, [v3(x + g, hi.y, z + g), v3(e - g, hi.y, z + g), v3(e - g, hi.y, z + deep - g), v3(x + g, hi.y, z + deep - g)], math.Vec3.Y, tone)
+            x = e
+        }
+    }
+}
+/// A slab bent along z: `top(t)` and `under(t)` give its height for t from 0 to 1. Used for the arched bridge.
+fn Site.arch(mut s: Site, x0: f32, x1: f32, z0: f32, z1: f32, c: math.Vec3, top: |f32| -> f32 from {}, under: |f32| -> f32 from {}) {
+    let m = geo.Mesh {}
+    let n: u32 = 18
+    for i in 0..n {
+        let (t, u) = (i.to_f32() / n.to_f32(), (i + 1).to_f32() / n.to_f32())
+        let (a, b) = (z0 + (z1 - z0) * t, z0 + (z1 - z0) * u)
+        let tone = s.vary(c, 0.12)
+        quad(mut m, [v3(x0, top(t), a), v3(x1, top(t), a), v3(x1, top(u), b), v3(x0, top(u), b)], math.Vec3.Y, tone)
+        quad(mut m, [v3(x0, under(t), a), v3(x1, under(t), a), v3(x1, under(u), b), v3(x0, under(u), b)], math.Vec3.Y.neg(), tone.scale(0.6))
+        for x in [x0, x1] { quad(mut m, [v3(x, under(t), a), v3(x, top(t), a), v3(x, top(u), b), v3(x, under(u), b)], v3(if x == x0 { -1.0 } else { 1.0 }, 0.0, 0.0), tone.scale(0.85)) }
+    }
+    quad(mut m, [v3(x0, under(0.0), z0), v3(x1, under(0.0), z0), v3(x1, top(0.0), z0), v3(x0, top(0.0), z0)], math.Vec3.Z.neg(), c)
+    quad(mut m, [v3(x0, under(1.0), z1), v3(x1, under(1.0), z1), v3(x1, top(1.0), z1), v3(x0, top(1.0), z1)], math.Vec3.Z, c)
+    let _ = s.world.add(m, math.Mat4.IDENTITY)
+    let base = s.look.vertex_count().to_u32()
+    for f in m.pos { s.look.pos.push(f) }
+    for f in m.nrm { s.look.nrm.push(f) }
+    for f in m.uv { s.look.uv.push(f) }
+    for f in m.color { s.look.color.push(f) }
+    for i in m.idx { s.look.idx.push(base + i) }
+}
+/// Steps climbing along `dir` (±1 on z), each a full block.
+fn Site.stairs(mut s: Site, x0: f32, x1: f32, z: f32, dir: f32, y0: f32, y1: f32, c: math.Vec3) {
+    let n = ((y1 - y0) / 0.2).round()
+    for i in 0..n.to_u32() {
+        let (a, b) = (z + dir * i.to_f32() * 0.4, z + dir * (i.to_f32() + 1.0) * 0.4)
+        let _ = s.solid(v3(x0, y0, a.min(b)), v3(x1, y0 + (y1 - y0) * (i.to_f32() + 1.0) / n, a.max(b)), 0.0, c)
+    }
+}
+fn Site.house(mut s: Site, x: f32, y: f32, z: f32, wide: f32, deep: f32, tall: f32, wall: math.Vec3, roof: math.Vec3) {
+    let (a, b) = (v3(x - wide * 0.5, y, z - deep * 0.5), v3(x + wide * 0.5, y + tall, z + deep * 0.5))
+    s.wall(a, b, 0.0, wall)
+    let (lo, hi, rise, o) = (a.x - 0.35, b.x + 0.35, wide * 0.36, 0.35f32)
+    let (r, ridge, eave) = (s.vary(roof, 0.2), b.y + rise, b.y - 0.15)
+    for k in [-1.0f32, 1.0] {
+        let e = if k < 0.0 { lo } else { hi }
+        let rows: u32 = 7
+        for i in 0..rows {
+            let (t, u) = (i.to_f32() / rows.to_f32(), (i + 1).to_f32() / rows.to_f32())
+            let (p, q) = (v3(e + (x - e) * t, eave + (ridge - eave) * t + 0.12, 0.0), v3(e + (x - e) * u, eave + (ridge - eave) * u + 0.02, 0.0))
+            quad(mut s.look, [v3(p.x, p.y, a.z - o), v3(p.x, p.y, b.z + o), v3(q.x, q.y, b.z + o), v3(q.x, q.y, a.z - o)], v3(k, 1.0, 0.0), s.vary(r, 0.12))
+            quad(mut s.look, [v3(p.x, p.y - 0.12, a.z - o), v3(p.x, p.y - 0.12, b.z + o), v3(p.x, p.y, b.z + o), v3(p.x, p.y, a.z - o)], v3(k, 0.0, 0.0), r.scale(0.5))
+        }
+    }
+    for f in [(a.z, -1.0f32), (b.z, 1.0f32)] {
+        let i = [dot(mut s.look, p, v3(0.0, 0.0, f.1), wall) for p in [v3(a.x, b.y, f.0), v3(b.x, b.y, f.0), v3(x, ridge, f.0)]]
+        face(mut s.look, i[0], i[1], i[2], v3(0.0, 0.0, f.1))
+    }
+    let (wood, glass) = (rgb(0x5a3a22), rgb(0x26323c))
+    s.trim(v3(x - 0.55, y, b.z - 0.05), v3(x + 0.55, y + 2.1, b.z + 0.06), wood)
+    let n = ((wide - 1.0) / 1.7).floor().to_u32()
+    let floors = (tall / 2.6).floor().to_u32()
+    for f in 0..floors { for i in 0..n {
+        let u = x + (i.to_f32() - (n.to_f32() - 1.0) * 0.5) * 1.7
+        if f == 0 && (u - x).abs() < 1.2 { continue }
+        let v = y + 1.1 + f.to_f32() * 2.5
+        s.trim(v3(u - 0.42, v - 0.08, b.z - 0.05), v3(u + 0.42, v + 1.13, b.z + 0.05), wall.scale(1.25))
+        s.trim(v3(u - 0.32, v, b.z - 0.05), v3(u + 0.32, v + 1.05, b.z + 0.07), glass)
+    } }
+}
+fn Site.tree(mut s: Site, x: f32, y: f32, z: f32, tall: f32, slim: bool) {
+    s.block_off(v3(0.5, 3.0, 0.5), math.Mat4.from_translation(v3(x, y + 1.0, z)))
+    s.canopy(x, y, z, tall, slim)
+}
+/// The looks of a tree, for where nobody walks.
+fn Site.canopy(mut s: Site, x: f32, y: f32, z: f32, tall: f32, slim: bool) {
+    let c = s.vary(if slim { rgb(0x2f5a30) } else { rgb(0x5f8a34) }, 0.35)
+    lathe(mut s.look, v3(x, y, z), [(0.22, 0.0), (0.15, 0.6), (0.13, tall * 0.5)], 8, rgb(0x5b4632))
+    if slim {
+        lathe(mut s.look, v3(x, y, z), [(0.0, 0.5), (0.55, 0.9), (0.72, tall * 0.3), (0.5, tall * 0.65), (0.0, tall)], 10, c)
+        return
+    }
+    for k in 0..5u32 {
+        s.count += 1
+        let (a, r) = (k.to_f32() * 1.257 + nav.noise(93, s.count), tall * (0.2 + 0.08 * nav.noise(94, s.count)))
+        let out: f32 = if k == 0 { 0.0 } else { tall * 0.17 }
+        let up = if k == 0 { tall * 0.8 } else { tall * (0.55 + 0.12 * nav.noise(95, s.count)) }
+        lathe(mut s.look, v3(x + a.cos() * out, y + up, z + a.sin() * out), [(0.0, -r * 0.8), (r * 0.7, -r * 0.6), (r, 0.0), (r * 0.75, r * 0.55), (0.0, r * 0.85)], 9, s.vary(c, 0.2))
+    }
+}

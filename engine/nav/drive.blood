@@ -1,0 +1,217 @@
+namespace nav
+
+/// Where a car stands: the middle of its rear axle, and its heading. Heading 0 looks along -Z, like a model turned by
+/// `Mat4.from_rotation_y(heading)`.
+@derive(Copy) pub struct Pose { pub pos: math.Vec3, pub heading: f32, pub reverse: bool = false }
+@derive(Copy) pub struct Car {
+    /// Tightest circle the rear axle can drive, metres.
+    pub turn_radius: f32 = 5.0
+    /// Whether it may back up, and how many metres of driving forwards a metre of that is worth.
+    pub reverse: bool = true
+    pub reverse_cost: f32 = 2.0
+    /// Metres of detour each change between forwards and backwards is worth.
+    pub shift_cost: f32 = 4.0
+}
+fn ahead_of(h: f32) -> (f32, f32) { (-h.sin(), -h.cos()) }
+/// A pose `d` metres further on a circle of the given curvature (1 / radius, left positive), driven backwards when `d` is negative.
+fn drive_on(p: Pose, curve: f32, d: f32) -> Pose {
+    let h = p.heading + curve * d
+    // The chord of the arc points along the mean heading.
+    let half = curve * d * 0.5
+    let l = if half.abs() < 0.0001 { d } else { d * half.sin() / half }
+    let (x, z) = ahead_of(p.heading + half)
+    Pose { pos: math.Vec3.new(p.pos.x + x * l, p.pos.y, p.pos.z + z * l), heading: h, reverse: d < 0.0 }
+}
+fn wrap_angle(a: f32) -> f32 { std.f32.rem_euclid(a + std.f32.PI, std.f32.TAU) - std.f32.PI }
+
+@derive(Copy) struct Drive { spot: Spot, heading: f32, g: f32, from: u32, curve: f32, gear: f32, shut: bool = false }
+const HEADINGS: f32 = 48.0
+const STROKE: f32 = 1.2
+
+/// A way a car can really drive, as poses about 0.6 m apart; empty when there is none. There are no lanes: it uses all of
+/// the mesh, which should be baked with a radius of half the car's length or a little less. Hybrid A* (Dolgov, Thrun,
+/// Montemerlo and Diebel 2008): short arcs are tried from every pose, and Dubins curves from there to the goal.
+pub fn Mesh.drive(m: Mesh, mut s: Search, from: Pose, to: Pose, car: Car, f: Filter) -> Vec<Pose> {
+    let ground = Filter { links: false, ..f }
+    let (a, b) = (m.nearest_where(from.pos, 2.0, f.allow), m.nearest_where(to.pos, 2.0, f.allow))
+    if !a.found() || !b.found() { return [] }
+    let left = m.field(mut s, [b], ground, [])
+    if left.distance(m, a) == std.f32.INFINITY { return [] }
+    let goal = Pose { pos: b.pos, heading: to.heading }
+    let known: Map<i64, u32> = Map.new()
+    let seen: Vec<Drive> = [Drive { spot: a, heading: from.heading, g: 0.0, from: 0, curve: 0.0, gear: 1.0 }]
+    s.size = 0
+    s.opened = 0
+    s.push(Entry { f: 0.0, r: 0 })
+    let curves = [0.0f32, 1.0f32, -1.0f32, 0.5f32, -0.5f32]
+    while s.size > 0 && s.opened < 60000 {
+        let i = s.pop().r
+        let d = seen[i.to_u64()]
+        if d.shut { continue }
+        seen[i.to_u64()].shut = true
+        s.opened += 1
+        let here = Pose { pos: d.spot.pos, heading: d.heading }
+        let away = left.distance(m, d.spot)
+        // Close by every pose tries the direct curve, further off only some.
+        if away < car.turn_radius * 3.0 || s.opened % 16 == 1 {
+            let last = m.dubins(d.spot, here, goal, car.turn_radius, ground)
+            if last.len() > 0 { return trace(seen, i, last) }
+        }
+        for gear in [1.0f32, -1.0f32] {
+            if gear < 0.0 && !car.reverse { continue }
+            for c in curves {
+                let curve = c / car.turn_radius
+                let e = drive_on(here, curve, gear * STROKE)
+                let mid = drive_on(here, curve, gear * STROKE * 0.5)
+                let half = m.raycast(d.spot, mid.pos, ground)
+                if half.t < 1.0 { continue }
+                let end = m.raycast(half.at, e.pos, ground)
+                if end.t < 1.0 { continue }
+                let g = d.g + STROKE * (if gear < 0.0 { car.reverse_cost } else { 1.0 }) + c.abs() * 0.05 + (if gear != d.gear && i != 0 { car.shift_cost } else { 0.0 })
+                let h = std.f32.rem_euclid(e.heading, std.f32.TAU)
+                let key = ((((e.pos.x - m.ox) / 0.6).to_i64() << 40) | (((e.pos.z - m.oz) / 0.6).to_i64() << 16) | ((h / std.f32.TAU * HEADINGS).to_i64() << 8) | ((end.at.pos.y * 0.5).floor().to_i64() & 255))
+                let n = Drive { spot: end.at, heading: h, g, from: i, curve, gear }
+                let r = left.distance(m, end.at)
+                if r == std.f32.INFINITY { continue }
+                let k = seen.len().to_u32()
+                if known.lookup(key) is .Some(o) {
+                    if seen[o.to_u64()].shut || seen[o.to_u64()].g <= g { continue }
+                    seen[o.to_u64()].shut = true
+                }
+                known.insert(key, k)
+                seen.push(n)
+                s.push(Entry { f: g + r, r: k })
+            }
+        }
+    }
+    []
+}
+fn trace(seen: [Drive], last: u32, move tail: Vec<Pose>) -> Vec<Pose> {
+    let chain: Vec<u32> = []
+    let i = last
+    while i != 0 {
+        chain.push(i)
+        i = seen[i.to_u64()].from
+    }
+    chain.reverse()
+    let out: Vec<Pose> = [Pose { pos: seen[0].spot.pos, heading: seen[0].heading }]
+    for k in chain {
+        let d = seen[k.to_u64()]
+        let o = seen[d.from.to_u64()]
+        let mid = drive_on(Pose { pos: o.spot.pos, heading: o.heading }, d.curve, d.gear * STROKE * 0.5)
+        mid.pos.y = (o.spot.pos.y + d.spot.pos.y) * 0.5
+        out.push(mid)
+        out.push(Pose { pos: d.spot.pos, heading: d.heading, reverse: d.gear < 0.0 })
+    }
+    for p in tail { out.push(p) }
+    out
+}
+/// The shortest curve of at most three arcs and straights between two poses, driven forwards (Dubins 1957), if it
+/// stays on the mesh.
+fn Mesh.dubins(m: Mesh, on: Spot, a: Pose, b: Pose, r: f32, f: Filter) -> Vec<Pose> {
+    // In the frame of the start, with x ahead, y to the left and the radius as unit.
+    let (fx, fz) = ahead_of(a.heading)
+    let (dx, dz) = ((b.pos.x - a.pos.x) / r, (b.pos.z - a.pos.z) / r)
+    let (x, y) = (dx * fx + dz * fz, dx * fz - dz * fx)
+    let d = (x * x + y * y).sqrt()
+    let th = std.f32.atan2(y, x)
+    let (al, be) = (turn_of(-th), turn_of(b.heading - a.heading - th))
+    let (sa, ca, sb, cb, cab) = (al.sin(), al.cos(), be.sin(), be.cos(), (al - be).cos())
+    let none = std.f32.INFINITY
+    let words: Vec<(f32, f32, f32, f32, f32, f32)> = []
+    let p2 = 2.0 + d * d - 2.0 * cab + 2.0 * d * (sa - sb)
+    if p2 >= 0.0 {
+        let t = std.f32.atan2(cb - ca, d + sa - sb)
+        words.push((1.0, 0.0, 1.0, turn_of(t - al), p2.sqrt(), turn_of(be - t)))
+    }
+    let p2 = 2.0 + d * d - 2.0 * cab + 2.0 * d * (sb - sa)
+    if p2 >= 0.0 {
+        let t = std.f32.atan2(ca - cb, d - sa + sb)
+        words.push((-1.0, 0.0, -1.0, turn_of(al - t), p2.sqrt(), turn_of(t - be)))
+    }
+    let p2 = d * d - 2.0 + 2.0 * cab + 2.0 * d * (sa + sb)
+    if p2 >= 0.0 {
+        let p = p2.sqrt()
+        let t = std.f32.atan2(-ca - cb, d + sa + sb) - std.f32.atan2(-2.0, p)
+        words.push((1.0, 0.0, -1.0, turn_of(t - al), p, turn_of(t - be)))
+    }
+    let p2 = d * d - 2.0 + 2.0 * cab - 2.0 * d * (sa + sb)
+    if p2 >= 0.0 {
+        let p = p2.sqrt()
+        let t = std.f32.atan2(ca + cb, d - sa - sb) - std.f32.atan2(2.0, p)
+        words.push((-1.0, 0.0, 1.0, turn_of(al - t), p, turn_of(be - t)))
+    }
+    let q = (6.0 - d * d + 2.0 * cab + 2.0 * d * (sa - sb)) / 8.0
+    if q.abs() <= 1.0 {
+        let p = turn_of(std.f32.TAU - q.acos())
+        let t = turn_of(al - std.f32.atan2(ca - cb, d - sa + sb) + p * 0.5)
+        words.push((-1.0, 1.0, -1.0, t, p, turn_of(al - be - t + p)))
+    }
+    let q = (6.0 - d * d + 2.0 * cab + 2.0 * d * (sb - sa)) / 8.0
+    if q.abs() <= 1.0 {
+        let p = turn_of(std.f32.TAU - q.acos())
+        let t = turn_of(-al + std.f32.atan2(-ca + cb, d + sa - sb) + p * 0.5)
+        words.push((1.0, -1.0, 1.0, t, p, turn_of(be - al - t + p)))
+    }
+    for _try in 0..words.len() {
+        let (best, at) = (none, 0u64)
+        for k in 0..words.len() {
+            let l = words[k].3 + words[k].4 + words[k].5
+            if l < best {
+                best = l
+                at = k
+            }
+        }
+        if best == none { break }
+        let w = words[at]
+        words[at].3 = none
+        let out = m.follow_arcs(on, a, [(w.0, w.3), (w.1, w.4), (w.2, w.5)], r, f)
+        // Rounding could leave the word short of the goal: only a curve that arrives counts.
+        if out.len() > 0 && flat_near(out[out.len() - 1].pos, b.pos, 0.15) && wrap_angle(out[out.len() - 1].heading - b.heading).abs() < 0.05 { return out }
+    }
+    []
+}
+fn turn_of(a: f32) -> f32 {
+    let t = std.f32.rem_euclid(a, std.f32.TAU)
+    if t > std.f32.TAU - 0.0001 { 0.0 } else { t }
+}
+fn Mesh.follow_arcs(m: Mesh, on: Spot, a: Pose, arcs: [(f32, f32)], r: f32, f: Filter) -> Vec<Pose> {
+    let out: Vec<Pose> = []
+    let p = a
+    let s = on
+    for (c, l) in arcs {
+        let len = l * r
+        let n = (len / 0.6).ceil().to_u32()
+        for _i in 0..n {
+            p = drive_on(p, c / r, len / n.to_f32())
+            let e = m.raycast(s, p.pos, f)
+            if e.t < 1.0 { return [] }
+            s = e.at
+            p.pos.y = s.pos.y
+            out.push(p)
+        }
+    }
+    out
+}
+/// Steering for a car on its way: the curvature (left positive) that leads to the point of the path `look` metres on, and
+/// whether to back up. `at` is the pose reached so far; start it at 0 (pure pursuit, Coulter 1992).
+pub fn pursue(way: [Pose], mut at: u64, car: Pose, look: f32) -> (f32, bool) {
+    if way.len() == 0 { return (0.0, false) }
+    // Move on to the nearest pose ahead, but never past a change of gear before reaching it.
+    let best = car.pos.distance_sq(way[at].pos)
+    for k in at + 1..std.num.min(at + 12, way.len()) {
+        if way[k].reverse != way[at].reverse && !flat_near(car.pos, way[k - 1].pos, 0.6) && k > at + 1 { break }
+        let d = car.pos.distance_sq(way[k].pos)
+        if d <= best {
+            best = d
+            at = k
+        }
+    }
+    let back = way[std.num.min(at + 1, way.len() - 1)].reverse
+    let k = at
+    while k + 1 < way.len() && way[k + 1].reverse == back && car.pos.distance(way[k].pos) < look { k += 1 }
+    let (fx, fz) = ahead_of(car.heading)
+    let (dx, dz) = (way[k].pos.x - car.pos.x, way[k].pos.z - car.pos.z)
+    let d2 = (dx * dx + dz * dz).max(0.01)
+    (2.0 * (dx * fz - dz * fx) / d2, back)
+}

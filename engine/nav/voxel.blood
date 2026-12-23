@@ -1,0 +1,396 @@
+namespace nav
+
+/// World triangles sorted by tile, for the tiles being built.
+struct Soup {
+    tri: Vec<f32> = []
+    shape: Vec<u32> = []
+    first: Vec<u32> = []
+    item: Vec<u32> = []
+}
+/// Tiles `x0..x1` by `z0..z1` of a grid whose tile (0, 0) starts at `ox, oz`.
+@derive(Copy) struct Span2 { x0: i32, z0: i32, x1: i32, z1: i32 }
+@derive(Copy) struct Grid { ox: f32, oz: f32, side: f32, pad: f32 }
+
+fn Grid.cover(g: Grid, lo_x: f32, lo_z: f32, hi_x: f32, hi_z: f32, r: Span2) -> Span2 {
+    Span2 {
+        x0: std.num.max(((lo_x - g.pad - g.ox) / g.side).floor().to_i32(), r.x0)
+        z0: std.num.max(((lo_z - g.pad - g.oz) / g.side).floor().to_i32(), r.z0)
+        x1: std.num.min(((hi_x + g.pad - g.ox) / g.side).floor().to_i32() + 1, r.x1)
+        z1: std.num.min(((hi_z + g.pad - g.oz) / g.side).floor().to_i32() + 1, r.z1)
+    }
+}
+fn Soup.gather(w: World, g: Grid, r: Span2) -> Soup {
+    let s = Soup {}
+    let lo_x = g.ox + r.x0.to_f32() * g.side - g.pad
+    let lo_z = g.oz + r.z0.to_f32() * g.side - g.pad
+    let hi_x = g.ox + r.x1.to_f32() * g.side + g.pad
+    let hi_z = g.oz + r.z1.to_f32() * g.side + g.pad
+    for k in 0..w.shapes.len() {
+        let p = w.shapes[k]
+        if !p.on || p.lo.x > hi_x || p.hi.x < lo_x || p.lo.z > hi_z || p.hi.z < lo_z { continue }
+        let m = w.meshes[p.mesh.to_u64()]
+        let at: Vec<math.Vec3> = Vec.filled(m.vertex_count(), math.Vec3.ZERO)
+        for i in 0..at.len() { at[i] = p.at.transform_point3(m.at(i)) }
+        for t in 0..m.triangle_count() {
+            let (a, b, c) = (at[m.idx[t * 3].to_u64()], at[m.idx[t * 3 + 1].to_u64()], at[m.idx[t * 3 + 2].to_u64()])
+            let (lo, hi) = (a.min(b).min(c), a.max(b).max(c))
+            if lo.x > hi_x || hi.x < lo_x || lo.z > hi_z || hi.z < lo_z { continue }
+            for v in [a, b, c] {
+                s.tri.push(v.x)
+                s.tri.push(v.y)
+                s.tri.push(v.z)
+            }
+            s.shape.push(k.to_u32())
+        }
+    }
+    let nx = r.x1 - r.x0
+    let n = (nx * (r.z1 - r.z0)).to_u64()
+    s.first = Vec.filled(n + 1, 0u32)
+    for pass in 0..2u32 {
+        for t in 0..s.shape.len() {
+            let o = t * 9
+            let q = g.cover(s.tri[o].min(s.tri[o + 3]).min(s.tri[o + 6]), s.tri[o + 2].min(s.tri[o + 5]).min(s.tri[o + 8]), s.tri[o].max(s.tri[o + 3]).max(s.tri[o + 6]), s.tri[o + 2].max(s.tri[o + 5]).max(s.tri[o + 8]), r)
+            for z in q.z0..q.z1 { for x in q.x0..q.x1 {
+                let c = ((z - r.z0) * nx + x - r.x0).to_u64()
+                if pass == 0 { s.first[c + 1] += 1 } else {
+                    s.item[s.first[c].to_u64()] = t.to_u32()
+                    s.first[c] += 1
+                }
+            } }
+        }
+        if pass == 0 {
+            for c in 0..n { s.first[c + 1] += s.first[c] }
+            s.item = Vec.filled(s.first[n].to_u64(), 0u32)
+        } else {
+            for c in 0..n { s.first[n - c] = s.first[n - c - 1] }
+            s.first[0] = 0
+        }
+    }
+    s
+}
+
+/// Solid matter in each column of a tile: a sorted list of intervals per column.
+struct Solid {
+    /// Columns per side, padding included.
+    n: u64
+    head: Vec<i32>
+    lo: Vec<f32> = []
+    hi: Vec<f32> = []
+    area: Vec<u8> = []
+    next: Vec<i32> = []
+}
+const TOUCH: f32 = 0.01
+/// Adds matter. Tops within `step` of each other melt into one surface, walkable if either was.
+fn Solid.add(mut s: Solid, col: u64, lo: f32, hi: f32, area: u8, step: f32) {
+    let (l, h, a) = (lo, hi, area)
+    let prev: i32 = -1
+    let cur = s.head[col]
+    let slot: i32 = -1
+    while cur >= 0 {
+        let c = cur.to_u64()
+        if s.lo[c] > h + TOUCH { break }
+        let nx = s.next[c]
+        if s.hi[c] < l - TOUCH {
+            prev = cur
+            cur = nx
+            continue
+        }
+        let top = s.hi[c]
+        if (top - h).abs() <= step { if a == BLOCKED { a = s.area[c] } } else if top > h { a = s.area[c] }
+        l = l.min(s.lo[c])
+        h = h.max(top)
+        slot = cur
+        if prev < 0 { s.head[col] = nx } else { s.next[prev.to_u64()] = nx }
+        cur = nx
+    }
+    if slot < 0 {
+        slot = s.lo.len().to_i32()
+        s.lo.push(l)
+        s.hi.push(h)
+        s.area.push(a)
+        s.next.push(cur)
+    } else {
+        let k = slot.to_u64()
+        s.lo[k] = l
+        s.hi[k] = h
+        s.area[k] = a
+        s.next[k] = cur
+    }
+    if prev < 0 { s.head[col] = slot } else { s.next[prev.to_u64()] = slot }
+}
+
+/// Splits a convex polygon at `axis == at`; returns how many corners landed below and above.
+fn cut(src: [f32], n: u64, axis: u64, at: f32, mut below: [f32], mut above: [f32]) -> (u64, u64) {
+    let (b, a): (u64, u64) = (0, 0)
+    let j = n - 1
+    for i in 0..n {
+        let (d0, d1) = (src[j * 3 + axis] - at, src[i * 3 + axis] - at)
+        if (d0 < 0.0 && d1 > 0.0) || (d0 > 0.0 && d1 < 0.0) {
+            let t = d0 / (d0 - d1)
+            for k in 0..3u64 {
+                let v = if k == axis { at } else { src[j * 3 + k] + (src[i * 3 + k] - src[j * 3 + k]) * t }
+                below[b * 3 + k] = v
+                above[a * 3 + k] = v
+            }
+            b += 1
+            a += 1
+        }
+        if d1 <= 0.0 {
+            for k in 0..3u64 { below[b * 3 + k] = src[i * 3 + k] }
+            b += 1
+        }
+        if d1 >= 0.0 {
+            for k in 0..3u64 { above[a * 3 + k] = src[i * 3 + k] }
+            a += 1
+        }
+        j = i
+    }
+    (b, a)
+}
+/// Where the middle of a column passes through a surface: `turn` is +1 going in, -1 coming out.
+@derive(Copy) struct Cross { col: u32, y: f32, turn: i32 }
+// The probe is a little off centre so that it never runs along an edge people drew on a round number.
+const PROBE_X: f32 = 0.5137
+const PROBE_Z: f32 = 0.4871
+
+fn inside(px: f32, pz: f32, v: [f32]) -> bool {
+    let pos = false
+    let neg = false
+    let j: u64 = 2
+    for i in 0..3u64 {
+        // Each edge is measured from its smaller end, so both triangles that share it agree.
+        let flip = v[i * 3] < v[j * 3] || (v[i * 3] == v[j * 3] && v[i * 3 + 2] < v[j * 3 + 2])
+        let (p, q) = if flip { (i, j) } else { (j, i) }
+        let e = (v[q * 3] - v[p * 3]) * (pz - v[p * 3 + 2]) - (v[q * 3 + 2] - v[p * 3 + 2]) * (px - v[p * 3])
+        if (e > 0.0) != flip { pos = true } else { neg = true }
+        j = i
+    }
+    pos != neg
+}
+
+/// Corners a hair off a voxel border go onto it, so walls built on the grid fill whole voxels.
+fn snap(v: f32) -> f32 {
+    let r = v.round()
+    if (v - r).abs() < 0.01 { r } else { v }
+}
+/// Voxels an extent touches. A wall that lies exactly between two belongs to the one behind its face.
+fn reach(lo: f32, hi: f32, normal: f32, last: i32) -> (i32, i32) {
+    let a = lo.floor().to_i32()
+    let b = hi.ceil().to_i32() - 1
+    if b < a {
+        let k = if normal > 0.0 { b } else { a }
+        a = k
+        b = k
+    }
+    (std.num.max(a, 0), std.num.min(b, last))
+}
+/// Everything solid in one tile. Columns are `cell` wide, the first at `ox, oz`.
+fn solidify(w: World, soup: Soup, slot: u64, n: u64, ox: f32, oz: f32, d: Bake) -> Solid {
+    let cap = n * n * 2
+    let s = Solid { n, head: Vec.filled(n * n, -1i32), lo: Vec.with_capacity(cap), hi: Vec.with_capacity(cap), area: Vec.with_capacity(cap), next: Vec.with_capacity(cap) }
+    let cs = d.cell
+    let steep = d.walker.slope.cos()
+    for g in w.grounds {
+        let side = (g.n - 1).to_f32() * g.cell
+        for z in 0..n {
+            let pz = oz + (z.to_f32() + 0.5) * cs
+            if pz < g.origin_z || pz > g.origin_z + side { continue }
+            for x in 0..n {
+                let px = ox + (x.to_f32() + 0.5) * cs
+                if px < g.origin_x || px > g.origin_x + side { continue }
+                let h = g.height(px, pz)
+                let e = g.cell * 0.5
+                let gx = (g.height(px + e, pz) - g.height(px - e, pz)) / (2.0 * e)
+                let gz = (g.height(px, pz + e) - g.height(px, pz - e)) / (2.0 * e)
+                let up = 1.0 / (1.0 + gx * gx + gz * gz).sqrt()
+                s.add(z * n + x, -100000.0, h, if up < steep { BLOCKED } else { ground_area(g.kind(px, pz)) }, d.walker.step)
+            }
+        }
+    }
+    let v: Vec<f32> = Vec.filled(9, 0.0f32)
+    let rest: Vec<f32> = Vec.filled(36, 0.0f32)
+    let row: Vec<f32> = Vec.filled(36, 0.0f32)
+    let tail: Vec<f32> = Vec.filled(36, 0.0f32)
+    let piece: Vec<f32> = Vec.filled(36, 0.0f32)
+    let swap: Vec<f32> = Vec.filled(36, 0.0f32)
+    let cross: Vec<Cross> = []
+    let (from, to) = (soup.first[slot].to_u64(), soup.first[slot + 1].to_u64())
+    let last = n.to_i32() - 1
+    for k in from..to {
+        let t = soup.item[k].to_u64()
+        for i in 0..3u64 {
+            v[i * 3] = snap((soup.tri[t * 9 + i * 3] - ox) / cs)
+            v[i * 3 + 1] = soup.tri[t * 9 + i * 3 + 1]
+            v[i * 3 + 2] = snap((soup.tri[t * 9 + i * 3 + 2] - oz) / cs)
+        }
+        let (e1x, e1y, e1z) = (v[3] - v[0], v[4] - v[1], v[5] - v[2])
+        let (e2x, e2y, e2z) = (v[6] - v[0], v[7] - v[1], v[8] - v[2])
+        // The normal with x and z in cells and y in metres.
+        let (nx, ny, nz) = (e1y * e2z - e1z * e2y, e1z * e2x - e1x * e2z, e1x * e2y - e1y * e2x)
+        let len = (nx * nx + nz * nz + ny * ny * cs * cs).sqrt()
+        let shape = w.shapes[soup.shape[t].to_u64()]
+        let area = if ny * cs >= steep * len && len > 0.0 { shape.area } else { BLOCKED }
+        let (z0, z1) = reach(v[2].min(v[5]).min(v[8]), v[2].max(v[5]).max(v[8]), nz, last)
+        for i in 0..9u64 { rest[i] = v[i] }
+        let left: u64 = 3
+        if z0 > 0 {
+            let (_, m) = cut(rest, left, 2, z0.to_f32(), mut row, mut swap)
+            std.mem.swap(mut rest, mut swap)
+            left = m
+        }
+        for z in z0..z1 + 1 {
+            if left < 3 { break }
+            let (rn, m) = cut(rest, left, 2, (z + 1).to_f32(), mut row, mut swap)
+            std.mem.swap(mut rest, mut swap)
+            left = m
+            if rn < 3 { continue }
+            let (x_lo, x_hi) = (row[0], row[0])
+            for i in 1..rn {
+                x_lo = x_lo.min(row[i * 3])
+                x_hi = x_hi.max(row[i * 3])
+            }
+            let (x0, x1) = reach(x_lo, x_hi, nx, last)
+            let rm = rn
+            if x0 > 0 {
+                let (_, q) = cut(row, rm, 0, x0.to_f32(), mut piece, mut tail)
+                std.mem.swap(mut row, mut tail)
+                rm = q
+            }
+            for x in x0..x1 + 1 {
+                if rm < 3 { break }
+                let (pn, q) = cut(row, rm, 0, (x + 1).to_f32(), mut piece, mut tail)
+                std.mem.swap(mut row, mut tail)
+                rm = q
+                if pn < 3 { continue }
+                let (y0, y1) = (piece[1], piece[1])
+                for i in 1..pn {
+                    y0 = y0.min(piece[i * 3 + 1])
+                    y1 = y1.max(piece[i * 3 + 1])
+                }
+                let col = z.to_u64() * n + x.to_u64()
+                let (px, pz) = (x.to_f32() + PROBE_X, z.to_f32() + PROBE_Z)
+                if ny != 0.0 {
+                    let y = v[1] - (nx * (px - v[0]) + nz * (pz - v[2])) / ny
+                    if area != BLOCKED { y1 = y.max(y0).min(y1) }
+                    if shape.solid && inside(px, pz, v) { cross.push(Cross { col: col.to_u32(), y, turn: if ny < 0.0 { 1 } else { -1 } }) }
+                }
+                s.add(col, y0, y1, area, d.walker.step)
+            }
+        }
+        let done = k + 1 == to || soup.shape[soup.item[k + 1].to_u64()] != soup.shape[t]
+        if done && cross.len() > 0 {
+            cross.sort_by { a, b => if a.col != b.col { a.col.cmp(b.col) } else if a.y < b.y { .Less } else if a.y > b.y { .Greater } else { b.turn.cmp(a.turn) } }
+            let depth: i32 = 0
+            for i in 0..cross.len() {
+                let c = cross[i]
+                if i == 0 || cross[i - 1].col != c.col { depth = 0 }
+                if depth > 0 { s.add(c.col.to_u64(), cross[i - 1].y, c.y, BLOCKED, d.walker.step) }
+                depth = std.num.max(depth + c.turn, 0)
+            }
+            cross.clear()
+        }
+    }
+    s
+}
+
+/// The surfaces in a tile somebody could stand on, joined to their neighbours.
+/// Sides are 0 +x, 1 -z, 2 -x, 3 +z: counter-clockwise seen from above.
+struct Floors {
+    n: u64
+    /// Floors of column c are `first[c]..first[c + 1]`.
+    first: Vec<u32>
+    y: Vec<f32> = []
+    area: Vec<u16> = []
+    /// Four neighbours per floor, -1 where one cannot step.
+    link: Vec<i32> = []
+}
+fn side_x(s: u64) -> i32 { if s == 0 { 1 } else if s == 2 { -1 } else { 0 } }
+fn side_z(s: u64) -> i32 { if s == 3 { 1 } else if s == 1 { -1 } else { 0 } }
+
+fn Floors.new(s: Solid, d: Bake) -> Floors {
+    let n = s.n
+    let f = Floors { n, first: Vec.filled(n * n + 1, 0u32) }
+    let roof: Vec<f32> = []
+    for c in 0..n * n {
+        f.first[c] = f.y.len().to_u32()
+        let i = s.head[c]
+        let (under, under_area) = (std.f32.NEG_INFINITY, BLOCKED)
+        while i >= 0 {
+            let k = i.to_u64()
+            i = s.next[k]
+            let open = if i < 0 { std.f32.INFINITY } else { s.lo[i.to_u64()] }
+            // A small thing hanging just above walkable ground is a step.
+            let a = if s.area[k] == BLOCKED && under_area != BLOCKED && s.hi[k] - under <= d.walker.step { under_area } else { s.area[k] }
+            under = s.hi[k]
+            under_area = s.area[k]
+            if a != BLOCKED && open - under >= d.walker.height {
+                f.y.push(under)
+                roof.push(open)
+                f.area.push(a.to_u16())
+            }
+        }
+    }
+    f.first[n * n] = f.y.len().to_u32()
+    f.link = Vec.filled(f.y.len() * 4, -1i32)
+    let m = n.to_i32()
+    for z in 0..m { for x in 0..m {
+        let c = (z * m + x).to_u64()
+        for i in f.first[c].to_u64()..f.first[c + 1].to_u64() {
+            for q in 0..4u64 {
+                let (ax, az) = (x + side_x(q), z + side_z(q))
+                if ax < 0 || az < 0 || ax >= m || az >= m { continue }
+                let b = (az * m + ax).to_u64()
+                for j in f.first[b].to_u64()..f.first[b + 1].to_u64() {
+                    if (f.y[i] - f.y[j]).abs() <= d.walker.step && roof[i].min(roof[j]) - f.y[i].max(f.y[j]) >= d.walker.height {
+                        f.link[i * 4 + q] = j.to_i32()
+                        break
+                    }
+                }
+            }
+        }
+    } }
+    f
+}
+/// Takes away floors closer than the walker's radius to a wall or an edge. The distance is a vector to the nearest
+/// blocked side, carried across the grid twice (Danielsson 1980), so round corners stay round.
+fn Floors.erode(mut f: Floors, radius_cells: f32) {
+    let n = f.y.len()
+    let dx: Vec<f32> = Vec.filled(n, 1000.0f32)
+    let dz: Vec<f32> = Vec.filled(n, 1000.0f32)
+    for i in 0..n {
+        let best: f32 = 1000.0
+        for q in 0..4u64 {
+            let j = f.link[i * 4 + q]
+            let (hx, hz) = (side_x(q).to_f32() * 0.5, side_z(q).to_f32() * 0.5)
+            if j < 0 {
+                if best > 0.25 {
+                    best = 0.25
+                    dx[i] = hx
+                    dz[i] = hz
+                }
+            } else if f.link[j.to_u64() * 4 + (q + 1) % 4] < 0 && best > 0.5 {
+                best = 0.5
+                dx[i] = hx + side_x((q + 1) % 4).to_f32() * 0.5
+                dz[i] = hz + side_z((q + 1) % 4).to_f32() * 0.5
+            }
+        }
+    }
+    for pass in 0..4u32 {
+        for t in 0..n {
+            let i = if pass % 2 == 0 { t } else { n - 1 - t }
+            let best = dx[i] * dx[i] + dz[i] * dz[i]
+            for q in 0..4u64 {
+                let j = f.link[i * 4 + q]
+                if j < 0 { continue }
+                let (vx, vz) = (dx[j.to_u64()] + side_x(q).to_f32(), dz[j.to_u64()] + side_z(q).to_f32())
+                let e = vx * vx + vz * vz
+                if e < best {
+                    best = e
+                    dx[i] = vx
+                    dz[i] = vz
+                }
+            }
+        }
+    }
+    for i in 0..n { if dx[i] * dx[i] + dz[i] * dz[i] < radius_cells * radius_cells { f.area[i] = 0 } }
+}
