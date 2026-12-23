@@ -31,11 +31,14 @@ let page = """
 let watch = """
 { const s = window.seen = { problems: [], said: '', first: 0, whole: 0, smooth: 0, made: 0 }, now = () => performance.now(), cold = \(option("cold") != nil); let device, last = 0, at = 0, fresh = false; const used = new WeakSet()
 addEventListener('error', e => s.problems.push(e.message)); addEventListener('unhandledrejection', e => s.problems.push(String(e.reason)))
-{ const f = console.error; console.error = (...a) => { if (s.said.length < 600) s.said += a.join(' ') + '\\n'; f(...a) } }
+for (const n of ['error', 'info']) { const f = console[n]; console[n] = (...a) => { if (s.said.length < 600 && (n === 'error' || /a long start/.test(a[0]))) s.said += a.join(' ') + '\\n'; f(...a) } }
 if (window.GPUAdapter) { const ask = GPUAdapter.prototype.requestDevice, next = GPUCanvasContext.prototype.getCurrentTexture, make = GPUDevice.prototype.createShaderModule
   GPUAdapter.prototype.requestDevice = async function (d) { return device = await ask.call(this, d) }
   GPUCanvasContext.prototype.getCurrentTexture = function () { if (!s.asked || fresh) { s.asked = true; fresh = false; setTimeout(() => device.queue.onSubmittedWorkDone().then(() => { s.whole = now(); s.first ||= s.whole })) } return next.call(this) }
-  for (const p of [GPURenderPassEncoder.prototype, GPUComputePassEncoder.prototype]) { const f = p.setPipeline; p.setPipeline = function (x) { if (!used.has(x)) { used.add(x); fresh = true } return f.call(this, x) } }
+  // The host also writes commands that it does not send, to see which pipelines they need: only finished ones count.
+  const E = GPUCommandEncoder.prototype, end = E.finish; E.finish = function (d) { for (const x of this.uses ?? []) if (!used.has(x)) { used.add(x); fresh = true } return end.call(this, d) }
+  for (const n of ['beginRenderPass', 'beginComputePass']) { const f = E[n]; E[n] = function (d) { const p = f.call(this, d); p.uses = this.uses ??= []; return p } }
+  for (const p of [GPURenderPassEncoder.prototype, GPUComputePassEncoder.prototype]) { const f = p.setPipeline; p.setPipeline = function (x) { this.uses.push(x); return f.call(this, x) } }
   for (const n of ['createTexture', 'createRenderPipelineAsync', 'createComputePipelineAsync', 'createRenderPipeline', 'createComputePipeline']) { const f = GPUDevice.prototype[n]; GPUDevice.prototype[n] = function (d) { if (n !== 'createTexture' || now() - s.whole < 1e4) s.made = now(); return f.call(this, d) } }
   // A comment would not do: WebKit's own translation drops it, and the cache behind sees the same text.
   if (cold) GPUDevice.prototype.createShaderModule = function (d) { return make.call(this, { ...d, code: d.code.replace(/(?<![\\w.])(\\d+\\.\\d+)(?=[^\\w.]|f\\b)/g, x => +x ? (+x * (1 - 1e-6 * (1 + 8 * Math.random()))).toPrecision(9).replace(/^(\\d+)$/, '$1.0') : x) }) } }
