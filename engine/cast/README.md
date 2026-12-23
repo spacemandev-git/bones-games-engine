@@ -45,14 +45,14 @@ picture of hairs (no file); the nearest level has 320 narrow ones and 120 single
 
 | | triangles near / middle / far | made in |
 | --- | --- | --- |
-| ranger | 65,880 / 23,534 / 8,718 | 24 ms |
-| explorer | 48,362 / 16,212 / 5,888 | 17 ms |
-| knight | 73,060 / 27,822 / 10,502 | 27 ms |
-| witch | 61,366 / 22,512 / 8,534 | 27 ms |
-| robot | 19,832 / 7,110 / 2,612 | 14 ms |
-| fox | 60,220 / 20,432 / 8,646 | 25 ms |
+| ranger | 63,048 / 22,106 / 8,206 | 24 ms |
+| explorer | 50,258 / 16,764 / 6,152 | 17 ms |
+| knight | 76,698 / 26,146 / 10,086 | 27 ms |
+| witch | 57,930 / 21,224 / 8,142 | 27 ms |
+| robot | 20,340 / 7,162 / 3,050 | 14 ms |
+| fox | 59,900 / 20,384 / 8,718 | 25 ms |
 | giant | 56,346 / 17,760 / 7,994 | 25 ms |
-| keeper | 56,306 / 19,362 / 7,158 | 22 ms |
+| keeper | 53,402 / 18,070 / 6,750 | 22 ms |
 
 Measured natively with all three levels together; `step` cuts it into small pieces. Levels change at `hero.levels`, in heights of the character.
 
@@ -139,19 +139,27 @@ beast.draw(mut batch, eye)
 | --- | --- | --- |
 | `thornback`, kind `crawler` | `crawler height= legs=4..12`, `shell plates= spikes=0..3 wide=`, `head horns=`, `claws size= big=`, `legs long=`, `tail joints= long= spikes=`; colours shell rim horn belly joint eye | notice attack strike hit threat die feast |
 | `gustling`, kind `fledgling` | `fledgling height=`, `body ruff=`, `head size= ears= muzzle= eyes=`, `crest plumes= long=`, `wings long= wide=`, `legs long=`, `tail long= feathers=`; colours coat breast tip dark eye | notice attack hit threat open flutter fly groom call die |
+| `grumm`, kind `brute` | `brute height=`; colours stand in the parts: `hide main= pale= deep=`, `mane root= tip=`, `paint main=`, `tusks root= tip=`, `mouth main=`, `eyes main=`, `shackle main=` | idle notice roar attack strike hit die |
+| `palemaw`, kind `plant` | `plant height=`; `petals root= main= tip=`, `mouth main= deep=`, `thorns root= tip=`, `stem main= pale=`, `leaves root= tip=`, `roots main= tip=`, `glow main=` | idle notice roar attack strike lash hit die |
 
 `play("open")` plays a move, `play_text("bow", "0; 0.4 nod -20; 0.9 rest")` one of your own out of the knobs in `creature.knobs`; `hurt(push, quiet)` knocks it
 back; `joint("sting")` is a joint in the world. Moves with `loop` (`fly`, `die`, `feast`) last until `stop`.
 
 A new kind is one file: joints and `Facets` (`planes.blood`: `loft` through sections, `limb`, `horn`, `blade` for feathers, scales and leaves, `gem`, `eye`, `shade` for
-dark creases), a list of knobs, moves as text, and a function that turns knobs into a pose. `crawler.blood` is the one to copy.
+dark creases), a list of knobs, moves as text, and a function that turns knobs into a pose. `crawler.blood` is the one to copy;
+`hull.blood` adds trunks and heads drawn point by point (`hull`), muscles that span two joints (`muscle`) and cuffs (`band`), and `plant_moves.blood` a vine that keeps its length (`vine`, `lay`).
 
 | | triangles near, middle, far | joints | one tick |
 | --- | --- | --- | --- |
 | thornback | 5106, 3042, 1158 | 58 | 13 µs |
 | gustling | 5376, 3260, 848 | 69 | 5 to 8 µs |
+| grumm | 4735, 3168, 952 | 68 | 9 to 18 µs |
+| palemaw | 3781, 2609, 413 | 69 | 11 to 23 µs |
 
-Native, one thread of an arm64 desktop, walking on uneven ground; making one takes 10 to 20 ms. They meet neither walls nor each other, and their legs do not
+Native, one thread of an arm64 desktop (its fast cores to its slow ones), walking; making one takes 10 to 20 ms. `strike` brings the brute's fists down on both sides of the target and closes the
+palemaw's petals on it, as near as arms and stem reach: about 1.7 m and 2.5 m from the middle at their own size. Marks to listen for: `roar`, `growl`, `contact`, `thud` of the brute,
+`hiss`, `roar`, `crack`, `contact`, `snap`, `thud` of the palemaw. The three links of the brute's chain sink a few centimetres into the ground when it lies dead, and the
+palemaw's stem is up to an eighth shorter where it winds tightly. They meet neither walls nor each other, and their legs do not
 avoid their own claws and wings.
 
 **Gear and heroes.** With `look facet` a recipe also takes belts with buckles, `pouch`, `strap`, `harness`, `jerkin`, `shoulders`, `panels`, `bracers`,
