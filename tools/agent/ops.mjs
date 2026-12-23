@@ -9,6 +9,7 @@ import * as blood from './build.mjs'
 import { search } from './docs.mjs'
 import { load, save, shrink, compare, sheet, suspicious } from './png.mjs'
 import { playtest } from './playtest.mjs'
+import { MAKE } from './make.mjs'
 import { digest, report, trace, regressions, saveBaseline } from './profile.mjs'
 
 const GAME = { type: 'string', pos: 0, required: true, about: 'game name, a folder in games/' }, LIVE = { type: 'string', pos: 0, about: 'running game; may be left out when only one runs' }
@@ -33,13 +34,13 @@ const complaints = r => [...new Set(readLog(r, 400).split('\n').filter(l => /\[b
 
 /// Starts a game paused, plays `events` for `frames`, hands the link to `f`, and cleans up. Needs engine/agent.
 async function session(ctx, g, o, f) {
-  const p = start(ctx.session, g, { ...o, paused: true, idle: 120 }), stop = () => forget(p.r); ctx.signal?.addEventListener('abort', stop)
-  try { const l = await Link.open(p.r, { dead: () => p.code !== undefined, timeout: o.web ? 90000 : 30000 }); try { return await f(l, p.r) } finally { l.close() } } finally { ctx.signal?.removeEventListener('abort', stop); stop() }
+  const p = start(ctx.session, g, { lazy: true, ...o, paused: true, idle: 120 }), stop = () => forget(p.r); ctx.signal?.addEventListener('abort', stop)
+  try { const l = await Link.open(p.r, { dead: () => p.code !== undefined, timeout: 90000 }); try { return await f(l, p.r) } finally { l.close() } } finally { ctx.signal?.removeEventListener('abort', stop); stop() }
 }
 /// The input of a command. Turning by degrees needs the mouse speed of the game, which it tells after its first tick.
 async function prepare(ctx, g, a, o) {
   const text = a.script !== undefined ? readText(a.script) : a.play, turns = hasAgent(g) && text !== undefined && !isFile(text) && /\blook\b/i.test(text)
-  return input(a, turns ? await session(ctx, g, { ...o, size: '64x64' }, async l => { await l.ask('step 1 none'); return (await l.ask('state')).look }) : 0)
+  return input(a, turns ? await session(ctx, g, { ...o, size: '64x64', lazy: true }, async l => { await l.ask('step 1 none'); return (await l.ask('state')).look }) : 0)
 }
 /// Pictures at the given frames; works for every game. Returns { files, notes, state }.
 async function film(ctx, g, a, frames) {
@@ -118,8 +119,8 @@ export const OPS = {
     run: async (ctx, a) => {
       game(a.game); if (a.window && a.web) throw new Refusal('window and web cannot be combined'); if (!hasAgent(a.game) && !a.window) throw new Refusal(`${a.game} has no link, so it cannot be driven while it runs`, `use screenshot, sheet or profile, open it with --window, or add engine/agent to it: docs/AGENTS_GUIDE.md`)
       const env = settings(a.game, a.env), t = await target(ctx, a.game, a.web), old = Runs.list(ctx.session).filter(r => r.game === a.game); for (const r of old) Runs.stop(ctx.session, r)
-      const p = start(ctx.session, a.game, { ...t, size: sized(a.size), env, headless: !a.window, paused: !a.window }); Runs.keep(ctx.session, p.r)
-      try { if (p.r.linked) { const l = await Link.open(p.r, { dead: () => p.code !== undefined, timeout: a.web ? 90000 : 30000 }); await l.ask('state'); l.close() } else await Promise.race([p.exited, new Promise(r => setTimeout(r, 700))]); if (p.code !== undefined) throw new Refusal(`${a.game} stopped at once`, `read what it said:\n${reason(p.r)}`) } catch (e) { Runs.stop(ctx.session, p.r); throw e }
+      const p = start(ctx.session, a.game, { ...t, size: sized(a.size), env, headless: !a.window, paused: !a.window, lazy: !a.window }); Runs.keep(ctx.session, p.r)
+      try { if (p.r.linked) { const l = await Link.open(p.r, { dead: () => p.code !== undefined, timeout: 90000 }); await l.ask('state'); l.close() } else await Promise.race([p.exited, new Promise(r => setTimeout(r, 700))]); if (p.code !== undefined) throw new Refusal(`${a.game} stopped at once`, `read what it said:\n${reason(p.r)}`) } catch (e) { Runs.stop(ctx.session, p.r); throw e }
       return { text: `${p.r.id} is running (process ${p.r.pid})${a.window ? ' in a window' : a.web ? ', web, paused at tick 0' : ', headless, paused at tick 0'}${old.length ? '; the older one was stopped' : ''}\nnext: bones play ${a.game} "hold W 2s", bones look, bones state, bones stop` }
     }
   },
@@ -163,7 +164,8 @@ export const OPS = {
       game(a.game); if (!hasAgent(a.game)) throw new Refusal(`${a.game} cannot be playtested: it has no engine/agent`, 'add it, with player, control, goal and marker: docs/AGENTS_GUIDE.md, "Make it observable"'); if (a.strategy === 'scripted' && a.play === undefined && a.script === undefined) throw new Refusal('the scripted strategy needs play or script'); const env = settings(a.game, a.env); if (a.play !== undefined && a.script !== undefined) throw new Refusal('give play or script, not both')
       const { exe } = await target(ctx, a.game, false), r = await playtest(ctx, a.game, { exe, env, strategy: a.strategy, seconds: range(a.seconds ?? 60, 5, 600, 'seconds'), spike: a.spike, script: a.script !== undefined ? readText(a.script) : a.play }); return { ok: r.ok, text: r.text, images: r.images.slice(0, 6) }
     }
-  }
+  },
+  ...MAKE
 }
 
 /// Checks arguments against the table. `loose` turns command line texts into numbers and booleans.

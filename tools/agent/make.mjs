@@ -1,0 +1,168 @@
+// The creation loops: models, materials, sounds, effects, land, towns, scenes and films. Every one is used the same way:
+// bones TOOL ACTION WHAT, with --say for words, --save for the file to keep and --out for the picture.
+import { existsSync, readFileSync, writeFileSync, readdirSync, mkdirSync, rmSync, copyFileSync, statSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { join, dirname, basename } from 'node:path'
+import { ROOT, Refusal, exec, inside, output, rel, game } from './core.mjs'
+import { build } from './build.mjs'
+
+const LIB = { model: ['models', '.txt'], vfx: ['effects', '.vfx'], mat: ['materials', '.mat'], sound: ['sounds', '.sfx'] }
+const act = (choices, about) => ({ type: 'string', pos: 0, required: true, choices, about })
+const what = about => ({ type: 'string', pos: 1, about })
+const SAY = { type: 'string', about: 'what you want, in words' }
+const SAVE = { type: 'string', about: 'where to keep the result: a file under games/NAME/assets/, library/ or build/' }
+const OUT = { type: 'string', about: 'PNG file under build/ to write' }
+const need = (a, k, about) => { if (a[k] === undefined || a[k].trim() === '') throw new Refusal(`"${a.do}" needs ${k}: ${about}`); return a[k] }
+
+/// Where an assistant may keep things: assets of games, the shared library, build/.
+export function saving(p, ...ends) {
+  const f = inside(p, ROOT, 'file to save'), r = rel(f)
+  if (!/^(build\/|library\/|games\/[^/]+\/assets\/)/.test(r)) throw new Refusal(`"${p}" is not a place for assets`, 'use games/NAME/assets/FILE, library/… or build/FILE')
+  if (!ends.some(e => f.endsWith(e))) throw new Refusal(`"${p}" must end in ${ends.join(' or ')}`)
+  mkdirSync(dirname(f), { recursive: true }); return f
+}
+/// The file meant by a path or by a name from the shared library; undefined when it is neither.
+export function source(kind, w) {
+  if (!w) return undefined; const [dir, end] = LIB[kind] ?? []
+  if (/[/\\]/.test(w) || end && w.endsWith(end)) { const f = inside(w, ROOT, 'file'); if (!existsSync(f) || !statSync(f).isFile()) throw new Refusal(`there is no file ${w}`, 'check the path; it counts from the workspace'); return f }
+  const f = dir && /^[\w-]+$/.test(w) && join(ROOT, 'library', dir, w + end); return f && existsSync(f) ? f : undefined
+}
+/// Runs a program of ours in a fresh folder of the session, so that sessions never share files. Returns { code, text, made }.
+export async function program(ctx, g, args = [], env = {}, timeout = 300000) {
+  const exe = await build(ctx, g, false), dir = join(ctx.session.dir, 'work', `${g}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`); mkdirSync(join(dir, 'build'), { recursive: true })
+  const clean = Object.fromEntries(Object.keys(process.env).filter(k => /^(BONES_|VFX)/.test(k)).map(k => [k, undefined])), assets = join(ROOT, 'games', g, 'assets')
+  const r = await exec(exe, args, { ...ctx, cwd: dir, timeout, env: { ...clean, ...(existsSync(assets) ? { BONES_ASSETS: assets } : {}), ...env } })
+  const made = readdirSync(join(dir, 'build')).map(f => join(dir, 'build', f))
+  // Pictures move to where all pictures of a session are; the rest of the folder goes.
+  const kept = made.map(f => { const to = ctx.session.path('shots', `${basename(dir)}-${basename(f)}`); copyFileSync(f, to); return to }); rmSync(dir, { recursive: true, force: true })
+  return { code: r.code, text: r.all.trim().replaceAll(ROOT + '/', ''), made: kept, sig: r.sig }
+}
+const shot = (ctx, name, out) => out ? output(out, '.png') : ctx.session.path('shots', `${name}-${Date.now().toString(36)}.png`)
+const pngs = l => l.filter(f => f.endsWith('.png') && existsSync(f))
+/// The answer of a tool: its words, then the files.
+function answer(r, images = [], saved) {
+  if (r.sig) throw new Refusal(`the tool crashed (${r.sig})`, `it said:\n${r.text.slice(-2000)}`)
+  const pics = pngs(images); return { ok: r.code === 0, text: [r.text.slice(0, 16000), saved && existsSync(saved) && `saved ${rel(saved)}`, ...pics.map(rel)].filter(Boolean).join('\n'), images: pics.slice(0, 4) }
+}
+const HEADLESS = { BONES_HEADLESS: '1' }
+/// One picture of a program that draws with the GPU.
+async function filmed(ctx, g, env, out, frames = 30, size = '1280x720') {
+  const r = await program(ctx, g, [], { ...HEADLESS, BONES_SIZE: size, BONES_FRAMES: String(frames), BONES_SHOT: out, BONES_LAZY: '1', ...env }); if (/\[bones gpu\]/.test(r.text)) r.code = 1; return r
+}
+const list = kind => { const [dir, end] = LIB[kind], d = join(ROOT, 'library', dir); return existsSync(d) ? readdirSync(d).filter(f => f.endsWith(end)).map(f => f.slice(0, -end.length)).sort() : [] }
+
+/// Undo for files a tool rewrites: what they were, newest last. Kept with the session.
+const History = {
+  file: (s, f) => s.path('undo', createHash('sha1').update(f).digest('hex').slice(0, 16) + '.json'),
+  read(s, f) { try { return JSON.parse(readFileSync(this.file(s, f), 'utf8')) } catch { return { done: [], undone: [] } } },
+  write(s, f, after, note) { const h = this.read(s, f), before = readFileSync(f, 'utf8'); h.done.push({ before, after, note }); h.done = h.done.slice(-100); h.undone = []; writeFileSync(f, after); writeFileSync(this.file(s, f), JSON.stringify(h)) },
+  step(s, f, back) {
+    const h = this.read(s, f), from = back ? h.done : h.undone, to = back ? h.undone : h.done, e = from.pop(); if (!e) throw new Refusal(`nothing to ${back ? 'undo' : 'redo'} in ${rel(f)}`)
+    const now = readFileSync(f, 'utf8'); if (now !== (back ? e.after : e.before)) throw new Refusal(`${rel(f)} was changed by somebody else since, so it is not touched`, 'edit it again, or restore it with git')
+    writeFileSync(f, back ? e.before : e.after); to.push(e); writeFileSync(this.file(s, f), JSON.stringify(h)); return e.note
+  }
+}
+
+/// A scene file as folder and name, the way `stage` takes them.
+const staged = f => ({ STAGE: dirname(f), SCENE: basename(f, '.scene') })
+const sceneOf = w => { const f = w && !/[/\\]/.test(w) && !w.endsWith('.scene') ? firstScene(w) : inside(w ?? '', ROOT, 'scene'); if (!f || !existsSync(f)) throw new Refusal(`there is no scene ${w}`, 'give a .scene file, or a game that has one in its assets'); if (!f.endsWith('.scene')) throw new Refusal(`${w} is not a .scene file`); return f }
+export const scenesOf = g => { const d = join(ROOT, 'games', g, 'assets'); return existsSync(d) ? readdirSync(d, { recursive: true }).filter(f => f.endsWith('.scene')).map(f => join(d, f)).sort() : [] }
+const firstScene = g => scenesOf(game(g))[0]
+const vec = (s, n) => { const v = s.split(',').map(Number); if (v.length !== n || v.some(x => !Number.isFinite(x))) throw new Refusal(`"${s}" is not ${n} numbers with commas`); return v }
+
+export const MAKE = {
+  model: {
+    about: 'Models from text recipes: look (turntable and report), view, check, sheet, compare with a reference picture, print, export (.glb or .obj), atlas, lods, list, guide. WHAT is a recipe file or a name from the library.',
+    args: { do: act(['look', 'view', 'check', 'sheet', 'compare', 'print', 'export', 'atlas', 'lods', 'list', 'guide'], 'what to do'), what: what('recipe file or library name; several, separated by commas, for check and sheet; a topic for guide'), with: { type: 'string', about: 'parameters of the recipe, such as "height=2 wood=dark"' }, view: { type: 'string', about: '"yaw pitch" in degrees, or front, back, left, right, top; for view and compare' }, zoom: { type: 'number', about: 'for view' }, ref: { type: 'string', about: 'reference PNG for compare' }, save: SAVE, out: OUT },
+    run: async (ctx, a) => {
+      if (a.do === 'list') return { text: list('model').join(', ') || 'the library has no models yet' }
+      if (a.do === 'guide') return answer(await program(ctx, 'model_demo', ['guide', a.what ?? '']))
+      const files = need(a, 'what', 'a recipe file or a library name').split(',').map(w => source('model', w.trim()) ?? (() => { throw new Refusal(`there is no model "${w.trim()}"`, `write a recipe (bones model guide) or pick one of: ${list('model').join(', ')}`) })()), f = files[0], set = (a.with ?? '').split(/\s+/).filter(Boolean), out = shot(ctx, `model-${a.do}`, a.out)
+      const go = (...x) => program(ctx, 'model_demo', x)
+      switch (a.do) {
+        case 'check': return answer(await go('check', ...files))
+        case 'sheet': return answer(await go('sheet', out, ...files), [out])
+        case 'print': return answer(await go('print', f))
+        case 'view': return answer(await go('view', f, out, a.view ?? '35 18', String(a.zoom ?? 1), ...set), [out])
+        case 'atlas': return answer(await go('atlas', f, out, ...set), [out, out.replace('.png', '_model.png')])
+        case 'lods': return answer(await go('lods', f, out, ...set), [out])
+        case 'compare': return answer(await go('compare', f, inside(need(a, 'ref', 'the picture it should look like'), ROOT, 'ref'), a.view ?? 'auto', ...set))
+        case 'export': { const to = saving(need(a, 'save', 'the file to write, .glb or .obj'), '.glb', '.obj'); return answer(to.endsWith('.obj') ? await go('obj', f, to, ...set) : await program(ctx, 'studio', ['model', 'export', f, to, set.join(' ')]), [], to) }
+        default: return answer(await go('look', f, out, ...set), [out])
+      }
+    }
+  },
+  mat: {
+    about: 'Materials made by the engine: list, show (ball, slab and textures of a name, a .mat file or words), refine (a name plus --say), print (the recipe), nodes (what recipes are made of).',
+    args: { do: act(['list', 'show', 'refine', 'print', 'nodes'], 'what to do'), what: what('library name, .mat file, or words such as "wet mossy cobblestone"; a node for nodes'), say: SAY, size: { type: 'number', about: 'texture pixels a side, default 256' }, save: { ...SAVE, about: SAVE.about + ', .mat' }, out: OUT },
+    run: async (ctx, a) => {
+      if (a.do === 'list' || a.do === 'nodes') { const r = await program(ctx, 'studio', ['mat', a.do, a.what ?? '']); if (a.do === 'list') r.text = r.text.split('\n').join(', '); return answer(r) }
+      const w = need(a, 'what', 'a name, a .mat file or words'), f = source('mat', w) ?? w, say = a.do === 'refine' ? need(a, 'say', 'the change, such as "darker, more moss"') : a.say ?? ''
+      if (a.do === 'print') return answer(await program(ctx, 'studio', ['mat', 'print', f, say]))
+      const out = shot(ctx, 'mat', a.out), to = a.save && saving(a.save, '.mat'); return answer(await program(ctx, 'studio', ['mat', to ? 'save' : 'show', f, say, out, to ?? '', String(a.size ?? 256)]), [out], to)
+    }
+  },
+  sound: {
+    about: 'Sounds made by the engine: list, render (a preset, .sfx file or words; report, spectrogram, --save .wav or .sfx), print (the recipe), analyse (a .wav, .qoa, .ogg or .mp3 file: loudness, length, clicks, silence).',
+    args: { do: act(['list', 'render', 'print', 'analyse'], 'what to do'), what: what('preset, .sfx file, words such as "heavy wooden door slams", or a sound file for analyse'), save: { ...SAVE, about: SAVE.about + ', .wav or .sfx' }, out: OUT },
+    run: async (ctx, a) => {
+      if (a.do === 'list') { const r = await program(ctx, 'studio', ['sound', 'list']); r.text = r.text.split('\n').join(', '); return answer(r) }
+      const w = need(a, 'what', 'a preset, a file or words'), out = shot(ctx, 'sound', a.out)
+      if (a.do === 'analyse') { const f = inside(w, ROOT, 'sound'); if (!existsSync(f)) throw new Refusal(`there is no file ${w}`); return answer(await program(ctx, 'studio', ['sound', 'analyse', f, out]), [out]) }
+      const f = source('sound', w) ?? w; if (a.do === 'print') return answer(await program(ctx, 'studio', ['sound', 'print', f]))
+      const to = a.save && saving(a.save, '.wav', '.sfx'); return answer(await program(ctx, 'studio', ['sound', 'render', f, out, to?.endsWith('.wav') ? to : '', to?.endsWith('.sfx') ? to : '']), [out], to)
+    }
+  },
+  vfx: {
+    about: 'Particle effects: list (words it knows), describe (--say, gives an effect and its review), refine (an effect plus --say), review, gallery, print, compare and fit (against --ref pictures).',
+    args: { do: act(['list', 'describe', 'refine', 'review', 'gallery', 'print', 'frames', 'compare', 'fit'], 'what to do'), what: what('preset, library name or .vfx file; several with commas for review and gallery'), say: SAY, ref: { type: 'string', about: 'reference pictures: one contact sheet, or files with commas' }, times: { type: 'string', about: 'seconds of the reference frames, "0,0.1,0.4"' }, grid: { type: 'string', about: 'columns,rows of a contact sheet' }, tries: { type: 'number', about: 'for fit, default 300' }, save: { ...SAVE, about: SAVE.about + ', .vfx' } },
+    run: async (ctx, a) => {
+      const env = { ...HEADLESS, BONES_SIZE: '480x270', VFX_DO: a.do === 'print' ? 'print' : a.do, BONES_LAZY: '1' }, to = a.save && saving(a.save, '.vfx')
+      if (a.do === 'describe') env.VFX_SAY = need(a, 'say', 'the effect in words'); else if (a.do !== 'list' && !(a.do === 'fit' && !a.what)) env.VFX = need(a, 'what', 'a preset, a library name or a .vfx file').split(',').map(w => source('vfx', w.trim()) ?? w.trim()).join(',')
+      if (a.do === 'refine') env.VFX_SAY = need(a, 'say', 'the change in words'); if (a.do === 'compare' || a.do === 'fit') env.VFX_REF = need(a, 'ref', 'the reference pictures').split(',').map(f => inside(f.trim(), ROOT, 'ref')).join(',')
+      if (a.times) env.VFX_TIMES = a.times; if (a.grid) env.VFX_GRID = a.grid; if (a.tries) env.VFX_TRIES = String(a.tries)
+      const r = await program(ctx, 'vfx_demo', [], env, 600000); if (/cannot|\[bones gpu\]/.test(r.text)) r.code ||= 1
+      const made = r.made.find(f => f.endsWith('.vfx')); if (to) { if (made) copyFileSync(made, to); else if (a.do === 'print') writeFileSync(to, r.text + '\n') } return answer(r, r.made, to)
+    }
+  },
+  terrain: {
+    about: 'Land from words or a recipe: look (a picture), map (from above, with rivers and lakes), print (the recipe).',
+    args: { do: act(['look', 'map', 'print'], 'what to do'), what: what('words such as "alpine valley with a lake", or a recipe file'), camera: { type: 'string', about: 'eyeX,eyeY,eyeZ,targetX,targetY,targetZ in metres' }, save: { ...SAVE, about: SAVE.about + ', .land, for print' }, out: OUT },
+    run: async (ctx, a) => {
+      const w = need(a, 'what', 'words or a recipe file'), out = shot(ctx, 'terrain', a.out), env = /[/\\]/.test(w) ? { RECIPE: source('', w) } : { LAND: w }; if (a.camera) env.CAM = vec(a.camera, 6).join(',')
+      if (a.do === 'look') return answer(await filmed(ctx, 'terrain_demo', env, out, 60), [out])
+      const r = await program(ctx, 'terrain_demo', [], { ...env, MAP: out, ...(a.do === 'print' ? { PRINT: '1' } : {}) }), to = a.save && saving(a.save, '.land'); if (to) writeFileSync(to, r.text + '\n'); return answer(r, [out], to)
+    }
+  },
+  town: {
+    about: 'Towns and villages from words: look (a picture). In scene files use the building block instead.',
+    args: { do: act(['look'], 'what to do'), what: what('words such as "timber river village with a chapel and a market"'), seed: { type: 'number', about: 'another town of the same kind' }, camera: { type: 'string', about: 'eyeX,eyeY,eyeZ,targetX,targetY,targetZ in metres' }, out: OUT },
+    run: async (ctx, a) => { const out = shot(ctx, 'town', a.out), env = { RECIPE: need(a, 'what', 'the town in words') }; if (a.seed !== undefined) env.SEED = String(a.seed); if (a.camera) { const v = vec(a.camera, 6); env.EYE = v.slice(0, 3).join(','); env.AIM = v.slice(3).join(',') } return answer(await filmed(ctx, 'town_demo', env, out, 40), [out]) }
+  },
+  scene: {
+    about: 'Scene files: check (rules of layout, reachability, missing files), map, outline, near (what is around an entity), view (real picture), edit (--say with lines such as "move crate by 1,0,0"), fix (applies the critic\'s advice), undo, redo, blocks (everything a scene may contain), guide (edit and place commands). A running game follows the file.',
+    args: { do: act(['check', 'map', 'outline', 'near', 'view', 'edit', 'fix', 'undo', 'redo', 'blocks', 'guide'], 'what to do'), what: what('.scene file, or a game: then its first scene'), say: { type: 'string', about: 'for edit: one command a line or separated by ;' }, name: { type: 'string', about: 'the entity for near' }, radius: { type: 'number', about: 'metres for near, default 3' }, camera: { type: 'string', about: 'for view: eyeX,eyeY,eyeZ,targetX,targetY,targetZ' }, out: OUT },
+    run: async (ctx, a) => {
+      if (a.do === 'blocks' || a.do === 'guide') return answer(await program(ctx, 'studio', ['scene', a.do]))
+      const f = sceneOf(need(a, 'what', 'a .scene file or a game')), out = shot(ctx, 'scene', a.out)
+      if (a.do === 'undo' || a.do === 'redo') { const note = History.step(ctx.session, f, a.do === 'undo'); return { text: `${a.do === 'undo' ? 'took back' : 'did again'}: ${note}` } }
+      if (a.do === 'view') { const r = await filmed(ctx, 'stage', { ...staged(f), ...(a.camera ? { VIEW: vec(a.camera, 6).join(',') } : {}) }, out, 90); return answer(r, [out]) }
+      if (a.do === 'edit' || a.do === 'fix') {
+        const to = ctx.session.path('scripts', 'edited.scene'), ops = ctx.session.path('scripts', 'edit.txt'); rmSync(to, { force: true }); writeFileSync(ops, a.do === 'fix' ? '' : need(a, 'say', 'commands such as "move crate by 1,0,0" (bones scene guide)').split(';').map(s => s.trim()).join('\n'))
+        const r = await program(ctx, 'studio', ['scene', a.do, f, ops, out, to]); if (existsSync(to)) { const next = readFileSync(to, 'utf8'); if (next !== readFileSync(f, 'utf8')) { History.write(ctx.session, f, next, a.say ?? 'fix'); r.text += `\nwrote ${rel(f)} (bones scene undo ${rel(f)} takes it back)` } } return answer(r, [out])
+      }
+      return answer(await program(ctx, 'studio', ['scene', a.do === 'map' ? 'check' : a.do, f, a.name ?? '', out, String(a.radius ?? 3)]), [out])
+    }
+  },
+  seq: {
+    about: 'Films of engine/seq in a scene: critic (what is wrong with the shots and how to mend it), shot (one moment), sheet (many moments).',
+    args: { do: act(['critic', 'shot', 'sheet'], 'what to do'), what: what('.film file'), scene: { type: 'string', about: '.scene file it plays in; default: the first in the same folder' }, times: { type: 'string', about: 'seconds, "1" for shot, "0.5,2,4" for sheet' }, out: OUT },
+    run: async (ctx, a) => {
+      const w = need(a, 'what', 'a .film file'), f = inside(w, ROOT, 'film'); if (!existsSync(f) || !f.endsWith('.film')) throw new Refusal(`there is no film ${w}`, 'give a .film file; its language: bones guide films')
+      const near = readdirSync(dirname(f)).filter(x => x.endsWith('.scene')).sort()[0], s = a.scene ? sceneOf(a.scene) : near ? join(dirname(f), near) : (() => { throw new Refusal('there is no scene next to the film', 'name one with --scene') })()
+      if (dirname(s) !== dirname(f)) throw new Refusal('the film and its scene must be in the same folder'); const env = { ...staged(s), FILM: basename(f, '.film') }
+      if (a.do === 'critic') { const r = await program(ctx, 'stage', [], { ...HEADLESS, BONES_LAZY: '1', BONES_SIZE: '64x64', ...env, CRITIC: '1' }); return answer(r) }
+      const { OPS } = await import('./ops.mjs'); return OPS.sheet.run(ctx, { game: 'stage', env, times: a.times ?? (a.do === 'shot' ? '1' : '0.5,2,4,6,8,10'), size: a.do === 'shot' ? '1280x720' : '640x360', out: a.out })
+    }
+  }
+}
