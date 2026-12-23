@@ -1,0 +1,420 @@
+namespace blocks
+
+// All sums here are whole numbers below 2^24, so 32-bit floats hold them exactly and their order does not matter.
+
+/// Compresses RGBA pixels. Colours become ETC2 RGB, with alpha ETC2 RGBA; normals EAC RG11, a mask EAC R11.
+pub fn encode_etc2(pixels: [u8], w: u64, h: u64, kind: Kind, effort: Effort) -> Blocks needs { std.tasks.Tasks } fails { Bad } {
+    check(pixels, w, h)?
+    let format: Format = match kind { .Color | .Data => .Etc2Rgb, .ColorAlpha => .Etc2Rgba, .Normal => .EacRg11, .Mask => .EacR11 }
+    let (bytes, fine) = (format.bytes(), effort == .Fine)
+    let data: Vec<u8> = Vec.filled(format.size(w, h), 0u8)
+    par.chunks(mut data, format.across(w) * bytes) { y, mut row =>
+        let px: [f32; 112] = [0.0; 112]
+        for x in 0..row.len() / bytes {
+            etc_load(pixels, w, h, x * 4, y * 4, mut px)
+            let at = x * bytes
+            match format {
+                .Etc2Rgb => put_big(mut row, at, color_bits(px, fine))
+                .Etc2Rgba => {
+                    put_big(mut row, at, eac_bits(px, 96, false, fine))
+                    put_big(mut row, at + 8, color_bits(px, fine))
+                }
+                _ => {
+                    put_big(mut row, at, eac_bits(px, 0, true, fine))
+                    if format == .EacRg11 { put_big(mut row, at + 8, eac_bits(px, 16, true, fine)) }
+                }
+            }
+        }
+    }
+    Blocks { format, srgb: kind.srgb(), w, h, data }
+}
+
+/// One block column by column (red, green, blue, 16 each), then row by row, then alpha column by column.
+/// Either way the two halves of 8 pixels follow each other. Pixels past the border repeat the last ones.
+fn etc_load(pixels: [u8], w: u64, h: u64, x0: u64, y0: u64, mut px: [f32]) {
+    let inside = x0 + 4 <= w && y0 + 4 <= h
+    for y in 0..4u64 {
+        let line = (if inside { y0 + y } else { std.num.min(y0 + y, h - 1) }) * w
+        for x in 0..4u64 {
+            let at = (line + (if inside { x0 + x } else { std.num.min(x0 + x, w - 1) })) * 4
+            let (i, j) = (x * 4 + y, y * 4 + x)
+            for c in 0..3u64 {
+                let v = pixels[at + c].to_f32()
+                px[c * 16 + i] = v
+                px[48 + c * 16 + j] = v
+            }
+            px[96 + i] = pixels[at + 3].to_f32()
+        }
+    }
+}
+@inline fn s8(x: f32) -> simd<f32, 8> { std.simd.f32x8.splat(x) }
+@inline fn l8(a: [f32], at: u64) -> simd<f32, 8> { std.simd.f32x8.load_slice(a, at) }
+@inline fn min8(a: simd<f32, 8>, b: simd<f32, 8>) -> simd<f32, 8> { std.simd.f32x8.select(a < b, a, b) }
+@inline fn max8(a: simd<f32, 8>, b: simd<f32, 8>) -> simd<f32, 8> { std.simd.f32x8.select(a > b, a, b) }
+@inline fn byte8(a: simd<f32, 8>) -> simd<f32, 8> { min8(max8(a, s8(0.0)), s8(255.0)) }
+/// To the nearest whole number, for lanes between -4 million and 4 million.
+@inline fn whole8(a: simd<f32, 8>) -> simd<f32, 8> { (a + s8(12582912.0)) - s8(12582912.0) }
+@inline fn whole(a: f32) -> f32 { (a + 12582912.0) - 12582912.0 }
+/// The sum of the lanes, in pairs.
+@inline fn sum8(a: simd<f32, 8>) -> f32 {
+    let v = std.simd.f32x8.to_array(a)
+    ((v[0] + v[4]) + (v[2] + v[6])) + ((v[1] + v[5]) + (v[3] + v[7]))
+}
+/// The least lane and its number; of equals the first.
+@inline fn least(v: simd<f32, 8>) -> (f32, u64) {
+    let a = std.simd.f32x8.to_array(v)
+    let (e, k): (f32, u64) = (a[0], 0)
+    for i in 1..8u64 { if a[i] < e {
+        e = a[i]
+        k = i
+    } }
+    (e, k)
+}
+
+const NEAR_STEPS: [f32; 8] = [2.0, 5.0, 9.0, 13.0, 18.0, 24.0, 33.0, 47.0]
+const WIDE_STEPS: [f32; 8] = [8.0, 17.0, 29.0, 42.0, 60.0, 80.0, 106.0, 183.0]
+const FARS: [f32; 8] = [3.0, 6.0, 11.0, 16.0, 23.0, 32.0, 41.0, 64.0]
+
+/// How well the half whose red starts at `at` is told by `base` with each table: the least error, and the table.
+fn half_fit(px: [f32], at: u64, base: [f32; 3]) -> (f32, u64) {
+    let (small, large) = (l8(NEAR_STEPS, 0), l8(WIDE_STEPS, 0))
+    let (r, g, b) = (s8(base[0]), s8(base[1]), s8(base[2]))
+    let (r0, g0, b0) = (min8(r + small, s8(255.0)), min8(g + small, s8(255.0)), min8(b + small, s8(255.0)))
+    let (r1, g1, b1) = (min8(r + large, s8(255.0)), min8(g + large, s8(255.0)), min8(b + large, s8(255.0)))
+    let (r2, g2, b2) = (max8(r - small, s8(0.0)), max8(g - small, s8(0.0)), max8(b - small, s8(0.0)))
+    let (r3, g3, b3) = (max8(r - large, s8(0.0)), max8(g - large, s8(0.0)), max8(b - large, s8(0.0)))
+    let sum = s8(0.0)
+    for i in at..at + 8 {
+        let (x, y, z) = (s8(px[i]), s8(px[i + 16]), s8(px[i + 32]))
+        let up = min8(gap(x - r0, y - g0, z - b0), gap(x - r1, y - g1, z - b1))
+        let down = min8(gap(x - r2, y - g2, z - b2), gap(x - r3, y - g3, z - b3))
+        sum = sum + min8(up, down)
+    }
+    least(sum)
+}
+@inline fn gap(x: simd<f32, 8>, y: simd<f32, 8>, z: simd<f32, 8>) -> simd<f32, 8> { x * x + y * y + z * z }
+/// The number of the nearest of four colours for 8 pixels: high bits, then low bits, one bit a pixel.
+fn nearest(px: [f32], at: u64, paint: [f32; 12]) -> (u64, u64) {
+    let (x, y, z) = (l8(px, at), l8(px, at + 16), l8(px, at + 32))
+    let e0 = gap(x - s8(paint[0]), y - s8(paint[1]), z - s8(paint[2]))
+    let e1 = gap(x - s8(paint[3]), y - s8(paint[4]), z - s8(paint[5]))
+    let e2 = gap(x - s8(paint[6]), y - s8(paint[7]), z - s8(paint[8]))
+    let e3 = gap(x - s8(paint[9]), y - s8(paint[10]), z - s8(paint[11]))
+    let (a, b, c) = (std.simd.boolx8.bitmask(e1 < e0), std.simd.boolx8.bitmask(e3 < e2), std.simd.boolx8.bitmask(min8(e2, e3) < min8(e0, e1)))
+    (c.to_u64(), ((c & b) | ((c ^ 255) & a)).to_u64())
+}
+fn clip(x: f32) -> f32 { if x < 0.0 { 0.0 } else if x > 255.0 { 255.0 } else { x } }
+fn half_paint(base: [f32; 3], table: u64) -> [f32; 12] {
+    let (s, l) = (NEAR_STEPS[table], WIDE_STEPS[table])
+    let o: [f32; 12] = [0.0; 12]
+    for c in 0..3u64 {
+        o[c] = clip(base[c] + s)
+        o[3 + c] = clip(base[c] + l)
+        o[6 + c] = clip(base[c] - s)
+        o[9 + c] = clip(base[c] - l)
+    }
+    o
+}
+fn mean3(px: [f32], at: u64) -> [f32; 3] { [sum8(l8(px, at)) * 0.125, sum8(l8(px, at + 16)) * 0.125, sum8(l8(px, at + 32)) * 0.125] }
+
+/// What was found for a half: its colour in 4 or 5 bits, its table and its error.
+@derive(Copy) struct Half { c: [i32; 3] = [0, 0, 0], table: u64 = 0, err: f32 = 1.0e30 }
+fn bright(c: [i32; 3], five: bool) -> [f32; 3] {
+    if five { [wide5(c[0]).to_f32(), wide5(c[1]).to_f32(), wide5(c[2]).to_f32()] } else { [wide4(c[0]).to_f32(), wide4(c[1]).to_f32(), wide4(c[2]).to_f32()] }
+}
+fn near(m: [f32; 3], five: bool) -> [i32; 3] {
+    let k: f32 = if five { 31.0 / 255.0 } else { 15.0 / 255.0 }
+    [(m[0] * k + 0.5).to_i32(), (m[1] * k + 0.5).to_i32(), (m[2] * k + 0.5).to_i32()]
+}
+fn try_half(px: [f32], at: u64, c: [i32; 3], five: bool) -> Half {
+    let (err, table) = half_fit(px, at, bright(c, five))
+    Half { c, table, err }
+}
+@inline fn step_ok(a: i32, b: i32) -> bool { b - a >= -4 && b - a <= 3 }
+fn may_step(a: [i32; 3], b: [i32; 3]) -> bool { step_ok(a[0], b[0]) && step_ok(a[1], b[1]) && step_ok(a[2], b[2]) }
+
+/// The best block of two halves so far: whether they lie above each other, how their colours are stored, and both.
+@derive(Copy) struct Halves { flip: bool = false, five: bool = false, a: Half = Half {}, b: Half = Half {}, err: f32 = 1.0e30 }
+fn Halves.offer(mut s: Halves, flip: bool, five: bool, a: Half, b: Half) {
+    if a.err + b.err < s.err { s = Halves { flip, five, a, b, err: a.err + b.err } }
+}
+fn Halves.bits(s: Halves, px: [f32]) -> u64 {
+    let v: u64 = (if s.flip { 1u64 << 32 } else { 0 }) | (if s.five { 1u64 << 33 } else { 0 }) | (s.a.table << 37) | (s.b.table << 34)
+    for i in 0..3u64 {
+        let at = 56 - i * 8
+        v = v | (if s.five { (s.a.c[i].to_u64() << (at + 3)) | (((s.b.c[i] - s.a.c[i]) & 7).to_u64() << at) } else { (s.a.c[i].to_u64() << (at + 4)) | (s.b.c[i].to_u64() << at) })
+    }
+    let from: u64 = if s.flip { 48 } else { 0 }
+    let (h0, l0) = nearest(px, from, half_paint(bright(s.a.c, s.five), s.a.table))
+    let (h1, l1) = nearest(px, from + 8, half_paint(bright(s.b.c, s.five), s.b.table))
+    let (high, low) = (h0 | (h1 << 8), l0 | (l1 << 8))
+    if s.flip {
+        high = turned(high)
+        low = turned(low)
+    }
+    v | (high << 16) | low
+}
+/// 4 x 4 bits, rows for columns.
+fn turned(x: u64) -> u64 {
+    let t = (x ^ (x >> 3)) & 0x0a0a
+    let y = x ^ t ^ (t << 3)
+    let u = (y ^ (y >> 6)) & 0x00cc
+    y ^ u ^ (u << 6)
+}
+
+fn color_bits(px: [f32], fine: bool) -> u64 {
+    let best = Halves {}
+    for flip in [false, true] {
+        let at: u64 = if flip { 48 } else { 0 }
+        let (m, n) = (mean3(px, at), mean3(px, at + 8))
+        if fine { fine_halves(px, flip, m, n, mut best) } else {
+            let (a, b) = (near(m, true), near(n, true))
+            if may_step(a, b) { best.offer(flip, true, try_half(px, at, a, true), try_half(px, at + 8, b, true)) } else { best.offer(flip, false, try_half(px, at, near(m, false), false), try_half(px, at + 8, near(n, false), false)) }
+        }
+    }
+    if best.err == 0.0 { return best.bits(px) }
+    let (p, err) = plane_fit(px, best.err, fine)
+    if err < best.err { best.err = err }
+    let flat = err == best.err
+    // Two colours far apart in hue: only the T and H modes tell them.
+    if best.err > (if fine { 48.0 } else { 1500.0 }) {
+        let two = two_fit(px, best.err, fine)
+        if two.err < best.err { return two.bits(px) }
+    }
+    if flat { pack_plane(p) } else { best.bits(px) }
+}
+
+/// Looks around the mean of each half, then around what the pixels ask for once each has chosen its step.
+fn fine_halves(px: [f32], flip: bool, m: [f32; 3], n: [f32; 3], mut best: Halves) {
+    let at: u64 = if flip { 48 } else { 0 }
+    for five in [false, true] {
+        let (a, b) = (around(px, at, m, five), around(px, at + 8, n, five))
+        if !five {
+            best.offer(flip, false, a.best, b.best)
+            continue
+        }
+        if may_step(a.best.c, b.best.c) {
+            best.offer(flip, true, a.best, b.best)
+            continue
+        }
+        // The best two are too far apart: the best pair that is not.
+        let (found, x, y): (f32, Half, Half) = (best.err, Half {}, Half {})
+        for i in 0..27u64 {
+            if a.all[i].err >= found { continue }
+            for k in 0..27u64 {
+                if a.all[i].err + b.all[k].err < found && may_step(a.all[i].c, b.all[k].c) {
+                    found = a.all[i].err + b.all[k].err
+                    x = a.all[i]
+                    y = b.all[k]
+                }
+            }
+        }
+        if found < best.err { best.offer(flip, true, x, y) }
+    }
+}
+struct Around { best: Half, all: [Half; 27] }
+fn around(px: [f32], at: u64, m: [f32; 3], five: bool) -> Around {
+    let top: i32 = if five { 31 } else { 15 }
+    let o = Around { best: Half {}, all: [Half {}; 27] }
+    let center = near(m, five)
+    for turn in 0..3u32 {
+        for i in 0..27u64 {
+            let c = [center[0] + (i % 3).to_i32() - 1, center[1] + (i / 3 % 3).to_i32() - 1, center[2] + (i / 9).to_i32() - 1]
+            let out = false
+            for k in 0..3u64 { if c[k] < 0 || c[k] > top { out = true } }
+            o.all[i] = if out { Half { c } } else { try_half(px, at, c, five) }
+            if o.all[i].err < o.best.err { o.best = o.all[i] }
+        }
+        if o.best.err == 0.0 { break }
+        let c = near(asked(px, at, o.best, five), five)
+        if c == center || c == o.best.c && turn > 0 { break }
+        center = c
+    }
+    o
+}
+/// The base colour that suits the steps the pixels of a half have chosen.
+fn asked(px: [f32], at: u64, h: Half, five: bool) -> [f32; 3] {
+    let (high, low) = nearest(px, at, half_paint(bright(h.c, five), h.table))
+    let sum: f32 = 0.0
+    for i in 0..8u64 {
+        let s = if (low >> i) & 1 == 1 { WIDE_STEPS[h.table] } else { NEAR_STEPS[h.table] }
+        sum += if (high >> i) & 1 == 1 { s } else { -s }
+    }
+    let m = mean3(px, at)
+    for c in 0..3u64 { m[c] = clip(m[c] + sum * 0.125) }
+    m
+}
+
+const PLANE_X: [f32; 16] = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0, 3.0, 3.0, 3.0, 3.0]
+const PLANE_Y: [f32; 16] = [0.0, 1.0, 2.0, 3.0, 0.0, 1.0, 2.0, 3.0, 0.0, 1.0, 2.0, 3.0, 0.0, 1.0, 2.0, 3.0]
+/// The error of one channel in the planar mode with these three values of 8 bits.
+fn plane_error(px: [f32], at: u64, o: f32, h: f32, v: f32) -> f32 {
+    let (dx, dy, base) = (s8(h - o), s8(v - o), s8(o * 4.0 + 0.5))
+    let sum = s8(0.0)
+    for k in 0..2u64 {
+        // `+ 2 >> 2` as rounding: the quarters 0.125, 0.375, 0.625, 0.875 never lie half way.
+        let t = whole8((base + l8(PLANE_X, k * 8) * dx + l8(PLANE_Y, k * 8) * dy) * s8(0.25))
+        let d = byte8(t) - l8(px, at + k * 8)
+        sum = sum + d * d
+    }
+    sum8(sum)
+}
+/// The planar mode: a plane through each channel. Its nine numbers and its error; values next to them are tried when it is worth it.
+fn plane_fit(px: [f32], limit: f32, fine: bool) -> ([i32; 9], f32) {
+    let p: [i32; 9] = [0; 9]
+    let e: [f32; 3] = [0.0; 3]
+    for c in 0..3u64 {
+        let (a, b, top) = (l8(px, c * 16), l8(px, c * 16 + 8), if c == 1 { 127.0f32 } else { 63.0 })
+        let mean = sum8(a + b) * 0.0625
+        let sx = sum8(a * (l8(PLANE_X, 0) - s8(1.5)) + b * (l8(PLANE_X, 8) - s8(1.5))) * 0.05
+        let sy = sum8((a + b) * (l8(PLANE_Y, 0) - s8(1.5))) * 0.05
+        let o = mean - 1.5 * (sx + sy)
+        for (i, v) in [(0u64, o), (3u64, o + 4.0 * sx), (6u64, o + 4.0 * sy)] { p[i + c] = (clip(v) * top / 255.0 + 0.5).to_i32() }
+        e[c] = plane_error(px, c * 16, plane_wide(c, p[c]), plane_wide(c, p[c + 3]), plane_wide(c, p[c + 6]))
+    }
+    let all = e[0] + e[1] + e[2]
+    if all == 0.0 || (!fine && all > limit * 1.5 + 100.0) { return (p, all) }
+    for c in 0..3u64 {
+        let top: i32 = if c == 1 { 127 } else { 63 }
+        let q = [p[c], p[c + 3], p[c + 6]]
+        for i in 0..27u64 {
+            let t = [q[0] + (i % 3).to_i32() - 1, q[1] + (i / 3 % 3).to_i32() - 1, q[2] + (i / 9).to_i32() - 1]
+            if t[0] < 0 || t[1] < 0 || t[2] < 0 || t[0] > top || t[1] > top || t[2] > top { continue }
+            let x = plane_error(px, c * 16, plane_wide(c, t[0]), plane_wide(c, t[1]), plane_wide(c, t[2]))
+            if x < e[c] {
+                e[c] = x
+                for k in 0..3u64 { p[c + k * 3] = t[k] }
+            }
+        }
+    }
+    (p, e[0] + e[1] + e[2])
+}
+@inline fn plane_wide(c: u64, x: i32) -> f32 { (if c == 1 { wide7(x) } else { wide6(x) }).to_f32() }
+
+/// A block of the T or H mode. In T the first colour stands alone, and the second has the distance.
+@derive(Copy) struct Two { c: [i32; 6] = [0; 6], h: bool = false, d: u64 = 0, err: f32 = 1.0e30 }
+fn Two.paint(t: Two) -> [f32; 12] {
+    let o: [f32; 12] = [0.0; 12]
+    let d = FARS[t.d]
+    for c in 0..3u64 {
+        let (a, b) = (wide4(t.c[c]).to_f32(), wide4(t.c[3 + c]).to_f32())
+        let four = if t.h { [a + d, a - d, b + d, b - d] } else { [a, b + d, b, b - d] }
+        for k in 0..4u64 { o[k * 3 + c] = clip(four[k]) }
+    }
+    o
+}
+fn Two.bits(t: Two, px: [f32]) -> u64 {
+    let paint = t.paint()
+    let ((h0, l0), (h1, l1)) = (nearest(px, 0, paint), nearest(px, 8, paint))
+    let (high, low) = (h0 | (h1 << 8), l0 | (l1 << 8))
+    if !t.h { return pack_t(t.c, t.d) | (high << 16) | low }
+    let (v, swap) = pack_h(t.c, t.d)
+    v | ((if swap { high ^ 0xffff } else { high }) << 16) | low
+}
+/// The best use of two colours: either alone and the other with a distance, or both with it.
+fn two_try(px: [f32], c: [i32; 6]) -> Two {
+    let far = l8(FARS, 0)
+    let q: [simd<f32, 8>; 18] = [s8(0.0); 18]
+    for i in 0..6u64 {
+        let v = s8(wide4(c[i]).to_f32())
+        q[i * 3] = v
+        q[i * 3 + 1] = min8(v + far, s8(255.0))
+        q[i * 3 + 2] = max8(v - far, s8(0.0))
+    }
+    let (sa, sb, sh) = (s8(0.0), s8(0.0), s8(0.0))
+    for i in 0..16u64 {
+        let (x, y, z) = (s8(px[i]), s8(px[i + 16]), s8(px[i + 32]))
+        let (a0, b0) = (gap(x - q[0], y - q[3], z - q[6]), gap(x - q[9], y - q[12], z - q[15]))
+        let a1 = min8(gap(x - q[1], y - q[4], z - q[7]), gap(x - q[2], y - q[5], z - q[8]))
+        let b1 = min8(gap(x - q[10], y - q[13], z - q[16]), gap(x - q[11], y - q[14], z - q[17]))
+        sa = sa + min8(a0, min8(b0, b1))
+        sb = sb + min8(b0, min8(a0, a1))
+        sh = sh + min8(a1, b1)
+    }
+    let ((ea, da), (eb, db), (eh, dh)) = (least(sa), least(sb), least(sh))
+    let turn = [c[3], c[4], c[5], c[0], c[1], c[2]]
+    // Equal colours leave no order to hold the lowest bit of the distance.
+    let same = c == turn && dh & 1 == 0
+    let t = if ea <= eb { Two { c, d: da, err: ea } } else { Two { c: turn, d: db, err: eb } }
+    if eh < t.err && !same { Two { c, h: true, d: dh, err: eh } } else { t }
+}
+fn four(m: [f32; 6]) -> [i32; 6] {
+    let o: [i32; 6] = [0; 6]
+    for i in 0..6u64 { o[i] = (clip(m[i]) / 17.0 + 0.5).to_i32() }
+    o
+}
+fn two_fit(px: [f32], limit: f32, fine: bool) -> Two {
+    let m = split(px)
+    let t = two_try(px, four(m))
+    if !fine { return t }
+    for _turn in 0..4u32 {
+        // Each colour moves to where its pixels want it, less the distance they chose.
+        let paint = t.paint()
+        let ((h0, l0), (h1, l1)) = (nearest(px, 0, paint), nearest(px, 8, paint))
+        let (high, low) = (h0 | (h1 << 8), l0 | (l1 << 8))
+        let (sum, n): ([f32; 6], [f32; 2]) = ([0.0; 6], [0.0; 2])
+        for i in 0..16u64 {
+            let k = ((high >> i) & 1) * 2 + ((low >> i) & 1)
+            let who: u64 = if t.h { k / 2 } else if k == 0 { 0 } else { 1 }
+            let d = FARS[t.d] * (if t.h { [1.0f32, -1.0, 1.0, -1.0][k] } else { [0.0f32, 1.0, 0.0, -1.0][k] })
+            n[who] += 1.0
+            for c in 0..3u64 { sum[who * 3 + c] += px[c * 16 + i] - d }
+        }
+        for i in 0..6u64 { sum[i] = if n[i / 3] > 0.0 { sum[i] / n[i / 3] } else { wide4(t.c[i]).to_f32() } }
+        let next = two_try(px, four(sum))
+        if next.err >= t.err { break }
+        t = next
+    }
+    if t.err > limit * 2.0 { return t }
+    for _turn in 0..3u32 {
+        let before = t.err
+        for i in 0..12u64 {
+            let c = t.c
+            c[i / 2] += if i % 2 == 0 { 1 } else { -1 }
+            if c[i / 2] < 0 || c[i / 2] > 15 { continue }
+            let next = two_try(px, c)
+            if next.err < t.err { t = next }
+        }
+        if t.err == before { break }
+    }
+    t
+}
+/// Parts the 16 pixels in two groups by colour and gives the mean of each: red, green, blue, then those of the second.
+fn split(px: [f32]) -> [f32; 6] {
+    let (m0, m1) = (mean3(px, 0), mean3(px, 8))
+    let m = [(m0[0] + m1[0]) * 0.5, (m0[1] + m1[1]) * 0.5, (m0[2] + m1[2]) * 0.5]
+    // The pixel farthest from the mean, and the one farthest from that.
+    let (a, b) = (farthest(px, m), [0.0f32, 0.0, 0.0])
+    b = farthest(px, a)
+    let o = [a[0], a[1], a[2], b[0], b[1], b[2]]
+    for _turn in 0..2u32 {
+        let (sum, n): ([f32; 6], [f32; 2]) = ([0.0; 6], [0.0; 2])
+        for k in 0..2u64 {
+            let (x, y, z) = (l8(px, k * 8), l8(px, k * 8 + 16), l8(px, k * 8 + 32))
+            let second = gap(x - s8(o[3]), y - s8(o[4]), z - s8(o[5])) < gap(x - s8(o[0]), y - s8(o[1]), z - s8(o[2]))
+            let on = std.simd.f32x8.select(second, s8(1.0), s8(0.0))
+            let c = sum8(on)
+            n[1] += c
+            n[0] += 8.0 - c
+            for (i, v) in [(0u64, x), (1u64, y), (2u64, z)] {
+                let part = sum8(v * on)
+                sum[3 + i] += part
+                sum[i] += sum8(v) - part
+            }
+        }
+        for i in 0..6u64 { if n[i / 3] > 0.0 { o[i] = sum[i] / n[i / 3] } }
+    }
+    o
+}
+fn farthest(px: [f32], m: [f32; 3]) -> [f32; 3] {
+    let (e, k): (f32, u64) = (-1.0, 0)
+    for i in 0..16u64 {
+        let (x, y, z) = (px[i] - m[0], px[i + 16] - m[1], px[i + 32] - m[2])
+        let d = x * x + y * y + z * z
+        if d > e {
+            e = d
+            k = i
+        }
+    }
+    [px[k], px[k + 16], px[k + 32]]
+}
