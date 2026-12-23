@@ -36,7 +36,7 @@ the chin), `layers`, `waves` and `long` (to the shoulders), `back` or `swept` (c
 | --- | --- |
 | `long` `full` `flick` | length (0 to 0.8), volume and how far tips stand off (0 to 0.1), in metres for a head of 0.26 |
 | `front` `sides` `back` | heights of the hairline over the jaw, `fringe`: the lowest hair over the brows |
-| `part` `sweep` `open` | the parting as an angle from the middle of the forehead, how clear it is (0 none, 1), how far aside hair is drawn from the face |
+| `part` `sweep` `open` | the parting as an angle from the middle of the forehead, how clear it is (below 0.35 none, hair falls from the crown; 1), how far aside hair is drawn from the face |
 | `over` `short` `layers` | 0 frees the ears, 1 covers them; what is left of length and volume at the sides; 0 cuts all to one edge |
 | `rough` `curl` `wisps` | tips that stand every way, waves, loose hairs |
 | `ring` `puff` | how wide a ringlet is (0.0062; 0 none), how deep tight coils stand (0.044; 0 none) |
@@ -45,6 +45,7 @@ the chin), `layers`, `waves` and `long` (to the shoulders), `back` or `swept` (c
 
 It is a cap that covers the whole scalp, broad locks in three rows, and narrow ones over them, all cut out of one computed
 picture of hairs (no file); the nearest level has 320 narrow ones and 120 single hairs, about 9,000 to 14,000 triangles, the farthest 500. Hats and helmets press it flat, and skin takes its colour under it.
+It follows the shape of every head, painted ones too. Beards grow on the cheeks and go with the jaw, moustaches with the upper lip. Hair takes a sixth of the time in which a person is built.
 Tails, braids and hair longer than 0.15 swing on joints (`pony1..3`, `braid_l1..3`, `braid_r1..3`, `hair_l1..2`, `hair_r1..2`, `hair_b1..2`) and are kept off chest and arms.
 Fur (`fur on=beard|mane|brow|cheeks|trunk|arms|legs`) and plumes are bands of the same picture; `Root.long` shortens a tuft of your own `tufts`.
 
@@ -70,15 +71,15 @@ The clay is skinned with surface nets (S. Gibson, 1998) and evened out after G. 
 
 | | triangles near / middle / far | made in |
 | --- | --- | --- |
-| ranger | 69,854 / 20,980 / 7,878 | 32 ms |
-| explorer | 57,760 / 15,706 / 5,812 | 24 ms |
-| knight | 77,910 / 25,200 / 9,504 | 30 ms |
-| witch | 75,856 / 21,510 / 7,916 | 29 ms |
+| ranger | 70,018 / 20,980 / 7,878 | 32 ms |
+| explorer | 57,756 / 15,706 / 5,812 | 24 ms |
+| knight | 77,160 / 25,010 / 9,456 | 30 ms |
+| witch | 75,444 / 21,334 / 7,740 | 29 ms |
 | robot | 20,340 / 7,162 / 3,050 | 7 ms |
 | fox | 66,096 / 18,834 / 7,924 | 28 ms |
 | giant | 65,888 / 16,350 / 7,232 | 28 ms |
-| keeper | 61,796 / 16,792 / 6,260 | 27 ms |
-| nora | 50,452 / 12,720 / 4,562 | 23 ms |
+| keeper | 61,844 / 16,792 / 6,260 | 27 ms |
+| nora | 50,468 / 12,720 / 4,562 | 23 ms |
 | tomas | 51,364 / 12,604 / 4,562 | 23 ms |
 | courier | 48,458 / 18,822 / 9,010 | 44 ms |
 | falconer | 44,558 / 17,328 / 8,642 | 40 ms |
