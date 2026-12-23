@@ -75,7 +75,7 @@ fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
         target = globe.Place { height: p.height(VALLEY).to_f64(), ..VALLEY }
     }
     let start = if inside { target } else if keys.len() > 0 { travel(keys, target, p.desc.shape, 0.0).at } else { shots[0].at }
-    let origin = globe.Origin.new(p.desc.shape, start)
+    let origin = globe.Origin { reach: 20000.0, ..globe.Origin.new(p.desc.shape, start) }
     origin.homes = [if wild.len() > 0 { globe.Local.at(p.desc.shape, VALLEY) } else { town.frame }]
     Game { app: a, frame, origin, planet: p, view, sky: air, batch, town, field, terminal, wild, canvas: ui.Canvas.new(), paint: ui.Painter.new(), inside, waiting: mode == "island", shots, keys, target }
 }
@@ -97,7 +97,7 @@ fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     if !g.app.begin() { return }
     if g.waiting && !g.island() { return g.app.end() }
     let time = g.app.time
-    // A journey plays from start to end and again; TIMES picks moments of it, in seconds, for pictures.
+    // A journey plays from start to end and again; TIMES picks moments of it, in seconds, for pictures; with LIVE tiles load on the way as in play.
     let times: Vec<f64> = [std.num.parse_f64(w) ?? 0.0 for w in (app.env("TIMES") ?? "").split(" ") if !w.is_empty()]
     let count = if g.shots.len() > 0 { g.shots.len() } else { times.len() }
     let long = if g.inside { g.terminal.long.to_f64() / 1.9 } else if g.keys.len() > 0 { g.keys[g.keys.len() - 1].t } else { 0.0 }
@@ -105,7 +105,7 @@ fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let s = if g.shots.len() > 0 { g.shots[g.shot] } else if g.inside { g.indoors(t) } else { travel(g.keys, g.target, g.planet.desc.shape, t) }
     // A height below zero counts from the ground.
     if s.at.height < 0.0 { s.at.height = std.f64.max(g.planet.height(s.at).to_f64(), 0.0) - s.at.height }
-    g.draw(s, time, g.held == 0)
+    g.draw(s, time, g.held == 0 && (g.shot == 0 || app.env("LIVE").is_none()))
     g.held += 1
     // Several pictures in one run: $OUT/0.png, 1.png, …
     if g.app.headless && app.env("OUT") is .Some(out) {
@@ -169,10 +169,13 @@ fn Game.draw(mut g: Game, s: Shot, time: f64, jump: bool) needs { rhi.Host, rhi.
     let heavens = sky.Heavens.at(sky.When { hour: s.hour, latitude: home.lat, longitude: home.lon })
     let k = std.f32.smoothstep(60000.0, 25000.0, s.at.height.to_f32())
     let cover = std.f32.smoothstep(0.15, 0.95, g.view.cover(s.at, time)) * 0.75
-    let weather = sky.Weather { low: sky.CloudLayer { cover: cover * k, ..sky.Weather.FAIR.low }, high: sky.Cirrus { cover: 0.25 * k }, ..sky.Weather.CLEAR }
+    // Passing through the sheet of ice clouds must not show its edge.
+    let thin = std.f32.smoothstep(300.0, 2000.0, (s.at.height.to_f32() - sky.Cirrus {}.height).abs())
+    let weather = sky.Weather { low: sky.CloudLayer { cover: cover * k, ..sky.Weather.FAIR.low }, high: sky.Cirrus { cover: 0.25 * k * thin }, ..sky.Weather.CLEAR }
     let haze = weather.haze
     let env = g.sky.prepare(g.app.w, g.app.h, sky.View { time, eye, heavens, weather, east: g.origin.east, south: g.origin.south })
-    let cam = gfx.Camera { eye, target: eye.add(look), up: head, fov: s.fov.to_f32(), near: if s.at.height > 50000.0 { 100.0 } else { 0.3 } }
+    // A target one metre away would be rounded to nothing at the height of an orbit.
+    let cam = gfx.Camera { eye, target: eye.add(look.scale(eye.length() + 1.0)), up: head, fov: s.fov.to_f32(), near: if s.at.height > 50000.0 { 100.0 } else { 0.3 } }
     // Black space must not open the eye: the higher, the less the exposure follows the picture.
     let far = std.f32.smoothstep(20000.0, 120000.0, s.at.height.to_f32())
     g.frame.post = gfx.Post { auto_exposure: 0.65 * (1.0 - far), highlights: 0.7 + 0.3 * far, shadows: 0.65 + 0.35 * far, ao: 0.85 * (1.0 - far), ..gfx.Post {} }
@@ -181,7 +184,7 @@ fn Game.draw(mut g: Game, s: Shot, time: f64, jump: bool) needs { rhi.Host, rhi.
     let sun = globe.Look { time, sun: heavens.sun, haze }
     let night = std.f32.smoothstep(0.06, -0.06, heavens.sun.y)
     // The town's own ground, houses and traffic, where they can be told from its picture.
-    let near = g.origin.frame == g.town.frame && eye.length() < 15000.0
+    let near = g.origin.frame == g.town.frame && eye.length() < 22000.0 && g.town.update(g.frame, time, eye, night, jump)
     g.view.holes = if s.at.height < 40000.0 { g.field.holes(g.origin.frame) } else { [] }
     g.batch.clear()
     if s.at.height < 40000.0 {
@@ -189,10 +192,7 @@ fn Game.draw(mut g: Game, s: Shot, time: f64, jump: bool) needs { rhi.Host, rhi.
         g.batch.push(g.terminal.model, g.terminal.frame.shift(g.origin.frame).mat())
     }
     g.batch.upload()
-    if near {
-        g.view.holes.push(g.town.hole)
-        g.town.update(g.frame, time, eye, night, jump)
-    }
+    if near { g.view.holes.push(g.town.hole) }
     // The valley's own ground within nine kilometres of it.
     let deep = g.wild.len() > 0 && s.at.height < 40000.0 && eye.length() < 9000.0 && g.origin.frame == g.origin.homes[0]
     if deep { g.view.holes = [g.wild[0].hole] }
