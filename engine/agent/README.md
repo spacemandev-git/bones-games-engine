@@ -22,6 +22,79 @@ Requests are lines, `ID VERB arguments`; replies are one JSON line each, in orde
 Verbs: `state`, `step N none|last|all [kind:code:x:y …]`, `input`, `pause`, `resume`, `speed`, `set VALUE NAME`, `call NAME`, `camera`, `shot FILE`, `profile start|stop`, `quit`.
 A headless game that is paused sleeps on the socket and ends after 15 minutes without a request. `BONES_LINK_ONCE=1` is for a program that holds its games for itself: a game ends at once when that program goes, also by a crash.
 
+## What an outside player is told, and what it answers
+One line of JSON each time it is its turn, one line back. `tools/bones players` and the bench speak the same lines (format 1).
+```
+{"format":1,"tick":600,"level":"near",
+ "you":{"pos":[17,0,3.5],"yaw":0.5,"heading":0.5},
+ "sees":[{"name":"star 3","kind":"goal","pos":[13,0,2.5],"text":"","far":6.2,"turn":-35}],
+ "hears":[{"sound":"growl","tick":571}],
+ "reads":["2 / 6","The beacon needs 4 more stars"],
+ "remembers":[{"name":"gloom 1","kind":"thing","pos":[20,0,7],"text":"hunting","tick":410}],
+ "goals":[{"name":"star 1","done":true},{"name":"star 3","done":false}],
+ "choices":["Buy","Leave"],
+ "did":{"verb":"go star 3","ok":false,"why":"no way there after 20 s","left":["take star 3"]},
+ "verbs":["go","take",...]}
+```
+| Field | |
+| --- | --- |
+| `you` | where the figure stands, where it faces, and `heading`: where "ahead" leads. Left out in games without a figure |
+| `sees` | what is in the picture now and not behind a wall, nearest first; at arm's length also what is behind the back. `far` in metres; `turn`: degrees to turn to look at it, positive to the left. `kind`: `goal`, `marker` (a place) or `thing` (its `text` says how it is) |
+| `hears` | sounds since the last line, no farther than 25 m, and words spoken near by: `{"who":..,"words":..,"tick":..}` |
+| `reads` | the words on the screen, as a person reads them: counters, hints, what somebody says in a dialogue |
+| `remembers` | what was seen earlier and is not in sight: where and how it was then, with that `tick` |
+| `goals` | at `near`: those reached, those whose place has been seen, and those that have no place. At the other levels all |
+| `choices` | buttons and answers on the screen, for `choose` |
+| `did` | how the last answer went: the last verb tried. `left`: verbs not tried because this one failed. Not in the first line |
+| `keys` | first line only: what the game's controls are called and their keys, as its title screen tells them: `{"dash":"Space"}` |
+| `handbook` | first line only, from level `handbook` on: controls, places and goals by name, without where they are |
+| `state` | level `all` only: the full state, as `tools/bones state` has it |
+| `over` | the round has ended, and how. This is the last line; no answer is read |
+| `round`, `board`, `journal` | only from `tools/bones players`: which round this is; what the others have posted since the last line, at most 12; in the first line of a round, its own notes |
+
+A sound heard several times stands in `hears` once, with `times`.
+
+**Levels.** `near`: the above and nothing else. Values (`probe`), notes, places not seen and goals not met are not told, not even that they are left out: `tools/bones players` tells the game's author instead. `handbook`: near, and the names in the handbook. `all`: everything.
+
+**The answer** is verbs with `;` between, tried in turn until one fails: `go star 3; take star 3; wait 1.5`.
+| Verb | |
+| --- | --- |
+| `go NAME` · `go X Z` · `go ahead 5` (`back`, `left`, `right`) | finds the way there. At `near` and `handbook` only to what has been seen |
+| `take NAME` · `take` | goes there and picks it up; without a name whatever lies here |
+| `talk NAME` · `use NAME` · `use` | goes there and speaks to it, or tries what the game's keys do to it |
+| `fight NAME` | goes there and strikes until it is gone |
+| `choose 2` · `choose Buy` | clicks a choice, by number from 1 or by its text |
+| `press KEY` · `press jump 0.5` · `press right+jump 0.4` | holds a key or a control of the game, 0.1 s unless told |
+| `look left 90` (`right`, `up`, `down`) · `look NAME` · `look around` | turns the view |
+| `jump` · `jump right` · `jump ahead` | a jump, also towards a side; for games seen from the side |
+| `explore` · `explore for 20` | goes where it has not been, and ends as soon as something new comes in sight |
+| `wait 1.5` | seconds, 1 unless told |
+
+`within 40` behind `go`, `take`, `talk`, `use` or `fight` gives it 40 s instead of 20. Numbers end at 120 s. A line holds at most 32 verbs and 2000 letters, a name 60 letters. A script is a list: no variables, no loops.
+A verb becomes keys, mouse and clicks at recorded ticks, and nothing else: whatever it does, a person could have done, and the inputs alone repeat it. It ends `ok`, or with a `why` a person understands. Something `near` does
+not tell is not told by a `why` either: a name nobody has met and a name that does not exist give the same answer.
+
+**Raw inputs** instead of verbs, as `record --yours` takes them: `1:26:0:0 4:0:12:-3@2`. They and an **empty line** (nothing new: what is held stays held) let 3 ticks pass, or as many as the latest `@` asks for.
+
+**Lines that begin with `{`** are not an answer but said beside it, any number before it: `{"tokens":1200,"money":0.004}` what thinking has cost since the last such line. Players may also send `{"note":"the bridge is up","about":"bridge"}`,
+`{"claim":"goal beacon"}`, `{"found":"stuck","why":".."}` and `{"opinion":".."}`; the bench ignores these.
+
+**In a game.** Nothing has to be added. The senses are on in episodes begun with `senses=1` (`episode 7 1 senses=1`), and the interface is then drawn as for a person; whoever replays the inputs begins the episode with the same line.
+`cut=1000000` in that line lets a figure that falls or is put back play on, as a person would. `senses near` (`handbook`, `all`) asks for what the figure knows now; sounds are told once.
+What a figure sees is what the picture shows and no wall hides, up to 80 m, or as far as it gets in 15 seconds when it drives or flies. In games on `kit` all of this is known already. Others may say more:
+```
+a.eye(pos, rot, fov, aspect)      through what the player sees, for games that do not call view
+a.walls({ name, from, to => … })  what stands in the way; without it nothing does
+a.screen(words, choices)          what stands on the screen, and what can be clicked, with the middle of each in pixels
+a.cue_at("bell", pos)             a sound with a place          a.says("bert", "Hello.", pos)     words with a place
+a.secret("chest")                 the handbook leaves it out    a.sight(30.0)                     how far one sees
+```
+**Held by the game.** `a.busy("scene")` each tick while the game itself holds or carries the figure: a scene, a parachute, a long lift. The state then says `"busy":"scene"`, players are told, and nobody reports a figure that is stuck, falls or rises.
+
+In browsers there are no senses, no promises and no `busy`, and the build holds none of their code.
+
+**Promises.** `a.promise("coins are never lost", coins >= most)` each tick: something that must always be so. Those that did not hold stand in the state as `broken`, and players report them with the inputs that led there.
+
 ## Numbers (M4, release build, on a machine shared with 25 builds)
 | | |
 | --- | --- |

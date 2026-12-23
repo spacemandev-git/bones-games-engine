@@ -1,0 +1,97 @@
+/// A small game to test the testers with. Variant 0 is sound: two coins open a room with a third, and that is all. Each other variant
+/// has one bug planted on purpose, as `BUGS` says; `tools/players` must find it, and must find nothing in variant 0.
+/// The room also holds a chest nobody is told of: a player at level `near` may not hear of it before the gate is open.
+namespace planted
+
+pub const BUGS: [str; 7] = ["none", "a wall one falls through, and nothing behind it", "the last coin stops the game", "a number that is none", "a patch of floor that never lets go", "the gate stays shut", "coins are lost, which was promised never to happen"]
+/// The rotten part of the east wall, and the patch.
+const HOLE: math.Vec3 = math.Vec3 { x: 11.2, y: 0.0, z: 2.0 }
+const PATCH: math.Vec3 = math.Vec3 { x: -5.0, y: 0.0, z: 2.0 }
+
+pub struct Game {
+    k: kit.Kit
+    level: kit.Level
+    hero: kit.Hero
+    bug: u64 = 0
+    coins: u32 = 0
+    most: u32 = 0
+    gate: f32 = 0.0
+    held: bool = false
+}
+pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
+    let k = kit.Kit.open(kit.KitDesc { title: "Planted", tagline: "Two coins open the room", assets: "games/planted/assets", camera: "orbit distance 5 height 1.5 pitch -14 recenter 2.5" })
+    k.bind("jump", "Jump", app.KEY_SPACE, kit.PAD_A)
+    k.ready()
+    k.sound("coin", "coin")
+    let l = kit.Level.open(k, "yard")
+    let h = kit.Hero.cast(mut k, mut l.world, "explorer", cast.Options {}, math.Vec3.ZERO, 0.0)
+    Game { k, level: l, hero: h }
+}
+fn Game.restart(mut g: Game) {
+    let (pos, yaw) = g.level.spawn_of("player")
+    g.hero.place(mut g.level.world, pos, yaw)
+    g.k.rig.face(yaw, -0.2)
+    g.level.reset()
+    g.coins = 0
+    g.most = 0
+    g.gate = 0.0
+    g.held = false
+}
+fn Game.step(mut g: Game) needs { std.tasks.Tasks } {
+    if g.k.ticks == 1 { g.restart() }
+    let held = g.bug == 4 && g.held
+    g.hero.step(mut g.level.world, if held { math.Vec3.ZERO } else { g.k.move_world() }, false, g.k.actions.pressed("jump") && !held, true)
+    let feet = g.hero.body.pos
+    if g.bug == 1 && feet.y > -0.3 && feet.x > HOLE.x - 0.3 && (feet.z - HOLE.z).abs() < 3.0 && feet.x < 11.9 { g.hero.place(mut g.level.world, math.Vec3.new(13.0, 0.1, feet.z), g.hero.yaw) }
+    if feet.distance(PATCH) < 1.2 {
+        g.held = true
+        if g.bug == 6 { g.coins = 0 }
+    }
+    g.level.step(mut g.k, feet)
+    for c in g.level.take(feet, 0.8) {
+        g.coins += c.1
+        g.k.hear("coin")
+    }
+    let steps = ["none", "one", "two"]
+    if g.bug == 2 && g.level.left() == 0 { g.k.agent.note("coins", steps[g.coins.to_u64()]) }
+    g.most = std.num.max(g.most, g.coins)
+    if g.most >= 2 && g.bug != 5 { g.gate = (g.gate + 0.01).min(1.0) }
+    g.level.slide("gate", g.gate)
+    let a = g.k.agent
+    a.promise("coins are never lost", g.coins >= g.most)
+    a.probe("coins", g.coins.to_f32())
+    a.probe("share", if g.bug == 3 { (g.coins.to_f32() - 1.0) / (g.coins.to_f32() - 1.0) } else { g.coins.to_f32() / 3.0 })
+    a.secret("chest")
+    let chest = g.level.find("chest") ?? math.Vec3.ZERO
+    a.entity("chest", chest, "closed")
+    a.goal("chest", feet.distance(chest) < 1.4)
+    g.k.agent = a
+    if g.level.left() == 0 && feet.distance(chest) < 1.4 { g.k.agent.done("found the chest") }
+}
+pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    if !g.k.begin() { return }
+    if g.k.agent.variant() is .Some(v) { g.bug = v % BUGS.len() }
+    if g.level.follow(mut g.k) { g.restart() }
+    if g.level.ready { while g.k.tick() { g.step() } }
+    g.hero.film(mut g.k, g.level.world)
+    if !g.k.drawing() { return }
+    g.level.draw(mut g.k)
+    g.hero.draw(mut g.k)
+    if g.k.playing() && !g.k.agent.recording() {
+        g.k.ui.open("coins", ui.Area { anchor: .TopLeft, dx: 22.0, dy: 18.0 })
+        g.k.ui.scene_text(if g.most >= 2 { "The room is open" } else { "${g.coins} of 2 coins for the gate" }, 22.0)
+        g.k.ui.close()
+    }
+    g.k.show()
+}
+pub fn main() -> u8 {
+    provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
+        let g = init()
+        let saves: Vec<Game> = []
+        while !g.k.app.quit {
+            frame(mut g)
+            if agent.rewind(g.k.agent.wish(), mut g, mut saves) is .Some(now) { g.k.keep(now.k) }
+        }
+        0
+    }
+}
