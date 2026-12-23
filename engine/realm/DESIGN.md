@@ -1,0 +1,78 @@
+# realm: one shared world for many players (working design)
+
+For games whose world runs on a server of its own and is shared by hundreds or thousands of players. `net.Room` (up to 16
+members, rollback or a playing host) stays as it is, with its wire format; nothing here may change its results or speed.
+This file is the agreement between those who build the parts. Change a signature here first, in a commit of its own.
+It becomes README.md when the parts stand.
+
+## Aims, each measured with real connections by `tools/swarm`
+| | Aim |
+|---|---|
+| players in one world, one server process, 20 ticks a second | 1,000; report how far it goes beyond |
+| tick, 99 % | under 25 ms of the 50 on a 24-core Linux machine |
+| to each player, spread out / 500 in one square | under 15 / 30 KB/s |
+| a player's action seen by a neighbour, 99 %, on one machine | under 150 ms |
+| the server is killed | nobody loses more than 5 s of walking about; no trade is half done, ever |
+| strangers: floods, forged, cut-off and replayed packets, 10,000 half-open connections | the world goes on; memory stays bounded |
+| several processes share a world | a player walks across a border without a jump; 3,000 players on 4 |
+
+Report what is measured, also when an aim is missed. Never state a number that was simulated as if it had been connected.
+
+## Parts and owners
+| Part | Files | Owner |
+|---|---|---|
+| sessions: handshake, encryption, messages | `engine/net/session.blood`, `seal.blood` + tests | link |
+| gate: sockets for thousands, the server loop, the visitor's side | `engine/realm/gate.blood`, `serve.blood`, `visit.blood`, `package.blood` | gate |
+| interest and snapshots at scale | `engine/net/replicate.blood`, `crowd_tests.blood`, new `engine/net/grid.blood` | crowd |
+| accounts and saving | `engine/realm/store.blood`, `accounts.blood` | store |
+| several processes | `engine/realm/zones.blood`, `tools/realm-zones.sh` | zones |
+| load: bots, hostile clients, measurements | `tools/swarm/` | swarm |
+| a world to walk in | `games/market` | market |
+
+`engine/net` stays pure: no sockets, files or clocks in it but `wire.blood`. Time comes in as milliseconds, chance as seeds.
+`engine/realm` may use `std.sys`/`std.os` in the server's files only; `visit.blood` must also build for browsers (`rhi.Net`).
+The server binary opens no window and needs no graphics card or GPU library.
+
+## Agreement
+```blood
+// net/session.blood: one connection, both ends, no sockets.
+pub struct ServerKey { .. }                       // Ed25519 or X25519 public key of the server, 52 letters as text: pinned by the client
+pub enum SessionState { Greeting, Open, Closed(str) }
+pub struct Session { pub state, pub rtt, pub mail: Vec<Mail>, .. }
+pub fn Session.dial(server: ServerKey, game: str, version: u32, hello: [u8], entropy: [u8; 32], now: u64) -> Session
+pub fn Session.receive(mut s: Session, now: u64, packet: [u8]) -> bool
+pub fn Session.tell(mut s: Session, call: u16, data: [u8], reliable: bool) -> bool   // false: too much is waiting
+pub fn Session.flush(mut s: Session, now: u64, mut out: Vec<Vec<u8>>)
+pub fn Session.close(mut s: Session, why: str)
+// The server's first answer keeps no state and is no larger than the question (cookie), so forged senders cost nothing.
+pub struct Porter { .. }                          // the server's door: secret key, cookies, versions
+pub fn Porter.answer(mut p: Porter, now: u64, from: u64, packet: [u8]) -> Answer    // .Reply(bytes) | .Welcome(Session, hello) | .Drop
+
+// realm/serve.blood
+pub trait World {
+    /// Someone wants in. `hello` is what the game's client sent (a login, a name). Give their id, or say why not.
+    fn admit(mut w: Self, hello: [u8]) -> Result<u32, str>;
+    fn enter(mut w: Self, mut s: net.Server, uid: u32);
+    fn leave(mut w: Self, mut s: net.Server, uid: u32);
+    fn mail(mut w: Self, mut s: net.Server, uid: u32, m: net.Mail);
+    /// One step. Inputs from `s.input(uid)`, results with `s.put`, what each sees with `s.look`, words with `s.tell(uid, call, data, reliable)`.
+    fn tick(mut w: Self, mut s: net.Server, tick: u32);
+}
+pub struct RealmDesc { game, version, port, tick_rate = 20, players = 2000, server: net.ServerDesc, per_address, data = "realm-data", .. }
+pub fn serve<W: World>(d: RealmDesc, mut w: W)     // until told to stop (SIGTERM: closes the door, saves, says goodbye)
+
+// realm/visit.blood: the player's side; native and browser
+let v = realm.Visit.open("ws://127.0.0.1:47900", key, "market", 1, hello)   // udp://… natively; wss:// in browsers
+v.pump(now); v.client.drive(mut me, id, input); v.client.sample(id); v.tell(call, data, reliable); v.mail; v.flush(now); v.state()
+```
+`net.Server` gets `tell` and an outbox that `serve` empties; `Server.pull` and `push` for `Room` remain.
+Exact Blood syntax (linear values, `needs`, `fails`) is the owners' to settle; keep names and meaning.
+
+## Rules
+- One UDP port and one TCP port of the same number: UDP packets for native games, WebSocket for browsers and strict networks.
+- Encryption: X25519 exchange, HKDF, ChaCha20-Poly1305, counters as nonces, replay window, following Noise NK (rev. 34) as published. No cipher of
+  our own. Direct `ws://` is therefore private between native game and server; for `https://` pages a TLS proxy is still needed. An `--insecure` switch does not exist.
+- Work that grows with players × players is a bug. Work across players runs on `par.chunks` and gives the same bytes with any number of threads.
+- Everything a stranger can make grow has a limit, a test that reaches it, and a line in the README's table.
+- The server decides everything: clients send inputs and wishes, never results.
+- Saving never holds up a tick.
