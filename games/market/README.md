@@ -48,6 +48,7 @@ that look alike are one.
 | records | one of about 10 bytes for each account, never deleted; accounts are limited by the realm | |
 | records that wait for a store which takes none | 5,000 | nobody new comes in |
 | words | 120 letters, five sentences at once, then one in two seconds, heard within 14 m; none for the first two seconds | "One thing at a time" |
+| words of guests from one address | all of them together three times as much as one person; so several guests from one address can still write more chat than one may | "One thing at a time" |
 | signs nobody sees, accents on one letter | none, two | left out |
 | wishes of any kind | 50 at once, then ten a second | not heard |
 | questions to trade | one of each person, one to each person, 20 s, within 4 m | "They are busy trading" |
