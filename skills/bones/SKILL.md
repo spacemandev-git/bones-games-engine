@@ -19,8 +19,9 @@ Games live inside an engine checkout, in `games/NAME`. The checkout is the folde
 ```sh
 git clone https://github.com/spacemandev-git/bones-games-engine bones && cd bones
 sh tools/fetch-native.sh        # graphics and window libraries, checksums verified
-npm install                     # playwright-core, for browser pictures
+npm ci                          # playwright-core, for browser pictures
 npx playwright-core install chromium
+blood pkg fetch                 # the libraries named in package.lock
 ```
 
 Needed: the Blood compiler (`blood --version`; to install it follow the README, "Quick start"), Node, cmake, and LLVM's `lld` for browser builds.
@@ -102,6 +103,7 @@ Models, land, towns, surfaces, effects, sounds and shots all start as words or a
 **A picture that merely renders is not finished.** Open every picture you make and answer these before going on:
 - Could someone say in one second what this is and where to look? If not, change the camera or the light before adding things.
 - Light: is there one clear key light with visible shadows? Is anything black or burnt out that should not be?
+  With `sky`, judge light on `tools/shot.sh NAME build/a.png 60`: `tools/bones screenshot` films the first drawn frame, which has no light from the sky yet, so its shadows are black.
 - Scale: is something of known size in view, a person, a door, a crate? Do the sizes agree?
 - Contact: does everything stand on the ground, with a shadow under it? Look for floating, sinking and flickering.
 - Repetition: does the eye find a tile, a grid, or the same tree five times?
@@ -133,7 +135,7 @@ do heavy generation once at start, or bake it. Details and hosting: [references/
 ## 8. What the engine cannot do
 
 Say this to the user early instead of working around it in silence:
-- Run so far only on macOS on Apple silicon and in Chromium. Linux and Windows code paths exist and are unrun. No consoles, no phone apps; phone browsers are untested.
+- Games have run so far only on macOS on Apple silicon and in Chromium. Linux builds and passes the tests that need no graphics card, no more. Windows is unrun. No consoles, no phone apps; phone browsers are untested.
 - No speech synthesis and no lip-sync from recordings. No hardware ray tracing. No visual editor.
 - `net` needs a relay you run yourself for play across the internet. There are no accounts, matchmaking or stores.
 - Generated people are stylised, not realistic. `describe` functions follow fixed rules and skip words they do not know: read what they say they understood.

@@ -59,6 +59,8 @@ combat, give it the way with `--play`, or offer a number that shrinks towards th
 | `NAME did not open its link within 30 s` | Either the game lacks `Agent.open`/`agent.begin`, or the machine is busy: the first start after a shader change waits for the graphics driver's compiler. Start it once without the tool, `BONES_HEADLESS=1 BONES_FRAMES=2 build/agent/SESSION/bin/NAME` (SESSION is your `BONES_SESSION`), then repeat the command |
 | the picture is black, or `gpuErrors` is not 0 | read the first GPU message in the output; later ones follow from it |
 | shadows are pure black in `tools/bones screenshot`, but not with `--web` | with `sky`, the first frame drawn has no light from the sky yet, and `screenshot` films that one. Use `tools/shot.sh NAME build/a.png 60`, which draws every frame, or the pictures after the first in a `sheet` |
+| `tools/dev.sh` stops with `requires_violation in par.never` | the game uses threads, and `dev.sh` loads its browser entry points, which have none. Give it the small package below |
+| `bones set` or `bones call` says `Settable: none` | the game has not run a tick yet: `tools/bones time step 1` first |
 | `wasm-ld` is missing | install LLVM's `lld` (macOS: `brew install lld`) |
 | the browser picture finds no Chromium | `npx playwright-core install chromium` |
 | `check` reports a package you did not touch | one broken package stops the whole workspace: fix or remove it first |
@@ -72,3 +74,32 @@ combat, give it the way with `--play`, or offer a number that shrinks towards th
 | `tools/net-two.sh NAME "120 20 5"` | two players on this machine with 120 ms delay, 20 ms jitter, 5 % loss |
 | `tools/assets.sh` | checks, converts and packs models, pictures and sounds; without a verb it lists them |
 | `tools/pack.sh NAME "Title"` | a release: a macOS app or Linux archive, and a zip for any static web host |
+
+### `tools/dev.sh` for a game with threads
+
+`games/my_game_dev/package.blood`:
+```blood
+/// The entry that `tools/dev.sh my_game` swaps while the game runs.
+Package {
+    name: "my_game_dev"
+    deps: [Dep { name: "my_game", allow_ffi: true, caps: [.Scheduler] }, Dep { name: "rhi", allow_ffi: true }]
+    caps: [.Scheduler]
+    ffi: Ffi { symbols: ["bones_dev"] }
+}
+```
+`games/my_game_dev/dev.blood`:
+```blood
+namespace my_game_dev
+
+/// 0 starts, 1 draws a frame. The state is kept while the types in `Game` stay the same.
+@export("bones_dev") pub fn dev(what: u32, h: u64) -> u64 {
+    provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
+        if what == 0 { return std.hot.box_new(my_game.init()) }
+        let g: my_game.Game = std.hot.box_take(h)
+        if what == 1 { my_game.frame(mut g) }
+        std.hot.box_put(h, move g)
+        h
+    }
+}
+```
+To keep the state when types change too, copy `games/logic_demo_dev`.

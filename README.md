@@ -18,7 +18,7 @@ Every picture is a frame from the engine. More pictures, sounds and two games to
 
 ## Quick start
 
-You need macOS on Apple silicon (the only system tried so far), Xcode's command line tools, Node, `cmake`, and LLVM's `lld` for browser builds: `brew install node cmake lld`.
+You need macOS on Apple silicon (the only system that games have run on so far), Xcode's command line tools, Node, `cmake`, and LLVM's `lld` for browser builds: `brew install node cmake lld`.
 
 ```sh
 # 1. The Blood compiler
@@ -28,8 +28,10 @@ export PATH="$HOME/.blood/bin:$PATH"
 # 2. The engine
 git clone https://github.com/spacemandev-git/bones-games-engine bones && cd bones
 sh tools/fetch-native.sh              # downloads wgpu-native and SDL3, checks their checksums, builds SDL3
-npm install                           # playwright-core, for browser pictures
+npm ci                                # playwright-core, for browser pictures
 npx playwright-core install chromium
+blood pkg fetch                       # the libraries named in package.lock
+tools/blood check                     # type checks everything
 
 # 3. A native game
 tools/shot.sh starter build/starter.png        # builds it, runs it without a window, writes a picture
@@ -200,7 +202,8 @@ From start to finish: [docs/AGENTS_GUIDE.md](docs/AGENTS_GUIDE.md). Rules of thi
 | --- | --- |
 | macOS, Apple silicon | Works. Everything here was made and measured on it. |
 | Browser: Chromium | Works, through WebGPU. One thread. |
-| Linux, Windows | The code exists and has never been run. The agent link and `net` have no Windows support yet. |
+| Linux, x86-64 and arm64 | Builds, and passes every test that needs no graphics card. Games have not been confirmed to run. |
+| Windows | The code exists and has never been run. The agent link and `net` have no Windows support yet. |
 | Other browsers, phones | Never tried. |
 | Consoles | No. |
 
