@@ -1,4 +1,4 @@
-/// The word BONES, nine metres tall, in a meadow. Someone walks a dog past it: WASD or the arrow keys, Shift runs, drag to look round.
+/// The word BONES, nine metres tall, in a meadow. Someone walks a dog past it: WASD or the arrow keys, Shift runs, drag to look round. Until the first key she strolls to and fro.
 /// EYE and LOOK = "x,y,z" (y from the ground), FOV in radians, SUN = "height,bearing" in degrees, WALK = "x,z,yaw", WARM = seconds the blood has run already: these place things for a picture. BLOOD = low takes a quarter of the memory, off leaves it out.
 namespace meadow
 
@@ -22,6 +22,9 @@ pub struct Game {
     forest: foliage.Forest
     scatter: foliage.Scatter
     word: u32
+    /// What of the letters stops whoever walks, and what stops the look of the camera.
+    walls: Vec<(f32, f32, f32)>
+    screens: Vec<(f32, f32, f32)>
     /// What runs down the letters: one coat, or none.
     blood: Vec<fluid.Coat>
     who: Actor
@@ -40,6 +43,10 @@ pub struct Game {
     driven: bool = false
     view_yaw: f32 = 0.0
     view_pitch: f32 = 0.12
+    /// How near the camera has come because something stands behind her: 1 is the full way.
+    near: f32 = 1.0
+    /// Where she is heading before the first key: she strolls to and fro past the word.
+    stroll: f32
     carry: f32 = 0.0
 }
 
@@ -71,6 +78,8 @@ fn over(land: geo.Heights, n: [f32], or: math.Vec3) -> math.Vec3 {
 pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let a = app.App.open("Bones: the meadow", 1280, 720)
     let f = gfx.Frame.new()
+    // Fewer pixels on a slow graphics card, except in pictures.
+    f.post.target_ms = if app.env("BONES_HEADLESS") is .Some(_) { 0.0 } else { 11.0 }
     let s = sky.Sky.new(mut f, sky.SkyDesc { sun_light: v3(9.5, 8.2, 6.6) })
     let b = gfx.Batch.new(f)
     let land = geo.Heights.from_fn(513, 1.0) { x, z => hills(x, z) }
@@ -89,9 +98,14 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let grass = foliage.Grass.new(f, turf, foliage.GrassDesc {})
     // Without letters the rest still shows; the log says which line of the recipe is wrong.
     let blood: Vec<fluid.Coat> = []
+    let walls: Vec<(f32, f32, f32)> = []
+    let screens: Vec<(f32, f32, f32)> = []
     let word: u32 = try {
-        let letters = model.build_text(RECIPE, "")?.finish(model.Bake {})
+        let letters = model.build_text(RECIPE, "")?.finish(model.Bake { ao_rays: 16 })
         let warm = numbers("WARM")
+        let floor = land.height(0.0, 0.0)
+        walls = outline(letters, stand(land), floor + 0.3, floor + 1.8)
+        screens = outline(letters, stand(land), floor + 1.2, floor + 3.2)
         let how = app.env("BLOOD") ?? (if (app.env("BONES_LIGHT") ?? "") == "1" { "low" } else { "on" })
         if how != "off" { blood.push(fluid.Coat.new(f, letters, stand(land), land, fluid.CoatDesc { cell: if how == "low" { 0.068 } else { 0.034 }, stains: how != "low", warm: if warm.len() == 1 { warm[0] } else { 16.0 } })) }
         b.add(letters)
@@ -109,7 +123,7 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let yaw = if w.len() == 3 { w[2] } else { -1.62f32 }
     let view = numbers("SUN")
     let fov = numbers("FOV")
-    Game { app: a, frame: f, sky: s, batch: b, turf, grass, forest, scatter, word, blood, who, dog, pet
+    Game { app: a, frame: f, sky: s, batch: b, turf, grass, forest, scatter, word, walls, screens, blood, who, dog, pet, stroll: yaw
         walker: anim.Walker { at: start, yaw }, dog_at: start.add(v3(1.5, 0.0, 0.9)), dog_yaw: yaw
         eye: over(land, numbers("EYE"), v3(4.0, 2.0, 40.0)), look: over(land, numbers("LOOK"), v3(0.0, 5.0, 0.0)), fov: if fov.len() == 1 { fov[0] } else { 0.7 }
         sun: v3(if view.len() == 2 { view[0] } else { 17.0 }, if view.len() == 2 { view[1] } else { 118.0 }, 0.0), land }
@@ -118,6 +132,12 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
 /// Where the letters stand.
 fn stand(land: geo.Heights) -> math.Mat4 { math.Mat4.from_translation(v3(0.0, land.height(0.0, 0.0) - 0.12, 0.0)).mul(math.Mat4.from_scale(math.Vec3.splat(3.0))) }
 
+/// Those of `letters` and of the trunks that stand within `reach` metres of x, z.
+fn Game.around(g: Game, letters: [(f32, f32, f32)], x: f32, z: f32, reach: f32) -> Vec<(f32, f32, f32)> {
+    let v: Vec<(f32, f32, f32)> = [(t.a.x, t.a.z, t.radius) for t in g.scatter.trunks(x, z, reach)]
+    for r in letters { if std.f32.hypot(r.0 - x, r.1 - z) < reach { v.push(r) } }
+    v
+}
 fn turn_to(from: f32, to: f32) -> f32 {
     let d = to - from
     d - (d / std.f32.TAU + 0.5).floor() * std.f32.TAU
@@ -137,14 +157,19 @@ fn Game.tick(mut g: Game, dt: f32) {
         let want = g.view_yaw + std.f32.atan2(-x, -z)
         turn = (turn_to(g.walker.yaw, want) * 5.0).clamp(-4.0, 4.0)
         speed = if i.held(app.KEY_LSHIFT) { 4.4 } else { 2.0 }
-    } else if g.driven { speed = 0.0 }
+    } else if g.driven { speed = 0.0 } else {
+        if g.walker.at.x * -g.stroll.sin() > 18.0 { g.stroll += std.f32.PI }
+        turn = (turn_to(g.walker.yaw, g.stroll) * 2.0).clamp(-1.6, 1.6)
+    }
     let h = g.land
     let a = g.who
     g.walker.tick(a.rig, anim.Move { forward: speed, turn, style: anim.Style.of(.Happy) }, dt, mut a.pose, mut a.world) { x, z => h.height(x, z) }
     g.who = a
+    g.walker.at = beside(g.around(g.walls, g.walker.at.x, g.walker.at.z, 2.0), g.walker.at, 0.3)
     // The dog keeps a little ahead and to her side.
     let fwd = v3(-g.walker.yaw.sin(), 0.0, -g.walker.yaw.cos())
     let goal = g.walker.at.add(fwd.scale(1.3)).add(v3(-fwd.z, 0.0, fwd.x).scale(1.0))
+    goal = beside(g.around(g.walls, goal.x, goal.z, 2.0), goal, 0.35)
     let to = goal.sub(g.dog_at)
     let far = std.f32.hypot(to.x, to.z)
     let pace = if far < 0.25 && speed == 0.0 { 0.0 } else { (g.walker.go.forward + (to.dot(fwd)) * 1.5).clamp(0.0, 7.0) }
@@ -155,6 +180,8 @@ fn Game.tick(mut g: Game, dt: f32) {
     g.dog_phase = anim.wrap01(g.dog_phase + dt / s.period * anim.smooth(0.0, 0.2, g.dog_go))
     g.dog_yaw += spin * dt
     g.dog_at = g.dog_at.add(v3(-g.dog_yaw.sin(), 0.0, -g.dog_yaw.cos()).scale(g.dog_go * dt))
+    // Left behind an obstacle, it comes straight through rather than get lost.
+    if far < 4.0 { g.dog_at = beside(g.around(g.walls, g.dog_at.x, g.dog_at.z, 2.0), g.dog_at, 0.3) }
     g.dog_at.y = h.height(g.dog_at.x, g.dog_at.z)
     let d = g.pet
     g.dog.pose(s, g.dog_phase, mut d.pose, mut d.world)
@@ -180,6 +207,10 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
         let back = v3(g.view_yaw.sin() * g.view_pitch.cos(), g.view_pitch.sin(), g.view_yaw.cos() * g.view_pitch.cos())
         look = g.walker.at.add(v3(0.0, 1.7, 0.0))
         eye = look.add(back.scale(6.5))
+        let middle = look.add(eye).scale(0.5)
+        let free = std.f32.max(sight(g.around(g.screens, middle.x, middle.z, 4.5), look, eye), 0.2)
+        g.near += (free - g.near) * (1.0 - (-g.app.dt * if free < g.near { 10.0 } else { 1.5 }).exp())
+        eye = look.add(back.scale(6.5 * g.near))
         eye.y = std.f32.max(eye.y, g.land.height(eye.x, eye.z) + 0.5)
     }
     let cam = gfx.Camera { eye, target: look, fov: g.fov }
@@ -188,6 +219,8 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     env.shadow_distance = 150.0
     g.frame.begin(g.app.w, g.app.h, g.app.time, cam, env, [])
     g.forest.sync(mut g.scatter)
+    // Leaves between the camera and her are left out.
+    g.forest.open_view(eye, look.lerp(eye, 0.1), if g.driven { 0.8 } else { 0.0 })
     g.turf.upload(g.frame)
     let (p, q) = (g.walker.at, g.dog_at)
     g.grass.upload(g.frame, g.land, [math.Vec4.new(p.x, p.y + 0.3, p.z, 0.6), math.Vec4.new(q.x, q.y + 0.2, q.z, 0.5)])
