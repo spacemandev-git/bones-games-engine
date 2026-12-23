@@ -41,7 +41,8 @@ int32_t bones_plat_open(const uint8_t *t, size_t tn, uint32_t w, uint32_t h, uin
   int pw = 0, ph = 0; if (SDL_GetWindowSizeInPixels(win, &pw, &ph) && pw > 0 && ph > 0) { W = (uint32_t)pw; H = (uint32_t)ph; } WGPUInstance I = bones_gpu_instance(); WGPUSurfaceDescriptor d = { 0 }; WGPUSurface s = NULL;
   if (!wgpuInstanceEnumerateAdapters(I, NULL, NULL)) { no_gpu(-1); return -1; } // asked for a surface now, wgpu would end the program
 #if defined(__APPLE__)
-  WGPUSurfaceSourceMetalLayer m = { .chain = { .sType = WGPUSType_SurfaceSourceMetalLayer }, .layer = SDL_Metal_GetLayer(SDL_Metal_CreateView(win)) }; d.nextInChain = &m.chain; s = wgpuInstanceCreateSurface(I, &d);
+  SDL_MetalView view = SDL_Metal_CreateView(win); if (!view) { fprintf(stderr, "[bones] window: %s\n", SDL_GetError()); return -12; } // without a layer wgpu would end the program
+  WGPUSurfaceSourceMetalLayer m = { .chain = { .sType = WGPUSType_SurfaceSourceMetalLayer }, .layer = SDL_Metal_GetLayer(view) }; d.nextInChain = &m.chain; s = wgpuInstanceCreateSurface(I, &d);
 #elif defined(_WIN32)
   WGPUSurfaceSourceWindowsHWND m = { .chain = { .sType = WGPUSType_SurfaceSourceWindowsHWND }, .hinstance = SDL_GetPointerProperty(SDL_GetWindowProperties(win), SDL_PROP_WINDOW_WIN32_INSTANCE_POINTER, NULL), .hwnd = SDL_GetPointerProperty(SDL_GetWindowProperties(win), SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL) }; d.nextInChain = &m.chain; s = wgpuInstanceCreateSurface(I, &d);
 #else
