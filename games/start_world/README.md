@@ -23,6 +23,8 @@ Without them the same hill is inside the game, with six who walk by themselves. 
 | `start_world.blood`, `hud.blood` | what one sees, hears and presses |
 | `assets/ring.scene` | the place: edit it while the game runs |
 
+**Change the numbers first**: `WORK`, `FEAST`, `VOICE` and the others at the top of `rules.blood`. The tests count in them, so they still hold.
+
 **To add something to do**: a bit of the input or a word to the server is a wish (`HOLD`, `SAY`); `Hill.step` or `Hill.hear` decides; a number in `s.put` shows it to
 those who are near; `see` and `Body.step` draw it. Raise `VERSION` when the rules change, and say in `start_world_tests.blood` what must stay true.
 
