@@ -54,7 +54,7 @@ that look alike are one.
 | questions to trade | one of each person, one to each person, 20 s, within 4 m | "They are busy trading" |
 | the same question after a no | after 15 s, then 1 min, 4 min, 16 min; 2,000 refusals are remembered | "They would rather not trade just now" |
 | an open table | 90 s, 6 m apart | the trade is off |
-| names and bubbles on the screen, cards kept by the client | 7, 24, 600 | the nearest first |
+| names and bubbles on the screen, cards kept by the client | 7, 24, 4,000 | the nearest first |
 
 The tests of `market_rules` try to make or lose coins with 12,000 messages in any order, let two players walk about over a bad line and compare
 them with the server, and run the attacks of the security review. Those of `market_server` trade over real sockets, by UDP and WebSocket,
