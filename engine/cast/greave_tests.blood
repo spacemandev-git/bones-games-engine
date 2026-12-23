@@ -1,0 +1,78 @@
+/// Low-poly leg plates cover the leg: from every side, at every level, however it bends.
+namespace cast
+
+const IN_PLATES: [str; 3] = ["body limbs=0.86 hips=0.9 waist=0.88", "body", "body limbs=1.18 hips=1.16 waist=1.25 belly=0.6"]
+/// Where the leg comes out through its plates, in millimetres. Each limb is looked at in a pose as its own bone sees it.
+fn bared(c: Cast) -> str fails { anim.Bad } {
+    let out = ""
+    let size = c.height / 1.8
+    for pose in ["t_pose", "kneel", "idle leg_l forward 28 knee_l bend 8 leg_r back 20 knee_r bend 48", "idle leg_l forward 112 knee_l bend 138"] {
+        let (world, skin) = (c.rig.world.clone(), [math.Mat4.IDENTITY for _j in 0..c.rig.len()])
+        let p = c.rig.rest.clone()
+        anim.describe(c.rig, "loop; 0 ${pose}; 1 hold")?.sample(0.5, mut p)
+        anim.to_world(c.rig, p, mut world)
+        c.rig.palette(world, mut skin)
+        for level in 0..3u64 { for limb in ["thigh_l", "shin_l", "thigh_r", "shin_r"] {
+            let j = c.rig.find(limb).to_u64()
+            let back = c.rig.world[j].mul(world[j].inverse())
+            let (from, to) = (c.rig.world[j].p, c.rig.world[c.rig.find(if limb.starts_with("thigh") { limb.replace("thigh", "shin") } else { limb.replace("shin", "foot") }).to_u64()].p)
+            let (steel, leg): (Vec<geo.Mesh>, Vec<geo.Mesh>) = ([], [])
+            for s in c.surfaces(level) {
+                if s.name != "plates" && s.name != "legs" && s.name != "trousers" { continue }
+                let m = c.models[level].meshes[s.mesh]
+                let at = corners(m, skin)
+                let part = geo.Mesh {}
+                for t in 0..s.count / 3 {
+                    let q = [m.idx[(s.first + t * 3 + i).to_u64()].to_u64() for i in 0..3u32]
+                    // Only what belongs to this limb: a bent knee brings the other half of the leg close.
+                    let mid = m.at(q[0]).add(m.at(q[1])).add(m.at(q[2])).scale(1.0 / 3.0)
+                    if mid.y > from.y + 0.02 || mid.y < to.y - 0.02 || (mid.x < 0.0) != (from.x < 0.0) { continue }
+                    // The plates that hang from the belt do not go round it.
+                    if s.name == "plates" && !c.rig.names[m.joints[q[0] * 4].to_u64()].starts_with(limb[0..5]) { continue }
+                    for v in q { part.idx.push(part.add(back.point(at[v]), math.Vec3.Y, 0.0, 0.0)) }
+                }
+                if s.name == "plates" { steel.push(move part) } else { leg.push(move part) }
+            }
+            // As far as they are closed behind, and the knee cap in front.
+            let ends = if limb.starts_with("thigh") { (to.y + 0.20 * size, to.y + 0.01 * size) } else { (from.y - 0.08 * size, to.y + 0.04 * size) }
+            let cap = if limb.starts_with("thigh") { to.y + 0.08 * size } else { 0.0 }
+            let (worst, where) = (0.0f32, "")
+            for i in 0..36u32 {
+                let a = (i.to_f32() + 0.5) / 36.0 * std.f32.TAU
+                let (plate, cloth): (Vec<(f32, f32, f32, f32)>, Vec<(f32, f32, f32, f32)>) = ([], [])
+                for m in steel { section(m, 0, m.idx.len().to_u32(), v3(from.x, 0.0, from.z), a, to.y, mut plate) }
+                for m in leg { section(m, 0, m.idx.len().to_u32(), v3(from.x, 0.0, from.z), a, to.y, mut cloth) }
+                for q in 0..40u32 {
+                    let y = anim.lerp(ends.0, ends.1, (q.to_f32() + 0.5) / 40.0)
+                    if y < cap && (pose != "t_pose" || y > cap - 0.03 * size || a.cos() < 0.08) { continue }
+                    let (over, under) = (outmost(plate, y), outmost(cloth, y))
+                    if over > 0.0 && under - over > worst {
+                        worst = under - over
+                        where = "${i * 10 + 5} degrees, ${y} m"
+                    }
+                }
+            }
+            if worst > 0.0 { out.push("${pose} level ${level} ${limb}: ${worst * 1000.0} mm at ${where}\n") }
+        } }
+    }
+    out
+}
+/// The outermost of the lines of a `section` at the height `y`, at most as far out as a leg.
+fn outmost(all: [(f32, f32, f32, f32)], y: f32) -> f32 {
+    let r: f32 = 0.0
+    for q in all { if (q.1 < y) != (q.3 < y) {
+        let x = anim.lerp(q.0, q.2, (y - q.1) / (q.3 - q.1))
+        if x < 0.16 { r = r.max(x) }
+    } }
+    r
+}
+test "low-poly plates cover the legs of slim, ordinary and heavy bodies" {
+    let told = ""
+    for body in IN_PLATES { for under in ["", "trousers"] {
+        let c = build("clad", "look facet\n${body}\nface\nhands\n${under}\nwear full_armour", Options {})?
+        for s in c.surfaces(0) { if s.name == "legs" { told.push("${body}: bare legs\n") } }
+        let why = bared(c)?
+        if !why.is_empty() { told.push("${body} ${under}:\n${why}") }
+    } }
+    assert told == ""
+}
