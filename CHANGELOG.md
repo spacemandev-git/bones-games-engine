@@ -8,6 +8,9 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ## [Unreleased]
 
+### Added
+- `phys.World.recompound` gives a compound shape other parts in place, for walls that lose bricks and wrecks that lose panels.
+
 ## [0.3.0] - 2026-12-23
 
 ### Added
