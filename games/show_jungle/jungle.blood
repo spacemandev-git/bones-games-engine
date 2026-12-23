@@ -16,7 +16,7 @@ fn frond(p: vec2f, k: f32, t: f32, low: f32) -> f32 {
   let p = vec2f((i.uv.x - 0.5) * l.a.z, i.uv.y); let t = l.a.y; let done = l.a.x;
   let glow = exp(-length((p - vec2f(0.05, 0.62)) * vec2f(1.2, 1.7)) * 2.3); var c = mix(vec3f(0.035, 0.085, 0.075), vec3f(0.62, 0.78, 0.60), glow);
   // Far walls and a fall that grows as the world does.
-  let wall = 0.26 + 0.16 * jf(vec2f(i.uv.y * 3.0, 2.0)); c = mix(c, vec3f(0.16, 0.29, 0.25), smoothstep(-0.01, 0.02, abs(p.x - 0.03) - wall) * 0.75);
+  for (var k = 0; k < 3; k++) { let f = f32(k); let wall = 0.13 + f * 0.13 + 0.20 * jf(vec2f(i.uv.y * (3.0 + f) + f * 7.0, 2.0 + sign(p.x - 0.03) * 3.0)) - 0.10 * i.uv.y; c = mix(c, mix(vec3f(0.42, 0.58, 0.47), vec3f(0.07, 0.17, 0.13), f * 0.5), smoothstep(-0.004, 0.004, abs(p.x - 0.03) - wall) * 0.85); }
   let run = jn(vec2f(p.x * 90.0, p.y * 3.0 + t * 2.2)) * 0.6 + jn(vec2f(p.x * 40.0, p.y * 6.0 + t * 3.0)) * 0.4; let w = 0.022 + 0.018 * (1.0 - i.uv.y); let end = 0.90 - 0.62 * done;
   c = mix(c, vec3f(0.93, 0.98, 0.95), smoothstep(w, w * 0.4, abs(p.x - 0.03)) * smoothstep(end - 0.02, end + 0.02, p.y) * smoothstep(0.91, 0.89, p.y) * (0.45 + 0.55 * run));
   c += vec3f(0.55, 0.66, 0.60) * exp(-length((p - vec2f(0.03, 0.27)) * vec2f(3.0, 6.0)) * 2.4) * smoothstep(0.75, 1.0, done);
@@ -50,7 +50,7 @@ pub struct Game {
     load_group: rhi.Group
     step: u32 = 0
     ready: bool = false
-    started: u64
+    started: f64
     land: geo.Heights
     wall: Wall
     rocks: Vec<math.Vec4> = []
@@ -85,6 +85,10 @@ pub struct Game {
     touch_a: Vec<app.Touch> = []
     tap: f32 = 0.0
     quality: u32 = 2
+    /// Share of the full size drawn, and the slow frames that lower it.
+    size: f32 = 1.0
+    slow: f32 = 0.0
+    chosen: bool = false
     // Sound.
     mix: mixer.Mixer
     sounds: Vec<mixer.Sound> = []
@@ -94,6 +98,9 @@ pub struct Game {
     // Pictures for looking at one's own work.
     views: Vec<(math.Vec3, math.Vec3)> = []
     view_at: u64 = 0
+    /// MOMENTS: seconds of play to picture from the game's own camera.
+    moments: Vec<f32> = []
+    moment_at: u64 = 0
     settle: u32 = 0
     best: Vec<f32>
     cpu: u64 = 0
@@ -126,7 +133,7 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let a = app.App.open("Bones: the gorge", 1920, 1080)
     let f = gfx.Frame.new()
     f.set_sky(gfx.Sky { wgsl: SKY })
-    f.post = gfx.Post { auto_exposure: 0.45, min_ev: -1.5, max_ev: 1.8, highlights: 0.62, shadows: 0.60, bloom: 0.07, bloom_spread: 0.75, contrast: 1.10, saturation: 1.10, temperature: 0.06, vignette: 0.28, ao: 0.9, ao_radius: 1.1, sharpen: 0.4, target_ms: 0.0 }
+    f.post = gfx.Post { auto_exposure: 0.45, min_ev: -1.5, max_ev: 1.8, highlights: 0.62, shadows: 0.60, bloom: 0.07, bloom_spread: 0.75, contrast: 1.10, saturation: 1.10, temperature: 0.06, vignette: 0.28, ao: 0.9, ao_radius: 1.1, sharpen: 0.4, target_ms: 11.0 }
     let layout = rhi.layout([rhi.Slot.uniform(0, rhi.FRAGMENT)])
     let sh = rhi.shader("${COMMON}${LOADING}")
     let load_uni = rhi.buffer(16, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
@@ -139,8 +146,12 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
         if f.len() == 6 { views.push((v3(f[0], f[1], f[2]), v3(f[3], f[4], f[5]))) }
     } }
     let crew = film.Film.open(mut a, mut f)
+    let moments: Vec<f32> = if app.env("MOMENTS") is .Some(t) { [(std.num.parse_f64(p.trim()) ?? 0.0).to_f32() for p in t.split(",")] } else { [] }
+    let size: f32 = if app.env("BONES_LIGHT") is .Some(_) { 0.65 } else { 1.0 }
+    if moments.len() + views.len() > 0 && app.env("DYNAMIC") is .None { f.post.target_ms = 0.0 }
     Game {
-        app: a, film: crew, stone: Stone.new(f), wet: Wet.new(f), batch: gfx.Batch.new(f), baker: mat.Baker.new(), frame: f, land, wall: Wall.new(), views, started: std.perf.now_ns()
+        size
+        app: a, film: crew, moments, stone: Stone.new(f), wet: Wet.new(f), batch: gfx.Batch.new(f), baker: mat.Baker.new(), frame: f, land, wall: Wall.new(), views, started: rhi.Plat.now_ms()
         garden: Garden { scatter: foliage.Scatter.new(foliage.Planting { kinds, rules: [] }, tiny) }
         loading: rhi.pipeline(rhi.PipelineDesc { vs: sh, fs: sh, layouts: [layout], targets: [rhi.Target { format: rhi.Format.BGRA8 }] }), load_uni, load_group: rhi.group(layout, [rhi.Bind.buffer(0, load_uni)])
         env: gfx.Environment { sun_dir: v3(0.42, 0.70, 0.60), sun_color: v3(17.0, 13.6, 9.2), zenith: v3(0.17, 0.33, 0.62), horizon: v3(0.72, 0.84, 0.82), ground: v3(0.06, 0.075, 0.035), fog_density: 0.0030, fog_falloff: 0.030, fog_base: 0.0, wind: v3(1.6, 0.0, 0.9), gust: 0.5, exposure: 1.0, shadow_distance: 130.0, wetness: 0.0, sun_width: 1.0 }
@@ -202,7 +213,7 @@ fn Game.build(mut g: Game) needs { rhi.Host, rhi.Plat } {
     } else if k < S_FOREST {
         let v: Vec<foliage.Plant> = []
         std.mem.swap(mut v, mut g.grown)
-        g.forest.push(foliage.Forest.of_plants(g.frame, move v, foliage.ForestDesc { detail: 0.62, spare: 64 }))
+        g.forest.push(foliage.Forest.of_plants(g.frame, move v, foliage.ForestDesc { detail: if app.env("BONES_LIGHT") is .Some(_) { 0.45 } else { 0.78 }, spare: 64 }))
     } else if k < S_HERO {
         let h = Hero.new(mut g.batch) catch { cast.Bad { why } => {
             app.log(why)
@@ -215,9 +226,10 @@ fn Game.build(mut g: Game) needs { rhi.Host, rhi.Plat } {
         g.fauna.push(Fauna.new(mut g.batch, g.land))
         g.door = g.batch.add_mesh(door_mesh(), geo.Material { albedo: math.Vec3.ONE, rough: 0.7 })
     } else if k < S_PLACE {
+        let gone = g.garden.clear_ways()
         g.forest[0].place(mut g.garden.scatter)
         g.ready = true
-        app.log("built in ${(std.perf.now_ns() - g.started) / 1000000} ms: ${g.garden.scatter.plants.len()} plants, ${g.stone.triangles} triangles of rock")
+        app.log("built in ${(rhi.Plat.now_ms() - g.started).to_u32()} ms: ${g.garden.scatter.plants.len()} plants, ${g.stone.triangles} triangles of rock, ${gone} crowns cleared from the ways")
         if app.env("START") is .Some(t) {
             let q = [(std.num.parse_f64(p.trim()) ?? 0.0).to_f32() for p in t.split(",")]
             if q.len() >= 3 {
@@ -250,7 +262,7 @@ fn falling_water(land: geo.Heights) -> Vec<f32> {
         sheet(mut v, p, wide, math.Vec3.X, q.3, (0.0, 0.0))
     }
     // Thin side falls down the gorge.
-    for q in [(-1.0f32, -30.0f32, 1.5f32), (1.0, -27.0, 1.0), (-1.0, 6.0, 0.9), (1.0, -44.0, 1.3)] {
+    for q in [(-1.0f32, -30.0f32, 1.5f32), (1.0, -27.0, 1.0), (-1.0, 6.0, 0.9)] {
         let s = if q.0 < 0.0 { MOUTH - q.1 } else { w.left + w.turn + (q.1 - POOL_Z) }
         let top = w.top(s)
         let p: Vec<math.Vec3> = []
@@ -264,6 +276,8 @@ fn falling_water(land: geo.Heights) -> Vec<f32> {
             p.push(v3(x, y, r.z))
             wide.push(q.2 * mix(0.6, 1.4, k.to_f32() / 29.0))
         }
+        // Water keeps its swing: it does not follow every ledge.
+        for _r in 0..5u32 { for k in 1..p.len() - 1 { p[k].x = (p[k - 1].x + p[k].x + p[k + 1].x) / 3.0 } }
         if p.len() > 3 { sheet(mut v, p, wide, v3(0.0, 0.0, -q.0), 5.0 + q.1 * 0.1, (0.0, 0.0)) }
     }
     let st = temple_stand()
@@ -376,7 +390,10 @@ fn Game.read_input(mut g: Game) -> Wish needs { rhi.Plat } {
     let any = w.x != 0.0 || w.y != 0.0 || w.act || w.look_x != 0.0 || w.look_y != 0.0 || w.zoom != 0.0
     w.any = any
     if i.hit(16) { g.quiet = !g.quiet }
-    for k in 0..3u32 { if i.hit(app.KEY_1 + k) { g.quality = k } }
+    for k in 0..3u32 { if i.hit(app.KEY_1 + k) {
+        g.quality = k
+        g.chosen = true
+    } }
     w
 }
 fn Game.play(mut g: Game, dt: f32) needs { rhi.Plat } {
@@ -488,7 +505,11 @@ fn Game.camera(mut g: Game, w: Wish, at: math.Vec3, dt: f32) {
     let focus = at.add(v3(0.0, 1.45, 0.0)).add(side.scale(0.55))
     let eye = focus.add(back.scale(g.dist))
     // Stay inside the gorge and above ground, water and log.
-    let wide = wall_half(eye.z, eye.x.signum()) - 2.2
+    let left = MOUTH - POOL_Z
+    let s = if eye.x < 0.0 { MOUTH - std.f32.max(eye.z, -53.5) } else { left + g.wall.turn + std.f32.max(eye.z, -53.5) - POOL_Z }
+    let open = 100.0
+    for i in 0..15u32 { open = std.f32.min(open, g.wall.at(s + ((i % 5).to_f32() - 2.0) * 0.7, eye.y + ((i / 5).to_f32() - 1.0) * 0.8).x.abs()) }
+    let wide = std.f32.max(open - 0.6, at.x.abs() - 1.2)
     eye.x = eye.x.clamp(-wide, wide)
     for k in 1..=6u32 {
         let q = focus.lerp(eye, k.to_f32() / 6.0)
@@ -501,9 +522,9 @@ fn Game.camera(mut g: Game, w: Wish, at: math.Vec3, dt: f32) {
         // The temple wakes: first its face, then the river in flower.
         let t = g.open - 2.6
         let (e, l) = if t < 10.4 { (v3(9.6, 12.2, -44.5).lerp(v3(4.0, 15.5, -43.0), step_to(0.0, 10.4, t)), TEMPLE.add(v3(1.5, mix(6.5, 3.0, step_to(2.0, 10.0, t)), 0.0))) } else { (v3(6.0, 9.5, -33.5).lerp(v3(4.2, 5.4, -12.0), step_to(10.4, 18.4, t)), v3(0.5, 0.0, -10.0).lerp(v3(0.0, 0.6, 12.0), step_to(10.4, 18.4, t))) }
-        let k = if t < 10.4 { step_to(0.0, 1.8, t) } else { 1.0 }
-        g.eye = g.eye.lerp(e, if t > 10.4 && t < 10.4 + dt * 1.5 { 1.0 } else { 1.0 - (-dt * 5.0 * k).exp() })
-        g.look = g.look.lerp(l, if t > 10.4 && t < 10.4 + dt * 1.5 { 1.0 } else { 1.0 - (-dt * 4.0 * k).exp() })
+        let cut = t < dt * 1.5 || t > 10.4 && t < 10.4 + dt * 1.5
+        g.eye = g.eye.lerp(e, if cut { 1.0 } else { 1.0 - (-dt * 5.0).exp() })
+        g.look = g.look.lerp(l, if cut { 1.0 } else { 1.0 - (-dt * 4.0).exp() })
         return
     }
     let first = g.time < 0.1 || (g.open >= 21.0 && g.open < 21.0 + dt * 1.5)
@@ -533,7 +554,7 @@ fn Game.awake(mut g: Game, dt: f32) {
         let p = g.garden.scatter.plants[i.to_u64()].pos
         let when = 7.0 + (p.z + 62.0) * 0.13 + 2.5 * hash3(i.to_i32(), 1, 5)
         let k = step_to(when, when + 2.6, g.open)
-        let full = 0.75 + 0.6 * hash3(i.to_i32(), 2, 5)
+        let full = 1.05 + 0.75 * hash3(i.to_i32(), 2, 5)
         let old = g.garden.scatter.plants[i.to_u64()].scale
         let next = ((k + 0.10 * (k * std.f32.PI).sin()) * full * 50.0).round() / 50.0
         if next != old {
@@ -576,11 +597,24 @@ fn Game.listen(mut g: Game, dt: f32) needs { rhi.Plat } {
     g.mix.pump(dt)
 }
 
+/// One step of all that lives.
+fn Game.live(mut g: Game, dt: f32) needs { rhi.Plat } {
+    g.play(dt)
+    g.awake(dt)
+    g.time += dt
+    g.fauna[0].tick(g.land, g.hero[0].actor.walker.at, dt)
+}
+fn Game.advance(mut g: Game, dt: f32) needs { rhi.Plat } {
+    g.live(dt)
+    g.wet.tick(dt, g.app.time.to_f32())
+}
 pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     if !g.app.begin() { return }
     let t0 = std.perf.now_ns()
     if !g.ready {
-        while !g.ready && !g.app.quit && std.perf.now_ns() - t0 < 14000000 { g.build() }
+        // The browser's clock, since `std.perf` may stand still there.
+        let from = rhi.Plat.now_ms()
+        while !g.ready && !g.app.quit && rhi.Plat.now_ms() - from < 14.0 { g.build() }
         rhi.write_f32(g.load_uni, 0, [g.step.to_f32() / S_PLACE.to_f32(), g.app.time.to_f32(), g.app.w.to_f32() / g.app.h.to_f32(), 0.0])
         let c = rhi.Cmd.new()
         c.render([rhi.Color { view: rhi.SCREEN_VIEW, clear: .Some((0.0f32, 0.0f32, 0.0f32, 1.0f32)) }], .None, 0)
@@ -597,21 +631,23 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
         if g.ready { g.view_at = 0 }
         return
     }
+    // Asked for pictures of later moments, it plays there without drawing.
+    while g.moment_at < g.moments.len() && g.time < g.moments[g.moment_at] - 1.2 { g.advance(1.0 / 60.0) }
     g.film.begin(mut g.app)
-    g.yaw = g.film.aim(g.hero[0].actor.walker.at, g.yaw)
-    let dt = g.app.dt
-    // Films step the living in whole ticks, all in the first subframe.
-    let (n, step) = if g.film.on { (g.film.ticks(), 1.0f32 / 60.0) } else { (1u32, dt) }
-    for _ in 0..n {
-        g.play(step)
-        g.awake(step)
-        g.time += step
-        g.fauna[0].tick(g.land, g.hero[0].actor.walker.at, step)
-    }
-    let now = g.app.time.to_f32()
-    g.wet.tick(dt, now)
+    if g.film.on {
+        // Films step the living in whole ticks, all in the first subframe.
+        g.yaw = g.film.aim(g.hero[0].actor.walker.at, g.yaw)
+        for _ in 0..g.film.ticks() { g.live(1.0 / 60.0) }
+        g.wet.tick(g.app.dt, g.app.time.to_f32())
+    } else { g.advance(g.app.dt) }
     let (eye, look) = if g.views.len() > 0 { g.views[g.view_at] } else { (g.eye, g.look) }
-    g.frame.post.scale = [0.6f32, 0.8, 1.0][g.quality.to_u64()]
+    // A machine that cannot keep up draws fewer pixels, step by step, unless the visitor chose.
+    if g.app.dt > 0.021 && g.time > 2.0 && !g.film.on { g.slow += g.app.dt } else { g.slow = std.f32.max(g.slow - g.app.dt * 0.6, 0.0) }
+    if g.slow > 1.2 && g.size > 0.5 {
+        g.size -= 0.1
+        g.slow = 0.0
+    }
+    g.frame.post.scale = if g.chosen { [0.55f32, 0.75, 1.0][g.quality.to_u64()] } else { g.size }
     let env = g.env
     env.exposure = step_to(-0.2, 1.4, g.time)
     let cam = gfx.Camera { eye, target: look, fov: 0.86, near: 0.08 }
@@ -633,10 +669,14 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
         balls.push(math.Vec4.new(p.x, p.y + 0.35, p.z, 0.72 - 0.13 * i.to_f32()))
     }
     g.forest[0].push(balls)
+    let chest = at.add(v3(0.0, 1.15, 0.0))
+    let gap = chest.sub(eye)
+    let shown = g.views.len() == 0 && (g.open < 2.6 || g.open > 21.0)
+    g.forest[0].open_view(eye, if shown { eye.add(gap.scale(std.f32.max(gap.length() - 0.55, 0.0) / std.f32.max(gap.length(), 0.01))) } else { eye.add(look.sub(eye).normalize_or_zero()) }, 0.85)
     g.forest[0].sync(mut g.garden.scatter)
     g.wet.upload()
     g.wet.resize(g.frame)
-    rhi.write_f32(g.stone.extra, 0, [g.wet.flow, 0.0, 0.0, 0.0])
+    rhi.write_f32(g.stone.extra, 0, [g.wet.flow, if app.env("KINDS") is .Some(_) { 1.0 } else { 0.0 }, 0.0, 0.0])
     g.batch.clear()
     g.hero[0].draw(mut g.batch, eye)
     g.fauna[0].draw(mut g.batch)
@@ -675,7 +715,7 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     let _ = c.submit()
     g.film.end(mut g.app)
     g.cpu = std.perf.now_ns() - t0
-    g.listen(dt)
+    g.listen(g.app.dt)
     g.shoot()
     g.app.end()
     for k in 0..32u32 { if rhi.timing(k) > 0.0 { g.best[k.to_u64()] = std.f32.min(g.best[k.to_u64()], rhi.timing(k)) } }
@@ -687,16 +727,25 @@ fn Game.lights(g: Game) -> Vec<gfx.Light> {
     if g.open > 0.8 { v.push(gfx.Light { pos: SHRINE.add(v3(0.0, 1.9, 0.0)), range: 6.0, color: v3(1.2, 7.0, 5.6).scale(step_to(0.8, 2.0, g.open)), shadow: false }) }
     if k > 0.0 {
         let st = temple_stand()
-        v.push(gfx.Light { pos: st.point(0.0, 3.6, -3.4), range: 16.0, color: v3(34.0, 20.0, 8.0).scale(k), shadow: false })
+        v.push(gfx.Light { pos: st.point(0.0, 3.0, -3.0), range: 16.0, color: v3(150.0, 82.0, 28.0).scale(k), shadow: false })
         v.push(gfx.Light { pos: st.point(0.0, 4.0, 4.5), range: 18.0, color: v3(3.0, 16.0, 13.0).scale(k), shadow: false })
     }
     v
 }
 /// With VIEWS set: settles, writes one picture for each view, then ends.
 fn Game.shoot(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    if g.moment_at < g.moments.len() && g.time >= g.moments[g.moment_at] {
+        let at = g.hero[0].actor.walker.at
+        app.log("moment ${g.moments[g.moment_at]}: at ${at.x} ${at.y} ${at.z} goal ${g.goal} open ${g.open} eye ${g.eye.x} ${g.eye.y} ${g.eye.z} ground ${g.land.height(g.eye.x, g.eye.z)} ${[g.land.height(g.eye.x + i.to_f32() * 0.4 - 1.2, g.eye.z - 0.4) for i in 0..7u32]} wall ${[g.wall.at(if g.eye.x < 0.0 { MOUTH - g.eye.z } else { g.wall.left + g.wall.turn + g.eye.z - POOL_Z }, g.eye.y + i.to_f32() * 0.5 - 1.0).x for i in 0..5u32]}")
+        let out = app.env("OUT") ?? "build/view"
+        app.screenshot("${out}${g.moment_at}.png", g.app.w, g.app.h)
+        g.moment_at += 1
+        if g.moment_at >= g.moments.len() { g.app.quit = true }
+        return
+    }
     if g.views.len() == 0 { return }
     g.settle += 1
-    if g.settle < 50 { return }
+    if g.settle < (std.num.parse_i64(app.env("SETTLE") ?? "50") ?? 50).to_u32() { return }
     g.settle = 20
     let out = app.env("OUT") ?? "build/view"
     app.screenshot("${out}${g.view_at}.png", g.app.w, g.app.h)
