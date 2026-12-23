@@ -1,0 +1,113 @@
+/// Numbers about a character, so that faults are found before anybody looks.
+namespace character
+
+/// What one character may cost. The nearest level is for one or two people that fill the picture, the farthest for a crowd.
+const MOST: [u64; 3] = [90000, 40000, 14000]
+const MOST_JOINTS: u64 = 170
+/// Moves that find most of what comes through; `all` takes every one.
+const FEW: str = "idle,walk,run,run and turn,sit,wave,pick_up,crouch"
+struct Report { name: str, bad: u32 = 0 }
+/// A line for tools: `ok`, `look` (worth a glance) or `fault`, who, and a sentence.
+fn Report.say(mut r: Report, kind: str, text: str) needs { rhi.Plat } {
+    if kind == "fault" { r.bad += 1 }
+    app.log("${kind}\t${r.name}\t${text}")
+}
+fn mm(x: f32) -> str { "${(x * 1000.0).round().to_i32()} mm" }
+fn place(p: math.Vec3, h: f32) -> str {
+    let side = if p.x < -0.03 * h { "left" } else if p.x > 0.03 * h { "right" } else { "in the middle" }
+    "${(p.y * 100.0).round() / 100.0} m up, ${side}, ${if p.z < 0.0 { "in front" } else { "behind" }}"
+}
+/// Corners that are no numbers, or do not hang on joints as they should.
+fn broken(c: cast.Cast, level: u64) -> u64 {
+    let n: u64 = 0
+    for m in c.models[level].meshes { for i in 0..m.vertex_count() {
+        let (p, q) = (m.at(i), m.normal_at(i))
+        let sum: f32 = 0.0
+        let fine = p.x.is_finite() && p.y.is_finite() && p.z.is_finite() && (q.length() - 1.0).abs() < 0.05
+        for k in 0..4u64 {
+            sum += m.weights[i * 4 + k]
+            if m.weights[i * 4 + k] < 0.0 || m.joints[i * 4 + k].to_u64() >= c.rig.len() { fine = false }
+        }
+        if !fine || (sum - 1.0).abs() > 0.002 { n += 1 }
+    } }
+    n
+}
+fn bounds(c: cast.Cast, level: u64) -> (math.Vec3, math.Vec3) {
+    let (lo, hi) = (math.Vec3.splat(1000.0), math.Vec3.splat(-1000.0))
+    for m in c.models[level].meshes { for i in 0..m.vertex_count() {
+        lo = lo.min(m.at(i))
+        hi = hi.max(m.at(i))
+    } }
+    (lo, hi)
+}
+/// Parts whose box touches no other part: they hang in the air.
+fn floating(c: cast.Cast, level: u64) -> Vec<(str, math.Vec3)> {
+    let boxes: Vec<(math.Vec3, math.Vec3, u32)> = []
+    for p in c.pieces[level] { for m in c.models[level].meshes { if m.material == p.mat && p.count > 0 {
+        let (lo, hi) = (math.Vec3.splat(1000.0), math.Vec3.splat(-1000.0))
+        for i in p.first..p.first + p.count {
+            let q = m.at(m.idx[i.to_u64()].to_u64())
+            lo = lo.min(q)
+            hi = hi.max(q)
+        }
+        boxes.push((lo, hi, p.line))
+    } } }
+    let out: Vec<(str, math.Vec3)> = []
+    let r = 0.005 * c.height
+    for i in 0..boxes.len() {
+        let (a, near) = (boxes[i], false)
+        for j in 0..boxes.len() {
+            let b = boxes[j]
+            if i != j && a.0.x < b.1.x + r && b.0.x < a.1.x + r && a.0.y < b.1.y + r && b.0.y < a.1.y + r && a.0.z < b.1.z + r && b.0.z < a.1.z + r { near = true }
+        }
+        if !near { out.push((c.parts[a.2.to_u64()].clone(), a.0.add(a.1).scale(0.5))) }
+    }
+    out
+}
+/// Says what is wrong with a character, or that nothing is. `c` was made with `Options.whole`, `worn` without. `moves`: names
+/// with commas between, "all" for every way of going and every move.
+fn check(c: cast.Cast, worn: cast.Cast, name: str, heads: f32, moves: str) needs { rhi.Plat } {
+    let r = Report { name: name.clone() }
+    r.say("ok", "${worn.triangles(0)} / ${worn.triangles(1)} / ${worn.triangles(2)} triangles near, middle and far, ${c.rig.len()} joints, ${(c.height * 100.0).round() / 100.0} m, ${(heads * 10.0).round() / 10.0} heads tall, wears ${std.text.join(c.parts, " ")}")
+    for i in 0..3u64 { if worn.triangles(i) > MOST[i] { r.say("fault", "level ${i} has ${worn.triangles(i)} triangles and should stay under ${MOST[i]}: fewer locks of hair (locks=), fewer pleats, or leave out what clothes hide") } }
+    for i in 1..3u64 { if worn.triangles(i) * 10 > worn.triangles(i - 1) * 7 { r.say("look", "level ${i} saves little against level ${i - 1}: a part of your own should ask `s.fine` how many segments to make") } }
+    if c.rig.len() > MOST_JOINTS { r.say("fault", "${c.rig.len()} joints; at most ${MOST_JOINTS}: fewer things that swing") }
+    let (lo, hi) = bounds(c, 0)
+    for i in 0..3u64 {
+        let n = broken(c, i)
+        if n > 0 { r.say("fault", "level ${i} has ${n} corners with broken numbers, normals or weights: weights of a corner add up to 1") }
+        let (a, b) = bounds(c, i)
+        let off = std.f32.max(a.distance(lo), b.distance(hi))
+        if off > 0.04 * c.height { r.say("look", "level ${i} is ${mm(off)} off the outline of the nearest one, which shows when it changes") }
+        for k in c.models[i].clashes() { if k.seen > 0.05 && k.area > 0.00002 { r.say("fault", "level ${i} flickers: ${k.one} and ${k.other} lie in one plane, ${(k.area * 10000.0 * 10.0).round() / 10.0} cm2, ${place(k.at, c.height)}: move one of them 2 mm out (ease=+0.002)") } }
+    }
+    for f in floating(c, 0) { r.say("look", "${f.0} touches nothing, ${place(f.1, c.height)}: is it meant to float?") }
+    let worst: Vec<cast.Worst> = []
+    let why = try {
+        let p = cast.Probe.of(c, 1)
+        let only = if moves == "all" { "" } else if moves.is_empty() { FEW } else { moves.clone() }
+        for m in [false, true] { for w in p.tour(c, 1, m, 0, 1, only)? {
+            let known = false
+            for i in 0..worst.len() { if worst[i].over == w.over {
+                known = true
+                if w.deep > worst[i].deep { worst[i] = w.clone() }
+            } }
+            if !known { worst.push(w.clone()) }
+        } }
+        ""
+    } catch { cast.Bad { why } => why }
+    if !why.is_empty() { r.say("fault", why) }
+    // Deepest first.
+    while worst.len() > 0 {
+        let at: u64 = 0
+        for i in 0..worst.len() { if worst[i].deep > worst[at].deep { at = i } }
+        let w = worst.remove(at) ?? break
+        let share = w.many.to_f32() / std.f32.max(w.points.to_f32(), 1.0)
+        if w.deep < 0.008 * c.height / 1.8 { continue }
+        // A few points for a moment are not seen, hands may touch, and loose cloth may bulge over a boot, a belt or a pouch.
+        let hard = w.over == "arms" || w.over == "boots" || w.over == "belts" || w.over == "gear" || w.over == "neck"
+        let much = w.deep > 0.025 * c.height / 1.8 && share > 0.03 && !hard
+        r.say(if much { "fault" } else { "look" }, "${w.by} comes ${mm(w.deep)} through the ${w.over} during ${w.during}, at ${(share * 1000.0).round() / 10.0} % of its points, ${place(w.at, c.height)}")
+    }
+    r.say(if r.bad == 0 { "ok" } else { "fault" }, if r.bad == 0 { "no faults" } else if r.bad == 1 { "1 fault" } else { "${r.bad} faults" })
+}

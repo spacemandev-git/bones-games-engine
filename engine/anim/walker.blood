@@ -13,12 +13,20 @@ namespace anim
     pub grip: f32 = 6.0
     pub twist: f32 = 14.0
     pub feet: Feet = Feet {}
+    /// Who walks: every number above 0 is a person with small habits of their own, see `Style.person`, whose steps are never quite the same.
+    pub who: u32 = 0
+    /// The way this body walks whatever its mood: `go.style` and the style given to `follow` are worn over it, see `Style.worn`.
+    pub own: Style = Style {}
+    /// Which hands are free to rest on a hip or a belt while standing, left and right; and the body at the belt from its middle outward (x) and forward (y), for hips 0.93 high.
+    pub free: [bool; 2] = [true; 2]
+    pub girth: math.Vec2 = math.Vec2 { x: 0.15, y: 0.15 }
     /// Phase of the stride, 0 as the left foot lands; and seconds into the idle, which repeats.
     pub phase: f32 = 0.0
     pub time: f32 = 0.0
     /// Feet on the ground now, bit 0 left, bit 1 right.
     pub contacts: u8 = 3
     climb: f32 = 0.0
+    climbing: f32 = 0.0
     /// For `follow`: how fast the ground under it rises, metres per second, and its height at the last tick.
     rise: f32 = 0.0
     floor: f32 = 0.0
@@ -28,6 +36,7 @@ namespace anim
     sink: f32 = 0.0
     /// How far it has changed over from walking to running.
     run: f32 = 0.0
+    running: f32 = 0.0
     /// Taking steps, also the last ones after it has come to rest; how far it leans into a curve, and how fast that changes.
     steps: bool = false
     bank: f32 = 0.0
@@ -40,6 +49,31 @@ namespace anim
     basing: f32 = 0.0
     mix: f32 = 0.0
     mixing: f32 = 0.0
+    /// How it stands when it stands.
+    stand: Stand = Stand {}
+    /// Where the wanted style puts the feet.
+    footing: Footing = Footing {}
+    /// How much each hand has to hold something that hangs from it, a lantern or a bucket, clear of the body: 0 to 1, left and right.
+    pub carry: [f32; 2] = [0.0; 2]
+    /// Degrees the arms hang further out than a slim body needs, so that hands pass beside wide hips, coats and kilts.
+    pub clear: f32 = 0.0
+    /// How much each arm hangs free after `tick`: 0 for one that rests on the body. `Shell.part` asks for it.
+    pub loose: [f32; 2] = [1.0; 2]
+    /// Where the turn leads, radians: the head goes there first.
+    pub heed: f32 = 0.0
+    /// How fast that changes; and arms that swing on when the body stops: forward and round, degrees, with their speeds.
+    heeding: f32 = 0.0
+    swing: math.Vec2 = math.Vec2 { x: 0.0, y: 0.0 }
+    swinging: math.Vec2 = math.Vec2 { x: 0.0, y: 0.0 }
+    spun: f32 = 0.0
+    /// Knees and back giving under a landing, metres.
+    dip: f32 = 0.0
+    dipping: f32 = 0.0
+    /// Steps taken, and how far each foot lands beside where it should: outward, forward, metres, before and after its swing.
+    count: u32 = 0
+    stray: [math.Vec2; 2] = [math.Vec2 { x: 0.0, y: 0.0 }; 2]
+    strays: [math.Vec2; 2] = [math.Vec2 { x: 0.0, y: 0.0 }; 2]
+    up: [bool; 2] = [false; 2]
 }
 /// Knocks the walker by a velocity in the world, metres per second: it staggers off that way for a step or three and finds
 /// its feet again. Up to about 1.7 looks natural; past that people fall, see `Doll`.
@@ -50,7 +84,8 @@ pub fn Walker.shove(mut w: Walker, v: math.Vec3) {
     w.push = w.push.add(math.Vec2 { x: l.x, y: -l.z })
     w.reel = sat(w.reel + v.length() * 1.1)
 }
-const RUN_RATE: f32 = 3.0
+/// Takes up a fall of `speed` metres per second: knees and back give and straighten again. Call it as the body lands.
+pub fn Walker.land(mut w: Walker, speed: f32) { w.dipping = std.f32.max(w.dipping, 0.75 * speed.clamp(0.0, 7.0)) }
 fn towards(a: f32, b: f32, most: f32) -> f32 { a + (b - a).clamp(-most, most) }
 /// The same, but easing into `b` over the last tenth of a second.
 fn easing(a: f32, b: f32, rate: f32, dt: f32) -> f32 { if (b - a).abs() < 0.004 { b } else { towards(a, b, std.f32.min(rate * dt, (b - a).abs() * std.f32.min(dt * 9.0, 1.0))) } }
@@ -69,6 +104,8 @@ pub fn Walker.tick(mut w: Walker, r: Rig, want: Move, dt: f32, mut pose: [Xf], m
     w.go.forward = easing(w.go.forward, want.forward, grip, dt) + gulp.y
     w.go.right = easing(w.go.right, want.right, grip, dt) + gulp.x
     w.go.turn = easing(w.go.turn, want.turn, w.twist, dt)
+    glide(mut w.heed, mut w.heeding, (want.turn * 0.30).clamp(-0.6, 0.6), 9.0, dt)
+    w.footing = want.style.worn(w.own).footing()
     w.go.style = Style.mix(w.go.style, want.style, 1.0 - (-dt * 5.0).exp())
     let q = math.Quat.from_rotation_y(w.yaw)
     let step = body_path(w.go, dt)
@@ -85,7 +122,7 @@ pub fn Walker.follow(mut w: Walker, r: Rig, to: math.Vec3, yaw: f32, style: Styl
     w.reel = std.f32.max(w.reel - dt / 1.1, 0.0)
     let went = to.sub(w.at)
     if went.length() > 1.5 {
-        w = Walker { at: to, yaw, go: Move { forward: 0.0, style }, grip: w.grip, twist: w.twist, phase: w.phase, time: w.time, floor: to.y }
+        w = Walker { at: to, yaw, go: Move { forward: 0.0, style }, grip: w.grip, twist: w.twist, phase: w.phase, time: w.time, who: w.who, own: w.own, free: w.free, girth: w.girth, carry: w.carry, clear: w.clear, floor: to.y }
         went = math.Vec3.ZERO
     }
     let turned = yaw - w.yaw
@@ -96,6 +133,8 @@ pub fn Walker.follow(mut w: Walker, r: Rig, to: math.Vec3, yaw: f32, style: Styl
     w.go.forward = towards(w.go.forward, lerp(w.go.forward, (-v.z).clamp(-4.0, 9.0), k), w.grip * 3.0 * dt)
     w.go.right = towards(w.go.right, lerp(w.go.right, v.x.clamp(-4.0, 4.0), k), w.grip * 3.0 * dt)
     w.go.turn = towards(w.go.turn, (turned / dt).clamp(-6.0, 6.0), w.twist * dt)
+    glide(mut w.heed, mut w.heeding, (w.go.turn * 0.30).clamp(-0.6, 0.6), 7.0, dt)
+    w.footing = style.worn(w.own).footing()
     w.go.style = Style.mix(w.go.style, style, 1.0 - (-dt * 5.0).exp())
     w.rise = lerp(w.rise, ((to.y - w.floor) / dt).clamp(-3.0, 3.0), 1.0 - (-dt * 6.0).exp())
     w.floor = to.y
@@ -107,29 +146,38 @@ pub fn Walker.follow(mut w: Walker, r: Rig, to: math.Vec3, yaw: f32, style: Styl
 /// The pose that belongs to `w.go` on the ground around `w.at`.
 fn Walker.stride(mut w: Walker, r: Rig, dt: f32, mut pose: [Xf], mut world: [Xf], ground: |f32, f32| -> f32 from {}) {
     // The idle repeats, so the clock may: left to grow, it would stand still after three days.
-    w.time = std.f32.rem_euclid(w.time + dt, IDLE)
+    w.time = std.f32.rem_euclid(w.time + dt, LONG)
     let fwd = rot(math.Quat.from_rotation_y(w.yaw), math.Vec3.NEG_Z)
     // Lean into a climb and shorten the steps.
     let slope = (ground(w.at.x + fwd.x * 0.4, w.at.z + fwd.z * 0.4) - ground(w.at.x - fwd.x * 0.4, w.at.z - fwd.z * 0.4)) / 0.8
-    w.climb = lerp(w.climb, slope.clamp(-0.8, 0.8), 1.0 - (-dt * 6.0).exp())
+    glide(mut w.climb, mut w.climbing, slope.clamp(-0.8, 0.8), 9.0, dt)
     let go = w.go
+    go.style = go.style.worn(w.own).person(w.who)
     let moving = smooth(0.05, 0.6, std.f32.hypot(go.forward, go.right) + go.turn.abs() * 0.3)
     let uphill = w.climb * moving * std.f32.signum(go.forward)
     // Leaning forward to set off, back to stop.
     let gain = ((std.f32.hypot(go.forward, go.right) - w.pace) / dt / 9.81).clamp(-0.5, 0.5)
     w.pace = std.f32.hypot(go.forward, go.right)
     glide(mut w.surge, mut w.surging, if w.feet.fresh { 0.0 } else { gain * std.f32.signum(go.forward) }, 9.0, dt)
-    go.style.slump = go.style.slump + 13.0 * uphill + 9.0 * w.surge
-    go.style.stride = go.style.stride * (1.0 - if uphill > 0.0 { 0.5 * std.f32.min(uphill, 0.25) } else { -0.25 * uphill })
+    go.style.slump = go.style.slump + 13.0 * uphill + (if w.surge < 0.0 { 38.0 } else { 13.0 }) * w.surge
+    go.style.stride = go.style.stride * (1.0 - if uphill > 0.0 { 0.5 * std.f32.min(uphill, 0.25) } else { 0.9 * std.f32.min(-uphill, 0.25) })
     go.style.lift = go.style.lift + 0.02 * std.f32.max(uphill, 0.0)
+    // Whoever goes down steps does not bounce on top of that.
+    go.style.bounce = go.style.bounce * (1.0 - 1.3 * std.f32.min(std.f32.max(-uphill - 0.1, 0.0), 0.5))
+    // Whoever speeds up or brakes does it in short, quick steps, and sinks into them to brake.
+    go.style.stride = go.style.stride * (1.0 - 0.6 * std.f32.min(w.surge.abs(), 0.5))
+    go.style.crouch = go.style.crouch + 0.22 * std.f32.max(-w.surge, 0.0) * smooth(1.0, 3.0, w.pace)
     w.sink = lerp(w.sink, smooth(0.0, 0.7, w.reel), 1.0 - (-dt * 9.0).exp())
     // Off balance: low, wide and quick on its feet, arms out.
     let t = go.style
     go.style = Style.mix(t, Style { bounce: t.bounce, swing: t.swing * 0.6, stride: t.stride * 0.72, slump: t.slump, nod: t.nod, open: t.open + 20.0, elbow: t.elbow + 30.0, width: t.width * 1.5, sway: t.sway * 1.4, crouch: std.f32.max(t.crouch, 0.26), grip: 0.1, lift: t.lift + 0.03, shrug: t.shrug + 6.0, weight: t.weight }, w.sink)
     glide(mut w.bank, mut w.banking, go.bank(), 9.0, dt)
     // Changing gait takes a step; at once, a standing foot would find itself in the air.
-    w.run = if moving < 0.05 { running(r, go) } else { towards(w.run, running(r, go), RUN_RATE * dt) }
-    let s = plan_as(r, go, w.run, uphill * std.f32.signum(go.forward), w.bank)
+    if w.feet.fresh {
+        w.run = running(r, go)
+        w.running = 0.0
+    } else { glide(mut w.run, mut w.running, running(r, go), 7.5, dt) }
+    let s = plan_as(r, go, w.run, uphill * std.f32.signum(go.forward), w.bank, -0.24 * w.surge * std.f32.signum(go.forward))
     // Hips and arms take up a new speed over a step, however suddenly it came.
     if w.feet.fresh {
         w.base = s.base
@@ -143,19 +191,41 @@ fn Walker.stride(mut w: Walker, r: Rig, dt: f32, mut pose: [Xf], mut world: [Xf]
     if !w.steps && moving > 0.0 {
         w.steps = true
         let first = go.right - go.turn * 0.3
-        let left = if first.abs() > 0.05 { first > 0.0 } else { wrap01(w.phase) < 0.5 }
+        // The leg that carries stays; the other is free to go.
+        let left = if first.abs() > 0.05 { first > 0.0 } else if w.stand.now.side != 0.0 { w.stand.now.side < 0.0 } else { wrap01(w.phase) < 0.5 }
         w.phase = (s.duty - 0.5) * 0.5 + if left { 0.0 } else { 0.5 }
     }
     if w.steps {
-        w.phase = wrap01(w.phase + dt * lerp(std.f32.max(1.0 / s.period, 1.05), 1.0 / s.period, moving))
+        // One step takes a little longer than another.
+        let beat = if w.who == 0 { 1.0f32 } else { 1.0 + 0.022 * slow(w.who, w.time, 211, 118) }
+        w.phase = wrap01(w.phase + dt * beat * lerp(std.f32.max(1.0 / s.period, 1.05), 1.0 / s.period, moving))
         if moving <= 0.0 && s.contacts(w.phase) == 3 && w.feet.under(0.05 * r.hip_height) { w.steps = false }
     }
-    let (idle, stride) = (go.style.idle(w.time), s.pose(w.phase))
-    let c = idle.mix(stride, w.mix.clamp(0.0, 1.0))
+    // Who sets off lets go of the way of standing under the first step; who stops stands on both feet and sinks into one leg a little later.
+    if w.feet.fresh && w.who != 0 && !w.steps && moving <= 0.0 {
+        // Whoever is seen for the first time has stood here for a while.
+        w.stand.n = 1
+        w.stand.next(w.who, go.style, w.free, w.footing)
+        w.stand.was = w.stand.now
+        w.stand.t = SHIFT + w.stand.span * 0.6 * chance(w.who, 90)
+    }
+    w.stand.t += dt
+    if w.steps || moving > 0.0 { w.stand.gather(w.footing, w.mix > 0.98) } else if w.stand.t > w.stand.span || w.stand.t > w.stand.pace && w.stand.now.on.far(w.footing) { w.stand.next(w.who, go.style, w.free, w.footing) }
+    let ((idle, stood), stride) = (w.stand.pose(go.style, w.who, w.girth, w.time), s.pose(w.phase))
+    let mix = w.mix.clamp(0.0, 1.0)
+    w.vary(s, mut stride)
+    let c = idle.mix(stride, mix)
+    w.react(go, moving, dt, mut c)
     for side in 0..2u64 { if w.steps { c.c[leg(side, FOOT_Y)] = stride.c[leg(side, FOOT_Y)] } }
     solve(r, c, mut pose, mut world)
-    w.contacts = if w.steps { s.contacts(w.phase) } else { CONTACT_L | CONTACT_R }
-    let a = Ahead { steps: w.steps, air: [-1.0; 2], land: [math.Vec3.ZERO; 2], phase: w.phase, duty: s.duty, room: s.room }
+    // On a slope a leg may be too short for the pose and still reach the ground: the feet are taken from where they are meant to be.
+    if r.is_humanoid() { for side in 0..2u64 {
+        let foot = r.of(FOOT + (side * 8).to_u32()).to_u64()
+        let (goal, q, _) = ankle_for(r.sole(side), side, c, r.hip_height / 0.93)
+        world[foot] = Xf { p: goal, q: q.mul(r.stand[foot]) }
+    } }
+    w.contacts = if w.steps { s.contacts(w.phase) } else { stood }
+    let a = Ahead { steps: w.steps, air: [-1.0; 2], land: [math.Vec3.ZERO; 2], phase: w.phase, duty: s.duty, room: s.room, let_go: if w.steps { 13.0 } else { 13.0 / w.stand.pace } }
     for side in 0..2u64 {
         let p = wrap01(w.phase + side.to_f32() * 0.5)
         if !w.steps || p < s.duty { continue }
@@ -166,12 +236,94 @@ fn Walker.stride(mut w: Walker, r: Rig, dt: f32, mut pose: [Xf], mut world: [Xf]
         let yaw = w.yaw + go.turn * t
         let out: f32 = if side == 0 { -1.0 } else { 1.0 }
         let rest = r.sole(side).ankle
-        let spot = w.at.add(rot(math.Quat.from_rotation_y(w.yaw), v3(b.x, 0.0, -b.y))).add(rot(math.Quat.from_rotation_y(yaw), v3(rest.x + out * s.home.x, 0.0, rest.z - s.home.y)))
+        let spot = w.at.add(rot(math.Quat.from_rotation_y(w.yaw), v3(b.x, 0.0, -b.y))).add(rot(math.Quat.from_rotation_y(yaw), v3(rest.x + out * (s.home[side].x + w.strays[side].x * r.hip_height), 0.0, rest.z - s.home[side].y - w.strays[side].y * r.hip_height)))
         a.land[side] = v3(spot.x, yaw - out * deg(c.c[leg(side, FOOT_YAW)]), spot.z)
     }
     w.feet.place(r, mut pose, mut world, w.place(), w.contacts, dt, .Some(a), ground)
     // One dragged along by a hard stop has let go before its time.
     if r.is_humanoid() && dt > 0.0 { for side in 0..2u64 { if !w.feet.grip[side].held { w.contacts = w.contacts & ~(1u8 << side.to_u8()) } } }
+}
+/// No two steps are the same: feet land a centimetre off, arms swing a little more or less. A standing foot keeps its place.
+fn Walker.vary(mut w: Walker, s: Stride, mut c: Controls) {
+    if w.who == 0 { return }
+    for side in 0..2u64 {
+        let p = wrap01(w.phase + side.to_f32() * 0.5)
+        let air = p >= s.duty && w.steps
+        if air && !w.up[side] {
+            w.count = if w.count > 30000 { 0 } else { w.count + 1 }
+            w.stray[side] = w.strays[side]
+            let k = w.count * 5 + 400
+            w.strays[side] = math.Vec2 { x: (chance(w.who, k) - 0.5) * 0.030, y: (chance(w.who, k + 1) - 0.5) * 0.036 }
+        }
+        w.up[side] = air
+        let u = if air { smooth(0.05, 0.95, (p - s.duty) / (1.0 - s.duty)) } else { 1.0 }
+        c.c[leg(side, FOOT_X)] = c.c[leg(side, FOOT_X)] + lerp(w.stray[side].x, w.strays[side].x, u)
+        c.c[leg(side, FOOT_Z)] = c.c[leg(side, FOOT_Z)] + lerp(w.stray[side].y, w.strays[side].y, u)
+        let k = 1.0 + 0.07 * slow(w.who, w.time, 173, 110 + side.to_u32()) + 0.08 * apart(w.who, 14 + side.to_u32())
+        c.c[leg(side, FOOT_YAW)] = c.c[leg(side, FOOT_YAW)] + 2.0 * apart(w.who, 16 + side.to_u32())
+        c.c[arm(side, ARM_FWD)] = c.c[arm(side, ARM_FWD)] * k
+        c.c[arm(side, ELBOW)] = c.c[arm(side, ELBOW)] * (1.0 + 0.07 * slow(w.who, w.time, 131, 112 + side.to_u32()))
+    }
+    c.c[HEAD_TURN] = c.c[HEAD_TURN] + 2.5 * slow(w.who, w.time, 83, 114)
+    c.c[HEAD_NOD] = c.c[HEAD_NOD] + 1.2 * slow(w.who, w.time, 107, 115)
+    c.c[HEAD_TILT] = c.c[HEAD_TILT] + 1.2 * slow(w.who, w.time, 71, 116)
+    c.c[SPINE_TILT] = c.c[SPINE_TILT] + 0.7 * slow(w.who, w.time, 127, 117)
+}
+/// What the body does because it has weight: arms swing on as it stops and lag as it sets off, the head leads into a turn, knees give under a landing.
+fn Walker.react(mut w: Walker, go: Move, moving: f32, dt: f32, mut c: Controls) {
+    let fresh = w.feet.fresh
+    let spin = if fresh { 0.0 } else { (go.turn - w.spun) / dt }
+    w.spun = go.turn
+    let push = math.Vec2 { x: -w.surge * 9.81 * std.f32.signum(go.forward + 0.0001), y: -spin.clamp(-12.0, 12.0) }
+    // Hanging arms swing at about one hertz and settle after two swings.
+    let f: f32 = 6.0
+    w.swinging.x += ((push.x * 2.4 - w.swing.x) * f * f - 2.0 * 0.42 * f * w.swinging.x) * dt
+    w.swinging.y += ((push.y * 1.3 - w.swing.y) * f * f - 2.0 * 0.42 * f * w.swinging.y) * dt
+    w.swing = w.swing.add(w.swinging.scale(dt))
+    // The whole trunk goes back over the braking feet.
+    let brake = std.f32.min(w.surge, 0.0) * smooth(0.5, 2.5, w.pace)
+    c.c[HIP_LEAN] = c.c[HIP_LEAN] + 20.0 * brake
+    c.c[HEAD_NOD] = c.c[HEAD_NOD] - 14.0 * brake
+    // A thing that hangs from a hand is held clear of the leg and kept still.
+    for s in 0..2u64 {
+        let q = w.carry[s]
+        if q <= 0.0 { continue }
+        c.c[arm(s, ARM_FWD)] = lerp(c.c[arm(s, ARM_FWD)], 20.0, 0.8 * q)
+        c.c[arm(s, ARM_OUT)] = c.c[arm(s, ARM_OUT)] + 17.0 * q
+        c.c[arm(s, ARM_ROLL)] = lerp(c.c[arm(s, ARM_ROLL)], -8.0, q)
+        c.c[arm(s, ELBOW)] = lerp(c.c[arm(s, ELBOW)], 46.0 + 14.0 * moving, 0.85 * q)
+        c.c[arm(s, WRIST)] = lerp(c.c[arm(s, WRIST)], 0.0, q)
+    }
+    // Hips and shoulders turn against each other: arms give way.
+    let give = w.clear + 11.0 * smooth(0.6, 2.5, go.turn.abs())
+    for s in 0..2u64 {
+        let q = 1.0 - c.c[arm(s, HAND_IK)]
+        w.loose[s] = q
+        c.c[arm(s, ARM_OUT)] = c.c[arm(s, ARM_OUT)] + give * q
+        c.c[arm(s, ARM_ROLL)] = c.c[arm(s, ARM_ROLL)] + give * 0.5 * q
+        c.c[arm(s, ELBOW)] = c.c[arm(s, ELBOW)] + give * 0.4 * q
+    }
+    let lead = w.heed * 57.29578
+    c.c[HEAD_TURN] = c.c[HEAD_TURN] + lead * 0.75
+    c.c[SPINE_TURN] = c.c[SPINE_TURN] + lead * 0.30
+    c.c[HEAD_TILT] = c.c[HEAD_TILT] - lead * 0.10
+    // The knees are a spring that is strong for its weight.
+    let g: f32 = 11.0
+    w.dipping += (-w.dip * g * g - 2.0 * 0.72 * g * w.dipping) * dt
+    w.dip = (w.dip + w.dipping * dt).clamp(-0.03, 0.34)
+    c.c[HIP_Y] = c.c[HIP_Y] - w.dip
+    c.c[HIP_Z] = c.c[HIP_Z] - w.dip * 0.16
+    c.c[HIP_LEAN] = c.c[HIP_LEAN] + w.dip * 62.0
+    c.c[SPINE_LEAN] = c.c[SPINE_LEAN] + w.dip * 55.0
+    c.c[HEAD_NOD] = c.c[HEAD_NOD] - w.dip * 62.0
+    for s in 0..2u64 {
+        let out: f32 = if s == 0 { -1.0 } else { 1.0 }
+        let a = w.swing.x + out * w.swing.y
+        c.c[arm(s, ARM_FWD)] = c.c[arm(s, ARM_FWD)] + a + w.dip * 60.0
+        c.c[arm(s, ELBOW)] = c.c[arm(s, ELBOW)] + std.f32.max(a, 0.0) * 0.25 + w.dip * 70.0
+        c.c[arm(s, ARM_OUT)] = c.c[arm(s, ARM_OUT)] + w.swing.y.abs() * 0.25 + w.dip * 70.0
+        c.c[leg(s, KNEE_OUT)] = c.c[leg(s, KNEE_OUT)] + w.dip * 40.0
+    }
 }
 /// Are both feet within `most` metres of where they should stand?
 fn Feet.under(f: Feet, most: f32) -> bool { f.grip[0].slip.length() < most && f.grip[1].slip.length() < most }

@@ -104,13 +104,19 @@ pub struct Sculpt {
     under: Vec<u32> = []
     /// Segments are multiplied by this: 1 near, less for farther levels.
     pub fine: f32 = 1.0
+    /// Whether it wears tight coils, which need a picture of their own.
+    coily: bool = false
     /// Colour of the rims `tailor` makes; black for that of the cloth.
     rim: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
     /// Colour of the inside of what `sheet` makes; without it the cloth's own, darker.
-    lining: Option<math.Vec3> = .None
+    inside: Option<math.Vec3> = .None
+    /// For `tailor`: the inner side of cloth has only every so many-th point of the outer one; 1 for cloth that swings.
+    lining: u32 = 3
     /// For `mould`: the way a limb runs, as the turn that brings y there, and how much longer than wide its cells are.
     grain: math.Quat = math.Quat.IDENTITY
     long: f32 = 1.0
+    /// `finish` sees to it that no normal points against a face it belongs to.
+    fair: bool = false
 }
 pub fn Sculpt.new(fine: f32) -> Sculpt {
     let s = Sculpt { fine }
@@ -274,7 +280,7 @@ pub fn Sculpt.sheet(mut s: Sculpt, mat: u32, nu0: u32, nv0: u32, ring: bool, thi
         let q = pts[k]
         if side == 1 {
             q.p = q.p.sub(nrm[k].scale(turn * thick))
-            q.c = s.lining ?? q.c.scale(0.6)
+            q.c = s.inside ?? q.c.scale(0.6)
         }
         let x = s.vertex(mat, q, i.to_f32() / nu.to_f32() * reps, j.to_f32() / nv.to_f32() * long / tile)
         if ring && i == nu { s.same[g][x.to_u64()] = x - nu }
@@ -423,6 +429,37 @@ fn strip(mut meshes: [geo.Mesh], mut pieces: [Piece]) {
         m.idx = [to[i.to_u64()] for i in idx]
     }
 }
+/// Turns normals that point against one of their faces, as at the thin edge of a cloth, towards that face. `same` names the corner that
+/// others share their normal with.
+fn face_out(m: geo.Mesh, same: [u32], mut nrm: [math.Vec3]) {
+    let all: Vec<u32> = [t.to_u32() for t in 0..m.triangle_count()]
+    // Now and then over everything, and in between only over those that were wrong.
+    for _q in 0..5u32 {
+        let left = against(m, same, mut nrm, all)
+        if left.len() == 0 { return }
+        for _r in 0..6u32 {
+            if left.len() == 0 { break }
+            left = against(m, same, mut nrm, left)
+        }
+    }
+}
+/// Which of these triangles had a normal against them; those were turned a step.
+fn against(m: geo.Mesh, same: [u32], mut nrm: [math.Vec3], of: [u32]) -> Vec<u32> {
+    let bad: Vec<u32> = []
+    for x in of {
+        let t = x.to_u64()
+        let (i, j, k) = (m.idx[t * 3].to_u64(), m.idx[t * 3 + 1].to_u64(), m.idx[t * 3 + 2].to_u64())
+        let o = m.at(i)
+        let f = m.at(j).sub(o).cross(m.at(k).sub(o))
+        let (a, b, c) = (same[i].to_u64(), same[j].to_u64(), same[k].to_u64())
+        let d = f.dot(nrm[a].add(nrm[b]).add(nrm[c]))
+        if d >= 0.0 && d * d >= 0.0025 * f.length_sq() { continue }
+        bad.push(x)
+        let n = f.normalize_or_zero()
+        for q in [a, b, c] { nrm[q] = nrm[q].add(n.scale(0.35)).normalize_or_zero() }
+    }
+    bad
+}
 /// Normals, and wear by curvature: edges catch light, hollows hold dirt. Drops empty meshes.
 pub fn Sculpt.finish(move s: Sculpt, scale: f32) -> Vec<geo.Mesh> {
     let out: Vec<geo.Mesh> = []
@@ -448,6 +485,7 @@ pub fn Sculpt.finish(move s: Sculpt, scale: f32) -> Vec<geo.Mesh> {
             }
         }
         for i in 0..n { sum[i] = sum[i].normalize_or_zero() }
+        if s.fair { face_out(m, same, mut sum) }
         let bend: Vec<f32> = Vec.filled(n, 0.0f32)
         let links: Vec<f32> = Vec.filled(n, 0.0f32)
         for t in 0..m.triangle_count() { for e in 0..3u64 {
