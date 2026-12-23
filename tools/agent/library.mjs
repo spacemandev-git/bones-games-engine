@@ -6,7 +6,7 @@ import { join, basename } from 'node:path'
 import { ROOT, Refusal, exec, inside, output, rel, game } from './core.mjs'
 import { build } from './build.mjs'
 import { program, saving } from './make.mjs'
-import { load, save, sheet } from './png.mjs'
+import { load, save, sheet, encode } from './png.mjs'
 
 const HOME = join(ROOT, 'library'), INDEX = join(HOME, 'index.json')
 /// Folder, ending, what one is called, and other words for the kind.
@@ -30,7 +30,7 @@ export const index = () => { try { return JSON.parse(readFileSync(INDEX, 'utf8')
 
 // Searching. Words are compared without endings; a thesaurus carries plain speech to the words of the library.
 const SMALL = new Set('a an the of for to in on at by with and or some something somebody someone thing things that this it is are be i we you me my our want need needs give make made like looks look sounds find get please can could which what who when where from into as so very kind any one use used up down'.split(' '))
-const ALIKE = ['sit seat chair', 'sleep bed rest', 'light lamp glow lit bright illuminate', 'big large huge massive giant', 'small tiny little mini', 'scary spooky haunted horror creepy ghost', 'car vehicle automobile drive', 'boat ship vessel sail', 'plane aircraft airplane fly', 'gun weapon shoot firearm', 'cold ice snow winter frost freeze', 'hot fire flame burn lava', 'explosion blast boom bomb explode', 'money coin gold treasure loot rich', 'stone rock boulder', 'wood wooden timber log plank', 'metal iron steel', 'water sea ocean wet river', 'plant tree flower nature', 'food eat snack hungry meal', 'drink bottle potion soda', 'music instrument melody', 'house home building cottage', 'space scifi futuristic rocket planet', 'medieval castle knight fantasy', 'enemy monster creature beast', 'person people character human man woman', 'animal pet creature', 'win victory success celebrate triumph', 'lose fail defeat death', 'door gate open', 'floor ground path', 'wall facade side', 'cloth fabric textile', 'magic spell enchanted wizard', 'step footstep walk run', 'click button tap press', 'rain storm weather', 'wind breeze gust', 'break smash shatter destroy', 'store storage container box hold', 'road street city traffic', 'farm field barn', 'tool repair build craft', 'beep alarm alert signal', 'heal health cure', 'old ancient vintage antique', 'desert sand dry', 'machine engine motor robot', 'bird fly wing', 'electric lightning thunder shock power', 'hit punch strike impact', 'party birthday celebrate', 'write read book paper'].map(l => l.split(' '))
+const ALIKE = ['sit seat chair', 'sleep bed rest', 'light lamp glow lit bright illuminate', 'big large huge massive giant', 'small tiny little mini', 'scary spooky haunted horror creepy ghost', 'car vehicle automobile drive', 'boat ship vessel sail', 'plane aircraft airplane fly', 'gun weapon shoot firearm', 'cold ice snow winter frost freeze', 'hot fire flame burn lava', 'explosion blast boom bomb explode', 'money coin gold treasure loot rich', 'stone rock boulder', 'wood wooden timber log plank', 'metal iron steel', 'water sea ocean wet river', 'plant tree flower nature', 'food eat snack hungry meal', 'drink bottle potion soda', 'music instrument melody', 'house home building cottage', 'space scifi futuristic rocket planet', 'medieval castle knight fantasy', 'enemy monster creature beast', 'person people character human man woman', 'animal pet creature', 'win victory success celebrate triumph', 'lose fail defeat death', 'door gate open', 'floor ground path', 'wall facade side', 'cloth fabric textile', 'magic spell enchanted wizard', 'step footstep walk run', 'click button tap press', 'rain storm weather', 'wind breeze gust', 'break smash shatter destroy', 'store storage container box hold', 'road street city traffic', 'farm field barn', 'tool repair build craft', 'beep alarm alert signal', 'heal health cure', 'old ancient vintage antique', 'desert sand dry', 'machine engine motor robot', 'bird fly wing', 'electric lightning thunder shock power', 'hit punch strike impact', 'hurt pain damage wound', 'party birthday celebrate', 'write read book paper'].map(l => l.split(' '))
 const stem = w => { let s = w.replace(/ies$/, 'y'); for (const e of ['ing', 'ed', 'es', 's', 'e', 'y']) if (s.length > e.length + (e === 'e' ? 3 : 2) && s.endsWith(e) && !(e === 's' && s.endsWith('ss'))) { s = s.slice(0, -e.length); break } return s.length > 3 && s.at(-1) === s.at(-2) ? s.slice(0, -1) : s }
 const NEAR = new Map(); for (const g of ALIKE) for (const w of g) { const k = stem(w); NEAR.set(k, new Set([...(NEAR.get(k) ?? []), ...g.map(stem)])) }
 const split = t => t.toLowerCase().replace(/\b(sci|science)[ -]?(fi|fiction)\b/g, 'scifi').split(/[^a-z0-9]+/).filter(Boolean)
@@ -73,7 +73,7 @@ const DRAW = {
   models: async (ctx, name, to) => { const r = await program(ctx, 'studio', ['model', 'thumb', file('models', name), to, '192']), m = number(/size (\S+) (\S+) (\S+) triangles (\d+)/, r.text, name); return { size: [+m[1], +m[2], +m[3]], triangles: +m[4] } },
   materials: async (ctx, name, to) => { const r = await program(ctx, 'studio', ['mat', 'show', file('materials', name), '', to, '', '512', '192']); return { size: +number(/([\d.]+) m a tile/, r.text, name)[1] } },
   sounds: async (ctx, name, to) => {
-    const r = await program(ctx, 'studio', ['sound', 'render', file('sounds', name), to, '', '', '192']), text = readFileSync(file('sounds', name), 'utf8'), loops = /^sound .*\bloops\b/.test(text), bad = /^ *(CLICKS.*|CLIPPING.*|SILENT.*)$/mi.exec(r.text)
+    const r = await program(ctx, 'studio', ['sound', 'render', file('sounds', name), to, '', '', '192']), text = readFileSync(file('sounds', name), 'utf8'), loops = /^sound .*\bloops\b/.test(text), bad = /^ *((?:CLICKS|CLIPPING|SILENT):.*)$/m.exec(r.text)
     if (bad) throw new Refusal(`sound ${name}: ${bad[1]}`, `mend library/sounds/${name}.sfx`); return { seconds: loops ? +number(/ seconds ([\d.]+)/, text, name)[1] : +number(/: ([\d.]+) s,/, r.text, name)[1], ...(loops ? { loops } : {}) }
   }
 }
@@ -86,6 +86,8 @@ async function effects(ctx, names) {
   }
   rmSync(all, { force: true }); return out
 }
+/// Writes a picture of few colours again, a quarter smaller.
+const squeeze = f => writeFileSync(f, encode(load(f), true))
 /// Brings the index up to date: new and changed files are drawn and measured, at most three at a time.
 async function reindex(ctx, only) {
   let old = []; try { old = index() } catch {}
@@ -105,13 +107,13 @@ async function reindex(ctx, only) {
   if (jobs.length) { await build(ctx, 'studio', false); if (fx.length) await build(ctx, 'vfx_demo', false) }
   let done = 0, gpu = Promise.resolve(); const wrong = []
   const one = async l => {
-    try { if (l[0].kind === 'effects') { const turn = gpu.then(() => effects(ctx, l.map(e => e.name))); gpu = turn.catch(() => {}); (await turn).forEach((m, i) => Object.assign(l[i], m)) } else Object.assign(l[0], await DRAW[l[0].kind](ctx, l[0].name, thumb(l[0].kind, l[0].name))) } catch (e) { if (!e.refusal) throw e; if (ctx.signal?.aborted) throw e; wrong.push(e.message); for (const x of l) entries.splice(entries.indexOf(x), 1) }
+    try { if (l[0].kind === 'effects') { const turn = gpu.then(() => effects(ctx, l.map(e => e.name))); gpu = turn.catch(() => {}); (await turn).forEach((m, i) => Object.assign(l[i], m)) } else Object.assign(l[0], await DRAW[l[0].kind](ctx, l[0].name, thumb(l[0].kind, l[0].name))); for (const e of l) squeeze(thumb(e.kind, e.name)) } catch (e) { if (!e.refusal) throw e; if (ctx.signal?.aborted) throw e; wrong.push(e.message); for (const x of l) entries.splice(entries.indexOf(x), 1) }
     done += l.length; ctx.progress?.(`${done} of ${work.length} drawn`)
   }
   await Promise.all([0, 1, 2].map(async () => { while (jobs.length) await one(jobs.shift()) }))
   for (const kind of Object.keys(KINDS)) {
     const dir = join(HOME, 'thumbs', kind), l = entries.filter(e => e.kind === kind); for (const f of readdirSync(dir)) if (!l.some(e => e.name + '.png' === f)) rmSync(join(dir, f))
-    if (l.length && (work.some(e => e.kind === kind) || !existsSync(dir + '.png'))) await program(ctx, 'studio', ['sheet', dir + '.png', '10', '128', ...l.map(e => thumb(kind, e.name))])
+    if (l.length && (work.some(e => e.kind === kind) || !existsSync(dir + '.png'))) { await program(ctx, 'studio', ['sheet', dir + '.png', '10', '112', ...l.map(e => thumb(kind, e.name))]); squeeze(dir + '.png') }
   }
   writeFileSync(INDEX, `{ "about": "Made by: bones assets index. Edit library/words/ and the files instead.",\n  "entries": [\n${entries.map(e => '    ' + JSON.stringify(e)).join(',\n')}\n  ] }\n`)
   return { ok: !wrong.length, text: [`${entries.length} entries: ${Object.keys(KINDS).map(k => `${entries.filter(e => e.kind === k).length} ${k}`).join(', ')}; ${work.length} drawn anew`, ...wrong].join('\n') }
