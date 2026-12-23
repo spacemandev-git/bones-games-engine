@@ -9,6 +9,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 ## [Unreleased]
 
 ### Added
+- `ui.Pause`: a pause menu for games without `kit` in one call. Escape, Start, another window or a button on touch screens opens it. The starter, First Game (and its guide) and Low Tide use it, so everything made with `tools/bones new` can be paused.
 - Hints name what the player holds: `Kit.keys` answers the key, the gamepad's button or the label on the touch button, whichever was used last; `Kit.controls` is the line of the title; `Ui.control` and `Ui.pad` do the same without the kit. `Kit.rumble` shakes the gamepad, and voices follow their own volume.
 - `kit`: games can be played on a touch screen to the end. A pause button and a button for every `bind` appear once a finger is used; before, only the first control could be reached, the menu not at all, and turning the camera also jumped. `KitDesc.touch_controls: false` leaves only the pause button, for games played by pointing.
 - `ui`: `touch_word`, a touch button with words inside, and `Ui.grabbed`, the fingers that hold something of the interface.
@@ -108,6 +109,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `tools/bones playtest` looks for one goal by random moves for a minute at most, and says when a slow start of the game makes the test long.
 
 ### Fixed
+- First Game can be played by touch and by gamepad; Low Tide waits while you are in another window, and Space no longer skips its results.
 - Lantern Eve finds its village when it is started as `build/village` from the repository, as its README says; without the scene file it says so and ends, or tells the page to reload, instead of trapping.
 - `ui`: a tap shorter than one frame counts, for buttons of the interface and touch buttons alike; the first tap on a phone hits what it aimed at even then.
 - The `coop` starter over the network: "Quit" leaves the match, "Restart" by the host begins another one for both, and whoever is refused by a room reads why and plays on with a bot instead of standing in a frozen garden.
