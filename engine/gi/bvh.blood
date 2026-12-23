@@ -1,0 +1,200 @@
+namespace gi
+
+/// Child reference: a node index, or LEAF | (count - 1) << 28 | first.
+const LEAF: u32 = 0x80000000
+const BINS: u64 = 12
+/// The WGSL stack holds `TOP_DEPTH + MESH_DEPTH` entries.
+const TOP_DEPTH: u32 = 14
+const MESH_DEPTH: u32 = 26
+const NODE_FLOATS: u64 = 16
+
+/// A binary BVH over boxes. A node holds both children's bounds: lo0, ref0, hi0, ref1, lo1, 0, hi1, 0.
+/// Node 0 is the root and always exists. Binned surface area heuristic (Wald 2007).
+pub struct Tree {
+    pub nodes: Vec<f32> = []
+    /// How many nodes are in use.
+    pub count: u32 = 0
+    /// Leaves point into this list of box numbers.
+    pub order: Vec<u32> = []
+    centre: Vec<f32> = []
+    bins: Vec<f32> = []
+}
+@derive(Copy) priv struct Job { first: u32, count: u32, node: u32, depth: u32 }
+
+fn axis_of(v: math.Vec3, a: u64) -> f32 { if a == 0 { v.x } else if a == 1 { v.y } else { v.z } }
+fn vec_at(v: [f32], i: u64) -> math.Vec3 { math.Vec3.new(v[i * 3], v[i * 3 + 1], v[i * 3 + 2]) }
+fn half_area(d: math.Vec3) -> f32 { d.x * d.y + d.y * d.z + d.z * d.x }
+fn log2_ceil(n: u32) -> u32 {
+    let k: u32 = 0
+    while k < 31 && (1u32 << k) < n { k += 1 }
+    k
+}
+const FAR_BOX: math.Aabb = math.Aabb { min: math.Vec3 { x: 1e30, y: 1e30, z: 1e30 }, max: math.Vec3 { x: 1e30, y: 1e30, z: 1e30 } }
+const VOID_BOX: math.Aabb = math.Aabb { min: math.Vec3 { x: 1e30, y: 1e30, z: 1e30 }, max: math.Vec3 { x: -1e30, y: -1e30, z: -1e30 } }
+
+fn Tree.put_child(mut t: Tree, node: u32, side: u64, b: math.Aabb, link: u32) {
+    let o = node.to_u64() * NODE_FLOATS
+    let p = o + side * 8
+    t.nodes[p] = b.min.x
+    t.nodes[p + 1] = b.min.y
+    t.nodes[p + 2] = b.min.z
+    t.nodes[p + 4] = b.max.x
+    t.nodes[p + 5] = b.max.y
+    t.nodes[p + 6] = b.max.z
+    t.nodes[o + 3 + side * 4] = std.f32.from_bits(link)
+}
+
+/// Builds the tree for `n` boxes given as 3 floats per corner. Buffers are kept, so rebuilding allocates only when `n` outgrows them.
+pub fn Tree.build(mut t: Tree, lo: [f32], hi: [f32], n: u32, leaf: u32, max_depth: u32) {
+    let need = std.num.max(n, 1).to_u64()
+    if t.order.len() < need {
+        // Half as much again, so a slowly growing world does not reallocate every frame.
+        let room = need * 3 / 2
+        t.order = Vec.filled(room, 0u32)
+        t.centre = Vec.filled(room * 3, 0.0f32)
+        t.nodes = Vec.filled(room * NODE_FLOATS, 0.0f32)
+        t.bins = Vec.filled(BINS * 7, 0.0f32)
+    }
+    for i in 0..n.to_u64() {
+        t.order[i] = i.to_u32()
+        for a in 0..3u64 { t.centre[i * 3 + a] = (lo[i * 3 + a] + hi[i * 3 + a]) * 0.5 }
+    }
+    t.count = 1
+    t.put_child(0, 0, FAR_BOX, LEAF)
+    t.put_child(0, 1, FAR_BOX, LEAF)
+    if n == 0 { return }
+    if n <= leaf {
+        let b = t.bounds(lo, hi, 0, n)
+        t.put_child(0, 0, b, LEAF | (n - 1) << 28)
+        return
+    }
+    let jobs: Vec<Job> = [Job { first: 0, count: n, node: 0, depth: 0 }]
+    while jobs.len() > 0 {
+        let j = jobs.pop() ?? Job { first: 0, count: 0, node: 0, depth: 0 }
+        let mid = t.split(lo, hi, j, leaf, max_depth)
+        for s in 0..2u64 {
+            let (first, count) = if s == 0 { (j.first, mid) } else { (j.first + mid, j.count - mid) }
+            let b = t.bounds(lo, hi, first, count)
+            if count <= leaf {
+                t.put_child(j.node, s, b, LEAF | (count - 1) << 28 | first)
+            } else {
+                let k = t.count
+                t.count += 1
+                t.put_child(j.node, s, b, k)
+                jobs.push(Job { first, count, node: k, depth: j.depth + 1 })
+            }
+        }
+    }
+}
+fn Tree.bounds(t: Tree, lo: [f32], hi: [f32], first: u32, count: u32) -> math.Aabb {
+    let b = VOID_BOX
+    for i in first.to_u64()..(first + count).to_u64() {
+        let p = t.order[i].to_u64()
+        b.min = b.min.min(vec_at(lo, p))
+        b.max = b.max.max(vec_at(hi, p))
+    }
+    b
+}
+/// Partitions a range and returns how many go left (1..count).
+fn Tree.split(mut t: Tree, lo: [f32], hi: [f32], j: Job, leaf: u32, max_depth: u32) -> u32 {
+    let (from, to) = (j.first.to_u64(), (j.first + j.count).to_u64())
+    let c = VOID_BOX
+    for i in from..to {
+        let p = vec_at(t.centre, t.order[i].to_u64())
+        c.min = c.min.min(p)
+        c.max = c.max.max(p)
+    }
+    let ext = c.max.sub(c.min)
+    let (best, best_axis, best_bin) = (1e30f32, 3u64, 0u64)
+    // Out of levels: halve by count, which always fits.
+    let tight = j.depth + 1 + log2_ceil(j.count / leaf + 1) >= max_depth
+    if !tight {
+        for a in 0..3u64 {
+            let e = axis_of(ext, a)
+            if e < 1e-7 { continue }
+            let k = BINS.to_f32() * 0.9999 / e
+            let base = axis_of(c.min, a)
+            for b in 0..BINS {
+                for q in 0..3u64 {
+                    t.bins[b * 7 + q] = 1e30
+                    t.bins[b * 7 + 3 + q] = -1e30
+                }
+                t.bins[b * 7 + 6] = 0.0
+            }
+            for i in from..to {
+                let p = t.order[i].to_u64()
+                let b = ((t.centre[p * 3 + a] - base) * k).to_u64() * 7
+                for q in 0..3u64 {
+                    t.bins[b + q] = std.f32.min(t.bins[b + q], lo[p * 3 + q])
+                    t.bins[b + 3 + q] = std.f32.max(t.bins[b + 3 + q], hi[p * 3 + q])
+                }
+                t.bins[b + 6] += 1.0
+            }
+            let right: [f32; 12] = [0.0; 12]
+            let (box, count) = (VOID_BOX, 0.0f32)
+            for r in 1..BINS {
+                let b = (BINS - r) * 7
+                if t.bins[b + 6] > 0.0 {
+                    box.min = box.min.min(math.Vec3.new(t.bins[b], t.bins[b + 1], t.bins[b + 2]))
+                    box.max = box.max.max(math.Vec3.new(t.bins[b + 3], t.bins[b + 4], t.bins[b + 5]))
+                    count += t.bins[b + 6]
+                }
+                right[BINS - r] = if count > 0.0 { half_area(box.max.sub(box.min)) * count } else { 0.0 }
+            }
+            box = VOID_BOX
+            count = 0.0
+            for r in 1..BINS {
+                let b = (r - 1) * 7
+                if t.bins[b + 6] > 0.0 {
+                    box.min = box.min.min(math.Vec3.new(t.bins[b], t.bins[b + 1], t.bins[b + 2]))
+                    box.max = box.max.max(math.Vec3.new(t.bins[b + 3], t.bins[b + 4], t.bins[b + 5]))
+                    count += t.bins[b + 6]
+                }
+                if count == 0.0 || count >= j.count.to_f32() { continue }
+                let cost = half_area(box.max.sub(box.min)) * count + right[r]
+                if cost < best {
+                    best = cost
+                    best_axis = a
+                    best_bin = r
+                }
+            }
+        }
+    }
+    if best_axis == 3 { return t.halve(j, ext) }
+    let k = BINS.to_f32() * 0.9999 / axis_of(ext, best_axis)
+    let base = axis_of(c.min, best_axis)
+    let left = from
+    for i in from..to {
+        let p = t.order[i]
+        if ((t.centre[p.to_u64() * 3 + best_axis] - base) * k).to_u64() < best_bin {
+            t.order[i] = t.order[left]
+            t.order[left] = p
+            left += 1
+        }
+    }
+    (left - from).to_u32()
+}
+/// Puts the lower half along the longest axis first (quickselect).
+fn Tree.halve(mut t: Tree, j: Job, ext: math.Vec3) -> u32 {
+    let a: u64 = if ext.x >= ext.y && ext.x >= ext.z { 0 } else if ext.y >= ext.z { 1 } else { 2 }
+    let half = j.count / 2
+    let (lo, hi) = (j.first.to_i64(), (j.first + j.count).to_i64() - 1)
+    let want = (j.first + half).to_i64()
+    while lo < hi {
+        let pivot = t.centre[t.order[((lo + hi) / 2).to_u64()].to_u64() * 3 + a]
+        let (l, r) = (lo, hi)
+        while l <= r {
+            while t.centre[t.order[l.to_u64()].to_u64() * 3 + a] < pivot { l += 1 }
+            while t.centre[t.order[r.to_u64()].to_u64() * 3 + a] > pivot { r -= 1 }
+            if l <= r {
+                let x = t.order[l.to_u64()]
+                t.order[l.to_u64()] = t.order[r.to_u64()]
+                t.order[r.to_u64()] = x
+                l += 1
+                r -= 1
+            }
+        }
+        if want <= r { hi = r } else if want >= l { lo = l } else { break }
+    }
+    half
+}

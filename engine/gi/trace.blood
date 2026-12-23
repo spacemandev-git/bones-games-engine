@@ -1,0 +1,101 @@
+namespace gi
+
+/// WGSL: the ray scene in group 1 and `gi_trace`. Needs nothing else.
+/// The traversal keeps one short stack for both levels and tests two boxes per node (Aila and Laine 2009).
+pub const RAYS: str = """
+struct GiNode { lo0: vec3f, ref0: u32, hi0: vec3f, ref1: u32, lo1: vec3f, pad0: u32, hi1: vec3f, pad1: u32 };
+struct GiTri { p: vec3f, n0: u32, e1: vec3f, n1: u32, e2: vec3f, n2: u32, color: u32, emit: u32, metal: u32, pad: u32 };
+struct GiInst { world: array<vec4f, 3>, local: array<vec4f, 3>, tint: vec3f, root: u32, lamp: u32, glow: u32, glows: u32, share: f32 };  // matrices by row; glow, glows: its shining triangles in gi_glows; share: chance per local light given off
+struct GiGlow { upto: f32, id: u32 };
+@group(1) @binding(0) var<storage, read> gi_nodes: array<GiNode>;
+@group(1) @binding(1) var<storage, read> gi_tris: array<GiTri>;
+@group(1) @binding(2) var<storage, read> gi_insts: array<GiInst>;
+@group(1) @binding(3) var<storage, read> gi_glows: array<GiGlow>;  // shining instances, then every model's shining triangles, with running shares
+const GI_NONE = 0xffffffffu;
+struct GiHit { t: f32, u: f32, v: f32, tri: u32, inst: u32 };
+fn gi_rows(m: array<vec4f, 3>, p: vec4f) -> vec3f { return vec3f(dot(m[0], p), dot(m[1], p), dot(m[2], p)); }
+/// Nearest hit within `far`, or with `any` the first one found that casts a shadow. tri = GI_NONE on a miss.
+fn gi_trace(org: vec3f, dir: vec3f, far: f32, any: bool) -> GiHit {
+  var hit = GiHit(far, 0.0, 0.0, GI_NONE, GI_NONE); var stack: array<u32, 40>; var sp = 0u; var floor_sp = 0u; var inst = GI_NONE; var cur = 0u;
+  let safe = select(dir, vec3f(1e-9), abs(dir) < vec3f(1e-9)); let inv0 = 1.0 / safe; var o = org; var d = safe; var inv = inv0; var om = o * inv;
+  loop {
+    if ((cur & 0x80000000u) == 0u) {
+      let n = &gi_nodes[cur];
+      let a0 = (*n).lo0 * inv - om; let b0 = (*n).hi0 * inv - om; let a1 = (*n).lo1 * inv - om; let b1 = (*n).hi1 * inv - om;
+      let n0 = min(a0, b0); let f0 = max(a0, b0); let n1 = min(a1, b1); let f1 = max(a1, b1);
+      let t0 = max(max(n0.x, n0.y), max(n0.z, 0.0)); let u0 = min(min(f0.x, f0.y), min(f0.z, hit.t)); let t1 = max(max(n1.x, n1.y), max(n1.z, 0.0)); let u1 = min(min(f1.x, f1.y), min(f1.z, hit.t));
+      let h0 = t0 <= u0 * 1.0000004; let h1 = t1 <= u1 * 1.0000004;
+      if (h0 && h1) { let near1 = t1 < t0; stack[sp] = select((*n).ref1, (*n).ref0, near1); sp++; cur = select((*n).ref0, (*n).ref1, near1); continue; }
+      if (h0) { cur = (*n).ref0; continue; } if (h1) { cur = (*n).ref1; continue; }
+    } else if (inst == GI_NONE) {
+      let i = cur & 0xfffffffu;
+      if (!(any && gi_insts[i].lamp != 0u)) {
+        inst = i; floor_sp = sp; let m = gi_insts[i].local; o = gi_rows(m, vec4f(org, 1.0)); d = gi_rows(m, vec4f(safe, 0.0)); d = select(d, vec3f(1e-9), abs(d) < vec3f(1e-9)); inv = 1.0 / d; om = o * inv; cur = gi_insts[i].root; continue;
+      }
+    } else {
+      let first = cur & 0xfffffffu; let end = first + ((cur >> 28u) & 7u);
+      for (var i = first; i <= end; i++) {
+        let e1 = gi_tris[i].e1; let e2 = gi_tris[i].e2; let h = cross(d, e2); let k = 1.0 / dot(e1, h); let s = o - gi_tris[i].p; let u = dot(s, h) * k; let q = cross(s, e1); let v = dot(d, q) * k; let t = dot(e2, q) * k;
+        if (u >= 0.0 && v >= 0.0 && u + v <= 1.0 && t > 0.0 && t < hit.t) { hit = GiHit(t, u, v, i, inst); if (any) { return hit; } }
+      }
+    }
+    if (inst != GI_NONE && sp == floor_sp) { inst = GI_NONE; o = org; d = safe; inv = inv0; om = o * inv; }
+    if (sp == 0u) { break; } sp--; cur = stack[sp];
+  }
+  return hit;
+}
+struct GiSurface { pos: vec3f, back: bool, lamp: bool, normal: vec3f, rough: f32, face: vec3f, metal: f32, albedo: vec3f, emissive: vec3f };
+fn gi_normal(p: u32) -> vec3f { let e = unpack2x16snorm(p); let z = 1.0 - abs(e.x) - abs(e.y); let t = max(-z, 0.0); return vec3f(e.x + select(t, -t, e.x >= 0.0), e.y + select(t, -t, e.y >= 0.0), z); }
+/// `face` is the flat normal and `normal` the smooth one; both turned towards the ray's origin.
+fn gi_surface(org: vec3f, dir: vec3f, h: GiHit) -> GiSurface {
+  let t = gi_tris[h.tri]; let m = gi_insts[h.inst].local; let c = unpack4x8unorm(t.color); var s: GiSurface;
+  let f = cross(t.e1, t.e2); let g = normalize(f.x * m[0].xyz + f.y * m[1].xyz + f.z * m[2].xyz); s.back = dot(g, dir) > 0.0; s.face = select(g, -g, s.back);
+  let n = gi_normal(t.n0) * (1.0 - h.u - h.v) + gi_normal(t.n1) * h.u + gi_normal(t.n2) * h.v; s.normal = normalize(n.x * m[0].xyz + n.y * m[1].xyz + n.z * m[2].xyz); if (dot(s.normal, s.face) < 0.0) { s.normal = -s.normal; }
+  s.pos = org + dir * h.t; s.albedo = c.rgb * c.rgb * gi_insts[h.inst].tint; s.rough = c.a; s.metal = f32(t.metal) / 255.0;
+  s.lamp = gi_insts[h.inst].lamp != 0u; s.emissive = gi_emit(t.emit); return s;
+}
+/// Moves a point off its surface, further when far from the origin where floats are coarse.
+fn gi_off(p: vec3f, n: vec3f) -> vec3f { return p + n * (1e-3 + 2e-6 * max(abs(p.x), max(abs(p.y), abs(p.z)))); }
+fn gi_dark(org: vec3f, dir: vec3f, far: f32) -> bool { return gi_trace(org, dir, far, true).tri != GI_NONE; }
+fn gi_hash(x: u32) -> u32 { var v = x * 747796405u + 2891336453u; v = ((v >> ((v >> 28u) + 4u)) ^ v) * 277803737u; return (v >> 22u) ^ v; }
+var<private> gi_seed: u32;
+fn gi_random() -> f32 { gi_seed = gi_hash(gi_seed); return f32(gi_seed >> 8u) / 16777216.0; }
+fn gi_emit(e: u32) -> vec3f { let c = unpack4x8unorm(e); return select(vec3f(0.0), c.rgb * exp2(f32(e >> 24u) - 128.0), e != 0u); }
+/// Chance per steradian that `gi_aim` picks the direction of this hit. 0 for things it does not know.
+fn gi_aim_chance(dir: vec3f, h: GiHit) -> f32 {
+  let i = &gi_insts[h.inst]; let t = gi_tris[h.tri]; if ((*i).share == 0.0 || t.emit == 0u) { return 0.0; } let m = (*i).world; let area = cross(gi_rows(m, vec4f(t.e1, 0.0)), gi_rows(m, vec4f(t.e2, 0.0)));
+  return (*i).share * dot(gi_emit(t.emit), vec3f(0.3, 0.5, 0.2)) * length(cross(t.e1, t.e2)) * h.t * h.t / max(abs(dot(area, dir)), 1e-9);
+}
+fn gi_find(first: u32, count: u32, x: f32) -> u32 { var lo = first; var hi = first + count - 1u; while (lo < hi) { let m = (lo + hi) / 2u; if (gi_glows[m].upto > x) { hi = m; } else { lo = m + 1u; } } return gi_glows[lo].id; }
+struct GiAim { dir: vec3f, dist: f32, light: vec3f, chance: f32 };
+/// A direction towards one of `count` shining instances, picked by the light it gives off; chance = 0 if its far side was picked. Unshadowed.
+fn gi_aim(org: vec3f, count: u32) -> GiAim {
+  let k = gi_find(0u, count, gi_random()); let id = gi_find(gi_insts[k].glow, gi_insts[k].glows, gi_random()); let t = gi_tris[id]; let a = sqrt(gi_random()); let b = gi_random() * a;
+  let to = gi_rows(gi_insts[k].world, vec4f(t.p + t.e1 * (1.0 - a) + t.e2 * b, 1.0)) - org; let dist = length(to); let d = to / max(dist, 1e-6); let f = cross(t.e1, t.e2); let m = gi_insts[k].local;
+  if (dot(f.x * m[0].xyz + f.y * m[1].xyz + f.z * m[2].xyz, d) >= 0.0) { return GiAim(d, dist, vec3f(0.0), 0.0); } return GiAim(d, dist, gi_emit(t.emit), gi_aim_chance(d, GiHit(dist, 0.0, 0.0, id, k)));
+}
+"""
+
+/// WGSL after `gfx.PRELUDE` and `RAYS`: light leaving a hit point.
+pub const HIT_LIGHT: str = """
+struct GiLamp { dir: vec3f, dist: f32, power: vec3f };
+/// One of `bones_lights` seen from a point, with the same falloff as `bones_light`, unshadowed.
+fn gi_lamp(i: u32, at: vec3f) -> GiLamp {
+  let g = bones_lights[i]; let d = g.pos - at; let r2 = dot(d, d); let dist = sqrt(max(r2, 1e-6)); let l = d / dist; if (r2 > g.range * g.range) { return GiLamp(l, dist, vec3f(0.0)); }
+  let w = saturate(1.0 - pow(r2 / (g.range * g.range), 2.0)); var k = w * w / max(r2, 0.01); if (g.kind > 0.5) { k *= smoothstep(g.cone, mix(g.cone, 1.0, 0.3), dot(-l, g.dir)); } return GiLamp(l, dist, g.color * k);
+}
+/// Direct light on a diffuse surface, as radiance times pi over albedo: the sun, and one lamp chosen by its brightness here.
+fn gi_direct(at: vec3f, n: vec3f, seed: u32) -> vec3f {
+  var c = vec3f(0.0); let s = max(dot(n, bones.sun_dir.xyz), 0.0) * bones.sun_dir.w; if (s > 0.0 && !gi_dark(at, bones.sun_dir.xyz, 1e4)) { c = bones.sun_color.rgb * s; }
+  let count = bones.counts.x; if (count == 0u) { return c; }
+  gi_seed = seed; let tries = min(count, 8u); var sum = 0.0; var pick: GiLamp; var chance = 0.0; let start = gi_random();
+  for (var i = 0u; i < tries; i++) { let id = min(u32((f32(i) + start) / f32(tries) * f32(count)), count - 1u); var g = gi_lamp(select(id, i, tries == count), at); g.power *= max(dot(n, g.dir), 0.0); let w = max(g.power.r, max(g.power.g, g.power.b)); sum += w; if (w > 0.0 && gi_random() * sum <= w) { pick = g; chance = w; } }
+  if (chance > 0.0 && !gi_dark(at, pick.dir, pick.dist * 0.98)) { c += pick.power * (sum / chance * f32(count) / f32(tries)); } return c;
+}
+/// Everything leaving a hit towards the ray, treating it as matte: emission, direct light, and probe light for further
+/// bounces. The body of a lamp stays dark, because `bones_lights` already carries its light.
+fn gi_radiance(s: GiSurface, dir: vec3f, seed: u32) -> vec3f {
+  let at = gi_off(s.pos, s.face); let far = bones_gi_gather(s.normal, at, -dir, dir, dir, 0u);
+  return select(s.emissive, vec3f(0.0), s.lamp) + s.albedo * (gi_direct(at, s.normal, seed) / 3.14159265 + mix(bones_sky_irradiance(s.normal, at), far.diffuse, far.inside));
+}
+"""

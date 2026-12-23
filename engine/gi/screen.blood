@@ -1,0 +1,126 @@
+namespace gi
+
+/// A small surface buffer drawn from the ray scene's own triangles: octahedral normal, roughness, view depth.
+const SURFACE: str = """
+@group(0) @binding(0) var<uniform> vp: mat4x4f;
+struct O { @builtin(position) p: vec4f, @location(0) n: vec3f, @location(1) @interpolate(flat) rough: f32, @location(2) far: f32 };
+@vertex fn vs(@builtin(vertex_index) i: u32, @builtin(instance_index) k: u32) -> O {
+  let t = gi_tris[i / 3u]; let c = i % 3u; let p = t.p + select(vec3f(0.0), t.e1, c == 1u) + select(vec3f(0.0), t.e2, c == 2u); let m = gi_insts[k].local; let n = gi_normal(select(select(t.n0, t.n1, c == 1u), t.n2, c == 2u));
+  let at = vp * vec4f(gi_rows(gi_insts[k].world, vec4f(p, 1.0)), 1.0); return O(at, n.x * m[0].xyz + n.y * m[1].xyz + n.z * m[2].xyz, unpack4x8unorm(t.color).a, at.w);
+}
+@fragment fn fs(i: O, @builtin(front_facing) front: bool) -> @location(0) vec4f { let n = normalize(select(-i.n, i.n, front)); let p = n.xy / (abs(n.x) + abs(n.y) + abs(n.z)); return vec4f(select(p, (1.0 - abs(p.yx)) * select(vec2f(-1.0), vec2f(1.0), p >= vec2f(0.0)), n.z < 0.0), i.rough, i.far); }
+"""
+const SCREEN_DATA: str = """
+struct GiView { vp: mat4x4f, prev_vp: mat4x4f, eye: vec4f, ray: array<vec4f, 3>, prev_eye: vec4f, prev_ray: array<vec4f, 3>, k: vec4f };  // eye.w = near, k = roughness cut (0 = no reflection rays), pixels per radian, frame, reach of the short rays
+/// The point seen at `uv`, `far` metres in front of the camera.
+fn seen_at(uv: vec2f, far: f32) -> vec3f { return view.eye.xyz + (view.ray[0].xyz + view.ray[1].xyz * uv.x + view.ray[2].xyz * uv.y) * far; }
+fn seen_then(uv: vec2f, far: f32) -> vec3f { return view.prev_eye.xyz + (view.prev_ray[0].xyz + view.prev_ray[1].xyz * uv.x + view.prev_ray[2].xyz * uv.y) * far; }
+fn normal_of(q: vec2f) -> vec3f { let z = 1.0 - abs(q.x) - abs(q.y); let t = max(-z, 0.0); return normalize(vec3f(q.x + select(t, -t, q.x >= 0.0), q.y + select(t, -t, q.y >= 0.0), z)); }
+fn grain(p: vec2f) -> f32 { return fract(52.9829189 * fract(dot(p, vec2f(0.06711056, 0.00583715)))); }
+"""
+/// For each visible texel: probe light; one short ray that corrects it near corners, contacts and small emitters; and on
+/// smooth surfaces one reflection ray, first through last frame's picture, then through the ray scene, along visible GGX
+/// normals (Heitz 2018).
+const SCREEN_TRACE: str = """
+@group(2) @binding(0) var<uniform> view: GiView;
+@group(2) @binding(1) var surface: texture_2d<f32>;
+@group(2) @binding(2) var depth: texture_depth_2d;
+@group(2) @binding(3) var out_mirror: texture_storage_2d<rgba16float, write>;   // radiance, ray length (-1: from probes, needs no filter)
+@group(2) @binding(4) var out_near: texture_storage_2d<rgba16float, write>;     // what the short ray saw minus what the probes say, ray length
+@group(2) @binding(5) var out_base: texture_storage_2d<rgba16float, write>;     // probe light
+@group(2) @binding(6) var out_shape: texture_storage_2d<rgba16float, write>;    // bones_gi_shape
+fn half_vector(v: vec3f, n: vec3f, a: f32, u: vec2f) -> vec3f {
+  let up = select(vec3f(0, 1, 0), vec3f(1, 0, 0), abs(n.y) > 0.9); let tx = normalize(cross(up, n)); let ty = cross(n, tx); let l = vec3f(dot(v, tx), dot(v, ty), max(dot(v, n), 1e-3)); let s = normalize(vec3f(l.xy * a, l.z));
+  let q = max(dot(s.xy, s.xy), 1e-9); let t1 = vec3f(-s.y, s.x, 0.0) / sqrt(q); let t2 = cross(s, t1); let r = sqrt(u.x) * 0.95; let p = 6.2831853 * u.y; let x = r * cos(p); let k = 0.5 * (1.0 + s.z); let y = (1.0 - k) * sqrt(1.0 - x * x) + k * r * sin(p);
+  let h = t1 * x + t2 * y + s * sqrt(max(0.0, 1.0 - x * x - y * y)); let m = normalize(vec3f(h.xy * a, max(h.z, 0.0))); return tx * m.x + ty * m.y + n * m.z;
+}
+/// Last frame's colour at a world point, if it was visible then; a = 1 when it was.
+fn seen_before(p: vec3f, slack: f32) -> vec4f {
+  let c = bones.prev_vp * vec4f(p, 1.0); if (c.w <= view.eye.w) { return vec4f(0.0); } let uv = c.xy / c.w * vec2f(0.5, -0.5) + 0.5; if (any(uv < vec2f(0.0)) || any(uv >= vec2f(1.0))) { return vec4f(0.0); }
+  let z = textureLoad(bones_scene_depth, vec2i(uv * vec2f(textureDimensions(bones_scene_depth))), 0).r; if (z <= 0.0 || abs(view.eye.w / z - c.w) > slack * c.w) { return vec4f(0.0); }
+  return vec4f(textureLoad(bones_scene_color, vec2i(uv * vec2f(textureDimensions(bones_scene_color))), 0).rgb, 1.0);
+}
+/// Walks the ray over last frame's depth. Returns uv and the ray parameter, or t < 0.
+fn screen_trace(org: vec3f, dir: vec3f, far: f32, jitter: f32) -> vec3f {
+  let a = bones.prev_vp * vec4f(org, 1.0); let b = bones.prev_vp * vec4f(org + dir * far, 1.0); let miss = vec3f(0.0, 0.0, -1.0); if (a.w < view.eye.w) { return miss; }
+  var end = 1.0; if (b.w < view.eye.w) { end = (a.w - view.eye.w) / (a.w - b.w); } let e = mix(a, b, end); let p0 = a.xy / a.w * vec2f(0.5, -0.5) + 0.5; let p1 = e.xy / e.w * vec2f(0.5, -0.5) + 0.5; let step = p1 - p0;
+  // Cut the walk at the edge of the picture so every step lands in it.
+  let lim = select((vec2f(0.0) - p0) / step, (vec2f(1.0) - p0) / step, step > vec2f(0.0)); let cut = clamp(min(select(1.0, lim.x, abs(step.x) > 1e-6), select(1.0, lim.y, abs(step.y) > 1e-6)), 0.0, 1.0); if (cut <= 0.0) { return miss; }
+  let size = vec2f(textureDimensions(bones_scene_depth)); let len = length(step * cut * size); let count = clamp(len / 12.0, 4.0, 32.0); var last = 0.0;
+  for (var i = 0.0; i < count; i += 1.0) {
+    let s = (i + 0.3 + jitter * 0.7) / count * cut; let uv = p0 + step * s; let w = 1.0 / mix(1.0 / a.w, 1.0 / e.w, s); let d = view.eye.w / max(textureLoad(bones_scene_depth, vec2i(uv * size), 0).r, 1e-9);
+    if (w > d) {
+      var lo = last; var hi = s; for (var j = 0; j < 5; j++) { let m = (lo + hi) * 0.5; let q = 1.0 / mix(1.0 / a.w, 1.0 / e.w, m); if (q > view.eye.w / max(textureLoad(bones_scene_depth, vec2i((p0 + step * m) * size), 0).r, 1e-9)) { hi = m; } else { lo = m; } }
+      let at = p0 + step * hi; let q = 1.0 / mix(1.0 / a.w, 1.0 / e.w, hi); let z = view.eye.w / max(textureLoad(bones_scene_depth, vec2i(at * size), 0).r, 1e-9); if (abs(q - z) > 0.01 * z + 0.004) { return miss; }
+      return vec3f(at, length(seen_then(at, z) - org)); }
+    last = s;
+  } return miss;
+}
+fn cap(l: vec3f, most: f32) -> vec3f { return l * min(1.0, most / max(max(l.r, max(l.g, l.b)), 1e-4)); }
+@compute @workgroup_size(8, 8) fn cs(@builtin(global_invocation_id) id: vec3u) {
+  let size = textureDimensions(surface); if (any(id.xy >= size)) { return; } let p = vec2i(id.xy); let z = textureLoad(depth, p, 0); if (z <= 0.0) { textureStore(out_mirror, p, vec4f(0.0)); textureStore(out_near, p, vec4f(0.0)); textureStore(out_base, p, vec4f(0.0)); return; }
+  let s = textureLoad(surface, p, 0); let rough = s.z; let n = normal_of(s.xy); let far = view.eye.w / z; let world = seen_at((vec2f(p) + 0.5) / vec2f(size), far); let v = normalize(view.eye.xyz - world); let f = view.k.z; let seed = id.x * 1973u + id.y * 9277u + u32(f) * 26699u;
+  let u = fract(vec2f(grain(vec2f(p)), grain(vec2f(p) + vec2f(47.0, 17.0))) + f * vec2f(0.75487767, 0.56984029)); let org = gi_off(world, n) + v * 1e-3 * far;
+
+  let mirror = reflect(-v, n); let round = sqrt(u.x); let turn = u.y * 6.2831853; let d = normalize(bones_gi_tangents(n) * (vec2f(cos(turn), sin(turn)) * round) + n * sqrt(1.0 - u.x)); let g = bones_gi_gather(n, world, v, mirror, d, 3u);
+  textureStore(out_shape, p, vec4f(bones_gi_oct(n), g.slope * g.inside)); textureStore(out_base, p, vec4f(mix(bones_sky_irradiance(n, world), g.diffuse, g.inside), far));
+  let sky = bones_sky_reflection(mirror, rough, world); let wide = mix(sky, g.glossy.rgb + sky * g.glossy.a, g.inside); var near = vec4f(0.0, 0.0, 0.0, view.k.w);
+  if (view.k.w > 0.0) {
+    let h = gi_trace(org, d, view.k.w, false);
+    if (h.tri != GI_NONE) { let q = gi_surface(org, d, h); if (!q.lamp) { let open = bones_sky_reflection(d, 0.5, world); let told = mix(open, g.other.rgb + g.other.a * open, g.inside); let old = seen_before(q.pos, 0.01); var l = old.rgb; if (old.a == 0.0) { l = gi_radiance(q, d, seed); } near = vec4f(cap(l, 12.0) - told, h.t); } }
+  }
+  textureStore(out_near, p, near); if (rough >= view.k.x) { textureStore(out_mirror, p, vec4f(wide, -1.0)); return; }
+
+  let a = rough * rough; var m = n; if (rough > 0.04) { m = half_vector(v, n, a, u.yx); } var r = reflect(-v, m); if (dot(r, n) <= 0.0) { r = reflect(r, n); }
+  // Polished: whatever last frame shows wins, the ray scene fills in the rest. Rough: the ray scene leads, because it knows lamps:
+  // `bones_light` has already added their highlight here, so their glowing bodies would only add sparks.
+  let polished = rough < 0.1; var l = vec3f(0.0); var len = 1e4; let hit = screen_trace(org, r, 60.0, fract(u.x + u.y)); var screen = hit.z > 0.05;
+  if (!screen || !polished) {
+    let h = gi_trace(org, r, 1e4, false); screen = screen && hit.z < h.t * 0.9 - 0.05;
+    if (!screen) { if (h.tri == GI_NONE) { l = bones_sky_reflection(r, 0.0, world); } else {
+      let q = gi_surface(org, r, h); len = h.t; var old = vec4f(0.0); if (!q.lamp || polished) { old = seen_before(q.pos, 0.01); }
+      if (old.a > 0.0) { l = old.rgb; } else { l = gi_radiance(q, r, seed) + select(vec3f(0.0), q.emissive, q.lamp && polished); }
+    } }
+  }
+  if (screen) { l = textureSampleLevel(bones_scene_color, bones_linear, hit.xy, 0.0).rgb; len = hit.z; if (!polished) { l = cap(l, 0.1 + 4.0 * bones_gi_bright(wide)); } }
+  // A brightness ceiling keeps the odd ray from leaving a spark.
+  let most = mix(200.0, 2.0 + 6.0 * bones_gi_bright(wide), saturate(rough * 8.0));
+  textureStore(out_mirror, p, vec4f(mix(cap(l, most), wide, smoothstep(view.k.x * 0.75, view.k.x, rough)), len));
+}
+"""
+/// Denoises both signals: reflections (`_mirror`) and the short rays' correction (`_near`), which `base` is added back to.
+const SCREEN_FILTER: str = """
+@group(0) @binding(0) var<uniform> view: GiView;
+@group(0) @binding(1) var surface: texture_2d<f32>;
+@group(0) @binding(2) var old_surface: texture_2d<f32>;
+@group(0) @binding(3) var traced: texture_2d<f32>;
+@group(0) @binding(4) var history: texture_2d<f32>;                // value, frames gathered
+@group(0) @binding(5) var smooth_: sampler;
+@group(0) @binding(6) var base: texture_2d<f32>;
+@group(0) @binding(7) var out: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(8) var keep_out: texture_storage_2d<rgba16float, write>;
+/// Blends with last frame, looked up where the reflected image was, not where the surface was, for polished surfaces.
+fn over_time(p: vec2i, near: bool) {
+  let size = vec2i(textureDimensions(surface)); if (any(p >= size)) { return; } let c = textureLoad(traced, p, 0); if (c.a <= 0.0) { textureStore(out, p, vec4f(0.0)); return; }
+  let s = textureLoad(surface, p, 0); let n = normal_of(s.xy); let rough = select(s.z, 1.0, near); let world = seen_at((vec2f(p) + 0.5) / vec2f(size), s.w); let eye = world - view.eye.xyz; let dist = length(eye); let apart = select(1, 2, rough > 0.1);
+  var mean = vec3f(0.0); var sq = vec3f(0.0); var k = 0.0; for (var y = -1; y <= 1; y++) { for (var x = -1; x <= 1; x++) { let t = textureLoad(traced, clamp(p + vec2i(x, y) * apart, vec2i(0), size - 1), 0); if (t.a > 0.0) { mean += t.rgb; sq += t.rgb * t.rgb; k += 1.0; } } } mean /= k; let dev = sqrt(max(sq / k - mean * mean, vec3f(0.0)));
+  let image = view.eye.xyz + eye / dist * (dist + min(c.a, 1e3)); let q = view.prev_vp * vec4f(mix(image, world, smoothstep(0.1, 0.4, rough)), 1.0); let uv = q.xy / q.w * vec2f(0.5, -0.5) + 0.5; var keep = vec4f(0.0);
+  if (q.w > 0.0 && all(uv >= vec2f(0.0)) && all(uv < vec2f(1.0))) { let os = textureLoad(old_surface, vec2i(uv * vec2f(size)), 0); if (os.w > 0.0 && abs(dot(seen_then(uv, os.w) - world, n)) < 0.015 * dist && dot(normal_of(os.xy), n) > 0.9 && abs(os.z - s.z) < 0.1) { keep = textureSampleLevel(history, smooth_, uv, 0.0); } }
+  let loose = mix(1.0, 2.0, smoothstep(0.05, 0.3, rough)); let clipped = clamp(keep.rgb, mean - dev * loose, mean + dev * loose); let count = min(keep.a, mix(6.0, 32.0, smoothstep(0.02, 0.25, rough))) + 1.0; textureStore(out, p, vec4f(mix(clipped, c.rgb, 1.0 / count), count));
+}
+/// Blurs along the surface within the width of the lobe, less as frames gather. The result is also next frame's history.
+fn over_space(p: vec2i, near: bool) {
+  let size = vec2i(textureDimensions(surface)); if (any(p >= size)) { return; } let first = textureLoad(traced, p, 0); let hit = first.a; if (hit <= 0.0) { textureStore(out, p, first); textureStore(keep_out, p, vec4f(0.0)); return; }
+  let s = textureLoad(surface, p, 0); let far = s.w; let n = normal_of(s.xy); let rough = select(s.z, 1.0, near); let c = textureLoad(history, p, 0); let world = seen_at((vec2f(p) + 0.5) / vec2f(size), far);
+  let radius = min(rough * rough * 0.6 * hit / (hit + far) * view.k.y * mix(1.0, 0.25, saturate(c.a / 24.0)), 16.0); var sum = vec4f(c.rgb, 1.0);
+  if (radius > 0.7) { let turn = grain(vec2f(p) + (view.k.z % 64.0) * 5.588) * 6.2831853;
+    for (var i = 0; i < 8; i++) { let r = sqrt((f32(i) + 0.5) / 8.0); let a = f32(i) * 2.39996323 + turn; let o = p + vec2i(round(vec2f(cos(a), sin(a)) * (r * radius))); if (any(o < vec2i(0)) || any(o >= size)) { continue; } let l = textureLoad(history, o, 0); if (l.a < 1.0) { continue; }
+      let os = textureLoad(surface, o, 0); let w = pow(max(dot(normal_of(os.xy), n), 0.0), 32.0) * exp(-abs(dot(seen_at((vec2f(o) + 0.5) / vec2f(size), os.w) - world, n)) / far * 200.0 - 1.5 * r * r) * max(0.0, 1.0 - abs(os.z - s.z) * 8.0); sum += vec4f(l.rgb, 1.0) * w; } }
+  let v = sum.rgb / sum.w; textureStore(keep_out, p, vec4f(v, c.a)); let b = textureLoad(base, p, 0).rgb; // A correction seen by few rays so far counts for less: just uncovered edges would show it as specks.
+  textureStore(out, p, vec4f(select(v, max(b + v * min(c.a * 0.2, 1.0), b * 0.05), near), far));
+}
+@compute @workgroup_size(8, 8) fn time_mirror(@builtin(global_invocation_id) id: vec3u) { over_time(vec2i(id.xy), false); }
+@compute @workgroup_size(8, 8) fn time_near(@builtin(global_invocation_id) id: vec3u) { over_time(vec2i(id.xy), true); }
+@compute @workgroup_size(8, 8) fn space_mirror(@builtin(global_invocation_id) id: vec3u) { over_space(vec2i(id.xy), false); }
+@compute @workgroup_size(8, 8) fn space_near(@builtin(global_invocation_id) id: vec3u) { over_space(vec2i(id.xy), true); }
+"""

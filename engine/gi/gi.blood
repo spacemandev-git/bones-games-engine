@@ -1,0 +1,372 @@
+namespace gi
+
+/// Off: sky ambient only. Low: probes, looked up at half size. Medium: more probes, and per half-size texel one short ray
+/// for corners and one reflection ray. High: twice the probe rays again, and the screen rays at full size.
+@derive(Copy, Eq) pub enum Quality { Off, Low, Medium, High }
+
+@derive(Copy) pub struct GiDesc {
+    pub quality: Quality = Quality.Medium
+    /// Metres between probes around the camera, 0.25..4. The finest box is 16 x 8 x 16 probes; each further one is twice as wide.
+    /// Rooms want about a quarter of their height; open country 1.5 or more.
+    pub spacing: f32 = 0.75
+    /// Scales bounce light, 0..2. 1 is physical.
+    pub strength: f32 = 1.0
+    /// Surfaces rougher than this (0..1) take their reflection from probes instead of rays. 0 turns reflection rays off.
+    pub rough_cut: f32 = 0.55
+    /// Length of the short rays that refine corners and contacts, in probe spacings. 0 turns them off.
+    pub near: f32 = 1.2
+    /// Most instances in the ray scene.
+    pub max_instances: u32 = 4096
+    /// First of five GPU timer slots: probe rays, probe update, surface buffer, screen rays, screen filter. 0 = none.
+    pub timer: u32 = 20
+}
+const NX: u32 = 16
+const NY: u32 = 8
+const NZ: u32 = 16
+const CASCADES: u32 = 4
+const PER: u32 = 2048
+const TEXELS: u64 = 384
+const MOST: u32 = 2048
+/// Of a probe's rays, how many go towards glowing instances when there are any.
+const AIMED: u32 = 8
+
+/// Bounce light and reflections for everything drawn with `gfx`. Each frame, after `Frame.begin`:
+/// `clear`, `push*` every object, `upload`, then `compute` before the opaque pass.
+pub struct Gi {
+    pub desc: GiDesc
+    pub scene: Scene
+    info: rhi.Buffer
+    probes: rhi.Texture
+    job: rhi.Buffer
+    list: rhi.Buffer
+    probe_group: rhi.Group
+    blend_group: rhi.Group
+    trace: rhi.Pipeline
+    blend: rhi.Pipeline
+    reset: rhi.Pipeline
+    /// Per probe: updates so far, and the last frame it was picked.
+    seen: Vec<u32>
+    stamp: Vec<u32>
+    /// Per cascade: probes waiting for their first update, the round-robin position, the window's lowest cell.
+    fresh: Vec<Vec<u32>>
+    cursor: Vec<u32>
+    cell: Vec<i32>
+    picked: u32 = 0
+    resets: u32 = 0
+    frame: u32 = 0
+    screen: Screen
+}
+/// Everything the per-pixel passes own. Textures follow the frame size.
+priv struct Screen {
+    view: rhi.Buffer
+    linear: rhi.Sampler
+    surface: rhi.Pipeline
+    trace: rhi.Pipeline
+    /// Over time and over space for reflections, then for the short rays.
+    filter: Vec<rhi.Pipeline>
+    surface_group: rhi.Group
+    trace_layout: rhi.Layout
+    filter_layout: rhi.Layout
+    w: u32 = 0
+    h: u32 = 0
+    quality: Quality = Quality.Off
+    textures: Vec<rhi.Texture> = []
+    /// Per frame parity: trace, then one per filter.
+    groups: Vec<rhi.Group> = []
+    /// Last frame's camera: view-projection, then eye and the three rays, as in `GiView`.
+    prev: Vec<f32> = []
+    prev_eye: Vec<f32> = []
+}
+/// Places in `Screen.textures`. The surface and both histories come in pairs that frames alternate between.
+const SURFACE_AT: u64 = 0
+const DEPTH_AT: u64 = 2
+const HISTORY_AT: u64 = 3
+const TRACED_AT: u64 = 7
+const BASE_AT: u64 = 9
+const MID_AT: u64 = 10
+const MIRROR_AT: u64 = 11
+const DIFFUSE_AT: u64 = 12
+const SHAPE_AT: u64 = 13
+/// Written by the trace pass, which reads group 0 and so cannot write the textures in it; then copied to SHAPE_AT.
+const SHAPE_NEW_AT: u64 = 14
+
+pub fn Gi.new(mut f: gfx.Frame, d: GiDesc) -> Gi needs { rhi.Host } {
+    let all = CASCADES * PER
+    let scene = Scene.new(d.max_instances)
+    let info = rhi.buffer(256, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+    let probes = rhi.texture(rhi.TextureDesc { w: NX * 24 * 8, h: NZ * 16 * NY * CASCADES / 8, format: rhi.Format.RGBA16F, usage: rhi.TEX_BIND | rhi.TEX_STORAGE })
+    let job = rhi.buffer(256, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+    let list = rhi.buffer((MOST + all).to_u64() * 4, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
+    let rays = rhi.buffer((MOST * (PROBE_RAYS + 1) + all * 3).to_u64() * 16, rhi.BUF_STORAGE)
+    let state = rhi.buffer(all.to_u64() * TEXELS * 8, rhi.BUF_STORAGE)
+    let own = [rhi.Slot.uniform(0, rhi.COMPUTE), rhi.Slot.read(1, rhi.COMPUTE), rhi.Slot.storage(2, rhi.COMPUTE)]
+    let trace_layout = rhi.layout(own)
+    let blend_layout = rhi.layout([own[0], own[1], own[2], rhi.Slot.storage(3, rhi.COMPUTE), rhi.Slot.image_write(4, rhi.COMPUTE, .D2, rhi.Format.RGBA16F)])
+    let lit = "${gfx.PRELUDE}${RAYS}${HIT_LIGHT}"
+    let trace = rhi.shader("${lit}${probe_data(2)}${PROBE_TRACE}")
+    let blend = rhi.shader("${probe_data(0)}${PROBE_BLEND}")
+    let blank = rhi.texture(rhi.TextureDesc { w: 1, h: 1, format: gfx.HDR, usage: rhi.TEX_BIND })
+    f.set_gi(.Some(gfx.GiInput { probes, info, mirror: blank, diffuse: blank, shape: blank }))
+    let shared = [rhi.Bind.buffer(0, job), rhi.Bind.buffer(1, list), rhi.Bind.buffer(2, rays)]
+    Gi {
+        desc: d
+        screen: Screen.new(f, scene, lit)
+        info
+        probes
+        job
+        list
+        probe_group: rhi.group(trace_layout, shared)
+        blend_group: rhi.group(blend_layout, [shared[0], shared[1], shared[2], rhi.Bind.buffer(3, state), rhi.Bind.texture(4, probes)])
+        trace: rhi.compute(trace, "cs", [f.layout, scene.layout, trace_layout])
+        blend: rhi.compute(blend, "cs", [blend_layout])
+        reset: rhi.compute(blend, "reset", [blend_layout])
+        scene
+        seen: Vec.filled(all.to_u64(), 0u32)
+        stamp: Vec.filled(all.to_u64(), 0u32)
+        fresh: [[] for _i in 0..CASCADES]
+        cursor: Vec.filled(CASCADES.to_u64(), 0u32)
+        cell: Vec.filled(CASCADES.to_u64() * 3, 0x3fffffffi32)
+    }
+}
+fn Screen.new(f: gfx.Frame, s: Scene, lit: str) -> Screen needs { rhi.Host } {
+    let c = rhi.COMPUTE
+    let view = rhi.buffer(512, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+    let surface_layout = rhi.layout([rhi.Slot.uniform(0, rhi.VERTEX)])
+    let trace_layout = rhi.layout([rhi.Slot.uniform(0, c), rhi.Slot.texture_raw(1, c, .D2), rhi.Slot.depth(2, c, .D2), out(3), out(4), out(5), out(6)])
+    let filter_layout = rhi.layout([rhi.Slot.uniform(0, c), rhi.Slot.texture_raw(1, c, .D2), rhi.Slot.texture_raw(2, c, .D2), rhi.Slot.texture_raw(3, c, .D2), rhi.Slot.texture(4, c, .D2), rhi.Slot.sampler(5, c), rhi.Slot.texture_raw(6, c, .D2), out(7), out(8)])
+    let surface = rhi.shader("${RAYS}${SURFACE}")
+    let trace = rhi.shader("${lit}${SCREEN_DATA}${SCREEN_TRACE}")
+    let filter = rhi.shader("${SCREEN_DATA}${SCREEN_FILTER}")
+    Screen {
+        view
+        linear: rhi.sampler(rhi.SamplerDesc {})
+        surface: rhi.pipeline(rhi.PipelineDesc { vs: surface, fs: surface, layouts: [surface_layout, s.layout], cull: .None, depth_format: gfx.DEPTH, targets: [rhi.Target { format: gfx.HDR }] })
+        trace: rhi.compute(trace, "cs", [f.layout, s.layout, trace_layout])
+        filter: [rhi.compute(filter, e, [filter_layout]) for e in ["time_mirror", "space_mirror", "time_near", "space_near"]]
+        surface_group: rhi.group(surface_layout, [rhi.Bind.buffer(0, view)])
+        trace_layout
+        filter_layout
+    }
+}
+fn out(binding: u32) -> rhi.Slot { rhi.Slot.image_write(binding, rhi.COMPUTE, .D2, gfx.HDR) }
+fn Screen.resize(mut m: Screen, w: u32, h: u32, q: Quality) needs { rhi.Host } {
+    for g in m.groups { rhi.destroy_group(g) }
+    for t in m.textures { rhi.destroy_texture(t) }
+    m.w = w
+    m.h = h
+    m.quality = q
+    let image = rhi.TextureDesc { w, h, format: gfx.HDR, usage: rhi.TEX_BIND | rhi.TEX_STORAGE | rhi.TEX_COPY_SRC | rhi.TEX_COPY_DST }
+    m.textures = []
+    for i in 0..=SHAPE_NEW_AT { m.textures.push(rhi.texture(if i < DEPTH_AT { rhi.TextureDesc { usage: rhi.TEX_BIND | rhi.TEX_RENDER, ..image } } else if i < HISTORY_AT { rhi.TextureDesc { format: gfx.DEPTH, usage: rhi.TEX_BIND | rhi.TEX_RENDER, ..image } } else { image })) }
+    m.groups = []
+    let t = m.textures.clone()
+    for a in 0..2u64 {
+        let b = 1 - a
+        let seen = [rhi.Bind.buffer(0, m.view), rhi.Bind.texture(1, t[SURFACE_AT + a])]
+        m.groups.push(rhi.group(m.trace_layout, [seen[0], seen[1], rhi.Bind.texture(2, t[DEPTH_AT]), rhi.Bind.texture(3, t[TRACED_AT]), rhi.Bind.texture(4, t[TRACED_AT + 1]), rhi.Bind.texture(5, t[BASE_AT]), rhi.Bind.texture(6, t[SHAPE_NEW_AT])]))
+        for k in 0..2u64 { for space in 0..2u64 {
+            let history = HISTORY_AT + k * 2
+            m.groups.push(rhi.group(m.filter_layout, [
+                seen[0], seen[1], rhi.Bind.texture(2, t[SURFACE_AT + b]), rhi.Bind.texture(3, t[TRACED_AT + k]), rhi.Bind.texture(4, t[if space == 0 { history + b } else { MID_AT }]), rhi.Bind.sampler(5, m.linear),
+                rhi.Bind.texture(6, t[BASE_AT]), rhi.Bind.texture(7, t[if space == 0 { MID_AT } else { MIRROR_AT + k }]), rhi.Bind.texture(8, t[history + a]),
+            ]))
+        } }
+    }
+}
+
+/// Adds a model to the ray scene and returns its handle. Slow for large meshes (about 2 ms per thousand triangles): load time only.
+pub fn Gi.add(mut g: Gi, m: geo.Model) -> u32 { g.scene.add(m) }
+pub fn Gi.add_mesh(mut g: Gi, m: geo.Mesh, k: geo.Material) -> u32 { g.scene.add_mesh(m, k) }
+pub fn Gi.clear(mut g: Gi) { g.scene.clear() }
+/// One instance for this frame, like `gfx.Batch.push`.
+pub fn Gi.push(mut g: Gi, model: u32, m: math.Mat4) { g.scene.push(model, m, math.Vec3.ONE, false) }
+pub fn Gi.push_tinted(mut g: Gi, model: u32, m: math.Mat4, tint: math.Vec3) { g.scene.push(model, m, tint, false) }
+/// The visible body of a `gfx.Light`: reflected and glowing, but it does not shadow the light inside it.
+pub fn Gi.push_lamp(mut g: Gi, model: u32, m: math.Mat4) { g.scene.push(model, m, math.Vec3.ONE, true) }
+
+fn Gi.cascades(g: Gi) -> u32 { match g.desc.quality { .Off => 0, .Low => 3, .Medium | .High => CASCADES } }
+/// Rays spent on probes per frame, before their shadow rays.
+pub fn Gi.probe_rays(g: Gi) -> u32 { g.budget() * PROBE_RAYS }
+fn Gi.budget(g: Gi) -> u32 { match g.desc.quality { .Off => 0, .Low => 256, .Medium => 1024, .High => MOST } }
+fn Gi.traces(g: Gi) -> bool { g.desc.quality is .Medium | .High }
+
+/// Moves the probe windows with the camera and lists the probes to update.
+fn Gi.schedule(mut g: Gi, eye: math.Vec3, mut list: Vec<u32>, mut resets: Vec<u32>) {
+    let count = g.cascades()
+    let size: [i32; 3] = [NX.to_i32(), NY.to_i32(), NZ.to_i32()]
+    for c in 0..count.to_u64() {
+        let s = g.desc.spacing * (1u32 << c.to_u32()).to_f32()
+        let old: [i32; 3] = [g.cell[c * 3], g.cell[c * 3 + 1], g.cell[c * 3 + 2]]
+        let now: [i32; 3] = [0; 3]
+        for a in 0..3u64 {
+            // Half a cell of slack stops probes flickering when the camera sways on a boundary.
+            let want = axis_of(eye, a) / s - (size[a] / 2).to_f32() + 0.5
+            now[a] = if (want - old[a].to_f32() - 0.5).abs() < 0.75 { old[a] } else { want.floor().to_i32() }
+            g.cell[c * 3 + a] = now[a]
+        }
+        if now[0] == old[0] && now[1] == old[1] && now[2] == old[2] { continue }
+        for k in 0..PER {
+            let slot: [i32; 3] = [(k % NX).to_i32(), (k / NX % NY).to_i32(), (k / (NX * NY)).to_i32()]
+            let moved = false
+            for a in 0..3u64 {
+                let m = size[a]
+                if now[a] + ((slot[a] - now[a]) % m + m) % m != old[a] + ((slot[a] - old[a]) % m + m) % m { moved = true }
+            }
+            if moved {
+                let probe = c.to_u32() * PER + k
+                g.seen[probe.to_u64()] = 0
+                g.fresh[c].push(probe)
+                resets.push(probe)
+            }
+        }
+    }
+    let budget = g.budget()
+    for c in 0..count.to_u64() {
+        let share = budget >> (std.num.min(c.to_u32(), count - 2) + 1)
+        let (n, tries) = (0u32, 0u32)
+        while n < share && tries < PER {
+            let probe = if g.fresh[c].len() > 0 {
+                g.fresh[c].pop() ?? 0
+            } else {
+                g.cursor[c] = (g.cursor[c] + 1) % PER
+                tries += 1
+                // Steps through the window in an order that spreads each frame's probes out.
+                c.to_u32() * PER + g.cursor[c] * 805 % PER
+            }
+            if g.stamp[probe.to_u64()] == g.frame { continue }
+            g.stamp[probe.to_u64()] = g.frame
+            list.push(probe | g.seen[probe.to_u64()] << 24)
+            g.seen[probe.to_u64()] = std.num.min(g.seen[probe.to_u64()] + 1, 255)
+            n += 1
+        }
+    }
+}
+/// Sends the ray scene and picks this frame's work. Call once, after `Frame.begin`.
+pub fn Gi.upload(mut g: Gi, mut f: gfx.Frame) needs { rhi.Host } {
+    let d = g.desc
+    let count = g.cascades()
+    g.frame += 1
+    let words: Vec<f32> = Vec.filled(40, 0.0f32)
+    let cells: Vec<u32> = Vec.filled(20, 0u32)
+    if count > 0 {
+        g.scene.upload()
+        let list: Vec<u32> = Vec.with_capacity(MOST.to_u64())
+        let resets: Vec<u32> = []
+        g.schedule(f.camera.eye, mut list, mut resets)
+        g.picked = list.len().to_u32()
+        g.resets = resets.len().to_u32()
+        rhi.write_u32(g.list, 0, list)
+        if resets.len() > 0 { rhi.write_u32(g.list, MOST.to_u64() * 4, resets) }
+        let job: Vec<f32> = []
+        spin(mut job, g.frame)
+        for v in [NX, NY, NZ, count] { job.push(std.f32.from_bits(v)) }
+        for c in 0..CASCADES { job.push(1.0 / (d.spacing * (1u32 << c).to_f32())) }
+        for v in [MOST, g.frame, if g.scene.glowing > 0 { AIMED } else { 0 }, g.scene.glowing] { job.push(std.f32.from_bits(v)) }
+        rhi.write_f32(g.job, 0, job)
+        for c in 0..count.to_u64() {
+            let s = d.spacing * (1u32 << c.to_u32()).to_f32()
+            for a in 0..3u64 {
+                words[c * 4 + a] = g.cell[c * 3 + a].to_f32() * s
+                cells[c * 4 + a] = rhi.i32_bits(g.cell[c * 3 + a])
+            }
+            words[c * 4 + 3] = s
+        }
+    }
+    for (i, v) in [(16u64, NX), (17u64, NY), (18u64, NZ), (19u64, count)] { cells[i] = v }
+    rhi.write_f32(g.info, 0, words.view_of()[0..16])
+    rhi.write_u32(g.info, 64, cells)
+    rhi.write_f32(g.info, 144, [d.strength, if g.traces() { d.rough_cut } else { 0.0 }, 1.0, 0.0])
+    if count == 0 { return }
+    let shrink: u32 = if d.quality is .High { 1 } else { 2 }
+    let (w, h) = ((f.w + shrink - 1) / shrink, (f.h + shrink - 1) / shrink)
+    let vp: Vec<f32> = Vec.with_capacity(16)
+    gfx.push_mat(mut vp, f.view_proj)
+    // Rays through three corners of the picture, scaled to one metre of view depth.
+    let eye = f.camera.eye
+    let eyes: Vec<f32> = [eye.x, eye.y, eye.z, f.camera.near]
+    let inv = f.view_proj.try_inverse() ?? math.Mat4.IDENTITY
+    let corner = near_ray(inv, -1.0, 1.0, eye, f.camera.near)
+    for ray in [corner, near_ray(inv, 1.0, 1.0, eye, f.camera.near).sub(corner), near_ray(inv, -1.0, -1.0, eye, f.camera.near).sub(corner)] { for x in [ray.x, ray.y, ray.z, 0.0] { eyes.push(x) } }
+    if w != g.screen.w || h != g.screen.h || d.quality != g.screen.quality {
+        g.screen.resize(w, h, d.quality)
+        g.screen.prev = vp.clone()
+        g.screen.prev_eye = eyes.clone()
+        let t = g.screen.textures.view_of()
+        f.set_gi(.Some(gfx.GiInput { probes: g.probes, info: g.info, mirror: t[MIRROR_AT], diffuse: t[DIFFUSE_AT], shape: t[SHAPE_AT] }))
+    }
+    let (cut, near) = if g.traces() { (d.rough_cut, d.near * d.spacing) } else { (0.0f32, 0.0f32) }
+    let v: Vec<f32> = Vec.with_capacity(72)
+    for part in [vp.view_of(), g.screen.prev.view_of(), eyes.view_of(), g.screen.prev_eye.view_of()] { for x in part { v.push(x) } }
+    for x in [cut, h.to_f32() * 0.5 / (f.camera.fov * 0.5).tan(), (g.frame % 1024).to_f32(), near] { v.push(x) }
+    rhi.write_f32(g.screen.view, 0, v)
+    g.screen.prev = vp
+    g.screen.prev_eye = eyes
+}
+fn near_ray(inv: math.Mat4, x: f32, y: f32, eye: math.Vec3, near: f32) -> math.Vec3 {
+    let p = inv.mul_vec4(math.Vec4 { x, y, z: 1.0, w: 1.0 })
+    math.Vec3.new(p.x / p.w, p.y / p.w, p.z / p.w).sub(eye).scale(1.0 / near)
+}
+/// A new uniform rotation every frame (Shoemake 1992), as three rows.
+fn spin(mut out: Vec<f32>, frame: u32) {
+    let k = (frame % 4096).to_f32() + 0.5
+    let (a, b, c) = ((k * 0.8191725).fract(), (k * 0.6710436).fract() * std.f32.PI * 2.0, (k * 0.5497005).fract() * std.f32.PI * 2.0)
+    let (r, s) = ((1.0 - a).sqrt(), a.sqrt())
+    let q = math.Quat { x: r * b.sin(), y: r * b.cos(), z: s * c.sin(), w: s * c.cos() }
+    let m = math.Mat4.from_quat(q)
+    for v in [m.x_axis, m.y_axis, m.z_axis] { for f in [v.x, v.y, v.z, 0.0] { out.push(f) } }
+}
+/// Records all GPU work as its own passes. Call after `upload` and before `Frame.begin_opaque`.
+pub fn Gi.compute(g: Gi, f: gfx.Frame, mut c: rhi.Cmd) {
+    if g.cascades() == 0 { return }
+    let slots: Vec<u32> = [if g.desc.timer == 0 { 0 } else { g.desc.timer + k } for k in 0..5u32]
+    if g.resets > 0 {
+        c.compute(0)
+        c.pipeline(g.reset)
+        c.group(0, g.blend_group)
+        c.dispatch(1, 1, g.resets)
+        c.end()
+    }
+    c.compute(slots[0])
+    c.pipeline(g.trace)
+    c.group(0, f.group(true))
+    c.group(1, g.scene.group)
+    c.group(2, g.probe_group)
+    c.dispatch(g.picked, 1, 1)
+    c.end()
+    c.compute(slots[1])
+    c.pipeline(g.blend)
+    c.group(0, g.blend_group)
+    c.dispatch(3, 2, g.picked)
+    c.end()
+    let m = g.screen.textures.view_of()
+    let i = (g.frame % 2).to_u64()
+    c.render([rhi.Color { view: m[SURFACE_AT + i].view(), clear: .Some((0.0f32, 0.0f32, 0.0f32, 1.0f32)) }], .Some(rhi.Depth { view: m[DEPTH_AT].view(), clear: .Some(0.0f32) }), slots[2])
+    c.pipeline(g.screen.surface)
+    c.group(0, g.screen.surface_group)
+    c.group(1, g.scene.group)
+    g.scene.draw(mut c)
+    c.end()
+    let (x, y) = ((g.screen.w + 7) / 8, (g.screen.h + 7) / 8)
+    c.compute(slots[3])
+    c.pipeline(g.screen.trace)
+    c.group(0, f.group(true))
+    c.group(1, g.scene.group)
+    c.group(2, g.screen.groups[i * 5])
+    c.dispatch(x, y, 1)
+    c.end()
+    let whole = rhi.Region { w: g.screen.w, h: g.screen.h }
+    c.copy_texture(m[SHAPE_NEW_AT], m[SHAPE_AT], whole)
+    if !g.traces() {
+        // Probe light needs no filter.
+        c.copy_texture(m[BASE_AT], m[DIFFUSE_AT], whole)
+        c.copy_texture(m[TRACED_AT], m[MIRROR_AT], whole)
+        return
+    }
+    c.compute(slots[4])
+    for k in 0..4u64 {
+        c.pipeline(g.screen.filter[k])
+        c.group(0, g.screen.groups[i * 5 + 1 + k])
+        c.dispatch(x, y, 1)
+    }
+    c.end()
+}
