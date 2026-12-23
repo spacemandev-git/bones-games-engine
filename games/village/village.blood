@@ -31,6 +31,7 @@ pub struct Game {
     fast: u32 = 0
     scenery: Scenery
     drape: cloth.Drape
+    banners: Banners
     people: People
     things: Things
     effects: Effects
@@ -39,6 +40,7 @@ pub struct Game {
     /// One, or none when nobody listens.
     sound: Vec<Sound> = []
     watch: scene.Watch
+    live_edit: bool = false
     pad: ui.Pad
     /// Mouse travel not yet handed to a tick, radians.
     look: math.Vec2 = math.Vec2 { x: 0.0, y: 0.0 }
@@ -79,15 +81,15 @@ const SCENE: str = "village.scene"
 /// Share of the screen's size that is drawn, by quality.
 const SCALE: [f32; 3] = [0.6, 0.8, 1.0]
 fn quality(q: u64) -> Quality { if q == 0 { .Low } else if q == 1 { .Medium } else { .High } }
-pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+/// Builds the game from its scene file's text; `watch` goes on looking for edits.
+pub fn init(move watch: scene.Watch, text: str) -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let a = app.App.open("Lantern Eve", 1280, 720)
     let t0 = rhi.Plat.now_ms()
     let f = gfx.Frame.new()
     let bad: Vec<str> = []
     let p = Place.new()
     for s in p.problems { bad.push(s.clone()) }
-    let watch = scene.Watch.new(SCENE)
-    let text = if watch.poll() is .Some(t) { t } else { std.text.from_utf8_lossy(app.load_now(SCENE) ?? []) }
+    if text.is_empty() { bad.push("${SCENE} is missing or empty: nothing stands in the village") }
     let b = Book.new(p, props_of(p, text, mut bad))
     if !b.problem().is_empty() { bad.push(b.problem()) }
     let sim = Sim.new(p, b, 7)
@@ -101,12 +103,14 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let d = cloth.Drape.new(f)
     let folk = People.new(mut s.batch, mut d, mut bad)
     let things = Things.new(mut s.batch, b, mut bad)
+    let banners = Banners.new(b, things, mut d)
     let fx = Effects.new(f, p, mut bad)
     let lens = Lens.new(sim, b, mut bad)
     let bot = app.env("BOT").is_some()
     let reel = number("REEL", 0.0).to_u32()
-    let g = Game { app: a, agent: agent.Agent.open(), frame: f, place: p, book: move b, sim, live: move live, actions: controls(), tape: logic.Recorder.open(), scenery: move s, drape: move d, people: move folk, things: move things, effects: move fx, lens: move lens, hud: move hud, watch: move watch, pad: ui.Pad.new(), bot: bot || reel > 0, reel, fast: number("FAST", 0.0).to_u32(), views: views() }
+    let g = Game { app: a, agent: agent.Agent.open(), frame: f, place: p, book: move b, sim, live: move live, actions: controls(), tape: logic.Recorder.open(), scenery: move s, drape: move d, banners: move banners, people: move folk, things: move things, effects: move fx, lens: move lens, hud: move hud, watch: move watch, pad: ui.Pad.new(), bot: bot || reel > 0, reel, fast: number("FAST", 0.0).to_u32(), views: views() }
     if app.env("TYPE") is .Some(t) { g.script = t.clone() }
+    g.live_edit = !(std.os.target() is .Wasm) || app.env("EDIT").is_some()
     if !g.app.headless || g.agent.on || app.env("HEAR").is_some() {
         let q = Sound.new(g.place, g.book)
         q.levels(g.hud.settings)
@@ -172,7 +176,9 @@ fn Game.tick(mut g: Game) needs { std.tasks.Tasks, rhi.Plat } {
     g.tape.step(mut g.actions)
     g.sim.tick(g.place, g.book, mut g.live, mut g.actions)
     g.tape.check(g.sim)
+    if g.sim.over && g.sim.keep { app.log("the evening is over after ${g.sim.tick} ticks, hash ${logic.hash(g.sim)}") }
     g.people.tick(g.sim, g.book, g.live)
+    g.banners.tick(g.sim, g.lens.cam.eye)
     g.lens.tick(g.place, g.book, g.sim, g.live)
     g.effects.tick(g.sim, g.book, g.things, g.people)
     let line = g.hud.speak(g.sim.talk.text)
@@ -215,7 +221,8 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     if !g.agent.begin(mut g.app) { return }
     if g.views.len() > 0 { return g.film() }
     if g.reel > 0 { return g.film_play() }
-    if g.tape.mode == .Off { if g.watch.poll() is .Some(t) { if g.app.frame > 5 { g.edited(t) } } }
+    // Pages do not ask the server for edits all the time, unless told to.
+    if g.tape.mode == .Off && g.live_edit { if g.watch.poll() is .Some(t) { if g.app.frame > 5 { g.edited(t) } } }
     if !g.began && g.tape.ready() {
         let was = logic.hash(g.sim)
         g.tape.begin(mut g.sim, mut g.actions)
@@ -250,6 +257,7 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     } else {
         // What was pressed in a menu must not reach the story.
         g.actions.reset()
+        g.banners.tick(g.sim, g.lens.cam.eye)
         let _ = g.effects.fx.tick()
     }
     if g.agent.on { g.tell() }
@@ -264,10 +272,11 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     if (g.tape.mode == .Play && g.tape.done || (g.bot || !g.script.is_empty()) && g.sim.over) && g.app.headless { g.app.quit = true }
     g.app.end()
 }
-fn Game.count(mut g: Game, t0: u64, t1: u64) {
+fn Game.count(mut g: Game, t0: u64, t1: u64) needs { rhi.Plat } {
     let t2 = std.perf.now_ns()
     g.cpu = [t1 - t0, t2 - t1]
     for k in 0..2u64 { if g.app.frame > 20 && g.cpu[k] > 1000 { g.cpu_least[k] = std.num.min(g.cpu_least[k], g.cpu[k]) } }
+    if g.app.frame == 200 { app.log("cpu ms, least of 200 frames: ticks ${g.cpu_least[0].to_f64() / 1000000.0}, drawing ${g.cpu_least[1].to_f64() / 1000000.0}") }
 }
 /// Pushes the story's things and people and draws the frame.
 fn Game.draw(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
@@ -293,6 +302,8 @@ fn Game.draw(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     g.effects.follow(g.things)
     g.people.draw(mut g.scenery.batch, cam.eye, g.lens.me)
     g.drape.clear()
+    g.banners.world.pose(1.0, cam.eye)
+    g.drape.push(g.banners.world, 1.0)
     if g.sim.facts.get("met_oda") > 0.0 && g.lens.me {
         g.people.cape.pose(1.0, cam.eye)
         g.drape.push(g.people.cape, 1.0)
@@ -358,6 +369,7 @@ fn Game.film(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     g.lens.me = true
     g.sim.dusk = v.dusk
     g.people.tick(g.sim, g.book, g.live)
+    g.banners.tick(g.sim, v.eye)
     let _ = g.effects.fx.tick()
     g.hud.ui.canvas.begin(g.app.w.to_f32(), g.app.h.to_f32())
     g.draw()
@@ -419,7 +431,9 @@ pub fn main() -> u8 {
             dry(what)
             return 0
         }
-        let g = init()
+        let watch = scene.Watch.new(SCENE)
+        let text = watch.poll() ?? std.text.from_utf8_lossy(app.load_now(SCENE) ?? [])
+        let g = init(move watch, text)
         if app.env("SCREENS").is_some() {
             let n = g.screens()
             app.log("${n} mistakes on screens")
@@ -446,11 +460,16 @@ pub fn main() -> u8 {
         0
     }
 }
-@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat, par.Web } { std.hot.box_new(init()) } }
+/// The game in a page: it begins once its scene file has arrived.
+struct Boot { watch: scene.Watch, game: Vec<Game> = [] }
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat, par.Web } { std.hot.box_new(Boot { watch: scene.Watch.new(SCENE) }) } }
 @export("bones_frame") pub fn web_frame(h: u64) {
     provide { rhi.Host, rhi.Plat, par.Web } {
-        let g: Game = std.hot.box_take(h)
-        frame(mut g)
-        std.hot.box_put(h, move g)
+        let b: Boot = std.hot.box_take(h)
+        if b.game.len() > 0 { frame(mut b.game[0]) } else {
+            let text = b.watch.poll()
+            if text.is_some() || b.watch.missing { b.game.push(init(scene.Watch.new(SCENE), text ?? "")) }
+        }
+        std.hot.box_put(h, move b)
     }
 }
