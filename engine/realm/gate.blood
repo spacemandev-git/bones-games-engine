@@ -29,6 +29,8 @@ const LOBBY_MS: u64 = 10000
 /// Who came by WebSocket has this bit in their address.
 const SOCKET: u64 = 1 << 63
 const NOWHERE: u64 = 0
+/// Bytes of the first packet of a newcomer; more of them than the porter takes in a moment are no offence.
+const QUESTION: u64 = 256
 /// Visitors one thread takes at a time.
 const TEAM: u64 = 16
 
@@ -53,7 +55,7 @@ struct Guest {
     /// A WebSocket they do not use any more.
     old: u64 = NOWHERE
     uid: u32 = 0
-    session: Session
+    session: net.Session
     hello: Vec<u8> = []
     inbox: Vec<Parcel> = []
     inbox_bytes: u64 = 0
@@ -69,7 +71,7 @@ struct Parcel { at: u64, from: u64, data: Vec<u8> }
 
 /// The server without its sockets: `heard` takes what came in, `step` is one tick, and `out`, `Guest.out` and `hang_up` are what is to be done.
 struct Gate {
-    porter: Porter
+    porter: net.Porter
     server: net.Server
     guests: Vec<Guest> = []
     /// A session's number to its place in `guests`.
@@ -92,7 +94,7 @@ struct Gate {
 }
 fn Gate.new(d: RealmDesc, secret: [u8; 32], entropy: [u8; 32], keys: (std.crypto.SipKey, std.crypto.SipKey)) -> Gate {
     Gate {
-        porter: Porter.new(PorterDesc { game: d.game.clone(), version: d.version }, secret, entropy), server: net.Server.new(d.server)
+        porter: net.Porter.new(net.PorterDesc { game: d.game.clone(), version: d.version, limits: d.limits }, secret, entropy), server: net.Server.new(d.server)
         where: std.SecureMap.with_key<u64, u64>(keys.0), places: std.SecureMap.with_key<u64, u64>(keys.1)
         players: d.players, per_address: d.per_address, snapshot_every: std.num.max(d.snapshot_every, 1), rate: d.tick_rate.to_u8()
     }
@@ -101,13 +103,8 @@ fn Gate.new(d: RealmDesc, secret: [u8; 32], entropy: [u8; 32], keys: (std.crypto
 fn Gate.opened(mut g: Gate, now: u64, from: u64) { g.lobby.push((from, now)) }
 /// A packet from `from`: a UDP address and port, or a socket's number with the bit `SOCKET`.
 fn Gate.heard(mut g: Gate, now: u64, from: u64, move data: Vec<u8>) {
-    let id = session_id(data)
-    if id != 0 {
-        let .Some(i) = g.where.get_cloned(id.to_u64()) else {
-            // Somebody from before the server began again. Over UDP nobody can prove that, so they find out by our silence.
-            if from & SOCKET != 0 { g.hang_up.push((from, "nobody here knows you")) }
-            return
-        }
+    let id = net.session_id(data)
+    if g.where.get_cloned(id.to_u64()) is .Some(i) {
         if g.guests[i].inbox.len() >= INBOX_PACKETS || g.guests[i].inbox_bytes + data.len() > INBOX_BYTES {
             g.refused.flooded += 1
             return
@@ -116,17 +113,19 @@ fn Gate.heard(mut g: Gate, now: u64, from: u64, move data: Vec<u8>) {
         g.guests[i].inbox.push(Parcel { at: now, from, data })
         return
     }
-    if g.closed || g.welcomes >= WELCOMES_A_TICK { return }
+    // Who is not let in now asks again soon.
+    if g.closed || id != 0 && g.welcomes >= WELCOMES_A_TICK { return }
     match move g.porter.answer(now, from, data) {
         .Reply(bytes) => g.out.push((from, bytes))
         .Welcome { session, hello } => g.welcome(now, from, move session, hello)
         .Drop => {
             g.refused.nonsense += 1
-            if from & SOCKET != 0 { g.hang_up.push((from, "not a visitor")) }
+            // Somebody from before the server began again, or no visitor at all. Over UDP nobody can be told so.
+            if from & SOCKET != 0 && (id != 0 || data.len() != QUESTION) { g.hang_up.push((from, "nobody here knows you")) }
         }
     }
 }
-fn Gate.welcome(mut g: Gate, now: u64, from: u64, move session: Session, hello: [u8]) {
+fn Gate.welcome(mut g: Gate, now: u64, from: u64, move session: net.Session, hello: [u8]) {
     // Those who are being told that it is full need a place for a moment, but not without end.
     if g.guests.len() >= g.players + 256 {
         g.refused.full += 1
@@ -228,7 +227,7 @@ fn Gate.step<W: World>(mut g: Gate, mut w: W, now: u64) needs { std.tasks.Tasks 
         }
         let parting = g.guests[i].parting
         if parting == 0 { continue }
-        if g.guests[i].session.gone() || now > parting + GONE_MS { g.remove(i) } else if now > parting + GOODBYE_MS && !(g.guests[i].session.state is .Closed(_)) { g.guests[i].session.close("goodbye") }
+        if g.guests[i].session.gone() || now > parting + GONE_MS { g.remove(i) } else if g.guests[i].session.pending() == 0 || now > parting + GOODBYE_MS { g.guests[i].session.close("goodbye") }
     }
     g.sweep(now)
 }
