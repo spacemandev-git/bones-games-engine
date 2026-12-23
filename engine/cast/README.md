@@ -28,19 +28,34 @@ change. `games/cast_view` takes pictures: `WHO=ranger AT=face|chest|hands|feet T
 
 | | triangles near / middle / far | made in |
 | --- | --- | --- |
-| ranger | 56,700 / 22,194 / 8,390 | 26 ms |
-| explorer | 41,502 / 15,940 / 5,944 | 23 ms |
-| knight | 67,686 / 26,222 / 9,894 | 30 ms |
-| witch | 52,922 / 20,766 / 8,022 | 27 ms |
-| robot | 19,832 / 7,110 / 2,612 | 16 ms |
-| fox | 45,380 / 19,588 / 9,082 | 28 ms |
-| giant | 38,626 / 17,292 / 8,806 | 27 ms |
-| keeper | 46,926 / 18,154 / 6,966 | 24 ms |
+| ranger | 60,932 / 23,850 / 8,950 | 24 ms |
+| explorer | 43,102 / 16,516 / 6,144 | 17 ms |
+| knight | 72,110 / 27,950 / 10,474 | 27 ms |
+| witch | 57,922 / 22,674 / 8,662 | 27 ms |
+| robot | 19,832 / 7,110 / 2,612 | 14 ms |
+| fox | 48,068 / 20,560 / 9,422 | 25 ms |
+| giant | 40,354 / 17,904 / 9,026 | 25 ms |
+| keeper | 49,806 / 19,198 / 7,326 | 22 ms |
 
 Measured natively with all three levels together; `step` cuts it into small pieces. Levels change at `hero.levels`, in heights of the character.
 
-**Limits.** Cloth follows the bones and does not collide: long skirts and coats can fold through a leg in a wide step. Fingers bend
-together. Hair and cloaks swing on springs. Colours are per vertex, so patterns finer than the mesh are not possible.
+**Cloth.** Cloaks and the skirts of tunics, robes, vests and coats are grids of joints (`cloak_{column}_{row}`,
+`skirt_{column}_{row}`) that hang, trail in the wind of walking, and then open until they are clear of legs, trunk, arms, sword
+and pack. `drape_tests.blood` skins cloth and body through every way of walking and every move, and measures the deepest crossing:
+
+| mm, on foot / any move | joints swinging on springs | now |
+| --- | --- | --- |
+| ranger's cloak, tunic | 16 / 88, 6 / 31 | 4 / 12, 3 / 3 |
+| knight's cloak, tunic | 21 / 86, 27 / 52 | 4 / 7, 3 / 3 |
+| witch's cloak, robe | 13 / 21, 33 / 33 | 3 / 3, 14 / 24 |
+| keeper's coat, explorer's coat, fox's vest | 20 / 42, 22 / 22, 2 / 19 | 3 / 12, 2 / 2, 2 / 2 |
+| giant's kilt | 136 / 139 | 114 / 127 |
+
+A whole tick takes 47 µs for the ranger, 66 µs for the knight and 74 µs for the witch (native, best of three runs).
+
+**Limits.** A thick thigh raised high goes into the giant's kilt under the belt, where it is not seen; the witch's boot tip can pass
+her hem in a sprint. Cloth does not meet the ground, other characters or itself. Fingers bend together. Hair swings on springs
+and may pass through cloth. Colours are per vertex, so patterns finer than the mesh are not possible.
 
 Parts: body face hair hands torso arms legs feet; ears braids fur tail horns; shirt tunic vest coat robe cloak scarf cowl
 trousers boots gloves; belt strap pouch pack flask lantern hat sword; helmet cuirass pauldrons plates; robot.
