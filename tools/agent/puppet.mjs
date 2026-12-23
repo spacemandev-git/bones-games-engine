@@ -3,7 +3,7 @@ import { exec, lock, Refusal } from './core.mjs'
 
 export const PUPPET = {
   puppet: {
-    about: 'Figures of bones for 2D games: show NAME|FILE [clip …] [skins=a,b] [out=x.png] makes a strip of each clip as one picture, check NAME|FILE says what is in it and what to mend, names lists the ready ones. FILE is a recipe (engine/puppet/README.md) or a DragonBones ..._ske.json; figure=NAME picks one of several in it.',
+    about: 'Figures of bones for 2D games: show NAME|FILE [clip …] [skins=a,b] [out=x.png] makes a strip of each clip as one picture (cells=12 moments, columns=6 of them in a row, scale=2 pixels for a unit), check NAME|FILE says what is in it (clips, skins, bones, points, hit shapes, events) and what to mend, names lists the ready ones. FILE is a recipe (skills/bones/references/figures.md) or a DragonBones ..._ske.json; figure=NAME picks one of several in it.',
     args: {
       do: { type: 'string', pos: 0, required: true, choices: ['show', 'check', 'names', 'sample'], about: 'what to do; sample DIR writes a small DragonBones figure' },
       what: { type: 'string', pos: 1, rest: true, about: 'a ready figure or a file, then clips and options: "knight run jump skins=armour,sword out=build/run.png"' }
