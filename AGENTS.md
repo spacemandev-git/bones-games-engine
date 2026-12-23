@@ -21,7 +21,7 @@ Always use `tools/blood`, not `blood`: it caps how many compilers run at once on
 | Build for the browser | `tools/build-web.sh GAME` |
 | Browser picture; fails on any GPU error | `node tools/web-shot.mjs GAME build/out.png [frames] [query]` |
 | Tests of the C and JavaScript hosts under `rhi` | `tools/test-host.sh` and `node tools/test-web-host.mjs` |
-| Threads in browsers (after `tools/build-web.sh same` and `phys_demo`) | `node tools/test-threads.mjs` and `node tools/test-web-threads.mjs` |
+| Threads in browsers: the same bits, and every way back to one thread | `tools/test.sh threads` |
 | Long runs, bad treatment, sanitizers | `tools/soak.sh` (a minute), or `long`, `abuse`, `web`, `asan`, each with games to pick |
 | Version and changelog agree | `node tools/release.mjs check` |
 | Everything as one tool or MCP server | `tools/bones help` (see `docs/AGENTS_GUIDE.md`) |

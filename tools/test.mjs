@@ -1,6 +1,6 @@
 // tools/test.sh [NAME…] [--changed[=REF]] [--no-gpu] [--jobs=N] [--list] [-v]: every test to run before a commit, side by side in one checkout.
 //   NAME       a package (geo, engine/geo, games/fuzz) or a suite (check, lint, host, net, relay, workgroup, web-host, docs, tools, mcp, playtest); all of
-//              them without one. Only by name: same (one simulation natively and in wasm), native and web (tools/check-all.sh), and `all` for really everything
+//              them without one. Only by name: same (one simulation natively and in wasm), threads (several in a browser), native and web (tools/check-all.sh), and `all` for really everything
 //   --changed  only what differs from main (or REF), committed or not, and the packages that depend on it
 //   --no-gpu   leaves out what opens a graphics card or a browser          --jobs=N  compilers at once; without it as many as cores and memory allow
 //   --list     says what would run                                         -v        one line for every job, and the slowest tests
@@ -47,12 +47,14 @@ const suites = {
   workgroup: { run: ['node', 'tools/test/workgroup.mjs'], of: ['*'], guess: 1 },
   'web-host': { run: ['node', 'tools/test-web-host.mjs'], of: ['engine/rhi', 'tools/browser.mjs', 'tools/test-web-host.mjs'], guess: 13, card: true },
   // It makes games and takes them away again, so it works in a copy, out of sight of the other compilers.
-  docs: { run: ['sh', '-c', `d=build/test/copy; rm -rf $d; mkdir -p $d; tar cf - --exclude=third_party --exclude=assets engine games docs skills tools package.lock workspace.blood .blood/pkgs | tar xf - -C $d &&
+  docs: { run: ['sh', '-c', `d=build/test/copy; rm -rf $d; mkdir -p $d; tar cf - --exclude=third_party --exclude=assets engine games docs skills tools package.json package.lock workspace.blood .blood/pkgs | tar xf - -C $d &&
     node $d/tools/test/docs.mjs; r=$?; rm -rf $d; exit $r`], of: ['*', 'docs/', 'skills/'], guess: 30 },
   tools: { run: node('tools'), of: ['*'], guess: 1 },
   mcp: { run: node('mcp'), of: [...played, 'games/starter', 'tools/bones', 'tools/browser.mjs', 'tools/build-web.sh'], guess: 45, card: true },
   playtest: { run: node('playtest'), of: played, guess: 150, card: true },
   same: { run: ['tools/same.sh'], of: ['same', 'tools/same.sh'], guess: 60, extra: true },
+  // Games on several threads in browsers: the same bits, and every way back to one thread.
+  threads: { run: ['sh', '-c', 'for g in same phys_demo; do tools/build-web.sh $g || exit 1; done; node tools/test-threads.mjs && exec node tools/test-web-threads.mjs'], of: ['par', 'engine/rhi/web', 'tools/wasm'], guess: 60, extra: true, card: true, alone: true },
   native: { run: ['tools/check-all.sh', 'native'], of: [], guess: 200, extra: true, card: true, alone: true },
   web: { run: ['tools/check-all.sh', 'web'], of: [], guess: 201, extra: true, card: true, alone: true }
 }
