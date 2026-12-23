@@ -14,7 +14,7 @@ counts ticks for you. For `needs { std.tasks.Tasks }`, `main` provides `std.task
 
 **Others:** [a guard that notices me](#a-guard-that-notices-me), [enemies that find their way round walls](#enemies-that-find-their-way-round-walls), [somebody to talk to](#somebody-to-talk-to), [two players over the net](#two-players-over-the-net), [a world on a server that a thousand players share](#a-world-on-a-server-that-a-thousand-players-share).
 
-**Screen, sound and story:** [a platform game in pixels](#a-platform-game-in-pixels), [a health bar](#a-health-bar), [a pause menu](#a-pause-menu), [save the game](#save-the-game), [music that follows the danger](#music-that-follows-the-danger), [footsteps that fit the ground](#footsteps-that-fit-the-ground), [a cutscene](#a-cutscene).
+**Screen, sound and story:** [a platform game in pixels](#a-platform-game-in-pixels), [a health bar](#a-health-bar), [a pause menu](#a-pause-menu), [save the game](#save-the-game), [music that follows the danger](#music-that-follows-the-danger), [footsteps that fit the ground](#footsteps-that-fit-the-ground), [a cutscene](#a-cutscene), [a line in any script, with a caret that never cuts a letter](#a-line-in-any-script-with-a-caret-that-never-cuts-a-letter).
 
 ## A door that opens when I come near
 Packages: `geo` `gfx` `math` `rhi`
@@ -679,3 +679,30 @@ pub fn Cutscene.camera(mut c: Cutscene, dt: f32, cast: [seq.Subject], land: geo.
 }
 ```
 Change the shots: a time, then plain film words; wrong words are answered with the nearest right one. `say`, `move` and `sound` blocks go below.
+
+## A line in any script, with a caret that never cuts a letter
+Packages: `letters`
+```blood
+/// Glyphs from left to right in ems, whatever way the script runs. Keep one `letters.Shaper` for the game: known lines cost nothing.
+pub struct Line { glyphs: Vec<letters.Shaped>, width: f32, bytes: u64, rtl: bool }
+pub fn Line.new(mut s: letters.Shaper, face: letters.Face, text: str, script: str, rtl: bool) -> Line {
+    let glyphs: Vec<letters.Shaped> = []
+    s.shape(face, text, 0, text.len(), letters.script(script), rtl, "", mut glyphs)
+    let width = 0.0f32
+    for g in glyphs { width += g.advance }
+    Line { glyphs, width, bytes: text.len(), rtl }
+}
+/// Where the caret stands before the letter at `byte`; at the end of the text for `bytes`.
+pub fn Line.caret(l: Line, byte: u64) -> f32 {
+    let x = 0.0f32
+    for g in l.glyphs { if (g.cluster.to_u64() < byte) != l.rtl { x += g.advance } }
+    x
+}
+/// The place in the text nearest to `x`, for a click: always the start of a letter, or the end.
+pub fn Line.hit(l: Line, x: f32) -> u64 {
+    let best = l.bytes
+    for g in l.glyphs { if (l.caret(g.cluster.to_u64()) - x).abs() < (l.caret(best) - x).abs() { best = g.cluster.to_u64() } }
+    best
+}
+```
+Change `"Arab", true` into `"Deva", false` for Hindi, and give a font that has its letters; multiply by the size of the text for metres or pixels.
