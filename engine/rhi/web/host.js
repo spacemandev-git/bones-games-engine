@@ -64,9 +64,9 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   // nobody waits for it longer than two seconds.
   const speakers = Promise.race([navigator.mediaDevices?.enumerateDevices?.().catch(() => {}), new Promise(r => setTimeout(r, 2000))])
   // Chrome on Linux with an NVIDIA card finds no adapter the first time it is asked, and may start its GPU process anew
-  // between the adapter and the device. Asking again helps.
-  let adapter, D, why; for (let i = 0; i < 10 && !D && !old; i++) { if (i) await new Promise(r => setTimeout(r, 50 * i)); adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }); step('adapter'); if (adapter) D = await adapter.requestDevice(needs(adapter, mode)).catch(e => { why = e }) }
-  if (!D) D = await import('./webgl.js').then(m => m.open(canvas)).catch(e => { console.warn('[bones] no WebGL2 either: ' + (e.message || e)) })
+  // between the adapter and the device. Asking again helps. After two refusals the way without WebGPU is fetched meanwhile.
+  let adapter, D, why; const other = () => import('./webgl.js'); for (let i = 0; i < 10 && !D && !old; i++) { if (i) await new Promise(r => setTimeout(r, 50 * i)); adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }); step('adapter'); if (adapter) D = await adapter.requestDevice(needs(adapter, mode)).catch(e => { why = e }); if (!D && i === 1) other().catch(() => {}) }
+  if (!D) D = await other().then(m => m.open(canvas)).catch(e => { console.warn('[bones] no WebGL2 either: ' + (e.message || e)) })
   if (!D) throw Error('This game needs WebGPU. A current Chrome, Edge or Safari has it.', { cause: why })
   const Q = D.queue; step('device')
   let errs = '', errCount = 0, mem, X, quit = false

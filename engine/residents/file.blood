@@ -1,0 +1,328 @@
+namespace residents
+
+// The resident file: who somebody is, as text beside the game. A line that cannot be right is refused with its number and a sentence.
+//
+//     resident mara
+//       name    Mara Quill
+//       about   Talks to the mill wheel as to a colleague.
+//       home    mill
+//       wants   keep the mill running [flour >= 1]; save 40 coins for a boat [coins >= 40]
+//       may     walk, talk, work
+//       wakes   spoken_to, robbed, nightfall, every 6 h
+//       habit   mill_day
+//       says    spoken_to: Mind the third step. | The wheel says good evening.
+//       budget  12 thoughts a day, 900 letters a note
+
+/// What may stand behind a verb.
+@derive(Copy, Eq) pub enum Object { Nothing, Place, Topic }
+/// Something residents of a world can do. The world carries it out; `talk` is special: residents may speak only with it.
+pub struct Verb { pub name: str, pub to: Object = .Nothing }
+/// The words of a world: what a file, a habit and a thinker may name. Everything else is refused.
+pub struct Known {
+    pub places: Vec<str> = []
+    pub verbs: Vec<Verb> = []
+    /// Numbers that the world tells of each resident with `Village.set`, after those of `FACTS`.
+    pub facts: Vec<str> = []
+    /// What can happen to somebody here, after those of `EVENTS`.
+    pub events: Vec<str> = []
+    /// Words that nobody ever says here, whatever a thinker wants; small letters.
+    pub never: Vec<str> = []
+    /// The longest thing one can say, in bytes.
+    pub letters: u64 = 120
+}
+/// Every world has these: the hour of the day with its minutes as a fraction, and the hours since somebody last spoke to them (at most 24).
+pub const FACTS: [str; 2] = ["hour", "quiet"]
+/// Every world has these. `every` is written `every 6 h`.
+pub const EVENTS: [str; 6] = ["spoken_to", "nightfall", "daybreak", "every", "fulfilled", "endangered"]
+pub const SPOKEN_TO: u32 = 0
+pub const NIGHTFALL: u32 = 1
+pub const DAYBREAK: u32 = 2
+pub const EVERY: u32 = 3
+pub const FULFILLED: u32 = 4
+pub const ENDANGERED: u32 = 5
+
+pub struct Want {
+    pub text: str
+    /// `keep ..`: must stay true. Others are fulfilled once.
+    pub keep: bool
+    /// Has a condition that the world can judge.
+    pub judged: bool = false
+    when: Test = Test {}
+}
+/// Lines about one topic: an event, or a word that a habit names with `talk`. `first`: number of its first line among all lines.
+pub struct Topic { pub name: str, pub lines: Vec<str>, first: u64 = 0 }
+/// A resident file that was read and is in order.
+pub struct Sheet {
+    pub id: str
+    pub name: str = ""
+    pub about: str = ""
+    pub home: u32 = 0
+    pub wants: Vec<Want> = []
+    /// For each verb of the world, whether they may.
+    pub may: Vec<bool> = []
+    /// For each event, whether it wakes them.
+    pub wakes: Vec<bool> = []
+    /// Seconds of world time; 0: never.
+    pub every: u64 = 0
+    pub topics: Vec<Topic> = []
+    lines: u64 = 0
+    pub habit: Habit = Habit {}
+    /// In any 24 hours of world time.
+    pub thoughts: u64 = 0
+    /// Bytes of the longest note, and of the longest answer.
+    pub letters: u64 = 900
+    /// Things they can remember.
+    pub memory: u64 = 40
+}
+
+const FILE_MAX: u64 = 16384
+const THOUGHTS_MAX: u64 = 288
+const LETTERS_LEAST: u64 = 600
+const LETTERS_MOST: u64 = 4000
+
+fn brief(s: str) -> str { if s.len() <= 60 { s.clone() } else { "${s[0..s.floor_char_boundary(56)]}..." } }
+fn is_word(s: str) -> bool {
+    if s.is_empty() || s.len() > 24 { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !(b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b == '_') { return false }
+    }
+    true
+}
+fn index(list: [str], name: str) -> Option<u32> { for k in 0..list.len() { if list[k] == name { return .Some(k.to_u32()) } } else { .None } }
+fn words_of(s: str) -> Vec<str> { [w.clone() for w in s.split(" ") if !w.is_empty()] }
+/// A whole number from `lo` to `hi`.
+fn whole(s: str, lo: u64, hi: u64) -> Option<u64> {
+    let v = std.num.parse_u64(s) catch { std.Malformed { .. } | std.Overflow => return .None }
+    if v >= lo && v <= hi { .Some(v) } else { .None }
+}
+/// Without control characters: what is printed, sent and said is one line.
+fn clean(s: str) -> bool {
+    for i in 0..s.len() { if s.byte(i) < 32 || s.byte(i) == 127 { return false } }
+    true
+}
+/// Letters that turn the direction of a line.
+fn turns(c: u32) -> bool { c == 0x61c || c == 0x200e || c == 0x200f || c >= 0x202a && c <= 0x202e || c >= 0x2066 && c <= 0x2069 }
+/// Letters nobody sees.
+fn unseen(c: u32) -> bool {
+    turns(c) || c == 0xad || c == 0x34f || c == 0x115f || c == 0x1160 || c == 0x180e || c >= 0x200b && c <= 0x200d || c >= 0x2060 && c <= 0x2065 || c == 0x3164 || c >= 0xfe00 && c <= 0xfe0f || c == 0xfeff || c == 0xffa0 || c >= 0xe0000 && c <= 0xe0fff
+}
+fn gap(c: u32) -> bool { c <= 32 || c == 127 || c == 0x85 || c == 0xa0 || c == 0x1680 || c >= 0x2000 && c <= 0x200a || c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000 }
+/// Text as the word list sees it: small letters, one plain space for every gap, nothing unseen.
+fn folded(s: str) -> str {
+    let (o, space): (str, bool) = ("", false)
+    for c in s.chars() {
+        if unseen(c) { continue }
+        if gap(c) {
+            space = true
+            continue
+        }
+        if space && !o.is_empty() { o.push(" ") }
+        space = false
+        std.text.push_char(mut o, c)
+    }
+    std.text.ascii_lower_str(o)
+}
+
+pub fn Known.fact(k: Known, name: str) -> Option<u32> {
+    if index(FACTS, name) is .Some(i) { return .Some(i) }
+    if index(k.facts, name) is .Some(i) { .Some(i + FACTS.len().to_u32()) } else { .None }
+}
+pub fn Known.event(k: Known, name: str) -> Option<u32> {
+    if index(EVENTS, name) is .Some(i) { return .Some(i) }
+    if index(k.events, name) is .Some(i) { .Some(i + EVENTS.len().to_u32()) } else { .None }
+}
+pub fn Known.event_name(k: Known, e: u32) -> str {
+    let i = e.to_u64()
+    if i < EVENTS.len() { return EVENTS[i].clone() }
+    if i - EVENTS.len() < k.events.len() { k.events[i - EVENTS.len()].clone() } else { "" }
+}
+pub fn Known.verb(k: Known, name: str) -> Option<u32> { for i in 0..k.verbs.len() { if k.verbs[i].name == name { return .Some(i.to_u32()) } } else { .None } }
+pub fn Known.place(k: Known, name: str) -> Option<u32> { index(k.places, name) }
+fn Known.verbs_text(k: Known) -> str { std.text.join([v.name.clone() for v in k.verbs], ", ") }
+
+/// Conditions over facts, `coins >= 40 and !flood`, ready to be asked often.
+struct Test { rules: logic.Rules = logic.Rules {}, at: Vec<u32> = [] }
+/// The facts that rules name, as numbers of this world's facts.
+fn columns(r: logic.Rules, k: Known) -> Result<Vec<u32>, str> {
+    let at: Vec<u32> = []
+    for f in r.facts {
+        let .Some(i) = k.fact(f) else { return .Err("this world tells no '${brief(f)}'; it tells ${FACTS[0]}, ${FACTS[1]}${if k.facts.is_empty() { "" } else { ", ${std.text.join(k.facts, ", ")}" }}") }
+        at.push(i)
+    }
+    .Ok(at)
+}
+fn Test.parse(text: str, k: Known) -> Result<Test, str> {
+    if text.contains("->") { return .Err("'${brief(text)}' is not a condition; write `name`, `!name` or `name >= 3`, joined by `and`") }
+    let rules = logic.Rules.parse("$text -> yes")
+    if !rules.problem.is_empty() { return .Err(rules.problem.replace("line 1: ", "")) }
+    if rules.facts.is_empty() { return .Err("the brackets hold no condition; write `[name >= 3]`") }
+    match columns(rules, k) {
+        .Ok(at) => .Ok(Test { rules, at })
+        .Err(e) => .Err(e)
+    }
+}
+fn Test.holds(t: Test, facts: [f32], mut row: Vec<f32>) -> bool { pick(t.rules, t.at, facts, mut row) == 0 }
+/// The number of the action that the first fitting rule names. `row` is only there to be used again.
+fn pick(r: logic.Rules, at: [u32], facts: [f32], mut row: Vec<f32>) -> u32 {
+    row.clear()
+    for i in at { row.push(facts[i.to_u64()]) }
+    r.pick(row)
+}
+
+/// Reads a resident file. `habits`: name and text of every habit of the game.
+pub fn Sheet.parse(text: str, k: Known, habits: [(str, str)]) -> Result<Sheet, str> {
+    if text.len() > FILE_MAX { return .Err("line 1: the file has ${text.len()} bytes; a resident fits into $FILE_MAX") }
+    let s = Sheet { id: "", may: Vec.filled(k.verbs.len(), false), wakes: Vec.filled(EVENTS.len() + k.events.len(), false) }
+    let (n, seen, habit, habit_line): (u64, Vec<str>, str, u64) = (0, [], "", 0)
+    for raw in text.lines() {
+        n += 1
+        let line = uncomment(raw)
+        if line.is_empty() { continue }
+        if !clean(line.replace("\t", " ")) { return .Err("line $n: there is a control character in it; use plain text") }
+        let cut = line.replace("\t", " ").find(" ") catch { std.NotFound => return .Err("line $n: '${brief(line)}' says nothing; write `KEY what`, as in `home mill`") }
+        let key: str = line[0..cut].clone()
+        let rest: str = line[cut + 1..].trim().clone()
+        if s.id.is_empty() && key != "resident" { return .Err("line $n: a file begins with `resident NAME`, not with '${brief(key)}'") }
+        if key != "says" {
+            if seen.contains(key) { return .Err("line $n: `${brief(key)}` stands here a second time") }
+            seen.push(key.clone())
+        }
+        let bad = if key == "habit" {
+            habit = rest.clone()
+            habit_line = n
+            ""
+        } else { s.take(key, rest, k) }
+        if !bad.is_empty() { return .Err("line $n: $bad") }
+    }
+    if s.id.is_empty() { return .Err("line 1: the file is empty; it begins with `resident NAME`") }
+    for need in ["home", "may", "habit"] { if !seen.contains(need) { return .Err("line $n: ${s.id} has no `$need`") } }
+    if s.name.is_empty() { s.name = s.id.clone() }
+    if s.wakes.contains(true) && s.thoughts == 0 { return .Err("line $n: ${s.id} has `wakes` but no `budget`; write `budget 12 thoughts a day`") }
+    let first: u64 = 0
+    for t in mut s.topics {
+        t.first = first
+        first += t.lines.len()
+    }
+    s.lines = first
+    for h in habits { if h.0 == habit {
+        match Habit.parse(h.1, k, s.may, s.topics) {
+            .Ok(x) => { s.habit = x }
+            .Err(e) => return .Err("line $habit_line: in habit $habit, $e")
+        }
+        return .Ok(s)
+    } }
+    .Err("line $habit_line: there is no habit '${brief(habit)}'${if habits.is_empty() { "" } else { "; there is ${brief(std.text.join([h.0.clone() for h in habits], ", "))}" }}")
+}
+/// What stands before a `#` that begins a comment.
+fn uncomment(raw: str) -> str {
+    let at: u64 = 0
+    loop {
+        at = raw.find_from("#", at) catch { std.NotFound => return raw.trim().clone() }
+        if at == 0 || raw.byte(at - 1) == ' ' || raw.byte(at - 1) == '\t' { return raw[0..at].trim().clone() }
+        at += 1
+        continue
+    }
+}
+fn Sheet.take(mut s: Sheet, key: str, rest: str, k: Known) -> str {
+    match key {
+        "resident" => {
+            if !is_word(rest) { return "'${brief(rest)}' cannot be a name here; use up to 24 small letters, digits and _" }
+            s.id = rest.clone()
+        }
+        "name" => {
+            if rest.len() > 24 { return "a name has at most 24 letters" }
+            s.name = rest.clone()
+        }
+        "about" => {
+            if rest.len() > 300 { return "`about` has ${rest.len()} letters; 300 are enough" }
+            s.about = rest.clone()
+        }
+        "home" => {
+            let .Some(p) = k.place(rest) else { return "there is no place '${brief(rest)}'; there is ${std.text.join(k.places, ", ")}" }
+            s.home = p
+        }
+        "wants" => {
+            for part in rest.split(";") {
+                let w = part.trim()
+                if w.is_empty() { continue }
+                if s.wants.len() == 8 { return "eight wishes are enough for anybody" }
+                match wish(w, k) {
+                    .Ok(x) => s.wants.push(x)
+                    .Err(e) => return e
+                }
+            }
+        }
+        "may" => {
+            for part in rest.split(",") {
+                let .Some(v) = k.verb(part.trim()) else { return "nobody can '${brief(part.trim())}' here; there is ${k.verbs_text()}" }
+                s.may[v.to_u64()] = true
+            }
+        }
+        "wakes" => {
+            for part in rest.split(",") {
+                let w = words_of(part)
+                if w.len() == 3 && w[0] == "every" && w[2] == "h" {
+                    let .Some(h) = whole(w[1], 1, 720) else { return "`every ${brief(w[1])} h` makes no sense; write 1 to 720 hours" }
+                    s.every = h * 3600
+                    s.wakes[EVERY.to_u64()] = true
+                    continue
+                }
+                let e = k.event(part.trim())
+                if e is .None || e == .Some(EVERY) { return "'${brief(part.trim())}' wakes nobody; there is spoken_to, nightfall, daybreak, fulfilled, endangered, every 6 h${if k.events.is_empty() { "" } else { ", ${std.text.join(k.events, ", ")}" }}" }
+                if e is .Some(i) { s.wakes[i.to_u64()] = true }
+            }
+        }
+        "says" => {
+            let cut = rest.find(":") catch { std.NotFound => return "write `says TOPIC: words | other words`" }
+            let name = rest[0..cut].trim()
+            if !is_word(name) { return "'${brief(name)}' cannot be a topic; use small letters, digits and _" }
+            if s.topics.len() == 32 { return "32 topics are enough" }
+            if s.topics.any({ t => t.name == name }) { return "the topic $name stands here a second time; put its words into one line, with | between" }
+            let lines = [l.trim().clone() for l in rest[cut + 1..].clone().split("|") if !l.trim().is_empty()]
+            if lines.is_empty() || lines.len() > 32 { return "a topic has 1 to 32 things to say, with | between" }
+            for l in lines { if l.replace("{who}", WHO_LONG).len() > k.letters { return "'${brief(l)}' is too long to be said here; at most ${k.letters} letters, and {who} counts ${WHO_LONG.len()}" } }
+            s.topics.push(Topic { name: name.clone(), lines })
+        }
+        "budget" => {
+            // 12 thoughts a day, 900 letters a note, 40 memories
+            for part in rest.split(",") {
+                let w = words_of(part)
+                if w.len() == 4 && (w[1] == "thoughts" || w[1] == "thought") && w[2] == "a" && w[3] == "day" {
+                    let .Some(x) = whole(w[0], 1, THOUGHTS_MAX) else { return "'${brief(w[0])}' thoughts a day make no sense; write 1 to $THOUGHTS_MAX" }
+                    s.thoughts = x
+                } else if w.len() == 4 && w[1] == "letters" && w[2] == "a" && w[3] == "note" {
+                    let .Some(x) = whole(w[0], LETTERS_LEAST, LETTERS_MOST) else { return "a note of '${brief(w[0])}' letters makes no sense; write $LETTERS_LEAST to $LETTERS_MOST" }
+                    s.letters = x
+                } else if w.len() == 2 && w[1] == "memories" {
+                    let .Some(x) = whole(w[0], 8, 200) else { return "'${brief(w[0])}' memories make no sense; write 8 to 200" }
+                    s.memory = x
+                } else { return "'${brief(part.trim())}' is no budget; write `12 thoughts a day, 900 letters a note, 40 memories`" }
+            }
+            if s.thoughts == 0 { return "a budget names the thoughts, as in `12 thoughts a day`" }
+        }
+        _ => return "'${brief(key)}' is unknown; there is name, about, home, wants, may, wakes, habit, says, budget"
+    }
+    ""
+}
+/// As long as the name of a visitor may get in what a resident says.
+const WHO_LONG: str = "12345678901234567890"
+/// Bytes of a name in a note: a full one of any alphabet, with what a world puts behind it.
+const NAME_MOST: u64 = 96
+/// `keep the mill running [flour >= 1]`.
+fn wish(w: str, k: Known) -> Result<Want, str> {
+    let a = w.find("[") ?? w.len()
+    let text = w[0..a].trim()
+    if text.is_empty() || text.len() > 120 { return .Err("a wish is 1 to 120 letters of words, and then a condition in brackets if the world can judge it") }
+    let out = Want { text: text.clone(), keep: text.starts_with("keep ") }
+    if a == w.len() { return .Ok(out) }
+    if !w.ends_with("]") { return .Err("the `[` in '${brief(w)}' is never closed; end the wish with `]`") }
+    match Test.parse(w[a + 1..w.len() - 1].trim(), k) {
+        .Ok(t) => {
+            out.when = t
+            out.judged = true
+            .Ok(out)
+        }
+        .Err(e) => .Err("in the wish '${brief(text)}', $e")
+    }
+}
