@@ -13,6 +13,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ### Changed
 - On the web, synchronous `rhi.read_now` and `read_pixels` return zero-filled buffers. Use `read_start` and `read_done` across frames to read GPU data.
+- In Voyage, check the string returned by `Sim.thaw` and `Play.resume`. An empty string means success.
 
 ### Fixed
 - `Server.hurry` keeps a lone input even with zero spare inputs. The relay discards messages when nobody can receive them.
@@ -31,6 +32,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Animation transitions that depend only on time work without parameters.
 - Cancelling a scheduled stream frees its decoder. Ties at the voice limit no longer silence a higher-priority sound.
 - Agents stop when they are already at the destination and choose the nearest goal when several share a polygon.
+- Resident requests wait until their cost is saved. Voyage preserves the active game when a save or checkpoint fails to load and reuses cloth resources on reload.
 
 ### Faster
 - Realm handles a batch of WebSocket closures in one pass over connected players.

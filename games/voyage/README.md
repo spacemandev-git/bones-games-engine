@@ -20,7 +20,8 @@ tools/play.sh voyage record|watch|check FILE [web]
 Touch shows its own buttons. Keys, volumes and quality are in the settings screen.
 
 ## How it is put together
-`Sim.tick` (sim) reads actions and changes `Voyage`, 60 times a second; that alone is saved, hashed and replayed. All else looks on.
+`Sim.tick` reads actions and changes `Voyage` 60 times a second. The game saves, hashes and replays that state.
+`Sim.thaw` and `Play.resume` return an empty string on success or a reason the save could not be loaded. On failure, discard the simulation passed to `thaw`. `resume` keeps the current voyage intact.
 
 | file | engine systems |
 |---|---|
