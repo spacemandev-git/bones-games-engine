@@ -44,6 +44,7 @@ M4, while other builds kept the load near 36, so times are upper bounds. `BONES_
 | CPU ms | 0.003 | 0.06 | 0.42 | 4.7 |
 
 Replication: 2000 things, half moving, 220 in view: 660 bytes and 0.17 ms per snapshot per viewer.
+1024 viewers in one crowd (4096 things, half of them moving, about 185 near each, on a busy Linux machine, one thread): 16 ms a tick for all snapshots, 850 bytes each. One `Server` holds that many; a room and the relay hold 16.
 `net_demo` at 1920x1080: GPU opaque 1.2 ms, late 1.4, post 2.0 (best of 8 runs; shadow passes have no timer slot).
 Real processes: two native, native and browser, and three natives with a late joiner whose host was killed all ended on equal hashes.
 
