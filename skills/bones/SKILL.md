@@ -123,7 +123,7 @@ game when yours needs more than the starter.
 | Saves, replays, actions, guards, quests | `logic` |
 | Sounds from words, engines, music | `mixer` |
 | Menus, bars, text, touch controls | `ui` |
-| Text in 34 scripts, from Arabic to Thai: only the call `k.speak()` before `k.show()` | `ui` (over `letters` and `lines`) |
+| Text in 34 scripts, from Arabic to Thai: only the call `k.speak()` before `k.show()`. Several languages with a choice in the settings: `k.texts(TABLE)`, `tools/bones words NAME --lang ar`, steps in `tools/bones guide interface` | `ui` (over `letters` and `lines`) |
 | A 2D game | `sprite` |
 | Cameras, cutscenes, films | `seq` |
 | Playing a film's sounds, voices, clips and effects | `theatre` |
@@ -200,7 +200,7 @@ Say this to the user early instead of working around it in silence:
 - A graft can do only what the game's author offers. **Grafts run in a closed box that nobody independent has checked yet. Switch on only grafts from authors you trust.**
 - Generated people are stylised, not realistic. `describe` functions follow fixed rules and skip words they do not know: read what they say they understood.
 - `letters` shapes a run of one script, one direction and one font; it does not split mixed text, break lines or draw. Give it a font that has the letters: a missing one becomes glyph 0. A font of megabytes shrinks with `tools/bones font cut`; cut it again when the texts grow.
-- Text of `ui` in Arabic, Hindi, Thai, Japanese … needs one call, `k.speak()` before `k.show()` (without kit `u.canvas.speak()` after `u.finish()`); without it only Latin, Greek and Cyrillic are drawn. There is no vertical text, no hyphenation, and breaking Lao, Khmer or Burmese lines can part a word.
+- Text of `ui` in Arabic, Hindi, Thai, Japanese … needs one call, `k.speak()` before `k.show()` (without kit `u.canvas.speak()` after `u.finish()`); without it only Latin, Greek and Cyrillic are drawn. `k.texts(TABLE)` takes the texts in all languages. The menus are translated by the game's table only (`tools/bones words GAME --lang ar` lists what is missing); call your own translations drafts. A sign in the world is `k.ui.canvas.text` at `k.view.project(place, aspect)`, before `k.speak()`. There is no vertical text, no hyphenation, and breaking Lao, Khmer or Burmese lines can part a word.
 - Package limits are at the end of each README. Check them before promising a feature.
 - A split screen has up to four views. `vgeo` and recordings know one view only; the table in `engine/kit/README.md` says what follows the first player.
 

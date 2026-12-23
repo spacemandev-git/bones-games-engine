@@ -21,7 +21,8 @@ Run from the engine folder. `tools/bones help COMMAND` prints every option; an M
 | Faults that programs find who play by what they see | `tools/bones players NAME --minutes 1` |
 | Who plays better, yours or ours | `tools/bones bench run start_third` |
 | A figure, from all sides | `tools/bones character sheet ranger` |
-| The user's own sprites and maps | `tools/bones sprite show FILE` |
+| The user's own sprites and maps | `tools/bones sprite show FILE`; `tools/bones sprite check NAME` says what is wrong with all of a game's, and what to do |
+| Texts a language of the game lacks | `tools/bones words NAME --lang ar` |
 | What a model file holds, and what was left out | `tools/bones assets info FILE` |
 | Everything before others play it | `tools/bones preflight NAME` |
 | Where the time goes | `tools/bones profile NAME`; `--save` keeps a baseline to compare with |

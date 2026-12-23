@@ -9,7 +9,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 ## [Unreleased]
 
 ### Added
-- FBX files load wherever models do: `gltf.read_any`, `asset` with hot reload, `model file=chair.fbx` in scenes of `kit`, `tools/assets.sh` and `tools/bones assets`. Versions 6000 to 7700, bytes or text, with materials, pictures, skeletons, blend shapes and takes. `gltf.fbx.write` writes them. What is not read stands in [engine/gltf](engine/gltf/README.md).
+- FBX, experimental: versions 6000 to 7700, with skeletons and moves. `tools/bones assets info FILE` says what was left out. Convert what you ship to .glb. Such files load wherever models do: `gltf.read_any`, `asset` with hot reload, `model file=chair.fbx` in scenes of `kit`, `tools/assets.sh` and `tools/bones assets`. Bytes or text, with materials, pictures and blend shapes. `gltf.fbx.write` writes them. What is not read stands in [engine/gltf](engine/gltf/README.md).
 - `games/fbx_demo`: a fox written as FBX, read back, from clay to colours to a walk in a meadow. A recipe puts a moving figure from an FBX file into a game.
 - `tools/bones bench run my_game` says how well somebody plays: tasks as short texts in `games/GAME/bench/`, played over many seeds by the players that come with Bones and by a program of yours (`--yours`), such as an agent with a language model. The world waits for the player or goes on (`--clock live`). Every score comes from playing the inputs again in a clean build after the player's turn, which finds mistakes and simple tricks but not a program that hides itself, places need five seeds, a lead that may be chance is called a tie, and a player that does nothing stands in the table to show what nobody earns. Start with [docs/BENCH.md](docs/BENCH.md).
 - `agent`: the full state lists under `may_vary` the values a tool may give a game, such as `sun` and `wind`; `tools/bones bench check` names them when a task asks for another.
@@ -230,9 +230,11 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `lines`: Unicode's rules for direction, letters and line ends as a package of its own. `app.languages()` tells what the player's system or browser prefers.
 - `ui`: `Painter.draw_into` paints an interface into a texture, for a sign or a screen in the world; the board in `games/market` does so.
 - The demo `games/languages`: 51 languages on one page, a dialogue in six, settings in Arabic, and a chat.
+- `kit`: `k.texts(TABLE)` takes the texts of a game in all its languages and starts in the player's; with several, the settings offer a choice that is remembered. `Strings.language()` says which one is in use, `Strings.names()` what each calls itself.
+- `tools/bones words my_game --lang ar` lists the texts that a language of a game lacks, those of the ready menus too. The menus come in English only; a game's own table brings the rest and may change the English.
 - [`art`](engine/art/README.md), new: 2D games from the files a painter saves. Pictures and sheets, `.aseprite` files with layers, tags, slices and events, packed sheets (`.json`, `.atlas`), and Tiled maps with solid tiles, planks, lights and objects by plain words. `art.Shelf` loads them and follows every save while the game runs; a broken file keeps the last good picture and says what is wrong.
 - `tools/bones sprite show FILE` pictures every clip of a file, or a map with what is solid; `check` says what is wrong with a file or with all art of a game; `pack` makes one sheet of many. `tools/bones new` says for games made of sprites where to put your own.
-- `sprite`: the sheet grows by itself to 8 pages of 2048 x 2048, so games are no longer held to one. `Actor` plays clips by name with events on their frames, `Batch.nine` draws frames of any size, `Sheet.add_all` takes many pictures at once.
+- `sprite`: the sheet grows by itself to 8 pages of 2048 x 2048, so games are no longer held to one. `Actor` plays clips by name with events on their frames, `Batch.nine` draws frames of any size, `Sheet.add_all` takes many pictures at once. `Camera.fill` comes closer where a level is smaller than the window, so nothing outside shows.
 - The game `games/show_sprites`, Last Post: a courier gathers letters in a village at dusk. No picture, clip or level is in its code; `games/show_sprites_art` paints the files. A recipe, "A hero and a level from your own files".
 
 ### Changed
@@ -267,6 +269,9 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Windmill Village: the child you play is low-poly, `rambler` of `cast`: a face you can read from afar, and a scarf that flies.
 
 ### Fixed
+- `ui`: letters asked for before the first `speak` are no longer reported as missing from every font. `Strings` finds the English of the ready screens by itself: `${ui.WORDS_EN}` need not stand before your own table, and without it your own `ui.play` wins.
+- `kit`: a menu opened in a frame that a tool only simulates no longer ends the game (Escape under `tools/bones screenshot --play`), and the line of controls looks up `"@key"` labels.
+- `tools/bones`: `type` reaches a field of the running game, and two runs of the same game at once no longer share their input.
 - `kit`: on a narrow touch screen hearts and captions stand under the pause button, not behind it; so do the words of `start_world`. `Kit.corner` tells a game where the upper corners begin.
 - `kit`: Start on a gamepad closes the pause menu that it opened, whichever player presses it.
 - `kit`: who writes into a text field while the game runs no longer walks and acts with the letters; other players with gamepads play on. `Kit.writing` says so to games that read keys themselves.

@@ -96,6 +96,7 @@ Without `--kind` you get the bare starter: a landscape and a walking hero. To un
 
 | You want | Begin with | More |
 | --- | --- | --- |
+| the game in several languages, with a choice in the settings | `k.texts(TABLE)`, `tools/bones words my_game --lang ar`; `tools/bones guide interface` | [ui](../../engine/ui/README.md#every-language) |
 | land from a sentence | `tools/bones terrain look "alpine valley with a lake and snowy peaks"` | [terrain](../../engine/terrain/README.md) |
 | a village with houses to walk into | `tools/bones town look "timber river village with a chapel and a market"` | [town](../../engine/town/README.md) |
 | your own objects | `tools/bones guide models` | [model](../../engine/model/README.md) |

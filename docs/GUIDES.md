@@ -171,6 +171,24 @@ packages: ui
 about: widgets that fit every screen
 `k.ui` draws widgets by name, sized in units that fit every screen. `bones state` shows a note `interface` with clipped, overlapping, off-screen, too small or
 low-contrast widgets of the present frame; `bones preflight GAME --only interface` looks at every screen at five sizes.
+**Several languages**, in a kit game: put a table into a file `words.blood` of the game:
+```blood
+const MY_WORDS: str = """
+[en]
+find = Find {n} coin | Find {n} coins
+[ar]
+find = عملة {n}
+ui.name = العربية
+"""
+```
+`k.texts(MY_WORDS)` goes before `k.ready()`, `k.speak()` before `k.show()`; games of `bones new` draw with `g.organs.show(mut g.k)`: write `g.k.speak()` above that line. `u.strings.plural("find", 3)` gives the text, `"@key"` stands for one as label or title.
+With more than one language the settings have a choice, which is remembered; the game starts in the player's own.
+```
+bones words my_game                                   how many texts each language has
+bones words my_game --lang ar                         those it lacks, the menus' too: they come in English only
+bones screenshot my_game --env LANG_CODE=ar           a picture in that language
+```
+Fonts arrive after the first frame: `bones look` at tick 0 shows boxes, `bones time step 30` first. Translations you made yourself are drafts until somebody who knows the language has read them.
 
 ## playing
 packages: agent

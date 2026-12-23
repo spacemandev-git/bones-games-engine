@@ -193,6 +193,7 @@ pub fn AseOut.done(mut a: AseOut) -> Vec<u8> {
 }
 
 /// Several sets in one sheet: its picture, and where every frame lies, as JSON that `read` and most programs understand.
+/// Clips keep how often they play, what follows, their speed and events; slices stay. Of more than one set everything is named `set/name`.
 pub fn pack(sets: [Set], picture: str) -> (sprite.Art, str) fails { Error } {
     let list: Vec<(u64, u64, u64)> = []
     let area: u64 = 0
@@ -208,7 +209,8 @@ pub fn pack(sets: [Set], picture: str) -> (sprite.Art, str) fails { Error } {
     let w: i32 = 64
     while w < 2048 && (w < wide || w.to_u64() * w.to_u64() < area + area / 8) { w *= 2 }
     let (x, y, row): (i32, i32, i32) = (0, 0, 0)
-    let at: Vec<(i32, i32)> = []
+    // By set and frame, since slices count frames.
+    let at: Vec<Vec<(i32, i32)>> = [Vec.filled(s.frames.len(), (0i32, 0i32)) for s in sets]
     for q in list {
         let a = sets[q.1].frames[q.2].picture
         if x + a.w + 2 > w {
@@ -216,7 +218,7 @@ pub fn pack(sets: [Set], picture: str) -> (sprite.Art, str) fails { Error } {
             y += row
             row = 0
         }
-        at.push((x + 1, y + 1))
+        at[q.1][q.2] = (x + 1, y + 1)
         x += a.w + 2
         row = std.num.max(row, a.h + 2)
     }
@@ -225,30 +227,68 @@ pub fn pack(sets: [Set], picture: str) -> (sprite.Art, str) fails { Error } {
     let out = sprite.Art.new(w, std.num.max(h, 1))
     let j = std.bytes.Bytes.new()
     j.push_str("{ \"frames\": {")
-    for i in 0..list.len() {
-        let (s, f) = (list[i].1, list[i].2)
+    let names: Vec<Vec<str>> = []
+    let taken: std.Map<str, bool> = std.Map.new()
+    let i: u64 = 0
+    for s in 0..sets.len() { names.push([]); for f in 0..sets[s].frames.len() {
+        // Clips find their pictures by name, so each needs its own.
+        let name = frame_name(sets, s, f)
+        if taken.lookup(name).is_some() { name = "$name #$i" }
+        taken.insert(name.clone(), true)
+        names[s].push(name.clone())
         let q = sets[s].frames[f]
-        let (px, py) = at[i]
+        let (px, py) = at[s][f]
         for v in 0..q.picture.h { for u in 0..q.picture.w {
             let (to, from) = ((((py + v) * w + px + u) * 4).to_u64(), ((v * q.picture.w + u) * 4).to_u64())
             for c in 0..4u64 { out.px[to + c] = q.picture.px[from + c] }
         } }
         j.push_str(if i > 0 { ",\n" } else { "\n" })
         let cut = q.picture.w != q.w || q.picture.h != q.h
-        j.push_str("  ${std.json.encode<str>(frame_name(sets, s, f))}: { \"frame\": { \"x\": $px, \"y\": $py, \"w\": ${std.num.max(q.picture.w, 1)}, \"h\": ${std.num.max(q.picture.h, 1)} }, \"rotated\": false, \"trimmed\": $cut, \"spriteSourceSize\": { \"x\": ${q.x}, \"y\": ${q.y}, \"w\": ${q.picture.w}, \"h\": ${q.picture.h} }, \"sourceSize\": { \"w\": ${q.w}, \"h\": ${q.h} }, \"duration\": ${(q.seconds * 1000.0).round().to_u32()}, \"pivot\": { \"x\": ${q.px / std.num.max(q.w, 1).to_f32()}, \"y\": ${q.py / std.num.max(q.h, 1).to_f32()} } }")
-    }
+        j.push_str("  ${std.json.encode<str>(name)}: { \"frame\": { \"x\": $px, \"y\": $py, \"w\": ${std.num.max(q.picture.w, 1)}, \"h\": ${std.num.max(q.picture.h, 1)} }, \"rotated\": false, \"trimmed\": $cut, \"spriteSourceSize\": { \"x\": ${q.x}, \"y\": ${q.y}, \"w\": ${q.picture.w}, \"h\": ${q.picture.h} }, \"sourceSize\": { \"w\": ${q.w}, \"h\": ${q.h} }, \"duration\": ${(q.seconds * 1000.0).round().to_u32()}, \"pivot\": { \"x\": ${q.px / std.num.max(q.w, 1).to_f32()}, \"y\": ${q.py / std.num.max(q.h, 1).to_f32()} } }")
+        i += 1
+    } }
     j.push_str("\n}, \"animations\": {")
     let first = true
     for s in 0..sets.len() { for c in sets[s].clips {
         if c.name == "all" && c.poses.len() < 2 { continue }
         j.push_str(if first { "\n" } else { ",\n" })
         first = false
-        let names = [std.json.encode<str>(frame_name(sets, s, p.to_u64())) for p in c.poses]
-        j.push_str("  ${std.json.encode<str>(if sets.len() > 1 { "${sets[s].name}/${c.name}" } else { c.name.clone() })}: [${std.text.join(names, ", ")}]")
+        let list = [std.json.encode<str>(names[s][p.to_u64()]) for p in c.poses]
+        j.push_str("  ${std.json.encode<str>(of_set(sets, s, c.name))}: [${std.text.join(list, ", ")}]")
     } }
-    j.push_str("\n}, \"meta\": { \"image\": ${std.json.encode<str>(picture.clone())}, \"size\": { \"w\": $w, \"h\": ${out.h} }, \"scale\": \"1\" } }\n")
+    j.push_str("\n}, \"meta\": { \"image\": ${std.json.encode<str>(picture.clone())}, \"size\": { \"w\": $w, \"h\": ${out.h} }, \"scale\": \"1\",\n\"clips\": {")
+    first = true
+    for s in 0..sets.len() { for c in sets[s].clips {
+        // The same words as in a tag's note.
+        let say: Vec<str> = []
+        if !c.next.is_empty() { say.push("next=${of_set(sets, s, c.next)}") }
+        if c.rounds > 0 { say.push("times=${c.rounds}") }
+        if c.speed != 1.0 { say.push("speed=${c.speed}") }
+        for q in c.cues { say.push("${q.name}@${q.at}") }
+        if say.len() == 0 || c.name == "all" && c.poses.len() < 2 { continue }
+        j.push_str(if first { "\n" } else { ",\n" })
+        first = false
+        j.push_str("  ${std.json.encode<str>(of_set(sets, s, c.name))}: ${std.json.encode<str>(std.text.join(say, " "))}")
+    } }
+    j.push_str("\n}, \"slices\": [")
+    first = true
+    let before: u64 = 0
+    for s in 0..sets.len() {
+        for q in sets[s].slices {
+            j.push_str(if first { "\n" } else { ",\n" })
+            first = false
+            let b = q.box
+            j.push_str("  { \"name\": ${std.json.encode<str>(of_set(sets, s, q.name))}, \"data\": ${std.json.encode<str>(q.text.clone())}, \"keys\": [{ \"frame\": ${before + q.from.to_u64()}, \"bounds\": { \"x\": ${b.x}, \"y\": ${b.y}, \"w\": ${b.w}, \"h\": ${b.h} }")
+            if q.nine is .Some(n) { j.push_str(", \"center\": { \"x\": ${n[0]}, \"y\": ${n[1]}, \"w\": ${b.w - n[0] - n[2]}, \"h\": ${b.h - n[1] - n[3]} }") }
+            if q.pivot is .Some(p) { j.push_str(", \"pivot\": { \"x\": ${p[0]}, \"y\": ${p[1]} }") }
+            j.push_str(" }] }")
+        }
+        before += sets[s].frames.len()
+    }
+    j.push_str("\n] } }\n")
     (out, j.to_str() catch { _ => fail no("a name is not text") })
 }
+fn of_set(sets: [Set], s: u64, name: str) -> str { if sets.len() > 1 { "${sets[s].name}/$name" } else { name.clone() } }
 fn frame_name(sets: [Set], s: u64, f: u64) -> str {
     let n = sets[s].frames[f].name
     if sets.len() == 1 { n.clone() } else if sets[s].frames.len() == 1 { sets[s].name.clone() } else { "${sets[s].name}/$n" }
