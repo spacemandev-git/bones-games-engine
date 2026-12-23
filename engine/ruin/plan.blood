@@ -1,0 +1,170 @@
+/// Structures of prepared pieces that stand while they are carried, and fall when they are not.
+///
+/// `build` turns a short text into a `Plan`; `Ruins.add` puts it into a `phys.World`; `Ruins.step` once per tick does the rest.
+namespace ruin
+
+/// What a piece is made of.
+@derive(Copy, Eq) pub enum Stuff { Stone, Brick, Concrete, Wood, Plaster, Glass, Tile }
+pub const STUFFS: [str; 7] = ["stone", "brick", "concrete", "wood", "plaster", "glass", "tile"]
+const ALL: [Stuff; 7] = [Stuff.Stone, Stuff.Brick, Stuff.Concrete, Stuff.Wood, Stuff.Plaster, Stuff.Glass, Stuff.Tile]
+pub fn Stuff.at(s: Stuff) -> u64 { match s { .Stone => 0, .Brick => 1, .Concrete => 2, .Wood => 3, .Plaster => 4, .Glass => 5, .Tile => 6 } }
+pub fn Stuff.name(s: Stuff) -> str { STUFFS[s.at()].clone() }
+
+/// How a material behaves. Strengths are those of walls as they were built, mortar and joints included, not of the bare material.
+@derive(Copy) pub struct Make {
+    /// kg per cubic metre.
+    pub density: f32
+    /// What a joint carries, in pascals: pulled apart, pressed together, and slid along (friction comes on top).
+    pub pull: f32
+    pub push: f32
+    pub shear: f32
+    /// Joules to break one square metre of joint.
+    pub tough: f32
+    /// How much of a blow that broke a piece out goes on to its neighbours, 0..1: cracks run far through glass, not through wood.
+    pub spread: f32
+    /// Joules per kilogram that turn a loose piece into dust.
+    pub crumble: f32
+    /// Stiffness against that of the others.
+    pub stiff: f32
+    /// Surface kind for `phys`: steps, friction, sounds.
+    pub ground: u32
+}
+/// What the materials are unless you change `Ruins.makes`.
+pub fn make(s: Stuff) -> Make {
+    match s {
+        .Stone => Make { density: 2300.0, pull: 60000.0, push: 3000000.0, shear: 80000.0, tough: 420.0, spread: 0.55, crumble: 900.0, stiff: 5.0, ground: geo.ROCK }
+        .Brick => Make { density: 1800.0, pull: 90000.0, push: 4000000.0, shear: 120000.0, tough: 320.0, spread: 0.6, crumble: 500.0, stiff: 4.0, ground: geo.ROCK }
+        .Concrete => Make { density: 2400.0, pull: 900000.0, push: 20000000.0, shear: 1200000.0, tough: 2600.0, spread: 0.55, crumble: 1200.0, stiff: 9.0, ground: geo.ROCK }
+        .Wood => Make { density: 600.0, pull: 1600000.0, push: 6000000.0, shear: 900000.0, tough: 3800.0, spread: 0.3, crumble: 6000.0, stiff: 6.0, ground: geo.WOOD }
+        .Plaster => Make { density: 1200.0, pull: 40000.0, push: 900000.0, shear: 50000.0, tough: 110.0, spread: 0.7, crumble: 60.0, stiff: 2.0, ground: geo.ROCK }
+        .Glass => Make { density: 2500.0, pull: 300000.0, push: 6000000.0, shear: 300000.0, tough: 30.0, spread: 0.95, crumble: 3.0, stiff: 6.0, ground: geo.ROCK }
+        .Tile => Make { density: 1500.0, pull: 120000.0, push: 3000000.0, shear: 150000.0, tough: 160.0, spread: 0.55, crumble: 110.0, stiff: 3.0, ground: geo.ROCK }
+    }
+}
+
+/// Looks: every material has a skin and an inside; the last one is the iron in concrete.
+pub const LOOKS: u32 = 15
+pub const IRON: u32 = 14
+pub fn skin_of(s: Stuff) -> u32 { s.at().to_u32() * 2 }
+pub fn inside_of(s: Stuff) -> u32 { s.at().to_u32() * 2 + 1 }
+
+/// One piece in the space of its structure.
+pub struct Piece {
+    pub stuff: Stuff
+    /// Middle, and which way the shape is turned.
+    pub at: math.Vec3
+    pub rot: math.Quat = math.Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+    /// A box of this full size, or zero for the hull of `points`, which are places in the structure.
+    pub size: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub points: Vec<math.Vec3> = []
+    pub volume: f32
+    /// Held by the ground.
+    pub fixed: bool = false
+    /// What it belongs to: joints inside one part are stronger than those between parts.
+    pub part: u32 = 0
+    /// In the space of the structure: what shows from outside, what shows once it broke, and iron.
+    pub skin: geo.Mesh = geo.Mesh {}
+    pub inside: geo.Mesh = geo.Mesh {}
+    pub iron: geo.Mesh = geo.Mesh {}
+}
+/// Two pieces that hold together: square metres, middle, and direction from `a` to `b`. `hold` weakens or strengthens the joint.
+@derive(Copy) pub struct Bond { pub a: u32, pub b: u32, pub area: f32, pub at: math.Vec3, pub n: math.Vec3, pub hold: f32 = 1.0 }
+/// A structure before it stands anywhere. Make one with `build`, or from pieces of your own.
+pub struct Plan {
+    pub name: str = ""
+    pub pieces: Vec<Piece> = []
+    pub bonds: Vec<Bond> = []
+    /// How its own weight bends it, once `settle` found out: moves and turns of the pieces.
+    sag: Vec<math.Vec3> = []
+    lean: Vec<math.Vec3> = []
+}
+
+/// Adds a piece cut by somebody else, such as `cloth.fracture`: a mesh about `at` whose triangles are `fresh` where the break shows.
+/// It collides as the hull of its corners. Returns its number, for `join`.
+pub fn Plan.chunk(mut p: Plan, stuff: Stuff, m: geo.Mesh, fresh: [bool], at: math.Vec3, volume: f32, fixed: bool) -> u32 {
+    let q = Piece { stuff, at, volume, fixed }
+    for i in 0..m.vertex_count() { q.points.push(m.at(i).add(at)) }
+    for t in 0..m.triangle_count() {
+        let inner = t < fresh.len() && fresh[t]
+        for k in 0..3u64 {
+            let i = m.idx[t * 3 + k].to_u64()
+            let (u, v) = if m.uv.len() > 0 { (m.uv[i * 2], m.uv[i * 2 + 1]) } else { (0.0f32, 0.0f32) }
+            if inner { q.inside.idx.push(put(mut q.inside, m.at(i).add(at), m.normal_at(i), u, v, 1.0)) } else { q.skin.idx.push(put(mut q.skin, m.at(i).add(at), m.normal_at(i), u, v, 1.0)) }
+        }
+    }
+    p.pieces.push(move q)
+    (p.pieces.len() - 1).to_u32()
+}
+pub fn Plan.join(mut p: Plan, a: u32, b: u32, area: f32, at: math.Vec3, n: math.Vec3) { p.bonds.push(Bond { a, b, area, at, n }) }
+/// Empty when the plan can stand somewhere; otherwise what is wrong with it.
+pub fn Plan.problem(p: Plan) -> str {
+    if p.pieces.len() == 0 { return "the plan has no pieces" }
+    if p.pieces.len() > MOST_PIECES { return "the plan has ${p.pieces.len()} pieces; $MOST_PIECES are the most: split it into several structures" }
+    let held = false
+    for i in 0..p.pieces.len() {
+        let q = p.pieces[i]
+        if q.fixed { held = true }
+        if !q.at.is_finite() || !(q.volume > 0.0) { return "piece $i needs a place and a volume above 0" }
+        if q.size == math.Vec3.ZERO && q.points.len() < 4 { return "piece $i has neither a size nor four points" }
+    }
+    if !held { return "nothing is fixed: set `fixed` on the pieces that stand on the ground" }
+    for i in 0..p.bonds.len() {
+        let k = p.bonds[i]
+        if k.a.to_u64() >= p.pieces.len() || k.b.to_u64() >= p.pieces.len() || k.a == k.b { return "bond $i joins pieces ${k.a} and ${k.b}, which are not two pieces of the plan" }
+        if !(k.area > 0.0) || !k.at.is_finite() || !k.n.is_finite() { return "bond $i needs an area above 0, a place and a direction" }
+    }
+    ""
+}
+pub const MOST_PIECES: u64 = 6000
+/// Kilograms.
+pub fn Plan.mass(p: Plan) -> f32 {
+    let m: f32 = 0.0
+    for q in p.pieces { m += q.volume * make(q.stuff).density }
+    m
+}
+pub fn Plan.bounds(p: Plan) -> math.Aabb {
+    let b = EMPTY
+    for q in p.pieces { for c in q.corners() { b = widen(b, c) } }
+    b
+}
+/// The corners of what it collides as, in the structure.
+fn Piece.corners(q: Piece) -> Vec<math.Vec3> {
+    if q.size == math.Vec3.ZERO { return q.points.clone() }
+    let h = q.size.scale(0.5)
+    [q.at.add(q.rot.mul_vec3(v3(if i & 1 != 0 { h.x } else { -h.x }, if i & 2 != 0 { h.y } else { -h.y }, if i & 4 != 0 { h.z } else { -h.z }))) for i in 0..8u32]
+}
+
+/// The whole structure as one model: one joint for each piece, one mesh for each look (`skin_of`, `inside_of`, `IRON`), whose number is
+/// the number of its material. Draw it with `Batch.push_skinned(model, math.Mat4.IDENTITY, ruins.joints(id, 1.0))`.
+/// Texture coordinates count tiles of `tiles[look]` metres; looks beyond the list have tiles of one metre.
+pub fn Plan.model(p: Plan, tiles: [f32]) -> geo.Model {
+    let m = geo.Model { name: p.name.clone() }
+    for i in 0..LOOKS { m.materials.push(plain(i)) }
+    for look in 0..LOOKS {
+        let g = geo.Mesh { name: if look == IRON { "iron" } else { "${STUFFS[(look / 2).to_u64()]}${if look % 2 == 1 { " inside" } else { "" }}" }, material: look }
+        for i in 0..p.pieces.len() {
+            let q = p.pieces[i]
+            if look == IRON { append(mut g, q.iron, i.to_u32()) } else if q.stuff.at().to_u32() == look / 2 { if look % 2 == 0 { append(mut g, q.skin, i.to_u32()) } else { append(mut g, q.inside, i.to_u32()) } }
+        }
+        if look.to_u64() < tiles.len() { for i in 0..g.uv.len() { g.uv[i] /= tiles[look.to_u64()] } }
+        if g.idx.len() > 0 { m.meshes.push(move g) }
+    }
+    m
+}
+fn append(mut g: geo.Mesh, m: geo.Mesh, joint: u32) {
+    let base = g.vertex_count().to_u32()
+    for f in m.pos { g.pos.push(f) }
+    for f in m.nrm { g.nrm.push(f) }
+    for f in m.uv { g.uv.push(f) }
+    for f in m.color { g.color.push(f) }
+    for _i in 0..m.vertex_count() {
+        for j in [joint, 0u32, 0u32, 0u32] { g.joints.push(j) }
+        for w in [1.0f32, 0.0f32, 0.0f32, 0.0f32] { g.weights.push(w) }
+    }
+    for i in m.idx { g.idx.push(base + i) }
+}
+/// Colours for games without textures.
+fn plain(look: u32) -> geo.Material {
+    let c = [v3(0.36, 0.33, 0.28), v3(0.42, 0.38, 0.31), v3(0.36, 0.13, 0.075), v3(0.46, 0.42, 0.36), v3(0.38, 0.38, 0.36), v3(0.30, 0.29, 0.27), v3(0.17, 0.095, 0.05), v3(0.52, 0.34, 0.18), v3(0.68, 0.62, 0.50), v3(0.50, 0.40, 0.27), v3(0.75, 0.88, 0.85), v3(0.75, 0.88, 0.85), v3(0.33, 0.12, 0.065), v3(0.45, 0.2, 0.11), v3(0.14, 0.07, 0.04)][look.to_u64()]
+    if look == skin_of(.Glass) || look == inside_of(.Glass) { geo.Material { albedo: c, rough: 0.05, transmission: 1.0, alpha: .Blend, opacity: 0.35, double_sided: true } } else { geo.Material { albedo: c, rough: if look == IRON { 0.6 } else { 0.85 }, metal: if look == IRON { 0.6 } else { 0.0 } } }
+}

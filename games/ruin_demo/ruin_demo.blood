@@ -1,0 +1,104 @@
+/// A corner of a hamlet that can be shot, rolled over and blown down.
+namespace ruin_demo
+
+struct Stand { id: u32, model: u32, pieces: u64 }
+pub struct Game {
+    app: app.App
+    film: film.Film
+    frame: gfx.Frame
+    batch: gfx.Batch
+    skins: Skins
+    ground: u32
+    stands: Vec<Stand> = []
+    at: math.Vec3 = math.Vec3 { x: 0.0, y: 2.0, z: 0.0 }
+    yaw: f32 = 0.5
+    pitch: f32 = 0.2
+    away: f32 = 14.0
+}
+pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
+    let a = app.App.open("Bones ruin", 1280, 720)
+    let f = gfx.Frame.new()
+    let crew = film.Film.open(mut a, mut f)
+    let b = gfx.Batch.new(f)
+    let s = Skins.new()
+    let ground = if s.bake("grass") is .Some(k) { b.add_maps(meadow(k.traits.size), k.material(), k.maps()) } else { b.add_mesh(meadow(1.0), geo.Material {}) }
+    let g = Game { app: a, film: crew, frame: f, batch: b, skins: s, ground }
+    let text = match app.env("PLAN") ?? "cottage" { "wall" => ruin.WALL, "bridge" => ruin.BRIDGE, "tower" => ruin.TOWER, "hall" => ruin.HALL, "cottage" => ruin.COTTAGE, x => x.replace(";", "\n") }
+    let p = ruin.build(text) catch { ruin.Bad { line, what } => {
+        app.log("line $line: $what")
+        ruin.Plan {}
+    } }
+    let c = p.bounds()
+    let mid = c.min.add(c.max).scale(0.5)
+    g.at = v(mid.x, mid.y, mid.z)
+    g.away = c.max.sub(c.min).length() * 1.25
+    if app.env("YAW") is .Some(y) { g.yaw = (std.num.parse_f64(y) ?? 0.5).to_f32() }
+    if app.env("PITCH") is .Some(y) { g.pitch = (std.num.parse_f64(y) ?? 0.5).to_f32() }
+    if app.env("AWAY") is .Some(y) { g.away *= (std.num.parse_f64(y) ?? 1.0).to_f32() }
+    let model = g.skins.add(mut g.batch, p)
+    g.stands.push(Stand { id: 0, model, pieces: p.pieces.len() })
+    g
+}
+pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    if !g.app.begin() { return }
+    g.film.begin(mut g.app)
+    let i = g.app.input
+    if i.button[0] {
+        g.yaw -= i.mouse_dx * 0.005
+        g.pitch = (g.pitch + i.mouse_dy * 0.005).clamp(-0.1, 1.4)
+    }
+    let (s, c) = g.yaw.sin_cos()
+    let eye = g.at.add(v(s * g.pitch.cos(), g.pitch.sin(), c * g.pitch.cos()).scale(g.away))
+    if eye.y < 0.3 { eye.y = 0.3 }
+    let cam = gfx.Camera { eye, target: g.at, fov: 0.75 }
+    g.batch.clear()
+    g.batch.push(g.ground, math.Mat4.IDENTITY)
+    for s in g.stands {
+        let j: Vec<math.Mat4> = Vec.filled(s.pieces, math.Mat4.IDENTITY)
+        g.batch.push_skinned(s.model, math.Mat4.IDENTITY, j)
+    }
+    g.batch.upload()
+    let sky = gfx.Environment {
+        sun_dir: v(0.55, 0.55, 0.62).normalize_or_zero(), sun_color: v(8.5, 6.8, 4.9), zenith: v(0.13, 0.30, 0.66), horizon: v(0.75, 0.78, 0.80), ground: v(0.16, 0.14, 0.10)
+        fog_density: 0.004, fog_falloff: 0.05, exposure: 1.0, shadow_distance: 60.0
+    }
+    let (lens, air) = g.film.view(mut g.frame, g.app, cam, sky)
+    g.frame.begin(g.app.w, g.app.h, g.app.time, lens, air, [])
+    let c = rhi.Cmd.new()
+    for i in g.frame.shadows() {
+        g.frame.begin_shadow(mut c, i)
+        g.batch.cast(mut c)
+        c.end()
+    }
+    g.film.compute(g.frame, mut c)
+    g.frame.begin_opaque(mut c)
+    g.batch.draw(mut c)
+    g.film.sky_draw(mut c)
+    c.end()
+    g.frame.begin_late(mut c)
+    g.film.sky_late(mut c)
+    g.batch.draw_late(mut c)
+    c.end()
+    g.frame.finish(mut c)
+    let _ = c.submit()
+    g.film.end(mut g.app)
+    g.app.end()
+}
+pub fn main() -> u8 {
+    provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
+        let g = init()
+        while !g.app.quit { frame(mut g) }
+        let wrong = rhi.take_error()
+        if wrong != "" { app.log(wrong) }
+        app.log("gpu ms: shadows ${rhi.timing(0)} opaque ${rhi.timing(1)} late ${rhi.timing(2)} post ${rhi.timing(3)}")
+        0
+    }
+}
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat } { std.hot.box_new(init()) } }
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { rhi.Host, rhi.Plat, par.Web } {
+        let g: Game = std.hot.box_take(h)
+        frame(mut g)
+        std.hot.box_put(h, move g)
+    }
+}

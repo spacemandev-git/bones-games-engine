@@ -1,0 +1,182 @@
+namespace ruin
+
+@inline fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3 { x, y, z } }
+@inline fn v2(x: f32, y: f32) -> math.Vec2 { math.Vec2 { x, y } }
+@inline fn fmin(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+@inline fn fmax(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+const V0: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+const UP: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+const QI: math.Quat = math.Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+const EMPTY: math.Aabb = math.Aabb { min: math.Vec3 { x: 1.0e30, y: 1.0e30, z: 1.0e30 }, max: math.Vec3 { x: -1.0e30, y: -1.0e30, z: -1.0e30 } }
+@inline fn widen(b: math.Aabb, p: math.Vec3) -> math.Aabb { math.Aabb { min: b.min.min(p), max: b.max.max(p) } }
+@inline fn near(a: math.Aabb, b: math.Aabb, gap: f32) -> bool {
+    a.min.x <= b.max.x + gap && b.min.x <= a.max.x + gap && a.min.y <= b.max.y + gap && b.min.y <= a.max.y + gap && a.min.z <= b.max.z + gap && b.min.z <= a.max.z + gap
+}
+
+@overflow(wrap) fn mix(x: u32) -> u32 {
+    let h = (x ^ (x >> 16)) * 0x7feb352du32
+    let k = (h ^ (h >> 15)) * 0x846ca68bu32
+    k ^ (k >> 16)
+}
+/// A number in 0..1 from a counter; equal seeds give equal numbers.
+@overflow(wrap) fn dice(mut seed: u32) -> f32 {
+    seed += 0x9e3779b9u32
+    (mix(seed) >> 8).to_f32() / 16777216.0
+}
+@overflow(wrap) fn mixed(a: u32, b: u32) -> u32 { mix(a * 0x9e3779b9u32 ^ mix(b + 0x3c6ef372u32)) }
+@overflow(wrap) fn lattice(x: f32, y: f32, z: f32) -> f32 {
+    // Places within 4000 m of the structure's origin.
+    let (a, b, c) = ((x + 4096.0).to_u32(), (y + 4096.0).to_u32(), (z + 4096.0).to_u32())
+    (mix(a * 0x8da6b343u32 ^ b * 0xd8163841u32 ^ c * 0xcb1ab31fu32) >> 8).to_f32() / 16777216.0
+}
+/// Smooth lumps, 0..1, about one per metre.
+fn lumps(p: math.Vec3) -> f32 {
+    let f = p.clamp(math.Vec3.splat(-4000.0), math.Vec3.splat(4000.0)).floor()
+    let t = p.sub(f).clamp(V0, math.Vec3.ONE)
+    let s = t.mul(t).mul(math.Vec3.splat(3.0).sub(t.scale(2.0)))
+    let sum: f32 = 0.0
+    for i in 0..8u32 {
+        let (x, y, z) = ((i & 1).to_f32(), (i >> 1 & 1).to_f32(), (i >> 2).to_f32())
+        let w = (if x > 0.0 { s.x } else { 1.0 - s.x }) * (if y > 0.0 { s.y } else { 1.0 - s.y }) * (if z > 0.0 { s.z } else { 1.0 - s.z })
+        sum += w * lattice(f.x + x, f.y + y, f.z + z)
+    }
+    sum
+}
+
+/// Three directions at right angles, `x` cross `y` is `z`, and where they start.
+@derive(Copy) struct Frame { o: math.Vec3, x: math.Vec3, y: math.Vec3, z: math.Vec3 }
+@inline fn Frame.at(f: Frame, p: math.Vec3) -> math.Vec3 { f.o.add(f.x.scale(p.x)).add(f.y.scale(p.y)).add(f.z.scale(p.z)) }
+@inline fn Frame.way(f: Frame, p: math.Vec3) -> math.Vec3 { f.x.scale(p.x).add(f.y.scale(p.y)).add(f.z.scale(p.z)) }
+/// The turn that takes the world's axes to these.
+fn Frame.turn(f: Frame) -> math.Quat {
+    let (x, y, z) = (f.x, f.y, f.z)
+    let t = x.x + y.y + z.z
+    let q = if t > 0.0 { math.Quat { w: 1.0 + t, x: y.z - z.y, y: z.x - x.z, z: x.y - y.x } } else if x.x > y.y && x.x > z.z { math.Quat { w: y.z - z.y, x: 1.0 + x.x - y.y - z.z, y: y.x + x.y, z: z.x + x.z } } else if y.y > z.z { math.Quat { w: z.x - x.z, x: y.x + x.y, y: 1.0 + y.y - x.x - z.z, z: z.y + y.z } } else { math.Quat { w: x.y - y.x, x: z.x + x.z, y: z.y + y.z, z: 1.0 + z.z - x.x - y.y } }
+    q.normalize_or_identity()
+}
+/// A frame whose x runs along `x` and whose y is as near to `up` as it can be.
+fn frame(o: math.Vec3, x: math.Vec3, up: math.Vec3) -> Frame {
+    let a = x.normalize_or_zero()
+    let z = a.cross(up).normalize_or_zero()
+    if z == V0 { z = a.cross(if a.y.abs() > 0.7 { math.Vec3.X } else { UP }).normalize_or_zero() }
+    Frame { o, x: a, y: z.cross(a), z }
+}
+
+/// A convex solid: corners, and faces as loops that run counter-clockwise seen from outside. `cut` marks faces that only show once it broke.
+struct Solid { p: Vec<math.Vec3> = [], faces: Vec<Vec<u32>> = [], cut: Vec<bool> = [] }
+const SIDES: [[u32; 4]; 6] = [[0, 4, 6, 2], [1, 3, 7, 5], [0, 1, 5, 4], [2, 6, 7, 3], [0, 2, 3, 1], [4, 5, 7, 6]]
+/// Eight corners, numbered by bits: 1 is far along x, 2 along y, 4 along z.
+fn hexa(c: [math.Vec3; 8]) -> Solid {
+    let s = Solid { cut: Vec.filled(6, false) }
+    for p in c { s.p.push(p) }
+    for f in SIDES { s.faces.push([i for i in f]) }
+    s
+}
+fn brick_of(f: Frame, lo: math.Vec3, hi: math.Vec3) -> [math.Vec3; 8] {
+    let c = [V0; 8]
+    for i in 0..8u64 { c[i] = f.at(v3(if i & 1 != 0 { hi.x } else { lo.x }, if i & 2 != 0 { hi.y } else { lo.y }, if i & 4 != 0 { hi.z } else { lo.z })) }
+    c
+}
+/// A corner of a flat outline; `cut` says that the side which starts here is a break.
+@derive(Copy) struct Corner { p: math.Vec2, cut: bool = false }
+/// A flat convex outline, counter-clockwise in x and y of the frame, from `lo` to `hi` along z.
+fn prism(l: [Corner], f: Frame, lo: f32, hi: f32) -> Solid {
+    let s = Solid {}
+    let n = l.len().to_u32()
+    for z in [lo, hi] { for c in l { s.p.push(f.at(v3(c.p.x, c.p.y, z))) } }
+    s.faces.push([n - 1 - i for i in 0..n])
+    s.faces.push([n + i for i in 0..n])
+    s.cut = [false, false]
+    for i in 0..n {
+        let k = (i + 1) % n
+        s.faces.push([i, k, n + k, n + i])
+        s.cut.push(l[i.to_u64()].cut)
+    }
+    s
+}
+fn Solid.face(s: Solid, f: u64) -> Vec<math.Vec3> { [s.p[i.to_u64()] for i in s.faces[f]] }
+/// Twice the area of a loop, along its normal.
+fn swept(l: [math.Vec3]) -> math.Vec3 {
+    let n = V0
+    for i in 1..l.len() - 1 { n = n.add(l[i].sub(l[0]).cross(l[i + 1].sub(l[0]))) }
+    n
+}
+fn Solid.box(s: Solid) -> math.Aabb {
+    let b = EMPTY
+    for p in s.p { b = widen(b, p) }
+    b
+}
+/// Volume and centre of mass.
+fn Solid.weigh(s: Solid) -> (f32, math.Vec3) {
+    let (v, c) = (0.0f32, V0)
+    let o = s.p[0]
+    for f in 0..s.faces.len() {
+        let l = s.face(f)
+        for i in 1..l.len() - 1 {
+            let (p, q, r) = (l[0].sub(o), l[i].sub(o), l[i + 1].sub(o))
+            let k = p.dot(q.cross(r))
+            v += k
+            c = c.add(p.add(q).add(r).scale(k))
+        }
+    }
+    if v < 1.0e-9 { return (0.0, s.box().min.add(s.box().max).scale(0.5)) }
+    (v / 6.0, o.add(c.scale(0.25 / v)))
+}
+/// What is left of a loop behind the plane `n . x = d`.
+fn trim(l: [math.Vec3], n: math.Vec3, d: f32) -> Vec<math.Vec3> {
+    let out: Vec<math.Vec3> = []
+    for i in 0..l.len() {
+        let (a, b) = (l[i], l[(i + 1) % l.len()])
+        let (x, y) = (a.dot(n) - d, b.dot(n) - d)
+        if x <= 0.0 { out.push(a) }
+        if (x < 0.0 && y > 0.0) || (x > 0.0 && y < 0.0) { out.push(a.lerp(b, x / (x - y))) }
+    }
+    out
+}
+/// Where two solids touch, taking up to `gap` metres between them as touching: area, middle, and direction from `a` to `b`.
+/// It is the largest part of a face of one that lies in or at the other.
+fn touching(a: Solid, b: Solid, gap: f32) -> Option<(f32, math.Vec3, math.Vec3)> {
+    let (p, q) = (lies_in(a, b, gap), lies_in(b, a, gap))
+    if p.0 <= 0.0 && q.0 <= 0.0 { return .None }
+    if q.0 > p.0 * 1.0001 { .Some((q.0, q.1, q.2.neg())) } else { .Some(p) }
+}
+/// The largest part of a face of `s` that lies in or at `o`.
+fn lies_in(s: Solid, o: Solid, gap: f32) -> (f32, math.Vec3, math.Vec3) {
+    let (best, at, way) = (0.0f32, V0, V0)
+    let planes: Vec<(math.Vec3, f32)> = []
+    for f in 0..o.faces.len() {
+        let l = o.face(f)
+        let n = swept(l).normalize_or_zero()
+        if n != V0 { planes.push((n, l[0].dot(n) + gap)) }
+    }
+    for f in 0..s.faces.len() {
+        let l = s.face(f)
+        for q in planes { if l.len() > 2 { l = trim(l, q.0, q.1) } }
+        if l.len() < 3 { continue }
+        let w = swept(l)
+        let area = w.length() * 0.5
+        if area <= best * 1.0001 { continue }
+        best = area
+        way = w.normalize_or_zero()
+        at = V0
+        for p in l { at = at.add(p) }
+        at = at.scale(1.0 / l.len().to_f32())
+    }
+    (best, at, way)
+}
+test "solids weigh what they should and know where they touch" {
+    let f = Frame { o: v3(1.0, 2.0, 3.0), x: math.Vec3.X, y: UP, z: math.Vec3.Z }
+    let a = hexa(brick_of(f, V0, v3(2.0, 1.0, 0.5)))
+    let (v, c) = a.weigh()
+    assert (v - 1.0).abs() < 0.0001 && c.distance(v3(2.0, 2.5, 3.25)) < 0.0001
+    let round = [Corner { p: v2((i.to_f32() * 1.0471976).cos(), (i.to_f32() * 1.0471976).sin()) } for i in 0..6u32]
+    let six = prism(round, f, 0.0, 2.0)
+    assert (six.weigh().0 - 5.19615).abs() < 0.001 && six.weigh().1.distance(v3(1.0, 2.0, 4.0)) < 0.001
+    let above = hexa(brick_of(f, v3(1.5, 1.01, 0.0), v3(3.0, 2.0, 0.5)))
+    let .Some(t) = touching(a, above, 0.03) else { assert false; return }
+    assert t.0 > 0.25 && t.0 < 0.29 && t.2.y > 0.99 && t.1.distance(v3(2.75, 3.0, 3.25)) < 0.03
+    assert touching(a, hexa(brick_of(f, v3(0.0, 1.05, 0.0), v3(1.0, 2.0, 0.5))), 0.03).is_none()
+    // Turning back what a frame turned.
+    let g = frame(V0, v3(0.3, -0.5, 0.8), UP)
+    for p in [math.Vec3.X, UP, math.Vec3.Z] { assert g.turn().mul_vec3(p).distance(g.way(p)) < 0.0001 }
+}
