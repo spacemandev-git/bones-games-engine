@@ -265,6 +265,8 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `gfx`: the edges of models came out a little different in every run, at a few pixels: `Batch` worked out derivatives from values that are undefined just outside a triangle. Without a window, the same frame now is the same picture in every run of the Isle, Low Tide, City Demo and most starters. Games with many trees, grass or spray (the Jungle, and the starters `race`, `boat` and `flight`) may still differ by a few pixels, and so may the first pictures of the neon street, which had the same mistake in its own shader.
 - `net`: a headless game that `Online` starts without a network uses the same seed every time, so its pictures can be compared. With a network, and in a window, every match keeps a seed of its own.
 - Headless, the Jungle builds its whole world before the first picture, so frame 90 shows the same moment on every machine.
+- `sky`: every new window size left one object on the graphics card behind.
+- `ui`: a broken font file whose letters point at the signs of gamepads no longer crashes the game.
 
 ### Faster
 - `water`: a tick of the `Sea` that boats float on takes about a third less time on the processor, with the same waves to the last bit.
