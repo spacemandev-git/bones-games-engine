@@ -22,7 +22,7 @@ A threaded package also needs `caps: [.Scheduler]` in your `Package`, `Dep { nam
 ## Pictures
 
 ### gfx, geo: meshes, light, materials
-Always there. `Batch` draws models and meshes; `Frame.post` holds exposure, bloom, depth of field and `target_ms` for dynamic resolution.
+Always there. The ready shapes are `geo.box` and `geo.sphere`, stretched by the matrix you push; any other shape is a `model` recipe or your own triangles (`Mesh.add`, `Mesh.tri`; see `spiky` in `games/first_game`). `Batch` draws models and meshes; `Frame.post` holds exposure, bloom, depth of field and `target_ms` for dynamic resolution.
 ```blood
 fn red_ball(mut b: gfx.Batch) -> u32 needs { rhi.Host } {
     b.add_mesh(geo.sphere(0.5, 48), geo.Material { albedo: math.Vec3.new(0.7, 0.05, 0.03), rough: 0.35, clearcoat: 1.0 })
@@ -82,6 +82,8 @@ fn statue(mut v: vgeo.Vgeo, m: geo.Model) -> u32 needs { rhi.Host, std.tasks.Tas
 ```
 
 ### vfx: particle effects from words
+Ready ones for `vfx.preset(name)`: `fire campfire smoke_column explosion sparks dust_puff footstep_dust rain snow hit_flash muzzle_flash magic_charge magic_burst portal sword_slash lightning shockwave fireworks water_splash waterfall leaves fireflies healing_aura tyre_smoke jet_exhaust`.
+`describe` skips words it does not know, and then the colour or shape is wrong: “golden” gives purple, “gold” works. Log `said.unknown`, or list the words with `VFX_DO=list build/vfx_demo`.
 ```blood
 fn load_boom(mut fx: vfx.Vfx) -> vfx.Known needs { rhi.Host } { fx.define(vfx.Effect.describe("blue ice explosion with lingering mist").effect) }
 fn boom(mut fx: vfx.Vfx, boom: vfx.Known, at: math.Vec3) { let _ = fx.play(boom, vfx.Place { pos: at, seed: 7 }) }   // then tick() once per 60 Hz step
@@ -230,6 +232,7 @@ fn actions() -> logic.Actions {
 ## Sound, text, 2D, film
 
 ### mixer: effects from words, engines, music, 3D sound
+52 ready sounds: `mixer.Sfx.preset("coin", 1)`, names from `tools/bones docs mixer.PRESETS`. `Sfx.explain(words)` tells how each word of a description was taken.
 ```blood
 fn sounds(mut m: mixer.Mixer) -> mixer.Sound { m.add_recipe(mixer.Sfx.describe("heavy metal door slam with long echo")) }
 fn slam(mut m: mixer.Mixer, door: mixer.Sound, at: math.Vec3) { let _ = m.play_at(door, at) }

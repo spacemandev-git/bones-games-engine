@@ -1,7 +1,7 @@
 // node tools/net-web.mjs GAME [ticks] [lag] [out.png]: a native process and a browser play GAME through the relay; fails unless their
 // hashes agree. Needs build/GAME, build/web/GAME and build/relay (tools/blood build relay.main -o build/relay).
 import { createServer } from 'node:http'; import { spawn } from 'node:child_process'; import { readFileSync } from 'node:fs'; import { join, extname } from 'node:path'
-import { launch } from './browser.mjs'
+import { launch, shoot } from './browser.mjs'
 const [game, ticks = '900', lag = '0', out = ''] = process.argv.slice(2), root = join('build/web', game), port = 20000 + process.pid % 20000
 const code = Array.from({ length: 6 }, () => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[Math.random() * 32 | 0]).join('')
 const mime = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm' }
@@ -19,7 +19,7 @@ let bad = 0
 try {
   const p = await b.newPage({ viewport: { width: 1280, height: 720 } }); p.on('console', m => { if (m.type() !== 'error') note('browser', m.text()); else if (!m.text().includes('404')) { bad++; console.error('[page]', m.text()) } }); p.on('pageerror', e => { bad++; console.error('[page]', e.message) })
   await p.goto(`http://127.0.0.1:${srv.address().port}/?${new URLSearchParams({ ...set, BONES_NET: 'join', BONES_NAME: 'browser' })}`)
-  for (let i = 0; i < 1200 && !(found.native && found.browser); i++) { await new Promise(r => setTimeout(r, 100)); if (i === 80 && out) await p.screenshot({ path: out }) }
+  for (let i = 0; i < 1200 && !(found.native && found.browser); i++) { await new Promise(r => setTimeout(r, 100)); if (i === 80 && out) await shoot(p, out) }
   const gpu = await p.evaluate(() => bones.errors()), same = found.native && found.browser && found.native.hash === found.browser.hash
   console.log(JSON.stringify({ same: !!same, tick: +ticks, hash: found.native?.hash, gpuErrors: gpu })); if (!same || gpu) bad++
 } catch (e) { bad++; console.error(String(e.message)) } finally { await b.close() }
