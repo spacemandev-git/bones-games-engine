@@ -14,6 +14,16 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `kit`: items of your own in the title (`KitDesc.more`, `Kit.picked`, `Kit.aside`). The `coop` starter has "Play together" there: open a room, or type a friend's code.
 - `ui.Pause`: a pause menu for games without `kit` in one call. Escape, Start, another window or a button on touch screens opens it. The starter and First Game (and its guide) use it.
 - Hints name what the player holds: `Kit.keys` answers the key, the gamepad's button or the label on the touch button, whichever was used last; `Kit.controls` is the line of the title; `Ui.control` and `Ui.pad` do the same without the kit. `Kit.rumble` shakes the gamepad, and voices follow their own volume.
+- Organs: modules that extend the engine. A package with one shape (`engine/organ`) that a game takes in with one line; the build calls all of them in an order that follows from what they declare.
+- `kit.Body` hosts the organs of a game: their controls and settings in the menus, their blocks in scenes, their goals before the playtester, their state in saves. `games/start_third` shows it.
+- The organ [`weather`](organs/weather): rain, storm, mist and snow that come and go by themselves, wet ground, wind, thunder, and a report for other organs.
+- The organ [`fishing`](organs/fishing): rods at the water, seven fish, a line that can break, and a book of catches that is saved. A game can put the rod into the hero's hands (`Fishing.fist`). With `weather` in the game, rain brings the fish up.
+- The game [`lakeside`](games/lakeside): both organs together, a soup of three kinds of fish and a stone that calls the rain.
+- `tools/bones organ`: `new` makes an organ with tests, a demo and a workflow that tests it; `add` takes one from a Git repository into your game. It shows first what the organ, its tests and its demo bring and may touch, changes nothing before you have seen that and say `--yes`, refuses what it cannot read for certain, leaves behind files that steer editors and agents, and never runs its code. `remove`, `list`, `demo` and `undo` do the rest.
+- `tools/bones scene` and `preflight` know the blocks that the organs of a game bring; `scene blocks GAME` prints them too.
+- [docs/ORGANS.md](docs/ORGANS.md): what organs are, your first one in ten minutes from `new` to published, how they meet, and what they may touch. An organ's own repository tests itself inside the engine with one step, `.github/actions/organ`.
+- `ui`: `Settings.extras`, lines that a game adds to the settings. With any, the screen has a tab "More".
+- `kit`: `Kit.air_now` sets weather and wet ground for one picture, `Kit.words` holds more blocks for scenes, `Kit.rebind` gives an action another key.
 - `tools/bones playtest GAME --paths` also writes where the player went in every run, with goals and findings, as a text file to draw or measure.
 - A small game, [Low Tide](games/low_tide/README.md): carry five bells home over the sand before the sea returns. It shows a tide that rises over a beach, wet sand as a surface shader, and a start behind a picture.
 - Plants for close 4K pictures, off by default: `ForestDesc.picture`, `TurfDesc.floor`, `GrassDesc.fine`, `bark_pictures` and `fallen_leaf`.
@@ -140,6 +150,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `net`: a player who stays connected and sends no inputs no longer stops a match for good, nor does one who never agrees that another player is gone: after 20 s it goes on without them (`RoomDesc.patience`; 0 waits for ever). If guests of your game stop calling `step` for longer, to load or to pause, set more.
 - `net`: `Room.kick` keeps out the player's token and address for the life of the room, under a new host too, and another player can no longer close the room for others with one forged word. `Room.locked` lets nobody new in, also under a new host.
 - `net`: reliable messages are no longer dropped in silence when a game leaves more than 4,096 or 32 MB unread: they wait with their sender. `Room.tell` returns false when 20 MB wait for a member, and the host drops who confirms nothing for a minute, so its memory has a limit.
+- `sky`: after a cut, or when the camera turns very fast, the clouds are whole at once. For one picture every second block still showed what had been in front of the camera before.
 - `town`: where a wing meets a higher house, its eaves no longer hang through the ceiling of the room behind the wall.
 - `water`: the shadow of a mountain on a lake or the sea fades out with distance as it does on the ground; it ended in a straight line across the water.
 - `tools/dev.sh`: on Linux the game no longer stays behind when the script is stopped from outside, and a game that finds no window or graphics card ends instead of running unseen.

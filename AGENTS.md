@@ -27,11 +27,12 @@ Always use `tools/blood`, not `blood`: it caps how many compilers run at once on
 | Threads in browsers: the same bits, and every way back to one thread | `tools/test.sh threads` |
 | Thousands of players, honest and hostile, against a world server | `tools/test/realm.sh short`, `foes` or `long`; [tools/swarm](tools/swarm/README.md) |
 | Long runs, bad treatment, sanitizers | `tools/soak.sh` (a minute), or `long`, `abuse`, `web`, `asan`, each with games to pick |
+| Organs, modules that extend the engine: make, add, remove, list them | `tools/bones organ new NAME`, see `docs/ORGANS.md` |
 | Optional: a native library that can trace rays in hardware (needs Rust) | `tools/build-wgpu-rays.sh`, see `docs/RAY_TRACING.md` |
 | Version and changelog agree | `node tools/release.mjs check` |
 | Everything as one tool or MCP server | `tools/bones help` (see `docs/AGENTS_GUIDE.md`) |
 | Picture every demo, several at once | `tools/check-all.sh native` or `web` (with `BONES_GPU=low`) |
-| The code in the guides still compiles | `node tools/test/docs.mjs` (half a minute); after a change to `games/starter`, `tools/bones new` or a guide |
+| The code in the guides still compiles | `node tools/test/docs.mjs` (half a minute); after a change to `games/starter`, `tools/bones new`, `tools/bones organ new` or a guide |
 | Edit while it runs | `tools/dev.sh GAME` |
 | Play in a window | `build/GAME` after `tools/shot.sh` or `tools/blood build GAME.main -o build/GAME` |
 
@@ -49,6 +50,7 @@ Making a game rather than changing the engine? Follow the skill in `skills/bones
 - Own your folders (`engine/NAME`, `games/NAME_demo`). Touch shared packages (`rhi`, `app`, `gfx`, `geo`, `par`, `tools`) only for a bug or a small missing
   piece you need: keep it additive, in its own commit, and say so in your report. Never change a public name others use.
 - Engine packages depend on foundation packages only; games combine them. An engine package that needs another system takes plain data or a function: `|x, z| -> f32` for ground, `geo.Hit` for casts, `geo.Heights`, `geo.Mesh`, `geo.Model`.
+- Organs (`organs/NAME`) are modules that extend the engine, for games of others: one `impl organ.Organ`, pure, with `caps` as small as can be. Something every game needs belongs in `engine/`, something a game may want in `organs/`.
 - Simulation is deterministic: fixed 60 Hz ticks, seeded randomness, no clocks, no hash-map iteration order, results never depend on thread count. f32 maths is bit-identical native and in wasm.
 - Shaders are WGSL inside `const X: str = """…"""`, prefixed by `gfx.PRELUDE`. Browser limits apply: 8 storage buffers and 16 sampled textures per stage (the frame's group takes 11), 4 bind groups, no 64-bit, no subgroups, no hardware ray tracing.
 - Do not allocate GPU objects every frame. Do not read back from the GPU inside a frame except with `rhi.read_start`.

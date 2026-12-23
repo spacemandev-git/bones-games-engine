@@ -1,0 +1,510 @@
+namespace organs
+
+/// The checkout the commands work in.
+pub struct Shop { pub root: str }
+
+/// An organ that lies in a folder, read but never run.
+struct Found {
+    name: str
+    dir: str
+    /// Where it came from and at which commit; empty for one of your own.
+    from: str = ""
+    commit: str = ""
+    mark: str = ""
+    files: u64 = 0
+    version: str = ""
+    engine: str = ""
+    needs: str = ""
+    manifest: Manifest = Manifest {}
+    /// The package of its demo, when it has one.
+    demo: Option<Manifest> = Option.None
+    /// What did not come along: folders that tools fill, and files that steer them.
+    left: Vec<str> = []
+    brings: Brings = Brings {}
+}
+fn Shop.path(s: Shop, p: str) -> str { "${s.root}/$p" }
+fn Shop.has(s: Shop, p: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.exists(s.path(p))? }
+fn Shop.engine(s: Shop) -> str needs { std.sys.Fs } fails { No, std.sys.IoError } {
+    for l in text_of(s.path("package.json"))?.lines() { if l.trim().starts_with("\"version\"") {
+        let q = l.split("\"")
+        if q.len() > 3 { return q[3].clone() }
+    } }
+    "?"
+}
+/// Reads the organ in `dir`.
+fn read_organ(dir: str) -> Found needs { std.sys.Fs } fails { No, std.sys.IoError } {
+    let text = text_of("$dir/package.blood")?
+    if text.is_empty() { fail no("$dir has no package.blood, so it is no organ", "an organ's repository holds its package at the top") }
+    let m = Manifest.read(text)
+    if !good_name(m.name) { fail no("the package in $dir is called \"${m.name}\"", "names have small letters, digits and _") }
+    let o = text_of("$dir/organ.toml")?
+    let from = text_of("$dir/origin.toml")?
+    let f = Found { name: m.name.clone(), dir: dir.clone(), from: entry(from, "from"), commit: entry(from, "commit"), mark: mark(dir)?, version: entry(o, "version"), engine: entry(o, "engine"), needs: entry(o, "needs"), manifest: m }
+    let demo = text_of("$dir/demo/package.blood")?
+    if !demo.is_empty() { f.demo = .Some(Manifest.read(demo)) }
+    let b = Brings {}
+    for p in tree(dir)? {
+        f.files += 1
+        if p.ends_with(".blood") && !p.ends_with("_tests.blood") && !p.starts_with("demo/") && p != "package.blood" { b.read(f.name, text_of("$dir/$p")?) }
+    }
+    f.brings = b
+    f
+}
+/// 0.2 of 0.2.7.
+fn minor(v: str) -> str {
+    let p = v.split(".")
+    if p.len() < 2 { v.clone() } else { "${p[0]}.${p[1]}" }
+}
+fn Found.knows(f: Found, engine: str) -> str {
+    if f.engine.is_empty() { return "it does not say with which versions of the engine it was tried; this is $engine" }
+    let those = tidy(f.engine)
+    for v in f.engine.split(",") { if minor(v.trim()) == minor(engine) { return "tried with $those, and this is $engine" } }
+    "tried with $those, not with this one, $engine: it may need changes"
+}
+/// What it may touch, one sentence each, and the words that `--allow` must hold for it.
+fn Found.touches(f: Found) -> (Vec<str>, Vec<str>) {
+    let (say, ask): (Vec<str>, Vec<str>) = ([], [])
+    let caps = f.manifest.caps ?? []
+    if !f.manifest.c_code && caps.all({ c => !plain(c).1 }) { say.push("by itself nothing outside the game: no files, no network, no clock, no programs") }
+    // True of every organ, whatever it depends on: a function may ask its caller for anything the caller has, and a game has all of the engine.
+    let which = if f.brings.asks { "it HAS functions that ask for `rhi.Host`, `rhi.Plat` or the like: one that your game calls" } else { "but a function of it that asks for `rhi.Host`, `rhi.Plat` or the like, if your game calls it," }
+    say.push("$which gets FILES, saves and the NETWORK as your game has them")
+    for c in caps {
+        let (words, risky) = plain(c)
+        say.push(words)
+        if risky { ask.push(std.text.ascii_lower_str(c)) }
+    }
+    if f.manifest.c_code {
+        say.push("holds or calls C CODE of its own, which may do anything")
+        ask.push("c")
+    }
+    for n in f.manifest.needs {
+        if n.name == "rhi" { say.push("draws with the graphics card itself") }
+        n.outside("", mut say, mut ask)
+    }
+    // Beside the game itself, but on the same computer: whoever tests the engine runs its tests, and whoever tries it out its demo.
+    for c in f.manifest.test_caps { beside("tests", c, mut say, mut ask) }
+    for n in f.manifest.test_needs { n.outside("tests", mut say, mut ask) }
+    if f.demo is .Some(d) {
+        for c in d.caps ?? [] { beside("demo", c, mut say, mut ask) }
+        if d.c_code {
+            say.push("its DEMO holds or calls C CODE of its own, which may do anything")
+            ask.push("demo-c")
+        }
+        for n in d.needs { n.outside("demo", mut say, mut ask) }
+    }
+    if !f.manifest.odd.is_empty() { say.push("NOBODY KNOWS WHAT ELSE: its package.blood cannot be read for certain") }
+    (say, ask)
+}
+fn beside(who: str, cap: str, mut say: Vec<str>, mut ask: Vec<str>) {
+    let (words, risky) = plain(cap)
+    if !risky { return }
+    say.push("its ${std.text.ascii_upper_str(who)} $words")
+    ask.push("$who-${std.text.ascii_lower_str(cap)}")
+}
+/// A library that is neither the engine's nor an organ.
+fn Need.outside(n: Need, who: str, mut say: Vec<str>, mut ask: Vec<str>) {
+    let (whose, word) = if who.is_empty() { ("", "") } else { ("for its ${std.text.ascii_upper_str(who)}: ", "$who-") }
+    if n.source.starts_with(".Git") {
+        say.push("${whose}brings along the library ${n.name}: ${tidy(n.source)}")
+        if !ask.contains("${word}libraries") { ask.push("${word}libraries") }
+    } else if n.source == ".Blood" && n.ffi {
+        say.push("${whose}Blood's package ${n.name} calls C CODE for it")
+        if !ask.contains("${word}c") { ask.push("${word}c") }
+    }
+}
+/// Refuses what cannot be read for certain, so that what we say about an organ is true, and nothing but a name goes into the source of a game.
+fn Found.sound(f: Found) fails { No } {
+    let plainly = "ask its author to write it as `bones organ new` does"
+    if !f.manifest.odd.is_empty() { fail no("the package.blood of ${f.name} cannot be read for certain (${f.manifest.odd}), so nobody could say what it may touch", plainly) }
+    if f.demo is .Some(d) {
+        if !d.odd.is_empty() { fail no("the package.blood of the demo of ${f.name} cannot be read for certain (${d.odd}), so nobody could say what it may touch", plainly) }
+        if d.caps.is_none() { fail no("the demo of ${f.name} does not say what it may touch: its package.blood has no `caps`", "ask its author to write them down; `caps: [.Scheduler]` is enough for most") }
+    }
+    if f.brings.organ.is_empty() { fail no("${f.name} holds no organ: nothing in it says `impl organ.Organ for …`", "it may be a library: blood pkg add") }
+    if !f.brings.sound(f.name) { fail no("the organ in ${f.name} is called \"${tidy(f.brings.organ)}\", which is not the name of a struct in namespace ${f.name}", plainly) }
+}
+/// Stands beside every question whether to add an organ, and in docs/ORGANS.md.
+const TRUST: str = "An organ is source code that becomes part of your game. Read it, and add only organs from authors you trust."
+fn last(p: str) -> str {
+    let w = p.split("/")
+    w[w.len() - 1].clone()
+}
+fn line(what: str, text: str) -> str { "  ${what}${"            "[0..12 - what.len()]}$text\n" }
+/// Everything about an organ that is worth knowing before it is let in.
+fn Found.report(f: Found, engine: str) -> str {
+    let o = "${f.name}${if f.version.is_empty() { "" } else { " ${tidy(f.version)}" }}: ${tidy(f.manifest.about)}\n"
+    if !f.from.is_empty() { o.push(line("from", "${f.from}${if f.commit.is_empty() { "" } else { ", commit ${f.commit[0..std.num.min(12u64, f.commit.len())]}" }}, ${f.files} files")) }
+    let (full, steer) = ([p.clone() for p in f.left if filled(last(p))], [p.clone() for p in f.left if !filled(last(p))])
+    if !full.is_empty() { o.push(line("left out", "${tidy(std.text.join(full, ", "))}: folders that tools fill")) }
+    if !steer.is_empty() { o.push(line("left out", "${tidy(std.text.join(steer, ", "))}: files that steer editors, agents or git")) }
+    let b = f.brings
+    let l: Vec<str> = []
+    if b.controls.len() > 0 { l.push("controls: ${tidy(std.text.join(b.controls, "; "))}") }
+    if b.blocks.len() > 0 { l.push("blocks for scenes: ${std.text.join(b.blocks, ", ")}") }
+    if b.settings.len() > 0 { l.push("settings: ${tidy(std.text.join(b.settings, "; "))}") }
+    if b.sounds + b.models > 0 { l.push("${b.sounds} sounds, ${b.models} models") }
+    o.push(line("brings", if l.is_empty() { "rules only" } else { std.text.join(l, "\n              ") }))
+    let (say, _) = f.touches()
+    o.push(line("may touch", std.text.join(say, "\n              ")))
+    o.push(line("engine", f.knows(engine)))
+    if !f.needs.is_empty() { o.push(line("needs", tidy(f.needs))) }
+    o
+}
+
+/// Whether the name is free for an organ from elsewhere.
+fn Shop.free(s: Shop, name: str) needs { std.sys.Fs } fails { No, std.sys.IoError } {
+    for d in ["engine", "games", "tools"] { if s.has("$d/$name")? { fail no("the name $name is taken by $d/$name", "ask its author for another name, or add a fork that has one") } }
+    if name is "math" | "image" | "std" | "main" { fail no("the name $name belongs to Blood", "ask its author for another name") }
+}
+/// Fetches the organ and those it needs into build/, reads them, and refuses what cannot work. Changes nothing in the workspace.
+fn Shop.gather(s: Shop, first: Address) -> Vec<Found> needs { std.sys.Fs, std.sys.Process } fails { No, std.sys.IoError } {
+    let out: Vec<Found> = []
+    let work: Vec<Address> = [first.clone()]
+    let next: u64 = 0
+    while next < work.len() {
+        let a = work[next].clone()
+        next += 1
+        if out.len() > 30 { fail no("it needs more than 30 other organs", "that cannot be meant") }
+        let to = s.path("build/organs/new/${out.len()}")
+        std.sys.Fs.remove_tree(to)?
+        std.sys.Fs.make_dir_all(to)?
+        let (commit, left) = s.fetch(a, to)?
+        let f = read_organ(to)?
+        f.from = a.text.clone()
+        f.commit = commit
+        f.left = left
+        if out.any({ x => x.name == f.name }) { continue }
+        s.free(f.name)?
+        f.sound()?
+        if f.manifest.caps.is_none() { fail no("${f.name} does not say what it may touch: its package.blood has no `caps`", "ask its author to write them down; `caps: [.Scheduler]` is enough for most") }
+        let theirs = f.manifest.test_needs.clone()
+        if f.demo is .Some(d) { for n in d.needs { theirs.push(n.clone()) } }
+        for n in theirs { if n.source.starts_with(".Path") { fail no("the tests or the demo of ${f.name} want a folder that is not part of it: ${n.name}", "ask its author to name the package without a path") } }
+        for n in f.manifest.needs {
+            if n.source.starts_with(".Path") { fail no("${f.name} wants a folder that is not part of it: ${n.name}, ${tidy(n.source)}", "ask its author to name it in organ.toml under needs") }
+            if !n.source.is_empty() || s.has("engine/${n.name}")? || s.has("organs/${n.name}")? { continue }
+            let known = false
+            for x in f.needs.split(",") {
+                let w = [y.clone() for y in x.trim().split(" ") if !y.is_empty()]
+                if w.len() == 2 && w[0] == n.name {
+                    known = true
+                    let sub = Address.read(w[1], { _p => false })?
+                    if !work.contains(sub) { work.push(sub) }
+                }
+            }
+            if !known { fail no("${f.name} needs ${n.name}, which is neither in the engine nor here, and it does not say where to find it", "add that organ first, or ask its author to name it in organ.toml under needs") }
+        }
+        out.push(f)
+    }
+    out
+}
+/// Remembers what a preview showed, so that `--yes` takes exactly that.
+fn Shop.shown(s: Shop, what: str) -> str { s.path("build/organs/seen/${std.text.fmt_hex_u64(number(what), 16)}") }
+@overflow(wrap) fn number(t: str) -> u64 {
+    let h: u64 = 0xcbf29ce484222325
+    for b in std.bytes.of_str(t) { h = (h ^ b.to_u64()) * 0x100000001b3u64 }
+    h
+}
+fn Shop.game(s: Shop, game: str) needs { std.sys.Fs } fails { No, std.sys.IoError } {
+    if !good_name(game) || !s.has("games/$game/package.blood")? { fail no("there is no game \"$game\"", "bones list shows them") }
+}
+
+fn Shop.add(s: Shop, what: str, game: str, w: Words) -> str needs { std.sys.Fs, std.sys.Process } fails { No, std.sys.IoError } {
+    if !game.is_empty() { s.game(game)? }
+    if good_name(what) && s.has("organs/$what/package.blood")? {
+        if game.is_empty() { fail no("$what is here already", "name the game that shall have it: bones organ add $what GAME") }
+        let f = read_organ(s.path("organs/$what"))?
+        f.sound()?
+        let note = s.shown("$what here")
+        let seen = "${f.mark}\n"
+        let was = text_of(note)?
+        if !w.yes || was != seen {
+            std.sys.Fs.make_dir_all(parent(note))?
+            std.sys.write_text(note, seen)?
+            let o = f.report(s.engine()?)
+            let again = "bones organ add $what $game --yes"
+            if w.yes { fail no("$o\n${if was.is_empty() { "Nobody had looked at this yet" } else { "It has changed since you looked" }}, so nothing has been changed in $game", "$TRUST If you want it: $again") }
+            return "$o\nNothing has been changed in $game.\n$TRUST\nIf you want it there:\n  $again"
+        }
+        let j = s.journal("$what into $game")?
+        let said = s.wire(f, game, mut j)?
+        return "$said\nundo with: bones organ undo"
+    }
+    let at = split_tag(what).0
+    let there = !what.is_empty() && std.sys.Fs.exists(what)? || !at.is_empty() && std.sys.Fs.exists(at)?
+    let a = if there { local(what)? } else { Address.read(what, { _p => false })? }
+    let all = s.gather(a)?
+    let engine = s.engine()?
+    let o = ""
+    let (asks, seen): (Vec<str>, str) = ([], "")
+    for f in all {
+        o.push(f.report(engine))
+        o.push("\n")
+        seen.push("${f.name} ${f.commit} ${f.mark}\n")
+        let (_, ask) = f.touches()
+        for x in ask { if !asks.contains(x) { asks.push(x.clone()) } }
+    }
+    let allowed = w.allow.split(" ")
+    let open = [x.clone() for x in asks if !allowed.contains(x)]
+    let allow = if asks.is_empty() { "" } else { " --allow \"${std.text.join(asks, " ")}\"" }
+    let again = "bones organ add ${quoted(what)}${if game.is_empty() { "" } else { " $game" }}$allow --yes"
+    let note = s.shown(a.text)
+    if !w.yes {
+        std.sys.Fs.make_dir_all(parent(note))?
+        std.sys.write_text(note, seen)?
+        if a.tag.is_empty() && !a.folder { o.push("This has no tag: what it is may change from day to day. Better name one, as in @v0.1.0.\n") }
+        o.push("Nothing has been changed, and nothing of it was run.\n$TRUST\nIf you want it:\n  $again")
+        return o
+    }
+    let was = text_of(note)?
+    if was.is_empty() {
+        std.sys.Fs.make_dir_all(parent(note))?
+        std.sys.write_text(note, seen)?
+        fail no("${o}Nobody had looked at this yet, so nothing has been changed", "$TRUST If you want it: $again")
+    }
+    if was != seen { fail no("it is no longer what you were shown: its source has changed since", "look again: bones organ add ${quoted(what)}${if game.is_empty() { "" } else { " $game" }}") }
+    if open.len() > 0 { fail no("${o}it may touch more than the game, and you have not allowed that: ${std.text.join(open, ", ")}", "$TRUST If you want it: $again") }
+    let j = s.journal("$what")?
+    let i = all.len()
+    // Those that are needed go first.
+    while i > 0 {
+        i -= 1
+        let f = all[i]
+        let to = "organs/${f.name}"
+        if s.has(to)? {
+            let old = read_organ(s.path(to))?
+            if old.mark == f.mark {
+                o.push("$to is here already, just the same\n")
+                continue
+            }
+            if old.from.is_empty() { fail no("$to exists and is your own", "rename one of them") }
+            if old.mark != entry(text_of(s.path("$to/origin.toml"))?, "mark") { fail no("$to was changed here, and a new version would undo that", "keep it, or offer the change to its author and move $to away") }
+            j.take(s, to)?
+            o.push("$to: ${old.version} from ${old.from} makes room\n")
+        }
+        std.sys.write_text("${f.dir}/origin.toml", "# Written by bones organ add: where this came from. Its files are kept as they were there.\nfrom = \"${f.from}\"\ncommit = \"${f.commit}\"\nmark = \"${f.mark}\"\n")?
+        std.sys.Fs.make_dir_all(s.path("organs"))?
+        std.sys.Fs.rename(f.dir, s.path(to))?
+        j.made(to, f.mark)?
+        o.push("added $to\n")
+    }
+    if game.is_empty() { o.push("no game has it yet: bones organ add ${all[0].name} GAME") } else { o.push(s.wire(all[0], game, mut j)?) }
+    o.push("\nundo with: bones organ undo")
+    o
+}
+/// For a line that somebody copies into a shell.
+fn quoted(s: str) -> str { if all_of(s, "._-+/:@~") { s.clone() } else { "'${s.replace("'", "'\\''")}'" } }
+fn local(what: str) -> Address needs { std.sys.Fs } fails { No, std.sys.IoError } {
+    if std.sys.Fs.exists(what)? { return Address { text: what.clone(), url: what.clone(), tag: "", folder: true } }
+    let (at, tag) = split_tag(what)
+    if !good_tag(tag) { fail no("\"$tag\" is not a tag", "use letters, digits, dots and dashes, such as v0.1.0") }
+    Address { text: what.clone(), url: at, tag, folder: true }
+}
+
+fn Shop.blood(s: Shop, dir: str, args: Vec<str>) needs { std.sys.Fs, std.sys.Process } fails { No, std.sys.IoError } {
+    let a: Vec<str> = [if s.has("tools/blood")? { std.sys.Fs.resolve(s.path("tools/blood"))? } else { "blood" }]
+    for x in args { a.push(x.clone()) }
+    let r = run(a, dir)?
+    if !(r.status is .Code { code: 0 }) { fail no("blood ${std.text.join(args, " ")} said:\n${r.stderr.trim()}${r.stdout.trim()}", "nothing was changed in this game") }
+}
+/// Writes the two lines a game needs: the dependency, and the field in its struct of organs.
+fn Shop.wire(s: Shop, f: Found, game: str, mut j: Journal) -> str needs { std.sys.Fs, std.sys.Process } fails { No, std.sys.IoError } {
+    let home = "games/$game"
+    let own = Manifest.read(text_of(s.path("$home/package.blood"))?)
+    let caps = f.manifest.caps ?? []
+    if own.caps is .Some(have) { for c in caps { if !have.contains(c) { fail no("${f.name} asks for .$c, which $game itself may not use", "if $game shall have it, write .$c into `caps` of $home/package.blood yourself, then again") } } }
+    if own.needs.any({ n => n.name == f.name }) { return "$game has ${f.name} already" }
+    let place = s.struct_of(home)?
+    let value = if f.brings.opens { "" } else { " = ${f.brings.organ} {}" }
+    let field = "${f.name}: ${f.brings.organ}$value"
+    let args: Vec<str> = ["pkg", "add", "../../organs/${f.name}"]
+    if caps.len() > 0 {
+        args.push("--caps")
+        args.push(std.text.join(caps, ","))
+    }
+    if f.manifest.c_code { args.push("--allow-ffi") }
+    j.edit(s, "$home/package.blood")?
+    s.blood(s.path(home), args)?
+    let o = "$home/package.blood: depends on ${f.name}\n"
+    if place is .Some(p) {
+        j.edit(s, p)?
+        std.sys.write_text(s.path(p), insert_field(text_of(s.path(p))?, field) ?? "")?
+        o.push("$p: $field\n")
+        if f.brings.opens { o.push("It makes things on the graphics card, so give it a value where the struct is filled: ${f.name}: ${f.brings.organ}.open(k.frame)\n") }
+    } else { o.push("$game has no organs yet. Write this into it once (docs/ORGANS.md, \"A game that takes organs\"):\n  @derive(organ.Set, logic.State) pub struct Organs { $field }\n") }
+    if f.brings.blocks.len() > 0 { o.push("put into a scene: ${std.text.join(f.brings.blocks, ", ")}\n") }
+    if !f.brings.controls.is_empty() { o.push("look whether its keys are free: ${tidy(std.text.join(f.brings.controls, "; "))}\n") }
+    j.settle(s)?
+    o.push("next: bones check, then bones screenshot $game")
+    o
+}
+/// The file of a game that holds its struct of organs.
+fn Shop.struct_of(s: Shop, home: str) -> Option<str> needs { std.sys.Fs } fails { No, std.sys.IoError } {
+    for p in tree(s.path(home))? { if p.ends_with(".blood") && !p.ends_with("_tests.blood") && insert_field(text_of(s.path("$home/$p"))?, "x").is_some() { return .Some("$home/$p") } }
+    .None
+}
+/// From the brace that opens the struct with `organ.Set` to the one that closes it.
+fn struct_span(text: str) -> Option<(u64, u64)> {
+    let from: u64 = 0
+    while find(text, "@derive(", from) is .Some(d) {
+        from = d + 8
+        let start = "${text[line_start(text, d)..d]}"
+        if start.contains("//") { continue }
+        let end = find(text, ")", d) ?? text.len()
+        if !text[d..end].contains("organ.Set") { continue }
+        let open = find(text, "{", end) ?? text.len()
+        if !text[end..open].contains("struct ") { continue }
+        let depth: u32 = 0
+        for i in open..text.len() {
+            if text.byte(i) == 123 { depth += 1 } else if text.byte(i) == 125 {
+                depth -= 1
+                if depth == 0 { return .Some((open, i)) }
+            }
+        }
+    }
+    .None
+}
+fn line_start(text: str, at: u64) -> u64 {
+    let i = at
+    while i > 0 && text.byte(i - 1) != 10 { i -= 1 }
+    i
+}
+/// Puts a field at the end of the struct of organs. `.None` when there is no such struct.
+pub fn insert_field(text: str, field: str) -> Option<str> {
+    let .Some(span) = struct_span(text) else { return .None }
+    let (open, close) = span
+    let body = "${text[open + 1..close]}"
+    let inside = if body.trim().is_empty() { "\n    $field\n" } else if body.contains("\n") { "${body.trim_end()}\n    $field\n" } else { " ${body.trim()}, $field " }
+    .Some("${text[0..open + 1]}$inside${text[close..text.len()]}")
+}
+/// Takes the field `name` out again, with the comments above it.
+pub fn remove_field(text: str, name: str) -> Option<str> {
+    let .Some(span) = struct_span(text) else { return .None }
+    let (open, close) = span
+    let body = "${text[open + 1..close]}"
+    let kept: Vec<str> = []
+    let gone = false
+    if body.contains("\n") {
+        for l in body.split("\n") {
+            if l.trim().starts_with("$name:") && !gone {
+                gone = true
+                while kept.len() > 0 && kept[kept.len() - 1].trim().starts_with("//") { kept.truncate(kept.len() - 1) }
+            } else { kept.push(l.clone()) }
+        }
+        if !gone { return .None }
+        let left = std.text.join(kept, "\n")
+        return .Some("${text[0..open + 1]}${if left.trim().is_empty() { "" } else { left }}${text[close..text.len()]}")
+    }
+    for p in parts("{$body}") { if p.starts_with("$name:") { gone = true } else { kept.push(p.clone()) } }
+    if !gone { return .None }
+    .Some("${text[0..open + 1]}${if kept.is_empty() { "" } else { " ${std.text.join(kept, ", ")} " }}${text[close..text.len()]}")
+}
+
+/// The blocks of every organ the package in `home` uses, and of those they use, as text for `scene.Schemas.add_text`.
+fn Shop.words(s: Shop, home: str) -> str needs { std.sys.Fs } fails { No, std.sys.IoError } {
+    let out = ""
+    let seen: Vec<str> = []
+    let work: Vec<str> = [home.clone()]
+    let next: u64 = 0
+    while next < work.len() {
+        for n in Manifest.read(text_of(s.path("${work[next]}/package.blood"))?).needs {
+            if seen.contains(n.name) || !s.has("organs/${n.name}/package.blood")? { continue }
+            seen.push(n.name.clone())
+            work.push("organs/${n.name}")
+            out.push(read_organ(s.path("organs/${n.name}"))?.brings.words)
+        }
+        next += 1
+    }
+    out
+}
+fn Shop.users(s: Shop, name: str) -> Vec<str> needs { std.sys.Fs } fails { No, std.sys.IoError } {
+    let out: Vec<str> = []
+    for d in ["games", "organs"] { if s.has(d)? { for e in std.sys.Fs.list(s.path(d))? {
+        let t = text_of(s.path("$d/${e.name}/package.blood"))?
+        if t.contains(name) && Manifest.read(t).needs.any({ n => n.name == name }) { out.push(if d == "games" { e.name.clone() } else { "the organ ${e.name}" }) }
+    } } }
+    out
+}
+fn Shop.remove(s: Shop, name: str, game: str) -> str needs { std.sys.Fs, std.sys.Process } fails { No, std.sys.IoError } {
+    if !good_name(name) || !s.has("organs/$name/package.blood")? { fail no("there is no organ \"$name\"", "bones organ list shows them") }
+    if game.is_empty() {
+        let who = s.users(name)?
+        if who.len() > 0 { fail no("$name is still used by ${std.text.join(who, ", ")}", "take it out there first: bones organ remove $name GAME") }
+        let f = read_organ(s.path("organs/$name"))?
+        if f.from.is_empty() { fail no("organs/$name is your own, not one that was added", "delete it yourself if you mean it") }
+        let j = s.journal("$name is gone")?
+        j.take(s, "organs/$name")?
+        return "organs/$name is out of the workspace\nundo with: bones organ undo"
+    }
+    s.game(game)?
+    let home = "games/$game"
+    if !Manifest.read(text_of(s.path("$home/package.blood"))?).needs.any({ n => n.name == name }) { fail no("$game does not have $name", "bones organ list shows who has what") }
+    let j = s.journal("$name out of $game")?
+    j.edit(s, "$home/package.blood")?
+    s.blood(s.path(home), ["pkg", "remove", name.clone()])?
+    let o = "$home/package.blood: no longer depends on $name\n"
+    for p in tree(s.path(home))? { if p.ends_with(".blood") && p != "package.blood" {
+        let text = text_of(s.path("$home/$p"))?
+        if remove_field(text, name) is .Some(t) {
+            j.edit(s, "$home/$p")?
+            std.sys.write_text(s.path("$home/$p"), t)?
+            o.push("$home/$p: the field $name is out\n")
+            text = t
+        }
+        let n: u64 = 0
+        for l in text.lines() {
+            n += 1
+            if l.contains(".$name.") || l.contains("$name.") && !l.trim().starts_with("//") { o.push("still speaks of it: $home/$p:$n: ${l.trim()}\n") }
+        }
+    } else if p.ends_with(".scene") {
+        let f = read_organ(s.path("organs/$name"))?
+        let n: u64 = 0
+        for l in text_of(s.path("$home/$p"))?.lines() {
+            n += 1
+            for b in f.brings.blocks { if l.trim() == b || l.trim().starts_with("$b ") { o.push("still speaks of it: $home/$p:$n: ${l.trim()}\n") } }
+        }
+    } }
+    j.settle(s)?
+    o.push("undo with: bones organ undo")
+    o
+}
+fn Shop.list(s: Shop) -> str needs { std.sys.Fs } fails { No, std.sys.IoError } {
+    if !s.has("organs")? { return "no organs yet: bones organ new NAME, or bones organ add SOURCE GAME" }
+    let engine = s.engine()?
+    let o = "engine $engine\n"
+    for e in std.sys.Fs.list(s.path("organs"))? {
+        if e.kind != .Dir || !s.has("organs/${e.name}/package.blood")? { continue }
+        let f = read_organ(s.path("organs/${e.name}"))?
+        o.push("${f.name}${if f.version.is_empty() { "" } else { " ${tidy(f.version)}" }}: ${tidy(f.manifest.about)}\n")
+        if f.from.is_empty() { o.push(line("from", "here")) } else {
+            let same = f.mark == entry(text_of(s.path("organs/${e.name}/origin.toml"))?, "mark")
+            o.push(line("from", "${f.from}${if f.commit.is_empty() { "" } else { ", commit ${f.commit[0..std.num.min(12u64, f.commit.len())]}" }}${if same { "" } else { "; CHANGED here since" }}"))
+            o.push(line("engine", f.knows(engine)))
+        }
+        let who = s.users(f.name)?
+        o.push(line("used by", if who.is_empty() { "nobody" } else { std.text.join(who, ", ") }))
+        let (say, _) = f.touches()
+        o.push(line("may touch", std.text.join(say, "; ")))
+    }
+    "${o.trim_end()}"
+}
+/// Copies the demo of an organ to games/, where games can be built, or with `--keep` the edited copy back.
+fn Shop.demo(s: Shop, name: str, w: Words) -> str needs { std.sys.Fs } fails { No, std.sys.IoError } {
+    let from = "organs/$name/demo"
+    let to = "games/${name}_demo"
+    if !good_name(name) || !s.has("$from/package.blood")? { fail no("the organ \"$name\" has no demo", "an organ keeps a small game in its folder demo/") }
+    let there = s.has(to)?
+    let same = there && mark(s.path(to))? == mark(s.path(from))?
+    if same { return "$to is the demo of $name: bones screenshot ${name}_demo" }
+    if w.keep {
+        if !there { fail no("there is no $to to take back", "bones organ demo $name makes it") }
+        std.sys.Fs.remove_tree(s.path(from))?
+        let _ = copy_tree(s.path(to), s.path(from))?
+        return "$from is now what $to was edited to"
+    }
+    if there && !w.fresh { fail no("$to differs from $from", "--keep takes the changes back into the organ, --fresh throws them away") }
+    std.sys.Fs.remove_tree(s.path(to))?
+    let _ = copy_tree(s.path(from), s.path(to))?
+    "copied $from to $to: a game like any other. Edit it there, then: bones organ demo $name --keep\nnext: bones screenshot ${name}_demo"
+}
