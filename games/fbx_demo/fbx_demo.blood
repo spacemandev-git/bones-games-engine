@@ -1,0 +1,180 @@
+/// A fox from `cast` is written as an FBX file with its skeleton, pictures and two takes. Everything on the screen comes from the
+/// bytes of that file: first the bare model and its bones, then its colours, then it walks out into a meadow.
+///
+/// Drag to turn, wheel to come nearer, Space from the start, Left and Right change the take, B shows the bones.
+/// `STAGE=seconds` begins at that moment, `KEEP=fox.fbx` (native) also writes the file. `FILM` films it, see `games/film`.
+namespace fbx_demo
+
+/// Moments in seconds: bones all there, colours rise, the figure starts to walk while the world opens.
+const KEY_B: u32 = 5
+const COLOUR: f32 = 1.2
+const MOVE: f32 = 2.4
+
+pub struct Game {
+    app: app.App
+    film: film.Film
+    frame: gfx.Frame
+    figure: Figure
+    bones: Bones
+    room: Room
+    world: World
+    /// Seconds since the start of the piece.
+    t: f32 = 0.0
+    take: u64 = 0
+    /// How far the figure has come, and since when it does this take.
+    gone: f32 = 0.0
+    since: f32 = 0.0
+    x_ray: bool = false
+    yaw: f32 = 0.0
+    pitch: f32 = 0.0
+    near: f32 = 1.0
+}
+fn ms() -> f64 needs { rhi.Plat } { rhi.Plat.now_ms() }
+fn round1(x: f64) -> f64 { (x * 10.0).round() / 10.0 }
+
+pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    let a = app.App.open("Bones: a figure from an FBX file", 1280, 720)
+    let f = gfx.Frame.new()
+    let crew = film.Film.open(mut a, mut f)
+    f.set_sky(gfx.Sky { wgsl: gfx.SKY_PAINTED })
+    let figure = try {
+        let t0 = ms()
+        let file = written()?
+        let t1 = ms()
+        if app.env("KEEP") is .Some(p) && rhi.Plat.is_web() == 0 { let _ = rhi.Plat.file_write(p, file) }
+        let g = Figure.read(f, file)?
+        app.log("fox.fbx: ${file.len() / 1024} KB, written in ${round1(t1 - t0)} ms, read and uploaded in ${round1(ms() - t1)} ms; ${g.rig.len()} joints, takes: ${std.text.join([t.name.clone() for t in g.takes], ", ")}")
+        g
+    } catch { cast.Bad { why } => none(f, mut a, why), gltf.Error { message } => none(f, mut a, message), anim.Bad { why } => none(f, mut a, why) }
+    let g = Game { bones: Bones.new(f, 128), room: Room.new(f), world: World.new(mut f), app: a, film: crew, figure, frame: f }
+    g.t = (std.num.parse_f64(app.env("STAGE") ?? "0") ?? 0.0).to_f32()
+    g
+}
+fn none(f: gfx.Frame, mut a: app.App, why: str) -> Figure needs { rhi.Host, rhi.Plat } {
+    app.log(why)
+    a.quit = true
+    Figure { batch: gfx.Batch.new(f), look: rhi.Buffer {} }
+}
+fn Game.control(mut g: Game) {
+    let i = g.app.input
+    if i.button[0] {
+        g.yaw -= i.mouse_dx * 0.006
+        g.pitch = (g.pitch + i.mouse_dy * 0.004).clamp(-0.12, 0.9)
+    }
+    g.near = (g.near * (-i.wheel * 0.08).exp()).clamp(0.45, 2.5)
+    if i.hit(KEY_B) { g.x_ray = !g.x_ray }
+    if i.hit(app.KEY_SPACE) {
+        g.t = 0.0
+        g.gone = 0.0
+        g.since = 0.0
+    }
+    let n = g.figure.takes.len()
+    if n > 0 && i.hit(app.KEY_RIGHT) { g.take = (g.take + 1) % n }
+    if n > 0 && i.hit(app.KEY_LEFT) { g.take = (g.take + n - 1) % n }
+}
+fn ease(a: f32, b: f32, t: f32) -> f32 { std.f32.smoothstep(a, b, t) }
+
+pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    if !g.app.begin() { return }
+    g.film.begin(mut g.app)
+    if g.film.on { g.t = g.film.t } else {
+        g.control()
+        g.t += g.app.dt
+        // The path ends after a while: from the start again.
+        if g.gone > 90.0 { g.t = 0.0 }
+    }
+    let t = g.t
+    // The first step swells within a quarter of a second; the take and the way go together, so no foot slides.
+    let go = ease(MOVE - 0.10, MOVE + 0.30, t)
+    if t < MOVE - 0.10 {
+        g.gone = 0.0
+        g.since = 0.0
+    } else {
+        g.since += g.app.dt
+        if g.take < g.figure.takes.len() { g.gone += g.figure.takes[g.take].speed() * go * g.app.dt }
+    }
+    g.figure.stand(g.take, g.since, go)
+    let at = v3(0.0, 0.0, -g.gone)
+    let place = math.Mat4.from_translation(at)
+    // Colours rise from the soles to the ears in seven tenths of a second.
+    let line = -0.15 + 2.1 * ease(COLOUR - 0.12, COLOUR + 0.62, t)
+    let glow = ease(COLOUR - 0.12, COLOUR + 0.05, t) * (1.0 - ease(COLOUR + 0.45, COLOUR + 0.66, t))
+    rhi.write_f32(g.figure.look, 0, [line, glow * 3.0, 0.0, 0.0])
+    let seen = if g.x_ray { 1.0 } else { (0.35 + 0.65 * ease(-0.1, 0.55, t)) * (1.0 - ease(COLOUR + 0.25, COLOUR + 0.75, t)) }
+    g.bones.set(g.figure, place, seen)
+    let hole = std.f32.max(t - MOVE, 0.0)
+    let reach = if t < MOVE { 0.0 } else { 0.35 + 26.0 * hole * hole * 3.2 + hole * 9.0 }
+    let open = reach > 118.0
+    rhi.write_f32(g.room.look, 0, [at.x, at.z, reach, 0.0])
+    g.figure.batch.clear()
+    let nodes = g.figure.rig.nodes(g.figure.world, g.figure.model)
+    if g.figure.takes.len() > 0 { g.figure.batch.push_posed(g.figure.id, place, nodes, []) }
+    g.figure.batch.upload()
+
+    // Ahead and to the side of the figure, drawing back as it comes.
+    let back = ease(MOVE - 0.4, MOVE + 2.2, t)
+    let (yaw, pitch) = (g.yaw + 0.62 - 0.05 * std.f32.min(t, 8.0), g.pitch + 0.10 + 0.03 * back)
+    let away = (3.3 - 0.10 * std.f32.min(t, MOVE) + 0.45 * back) * g.near
+    // The figure stands right of the middle; words have room on the left.
+    let target = at.add(v3(yaw.cos(), 0.0, yaw.sin()).scale(0.42 + 0.28 * back)).add(v3(0.0, 0.84 + 0.08 * back, 0.0))
+    let eye = target.add(v3(yaw.sin() * pitch.cos(), pitch.sin(), -(yaw.cos() * pitch.cos())).scale(away))
+    eye.y = std.f32.max(eye.y, g.world.land.height(eye.x, eye.z) + 0.25)
+    let env = gfx.Environment {
+        sun_dir: v3(0.80, 0.50, -0.08), sun_color: v3(13.0, 8.6, 4.6), zenith: v3(0.22, 0.34, 0.60), horizon: v3(1.25, 0.92, 0.62), ground: v3(0.10, 0.09, 0.055)
+        fog_density: 0.0026, fog_falloff: 0.05, wind: v3(2.6, 0.0, 1.0), gust: 0.5, shadow_distance: 90.0, contact: 0.0
+    }
+    let (cam, air) = g.film.view(mut g.frame, g.app, gfx.Camera { eye, target, fov: 0.62 }, env)
+    g.frame.begin(g.app.w, g.app.h, g.app.time, cam, air, [])
+    g.world.forest.sync(mut g.world.scatter)
+    g.world.turf.upload(g.frame)
+    g.world.grass.upload(g.frame, g.world.land, [math.Vec4.new(at.x, 0.1, at.z, 0.34)])
+    let c = rhi.Cmd.new()
+    g.world.forest.compute(g.frame, mut c)
+    g.world.grass.compute(g.frame, g.world.turf, mut c)
+    for k in g.frame.shadows() {
+        g.frame.begin_shadow(mut c, k)
+        g.figure.batch.cast(mut c)
+        if k < gfx.CASCADES && reach > 0.0 {
+            g.world.forest.cast(mut c, k)
+            g.world.grass.cast(g.world.turf, mut c, k)
+        }
+        c.end()
+    }
+    g.film.compute(g.frame, mut c)
+    g.frame.begin_opaque(mut c)
+    if reach > 0.0 || g.frames_warm() {
+        g.world.forest.draw(mut c)
+        g.world.grass.draw(g.world.turf, mut c)
+        g.world.turf.draw(mut c)
+    }
+    if !open { g.room.draw(mut c) }
+    g.figure.batch.draw(mut c)
+    g.film.sky_draw(mut c)
+    c.end()
+    g.frame.begin_late(mut c)
+    g.film.sky_late(mut c)
+    g.figure.batch.draw_late(mut c)
+    g.bones.draw(mut c)
+    c.end()
+    g.frame.finish(mut c)
+    let _ = c.submit()
+    g.film.end(mut g.app)
+    g.app.end()
+}
+/// The world is drawn behind the room at first, so that nothing is built for the first time in the moment it opens.
+fn Game.frames_warm(g: Game) -> bool { g.t < 0.5 || g.t > MOVE - 0.2 }
+pub fn main() -> u8 {
+    provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
+        let g = init()
+        while !g.app.quit { frame(mut g) }
+        if g.figure.takes.len() > 0 { 0 } else { 1 }
+    }
+}
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat, par.Web } { std.hot.box_new(init()) } }
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { rhi.Host, rhi.Plat } {
+        let g: Game = std.hot.box_take(h)
+        frame(mut g)
+        std.hot.box_put(h, move g)
+    }
+}

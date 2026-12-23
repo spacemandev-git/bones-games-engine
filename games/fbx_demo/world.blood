@@ -1,0 +1,76 @@
+namespace fbx_demo
+
+fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
+
+/// The meadow at a wood's edge, late in the day.
+struct World { land: geo.Heights, scatter: foliage.Scatter, forest: foliage.Forest, turf: foliage.Turf, grass: foliage.Grass }
+
+/// Level where the figure walks, rolling away from there.
+fn height(x: f32, z: f32) -> f32 {
+    let (u, v) = (x / 52.0, z / 52.0)
+    let h = 5.0 * ((u + v * 0.35 + 0.4).sin() * 0.5 + (v * 1.27 - u * 0.61 + 1.9).sin() * 0.33 + (u * 2.3 + v * 1.7).sin() * 0.17) + 2.0
+    let away = std.f32.max(z - 6.0, 0.0) * 0.8
+    h * std.f32.smoothstep(4.0, 46.0, (x * x + away * away).sqrt())
+}
+fn share(species: u32, weight: f32) -> foliage.Share { foliage.Share { species, weight } }
+fn World.new(mut f: gfx.Frame) -> World needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    let land = geo.Heights.from_fn(385, 1.0) { x, z => height(x, z) }
+    let recipes = [foliage.oak(), foliage.birch(), foliage.spruce(), foliage.bush(), foliage.fern(), foliage.flowers()]
+    let track: Vec<(f32, f32)> = [(std.f32.max(k.to_f32() * 5.0 - 125.0, 0.0) * std.f32.max(k.to_f32() * 5.0 - 125.0, 0.0) * 0.009, k.to_f32() * 5.0 - 120.0) for k in 0..36u32]
+    let plan = foliage.Planting {
+        seed: 11, kinds: [r.kind() for r in recipes], paths: [foliage.Path { points: track, width: 1.1 }]
+        clearings: [foliage.Clearing { x: 0.0, z: -3.0, radius: 13.0 }, foliage.Clearing { x: 0.0, z: -40.0, radius: 22.0 }, foliage.Clearing { x: 34.0, z: -4.0, radius: 33.0 }, foliage.Clearing { x: 34.0, z: -60.0, radius: 34.0 }, foliage.Clearing { x: -15.0, z: 17.0, radius: 15.0 }, foliage.Clearing { x: -34.0, z: 46.0, radius: 20.0 }]
+        rules: [
+            foliage.Rule { species: [share(0, 1.0), share(1, 0.9), share(2, 0.45)], spacing: 5.6, scale_min: 0.55, scale_max: 1.15, verge: 1.6, patch: 38.0, bare: 0.30 }
+            foliage.Rule { species: [share(3, 1.0)], spacing: 2.6, density: 0.5, verge: 1.2, near: 0, near_max: 8.0, clear: 0.9, scale_min: 0.5, scale_max: 1.2, patch: 14.0, bare: 0.3 }
+            foliage.Rule { species: [share(4, 1.0)], spacing: 1.0, density: 0.7, near: 0, near_max: 6.0, clear: 0.5, scale_min: 0.5, scale_max: 1.1, verge: 0.3, patch: 9.0, bare: 0.4 }
+            foliage.Rule { species: [share(3, 1.0), share(5, 1.2)], spacing: 2.4, density: 0.4, clear: 0.9, scale_min: 0.35, scale_max: 0.8, in_clearings: true, verge: 0.7, patch: 11.0, bare: 0.45 }
+        ]
+    }
+    let scatter = foliage.Scatter.new(move plan, land)
+    let forest = foliage.Forest.new(f, recipes, foliage.ForestDesc {})
+    forest.place(mut scatter)
+    let turf = foliage.Turf.new(f, land, foliage.TurfDesc {}) { x, z => grows(scatter, x, z) }
+    let grass = foliage.Grass.new(f, turf, foliage.GrassDesc {})
+    World { land, scatter, forest, turf, grass }
+}
+fn grows(s: foliage.Scatter, x: f32, z: f32) -> (f32, f32, f32, f32) {
+    let cover = s.cover_at(x, z)
+    let open = std.f32.smoothstep(0.75, 0.25, cover)
+    (open, cover, std.f32.smoothstep(0.7, -0.5, s.plan.path_at(x, z)), open)
+}
+
+/// The room in which a model stands before there is a world: a floor with fine lines that runs up into a plain wall, laid over
+/// whatever is there. A hole in it opens from the feet of the figure outwards.
+struct Room { pipe: rhi.Pipeline, look: rhi.Buffer, group: rhi.Group }
+const ROOM: str = """
+@group(1) @binding(0) var<uniform> look: vec4f;  // where the hole is, how far it reaches
+struct O { @builtin(position) p: vec4f, @location(0) uv: vec2f };
+struct Q { @location(0) c: vec4f, @builtin(frag_depth) z: f32 };
+@vertex fn vs(@builtin(vertex_index) i: u32) -> O { let q = vec2f(f32((i << 1u) & 2u), f32(i & 2u)); return O(vec4f(q * 2.0 - 1.0, 0.5, 1.0), vec2f(q.x, 1.0 - q.y)); }
+fn rule(p: vec2f, step: f32, d: vec2f) -> f32 { let g = abs(fract(p / step - 0.5) - 0.5) * step; let l = saturate(1.0 - g / max(d, vec2f(1e-5))); return max(l.x, l.y) * saturate(1.0 - 5.0 * max(d.x, d.y) / step); }
+@fragment fn fs(i: O) -> Q {
+  let d = normalize(bones_world_from_depth(i.uv, 0.5) - bones.eye.xyz); let t = min(-bones.eye.y / min(d.y, -0.001), 400.0); let w = bones.eye.xyz + d * t; let down = d.y < -0.002; let far = length(w.xz - look.xy);
+  // One number that grows from the feet over the floor and up the wall.
+  let r = select(26.0 + max(d.y, 0.0) * 92.0, min(far, 26.0), down); let edge = r - look.z + 0.22 * sin(atan2(w.z - look.y, w.x - look.x) * 9.0) * saturate(far * 0.3);
+  let fine = fwidth(w.xz) * 1.1;
+  if (edge < 0.0) { discard; }
+  let wall = mix(vec3f(0.40, 0.33, 0.26), vec3f(0.115, 0.095, 0.085), smoothstep(-0.06, 0.55, d.y)); var c = wall;
+  let lines = 0.16 * rule(w.xz, 0.5, fine); let s = bones_surface(vec3f(0.235, 0.205, 0.175) * (1.0 + lines), vec3f(0, 1, 0), 0.8, 0.0);
+  // Once the hole is there, the grass of the world throws shadows; what is close above the floor is left out.
+  let ground = bones_light(s, vec3f(w.x, 0.0, w.z) + bones.sun_dir.xyz * select(0.0, 1.5, look.z > 0.0), i.p.xy); if (down) { c = mix(ground, wall, smoothstep(2.5, 15.0, far)); }
+  let glow = select(0.0, exp(-edge * 2.6), look.z > 0.0); c += vec3f(1.0, 0.46, 0.14) * 2.2 * glow;
+  let z = bones.vp * vec4f(w.x, 0.0, w.z, 1.0); return Q(vec4f(c, 1.0), select(0.00001, clamp(z.z / z.w, 0.00001, 1.0), down));
+}
+"""
+fn Room.new(f: gfx.Frame) -> Room needs { rhi.Host } {
+    let layout = rhi.layout([rhi.Slot.uniform(0, rhi.FRAGMENT)])
+    let s = rhi.shader("${gfx.PRELUDE}${ROOM}")
+    let look = rhi.buffer(16, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+    Room { look, group: rhi.group(layout, [rhi.Bind.buffer(0, look)]), pipe: rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [f.layout, layout], cull: .None, depth_format: gfx.DEPTH, depth_cmp: .Always, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }] }) }
+}
+fn Room.draw(d: Room, mut c: rhi.Cmd) {
+    c.pipeline(d.pipe)
+    c.group(1, d.group)
+    c.draw(3, 1)
+}
