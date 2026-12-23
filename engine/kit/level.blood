@@ -335,6 +335,7 @@ fn Level.shape_ground(mut l: Level, mut k: Kit, f: scene.Flat) -> bool needs { r
         }
         k.batch.add(grain.on(land, math.Vec3.splat(lift)))
     } else { k.batch.add_mesh(land, geo.Material { albedo: math.Vec3.ONE, rough: 0.95 }) }
+    k.batch.name(l.ground_model, "ground", "ground")
     l.ground_body = l.world.add(phys.BodyDesc { shape: l.world.heights(g), kind: .Static, ground: geo.GRASS, friction: 0.8 })
     k.fx.set_ground(g)
     l.ground = .Some(g)
@@ -354,7 +355,9 @@ fn Level.load_prop(mut l: Level, mut k: Kit, b: scene.Block) needs { rhi.Host, r
             return
         } }
         let m = made.finish(BAKE)
-        l.props.push(Prop { key, model: k.batch.add(still(m)), hulls: made.hulls(24), box: made.bounds() })
+        let id = k.batch.add(still(m))
+        k.batch.name(id, stem(file), class_of(file))
+        l.props.push(Prop { key, model: id, hulls: made.hulls(24), box: made.bounds() })
         return
     }
     let m = (gltf.read_any(file, bytes, gltf.Options {}) catch { gltf.Error { .. } => {
@@ -378,7 +381,10 @@ fn Level.load_prop(mut l: Level, mut k: Kit, b: scene.Block) needs { rhi.Host, r
         let from = coarse_from(hi.sub(lo).length(), triangles(q).to_f32() / std.num.max(triangles(m), 1).to_f32())
         coarse.push(Coarse { model: k.batch.add(still(q)), from })
     }
-    l.props.push(Prop { key, model: k.batch.add(still(m)), hulls: parts, box: math.Aabb { min: lo, max: hi }, coarse })
+    let id = k.batch.add(still(m))
+    k.batch.name(id, stem(file), class_of(file))
+    for c in coarse { k.batch.name(c.model, stem(file), class_of(file)) }
+    l.props.push(Prop { key, model: id, hulls: parts, box: math.Aabb { min: lo, max: hi }, coarse })
 }
 /// A rigged model as it stands at rest: without bones to move it, a skin would not be drawn.
 fn still(m: geo.Model) -> geo.Model {
@@ -398,6 +404,17 @@ fn triangles(m: geo.Model) -> u64 {
     let n: u64 = 0
     for g in m.meshes { n += g.idx.len() / 3 }
     n
+}
+/// "tree" of "models/tree.txt".
+fn stem(file: str) -> str {
+    let last = file.split("/")
+    last[last.len() - 1].split(".")[0].clone()
+}
+/// What labels call a model from a file: a name that begins with a plant's is a plant.
+fn class_of(file: str) -> str {
+    let name = stem(file)
+    for w in ["tree", "grass", "flower", "bush", "fern", "pine", "oak", "birch", "palm", "reed", "shrub", "plant", "hedge", "ivy"] { if name.starts_with(w) { return "plant" } }
+    "thing"
 }
 fn prop_key(b: scene.Block) -> str { if b.has("with") { "${b.raw("file")} ${b.raw("with")}" } else { b.raw("file").to_owned() } }
 
@@ -460,6 +477,7 @@ fn Level.solid_model(mut l: Level, mut k: Kit, kind: scene.Shape, b: scene.Block
         metre_uv(mut q, size)
         k.batch.add(l.skins[n].on(q, if b.has("color") { c } else { math.Vec3.ONE }))
     } else { k.batch.add_mesh(mesh, m) }
+    k.batch.name(made, shape_word(kind), "thing")
     l.models.insert(key, made)
     made
 }
@@ -593,7 +611,10 @@ fn Level.build_house(mut l: Level, mut k: Kit, mut t: Thing, i: scene.Item, g: s
     let q = h.build()
     q.pack(48.0)
     let ids: Vec<u32> = []
-    for m in q.models { ids.push(k.batch.add(m)) }
+    for m in q.models {
+        ids.push(k.batch.add(m))
+        k.batch.name(ids[ids.len() - 1], h.kind, "building")
+    }
     for p in q.placed { t.draws.push(Draw { model: ids[p.model.to_u64()], at: i.world.mul(p.at), tint: p.tint.extend(1.0) }) }
     let (pos, rot, _) = split(i.world)
     for x in q.solids {
@@ -806,13 +827,21 @@ pub fn Level.draw(mut l: Level, mut k: Kit) {
     if l.ground_model != NONE { k.batch.push(l.ground_model, math.Mat4.IDENTITY) }
     let t = l.ticks.to_f32() * TICK
     let .Some(b) = l.built else { return }
+    // Numbers for labels, the same in every frame: a house with its doors is one thing, and so is a car; of a row, every piece.
+    let key: u32 = 1000
     for n in 0..l.things.len() {
+        let first = key
+        key += (l.things[n].draws.len() + l.things[n].folk.len()).to_u32() + 1
         if l.things[n].gone { continue }
+        let house = b.flat.items[n].block("building").is_some()
         let home = b.flat.items[n].world
         let carry = math.Mat4.IDENTITY
         if l.things[n].mover >= 0 && l.things[n].mover.to_u64() < l.moved.len() { carry = l.moved[l.things[n].mover.to_u64()] }
         let at = if l.things[n].loose != NONE { l.world.transform(l.things[n].loose).mul(l.things[n].loose_back) } else { carry.mul(home) }
+        let piece = first
         for d in l.things[n].draws {
+            k.batch.thing(piece)
+            if !house { piece += 1 }
             let (m, here) = (d.model, at.mul(d.at))
             if d.prop != NONE { for c in l.props[d.prop.to_u64()].coarse { if axis(here.w_axis).distance(k.view.eye) > c.from * axis(here.x_axis).length() { m = c.model } } }
             k.batch.push_tinted(m, here, d.tint)
@@ -826,6 +855,7 @@ pub fn Level.draw(mut l: Level, mut k: Kit) {
             }
             k.light(q)
         }
+        k.batch.thing(first)
         for d in l.things[n].leaves { k.batch.push(d.door.model, d.place.mul(d.door.at(std.f32.smoothstep(0.0, 1.0, d.open)))) }
         for r in l.things[n].ride { r.draw(mut k) }
         if l.things[n].mover >= 0 || l.things[n].loose != NONE {
@@ -835,9 +865,11 @@ pub fn Level.draw(mut l: Level, mut k: Kit) {
         }
         for i in 0..l.things[n].folk.len() {
             let q = l.things[n].folk[i].walker.place().to_mat4()
+            k.batch.thing(first + l.things[n].draws.len().to_u32() + 1 + i.to_u32())
             l.things[n].folk[i].look.show(mut k, q)
         }
     }
+    k.batch.thing(0)
 }
 /// Goals and what is left to collect, for the playtester.
 fn Level.tell(mut l: Level, mut k: Kit, who: math.Vec3) {
