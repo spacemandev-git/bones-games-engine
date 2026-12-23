@@ -35,6 +35,8 @@ pub struct Garment {
     pub torn: f32 = 0.0
     /// Height of the neckline of a closed garment worn over it, or 0: what that one covers lies flat against the body.
     pub under: f32 = 0.0
+    /// Armour lies on its shoulders: they keep close to the body there.
+    pub pressed: bool = false
 }
 /// Trunk, skirt and sleeves in one piece. The sleeves end `cuff` metres along the arm and widen there by `wide`; with 0 the
 /// armholes are bound.
@@ -55,6 +57,7 @@ fn Sculpt.robe(mut s: Sculpt, b: Body, g: Garment, cuff: f32, wide: f32) {
         let below = std.f32.max(waist - y, 0.0)
         let grow = anim.smooth(0.0, 0.30, below)
         let base = b.torso_at(a, std.f32.max(y, 0.93), g.ease)
+        if g.pressed && y > 1.34 { base = base.lerp(b.trunk(a, y, g.ease), anim.smooth(1.34, 1.40, y)) }
         let dir = v3(base.x, 0.0, base.z - 0.006).normalize_or_zero()
         let wob = noise(v3(a.sin() * 2.0, y * 2.2, a.cos() * 2.0))
         let shape = drawn((a / std.f32.TAU * g.pleats) + 0.35 * (wob * 6.0).sin() * grow)
@@ -68,7 +71,8 @@ fn Sculpt.robe(mut s: Sculpt, b: Body, g: Garment, cuff: f32, wide: f32) {
         let p = v3(base.x, base.y + std.f32.min(y - 0.93, 0.0) + drop + rag, base.z).add(dir.scale(out + small))
         let c = hollow(g.color, (1.0 - shape) * grow * 0.9 + 0.35 * (0.5 - small / 0.0064))
         c = hem(c, g.trim, y - end, g.trim_wide)
-        c = hem(c, g.trim, g.top - y, g.trim_wide * 0.6)
+        // On the flat of the shoulder a finger's breadth of height is a hand's breadth of cloth.
+        if g.top - y < g.trim_wide { c = hem(c, g.trim, b.trunk(a, g.top, g.ease).distance(b.trunk(a, y, g.ease)), g.trim_wide * 0.6) }
         c = c.scale(0.82 + 0.36 * noise(p.scale(5.0)))
         Pt { p, c, b: if y < waist { b.ring_bones(a, y) } else { b.trunk_bones(p) }, hid: b.hid_trunk(a, y) }
     }, { u, v =>
@@ -76,8 +80,7 @@ fn Sculpt.robe(mut s: Sculpt, b: Body, g: Garment, cuff: f32, wide: f32) {
         b.armhole(turn.at(u, y), y, g.ease)
     }) { i, t, a, from =>
         if cuff <= 0.0 {
-            let p = b.limb_at(i, t, a, g.ease, 0.002, from)
-            return Pt { p, c: g.trim, b: b.limb_bones(i, t, p, from) }
+            return (b.arm_at(i, t, a, g.ease + 0.002), g.color.scale(0.75))
         }
         let bend = bell(t - UPPER, 0.07)
         let ring = pleat(t * 24.0 + 0.6 * a.sin() + 2.0 * noise(v3(a.sin(), t * 5.0, a.cos())))
@@ -85,9 +88,9 @@ fn Sculpt.robe(mut s: Sculpt, b: Body, g: Garment, cuff: f32, wide: f32) {
         let sewn = anim.smooth(0.012, 0.09, from)
         let gather = (0.006 * ring * (0.35 + bend) + 0.004 * anim.smooth(0.06, 0.0, cuff - t)) * sewn
         let bell_end = wide * anim.smooth(cuff - 0.24, cuff, t).pow(1.5) * (0.7 + 0.5 * std.f32.max(-a.sin(), 0.0))
-        let p = b.limb_at(i, t, a, g.ease, gather + bell_end, from)
+        let p = b.arm_at(i, t, a, g.ease + gather + bell_end)
         let c = hem(hollow(g.color, 0.7 * (1.0 - ring) * (0.4 + bend) * sewn), g.trim, cuff - t, g.trim_wide)
-        Pt { p, c: c.scale(0.84 + 0.32 * noise(p.scale(6.0))), b: b.limb_bones(i, t, p, from), hid: b.hid_arm(t) }
+        (p, c.scale(0.84 + 0.32 * noise(p.scale(6.0))))
     }
 }
 /// Heights of the rows of a garment: `first` of them lie between `top` and `low`, the others go on down to `end`.
@@ -205,7 +208,8 @@ fn Sculpt.arms(mut s: Sculpt, b: Body, mat: u32, c: math.Vec3, from: f32) {
         // The last row slips into the hand, so gently that the skin keeps its normals.
         let end = v > 1.0 - 0.5 / rows
         let t = anim.lerp(from, b.arm_end(), std.f32.min(v * rows / (rows - 1.0), 1.0))
-        let q = b.bare_arm(i, t, u * std.f32.TAU, c, t)
+        let (p, c) = b.bare_arm(i, t, u * std.f32.TAU, c)
+        let q = Pt { p, c, b: b.limb_bones(i, t, p, t), hid: b.hid_arm(t) }
         if end { q.p = q.p.lerp(b.shoulder(i).add(arm_dir(i).scale(t)), 0.04).add(arm_dir(i).scale(0.007)) }
         if t < 0.20 {
             let far = std.f32.min(t + 0.034, b.trunk_gap(q.p).d * 1.6)
@@ -286,10 +290,12 @@ fn Cloak.top(k: Cloak) -> f32 { if k.packed > 0.0 { k.packed } else { 1.34 } }
 fn Cloak.rows(k: Cloak, end: f32) -> u32 { ((k.top() - end) / 0.19).round().clamp(2.0, 6.0).to_u32() }
 /// The place across, 0..1, of what is `u` of the cloth's width from its edge.
 fn Cloak.across(k: Cloak, u: f32, y: f32) -> f32 { 0.5 + (u - 0.5) * anim.lerp(k.gather, 1.0, anim.smooth(1.36, 0.96, y)) }
+/// How far round it goes at height `y`, as a half angle. On cloth its edge runs along the shoulder and behind the arm.
+fn Cloak.reach(k: Cloak, y: f32) -> f32 { anim.lerp(k.collar, k.wrap, if k.over < 0.04 { anim.smooth(1.455, 1.387, y) } else { anim.smooth(1.44, 1.22, y) }) }
 /// A point of a cloak: `x` 0..1 across, `y` high before `legs` moves it, `off` its pleat.
 fn Body.cloak_at(b: Body, k: Cloak, x: f32, y: f32, off: f32) -> math.Vec3 {
     let drop = std.f32.max(1.36 - y, 0.0)
-    let beta = (x * 2.0 - 1.0) * anim.lerp(k.collar, k.wrap, anim.smooth(1.44, 1.22, y))
+    let beta = (x * 2.0 - 1.0) * k.reach(y)
     let out = k.over * anim.smooth(1.50, 1.44, y) + drop * k.flare + off
     let (sn, cs) = std.f32.sin_cos(beta)
     let e: f32 = 0.9
@@ -300,19 +306,23 @@ fn Body.cloak_at(b: Body, k: Cloak, x: f32, y: f32, off: f32) -> math.Vec3 {
         let ease = 0.024 + 0.40 * k.over + off * 0.4
         // On steel it lies on the back plate; only on cloth does it follow the shoulders.
         let laid = b.trunk(std.f32.PI + beta, y, ease).lerp(b.shawl_at(std.f32.PI + beta, y, ease), anim.smooth(0.06, 0.02, k.over))
-        return p.lerp(laid, anim.smooth(1.24, 1.35, y))
+        return p.lerp(laid, if k.over < 0.04 { anim.smooth(1.17, 1.28, y) } else { anim.smooth(1.24, 1.35, y) })
     }
     let flat = b.shawl_at(std.f32.PI + beta, y, k.press + off * 0.25)
     p.lerp(flat, anim.smooth(k.packed - 0.16, k.packed + 0.02, y) * anim.smooth(1.42, 1.36, y))
 }
 /// Over the shoulders, but behind the arms.
-fn Body.shawl_at(b: Body, a: f32, y: f32, ease: f32) -> math.Vec3 { b.trunk(a, y, ease).lerp(b.torso_at(a, y, ease), anim.smooth(1.36, 1.42, y)) }
+fn Body.shawl_at(b: Body, a: f32, y: f32, ease: f32) -> math.Vec3 { b.trunk(a, y, ease).lerp(b.torso_at(a, y, ease), anim.smooth(1.27, 1.33, y)) }
 fn Sculpt.cloak(mut s: Sculpt, b: Body, k: Cloak, first: u32) {
     let end = b.hip_y() * k.low - b.up
     let (top, rows) = (k.top(), k.rows(end))
-    s.sheet(k.mat, 96, 46, false, 0.007) { u, v =>
-        let y = anim.lerp(1.485, end, ends(v))
-        let wrap = anim.lerp(k.collar, k.wrap, anim.smooth(1.44, 1.22, y))
+    // Rows are closer on the shoulders: a long one would cut through their round.
+    let long = 1.485 - end
+    let place = Rows { top: 1.485, low: std.f32.max(1.26, end + 0.05), end, first: 0.44 }
+    s.sheet(k.mat, 84, 52, false, 0.007) { u, v0 =>
+        let y = place.at(ends(v0))
+        let v = (1.485 - y) / long
+        let wrap = k.reach(y)
         let beta = (ends(u) * 2.0 - 1.0) * wrap
         let grow = anim.smooth(0.02, 0.45, 1.36 - y)
         let wob = noise(v3(beta * 1.4, y * 1.3, 5.0))
@@ -320,10 +330,9 @@ fn Sculpt.cloak(mut s: Sculpt, b: Body, k: Cloak, first: u32) {
         let rag = k.torn * anim.smooth(0.85, 1.0, v) * (noise(v3(beta * 14.0, 1.0, 2.0)) - 0.2)
         let p = b.cloak_at(k, ends(u), y, (fold - 0.5) * k.depth * (0.10 + 0.9 * grow) * (0.6 + 0.8 * wob)).add(v3(0.0, rag + 0.02 * grow * v * (1.0 - beta.cos()), 0.0))
         let c = hollow(k.color, (1.0 - fold) * (0.25 + 0.75 * grow))
-        let long = 1.485 - end
-        c = hem(c, k.trim, std.f32.min((1.0 - ends(v)) * long, std.f32.min(ends(u), 1.0 - ends(u)) * wrap * 0.5), 0.022)
+        c = hem(c, k.trim, std.f32.min(y - end, std.f32.min(ends(u), 1.0 - ends(u)) * wrap * 0.5), 0.022)
         c = c.scale(0.80 + 0.40 * noise(p.scale(4.0))).scale(1.0 - 0.35 * anim.smooth(0.75, 1.0, v) * noise(p.scale(11.0)))
-        let held = b.held_bones(v3(p.x * 0.9, p.y, p.z), 0.35 * anim.smooth(1.37, 1.43, p.y - b.up))
+        let held = b.held_bones(v3(p.x * 0.9, p.y, p.z), 0.85 * anim.smooth(1.31, 1.43, p.y - b.up))
         Pt { p, c, b: hung(first, CLOAK_COLS, rows, false, ends(u) * (CLOAK_COLS - 1).to_f32(), (top - y) / (top - end) * rows.to_f32(), held) }
     }
 }
@@ -380,7 +389,7 @@ fn Sculpt.strap(mut s: Sculpt, b: Body, mat: u32, way: [(f32, f32)], wide: f32, 
         let q = along(points, i.to_f32() / 48.0)
         path.push(b.chest_at(q.x, q.y, ease, far))
     }
-    s.band(mat, path, wide, 0.006, (way.len() * 7).to_u32(), c, { p => v3(p.x * 0.8, 0.12 + 0.9 * anim.smooth(1.40 + b.up, 1.45 + b.up, p.y), p.z).normalize_or_zero() }) { p => b.held_bones(p, 0.3) }
+    s.band(mat, path, wide, 0.006, (way.len() * 7).to_u32(), c, { p => v3(p.x * 0.8, 0.12 + 0.9 * anim.smooth(1.40 + b.up, 1.45 + b.up, p.y), p.z).normalize_or_zero() }) { p => b.held_bones(p, 0.8) }
 }
 /// A backpack with lid, straps, side pockets, a bedroll on top and a tin cup.
 fn Sculpt.pack(mut s: Sculpt, b: Body, c: math.Vec3, roll: math.Vec3, metal: math.Vec3, big: f32, ease: f32) {
