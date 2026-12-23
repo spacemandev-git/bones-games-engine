@@ -1,0 +1,166 @@
+namespace module
+
+/// A field of a module's struct that joins it to others: which kind, and the type between the brackets.
+struct Link { kind: str, field: str, of: str }
+struct Node { name: str, path: str, links: Vec<Link> }
+/// `from` is called before `to`, because of `why`.
+struct Edge { from: u64, to: u64, why: str }
+
+/// Writes `Set` for a struct whose fields are modules.
+@budget(max_steps: 8000000)
+pub fn derive_set(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try { set_plan(s)? } catch { std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason } }
+}
+/// A type as its author writes it, which also tells two types apart.
+fn type_text(s: std.meta.Schema, t: std.meta.Ty) -> str {
+    match std.meta.ty_node(s, t) {
+        std.meta.TyNode.Named { def, args } => {
+            let o = std.meta.def_info(s, def).path
+            if args.len() > 0 { o.push("<${std.text.join([type_text(s, a) for a in args], ", ")}>") }
+            o
+        }
+        std.meta.TyNode.Tuple { items } => "(${std.text.join([type_text(s, a) for a in items], ", ")})"
+        _ => if std.meta.is_u64(s, t) { "u64" } else if std.meta.is_str(s, t) { "str" } else { "a plain type" }
+    }
+}
+fn struct_fields(s: std.meta.Schema, d: std.meta.Def) -> Vec<std.meta.Field> { match std.meta.def_info(s, d).shape { std.meta.DefShape.Struct { fields, .. } => fields, _ => [] } }
+fn node_of(s: std.meta.Schema, f: std.meta.Field) -> Node fails { std.meta.Refused } {
+    let std.meta.TyNode.Named { def, .. } = std.meta.ty_node(s, f.ty) else { fail std.meta.Refused { field: f.name.clone(), reason: "a field of a set of modules must be a module: a struct with `impl module.Module`" } }
+    let links: Vec<Link> = []
+    for g in struct_fields(s, def) {
+        let std.meta.TyNode.Named { def: outer, args } = std.meta.ty_node(s, g.ty) else { continue }
+        let path = std.meta.def_info(s, outer).path
+        if args.len() != 1 || !path.starts_with("module.") { continue }
+        let kind = path[7..path.len()].clone()
+        if kind is "Tell" | "Ask" | "Say" | "Hear" | "After" | "Before" | "Needs" { links.push(Link { kind, field: g.name.clone(), of: type_text(s, args[0]) }) }
+    }
+    Node { name: f.name.clone(), path: type_text(s, f.ty), links }
+}
+/// What must come before what, and complaints about what is missing or there twice.
+fn edges_of(all: [Node]) -> Vec<Edge> fails { std.meta.Refused } {
+    let out: Vec<Edge> = []
+    for i in 0..all.len() {
+        let n = all[i]
+        for l in n.links {
+            let found: Option<u64> = .None
+            for j in 0..all.len() {
+                if l.kind == "Tell" && j > i { for x in all[j].links { if x.kind == "Tell" && x.of == l.of { fail std.meta.Refused { field: all[j].name.clone(), reason: "${n.name} and ${all[j].name} both tell ${l.of}, and whoever asks for it could not know which is meant: take one of them out" } } } }
+                if j == i { continue }
+                if l.kind == "Ask" { for x in all[j].links { if x.kind == "Tell" && x.of == l.of {
+                    found = .Some(j)
+                    out.push(Edge { from: j, to: i, why: "it asks for ${l.of}, which ${all[j].name} tells" })
+                } } }
+                if all[j].path != l.of { continue }
+                if l.kind == "After" || l.kind == "Needs" {
+                    found = .Some(j)
+                    out.push(Edge { from: j, to: i, why: "it wants to come after ${all[j].name}" })
+                }
+                if l.kind == "Before" { out.push(Edge { from: i, to: j, why: "${n.name} wants to come before it" }) }
+            }
+            if l.kind == "Needs" && found.is_none() { fail std.meta.Refused { field: n.name.clone(), reason: "${n.name} does not work without ${l.of}: add a field for it, such as `${short(l.of)}: ${l.of} = ${l.of} {}`" } }
+        }
+    }
+    out
+}
+fn short(path: str) -> str {
+    let k = path.find(".") ?? path.len()
+    path[0..k].clone()
+}
+/// The order of the calls: always the first field that nobody has to come before any more.
+fn sorted(all: [Node], edges: [Edge]) -> Vec<u64> fails { std.meta.Refused } {
+    let out: Vec<u64> = []
+    while out.len() < all.len() {
+        let next: Option<u64> = .None
+        for i in 0..all.len() {
+            if out.contains(i) || next.is_some() { continue }
+            let free = true
+            for e in edges { if e.to == i && !out.contains(e.from) { free = false } }
+            if free { next = .Some(i) }
+        }
+        let .Some(i) = next else { fail std.meta.Refused { field: "", reason: circle(all, edges, out) } }
+        out.push(i)
+    }
+    out
+}
+/// Says how the modules that are left wait for each other.
+fn circle(all: [Node], edges: [Edge], done: Vec<u64>) -> str {
+    let at: u64 = 0
+    while done.contains(at) { at += 1 }
+    // Whoever is left waits for another that is left: walk back until a module comes up twice.
+    let path: Vec<u64> = []
+    let why: Vec<str> = []
+    while !path.contains(at) {
+        path.push(at)
+        for e in edges { if e.to == path[path.len() - 1] && !done.contains(e.from) {
+            why.push("${all[e.to].name} is called after ${all[e.from].name}, because ${e.why}")
+            at = e.from
+            break
+        } }
+    }
+    let first: u64 = 0
+    while path[first] != at { first += 1 }
+    "these modules wait for each other in a circle: ${std.text.join([w.clone() for w in why[first..why.len()]], "; ")}. Take one of them out, or ask an author to send events (module.Say and module.Hear) one way: they have no order"
+}
+fn order_text(all: [Node], edges: [Edge], order: [u64]) -> str {
+    let o = ""
+    for k in 0..order.len() {
+        let n = all[order[k]]
+        o.push("${k + 1} ${n.name} (${n.path})")
+        let why: Vec<str> = []
+        for e in edges { if e.to == order[k] && !why.contains(e.why) { why.push(e.why.clone()) } }
+        if why.len() > 0 { o.push(": ${std.text.join(why, "; ")}") }
+        o.push("\n")
+    }
+    o
+}
+fn set_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let std.meta.DefShape.Struct { fields, .. } = std.meta.def_info(s, s.target).shape else { fail std.meta.Refused { field: "", reason: "module.Set needs a struct with a field for each module" } }
+    let all: Vec<Node> = []
+    for f in fields { all.push(node_of(s, f)?) }
+    let edges = edges_of(all)?
+    let order = sorted(all, edges)?
+    let b = std.meta.builder(s)
+    let module = std.meta.declared_use(s, "module.Module")?
+    let pour = std.meta.declared_use(s, "module.Ask.pour")?
+    let listen = std.meta.declared_use(s, "module.Hear.listen")?
+    let (hush, forget) = (std.meta.declared_use(s, "module.Hear.clear")?, std.meta.declared_use(s, "module.Say.clear")?)
+    let x = std.meta.param(mut b, 0)
+    let (p1, p2) = (std.meta.param(mut b, 1), std.meta.param(mut b, 2))
+    let mode = std.meta.OverflowMode.Default
+    let fns: Vec<std.meta.ImplFn> = []
+    for m in [("bring", "Bring"), ("start", "World"), ("before", "World"), ("tick", "World"), ("after", "World"), ("show", "Show"), ("draw", "Paint"), ("interface", "World"), ("end", "World")] {
+        let enter = std.meta.declared_use(s, "module.${m.1}.enter")?
+        let calls: Vec<std.meta.Expr> = []
+        if m.0 == "tick" {
+            // Everybody hears what was said since the last tick; then the page is clean for this one.
+            for i in order { for l in all[i].links { if l.kind == "Hear" {
+                let ear = std.meta.field_expr(mut b, std.meta.field_expr(mut b, x, all[i].name), l.field)
+                calls.push(std.meta.fn_call(mut b, hush, [std.meta.inout_arg(ear)]))
+                for j in order { for q in all[j].links { if q.kind == "Say" && q.of == l.of {
+                    let mouth = std.meta.field_expr(mut b, std.meta.field_expr(mut b, x, all[j].name), q.field)
+                    calls.push(std.meta.fn_call(mut b, listen, [std.meta.inout_arg(ear), std.meta.read_arg(mouth)]))
+                } } }
+            } } }
+            for i in order { for l in all[i].links { if l.kind == "Say" { calls.push(std.meta.fn_call(mut b, forget, [std.meta.inout_arg(std.meta.field_expr(mut b, std.meta.field_expr(mut b, x, all[i].name), l.field))])) } } }
+        }
+        let own = if m.0 == "interface" { p2 } else { p1 }
+        for k in 0..order.len() {
+            let n = all[order[k]]
+            let me = std.meta.field_expr(mut b, x, n.name)
+            let turn = if m.0 == "bring" { std.meta.str_lit(mut b, n.name) } else { std.meta.push_expr(mut b, std.meta.ExprNode.Lit { lit: std.meta.Literal.U32 { value: k.to_u32() } }) }
+            calls.push(std.meta.fn_call(mut b, enter, [std.meta.inout_arg(own), std.meta.read_arg(turn)]))
+            if m.1 == "World" && m.0 != "interface" || m.0 == "show" {
+                for l in n.links { if l.kind == "Ask" { for j in order { if j != order[k] { for q in all[j].links { if q.kind == "Tell" && q.of == l.of {
+                    let told = std.meta.field_expr(mut b, std.meta.field_expr(mut b, x, all[j].name), q.field)
+                    calls.push(std.meta.fn_call(mut b, pour, [std.meta.inout_arg(std.meta.field_expr(mut b, me, l.field)), std.meta.read_arg(told)]))
+                } } } } } }
+            }
+            let args: Vec<std.meta.CallArg> = if m.0 == "bring" { [std.meta.read_arg(me), std.meta.inout_arg(p1)] } else if m.0 == "interface" { [std.meta.inout_arg(me), std.meta.inout_arg(p1), std.meta.read_arg(p2)] } else { [std.meta.inout_arg(me), std.meta.inout_arg(p1)] }
+            calls.push(std.meta.trait_call(mut b, module, m.0, args))
+        }
+        let body = if calls.is_empty() { std.meta.unit(mut b) } else { quote { ..$calls; } }
+        fns.push(std.meta.ImplFn { name: m.0.clone(), overflow: mode, body })
+    }
+    fns.push(std.meta.ImplFn { name: "order", overflow: mode, body: std.meta.str_lit(mut b, order_text(all, edges, order)) })
+    std.meta.emit(b, fns)
+}
