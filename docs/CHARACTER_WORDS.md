@@ -160,16 +160,19 @@ Lengths are metres on a person of 1.86.
 | `nape` | 0 to 1 | the same behind, flat planes only |
 | `parting` | -180 to 180 | the parting in degrees, flat planes only |
 | `tip` | colour | as `tips` |
-| `tie` | colour | of the band of a ponytail |
+| `tie` | colour | of what ties it |
 | `sides` | -0.03 to 0.225 | over the ears |
 | `back` | -0.03 to 0.225 | at the neck |
-| `fringe` | 0.05 to 0.2284 | the lowest hair over the brows |
-| `open` | 0 to 3 | how far aside hair is drawn from the face |
+| `fringe` | 0 to 0.225 | the lowest hair over the brows |
+| `open` | 0 to 2 | how far aside hair is drawn from the face |
 | `over` | 0 to 1 | 0 leaves the ears free, 1 covers them |
-| `short` | 0 to 1 | length and volume left at the sides, against the top |
+| `short` | 0 to 2 | length and volume left at the sides, against the top |
 | `layers` | 0 to 2 | 0 cuts all to one edge |
-| `rough` | 0 to 2 | tips that stand every way |
-| `wisps` | 0 to 4 | loose hairs |
+| `rough` | 0 to 3 | tips that stand every way |
+| `wisps` | 0 to 5 | loose hairs |
+| `ring` | 0 to 0.05 | how wide a ringlet is, 0.0062; 0 none |
+| `puff` | 0 to 0.1 | how deep tight coils stand, 0.044; 0 none |
+| `tied` | 0 to 0.225 | height of the knot over the jaw |
 | `style` | swept, bun, crop | the mass of hair, painted only |
 
 **`braids`** Two braids that swing.
@@ -1013,12 +1016,12 @@ A name marked with a look is built only in that look, or differs there.
 | `side` | any | Short sides, parted at the side |
 | `crop` | any | Short, with a rough top |
 | `buzz` | any | A few millimetres all over |
-| `shaved` | any | Nothing at all |
+| `shaved` | any | A shadow of hair |
 | `back` | any | Combed back from the forehead |
 | `swept` | any | Combed to the back in broad ridges |
 | `quiff` | any | A side parting, short at the sides and full on top |
 | `tousled` | any | Grown out and uncombed |
-| `curls` | any | Loose curls round the head |
+| `curls` | any | Ringlets all over the head |
 | `coils` | any | Tight coils, round and full |
 | `bowl` | any | Cut straight round, as children have it |
 | `bob` | any | To the chin, parted in the middle |
@@ -1026,6 +1029,9 @@ A name marked with a look is built only in that look, or differs there.
 | `long` | any | Smooth, below the shoulders |
 | `waves` | any | Waves to the shoulders |
 | `braids` | any | Two braids over the shoulders |
+| `ponytail` | any | Drawn back and tied high; it swings |
+| `bun` | any | Drawn back into a knot |
+| `braid` | any | Drawn back into one braid; it swings |
 | `crop` | facet | Short, with a rough top |
 | `shaved` | facet | A shadow of hair |
 | `buzz` | facet | A few millimetres all over |

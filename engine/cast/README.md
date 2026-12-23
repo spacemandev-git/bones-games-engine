@@ -28,35 +28,40 @@ change. `games/cast_view` takes pictures: `WHO=ranger AT=face|chest|hands|feet T
 `MOVE=stress` goes through hard poses, `WHO=adult|woman|child|stout|thin` shows bodies without clothes over them, and
 `WHO=wayfarer,wayfarer AT=face EXTRA="-hair;hair cut=bun|beard"` tries lines.
 
-**Hair.** `hair cut=NAME`: `curtain` (parted in the middle, ears free), `side` (side parting), `crop` (short, rough top), `chin` (one edge at the
-chin), `layers` (to the shoulders), `back` (combed back) or `plain`. Every number of a cut can be changed, and so makes a new one:
+**Hair.** `hair cut=NAME`: `plain`, `curtain` (parted in the middle, ears free), `side`, `crop` (short, rough top), `bowl`, `chin` or `bob` (one edge at
+the chin), `layers`, `waves` and `long` (to the shoulders), `back` or `swept` (combed back), `quiff`, `tousled`, `curls` (ringlets), `coils` (tight coils),
+`buzz`, `shaved`, and tied: `ponytail`, `bun`, `braid`, `braids`. The part `braids` hangs two braids under a hat. Every number of a cut can be changed, and so makes a new one:
 
 | | |
 | --- | --- |
-| `long` `full` `flick` | length, volume, how far tips stand off, in metres for a head of 0.26 |
+| `long` `full` `flick` | length (0 to 0.8), volume and how far tips stand off (0 to 0.1), in metres for a head of 0.26 |
 | `front` `sides` `back` | heights of the hairline over the jaw, `fringe`: the lowest hair over the brows |
 | `part` `sweep` `open` | the parting as an angle from the middle of the forehead, how clear it is (0 none, 1), how far aside hair is drawn from the face |
 | `over` `short` `layers` | 0 frees the ears, 1 covers them; what is left of length and volume at the sides; 0 cuts all to one edge |
 | `rough` `curl` `wisps` | tips that stand every way, waves, loose hairs |
-| `wide` `locks` `seed` | half the width of a lock, how many (120), another throw of the same cut |
+| `ring` `puff` | how wide a ringlet is (0.0062; 0 none), how deep tight coils stand (0.044; 0 none) |
+| `tied` `tie` | height of the knot over the jaw, colour of what ties it |
+| `wide` `locks` `seed` | half the width of a lock, how many (120, at most 600), another throw of the same cut |
 
 It is a cap that covers the whole scalp, broad locks in three rows, and narrow ones over them, all cut out of one computed
-picture of hairs (no file); the nearest level has 320 narrow ones and 120 single hairs, about 9,000 to 14,000 triangles, the farthest 480. Hats and helmets press it flat. Fur (`fur on=beard|mane|brow|cheeks|trunk|arms|legs`) and plumes are bands of the same picture; `Root.long` shortens a tuft of your own `tufts`.
+picture of hairs (no file); the nearest level has 320 narrow ones and 120 single hairs, about 9,000 to 14,000 triangles, the farthest 500. Hats and helmets press it flat, and skin takes its colour under it.
+Tails, braids and hair longer than 0.15 swing on joints (`pony1..3`, `braid_l1..3`, `braid_r1..3`, `hair_l1..2`, `hair_r1..2`, `hair_b1..2`) and are kept off chest and arms.
+Fur (`fur on=beard|mane|brow|cheeks|trunk|arms|legs`) and plumes are bands of the same picture; `Root.long` shortens a tuft of your own `tufts`.
 
 `hero.repaint(mut batch, other)` dresses an actor in the colours of the same character made again, without new GPU memory.
 
 | | triangles near / middle / far | made in |
 | --- | --- | --- |
-| ranger | 65,880 / 23,534 / 8,718 | 24 ms |
-| explorer | 48,362 / 16,212 / 5,888 | 17 ms |
-| knight | 73,060 / 27,822 / 10,502 | 27 ms |
-| witch | 61,366 / 22,512 / 8,534 | 27 ms |
-| robot | 19,832 / 7,110 / 2,612 | 14 ms |
-| fox | 60,220 / 20,432 / 8,646 | 25 ms |
-| giant | 56,346 / 17,760 / 7,994 | 25 ms |
-| keeper | 56,306 / 19,362 / 7,158 | 22 ms |
+| ranger | 65,840 / 23,638 / 8,908 | 16 ms |
+| explorer | 48,386 / 16,316 / 6,078 | 13 ms |
+| knight | 73,084 / 27,926 / 10,454 | 18 ms |
+| witch | 71,314 / 24,044 / 8,890 | 17 ms |
+| robot | 19,124 / 6,610 / 2,786 | 6 ms |
+| fox | 60,244 / 20,264 / 8,474 | 16 ms |
+| giant | 56,370 / 17,508 / 7,758 | 15 ms |
+| keeper | 56,294 / 19,418 / 7,242 | 14 ms |
 
-Measured natively with all three levels together; `step` cuts it into small pieces. Levels change at `hero.levels`, in heights of the character.
+Measured natively with all three levels together (`curls` and `coils` take 5 ms more); `step` cuts it into small pieces. Levels change at `hero.levels`, in heights of the character.
 
 **People in words.** A recipe that begins with `look facet`, `look painted` or `look real` describes a person, and the engine adds what every
 person has: a head, hands, and skin wherever no garment lies.

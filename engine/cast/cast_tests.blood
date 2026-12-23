@@ -93,58 +93,92 @@ fn check_cast(name: str, c: Cast) fails { Bad } {
     } }
     h
 }
-/// How many of 160 rays from the middle of the head leave it through skin without hair over it.
-fn bare_scalp(name: str, level: u64, bare_headed: Options) -> u64 fails { Bad } {
-    let j = begin(name, bare_headed)?
-    let (at, h) = (j.body.head_at(), j.body.head)
-    let c = make(name, bare_headed)?
-    let skin = c.models[level].meshes[mesh_of(c, level, SKIN)].clone()
-    let hair = c.models[level].meshes[mesh_of(c, level, STRANDS)].clone()
-    let from = at.add(HEART.scale(h)).scale(j.scale)
-    let bare: u64 = 0
-    for i in 0..160u32 {
-        // Even over the head above the ears but for the face.
-        let f = i.to_f32() / 160.0
-        let a = i.to_f32() * 2.3999632
-        let y = anim.lerp(0.98, 0.14, f)
-        let r = (1.0 - y * y).sqrt()
-        let d = v3(a.sin() * r, y, a.cos() * r)
-        if d.z < 0.25 && y < 0.85 { continue }
-        if leaves_at(hair, from, d) < leaves_at(skin, from, d) + 0.002 { bare += 1 }
+/// Where rays from the middle of the head leave it through skin without hair over it, of 160 at every level; empty when none do.
+fn bare_scalp(name: str, extra: str, without: [str]) -> str fails { Bad } {
+    // Only the head counts here, and it is made quickly.
+    let less: Vec<str> = [w.clone() for w in without]
+    for w in ["hat", "helmet", "shirt", "tunic", "vest", "coat", "robe", "cloak", "cowl", "scarf", "pack", "belt", "boots", "trousers", "strap", "pouch", "flask", "hands", "gloves", "cuirass", "pauldrons", "plates", "fur"] { less.push(w.clone()) }
+    let how = Options { without: less, extra: extra.clone() }
+    let j = begin(name, how)?
+    let from = j.body.head_at().add(HEART.scale(j.body.head)).scale(j.scale)
+    let c = make(name, how)?
+    let told = ""
+    for level in 0..3u64 {
+        let skin = faces(c.models[level].meshes[mesh_of(c, level, SKIN)], from)
+        let hair = faces(c.models[level].meshes[mesh_of(c, level, STRANDS)], from)
+        for i in 0..160u32 {
+            // Even over the head above the ears but for the face.
+            let a = i.to_f32() * 2.3999632
+            let y = anim.lerp(0.98, 0.14, i.to_f32() / 160.0)
+            let r = (1.0 - y * y).sqrt()
+            let d = v3(a.sin() * r, y, a.cos() * r)
+            if d.z < 0.25 && y < 0.85 { continue }
+            if hit(hair, d) < hit(skin, d) + 0.002 { told.push("$name $extra level ${level}: bare towards ${d.x} ${d.y} ${d.z}; ") }
+        }
     }
-    bare
+    told
 }
-/// The farthest place where a ray meets a mesh, 0 for none.
-fn leaves_at(m: geo.Mesh, o: math.Vec3, d: math.Vec3) -> f32 {
-    let best: f32 = 0.0
+/// A triangle by one corner and two edges, seen from the place rays start at.
+@derive(Copy) struct Face { a: math.Vec3, e: math.Vec3, f: math.Vec3 }
+fn faces(m: geo.Mesh, o: math.Vec3) -> Vec<Face> {
+    let out: Vec<Face> = []
     for t in 0..m.triangle_count() {
         let a = m.at(m.idx[t * 3].to_u64())
-        let (e, f) = (m.at(m.idx[t * 3 + 1].to_u64()).sub(a), m.at(m.idx[t * 3 + 2].to_u64()).sub(a))
-        let p = d.cross(f)
-        let det = e.dot(p)
+        out.push(Face { a: a.sub(o), e: m.at(m.idx[t * 3 + 1].to_u64()).sub(a), f: m.at(m.idx[t * 3 + 2].to_u64()).sub(a) })
+    }
+    out
+}
+/// The farthest place where a ray meets them, 0 for none.
+fn hit(l: [Face], d: math.Vec3) -> f32 {
+    let best: f32 = 0.0
+    for i in 0..l.len() {
+        let t = l[i]
+        // Most lie behind.
+        if t.a.dot(d) < 0.0 { continue }
+        let p = d.cross(t.f)
+        let det = t.e.dot(p)
         if det.abs() < 0.0000000001 { continue }
-        let s = o.sub(a)
-        let u = s.dot(p) / det
-        let q = s.cross(e)
+        let u = -t.a.dot(p) / det
+        if u < 0.0 || u > 1.0 { continue }
+        let q = t.e.cross(t.a)
         let v = d.dot(q) / det
-        if u >= 0.0 && v >= 0.0 && u + v <= 1.0 { best = std.f32.max(best, f.dot(q) / det) }
+        if v >= 0.0 && u + v <= 1.0 { best = std.f32.max(best, t.f.dot(q) / det) }
     }
     best
 }
 test "no bare scalp between the hair, near or far" {
     let told = ""
-    for name in ["ranger", "explorer", "knight", "witch", "keeper"] { for level in 0..3u64 {
-        let n = bare_scalp(name, level, Options { without: ["hat", "helmet"] })?
-        if n > 0 { told.push("${name} level ${level}: ${n} of 160 rays; ") }
-    } }
+    for name in ["ranger", "explorer", "knight", "witch", "keeper"] { told.push(bare_scalp(name, "", [])?) }
     assert told == ""
 }
-test "no haircut leaves the scalp bare" {
+/// Every second haircut, from the first or the second on; what is shaved shows skin.
+fn bare_cuts(first: u64) -> str fails { Bad } {
     let told = ""
-    for cut in HAIRCUTS { for level in 0..3u64 {
-        let n = bare_scalp("ranger", level, Options { without: ["hair"], extra: "hair cut=${cut}" })?
-        if n > 0 { told.push("${cut} level ${level}: ${n} of 160 rays; ") }
-    } }
+    for i in 0..HAIR_STYLES.len() { if i % 2 == first && HAIR_STYLES[i] != "shaved" && HAIR_STYLES[i] != "buzz" { told.push(bare_scalp("ranger", "hair cut=${HAIR_STYLES[i]}", ["hair"])?) } }
+    told
+}
+test "no haircut leaves the scalp bare" { assert bare_cuts(0)? == "" }
+test "no other haircut leaves the scalp bare" { assert bare_cuts(1)? == "" }
+test "tied and long hair swings and comes to rest" {
+    let told = ""
+    for q in [("ponytail", "pony3"), ("braid", "pony3"), ("braids", "braid_l3"), ("long", "hair_b2"), ("waves", "hair_l2")] {
+        let c = make("ranger", Options { without: ["hair"], extra: "hair cut=${q.0}" })?
+        let a = Actor.on(c, [])
+        if a.cast.rig.find(q.1) < 0 {
+            told.push("${q.0}: no joint ${q.1}; ")
+            continue
+        }
+        a.tick(Act {}, 1.0 / 60.0) { _x, _z => 0.0 }
+        let rest = a.joint("head").inverse().point(a.joint(q.1).p)
+        // Running pulls it back; standing, it settles.
+        for _i in 0..50u32 { a.tick(Act { go: anim.Move { forward: 4.2 } }, 1.0 / 60.0) { _x, _z => 0.0 } }
+        let blown = a.joint("head").inverse().point(a.joint(q.1).p).distance(rest)
+        for _i in 0..200u32 { a.tick(Act {}, 1.0 / 60.0) { _x, _z => 0.0 } }
+        let before = a.joint(q.1).p
+        a.tick(Act {}, 1.0 / 60.0) { _x, _z => 0.0 }
+        let still = a.joint(q.1).p.distance(before)
+        if blown < 0.015 || blown > 0.40 || still > 0.0015 { told.push("${q.0}: blown ${blown}, still moves ${still}; ") }
+    }
     assert told == ""
 }
 test "ranger is whole" { check_shape("ranger")? }
@@ -177,6 +211,17 @@ fn why_not_hair(line: str) -> str { try {
     check_cast(line, c)?
     if c.triangles(0) > 9000 || c.triangles(1) > 1750 || c.triangles(2) > 430 { fail Bad { why: "${line} has ${c.triangles(0)}, ${c.triangles(1)} and ${c.triangles(2)} triangles" } }
     "" } catch { Bad { why } => why } }
+/// What a recipe with this line is told.
+fn told_off(line: str) -> str { try {
+    let _ = make("ranger", Options { without: ["hair"], extra: line.clone() })?
+    "" } catch { Bad { why } => why } }
+test "numbers of hair and fur that would take minutes are refused" {
+    assert told_off("hair locks=100000") == "hair: locks=100000 should be from 0.0 to 600.0"
+    assert told_off("hair cut=curls ring=-1") == "hair: ring=-1 should be from 0.0 to 0.05"
+    assert told_off("hair long=nan") != ""
+    assert told_off("hair seed=-3") != ""
+    assert told_off("fur on=beard n=1000000") != ""
+}
 /// People of every build, each on the plain low-poly man.
 test "children, stout and old people are whole" {
     for q in ["body height=1.0 head=1.5 legs=0.85 chest=0.82 limbs=0.9 baby=1 neck=0", "body height=1.72 head=1.10 neck=0.5 chest=1.16 hips=1.18 waist=1.32 limbs=1.12 belly=0.9", "body height=1.6 head=1.12 waist=1.15 limbs=0.88 belly=0.3 bust=0.9"] {
