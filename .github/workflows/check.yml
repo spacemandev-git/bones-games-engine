@@ -1,0 +1,85 @@
+# Checks the engine on every push to main, and by hand from the Actions tab. No GPU here: tools/check-all.sh and the GPU tests run on our own machines.
+name: check
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  check:
+    # Runs only when it is free: in a public repository, or when the repository variable CI is `on`.
+    if: ${{ github.event.repository.visibility == 'public' || vars.CI == 'on' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      BONES_SLOTS: 2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Clang and LLD 23
+        # Blood needs Clang 16 or newer. Web builds need wasm-ld 23: LLD 20 left __truncsfhf2 undefined on arm64.
+        run: |
+          curl -fsSL --retry 3 https://apt.llvm.org/llvm-snapshot.gpg.key -o "$RUNNER_TEMP/llvm.asc"
+          echo "8b2a587ffd672c4687e7581dad4b2f6c1bb2ad6b480cd9771ba2ff48e0b8c75d  $RUNNER_TEMP/llvm.asc" | sha256sum -c -
+          sudo install -m 644 "$RUNNER_TEMP/llvm.asc" /etc/apt/keyrings/llvm.asc
+          echo "deb [signed-by=/etc/apt/keyrings/llvm.asc] https://apt.llvm.org/noble/ llvm-toolchain-noble-23 main" | sudo tee /etc/apt/sources.list.d/llvm.list
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends clang-23 lld-23 libclang-rt-23-dev
+          echo /usr/lib/llvm-23/bin >> "$GITHUB_PATH"
+
+      - name: Blood 0.0.19
+        run: |
+          curl -fsSL --retry 3 https://github.com/anomalyco/blood/releases/download/v0.0.19/blood-0.0.19-linux-x86_64.tar.gz -o "$RUNNER_TEMP/blood.tgz"
+          echo "1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8  $RUNNER_TEMP/blood.tgz" | sha256sum -c -
+          mkdir -p ~/.blood/bin ~/.blood/toolchains/v0.0.19
+          tar -xzf "$RUNNER_TEMP/blood.tgz" -C ~/.blood/toolchains/v0.0.19
+          ln -s toolchains/v0.0.19 ~/.blood/default
+          ln -s ../default/blood ~/.blood/bin/blood
+          ~/.blood/bin/blood --version
+
+      - name: Node packages
+        run: npm ci
+
+      - name: Native libraries from the cache
+        id: native
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: engine/rhi/third_party
+          key: native-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/fetch-native.sh', '.github/workflows/check.yml') }}
+      - name: Native libraries
+        if: steps.native.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get install -qy --no-install-recommends cmake unzip libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxtst-dev libxfixes-dev libxkbcommon-dev libasound2-dev
+          tools/fetch-native.sh
+
+      - name: Blood packages
+        run: tools/blood pkg fetch
+      - name: Type check
+        run: tools/blood check
+      - name: Tests that need no GPU
+        run: tools/test-all.sh --no-gpu --jobs 2
+      - name: Recipes in the document are the ones that build
+        run: node tools/recipes.mjs --check
+      - name: Tools and hosts
+        # The other cases of test-host.sh, and tools/test-web-host.mjs, need a GPU.
+        run: |
+          node --test tools/agent/test/tools.test.mjs
+          tools/test-host.sh files
+          for c in link_lines odd_numbers no_gpu no_adapter; do build/host_test "$c"; done
+      - name: Sockets and relay
+        run: |
+          tools/test/net.sh
+          tools/blood build relay.main -o build/relay
+          node tools/test/relay.mjs
+      - name: Web builds
+        run: for g in starter town_demo ui_demo; do tools/build-web.sh "$g"; done
