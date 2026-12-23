@@ -77,7 +77,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Linux releases from `tools/pack.sh` start on every system with glibc 2.31 or newer, not only on ones as new as yours. Run `tools/fetch-native.sh` once more before you pack: it fetches what this needs.
 - `vfx`: smoke throws a soft shadow of the sun on the scene and is lit by the glow of other effects. Look at your effects again: scenes with much smoke become darker below it.
 - Errors about a wrong buffer, texture or pipeline name the kind of thing that was expected.
-- GPU timer slots: `ui` now times in 61 and 62, `sprite` in 63 and 64, `gfx` in 1 to 3, 16, 18 and 24 to 60. If you read a slot by its number, use the name instead, such as `gfx.TIMER_FINAL`.
+- GPU timer slots: no two systems share one any more, so every time is the time of one pass. 4 to 12 are yours. `gfx` has 1 to 3, 16, 18, 24 to 46, 59 and 60, `vfx` 13 to 15, `gi` 47 to 51, `vgeo` 52 to 55, `water` 56, `foliage` 57 and 58, `ui` 61 and 62, `sprite` 63 and 64. If you read a slot by its number, use the name instead, such as `gfx.TIMER_FINAL` or `water.TIMER`.
 - Glass whose material has `alpha: .Blend` is drawn as a thin wall. Leave `alpha` as it is for solid glass that acts as a lens.
 - `gfx`: lamps cast shadows in every demo now. If your game loops over `0..gfx.CASCADES`, loop over `frame.shadows()` instead to get them; give lamps that only tint `shadow: false`.
 - Model recipes: a `loft` with a negative size, or with an empty section in the middle, is refused; it used to give a wrong shape. For a line of points use `pipe`.
