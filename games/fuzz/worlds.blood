@@ -1,0 +1,378 @@
+namespace fuzz
+
+// Snapshots, packets and files that hold a world: what they claim must not stop the game that reads them.
+
+const PHYS: [str; 1] = ["phys/snapshot"]
+const CLOTH: [str; 2] = ["cloth/world", "cloth/rubble"]
+const NET: [str; 6] = ["net/client", "net/server", "net/link", "net/room", "net/restore", "net/weather"]
+const FILES: [str; 6] = ["vgeo/file", "vgeo/sealed", "fluid/liquid", "fluid/gas", "fluid/strands", "app/script"]
+const SPRITE: [str; 1] = ["sprite/art"]
+
+const LIQUID: str = """
+# thick
+matter honey
+viscosity 20
+lo -1 0 -1
+size 2 1.5 2
+cell 0.1
+gravity 0 -9.8 0
+steps 2
+iterations 20
+quality low
+fill box at 0 1 0 size 0.3 0.3 0.3 vel 0 -1 0
+fill sphere at 0.4 0.5 0 size 0.2 0.2 0.2 turn 0 0 0 1 rate 0.5 temperature 300
+"""
+const SMOKE: str = """
+size 2 3 2
+cell 0.1
+lift 1.5
+wind 1 0 0
+quality medium
+source 0
+at 0 0.2 0
+extent 0.2 0.1 0.2
+fuel 2
+source 2
+turn 0 0.3 0
+vel 0 1 0
+smoke 3
+"""
+const HAIR: str = "kind long_hair\ncount 800\npoints 12\nlength 0.3 \ncomb 0 -1 0.2\nquality high\n"
+const INPUTS: str = "# comment\n3 1 26\n5 2 26 0 0\n9 3 0 120.5 80\n"
+const PICTURE: str = "..rr..\n.rrrr.\n█é##.b\n"
+
+fn at(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
+/// Things on a floor, some joined, some asleep, some about to meet.
+fn heap(ticks: u32) -> phys.World needs { std.tasks.Tasks } {
+    let w = phys.World.new()
+    let floor = w.box(at(20.0, 1.0, 20.0))
+    let (crate, ball) = (w.box(math.Vec3.ONE), w.sphere(0.4))
+    let _ = w.add(phys.BodyDesc { shape: floor, kind: .Static, pos: at(0.0, -0.5, 0.0) })
+    let ids: Vec<u32> = []
+    for k in 0..4u32 { ids.push(w.add(phys.BodyDesc { shape: if k % 2 == 0 { crate } else { ball }, pos: at(k.to_f32() * 1.1, 0.5 + k.to_f32() * 0.3, 0.0), events: true })) }
+    let _ = w.hinge(ids[0], ids[1], at(0.5, 0.5, 0.0), math.Vec3.Z, -1.0, 1.0)
+    let gone = w.add(phys.BodyDesc { shape: ball, pos: at(5.0, 3.0, 0.0) })
+    w.remove(gone)
+    for _k in 0..ticks { w.step() }
+    w
+}
+fn drapery() -> cloth.World needs { std.tasks.Tasks } {
+    let w = cloth.World.new()
+    let flag = cloth.Body.grid(cloth.Sheet { w: 1.0, h: 0.6, at: at(0.0, 2.0, 0.0) }, cloth.Fabric { tear: 1.5, ..cloth.FLAG })
+    flag.pin_where { p => p.x < -0.45 }
+    let _ = w.add(move flag)
+    let _ = w.add(cloth.Body.rope(cloth.Rope {}, cloth.ROPE))
+    let _ = w.add(cloth.Body.soft(geo.box(at(0.4, 0.4, 0.4)), cloth.CLAY, 2))
+    for _k in 0..3u32 { w.tick([]) }
+    w
+}
+fn ruin() -> cloth.Rubble needs { std.tasks.Tasks } {
+    let r = cloth.Rubble {}
+    r.add(cloth.fracture(geo.box(at(1.0, 1.0, 0.2)), cloth.Fracture { kind: .Brick }), at(0.0, 0.5, 0.0), math.Quat.IDENTITY) { b => b.min.y < 0.02 }
+    let _ = r.ball(at(0.0, 0.5, 2.0), at(0.0, 0.0, -9.0), 0.1, 5.0, 0)
+    for _k in 0..14u32 { r.tick([]) }
+    r
+}
+/// A game small enough to run thousands of times.
+struct Toy { at: Vec<f32>, ticks: u32 = 0 }
+impl net.Game for Toy {
+    fn save(g: Toy, mut to: net.Saver) {
+        to.f32s(g.at)
+        to.u32(g.ticks)
+    }
+    fn load(mut g: Toy, mut from: net.Loader) {
+        for i in 0..g.at.len() { g.at[i] = from.f32() }
+        g.ticks = from.u32() & 0xffff
+    }
+    fn tick(mut g: Toy, inputs: [net.Input]) {
+        g.ticks = (g.ticks + 1) & 0xffff
+        for i in 0..inputs.len() { if inputs[i].here { g.at[i] += (inputs[i].bits & 15).to_f32() } }
+    }
+}
+fn toy() -> Toy { Toy { at: Vec.filled(4, 0.0f32) } }
+fn match_of(ticks: u32) -> (net.Rollback, Toy) {
+    let (r, g) = (net.Rollback.new(net.RollbackDesc { players: 1 }, 0), toy())
+    r.seat(0)
+    for k in 0..ticks { let _ = r.advance(mut g, k.to_u64()) }
+    (r, g)
+}
+fn hall() -> net.RoomDesc { net.RoomDesc { game: "fuzz", name: "Host", rollback: net.RollbackDesc { players: 2 } } }
+fn host() -> net.Room { net.Room.host(hall(), "abc234", 77, 1000) }
+/// A room with its key. A key takes long to work out, so this is made once per run.
+struct Den { key: net.RoomKey, bits: [u8; 32], room: net.Room }
+fn den() -> Den {
+    // The same as `RoomKey.new`, which keeps its bits to itself.
+    let k = std.crypto.argon2id(std.bytes.of_str(net.tidy_code("abc234")), std.hash.blake3(std.bytes.of_str("bones net 1 fuzz")), 8192, 2, 1, 32) ?? []
+    let bits: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 { bits[i] = k[i] }
+    Den { key: net.RoomKey.new("fuzz", "abc234"), bits, room: host() }
+}
+/// Signs a packet again after it was changed, as someone who knows the code can.
+fn seal(mut p: Vec<u8>, bits: [u8; 32]) {
+    let n = p.len()
+    if n < 22 { return }
+    let t = std.hash.blake3_keyed(bits, p[0..n - 8])
+    for i in 0..8u64 { p[n - 8 + i] = t[i] }
+}
+/// Everything one guest sends its host while joining, talking and playing: packets with their lengths in front.
+fn visit() -> Vec<u8> {
+    let (h, g) = (host(), net.Room.join(hall(), "abc234", 78, 1000))
+    let (a, b) = (toy(), toy())
+    let out: Vec<u8> = []
+    for k in 0..90u64 {
+        let now = 1000 + k * 40
+        if k == 30 {
+            g.chat("hello é")
+            g.set_ready(true)
+            let _ = g.tell(0, 7, [1, 2, 3], true)
+        }
+        if k == 45 { let _ = h.start(5) }
+        for r in [0u32, 1u32] {
+            if r == 0 { h.update(now) } else { g.update(now) }
+        }
+        let _ = h.step(mut a, 0.0166667, k)
+        let _ = g.step(mut b, 0.0166667, k * 3)
+        h.flush(now)
+        g.flush(now)
+        for p in std.mem.take(mut h.out) { g.receive(now, 1, p.data) }
+        for p in std.mem.take(mut g.out) {
+            h.receive(now, 2, p.data)
+            out.push((p.data.len() & 255).to_u8())
+            out.push((p.data.len() >> 8).to_u8())
+            for x in p.data { out.push(x) }
+        }
+    }
+    out
+}
+fn server() -> net.Server {
+    let s = net.Server.new(net.ServerDesc { fields: 3, radius: 40.0, budget: 600 })
+    for k in 0..20u32 { s.put(k * 3 + 1, (k & 3).to_u8(), if k == 7 { 1 } else { 0 }, k.to_f32() * 3.0, 0.0, [k.to_i32(), -5, 70000]) }
+    s.tick = 1
+    s
+}
+fn guest() -> net.Client {
+    let (s, c) = (server(), net.Client.new(net.ClientDesc {}))
+    let _ = c.read(s.snapshot(1))
+    let _ = s.hear(1, c.report())
+    c
+}
+/// What a server sends second: changes against what the client has.
+fn later() -> Vec<u8> {
+    let (s, c) = (server(), net.Client.new(net.ClientDesc {}))
+    let _ = c.read(s.snapshot(1))
+    let _ = s.hear(1, c.report())
+    s.tick = 2
+    s.put(4, 1, 0, 3.0, 0.0, [9, -5, 70001])
+    s.remove(7)
+    s.put(500, 2, 0, 3.0, 0.0, [1, 2, 3])
+    s.snapshot(1)
+}
+fn packets() -> Vec<u8> {
+    let l = net.Link.new(net.RoomKey.new("fuzz", "abc234"), 5, 6, 0)
+    let _ = l.send(Vec.filled(1500, 7u8), true)
+    let _ = l.send([1, 2, 3], false)
+    let _ = l.send(Vec.filled(1500, 9u8), false)
+    let sent: Vec<Vec<u8>> = []
+    l.flush(20, 100, mut sent)
+    let out: Vec<u8> = []
+    for p in sent {
+        out.push((p.len() & 255).to_u8())
+        out.push((p.len() >> 8).to_u8())
+        for x in p { out.push(x) }
+    }
+    out
+}
+/// The packets in such a list; a length beyond the end takes what is left.
+fn split(b: [u8]) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    let i: u64 = 0
+    while i + 2 <= b.len() && out.len() < 300 {
+        let end = std.num.min(i + 2 + b[i].to_u64() + (b[i + 1].to_u64() << 8), b.len())
+        out.push(b[i + 2..end].to_vec())
+        i = end
+    }
+    out
+}
+fn vgeo_file() -> Vec<u8> needs { std.tasks.Tasks } { vgeo.build(geo.Model { name: "ball", meshes: [geo.sphere(1.0, 24)], materials: [geo.Material {}] }).save() }
+/// Puts the checksum right again, so that what lies behind it is read.
+@overflow(wrap) fn reseal(mut b: Vec<u8>) {
+    if b.len() < 80 || b.len() % 4 != 0 { return }
+    let s = vgeo.checksum_of(b)
+    for k in 0..4u64 { b[8 + k] = ((s >> (k * 8).to_u32()) & 255).to_u8() }
+}
+
+fn world_samples(name: str) -> (bool, Vec<Vec<u8>>) needs { std.tasks.Tasks } {
+    match name {
+        "phys/snapshot" => {
+            let (a, b, c) = (heap(1), heap(40), heap(200))
+            (false, [b.snapshot(), a.snapshot(), c.snapshot()])
+        }
+        "cloth/world" => (false, [drapery().save()])
+        "cloth/rubble" => (false, [ruin().save()])
+        "net/client" => {
+            let s = server()
+            (false, [later(), s.snapshot(1)])
+        }
+        "net/server" => {
+            let c = guest()
+            (false, [c.report()])
+        }
+        "net/link" => (false, [packets()])
+        "net/room" => (false, [visit()])
+        "net/restore" => (false, [match_of(40).0.snapshot() ?? []])
+        "net/weather" => (true, of(["120 20 5 1", "80, 10"]))
+        "vgeo/file" | "vgeo/sealed" => (false, [vgeo_file()])
+        "fluid/liquid" => (true, of([LIQUID]))
+        "fluid/gas" => (true, of([SMOKE]))
+        "fluid/strands" => (true, of([HAIR]))
+        "app/script" => (true, of([INPUTS]))
+        "sprite/art" => (true, of([PICTURE]))
+        _ => (true, of([]))
+    }
+}
+fn world_call(name: str, b: [u8], den: Option<Den>) -> str needs { std.tasks.Tasks } {
+    let t = std.text.from_utf8_lossy(b)
+    match name {
+        "phys/snapshot" => {
+            let w = heap(0)
+            let bad = w.restore(b)
+            if !bad.is_empty() { return told(bad) }
+            let kept = w.snapshot()
+            // Spare bits are dropped the first time; what is left must stay.
+            let again = heap(0)
+            if !again.restore(kept).is_empty() || again.snapshot() != kept { return "a restored world saves other bytes" }
+            for _k in 0..2u32 { w.step() }
+            let _ = w.add(phys.BodyDesc { shape: 1 })
+            w.remove(2)
+            w.step()
+            ""
+        }
+        "cloth/world" => {
+            let w = drapery()
+            let bad = w.load(b)
+            if !bad.is_empty() { return told(bad) }
+            for _k in 0..2u32 { w.tick([cloth.Collider { pos: at(0.0, 2.0, 0.0), size: at(0.2, 0.2, 0.2), id: 1 }]) }
+            w.pose(0.5, at(0.0, 1.0, 3.0))
+            ""
+        }
+        "cloth/rubble" => {
+            let r = ruin()
+            let bad = r.load(b)
+            if !bad.is_empty() { return told(bad) }
+            for _k in 0..2u32 { r.tick([]) }
+            r.blast(at(0.0, 0.5, 0.0), 1.0, 50.0)
+            r.tick([])
+            ""
+        }
+        "net/client" => {
+            let c = guest()
+            if !c.read(b) { return told("the snapshot is refused") }
+            for p in c.present() { let _ = c.latest(p.0) }
+            c.advance(1.0)
+            for p in c.present() { let _ = c.sample(p.0) }
+            let _ = c.report()
+            ""
+        }
+        "net/server" => {
+            let s = server()
+            let _ = s.snapshot(1)
+            if !s.hear(1, b) { return told("the report is refused") }
+            for _k in 0..70u32 { let _ = s.input(1) }
+            s.tick += 1
+            let _ = s.snapshot(1)
+            ""
+        }
+        "net/link" => {
+            let .Some(d) = den else { return "there is no den" }
+            let l = net.Link.new(d.key, 6, 5, 0)
+            let _ = l.send([1, 2, 3], true)
+            let out: Vec<Vec<u8>> = []
+            for q in split(b) {
+                let p = q.clone()
+                seal(mut p, d.bits)
+                if net.open(d.key, p) is .Some(e) { let _ = l.receive(30, e, p) }
+                l.flush(40, 100, mut out)
+            }
+            ""
+        }
+        "net/room" => {
+            let .Some(d) = den else { return "there is no den" }
+            let (h, g) = (d.room.clone(), toy())
+            let now: u64 = 1000
+            for q in split(b) {
+                let p = q.clone()
+                now += 40
+                seal(mut p, d.bits)
+                h.receive(now, 2, p)
+                h.update(now)
+                if now == 1000 + 40 * 50 { let _ = h.start(5) }
+                let _ = h.step(mut g, 0.0166667, now & 31)
+                h.flush(now)
+                h.out.clear()
+                h.events.clear()
+            }
+            let _ = h.report()
+            ""
+        }
+        "net/restore" => {
+            let (r, g) = match_of(3)
+            if !r.restore(mut g, b) { return told("the snapshot is refused") }
+            for k in 0..20u64 { let _ = r.advance(mut g, k) }
+            let p = net.Peer.new(0)
+            let w = net.Writer.new()
+            r.write(mut p, mut w)
+            let _ = r.write_hashes()
+            let _ = r.snapshot()
+            ""
+        }
+        "net/weather" => {
+            let w = net.Weather.parse(t)
+            if w.latency > 5000 || w.jitter > 10000 { "the weather is out of range" } else { "" }
+        }
+        "vgeo/file" | "vgeo/sealed" => {
+            let v = b.to_vec()
+            if name == "vgeo/sealed" { reseal(mut v) }
+            let a = vgeo.Asset.load(v) catch { e => return told(e.why) }
+            let _ = a.ball()
+            let kept = a.save()
+            let again = vgeo.Asset.load(kept) catch { e => return "a written file is refused: ${e.why}" }
+            if again.save() != kept { "a loaded file is written differently" } else { "" }
+        }
+        "fluid/liquid" => match fluid.LiquidDesc.parse(t) {
+            .Err(e) => told(e)
+            .Ok(d) => match fluid.LiquidDesc.parse(d.to_text()) {
+                .Err(e) => "a printed liquid is refused: $e"
+                .Ok(c) => same(d.to_text(), c.to_text())
+            }
+        }
+        "fluid/gas" => match fluid.GasDesc.parse(t) {
+            .Err(e) => told(e)
+            .Ok(d) => match fluid.GasDesc.parse(d.to_text()) {
+                .Err(e) => "a printed gas is refused: $e"
+                .Ok(c) => if c.sources.len() == d.sources.len() { "" } else { "a printed gas has other sources" }
+            }
+        }
+        "fluid/strands" => match fluid.StrandDesc.parse(t) {
+            .Err(e) => told(e)
+            .Ok(d) => match fluid.StrandDesc.parse(d.to_text()) {
+                .Err(e) => "a printed fur is refused: $e"
+                .Ok(c) => same(d.to_text(), c.to_text())
+            }
+        }
+        "app/script" => {
+            let s = app.parse_script(t)
+            let i = app.Input.new()
+            for e in s { i.apply(e.event) }
+            let bad = app.script_problem(t)
+            if bad.is_empty() { "" } else { told(bad) }
+        }
+        "sprite/art" => {
+            let rows = t.lines()
+            let a = sprite.Art.from_text(rows, [("r", 0xff0000), ("é", 0x00ff00), ("", 1), ("█", 0x0000ff)])
+            let m = sprite.Tiles.new(8, 4, .Square, 16.0, 16.0)
+            m.fill_text(rows, [("#", 0), ("é", 0), ("", 1)])
+            if a.h.to_u64() != rows.len() { "the picture has ${a.h} rows" } else { "" }
+        }
+        _ => "there is no target \"$name\""
+    }
+}

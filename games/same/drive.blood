@@ -1,0 +1,101 @@
+/// Everything that is driven, sailed or flown.
+namespace same
+
+const STEP: f32 = 0.016666668
+/// Cars that race a loop over hills, and one of each other kind with a script at the controls.
+struct Fleet {
+    cars: Vec<vehicle.Car>, drivers: Vec<vehicle.Driver>, bodies: Vec<vehicle.Body>, marks: vehicle.Marks
+    boats: Vec<vehicle.Boat>, copters: Vec<vehicle.Copter>, planes: Vec<vehicle.Plane>
+    kart: vehicle.Kart, tank: vehicle.Tank, hover: vehicle.Hover
+    others: Vec<vehicle.Body>, ticks: u64 = 0
+}
+pub struct Garage { ground: geo.Heights, road: vehicle.Path, now: Fleet, kept: Vec<Fleet> = [] }
+fn hill(x: f32, z: f32) -> f32 { (x * 0.021).sin() * (z * 0.017).cos() * 4.0 + (x * 0.13 + z * 0.07).sin() * 0.25 }
+pub fn Garage.new() -> Garage {
+    let g = geo.Heights.from_fn(257, 2.0) { x, z => hill(x, z) }
+    g.ground = [([geo.ASPHALT, geo.GRASS, geo.GRAVEL, geo.ICE, geo.SAND][(i / 40) % 5]).to_u8() for i in 0..g.h.len()]
+    let corners = [v3(-120.0, 0.0, 100.0), v3(60.0, 0.0, 120.0), v3(130.0, 0.0, 20.0), v3(60.0, 0.0, -40.0), v3(90.0, 0.0, -130.0), v3(-60.0, 0.0, -110.0), v3(-140.0, 0.0, -20.0)]
+    let road = vehicle.Path.smooth(corners, 6.0, 4.0, true).racing_line(1.2, 40)
+    road.plan(45.0, 8.0, 5.0, 8.0)
+    let f = Fleet {
+        cars: [vehicle.Car.new(d.clone()) for d in vehicle.garage()], drivers: [], bodies: [], marks: vehicle.Marks.new(512, 4)
+        boats: [vehicle.Boat.new(vehicle.speedboat()), vehicle.Boat.new(vehicle.trawler()), vehicle.Boat.new(vehicle.sailboat())]
+        copters: [vehicle.Copter.new(vehicle.helicopter()), vehicle.Copter.new(vehicle.drone())]
+        planes: [vehicle.Plane.new(vehicle.trainer_plane())]
+        kart: vehicle.Kart.new(vehicle.kart_desc()), tank: vehicle.Tank.new(vehicle.tank_desc()), hover: vehicle.Hover.new(vehicle.HoverDesc {}), others: []
+    }
+    for i in 0..f.cars.len() {
+        let at = i * 6
+        let p = road.points[at]
+        let q = road.points[at + 1]
+        f.bodies.push(f.cars[i].desc.body(v3(p.x, hill(p.x, p.z) + 0.3, p.z), (q.x - p.x).atan2(p.z - q.z)))
+        f.drivers.push(vehicle.Driver { at, nerve: 0.8 + i.to_f32() * 0.03, look: if i == 6 { 0.9 } else { 0.45 }, lane: (i % 3).to_f32() - 1.0 })
+    }
+    for i in 0..3u64 { f.others.push(f.boats[i].desc.body(v3(i.to_f32() * 30.0, 30.0, 0.0), i.to_f32())) }
+    for i in 0..2u64 { f.others.push(f.copters[i].desc.body(v3(0.0, hill(0.0, 40.0 + i.to_f32() * 20.0), 40.0 + i.to_f32() * 20.0), 0.4)) }
+    f.others.push(f.planes[0].desc.body(v3(-200.0, 8.0, 0.0), 1.5))
+    f.others.push(f.kart.desc.body(v3(20.0, hill(20.0, 60.0), 60.0), 0.0))
+    f.others.push(f.tank.desc.body(v3(-40.0, hill(-40.0, 20.0), 20.0), 2.0))
+    f.others.push(f.hover.desc.body(v3(-60.0, hill(-60.0, 50.0) + 0.5, 50.0), 1.0))
+    Garage { ground: g, road, now: move f }
+}
+fn Fleet.tick(mut f: Fleet, ground: geo.Heights, road: vehicle.Path) {
+    let t = f.ticks
+    let wind = v3((t.to_f32() * 0.003).sin() * 6.0, 0.0, -5.0)
+    // A new order for whoever is not a bot every second.
+    let d = dice(61, t / 60)
+    let (a, b, c) = (d.span(-1.0, 1.0), d.span(-1.0, 1.0), d.unit())
+    let seen = f.bodies.clone()
+    for i in 0..f.cars.len() {
+        let near: Vec<vehicle.Body> = [seen[k] for k in 0..seen.len() if k != i]
+        let (lock, base) = (f.cars[i].steer_limit(seen[i].speed()), f.cars[i].desc.wheelbase())
+        let ctl = f.drivers[i].drive(road, seen[i], lock, base, near, STEP)
+        if i == 2 && c > 0.7 { ctl.hand = 1.0 }
+        f.cars[i].step(mut f.bodies[i], ctl, STEP) { p, r, m => ground.ray(p, r, m) }
+    }
+    for k in 0..4u32 { f.marks.add(k, f.cars[2].wheels[k.to_u64()], 0.2, f.bodies[2], f.cars[2].desc.surfaces) }
+    let time = (t % 36000).to_f32() * STEP
+    for i in 0..3u64 { f.boats[i].step(mut f.others[i], vehicle.Helm { throttle: c, steer: a, ease: 0.0 }, time, wind, STEP) { x, z, s => 30.0 + (x * 0.2 + s).sin() * 0.3 + (z * 0.31 - s * 1.3).sin() * 0.2 } }
+    for i in 0..2u64 { f.copters[i].step(mut f.others[3 + i], vehicle.Sticks { pitch: a * 0.4, roll: b * 0.4, yaw: a * b, climb: if t < 240 { 1.0 } else { c - 0.5 } }, wind, STEP) { p, r, m => ground.ray(p, r, m) } }
+    let hold = vehicle.Hold { heading: 1.5 + a, altitude: 120.0 + 30.0 * b }
+    let stick = f.planes[0].fly(f.others[5], hold, STEP)
+    f.planes[0].step(mut f.others[5], stick, wind, STEP) { p, r, m => ground.ray(p, r, m) }
+    f.kart.step(mut f.others[6], vehicle.KartInput { throttle: 1.0, steer: a, hop: b > 0.0 && t % 60 > 10 }, 0.0, STEP) { p, r, m => ground.ray(p, r, m) }
+    f.tank.step(mut f.others[7], vehicle.Levers { throttle: b, steer: a }, STEP) { p, r, m => ground.ray(p, r, m) }
+    f.hover.step(mut f.others[8], vehicle.Drive { throttle: c, steer: a }, wind, STEP) { p, r, m => ground.ray(p, r, m) }
+    // Whoever has left the ground's square comes back to the middle.
+    for i in 0..f.others.len() {
+        let p = f.others[i].pos
+        if p.x.abs() > 240.0 || p.z.abs() > 240.0 { f.others[i].pos = v3(0.0, p.y, 0.0) }
+    }
+    f.ticks += 1
+}
+fn Garage.tick(mut g: Garage) { g.now.tick(g.ground, g.road) }
+fn Sum.wheels(mut s: Sum, w: [vehicle.Wheel]) { for x in w { for f in [x.spin, x.angle, x.lift, x.load, x.scrub, x.slip] { s.f(f) } } }
+impl Play for Garage {
+    fn hash(mut p: Self) -> u64 {
+        let s = Sum {}
+        for v in [p.now.bodies.view_of(), p.now.others.view_of()] { for b in v {
+            s.v(b.pos)
+            s.q(b.rot)
+            s.v(b.vel)
+            s.v(b.spin)
+        } }
+        for c in p.now.cars {
+            s.wheels(c.wheels)
+            s.f(c.rpm)
+            s.u((c.gear + 1).to_u64())
+        }
+        s.fs(p.now.marks.data)
+        for b in p.now.boats { for f in [b.sunk, b.revs, b.boom] { s.f(f) } }
+        for c in p.now.copters { s.fs(c.angle) }
+        s.wheels(p.now.planes[0].wheels)
+        s.wheels(p.now.kart.wheels)
+        s.wheels(p.now.tank.wheels)
+        for f in [p.now.kart.charge, p.now.kart.boost, p.now.tank.run_left, p.now.hover.cushion] { s.f(f) }
+        s.h
+    }
+    fn save(mut p: Self) { p.kept = [p.now.clone()] }
+    fn load(mut p: Self) { p.now = p.kept[0].clone() }
+    fn fresh(p: Self) -> Self { Garage { ground: p.ground.clone(), road: p.road.clone(), now: p.kept[0].clone() } }
+}

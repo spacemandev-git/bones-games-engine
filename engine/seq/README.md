@@ -19,8 +19,8 @@ let m = film.at(0, 2.5, actors, { x, z => ground(x, z) })   // m.view, m.subject
 for e in player.tick(film, dt) { … }                         // sounds, effects and events that fire now
 ```
 Shots know sizes (extreme wide to extreme close), angles, sides, thirds, lenses, f-stops, over-the-shoulder, two shots, and the
-moves dolly, truck, pan, tilt, crane, orbit, zoom, dolly zoom, whip, rack focus, tracking, handheld. Unknown words are errors
-with the nearest known one.
+moves dolly, truck, pan, tilt, crane, orbit, zoom, dolly zoom, whip, rack focus, tracking, handheld. Unknown words in a script are
+errors with the nearest known one; inside a shot they are ignored and listed in `Shot.notes` and by `Shot.plan`.
 
 **Critic.** `Script.take(…)` samples the path (or push the views of a gameplay camera). Then `critique` (framing, headroom, hidden
 subjects, walls and ground, speed, the 180-degree line), `visibility`, `ask("can you still see the palace when she turns?")`,

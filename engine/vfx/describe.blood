@@ -77,10 +77,14 @@ fn settle(mut l: Layer, looping: bool, duration: f32) {
         l.life = range(duration + 0.6, duration + 0.6)
     }
 }
+/// Sentences stop adding to an effect here.
+const MOST_LAYERS: u64 = 40
+const MOST_WORDS: u64 = 400
 fn Effect.take(mut e: Effect, move layers: Vec<Layer>) -> Vec<str> {
     let names: Vec<str> = []
     let renamed: Vec<(str, str)> = []
     for l in layers {
+        if e.layers.len() >= MOST_LAYERS { break }
         let q = l.clone()
         let n: u32 = 2
         while e.find(q.name).is_some() {
@@ -202,6 +206,7 @@ fn form_words() -> Vec<str> { [t.0.clone() for t in FORMS] }
 /// Reads the sentence into clauses. `names` are layers that may be called by name.
 fn clauses(text: str, names: Vec<str>, mut unknown: Vec<str>) -> Vec<Clause> {
     let w = clean(text)
+    w.truncate(MOST_WORDS)
     let (things, elements, mods, forms) = (thing_words(), element_words(), mod_words(), form_words())
     let out: Vec<Clause> = [Clause {}]
     let i: u64 = 0
@@ -254,7 +259,7 @@ fn clauses(text: str, names: Vec<str>, mut unknown: Vec<str>) -> Vec<Clause> {
         if digits > 0 {
             let v = (std.num.parse_f64(t[0..digits]) catch { std.Malformed { .. } => 0.0 }).to_f32()
             let unit = if digits < t.len() { t[digits..t.len()].clone() } else { next }
-            if unit.starts_with("s") { out[last].seconds = v } else if unit.starts_with("m") { out[last].metres = v } else if unit == "x" || unit == "times" { factor = v } else { unknown.push(t.clone()) }
+            if unit.starts_with("s") { out[last].seconds = v.clamp(0.05, 600.0) } else if unit.starts_with("m") { out[last].metres = v.clamp(0.01, 1000.0) } else if unit == "x" || unit == "times" { factor = v.clamp(0.01, 100.0) } else { unknown.push(t.clone()) }
             if digits == t.len() && (unit.starts_with("s") || unit.starts_with("m") || unit == "x" || unit == "times") { i += 1 }
             continue
         }
@@ -522,7 +527,7 @@ pub fn Effect.describe(text: str) -> Said {
         e.name = slug[0..slug.floor_char_boundary(std.num.min(slug.len(), 48))].clone()
         if e.view > 0.0 && (e.layers.len() > 0) && notes.len() > 1 { e.view = 0.0 }
     }
-    Said { effect: e, notes, unknown }
+    finished(move e, move notes, unknown, clean(text).len())
 }
 fn cut(mut e: Effect, names: Vec<str>, mut notes: Vec<str>) {
     if names.len() == 0 { return }
@@ -544,7 +549,8 @@ fn Effect.direct(mut e: Effect, t: str) -> str {
     let sign = value.byte(0)
     if sign == 42 || sign == 43 {
         if ![q.clone() for q in TUNES].contains(key[1]) { return "`${key[1]}` cannot be tuned; use one of: ${std.text.join([q.clone() for q in TUNES], " ")}" }
-        let k = (std.num.parse_f64(value[1..value.len()]) catch { std.Malformed { .. } => return "`$value` is not a number" }).to_f32()
+        let k = (std.num.parse_f64(value[1..value.len()]) catch { std.Malformed { .. } => return "`${brief(value)}` is not a number" }).to_f32()
+        if key[1] == "hue" || key[1] == "warm" { if !(k.abs() <= 1000.0) { return "`${brief(value)}` is outside -1000 to 1000" } } else if !(k >= 0.001 && k <= 1000.0) { return "`${brief(value)}` is outside 0.001 to 1000" }
         if key[0] == "all" {
             e.tune(key[1], k)
             return ""
@@ -567,7 +573,8 @@ pub fn Effect.refine(e: Effect, text: str) -> Said {
         let bad = r.direct(t)
         if bad == "-" { rest.push(t) } else if !t.is_empty() { notes.push(if bad.is_empty() { t } else { bad }) }
     }
-    if rest.len() == 0 { return Said { effect: r, notes, unknown } }
+    if rest.len() == 0 { return finished(move r, move notes, unknown, 0) }
+    let words = clean(std.text.join(rest, ",")).len()
     for said in clauses(std.text.join(rest, ","), [l.name.clone() for l in r.layers], mut unknown) {
         let c = said.clone()
         if c.words.len() == 0 { continue }
@@ -599,7 +606,106 @@ pub fn Effect.refine(e: Effect, text: str) -> Said {
         }
         if named { say(mut r, c, scope, false, mut notes) } else { say(mut r, c, [l.name.clone() for l in r.layers], true, mut notes) }
     }
-    Said { effect: r, notes, unknown }
+    finished(move r, move notes, unknown, words)
+}
+/// What every sentence ends in: numbers the text form can hold, and each unknown word once.
+fn finished(move e: Effect, move notes: Vec<str>, unknown: [str], words: u64) -> Said {
+    e.hold()
+    if words > MOST_WORDS { notes.push("only the first $MOST_WORDS words were read") }
+    if e.layers.len() >= MOST_LAYERS { notes.push("the effect is full: it has ${e.layers.len()} layers") }
+    let once: Vec<str> = []
+    for w in unknown { if once.len() < 20 && !once.contains(brief(w)) { once.push(brief(w)) } }
+    Said { effect: e, notes, unknown: once }
+}
+/// A number between two limits; one that is no number becomes the lower.
+fn held(x: f32, lo: f32, hi: f32) -> f32 { if x >= lo { std.f32.min(x, hi) } else { lo } }
+/// Whether time `b` still comes after `a` once both are printed.
+fn later(a: f32, b: f32) -> bool { b > a && num(b) != num(a) }
+fn free(x: f32) -> f32 { if x.is_nan() { 0.0 } else { x.clamp(-100000.0, 100000.0) } }
+fn free_range(r: Range) -> Range { let a = free(r.lo); Range { lo: a, hi: held(r.hi, a, 100000.0) } }
+fn free_vec(v: math.Vec3) -> math.Vec3 { math.Vec3.new(free(v.x), free(v.y), free(v.z)) }
+fn free_curve(c: Curve) -> Curve {
+    let o = Curve {}
+    for i in 0..c.t.len() {
+        let t = held(c.t[i], 0.0, 1.0)
+        if o.t.len() > 0 && !later(o.t[o.t.len() - 1], t) { continue }
+        o.t.push(t)
+        o.v.push(free(c.v[i]))
+    }
+    o
+}
+fn free_gradient(g: Gradient) -> Gradient {
+    let o = Gradient {}
+    for i in 0..g.t.len() {
+        let t = held(g.t[i], 0.0, 1.0)
+        if o.t.len() > 0 && !later(o.t[o.t.len() - 1], t) { continue }
+        o.t.push(t)
+        o.c.push(free_vec(g.c[i]).max(math.Vec3.ZERO))
+    }
+    o
+}
+/// Changes on top of changes ("twice as big" said thirty times) can leave any range. This brings every number back to
+/// one that can be drawn, printed and read again.
+fn Effect.hold(mut e: Effect) {
+    e.duration = held(e.duration, 0.01, 100000.0)
+    e.show = held(e.show, 0.0, 100000.0)
+    e.view = held(e.view, 0.0, 100000.0)
+    e.view_height = free(e.view_height)
+    for l in mut e.layers {
+        l.over = free(l.over)
+        l.every = free(l.every)
+        l.until = free(l.until)
+        l.noise_speed = free(l.noise_speed)
+        l.vortex = free(l.vortex)
+        l.pull = free(l.pull)
+        l.bounce = free(l.bounce)
+        l.gravity = free(l.gravity)
+        l.wind = free(l.wind)
+        l.stretch = free(l.stretch)
+        l.ramp = free(l.ramp)
+        l.front = free(l.front)
+        l.chaos = free(l.chaos)
+        l.inherit = free(l.inherit)
+        l.noise = free(l.noise)
+        l.delay = held(l.delay, 0.0, 100000.0)
+        l.drag = held(l.drag, 0.0, 100000.0)
+        l.soft = held(l.soft, 0.0, 100000.0)
+        l.detail = held(l.detail, 0.0, 100000.0)
+        l.flicker = held(l.flicker, 0.0, 100000.0)
+        l.vary = held(l.vary, 0.0, 100000.0)
+        l.trail = held(l.trail, 0.0, 100000.0)
+        l.width = held(l.width, 0.0, 100000.0)
+        l.reach = held(l.reach, 0.0, 100000.0)
+        l.shake = held(l.shake, 0.0, 100000.0)
+        l.lit = held(l.lit, 0.0, 100000.0)
+        l.aspect = held(l.aspect, 0.0, 100000.0)
+        l.speed = free_range(l.speed)
+        l.out = free_range(l.out)
+        l.swirl = free_range(l.swirl)
+        l.angle = free_range(l.angle)
+        l.spin = free_range(l.spin)
+        l.arc = free_range(l.arc)
+        l.extent = free_vec(l.extent)
+        l.offset = free_vec(l.offset)
+        l.dir = free_vec(l.dir)
+        l.pull_at = free_vec(l.pull_at)
+        l.grow = free_curve(l.grow)
+        l.alpha = free_curve(l.alpha)
+        l.cover = free_curve(l.cover)
+        l.erode = free_curve(l.erode)
+        l.color = free_gradient(l.color)
+        l.glow = free_gradient(l.glow)
+        l.shell = held(l.shell, 0.0, 1.0)
+        l.spread = held(l.spread, 0.0, 180.0)
+        l.noise_scale = held(l.noise_scale, 0.001, 100000.0)
+        l.size = Range { lo: held(l.size.lo, 0.0, 100000.0), hi: held(l.size.hi, held(l.size.lo, 0.0, 100000.0), 100000.0) }
+        l.life = Range { lo: held(l.life.lo, 0.01, 100000.0), hi: held(l.life.hi, held(l.life.lo, 0.01, 100000.0), 100000.0) }
+        if l.rate != 0.0 { l.rate = held(l.rate, 0.01, 100000.0) }
+        l.burst = std.num.min(l.burst, 100000)
+        l.count = std.num.min(l.count, 10000)
+        l.times = std.num.min(l.times, 100000)
+        l.branches = std.num.min(l.branches, 1000)
+    }
 }
 /// The colour an effect gives off most.
 fn Effect.tone(e: Effect) -> Option<math.Vec3> {
