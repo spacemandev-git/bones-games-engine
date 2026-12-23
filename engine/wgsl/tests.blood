@@ -54,3 +54,32 @@ test "what cannot be translated is refused, with its line" {
     let why = try { translate("@compute @workgroup_size(8, 8) fn c() { }", "c")?.glsl.clone() } catch { Refused { text, .. } => text }
     assert why.contains("is a compute shader")
 }
+/// `n` lines, each made of its number and the one before.
+fn chain(n: u32, line: fn(u32) -> str) -> str {
+    let o = ""
+    for k in 1..n + 1 { o.push(line(k)) }
+    o
+}
+const HELD: str = "@group(0) @binding(0) var<storage, read> all: "
+test "structs that hold the one before twice are laid out at once" {
+    let more = "struct S0 { v: f32 };\n${chain(14, { k => "struct S$k { a: S${k - 1}, b: S${k - 1} };\n" })}${HELD}array<S14>;"
+    let t = made(more, "o.x = all[1]${chain(14, { _ => ".b" })}.v; let i = u32(p.x); o.y = all[i]${chain(14, { _ => ".a" })}.v;")
+    assert t.contains("d_1(b_all, 32767u)") && t.contains("w_i * 16384u")
+    let far = "struct S0 { v: f32 };\n${chain(40, { k => "struct S$k { a: S${k - 1}, b: S${k - 1} };\n" })}"
+    assert made("$far${HELD}array<S40>;", "o.x = all[1].a.a.v;").contains("too large")
+    assert made(far, "var a: S40;").contains("too long in GLSL")
+    assert made("", "o.x = p.x${chain(60, { _ => " % p.y" })};").contains("too long in GLSL")
+}
+test "a long array is not read in one piece" {
+    assert made("${HELD}array<array<f32, 65537>>;", "let a = all[0];").contains("too long to be read in one piece")
+    assert made("${HELD}array<array<f32, 65537>>;", "let i = u32(p.x); o.x = all[1][i];").contains("d_1(b_all, w_i + 65537u)")
+    assert made("${HELD}array<f32, 99999999999>;", "o.x = all[9999999999];").contains("there is no part")
+}
+test "what is nested without end is refused before the stack is full" {
+    assert made("", "o.x = p.x${chain(250, { _ => " + p.y" })};").contains("w_o.x = ((((")
+    assert made("", "o.x = p.x${chain(100000, { _ => " + p.y" })};").contains("nested too deep")
+    let calls = "fn f0() -> f32 { return 1.0; }\n${chain(2000, { k => "fn f$k() -> f32 { return f${k - 1}(); }\n" })}"
+    assert made(calls, "o.x = f60();").contains("w_o.x = f_f60();")
+    assert made(calls, "o.x = f2000();").contains("nested too deep")
+    assert made("struct S0 { v: f32 };\n${chain(2000, { k => "struct S$k { a: S${k - 1} };\n" })}", "var a: S2000;").contains("nested too deep")
+}

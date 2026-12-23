@@ -33,6 +33,8 @@ const LOOKS: [(str, f32, str); 28] = [
     ("robot", 1.66, "main a84a3a second 4a4f58 scarf d9cfb8")
     ("knight", 1.80, "main c08a2c cloak 8a5a1c skin 6a4028")
 ]
+/// Which of them are only for those who live here: everybody sees a resident in the same one, and no guest wears it.
+const SETTLED: [u32; 4] = [20, 5, 9, 27]
 /// When all of these are taken the next ones are plain people, of whom a crowd costs little.
 const PLAIN: u32 = 14
 const DANCES: [str; 7] = ["dance_bounce", "", "dance_step", "cheer", "", "dance_twist", "dance_disco"]
@@ -73,6 +75,8 @@ struct Body {
     /// Seconds they have stood still without a wave, and that they go on cheering for a stone they raised.
     still: f32 = 0.0
     glad: f32 = 0.0
+    /// The stone they last pulled at: they look at it while they are glad.
+    stone: Walker = Walker {}
     /// What the whole body does now, 0 pull, 1 dance, 2 cheer, and how much of it shows.
     act: u64 = 0
     much: f32 = 0.0
@@ -80,16 +84,20 @@ struct Body {
     /// Has a mug in the right hand while it dances.
     toasts: bool
 }
-/// Somebody new. They wear what nobody here wears, as long as there is such a thing.
-fn Game.dress(mut g: Game, uid: u32, at: math.Vec3, does: i32, raised: i32) needs { rhi.Host, rhi.Plat } {
-    let wears = LOOKS.len().to_u32() + uid % PLAIN
-    for i in 0..LOOKS.len().to_u32() {
-        let w = (uid + i) % LOOKS.len().to_u32()
-        if !g.bodies.any({ b => b.wears == w }) {
-            wears = w
-            break
-        }
+/// What somebody wears. Residents: what comes with their id, and so with their name, whoever else is here. With more than a few of
+/// them two can look alike. Others: what none of the `worn` is, as long as there is such a thing.
+fn wears(uid: u32, worn: Vec<u32>) -> u32 {
+    if uid >= MIND_IDS && uid < FOLK_IDS { return SETTLED[uid.to_u64() % SETTLED.len()] }
+    let (n, kept) = (LOOKS.len().to_u32(), SETTLED.to_vec())
+    for i in 0..n {
+        let w = (uid + i) % n
+        if !worn.contains(w) && !kept.contains(w) { return w }
     }
+    n + uid % PLAIN
+}
+/// Somebody new.
+fn Game.dress(mut g: Game, uid: u32, at: math.Vec3, does: i32, raised: i32) needs { rhi.Host, rhi.Plat } {
+    let wears = wears(uid, [b.wears for b in g.bodies])
     let look = g.look(wears, uid)
     // A giant's arms are too thick to go past its face.
     let dance: str = if look.height() > 2.0 { "dance_bounce" } else { DANCES[(uid % 7).to_u64()].clone() }
@@ -108,10 +116,13 @@ fn Game.look(mut g: Game, wears: u32, uid: u32) -> kit.Actor needs { rhi.Host, r
     g.k.actor(l.0, cast.Options { height: l.1, colours, seed: uid })
 }
 /// One 60th of a second of a body: it walks to where its player is, heaves at the rope, waves, or dances, if it is less than
-/// `warm` metres from the fire. `other`: whom they wave at.
-fn Body.step(mut b: Body, to: math.Vec3, does: i32, raised: i32, warm: f32, other: math.Vec3) {
+/// `warm` metres from the fire. `other`: whom they wave at. `time`: seconds that are the same for all, so that they heave together.
+fn Body.step(mut b: Body, to: math.Vec3, wish: i32, raised: i32, warm: f32, other: math.Vec3, time: f32) {
     b.here = true
     b.age += TICK
+    // At the finished ring a wave is a cheer.
+    let does = if wish == WAVING && warm >= RING { 0 } else { wish }
+    if does != wish { b.glad = 1.6 }
     b.does = does
     if raised > b.raised { b.glad = 2.4 }
     b.raised = raised
@@ -123,7 +134,8 @@ fn Body.step(mut b: Body, to: math.Vec3, does: i32, raised: i32, warm: f32, othe
     let near = to.x * to.x + to.z * to.z < warm * warm
     let act: Option<u64> = if pulls { .Some(0) } else if b.still < 0.25 || does == WAVING { .None } else if b.glad > 0.0 { .Some(2) } else if near && b.still > 1.0 { .Some(1) } else { .None }
     b.glad = (b.glad - TICK).max(0.0)
-    let stone = if pulls { foot(does.to_u64() - 1) } else { Walker {} }
+    if pulls { b.stone = foot(does.to_u64() - 1) }
+    let stone = if pulls || b.glad > 0.0 { b.stone } else { Walker {} }
     let want = if pulls || near && b.still > 0.8 { seq.yaw_of(math.Vec3.new(stone.x - to.x, 0.0, stone.z - to.z)) } else if v.length() <= 0.6 && does == WAVING && other.distance(to) > 0.1 { seq.yaw_of(math.Vec3.new(other.x - to.x, 0.0, other.z - to.z)) } else if v.length() > 0.6 { seq.yaw_of(v) } else { b.walker.yaw }
     let yaw = b.walker.yaw + (seq.wrap(want - b.walker.yaw) * 0.2).clamp(-0.2, 0.2)
     let go = anim.Move { forward: v.dot(seq.heading(yaw, 0.0)).clamp(-4.0, 9.0), right: v.dot(math.Vec3.new(yaw.cos(), 0.0, -(yaw.sin()))).clamp(-4.0, 4.0), turn: seq.wrap(yaw - b.walker.yaw) / TICK }
@@ -137,14 +149,15 @@ fn Body.step(mut b: Body, to: math.Vec3, does: i32, raised: i32, warm: f32, othe
     if b.much > 0.0 {
         let up = b.look.pose.clone()
         let clip = b.acts[b.act]
-        clip.sample((b.age + b.uid.to_f32() * 0.37) % clip.duration, mut up)
+        clip.sample((if b.act == 0 { time + (b.uid % 5).to_f32() * 0.03 } else { b.age + b.uid.to_f32() * 0.37 }) % clip.duration, mut up)
         anim.blend(mut b.look.pose, up, std.f32.smoothstep(0.0, 1.0, b.much))
         anim.to_world(b.look.rig, b.look.pose, mut b.look.world)
     }
     if pulls {
-        // Both hands on the rope, which runs from the stone past them to the fire.
-        let side = ((to.x * stone.z - to.z * stone.x) / RING).clamp(-0.5, 0.5)
-        let heave = 0.06 * (b.age * std.f32.TAU / 1.2).sin()
+        // Both hands on the nearest of the three ropes, which run from the stone past them to the fire.
+        let off = (to.x * stone.z - to.z * stone.x) / RING
+        let side = (off - (off / APART).round().clamp(-1.0, 1.0) * APART).clamp(-0.5, 0.5)
+        let heave = 0.06 * (time * std.f32.TAU / 1.2).sin()
         for s in 0..2u32 { anim.hand_to(b.look.rig, mut b.look.pose, mut b.look.world, s, math.Vec3.new(side, GRIP, -0.30 - 0.24 * s.to_f32() + heave), .None, b.much) }
     }
     let high = b.look.height() * 1.1

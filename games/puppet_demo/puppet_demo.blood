@@ -1,0 +1,439 @@
+/// A stage at evening. The hero is steered; clothes change with 1 to 5. A dragon rears up when it is struck, a fox follows, a spider hunts, and thirty small ones run about.
+///
+/// Settings: BONES_BOT=1 (it plays by itself), BONES_MANY=n (n small ones), BONES_BONES=1 (shows the bones), BONES_STRESS=1 (all of them inside the picture, for measuring), BONES_PIXEL=1, BONES_CROWD=n (n knights, and their cost in the log).
+namespace puppet_demo
+
+const TICK: f32 = 0.016666667
+const LOOKS: [[str; 4]; 5] = [["traveller", "sword", "", ""], ["armour", "helmet", "sword", "shield"], ["mage", "staff", "", ""], ["armour", "sword", "", ""], ["traveller", "shield", "helmet", "sword"]]
+
+struct Small { q: puppet.Player, lane: f32, speed: f32, vy: f32 = 0.0, wait: f32 = 0.0, seed: i32 }
+@derive(Copy) struct Bit { x: f32, y: f32, vx: f32, vy: f32, life: f32, long: f32, r: f32, c: ui.Color, fall: f32, glow: f32 }
+pub struct Game {
+    app: app.App
+    film: film.Film
+    batch: sprite.Batch
+    paint: sprite.Painter
+    ui: ui.Ui
+    over: ui.Painter
+    pad: ui.Pad
+    stage: Stage
+    knight: puppet.Puppet
+    fox: puppet.Puppet
+    dragon: puppet.Puppet
+    spider: puppet.Puppet
+    imp: puppet.Puppet
+    hero: puppet.Player
+    pet: puppet.Player
+    beast: puppet.Player
+    bug: puppet.Player
+    small: Vec<Small> = []
+    crowd: Vec<Crowd> = []
+    bits: Vec<Bit> = []
+    camera: sprite.Camera
+    look: u64 = 0
+    vx: f32 = 0.0
+    vy: f32 = 0.0
+    fox_v: f32 = 0.0
+    bug_v: f32 = 0.0
+    jump: bool = false
+    strike: bool = false
+    tick: u32 = 0
+    /// Until when the dragon waits before it roars again.
+    calm: f32 = 3.0
+    fire: f32 = 0.0
+    spare: f32 = 0.0
+    bot: bool = false
+    bones: bool = false
+    /// The film `skeleton2d` instead of the game.
+    scene: bool = false
+    stress: bool = false
+    idle: f32 = 0.0
+    help: f32 = 9.0
+    cpu_ns: u64 = 0xffffffff
+    tick_ns: u64 = 0xffffffff
+    draw_ns: u64 = 0xffffffff
+}
+const WORDS: str = """
+demo.move = Move
+demo.jump = Jump
+demo.strike = Strike
+demo.dress = Clothes
+"""
+fn made(name: str) -> puppet.Puppet needs { rhi.Plat } { puppet.figure(name) catch { e => { app.log(e.why); puppet.Puppet { name: "nobody" } } } }
+fn close_up() -> str {
+    let r = (puppet.recipe("knight") ?? "").replace("detail=3", "detail=5")
+    r[0..r.find("skin shield") ?? r.len()].clone()
+}
+fn init() -> Game needs { rhi.Host, rhi.Plat } {
+    let a = app.App.open("Bones Puppets", 1280, 720)
+    let crew = film.Film.plain(mut a)
+    let b = sprite.Batch.new()
+    // A film goes closer to the hero than the game, and leaves out what is not worn in it.
+    let film = (app.env("SCENE") ?? "") == "skeleton2d"
+    let (knight, fox, dragon, spider, imp) = (made(if film { close_up() } else { "knight" }), made("fox"), made(if film { (puppet.recipe("dragon") ?? "").replace("detail=1.7", "detail=1.2") } else { "dragon" }), made("spider"), made("imp"))
+    let _ = dragon.pack(mut b.sheet)
+    let stage = Stage.new(mut b.sheet)
+    let _ = knight.pack(mut b.sheet)
+    let _ = fox.pack(mut b.sheet)
+    let _ = spider.pack(mut b.sheet)
+    if !imp.pack(mut b.sheet) { app.log("the sprite sheet is full") }
+    let u = ui.Ui.new()
+    match ui.Strings.parse("${ui.WORDS_EN}\n${WORDS}") {
+        .Ok(s) => { u.strings = s }
+        .Err(e) => app.log(e)
+    }
+    u.set_look(ui.themes()[0], ui.Access {})
+    u.touch = app.env("BONES_TOUCH") is .Some(_)
+    let g = Game {
+        app: a, film: crew, paint: sprite.Painter.new(), ui: u, over: ui.Painter.new(), pad: ui.Pad.new(), stage, batch: b
+        hero: puppet.Player.new(knight), pet: puppet.Player.new(fox), beast: puppet.Player.new(dragon), bug: puppet.Player.new(spider)
+        camera: sprite.Camera { pixel: app.env("BONES_PIXEL") is .Some(_), min_w: 560.0, min_h: 420.0, y: -118.0, x: 60.0, slack_x: 12.0, slack_y: 400.0, shake: 9.0 }
+        bot: app.env("BONES_BOT") is .Some(_), bones: app.env("BONES_BONES") is .Some(_), scene: (app.env("SCENE") ?? "") == "skeleton2d", stress: app.env("BONES_STRESS") is .Some(_)
+        knight, fox, dragon, spider, imp
+    }
+    g.dress(0)
+    g.beast.x = 400.0
+    g.beast.y = 8.0
+    g.beast.left = true
+    g.pet.x = -90.0
+    g.pet.y = 16.0
+    g.bug.x = -330.0
+    g.bug.y = 6.0
+    for q in [0u32, 1, 2, 3] { let _ = match q { 0 => g.hero.go(g.knight, 0.0), 1 => g.pet.go(g.fox, 0.0), 2 => g.beast.go(g.dragon, 0.0), _ => g.bug.go(g.spider, 0.0) } }
+    let n = std.num.parse_u64(app.env("BONES_MANY") ?? "") ?? 30
+    for i in 0..n {
+        let k = i.to_i32()
+        let q = puppet.Player.new(g.imp)
+        let _ = q.go(g.imp, 0.0)
+        q.walk.age = 7.0 * sprite.noise(k, 1, 5)
+        q.left = k % 3 == 0
+        let lane = -10.0 + 46.0 * sprite.noise(k, 2, 5)
+        q.x = -700.0 + 1500.0 * sprite.noise(k, 3, 5)
+        q.y = lane
+        q.scale = 0.92 + 0.004 * lane + 0.2 * sprite.noise(k, 4, 5)
+        // Not one like the other.
+        let c = 0.8 + 0.4 * sprite.noise(k, 5, 5)
+        q.tint = ui.Color { r: 0.82 + 0.36 * sprite.noise(k, 6, 5), g: c, b: 0.8 + 0.4 * sprite.noise(k, 7, 5), a: 1.0 }
+        g.small.push(Small { q, lane, speed: 62.0 + 58.0 * sprite.noise(k, 8, 5), seed: k })
+    }
+    if g.scene { g.set_scene() }
+    let crowd = std.num.parse_u64(app.env("BONES_CROWD") ?? "") ?? 0
+    if crowd > 0 { g.crowd.push(Crowd.new(g.knight, std.num.min(crowd, 20000))); g.small.clear() }
+    g
+}
+fn Game.dress(mut g: Game, k: u64) {
+    g.look = k % LOOKS.len()
+    let on = [s.clone() for s in LOOKS[g.look] if !s.is_empty()]
+    let _ = g.hero.change_into(g.knight, on)
+}
+/// Clothes that change in a turn of light.
+fn Game.change(mut g: Game, k: u64) {
+    g.dress(k)
+    g.hero.flash = 0.8
+    for i in 0..34i32 {
+        let t = g.tick.to_i32() * 40 + i
+        let a = 6.283 * sprite.noise(t, 1, 3)
+        let (s, c) = a.sin_cos()
+        g.bits.push(Bit { x: g.hero.x + c * 22.0, y: g.hero.y - 56.0 + s * 48.0, vx: c * 46.0, vy: s * 60.0 - 30.0, life: 0.0, long: 0.5 + 0.4 * sprite.noise(t, 2, 3), r: 2.0 + 3.0 * sprite.noise(t, 3, 3), c: ui.rgb(0xffd98a), fall: 40.0, glow: 2.2 })
+    }
+}
+fn Game.dust(mut g: Game, x: f32, y: f32, n: i32, wide: f32) {
+    for i in 0..n {
+        let t = g.tick.to_i32() * 31 + i + (x * 7.0).to_i32()
+        g.bits.push(Bit { x: x + (sprite.noise(t, 1, 4) - 0.5) * wide, y: y - 2.0, vx: (sprite.noise(t, 2, 4) - 0.5) * 60.0, vy: -10.0 - 24.0 * sprite.noise(t, 3, 4), life: 0.0, long: 0.35 + 0.35 * sprite.noise(t, 4, 4), r: 4.0 + 5.0 * sprite.noise(t, 5, 4), c: ui.rgba(0xd8b48a, 0.34), fall: -8.0, glow: 0.2 })
+    }
+}
+/// What a player who only watches would like to see.
+fn Game.play(g: Game) -> (f32, bool, bool, bool) {
+    let t = g.tick % 1080
+    let x = if t < 150 { 0.42f32 } else if t < 200 { 0.0 } else if t < 330 { 1.0 } else if t < 470 { 0.0 } else if t < 600 { -0.42 } else if t < 660 { 0.0 } else if t < 800 { -1.0 } else if t < 860 { 0.0 } else if t < 1010 { 0.8 } else { 0.0 }
+    (x, t == 270 || t == 740 || t == 930, t == 350 || t == 390 || t == 1030, t == 175 || t == 450 || t == 630 || t == 835 || t == 1060)
+}
+fn Game.step(mut g: Game, wish: f32, jump: bool, strike: bool) {
+    let dt = TICK
+    g.tick += 1
+    // The hero: quick to start, quicker to stop.
+    let top: f32 = if wish.abs() > 0.6 { 250.0 } else { 84.0 / 0.42 }
+    let goal = wish * top
+    let grip: f32 = if g.hero.walk.air { 420.0 } else if goal == 0.0 { 1100.0 } else { 760.0 }
+    g.vx += (goal - g.vx).clamp(-grip * dt, grip * dt)
+    if wish > 0.05 { g.hero.left = false }
+    if wish < -0.05 { g.hero.left = true }
+    if jump && !g.hero.walk.air {
+        g.vy = -430.0
+        g.hero.walk.air = true
+        g.dust(g.hero.x, 22.0, 5, 18.0)
+    }
+    if g.hero.walk.air {
+        g.vy += 1180.0 * dt
+        g.hero.y += g.vy * dt
+        g.hero.walk.fall = g.vy
+        if g.hero.y >= 22.0 {
+            g.hero.y = 22.0
+            g.hero.walk.air = false
+            g.vy = 0.0
+            g.dust(g.hero.x, 22.0, 9, 26.0)
+        }
+    } else { g.hero.y = 22.0 }
+    g.hero.x = (g.hero.x + g.vx * dt).clamp(-900.0, 900.0)
+    g.hero.flash = std.f32.max(g.hero.flash - dt * 3.0, 0.0)
+    // Running, only the upper half strikes.
+    let on: Vec<str> = []
+    if g.vx.abs() > 20.0 || g.hero.walk.air { on.push("chest") }
+    if strike && !g.hero.plays(g.knight, "attack") { let _ = g.hero.act(g.knight, "attack", on, 0.06) }
+    g.hero.tick(g.knight, dt)
+    let struck = false
+    for e in g.hero.fired { if e.name == "strike" { struck = true } }
+    if struck { g.hit() }
+    // The fox keeps close.
+    let side: f32 = if g.hero.left { 78.0 } else { -78.0 }
+    let away = g.hero.x + side - g.pet.x
+    let want = if away.abs() < 26.0 { 0.0 } else { (away * 2.4).clamp(-270.0, 270.0) }
+    g.fox_v += (want - g.fox_v).clamp(-620.0 * dt, 620.0 * dt)
+    if g.fox_v.abs() > 8.0 { g.pet.left = g.fox_v < 0.0 }
+    g.pet.x += g.fox_v * dt
+    g.pet.look_at(g.fox, "head", g.hero.x, g.hero.y - 100.0, if (g.hero.x < g.pet.x) == g.pet.left { 0.5 } else { 0.0 }, 0.5)
+    g.pet.tick(g.fox, dt)
+    // The spider goes up and down behind the others, in fits.
+    let turn = (g.tick / 150) % 6
+    let hurry: f32 = match turn { 0 => 74.0, 1 => 0.0, 2 => 40.0, 3 => -80.0, 4 => 0.0, _ => -36.0 }
+    g.bug_v += (hurry - g.bug_v).clamp(-300.0 * dt, 300.0 * dt)
+    if g.bug_v.abs() > 4.0 { g.bug.left = g.bug_v < 0.0 }
+    g.bug.x += g.bug_v * dt
+    g.bug.tick(g.spider, dt)
+    g.roars(dt)
+    for i in 0..g.small.len() { g.run(i, dt) }
+    g.sparks(dt)
+    g.camera.follow(g.hero.x + (if g.hero.left { -40.0f32 } else { 60.0 }), -118.0, 2.6, dt)
+}
+fn Game.sparks(mut g: Game, dt: f32) {
+    let i: u64 = 0
+    while i < g.bits.len() {
+        let k = g.bits[i]
+        k.life += dt
+        k.vy += k.fall * dt
+        k.vx *= 1.0 - 1.8 * dt
+        k.x += k.vx * dt
+        k.y += k.vy * dt
+        if k.life >= k.long { g.bits[i] = g.bits[g.bits.len() - 1]; let _ = g.bits.pop() ?? k } else { g.bits[i] = k; i += 1 }
+    }
+}
+/// The dragon: breathes, looks at the hero, and rears up when it is struck or its time has come.
+fn Game.roars(mut g: Game, dt: f32) {
+    g.calm -= dt
+    let p = g.dragon
+    if g.calm <= 0.0 {
+        g.calm = 9.0
+        let _ = g.beast.again(p, "roar", 0.35)
+    }
+    if !g.beast.plays(p, "roar") { let _ = g.beast.go(p, 0.4) }
+    let front = (g.hero.x < g.beast.x) == g.beast.left
+    if front && !g.beast.plays(p, "roar") { g.beast.look_at(p, "head", g.hero.x, g.hero.y - 60.0, 0.55, 0.5) }
+    g.beast.tick(p, dt)
+    for e in g.beast.fired {
+        if e.name == "roar" { g.fire = 0.75; g.camera.kick(0.5) }
+        if e.name == "stamp" { g.camera.kick(0.65); g.fire = 0.0 }
+    }
+    let stamped = false
+    for e in g.beast.fired { if e.name == "stamp" { stamped = true } }
+    if stamped { let x = g.beast.x - 80.0; g.dust(x, 10.0, 26, 90.0) }
+    if g.fire > 0.0 {
+        g.fire -= dt
+        g.breathe()
+    }
+}
+/// Fire out of its mouth.
+fn Game.breathe(mut g: Game) {
+    let p = g.dragon
+    if g.beast.point(p, "mouth") is .Some(m) {
+        let (s, c) = m.angle().sin_cos()
+        for i in 0..3i32 {
+            let t = g.tick.to_i32() * 5 + i
+            let v = 190.0 + 120.0 * sprite.noise(t, 1, 6)
+            let spread = (sprite.noise(t, 2, 6) - 0.5) * 0.5
+            g.bits.push(Bit { x: m.x, y: m.y, vx: (c - s * spread) * v, vy: (s + c * spread) * v, life: 0.0, long: 0.45 + 0.4 * sprite.noise(t, 3, 6), r: 6.0 + 9.0 * sprite.noise(t, 4, 6), c: ui.rgb(0xff8a30).mix(ui.rgb(0xffe08a), sprite.noise(t, 5, 6)), fall: -60.0, glow: 2.6 })
+        }
+    }
+}
+/// A small one: runs, hops, stops for breath, turns at the end of the world.
+fn Game.run(mut g: Game, i: u64, dt: f32) {
+    let t = g.tick.to_i32()
+    let (seed, lane, speed, was, wait) = (g.small[i].seed, g.small[i].lane, g.small[i].speed, g.small[i].vy, g.small[i].wait)
+    let (x0, y0, turned, air) = (g.small[i].q.x, g.small[i].q.y, g.small[i].q.left, g.small[i].q.walk.air)
+    let k = seed * 131 + t / 40
+    if wait > 0.0 { g.small[i].wait = wait - dt } else if t % 40 == seed % 40 && sprite.noise(k, 1, 8) > 0.90 { g.small[i].wait = 0.6 + 1.6 * sprite.noise(k, 2, 8) }
+    let v = if wait > 0.0 && !air { 0.0 } else { speed * 1.5 }
+    let x = x0 + (if turned { -v } else { v }) * dt
+    let low = if g.stress { g.camera.x - 380.0 } else { -760.0 }
+    let high = if g.stress { g.camera.x + 380.0 } else { 860.0 }
+    let hop = !air && wait <= 0.0 && t % 40 == (seed + 17) % 40 && sprite.noise(k, 3, 8) > 0.86
+    let vy = if hop { -250.0 - 70.0 * sprite.noise(k, 4, 8) } else if air { was + 980.0 * dt } else { 0.0 }
+    let y = if hop || air { y0 + vy * dt } else { lane }
+    let down = y >= lane && vy > 0.0
+    g.small[i].vy = if down { 0.0 } else { vy }
+    g.small[i].q.x = x
+    g.small[i].q.left = if x < low { false } else if x > high { true } else { turned }
+    g.small[i].q.y = if down { lane } else { y }
+    g.small[i].q.walk.air = (hop || air) && !down
+    g.small[i].q.walk.fall = vy
+    g.small[i].q.flash = std.f32.max(g.small[i].q.flash - dt * 4.0, 0.0)
+    g.small[i].q.tick(g.imp, dt)
+}
+/// The blade: whoever stands in front of it jumps.
+fn Game.hit(mut g: Game) {
+    let way: f32 = if g.hero.left { -1.0 } else { 1.0 }
+    let (x, y) = (g.hero.x + way * 62.0, g.hero.y - 60.0)
+    if g.beast.touched(g.dragon, x, y, 26.0) is .Some(_) {
+        g.beast.flash = 0.0
+        g.calm = std.f32.min(g.calm, 0.05)
+        for i in 0..14i32 { let t = g.tick.to_i32() * 3 + i; g.bits.push(Bit { x, y, vx: -way * 160.0 * sprite.noise(t, 1, 9), vy: -170.0 * sprite.noise(t, 2, 9), life: 0.0, long: 0.4, r: 2.4, c: ui.rgb(0xffe6a0), fall: 500.0, glow: 3.0 }) }
+    }
+    for i in 0..g.small.len() {
+        let q = g.small[i].q
+        if (q.x - x).abs() < 44.0 && (q.y - g.hero.y).abs() < 26.0 && !q.walk.air {
+            g.small[i].q.flash = 0.9
+            g.small[i].q.walk.air = true
+            g.small[i].vy = -300.0
+            g.small[i].wait = 0.0
+            g.small[i].q.left = way < 0.0
+        }
+    }
+}
+/// A soft shadow on the ground under a figure.
+fn Game.shade(mut g: Game, x: f32, lane: f32, y: f32, wide: f32) {
+    let k = 1.0 / (1.0 + (lane - y).max(0.0) * 0.012)
+    g.batch.put(sprite.Sprite { cell: sprite.SOFT, x, y: lane + 1.0, py: 0.5, sx: wide / 16.0 * k, sy: wide / 16.0 * 0.20, tint: ui.rgba(0x140c22, 0.62 * k), layer: -3 })
+}
+fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    if !g.app.begin() { return }
+    g.film.begin(mut g.app)
+    g.pad.read()
+    let start = std.perf.now_ns()
+    let i = g.app.input
+    g.ui.safe = ui.phone_insets(g.app.w.to_f32(), g.app.h.to_f32())
+    g.ui.begin(i, g.pad, g.app.w, g.app.h, g.app.dt)
+    g.help = std.f32.max(g.help - g.app.dt, 0.0)
+    let (sx, jump, strike, dress) = g.hands()
+    if sx != 0.0 || jump || strike || dress { g.idle = 0.0 } else { g.idle += g.app.dt }
+    g.jump = g.jump || jump
+    g.strike = g.strike || strike
+    if dress { g.change(g.look + 1) }
+    for k in 0..LOOKS.len() { if i.hit(app.KEY_1 + k.to_u32()) { g.change(k) } }
+    g.spare += std.f32.min(g.app.dt, 0.1)
+    let t0 = std.perf.now_ns()
+    let ticks: u64 = 0
+    if g.scene {
+        g.spare = 0.0
+        g.act(g.film.t, g.app.dt, g.film.between().1)
+    }
+    while g.spare >= TICK {
+        g.spare -= TICK
+        ticks += 1
+        if g.bot || g.idle > 12.0 {
+            let (x, j, s, d) = g.play()
+            if d { g.change(g.look + 1) }
+            g.step(x, j, s)
+        } else { g.step(sx, g.jump, g.strike) }
+        g.jump = false
+        g.strike = false
+    }
+    let t1 = std.perf.now_ns()
+    if ticks == 1 { g.tick_ns = std.num.min(g.tick_ns, t1 - t0) }
+    let view = g.camera.view(g.app.w, g.app.h)
+    // The grass in front stands on the lower edge, however high the picture is.
+    if !g.scene { g.camera.y = 92.0 - view.h * 0.5; view = g.camera.view(g.app.w, g.app.h) }
+    g.batch.begin(view)
+    g.stage.draw(mut g.batch, if g.scene { g.film.t } else { g.tick.to_f32() * TICK }, g.scene)
+    if g.scene {
+        g.reveal(view, g.film.t)
+        g.hero.tint = veil(g.film.t)
+        g.pet.tint = veil(g.film.t)
+    }
+    let t2 = std.perf.now_ns()
+    if g.crowd.len() > 0 { g.crowd[0].frame(g.knight, mut g.batch) } else { g.cast() }
+    g.draw_ns = std.num.min(g.draw_ns, std.perf.now_ns() - t2)
+    if g.bones {
+        let (line, joint) = (ui.rgba(0xffffff, 0.8), ui.rgb(0xff5d6c))
+        g.hero.draw_bones(g.knight, mut g.ui.canvas, view, line, joint, 1.0)
+        g.pet.draw_bones(g.fox, mut g.ui.canvas, view, line, joint, 1.0)
+        g.beast.draw_bones(g.dragon, mut g.ui.canvas, view, line, joint, 1.0)
+        g.bug.draw_bones(g.spider, mut g.ui.canvas, view, line, joint, 1.0)
+    }
+    g.ui.finish()
+    let c = rhi.Cmd.new()
+    g.paint.draw(mut g.batch, sprite.Sky { open: ui.Color { r: 1.0, g: 0.87, b: 0.76, a: 1.0 }, bloom: 0.7, haze: 0.05 }, mut c)
+    g.over.draw(mut g.ui.canvas, mut c, .None)
+    g.cpu_ns = std.num.min(g.cpu_ns, std.perf.now_ns() - start)
+    let _ = c.submit()
+    g.film.end(mut g.app)
+    g.app.end()
+}
+/// All figures, their shadows and what flies about.
+fn Game.cast(mut g: Game) {
+    g.shade(g.beast.x, 8.0, 8.0, 150.0)
+    g.shade(g.bug.x, 6.0, 6.0, 44.0)
+    g.shade(g.pet.x, 16.0, 16.0, 40.0)
+    let (x, y) = (g.hero.x, g.hero.y)
+    g.shade(x, 22.0, y, 30.0)
+    for i in 0..g.small.len() {
+        let (x, y, l) = (g.small[i].q.x, g.small[i].q.y, g.small[i].lane)
+        g.shade(x, l, y, 14.0)
+        g.small[i].q.order = l
+        g.small[i].q.draw(g.imp, mut g.batch)
+    }
+    g.beast.order = 8.0
+    g.bug.order = 6.0
+    g.pet.order = 16.0
+    g.hero.order = 22.0
+    g.beast.draw(g.dragon, mut g.batch)
+    g.bug.draw(g.spider, mut g.batch)
+    g.pet.draw(g.fox, mut g.batch)
+    g.hero.draw(g.knight, mut g.batch)
+    for k in g.bits {
+        let u = k.life / k.long
+        g.batch.blob(k.x, k.y, k.r * (1.0 + u), k.c.alpha(k.c.a * (1.0 - u) * (1.0 - u)), 3, k.glow)
+    }
+    if g.fire > 0.0 { if g.beast.point(g.dragon, "mouth") is .Some(m) { g.batch.lights.push(sprite.Light { x: m.x, y: m.y - 20.0, r: 380.0, color: ui.rgb(0xff9a40), power: 3.0 * std.f32.min(g.fire * 4.0, 1.0), shadows: false }) } }
+    if g.hero.wears(g.knight, "staff") { if g.hero.point(g.knight, "staff") is .Some(m) {
+        g.batch.lights.push(sprite.Light { x: m.x, y: m.y, r: 130.0, color: ui.rgb(0x7fd8ff), power: 0.8, shadows: false })
+        g.batch.blob(m.x, m.y, 13.0, ui.rgba(0x7fd8ff, 0.55), 2, 2.4)
+    } }
+}
+/// Keys, gamepad and thumbs, all at once: way, jump, strike, other clothes.
+fn Game.hands(mut g: Game) -> (f32, bool, bool, bool) {
+    let i = g.app.input
+    let s = g.ui.stick("move", .BottomLeft, 24.0, 24.0, 130.0)
+    let a = g.ui.touch_button("jump", .Up, .BottomRight, 30.0, 34.0, 92.0)
+    let b = g.ui.touch_button("strike", .Sword, .BottomRight, 140.0, 24.0, 76.0)
+    let d = g.ui.touch_button("dress", .Star, .BottomRight, 40.0, 146.0, 64.0)
+    let slow: f32 = if i.held(app.KEY_LSHIFT) { 0.42 } else { 1.0 }
+    let x = (i.axis(app.KEY_A, app.KEY_D) + i.axis(app.KEY_LEFT, app.KEY_RIGHT)) * slow + (if g.pad.lx.abs() > 0.2 { g.pad.lx } else { 0.0 }) + s.0
+    if !g.ui.touch && g.help > 0.0 && !g.film.on {
+        g.ui.open("help", ui.Area { anchor: .BottomLeft, dx: 22.0, dy: 22.0, dir: .Row, gap: 18.0 })
+        g.ui.prompt("A D", "@demo.move")
+        g.ui.prompt("Space", "@demo.jump")
+        g.ui.prompt("F", "@demo.strike")
+        g.ui.prompt("1-5", "@demo.dress")
+        g.ui.close()
+    }
+    let jump = i.hit(app.KEY_SPACE) || i.hit(app.KEY_UP) || i.hit(app.KEY_W) || g.pad.hit[0] || a
+    let strike = i.hit(app.KEY_F) || g.pad.hit[2] || b || !g.ui.touch && !g.ui.busy && i.button_pressed[1]
+    let change = i.hit(app.KEY_TAB) || g.pad.hit[ui.PAD_Y.to_u64()] || d
+    (x.clamp(-1.0, 1.0), jump, strike, change)
+}
+pub fn main() -> u8 {
+    provide { rhi.Host, rhi.Plat } {
+        let g = init()
+        while !g.app.quit { frame(mut g) }
+        app.log("${g.batch.count()} pieces, ${g.small.len()} small ones; least us: tick ${g.tick_ns / 1000}, draw of the figures ${g.draw_ns / 1000}, frame ${g.cpu_ns / 1000}")
+        0
+    }
+}
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat } { std.hot.box_new(init()) } }
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { rhi.Host, rhi.Plat } {
+        let g: Game = std.hot.box_take(h)
+        frame(mut g)
+        std.hot.box_put(h, move g)
+    }
+}

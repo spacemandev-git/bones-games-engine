@@ -65,6 +65,8 @@ size and load without a jump; the most that was left is a few pixels on stones f
 
 `ViewDesc { fine: 1.0, spacing: 0.12, detail: 1.5, page: 2048 }` is for films: snow with drifts, wind ridges and glitter, rock with cracks,
 sharp borders between them. It needs a strong GPU, `Map.surface` does not know its relief (up to 0.4 m), and `fine: 0` changes nothing.
+With `melt: 1.0` as well, snow on far slopes keeps to gullies and the foot of walls, ribs melt free, and its edges are torn and soft. Give the
+snow rule a wide `soft` for height and slope (say 900 m and 30 degrees): it then says how much snow there is, and the shape of the land where.
 
 ## Limits
 
