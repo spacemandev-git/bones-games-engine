@@ -136,13 +136,13 @@ pub fn avi_with(frames: [Vec<u8>], sound: [Vec<u8>], w: u32, h: u32, fps: f32) -
     b
 }
 
-/// What to write to disk. Paths are relative to the working folder; folders must exist; empty ones are skipped.
+/// What to write to disk. Paths are relative to the working folder; missing folders are made; empty paths are skipped.
 pub struct FilmDesc {
     pub fps: f32 = 24.0
     pub from: f32 = 0.0
     pub seconds: f32
     /// Pictures averaged into each frame: motion blur, depth of field and smooth edges all come from these. 1 is a draft,
-    /// 8 is good, 32 is clean even with a shallow focus.
+    /// 8 is good; what moves by itself and fast wants 16 or more.
     pub subframes: u32 = 1
     /// Seconds the shutter is open. Half a frame is the look of cinema.
     pub shutter: f32 = 0.0208
@@ -211,14 +211,44 @@ pub fn Recorder.camera(r: Recorder, v: View) -> gfx.Camera {
     let c = v.camera()
     if r.desc.subframes < 4 { return c }
     // Points spread evenly over the lens; its radius is the focal length over twice the f-number, for a 24 mm gate.
-    let i = r.sub.to_f32() + 0.5
+    // Taken out of order, or the lens would open while the shutter does and give moving lights a cone for a trail.
+    let i = scatter(r.sub, r.desc.subframes).to_f32() + 0.5
     let a = i * 2.3999632
-    let e = 0.5 * v.opening() * (i / r.desc.subframes.to_f32()).sqrt()
+    let own = r.share()
+    let e = 0.5 * v.opening() * (i / r.desc.subframes.to_f32() * (1.0 - own * own)).sqrt()
     // A shift inside a pixel smooths edges.
     let px = 2.0 * (v.fov * 0.5).tan() * v.focus / r.tall.to_f32()
     let (jx, jy) = ((std.f32.fract(i * 0.7548777) - 0.5) * px, (std.f32.fract(i * 0.5698403) - 0.5) * px)
     let (right, up) = (v.right(), v.up())
     gfx.Camera { eye: c.eye.add(right.scale(a.cos() * e)).add(up.scale(a.sin() * e)), target: c.target.add(right.scale(jx)).add(up.scale(jy)), ..c }
+}
+/// The part of the lens, as a share of its width, that each subframe blurs by itself to meet its neighbours.
+fn Recorder.share(r: Recorder) -> f32 { if r.desc.subframes < 4 { 1.0 } else { 1.15 / r.desc.subframes.to_f32().sqrt() } }
+/// A different place in 0..n for every i.
+fn scatter(i: u32, n: u32) -> u32 {
+    let step = std.num.max(n * 5 / 8, 1)
+    while common(step, n) > 1 { step += 1 }
+    i * step % n
+}
+fn common(a: u32, b: u32) -> u32 {
+    let (x, y) = (a, b)
+    while y > 0 {
+        let z = x % y
+        x = y
+        y = z
+    }
+    x
+}
+/// The moment one subframe earlier than `time()`. The view of that moment is what `fill` needs.
+pub fn Recorder.before(r: Recorder) -> f32 { r.time() - r.desc.shutter / std.num.max(r.desc.subframes, 1).to_f32() }
+/// Closes the gaps between subframes, so that few of them show no rings and no steps: the picture drawn next blurs over its
+/// own part of the lens and of the shutter. `v` is the view passed to `camera`, `was` the view at `before()`. Call it ahead
+/// of `Frame.begin`. It blurs by the camera's motion; things that move by themselves still show their steps.
+pub fn Recorder.fill(r: Recorder, mut f: gfx.Frame, v: View, was: View) {
+    f.post.lens = v.opening() * r.share()
+    f.post.focus = v.focus
+    f.post.motion_blur = 1.0
+    f.blur_from = .Some(r.camera(was))
 }
 /// True once per frame of the film, before its first subframe: the moment to render the sound of the whole frame.
 pub fn Recorder.opens(r: Recorder) -> bool { !r.done && r.sub == 0 && r.side == 0 }
@@ -317,7 +347,7 @@ fn Recorder.develop(mut r: Recorder, w: u32, h: u32) needs { rhi.Plat } {
     r.frame += 1
     if r.frame < r.total() { return }
     r.done = true
-    if r.desc.video != "" { if rhi.Plat.file_write(r.desc.video, avi_with(r.jpegs, r.pcm, r.out_w, r.out_h, r.desc.fps)) != 0 { rhi.Plat.log("seq: cannot write ${r.desc.video}; does its folder exist?") } }
+    if r.desc.video != "" { if rhi.Plat.file_write(r.desc.video, avi_with(r.jpegs, r.pcm, r.out_w, r.out_h, r.desc.fps)) != 0 { rhi.Plat.log("seq: cannot write ${r.desc.video}") } }
     if r.desc.sheet != "" { r.save(r.desc.sheet, contact_sheet(r.tiles, r.labels, r.desc.columns)) }
 }
 fn Recorder.save(r: Recorder, path: str, im: image.Image) needs { rhi.Plat } {
@@ -327,5 +357,5 @@ fn Recorder.save(r: Recorder, path: str, im: image.Image) needs { rhi.Plat } {
             return
         }
     }
-    if rhi.Plat.file_write(path, png) != 0 { rhi.Plat.log("seq: cannot write ${path}; does its folder exist?") }
+    if rhi.Plat.file_write(path, png) != 0 { rhi.Plat.log("seq: cannot write ${path}") }
 }

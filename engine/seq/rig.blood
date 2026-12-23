@@ -148,6 +148,9 @@ pub struct Rig {
     pub desc: RigDesc
     pub view: View = View {}
     pub shake: Shake = Shake {}
+    /// Width over height of the picture. Set it when the window changes: below 4:3 the rig takes in more height, stands less
+    /// to the side and leads less.
+    pub aspect: f32 = 1.7778
     /// Metres from the subject now, after walls.
     pub boom: f32 = 0.0
     follow: Damp3 = Damp3 {}
@@ -189,7 +192,7 @@ pub fn Rig.heading(r: Rig) -> f32 { yaw_of(r.view.rot.mul_vec3(math.Vec3.new(0.0
 /// Moves the camera. The first subject is the one followed; `Group` frames them all. `cast` is a ray against the world
 /// (from, unit direction, metres) that must not hit the subjects. Reports call a hit with id 0xffffffff "the ground".
 pub fn Rig.tick(mut r: Rig, who: [Subject], i: RigInput, dt: f32, cast: |math.Vec3, math.Vec3, f32| -> Option<geo.Hit> from {}) -> View {
-    let d = r.desc
+    let d = r.desc.shaped(r.aspect)
     r.t += dt
     r.shake.tick(dt)
     let _ = r.kick.tick(0.0, 0.18, dt)
@@ -207,8 +210,9 @@ pub fn Rig.tick(mut r: Rig, who: [Subject], i: RigInput, dt: f32, cast: |math.Ve
     let s = who[0].clone()
     let speed = math.Vec3.new(s.vel.x, 0.0, s.vel.z).length()
     let fast = std.f32.clamp(speed / std.f32.max(d.fast, 0.1), 0.0, 1.0)
-    let fov = r.fov.tick(d.fov + d.speed_fov * fast, 0.4, dt)
-    let dist = r.zoom.tick(r.want + d.speed_distance * fast, 0.2, dt)
+    let fov = widen(r.fov.tick(d.fov + d.speed_fov * fast, 0.4, dt), r.aspect)
+    // The group works out its own distance.
+    let dist = if d.kind == .Group { 0.0 } else { r.zoom.tick(r.want + d.speed_distance * fast, 0.2, dt) }
     if d.kind == .Fixed {
         r.guard(s, dt, cast)
         r.view = View { eye: d.pos, rot: turn(r.yaw.x, r.pitch.x, 0.0), fov, focus: std.f32.max(d.pos.distance(s.at(0.5)), 0.5) }
@@ -255,6 +259,12 @@ pub fn Rig.tick(mut r: Rig, who: [Subject], i: RigInput, dt: f32, cast: |math.Ve
     r.boom = len
     r.view = View { eye: from.add(back.scale(len)), rot, fov, focus: std.f32.max(len, 0.3), ..r.view }
     r.finish()
+}
+fn widen(fov: f32, aspect: f32) -> f32 { 2.0 * ((fov * 0.5).tan() * narrow(aspect)).atan() }
+/// The same rig with its sideways distances cut to what a narrow picture shows of them.
+fn RigDesc.shaped(d: RigDesc, aspect: f32) -> RigDesc {
+    let k = 1.0 / narrow(aspect)
+    RigDesc { side: d.side * k, lead_max: d.lead_max * k, lead: d.lead * k, window_x: d.window_x * k, ..d }
 }
 fn Rig.finish(mut r: Rig) -> View {
     r.started = true
@@ -317,7 +327,7 @@ fn Rig.first(mut r: Rig, s: Subject, speed: f32, at: math.Vec3, fov: f32, dt: f3
     r.view = View { eye: at.add(off).add(math.Vec3.new(0.0, (a * 2.0).cos() * k * 0.5 + r.dip.x, 0.0)), rot, fov, ..r.view }
 }
 fn Rig.window(mut r: Rig, s: Subject) -> math.Vec3 {
-    let d = r.desc
+    let d = r.desc.shaped(r.aspect)
     let right = heading(d.yaw - std.f32.HALF_PI, 0.0)
     if !r.started { r.anchor = s.pos }
     let off = s.pos.sub(r.anchor)
@@ -345,7 +355,7 @@ fn Rig.fly(mut r: Rig, i: RigInput, dt: f32, cast: |math.Vec3, math.Vec3, f32| -
             go = go.sub(h.nrm.scale(into + std.f32.min(gap, -into)))
         }
     }
-    r.view = View { eye: eye.add(go), rot, fov: d.fov, ..r.view }
+    r.view = View { eye: eye.add(go), rot, fov: widen(d.fov, r.aspect), ..r.view }
 }
 fn Rig.guard(mut r: Rig, s: Subject, dt: f32, cast: |math.Vec3, math.Vec3, f32| -> Option<geo.Hit> from {}) {
     let d = r.desc
@@ -386,7 +396,7 @@ fn Rig.group(mut r: Rig, who: [Subject], dt: f32, cast: |math.Vec3, math.Vec3, f
     // Each one's reach from the middle in units of the half frame, and how far in front of the middle it stands.
     let spread = [{
         let o = s.at(0.5).sub(at)
-        (std.f32.max((o.dot(right).abs() + s.half_width(right)) / 1.6, o.y.abs() + s.size.y * 0.5) / (1.0 - d.margin), o.dot(back))
+        (std.f32.max((o.dot(right).abs() + s.half_width(right)) / std.f32.min(r.aspect, 1.6), o.y.abs() + s.size.y * 0.5) / (1.0 - d.margin), o.dot(back))
     } for s in who]
     let need = d.zoom_min
     for s in spread { need = std.f32.max(need, s.0 / t + s.1) }
