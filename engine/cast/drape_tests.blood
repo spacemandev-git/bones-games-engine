@@ -34,12 +34,111 @@ fn near_triangle(p: math.Vec3, a: math.Vec3, b: math.Vec3, c: math.Vec3) -> f32 
     if va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0 { return bp.sub(c.sub(b).scale((d4 - d3) / (d4 - d3 + d5 - d6))).length() }
     ap.dot(ab.cross(ac).normalize_or_zero()).abs()
 }
+/// A body to be inside of: a closed surface, or the outer face of a sheet that runs round a limb, with a lid on both ends.
+/// The two faces of a sheet cancel out for whoever stands within the ring, so a leg in its trousers would count as air.
+struct Filled {
+    name: str
+    mesh: u64
+    /// Corners in the mesh, and the triangles of the face between them. Lids do not count when a depth is measured.
+    corner: Vec<u32> = []
+    face: Vec<[u32; 3]> = []
+    /// Triangles of the lids. Their last corner is a middle, numbered on from the corners.
+    lid: Vec<[u32; 3]> = []
+    /// Round each lid: the corners whose middle it is.
+    rims: Vec<Vec<u32>> = []
+    sheet: bool = false
+}
+/// Edges that only one triangle has, from the first to the second, joined to closed rims. Corners at one place are one: `same`.
+fn rims(tris: [[u32; 3]], same: [u32]) -> Vec<Vec<u32>> {
+    let has: Set<(u32, u32)> = Set.new()
+    for t in tris { for e in 0..3u64 { let _ = has.insert((same[t[e].to_u64()], same[t[(e + 1) % 3].to_u64()])) } }
+    let next: Vec<i32> = Vec.filled(same.len(), -1i32)
+    for t in tris { for e in 0..3u64 {
+        let (a, b) = (same[t[e].to_u64()], same[t[(e + 1) % 3].to_u64()])
+        if a != b && !has.contains((b, a)) { next[a.to_u64()] = b.to_i32() }
+    } }
+    let out: Vec<Vec<u32>> = []
+    for i in 0..next.len() {
+        let rim: Vec<u32> = []
+        let at = i
+        while next[at] >= 0 {
+            rim.push(at.to_u32())
+            let to = next[at].to_u64()
+            next[at] = -1
+            at = to
+        }
+        if rim.len() > 2 { out.push(move rim) }
+    }
+    out
+}
+/// The body that a piece makes. A sheet has its corners twice in the same order, the second time one thickness further in.
+fn filled(m: geo.Mesh, g: u64, p: Piece, name: str) -> Filled {
+    let (lo, hi) = (4294967295u32, 0u32)
+    for t in p.first..p.first + p.count {
+        lo = std.num.min(lo, m.idx[t.to_u64()])
+        hi = std.num.max(hi, m.idx[t.to_u64()])
+    }
+    let n = (hi - lo + 1).to_u64()
+    let s = Filled { name: name.clone(), mesh: g, corner: [i.to_u32() + lo for i in 0..n] }
+    let half = n / 2
+    let thick = m.at(lo.to_u64()).distance(m.at(lo.to_u64() + half))
+    s.sheet = n % 2 == 0 && thick > 0.0005 && thick < 0.03
+    if s.sheet { for i in 0..half { if (m.at(lo.to_u64() + i).distance(m.at(lo.to_u64() + half + i)) - thick).abs() > 0.0002 { s.sheet = false } } }
+    let outer: Vec<[u32; 3]> = []
+    let t = p.first.to_u64()
+    while t < (p.first + p.count).to_u64() {
+        let tri = [m.idx[t] - lo, m.idx[t + 1] - lo, m.idx[t + 2] - lo]
+        t += 3
+        s.face.push(tri)
+        if tri[0].to_u64() < half && tri[1].to_u64() < half && tri[2].to_u64() < half { outer.push(tri) }
+    }
+    if !s.sheet { return s }
+    let ids: Map<(i32, i32, i32), u32> = Map.new()
+    let same: Vec<u32> = []
+    for i in 0..half {
+        let q = m.at(lo.to_u64() + i).scale(200000.0)
+        let key = (q.x.round().to_i32(), q.y.round().to_i32(), q.z.round().to_i32())
+        let id = ids.get_cloned(key) ?? i.to_u32()
+        ids.insert(key, id)
+        same.push(id)
+    }
+    // Two rims: it runs round something. One: a plate or a strap, which is only as thick as it is.
+    let r = rims(outer, same)
+    if r.len() != 2 { return s }
+    s.face = outer
+    for k in 0..2u64 {
+        let l = r[k].len()
+        for i in 0..l { s.lid.push([r[k][(i + 1) % l], r[k][i], (n + k).to_u32()]) }
+    }
+    s.rims = r
+    s
+}
+/// Where its corners are now, the middles of the lids after them.
+fn Filled.now(s: Filled, at: [math.Vec3]) -> Vec<math.Vec3> {
+    let p: Vec<math.Vec3> = [at[v.to_u64()] for v in s.corner]
+    for r in s.rims {
+        let mid = math.Vec3.ZERO
+        for v in r { mid = mid.add(p[v.to_u64()].scale(1.0 / r.len().to_f32())) }
+        p.push(mid)
+    }
+    p
+}
+/// How far a point is from the face.
+fn Filled.depth(s: Filled, p: [math.Vec3], q: math.Vec3) -> f32 {
+    let near: f32 = 9.0
+    for t in s.face {
+        let (e, b, d) = (p[t[0].to_u64()], p[t[1].to_u64()], p[t[2].to_u64()])
+        if e.y.min(b.y).min(d.y) - q.y > near || q.y - e.y.max(b.y).max(d.y) > near || e.x.min(b.x).min(d.x) - q.x > near || q.x - e.x.max(b.x).max(d.x) > near { continue }
+        near = std.f32.min(near, near_triangle(q, e, b, d))
+    }
+    near
+}
 const SIDE: u64 = 48
-/// The surfaces that belong under one cloth, the points of that cloth that are looked at, and the corners of each mesh that takes part.
-struct Check { cloth: str, under: Vec<(u64, Piece, str)> = [], mesh: u64, points: Vec<[u32; 3]> = [], used: Vec<Vec<u32>> = [], tucked: Vec<Vec<u32>> = [] }
+/// The bodies that belong under one cloth, the points of that cloth that are looked at, and the corners of each mesh that takes part.
+struct Check { cloth: str, under: Vec<Filled> = [], mesh: u64, points: Vec<[u32; 3]> = [], used: Vec<Vec<u32>> = [], tucked: Vec<Vec<(u32, f32)>> = [] }
 fn cell(x: f32, low: f32, size: f32) -> u64 { std.num.min(std.f32.max((x - low) / size, 0.0).to_u64(), SIDE - 1) }
-/// Which of the closed surfaces hold each point. The points lie in a grid seen along x, so a triangle meets only those behind it.
-fn holders(c: Cast, k: Check, at: [Vec<math.Vec3>], level: u64, points: [math.Vec3]) -> Vec<Vec<u32>> {
+/// Which of the bodies hold each point. The points lie in a grid seen along x, so a triangle meets only those behind it.
+fn holders(under: [Filled], now: [Vec<math.Vec3>], points: [math.Vec3]) -> Vec<Vec<u32>> {
     let out: Vec<Vec<u32>> = Vec.filled(points.len(), [])
     if points.is_empty() { return out }
     let (lo, hi) = (points[0], points[0])
@@ -58,14 +157,13 @@ fn holders(c: Cast, k: Check, at: [Vec<math.Vec3>], level: u64, points: [math.Ve
         order[next[where[i]].to_u64()] = i.to_u32()
         next[where[i]] = next[where[i]] + 1
     }
-    for s in 0..k.under.len() {
-        let (m, piece, _) = k.under[s]
-        let idx = c.models[level].meshes[m].idx
+    for s in 0..under.len() {
+        let at = now[s]
         let wind: Vec<i32> = Vec.filled(points.len(), 0i32)
-        let t = piece.first.to_u64()
-        while t < (piece.first + piece.count).to_u64() {
-            let (a, b, d) = (at[m][idx[t].to_u64()], at[m][idx[t + 1].to_u64()], at[m][idx[t + 2].to_u64()])
-            t += 3
+        let faces = under[s].face.len()
+        for t in 0..faces + under[s].lid.len() {
+            let tri = if t < faces { under[s].face[t] } else { under[s].lid[t - faces] }
+            let (a, b, d) = (at[tri[0].to_u64()], at[tri[1].to_u64()], at[tri[2].to_u64()])
             let (small, big) = (a.min(b).min(d), a.max(b).max(d))
             if big.x < lo.x || big.y < lo.y || small.y > hi.y || big.z < lo.z || small.z > hi.z { continue }
             for y in cell(small.y, lo.y, dy)..=cell(big.y, lo.y, dy) { for z in cell(small.z, lo.z, dz)..=cell(big.z, lo.z, dz) {
@@ -105,10 +203,13 @@ fn checks(c: Cast, level: u64) -> Vec<Check> {
         if name != "cloak" && !skirt { continue }
         let g = mesh_of(c, level, p.mat)
         let k = Check { cloth: name.clone(), mesh: g }
+        let (line, nth) = (-1i32, 0u32)
         for o in c.pieces[level] {
             let n = c.parts[o.line.to_u64()]
+            nth = if o.line.to_i32() == line { nth + 1 } else { 0 }
+            line = o.line.to_i32()
             let on = if skirt { one_of(n, "trousers boots legs feet") } else { !one_of(n, "cloak face hair braids hat helmet fur cowl scarf pack ears horns lantern") }
-            if on { k.under.push((mesh_of(c, level, o.mat), o, n.clone())) }
+            if on { k.under.push(filled(c.models[level].meshes[mesh_of(c, level, o.mat)], mesh_of(c, level, o.mat), o, if is_gown(n) && nth > 0 { "${n} sleeve" } else { n })) }
         }
         let m = c.models[level].meshes[g]
         // Only the outer face, the first half of a sheet's corners; of skirts only what hangs below the hips.
@@ -129,7 +230,7 @@ fn checks(c: Cast, level: u64) -> Vec<Check> {
         for q in 0..c.models[level].meshes.len() {
             let mesh = c.models[level].meshes[q]
             let on: Vec<bool> = Vec.filled(mesh.vertex_count(), false)
-            for o in k.under { if o.0 == q { for t in o.1.first..o.1.first + o.1.count { on[mesh.idx[t.to_u64()].to_u64()] = true } } }
+            for o in k.under { if o.mesh == q { for v in o.corner { on[v.to_u64()] = true } } }
             if q == g { for tri in k.points { for v in tri { on[v.to_u64()] = true } } }
             k.used.push([i.to_u32() for i in 0..on.len() if on[i]])
         }
@@ -137,115 +238,128 @@ fn checks(c: Cast, level: u64) -> Vec<Check> {
         let at: Vec<Vec<math.Vec3>> = [[q.at(i) for i in 0..q.vertex_count()] for q in c.models[level].meshes]
         let mids: Vec<math.Vec3> = []
         for tri in k.points { mids.push(middle_of(at[g], tri)) }
-        k.tucked = holders(c, k, at, level, mids)
+        let bodies: Vec<Vec<math.Vec3>> = [o.now(at[o.mesh]) for o in k.under]
+        let held = holders(k.under, bodies, mids)
+        for i in 0..mids.len() { k.tucked.push([(s, k.under[s.to_u64()].depth(bodies[s.to_u64()], mids[i])) for s in held[i]]) }
         out.push(move k)
     }
     out
 }
-/// The deepest crossing of a cloth: metres, what came through, where, and how many points of the cloth are inside.
-struct Worst { deep: f32 = 0.0, by: str = "", at: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, during: str = "", many: u32 = 0 }
-fn look_through(a: Actor, k: Check, level: u64, during: str, mut w: Worst) {
+/// Notes how deep each part under a cloth has come into it: millimetres, by "who cloth, part". What is tucked in at rest counts
+/// from there.
+fn look_through(a: Actor, k: Check, level: u64, during: str, mut l: Ledger) {
     let c = a.cast
     let at: Vec<Vec<math.Vec3>> = []
     for q in 0..c.models[level].meshes.len() { at.push(skinned(c.models[level].meshes[q], k.used[q], a.skin)) }
     let points: Vec<math.Vec3> = []
     for tri in k.points { points.push(middle_of(at[k.mesh], tri)) }
-    let now = holders(c, k, at, level, points)
-    let many: u32 = 0
-    for i in 0..points.len() {
-        let any = false
-        for s in now[i] {
-            if k.tucked[i].contains(s) { continue }
-            any = true
-            let (m, p, name) = k.under[s.to_u64()]
-            let idx = c.models[level].meshes[m].idx
-            let near: f32 = 9.0
-            let t = p.first.to_u64()
-            while t < (p.first + p.count).to_u64() {
-                let (e, b, d) = (at[m][idx[t].to_u64()], at[m][idx[t + 1].to_u64()], at[m][idx[t + 2].to_u64()])
-                t += 3
-                let q = points[i]
-                if e.y.min(b.y).min(d.y) - q.y > near || q.y - e.y.max(b.y).max(d.y) > near || e.x.min(b.x).min(d.x) - q.x > near || q.x - e.x.max(b.x).max(d.x) > near { continue }
-                near = std.f32.min(near, near_triangle(q, e, b, d))
-            }
-            if near > w.deep {
-                w.deep = near
-                w.by = name.clone()
-                w.at = points[i]
-                w.during = during.clone()
-            }
-        }
-        if any { many += 1 }
-    }
-    w.many = std.num.max(w.many, many)
+    let bodies: Vec<Vec<math.Vec3>> = [o.now(at[o.mesh]) for o in k.under]
+    let now = holders(k.under, bodies, points)
+    let deep: Vec<f32> = Vec.filled(k.under.len(), 0.0f32)
+    for i in 0..points.len() { for s in now[i] {
+        let q = s.to_u64()
+        let d = k.under[q].depth(bodies[q], points[i])
+        for t in k.tucked[i] { if t.0 == s { d -= t.1 } }
+        deep[q] = std.f32.max(deep[q], d)
+    } }
+    for q in 0..deep.len() { l.note("${c.name} ${k.cloth}, ${k.under[q].name}", during, deep[q] * 1000.0) }
 }
 /// Moves that put a character's limbs under its clothes to the test: name, speed, how it turns.
 const WAYS: [(str, f32, f32); 6] = [("idle", 0.0, 0.0), ("walk", 1.4, 0.0), ("run", 4.2, 0.0), ("sprint", 7.0, 0.0), ("walk and turn", 1.4, 2.6), ("run and turn", 4.2, 3.2)]
 /// `part`: 0 looks at the ways on foot, 1 and 2 at one half of the moves each.
-fn go_through(name: str, level: u64, part: u64) -> Vec<(str, Vec<Worst>)> fails { Bad } {
+fn go_through(name: str, level: u64, part: u64) -> Ledger fails { Bad } {
     let c = make(name, Options {})?
     let ks = checks(c, level)
-    let all: Vec<(str, Vec<Worst>)> = [(k.cloth.clone(), []) for k in ks]
+    let l = Ledger {}
     if part == 0 { for way in WAYS {
         let a = Actor.on(c, [])
-        let w: Vec<Worst> = [Worst {} for _k in ks]
         for i in 0..200u32 {
             // Two seconds one way, then sharply the other.
             let turn = if i < 110 { way.2 } else { -way.2 }
             a.tick(Act { go: anim.Move { forward: way.1, turn } }, 1.0 / 60.0) { _x, _z => 0.0 }
-            if i >= 40 && i % 6 == 0 { for q in 0..ks.len() { look_through(a, ks[q], level, way.0, mut w[q]) } }
+            if i >= 40 && i % 6 == 0 { for k in ks { look_through(a, k, level, way.0, mut l) } }
         }
-        for q in 0..ks.len() { all[q].1.push(w[q].clone()) }
     } }
     let names = anim.move_names()
     for n in 0..names.len() {
         if n % 2 + 1 != part { continue }
         let mv = names[n]
         let a = Actor.on(c, [])
-        let w: Vec<Worst> = [Worst {} for _k in ks]
         for _i in 0..30u32 { a.tick(Act {}, 1.0 / 60.0) { _x, _z => 0.0 } }
         a.play(mv, false)?
         for i in 0..110u32 {
             a.tick(Act {}, 1.0 / 60.0) { _x, _z => 0.0 }
-            if i % 8 == 0 { for q in 0..ks.len() { look_through(a, ks[q], level, mv, mut w[q]) } }
+            if i % 8 == 0 { for k in ks { look_through(a, k, level, mv, mut l) } }
         }
-        for q in 0..ks.len() { all[q].1.push(w[q].clone()) }
     }
-    all
+    l
 }
-/// Millimetres more for getting up from the ground: for a moment the knees are drawn up under a skirt that lies on it, and
-/// come 5 to 24 mm through. To be mended in the cloth; every other move keeps the limit.
-const GETTING_UP: f32 = 18.0
-/// Fails when anything comes through deeper than `limit` millimetres, and says all it saw.
-fn clean(name: str, part: u64, limit: f32) fails { Bad } {
-    for r in go_through(name, 1, part)? { for w in r.1 {
-        let deep = w.deep * 1000.0
-        dbg("${name} ${r.0} | ${w.during} | ${deep.round()} mm | ${w.by} | ${w.many} points | ${w.at.x} ${w.at.y} ${w.at.z}")
-        let most = if w.during == "get_up_front" || w.during == "get_up_back" { limit + GETTING_UP } else { limit }
-        if deep > most { fail Bad { why: "${name}: ${w.by} comes ${deep} mm through the ${r.0} during ${w.during}" } }
-    } }
+/// How deep anything may come through a cloth, millimetres.
+const CLOTH_WANTED: f32 = 5.0
+/// What still comes through deeper, by move: see `Ledger`. Only ever smaller.
+const CLOTH: [(str, str); 20] = [
+    ("ranger cloak, hands", "sprint 6")
+    ("ranger cloak, shirt", "get_up_front 6 swim 6 wave 6 get_up_back 8 cheer 7 dance_disco 6 run 6 sprint 6 run_and_turn 6")
+    ("ranger cloak, shirt sleeve", "fall 34 crouch 34 climb 34 sit_down 35 stand_up 35 punch 44 kick 37 hit 35 death_front 35 get_up_front 34 dance_step 33 dance_bounce 33 bow 47 talk 34 block 35 shiver 41 jump 52 land 35 turn_l 35 swim 35 sit 33 wave 33 jab 35 throw 36 death 35 get_up_back 34 cheer 36 dance_disco 34 dance_twist 33 pick_up 36 salute 35 guard 33 idle 35 walk 52 run 48 sprint 48 walk_and_turn 53 run_and_turn 49")
+    ("ranger cloak, tunic", "climb 31 punch 6 kick 7 death_front 30 get_up_front 31 block 31 shiver 30 swim 31 wave 28 throw 7 get_up_back 7 cheer 28 dance_disco 28 guard 6 sprint 6")
+    ("ranger cloak, tunic sleeve", "fall 39 crouch 39 climb 37 sit_down 40 stand_up 39 punch 53 kick 38 hit 40 death_front 40 get_up_front 40 dance_step 39 dance_bounce 38 bow 55 talk 39 block 38 shiver 43 jump 52 land 39 turn_l 40 swim 38 sit 39 wave 38 jab 39 throw 40 death 40 get_up_back 40 cheer 39 dance_disco 39 dance_twist 38 pick_up 40 salute 40 guard 38 idle 39 walk 57 run 54 sprint 55 walk_and_turn 57 run_and_turn 53")
+    ("ranger tunic, trousers", "get_up_front 23 get_up_back 79")
+    ("explorer coat, trousers", "get_up_front 15 get_up_back 47")
+    ("knight cloak, cuirass", "fall 7 crouch 23 sit_down 36 stand_up 33 death_front 56 get_up_front 61 dance_bounce 14 bow 55 jump 30 land 35 swim 55 throw 15 get_up_back 40 dance_disco 20 pick_up 46")
+    ("knight cloak, plates", "punch 32 kick 30 death_front 19 get_up_front 52 bow 28 jump 63 swim 13 throw 51 get_up_back 60 dance_disco 22 dance_twist 47 pick_up 18 walk 57 run 66 sprint 65 walk_and_turn 57 run_and_turn 68")
+    ("knight cloak, shirt sleeve", "fall 10 crouch 8 climb 16 sit_down 9 stand_up 8 punch 25 kick 22 hit 9 death_front 18 get_up_front 50 dance_step 9 dance_bounce 8 bow 25 talk 9 block 14 shiver 14 jump 54 land 9 turn_l 9 swim 50 sit 8 wave 26 jab 9 throw 42 death 60 get_up_back 54 cheer 32 dance_disco 28 dance_twist 39 pick_up 9 salute 9 guard 8 idle 9 walk 49 run 62 sprint 63 walk_and_turn 50 run_and_turn 61")
+    ("knight cloak, tunic", "swim 6")
+    ("knight tunic, boots", "get_up_front 24")
+    ("knight tunic, trousers", "get_up_front 51 get_up_back 87")
+    ("witch cloak, robe", "death_front 14 get_up_front 6 swim 6 wave 9 throw 7 get_up_back 25 cheer 8 dance_disco 8")
+    ("witch cloak, robe sleeve", "fall 35 crouch 35 climb 35 sit_down 35 stand_up 35 punch 35 kick 35 hit 35 death_front 47 get_up_front 38 dance_step 35 dance_bounce 35 bow 48 talk 35 block 37 shiver 45 jump 38 land 35 turn_l 35 swim 37 sit 35 wave 34 jab 35 throw 35 death 45 get_up_back 35 cheer 34 dance_disco 42 dance_twist 35 pick_up 35 salute 35 guard 35 idle 35 walk 36 run 46 sprint 46 walk_and_turn 36 run_and_turn 44")
+    ("witch cloak, shirt sleeve", "fall 31 crouch 32 climb 32 sit_down 32 stand_up 33 punch 32 kick 32 hit 32 death_front 42 get_up_front 32 dance_step 32 dance_bounce 32 bow 43 talk 32 block 33 shiver 39 jump 34 land 32 turn_l 32 swim 32 sit 32 wave 31 jab 32 throw 32 death 40 get_up_back 32 cheer 31 dance_disco 37 dance_twist 32 pick_up 32 salute 32 guard 32 idle 32 walk 33 run 39 sprint 39 walk_and_turn 33 run_and_turn 35")
+    ("fox vest, trousers", "stand_up 22 get_up_front 55 get_up_back 65")
+    ("giant vest, legs", "stand_up 121 get_up_front 121 get_up_back 115 sprint 55 run_and_turn 52")
+    ("keeper coat, boots", "get_up_back 44")
+    ("keeper coat, trousers", "stand_up 50 get_up_front 78 get_up_back 80")
+]
+test "ranger stays under the clothes on foot" { go_through("ranger", 1, 0)?.close(CLOTH, CLOTH_WANTED, "mm")? }
+test "ranger stays under the clothes in moves" { go_through("ranger", 1, 1)?.close(CLOTH, CLOTH_WANTED, "mm")? }
+test "ranger stays under the clothes in more moves" { go_through("ranger", 1, 2)?.close(CLOTH, CLOTH_WANTED, "mm")? }
+test "knight stays under the clothes on foot" { go_through("knight", 1, 0)?.close(CLOTH, CLOTH_WANTED, "mm")? }
+test "knight stays under the clothes in moves" { go_through("knight", 1, 1)?.close(CLOTH, CLOTH_WANTED, "mm")? }
+test "knight stays under the clothes in more moves" { go_through("knight", 1, 2)?.close(CLOTH, CLOTH_WANTED, "mm")? }
+test "witch stays under the clothes on foot" { go_through("witch", 1, 0)?.close(CLOTH, CLOTH_WANTED, "mm")? }
+test "witch stays under the clothes in moves" { go_through("witch", 1, 1)?.close(CLOTH, CLOTH_WANTED, "mm")? }
+test "witch stays under the clothes in more moves" { go_through("witch", 1, 2)?.close(CLOTH, CLOTH_WANTED, "mm")? }
+test "keeper stays under the clothes on foot" { go_through("keeper", 1, 0)?.close(CLOTH, CLOTH_WANTED, "mm")? }
+test "keeper stays under the clothes in moves" { go_through("keeper", 1, 1)?.close(CLOTH, CLOTH_WANTED, "mm")? }
+test "keeper stays under the clothes in more moves" { go_through("keeper", 1, 2)?.close(CLOTH, CLOTH_WANTED, "mm")? }
+test "explorer stays under the clothes on foot" { go_through("explorer", 1, 0)?.close(CLOTH, CLOTH_WANTED, "mm")? }
+test "explorer stays under the clothes in moves" { go_through("explorer", 1, 1)?.close(CLOTH, CLOTH_WANTED, "mm")? }
+test "explorer stays under the clothes in more moves" { go_through("explorer", 1, 2)?.close(CLOTH, CLOTH_WANTED, "mm")? }
+test "fox stays under the clothes on foot" { go_through("fox", 1, 0)?.close(CLOTH, CLOTH_WANTED, "mm")? }
+test "fox stays under the clothes in moves" { go_through("fox", 1, 1)?.close(CLOTH, CLOTH_WANTED, "mm")? }
+test "fox stays under the clothes in more moves" { go_through("fox", 1, 2)?.close(CLOTH, CLOTH_WANTED, "mm")? }
+test "giant stays under the clothes on foot" { go_through("giant", 1, 0)?.close(CLOTH, CLOTH_WANTED, "mm")? }
+test "giant stays under the clothes in moves" { go_through("giant", 1, 1)?.close(CLOTH, CLOTH_WANTED, "mm")? }
+test "giant stays under the clothes in more moves" { go_through("giant", 1, 2)?.close(CLOTH, CLOTH_WANTED, "mm")? }
+/// A leg in its trousers is not hollow: three points on the axis of a sleeve of cloth, one beyond its end and one beside it.
+test "the hollow of a tube of cloth counts as inside, as deep as its outer face is far" {
+    let s = Sculpt.new(1.0)
+    s.sheet(LINEN, 32, 20, true, 0.006) { u, v =>
+        let (sn, cs) = std.f32.sin_cos(u * std.f32.TAU)
+        Pt { p: v3(0.07 * cs, 0.5 - 0.4 * v, 0.07 * sn), c: grey(1.0), b: Bones.one(0) }
+    }
+    s.sheet(LINEN, 8, 8, false, 0.006) { u, v => Pt { p: v3(0.2 * u, 0.5, 0.2 * v), c: grey(1.0), b: Bones.one(0) } }
+    let m = s.meshes[LINEN.to_u64()]
+    let at: Vec<math.Vec3> = [m.at(i) for i in 0..m.vertex_count()]
+    let (leg, plate) = (filled(m, 0, s.pieces[0], "leg"), filled(m, 0, s.pieces[1], "plate"))
+    assert leg.rims.len() == 2 && plate.rims.is_empty() && plate.sheet
+    let p = leg.now(at)
+    let points: Vec<math.Vec3> = [v3(0.0, 0.3, 0.0), v3(0.0, 0.12, 0.0), v3(0.05, 0.3, 0.0), v3(0.0, 0.05, 0.0), v3(0.09, 0.3, 0.0)]
+    let one: Vec<Filled> = [leg]
+    let there: Vec<Vec<math.Vec3>> = [p]
+    let now = holders(one, there, points)
+    assert [h.len() for h in now] == [1u64, 1, 1, 0, 0]
+    assert (one[0].depth(there[0], points[0]) - 0.07).abs() < 0.001 && (one[0].depth(there[0], points[2]) - 0.02).abs() < 0.001
 }
-test "ranger stays under the clothes on foot" { clean("ranger", 0, 6.0)? }
-test "ranger stays under the clothes in moves" { clean("ranger", 1, 14.0)? }
-test "ranger stays under the clothes in more moves" { clean("ranger", 2, 14.0)? }
-test "knight stays under the clothes on foot" { clean("knight", 0, 5.0)? }
-test "knight stays under the clothes in moves" { clean("knight", 1, 8.0)? }
-test "knight stays under the clothes in more moves" { clean("knight", 2, 8.0)? }
-test "witch stays under the clothes on foot" { clean("witch", 0, 5.0)? }
-test "witch stays under the clothes in moves" { clean("witch", 1, 5.0)? }
-test "witch stays under the clothes in more moves" { clean("witch", 2, 5.0)? }
-test "keeper stays under the clothes on foot" { clean("keeper", 0, 5.0)? }
-test "keeper stays under the clothes in moves" { clean("keeper", 1, 14.0)? }
-test "keeper stays under the clothes in more moves" { clean("keeper", 2, 14.0)? }
-test "explorer stays under the clothes on foot" { clean("explorer", 0, 5.0)? }
-test "explorer stays under the clothes in moves" { clean("explorer", 1, 5.0)? }
-test "explorer stays under the clothes in more moves" { clean("explorer", 2, 5.0)? }
-test "fox stays under the clothes on foot" { clean("fox", 0, 5.0)? }
-test "fox stays under the clothes in moves" { clean("fox", 1, 5.0)? }
-test "fox stays under the clothes in more moves" { clean("fox", 2, 5.0)? }
-test "giant stays under the clothes on foot" { clean("giant", 0, 60.0)? }
-test "giant stays under the clothes in moves" { clean("giant", 1, 125.0)? }
-test "giant stays under the clothes in more moves" { clean("giant", 2, 125.0)? }
 test "cloth comes to rest" {
     for name in ["ranger", "knight", "witch"] {
         let a = Actor.on(make(name, Options {})?, [])

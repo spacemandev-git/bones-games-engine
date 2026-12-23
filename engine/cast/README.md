@@ -43,13 +43,17 @@ Measured natively with all three levels together; `step` cuts it into small piec
 `skirt_{column}_{row}`) that hang, trail in the wind of walking, and then open until they are clear of legs, trunk, arms, sword
 and pack. `drape_tests.blood` skins cloth and body through every way of walking and every move, and measures the deepest crossing:
 
-| mm, on foot / any move | joints swinging on springs | now |
-| --- | --- | --- |
-| ranger's cloak, tunic | 16 / 88, 6 / 31 | 4 / 3, 0 / 9 |
-| knight's cloak, tunic | 21 / 86, 27 / 52 | 4 / 7, 0 / 24 |
-| witch's cloak, robe | 13 / 21, 33 / 33 | 3 / 3, 0 / 0 |
-| keeper's coat, explorer's coat, fox's vest | 20 / 42, 22 / 22, 2 / 19 | 0 / 7, 0 / 2, 0 / 3 |
-| giant's kilt | 136 / 139 | 56 / 121 |
+| mm, on foot / any move | what comes through deepest | now | wanted |
+| --- | --- | --- | --- |
+| ranger's cloak, tunic | sleeves; thighs in getting up | 57 / 54, 0 / 78 | 5 |
+| knight's cloak, tunic | elbow plates, cuirass; thighs in getting up | 67 / 63, 0 / 86 | 5 |
+| witch's cloak, robe | sleeves; nothing | 46 / 48, 0 / 0 | 5 |
+| keeper's coat, explorer's coat, fox's vest | thighs in getting up | 0 / 80, 0 / 47, 0 / 64 | 5 |
+| giant's kilt | bare thighs | 54 / 121 | 5 |
+
+The test counts all within the outer face of a trouser leg or a sleeve as inside. Until then it only saw the 6 mm between its two
+faces, and gave 3 mm where the ranger's thigh goes 78 mm through. The table `CLOTH` beside the test holds the limit of every part and move;
+a limit may only go down (`ledger_tests.blood` says how).
 
 A whole tick takes 47 µs for the ranger, 66 µs for the knight and 74 µs for the witch (native, best of three runs).
 
