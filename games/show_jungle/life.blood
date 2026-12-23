@@ -1,0 +1,276 @@
+/// Everything that moves by itself: the explorer and gear, butterflies, dragonflies, fish and parrots.
+namespace show_jungle
+
+/// Meshes with a colour per vertex, for the batch.
+fn paint(mut m: geo.Mesh, c: math.Vec3) { while m.color.len() / 4 < m.vertex_count() { for f in [c.x, c.y, c.z, 1.0f32] { m.color.push(f) } } }
+fn lathe(mut m: geo.Mesh, profile: [(f32, f32)], sides: u32, warp: |f32, f32, f32| -> math.Vec3 from {}, c: math.Vec3) {
+    let first = m.vertex_count().to_u32()
+    for i in 0..profile.len() { for k in 0..=sides {
+        let a = k.to_f32() / sides.to_f32() * std.f32.TAU
+        let _ = m.add(warp(a, profile[i].0, profile[i].1), math.Vec3.Y, 0.0, 0.0)
+    } }
+    let w = sides + 1
+    for i in 0..(profile.len() - 1).to_u32() { for k in 0..sides {
+        let a = first + i * w + k
+        m.tri(a, a + w, a + 1)
+        m.tri(a + 1, a + w, a + w + 1)
+    } }
+    paint(mut m, c)
+}
+/// A felt hat with a dented crown and a brim that dips in front, round the head joint.
+fn hat_mesh() -> geo.Mesh {
+    let m = geo.Mesh { name: "hat" }
+    let felt = v3(0.23, 0.135, 0.065)
+    lathe(mut m, [(0.095, 0.128), (0.118, 0.120), (0.19, 0.112), (0.225, 0.124), (0.228, 0.130), (0.19, 0.124), (0.122, 0.132), (0.118, 0.150), (0.112, 0.200), (0.103, 0.238), (0.080, 0.252), (0.03, 0.246), (0.0, 0.244)], 36, { a, r, y =>
+        let (x, z) = (a.cos(), a.sin())
+        let brim = step_to(0.13, 0.225, r)
+        let up = brim * (0.050 * x * x - 0.030 * z * z)
+        let dent = step_to(0.21, 0.25, y) * 0.030 * (1.0 - step_to(0.0, 0.05, (r * x).abs()))
+        v3(x * r * 0.95, y + up - dent, z * r * 1.14 + 0.004)
+    }, felt)
+    lathe(mut m, [(0.1205, 0.134), (0.1225, 0.140), (0.1195, 0.164), (0.1165, 0.167)], 36, { a, r, y => v3(a.cos() * r * 0.95, y, a.sin() * r * 1.14 + 0.004) }, v3(0.07, 0.030, 0.015))
+    m.smooth_normals()
+    m
+}
+/// The explorer, in the words of `cast`.
+const EXPLORER: str = """
+    colours skin=#b97a55 eyes=#4a5a34 hair=#33190e lips=#a05546 main=#6f6a3e second=#5a4b34 cloak=#8d3a26 leather=#5b3820 trim=#b99a5a metal=#c0a468 shirt=#d8c9a4
+    body height=1.74 head=1.16 legs=1.03 chest=0.98
+    face jaw=0.92 chin=0.95 brow=1.0 lash=0.5 freckles=0.35 lip=1.05
+    hair long=0.13 full=0.012 flick=0.010
+    hands
+    arms
+    shirt color=shirt trim=shirt*0.7 low=0.90 ease=0.010 sleeves=0.56
+    vest of=leather color=main trim=leather low=0.80 top=1.44 ease=0.022 open=0.10 pleats=6 depth=0.006
+    trousers color=second ease=0.016
+    boots top=0.74 cuff=0.05 trim=leather*1.5
+    belt ease=0.030
+    pouch side=1.25 ease=0.034
+    pouch side=-1.05 size=0.8 ease=0.034
+    scarf color=cloak size=0.82
+    pack ease=0.040
+"""
+fn explorer() -> cast.Cast fails { cast.Bad } {
+    let j = cast.from_text("explorer", EXPLORER, cast.Options { seed: 7 })?
+    while !j.step()? {}
+    j.finish()?
+}
+pub struct Hero {
+    pub actor: cast.Actor
+    hat: u32
+    pub reach: f32 = 0.0
+}
+pub fn Hero.new(mut b: gfx.Batch) -> Hero needs { rhi.Host } fails { cast.Bad } {
+    let c = explorer()?
+    Hero { actor: cast.Actor.new(mut b, c), hat: b.add_mesh(hat_mesh(), geo.Material { albedo: math.Vec3.ONE, rough: 0.92, sheen: 0.4 }) }
+}
+/// One step of the body. `look` is what draws the eyes; `reach` 0..1 lays the right hand on the wheel.
+pub fn Hero.tick(mut h: Hero, want: anim.Move, look: math.Vec3, dt: f32, ground: |f32, f32| -> f32 from {}) {
+    h.actor.tick(cast.Act { go: want, look: .Some(look), face: anim.Face.of(.Happy).mix(anim.Face {}, 0.6) }, dt, ground)
+    if h.reach <= 0.0 { return }
+    let back = h.actor.at().inverse()
+    anim.hand_to(h.actor.cast.rig, mut h.actor.pose, mut h.actor.world, 1, back.point(v3(SHRINE.x + 0.2, SHRINE.y + 1.24, SHRINE.z + 0.35)), .None, h.reach)
+    h.actor.cast.rig.palette(h.actor.world, mut h.actor.skin)
+}
+pub fn Hero.draw(h: Hero, mut b: gfx.Batch, eye: math.Vec3) {
+    h.actor.draw(mut b, eye)
+    b.push(h.hat, h.actor.joint("head").to_mat4().mul(math.Mat4.from_scale(math.Vec3.splat(HAT))))
+}
+const HAT: f32 = 1.10
+
+/// A wing picture: outline in alpha, a dark border with pale spots, veins, colour inside.
+fn wing_picture(a: math.Vec3, b: math.Vec3) -> geo.Image {
+    let n: u32 = 128
+    let px: Vec<u8> = Vec.with_capacity((n * n * 4).to_u64())
+    for y in 0..n { for x in 0..n {
+        let (u, v) = ((x.to_f32() + 0.5) / n.to_f32(), (y.to_f32() + 0.5) / n.to_f32())
+        // Fore wing above, hind wing below, both rooted at u = 0, v = 0.42.
+        let (dx, dy) = (u, v - 0.42)
+        let q = (dx * dx + dy * dy).sqrt()
+        let t = dy.atan2(dx)
+        let fore = 0.94 * std.f32.max((1.0 - ((t - 0.42) / 0.62).pow(2.0)), 0.0).pow(0.45)
+        let hind = 0.62 * std.f32.max((1.0 - ((t + 0.55) / 0.62).pow(2.0)), 0.0).pow(0.5) * (1.0 + 0.05 * (t * 22.0).cos())
+        let edge = std.f32.max(fore, hind)
+        let k = q / std.f32.max(edge, 0.01)
+        let rim = step_to(0.72, 0.86, k)
+        let vein = step_to(0.93, 0.99, (t * 13.0).cos().abs()) * step_to(0.1, 0.3, q)
+        let spot = step_to(0.55, 0.75, (t * 17.0).sin()) * step_to(0.86, 0.90, k) * step_to(0.97, 0.94, k)
+        let c = a.lerp(b, sat(q * 1.3)).lerp(v3(0.008, 0.007, 0.010), std.f32.max(rim, vein * 0.7)).lerp(v3(0.85, 0.80, 0.65), spot)
+        for f in [c.x, c.y, c.z] { px.push((sat(geo.to_srgb(f)) * 255.0).to_u8()) }
+        px.push(if k < 1.0 { 255 } else { 0 })
+    } }
+    geo.Image { w: n, h: n, pixels: px }
+}
+/// A flat wing of unit length along +x.
+fn wing_mesh(deep: f32) -> geo.Mesh {
+    let m = geo.Mesh { name: "wing" }
+    for q in [(0.0f32, 0.0f32), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] { let _ = m.add(v3(q.0, 0.0, (0.42 - q.1) * deep), math.Vec3.Y, q.0, q.1) }
+    m.tri(0, 1, 2)
+    m.tri(0, 2, 3)
+    m
+}
+fn body_mesh(len: f32, r: f32, c: math.Vec3, belly: math.Vec3) -> geo.Mesh {
+    let m = geo.Mesh { name: "body" }
+    lathe(mut m, [(0.0, -0.5), (0.5, -0.47), (0.8, -0.38), (0.55, -0.28), (1.0, -0.15), (0.85, 0.0), (0.6, 0.2), (0.35, 0.4), (0.0, 0.5)], 10, { a, k, y => v3(a.cos() * k * r, a.sin() * k * r, y * len) }, c)
+    for i in 0..m.vertex_count() { if m.pos[i * 3 + 1] < 0.0 {
+        m.color[i * 4] = belly.x
+        m.color[i * 4 + 1] = belly.y
+        m.color[i * 4 + 2] = belly.z
+    } }
+    m.smooth_normals()
+    m
+}
+/// A river fish: deep body, forked tail, fins. Head towards -z. `tail` builds the rear half, hinged at its front.
+fn fish_mesh(tail: bool, back: math.Vec3, side: math.Vec3) -> geo.Mesh {
+    let m = geo.Mesh { name: "fish" }
+    let whole: Vec<(f32, f32)> = if tail { [(0.70, 0.0), (0.52, 0.12), (0.30, 0.24), (0.17, 0.33), (0.14, 0.38), (0.0, 0.40)] } else { [(0.0, -0.46), (0.32, -0.43), (0.60, -0.34), (0.86, -0.20), (0.90, -0.10), (0.70, 0.0)] }
+    lathe(mut m, whole, 14, { a, r, z => v3(a.cos() * r * 0.070, a.sin() * r * 0.135, z) }, side)
+    for i in 0..m.vertex_count() {
+        let y = m.pos[i * 3 + 1]
+        let c = back.lerp(side, step_to(0.06, -0.01, y)).lerp(v3(0.75, 0.68, 0.55), step_to(-0.03, -0.10, y))
+        for (k, f) in [(0u64, c.x), (1, c.y), (2, c.z)] { m.color[i * 4 + k] = f }
+    }
+    let fins: Vec<[math.Vec3; 4]> = if tail { [[v3(0.0, 0.0, 0.33), v3(0.0, 0.15, 0.58), v3(0.0, 0.03, 0.50), v3(0.0, 0.0, 0.48)], [v3(0.0, 0.0, 0.33), v3(0.0, -0.15, 0.58), v3(0.0, -0.03, 0.50), v3(0.0, 0.0, 0.48)]] } else { [[v3(0.0, 0.10, -0.18), v3(0.0, 0.21, -0.04), v3(0.0, 0.14, 0.03), v3(0.0, 0.09, 0.0)], [v3(0.05, -0.05, -0.2), v3(0.13, -0.12, -0.08), v3(0.09, -0.10, -0.06), v3(0.05, -0.07, -0.12)], [v3(-0.05, -0.05, -0.2), v3(-0.13, -0.12, -0.08), v3(-0.09, -0.10, -0.06), v3(-0.05, -0.07, -0.12)]] }
+    for f in fins {
+        let a = m.vertex_count().to_u32()
+        for p in f { let _ = m.add(p, math.Vec3.X, 0.0, 0.0) }
+        paint(mut m, v3(0.62, 0.20, 0.05))
+        m.tri(a, a + 1, a + 2)
+        m.tri(a, a + 2, a + 3)
+    }
+    m.smooth_normals()
+    m
+}
+
+@derive(Copy) struct Flier { home: math.Vec3, seed: f32, size: f32, kind: u32 }
+@derive(Copy) struct Fish { p: math.Vec3, v: math.Vec3, phase: f32, size: f32, seed: f32, kind: u32 }
+struct Parrot { model: u32, bird: anim.Bird, pose: Vec<anim.Xf>, world: Vec<anim.Xf>, skin: Vec<math.Mat4>, at: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, last: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 1.0 }, seed: f32 }
+fn Parrot.flap(mut p: Parrot, beat: f32, effort: f32) {
+    p.bird.pose(beat, effort, 16.0, mut p.pose, mut p.world)
+    p.bird.body.rig.palette(p.world, mut p.skin)
+}
+pub struct Fauna {
+    wings: Vec<u32>
+    bug: u32
+    dart: u32
+    gauze: u32
+    fish_front: Vec<u32>
+    fish_back: Vec<u32>
+    fliers: Vec<Flier> = []
+    fish: Vec<Fish> = []
+    parrots: Vec<Parrot> = []
+    /// Blue ones that show the way.
+    pub guide: math.Vec3 = math.Vec3 { x: 0.0, y: 1.5, z: 10.0 }
+    time: f32 = 0.0
+}
+pub fn Fauna.new(mut b: gfx.Batch, land: geo.Heights) -> Fauna needs { rhi.Host } {
+    let look = geo.Material { albedo: math.Vec3.ONE, alpha: .Mask, cutoff: 0.5, rough: 0.45, translucency: 0.7, double_sided: true, albedo_tex: 0 }
+    let wings: Vec<u32> = []
+    for q in [(v3(0.02, 0.28, 0.95), v3(0.02, 0.55, 1.0), 0.5f32), (v3(0.95, 0.42, 0.02), v3(0.85, 0.16, 0.01), 0.05), (v3(0.90, 0.86, 0.45), v3(0.75, 0.78, 0.25), 0.05), (v3(0.55, 0.03, 0.03), v3(0.80, 0.10, 0.05), 0.05)] { wings.push(b.add_textured(wing_mesh(1.15), geo.Material { emissive: q.0.scale(q.2), emissive_tex: 0, ..look }, [wing_picture(q.0, q.1)])) }
+    let shell = geo.Material { albedo: math.Vec3.ONE, rough: 0.35 }
+    let scale = geo.Material { albedo: math.Vec3.ONE, rough: 0.3, sheen: 0.2 }
+    let d = Dice { s: 3131 }
+    let f = Fauna {
+        wings, bug: b.add_mesh(body_mesh(0.9, 0.055, v3(0.02, 0.016, 0.014), v3(0.05, 0.04, 0.03)), shell), dart: b.add_mesh(body_mesh(1.0, 0.045, v3(0.02, 0.35, 0.42), v3(0.02, 0.10, 0.14)), geo.Material { metal: 0.6, rough: 0.25, ..shell })
+        gauze: b.add_mesh({ let m = wing_mesh(0.24)
+            m }, geo.Material { albedo: v3(0.6, 0.75, 0.8), alpha: .Blend, opacity: 0.35, rough: 0.12, double_sided: true })
+        fish_front: [b.add_mesh(fish_mesh(false, v3(0.05, 0.075, 0.03), v3(0.42, 0.34, 0.14)), scale), b.add_mesh(fish_mesh(false, v3(0.30, 0.05, 0.015), v3(0.75, 0.24, 0.05)), scale)]
+        fish_back: [b.add_mesh(fish_mesh(true, v3(0.05, 0.075, 0.03), v3(0.42, 0.34, 0.14)), scale), b.add_mesh(fish_mesh(true, v3(0.30, 0.05, 0.015), v3(0.75, 0.24, 0.05)), scale)]
+    }
+    for i in 0..34u32 {
+        let z = d.span(-46.0, 24.0)
+        let x = river_x(z) + d.span(-11.0, 11.0)
+        f.fliers.push(Flier { home: v3(x, std.f32.max(land.height(x, z), water_at(z)) + d.span(0.7, 2.6), z), seed: d.next() * 100.0, size: d.span(0.045, 0.085), kind: 1 + i % 3 })
+    }
+    for i in 0..5u32 { f.fliers.push(Flier { home: v3(0.0, 0.0, 0.0), seed: i.to_f32() * 7.3 + 1.0, size: 0.10, kind: 0 }) }
+    for _i in 0..9u32 {
+        let z = d.span(-30.0, 22.0)
+        f.fliers.push(Flier { home: v3(river_x(z) + d.span(-4.0, 4.0), water_at(z) + d.span(0.25, 0.9), z), seed: d.next() * 100.0, size: 0.11, kind: 9 })
+    }
+    for i in 0..22u32 {
+        let z = d.span(-8.0, 21.0)
+        f.fish.push(Fish { p: v3(river_x(z) + d.span(-2.5, 2.5), water_at(z) - 0.3, z), v: v3(0.0, 0.0, -0.3), phase: d.next() * 6.0, size: d.span(0.20, 0.42), seed: d.next() * 50.0, kind: i % 2 })
+    }
+    for q in [(v3(0.62, 0.015, 0.012), v3(0.62, 0.02, 0.012), v3(0.01, 0.10, 0.62)), (v3(0.012, 0.12, 0.60), v3(0.80, 0.45, 0.02), v3(0.01, 0.06, 0.35)), (v3(0.62, 0.015, 0.012), v3(0.62, 0.02, 0.012), v3(0.75, 0.50, 0.02)), (v3(0.03, 0.35, 0.05), v3(0.20, 0.55, 0.06), v3(0.02, 0.10, 0.45))] {
+        let a = anim.BirdDesc { span: 1.05, chord: 0.18, beak: 0.045, tail: 0.46, back: q.0, belly: q.1, tips: q.2, beak_color: v3(0.55, 0.50, 0.42) }.make()
+        f.parrots.push(Parrot { model: b.add(a.body.model), pose: a.body.rig.rest.clone(), world: a.body.rig.rest.clone(), skin: Vec.filled(a.body.rig.skin.len(), math.Mat4.IDENTITY), bird: a, seed: f.parrots.len().to_f32() * 2.1 })
+    }
+    f
+}
+pub fn Fauna.tick(mut f: Fauna, land: geo.Heights, who: math.Vec3, dt: f32) {
+    f.time += dt
+    for q in mut f.fish {
+        // Against the current, away from wading legs, off the banks.
+        let t = f.time * 0.4 + q.seed
+        let want = v3((t * 1.7).sin() * 0.35, 0.0, -0.10 + (t * 0.9).sin() * 0.30)
+        let flee = v3(q.p.x - who.x, 0.0, q.p.z - who.z)
+        let near = flee.length()
+        if near < 2.2 { want = want.add(flee.scale((2.2 - near) * 1.7 / std.f32.max(near, 0.1))) }
+        let mid = q.p.x - river_x(q.p.z)
+        if mid.abs() > 3.0 { want.x -= mid * 0.4 }
+        if q.p.z > 23.0 { want.z -= 0.8 }
+        if q.p.z < -11.0 { want.z += 0.8 }
+        q.v = q.v.lerp(want, 1.0 - (-dt * 3.0).exp())
+        q.p = q.p.add(q.v.scale(dt))
+        let bed = land.height(q.p.x, q.p.z)
+        q.p.y = mix(q.p.y, std.f32.min(std.f32.max(bed + 0.14, water_at(q.p.z) - 0.42), water_at(q.p.z) - 0.10), 1.0 - (-dt * 4.0).exp())
+        q.phase += dt * (5.0 + q.v.length() * 14.0)
+    }
+}
+fn drift(home: math.Vec3, x: f32, s: f32, wide: f32, t: f32, dart: bool) -> math.Vec3 {
+    let bob = if dart { 0.0 } else { (t * 5.0 + s).sin() * 0.05 }
+    home.add(v3((x * 1.3 + s).sin() * wide + (x * 2.9).sin() * wide * 0.35, (x * 1.9 + s * 2.0).sin() * 0.35 + bob, (x * 1.1 + s * 3.0).cos() * wide))
+}
+fn heading(d: math.Vec3) -> f32 { (-d.x).atan2(-d.z) }
+pub fn Fauna.draw(mut f: Fauna, mut b: gfx.Batch) {
+    let t = f.time
+    for q in f.fliers {
+        let s = q.seed
+        let dart = q.kind == 9
+        let home = if q.kind == 0 { f.guide } else { q.home }
+        let wide: f32 = if q.kind == 0 { 0.55 } else if dart { 1.6 } else { 1.8 }
+        // A dragonfly stands still in the air, then is elsewhere; butterflies tumble along.
+        let u = if dart { let k = t * 0.45 + s
+            k.floor() + step_to(0.72, 1.0, k.fract()) } else { t * 0.55 + s }
+        let p = drift(home, u, s, wide, t, dart)
+        let d = drift(home, u + 0.05, s, wide, t, dart).sub(p)
+        let turn = math.Quat.from_rotation_y(heading(d))
+        if dart {
+            let len = q.size
+            b.push(f.dart, math.Mat4.from_scale_rotation_translation(math.Vec3.splat(len), turn, p))
+            for w in [(0.0f32, 0.0f32), (3.1416, 0.0), (0.35, 0.12), (2.79, 0.12)] {
+                let beat = (t * 90.0 + w.1 * 20.0).sin() * 0.35
+                let r = turn.mul(math.Quat.from_rotation_y(w.0)).mul(math.Quat.from_rotation_z(beat))
+                b.push(f.gauze, math.Mat4.from_scale_rotation_translation(math.Vec3.splat(len * 0.85), r, p.add(turn.mul_vec3(v3(0.0, 0.01, -0.02 + w.1 * 0.3).scale(1.0)))))
+            }
+            continue
+        }
+        let flap = (t * (11.0 + (s * 3.0) % 4.0) + s * 5.0).sin()
+        let up = 0.25 + 1.05 * flap * (0.35 + 0.65 * step_to(-0.6, 0.2, (t * 0.7 + s).sin()))
+        b.push(f.bug, math.Mat4.from_scale_rotation_translation(math.Vec3.splat(q.size), turn, p))
+        for side in [0.0f32, 1.0] {
+            // The left wing is the right one mirrored.
+            let mirror = v3(if side == 0.0 { q.size } else { -q.size }, q.size, q.size)
+            let r = turn.mul(math.Quat.from_rotation_z(if side == 0.0 { up } else { -up }))
+            b.push(f.wings[q.kind.to_u64()], math.Mat4.from_scale_rotation_translation(mirror, r, p))
+        }
+    }
+    for q in f.fish {
+        let sway = q.phase.sin()
+        let yaw = heading(q.v) + sway * 0.10
+        let turn = math.Quat.from_rotation_y(yaw)
+        let k = math.Vec3.splat(q.size)
+        b.push(f.fish_front[q.kind.to_u64()], math.Mat4.from_scale_rotation_translation(k, turn, q.p))
+        b.push(f.fish_back[q.kind.to_u64()], math.Mat4.from_scale_rotation_translation(k, turn.mul(math.Quat.from_rotation_y((q.phase - 0.9).sin() * 0.42)), q.p))
+    }
+    for p in mut f.parrots {
+        let a = t * 0.21 + p.seed * 0.45
+        let r = 13.0 + p.seed * 1.2
+        p.at = v3(1.0 + a.cos() * r * 0.62, 11.5 + p.seed * 0.9 + (t * 0.4 + p.seed).sin() * 1.6, -22.0 + a.sin() * r * 1.35)
+        let ahead = v3(-a.sin() * 0.62, 0.0, a.cos() * 1.35).normalize_or_zero()
+        let effort = 0.25 + 0.75 * step_to(-0.3, 0.5, (t * 0.6 + p.seed * 3.0).sin())
+        let beat = t * p.bird.beat_rate() + p.seed
+        p.flap(beat, effort)
+        b.push_skinned(p.model, math.Mat4.from_scale_rotation_translation(math.Vec3.splat(1.15), math.Quat.from_rotation_y(heading(ahead)), p.at), p.skin)
+    }
+}
