@@ -7,7 +7,7 @@ namespace residents
 //     defer Line.close(move line)
 //     let desk = line.desk()
 //     scope {
-//         let t = fork { think(command, desk) }
+//         let t = fork { think(Thinker { command, switch: "habits-only" }, desk) }
 //         defer desk.close(move t)
 //         while playing { for n in v.take_asks() { desk.ask(n.1) }  tape.hear(mut v, desk.said()) .. }
 //     }
@@ -49,43 +49,59 @@ fn shut(notes: std.sync.Channel<str>, back: std.sync.Channel<str>, quit: std.syn
     back.close()
 }
 
+/// Which program thinks. `switch`: a file; while it exists no program runs and everybody lives by habit, from one second to the next.
+pub struct Thinker { pub command: str, pub switch: str = "" }
 /// Runs the program until the desk closes. When it ends it is started again, after 1 s, then 2, 4 and so on up to 5 minutes.
-pub fn think(command: str, d: Desk) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+pub fn think(t: Thinker, d: Desk) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Fs } { thinking(t, d.notes, d.back, d.quit) }
+fn thinking(t: Thinker, notes: std.sync.Channel<str>, back: std.sync.Channel<str>, quit: std.sync.Atomic<bool>) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Fs } {
     let pause: u64 = 1
-    while !d.quit.load(.Acquire) {
+    while !quit.load(.Acquire) {
+        if is_off(t.switch) {
+            std.sys.Clock.sleep(std.time.millis(200))
+            continue
+        }
         let began = std.sys.Clock.now()
-        run(command, d)
-        if d.quit.load(.Acquire) { return }
+        run(t, notes, back, quit)
+        if quit.load(.Acquire) { return }
+        if is_off(t.switch) {
+            std.sys.Stdio.eprintln("residents: ${t.switch} is there: habits only until it is gone")
+            continue
+        }
         // One that ran for a while was sound: start it again soon.
         if std.sys.Clock.now() > began + 300000000000 { pause = 1 }
         std.sys.Stdio.eprintln("residents: the thinker ended; habits go on. Again in $pause s")
-        for _ in 0..pause * 10 { if !d.quit.load(.Acquire) { std.sys.Clock.sleep(std.time.millis(100)) } }
+        for _ in 0..pause * 10 { if !quit.load(.Acquire) { std.sys.Clock.sleep(std.time.millis(100)) } }
         pause = std.num.min(pause * 2, 300)
     }
 }
-fn run(command: str, d: Desk) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+fn run(t: Thinker, notes: std.sync.Channel<str>, back: std.sync.Channel<str>, quit: std.sync.Atomic<bool>) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Fs } {
     let c = std.sys.command("sh")
-    c.args = ["-c", "exec $command"]
+    c.args = ["-c", "exec ${t.command}"]
     let child = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true }) catch { std.sys.IoError { .. } => {
-        std.sys.Stdio.eprintln("residents: cannot start $command")
+        std.sys.Stdio.eprintln("residents: cannot start ${t.command}")
         return
     } }
     // What was asked of the one before it is old by now.
-    while d.notes.try_recv() is .Ok(_) {}
-    let _ = d.back.send("on")
-    exchange(mut child, d)
+    while notes.try_recv() is .Ok(_) {}
+    let _ = back.send("on")
+    exchange(mut child, t.switch, notes, back, quit)
     child.abort()
-    let _ = d.back.send("off")
+    let _ = back.send("off")
 }
-fn exchange(mut child: std.sys.IoChild, d: Desk) needs { std.sys.Process } {
+fn exchange(mut child: std.sys.IoChild, switch: str, notes: std.sync.Channel<str>, back: std.sync.Channel<str>, quit: std.sync.Atomic<bool>) needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
     let rx = std.bytes.Bytes.new()
     // Notes wait here in pieces, so that a program that does not read them cannot keep this thread.
     let tx = std.bytes.Bytes.new()
     // The rest of a line that was too long is thrown away.
     let skip = false
-    while !d.quit.load(.Acquire) {
+    let looked: u64 = 0
+    while !quit.load(.Acquire) {
+        if !switch.is_empty() && std.sys.Clock.now() > looked + 500000000 {
+            looked = std.sys.Clock.now()
+            if is_off(switch) { return }
+        }
         // A note that lies here for long is late anyway.
-        while tx.len() < 65536 && d.notes.try_recv() is .Ok(n) {
+        while tx.len() < 65536 && notes.try_recv() is .Ok(n) {
             tx.push_str(n)
             tx.push_byte(10)
         }
@@ -105,7 +121,7 @@ fn exchange(mut child: std.sys.IoChild, d: Desk) needs { std.sys.Process } {
             if !skip && end > 0 && end <= ANSWER_MOST {
                 let s = std.text.from_utf8_lossy(rx.view_range(0, end))
                 // "on" and "off" are ours to say. A full desk loses what is said.
-                if s != "on" && s != "off" { let _ = d.back.try_send(s) }
+                if s != "on" && s != "off" { let _ = back.try_send(s) }
             }
             skip = false
             rx.consume(end + 1)
@@ -116,3 +132,4 @@ fn exchange(mut child: std.sys.IoChild, d: Desk) needs { std.sys.Process } {
         }
     }
 }
+fn is_off(switch: str) -> bool needs { std.sys.Fs } { !switch.is_empty() && (std.sys.Fs.exists(switch) ?? false) }

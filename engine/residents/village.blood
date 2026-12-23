@@ -18,8 +18,10 @@ pub const MORNING: f32 = 6.0
 /// Seconds of real time: after so many a thinker's answer is too late, and after so many a habit answers somebody who waits.
 const LATE_S: u64 = 20
 const PATIENCE_S: u64 = 5
-/// A habit answers the same person once in so many seconds.
+/// A habit answers the same person again after so many seconds, then after twice as many, and so on up to 64 times as many; after ten quiet minutes
+/// they begin anew. So nobody is made a parrot by somebody who never stops.
 const POLITE_S: u64 = 4
+const FORGIVEN_S: u64 = 600
 /// What a thinker sends them to do ends after this long, seconds of world time.
 const PLAN_SECS: u64 = 10800
 
@@ -27,6 +29,8 @@ const PLAN_SECS: u64 = 10800
 /// What somebody does now: `step.verb` and `step.to` are places in `Known`. `since`: tick at which it began.
 @derive(Copy, Eq, logic.State) pub struct Deed { pub step: Step = Step {}, pub since: u64 = 0, began: u64 = 0, went: Went = .Done, pub busy: bool = false }
 @derive(Copy, logic.State) struct Thought { at: u64 = 0, talk: bool = false }
+/// Whom a habit has answered lately, how often, and at which tick.
+@derive(logic.State, std.Default) struct Greeted { by: str = "", times: u32 = 0, at: u64 = 0 }
 /// Why somebody is awake.
 @derive(logic.State, std.Default) struct Wake { event: u32 = 0, by: str = "", text: str = "", rank: u32 = 0 }
 
@@ -63,8 +67,7 @@ const PLAN_SECS: u64 = 10800
     /// Whom a habit still has to answer, and at which tick.
     owes: str = ""
     owes_at: u64 = 0
-    polite: str = ""
-    polite_at: u64 = 0
+    greeted: Vec<Greeted> = []
     /// When each of their lines was said last.
     lines: Vec<u64> = []
     rng: logic.Rng = logic.Rng.new(1, "resident")
@@ -142,8 +145,12 @@ pub fn Village.tick(mut v: Village) {
     v.hours.tick += 1
     v.hours.ms += v.step
 }
+/// Seconds of world time that pass in so many real ones.
+pub fn Village.scaled(v: Village, real: u64) -> u64 { std.num.min(real, 1u64 << 32) * v.rate * v.step / 1000 }
 /// Everybody has a turn once a second, not all in the same tick.
 pub fn Village.due(v: Village, i: u64) -> bool { (v.hours.tick + i) % v.rate == 0 }
+/// Whether their wish number `k` holds now.
+pub fn Village.holds(v: Village, i: u64, k: u64) -> bool { v.folk[i].held[k] }
 /// What they do now is over, or cannot be done.
 pub fn Village.done(mut v: Village, i: u64) { v.folk[i].deed.went = .Done }
 pub fn Village.failed(mut v: Village, i: u64, why: str) {
@@ -174,12 +181,10 @@ pub fn Village.happen(mut v: Village, i: u64, event: u32, by: str, text: str) {
     if event == SPOKEN_TO {
         v.folk[i].spoken = now
         v.note(i, "talk:$by", "$by said: $text", .Heard, 2)
-        if v.folk[i].polite != by || v.hours.tick >= v.folk[i].polite_at {
+        if v.folk[i].greets(by, v.hours.tick, v.rate) {
             v.folk[i].owes = by.clone()
             // Somebody who thinks gets a moment for it, if it comes to a thought at all.
             v.folk[i].owes_at = v.hours.tick + v.rate * if v.may_think(i, true) { PATIENCE_S } else { 1 }
-            v.folk[i].polite = by.clone()
-            v.folk[i].polite_at = v.hours.tick + v.rate * POLITE_S
         }
     } else if rank >= 3 {
         let what: str = if text.is_empty() { name.clone() } else { text.clone() }
@@ -189,6 +194,20 @@ pub fn Village.happen(mut v: Village, i: u64, event: u32, by: str, text: str) {
     // Danger ends what a thinker planned: the habit knows what to do at once.
     if rank == 4 && event.to_u64() >= EVENTS.len() { v.drop_plan(i) }
     if v.sheets[i].wakes[event.to_u64()] && rank >= v.folk[i].wake.rank { v.folk[i].wake = Wake { event, by, text, rank } }
+}
+/// Whether a habit answers `by` now, and then it is written down.
+fn Life.greets(mut l: Life, by: str, tick: u64, rate: u64) -> bool {
+    let k = l.greeted.find_index({ g => g.by == by }) ?? {
+        if l.greeted.len() >= 16 { let _ = l.greeted.remove(0) ?? Greeted {} }
+        l.greeted.push(Greeted { by: by.clone(), times: 1, at: tick })
+        return true
+    }
+    let g = l.greeted[k].clone()
+    let since = tick - std.num.min(g.at, tick)
+    if since < rate * (POLITE_S << std.num.min(g.times - std.num.min(g.times, 1), 6).to_u64()) { return false }
+    l.greeted[k].times = if since > rate * FORGIVEN_S { 1 } else { std.num.min(g.times, 100) + 1 }
+    l.greeted[k].at = tick
+    true
 }
 fn one_line(s: str) -> str {
     if clean(s) { return s.clone() }
