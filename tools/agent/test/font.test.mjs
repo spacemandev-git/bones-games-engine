@@ -1,7 +1,7 @@
 // node --test tools/agent/test/font.test.mjs: cuts a small font and reads the result; builds games/font_tool once.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { ROOT, exec } from '../core.mjs'
 
@@ -21,4 +21,10 @@ test('what cannot be cut is refused with what to do', async () => {
     const r = await bones(...a); assert.notEqual(r.code, 0, a.join(' ')); assert.match(r.all, why)
   }
   assert.ok(!existsSync(at('no.ttf')))
+})
+test('a font of the game stays when a pack has its name, and so does its licence', async () => {
+  rmSync(at('out'), { recursive: true, force: true }); mkdirSync(at('out/fonts'), { recursive: true }); writeFileSync(at('out/fonts/arabic.ttf'), 'mine'); writeFileSync(at('out/fonts/OFL.txt'), 'its licence')
+  const r = await exec('node', ['tools/web-fonts.mjs', 'languages', `${dir}/out`]); assert.equal(r.code, 0, r.all); assert.match(r.out, /arabic\.ttf .*thai\.ttf/)
+  assert.equal(readFileSync(at('out/fonts/arabic.ttf'), 'utf8'), 'mine'); assert.equal(readFileSync(at('out/fonts/OFL.txt'), 'utf8'), 'its licence')
+  assert.ok(existsSync(at('out/fonts/thai.ttf'))); assert.match(readFileSync(at('out/fonts/OFL-packs.txt'), 'utf8'), /SIL OPEN FONT LICENSE/i)
 })

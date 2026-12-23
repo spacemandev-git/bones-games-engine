@@ -38,6 +38,8 @@ if [ -d "$src/assets" ]; then
   if grep -q 'name: "asset"' "$src/package.blood"; then tools/assets.sh pack "$src/assets" "$out/assets/game.pack" "$out/manifest.json" > "$out/assets.txt"
   else cp -R "$src/assets/." "$out/assets/"; fi
 fi
+# `speak` opens fonts as files of their own, never out of a pack.
+if [ -d "$src/assets/fonts" ] && [ ! -d "$out/assets/fonts" ]; then cp -R "$src/assets/fonts" "$out/assets/"; fi
 node tools/web-fonts.mjs "$g" "$out/assets" >&2 # the packs its texts need, for `speak`
 list() { (cd "$out/assets" && find . -type f ! -name '.*' | sed 's|^\./||' | sort); }
 
