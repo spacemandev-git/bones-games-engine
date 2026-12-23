@@ -12,6 +12,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - The game `games/flight`: fly a small plane and a helicopter from a mountain airfield. Mail drops, a canyon run, a rescue above the clouds, short strips, and a formation race for two over the network. It uses 21 engine packages at once.
 - `gfx`: `Post.least_scale` sets how far dynamic resolution may go down.
 - `terrain`: `canyon x= z= reach=` keeps a canyon in one part of a large map, a `road` with `grade=0` is one level strip, for a runway, and levelled or painted ground stays so in fine tiles (`Map.calm`, `Map.painted`).
+- `terrain.Builder` and `foliage.Planter` make a land and its woods in many short steps, with the same bits as `build` and `Scatter.new`, so that a loading picture can move meanwhile.
 - `ui`: Enter and gamepad A press Play, Resume or the first button of the results at once, without an arrow key first. `Ui.offer_last` does the same for a button of your own.
 - `net`: `Online.enter` opens or joins a room from inside a game, not only from the settings at its start.
 - `vehicle`: `Plane.state`, `Plane.set_state`, `Copter.state` and `Copter.set_state` give and take everything about a craft, for rollback and replays.
