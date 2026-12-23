@@ -188,7 +188,21 @@ pub fn read_map(name: str, bytes: [u8], o: Options) -> Map fails { Error } {
     m
 }
 /// What is still allowed to be unpacked.
-struct Load { name: str, left: u64, cells: u64, files: Vec<(str, u64)> = [] }
+struct Load {
+    name: str
+    left: u64
+    cells: u64
+    files: Vec<(str, u64)> = []
+    /// Bytes that tiles and templates may still give to the objects that show them, and that may be read again.
+    copies: u64 = GIVEN
+    /// Files of objects that were read, by path.
+    made: std.Map<str, u64> = std.Map.new()
+    molds: Vec<std.json.Value> = []
+}
+fn Load.give(mut l: Load, n: u64) fails { Error } {
+    if n > l.copies { fail no("${l.name} uses large tiles, tile sets or templates so often that it does not fit into memory") }
+    l.copies -= n
+}
 /// What a group hands down to its layers.
 @derive(Copy) struct Group { shown: bool = true, tint: ui.Color = ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, x: f32 = 0.0, y: f32 = 0.0, far_x: f32 = 1.0, far_y: f32 = 1.0 }
 
@@ -248,6 +262,11 @@ fn Map.tile_set(mut m: Map, name: str, v: std.json.Value, o: Options, mut l: Loa
     if source.is_empty() { return m.fill_set(name, "", first.to_u32(), v, o, mut l)? }
     let path = beside(name, source)
     let .Some(k) = find_file(o.files, path) else { fail no("$name needs the tile set $path, which was not given") }
+    // One set may be named under many numbers; each time all of it is read, which takes long for its size.
+    for q in m.sets { if q.source == path {
+        l.give(o.files[k].bytes.len() * 16)?
+        break
+    } }
     let t = root_of(path, o.files[k].bytes)?
     m.fill_set(path, path, first.to_u32(), t, o, mut l)?
 }
@@ -420,7 +439,7 @@ fn gid_of(v: std.json.Value) -> u32 {
     if n < 4294967296 { n.to_u32() } else { 0 }
 }
 /// The tile that an object shows brings its size, its place and its properties.
-fn Map.dress(mut m: Map, mut o: Object) {
+fn Map.dress(mut m: Map, mut o: Object, mut l: Load) fails { Error } {
     let .Some((s, id)) = m.tile(o.gid) else {
         m.note("object \"${o.name}\" (${o.id}) shows tile ${o.gid & TILE}, which is in no tile set")
         o.gid = 0
@@ -435,6 +454,7 @@ fn Map.dress(mut m: Map, mut o: Object) {
     o.x -= o.w * across
     o.y -= o.h * down
     if m.info(s, id) is .Some(q) {
+        l.give(o.props.cost(q.props) + q.class.len())?
         o.props.under(q.props)
         if o.class.is_empty() { o.class = q.class.clone() }
     }
@@ -469,8 +489,8 @@ fn Map.read_layers(mut m: Map, name: str, v: std.json.Value, g: Group, o: Option
                     let .Some(j) = item(c, "objects", k) else { continue }
                     if m.objects.len() >= 1_000_000 { fail no("$name has more than a million objects") }
                     let b = m.object(j, false)
-                    if !text(j, "template").is_empty() { m.template(name, j, mut b, o)? }
-                    if b.gid != 0 { m.dress(mut b) }
+                    if !text(j, "template").is_empty() { m.template(name, j, mut b, o, mut l)? }
+                    if b.gid != 0 { m.dress(mut b, mut l)? }
                     b.layer = m.layers.len().to_u32()
                     b.x += own.x
                     b.ax += own.x
@@ -497,10 +517,17 @@ fn Map.read_layers(mut m: Map, name: str, v: std.json.Value, g: Group, o: Option
     }
 }
 /// What an object leaves out comes from the file it was made from.
-fn Map.template(mut m: Map, name: str, v: std.json.Value, mut b: Object, o: Options) fails { Error } {
+fn Map.template(mut m: Map, name: str, v: std.json.Value, mut b: Object, o: Options, mut l: Load) fails { Error } {
     let path = beside(name, text(v, "template"))
     let .Some(k) = find_file(o.files, path) else { fail no("$name needs the object $path, which was not given") }
-    let t = root_of(path, o.files[k].bytes)?
+    if l.made.lookup(path) is .None {
+        l.molds.push(root_of(path, o.files[k].bytes)?)
+        l.made.insert(path.clone(), l.molds.len() - 1)
+    }
+    // Its corners, words and properties become those of the object. A usual one has less than a thousand bytes.
+    let size = o.files[k].bytes.len()
+    l.give(size + size.saturating_sub(2000) * 8)?
+    let t = l.molds[l.made.lookup(path) ?? 0]
     let .Some(j) = t.get_view("object") else { fail no("$path holds no object") }
     let n = m.object(j, true)
     if b.name.is_empty() { b.name = n.name.clone() }
@@ -528,6 +555,7 @@ fn Map.template(mut m: Map, name: str, v: std.json.Value, mut b: Object, o: Opti
             if b.gid == 0 { m.note("$path uses the tile set $from, which the map does not have; its picture is left out") }
         }
     }
+    l.give(b.props.cost(n.props))?
     b.props.under(n.props)
 }
 /// The tiles of a layer, moved so that the first cell is 0, 0.
@@ -553,6 +581,7 @@ fn Map.cells_of(mut m: Map, name: str, layer: str, v: std.json.Value, mut l: Loa
     if w < 1 || h < 1 || w > 65536 || h > 65536 { return out }
     let k = w.to_u64() * h.to_u64()
     if k > l.cells + n { fail no("$name, layer \"$layer\" says it has $w x $h cells, more than the map") }
+    l.cells -= std.num.min(l.cells, k.saturating_sub(n))
     m.put_cells(mut out, tile_data("$name, layer \"$layer\"", v, v, k)?, 0, 0, w, h)
     out
 }
