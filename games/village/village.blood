@@ -2,8 +2,9 @@
 namespace village
 
 /// Controls: W A S D or left stick walks, mouse or right stick looks, Shift hurries, E or A acts, J journal, Escape menu.
-/// Settings, from the environment or the page's address: QUALITY=low|medium|high, LANG=de, BOT=1 plays by itself, FAST=n
-/// runs n ticks a frame, SKIP=n starts n seconds into the bot's evening (-1: at the film), REEL=n films a play-through with a picture
+/// Settings, from the environment or the page's address: QUALITY=low|medium|high, LANG_=de, BOT=1 plays by itself, FAST=n
+/// runs n ticks a frame, SKIP=n starts n seconds into the bot's evening (-1: at the film), TYPE=file lets the bot play
+/// with keys and mouse and writes them down for `BONES_SCRIPT` and the playtester, REEL=n films a play-through with a picture
 /// every n seconds, VIEWS="name x,y,z x,y,z dusk; …" films places, BONES_RECORD and BONES_REPLAY keep and show a run.
 pub struct Game {
     app: app.App
@@ -21,6 +22,10 @@ pub struct Game {
     clock: logic.Clock = logic.Clock {}
     pilot: Pilot = Pilot {}
     bot: bool = false
+    /// Where the bot's evening is written down as keys and mouse travel, and what it has typed so far.
+    script: str = ""
+    typed: str = ""
+    keys: Vec<u32> = []
     fast: u32 = 0
     scenery: Scenery
     drape: cloth.Drape
@@ -92,7 +97,8 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let bot = app.env("BOT").is_some()
     let reel = number("REEL", 0.0).to_u32()
     let g = Game { app: a, agent: agent.Agent.open(), frame: f, place: p, book: move b, sim, live: move live, actions: controls(), tape: logic.Recorder.open(), scenery: move s, drape: move d, people: move folk, things: move things, effects: move fx, lens: move lens, hud: move hud, watch: move watch, pad: ui.Pad.new(), bot: bot || reel > 0, reel, fast: number("FAST", 0.0).to_u32(), views: views() }
-    if !g.app.headless || app.env("SOUND").is_some() {
+    if app.env("TYPE") is .Some(t) { g.script = t.clone() }
+    if !g.app.headless || g.agent.on || app.env("SOUND").is_some() {
         let q = Sound.new(g.place, g.book)
         q.levels(g.hud.settings)
         g.sound.push(move q)
@@ -103,7 +109,7 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
         g.old = .Some(kept)
         g.hud.saved = true
     }
-    if g.bot || g.views.len() > 0 || g.tape.mode != .Off || g.agent.on || app.env("PLAY").is_some() { g.hud.page = .Play }
+    if g.bot || g.views.len() > 0 || g.tape.mode != .Off || g.agent.on || app.env("PLAY").is_some() || !g.script.is_empty() { g.hud.page = .Play }
     let skip = number("SKIP", 0.0)
     if skip != 0.0 { g.skip(if skip < 0.0 { 60000 } else { (skip * 60.0).to_u32() }) }
     for q in bad { app.log("village: ${q}") }
@@ -148,14 +154,10 @@ fn Game.tick(mut g: Game) needs { std.tasks.Tasks, rhi.Plat } {
         g.actions.feed("look_x", g.look.x + cx * cx.abs() * 0.05)
         g.actions.feed("look_y", g.look.y - cy * cy.abs() * 0.032)
         g.look = math.Vec2 { x: 0.0, y: 0.0 }
-        for n in ["act", "one", "two", "three"] { if g.ask == n { g.actions.feed(n, 1.0) } }
-    }
-    g.tape.step(mut g.actions)
-    // A press from the interface lasts one tick.
-    if !g.ask.is_empty() {
-        g.actions.feed(g.ask, 0.0)
+        if !g.ask.is_empty() { g.actions.tap(g.ask) }
         g.ask = ""
     }
+    g.tape.step(mut g.actions)
     g.sim.tick(g.place, g.book, mut g.live, mut g.actions)
     g.tape.check(g.sim)
     g.people.tick(g.sim, g.book, g.live)
@@ -210,12 +212,15 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let t0 = std.perf.now_ns()
     let playing = g.hud.page == .Play
     // The mouse belongs to the view while playing, and to the interface while something is to be chosen.
-    let want = playing && !g.sim.talk.open && g.sim.paper.is_none() && !g.app.headless
+    let want = playing && !g.sim.talk.open && g.sim.paper.is_none()
     if want != g.caught {
-        rhi.Plat.capture_mouse(if want { 1 } else { 0 })
+        if !g.app.headless { rhi.Plat.capture_mouse(if want { 1 } else { 0 }) }
         g.caught = want
     }
+    if !g.script.is_empty() { g.type_() }
     g.pad.read()
+    let q = g.hud.frame(g.app.input, g.pad, g.app.w, g.app.h, g.app.dt, g.sim, g.book, g.lens)
+    g.heed(q)
     g.actions.read(g.app.input, logic.read_pad(0), g.app.w, g.app.h)
     if g.caught {
         let k = 0.0012 + 0.0032 * g.hud.settings.sensitivity
@@ -228,13 +233,21 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
         if g.actions.pressed("menu") && !g.bot { g.hud.page = .Pause }
         if g.actions.pressed("journal") && !g.bot { g.hud.page = .Journal }
         if g.sim.over && g.sim.keep { g.hud.page = .End }
-    } else { let _ = g.effects.fx.tick() }
+    } else {
+        // What was pressed in a menu must not reach the story.
+        g.actions.reset()
+        let _ = g.effects.fx.tick()
+    }
     if g.agent.on { g.tell() }
     let t1 = std.perf.now_ns()
-    if g.agent.drawing() { g.draw(true) }
+    if g.agent.drawing() && g.script.is_empty() { g.draw() }
     g.count(t0, t1)
-    if g.sound.len() > 0 { g.sound[0].mix.pump(g.app.dt) }
-    if (g.tape.mode == .Play && g.tape.done || g.bot && g.sim.over) && g.app.headless { g.app.quit = true }
+    if g.sound.len() > 0 { if g.agent.on {
+        let v: Vec<f32> = Vec.filled((g.app.dt * 48000.0).round().to_u64() * 2, 0.0f32)
+        g.sound[0].mix.render(mut v)
+        g.agent.audio(v)
+    } else { g.sound[0].mix.pump(g.app.dt) } }
+    if (g.tape.mode == .Play && g.tape.done || (g.bot || !g.script.is_empty()) && g.sim.over) && g.app.headless { g.app.quit = true }
     g.app.end()
 }
 fn Game.count(mut g: Game, t0: u64, t1: u64) {
@@ -242,24 +255,27 @@ fn Game.count(mut g: Game, t0: u64, t1: u64) {
     g.cpu = [t1 - t0, t2 - t1]
     for k in 0..2u64 { if g.app.frame > 20 && g.cpu[k] > 1000 { g.cpu_least[k] = std.num.min(g.cpu_least[k], g.cpu[k]) } }
 }
-/// Pushes the story's things and people, lays out the interface and draws the frame.
-fn Game.draw(mut g: Game, see: bool) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+/// Pushes the story's things and people and draws the frame.
+fn Game.draw(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let cam = g.lens.cam
     let dusk = g.sim.dusk
     if g.hud.page == .Title || (g.hud.page == .Settings && g.hud.back == .Title) {
         let u = (g.app.time * 0.03).sin().to_f32()
-        cam = gfx.Camera { eye: v3(9.0 + 3.0 * u, 3.4, 9.0), target: v3(-14.0, 2.2, -14.0), fov: 0.8 }
+        cam = gfx.Camera { eye: v3(3.9 + 0.8 * u, 1.5, -0.9), target: v3(-16.0, 3.2, -15.0), fov: 0.85 }
         dusk = 0.42
     }
-    if see {
-        let q = g.hud.frame(g.app.input, g.pad, g.app.w, g.app.h, g.app.dt, g.sim, g.book, g.lens)
-        g.heed(q)
-    } else { g.hud.ui.canvas.begin(g.app.w.to_f32(), g.app.h.to_f32()) }
     let lights: Vec<gfx.Light> = []
     g.scenery.batch.clear()
     g.scenery.bounce.begin()
     let time = g.app.time.to_f32()
     g.things.draw(mut g.scenery.batch, mut g.scenery.bounce, g.sim, g.book, g.people, time, mut lights)
+    // A soft light by the camera keeps a speaker's face readable at night and indoors.
+    if g.sim.talk.open && g.sim.with != NO {
+        let face = if g.sim.with < 11 { g.sim.folk[g.sim.with.to_u64()].pos.add(v3(0.0, guise(g.sim.with).body.height * 0.9, 0.0)) } else { g.sim.dog.pos.add(v3(0.0, 0.4, 0.0)) }
+        let k = 0.35 + 0.65 * std.f32.smoothstep(0.05, 0.4, g.sim.dusk)
+        let to = flat(cam.eye.sub(face)).normalize_or_zero()
+        lights.push(gfx.Light { pos: face.add(to.scale(0.6)).add(v3(-to.z, 0.0, to.x).scale(0.75)).add(v3(0.0, 0.4, 0.0)), range: 1.5, color: v3(1.7, 1.4, 1.1).scale(k), shadow: false })
+    }
     g.effects.follow(g.things)
     g.people.draw(mut g.scenery.batch, cam.eye, g.lens.me)
     g.drape.clear()
@@ -276,9 +292,11 @@ fn Game.draw(mut g: Game, see: bool) needs { rhi.Host, rhi.Plat, std.tasks.Tasks
 fn Game.heed(mut g: Game, q: Wish) needs { rhi.Plat, std.tasks.Tasks } {
     if !q.act.is_empty() && !g.bot { g.ask = q.act.clone() }
     if q.touch && !g.bot {
-        g.actions.feed("move_x", q.move_x)
-        g.actions.feed("move_y", q.move_y)
-        g.actions.feed("run", if q.run { 1.0 } else { 0.0 })
+        if q.move_x != 0.0 || q.move_y != 0.0 {
+            g.actions.feed("move_x", q.move_x)
+            g.actions.feed("move_y", q.move_y)
+            g.actions.feed("run", if q.run { 1.0 } else { 0.0 })
+        } else { for n in ["move_x", "move_y", "run"] { g.actions.unfeed(n) } }
         if q.press { g.ask = "act" }
     }
     if q.start { g.renew(move Sim.new(g.place, g.book, 7)) }
@@ -292,16 +310,20 @@ fn Game.heed(mut g: Game, q: Wish) needs { rhi.Plat, std.tasks.Tasks } {
 /// Tells tools what is going on.
 fn Game.tell(mut g: Game) {
     let s = g.sim
-    g.agent.player(s.pos, s.yaw)
+    g.agent.player(s.pos, s.look)
     g.agent.mouse_look(0.0028)
     g.agent.bounds(v3(-150.0, -12.0, -150.0), v3(110.0, 60.0, 130.0))
-    for q in [("walk", app.KEY_W), ("act", app.KEY_E), ("hurry", app.KEY_LSHIFT)] { g.agent.control(q.0, q.1) }
+    for q in [("walk", app.KEY_W), ("left", app.KEY_A), ("back", app.KEY_S), ("right", app.KEY_D), ("act", app.KEY_E), ("hurry", app.KEY_LSHIFT)] { g.agent.control(q.0, q.1) }
     g.agent.probe("dusk", s.dusk)
     g.agent.probe("lanterns", s.facts.get("lanterns"))
     g.agent.probe("hung", s.facts.get("hung"))
     g.agent.note("talk", s.talk.text)
-    g.agent.goal("meet Oda", s.facts.get("met_oda") > 0.0)
-    g.agent.marker("meet Oda", s.folk[ODA.to_u64()].pos)
+    let (oda, wren) = (s.folk[ODA.to_u64()].pos, s.folk[WREN.to_u64()].pos)
+    for q in [("meet Oda", s.facts.get("met_oda") > 0.0, oda), ("push the crate home", s.facts.get("crate_home") > 0.0, s.props[g.book.crate.to_u64()].pos), ("find the first lantern", s.facts.get("lanterns") > 0.0, s.folk[BRAM.to_u64()].pos), ("find six lanterns", s.facts.get("lanterns") > 5.0, g.book.float)
+        ("light the square", s.facts.get("hung") > 5.0, g.book.square), ("take the old flame", s.facts.get("has_flame") > 0.0, oda), ("open the chapel", s.facts.get("tower_open") > 0.0, wren), ("light the great lantern", s.facts.get("lit") > 0.0, g.book.great), ("see the evening out", s.over, g.book.square)] {
+        g.agent.goal(q.0, q.1)
+        g.agent.marker(q.0, q.2)
+    }
     for i in 0..s.folk.len() { g.agent.entity(FOLK[i], s.folk[i].pos, if s.folk[i].going { "walking" } else { "standing" }) }
     g.agent.entity("Biscuit", s.dog.pos, if s.facts.get("dog_follows") > 0.0 { "following" } else { "hiding" })
 }
@@ -321,7 +343,8 @@ fn Game.film(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     g.sim.dusk = v.dusk
     g.people.tick(g.sim, g.book, g.live)
     let _ = g.effects.fx.tick()
-    g.draw(false)
+    g.hud.ui.canvas.begin(g.app.w.to_f32(), g.app.h.to_f32())
+    g.draw()
     if g.app.frame % hold == hold - 1 { app.screenshot("build/${v.name}.png", g.app.w, g.app.h) }
     g.app.end()
 }
@@ -330,7 +353,8 @@ fn Game.film_play(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let settle: u32 = 14
     if g.app.frame % settle.to_u64() == 0 && g.app.frame > 0 { for _ in 0..(g.reel * 60 - settle) { if !g.sim.over { g.tick() } } }
     if !g.sim.over { g.tick() }
-    g.draw(true)
+    let _ = g.hud.frame(g.app.input, g.pad, g.app.w, g.app.h, g.app.dt, g.sim, g.book, g.lens)
+    g.draw()
     if g.app.frame % settle.to_u64() == (settle - 1).to_u64() {
         app.screenshot("build/reel_${100 + g.shots}.png", g.app.w, g.app.h)
         app.log("reel ${g.shots}: ${g.sim.tick / 60} s, ${g.pilot.doing}, talk '${g.sim.talk.text}', dusk ${g.sim.dusk}, at ${at(g.sim.pos)}")
@@ -338,6 +362,31 @@ fn Game.film_play(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
         if g.sim.over || g.shots >= 200 { g.app.quit = true }
     }
     g.app.end()
+}
+/// `TYPE`: what the bot wants becomes keys held and mouse travel, this frame, and a line of script each.
+fn Game.type_(mut g: Game) {
+    let a = controls()
+    g.pilot.play(g.sim, g.book, mut g.live, mut a)
+    a.step()
+    let (x, y) = (a.value("move_x"), a.value("move_y"))
+    let want: Vec<u32> = []
+    if x != 0.0 || y != 0.0 {
+        // Turn the view to where it wants to go, then walk straight ahead. Eighths of a pixel print exactly.
+        let off = std.f32.atan2(x, y)
+        let k = 0.0012 + 0.0032 * g.hud.settings.sensitivity
+        let dx = (off.clamp(-0.12, 0.12) / k * 8.0).round() / 8.0
+        if dx != 0.0 && g.caught { g.put(app.Event { kind: app.EV_MOUSE_DELTA, code: 0, x: dx, y: 0.0 }) }
+        if (off - dx * k).abs() < 0.35 { want.push(app.KEY_W) }
+        if a.held("run") { want.push(app.KEY_LSHIFT) }
+    }
+    for q in [("act", app.KEY_E), ("one", app.KEY_1), ("two", app.KEY_1 + 1), ("three", app.KEY_1 + 2)] { if a.held(q.0) { want.push(q.1) } }
+    for c in g.keys.clone() { if !want.contains(c) { g.put(app.Event { kind: app.EV_KEY_UP, code: c, x: 0.0, y: 0.0 }) } }
+    for c in want { if !g.keys.contains(c) { g.put(app.Event { kind: app.EV_KEY_DOWN, code: c, x: 0.0, y: 0.0 }) } }
+    g.keys = want
+}
+fn Game.put(mut g: Game, e: app.Event) {
+    g.app.input.apply(e)
+    g.typed.push("${g.app.frame} ${e.kind} ${e.code} ${e.x} ${e.y}\n")
 }
 pub fn main() -> u8 {
     provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
@@ -353,6 +402,7 @@ pub fn main() -> u8 {
                 if t > 0.0 { least[k.to_u64()] = least[k.to_u64()].min(t) } } }
         }
         g.tape.close()
+        if !g.script.is_empty() { if rhi.Plat.file_write(g.script, g.typed) != 0 { app.log("cannot write ${g.script}") } }
         let s = "gpu ms, least:"
         for k in 1..33u64 { if least[k] < 999.0 { s.push("  $k: ${(least[k] * 100.0).round() / 100.0}") } }
         app.log(s)

@@ -10,7 +10,7 @@ shot
   3.4  "medium close shot of the hero, slightly low angle, slow push in"
   6.4  "wide shot of the chapel, low angle, slow crane up"
   11.4 "wide shot of the crowd from behind, slow dolly in"
-  16.4 "extreme wide shot of the chapel, low angle, slow orbit left"
+  16.4 "wide shot of the chapel, low angle, slow orbit right"
   22   "wide shot of the square, high angle, slow crane down"
   29.9 "full shot of the hero, slow dolly out"
 bars
@@ -36,7 +36,6 @@ const TALKS: [str; 5] = [
     "close shot of the other, slow push in"
     "over the hero's shoulder at the other, medium"
 ]
-const REPLY: str = "over the other's shoulder at the hero, medium close"
 
 pub struct Lens {
     /// Point looked at while playing, smoothed.
@@ -50,6 +49,8 @@ pub struct Lens {
     count: u32 = 0
     start: Vec<seq.Subject> = []
     age: f32 = 0.0
+    /// Set while the camera looks past the player at who speaks.
+    over: bool = false
     /// What is shown, and how much of the last cut is still blended in.
     pub cam: gfx.Camera = gfx.Camera {}
     was: gfx.Camera = gfx.Camera {}
@@ -93,6 +94,23 @@ fn Lens.cut(mut c: Lens, mode: u32, smooth: bool) {
     c.blend = if smooth { 0.0 } else { 1.0 }
 }
 fn from_view(v: seq.View) -> gfx.Camera { gfx.Camera { eye: v.eye, target: v.eye.add(v.rot.mul_vec3(v3(0.0, 0.0, -4.0))), up: v.rot.mul_vec3(math.Vec3.Y), fov: v.fov, near: 0.06 } }
+/// Past the player's shoulder at who speaks, from the side with more room.
+fn past(me: math.Vec3, you: math.Vec3, tall: f32, age: f32, l: Live) -> gfx.Camera {
+    let (from, face) = (me.add(v3(0.0, 1.56, 0.0)), you.add(v3(0.0, tall * 0.9, 0.0)))
+    let d = flat(face.sub(from)).normalize_or_zero()
+    let right = v3(-d.z, 0.0, d.x)
+    let best = gfx.Camera {}
+    let most: f32 = -1.0
+    for side in [1.0f32, -1.0] {
+        let way = right.scale(0.74 * side).sub(d.scale(1.25 - 0.02 * age.min(8.0))).add(v3(0.0, 0.1, 0.0))
+        let free = l.view(from, way.normalize_or_zero(), way.length())
+        if free > most + 0.1 {
+            most = free
+            best = gfx.Camera { eye: from.add(way.normalize_or_zero().scale(free)), target: face.sub(right.scale(0.13 * side)).sub(v3(0.0, 0.13, 0.0)), fov: 0.62, near: 0.06 }
+        }
+    }
+    best
+}
 /// The room someone is in, or -1.
 pub fn Place.room_at(p: Place, at: math.Vec3) -> i32 {
     for k in 0..p.town.rooms.len() { if inside(p.town.rooms[k], at.add(v3(0.0, 1.0, 0.0)), 0.0) { return k.to_i32() } }
@@ -120,6 +138,13 @@ pub fn Lens.tick(mut c: Lens, p: Place, b: Book, s: Sim, l: Live) {
                 goal.target = from
                 goal.fov = 1.0
             }
+            // The rockets rise behind the chapel: seen from the path below it.
+            if t >= 16.4 && t < 22.0 {
+                let front = flat(KNOLL).scale(-1.0).normalize_or_zero()
+                let at = KNOLL.add(front.scale(34.0 - (t - 16.4) * 0.5)).add(v3(front.z, 0.0, -front.x).scale(9.0))
+                at.y = p.floor(at.x, at.z) + 1.3
+                goal = gfx.Camera { eye: at, target: v3(KNOLL.x, b.great.y + 7.0 + (t - 16.4) * 0.5, KNOLL.z), fov: 1.05, near: 0.06 }
+            }
             c.bars = m.bars
             c.fade = m.fade.x
         }
@@ -143,6 +168,7 @@ pub fn Lens.tick(mut c: Lens, p: Place, b: Book, s: Sim, l: Live) {
                 let k = (c.count / 2).to_u64() % TALKS.len()
                 if seq.Shot.describe(if s.with == BISCUIT { "medium shot of the other, slightly high angle, slow push in" } else if indoors && k == 2 { TALKS[0] } else { TALKS[k] }, now) is .Ok(q) {
                     q.seconds = 7.0
+                    c.over = s.with != BISCUIT && (k == 0 || k == 4 || indoors && k == 2)
                     c.shot = .Some(q)
                     c.start = now.clone()
                     if c.count > 0 { c.cut(1, false) }
@@ -153,10 +179,13 @@ pub fn Lens.tick(mut c: Lens, p: Place, b: Book, s: Sim, l: Live) {
         if c.shot is .Some(q) {
             goal = from_view(q.view(c.age.min(7.0), c.start, now) { x, z => p.floor(x, z) })
             // Walls: draw nearer to the pair instead of looking through them.
-            let from = s.pos.lerp(pos, 0.5).add(v3(0.0, 1.35, 0.0))
-            let d = goal.eye.sub(from)
-            let free = l.view(from, d.normalize_or_zero(), d.length())
-            goal.eye = from.add(d.normalize_or_zero().scale(free))
+            if c.over { goal = past(s.pos, pos, tall, c.age, l) } else {
+                let from = s.pos.lerp(pos, 0.5).add(v3(0.0, 1.35, 0.0))
+                let d = goal.eye.sub(from)
+                let free = l.view(from, d.normalize_or_zero(), d.length())
+                goal.eye = from.add(d.normalize_or_zero().scale(free))
+            }
+            c.me = goal.eye.distance(s.pos.add(v3(0.0, 1.5, 0.0))) > 0.5
         }
         c.bars += (0.07 - c.bars) * 0.1
         c.pivot = s.pos.add(v3(0.0, 1.45, 0.0))
