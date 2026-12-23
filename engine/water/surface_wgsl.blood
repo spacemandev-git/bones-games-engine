@@ -7,7 +7,7 @@ const FIELD: str = """
 @group(1) @binding(3) var rings_at: texture_2d_array<f32>;  // a layer per ring: three of shape, three of foam, three of the film the sea leaves on sand
 @group(1) @binding(5) var pattern: texture_2d<f32>;
 @group(1) @binding(6) var wrap: sampler;
-@group(1) @binding(7) var wakes: texture_2d_array<f32>;  // layer 0: height, slope xz; a corner of layer 1: water over the lens
+@group(1) @binding(7) var wakes: texture_2d_array<f32>;  // height, slope xz: layer 0 near the camera, 1 around it; a corner of layer 2: water over the lens
 @group(1) @binding(9) var<storage, read> tops: array<f32>;  // per direction around the lens: rise over run up to the highest thing over the water, from the last frame
 const GLASS_SIZE = vec2f(64.0, 36.0);
 fn way_to(p: vec2f) -> f32 { return atan2(p.y, p.x) / TAU * 128.0; }
@@ -22,18 +22,23 @@ fn ring_film(p: vec2f, r: vec2f) -> vec2f { let l = u32(r.x); let a = textureSam
 
 // The thrown lip of a breaker, near the lens where the mesh is fine enough. `lean` points where the wave goes.
 fn lip(p: vec2f, lean: vec2f) -> vec3f { let s = textureSampleLevel(rings_at, wrap, ring_uv(0u, p), 6, 0).zw; let d = lean / max(length(lean), 1e-4); return vec3f(d.x * s.x, -s.y, d.y * s.x); }
+// Height and slope of what hulls and splashes stirred: a fine patch 128 m wide, and a coarse one of 512 m around it.
+fn wake_at(p: vec2f) -> vec3f {
+  if (water.glass[1].w < 0.5) { return vec3f(0); } let q = abs(p - water.wake.xy); let e = max(q.x, q.y); let near = smoothstep(64.0, 54.0, e); var o = vec3f(0);
+  if (near > 0.0) { o = textureSampleLevel(wakes, wrap, p / 128.0, 0, 0).xyz * near; } if (near < 1.0 && e < 256.0) { o += textureSampleLevel(wakes, wrap, p / 512.0, 1, 0).xyz * (1.0 - near) * smoothstep(256.0, 215.0, e); } return o;
+}
 fn base() -> f32 { return select(water.now.x, water.pool.x, water.pool.y > 0.5); }
 // Height of the drawn sea over its level at a place, with the n longest cascades: finds the still point that moved here.
 fn stands(at: vec2f, n: u32) -> f32 {
   var p = at; var m = vec3f(0);
-  for (var i = 0; i < 4; i++) { let r = ring(p); let s = ring_shape(p, r); let k = w_fade(-ring_foam(p, r).w); m = s.xyz; for (var c = 0u; c < n; c++) { m += textureSampleLevel(moves, wrap, w_patch(c, p), c, 0).xyz * k[c]; } m.y += textureSampleLevel(wakes, wrap, p / WAKE_SIZE, 0, 0).x; p = at - m.xz; }
+  for (var i = 0; i < 4; i++) { let r = ring(p); let s = ring_shape(p, r); let k = w_fade(-ring_foam(p, r).w); m = s.xyz; for (var c = 0u; c < n; c++) { m += textureSampleLevel(moves, wrap, w_patch(c, p), c, 0).xyz * k[c]; } m.y += wake_at(p).x; p = at - m.xz; }
   return m.y;
 }
 """
 /// How water looks: shared by sea, rivers, lakes and the view from below.
 const LOOK: str = """
 // Height of the lens at this pixel over the water in front of it, from the small picture `GLASS` made.
-fn over(px: vec2f) -> f32 { return textureSampleLevel(wakes, wrap, clamp(px * bones.screen.zw * GLASS_SIZE, vec2f(0.5), GLASS_SIZE - 0.5) / 256.0, 1, 0.0).x; }
+fn over(px: vec2f) -> f32 { return textureSampleLevel(wakes, wrap, clamp(px * bones.screen.zw * GLASS_SIZE, vec2f(0.5), GLASS_SIZE - 0.5) / 256.0, 2, 0.0).x; }
 
 var<private> skylight: vec3f;  // light of the sky on level water, found once per pixel
 fn sun_down() -> vec3f { return bones.sun_color.rgb * max(bones.sun_dir.y, 0.0) * bones.sun_dir.w; }
@@ -147,7 +152,7 @@ struct O { @builtin(position) pos: vec4f, @location(0) world: vec3f, @location(1
   let r = ring(p); let s = ring_shape(p, r); let ground = ring_foam(p, r).w; let k = w_fade(-ground); let cell = d / water.lens.w; var m = s.xyz;
   for (var c = 0u; c < 4u; c++) { let l = log2(max(cell * 256.0 / water.side[c], 1.0)); if (k[c] <= 0.0 || l > 6.0) { continue; } m += textureSampleLevel(moves, wrap, w_patch(c, p), c, l).xyz * k[c]; }
   if (r.x < 0.5 && ground < 0.0 && -ground < water.shore2.y) { m += lip(p, s.xz) * (1.0 - r.y); }
-  let w = (p - water.wake.xy) / WAKE_SIZE; let edge = max(abs(w.x), abs(w.y)); if (edge < 0.5) { m.y += textureSampleLevel(wakes, wrap, p / WAKE_SIZE, 0, 0).x * smoothstep(0.5, 0.42, edge); }
+  m.y += wake_at(p).x;
   let crest = m.y; if (ground > -3.0) { m.y = max(m.y, w_sheet(ground, s.w)); if (ground > m.y) { m.y = ground - clamp((ground - s.w) * 0.5, 0.02, 4.0); } }
   // Thin sheets lie a hair above ground that is drawn with other triangles, more so far away.
   if (ground > -1.5) { m.y += min(d * 0.0007, 0.4); }
@@ -164,7 +169,7 @@ fn level_at(p: vec2f, l: u32) -> vec3f { let s = textureSampleLevel(rings_at, wr
   for (var c = 0u; c < 4u; c++) { let uv = w_patch(c, p); let ux = (w_patch(c, p + dx) - uv); let uy = (w_patch(c, p + dy) - uv); let a = textureSampleGrad(slopes, wrap, uv, c, ux, uy); var b = 0.0; if (far * 0.004 > water.side[c] / 256.0) { b = textureSampleGrad(moves, wrap, uv, c, ux, uy).w; } else { b = dot(a.xy, a.xy); } let q = k[c] * select(1.0, gust, c > 1u); tx += vec3f(a.z, a.x, 0) * q; tz += vec3f(0, a.y, a.w) * q; spread += max(b - dot(a.xy, a.xy), 0.0) * q * q; }
   tx.x = max(tx.x, 0.15); tz.z = max(tz.z, 0.15);
   if (-f.w < water.shore2.y && r.x < 2.5) { let l = u32(r.x + r.y); let e = CELL * pow(4.0, f32(l)); let x0 = level_at(p - vec2f(e, 0), l); let x1 = level_at(p + vec2f(e, 0), l); let z0 = level_at(p - vec2f(0, e), l); let z1 = level_at(p + vec2f(0, e), l); tx += (x1 - x0) / (2.0 * e); tz += (z1 - z0) / (2.0 * e); }
-  let w = (p - water.wake.xy) / WAKE_SIZE; let edge = max(abs(w.x), abs(w.y)); if (edge < 0.5) { let g = textureSampleLevel(wakes, wrap, p / WAKE_SIZE, 0, 0).yz * smoothstep(0.5, 0.42, edge); tx.y += g.x; tz.y += g.y; }
+  let g = wake_at(p); tx.y += g.y; tz.y += g.z;
   if (water.state.z > 0.0) { let g = rings(p, max(length(dx), length(dy))); tx.y += g.x; tz.y += g.y; }
   if (COAST) { for (var h = 0u; h < 8u; h++) { let H = water.hulls[h]; if (H.size.w > 0.5) { let d = i.world.xz - H.at.xy; let a = dot(d, H.at.zw) / H.size.x; let e = abs(dot(d, vec2f(-H.at.w, H.at.z))) / H.size.y; if (abs(a) < 0.985 && e < 0.97 * (1.0 - pow(max(a, 0.0), 3.0))) { discard; } } }
   if (f.w > -3.0) { let y = max(i.crest, w_sheet(f.w, s.w)); if (y < f.w) { discard; } } }
