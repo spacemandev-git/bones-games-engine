@@ -22,7 +22,7 @@ for (const f of Object.keys(flags)) if (!['changed', 'no-gpu', 'jobs', 'list', '
 
 // The packages: their tests, what they need, and which of those open a GPU.
 const pkgs = new Map(), drawing = new Set(), files = (d, out = []) => { for (const e of readdirSync(d, { withFileTypes: true })) if (e.isDirectory()) { if (!/^(third_party|assets|node_modules)$/.test(e.name)) files(join(d, e.name), out) } else if (e.name.endsWith('.blood')) out.push(join(d, e.name)); return out }
-for (const top of ['engine', 'games', 'tools']) for (const d of readdirSync(top)) {
+for (const top of ['engine', 'organs', 'games', 'tools']) for (const d of existsSync(top) ? readdirSync(top) : []) {
   const dir = `${top}/${d}`; if (!existsSync(`${dir}/package.blood`)) continue
   const text = readFileSync(`${dir}/package.blood`, 'utf8'), name = /name:\s*"([^"]+)"/.exec(text)[1], tests = []
   for (const f of files(dir)) { const s = readFileSync(f, 'utf8'), ns = /^namespace\s+([\w.]+)/m.exec(s)?.[1] ?? name; for (const m of s.matchAll(/^\s*test\s+"((?:[^"\\]|\\.)*)"/gm)) { const t = `${ns}.${m[1]}`; tests.push(t); if (/provide \{[^}]*rhi\.Host/.test(s.slice(m.index, s.indexOf('\n}', m.index)))) drawing.add(t) } }
