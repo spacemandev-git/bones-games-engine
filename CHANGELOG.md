@@ -9,7 +9,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 ## [Unreleased]
 
 ### Added
-- The 2D demo `games/sprite_demo` has two more games, one file each: a plane over a summer sea with wasps, mines and an airship, and a mage in a crypt lit by fire. Its village has something to do as well: nine dark lamps to light. Tab goes on to the next, or start with `BONES_SCENE=flight` or `crypt`.
+- The 2D demo `games/sprite_demo` has three more games, one file each: a plane over a summer sea with wasps, mines and an airship, a mage in a crypt lit by fire, and a click game with jewels. Its village has something to do as well: nine dark lamps to light. Tab goes on to the next, or start with `BONES_SCENE=flight`, `crypt` or `jewels`.
 - `sprite`: `Camera.glide` lets pixel art move by single pixels of the screen, as sharp as before. Far layers and a hero under a soft camera no longer tremble by one art pixel. Off by default, as it draws at the full size of the screen.
 - Grafts: mods for Bones games. Players drop a `.graft` file on a game and switch it in the menu; it brings files, rules, or a whole new way to play. Its code is written in Blood and runs in a closed box, natively and in browsers with the same results.
   `tools/bones graft new my_first start_top` begins one ([docs/GRAFTS.md](docs/GRAFTS.md)); `build`, `play`, `test`, `pack` and `list` do the rest, and `tools/dev.sh GAME GRAFT` loads it again whenever you save.
