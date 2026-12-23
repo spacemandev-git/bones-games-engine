@@ -54,7 +54,7 @@ test('a game is built, filmed, driven and closed over the protocol', async () =>
 })
 })
 test('a cancelled call stops, and a closed server leaves nothing behind', async () => {
-  const d = new Client(); await d.init(); const id = d.id + 1; let answered = false; d.ask('tools/call', { name: 'playtest', arguments: { game: 'agent_demo' }, _meta: { progressToken: 'p' } }).then(() => { answered = true }); for (let i = 0; i < 600 && !d.loose.some(m => m.method === 'notifications/progress'); i++) await sleep(50); assert.ok(d.loose.some(m => m.params?.progressToken === 'p'))
+  const d = new Client(); await d.init(); const id = d.id + 1; let answered = false; d.ask('tools/call', { name: 'playtest', arguments: { game: 'agent_demo' }, _meta: { progressToken: 'p' } }).then(() => { answered = true }); for (let i = 0; i < 2400 && !d.loose.some(m => m.method === 'notifications/progress'); i++) await sleep(50) /* builds first */; assert.ok(d.loose.some(m => m.params?.progressToken === 'p'))
   d.raw(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: id } })); assert.deepEqual((await d.ask('ping')).result, {})
   const r = await d.tool('run', { game: 'agent_demo' }), pid = +/process (\d+)/.exec(r.text)[1]; assert.ok(alive(pid)); assert.equal(answered, false); d.p.stdin.end(); await new Promise(ok => d.p.on('exit', ok)); assert.ok(await until(() => !alive(pid), 5000)); assert.equal((await exec('pgrep', ['-f', `mcp-${d.p.pid}/`])).out, '')
 })
