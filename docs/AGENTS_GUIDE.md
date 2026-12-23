@@ -25,6 +25,17 @@ Look at every picture critically: a picture that merely renders is not finished.
 **Keep it open** to poke at it: `bones run GAME` starts headless and paused; then `play "…"`, `time step 60`, `state`, `set "jump speed" 8`, `call restart`,
 `look --camera 8,5,8,0,1,0`, `log`, `stop`. `run GAME --window` shows it to a person in real time; the same commands work on it.
 
+**Before you make a thing, look whether it exists.** `library/` holds ready models, materials, effects and sounds, all small text you may change:
+```
+bones assets search something to sit on      plain words; "rain sound", "wall texture" keep to one kind
+bones assets show crate                      size, triangles, picture, and how to use it
+bones assets use crate sheep_run             copies it into games/sheep_run/assets and prints the lines for the scene file and the code
+bones assets sheet sounds                    everything of a kind in one picture
+bones model export crate --save build/crate.glb --lods "1,0.4,0.15" --atlas     for other programs
+```
+To add one: put the file under `library/KIND/`, a line about it in `library/words/KIND.txt`, look at it, and run `bones assets index`.
+`bones assets check|info|convert|pack` read and write model files.
+
 **Input** runs step by step: `hold W+Shift 2s, press Space, look left 90 0.5s, wait 1s, click left 640 360, 3x(press E, wait 0.5s)`. To overlap, use `down W, wait 1s, press Space, up W`.
 
 ## Make it observable
