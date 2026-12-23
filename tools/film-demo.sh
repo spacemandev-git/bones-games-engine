@@ -14,9 +14,7 @@ for t in ffmpeg cwebp; do command -v $t >/dev/null || { echo "$t is missing" >&2
 s=site/film/$g.txt; say() { [ -f "$s" ] && sed -n "s/^# $1: *//p" "$s" || true; }
 from=$(say from); from=${from:-60}; sec=$(say seconds); sec=${sec:-10}
 case "$from$sec" in *[!0-9]*) echo "$s: from and seconds are whole numbers" >&2; exit 1;; esac
-# Built in a copy of the workspace that holds only this demo: the meadow is no game of the engine's own.
-w=build/film/$g
-rm -rf "$w"; mkdir -p "$w/ws/games" "$w/ws/build"; tar cf - engine tools workspace.blood package.lock | tar xf - -C "$w/ws"; cp -R games/film "$d" "$w/ws/games/"; [ ! -d .blood/pkgs ] || { mkdir "$w/ws/.blood"; cp -R .blood/pkgs "$w/ws/.blood/"; }
+w=build/film/$g; rm -rf "$w"; tools/small-ws.sh "$w/ws" "$d"
 (cd "$w/ws" && tools/blood build "$g.main" --release -o "$root/$w/game" >&2)
 rm -rf "$w/png"; mkdir -p "$w/png"
 [ -f "$s" ] && export BONES_SCRIPT="$root/$s"
