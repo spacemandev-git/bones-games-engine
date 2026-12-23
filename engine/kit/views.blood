@@ -83,11 +83,15 @@ struct Room {
     /// Its picture lies on things in the world (`camera_mesh`). False for one that only the interface shows, which saves the mips.
     pub on_things: bool = true
 }
+/// Pixels of a side of a further camera at most, where the card can do more: its pictures would fill the memory.
+const CAMERA_MOST: u32 = 8192
 /// A further camera, see `add_camera`.
 struct Extra {
     desc: CameraDesc
     at: gfx.Camera = gfx.Camera {}
-    on: bool = true
+    /// It knows where to look from, and the game has not switched it off.
+    on: bool = false
+    off: bool = false
     asked: bool = true
     age: u32 = 0
     /// Centre, and from there to the middle of the right and of the upper edge, for a mirror.
@@ -105,7 +109,7 @@ struct Extra {
 
 /// Adds a camera and returns its number. It draws once it has been aimed with `aim` or `mirror`.
 pub fn Kit.add_camera(mut k: Kit, d: CameraDesc) -> u64 {
-    k.cameras.push(Extra { desc: d, on: false })
+    k.cameras.push(Extra { desc: d })
     k.cameras.len() - 1
 }
 /// Points a camera. Call it whenever it moves; `target` far away or near makes no difference.
@@ -119,8 +123,8 @@ pub fn Kit.mirror(mut k: Kit, camera: u64, centre: math.Vec3, right: math.Vec3, 
     k.cameras[camera].glass = .Some((centre, right, up))
     k.cameras[camera].on = true
 }
-/// Switches a camera off, so that it costs nothing and keeps its last picture, or on again.
-pub fn Kit.camera_on(mut k: Kit, camera: u64, on: bool) { k.cameras[camera].on = on }
+/// Switches a camera off, so that it costs nothing and keeps its last picture, or on again. Off stays off, also when `aim` and `mirror` move it.
+pub fn Kit.camera_on(mut k: Kit, camera: u64, on: bool) { k.cameras[camera].off = !on }
 /// Draws a camera once more in the next frame, whatever its `every`.
 pub fn Kit.refresh(mut k: Kit, camera: u64) { k.cameras[camera].asked = true }
 /// Other sizes, rates and quality for a camera, from the next frame on.
@@ -149,6 +153,8 @@ pub fn Kit.camera_image(mut k: Kit, camera: u64) -> Option<ui.Image> {
     if e.picture.id == 0 { return .None }
     .Some(k.paint.set_texture(k.cameras[camera].slot, e.picture.view(), e.w, e.h))
 }
+/// The interface is drawn last. By then a camera may have made its picture anew, in another size, and the one that `camera_image` gave out is gone.
+fn Kit.renew_images(mut k: Kit) { for c in k.cameras { if c.slot > 0 && !c.eyes.is_empty() && c.eyes[0].picture.id != 0 { let _ = k.paint.set_texture(c.slot, c.eyes[0].picture.view(), c.eyes[0].w, c.eyes[0].h) } } }
 /// Leaves a model out of a player's own view; everybody else, every mirror and every further camera still show it, and it still casts its shadow. For the body in a game seen
 /// through the eyes of its hero.
 pub fn Kit.hide_from(mut k: Kit, player: u64, model: u32) { if !k.hidden.contains((player, model)) { k.hidden.push((player, model)) } }
@@ -168,7 +174,8 @@ pub fn Kit.views(mut k: Kit) -> Vec<Shown> needs { rhi.Host, rhi.Plat } {
         let every = k.cameras[i].desc.every
         k.cameras[i].age += 1
         let due = k.cameras[i].asked || every > 0 && k.cameras[i].age >= every
-        if !k.cameras[i].on || !due { continue }
+        if !k.cameras[i].on || k.cameras[i].off || !due { continue }
+        k.fit_camera(i)
         if k.cameras[i].glass is .Some(g) {
             // A mirror that is not drawn in this frame waits for the next: nobody could tell why it hangs behind.
             for r in 0..who.len() { if in_sight(k.camera_of(who[r]), k.aspect_of(r, w / h), g.0, g.1.length() + g.2.length()) && gfx.mirrored(k.camera_of(who[r]).eye, g.0, g.1, g.2).is_some() { out.push(Shown { player: who[r], camera: .Some(i), room: r }) } }
@@ -180,6 +187,17 @@ pub fn Kit.views(mut k: Kit) -> Vec<Shown> needs { rhi.Host, rhi.Plat } {
     k.due = [v for v in out]
     k.opened = 0
     out
+}
+/// A size that no card can draw becomes one that it can, and the log says so.
+fn Kit.fit_camera(mut k: Kit, i: u64) needs { rhi.Host, rhi.Plat } {
+    let d = k.cameras[i].desc
+    let most = std.num.min(rhi.caps().max_texture, CAMERA_MOST)
+    let (w, h, s) = (std.num.min(std.num.max(d.w, 1), most), std.num.min(std.num.max(d.h, 1), most), std.num.min(d.shadows, most))
+    if w == d.w && h == d.h && s == d.shadows { return }
+    app.log("camera $i cannot draw ${d.w}x${d.h} pixels with shadows of ${d.shadows}; it draws ${w}x${h} with shadows of $s. Sides go from 1 to $most.")
+    k.cameras[i].desc.w = w
+    k.cameras[i].desc.h = h
+    k.cameras[i].desc.shadows = s
 }
 /// Whether a ball could be in the picture.
 fn in_sight(c: gfx.Camera, aspect: f32, at: math.Vec3, radius: f32) -> bool {
@@ -262,6 +280,7 @@ pub fn Kit.open_view(mut k: Kit, v: Shown) -> rhi.Cmd needs { rhi.Host, rhi.Plat
         k.agent.zone_end()
         k.agent.zone_start("record")
         k.set_scale()
+        k.agent.views(k.due.len().to_u32())
         if k.agent.begins() { k.fx.renew() }
         k.budget = k.frame.post.target_ms
         k.fx.lights(mut k.lights)

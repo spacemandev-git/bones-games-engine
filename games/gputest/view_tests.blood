@@ -384,3 +384,118 @@ test "views: one writes by gamepad, the other plays on with theirs" {
         assert rhi.take_error() == ""
     }
 }
+fn corner(mut k: kit.Kit, at: ui.Anchor, p: ui.Image) {
+    k.ui.open("corner ${p.slot}", ui.Area { anchor: at })
+    k.ui.picture(p, 60.0, 60.0)
+    k.ui.close()
+}
+test "views: a camera changes its size in every frame, on a model, in the interface and in a mirror" {
+    provide { rhi.Host, rhi.Plat } {
+        let (k, red, _) = party(1, false)
+        let film = k.add_camera(kit.CameraDesc { w: 64, h: 64, every: 1 })
+        let wide = k.add_camera(kit.CameraDesc { w: 64, h: 64, every: 1 })
+        let glass = k.add_camera(kit.CameraDesc { w: 64, h: 64, every: 1 })
+        let screen = k.camera_mesh(film, kit.monitor(1.0, 1.0), 1.0)
+        let face = k.camera_mesh(glass, kit.mirror_face(1.0, 1.0), 1.0)
+        for i in 0..12u32 {
+            k.batch.clear()
+            k.ui.begin(k.app.input, ui.Pad.new(), WIDE, SIDE, 0.0)
+            // The interface shows two of them, the second only now and then: what it shows no longer must not stay behind.
+            if k.camera_image(film) is .Some(p) { corner(mut k, .TopLeft, p) }
+            if i < 4 || i > 8 { if k.camera_image(wide) is .Some(p) { corner(mut k, .TopRight, p) } }
+            if i % 5 != 4 { for c in [film, wide, glass] { k.camera_desc(c, kit.CameraDesc { w: 64 + i * 8, h: 64 + i * 4, every: 1 }) } }
+            k.batch.push(screen, at(-1.0, 0.0, 0.0))
+            k.batch.push(face, at(1.0, 0.0, 0.0))
+            k.mirror(glass, math.Vec3.new(1.0, 0.0, 0.0), math.Vec3.new(0.5, 0.0, 0.0), math.Vec3.new(0.0, 0.5, 0.0))
+            for c in [film, wide] { k.aim(c, gfx.Camera { eye: math.Vec3.new(0.0, 0.0, 33.0), target: math.Vec3.new(0.0, 0.0, 30.0) }) }
+            k.batch.push(red, math.Mat4.from_scale_rotation_translation(math.Vec3.splat(3.0), math.Quat.IDENTITY, math.Vec3.new(0.0, 0.0, 30.0)))
+            k.show()
+            assert rhi.take_error() == ""
+        }
+        let px = rhi.read_pixels(rhi.SCREEN, WIDE, SIDE, true)
+        assert is_red(spot(px, 4, 4)) && is_red(spot(px, WIDE - 4, 4)) && is_red(spot(px, 64, SIDE / 2))
+    }
+}
+test "views: a camera of no size or a giant one is drawn as well as the card can, and one that is off stays off" {
+    provide { rhi.Host, rhi.Plat } {
+        let (k, red, _) = party(1, false)
+        let film = k.add_camera(kit.CameraDesc { w: 0, h: 64, every: 1, on_things: false })
+        let look = gfx.Camera { eye: math.Vec3.new(0.0, 0.0, 33.0), target: math.Vec3.new(0.0, 0.0, 30.0) }
+        for d in [kit.CameraDesc { w: 0, h: 64, every: 1, on_things: false }, kit.CameraDesc { w: 4000000, h: 1, every: 1, shadows: 0, on_things: false }] {
+            k.camera_desc(film, d)
+            k.aim(film, look)
+            let _ = boxes(mut k, red, red, 2)
+            assert rhi.take_error() == ""
+            let wide = if k.camera_image(film) is .Some(p) { p.w } else { 0.0 }
+            assert wide >= 1.0 && wide <= rhi.caps().max_texture.to_f32()
+        }
+        // Off, whatever moves it.
+        k.camera_on(film, false)
+        k.aim(film, look)
+        assert !(k.views().any { v => v.camera == .Some(film) })
+        k.mirror(film, math.Vec3.ZERO, math.Vec3.X, math.Vec3.Y)
+        assert !(k.views().any { v => v.camera == .Some(film) })
+        k.camera_on(film, true)
+        assert k.views().any { v => v.camera == .Some(film) }
+    }
+}
+
+fn has(words: Vec<str>, part: str) -> bool { words.any { w => w.contains(part) } }
+/// What the interface shows after one frame of a game with an invitation.
+fn invited(mut k: kit.Kit) -> Vec<str> needs { rhi.Host, rhi.Plat } {
+    let _ = k.begin()
+    while k.tick() {}
+    k.invite()
+    k.show()
+    k.ui.shows().0
+}
+test "the texts for joining and for a gamepad that is gone can be translated, and left empty" {
+    provide { rhi.Host, rhi.Plat } {
+        let (k, _, _) = party(2, false)
+        assert has(invited(mut k), "Press Enter, or ") && has(invited(mut k), " on a gamepad, to join")
+        let words = "[de]\nui.join = {how} macht mit\nui.join_no_pad_keys = Enter oder {pad} am Gamepad\nui.seat_gone = Spieler {n}: Gamepad weg, {pad} am anderen"
+        if ui.Strings.parse(words) is .Ok(s) { k.ui.strings = s }
+        assert has(invited(mut k), " am Gamepad macht mit")
+        if ui.Strings.parse("[de]\nui.join =") is .Ok(s) { k.ui.strings = s }
+        assert !has(invited(mut k), "join") && !has(invited(mut k), "gamepad")
+    }
+}
+test "everybody at one keyboard can leave: Tab on the left half, Backspace on the right one" {
+    provide { rhi.Host, rhi.Plat } {
+        for (key, goes) in [(app.KEY_TAB, 0u64), (app.KEY_BACKSPACE, 1)] {
+            let t = Talk.new(2)
+            t.k.rebind("talk", 23, kit.PAD_X)
+            t.moved = [0.0, 0.0]
+            t.frame()
+            t.tap(app.KEY_ENTER)
+            // The Enter that joins presses nothing in the game.
+            assert t.opened == 0 && t.pressed == 0
+            // A tap is too short to leave.
+            t.tap(key)
+            assert t.k.players().len() == 2
+            t.key(key, true)
+            for _ in 0..70u32 { t.frame() }
+            t.key(key, false)
+            t.frame()
+            assert t.k.players() == [1 - goes] && t.k.menu == .Play
+            // Who stays has the whole keyboard, and cannot leave alone.
+            assert t.k.seats[1 - goes].hands == .Keys
+            t.key(app.KEY_BACKSPACE, true)
+            for _ in 0..70u32 { t.frame() }
+            assert t.k.players().len() == 1
+            t.key(app.KEY_BACKSPACE, false)
+            t.tap(app.KEY_ENTER)
+            assert t.k.players().len() == 2
+        }
+        // Not where the game itself uses the key.
+        let t = Talk.new(2)
+        t.k.rebind("talk", 23, kit.PAD_X)
+        t.k.rebind("use", app.KEY_TAB, kit.PAD_A)
+        t.moved = [0.0, 0.0]
+        t.frame()
+        t.tap(app.KEY_ENTER)
+        t.key(app.KEY_TAB, true)
+        for _ in 0..70u32 { t.frame() }
+        assert t.k.players().len() == 2 && rhi.take_error() == ""
+    }
+}

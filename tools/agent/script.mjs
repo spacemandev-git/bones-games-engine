@@ -8,7 +8,7 @@ for (let i = 0; i < 10; i++) KEYS[i] = i ? 29 + i : 39
 for (let i = 1; i <= 12; i++) KEYS['f' + i] = 57 + i
 export const keyName = code => { const n = Object.keys(KEYS).find(k => KEYS[k] === code); return n ? n[0].toUpperCase() + n.slice(1) : `key ${code}` }
 export const EV = { down: 1, up: 2, move: 3, delta: 4, press: 5, release: 6, wheel: 7, touch: 11, drag: 12, lift: 13, text: 14, pad: 15, axis: 16 }
-/// Gamepad buttons and axes in the order of `logic.Pad`. The second pad's codes start at 256.
+/// Gamepad buttons and axes in the order of `logic.Pad`. The second pad's codes start at 256, the third's at 512.
 export const PADS = ['a', 'b', 'x', 'y', 'back', 'guide', 'start', 'l3', 'r3', 'l1', 'r1', 'up', 'down', 'left', 'right']
 export const padName = b => PADS[b % 256] ? PADS[b % 256][0].toUpperCase() + PADS[b % 256].slice(1) : `button ${b}`
 export const LOOK = 0.0025
@@ -16,8 +16,10 @@ const MAX = 60 * 60 * 30
 export const HELP = `Steps run one after another, separated by commas or new lines. Time is 2s, 500ms or 30f (frames; 60 per second).
 wait 1s | hold W 2s | hold W+Shift 2s | press Space | down W ... up W (overlap other steps) | look left 90 [0.5s] | look up 20
 click [left|right|middle] [x y] | move x y | wheel -1 | tap x y | type "text" | 3x(press Space, wait 0.5s) | # comment
-gamepad: pad A [0.5s] | pad down A ... pad up A | stick left 0,1 2s (right, ahead: -1 to 1) | trigger right 1 1s | pad2, stick2, trigger2 are the second pad
+gamepad: pad A [0.5s] | pad down A ... pad up A | stick left 0,1 2s (right, ahead: -1 to 1) | trigger right 1 1s | pad2 to pad4, stick2 to stick4, trigger2 to trigger4 are the other pads
 buttons: A B X Y L1 R1 L3 R3 Back Start Guide Up Down Left Right`
+/// The numbers of a gamepad in such a file, for the help of `play`.
+export const PAD_NUMBERS = `In such lines kind 15 is a button (x 1 down, 0 up), 16 an axis. Buttons: ${PADS.map((_, i) => `${padName(i)} ${i}`).join(', ')}. Axes: left stick 0 (right 1) and 1 (ahead -1), right stick 2 and 3, triggers 4 and 5 (0 to 1). Add 256 for the second pad, 512 for the third, 768 for the fourth`
 
 const secs = (t, d) => { if (t === undefined) return d; const m = /^(\d+(?:\.\d+)?)(s|ms|f)?$/.exec(t); if (!m) throw new Refusal(`"${t}" is not a time`, 'write 2s, 500ms or 30f'); return Math.max(1, Math.round(m[2] === 'f' ? +m[1] : m[2] === 'ms' ? m[1] * 0.06 : m[1] * 60)) }
 const keys = t => (t || '').split('+').map(k => { const c = KEYS[k.toLowerCase()]; if (!c) throw new Refusal(`"${k}" is not a key`, 'use letters, digits, Space, Shift, Ctrl, Alt, Enter, Escape, Tab, Up, Down, Left, Right, F1 to F12; join with +'); return c })

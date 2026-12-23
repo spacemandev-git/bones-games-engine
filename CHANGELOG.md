@@ -10,6 +10,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ### Added
 - `tools/bones character` takes `.fbx`: `adopt hero.fbx` puts a rigged person on our skeleton, `film ranger --move dance.fbx` lets a character of ours do its moves. In code `cast.learn(gltf.read_any("dance.fbx", bytes, gltf.Options {})?.model, "")`.
+- `ui`: `Area.yields`: a box that gives way to what others put on the screen; the plate of `Kit.invite` does, so it no longer covers a line of your game at the lower edge.
 - FBX files load wherever models do: `gltf.read_any`, `asset` with hot reload, `model file=chair.fbx` in scenes of `kit`, `tools/assets.sh` and `tools/bones assets`. Versions 6000 to 7700, bytes or text, with materials, pictures, skeletons, blend shapes and takes. `gltf.fbx.write` writes them. What is not read stands in [engine/gltf](engine/gltf/README.md).
 - `games/fbx_demo`: a fox written as FBX, read back, from clay to colours to a walk in a meadow. A recipe puts a moving figure from an FBX file into a game, natively and in browsers, with what hangs on its bones, a thing in its hand and a tint of its own.
 - A model that cannot be read says why everywhere: in scenes (`level: chair.fbx cannot be read: …`), in `tools/bones screenshot`, `check` and `info`. Empty files and the notes that Git LFS leaves are named as such, files without polygons too (`gltf.unseen`); an FBX warns of subdivision, of moving materials and of old Blender files that are 100 times too small. `bones assets info` lists meshes, bones and nodes by name.
@@ -218,6 +219,8 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `rhi`: `Plat.pad_info`, `pad_raw`, `pad_map`, `pad_motion`, `pad_rumble` (motors in the triggers too) and `pad_light`. `logic`: `PadL2` and `PadR2`, the triggers pressed.
 - `tools/bones playtest my_game --pad` plays to the goals on a gamepad instead of the keys.
 - `kit`: two to four players at one screen, natively and in browsers. `KitDesc { players: 4 }` shares the window, each with a camera, exposure, controls and display of their own; others join with A on a gamepad or Enter, leave with Back held, and an unplugged gamepad pauses for all. `Kit.turn_to(p)` makes `actions`, `follow`, `keys` and `rumble` those of a player.
+- `kit`: with several players at one screen, whoever plays on the left half of the keyboard leaves by holding Tab, and whoever has all of it by holding Backspace. The texts for joining and for a gamepad that is gone are `ui.join…` and `ui.seat_gone` in `ui.WORDS_EN`: translate them, or leave `ui.join` empty. `ui.Pause`, for games without the kit, takes its texts from there too.
+- [docs/CONTROLLERS.md](docs/CONTROLLERS.md) and the help of `tools/bones play` list the numbers of all buttons and axes for input files, and `pad3`, `pad4`, `stick3` and the like for further gamepads.
 - `tools/bones new NAME --kind split` copies Crown Hill, a cheerful game for two to four at one screen, with a monitor, a mirror and a map in it.
 - `kit`: further cameras. `Kit.add_camera` with `aim` or `mirror` draws the world once more into a small picture, for a monitor or a mirror (`camera_mesh`), or for a map, a scope or a portrait in the interface (`camera_image`). One of 480x270 in every frame costs 0.16 ms on an RTX 5090.
 - `gfx`: `Eye`, what a frame remembers of a camera, for games with passes of their own: `Frame.trade`, `expect` and `again`, `Wall` for pictures side by side, `Batch.add_live` for one on a model, `mirrored`. `sky.Eye` and `Water.look` do it for the sky and the sea. Games of one camera draw the same picture as before, to the bit.
@@ -243,6 +246,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ### Changed
 - `cast`, `anim`: every ready character looks and moves better, and your recipes stay as they are. Bodies, sleeves and hands are one surface that bends without folds; armour is made of plates that slide over each other; clothes, straps and bags lie on the body and stay outside it in every move; hair, faces and skin have finer detail; walks, falls and blows have weight. What you have to do: take still pictures of your game again, and if you replay recorded input, record it anew, for a hit now moves whoever is hit by a step.
+- Guides: turning a game of kind `third` into one for two at one screen, with what `variant.blood` needs; code in the README of `kit` compiles when copied.
 - `ui`: `scene_text` keeps off the edges of a narrow screen, and in a column in the middle of the screen its lines are centred.
 - `cast`: a recipe with a key nobody reads, or a number nobody can use (`face lenght=3`, `body height=0`, `hair locks=100000`), is refused with its line, what is allowed and the nearest word. They were taken in silence before.
 - `cast`, `anim`: gestures and moves take the whole person: weight, chest and head go first, the hand comes last, wrists follow late, and each move brings its face. `hit`, `get_up_back` and `get_up_front` now travel (a step back, a step forward): a game that places the body itself reads the way from the clip's root.
@@ -274,11 +278,20 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Windmill Village: the child you play is low-poly, `rambler` of `cast`: a face you can read from afar, and a scarf that flies.
 
 ### Fixed
+- Crown Hill: behind the title the village screen shows the crown, and the camera stands at its place from the first picture.
+- Crown Hill: with three players side by side in a wide window the map hangs between the second and the third, not over a figure.
+- `tools/bones profile`: with several players or cameras in the window it says that the GPU times are those of the first view only, and how to get the time of all.
+- `kit`: a further camera may change its size with `camera_desc` in any frame, also while its picture is on a model or in the interface. Before, such a frame was thrown away and the window stood still.
+- `kit`: `camera_on(c, false)` lasts: `aim` and `mirror` no longer switch the camera on again.
+- `kit`: a camera of size 0, or larger than the graphics card can draw, gets the nearest size that works, and one sentence in the log says so.
+- Crown Hill: when the time is up, nobody wins a crown that nobody wore, and a player who has left does not win; the rival is named only where there is one.
 - `ui`: letters asked for before the first `speak` are no longer reported as missing from every font. `Strings` finds the English of the ready screens by itself: `${ui.WORDS_EN}` need not stand before your own table, and without it your own `ui.play` wins.
 - `kit`: a menu opened in a frame that a tool only simulates no longer ends the game (Escape under `tools/bones screenshot --play`), and the line of controls looks up `"@key"` labels.
 - `tools/bones`: `type` reaches a field of the running game, and two runs of the same game at once no longer share their input.
 - `kit`: on a narrow touch screen hearts and captions stand under the pause button, not behind it; so do the words of `start_world`. `Kit.corner` tells a game where the upper corners begin.
 - `kit`: Start on a gamepad closes the pause menu that it opened, whichever player presses it.
+- `ui`: a pause menu opened with a gamepad shows the focus on Resume at once, so the first Down goes to the next button; before, it only brought the focus up.
+- `kit`: the Enter with which a second player joins at the keyboard no longer also presses the first button of the right half, a jump in many games.
 - `kit`: who writes into a text field while the game runs no longer walks and acts with the letters; other players with gamepads play on. `Kit.writing` says so to games that read keys themselves.
 - Web: pictures and text are sharp on screens scaled to 125 or 150 %.
 - Browser: games made with `kit` no longer show their title over a world that is not built yet: the page keeps its loading picture until the world stands. Loops of your own can do the same with `App.veiled`. `bones.frames` in the page counts only frames that were shown.

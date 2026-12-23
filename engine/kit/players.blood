@@ -12,6 +12,7 @@
 ///     g.k.show()                                                // one view for each, side by side
 ///
 /// The first player starts with whatever chose Play. Others press A or Start on a gamepad of their own, or Enter: the keyboard is then shared, left half and right half.
+/// To leave, a player holds Back on the gamepad, Tab on the left half of the keyboard, or Backspace on the right half or with the whole of it.
 namespace kit
 
 /// What a player holds.
@@ -24,7 +25,7 @@ namespace kit
     RightKeys
     Pad(u32)
 }
-/// Seconds that Back or Backspace is held to leave.
+/// Seconds that Back, Backspace or, on the left half of the keyboard, Tab is held to leave.
 const LEAVE: f32 = 0.8
 const RIGHT_KEYS: [u32; 6] = [40, 229, 55, 54, 228, 56]
 const WALK: [(str, u32); 4] = [("forward", 82), ("back", 81), ("left", 80), ("right", 79)]
@@ -190,13 +191,15 @@ pub fn Kit.leave(mut k: Kit, p: u64) {
 pub fn Kit.just_joined(k: Kit) -> Vec<u64> { k.joined.clone() }
 pub fn Kit.just_left(k: Kit) -> Vec<u64> { k.left_now.clone() }
 /// Whether a further player could join, and how, for the screen: the sign of the lower button of the pads here, or Enter. Empty when all seats are taken.
-pub fn Kit.join_words(k: Kit) -> str {
+/// The texts are `ui.join_pad`, `ui.join_pad_keys`, `ui.join_no_pad` and `ui.join_no_pad_keys` of `ui.WORDS_EN`.
+pub fn Kit.join_words(mut k: Kit) -> str {
     if k.seats.is_empty() || k.players().len() >= k.seats.len() { return "" }
     let sign = ui.pad_sign(k.pads.family(k.pads.lead), ui.PAD_A)
     let keys = !(k.seats.any { s => s.joined && s.hands == .RightKeys })
     // Nobody looks for a sign they have not in their hands.
-    if !(k.pads.list.any { p => p.on }) { return if keys { "Enter, or $sign on a gamepad," } else { "$sign on a gamepad" } }
-    if keys { "$sign or Enter" } else { sign }
+    let here = k.pads.list.any { p => p.on }
+    let key = if here { if keys { "ui.join_pad_keys" } else { "ui.join_pad" } } else if keys { "ui.join_no_pad_keys" } else { "ui.join_no_pad" }
+    k.ui.strings.fill(key, [("pad", sign)])
 }
 /// Forgets what everybody holds down, or, after a menu, only what chose something there.
 fn Kit.each_actions(mut k: Kit, after_menu: bool) {
@@ -233,17 +236,24 @@ fn Kit.gather(mut k: Kit) needs { rhi.Plat } {
     }
     if k.menu != .Play { return }
     let dt = k.app.dt
-    if k.app.input.hit(app.KEY_ENTER) && !k.writes { k.join_keys() }
+    if k.app.input.hit(app.KEY_ENTER) && !k.writes {
+        k.join_keys()
+        // This Enter is used up: it is the first button of the right half too.
+        if !k.joined.is_empty() { k.app.input.pressed[app.KEY_ENTER.to_u64()] = false }
+    }
     for p in k.players() {
         let holds = match k.seats[p].hands {
             .Pad(i) => k.pads.list[i.to_u64()].v[6 + PAD_BACK.to_u64()] > 0.5
             .RightKeys => k.app.input.held(app.KEY_BACKSPACE) && !k.writes
-            _ => false
+            .LeftKeys => k.lets_go(app.KEY_TAB)
+            .Keys => k.lets_go(app.KEY_BACKSPACE)
         }
         k.seats[p].leaving = if holds { k.seats[p].leaving + dt } else { 0.0 }
         if k.seats[p].leaving > LEAVE { k.leave(p) }
     }
 }
+/// Whether `key` is held by somebody who wants to leave: not while writing, and not where the game itself uses that key.
+fn Kit.lets_go(k: Kit, key: u32) -> bool { k.app.input.held(key) && !k.writes && !(k.settings.bindings.list.any { b => b.key == key }) }
 /// A tool plays alone with keys and the first gamepad, whichever it used last. Others join with the gamepads after that.
 fn Kit.lend_pad(mut k: Kit) needs { rhi.Plat } {
     let p = k.first()
@@ -257,7 +267,7 @@ fn Kit.lend_pad(mut k: Kit) needs { rhi.Plat } {
 /// Over the pause: whose gamepad is gone.
 fn Kit.remind(mut k: Kit) {
     let who = [p for p in k.players() if k.seats[p].gone]
-    k.ui.notice = if who.is_empty() { "" } else { "Player ${who[0] + 1}: the gamepad is gone. Plug it in, or press ${ui.pad_sign(k.ui.family, ui.PAD_A)} on another one." }
+    k.ui.notice = if who.is_empty() { "" } else { k.ui.strings.fill("ui.seat_gone", [("n", "${who[0] + 1}"), ("pad", ui.pad_sign(k.ui.family, ui.PAD_A))]) }
 }
 /// A player holds pad `i` from now on, their own again or another.
 fn Kit.found(mut k: Kit, p: u64, i: u64) needs { rhi.Plat } {
@@ -323,11 +333,14 @@ fn Kit.own_key(k: Kit, name: str) -> str {
     }
     ""
 }
-/// A small plate at the lower edge that tells how to join, while there is a free seat. Call it between `drawing` and `show`.
+/// A small plate at the lower edge that tells how to join, while there is a free seat. It stands above what your game writes there. Call it between `drawing` and `show`.
+/// Its text is `ui.join`; a table that leaves it empty takes the plate away.
 pub fn Kit.invite(mut k: Kit) {
     let how = k.join_words()
     if how.is_empty() || k.menu != .Play || k.ui.touch { return }
-    k.ui.open("invite", ui.Area { anchor: .Bottom, dy: 12.0, pad: 16.0, pad_y: .Some(8.0), look: .Panel })
-    k.ui.label("Press $how to join")
+    let words = k.ui.strings.fill("ui.join", [("how", how)])
+    if words.is_empty() { return }
+    k.ui.open("invite", ui.Area { anchor: .Bottom, dy: 12.0, pad: 16.0, pad_y: .Some(8.0), look: .Panel, yields: true })
+    k.ui.label(words)
     k.ui.close()
 }
