@@ -145,6 +145,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `net`: snapshots for players in a crowd take less than half the time.
 - Pictures and tests of native games compile only the shaders they use, and keep them between runs on macOS.
 - Light, shadows and cut-out leaves cost a quarter to a third less on the GPU, and far shadows of the sun are redrawn less often.
+- Scenes with many lamps, such as a street at night, lose no GPU time to the thinning of lamps: only cells with more than 128 lamps weigh them one by one.
 - Cities take about half the GPU time, towns about two thirds: far shapes for everything, cheaper lamps, cars and shadows culled in blocks.
 - `vgeo` scenes take about a third less GPU time. Call `v.light(frame, mut cmd)` after the shadow passes and before `begin_opaque` to get all of it.
 - Water takes about a sixth less GPU time; particle fluids skip empty blocks and hidden drops.
