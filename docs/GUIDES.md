@@ -23,7 +23,7 @@ bones scene near GAME --name well               what stands around it
 bones scene edit GAME --say "move well by 2,0,0; set lamp light.power=8"
 bones scene undo GAME
 ```
-`bones scene guide` prints the edit and place commands. Give places as relations ("place along the street, every 6 m"), not as numbers: the rules keep them true.
+Every block at work: `games/stage/assets/yard.scene`. `bones scene guide` prints the edit and place commands. Give places as relations ("place along the street, every 6 m"), not as numbers: the rules keep them true.
 
 ## models
 packages: model
@@ -45,6 +45,7 @@ bones mat show "old mossy brick, wet"           what the words gave: a ball, a s
 bones mat refine brick --say "darker, cracked" --save games/NAME/assets/wall.mat
 bones mat list                                  names of the library; bones mat print NAME shows a recipe
 ```
+In a scene: `material say="old mossy brick"` or `material file=wall.mat` beside a `mesh` or the `terrain`. In code: `kit.Skin.make("planks", "", 256)`, then `on(mesh, tint)`.
 
 ## effects
 packages: vfx

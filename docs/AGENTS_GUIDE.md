@@ -10,7 +10,8 @@ Each server is its own session: own builds, runs and pictures in `build/agent/SE
 
 ## The loop
 ```
-bones new sheep_run                          a lit, driveable, observable game in games/sheep_run
+bones new sheep_run --kind third             a small complete game in games/sheep_run, on engine/kit; without --kind a bare one
+bones guide scenes                           how to make things, by topic: "bones guide" lists the topics
 bones docs gfx.Batch                         exact signatures, fields, methods; "docs shadows" searches the guides
   … edit games/sheep_run/sheep_run.blood …
 bones check                                  errors as file:line, reason, source, fix
@@ -19,8 +20,12 @@ bones sheet sheep_run --orbit 6              or --times 0.5,1,2,4: motion and sh
 bones playtest sheep_run                     plays to the goals, reports bugs with picture and replay
 bones profile sheep_run --save               worst offender; later runs compare with the saved one
 bones screenshot sheep_run --web             the browser build must look the same: bones compare A.png B.png
+bones preflight sheep_run                    everything at once before others play it: code, scenes, assets, sounds, both builds, every screen at five sizes, weight
 ```
 Look at every picture critically: a picture that merely renders is not finished. Fix one thing, repeat.
+
+**Make things** the same way: `model`, `mat`, `sound`, `vfx`, `terrain`, `town`, `scene` and `seq` each take an action, words (`--say`) or a file, and return a picture and a
+report; `--save FILE` keeps the result. `bones guide TOPIC` shows each loop.
 
 **Keep it open** to poke at it: `bones run GAME` starts headless and paused; then `play "…"`, `time step 60`, `state`, `set "jump speed" 8`, `call restart`,
 `look --camera 8,5,8,0,1,0`, `log`, `stop`. `run GAME --window` shows it to a person in real time; the same commands work on it.
@@ -28,7 +33,7 @@ Look at every picture critically: a picture that merely renders is not finished.
 **Input** runs step by step: `hold W+Shift 2s, press Space, look left 90 0.5s, wait 1s, click left 640 360, 3x(press E, wait 0.5s)`. To overlap, use `down W, wait 1s, press Space, up W`.
 
 ## Make it observable
-Every line costs under a nanosecond when no tool listens. `bones new` writes the first ones; `games/agent_demo` shows all.
+Every line costs under a nanosecond when no tool listens. A game on `engine/kit` has nearly all of them already; `games/agent_demo` shows all.
 ```
 agent: agent.Agent.open()                              in init
 if !g.agent.begin(mut g.app) { return }                first line after app.begin; pausing sets app.dt to 0
