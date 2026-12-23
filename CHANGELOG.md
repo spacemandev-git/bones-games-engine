@@ -11,6 +11,9 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 ### Added
 - Organs: modules that extend the engine. A package with one shape (`engine/organ`) that a game takes in with one line; the build calls all of them in an order that follows from what they declare.
 - `kit.Body` hosts the organs of a game: their controls and settings in the menus, their blocks in scenes, their goals before the playtester, their state in saves. `games/start_third` shows it.
+- The organ [`weather`](organs/weather): rain, storm, mist and snow that come and go by themselves, wet ground, wind, thunder, and a report for other organs.
+- The organ [`fishing`](organs/fishing): rods at the water, seven fish, a line that can break, and a book of catches that is saved. With `weather` in the game, rain brings the fish up.
+- The game [`lakeside`](games/lakeside): both organs together, a soup of three kinds of fish and a stone that calls the rain.
 - `ui`: `Settings.extras`, lines that a game adds to the settings. With any, the screen has a tab "More".
 - `kit`: `Kit.air_now` sets weather and wet ground for one picture, `Kit.words` holds more blocks for scenes, `Kit.rebind` gives an action another key.
 - The game `games/flight`: fly a small plane and a helicopter from a mountain airfield. Mail drops, a canyon run, a rescue above the clouds, short strips, and a formation race for two over the network. It uses 21 engine packages at once.
