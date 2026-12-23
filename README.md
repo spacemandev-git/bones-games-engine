@@ -233,7 +233,7 @@ One Apple M4 with 10 cores, 1920 × 1080, **while many other programs were using
 - Play across the internet needs a relay that you run ([tools/relay](tools/relay)). Packets are signed, not encrypted. Two physical machines have not been tried.
 - Generated people are stylised, not realistic. No speech synthesis.
 - The `describe` functions know a fixed set of words and skip the others, and say so.
-- The first start of a game on a busy Mac can wait a minute or more while the system compiles shaders. Tools may then say that the game did not open its link.
+- The first start of a game on a busy Mac can wait a minute or more while the system compiles shaders. The tools say what they wait for; later starts take seconds.
 - The language and the engine are young, and names still change.
 
 Each package README ends with its own limits.

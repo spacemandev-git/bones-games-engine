@@ -22,7 +22,9 @@ static WGPUTextureFormat SF; static uint32_t W, H; static char err[4096]; static
 static Read reads[256]; static WGPUQuerySet qs; static WGPUBuffer qres, qmap; static int qstate, has_ts; static uint64_t qused, qpend; static float ms[32];
 static WGPULimits lim;
 
-static uint32_t put(int k, void *v) { Tab *t = &T[k]; if (!v) return 0; if (t->nf) { uint32_t i = t->fr[--t->nf]; t->p[i] = v; return i | (uint32_t)t->g[i] << SLOT_BITS; }
+static uint32_t compiled; static int drawn;
+static uint32_t put(int k, void *v) { Tab *t = &T[k]; if (!v) return 0; if (k == PIPE && !drawn) bones_link_start(++compiled, 0);
+  if (t->nf) { uint32_t i = t->fr[--t->nf]; t->p[i] = v; return i | (uint32_t)t->g[i] << SLOT_BITS; }
   if (!t->n) t->n = 1; if (t->n >= SLOTS) { bones_fail("more than %d objects of kind %d", SLOTS - 1, k); return 0; }
   if (t->n >= t->cap) { t->cap = t->cap ? t->cap * 2 : 64; t->p = realloc(t->p, t->cap * sizeof *t->p); t->g = realloc(t->g, t->cap * sizeof *t->g); } t->p[t->n] = v; t->g[t->n] = 0; return t->n++; }
 static int alive(int k, uint32_t i) { uint32_t s = i & (SLOTS - 1); return s && s < T[k].n && T[k].p[s] && T[k].g[s] == i >> SLOT_BITS; }
@@ -103,7 +105,7 @@ static void read_timers(void); static uint32_t presents;
 // BONES_COUNT=600 writes every 600 frames how many objects of each kind are alive: numbers that keep growing are a leak.
 static void count_objects(void) { static uint32_t every = ~0u; if (every == ~0u) { const char *e = getenv("BONES_COUNT"); every = e ? (uint32_t)atoi(e) : 0; } if (!every || presents % every) return; char o[200]; size_t k = 0; static const char *name[] = { "", "buffers", "textures", "views", "samplers", "shaders", "layouts", "groups", "pipelines" };
   for (int i = BUF; i <= PIPE; i++) k += (size_t)snprintf(o + k, sizeof o - k, " %s %u", name[i], T[i].n ? T[i].n - 1 - T[i].nf : 0); fprintf(stderr, "[bones] frame %u:%s\n", presents, o); }
-void bones_gpu_present(void) { if (!D || lost) return; presents++; count_objects(); read_timers(); if (S) { WGPUSurfaceTexture st = { 0 }; wgpuSurfaceGetCurrentTexture(S, &st);
+void bones_gpu_present(void) { if (!D || lost) return; if (!drawn) bones_link_start(compiled, drawn = 1); presents++; count_objects(); read_timers(); if (S) { WGPUSurfaceTexture st = { 0 }; wgpuSurfaceGetCurrentTexture(S, &st);
     if (st.status == WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal || st.status == WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal) {
       WGPUCommandEncoder e = wgpuDeviceCreateCommandEncoder(D, NULL); WGPUTexelCopyTextureInfo a = { .texture = ((TexRec *)T[TEX].p[1])->t }, b = { .texture = st.texture }; WGPUExtent3D x = { W, H, 1 };
       wgpuCommandEncoderCopyTextureToTexture(e, &a, &b, &x); WGPUCommandBuffer c = wgpuCommandEncoderFinish(e, NULL); wgpuQueueSubmit(Q, 1, &c); wgpuCommandBufferRelease(c); wgpuCommandEncoderRelease(e); wgpuSurfacePresent(S); wgpuTextureRelease(st.texture); }
