@@ -1,0 +1,223 @@
+namespace voxel
+
+fn plain(light: bool) -> Map { Map.new(MapDesc { light }) }
+
+fn why_not(t: str) -> str {
+    let _ = Palette.parse(t) catch { Bad { why } => return why }
+    ""
+}
+test "a palette reads its own text and says what is wrong with others" {
+    let p = Palette.standard()
+    assert p.blocks.len() > 50 && p.blocks[0].name == "air"
+    assert p.id("water")? > 0 && p.find("cheese") is .None
+    for bad in [("stone", "should read"), ("block a color=red", "colour"), ("block a is=cheese", "one of"), ("block a hard=x", "number"), ("block a wet=yes", "has no")] {
+        let why = why_not(bad.0)
+        assert why.starts_with("line 1: ") && why.contains(bad.1)
+    }
+}
+test "faces cover every open side once" {
+    let m = plain(true)
+    let stone = m.palette.id("stone")?
+    let leaves = m.palette.id("leaves")?
+    let water = m.palette.id("water")?
+    for i in 0..4000i32 {
+        let h = hash(i, 0, 0, 5)
+        let b = match h >> 20 & 7 { 0 => leaves, 1 => water, _ => stone }
+        let _ = m.set((h & 63).cast_signed() - 16, (h >> 6 & 31).cast_signed() - 8, (h >> 12 & 63).cast_signed() - 16, b)
+    }
+    for i in 0..m.chunks.len() {
+        let s = m.skin(i)
+        // Paint every face onto the cells it stands for, and compare with the plain rule.
+        let seen: Vec<u8> = Vec.filled(CELLS * 6, 0u8)
+        for q in 0..s.words.len() / 2 {
+            let a = s.words[q * 2]
+            let face = (a >> 25 & 7).to_u64()
+            for v in 0..(a >> 20 & 31) + 1 { for u in 0..(a >> 15 & 31) + 1 {
+                let (x, y, z) = ((a & 31).cast_signed(), (a >> 5 & 31).cast_signed(), (a >> 10 & 31).cast_signed())
+                let (du, dv) = (u.cast_signed(), v.cast_signed())
+                let k = if face < 2 { index(x, y + dv, z + du) } else if face < 4 { index(x + du, y, z + dv) } else { index(x + du, y + dv, z) }
+                assert seen[k * 6 + face] == 0
+                seen[k * 6 + face] = (s.words[q * 2 + 1] & 255).to_u8()
+            } }
+        }
+        let at = m.chunks[i].at
+        for z in 0..32i32 { for y in 0..32i32 { for x in 0..32i32 {
+            let b = m.chunks[i].get(index(x, y, z))
+            for f in 0..6u64 {
+                let d = FACE[f]
+                let o = m.get(at[0] * 32 + x + d[0], at[1] * 32 + y + d[1], at[2] * 32 + z + d[2])
+                let show = b != AIR && m.forms[o.to_u64()] != 1 && (b == stone || o != b)
+                assert seen[index(x, y, z) * 6 + f] == (if show { b } else { 0 })
+            }
+        } } }
+    }
+}
+const FACE: [[i32; 3]; 6] = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]
+test "a mesh of cells is closed and faces outwards" {
+    let m = plain(false)
+    let _ = m.fill([-3, 2, 30], [4, 5, 33], m.palette.id("brick")?)
+    let g = m.mesh([-3, 2, 30], [4, 5, 33])
+    assert g.problem() == ""
+    let volume: f32 = 0.0
+    for t in 0..g.triangle_count() {
+        let (a, b, c) = (g.at(g.idx[t * 3].to_u64()), g.at(g.idx[t * 3 + 1].to_u64()), g.at(g.idx[t * 3 + 2].to_u64()))
+        volume += a.dot(b.cross(c)) / 6.0
+        assert b.sub(a).cross(c.sub(a)).dot(g.normal_at(g.idx[t * 3].to_u64())) > 0.0
+    }
+    assert (volume - 8.0 * 4.0 * 4.0).abs() < 0.01
+}
+test "rays find cells, faces and the place for a new block" {
+    let m = plain(false)
+    let _ = m.set(5, 0, 0, m.palette.id("stone")?)
+    let .Some(a) = m.ray(math.Vec3.new(0.5, 0.5, 0.5), math.Vec3.new(1.0, 0.0, 0.0), 10.0, false) else { assert false }
+    assert a.cell == [5, 0, 0] && a.before == [4, 0, 0] && (a.hit.t - 4.5).abs() < 0.0001 && a.hit.nrm.x == -1.0
+    assert m.ray(math.Vec3.new(0.5, 0.5, 0.5), math.Vec3.new(1.0, 0.0, 0.0), 4.0, false) is .None
+    assert m.ray(math.Vec3.new(0.5, 1.5, 0.5), math.Vec3.new(1.0, 0.0, 0.0), 40.0, false) is .None
+}
+test "a blow takes soft blocks and leaves hard ones" {
+    let m = plain(false)
+    let (stone, wood) = (m.palette.id("stone")?, m.palette.id("planks")?)
+    let _ = m.edit([0, 0, 0], [19, 19, 19]) { x, _y, _z, _was => if x < 10 { stone } else { wood } }
+    let d = m.dig(math.Vec3.new(10.0, 10.0, 10.0), 5.0, 3.0)
+    assert d.of[stone.to_u64()] == 0 && d.of[wood.to_u64()] > 60 && d.count == d.of[wood.to_u64()].to_u64()
+    assert d.some.len() > 5 && d.some.len() <= 64 && d.most() == wood
+    assert (d.kilograms - d.count.to_f32() * 650.0).abs() < 1.0
+    assert m.dig(math.Vec3.new(5.0, 10.0, 10.0), 3.0, 1000.0).of[stone.to_u64()] > 60
+    assert m.dig(math.Vec3.new(5.0, 10.0, 10.0), std.f32.NAN, 1000.0).count == 0
+}
+test "what nothing holds comes loose, across chunks and once" {
+    let m = plain(false)
+    let b = m.palette.id("brick")?
+    // A post with a long beam on it, through four chunks.
+    let _ = m.fill([0, 0, 0], [0, 40, 0], b)
+    let _ = m.fill([0, 40, 0], [70, 40, 0], b)
+    assert m.loose().len() == 0
+    let _ = m.set(0, 20, 0, AIR)
+    let p = m.loose()
+    assert p.len() == 1 && p[0].count == 20 + 70 && p[0].at == [0, 21, 0] && p[0].size == [71, 20, 1]
+    assert m.get(35, 40, 0) == AIR && m.get(0, 19, 0) == b && m.loose().len() == 0
+    // Back in place, and cut in the middle: only the far half falls.
+    assert m.stamp(p[0], p[0].at) == 90
+    let _ = m.set(0, 20, 0, b)
+    let _ = m.set(33, 40, 0, AIR)
+    let q = m.loose()
+    assert q.len() == 1 && q[0].count == 37 && m.get(32, 40, 0) == b
+    // Larger than a piece may be: it comes in several.
+    let _ = m.fill([0, 60, 0], [199, 61, 3], b)
+    let r = m.loose()
+    let n: u64 = 0
+    for k in r {
+        n += k.count
+        assert k.size[0] <= PIECE
+    }
+    assert r.len() == 0 && n == 0
+    let _ = m.set(100, 61, 1, AIR)
+    let r = m.loose()
+    for k in r { n += k.count }
+    assert r.len() == 3 && n == 1599
+}
+test "pieces split and are covered by boxes" {
+    let m = plain(false)
+    let b = m.palette.id("brick")?
+    let p = Piece { size: [9, 3, 3], cells: Vec.filled(81, b) }
+    p.weigh(m.palette, 0.5)
+    assert p.count == 81 && (p.kilograms - 81.0 * 0.125 * 1900.0).abs() < 0.5
+    assert p.boxes(0.5, 8).len() == 1 && p.boxes(0.5, 8)[0].hi.x == 4.5
+    let d = p.dig(m.palette, 0.5, math.Vec3.new(2.0, 0.75, 0.75), 1.4, 1000.0)
+    assert d.count > 20 && p.count == 81 - d.count
+    let s = p.split(m.palette, 0.5)
+    let n: u64 = 0
+    for q in s { n += q.count }
+    assert s.len() >= 2 && n == p.count && s[0].count >= s[1].count
+    // Boxes hold exactly the cells while there are enough of them.
+    let volume: f32 = 0.0
+    for q in s[0].boxes(0.5, 1000) {
+        let e = q.hi.sub(q.lo)
+        volume += e.x * e.y * e.z
+        assert q.full == 1.0
+    }
+    assert (volume - s[0].count.to_f32() * 0.125).abs() < 0.001
+    assert s[0].boxes(0.5, 2).len() <= 2
+}
+test "sand falls until something holds it" {
+    let m = plain(false)
+    let (sand, stone) = (m.palette.id("sand")?, m.palette.id("stone")?)
+    let _ = m.fill([0, 0, 0], [2, 0, 2], stone)
+    let _ = m.fill([1, 10, 1], [1, 14, 1], sand)
+    for _ in 0..40 { let _ = m.sink() }
+    for y in 1..=5i32 { assert m.get(1, y, 1) == sand }
+    assert m.get(1, 6, 1) == AIR && m.sink() == 0
+}
+test "light falls straight, spreads and stops at walls" {
+    let m = plain(true)
+    let stone = m.palette.id("stone")?
+    let lamp = m.palette.id("lamp")?
+    // A closed box with a lamp, under the open sky.
+    let _ = m.fill([0, 0, 0], [10, 10, 10], stone)
+    let _ = m.fill([1, 1, 1], [9, 9, 9], AIR)
+    let (s, l) = m.light_at(math.Vec3.new(5.5, 5.5, 5.5))
+    assert s == 0.0 && l.x == 0.0
+    let (s, _) = m.light_at(math.Vec3.new(5.5, 11.5, 5.5))
+    assert s == 1.0
+    let _ = m.set(5, 1, 5, lamp)
+    let (s, l) = m.light_at(math.Vec3.new(5.5, 2.5, 5.5))
+    let (_, far) = m.light_at(math.Vec3.new(8.5, 8.5, 8.5))
+    assert s == 0.0 && l.x > 0.8 && l.x > l.z && far.x < l.x * 0.5
+    let (_, out) = m.light_at(math.Vec3.new(12.5, 2.5, 5.5))
+    assert out.x == 0.0
+    // A hole in the roof lets the day in.
+    let _ = m.set(5, 10, 5, AIR)
+    let (s, _) = m.light_at(math.Vec3.new(5.5, 2.5, 5.5))
+    let (t, _) = m.light_at(math.Vec3.new(1.5, 9.5, 5.5))
+    assert s == 1.0 && t > 0.2 && t < 0.9
+}
+test "land is the same however it is reached, and changes are kept" {
+    provide { std.tasks.PoolTasks } {
+        for land in [Land.Hills, Land.Mountains, Land.Islands, Land.Flat, Land.Floating, Land.Canyon] {
+            let d = MapDesc { recipe: .Some(Recipe { land, seed: 9 }) }
+            let (a, b) = (Map.new(d), Map.new(d))
+            assert a.follow(math.Vec3.ZERO, 2, 1000) == 0
+            let _ = b.follow(math.Vec3.new(160.0, 0.0, 0.0), 2, 1000)
+            let x: f32 = 144.0
+            while x >= 0.0 {
+                let _ = b.follow(math.Vec3.new(x, 0.0, 0.0), 2, 3)
+                x -= 16.0
+            }
+            while b.follow(math.Vec3.ZERO, 2, 2) > 0 {}
+            for z in -1..=1i32 { for x in -1..=1i32 { for y in -2..=4i32 {
+                let (.Some(i), .Some(j)) = (a.chunk([x, y, z]), b.chunk([x, y, z])) else { assert false }
+                for k in 0..CELLS { assert a.chunks[i].get(k) == b.chunks[j].get(k) }
+            } } }
+            let _ = a.set(3, 40, 3, 1)
+            let _ = a.set(-20, 2, 7, 1)
+            assert a.get(3, 40, 3) == 1
+            let _ = a.follow(math.Vec3.new(900.0, 0.0, 0.0), 2, 1000)
+            assert a.get(3, 40, 3) == UNKNOWN
+            let saved = a.save()
+            let _ = a.follow(math.Vec3.ZERO, 2, 1000)
+            assert a.get(3, 40, 3) == 1 && a.get(-20, 2, 7) == 1 && a.save() == saved
+            let c = Map.new(d)
+            c.load(saved)?
+            let _ = c.follow(math.Vec3.ZERO, 2, 1000)
+            assert c.get(3, 40, 3) == 1 && c.save() == saved
+        }
+    }
+}
+test "broken saves are refused and change nothing" {
+    let m = plain(false)
+    let _ = m.fill([0, 0, 0], [40, 3, 3], 5)
+    let s = m.save()
+    for n in 0..s.len() {
+        let t = Map.new(MapDesc {})
+        let ok = try { t.load(s.slice(0, n))? } is .Ok(_)
+        assert !ok && t.chunks.len() == 0
+    }
+    let t = Map.new(MapDesc {})
+    t.load(s)?
+    assert t.get(40, 3, 3) == 5 && t.get(41, 3, 3) == AIR
+}
+test "words become a recipe" {
+    let (r, odd) = describe("snowy mountains with caves, no trees, spaghetti", 3)
+    assert r.land is .Mountains && r.climate is .Cold && r.caves == 1.0 && r.trees == 0.0 && odd == ["spaghetti"]
+    for w in known_words() { assert describe(w, 1).1.len() == 0 }
+}

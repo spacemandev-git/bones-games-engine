@@ -1,0 +1,101 @@
+namespace voxel
+
+// Packed cells: pairs of a block and how many follow in a row, 1 to 256, less 1.
+fn pack(c: Chunk) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < CELLS {
+        let b = c.get(i)
+        let n: u64 = 1
+        while i + n < CELLS && n < 256 && c.get(i + n) == b { n += 1 }
+        out.push(b)
+        out.push((n - 1).to_u8())
+        i += n
+    }
+    out
+}
+fn unpack(p: [u8]) -> Option<Vec<u8>> {
+    let out: Vec<u8> = Vec.with_capacity(CELLS)
+    let i: u64 = 0
+    while i + 1 < p.len() {
+        for _ in 0..p[i + 1].to_u64() + 1 { out.push(p[i]) }
+        if out.len() > CELLS { return .None }
+        i += 2
+    }
+    if out.len() == CELLS { .Some(out) } else { .None }
+}
+
+fn order(a: [i32; 3], b: [i32; 3]) -> std.Ordering {
+    for k in 0..3u64 { if a[k] != b[k] { return if a[k] < b[k] { .Less } else { .Greater } } }
+    .Equal
+}
+const MAGIC: str = "BONESVX1"
+/// Everything that was changed by hand, or everything there is in a map without a recipe. The names of the blocks go with it, so a
+/// palette may grow or change its order; the recipe does not, since the game makes the map anew before `load`.
+pub fn Map.save(m: Map) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str(MAGIC)
+    b.push_u32_le(m.palette.blocks.len().to_u32())
+    for k in m.palette.blocks {
+        b.push_u16_le(k.name.len().to_u16())
+        b.push_str(k.name)
+    }
+    let all: Vec<([i32; 3], Vec<u8>)> = []
+    let whole = m.recipe is .None
+    for c in m.chunks { if c.live && (c.edited || whole) { all.push((c.at, pack(c))) } }
+    m.kept.for_each { k, v => all.push(([(k >> 42).to_i32() - 1048576, (k >> 21 & 2097151).to_i32() - 1048576, (k & 2097151).to_i32() - 1048576], v.clone())) }
+    // The same world gives the same bytes, however it was walked through.
+    all.sort_by { x, y => order(x.0, y.0) }
+    b.push_u32_le(all.len().to_u32())
+    for a in all {
+        for k in a.0 { b.push_u32_le(k.cast_unsigned()) }
+        b.push_u32_le(a.1.len().to_u32())
+        b.push_bytes(a.1)
+    }
+    std.bytes.Bytes.into_vec(b)
+}
+struct Reader { data: Vec<u8>, at: u64 = 0 }
+fn Reader.bytes(mut r: Reader, n: u64) -> Vec<u8> fails { Bad } {
+    if n > r.data.len() || r.at > r.data.len() - n { fail Bad { why: "the saved world ends too early" } }
+    r.at += n
+    r.data.slice(r.at - n, r.at)
+}
+fn Reader.word(mut r: Reader) -> u32 fails { Bad } {
+    let b = r.bytes(4)?
+    b[0].to_u32() | b[1].to_u32() << 8 | b[2].to_u32() << 16 | b[3].to_u32() << 24
+}
+/// Brings back what `save` wrote, on top of what is there. Blocks the palette does not have become stone, or its first block.
+/// A broken file changes nothing and says why.
+pub fn Map.load(mut m: Map, data: [u8]) fails { Bad } {
+    let r = Reader { data: data.to_vec() }
+    if r.bytes(8)? != std.bytes.of_str(MAGIC) { fail Bad { why: "this is not a saved voxel world" } }
+    let n = r.word()?.to_u64()
+    if n > 255 { fail Bad { why: "the saved world names $n blocks; 255 is the most" } }
+    let to: Vec<u8> = Vec.filled(256, m.palette.find("stone") ?? (std.num.min(m.palette.blocks.len() - 1, 1)).to_u8())
+    for i in 0..n {
+        let b = r.bytes(2)?
+        let name = std.text.from_utf8(r.bytes(b[0].to_u64() | b[1].to_u64() << 8)?) catch { std.Malformed { .. } => fail Bad { why: "a block's name in the saved world is not text" }, Bad { why } => fail Bad { why } }
+        if m.palette.find(name) is .Some(k) { to[i] = k }
+    }
+    to[0] = AIR
+    let count = r.word()?
+    let all: Vec<Chunk> = []
+    for _ in 0..count {
+        let at = [r.word()?.cast_signed(), r.word()?.cast_signed(), r.word()?.cast_signed()]
+        if at[0].abs() > 1000000 || at[1].abs() > 30000 || at[2].abs() > 1000000 { fail Bad { why: "a chunk of the saved world lies outside any world" } }
+        let size = r.word()?.to_u64()
+        let .Some(cells) = unpack(r.bytes(size)?) else { fail Bad { why: "a chunk of the saved world is broken" } }
+        for i in 0..cells.len() { cells[i] = to[cells[i].to_u64()] }
+        all.push(Chunk { at, cells, edited: true })
+    }
+    for c in mut all {
+        if m.recipe is .Some(_) && m.slot(c.at[0], c.at[1], c.at[2]) is .None {
+            m.kept.insert(key_of(c.at[0], c.at[1], c.at[2]), pack(c))
+            continue
+        }
+        c.close()
+        let lo = [c.at[0] * 32, c.at[1] * 32, c.at[2] * 32]
+        let _ = m.put_chunk(c.clone())
+        m.changed(lo, [lo[0] + 31, lo[1] + 31, lo[2] + 31])
+    }
+}

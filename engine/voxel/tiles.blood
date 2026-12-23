@@ -1,0 +1,269 @@
+namespace voxel
+
+/// Texels along each side of a tile.
+const TILE: u64 = 16
+/// One texel: how far towards the second colour, how much lighter or darker, how high, how solid, how much of the block's light it gives.
+@derive(Copy) struct Dot { mix: f32 = 0.0, shade: f32 = 0.0, high: f32 = 0.5, solid: f32 = 1.0, glow: f32 = 1.0, matt: f32 = 1.0 }
+
+@inline fn near16(x: i32, y: i32, seed: u32) -> f32 { unit(hash(x & 15, y & 15, 0, seed)) }
+/// Noise that repeats after 16 texels, with `nx` by `ny` bumps.
+fn soft(x: i32, y: i32, nx: i32, ny: i32, seed: u32) -> f32 {
+    let (u, v) = ((x * nx).to_f32() / 16.0, (y * ny).to_f32() / 16.0)
+    let (fx, fy) = (u.floor(), v.floor())
+    let (i, j) = (fx.to_i32(), fy.to_i32())
+    let (s, t) = (ease(u - fx), ease(v - fy))
+    let at = [unit(hash(i % nx, j % ny, 1, seed)), unit(hash((i + 1) % nx, j % ny, 1, seed)), unit(hash(i % nx, (j + 1) % ny, 1, seed)), unit(hash((i + 1) % nx, (j + 1) % ny, 1, seed))]
+    mix(mix(at[0], at[1], s), mix(at[2], at[3], s), t)
+}
+/// Rounds to a few steps, which is what makes small pictures look painted.
+@inline fn steps(x: f32, n: f32) -> f32 { (x * n + 0.5).floor() / n }
+/// The nearest of `n` stones: which one, and how much farther the second nearest is.
+fn stones(x: i32, y: i32, n: i32, seed: u32) -> (i32, f32) {
+    let (a, b, who) = (99.0f32, 99.0f32, 0i32)
+    for i in 0..n {
+        // One stone in every field of a loose grid, so that they are of like size.
+        let side = if n <= 9 { 3i32 } else { 5 }
+        let k = 16.0 / side.to_f32()
+        let (px, py) = (((i % side).to_f32() + 0.15 + unit(hash(i, 1, 0, seed)) * 0.7) * k, ((i / side).to_f32() + 0.15 + unit(hash(i, 2, 0, seed)) * 0.7) * k)
+        let (dx, dy) = ((x.to_f32() + 0.5 - px).abs(), (y.to_f32() + 0.5 - py).abs())
+        dx = std.f32.min(dx, 16.0 - dx)
+        dy = std.f32.min(dy, 16.0 - dy)
+        let d = (dx * dx + dy * dy * 1.3).sqrt()
+        if d < a {
+            b = a
+            a = d
+            who = i
+        } else if d < b { b = d }
+    }
+    (who, b - a)
+}
+
+/// The texel at `x` from the left and `y` from below.
+fn Pattern.dot(p: Pattern, x: i32, y: i32, seed: u32) -> Dot {
+    let r = near16(x, y, seed)
+    match p {
+        .Flat | .Water => Dot {}
+        .Speckled => {
+            let n = soft(x, y, 5, 5, seed) * 0.55 + r * 0.45
+            Dot { mix: if n > 0.62 { 0.9 } else if n > 0.5 { 0.35 } else { 0.0 }, shade: if n < 0.3 { 0.14 } else { 0.0 }, high: n }
+        }
+        .Grass => {
+            let n = soft(x, y, 6, 6, seed) * 0.5 + r * 0.5
+            Dot { shade: steps((n - 0.5) * 0.62, 12.0), high: n }
+        }
+        .Edge => {
+            let hang = 4 + (hash(x, 7, 0, seed) % 4).cast_signed() - (if x % 5 == 0 { 1 } else { 0 })
+            if 15 - y < hang { Dot { shade: steps((r - 0.5) * 0.45, 12.0) - (if 16 - y == hang { 0.14f32 } else { 0.0 }), high: 0.9 } } else {
+                let n = soft(x, y, 5, 5, seed) * 0.55 + r * 0.45
+                Dot { mix: 1.0, shade: (if n > 0.62 { -0.2f32 } else if n < 0.3 { 0.12 } else { 0.0 }) - (if 16 - y == hang + 1 { 0.22f32 } else { 0.0 }), high: n * 0.7 }
+            }
+        }
+        .Stone => {
+            let n = soft(x, y, 3, 3, seed) * 0.45 + soft(x, y, 8, 8, seed ^ 3) * 0.33 + r * 0.22
+            let crack = (soft(x, y, 3, 3, seed ^ 9) - 0.5).abs() < 0.03 && soft(x, y, 2, 2, seed ^ 5) > 0.55
+            Dot { mix: if crack { 1.0 } else if n > 0.6 { 0.3 } else { 0.0 }, shade: steps((0.5 - n) * 0.3, 16.0) - (if crack { 0.12f32 } else { 0.0 }), high: if crack { 0.1 } else { 0.5 + (0.5 - n) * 0.5 } }
+        }
+        .Cobble => {
+            let (who, gap) = stones(x, y, 9, seed)
+            let (_, up) = stones(x - 1, y + 1, 9, seed)
+            if gap < 1.1 { Dot { mix: 1.0, shade: (r - 0.5) * 0.15, high: 0.05 } } else { Dot { shade: steps((unit(hash(who, 3, 0, seed)) - 0.5) * 0.34 + (r - 0.5) * 0.12, 16.0) + (if up < 1.1 { 0.12f32 } else { 0.0 }), high: 0.55 + clamp01(gap * 0.12) * 0.45 } }
+        }
+        .Gravel => {
+            let (who, gap) = stones(x, y, 25, seed)
+            Dot { mix: if gap < 0.75 { 0.9 } else { 0.0 }, shade: steps((unit(hash(who, 3, 0, seed)) - 0.5) * 0.55, 10.0), high: if gap < 0.75 { 0.1 } else { 0.7 } }
+        }
+        .Bricks => {
+            let row = y / 4
+            let q = (x + (row % 2) * 4) & 15
+            if y % 4 == 3 || q % 8 == 7 { return Dot { mix: 1.0, shade: (r - 0.5) * 0.12, high: 0.1 } }
+            let own = hash(q / 8, row, 0, seed)
+            Dot { shade: steps((unit(own) - 0.5) * 0.36 + (r - 0.5) * 0.14, 18.0) + (if y % 4 == 2 { 0.07f32 } else if y % 4 == 0 { -0.08 } else { 0.0 }), high: 0.8 }
+        }
+        .Planks => {
+            let row = y / 4
+            let end = (hash(row, 1, 0, seed) & 15).cast_signed()
+            if y % 4 == 3 || x == end { return Dot { mix: 1.0, shade: -0.15, high: 0.1 } }
+            let grain = soft(x, y, 3, 16, seed) * 0.7 + r * 0.3
+            let nail = (x == ((end + 1) & 15) || x == ((end - 1) & 15)) && y % 4 == 1
+            Dot { mix: if nail { 0.9 } else if grain > 0.66 { 0.4 } else { 0.0 }, shade: steps((unit(hash(row, 2, 0, seed)) - 0.5) * 0.2 + (0.5 - grain) * 0.18, 18.0), high: 0.7 }
+        }
+        .Bark => {
+            let n = soft(x, y, 8, 2, seed) * 0.65 + soft(x, y, 16, 5, seed ^ 4) * 0.35
+            // Birch has its dark marks lying across; other bark splits along the trunk.
+            Dot { mix: 0.0, shade: steps((n - 0.52) * 0.95, 9.0), high: n }
+        }
+        .Rings => {
+            let (dx, dy) = ((x.to_f32() - 7.5).abs(), (y.to_f32() - 7.5).abs())
+            let d = std.f32.max(dx, dy) * 0.62 + (dx * dx + dy * dy).sqrt() * 0.38
+            if d > 6.9 { return Dot { shade: (r - 0.5) * 0.3, high: 0.8 } }
+            let ring = (d * 0.95 + soft(x, y, 3, 3, seed)).to_u32() & 1
+            Dot { mix: 1.0, shade: (if ring == 1 { -0.16f32 } else { 0.0 }) + (r - 0.5) * 0.08, high: 0.6 }
+        }
+        .Leaves => {
+            let n = soft(x, y, 6, 6, seed) * 0.55 + r * 0.45
+            let hole = soft(x, y, 5, 5, seed ^ 8) * 0.6 + near16(x, y, seed ^ 6) * 0.4 > 0.67
+            Dot { mix: if n < 0.42 { 0.9 } else { 0.0 }, shade: steps((n - 0.5) * 0.8, 8.0), high: n, solid: if hole { 0.0 } else { 1.0 } }
+        }
+        .Sand => {
+            let n = soft(x, y, 4, 4, seed) * 0.45 + r * 0.55
+            Dot { mix: if n > 0.62 { 0.5 } else { 0.0 }, shade: steps((0.5 - n) * 0.16, 24.0), high: 0.4 + n * 0.3 }
+        }
+        .Ore => {
+            let n = soft(x, y, 4, 4, seed ^ 2) * 0.7 + r * 0.3
+            if n > 0.63 { return Dot { mix: 1.0, shade: steps((r - 0.4) * 0.5, 8.0), high: 0.95, matt: 0.45 } }
+            let d = Pattern.Stone.dot(x, y, 1234)
+            Dot { mix: 0.0, shade: d.shade - (if n > 0.58 { 0.2f32 } else { 0.0 }) - (if d.mix > 0.9 { 0.12f32 } else { 0.0 }), high: d.high * 0.8 }
+        }
+        .Glass => {
+            let rim = x == 0 || y == 0 || x == 15 || y == 15
+            let glint = ((x + y == 9 || x + y == 10) && x > 1 && x < 8) || (x + y == 23 && x > 8 && x < 14)
+            Dot { mix: 1.0, solid: if rim { 0.85 } else if glint { 0.45 } else { 0.06 }, high: if rim { 0.9 } else { 0.5 } }
+        }
+        .Snow => {
+            let n = soft(x, y, 4, 4, seed) * 0.7 + r * 0.3
+            Dot { mix: if n > 0.6 { 0.7 } else { 0.0 }, high: 0.5 + n * 0.2, matt: if r > 0.95 { 0.4 } else { 1.0 } }
+        }
+        .Crystal => {
+            // Facets: slanting fields, each of one shade.
+            let k = (x + y * 2 + (soft(x, y, 2, 2, seed) * 6.0).to_i32()) / 6
+            let e = (x * 2 - y + 32) / 8
+            let u = unit(hash(k, e, 0, seed))
+            Dot { mix: if u > 0.72 { 0.85 } else { u * 0.35 }, shade: steps((u - 0.5) * 0.4, 8.0), high: u, glow: 0.4 + u, solid: 0.75 }
+        }
+        .Metal => {
+            let rim = x == 0 || y == 0 || x == 15 || y == 15
+            let rivet = (x == 2 || x == 13) && (y == 2 || y == 13)
+            let n = soft(x, y, 2, 16, seed)
+            Dot { mix: if rim { 1.0 } else { 0.0 }, shade: (n - 0.5) * 0.12 + (if rivet { 0.2f32 } else if rim { -0.2 } else { 0.0 }), high: if rim { 0.2 } else if rivet { 1.0 } else { 0.6 }, matt: 0.8 + n * 0.5 }
+        }
+        .Tiles => {
+            let row = y / 4
+            let q = (x + (row % 2) * 2) & 15
+            let own = unit(hash(q / 4, row, 0, seed))
+            if q % 4 == 3 { return Dot { mix: 1.0, shade: -0.1, high: 0.1 } }
+            Dot { mix: if y % 4 == 0 { 0.0 } else if y % 4 == 3 { 0.75 } else { 0.15 }, shade: steps((own - 0.5) * 0.3, 14.0) + (if y % 4 == 0 { 0.1f32 } else { 0.0 }), high: 1.0 - (y % 4).to_f32() * 0.25 }
+        }
+        .Plaster => {
+            let n = soft(x, y, 3, 3, seed) * 0.6 + r * 0.4
+            Dot { mix: if n > 0.6 { 0.6 } else { 0.0 }, shade: steps((0.5 - n) * 0.07, 40.0), high: 0.45 + n * 0.15 }
+        }
+        .Straw => {
+            let n = soft(x + (hash(x, 1, 0, seed) & 1).cast_signed(), y, 16, 4, seed)
+            let tie = y % 8 == 1
+            Dot { mix: if tie { 1.0 } else if n > 0.6 { 0.6 } else { 0.0 }, shade: steps((0.5 - n) * 0.5, 9.0) - (if tie { 0.1f32 } else { 0.0 }), high: if tie { 0.2 } else { n } }
+        }
+        .Glow => {
+            let rim = x == 0 || y == 0 || x == 15 || y == 15
+            let bar = x == 7 || x == 8 || y == 7 || y == 8
+            let n = soft(x, y, 4, 4, seed) * 0.6 + r * 0.4
+            Dot { mix: if rim { 0.0 } else { clamp01(n * 1.3 - 0.2) }, shade: if rim { -0.55 } else if bar { -0.12 } else { 0.0 }, high: if rim { 1.0 } else { 0.5 }, glow: if rim { 0.15 } else { 1.0 } }
+        }
+        .Blades => {
+            // Every blade stands on a texel of the ground and leans as it rises.
+            let best: f32 = 0.0
+            for b in 0..11i32 {
+                let h = hash(b, 3, 0, seed)
+                let tall = 6 + (h & 7).cast_signed() + (if b % 3 == 0 { 2 } else { 0 })
+                if y >= tall { continue }
+                let lean = (unit(h ^ 91) - 0.5) * 5.0
+                let t = y.to_f32() / tall.to_f32()
+                let at = 1.5 + b.to_f32() * 1.3 + lean * t * t
+                if (x.to_f32() - at).abs() < 0.85 - t * 0.35 { best = std.f32.max(best, 0.35 + t * 0.65) }
+            }
+            Dot { mix: 1.0 - best, shade: (best - 0.6) * 0.4, solid: if best > 0.0 { 1.0 } else { 0.0 } }
+        }
+        .Flower => {
+            let (dx, dy) = (x.to_f32() - 7.5, y.to_f32() - 11.5)
+            let d = (dx * dx + dy * dy).sqrt()
+            if d < 1.2 { return Dot { mix: 1.0, shade: 0.35 } }
+            if d < 3.6 && (dx.abs() < 1.2 || dy.abs() < 1.2 || d < 2.7) { return Dot { mix: 1.0, shade: steps((3.0 - d) * 0.06 - 0.06, 20.0) } }
+            let stem = (x == 7 || x == 8) && y < 10 && (x == 7 || y < 9)
+            let leaf = y > 1 && y < 7 && ((x - 7).abs() - 1 == (y - 2) / 2 || (x - 8).abs() == (y - 1) / 2) && (x - 7).abs() > 1
+            Dot { shade: if stem { -0.1 } else { 0.08 }, solid: if stem || leaf { 1.0 } else { 0.0 } }
+        }
+        .Shoot => {
+            let on = false
+            for b in 0..5i32 {
+                let h = hash(b, 5, 0, seed)
+                let tall = 7 + (h & 7).cast_signed()
+                let lean = (b.to_f32() - 2.0) * 3.2 + (unit(h) - 0.5) * 2.0
+                let t = y.to_f32() / tall.to_f32()
+                let at = 7.5 + lean * (t + t * t) * 0.5
+                if y < tall && (x.to_f32() - at).abs() < 0.6 { on = true }
+                if y > 4 && y < tall && (y + b) % 3 == 0 && (x.to_f32() - at).abs() < 1.7 { on = true }
+            }
+            Dot { mix: if (x + y) % 3 == 0 { 0.7 } else { 0.0 }, solid: if on { 1.0 } else { 0.0 } }
+        }
+        .Fern => {
+            let best: f32 = 0.0
+            for b in 0..5i32 {
+                let lean = (b.to_f32() - 2.0) * 0.42
+                for k in 0..14i32 {
+                    let t = k.to_f32() / 13.0
+                    let (px, py) = (7.5 + lean * t * 13.0, t * (13.0 - lean.abs() * 9.0 * t))
+                    let wide = 0.7 + (1.0 - t) * 1.5 * (if k & 1 == 0 { 1.0f32 } else { 0.35 })
+                    if (y.to_f32() - py).abs() < 0.75 && (x.to_f32() - px).abs() < wide { best = std.f32.max(best, 0.4 + t * 0.5) }
+                }
+            }
+            Dot { mix: 1.0 - best, shade: (best - 0.6) * 0.3, solid: if best > 0.0 { 1.0 } else { 0.0 } }
+        }
+    }
+}
+/// Whether the picture has no up and no neighbours, so that cells may show it turned about.
+fn Pattern.loose(p: Pattern) -> bool { p is .Speckled | .Grass | .Stone | .Ore | .Sand | .Snow | .Leaves | .Gravel | .Plaster }
+
+/// Two pictures of a tile with their smaller sizes: colour (sRGB) with how solid it is, and height, roughness, light, metal.
+struct Tile { color: Vec<Vec<u8>>, relief: Vec<Vec<u8>> }
+fn byte(x: f32) -> u8 { (clamp01(x) * 255.0 + 0.5).to_u8() }
+/// `part` is 1 for the top of turf, 2 for its bottom and 0 for everything else.
+fn paint_tile(b: Block, p: Pattern, part: u32, seed: u32) -> Tile {
+    let second = if b.second.x < 0.0 { b.color.scale(0.7) } else { b.second }
+    // Turf has soil below, and none of its colour above.
+    let color = if part == 2 { second } else { b.color }
+    if part == 2 { second = second.scale(0.75) }
+    if part == 1 { second = b.color.scale(0.86) }
+    let lin: Vec<f32> = []
+    let rel: Vec<f32> = []
+    for y in 0..16i32 { for x in 0..16i32 {
+        let d = p.dot(x, y, seed)
+        let c = color.lerp(second, clamp01(d.mix)).scale(std.f32.max(1.0 + d.shade, 0.0))
+        for f in [c.x, c.y, c.z, d.solid] { lin.push(f) }
+        for f in [d.high, b.rough * d.matt, d.glow, b.metal] { rel.push(f) }
+    } }
+    // Plants carry their colour into the holes, or their rims would darken as they shrink.
+    if b.form is .Holed | .Plant {
+        for i in 0..256u64 { if lin[i * 4 + 3] == 0.0 {
+            let c = if b.form is .Plant { color } else { second }
+            lin[i * 4] = c.x
+            lin[i * 4 + 1] = c.y
+            lin[i * 4 + 2] = c.z
+        } }
+    }
+    let out = Tile { color: [], relief: [] }
+    let n: u64 = 16
+    loop {
+        let (a, r): (Vec<u8>, Vec<u8>) = ([], [])
+        for i in 0..n * n {
+            for k in 0..3u64 { a.push(byte(geo.to_srgb(clamp01(lin[i * 4 + k])))) }
+            a.push(byte(lin[i * 4 + 3]))
+            for k in 0..4u64 { r.push(byte(rel[i * 4 + k])) }
+        }
+        out.color.push(a)
+        out.relief.push(r)
+        if n == 1 { return out }
+        lin = half(lin, n, b.form is .Holed | .Plant)
+        rel = half(rel, n, false)
+        n /= 2
+    }
+    out
+}
+fn half(v: Vec<f32>, n: u64, holes: bool) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for y in 0..n / 2 { for x in 0..n / 2 { for k in 0..4u64 {
+        let i = (y * 2 * n + x * 2) * 4 + k
+        let s = (v[i] + v[i + 4] + v[i + n * 4] + v[i + n * 4 + 4]) * 0.25
+        // From afar a crown must not thin out.
+        out.push(if holes && k == 3 { std.f32.min(s * 1.25, 1.0) } else { s })
+    } } }
+    out
+}

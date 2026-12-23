@@ -1,0 +1,643 @@
+namespace voxel
+
+/// The large form of the land.
+@derive(Copy, Eq) pub enum Land { Hills, Mountains, Islands, Flat, Floating, Canyon }
+/// What grows and lies on it. `Varied` changes from place to place.
+@derive(Copy, Eq) pub enum Climate { Varied, Mild, Cold, Desert, Jungle, Autumn, Blossom }
+
+/// Land without an end, made column by column. The same recipe gives the same cells on every machine and in any order.
+/// Lengths are in cells.
+@derive(Copy) pub struct Recipe {
+    pub seed: u32 = 1
+    pub land: Land = Land.Hills
+    pub climate: Climate = Climate.Varied
+    /// How high hills rise, 1 as the land has it.
+    pub height: f32 = 1.0
+    /// How far apart they are, 1 as the land has it.
+    pub width: f32 = 1.0
+    /// Cells up to this layer are under water where the land is lower. `DRY` for no water at all.
+    pub sea: i32 = 0
+    /// How much is hollow, 0 to 1.
+    pub caves: f32 = 0.5
+    /// How much ore lies in the stone, 0 to 1.
+    pub ores: f32 = 0.5
+    /// How thickly trees and small plants stand, 0 to 2.
+    pub trees: f32 = 1.0
+    pub plants: f32 = 1.0
+    /// The lowest layer, of bedrock. It and `top` are rounded to whole chunks.
+    pub low: i32 = -64
+    /// Nothing the recipe makes is higher.
+    pub top: i32 = 160
+}
+/// `Recipe.sea` for land without water.
+pub const DRY: i32 = -100000
+@inline fn Recipe.low_chunk(r: Recipe) -> i32 { chunk_of(std.num.clamp(r.low, -2048, 0)) }
+@inline fn Recipe.high_chunk(r: Recipe) -> i32 { std.num.max(chunk_of(std.num.clamp(r.top, 31, 2048)), 0) }
+
+const WORDS: str = "hills hilly rolling mountains mountain peaks alpine islands island archipelago flat plain plains floating sky skylands canyon canyons mesa badlands mild temperate meadow forest cold snowy snow winter arctic taiga desert dunes sand sandy dry jungle tropical rainforest autumn fall blossom cherry spring varied high tall steep low gentle wide vast small sea ocean lake lakes water coast caves cave hollow solid ores ore gems rich wooded woods trees bare barren treeless flowers grassy"
+const LITTLE: str = "a an the and or with in on of to some many few very land landscape terrain world map place"
+
+/// A recipe from words, and the words it did not know: `describe("snowy mountains with caves, no trees")`.
+/// `without` or `no` before a word takes away what it names. Every known word is in `known_words`.
+pub fn describe(text: str, seed: u32) -> (Recipe, Vec<str>) {
+    let r = Recipe { seed }
+    let odd: Vec<str> = []
+    let wide = false
+    let not = false
+    for raw in text.replace(",", " ").replace(".", " ").replace("-", " ").split(" ") {
+        let w = lower(raw.trim())
+        if w.is_empty() { continue }
+        if w == "without" || w == "no" {
+            not = true
+            continue
+        }
+        let no = not
+        match w {
+            "hills" | "hilly" | "rolling" => r.land = .Hills
+            "mountains" | "mountain" | "peaks" | "alpine" => r.land = .Mountains
+            "islands" | "island" | "archipelago" => r.land = .Islands
+            "flat" | "plain" | "plains" => r.land = .Flat
+            "floating" | "sky" | "skylands" => r.land = .Floating
+            "canyon" | "canyons" | "mesa" | "badlands" => {
+                r.land = .Canyon
+                if r.climate is .Varied { r.climate = .Desert }
+            }
+            "mild" | "temperate" | "meadow" => r.climate = .Mild
+            "forest" | "wooded" | "woods" | "trees" => r.trees = if no { 0.0 } else if w == "trees" { 1.0 } else { 1.7 }
+            "cold" | "snowy" | "snow" | "winter" | "arctic" | "taiga" => r.climate = if no { Climate.Mild } else { Climate.Cold }
+            "desert" | "dunes" | "sand" | "sandy" | "dry" => r.climate = .Desert
+            "jungle" | "tropical" | "rainforest" => {
+                r.climate = .Jungle
+                r.trees = 1.6
+            }
+            "autumn" | "fall" => r.climate = .Autumn
+            "blossom" | "cherry" | "spring" => r.climate = .Blossom
+            "varied" => r.climate = .Varied
+            "high" | "tall" | "steep" => r.height = 1.5
+            "low" | "gentle" => r.height = 0.5
+            "wide" | "vast" => r.width = 1.7
+            "small" => r.width = 0.6
+            "sea" | "ocean" | "lake" | "lakes" | "water" | "coast" => {
+                if no { r.sea = DRY } else { wide = true }
+            }
+            "caves" | "cave" | "hollow" => r.caves = if no { 0.0 } else { 1.0 }
+            "solid" => r.caves = 0.0
+            "ores" | "ore" | "gems" | "rich" => r.ores = if no { 0.0 } else { 1.0 }
+            "bare" | "barren" | "treeless" => {
+                r.trees = 0.0
+                if w != "treeless" { r.plants = 0.0 }
+            }
+            "flowers" | "grassy" => r.plants = if no { 0.0 } else { 1.8 }
+            _ => {
+                let small = false
+                for k in LITTLE.split(" ") { small = small || k == w }
+                if !small && odd.len() < 20 { odd.push(clip(w)) }
+                if small { continue }
+            }
+        }
+        not = false
+    }
+    if wide && r.sea > DRY { r.sea = 8 }
+    if r.land is .Floating && !wide { r.sea = DRY }
+    if r.land is .Canyon && !wide { r.sea = DRY }
+    (r, odd)
+}
+pub fn known_words() -> Vec<str> { WORDS.split(" ") }
+fn lower(s: str) -> str {
+    let b = std.bytes.of_str(s)
+    for i in 0..b.len() { if b[i] >= 'A' && b[i] <= 'Z' { b[i] += 32 } }
+    std.text.from_utf8(b) catch { std.Malformed { .. } => "" }
+}
+
+/// The blocks a recipe uses, by the names of the standard palette. A palette without one of them gets stone there, or nothing.
+@derive(Copy) struct Stuff {
+    stone: u8, bed: u8, dirt: u8, grass: u8, dry: u8, snowy: u8, snow: u8, sand: u8, red_sand: u8, sandstone: u8, gravel: u8, clay: [u8; 3], basalt: u8, lava: u8, water: u8, ice: u8, moss: u8
+    ore: [u8; 4], crystal: u8, log: [u8; 3], leaves: [u8; 6], cactus: u8, blades: u8, fern: u8, shrub: u8, flower: [u8; 3]
+}
+fn Palette.stuff(p: Palette) -> Stuff {
+    let stone = p.find("stone") ?? 1
+    Stuff {
+        stone, bed: p.find("bedrock") ?? stone, dirt: p.find("dirt") ?? stone, grass: p.find("grass") ?? stone, dry: p.find("dry_grass") ?? stone, snowy: p.find("snowy_grass") ?? stone, snow: p.find("snow") ?? stone
+        sand: p.find("sand") ?? stone, red_sand: p.find("red_sand") ?? stone, sandstone: p.find("sandstone") ?? stone, gravel: p.find("gravel") ?? stone, clay: [p.find("red_clay") ?? stone, p.find("clay") ?? stone, p.find("pale_clay") ?? stone]
+        basalt: p.find("basalt") ?? stone, lava: p.find("lava") ?? stone, water: p.find("water") ?? AIR, ice: p.find("ice") ?? AIR, moss: p.find("moss_stone") ?? stone
+        ore: [p.find("coal_ore") ?? stone, p.find("iron_ore") ?? stone, p.find("gold_ore") ?? stone, p.find("gem_ore") ?? stone], crystal: p.find("crystal") ?? AIR
+        log: [p.find("log") ?? AIR, p.find("birch_log") ?? AIR, p.find("dark_log") ?? AIR]
+        leaves: [p.find("leaves") ?? AIR, p.find("pine_needles") ?? AIR, p.find("birch_leaves") ?? AIR, p.find("autumn_leaves") ?? AIR, p.find("blossom") ?? AIR, p.find("jungle_leaves") ?? AIR]
+        cactus: p.find("cactus") ?? AIR, blades: p.find("tall_grass") ?? AIR, fern: p.find("fern") ?? AIR, shrub: p.find("dry_shrub") ?? AIR
+        flower: [p.find("red_flower") ?? AIR, p.find("yellow_flower") ?? AIR, p.find("blue_flower") ?? AIR]
+    }
+}
+
+/// Height of the land over the plane before anything is hollowed out, and how rough it is there.
+fn Recipe.lie(r: Recipe, x: f32, z: f32) -> (f32, f32) {
+    let k = 1.0 / std.f32.max(r.width, 0.05)
+    let (u, v) = (x * k, z * k)
+    let h = std.f32.clamp(r.height, 0.0, 4.0)
+    // The land is bent a little, so that nothing follows the axes.
+    let bx = wave2(u * 0.011, v * 0.011, r.seed ^ 11) * 14.0
+    let bz = wave2(u * 0.011 + 40.0, v * 0.011, r.seed ^ 12) * 14.0
+    let (a, b) = (u + bx, v + bz)
+    match r.land {
+        .Hills => {
+            let base = hills2(a * 0.0052, b * 0.0052, 3, r.seed ^ 1)
+            let up = step_up(-0.1, 0.55, hills2(a * 0.0026, b * 0.0026, 2, r.seed ^ 2))
+            let small = hills2(a * 0.019, b * 0.019, 3, r.seed ^ 3)
+            (7.0 + (base * 20.0 + up * 26.0 + small * (3.0 + up * 9.0)) * h, 0.25 + up * 0.75)
+        }
+        .Mountains => {
+            let base = hills2(a * 0.0035, b * 0.0035, 2, r.seed ^ 1)
+            let mass = step_up(-0.42, 0.4, hills2(a * 0.0027 + 9.0, b * 0.0027, 2, r.seed ^ 2))
+            let crest = ridges2(a * 0.0066, b * 0.0066, 4, r.seed ^ 3)
+            let small = hills2(a * 0.03, b * 0.03, 2, r.seed ^ 4)
+            (8.0 + (base * 12.0 + mass * (crest * 104.0 + 6.0) + small * (2.0 + mass * 5.0)) * h, 0.2 + mass)
+        }
+        .Islands => {
+            let n = hills2(a * 0.0062, b * 0.0062, 4, r.seed ^ 1)
+            let up = step_up(0.12, 0.6, n)
+            (-13.0 + step_up(-0.12, 0.3, n) * 19.0 * std.f32.max(h, 0.5) + (up * 34.0 + hills2(a * 0.022, b * 0.022, 2, r.seed ^ 3) * (1.5 + up * 7.0)) * h, 0.15 + up * 0.7)
+        }
+        .Flat => (4.0 + hills2(a * 0.008, b * 0.008, 2, r.seed ^ 1) * 2.5 * h, 0.0)
+        .Floating => (0.0, 1.0)
+        .Canyon => {
+            let n = hills2(a * 0.0055, b * 0.0055, 3, r.seed ^ 1)
+            let cut = step_up(0.03, 0.17, n.abs())
+            // Steps: broad shelves with steep walls between them.
+            let t = clamp01(cut * (0.62 + 0.5 * step_up(-0.3, 0.4, hills2(a * 0.0031 + 5.0, b * 0.0031, 2, r.seed ^ 2)))) * 4.0
+            let f = t.floor()
+            let s = f + step_up(0.36, 0.64, t - f)
+            (4.0 + (s * 15.0 + hills2(a * 0.03, b * 0.03, 2, r.seed ^ 4) * 2.2) * h, 0.35)
+        }
+    }
+}
+/// How warm and how wet it is, -1 to 1 each.
+fn Recipe.weather(r: Recipe, x: f32, z: f32) -> (f32, f32) {
+    let k = 0.0021 / std.f32.max(r.width, 0.05)
+    (hills2(x * k + 100.0, z * k, 2, r.seed ^ 21) * 1.7, hills2(x * k, z * k + 100.0, 2, r.seed ^ 22) * 1.7)
+}
+fn Recipe.climate_at(r: Recipe, x: f32, z: f32) -> Climate {
+    if !(r.climate is .Varied) { return r.climate }
+    let (warm, wet) = r.weather(x, z)
+    if warm < -0.34 { return .Cold }
+    if warm > 0.3 { return if wet < 0.05 { .Desert } else { .Jungle } }
+    if wet < -0.3 { return .Autumn }
+    if wet > 0.42 { return .Blossom }
+    .Mild
+}
+
+/// Cells of land next to a column that a tree may reach over from.
+const REACH: i32 = 8
+const SIDES: [(i32, i32); 4] = [(2, 0), (-2, 0), (0, 2), (0, -2)]
+const STEM: [(i32, i32); 4] = [(0, 0), (1, 0), (0, 1), (1, 1)]
+const WIDE: i32 = 48
+/// Four cells lie between two places where noise is reckoned; between them it is drawn straight.
+const GRID: i32 = 13
+
+/// What a column of chunks is made in.
+struct Column {
+    r: Recipe
+    s: Stuff
+    /// First cell of the 48 x 48 that are looked at.
+    ox: i32
+    oz: i32
+    y0: i32
+    ny: i32
+    /// Highest solid cell of each of them, and its climate.
+    tops: Vec<i32>
+    kind: Vec<u8>
+    /// One bit per solid cell: 48 x 48 columns of `ny` cells, 64 to a word.
+    solid: Vec<u64>
+    words: i32
+}
+fn Column.is(c: Column, x: i32, z: i32, y: i32) -> bool {
+    let i = y - c.y0
+    if i < 0 { return true }
+    if i >= c.ny { return false }
+    (c.solid[((z * WIDE + x) * c.words + (i >> 6)).to_u64()] >> (i & 63).to_u64()) & 1 == 1
+}
+fn climate_number(c: Climate) -> u8 { match c { .Varied => 0, .Mild => 1, .Cold => 2, .Desert => 3, .Jungle => 4, .Autumn => 5, .Blossom => 6 } }
+
+fn Recipe.column(r: Recipe, s: Stuff, cx: i32, cz: i32) -> Column {
+    let (ox, oz) = (cx * 32 - REACH, cz * 32 - REACH)
+    let y0 = r.low_chunk() * 32
+    let ny = (r.high_chunk() + 1) * 32 - y0
+    let words = (ny + 63) / 64
+    let c = Column { r, s, ox, oz, y0, ny, words, tops: Vec.filled(2304, y0), kind: Vec.filled(2304, 1u8), solid: Vec.filled((2304 * words).to_u64(), 0u64) }
+    let layers = ny / 4 + 1
+    let g = Vec.filled((GRID * GRID * layers).to_u64(), 0.0f32)
+    let floating = r.land is .Floating
+    let hollow = std.f32.clamp(r.caves, 0.0, 1.0)
+    for j in 0..GRID { for i in 0..GRID {
+        let (x, z) = ((ox + i * 4).to_f32(), (oz + j * 4).to_f32())
+        let (h, rough) = r.lie(x, z)
+        // Halls and tunnels stay clear of the sea, which would hang in the air there.
+        let safe = if h < r.sea.to_f32() + 4.0 { 9.0f32 } else { 0.0 }
+        for k in 0..layers {
+            let y = (y0 + k * 4).to_f32()
+            let d = if floating {
+                // Lens-shaped islands on three levels: flat above, pointed below.
+                let best = -8.0f32
+                for l in 0..3i32 {
+                    let mid = 34.0 + l.to_f32() * 38.0 + wave2(x * 0.006, z * 0.006 + l.to_f32() * 20.0, r.seed ^ 51) * 14.0
+                    let (e, w) = (hills2(x * 0.0105 / r.width + l.to_f32() * 77.0, z * 0.0105 / r.width, 3, r.seed ^ 52) - 0.06, y - mid)
+                    let up = wave2(x * 0.03, z * 0.03, r.seed ^ 53) * 2.0 + clamp01(e * 3.0) * 9.0 * r.height
+                    let body = if w > 0.0 { up - w } else { e * 95.0 + w + wave3(x * 0.05, y * 0.05, z * 0.05, r.seed ^ 54) * 7.0 }
+                    best = std.f32.max(best, std.f32.min(body, e * 60.0))
+                }
+                best
+            } else {
+                let near = h - y
+                if near < -24.0 || near > 40.0 { near } else { near + wave3(x * 0.032, y * 0.044, z * 0.032, r.seed ^ 31) * 11.0 * rough * r.height + wave3(x * 0.081, y * 0.09, z * 0.081, r.seed ^ 32) * 3.5 * rough }
+            }
+            if d > -4.0 && hollow > 0.0 {
+                let a = wave3(x * 0.021, y * 0.034, z * 0.021, r.seed ^ 41)
+                let b = wave3(x * 0.021 + 50.0, y * 0.034, z * 0.021, r.seed ^ 42)
+                let hall = wave3(x * 0.016, y * 0.031, z * 0.016 + 70.0, r.seed ^ 43)
+                // A tunnel runs where two noises are both near nought; a hall is where a third one is high, and only deep down.
+                let tunnel = (a * a + b * b).sqrt() * 26.0 - (1.3 + hollow * 2.6)
+                let room = (0.62 - hollow * 0.14 - hall) * 22.0 + step_up(24.0, 6.0, d) * 8.0
+                let floor = std.f32.max(y0.to_f32() + 7.0 - y, 0.0) * 2.0
+                d = std.f32.min(d, std.f32.min(tunnel, room) + safe + floor)
+            }
+            g[((k * GRID + j) * GRID + i).to_u64()] = d
+        }
+    } }
+    for z in 0..WIDE { for x in 0..WIDE {
+        let (i, j) = (x / 4, z / 4)
+        let (u, v) = ((x % 4).to_f32() * 0.25, (z % 4).to_f32() * 0.25)
+        let at = ((z * WIDE + x) * words).to_u64()
+        let below = column_at(g, i, j, 0, u, v)
+        for k in 0..layers - 1 {
+            let above = column_at(g, i, j, k + 1, u, v)
+            for q in 0..4i32 {
+                if below + (above - below) * (q.to_f32() * 0.25) > 0.0 {
+                    let y = k * 4 + q
+                    c.solid[at + (y >> 6).to_u64()] |= 1u64 << (y & 63).to_u64()
+                }
+            }
+            below = above
+        }
+        if !floating { c.solid[at] |= 1 }
+        for w in 0..words {
+            let bits = c.solid[at + (words - 1 - w).to_u64()]
+            if bits == 0 { continue }
+            c.tops[(z * WIDE + x).to_u64()] = y0 + (words - 1 - w) * 64 + 63 - bits.leading_zeros().to_i32()
+            break
+        }
+    } }
+    for z in 0..WIDE { for x in 0..WIDE {
+        // The borders between climates are frayed by a few cells.
+        let q = hash(ox + x, 3, oz + z, r.seed)
+        let (fx, fz) = ((ox + x).to_f32() + (unit(q) - 0.5) * 9.0, (oz + z).to_f32() + (unit(hash(ox + x, 4, oz + z, r.seed)) - 0.5) * 9.0)
+        c.kind[(z * WIDE + x).to_u64()] = climate_number(r.climate_at(fx, fz))
+    } }
+    c
+}
+@inline fn column_at(g: Vec<f32>, i: i32, j: i32, k: i32, u: f32, v: f32) -> f32 {
+    let at = ((k * GRID + j) * GRID + i).to_u64()
+    mix(mix(g[at], g[at + 1], u), mix(g[at + 13], g[at + 14], u), v)
+}
+
+/// All chunks of a column, bottom first.
+fn Recipe.grow(r: Recipe, s: Stuff, cx: i32, cz: i32) -> Vec<Chunk> {
+    let c = r.column(s, cx, cz)
+    let ny = c.ny
+    let cells: Vec<u8> = Vec.filled((1024 * ny).to_u64(), AIR)
+    for z in 0..32i32 { for x in 0..32i32 { c.layer(mut cells, x, z) } }
+    c.plant(mut cells)
+    let out: Vec<Chunk> = []
+    for k in 0..ny / 32 {
+        let h = Chunk { at: [cx, r.low_chunk() + k, cz], cells: Vec.filled(CELLS, AIR) }
+        for z in 0..32i32 { for y in 0..32i32 {
+            let (from, to) = (at_of(0, k * 32 + y, z, ny), index(0, y, z))
+            for x in 0..32u64 { h.cells[to + x] = cells[from + x] }
+        } }
+        h.close()
+        out.push(h)
+    }
+    out
+}
+@inline fn at_of(x: i32, y: i32, z: i32, ny: i32) -> u64 { ((z * ny + y) * 32 + x).to_u64() }
+
+/// Fills one column of cells: soil, stone, ore, water.
+fn Column.layer(c: Column, mut cells: Vec<u8>, x: i32, z: i32) {
+    let (r, s) = (c.r, c.s)
+    let (wx, wz) = (c.ox + REACH + x, c.oz + REACH + z)
+    let (px, pz) = (x + REACH, z + REACH)
+    let kind = c.kind[(pz * WIDE + px).to_u64()]
+    let top = c.tops[(pz * WIDE + px).to_u64()]
+    // Steep ground sheds its soil.
+    let steep = 0i32
+    for d in SIDES { steep = std.num.max(steep, (c.tops[((pz + d.1) * WIDE + px + d.0).to_u64()] - top).abs()) }
+    let soil = if steep >= 6 { 0i32 } else if steep >= 4 { 1 } else { 3 + (hash(wx, 6, wz, r.seed) & 1).cast_signed() }
+    let wave = wave2(wx.to_f32() * 0.05, wz.to_f32() * 0.05, r.seed ^ 61)
+    let line = 84.0 + wave * 9.0
+    let beach = !(r.land is .Floating) && r.sea > DRY && top <= r.sea + 1 + (if wave > 0.1 { 1 } else { 0 }) && top >= r.sea - 14
+    let depth = -1i32
+    let y = c.y0 + c.ny - 1
+    while y >= c.y0 {
+        let i = at_of(x, y - c.y0, z, c.ny)
+        if !c.is(px, pz, y) {
+            depth = -1
+            if y <= r.sea && y > top { cells[i] = if kind == 2 && y == r.sea && s.ice != AIR && wave > -0.25 { s.ice } else { s.water } }
+            if y < top && y <= c.y0 + 9 && !(r.land is .Floating) { cells[i] = s.lava }
+            y -= 1
+            continue
+        }
+        depth += 1
+        let open = y > top - 14
+        let b = s.stone
+        if y == c.y0 || (y < c.y0 + 3 && hash(wx, y, wz, r.seed) & 1 == 0) { b = if r.land is .Floating { s.stone } else { s.bed } } else if !open {
+            b = c.rock(wx, y, wz)
+            if depth == 0 && kind == 4 && y > r.sea - 10 && hash(wx, y, wz, r.seed ^ 5) % 3 == 0 { b = s.moss }
+        } else if r.land is .Canyon {
+            let band = ((y + 200).to_f32() + wave * 2.5).floor().to_i32() % 17
+            b = if depth < 2 && steep < 4 { s.red_sand } else if band < 4 { s.clay[0] } else if band < 7 { s.clay[2] } else if band < 9 { s.sandstone } else if band < 14 { s.clay[1] } else { s.clay[0] }
+        } else if beach && depth < 4 {
+            b = if y < r.sea - 6 && wave < 0.0 { s.gravel } else { s.sand }
+        } else if kind == 3 {
+            b = if depth < 4 { s.sand } else if depth < 9 { s.sandstone } else { c.rock(wx, y, wz) }
+        } else if depth < soil || (depth == 0 && soil > 0) {
+            let wet = y < r.sea
+            let bald = y.to_f32() > line
+            b = if depth > 0 { if bald { s.stone } else { s.dirt } } else if wet { s.dirt } else if bald { if y.to_f32() > line + 6.0 { s.snow } else { s.gravel } } else {
+                match kind {
+                    2 => s.snowy
+                    5 => s.dry
+                    _ => s.grass
+                }
+            }
+        } else {
+            b = c.rock(wx, y, wz)
+            if depth == 0 && y.to_f32() > line + 14.0 && steep < 9 { b = s.snow }
+        }
+        cells[i] = b
+        y -= 1
+    }
+}
+/// Stone, with basalt below, gravel in pockets and ore in clumps of some cells.
+fn Column.rock(c: Column, x: i32, y: i32, z: i32) -> u8 {
+    let (r, s) = (c.r, c.s)
+    if r.ores > 0.0 {
+        // One clump may lie in every box of 8 cells a side; its middle and size come from the box.
+        let (bx, by, bz) = (x >> 3, y >> 3, z >> 3)
+        let h = hash(bx, by, bz, r.seed ^ 71)
+        if unit(h) < 0.55 * std.f32.clamp(r.ores, 0.0, 1.0) {
+            let q = hash(bx, by, bz, r.seed ^ 72)
+            let (dx, dy, dz) = ((x & 7) - 2 - (q & 3).cast_signed(), (y & 7) - 2 - (q >> 4 & 3).cast_signed(), (z & 7) - 2 - (q >> 8 & 3).cast_signed())
+            let near = dx * dx + dy * dy + dz * dz + (hash(x, y, z, r.seed) & 3).cast_signed()
+            if near <= 3 + (q >> 12 & 3).cast_signed() {
+                let luck = q >> 16 & 15
+                let deep = y - c.y0
+                return if deep < 26 && luck < 4 { s.ore[3] } else if deep < 44 && luck < 7 { s.ore[2] } else if luck < 11 { s.ore[1] } else { s.ore[0] }
+            }
+        }
+    }
+    if y < c.y0 + 14 + (hash(x >> 2, y >> 2, z >> 2, r.seed ^ 73) & 7).cast_signed() { s.basalt } else { s.stone }
+}
+
+fn sixth(x: i32) -> i32 { if x >= 0 { x / 6 } else { -((5 - x) / 6) } }
+/// Trees, cacti, boulders, small plants and the crystals of caves.
+fn Column.plant(c: Column, mut cells: Vec<u8>) {
+    let (r, s) = (c.r, c.s)
+    let put = Room { x0: c.ox + REACH, z0: c.oz + REACH, y0: c.y0, ny: c.ny }
+    // One tree at most in every square of 6 cells, off its middle by chance.
+    if r.trees > 0.0 {
+        for gz in sixth(c.oz + 1)..=sixth(c.oz + WIDE - 2) { for gx in sixth(c.ox + 1)..=sixth(c.ox + WIDE - 2) {
+            let h = hash(gx, 1, gz, r.seed ^ 81)
+            let (x, z) = (gx * 6 + 1 + (h & 3).cast_signed(), gz * 6 + 1 + (h >> 2 & 3).cast_signed())
+            let (px, pz) = (x - c.ox, z - c.oz)
+            // Every column that a tree reaches must see the same ground under it, so its foot lies where both look.
+            if px < 1 || pz < 1 || px >= WIDE - 1 || pz >= WIDE - 1 { continue }
+            let at = (pz * WIDE + px).to_u64()
+            let (top, kind) = (c.tops[at], c.kind[at])
+            if top <= r.sea + 1 || top <= c.y0 + 8 || top > 88 || top > c.y0 + c.ny - 26 { continue }
+            let flat = std.num.max((c.tops[at - 1] - top).abs(), std.num.max((c.tops[at + 1] - top).abs(), std.num.max((c.tops[at - 48] - top).abs(), (c.tops[at + 48] - top).abs())))
+            if flat > 1 { continue }
+            // Woods and clearings.
+            let wood = 0.5 + hills2(x.to_f32() * 0.013, z.to_f32() * 0.013, 2, r.seed ^ 82) * 1.6
+            let base: f32 = match kind { 2 => 0.36, 3 => 0.07, 4 => 0.62, 5 => 0.36, 6 => 0.3, _ => 0.3 }
+            if r.land is .Canyon || r.land is .Flat { wood *= 0.35 }
+            let luck = unit(hash(gx, 2, gz, r.seed ^ 83))
+            if luck > base * clamp01(wood * 1.5) * r.trees {
+                if luck > 0.985 && kind != 3 { put.boulder(mut cells, x, top, z, s, h) }
+                continue
+            }
+            match kind {
+                2 => put.pine(mut cells, x, top, z, s, h)
+                3 => put.cactus(mut cells, x, top, z, s, h)
+                4 => put.giant(mut cells, x, top, z, s, h)
+                5 => if h >> 9 & 3 == 0 { put.oak(mut cells, x, top, z, s.log[1], s.leaves[2], h) } else { put.oak(mut cells, x, top, z, s.log[0], s.leaves[3], h) }
+                6 => put.oak(mut cells, x, top, z, s.log[2], s.leaves[4], h)
+                _ => if h >> 9 & 3 == 0 { put.birch(mut cells, x, top, z, s, h) } else { put.oak(mut cells, x, top, z, s.log[0], s.leaves[0], h) }
+            }
+        } }
+    }
+    for z in 0..32i32 { for x in 0..32i32 {
+        let at = ((z + REACH) * WIDE + x + REACH).to_u64()
+        let (wx, wz, top, kind) = (x + put.x0, z + put.z0, c.tops[at], c.kind[at])
+        let h = hash(wx, 2, wz, r.seed ^ 84)
+        if r.plants > 0.0 && top > r.sea && top + 1 < c.y0 + c.ny {
+            let i = at_of(x, top - c.y0, z, c.ny)
+            let up = i + 32
+            let patch = 0.5 + wave2(wx.to_f32() * 0.07, wz.to_f32() * 0.07, r.seed ^ 85) * 0.9
+            let luck = unit(h) / std.f32.max(r.plants, 0.01)
+            if cells[up] == AIR && (cells[i] == s.grass || cells[i] == s.dry) {
+                let which = (hash(wx >> 3, 0, wz >> 3, r.seed ^ 86) % 3).to_u64()
+                if luck < 0.05 * patch { cells[up] = s.flower[which] } else if luck < 0.36 * patch { cells[up] = if kind == 4 && h & 1 == 0 { s.fern } else if kind == 5 && h & 3 == 0 { s.shrub } else { s.blades } }
+            } else if cells[up] == AIR && (cells[i] == s.sand || cells[i] == s.red_sand) && top > r.sea + 2 && luck < 0.012 { cells[up] = s.shrub }
+        }
+        if s.crystal == AIR || r.caves <= 0.0 || h >> 8 & 3 != 0 { continue }
+        // Crystals stand in clusters on the floors of caves.
+        let y = c.y0 + 11
+        while y < top - 12 {
+            let i = at_of(x, y - c.y0, z, c.ny)
+            if cells[i] != AIR && cells[i] != s.lava && cells[i + 32] == AIR && hash(wx >> 3, y >> 3, wz >> 3, r.seed ^ 87) % (if r.land is .Floating { 40 } else { 11 }) == 0 { cells[i + 32] = s.crystal }
+            y += 1
+        }
+    } }
+}
+
+/// The part of the cells that is written; what lies outside is another column's.
+@derive(Copy) struct Room { x0: i32, z0: i32, y0: i32, ny: i32 }
+/// Puts a block where there is air or a plant, or anywhere with `over`.
+@inline fn Room.put(q: Room, mut cells: Vec<u8>, x: i32, y: i32, z: i32, b: u8, over: bool) {
+    let (i, j, k) = (x - q.x0, y - q.y0, z - q.z0)
+    if i < 0 || k < 0 || i > 31 || k > 31 || j < 1 || j >= q.ny || b == AIR { return }
+    let at = at_of(i, j, k, q.ny)
+    if over || cells[at] == AIR { cells[at] = b }
+}
+/// A round crown: cells within `r` of the middle, with a ragged rim, squashed by `flat`.
+fn Room.crown(q: Room, mut cells: Vec<u8>, x: i32, y: i32, z: i32, r: f32, flat: f32, b: u8, h: u32) {
+    let n = r.ceil().to_i32()
+    for dy in -n..=n { for dz in -n..=n { for dx in -n..=n {
+        let d = (dx * dx + dz * dz).to_f32() + (dy * dy).to_f32() * flat * flat
+        if d <= (r - unit(hash(x + dx, y + dy, z + dz, h)) * 0.9) * (r - unit(hash(x + dx, y + dy, z + dz, h)) * 0.9) { q.put(mut cells, x + dx, y + dy, z + dz, b, false) }
+    } } }
+}
+fn Room.oak(q: Room, mut cells: Vec<u8>, x: i32, y: i32, z: i32, log: u8, leaf: u8, h: u32) {
+    let tall = 5 + (h >> 11 & 3).cast_signed()
+    let r = 2.6 + unit(h ^ 0x5bd1e995) * 1.2
+    q.crown(mut cells, x, y + tall, z, r, 1.25, leaf, h)
+    if h >> 14 & 1 == 0 { q.crown(mut cells, x + 1 - (h >> 15 & 2).cast_signed(), y + tall + 2, z + 1 - (h >> 16 & 2).cast_signed(), r * 0.72, 1.1, leaf, h) }
+    for k in 1..=tall { q.put(mut cells, x, y + k, z, log, true) }
+}
+fn Room.birch(q: Room, mut cells: Vec<u8>, x: i32, y: i32, z: i32, s: Stuff, h: u32) {
+    let tall = 6 + (h >> 11 & 3).cast_signed()
+    q.crown(mut cells, x, y + tall, z, 2.3, 0.72, s.leaves[2], h)
+    for k in 1..=tall { q.put(mut cells, x, y + k, z, s.log[1], true) }
+}
+fn Room.pine(q: Room, mut cells: Vec<u8>, x: i32, y: i32, z: i32, s: Stuff, h: u32) {
+    let tall = 9 + (h >> 11 & 7).cast_signed()
+    // Skirts that narrow towards the tip, each two layers deep.
+    for k in 3..=tall + 1 {
+        let up = (tall + 1 - k).to_f32() / (tall - 2).to_f32()
+        let r = 0.4 + up * 3.4 - (if (tall - k) & 1 == 0 { 0.9f32 } else { 0.0 })
+        let n = r.ceil().to_i32()
+        for dz in -n..=n { for dx in -n..=n { if (dx * dx + dz * dz).to_f32() <= r * r + 0.3 { q.put(mut cells, x + dx, y + k, z + dz, s.leaves[1], false) } } }
+    }
+    for k in 1..tall { q.put(mut cells, x, y + k, z, s.log[2], true) }
+}
+fn Room.giant(q: Room, mut cells: Vec<u8>, x: i32, y: i32, z: i32, s: Stuff, h: u32) {
+    if h >> 11 & 3 != 0 { return q.oak(mut cells, x, y, z, s.log[0], s.leaves[5], h) }
+    let tall = 13 + (h >> 13 & 7).cast_signed()
+    q.crown(mut cells, x, y + tall, z, 4.6, 2.0, s.leaves[5], h)
+    q.crown(mut cells, x + 2, y + tall - 5, z - 1, 2.6, 1.8, s.leaves[5], h)
+    q.crown(mut cells, x - 2, y + tall - 7, z + 1, 2.3, 1.8, s.leaves[5], h)
+    for k in -1..=tall { for d in STEM { q.put(mut cells, x + d.0, y + k, z + d.1, s.log[0], true) } }
+}
+fn Room.cactus(q: Room, mut cells: Vec<u8>, x: i32, y: i32, z: i32, s: Stuff, h: u32) {
+    let tall = 2 + (h >> 11 & 3).cast_signed()
+    for k in 1..=tall { q.put(mut cells, x, y + k, z, s.cactus, true) }
+    if tall < 4 { return }
+    let side = if h >> 13 & 1 == 0 { 1 } else { -1 }
+    q.put(mut cells, x + side, y + 2, z, s.cactus, true)
+    q.put(mut cells, x + side, y + 3, z, s.cactus, true)
+}
+fn Room.boulder(q: Room, mut cells: Vec<u8>, x: i32, y: i32, z: i32, s: Stuff, h: u32) {
+    let b = if h >> 11 & 1 == 0 { s.moss } else { s.stone }
+    q.crown(mut cells, x, y + 1, z, 1.6 + unit(h ^ 77) * 0.9, 1.1, b, h)
+}
+
+// Loading
+
+/// Loads the columns of chunks within `radius` chunks of `eye` (metres), nearest first and at most `budget` in one call, and lets go of
+/// what is more than two chunks farther. Columns are made on all threads; what was changed by hand is kept, packed. Returns how many
+/// columns are still missing. Call it every tick with a budget of 1 to 4, and once with a large one before the first picture.
+pub fn Map.follow(mut m: Map, eye: math.Vec3, radius: i32, budget: u64) -> u64 needs { std.tasks.Tasks } {
+    let .Some(r) = m.recipe else { return 0 }
+    let c = m.cell_at(eye)
+    let mid = [chunk_of(c[0]), 0, chunk_of(c[2])]
+    let n = std.num.clamp(radius, 1, 64)
+    let moved = if m.middle is .Some(o) { o != mid } else { true }
+    if n != m.ring_of {
+        m.ring_of = n
+        m.ring = []
+        for z in -n..=n { for x in -n..=n { if x * x + z * z <= n * n + n { m.ring.push([x, z]) } } }
+        m.ring.sort_by { a, b =>
+            let (p, q) = (a[0] * a[0] + a[1] * a[1], b[0] * b[0] + b[1] * b[1])
+            order([p, a[0], a[1]], [q, b[0], b[1]])
+        }
+        moved = true
+    }
+    if moved {
+        m.middle = .Some(mid)
+        m.next = 0
+        for i in 0..m.chunks.len() {
+            let a = m.chunks[i].at
+            let (x, z) = (a[0] - mid[0], a[2] - mid[2])
+            if m.chunks[i].live && x * x + z * z > (n + 2) * (n + 2) + n + 2 { m.drop_chunk(i) }
+        }
+    }
+    let want: Vec<[i32; 2]> = []
+    while m.next < m.ring.len() && want.len() < budget {
+        let q = [mid[0] + m.ring[m.next][0], mid[2] + m.ring[m.next][1]]
+        m.next += 1
+        if m.slot(q[0], r.low_chunk(), q[1]) is .None { want.push(q) }
+    }
+    if want.len() == 0 { return m.ring.len() - m.next }
+    let s = m.palette.stuff()
+    // Groups small enough that a large first load does not hold everything twice.
+    let from: u64 = 0
+    while from < want.len() {
+        let part = want.slice(from, std.num.min(from + 32, want.len()))
+        from += 32
+        let made: Vec<Vec<Chunk>> = [[] for _ in part]
+        par.chunks(mut made, 1) { i, mut o => o[0] = r.grow(s, part[i][0], part[i][1]) }
+        for col in made { for h in col { m.load_chunk(h.clone()) } }
+        for q in part { m.join_column(q) }
+    }
+    m.ring.len() - m.next
+}
+fn Map.load_chunk(mut m: Map, move c: Chunk) {
+    let k = key_of(c.at[0], c.at[1], c.at[2])
+    if m.kept.remove(k) is .Some(p) {
+        c.cells = unpack(p) ?? c.cells
+        c.edited = true
+        c.close()
+    }
+    let at = c.at
+    let i = if m.free.len() > 0 {
+        let i = m.free[m.free.len() - 1].to_u64()
+        m.free.truncate(m.free.len() - 1)
+        c.rev = m.chunks[i].rev + 1
+        c.light_rev = m.chunks[i].light_rev + 1
+        m.chunks[i] = move c
+        i
+    } else {
+        m.chunks.push(move c)
+        m.chunks.len() - 1
+    }
+    m.at.insert(k, i.to_u32())
+    let _ = at
+}
+/// What a new column changes for those around it.
+fn Map.join_column(mut m: Map, q: [i32; 2]) {
+    let .Some(r) = m.recipe else { return }
+    // Kept chunks above what the recipe makes: towers.
+    for y in r.high_chunk() + 1..=r.high_chunk() + 8 { if m.kept.contains(key_of(q[0], y, q[1])) { m.load_chunk(Chunk { at: [q[0], y, q[1]] }) } }
+    m.count_top(q[0], q[1], 0, 31, 0, 31)
+    for z in -1..=1i32 { for x in -1..=1i32 { for y in r.low_chunk()..=r.high_chunk() + 8 {
+        if m.slot(q[0] + x, y, q[1] + z) is .Some(i) {
+            m.chunks[i].rev += 1
+            m.chunks[i].light_rev += 1
+        }
+    } } }
+}
+fn Map.drop_chunk(mut m: Map, i: u64) {
+    let a = m.chunks[i].at
+    let k = key_of(a[0], a[1], a[2])
+    if m.chunks[i].edited { m.kept.insert(k, pack(m.chunks[i])) }
+    let _ = m.at.remove(k)
+    let _ = m.tops.remove(key_of(a[0], 0, a[2]))
+    m.chunks[i].cells = []
+    m.chunks[i].fill = 0
+    m.chunks[i].edited = false
+    m.chunks[i].parts = Parts {}
+    m.chunks[i].live = false
+    m.chunks[i].rev += 1
+    m.chunks[i].light_rev += 1
+    m.free.push(i.to_u32())
+}
+/// Whether all that a chunk's faces and light depend on is loaded, so that it can be drawn.
+pub fn Map.ready(m: Map, i: u64) -> bool {
+    if !m.chunks[i].live { return false }
+    let .Some(r) = m.recipe else { return true }
+    let a = m.chunks[i].at
+    for z in -1..=1i32 { for x in -1..=1i32 { if m.slot(a[0] + x, r.low_chunk(), a[2] + z) is .None { return false } } }
+    true
+}
+/// A dry place to begin at, near a place in cells: the cell that feet stand in. It looks in squares that grow by 24 cells, five times.
+pub fn Recipe.start(r: Recipe, palette: Palette, x: i32, z: i32) -> [i32; 3] {
+    for n in 0..=5i32 { for j in -n..=n { for i in -n..=n {
+        if std.num.max(i.abs(), j.abs()) != n { continue }
+        let (px, pz) = (x + i * 24, z + j * 24)
+        let y = r.top_at(palette, px, pz)
+        if y > r.sea && y > r.low_chunk() * 32 + 4 && y < 80 { return [px, y + 1, pz] }
+    } } }
+    [x, r.top_at(palette, x, z) + 1, z]
+}
+/// The highest firm cell of the land at a place in cells, before anything was built or dug there: for choosing where to start.
+pub fn Recipe.top_at(r: Recipe, palette: Palette, x: i32, z: i32) -> i32 {
+    let c = r.column(palette.stuff(), chunk_of(x), chunk_of(z))
+    c.tops[((in_chunk(z) + REACH) * WIDE + in_chunk(x) + REACH).to_u64()]
+}

@@ -1,0 +1,542 @@
+namespace voxel
+
+/// How a map is drawn.
+@derive(Copy) pub struct ViewDesc {
+    /// Pixels a cell of the painted tiles: 16 for blocks of a metre; 1 gives every cell one colour, which suits cells of 0.1 to 0.25 m.
+    /// 0 picks by the size of the cells.
+    pub grain: u32 = 0
+    /// Chunks around the eye whose light is known cell by cell. Costs 160 KB each on the graphics card.
+    pub reach: [i32; 3] = [8, 4, 8]
+    /// Strength of the light that blocks give.
+    pub lamps: f32 = 2.2
+    /// Least daylight where none comes in, 0 to 1.
+    pub least: f32 = 0.06
+    /// How dark corners get, 0 to 1.
+    pub corners: f32 = 0.85
+    /// How rounded the edges of single cells look, 0 to 1. Below 0 picks by the size of the cells.
+    pub edges: f32 = -1.0
+}
+/// What a `View` holds and drew last, for tests and tuning.
+@derive(Copy) pub struct Stats { pub faces: u32 = 0, pub chunks: u32 = 0, pub calls: u32 = 0, pub bytes: u64 = 0, pub waiting: u32 = 0 }
+
+/// Where the faces of one chunk lie in the common buffer.
+@derive(Copy) struct Strip { rev: u32 = 0, at: u32 = 0, room: u32 = 0, from: [u32; 15] = [0; 15], centre: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, live: bool = false }
+/// A part of a loose piece, 32 cells a side.
+@derive(Copy) struct Patch { strip: Strip, off: math.Vec3 }
+struct Mover { live: bool = false, patches: Vec<Patch> = [], at: [i32; 3] = [0, 0, 0], now: math.Mat4 = math.Mat4.IDENTITY, was: math.Mat4 = math.Mat4.IDENTITY, known: bool = false, shown: bool = false, radius: f32 = 0.0 }
+
+/// Places for parts of loose pieces, before those of chunks.
+const MOVERS: u64 = 2048
+const LOT: u64 = 36
+
+/// Draws a `Map` and loose `Piece`s through `gfx`. Each frame: `update` after the map changed, `clear` and `push` for pieces, `upload`, then
+/// `cast` in every shadow pass, `draw` in the opaque pass, `draw_late` in the late pass.
+pub struct View {
+    desc: ViewDesc
+    grain: f32
+    layout: rhi.Layout
+    cast_layout: rhi.Layout
+    group: rhi.Group = rhi.Group {}
+    cast_group: rhi.Group = rhi.Group {}
+    stale: bool = true
+    solid: rhi.Pipeline
+    holed: rhi.Pipeline
+    moving: rhi.Pipeline
+    late: rhi.Pipeline
+    ocean: rhi.Pipeline
+    dark: rhi.Pipeline
+    dark_holed: rhi.Pipeline
+    words: Vec<u32> = []
+    quads: rhi.Buffer = rhi.Buffer {}
+    cap: u64 = 0
+    /// Free runs of faces: start and length, in order.
+    gaps: Vec<[u32; 2]> = []
+    end: u32 = 0
+    strips: Vec<Strip> = []
+    movers: Vec<Mover> = []
+    lots: Vec<f32> = []
+    lot_buf: rhi.Buffer = rhi.Buffer {}
+    lot_cap: u64 = 0
+    /// First and last lot of the chunks that changed.
+    lots_from: u64 = 0
+    lots_to: u64 = 0
+    looks: rhi.Buffer = rhi.Buffer {}
+    color: rhi.Texture = rhi.Texture {}
+    relief: rhi.Texture = rhi.Texture {}
+    near: rhi.Sampler
+    wrap: rhi.Sampler
+    glow: rhi.Texture
+    day: rhi.Texture
+    /// What each place of the volumes holds: chunk and light number.
+    held: Vec<([i32; 3], u32)> = []
+    world: rhi.Buffer
+    lo: [i32; 3] = [0, 0, 0]
+    cell: f32
+    blocks: u64 = 0
+    /// Where water goes on beyond what is loaded: middle x and z and level in metres, and how far from there it begins; 0 for none.
+    sea: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    sea_block: f32 = 0.0
+    stats: Stats = Stats {}
+}
+fn wgsl() -> str { "${gfx.PRELUDE}${IO}${DRAW}" }
+pub fn View.new(f: gfx.Frame, m: Map, d: ViewDesc) -> View needs { rhi.Host } {
+    let both = rhi.VERTEX | rhi.FRAGMENT
+    let own = rhi.layout([
+        rhi.Slot.read(0, rhi.VERTEX), rhi.Slot.read(1, both), rhi.Slot.read(2, both), rhi.Slot.uniform(3, both), rhi.Slot.texture(4, rhi.FRAGMENT, .D2Array), rhi.Slot.texture(5, rhi.FRAGMENT, .D2Array), rhi.Slot.sampler(6, rhi.FRAGMENT)
+        rhi.Slot.texture(7, rhi.FRAGMENT, .D3), rhi.Slot.texture(8, rhi.FRAGMENT, .D3), rhi.Slot.sampler(9, rhi.FRAGMENT)
+    ])
+    let dim = rhi.layout([rhi.Slot.read(0, rhi.VERTEX), rhi.Slot.read(1, rhi.VERTEX), rhi.Slot.read(2, rhi.VERTEX), rhi.Slot.uniform(3, rhi.VERTEX), rhi.Slot.texture(4, rhi.FRAGMENT, .D2Array), rhi.Slot.sampler(6, rhi.FRAGMENT)])
+    let s = rhi.shader(wgsl())
+    let k = rhi.shader("${gfx.SHADOW_PRELUDE}${IO}${CAST}")
+    let reach = [std.num.clamp(d.reach[0], 3, 16), std.num.clamp(d.reach[1], 3, 16), std.num.clamp(d.reach[2], 3, 16)]
+    let grain = if d.grain > 0 { std.num.min(d.grain, 64).to_f32() } else if m.cell >= 0.4 { 16.0 } else { 1.0 }
+    let v = View {
+        desc: ViewDesc { reach, ..d }
+        grain, layout: own, cast_layout: dim, cell: m.cell
+        solid: draws(f, own, s, "fs", rhi.Cull.Back, true)
+        holed: draws(f, own, s, "holed", rhi.Cull.None, true)
+        moving: draws(f, own, s, "holed", rhi.Cull.None, true)
+        late: draws(f, own, s, "clear_fs", rhi.Cull.None, false)
+        ocean: rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, vs_entry: "far_sea", fs_entry: "ocean", layouts: [f.layout, own], cull: .None, depth_format: gfx.DEPTH, depth_write: false, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }] })
+        dark: rhi.pipeline(rhi.PipelineDesc { vs: k, layouts: [f.cast_layout, dim], cull: .Back, depth_format: gfx.DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0 })
+        dark_holed: rhi.pipeline(rhi.PipelineDesc { vs: k, fs: k, vs_entry: "vs_holed", fs_entry: "fs_holed", layouts: [f.cast_layout, dim], cull: .None, depth_format: gfx.DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0 })
+        near: rhi.sampler(rhi.SamplerDesc { wrap: .Repeat, aniso: 8 })
+        wrap: rhi.sampler(rhi.SamplerDesc { wrap: .Repeat })
+        glow: volume(reach, rhi.Format.RGBA8), day: volume(reach, rhi.Format.R8)
+        world: rhi.buffer(96, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+        held: Vec.filled((reach[0] * reach[1] * reach[2]).to_u64(), ([i32_max(), 0, 0], 0u32))
+        lots: Vec.filled(MOVERS * LOT, 0.0f32)
+    }
+    v.paint(m)
+    v
+}
+fn volume(r: [i32; 3], format: rhi.Format) -> rhi.Texture needs { rhi.Host } { rhi.texture(rhi.TextureDesc { w: (r[0] * 32).to_u32(), h: (r[1] * 32).to_u32(), layers: (r[2] * 32).to_u32(), d3: true, format, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST }) }
+fn draws(f: gfx.Frame, own: rhi.Layout, s: rhi.Shader, entry: str, cull: rhi.Cull, write: bool) -> rhi.Pipeline needs { rhi.Host } {
+    rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, fs_entry: entry.clone(), layouts: [f.layout, own], cull, depth_format: gfx.DEPTH, depth_write: write, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }] })
+}
+/// Gives back all memory on the graphics card.
+pub fn View.free(move v: View) needs { rhi.Host } {
+    for b in [v.quads, v.lot_buf, v.looks, v.world] { if b.id != 0 { rhi.destroy_buffer(b) } }
+    for t in [v.color, v.relief, v.glow, v.day] { if t.id != 0 { rhi.destroy_texture(t) } }
+}
+/// Paints the tiles of all blocks. `update` calls it again when the palette has grown; after changing a block, call it yourself.
+pub fn View.paint(mut v: View, m: Map) needs { rhi.Host } {
+    let p = m.palette
+    v.blocks = p.blocks.len()
+    let tiles: Vec<Tile> = []
+    // Which picture stands for which: block, pattern, part of turf.
+    let known: Vec<(u64, Pattern, u32)> = []
+    let looks: Vec<f32> = Vec.filled(256 * 12, 0.0f32)
+    for i in 1..p.blocks.len() {
+        let b = p.blocks[i]
+        let use = [b.side, b.top, b.bottom]
+        let at = [0u32; 3]
+        for k in 0..3u64 {
+            let key = (i, use[k], if b.side is .Edge { k.to_u32() } else { 0 })
+            let found: Option<u64> = .None
+            for j in 0..known.len() { if known[j].0 == key.0 && known[j].1 == key.1 && known[j].2 == key.2 { found = .Some(j) } }
+            at[k] = if found is .Some(j) { j.to_u32() } else if tiles.len() >= 255 { 0 } else {
+                known.push(key)
+                tiles.push(paint_tile(b, use[k], key.2, i.to_u32() * 7919 + 17))
+                (tiles.len() - 1).to_u32()
+            }
+        }
+        let kind: f32 = match b.form { .Air => 0.0, .Solid => 1.0, .Holed => 2.0, .Clear => 3.0, .Plant => 4.0 }
+        let turns = b.side.loose() && b.top.loose()
+        let flags: u32 = (if turns { 1 } else { 0 }) | (if b.form is .Clear && b.soft { 2 } else { 0 }) | (if b.side is .Flat { 4 } else { 0 })
+        let own = [b.color.x, b.color.y, b.color.z, kind, b.light.x, b.light.y, b.light.z, b.rough, f32.from_bits(at[0]), f32.from_bits(at[1]), f32.from_bits(at[2]), f32.from_bits(flags)]
+        for k in 0..12u64 { looks[i * 12 + k] = own[k] }
+    }
+    if tiles.len() == 0 { tiles.push(paint_tile(Block { name: "none" }, .Flat, 0, 1)) }
+    if v.color.id != 0 {
+        rhi.destroy_texture(v.color)
+        rhi.destroy_texture(v.relief)
+    }
+    // Room to grow, since models bring colours one by one.
+    let layers = std.num.min((tiles.len() + 15) / 16 * 16, 256).to_u32()
+    v.color = rhi.texture(rhi.TextureDesc { w: 16, h: 16, layers: std.num.max(layers, 2), mips: 5, format: rhi.Format.RGBA8_SRGB, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
+    v.relief = rhi.texture(rhi.TextureDesc { w: 16, h: 16, layers: std.num.max(layers, 2), mips: 5, format: rhi.Format.RGBA8, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
+    for i in 0..tiles.len() { for k in 0..5u32 {
+        let n = 16u32 >> k
+        rhi.write_texture(v.color, rhi.Region { mip: k, z: i.to_u32(), w: n, h: n }, n * 4, tiles[i].color[k.to_u64()])
+        rhi.write_texture(v.relief, rhi.Region { mip: k, z: i.to_u32(), w: n, h: n }, n * 4, tiles[i].relief[k.to_u64()])
+    } }
+    if v.looks.id == 0 { v.looks = rhi.buffer(256 * 48, rhi.BUF_STORAGE | rhi.BUF_COPY_DST) }
+    rhi.write_f32(v.looks, 0, looks)
+    v.stale = true
+}
+
+// Room for faces
+
+fn View.take(mut v: View, n: u32) -> u32 {
+    for i in 0..v.gaps.len() {
+        let g = v.gaps[i]
+        if g[1] < n { continue }
+        v.gaps[i] = [g[0] + n, g[1] - n]
+        return g[0]
+    }
+    let at = v.end
+    v.end += n
+    at
+}
+fn View.give(mut v: View, at: u32, n: u32) {
+    if n == 0 { return }
+    v.gaps.push([at, n])
+    if v.gaps.len() < 64 { return }
+    // Now and then neighbours are joined and what lies at the end is cut off.
+    v.gaps.sort_by { a, b => if a[0] < b[0] { .Less } else if a[0] > b[0] { .Greater } else { .Equal } }
+    let out: Vec<[u32; 2]> = []
+    for g in v.gaps {
+        if g[1] == 0 { continue }
+        let k = out.len()
+        if k > 0 && out[k - 1][0] + out[k - 1][1] == g[0] { out[k - 1] = [out[k - 1][0], out[k - 1][1] + g[1]] } else { out.push(g) }
+    }
+    if out.len() > 0 && out[out.len() - 1][0] + out[out.len() - 1][1] == v.end {
+        v.end = out[out.len() - 1][0]
+        out.truncate(out.len() - 1)
+    }
+    v.gaps = out
+}
+/// Puts faces in place of those a strip had.
+fn View.lay(mut v: View, mut s: Strip, k: Skin) needs { rhi.Host } {
+    let n = k.from[14]
+    s.from = k.from
+    if n > s.room || n + 256 < s.room / 2 {
+        v.give(s.at, s.room)
+        // A little more than needed, since an edit adds a few faces at a time.
+        s.room = if n == 0 { 0 } else { (n + n / 8 + 31) / 16 * 16 }
+        s.at = if n == 0 { 0 } else { v.take(s.room) }
+    }
+    if n == 0 { return }
+    let to = s.at.to_u64() * 2
+    let need = v.end.to_u64() * 2
+    while v.words.len() < need { v.words.push(0) }
+    for i in 0..k.words.len() { v.words[to + i] = k.words[i] }
+    if need > v.cap {
+        if v.quads.id != 0 { rhi.destroy_buffer(v.quads) }
+        v.cap = std.num.max(need * 3 / 2, 131072)
+        v.quads = rhi.buffer(v.cap * 4, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
+        rhi.write_u32(v.quads, 0, v.words)
+        v.stale = true
+    } else { rhi.write_u32(v.quads, to * 4, k.words) }
+}
+
+struct Job { slot: u64, far: f32, skin: Skin = Skin {} }
+struct Lamp { place: u64, at: [i32; 3], rev: u32, far: i32, glow: Glow = Glow { lamp: [], sky: [] } }
+fn Map.light_number(m: Map, at: [i32; 3]) -> u32 {
+    if m.slot(at[0], at[1], at[2]) is .Some(i) { return m.chunks[i].light_rev | 0x80000000 }
+    // Air over the land: what is below it can still light it.
+    if m.slot(at[0], at[1] - 1, at[2]) is .Some(i) { m.chunks[i].light_rev | 0x40000000 } else { 1 }
+}
+/// Makes faces and light anew where the map has changed, nearest to `eye` first: up to `budget` chunks of each in one call, 8 is a good
+/// number while playing. Returns how many still wait. What was dug just now is always among the first.
+pub fn View.update(mut v: View, m: Map, eye: math.Vec3, budget: u64) -> u64 needs { rhi.Host, std.tasks.Tasks } {
+    if m.palette.blocks.len() != v.blocks { v.paint(m) }
+    while v.strips.len() < m.chunks.len() { v.strips.push(Strip {}) }
+    let c = eye.scale(1.0 / m.cell)
+    let jobs: Vec<Job> = []
+    for i in 0..m.chunks.len() {
+        if v.strips[i].rev == m.chunks[i].rev { continue }
+        if !m.chunks[i].live {
+            v.give(v.strips[i].at, v.strips[i].room)
+            v.strips[i] = Strip { rev: m.chunks[i].rev }
+            continue
+        }
+        if !m.ready(i) { continue }
+        jobs.push(Job { slot: i, far: chunk_middle(m.chunks[i].at).distance(c) })
+    }
+    let waiting: u64 = 0
+    if jobs.len() > budget {
+        jobs.sort_by { a, b => if a.far < b.far { .Less } else if a.far > b.far { .Greater } else if a.slot < b.slot { .Less } else { .Greater } }
+        waiting = jobs.len() - budget
+        jobs.truncate(budget)
+    }
+    par.chunks(mut jobs, 1) { _i, mut j => j[0].skin = m.skin(j[0].slot) }
+    for j in jobs {
+        let s = v.strips[j.slot]
+        s.live = true
+        s.rev = m.chunks[j.slot].rev
+        s.centre = chunk_middle(m.chunks[j.slot].at).scale(m.cell)
+        v.lay(mut s, j.skin)
+        v.strips[j.slot] = s
+        v.place(j.slot, m.chunks[j.slot].at)
+    }
+    waiting += v.lighten(m, c, budget)
+    v.sea = [0.0, 0.0, 0.0, 0.0]
+    if m.recipe is .Some(r) && m.middle is .Some(q) && m.palette.find("water") is .Some(b) {
+        if r.sea > DRY && !(r.land is .Floating) {
+            v.sea = [(q[0] * 32 + 16).to_f32() * m.cell, (q[2] * 32 + 16).to_f32() * m.cell, ((r.sea + 1).to_f32() - 0.12) * m.cell, (std.num.max(m.ring_of - 2, 1) * 32).to_f32() * m.cell]
+            v.sea_block = b.to_f32()
+        }
+    }
+    v.stats.waiting = waiting.to_u32()
+    waiting
+}
+fn chunk_middle(at: [i32; 3]) -> math.Vec3 { math.Vec3.new((at[0] * 32 + 16).to_f32(), (at[1] * 32 + 16).to_f32(), (at[2] * 32 + 16).to_f32()) }
+/// Writes where a chunk lies.
+fn View.place(mut v: View, slot: u64, at: [i32; 3]) {
+    let k = MOVERS + slot
+    let need = (k + 1) * LOT
+    while v.lots.len() < need { v.lots.push(0.0) }
+    let o = [(at[0] * 32).to_f32(), (at[1] * 32).to_f32(), (at[2] * 32).to_f32()]
+    for i in 0..LOT { v.lots[k * LOT + i] = 0.0 }
+    for i in 0..3u64 {
+        v.lots[k * LOT + i * 5] = v.cell
+        v.lots[k * LOT + 12 + i] = o[i] * v.cell
+        v.lots[k * LOT + 32 + i] = o[i]
+    }
+    v.lots[k * LOT + 15] = 1.0
+    if v.lots_to == v.lots_from {
+        v.lots_from = k
+        v.lots_to = k + 1
+    } else {
+        v.lots_from = std.num.min(v.lots_from, k)
+        v.lots_to = std.num.max(v.lots_to, k + 1)
+    }
+}
+@inline fn wrapped(x: i32, n: i32) -> i32 { ((x % n) + n) % n }
+fn View.lighten(mut v: View, m: Map, c: math.Vec3, budget: u64) -> u64 needs { rhi.Host, std.tasks.Tasks } {
+    let r = v.desc.reach
+    let e = [c.x, c.y, c.z]
+    let jobs: Vec<Lamp> = []
+    for k in 0..3u64 { v.lo[k] = (e[k].clamp(-3.0e7, 3.0e7) / 32.0 + 0.5).floor().to_i32() - r[k] / 2 }
+    // A map that ends somewhere needs no light around it: shift the volumes so that they cover as much of it as they can.
+    for z in 0..r[2] { for y in 0..r[1] { for x in 0..r[0] {
+        let at = [v.lo[0] + x, v.lo[1] + y, v.lo[2] + z]
+        let place = ((wrapped(at[2], r[2]) * r[1] + wrapped(at[1], r[1])) * r[0] + wrapped(at[0], r[0])).to_u64()
+        let rev = m.light_number(at)
+        if v.held[place].0 == at && v.held[place].1 == rev { continue }
+        if m.slot(at[0], at[1], at[2]) is .Some(i) { if !m.ready(i) { continue } } else if rev == 1 && m.recipe is .Some(q) { if m.slot(at[0], q.high_chunk(), at[2]) is .None { continue } }
+        let (dx, dy, dz) = (x * 2 + 1 - r[0], y * 2 + 1 - r[1], z * 2 + 1 - r[2])
+        jobs.push(Lamp { place, at, rev, far: dx * dx + dy * dy + dz * dz })
+    } } }
+    let waiting: u64 = 0
+    if jobs.len() > budget {
+        jobs.sort_by { a, b => if a.far < b.far { .Less } else if a.far > b.far { .Greater } else if a.place < b.place { .Less } else { .Greater } }
+        waiting = jobs.len() - budget
+        jobs.truncate(budget)
+    }
+    par.chunks(mut jobs, 1) { _i, mut j => j[0].glow = m.glow(j[0].at) }
+    for j in jobs {
+        let (x, y, z) = ((wrapped(j.at[0], r[0]) * 32).to_u32(), (wrapped(j.at[1], r[1]) * 32).to_u32(), (wrapped(j.at[2], r[2]) * 32).to_u32())
+        rhi.write_texture(v.glow, rhi.Region { x, y, z, w: 32, h: 32, d: 32 }, 128, j.glow.lamp)
+        rhi.write_texture(v.day, rhi.Region { x, y, z, w: 32, h: 32, d: 32 }, 32, j.glow.sky)
+        v.held[j.place] = (j.at, j.rev)
+    }
+    waiting
+}
+
+// Loose pieces
+
+/// Takes in the faces of a piece; `push` then draws it. `None` when 2,048 parts of 32 cells a side are in use.
+pub fn View.add(mut v: View, m: Map, p: Piece) -> Option<u32> needs { rhi.Host } {
+    if m.palette.blocks.len() != v.blocks { v.paint(m) }
+    let n: u64 = 0
+    for k in v.movers { n += k.patches.len() }
+    let parts = ((p.size[0] + 31) / 32 * ((p.size[1] + 31) / 32) * ((p.size[2] + 31) / 32)).to_u64()
+    if n + parts > MOVERS { return .None }
+    let k = Mover { live: true, at: p.at, radius: math.Vec3.new(p.size[0].to_f32(), p.size[1].to_f32(), p.size[2].to_f32()).length() * 0.5 * v.cell }
+    for z in 0..(p.size[2] + 31) / 32 { for y in 0..(p.size[1] + 31) / 32 { for x in 0..(p.size[0] + 31) / 32 {
+        let s = p.skin(m.palette, m.forms, [x * 32, y * 32, z * 32])
+        if s.words.len() == 0 { continue }
+        let q = Strip { live: true }
+        v.lay(mut q, s)
+        k.patches.push(Patch { strip: q, off: math.Vec3.new((x * 32).to_f32(), (y * 32).to_f32(), (z * 32).to_f32()) })
+    } } }
+    for i in 0..v.movers.len() { if !v.movers[i].live {
+        v.movers[i] = k
+        return .Some(i.to_u32())
+    } }
+    v.movers.push(k)
+    .Some((v.movers.len() - 1).to_u32())
+}
+pub fn View.remove(mut v: View, id: u32) {
+    let i = id.to_u64()
+    if i >= v.movers.len() || !v.movers[i].live { return }
+    let old = std.mem.take(mut v.movers[i].patches)
+    for q in old { v.give(q.strip.at, q.strip.room) }
+    v.movers[i].live = false
+}
+/// Forgets which pieces are shown. Call it every frame before `push`.
+pub fn View.clear(mut v: View) {
+    for i in 0..v.movers.len() {
+        v.movers[i].known = v.movers[i].shown
+        v.movers[i].was = v.movers[i].now
+        v.movers[i].shown = false
+    }
+}
+/// Shows a piece for this frame. `at` takes metres from the corner of its first cell to the world.
+pub fn View.push(mut v: View, id: u32, at: math.Mat4) {
+    let i = id.to_u64()
+    if i >= v.movers.len() || !v.movers[i].live { return }
+    v.movers[i].now = at
+    v.movers[i].shown = true
+}
+/// Sends what changed. Call once, before recording passes.
+pub fn View.upload(mut v: View) needs { rhi.Host } {
+    let k: u64 = 0
+    for i in 0..v.movers.len() {
+        if !v.movers[i].live || !v.movers[i].shown { continue }
+        for q in v.movers[i].patches {
+            let to = k * LOT
+            let own = math.Mat4.from_scale(math.Vec3.splat(v.cell)).mul(math.Mat4.from_translation(q.off))
+            let (a, b) = (v.movers[i].now.mul(own), v.movers[i].was.mul(own))
+            let f: Vec<f32> = []
+            gfx.push_mat(mut f, a)
+            gfx.push_mat(mut f, b)
+            f[31] = if v.movers[i].known { 1.0 } else { 0.0 }
+            for c in 0..3u64 { f.push(v.movers[i].at[c].to_f32() + [q.off.x, q.off.y, q.off.z][c]) }
+            f.push((i + 1).to_f32())
+            for c in 0..LOT { v.lots[to + c] = f[c] }
+            k += 1
+        }
+    }
+    if v.lots.len() > v.lot_cap {
+        if v.lot_buf.id != 0 { rhi.destroy_buffer(v.lot_buf) }
+        v.lot_cap = v.lots.len() * 3 / 2
+        v.lot_buf = rhi.buffer(v.lot_cap * 4, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
+        rhi.write_f32(v.lot_buf, 0, v.lots)
+        v.stale = true
+    } else {
+        if k > 0 { rhi.write_f32(v.lot_buf, 0, v.lots.view_of()[..k * LOT]) }
+        if v.lots_to > v.lots_from { rhi.write_f32(v.lot_buf, v.lots_from * LOT * 4, v.lots.view_of()[v.lots_from * LOT..v.lots_to * LOT]) }
+    }
+    v.lots_from = 0
+    v.lots_to = 0
+    let r = v.desc.reach
+    let edges = if v.desc.edges >= 0.0 { v.desc.edges } else if v.cell < 0.4 { 0.5 } else { 0.0 }
+    // The outermost cell blends with the far side of the volume, so it is left out.
+    let w: Vec<f32> = []
+    for i in 0..3u64 { w.push((v.lo[i] * 32 + 1).to_f32()) }
+    w.push(v.cell)
+    for i in 0..3u64 { w.push(((v.lo[i] + r[i]) * 32 - 1).to_f32()) }
+    w.push(v.desc.lamps)
+    for f in [v.grain / 16.0, v.desc.least, v.desc.corners, edges, (r[0] * 32).to_f32(), (r[1] * 32).to_f32(), (r[2] * 32).to_f32(), std.f32.min(v.cell, 1.0)] { w.push(f) }
+    for f in v.sea { w.push(f) }
+    for f in [v.sea_block, 0.0, 0.0, 0.0] { w.push(f) }
+    rhi.write_f32(v.world, 0, w)
+    if v.quads.id == 0 {
+        v.cap = 131072
+        v.quads = rhi.buffer(v.cap * 4, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
+        v.stale = true
+    }
+    if v.stale {
+        if v.group.id != 0 {
+            rhi.destroy_group(v.group)
+            rhi.destroy_group(v.cast_group)
+        }
+        v.group = rhi.group(v.layout, [
+            rhi.Bind.buffer(0, v.quads), rhi.Bind.buffer(1, v.lot_buf), rhi.Bind.buffer(2, v.looks), rhi.Bind.buffer(3, v.world), rhi.Bind.texture(4, v.color), rhi.Bind.texture(5, v.relief), rhi.Bind.sampler(6, v.near)
+            rhi.Bind.texture(7, v.glow), rhi.Bind.texture(8, v.day), rhi.Bind.sampler(9, v.wrap)
+        ])
+        v.cast_group = rhi.group(v.cast_layout, [rhi.Bind.buffer(0, v.quads), rhi.Bind.buffer(1, v.lot_buf), rhi.Bind.buffer(2, v.looks), rhi.Bind.buffer(3, v.world), rhi.Bind.texture(4, v.color), rhi.Bind.sampler(6, v.near)])
+        v.stale = false
+    }
+    v.stats.faces = 0
+    v.stats.chunks = 0
+    for s in v.strips { if s.live && s.from[14] > 0 {
+        v.stats.faces += s.from[14]
+        v.stats.chunks += 1
+    } }
+    v.stats.bytes = v.cap * 4 + v.lot_cap * 4 + (r[0] * r[1] * r[2]).to_u64() * 163840 + 256 * 48 + v.blocks * 3 * 341 * 8
+}
+pub fn View.stats(v: View) -> Stats { v.stats }
+
+/// Draws faces `from[a]..from[b]` of a strip.
+@inline fn put(mut c: rhi.Cmd, s: Strip, lot: u64, a: u64, b: u64) { if s.from[b] > s.from[a] { c.draw_range((s.from[b] - s.from[a]) * 6, 1, (s.at + s.from[a]) * 6, lot.to_u32()) } }
+/// The chunks one pass can see, in the order of their slots.
+fn View.seen(v: View, c: rhi.Cmd) -> Vec<u64> {
+    let radius = 27.8 * v.cell
+    let out: Vec<u64> = []
+    match gfx.view_of(c) {
+        .Some(w) => for i in 0..v.strips.len() { if v.strips[i].live && v.strips[i].from[14] > 0 && w.sees(v.strips[i].centre, radius) { out.push(i) } }
+        .None => for i in 0..v.strips.len() { if v.strips[i].live { out.push(i) } }
+    }
+    out
+}
+fn View.pieces(v: View, mut c: rhi.Cmd, a: u64, b: u64) {
+    let k: u64 = 0
+    for m in v.movers {
+        if !m.live || !m.shown { continue }
+        for q in m.patches {
+            put(mut c, q.strip, k, a, b)
+            k += 1
+        }
+    }
+}
+/// Inside `Frame.begin_shadow`. What one sees through and plants cast no shadow.
+pub fn View.cast(v: View, mut c: rhi.Cmd) {
+    if v.group.id == 0 { return }
+    let seen = v.seen(c)
+    c.pipeline(v.dark)
+    c.group(1, v.cast_group)
+    for i in seen { put(mut c, v.strips[i], MOVERS + i, 0, 6) }
+    v.pieces(mut c, 0, 6)
+    c.pipeline(v.dark_holed)
+    c.group(1, v.cast_group)
+    for i in seen { put(mut c, v.strips[i], MOVERS + i, 6, 12) }
+    v.pieces(mut c, 6, 12)
+}
+/// Inside `Frame.begin_opaque`.
+pub fn View.draw(v: View, mut c: rhi.Cmd) {
+    if v.group.id == 0 { return }
+    let seen = v.seen(c)
+    let eye: Option<math.Vec3> = if gfx.view_of(c) is .Some(w) { .Some(w.eye) } else { .None }
+    // From near to far, so that what is hidden is not worked out.
+    if eye is .Some(e) { seen.sort_by { a, b =>
+        let (p, q) = (v.strips[a].centre.distance(e), v.strips[b].centre.distance(e))
+        if p < q { .Less } else if p > q { .Greater } else if a < b { .Less } else { .Greater }
+    } }
+    c.pipeline(v.solid)
+    gfx.twin(mut c, v.solid) { rhi.Twin { still: true, wgsl: "${IO}${DRAW}${LABEL}", desc: rhi.PipelineDesc { vs: rhi.Shader {}, fs_entry: "known_fs", layouts: [v.layout], cull: .Back } } }
+    c.group(1, v.group)
+    let half = 16.0 * v.cell
+    for i in seen {
+        let s = v.strips[i]
+        let e = eye ?? s.centre
+        let d = e.sub(s.centre)
+        // Faces that look away from the eye are not even sent.
+        let show = [d.x > -half, d.x < half, d.y > -half, d.y < half, d.z > -half, d.z < half]
+        let f: u64 = 0
+        while f < 6 {
+            if !show[f] {
+                f += 1
+                continue
+            }
+            let to = f + 1
+            while to < 6 && show[to] { to += 1 }
+            put(mut c, s, MOVERS + i, f, to)
+            f = to
+        }
+    }
+    c.pipeline(v.holed)
+    gfx.twin(mut c, v.holed) { rhi.Twin { still: true, wgsl: "${IO}${DRAW}${LABEL}", desc: rhi.PipelineDesc { vs: rhi.Shader {}, fs_entry: "known_holed", layouts: [v.layout], cull: .None } } }
+    c.group(1, v.group)
+    for i in seen {
+        // Small plants end where they are smaller than a few pixels.
+        let near = if eye is .Some(e) { v.strips[i].centre.distance(e) < 110.0 * std.f32.max(v.cell, 0.3) } else { true }
+        put(mut c, v.strips[i], MOVERS + i, 6, if near { 13 } else { 12 })
+    }
+    c.pipeline(v.moving)
+    gfx.twin(mut c, v.moving) { rhi.Twin { wgsl: "${IO}${DRAW}${LABEL}", desc: rhi.PipelineDesc { vs: rhi.Shader {}, fs_entry: "known_holed", layouts: [v.layout], cull: .None } } }
+    c.group(1, v.group)
+    v.pieces(mut c, 0, 13)
+}
+/// Inside `Frame.begin_late`: water, glass and ice, far ones first.
+pub fn View.draw_late(v: View, mut c: rhi.Cmd) {
+    if v.group.id == 0 { return }
+    let seen = [i for i in v.seen(c) if v.strips[i].from[14] > v.strips[i].from[13]]
+    if gfx.view_of(c) is .Some(w) { seen.sort_by { a, b =>
+        let (p, q) = (v.strips[a].centre.distance(w.eye), v.strips[b].centre.distance(w.eye))
+        if p > q { .Less } else if p < q { .Greater } else if a < b { .Less } else { .Greater }
+    } }
+    if v.sea[3] > 0.0 {
+        c.pipeline(v.ocean)
+        c.group(1, v.group)
+        c.draw(6, 1)
+    }
+    c.pipeline(v.late)
+    c.group(1, v.group)
+    for i in seen { put(mut c, v.strips[i], MOVERS + i, 13, 14) }
+    v.pieces(mut c, 13, 14)
+}

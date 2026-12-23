@@ -1,0 +1,411 @@
+namespace voxel
+
+/// Cells along each side of a chunk.
+pub const SIDE: i32 = 32
+const CELLS: u64 = 32768
+
+/// A cube of 32 cells a side. Cells lie x fastest, then y, then z.
+pub struct Chunk {
+    /// Its place, in chunks.
+    pub at: [i32; 3]
+    /// Empty while every cell is `fill`.
+    cells: Vec<u8> = []
+    fill: u8 = 0
+    /// Goes up whenever its cells change, or those of a neighbour that touch it.
+    pub rev: u32 = 1
+    /// Goes up when the light in it may have changed.
+    light_rev: u32 = 1
+    /// Changed by something other than the generator, so it has to be kept.
+    edited: bool = false
+    /// False for a slot that waits to be used again.
+    pub live: bool = true
+    /// Loose groups: see loose.blood.
+    parts: Parts = Parts {}
+}
+/// What a `Map` is made of.
+pub struct MapDesc {
+    pub palette: Palette = Palette { blocks: [] }
+    /// Metres a cell: 1 for worlds of blocks, 0.1 to 0.25 for finely built things that break.
+    pub cell: f32 = 1.0
+    /// Works out how daylight and lamps spread through the cells. Off, only corners darken: right for cells below about 0.4 m.
+    pub light: bool = true
+    /// Fills chunks that are not there yet, see `follow`. Without one everything outside is air.
+    pub recipe: Option<Recipe> = Option.None
+    /// Cells of this layer and below hold without anything under them: what the thing was built on.
+    pub base: i32 = 0
+}
+/// A world of cells. Positions in cells are whole numbers; cell (x, y, z) fills x to x + 1 times `cell` metres.
+pub struct Map {
+    pub palette: Palette
+    pub cell: f32
+    pub light: bool
+    pub recipe: Option<Recipe>
+    pub base: i32
+    pub chunks: Vec<Chunk> = []
+    at: std.Map<u64, u32> = std.Map.new()
+    free: Vec<u32> = []
+    /// Highest cell that stops daylight, for each column of the 32 x 32 of a chunk.
+    tops: std.Map<u64, Vec<i32>> = std.Map.new()
+    /// Changed chunks that went out of reach, packed.
+    kept: std.Map<u64, Vec<u8>> = std.Map.new()
+    forms: Vec<u8> = []
+    /// The chunk of the middle of the last `follow`.
+    middle: Option<[i32; 3]> = Option.None
+    ring: Vec<[i32; 2]> = []
+    ring_of: i32 = -1
+    next: u64 = 0
+    /// Cells of sand and the like that may have lost their hold.
+    shaky: Vec<[i32; 3]> = []
+    /// Boxes in which cells changed since `loose` last looked.
+    scars: Vec<([i32; 3], [i32; 3])> = []
+}
+/// Below every cell there can be.
+const DEEP: i32 = -1000000
+
+@inline @overflow(wrap) fn key_of(x: i32, y: i32, z: i32) -> u64 { ((x + 1048576).to_u64() << 42) | ((y + 1048576).to_u64() << 21) | (z + 1048576).to_u64() }
+@inline fn index(x: i32, y: i32, z: i32) -> u64 { ((z * 32 + y) * 32 + x).to_u64() }
+/// Where a cell lies: its chunk along one axis, and its place in it.
+@inline fn chunk_of(x: i32) -> i32 { x >> 5 }
+@inline fn in_chunk(x: i32) -> i32 { x & 31 }
+
+pub fn Map.new(d: MapDesc) -> Map {
+    let palette = if d.palette.blocks.len() > 0 { d.palette.clone() } else { Palette.standard() }
+    let forms = palette.forms()
+    Map { forms, palette, cell: std.f32.max(d.cell, 0.01), light: d.light, recipe: d.recipe.clone(), base: if d.recipe is .Some(_) { -i32_max() } else { d.base } }
+}
+/// Call it after changing `palette` when chunks are there already.
+pub fn Map.renew(mut m: Map) {
+    m.forms = m.palette.forms()
+    for i in 0..m.chunks.len() {
+        m.chunks[i].rev += 1
+        m.chunks[i].light_rev += 1
+        m.chunks[i].parts = Parts {}
+    }
+    m.count_tops()
+}
+fn Map.slot(m: Map, x: i32, y: i32, z: i32) -> Option<u64> { if m.at.lookup(key_of(x, y, z)) is .Some(i) { .Some(i.to_u64()) } else { .None } }
+/// Which chunk is loaded at a place given in chunks.
+pub fn Map.chunk(m: Map, at: [i32; 3]) -> Option<u64> { m.slot(at[0], at[1], at[2]) }
+@inline fn Chunk.get(c: Chunk, i: u64) -> u8 { if c.cells.len() == 0 { c.fill } else { c.cells[i] } }
+/// What stands for cells of a chunk that is not loaded.
+fn Map.outside(m: Map, cy: i32) -> u8 { if m.recipe is .Some(r) { if cy > r.high_chunk() || (r.land is .Floating && cy < r.low_chunk()) { AIR } else { UNKNOWN } } else { AIR } }
+
+/// The block at a cell; `UNKNOWN` where nothing is loaded in a world that has a recipe.
+pub fn Map.get(m: Map, x: i32, y: i32, z: i32) -> u8 {
+    match m.slot(chunk_of(x), chunk_of(y), chunk_of(z)) {
+        .Some(i) => m.chunks[i].get(index(in_chunk(x), in_chunk(y), in_chunk(z)))
+        .None => m.outside(chunk_of(y))
+    }
+}
+/// Whether things bump into this cell.
+pub fn Map.firm(m: Map, x: i32, y: i32, z: i32) -> bool {
+    let b = m.get(x, y, z)
+    if b == UNKNOWN { return true }
+    b != AIR && !m.palette.blocks[b.to_u64()].soft
+}
+/// The cell that holds a point in metres.
+pub fn Map.cell_at(m: Map, p: math.Vec3) -> [i32; 3] {
+    let k = 1.0 / m.cell
+    let q = p.scale(k)
+    [q.x.clamp(-3.0e7, 3.0e7).floor().to_i32(), q.y.clamp(-3.0e7, 3.0e7).floor().to_i32(), q.z.clamp(-3.0e7, 3.0e7).floor().to_i32()]
+}
+/// The middle of a cell in metres.
+pub fn Map.middle_of(m: Map, c: [i32; 3]) -> math.Vec3 { math.Vec3.new(c[0].to_f32() + 0.5, c[1].to_f32() + 0.5, c[2].to_f32() + 0.5).scale(m.cell) }
+
+/// Adds a chunk made elsewhere, or takes the place of the one there.
+fn Map.put_chunk(mut m: Map, move c: Chunk) -> u64 {
+    let at = c.at
+    let i = if m.slot(at[0], at[1], at[2]) is .Some(i) {
+        c.rev = m.chunks[i].rev + 1
+        c.light_rev = m.chunks[i].light_rev + 1
+        m.chunks[i] = move c
+        i
+    } else if m.free.len() > 0 {
+        let i = m.free[m.free.len() - 1].to_u64()
+        m.free.truncate(m.free.len() - 1)
+        c.rev = m.chunks[i].rev + 1
+        c.light_rev = m.chunks[i].light_rev + 1
+        m.chunks[i] = move c
+        m.at.insert(key_of(at[0], at[1], at[2]), i.to_u32())
+        i
+    } else {
+        m.chunks.push(move c)
+        m.at.insert(key_of(at[0], at[1], at[2]), (m.chunks.len() - 1).to_u32())
+        m.chunks.len() - 1
+    }
+    for d in NEAR { m.touch([at[0] + d[0], at[1] + d[1], at[2] + d[2]]) }
+    i
+}
+const NEAR: [[i32; 3]; 6] = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]
+fn Map.touch(mut m: Map, at: [i32; 3]) { if m.slot(at[0], at[1], at[2]) is .Some(i) { m.chunks[i].rev += 1 } }
+/// The chunk at a place, made of air (or as the recipe has it) when it is not there.
+fn Map.need(mut m: Map, at: [i32; 3]) -> Option<u64> {
+    if at[0].abs() > 1000000 || at[1].abs() > 30000 || at[2].abs() > 1000000 { return .None }
+    if m.slot(at[0], at[1], at[2]) is .Some(i) { return .Some(i) }
+    // In a world with a recipe only `follow` loads: a change there would be lost under what comes later.
+    if m.recipe is .Some(r) { if at[1] <= r.high_chunk() { return .None } }
+    .Some(m.put_chunk(Chunk { at }))
+}
+
+/// Everything a change of cells brings with it. `lo` and `hi` are the first and last cell changed.
+fn Map.changed(mut m: Map, lo: [i32; 3], hi: [i32; 3]) {
+    let (a, b) = ([chunk_of(lo[0] - 1), chunk_of(lo[1] - 1), chunk_of(lo[2] - 1)], [chunk_of(hi[0] + 1), chunk_of(hi[1] + 1), chunk_of(hi[2] + 1)])
+    for z in a[2]..=b[2] { for y in a[1]..=b[1] { for x in a[0]..=b[0] { m.touch([x, y, z]) } } }
+    if !m.light { return }
+    // Daylight falls straight down, so what a change lets in or shuts out reaches as deep as the next roof.
+    let (low, high) = (lo[1], hi[1])
+    for cz in chunk_of(lo[2])..=chunk_of(hi[2]) { for cx in chunk_of(lo[0])..=chunk_of(hi[0]) {
+        let old = m.tops.get_cloned(key_of(cx, 0, cz))
+        m.count_top(cx, cz, std.num.max(lo[0] - cx * 32, 0), std.num.min(hi[0] - cx * 32, 31), std.num.max(lo[2] - cz * 32, 0), std.num.min(hi[2] - cz * 32, 31))
+        let now = m.tops.get_view(key_of(cx, 0, cz))
+        for i in 0..1024u64 {
+            let (p, q) = (if old is .Some(o) { o[i] } else { DEEP }, if now is .Some(o) { o[i] } else { DEEP })
+            if p == q { continue }
+            low = std.num.min(low, std.num.max(std.num.min(p, q), lo[1] - 512))
+            high = std.num.max(high, std.num.max(p, q))
+        }
+    } }
+    let (a, b) = ([chunk_of(lo[0] - 15), chunk_of(low - 15), chunk_of(lo[2] - 15)], [chunk_of(hi[0] + 15), chunk_of(high + 15), chunk_of(hi[2] + 15)])
+    for z in a[2]..=b[2] { for y in a[1]..=b[1] { for x in a[0]..=b[0] { if m.slot(x, y, z) is .Some(i) { m.chunks[i].light_rev += 1 } } } }
+}
+/// Finds the highest cell that stops daylight, for the columns `x0..=x1`, `z0..=z1` of a chunk's width.
+fn Map.count_top(mut m: Map, cx: i32, cz: i32, x0: i32, x1: i32, z0: i32, z1: i32) {
+    let slots: Vec<u64> = []
+    match m.recipe {
+        .Some(r) => for cy in r.low_chunk()..=r.high_chunk() + 4 { if m.slot(cx, cy, cz) is .Some(i) { slots.push(i) } }
+        .None => for i in 0..m.chunks.len() { if m.chunks[i].live && m.chunks[i].at[0] == cx && m.chunks[i].at[2] == cz { slots.push(i) } }
+    }
+    let out = m.tops.remove(key_of(cx, 0, cz)) ?? Vec.filled(1024, DEEP)
+    for z in z0..=z1 { for x in x0..=x1 { out[(z * 32 + x).to_u64()] = DEEP } }
+    for i in slots {
+        let base = m.chunks[i].at[1] * 32
+        let whole = m.chunks[i].cells.len() == 0
+        if whole && m.forms[m.chunks[i].fill.to_u64()] != 1 { continue }
+        for z in z0..=z1 { for x in x0..=x1 {
+            let k = (z * 32 + x).to_u64()
+            if out[k] >= base + 31 { continue }
+            let y = 31i32
+            while y >= 0 && !whole && m.forms[m.chunks[i].cells[index(x, y, z)].to_u64()] != 1 { y -= 1 }
+            if y >= 0 { out[k] = std.num.max(out[k], base + y) }
+        } }
+    }
+    m.tops.insert(key_of(cx, 0, cz), out)
+}
+fn i32_max() -> i32 { std.i32.MAX }
+fn Map.count_tops(mut m: Map) {
+    if !m.light { return }
+    m.tops = std.Map.new()
+    let seen: Vec<[i32; 3]> = [c.at for c in m.chunks if c.live]
+    for a in seen { if !m.tops.contains(key_of(a[0], 0, a[2])) { m.count_top(a[0], a[2], 0, 31, 0, 31) } }
+}
+
+/// Puts a block into one cell and says what was there. Nothing happens where nothing is loaded; then it answers `UNKNOWN`.
+pub fn Map.set(mut m: Map, x: i32, y: i32, z: i32, b: u8) -> u8 {
+    let .Some(i) = m.need([chunk_of(x), chunk_of(y), chunk_of(z)]) else { return UNKNOWN }
+    let k = index(in_chunk(x), in_chunk(y), in_chunk(z))
+    let was = m.chunks[i].get(k)
+    if was == b || b.to_u64() >= m.palette.blocks.len() { return was }
+    m.chunks[i].open()
+    m.chunks[i].cells[k] = b
+    m.chunks[i].edited = true
+    m.chunks[i].parts.ready = false
+    m.changed([x, y, z], [x, y, z])
+    m.shake([x, y, z], [x, y, z], b == AIR)
+    was
+}
+fn Chunk.open(mut c: Chunk) { if c.cells.len() == 0 { c.cells = Vec.filled(CELLS, c.fill) } }
+/// Goes back to one number where all cells are alike.
+fn Chunk.close(mut c: Chunk) {
+    if c.cells.len() == 0 { return }
+    let f = c.cells[0]
+    for b in c.cells { if b != f { return } }
+    c.fill = f
+    c.cells = []
+}
+
+/// Goes through the cells of a box and gives each what `f(x, y, z, block)` answers. Returns how many changed.
+pub fn Map.edit(mut m: Map, lo: [i32; 3], hi: [i32; 3], f: |i32, i32, i32, u8| -> u8) -> u64 {
+    let count: u64 = 0
+    let (from, to) = ([i32_max(); 3], [-i32_max(); 3])
+    let known = m.palette.blocks.len()
+    let gone = false
+    for cz in chunk_of(lo[2])..=chunk_of(hi[2]) { for cy in chunk_of(lo[1])..=chunk_of(hi[1]) { for cx in chunk_of(lo[0])..=chunk_of(hi[0]) {
+        let there = m.slot(cx, cy, cz)
+        let i = there ?? m.chunks.len()
+        let blank = there is .None
+        if blank && m.recipe is .Some(r) { if cy <= r.high_chunk() { continue } }
+        let own: Vec<(u64, u8)> = []
+        for z in std.num.max(lo[2], cz * 32)..=std.num.min(hi[2], cz * 32 + 31) { for y in std.num.max(lo[1], cy * 32)..=std.num.min(hi[1], cy * 32 + 31) { for x in std.num.max(lo[0], cx * 32)..=std.num.min(hi[0], cx * 32 + 31) {
+            let k = index(in_chunk(x), in_chunk(y), in_chunk(z))
+            let was = if blank { AIR } else { m.chunks[i].get(k) }
+            let now = f(x, y, z, was)
+            if now == was || now.to_u64() >= known { continue }
+            own.push((k, now))
+            if now == AIR { gone = true }
+            from = [std.num.min(from[0], x), std.num.min(from[1], y), std.num.min(from[2], z)]
+            to = [std.num.max(to[0], x), std.num.max(to[1], y), std.num.max(to[2], z)]
+        } } }
+        if own.len() == 0 { continue }
+        let .Some(j) = m.need([cx, cy, cz]) else { continue }
+        count += own.len()
+        m.chunks[j].open()
+        for o in own { m.chunks[j].cells[o.0] = o.1 }
+        m.chunks[j].edited = true
+        m.chunks[j].parts.ready = false
+        m.chunks[j].close()
+    } } }
+    if count > 0 {
+        m.changed(from, to)
+        m.shake(from, to, gone)
+    }
+    count
+}
+/// Fills a box of cells.
+pub fn Map.fill(mut m: Map, lo: [i32; 3], hi: [i32; 3], b: u8) -> u64 { m.edit(lo, hi) { _x, _y, _z, _was => b } }
+
+/// What was dug out: how much of each block, and where some of it was, for dust and crumbs.
+pub struct Dug {
+    /// Cells taken away.
+    pub count: u64 = 0
+    /// Cells of each block, by number.
+    pub of: Vec<u32> = []
+    pub kilograms: f32 = 0.0
+    /// Up to 64 of the cells, spread over the hole: the middle in metres and the block.
+    pub some: Vec<(math.Vec3, u8)> = []
+    /// First and last cell of the hole.
+    pub lo: [i32; 3] = [0, 0, 0]
+    pub hi: [i32; 3] = [-1, -1, -1]
+}
+/// The block there was most of.
+pub fn Dug.most(d: Dug) -> u8 {
+    let best: u64 = 0
+    for i in 0..d.of.len() { if d.of[i] > d.of[best] { best = i } }
+    best.to_u8()
+}
+/// A blow or a blast: takes away what is softer than `power`, which fades to the rim of a ball of `radius` metres. The rim is
+/// ragged, by a pattern that depends on the cells alone. `power: 1000` digs a clean hole; blocks with `hard` below 0 stay.
+pub fn Map.dig(mut m: Map, at: math.Vec3, radius: f32, power: f32) -> Dug {
+    let d = Dug { of: Vec.filled(256, 0u32), lo: [i32_max(); 3], hi: [-i32_max(); 3] }
+    if !(radius > 0.0) || !(radius < 1.0e5) { return d }
+    let hard: Vec<f32> = [if b.form is .Air { -1.0 } else { b.hard } for b in m.palette.blocks]
+    let weight: Vec<f32> = [b.density * m.cell * m.cell * m.cell for b in m.palette.blocks]
+    let c = at.scale(1.0 / m.cell)
+    let r = radius / m.cell
+    let (lo, hi) = (m.cell_at(at.sub(math.Vec3.splat(radius))), m.cell_at(at.add(math.Vec3.splat(radius))))
+    let each = std.f32.max(r * r * r * 4.2 / 64.0, 1.0)
+    let due: f32 = 0.0
+    let cell = m.cell
+    let n = m.edit(lo, hi) { x, y, z, was =>
+        if was == AIR || was == UNKNOWN || hard[was.to_u64()] < 0.0 { was } else {
+            let p = math.Vec3.new(x.to_f32() + 0.5, y.to_f32() + 0.5, z.to_f32() + 0.5)
+            let t = p.distance(c) / r + (unit(hash(x, y, z, 77)) - 0.5) * 0.25
+            if t >= 1.0 || power * (1.0 - t * t) < hard[was.to_u64()] { was } else {
+                d.of[was.to_u64()] += 1
+                d.kilograms += weight[was.to_u64()]
+                d.lo = [std.num.min(d.lo[0], x), std.num.min(d.lo[1], y), std.num.min(d.lo[2], z)]
+                d.hi = [std.num.max(d.hi[0], x), std.num.max(d.hi[1], y), std.num.max(d.hi[2], z)]
+                if due <= 0.0 && d.some.len() < 64 {
+                    d.some.push((p.scale(cell), was))
+                    due += each
+                }
+                due -= 1.0
+                AIR
+            }
+        }
+    }
+    d.count = n
+    d
+}
+
+/// What a ray met: `hit.pos` and `hit.nrm` as in every other system, the cell, its block, and the free cell before it, where a
+/// new block would go. `hit.id` is the block's number.
+@derive(Copy) pub struct Aim { pub hit: geo.Hit, pub cell: [i32; 3], pub before: [i32; 3], pub block: u8 }
+/// The first cell a ray meets within `max` metres. `dir` must be a unit vector. Soft blocks are passed through unless `soft` is set:
+/// plants then count, water never does.
+pub fn Map.ray(m: Map, from: math.Vec3, dir: math.Vec3, max: f32, soft: bool) -> Option<Aim> {
+    let (o, d) = ([from.x / m.cell, from.y / m.cell, from.z / m.cell], [dir.x, dir.y, dir.z])
+    if !(o[0].abs() + o[1].abs() + o[2].abs() < 3.0e7) || !(d[0].abs() + d[1].abs() + d[2].abs() < 10.0) { return .None }
+    let at = [o[0].floor().to_i32(), o[1].floor().to_i32(), o[2].floor().to_i32()]
+    let (step, next, gap) = ([1i32; 3], [0.0f32; 3], [0.0f32; 3])
+    for k in 0..3u64 {
+        let inv = if d[k].abs() < 1.0e-9 { 1.0e9f32 } else { 1.0 / d[k].abs() }
+        if d[k] < 0.0 { step[k] = -1 }
+        next[k] = (if d[k] < 0.0 { o[k] - at[k].to_f32() } else { at[k].to_f32() + 1.0 - o[k] }) * inv
+        gap[k] = inv
+    }
+    let (t, axis, far, was) = (0.0f32, 3u64, max / m.cell, at)
+    loop {
+        let b = m.get(at[0], at[1], at[2])
+        if b != AIR && b != UNKNOWN {
+            let k = m.palette.blocks[b.to_u64()]
+            if !k.soft || (soft && k.form is .Plant) {
+                let n = [0.0f32; 3]
+                if axis < 3 { n[axis] = -step[axis].to_f32() }
+                let nrm = if axis < 3 { math.Vec3.new(n[0], n[1], n[2]) } else { dir.neg() }
+                return .Some(Aim { hit: geo.Hit { t: t * m.cell, pos: from.add(dir.scale(t * m.cell)), nrm, id: b.to_u32(), ground: k.ground }, cell: at, before: was, block: b })
+            }
+        }
+        axis = if next[0] <= next[1] && next[0] <= next[2] { 0 } else if next[1] <= next[2] { 1 } else { 2 }
+        t = next[axis]
+        if t > far { return .None }
+        next[axis] += gap[axis]
+        was = at
+        at[axis] += step[axis]
+    }
+    .None
+}
+/// The top of the highest firm cell at or below `from` metres, for setting things down.
+pub fn Map.floor(m: Map, x: f32, z: f32, from: f32) -> Option<f32> {
+    if m.ray(math.Vec3.new(x, from, z), math.Vec3.new(0.0, -1.0, 0.0), 4000.0 * m.cell, false) is .Some(a) { .Some(a.hit.pos.y) } else { .None }
+}
+
+/// A copy of the cells of a chunk with `rim` cells of its neighbours all round, x fastest.
+fn Map.window(m: Map, at: [i32; 3], rim: i32) -> Vec<u8> {
+    let n = 32 + 2 * rim
+    let out: Vec<u8> = Vec.filled((n * n * n).to_u64(), 0u8)
+    for dz in -1..=1i32 { for dy in -1..=1i32 { for dx in -1..=1i32 {
+        let s = m.slot(at[0] + dx, at[1] + dy, at[2] + dz)
+        // First cell and count along each axis, in the window.
+        let (x0, x1) = span(dx, rim)
+        let (y0, y1) = span(dy, rim)
+        let (z0, z1) = span(dz, rim)
+        let fill = if s is .Some(i) { if m.chunks[i].cells.len() == 0 { m.chunks[i].fill } else { 0 } } else { m.outside(at[1] + dy) }
+        let whole = if s is .Some(i) { m.chunks[i].cells.len() == 0 } else { true }
+        if whole {
+            if fill == 0 { continue }
+            for z in z0..z1 { for y in y0..y1 {
+                let k = ((z * n + y) * n).to_u64()
+                for x in x0..x1 { out[k + x.to_u64()] = fill }
+            } }
+            continue
+        }
+        let c = m.chunks[s ?? 0].cells.view_of()
+        for z in z0..z1 { for y in y0..y1 {
+            let k = ((z * n + y) * n + x0).to_u64()
+            let j = index(in_chunk(x0 - rim), in_chunk(y - rim), in_chunk(z - rim))
+            for x in 0..(x1 - x0).to_u64() { out[k + x] = c[j + x] }
+        } }
+    } } }
+    out
+}
+fn span(d: i32, rim: i32) -> (i32, i32) { if d < 0 { (0, rim) } else if d == 0 { (rim, rim + 32) } else { (rim + 32, 2 * rim + 32) } }
+/// The firm cells of a chunk as physics wants them (`phys.GridDesc`): one word for each of 34 x 34 rows along x, bit `x + 1` for cell x,
+/// with the neighbours' cells in the rim; and the surface kind of every cell. `None` when nothing in it is firm.
+pub fn Map.firm_rows(m: Map, i: u64) -> Option<(Vec<u64>, Vec<u8>)> {
+    let c = m.chunks[i]
+    let firm = m.palette.firm()
+    firm[UNKNOWN.to_u64()] = true
+    if c.cells.len() == 0 && !firm[c.fill.to_u64()] { return .None }
+    let kinds: Vec<u8> = [b.ground.to_u8() for b in m.palette.blocks]
+    let w = m.window(c.at, 1)
+    let rows: Vec<u64> = Vec.filled(1156, 0u64)
+    let any = false
+    for r in 0..1156u64 {
+        let bits: u64 = 0
+        for x in 0..34u64 { if firm[w[r * 34 + x].to_u64()] { bits |= 1u64 << x } }
+        rows[r] = bits
+        any = any || (bits & 0x1fffffffe != 0 && r % 34 > 0 && r % 34 < 33 && r >= 34 && r < 1122)
+    }
+    if !any { return .None }
+    .Some((rows, [kinds[c.get(k).to_u64()] for k in 0..CELLS]))
+}

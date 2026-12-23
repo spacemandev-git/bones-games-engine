@@ -1,0 +1,148 @@
+namespace voxel
+
+/// Rim of cells around a chunk from which light can still reach into it.
+const RIM: i32 = 15
+const SPAN: i32 = 62
+const SPAN2: i32 = 3844
+
+/// Light in the cells of a chunk, x fastest: red, green, blue of lamps and whether the cell is open, four bytes a cell; and daylight, one
+/// byte. Closed cells hold 0 everywhere, so that a blend of neighbours can be divided by the share of open ones.
+struct Glow { lamp: Vec<u8>, sky: Vec<u8> }
+
+/// How bright a level is: 15 full, 0 dark. The eye sees about even steps.
+fn bright(l: u8) -> u8 {
+    let t = l.to_f32() / 15.0
+    (t * t.sqrt() * 255.0 + 0.5).to_u8()
+}
+fn Map.glow(m: Map, at: [i32; 3]) -> Glow {
+    let g = Glow { lamp: Vec.filled(CELLS * 4, 0u8), sky: Vec.filled(CELLS, 0u8) }
+    if !m.light {
+        let own = m.slot(at[0], at[1], at[2])
+        for i in 0..CELLS {
+            let b = if own is .Some(k) { m.chunks[k].get(i) } else { m.outside(at[1]) }
+            if m.forms[b.to_u64()] == 1 { continue }
+            g.lamp[i * 4 + 3] = 255
+            g.sky[i] = 255
+        }
+        return g
+    }
+    // The highest closed cell over each column of the window, in its own cells.
+    let tops: Vec<i32> = Vec.filled(SPAN2.to_u64(), DEEP)
+    let (lowest, highest) = (i32_max(), DEEP)
+    for cz in -1..=1i32 { for cx in -1..=1i32 {
+        let (x0, x1) = span(cx, RIM)
+        let (z0, z1) = span(cz, RIM)
+        let t = m.tops.get_view(key_of(at[0] + cx, 0, at[2] + cz))
+        for z in z0..z1 { for x in x0..x1 {
+            let h = if t is .Some(v) { v[(in_chunk(z - RIM) * 32 + in_chunk(x - RIM)).to_u64()] } else if m.recipe is .Some(_) { i32_max() / 2 } else { DEEP }
+            let k = std.num.max(h - at[1] * 32 + RIM, -1)
+            tops[(z * SPAN + x).to_u64()] = k
+            lowest = std.num.min(lowest, k)
+            highest = std.num.max(highest, k)
+        } }
+    } }
+    // All of the window lies in the open.
+    if highest < 0 && !m.lit_near(at) {
+        for i in 0..CELLS {
+            g.lamp[i * 4 + 3] = 255
+            g.sky[i] = 255
+        }
+        return g
+    }
+    let w = m.window(at, RIM)
+    let shut: Vec<bool> = [f == 1 for f in m.forms]
+    let level: Vec<u8> = Vec.filled(w.len(), 0u8)
+    let line: Vec<u32> = []
+    for z in 0..SPAN { for x in 0..SPAN {
+        let top = tops[(z * SPAN + x).to_u64()]
+        // Daylight has to spread sideways only below the highest neighbour.
+        let near = top
+        if x > 0 { near = std.num.max(near, tops[(z * SPAN + x - 1).to_u64()]) }
+        if x < SPAN - 1 { near = std.num.max(near, tops[(z * SPAN + x + 1).to_u64()]) }
+        if z > 0 { near = std.num.max(near, tops[((z - 1) * SPAN + x).to_u64()]) }
+        if z < SPAN - 1 { near = std.num.max(near, tops[((z + 1) * SPAN + x).to_u64()]) }
+        for y in top + 1..SPAN {
+            let i = ((z * SPAN + y) * SPAN + x).to_u64()
+            if shut[w[i].to_u64()] { continue }
+            level[i] = 15
+            if y <= near + 1 { line.push(i.to_u32()) }
+        }
+    } }
+    spread(w, shut, mut level, mut line, 1)
+    for z in 0..32i32 { for y in 0..32i32 { for x in 0..32i32 {
+        let i = (((z + RIM) * SPAN + y + RIM) * SPAN + x + RIM).to_u64()
+        if shut[w[i].to_u64()] { continue }
+        let k = index(x, y, z)
+        g.sky[k] = bright(level[i])
+        g.lamp[k * 4 + 3] = 255
+    } } }
+    let lamps: Vec<bool> = Vec.filled(256, false)
+    for i in 1..m.palette.blocks.len() {
+        let v = m.palette.blocks[i].light
+        lamps[i] = v.x + v.y + v.z > 0.0
+    }
+    let lit: Vec<u32> = []
+    for i in 0..w.len() { if lamps[w[i].to_u64()] { lit.push(i.to_u32()) } }
+    if lit.len() == 0 { return g }
+    for c in 0..3u64 {
+        // Each colour runs out by itself, so a warm lamp turns redder with distance.
+        for i in 0..level.len() { level[i] = 0 }
+        line.clear()
+        for i in lit {
+            let v = m.palette.blocks[w[i.to_u64()].to_u64()].light
+            let s = if c == 0 { v.x } else if c == 1 { v.y } else { v.z }
+            let l = (clamp01(s).sqrt() * 240.0 + 0.5).to_u8()
+            if l < 17 { continue }
+            level[i.to_u64()] = l
+            line.push(i)
+        }
+        spread(w, shut, mut level, mut line, 16)
+        for z in 0..32i32 { for y in 0..32i32 { for x in 0..32i32 {
+            let i = (((z + RIM) * SPAN + y + RIM) * SPAN + x + RIM).to_u64()
+            if shut[w[i].to_u64()] || level[i] == 0 { continue }
+            let t = level[i].to_f32() / 240.0
+            g.lamp[index(x, y, z) * 4 + c] = (t * t * 255.0 + 0.5).to_u8()
+        } } }
+    }
+    g
+}
+/// Lets light run from the cells in `line` to all open neighbours, losing `loss` a step.
+fn spread(w: Vec<u8>, shut: Vec<bool>, mut level: Vec<u8>, mut line: Vec<u32>, loss: u8) {
+    let at: u64 = 0
+    while at < line.len() {
+        let i = line[at].to_u64()
+        at += 1
+        let l = level[i]
+        if l <= loss { continue }
+        let next = l - loss
+        let (x, y, z) = (i % 62, i / 62 % 62, i / 3844)
+        if x > 0 { run(w, shut, mut level, mut line, i - 1, next) }
+        if x < 61 { run(w, shut, mut level, mut line, i + 1, next) }
+        if y > 0 { run(w, shut, mut level, mut line, i - 62, next) }
+        if y < 61 { run(w, shut, mut level, mut line, i + 62, next) }
+        if z > 0 { run(w, shut, mut level, mut line, i - 3844, next) }
+        if z < 61 { run(w, shut, mut level, mut line, i + 3844, next) }
+    }
+}
+@inline fn run(w: Vec<u8>, shut: Vec<bool>, mut level: Vec<u8>, mut line: Vec<u32>, i: u64, l: u8) {
+    if level[i] >= l || shut[w[i].to_u64()] { return }
+    level[i] = l
+    line.push(i.to_u32())
+}
+/// Whether any block that gives light may lie in the chunks around.
+fn Map.lit_near(m: Map, at: [i32; 3]) -> bool {
+    for z in -1..=1i32 { for y in -1..=1i32 { for x in -1..=1i32 {
+        let .Some(i) = m.slot(at[0] + x, at[1] + y, at[2] + z) else { continue }
+        // A chunk of nothing but air is the common case up there.
+        if m.chunks[i].cells.len() > 0 || m.chunks[i].fill != AIR { return true }
+    } } }
+    false
+}
+/// Daylight and lamplight at a place, 0 to 1 each: for creatures that shun the light, or for what stands in a cave.
+pub fn Map.light_at(m: Map, p: math.Vec3) -> (f32, math.Vec3) {
+    let c = m.cell_at(p)
+    if m.firm(c[0], c[1], c[2]) { return (0.0, math.Vec3.ZERO) }
+    let g = m.glow([chunk_of(c[0]), chunk_of(c[1]), chunk_of(c[2])])
+    let i = index(in_chunk(c[0]), in_chunk(c[1]), in_chunk(c[2]))
+    (g.sky[i].to_f32() / 255.0, math.Vec3.new(g.lamp[i * 4].to_f32(), g.lamp[i * 4 + 1].to_f32(), g.lamp[i * 4 + 2].to_f32()).scale(1.0 / 255.0))
+}

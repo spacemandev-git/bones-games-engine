@@ -1,0 +1,200 @@
+namespace voxel
+
+/// Faces of up to 32 cells a side, two words each, in runs: `from[k]..from[k + 1]` with k 0 to 5 for solid faces towards +x -x +y -y +z
+/// -z, 6 to 11 the same for holed ones, 12 for plants, 13 for what one sees through.
+///
+/// First word, from the lowest bit: x 5, y 5, z 5, width - 1 5, height - 1 5, face 3, lowered 1, daylight 3. Second word: the block.
+/// A plant is two faces of number 6, one for each diagonal, told apart by the width.
+struct Skin { words: Vec<u32> = [], from: [u32; 15] = [0; 15] }
+
+/// Neighbour of a cell in a window of 34, by face.
+const OUT: [i64; 6] = [1, -1, 34, -34, 1156, -1156]
+@inline fn win(x: u64, y: u64, z: u64) -> u64 { ((z + 1) * 34 + y + 1) * 34 + x + 1 }
+
+/// Makes the faces of a window of 34 cells a side, of which the outermost are only looked at. `tops` tells how high the column over a
+/// cell is, in the window's cells; empty when that does not matter.
+fn skin_of(w: Vec<u8>, forms: Vec<u8>, wet: Vec<bool>, tops: Vec<i32>) -> Skin {
+    let out = Skin {}
+    // One bit per cell, one word per row along x: solid, holed, clear.
+    let rows: [Vec<u64>; 3] = [Vec.filled(1156, 0u64), Vec.filled(1156, 0u64), Vec.filled(1156, 0u64)]
+    let some = [0u64; 3]
+    let plants: Vec<u32> = []
+    for r in 0..1156u64 {
+        let (a, b, c) = (0u64, 0u64, 0u64)
+        for x in 0..34u64 {
+            match forms[w[r * 34 + x].to_u64()] {
+                1 => a |= 1u64 << x
+                2 => b |= 1u64 << x
+                3 => c |= 1u64 << x
+                4 => if x > 0 && x < 33 && r % 34 > 0 && r % 34 < 33 && r >= 34 && r < 1122 { plants.push((r * 34 + x).to_u32()) }
+                _ => {}
+            }
+        }
+        rows[0][r] = a
+        rows[1][r] = b
+        rows[2][r] = c
+        some[0] |= a
+        some[1] |= b
+        some[2] |= c
+    }
+    let part: u64 = 0
+    for kind in 0..3u64 {
+        if kind == 2 {
+            out.from[12] = (out.words.len() / 2).to_u32()
+            for i in plants {
+                let k = i.to_u64()
+                let (x, y, z) = (k % 34 - 1, k / 34 % 34 - 1, k / 1156 - 1)
+                for turn in 0..2u32 {
+                    out.words.push(x.to_u32() | y.to_u32() << 5 | z.to_u32() << 10 | turn << 15 | 6 << 25 | day(tops, x, y, z) << 29)
+                    out.words.push(w[k].to_u32())
+                }
+            }
+            out.from[13] = (out.words.len() / 2).to_u32()
+        }
+        for face in 0..6u64 {
+            if kind < 2 { out.from[part] = (out.words.len() / 2).to_u32() }
+            part += 1
+            if some[kind] == 0 { continue }
+            // Which faces show, sorted into 32 layers of 32 rows. For faces along x a row runs along z, else along x.
+            let planes: Vec<u32> = Vec.filled(1024, 0u32)
+            for z in 0..32u64 { for y in 0..32u64 {
+                let r = (z + 1) * 34 + y + 1
+                let shut = match face { 0 => rows[0][r] >> 1, 1 => rows[0][r] << 1, 2 => rows[0][r + 1], 3 => rows[0][r - 1], 4 => rows[0][r + 34], _ => rows[0][r - 34] }
+                let bits = ((rows[kind][r] & ~shut) >> 1 & 0xffffffff).to_u32()
+                if kind > 0 && bits != 0 {
+                    // Leaves next to the same leaves and water next to water show no face.
+                    let b = bits
+                    while b != 0 {
+                        let x = b.trailing_zeros().to_u64()
+                        b &= b - 1
+                        let i = win(x, y, z)
+                        if w[(i.to_i64() + OUT[face]).to_u64()] == w[i] { bits &= ~(1u32 << x.to_u32()) }
+                    }
+                }
+                if bits == 0 { continue }
+                if face < 2 {
+                    while bits != 0 {
+                        let x = bits.trailing_zeros().to_u64()
+                        bits &= bits - 1
+                        planes[x * 32 + y] |= 1u32 << z.to_u32()
+                    }
+                } else if face < 4 { planes[y * 32 + z] = bits } else { planes[z * 32 + y] = bits }
+            } }
+            for layer in 0..32u64 { for v in 0..32u64 {
+                while planes[layer * 32 + v] != 0 {
+                    let u = planes[layer * 32 + v].trailing_zeros().to_u64()
+                    let key = look(w, wet, tops, face, layer, u, v)
+                    let wide: u64 = 1
+                    while u + wide < 32 && planes[layer * 32 + v] >> (u + wide).to_u32() & 1 == 1 && look(w, wet, tops, face, layer, u + wide, v) == key { wide += 1 }
+                    let mask = if wide == 32 { 0xffffffffu32 } else { ((1u32 << wide.to_u32()) - 1) << u.to_u32() }
+                    planes[layer * 32 + v] &= ~mask
+                    let high: u64 = 1
+                    while v + high < 32 && planes[layer * 32 + v + high] & mask == mask {
+                        let same = true
+                        for k in 0..wide { if look(w, wet, tops, face, layer, u + k, v + high) != key { same = false } }
+                        if !same { break }
+                        planes[layer * 32 + v + high] &= ~mask
+                        high += 1
+                    }
+                    let (x, y, z) = place(face, layer, u, v)
+                    out.words.push(x.to_u32() | y.to_u32() << 5 | z.to_u32() << 10 | (wide - 1).to_u32() << 15 | (high - 1).to_u32() << 20 | face.to_u32() << 25 | (key >> 8) << 28)
+                    out.words.push(key & 255)
+                }
+            } }
+        }
+    }
+    out.from[14] = (out.words.len() / 2).to_u32()
+    out
+}
+@inline fn place(face: u64, layer: u64, u: u64, v: u64) -> (u64, u64, u64) { if face < 2 { (layer, v, u) } else if face < 4 { (u, layer, v) } else { (u, v, layer) } }
+/// All that two cells must share for one face to cover both: block, lowered water, daylight.
+@inline fn look(w: Vec<u8>, wet: Vec<bool>, tops: Vec<i32>, face: u64, layer: u64, u: u64, v: u64) -> u32 {
+    let (x, y, z) = place(face, layer, u, v)
+    let i = win(x, y, z)
+    let b = w[i]
+    let low = if wet[b.to_u64()] && w[i + 34] != b { 256u32 } else { 0 }
+    b.to_u32() | low | day(tops, x, y, z) << 9
+}
+/// How much daylight a cell has as seen from far away, 0 to 7: less the deeper it lies under the top of its column.
+@inline fn day(tops: Vec<i32>, x: u64, y: u64, z: u64) -> u32 {
+    if tops.len() == 0 { return 7 }
+    let deep = tops[z * 32 + x] - y.to_i32()
+    if deep <= 6 { 7 } else if deep <= 14 { 4 } else { 0 }
+}
+
+/// Faces of a chunk.
+fn Map.skin(m: Map, i: u64) -> Skin {
+    let c = m.chunks[i]
+    if c.cells.len() == 0 {
+        let f = m.forms[c.fill.to_u64()]
+        if f == 0 { return Skin {} }
+        // Solid on all sides: the inside of the ground, most of what there is.
+        if f == 1 {
+            let shut = true
+            for d in NEAR {
+                let n = m.slot(c.at[0] + d[0], c.at[1] + d[1], c.at[2] + d[2])
+                shut = shut && (if n is .Some(k) { m.chunks[k].cells.len() == 0 && m.forms[m.chunks[k].fill.to_u64()] == 1 } else { m.outside(c.at[1] + d[1]) == UNKNOWN })
+            }
+            if shut { return Skin {} }
+        }
+    }
+    let tops: Vec<i32> = []
+    if m.light && m.tops.get_view(key_of(c.at[0], 0, c.at[2])) is .Some(t) { tops = [std.num.max(k, DEEP) - c.at[1] * 32 for k in t.view_of()] }
+    skin_of(m.window(c.at, 1), m.forms, m.palette.wet(), tops)
+}
+/// Per number: whether its surface lies a little below the top of the cell.
+fn Palette.wet(p: Palette) -> Vec<bool> {
+    let out: Vec<bool> = Vec.filled(256, false)
+    for i in 1..p.blocks.len() { out[i] = p.blocks[i].form is .Clear && p.blocks[i].soft }
+    out
+}
+/// Faces of a part of a piece: 32 cells a side from `from` on.
+fn Piece.skin(p: Piece, palette: Palette, forms: Vec<u8>, from: [i32; 3]) -> Skin {
+    let w: Vec<u8> = Vec.filled(39304, AIR)
+    for z in -1..33i32 { for y in -1..33i32 { for x in -1..33i32 { w[((z + 1) * 1156 + (y + 1) * 34 + x + 1).to_u64()] = p.get(from[0] + x, from[1] + y, from[2] + z) } } }
+    skin_of(w, forms, palette.wet(), [])
+}
+
+/// A mesh of the firm cells of a box, for navigation, baking and other things that want triangles. Positions are in metres.
+/// `Material` groups are not made: one mesh, one ground.
+pub fn Map.mesh(m: Map, lo: [i32; 3], hi: [i32; 3]) -> geo.Mesh {
+    let g = geo.Mesh { name: "voxels" }
+    let forms: Vec<u8> = [if f { 1 } else { 0 } for f in m.palette.firm()]
+    forms[UNKNOWN.to_u64()] = 1
+    let dry: Vec<bool> = Vec.filled(256, false)
+    for z in chunk_of(lo[2])..=chunk_of(hi[2]) { for y in chunk_of(lo[1])..=chunk_of(hi[1]) { for x in chunk_of(lo[0])..=chunk_of(hi[0]) {
+        if m.slot(x, y, z) is .None { continue }
+        let w = m.window([x, y, z], 1)
+        // What lies outside the box counts as air, so that the mesh is closed.
+        for i in 0..w.len() {
+            let c = [x * 32 + (i % 34).to_i32() - 1, y * 32 + (i / 34 % 34).to_i32() - 1, z * 32 + (i / 1156).to_i32() - 1]
+            for k in 0..3u64 { if c[k] < lo[k] || c[k] > hi[k] { w[i] = AIR } }
+        }
+        for i in 0..w.len() { if forms[w[i].to_u64()] == 1 { w[i] = 1 } else { w[i] = 0 } }
+        let one: Vec<u8> = Vec.filled(256, 0u8)
+        one[1] = 1
+        let s = skin_of(w, one, dry, [])
+        let at = math.Vec3.new((x * 32).to_f32(), (y * 32).to_f32(), (z * 32).to_f32())
+        for q in 0..s.words.len() / 2 {
+            let c = corners(s.words[q * 2])
+            let n = normal_of((s.words[q * 2] >> 25 & 7).to_u64())
+            let first = g.vertex_count().to_u32()
+            for k in 0..4u64 { let _ = g.add(c[k].add(at).scale(m.cell), n, 0.0, 0.0) }
+            g.tri(first, first + 1, first + 2)
+            g.tri(first, first + 2, first + 3)
+        }
+    } } }
+    g
+}
+fn normal_of(face: u64) -> math.Vec3 { match face { 0 => math.Vec3.new(1.0, 0.0, 0.0), 1 => math.Vec3.new(-1.0, 0.0, 0.0), 2 => math.Vec3.new(0.0, 1.0, 0.0), 3 => math.Vec3.new(0.0, -1.0, 0.0), 4 => math.Vec3.new(0.0, 0.0, 1.0), _ => math.Vec3.new(0.0, 0.0, -1.0) } }
+/// The corners of a packed face in cells, against the clock as seen from outside.
+fn corners(q: u32) -> [math.Vec3; 4] {
+    let face = q >> 25 & 7
+    let (w, h) = ((q >> 15 & 31).to_f32() + 1.0, (q >> 20 & 31).to_f32() + 1.0)
+    let o = math.Vec3.new((q & 31).to_f32(), (q >> 5 & 31).to_f32(), (q >> 10 & 31).to_f32())
+    let (u, v) = if face < 2 { (math.Vec3.new(0.0, 0.0, w), math.Vec3.new(0.0, h, 0.0)) } else if face < 4 { (math.Vec3.new(w, 0.0, 0.0), math.Vec3.new(0.0, 0.0, h)) } else { (math.Vec3.new(w, 0.0, 0.0), math.Vec3.new(0.0, h, 0.0)) }
+    if face & 1 == 0 { o = o.add(normal_of(face.to_u64())) }
+    // u x v points along +z for z faces, but along -x and -y for the others.
+    let turn = face == 0 || face == 2 || face == 5
+    if turn { [o, o.add(v), o.add(u).add(v), o.add(u)] } else { [o, o.add(u), o.add(u).add(v), o.add(v)] }
+}

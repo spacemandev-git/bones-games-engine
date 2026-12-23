@@ -1,0 +1,438 @@
+namespace voxel
+
+/// A run of firm cells in one row of a chunk, and the group it belongs to.
+@derive(Copy) struct Run { from: u8, to: u8, group: u16 }
+/// The groups of firm cells of a chunk that hang together inside it.
+struct Parts {
+    ready: bool = false
+    runs: Vec<Run> = []
+    /// First run of each of the 1,024 rows, and one more.
+    rows: Vec<u32> = []
+    count: u32 = 0
+    /// Per group: whether it holds by itself, as bedrock does.
+    held: Vec<bool> = []
+}
+fn root(mut up: Vec<u32>, i: u32) -> u32 {
+    let k = i
+    while up[k.to_u64()] != k {
+        up[k.to_u64()] = up[up[k.to_u64()].to_u64()]
+        k = up[k.to_u64()]
+    }
+    k
+}
+fn join(mut up: Vec<u32>, a: u32, b: u32) {
+    let (p, q) = (root(mut up, a), root(mut up, b))
+    if p < q { up[q.to_u64()] = p } else { up[p.to_u64()] = q }
+}
+/// Joins the runs of two rows that lie side by side.
+fn join_rows(mut up: Vec<u32>, runs: Vec<Run>, a0: u32, a1: u32, b0: u32, b1: u32) {
+    let (i, j) = (a0, b0)
+    while i < a1 && j < b1 {
+        let (a, b) = (runs[i.to_u64()], runs[j.to_u64()])
+        if a.from <= b.to && b.from <= a.to { join(mut up, i, j) }
+        if a.to < b.to { i += 1 } else { j += 1 }
+    }
+}
+fn Map.part(mut m: Map, slot: u64) {
+    if m.chunks[slot].parts.ready { return }
+    let p = Parts { ready: true, rows: Vec.with_capacity(1025) }
+    let firm = m.palette.firm()
+    let hard: Vec<bool> = [b.hard < 0.0 && !b.soft for b in m.palette.blocks]
+    let c = m.chunks[slot]
+    let up: Vec<u32> = []
+    for row in 0..1024u64 {
+        p.rows.push(p.runs.len().to_u32())
+        let x: u64 = 0
+        while x < 32 {
+            if !firm[c.get(row * 32 + x).to_u64()] {
+                x += 1
+                continue
+            }
+            let from = x
+            while x < 32 && firm[c.get(row * 32 + x).to_u64()] { x += 1 }
+            up.push(p.runs.len().to_u32())
+            p.runs.push(Run { from: from.to_u8(), to: (x - 1).to_u8(), group: 0 })
+        }
+    }
+    p.rows.push(p.runs.len().to_u32())
+    for row in 0..1024u64 {
+        if row % 32 > 0 { join_rows(mut up, p.runs, p.rows[row - 1], p.rows[row], p.rows[row], p.rows[row + 1]) }
+        if row >= 32 { join_rows(mut up, p.runs, p.rows[row - 32], p.rows[row - 31], p.rows[row], p.rows[row + 1]) }
+    }
+    let named: Vec<u16> = Vec.filled(up.len(), 65535u16)
+    for i in 0..up.len() {
+        let r = root(mut up, i.to_u32()).to_u64()
+        if named[r] == 65535 {
+            named[r] = p.count.to_u16()
+            p.count += 1
+            p.held.push(false)
+        }
+        p.runs[i].group = named[r]
+    }
+    let base = m.base - c.at[1] * 32
+    for row in 0..1024u64 { for i in p.rows[row]..p.rows[row + 1] {
+        let r = p.runs[i.to_u64()]
+        let g = r.group.to_u64()
+        if p.held[g] { continue }
+        if (row % 32).to_i32() <= base { p.held[g] = true } else { for x in r.from.to_u64()..=r.to.to_u64() { if hard[c.get(row * 32 + x).to_u64()] { p.held[g] = true } } }
+    } }
+    m.chunks[slot].parts = p
+}
+fn Parts.group(p: Parts, x: i32, y: i32, z: i32) -> Option<u16> {
+    let row = (z * 32 + y).to_u64()
+    for i in p.rows[row]..p.rows[row + 1] {
+        let r = p.runs[i.to_u64()]
+        if x >= r.from.to_i32() && x <= r.to.to_i32() { return .Some(r.group) }
+    }
+    .None
+}
+
+/// Cells that came away from a map, or a thing made of cells that moves by itself. It has its own box of cells, x fastest.
+pub struct Piece {
+    pub size: [i32; 3]
+    pub cells: Vec<u8>
+    /// Where its first cell was in the map.
+    pub at: [i32; 3] = [0, 0, 0]
+    /// Cells that are not air.
+    pub count: u64 = 0
+    pub kilograms: f32 = 0.0
+}
+pub fn Piece.get(p: Piece, x: i32, y: i32, z: i32) -> u8 { if x < 0 || y < 0 || z < 0 || x >= p.size[0] || y >= p.size[1] || z >= p.size[2] { AIR } else { p.cells[((z * p.size[1] + y) * p.size[0] + x).to_u64()] } }
+/// Counts and weighs it anew.
+pub fn Piece.weigh(mut p: Piece, palette: Palette, cell: f32) {
+    p.count = 0
+    p.kilograms = 0.0
+    for b in p.cells {
+        if b == AIR { continue }
+        p.count += 1
+        p.kilograms += palette.blocks[b.to_u64()].density * cell * cell * cell
+    }
+}
+/// The block there is most of.
+pub fn Piece.most(p: Piece) -> u8 {
+    let n = [0u32; 256]
+    for b in p.cells { n[b.to_u64()] += 1 }
+    let best: u64 = 0
+    for i in 1..256u64 { if n[i] > 0 && (best == 0 || n[i] > n[best]) { best = i } }
+    best.to_u8()
+}
+
+/// Longest side of a piece, in cells. What is larger comes down in several.
+pub const PIECE: i32 = 96
+/// Most groups of cells that one look follows before it takes the rest for held. An island of 512 x 512 cells has about 1,000.
+const FAR: u64 = 60000
+
+/// Takes everything out of the map that nothing holds any more, after `set`, `edit` and `dig`. A group of cells holds while it touches
+/// bedrock (`hard` below 0), the layers up to `Map.base`, or ground that is not loaded. Side by side is enough: no weights are reckoned
+/// here. Pieces come in the order of the changes, the same on every machine.
+pub fn Map.loose(mut m: Map) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    let scars = std.mem.take(mut m.scars)
+    if scars.len() == 0 { return out }
+    // Which walk of this look came past a group. What an earlier walk saw holds, since what does not hold is taken out at once.
+    let seen: std.Map<u64, u32> = std.Map.new()
+    for s in scars {
+        for z in s.0[2] - 1..=s.1[2] + 1 { for y in s.0[1] - 1..=s.1[1] + 1 { for x in s.0[0] - 1..=s.1[0] + 1 {
+            let .Some(i) = m.slot(chunk_of(x), chunk_of(y), chunk_of(z)) else { continue }
+            if m.chunks[i].cells.len() == 0 && m.chunks[i].fill == AIR { continue }
+            m.part(i)
+            let .Some(g) = m.chunks[i].parts.group(in_chunk(x), in_chunk(y), in_chunk(z)) else { continue }
+            let key = i << 16 | g.to_u64()
+            if seen.contains(key) { continue }
+            let group = m.flood(key, mut seen)
+            if group.len() > 0 {
+                m.take_out(group, mut out)
+                // The groups of these chunks have new numbers now.
+                seen = std.Map.new()
+            }
+        } } }
+    }
+    out
+}
+/// Goes from a group to all it touches. Empty when they hold.
+fn Map.flood(mut m: Map, from: u64, mut seen: std.Map<u64, u32>) -> Vec<u64> {
+    let own: Vec<u64> = [from]
+    let walk = seen.len().to_u32()
+    seen.insert(from, walk)
+    // Down first, since that is where the ground is.
+    let heap: Vec<u64> = [from]
+    while heap.len() > 0 {
+        let k = heap[heap.len() - 1]
+        heap.truncate(heap.len() - 1)
+        let (slot, g) = (k >> 16, (k & 65535).to_u16())
+        if m.chunks[slot].parts.held[g.to_u64()] || own.len() > FAR { return [] }
+        let at = m.chunks[slot].at
+        for d in [2u64, 0, 1, 4, 5, 3] {
+            let by = NEAR[d]
+            let to = [at[0] + by[0], at[1] + by[1], at[2] + by[2]]
+            let near = m.slot(to[0], to[1], to[2])
+            if near is .None && m.outside(to[1]) == AIR { continue }
+            if near is .Some(n) {
+                if m.chunks[n].cells.len() == 0 && !m.is_firm(m.chunks[n].fill) { continue }
+                m.part(n)
+            }
+            let p = m.chunks[slot].parts
+            for a in 0..32i32 { for b in 0..32i32 {
+                // A cell of this face, and the one across.
+                let (x, y, z): (i32, i32, i32) = if by[0] != 0 { (if by[0] > 0 { 31 } else { 0 }, a, b) } else if by[1] != 0 { (b, if by[1] > 0 { 31 } else { 0 }, a) } else { (b, a, if by[2] > 0 { 31 } else { 0 }) }
+                let .Some(q) = p.group(x, y, z) else { continue }
+                if q != g { continue }
+                let .Some(n) = near else { return [] }
+                let .Some(o) = m.chunks[n].parts.group(in_chunk(x + by[0]), in_chunk(y + by[1]), in_chunk(z + by[2])) else { continue }
+                let key = n << 16 | o.to_u64()
+                if seen.lookup(key) is .Some(w) { if w == walk { continue } else { return [] } }
+                seen.insert(key, walk)
+                own.push(key)
+                heap.push(key)
+            } }
+        }
+    }
+    own
+}
+fn Map.is_firm(m: Map, b: u8) -> bool { b != AIR && (b == UNKNOWN || !m.palette.blocks[b.to_u64()].soft) }
+/// Moves groups of cells out of the map into pieces of at most `PIECE` cells a side.
+fn Map.take_out(mut m: Map, groups: Vec<u64>, mut out: Vec<Piece>) {
+    let cells: Vec<([i32; 3], u8)> = []
+    let (lo, hi) = ([i32_max(); 3], [-i32_max(); 3])
+    for k in groups {
+        let (slot, g) = (k >> 16, (k & 65535).to_u16())
+        let at = m.chunks[slot].at
+        for row in 0..1024u64 { for i in m.chunks[slot].parts.rows[row]..m.chunks[slot].parts.rows[row + 1] {
+            let r = m.chunks[slot].parts.runs[i.to_u64()]
+            if r.group != g { continue }
+            for x in r.from.to_i32()..=r.to.to_i32() {
+                let c = [at[0] * 32 + x, at[1] * 32 + (row % 32).to_i32(), at[2] * 32 + (row / 32).to_i32()]
+                cells.push((c, m.chunks[slot].get(row * 32 + x.to_u64())))
+                for a in 0..3u64 {
+                    lo[a] = std.num.min(lo[a], c[a])
+                    hi[a] = std.num.max(hi[a], c[a])
+                }
+            }
+        } }
+    }
+    let n = [(hi[0] - lo[0]) / PIECE + 1, (hi[1] - lo[1]) / PIECE + 1, (hi[2] - lo[2]) / PIECE + 1]
+    for w in 0..(n[0] * n[1] * n[2]) {
+        let q = [w % n[0], w / n[0] % n[1], w / (n[0] * n[1])]
+        let (a, b) = ([i32_max(); 3], [-i32_max(); 3])
+        let mine: Vec<u64> = []
+        for i in 0..cells.len() {
+            let c = cells[i].0
+            if (c[0] - lo[0]) / PIECE != q[0] || (c[1] - lo[1]) / PIECE != q[1] || (c[2] - lo[2]) / PIECE != q[2] { continue }
+            mine.push(i)
+            for k in 0..3u64 {
+                a[k] = std.num.min(a[k], c[k])
+                b[k] = std.num.max(b[k], c[k])
+            }
+        }
+        if mine.len() == 0 { continue }
+        let size = [b[0] - a[0] + 1, b[1] - a[1] + 1, b[2] - a[2] + 1]
+        let p = Piece { size, at: a, cells: Vec.filled((size[0] * size[1] * size[2]).to_u64(), AIR) }
+        for i in mine {
+            let c = cells[i].0
+            p.cells[(((c[2] - a[2]) * size[1] + c[1] - a[1]) * size[0] + c[0] - a[0]).to_u64()] = cells[i].1
+        }
+        p.weigh(m.palette, m.cell)
+        out.push(p)
+    }
+    for k in groups {
+        let slot = k >> 16
+        if !m.chunks[slot].parts.ready { continue }
+        m.chunks[slot].open()
+        for j in groups {
+            if j >> 16 != slot { continue }
+            let g = (j & 65535).to_u16()
+            for row in 0..1024u64 { for i in m.chunks[slot].parts.rows[row]..m.chunks[slot].parts.rows[row + 1] {
+                let r = m.chunks[slot].parts.runs[i.to_u64()]
+                if r.group == g { for x in r.from.to_u64()..=r.to.to_u64() { m.chunks[slot].cells[row * 32 + x] = AIR } }
+            } }
+        }
+        m.chunks[slot].edited = true
+        m.chunks[slot].parts.ready = false
+        m.chunks[slot].close()
+    }
+    m.changed(lo, hi)
+    m.shake(lo, hi, false)
+}
+
+/// Puts the cells of a piece back into the map, turned by nothing: for things that came to rest straight, and for placing models.
+/// Only air and soft cells are taken. Returns how many cells were written.
+pub fn Map.stamp(mut m: Map, p: Piece, at: [i32; 3]) -> u64 {
+    let soft: Vec<bool> = [b.soft for b in m.palette.blocks]
+    m.edit(at, [at[0] + p.size[0] - 1, at[1] + p.size[1] - 1, at[2] + p.size[2] - 1]) { x, y, z, was =>
+        let b = p.get(x - at[0], y - at[1], z - at[2])
+        if b == AIR || was == UNKNOWN || !soft[was.to_u64()] { was } else { b }
+    }
+}
+
+/// Breaks a piece the way `Map.dig` breaks the map. `at` is in metres from the corner of its first cell. What is left may hang
+/// together no longer: `split` tells.
+pub fn Piece.dig(mut p: Piece, palette: Palette, cell: f32, at: math.Vec3, radius: f32, power: f32) -> Dug {
+    let d = Dug { of: Vec.filled(256, 0u32) }
+    if !(radius > 0.0) || !(radius < 1.0e5) { return d }
+    let c = at.scale(1.0 / cell)
+    let r = radius / cell
+    let each = std.f32.max(r * r * r * 4.2 / 64.0, 1.0)
+    let due: f32 = 0.0
+    let (lo, hi) = ([0i32; 3], [0i32; 3])
+    let q = [c.x, c.y, c.z]
+    for k in 0..3u64 {
+        lo[k] = (q[k] - r).clamp(0.0, 1000.0).floor().to_i32()
+        hi[k] = std.num.min((q[k] + r).clamp(-1.0, 1000.0).floor().to_i32(), p.size[k] - 1)
+    }
+    for z in lo[2]..=hi[2] { for y in lo[1]..=hi[1] { for x in lo[0]..=hi[0] {
+        let i = ((z * p.size[1] + y) * p.size[0] + x).to_u64()
+        let b = p.cells[i]
+        if b == AIR || palette.blocks[b.to_u64()].hard < 0.0 { continue }
+        let v = math.Vec3.new(x.to_f32() + 0.5, y.to_f32() + 0.5, z.to_f32() + 0.5)
+        let t = v.distance(c) / r + (unit(hash(x + p.at[0], y + p.at[1], z + p.at[2], 77)) - 0.5) * 0.25
+        if t >= 1.0 || power * (1.0 - t * t) < palette.blocks[b.to_u64()].hard { continue }
+        p.cells[i] = AIR
+        d.count += 1
+        d.of[b.to_u64()] += 1
+        d.kilograms += palette.blocks[b.to_u64()].density * cell * cell * cell
+        if due <= 0.0 && d.some.len() < 64 {
+            d.some.push((v.scale(cell), b))
+            due += each
+        }
+        due -= 1.0
+    } } }
+    p.weigh(palette, cell)
+    d
+}
+/// The parts of a piece that hang together, largest first. `at` of each counts from the same place as before.
+pub fn Piece.split(p: Piece, palette: Palette, cell: f32) -> Vec<Piece> {
+    let (nx, ny, nz) = (p.size[0].to_u64(), p.size[1].to_u64(), p.size[2].to_u64())
+    let mark: Vec<u32> = Vec.filled(p.cells.len(), 0u32)
+    let out: Vec<Piece> = []
+    let stack: Vec<u32> = []
+    let n: u32 = 0
+    for s in 0..p.cells.len() {
+        if p.cells[s] == AIR || mark[s] != 0 { continue }
+        n += 1
+        mark[s] = n
+        stack.push(s.to_u32())
+        let own: Vec<u32> = []
+        while stack.len() > 0 {
+            let i = stack[stack.len() - 1].to_u64()
+            stack.truncate(stack.len() - 1)
+            own.push(i.to_u32())
+            let (x, y, z) = (i % nx, i / nx % ny, i / (nx * ny))
+            if x > 0 { reach(p.cells, mut mark, mut stack, i - 1, n) }
+            if x + 1 < nx { reach(p.cells, mut mark, mut stack, i + 1, n) }
+            if y > 0 { reach(p.cells, mut mark, mut stack, i - nx, n) }
+            if y + 1 < ny { reach(p.cells, mut mark, mut stack, i + nx, n) }
+            if z > 0 { reach(p.cells, mut mark, mut stack, i - nx * ny, n) }
+            if z + 1 < nz { reach(p.cells, mut mark, mut stack, i + nx * ny, n) }
+        }
+        let (lo, hi) = ([i32_max(); 3], [-i32_max(); 3])
+        for i in own {
+            let c = [(i.to_u64() % nx).to_i32(), (i.to_u64() / nx % ny).to_i32(), (i.to_u64() / (nx * ny)).to_i32()]
+            for k in 0..3u64 {
+                lo[k] = std.num.min(lo[k], c[k])
+                hi[k] = std.num.max(hi[k], c[k])
+            }
+        }
+        let size = [hi[0] - lo[0] + 1, hi[1] - lo[1] + 1, hi[2] - lo[2] + 1]
+        let q = Piece { size, at: [p.at[0] + lo[0], p.at[1] + lo[1], p.at[2] + lo[2]], cells: Vec.filled((size[0] * size[1] * size[2]).to_u64(), AIR) }
+        for i in own {
+            let c = [(i.to_u64() % nx).to_i32() - lo[0], (i.to_u64() / nx % ny).to_i32() - lo[1], (i.to_u64() / (nx * ny)).to_i32() - lo[2]]
+            q.cells[((c[2] * size[1] + c[1]) * size[0] + c[0]).to_u64()] = p.cells[i.to_u64()]
+        }
+        q.weigh(palette, cell)
+        out.push(q)
+    }
+    // Among equals the place decides.
+    out.sort_by { a, b => if a.count > b.count { .Less } else if a.count < b.count { .Greater } else { order(a.at, b.at) } }
+    out
+}
+fn reach(cells: Vec<u8>, mut mark: Vec<u32>, mut stack: Vec<u32>, i: u64, n: u32) {
+    if cells[i] == AIR || mark[i] != 0 { return }
+    mark[i] = n
+    stack.push(i.to_u32())
+}
+/// A box of a piece in metres from the corner of its first cell, and how much of it is filled.
+@derive(Copy) pub struct Brick { pub lo: math.Vec3, pub hi: math.Vec3, pub full: f32 }
+/// Boxes that cover a piece, for collision: exact where `max` boxes are enough, else made from cells of twice, four times … the size.
+pub fn Piece.boxes(p: Piece, cell: f32, max: u64) -> Vec<Brick> {
+    let k = 1i32
+    loop {
+        let own = p.boxes_of(cell, k)
+        if own.len() <= std.num.max(max, 1) || k >= PIECE { return own }
+        k *= 2
+    }
+    []
+}
+fn Piece.boxes_of(p: Piece, cell: f32, k: i32) -> Vec<Brick> {
+    let n = [(p.size[0] + k - 1) / k, (p.size[1] + k - 1) / k, (p.size[2] + k - 1) / k]
+    let full: Vec<u32> = Vec.filled((n[0] * n[1] * n[2]).to_u64(), 0u32)
+    for z in 0..p.size[2] { for y in 0..p.size[1] { for x in 0..p.size[0] { if p.get(x, y, z) != AIR { full[(((z / k) * n[1] + y / k) * n[0] + x / k).to_u64()] += 1 } } } }
+    let need = if k == 1 { 1u32 } else { (k * k * k / 3).to_u32() }
+    let all = true
+    for f in full { if f >= need { all = false } }
+    // A thin sheet may fill no large cell by a third: then every cell with something in it counts.
+    if all { need = 1 }
+    let out: Vec<Brick> = []
+    let end = [p.size[0].to_f32(), p.size[1].to_f32(), p.size[2].to_f32()]
+    for z in 0..n[2] { for y in 0..n[1] { for x in 0..n[0] {
+        let at = ((z * n[1] + y) * n[0] + x).to_u64()
+        if full[at] < need { continue }
+        let (w, h, d) = (1i32, 1i32, 1i32)
+        while x + w < n[0] && full[at + w.to_u64()] >= need { w += 1 }
+        while y + h < n[1] && filled(full, n, x, y + h, z, w, 1, need) { h += 1 }
+        while z + d < n[2] && filled(full, n, x, y, z + d, w, h, need) { d += 1 }
+        let sum: u32 = 0
+        for c in z..z + d { for b in y..y + h { for a in x..x + w {
+            let i = ((c * n[1] + b) * n[0] + a).to_u64()
+            sum += full[i]
+            full[i] = 0
+        } } }
+        let lo = math.Vec3.new((x * k).to_f32(), (y * k).to_f32(), (z * k).to_f32())
+        let hi = math.Vec3.new(std.f32.min(((x + w) * k).to_f32(), end[0]), std.f32.min(((y + h) * k).to_f32(), end[1]), std.f32.min(((z + d) * k).to_f32(), end[2]))
+        let s = hi.sub(lo)
+        out.push(Brick { lo: lo.scale(cell), hi: hi.scale(cell), full: sum.to_f32() / (s.x * s.y * s.z) })
+    } } }
+    out
+}
+fn filled(full: Vec<u32>, n: [i32; 3], x: i32, y: i32, z: i32, w: i32, h: i32, need: u32) -> bool {
+    for b in y..y + h { for a in x..x + w { if full[((z * n[1] + b) * n[0] + a).to_u64()] < need { return false } } }
+    true
+}
+
+// Sand
+
+/// Notes what a change of cells may have set loose.
+fn Map.shake(mut m: Map, lo: [i32; 3], hi: [i32; 3], gone: bool) {
+    // A look walks through the cells of a scar, so a huge edit is left out of it: worlds are made with those.
+    let big = (hi[0] - lo[0] + 1).to_u64() * (hi[1] - lo[1] + 1).to_u64() * (hi[2] - lo[2] + 1).to_u64() > 4000000
+    if gone && !big { m.scars.push((lo, hi)) }
+    if big { return }
+    for z in lo[2]..=hi[2] { for x in lo[0]..=hi[0] { for y in lo[1]..=hi[1] + 1 {
+        if m.shaky.len() >= 4096 { return }
+        if m.falls(m.get(x, y, z)) && m.gives(x, y - 1, z) { m.shaky.push([x, y, z]) }
+    } } }
+}
+fn Map.falls(m: Map, b: u8) -> bool { b != AIR && b != UNKNOWN && m.palette.blocks[b.to_u64()].falls }
+fn Map.gives(m: Map, x: i32, y: i32, z: i32) -> bool {
+    let b = m.get(x, y, z)
+    b != UNKNOWN && (b == AIR || m.palette.blocks[b.to_u64()].soft)
+}
+/// Lets sand and gravel that lost their hold drop by one cell. Call it every tick or two; it costs nothing while all is still.
+/// Returns how many cells moved, up to 512 in one call.
+pub fn Map.sink(mut m: Map) -> u64 {
+    if m.shaky.len() == 0 { return 0 }
+    let now = std.mem.take(mut m.shaky)
+    let moved: u64 = 0
+    for c in now {
+        if moved >= 512 {
+            m.shaky.push(c)
+            continue
+        }
+        let b = m.get(c[0], c[1], c[2])
+        if !m.falls(b) || !m.gives(c[0], c[1] - 1, c[2]) { continue }
+        // `set` notes the cell above, which lost its hold, and the new place of this one while it can fall on.
+        let _ = m.set(c[0], c[1], c[2], AIR)
+        let _ = m.set(c[0], c[1] - 1, c[2], b)
+        moved += 1
+    }
+    moved
+}
