@@ -56,7 +56,7 @@ A shard is a tar file. An episode lies in one shard, its frames in order. Files 
 | … `ids` | uint32, h x w | which object: 0 sky, 1 nobody said, 2 ground, 3 water, 4 plants, 5 to 9 things, people, cars, buildings and road that have one number for all of a kind, 10 cloth, from 256 on single things |
 | … `classes` | uint16, h x w | the number of a class, by name in `classes` of `dataset.json`; 0 nothing, 1 nobody said, from 64 on a game's own |
 | … `normals` | int8, h x w x 3 | direction of the surface in the world, times 127; 0 for sky |
-| … `flow` | float16, h x w x 3 | `x, y`: pixels to where the same spot of the same thing was **in the frame before**, y down. `seen`: 1 when it was to be seen there, else 0 |
+| … `flow` | float16, h x w x 3 | `x, y`: pixels to where the same spot of the same thing was **in the frame before**, y down. `seen`: 1 when it was to be seen there, else 0. Never beyond 65504, the largest float16: a spot that was almost at the lens would be further away |
 | … `marks` | uint8, h x w | a sum: 1 something see-through lies in front of it; 2 nobody described this surface; 4 an edge, where the smoothed picture holds another surface too |
 | `E000123-000456.json` | object | `tick`, `camera`, `state`, `action`, `reward` |
 
