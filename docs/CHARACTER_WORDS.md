@@ -104,8 +104,13 @@ Lengths are metres on a person of 1.86.
 | `lash` | 0 to 1.5 | length |
 | `anger` | -1 to 1.5 | brows drawn down, below 0 lifted; flat planes only |
 | `smile` | -1 to 1.5 | corners of the mouth lifted; flat planes only |
+| `broad` | 0.5 to 2 | width of the nostrils; flat planes only |
+| `wide` | 0.6 to 1.5 | width of the mouth; flat planes only |
+| `hook` | 0 to 1.5 | height of the bridge of the nose; flat planes only |
+| `round` | 0 to 2 | full cheeks and jaw; flat planes only |
+| `long` | 0.8 to 1.3 | length of the lower face; flat planes only |
 | `iris` | 0.4 to 1.8 | size, 1.4 for animals |
-| `age` | -1 to 1.2 | 0 smooth to 1 wrinkled; children below 0 |
+| `age` | -1 to 3 | 0 smooth to 1 wrinkled, above that deep furrows; children below 0 |
 | `freckles` | 0 to 1 | 0 to 1 |
 | `stubble` | 0 to 1 | 0 to 1 |
 | `point` | 0 to 1 | 0 round to 1 pointed ears |
