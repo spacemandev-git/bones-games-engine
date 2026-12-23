@@ -21,6 +21,7 @@ f.finish(mut c); let _ = c.submit()
 - **Shadows**: loop over `f.shadows()`. It adds lamp shadows and redraws far cascades every 2nd and 4th frame. At most 4 lamp views are drawn a frame: lamps that are new or moved first, the rest in turn, those out of sight rarely. Evenly glowing parts (`emissive` of 0.5 or more, no emissive map) throw no lamp shadow, so a bulb does not darken its own lamp. The older `0..gfx.CASCADES` still works, without lamp shadows. A renderer whose `cast(c, cascade)` takes a cascade number must skip `k >= gfx.CASCADES`, or read its matrices from `view_of(c)`.
 - **Indoors**: `Environment.roofs` (0 off, 0.9 suits houses) looks down on 120 m around the eye and takes sky light away under a roof, softly near its edge. One small depth view every 8th frame. A GI volume does it better and replaces it.
 - **Lights**: up to 4096 point and spot lights in 32 x 18 x 24 cells; the 2 points and 12 spots that matter most cast shadows (`Light.shadow` opts out).
+- **Lights with a shape**: `form: .Rect`, `.Disc` or `.Tube` with a `size` makes a window, a softbox, a neon tube, up to 512 in the same cells. See below.
 - **Materials** (`geo.Material`): colour, normal, ORM and emissive maps, cut-outs, blending, clearcoat with flakes over metal, sheen, translucency, glass. Glass and blended parts are sorted. Transmitting material is solid and bends what is behind it; with `alpha: .Blend` too it is a thin wall, for bottles and domes with something inside. `b.add_maps(mesh, baked.material(), baked.maps())` takes textures that are on the GPU already, such as `mat`'s. `env.wetness` wets everything.
 - **Animation**: `b.push_posed(id, m, nodes, weights)` takes the node matrices of `model.pose` and morph weights per mesh, and moves rigid parts, any number of skeletons and morph targets (`geo.Mesh.morphs`) at once; glass too. `push_skinned` takes skinning matrices for one skeleton. Only morphs with a weight cost anything.
 - **Levels of detail**: `b.add_levels([Level { model: fine }, Level { model: coarse, error: 0.02 }], Far {})` gives a handle like any other. Every instance in every pass, sun and lamp shadows included, takes the coarsest level whose `error` in metres stays under `b.detail` pixels. `Far` adds pictures from 64 directions for the far end (11 MB per model at 128 pixels a picture, `Far.NONE` for none); they are lit, fogged, tinted and shadowed like the model. Take `error` from `vgeo.lods`. Without one it is guessed from the triangle count, which suits levels made on purpose (`foliage.Plant.model(0..2)`). Things built from many separate slabs, such as `town` houses, do not survive edge merging: give one level and let the pictures follow. `games/detail_demo` shows both.
@@ -32,6 +33,43 @@ f.finish(mut c); let _ = c.submit()
 - **Timers**: 4..12 are yours (`terrain` takes the one you pass; the `kit` and the demos pass 4). No two systems share a slot: `gfx` has 1..3, 24..46 (`gfx.TIMER_...`: all sun cascades, the first 12 lamp views of a frame), 59 for copies, 60 for the roof view, and 16 and 18 once a late pass is split; `vfx` 13..15, `fluid` coats 17, `sky` 19..23, `gi` 47..51, `vgeo` 52..55, `water` 56, `foliage` 57 and 58, `ui` 61 and 62, `sprite` 63 and 64. Read them by name (`water.TIMER`). Two passes with one slot in a frame show the time of the later one only, so give a second `Vfx` or `Water` a slot of its own. `rhi.TIMER_FRAME` is the whole frame with overlapping passes counted once; `post.target_ms` steers by it. `BONES_TIMES=1` makes a native game print the least and middle time of every pass when it ends, and of "any pass", which is what the frame costs, since passes overlap. It waits for the GPU after each frame, so frames do not overlap; numbers taken without that are up to several times too high.
 - **Behind glass**: inside the late pass and before `b.draw_late`, `if f.begin_behind(mut c, b) { …; f.end_behind(mut c) }` draws things that glass then tints, bends and blurs. Their shader keeps fragments with `p.z < bones_scene_depth.y`, the nearest glass; whatever you draw after the glass drops those. `begin_under(mut c, level)` is the same for water. `engine/vfx` does this for you.
 - **Call `bones_light` once in a shader.** Branches should fill in the surface and meet at one call. A large shader with a second call ran ten times slower on Apple GPUs, for every pixel, even where the second was never reached.
+
+## Lights with a shape, a pattern, a group
+
+```blood
+let u = gfx.Units {}
+lights.push(gfx.Light { pos, dir, range: 14.0, color: gfx.kelvin(6800.0).scale(u.nit(1800.0, 1.6 * 1.5)), form: .Rect, size: math.Vec2.new(1.6, 1.5) })   // a window
+lights.push(gfx.Light { pos, dir: along, range: 6.0, color: pink.scale(8.0), form: .Tube, size: math.Vec2.new(2.4, 0.03), shadow: false })                // a neon tube
+lights.push(gfx.Light { pos, dir, range: 16.0, color: warm.scale(70.0), spot: true, angle: 0.3, picture: f.picture("leaves") })                          // light through a tree
+lights.push(gfx.Light { pos, range: 7.0, color: gfx.kelvin(2900.0).scale(u.lumen(400.0)), profile: f.profile("shade"), contact: 0.3, groups: 2 })
+env.contact = 0.4    env.mirror = 1.0
+```
+
+- **Shape**: a rectangle and a disc face `dir` and shine from that side, or from both with `two_sided`; `up` turns them. A tube lies along `dir`. `color` is the strength straight before the light, so a point light becomes a window and far walls stay as bright. The lamp itself is not drawn: put a glowing mesh there, for a flat light just behind it.
+- **Shadows** of these are soft by the size of the lamp and the distance of what is in the way. One-sided flat lights take one of the 12 spot views, two-sided ones and tubes one of the 2 round ones. The rest shine through things: give them `contact`. What stands within the last 15 % of the way to the lamp throws no soft shadow, so place a window's light before its bars.
+- **Pattern**: `f.profile(name)` (`gfx.PROFILES`) or `f.add_profile(gfx.Profile.from_ies(text)?)` spreads the light like a real lamp; `f.picture(name)` (`gfx.PICTURES`) or `f.add_picture(image)` makes a spot a slide projector. `inner` is the half angle that is fully lit.
+- **Units** are helpers, nothing more: `Units.lumen`, `lumen_spot`, `lumen_flat`, `lumen_tube`, `candela`, `nit` and `sun` (lux) turn real numbers into the ones `gfx` always used, 100 lux to 1; `gfx.kelvin` gives a colour of luminance 1.
+- **Contact shadows** (`Light.contact`, `Environment.contact` for the sun, in metres) walk through the depth of the last picture, 12 steps. **`Environment.mirror`** lets surfaces below a roughness of 0.45 mirror the last picture; where it holds nothing they show the sky or the GI volume as before.
+- **Groups**: `Light.groups` lights only things whose `geo.Material.groups` share a bit. Things have group 1 unless told otherwise.
+
+Off by default, and then every picture is the same to the bit and the shaders are the old ones: the parts for all this are left out until a frame first uses it (`rhi.more`). In one program that drew `render_demo` with both in turn, the opaque pass took 4.4 to 4.7 ms with the old shader, 4.3 with this one, and 5.1 with the parts in it but unused (1280x720, the best tenth of 370 frames each on a busy NVIDIA GPU). So the first such light builds every pipeline again: have one in the first frame, or call `rhi.more()` while loading. In scene files all of this is in the `light`, `sun`, `sky` and `mesh` blocks; `games/scene_view/assets/lamps.scene` has one of each, and `games/light_demo` shows them beside a reference.
+
+How far the light is from the truth, against 16384 small lamps in its place, mean difference in % by roughness (`games/light_demo/gpu_tests.blood`):
+
+| | 0.1 | 0.2 | 0.3 | 0.5 | 0.7 | 1.0 |
+|---|---|---|---|---|---|---|
+| rectangle, matt | 0.8 | 3.0 | 6.2 | 5.3 | 4.0 | 1.8 |
+| rectangle, metal | 0.5 | 3.2 | 5.3 | 10.9 | 8.1 | 5.5 |
+| half under the floor, matt | 3.1 | 0.8 | 1.8 | 5.7 | 4.7 | 2.3 |
+| half under the floor, metal | 3.1 | 0.8 | 3.1 | 7.6 | 8.4 | 2.1 |
+| disc, matt | 1.0 | 2.8 | 6.0 | 5.3 | 3.9 | 1.8 |
+| disc, metal | 0.8 | 2.9 | 5.7 | 11.2 | 8.6 | 5.4 |
+| tube, matt | 2.3 | 3.9 | 6.6 | 5.3 | 3.6 | 2.1 |
+| tube, metal | 5.9 | 3.5 | 5.9 | 12.1 | 7.1 | 5.2 |
+
+What they cost, opaque pass at 1920x1080 with three lights that each reach the whole picture (`light_demo`, a busy NVIDIA GPU, the best tenth of 70 to 180 frames, all in turn in one program): no light 1.3 ms, three points 1.5, three shapes 2.1, with contact shadows 3.3, with mirrors 2.9. Their soft shadows are the dear part: 3.1 ms more for all three.
+
+Limits of these: one colour for the whole shape, no pictures on it. Tubes are dark at their ends. `Light.room` keeps only plain point lights in. Fog, water, fluids, grass and hair see plain lights only; bounce light (`gi`) takes them, but leaves out lights whose groups lack 1 and follows no patterns finer than its volume. Pictures and profiles have one level of detail, so a picture seen from far away can shimmer. Contact shadows and mirrors know what was on screen a frame ago and nothing else. A point light's highlight on a mirror is capped, a shape's is not.
 
 ## Numbers
 
@@ -69,4 +107,4 @@ These older figures are from a loaded M4. Extra load: 300,000 placed instances c
 
 ## Papers
 
-Karis 2013 (split-sum), Ramamoorthi and Hanrahan 2001 (SH irradiance), Krivanek and Colbert 2008 (filtered sampling), Walter 2007 and Heitz 2014 (GGX), Olsson 2012 (clustered shading), Fernando 2005 (PCSS), Jimenez 2016 (GTAO), Bjorge 2015 (dual filter), Chen, Paris and Durand 2007 (bilateral grid), Tokuyoshi and Kaplanyan 2019 (specular antialiasing), Lottes 2009 (FXAA), Estevez and Kulla 2017 (sheen), Brucks 2018 (octahedral impostors).
+Karis 2013 (split-sum), Ramamoorthi and Hanrahan 2001 (SH irradiance), Krivanek and Colbert 2008 (filtered sampling), Walter 2007 and Heitz 2014 (GGX), Olsson 2012 (clustered shading), Fernando 2005 (PCSS), Jimenez 2016 (GTAO), Bjorge 2015 (dual filter), Chen, Paris and Durand 2007 (bilateral grid), Tokuyoshi and Kaplanyan 2019 (specular antialiasing), Lottes 2009 (FXAA), Estevez and Kulla 2017 (sheen), Brucks 2018 (octahedral impostors), Heitz, Dupuy, Hill and Neubelt 2016 (linearly transformed cosines; the table is our own fit, made by `games/light_tables` with Nelder and Mead 1965), Lambert 1760 (light of a polygon), Vogel 1979 (even points on a disc), Wyman, Sloan and Shirley 2013 (colour of a temperature). IES files: LM-63.

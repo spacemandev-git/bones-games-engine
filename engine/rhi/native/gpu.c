@@ -25,7 +25,10 @@ typedef struct { WGPUTexture t; WGPUTextureView v; } TexRec;
 typedef struct { WGPUTextureView v; uint32_t tex; } ViewRec;
 typedef struct { WGPUBindGroup g; uint32_t n, id[32]; uint8_t kind[32]; } GrpRec;
 // With BONES_LAZY=1 a pipeline is compiled when it is first used: `d` and `names` then hold its description, `v`, `f` and `l` what it refers to.
-typedef struct { WGPURenderPipeline r; WGPUComputePipeline c; uint32_t *d; uint8_t *names; size_t dn, nn; WGPUShaderModule v, f; WGPUPipelineLayout l; } PipeRec;
+// The parts of a shader between //#more and //#end are left out until bones_gpu_more: a branch that is never taken still slows a large shader.
+// Until then `mv` and `mf` have the whole text, and a compiled pipeline is `kept` ready to be made again.
+typedef struct { uint32_t refs; WGPUShaderModule whole; size_t n; char text[]; } Whole;
+typedef struct { WGPURenderPipeline r; WGPUComputePipeline c; uint32_t *d; uint8_t *names; size_t dn, nn; WGPUShaderModule v, f; WGPUPipelineLayout l; Whole *mv, *mf; int kept; } PipeRec;
 static PipeRec *pipe_of(uint32_t p);
 typedef struct { WGPUBuffer b; uint64_t size; int done; } Read;
 static WGPUInstance I; static WGPUAdapter A; static WGPUDevice D; static WGPUQueue Q; static WGPUSurface S;
@@ -192,7 +195,20 @@ uint32_t bones_gpu_sampler(const uint32_t *d, size_t n) { if (!D) return 0; SHOR
   if (d[6] > 8) bones_fail("bad comparison %u", d[6]); if (errcount != e) return 0; WGPUSampler x = wgpuDeviceCreateSampler(D, &s); if (errcount != e) { wgpuSamplerRelease(x); return 0; } return put(SAMP, x); }
 // Compiler messages belong to the slot of a shader, and go when it is used again.
 static void message(uint32_t id, char *m) { uint32_t i = id & (SLOTS - 1); if (i >= smsgn) { if (!m) return; smsg = realloc(smsg, (i + 64) * sizeof *smsg); memset(smsg + smsgn, 0, (i + 64 - smsgn) * sizeof *smsg); smsgn = i + 64; } free(smsg[i]); smsg[i] = m; }
-uint32_t bones_gpu_shader(const uint8_t *p, size_t n) { if (!D) return 0; WGPUShaderSourceWGSL w = { .chain = { .sType = WGPUSType_ShaderSourceWGSL }, .code = sv((const char *)p, n) }; WGPUShaderModuleDescriptor d = { .nextInChain = &w.chain }; uint32_t id = put(SHAD, wgpuDeviceCreateShaderModule(D, &d)); message(id, NULL); return id; }
+static WGPUShaderModule module(const char *p, size_t n) { WGPUShaderSourceWGSL w = { .chain = { .sType = WGPUSType_ShaderSourceWGSL }, .code = sv(p, n) }; WGPUShaderModuleDescriptor d = { .nextInChain = &w.chain }; return wgpuDeviceCreateShaderModule(D, &d); }
+static Whole **wholes; static uint32_t wholen; static int more;
+static void drop_whole(Whole *w) { if (!w || --w->refs) return; if (w->whole) wgpuShaderModuleRelease(w->whole); free(w); }
+static void set_whole(uint32_t id, Whole *w) { uint32_t i = id & (SLOTS - 1); if (i >= wholen) { if (!w) return; wholes = realloc(wholes, (i + 64) * sizeof *wholes); memset(wholes + wholen, 0, (i + 64 - wholen) * sizeof *wholes); wholen = i + 64; } drop_whole(wholes[i]); wholes[i] = w; }
+static Whole *whole_of(uint32_t id) { uint32_t i = id & (SLOTS - 1); return id && i < wholen ? wholes[i] : NULL; }
+// The module to build with now; it belongs to the shader.
+static WGPUShaderModule built(Whole *w, WGPUShaderModule m) { if (!more || !w) return m; if (!w->whole) w->whole = module(w->text, w->n); return w->whole; }
+static const char *find(const char *p, const char *end, const char *what) { size_t n = strlen(what); for (; (size_t)(end - p) >= n; p++) if (!memcmp(p, what, n)) return p; return NULL; }
+void bones_gpu_more(void) { more = 1; }
+uint32_t bones_gpu_shader(const uint8_t *p, size_t n) { if (!D) return 0; const char *t = (const char *)p, *end = t + n, *a = more ? NULL : find(t, end, "//#more"); if (!a) { uint32_t id = put(SHAD, module(t, n)); message(id, NULL); set_whole(id, NULL); return id; }
+  Whole *w = malloc(sizeof *w + n); *w = (Whole){ .refs = 1, .n = n }; memcpy(w->text, p, n); char *c = malloc(n); memcpy(c, p, n);
+  // Spaces take their place, so that messages name the right line.
+  while (a) { const char *b = find(a, end, "//#end"); if (!b) b = end; for (const char *q = a; q < b; q++) if (*q != '\n') c[q - t] = ' '; a = find(b, end, "//#more"); }
+  uint32_t id = put(SHAD, module(c, n)); free(c); message(id, NULL); if (id) set_whole(id, w); else drop_whole(w); return id; }
 uint32_t bones_gpu_try_shader(const uint8_t *p, size_t n) { trying = NULL; in_try = 1; uint32_t id = bones_gpu_shader(p, n); in_try = 0; if (!id) { free(trying); return 0; } message(id, trying); return id; }
 int32_t bones_gpu_shader_state(uint32_t id, uint8_t *o, size_t n) { static const char *none = "there is no such shader"; const char *m = get(SHAD, id) ? (id & (SLOTS - 1)) < smsgn ? smsg[id & (SLOTS - 1)] : NULL : none; if (!m) return 0; size_t k = strlen(m); if (k > n) k = n; memcpy(o, m, k); return (int32_t)k; }
 uint32_t bones_gpu_layout(const uint32_t *e, size_t n) { if (!D) return 0; if (n % 6) { bones_fail("layout: %zu words are no whole entries", n); return 0; } uint32_t e0 = errcount; WGPUBindGroupLayoutEntry b[32] = { 0 }; size_t k = n / 6; if (k > 32) { bones_fail("layout: more than 32 entries"); return 0; }
@@ -251,20 +267,22 @@ static WGPUComputePipeline compute_pipe(WGPUShaderModule m, WGPUPipelineLayout L
 static int lazy(void) { static int on = -1; if (on < 0) { const char *e = getenv("BONES_LAZY"); on = e && *e == '1'; } return on; }
 static void *copy(const void *p, size_t n) { void *q = malloc(n ? n : 1); memcpy(q, p, n); return q; }
 // Gives up what a waiting pipeline holds.
-static void forget_pipe(PipeRec *r) { if (!r->names) return; wgpuShaderModuleRelease(r->v); if (r->f) wgpuShaderModuleRelease(r->f); if (r->l) wgpuPipelineLayoutRelease(r->l); free(r->d); free(r->names); r->d = NULL; r->names = NULL; }
+static void forget_pipe(PipeRec *r) { if (!r->names) return; drop_whole(r->mv); drop_whole(r->mf); r->mv = r->mf = NULL; r->kept = 0; wgpuShaderModuleRelease(r->v); if (r->f) wgpuShaderModuleRelease(r->f); if (r->l) wgpuPipelineLayoutRelease(r->l); free(r->d); free(r->names); r->d = NULL; r->names = NULL; }
+static void make_pipe(PipeRec *r) { if (r->r) wgpuRenderPipelineRelease(r->r); if (r->c) wgpuComputePipelineRelease(r->c); r->r = NULL; r->c = NULL; WGPUShaderModule v = built(r->mv, r->v), f = built(r->mf, r->f);
+  if (r->d) r->r = render_pipe(r->d, r->dn, r->names, r->nn, v, f, r->l); else r->c = compute_pipe(v, r->l, r->names, r->nn); if (!more && (r->mv || r->mf) && (r->r || r->c)) r->kept = 1; else forget_pipe(r); }
+// Keeps what a pipeline is made of, and makes it unless that can wait.
+static uint32_t hold_pipe(PipeRec q, Whole *mv, Whole *mf) { wgpuShaderModuleAddRef(q.v); if (q.f) wgpuShaderModuleAddRef(q.f); if (mv) mv->refs++; if (mf) mf->refs++; q.mv = mv; q.mf = mf; PipeRec *r = malloc(sizeof *r); *r = q; if (!lazy()) { make_pipe(r); if (!r->r && !r->c) { free(r); return 0; } } return put(PIPE, r); }
 static PipeRec *pipe_of(uint32_t p) { PipeRec *r = get(PIPE, p); if (!r) return NULL;
-  if (r->names) { if (r->d) r->r = render_pipe(r->d, r->dn, r->names, r->nn, r->v, r->f, r->l); else r->c = compute_pipe(r->v, r->l, r->names, r->nn); forget_pipe(r); }
+  if (r->names && (!r->kept || more)) make_pipe(r);
   if (!r->r && !r->c) { bones_fail("pipeline %u could not be compiled", p); return NULL; } return r; }
 uint32_t bones_gpu_render_pipeline(const uint32_t *d, size_t dn, const uint8_t *names, size_t nn) { if (!D) return 0; SHORT(dn, 3, "render_pipeline"); SHORT(dn - 3, d[2], "render_pipeline");
-  WGPUShaderModule v = get(SHAD, d[0]), f = d[1] ? get(SHAD, d[1]) : NULL; if (!v || (d[1] && !f)) return 0; WGPUPipelineLayout L = players(d + 3, d[2]); if (d[2] && !L) return 0; PipeRec *pr = calloc(1, sizeof *pr);
-  if (lazy()) { wgpuShaderModuleAddRef(v); if (f) wgpuShaderModuleAddRef(f); *pr = (PipeRec){ .d = copy(d, dn * 4), .names = copy(names, nn), .dn = dn, .nn = nn, .v = v, .f = f, .l = L }; return put(PIPE, pr); }
-  pr->r = render_pipe(d, dn, names, nn, v, f, L); if (L) wgpuPipelineLayoutRelease(L); if (!pr->r) { free(pr); return 0; } return put(PIPE, pr); }
-uint32_t bones_gpu_compute_pipeline(uint32_t sh, const uint32_t *l, size_t nl, const uint8_t *e, size_t n) { WGPUShaderModule m = get(SHAD, sh); if (!m) return 0; WGPUPipelineLayout L = players(l, (uint32_t)nl); if (nl && !L) return 0; PipeRec *pr = calloc(1, sizeof *pr);
-  if (lazy()) { wgpuShaderModuleAddRef(m); *pr = (PipeRec){ .names = copy(e, n), .nn = n, .v = m, .l = L }; return put(PIPE, pr); }
-  pr->c = compute_pipe(m, L, e, n); if (L) wgpuPipelineLayoutRelease(L); if (!pr->c) { free(pr); return 0; } return put(PIPE, pr); }
+  WGPUShaderModule v = get(SHAD, d[0]), f = d[1] ? get(SHAD, d[1]) : NULL; if (!v || (d[1] && !f)) return 0; WGPUPipelineLayout L = players(d + 3, d[2]); if (d[2] && !L) return 0;
+  return hold_pipe((PipeRec){ .d = copy(d, dn * 4), .names = copy(names, nn), .dn = dn, .nn = nn, .v = v, .f = f, .l = L }, whole_of(d[0]), whole_of(d[1])); }
+uint32_t bones_gpu_compute_pipeline(uint32_t sh, const uint32_t *l, size_t nl, const uint8_t *e, size_t n) { WGPUShaderModule m = get(SHAD, sh); if (!m) return 0; WGPUPipelineLayout L = players(l, (uint32_t)nl); if (nl && !L) return 0;
+  return hold_pipe((PipeRec){ .names = copy(e, n), .nn = n, .v = m, .l = L }, whole_of(sh), NULL); }
 void bones_gpu_destroy(uint32_t k, uint32_t id) { if (!D || k < 1 || k > 10 || (k == TEX && id == 1)) return; void *p = get(k, id); if (!p) return; switch (k) {
     case BUF: wgpuBufferDestroy(p); wgpuBufferRelease(p); break; case TEX: { TexRec *r = p; if (r->v) wgpuTextureViewRelease(r->v); wgpuTextureDestroy(r->t); wgpuTextureRelease(r->t); free(r); break; }
-    case VIEW: wgpuTextureViewRelease(((ViewRec *)p)->v); free(p); break; case SAMP: wgpuSamplerRelease(p); break; case SHAD: wgpuShaderModuleRelease(p); break; case LAY: wgpuBindGroupLayoutRelease(p); break; case GRP: wgpuBindGroupRelease(((GrpRec *)p)->g); free(p); break;
+    case VIEW: wgpuTextureViewRelease(((ViewRec *)p)->v); free(p); break; case SAMP: wgpuSamplerRelease(p); break; case SHAD: set_whole(id, NULL); wgpuShaderModuleRelease(p); break; case LAY: wgpuBindGroupLayoutRelease(p); break; case GRP: wgpuBindGroupRelease(((GrpRec *)p)->g); free(p); break;
     case PIPE: { PipeRec *r = p; forget_pipe(r); if (r->r) wgpuRenderPipelineRelease(r->r); if (r->c) wgpuComputePipelineRelease(r->c); free(r); break; }
 #ifdef RAYS
     case BLAS: wgpuBlasRelease(p); break; case TLAS: wgpuTlasRelease(p); break;
