@@ -91,10 +91,10 @@ pub fn Canvas.new() -> Canvas {
 /// Starts a frame of `w` by `h` pixels.
 pub fn Canvas.begin(mut c: Canvas, w: f32, h: f32) {
     if c.fonts.chain.inks.len() >= INK_MOST && c.fonts.may_empty() {
-        c.fonts.chain.inks.clear()
         c.fonts.empty()
         c.forget()
     }
+    if c.fonts.chain.crowded && c.fonts.stale_pictures() { c.fonts.drop_pictures() }
     if c.fonts.recycle() { c.forget() }
     c.n = 0
     c.pts.clear()
@@ -283,25 +283,47 @@ pub fn Canvas.add_image(mut c: Canvas, w: u32, h: u32, px: [u8]) -> Option<Image
         c.img_y += c.img_h
         c.img_h = 0
     }
-    if c.img_y + h + 2 > IMAGES { return .None }
+    if c.img_y + h + 2 > c.fonts.chain.floor { return .None }
+    let i = c.put_image(c.img_x, c.img_y, w, h, px)
+    c.img_x += w + 2
+    c.img_h = std.num.max(c.img_h, h + 2)
+    .Some(i)
+}
+/// Room for a coloured letter. They fill the sheet from its far end, never more than half of it, so that what strangers write leaves the
+/// images of the game alone. `None` when there is none: `begin` then empties their part, once a picture there is out of sight.
+fn Canvas.add_picture(mut c: Canvas, w: u32, h: u32, px: [u8]) -> Option<Image> {
+    if w + 2 > IMAGES || h + 2 > IMAGES / 2 || px.len() < (w * h * 4).to_u64() { return .None }
+    if c.images.len() == 0 { c.images = Vec.filled((IMAGES * IMAGES * 4).to_u64(), 0u8) }
+    if c.fonts.chain.row_x + w + 2 > IMAGES || h + 2 > c.fonts.chain.row_h {
+        let tall = (h + 2 + 15) / 16 * 16
+        if std.num.max(IMAGES / 2, c.img_y + c.img_h) + tall > c.fonts.chain.floor {
+            c.fonts.chain.crowded = c.fonts.chain.floor < IMAGES
+            return .None
+        }
+        c.fonts.chain.floor -= tall
+        c.fonts.chain.row_h = tall
+        c.fonts.chain.row_x = 0
+    }
+    let i = c.put_image(c.fonts.chain.row_x, c.fonts.chain.floor, w, h, px)
+    c.fonts.chain.row_x += w + 2
+    .Some(i)
+}
+fn Canvas.put_image(mut c: Canvas, at_x: u32, at_y: u32, w: u32, h: u32, px: [u8]) -> Image {
     // One repeated texel all round stops neighbours bleeding in.
     for y in 0..h + 2 {
         for x in 0..w + 2 {
             let sx = std.num.min(std.num.max(x, 1) - 1, w - 1)
             let sy = std.num.min(std.num.max(y, 1) - 1, h - 1)
             let from = ((sy * w + sx) * 4).to_u64()
-            let to = (((c.img_y + y) * IMAGES + c.img_x + x) * 4).to_u64()
+            let to = (((at_y + y) * IMAGES + at_x + x) * 4).to_u64()
             let a = px[from + 3].to_u32()
             for k in 0..3u64 { c.images[to + k] = ((px[from + k].to_u32() * a + 127) / 255).to_u8() }
             c.images[to + 3] = px[from + 3]
         }
     }
-    let i = Image { u: (c.img_x + 1).to_f32(), v: (c.img_y + 1).to_f32(), w: w.to_f32(), h: h.to_f32() }
-    c.img_x += w + 2
-    c.img_h = std.num.max(c.img_h, h + 2)
-    c.img_dirty0 = if c.img_dirty1 == 0 { c.img_y } else { std.num.min(c.img_dirty0, c.img_y) }
-    c.img_dirty1 = std.num.max(c.img_dirty1, c.img_y + h + 2)
-    .Some(i)
+    c.img_dirty0 = if c.img_dirty1 == 0 { at_y } else { std.num.min(c.img_dirty0, at_y) }
+    c.img_dirty1 = std.num.max(c.img_dirty1, at_y + h + 2)
+    Image { u: (at_x + 1).to_f32(), v: (at_y + 1).to_f32(), w: w.to_f32(), h: h.to_f32() }
 }
 /// Draws a picture stretched over `r`, multiplied by `tint`.
 pub fn Canvas.image(mut c: Canvas, i: Image, r: Rect, tint: Color, radius: f32) {
@@ -405,7 +427,11 @@ fn Canvas.run(mut c: Canvas, glyphs: [Glyph], order: [u32], x: f32, y: f32, s: T
         let t = Slot {}
         let image: Option<Image> = .None
         if face == INKED {
-            if g.glyph.to_u64() >= c.fonts.chain.inks.len() || c.fonts.chain.inks[g.glyph.to_u64()].state != 1 { continue }
+            if g.glyph.to_u64() >= c.fonts.chain.inks.len() { continue }
+            if c.fonts.chain.inks[g.glyph.to_u64()].state != 1 {
+                c.fonts.revive(g.glyph.to_u64())
+                continue
+            }
             c.fonts.chain.inks[g.glyph.to_u64()].slot.seen = c.fonts.frame
             t = c.fonts.chain.inks[g.glyph.to_u64()].slot
             image = c.fonts.chain.inks[g.glyph.to_u64()].image

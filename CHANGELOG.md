@@ -318,6 +318,8 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `ui`: brackets and quotes beside words of the other direction open and close the right way: `مرحبا Anna (أحمد)`, `Anna مرحبا (Bob)`. They turn with the direction of the text they stand in, no longer with the script beside them.
 - `ui`: a mark of another script behind a Latin name or a number, as in `Anna。`, `「Level」`, `7॥`, takes the font of that script. Natively it was a box.
 - `ui.check`: letters that had no font before the first `speak` are no longer reported once they have one.
+- `ui`: a session that meets thousands of letters only the browser can draw goes on showing new ones; after 8,000 they stayed empty and every frame took 50 ms.
+- `ui`: emoji no longer use up the sheet of images. They take at most half of it, from its far end, and give it back; after some hundred different ones new emoji stayed empty and `Canvas.add_image` had no room.
 
 ### Faster
 - `cast`: the grain of cloth, leather, steel and hair is worked out two to six times faster, with the same pictures.
