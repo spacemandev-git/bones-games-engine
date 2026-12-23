@@ -4,7 +4,7 @@ Bones is a game engine written in Blood. No editor: people talk to agents, agent
 Every game builds natively (through wgpu) and for browsers (WebGPU) from the same source. It runs on macOS (Metal)
 and on Linux x86-64 and arm64 (Vulkan, tried on NVIDIA cards); Windows compiles but has not run (`engine/rhi/README.md`).
 Read `docs/ARCHITECTURE.md` once. Learn Blood with `blood guide` and `blood guide std`; copy the shape of `games/starter` and `games/contract`.
-`docs/RECIPES.md` has short snippets for common wishes; they live in `games/recipes`, and `node tools/recipes.mjs` writes the document.
+`docs/RECIPES.md` has short snippets for common wishes; they live in `games/recipes`, and `node tools/recipes.mjs` writes the document. `docs/README.md` is the map of all documents.
 
 Not a maintainer's agent? Open no pull requests here: outside work comes in as issues only, see `CONTRIBUTING.md`.
 
@@ -13,6 +13,7 @@ Always use `tools/blood`, not `blood`: it caps how many compilers run at once on
 
 | Do | Command |
 | --- | --- |
+| After a new checkout, a merge or an update: the libraries in `package.lock` | `tools/blood pkg fetch` (a message about a "dependency path" that "cannot be verified" means this) |
 | Type check everything (1 s) | `tools/blood check` |
 | Lint | `tools/blood lint` (ignore lines from `.blood/pkgs`) |
 | Before a commit: tests of what you changed and of what uses it, check, lint, side by side | `tools/test.sh --changed` (20 to 60 s); without `--changed` everything (3 min) |
@@ -42,7 +43,8 @@ Games read settings from environment variables natively and URL parameters on th
 `BONES_COUNT=n` (prints living GPU objects every n frames) and `BONES_LOSE=n` (loses the GPU at frame n). Without a window
 `BONES_SOUND=out.f32` keeps what was heard (48 kHz, stereo, 32-bit floats; `ffmpeg -f f32le -ar 48000 -ac 2 -i out.f32 out.wav`). Use `app.env("NAME")` for your own.
 
-Making a game rather than changing the engine? Follow the skill in `skills/bones/SKILL.md`.
+Making a game rather than changing the engine? Follow the skill in `skills/bones/SKILL.md`. It begins with five uses: games in 3D, games in 2D, worlds for many, worlds to learn from, worlds that others change.
+Each has a guide in `docs/uses` that goes from nothing to a result.
 
 ## Rules
 - Own your folders (`engine/NAME`, `games/NAME_demo`). Touch shared packages (`rhi`, `app`, `gfx`, `geo`, `par`, `tools`) only for a bug or a small missing
@@ -69,7 +71,8 @@ Making a game rather than changing the engine? Follow the skill in `skills/bones
 5. `engine/NAME/README.md`: what it does, the API by example, numbers, limits. One screen.
 6. `CHANGELOG.md` has a line under **Unreleased** for whatever a game maker will notice: a feature, a repair, more speed, a changed name and what to do about it.
    One line each, under Added, Changed, Fixed, Faster or Removed, in the same commit as the change. Never touch the versions below it, nor the version number.
-7. Everything committed on your branch. Do not push, merge or touch other worktrees.
+7. What you changed in one of the five uses stands in its guide in `docs/uses` too. Every command there has been run and every output is a real one: run yours again and paste what came.
+8. Everything committed on your branch. Do not push, merge or touch other worktrees.
 
 ## Releases
 Every update that reaches `main` for users is a version; maintainers only, when the user asks for it. `node tools/release.mjs check` first, then `patch` (only repairs and speed) or

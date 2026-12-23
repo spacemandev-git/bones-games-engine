@@ -1,5 +1,7 @@
 # From an idea to a tested game
 
+What to make decides where to begin: a game in 3D or 2D, a world for many, a data set, a mod. `skills/bones/SKILL.md` has the table, `docs/uses` a guide for each. This page is about the tools and about making a game testable.
+
 `tools/bones` is the whole toolbox: `tools/bones help`, `tools/bones help play`. The same operations are MCP tools with the same names and arguments; pictures come back as images.
 
 **Register the server** (stdio, no network): `claude mcp add bones -- /path/to/bones/tools/bones mcp`, or in any client:
@@ -69,6 +71,11 @@ g.agent.zone_start("ai") … g.agent.zone_end(); g.agent.count(c)      what the 
   and give it with `--env`; `CALM`, which takes the danger away, is a good place for it.
 
 A goal without a place can offer `probe("key distance", d)`: the tester then searches for input that makes it smaller. With a place too, as for a wave of enemies, it goes there and keeps hitting while the number falls.
+
+**When the player can be hurt**, offer a calm world for the tester: it walks straight to its goals and neither flees nor fights well. A line in `frame` is enough, such as `if app.env("CALM") is .Some(_) { g.run.hearts = HEARTS }` before each tick,
+then `bones playtest NAME --env CALM=1`. A hero who falls on the way begins again without what they had gathered, and the last goal is then reported as not reached.
+
+**What the tools cannot test**: two players (`tools/net-two.sh`), a server (`tools/test/realm.sh`), a mod (`bones graft test`), a module (`tools/blood test organs/NAME`), a data set (`tools/bones record --check`). Each has its own test, named here.
 
 ## Reading a playtest
 `FAIL` lists each finding with its time, a hint, a picture and an input file. Replay it with the printed `bones play … --script FILE --frame N`, before and after your fix.

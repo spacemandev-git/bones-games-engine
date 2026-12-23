@@ -1,0 +1,112 @@
+# Games in 2D
+
+Pixel art or smooth sprites, tile maps, lights that throw shadows, and platform movement that feels right. The rules of a 2D game need no window, so tests can play it in a second.
+
+![An isometric island at night with glowing stars, and a platform game at sunset](games-in-2d.webp)
+
+*Left: what the first two commands below give. Right: the platform game in `games/sprite_demo`. All pictures in both are made in code.*
+
+**You need** a working checkout: [README, Quick start](../../README.md#quick-start), steps 1 and 2. Run everything from its folder.
+
+## From nothing to a game you can play
+
+**1. Make it.** `tiles` is a small complete game: cross three islands at night, gather fallen stars, light the beacon.
+```sh
+tools/bones new my_tiles --kind tiles
+tools/bones screenshot my_tiles --play "hold D 1s" --out build/my_tiles.png
+```
+```
+made games/my_tiles
+build/my_tiles.png: my_tiles at frame 67
+values: hearts 2, stars 0
+goals: star 1 open, star 2 open, … star 8 open, beacon open
+controls: forward W, back S, left A, right D, dash Space
+```
+Open the picture. One heart is gone already: walking right leads into the first gloom. `tools/dev.sh my_tiles` opens the game in a window, and it takes every change you save.
+
+**2. Change the level.** It is a text at the top of `games/my_tiles/my_tiles.blood`, one sign for each cell. `*` is a star, `T` a tree, `g` a gloom, `@` the start. Put a star beside the start, and give the hero five hearts:
+```
+~*.@..*..T~~~~~~~~~~~~~~~~~~~~        (this line was  ~..@..*..T~~~…)
+const HEARTS: u32 = 5                 (this line was  … = 3)
+```
+Keep every line of the map as long as it was.
+
+**3. Look again.** The file has a `struct Run` with all rules and no graphics; `my_tiles_tests.blood` beside it plays them.
+```sh
+tools/bones check
+tools/blood test games/my_tiles
+tools/bones screenshot my_tiles --play "hold A 0.4s" --out build/my_tiles.png
+```
+```
+ok: everything type checks (1.7 s)
+ok listed=0 picked=4 executed=4 passed=4 failed=0 skipped=0 refused=0
+values: hearts 5, stars 0
+goals: star 1 open, … star 9 open, beacon open
+```
+
+**4. Change the pictures.** They are in `art.blood`: small solids (boxes, balls, cones) that the engine lights and turns into pixels, so that a tree, a lamp and the hero in eight directions all have the same light.
+Flat pictures can be written as text, or come from an image file:
+```blood
+let hero = b.sheet.add(sprite.Art.from_text([".r.", "rrr"], [("r", 0xd04040)]))
+```
+
+**5. Let it be tested.** `tools/bones playtest my_tiles` walks to every star. It cannot flee from glooms, though: it loses its hearts on the way, begins again without its stars, and then reports that the beacon was not reached.
+Offer it a calm world. In `frame`, near the end of the file, write this in the place of `while g.k.tick() { g.step() }`:
+```blood
+let calm = app.env("CALM") is .Some(_)
+while g.k.tick() {
+    if calm { g.run.hearts = HEARTS }
+    g.step()
+}
+```
+```sh
+tools/bones playtest my_tiles --env CALM=1
+```
+```
+PASS my_tiles
+goals 10/10: star 1 at 11.1 s, star 2 at 57.5 s, … beacon at 102.0 s; controls 5/5 work; gamepad 6/6 work
+```
+
+**6. In a browser, and to others.** The same as for every game: `tools/bones screenshot my_tiles --web`, then `tools/pack.sh my_tiles "My Tiles"`.
+
+## A platform game
+
+`games/sprite_demo` holds one: run, jump, planks, a lift, crates, slimes, thirty coins, a flag. Start it with `tools/play.sh sprite_demo`; Tab changes to a village seen from above, where a click finds the way.
+To make it yours, copy it under a name of your own:
+```sh
+cp -r games/sprite_demo games/my_plat
+mv games/my_plat/sprite_demo.blood games/my_plat/my_plat.blood
+perl -pi -e 's/sprite_demo/my_plat/g' games/my_plat/*.blood
+tools/bones check
+```
+The level is the text at the top of `level.blood`: `#` earth, `=` planks, `c` a coin, `s` a slime, `M` a lift. How the hero runs and jumps is `sprite.Feel`: late and early jumps, short hops and slipping round corners are in it.
+This one does not stand on `kit`: it has no menus and tells the playtester nothing. For those, begin with `tiles`.
+
+## Flat play in a 3D world
+
+Three more kinds are played like 2D games, but their world is modelled in 3D, with the engine's light and sky. They are changed as [Games in 3D](games-in-3d.md) says: a scene file, not a text of tiles.
+
+| Kind | What you get |
+| --- | --- |
+| `side` | a harbour in fog: run and jump past swinging crates to the lighthouse |
+| `top` | a garden at night with jellies that come in waves; it also takes mods, see [Worlds that others change](worlds-that-others-change.md) |
+| `click` | a tower with floating stones, played with the mouse |
+
+## What else is possible
+
+| You want | Take | More |
+| --- | --- | --- |
+| square, isometric or hexagonal maps; edges that join by themselves | `sprite.Tiles` | [sprite](../../engine/sprite/README.md) |
+| lamps, torches, sunlight that falls into caves | `sprite.Light`, `sprite.Field` | the same |
+| crates that stack, balls that bounce | `sprite.World` | the same |
+| enemies that find their way | `tiles.path` | the same |
+| menus, bars, text, touch controls | `ui`, or `kit` which has them ready | [ui](../../engine/ui/README.md) |
+| sounds and music from words | `tools/bones guide sounds` | [mixer](../../engine/mixer/README.md) |
+| two players over the network | `net`: rules without clocks and chance, as in `Run`, are what it needs | [Worlds for many](worlds-for-many.md) |
+
+## Speed and limits
+
+- 20,152 sprites at 1920 × 1080 take 0.67 ms of the processor and 0.33 ms of the graphics card (M4, the least of 300 pictures, other builds running). All sprites are one draw.
+- One sheet of 2,048 × 2,048 pixels for all pictures, 255 kinds of tile, 256 lights on the screen.
+- No slopes. Only tiles throw shadows, and walls that change in every picture are too slow.
+- Sprites are placed in code: there is no scene file for them, and `tools/bones scene` does not see them.

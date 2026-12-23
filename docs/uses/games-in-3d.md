@@ -1,0 +1,108 @@
+# Games in 3D
+
+You get a small finished game in one command, then you change it: another land, other people, other rules. There is no editor. The world is a text file, the rules are code,
+and tools show you pictures, play the game for you and say what is wrong.
+
+![A hero in a yellow coat in a village street, a coin ahead, a windmill at its end](games-in-3d.webp)
+
+*What the first two commands below give, before any change.*
+
+**You need** a working checkout: [README, Quick start](../../README.md#quick-start), steps 1 and 2. Run everything from its folder.
+Two words that come up all the time: a **scene** is the text file that says what stands where, a **goal** is something the player must reach.
+
+## From nothing to a game you can play
+
+**1. Make it.**
+```sh
+tools/bones new my_game --kind third
+tools/bones screenshot my_game --play "hold W 1s" --out build/my_game.png
+```
+```
+made games/my_game
+build/my_game.png: my_game at frame 67
+player (0, 0, 15.025) heading 0 degrees
+goals: coin_1.disc open, coin_2.disc open, … mill open
+controls: forward W, back S, left A, right D, jump Space, run Shift
+```
+Open the picture. The first start of a game took 69 seconds here, because the system compiles its shaders; later ones take seconds.
+
+**2. Play it.** `tools/dev.sh my_game` opens a window. Leave it open: it takes every change you save from now on.
+
+**3. Change the world.** It is `games/my_game/assets/village.scene`. Edit it by hand, or in words; then add something ready-made from the library.
+```sh
+tools/bones scene edit my_game --say "move well by 2,0,0"
+tools/bones assets search "something to sit on"
+tools/bones assets use bench my_game
+```
+```
+0 added, 0 removed, 1 moved, 0 changed: well
+nothing to criticise
+
+model bench: Park bench with wooden slats on iron legs (1.7 x 0.91 x 0.66 m, 11552 triangles)
+model stool: Tall round wooden bar stool (0.36 x 0.62 x 0.36 m, 3786 triangles)
+
+copied: games/my_game/assets/bench.txt
+scene file:
+  entity bench at=0,0,0
+    model file=bench.txt
+```
+Paste the two printed lines into the scene, with a place of your own: `entity bench at=-3,0,4`. `tools/bones scene undo my_game` takes the last edit back.
+
+**4. Change the rules.** They are in `games/my_game/my_game.blood`, 120 lines. `Game.step` runs 60 times a second and decides everything; `Game.hud` writes on the screen.
+`tools/bones check` says in seconds whether it still compiles, with file, line and reason.
+
+**5. Let it be tested.** The tester walks to every goal, tries every key and the gamepad, and reports what breaks, with a picture and a way to repeat it.
+```sh
+tools/bones playtest my_game
+```
+```
+PASS my_game
+goals 6/6: coin_1.disc at 4.5 s, coin_2.disc at 11.7 s, … mill at 44.9 s; controls 6/6 work; gamepad 7/7 work
+```
+
+**6. The same game in a browser, and a release.**
+```sh
+tools/bones screenshot my_game --web --out build/my_game_web.png     # fails on any graphics error
+tools/pack.sh my_game "My Game"                                      # an app, and a zip for any web host
+```
+The release is in `build/release/my_game`: here `My Game.app` with a zip of 10 MB, and `web/` with a zip of 5.4 MB. On Linux the first is a `.tar.gz` with an installer.
+
+## Begin from another kind
+
+`tools/bones new NAME --kind KIND`. Each is a small complete game with menus, sound and an ending.
+
+| Kind | What you get |
+| --- | --- |
+| `third` | a village on foot, coins to find, people to talk to |
+| `first` | first person: light three fires in a ruined temple, open its gate |
+| `side`, `top`, `click` | played from the side, from above, or with the mouse: 3D worlds with flat play, see [Games in 2D](games-in-2d.md) |
+| `boat`, `flight`, `race` | a speedboat before a storm; an aeroplane and rings; a circuit with two rivals |
+| `coop` | two players over the network, see [Worlds for many](worlds-for-many.md) |
+
+Without `--kind` you get the bare starter: a landscape and a walking hero. To understand every line of a game instead, follow [Your first game](../FIRST_GAME.md).
+
+## What else is possible
+
+| You want | Begin with | More |
+| --- | --- | --- |
+| land from a sentence | `tools/bones terrain look "alpine valley with a lake and snowy peaks"` | [terrain](../../engine/terrain/README.md) |
+| a village with houses to walk into | `tools/bones town look "timber river village with a chapel and a market"` | [town](../../engine/town/README.md) |
+| your own objects | `tools/bones guide models` | [model](../../engine/model/README.md) |
+| sky, rain, snow, storm | a `sky.Look` by name, such as `rainy_dusk` | [sky](../../engine/sky/README.md) |
+| forests and meadows | [a forest with a clearing](../RECIPES.md#a-forest-with-a-clearing) | [foliage](../../engine/foliage/README.md) |
+| cars, boats, planes, helicopters | [a car that drives](../RECIPES.md#a-car-that-drives) | [vehicle](../../engine/vehicle/README.md) |
+| things that fall, break, hang | [crates that fall over](../RECIPES.md#crates-that-fall-over-when-i-throw-something) | [phys](../../engine/phys/README.md), [cloth](../../engine/cloth/README.md) |
+| characters with faces and clothes | `npc who=witch` in the scene, `kit.Hero.cast` in code | [cast](../../engine/cast/README.md), [anim](../../engine/anim/README.md) |
+| the sea, rivers, a tide | [a boat on the sea](../RECIPES.md#a-boat-on-the-sea) | [water](../../engine/water/README.md) |
+| cutscenes, trailers | `tools/bones guide films` | [seq](../../engine/seq/README.md) |
+
+Larger games that put it all together, each with a README of its own: [rally](../../games/rally/README.md) (a hill rally), [flight](../../games/flight/README.md) (missions by plane and helicopter),
+[voyage](../../games/voyage/README.md) (a sailing game with a storm), [village](../../games/village/README.md) (a story in two languages), [low_tide](../../games/low_tide/README.md) (a small one with a rising sea).
+Play one with `tools/play.sh rally`.
+
+## Limits
+
+- Play in browsers has been tried in Chromium and in Safari's engine on a Mac. Browsers use up to four threads, on a first visit one: keep loading light ([threads](../WEB_THREADS.md)).
+- Generated people are stylised, not realistic, and their voices are babble with the melody of the sentence.
+- A game that draws well on your machine may be too heavy for others: `tools/bones profile my_game` says what costs time. The goal is 16 ms a picture at 1920 × 1080.
+- `describe` functions know a fixed set of words. They skip the others and tell you which.
