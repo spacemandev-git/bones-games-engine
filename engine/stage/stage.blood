@@ -1,0 +1,270 @@
+/// Plays what a film names. Register sounds, effects and clips under the names the film uses; then, every frame:
+/// `follow`, then `hear`, `spark` and `pose` for whichever of the three the game has.
+namespace stage
+
+struct KnownSound { name: str, id: mixer.Sound, seconds: f32, play: mixer.Play }
+struct KnownEffect { name: str, id: vfx.Known, place: vfx.Place }
+struct KnownClip { who: str, name: str, clip: anim.Anim }
+struct Spot { name: str, pos: math.Vec3 }
+@derive(Copy, Eq) enum State {
+    /// Asked for this tick.
+    Due
+    On
+    /// To be ended by the next `hear` or `spark`.
+    Over
+}
+/// A sound or effect that the film started.
+struct Held {
+    kind: seq.CueKind
+    name: str
+    text: str
+    state: State = State.Due
+    /// It has no length in the film and ends by itself.
+    once: bool
+    /// The clock jumped: end at once instead of dying away.
+    cut: bool = false
+    /// Real seconds until it starts, seconds into it to start from, and seconds to fade in.
+    delay: f32 = 0.0
+    from: f32 = 0.0
+    blend: f32 = 0.0
+    rate: f32 = 1.0
+    gain: f32 = 1.0
+    at: f32 = 0.0
+    voice: mixer.Voice = mixer.Voice {}
+    effect: vfx.Playing = vfx.Playing {}
+}
+pub struct Stage {
+    /// What the film asked for and nobody registered, one sentence each. `problems` finds them before the film runs.
+    pub unknown: Vec<str> = []
+    sounds: Vec<KnownSound> = []
+    effects: Vec<KnownEffect> = []
+    clips: Vec<KnownClip> = []
+    spots: Vec<Spot> = []
+    held: Vec<Held> = []
+    index: u64 = 0
+    time: f32 = -1.0
+    /// The clock stands still.
+    still: bool = false
+}
+/// Keeps a clip in the mixer under a name. `play` holds its bus, loudness and reach; `looped` counts for cues with a
+/// length (`wind for 19`). A cue without one plays the clip once.
+pub fn Stage.add_sound(mut s: Stage, mut m: mixer.Mixer, name: str, move c: mixer.Clip, play: mixer.Play) {
+    let seconds = c.seconds()
+    let id = m.add(move c)
+    s.sound(name, id, seconds, play)
+}
+/// Names a sound the mixer already has. `seconds` is its length, needed to start it in the middle after a jump; 0 if unknown.
+pub fn Stage.sound(mut s: Stage, name: str, id: mixer.Sound, seconds: f32, play: mixer.Play) { s.sounds.push(KnownSound { name: name.clone(), id, seconds, play }) }
+/// Renders a composed song as a clip for `add_sound`: unlike live music it can start anywhere, so it keeps its place in
+/// the film. Takes a second or so; do it while loading.
+pub fn score(move song: mixer.Song, seconds: f32, intensity: f32) -> mixer.Clip {
+    let m = mixer.Mixer.new()
+    let v = m.play_music(mixer.Player.new(move song))
+    m.intensity(v, intensity)
+    m.record("score", seconds)
+}
+/// Names an effect. `place` is relative to whoever plays it (the name of the film's line), and holds size, tint and seed.
+pub fn Stage.effect(mut s: Stage, name: str, id: vfx.Known, place: vfx.Place) { s.effects.push(KnownEffect { name: name.clone(), id, place }) }
+/// Gives an actor a clip under the name the film uses.
+pub fn Stage.clip(mut s: Stage, who: str, name: str, move clip: anim.Anim) { s.clips.push(KnownClip { who: who.clone(), name: name.clone(), clip }) }
+/// Gives an actor every clip that the film asks of it and `anim` can make, except those already given: its built-in moves,
+/// and `idle`, `walk` and `run`.
+pub fn Stage.cast(mut s: Stage, film: seq.Script, who: str, rig: anim.Rig) {
+    for q in film.sequences { for l in q.lines { if l.kind == .Anim && l.name == who { for c in l.cues {
+        if s.find_clip(who, c.text) is .Some(_) { continue }
+        s.clip(who, c.text, ready(rig, c.text) catch { anim.Bad { .. } => continue })
+    } } } }
+}
+fn ready(rig: anim.Rig, name: str) -> anim.Anim fails { anim.Bad } {
+    if name == "walk" { return anim.bake_stride(rig, name, anim.Move { forward: 1.4 }) }
+    if name == "run" { return anim.bake_stride(rig, name, anim.Move { forward: 4.0 }) }
+    if name == "idle" { return anim.describe(rig, "loop; breathe 1; 0 idle; 4 idle")? }
+    anim.clip(rig, name)?
+}
+/// Names a place, for sounds and effects that belong to no actor.
+pub fn Stage.spot(mut s: Stage, name: str, pos: math.Vec3) { s.spots.push(Spot { name: name.clone(), pos }) }
+
+fn Stage.find_clip(s: Stage, who: str, name: str) -> Option<u64> { s.clips.find_index { c => c.who == who && c.name == name } }
+fn Stage.names(s: Stage, k: seq.CueKind, who: str) -> Vec<str> {
+    match k {
+        .Sound => [x.name.clone() for x in s.sounds]
+        .Effect => [x.name.clone() for x in s.effects]
+        .Anim => [x.name.clone() for x in s.clips if x.who == who]
+        .Event | .Say | .Shot | .Clip => []
+    }
+}
+fn missing(k: seq.CueKind, who: str, text: str, known: [str]) -> str {
+    let what = if k == .Sound { "sound" } else if k == .Effect { "effect" } else { "clip of ${who}" }
+    "no ${what} called '${text}'${seq.nearest(text, known)}"
+}
+fn nowhere(who: str, known: [str]) -> str { "no actor, move track or place called '${who}'${seq.nearest(who, known)}" }
+/// Everything the film asks for that this stage does not know, with the nearest known name. Empty when it can play it all.
+pub fn Stage.problems(s: Stage, film: seq.Script, actors: [seq.Subject]) -> Vec<str> {
+    let out: Vec<str> = []
+    let places: Vec<str> = [a.name.clone() for a in actors]
+    for p in s.spots { places.push(p.name.clone()) }
+    for q in film.sequences { for t in q.tracks { if t.kind == .Move { places.push(t.name.clone()) } } }
+    for q in film.sequences { for l in q.lines {
+        if l.kind != .Sound && l.kind != .Effect && l.kind != .Anim { continue }
+        let known = s.names(l.kind, l.name)
+        for c in l.cues { if !known.contains(c.text) { note(mut out, missing(l.kind, l.name, c.text, known)) } }
+        if l.kind != .Anim && l.name != "" && !places.contains(l.name) { note(mut out, nowhere(l.name, places)) }
+    } }
+    out
+}
+fn note(mut list: Vec<str>, move what: str) { if !list.contains(what) { list.push(move what) } }
+
+/// Takes one tick of the film: `fired` is what `player.tick(film, dt)` just returned, `now` the moment at `player.time`.
+/// Works out what starts and what ends. When the clock jumped, everything stops and what should be sounding by then starts
+/// in the middle; while it stands still, sounds pause.
+pub fn Stage.follow(mut s: Stage, film: seq.Script, player: seq.Player, fired: [seq.Fired], now: seq.Moment, dt: f32) {
+    // What was ended, or never picked up, is forgotten.
+    s.held = [h.clone() for h in s.held if h.state != .Over && !(h.once && h.state == .Due)]
+    let wrapped = player.time < player.since
+    let moved = s.index != player.index || (player.since - s.time).abs() > 0.0005
+    s.still = player.time == player.since
+    if moved { for h in mut s.held { h.end(true) } }
+    if player.index >= film.sequences.len() { return }
+    let first = s.held.len()
+    if !s.still {
+        let span = player.time - player.since
+        let slow = if wrapped || span <= 0.0 { 1.0 } else { dt / span }
+        for f in fired { if f.kind == .Sound || f.kind == .Effect {
+            for i in 0..first { if !s.held[i].once && s.held[i].is(f.kind, f.name, f.text) { s.held[i].end(false) } }
+            s.held.push(Held { kind: f.kind, name: f.name.clone(), text: f.text.clone(), once: f.seconds == 0.0, delay: std.f32.max(f.at - player.since, 0.0) * slow, from: f.from, blend: f.blend, rate: f.rate, gain: f.gain, at: f.at })
+        } }
+        if moved { s.catch_up(film, player) }
+        for p in now.playing {
+            if (p.kind != .Sound && p.kind != .Effect) || wrapped { continue }
+            let there = false
+            for h in s.held { if h.state != .Over && !h.once && h.is(p.kind, p.name, p.text) { there = true } }
+            // Begun before this tick: go to where it would be by now.
+            if !there { s.held.push(Held { kind: p.kind, name: p.name.clone(), text: p.text.clone(), once: false, from: std.f32.max(p.time - span * p.rate, 0.0), rate: p.rate, gain: p.gain, at: player.since }) }
+        }
+    }
+    for i in 0..first {
+        let h = s.held[i].clone()
+        if h.once || (s.still && !(player.time >= film.sequences[player.index].seconds)) { continue }
+        let on = false
+        for p in now.playing { if h.is(p.kind, p.name, p.text) { on = true } }
+        if !on || wrapped || !player.playing { s.held[i].end(false) }
+    }
+    s.index = player.index
+    s.time = player.time
+}
+fn Held.is(h: Held, kind: seq.CueKind, name: str, text: str) -> bool { h.kind == kind && h.name == name && h.text == text }
+fn Held.end(mut h: Held, cut: bool) {
+    h.state = .Over
+    h.cut = h.cut || cut
+}
+/// Sounds without a length in the film that began before a jump and are long enough to be heard still.
+fn Stage.catch_up(mut s: Stage, film: seq.Script, player: seq.Player) {
+    let longest: f32 = 0.0
+    for k in s.sounds { longest = std.f32.max(longest, k.seconds) }
+    // The rate of a cue can stretch it.
+    for f in film.fired(player.index, std.f32.max(player.since - longest * 4.0, -1.0), player.since - 0.0001) {
+        if f.kind != .Sound || f.seconds > 0.0 { continue }
+        let from = f.from + (player.since - f.at) * f.rate
+        for k in s.sounds { if k.name == f.text && from < k.seconds { s.held.push(Held { kind: .Sound, name: f.name.clone(), text: f.text.clone(), once: true, from, rate: f.rate, gain: f.gain, at: f.at }) } }
+    }
+}
+/// Where the one who plays a line is, and its velocity. A line without a name is nowhere.
+fn Stage.find(mut s: Stage, who: str, now: seq.Moment) -> Option<(math.Vec3, math.Vec3)> {
+    if who == "" { return .None }
+    for a in now.subjects { if a.name == who { return .Some((a.pos, a.vel)) } }
+    for p in now.moves { if p.name == who { return .Some((p.pos, math.Vec3.ZERO)) } }
+    for p in s.spots { if p.name == who { return .Some((p.pos, math.Vec3.ZERO)) } }
+    let known = [a.name.clone() for a in now.subjects]
+    for p in s.spots { known.push(p.name.clone()) }
+    note(mut s.unknown, nowhere(who, known))
+    .None
+}
+/// Starts, moves and ends the sounds of the last `follow`, and puts the ears at the camera. Call before `Mixer.pump` or
+/// `Mixer.render`: a sound then starts on time, at most a mixer block (3 ms) late. A line's name is who makes the sound; without one it is not placed.
+pub fn Stage.hear(mut s: Stage, mut m: mixer.Mixer, now: seq.Moment) {
+    if now.seen { m.listener = mixer.Listener { pos: now.view.eye, forward: now.view.forward(), up: now.view.up() } }
+    for i in 0..s.held.len() {
+        if s.held[i].kind != .Sound { continue }
+        let h = s.held[i].clone()
+        if h.state == .Over {
+            m.stop(h.voice, if h.cut { 0.02 } else { 0.15 })
+            continue
+        }
+        let at = s.find(h.name, now)
+        if h.state == .On {
+            if at is .Some(p) { m.move_to(h.voice, p.0.add(math.Vec3.new(0.0, 1.0, 0.0)), p.1) }
+            m.pause(h.voice, s.still)
+            if h.once && !m.playing(h.voice) { s.held[i].end(false) }
+            continue
+        }
+        s.held[i].state = .On
+        let n = s.sounds.find_index({ k => k.name == h.text }) ?? s.sounds.len()
+        if n == s.sounds.len() {
+            note(mut s.unknown, missing(.Sound, "", h.text, s.names(.Sound, "")))
+            continue
+        }
+        let (long, p) = (s.sounds[n].seconds, s.sounds[n].play)
+        p.looped = p.looped && !h.once
+        p.from = if p.looped && long > 0.0 { std.f32.rem_euclid(h.from, long) } else { h.from }
+        p.delay = h.delay
+        p.fade_in = std.f32.max(p.fade_in, h.blend)
+        p.gain = p.gain * h.gain
+        p.pitch = p.pitch * h.rate
+        if at is .Some(q) { p.place = .Some(mixer.Place { pos: q.0.add(math.Vec3.new(0.0, 1.0, 0.0)), vel: q.1, ..p.place ?? mixer.Place {} }) }
+        // A sound that is over by now stays silent.
+        if p.looped || long == 0.0 || h.from < long { s.held[i].voice = m.play(s.sounds[n].id, p) }
+    }
+}
+/// Starts, moves and ends the effects of the last `follow`. Call before the frame's `Vfx.tick`. Effects cannot start in the
+/// middle: after a jump, those that last begin anew and those already burst are left out. A cue's `gain` is its opacity.
+pub fn Stage.spark(mut s: Stage, mut v: vfx.Vfx, now: seq.Moment) {
+    for i in 0..s.held.len() {
+        if s.held[i].kind != .Effect { continue }
+        let h = s.held[i].clone()
+        if h.state == .Over {
+            if h.cut { v.kill(h.effect) } else { v.stop(h.effect) }
+            continue
+        }
+        let n = s.effects.find_index({ k => k.name == h.text }) ?? s.effects.len()
+        let at = s.find(h.name, now)
+        if n == s.effects.len() {
+            s.held[i].state = .On
+            note(mut s.unknown, missing(.Effect, "", h.text, s.names(.Effect, "")))
+            continue
+        }
+        let p = s.effects[n].place
+        if at is .Some(q) { p.pos = p.pos.add(q.0) }
+        p.alpha = p.alpha * h.gain
+        // Each cue has its own seed, the same in every run.
+        p.seed = p.seed + (h.at * 1000.0 + 0.5).to_u32()
+        if h.state == .On {
+            v.move_to(h.effect, p)
+            if h.once && !v.alive(h.effect) { s.held[i].end(false) }
+        } else {
+            s.held[i].state = .On
+            s.held[i].effect = v.play(s.effects[n].id, p)
+        }
+    }
+}
+/// The pose the film gives an actor now, blended from the clip before; false when it gives none. Depends only on the
+/// moment, so it needs no `follow`. `out` has one entry per joint.
+pub fn Stage.pose(mut s: Stage, who: str, now: seq.Moment, mut out: [anim.Xf]) -> bool {
+    let any = false
+    let next: Vec<anim.Xf> = Vec.filled(out.len(), anim.Xf {})
+    for p in now.leaving { if p.kind == .Anim && p.name == who && s.sample(p, mut out) { any = true } }
+    for p in now.playing {
+        if p.kind != .Anim || p.name != who || !s.sample(p, mut next) { continue }
+        anim.blend(mut out, next, if any { p.weight } else { 1.0 })
+        any = true
+    }
+    any
+}
+fn Stage.sample(mut s: Stage, p: seq.Playing, mut out: [anim.Xf]) -> bool {
+    let .Some(i) = s.find_clip(p.name, p.text) else {
+        note(mut s.unknown, missing(.Anim, p.name, p.text, s.names(.Anim, p.name)))
+        return false
+    }
+    let long = s.clips[i].clip.duration
+    s.clips[i].clip.sample(if p.loops { std.f32.rem_euclid(p.time, std.f32.max(long, 0.001)) } else { p.time }, mut out)
+    true
+}
