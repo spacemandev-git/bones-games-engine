@@ -19,7 +19,7 @@ pub fn Ruins.hit(mut r: Ruins, mut w: phys.World, at: math.Vec3, dir: math.Vec3,
     let best: (f32, u64, u64) = (0.6, 0, 0)
     for k in 0..r.sites.len() {
         for i in 0..r.sites[k].bits.len() {
-            if r.sites[k].state[i] == GONE { continue }
+            if r.sites[k].state[i] == GONE || r.sites[k].state[i] == STUMP { continue }
             let far = r.pose(w, k, i).p.distance(at) - r.sites[k].bits[i].reach
             if far < best.0 { best = (far, k, i) }
         }
@@ -33,7 +33,7 @@ pub fn Ruins.hit(mut r: Ruins, mut w: phys.World, at: math.Vec3, dir: math.Vec3,
 fn Ruins.nearest(r: Ruins, w: phys.World, k: u64, at: math.Vec3) -> u64 {
     let best: (f32, u64) = (1.0e30, 0)
     for i in 0..r.sites[k].bits.len() {
-        if r.sites[k].state[i] == GONE { continue }
+        if r.sites[k].state[i] == GONE || r.sites[k].state[i] == STUMP { continue }
         let p = r.pose(w, k, i)
         let d = at.sub(p.p)
         if d.length() - r.sites[k].bits[i].reach > best.0 { continue }
@@ -59,19 +59,21 @@ fn Ruins.strike(mut r: Ruins, mut w: phys.World, k: u64, i: u64, dir: math.Vec3,
         if s == FROZEN { r.thaw(mut w, k, i) }
         let body = r.sites[k].body[i]
         let v = fmin(std.f32.sqrt(energy / b.mass), fast)
-        if energy > b.mass * r.makes[b.stuff.at()].crumble { r.crumble(mut w, k, i, dir, energy) } else { w.kick(body, dir.scale(v * b.mass)) }
+        let hard = energy / (b.mass * r.makes[b.stuff.at()].split)
+        if energy > b.mass * r.makes[b.stuff.at()].crumble { r.crumble(mut w, k, i, dir, energy) } else if hard < r.luck_of(k, i) || !r.smash(mut w, k, i, w.velocity(body).add(dir.scale(v)), w.spin_of(body), hard, .None) { w.kick(body, dir.scale(v * b.mass)) }
         return 0
     }
     let off = r.spread(k, [(i.to_u32(), energy)], r.sites[k].rot.conjugate().mul_vec3(dir))
     if off.len() == 0 { return 0 }
     let slot = if s == GROUP { r.sites[k].body[i] } else { NOBODY }
-    r.part(mut w, k, off, dir, fast, slot)
+    let l: Vec<Off> = [Off { i: q.0, e: q.1, dir } for q in off]
+    r.part(mut w, k, l, fast, slot)
     if slot != NOBODY { r.regroup(mut w, slot.to_u64(), .None) }
     off.len().to_u32()
 }
 /// Lets a blow run through what holds together: which pieces come off, and the joules each has left. The rest cracks.
 fn Ruins.spread(mut r: Ruins, k: u64, first: [(u32, f32)], dir: math.Vec3) -> Vec<(u32, f32)> {
-    let n = r.sites[k].bits.len()
+    let n = r.sites[k].count
     let have: Vec<f32> = Vec.filled(n, 0.0f32)
     let done: Vec<bool> = Vec.filled(n, false)
     let off: Vec<(u32, f32)> = []
@@ -147,23 +149,43 @@ pub fn Ruins.blast(mut r: Ruins, mut w: phys.World, at: math.Vec3, radius: f32, 
     let count: u32 = 0
     for k in 0..r.sites.len() {
         let near_: Vec<(f32, u32)> = []
-        for i in 0..r.sites[k].bits.len() {
+        for i in 0..r.sites[k].count {
             if r.sites[k].state[i] != STAND && r.sites[k].state[i] != GROUP { continue }
             let d = r.pose(w, k, i).p.distance(at)
             if d < radius { near_.push((d, i.to_u32())) }
         }
         near_.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { a.1.cmp(b.1) } }
+        // First all that breaks out of what stands, so that it is known where the hole ends; `came` has it with what reached it.
+        let came: Vec<Off> = []
+        let shock: Vec<f32> = Vec.filled(r.sites[k].count, 0.0)
         for q in near_ {
             let i = q.1.to_u64()
             // Its share of a sphere of that size, less towards the edge.
             let d = fmax(q.0, 0.4)
-            let e = energy * r.sites[k].bits[i].reach * r.sites[k].bits[i].reach / (4.0 * d * d) * (1.0 - q.0 / radius)
+            let whole = r.sites[k].whole(i)
+            let e = energy * whole.reach * whole.reach / (4.0 * d * d) * (1.0 - q.0 / radius)
             let way = r.pose(w, k, i).p.sub(at).add(v3(0.0, 0.15 * d, 0.0)).normalize_or_zero()
-            if e > 1.0 && (r.sites[k].state[i] == STAND || r.sites[k].state[i] == GROUP) { count += r.strike(mut w, k, i, way, e, FAST) }
-            // The shock shatters what is close, also what came off with a neighbour, where a blow would only throw it.
-            let b = r.sites[k].bits[i]
-            if r.sites[k].state[i] == LOOSE && e > b.mass * r.makes[b.stuff.at()].crumble * SHOCK { r.crumble(mut w, k, i, way, e) }
+            shock[i] = e
+            if e <= 1.0 { continue }
+            if r.sites[k].state[i] == GROUP { count += r.strike(mut w, k, i, way, e, FAST) }
+            if r.sites[k].state[i] != STAND { continue }
+            for p in r.spread(k, [(q.1, e)], r.sites[k].rot.conjugate().mul_vec3(way)) {
+                came.push(Off { i: p.0, e: p.1, dir: way })
+                r.sites[k].state[p.0.to_u64()] = GONE
+            }
         }
+        for p in came { r.sites[k].state[p.i.to_u64()] = STAND }
+        // The shock shatters what is close, also what came off with a neighbour, where a blow would only throw it.
+        // So do the closest of too many: better there, in the fire, than somewhere in the air.
+        let most = (r.options.live.to_f32() * (1.0 - CHIPPED)).to_u32()
+        let much = std.num.max(r.moving() + came.len().to_u32(), most) - most
+        for j in 0..came.len() {
+            let b = r.sites[k].bits[came[j].i.to_u64()]
+            let e = shock[came[j].i.to_u64()]
+            if j < much.to_u64() || e > b.mass * r.makes[b.stuff.at()].crumble * SHOCK { came[j].e = fmax(came[j].e, b.mass * r.makes[b.stuff.at()].crumble * 1.01) }
+        }
+        count += came.len().to_u32()
+        if came.len() > 0 { r.part(mut w, k, came, FAST, NOBODY) }
     }
     for q in r.loose.clone() { if q.frozen && w.position(q.body).distance(at) < radius * 0.6 { r.thaw(mut w, q.site.to_u64(), q.piece.to_u64()) } }
     // Newton seconds on a square metre at the centre; the rest is `phys`.
@@ -187,7 +209,7 @@ fn Ruins.collide(mut r: Ruins, mut w: phys.World) {
         if e.phase is .Enter && speed > 1.2 {
             let (body, o) = if oa.role is .Other | .Standing { if ob.role is .Other { (e.a, oa) } else { (e.b, ob) } } else { (e.a, oa) }
             let i = r.at(w, body, o, e.pos)
-            r.tell(Event { what: .Land, id: o.site, piece: i.to_u32(), stuff: r.sites[o.site.to_u64()].bits[i].stuff, pos: e.pos, dir: e.nrm, energy, volume: r.sites[o.site.to_u64()].bits[i].volume })
+            r.tell(Event { what: .Land, id: o.site, piece: r.sites[o.site.to_u64()].piece(i), stuff: r.sites[o.site.to_u64()].bits[i].stuff, pos: e.pos, dir: e.nrm, energy, volume: r.sites[o.site.to_u64()].bits[i].volume })
         }
         // Either may be gone after the other had its turn.
         let (a, b) = (Striker { body: e.a, mass: ma, wide: girth(w, e.a) }, Striker { body: e.b, mass: mb, wide: girth(w, e.b) })
@@ -231,16 +253,20 @@ fn Ruins.take(mut r: Ruins, mut w: phys.World, body: u32, other: Striker, at: ma
     let b = r.sites[k].bits[i]
     let make = r.makes[b.stuff.at()]
     if o.role is .Single {
-        let l = 0.7 + 0.6 * mixed(r.sites[k].seed, i.to_u32()).to_f32() / 4294967296.0
+        let l = r.luck_of(k, i)
         if r.sites[k].state[i] == FROZEN {
             if energy > b.mass * 1.5 { r.strike(mut w, k, i, dir, energy * 0.3, speed) }
-        } else if 0.5 * speed * speed > make.crumble * l { r.crumble(mut w, k, i, dir, energy) }
+        } else if 0.5 * speed * speed > make.crumble * l { r.crumble(mut w, k, i, dir, energy) } else if fmin(0.5 * speed * speed, energy / b.mass) > make.split * l {
+            // What it lands on is harder than it; or something heavy came down on it.
+            let _ = r.smash(mut w, k, i, r.vel[body.to_u64()].lerp(w.velocity(body), 0.75), w.spin_of(body), fmin(0.5 * speed * speed, energy / b.mass) / make.split, .Some(at))
+        }
         return
     }
     if o.role is .Falling {
         let off = r.spread(k, r.face(w, k, i, other.wide, at, dir, energy * WITHIN), r.sites[k].rot.conjugate().mul_vec3(dir))
         if off.len() == 0 { return }
-        r.part(mut w, k, off, V0, 0.0, o.k)
+        let l: Vec<Off> = [Off { i: q.0, e: q.1, dir: V0 } for q in off]
+        r.part(mut w, k, l, 0.0, o.k)
         r.regroup(mut w, o.k.to_u64(), .Some(body))
         return
     }
@@ -257,7 +283,9 @@ fn Ruins.take(mut r: Ruins, mut w: phys.World, body: u32, other: Striker, at: ma
     } } }
     let left = speed * m / (m + load)
     for j in 0..off.len() { if ahead[j] { off[j].1 = fmax(off[j].1, 0.6 * r.sites[k].bits[off[j].0.to_u64()].mass * left * left) } }
-    r.part(mut w, k, off, dir, left * 1.1, NOBODY)
+    // Whatever is in the way goes as a whole, or the striker would get stuck.
+    let l: Vec<Off> = [Off { i: off[j].0, e: off[j].1, dir, whole: ahead[j] } for j in 0..off.len()]
+    r.part(mut w, k, l, left * 1.1, NOBODY)
     if !w.alive(other.body) || w.mass(other.body) != m { return }
     let v = r.vel[other.body.to_u64()].sub(dir.scale(speed - left))
     w.set_velocity(other.body, v)
@@ -266,7 +294,7 @@ fn Ruins.take(mut r: Ruins, mut w: phys.World, body: u32, other: Striker, at: ma
 /// The pieces in the way of a striker as wide as it is, with an equal share of the energy each: a boulder must fit through its hole.
 fn Ruins.face(r: Ruins, w: phys.World, k: u64, first: u64, wide: f32, at: math.Vec3, dir: math.Vec3, energy: f32) -> Vec<(u32, f32)> {
     let l: Vec<u32> = []
-    for i in 0..r.sites[k].bits.len() {
+    for i in 0..r.sites[k].count {
         if i != first && !r.sites[k].one(i, first) { continue }
         let d = r.pose(w, k, i).p.sub(at)
         let deep = d.dot(dir)
@@ -286,10 +314,11 @@ fn girth(w: phys.World, body: u32) -> f32 {
     // The middle one of the three.
     fmin(fmax(fmin(h.x, h.y), fmin(fmax(h.x, h.y), h.z)), 1.5)
 }
-/// A loose piece goes to dust.
+/// A loose piece goes to dust, with a few chips if there is room for them.
 fn Ruins.crumble(mut r: Ruins, mut w: phys.World, k: u64, i: u64, dir: math.Vec3, energy: f32) {
     let p = r.pose(w, k, i)
     let b = r.sites[k].bits[i]
-    r.tell(Event { what: .Dust, id: k.to_u32(), piece: i.to_u32(), stuff: b.stuff, pos: p.p, dir, energy, volume: b.volume })
-    r.lose(mut w, k, i, false)
+    let v = w.velocity(r.sites[k].body[i]).add(dir.scale(3.0))
+    r.tell(Event { what: .Dust, id: k.to_u32(), piece: r.sites[k].piece(i), stuff: b.stuff, pos: p.p, dir, energy, volume: b.volume })
+    if !r.smash(mut w, k, i, v, V0, 5.0, .None) { r.lose(mut w, k, i, false) }
 }

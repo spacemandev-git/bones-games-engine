@@ -32,7 +32,7 @@ fn put_up(mut w: phys.World, text: str, o: Options) -> Ruins fails { Bad } {
 }
 fn tally(r: Ruins) -> str {
     let n = [0u32; 6]
-    for e in r.events { n[match e.what { .Crack => 0, .Creak => 1, .Break => 2, .Fall => 3, .Land => 4, .Dust => 5 }] += 1 }
+    for e in r.events { n[match e.what { .Crack => 0, .Creak => 1, .Break => 2, .Fall => 3, .Land => 4, .Dust | .Split => 5 }] += 1 }
     "crack ${n[0]} creak ${n[1]} break ${n[2]} fall ${n[3]} land ${n[4]} dust ${n[5]}"
 }
 
@@ -51,12 +51,17 @@ fn sound(r: Ruins, w: phys.World) -> bool {
         for i in 0..r.sites[k].bits.len() {
             let s = r.sites[k].state[i]
             if s == GONE { continue }
+            if s == STUMP {
+                let c = r.sites[k].chips[i - r.sites[k].count]
+                if r.sites[k].bite[c.piece.to_u64()].to_u64() != i - r.sites[k].count + 1 || r.sites[k].state[c.piece.to_u64()] > GROUP { return false }
+                continue
+            }
+            if i < r.sites[k].count && r.sites[k].bite[i] > 0 && (s > GROUP || r.sites[k].state[r.sites[k].count + r.sites[k].bite[i].to_u64() - 1] != STUMP) { return false }
             let p = r.pose(w, k, i)
             if !p.p.is_finite() || p.p.y < -1.0 || p.p.length() > 300.0 { return false }
             if s == LOOSE || s == FROZEN { if !w.alive(r.sites[k].body[i]) { return false } }
             if s == GROUP { if !r.slots[r.sites[k].body[i].to_u64()].pieces.contains(i.to_u32()) { return false } }
         }
-        for m in r.joints(w, k.to_u32(), 0.5) { if !m.is_finite() { return false } }
     }
     true
 }
@@ -273,7 +278,9 @@ test "pieces cut elsewhere stand, break and are refused when they cannot stand" 
         for i in 0..6u32 { ids.push(p.chunk(.Wood, geo.box(v3(1.0, 0.5, 1.0)), [], v3(0.0, 0.25 + i.to_f32() * 0.5, 0.0), 0.5, i == 0)) }
         for i in 0..5u64 { p.join(ids[i], ids[i + 1], 1.0, v3(0.0, 0.5 + i.to_f32() * 0.5, 0.0), UP) }
         let id = r.add(mut w, p, v3(3.0, 0.0, 2.0), math.Quat.from_rotation_y(0.5)) catch { Bad { .. } => return }
-        assert p.model([]).meshes.len() == 1 && r.joints(w, id, 1.0).len() == 6
+        let view = View.new([p.clone()], id, [])
+        // One mesh of what shows, for the crates have no inside, and rubble of both.
+        assert view.model().meshes.len() == 3 && view.update(r).len() == 2 && view.joints(r, w, 1.0).len() == 6
         assert r.hit(mut w, v3(3.0, 1.2, 2.0), math.Vec3.X, 30000.0) > 0
         let _ = wait_quiet(mut r, mut w, 600)
         assert r.standing(id).0 < 6 && sound(r, w)
@@ -337,4 +344,86 @@ fn volume(p: Plan, s: Stuff) -> f32 {
     let sum: f32 = 0.0
     for q in p.pieces { if q.stuff == s { sum += q.volume } }
     sum
+}
+/// Standing pieces that lost a part, and chips lying about.
+fn broken_up(r: Ruins, k: u64) -> (u32, u32) {
+    let (a, b): (u32, u32) = (0, 0)
+    for i in r.sites[k].count..r.sites[k].state.len() { if r.sites[k].state[i] == STUMP { a += if r.sites[k].state[r.sites[k].chips[i - r.sites[k].count].piece.to_u64()] == STAND { 1 } else { 0 } } else if r.sites[k].state[i] != GONE { b += 1 } }
+    (a, b)
+}
+test "pieces break into chips and leave parts of themselves in the wall, also after going back and on another machine" {
+    provide { std.tasks.PoolTasks } {
+        let text = "wall brick from 0 0 to 5 0 high 2.6\nwall stone from 0 3 to 5 3 high 2.6\nwall concrete from 0 6 to 5 6 high 2.6\nwall wood from 0 9 to 5 9 high 2.6"
+        let w = phys.World.new()
+        let r = put_up(mut w, text, Options {}) catch { Bad { .. } => return }
+        for z in [0.0f32, 3.0, 6.0, 9.0] { assert r.hit(mut w, v3(2.5, 1.6, z), math.Vec3.Z, 24000.0) > 0 }
+        let (stumps, chips) = broken_up(r, 0)
+        assert stumps >= 4 && chips >= 8 && sound(r, w)
+        for _t in 0..20 { r.step(mut w) }
+        assert sound(r, w)
+        let s = r.snapshot(mut w)
+        for _t in 0..60 { r.step(mut w) }
+        let end = print_of(mut r, mut w)
+        assert r.restore(mut w, s) == "" && r.snapshot(mut w) == s
+        for _t in 0..60 { r.step(mut w) }
+        assert print_of(mut r, mut w) == end
+        let w2 = phys.World.new()
+        let r2 = put_up(mut w2, text, Options {}) catch { Bad { .. } => return }
+        assert r2.restore(mut w2, s) == ""
+        for _t in 0..60 { r2.step(mut w2) }
+        assert print_of(mut r2, mut w2) == end && sound(r2, w2)
+        // The same holes with the same rims, told in a few bytes.
+        let news = r.damage(0)
+        let w3 = phys.World.new()
+        let r3 = put_up(mut w3, text, Options {}) catch { Bad { .. } => return }
+        assert r3.show_damage(mut w3, 0, news, false) == "" && r3.damage(0) == news
+        assert broken_up(r3, 0).0 == broken_up(r, 0).0 && sound(r3, w3)
+        assert r3.show_damage(mut w3, 0, news, true) == "" && r3.damage(0) == news
+        while r.mend(mut w, 0, 20) > 0 { r.step(mut w) }
+        assert r.standing(0).0 == r.standing(0).1 && broken_up(r, 0) == (0, 0) && sound(r, w)
+        let _ = wait_quiet(mut r, mut w, 600)
+        assert r.standing(0).0 == r.standing(0).1
+    }
+}
+test "no chips when there is no room for them" {
+    provide { std.tasks.PoolTasks } {
+        let w = phys.World.new()
+        let r = put_up(mut w, "wall brick from 0 0 to 5 0 high 2.6", Options { chips: 0 }) catch { Bad { .. } => return }
+        assert r.hit(mut w, v3(2.5, 1.6, 0.0), math.Vec3.Z, 24000.0) > 0
+        for _t in 0..60 { r.step(mut w) }
+        assert broken_up(r, 0) == (0, 0) && sound(r, w)
+    }
+}
+/// Cubic metres inside triangles.
+fn inside_of_all(l: [Vert]) -> f32 {
+    let sum: f32 = 0.0
+    for t in 0..l.len() / 3 { sum += l[t * 3].p.dot(l[t * 3 + 1].p.cross(l[t * 3 + 2].p)) / 6.0 }
+    sum
+}
+test "what is drawn of the chips of a piece fills the piece, and its chips weigh what it did" {
+    provide { std.tasks.PoolTasks } {
+        let w = phys.World.new()
+        let text = "wall stone from 0 0 to 5 0 high 2.6"
+        let r = put_up(mut w, text, Options {}) catch { Bad { .. } => return }
+        let p = build(text) catch { Bad { .. } => return }
+        for i in [3u64, 11, 20] {
+            let b = r.sites[0].bits[i]
+            let all = soup_of(p.pieces[i], b)
+            let whole = inside_of_all(all.skin)
+            for how in [ways(2, 1), ways(3, 5), ways(5, 7)] {
+                let (sum, mass) = (0.0f32, 0.0f32)
+                for c in 0..(how & 3) + 2 {
+                    let cut = chip_of(all, b, r.sites[0].seed_of(i.to_u32()), how, c.to_u64())
+                    let home: Vec<Vert> = []
+                    for t in cut.skin { home.push(Vert { p: t.p.sub(b.at), ..t }) }
+                    for t in cut.inside { home.push(Vert { p: t.p.sub(b.at), ..t }) }
+                    sum += inside_of_all(home)
+                    r.sites[0].chips[c.to_u64()] = Chip { piece: i.to_u32(), how, cell: c, was: b }
+                    if r.carve(mut w, 0, c.to_u64()) { mass += r.sites[0].bits[r.sites[0].count + c.to_u64()].mass }
+                }
+                assert (sum / whole - 1.0).abs() < 0.06
+                assert (mass / b.mass - 1.0).abs() < 0.05
+            }
+        }
+    }
 }

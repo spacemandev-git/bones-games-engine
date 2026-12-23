@@ -156,13 +156,14 @@ Change 25 for the speed of the throw, `density` for the weight (wood 600, steel 
 Packages: `gfx` `math` `phys` `rhi` `ruin`
 ```blood
 const COT: str = "room stone from 0 0 to 5 4 high 2.4 thick 0.4\ndoor south at 1.5 wide 1 high 2\nwindow south at 3.7 wide 0.9 high 0.9 sill 1 glass\nroof tile from 0 0 to 5 4 up 2.4 high 2 over 0.3 along x gables stone"
-pub struct Wreck { pub world: phys.World, pub ruins: ruin.Ruins, house: u32 }
+pub struct Wreck { pub world: phys.World, pub ruins: ruin.Ruins, view: ruin.View, house: u32 }
 pub fn Wreck.new(mut b: gfx.Batch, pos: math.Vec3) -> Wreck needs { rhi.Host } fails { ruin.Bad } {
     let w = phys.World.new()
     let _ = w.add(phys.BodyDesc { shape: w.box(math.Vec3.new(80.0, 1.0, 80.0)), kind: .Static, pos: math.Vec3.new(0.0, -0.5, 0.0) })
     let (r, plan) = (ruin.Ruins.new(mut w, ruin.Options {}), ruin.build(COT)?)
     let _ = r.add(mut w, plan, pos, math.Quat.IDENTITY)?
-    Wreck { house: b.add(plan.model([])), ruins: r, world: w }
+    let view = ruin.View.new([plan], 0, [])
+    Wreck { house: b.add(view.model()), ruins: r, view, world: w }
 }
 /// A shot along `dir`, wherever it lands. Heavy bodies of the same world break the house by themselves.
 pub fn Wreck.shoot(mut h: Wreck, from: math.Vec3, dir: math.Vec3) {
@@ -170,7 +171,11 @@ pub fn Wreck.shoot(mut h: Wreck, from: math.Vec3, dir: math.Vec3) {
 }
 /// Every tick, instead of `world.step()`. Then `ruins.events` says where to puff dust and what to play, `ruins.changed` which boxes ways must avoid.
 pub fn Wreck.tick(mut h: Wreck) needs { std.tasks.Tasks } { h.ruins.step(mut h.world) }
-pub fn Wreck.draw(h: Wreck, mut b: gfx.Batch) { b.push_skinned(h.house, math.Mat4.IDENTITY, h.ruins.joints(h.world, 0, 1.0)) }
+pub fn Wreck.draw(mut h: Wreck, mut b: gfx.Batch) needs { rhi.Host } {
+    // The chips of what broke since the last frame, then all of it.
+    for f in h.view.update(h.ruins) { b.remesh(h.house, f.mesh, h.view.rubble[f.look], f.from, f.from_idx) }
+    b.push_skinned(h.house, math.Mat4.IDENTITY, h.view.joints(h.ruins, h.world, 1.0))
+}
 ```
 Change the text for other buildings (`ruin.help()` lists the words, `ruin.TOWER`, `BRIDGE` and `HALL` are ready), 60000 for the joules of a shot: a hammer has 500, a cannonball 100000.
 
@@ -195,7 +200,7 @@ pub fn Street.blast(mut s: Street, at: math.Vec3) { let _ = s.houses.ruins.blast
 /// Every tick, in place of `world.step()`, dust and noise included.
 pub fn Street.tick(mut s: Street) needs { std.tasks.Tasks } { s.houses.step(mut s.k, mut s.world) }
 /// Every frame, before `k.show()`.
-pub fn Street.draw(mut s: Street) { s.houses.draw(mut s.k, s.world) }
+pub fn Street.draw(mut s: Street) needs { rhi.Host } { s.houses.draw(mut s.k, s.world) }
 ```
 Change the style: stone, timber, brick, nordic, colonial, mediterranean, alpine, adobe. `houses.add(mut k, mut w, ruin.TOWER, pos, yaw)` puts up a structure of your own words.
 
@@ -212,7 +217,7 @@ pub fn breakable(m: geo.Mesh, stuff: ruin.Stuff, pieces: u32) -> ruin.Plan {
     p
 }
 ```
-Change `pieces` for finer rubble. Then `ruins.add(mut world, plan, pos, rot)` and `plan.model([])`, as for a house that breaks where I hit it.
+Change `pieces` for finer rubble. Then `ruins.add(mut world, plan, pos, rot)` and a `ruin.View`, as for a house that breaks where I hit it.
 
 ## An explosion that throws things about
 Packages: `math` `mixer` `phys` `vfx`

@@ -5,18 +5,20 @@ heavy that runs into it breaks bonds; the weight above looks for another way to 
 gives way; what hangs on to nothing falls in one part until it strikes something. Same bits on any number of threads, native and in a browser.
 
 ```blood
-let ruins = ruin.Ruins.new(mut world, ruin.Options {})             // budgets: live 260, frozen 500, slots 48; rest .Freeze .Fade .Keep
+let ruins = ruin.Ruins.new(mut world, ruin.Options {})             // budgets: live 380, frozen 500, slots 48, chips 160; rest .Freeze .Fade .Keep
 let plan = ruin.build(ruin.COTTAGE)?                               // or your text; also WALL BRIDGE TOWER HALL. Bad has the line and what to write
 let id = ruins.add(mut world, plan, pos, rot)?
-let house = batch.add(plan.model([]))                              // or batch.add_mapped(plan.model(tiles), maps), a material for each look
+let view = ruin.View.new([plan], id, [])                           // what draws it: all plans added one after the other in one view, and the first number
+let house = batch.add(view.model())                                // or batch.add_mapped(view.model(), maps), a material for each look
 
 ruins.hit(mut world, at, dir, 60000.0)                             // joules: hammer 500, bullet 3000, cannonball 100000
 ruins.blast(mut world, at, 4.0, 2000000.0)                         // radius, joules
 ruins.step(mut world)                                              // instead of world.step(): bodies that collide with it break it
                                                                    // or, with others round the same step: before(mut world), world.step(), after(mut world)
-for e in ruins.events { }                                          // Crack Creak Break Fall Land Dust: stuff, pos, dir, energy, volume
+for e in ruins.events { }                                          // Crack Creak Break Split Fall Land Dust: stuff, pos, dir, energy, volume
 for b in ruins.changed { }                                         // boxes where the way is another now, for nav
-batch.push_skinned(house, math.Mat4.IDENTITY, ruins.joints(world, id, blend))
+for f in view.update(ruins) { batch.remesh(house, f.mesh, view.rubble[f.look], f.from, f.from_idx) }   // chips cut out of what broke
+batch.push_skinned(house, math.Mat4.IDENTITY, view.joints(ruins, world, blend))
 
 let bytes = ruins.snapshot(mut world)                              // structures and world; restore(mut world, bytes) == "" when it worked
 let news = ruins.damage(id)                                        // a few bytes for who joins late: show_damage(mut world, id, news, debris)
@@ -39,7 +41,9 @@ column brick at 4.3 1.6 high 4.6 size 0.75     also floor, beam, stairs, spire, 
 **Your own meshes**: `Plan.chunk` takes a piece, `Plan.join` a bond. The recipe [shatter](../../games/recipes/shatter.blood) feeds them
 from `cloth.fracture` in ten lines. `ruin` itself needs only `geo`, `phys` and `math`, so a server can run it: `cloth` brings the renderer.
 
-**Several structures**: `ruin.model(plans, tiles)` with `ruins.all_joints(world, blend)` draws all in one call for each material.
+**Chips**: a piece that is hit hard, lands hard or lies at the rim of a hole breaks into two to five: timber across, with splinters, stone
+and brick in lumps, concrete round its iron. What hangs on to a sound neighbour stays in the wall as a ragged edge. How a piece breaks
+is one byte, so snapshots and `damage` hold it, and `view` cuts what it draws in the same places. `Make.split` is the strength.
 
 ## Measured
 
@@ -57,7 +61,7 @@ An untouched snapshot of all of it has 9.6 KB. `Options.work` bounds the search 
 ## Limits
 
 - 6,000 pieces and 48,000 bonds in a structure. Split a castle into its towers and walls; they do not carry each other.
-- Pieces do not break into smaller ones: they part, crack to the eye, or go to dust.
+- Chips do not break again, and each structure has at most `Options.chips` of them. When more breaks than `live` allows, the pieces nearest to a blast go to dust.
 - A part of more than 90 pieces falls in several. Once all `slots` fall, the next pieces fall singly.
 - Structures are fixed to the ground of the world. For what moves, take `phys` bodies.
 - Loads are weight only: no wind, and debris on a floor does not press on it, though its impact does.

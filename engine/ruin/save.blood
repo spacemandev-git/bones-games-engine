@@ -42,7 +42,7 @@ pub fn Ruins.snapshot(mut r: Ruins, mut w: phys.World) -> Vec<u8> {
     t.put(MAGIC)
     t.put(r.sites.len().to_u32())
     for s in r.sites {
-        t.put(s.bits.len().to_u32())
+        t.put(s.count.to_u32())
         t.put((if s.touched { 1u32 } else { 0 }) | (if s.busy { 2 } else { 0 }) | (if s.torn { 4 } else { 0 }))
         t.put(s.ticks)
         // A cell that was just hit still has its old shape in the world.
@@ -55,7 +55,7 @@ pub fn Ruins.snapshot(mut r: Ruins, mut w: phys.World) -> Vec<u8> {
             }
         }
         if !s.touched { continue }
-        for i in 0..s.bits.len() {
+        for i in 0..s.count {
             t.put(s.state[i].to_u32() | (if s.truss.out[i] { 8 } else { 0 }))
             t.id(s.body[i])
             t.real(s.crack[i])
@@ -71,6 +71,17 @@ pub fn Ruins.snapshot(mut r: Ruins, mut w: phys.World) -> Vec<u8> {
             t.put((x >> 32).to_u32())
             t.put((x & 0xffffffff).to_u32())
         }
+        // The slots in use, and what lies in them.
+        t.put(s.turn)
+        t.put([i for i in s.count..s.state.len() if s.state[i] != GONE].len().to_u32())
+        for i in s.count..s.state.len() { if s.state[i] != GONE {
+            let c = s.chips[i - s.count]
+            t.put((i - s.count).to_u32())
+            t.put(s.state[i].to_u32())
+            t.put(c.piece)
+            t.put(c.code())
+            t.id(s.body[i])
+        } }
     }
     for s in r.slots {
         t.id(s.body)
@@ -95,7 +106,7 @@ pub fn Ruins.snapshot(mut r: Ruins, mut w: phys.World) -> Vec<u8> {
     out.push_bytes(w.snapshot())
     std.bytes.Bytes.into_vec(move out)
 }
-const MAGIC: u32 = 0x314e5552
+const MAGIC: u32 = 0x324e5552
 /// Goes back to a snapshot of these ruins, or of ones to which the same plans were added in the same order. Returns "" or what is
 /// wrong; after a problem restore another one or throw both away, as with `phys.World.restore`.
 pub fn Ruins.restore(mut r: Ruins, mut w: phys.World, bytes: [u8]) -> str {
@@ -108,12 +119,19 @@ pub fn Ruins.restore(mut r: Ruins, mut w: phys.World, bytes: [u8]) -> str {
     let most: u32 = 0xffffffff
     // Bodies that fall hold on to their shapes: let go first.
     for i in 0..r.slots.len() { if r.slots[i].body != NOBODY { r.empty(mut w, i) } }
+    for i in 0..w.len() { if w.alive(i) { for s in r.sites {
+        let m = s.chips.len()
+        if m > 0 && w.shape_of(i) >= s.bits[s.count].shape && w.shape_of(i) <= s.bits[s.count + m - 1].shape {
+            w.remove(i)
+            break
+        }
+    } } }
     r.owners.clear()
     r.was.clear()
     r.events.clear()
     r.changed.clear()
     for k in 0..r.sites.len() {
-        let m = r.sites[k].bits.len()
+        let m = r.sites[k].count
         if t.next(most).to_u64() != m { return no }
         let flags = t.next(8)
         r.sites[k].touched = flags & 1 != 0
@@ -171,6 +189,32 @@ pub fn Ruins.restore(mut r: Ruins, mut w: phys.World, bytes: [u8]) -> str {
         r.sites[k].truss.t = move turn
         r.sites[k].truss.rz = if r.sites[k].touched { t.next_long() } else { 0.0 }
         r.sites[k].truss.goal = if r.sites[k].touched { t.next_long() } else { 0.0 }
+        for i in 0..m { r.heal(k, i) }
+        for i in m..r.sites[k].state.len() {
+            r.sites[k].state[i] = GONE
+            r.sites[k].body[i] = NOBODY
+            r.sites[k].drift[i] = Drift { size: 0.0 }
+        }
+        r.sites[k].turn = 0
+        if r.sites[k].touched {
+            let slots = r.sites[k].chips.len().to_u32()
+            r.sites[k].turn = t.next(slots + 1)
+            for _i in 0..t.next(slots + 1) {
+                let slot = t.next(slots).to_u64()
+                let s = t.next(STUMP.to_u32() + 1)
+                let piece = t.next(m.to_u32())
+                let code = t.next(256)
+                let body = t.next_id()
+                if t.bad || r.sites[k].state[m + slot] != GONE || !(s == LOOSE.to_u32() || s == FROZEN.to_u32() || s == STUMP.to_u32()) { return no }
+                let known = r.sites[k].bite[piece.to_u64()] > 0
+                r.sites[k].chips[slot] = Chip { piece, how: code & 31, cell: code >> 5, was: r.sites[k].whole(piece.to_u64()) }
+                if (s == STUMP.to_u32() && known) || !r.carve(mut w, k, slot) { return no }
+                r.sites[k].state[m + slot] = s.to_u8()
+                r.sites[k].drift[m + slot] = Drift {}
+                r.sites[k].body[m + slot] = body
+                if s == STUMP.to_u32() { r.wear(k, piece.to_u64(), slot) }
+            }
+        }
         for i in 0..m { if r.sites[k].state[i] == STAND { r.sites[k].cells[r.sites[k].bits[i].cell.to_u64()].pieces.push(i.to_u32()) } }
         for c in 0..r.sites[k].cells.len() { 
             if !r.sites[k].cells[c].stale { r.sites[k].cells[c].made = r.sites[k].cells[c].pieces.clone() }
@@ -229,16 +273,16 @@ pub fn Ruins.restore(mut r: Ruins, mut w: phys.World, bytes: [u8]) -> str {
 }
 fn word(b: [u8], i: u64) -> u32 { b[i].to_u32() | (b[i + 1].to_u32() << 8) | (b[i + 2].to_u32() << 16) | (b[i + 3].to_u32() << 24) }
 
-/// What is broken of a structure, in a few bytes, for whoever joins late or missed something: 0 sound, 1 cracked, 2 not standing, as
-/// runs. A whole house takes 1 to 3 bytes, a badly broken one of 800 pieces about 200.
+/// What is broken of a structure, in a few bytes, for whoever joins late or missed something: 0 sound, 1 cracked, 2 not standing, 3 a
+/// part of it broke off, as runs; after a run of 3 comes a byte for each piece that says which part is left. A whole house takes 1 to 3 bytes, a badly broken one of 800 pieces about 200.
 pub fn Ruins.damage(r: Ruins, id: u32) -> Vec<u8> {
     let s = r.sites[id.to_u64()]
     let out: Vec<u8> = []
     let i: u64 = 0
-    while i < s.state.len() {
+    while i < s.count {
         let x = s.look(i)
         let j = i + 1
-        while j < s.state.len() && s.look(j) == x { j += 1 }
+        while j < s.count && s.look(j) == x { j += 1 }
         // Two bits of what, five of how many, one if more follow.
         let n = (j - i).to_u32()
         out.push((x | ((n & 31) << 2) | (if n > 31 { 128 } else { 0 })).to_u8())
@@ -247,18 +291,20 @@ pub fn Ruins.damage(r: Ruins, id: u32) -> Vec<u8> {
             out.push(((n & 127) | (if n > 127 { 128 } else { 0 })).to_u8())
             n = n >> 7
         }
+        if x == 3 { for q in i..j { out.push(s.chips[s.bite[q].to_u64() - 1].code().to_u8()) } }
         i = j
     }
     out
 }
-fn Site.look(s: Site, i: u64) -> u32 { if s.state[i] != STAND { 2 } else if s.crack[i] >= 0.25 { 1 } else { 0 } }
+fn Site.look(s: Site, i: u64) -> u32 { if s.state[i] != STAND { 2 } else if s.bite[i] > 0 { 3 } else if s.crack[i] >= 0.25 { 1 } else { 0 } }
 /// Brings a structure to what `damage` told, on a machine that only watches. With `debris`, what stood here until now falls as loose
 /// pieces; without, it is just gone. Pieces that stand there again are put back. Returns "" or what is wrong.
 pub fn Ruins.show_damage(mut r: Ruins, mut w: phys.World, id: u32, bytes: [u8], debris: bool) -> str {
     if id.to_u64() >= r.sites.len() { return "there is no structure $id" }
     let k = id.to_u64()
-    let m = r.sites[k].state.len()
+    let m = r.sites[k].count
     let all: Vec<u8> = []
+    let parts: Vec<u32> = []
     let at: u64 = 0
     while at < bytes.len() {
         let b = bytes[at].to_u32()
@@ -273,22 +319,31 @@ pub fn Ruins.show_damage(mut r: Ruins, mut w: phys.World, id: u32, bytes: [u8], 
             shift += 7
             at += 1
         }
-        if b & 3 == 3 || n == 0 || all.len() + n > m { return "the damage is not of this structure: it has $m pieces" }
-        for _i in 0..n { all.push((b & 3).to_u8()) }
+        if n == 0 || all.len() + n > m { return "the damage is not of this structure: it has $m pieces" }
+        for _i in 0..n {
+            all.push((b & 3).to_u8())
+            parts.push(if b & 3 == 3 && at < bytes.len() { bytes[at].to_u32() } else { 0 })
+            if b & 3 == 3 { at += 1 }
+        }
+        if at > bytes.len() { return "the damage ends too early" }
     }
     if all.len() != m { return "the damage is not of this structure: it has $m pieces" }
-    let off: Vec<(u32, f32)> = []
+    let off: Vec<Off> = []
     for i in 0..m {
-        if all[i] == 2 && r.sites[k].state[i] == STAND { off.push((i.to_u32(), 0.0)) }
-        if all[i] != 2 && r.sites[k].state[i] != STAND { r.put_back(mut w, k, i) }
-        if all[i] != 2 {
+        if all[i] == 2 && r.sites[k].state[i] == STAND { off.push(Off { i: i.to_u32(), e: 0.0, dir: V0, whole: true }) }
+        let bite = r.sites[k].bite[i]
+        let same = all[i] == 2 || if all[i] == 3 { bite > 0 && r.sites[k].chips[bite.to_u64() - 1].code() == parts[i] } else { bite == 0 }
+        if all[i] != 2 && (r.sites[k].state[i] != STAND || !same) { r.put_back(mut w, k, i) }
+        if all[i] == 3 && !same && !r.bite_as(mut w, k, i, parts[i], debris) { return "the damage is not of this structure: piece $i cannot break like that" }
+        if all[i] == 0 || all[i] == 1 {
             let c = if all[i] == 1 { 0.5f32 } else { 0.0f32 }
             if (r.sites[k].crack[i] >= 0.25) != (all[i] == 1) { r.sites[k].crack[i] = c }
         }
     }
     if off.len() > 0 {
-        r.part(mut w, k, off, V0, 0.0, NOBODY)
-        if !debris { for p in off { if r.sites[k].state[p.0.to_u64()] == LOOSE { r.lose(mut w, k, p.0.to_u64(), false) } } }
+        let was: Vec<(u32, u32)> = [(l.piece, l.body) for l in r.loose if l.site == id]
+        r.part(mut w, k, off, 0.0, NOBODY)
+        if !debris { for l in r.loose.clone() { if l.site == id && !was.contains((l.piece, l.body)) { r.lose(mut w, k, l.piece.to_u64(), false) } } }
     }
     r.settle(mut w)
     ""
@@ -298,7 +353,7 @@ pub fn Ruins.show_damage(mut r: Ruins, mut w: phys.World, id: u32, bytes: [u8], 
 /// they lie. Returns how many; 0 once the structure is whole, which also mends its cracks.
 pub fn Ruins.mend(mut r: Ruins, mut w: phys.World, id: u32, n: u32) -> u32 {
     let k = id.to_u64()
-    let order: Vec<u32> = [i.to_u32() for i in 0..r.sites[k].bits.len() if r.sites[k].state[i] != STAND]
+    let order: Vec<u32> = [i.to_u32() for i in 0..r.sites[k].count if r.sites[k].state[i] != STAND || r.sites[k].bite[i] > 0]
     let bits = r.sites[k].bits.clone()
     order.sort_by { i, j =>
         let (x, y) = (bits[i.to_u64()].at.y, bits[j.to_u64()].at.y)
@@ -309,7 +364,7 @@ pub fn Ruins.mend(mut r: Ruins, mut w: phys.World, id: u32, n: u32) -> u32 {
     while again && count < n {
         again = false
         for i in order {
-            if count >= n || r.sites[k].state[i.to_u64()] == STAND { continue }
+            if count >= n || (r.sites[k].state[i.to_u64()] == STAND && r.sites[k].bite[i.to_u64()] == 0) { continue }
             let holds = r.sites[k].bits[i.to_u64()].ground
             for t in r.sites[k].from[i.to_u64()].to_u64()..r.sites[k].from[i.to_u64() + 1].to_u64() { if r.sites[k].state[r.sites[k].over(r.sites[k].tie[t], i).to_u64()] == STAND { holds = true } }
             if !holds { continue }
@@ -337,7 +392,11 @@ fn Ruins.put_back(mut r: Ruins, mut w: phys.World, k: u64, i: u64) {
         let body = r.slots[slot].body
         let was: Vec<(u32, Pose, math.Vec3)> = [(j, r.pose(w, k, j.to_u64()), w.velocity(body)) for j in l]
         r.empty(mut w, slot)
-        for q in was { r.fly(mut w, k, q.0.to_u64(), q.1, q.2, V0) }
+        for q in was { let _ = r.fly(mut w, k, q.0.to_u64(), q.1, q.2, V0) }
+    }
+    if r.sites[k].bite[i] > 0 {
+        r.unhand(k, i)
+        r.heal(k, i)
     }
     let b = r.sites[k].bits[i]
     let from = Drift { size: 0.0 }
@@ -345,6 +404,17 @@ fn Ruins.put_back(mut r: Ruins, mut w: phys.World, k: u64, i: u64) {
         let p = r.pose(w, k, i)
         r.lose(mut w, k, i, false)
         from = Drift { p: r.sites[k].home(p.p).sub(b.at), q: r.sites[k].rot.conjugate().mul(p.q).mul(b.rot.conjugate()) }
+    }
+    // It takes back its chips: it grows where the largest lies.
+    let most: f32 = 0.0
+    for j in r.sites[k].count..r.sites[k].state.len() {
+        if r.sites[k].chips[j - r.sites[k].count].piece != i.to_u32() || (r.sites[k].state[j] != LOOSE && r.sites[k].state[j] != FROZEN) { continue }
+        let p = r.pose(w, k, j)
+        if r.sites[k].bits[j].volume > most && (most > 0.0 || from.size == 0.0) {
+            most = r.sites[k].bits[j].volume
+            from = Drift { p: r.sites[k].home(p.p).sub(b.at), q: r.sites[k].rot.conjugate().mul(p.q).mul(b.rot.conjugate()), size: 0.4 }
+        }
+        r.lose(mut w, k, j, false)
     }
     r.sites[k].drift[i] = from
     r.sites[k].state[i] = STAND

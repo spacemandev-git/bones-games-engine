@@ -1,0 +1,339 @@
+namespace ruin
+
+// Pieces that break into smaller ones. Every structure has some slots for chips, with a shape each that is filled again and again, so that
+// the world has the same shapes whatever breaks. How a piece breaks follows from its number and one byte: that makes snapshots small, and
+// what draws it can cut the same chips out of what it shows.
+
+/// What lies in a slot: a cell of a broken piece. It flies and lies like any loose piece, or, as what is left of a bitten piece, it is that
+/// piece until the piece goes too.
+@derive(Copy) struct Chip {
+    piece: u32 = 0xffffffff
+    how: u32 = 0
+    cell: u32 = 0
+    /// The bitten piece as it was when it was whole.
+    was: Bit
+}
+const NOTHING: Chip = Chip { was: Bit { stuff: Stuff.Stone, at: V0, rot: QI, shape: 0, volume: 0.0, mass: 0.0, reach: 0.0, ground: false, cell: 0, lo: V0, hi: V0 } }
+/// Most cells one piece breaks into.
+const CELLS: u32 = 5
+/// A cell smaller than this many cubic metres is grit.
+const GRIT: f32 = 0.0005
+
+fn ways(count: u32, variant: u32) -> u32 { (std.num.clamp(count, 2, CELLS) - 2) | (variant << 2) }
+/// The middles of the cells into which a piece breaks, in the space of its shape, whose corners reach from `lo` to `hi`: whatever is nearest
+/// to one of them belongs to its cell. Wood breaks across its length, now and then along it, all else in lumps.
+fn cells_of(stuff: Stuff, lo: math.Vec3, hi: math.Vec3, seed: u32, how: u32) -> Vec<math.Vec3> {
+    let n = (how & 3) + 2
+    let luck = mixed(seed, how >> 2)
+    let d = hi.sub(lo)
+    let mid = lo.add(hi).scale(0.5)
+    let out: Vec<math.Vec3> = []
+    if stuff == .Wood {
+        let (long, wide) = if d.x >= d.y && d.x >= d.z { (math.Vec3.X, if d.y >= d.z { UP } else { math.Vec3.Z }) } else if d.y >= d.z { (UP, if d.x >= d.z { math.Vec3.X } else { math.Vec3.Z }) } else { (math.Vec3.Z, if d.x >= d.y { math.Vec3.X } else { UP }) }
+        let split = n > 2 && dice(mut luck) < 0.45
+        let rows = if split { n - 1 } else { n }
+        for i in 0..rows {
+            let t = (i.to_f32() + 0.5 + 0.55 * (dice(mut luck) - 0.5)) / rows.to_f32() - 0.5
+            let p = mid.add(long.scale(t * d.dot(long)))
+            // Not quite straight across.
+            let lean = 0.5 * (dice(mut luck) - 0.5) * d.dot(wide)
+            if split && i == 0 {
+                out.push(p.add(wide.scale(d.dot(wide) * 0.28)).add(long.scale(lean)))
+                out.push(p.sub(wide.scale(d.dot(wide) * 0.28)))
+            } else { out.push(p.add(wide.scale(lean))) }
+        }
+        return out
+    }
+    for i in 0..n {
+        // Of a few places the one farthest from the others.
+        let best: (f32, math.Vec3) = (-1.0, mid)
+        for _t in 0..(if i == 0 { 1u32 } else { 4 }) {
+            let p = lo.add(v3((0.1 + 0.8 * dice(mut luck)) * d.x, (0.1 + 0.8 * dice(mut luck)) * d.y, (0.1 + 0.8 * dice(mut luck)) * d.z))
+            let far: f32 = 1.0e9
+            for q in out { far = fmin(far, q.distance(p)) }
+            if far > best.0 { best = (far, p) }
+        }
+        out.push(best.1)
+    }
+    out
+}
+/// The planes round cell `c`: the direction out of it, and how far along that they lie.
+fn walls_of(cells: [math.Vec3], c: u64) -> Vec<(math.Vec3, f32)> {
+    let out: Vec<(math.Vec3, f32)> = []
+    for i in 0..cells.len() { if i != c {
+        let n = cells[i].sub(cells[c]).normalize_or_zero()
+        if n != V0 { out.push((n, cells[i].add(cells[c]).scale(0.5).dot(n))) }
+    } }
+    out
+}
+fn closest(cells: [math.Vec3], p: math.Vec3) -> u64 {
+    let best: u64 = 0
+    for i in 1..cells.len() { if cells[i].distance(p) < cells[best].distance(p) { best = i } }
+    best
+}
+/// The way to break that suits a blow at `p`: a small chip there, or a break across a plank.
+fn Bit.best_way(b: Bit, seed: u32, count: u32, p: Option<math.Vec3>) -> u32 {
+    let .Some(at) = p else { return ways(count, seed % 8) }
+    let best: (f32, u32) = (1.0e9, 0)
+    for v in 0..8u32 {
+        let how = ways(count, v)
+        let l = cells_of(b.stuff, b.lo, b.hi, seed, how)
+        let (near_, next) = (l[closest(l, at)].distance(at), nth(l, at))
+        let far = if b.stuff == .Wood { next - near_ } else { near_ }
+        if far < best.0 { best = (far, how) }
+    }
+    best.1
+}
+/// How far the second nearest lies.
+fn nth(l: [math.Vec3], p: math.Vec3) -> f32 {
+    let (a, b) = (1.0e9f32, 1.0e9f32)
+    for q in l {
+        let d = q.distance(p)
+        if d < a {
+            b = a
+            a = d
+        } else if d < b { b = d }
+    }
+    b
+}
+
+/// What is left of a solid behind the plane `n . x = d`, closed where it was cut.
+fn Solid.clip(s: Solid, n: math.Vec3, d: f32) -> Solid {
+    let out = Solid {}
+    let rim: Vec<math.Vec3> = []
+    for f in 0..s.faces.len() {
+        let l = trim(s.face(f), n, d)
+        if l.len() < 3 { continue }
+        for p in l { if (p.dot(n) - d).abs() < 0.0001 {
+            let known = false
+            for q in rim { if q.distance(p) < 0.0005 { known = true } }
+            if !known { rim.push(p) }
+        } }
+        out.face_of(l, s.cut[f])
+    }
+    if rim.len() > 2 && out.faces.len() > 0 { out.face_of(around(rim, n), true) }
+    out
+}
+fn Solid.face_of(mut s: Solid, l: [math.Vec3], cut: bool) {
+    let first = s.p.len().to_u32()
+    for p in l { s.p.push(p) }
+    s.faces.push([first + i for i in 0..l.len().to_u32()])
+    s.cut.push(cut)
+}
+/// Points of a plane in the order in which they lie round their middle, counter-clockwise seen against `n`.
+fn around(l: [math.Vec3], n: math.Vec3) -> Vec<math.Vec3> {
+    let mid = V0
+    for p in l { mid = mid.add(p) }
+    mid = mid.scale(1.0 / l.len().to_f32())
+    let f = frame(mid, n, UP)
+    // y cross z of the frame is x, which is n.
+    let turned_: Vec<(f32, math.Vec3)> = [(std.f32.atan2(p.sub(mid).dot(f.z), p.sub(mid).dot(f.y)), p) for p in l]
+    turned_.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } }
+    [q.1 for q in turned_]
+}
+/// The solid that a shape of ours is, about its origin.
+fn solid_of(w: phys.World, shape: u32) -> Solid {
+    let .Some(c) = w.convex(shape) else { return Solid {} }
+    if c.core is .Box { return hexa(brick_of(Frame { o: V0, x: math.Vec3.X, y: UP, z: math.Vec3.Z }, c.h.neg(), c.h)) }
+    let m = w.shape_mesh(shape)
+    let all: Vec<math.Vec3> = [m.at(i) for i in 0..m.vertex_count()]
+    let .Some(h) = phys.Hull.from_points(all, 48) else { return Solid {} }
+    let s = Solid { p: h.verts.clone() }
+    for f in 0..h.normals.len() {
+        s.faces.push([h.loops[j.to_u64()] for j in h.start[f]..h.start[f + 1]])
+        s.cut.push(false)
+    }
+    s
+}
+
+/// Fills the shape of a slot with its cell, and says what lies in it. False when next to nothing does.
+fn Ruins.carve(mut r: Ruins, mut w: phys.World, k: u64, slot: u64) -> bool {
+    let c = r.sites[k].chips[slot]
+    let at = r.sites[k].count + slot
+    let b = r.sites[k].whole(c.piece.to_u64())
+    let (key, shape) = (c.key(), r.sites[k].bits[at].shape)
+    // Rollback asks for the same chip again and again.
+    if r.sites[k].carved[slot] == key { return true }
+    r.sites[k].carved[slot] = 0
+    let l = cells_of(b.stuff, b.lo, b.hi, r.sites[k].seed_of(c.piece), c.how)
+    if c.cell.to_u64() >= l.len() { return false }
+    let s = solid_of(w, b.shape)
+    for q in walls_of(l, c.cell.to_u64()) { s = s.clip(q.0, q.1) }
+    if s.faces.len() < 4 { return false }
+    let (volume, mid) = s.weigh()
+    if volume < GRIT { return false }
+    // A little smaller, as whole pieces are.
+    let points: Vec<math.Vec3> = [p.sub(mid).scale(0.985) for p in s.p]
+    if !w.rehull(shape, points) { return false }
+    let reach: f32 = 0.0
+    let (lo, hi) = (points[0], points[0])
+    for p in points {
+        reach = fmax(reach, p.length())
+        lo = lo.min(p)
+        hi = hi.max(p)
+    }
+    r.sites[k].bits[at] = Bit { stuff: b.stuff, at: b.at.add(b.rot.mul_vec3(mid)), rot: b.rot, shape, volume, mass: volume * r.makes[b.stuff.at()].density, reach, ground: false, cell: b.cell, lo, hi }
+    r.sites[k].carved[slot] = key
+    true
+}
+/// What a slot holds, as one number; 0 for nothing.
+fn Chip.key(c: Chip) -> u32 { if c.piece == NOBODY { 0 } else { (c.piece + 1) | (c.how << 16) | (c.cell << 24) } }
+fn Site.seed_of(s: Site, piece: u32) -> u32 { mixed(s.seed ^ 0x3ad8025f, piece) }
+/// A piece as it was made.
+fn Site.whole(s: Site, i: u64) -> Bit { if i < s.count && s.bite[i] > 0 { s.chips[s.bite[i].to_u64() - 1].was } else { s.bits[i] } }
+/// How many slots are free, counted up to `most`.
+fn Site.room(s: Site, most: u32) -> u32 {
+    let n: u32 = 0
+    for i in s.count..s.state.len() {
+        if n == most { break }
+        if s.state[i] == GONE { n += 1 }
+    }
+    n
+}
+/// Takes the next free slot; the one that has been free for longest, so that what shrinks away there has time to.
+fn Site.claim(mut s: Site) -> Option<u64> {
+    let m = s.chips.len()
+    for i in 0..m {
+        let at = (s.turn.to_u64() + i) % m
+        if s.state[s.count + at] != GONE { continue }
+        s.turn = ((at + 1) % m).to_u32()
+        s.drift[s.count + at] = Drift {}
+        return .Some(at)
+    }
+    .None
+}
+/// No two pieces are equally strong: how many times what is usual this one takes.
+fn Ruins.luck_of(r: Ruins, k: u64, i: u64) -> f32 { 0.7 + 0.6 * mixed(r.sites[k].seed, i.to_u32()).to_f32() / 4294967296.0 }
+/// Whether there is room for so many more chips among the loose bodies, also once what comes off with this blow is loose.
+fn Ruins.spare(r: Ruins, more: u32) -> bool { r.moving() + r.coming + more <= r.options.live }
+fn Ruins.moving(r: Ruins) -> u32 {
+    let n: u32 = 0
+    for l in r.loose { if !l.frozen { n += 1 } }
+    n
+}
+/// The share of the loose bodies that a blast leaves to chips.
+const CHIPPED: f32 = 0.22
+/// Breaks a loose piece into chips, which go on as it did. `at` is where it was struck, in the world. `force` is how many times over it was
+/// enough to break it. False, and nothing happened, when it cannot break or no slot is free.
+fn Ruins.smash(mut r: Ruins, mut w: phys.World, k: u64, i: u64, v: math.Vec3, spin: math.Vec3, force: f32, at: Option<math.Vec3>) -> bool {
+    let b = r.sites[k].bits[i]
+    if i >= r.sites[k].count || b.stuff == .Glass || b.volume < GRIT * 4.0 { return false }
+    let count = std.num.clamp(2 + (force * 0.8).to_u32(), 2u32, if b.volume < 0.01 { 3u32 } else { CELLS })
+    if r.sites[k].room(count) < count || !r.spare(count) { return false }
+    let pose = r.pose(w, k, i)
+    let here: Option<math.Vec3> = if at is .Some(p) { .Some(pose.q.conjugate().mul_vec3(p.sub(pose.p))) } else { .None }
+    let how = b.best_way(r.sites[k].seed_of(i.to_u32()), count, here)
+    r.lose(mut w, k, i, false)
+    r.scatter(mut w, k, i, how, NOBODY, pose, v, spin, fmin(0.4 + force * 0.5, 3.0))
+    r.tell(Event { what: .Split, id: k.to_u32(), piece: i.to_u32(), stuff: b.stuff, pos: pose.p, dir: v.normalize_or_zero(), energy: force * b.mass * r.makes[b.stuff.at()].split, volume: b.volume })
+    true
+}
+/// Lets the cells of a piece fly, all but `keep`, apart from each other at `burst` metres per second.
+fn Ruins.scatter(mut r: Ruins, mut w: phys.World, k: u64, i: u64, how: u32, keep: u32, pose: Pose, v: math.Vec3, spin: math.Vec3, burst: f32) {
+    let b = r.sites[k].whole(i)
+    let luck = mixed(r.sites[k].seed ^ 0x71ae5bb1, i.to_u32())
+    for cell in 0..(how & 3) + 2 {
+        if cell == keep { continue }
+        let .Some(slot) = r.sites[k].claim() else { return }
+        r.sites[k].chips[slot] = Chip { piece: i.to_u32(), how, cell, was: b }
+        if !r.carve(mut w, k, slot) {
+            r.sites[k].chips[slot].piece = NOBODY
+            continue
+        }
+        let c = r.sites[k].count + slot
+        let off = pose.q.mul_vec3(b.rot.conjugate().mul_vec3(r.sites[k].bits[c].at.sub(b.at)))
+        let out = off.normalize_or_zero().add(v3(dice(mut luck) - 0.5, dice(mut luck) - 0.5, dice(mut luck) - 0.5)).scale(burst)
+        let turn = v3(dice(mut luck) - 0.5, dice(mut luck) - 0.5, dice(mut luck) - 0.5).scale(burst * 5.0)
+        let _ = r.fly(mut w, k, c, Pose { p: pose.p.add(off), q: pose.q }, v.add(spin.cross(off)).add(out), spin.add(turn))
+    }
+}
+/// A piece at the rim of a hole breaks, and what hangs on to those that stay stands on. False when it goes as a whole.
+/// `gone` marks the pieces that leave with this blow.
+fn Ruins.bitten(mut r: Ruins, mut w: phys.World, k: u64, i: u64, gone: [bool], v: math.Vec3) -> bool {
+    let b = r.sites[k].bits[i]
+    if r.sites[k].bite[i] > 0 || b.stuff == .Glass || b.volume < GRIT * 8.0 || r.sites[k].room(4) < 4 || !r.spare(3) { return false }
+    // The joints that would hold a stump.
+    let holds: Vec<(u32, math.Vec3, f32)> = []
+    for t in r.sites[k].from[i].to_u64()..r.sites[k].from[i + 1].to_u64() {
+        let l = r.sites[k].tie[t]
+        let j = r.sites[k].over(l, i.to_u32()).to_u64()
+        if gone[j] || r.sites[k].state[j] != STAND || r.sites[k].truss.health[l.to_u64()] <= 0.1 { continue }
+        let q = r.sites[k].truss.bonds[l.to_u64()]
+        holds.push((l, b.rot.conjugate().mul_vec3(q.at.sub(b.at)), q.area))
+    }
+    if holds.len() == 0 { return false }
+    let seed = r.sites[k].seed_of(i.to_u32())
+    // The way that leaves the most of its joints to one cell, though not all of them to a large one.
+    let best: (f32, u32, u32) = (0.0, 0, 0)
+    for variant in 0..8u32 {
+        let how = ways(if b.volume > 0.03 { 3 + seed % 2 } else { 2 + seed % 2 }, variant)
+        let l = cells_of(b.stuff, b.lo, b.hi, seed, how)
+        for c in 0..l.len() {
+            let sum: f32 = 0.0
+            for h in holds { if closest(l, h.1) == c { sum += h.2 } }
+            if sum > best.0 * 1.0001 { best = (sum, how, c.to_u32()) }
+        }
+    }
+    if best.0 <= 0.0 || !r.bite(mut w, k, i, best.1, best.2) { return false }
+    r.scatter(mut w, k, i, best.1, best.2, r.pose_of(k, b), v, V0, 0.5)
+    true
+}
+fn Ruins.pose_of(r: Ruins, k: u64, b: Bit) -> Pose { Pose { p: r.sites[k].out(b.at), q: r.sites[k].rot.mul(b.rot) } }
+/// Leaves one cell of a piece that stands, and what joints that cell has.
+fn Ruins.bite(mut r: Ruins, mut w: phys.World, k: u64, i: u64, how: u32, cell: u32) -> bool {
+    let b = r.sites[k].bits[i]
+    let .Some(slot) = r.sites[k].claim() else { return false }
+    r.sites[k].chips[slot] = Chip { piece: i.to_u32(), how, cell, was: b }
+    if !r.carve(mut w, k, slot) {
+        r.sites[k].chips[slot].piece = NOBODY
+        return false
+    }
+    r.wear(k, i, slot)
+    let l = cells_of(b.stuff, b.lo, b.hi, r.sites[k].seed_of(i.to_u32()), how)
+    for t in r.sites[k].from[i].to_u64()..r.sites[k].from[i + 1].to_u64() {
+        let q = r.sites[k].tie[t].to_u64()
+        if closest(l, b.rot.conjugate().mul_vec3(r.sites[k].truss.bonds[q].at.sub(b.at))) != cell.to_u64() { r.sites[k].truss.health[q] = 0.0 }
+    }
+    r.sites[k].cells[b.cell.to_u64()].stale = true
+    r.sites[k].torn = true
+    r.sites[k].touched = true
+    r.note(k, [i.to_u32()])
+    true
+}
+/// From now on a piece is what lies in a slot.
+fn Ruins.wear(mut r: Ruins, k: u64, i: u64, slot: u64) {
+    let c = r.sites[k].count + slot
+    r.sites[k].state[c] = STUMP
+    r.sites[k].body[c] = NOBODY
+    r.sites[k].bite[i] = slot.to_u32() + 1
+    r.sites[k].bits[i] = Bit { ground: r.sites[k].bits[i].ground, ..r.sites[k].bits[c] }
+    r.sites[k].truss.weight[i] = r.sites[k].bits[i].mass * EARTH
+}
+/// Makes a piece whole again, and frees the slot with what was left of it.
+fn Ruins.heal(mut r: Ruins, k: u64, i: u64) {
+    if i >= r.sites[k].count || r.sites[k].bite[i] == 0 { return }
+    let slot = r.sites[k].bite[i].to_u64() - 1
+    r.sites[k].bits[i] = r.sites[k].chips[slot].was
+    r.sites[k].truss.weight[i] = r.sites[k].bits[i].mass * EARTH
+    r.sites[k].bite[i] = 0
+    r.sites[k].state[r.sites[k].count + slot] = GONE
+    r.sites[k].drift[r.sites[k].count + slot] = Drift { size: 0.0 }
+    r.sites[k].chips[slot].piece = NOBODY
+}
+/// The piece that a loose thing is, or was a part of.
+fn Site.piece(s: Site, i: u64) -> u32 { if i < s.count { i.to_u32() } else { s.chips[i - s.count].piece } }
+/// How a piece broke and which cell this is, in one byte.
+fn Chip.code(c: Chip) -> u32 { c.how | (c.cell << 5) }
+/// Leaves of a standing piece what `code` says, whatever lies in the slots now.
+fn Ruins.bite_as(mut r: Ruins, mut w: phys.World, k: u64, i: u64, code: u32, debris: bool) -> bool {
+    if r.sites[k].room(1) == 0 {
+        for l in r.loose.clone() { if l.site.to_u64() == k && l.piece.to_u64() >= r.sites[k].count {
+            r.lose(mut w, k, l.piece.to_u64(), false)
+            break
+        } }
+    }
+    let pose = r.pose(w, k, i)
+    if !r.bite(mut w, k, i, code & 31, code >> 5) { return false }
+    if debris && r.sites[k].room(4) == 4 { r.scatter(mut w, k, i, code & 31, code >> 5, pose, V0, V0, 0.3) }
+    true
+}
