@@ -27,6 +27,7 @@ fn Building.skin(mut u: Building, s: Scene, g: u32, at: u32, points: u64) -> Opt
     let list: Vec<u32> = s.owned(g, .Skin)
     if s.old { for d in s.owned(u.obj[at.to_u64()], .Skin) { list.push(d) } }
     let clusters: Vec<Cluster> = []
+    for d in list { if s.t.word(s.t.child(s.objs[d.to_u64()].rec, "SkinningType")) == "DualQuaternion" { u.r.warn("the skin of \"${s.name(g)}\" bends by dual quaternions, which is read as an ordinary skin: elbows and wrists may look thinner") } }
     for d in list { for c in s.owned(d, .Cluster) {
         let bones = s.owned(c, .Model)
         let rec = s.objs[c.to_u64()].rec
@@ -170,44 +171,73 @@ fn Building.skeletons(mut u: Building, s: Scene) fails { gltf.Error } {
 
 /// A slider of the file and the shapes it drives: `first` is the morph of its first shape, `full` where each is reached, in percent.
 struct Slider { channel: u32, meshes: (u64, u64), first: u64, full: Vec<f64> }
-/// How much of each shape a slider at `p` percent shows.
+/// How much of shape `k` a slider at `p` percent shows. Between two shapes, or a shape and the bare mesh at 0, it goes straight from
+/// one to the other, and past the last one it goes on the same way.
 fn Slider.at(s: Slider, p: f64, k: u64) -> f32 {
-    let n = s.full.len()
-    let from = if k == 0 { 0.0 } else { s.full[k - 1] }
-    if p <= s.full[k] || k + 1 == n {
-        if n > 1 && p > s.full[k] { return 1.0 }
-        if p < from { return if k == 0 { (p / s.full[0]).to_f32() } else { 0.0 } }
-        return ((p - from) / (s.full[k] - from)).to_f32()
+    // The nearest stops around `p`; at the ends the last two.
+    let (lo, hi) = (-std.f64.INFINITY, std.f64.INFINITY)
+    let (least, most) = (0.0f64, 0.0f64)
+    for i in 0..s.full.len() + 1 {
+        let x = if i == s.full.len() { 0.0 } else { s.full[i] }
+        if x <= p && x > lo { lo = x }
+        if x > p && x < hi { hi = x }
+        least = std.f64.min(least, x)
+        most = std.f64.max(most, x)
     }
-    std.f64.max(1.0 - (p - s.full[k]) / (s.full[k + 1] - s.full[k]), 0.0).to_f32()
+    if p < least {
+        lo = least
+        hi = s.next_stop(least, true)
+    }
+    if p >= most {
+        hi = most
+        lo = s.next_stop(most, false)
+    }
+    let here = s.full[k]
+    if !(hi > lo) || !lo.is_finite() || !hi.is_finite() { return 0.0 }
+    let t = (p - lo) / (hi - lo)
+    if here == lo { (1.0 - t).to_f32() } else if here == hi { t.to_f32() } else { 0.0 }
+}
+/// The stop next to `x`, above or below.
+fn Slider.next_stop(s: Slider, x: f64, above: bool) -> f64 {
+    let best = if above { std.f64.INFINITY } else { -std.f64.INFINITY }
+    for i in 0..s.full.len() + 1 {
+        let y = if i == s.full.len() { 0.0 } else { s.full[i] }
+        if above && y > x && y < best || !above && y < x && y > best { best = y }
+    }
+    best
 }
 /// Adds the shapes that geometry `g` can blend towards.
 fn Building.shapes(mut u: Building, s: Scene, g: u32, node: u32, made: Made, into: M) fails { gltf.Error } {
     let meshes = (made.first, made.first + made.of.len())
     if made.of.len() == 0 { return }
-    let recs: Vec<(u32, str, f64)> = []
+    let recs: Vec<(u32, str, f64, Vec<f64>)> = []
     let list: Vec<u32> = s.owned(g, .Blend)
     if s.old { for d in s.owned(u.obj[node.to_u64()], .Blend) { list.push(d) } }
     for d in list { for c in s.owned(d, .Channel) {
         let shapes = s.owned(c, .Shape)
         if shapes.len() == 0 { continue }
         let full = s.t.f64s(s.t.child(s.objs[c.to_u64()].rec, "FullWeights"), mut u.r)?
-        let good = full.len() == shapes.len()
-        for i in 0..full.len() { if !(full[i] > if i == 0 { 0.0 } else { full[i - 1] }) || !full[i].is_finite() { good = false } }
+        // One shape with many numbers: how much each of its points takes part.
+        let each: Vec<f64> = if shapes.len() == 1 && full.len() > 1 { full.clone() } else { [] }
+        let good = full.len() == shapes.len() && full.len() <= 256
+        for i in 0..std.num.min(full.len(), 256) {
+            if full[i] == 0.0 || !full[i].is_finite() { good = false }
+            for k in 0..i { if full[k] == full[i] { good = false } }
+        }
         if !good { full = [100.0 * (i + 1).to_f64() / shapes.len().to_f64() for i in 0..shapes.len()] }
         let now = if s.prop(c, "DeformPercent") is .Some(v) { v.num(0.0) } else { s.t.f64s(s.t.child(s.objs[c.to_u64()].rec, "DeformPercent"), mut u.r)?.get_cloned(0) ?? 0.0 }
         // "Body.smile" is the smile of Body.
         let own = tail(s.name(c), '.')
         let name = if own.is_empty() { s.name(shapes[0]) } else { own }
         let one = Slider { channel: c, meshes, first: u.m.meshes[made.first].morphs.len() + recs.len(), full }
-        for i in 0..shapes.len() { recs.push((s.objs[shapes[i].to_u64()].rec, if i + 1 == shapes.len() { name.clone() } else { "${name}@${one.full[i].round().to_i64()}" }, one.at(now, i).to_f64())) }
+        for i in 0..shapes.len() { recs.push((s.objs[shapes[i].to_u64()].rec, if i + 1 == shapes.len() { name.clone() } else { "${name}@${one.full[i].round().to_i64()}" }, one.at(now, i).to_f64(), each.clone())) }
         u.sliders.push(one)
     } }
     // Old files keep the shapes beside the points.
     if s.old {
         let c = s.t.inner(s.objs[g.to_u64()].rec)
         while c != 0 {
-            if s.t.is(c, "Shape") { recs.push((c, plain_name(s.t.word(c)), 0.0)) }
+            if s.t.is(c, "Shape") { recs.push((c, plain_name(s.t.word(c)), 0.0, [])) }
             c = s.t.after(c)
         }
     }
@@ -231,7 +261,8 @@ fn Building.shapes(mut u: Building, s: Scene, g: u32, node: u32, made: Made, int
             for v in 0..n {
                 let i = place[made.of[k][v].to_u64()].to_u64()
                 if i == 0 { continue }
-                let c = into.turn(V { x: d[i * 3 - 3].to_f64(), y: d[i * 3 - 2].to_f64(), z: d[i * 3 - 1].to_f64() }).small()
+                let part = if q.3.len() == idx.len() { q.3[i - 1] * 0.01 } else { 1.0 }
+                let c = into.turn(V { x: d[i * 3 - 3].to_f64(), y: d[i * 3 - 2].to_f64(), z: d[i * 3 - 1].to_f64() }).scale(part).small()
                 if c.is_finite() { for (o, x) in [(0u64, c.x), (1, c.y), (2, c.z)] { h.pos[v * 3 + o] = x } }
                 if given {
                     let b = into.size().abs().cbrt()
