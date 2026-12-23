@@ -1,0 +1,400 @@
+namespace floorplan
+
+/// A gap in a wall line, in pixels of the level drawing.
+@derive(Copy) struct Gap { p: math.Vec2, q: math.Vec2, thick: f32, lines: u32, swing: i32 = 0, far_hinge: bool = false }
+fn Gap.width(g: Gap) -> f32 { g.p.distance(g.q) }
+/// What was made of the ink at one guess of the scale. Pixels, level.
+struct Found {
+    sheet: view Sheet
+    mask: Mask
+    sides: Vec<Side> = []
+    /// Sine and cosine of the way back onto the crooked picture.
+    turn: (f32, f32)
+    walls: Vec<Wall> = []
+    gaps: Vec<Gap> = []
+    /// Wall ends that lead nowhere.
+    loose: Vec<math.Vec2> = []
+    /// Places where a wall bends a little: many of them are a curve.
+    bends: Vec<math.Vec2> = []
+}
+/// A point of the level drawing on the picture.
+fn Found.on_picture(f: Found, p: math.Vec2) -> math.Vec2 { turned(p, f.turn.0, f.turn.1) }
+fn Found.ink(f: Found, p: math.Vec2) -> bool { f.mask.at(f.on_picture(p)) }
+fn Found.dark(f: Found, p: math.Vec2) -> f32 { f.sheet.near(f.on_picture(p)) }
+
+/// How much of the way from `a` to `b` is ink, 0..1.
+fn Found.filled(f: Found, a: math.Vec2, b: math.Vec2) -> f32 {
+    let n = (a.distance(b)).ceil().max(2.0).to_u32()
+    let c: u32 = 0
+    for i in 0..n { if f.ink(a.lerp(b, (i.to_f32() + 0.5) / n.to_f32())) { c += 1 } }
+    c.to_f32() / n.to_f32()
+}
+fn body(w: Wall, p: math.Vec2, wide: f32, long: f32) -> bool {
+    let q = w.local(p)
+    q.y.abs() <= w.thick * 0.5 + wide && q.x >= -long && q.x <= w.length() + long
+}
+/// Two walls in one line and equally thick, as far as the drawing can tell.
+fn in_line(a: Wall, b: Wall) -> bool {
+    if a.length() < b.length() { return in_line(b, a) }
+    let slack = (a.thick.min(b.thick) * 0.14).max(1.6)
+    let bend = 0.03 + 0.8 / a.length().min(b.length()).max(1.0)
+    cross(a.dir(), b.dir()).abs() < bend && a.local(b.point(b.length() * 0.5)).y.abs() < slack && (a.thick - b.thick).abs() < slack * 1.5
+}
+/// One wall in place of two in a line; the longer one has more to say about where the line runs.
+fn unite(a: Wall, b: Wall) -> Wall {
+    let (la, lb) = (a.length(), b.length())
+    let (l, s, k) = if la >= lb { (a, b, lb / (la + lb)) } else { (b, a, la / (la + lb)) }
+    let d = l.dir()
+    if cross(d, s.dir()).abs() < 0.0001 || d.x.abs() < 0.0001 || d.y.abs() < 0.0001 {
+        let shift = right(d).scale(l.local(s.point(s.length() * 0.5)).y * k)
+        let (u, v) = (l.local(s.a).x, l.local(s.b).x)
+        let (t0, t1) = (u.min(v).min(0.0), u.max(v).max(l.length()))
+        return Wall { a: l.a.add(d.scale(t0)).add(shift), b: l.a.add(d.scale(t1)).add(shift), thick: l.thick + (s.thick - l.thick) * k }
+    }
+    // Slanted: the line through the far ends.
+    let ends = [l.a, l.b, s.a, s.b]
+    let (p, q, far) = (l.a, l.b, 0.0f32)
+    for e in ends { for g in ends { if g.sub(e).dot(d) > far {
+        far = g.sub(e).dot(d)
+        p = e
+        q = g
+    } } }
+    Wall { a: p, b: q, thick: l.thick + (s.thick - l.thick) * k }
+}
+
+fn drop(mut v: Vec<Wall>, i: u64) {
+    v[i] = v[v.len() - 1]
+    v.truncate(v.len() - 1)
+}
+/// Joins walls in one line that continue through ink: a cross wall interrupts one face only.
+fn Found.fuse(f: Found, mut kept: Vec<Wall>) {
+    let busy = true
+    while busy {
+        busy = false
+        for i in 0..kept.len() {
+            for j in 0..i {
+                let (a, b) = (kept[i], kept[j])
+                if !in_line(a, b) { continue }
+                let (u, v) = (a.local(b.a).x, a.local(b.b).x)
+                let (lo, hi) = (u.min(v), u.max(v))
+                let between = if lo > a.length() { (a.length(), lo) } else if hi < 0.0 { (hi, 0.0f32) } else { (0.0f32, 0.0f32) }
+                if between.1 > between.0 && f.filled(a.point(between.0), a.point(between.1)) < 0.96 { continue }
+                kept[j] = unite(a, b)
+                drop(mut kept, i)
+                busy = true
+                break
+            }
+            if busy { break }
+        }
+    }
+}
+/// Pairs opposite borders with ink between them into walls, then joins those in one line.
+fn Found.pair(mut f: Found, least: f32, most: f32) {
+    let found: Vec<(f32, Wall)> = []
+    for i in 0..f.sides.len() {
+        let e = f.sides[i]
+        for j in 0..f.sides.len() {
+            let g = f.sides[j]
+            if j == i || e.d.dot(g.d) > -0.995 - 0.015 / (1.0 + e.length().min(g.length()) * 0.1) + 0.02 { continue }
+            // Each pair once, from its longer side.
+            if e.length() < g.length() || (e.length() == g.length() && j < i) { continue }
+            let d = e.d.sub(g.d).normalize_or_zero()
+            let (u, v) = (g.a.sub(e.a).dot(d), g.b.sub(e.a).dot(d))
+            let (t0, t1) = (u.min(v).max(0.0), u.max(v).min(e.length()))
+            if t1 - t0 < 2.5 { continue }
+            let t = (t0 + t1) * 0.5
+            let p = e.a.add(e.d.scale(t))
+            // The line across at the middle of what they share.
+            let q = g.a.add(g.d.scale(p.sub(g.a).dot(g.d)))
+            let wide = q.sub(p).dot(right(d))
+            if wide < least || wide > most { continue }
+            let c = p.add(q).scale(0.5)
+            let w = Wall { a: c.sub(d.scale(t - t0)), b: c.add(d.scale(t1 - t)), thick: wide }
+            if f.filled(w.a, w.b) < 0.9 || f.filled(p.lerp(q, 0.12), q.lerp(p, 0.12)) < 0.8 { continue }
+            found.push((w.length() / wide, w))
+        }
+    }
+    let used: Vec<bool> = Vec.filled(found.len(), false)
+    let kept: Vec<Wall> = []
+    loop {
+        // The most wall-like first; stubs go with the wall they continue.
+        let (best, most_like) = (found.len(), 0.0f32)
+        for i in 0..found.len() {
+            if used[i] { continue }
+            let k = found[i].0
+            let follows = false
+            if k < 3.5 { for w in kept { if in_line(w, found[i].1) { follows = true } } }
+            if follows { k = 3.45 } else if k < 1.2 { continue }
+            if k > most_like {
+                most_like = k
+                best = i
+            }
+        }
+        if best == found.len() { break () }
+        used[best] = true
+        let w = found[best].1
+        let n = (w.length() / 1.5).ceil().max(3.0).to_u32()
+        let hidden: u32 = 0
+        for i in 0..n {
+            let p = w.point(w.length() * (i.to_f32() + 0.5) / n.to_f32())
+            for o in kept { if body(o, p, 0.0, 0.0) {
+                hidden += 1
+                break
+            } }
+        }
+        if hidden * 2 < n {
+            kept.push(w)
+            f.fuse(mut kept)
+        }
+        continue
+    }
+    f.walls = kept
+}
+/// Where along the ray from `p` the border of the ink lies that crosses it near distance `t`, facing the ray or facing away.
+fn Found.cap(f: Found, p: math.Vec2, d: math.Vec2, t: f32, wide: f32, reach: f32, facing: bool) -> Option<f32> {
+    let (best, off) = (Option<f32>.None, reach)
+    for s in f.sides {
+        let n = right(s.d).neg().dot(d)
+        if (if facing { n > -0.85 } else { n < 0.85 }) { continue }
+        let (a, b) = (cross(d, s.a.sub(p)), cross(d, s.b.sub(p)))
+        if a.min(b) > wide * 0.3 || a.max(b) < -wide * 0.3 || (a - b).abs() < 0.01 { continue }
+        let at = s.a.lerp(s.b, (a / (a - b)).clamp(0.0, 1.0)).sub(p).dot(d)
+        if (at - t).abs() < off {
+            off = (at - t).abs()
+            best = .Some(at)
+        }
+    }
+    best
+}
+/// How much of a line along a gap is dark, `v` pixels beside its middle.
+fn Found.streak(f: Found, p: math.Vec2, q: math.Vec2, v: f32) -> f32 {
+    let (d, l) = (q.sub(p).normalize_or_zero(), p.distance(q))
+    let (t0, n) = (l * 0.1 + 1.0, (l * 0.8 - 2.0).max(3.0).to_u32())
+    let c: u32 = 0
+    for i in 0..n { if f.dark(p.add(d.scale(t0 + i.to_f32())).add(right(d).scale(v))) > 0.32 { c += 1 } }
+    c.to_f32() / n.to_f32()
+}
+/// The exact end of the ink at `p`, where a gap towards `q` begins: how much ink lies in a short stretch across the
+/// edge, averaged over the rows that no window line touches.
+fn Found.sharpen(f: Found, p: math.Vec2, q: math.Vec2, thick: f32) -> math.Vec2 {
+    let d = q.sub(p).normalize_or_zero()
+    let (sum, rows) = (0.0f32, 0u32)
+    let r = (thick * 0.38).to_i32()
+    for k in -r..=r {
+        if f.streak(p, q, k.to_f32()) > 0.4 { continue }
+        let ink: f32 = 0.0
+        for i in 0..16u32 { ink += f.sheet.sample(f.on_picture(p.add(d.scale(i.to_f32() * 0.4 - 3.0)).add(right(d).scale(k.to_f32())))) * 0.4 }
+        sum += ink - 3.2
+        rows += 1
+    }
+    if rows == 0 { p } else { p.add(d.scale(sum / rows.to_f32())) }
+}
+/// Counts thin lines that run along a gap.
+fn Found.panes(f: Found, p: math.Vec2, q: math.Vec2, thick: f32) -> u32 {
+    let (lines, on) = (0u32, false)
+    let rows = (thick + 4.0).ceil().to_i32()
+    for k in -rows..=rows {
+        let hit = f.streak(p, q, k.to_f32() * 0.5) >= 0.78
+        if hit && !on { lines += 1 }
+        on = hit
+    }
+    lines
+}
+/// Looks for the quarter circle of a door's swing: (side, hinge at q).
+fn Found.swing(f: Found, p: math.Vec2, q: math.Vec2, thick: f32) -> Option<(i32, bool)> {
+    let l = p.distance(q)
+    let best: Option<(i32, bool)> = .None
+    let most: f32 = 0.68
+    for far in [false, true] {
+        let (c, d) = if far { (q, p.sub(q).normalize_or_zero()) } else { (p, q.sub(p).normalize_or_zero()) }
+        for side in [1i32, -1i32] {
+            let n = right(q.sub(p).normalize_or_zero()).scale(side.to_f32())
+            for v in [0.5f32, 0.0f32, -0.5f32] {
+                let o = c.add(n.scale(thick * v))
+                for k in 0..11u32 {
+                    let r = l * 0.86 + (l * 0.24) * k.to_f32() / 10.0
+                    let steps = (r * 1.4).ceil().max(8.0).to_u32()
+                    let (hit, all) = (0u32, 0u32)
+                    for i in 0..steps {
+                        let a = 0.12 + 1.33 * i.to_f32() / steps.to_f32()
+                        let s = o.add(d.scale(a.cos() * r)).add(n.scale(a.sin() * r))
+                        if f.ink(s) { continue }
+                        all += 1
+                        if f.dark(s) > 0.32 { hit += 1 }
+                    }
+                    let share = hit.to_f32() / all.to_f32().max(1.0)
+                    if share <= most { continue }
+                    // A line stands out: a little further in there is paper.
+                    let inner: u32 = 0
+                    for i in 0..steps {
+                        let a = 0.2 + 1.1 * i.to_f32() / steps.to_f32()
+                        if f.dark(o.add(d.scale(a.cos() * r * 0.8)).add(n.scale(a.sin() * r * 0.8))) > 0.32 { inner += 1 }
+                    }
+                    if inner * 2 > steps { continue }
+                    if all * 3 > steps * 2 && share > most {
+                        most = share
+                        best = .Some((side, far))
+                    }
+                }
+            }
+        }
+    }
+    best
+}
+/// The end of a wall as drawn: rounded corners make its sides stop short of it.
+fn Found.tip(f: Found, w: Wall, far: bool) -> (math.Vec2, math.Vec2) {
+    let (e, d) = w.end(far)
+    (e.add(d.scale(f.cap(e, d, 1.5, w.thick, 5.0, false) ?? 0.0)), d)
+}
+fn Wall.end(w: Wall, far: bool) -> (math.Vec2, math.Vec2) { if far { (w.b, w.dir()) } else { (w.a, w.dir().neg()) } }
+fn Wall.stretch(mut w: Wall, far: bool, p: math.Vec2) { if far { w.b = p } else { w.a = p } }
+
+/// Extends every wall to the walls it meets, and bridges gaps. `door` and `window` are the widest gaps allowed, pixels.
+/// Bars shorter than `scrap` that neither touch nor continue a wall are letters or furniture.
+fn Found.join(mut f: Found, door: f32, window: f32, scrap: f32) {
+    let real = [w for w in f.walls if w.length() > scrap]
+    let short = [w for w in f.walls if w.length() <= scrap]
+    let more = true
+    while more {
+        more = false
+        for i in 0..short.len() {
+            let w = short[i]
+            let keep = false
+            for r in real {
+                if in_line(r, w) { keep = true }
+                for far in [false, true] {
+                    let (e, d) = f.tip(w, far)
+                    if !f.free(e, d, w.thick) && body(r, e.add(d.scale(2.5)), 2.0, r.thick + 3.0) { keep = true }
+                }
+            }
+            if keep {
+                real.push(w)
+                drop(mut short, i)
+                more = true
+                break
+            }
+        }
+    }
+    f.walls = real
+    // First the gaps between walls in one line, which then become one wall.
+    let busy = true
+    while busy {
+        busy = false
+        for i in 0..f.walls.len() {
+            for far in [false, true] {
+                let Option.Some(g) = f.gap_from(i, far, window) else { continue }
+                for j in 0..f.walls.len() {
+                    if j == i || !in_line(f.walls[i], f.walls[j]) || !body(f.walls[j], g.q, 2.0, 8.0) { continue }
+                    if g.lines == 0 && g.width() > door { continue }
+                    f.gaps.push(g)
+                    f.walls[i] = unite(f.walls[i], f.walls[j])
+                    drop(mut f.walls, j)
+                    busy = true
+                    break
+                }
+                if busy { break }
+            }
+            if busy { break }
+        }
+    }
+    let was = [w for w in f.walls]
+    for i in 0..was.len() {
+        for far in [false, true] {
+            let w = was[i]
+            let (e, d) = f.tip(w, far)
+            let start = e
+            let gap = f.gap_from(i, far, window)
+            let free = f.free(e, d, w.thick)
+            if free {
+                let Option.Some(g) = gap else {
+                    f.loose.push(e)
+                    continue
+                }
+                // Across an open room a wall end points at some other wall: that is no doorway.
+                if g.lines == 0 && g.width() > door * 0.55 && !(g.swing != 0 && g.width() < door) {
+                    let ahead = false
+                    for j in 0..was.len() { if j != i && body(was[j], g.q, 2.0, 8.0) && cross(was[j].dir(), d).abs() < 0.1 { ahead = true } }
+                    if !ahead || g.width() > door {
+                        f.loose.push(e)
+                        continue
+                    }
+                }
+                start = g.q
+                let twice = false
+                for o in f.gaps { if o.p.lerp(o.q, 0.5).distance(g.p.lerp(g.q, 0.5)) < 4.0 { twice = true } }
+                if !twice { f.gaps.push(g) }
+            }
+            let (best, least) = (was.len(), 1.0e9f32)
+            for j in 0..was.len() {
+                if j == i { continue }
+                let Option.Some(m) = meet(w, was[j]) else { continue }
+                let s = w.point(m.0).sub(start).dot(d)
+                let sine = cross(d, was[j].dir()).abs()
+                let reach = (w.thick + was[j].thick) * 0.5 / sine + 4.0
+                if s.abs() > reach || m.1 < -reach || m.1 > was[j].length() + reach || s.abs() > least { continue }
+                least = s.abs()
+                best = j
+            }
+            if best < was.len() {
+                let Option.Some(m) = meet(w, was[best]) else { continue }
+                f.walls[i].stretch(far, w.point(m.0))
+                let k = d.dot(was[best].dir()).abs()
+                let at_end = m.1 < was[best].thick * 2.0 || m.1 > was[best].length() - was[best].thick * 2.0
+                if k > 0.8 && k < 0.998 && at_end && w.length() > w.thick {
+                    let known = false
+                    for q in f.bends { if q.distance(w.point(m.0)) < w.thick { known = true } }
+                    if !known { f.bends.push(w.point(m.0)) }
+                }
+                continue
+            }
+            // A wall that goes on in another thickness: meet halfway.
+            let (next, near) = (was.len(), 1.0e9f32)
+            for j in 0..was.len() {
+                if j == i || cross(was[j].dir(), d).abs() > 0.06 { continue }
+                for q in [was[j].a, was[j].b] {
+                    let k = q.sub(start)
+                    if cross(d, k).abs() < (w.thick + was[j].thick) * 0.5 && k.dot(d).abs() < w.thick.max(was[j].thick) && k.length() < near {
+                        near = k.length()
+                        next = j
+                        f.walls[i].stretch(far, e.add(d.scale(q.sub(e).dot(d))))
+                    }
+                }
+            }
+            if next == was.len() { f.loose.push(e) }
+        }
+    }
+}
+/// Nothing but paper ahead of a wall's end.
+fn Found.free(f: Found, e: math.Vec2, d: math.Vec2, thick: f32) -> bool {
+    for v in [-0.2f32, 0.0f32, 0.2f32] { if !f.ink(e.add(d.scale(2.5)).add(right(d).scale(v * thick))) { return true } }
+    false
+}
+/// The gap that begins where wall `i` ends, up to the next ink along its line.
+fn Found.gap_from(f: Found, i: u64, far: bool, limit: f32) -> Option<Gap> {
+    let w = f.walls[i]
+    let (e, d) = f.tip(w, far)
+    let n = right(d)
+    if !f.free(e, d, w.thick) { return .None }
+    let t: f32 = 2.5
+    while t < limit {
+        let hits: u32 = 0
+        for v in [-0.25f32, 0.0f32, 0.25f32] { if f.ink(e.add(d.scale(t)).add(n.scale(v * w.thick))) { hits += 1 } }
+        if hits >= 2 { break }
+        t += 0.5
+    }
+    if t >= limit { return .None }
+    let (p, q) = (e, e.add(d.scale(f.cap(e, d, t, w.thick, 3.0, true) ?? t)))
+    for _i in 0..2 {
+        let (a, b) = (f.sharpen(p, q, w.thick), f.sharpen(q, p, w.thick))
+        p = a
+        q = b
+    }
+    let (lines, arc) = (f.panes(p, q, w.thick), f.swing(p, q, w.thick))
+    let g = Gap { p, q, thick: w.thick, lines }
+    if arc is .Some(a) {
+        g.lines = 0
+        g.swing = a.0
+        g.far_hinge = a.1
+    }
+    .Some(g)
+}

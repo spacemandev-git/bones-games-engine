@@ -1,0 +1,131 @@
+namespace floorplan
+
+/// What counts as wrong, in metres.
+@derive(Copy) pub struct Taste {
+    pub corridor: f32 = 0.9
+    pub door: f32 = 0.7
+    /// Least wall between two openings, and between an opening and a corner.
+    pub pier: f32 = 0.1
+    /// Rooms smaller than this many square metres are named.
+    pub least: f32 = 1.2
+}
+/// One fault: what, where on the plan, and what to change.
+pub struct Fault { pub what: str, pub at: math.Vec2, pub text: str }
+
+/// Looks for what would make a bad house: rooms without a door or cut off from the entrance, narrow places, openings that
+/// touch each other or a wall, doors nobody fits through, leaves that hit each other. Empty when all is well.
+pub fn critique(p: Plan, t: Taste) -> Vec<Fault> {
+    let out: Vec<Fault> = []
+    if p.rooms.len() == 0 {
+        out.push(Fault { what: "no-room", at: math.Vec2.ZERO, text: "the walls close no room; call `find_rooms`, or close the outline" })
+        return out
+    }
+    // Rooms by what one can walk through; -1 is outside.
+    let reach: Vec<bool> = Vec.filled(p.rooms.len(), false)
+    let doors: Vec<u32> = Vec.filled(p.rooms.len(), 0u32)
+    let entrance = false
+    for o in p.openings {
+        if o.kind is .Window { continue }
+        let (a, b) = p.beside(o)
+        for r in [a, b] { if r >= 0 { doors[r.to_u64()] += 1 } }
+        if (a < 0) != (b < 0) {
+            entrance = true
+            reach[std.num.max(a, b).to_u64()] = true
+        }
+    }
+    let busy = true
+    while busy {
+        busy = false
+        for o in p.openings {
+            let (a, b) = p.beside(o)
+            if o.kind is .Window || a < 0 || b < 0 || reach[a.to_u64()] == reach[b.to_u64()] { continue }
+            reach[a.to_u64()] = true
+            reach[b.to_u64()] = true
+            busy = true
+        }
+    }
+    if !entrance { out.push(Fault { what: "no-entrance", at: p.outline.corners[0], text: "no door leads outside; put one into an outer wall" }) }
+    for i in 0..p.rooms.len() {
+        let r = p.rooms[i]
+        let (heart, half) = r.heart()
+        if doors[i] == 0 {
+            out.push(Fault { what: "no-door", at: heart, text: "${r.name} has no door; put one into a wall it shares with a corridor" })
+        } else if entrance && !reach[i] { out.push(Fault { what: "cut-off", at: heart, text: "${r.name} has a door, but no way leads there from the entrance" }) }
+        if r.area() < t.least { out.push(Fault { what: "tiny", at: heart, text: "${r.name} has only ${cm(r.area())} m2 of floor" }) }
+        if r.area() > 1.0 && half * 2.0 < t.corridor {
+            out.push(Fault { what: "narrow", at: heart, text: "${r.name} is only ${cm(half * 2.0)} m wide; people need ${cm(t.corridor)} m to pass" })
+        } else if r.narrows(t.corridor) is .Some(n) { out.push(Fault { what: "narrow", at: n.0, text: "${r.name} narrows to ${cm(n.1)} m at ${cm(n.0.x)},${cm(n.0.y)}; people need ${cm(t.corridor)} m to pass" }) }
+    }
+    for i in 0..p.openings.len() {
+        let o = p.openings[i]
+        let (w, c) = (p.walls[o.wall.to_u64()], p.centre(o))
+        let name = "the ${word(o.kind)} at ${cm(c.x)},${cm(c.y)}"
+        if o.w < t.door && !(o.kind is .Window) { out.push(Fault { what: "tight-door", at: c, text: "$name is only ${cm(o.w)} m wide; make it ${cm(t.door)} m or more" }) }
+        if o.sill + o.h > p.height { out.push(Fault { what: "too-high", at: c, text: "$name reaches ${cm(o.sill + o.h)} m up, above the ceiling at ${cm(p.height)} m" }) }
+        for j in 0..i {
+            let q = p.openings[j]
+            if q.wall != o.wall { continue }
+            let pier = (o.at - q.at).abs() - (o.w + q.w) * 0.5
+            if pier < t.pier { out.push(Fault { what: "touching", at: c, text: "$name and the ${word(q.kind)} beside it ${if pier < 0.0 { "overlap" } else { "leave only ${cm(pier)} m of wall" }}; move them ${cm(t.pier - pier)} m apart" }) }
+        }
+        if o.at - o.w * 0.5 < -0.01 || o.at + o.w * 0.5 > w.length() + 0.01 {
+            out.push(Fault { what: "off-wall", at: c, text: "$name runs past the end of its wall" })
+            continue
+        }
+        for j in 0..p.walls.len() {
+            if j == o.wall.to_u64() { continue }
+            let Option.Some(m) = meet(w, p.walls[j]) else { continue }
+            let r = p.walls[j].thick * 0.5
+            if m.1 < -0.1 || m.1 > p.walls[j].length() + 0.1 { continue }
+            let pier = (m.0 - o.at).abs() - o.w * 0.5 - r
+            if pier < -0.02 { out.push(Fault { what: "touching", at: c, text: "$name runs into the wall that meets it at ${cm(w.point(m.0).x)},${cm(w.point(m.0).y)}; move it ${cm(-pier)} m away" }) }
+        }
+        let (a, b) = p.beside(o)
+        if a < 0 && b < 0 && !(o.kind is .Window) { out.push(Fault { what: "nowhere", at: c, text: "$name has no room on either side" }) }
+        if o.kind is .Door && o.swing != 0 {
+            for j in 0..i {
+                let q = p.openings[j]
+                if !(q.kind is .Door) || q.swing == 0 { continue }
+                let (u, v) = (p.leaf(o), p.leaf(q))
+                if u.0.distance(v.0) < (o.w + q.w) * 0.9 && crossing(u.0, u.1, v.0, v.1) { out.push(Fault { what: "leaves", at: c, text: "$name and the door at ${cm(p.centre(q).x)},${cm(p.centre(q).y)} hit each other when open; hinge one on the other side" }) }
+            }
+        }
+    }
+    out
+}
+fn word(k: Kind) -> str { match k { .Door => "door", .Window => "window", .Opening => "opening" } }
+priv fn crossing(a: math.Vec2, b: math.Vec2, c: math.Vec2, d: math.Vec2) -> bool {
+    cross(b.sub(a), c.sub(a)) * cross(b.sub(a), d.sub(a)) < 0.0 && cross(d.sub(c), a.sub(c)) * cross(d.sub(c), b.sub(c)) < 0.0
+}
+/// Hinge and tip of a door's leaf, open at a right angle.
+pub fn Plan.leaf(p: Plan, o: Opening) -> (math.Vec2, math.Vec2) {
+    let w = p.walls[o.wall.to_u64()]
+    let n = right(w.dir()).scale(if o.swing < 0 { -1.0 } else { 1.0 })
+    let h = w.point(o.at + (if o.far_hinge { o.w * 0.5 } else { -o.w * 0.5 })).add(n.scale(w.thick * 0.5))
+    (h, h.add(n.scale(o.w)))
+}
+/// The tightest place between two facing walls of a room, when it is under `least`.
+priv fn Room.narrows(r: Room, least: f32) -> Option<(math.Vec2, f32)> {
+    let loops: Vec<Loop> = [Loop { corners: r.corners.clone(), sides: [] }]
+    for h in r.holes { loops.push(h.clone()) }
+    let best: Option<(math.Vec2, f32)> = .None
+    let width = least
+    // From every corner to every side: the shortest way that crosses the room's floor.
+    for l in loops { for c in l.corners {
+        for m in loops { for i in 0..m.corners.len() {
+            let (a, b) = (m.corners[i], m.corners[(i + 1) % m.corners.len()])
+            let d = b.sub(a)
+            let q = a.add(d.scale((c.sub(a).dot(d) / d.dot(d).max(1.0e-9)).clamp(0.0, 1.0)))
+            let far = c.distance(q)
+            // Steps in a wall's thickness are not narrow places.
+            if far < 0.35 || far >= width - 0.005 { continue }
+            let clear = true
+            for k in 1..8u32 { if !r.has(c.lerp(q, k.to_f32() / 8.0)) { clear = false } }
+            if clear {
+                width = far
+                best = .Some((c.lerp(q, 0.5), far))
+            }
+        } }
+    } }
+    best
+}

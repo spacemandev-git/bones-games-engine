@@ -1,0 +1,164 @@
+namespace floorplan
+
+fn near(a: math.Vec2, b: math.Vec2, slack: f32) -> bool { (a.x - b.x).abs() <= slack && (a.y - b.y).abs() <= slack }
+/// Every wall, opening and room of `want` once in `got`, and nothing else. Empty when they agree.
+fn differs(got: Plan, want: Plan, slack: f32) -> str {
+    let s = ""
+    if got.walls.len() != want.walls.len() || got.openings.len() != want.openings.len() || got.rooms.len() != want.rooms.len() {
+        s.push("${got.walls.len()} walls, ${got.openings.len()} openings, ${got.rooms.len()} rooms; wanted ${want.walls.len()}, ${want.openings.len()}, ${want.rooms.len()}\n")
+    }
+    for w in want.walls {
+        let n: u32 = 0
+        for g in got.walls { if (g.thick - w.thick).abs() <= 0.02 && ((near(g.a, w.a, slack) && near(g.b, w.b, slack)) || (near(g.a, w.b, slack) && near(g.b, w.a, slack))) { n += 1 } }
+        if n != 1 { s.push("$n walls like ${cm(w.a.x)},${cm(w.a.y)} to ${cm(w.b.x)},${cm(w.b.y)} thick ${cm(w.thick)}\n") }
+    }
+    for o in want.openings {
+        let n: u32 = 0
+        for g in got.openings {
+            let same = near(got.centre(g), want.centre(o), slack) && (g.w - o.w).abs() <= slack + 0.005 && g.kind == o.kind
+            // The leaf stands at the same place, whichever way the wall runs.
+            if same && (o.swing == 0 && g.swing == 0 || o.swing != 0 && g.swing != 0 && near(got.leaf(g).1, want.leaf(o).1, 0.08)) { n += 1 }
+        }
+        if n != 1 { s.push("$n like the ${word(o.kind)} at ${cm(want.centre(o).x)},${cm(want.centre(o).y)}\n") }
+    }
+    for r in want.rooms {
+        let i = got.room_at(r.heart().0)
+        if i < 0 {
+            s.push("no ${r.name}\n")
+            continue
+        }
+        let g = got.rooms[i.to_u64()]
+        if g.corners.len() != r.corners.len() || g.holes.len() != r.holes.len() { s.push("${r.name} has ${g.corners.len()} corners\n") }
+        for c in r.corners {
+            let found = false
+            for q in g.corners { if near(q, c, slack + 0.01) { found = true } }
+            if !found { s.push("${r.name} misses the corner ${cm(c.x)},${cm(c.y)}\n") }
+        }
+    }
+    if s.len() > 0 { s.push(got.text()) }
+    s
+}
+fn try_it(name: str, k: Sketch, how: Read, slack: f32) -> str {
+    let Option.Some(p) = sample(name) else { return "no such sample" }
+    let r = try { read_image(p.draw(k), how)? } catch { Unreadable { why } => return "refused: $why" }
+    if (r.turned - k.turn).abs() > 0.1 { return "turned ${r.turned}" }
+    differs(r.plan, p, slack)
+}
+/// Prints what differs, which a bare assert would hide.
+fn same(name: str, got: str, want: str) -> bool {
+    if got == want { return true }
+    let _ = dbg("$name: $got")
+    false
+}
+/// Why a sample drawn like this is refused.
+fn refusal(im: image.Image, how: Read) -> str {
+    try {
+        let _ = read_image(im, how)?
+        "read"
+    } catch { Unreadable { why } => why }
+}
+const SCAN: Sketch = Sketch { turn: 3.0, grain: 0.25, specks: 0.01, shade: 0.35 }
+
+test "a room, in numbers" {
+    let p = sample("hut") ?? Plan {}
+    let r = read_image(p.draw(Sketch {}), Read { width: 4.0 })?
+    assert same("plan", r.plan.text().trim(), """
+wall 0 0.10,0.10 to 3.90,0.10 thick 0.20
+wall 1 0.10,0.10 to 0.10,2.90 thick 0.20
+wall 2 3.90,0.10 to 3.90,2.90 thick 0.20
+wall 3 0.10,2.90 to 3.90,2.90 thick 0.20
+window in wall 0 at 1.90 (2.00,0.10) width 1.20 sill 0.90 height 1.20
+door in wall 3 at 2.40 (2.50,2.90) width 0.90 sill 0.00 height 2.10 swings left
+room "room 1" 9.36 m2: 0.20,0.20 3.80,0.20 3.80,2.80 0.20,2.80
+""".trim())
+}
+test "clean drawings give the plan they were made from" {
+    let wide: [f32; 5] = [9.0, 12.0, 10.0, 14.0, 4.0]
+    for i in 0..5u64 { assert same(SAMPLES[i], try_it(SAMPLES[i], Sketch {}, Read { width: wide[i] }, 0.01), "") }
+}
+test "a crooked, grainy, shaded scan gives the same plan" {
+    let wide: [f32; 5] = [9.0, 12.0, 10.0, 14.0, 4.0]
+    for i in 0..5u64 { assert same(SAMPLES[i], try_it(SAMPLES[i], SCAN, Read { width: wide[i] }, 0.03), "") }
+}
+test "other hands, other pens" {
+    assert same("one line", try_it("cottage", Sketch { panes: 1, turn: -2.0 }, Read { width: 9.0 }, 0.025), "")
+    assert same("three lines", try_it("flat", Sketch { panes: 3, scale: 70.0 }, Read { width: 12.0 }, 0.02), "")
+    assert same("bare", try_it("studio", Sketch { labels: false, sizes: false, turn: 7.0 }, Read { width: 10.0 }, 0.025), "")
+    assert same("grey walls", try_it("clinic", Sketch { ink: 0.55, scale: 40.0 }, Read { width: 14.0 }, 0.025), "")
+    assert same("fine pen", try_it("flat", Sketch { scale: 100.0, pen: 2.0 }, Read { width: 12.0 }, 0.015), "")
+}
+test "without a width, doors give the scale" {
+    let p = sample("cottage") ?? Plan {}
+    let r = read_image(p.draw(Sketch { turn: 1.5 }), Read {})?
+    assert r.guessed
+    assert (r.scale - 50.0).abs() < 0.8
+    assert r.plan.rooms.len() == 3
+}
+
+test "what cannot be read is refused, and why" {
+    let plain = Sketch { labels: false, sizes: false }
+    let blank = Paper.new(v2(0.0, 0.0), v2(8.0, 6.0), 0.5, 40.0, 0.0)
+    assert same("not a png", try {
+        let _ = read([1u8, 2, 3, 4, 5, 6, 7, 8, 9], Read {})?
+        "read"
+    } catch { Unreadable { why } => why }, "this is not a PNG file; save the drawing as PNG")
+    assert refusal(blank.image(plain), Read {}).contains("empty or too faint")
+    // Light lines on dark.
+    let p = sample("cottage") ?? Plan {}
+    let im = p.draw(plain)
+    for i in 0..im.pixels.len() { if i % 4 != 3 { im.pixels[i] = 255u8 - im.pixels[i] } }
+    assert refusal(im, Read {}).contains("invert")
+    // Soft shades everywhere, like a photo.
+    let ramp = blank.image(plain)
+    for i in 0..ramp.pixels.len() { if i % 4 != 3 { ramp.pixels[i] = (140.0 + 90.0 * (((i / 4) % ramp.w.to_u64()).to_f32() * 0.11).sin() * ((i / 4 / ramp.w.to_u64()).to_f32() * 0.14).sin()).to_u8() } }
+    assert refusal(ramp, Read {}).contains("photo") || refusal(ramp, Read {}).contains("thin lines")
+    // Walls as outlines only.
+    let thin = Paper.new(v2(0.0, 0.0), v2(8.0, 6.0), 0.5, 40.0, 0.0)
+    for r in [(0.0f32, 8.0f32, 6.0f32), (0.3f32, 7.7f32, 5.7f32)] {
+        let c = [v2(r.0, r.0), v2(r.1, r.0), v2(r.1, r.2), v2(r.0, r.2)]
+        for i in 0..4u64 { thin.line(c[i], c[(i + 1) % 4], 1.6, 0.9) }
+    }
+    assert refusal(thin.image(plain), Read { width: 8.0 }).contains("outlines alone are not read")
+    // An open corner, a curved wall, no scale, a wrong scale.
+    let open = Plan {}
+    let _ = open.wall(0.1, 0.1, 7.9, 0.1, 0.2)
+    let _ = open.wall(0.1, 0.1, 0.1, 5.9, 0.2)
+    let _ = open.wall(0.1, 5.9, 7.9, 5.9, 0.2)
+    let _ = open.wall(4.0, 0.1, 4.0, 5.9, 0.2)
+    assert refusal(open.draw(plain), Read { width: 8.0 }).contains("the outline is open")
+    let round_ = open.sketch(plain)
+    round_.arc(v2(7.9, 3.0), 2.9, 1.57, 3.14, 8.0, 0.95)
+    assert refusal(round_.image(plain), Read { width: 8.0 }).contains("curves near")
+    let shut = Plan {}
+    let _ = shut.wall(0.1, 0.1, 5.9, 0.1, 0.2)
+    let _ = shut.wall(5.9, 0.1, 5.9, 3.9, 0.2)
+    let _ = shut.wall(0.1, 3.9, 5.9, 3.9, 0.2)
+    let _ = shut.wall(0.1, 0.1, 0.1, 3.9, 0.2)
+    assert refusal(shut.draw(plain), Read {}).contains("give the width of the building")
+    assert refusal(shut.draw(plain), Read { width: 90.0 }).contains("check the width given")
+    assert refusal(shut.draw(plain), Read { width: 6.0 }) == "read"
+    // A scribble of thick strokes.
+    let blob = Paper.new(v2(0.0, 0.0), v2(8.0, 6.0), 0.5, 40.0, 0.0)
+    blob.arc(v2(4.0, 3.0), 2.0, 0.0, 6.28, 14.0, 0.95)
+    assert refusal(blob.image(plain), Read { width: 8.0 }).contains("draw curved walls as straight pieces")
+}
+test "critique finds what is wrong and is silent otherwise" {
+    for n in SAMPLES {
+        assert critique(sample(n) ?? Plan {}, Taste {}).len() == 0
+    }
+    let p = Plan {}
+    let (n, e, s, w) = (p.wall(0.1, 0.1, 9.9, 0.1, 0.2), p.wall(9.9, 0.1, 9.9, 5.9, 0.2), p.wall(0.1, 5.9, 9.9, 5.9, 0.2), p.wall(0.1, 0.1, 0.1, 5.9, 0.2))
+    let (a, b, c) = (p.wall(0.1, 3.0, 9.9, 3.0, 0.1), p.wall(0.1, 3.8, 9.9, 3.8, 0.1), p.wall(5.0, 0.1, 5.0, 3.0, 0.1))
+    let d = p.wall(7.0, 3.8, 7.0, 5.9, 0.1)
+    p.door(w, 3.3, 0.6)
+    p.window(n, 2.0, 1.4)
+    p.window(n, 3.42, 1.4)
+    p.window(n, 4.9, 1.0)
+    p.door(a, 2.0, 0.9)
+    p.door(b, 2.0, 0.9)
+    p.door(d, 1.0, 0.9)
+    let _ = (e, s, c)
+    let _ = p.find_rooms()
+    let said = std.text.join([f.what.clone() for f in critique(p, Taste {})], " ")
+    assert same("faults", said, "no-door narrow tight-door touching touching")
+}

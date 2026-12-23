@@ -1,0 +1,182 @@
+namespace floorplan
+
+// Metres. On plan, x runs right and y runs down the sheet; in the world they are x and z, with the floor at y 0.
+
+/// A straight wall by its centre line. Walls join where one ends in the body of another.
+@derive(Copy) pub struct Wall { pub a: math.Vec2, pub b: math.Vec2, pub thick: f32 }
+@derive(Copy, Eq) pub enum Kind { Door, Window, Opening }
+/// A hole in wall `wall`: its middle lies `at` metres from the wall's `a`, along the centre line.
+@derive(Copy) pub struct Opening {
+    pub wall: u32
+    pub at: f32
+    pub w: f32
+    pub kind: Kind
+    /// Height of the lower edge above the floor, and from there to the head.
+    pub sill: f32 = 0.0
+    pub h: f32 = 2.1
+    /// Doors: hinged at the edge nearer `b`.
+    pub far_hinge: bool = false
+    /// Doors: which side the leaf opens to, seen from `a` to `b` on the sheet: 1 right, -1 left, 0 unknown.
+    pub swing: i32 = 0
+}
+/// A room by the faces of its walls. `corners` run clockwise on the sheet.
+pub struct Room {
+    pub name: str
+    pub corners: Vec<math.Vec2>
+    /// The wall along each side, from corner i to the next; `NONE` where only a wall's thickness changes.
+    pub sides: Vec<u32> = []
+    /// Closed blocks of rooms standing inside this one.
+    pub holes: Vec<Loop> = []
+}
+/// A closed line with the wall along each side.
+pub struct Loop { pub corners: Vec<math.Vec2>, pub sides: Vec<u32> }
+pub const NONE: u32 = 0xffffffff
+/// One storey: walls and openings are given, `rooms`, `stubs` and `outline` follow from them by `find_rooms`.
+pub struct Plan {
+    pub walls: Vec<Wall> = []
+    pub openings: Vec<Opening> = []
+    pub rooms: Vec<Room> = []
+    /// Stretches of wall that close no room: nibs and screens. Also from `find_rooms`.
+    pub stubs: Vec<Wall> = []
+    /// The outer faces.
+    pub outline: Loop = Loop { corners: [], sides: [] }
+    /// Clear height.
+    pub height: f32 = 2.6
+}
+
+fn v2(x: f32, y: f32) -> math.Vec2 { math.Vec2 { x, y } }
+fn cross(a: math.Vec2, b: math.Vec2) -> f32 { a.x * b.y - a.y * b.x }
+/// A quarter turn: right of the direction, on a sheet whose y runs down.
+fn right(d: math.Vec2) -> math.Vec2 { v2(-d.y, d.x) }
+
+pub fn Wall.length(w: Wall) -> f32 { w.a.distance(w.b) }
+pub fn Wall.dir(w: Wall) -> math.Vec2 { w.b.sub(w.a).normalize_or_zero() }
+/// Point on the centre line, `t` metres from `a`.
+pub fn Wall.point(w: Wall, t: f32) -> math.Vec2 { w.a.add(w.dir().scale(t)) }
+/// Distance along the wall and to the right of it.
+fn Wall.local(w: Wall, p: math.Vec2) -> math.Vec2 {
+    let (d, q) = (w.dir(), p.sub(w.a))
+    v2(q.dot(d), cross(d, q))
+}
+pub fn Plan.centre(p: Plan, o: Opening) -> math.Vec2 { p.walls[o.wall.to_u64()].point(o.at) }
+/// Adds a wall and returns its number.
+pub fn Plan.wall(mut p: Plan, x0: f32, y0: f32, x1: f32, y1: f32, thick: f32) -> u32 {
+    p.walls.push(Wall { a: v2(x0, y0), b: v2(x1, y1), thick })
+    (p.walls.len() - 1).to_u32()
+}
+pub fn Plan.door(mut p: Plan, wall: u32, at: f32, w: f32) { p.openings.push(Opening { wall, at, w, kind: .Door }) }
+pub fn Plan.window(mut p: Plan, wall: u32, at: f32, w: f32) { p.openings.push(Opening { wall, at, w, kind: .Window, sill: 0.9, h: 1.2 }) }
+
+/// Twice the signed area; positive for loops that run clockwise on the sheet.
+fn twice_area(c: [math.Vec2]) -> f32 {
+    let s: f32 = 0.0
+    for i in 0..c.len() { s += cross(c[i], c[(i + 1) % c.len()]) }
+    s
+}
+pub fn inside(c: [math.Vec2], p: math.Vec2) -> bool {
+    let odd = false
+    for i in 0..c.len() {
+        let (a, b) = (c[i], c[(i + 1) % c.len()])
+        if (a.y <= p.y) != (b.y <= p.y) && p.x < a.x + (b.x - a.x) * (p.y - a.y) / (b.y - a.y) { odd = !odd }
+    }
+    odd
+}
+/// Distance to the nearest side.
+pub fn rim(c: [math.Vec2], p: math.Vec2) -> f32 {
+    let d: f32 = 1.0e9
+    for i in 0..c.len() { d = d.min(to_line(p, c[i], c[(i + 1) % c.len()])) }
+    d
+}
+fn to_line(p: math.Vec2, a: math.Vec2, b: math.Vec2) -> f32 {
+    let d = b.sub(a)
+    let t = (p.sub(a).dot(d) / d.dot(d).max(1.0e-12)).clamp(0.0, 1.0)
+    p.distance(a.add(d.scale(t)))
+}
+pub fn Room.has(r: Room, p: math.Vec2) -> bool {
+    if !inside(r.corners, p) { return false }
+    for h in r.holes { if inside(h.corners, p) { return false } }
+    true
+}
+/// Clear floor area in square metres.
+pub fn Room.area(r: Room) -> f32 {
+    let a = twice_area(r.corners).abs()
+    for h in r.holes { a -= twice_area(h.corners).abs() }
+    a * 0.5
+}
+/// The point farthest from all walls, and that distance: where a label, a lamp or a person fits best.
+pub fn Room.heart(r: Room) -> (math.Vec2, f32) {
+    let (lo, hi) = extent(r.corners)
+    let (best, far) = (r.corners[0], -1.0f32)
+    let step = hi.sub(lo).scale(1.0 / 24.0)
+    for round in 0..4u32 {
+        let (mid, span) = if round == 0 { (lo.add(hi).scale(0.5), 12i32) } else { (best, 4i32) }
+        for j in -span..=span { for i in -span..=span {
+            let p = mid.add(v2(i.to_f32() * step.x, j.to_f32() * step.y))
+            if !r.has(p) { continue }
+            let d = rim(r.corners, p)
+            for h in r.holes { d = d.min(rim(h.corners, p)) }
+            if d > far + 0.0005 {
+                far = d
+                best = p
+            }
+        } }
+        step = step.scale(0.3)
+    }
+    (best, far.max(0.0))
+}
+fn extent(c: [math.Vec2]) -> (math.Vec2, math.Vec2) {
+    let (lo, hi) = (v2(1.0e9, 1.0e9), v2(-1.0e9, -1.0e9))
+    for p in c {
+        lo = lo.min(p)
+        hi = hi.max(p)
+    }
+    (lo, hi)
+}
+/// The number of the room at a point, or -1.
+pub fn Plan.room_at(p: Plan, at: math.Vec2) -> i32 {
+    for i in 0..p.rooms.len() { if p.rooms[i].has(at) { return i.to_i32() } }
+    -1
+}
+/// The rooms on both sides of an opening: left and right of its wall, -1 for outside.
+pub fn Plan.beside(p: Plan, o: Opening) -> (i32, i32) {
+    let w = p.walls[o.wall.to_u64()]
+    let n = right(w.dir()).scale(w.thick * 0.5 + 0.12)
+    (p.room_at(p.centre(o).sub(n)), p.room_at(p.centre(o).add(n)))
+}
+/// The way out through an opening in an outer wall, one metre long. None when it joins two rooms.
+pub fn Plan.outward(p: Plan, o: Opening) -> Option<math.Vec2> {
+    let (a, b) = p.beside(o)
+    if (a < 0) == (b < 0) { return .None }
+    let n = right(p.walls[o.wall.to_u64()].dir())
+    .Some(if a < 0 { n.scale(-1.0) } else { n })
+}
+/// Gives the room at a point a name. False when there is no room.
+pub fn Plan.name(mut p: Plan, x: f32, y: f32, name: str) -> bool {
+    let i = p.room_at(v2(x, y))
+    if i >= 0 { p.rooms[i.to_u64()].name = name.clone() }
+    i >= 0
+}
+fn cm(x: f32) -> str {
+    let n = (x * 100.0).round().to_i32()
+    let a = if n < 0 { -n } else { n }
+    "${if n < 0 { "-" } else { "" }}${a / 100}.${a % 100 / 10}${a % 10}"
+}
+/// The plan in words, one line each.
+pub fn Plan.text(p: Plan) -> str {
+    let s = ""
+    for i in 0..p.walls.len() {
+        let w = p.walls[i]
+        s.push("wall $i ${cm(w.a.x)},${cm(w.a.y)} to ${cm(w.b.x)},${cm(w.b.y)} thick ${cm(w.thick)}\n")
+    }
+    for o in p.openings {
+        let c = p.centre(o)
+        let k = match o.kind { .Door => "door", .Window => "window", .Opening => "opening" }
+        s.push("$k in wall ${o.wall} at ${cm(o.at)} (${cm(c.x)},${cm(c.y)}) width ${cm(o.w)} sill ${cm(o.sill)} height ${cm(o.h)}${if o.swing == 0 { "" } else if o.swing > 0 { " swings right" } else { " swings left" }}${if o.far_hinge { " from b" } else { "" }}\n")
+    }
+    for r in p.rooms {
+        s.push("room \"${r.name}\" ${cm(r.area())} m2:")
+        for c in r.corners { s.push(" ${cm(c.x)},${cm(c.y)}") }
+        s.push("\n")
+    }
+    s
+}

@@ -1,0 +1,101 @@
+namespace floorplan
+
+/// Moves every side of a loop to its right by `by`.
+fn grown(c: [math.Vec2], by: f32) -> Vec<math.Vec2> {
+    let n = c.len()
+    let out: Vec<math.Vec2> = []
+    for i in 0..n {
+        let (d, e) = (c[i].sub(c[(i + n - 1) % n]).normalize_or_zero(), c[(i + 1) % n].sub(c[i]).normalize_or_zero())
+        let k = cross(d, e)
+        let (p, q) = (c[i].add(right(d).scale(by)), c[i].add(right(e).scale(by)))
+        out.push(if k.abs() < 0.02 { q } else { p.add(d.scale(cross(q.sub(p), e) / k)) })
+    }
+    out
+}
+fn backwards(c: [math.Vec2]) -> Vec<math.Vec2> { [c[c.len() - 1 - i] for i in 0..c.len()] }
+priv fn blocked(p: math.Vec2, q: math.Vec2, c: [math.Vec2]) -> bool {
+    for i in 0..c.len() {
+        let (a, b) = (c[i], c[(i + 1) % c.len()])
+        if a.distance(p) < 1.0e-5 || a.distance(q) < 1.0e-5 || b.distance(p) < 1.0e-5 || b.distance(q) < 1.0e-5 { continue }
+        if cross(q.sub(p), a.sub(p)) * cross(q.sub(p), b.sub(p)) <= 0.0 && cross(b.sub(a), p.sub(a)) * cross(b.sub(a), q.sub(a)) <= 0.0 { return true }
+    }
+    false
+}
+/// Whether the way from corner `i` to `p` begins inside the shape. Corners of a slit are there twice; one of them faces `p`.
+priv fn faces(c: [math.Vec2], i: u64, p: math.Vec2) -> bool {
+    let n = c.len()
+    let (a, b) = (c[i].sub(c[(i + n - 1) % n]), c[(i + 1) % n].sub(c[i]))
+    let q = p.sub(c[i])
+    if cross(a, b) >= 0.0 { cross(a, q) >= 0.0 && cross(b, q) >= 0.0 } else { cross(a, q) >= 0.0 || cross(b, q) >= 0.0 }
+}
+/// Fills a shape with holes by cutting off ears (Meisters 1975), after each hole is joined to the rim by a slit. Three
+/// corners per triangle, clockwise on the sheet.
+fn fill(rim_: [math.Vec2], holes: [Vec<math.Vec2>]) -> Vec<math.Vec2> {
+    let c = if twice_area(rim_) > 0.0 { [p for p in rim_] } else { backwards(rim_) }
+    let left: Vec<Vec<math.Vec2>> = [if twice_area(h) < 0.0 { [p for p in h] } else { backwards(h) } for h in holes]
+    while left.len() > 0 {
+        let (hole, from, to, least) = (left.len(), 0u64, 0u64, 1.0e9f32)
+        for h in 0..left.len() { for i in 0..left[h].len() { for j in 0..c.len() {
+            let d = left[h][i].distance(c[j])
+            if d >= least || !faces(c, j, left[h][i]) { continue }
+            let free = !blocked(left[h][i], c[j], c)
+            for o in left { if free && blocked(left[h][i], c[j], o) { free = false } }
+            if !free { continue }
+            hole = h
+            from = i
+            to = j
+            least = d
+        } } }
+        if hole == left.len() { break }
+        let joined = [c[i] for i in 0..to + 1]
+        let n = left[hole].len()
+        for i in 0..=n { joined.push(left[hole][(from + i) % n]) }
+        for i in to..c.len() { joined.push(c[i]) }
+        c = joined
+        let rest: Vec<Vec<math.Vec2>> = []
+        for i in 0..left.len() { if i != hole { rest.push(left[i].clone()) } }
+        left = rest
+    }
+    let out: Vec<math.Vec2> = []
+    while c.len() > 2 {
+        let n = c.len()
+        let (ear, best) = (n, -1.0f32)
+        for i in 0..n {
+            let (p, q, r) = (c[(i + n - 1) % n], c[i], c[(i + 1) % n])
+            let area = cross(q.sub(p), r.sub(q))
+            if area < -1.0e-7 { continue }
+            let clear = for s in c {
+                if s.distance(p) < 1.0e-5 || s.distance(q) < 1.0e-5 || s.distance(r) < 1.0e-5 { continue }
+                if cross(q.sub(p), s.sub(p)) >= -1.0e-7 && cross(r.sub(q), s.sub(q)) >= -1.0e-7 && cross(p.sub(r), s.sub(r)) >= -1.0e-7 {
+                    break false
+                }
+            } else { true }
+            // The fattest ear first keeps slivers away.
+            let shape = area / (p.distance(r) * p.distance(r) + 1.0e-6)
+            if clear && shape > best {
+                best = shape
+                ear = i
+            }
+        }
+        if ear == n { break }
+        let (p, q, r) = (c[(ear + n - 1) % n], c[ear], c[(ear + 1) % n])
+        if cross(q.sub(p), r.sub(q)) > 1.0e-7 { for s in [p, q, r] { out.push(s) } }
+        c = [c[i] for i in 0..n if i != ear]
+    }
+    out
+}
+
+priv fn square(x: f32, y: f32, s: f32) -> Vec<math.Vec2> { [v2(x, y), v2(x + s, y), v2(x + s, y + s), v2(x, y + s)] }
+
+test "shapes with holes are filled without gaps" {
+    let bent = [v2(0.0, 0.0), v2(10.0, 0.0), v2(10.0, 4.0), v2(4.0, 4.0), v2(4.0, 10.0), v2(0.0, 10.0)]
+    for q in [(fill(bent, []), 64.0f32), (fill(bent, [square(1.0, 1.0, 2.0), square(6.0, 1.0, 1.0), square(1.0, 6.0, 1.5)]), 56.75f32), (fill(square(0.0, 0.0, 9.0), [square(3.0, 3.0, 3.0)]), 72.0f32)] {
+        let sum: f32 = 0.0
+        for i in 0..q.0.len() / 3 {
+            let a = cross(q.0[i * 3 + 1].sub(q.0[i * 3]), q.0[i * 3 + 2].sub(q.0[i * 3])) * 0.5
+            assert a > 0.0
+            sum += a
+        }
+        assert (sum - q.1).abs() < 0.001
+    }
+}
