@@ -160,6 +160,10 @@ fn Level.fetch(mut l: Level, k: Kit, d: scene.Doc) -> bool needs { rhi.Plat } {
     let want: Vec<str> = []
     for i in d.flatten(l.schemas).items { for b in i.blocks { if b.word == "model" || b.word == "sound" { if b.has("file") { want.push(b.raw("file").to_owned()) } } } }
     for w in want { if !l.has(w) { l.assets.push(Asset { name: w.clone(), ticket: rhi.Plat.file_open(k.path(w)) }) } }
+    for i in d.flatten(l.schemas).items { for b in i.blocks {
+        let w = b.raw("file").to_owned()
+        if b.word == "effect" && !w.is_empty() && !l.has(w) { l.assets.push(Asset { name: w.clone(), ticket: rhi.Plat.file_open(k.path(w)) }) }
+    } }
     let all = true
     for a in mut l.assets {
         if a.state != 0 { continue }
@@ -421,16 +425,16 @@ fn Level.spawn(mut l: Level, mut k: Kit, b: scene.Built, n: u32, carried: bool) 
             let (name, say) = (g.raw("name").to_owned(), g.raw("say").to_owned())
             let known = false
             for x in k.bursts { if x.name == name { known = true } }
-            if !known { k.effect(name, if say.is_empty() { name } else { say }) }
+            if !known { if g.has("file") { k.add_effect(name, l.recipe(g.raw("file"))) } else { k.effect(name, if say.is_empty() { name } else { say }) } }
             let scale = s.num(g, "scale")
-            t.effects.push((k.burst_as(name, vfx.Place { pos: i.pos(), scale, seed: n }), scale))
+            if s.yes(g, "play") { t.effects.push((k.burst_as(name, vfx.Place { pos: i.pos(), scale, seed: n }), scale)) }
         }
-        "sound" => if s.yes(g, "loop") {
-            let name = if g.has("file") { g.raw("file").to_owned() } else { g.raw("say").to_owned() }
-            if k.find_sound(name).is_none() {
-                if g.has("file") { if mixer.decode(name, l.bytes(name)) is .Ok(c) { k.sounds.push(Known { name: name.clone(), sound: k.mix.add(c) }) } } else { k.sound(name, name) }
-            }
-            if k.find_sound(name) is .Some(q) { t.voices.push(k.mix.play(q, mixer.Play { bus: mixer.AMBIENCE, looped: true, gain: s.num(g, "gain"), fade_in: 0.5, place: .Some(mixer.Place { pos: i.pos(), far: s.num(g, "range") }) })) }
+        "sound" => {
+            let file = g.raw("file").to_owned()
+            let words = if file.is_empty() { g.raw("say").to_owned() } else { file.clone() }
+            let name = if g.has("name") { g.raw("name").to_owned() } else { words }
+            if k.find_sound(name).is_none() { l.learn(mut k, name, file, words) }
+            if s.yes(g, "loop") { if k.find_sound(name) is .Some(q) { t.voices.push(k.mix.play(q, mixer.Play { bus: mixer.AMBIENCE, looped: true, gain: s.num(g, "gain"), fade_in: 0.5, place: .Some(mixer.Place { pos: i.pos(), far: s.num(g, "range") }) })) } }
         }
         "vehicle" => if car_named(g.raw("name")) is .Some(d) { t.ride.push(Ride.new(mut k, d, s.color(g, "color"), i.pos(), -seq.yaw_of(i.forward()))) } else { app.log("level: no vehicle is called '${g.raw("name")}'; there are ${std.text.join([c.name.clone() for c in vehicle.garage()], ", ")}") }
         "npc" => t.folk.push(l.person(mut k, i, g))
@@ -440,6 +444,24 @@ fn Level.spawn(mut l: Level, mut k: Kit, b: scene.Built, n: u32, carried: bool) 
     for d in mut t.draws { d.at = home.mul(d.at) }
     t
 }
+/// A sound for `name`: from a recipe or a recording, or from words when there is no file.
+fn Level.learn(l: Level, mut k: Kit, name: str, file: str, words: str) needs { rhi.Plat } {
+    if file.is_empty() {
+        k.sound(name, words)
+    } else if file.ends_with(".sfx") {
+        match mixer.Recipe.parse(l.text_of(file)) {
+            .Ok(r) => k.add_sound(name, r)
+            .Err(why) => app.log("level: $file: $why")
+        }
+    } else if mixer.decode(file, l.bytes(file)) is .Ok(c) { k.sounds.push(Known { name: name.clone(), sound: k.mix.add(c) }) }
+}
+/// The effect of a `.vfx` file.
+fn Level.recipe(l: Level, file: view str) -> vfx.Effect needs { rhi.Plat } {
+    let p = vfx.parse(l.text_of(file.to_owned()))
+    if !p.errors.is_empty() { app.log("level: $file: ${p.errors}") }
+    p.effect
+}
+fn Level.text_of(l: Level, file: str) -> str { std.text.from_utf8(l.bytes(file)) ?? "" }
 fn Level.give_body(mut l: Level, mut t: Thing, i: scene.Item, parts: [(u32, math.Vec3, math.Quat)], carried: bool) {
     if parts.is_empty() { return }
     let kept = carried
