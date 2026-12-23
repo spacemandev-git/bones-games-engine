@@ -181,6 +181,11 @@ struct Play {
     stick: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
     touch_from: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
     train_at: f32 = -30.0
+    /// Width over height of the picture, and whether a finger has been used.
+    shape: f32 = 1.78
+    touched: bool = false
+    /// How strongly each door calls: 1 for the next one.
+    next: [f32; 3] = [0.0, 0.0, 0.0]
     levels: Vec<f32>
     lights: Vec<gfx.Light> = []
     marks: Vec<math.Vec4> = []
@@ -209,6 +214,7 @@ fn Play.new(mut b: gfx.Batch, f: gfx.Frame, move town: Town) -> Play needs { rhi
     let lamps: Vec<Vec<u32>> = []
     for c in [EMBER, CELADON, SAFFRON] { lamps.push(lantern(mut b, c)) }
     let mix = mixer.Mixer.new()
+    mix.set_bus(mixer.MASTER, 1.75)
     let none = mixer.Sound { id: 0 }
     Play {
         hero, cook, crowd, lantern: lamps, calls
@@ -258,6 +264,7 @@ fn Play.wish(mut p: Play, a: app.App) -> (math.Vec3, bool) needs { rhi.Plat } {
         if i.mouse_dx.abs() + i.mouse_dy.abs() > 0.5 { any = true }
     }
     // Touch: the left half is a stick, the right half turns the view.
+    if i.touches.len() > 0 { p.touched = true }
     for t in i.touches {
         if t.x < a.w.to_f32() * 0.5 {
             if p.touch_from.z == 0.0 { p.touch_from = v3(t.x, t.y, 1.0) }
@@ -325,14 +332,16 @@ fn Play.lead(p: Play) -> math.Vec3 {
 }
 
 /// Keeps to a lane, waits for the courier, and starts again at the other end.
-fn Passer.step(mut o: Passer, hero: math.Vec3, dt: f32) {
+fn Passer.step(mut o: Passer, hero: math.Vec3, eye: math.Vec3, dt: f32) {
     let z = o.walk.at.z
     let down = o.heading == 0.0
     let ahead = if down { z - 1.0 } else { z + 1.0 }
     let gap = v3(hero.x - o.walk.at.x, 0.0, hero.z - z)
     // Goes round the courier on the nearer side, umbrella and all.
-    let clear = anim.smooth(4.5, 2.0, gap.z.abs())
-    let mine = hero.x - bend(hero.z)
+    // The line from the lens to the courier is kept free as well.
+    let k = if (eye.z - hero.z).abs() < 0.5 { 0.0 } else { ((z - hero.z) / (eye.z - hero.z)).clamp(0.0, 1.0) }
+    let clear = anim.smooth(4.5, 2.0, (hero.z + (eye.z - hero.z) * k - z).abs())
+    let mine = hero.x + (eye.x - hero.x) * k - bend(hero.z + (eye.z - hero.z) * k)
     let pass = if o.lane < mine { std.f32.min(o.lane, mine - 1.25) } else { std.f32.max(o.lane, mine + 1.25) }
     if pass.abs() > 3.4 { pass = mine - 1.25 * (if mine > 0.0 { 1.0 } else { -1.0 }) }
     let lane = o.lane + (pass - o.lane) * clear
@@ -351,6 +360,8 @@ fn Play.step(mut p: Play, wish: math.Vec3, run: bool, dt: f32) {
     p.time += dt
     p.pulse_age += dt
     if p.finale >= 0.0 { p.finale += dt }
+    let to = p.next_goal()
+    for i in 0..3u64 { p.next[i] += ((if to == i.to_i32() { 1.0f32 } else { 0.0f32 }) - p.next[i]) * 0.04 }
     // Courier.
     let strength = wish.length()
     let speed = if strength < 0.05 { 0.0 } else if run { 4.4 } else { 0.6 + 1.5 * strength }
@@ -374,7 +385,7 @@ fn Play.step(mut p: Play, wish: math.Vec3, run: bool, dt: f32) {
     let near = -1
     for i in 0..3u64 {
         let d = p.town.goals[i].at.sub(p.walk.at)
-        if !p.tasks[i].done && std.f32.hypot(d.x, d.z) < 1.75 { near = i.to_i32() }
+        if !p.tasks[i].done && std.f32.hypot(d.x, d.z) < 2.2 { near = i.to_i32() }
         if p.tasks[i].done && p.tasks[i].age < 3.0 { look = p.town.goals[i].sign }
     }
     anim.look_at(h.rig, mut h.pose, mut h.world, back.point(look), if idle { 0.75 } else { 0.35 }, 62.0, 38.0)
@@ -438,7 +449,7 @@ fn Play.step(mut p: Play, wish: math.Vec3, run: bool, dt: f32) {
     let crowd = move p.crowd
     p.crowd = []
     for o in mut crowd {
-        o.step(p.walk.at, dt)
+        o.step(p.walk.at, p.eye, dt)
     }
     p.crowd = move crowd
     // A train every so often; the first one soon.
@@ -517,7 +528,7 @@ fn Play.collect(mut p: Play) {
     }
     // The pack and the helmet travel with the courier, and a faint light from behind the lens keeps the shape clear of the dark.
     let at = p.walk.place()
-    p.lights.push(lamp_light(p.walk.at.add(v3(p.eye.x - p.walk.at.x, 0.0, p.eye.z - p.walk.at.z).normalize_or_zero().scale(2.0)).add(v3(0.4, 2.3, 0.0)), v3(1.0, 0.80, 0.58).scale(1.7), 4.5))
+    p.lights.push(lamp_light(p.walk.at.add(v3(p.eye.x - p.walk.at.x, 0.0, p.eye.z - p.walk.at.z).normalize_or_zero().scale(2.0)).add(v3(0.4, 2.3, 0.0)), v3(1.0, 0.80, 0.58).scale(1.9), 6.0))
     p.lights.push(lamp_light(at.point(p.hero.joint("chest").point(v3(0.0, -0.1, 1.0))), v3(0.10, 0.85, 0.42).scale(0.16), 2.0))
     p.lights.push(lamp_light(at.point(p.hero.joint("head").point(v3(0.0, 0.05, -0.32))), v3(1.0, 0.55, 0.18).scale(0.22), 1.6))
     for i in 0..p.crowd.len() { if p.crowd[i].umbrella {
@@ -567,8 +578,10 @@ fn Play.show(mut p: Play, mut b: gfx.Batch) {
     let i: u32 = 0
     for o in mut crowd {
         let place = o.walk.place()
-        // Nobody walks through the lens.
-        if std.f32.hypot(place.p.x - p.eye.x, place.p.z - p.eye.z) < 1.7 {
+        // Nobody walks through the lens, or hides the courier from it.
+        let (sx, sz) = (at.p.x - p.eye.x, at.p.z - p.eye.z)
+        let k = (((place.p.x - p.eye.x) * sx + (place.p.z - p.eye.z) * sz) / std.f32.max(sx * sx + sz * sz, 0.01)).clamp(0.0, 0.85)
+        if std.f32.hypot(place.p.x - p.eye.x, place.p.z - p.eye.z) < 2.3 || std.f32.hypot(place.p.x - p.eye.x - sx * k, place.p.z - p.eye.z - sz * k) < 0.5 {
             i += 1
             continue
         }
@@ -603,11 +616,13 @@ fn Play.look(mut p: Play, dt: f32) -> gfx.Camera {
     let t = p.time
     let h = p.walk.at
     let still = p.quiet > 900.0 && t < 12.0
+    // An upright picture is narrow: the courier moves to the middle of it.
+    let wide = anim.smooth(0.6, 1.4, p.shape)
     if still {
         // The opening picture: over the shoulder of the courier, down the whole market.
         let k = anim.smooth(0.0, 12.0, t)
-        p.eye = v3(-0.75 + 0.45 * k, 1.12 + 0.25 * k, 8.5 - 0.7 * k)
-        p.aim = v3(0.30, 2.05, -4.0)
+        p.eye = v3(0.35 + (0.45 * k - 1.10) * wide, 1.12 + 0.25 * k, 8.5 - 0.7 * k)
+        p.aim = v3(0.80 - 0.50 * wide, 2.05, -4.0)
         p.yaw = 0.0
         return gfx.Camera { eye: p.eye, target: p.aim, fov: 0.86, near: 0.08 }
     }
@@ -621,9 +636,9 @@ fn Play.look(mut p: Play, dt: f32) -> gfx.Camera {
     }
     for k in p.tasks { if k.done && k.age < 3.4 && p.quiet > 0.6 { away = 4.6 } }
     let f = ahead_of(p.yaw)
-    let look = h.add(v3(0.0, 1.45, 0.0)).sub(left_of(p.yaw).scale(0.35)).add(f.scale(1.2))
+    let look = h.add(v3(0.0, 1.45, 0.0)).sub(left_of(p.yaw).scale(0.35 * wide)).add(f.scale(1.2))
     if p.finale > 0.0 && p.finale < 14.0 { look.y += 1.0 * anim.smooth(0.0, 2.0, p.finale) }
-    let eye = h.add(v3(0.0, 1.35 + away * p.pitch.sin(), 0.0)).sub(f.scale(away * p.pitch.cos())).sub(left_of(p.yaw).scale(0.55))
+    let eye = h.add(v3(0.0, 1.35 + away * p.pitch.sin(), 0.0)).sub(f.scale(away * p.pitch.cos())).sub(left_of(p.yaw).scale(0.55 * wide))
     let side = eye.x - bend(eye.z)
     eye.x += side.clamp(-3.9, 3.9) - side
     eye.z = eye.z.clamp(-52.0, 10.4)
