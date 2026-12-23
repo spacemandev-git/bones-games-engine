@@ -37,7 +37,13 @@ Settings from the environment work as elsewhere; in PowerShell: `$env:BONES_HEAD
 
 ## What was tried
 
-All of it without a window, with programs built on Linux:
+With programs built on Linux. In a window, on one screen of 3840x2160 with its scale at 125 %:
+
+- `starter` took sizes from 300x190 to the whole screen, 40 sizes in one second, being minimised and brought back, maximised, and losing
+  the focus, and showed a right picture each time. A key held for a second (sent by a test, not by a hand) moved the ranger. It closed in under a second, and in one and a half while it still loaded.
+- `starter` and `rally` kept the 60 frames a second of the screen, in a window of 1280x720.
+
+Without a window:
 
 - `starter`, `mixer_demo`, `logic_demo`, `start_tiles`, `rally`, `terrain_demo` and `vfx_demo` ran 120 frames without a graphics error, and their
   pictures look right. Scenes of the trailer were filmed in 4K with `lantern_demo`, `foliage_demo` and `globe_demo`.
@@ -59,9 +65,10 @@ old compiler that comes with Windows, which refuses some of the engine's compute
 
 ## Not tried
 
-- A game in a window: resizing, minimising, full screen, mouse and keyboard, closing, and frame rates on the screen.
+- Mouse, keyboard layouts, and screens faster than 60 pictures a second. The engine has no full screen of its own.
+- What Windows says when the Visual C++ runtime is missing.
 - Sound from a loudspeaker, gamepads, several screens.
 - The default folder for saves.
-- Cards from AMD and Intel, laptops with two cards, Windows 11, and a PC without the Visual C++ runtime.
+- Cards from AMD and Intel, laptops with two cards, and Windows 11.
 - Playing between two computers.
 - Building on Windows, and the tools of this repository there (`tools/dev.sh`, `tools/bones`, live editing).
