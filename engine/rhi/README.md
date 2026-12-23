@@ -13,6 +13,23 @@ to one is added to both. `tools/fetch-native.sh` gets the libraries, `tools/test
 
 wgpu-native 29.0.1.1 never names `CopyDst` in what a surface can do, though it works. Do not check for it.
 
+## Browsers without WebGPU
+`host.js` then fetches `webgl.js`, a device shaped like WebGPU's over WebGL2, and `wgsl.wasm`, which turns the shaders into its language
+([wgsl](../wgsl/README.md)). Experimental. Nobody else loads them: 27 KB and 0.48 MB, together 195 KB with gzip. `?gpu=webgl2` in the address takes this way anywhere.
+
+| | |
+| --- | --- |
+| Works, and looks the same: at most 1 step of 255 apart in the pictures compared | `sprite`, `ui`, and what a `kit` game draws without a 3D scene: `sprite_demo`, `start_tiles`, every widget of `ui_demo` |
+| Does not | `gfx` and all that builds on it: compute shaders and buffers or textures that shaders write do not exist there |
+| Tried in | Chromium 1248 on Linux, x86-64, NVIDIA, with keys, fingers and sound; Chromium 148 and the WebKit of Safari 27.3 on macOS, Apple GPU, the latter with keys, made-up fingers and sound; Safari in the simulator of iOS 27.2, without sound. **Not yet in Firefox or on a real phone** |
+
+- `caps().compute` is false there. A game that can do without its 3D scene asks for it, as `ui_demo` does.
+- Asking for compute work is no fault: what it would have written counts as owed. The first draw that reads such a thing, or whose shader cannot be translated,
+  ends the game with a sentence for the player, "This game needs WebGPU, …", and names shader, line and reason on the console. It never shows a black picture instead.
+- Pipelines are translated when first drawn with, a few milliseconds each. Four samples a pixel become one. Compressed textures, one layer of an array as a
+  texture, storage buffers bound from their middle and GPU times are missing.
+- `node tools/test/webgl.mjs GAME` compares one frame of a build both ways; `tools/test-web-host.mjs "without WebGPU"` tests the way itself.
+
 ## Compressed textures
 `Format.BC1` to `BC7`, `ASTC4`, `ASTC6`, `ASTC8`, `ETC2_*` and `EAC_*`, plain and `_SRGB`, are optional: `caps().bc`, `.astc` and `.etc2` say which a card has, and
 `caps().holds(format)` asks for one. Desktops have BC, Apple devices ASTC (new Macs both), phones ASTC and ETC2. `write_blocks` uploads them. Sides must be multiples of the block, 4, 6 or 8;

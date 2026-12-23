@@ -1,0 +1,56 @@
+namespace wgsl
+
+/// A fragment shader around `body`, which works out the vec4f `o`.
+fn around(more: str, body: str) -> str { "$more\n@fragment fn main(@location(0) p: vec2f) -> @location(0) vec4f { var o = vec4f(0); $body return o; }" }
+/// The function `f_main` of the translation, or why there is none.
+fn made(more: str, body: str) -> str {
+    try {
+        let t = translate(around(more, body), "main")?.glsl.clone()
+        let at = t.find("vec4 f_main(") catch { std.NotFound { .. } => 0 }
+        t[at..].clone()
+    } catch { Refused { line, text } => "line $line: $text" }
+}
+test "bare numbers take the type of what they stand with" {
+    let t = made("", "let a = 1; let b = 1u + 2; let c = p * 2; var d: f32 = 3; let e = 0x10u | 1; let f = max(p.x, 0); let g = -2.5e-3; let h = 7 / 2;")
+    for s in ["int w_a = 1;", "uint w_b = (1u + 2u);", "vec2 w_c = (w_p * 2.0);", "float w_d = 3.0;", "uint w_e = (16u | 1u);", "float w_f = max(w_p.x, 0.0);", "float w_g = (-0.0025);", "int w_h = 3;"] { assert t.contains(s) }
+}
+test "what GLSL says otherwise" {
+    let t = made("", "let a = select(p.x, p.y, p.x > 0); let b = select(p, p.yx, p < p.yx); let c = p.x % 2; let d = u32(p.x); let e = atan2(p.y, p.x); let f = round(p.x); let g = any(p >= vec2f(1)); let h = saturate(p);")
+    for s in ["float w_a = ((w_p.x > 0.0) ? w_p.y : w_p.x);", "vec2 w_b = mix(w_p, w_p.yx, lessThan(w_p, w_p.yx));", "float w_c = (w_p.x - 2.0 * trunc(w_p.x / 2.0));", "uint w_d = uint(max(w_p.x, 0.0));", "float w_e = atan(w_p.y, w_p.x);", "float w_f = roundEven(w_p.x);", "bool w_g = any(greaterThanEqual(w_p, vec2(1.0)));", "vec2 w_h = clamp(w_p, 0.0, 1.0);"] { assert t.contains(s) }
+}
+test "a buffer is read at the places WGSL gives its fields" {
+    let more = "struct A { a: f32, b: vec3f, c: f32, d: vec2f, e: mat3x4f, f: u32 };\n@group(1) @binding(3) var<storage, read> all: array<A>;\n@group(0) @binding(0) var<storage, read> two: array<vec2f>;"
+    let t = made(more, "let i = u32(p.x); o.x = all[i].a; o.y = all[2].b.y; o.z = all[i].c; let d = all[i].d; let e = all[i].e[1]; let f = all[i].f; let g = two[i + 1u]; let h = two[3].y;")
+    // A is 112 bytes: a 0, b 16, c 28, d 32, e 48, f 96.
+    for s in ["w_o.x = uintBitsToFloat(d_1(b_all, w_i * 28u))", "w_o.y = uintBitsToFloat(d_4(b_all, 60u).xyz).y", "d_1(b_all, w_i * 28u + 7u)", "d_2(b_all, w_i * 28u + 8u)", "d_4(b_all, w_i * 28u + 16u)", "uint w_f = d_1(b_all, w_i * 28u + 24u)", "d_2(b_two, (w_i + 1u) * 2u)", "uintBitsToFloat(d_2(b_two, 6u)).y"] { assert t.contains(s) }
+    let binds = translate(around(more, "o.x = all[0].a; o.y = two[0].x;"), "main")?.binds
+    assert std.text.join(binds, "|") == "data 1 3 b_all|data 0 0 b_two"
+}
+test "textures go with the samplers they are read with" {
+    let more = "@group(0) @binding(1) var a: texture_2d<f32>; @group(0) @binding(2) var s: sampler; @group(0) @binding(3) var n: sampler; @group(0) @binding(4) var d: texture_depth_2d_array; @group(0) @binding(5) var c: sampler_comparison; @group(1) @binding(0) var k: texture_2d<u32>;"
+    let t = translate(around(more, "o = textureSampleLevel(a, s, p, 0.0) + textureSample(a, n, p) + textureLoad(a, vec2i(p), 0); o.x = textureSampleCompareLevel(d, c, p, 2, 0.5) + f32(textureLoad(k, vec2u(1, 2), 0).x) + f32(textureDimensions(a).x);"), "main")?
+    assert std.text.join(t.binds, "|") == "texture 0 1 0 2 t_a_s|texture 0 1 0 3 t_a_n|texture 0 4 0 5 t_d_c|texture 1 0 - - t_k_"
+    for s in ["uniform highp sampler2DArrayShadow t_d_c;", "uniform highp usampler2D t_k_;", "#define t_a_ t_a_n", "textureGrad(t_d_c, vec4(w_p, float(2), 0.5), vec2(0.0), vec2(0.0))"] { assert t.glsl.contains(s) }
+}
+test "stages hand over what they agreed on, and y is turned over" {
+    let src = "struct O { @builtin(position) p: vec4f, @location(0) uv: vec2f, @location(1) @interpolate(flat) i: u32 };\n@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32, @location(2) j: vec4u) -> O { return O(vec4f(f32(v), f32(j.x), 0, 1), vec2f(1), i); }\n@fragment fn fs(o: O) -> @location(0) vec4f { if (o.i > 2u) { discard; } return vec4f(o.uv, o.p.xy); }"
+    let (v, f) = (translate(src, "vs")?, translate(src, "fs")?)
+    for s in ["layout(location = 2) in uvec4 a_2;", "out vec2 v_0;", "flat out uint v_1;", "gl_Position.y = -gl_Position.y;", "uint(gl_InstanceID) + u_first"] { assert v.glsl.contains(s) }
+    for s in ["in vec2 v_0;", "flat in uint v_1;", "f_fs(S_O(gl_FragCoord, v_0, v_1))"] { assert f.glsl.contains(s) }
+    assert std.text.join(v.binds, "|") == "first|input 2 i"
+}
+test "names, scopes and constants" {
+    let t = made("const N = 4; const T = array<vec2f, 2>(vec2f(1, 2), vec2f(3, 4)); alias V = vec2f;\nfn half(input: f32) -> f32 { return input / 2; }", "var a: array<f32, N>; for (var i = 0; i < N; i++) { let i = f32(i); a[1] += i; } let sample = half(T[1].x); let q: V = p; switch (N) { case 1, 2: { o.x = 1; } default: { o.x = sample; } } if (q.x > 1) { let q = q.x; o.y = q; }")
+    for s in ["float[4] w_a = float[4](0.0, 0.0, 0.0, 0.0);", "(w_i < 4)", "float w_i = float(w_i);", "f_half(c_T[1].x)", "case 1: case 2: { w_o.x = 1.0; } break;", "float w_q = w_q.x;"] { assert t.contains(s) }
+}
+test "what cannot be translated is refused, with its line" {
+    let cases: [(str, str, str); 12] = [
+        ("", "\n\nlet a = p.x + 1u;", "line 4"), ("", "let a = vec3f(p);", "`vec3f` is not made from 2 numbers"), ("", "let a = countOneBits(3u);", "`countOneBits` is not translated"),
+        ("@group(0) @binding(0) var<storage, read_write> b: array<f32>;", "o.x = b[0];", "storage buffer that is written"), ("var<workgroup> w: u32;", "o.x = f32(w);", "do not exist in WebGL2"),
+        ("", "let a = nothing;", "`nothing` is not known"), ("", "if (1u) { }", "a bool belongs here"), ("fn f(a: ptr<function, f32>) { }", "f(&o.x);", "not translated"),
+        ("", "loop { continuing { } }", "`continuing`"), ("", "let a = p.z;", "has no `z`"), ("", "o = vec4f(1, 2, 3);", "`vec4f` is not made from 3"), ("alias A = A;", "var a: A;", "holds itself")
+    ]
+    for c in cases { assert made(c.0, c.1).contains(c.2) }
+    let why = try { translate("@compute @workgroup_size(8, 8) fn c() { }", "c")?.glsl.clone() } catch { Refused { text, .. } => text }
+    assert why.contains("is a compute shader")
+}
