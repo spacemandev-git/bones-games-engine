@@ -1,0 +1,71 @@
+# record
+
+Plays a game many times over, with varied players in varied worlds, and leaves a data set: pictures, actions, exact labels, state, and a recipe that makes
+each episode again. What the files hold stands in [docs/WORLD_DATA.md](../../docs/WORLD_DATA.md); this page is about the program that makes them.
+
+```
+tools/bones record my_game --hours 2 --layers rgb,depth       two hours of play in data/my_game
+tools/bones record my_game --hours 5 --layers rgb,depth       the same data set, three hours longer; also goes on after Ctrl-C
+tools/bones record --check data/my_game                       looks for faults
+tools/bones record --again data/my_game --size 512x512        the same episodes, drawn larger, and compared state by state
+tools/bones record my_game --episodes 200 --branches 8        25 moments, each continued in 8 ways
+```
+`tools/bones record --help` lists every option. The game needs [`agent`](../../engine/agent/README.md) (every `kit` game has it), and nothing else: the program finds
+out by itself what the keys do.
+
+## What happens
+1. The game is built with `--release`. One copy tries every key and the mouse and sees what they move; another records two seconds. Now the program knows whether the
+   game is walked, driven, flown or pointed at, and tells how much space and time the whole takes. It stops when the disk is too small.
+2. `--jobs` games play at once, and as many more load meanwhile. **Each episode has a process of its own**: nothing is left over from the one before.
+3. Whole episodes go into `train-00000.tar` and its followers of about 500 MB. `episodes.jsonl` gets a line, in the order of the numbers.
+4. At the end, or after Ctrl-C, `dataset.json` is written and the quality is told.
+
+The episodes depend on the options and `--seed` alone, not on `--jobs` (up to 8), on the load of the machine or on stops in between. A stop with Ctrl-C only makes the next
+archive begin earlier.
+
+## Players
+| Name | What it does |
+| --- | --- |
+| `random` | holds keys for random times and sweeps the mouse smoothly |
+| `explore` | goes where this and earlier episodes have seldom been, finds ways round walls, looks about, keeps off places where it fell |
+| `goals` | goes to the goals and markers the game declares, the seldom met first; takes the game's own way when it answers `Agent.wants_way` |
+| `mix` | changes between them, presses wrong keys, rests |
+| `file` | `--script FILE`: lines `TICK KIND CODE X Y`, as `BONES_SCRIPT` takes them |
+| `yours` | `--yours "python3 my_player.py"`: a program of your own |
+
+`--players explore=2,goals=1` sets the shares. Every choice comes from the seed of the episode. No player presses keys whose name says quit, pause, menu, restart and the like.
+`explore` and `goals` know what the episodes up to 24 numbers before theirs have seen; so thin places are filled by themselves as the set grows.
+
+**Your own player** gets one line of JSON before each frame: first the full state, as `tools/bones state` shows it, then the answer to each action. It answers each with one
+line of inputs, `kind:code:x:y` with spaces between, and `@N` for N ticks later. An empty line changes nothing.
+```python
+import json, sys
+for line in sys.stdin:                                   # W is key 26; 1 presses, 2 lets go; 4 moves the mouse by x and y pixels
+    state = json.loads(line)
+    print("1:26:0:0 4:0:3:0" if state["tick"] < 60 else "2:26:0:0", flush=True)
+```
+It has 10 seconds for an answer, and is started anew for each episode.
+
+## Variety
+`--variants 100` is the number of worlds. A game that asks `agent.variant()` builds each itself. In any other `kit` game the program changes sun, clouds, haze, fog, wind and exposure;
+`--plain` leaves them alone, `--camera` changes the lens and the height of the eye too. What was chosen stands in `varied` with each episode.
+
+`--hold-out` keeps variants for the split `test`: `10%`, a number, or which ones: `4,8-12`. Another twentieth goes to `val`. No seed, variant or moment is in two splits.
+
+`--branches N` plays up to a moment, and from there on in N ways: what would have happened with other actions. All N have the same `moment`, the same first frame and the same split.
+
+## What is left out
+- **Nearly the same**: an episode that ends in the same state as one of the 2000 before it, or in which for more than 95 of 100 seconds the same keys were held within half a square of the same
+  place. A square is 1 m for a walker and larger for the fast. With `--again` nothing is left out.
+- **Standing still**: an episode ends when nothing has moved for 10 s.
+- **Broken**: a crash, a number that is not one, lost pictures. It costs that one episode; `findings.jsonl` keeps its recipe, the reason and the last lines of the log: a bug of the game to look
+  at. When the graphics card reports errors, the episode is played once more in a new process; if it fails again, the run stops and says which one it was.
+
+## Quality
+Told at the end, and kept under `quality` in `dataset.json`: how much of the time each key is held, how long nothing moved, how many squares were seen, how many new ones the first and the last episodes
+found, how often each goal was met. Lines that begin with `thin` name what is missing. Read them before you record for days: new squares at the end mean that more hours show more of the world; none mean
+that more hours show the same.
+
+## Folder
+`dataset.json`, `episodes.jsonl`, `findings.jsonl` and the `.tar` files are the data. `.record/` holds what the program needs to go on: the plan, what the keys do, a note for each episode, and the logs of
+the games. Without it the data are whole, but cannot be added to.
