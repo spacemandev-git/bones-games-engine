@@ -21,6 +21,7 @@ entity lamps of=lamp height=4
 ```
 
 - **Blocks** are data: `Schemas.standard()` has mesh, model, light, sun, sky, body, trigger, spawn, goal, sound, effect, vehicle, water, terrain, camera, path, script. A system adds its own with `schemas.add_text("block door role=...\n  field speed number unit=m/s range=0..9 default=2 doc=...")`. A wrong line is reported with line, reason, fix, and where possible the edit that repairs it.
+- **Lamps**: `light` is a point, spot, rect, disc or tube, by `power` or `lumen`, `color` or `kelvin`, with `profile`, `picture`, `groups`, `contact`; `sun contact=0.4` and `sky mirror=1` for the rest. `games/scene_view/assets/lamps.scene` has one of each.
 - **`place`** keeps the rule and writes the answer (`at=`, or `spot` lines) into the text: `on ground`, `on top of table`, `here on quay`, `right of door gap 0.2`, `row`, `grid`, `ring`, `along road every 3`, `scatter 40 in x0,z0,x1,z1 avoiding hut,road seed 4`, `facing`, `turn`, `sunk`. Move the fountain and its lamps follow. All phrases: `PLACE_HELP`.
 - **Edits** are lines too (`OPS_HELP`): `move lamp1 by 1,0,0`, `set lamp1 power=30`, `rename`, `remove`, `group`, `add entity ...`.
 

@@ -20,6 +20,8 @@ store.progress()                                     // 0..1 for a loading bar; 
 `tools/assets.sh pack FOLDER OUT.pack [MANIFEST.json]` stores positions in 15 bits an axis, normals octahedrally, indices and rows of pixels as differences, all under zstd. It is deterministic, and unchanged assets come from a cache by content hash.
 `FOLDER/pack.rules` tunes it, later lines winning: `skip raw/*`, `jpeg 85 props/*`, `texture 1024 *`, `bits 13 rock.glb`, `keep wood.png`.
 
+`tools/assets.sh texture rock.glb rock.bc.glb bc` compresses every texture of a model for desktops (`bc`), phones and Apple devices (`astc`) or older phones (`etc2`), by what its materials use it for; textures that would suffer stay as they are, and it says which. Maps that are square, 128 to 2048 a side and equal in size within a material also save memory on the card. `texture stone.png stone.bc.ktx2 bc normal` does one picture: `colour`, `normal`, `data` or `mask`. In the game: `store.load("rock.${press.family(rhi.caps())}.glb")`. A small plain copy stays inside, for bounced light and as a stand-in.
+
 `tools/pack.sh GAME "Title"` makes the release: a signed (ad hoc) macOS app and zip, a web folder and zip with a loading bar, and `size.txt` by part. On Linux it makes a tar.gz instead of the app, with a menu entry, an icon and `install.sh`.
 
 ## Shared library
@@ -39,7 +41,7 @@ Ran on macOS arm64 and Chromium. `pack.sh` ran on Linux ARM64; its tar.gz was un
 
 ## Limits
 - Decoding runs on the main thread, `slice_ms` a frame; one asset is never split, so a very large one can still drop a frame.
-- No block-compressed (BC, ASTC) textures: `rhi` has no formats for them. Pictures are RGBA8 on the GPU.
+- Compressed textures are made ahead, one file for each family of graphics cards; nothing picks the right one for you. `press.family(rhi.caps())` gives the word to put into the name. `jpeg` and `texture` in `pack.rules` leave them alone.
 - Files are read whole; nothing streams by detail level. Packs are not encrypted, and the macOS app is not notarised.
 
 Normals: Meyer et al., "On Floating-Point Normal Vectors", 2010.
