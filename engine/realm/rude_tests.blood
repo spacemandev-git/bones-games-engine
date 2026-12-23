@@ -118,3 +118,73 @@ test "a question that was passed on to the player does not vouch for whoever pas
         assert asked > 5 && bots[0].s.state is .Open
     }
 }
+
+test "one bit or one end wrong in any file of the folder is refused, or nothing is missing" {
+    provide { std.sim.SimDisk, std.sys.SimFs } {
+        {
+            let disk = Disk.open("/a")?
+            defer close_disk(move disk)
+            let have = full_purses()
+            disk.write(bank())?
+            for i in 1..30u64 {
+                disk.write(trade(mut have, i))?
+                if i == 12 || i == 20 { disk.compact()? }
+            }
+        }
+        assert audit("/a") is .Ok(29)
+        let wrong: Vec<str> = []
+        let tried: u64 = 0
+        for f in std.sys.Fs.list("/a/db")? {
+            let bytes = std.sys.Fs.read("/a/db/${f.name}")?
+            let step = std.num.max(bytes.len() / 150, 1)
+            let at: u64 = 0
+            while at < bytes.len() {
+                for cut in [false, true] {
+                    // A log may end anywhere: that is what a crash leaves, and another test looks at it.
+                    if cut && f.name.starts_with("wal-") { continue }
+                    copy("/a", "/b")?
+                    let hurt = bytes.clone()
+                    if cut { hurt.truncate(at) } else { hurt[at] ^= (1u8 << (at % 8).to_u8()) }
+                    std.sys.Fs.write("/b/db/${f.name}", hurt)?
+                    tried += 1
+                    if audit("/b") is .Ok(n) { if n != 29 { wrong.push("${f.name} at $at of ${bytes.len()}, cut $cut: trade $n") } }
+                }
+                at += step
+            }
+        }
+        assert "$wrong" == "[]" && tried > 500
+    }
+}
+fn holds(s: Store, key: str, what: [u8]) -> bool { if s.get(key) is .Some(v) { std.bytes.eq(v, what) } else { false } }
+test "a trade with one half too large changes nothing" {
+    provide { std.sys.Host } {
+        let s = Store.in_memory()?
+        assert s.set("hero/1", b"sword") && s.set("hero/2", b"")
+        assert !s.set_all([("hero/1", []), ("hero/2", Vec.filled(VALUE_MAX + 1, 7u8))])
+        assert holds(s, "hero/1", b"sword") && holds(s, "hero/2", b"")
+        assert s.set_all([("hero/1", []), ("hero/2", b"sword".to_vec())])
+        assert holds(s, "hero/1", b"") && holds(s, "hero/2", b"sword")
+    }
+}
+test "a folder that others may read is no place for a world" {
+    provide { std.sys.Host } {
+        let at = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/realm-rude-${std.sys.Process.pid()}"
+        std.sys.Fs.create_dir_mode(at, 0o755)?
+        defer { let _ = (try std.sys.Fs.remove_tree(at)).is_ok() }
+        let went = try Disk.open(at)
+        match move went {
+            .Ok(disk) => {
+                close_disk(move disk)
+                assert "opened" == ""
+            }
+            .Err(e) => { assert e.why.contains("chmod 700") }
+        }
+    }
+}
+test "a number of moves that cannot be counted on is no word of a zone" {
+    let k = Keeper.new(1)
+    let w = (Word { say: .Give, uid: 5, epoch: 0xffffffff, record: [] }).write()
+    if Word.read(w) is .Some(x) { k.hear(2, x) }
+    k.ask(5, 2)
+    assert k.post(5, 2, []) || !k.here(5)
+}
