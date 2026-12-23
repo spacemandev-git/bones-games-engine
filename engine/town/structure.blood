@@ -1,0 +1,87 @@
+namespace town
+
+/// What holds a building up, as plain data in building space, for whatever has to know its walls and not its looks: breaking them,
+/// hearing through them, cover for a fight. From `Kit.structure`.
+pub struct Structure { pub walls: Vec<Wall> = [], pub floors: Vec<Deck> = [], pub roofs: Vec<Roof> = [], pub stairs: Vec<Flight> = [] }
+/// A straight wall between two rooms, or a room and the open. Seen from outside, `from` is its left end.
+pub struct Wall {
+    /// Ends of its middle line, at the floor of its storey.
+    pub from: math.Vec3
+    pub to: math.Vec3
+    /// Points out of `room`.
+    pub out: math.Vec3
+    pub high: f32
+    pub thick: f32
+    /// What it is made of: the finish says stone, brick, boards, logs, clay, or plaster over timber where `Style.frame` is set.
+    pub finish: Finish
+    pub color: math.Vec3
+    pub storey: u32
+    /// Index into the rooms; `beyond` is the room on the other side, or -1 for the open.
+    pub room: u32
+    pub beyond: i32
+    pub openings: Vec<Cutout> = []
+}
+/// An opening in a wall: metres from the wall's `from` to its middle, and up to its sill.
+@derive(Copy) pub struct Cutout { pub at: f32, pub sill: f32, pub w: f32, pub h: f32, pub arch: Arch, pub fit: Fit }
+/// A level piece of floor, `thick` deep under `y`, with stairwells already cut away.
+@derive(Copy) pub struct Deck { pub x0: f32, pub z0: f32, pub x1: f32, pub z1: f32, pub y: f32, pub thick: f32, pub floor: Floor, pub room: u32 }
+
+/// The openings of a run in its own metres, and what fits them.
+fn Kit.openings(k: Kit, r: Run) -> (Vec<Gap>, Vec<Hole>) {
+    let gaps: Vec<Gap> = []
+    let fits: Vec<Hole> = []
+    for h in k.holes {
+        if !r.has(h) { continue }
+        let u = r.u(h.at)
+        gaps.push(Gap { u0: u - h.w * 0.5, u1: u + h.w * 0.5, v0: h.sill, v1: (h.sill + h.h).min(k.cells[r.a].h - 0.05), arch: h.arch })
+        fits.push(h)
+    }
+    (gaps, fits)
+}
+/// The walls, floors, roofs and stairs of a building as it was meant to be, however `ruined` it stands.
+pub fn Kit.structure(k: Kit) -> Structure {
+    let s = Structure { roofs: k.roofs.clone(), stairs: k.flights.clone() }
+    for r in k.runs() {
+        let c = k.cells[r.a]
+        // Under a roof the slopes are the walls.
+        if c.roof >= 0 { continue }
+        let out = r.b < 0
+        let f = r.face(c.y)
+        let coat = k.coat(c.storey)
+        let (gaps, fits) = k.openings(r)
+        let cuts: Vec<Cutout> = []
+        for i in 0..gaps.len() { cuts.push(Cutout { at: (gaps[i].u0 + gaps[i].u1) * 0.5, sill: gaps[i].v0, w: gaps[i].u1 - gaps[i].u0, h: gaps[i].v1 - gaps[i].v0, arch: gaps[i].arch, fit: fits[i].fit }) }
+        let top = if out { k.top(r.a) } else { k.top(r.a).max(k.top(r.b.to_u64())) }
+        s.walls.push(Wall { from: f.o, to: f.at(r.t1 - r.t0, 0.0, 0.0), out: f.n, high: top - c.y, thick: if out { WALL } else { PARTITION }, finish: if out { coat.finish } else { Finish.Plaster }, color: if out { coat.color } else { k.inside }, storey: c.storey, room: r.a.to_u32(), beyond: r.b, openings: cuts })
+    }
+    for i in 0..k.cells.len() {
+        let c = k.cells[i]
+        let wells: Vec<(f32, f32, f32, f32)> = []
+        for f in k.flights { if f.to.to_u64() == i { wells.push(k.well(f)) } }
+        for q in cut((c.x0, c.z0, c.x1, c.z1), wells) { s.floors.push(Deck { x0: q.0, z0: q.1, x1: q.2, z1: q.3, y: c.y, thick: SLAB, floor: c.floor, room: i.to_u32() }) }
+    }
+    s
+}
+
+test "the structure of a house has its walls, openings and floors" {
+    let k = House { kind: "house", seed: 4, storeys: 2 }.kit()
+    let s = k.structure()
+    let (doors, windows) = (0u32, 0u32)
+    for w in s.walls {
+        let l = w.from.distance(w.to)
+        assert l > 0.05 && w.high > 2.0 && (w.beyond < 0) == (w.thick > 0.3)
+        // Outside lies to the right of the way from its left end to its right end, seen from above.
+        assert w.to.sub(w.from).scale(1.0 / l).cross(math.Vec3.Y).dot(w.out) > 0.99
+        for o in w.openings {
+            assert o.at - o.w * 0.5 > 0.0 && o.at + o.w * 0.5 < l && o.sill + o.h < w.high
+            if o.fit is .Door { doors += 1 }
+            if o.fit is .Window { windows += 1 }
+        }
+    }
+    let area: f32 = 0.0
+    for d in s.floors { area += (d.x1 - d.x0) * (d.z1 - d.z0) }
+    let rooms: f32 = 0.0
+    for c in k.cells { rooms += (c.x1 - c.x0) * (c.z1 - c.z0) }
+    assert doors >= 2 && windows >= 6 && s.roofs.len() >= 1 && s.stairs.len() >= 1
+    assert area < rooms && area > rooms * 0.8
+}

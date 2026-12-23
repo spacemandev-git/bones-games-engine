@@ -190,11 +190,12 @@ test "ground kept for the game stays free, and a street ends at its edge" {
     assert touching && t.buildings > 20
 }
 /// Tells which models have two colours in one plane.
-fn steady(models: Vec<geo.Model>, what: str) -> bool {
+fn steady(models: Vec<geo.Model>, what: str) -> bool { steady_over(models, what, 0.0) }
+fn steady_over(models: Vec<geo.Model>, what: str, area: f32) -> bool {
     let ok = true
     for m in models {
         // What lies deep in the ground is never seen.
-        let seen: Vec<geo.Clash> = [c.clone() for c in m.clashes() if c.at.y > -0.5]
+        let seen: Vec<geo.Clash> = [c.clone() for c in m.clashes() if c.at.y > -0.5 && c.area > area]
         let said = geo.told(seen)
         if said != "" {
             dbg("$what, ${m.name}: $said")
@@ -204,13 +205,20 @@ fn steady(models: Vec<geo.Model>, what: str) -> bool {
     ok
 }
 test "no part flickers" { assert steady([part_model(n) for n in PARTS], "part") }
-test "no house flickers" {
+priv fn still_houses(kind: str) -> bool {
     let ok = true
-    for kind in ["house", "shop", "inn", "chapel", "temple", "pagoda", "tower", "barn", "smithy"] { for style in STYLES {
-        ok = steady((House { kind: kind.clone(), style: style.clone(), seed: 2 }).build().models, "$kind, $style") && ok
-    } }
-    assert ok
+    for style in STYLES { ok = steady((House { kind: kind.clone(), style: style.clone(), seed: 2 }).build().models, "$kind, $style") && ok }
+    ok
 }
+test "no house flickers" { assert still_houses("house") }
+test "no shop flickers" { assert still_houses("shop") }
+test "no inn flickers" { assert still_houses("inn") }
+test "no chapel flickers" { assert still_houses("chapel") }
+test "no temple flickers" { assert still_houses("temple") }
+test "no pagoda flickers" { assert still_houses("pagoda") }
+test "no tower flickers" { assert still_houses("tower") }
+test "no barn flickers" { assert still_houses("barn") }
+test "no smithy flickers" { assert still_houses("smithy") }
 /// Furniture on an upper floor has air below it, so its undersides count too.
 test "no underside of a part flickers" {
     let ok = true
@@ -225,4 +233,78 @@ test "no underside of a part flickers" {
         }
     }
     assert ok
+}
+priv const TIMES: [f32; 4] = [0.15, 0.4, 0.65, 1.0]
+priv fn wrecks(kind: str, ruined: f32) -> bool {
+    let ok = true
+    for style in STYLES {
+        // A hand's breadth where broken things meet is let pass.
+        ok = steady_over((House { kind: kind.clone(), style: style.clone(), seed: 2, ruined }).build().models, "$kind, $style, ruined $ruined", 0.045) && ok
+    }
+    ok
+}
+test "no abandoned house flickers" { assert wrecks("house", 0.2) }
+test "no ruined house flickers" { assert wrecks("house", 0.6) }
+test "no ruined chapel flickers" { assert wrecks("chapel", 0.6) }
+test "a ruin is sound data and stands where the house stood" {
+    for kind in KINDS_OF_HOUSE {
+        if kind == "palace" { continue }
+        for ruined in TIMES {
+            let h = House { kind: kind.clone(), style: STYLES[(ruined * 9.0).to_u64()].clone(), seed: 5, ruined }
+            assert h.problem() == ""
+            let t = h.build()
+            if !sound(t) { dbg("$kind, ruined $ruined") }
+            assert sound(t)
+            for d in t.doors { assert d.inside.to_u64() < t.rooms.len() && d.outside < t.rooms.len().to_i32() }
+            for w in t.walks { assert w.room < t.rooms.len().to_i32() }
+            for s in t.slots { assert s.room >= 0 && s.room.to_u64() < t.rooms.len() && s.placed.to_u64() < t.placed.len() }
+            assert t.lamps.len() == 0
+        }
+    }
+}
+test "walls come down with the years, from the top" {
+    let last: f32 = 1.0e9
+    for ruined in TIMES {
+        let k = House { kind: "house", style: "stone", seed: 7, ruined }.kit()
+        let (sum, n) = (0.0f32, 0.0f32)
+        for w in k.structure().walls { for i in 0..=8u32 {
+            let p = w.from.lerp(w.to, i.to_f32() / 8.0)
+            sum += k.standing(p.x, p.z).min(8.0)
+            n += 1.0
+        } }
+        assert sum / n < last
+        last = sum / n
+        // Nothing solid stands above the height the ruin says, but for the course it broke in and what grows there.
+        for s in k.build().solids { if s.half.y > 0.3 && s.half.x.min(s.half.z) < WALL * 0.51 && s.pos.y - s.half.y < 0.1 && ruined >= SOUND { assert s.pos.y + s.half.y <= 8.0 } }
+    }
+    assert last < 1.6
+}
+test "every doorway of a ruined house lets a body through" {
+    for style in ["stone", "timber", "brick"] { for seed in 1..=4u32 { for ruined in [0.4f32, 0.7f32] {
+        let h = House { kind: "house", style: style.clone(), seed, ruined }
+        let t = h.build()
+        t.doors.clear()
+        for w in h.kit().structure().walls {
+            if w.storey > 0 { continue }
+            let along = w.to.sub(w.from).normalize_or_zero()
+            for o in w.openings {
+                if o.fit is .Window { continue }
+                for d in [-0.7f32, 0.0f32, 0.7f32] {
+                    let p = w.from.add(along.scale(o.at)).add(w.out.scale(d)).add(v3(0.0, 1.0, 0.0))
+                    if t.blocked(p, 0.25) { dbg("$style, seed $seed, ruined $ruined: ${p.x} ${p.z}") }
+                    assert !t.blocked(p, 0.25)
+                }
+            }
+        }
+    } } }
+}
+test "a ruined village stands well and keeps its plots" {
+    let g = hills()
+    let (a, b) = (Town.describe("stone village with a chapel and an inn"), Town.describe("stone village with a chapel and an inn"))
+    b.ruined = 0.6
+    let (s, t) = (a.build(g), b.build(g))
+    t.terrace(mut g)
+    assert sound(t) && quiet(t.check(.Some(g))) && s.buildings == t.buildings
+    let back = Recipe.parse(b.text())
+    assert back is .Ok(r) && r.ruined == 0.6
 }

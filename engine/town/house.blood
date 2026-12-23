@@ -24,6 +24,9 @@ pub struct House {
     pub without: Vec<str> = []
     /// How far the foundation reaches down, for slopes.
     pub deep: f32 = 1.2
+    /// 0 sound; to 0.3 abandoned, with holes in the roof; 0.6 roofless with broken walls and rubble; 1 a few stumps, overgrown. A
+    /// ruin has the rooms, walls and doorways of the sound house of the same seed.
+    pub ruined: f32 = 0.0
 }
 /// Seeds stay below this, so parts can count up from them.
 const MOST_SEED: u32 = 4000000000
@@ -36,6 +39,8 @@ pub fn House.problem(h: House) -> str {
     if h.depth != 0.0 && (h.depth < 4.6 || h.depth > 14.0) { return "Depth ${cm(h.depth)} is outside 4.6 to 14 metres." }
     if h.seed > MOST_SEED { return "seed ${h.seed} is more than ${MOST_SEED}." }
     if h.storeys > 4 { return "A house has 1 to 4 storeys, not ${h.storeys}." }
+    if !(h.ruined >= 0.0 && h.ruined <= 1.0) { return "ruined ${cm(h.ruined)} is outside 0 to 1." }
+    if h.ruined > 0.0 && h.kind == "palace" { return "A palace cannot be ruined; use a hall, chapel or tower." }
     for f in h.with { if !known(FEATURES, f) { return "There is no feature '${brief(f)}'; ${suggest(f, FEATURES)}." } }
     for f in h.without { if !known(FEATURES, f) { return "There is no feature '${brief(f)}'; ${suggest(f, FEATURES)}." } }
     for f in h.with { if known(h.without.view_of(), f) { return "'$f' is both with and without; keep one." } }
@@ -46,9 +51,13 @@ priv fn known(names: [str], n: str) -> bool {
     false
 }
 fn shape_named(n: str) -> Option<Shape> { match n { "gable" => .Some(Shape.Gable), "hip" => .Some(Shape.Hip), "gambrel" => .Some(Shape.Gambrel), "hipgable" => .Some(Shape.HipGable), "flat" => .Some(Shape.Flat), _ => .None } }
+/// What an abandoned house has lost, and what falls with the roof.
+priv const LIVED_IN: [str; 3] = ["awning", "flowers", "lantern"]
+priv const FRAGILE: [str; 7] = ["jetty", "porch", "balcony", "dormers", "sign", "shutters", "attic"]
 fn House.wants(h: House, mut d: Dice, feature: str, chance: f32) -> bool {
     let r = d.unit()
     if known(h.without.view_of(), feature) { return false }
+    if h.ruined > 0.0 && (known(LIVED_IN, feature) || h.ruined >= SOUND && known(FRAGILE, feature)) { return false }
     known(h.with.view_of(), feature) || r < chance
 }
 /// The finished building. A recipe with a problem builds the nearest sensible house instead.
@@ -109,9 +118,10 @@ priv fn dwelling(h: House, move style: Style, mut d: Dice) -> Kit {
     if h.wants(mut d, "shutters", 0.0) { style.shutters = 1.0 }
     if known(h.without.view_of(), "shutters") { style.shutters = 0.0 }
     if h.wants(mut d, "flowers", 0.0) { style.boxes = 1.0 }
-    if known(h.without.view_of(), "flowers") { style.boxes = 0.0 }
+    if known(h.without.view_of(), "flowers") || h.ruined > 0.0 { style.boxes = 0.0 }
     let k = Kit.new(if h.name == "" { kind.clone() } else { h.name.clone() }, style, h.seed)
     k.kind = kind.clone()
+    k.ruined = h.ruined
     k.deep = h.deep
     let (hw, hd) = (w * 0.5, dep * 0.5)
     let flip_it = d.chance(0.5)
@@ -149,7 +159,7 @@ priv fn dwelling(h: House, move style: Style, mut d: Dice) -> Kit {
     let top: Vec<u32> = ground.clone()
     let last = main
     let deepest = hd + k.style.jetty * (floors - 1).to_f32()
-    let steep = (hd + deepest) * 0.5 * k.style.pitch > 2.75 && w > hd + deepest && (k.style.shape is .Gable || k.style.shape is .Gambrel)
+    let steep = (hd + deepest) * 0.5 * k.style.pitch > 2.75 && w > hd + deepest && (k.style.shape is .Gable && k.style.pitch >= 1.0 || k.style.shape is .Gambrel)
     let attic = floors > 1 && steep && h.wants(mut Dice.new(h.seed ^ 0xa771c), "attic", 0.6)
     for s in 1..floors {
         let j = k.style.jetty * s.to_f32()
@@ -186,6 +196,8 @@ priv fn dwelling(h: House, move style: Style, mut d: Dice) -> Kit {
     }
     if k.style.shape is .Gable && w < 7.3 && floors > 1 && k.style.name == "timber" && d.chance(0.65) && !attic { k.roofs[roof].along_x = false }
     if k.style.name == "timber" && k.roofs[roof].along_x && d.chance(0.2) && h.roof == "" && !attic { k.roofs[roof].shape = .Hip }
+    // Brick houses turn their stepped gables to the street.
+    if k.style.steps && k.style.shape is .Gable && w < 9.0 && floors > 1 && !attic { k.roofs[roof].along_x = false }
     let r = k.roofs[roof]
     // Hearth and chimney on the outer wall.
     let hz = hd * 0.18
@@ -193,7 +205,7 @@ priv fn dwelling(h: House, move style: Style, mut d: Dice) -> Kit {
         k.hearth(main, outer, hz)
         let x = m * hw
         let cap_y = r.ridge() + 0.65
-        let coat = Coat { finish: if k.style.ground is .Plaster && k.style.name != "alpine" || k.style.name == "timber" { Finish.Brick } else if k.style.ground is .Adobe { Finish.Adobe } else { Finish.Rubble }, color: if k.style.name == "timber" { rgb(0x9c5038) } else if k.style.name == "mediterranean" { k.wall } else { k.stone }, joint: k.stone.scale(0.5), seed: h.seed }
+        let coat = Coat { finish: if k.style.ground is .Plaster && k.style.name != "alpine" || k.style.name == "timber" || k.style.name == "colonial" || k.style.name == "brick" { Finish.Brick } else if k.style.ground is .Adobe { Finish.Adobe } else { Finish.Rubble }, color: if k.style.name == "timber" || k.style.name == "colonial" { rgb(0x9c5038) } else if k.style.name == "brick" { k.wall } else if k.style.name == "mediterranean" { k.wall } else { k.stone }, joint: k.stone.scale(0.5), seed: h.seed }
         if k.style.name == "stone" || k.style.name == "alpine" {
             // A stack outside the gable, stepping in at the eaves.
             let o = x + m * WALL * 0.5
@@ -210,9 +222,9 @@ priv fn dwelling(h: House, move style: Style, mut d: Dice) -> Kit {
         let n = if w > 9.0 { 3u32 } else if w > 6.2 { 2u32 } else { 1u32 }
         for i in 0..n { k.dormer(r, -hw + w * (i.to_f32() + 0.5) / n.to_f32()) }
     }
-    if !r.along_x && r.shape is .Gable {
+    if !r.along_x && r.shape is .Gable && h.ruined < SOUND {
         // A hatch or window high in the street gable.
-        k.blind(v3(0.0, r.y + 0.55, r.z1), 0.75, 0.9)
+        k.blind(v3(0.0, r.y + 0.55, r.z1 + (if k.style.steps { 0.045f32 } else { 0.0f32 })), 0.75, 0.9)
     }
     if floors > 1 && h.wants(mut d, "balcony", k.style.balcony) { k.balcony(top[0], if k.style.name == "alpine" { w - 0.6 } else { 2.2 }, if k.style.name == "alpine" { 0.0 } else { (mx0 + mx1) * 0.5 }) }
     let front = hd + WALL * 0.5
@@ -242,6 +254,7 @@ priv fn shed(h: House, move style: Style, mut d: Dice) -> Kit {
     }
     let k = Kit.new(if h.name == "" { h.kind.clone() } else { h.name.clone() }, style, h.seed)
     k.kind = h.kind.clone()
+    k.ruined = h.ruined
     k.deep = h.deep
     let (hw, hd) = (w * 0.5, dep * 0.5)
     let r = k.room(h.kind, h.kind, 0, -hw, -hd, hw, hd)
@@ -266,14 +279,16 @@ priv fn shed(h: House, move style: Style, mut d: Dice) -> Kit {
 priv fn chapel(h: House, move style: Style, mut d: Dice) -> Kit {
     if style.name == "timber" { style.frame = false }
     if style.name != "adobe" {
-        style.ground = if style.name == "mediterranean" || style.name == "alpine" { Finish.Plaster } else { Finish.Rubble }
+        let wooden = style.name == "colonial" || style.name == "nordic"
+        style.ground = if style.name == "mediterranean" || style.name == "alpine" { Finish.Plaster } else if wooden { Finish.Planks } else if style.name == "brick" { Finish.Brick } else { Finish.Rubble }
         style.upper = style.ground
         style.shape = .Gable
         if style.cover is .Thatch { style.cover = .Slate }
-        if style.cover is .Slate { style.roofs = [0x5c6470, 0x6a6660] }
+        if style.cover is .Slate && !wooden { style.roofs = [0x5c6470, 0x6a6660] }
+        if style.name == "nordic" { style.roofs = [0x5a4634] }
         style.win_arch = if style.name == "mediterranean" { Arch.Round } else { Arch.Pointed }
         style.door_arch = style.win_arch
-        style.trim = if style.name == "mediterranean" { Trim.Band } else { Trim.Stone }
+        style.trim = if style.name == "mediterranean" { Trim.Band } else if wooden { Trim.Timber } else { Trim.Stone }
         style.bars = .Diamond
         style.pitch = style.pitch.max(0.7)
     }
@@ -285,6 +300,7 @@ priv fn chapel(h: House, move style: Style, mut d: Dice) -> Kit {
     style.boxes = 0.0
     let k = Kit.new(if h.name == "" { "chapel" } else { h.name.clone() }, style, h.seed)
     k.kind = "chapel"
+    k.ruined = h.ruined
     k.deep = h.deep
     let (w, dep) = (pick(h.width, mut d, 6.6, 7.4), pick(h.depth, mut d, 10.5, 12.5))
     let (hw, hd) = (w * 0.5, dep * 0.5)
@@ -319,9 +335,10 @@ priv fn chapel(h: House, move style: Style, mut d: Dice) -> Kit {
     } else {
         let e = tw + WALL * 0.5
         k.roofs.push(Roof { x0: -e, x1: e, z0: hd - td * 0.5 - e, z1: hd - td * 0.5 + e, y: high, shape: .Hip, cover: k.style.cover, pitch: 2.5, eave: 0.35, curve: 0.25, color: k.tile, wood: k.wood })
-        // Buttresses between the windows.
+        // Buttresses between the windows, but not against boards.
         let n = 3u32
         for i in 0..=n {
+            if k.style.ground is .Planks { break }
             let z = -hd + 0.3 + (dep - td - 0.6) * i.to_f32() / n.to_f32()
             for m in [-1.0f32, 1.0f32] {
                 let x = m * (hw + WALL * 0.5)
@@ -342,6 +359,7 @@ priv fn chapel(h: House, move style: Style, mut d: Dice) -> Kit {
 priv fn temple(h: House, move style: Style, mut d: Dice) -> Kit {
     let k = Kit.new(if h.name == "" { "temple" } else { h.name.clone() }, style, h.seed)
     k.kind = "temple"
+    k.ruined = h.ruined
     k.deep = 0.0
     let (w, dep) = (pick(h.width, mut d, 9.5, 11.5), pick(h.depth, mut d, 7.0, 8.0))
     let (hw, hd) = (w * 0.5, dep * 0.5)
@@ -379,6 +397,7 @@ priv fn temple(h: House, move style: Style, mut d: Dice) -> Kit {
 priv fn pagoda(h: House, move style: Style, mut d: Dice) -> Kit {
     let k = Kit.new(if h.name == "" { "pagoda" } else { h.name.clone() }, style, h.seed)
     k.kind = "pagoda"
+    k.ruined = h.ruined
     let w = pick(h.width, mut d, 6.6, 7.4)
     let tiers = if h.storeys >= 2 { h.storeys } else { 4u32 }
     let coat = Coat { finish: .Ashlar, color: k.stone, joint: k.stone.scale(0.45), seed: h.seed }
@@ -427,6 +446,7 @@ priv fn tower(h: House, move style: Style, mut d: Dice) -> Kit {
     style.boxes = 0.0
     let k = Kit.new(if h.name == "" { "tower" } else { h.name.clone() }, style, h.seed)
     k.kind = "tower"
+    k.ruined = h.ruined
     k.deep = h.deep
     let w = pick(h.width, mut d, 5.2, 5.8)
     let n = if h.storeys > 0 { h.storeys } else { 3u32 }
@@ -466,8 +486,10 @@ fn Kit.pillar(mut k: Kit, foot: math.Vec3, high: f32) {
 }
 /// Chimney cap with two pots; its mouth is a named place for smoke.
 fn Kit.stack(mut k: Kit, x: f32, y: f32, z: f32, hx: f32, hz: f32) {
+    if k.ruined >= SOUND { return }
     k.pen.slab(STONE, v3(x - hx - 0.08, y - 0.02, z - hz - 0.08), v3(x + hx + 0.08, y + 0.1, z + hz + 0.08), k.stone)
     for s in [-0.5f32, 0.5f32] { k.pen.lathe_at(TILE, v3(x, y + 0.1, z + s * hz), [(0.13f32, 0.0f32), (0.11f32, 0.3f32), (0.14f32, 0.34f32), (0.14f32, 0.38f32), (0.09f32, 0.38f32), (0.09f32, 0.2f32), (0.0f32, 0.2f32)], 10, rgb(0xb0603c)) }
+    if k.ruined > 0.0 { return }
     k.extra.places.push(Place { name: "${k.name} chimney", kind: "chimney", pos: v3(x, y + 0.5, z), radius: 0.3 })
 }
 /// A window that opens on nothing: a dark pane set in a wall face at `at`, its lower middle.
