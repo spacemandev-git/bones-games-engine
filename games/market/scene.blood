@@ -1,0 +1,142 @@
+namespace market
+
+/// How much the picture may cost.
+@derive(Copy, Eq) pub enum Quality { Low, Medium, High }
+
+/// The town, the harbour, sea and sky on the GPU: everything that belongs to the place and to nobody in it.
+pub struct Scene {
+    pub batch: gfx.Batch
+    pub quality: Quality
+    view: town.View
+    land: terrain.View
+    sky: sky.Sky
+    sea: water.Water
+    green: Green
+    boats: Vec<u32> = []
+    shut: Vec<f32>
+}
+/// What a frame shows besides the place.
+pub struct Shot {
+    pub cam: gfx.Camera
+    pub time: f64 = 0.0
+    /// 0 golden hour, 1 night.
+    pub dusk: f32 = 0.0
+    pub lights: Vec<gfx.Light> = []
+}
+
+const MOORING: str = """
+model mooring ground=yes
+style mat=iron
+foot: cylinder 0.24 0.07 at=(0,0.035,0) sides=20 round=0.02
+post: lathe [(0.2,0.05),(0.135,0.12),(0.12,0.36),(0.15,0.44),(0.21,0.5),(0.21,0.56),(0.13,0.62),(0,0.64)] sides=22 smooth=6
+rope1: torus 0.15 0.028 at=(0,0.2,0) mat=rope
+rope2: torus 0.15 0.028 at=(0.005,0.255,0.004) mat=rope
+rope3: torus 0.148 0.028 at=(-0.004,0.31,0) mat=rope
+"""
+/// Builds one model from its recipe. A mistake in a recipe is told and leaves an empty model.
+fn made(name: str, text: str, settings: str, mut problems: Vec<str>) -> geo.Model needs { std.tasks.Tasks } {
+    try { return model.build_text(text, settings)?.finish(model.Bake { ao_rays: 10, refine: false, texture: 128 }) } catch { model.Bad { text, .. } => problems.push("model ${name}: ${text}") }
+    geo.Model { name: name.clone() }
+}
+fn recipe_of(kind: str) -> str {
+    if kind == "mooring" { return MOORING }
+    for l in LIBRARY { if l.0 == kind { return l.1.clone() } }
+    ""
+}
+
+pub fn Scene.new(mut f: gfx.Frame, p: Place, q: Quality, mut problems: Vec<str>) -> Scene needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    let fine: f32 = match q { .Low => 0.0, .Medium => 0.5, .High => 1.0 }
+    let heavens = sky.Sky.new(mut f, sky.SkyDesc { steps: 56 + (40.0 * fine).to_u32(), air_w: if q == .Low { 96 } else { 128 }, air_h: if q == .Low { 54 } else { 72 }, air_d: if q == .Low { 48 } else { 64 }, moon_light: v3(0.13, 0.16, 0.24) })
+    let b = gfx.Batch.new(f)
+    let kinds: Vec<(str, u32)> = []
+    for name in ["ship", "rowboat", "buoy"] { kinds.push((name.clone(), b.add(made(name, recipe_of(name), "", mut problems)))) }
+    for o in p.props {
+        let known = false
+        for k in kinds { if k.0 == o.kind { known = true } }
+        if known { continue }
+        let id = b.add(made(o.kind, recipe_of(o.kind), "", mut problems))
+        kinds.push((o.kind.clone(), id))
+        let at: Vec<math.Mat4> = []
+        for r in p.props { if r.kind == o.kind { at.push(r.at) } }
+        let _ = b.place(id, at, [])
+    }
+    let boats: Vec<u32> = []
+    for o in p.boats { for k in kinds { if k.0 == o.0 { boats.push(k.1) } } }
+    let sea = water.Water.new(f, water.WaterDesc { weather: water.Weather { wind: 3.0, swell: 0.12, swell_period: 6.0, ..water.Weather.calm() }, detail: 70.0 + 40.0 * fine, mirror: q != .Low })
+    sea.set_ground(p.map.heights, .None)
+    Scene {
+        view: town.View.new(f, p.town, town.ViewDesc { full: 9.0 + 6.0 * fine, plain: 55.0 + 30.0 * fine, inside: 6.0, door: 1.0 })
+        land: terrain.View.new(f, p.map, terrain.ViewDesc { reach: 6000.0, spacing: 0.5, detail: 0.4 + 0.15 * fine, mirror: false })
+        green: Green.new(f, p, fine), batch: b, quality: q, sky: heavens, sea, boats, shut: Vec.filled(p.town.doors.len(), 0.0f32)
+    }
+}
+
+/// The weather and the sun between golden hour (`dusk` 0) and night (1).
+fn evening(dusk: f32) -> (sky.Weather, sky.Heavens) {
+    let clear = sky.Weather { haze: 1.6, low: sky.CloudLayer { cover: 0.30, base: 1700.0, height: 900.0 }, high: sky.Cirrus { cover: 0.55 }, wind: v3(2.2, 0.0, 0.8), ..sky.Weather.CLEAR }
+    let w = if dusk < 0.5 { sky.Weather.GOLDEN_HOUR.mix(clear, dusk * 2.0) } else { clear.mix(sky.Weather.NIGHT, dusk * 2.0 - 1.0) }
+    (w, sky.Heavens.angles(9.0 - 21.0 * dusk, 205.0))
+}
+
+pub fn Scene.draw(mut s: Scene, mut f: gfx.Frame, mut p: Place, t: Shot, w: u32, hh: u32) needs { rhi.Host } {
+    let (weather, heavens) = evening(t.dusk)
+    let env = s.sky.prepare(w, hh, sky.View { time: t.time, eye: t.cam.eye, heavens, weather })
+    env.shadow_distance = if s.quality == .Low { 60.0 } else { 100.0 }
+    // It rained in the afternoon: the setts still shine.
+    env.wetness = 0.32
+    let lights = t.lights.clone()
+    let glow = soft(0.0, 0.3, t.dusk)
+    let near: Vec<(f32, u64)> = []
+    for k in 0..p.town.lamps.len() {
+        let d = apart(p.town.lamps[k].pos, t.cam.eye)
+        if d < 110.0 { near.push((d, k)) }
+    }
+    near.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } }
+    for q in near {
+        let l = p.town.lamps[q.1]
+        lights.push(gfx.Light { pos: l.pos, color: l.color.scale(glow), range: l.range * 1.25, shadow: s.quality == .High && q.0 < 16.0 })
+        if lights.len() > 150 { break }
+    }
+    s.batch.clear()
+    s.sea.tick(t.time)
+    for i in 0..p.boats.len() {
+        let (_, at, yaw, size) = p.boats[i]
+        let q = s.sea.surface(at.x, at.z, t.time)
+        let lean = math.Vec3.Y.lerp(q.normal, 0.5).normalize_or_zero()
+        s.batch.push(s.boats[i], math.Mat4.from_scale_rotation_translation(math.Vec3.splat(size), math.Quat.from_rotation_arc(math.Vec3.Y, lean).mul(math.Quat.from_rotation_y(yaw)), v3(at.x, q.height - (if size > 1.5 { 1.45 } else { 0.22 }), at.z)))
+    }
+    s.batch.upload()
+    s.sea.upload(t.cam, w, hh)
+    f.begin(w, hh, t.time, t.cam, env, lights)
+    s.view.update(f, s.shut)
+    s.land.update(mut p.map, f)
+    s.green.upload(f, p, [])
+    let c = rhi.Cmd.new()
+    s.land.compute(mut c, 4)
+    s.sea.compute(mut c)
+    s.green.compute(f, mut c)
+    for k in f.shadows() {
+        f.begin_shadow(mut c, k)
+        s.batch.cast(mut c)
+        s.view.cast(mut c, k)
+        s.land.cast(mut c, k)
+        s.green.cast(mut c, k)
+        c.end()
+    }
+    s.sky.compute(f, mut c)
+    f.begin_opaque(mut c)
+    s.batch.draw(mut c)
+    s.view.draw(mut c)
+    s.green.draw(mut c)
+    s.land.draw(mut c)
+    s.sky.draw(mut c)
+    c.end()
+    f.begin_late(mut c)
+    s.sky.draw_late(mut c)
+    s.sea.draw_late(mut c)
+    s.batch.draw_late(mut c)
+    s.view.draw_late(mut c)
+    c.end()
+    f.finish(mut c)
+    let _ = c.submit()
+}
