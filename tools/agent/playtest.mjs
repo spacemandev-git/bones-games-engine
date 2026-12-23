@@ -144,7 +144,7 @@ class Pilot {
   /// A marker that stands still is the goal itself: it goes slower the nearer it comes, and one inside its turning circle
   /// it leaves behind for a while, or it would go round it for ever.
   async drive(goal, find, limit) {
-    const { w, m } = this, air = m.wings, go = air ? null : m.best, back = air ? air.slow : m.movers.find(c => c.move[0] * go.move[0] + c.move[1] * go.move[1] < 0), clock = checkpoints(limit), round = this.run.round; let last = this.run.state.player, since = this.run.t, was = null, before = null, fixed = false, yaw = m.yaw(this.run.state), turning = since, away = 0, due = 0, lift = 0, tried = 0
+    const { w, m } = this, air = m.wings, go = air ? null : m.best, back = air ? air.slow : m.movers.find(c => c.move[0] * go.move[0] + c.move[1] * go.move[1] < 0), clock = checkpoints(limit), round = this.run.round; let last = this.run.state.player, since = this.run.t, was = null, before = null, fixed = false, yaw = m.yaw(this.run.state), turning = since, away = 0, due = 0, lift = 0
     while (clock(this.run, find(this.run.state), this.rest(goal))) {
       await this.run.guide(goal); const s = this.run.state, p = s.player, to = find(s); if (this.run.met.has(goal)) return { done: true }; if (this.run.round !== round) return { why: 'the round was lost on the way' }
       if (this.run.t - (this.run.kept ?? 0) > 240) await this.run.keep()
@@ -154,8 +154,6 @@ class Pilot {
       if (flat(p, last) > 1) { last = p; since = this.run.t } else if (this.run.t - since > 600) return { why: go ? `holding "${go.name}" moves the player no more` : 'it moves no more' }
       const way = before ? flat(p, before) : 0, rise = before ? p[1] - before[1] : 0, far = was ? flat(p, was.p) : 0; before = p; if (far > 4) fixed = flat(to, was.to) < far * 0.3; if (!was || far > 4) was = { p, to }   // over some metres: a marker may go from one point of a road to the next
       // As a person taps the keys: the further off, the longer the press, less while it already swings that way; `due` keeps what no step was long enough for.
-      // Arrived, and slow enough to stop: some goals want a key there, as a line thrown ashore.
-      if (fixed && !air && d < 25 && way * 60 / EVERY < 4 && this.run.t - tried > 90) { tried = this.run.t; if (await this.act(goal)) return { done: true }; was = before = null; continue }
       const now = m.yaw(s), off = wrap(Math.atan2(p[0] - to[0], p[2] - to[2]) - now), t = this.run.t; due += t < away ? -due : Math.max(-1, Math.min(1, off * 2.5 - wrap(now - yaw) / EVERY * 90)); yaw = now
       if (!fixed || Math.abs(off) < 0.6) turning = t; else if (t - turning > 300) { away = t + 180; turning = away }
       const side = Math.abs(due) > 0.5 ? m.turners.find(c => c !== go && Math.sign(c.turn) === Math.sign(due)) : null; due = side ? due - Math.sign(due) : Math.max(-1, Math.min(1, due))

@@ -42,7 +42,7 @@ only if two runs that differ in that input end in the same state everywhere trie
 while other programs use the GPU (asked of macOS, and of `nvidia-smi` on Linux); so is one lone slow frame while the load is above the number of cores. Without a terminal it prints one line a phase to stderr. Interrupted, it tells the goals and findings it has.
 The random search for one goal ends after a minute.
 
-What still gathers speed after a second and turns by keys it drives: it holds the key that goes, taps the wheel by how far the marker lies aside, and lifts its foot when the bend towards the marker needs more
+What still gathers speed after a second and turns by keys it drives (a wheel that turns nothing from a standing start it tries again after two seconds under way): it holds the key that goes, taps the wheel by how far the marker lies aside, and lifts its foot when the bend towards the marker needs more
 than 8 m/s2. A marker that stands still, such as a crate in the sea, it approaches slower and slower. When no key moves the player at the start it learns them again after 5 and 11 s, for a countdown or a fade,
 also behind a key that starts the game. People who talk are answered as long as they say something new (`note`), and a round that is over is begun again.
 What goes on by itself without a key flies: it takes one key for up and one for down by the slope to the marker, full power while it climbs or is slow, and the key that slows it when the marker is less than a second ahead.
