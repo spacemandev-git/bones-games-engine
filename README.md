@@ -394,7 +394,7 @@ One Apple M4 with 10 cores, 1920 × 1080 unless a line says otherwise, **while m
 | 6,000 falling bodies in a browser | 48 frames a second on four threads | 10 on one; Chromium, 960 × 540. Light scenes gain nothing |
 | City with 4,125 buildings and 50,500 trees | 260 to 400 ms, once | to generate |
 | Rollback for two players | 4.9 KB/s each | simulated 120 ms round trip, 20 ms jitter, 5 % loss |
-| Starter game for the browser | 3.9 MB of wasm | 1.5 MB with gzip |
+| Starter game for the browser | 6.3 MB of wasm | 2.4 MB with gzip |
 
 ## Limits
 
