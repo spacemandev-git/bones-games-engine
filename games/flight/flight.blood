@@ -1,7 +1,7 @@
 /// Flight over the mountains: menus, input, records, replays and the race, around the rules in `sim.blood`.
 ///
 /// For tools: MISSION=name starts one at once, SEAT=cockpit|flyby|tower, BONES_BOT=1 lets the autopilot fly, SKIP=n runs n
-/// ticks before the first picture, QUALITY=0..2, PAGE=title|hangar|results|settings|map|pause, HUD=0; the rest is in README.md.
+/// ticks before the first picture, QUALITY=0..2, BONES_LIGHT=1 (phones), PAGE=title|hangar|results|settings|map|pause, HUD=0; the rest is in README.md.
 namespace flight
 
 @derive(Copy, Eq) pub enum Page { Title, Hangar, Fly, Pause, Results, Settings, Lobby }
@@ -27,6 +27,8 @@ pub struct Front {
     /// The best quality this machine has held so far.
     best: Quality
     judge: Judge = Judge {}
+    /// For phones: BONES_LIGHT=1 starts on Low with coarser villages, less smoke and fewer pixels.
+    light: bool
     /// The stick moves the surfaces instead of asking for a bank and a climb.
     direct: bool = false
 }
@@ -94,21 +96,13 @@ pub struct Game {
     pub app: app.App
     front: Front
     agent: agent.Agent
+    loading: Loading
     /// Empty while the country is being built.
     play: Vec<Play> = []
 }
 
 fn number(key: str, other: f32) -> f32 needs { rhi.Plat } { if app.env(key) is .Some(s) { (std.num.parse_f64(s) ?? other.to_f64()).to_f32() } else { other } }
 fn numbers(s: str) -> Vec<f32> { [(std.num.parse_f64(p) ?? 0.0).to_f32() for p in s.split(",")] }
-/// The recipe is part of the game, so it can only fail while someone edits it.
-fn country() -> Land needs { rhi.Plat, std.tasks.Tasks } {
-    loop {
-        try { return Land.build()? } catch { terrain.Bad { why } => {
-            app.log("flight: ${why}")
-            assert why.is_empty()
-        } }
-    }
-}
 /// `token` stays the same as long as the game runs, so whoever leaves a race and comes back gets their own seat again.
 fn room(token: u64) -> net.RoomDesc needs { rhi.Plat } { net.RoomDesc { game: "bones flight", version: 1, name: "pilot", token, rollback: net.RollbackDesc { players: 2, hold: HOLD, sync_test: number("BONES_SYNC", 0.0).to_u32() } } }
 
@@ -151,7 +145,8 @@ fn Front.new() -> Front needs { rhi.Host, rhi.Plat } {
     let s = ui.Settings { bindings: bindings(), quality: 3 }
     s.load(old)
     if app.env("QUALITY") is .Some(_) { s.quality = number("QUALITY", 2.0).to_u64() }
-    Front { ui: move u, paint: ui.Painter.new(), pad: ui.Pad.new(), settings: move s, best: if rhi.Plat.is_web() != 0 { .Medium } else { .High }, names: [t.name.clone() for t in looks], themes: move looks, direct: old.contains("direct 1") }
+    let light = app.env("BONES_LIGHT") is .Some("1")
+    Front { light, ui: move u, paint: ui.Painter.new(), pad: ui.Pad.new(), settings: move s, best: if light { .Low } else if rhi.Plat.is_web() != 0 { .Medium } else { .High }, names: [t.name.clone() for t in looks], themes: move looks, direct: old.contains("direct 1") }
 }
 /// The quality to draw with: the player's choice, or the best one that has held so far.
 fn Front.quality(f: Front) -> Quality { if f.settings.quality < 3 { Quality.from(f.settings.quality) } else { f.best } }
@@ -165,20 +160,12 @@ fn Front.dress(mut f: Front) {
 
 // Starting.
 
-pub fn init() -> Game needs { rhi.Host, rhi.Plat } { Game { app: app.App.open("Bones flight", 1280, 720), front: Front.new(), agent: agent.Agent.open() } }
-fn Play.new(mut a: app.App, mut f: Front) -> Play needs { rhi.Host, rhi.Plat, rhi.Net, std.tasks.Tasks } {
-    let t0 = rhi.Plat.now_ms()
-    let l = country()
-    let t1 = rhi.Plat.now_ms()
-    let s = Scene.new(mut l, f.quality())
-    // Someone who flies wants every frame in time, a picture wants every pixel.
-    if !a.headless {
-        s.frame.post.target_ms = 15.0
-        s.frame.post.least_scale = 0.7
-    }
-    let actors = Actors.new(mut s.frame, mut s.things, l, if f.settings.quality == 0 { 16384 } else { 65536 })
-    app.log("land ${(t1 - t0).round()} ms, scene ${(rhi.Plat.now_ms() - t1).round()} ms, ${l.woods.plants.len()} trees")
-    let hud = Hud.new(mut f.ui.canvas, l)
+pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
+    let (a, f, t) = (app.App.open("Bones flight", 1280, 720), Front.new(), agent.Agent.open())
+    t.loading(mut a)
+    Game { app: move a, loading: Loading.new(f.quality(), f.light), front: move f, agent: move t }
+}
+fn Play.new(move l: Land, move s: Scene, move actors: Actors, hud: Hud, f: Front) -> Play needs { rhi.Host, rhi.Plat, rhi.Net } {
     let hands = logic.Actions.new()
     for n in ["pitch", "roll", "yaw", "lift", "brake", "flaps", "drop", "direct"] {
         let _ = hands.add(n, "")
@@ -186,13 +173,17 @@ fn Play.new(mut a: app.App, mut f: Front) -> Play needs { rhi.Host, rhi.Plat, rh
     }
     let sim = Sim.new(l, .Race)
     let token = net.entropy()
-    let p = Play { token, arena: Arena { land: move l, sim: move sim }, scene: move s, actors: move actors, views: Views.new(), hud: move hud, sound: Sound.new(), hands: move hands, tape: logic.Recorder.open(), online: net.Online.open(room(token)), view: seq.View.look(math.Vec3.ZERO, math.Vec3.X, 1.0), bot: app.env("BONES_BOT").is_some() || app.env("BONES_AUTO").is_some(), fast: number("BONES_FAST", 0.0).to_u32(), goal_tick: number("BONES_TICKS", 0.0).to_u32() }
+    let p = Play { token, arena: Arena { land: move l, sim: move sim }, scene: move s, actors: move actors, views: Views.new(), hud, sound: Sound.new(), hands: move hands, tape: logic.Recorder.open(), online: net.Online.open(room(token)), view: seq.View.look(math.Vec3.ZERO, math.Vec3.X, 1.0), bot: app.env("BONES_BOT").is_some() || app.env("BONES_AUTO").is_some(), fast: number("BONES_FAST", 0.0).to_u32(), goal_tick: number("BONES_TICKS", 0.0).to_u32() }
     let _ = logic.load("flight.records", mut p.records)
     while p.records.best.len() < MISSIONS.len() { p.records.best.push(0) }
     while p.records.medals.len() < MISSIONS.len() { p.records.medals.push(0) }
+    p.sound.volumes(f.settings)
+    p
+}
+/// To the first page: the title, or what a tool asked for.
+fn Play.open(mut p: Play) needs { rhi.Plat, std.tasks.Tasks } {
     let first = app.env("MISSION") ?? (if app.env("BONES_LINK").is_some() { "canyon" } else if p.tape.mode == .Record { "mail" } else { "" })
     p.waiting = p.tape.mode == .Play
-    p.sound.volumes(f.settings)
     p.attract()
     p.linked = p.online.wire is .Some(_)
     if p.linked { p.page = .Lobby }
@@ -208,9 +199,6 @@ fn Play.new(mut a: app.App, mut f: Front) -> Play needs { rhi.Host, rhi.Plat, rh
     if app.env("PAGE") is .Some(n) { p.page = if n == "hangar" { .Hangar } else if n == "results" { .Results } else if n == "settings" { .Settings } else if n == "pause" { .Pause } else { p.page } }
     p.hud.open = (app.env("PAGE") ?? "") == "map"
     if p.page == .Hangar { p.park() }
-    let e = p.arena.sim.crafts[p.mine].body.pos
-    for _i in 0..64 { p.arena.land.world.follow(e.x, e.z) }
-    p
 }
 
 fn hands_of(a: logic.Actions) -> Hands { Hands { pitch: a.value("pitch"), roll: a.value("roll"), yaw: a.value("yaw"), lift: a.value("lift"), brake: a.value("brake"), flaps: a.held("flaps"), drop: a.held("drop"), direct: a.held("direct") } }
@@ -417,10 +405,11 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, rhi.Net, std.tasks.Tasks }
     g.front.pad.read()
     g.front.dress()
     if g.play.len() == 0 {
-        // Two pictures of the loading screen, so that it is seen, and then the long step. Nobody sees it without a window.
-        if g.app.frame < 2 && !g.app.headless {
-            g.front.ui.begin(g.app.input, g.front.pad, g.app.w, g.app.h, g.app.dt)
-            g.front.ui.loading_screen(0.2 + g.app.frame.to_f32() * 0.4, "Raising mountains and planting a few hundred thousand trees.")
+        let dt = g.app.dt
+        g.agent.loading(mut g.app)
+        if g.loading.run(mut g.app, mut g.front) is .Some(p) { g.play.push(p) } else {
+            g.front.ui.begin(g.app.input, g.front.pad, g.app.w, g.app.h, dt)
+            g.loading.show(mut g.front.ui, dt)
             g.front.ui.finish()
             let c = rhi.Cmd.new()
             g.front.paint.draw(mut g.front.ui.canvas, mut c, .Some(ui.rgb(0x0a1018)))
@@ -428,7 +417,6 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, rhi.Net, std.tasks.Tasks }
             g.app.end()
             return
         }
-        g.play.push(Play.new(mut g.app, mut g.front))
     }
     g.play[0].frame(mut g.app, mut g.front, mut g.agent)
 }
@@ -491,6 +479,8 @@ fn Play.frame(mut p: Play, mut a: app.App, mut f: Front, mut t: agent.Agent) nee
     let view = p.views.tick(p.arena.land, p.arena.sim.crafts[mine], body, (look.0, look.1), look.2, dt)
     p.views.seat = seat
     if p.page == .Hangar || p.page == .Results { view = p.walk(body, dt) }
+    // An upright phone sees little to the sides.
+    if a.h > a.w && !(p.page == .Fly && seat == .Cockpit) { view.fov = std.f32.min(view.fov * 1.3, 1.4) }
     p.view = view
     p.talk(mut t, mut a)
     let inside = p.page == .Fly && seat == .Cockpit

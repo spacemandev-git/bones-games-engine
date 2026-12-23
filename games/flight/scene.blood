@@ -8,9 +8,9 @@ pub fn Quality.code(q: Quality) -> u64 { match q { .Low => 0, .Medium => 1, .Hig
 @derive(Copy) struct Tuning { clouds: u32, trees: f32, ground: f32, sea: f32, mirror: bool, shadow: f32, scale: f32, pages: u32, error: f32, grain: f32 }
 fn Quality.tuning(q: Quality) -> Tuning {
     match q {
-        .Low => Tuning { clouds: 56, trees: 0.4, ground: 0.28, sea: 70.0, mirror: false, shadow: 260.0, scale: 0.7, pages: 192, error: 2.5, grain: 0.12 }
-        .Medium => Tuning { clouds: 80, trees: 0.65, ground: 0.32, sea: 90.0, mirror: false, shadow: 420.0, scale: 0.85, pages: 256, error: 1.8, grain: 0.12 }
-        .High => Tuning { clouds: 112, trees: 1.0, ground: 0.36, sea: 110.0, mirror: false, shadow: 600.0, scale: 1.0, pages: 384, error: 1.3, grain: 0.06 }
+        .Low => Tuning { clouds: 56, trees: 0.4, ground: 0.28, sea: 70.0, mirror: false, shadow: 260.0, scale: 0.7, pages: 192, error: 2.5, grain: 0.25 }
+        .Medium => Tuning { clouds: 80, trees: 0.65, ground: 0.32, sea: 90.0, mirror: false, shadow: 420.0, scale: 0.85, pages: 256, error: 1.8, grain: 0.25 }
+        .High => Tuning { clouds: 112, trees: 1.0, ground: 0.36, sea: 110.0, mirror: false, shadow: 600.0, scale: 1.0, pages: 384, error: 1.3, grain: 0.12 }
     }
 }
 
@@ -29,6 +29,8 @@ pub struct Scene {
     pub things: gfx.Batch
     pub lights: Vec<gfx.Light> = []
     pub quality: Quality
+    /// For phones: fewer pixels than the quality asks for.
+    pub light: bool = false
     pub skip: u32 = 0
     pub env: gfx.Environment = gfx.Environment {}
 }
@@ -76,78 +78,12 @@ fn waters(m: terrain.Map) -> (Vec<water.River>, Vec<water.Lake>) {
     (move rivers, move lakes)
 }
 
-pub fn Scene.new(mut l: Land, q: Quality) -> Scene needs { rhi.Host, std.tasks.Tasks } {
-    let t = q.tuning()
-    let f = gfx.Frame.new()
-    // Shade under a clear sky is blue; a little warmth and lift keep it from turning teal on grass.
-    f.post = gfx.Post { scale: t.scale, saturation: 0.98, temperature: 0.12, shadows: 0.5, contrast: 1.0, lift: v3(0.012, 0.005, 0.0) }
-    let s = sky.Sky.new(mut f, sky.SkyDesc { steps: t.clouds, air_w: 128, air_h: 72, air_d: 60 })
-    let ground = terrain.View.of_world(f, l.world, terrain.ViewDesc { reach: 26000.0, detail: t.ground, spacing: 0.7 })
-    let sea = water.Water.new(f, water.WaterDesc { detail: t.sea, mirror: t.mirror })
-    sea.set_ground(l.world.map.heights, .None)
-    let (rivers, lakes) = waters(l.world.map)
-    sea.set_inland(move rivers, move lakes, .Some(l.world.map.heights.clone()))
-    let forest = foliage.Forest.new(f, tree_recipes(), foliage.ForestDesc { detail: t.trees, shade: 0.5 })
-    forest.place(mut l.woods)
-    let (still, things) = (gfx.Batch.new(f), gfx.Batch.new(f))
-    let fine = vgeo.Vgeo.new(f, vgeo.Desc { pages: t.pages, pixels: t.error, shadow_texels: 3.0, triangles: 1000000, shadow_triangles: 400000, clusters: 32768, nodes: 65536 })
-    fill_fine(mut fine, l, t.grain)
-    fill_still(mut still, l)
-    Scene { frame: move f, sky: move s, ground: move ground, water: move sea, forest: move forest, fine: move fine, still, things, quality: q }
-}
-
-/// Rocks for the cliffs and whole hamlets.
-fn fill_fine(mut v: vgeo.Vgeo, l: Land, grain: f32) needs { std.tasks.Tasks } {
-    let kinds: Vec<u32> = []
-    let stone = geo.Material { albedo: v3(0.2, 0.19, 0.18), rough: 0.92 }
-    for i in 0..CRAGS {
-        let kind = if i % 3 == 1 { terrain.RockKind.Overhang } else if i == 3 { terrain.RockKind.Stack } else { terrain.RockKind.Boulder }
-        let r = terrain.Rock { kind, seed: 7 + i.to_u32() * 5, size: 14.0, height: 9.0 + i.to_f32() * 1.5, rough: 0.8, layers: 0.7, cells: 64, foot: 0.0 }
-        let m = r.build(0.0, 0.0, 0.0) { _, _ => -4.0 }
-        kinds.push(v.add(vgeo.build(geo.Model { name: "crag", meshes: [m.mesh.clone()], materials: [stone], nodes: [geo.Node { name: "crag", local: math.Transform.IDENTITY, mesh: 0 }] })))
-    }
-    for c in l.crags {
-        let k = 0.85 + (c.yaw * 7.0).sin() * 0.15
-        let _ = v.place(kinds[c.kind], vgeo.Place { pos: c.pos, rot: math.Quat.from_rotation_y(c.yaw), scale: c.scale, tint: v3(k, k, k) })
-    }
-    for i in 0..l.hamlets.len() {
-        let h = l.hamlets[i]
-        let id = v.add(vgeo.build(whole(l.towns[i], grain)))
-        let _ = v.place(id, vgeo.Place { pos: v3(h.x, h.y - 0.05, h.z), rot: math.Quat.from_rotation_y(h.turn) })
-    }
-}
-/// Strips and the buildings beside them.
-fn fill_still(mut b: gfx.Batch, l: Land) needs { rhi.Host } {
-    for s in l.strips {
-        let id = b.add(strip_model(s))
-        let _ = b.place(id, [s.frame(0.0, 0.0, 0.0)], [])
-        if s.paved || s.length <= s.width { continue }
-        let (sheet, picture) = turf(s)
-        let grass = b.add_textured(sheet, geo.Material { albedo: math.Vec3.ONE, rough: 0.95, alpha: .Mask, albedo_tex: 0 }, [picture])
-        let _ = b.place(grass, [s.frame(0.0, 0.0, 0.0)], [])
-    }
-    let home = l.strips[HOME]
-    let hangar = b.add(hangar_model())
-    let _ = b.place(hangar, [home.frame(HANGAR.0, HANGAR.1, 0.0), home.frame(HANGAR.0 - 34.0, HANGAR.1, 0.0)], [])
-    let tower = b.add(tower_model())
-    let _ = b.place(tower, [home.frame(TOWER.0, TOWER.1, 0.0)], [])
-    let tank = b.add(tank_model())
-    let _ = b.place(tank, [home.frame(-112.0, 58.0, 0.0)], [])
-    let huts: Vec<math.Mat4> = []
-    for i in [GULL, LEDGE] { huts.push(l.strips[i].frame(-l.strips[i].length * 0.36, 28.0, -QUARTER)) }
-    huts.push(l.strips[SUMMIT].frame(4.0, 17.5, -QUARTER))
-    let hut = b.add(hut_model())
-    let _ = b.place(hut, huts, [])
-    let pole = b.add(pole_model())
-    let feet: Vec<math.Mat4> = [math.Mat4.from_translation(p) for p in l.poles()]
-    let _ = b.place(pole, feet, [])
-}
 /// Changes the quality while running. Only how finely the hamlets were cut waits for a new start.
 pub fn Scene.retune(mut s: Scene, q: Quality) {
     let t = q.tuning()
     s.quality = q
-    s.frame.post.scale = t.scale
-    s.frame.post.least_scale = std.f32.min(t.scale, 0.7)
+    s.frame.post.scale = if s.light { 0.6 } else { t.scale }
+    s.frame.post.least_scale = if s.light { 0.45 } else { 0.7 }
     s.sky.desc.steps = t.clouds
     s.ground.desc.detail = t.ground
     s.water.detail = t.sea

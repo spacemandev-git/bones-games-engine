@@ -1,0 +1,282 @@
+/// The start: everything is made in short steps, a few of them for each picture of a small plane that crosses the mountains.
+namespace flight
+
+/// Things that do not need the land. They come first, so that the graphics card works on their programs meanwhile.
+struct Works {
+    frame: Vec<gfx.Frame> = []
+    sky: Vec<sky.Sky> = []
+    water: Vec<water.Water> = []
+    fine: Vec<vgeo.Vgeo> = []
+    plants: Vec<foliage.Plant> = []
+    forest: Vec<foliage.Forest> = []
+    rock: Vec<geo.Model> = []
+    /// Shapes of rock, by their number in `fine`.
+    rocks: Vec<u32> = []
+}
+/// What a step belongs to, in order.
+@derive(Copy, Eq) enum Stage { Works, Land, Scene, Hamlets, Built, Actors, Hud, Play, Tiles, Done }
+fn Stage.name(s: Stage) -> str { match s { .Works => "works", .Land => "land", .Scene => "scene", .Hamlets => "hamlets", .Built => "strips", .Actors => "actors", .Hud => "map", .Play => "play", .Tiles => "tiles", .Done => "done" } }
+pub struct Loading {
+    stage: Stage = Stage.Works
+    /// Steps done in this stage, and in all.
+    at: u64 = 0
+    steps: u32 = 0
+    quality: Quality
+    light: bool
+    works: Works = Works {}
+    survey: Vec<Survey> = []
+    land: Vec<Land> = []
+    scene: Vec<Scene> = []
+    actors: Vec<Actors> = []
+    hud: Vec<Hud> = []
+    play: Vec<Play> = []
+    /// The next building of the hamlet whose turn it is.
+    thing: u64 = 0
+    hamlet: u64 = 0
+    began: f64
+    longest: f64 = 0.0
+    slow: str = ""
+    /// The share of the bar that is seen; it follows the true one smoothly.
+    shown: f32 = 0.0
+    time: f32 = 0.0
+}
+/// About how many steps the whole start has, for the bar.
+const STEPS: u32 = SURVEY + 107
+/// Milliseconds of work between two pictures.
+const SLICE: f64 = 45.0
+/// Fine tiles of ground there are before the first picture; the others follow while one looks round.
+const TILES: u64 = 36
+
+pub fn Loading.new(q: Quality, light: bool) -> Loading needs { rhi.Plat } { Loading { quality: q, light, began: rhi.Plat.now_ms() } }
+/// Works until it is time for a picture, or to the end when nobody watches. The game, once it is there.
+fn Loading.run(mut l: Loading, mut a: app.App, mut f: Front) -> Option<Play> needs { rhi.Host, rhi.Plat, rhi.Net, std.tasks.Tasks } {
+    let start = rhi.Plat.now_ms()
+    while l.stage != .Done {
+        let (t0, s, i) = (rhi.Plat.now_ms(), l.stage, l.at)
+        l.step(a, mut f)
+        let t1 = rhi.Plat.now_ms()
+        l.steps += 1
+        if t1 - t0 > l.longest {
+            l.longest = t1 - t0
+            l.slow = "${s.name()} $i"
+        }
+        if app.env("BONES_TIMES") is .Some(_) { app.log("${s.name()} $i: ${(t1 - t0).round()} ms") }
+        if !a.headless && t1 - start > SLICE { return .None }
+    }
+    app.log("ready after ${((rhi.Plat.now_ms() - l.began) / 100.0).round() / 10.0} s: ${l.steps} steps, the longest ${l.longest.round()} ms (${l.slow}), ${l.play[0].arena.land.woods.plants.len()} trees")
+    .Some(only(mut l.play))
+}
+fn Loading.step(mut l: Loading, a: app.App, mut f: Front) needs { rhi.Host, rhi.Plat, rhi.Net, std.tasks.Tasks } {
+    let i = l.at
+    l.at += 1
+    let over = match l.stage {
+        .Works => l.works.step(i, l.quality)
+        .Land => {
+            if i == 0 { l.survey = [survey()] }
+            let there = l.survey[0].step() catch { terrain.Bad { .. } => true }
+            if there { l.land = [only(mut l.survey).finish()] }
+            there
+        }
+        .Scene => {
+            if i == 0 {
+                let w = std.mem.replace(mut l.works, Works {})
+                l.scene = [Scene.new(move w, l.land[0], l.quality)]
+                l.scene[0].light = l.light
+            }
+            l.scene[0].water_step(i, mut l.land[0])
+        }
+        .Hamlets => {
+            let t = l.land[0].towns[l.hamlet]
+            let h = l.land[0].hamlets[l.hamlet]
+            let grain = if l.light { 0.4 } else { l.quality.tuning().grain }
+            let m = part(t, mut l.thing, grain)
+            if m.meshes.len() > 0 {
+                let id = l.scene[0].fine.add(vgeo.build(m))
+                // A coarse cut flattens the streets, which would then lie under the grass.
+                let _ = l.scene[0].fine.place(id, vgeo.Place { pos: v3(h.x, h.y + if grain > 0.2 { 0.1 } else { -0.05 }, h.z), rot: math.Quat.from_rotation_y(h.turn) })
+            }
+            if l.thing == things(t) {
+                l.thing = 0
+                l.hamlet += 1
+            }
+            l.hamlet == l.land[0].hamlets.len()
+        }
+        .Built => {
+            let strips = l.land[0].strips
+            if i < strips.len() { put_strip(mut l.scene[0].still, strips[i]) } else { put_buildings(mut l.scene[0].still, l.land[0]) }
+            i == strips.len()
+        }
+        .Actors => {
+            l.actors = [Actors.new(mut l.scene[0].frame, mut l.scene[0].things, l.land[0], if l.light { 8192 } else if l.quality == .Low { 16384 } else { 65536 })]
+            true
+        }
+        .Hud => {
+            l.hud = [Hud.new(mut f.ui.canvas, l.land[0])]
+            true
+        }
+        .Play => {
+            if i == 0 {
+                // Someone who flies wants every frame in time, a picture wants every pixel.
+                if !a.headless { l.scene[0].frame.post.target_ms = 15.0 }
+                l.scene[0].retune(l.quality)
+                l.play = [Play.new(only(mut l.land), only(mut l.scene), only(mut l.actors), only(mut l.hud), f)]
+            } else { l.play[0].open() }
+            i == 1
+        }
+        .Tiles => {
+            let e = l.play[0].arena.sim.crafts[l.play[0].mine].body.pos
+            l.play[0].arena.land.world.follow(e.x, e.z)
+            i + 1 == TILES
+        }
+        .Done => true
+    }
+    if over {
+        l.at = 0
+        l.stage = match l.stage { .Works => .Land, .Land => .Scene, .Scene => .Hamlets, .Hamlets => .Built, .Built => .Actors, .Actors => .Hud, .Hud => .Play, .Play => .Tiles, _ => .Done }
+    }
+}
+/// The recipe is part of the game, so it can only fail while someone edits it.
+fn survey() -> Survey needs { rhi.Plat } {
+    loop {
+        try { return Survey.new()? } catch { terrain.Bad { why } => {
+            app.log("flight: ${why}")
+            assert why.is_empty()
+        } }
+    }
+}
+/// The whole country at once, for tools.
+fn country() -> Land needs { rhi.Plat, std.tasks.Tasks } {
+    let s = survey()
+    while !(s.step() catch { terrain.Bad { .. } => true }) {}
+    s.finish()
+}
+
+fn Works.step(mut w: Works, i: u64, q: Quality) -> bool needs { rhi.Host, std.tasks.Tasks } {
+    let t = q.tuning()
+    let trees = tree_recipes()
+    match i {
+        0 => { w.frame = [gfx.Frame.new()] }
+        1 => { w.sky = [sky.Sky.new(mut w.frame[0], sky.SkyDesc { steps: t.clouds, air_w: 128, air_h: 72, air_d: 60 })] }
+        2 => { w.water = [water.Water.new(w.frame[0], water.WaterDesc { detail: t.sea, mirror: t.mirror })] }
+        3 => { w.fine = [vgeo.Vgeo.new(w.frame[0], vgeo.Desc { pages: t.pages, pixels: t.error, shadow_texels: 3.0, triangles: 1000000, shadow_triangles: 400000, clusters: 32768, nodes: 65536 })] }
+        _ => {
+            let k = i - 4
+            if k < trees.len() { w.plants.push(foliage.grow(trees[k])) } else if k == trees.len() {
+                w.forest = [foliage.Forest.of_plants(w.frame[0], std.mem.take(mut w.plants), foliage.ForestDesc { detail: t.trees, shade: 0.5 })]
+            } else if w.rock.len() == 0 { w.rock = [rock_model(w.rocks.len())] } else {
+                w.rocks.push(w.fine[0].add(vgeo.build(only(mut w.rock))))
+                return w.rocks.len() == CRAGS
+            }
+        }
+    }
+    false
+}
+fn rock_model(i: u64) -> geo.Model {
+    let kind = if i % 3 == 1 { terrain.RockKind.Overhang } else if i == 3 { terrain.RockKind.Stack } else { terrain.RockKind.Boulder }
+    let r = terrain.Rock { kind, seed: 7 + i.to_u32() * 5, size: 14.0, height: 9.0 + i.to_f32() * 1.5, rough: 0.8, layers: 0.7, cells: 48, foot: 0.0 }
+    let m = r.build(0.0, 0.0, 0.0) { _, _ => -4.0 }
+    geo.Model { name: "crag", meshes: [m.mesh.clone()], materials: [geo.Material { albedo: v3(0.2, 0.19, 0.18), rough: 0.92 }], nodes: [geo.Node { name: "crag", local: math.Transform.IDENTITY, mesh: 0 }] }
+}
+/// Puts the works on the land, still without water and buildings.
+fn Scene.new(move w: Works, l: Land, q: Quality) -> Scene needs { rhi.Host, std.tasks.Tasks } {
+    let t = q.tuning()
+    let Works { frame, sky, water, fine, forest, rocks, .. } = w
+    let (f, v) = (only(mut frame), only(mut fine))
+    // Shade under a clear sky is blue; a little warmth and lift keep it from turning teal on grass.
+    f.post = gfx.Post { scale: t.scale, saturation: 0.98, temperature: 0.12, shadows: 0.5, contrast: 1.0, lift: v3(0.012, 0.005, 0.0) }
+    for c in l.crags {
+        let k = 0.85 + (c.yaw * 7.0).sin() * 0.15
+        let _ = v.place(rocks[c.kind], vgeo.Place { pos: c.pos, rot: math.Quat.from_rotation_y(c.yaw), scale: c.scale, tint: v3(k, k, k) })
+    }
+    let ground = terrain.View.of_world(f, l.world, terrain.ViewDesc { reach: 26000.0, detail: t.ground, spacing: 0.7 })
+    let (still, things) = (gfx.Batch.new(f), gfx.Batch.new(f))
+    Scene { frame: move f, sky: only(mut sky), ground: move ground, water: only(mut water), forest: only(mut forest), fine: move v, still, things, quality: q }
+}
+/// Water and woods. True when both are there.
+fn Scene.water_step(mut s: Scene, i: u64, mut l: Land) -> bool needs { rhi.Host } {
+    match i {
+        1 => s.water.set_ground(l.world.map.heights, .None)
+        2 => {
+            let (rivers, lakes) = waters(l.world.map)
+            s.water.set_inland(move rivers, move lakes, .Some(l.world.map.heights.clone()))
+        }
+        3 => s.forest.place(mut l.woods)
+        _ => {}
+    }
+    i == 3
+}
+fn put_strip(mut b: gfx.Batch, s: Strip) needs { rhi.Host } {
+    let id = b.add(strip_model(s))
+    let _ = b.place(id, [s.frame(0.0, 0.0, 0.0)], [])
+    if s.paved || s.length <= s.width { return }
+    let (sheet, picture) = turf(s)
+    let grass = b.add_textured(sheet, geo.Material { albedo: math.Vec3.ONE, rough: 0.95, alpha: .Mask, albedo_tex: 0 }, [picture])
+    let _ = b.place(grass, [s.frame(0.0, 0.0, 0.0)], [])
+}
+/// The buildings beside the strips.
+fn put_buildings(mut b: gfx.Batch, l: Land) needs { rhi.Host } {
+    let home = l.strips[HOME]
+    let hangar = b.add(hangar_model())
+    let _ = b.place(hangar, [home.frame(HANGAR.0, HANGAR.1, 0.0), home.frame(HANGAR.0 - 34.0, HANGAR.1, 0.0)], [])
+    let tower = b.add(tower_model())
+    let _ = b.place(tower, [home.frame(TOWER.0, TOWER.1, 0.0)], [])
+    let tank = b.add(tank_model())
+    let _ = b.place(tank, [home.frame(-112.0, 58.0, 0.0)], [])
+    let huts: Vec<math.Mat4> = []
+    for i in [GULL, LEDGE] { huts.push(l.strips[i].frame(-l.strips[i].length * 0.36, 28.0, -QUARTER)) }
+    huts.push(l.strips[SUMMIT].frame(4.0, 17.5, -QUARTER))
+    let hut = b.add(hut_model())
+    let _ = b.place(hut, huts, [])
+    let pole = b.add(pole_model())
+    let feet: Vec<math.Mat4> = [math.Mat4.from_translation(p) for p in l.poles()]
+    let _ = b.place(pole, feet, [])
+}
+
+/// Ridges from far to near: height of the feet, of the peaks, colour, seed.
+const RIDGES: [(f32, f32, u32, u32); 3] = [(0.58, 0.26, 0x51708c, 3), (0.70, 0.22, 0x33506a, 11), (0.84, 0.18, 0x1b3044, 23)]
+/// A small plane crosses the mountains while the bar fills.
+fn Loading.show(mut l: Loading, mut u: ui.Ui, dt: f32) {
+    l.time += dt
+    let far = std.f32.min(l.steps.to_f32() / STEPS.to_f32(), 1.0)
+    l.shown += (far - l.shown) * (1.0 - (-dt * 5.0).exp())
+    let (k, w, h) = (u.scale, u.w, u.h)
+    u.canvas.push(0.0, 0.0, k, 1.0)
+    u.canvas.rect(ui.rect(0.0, 0.0, w, h), ui.Paint { fill: ui.rgb(0x7fa6c6), fill2: .Some(ui.rgb(0xf0c9a0)) })
+    u.canvas.circle(w * 0.74, h * 0.40, h * 0.045, ui.Paint { fill: ui.rgb(0xfff0d0) })
+    let x = -0.04 + l.shown * 0.98
+    for i in 0..3u64 {
+        let r = RIDGES[i]
+        // Between the second ridge and the third flies the plane.
+        if i == 2 { plane(mut u.canvas, w * x, h * (0.50 - 0.10 * (l.shown * 3.0).sin()) + (l.time * 1.7).sin() * 5.0, std.f32.max(h * 0.05, 26.0), l.time) }
+        let pts: Vec<f32> = [-20.0, h + 20.0]
+        for j in 0..=40u32 {
+            let q = j.to_f32() / 40.0
+            let y = terrain.fbm(q * w / h * 2.6 + r.3.to_f32() * 7.0, 0.5, r.3, 4, 0.55)
+            pts.push(q * (w + 40.0) - 20.0)
+            pts.push(h * (r.0 - y * r.1))
+        }
+        pts.push(w + 20.0)
+        pts.push(h + 20.0)
+        u.canvas.polygon(pts, ui.Paint { fill: ui.rgb(r.2) })
+    }
+    let wide = std.f32.min(w - 60.0, 460.0)
+    let (x0, y0) = ((w - wide) * 0.5, h - 70.0)
+    u.canvas.text("High Country", w * 0.5, y0 - 46.0, over(26.0, INK, .Center), 0.0)
+    u.canvas.rect(ui.rect(x0, y0, wide, 6.0), ui.Paint { fill: ui.rgba(0xffffff, 0.22), radius: 3.0 })
+    u.canvas.rect(ui.rect(x0, y0, std.f32.max(wide * l.shown, 6.0), 6.0), ui.Paint { fill: HOT, radius: 3.0 })
+    u.canvas.text(match l.stage { .Works => "Mixing the sky", .Land => "Raising mountains and planting woods", .Scene | .Hamlets | .Built => "Building villages", _ => "Rolling the aeroplane out" }, w * 0.5, y0 + 16.0, label(14.0, INK, .Center), 0.0)
+    u.canvas.pop()
+}
+/// From the side, flying to the right, `s` long.
+fn plane(mut c: ui.Canvas, x: f32, y: f32, s: f32, time: f32) {
+    c.push(x, y, s, 1.0)
+    let red = ui.Paint { fill: ui.rgb(0xb8321a) }
+    c.polygon([0.50, 0.0, 0.44, -0.09, 0.20, -0.11, 0.10, -0.19, -0.10, -0.19, -0.20, -0.08, -0.44, -0.05, -0.55, -0.24, -0.64, -0.24, -0.58, 0.01, -0.20, 0.09, 0.40, 0.09], red)
+    c.polygon([0.10, -0.17, 0.17, -0.10, -0.12, -0.10, -0.08, -0.17], ui.Paint { fill: ui.rgb(0xcfe3f0) })
+    c.polygon([0.18, 0.03, -0.10, 0.03, -0.16, 0.07, 0.16, 0.07], ui.Paint { fill: ui.rgb(0xe8ddc8) })
+    c.circle(0.22, 0.17, 0.055, ui.Paint { fill: ui.rgb(0x20242a) })
+    // A turning blade, seen from the side, grows and shrinks.
+    let r = 0.05 + 0.17 * (time * 31.0).sin().abs()
+    c.rect(ui.rect(0.505, -r, 0.025, r * 2.0), ui.Paint { fill: ui.rgba(0x20242a, 0.75) })
+    c.pop()
+}
