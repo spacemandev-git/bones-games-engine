@@ -178,7 +178,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - When a browser game needs more than ten seconds to start, one line on the console says when each step was done: graphics card, helpers, game file, shaders, pictures.
 - READMEs for [`app`](engine/app/README.md), [`geo`](engine/geo/README.md) and [`par`](engine/par/README.md).
 - `tools/test.sh`: every test side by side; `--changed` runs only those your changes touch.
-- Ten small complete games to start from: `tools/bones new NAME --kind first`, or `third`, `side`, `top`, `boat`, `flight`, `race`, `tiles`, `click`, `coop`. Six of them keep their world in a scene file that the running game follows.
+- Twelve small complete games to start from: `tools/bones new NAME --kind first`, or `third`, `side`, `top`, `boat`, `flight`, `race`, `tiles`, `click`, `coop`, `world`, `split`. Eight of them keep their world in a scene file that the running game follows.
 - [`kit`](engine/kit/README.md): the wiring every game shares, so that a small game fits in 200 lines: window, sky, camera, keys and gamepad, menus, settings, heroes, vehicles, creatures that chase, levels with pickups, goals, gates and people, films, and `kit.Country` for landscapes.
 - `kit`: people and heroes are finished characters of `cast`: `npc who=witch` in a scene file, `Hero.cast` and `Kit.actor` in code; the starter games show them, on greener ground and in better light.
 - A shared library in `library/`: 87 models, 70 materials, 46 effects and 124 sounds. `tools/bones assets search "something to sit on"` finds them by words.
@@ -275,6 +275,10 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `kit.Hero`: jumps crouch, push off and give on landing, and sharp turns at a run lean in with the head first. The buttons and the body answer in the same tick as before. What a game hangs on its hero by hand goes by the new `Hero.stand(alpha)`, where the hero is drawn.
 - `tools/bones playtest` notices lost rounds: it goes back and tries again, plays once more with `CALM=1` when your game reads that setting, and otherwise tells you to add it. It waits for the countdown of a race, gives each checkpoint the full time, and leaves the driving to an autopilot that is switched on.
 - `gfx`: `Frame.finish` takes the frame as `mut` and needs `rhi.Host`. A function of yours that calls it without `needs { rhi.Host }` has to say so now.
+- `cast`: the struct `cast.Cut` is gone from what games can use. Choose a haircut with `hair cut=NAME` in the recipe and change its numbers there (`length=`, `volume=`, `part=`), or give one of your own a name through `Options.own` ([how](docs/CHARACTERS.md#your-own-garment-haircut-pose-part)).
+- `anim`: `Face.w` holds 22 numbers instead of 13, `Controls.c` 69 instead of 63, and `anim.MOVES` 32 moves instead of 30. If you write such an array or its length out, start from `Face {}` and set shapes with `Face.with`, and use `anim.SHAPES` and `anim.CHANNELS` for the lengths.
+- `mixer.Mood` has eleven new moods and `vfx.Look` has `Dust`. A `match` of yours that names every one of them needs a `_ =>` arm.
+- `agent`: `Agent.view` changes the agent. A function of yours that takes the agent and calls it says `mut a: agent.Agent` now.
 - Browser: a phone or tablet is known as one from the first frame, so the title is large and names no keys before the first touch (`Ui.touch`).
 - The settings screen shows "Voices", "Subtitles" and "Vibration" only in games that say they use them: set `speaks`, `subtitled` or `shakes` of `ui.Settings` (`k.settings` in kit games).
 - `cast`: every ready character has a face of its own, with features, ears, teeth, lids and brows that hold up in a close picture. Old recipes go on working; heads have 16 more joints and cost 6,500 to 10,200 more triangles near by, fewer than before further away. `face joints=few` saves seven of the joints.
@@ -429,6 +433,10 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - A first visit in Safari, which prepares every shader then, is shorter in large scenes: on a fast 16-core Mac the starter stands complete after 9 seconds instead of 12, the beacons after 11 instead of 12.6. The shaders needed first are prepared first, a game goes on loading meanwhile, and grass and ground take three pipelines instead of eight. Small scenes gain nothing.
 
 ### Known limits
+- Not tried yet: real gamepads (only virtual ones made of software), real phones and tablets, Firefox, and Windows 11.
+- Browsers without WebGPU: WebGL2 has not been tried on weak graphics cards.
+- The encryption of `net` and `realm` has been examined by nobody independent.
+- Grafts run in a closed box that nobody independent has checked yet. Switch on only grafts from authors you trust. A graft can slow a game down or disturb another graft's things; switching it off ends that.
 - `cast`: in the look `real` the collar of a tank top lies on an open coat worn over it.
 
 ## [0.1.0] - 2026-12-22
