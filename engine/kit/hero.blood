@@ -22,8 +22,8 @@ pub struct Hero {
     /// Seconds since the last gesture began.
     since: f32 = 1000.0
 }
-/// Something a hero does with the upper body while the legs go on.
-struct Act { name: str, clip: anim.Anim, mask: Vec<f32> }
+/// Something a hero does: with the upper body while the legs go on, or with the whole body. `hold` keeps the last pose, for the fallen.
+struct Act { name: str, clip: anim.Anim, mask: Vec<f32>, whole: bool = false, hold: bool = false }
 /// A generated person ready to draw.
 pub struct Actor {
     pub model: u32
@@ -49,6 +49,47 @@ pub fn Actor.dress(mut b: gfx.Batch, move c: cast.Cast) -> Actor needs { rhi.Hos
     let a = cast.Actor.new(mut b, c)
     Actor { model: a.models[0], pose: a.cast.rig.rest.clone(), world: a.cast.rig.rest.clone(), skin: a.skin.clone(), rig: a.cast.rig.clone(), dressed: [a] }
 }
+/// A character of `cast` ready to draw: "witch", "fox"; `cast.names()` lists them. The same name with the same wishes is made once and
+/// shared, whatever the seed. A name or a part that `cast` does not know is told in the log, and a plain person comes instead.
+pub fn Kit.actor(mut k: Kit, name: str, looks: cast.Options) -> Actor needs { rhi.Host, rhi.Plat } {
+    let key = "$name ${looks.height} ${looks.belly} ${std.text.join(looks.without, ",")} ${looks.extra}"
+    for c in looks.colours { key = "$key ${c.0} ${c.1.x} ${c.1.y} ${c.1.z}" }
+    let seed = looks.seed
+    for q in k.casts { if q.0 == key { return Actor.on(q.1, q.2, seed) } }
+    let who = cast.make(name, looks) catch { cast.Bad { why } => {
+        app.log("cast: $why")
+        return Actor.new(mut k.batch, anim.HumanDesc {})
+    } }
+    let models = [k.batch.add(m) for m in who.models]
+    k.casts.push((key, who.clone(), models.clone()))
+    Actor.on(who, models, seed)
+}
+fn Actor.on(c: cast.Cast, models: Vec<u32>, seed: u32) -> Actor {
+    let own = c.clone()
+    own.seed = seed
+    let a = cast.Actor.on(own, models)
+    let me = Actor { model: models[0], pose: c.rig.rest.clone(), world: c.rig.rest.clone(), skin: a.skin.clone(), rig: c.rig.clone(), dressed: [a] }
+    // Stands before its first tick, behind a title for instance.
+    let w = anim.Walker {}
+    w.tick(me.rig, anim.Move { forward: 0.0 }, TICK, mut me.pose, mut me.world, { _x, _z => 0.0 })
+    me.settle(math.Vec3.ZERO, 0.0)
+    me
+}
+/// Keeps the left and the right hand closed round something, 0..1; below 0 a hand follows the move.
+pub fn Actor.hold(mut a: Actor, left: f32, right: f32) { for c in mut a.dressed { c.cast.grip = [left, right] } }
+/// Puts the wrist of the left (0) or the right hand (1) at a point in its own space, the fist pointing along `aim` with the thumb up.
+/// Call it after the pose and before `settle`.
+pub fn Actor.reach(mut a: Actor, side: u32, to: math.Vec3, aim: math.Vec3) {
+    let hand = a.rig.of(anim.HAND + side * anim.RIGHT).to_u64()
+    let up = std.f32.atan2(aim.y, math.Vec3.new(aim.x, 0.0, aim.z).length())
+    let turn = math.Quat.from_rotation_y(seq.yaw_of(aim)).mul(math.Quat.from_rotation_x(std.f32.HALF_PI + up))
+    anim.hand_to(a.rig, mut a.pose, mut a.world, side, to, .Some(turn.mul(a.rig.stand[hand])), 1.0)
+}
+/// Metres from the ground to the top of the head.
+pub fn Actor.height(a: Actor) -> f32 {
+    for c in a.dressed { return c.cast.height }
+    1.75
+}
 /// Lets what a dressed one wears and its face follow the pose. Call once a tick, after the pose is final.
 pub fn Actor.settle(mut a: Actor, pos: math.Vec3, yaw: f32) {
     for c in mut a.dressed {
@@ -57,6 +98,11 @@ pub fn Actor.settle(mut a: Actor, pos: math.Vec3, yaw: f32) {
         c.pose = a.pose.clone()
         c.finish(cast.Act {}, TICK)
     }
+}
+/// Draws it as this frame's view sees it: from far away with fewer triangles. Call after the view is set.
+pub fn Actor.show(mut a: Actor, mut k: Kit, at: math.Mat4) {
+    a.far = k.view.eye.distance(math.Vec3.new(at.w_axis.x, at.w_axis.y, at.w_axis.z))
+    a.draw(mut k.batch, at)
 }
 pub fn Actor.draw(mut a: Actor, mut b: gfx.Batch, at: math.Mat4) {
     for c in a.dressed {
@@ -71,15 +117,11 @@ pub fn Actor.draw(mut a: Actor, mut b: gfx.Batch, at: math.Mat4) {
 pub fn Hero.new(mut k: Kit, mut w: phys.World, d: anim.HumanDesc, pos: math.Vec3, yaw: f32) -> Hero needs { rhi.Host } {
     Hero.of(mut w, Actor.new(mut k.batch, d), d.height, pos, yaw)
 }
-/// A finished character of `cast` as the hero: "ranger", "explorer"; `cast.names()` lists them. A name or a part that `cast` does not
-/// know is told in the log, and a plain person comes instead.
+/// A finished character of `cast` as the hero, see `Kit.actor`: "ranger", "explorer".
 pub fn Hero.cast(mut k: Kit, mut w: phys.World, name: str, looks: cast.Options, pos: math.Vec3, yaw: f32) -> Hero needs { rhi.Host, rhi.Plat } {
-    let who = cast.make(name, looks) catch { cast.Bad { why } => {
-        app.log("hero: $why")
-        return Hero.new(mut k, mut w, anim.HumanDesc {}, pos, yaw)
-    } }
-    let tall = who.height
-    Hero.of(mut w, Actor.dress(mut k.batch, who), tall, pos, yaw)
+    let who = k.actor(name, looks)
+    let tall = who.height()
+    Hero.of(mut w, who, tall, pos, yaw)
 }
 fn Hero.of(mut w: phys.World, move look: Actor, height: f32, pos: math.Vec3, yaw: f32) -> Hero {
     let fall = anim.clip(look.rig, "fall") catch { anim.Bad { .. } => anim.bake_stride(look.rig, "fall", anim.Move { forward: 0.0 }) }
@@ -98,6 +140,7 @@ pub fn Hero.place(mut h: Hero, mut w: phys.World, pos: math.Vec3, yaw: f32) {
     h.walker = anim.Walker { at: pos, yaw }
     // It stands there at once, also behind a title that comes before the first tick.
     h.walker.tick(h.look.rig, anim.Move { forward: 0.0 }, TICK, mut h.look.pose, mut h.look.world, { _, _ => pos.y })
+    h.act = h.acts.len()
     h.look.settle(pos, yaw)
     h.since = 1000.0
 }
@@ -156,6 +199,15 @@ pub fn Hero.learn(mut h: Hero, name: str, recipe: str) needs { rhi.Plat } {
     } }
     h.acts.push(Act { name: name.clone(), clip: made.0, mask: made.1 })
 }
+/// Teaches it a move of the whole body, legs too: a name of `anim.move_names()` such as "punch", "hit" and "death", or a recipe as for
+/// `learn`. With `hold` it stays in the last pose until `place`.
+pub fn Hero.learn_whole(mut h: Hero, name: str, words: str, hold: bool) needs { rhi.Plat } {
+    h.whole(name, words, hold) catch { anim.Bad { why } => app.log("move $name: $why") }
+}
+fn Hero.whole(mut h: Hero, name: str, words: str, hold: bool) fails { anim.Bad } {
+    let clip = if anim.move_names().contains(words) { anim.clip(h.look.rig, words)? } else { anim.Recipe.parse(words)?.clip(h.look.rig)? }
+    h.acts.push(Act { name: name.clone(), clip, mask: Vec.filled(h.look.rig.len(), 1.0f32), whole: true, hold })
+}
 /// Begins a gesture it has learned.
 pub fn Hero.act(mut h: Hero, name: str) { for i in 0..h.acts.len() { if h.acts[i].name == name {
     h.act = i
@@ -163,13 +215,23 @@ pub fn Hero.act(mut h: Hero, name: str) { for i in 0..h.acts.len() { if h.acts[i
 } } }
 /// Seconds since the last gesture began, and a long time when there was none.
 pub fn Hero.acting(h: Hero) -> f32 { h.since }
+/// What it is doing now, or "" when it is free.
+pub fn Hero.doing(h: Hero) -> str { if h.act < h.acts.len() && (h.acts[h.act].hold || h.since < h.acts[h.act].clip.duration) { h.acts[h.act].name.clone() } else { "" } }
+/// One tick in place of `step` for somebody who lies still: the move goes on, the body in the physics world does not.
+pub fn Hero.rest(mut h: Hero) {
+    h.was = h.body.pos
+    h.gesture()
+    h.look.settle(h.body.pos, h.yaw)
+}
 fn Hero.gesture(mut h: Hero) {
     h.since += TICK
-    if h.act >= h.acts.len() || h.since >= h.acts[h.act].clip.duration { return }
-    let left = h.acts[h.act].clip.duration - h.since
+    if h.act >= h.acts.len() { return }
+    let (long, whole, hold) = (h.acts[h.act].clip.duration, h.acts[h.act].whole, h.acts[h.act].hold)
+    if h.since >= long && !hold { return }
+    let w = if hold { 1.0 } else { ((long - h.since) * (if whole { 7.0 } else { 12.0 })).clamp(0.0, 1.0) }
     let up: Vec<anim.Xf> = h.look.pose.clone()
-    h.acts[h.act].clip.sample(h.since, mut up)
-    anim.blend_masked(mut h.look.pose, up, h.acts[h.act].mask, (left * 12.0).min(1.0))
+    h.acts[h.act].clip.sample(h.since.min(long), mut up)
+    anim.blend_masked(mut h.look.pose, up, h.acts[h.act].mask, if whole { w.min(h.since * 14.0) } else { w })
     anim.to_world(h.look.rig, h.look.pose, mut h.look.world)
 }
 /// Where to draw a thing it holds in the right hand: the thing's +Y points forward out of the fist, its origin is the grip.
@@ -182,8 +244,7 @@ pub fn Hero.at(h: Hero, alpha: f32) -> math.Vec3 { h.was.lerp(h.body.pos, alpha)
 pub fn Hero.draw(mut h: Hero, mut k: Kit) {
     if h.hidden { return }
     let at = h.at(k.alpha())
-    h.look.far = k.view.eye.distance(at)
-    h.look.draw(mut k.batch, math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(h.yaw), at))
+    h.look.show(mut k, math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(h.yaw), at))
 }
 /// What a camera follows.
 pub fn Hero.subject(h: Hero, alpha: f32) -> seq.Subject {

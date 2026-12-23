@@ -72,7 +72,7 @@ metre, `RALLY_CAM=bonnet|far|side` picks a camera, `RALLY_PAGE=setup|times|setti
   reset. Hashes are the same on macOS arm64, Linux x86-64 and Linux arm64.
 - **Replay.** A storm run with three rivals, 13,536 ticks, gives the same bits natively and in the browser.
 - **Playtester.** Passes: 12 of 12 goals, 7 of 7 controls, holding the throttle with full help.
-- **Size.** 4.1 MB of wasm. **CPU:** 1.3 to 3.5 ms a frame.
+- **Size.** 4.4 MB of wasm. **CPU:** 1.3 to 3.5 ms a frame.
 
 GPU on a plain M4 (10 cores), quality High, 1920x1080, load 5 to 14, best of three. Passes overlap on Apple chips, so the frame is less than
 their sum. Slots: 1 opaque, 2 late, 26 ambient occlusion (2 and 26 mostly wait for 1), 32 middle shadow.
@@ -85,8 +85,9 @@ their sum. Slots: 1 opaque, 2 late, 26 ambient occlusion (2 and 26 mostly wait f
 | Wood on Low (66 %) | 13.4 ms | opaque 6.4 | 5.9 | 6.1 | 2.0 |
 
 **High misses 16 ms at full resolution in the wood**: driving there takes 27 to 32 ms a frame. With its budget on, as players have it,
-High holds 12 to 15 ms by drawing at about 45 % of the width and height. In the wood trees take about 7 ms, nearly all
-of it lighting leaf pixels, their shadows 2.5 and the land 3.7.
+High holds 12 to 15 ms by drawing at about 45 % of the width and height. The table is
+from before the road learned to hide the land under it, which took about 2.3 ms off the wood (now 20.3 to 20.7). There the
+opaque pass spends 4 to 5 ms on trees (half finding leaves, half lighting them), 3 on the land and 0.5 on grass.
 
 ## Limits
 

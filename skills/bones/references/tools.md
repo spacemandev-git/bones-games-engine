@@ -8,7 +8,9 @@ Run from the engine folder. `tools/bones help COMMAND` prints every option; an M
 | --- | --- |
 | What exists | `tools/bones list` |
 | Exact signatures, or a search of the guides | `tools/bones docs gfx.Batch` · `tools/bones docs shadows` |
-| A new game | `tools/bones new NAME` |
+| A new game | `tools/bones new NAME --kind third`; `tools/bones help new` lists the kinds, and without one you get the starter |
+| Something ready: models, materials, effects, sounds | `tools/bones assets search "something to sit on"`, then `tools/bones assets use chair NAME` |
+| How to go about a topic | `tools/bones guide`, `tools/bones guide scenes` |
 | Type errors | `tools/bones check` |
 | One picture | `tools/bones screenshot NAME --play "hold W 2s, look left 45" --out build/a.png` |
 | Many moments | `tools/bones sheet NAME --times 0.5,1,2 --play "hold W 2s"` |
@@ -16,6 +18,7 @@ Run from the engine folder. `tools/bones help COMMAND` prints every option; an M
 | The browser build | `tools/bones screenshot NAME --web` |
 | Two pictures | `tools/bones compare build/a.png build/b.png` |
 | Play it to its goals | `tools/bones playtest NAME` |
+| Everything before others play it | `tools/bones preflight NAME` |
 | Where the time goes | `tools/bones profile NAME`; `--save` keeps a baseline to compare with |
 | Tests of a package | `tools/bones test NAME` |
 | Style | `tools/bones lint` |

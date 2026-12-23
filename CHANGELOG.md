@@ -34,9 +34,11 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
   Big crowds, much physics and the making of large worlds gain. Light scenes do not, nor do those that wait for the graphics card.
 - `foliage.grow_in` grows a plant in a bark that you made yourself, and `geo.Steps` is an exact, quick table for a rising function from 0..1 to a byte, such as a colour curve.
+- READMEs for [`app`](engine/app/README.md), [`geo`](engine/geo/README.md) and [`par`](engine/par/README.md).
 - `tools/test.sh`: every test side by side; `--changed` runs only those your changes touch.
 - Ten small complete games to start from: `tools/bones new NAME --kind first`, or `third`, `side`, `top`, `boat`, `flight`, `race`, `tiles`, `click`, `coop`. Six of them keep their world in a scene file that the running game follows.
 - [`kit`](engine/kit/README.md): the wiring every game shares, so that a small game fits in 200 lines: window, sky, camera, keys and gamepad, menus, settings, heroes, vehicles, creatures that chase, levels with pickups, goals, gates and people, films, and `kit.Country` for landscapes.
+- `kit`: people and heroes are finished characters of `cast`: `npc who=witch` in a scene file, `Hero.cast` and `Kit.actor` in code; the starter games show them, on greener ground and in better light.
 - A shared library in `library/`: 87 models, 70 materials, 46 effects and 124 sounds. `tools/bones assets search "something to sit on"` finds them by words.
 - `tools/bones` makes content as well: `model`, `mat`, `sound`, `vfx`, `terrain`, `town`, `scene` and `seq` describe, change, draw and check without a game. `preflight` checks a whole game before you show it, `guide` explains one topic.
 - `tools/bones playtest`: goes back in time instead of starting anew, leaps gaps, fights what takes many blows, checks the gamepad, and with `--web` repeats its best run in the browser.
@@ -105,10 +107,13 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `vgeo`: no cracks where simplified vertices left the packing grid.
 - `sky`: clouds stand in front of water where they are nearer, and the light of the sky follows the hour smoothly instead of in steps.
 - `gfx`: the last shadow cascade fades out at its end.
-- vehicle: replacing skid marks while a `MarksView` draws them no longer stops the game.
-- gfx: rain leaves soil and turf rough, puddles have ragged edges and stand on level ground only.
-- terrain: a moving sun no longer costs one slow frame in eight; far shadows follow it over eight frames.
+- `vehicle`: replacing skid marks while a `MarksView` draws them no longer stops the game.
+- `gfx`: rain leaves soil and turf rough, puddles have ragged edges and stand on level ground only.
+- `terrain`: a moving sun no longer costs one slow frame in eight; far shadows follow it over eight frames.
 - Isles: the underside of a coat no longer flickers, best seen from below while gliding.
+- The Last Lamps (`games/voyage`): the "Next" button of a talk works with a finger and the mouse; before, only the E key went on.
+- `anim`: people walk and run without jitter. Hips and head rise and fall as measured on real walkers, glide over slopes, stairs and rough ground instead of jumping at every step, and planted feet stay put when starting, stopping and turning. No change to your game; every generated walk looks a little different.
+- `cast`: boots no longer poke through long robes and kilts.
 - `sky`: with the camera just inside the edge of a cloud, its haze over the land no longer ends in steps and holes.
 - The agent tools (`tools/bones` and its MCP server) refuse a setting that names a file outside your project inside a list too, such as `VFX=fire,../../other/file.vfx`.
 - `net`: a room or watch code typed with letters outside ASCII is refused; it used to stop the game. A match message of one byte cannot stop a guest any more.
@@ -137,7 +142,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - The isle: the camera stays out of tree crowns, house corners, market awnings and the washing on the line.
 - The ruins: when only the guardian behind the start still sleeps, the hint says where that one stands.
 - `rays`: things that cast no shadow, such as a lamp's shade with `casts: false`, no longer block the traced sun.
-- Corners no longer flash bright for a frame, up to twice a second, when a busy GPU makes the engine change its render scale: the shading in corners is kept over the change.
+- `gfx`: corners no longer flash bright for a frame, up to twice a second, when a busy GPU makes the engine change its render scale: the shading in corners is kept over the change.
 - Surfaces that flickered as the camera moved: the kerb and shop fronts of Neon Rain, gables, thresholds and timber of generated houses, the well of the Isle, crates and piers of Voyage, pieces of four starter games and nine library models.
 
 ### Faster
@@ -149,7 +154,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `vgeo` scenes take about a third less GPU time. Call `v.light(frame, mut cmd)` after the shadow passes and before `begin_opaque` to get all of it.
 - Water takes about a sixth less GPU time; particle fluids skip empty blocks and hidden drops.
 - Scattering plants takes half the time in browsers.
-- Loading: models are shaded in half the time, plants are painted faster, and a browser game with sound no longer stands still for up to a second while the sound starts.
+- Loading: models are shaded in half the time, plants are painted faster, and a browser game with sound no longer stands still for up to a second while the sound starts. On a first visit the meadow is ready in 5.7 s instead of 10.0, the Jungle in 3.4 instead of 6.7.
 
 ## [0.1.0] - 2026-12-22
 
