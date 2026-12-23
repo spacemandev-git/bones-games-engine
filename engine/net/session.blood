@@ -158,6 +158,11 @@ pub struct Session {
     /// players could then send the server's stream to an address that is not theirs.
     dare: Option<u64> = .None
     dared_at: u64 = 0
+    /// The same for an address that is only being tried: what `probe` asked there last, and whether it was said back.
+    asked: Option<u64> = .None
+    probed: bool = false
+    /// How often we moved: no dare holds longer than until the next time.
+    moves: u64 = 0
     credit: u64 = 0
     /// Makes dares. The other end does not know it.
     salt: [u64; 2] = [0u64; 2]
@@ -284,6 +289,32 @@ fn Session.end(mut s: Session, why: str) {
     s.halves = []
     s.held = 0
 }
+/// Makes one small packet for the address `to`, any number that is always the same for it. Packets came from there, but nothing has shown
+/// yet that it belongs to the other end: anybody on the way can send a copy from an address of their own. Send nothing else there until
+/// `proven` is true; everything else goes on the old way. The answer may take as long as it likes, unless another address is tried.
+pub fn Session.probe(mut s: Session, now: u64, to: u64, mut out: Vec<Vec<u8>>) {
+    let t = s.pace.tick(now)
+    if s.dial is .Some(_) || s.state is .Closed(_) { return }
+    let dare = s.dare_for(to)
+    if s.asked != .Some(dare) {
+        s.asked = .Some(dare)
+        s.probed = false
+    }
+    let g = Page { b: [0u8; 1175] }
+    g.u8(DARE)
+    g.u64(dare)
+    // It is not among the `trips`: when it gets lost, that says nothing about the way in use.
+    s.post(t, g, Trip { n: 0, at: t, size: 0, from: 0, len: 0, told: 0 }, false, mut out)
+}
+/// Whether the other end said back what `probe` asked last: neither a copier can, nor a player who does not hear us there. Then route
+/// there and call `moved`, which asks once more.
+pub fn Session.proven(s: Session) -> bool { s.probed }
+fn Session.dare_for(s: Session, to: u64) -> u64 {
+    let m: [u8; 16] = [0u8; 16]
+    std.bytes.store_u64_le_slice(mut m, 0, to)
+    std.bytes.store_u64_le_slice(mut m, 8, s.moves)
+    std.crypto.siphash24(s.salt[0], s.salt[1], m)
+}
 /// Packets now go to another address, or through another socket. The new way is tried gently, and a server sends little until the
 /// new address has shown that it hears us.
 pub fn Session.moved(mut s: Session) {
@@ -293,10 +324,11 @@ pub fn Session.moved(mut s: Session) {
     s.slow = true
     s.backoff = 0
     s.said = 0
+    s.moves += 1
+    s.asked = .None
+    s.probed = false
     if s.server {
-        let m: [u8; 8] = [0u8; 8]
-        std.bytes.store_u64_le_slice(mut m, 0, s.seq)
-        s.dare = .Some(std.crypto.siphash24(s.salt[0], s.salt[1], m))
+        s.dare = .Some(s.dare_for(std.u64.MAX))
         s.dared_at = 0
         s.credit = s.last_size * 3
     }
@@ -462,6 +494,7 @@ fn Session.take(mut s: Session, t: u64, packet: [u8]) -> bool {
             if !s.server { s.owed = .Some(i.a) }
         } else if i.kind == DARED {
             if s.dare == .Some(i.a) { s.dare = .None }
+            if s.asked == .Some(i.a) { s.probed = true }
         } else if i.kind == FAREWELL {
             let why = clean(i.data)
             s.end(if why.is_empty() { "The connection was closed." } else { why })
@@ -579,30 +612,29 @@ fn Session.drop_half(mut s: Session, k: u64) {
     let _ = s.halves.try_remove(k)
 }
 
+/// Whether a HAVE whose newest is `top` says that packet `n` arrived.
+fn Item.has(i: Item, n: u64, top: u64) -> bool {
+    if n > top { return false }
+    let (high, low) = (top, top - std.num.min(top, i.c))
+    for j in 0..i.data.len() / 4 + 1 {
+        // From `high` down to just above `low`.
+        if n > low { return n <= high }
+        if j == i.data.len() / 4 { break }
+        high = low - std.num.min(low, std.bytes.load_u16_le(i.data, j * 4).to_u64())
+        low = high - std.num.min(high, std.bytes.load_u16_le(i.data, j * 4 + 2).to_u64())
+    }
+    false
+}
 /// The other end says what it has: the newest, how many without a gap before it, then gaps and runs in turn.
 fn Session.heed(mut s: Session, t: u64, i: Item) {
     let top = whole(i.a, s.seq)
     if top >= s.seq || top == 0 { return }
-    let runs = i.data.len() / 4
     let busy = s.in_air * 2 >= s.window
     let in_time = false
     let kept: u64 = 0
     for k in 0..s.trips.len() {
         let r = s.trips[k]
-        let got = false
-        if r.n <= top {
-            let (high, low) = (top, top - std.num.min(top, i.c))
-            for j in 0..runs + 1 {
-                // From `high` down to just above `low`.
-                if r.n > low {
-                    got = r.n <= high
-                    break
-                }
-                if j == runs { break }
-                high = low - std.num.min(low, std.bytes.load_u16_le(i.data, j * 4).to_u64())
-                low = high - std.num.min(high, std.bytes.load_u16_le(i.data, j * 4 + 2).to_u64())
-            }
-        }
+        let got = i.has(r.n, top)
         if got {
             in_time = true
             s.in_air -= r.size

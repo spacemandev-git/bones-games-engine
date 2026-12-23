@@ -48,6 +48,8 @@ pub fn Session.close(mut s: Session, why: str)    // the reason travels: flush g
 pub fn Session.gone(s: Session) -> bool           // closed, and said so: the server may forget it
 pub fn Session.silence(s: Session) -> u64         // milliseconds since anything was heard
 pub fn Session.newest(s: Session) -> bool         // the packet just received is the newest so far
+pub fn Session.probe(mut s: Session, now: u64, to: u64, mut out: Vec<Vec<u8>>)    // one small packet that asks the address `to` whether it is them
+pub fn Session.proven(s: Session) -> bool         // what `probe` asked last was said back
 pub fn Session.moved(mut s: Session)              // packets now go to another address: start gently there
 pub fn session_id(packet: [u8]) -> u32            // which session a packet is for; 0: none yet, ask the Porter
 // The server's first answer keeps no state and is no larger than the question (cookie), so forged senders cost nothing.
@@ -58,19 +60,20 @@ pub fn Porter.answer(mut p: Porter, now: u64, from: u64, packet: [u8]) -> Answer
 
 // realm/serve.blood
 pub trait World {
-    /// Someone wants in. `hello` is what the game's client sent (a login, a name). Give their id, or say why not.
-    fn admit(mut w: Self, hello: [u8]) -> Result<u32, str>;
-    fn enter(mut w: Self, mut s: net.Server, uid: u32);
-    fn leave(mut w: Self, mut s: net.Server, uid: u32);
-    fn mail(mut w: Self, mut s: net.Server, uid: u32, m: net.Mail);
-    /// One step. Inputs from `s.input(uid)`, results with `s.put`, what each sees with `s.look`, words with `s.tell(uid, call, data, reliable)`.
-    fn tick(mut w: Self, mut s: net.Server, tick: u32);
+    /// Someone wants in, and is who they say: `serve` has checked the login. Answer at once: their id (as a rule `who.uid`), or why not.
+    fn admit(mut w: Self, mut store: realm.Store, who: realm.Login) -> Result<u32, str>;
+    fn enter(mut w: Self, mut s: net.Server, mut store: realm.Store, uid: u32);
+    fn leave(mut w: Self, mut s: net.Server, mut store: realm.Store, uid: u32);
+    fn mail(mut w: Self, mut s: net.Server, mut store: realm.Store, uid: u32, m: net.Mail);
+    /// One step. Inputs from `s.input(uid)`, results with `s.put`, what each sees with `s.look`, words with `s.tell(uid, call, data, reliable)`,
+    /// what must survive with `store.set`. Everything one tick changes in the store is saved together.
+    fn tick(mut w: Self, mut s: net.Server, mut store: realm.Store, tick: u32);
 }
 pub struct RealmDesc { game, version, port, tick_rate = 20, players = 2000, server: net.ServerDesc, per_address, data = "realm-data", .. }
 pub fn serve<W: World>(d: RealmDesc, mut w: W) -> u8     // until told to stop (SIGTERM: closes the door, saves, says goodbye); the exit status
 
 // realm/visit.blood: the player's side; native and browser
-let v = realm.Visit.open("ws://127.0.0.1:47900", key, "market", 1, hello)   // udp://… natively; wss:// in browsers
+let v = realm.Visit.open("ws://127.0.0.1:24700", key, "market", 1, hello)   // udp://… natively; wss:// in browsers
 v.pump(now); v.client.drive(mut me, id, input); v.client.sample(id); v.tell(call, data, reliable); v.mail; v.flush(now); v.state()
 ```
 How it stands in `mmo` now (`games/realm_demo` is the smallest world, `games/realm_visitor` walks in it):
@@ -86,14 +89,17 @@ How it stands in `mmo` now (`games/realm_demo` is the smallest world, `games/rea
 ### A packet arrives at the server
 ```blood
 let id = net.session_id(packet)
-if sessions has id { if s.receive(now, packet) && from != route(id) && s.newest() { set route(id) = from; s.moved() } }
+if sessions has id {
+    if s.receive(now, packet) && from != route(id) && s.newest() { claim(id) = from }    // s.probe(now, claim(id), out) every 200 ms, sent there
+    if claim(id) was asked && s.proven() { set route(id) = claim(id); s.moved() }        // a broken WebSocket has no route: then at once
+}
 else { match porter.answer(now, from, packet) { .Reply(b) => send(from, b), .Welcome { session, hello } => admit, or session.close(why), .Drop => {} } }
 ```
 ### Coming back
 There is no ticket to hand out and none to steal: a session *is* its number and its keys, and not the address or socket it came through.
 Every packet carries the number, and only who holds the keys can seal one. So a player whose address changed, or whose WebSocket broke and was
 dialled again, just goes on sending the same `Session` through the new way. The gate finds it by `session_id`, sees that the packet is real and the
-newest, and answers there from now on. Nothing that was told reliably is lost or comes twice.
+newest, asks there for a number to be said back, and once that came, answers there from now on. Nothing that was told reliably is lost or comes twice.
 - A session stays for `Limits.patience` (20 s) of silence. While the other end is silent it sends about one small packet a second, not the world.
 - `moved` starts the speed anew and sends at most three times what came from the new address until somebody there has said back a number that
   only went to that address: neither a copied packet nor a player who forges a sender can point the server's stream at a stranger.
@@ -115,8 +121,27 @@ pub fn Server.cork();  .flush();  .waiting(id) -> u64;  .is_open(id);  .address_
 pub fn Server.udp_send(to: u64, data) -> bool      // the UDP socket of the same port number; `to` and `from` are ip << 16 | port, as in `net`
 pub fn Client.dial(url) -> Client;  .poll(now, mut messages: Vec<Vec<u8>>);  .send(data) -> bool;  .state() -> State;  .close(code, why);  .stop()
 pub enum State { Connecting, Open, Closing, Closed { code, why } }
-// needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.os.Libc }; Dep { name: "ws", caps: [.Net, .Clock, .Random], allow_ffi: true }
+// needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.tasks.Tasks, std.os.Libc }; Dep { name: "ws", caps: [.Net, .Clock, .Random, .Scheduler], allow_ffi: true }
+// `gate`: please add `.Scheduler` to the ws line of engine/realm/package.blood. It does no harm before ws uses threads; ws is pushed with them once `mmo` has it.
 ```
+
+```blood
+// realm/store.blood (stands; README.md shows the loop around it)
+pub fn save(d: StoreDesc, desk: Desk)                      // the saving thread; `serve` forks it
+pub fn Store.start(d, desk) -> Store fails { Trouble };  .get(key) -> Option<[u8]>;  .set(key, bytes);  .remove(key);  .each(prefix, f)
+pub fn Store.pump(mut s, desk, now)                        // `serve`: after every tick
+pub fn Store.stop(mut s, d, desk) fails { Trouble }        // `serve`: at the end
+
+// realm/accounts.blood: a password costs about 15 ms of Argon2id and waits behind others, so the answer comes later. `serve` holds the connection meanwhile,
+// and `World.admit` only ever hears of people who have passed. Nothing in a World waits.
+pub struct Login { uid: u32, name: str, fresh: bool, extra: Vec<u8> }     // fresh: the account was made just now. extra: the game's own hello
+pub fn check_logins(desk: LoginDesk)                       // a thread that hashes; `serve` forks one or two
+pub fn Accounts.ask(mut a, mut store, desk, now, conn: u64, from: str, hello: [u8])         // a session was welcomed. Never waits
+pub fn Accounts.answers(mut a, mut store, desk, now) -> Vec<Answered { conn: u64, result: Result<Login, str> }>   // every tick
+pub fn Accounts.forget(mut a, conn: u64)                   // the connection went away before its answer
+```
+`serve`: a welcomed session goes to `ask` and is given 15 s. `.Err(why)`: `session.close(why)`. `.Ok(login)`: `admit`; a uid that is already in the
+world is taken over: `leave(uid)`, the old session is closed with "logged in elsewhere", then `enter(uid)`, all in one tick.
 
 ## Rules
 - **Everything is written in Blood.** No new C, C++, JavaScript or foreign library, neither in the engine nor in tools and tests. Needed and missing: write
@@ -132,3 +157,59 @@ pub enum State { Connecting, Open, Closing, Closed { code, why } }
 - Saving never holds up a tick.
 - Each owner works on a branch `mmo-PART` and changes only the part's files. `gate` joins them in `mmo`; take `mmo` in often.
 - Until a neighbour's part exists, work against a small stand-in in your tests with the agreed names.
+
+## Zones: several processes share one world
+**The map** is one small text file that every process reads: rectangles that do not overlap, zones `apart` (dungeons, reached only by `travel`), and the
+one zone that is the `desk` (accounts and logins). Each zone is one process with a folder and a store of its own; none can stop another.
+```
+key   realm.key                                  # 32 random bytes in a file that only its owner may read
+desk  north
+zone  north  -512 -512    0    0   play=ws://127.0.0.1:47900  link=127.0.0.1:48900
+zone  cave   apart                 play=ws://127.0.0.1:47904  link=127.0.0.1:48904
+```
+**Seeing over the border.** Every tick a zone gives each neighbour what stands within `radius + margin + hold` of the neighbour's rectangle: a `net.Server` per
+neighbour, read there by a `net.Client`. These *mirrored* things are read-only; the neighbour `put`s them beside its own. Ids are the same everywhere:
+people are 1 to 2^24-1, what a zone makes itself is `zone << 24 | n`. When the link breaks, its mirrored things go.
+
+**Handing over.** A player is a row in a store, `uid -> (epoch, place, record)`, with place `Here`, `Given(to)` or `Gone(to)`. The epoch grows by one at each move.
+Each step is *one* write of *one* row, so no transaction ever spans two processes.
+
+| Step | Leaving zone A | Entering zone B | Who decides | Saved in |
+|---|---|---|---|---|
+| near the border | asks B for a seat, sends the client a ticket | holds a seat (in memory); the client opens a session, sees B's side; `Ready` | A | A: `Here`, n |
+| `hold` past the border, seat ready | writes `Given(B)`, n+1, with the record; the player stands still | | nobody, 1 to 2 ticks | A: `Given` |
+| that write is on disk | sends `Give`, again and again until answered | | nobody | A: `Given` |
+| `Give` arrives | | writes `Here`, n+1; the player walks on | **B** | A and B; the row `Here` counts |
+| that write is on disk | `Got` arrives: writes `Gone(B)`, drops the record | sends `Got` | B | B: `Here`, n+1 |
+
+Until A writes `Given` it may change its mind at any time; afterwards never. `Give` is never refused, not even by a full zone, and a `Give` whose epoch is not newer than
+B's row changes nothing but is answered. `Gone` rows stay (20 bytes): they are what makes late repeats harmless, and they point to where somebody went.
+
+**When a process dies.** A before `Given` is on disk: the player is in A, as last saved. A after it: in A's store, sent when A is back. B before its write is on disk: A
+still has the row and gives it again. B later: the player is in B's store like all others there. So whoever dies in the middle of a border waits for one of the two
+processes to return, and is neither lost nor doubled; that wait is the price of needing no third party. Nothing in this rests on clocks or on guessing whether the other side is dead.
+
+**The connection.** Weighed: a *front process* that keeps the connection, against a client that *opens the next session early*. The front needs no change in clients and hides the zones,
+but every byte passes one more process and is sealed twice, its death throws everybody out, and it has to learn of each handover at the right moment: a third party in
+the table above. **Chosen: the early session.** It costs each zone an address the client can reach, and gives a rule with no gap: *A hands nobody over whose client does not already
+stand in B* (`Ready` says so). A client that cannot reach B stays in A, whole. The switch itself is a choice between two open sessions: the client sends its inputs to all it has open, and
+believes the zone that says `Yours` with the highest epoch. A **ticket** (uid, epoch, zone, time, keyed BLAKE3 with the realm's key) opens a session without a login, for two minutes.
+Logging in is the same thing: the desk checks the password and gives a ticket for the zone of the last known place; a zone where they are `Gone` gives a ticket onwards, always
+to a higher epoch, so the chase ends. All zones have the same `ServerKey`, so a client pins one.
+
+**Standing on the line.** Hands over only `hold` (3 m) *outside* the old rectangle and inside another, so going back takes 6 m and a new decision. Seats are asked for within `early` (30 m) and given back 10 m
+further off. Where the neighbour is down, full or not ready, the player is stopped at `hold`: a closed road.
+
+**Across a border, in this version.** Works: seeing, talking (`say` to neighbours), and *one-way* deeds such as a hit: `zones.send(id, call, data)` reaches the zone that decides about `id`, once or, if it
+dies just then, not at all. A game must not: change a mirrored thing; pay here for something done there; trade (`zones.both_here(a, b)` says whether it may; "step closer" if not); keep a trade or a ride open
+while a player leaves (`pack` must close it: what a record does not hold is gone).
+
+**`travel(uid, zone, x, z)`** is the same handover without a border. A new account is a player born at the desk who travels. A dungeon is a zone `apart`; that one for each party is started on demand is not in this version.
+
+**Between processes.** A `net.Session` for each pair, dialled by the zone later in the file, again every second while it is down; each side proves with a keyed hash over the other's fresh number that it has the realm's key, before anything else is read.
+Silent for 3 s: the road is closed. It opens again by itself.
+
+**Needed from the others.** Nothing in the rest changes for a game with one process.
+- `store`: ordered writes of rows, several in one atomic write (a trade), a number for each write and "on disk up to number n" without waiting; all rows at the start. Player rows go through `Keeper.save`, which adds the epoch and refuses who is not `Here`.
+- `gate`: the loop of `serve` as a value (`Realm.open(d)`, `step(mut w)` until it is false), because links run between ticks; `drop(uid, why)`; a hello up to 256 bytes given to `admit` unread; in `Visit` a list of sessions instead of one.
+- `crowd`: `Client.follow(mut next, old)`: numbering of inputs, waiting inputs and corrections go on where `old` was; `Server.used(uid)` and `Server.adopt(uid, used)`: the same on the server's side.
