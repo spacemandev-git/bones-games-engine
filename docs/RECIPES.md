@@ -554,20 +554,22 @@ Change `step` and what `put` sends to have more than dots; `mail` gets their wor
 ## A figure from an FBX file that moves and holds things
 Packages: `anim` `app` `asset` `geo` `gfx` `gltf` `math` `rhi`
 ```blood
-pub struct Figure { file: asset.Handle, pub moves: Vec<anim.Anim> = [], pub rig: anim.Rig = anim.Rig {}, id: u32 = 0, m: geo.Model = geo.Model { name: "" }, pose: Vec<anim.Xf> = [], world: Vec<anim.Xf> = [] }
-/// Every frame, after `files.tick()`, until it is true: files arrive while the game runs. `file` is `files.load("hero.fbx")`, `files` an `asset.Store`.
-pub fn Figure.ready(mut f: Figure, files: asset.Store, mut b: gfx.Batch) -> bool needs { rhi.Host, rhi.Plat } fails { anim.Bad } {
-    if f.pose.len() > 0 { return true }
-    let .Some(m) = files.model(f.file) else { return false }
-    f.m = m.to_owned()
-    for w in files.warnings(f.file) { app.log(w) }    // Such as a picture that is not beside the file: then the figure is white.
+pub struct Figure { name: str, file: asset.Handle, tried: bool = false, pub moves: Vec<anim.Anim> = [], pub rig: anim.Rig = anim.Rig {}, id: u32 = 0, m: geo.Model = geo.Model { name: "" }, pose: Vec<anim.Xf> = [], world: Vec<anim.Xf> = [] }
+/// Every frame, until it is true. `files` is an `asset.Store`, `name` "hero.fbx" and `file` `files.load(name)`, with `kit` `files.load(k.path(name))`. `files.tick()` belongs right after `k.begin()`, before any `return`.
+pub fn Figure.ready(mut f: Figure, files: asset.Store, mut b: gfx.Batch) -> bool needs { rhi.Host, rhi.Plat } {
+    if f.tried || files.model(f.file) is .None { return f.pose.len() > 0 }
+    f.tried = true
+    if files.model(f.file) is .Some(m) { f.m = m.to_owned() }
+    for w in files.warnings(f.file) { app.log("asset: ${f.name}: warning: $w") }    // Such as a picture that is not beside the file: then the figure is white.
     gltf.turn(mut f.m)    // Files look to +Z, the engine to -Z.
-    f.rig = anim.Rig.from_model(f.m, 0)?
-    for i in 0..f.m.clips.len() { f.moves.push(anim.Anim.from_clip(f.m, i, f.rig, anim.Import {})?) }
-    f.id = b.add(f.m)
-    f.world = f.rig.world.clone()
-    f.pose = f.rig.rest.clone()
-    true
+    try {
+        f.rig = anim.Rig.from_model(f.m, 0)?
+        for i in 0..f.m.clips.len() { f.moves.push(anim.Anim.from_clip(f.m, i, f.rig, anim.Import {})?) }
+        f.id = b.add(f.m)
+        f.world = f.rig.world.clone()
+        f.pose = f.rig.rest.clone()
+    } catch { anim.Bad { why } => app.log("asset: ${f.name}: ${if gltf.unseen(f.m).is_empty() { why } else { "it ${gltf.unseen(f.m)}" }}") }
+    f.pose.len() > 0
 }
 /// Every frame: move `which` at `t` seconds, standing at `place`. `tint` colours this one figure, `math.Vec4.splat(1.0)` leaves it as it is.
 pub fn Figure.push(mut f: Figure, which: u64, t: f32, place: math.Mat4, tint: math.Vec4, mut b: gfx.Batch) {
@@ -575,12 +577,10 @@ pub fn Figure.push(mut f: Figure, which: u64, t: f32, place: math.Mat4, tint: ma
     anim.to_world(f.rig, f.pose, mut f.world)
     b.push_posed_tinted(f.id, place, f.rig.nodes(f.world, f.m), [], tint)    // `nodes` takes along what hangs on a bone.
 }
-/// Where a bone is after `push`: `b.push(sword, f.hold("hand_r", place))`. `bones assets info hero.fbx` lists the bones.
-pub fn Figure.hold(f: Figure, bone: str, place: math.Mat4) -> math.Mat4 {
-    if f.rig.find(bone) < 0 { place } else { place.mul(anim.Xf { s: 1.0, ..f.world[f.rig.find(bone).to_u64()] }.to_mat4()) }
-}
+/// Where a bone is after `push`: `b.push(sword, f.hold("hand_r", place))`. The name is the one in the file: `tools/bones assets info hero.fbx` lists them.
+pub fn Figure.hold(f: Figure, bone: str, place: math.Mat4) -> math.Mat4 { if f.rig.find(bone) < 0 { place } else { place.mul(anim.Xf { s: 1.0, ..f.world[f.rig.find(bone).to_u64()] }.to_mat4()) } }
 ```
-Change `which`: `moves[i].name` is what the take is called in the file. In `package.blood`, `anim` needs `Dep { name: "anim", caps: [.Scheduler] }` and `rhi` needs `allow_ffi: true`; for the others the name is enough. A thing held lies along the bone; turn it with one more matrix behind `hold`. For a hero who walks by himself, looks round and holds things, `bones character adopt hero.fbx` is the better way: see [characters](CHARACTERS.md). A file of moves alone has no figure to load here.
+Change `which`: `moves[i].name` is what the take is called in the file. A figure that is white or missing says why in the log, and in `tools/bones screenshot`. In `package.blood`, `anim` needs `Dep { name: "anim", caps: [.Scheduler] }` and `rhi` needs `allow_ffi: true`; for the others the name is enough. A thing held lies along the bone; turn it with one more matrix behind `hold`. For a hero who walks by himself, looks round and holds things, `bones character adopt hero.fbx` is the better way: see [characters](CHARACTERS.md). A file of moves alone has no figure to load here.
 
 ## Two to four players at one screen
 Packages: `geo` `kit` `math` `rhi` `seq`
