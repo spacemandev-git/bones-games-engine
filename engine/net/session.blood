@@ -155,6 +155,10 @@ pub struct Session {
     proving: u64 = 0
     credit: u64 = 0
     last_size: u64 = 0
+    /// Of a server: where the numbers left out at a new address come from, and which were left out last.
+    dice: [u8; 32] = [0u8; 32]
+    gap_from: u64 = 0
+    gap_to: u64 = 0
 
     /// The line: all reliable messages one after the other, each with length (3) and call (2). Kept from `base` on, which is at `head`.
     line: Vec<u8> = []
@@ -285,6 +289,13 @@ pub fn Session.moved(mut s: Session) {
     s.lose_until(std.u64.MAX)
     s.calmed = s.seq
     if s.server {
+        // Up to a million numbers are left out, so that only who hears us there can say which one arrived.
+        s.dice = std.hash.blake3_derive_key("bones net session gap 1", s.dice)
+        let from = s.seq
+        s.seq += 1 + (std.bytes.load_u32_le(s.dice, 0) & 0xfffff).to_u64()
+        s.gap_from = from
+        s.gap_to = s.seq
+        s.calmed = s.seq
         s.proving = s.seq
         s.credit = s.last_size * 3
     }
@@ -560,7 +571,12 @@ fn Session.drop_half(mut s: Session, k: u64) {
 /// The other end says what it has: the newest, how many without a gap before it, then gaps and runs in turn.
 fn Session.heed(mut s: Session, t: u64, i: Item) {
     let top = whole(i.a, s.seq)
-    if top >= s.seq || top == 0 { return }
+    if top == 0 { return }
+    if top >= s.seq || top >= s.gap_from && top < s.gap_to {
+        // A guess. Whoever may guess again could have us send to somebody who never asked.
+        s.close("Something was confirmed that was never sent.")
+        return
+    }
     let runs = i.data.len() / 4
     let busy = s.in_air * 2 >= s.window
     let kept: u64 = 0
