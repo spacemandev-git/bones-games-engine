@@ -72,6 +72,29 @@ fn Being.swung(mut b: Being, slot: u64, goal: math.Vec3, w: f32, z: f32, dt: f32
     b.memo[slot] = b.memo[slot].add(v.scale(dt))
     b.memo[slot]
 }
+/// Brings one joint up to date with its pose, or turns it that way first; those that hang on it follow when somebody asks for them.
+fn Being.settle(mut b: Being, j: u64) { b.world[j] = b.world[b.creature.rig.parent[j].to_u64()].mul(b.pose[j]) }
+fn Being.face(mut b: Being, j: u64, q: math.Quat) {
+    b.pose[j].q = anim.local_rot(b.world[b.creature.rig.parent[j].to_u64()], q)
+    b.settle(j)
+}
+/// `anim.bend` for joints that do not follow each other in the rig: `m` bends towards `pole` so that `e` comes to `goal`.
+fn Being.stretch(mut b: Being, a: u64, m: u64, e: u64, goal: math.Vec3, pole: math.Vec3) {
+    let r = b.creature.rig
+    let base = b.world[r.parent[a].to_u64()]
+    let (u, v) = (r.rest[m].p, r.rest[e].p)
+    let (l1, l2) = (u.length() * base.s, v.length() * base.s)
+    let way = goal.sub(base.point(b.pose[a].p))
+    let d = way.length().clamp((l1 - l2).abs() * 1.02 + 0.0001, (l1 + l2) * 0.9995)
+    let dir = way.normalize_or_zero()
+    let k = (d * d + l1 * l1 - l2 * l2) / (2.0 * d)
+    let knee = dir.scale(k).add(pole.sub(dir.scale(pole.dot(dir))).normalize_or_zero().scale(std.f32.max(l1 * l1 - k * k, 0.0).sqrt()))
+    b.pose[a].q = math.Quat.from_rotation_arc(u, anim.rot(base.q.conjugate(), knee))
+    b.settle(a)
+    b.pose[m].q = math.Quat.from_rotation_arc(v, anim.rot(b.world[a].q.conjugate(), dir.scale(d).sub(knee)))
+    b.settle(m)
+    b.settle(e)
+}
 /// 0 at both ends, 1 at `peak`.
 fn bump(u: f32, peak: f32) -> f32 { if u <= 0.0 || u >= 1.0 { 0.0 } else if u < peak { anim.smooth(0.0, peak, u) } else { anim.smooth(1.0, peak, u) } }
 /// Slots of the brute's memory: how the trunk gives under landings, where it leans, and the heading of each fist and foot.
@@ -158,7 +181,7 @@ fn Being.knuckle(mut b: Being, dt: f32) {
     let sink = std.f32.min(std.f32.max(need, b.memo[M_SINK].y * (-dt * 3.0).exp()), 0.45 * s)
     b.memo[M_SINK].y = sink
     b.pose[B_PELVIS.to_u64()].p.y = b.pose[B_PELVIS.to_u64()].p.y - sink
-    anim.to_world(r, b.pose, mut b.world)
+    for x in mut b.world { x.p.y -= sink }
     // The head keeps its own aim, whatever the trunk does.
     let gaze = v3((b.gaze.x * 57.3 * b.keen).clamp(-52.0, 52.0) * (1.0 - 0.7 * k[B_HACKLE]), (b.gaze.y * 57.3 * b.keen).clamp(-22.0, 26.0) * alive, 0.0)
     let x = b.swung(M_HEAD, gaze, 9.0, 0.8, dt)
@@ -166,8 +189,8 @@ fn Being.knuckle(mut b: Being, dt: f32) {
     let upright = b.world[B_CHEST.to_u64()].q
     let aim = w.tilt(0.35 * (1.0 - k[B_LIMP])).mul(anim.ry(x.x + k[B_LOOK])).mul(anim.rx(x.y - k[B_NOD] + bob + tremble * 0.6)).mul(anim.rz(-k[B_TIP] + tremble * 0.5))
     let head = anim.mix_q(aim, upright.mul(anim.ry(k[B_LOOK])).mul(anim.rx(-k[B_NOD])).mul(anim.rz(-k[B_TIP])), 0.22 + 0.4 * k[B_LIMP])
-    anim.turn_to(r, mut b.pose, mut b.world, B_NECK.to_u64(), anim.mix_q(upright, head, 0.5))
-    anim.turn_to(r, mut b.pose, mut b.world, B_HEAD.to_u64(), head)
+    b.face(B_NECK.to_u64(), anim.mix_q(upright, head, 0.5))
+    b.face(B_HEAD.to_u64(), head)
     let blink = {
         let n = (t / 3.1).floor()
         let at = 0.4 + anim.chance(b.creature.seed, n.to_u32() * 3 + 5) * 2.2
@@ -223,10 +246,10 @@ fn Being.knuckle_arm(mut b: Being, i: u64, spot: math.Vec3, turned: f32, _dt: f3
     let shift = d.scale((far - 0.94 * long).clamp(0.0, SHRUG * s)).add(v3(0.0, (0.88 * long - far).clamp(0.0, 0.10 * s) * (1.0 - free), 0.0))
     let chest = b.world[B_CHEST.to_u64()].q
     b.pose[arm_at(i, SCAP)].p = r.rest[arm_at(i, SCAP)].p.add(anim.rot(chest.conjugate(), shift))
-    anim.to_world(r, b.pose, mut b.world)
+    b.settle(arm_at(i, SCAP))
     let raised = anim.smooth(-0.2, 0.7, d.y)
     let pole = anim.rot(chest, v3(o * (0.85 + 0.4 * raised), -0.15, 0.60 - 0.55 * raised)).lerp(v3(o, 0.0, 0.25), k[B_LIMP])
-    anim.reach(r, mut b.pose, mut b.world, arm_at(i, UPARM), arm_at(i, FOREARM), arm_at(i, FIST), goal, pole, 1.0)
+    b.stretch(arm_at(i, UPARM), arm_at(i, FOREARM), arm_at(i, FIST), goal, pole)
     let fore = b.world[arm_at(i, FOREARM)].q
     let fist = anim.mix_q(stand, anim.mix_q(fore.mul(anim.rx(k[B_WRISTS])), stand.mul(anim.ry(-o * 25.0)).mul(anim.rx(82.0)), k[B_LIMP]), free * std.f32.max(high, k[B_LIMP]))
     // Helpers: the shoulder's cap takes half the turn, the biceps swells, the wrist's twist runs up the forearm.
@@ -252,7 +275,6 @@ fn Being.knuckle_arm(mut b: Being, i: u64, spot: math.Vec3, turned: f32, _dt: f3
     b.pose[arm_at(i, BRUTE_THUMB + 1)].q = anim.rx(24.0 * open)
 }
 fn Being.knuckle_leg(mut b: Being, i: u64, spot: math.Vec3, turned: f32) {
-    let r = b.creature.rig
     let k = b.knob
     let s = b.creature.height / 2.05
     let o = side(i)
@@ -271,10 +293,10 @@ fn Being.knuckle_leg(mut b: Being, i: u64, spot: math.Vec3, turned: f32) {
         goal = spot.add(ball).add(anim.rot(stand, own.sub(ball)))
     }
     let trunk = b.world[B_PELVIS.to_u64()].q
-    anim.reach(r, mut b.pose, mut b.world, leg_at(i, HAM), leg_at(i, CALF), leg_at(i, HEEL), goal, anim.rot(anim.mix_q(trunk, stand, 0.5), v3(o * 0.55, 0.1, -1.0)), 1.0)
+    b.stretch(leg_at(i, HAM), leg_at(i, CALF), leg_at(i, HEEL), goal, anim.rot(anim.mix_q(trunk, stand, 0.5), v3(o * 0.55, 0.1, -1.0)))
     let bent = b.pose[leg_at(i, CALF)].q
     b.pose[leg_at(i, KNEE)].q = anim.mix_q(math.Quat.IDENTITY, bent, 0.5)
     b.pose[leg_at(i, CALVES)].s = 1.0 + 0.10 * (anim.quat_log(bent).length() / 1.2).clamp(0.0, 1.0)
-    anim.turn_to(r, mut b.pose, mut b.world, leg_at(i, HEEL), stand)
+    b.face(leg_at(i, HEEL), stand)
     b.pose[leg_at(i, TOES)].q = anim.rx(std.f32.max(if u > 0.0 { -heel } else { 0.0 }, rise) * 0.8)
 }

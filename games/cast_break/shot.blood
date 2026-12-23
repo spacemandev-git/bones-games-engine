@@ -1,0 +1,111 @@
+/// One frame of one character: WHO, POSE (a pose, a way of going or a move), TICK, LEVEL; SPOT=x,y,z what the camera looks at,
+/// in the character's own space, WIDE metres across, TURN degrees, HIGH degrees the camera looks from.
+namespace cast_break
+
+pub struct Game {
+    app: app.App
+    frame: gfx.Frame
+    batch: gfx.Batch
+    floor: u32
+    who: cast.Actor
+    spot: math.Vec3
+    wide: f32
+    turn: f32
+    high: f32
+    level: u64
+}
+fn number(name: str, d: f32) -> f32 needs { rhi.Plat } {
+    if app.env(name) is .Some(s) { return (std.num.parse_f64(s) ?? d.to_f64()).to_f32() }
+    d
+}
+fn made(name: str, extra: str) -> cast.Cast fails { cast.Bad } {
+    let j = cast.from_text(name, "${text_of(name)?}\n${extra}", cast.Options {})?
+    while !j.step()? {}
+    j.finish()?
+}
+pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
+    let a = app.App.open("Bones cast break", 1280, 720)
+    let f = gfx.Frame.new()
+    let b = gfx.Batch.new(f)
+    let who = app.env("WHO") ?? "ranger"
+    let extra = (app.env("EXTRA") ?? "").replace(";", "\n")
+    let c = made(who, extra) catch { cast.Bad { why } => {
+        app.log(why)
+        cast.Cast { name: "", rig: anim.Rig {}, models: [], height: 1.0, eyes: 1.0, seed: 1 }
+    } }
+    let m = geo.Mesh {}
+    for q in [(-9.0f32, 9.0f32), (9.0f32, 9.0f32), (9.0f32, -9.0f32), (-9.0f32, -9.0f32)] { let _ = m.add(v3(q.0, 0.0, q.1), math.Vec3.Y, 0.0, 0.0) }
+    m.tri(0, 1, 2)
+    m.tri(0, 2, 3)
+    let floor = b.add_mesh(m, geo.Material { albedo: v3(0.20, 0.19, 0.18), rough: 0.9 })
+    let x = cast.Actor.new(mut b, move c)
+    let pose = app.env("POSE") ?? "stand"
+    let tick = number("TICK", 70.0).to_u32()
+    // "run_turn 124", as the tables write it.
+    let words = pose.split(" ")
+    if words.len() == 2 {
+        tick = (std.num.parse_u64(words[1]) ?? 70).to_u32()
+        pose = words[0].clone()
+    }
+    let known = false
+    for p in POSES { if p == pose { known = true } }
+    if known { hold(mut x, pose, 70) } else {
+        for _i in 0..25u32 { step(mut x, "idle", 0) }
+        let way = false
+        for w in WAYS { if w.0 == pose { way = true } }
+        if !way { x.play(pose, false) catch { cast.Bad { why } => { app.log(why) } } }
+        for i in 0..tick { step(mut x, pose, i) }
+    }
+    let spot = v3(0.0, x.cast.height * 0.52, 0.0)
+    if app.env("SPOT") is .Some(s) {
+        let q = [(std.num.parse_f64(w) ?? 0.0).to_f32() for w in s.split(",")]
+        if q.len() == 3 { spot = v3(q[0], q[1], q[2]) }
+    }
+    if app.env("JOINT") is .Some(s) { if x.cast.rig.find(s) >= 0 { spot = x.world[x.cast.rig.find(s).to_u64()].p } }
+    Game { app: a, frame: f, batch: b, floor, who: x, spot, wide: number("WIDE", 2.2), turn: number("TURN", 0.0), high: number("HIGH", 5.0), level: number("LEVEL", 0.0).to_u64() }
+}
+pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    if !g.app.begin() { return }
+    let at = g.who.walker.place()
+    let first = at.point(g.spot)
+    // In front of the character at TURN 0.
+    let q = at.q.mul(math.Quat.from_rotation_y(g.turn * 0.0174533)).mul(math.Quat.from_rotation_x(g.high * 0.0174533))
+    let fov: f32 = 0.30
+    let eye = first.add(anim.rot(q, v3(0.0, 0.0, -g.wide * 0.5 / (fov * 0.5).tan())))
+    g.batch.clear()
+    g.batch.push(g.floor, math.Mat4.from_translation(v3(at.p.x, 0.0, at.p.z)))
+    g.who.draw_level(mut g.batch, g.level)
+    g.batch.upload()
+    let sun = anim.rot(q, v3(0.55, 0.75, -0.62))
+    if sun.y < 0.3 { sun.y = 0.3 }
+    let env = gfx.Environment { sun_dir: sun.normalize_or_zero(), sun_color: v3(4.6, 4.2, 3.7), zenith: v3(0.42, 0.48, 0.58), horizon: v3(0.62, 0.62, 0.64), ground: v3(0.30, 0.27, 0.25), fog_density: 0.0, shadow_distance: 16.0 }
+    g.frame.begin(g.app.w, g.app.h, g.app.time, gfx.Camera { eye, target: first, fov }, env, [])
+    let c = rhi.Cmd.new()
+    for k in g.frame.shadows() {
+        g.frame.begin_shadow(mut c, k)
+        g.batch.cast(mut c)
+        c.end()
+    }
+    g.frame.begin_opaque(mut c)
+    g.batch.draw(mut c)
+    c.end()
+    g.frame.begin_late(mut c)
+    g.batch.draw_late(mut c)
+    c.end()
+    g.frame.finish(mut c)
+    let _ = c.submit()
+    g.app.end()
+}
+pub fn draw() -> u8 needs { rhi.Host, rhi.Plat } {
+    let g = init()
+    while !g.app.quit { frame(mut g) }
+    0
+}
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat } { std.hot.box_new(init()) } }
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { rhi.Host, rhi.Plat } {
+        let g: Game = std.hot.box_take(h)
+        frame(mut g)
+        std.hot.box_put(h, move g)
+    }
+}

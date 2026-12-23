@@ -84,13 +84,14 @@ fn Sculpt.turned(mut s: Sculpt, mat: u32, n: u32, rows: u32, f: |u32, u32| -> Pt
     s.hull(mat, sides, some) { i, j => f(pick(i, sides, n), pick(j, some - 1, rows - 1)) }
 }
 /// What a slab is made of. `bevel` is how far the outer face draws back from the rim; `puff` lifts the middle of every cell,
-/// which quilts it.
-@derive(Copy) pub struct Slab { pub mat: u32 = 3, pub thick: f32 = 0.006, pub bevel: f32 = 0.005, pub edge: math.Vec3, pub ring: bool = false, pub puff: f32 = 0.0, pub inside: f32 = 0.45, pub lining: Option<math.Vec3> = .None }
+/// which quilts it. `rows` are kept at the middle and the far level: cloth that hangs must bend there too.
+@derive(Copy) pub struct Slab { pub mat: u32 = 3, pub thick: f32 = 0.006, pub bevel: f32 = 0.005, pub edge: math.Vec3, pub ring: bool = false, pub puff: f32 = 0.0, pub inside: f32 = 0.45, pub lining: Option<math.Vec3> = .None, pub rows: [u32; 2] = [2, 2] }
 /// Cloth, leather or plate with thickness: `n` by `m` cells, `f(column, row)` gives the inner face and the way out.
+/// With `puff` it counts in half cells: the middle of a cell must know its own joints.
 pub fn Sculpt.slab(mut s: Sculpt, k: Slab, n: u32, m: u32, f: |u32, u32| -> On from {}) {
     let far = s.far()
     if far > 0 {
-        let m2 = if m >= 4 { 2u32 } else if far == 1 { std.num.min(m, 2) } else { 1 }
+        let m2 = if far == 1 { std.num.min(m, k.rows[0]) } else if m >= 4 { std.num.min(m, k.rows[1]) } else { 1 }
         if k.ring {
             // What it goes round fills it: a tube without an inner wall.
             let n2 = if far == 1 { if n > 8 { n } else { 6 } } else if n > 8 { 6 } else { 4 }
@@ -101,7 +102,8 @@ pub fn Sculpt.slab(mut s: Sculpt, k: Slab, n: u32, m: u32, f: |u32, u32| -> On f
             return
         }
         let n2 = if far == 1 { if n > 4 { n } else { std.num.min(n, 2) } } else if n > 4 { n / 2 } else { 1 }
-        s.board(k, n2, m2) { i, j => f(pick(i, n2, n), pick(j, m2, m)) }
+        let h: u32 = if k.puff > 0.0 { 2 } else { 1 }
+        s.board(Slab { puff: 0.0, ..k }, n2, m2) { i, j => f(pick(i, n2, n) * h, pick(j, m2, m) * h) }
         return
     }
     s.board(k, n, m, f)
@@ -110,7 +112,8 @@ fn Sculpt.board(mut s: Sculpt, k: Slab, n: u32, m: u32, f: |u32, u32| -> On from
     let first = s.start(k.mat)
     let (w, h) = ((n + 1).to_u64(), (m + 1).to_u64())
     let low: Vec<On> = []
-    for j in 0..=m { for i in 0..=n { low.push(f(if k.ring { i % n } else { i }, j)) } }
+    let half: u32 = if k.puff > 0.0 { 2 } else { 1 }
+    for j in 0..=m { for i in 0..=n { low.push(f((if k.ring { i % n } else { i }) * half, j * half)) } }
     // The outer face, drawn back at the rim.
     let top: Vec<Pt> = []
     for j in 0..h { for i in 0..w {
@@ -125,10 +128,9 @@ fn Sculpt.board(mut s: Sculpt, k: Slab, n: u32, m: u32, f: |u32, u32| -> On from
     } }
     for j in 0..h - 1 { for i in 0..w - 1 {
         let (a, b, c, d) = (j * w + i, j * w + i + 1, (j + 1) * w + i + 1, (j + 1) * w + i)
-        if k.puff > 0.0 && s.fine > 0.45 {
-            let o = low[a].out.add(low[b].out).add(low[c].out).add(low[d].out).normalize_or_zero()
-            let x = mean([top[a], top[b], top[c], top[d]])
-            x.p = x.p.add(o.scale(k.puff))
+        if k.puff > 0.0 {
+            let o = f(i.to_u32() * 2 + 1, j.to_u32() * 2 + 1)
+            let x = Pt { p: o.q.p.add(o.out.scale(k.thick + k.puff)), ..o.q }
             for e in [(a, b), (b, c), (c, d), (d, a)] { s.plane(k.mat, [top[e.0].dim(0.62), top[e.1].dim(0.62), x]) }
         } else { s.plane(k.mat, [top[a], top[b], top[c], top[d]]) }
         let back = [low[d].q.dim(k.inside), low[c].q.dim(k.inside), low[b].q.dim(k.inside), low[a].q.dim(k.inside)]
@@ -204,26 +206,26 @@ pub fn Sculpt.block(mut s: Sculpt, mat: u32, at: math.Vec3, q: math.Quat, half: 
 }
 /// A straight bar with `n` sides from `a` to `b`, `ra` and `rb` thick.
 pub fn Sculpt.rod(mut s: Sculpt, mat: u32, n: u32, a: Pt, b: Pt, ra: f32, rb: f32) {
-    let n = if s.far() > 0 { 3 } else { n }
+    let sides: u32 = if s.far() > 0 { 3 } else { n }
     let dir = b.p.sub(a.p).normalize_or_zero()
     let x = dir.cross(if dir.y.abs() < 0.9 { math.Vec3.Y } else { math.Vec3.X }).normalize_or_zero()
     let z = x.cross(dir)
-    s.hull(mat, n, 2) { i, j =>
-        let (sn, cs) = std.f32.sin_cos((i.to_f32() + 0.5) / n.to_f32() * std.f32.TAU)
+    s.hull(mat, sides, 2) { i, j =>
+        let (sn, cs) = std.f32.sin_cos((i.to_f32() + 0.5) / sides.to_f32() * std.f32.TAU)
         let (e, r) = if j == 0 { (a, ra) } else { (b, rb) }
         Pt { p: e.p.add(x.scale(cs * r)).add(z.scale(sn * r)), c: e.c, b: e.b }
     }
 }
 /// A bar that follows a path: `size(t)` is its half width and half depth and `t` goes from 0 to 1. Six or eight sides suit limbs of bows.
 pub fn Sculpt.bar(mut s: Sculpt, mat: u32, n: u32, path: [Pt], out: math.Vec3, size: |f32| -> (f32, f32) from {}) {
-    let n = std.num.min(n, [8u32, 4, 3][s.far().to_u64()])
+    let sides = std.num.min(n, [8u32, 4, 3][s.far().to_u64()])
     let last = path.len() - 1
-    s.hull(mat, n, path.len().to_u32()) { i, j =>
+    s.hull(mat, sides, path.len().to_u32()) { i, j =>
         let k = j.to_u64()
         let dir = path[std.num.min(k + 1, last)].p.sub(path[if k > 0 { k - 1 } else { 0 }].p).normalize_or_zero()
         let x = dir.cross(out).normalize_or_zero()
         let z = x.cross(dir)
-        let (sn, cs) = std.f32.sin_cos((i.to_f32() + 0.5) / n.to_f32() * std.f32.TAU)
+        let (sn, cs) = std.f32.sin_cos((i.to_f32() + 0.5) / sides.to_f32() * std.f32.TAU)
         let (w, d) = size(j.to_f32() / last.to_f32())
         Pt { p: path[k].p.add(x.scale(cs * w)).add(z.scale(sn * d)), ..path[k] }
     }
