@@ -16,6 +16,20 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `gait limp=-1..1` and `anim.Style.limp` make somebody limp on the left or right leg.
 - `tool`, `hold` and `stoop` work in every look: painted and real people can carry a bucket, a rake or a lantern as facet people do.
 - `beard goatee` and `beard moustache` for painted and real people.
+- Shirts and coats in painted and real looks take `collar=crew|collar|stand|lapels`, `front=buttons|zip`, `pockets=chest|hips|both|pouch`, `rib` for knitted ends, `hang` for cloth that falls straight and `tuck=yes`.
+- `trousers leg= band=yes` are straight trousers with a waistband, and `boots laces= sole= thick=` are laced shoes and trainers, in `look real`.
+- Painted people have five more cuts in broad locks: `hair bob`, `quiff`, `curls`, `back` and `tousled`; `hair style=bob|quiff|curls|back` with numbers of your own.
+- `body slope` sets how much the shoulders rise to the neck.
+
+### Changed
+- Everyday clothes (`tshirt`, `longsleeve`, `sweatshirt`, `hoodie`, `jacket`, `coat`, `jeans`, `trousers`, `shoes`, `trainers`, `uniform_shirt`, `doctors_coat`, `tracksuit`, `overall`, `scrubs`, `tanktop`) have collars, buttons, pockets and seams and hang loose. `hang=0 collar=none front=none pockets=none` on the line takes that off.
+- Shoulders of people in `look real` slope to the neck instead of lying level. `body slope=0` gives the old shape.
+- `cast.random` and `seed` in `look real` deal wider differences in nose, jaw, chin, cheeks, eyes, lips and skin, so the same number gives another face than before.
+- In `look painted`, `hair crop` is short, so its locks no longer hang over an eye, and `bob`, `quiff`, `curls`, `back` and `tousled` are broad locks instead of fine strands. `hair cut=bob` still gives the strands.
+
+### Fixed
+- A shirt under one that is tucked in goes into the trousers too.
+- Painted trousers reach up to a tucked shirt: there was a gap without a belt. Painted shirts no longer bulge over the hips.
 
 ## [0.3.0] - 2026-12-23
 

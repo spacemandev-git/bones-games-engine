@@ -95,7 +95,7 @@ thick edge, and light and shade are partly painted into the colours. Its own wor
 | | |
 | --- | --- |
 | `hands` `skin low=1.22` | five clay fingers; bare skin of trunk and arms from that height up (what clothes hide need not be there) |
-| `hair style=swept` | `swept` `bun` `crop`: a few big locks. `locks` `long` `wide` `full` `flick` `sweep` (-1, 1), hairline `front` `sides` `back`, `seed` |
+| `hair style=swept` | `swept` `back` `bun` `crop` `quiff` `curls` `bob`: a few big locks. `locks` `long` `wide` `full` `flick` `sweep` (-1, 1), hairline `front` `sides` `back`, `seed` |
 | `beard long=0.06` | follows the jaw, leaves the mouth free |
 | `tunic` `bodice from=1.1` | without sleeves. `neck` `vee` `cap` `hem` `loose` (folds) `blouse` (how far it hangs over the belt) `ease` `seed`; a tunic also has a skirt to `low`, with `slits` (0 to 3), `gap` `folds` `depth` `flare` |
 | `trousers` `boots` | gathered below the knee: `full` `low` `top`; `top` `cuff` `trim` `wrap=1` (bands wound round) |
@@ -149,6 +149,20 @@ you write yourself wins: `body build=strong legs=1.05`. `seed 12 style=city` fil
 gives its text. With `look real` lips take their colour from the skin unless `colours lips=` names one. Colours are `#a0522d`, a plain word such as `navy`, or a name of your own from the `colours` line, each with `*0.7` for darker.
 `cast.words()` is the whole language as a table, `cast.ready("cut" | "beard" | "garment" | "gear" | "pose")` the ready things, `cast.sockets()` the
 places for gear. A slip is answered with its line, what is allowed and the nearest word: `line 3, "hair bobb": no cut called "bobb"; did you mean "bob"?`
+
+**How clothes are made up.** `shirt`, `coat`, `vest` and `robe` (and `tunic` in `real`) take, in looks `painted` and `real`:
+
+| key | |
+| --- | --- |
+| `hang=0..1` | 1 falls straight from the chest with a few soft folds, 0 follows the waist as a belted tunic does |
+| `collar=crew` `collar` `stand` `lapels` | knitted ring, folded shirt collar, upright collar, open coat front |
+| `front=buttons` `zip`, `metal=silver` | a placket with buttons, or a zip; on open coats along both edges |
+| `pockets=chest` `hips` `both` `pouch` | sewn on; `pouch` is the one across the belly of a hoodie |
+| `rib=0.05` | knitted bands that draw in hem and wrists |
+| `tuck=yes` | into the trousers |
+
+`none` takes a collar, a closing or pockets off a ready garment. In `real`, `trousers leg=0.02 band=yes` fall straight over a low shoe and have a waistband, and `boots laces=5 sole=white thick=0.012` are trainers. Shoulders slope up to the
+neck there; `body slope=0` levels them, as `cuirass` and `pauldrons` do by themselves. Everyday garments (`tshirt`, `hoodie`, `jacket`, `coat`, `jeans`, `trainers` …) are made of these keys.
 
 **From a sentence.** `cast.described(text, look, seed)` writes the recipe for you, of a person or of an animal:
 
