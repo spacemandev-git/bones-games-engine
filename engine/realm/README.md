@@ -127,6 +127,8 @@ whether it logs in or not. At 15 ms each the two threads manage about 130 passwo
 - Not tried with a real power cut, on network disks, or on Windows and macOS.
 - Blood's cryptography is young and nobody has audited it.
 - No e-mail, no second factor, no letters for a forgotten password: the people who run the server give a new one.
+- Passwords are wiped where they were worked out, but not every copy that passed through the server's memory.
+- An account made in the last second before a power cut is gone, like everything of that second.
 - Accounts are not removed, neither by their owners nor when nobody has used them for years.
 - Guests who closed their game come back as somebody new.
 - Names in Arabic, Hebrew, Thai, the scripts of India and others are refused, for want of the rules that keep them safe. There is no list of rude words.

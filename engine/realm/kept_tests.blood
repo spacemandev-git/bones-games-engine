@@ -1,12 +1,12 @@
 namespace realm
 
 /// A world that counts how often each has been here, and throws out who asks for it.
-struct Inn { visits: Map<u32, u32> = Map.new<u32, u32>(), here: Vec<Login> = [], log: Vec<str> = [], wish: Vec<Wish> = [], came: Vec<u32> = [] }
+struct Inn { visits: Map<u32, u32> = Map.new<u32, u32>(), here: Vec<Login> = [], log: Vec<str> = [], wish: Vec<Wish> = [], came: Vec<u32> = [], shift: u32 = 0 }
 impl World for Inn {
     fn admit(mut w: Inn, hello: [u8]) -> Result<u32, str> { .Err("Nobody comes in like this.") }
     fn login(mut w: Inn, who: Login) -> Result<u32, str> {
         w.log.push("${who.name}${if who.fresh { " is new" } else { "" }}${if who.role == .Admin { " rules" } else { "" }}")
-        .Ok(who.uid)
+        .Ok(who.uid ^ w.shift)
     }
     fn enter(mut w: Inn, mut s: net.Server, uid: u32) {
         w.log.push("+$uid")
@@ -14,9 +14,9 @@ impl World for Inn {
     }
     fn leave(mut w: Inn, mut s: net.Server, uid: u32) { w.log.push("-$uid") }
     fn mail(mut w: Inn, mut s: net.Server, uid: u32, m: net.Mail) {
-        if m.call == 1 { w.wish.push(.Ban { uid, hours: 1, why: "You asked for it" }) }
-        if m.call == 2 { w.wish.push(.Role { uid, role: .Admin }) }
-        if m.call == 3 { w.wish.push(.Away { uid, why: "Out" }) }
+        if m.call == 1 { w.wish.push(.Ban { uid: uid ^ w.shift, hours: if w.shift == 0 { 1 } else { 0xffffffffffffffff }, why: "You asked for it" }) }
+        if m.call == 2 { w.wish.push(.Role { uid: uid ^ w.shift, role: .Admin }) }
+        if m.call == 3 { w.wish.push(.Away { uid: uid ^ w.shift, why: "Out" }) }
     }
     fn tick(mut w: Inn, mut s: net.Server, tick: u32) {}
     fn begin(mut w: Inn, mut store: Store) { store.each("inn/") { k, v => w.visits.insert((std.num.parse_u64(k[4..]) ?? 0).to_u32(), v[0].to_u32()) } }
@@ -122,5 +122,18 @@ test "what a world wishes is done: a role from the next login on, away, and a ba
         let (again, back): (Inn, Vec<Visit>) = (Inn {}, [])
         stay(dir.path(), 9, mut again, mut back, [(90, .Over)], calls, [])?
         assert back[0].words().starts_with("You may not come in for another 60 minutes: You asked") && again.log.contains("Emil rules") && again.log.contains("Fritz")
+    }
+}
+test "a world with ids of its own bans the right one, for longer than there are numbers" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, rhi.Net } {
+        let dir = std.r#test.TempDir.with_prefix("realm")?
+        defer std.r#test.TempDir.close(move dir)?
+        let calls: [Pass] = [.Key { seed: [5u8; 32], name: "Dora" }, .Key { seed: [6u8; 32], name: "Emil" }]
+        let (w, visits): (Inn, Vec<Visit>) = (Inn { shift: 4096 }, [])
+        stay(dir.path(), 9, mut w, mut visits, [(400, .In)], calls, [(0, 1)])?
+        assert visits[0].words() == "You asked for it" && visits[0].uid == 0 && w.visits.len() == 2 && w.visits.get_cloned(4097) is .Some(_)
+        let (again, back): (Inn, Vec<Visit>) = (Inn { shift: 4096 }, [])
+        stay(dir.path(), 9, mut again, mut back, [(90, .Over)], calls, [])?
+        assert back[0].words() == "You may not come in for good: You asked for it" && again.log.contains("Emil") && !again.log.contains("Dora")
     }
 }
