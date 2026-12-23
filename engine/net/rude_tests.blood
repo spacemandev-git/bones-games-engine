@@ -143,3 +143,73 @@ test "what is asked at one address is no answer for another" {
     s.probe(10, 7, mut out)
     assert s.dare is .Some(_) && s.asked is .Some(_) && s.dare != s.asked
 }
+
+/// Somebody at `from` who has shown that packets reach them there, and what they ask with.
+fn asker(mut p: Porter, now: u64, from: u64, seed: u64) -> Vec<u8> {
+    let s = Session.dial(p.server_key(), "test", 3, [1], seed_of(seed), now)
+    let first = one(mut s, now)
+    if p.queue(now, from, 0, first) is .Some(.Reply(cookie)) { let _ = s.receive(now, cookie) }
+    one(mut s, now)
+}
+test "who asks for the first time does not stand behind a thousand who ask all the time" {
+    let p = Porter.new(PorterDesc { game: "test", version: 3, per_second: 5000 }, seed_of(1), seed_of(2))
+    // 200 addresses ask eight times each.
+    let (now, seed) = (1000u64, 100u64)
+    for k in 0..8u64 { for a in 0..200u64 {
+        seed += 1
+        let q = asker(mut p, now, (a + 5) << 16, seed)
+        assert p.queue(now, (a + 5) << 16, a, q) is .None
+        // Asked again before it was answered, as clients do: still once in the line.
+        if a % 50 == 0 { assert p.queue(now, (a + 5) << 16, a, q) is .None }
+    } }
+    assert p.waiting() == 1600
+    let served: Vec<u64> = Vec.filled(200, 0u64)
+    for _ in 0..200u64 { if p.next(now) is .Some(c) { served[c.0] += 1 } }
+    // Everybody once before anybody twice, but for the few addresses that are counted together.
+    assert served.filter({ n => n > 0 }).len() > 190
+    let mine = asker(mut p, now + 50, 9999 << 16 | 7, 7)
+    assert p.queue(now + 50, 9999 << 16 | 7, 4242, mine) is .None
+    let turns: u64 = 0
+    loop {
+        let .Some((back, answer)) = p.next(now + 50) else { break }
+        turns += 1
+        if back == 4242 {
+            assert answer is .Reply(_)
+            break
+        }
+    }
+    assert turns <= 20 && p.waiting() > 1300
+    // Whoever waited longer than anybody does gets nothing worked out, and the line empties.
+    now += 60000
+    for t in 0..70u64 { let _ = p.pace.tick(now - 60000 + t * 900) }
+    assert p.next(now + 5000) is .None && p.waiting() == 0
+}
+test "the line at the door is bounded, and those who ask most go first" {
+    let p = Porter.new(PorterDesc { game: "test", version: 3, per_second: 1000, per_address: 100000 }, seed_of(1), seed_of(2))
+    for k in 0..WAITING + 500 {
+        let q = asker(mut p, 1000, 5 << 16, 100 + k)
+        assert p.queue(1000, 5 << 16, 0, q) is .None && p.waiting() <= WAITING
+    }
+    let q = asker(mut p, 1000, 6 << 16, 7)
+    assert p.queue(1000, 6 << 16, 77, q) is .None && p.waiting() == WAITING
+    // Only the very first question of the others is before theirs.
+    let _ = p.next(1000)
+    let second = p.next(1000)
+    assert second is .Some(a) && a.0 == 77
+    // Strangers who come for the first time, more than are served, do not keep somebody waiting who has asked before.
+    let p = Porter.new(PorterDesc { game: "test", version: 3, per_second: 100000 }, seed_of(1), seed_of(2))
+    let old = asker(mut p, 1000, 5 << 16, 1)
+    let _ = p.queue(1000, 5 << 16, 1, old)
+    let _ = p.next(1000)
+    let again = asker(mut p, 1000, 5 << 16, 2)
+    let _ = p.queue(1000, 5 << 16, 2, again)
+    let turn: u64 = 0
+    for k in 0..400u64 {
+        for i in 0..2u64 {
+            let q = asker(mut p, 1001 + k, (100 + k * 2 + i) << 16, 1000 + k * 2 + i)
+            let _ = p.queue(1001 + k, (100 + k * 2 + i) << 16, 0, q)
+        }
+        if p.next(1001 + k) is .Some(c) { if c.0 == 2 { turn = k + 1 } }
+    }
+    assert turn > 0 && turn <= 8
+}

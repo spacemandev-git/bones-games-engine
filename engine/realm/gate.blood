@@ -8,6 +8,8 @@ const GATE_NO: u8 = 1
 const GATE_LATER: u8 = 2
 const GATE_STOP: u8 = 3
 const GATE_TWICE: u8 = 4
+/// The other way: `Visit.log_out`.
+const GATE_OUT: u8 = 5
 
 /// Bytes and packets one visitor may have waiting for the next tick; what is above is dropped.
 const INBOX_PACKETS: u64 = 64
@@ -20,6 +22,11 @@ const MAIL_A_TICK: u64 = 16
 const MAIL_MOST: u64 = 512
 /// Newcomers let in per tick, so that a rush does not make the world late.
 const WELCOMES_A_TICK: u64 = 64
+/// Handshakes done at once, before the clock is looked at again.
+const AT_THE_DOOR: u64 = 14
+/// Handshakes in a tick: a few less than are let in, so that whoever has keys does not wait again. The one place to wait is the porter's line, and
+/// there those who seldom ask go first.
+const HANDSHAKES_A_TICK: u64 = 56
 /// After this silence they get no snapshots until something is heard again. How long they stay in the world is up to the session.
 const QUIET_MS: u64 = 2000
 /// How long a word at parting may take to arrive before the session is closed, and the session to say so.
@@ -60,7 +67,11 @@ pub struct Login {
 /// A world that `serve` runs. It reaches no files, clocks or sockets; everything is called from one thread, in the same order whatever the
 /// number of threads. What must survive goes into `store`: all that changes there within one tick is saved together or not at all.
 pub trait World {
-    /// Someone wants in. Give their id (not 0; as a rule `who.uid`), or say why not, in words for them. Believe nothing in `who.extra`.
+    /// Before the first visitor: the store has been read. Take from it what the world needs at once, or fill a new world.
+    fn open(mut w: Self, mut store: Store) {}
+    /// Someone wants in. Give the id under which the world knows them, or say why not, in words for them. Believe nothing in `who.extra`.
+    /// As a rule that is `who.uid`. It may be another number, not 0, as long as it is one person's alone: whoever comes in under an id that is
+    /// in the world already takes its place, and the older connection is ended.
     fn admit(mut w: Self, mut store: Store, who: Login) -> Result<u32, str>;
     /// They are in. When the same id came in while an older connection of theirs still stood, `leave` was called first.
     fn enter(mut w: Self, mut s: net.Server, mut store: Store, uid: u32);
@@ -144,6 +155,11 @@ struct Gate {
     rate: u8
     /// People come in when `Guest.login` says who they are.
     accounts: bool
+    /// Nanoseconds that handshakes may take in each tick, a sixteenth of it, and what is left of them. The rest wait, so that a rush makes no
+    /// tick late.
+    door_ns: u64
+    door_left: u64
+    shaken: u64 = 0
     welcomes: u64 = 0
     out: Vec<(u64, Vec<u8>)> = []
     hang_up: Vec<(u64, str)> = []
@@ -156,9 +172,10 @@ struct Gate {
 }
 fn Gate.new(d: RealmDesc, secret: [u8; 32], entropy: [u8; 32], keys: (std.crypto.SipKey, std.crypto.SipKey)) -> Gate {
     Gate {
-        porter: net.Porter.new(net.PorterDesc { game: d.game.clone(), version: d.version, per_address: std.num.max(d.per_address, 50), limits: d.limits }, secret, entropy), server: net.Server.new(net.ServerDesc { packet: std.num.min(d.server.packet, SNAPSHOT), ..d.server })
+        porter: net.Porter.new(net.PorterDesc { game: d.game.clone(), version: d.version, per_second: HANDSHAKES_A_TICK * d.tick_rate.to_u64(), per_address: std.num.max(d.per_address, 50), limits: d.limits }, secret, entropy), server: net.Server.new(net.ServerDesc { packet: std.num.min(d.server.packet, SNAPSHOT), ..d.server })
         where: std.SecureMap.with_key<u64, u64>(keys.0), homes: std.SecureMap.with_key<u64, u64>(keys.0), places: std.SecureMap.with_key<u64, u64>(keys.1)
         players: d.players, per_address: d.per_address, snapshot_every: std.num.max(d.snapshot_every, 1), rate: d.tick_rate.to_u8(), accounts: d.accounts is .Some(_)
+        door_ns: 62500000 / d.tick_rate.to_u64(), door_left: 62500000 / d.tick_rate.to_u64()
         words: std.num.max(d.words.to_u64() * 1000 / d.tick_rate.to_u64(), 1), word_bytes: std.num.max(d.word_bytes.to_u64() / d.tick_rate.to_u64(), 1)
     }
 }
@@ -191,7 +208,8 @@ fn Gate.heard(mut g: Gate, now: u64, from: u64, move data: Vec<u8>) {
     let share = g.share_of(from)
     if share == 0 { return }
     // The porter counts by what is above the lowest 16 bits. All WebSockets from one address are one there.
-    match move g.porter.answer(now, if from & SOCKET == 0 { from } else { SOCKET | ((share ^ share >> 47) & 0x7fffffffffff) << 16 | (from & 0xffff) }, data) {
+    let .Some(answer) = g.porter.queue(now, if from & SOCKET == 0 { from } else { SOCKET | ((share ^ share >> 47) & 0x7fffffffffff) << 16 | (from & 0xffff) }, from, data) else { return }
+    match move answer {
         .Reply(bytes) => g.out.push((from, bytes))
         .Welcome { session, hello } => g.welcome(share, from, move session, hello)
         .Drop => {
@@ -199,6 +217,23 @@ fn Gate.heard(mut g: Gate, now: u64, from: u64, move data: Vec<u8>) {
             // Somebody from before the server began again, or no visitor at all. Over UDP nobody can be told so.
             if from & SOCKET != 0 && (id != 0 || data.len() != QUESTION) { g.hang_up.push((from, "nobody here knows you")) }
         }
+    }
+}
+/// Does the handshakes of those who wait at the door, on several threads, as long as this tick's time for it lasts.
+fn Gate.door(mut g: Gate, now: u64) needs { std.tasks.Tasks } {
+    let began = std.perf.now_ns()
+    while g.door_left > 0 && g.shaken < HANDSHAKES_A_TICK && !g.closed && g.porter.waiting() > 0 {
+        let some = g.porter.take(now, AT_THE_DOOR)
+        if some.is_empty() { return }
+        g.shaken += some.len()
+        par.chunks(mut some, 2) { _, mut few => for w in mut few { w.run() } }
+        for w in mut some {
+            let answer = g.porter.give(now, mut w)
+            if answer is .Reply(bytes) { g.out.push((w.back, bytes)) } else { g.refused.nonsense += 1 }
+        }
+        let t = std.perf.now_ns()
+        g.door_left = g.door_left.saturating_sub(std.num.max(t - began, 1))
+        began = t
     }
 }
 fn Gate.welcome(mut g: Gate, share: u64, from: u64, move session: net.Session, hello: [u8]) {
@@ -288,6 +323,7 @@ fn Gate.admit<W: World>(mut g: Gate, mut w: W, mut store: Store, i: u64, now: u6
             note.push_byte(GATE_IN)
             note.push_u32_le(uid)
             note.push_byte(g.rate)
+            note.push_byte(std.num.min(g.snapshot_every, 255).to_u8())
             if g.accounts {
                 let ticket = std.mem.take(mut g.guests[i].ticket)
                 note.push_byte(ticket.len().to_u8())
@@ -372,6 +408,8 @@ fn Gate.look(mut g: Gate, now: u64) needs { std.tasks.Tasks } {
 /// and seals it, and sees who goes.
 fn Gate.finish(mut g: Gate, now: u64) needs { std.tasks.Tasks } {
     let began = std.perf.now_ns()
+    g.door_left = g.door_ns
+    g.shaken = 0
     g.seal(now)
     g.spent.seal = (std.perf.now_ns() - began) / 1000
     // Backwards, because the last one takes the place of whoever goes.
@@ -456,14 +494,21 @@ fn Gate.attend<W: World>(mut g: Gate, mut w: W, mut store: Store, i: u64, now: u
     if g.guests[i].session.mail.is_empty() { return }
     let kept: Vec<net.Mail> = []
     let given: u64 = 0
+    let out = false
     for m in move std.mem.take(mut g.guests[i].session.mail) {
-        if m.call == net.CALL_INPUTS { let _ = g.server.hear(uid, m.data) } else if m.call >= 65000 { continue } else if kept.is_empty() && given < MAIL_A_TICK && g.guests[i].words >= std.num.min(1000, most) && g.guests[i].word_bytes > 0 {
+        if m.call == net.CALL_INPUTS { let _ = g.server.hear(uid, m.data) } else if g.accounts && m.call == CALL_GATE && m.data.len() == 1 && m.data[0] == GATE_OUT { out = true } else if m.call >= 65000 { continue } else if kept.is_empty() && given < MAIL_A_TICK && g.guests[i].words >= std.num.min(1000, most) && g.guests[i].word_bytes > 0 {
             given += 1
             g.guests[i].words -= std.num.min(1000, most)
             // One long message may go into debt.
             g.guests[i].word_bytes -= m.data.len().to_i64()
             W.mail(mut w, mut g.server, mut store, uid, net.Mail { from: uid, ..m })
         } else { kept.push(move m) }
+    }
+    if out {
+        let who = g.guests[i].account
+        let _ = log_out(mut store, who)
+        g.away(mut w, mut store, now, who, LOGGED_OUT)
+        return
     }
     if kept.len() > MAIL_MOST {
         g.refused.flooded += 1

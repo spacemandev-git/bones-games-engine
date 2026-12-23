@@ -60,6 +60,7 @@ pub fn Porter.answer(mut p: Porter, now: u64, from: u64, packet: [u8]) -> Answer
 
 // realm/serve.blood
 pub trait World {
+    fn open(mut w: Self, mut store: realm.Store) {}      // once, before the first visitor
     /// Someone wants in, and is who they say: `serve` has checked the login. Answer at once: their id (as a rule `who.uid`), or why not.
     fn admit(mut w: Self, mut store: realm.Store, who: realm.Login) -> Result<u32, str>;
     fn enter(mut w: Self, mut s: net.Server, mut store: realm.Store, uid: u32);
@@ -83,7 +84,7 @@ How it stands in `mmo` now (`games/realm_demo` is the smallest world, `games/rea
 - `--stats FILE` appends every second `tick players late sent received | µs of each tick | µs summed: receive and open, World.tick, snapshots, seal and send`. Late: begun more than 5 ms after its time.
 - The same id admitted twice: the new one wins; the world sees `leave`, then `enter`; the old one is told so.
 - One session packet is one UDP packet, or one binary WebSocket message. Calls from 65000 are ours: 65530 snapshot, 65531 inputs (`Client.report`), and
-  65529, the gate's word to a visitor, reliable: byte 0 how (0 in, 1 no, 2 not now, 3 the server stops, 4 came in elsewhere), then for 0 the id (u32) and ticks a second (u8), else words. The hello goes with the handshake.
+  65529, the gate's word to a visitor, reliable: byte 0 how (0 in, 1 no, 2 not now, 3 the server stops, 4 came in elsewhere), then for 0 the id (u32), ticks a second (u8) and ticks from one snapshot to the next (u8), else words. The hello goes with the handshake.
 - A visitor's program: `v.pump(now)`, then `for _ in 0..v.steps() { v.client.drive(mut me, v.uid, input) }`, `v.flush(now)`. `v.uid` is who we are, `v.words()` the state for the player.
 
 ### A packet arrives at the server
@@ -135,6 +136,7 @@ pub fn Store.stop(mut s, d, desk) fails { Trouble }        // `serve`: at the en
 // gate.blood: Login { uid, name, guest, fresh, role, extra }: extra is the game's own hello
 pub fn Accounts.at(mut a, now, wall);  .ask(mut a, mut store, desk, conn, address, mark, hello)  // a session was welcomed. Never waits
 fn Accounts.answers(mut a, mut store, desk) -> Vec<(conn, .In { who, ticket } | .No(why) | .Later(why))>
+pub fn log_out(mut store, uid) -> bool;  ban, ban_address, give_role, new_password, account_called
 pub fn check_passwords(d: AccountsDesc, desk: LoginDesk);  pub fn check_keys(desk: LoginDesk)      // threads
 
 // realm/pass.blood, visit.blood: the player's side
@@ -152,6 +154,7 @@ notices nothing (`who.uid` is 0), and taking over from an older connection stays
 server's key, so a server that a player visits can use the signature neither elsewhere nor later.
 
 **`GATE_IN`** carries after the id and the rate, for realms with accounts: the length of a new ticket (u8, may be 0), the ticket, the name.
+**`GATE_OUT`** is the one word a player's side says to the gate (`Visit.log_out`): the account's tickets end, and everybody in the world with it is sent away.
 
 **Records:** `account/UID` (JSON, format of `Account`), `name/KEY` and `key/PUBLIC` hold a uid, `ban/ADDRESS`, `accounts/next`, `accounts/number`, `accounts/guests`. The
 world may read them and must not write them. A field called `secret` is never shown by `realm-data`.
@@ -261,3 +264,7 @@ differ by exactly those who are on the way, so no road stays closed for nothing;
   now they are closed one step later, in `links.blood`.
 - `accounts`: a zone refuses to start with them. The store of accounts would be the desk's, and names, bans and roles would have to reach the other zones.
 - `tools/test.mjs`: a line for `tools/test/zones.sh walk 48 25` and `kill 48 45`, about a minute with the builds.
+
+## Next, after 0.2
+- `Visit` in a package of its own. Today `realm` depends on `rhi` for it, so a server links the graphics frameworks on macOS, and a client that uses
+  nothing but `Visit` has to grant the server's whole list of capabilities. The zones' player side has to move with it.

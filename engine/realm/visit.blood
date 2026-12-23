@@ -32,13 +32,18 @@ pub struct Visit {
     pub mail: Vec<net.Mail> = []
     /// Who we are in the world: what `World.admit` gave. 0 until we are in.
     pub uid: u32 = 0
-    /// Ticks a second of the server.
+    /// Ticks a second of the server, and ticks from one snapshot to the next.
     pub rate: u32 = 20
+    pub every: u32 = 1
+    /// Show others this many ticks late instead of what suits `every`; 0: that.
+    delay: f32 = 0.0
     /// Our name, when the realm has accounts.
     pub name: str = ""
     /// Keep it, if the player wants, and come with `Pass.Ticket` next time: it is as good as the password. Empty: there is none (yet).
     pub ticket: Vec<u8> = []
     pass: Option<Pass> = .None
+    /// `log_out` was called and has not been answered.
+    out: bool = false
     url: str
     key: str
     game: str
@@ -63,9 +68,10 @@ pub struct Visit {
     pub bytes_in: u64 = 0
     pub bytes_out: u64 = 0
 }
-pub fn Visit.open(url: str, key: str, game: str, version: u32, hello: [u8]) -> Visit needs { rhi.Net } {
+/// Others are shown two snapshots and two ticks late, by what the server says about its snapshots. `desc` is for games that want it otherwise.
+pub fn Visit.open(url: str, key: str, game: str, version: u32, hello: [u8], desc: net.ClientDesc = net.ClientDesc { delay: 0.0 }) -> Visit needs { rhi.Net } {
     let v = Visit {
-        client: net.Client.new(net.ClientDesc {}), url: url.clone(), key: key.clone(), game: game.clone(), version, hello: hello.to_vec()
+        client: net.Client.new(desc), delay: desc.delay, url: url.clone(), key: key.clone(), game: game.clone(), version, hello: hello.to_vec()
         session: net.Session.dial(net.ServerKey.of([1u8; 32]), "", 0, [], [0u8; 32], 0), buffer: Vec.filled(65536, 0u8)
     }
     if net.ServerKey.parse(key) is .None { v.end("The server's key is not complete.") }
@@ -73,8 +79,8 @@ pub fn Visit.open(url: str, key: str, game: str, version: u32, hello: [u8]) -> V
 }
 /// The same for a realm with accounts: says who we are. `extra` is for the game, `World.admit` finds it in `Login.extra`. When the connection
 /// is lost it comes back with the ticket it was given, so the password is sent once.
-pub fn Visit.open_as(url: str, key: str, game: str, version: u32, move pass: Pass, extra: [u8]) -> Visit needs { rhi.Net } {
-    let v = Visit.open(url, key, game, version, extra)
+pub fn Visit.open_as(url: str, key: str, game: str, version: u32, move pass: Pass, extra: [u8], desc: net.ClientDesc = net.ClientDesc { delay: 0.0 }) -> Visit needs { rhi.Net } {
+    let v = Visit.open(url, key, game, version, extra, desc)
     v.pass = .Some(pass)
     v
 }
@@ -203,25 +209,29 @@ fn Visit.gate_says(mut v: Visit, now: u64, data: [u8]) needs { rhi.Net } {
     if data[0] == GATE_IN {
         if data.len() < 6 { return }
         // The world may have gone on without us, or begun again: nothing of before counts.
-        v.client = net.Client.new(v.client.desc)
+        v.every = if data.len() > 6 { std.num.max(data[6].to_u32(), 1) } else { 1 }
+        v.client = net.Client.new(net.ClientDesc { delay: if v.delay > 0.0 { v.delay } else { (v.every * 2 + 2).to_f32() }, ..v.client.desc })
         v.uid = std.bytes.load_u32_le(data, 1)
         v.rate = std.num.clamp(data[5].to_u32(), 1, 60)
         v.now = .In
         v.why = ""
         v.fails = 0
         v.owed = 0.0
-        if data.len() > 6 && data.len() >= 7 + data[6].to_u64() {
-            let n = data[6].to_u64()
-            v.name = std.text.from_utf8_slice(data[7 + n..]) ?? ""
+        if data.len() > 7 && data.len() >= 8 + data[7].to_u64() {
+            let n = data[7].to_u64()
+            v.name = std.text.from_utf8_slice(data[8 + n..]) ?? ""
             if n > 0 {
-                v.ticket = data[7..7 + n].to_vec()
+                v.ticket = data[8..8 + n].to_vec()
                 v.pass = .Some(.Ticket { ticket: v.ticket.clone() })
             }
         }
+        // Asked before the connection was lost.
+        if v.out { let _ = v.session.tell(CALL_GATE, [GATE_OUT], true) }
         return
     }
     let why = std.text.from_utf8_slice(data[1..]) ?? ""
     if data[0] == GATE_NO || data[0] == GATE_TWICE {
+        if v.out && data[0] == GATE_NO { v.ticket = [] }
         v.hang_up()
         v.end(why)
     } else { v.lose(now, why) }
@@ -234,6 +244,12 @@ pub fn Visit.steps(mut v: Visit) -> u32 {
 }
 /// Tells the world something under your number `call`, below 65000. False when we are not in, or too much is waiting.
 pub fn Visit.tell(mut v: Visit, call: u16, data: [u8], reliable: bool) -> bool { v.uid != 0 && call < 65000 && v.session.tell(call, data, reliable) }
+/// Logs our account out everywhere: every ticket ends, also one that somebody copied, and whoever is in the world with it has to leave, we
+/// too. Done when the state is `Over`; then only the password or the key opens the account. For realms with accounts.
+pub fn Visit.log_out(mut v: Visit) {
+    v.out = true
+    if v.uid != 0 { let _ = v.session.tell(CALL_GATE, [GATE_OUT], true) }
+}
 /// Last in the frame: sends inputs and words.
 pub fn Visit.flush(mut v: Visit, now: u64) needs { rhi.Net } {
     if v.handle <= 0 { return }
