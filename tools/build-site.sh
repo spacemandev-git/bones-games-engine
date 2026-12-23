@@ -38,5 +38,6 @@ sed "s|href=\"index.html\"|href=\"$a/\"|" site/404.html > "$out/404.html"
 echo "Sitemap: $a/sitemap.xml" > "$out/robots.txt"
 big=$(find "$out/img" -size +400k); [ -z "$big" ] || { echo "over 400 KB: $big" >&2; exit 1; }
 # A generous limit: the page itself is light, and visitors load only the scenes and films they press.
-kb=$(du -sk "$out" | cut -f1); [ "$kb" -lt 92160 ] || { echo "the site is over 90 MB: $kb KB" >&2; exit 1; }
+# Our own limit, a tenth above what all demos need: whoever only reads the page loads none of them.
+kb=$(du -sk "$out" | cut -f1); [ "$kb" -lt 141312 ] || { echo "the site is over 138 MB: $kb KB" >&2; exit 1; }
 echo "$out ($kb KB) for $a"
