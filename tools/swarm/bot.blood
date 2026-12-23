@@ -11,6 +11,12 @@ fn truth_at(all: [std.sync.Atomic<u64>], uid: u32, tick: u32) -> Option<Spot> {
     .Some(Spot { x: (v >> 23 & 0x7fffff).to_i64() - 4194304, z: (v & 0x7fffff).to_i64() - 4194304 })
 }
 
+/// Whether they were in the world without a break for the second before `tick`. Everyone hears of themselves in every second tick.
+fn steady(all: [std.sync.Atomic<u64>], uid: u32, tick: u32) -> bool {
+    for k in 0..=10u32 { if truth_at(all, uid, tick - k * 2) is .None { return false } }
+    true
+}
+
 /// After this silence a session ends, and whoever was cut off is gone from the world.
 const SILENCE_MS: u64 = 20000
 /// What all bots of a run have in common.
@@ -217,8 +223,10 @@ fn Bot.judge(mut b: Bot, p: Plan, now: u64, truth: [std.sync.Atomic<u64>], gone:
             // One tick of walking and a metre are allowed.
             if truth_at(truth, id, c.tick) is .Some(real) { if far(real, c.at) > metres(RADIUS + MARGIN + 6.0) { t.ghosts += 1 } }
         }
+        // Where packets get lost, a newcomer may have to be sent several times.
+        let long: u32 = if p.weather.loss > 0.0 { 40 } else { 20 }
         // Who has just come, or come back, is shown the farthest a few snapshots later than the nearest.
-        if c.early || c.tick < 20 { return }
+        if c.early || c.tick < long { return }
         // In a crowd the server shows the nearest only: as many as `crowd` have to be nearer than whoever is left out.
         let all: Vec<i64> = []
         for id in 1..=p.players.to_u32() {
@@ -233,12 +241,17 @@ fn Bot.judge(mut b: Bot, p: Plan, now: u64, truth: [std.sync.Atomic<u64>], gone:
         for id in 1..=p.players.to_u32() {
             while k < c.seen.len() && c.seen[k].0 < id { k += 1 }
             if id == b.uid || k < c.seen.len() && c.seen[k].0 == id { continue }
-            // Whoever has been near for a second belongs in the picture.
-            let .Some(then) = truth_at(truth, id, c.tick - 20) else { continue }
+            // Whoever has been near for so long belongs in the picture.
+            let .Some(then) = truth_at(truth, id, c.tick - long) else { continue }
             let .Some(real) = truth_at(truth, id, c.tick) else { continue }
-            let .Some(half) = truth_at(truth, id, c.tick - 10) else { continue }
-            let .Some(me) = truth_at(truth, b.uid, c.tick - 20) else { continue }
+            let .Some(half) = truth_at(truth, id, c.tick - long / 2) else { continue }
+            let .Some(me) = truth_at(truth, b.uid, c.tick - long) else { continue }
             if far(then, me) < metres(RADIUS - 6.0) && far(real, c.at) < metres(RADIUS - 6.0) && far(half, c.at) < metres(RADIUS - 6.0) {
+                // Whoever left and came back within that second is new here, or sees everything anew.
+                if !steady(truth, id, c.tick) || !steady(truth, b.uid, c.tick) {
+                    t.renewed += 1
+                    continue
+                }
                 let away = far(real, c.at).to_f64().sqrt()
                 if away > edge - 300.0 {
                     t.crowded_out += 1
@@ -251,7 +264,7 @@ fn Bot.judge(mut b: Bot, p: Plan, now: u64, truth: [std.sync.Atomic<u64>], gone:
         if lacking == 0 { return }
         t.missing += lacking
         let furthest = c.seen.fold(0.0f64) { m, q => std.num.max(m, far(q.1, c.at).to_f64().sqrt()) }
-        t.note("player ${b.uid} at tick ${c.tick} was shown ${c.seen.len()}, the furthest ${one(furthest / 100.0)} m away, and lacked ${lacking} who had been near for a second, the nearest ${one(nearest / 100.0)} m away; ${crowd} are within ${one(edge / 100.0)} m")
+        t.note("player ${b.uid} at tick ${c.tick} was shown ${c.seen.len()}, the furthest ${one(furthest / 100.0)} m away, and lacked ${lacking} who had been near for ${long / 20} s, the nearest ${one(nearest / 100.0)} m away; ${crowd} are within ${one(edge / 100.0)} m")
     }
 }
 /// A word from someone near.

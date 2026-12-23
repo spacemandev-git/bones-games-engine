@@ -1,26 +1,62 @@
 namespace net
 
-// Attacks on rooms, all by somebody who has the code. "open: ..." passes as long as the hole is there: whoever closes it turns
-// its last assertion round.
+// Attacks on rooms, by somebody who has the code, and what honest players must not suffer from the defence. "open: ..." passes as
+// long as the hole is there: whoever closes it turns its last assertion round.
 
-test "open: who was thrown out is back at once, and can close the room for the others" {
+test "who was thrown out stays out, and cannot close the room for the others" {
     let p = party(3, Weather { latency: 20 }, 3)
     p.run(60)
     let foe = p.rooms[2].me
     p.rooms[0].kick(foe)
     p.run(60)
     assert p.rooms[2].state == .Closed && p.rooms[0].present() == 2
-    p.enter(desc("nobody you know"))
+    // The same connection with a new token.
+    let again = Room.join(desc("nobody you know"), "ABC-234", 77, p.now)
+    p.rooms[2] = again
     p.run(60)
-    assert p.rooms[3].state == .Lobby && p.rooms[0].present() == 3
-    // And without coming back: a word in the host's name, with the key everybody has.
+    assert p.rooms[2].state == .Closed && p.said("2 closed The host removed you from the room.") && p.rooms[0].present() == 2
+    // A word in the host's name, with the key everybody has.
     let w = note(LETTER_REFUSED)
     w.text("The host removed you from the room.")
     put_extras(mut w, [])
     let key = p.rooms[2].key
     let (host, ann) = (p.rooms[0].me, p.rooms[1].me)
     p.rooms[1].receive(p.now, 3, letter(key, host, ann, w.finish()))
-    assert p.rooms[1].state == .Closed
+    assert p.rooms[1].state == .Lobby
+    // Another host keeps them out as well, and one who came later too.
+    p.enter(desc("late"))
+    p.run(60)
+    p.off[0] = true
+    p.rooms[2] = Room.join(desc("nobody at all"), "ABC-234", 78, p.now)
+    p.run(600)
+    assert (p.rooms[1].is_host() || p.rooms[3].is_host()) && p.rooms[2].state == .Closed
+    assert p.rooms[3].barred == [3u64] && p.rooms[1].present() == 2
+}
+test "by udp a whole machine is kept out, unless somebody else plays behind the same address" {
+    let r = Room.host(desc("host"), "abc234", 5, 1000)
+    let (home, other, own) = (0xC0A80105u64, 0xC0A80106u64, 0x7F000001u64)
+    for k in 0..4u32 { r.members.push(r.member(10 + k, "m", 100 + k.to_u64(), true, [at(home, 5), at(other, 5), at(other, 6), at(own, 5)][k.to_u64()])) }
+    for m in mut r.members { m.met = true }
+    for k in 0..2u32 { r.kick(10 + k) }
+    r.kick(13)
+    assert r.keeps_out(at(home, 5)) && r.keeps_out(at(home, 900))
+    assert r.keeps_out(at(other, 5)) && !r.keeps_out(at(other, 6))
+    assert r.keeps_out(at(own, 5)) && !r.keeps_out(at(own, 6))
+    // Numbers of connections at a relay, and no address at all.
+    r.ban(1, 65536)
+    r.ban(1, 0)
+    assert r.keeps_out(65536) && !r.keeps_out(65537) && !r.keeps_out(0)
+}
+test "a locked room lets nobody new in, and who was there back in" {
+    let p = party(2, Weather { latency: 20 }, 3)
+    p.enter(RoomDesc { token: 99, ..desc("ann") })
+    p.run(60)
+    p.rooms[0].locked = true
+    p.off[2] = true
+    p.enter(desc("new"))
+    p.enter(RoomDesc { token: 99, ..desc("ann") })
+    p.run(60)
+    assert p.said("3 closed The host lets nobody new in.") && p.rooms[4].state == .Lobby && p.rooms[0].present() == 3
 }
 test "open: any player can take the room from the machine that decides" {
     let p = party(0, Weather { latency: 20 }, 3)
@@ -45,16 +81,118 @@ test "open: any player can end the stay of any other, the host too" {
     p.run(30)
     assert p.rooms[0].roll.dropped()
 }
-test "open: a player who is there and says nothing about the match stops it for ever" {
+/// The match of the others went on past `least`, and they agree on it and on where the third one's stay ended.
+fn Party.went_on(p: Party, least: u32) {
+    for t in p.rooms[0].roll.confirmed - 60..p.rooms[0].roll.confirmed {
+        if p.rooms[0].roll.hash_at(t) is .Some(a) { if p.rooms[1].roll.hash_at(t) is .Some(b) { assert a == b } }
+    }
+    for i in 0..2u64 {
+        assert p.rooms[i].state == .Playing && p.rooms[i].roll.confirmed >= least
+        for m in p.rooms[i].members { assert m.peer.differs is .None }
+    }
+}
+test "a match goes on without a player who is there and says nothing about it" (seed: u64) {
+    let p = party(3, Weather { latency: 30, jitter: 20, loss: 5.0 }, seed)
+    p.run(200)
+    assert p.rooms[0].start(5)
+    p.run(200)
+    let was = p.rooms[0].roll.tick
+    let s = p.rooms[2].roll.me
+    p.rooms[2].state = .Lobby
+    p.run(1100)
+    assert p.rooms[0].roll.tick < was + 30 && p.rooms[0].present() == 3
+    p.rooms[2].desc.rejoin = false
+    p.run(500)
+    assert p.said("0 -p2") && p.said("1 -p2") && p.rooms[0].present() == 2
+    let ends = [p.rooms[0].roll.slots[s].now.cut, p.rooms[1].roll.slots[s].now.cut]
+    assert ends[0] != OPEN && ends[0] == ends[1]
+    p.went_on(was + 200)
+}
+test "who holds a match up again and again only watches the rest of it, and plays the next" {
+    let p = party(2, Weather { latency: 20 }, 3)
+    p.enter(RoomDesc { token: 99, ..desc("foe") })
+    for r in mut p.rooms { r.desc.patience = 2000 }
+    p.run(60)
+    assert p.rooms[0].start(5)
+    p.run(100)
+    // Plays until it has a slot, then falls silent.
+    for _ in 0..4000u32 {
+        let foe = p.rooms[2]
+        if foe.state == .Playing && foe.roll.me != NO_SLOT && foe.roll.seated(foe.roll.me) { p.rooms[2].state = .Lobby }
+        p.run(1)
+    }
+    assert p.rooms[0].slow.len() == 3 && p.rooms[0].present() == 3 && p.rooms[2].state == .Playing
+    p.went_on(3000)
+    p.rooms[0].stop()
+    p.run(60)
+    assert p.rooms[0].start(6)
+    p.run(100)
+    assert p.rooms[2].roll.seated(2)
+    p.check_same(60)
+}
+test "a match goes on without a player who never agrees that another one is gone" {
+    let p = party(4, Weather { latency: 20 }, 3)
+    p.run(80)
+    assert p.rooms[0].start(5)
+    p.run(200)
+    let was = p.rooms[0].roll.tick
+    p.off[3] = true
+    p.rooms[2].desc.rejoin = false
+    // Its own program: it plays on, and never says that it dropped anybody.
+    for k in 0..2400u32 {
+        p.rooms[2].roll.frozen = 0
+        p.rooms[2].edition = u32.MAX
+        for m in mut p.rooms[2].members { m.peer.authority = false }
+        p.run(1)
+        if k == 1200 { assert p.rooms[0].roll.tick < was + 30 }
+    }
+    assert p.said("0 -p2") && p.said("1 -p2")
+    for s in 2..4u64 { assert p.rooms[0].roll.slots[s].now.cut == p.rooms[1].roll.slots[s].now.cut }
+    p.went_on(was + 200)
+}
+/// Three rooms side by side, with games that call `step` or do not. `sly`: the third tells the second nothing of their inputs.
+fn Party.run_near(mut p: Party, frames: u32, steps: bool, sly: bool) {
+    let ann = p.rooms[1].me
+    for _ in 0..frames {
+        p.now += 16
+        for i in 0..3u64 {
+            p.rooms[i].update(p.now)
+            let input = p.rng.below(32)
+            if sly && i == 2 { for m in mut p.rooms[2].members { if m.uid == ann { m.peer.heard = false } } }
+            if steps { let _ = p.rooms[i].step(mut p.games[i], TICK, input) }
+            p.rooms[i].flush(p.now)
+            for k in std.mem.take(mut p.rooms[i].out) { for j in 0..3u64 { if j != i && (k.to == 0 || k.to == j + 1) { p.rooms[j].receive(p.now, i + 1, k.data) } } }
+        }
+    }
+}
+test "nobody is dropped for what another player keeps from them" {
     let p = party(3, Weather { latency: 20 }, 3)
     p.run(60)
     assert p.rooms[0].start(5)
     p.run(200)
     let was = p.rooms[0].roll.tick
-    p.rooms[2].state = .Lobby
-    // Two minutes.
-    p.run(7500)
-    assert p.rooms[0].roll.tick < was + 30 && p.rooms[0].present() == 3
+    p.run_near(3000, true, true)
+    assert !p.said("0 -p1") && !p.said("0 -p2") && p.rooms[0].roll.confirmed > was + 2500
+    p.check_same(was + 2500)
+}
+test "slow machines and a host that pauses cost nobody their place" {
+    let p = party(3, Weather { latency: 150, jitter: 40, loss: 10.0 }, 3)
+    p.run(200)
+    assert p.rooms[0].start(5)
+    p.run(100)
+    // Runs at a third of the speed.
+    for _ in 0..1500u32 {
+        p.off[2] = true
+        p.run(2)
+        p.off[2] = false
+        p.run(1)
+    }
+    assert !p.said("0 -p2")
+    // The host's game does not call `step` for a minute, and the others stop as well.
+    p.run_near(4000, false, false)
+    p.run(200)
+    assert !p.said("0 -p1") && !p.said("0 -p2") && p.rooms[0].present() == 3
+    p.check_same(500)
 }
 test "many greetings from one player do not keep the others at the door" {
     let p = party(1, Weather { latency: 50 }, 3)
@@ -71,7 +209,7 @@ test "many greetings from one player do not keep the others at the door" {
     }
     assert p.rooms[1].state == .Lobby
 }
-test "open: for a member who never says what arrived, the host keeps everything" {
+test "the host drops a member who never says what arrived, and forgets what waited for them" {
     let p = party(2, Weather { latency: 20 }, 3)
     p.run(60)
     p.enter(desc("foe"))
@@ -80,20 +218,71 @@ test "open: for a member who never says what arrived, the host keeps everything"
     let at = p.rooms[2].find(host) ?? 0
     let seq = p.rooms[2].members[at].link.seq + 1000
     p.off[2] = true
-    for _ in 0..60u32 {
-        assert p.rooms[0].tell(0, 1, Vec.filled(100000, 7u8), true)
+    let (most, refused, read) = (0u64, 0u64, 0u64)
+    for k in 0..135u32 {
+        if !p.rooms[0].tell(0, 1, Vec.filled(200000, 7u8), true) { refused += 1 }
         // Twice a second an empty packet that confirms nothing.
         let b = header(foe, host, seq)
         b.push_bytes(zeros_of(8))
         p.rooms[0].receive(p.now, 3, seal(move b, key))
         seq += 1
         p.run(30)
+        read += p.rooms[1].mail.len()
+        p.rooms[1].mail.clear()
+        for m in p.rooms[0].members { if m.uid == foe { most = std.num.max(most, m.link.pending() + m.later_cost) } }
+        if k == 115 { assert p.rooms[0].present() == 3 }
+    }
+    // Two thirds of a minute fill the queue; the others miss nothing. After a minute the foe is gone.
+    assert refused > 10 && refused < 40 && most <= MAX_QUEUE && read >= 133
+    assert p.rooms[0].present() == 2 && p.said("0 -foe")
+    p.run(4000)
+    assert p.rooms[0].members.len() == 2
+}
+test "reliable mail that a game does not read waits with its sender, and none is lost" {
+    let p = party(3, Weather { latency: 20, loss: 5.0 }, 3)
+    p.run(100)
+    let to = p.rooms[0].me
+    for k in 0..6000u32 { assert p.rooms[1].tell(to, (k % 60000).to_u16(), [], true) }
+    for k in 0..5u16 { assert p.rooms[2].tell(to, k, Vec.filled(3000000, 1u8), true) }
+    // Two more would be too much, and the sender hears of it.
+    assert p.rooms[2].tell(to, 5, Vec.filled(3000000, 1u8), true) && !p.rooms[2].tell(to, 6, Vec.filled(3000000, 1u8), true)
+    p.run(1500)
+    let from = [p.rooms[1].me, p.rooms[2].me]
+    let next: [u32; 2] = [0; 2]
+    let first = p.rooms[0].mail.fold(0u64) { n, m => if m.from == from[0] { n + 1 } else { n } }
+    assert first == MAX_MAILS
+    // What waits is no hindrance to chat, a game's calls or being there.
+    p.rooms[1].chat("still here")
+    for _ in 0..2500u32 {
+        for m in move std.mem.take(mut p.rooms[0].mail) { for s in 0..2u64 { if m.from == from[s] {
+            assert m.call.to_u32() == next[s]
+            next[s] += 1
+        } } }
+        p.run(1)
+    }
+    assert next[0] == 6000 && next[1] == 6 && p.rooms[0].mail_lost == 0 && p.rooms[0].present() == 3
+    assert p.said("0 <p1> still here")
+    for m in p.rooms[1].members { assert m.later.is_empty() && m.later_cost == 0 && m.link.pending() == 0 }
+}
+test "members whose program does not count its mail get everything as before" {
+    let p = party(2, Weather { latency: 20 }, 3)
+    p.run(60)
+    let (to, from) = (p.rooms[1].me, p.rooms[0].me)
+    let got: u64 = 0
+    for _ in 0..9000u32 { assert p.rooms[0].tell(to, 1, [], true) }
+    for _ in 0..1500u32 {
+        // An older program says nothing about it.
+        for m in mut p.rooms[1].members {
+            m.greeted = true
+            m.told = Tally { n: u64.MAX, bytes: u64.MAX }
+        }
+        p.run(1)
+        got += p.rooms[1].mail.len()
         p.rooms[1].mail.clear()
     }
-    let kept: [u64; 2] = [0; 2]
-    for m in p.rooms[0].members { if m.uid == foe { kept[1] = m.link.pending() } else if m.uid != host { kept[0] = m.link.pending() } }
-    assert p.rooms[0].present() == 3 && kept[0] < 2000000 && kept[1] >= 6000000
+    assert got == 9000 && p.rooms[0].members.all { m => !m.counts || m.uid == from }
 }
+fn at(ip: u64, port: u64) -> u64 { ip << 16 | port }
 fn zeros_of(n: u64) -> Vec<u8> { Vec.filled(n, 0u8) }
 test "open: a player who tells each of the others something else splits the match, and an honest one is named for it" {
     let d = RollbackDesc { players: 3 }
