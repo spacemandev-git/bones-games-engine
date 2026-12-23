@@ -8,13 +8,13 @@ tools/bones bench run start_third
 That plays the task `mill` in 8 villages with four players that come with Bones, 4 games at once and without a window, and ends with this:
 ```
 start_third, task mill: Collect every coin in the village, then go to the windmill.
-180 s, clock paused, build 95a8565922443e0a, bench 1, Bones 0.1.0
+180 s, clock paused, build f35f68c08c233617, bench 1, Bones 0.1.0
 
-   player    sees  runs  finished           time                        reward
-1  newcomer  near  8     1.00 ±0.00 (1, 1)  28.69 ±9.10 (13.72, 40.87)  11.00 ±0.00 (11, 11)
-2  goals     all   8     0.25 ±0.46 (1, 0)  143.37 ±68.44 (16.38, 180)  8.75 ±2.05 (11, 6)    behind by finished
-3  explore   all   8     0.00 ±0.00 (0, 0)  180.00 ±0.00 (180, 180)     0.75 ±2.12 (6, 0)     behind by reward
-3  random    all   8     0.00 ±0.00 (0, 0)  180.00 ±0.00 (180, 180)     0.50 ±0.93 (2, 0)     tie with explore
+   player    sees  runs  finished           time                         reward
+1  newcomer  near  8     1.00 ±0.00 (1, 1)  29.36 ±10.56 (13.72, 46.88)  11.00 ±0.00 (11, 11)
+2  goals     all   8     0.25 ±0.46 (1, 0)  143.37 ±68.44 (16.38, 180)   8.75 ±2.05 (11, 6)    behind by finished
+3  explore   all   8     0.00 ±0.00 (0, 0)  180.00 ±0.00 (180, 180)      0.75 ±2.12 (6, 0)     behind by reward
+3  random    all   8     0.00 ±0.00 (0, 0)  180.00 ±0.00 (180, 180)      0.50 ±0.93 (2, 0)     tie with explore
 ```
 Every cell is the average, the spread of single runs, and the best and the worst run. `random` presses keys without looking: a player that does not beat it has learned nothing.
 
@@ -84,6 +84,7 @@ Goals, probes and rewards are what the game tells tools anyway: `agent.goal("bea
 ## Two clocks
 `paused`: the world stands still while the player thinks. It asks how well somebody decides. `--patience 60` limits one answer in seconds (120).
 `live`: the world goes on at 60 ticks a second, and an answer begins at the tick at which it comes. It asks how well somebody plays. Where a slow player stands still, glooms and rivals do not.
+A program that needed 2 s for each answer took 23.3 s for its fastest run of `start_third` on the live clock; without the wait and on the paused one it took 12.4 s.
 Thinking time stands in the table for both and is never part of `time`.
 
 ## Read the table
@@ -95,6 +96,9 @@ Thinking time stands in the table for both and is never part of `time`.
 ## Can a run be believed?
 What a player's copy of the game says is never counted. A run is a seed and the inputs with their ticks; bench plays these again in a copy it built itself and counts there. If the two went different ways, the table says from which second on.
 Of a copy changed so that the beacon burnt after one second, with 99 hearts, this was left: finished 0, time 180, hearts 0, and the remark that it had claimed otherwise.
+
+`bench run` and `bench table` show what was counted in `data/bench` on your machine; whoever can write there can write scores.
+`tools/bones bench proof` shows this on your machine: the same runs counted twice, a lie, and five programs that break.
 
 To judge runs somebody sent you: `tools/bones bench score their_folder`. It reads only seeds and inputs, builds the game from your folder and prints the table.
 
@@ -165,5 +169,5 @@ The baseline `random` is played beside them. What counts is how much of the way 
 - **That your program is locked in.** `--yours` starts it with your rights. Run programs of strangers in a container of your own.
 - **That a run was played by a machine or a person, or at human speed.** Any keys at any ticks are allowed, as fast as the game reads them.
 - **That a task measures what you care about.** Bench counts what the game declares. If a goal can be reached by a trick, the trick counts.
-- **The same score on every kind of computer.** One machine gives the same score every time. Whether a game goes the same way on another processor is up to the game; the table says when it does not.
+- **The same score on every kind of computer.** 104 runs of the three starters gave the same scores to the last byte on macOS with an Apple chip, on Linux with x86-64 and on Linux with ARM, one of them without a graphics card. Windows has not been tried, and a game of yours may do what these do not; the table says when a run goes another way.
 - **A fair live clock on a busy machine.** When the machine cannot keep up, the world waits, and the table says how long. Play `live` with few `--jobs`.

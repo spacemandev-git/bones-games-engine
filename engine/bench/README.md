@@ -18,7 +18,7 @@ out(bench.table(task, game, build, engine, scores).text())
 | `tally.blood` | what a run is worth, from goals, probes, rewards and the end the game declares |
 | `table.blood` | averages, spreads, ties, as text and as JSON |
 
-`tools/bench` plays: it starts the games, the recorder's players, the roles of `tools/players` and outside programs, and lets a clean build count. `tools/bench/solver` is an outside player that knows `start_tiles` by heart: a bench
+`tools/bench` plays: it starts the games, the recorder's players, the roles of `tools/players` and outside programs, and lets a clean build count. `tools/bones bench proof` tries all of that in a minute or two: the same runs twice, a lie, five broken programs. `tools/bench/solver` is an outside player that knows `start_tiles` by heart: a bench
 that does not put it first is broken.
 
 ## Rules
@@ -34,21 +34,22 @@ Averages of 8 seeds, each another world, paused clock:
 
 | Task | newcomer (near) | goals | random | explore | |
 | --- | --- | --- | --- | --- | --- |
-| `start_third` mill, third person | 1.00 finished, 28.7 s | 0.25 | 0 | 0 | |
-| `start_tiles` beacon, from above | 0.63 finished, 128 s | 0 | 0 | 0 | solver 1.00, 12.5 s |
-| `start_click` hearth, mouse | 0.13 finished, 1.5 of 3 embers | 0, 1.5 embers | 0, 0.63 embers | not played | |
+| `start_third` mill, third person | 1.00 finished, 29.4 s | 0.25 | 0 | 0 | |
+| `start_tiles` beacon, from above | 0.75 finished, 101.5 s | 0 | 0 | 0 | solver 1.00, 12.5 s |
+| `start_click` hearth, mouse | 0.88 finished, 78.8 s, 2.9 of 3 embers | 0, 1.5 embers | 0, 0.63 embers | 0, 0.5 embers | |
 
 | | |
 | --- | --- |
-| 104 runs of three games counted twice | the same bytes, 160 s with 8 games at once |
+| 104 runs of three games counted twice here, and once each on macOS (Apple chip), Linux (x86-64, no graphics card) and Linux (ARM) | the same bytes everywhere; 80 s to 6 min |
 | 32 runs of `start_tiles`, played and counted | 15 s with 12 games at once |
+| one run with 1.9 million inputs and three other hostile files | counted or refused in 14 s, with the build |
 | a program that thinks 2 s for each answer, `start_third`, 5 seeds | fastest run 23.3 s on the live clock; the same program without the wait, paused: 12.4 s |
 | the solver, `start_tiles`, 5 seeds | live 13.5 s, paused 13.8 s |
 | `start_tiles` changed to be won after 1 s with 99 hearts | claimed finished 1, hearts 99; counted finished 0, hearts 0 |
 | 40 000 broken task files, 40 000 broken runs | refused with a sentence or read back the same; none stops the program |
 
 ## What it does not do
-- Runs counted on another kind of processor have not been compared yet.
+- Windows has not been tried.
 - `goals` stands behind `random` in `start_tiles`: it stops 1.7 m before a star that is picked up at 0.7 m. That is the recorder's player, not the bench.
 - Ties are judged measure by measure and seed for seed independently; pairing the seeds would need fewer of them.
 - Raw inputs of an outside program are keys and mouse (kinds 1 to 6). Pad and touch only come from runs handed in.
