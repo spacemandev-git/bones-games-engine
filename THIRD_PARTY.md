@@ -15,6 +15,7 @@ holds some of them, so `tools/pack.sh` puts this file and the licences beside ev
 | wgpu-native 29.0.1.1 and the Rust crates inside it | fetched by `tools/fetch-native.sh`, or built with a patch of ours by `tools/build-wgpu-rays.sh`; linked into native games | MIT or Apache-2.0, and a few others, below |
 | `webgpu.h` | comes with wgpu-native; read when a native game is built, not in this repository | BSD-3-Clause, by the WebGPU-Native developers |
 | SDL 3.4.14 | fetched and built by `tools/fetch-native.sh`, linked into native games | zlib, below |
+| What the numbers in DragonBones files mean (easing, order, weights), in part as the DragonBones runtime understands them; the reader is written anew | `engine/puppet/dragonbones.blood`; only in games that call it | MIT, below |
 | Test vector of Noise_NK_25519_ChaChaPoly_SHA256 from the cacophony library | `engine/net/seal_tests.blood` only; never in a game | public domain (Unlicense) |
 | playwright-core 1.60.0 | development only, from npm; never in a game | Apache-2.0 |
 
@@ -34,6 +35,7 @@ The text below holds for each of these, with the copyright line given here.
 
 - Hash without Sine: Copyright (c) 2014 David Hoskins
 - Blood: Copyright (c) 2026 Anomaly
+- DragonBones: Copyright (c) 2012-2025 The DragonBones team and other contributors
 - Parts of Blood that can be in a game:
   - musl (`fma`, `fmod`): Copyright © 2005-2020 Rich Felker, et al.
   - Żmij (numbers as text): Copyright (c) 2025 Victor Zverovich

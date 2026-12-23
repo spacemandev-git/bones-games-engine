@@ -155,6 +155,9 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `vfx`: `fit` takes a reference film apart into layers, reads AVI, and says how far off the effect was and is.
 - [`floorplan`](engine/floorplan/README.md) and `plans`: a drawing of a floor plan, or a plan written in letters, becomes a house with doors, stairs, windows, roofs and furniture.
 - `water`: any number of rivers and lakes, as long as they share 32 styles; the rivers of `terrain` flow in it.
+- `puppet`: figures of bones for 2D games. A few lines of text make a knight, a fox, a dragon, a spider with their pictures, a walk whose feet do not slide, run, jump, hit and idle; clothes and weapons change while it runs, tails and cloaks swing, meshes bend. Also reads DragonBones JSON with its atlas and says what it leaves out. `tools/bones puppet show knight` makes a picture of all its clips, `check FILE` says what to mend.
+- The game `games/puppet_demo`: a hero to steer who changes clothes, a dragon who rears up, thirty small runners, in evening light.
+- `sprite`: `Batch.lean` and `Batch.net` draw pictures that lean and nets of triangles among the other sprites, in the same draw, on all three ways of drawing.
 - `gltf`: levels of detail in one file, export of models with a texture atlas. `sprite`: isometric pictures from solids (`Lump`).
 - `phys`: `World.drive_to` turns a joint towards a rotation; a `World` can be cloned.
 - `net`: up to 1,024 viewers watch a match through the relay with a watch code that does not lead back to the room (`Online.present`, `net.Watch`). The [README](engine/net/README.md) tells how to run a relay.
@@ -222,6 +225,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `tools/bones playtest` drives on winding roads, brakes before a bend when the game shows it the road with `agent.way`, sails to crates that lie still, and flies: up, down, with more power for climbing, and slow enough to land. It answers people who talk to the player.
 - `games/show_neon`: in a small window the rain was dark dashes; now it is light at every size.
 - `agent`: a game that a program steps through its link ends with that program, by a crash too, when it was started with `BONES_LINK_ONCE=1`; before, it stayed for 15 minutes.
+- `sprite`: lights in a game without a tile map (no `Painter.set_field`) are round and fade out. They were squares of even light.
 - `sprite`: a light with a cone may turn on and on: past half a turn its `aim` lit the wrong places.
 - `fluid`: no more black specks and broken dark lines along the edges of liquids, lava, mud and other matter, nor on things in front of them.
 - A Mac game whose window can get no layer for Metal says so and ends, instead of crashing.
