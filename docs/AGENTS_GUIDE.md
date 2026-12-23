@@ -51,7 +51,7 @@ if !g.agent.begin(mut g.app) { return }                first line after app.begi
 g.agent.player(feet, yaw)                              what the player steers; yaw: where W leads (below)
 g.agent.control("jump", app.KEY_SPACE)                 keys the tester presses, and reports when they do nothing
 g.agent.goal("key", g.has_key)                         to be reached in this order…
-g.agent.marker("key", key_pos)                         …by walking to the marker of the same name; keep it ahead of a vehicle on the road: the tester steers after it, and slows down for bends
+g.agent.marker("key", key_pos)                         …by walking to the marker of the same name; keep it ahead of a vehicle on the road: the tester steers after it, up and down too, and slows down for bends; in the air a marker less than a second ahead means slower
 g.agent.entity("wolf", pos, "hunting")                 shows up in `state`
 g.agent.bounds(lo, hi)                                 outside is "fell out of the world"
 g.agent.probe("speed", v); g.agent.tune("jump speed", mut g.jump, 0.0, 20.0)
@@ -72,7 +72,7 @@ A goal without a place can offer `probe("key distance", d)`: the tester then sea
 
 ## Reading a playtest
 `FAIL` lists each finding with its time, a hint, a picture and an input file. Replay it with the printed `bones play … --script FILE --frame N`, before and after your fix.
-The tester relies on determinism (fixed ticks, seeded randomness); it checks that first. It walks, drives, jumps and strikes on the ground plane, waits for a countdown, answers people who talk (`agent.note` what they say) and begins a new round when one is lost: puzzles and menus need your own `--play "…"`, which it plays first.
+The tester relies on determinism (fixed ticks, seeded randomness); it checks that first. It walks, jumps, strikes, drives and flies, waits for a countdown, answers people who talk (`agent.note` what they say) and begins a new round when one is lost: puzzles and menus need your own `--play "…"`, which it plays first.
 `bones playtest NAME --web` then repeats every control, on the real keyboard, and the best run in the browser build, and reports the first state that differs, page errors and GPU errors.
 Everything stays local: games listen on a private socket with a one-time token, tools only read inside the workspace and write under `build/` (and `games/NEW`), and a setting (`--env`) cannot name a file outside the workspace.
 A game itself is an ordinary program with your rights: run only games whose code you trust.

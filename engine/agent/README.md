@@ -45,7 +45,8 @@ The random search for one goal ends after a minute.
 What still gathers speed after a second and turns by keys it drives: it holds the key that goes, taps the wheel by how far the marker lies aside, and lifts its foot when the bend towards the marker needs more
 than 8 m/s2. A marker that stands still, such as a crate in the sea, it approaches slower and slower. When no key moves the player at the start it learns them again after 5 and 11 s, for a countdown or a fade,
 also behind a key that starts the game. People who talk are answered as long as they say something new (`note`), and a round that is over is begun again.
-A marker should lead to what can be done next: `start_boat` puts it on the course round the islands, `start_race` on the road ahead, `start_tiles` on the nearest star while the beacon wants more.
+What goes on by itself without a key flies: it takes one key for up and one for down by the slope to the marker, full power while it climbs or is slow, and the key that slows it when the marker is less than a second ahead.
+A marker should lead to what can be done next: `start_boat` puts it on the course round the islands, `start_race` on the road ahead, `start_flight` over the hills and down the glide, `start_tiles` on the nearest star while the beacon wants more.
 
 Trials go back instead of starting over when `main` keeps copies of the game: `agent.rewind(g.agent.wish(), mut g, mut saves)` after each frame, with `let saves: Vec<Game> = []`.
 Without it every trial starts the game anew, which gives the same findings, minutes later. `Agent.way` answers `wants_way` with the way on foot, `Agent.pad` names the button of a control, `Agent.heading`
@@ -59,7 +60,7 @@ the direction of the view, and `Agent.loading` says that files are still on thei
 | pad, web | dead gamepad control, browser differs (with `--web`) |
 
 ## Limits
-- Steering is on the ground plane, with keys and, where the mouse turns the view, the mouse; no flying, no menus beyond one key that starts the game. The pad is checked button by button, not used to play.
+- Steering is with keys and, where the mouse turns the view, the mouse; it sees no obstacles in the air, so the marker must lead over hills; no menus beyond one key that starts the game. The pad is checked button by button, not used to play.
 - The browser is not explored on its own: `--web` repeats there what was played natively. Its real keyboard is pressed; pad and mouse are fed in behind the browser's own events.
 - Copies hold the whole game: about 15 MB each for a game on engine/kit, at most ten per process.
 - Frame time ends at the last zone, so waiting for the display is left out. The profiler says when other programs use the GPU (macOS, NVIDIA on Linux) or all cores. Browsers round clocks to 0.1 ms and report no memory.

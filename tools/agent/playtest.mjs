@@ -58,6 +58,12 @@ async function learn(w, base, controls) {
   const mouse = looked && yaw !== refs[2] ? wrap(yaw(looked[0]) - yaw(along[0])) / px : 0
   // What still gathers speed after a second and turns by keys is a vehicle: it is driven, not walked.
   const pace = (a, b) => along[a].player && along[b].player ? flat(along[a].player, along[b].player) / (b - a) : 0, turners = list.filter(c => Math.abs(c.turn) > 0.002), drives = turners.some(c => c !== best) && pace(along.length - 4, along.length - 1) > pace(0, 4) * 2
+  // What goes on by itself without a key flies: no key to hold, but one for up, one for down and perhaps one that slows it and one that gives power.
+  const last = idle.length - 1, drift = idle[0].player && idle[last].player ? flat(idle[0].player, idle[last].player) / (last * EVERY) : 0
+  if (drift > 0.1) {
+    const lift = c => (c.seen[k].player?.[1] ?? 0) - (idle[k].player?.[1] ?? 0), by = list.toSorted((a, b) => lift(b) - lift(a)), up = by[0], down = by.at(-1), wheel = list.filter(c => c !== up && c !== down && Math.abs(c.turn) > 0.0002), rest = list.filter(c => ![up, down, ...wheel].includes(c)).toSorted((a, b) => b.move[1] - a.move[1])
+    if (wheel.length && lift(up) > 0.3 && lift(down) < -0.3) return { idle, controls: list, yaw, movers, drives: true, wings: { up, down, slow: rest.find(c => c.move[1] > 0.001), power: rest.findLast(c => c.move[1] < -0.001) }, turners: wheel, jumps: [], speed: drift, mouse: 0, best }
+  }
   return { idle, controls: list, yaw, movers, drives, turners, jumps: list.filter(c => c.rise > 0.15 && speed(c) < 0.004), speed: speed(best), mouse: Math.abs(mouse) > 1e-4 ? mouse : 0, best }
 }
 
@@ -93,7 +99,7 @@ class Pilot {
   /// A marker that stands still is the goal itself: it goes slower the nearer it comes, and one inside its turning circle
   /// it leaves behind for a while, or it would go round it for ever.
   async drive(goal, find, limit) {
-    const { w, m } = this, go = m.best, back = m.movers.find(c => c.move[0] * go.move[0] + c.move[1] * go.move[1] < 0), least = { left: Infinity, t: this.run.t }; let last = this.run.state.player, since = least.t, was = null, before = null, fixed = false, yaw = m.yaw(this.run.state), turning = since, away = 0, due = 0
+    const { w, m } = this, air = m.wings, go = air ? null : m.best, back = air ? air.slow : m.movers.find(c => c.move[0] * go.move[0] + c.move[1] * go.move[1] < 0), least = { left: Infinity, t: this.run.t }; let last = this.run.state.player, since = least.t, was = null, before = null, fixed = false, yaw = m.yaw(this.run.state), turning = since, away = 0, due = 0, lift = 0
     // On a long road the time begins again as long as the game says that less is left.
     while (this.run.t - least.t < limit) {
       const s = this.run.state, p = s.player, to = find(s); if (this.run.met.has(goal)) return { done: true }
@@ -102,15 +108,19 @@ class Pilot {
       if (!p || !to) { if (await this.anew(find)) { was = before = null; continue } return { why: 'its marker disappeared' } }
       const left = this.rest(goal); if (left !== null && left < least.left - 1) Object.assign(least, { left, t: this.run.t })
       const d = flat(p, to); if (d < w.closest.d) w.closest = { d, history: this.run.history, p, state: s }
-      if (flat(p, last) > 1) { last = p; since = this.run.t } else if (this.run.t - since > 600) return { why: `holding "${go.name}" moves the player no more` }
-      const way = before ? flat(p, before) : 0, far = was ? flat(p, was.p) : 0; before = p; if (far > 4) fixed = flat(to, was.to) < far * 0.3; if (!was || far > 4) was = { p, to }   // over some metres: a marker may go from one point of a road to the next
+      if (flat(p, last) > 1) { last = p; since = this.run.t } else if (this.run.t - since > 600) return { why: go ? `holding "${go.name}" moves the player no more` : 'it moves no more' }
+      const way = before ? flat(p, before) : 0, rise = before ? p[1] - before[1] : 0, far = was ? flat(p, was.p) : 0; before = p; if (far > 4) fixed = flat(to, was.to) < far * 0.3; if (!was || far > 4) was = { p, to }   // over some metres: a marker may go from one point of a road to the next
       // As a person taps the keys: the further off, the longer the press, less while it already swings that way; `due` keeps what no step was long enough for.
       const now = m.yaw(s), off = wrap(Math.atan2(p[0] - to[0], p[2] - to[2]) - now), t = this.run.t; due += t < away ? -due : Math.max(-1, Math.min(1, off * 2.5 - wrap(now - yaw) / EVERY * 90)); yaw = now
       if (!fixed || Math.abs(off) < 0.6) turning = t; else if (t - turning > 300) { away = t + 180; turning = away }
       const side = Math.abs(due) > 0.5 ? m.turners.find(c => c !== go && Math.sign(c.turn) === Math.sign(due)) : null; due = side ? due - Math.sign(due) : Math.max(-1, Math.min(1, due))
       // Too fast for a marker that stands: it would overrun it. Too fast on a road: the bend towards the marker needs more than the 8 m/s2 that tyres hold.
       const v = way * 60 / EVERY, fast = t < away ? 0 : fixed ? v * (Math.abs(off) > 0.7 ? 5 : 3.33) / d : v * v * Math.sin(Math.min(Math.abs(off), 1.57)) / (d * 4)
-      await this.run.step(EVERY, [...fast < 1 ? [go.key] : fast > 1.3 && back ? [back.key] : [], ...side ? [side.key] : []])
+      // In the air also up and down, by the slope to the marker and the one it flies.
+      let tilt = null; if (air) { lift = Math.max(-1, Math.min(1, lift + Math.max(-1, Math.min(1, ((to[1] - p[1]) / Math.max(d, 1) - rise / Math.max(way, 0.1)) * 6)))); if (Math.abs(lift) > 0.5) { tilt = lift > 0 ? air.up : air.down; lift -= Math.sign(lift) } }
+      // Full power for climbing, and when it has lost a tenth of its speed, or it would stall; less on the way down, or it would float on for ever.
+      const sinks = air && p[1] - to[1] > d * 0.06, slow = air && v > d   // less than a second ahead
+      const pace = fast < 1 && go ? go : fast > 1.3 && (!air || fixed) || sinks && v > m.speed * 60 || slow ? back : air && !sinks && !slow && fast < 1 && (tilt === air.up || v < m.speed * 54) ? air.power : null; await this.run.step(EVERY, [pace, side, tilt].filter(Boolean).map(c => c.key))
     }
     return this.run.met.has(goal) ? { done: true } : { why: `not there after ${secs(limit)} of driving` }
   }

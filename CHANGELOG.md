@@ -129,7 +129,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ### Fixed
 - `kit`: tools are told the heading of a vehicle, not that of the camera that swings behind it. `tools/bones playtest` therefore steered the `boat` starter wrongly and reached none of its goals.
-- `tools/bones playtest`: a start behind a countdown or a fade, vehicles on winding roads and at crates that lie still, conversations, lost fights and lost rounds no longer end the test. It reaches every goal of the starters `race`, `boat` and `top`, and of `tiles` with `--env CALM=1`; it names that setting when a game has it and goals were missed.
+- `tools/bones playtest`: a start behind a countdown or a fade, vehicles on winding roads and at crates that lie still, conversations, lost fights and lost rounds no longer end the test. It flies too: up, down, more power for climbing, and slow enough to land. It reaches every goal of the starters, of `tiles` with `--env CALM=1`; it names that setting when a game has it and goals were missed.
 - Browser: games in which the mouse looks around can be played by finger. The first touch caught the mouse, and every later touch then counted in one place.
 - Touch screens on Linux and Windows: a finger no longer arrives as a mouse too, which clicked twice and hid the buttons for fingers, and a touch that the system cancels is lifted.
 - `vfx`: `puff of smoke` and `burst of embers` happen once and end; smoke, steam, embers and leaves went on forever, because the words were not understood. `burst of X` adds no violet magic of its own, and `golden` is gold.
