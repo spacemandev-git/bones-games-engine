@@ -77,6 +77,12 @@ test('settings cannot name files outside the workspace', () => {
   try { for (const p of ['/etc/passwd', '../../x.tape', 'build/../../x', 'build/agent/test-env/out/x']) no(() => settings('logic_demo', { BONES_RECORD: p }), /BONES_RECORD "[^"]*" is outside/) } finally { rmSync(d, { recursive: true, force: true }) }
   assert.deepEqual(settings('logic_demo', { BONES_RECORD: 'build/a.tape' }), { BONES_RECORD: 'build/a.tape' })
 })
+test('no part of a list in a setting names a file outside the workspace', () => {
+  const d = join(ROOT, 'build/agent/test-list'); rmSync(d, { recursive: true, force: true }); mkdirSync(d, { recursive: true }); symlinkSync('/etc', join(d, 'out'))
+  // Taken as one path, "fire,../../x" stays inside: its first ".." only leaves the folder "fire,..".
+  try { for (const p of ['fire,../../x.vfx', 'fire,/etc/passwd', 'fire, /etc/passwd', 'a;../../x', 'a|../../x', 'a\n../../x', 'a=../../x', 'a:/etc/passwd', 'fire,build/agent/test-list/out/x', `${ROOT}/a,/etc/passwd`]) no(() => settings('vfx_demo', { VFX: p }), /the value of VFX "[^"]*" is outside/) } finally { rmSync(d, { recursive: true, force: true }) }
+  for (const p of ['fire,build/a.vfx', `${ROOT}/build/a.vfx,${ROOT}/build/b.vfx`, '1.5,-2,3', '0..4 / 2', 'blue fire: slower, and more sparks', 'ws://127.0.0.1:8080/room']) assert.equal(settings('vfx_demo', { VFX: p }).VFX, p)
+})
 test('scripts refuse names that are paths or commands', async () => {
   for (const s of ['pack.sh', 'build-web.sh', 'shot.sh', 'dev.sh', 'play.sh']) for (const g of ['../engine/gfx', '$(id)', 'a b']) { const r = await exec(join(ROOT, 'tools', s), [g, 'build/x.png'], { timeout: 5000 }); assert.equal(r.code, 2, `${s} ${g}: ${r.all}`); assert.match(r.all, /a game name has/) }
 })
