@@ -282,7 +282,7 @@ static int by_size(const void *a, const void *b) { float x = *(const float *)a, 
 static void keep_time(int k, float x) { if (seenn[k] % 1024 == 0) seen[k] = realloc(seen[k], (seenn[k] + 1024) * 4); seen[k][seenn[k]++] = x; }
 // Nanoseconds in which any pass of the latest frame ran: passes may overlap, so their sum would count some of it twice.
 static uint64_t busy(const uint64_t *t) { uint64_t lo[128], hi[128], all = 0, end = 0; int n = 0;
-  for (int i = 0; i < 128; i++) { uint64_t a = t[i * 32], b = t[i * 32 + 1]; if (!(i < 64 ? nowp >> i & 1 : (uint32_t)(i - 64) < extrap) || b <= a) continue; int k = n++; for (; k && lo[k - 1] > a; k--) { lo[k] = lo[k - 1]; hi[k] = hi[k - 1]; } lo[k] = a; hi[k] = b; }
+  for (int i = 0; i < (int)slots; i++) { uint64_t a = t[i * 32], b = t[i * 32 + 1]; if (!(i < 64 ? nowp >> i & 1 : (uint32_t)(i - 64) < extrap) || b <= a) continue; int k = n++; for (; k && lo[k - 1] > a; k--) { lo[k] = lo[k - 1]; hi[k] = hi[k - 1]; } lo[k] = a; hi[k] = b; }
   for (int k = 0; k < n; k++) if (hi[k] > end) { all += hi[k] - (lo[k] > end ? lo[k] : end); end = hi[k]; }
   return all; }
 #ifdef BONES_HOST_TEST

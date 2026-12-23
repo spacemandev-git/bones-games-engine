@@ -104,6 +104,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - No tiles show where more than 128 lamps light one place.
 - Light things leaning on a heavy body no longer slow its spin.
 - `logic`: a button on the screen no longer blocks the key for the same action. Press it with `Actions.tap`.
+- Native games no longer crash now and then: the time of a frame was read past the end of its buffer.
 - A refused mouse capture in a browser is no error.
 - Model recipes: `ground=no` means no. A `param` or loop variable that hides a material (`param paint=0.3`, then `mat=paint`) is named in the error, as is a length given beside `from` and `to`.
 - `mixer`: the report on a sound names only tones that are really in it.
