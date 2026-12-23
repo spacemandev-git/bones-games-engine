@@ -118,9 +118,17 @@ fn Cut.edge(k: Cut, a: f32) -> f32 {
     std.f32.min(line, anim.lerp(line, k.low(a) + 0.010, anim.smooth(1.12, 1.42, a.abs())))
 }
 /// The way hair lies from whorl or parting to the hairline, as a bend of three points in the flat map, and its length.
-@derive(Copy) struct Flow { p: [math.Vec2; 3], way: f32, on: f32 }
+@derive(Copy) struct Flow {
+    p: [math.Vec2; 3]
+    way: f32
+    on: f32
+    /// Past the hairline, after so many metres nothing is left of the way it was combed: it falls.
+    turn: f32 = 0.30
+}
 /// Whether it has a parting: one that ended short of the forehead would open a gap there.
 fn Cut.parted(k: Cut) -> bool { k.sweep >= 0.35 }
+/// Hair over the ears falls at once; shorter hair stays drawn aside from the eyes.
+fn Cut.turn(k: Cut) -> f32 { if k.over >= 1.0 { 0.07 } else { 0.30 } }
 /// The hair that starts at angle `a` seen from the crown. `on` says how far it comes from the parting: 1 at the
 /// forehead, 0 at the whorl.
 fn Cut.flow(k: Cut, a: f32) -> Flow {
@@ -145,15 +153,17 @@ fn Cut.flow(k: Cut, a: f32) -> Flow {
     let mid = from.lerp(end, 0.5)
     let r = std.f32.max(std.f32.hypot(mid.x, mid.y), 0.001)
     let bow = mid.scale(anim.lerp(1.0, std.f32.max(way_to(k.line.x) * 1.08 / r, 1.0), on * anim.smooth(0.02, 0.05, r)))
-    Flow { p: [from, bow, end], way: std.f32.max(0.5 * end.distance(from) + 0.5 * (bow.distance(from) + end.distance(bow)), 0.02), on }
+    Flow { p: [from, bow, end], way: std.f32.max(0.5 * end.distance(from) + 0.5 * (bow.distance(from) + end.distance(bow)), 0.02), on, turn: k.turn() }
 }
-/// The place `d` metres on, and the direction there. Past the hairline it goes on straight.
+/// The place `d` metres on, and the direction there. Past the hairline it turns down and falls.
 fn Flow.at(f: Flow, d: f32) -> (math.Vec2, math.Vec2) {
     let t = d / f.way
     let (u, v) = (f.p[1].sub(f.p[0]), f.p[2].sub(f.p[1]))
     if t >= 1.0 {
-        let dir = v.normalize_or_zero()
-        return (f.p[2].add(dir.scale(d - f.way)), dir)
+        let (dir, fall, on) = (v.normalize_or_zero(), f.p[2].normalize_or_zero(), d - f.way)
+        let x = std.f32.min(on / f.turn, 1.0)
+        let down = f.turn * 0.5 * x * x + std.f32.max(on - f.turn, 0.0)
+        return (f.p[2].add(dir.scale(on - down)).add(fall.scale(down)), dir.lerp(fall, x).normalize_or_zero())
     }
     (f.p[0].lerp(f.p[1], t).lerp(f.p[1].lerp(f.p[2], t), t), u.lerp(v, t).normalize_or_zero())
 }
@@ -200,7 +210,7 @@ fn Cut.low(k: Cut, a: f32) -> f32 {
     y = anim.lerp(y, back, anim.smooth(2.0, 2.5, x))
     // An arch round the ear: from the sideburn over its top and behind it down to the neck.
     // Behind the ear it comes down slanting.
-    let off = (x - 1.70) / (if x < 1.70 { 0.52 } else { 0.66 })
+    let off = (x - 1.70) / (if x < 1.70 { 0.52 } else { 0.56 })
     let round = 1.0 - off * off
     std.f32.max(y, if round > 0.0 { anim.lerp(-0.02 + 0.110 * round.sqrt(), -1.0, k.over) } else { -1.0 })
 }
@@ -278,6 +288,9 @@ const HEART: math.Vec3 = math.Vec3 { x: 0.0, y: 0.095, z: 0.006 }
     /// How much deeper the root lies at both edges, and at the right edge alone: it comes out of the hair below in a point
     /// or aslant, not all at once.
     dip: math.Vec2 = math.Vec2 { x: 0.0, y: 0.0 }
+    /// Broad ones show parts of several locks of the picture, which then part only towards the end, or one looks through
+    /// between them.
+    whole: bool = false
     /// Two numbers of chance of its own, 0..1.
     r: (f32, f32)
 }
@@ -309,7 +322,7 @@ fn Cut.cap_on(k: Cut, f: Flow, to: f32, t: f32) -> (math.Vec3, f32) {
     let q = f.at(d).0
     // Drawn back, it grows out of the skin at the hairline and leaves no ledge there.
     let ledge = if k.back || k.tied() { anim.lerp(1.0, anim.smooth(-0.006, 0.026, d), k.brow(f.p[0])) } else { 1.0 }
-    let p = k.on(q, k.edge_thick + (0.0070 - k.edge_thick + k.full * 0.62 * rise * k.left(q)) * ledge)
+    let p = k.on(q, k.edge_thick + (0.0085 - k.edge_thick + k.full * 0.62 * rise * k.left(q)) * ledge)
     if k.puff > 0.0 { return (k.on(q, 0.0050 + k.depth(p, to - d)), to - d) }
     (p, to - d)
 }
@@ -348,7 +361,7 @@ fn Cut.wedges(k: Cut, n: u32) -> Vec<Tress> {
         if long < 0.02 { continue }
         // As wide as its place in the row, where it is broadest.
         let mid = f.at(from + long * 0.5).0
-        let half = std.f32.min(std.f32.max(std.f32.hypot(mid.x, mid.y), if k.back || k.tied() { 0.075 } else { 0.0 }), 0.115) * std.f32.TAU / n.to_f32() * (0.62 + 0.25 * r3)
+        let half = std.f32.min(std.f32.max(std.f32.hypot(mid.x, mid.y), if k.back || k.tied() { 0.075 } else { 0.0 }), 0.115) * std.f32.TAU / n.to_f32() * (0.72 + 0.22 * r3)
         if k.back || k.tied() { half = std.f32.min(half, f.way * (if k.back { 0.16 } else { 0.12 })) } else if k.parted() && f.on > 0.3 {
             // Beside a parting it reaches no further over the forehead than the hair that runs along it.
             let off = (a - k.part + 3.0 * std.f32.PI) % std.f32.TAU - std.f32.PI
@@ -358,7 +371,7 @@ fn Cut.wedges(k: Cut, n: u32) -> Vec<Tress> {
         // they lie down.
         let free = anim.smooth(-0.03, 0.02, from + long - f.way)
         let up = 0.0047 + k.full * (0.62 + 0.10 * row.to_f32() + 0.12 * r1) * left
-        out.push(Tress { flow: f, from, long, half, lift: v3(0.0030, up, up - k.full * 0.30 * left + k.flick * (0.2 + 0.8 * r2) * free), arch: std.f32.min(0.26, 0.0068 / half), bend: (r3 - 0.5) * (0.30 + 0.5 * k.rough) * long, wave: k.curl * 0.020, phase: r1 * 6.0, point: 0.42, root: 0.30, dip: math.Vec2 { x: if k.back || k.tied() { 0.005 } else { 0.014 }, y: 0.0 }, r: (r1, r2) })
+        out.push(Tress { flow: f, from, long, half, lift: v3(0.0030, up, up - k.full * 0.30 * left + k.flick * (0.2 + 0.8 * r2) * free), arch: std.f32.min(0.24, 0.0050 / half), bend: (r3 - 0.5) * (0.22 + 0.5 * k.rough) * long, wave: k.curl * 0.020, phase: r1 * 6.0, point: 0.36, root: 0.52, whole: true, dip: math.Vec2 { x: if k.back || k.tied() { 0.005 } else { 0.014 }, y: 0.0 }, r: (r1, r2) })
     } }
     out
 }
@@ -395,7 +408,7 @@ fn Cut.front(k: Cut, n: u32) -> Vec<Tress> {
         let end = flat_at(to, way_to(k.edge(to)))
         // First back from the forehead, then along it.
         let mid = flat_at(a + (to - a) * 0.45, way_to(hairline(a, k.line)) * (0.93 - 0.10 * r2))
-        let flow = Flow { p: [from, mid, end], way: std.f32.max(0.5 * end.distance(from) + 0.5 * (mid.distance(from) + end.distance(mid)), 0.02), on: 1.0 }
+        let flow = Flow { p: [from, mid, end], way: std.f32.max(0.5 * end.distance(from) + 0.5 * (mid.distance(from) + end.distance(mid)), 0.02), on: 1.0, turn: k.turn() }
         let long = k.length(flow, 0.0, k.long, r3)
         if long < 0.014 { continue }
         out.push(Tress { flow, from: 0.0, long, half: k.wide * (0.7 + 0.5 * r3), lift: v3(0.0005, 0.0062 + k.full * (0.55 + 0.25 * r2), 0.0062 + k.full * 0.6 + k.flick * 0.4 * r3), arch: 0.2, root: 0.5, bend: (r3 - 0.5) * 0.2 * long, wave: k.curl * 0.02, phase: r1 * 6.0, r: (r1, r2) })
@@ -460,8 +473,8 @@ fn Sculpt.hair(mut s: Sculpt, b: Body, c: math.Vec3, k: Cut) {
         s.strand_lock(b, k, if far { l.raised(1.3) } else { l }, 2, n[6], (0.25 * (l.r.0 * 3.99).floor() + 0.004, 0.242), c.scale(0.86 + 0.2 * l.r.1))
     } }
     if near && !(k.under is .Helmet) { for l0 in k.locks((90.0 * k.wisps).to_u32(), 0.0010, k.seed + 50) { if k.seen(l0) {
-        // Before the forehead they would look like wires.
         let tip = l0.flow.at(l0.from + l0.long).0
+        // Before the forehead they would look like wires.
         let brow = anim.smooth(1.3, 0.8, std.f32.atan2(tip.x, -tip.y).abs()) * anim.smooth(0.0, 0.04, l0.from + l0.long - l0.flow.way * 0.8)
         let l = Tress { lift: l0.lift.add(v3(0.0, 0.001, (0.006 + 0.5 * k.flick * l0.r.1) * (1.0 - brow))), long: l0.long * (0.78 + 0.26 * l0.r.0) * (1.0 - 0.3 * brow), arch: 0.0, dip: math.Vec2 { x: 0.0, y: 0.0 }, bend: l0.bend * 1.5 + (l0.r.1 - 0.5) * 0.20 * l0.long, wave: l0.wave + 0.0025, ..l0 }
         s.strand_loose(b, k, l, 6, c.scale(0.9 + 0.3 * l.r.0))
@@ -539,6 +552,7 @@ fn Sculpt.strand_lock(mut s: Sculpt, b: Body, k: Cut, l: Tress, cols: u32, rows:
         let way = grid[under.to_u64()].add(grid[under.to_u64() + last]).sub(grid[over.to_u64()]).sub(grid[over.to_u64() + last])
         let side_way = grid[row + last].sub(grid[row]).normalize_or_zero()
         let shade = c.scale(anim.lerp(0.80, 1.12, anim.smooth(0.0, 0.9, t)))
+        let v = if !l.whole { t } else if t < 0.7 { t * 0.60 } else { 0.42 + (t - 0.7) * 1.933 }
         // The strip narrows with the lock, so that hairs run straight through all triangles.
         let wide = l.width(t)
         for i in 0..cols {
@@ -546,7 +560,7 @@ fn Sculpt.strand_lock(mut s: Sculpt, b: Body, k: Cut, l: Tress, cols: u32, rows:
             let p = grid[row + i.to_u64()]
             let n = p.sub(HEART).normalize_or_zero().add(side_way.scale(x * (0.18 + 1.1 * l.arch))).normalize_or_zero()
             // Edges lie deeper than the middle and get less light.
-            let _ = s.hair_vertex(b, k, p, n, way, strip.0 + strip.1 * (0.5 + 0.5 * x * wide), 0.02 + 0.96 * t, shade.scale(1.0 - 0.5 * l.arch * x * x))
+            let _ = s.hair_vertex(b, k, p, n, way, strip.0 + strip.1 * (0.5 + 0.5 * x * wide), 0.02 + 0.96 * v, shade.scale(1.0 - 0.5 * l.arch * x * x))
         }
     }
     for j in 0..rows { for i in 0..cols - 1 {
