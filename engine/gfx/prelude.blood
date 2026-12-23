@@ -49,6 +49,8 @@ var<private> bones_coat_normal: vec3f;
 var<private> bones_flat_normal: vec3f;
 /// Optional: 1 for living skin, whose light spreads inside. Needs `bones_flat_normal` as well. Set before `bones_light`.
 var<private> bones_skin: f32;
+/// Optional: the way fibres run, from root to tip, and how much they shine as hair, 0..1. Set before `bones_light`.
+var<private> bones_strand: vec4f;
 var<private> bones_own_rain: bool;
 var<private> bones_pixel: vec2f;
 
@@ -128,8 +130,19 @@ fn bones_brdf_skin(s: BonesSurface, v: vec3f, l: vec3f) -> vec3f {
   if (nl > 0.0) { let h = normalize(v + l); let nh = saturate(dot(s.normal, h)); let nv = abs(dot(s.normal, v)) + 1e-4; let F = 0.028 + 0.972 * pow(1.0 - saturate(dot(v, h)), 5.0); let a = s.rough * s.rough; c = c * (1.0 - F) + (0.65 * bones_ggx(nh, nl, nv, a) + 0.35 * bones_ggx(nh, nl, nv, max(a * 0.42, 0.02))) * F * nl; }
   return c;
 }
+/// Light off hair (Kajiya and Kay 1989, Marschner and others 2003): one pale band across the strands, shifted towards the tips,
+/// from their outside; one wider band in the colour of the hair, shifted towards the roots, from within.
+fn bones_hair(s: BonesSurface, v: vec3f, l: vec3f) -> vec3f {
+  let nl = dot(s.normal, l); let lit = saturate((nl + 0.18) / 1.18); if (lit <= 0.0) { return vec3f(0); }
+  let t = bones_strand.xyz; let tl = dot(t, l); let tv = dot(t, v); let across = sqrt(max((1.0 - tl * tl) * (1.0 - tv * tv), 1e-4)); let turn = clamp((dot(v, l) - tl * tv) / across, -1.0, 1.0);
+  let half = 0.5 * (asin(clamp(tl, -1.0, 1.0)) + asin(clamp(tv, -1.0, 1.0))); let b = max(s.rough * s.rough * 0.34, 0.04); let jump = (s.ao - 0.8) * 0.9;
+  let x = (half - 0.07 - jump) / b; let y = (half + 0.12 - jump) / (b * 1.8); let side = sqrt(0.5 + 0.5 * turn); let f = 0.046 + 0.954 * pow(1.0 - saturate(sqrt(max(0.5 + 0.5 * dot(v, l), 0.0))), 5.0);
+  let first = exp(-0.5 * x * x) / b * 0.065 * f * side; let second = exp(-0.5 * y * y) / (b * 1.8) * 0.030 * sqrt(max(s.albedo, vec3f(0))) * side * side;
+  return (s.albedo / 3.14159265 * mix(1.0, sqrt(max(1.0 - tl * tl, 0.0)), 0.6) + (first + second) * bones_strand.w) * lit;
+}
 /// Light reflected from the lit side only.
 fn bones_brdf_front(s: BonesSurface, v: vec3f, l: vec3f) -> vec3f {
+  if (bones_strand.w > 0.0) { return bones_hair(s, v, l); }
   if (bones_skin > 0.0) { return bones_brdf_skin(s, v, l); }
   let nl = dot(s.normal, l); let sum = v + l; let h = sum * inverseSqrt(max(dot(sum, sum), 1e-12)); let vh = saturate(dot(v, h)); let fc = pow(1.0 - vh, 5.0); var c = vec3f(0);
   if (nl > 0.0) {
@@ -148,7 +161,7 @@ fn bones_brdf(s: BonesSurface, v: vec3f, l: vec3f) -> vec3f { return bones_brdf_
 
 /// The parts of the surface maths that are the same for every lamp.
 struct BonesLit { v: vec3f, nv: f32, f0: vec3f, a: f32, diffuse: vec3f, extra: f32 };
-fn bones_lit(s: BonesSurface, v: vec3f) -> BonesLit { let r = max(s.rough, 0.045); let f = (s.ior - 1.0) / (s.ior + 1.0); return BonesLit(v, abs(dot(s.normal, v)) + 1e-4, mix(vec3f(f * f), s.albedo, s.metal), r * r, s.albedo * (1.0 - s.metal) / 3.14159265, s.clearcoat + s.sheen + s.translucency); }
+fn bones_lit(s: BonesSurface, v: vec3f) -> BonesLit { let r = max(s.rough, 0.045); let f = (s.ior - 1.0) / (s.ior + 1.0); return BonesLit(v, abs(dot(s.normal, v)) + 1e-4, mix(vec3f(f * f), s.albedo, s.metal), r * r, s.albedo * (1.0 - s.metal) / 3.14159265, s.clearcoat + s.sheen + s.translucency + bones_strand.w); }
 /// False where a light confined to a room (`gfx.Light.room`) does not reach. Ask it wherever you read `bones_lights` yourself.
 fn bones_in_room(g: BonesLight, world: vec3f) -> bool {
   if (g.kind > 0.5 || g.cone < 4.0) { return true; } let half = floor(g.dir / 1024.0); let d = world - g.pos - (g.dir - half * 1024.0 - 512.0) / 32.0; let c = cos(g.cone - 8.0); let s = sin(g.cone - 8.0);
