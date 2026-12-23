@@ -118,7 +118,7 @@ An organ that offers such things has to say so in its `package.blood` (`caps: [.
 call; the moments stay as they are.
 
 One way out needs no such word: any organ may offer a function that asks for `rhi.Host`, `rhi.Plat` or the like. If your game calls it, it gets files, saves and the network as your game has them.
-`add` reminds you of that, and says so when the source names such services. Read those functions before you call them.
+`add` reminds you of that, and says so when the source names such services. Read those functions before you call them. A demo is a game, so it has all of that as soon as you run it.
 
 `add` also says what an organ's tests and its demo may do, because `tools/blood test` runs the ones with everything else and `bones organ demo` copies the other to `games/`: `--allow "tests-fs demo-net"`.
 It refuses a `package.blood` that it cannot read for certain, so write yours as `new` does: one `Package { … }`, plain texts, capabilities as a list of names. The struct of the organ stands in the namespace of
