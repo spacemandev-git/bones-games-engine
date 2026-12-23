@@ -24,13 +24,18 @@ struct Pipes {
     args: rhi.Pipeline
     sort_count: rhi.Pipeline
     sort_move: rhi.Pipeline
+    late: Late
+    mesh: rhi.Pipeline
+    cast: rhi.Pipeline
+    veil: rhi.Pipeline
+    flash: rhi.Pipeline
+}
+/// The see-through pipelines, for one side of the glass.
+@derive(Copy) struct Late {
     sprite: rhi.Pipeline
     trail: rhi.Pipeline
     strip: rhi.Pipeline
     decal: rhi.Pipeline
-    mesh: rhi.Pipeline
-    cast: rhi.Pipeline
-    flash: rhi.Pipeline
 }
 @derive(Copy) struct Groups {
     sim: rhi.Group = rhi.Group {}
@@ -46,6 +51,7 @@ struct Pipes {
     strip: rhi.Group
     decal: rhi.Group
     mesh: rhi.Group
+    veil: rhi.Group
     flash: rhi.Group
 }
 @derive(Copy) struct Buffers {
@@ -88,6 +94,8 @@ pub struct Vfx {
     run_free: Vec<u32>
     run_top: u32 = 0
     shade_free: Vec<i32>
+    /// How many smoke grids the last `compute` filled.
+    veils: u32 = 0
     changed: bool = true
     ring: u32 = 0
     level: [u32; 5] = [0, 0, 0, 0, 0]
@@ -107,6 +115,12 @@ pub struct Vfx {
     p: Pipes
     g: Groups
     sim_layout: rhi.Layout
+    late_layout: rhi.Layout
+    /// `p.late` for what is behind glass and before it. Made when first needed.
+    back: Option<Late> = .None
+    fore: Option<Late> = .None
+    /// Glass has parted this frame's particles.
+    parted: bool = false
     curl: rhi.Texture
     tile: rhi.Sampler
 }
@@ -189,7 +203,7 @@ pub fn Vfx.new(f: gfx.Frame, d: VfxDesc) -> Vfx needs { rhi.Host } {
     let offsets = rhi.buffer(65536 * 4, st)
     let counts = rhi.buffer(65536 * 4, st)
     let sums = rhi.buffer(257 * 4, st)
-    let bounds = rhi.buffer(2048, st)
+    let bounds = rhi.buffer(4096, st)
 
     let sim_l = rhi.layout([rhi.Slot.uniform_dynamic(0, c), rhi.Slot.storage(1, c), rhi.Slot.read(2, c), rhi.Slot.read(3, c), rhi.Slot.read(4, c), rhi.Slot.storage(5, c), rhi.Slot.read(6, c), rhi.Slot.texture(7, c, .D3), rhi.Slot.sampler(8, c)])
     let gather_l = rhi.layout([rhi.Slot.uniform(0, c), rhi.Slot.read(1, c), rhi.Slot.read(2, c), rhi.Slot.read(3, c), rhi.Slot.storage(4, c), rhi.Slot.storage(5, c), rhi.Slot.storage(6, c), rhi.Slot.read(7, c), rhi.Slot.texture(8, c, .D3), rhi.Slot.uniform(9, c)])
@@ -199,6 +213,7 @@ pub fn Vfx.new(f: gfx.Frame, d: VfxDesc) -> Vfx needs { rhi.Host } {
     let sort_l = rhi.layout([rhi.Slot.uniform_dynamic(0, c), rhi.Slot.read(1, c), rhi.Slot.storage(2, c), rhi.Slot.storage(3, c), rhi.Slot.read(4, c)])
     let draw_l = rhi.layout([rhi.Slot.read(0, VF), rhi.Slot.texture(1, VF, .D3), rhi.Slot.sampler(2, VF), rhi.Slot.texture(3, VF, .D2Array), rhi.Slot.texture(4, VF, .D2Array), rhi.Slot.read(5, VF), rhi.Slot.read(6, VF), rhi.Slot.read(7, VF)])
     let mesh_l = rhi.layout([rhi.Slot.read(0, VF), rhi.Slot.read(5, VF), rhi.Slot.read(6, VF)])
+    let veil_l = rhi.layout([rhi.Slot.read(0, VF), rhi.Slot.texture(1, rhi.FRAGMENT, .D3), rhi.Slot.sampler(2, rhi.FRAGMENT)])
     let flash_l = rhi.layout([rhi.Slot.uniform(0, rhi.FRAGMENT)])
 
     let sim_s = rhi.shader("${gfx.PRELUDE}${COMMON}${SIM}")
@@ -206,12 +221,9 @@ pub fn Vfx.new(f: gfx.Frame, d: VfxDesc) -> Vfx needs { rhi.Host } {
     let shade_s = rhi.shader("${gfx.PRELUDE}${COMMON}${SHADE}")
     let scan_s = rhi.shader(SCAN)
     let sort_s = rhi.shader(SORT)
-    let sprite_s = rhi.shader("${gfx.PRELUDE}${COMMON}${LOOK}${SPRITE}")
-    let trail_s = rhi.shader("${gfx.PRELUDE}${COMMON}${LOOK}${TRAIL}")
-    let strip_s = rhi.shader("${gfx.PRELUDE}${COMMON}${LOOK}${STRIP}")
-    let decal_s = rhi.shader("${gfx.PRELUDE}${COMMON}${LOOK}${DECAL}")
     let mesh_s = rhi.shader("${gfx.PRELUDE}${COMMON}${MESH_IO}${MESH}")
     let cast_s = rhi.shader("${gfx.SHADOW_PRELUDE}${COMMON}${MESH_IO}${MESH_CAST}")
+    let veil_s = rhi.shader("${gfx.SHADOW_PRELUDE}${VEIL}")
     let flash_s = rhi.shader("${gfx.PRELUDE}${FLASH}")
     let verts: Vec<rhi.VertexBuffer> = [rhi.VertexBuffer { stride: 24, attrs: [rhi.Attr { format: rhi.VF_F32X3, offset: 0, location: 0 }, rhi.Attr { format: rhi.VF_F32X3, offset: 12, location: 1 }] }]
     let p = Pipes {
@@ -228,12 +240,10 @@ pub fn Vfx.new(f: gfx.Frame, d: VfxDesc) -> Vfx needs { rhi.Host } {
         args: rhi.compute(rhi.shader(ARGS), "main", [args_l])
         sort_count: rhi.compute(sort_s, "count", [sort_l])
         sort_move: rhi.compute(sort_s, "scatter", [sort_l])
-        sprite: late_pipe(f, draw_l, sprite_s, .TriangleStrip, .GreaterEqual, .None)
-        trail: late_pipe(f, draw_l, trail_s, .TriangleStrip, .GreaterEqual, .None)
-        strip: late_pipe(f, draw_l, strip_s, .TriangleStrip, .GreaterEqual, .None)
-        decal: late_pipe(f, draw_l, decal_s, .Triangles, .Always, .Front)
+        late: Late.new(f, draw_l, WHOLE)
         mesh: rhi.pipeline(rhi.PipelineDesc { vs: mesh_s, fs: mesh_s, layouts: [f.layout, mesh_l], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }], buffers: verts.clone() })
         cast: rhi.pipeline(rhi.PipelineDesc { vs: cast_s, layouts: [f.cast_layout, mesh_l], cull: .None, depth_format: gfx.DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0, buffers: verts })
+        veil: rhi.pipeline(rhi.PipelineDesc { vs: veil_s, fs: veil_s, layouts: [f.cast_layout, veil_l], cull: .None, depth_format: gfx.DEPTH, depth_cmp: .Less })
         flash: late_pipe(f, flash_l, flash_s, .Triangles, .Always, .None)
     }
     let look = [rhi.Bind.buffer(0, b.defs), rhi.Bind.view(1, rhi.view(noise, d3)), rhi.Bind.sampler(2, tile), rhi.Bind.view(3, rhi.view(puff_a, rhi.ViewDesc { dim: .D2Array })), rhi.Bind.view(4, rhi.view(puff_b, rhi.ViewDesc { dim: .D2Array }))]
@@ -252,9 +262,9 @@ pub fn Vfx.new(f: gfx.Frame, d: VfxDesc) -> Vfx needs { rhi.Host } {
         strip: draw_group(draw_l, look, b.strips, b.pairs, b.runs)
         decal: draw_group(draw_l, look, b.marks, b.pairs, b.runs)
         mesh: rhi.group(mesh_l, [rhi.Bind.buffer(0, b.defs), rhi.Bind.buffer(5, b.pool), rhi.Bind.buffer(6, b.runs)])
+        veil: rhi.group(veil_l, [rhi.Bind.buffer(0, bounds), rhi.Bind.view(1, shade_view), rhi.Bind.sampler(2, tile)])
         flash: rhi.group(flash_l, [rhi.Bind.buffer(0, b.flash)])
     }
-    rhi.write_u32(b.small, 512, [0, n, 0, 0])
     Vfx {
         particles: n
         timer: d.timer
@@ -265,8 +275,18 @@ pub fn Vfx.new(f: gfx.Frame, d: VfxDesc) -> Vfx needs { rhi.Host } {
         solids: [solid_mesh(rock_mesh()), solid_mesh(shard_mesh()), solid_mesh(petal_mesh())]
         b, p, g
         sim_layout: sim_l
+        late_layout: draw_l
         curl
         tile
+    }
+}
+fn Late.new(f: gfx.Frame, own: rhi.Layout, side: str) -> Late needs { rhi.Host } {
+    let s = "${gfx.PRELUDE}${COMMON}${LOOK}${side}"
+    Late {
+        sprite: late_pipe(f, own, rhi.shader("$s${SPRITE}"), .TriangleStrip, .GreaterEqual, .None)
+        trail: late_pipe(f, own, rhi.shader("$s${TRAIL}"), .TriangleStrip, .GreaterEqual, .None)
+        strip: late_pipe(f, own, rhi.shader("$s${STRIP}"), .TriangleStrip, .GreaterEqual, .None)
+        decal: late_pipe(f, own, rhi.shader("$s${DECAL}"), .Triangles, .Always, .Front)
     }
 }
 fn late_pipe(f: gfx.Frame, own: rhi.Layout, s: rhi.Shader, topology: rhi.Topology, depth_cmp: rhi.Cmp, cull: rhi.Cull) -> rhi.Pipeline needs { rhi.Host } {
@@ -427,7 +447,8 @@ pub fn Vfx.play(mut v: Vfx, k: Known, place: Place) -> Playing {
         let r = it.runs[it.runs.len() - 1 - back]
         if r.parent >= 0 { it.runs[r.parent.to_u64()].ends = std.num.max(it.runs[r.parent.to_u64()].ends, r.ends) }
     }
-    if smoky && v.shade_free.len() > 0 { it.shade = v.shade_free.pop() ?? -1 }
+    it.smoky = smoky
+    if (smoky || e.shines()) && v.shade_free.len() > 0 { it.shade = v.shade_free.pop() ?? -1 }
     v.changed = true
     for i in 0..v.all.len() {
         if !v.all[i].live {
@@ -496,7 +517,13 @@ pub fn Vfx.tick(mut v: Vfx) -> bool {
     }
     if v.changed { v.relist() }
     let words: Vec<f32> = Vec.filled(v.run_top.to_u64() * RUN_FLOATS, 0.0f32)
-    for i in 0..v.all.len() { if v.all[i].live { v.emit(i, mut words) } }
+    let clouds: u32 = 0
+    for i in v.all { if i.live && i.smoky { clouds += 1 } }
+    for i in 0..v.all.len() { if v.all[i].live {
+        // Glow is added up only while another effect has smoke for it to fall on.
+        v.all[i].shining = v.all[i].shade >= 0 && clouds > (if v.all[i].smoky { 1 } else { 0 }) && v.known[v.all[i].known].effect.shines()
+        v.emit(i, mut words)
+    } }
     v.records.push(words)
     v.ticks.push(Tick { time: v.time, first: v.ring * (v.particles / BLOCK), level: v.level })
     v.time += DT
@@ -537,6 +564,21 @@ fn Vfx.relist(mut v: Vfx) {
     v.changed = false
 }
 /// Writes this tick's run records of one instance and moves its clock on.
+/// Particles that give off light worth lighting something with.
+fn glowing(l: Layer) -> bool {
+    let most: f32 = 0.0
+    for c in l.glow.c { most = std.f32.max(most, top(c)) }
+    l.on_gpu() && most > 0.3
+}
+/// Does it glow without a lamp of its own? Then its particles light the smoke of other effects.
+fn Effect.shines(e: Effect) -> bool {
+    let any = false
+    for l in e.layers {
+        if l.kind is .Light { return false }
+        any = any || glowing(l)
+    }
+    any
+}
 fn Vfx.emit(mut v: Vfx, i: u64, mut words: Vec<f32>) {
     let p = v.all[i].place
     let was = v.all[i].was
@@ -554,8 +596,9 @@ fn Vfx.emit(mut v: Vfx, i: u64, mut words: Vec<f32>) {
         let from = if born - r.born > r.cap { born - r.cap } else { r.born }
         let up: u32 = if r.parent >= 0 { v.all[i].runs[r.parent.to_u64()].slot + 1 } else { 0 }
         let seed = hash(p.seed ^ hash(r.slot_seed(k)))
-        let shown: f32 = if l.kind is .Sprites { 1.0 } else { -1.0 }
-        let shade: f32 = if (l.kind is .Sprites) && l.lit > 0.0 && l.cover.peak() > 0.0 { v.all[i].shade.to_f32() } else { -1.0 }
+        let glows = v.all[i].shining && glowing(l)
+        let shown = (if l.kind is .Sprites { 1.0f32 } else { -1.0f32 }) * (if glows { v.all[i].shade.to_f32() + 2.0 } else { 1.0 })
+        let shade: f32 = if v.all[i].smoky && (l.kind is .Sprites) && l.lit > 0.0 && l.cover.peak() > 0.0 { v.all[i].shade.to_f32() } else { -1.0 }
         let dim: f32 = 1.0
         if l.life.hi >= FOREVER && v.all[i].stopped is .Some(q) { dim = std.f32.max(1.0 - (v.all[i].ticks - q).to_f32() / 60.0, 0.0) }
         put(mut words, r.slot.to_u64() * RUN_FLOATS, [
@@ -579,6 +622,7 @@ fn Run.slot_seed(r: Run, k: u64) -> u32 { (k * 64 + r.layer).to_u32() + 1 }
 
 /// Sends everything the GPU needs for the pending ticks. Call once a frame, before `compute`.
 pub fn Vfx.upload(mut v: Vfx) needs { rhi.Host } {
+    v.parted = false
     if v.def_sent < v.def_count {
         rhi.write_f32(v.b.defs, 0, v.def_words)
         v.def_sent = v.def_count
@@ -596,7 +640,11 @@ pub fn Vfx.upload(mut v: Vfx) needs { rhi.Host } {
             rhi.write_u32(v.b.steps, (i * LEVELS + level) * 256, w)
         }
     }
+    let slots: u32 = 0
+    if v.blocks.top > 0 { for i in v.all { if i.live && i.shade >= 0 && (i.smoky || i.shining) { slots = std.num.max(slots, i.shade.to_u32() + 1) } } }
+    v.veils = slots
     rhi.write_u32(v.b.small, 0, [std.num.max(v.blocks.top, 1), v.particles, 0, 0])
+    rhi.write_u32(v.b.small, 512, [0, v.particles, slots, 0])
     v.records.clear()
     v.send_strips()
     v.send_marks()
@@ -650,16 +698,16 @@ pub fn Vfx.compute(mut v: Vfx, f: gfx.Frame, mut c: rhi.Cmd, draw: bool) {
     }
     v.ticks.clear()
     let top = v.blocks.top
-    if !draw || top == 0 { return }
-    let slots: u32 = 0
-    for i in v.all { if i.live && i.shade >= 0 { slots = std.num.max(slots, i.shade.to_u32() + 1) } }
+    if !draw { return }
+    let slots = if top > 0 { v.veils } else { 0 }
+    if top == 0 { return }
     if slots > 0 { c.clear_buffer(v.b.grid) }
     c.compute(slot_of(v.timer, 1))
     c.group(0, f.group(false))
     if slots > 0 {
         c.group(1, v.g.shade)
         c.pipeline(v.p.clear)
-        c.dispatch(8, 1, 1)
+        c.dispatch(16, 1, 1)
         c.pipeline(v.p.extent)
         c.dispatch(top, 1, 1)
         c.pipeline(v.p.splat)
@@ -725,10 +773,38 @@ fn Vfx.solids_of(v: Vfx, mut c: rhi.Cmd, p: rhi.Pipeline) {
         }
     }
 }
-/// Debris shadows. Inside `Frame.begin_shadow`.
-pub fn Vfx.cast(v: Vfx, mut c: rhi.Cmd) { v.solids_of(mut c, v.p.cast) }
+/// Shadows of debris and, from the sun, of smoke. Inside `Frame.begin_shadow`, after `compute`.
+pub fn Vfx.cast(v: Vfx, mut c: rhi.Cmd) {
+    v.solids_of(mut c, v.p.cast)
+    if v.veils == 0 { return }
+    c.pipeline(v.p.veil)
+    c.group(1, v.g.veil)
+    c.draw(36, v.veils)
+}
 /// Debris. Inside `Frame.begin_opaque`.
 pub fn Vfx.draw(v: Vfx, mut c: rhi.Cmd) { v.solids_of(mut c, v.p.mesh) }
+/// Puts smoke, sparks and marks behind the glass of `b`, which then tints them and, when rough, blurs them. One call in
+/// the late pass, after water and before `b.draw_late`; `draw_late` then draws the rest. Costs nothing without glass in
+/// view or without particles.
+pub fn Vfx.draw_behind(mut v: Vfx, mut f: gfx.Frame, b: gfx.Batch, mut c: rhi.Cmd) needs { rhi.Host } {
+    if v.idle() || !f.begin_behind(mut c, b) { return }
+    v.finish_behind(mut f, mut c)
+    if v.fore is .None { v.fore = .Some(Late.new(f, v.late_layout, BEFORE)) }
+    v.parted = true
+}
+/// The same for water whose still surface is at height `level`: bubbles seen from above. Call it before the water is drawn.
+pub fn Vfx.draw_under(mut v: Vfx, mut f: gfx.Frame, level: f32, mut c: rhi.Cmd) needs { rhi.Host } {
+    if v.idle() { return }
+    f.begin_under(mut c, level)
+    v.finish_behind(mut f, mut c)
+}
+fn Vfx.finish_behind(mut v: Vfx, mut f: gfx.Frame, mut c: rhi.Cmd) needs { rhi.Host } {
+    let p = v.back ?? Late.new(f, v.late_layout, BEHIND)
+    v.back = .Some(p)
+    v.record(mut c, p)
+    f.end_behind(mut c)
+}
+fn Vfx.idle(v: Vfx) -> bool { v.mark_count == 0 && v.blocks.top == 0 && v.strip_list.len() == 0 }
 /// False when `draw_late` has nothing to draw in this frame.
 pub fn Vfx.late(v: Vfx) -> bool {
     if v.mark_count > 0 || v.blocks.top > 0 || v.strip_list.len() > 0 || v.flash.w > 0.001 || v.flash.x + v.flash.y + v.flash.z > 0.001 { return true }
@@ -737,13 +813,21 @@ pub fn Vfx.late(v: Vfx) -> bool {
 }
 /// Everything else. Inside `Frame.begin_late`, after water and glass.
 pub fn Vfx.draw_late(v: Vfx, mut c: rhi.Cmd) {
+    v.record(mut c, if v.parted { v.fore ?? v.p.late } else { v.p.late })
+    if v.flash.w > 0.001 || v.flash.x + v.flash.y + v.flash.z > 0.001 {
+        c.pipeline(v.p.flash)
+        c.group(1, v.g.flash)
+        c.draw(3, 1)
+    }
+}
+fn Vfx.record(v: Vfx, mut c: rhi.Cmd, p: Late) {
     if v.mark_count > 0 {
-        c.pipeline(v.p.decal)
+        c.pipeline(p.decal)
         c.group(1, v.g.decal)
         c.draw(36, v.mark_count)
     }
     if v.blocks.top > 0 {
-        c.pipeline(v.p.sprite)
+        c.pipeline(p.sprite)
         c.group(1, v.g.sprite)
         c.draw_indirect(v.b.args, 0)
     }
@@ -753,7 +837,7 @@ pub fn Vfx.draw_late(v: Vfx, mut c: rhi.Cmd) {
         for r in it.runs {
             if r.trail == 0xffffffffu32 || r.gone { continue }
             if !bound {
-                c.pipeline(v.p.trail)
+                c.pipeline(p.trail)
                 c.group(1, v.g.trail)
             }
             bound = true
@@ -761,16 +845,11 @@ pub fn Vfx.draw_late(v: Vfx, mut c: rhi.Cmd) {
         }
     }
     if v.strip_list.len() > 0 {
-        c.pipeline(v.p.strip)
+        c.pipeline(p.strip)
         c.group(1, v.g.strip)
         for i in 0..v.strip_list.len() {
             let (n, bent) = v.strip_list[i]
             c.draw_range(((n - 1) * (if bent { 6 } else { 1 }) + 1) * 2, 1, 0, i.to_u32())
         }
-    }
-    if v.flash.w > 0.001 || v.flash.x + v.flash.y + v.flash.z > 0.001 {
-        c.pipeline(v.p.flash)
-        c.group(1, v.g.flash)
-        c.draw(3, 1)
     }
 }

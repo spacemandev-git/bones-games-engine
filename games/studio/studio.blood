@@ -1,0 +1,87 @@
+/// The commands behind `tools/bones mat`, `sound`, `scene` and the thumbnails of `library/`. Arguments: TOOL ACTION …
+/// Everything is drawn by the CPU renderers of `model`, `mixer` and `scene`, so it works without a display.
+namespace studio
+
+fn say(t: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(std.bytes.of_str("$t\n")) ?? () }
+fn read(path: str) -> str needs { std.sys.Fs } { std.text.from_utf8(std.sys.Fs.read(path) ?? []) ?? "" }
+fn save(path: str, b: Vec<u8>) needs { std.sys.Fs, std.sys.Stdio } { std.sys.Fs.write(path, b) catch { std.sys.IoError { .. } => say("cannot write $path") } }
+fn number(s: str, other: f32) -> f32 { (std.num.parse_f64(s) catch { std.Malformed { .. } => return other }).to_f32() }
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemEnv, std.tasks.PoolTasks } {
+        let a = std.os.args()
+        while a.len() < 8 { a.push("") }
+        match a[0] {
+            "mat" => materials(a)
+            "sound" => sounds(a)
+            "scene" => scenes(a)
+            "sheet" => sheet(a)
+            "crop" => crop(a)
+            "model" => models(a)
+            _ => {
+                say("studio: use tools/bones instead")
+                2
+            }
+        }
+    }
+}
+
+/// The part of a picture at x, y as `side` pixels a side: every pixel is the average of those under it.
+fn shrunk(m: image.Image, x: u64, y: u64, wide: u64, high: u64, side: u64) -> Vec<u8> {
+    let o = Vec.filled(side * side * 4, 255u8)
+    for v in 0..side { for u in 0..side {
+        let (u0, v0, u1, v1) = (x + u * wide / side, y + v * high / side, x + (u + 1) * wide / side, y + (v + 1) * high / side)
+        let sum: [u32; 3] = [0, 0, 0]
+        let n: u32 = 0
+        for j in v0..std.num.max(v1, v0 + 1) { for i in u0..std.num.max(u1, u0 + 1) {
+            for k in 0..3u64 { sum[k] += m.pixels[(j * m.w.to_u64() + i) * 4 + k].to_u32() }
+            n += 1
+        } }
+        for k in 0..3u64 { o[(v * side + u) * 4 + k] = (sum[k] / n).to_u8() }
+    } }
+    o
+}
+/// A thumbnail as PNG: 32 steps a channel, which halves the file and is hard to see at this size.
+fn small_png(i: geo.Image) -> Vec<u8> {
+    let o = geo.Image { w: i.w, h: i.h, pixels: i.pixels.clone() }
+    for v in mut o.pixels { v = ((v >> 3).to_u32() * 255 / 31).to_u8() }
+    model.png(o)
+}
+/// `crop IN OUT X Y FROM SIDE`: the square of a picture that starts at X, Y, FROM pixels a side, shrunk to SIDE.
+fn crop(a: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let m = image.decode(std.sys.Fs.read(a[1]) ?? [], image.Caps {}) catch { _ => {
+        say("cannot read ${a[1]}")
+        return 1
+    } }
+    let (x, y, from, side) = (number(a[3], 0.0).to_u64(), number(a[4], 0.0).to_u64(), std.num.max(number(a[5], 1.0).to_u64(), 1), std.num.max(number(a[6], 192.0).to_u64(), 1))
+    if x + from > m.w.to_u64() || y + from > m.h.to_u64() {
+        say("the square leaves the picture, which is ${m.w}x${m.h}")
+        return 1
+    }
+    save(a[2], small_png(geo.Image { w: side.to_u32(), h: side.to_u32(), pixels: shrunk(m, x, y, from, from, side) }))
+    0
+}
+
+/// `sheet OUT COLUMNS CELL FILE…`: many pictures on one, each with its name.
+fn sheet(a: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let files = [f.clone() for f in a[4..a.len()] if !f.is_empty()]
+    let (cols, c) = (number(a[2], 8.0).to_u64(), number(a[3], 160.0).to_u64())
+    let rows = (files.len() + cols - 1) / cols
+    let o = geo.Image { w: (cols * c).to_u32(), h: (rows * (c + 22)).to_u32(), pixels: Vec.filled(cols * c * rows * (c + 22) * 4, 34u8) }
+    for i in 0..files.len() {
+        let m = image.decode(std.sys.Fs.read(files[i]) ?? [], image.Caps {}) catch { _ => {
+            say("cannot read ${files[i]}")
+            continue
+        } }
+        let (x0, y0) = (i % cols * c, i / cols * (c + 22))
+        let t = shrunk(m, 0, 0, m.w.to_u64(), m.h.to_u64(), c)
+        for y in 0..c { for x in 0..c { for k in 0..3u64 { o.pixels[((y0 + y) * cols * c + x0 + x) * 4 + k] = t[(y * c + x) * 4 + k] } } }
+        let name = files[i].split("/")
+        let label = name[name.len() - 1].replace(".png", "").replace("_", " ")
+        // Long names are written smaller, so that they stay under their picture.
+        let _ = model.write_text(mut o, label, x0.to_f32() + 5.0, (y0 + c).to_f32() + 5.0, std.f32.min(12.0, (c.to_f32() - 8.0) / (0.98 * label.len().to_f32())), math.Vec3.splat(0.85))
+    }
+    for i in 0..o.pixels.len() / 4 { o.pixels[i * 4 + 3] = 255 }
+    save(a[1], small_png(o))
+    0
+}

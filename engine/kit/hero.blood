@@ -1,0 +1,142 @@
+namespace kit
+
+/// A person with a body in the physics world: walks, runs, jumps, and is drawn between ticks.
+pub struct Hero {
+    pub body: phys.Character
+    /// Facing in radians about +Y; 0 looks along -Z.
+    pub yaw: f32 = 0.0
+    /// Metres per second.
+    pub walk: f32 = 2.2
+    pub run: f32 = 5.4
+    /// In first person nobody sees it.
+    pub hidden: bool = false
+    pub look: Actor
+    walker: anim.Walker = anim.Walker {}
+    fall: anim.Anim
+    was: math.Vec3
+    /// 0 on the ground, 1 fully in the falling pose, and seconds in the air.
+    lift: f32 = 0.0
+    air: f32 = 0.0
+}
+/// A generated person ready to draw.
+pub struct Actor {
+    pub model: u32
+    pub rig: anim.Rig
+    pub pose: Vec<anim.Xf>
+    pub world: Vec<anim.Xf>
+    skin: Vec<math.Mat4>
+    /// A character of `cast` in the same pose, or none: its face, cloak and hair move by themselves.
+    dressed: Vec<cast.Actor> = []
+    /// Metres from the camera, which chooses the level of detail of a dressed one.
+    far: f32 = 0.0
+}
+pub fn Actor.new(mut b: gfx.Batch, d: anim.HumanDesc) -> Actor needs { rhi.Host } {
+    let c = d.make()
+    let a = Actor { model: b.add(c.model), pose: c.rig.rest.clone(), world: c.rig.rest.clone(), skin: Vec.filled(c.rig.skin.len(), math.Mat4.IDENTITY), rig: c.rig }
+    // Stands before its first tick: a title screen shows people that nobody has moved yet.
+    let w = anim.Walker {}
+    w.tick(a.rig, anim.Move { forward: 0.0 }, TICK, mut a.pose, mut a.world, { _x, _z => 0.0 })
+    a
+}
+/// A finished character of `cast`.
+pub fn Actor.dress(mut b: gfx.Batch, move c: cast.Cast) -> Actor needs { rhi.Host } {
+    let a = cast.Actor.new(mut b, c)
+    Actor { model: a.models[0], pose: a.cast.rig.rest.clone(), world: a.cast.rig.rest.clone(), skin: a.skin.clone(), rig: a.cast.rig.clone(), dressed: [a] }
+}
+/// Lets what a dressed one wears and its face follow the pose. Call once a tick, after the pose is final.
+pub fn Actor.settle(mut a: Actor, pos: math.Vec3, yaw: f32) {
+    for c in mut a.dressed {
+        c.walker.at = pos
+        c.walker.yaw = yaw
+        c.pose = a.pose.clone()
+        c.finish(cast.Act {}, TICK)
+    }
+}
+pub fn Actor.draw(mut a: Actor, mut b: gfx.Batch, at: math.Mat4) {
+    for c in a.dressed {
+        let h = a.far / c.cast.height
+        let level: u64 = if h < c.levels[0] { 0 } else if h < c.levels[1] { 1 } else { 2 }
+        return b.push_skinned(c.models[std.num.min(level, c.models.len() - 1)], at, c.skin)
+    }
+    a.rig.palette(a.world, mut a.skin)
+    b.push_skinned(a.model, at, a.skin)
+}
+
+pub fn Hero.new(mut k: Kit, mut w: phys.World, d: anim.HumanDesc, pos: math.Vec3, yaw: f32) -> Hero needs { rhi.Host } {
+    Hero.of(mut w, Actor.new(mut k.batch, d), d.height, pos, yaw)
+}
+/// A finished character of `cast` as the hero: "ranger", "explorer"; `cast.names()` lists them. A name or a part that `cast` does not
+/// know is told in the log, and a plain person comes instead.
+pub fn Hero.cast(mut k: Kit, mut w: phys.World, name: str, looks: cast.Options, pos: math.Vec3, yaw: f32) -> Hero needs { rhi.Host, rhi.Plat } {
+    let who = cast.make(name, looks) catch { cast.Bad { why } => {
+        app.log("hero: $why")
+        return Hero.new(mut k, mut w, anim.HumanDesc {}, pos, yaw)
+    } }
+    let tall = who.height
+    Hero.of(mut w, Actor.dress(mut k.batch, who), tall, pos, yaw)
+}
+fn Hero.of(mut w: phys.World, move look: Actor, height: f32, pos: math.Vec3, yaw: f32) -> Hero {
+    let fall = anim.clip(look.rig, "fall") catch { anim.Bad { .. } => anim.bake_stride(look.rig, "fall", anim.Move { forward: 0.0 }) }
+    let body = w.character(phys.CharacterDesc { pos, height, radius: height * 0.19 })
+    Hero { body, yaw, look, fall, was: pos }
+}
+/// Puts it somewhere at once, standing still.
+pub fn Hero.place(mut h: Hero, mut w: phys.World, pos: math.Vec3, yaw: f32) {
+    h.body.teleport(mut w, pos)
+    h.yaw = yaw
+    h.was = pos
+    h.walker = anim.Walker { at: pos, yaw }
+}
+/// One tick: `go` is where to in the world, no longer than 1. `turn` turns it to face where it goes. Call before `World.step`.
+pub fn Hero.step(mut h: Hero, mut w: phys.World, go: math.Vec3, fast: bool, jump: bool, turn: bool) {
+    h.was = h.body.pos
+    let speed = if fast { h.run } else { h.walk }
+    let before = h.body.pos
+    h.body.step(mut w, phys.Walk { go: go.scale(speed), jump })
+    let old = h.yaw
+    h.yaw += h.body.turned
+    if turn && go.length() > 0.05 { h.yaw += seq.wrap(seq.yaw_of(go) - h.yaw).clamp(-14.0 * TICK, 14.0 * TICK) }
+    // Legs follow what the body really did, so nobody runs on the spot at a wall.
+    let v = h.body.pos.sub(before).scale(1.0 / TICK)
+    let (f, r) = (seq.heading(h.yaw, 0.0), math.Vec3.new(h.yaw.cos(), 0.0, -(h.yaw.sin())))
+    let feet = h.body.pos
+    let legs = anim.Move { forward: v.dot(f).clamp(-4.0, 9.0), right: v.dot(r).clamp(-4.0, 4.0), turn: (seq.wrap(h.yaw - old) / TICK).clamp(-6.0, 6.0) }
+    h.walker.at = math.Vec3.new(before.x, feet.y, before.z)
+    h.walker.yaw = old
+    h.walker.grip = 30.0
+    let me = h.body.body
+    let grounded = h.body.grounded
+    h.walker.tick(h.look.rig, legs, TICK, mut h.look.pose, mut h.look.world, { x, z =>
+        // The ground under each foot; stairs and slopes, not walls or drops.
+        if grounded { match w.ray(math.Vec3.new(x, feet.y + 0.4, z), math.Vec3.NEG_Y, 0.8, phys.Filter { skip: me }) { .Some(q) => q.pos.y, .None => feet.y } } else { feet.y }
+    })
+    h.air = if grounded { 0.0 } else { h.air + TICK }
+    h.lift = if h.air > 0.08 { (h.lift + TICK * 8.0).min(1.0) } else { (h.lift - TICK * 7.0).max(0.0) }
+    if h.lift > 0.0 {
+        let up: Vec<anim.Xf> = h.look.pose.clone()
+        h.fall.sample(h.air, mut up)
+        anim.blend(mut h.look.pose, up, h.lift)
+        anim.to_world(h.look.rig, h.look.pose, mut h.look.world)
+    }
+    h.look.settle(h.body.pos, h.yaw)
+}
+/// Between the last two ticks.
+pub fn Hero.at(h: Hero, alpha: f32) -> math.Vec3 { h.was.lerp(h.body.pos, alpha) }
+pub fn Hero.draw(mut h: Hero, mut k: Kit) {
+    if h.hidden { return }
+    let at = h.at(k.alpha())
+    h.look.far = k.view.eye.distance(at)
+    h.look.draw(mut k.batch, math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(h.yaw), at))
+}
+/// What a camera follows.
+pub fn Hero.subject(h: Hero, alpha: f32) -> seq.Subject {
+    seq.Subject { pos: h.at(alpha), yaw: h.yaw, size: math.Vec3.new(0.6, h.body.d.height, 0.4), vel: h.body.vel, grounded: h.body.grounded }
+}
+/// Points the kit's camera at the hero, kept out of walls. Call after the ticks.
+pub fn Hero.film(h: Hero, mut k: Kit, w: phys.World) {
+    let skip = h.body.body
+    k.follow([h.subject(k.alpha())], { from, dir, max => w.ray(from, dir, max, phys.Filter { skip, movers: false }) })
+    k.agent.player(h.body.pos, h.yaw)
+}
+/// True when both feet have just come down hard enough to hear.
+pub fn Hero.steps(h: Hero) -> bool { h.body.grounded && h.body.vel.length() > 0.8 && h.walker.contacts != 3 && h.walker.contacts != 0 }

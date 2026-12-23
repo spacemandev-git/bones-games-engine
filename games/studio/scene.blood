@@ -1,0 +1,132 @@
+namespace studio
+
+/// A scene file with what the critic needs to know about it.
+struct Set { editor: scene.Editor, schemas: scene.Schemas, folder: str, boxes: Vec<(str, math.Aabb)> = [], missing: Vec<str> = [], problems: str = "" }
+
+fn open_set(path: str) -> Option<Set> needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    let text = read(path)
+    if text.is_empty() {
+        say("cannot read $path")
+        return .None
+    }
+    let s = kit.schemas()
+    let d = scene.parse(text, s)
+    let parts = path.split("/")
+    let folder = std.text.join(parts.slice(0, parts.len() - 1), "/")
+    let bad = scene.problems_text(d.problems)
+    for f in d.includes() { d.link(scene.parse(read("$folder/$f"), s)) }
+    let fine = d.problems.is_empty()
+    let o = Set { editor: scene.Editor.new(d, s.clone()), schemas: s, folder, problems: if fine { "" } else { bad } }
+    o.measure()
+    .Some(o)
+}
+/// Measures every model file the scene names.
+fn Set.measure(mut o: Set) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    for i in o.editor.doc.flatten(o.schemas).items { for b in i.blocks {
+        if !b.has("file") { continue }
+        let f = b.raw("file").to_owned()
+        if o.missing.contains(f) || (b.word != "model" && !(std.sys.Fs.exists("${o.folder}/$f") ?? false) && !o.missing.contains(f)) {
+            o.missing.push(f)
+            continue
+        }
+        if b.word != "model" { continue }
+        let known = false
+        for q in o.boxes { if q.0 == f { known = true } }
+        if known { continue }
+        if !(std.sys.Fs.exists("${o.folder}/$f") ?? false) {
+            o.missing.push(f)
+            continue
+        }
+        if f.ends_with(".txt") {
+            let k = model.build_text(read("${o.folder}/$f"), b.raw("with").to_owned()) catch { model.Bad { text } => {
+                say("$f: $text")
+                continue
+            } }
+            o.boxes.push((f, k.bounds()))
+        } else {
+            let m = (gltf.read_any(f, std.sys.Fs.read("${o.folder}/$f") ?? [], gltf.Options {}) catch { gltf.Error { .. } => {
+                say("$f cannot be read")
+                continue
+            } }).model
+            gltf.turn(mut m)
+            let (lo, hi) = (math.Vec3.splat(1.0e9), math.Vec3.splat(-1.0e9))
+            for q in gltf.baked(m) {
+                let c = q.bounds()
+                lo = lo.min(c.min)
+                hi = hi.max(c.max)
+            }
+            o.boxes.push((f, math.Aabb { min: lo, max: hi }))
+        }
+    } }
+}
+fn find_box(all: [(str, math.Aabb)], f: str) -> Option<math.Aabb> {
+    for q in all { if q.0 == f { return .Some(q.1) } }
+    .None
+}
+/// Applies the layout rules and works the scene out.
+fn Set.build(mut o: Set) -> scene.Built needs { std.sys.Stdio } {
+    let l = kit.land_of(o.editor.doc.flatten(o.schemas), o.schemas)
+    let boxes = o.boxes.clone()
+    let bad: Vec<scene.Problem> = []
+    let _ = o.editor.settle({ m => find_box(boxes, m) }, { x, z => l.height(x, z) }, mut bad)
+    for p in bad { say(p.text()) }
+    let b = o.editor.doc.build(o.schemas, { m => find_box(boxes, m) }, { x, z => l.height(x, z) })
+    for p in b.flat.problems { say(p.text()) }
+    b
+}
+fn Set.judge(o: Set, b: scene.Built) -> Vec<scene.Finding> {
+    let l = kit.land_of(b.flat, o.schemas)
+    let gone = o.missing.clone()
+    scene.criticise(o.editor.doc, o.schemas, b, { x, z => l.height(x, z) }, { f => !gone.contains(f) }, { p, q => b.walk.reaches(p, q) }, scene.Taste {})
+}
+fn Set.map(o: Set, b: scene.Built, out: str) needs { std.sys.Fs, std.sys.Stdio } {
+    let l = kit.land_of(b.flat, o.schemas)
+    let c = math.Vec3.splat(0.12)
+    for i in b.flat.items { if i.block("terrain") is .Some(t) { c = o.schemas.color(t, "color") } }
+    save(out, b.map(o.editor.doc, o.schemas, { x, z => l.height(x, z) }, c, scene.MapView {}).png())
+}
+fn scenes(a: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    if a[1] == "blocks" {
+        say(kit.schemas().reference())
+        return 0
+    }
+    if a[1] == "guide" {
+        say("${scene.OPS_HELP}\n${scene.PLACE_HELP}")
+        return 0
+    }
+    let .Some(o) = open_set(a[2]) else { return 1 }
+    if a[1] == "edit" || a[1] == "fix" {
+        let b = o.build()
+        let ops = if a[1] == "edit" { read(a[3]) } else { scene.fixes_text(o.judge(b)) }
+        if ops.trim().is_empty() {
+            say("nothing to change")
+            return 0
+        }
+        let r = o.editor.apply_text("tool", o.editor.rev, ops)
+        say(r.text)
+        if !r.ok { return 1 }
+        o.measure()
+        let c = o.build()
+        say(scene.delta(b.flat, c.flat).text(b.flat, c.flat))
+        say(scene.findings_text(o.judge(c)))
+        o.map(c, a[4])
+        save(a[5], std.bytes.of_str(o.editor.doc.text()))
+        return 0
+    }
+    let b = o.build()
+    if !o.problems.is_empty() { say(o.problems) }
+    if a[1] == "near" {
+        say(b.near(a[3], number(a[5], 3.0)))
+        return 0
+    }
+    if a[1] == "outline" {
+        say(b.outline(o.editor.doc))
+        return 0
+    }
+    let found = o.judge(b)
+    say("${b.flat.items.len()} things, ${b.solids.all.len()} solids\n${scene.findings_text(found)}")
+    o.map(b, a[4])
+    let wrong = !o.problems.is_empty()
+    for f in found { if f.severity == .Error { wrong = true } }
+    if wrong { 1 } else { 0 }
+}

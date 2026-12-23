@@ -45,13 +45,34 @@ pub fn offline(dir: str, only: str) needs { rhi.Plat } {
         }
         o.sheet("described", clips, 4)
     }
+    if only.is_empty() || only == "voices" {
+        let clips: Vec<mixer.Clip> = []
+        for n in mixer.TALKERS { if mixer.Talker.preset(n, 1) is .Some(t) {
+            let line = t.say("Hello, traveller! Did you see the old bridge?")
+            for w in line.words { o.report.push("$n ${w.from}..${w.to} at ${w.t} to ${w.end}\n") }
+            line.clip.name = "say_$n"
+            clips.push(move line.clip)
+        } }
+        o.sheet("voices", clips, 3)
+        clips.clear()
+        for (name, text) in [("plain", "You will come with me."), ("ask", "You will come with me?"), ("shout", "You will come with me!"), ("trail", "You will come with me...")] {
+            let line = mixer.Talker { seed: 3 }.say(text)
+            line.clip.name = "tune_$name"
+            clips.push(move line.clip)
+        }
+        for (name, f) in [("happy", mixer.Feeling.Happy), ("sad", mixer.Feeling.Sad), ("angry", mixer.Feeling.Angry), ("tired", mixer.Feeling.Tired), ("scared", mixer.Feeling.Scared)] {
+            let line = mixer.Talker { feeling: f, seed: 3 }.say("You will come with me.")
+            line.clip.name = "feels_$name"
+            clips.push(move line.clip)
+        }
+        o.sheet("melodies", clips, 3)
+    }
     if only.is_empty() || only == "motors" { o.sheet("motors", motors(), 2) }
     if only.is_empty() || only == "space" { o.sheet("space", spaces(), 2) }
     if only.is_empty() || only == "music" {
         let clips: Vec<mixer.Clip> = []
-        let names = ["calm", "happy", "sad", "tense", "epic", "mystery", "action", "playful"]
-        for k in 0..8u64 {
-            let song = mixer.compose(mixer.SongDesc { mood: MOODS[k], key: (k * 5 % 12).to_u32(), seed: 1 })
+        for k in 0..mixer.MOODS.len() {
+            let song = mixer.compose(mixer.SongDesc { mood: mixer.MOODS[k], key: (k * 5 % 12).to_u32(), seed: 1 })
             o.report.push(song.text())
             let m = mixer.Mixer.new()
             let v = m.play_music(mixer.Player.new(move song))
@@ -67,16 +88,42 @@ pub fn offline(dir: str, only: str) needs { rhi.Plat } {
             let x: Vec<f32> = Vec.filled(48000 * 4, 0.0f32)
             m.render(mut x)
             for y in x { parts.push(y) }
-            clips.push(mixer.Clip.from_interleaved("music_${names[k]}", parts))
+            clips.push(mixer.Clip.from_interleaved("music_${mixer.MOODS[k].name()}", parts))
         }
         // Songs also as QOA, a fifth of the size.
         for c in clips { o.save("${c.name}.qoa", mixer.qoa_encode(c)) }
-        o.sheet("music", clips, 1)
+        o.sheet("music", clips[0..8], 1)
+        o.sheet("music_styles", clips[8..clips.len()], 1)
     }
+    if only.is_empty() || only == "changes" { o.sheet("changes", changes(), 1) }
     o.save("report.txt", o.report)
 }
+/// Every stinger over one song, then every way from one song to another; the change is asked for at 4 seconds.
+fn changes() -> Vec<mixer.Clip> {
+    let out: Vec<mixer.Clip> = []
+    let m = mixer.Mixer.new()
+    let v = m.play_music(mixer.Player.new(mixer.compose(mixer.SongDesc { mood: .Happy, seed: 1 })))
+    let parts: Vec<f32> = []
+    for n in mixer.STINGERS {
+        let x: Vec<f32> = Vec.filled(96000 * 5, 0.0f32)
+        if mixer.Stinger.preset(n) is .Some(s) { let _ = m.sting(v, s, .Bar) }
+        m.render(mut x)
+        for y in x { parts.push(y) }
+    }
+    out.push(excerpt("stingers", parts))
+    for (name, how, to) in [("cut", mixer.How.Cut, mixer.Mood.Action), ("fade", mixer.How.Fade, mixer.Mood.Funk), ("fill", mixer.How.Fill, mixer.Mood.Tavern), ("rise", mixer.How.Rise, mixer.Mood.Epic)] {
+        let m = mixer.Mixer.new()
+        let v = m.play_music(mixer.Player.new(mixer.compose(mixer.SongDesc { mood: .Happy, seed: 1 })))
+        m.intensity(v, 0.7)
+        let x: Vec<f32> = Vec.filled(96000 * 20, 0.0f32)
+        m.render(mut x[0..96000 * 4])
+        let _ = m.change_music(v, mixer.Player.new(mixer.compose(mixer.SongDesc { mood: to, key: 7, seed: 2 })), mixer.Change { how })
+        m.render(mut x[96000 * 4..96000 * 20])
+        out.push(excerpt("change_$name", x))
+    }
+    out
+}
 
-const MOODS: [mixer.Mood; 8] = [mixer.Mood.Calm, mixer.Mood.Happy, mixer.Mood.Sad, mixer.Mood.Tense, mixer.Mood.Epic, mixer.Mood.Mystery, mixer.Mood.Action, mixer.Mood.Playful]
 /// Every vehicle: idle, a pull through the revs, a lift, and for cars a skid.
 fn motors() -> Vec<mixer.Clip> {
     let out: Vec<mixer.Clip> = []
@@ -100,15 +147,16 @@ fn motors() -> Vec<mixer.Clip> {
     }
     out
 }
-/// Things only placement does: a fly-past, a walk into a hall, a wall between, a circle round the head.
+/// Things only placement does: a fly-past, a walk into a hall, a wall between, a circle round the head, one over and under it, a walk past a wall's end.
 fn spaces() -> Vec<mixer.Clip> {
     let out: Vec<mixer.Clip> = []
-    for k in 0..4u64 {
+    for k in 0..6u64 {
         let m = mixer.Mixer.new()
         let tone = m.add_recipe(mixer.Recipe { name: "tone", loops: true, seconds: 2.0, layers: [mixer.Layer { kind: .Saw, freq: 440.0, sustain: 1.0, low: 5000.0 }, mixer.Layer { kind: .Noise, color: 1.0, sustain: 1.0, gain: 0.25 }] })
+        let hiss = m.add_recipe(mixer.Recipe { name: "hiss", loops: true, seconds: 3.0, layers: [mixer.Layer { kind: .Noise, sustain: 1.0 }] })
         let hit = m.add_recipe(mixer.Sfx.describe("wooden knock"))
         if k == 1 { m.zones = [mixer.ReverbZone { pos: math.Vec3.new(0.0, 0.0, -40.0), half: math.Vec3.new(15.0, 12.0, 25.0), fade: 6.0, room: mixer.Room { size: math.Vec3.new(30.0, 16.0, 50.0), walls: geo.ROCK, floor: geo.ROCK, soft: 0.0 } }] }
-        let v = if k == 1 { mixer.Voice {} } else { m.play(tone, mixer.Play { looped: true, place: .Some(mixer.Place { near: 4.0, far: 200.0 }) }) }
+        let v = if k == 1 { mixer.Voice {} } else { m.play(if k >= 4 { hiss } else { tone }, mixer.Play { looped: true, place: .Some(mixer.Place { near: 4.0, far: 200.0 }) }) }
         let all: Vec<f32> = Vec.filled(48000 * 16, 0.0f32)
         for i in 0..480u64 {
             let t = i.to_f32() / 60.0
@@ -123,9 +171,17 @@ fn spaces() -> Vec<mixer.Clip> {
                 m.occlude({ _, _ => shut })
             }
             if k == 3 { m.move_to(v, math.Vec3.new((t * 0.785).sin() * 5.0, 0.0, -(t * 0.785).cos() * 5.0), math.Vec3.ZERO) }
+            // From ahead up over the head, down behind, and back under the feet.
+            if k == 4 { m.set_place(v, mixer.Place { pos: math.Vec3.new(0.0, (t * 0.785).sin() * 5.0, -(t * 0.785).cos() * 5.0), near: 4.0, reverb: 0.0 }) }
+            // The wall runs from x = 0 far to the left; the walk goes from behind it into the open and back.
+            if k == 5 {
+                m.listener.pos = math.Vec3.new(-7.0 + 11.0 * (t * 0.393).sin(), 1.7, 0.0)
+                m.set_place(v, mixer.Place { pos: math.Vec3.new(-7.0, 1.7, -8.0), near: 4.0, reverb: 0.2 })
+                m.bend { a, b => if (a.z + 4.0) * (b.z + 4.0) < 0.0 && a.x + (b.x - a.x) * (a.z + 4.0) / (a.z - b.z) < 0.0 { 1.0 } else { 0.0 } }
+            }
             m.render(mut all[i * 1600..(i + 1) * 1600])
         }
-        out.push(excerpt(["fly_past", "into_a_hall", "behind_a_wall", "round_the_head"][k], all))
+        out.push(excerpt(["fly_past", "into_a_hall", "behind_a_wall", "round_the_head", "over_the_head", "round_a_corner"][k], all))
     }
     out
 }

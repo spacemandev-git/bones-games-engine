@@ -1,0 +1,118 @@
+// Running games for the playtester. Starting a game costs seconds, playing a minute of it milliseconds, so a few processes
+// are used again and again: a game whose `main` calls agent.rewind keeps copies of itself and goes back to them; any
+// other is started ahead of need and used once.
+import { freemem } from 'node:os'
+import { Refusal } from './core.mjs'
+import { start, Link, forget, readLog } from './link.mjs'
+import { EV } from './script.mjs'
+
+export const EVERY = 6, SIZE = '320x180', KEEP = 10
+/// Gamepad input beside key codes: 1000 + button, 2000 + axis * 2 (towards -1) or + 1 (towards 1).
+export const PAD = 1000, AXIS = 2000
+const press = k => k >= AXIS ? { kind: EV.axis, code: k - AXIS >> 1, x: k & 1 ? 1 : -1 } : k >= PAD ? { kind: EV.pad, code: k - PAD, x: 1 } : { kind: EV.down, code: k }
+const release = k => k >= AXIS ? { kind: EV.axis, code: k - AXIS >> 1, x: 0 } : k >= PAD ? { kind: EV.pad, code: k - PAD, x: 0 } : { kind: EV.up, code: k }
+/// Follows what is held down through a list of events.
+function hold(set, e) {
+  if (e.kind === EV.down) set.add(e.code); else if (e.kind === EV.up) set.delete(e.code)
+  else if (e.kind === EV.pad) e.x ? set.add(PAD + e.code) : set.delete(PAD + e.code)
+  else if (e.kind === EV.axis) { set.delete(AXIS + e.code * 2); set.delete(AXIS + e.code * 2 + 1); if (e.x) set.add(AXIS + e.code * 2 + (e.x > 0 ? 1 : 0)) }
+  return set
+}
+export const heldAt = h => h.events.reduce((s, e) => e.t < h.t ? hold(s, e) : s, new Set())
+/// A history with everything let go at its last tick.
+export const released = h => ({ events: [...h.events.filter(e => e.t < h.t), ...[...heldAt(h)].map(k => ({ x: 0, y: 0, ...release(k), t: h.t - 1 }))], t: h.t })
+/// Stands for the input before tick `t`: equal texts, equal pasts.
+const past = (events, t) => events.filter(e => e.t < t).map(e => `${e.t}:${e.kind}:${e.code}:${e.x}:${e.y}`).join(' ')
+
+/// One process. `saves` are its copies: the tick, the input that led there, when last used.
+class Host {
+  constructor(w) { this.w = w; this.saves = []; this.used = 0; this.t = 0; this.p = start(w.session, w.game, { exe: w.exe, web: w.webDir, size: SIZE, env: w.env, paused: true, idle: 600, lazy: true }); this.born = Date.now(); w.runs.add(this.p.r); this.up = this.boot(); this.up.catch(() => {}) }
+  async boot() {
+    this.link = await Link.open(this.p.r, { dead: () => this.p.code !== undefined }); this.first = await this.link.ask('state')
+  }
+  /// Plays the first tick, which most games spend on loading, and tries to keep a copy of it.
+  async ready() {
+    if (this.t) return
+    this.first = await this.link.ask('step 1 none'); this.t = 1; if (this.w.copies === false) return
+    try { await this.link.ask('save 0'); this.saves = [{ t: 1, past: '', used: 0 }]; this.w.copies = true } catch (e) { if (e.gone) throw e; this.w.copies = false; if (Date.now() - this.born < 1500) this.w.lab.size = Math.max(this.w.lab.size, 4) }
+  }
+  /// The latest copy on the way to `base`.
+  best(base) { let b = -1; this.saves.forEach((s, i) => { if (s.t <= base.t && (b < 0 || s.t > this.saves[b].t) && s.past === past(base.events, s.t)) b = i }); return b }
+  async save(h) {
+    const text = past(h.events, h.t); if (this.saves.some(s => s.t === h.t && s.past === text)) return
+    let i = this.saves.length; if (i >= KEEP) { i = 1; for (let k = 2; k < KEEP; k++) if (this.saves[k].used < this.saves[i].used) i = k }
+    await this.link.ask('save ' + i); this.saves[i] = { t: h.t, past: text, used: ++this.used }
+  }
+  end() { this.link?.close(); this.w.runs.delete(this.p.r); this.w.lab.all.delete(this); forget(this.p.r) }
+}
+
+/// Lends out at most `size` processes at a time.
+export class Lab {
+  constructor(w, size) { this.w = w; this.size = size; this.all = new Set(); this.free = []; this.queue = []; this.closed = false }
+  /// More than two only where memory is plentiful or games are light: a big one takes a few hundred megabytes.
+  static room() { return process.platform === 'linux' && freemem() > 12e9 ? 4 : 2 }
+  add() { if (this.w.signal?.aborted) throw new Refusal('cancelled'); const h = new Host(this.w); this.all.add(h); return h }
+  /// A process for `base`; `fresh` asks for one that has simulated nothing yet.
+  async take(base, fresh, early) {
+    for (;;) {
+      if (this.w.signal?.aborted) throw new Refusal('cancelled')
+      for (const h of this.free.filter(h => h.p.code !== undefined)) { this.free.splice(this.free.indexOf(h), 1); h.end() }
+      const fits = h => fresh ? h.t === 0 : early ? h.t === 0 || h.best(base) >= 0 : h.t === 0 || h.saves.length || h.t === 1 && !h.used, list = this.free.filter(fits)
+      const h = list.toSorted((a, b) => { const [i, k] = [a.best(base), b.best(base)]; return (b.saves[k]?.t ?? 0) - (a.saves[i]?.t ?? 0) })[0]
+      if (h) { this.free.splice(this.free.indexOf(h), 1); return h }
+      if (this.all.size < this.size) return this.add()
+      if (this.free.length) { this.free.pop().end(); continue }
+      await new Promise(ok => this.queue.push(ok))
+    }
+  }
+  give(h) {
+    if (h.p.code !== undefined || h.link?.closed || !h.saves.length) { h.end(); if (!this.closed && this.w.copies === false && this.all.size < this.size) this.free.push(this.add()) } else this.free.push(h)
+    this.queue.shift()?.()
+  }
+  /// Stops what is idle: only fresh processes are wanted from here on, one at a time.
+  finish() { this.closed = true; for (const h of this.free.splice(0)) h.end() }
+}
+
+/// A game being played, and the input it has received. `base` is a history to replay first.
+export class Run {
+  static async open(w, base = { events: [], t: 0 }, { fresh = false } = {}) {
+    // Input in the very first tick: only a new process, or one that has been there, will do.
+    const early = base.events.some(e => e.t < 1), h = await w.lab.take(base, fresh, early), r = new Run(); r.w = w; r.host = h
+    try {
+      await h.up; if (!fresh && !early && base.t > 0) await h.ready()
+      const i = fresh ? -1 : h.best(base); let from = h.t; r.link = h.link; r.p = h.p; r.state = h.first
+      if (i >= 0) { h.saves[i].used = ++h.used; from = h.saves[i].t; await h.link.ask('load ' + i); if (base.t === from) r.state = await h.link.ask('state') }
+      h.used++; h.t = Math.max(h.t, 1); r.events = base.events.filter(e => e.t < base.t); r.t = base.t; r.held = heldAt(base); r.met = new Set()
+      if (base.t > from) { r.state = await h.link.play(r.events, base.t, { from, draw: 'none' }); w.ticks += base.t - from }
+      if (early && !fresh && i < 0 && w.copies !== false) try { await h.link.ask('save 0'); h.saves = [{ t: base.t, past: past(base.events, base.t), used: 0 }]; w.copies = true } catch (e) { if (e.gone) throw e; w.copies = false }
+      if (h.saves.length && base.t - from > 60) await r.keep()
+      return r
+    } catch (e) { r.close(); throw e }
+  }
+  get history() { return { events: [...this.events], t: this.t } }
+  /// Remembers this moment, so that coming back to it is cheap.
+  async keep() { this.kept = this.t; if (this.host.saves.length) await this.host.save(this) }
+  /// Asks the game for the way to a marker; it shows in `state.way`.
+  async guide(name) { if (this.guided !== name) { this.guided = name; await this.link.ask('way ' + name) } }
+  /// Holds exactly `keys` for n ticks.
+  step(n, keys = [], extra = []) {
+    const want = new Set(keys)
+    return this.send(n, [...[...this.held].filter(k => !want.has(k)).map(release), ...[...want].filter(k => !this.held.has(k)).map(press), ...extra])
+  }
+  async send(n, events) {
+    const list = events.map(e => ({ code: 0, x: 0, y: 0, ...e, t: this.t })), from = this.t
+    for (const e of list) hold(this.held, e)
+    this.events.push(...list); this.t += n; this.w.ticks += n
+    try { this.state = await this.link.ask(`step ${n} none ${list.map(e => `${e.kind}:${e.code}:${e.x}:${e.y}`).join(' ')}`) } catch (e) {
+      if (e.gone) { await Promise.race([this.p.exited, new Promise(r => setTimeout(r, 500))]); e.crash = { tick: from, code: this.p.code, log: readLog(this.p.r, 40) } } throw e
+    }
+    for (const [k, done] of Object.entries(this.state.goals)) if (done) this.met.add(k)
+    for (const [k, [count, tick, peak]] of Object.entries(this.state.cues)) { const c = this.w.cues[k] ??= { peak: 0 }; c.peak = Math.max(c.peak, peak); if (tick !== c.tick) Object.assign(c, { tick, count, history: this.history }) }
+    return this.state
+  }
+  /// Plays recorded events in pieces of at most `piece` ticks; `each` may stop it by returning true.
+  async follow(events, frames, piece, each) {
+    for (let t = 0; t < frames;) { const now = events.filter(e => e.t === t), next = Math.min(frames, t + piece, ...events.filter(e => e.t > t).map(e => e.t)); await this.send(next - t, now); t = next; if (each(this.state)) return }
+  }
+  close() { if (this.shut) return; this.shut = true; this.w.lab.give(this.host) }
+}

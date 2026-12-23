@@ -7,7 +7,7 @@ const MAX_FRAMES: u64 = 7200
 /// Ticks a `cue` has to become audible.
 const CUE_TICKS: u64 = 45
 
-@derive(Copy, Eq) priv enum Kind { Probe, Text, Tune, Command, Goal, Marker, Control, Cue }
+@derive(Copy, Eq) priv enum Kind { Probe, Text, Tune, Command, Goal, Marker, Control, Pad, Cue }
 
 /// One named thing. What the fields mean depends on `kind`.
 priv struct Named {
@@ -18,6 +18,8 @@ priv struct Named {
     lo: f64 = 0.0
     hi: f64 = 0.0
     pos: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// A goal that was reached since the last reply, even if a new round has begun.
+    met: bool = false
     /// A tool changed it: hand the value to the game at the next call.
     set: bool = false
     /// Tick of the last call, and how often it was called (cues).
@@ -42,6 +44,8 @@ pub struct Agent {
     waiting: str = ""
     draw_all: bool = false
     draw_none: bool = false
+    /// How many ticks at the end of a step are drawn.
+    tail: u64 = 1
     draw: bool = true
     /// The picture on screen shows the present state and camera.
     fresh: bool = false
@@ -53,6 +57,13 @@ pub struct Agent {
     player: Option<math.Vec3> = Option.None
     yaw: f32 = 0.0
     look: f32 = 0.0
+    heading: Option<f32> = Option.None
+    /// The marker a tool wants the way to, the way, and when to ask the game again.
+    way_to: str = ""
+    way: Vec<math.Vec3> = []
+    way_due: u64 = 0
+    /// A copy to keep or to go back to, for `main` to do.
+    asked: Wish = Wish {}
     lo: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
     hi: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
     bounded: bool = false
@@ -91,7 +102,11 @@ pub fn Agent.begin(mut s: Agent, mut a: app.App) -> bool needs { rhi.Host, rhi.P
         s.reply_state(id, a, false)
     }
     if !s.shot_id.is_empty() && s.fresh { s.take_shot(a) }
-    while s.left == 0 {
+    if s.asked.on {
+        s.asked.on = false
+        refuse("${s.asked.id}", "this game keeps no copies of itself; call agent.rewind after each frame in main")
+    }
+    while s.left == 0 && !s.asked.on {
         // Paused without a window there is nothing to animate: sleep on the link instead of drawing.
         let wait: u32 = if s.paused && a.headless && !s.web && s.shot_id.is_empty() { 50 } else { 0 }
         let n = rhi.Plat.link_recv(wait, mut s.line)
@@ -108,6 +123,11 @@ pub fn Agent.begin(mut s: Agent, mut a: app.App) -> bool needs { rhi.Host, rhi.P
     }
     if a.quit { return false }
     let old = a.dt
+    if s.asked.on {
+        // Not a frame: `main` makes or restores the copy first.
+        a.time -= old.to_f64()
+        return false
+    }
     s.hold = s.left == 0 && s.paused
     if s.hold {
         a.dt = 0.0
@@ -116,12 +136,12 @@ pub fn Agent.begin(mut s: Agent, mut a: app.App) -> bool needs { rhi.Host, rhi.P
         a.input.clear_edges()
         s.draw = true
     } else {
-        for e in s.queue { a.input.apply(e) }
+        for e in s.queue { a.feed(e) }
         s.queue.clear()
         if s.left > 0 {
             s.left -= 1
             a.dt = STEP
-            s.draw = s.draw_all || s.left == 0 && !s.draw_none
+            s.draw = s.draw_all || s.left < s.tail && !s.draw_none
         } else {
             s.draw = true
             a.dt *= s.speed
@@ -212,6 +232,7 @@ pub fn Agent.goal(mut s: Agent, name: str, done: bool) {
     if !s.on { return }
     let i = s.find(.Goal, name)
     s.items[i].x = if done { 1.0 } else { 0.0 }
+    s.items[i].met = s.items[i].met || done
 }
 /// A named place. A marker that is not repeated each frame disappears.
 pub fn Agent.marker(mut s: Agent, name: str, pos: math.Vec3) {
@@ -238,6 +259,23 @@ pub fn Agent.control(mut s: Agent, name: str, key: u32) {
     let i = s.find(.Control, name)
     s.items[i].x = key.to_f64()
 }
+/// Names the gamepad button (`logic.Pad`, 0..14) of a control, so the playtester checks that it does what its key does.
+pub fn Agent.pad(mut s: Agent, name: str, button: u32) {
+    if !s.on { return }
+    let i = s.find(.Pad, name)
+    s.items[i].x = button.to_f64()
+}
+/// Where "forward" leads when that is not where the player faces: the heading of the camera, as in `player`.
+pub fn Agent.heading(mut s: Agent, yaw: f32) { s.heading = .Some(yaw) }
+/// The marker a tool wants to walk to and its place, about twice a second while one does. Answer with `way`.
+pub fn Agent.wants_way(mut s: Agent) -> Option<(str, math.Vec3)> {
+    if !s.on || s.way_to.is_empty() || s.tick < s.way_due { return .None }
+    s.way_due = s.tick + 30
+    for i in s.items { if i.kind == .Marker && i.name == s.way_to && i.seen + 1 >= s.tick { return .Some((i.name.clone(), i.pos)) } }
+    .None
+}
+/// The way on foot from the player to a marker, corner by corner: the playtester follows it. Empty when there is none.
+pub fn Agent.way(mut s: Agent, name: str, points: [math.Vec3]) { if s.on && name == s.way_to { s.way = [p for p in points] } }
 /// Says the mouse turns the view, by this many radians per pixel.
 pub fn Agent.mouse_look(mut s: Agent, radians_per_pixel: f32) { s.look = radians_per_pixel }
 /// The box the player must stay in. Leaving it is reported as falling out of the world.
@@ -309,6 +347,8 @@ fn Agent.request(mut s: Agent, text: str, mut a: app.App) needs { rhi.Host, rhi.
         s.paused = true
         s.draw_all = mode == "all"
         s.draw_none = mode == "none"
+        // Exposure, clouds and other things that settle over time need some frames before a picture.
+        s.tail = if mode == "settle" { 24 } else { 1 }
         s.slow_ms = 0.0
         s.add_events(events)
     } else if verb == "input" {
@@ -343,6 +383,13 @@ fn Agent.request(mut s: Agent, text: str, mut a: app.App) needs { rhi.Host, rhi.
             }
         }
         refuse(id, "no command named '${arg}'. Commands: ${s.names(.Command)}")
+    } else if verb == "way" {
+        s.way_to = arg.clone()
+        s.way.clear()
+        s.way_due = 0
+        send(id, "")
+    } else if verb == "save" || verb == "load" {
+        s.asked = Wish { on: true, save: verb == "save", id: std.num.parse_u64(id) ?? 0, slot: std.num.parse_u64(arg) ?? 0 }
     } else if verb == "camera" {
         s.fresh = false
         if arg == "off" {
@@ -373,7 +420,7 @@ fn Agent.request(mut s: Agent, text: str, mut a: app.App) needs { rhi.Host, rhi.
         a.quit = true
         send(id, "")
     } else {
-        refuse(id, "unknown verb '${verb}'. Verbs: state step input pause resume speed set call camera shot profile quit")
+        refuse(id, "unknown verb '${verb}'. Verbs: state step input pause resume speed set call way save load camera shot profile quit")
     }
 }
 /// Splits off the first word.
@@ -408,9 +455,23 @@ fn Agent.reply_state(mut s: Agent, id: str, a: app.App, full: bool) needs { rhi.
         for v in [p.x, p.y, p.z, s.yaw] { push_num(mut o, v.to_f64()) }
         o.push("]")
     }
+    if s.heading is .Some(h) {
+        o.push(",\"heading\":")
+        push_num(mut o, h.to_f64())
+    }
+    if s.way.len() > 0 {
+        o.push(",\"way\":[")
+        for p in s.way {
+            o.push(if o.ends_with("]") { ",[" } else { "[" })
+            for v in [p.x, p.y, p.z] { push_num(mut o, v.to_f64()) }
+            o.push("]")
+        }
+        o.push("]")
+    }
     s.push_items(mut o, "values") { i => i.kind == .Probe || i.kind == .Tune }
     s.push_items(mut o, "notes") { i => i.kind == .Text }
     s.push_items(mut o, "goals") { i => i.kind == .Goal }
+    for i in 0..s.items.len() { s.items[i].met = false }
     s.push_items(mut o, "markers") { i => i.kind == .Marker && i.seen + 1 >= s.tick }
     s.push_items(mut o, "cues") { i => i.kind == .Cue }
     o.push(",\"audio\":[${s.heard}")
@@ -425,6 +486,7 @@ fn Agent.reply_state(mut s: Agent, id: str, a: app.App, full: bool) needs { rhi.
         }
         s.push_items(mut o, "commands") { i => i.kind == .Command }
         s.push_items(mut o, "controls") { i => i.kind == .Control }
+        s.push_items(mut o, "pads") { i => i.kind == .Pad }
         s.push_items(mut o, "ranges") { i => i.kind == .Tune }
     }
     send(id, o)
@@ -443,7 +505,7 @@ fn Agent.push_items(s: Agent, mut o: str, key: str, pick: |Named| -> bool from {
         }
         match i.kind {
             .Text => quote(mut o, i.text)
-            .Goal => o.push(if i.x > 0.5 { "true" } else { "false" })
+            .Goal => o.push(if i.x > 0.5 || i.met { "true" } else { "false" })
             .Marker => {
                 o.push("[")
                 for v in [i.pos.x, i.pos.y, i.pos.z] { push_num(mut o, v.to_f64()) }

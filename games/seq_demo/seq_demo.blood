@@ -3,7 +3,7 @@
 /// Keys: 1 plays the film, 2 to 0, - and = pick a rig, Tab goes to the next. WASD walks or drives, arrows or the
 /// mouse with the button down look, the wheel zooms, Space jumps, E shakes the camera, Q kicks the lens.
 /// Settings: BONES_RIG=orbit, BONES_TIME=8 (hold the film there), BONES_VIDEO=out.avi, BONES_SHEET=out.png, BONES_FRAMES_DIR=dir/,
-/// BONES_SUB=8, BONES_FPS=24, BONES_COMPARE=1 (two timings side by side), BONES_CRITIC=1 (print the critic's report and stop).
+/// FILM=file (another film for this set), BONES_SUB=8, BONES_FPS=24, BONES_COMPARE=1 (two timings side by side), BONES_CRITIC=1 (print the critic's report and stop).
 namespace seq_demo
 
 const FILM: str = """
@@ -23,9 +23,10 @@ move hero ahead ground
   12.6 at 0.4 0 24.6
 move queen ground
   0 at 2.2 0 21.8 turn 146
-anim queen
-  0 idle
-  12.6 bow for 2.2
+float bow
+  12.6 0 flat
+  13.7 1 flat
+  14.8 0
 bars
   0 0.115
 fade
@@ -39,12 +40,27 @@ float sun
 say
   1.2 "Seven winters on the road." for 2.6
   9   "The lamps were lit." for 2
+say herald
+  12.7 "Welcome home!" for 1.4
+say queen
   14.6 "You are late, sister." for 1.9
+move herald ground
+  0 at 3.2 0 16.2 turn 172
+anim herald
+  0 idle
+  12.4 bow blend 0.3
+  16.4 cheer blend 0.3
 sound
-  0.2 wind for 19 gain 0.4
-  14.6 queen_line
-event
-  12.6 queen_bows
+  0 theme gain 0.8
+  0.2 wind for 19 gain 0.5 blend 1.5
+sound queen
+  0 crickets for 17 gain 0.3
+  12.8 beads gain 0.6
+sound palace
+  16.6 bell
+effect palace
+  16.8 fireworks
+  18.2 fireworks
 """
 const TIMING_A: str = "over the hero's shoulder at the queen, slightly low angle, slow push in"
 const TIMING_B: str = "over the hero's shoulder at the queen, slightly low angle, hold for 1 second, then push in fast"
@@ -72,8 +88,27 @@ pub struct Game {
     step: f32 = 0.0
     grounded: bool = true
     tape: Vec<seq.Recorder> = []
+    stage: theatre.Stage = theatre.Stage {}
+    mix: mixer.Mixer
+    fx: vfx.Vfx
+    /// Film ticks the effects have done.
+    burnt: u32 = 0
+    /// Depth of field live.
+    shallow: bool = true
+    /// Films close the gaps between their subframes.
+    fills: bool = true
+    herald: Herald
     cpu_ns: u64 = 0
+    /// Fastest GPU time of each pass so far: opaque, late, tone, then the four of the lens.
+    least: [f32; 7] = [1000.0; 7]
     ticks: u64 = 0
+}
+/// A figure made and moved by `anim`: it plays the clips the film names.
+struct Herald { rig: anim.Rig, model: u32, pose: Vec<anim.Xf>, world: Vec<anim.Xf>, skin: Vec<math.Mat4> }
+fn Herald.new(mut b: gfx.Batch) -> Herald needs { rhi.Host } {
+    let c = anim.HumanDesc { height: 1.78, shirt: v3(0.30, 0.05, 0.06), sleeves: 1.0, trousers: v3(0.10, 0.09, 0.08), shoes: v3(0.06, 0.04, 0.03), hair_style: .Short, face: true, detail: 2 }.make()
+    let n = c.rig.len()
+    Herald { rig: c.rig.clone(), model: b.add(c.model), pose: Vec.filled(n, anim.Xf {}), world: Vec.filled(n, anim.Xf {}), skin: Vec.filled(c.rig.skin.len(), math.Mat4.IDENTITY) }
 }
 const RIGS: [str; 11] = ["orbit", "shoulder", "chase", "first", "top distance 13", "iso distance 32", "side", "fly y 9 z 42", "fixed x -9 y 6 z 30", "group", "watch"]
 const RIG_KEYS: [str; 11] = ["2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "="]
@@ -87,11 +122,18 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     f.post = gfx.Post { contrast: 1.15, saturation: 1.25, highlights: 0.85 }
     let b = gfx.Batch.new(f)
     let scene = Scene.new(mut b)
-    let actors: Vec<seq.Subject> = [seq.Subject { name: "hero", size: v3(0.56, 1.72, 0.46) }, seq.Subject { name: "queen", size: v3(0.60, 1.74, 0.55) }, seq.Subject { name: "palace", pos: v3(0.0, land(0.0, PALACE_Z), PALACE_Z), yaw: std.f32.PI, size: v3(58.0, 30.0, 30.0) }]
-    let script = read_film(FILM, actors)
-    let g = Game { app: a, frame: f, batch: b, overlay: seq.Overlay.new(), scene, script, other: read_film(FILM.replace(TIMING_A, TIMING_B), actors), actors, rig: seq.Rig.new(seq.RigDesc {}), last: seq.Rig.new(seq.RigDesc {}) }
+    let actors: Vec<seq.Subject> = [seq.Subject { name: "hero", size: v3(0.56, 1.72, 0.46) }, seq.Subject { name: "queen", size: v3(0.60, 1.74, 0.55) }, seq.Subject { name: "palace", pos: v3(0.0, land(0.0, PALACE_Z), PALACE_Z), yaw: std.f32.PI, size: v3(58.0, 30.0, 30.0) }, seq.Subject { name: "herald", size: v3(0.56, 1.78, 0.46) }]
+    let text: str = FILM
+    if app.env("FILM") is .Some(path) { if app.load_now(path) is .Some(b) { text = std.text.from_utf8(b) ?? "" } else { app.log("cannot read ${path}") } }
+    let script = read_film(text, actors)
+    let herald = Herald.new(mut b)
+    let fx = vfx.Vfx.new(f, vfx.VfxDesc { particles: 65536 })
+    let g = Game { mix: mixer.Mixer.new(), fx, herald, app: a, frame: f, batch: b, overlay: seq.Overlay.new(), scene, script, other: read_film(FILM.replace(TIMING_A, TIMING_B), actors), actors, rig: seq.Rig.new(seq.RigDesc {}), last: seq.Rig.new(seq.RigDesc {}) }
+    g.set_stage()
     g.held = env_number("BONES_TIME", -1.0)
     if app.env("BONES_RIG") is .Some(name) { for i in 0..RIGS.len() { if RIGS[i].starts_with(name) { g.pick(i.to_u32() + 1) } } }
+    if app.env("BONES_DOF") is .Some(x) { g.shallow = x != "0" }
+    if app.env("BONES_FILL") is .Some(x) { g.fills = x != "0" }
     if app.env("BONES_CRITIC") is .Some(_) {
         g.report()
         g.app.quit = true
@@ -100,6 +142,35 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     if app.env("BONES_COMPARE") is .Some(_) { film.sides = ["A: steady push", "B: hold, then fast push"] }
     if film.video != "" || film.sheet != "" || film.frames != "" { g.tape.push(seq.Recorder.new(move film)) }
     g
+}
+/// Gives every name in the film something to play.
+fn Game.set_stage(mut g: Game) needs { rhi.Plat } {
+    let t = rhi.Plat.now_ms()
+    let quiet = mixer.Play { bus: mixer.AMBIENCE, looped: true }
+    let far = mixer.Play { place: .Some(mixer.Place { near: 40.0, far: 400.0 }) }
+    g.stage.add_sound(mut g.mix, "theme", theatre.score(mixer.compose(mixer.SongDesc { mood: .Epic, key: 2, seed: 4 }), 20.0, 0.45), mixer.Play { bus: mixer.MUSIC })
+    for n in [("wind", quiet), ("crickets", quiet), ("bell", far)] { if mixer.Sfx.preset(n.0, 5) is .Some(r) { g.stage.add_sound(mut g.mix, n.0, r.render(), n.1) } }
+    if mixer.Sfx.preset("sparkle", 2) is .Some(r) { g.stage.add_sound(mut g.mix, "beads", r.render(), mixer.Play {}) }
+    let show = g.fx.define(vfx.preset("fireworks") ?? vfx.Effect {})
+    g.stage.effect("fireworks", show, vfx.Place { pos: v3(-6.0, 8.0, 0.0), scale: 3.4 })
+    // Who speaks: a narrator from nowhere, the others from where they stand.
+    let near = mixer.Play { bus: mixer.SPEECH, place: .Some(mixer.Place { near: 6.0, far: 60.0 }) }
+    g.stage.voice(mut g.mix, g.script, "", mixer.Talker.preset("narrator", 3) ?? mixer.Talker {}, mixer.Play { bus: mixer.SPEECH })
+    g.stage.voice(mut g.mix, g.script, "queen", mixer.Talker { feeling: .Angry, ..mixer.Talker.preset("woman", 7) ?? mixer.Talker {} }, near)
+    g.stage.voice(mut g.mix, g.script, "herald", mixer.Talker.preset("man", 2) ?? mixer.Talker {}, near)
+    g.stage.cast(g.script, "herald", g.herald.rig)
+    for p in g.stage.problems(g.script, g.actors) { app.log("film: ${p}") }
+    app.log("sounds, effects and clips made in ${num2(rhi.Plat.now_ms() - t)} ms")
+}
+/// Runs the effects up to a time in the film.
+fn Game.burn(mut g: Game, at: f32) {
+    let to = (at * 60.0 + 0.01).to_u32()
+    // After a jump there is nothing to catch up with.
+    if to < g.burnt || to > g.burnt + 8 { g.burnt = if to > 0 { to - 1 } else { 0 } }
+    while g.burnt < to {
+        let _ = g.fx.tick()
+        g.burnt += 1
+    }
 }
 fn read_film(text: str, actors: [seq.Subject]) -> seq.Script needs { rhi.Plat } {
     match seq.Script.parse(text, actors) {
@@ -115,6 +186,7 @@ fn Game.pick(mut g: Game, mode: u32) {
     g.mode = mode
     g.player = seq.Player { loops: true }
     if mode == 0 { return }
+    g.stage.clear()
     if seq.RigDesc.parse(RIGS[mode.to_u64() - 1]) is .Ok(d) {
         // Free flight takes off from wherever the camera is.
         if d.kind == .Fly && !playing { d = seq.RigDesc { pos: g.rig.view.eye, yaw: g.rig.heading(), ..d } }
@@ -188,18 +260,42 @@ fn Game.draw(mut g: Game) -> bool needs { rhi.Host, rhi.Plat } {
     for k in 0..10u32 { if g.app.input.hit(app.KEY_1 + k) { g.pick(k) } }
     if g.app.input.hit(45) { g.pick(10) }
     if g.app.input.hit(46) { g.pick(11) }
+    if g.app.input.hit(app.KEY_F) { g.shallow = !g.shallow }
     let say_note: str = ""
     let m = seq.Moment {}
     let cam = gfx.Camera {}
+    let was = seq.View {}
+    let aspect = g.app.w.to_f32() / std.num.max(g.app.h, 1).to_f32()
+    g.script.fit(aspect)
+    g.other.fit(aspect)
+    g.rig.aspect = aspect
+    g.last.aspect = aspect
     if g.mode == 0 {
-        let at = if film { g.script.sequences[0].within_shot(g.tape[0].start(), g.tape[0].time()) } else if g.held >= 0.0 { g.held } else {
-            let _ = g.player.tick(g.script, dt)
+        let w = g.scene.world
+        let at = if film {
+            // The sound of a whole frame comes with its first subframe.
+            if g.stage.dub(mut g.mix, mut g.tape[0], g.script, 0, g.actors, { x, z => w.ground.height(x, z) }) is .Some(end) { g.stage.spark(mut g.fx, end) }
+            g.script.sequences[0].within_shot(g.tape[0].start(), g.tape[0].time())
+        } else {
+            if g.held >= 0.0 {
+                g.player.time = g.held
+                g.player.playing = false
+            }
+            let fired = g.player.tick(g.script, dt)
+            let now = g.script.at(0, g.player.time, g.actors, { x, z => w.ground.height(x, z) })
+            g.stage.follow(g.script, g.player, fired, now, dt)
+            g.stage.hear(mut g.mix, now)
+            g.stage.spark(mut g.fx, now)
             g.player.time
         }
-        let w = g.scene.world
+        g.burn(at)
         m = if film && g.tape[0].side == 1 { g.other.at(0, at, g.actors, { x, z => w.ground.height(x, z) }) } else { g.script.at(0, at, g.actors, { x, z => w.ground.height(x, z) }) }
         cam = if film { g.tape[0].camera(m.view) } else { m.view.camera() }
-        if film { g.tape[0].caption = "shot ${m.shot + 1}" }
+        if film {
+            g.tape[0].caption = "shot ${m.shot + 1}"
+            let before = g.script.sequences[0].within_shot(g.tape[0].start(), g.tape[0].before())
+            was = if g.tape[0].side == 1 { g.other.at(0, before, g.actors, { x, z => w.ground.height(x, z) }).view } else { g.script.at(0, before, g.actors, { x, z => w.ground.height(x, z) }).view }
+        }
     } else {
         g.walk(dt)
         let i = g.app.input
@@ -218,6 +314,13 @@ fn Game.draw(mut g: Game) -> bool needs { rhi.Host, rhi.Plat } {
         cam = v.camera()
         say_note = "${RIG_NOTES[g.mode.to_u64() - 1]}    key ${RIG_KEYS[g.mode.to_u64() - 1]}"
     }
+    if g.mode > 0 {
+        // Lets go of what the film left behind.
+        g.stage.hear(mut g.mix, m)
+        g.stage.spark(mut g.fx, m)
+        let _ = g.fx.tick()
+    }
+    if !film { g.mix.pump(dt) }
     let v = m.view
     g.batch.clear()
     for k in 0..g.scene.items.len() { g.batch.push(g.scene.items[k].0, g.scene.items[k].1) }
@@ -227,27 +330,41 @@ fn Game.draw(mut g: Game) -> bool needs { rhi.Host, rhi.Plat } {
     let time = if film { g.tape[0].time().to_f64() } else { g.app.time }
     let env = gfx.Environment { sun_dir: v3(0.62 * high.cos(), high.sin(), 0.75 * high.cos()), sun_color: v3(9.0, 5.8, 3.2), zenith: v3(0.10, 0.27, 0.72), horizon: v3(0.92, 0.72, 0.58), ground: v3(0.11, 0.10, 0.08), fog_density: 0.0017, fog_falloff: 0.022, exposure: 1.0, shadow_distance: std.f32.clamp(v.focus * 9.0, 60.0, 260.0) }
     let lights = [gfx.Light { pos: p, color: v3(9.0, 4.6, 1.6).scale(1.0 + seq.noise(p.x.to_bits(), time.to_f32() * 3.0) * 0.12), range: 7.0 } for p in g.scene.lamps]
+    g.fx.lights(mut lights)
     g.cpu_ns += std.perf.now_ns() - t0
     g.ticks += 1
+    g.frame.post.lens = if g.shallow && !film { v.opening() } else { 0.0 }
+    g.frame.post.lens_timer = 4
+    g.frame.post.focus = v.focus
+    if film && g.fills { g.tape[0].fill(mut g.frame, v, was) }
     g.frame.begin(g.app.w, g.app.h, time, cam, env, lights)
     let c = rhi.Cmd.new()
+    g.fx.upload()
+    g.fx.compute(g.frame, mut c, true)
     for k in g.frame.shadows() {
         g.frame.begin_shadow(mut c, k)
         g.batch.cast(mut c)
+        g.fx.cast(mut c)
         c.end()
     }
     g.frame.begin_opaque(mut c)
     g.batch.draw(mut c)
+    g.fx.draw(mut c)
     c.end()
     g.frame.begin_late(mut c)
+    g.fx.draw_late(mut c)
     c.end()
     g.frame.finish(mut c)
+    for i in 0..7u32 {
+        let ms = rhi.timing(i + 1)
+        if ms > 0.0 { g.least[i] = std.f32.min(g.least[i], ms) }
+    }
     let (w, h) = (g.app.w, g.app.h)
     g.overlay.draw(mut c, w, h, m, say_note)
     let _ = c.submit()
     true
 }
-/// Native only: the browser has no files to write, and no `BONES_VIDEO`.
+/// Hands the finished picture to the film being recorded, if any.
 fn Game.record(mut g: Game) needs { rhi.Host, rhi.Plat } {
     if g.tape.len() == 0 { return }
     let (w, h) = (g.app.w, g.app.h)
@@ -262,12 +379,18 @@ fn Game.people(mut g: Game, m: seq.Moment) {
     let t = m.time
     let (hero, queen) = (m.subjects[0].clone(), m.subjects[1].clone())
     let speed = v3(hero.vel.x, 0.0, hero.vel.z).length()
-    let bow: f32 = 0.0
-    for p in m.playing { if p.text == "bow" { bow = (std.f32.clamp(p.time / 2.2, 0.0, 1.0) * std.f32.PI).sin() } }
     let free = g.mode > 0
     if g.mode == 3 { g.batch.push(g.scene.skiff, math.Mat4.from_translation(hero.pos.add(v3(0.0, 0.25, 0.0))).mul(math.Mat4.from_quat(seq.turn(hero.yaw, 0.0, 0.0)))) } else if g.mode != 4 { g.scene.hero.push(mut g.batch, Pose { pos: hero.pos, yaw: hero.yaw, phase: if free { g.step } else { (41.0 - hero.pos.z) * 1.04 / 1.45 }, gait: std.f32.clamp(speed / 1.2, 0.0, 1.2), breath: (t * 1.9).sin() }) }
+    for p in m.moves { if p.name == "herald" && g.stage.pose("herald", m, mut g.herald.pose) {
+        let w: Vec<f32> = Vec.filled(anim.SHAPE_NAMES.len(), 0.0f32)
+        let _ = g.stage.shapes("herald", m, anim.SHAPE_NAMES, mut w)
+        anim.set_face(g.herald.rig, anim.Face.read(anim.SHAPE_NAMES, w).blinking(3, t), mut g.herald.pose)
+        anim.to_world(g.herald.rig, g.herald.pose, mut g.herald.world)
+        g.herald.rig.palette(g.herald.world, mut g.herald.skin)
+        g.batch.push_skinned(g.herald.model, math.Mat4.from_translation(p.pos).mul(math.Mat4.from_quat(seq.turn(p.yaw, 0.0, 0.0))), g.herald.skin)
+    } }
     let to = hero.pos.sub(queen.pos)
-    g.scene.queen.push(mut g.batch, Pose { pos: queen.pos, yaw: queen.yaw, bow: bow * 0.6, look: std.f32.clamp(seq.wrap(seq.yaw_of(to) - queen.yaw), -0.8, 0.8), breath: (t * 1.7 + 1.0).sin() })
+    g.scene.queen.push(mut g.batch, Pose { pos: queen.pos, yaw: queen.yaw, bow: m.float("bow", 0.0) * 0.6, look: std.f32.clamp(seq.wrap(seq.yaw_of(to) - queen.yaw), -0.8, 0.8), breath: (t * 1.7 + 1.0).sin() })
 }
 pub fn main() -> u8 {
     provide { rhi.Host, rhi.Plat } {
@@ -277,7 +400,10 @@ pub fn main() -> u8 {
             g.record()
             g.app.end()
         }
-        if g.ticks > 0 { app.log("gpu ms: opaque ${rhi.timing(1)} late ${rhi.timing(2)} post ${rhi.timing(3)}; cpu ms per frame ${num2(g.cpu_ns.to_f64() / g.ticks.to_f64() / 1000000.0)}") }
+        if g.ticks > 0 {
+            let l = [num2(x.to_f64()) for x in g.least if x < 1000.0]
+            app.log("least gpu ms: opaque, late, tone${if l.len() > 3 { ", lens in four passes" } else { "" }}: ${std.text.join(l, " ")}; cpu ms per frame ${num2(g.cpu_ns.to_f64() / g.ticks.to_f64() / 1000000.0)}")
+        }
         0
     }
 }
@@ -285,7 +411,10 @@ pub fn main() -> u8 {
 @export("bones_frame") pub fn web_frame(h: u64) {
     provide { rhi.Host, rhi.Plat } {
         let g: Game = std.hot.box_take(h)
-        if g.draw() { g.app.end() }
+        if g.draw() {
+            g.record()
+            g.app.end()
+        }
         std.hot.box_put(h, move g)
     }
 }

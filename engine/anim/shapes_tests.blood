@@ -1,0 +1,183 @@
+namespace anim
+
+fn weights_at(a: Anim, t: f32) -> Vec<f32> {
+    let w: Vec<f32> = Vec.filled(a.shapes.names.len(), 0.0f32)
+    a.shape_at(t, bind(a.shapes.names, a.shapes.names), mut w)
+    w
+}
+fn weight(a: Anim, name: str, t: f32) -> f32 {
+    let w = weights_at(a, t)
+    for i in 0..w.len() { if a.shapes.names[i] == name { return w[i] } }
+    -9.0
+}
+test "a recipe carries moods, shapes and speech, and they go along to other clips" {
+    let r = HumanDesc { detail: 1 }.make().rig
+    let a = describe(r, "name greet; length 3; 0 idle face neutral; 0.5 arm_r up 80 face happy; 1 face jaw 0.6 blink_l shape cheekPuff 0.5; 1.5 idle face neutral shape cheekPuff 0 say mamma, oh no")?
+    assert near(weight(a, "smile", 0.0), 0.0, 0.02) && near(weight(a, "smile", 0.5), 1.0, 0.03) && near(weight(a, "blink_l", 1.0), 1.0, 0.03)
+    assert near(weight(a, "cheekPuff", 1.0), 0.5, 0.03) && near(weight(a, "cheekPuff", 1.6), 0.0, 0.03)
+    let (press, round): (f32, f32) = (0.0, 0.0)
+    for i in 0..90 {
+        press = std.f32.max(press, weight(a, "press", 1.5 + i.to_f32() / 60.0))
+        round = std.f32.max(round, weight(a, "round", 1.5 + i.to_f32() / 60.0))
+    }
+    assert press > 0.8 && round > 0.6 && a.shapes.error < 0.021
+    let m = a.mirrored(r)
+    assert near(weight(m, "blink_r", 1.0), 1.0, 0.03) && near(weight(m, "jaw", 1.0), 0.6, 0.03)
+    let big = HumanDesc { detail: 0, height: 2.0 }.make().rig
+    assert near(weight(a.retargeted(r, big)?, "smile", 0.5), 1.0, 0.03)
+    // Looking to one side is one shape with a sign.
+    let look = describe(r, "name look; length 1; 0 idle face look_x 0.2; 0.5 face look_x 0.8")?
+    assert near(weight(look.mirrored(r), "look_x", 0.5), -0.8, 0.02) && near(weight(look.mirrored(r), "look_x", 0.0), -0.2, 0.02)
+    let why = try {
+        let _ = describe(r, "name x; length 1; 0 idle face hapy")?
+        ""
+    } catch { Bad { why } => why }
+    assert why.contains("happy") && why.contains("blink_l") && why.contains("shape NAME")
+}
+test "names of either side swap" {
+    assert other_side("blink_l") == "blink_r" && other_side("eyeBlinkLeft") == "eyeBlinkRight" && other_side("Smile.R") == "Smile.L"
+    assert other_side("jaw") == "jaw" && other_side("curl") == "curl"
+}
+const MOODY: str = """
+param mood
+param talk
+state calm_or_glad blend mood: calm 0, glad 1
+state shock clip shock
+from calm_or_glad to shock when mood > 5 fade 0.2
+layer lips shapes
+state quiet empty
+state chat clip talk
+from quiet to chat when talk = 1 fade 0.2
+from chat to quiet when talk = 0 fade 0.2
+layer lids additive shapes
+state wink clip wink
+"""
+test "a machine blends, layers and eases morph weights" {
+    let r = HumanDesc { detail: 0 }.make().rig
+    let clips = [describe(r, "name calm; length 1; loop; 0 idle face smile 0.4 stare 0.2")?, describe(r, "name glad; length 1; loop; 0 idle face smile 1")?, describe(r, "name shock; length 1; loop; 0 idle face stare 1")?, describe(r, "name talk; length 1; loop; 0 idle face jaw 0.8 smile 0")?, describe(r, "name wink; length 1; loop; 0 idle arm_r up 90 face blink_l 0.5")?]
+    let m = Machine.parse(MOODY, clips, r)?
+    assert Machine.parse(m.show(clips), clips, r)?.show(clips) == m.show(clips)
+    let p = Player.new(m, r)
+    let of = bind(["smile", "stare", "jaw", "blink_l"], m.shapes)
+    let (smile, stare, jaw, blink) = (of[0].to_u64(), of[1].to_u64(), of[2].to_u64(), of[3].to_u64())
+    let _ = p.set(m, "mood", 0.5)
+    for _i in 0..30 { p.tick(m, clips, 1.0 / 60.0) }
+    // Half of each; the joints of a shapes layer do not count.
+    assert near(p.shapes[smile], 0.7, 0.02) && near(p.shapes[stare], 0.1, 0.02) && near(p.shapes[blink], 0.5, 0.02)
+    let hand = r.of(HAND + RIGHT).to_u64()
+    assert r.at(p.pose, hand).p.y < 1.0
+    let _ = p.set(m, "talk", 1.0)
+    for _i in 0..40 { p.tick(m, clips, 1.0 / 60.0) }
+    assert near(p.shapes[smile], 0.0, 0.02) && near(p.shapes[stare], 0.1, 0.02) && near(p.shapes[jaw], 0.8, 0.02)
+    // Changes of state ease: no weight jumps.
+    let (was, jump): (Vec<f32>, f32) = (p.shapes.clone(), 0.0)
+    let _ = p.set(m, "talk", 0.0)
+    let _ = p.set(m, "mood", 9.0)
+    for _i in 0..60 {
+        p.tick(m, clips, 1.0 / 60.0)
+        for i in 0..was.len() {
+            jump = std.f32.max(jump, (p.shapes[i] - was[i]).abs())
+            was[i] = p.shapes[i]
+        }
+    }
+    assert near(p.shapes[stare], 1.0, 0.02) && near(p.shapes[smile], 0.0, 0.02) && near(p.shapes[jaw], 0.0, 0.02)
+    assert jump < 0.2 && jump > 0.02
+}
+test "weights reach a mesh under its own names and come back from its clips" {
+    let c = HumanDesc { detail: 1 }.make().with_shapes()
+    let (r, m) = (c.rig, c.model.clone())
+    let head: u64 = 0
+    for g in 0..m.meshes.len() { if m.meshes[g].morphs.len() > m.meshes[head].morphs.len() { head = g } }
+    let have = mesh_shapes(m.meshes[head])
+    assert have.contains("jaw") && have.contains("smile")
+    let a = describe(r, "name a; length 1; 0 idle face smile 0; 0.5 face smile 1 jaw 0.5; 1 face smile 0.2")?
+    let t = a.to_morphs(m)
+    assert t.len() > 0
+    let k = a.to_clip(r)
+    k.morphs = t
+    m.clips.push(k)
+    let b = Anim.from_clip(m, m.clips.len() - 1, r, Import { looped: false })?
+    for i in 0..=20 { for n in ["smile", "jaw"] { assert near(weight(b, n, i.to_f32() / 20.0), weight(a, n, i.to_f32() / 20.0), 0.03) } }
+    // The names of face capture.
+    let g = m.meshes[head].clone()
+    for x in mut g.morphs { if x.name == "jaw" { x.name = "jawOpen" } else if x.name == "smile" { x.name = "mouthSmileLeft" } }
+    let f = Fit.new(["jaw", "smile"], g)
+    assert f.len() == 2
+    let w: Vec<f32> = Vec.filled(g.morphs.len(), 0.0f32)
+    f.apply([0.5, -0.4], mut w)
+    for i in 0..w.len() { assert w[i] == (if g.morphs[i].name == "jawOpen" { 0.5 } else { 0.0 }) }
+}
+/// Largest distance between a face made by joints and by morph targets, metres, and how many vertices the face moves.
+fn face_gap(c: Character, shape: u64, w: f32) -> (f32, u32) fails { Bad } {
+    let p = c.rig.rest.clone()
+    set_face(c.rig, Face {}.with(shape, w), mut p)
+    let skin = c.rig.skinning(p)
+    let (gap, count): (f32, u32) = (0.0, 0)
+    for g in c.model.meshes {
+        let out = g.clone()
+        let k = Vec.filled(g.morphs.len(), 0.0f32)
+        Fit.new([SHAPE_NAMES[shape]], g).apply([w], mut k)
+        morph_mesh(g, k, mut out)?
+        for i in 0..g.vertex_count() {
+            let (d, _n) = skinned_by(g, skin, i)
+            gap = std.f32.max(gap, g.at(i).add(d).distance(out.at(i)))
+            assert near(out.normal_at(i).length(), 1.0, 0.001)
+            if out.at(i).distance(g.at(i)) > 0.0005 { count += 1 }
+        }
+    }
+    (gap, count)
+}
+test "morph targets of a head match its joints, lids also on the way down" {
+    let c = HumanDesc { detail: 1 }.make().with_shapes()
+    let (gap, count) = face_gap(c, JAW, 1.0)?
+    assert count > 20 && gap < 0.0001
+    for w in [0.25f32, 0.5, 0.75, 1.0] { assert face_gap(c, BLINK_L, w)?.0 < 0.0008 }
+}
+test "normals follow the surface a morph target bends" {
+    let g = geo.Mesh { name: "sheet" }
+    let k = geo.Morph { name: "hill", pos: [], nrm: [] }
+    let n: u32 = 24
+    for i in 0..=n { for j in 0..=n {
+        let (x, z) = (i.to_f32() / n.to_f32(), j.to_f32() / n.to_f32())
+        for v in [x, 0.0f32, z] { g.pos.push(v) }
+        for v in [0.0f32, 1.0, 0.0] { g.nrm.push(v) }
+        for v in [0.0f32, 0.2 * (x * 6.0).sin(), 0.0] { k.pos.push(v) }
+        if i < n && j < n {
+            let a = i * (n + 1) + j
+            for t in [a, a + 1, a + n + 1, a + n + 1, a + 1, a + n + 2] { g.idx.push(t) }
+        }
+    } }
+    g.morphs.push(k)
+    fill_morph_normals(mut g)
+    let out = g.clone()
+    morph_mesh(g, [1.0], mut out)?
+    let worst: f32 = 1.0
+    for i in 1..n { worst = std.f32.min(worst, out.normal_at((i * (n + 1) + 7).to_u64()).dot(v3(-1.2 * (i.to_f32() / n.to_f32() * 6.0).cos(), 1.0, 0.0).normalize_or_zero())) }
+    assert worst > 0.998
+}
+test "node matrices and weights fit a renderer that draws whole models" {
+    let c = HumanDesc { detail: 0 }.make().with_shapes()
+    // An extra node on the head goes along.
+    let head = c.rig.of(HEAD)
+    c.model.nodes.push(geo.Node { name: "hat", parent: head, local: Xf { p: v3(0.0, 0.2, 0.0) }.to_transform() })
+    let p = c.rig.rest.clone()
+    clip(c.rig, "wave")?.sample(0.6, mut p)
+    let w = c.rig.rest.clone()
+    to_world(c.rig, p, mut w)
+    for r in [c.rig.clone(), Rig.from_model(c.model, 0)?] {
+        let nodes = r.nodes(w, c.model)
+        assert nodes.len() == c.model.nodes.len()
+        let k = c.model.skeletons[0]
+        let skin = c.rig.skinning(p)
+        for i in 0..k.joints.len() {
+            let q = nodes[k.joints[i].to_u64()].transform_point3(k.inverse_bind[i].transform_point3(v3(0.3, 1.0, 0.1)))
+            assert q.distance(skin[i].transform_point3(v3(0.3, 1.0, 0.1))) < 0.0001
+        }
+        assert nodes[nodes.len() - 1].transform_point3(math.Vec3.ZERO).distance(w[head.to_u64()].point(v3(0.0, 0.2, 0.0))) < 0.0001
+    }
+    for m in c.model.meshes {
+        let out: Vec<f32> = Vec.filled(m.morphs.len(), 0.0f32)
+        Fit.new(SHAPE_NAMES, m).apply(Face.of(.Happy).w, mut out)
+        assert out.len() == m.morphs.len()
+    }
+}

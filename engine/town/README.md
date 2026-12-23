@@ -51,6 +51,41 @@ for s in k.check() { app.log(s) }
 let t = k.build()
 ```
 
+Or draw the floor plan: a letter is a room, a dot is outside, north is up, a cell is 0.5 by 1 m. Doors, stairs, windows,
+roofs and furniture find their places; errors name the line. `PLAN="…"` shows it in `games/town_demo`.
+
+```blood
+let k = town.Kit.sketch(text)?      // then k.check() and k.build(), or change it by code first
+```
+```
+style stone
+floor
+|hhhhhhhhhhhkkkkkkk|
+|hhhhhhhhhhhkkkkkkk|
+|hhhhhhhhhhhkkkkkkk|
+|hhhhhhhhhhhkkkkkkk|
+|hhhhhhhhhhh.......|
+floor
+|bbbbbbbbbbb|
+|bbbbbbbbbbb|
+|bbbbbbbbbbb|
+|bbbbbbbbbbb|
+|bbbbbbbbbbb|
+room h hall
+room k kitchen
+room b bedroom "Miller's room"
+door h south
+door h k
+stairs h b
+```
+
+A storey is also a `plans.Plan`, the plan `floorplan` reads from pictures, so the two work on each other's houses:
+
+```blood
+let p = k.plan(0)                                         // for floorplan.critique, floorplan.build or your own map
+let k = town.Kit.from_plan("Lodge", drawing.plan, style, 7)?   // rooms, doors and windows from a drawing, furnished and roofed
+```
+
 ## Numbers
 
 1080p, 4x MSAA, `town_demo`, before textures and levels of detail against `View` now, on the same engine. RTX 5090, median of 200 frames, best of 3 runs:
@@ -70,6 +105,7 @@ CPU to update and record a frame: 0.4 to 0.7 ms. Building the 25-house village: 
 
 - Stairs in houses are straight. Dormers and a palace's small turrets cannot be entered; its great tower and wider towers can. Interiors have no light bounce.
 - The far shell is still geometry, there are no flat impostors.
+- Drawn rooms are rectangles; walls run along the two axes. `from_plan` makes one storey, and flat roofs when the outline is no rectangle.
 - One river at most, on its own course; it does not join water the land already has.
 - Wall walks and gates cannot be climbed or closed.
 

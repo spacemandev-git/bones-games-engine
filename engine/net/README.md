@@ -19,6 +19,14 @@ o.end()                                         // send
 Replication (`RoomDesc { authoritative: true }`): server `pull`, `input(uid)`, `put(id, kind, owner, x, z, fields)`, `look`, `push`; client `pull`, `drive` (own entity: predict and reconcile through `Mover`), `sample` (others: interpolated), `push`.
 `Rollback`, `Link`, `Server` and `Client` know no sockets; `SimNet` acts out latency, jitter, loss, reordering and repeats for tests.
 
+**Viewers.** Any number can watch a match through a relay; the host sends each packet once. They are not in the room and cannot slow it down.
+```blood
+let _ = o.present(round << 32 | tick, state)            // host: up to 1080 bytes; `Rollback.state_at` gives states that will not change any more
+log(o.show.key.code())                                  // what viewers need: 26 letters that do not lead back to the room code
+let tv = net.Watch.open("ws://…", net.WatchKey.parse(code)?)
+for state in tv.pump(now) { .. }                        // viewer: only what the room signed, never older than what it had
+```
+
 ## Try it
 ```
 tools/net-two.sh net_demo "120 20 5 1"          # two instances, 120 ms round trip, 20 jitter, 5 % loss, 1 % repeats
@@ -26,7 +34,9 @@ tools/net-two.sh net_demo "120 20 5" headless BONES_AUTO=1 BONES_TICKS=1800   # 
 tools/net-web.mjs net_demo 900 "120 20 5 1"     # native and browser through the relay, fails unless hashes agree
 BONES_NET=lan-host build/net_demo               # then on the other machine: BONES_NET=lan-join BONES_ROOM=code
 tools/test/net.sh                               # sockets against a hostile server, under address and undefined-behaviour sanitizers
-node tools/test/relay.mjs                       # the relay against floods, slow readers and too many connections
+node tools/test/relay.mjs                       # the relay against floods, slow readers, too many connections from one address; viewers
+node tools/relay-load.mjs 1024 16 60            # what 1,024 viewers cost the relay and its players (Linux)
+BONES_WATCH=code BONES_RELAY=ws://… build/net_demo   # watch a match; its host logs the watch code
 ```
 Settings (environment, or URL in browsers) are listed at `Online`. `BONES_NET` unset means offline; `host` and `join` stay on this machine; only `lan-*` or `BONES_RELAY=ws://…` leave it. The relay (`tools/blood build relay.main -o build/relay`) also listens on this machine only, unless started with `--lan`.
 Find nondeterminism first: `RollbackDesc { sync_test: 7 }` rolls back every tick and names the first tick and byte that differ.
@@ -44,14 +54,60 @@ M4, while other builds kept the load near 36, so times are upper bounds. `BONES_
 | CPU ms | 0.003 | 0.06 | 0.42 | 4.7 |
 
 Replication: 2000 things, half moving, 220 in view: 660 bytes and 0.17 ms per snapshot per viewer.
+1024 viewers in one crowd (4096 things, half of them moving, about 185 near each, on a busy Linux machine, one thread): 16 ms a tick for all snapshots, 850 bytes each. One `Server` holds that many; a room holds 16 players, and the relay adds 1,024 viewers to each (below).
 `net_demo` at 1920x1080: 1.1 ms GPU for the whole frame, shadows included, on an M4 Max at full clock (measured as in `engine/gfx/README.md`).
+
+| relay, 60 s, 16 players (each 900 packets/s) | no viewers | 1,024 viewers and 16 who never read |
+|---|---|---|
+| CPU, of one core | 11 % | 29 % |
+| memory | 3.0 MB | 3.5 MB |
+| out to players, to viewers | 1.5 MB/s | 1.5, 31 MB/s |
+| players' delay, median, 99 % | 0.22, 4.9 ms | 0.24, 5.3 ms |
+| viewers' delay, median, 99 % | | 5.8, 28 ms |
+
+Both relays ran at once on a 20-core ARM Linux machine whose load was 44, over loopback; the 99 % is mostly that load. No viewer missed a packet; the 16 were dropped after 30 s. 4,096 connections (4,064 viewers, 10 s): 52 %, 4.5 MB, 123 MB/s, players' delay as without viewers.
+Viewers get the show in rounds of 20 ms, 32 sockets at a time, and players' packets go in between.
+
 Real processes: two native, native and browser, and three natives with a late joiner whose host was killed all ended on equal hashes.
 
+## Run a relay for real
+1. Build it with `tools/blood build relay.main -o build/relay` and run it as a service. It keeps no files and needs no rights:
+   ```
+   [Service]
+   ExecStart=/opt/bones/relay 47790 --proxy X-Forwarded-For
+   DynamicUser=yes
+   LimitNOFILE=8192
+   MemoryMax=2G
+   Restart=always
+   ```
+   `LimitNOFILE` must be above `--clients`; many systems allow 1024 files otherwise. Out of files, the relay says so and serves those it has.
+2. Leave out `--lan`, so that only this machine reaches it, and put a TLS proxy before it. Browsers refuse `ws://` on `https://` pages.
+   Caddy: `relay.example.com { reverse_proxy 127.0.0.1:47790 }`. nginx: `proxy_pass http://127.0.0.1:47790; proxy_http_version 1.1; proxy_set_header Upgrade $http_upgrade; proxy_set_header Connection upgrade; proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`
+   and `worker_connections` of twice the clients. Games then use `BONES_RELAY=wss://relay.example.com`. Native games speak `ws://` only: for them, also forward plain port 80.
+3. `--proxy` names the header with the caller's address. The relay takes the last address in it, and only from connections that come from `--proxy-from` (this machine). Without `--proxy` such headers are ignored, and everyone behind a proxy counts as one address.
+4. Reckon with viewers x show: 1,024 viewers of 30 KB/s need 31 MB/s, a 250 Mbit/s line.
+
+| Limit | Default | Change with |
+|---|---|---|
+| connections in all; viewers get at most 7/8 | 4,096 | `--clients` up to 16384 |
+| players, viewers in one room | 16, 1,024 | `--viewers` |
+| connections from one address (IPv6: one /64 network) | 32 | `--per-address`; raise it for a school or an event |
+| a player sends, a viewer, all viewers of a room | 1 MB/s, 4 KB/s, 64 KB/s, each message counted 100 bytes larger | |
+| to get into a room, to be silent | 5 s, 30 s (viewers are pinged) | |
+
+Memory: an idle connection under 1 KB. A player who does not read: up to 256 KB of packets in the relay and 256 KB in the system; packets over that are dropped and `net` repairs them.
+A viewer: up to 10 KB and 64 KB. The show is kept once per room, up to 128 KB; a viewer further behind skips to what is new, and one who gives no sign of life for 30 s is dropped.
+Whoever is turned away is told why: the log of the game, the WebSocket's close reason, or HTTP 429 say it.
+
 ## What it does not do
-- **Secrecy.** Packets are signed with a key made from the room code (Argon2id, BLAKE3, 8-byte tags), not encrypted: the relay and the network can read names, chat, inputs and the token a player rejoins with. The signature stops people without the code from forging or altering packets; sequence numbers, and visits that count once, stop them from playing back old ones. Anyone with the code can join, and can pose as others in the room. A code has 30 bits, so someone who recorded traffic can guess it with enough computers.
+- **Secrecy.** Packets are signed with a key made from the room code (Argon2id, BLAKE3, 8-byte tags), not encrypted. The signature stops people without the code from forging or altering packets; sequence numbers, and visits that count once, stop them from playing back old ones. Anyone with the code can join, and can pose as others in the room.
+- **The room code** has 80 bits when the game makes it: recorded traffic does not lead to it. A code you choose yourself (`BONES_ROOM`) is as weak as you make it; under 13 letters the log warns.
+- **The rejoin token** never leaves the machine. A hello carries an Ed25519 public key made from token and room, and a signature that is good for that room and member number.
+- **What only TLS gives:** nobody on the way can read names, chat and inputs, see the 8-byte room tag that opens the room on the relay (with it a stranger can listen and take places, though not play), or stand in for the relay. The relay itself, and whoever runs it, sees all of that with TLS too. Native games have no TLS yet.
 - **Cheating.** In rollback every machine knows the whole state.
-- **Floods.** Memory has limits (8 newcomers at a time, 32 MB of unread mail, 6 inputs per packet; relay: 512 clients, 16 per room, 1 MB/s each), so one sender cannot fill it. Nothing limits an address: one machine can take all places of a relay.
-- No NAT traversal or WebRTC: across the internet you need a relay, and TCP makes loss there show up as delay. Native clients speak `ws://` only, so `wss://` works only from browsers. No Windows sockets yet.
+- **Floods.** Memory has limits (8 newcomers at a time, 32 MB of unread mail, 6 inputs per packet; the relay's are above), so one sender cannot fill it. Many addresses together can still take all places of a relay.
+- **Large shows.** One packet of the show holds 1080 bytes and is not repeated when lost; larger states must be split by the game. The relay does not send what a viewer missed.
+- No NAT traversal or WebRTC: across the internet you need a relay, and TCP makes loss there show up as delay. Native clients speak `ws://` only, so `wss://` works only from browsers. Sockets on Windows compile and are untried there.
 - Not tried: two physical machines on a LAN, and `net-two.sh` with windows (the test machine had no display; headless is what ran).
 - Several games started at once may sit still for 30 to 40 s before the match begins: macOS holds one of them up while it compiles shaders, and the others wait in the lobby.
 - When the host vanishes, the match pauses for `timeout` (3 s) and goes on under the next member. In authoritative rooms the new host must rebuild the world itself. A network cut in two can become two matches.

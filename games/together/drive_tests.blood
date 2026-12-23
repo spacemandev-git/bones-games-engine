@@ -1,0 +1,170 @@
+namespace together
+
+/// A vehicle whose body lives in the physics world: it leans on walls, pushes crates and rides on what it stands on.
+struct Rider { id: u32, mass: f32, inertia: math.Vec3 }
+/// `size` is a box around the centre of mass, clear of the ground.
+fn Rider.new(mut w: phys.World, b: vehicle.Body, size: math.Vec3) -> Rider {
+    let shape = w.box(size)
+    Rider { id: w.add(phys.BodyDesc { shape, pos: b.pos, rot: b.rot, mass: b.mass, friction: 0.3, damping: 0.0, spin_damping: 0.0, can_sleep: false, ground: geo.METAL }), mass: b.mass, inertia: b.inertia }
+}
+fn Rider.body(r: Rider, w: phys.World) -> vehicle.Body { vehicle.Body { pos: w.center(r.id), rot: w.rotation(r.id), vel: w.velocity(r.id), spin: w.spin_of(r.id), mass: r.mass, inertia: r.inertia } }
+fn Rider.push(r: Rider, mut w: phys.World, f: vehicle.Wrench) {
+    w.push(r.id, f.force)
+    w.twist(r.id, f.torque)
+}
+/// One tick of a car: the wheels feel whatever the world holds, except the car itself.
+fn drive(mut w: phys.World, r: Rider, mut c: vehicle.Car, go: vehicle.Drive) needs { std.tasks.Tasks } {
+    let f = c.tick(r.body(w), go, vehicle.TICK) { from, dir, max => w.ray(from, dir, max, phys.Filter { skip: r.id }) }
+    r.push(mut w, f)
+    w.step()
+}
+
+/// The middle of the first lane, `s` metres along the road.
+fn lane(road: city.Road, s: f32) -> math.Vec3 {
+    let p = road.at(s)
+    let side = road.lane_side(0)
+    math.Vec3.new(p.p.x - p.dir.y * side, p.y, p.p.y + p.dir.x * side)
+}
+/// Streets, buildings and earth of a small city as one physics world, and the longest street between two junctions.
+fn streets() -> (city.City, phys.World, u64) needs { std.tasks.Tasks } {
+    let land = geo.Heights.from_fn(129, 8.0) { x, z => (x * 0.01).sin() * 4.0 + z * 0.02 }
+    let town = city.generate(city.Recipe { radius: 300.0, avenue: 220.0, seed: 2 }, land)
+    let w = phys.World.new()
+    let built = w.mesh(town.collision(math.Vec2.new(-400.0, -400.0), math.Vec2.new(400.0, 400.0)), [geo.ASPHALT.to_u8()])
+    let _ = w.add(phys.BodyDesc { shape: built, kind: .Static })
+    let earth = w.heights(town.ground)
+    let _ = w.add(phys.BodyDesc { shape: earth, kind: .Static })
+    // Rays see what the last step left.
+    w.step()
+    let best: u64 = 0
+    let long: f32 = 0.0
+    for i in 0..town.roads.len() {
+        let (a, b) = town.roads[i].open()
+        if b - a > long && town.roads[i].way.fwd > 0 {
+            best = i
+            long = b - a
+        }
+    }
+    (town, w, best)
+}
+fn heading(to: math.Vec3) -> f32 { to.x.atan2(-to.z) }
+/// The box of a car's bodywork around its centre of mass.
+fn bodywork(d: vehicle.CarDesc) -> math.Vec3 { math.Vec3.new(d.size.x, (d.cg - d.clearance) * 2.0, d.size.z) }
+
+test "a real car drives a street of a generated city, keeps its lane and shoves a crate aside" {
+    provide { std.tasks.PoolTasks } {
+        let (town, w, best) = streets()
+        let road = town.roads[best]
+        let (from, to) = road.open()
+        assert to - from > 80.0
+        let points: Vec<math.Vec3> = []
+        let s = from + 4.0
+        while s < to - 2.0 {
+            points.push(lane(road, s))
+            s += 4.0
+        }
+        let way = vehicle.Path { half: Vec.filled(points.len(), 1.6), points: points.clone(), closed: false }
+        way.plan(12.0, 3.0, 3.0, 5.0)
+        let d = vehicle.city_car()
+        let car = vehicle.Car.new(d.clone())
+        let r = Rider.new(mut w, d.body(points[0], heading(points[1].sub(points[0]))), bodywork(d))
+        let shape = w.box(math.Vec3.splat(0.7))
+        let mark = points[points.len() / 2].add(math.Vec3.new(0.0, 0.4, 0.0))
+        let crate = w.add(phys.BodyDesc { shape, pos: mark, density: 90.0, ground: geo.WOOD })
+        let bot = vehicle.Driver {}
+        let (worst, top, paved, ticks): (f32, f32, u32, u32) = (0.0, 0.0, 0, 0)
+        while ticks < 60 * 40 && w.center(r.id).distance(points[points.len() - 1]) > 14.0 {
+            let b = r.body(w)
+            drive(mut w, r, mut car, bot.drive(way, b, car.steer_limit(b.speed()), d.wheelbase(), [], vehicle.TICK))
+            let near = points[way.nearest(b.pos)]
+            worst = std.f32.max(worst, math.Vec3.new(near.x - b.pos.x, 0.0, near.z - b.pos.z).length())
+            top = std.f32.max(top, b.speed())
+            if car.wheels[0].ground == geo.ASPHALT { paved += 1 }
+            ticks += 1
+        }
+        dbg("street ${to - from} m, ticks $ticks, off the lane $worst m, top $top m/s, on asphalt $paved, crate moved ${w.center(crate).distance(mark)} m")
+        assert ticks > 120 && ticks < 60 * 40
+        assert worst < 2.6 && top > 8.0
+        assert paved * 10 > ticks * 9
+        assert w.center(crate).distance(mark) > 1.0
+        assert r.body(w).up().y > 0.97
+    }
+}
+
+/// A place in a lane from where a wall across the street faces a car squarely: where, which way and how far.
+fn facing_wall(town: city.City, w: phys.World) -> Option<(math.Vec3, math.Vec3, f32)> {
+    for road in town.roads {
+        let (from, to) = road.open()
+        if road.way.fwd == 0 { continue }
+        let s = from + 8.0
+        while s < to - 8.0 {
+            let (start, p) = (lane(road, s), road.at(s))
+            for side in [1.0f32, -1.0f32] {
+                let ahead = math.Vec3.new(-p.dir.y, 0.0, p.dir.x).scale(side)
+                if w.ray(start.add(math.Vec3.new(0.0, 0.8, 0.0)), ahead, 30.0, phys.Filter {}) is .Some(wall) {
+                    if wall.t > 6.0 && wall.nrm.dot(ahead) < -0.95 { return .Some((start, ahead, wall.t)) }
+                }
+            }
+            s += 3.0
+        }
+    }
+    .None
+}
+test "a car driven at a building stops at its wall" {
+    provide { std.tasks.PoolTasks } {
+        let (town, w, _) = streets()
+        let .Some((start, ahead, wall)) = facing_wall(town, w) else {
+            assert false
+            return
+        }
+        let d = vehicle.city_car()
+        let car = vehicle.Car.new(d.clone())
+        let r = Rider.new(mut w, d.body(start, heading(ahead)), bodywork(d))
+        let top: f32 = 0.0
+        for _i in 0..300u32 {
+            drive(mut w, r, mut car, vehicle.Drive { throttle: 0.6 })
+            top = std.f32.max(top, r.body(w).vel.length())
+        }
+        let gone = r.body(w).pos.sub(start).dot(ahead)
+        dbg("wall at $wall m, the car got to $gone m, top $top m/s, now ${r.body(w).vel.length()} m/s")
+        assert top > 2.5 && r.body(w).vel.length() < 0.5
+        // The nose touches; the middle is half a car's length away.
+        assert (gone - (wall - d.size.z * 0.5)).abs() < 1.0
+    }
+}
+
+/// A trawler goes 20 s through the real sea; how far it rose and fell after the first 5.
+fn sail(weather: water.Weather) -> f32 needs { std.tasks.Tasks } {
+    let sea = water.Sea.new(weather, 7, 0.0)
+    let w = phys.World.new()
+    let d = vehicle.trawler()
+    let boat = vehicle.Boat.new(d.clone())
+    let start = d.body(math.Vec3.ZERO, 0.0)
+    let r = Rider.new(mut w, start, d.size.scale(0.8))
+    let (high, low, lost): (f32, f32, f32) = (-100.0, 100.0, 0.0)
+    for i in 0..60 * 20u64 {
+        let t = i.to_f64() / 60.0
+        sea.tick(t)
+        let b = r.body(w)
+        let f = boat.tick(b, vehicle.Helm { throttle: 0.7 }, t.to_f32(), math.Vec3.ZERO, vehicle.TICK) { x, z, _t => sea.height(x, z, t) }
+        r.push(mut w, f)
+        w.step()
+        if i < 300 { continue }
+        high = std.f32.max(high, b.pos.y)
+        low = std.f32.min(low, b.pos.y)
+        lost = std.f32.max(lost, (b.pos.y - sea.height(b.pos.x, b.pos.z, t)).abs())
+    }
+    let b = r.body(w)
+    dbg("heave ${high - low} m, ${b.speed()} m/s after ${-b.pos.z} m, never more than $lost m from the surface")
+    assert !boat.capsized && b.up().y > 0.85 && b.speed() > 2.0 && b.pos.z < -40.0
+    // The hull stays in the water: neither under it nor over it.
+    assert lost < 1.6
+    high - low
+}
+// Two tests, because each takes many seconds on a busy machine.
+test "a boat leaves a calm harbour, and the real sea hardly lifts it" {
+    provide { std.tasks.PoolTasks } { assert sail(water.Weather.calm()) < 0.5 }
+}
+test "a boat rides the waves of the real sea in a breeze" {
+    provide { std.tasks.PoolTasks } { assert sail(water.Weather.breeze()) > 0.75 }
+}

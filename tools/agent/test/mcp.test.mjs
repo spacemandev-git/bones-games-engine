@@ -23,7 +23,7 @@ let c; before(async () => { c = new Client() }); after(() => { for (const x of a
 
 test('the handshake', async () => {
   assert.equal((await c.ask('tools/list')).error.code, -32002); const r = await c.init(); assert.equal(r.protocolVersion, '2025-03-26'); assert.ok(r.capabilities.tools); assert.equal(r.serverInfo.name, 'bones'); assert.deepEqual((await c.ask('ping')).result, {})
-  const { tools } = (await c.ask('tools/list')).result; for (const n of ['new', 'check', 'test', 'lint', 'run', 'stop', 'screenshot', 'sheet', 'play', 'profile', 'build', 'list', 'docs', 'compare', 'playtest']) assert.ok(tools.some(t => t.name === n), n)
+  const { tools } = (await c.ask('tools/list')).result; for (const n of ['new', 'check', 'test', 'lint', 'run', 'stop', 'screenshot', 'sheet', 'play', 'profile', 'build', 'list', 'docs', 'compare', 'playtest', 'assets']) assert.ok(tools.some(t => t.name === n), n)
   for (const t of tools) { assert.equal(t.inputSchema.type, 'object'); assert.equal(t.inputSchema.additionalProperties, false); assert.ok(t.description.length > 15) }
 })
 test('malformed input gets the right error and the server lives on', async () => {
@@ -47,7 +47,7 @@ test('a game is built, filmed, driven and closed over the protocol', async () =>
 test('a cancelled call stops, and a closed server leaves nothing behind', async () => {
   const d = new Client(); await d.init(); const id = d.id + 1; let answered = false; d.ask('tools/call', { name: 'playtest', arguments: { game: 'agent_demo' }, _meta: { progressToken: 'p' } }).then(() => { answered = true }); for (let i = 0; i < 600 && !d.loose.some(m => m.method === 'notifications/progress'); i++) await sleep(50); assert.ok(d.loose.some(m => m.params?.progressToken === 'p'))
   d.raw(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: id } })); assert.deepEqual((await d.ask('ping')).result, {})
-  const r = await d.tool('run', { game: 'agent_demo' }), pid = +/process (\d+)/.exec(r.text)[1]; assert.ok(alive(pid)); assert.equal(answered, false); d.p.stdin.end(); await new Promise(ok => d.p.on('exit', ok)); await sleep(300); assert.ok(!alive(pid)); assert.equal((await exec('pgrep', ['-f', `mcp-${d.p.pid}/bin`])).out, '')
+  const r = await d.tool('run', { game: 'agent_demo' }), pid = +/process (\d+)/.exec(r.text)[1]; assert.ok(alive(pid)); assert.equal(answered, false); d.p.stdin.end(); await new Promise(ok => d.p.on('exit', ok)); await sleep(300); assert.ok(!alive(pid)); assert.equal((await exec('pgrep', ['-f', `mcp-${d.p.pid}/`])).out, '')
 })
 test('several assistants build and run the same game at once', async () => {
   const l = [new Client(), new Client(), new Client()]; await Promise.all(l.map(x => x.init())); const r = await Promise.all(l.map((x, i) => x.tool('screenshot', { game: 'agent_demo', size: '320x180', play: `hold W ${i * 300 + 300}ms` }))); r.forEach(x => assert.ok(!x.isError, x.text)); assert.equal(new Set(r.map(x => /player \S+ \S+ \S+/.exec(x.text)[0])).size, 3); for (const x of l) x.p.stdin.end()
@@ -57,7 +57,8 @@ test('several assistants build and run the same game at once', async () => {
 const running = async path => (await exec('pgrep', ['-f', path])).out.split('\n').filter(Boolean).length
 const until = async (f, ms) => { for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) if (await f()) return true; return false }
 test('an interrupted command takes its game with it', async () => {
-  const s = 'test-int', exe = join(new Session(s).dir, 'bin/starter'); await build({ session: new Session(s) }, 'starter', false)
+  // A Mac starts the game from an app bundle when there is one already.
+  const s = 'test-int', exe = join(new Session(s).dir, '(bin|apps/starter.app/Contents/MacOS)/starter'); await build({ session: new Session(s) }, 'starter', false)
   const p = spawn(join(ROOT, 'tools/bones'), ['screenshot', 'starter', '--frame', '20000'], { env: { ...process.env, BONES_SESSION: s }, stdio: 'ignore' }), gone = new Promise(ok => p.on('exit', ok))
   assert.ok(await until(async () => await running(exe) > 0, 60000)); p.kill('SIGTERM'); assert.ok(await Promise.race([gone.then(() => true), sleep(8000)]), 'the command ended'); assert.ok(await until(async () => await running(exe) === 0, 3000), 'the game ended')
 })

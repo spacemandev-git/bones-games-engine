@@ -1,6 +1,8 @@
 /// A courtyard at dusk: six painted materials, glass, car paint, metals, wax and leaves, under hundreds of lamps.
 /// Settings: TIME hour 0..24, VIEW 0..5, LAMPS how many small lights, WET 0..1, CROWD extra instances that lie
-/// still, MOVERS extra ones pushed every frame, WALKERS skinned ones with 32 joints, and SCALE, DOF, SPEED (hours per second). Keys: left and right turn the clock, 1 and up change the view, drag to look.
+/// still, MOVERS extra ones pushed every frame, WALKERS skinned ones with 32 joints, and SCALE, DOF, SPEED (hours per second).
+/// Where the GPU traces rays: RAYS 0 none, 1 sun shadows, 2 reflections, 3 both; SUN_RAYS and MIRROR_RAYS per pixel, RAY_ROUGH the roughest
+/// surface that mirrors, MAPS=1 to draw the shadow maps all the same. Keys: left and right turn the clock, 1 and up change the view, drag to look.
 namespace render_demo
 
 const VIEWS: u32 = 6
@@ -27,6 +29,10 @@ pub struct Game {
     movers: Vec<math.Mat4> = []
     walker: u32
     walkers: u32 = 0
+    rays: rays.Rays
+    /// Draw the sun's shadow maps although the sun is traced, to measure them.
+    maps: bool
+    rays_ns: u64 = 1000000000
 }
 
 fn number(key: str, or: f32) -> f32 needs { rhi.Plat } {
@@ -49,6 +55,7 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     let a = app.App.open("Bones render demo", 1280, 720)
     let f = gfx.Frame.new()
     let b = gfx.Batch.new(f)
+    let traced = rays.Rays.new(f, mut b, rays.RaysDesc { shadows: number("RAYS", 1.0).to_u32_sat() % 2 == 1, reflections: number("RAYS", 1.0) >= 2.0, sun_rays: number("SUN_RAYS", 1.0).to_u32_sat(), mirror_rays: number("MIRROR_RAYS", 4.0).to_u32_sat(), rough: number("RAY_ROUGH", 0.35), pose_timer: 20, build_timer: 21, sun_timer: 22 })
     let n: u32 = if rhi.Plat.is_web() == 1 { 256 } else { 512 }
     let p = Paints { maps: [] }
     for k in [(Kind.Stone, 0.05f32), (Kind.Cobbles, 0.055f32), (Kind.Timber, 0.018f32), (Kind.Plaster, 0.03f32), (Kind.Clay, 0.012f32), (Kind.Tiles, 0.06f32)] {
@@ -78,7 +85,7 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     f.post.motion_blur = number("BLUR", 0.0)
     f.post.fxaa = number("FXAA", 1.0) > 0.0
     f.post.ao = number("AO", 0.85)
-    Game { app: a, frame: f, batch: b, lights, lit, wax, hour: number("TIME", 19.1), speed: number("SPEED", 0.0), wet: number("WET", 0.0), view: number("VIEW", 0.0).to_u32_sat() % VIEWS, best: Vec.filled(33, 999.0f32), orbit: number("ORBIT", 0.0) > 0.0, pebble, movers: strewn(number("MOVERS", 0.0).to_u32_sat(), 78), walker, walkers: number("WALKERS", 0.0).to_u32_sat() }
+    Game { rays: traced, maps: number("MAPS", 0.0) > 0.0, app: a, frame: f, batch: b, lights, lit, wax, hour: number("TIME", 19.1), speed: number("SPEED", 0.0), wet: number("WET", 0.0), view: number("VIEW", 0.0).to_u32_sat() % VIEWS, best: Vec.filled(33, 999.0f32), orbit: number("ORBIT", 0.0) > 0.0, pebble, movers: strewn(number("MOVERS", 0.0).to_u32_sat(), 78), walker, walkers: number("WALKERS", 0.0).to_u32_sat() }
 }
 
 /// A ball that takes fewer triangles the smaller it is on screen.
@@ -291,7 +298,11 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     g.batch.upload()
     g.frame.begin(g.app.w, g.app.h, g.app.time, g.look(), env, if lamps > 0.0 { g.lights } else { none })
     let c = rhi.Cmd.new()
+    let traced = std.perf.now_ns()
+    g.rays.update(mut g.batch, g.frame, mut c)
+    g.rays_ns = std.num.min(g.rays_ns, std.perf.now_ns() - traced)
     for k in g.frame.shadows() {
+        if k < gfx.CASCADES && g.rays.sun() && !g.maps { continue }
         g.frame.begin_shadow(mut c, k)
         g.batch.cast(mut c)
         c.end()
@@ -313,10 +324,11 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     }
     g.app.end()
 }
-fn Game.report(g: Game) needs { rhi.Plat } {
+fn Game.report(g: Game) needs { rhi.Host, rhi.Plat } {
     let s = "gpu ms (least seen):"
-    for q in [("shadow0", 31u64), ("shadow1", 32u64), ("sky", 24u64), ("clusters", 25u64), ("opaque", 1u64), ("late", 2u64), ("ao", 26u64), ("resolve", 27u64), ("bloom", 28u64), ("exposure", 29u64), ("tone", 3u64), ("final", 30u64)] { s.push(" ${q.0} ${g.best[q.1]}") }
-    app.log("${s}\ncpu ms per frame ${g.cpu_ns.to_f32() / 1000000.0}, scale ${g.frame.scale}")
+    for q in [("shadow0", 31u64), ("shadow1", 32u64), ("pose", 20u64), ("build", 21u64), ("sun", 22u64), ("sky", 24u64), ("clusters", 25u64), ("opaque", 1u64), ("late", 2u64), ("ao", 26u64), ("resolve", 27u64), ("bloom", 28u64), ("exposure", 29u64), ("tone", 3u64), ("final", 30u64)] { s.push(" ${q.0} ${g.best[q.1]}") }
+    let (count, _) = g.rays.stats()
+    app.log("${s}\nrays ${rhi.has_rays()}, instances ${count}, cpu ms ${g.rays_ns.to_f32() / 1000000.0}\ncpu ms per frame ${g.cpu_ns.to_f32() / 1000000.0}, scale ${g.frame.scale}")
 }
 pub fn main() -> u8 {
     provide { rhi.Host, rhi.Plat } {

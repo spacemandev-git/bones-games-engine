@@ -58,10 +58,11 @@ export function pkg(name) {
   if (!p) throw new Refusal(`there is no package "${name}"`, `pick one of: ${all.join(', ')}`)
   return p
 }
-export const hasAgent = g => /name:\s*"agent"/.test(readFileSync(join(ROOT, 'games', g, 'package.blood'), 'utf8'))
+/// Observable: it uses engine/agent itself, or engine/kit, which does.
+export const hasAgent = g => /name:\s*"(agent|kit)"/.test(readFileSync(join(ROOT, 'games', g, 'package.blood'), 'utf8'))
 
 /// Settings a caller may pass to a game: only names some source file asks for, so a typo is caught and nothing else gets through.
-const OURS = /^(BONES_LINK|BONES_LINK_TOKEN|BONES_LINK_IDLE|BONES_PAUSED|BONES_SHOT|BONES_SCRIPT|BONES_FRAMES|BONES_HEADLESS|BONES_SAVE|BONES_ASSETS)$/
+const OURS = /^(BONES_LINK|BONES_LINK_TOKEN|BONES_LINK_IDLE|BONES_PAUSED|BONES_SHOT|BONES_SCRIPT|BONES_FRAMES|BONES_HEADLESS|BONES_SAVE|BONES_ASSETS|BONES_LAZY)$/
 export function settings(g, env = {}) {
   if (typeof env !== 'object' || env === null || Array.isArray(env)) throw new Refusal('env must be an object of names and texts')
   const known = new Set(['BONES_SIZE'])
@@ -71,7 +72,9 @@ export function settings(g, env = {}) {
   for (const [k, v] of Object.entries(env)) {
     if (OURS.test(k)) throw new Refusal(`${k} is set by the tools`, 'use the option of the command instead (frame, size, play, out)')
     if (!known.has(k)) throw new Refusal(`${g} reads no setting named ${k}`, `it reads: ${[...known].filter(x => !OURS.test(x)).join(', ')}`)
-    const s = String(v); if (s.length > 1000 || s.includes('\0')) throw new Refusal(`the value of ${k} is too long`); out[k] = s
+    const s = String(v); if (s.length > 1000 || s.includes('\0')) throw new Refusal(`the value of ${k} is too long`)
+    // Many settings name a file to read or write, such as BONES_RECORD; which ones, only the game knows.
+    if (s) inside(s, ROOT, `the value of ${k}`); out[k] = s
   }
   return out
 }
