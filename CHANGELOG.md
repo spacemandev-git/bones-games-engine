@@ -30,6 +30,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - In `look painted`, `hair crop` is short, so its locks no longer hang over an eye, and `bob`, `quiff`, `curls`, `back` and `tousled` are broad locks instead of fine strands. `hair cut=bob` still gives the strands.
 
 ### Fixed
+- Painted people in a `gown`, or any top with a low neckline, have shoulders under their neck: there was a gap between them.
 - A recipe with `hair` or `wear` but no `look` and no `face` line draws a person in `look real`; before, empty clothes stood there without a head.
 - After a move that travels, such as `hit`, a person no longer sinks to the knees because the feet had stayed where the move began.
 - A shirt under one that is tucked in goes into the trousers too.
