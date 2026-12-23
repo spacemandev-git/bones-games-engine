@@ -192,7 +192,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ### Fixed
 - `ui`: a line no longer ends behind a slash or a minus that begins a word, such as `/mute` or `-5`.
-- `start_third`: whoever jumped onto the gallery of the windmill could hang between the rail and the wall, where no key moved the figure. The rail is one ring now, which closes that gap.
+- `start_third`, `model_demo` and the windmill of the library: whoever jumped onto the gallery of the mill could hang between the rail and the wall, where no key moved the figure. The rail is one ring now, which closes that gap.
 - `tools/bones playtest` drives on winding roads, brakes before a bend when the game shows it the road with `agent.way`, sails to crates that lie still, and flies: up, down, with more power for climbing, and slow enough to land. It answers people who talk to the player.
 - `games/show_neon`: in a small window the rain was dark dashes; now it is light at every size.
 - `agent`: a game that a program steps through its link ends with that program, by a crash too, when it was started with `BONES_LINK_ONCE=1`; before, it stayed for 15 minutes.
