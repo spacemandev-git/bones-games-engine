@@ -1,0 +1,237 @@
+namespace vgeo
+
+/// Shared by every vgeo shader. All bounds and errors are in the grid units of the mesh; an instance maps them to the world.
+const COMMON: str = """
+struct Instance { pos: vec3f, step: f32, rot: vec4f, root: u32, tint: u32, a: u32, b: u32 };  // a 0 = free
+struct Node { lod: vec4f, ball: vec4f, err: f32, first: u32, count: u32, page: u32 };          // count bit 31 = group
+struct Cluster { ball: vec4f, cone: u32, child: u32, place: u32, info: u32 };                 // place = word | page << 15; info = tris-1 | verts-1 << 7 | material << 14 | level << 24 | two sided << 30
+struct View { vp: mat4x4f, view: mat4x4f, planes: array<vec4f, 6>, eye: vec4f, dir: vec4f, k: vec4f };  // eye.w = pixels of error per unit at distance 1; dir.w = 1 with perspective; k = proj x, proj y, near, samples across a pixel
+struct Seen { who: u32, base: u32, info: u32, cluster: u32 };                                 // who = instance | region << 24
+struct Params { count: u32, hzb_w: u32, hzb_h: u32, hzb_mips: u32, tau: f32, shadow_tau: f32, queue: u32, seen: u32, first: array<vec4u, 6>, flags: vec4u };  // first = first index, indices allowed
+fn turn(q: vec4f, v: vec3f) -> vec3f { let t = 2.0 * cross(q.xyz, v); return v + q.w * t + cross(q.xyz, t); }
+"""
+
+const SETUP: str = """
+@group(1) @binding(0) var<storage, read_write> views: array<View, 6>;
+@group(1) @binding(1) var<uniform> params: Params;
+@group(1) @binding(2) var<storage, read_write> draws: array<u32>;
+fn plane(a: vec4f) -> vec4f { return a / max(length(a.xyz), 1e-20); }
+fn planes_of(m: mat4x4f, ortho: bool) -> array<vec4f, 6> {
+  let t = transpose(m); let none = vec4f(0, 0, 0, 1);
+  return array<vec4f, 6>(plane(t[3] + t[0]), plane(t[3] - t[0]), plane(t[3] + t[1]), plane(t[3] - t[1]), select(plane(t[3] - t[2]), plane(t[2]), ortho), select(none, plane(t[3] - t[2]), ortho));
+}
+@compute @workgroup_size(1) fn setup() {
+  if (bones.counts.y > 0u && params.flags.x == 0u) { views[5] = views[0]; }
+  var v: View; v.vp = bones.vp; v.view = bones.view; v.planes = planes_of(bones.vp, false);
+  v.eye = vec4f(bones.eye.xyz, bones.proj[1][1] * bones.screen.y * 0.5 / params.tau);
+  v.dir = vec4f(-vec3f(bones.view[0][2], bones.view[1][2], bones.view[2][2]), 1); v.k = vec4f(bones.proj[0][0], bones.proj[1][1], bones.proj[3][2], 4);
+  views[0] = v; if (bones.counts.y == 0u || params.flags.x != 0u) { views[5] = v; }
+  for (var i = 0u; i < 4u; i++) {
+    let m = bones.cascade_vp[i]; let x = vec3f(m[0][0], m[1][0], m[2][0]); let z = vec3f(m[0][2], m[1][2], m[2][2]); let size = f32(textureDimensions(bones_shadow_map).x);
+    v.vp = m; v.view = m; v.planes = planes_of(m, true); v.eye = vec4f(0, 0, 0, length(x) * size * 0.5 / params.shadow_tau); v.dir = vec4f(normalize(z), 0); v.k = vec4f(1, 1, size, 1); views[i + 1u] = v;
+  }
+  for (var r = 0u; r < 6u; r++) { let o = r * 8u; draws[o] = 0u; draws[o + 1u] = 1u; draws[o + 2u] = params.first[r].x; draws[o + 3u] = 0u; draws[o + 4u] = 0u; draws[o + 5u] = params.first[r].y; draws[o + 6u] = 0u; draws[o + 7u] = 0u; }
+}
+"""
+
+/// Finds what to draw: a breadth-first walk of the hierarchy of every instance for the camera and four shadow views.
+/// ctl: 0 queue tail, 1 and 2 the range being walked, 3 deferred items, 4 clusters seen, 5 and 6 the range being expanded.
+const CULL: str = """
+@group(0) @binding(0) var<uniform> views: array<View, 6>;
+@group(0) @binding(1) var<uniform> params: Params;
+@group(0) @binding(2) var<storage, read> instances: array<Instance>;
+@group(0) @binding(3) var<storage, read> nodes: array<Node>;
+@group(0) @binding(4) var<storage, read> clusters: array<Cluster>;
+@group(0) @binding(5) var<storage, read> slots: array<u32>;
+@group(0) @binding(6) var<storage, read_write> queue: array<vec2u>;
+@group(0) @binding(7) var<storage, read_write> ctl: array<atomic<u32>>;
+@group(0) @binding(8) var<storage, read_write> seen: array<Seen>;
+@group(0) @binding(9) var<storage, read_write> uses: array<atomic<u32>>;
+@group(0) @binding(10) var hzb: texture_2d<f32>;
+const GROUP = 0x80000000u; const CLUSTER = 0x80000000u; const NONE = 0xffffffffu;
+
+fn push(item: vec2u) { let i = atomicAdd(&ctl[0], 1u); if (i < params.queue) { queue[i] = item; } }
+fn defer_it(item: vec2u) { let i = atomicAdd(&ctl[3], 1u); if (i < params.queue) { queue[params.queue + i] = item; } }
+/// Error in pixels over the accepted error, seen from the nearest point the ball allows: it only grows towards the root.
+fn weigh(v: u32, i: Instance, lod: vec4f, err: f32) -> f32 {
+  let d = distance(views[v].eye.xyz, i.pos + turn(i.rot, lod.xyz * i.step)) - lod.w * i.step;
+  return err * i.step * views[v].eye.w / select(1.0, max(d, views[v].k.z), views[v].dir.w > 0.5);
+}
+fn outside(v: u32, c: vec3f, r: f32) -> bool {
+  for (var p = 0u; p < 6u; p++) { let q = views[v].planes[p]; if (dot(q.xyz, c) + q.w < -r) { return true; } } return false;
+}
+/// Under a pixel across: nothing to see.
+fn tiny(v: u32, c: vec3f, r: f32) -> bool {
+  let d = select(1.0, max(distance(c, views[v].eye.xyz) - r, 1e-3), views[v].dir.w > 0.5);
+  return r * views[v].eye.w * select(params.shadow_tau, params.tau, v == 0u) < 0.35 * d;
+}
+/// True when the depth pyramid shows something nearer over the whole ball. `v` 5 asks about the last frame.
+fn hidden(v: u32, c: vec3f, r: f32) -> bool {
+  let q = (views[v].view * vec4f(c, 1)).xyz; let d = -q.z; let near = views[v].k.z; if (d - r <= near) { return false; }
+  // Tangents of the angles at which the ball starts and ends.
+  let t = q.xy / d; let b = r / sqrt(max(q.xy * q.xy + d * d - r * r, vec2f(1e-12))); if (any(1.0 - abs(t) * b <= vec2f(1e-3))) { return false; }
+  let lo = (t - b) / (1.0 + t * b) * views[v].k.xy; let hi = (t + b) / (1.0 - t * b) * views[v].k.xy;
+  var a = vec2f(lo.x, -hi.y) * 0.5 + 0.5; var z = vec2f(hi.x, -lo.y) * 0.5 + 0.5;
+  if (v == 5u && (any(a < vec2f(0)) || any(z > vec2f(1)))) { return false; }
+  a = clamp(a, vec2f(0), vec2f(1)); z = clamp(z, vec2f(0), vec2f(1));
+  let size = vec2f(f32(params.hzb_w), f32(params.hzb_h)); let s = (z - a) * size; var m = u32(ceil(log2(max(max(s.x, s.y), 1.0))));
+  if (m > 0u) { let e = size / f32(1u << (m - 1u)); if (all(floor(z * e) - floor(a * e) <= vec2f(1))) { m--; } }
+  m = min(m, params.hzb_mips - 1u); let dims = vec2i(textureDimensions(hzb, m)); let e = vec2f(dims);
+  let p = clamp(vec2i(a * e), vec2i(0), dims - 1); let w = clamp(vec2i(z * e), vec2i(0), dims - 1);
+  let f = min(min(textureLoad(hzb, p, m).r, textureLoad(hzb, w, m).r), min(textureLoad(hzb, vec2i(p.x, w.y), m).r, textureLoad(hzb, vec2i(w.x, p.y), m).r));
+  return near / (d - r) < f;
+}
+/// Counts a page as used, and as wanted when it is not there yet. Louder means more visible error.
+fn touch(page: u32, loud: f32, v: u32) { atomicMax(&uses[page], u32(clamp(loud * select(4.0, 16.0, v == 0u), 1.0, 1e6))); }
+fn emit(who: u32, region: u32, c: u32) {
+  let k = clusters[c]; let slot = slots[k.place >> 15u]; let i = atomicAdd(&ctl[4], 1u);
+  if (i < params.seen) { seen[i] = Seen(who | (region << 24u), (slot - 1u) * 32768u + (k.place & 32767u), k.info, c); }
+}
+
+@compute @workgroup_size(64) fn start(@builtin(global_invocation_id) id: vec3u) {
+  if (id.x >= params.count) { return; } let i = instances[id.x]; if (i.a == 0u) { return; }
+  let n = nodes[i.root]; let c = i.pos + turn(i.rot, n.ball.xyz * i.step); let r = n.ball.w * i.step;
+  for (var v = 0u; v < 5u; v++) {
+    if (outside(v, c, r) || tiny(v, c, r)) { continue; } let item = vec2u(id.x | (v << 24u), i.root);
+    if (v == 0u && hidden(5u, c, r)) { defer_it(item); } else { push(item); }
+  }
+}
+/// One item: a node hands on its children, a group its clusters. `late` = second phase, which knows this frame's depth.
+fn expand(item: vec2u, late: bool) {
+  let who = item.x & 0xffffffu; let v = item.x >> 24u; let i = instances[who]; let n = nodes[item.y]; let count = n.count & 0xffffu;
+  if ((n.count & GROUP) == 0u) {
+    for (var k = n.first; k < n.first + count; k++) {
+      let m = nodes[k]; let loud = weigh(v, i, m.lod, m.err); if (loud <= 1.0) { continue; }
+      let c = i.pos + turn(i.rot, m.ball.xyz * i.step); let r = m.ball.w * i.step; if (outside(v, c, r)) { continue; }
+      if (v == 0u) { if (late) { if (hidden(0u, c, r)) { continue; } } else if (hidden(5u, c, r)) { defer_it(vec2u(item.x, k)); continue; } }
+      if ((m.count & GROUP) != 0u) { touch(m.page, loud, v); if (slots[m.page] == 0u) { continue; } }
+      push(vec2u(item.x, k));
+    }
+    return;
+  }
+  for (var k = n.first; k < n.first + count; k++) {
+    let q = clusters[k];
+    if (q.child != NONE) { let m = nodes[q.child]; if (slots[m.page] != 0u && weigh(v, i, m.lod, m.err) > 1.0) { continue; } }
+    let c = i.pos + turn(i.rot, q.ball.xyz * i.step); let r = q.ball.w * i.step; if (outside(v, c, r)) { continue; }
+    let cone = unpack4x8snorm(q.cone); let axis = turn(i.rot, cone.xyz);
+    if (cone.w < 1.0 && (q.info >> 30u) == 0u) {
+      let to = c - views[v].eye.xyz; let away = select(dot(views[v].dir.xyz, axis) - cone.w, dot(to, axis) - cone.w * length(to) - r, views[v].dir.w > 0.5); if (away > 0.0) { continue; }
+    }
+    if (v == 0u) { if (late) { if (hidden(0u, c, r)) { continue; } } else if (hidden(5u, c, r)) { defer_it(vec2u(item.x, k | CLUSTER)); continue; } }
+    emit(who, select(v, 5u, late), k);
+  }
+}
+@compute @workgroup_size(64) fn walk(@builtin(global_invocation_id) id: vec3u) { let i = atomicLoad(&ctl[1]) + id.x; if (i < atomicLoad(&ctl[2])) { expand(queue[i], false); } }
+@compute @workgroup_size(64) fn walk_late(@builtin(global_invocation_id) id: vec3u) { let i = atomicLoad(&ctl[1]) + id.x; if (i < atomicLoad(&ctl[2])) { expand(queue[i], true); } }
+/// What last frame's depth hid gets a second look against this frame's.
+@compute @workgroup_size(64) fn retry(@builtin(global_invocation_id) id: vec3u) {
+  if (id.x >= min(atomicLoad(&ctl[3]), params.queue)) { return; } let item = queue[params.queue + id.x]; let who = item.x & 0xffffffu; let i = instances[who];
+  if ((item.y & CLUSTER) != 0u) { let k = item.y & 0x7fffffffu; let q = clusters[k]; if (!hidden(0u, i.pos + turn(i.rot, q.ball.xyz * i.step), q.ball.w * i.step)) { emit(who, 5u, k); } return; }
+  let m = nodes[item.y]; if (hidden(0u, i.pos + turn(i.rot, m.ball.xyz * i.step), m.ball.w * i.step)) { return; }
+  if ((m.count & GROUP) != 0u) { touch(m.page, weigh(0u, i, m.lod, m.err), 0u); if (slots[m.page] == 0u) { return; } } push(item);
+}
+"""
+
+/// Sizes the next dispatch from what the last one counted.
+const STEP: str = """
+@group(0) @binding(0) var<storage, read_write> ctl: array<u32>;
+@group(0) @binding(1) var<storage, read_write> args: array<u32>;
+@group(0) @binding(2) var<uniform> params: Params;
+fn size(o: u32, x: u32, y: u32) { args[o] = x; args[o + 1u] = y; args[o + 2u] = 1u; }
+@compute @workgroup_size(1) fn next_walk() { ctl[1] = ctl[2]; ctl[2] = min(ctl[0], params.queue); size(0u, (ctl[2] - ctl[1] + 63u) / 64u, 1u); }
+@compute @workgroup_size(1) fn next_draw() {
+  ctl[5] = ctl[6]; ctl[6] = min(ctl[4], params.seen); let n = ctl[6] - ctl[5]; size(4u, min(n, 256u), (n + 255u) / 256u);
+  size(8u, (min(ctl[3], params.queue) + 63u) / 64u, 1u);
+}
+"""
+
+/// Turns the triangles of one cluster into indices, leaving out those that face away or fall between samples.
+/// An index is (place in `seen`) << 7 | vertex, so the vertex shader can find everything from it.
+const TRIANGLES: str = """
+@group(0) @binding(0) var<uniform> views: array<View, 6>;
+@group(0) @binding(1) var<uniform> params: Params;
+@group(0) @binding(2) var<storage, read> instances: array<Instance>;
+@group(0) @binding(3) var<storage, read> pool: array<u32>;
+@group(0) @binding(4) var<storage, read> seen: array<Seen>;
+@group(0) @binding(5) var<storage, read_write> ctl: array<u32>;
+@group(0) @binding(6) var<storage, read_write> indices: array<u32>;
+@group(0) @binding(7) var<storage, read_write> draws: array<atomic<u32>>;
+var<workgroup> corner: array<vec4f, 128>;
+var<workgroup> keep: array<atomic<u32>, 4>;
+var<workgroup> start: u32;
+@compute @workgroup_size(128) fn triangles(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) me: u32) {
+  let at = ctl[5] + group.y * 256u + group.x; let live = at < ctl[6]; let e = seen[min(at, params.seen - 1u)]; let i = instances[e.who & 0xffffffu]; let region = e.who >> 24u; let v = select(region, 0u, region == 5u);
+  let tris = (e.info & 127u) + 1u; let verts = ((e.info >> 7u) & 127u) + 1u; let half = vec2f(select(views[v].k.zz, vec2f(params.flags.yz), v == 0u)) * 0.5;
+  if (live && me < verts) {
+    let o = e.base + me * 3u; let a = pool[o]; let b = pool[o + 1u]; let p = i.pos + turn(i.rot, vec3f(f32(a & 0xffffu), f32(a >> 16u), f32(b & 0xffffu)) * i.step);
+    let c = views[v].vp * vec4f(p, 1); corner[me] = vec4f(c.xy, c.w, 0);
+  }
+  workgroupBarrier();
+  if (live && me < tris) {
+    let t = pool[e.base + verts * 3u + me]; let a = corner[t & 127u].xyz; let b = corner[(t >> 7u) & 127u].xyz; let c = corner[(t >> 14u) & 127u].xyz;
+    var ok = (e.info >> 30u) != 0u || determinant(mat3x3f(a, b, c)) > 0.0;
+    if (ok && min(a.z, min(b.z, c.z)) > 1e-4) {
+      let s = half * views[v].k.w; let x = a.xy / a.z * s; let y = b.xy / b.z * s; let z = c.xy / c.z * s; let lo = min(x, min(y, z)) + s; let hi = max(x, max(y, z)) + s;
+      ok = !any(round(lo - 0.02) == round(hi + 0.02)) && all(hi > vec2f(0)) && all(lo < s * 2.0);
+    }
+    if (ok) { atomicOr(&keep[me >> 5u], 1u << (me & 31u)); }
+  }
+  workgroupBarrier();
+  let bits = vec4u(atomicLoad(&keep[0]), atomicLoad(&keep[1]), atomicLoad(&keep[2]), atomicLoad(&keep[3])); let n = countOneBits(bits); let total = n.x + n.y + n.z + n.w;
+  if (me == 0u && live) {
+    let d = region * 8u; start = atomicAdd(&draws[d], total * 3u); atomicAdd(&draws[d + 6u], total); atomicAdd(&draws[d + 7u], 1u);
+    if (start + total * 3u > params.first[region].y) { atomicMin(&draws[d + 5u], start); start = 0xffffffffu; } else { start += params.first[region].x; }
+  }
+  let first = workgroupUniformLoad(&start);
+  if (!live || first == 0xffffffffu || me >= tris || ((bits[me >> 5u] >> (me & 31u)) & 1u) == 0u) { return; }
+  var o = countOneBits(bits[me >> 5u] & ((1u << (me & 31u)) - 1u)); for (var k = 0u; k < (me >> 5u); k++) { o += n[k]; }
+  let t = pool[e.base + verts * 3u + me]; let b = at << 7u; o = first + o * 3u; indices[o] = b | (t & 127u); indices[o + 1u] = b | ((t >> 7u) & 127u); indices[o + 2u] = b | ((t >> 14u) & 127u);
+}
+/// Draws no more than was written.
+@compute @workgroup_size(6) fn seal(@builtin(local_invocation_index) r: u32) { let d = r * 8u; atomicMin(&draws[d], atomicLoad(&draws[d + 5u])); }
+"""
+
+/// The furthest depth (reverse-Z: the smallest) under each texel.
+const PYRAMID: str = """
+@group(0) @binding(0) var src: texture_2d<f32>;
+@group(0) @binding(1) var dst: texture_storage_2d<r32float, write>;
+@compute @workgroup_size(8, 8) fn reduce(@builtin(global_invocation_id) id: vec3u) {
+  let d = textureDimensions(dst); if (any(id.xy >= d)) { return; } let s = vec2f(textureDimensions(src)); let k = s / vec2f(d);
+  let a = vec2i(floor(vec2f(id.xy) * k + 1e-4)); let b = min(vec2i(ceil(vec2f(id.xy + 1u) * k - 1e-4)), vec2i(s)); var z = 1.0;
+  for (var y = a.y; y < b.y; y++) { for (var x = a.x; x < b.x; x++) { z = min(z, textureLoad(src, vec2i(x, y), 0).r); } }
+  textureStore(dst, id.xy, vec4f(z, 0, 0, 0));
+}
+"""
+
+const FETCH: str = """
+@group(1) @binding(0) var<storage, read> instances: array<Instance>;
+@group(1) @binding(1) var<storage, read> pool: array<u32>;
+@group(1) @binding(2) var<storage, read> seen: array<Seen>;
+fn place(i: Instance, base: u32, v: u32) -> vec3f { let a = pool[base + v * 3u]; let b = pool[base + v * 3u + 1u]; return i.pos + turn(i.rot, vec3f(f32(a & 0xffffu), f32(a >> 16u), f32(b & 0xffffu)) * i.step); }
+"""
+const CAST: str = """
+@vertex fn vs(@builtin(vertex_index) id: u32) -> @builtin(position) vec4f { let e = seen[id >> 7u]; return bones_cast.vp * vec4f(place(instances[e.who & 0xffffffu], e.base, id & 127u), 1); }
+"""
+const DEPTH: str = """
+@vertex fn vs(@builtin(vertex_index) id: u32) -> @builtin(position) vec4f { let e = seen[id >> 7u]; return bones.vp * vec4f(place(instances[e.who & 0xffffffu], e.base, id & 127u), 1); }
+"""
+const DRAW: str = """
+struct Material { a: vec4f, b: vec4f, e: vec4f, f: vec4f };
+@group(1) @binding(3) var<storage, read> materials: array<Material>;
+// Centroid: most triangles are smaller than a pixel, and values taken outside them go wild.
+struct O { @builtin(position) p: vec4f, @location(0) @interpolate(perspective, centroid) w: vec3f, @location(1) @interpolate(perspective, centroid) n: vec3f, @location(2) @interpolate(perspective, centroid) c: vec3f, @location(3) @interpolate(flat) m: vec2u };
+fn normal_of(n: u32) -> vec3f { let e = (vec2f(f32(n & 4095u), f32(n >> 12u)) - 2048.0) / 2047.0; let z = 1.0 - abs(e.x) - abs(e.y); let t = max(-z, 0.0); return vec3f(e + select(vec2f(t), vec2f(-t), e >= vec2f(0)), z); }
+@vertex fn vs(@builtin(vertex_index) id: u32) -> O {
+  let e = seen[id >> 7u]; let v = id & 127u; let i = instances[e.who & 0xffffffu]; let w = place(i, e.base, v); let b = pool[e.base + v * 3u + 1u]; let c = pool[e.base + v * 3u + 2u]; let s = unpack4x8unorm(c).rgb;
+  return O(bones.vp * vec4f(w, 1), w, turn(i.rot, normal_of((b >> 16u) | ((c >> 24u) << 16u))), s * s * unpack4x8unorm(i.tint).rgb, vec2u(((e.info >> 14u) & 1023u) + i.b, e.cluster * 64u + ((e.info >> 24u) & 63u)));
+}
+fn look(i: O, front: bool, albedo: vec3f) -> vec4f {
+  let m = materials[i.m.x]; let n = normalize(i.n); var s = bones_surface(m.a.rgb * albedo, select(-n, n, front), m.b.x, m.b.y);
+  s.emissive = m.e.rgb; s.clearcoat = m.b.z; s.sheen = m.b.w; s.translucency = m.e.w; s.ior = m.f.x; return vec4f(bones_fog(bones_light(s, i.w, i.p.xy), i.w), 1);
+}
+@fragment fn fs(i: O, @builtin(front_facing) front: bool) -> @location(0) vec4f { return look(i, front, i.c); }
+fn hue(x: f32) -> vec3f { return 0.5 + 0.45 * cos(6.2832 * (x + vec3f(0.0, 0.33, 0.67))); }
+@fragment fn fs_clusters(i: O, @builtin(front_facing) front: bool) -> @location(0) vec4f { let h = fract(f32((i.m.y >> 6u) % 4099u) * 0.61803); return look(i, front, hue(h) * mix(0.35, 0.8, fract(h * 7.3))); }
+/// Red is the source mesh; each step down the rainbow has half the triangles.
+@fragment fn fs_levels(i: O, @builtin(front_facing) front: bool) -> @location(0) vec4f { return look(i, front, hue(f32(i.m.y & 63u) * 0.075) * 0.7); }
+"""

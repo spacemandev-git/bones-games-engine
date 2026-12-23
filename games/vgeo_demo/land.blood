@@ -1,0 +1,87 @@
+namespace vgeo_demo
+
+/// Fine ground lies along the path in square tiles, this many metres from middle to side.
+pub const NEAR_LAND: f32 = 64.0
+pub const TILES: u32 = 3
+/// Not a tile: the wide ground around them.
+pub const WIDE: u32 = 3
+const FAR_LAND: f32 = 1500.0
+
+/// A valley along z between hills, with a worn path down the middle.
+pub fn ground(x: f32, z: f32) -> f32 {
+    let p = math.Vec3.new(x, 0.0, z)
+    let bend = (z * 0.012).sin() * 22.0
+    let off = (x - bend).abs()
+    let wall = std.f32.smoothstep(26.0, 240.0, off)
+    let hills = wall * (30.0 + 46.0 * fbm(p.scale(0.0045).add(math.Vec3.splat(3.0)), 5) + 34.0 * std.f32.smoothstep(200.0, 900.0, off))
+    let bumps = fbm(p.scale(0.055), 4) * 2.2 * (0.35 + wall)
+    hills + bumps - 0.45 * (1.0 - std.f32.smoothstep(1.5, 5.5, off))
+}
+fn round_top(x: f32, from: f32) -> f32 { let t = std.f32.clamp((x - from) / 0.14, 0.0, 1.0); (t * (2.0 - t)).sqrt() }
+/// Grows from the line in the middle of the tiles; `NEAR_LAND` at their rim.
+fn across(x: f32, z: f32) -> f32 { std.f32.max(x.abs(), z.abs() - (TILES - 1).to_f32() * NEAR_LAND) }
+fn soil(x: f32, z: f32, fine: bool) -> (f32, f32) {
+    let p = math.Vec3.new(x, 1.7, z)
+    if !fine { return (ground(x, z), 0.5) }
+    let path = 1.0 - std.f32.smoothstep(1.5, 5.5, (x - (z * 0.012).sin() * 22.0).abs())
+    let lumps = fbm(p.scale(0.7), 6) * 0.20
+    // Gravel: round tops where noise is high, more of them on the path.
+    let stones = round_top(noise(p.scale(3.6)), 0.42 - 0.10 * path) * 0.030
+    let edge = across(x, z)
+    let fade = 1.0 - std.f32.smoothstep(NEAR_LAND - 14.0, NEAR_LAND - 3.0, edge)
+    (ground(x, z) + (lumps * (1.0 - 0.6 * path) + stones) * fade, std.f32.clamp(stones * 26.0, 0.0, 1.0) * fade)
+}
+fn land_color(x: f32, z: f32, n: math.Vec3, stone: f32, fine: bool) -> math.Vec3 {
+    let p = math.Vec3.new(x, 0.0, z)
+    let path = 1.0 - std.f32.smoothstep(1.2, 5.0, (x - (z * 0.012).sin() * 22.0).abs() + noise(p.scale(0.5)) * 1.8)
+    let t = std.f32.clamp(fbm(p.scale(0.035), 5) * 1.7 + 0.5, 0.0, 1.0)
+    let grass = math.Vec3.new(0.085, 0.105, 0.032).lerp(math.Vec3.new(0.20, 0.165, 0.075), t)
+    if fine { grass = grass.scale(0.85 + 0.6 * noise(p.scale(2.7)) + 0.5 * noise(p.scale(5.0))) }
+    let earth = math.Vec3.new(0.21, 0.155, 0.10).lerp(math.Vec3.new(0.25, 0.21, 0.155), if fine { stone } else { 0.3 })
+    let bare = std.f32.max(path, std.f32.smoothstep(0.10, 0.32, (1.0 - n.y) + 0.12 * fbm(p.scale(0.08), 3)))
+    if fine { bare = std.f32.max(bare, stone * 0.8) }
+    grass.lerp(earth, std.f32.clamp(bare, 0.0, 1.0)).max(math.Vec3.splat(0.01))
+}
+
+/// `2 * n * n` triangles of ground: a fine tile, or the wide surroundings with a hole for them.
+pub fn land(n: u32, tile: u32) -> geo.Mesh needs { std.tasks.Tasks } {
+    let w = n + 1
+    let fine = tile != WIDE
+    let middle = if fine { (tile.to_f32() * 2.0 - (TILES - 1).to_f32()) * NEAR_LAND } else { 0.0 }
+    let rows: Vec<Row> = [Row { pos: [], nrm: [], color: [] } for _ in 0..w]
+    par.chunks(mut rows, 1) { j, mut c =>
+        for i in 0..w {
+            let (x, z) = (spread(i, n, fine), spread(j.to_u32(), n, fine) + middle)
+            let (y, stone) = soil(x, z, fine)
+            let e: f32 = if fine { NEAR_LAND / n.to_f32() } else { 1.5 }
+            let m = math.Vec3.new(soil(x - e, z, fine).0 - soil(x + e, z, fine).0, 2.0 * e, soil(x, z - e, fine).0 - soil(x, z + e, fine).0).normalize_or_zero()
+            let k = land_color(x, z, m, stone, fine)
+            // The wide ground dips under the rim of the fine one.
+            let dip: f32 = if !fine && across(x, z) < NEAR_LAND { 0.6 } else { 0.0 }
+            for q in [x, y - dip, z] { c[0].pos.push(q) }
+            for q in [m.x, m.y, m.z] { c[0].nrm.push(q) }
+            for q in [k.x, k.y, k.z, 1.0f32] { c[0].color.push(q) }
+        }
+    }
+    let m = geo.Mesh { name: "land" }
+    for r in rows {
+        m.pos.append_copy(r.pos)
+        m.nrm.append_copy(r.nrm)
+        m.color.append_copy(r.color)
+    }
+    for j in 0..n { for i in 0..n {
+        if !fine {
+            let (x, z) = (std.f32.max(spread(i, n, fine).abs(), spread(i + 1, n, fine).abs()), std.f32.max(spread(j, n, fine).abs(), spread(j + 1, n, fine).abs()))
+            if across(x, z) < NEAR_LAND - 6.0 { continue }
+        }
+        let a = j * w + i
+        m.tri(a, a + w, a + 1)
+        m.tri(a + 1, a + w, a + w + 1)
+    } }
+    m
+}
+/// Even spacing for the middle; wider and wider steps outwards for the rest.
+fn spread(i: u32, n: u32, fine: bool) -> f32 {
+    let s = (i.to_f32() * 2.0 - n.to_f32()) / n.to_f32()
+    if fine { s * NEAR_LAND } else { s * (0.22 + 0.78 * s * s) * FAR_LAND }
+}

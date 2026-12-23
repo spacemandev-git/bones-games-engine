@@ -1,0 +1,609 @@
+namespace vgeo
+
+const NONE: u32 = 0xffffffffu32
+/// Floats per wedge: normal 3, colour 4, uv 2.
+const ATTRS: u64 = 9
+const HUGE: f32 = 1.0e30
+
+/// A mesh ready to simplify: welded positions, wedges (a position with one set of attributes) and triangles over wedges.
+/// Vertices that share a place but not their attributes (creases, uv seams, material borders) become several wedges.
+@derive(std.Default) priv struct Soup {
+    pos: Vec<f32> = []
+    locked: Vec<bool> = []
+    wpos: Vec<u32> = []
+    attr: Vec<f32> = []
+    /// Where a wedge came from, in the caller's numbering.
+    src: Vec<u32> = []
+    tri: Vec<u32> = []
+}
+
+/// Sum of squared distances to weighted planes: xᵀAx + 2bᵀx + c, over total weight `w`.
+priv struct Quadric { xx: f64 = 0.0, xy: f64 = 0.0, xz: f64 = 0.0, yy: f64 = 0.0, yz: f64 = 0.0, zz: f64 = 0.0, bx: f64 = 0.0, by: f64 = 0.0, bz: f64 = 0.0, c: f64 = 0.0, w: f64 = 0.0 }
+fn Quadric.plane(nx: f64, ny: f64, nz: f64, d: f64, w: f64) -> Quadric {
+    Quadric { xx: nx * nx * w, xy: nx * ny * w, xz: nx * nz * w, yy: ny * ny * w, yz: ny * nz * w, zz: nz * nz * w, bx: nx * d * w, by: ny * d * w, bz: nz * d * w, c: d * d * w, w }
+}
+fn Quadric.add(a: Quadric, b: Quadric) -> Quadric {
+    Quadric { xx: a.xx + b.xx, xy: a.xy + b.xy, xz: a.xz + b.xz, yy: a.yy + b.yy, yz: a.yz + b.yz, zz: a.zz + b.zz, bx: a.bx + b.bx, by: a.by + b.by, bz: a.bz + b.bz, c: a.c + b.c, w: a.w + b.w }
+}
+/// Mean squared distance from `p` to the planes.
+fn Quadric.at(q: Quadric, p: math.Vec3) -> f64 {
+    if q.w <= 0.0 { return 0.0 }
+    let (x, y, z) = (p.x.to_f64(), p.y.to_f64(), p.z.to_f64())
+    let e = q.xx * x * x + q.yy * y * y + q.zz * z * z + 2.0 * (q.xy * x * y + q.xz * x * z + q.yz * y * z + q.bx * x + q.by * y + q.bz * z) + q.c
+    if e > 0.0 { e / q.w } else { 0.0 }
+}
+/// The point of least error near `mid`, or `mid` in directions the planes leave free.
+fn Quadric.best(q: Quadric, mid: math.Vec3) -> math.Vec3 {
+    let r = q.w * 0.001 + 1.0e-20
+    let (a, d, f) = (q.xx + r, q.yy + r, q.zz + r)
+    let (b, c, e) = (q.xy, q.xz, q.yz)
+    let (mx, my, mz) = (mid.x.to_f64(), mid.y.to_f64(), mid.z.to_f64())
+    let (gx, gy, gz) = (r * mx - q.bx, r * my - q.by, r * mz - q.bz)
+    let (i, j, k) = (d * f - e * e, c * e - b * f, b * e - c * d)
+    let det = a * i + b * j + c * k
+    if !(det > 0.0) { return mid }
+    let s = 1.0 / det
+    math.Vec3.new(
+        ((i * gx + j * gy + k * gz) * s).to_f32(),
+        ((j * gx + (a * f - c * c) * gy + (b * c - a * e) * gz) * s).to_f32(),
+        ((k * gx + (b * c - a * e) * gy + (a * d - b * b) * gz) * s).to_f32(),
+    )
+}
+
+@derive(Copy) priv struct Pick { cost: f32, a: u32, b: u32, stamp: u32 }
+fn before(x: Pick, y: Pick) -> bool { x.cost < y.cost || (x.cost == y.cost && (x.a < y.a || (x.a == y.a && x.b < y.b))) }
+
+/// How far detail may drift before it counts as error, relative to moving geometry by the same distance.
+const NORMAL_WEIGHT: f32 = 0.12
+const COLOR_WEIGHT: f32 = 0.35
+
+priv struct Reducer {
+    s: Soup
+    q: Vec<Quadric>
+    /// Triangles around a position: a linked list of corners.
+    head: Vec<u32>
+    next: Vec<u32>
+    ver: Vec<u32>
+    dead: Vec<bool>
+    gone: Vec<bool>
+    mark: Vec<u32>
+    tick: u32 = 0
+    weight: Vec<f32>
+    heap: Vec<Pick>
+    size: u64 = 0
+    live: u64 = 0
+    /// Round new positions to whole numbers.
+    snap: bool
+}
+
+fn Soup.at(s: Soup, p: u32) -> math.Vec3 { let i = p.to_u64() * 3; math.Vec3.new(s.pos[i], s.pos[i + 1], s.pos[i + 2]) }
+
+fn Reducer.heap_push(mut r: Reducer, x: Pick) {
+    let i = r.size
+    if i < r.heap.len() { r.heap[i] = x } else { r.heap.push(x) }
+    r.size += 1
+    while i > 0 {
+        let up = (i - 1) / 2
+        if !before(x, r.heap[up]) { break }
+        r.heap[i] = r.heap[up]
+        i = up
+    }
+    r.heap[i] = x
+}
+fn Reducer.heap_pop(mut r: Reducer) -> Pick {
+    let top = r.heap[0]
+    r.size -= 1
+    let n = r.size
+    let x = r.heap[n]
+    let i: u64 = 0
+    while i * 2 + 1 < n {
+        let k = i * 2 + 1
+        if k + 1 < n && before(r.heap[k + 1], r.heap[k]) { k += 1 }
+        if !before(r.heap[k], x) { break }
+        r.heap[i] = r.heap[k]
+        i = k
+    }
+    r.heap[i] = x
+    top
+}
+/// The position at corner `c`.
+@inline fn Reducer.corner(r: Reducer, c: u64) -> u32 { r.s.wpos[r.s.tri[c].to_u64()] }
+
+/// The wedges of `a` and `b` in the first live triangle that holds both.
+fn Reducer.shared(r: Reducer, a: u32, b: u32) -> Option<(u32, u32)> {
+    let c = r.head[a.to_u64()]
+    while c != NONE {
+        let t = c.to_u64() / 3
+        if !r.gone[t] {
+            for k in 0..3u64 { if r.corner(t * 3 + k) == b { return .Some((r.s.tri[c.to_u64()], r.s.tri[t * 3 + k])) } }
+        }
+        c = r.next[c.to_u64()]
+    }
+    .None
+}
+fn Reducer.drift(r: Reducer, wa: u32, wb: u32) -> f32 {
+    let (i, j) = (wa.to_u64() * ATTRS, wb.to_u64() * ATTRS)
+    let n: f32 = 0.0
+    let c: f32 = 0.0
+    for k in 0..3u64 {
+        let d = r.s.attr[i + k] - r.s.attr[j + k]
+        n += d * d
+    }
+    for k in 3..7u64 {
+        let d = r.s.attr[i + k] - r.s.attr[j + k]
+        c += d * d
+    }
+    n.sqrt() * NORMAL_WEIGHT + c.sqrt() * COLOR_WEIGHT
+}
+/// Where the merged vertex goes and the error that makes, in mesh units.
+fn Reducer.plan(r: Reducer, a: u32, b: u32) -> (math.Vec3, f32) {
+    let (la, lb) = (r.s.locked[a.to_u64()], r.s.locked[b.to_u64()])
+    let (pa, pb) = (r.s.at(a), r.s.at(b))
+    if la && lb { return (pa, HUGE) }
+    let .Some(w) = r.shared(a, b) else { return (pa, HUGE) }
+    let q = r.q[a.to_u64()].add(r.q[b.to_u64()])
+    let len = pa.distance(pb)
+    let p = if la { pa } else if lb { pb } else {
+        let mid = pa.lerp(pb, 0.5)
+        let x = q.best(mid)
+        if x.distance(mid) > len { x = mid }
+        if r.snap { x.round() } else { x }
+    }
+    (p, q.at(p).sqrt().to_f32() + r.drift(w.0, w.1) * std.f32.max(p.distance(pa), p.distance(pb)))
+}
+fn Reducer.offer(mut r: Reducer, a: u32, b: u32) {
+    let (_, e) = r.plan(a, b)
+    if e >= HUGE { return }
+    // A little preference for short edges keeps triangles even where the surface is flat.
+    let cost = e + r.s.at(a).distance(r.s.at(b)) * 0.01
+    r.heap_push(Pick { cost, a, b, stamp: r.ver[a.to_u64()] + r.ver[b.to_u64()] })
+}
+/// True when moving `v` to `p` would turn over a triangle that does not hold `other`.
+fn Reducer.flips(r: Reducer, v: u32, other: u32, p: math.Vec3) -> bool {
+    let c = r.head[v.to_u64()]
+    let from = r.s.at(v)
+    while c != NONE {
+        let i = c.to_u64()
+        let t = i / 3
+        if !r.gone[t] {
+            let k = i % 3
+            let (b, d) = (r.corner(t * 3 + (k + 1) % 3), r.corner(t * 3 + (k + 2) % 3))
+            if b != other && d != other {
+                let (pb, pd) = (r.s.at(b), r.s.at(d))
+                let n0 = pb.sub(from).cross(pd.sub(from))
+                let n1 = pb.sub(p).cross(pd.sub(p))
+                let k0 = n0.length_sq()
+                if k0 > 0.0 {
+                    let d1 = n0.dot(n1)
+                    if d1 <= 0.0 || d1 * d1 < 0.09 * k0 * n1.length_sq() { return true }
+                }
+            }
+        }
+        c = r.next[i]
+    }
+    false
+}
+/// Marks the positions next to `v`; returns how many already carried `old`.
+fn Reducer.ring(mut r: Reducer, v: u32, old: u32, now: u32) -> u64 {
+    let c = r.head[v.to_u64()]
+    let hits: u64 = 0
+    while c != NONE {
+        let t = c.to_u64() / 3
+        if !r.gone[t] {
+            for k in 0..3u64 {
+                let n = r.corner(t * 3 + k)
+                if n == v { continue }
+                if r.mark[n.to_u64()] == old { hits += 1 }
+                r.mark[n.to_u64()] = now
+            }
+        }
+        c = r.next[c.to_u64()]
+    }
+    hits
+}
+
+/// Merges `a` into `b` at `p`. False, changing nothing, when that would tear a seam, fold the surface or pinch it.
+fn Reducer.merge(mut r: Reducer, a: u32, b: u32, p: math.Vec3, mut from: Vec<u32>, mut to: Vec<u32>) -> bool {
+    from.clear()
+    to.clear()
+    let shared: u64 = 0
+    let c = r.head[a.to_u64()]
+    while c != NONE {
+        let t = c.to_u64() / 3
+        if !r.gone[t] {
+            for k in 0..3u64 {
+                if r.corner(t * 3 + k) == b {
+                    shared += 1
+                    if !from.contains(r.s.tri[c.to_u64()]) {
+                        from.push(r.s.tri[c.to_u64()])
+                        to.push(r.s.tri[t * 3 + k])
+                    }
+                }
+            }
+        }
+        c = r.next[c.to_u64()]
+    }
+    // Every wedge that moves needs a partner on its own side of the seam.
+    c = r.head[a.to_u64()]
+    while c != NONE {
+        if !r.gone[c.to_u64() / 3] && !from.contains(r.s.tri[c.to_u64()]) { return false }
+        c = r.next[c.to_u64()]
+    }
+    r.tick += 2
+    let (ta, tb) = (r.tick, r.tick + 1)
+    let _ = r.ring(a, 0, ta)
+    if r.ring(b, ta, tb) != shared { return false }
+    if r.flips(a, b, p) || r.flips(b, a, p) { return false }
+
+    let (pa, pb) = (r.s.at(a), r.s.at(b))
+    let along = pb.sub(pa)
+    let t01 = std.f32.clamp(p.sub(pa).dot(along) / std.f32.max(along.length_sq(), 1.0e-20), 0.0, 1.0)
+    if !r.s.locked[b.to_u64()] {
+        for i in 0..from.len() {
+            let (wa, wb) = (from[i].to_u64(), to[i].to_u64())
+            let (ka, kb) = (r.weight[wa], r.weight[wb])
+            let f = kb / std.f32.max(ka + kb, 1.0e-20)
+            r.weight[wb] = ka + kb
+            let (x, y) = (wa * ATTRS, wb * ATTRS)
+            for k in 0..7u64 { r.s.attr[y + k] = r.s.attr[x + k] * (1.0 - f) + r.s.attr[y + k] * f }
+            for k in 7..9u64 { r.s.attr[y + k] = r.s.attr[x + k] * (1.0 - t01) + r.s.attr[y + k] * t01 }
+            if t01 < 0.5 { r.s.src[wb] = r.s.src[wa] }
+            let n = math.Vec3.new(r.s.attr[y], r.s.attr[y + 1], r.s.attr[y + 2]).normalize_or_zero()
+            if n.length_sq() > 0.0 {
+                r.s.attr[y] = n.x
+                r.s.attr[y + 1] = n.y
+                r.s.attr[y + 2] = n.z
+            }
+        }
+        let i = b.to_u64() * 3
+        r.s.pos[i] = p.x
+        r.s.pos[i + 1] = p.y
+        r.s.pos[i + 2] = p.z
+    }
+    r.q[b.to_u64()] = r.q[b.to_u64()].add(r.q[a.to_u64()])
+    c = r.head[a.to_u64()]
+    while c != NONE {
+        let i = c.to_u64()
+        let n = r.next[i]
+        let t = i / 3
+        if !r.gone[t] {
+            let has = false
+            for k in 0..3u64 { if r.corner(t * 3 + k) == b { has = true } }
+            if has {
+                r.gone[t] = true
+                r.live -= 1
+            } else {
+                for k in 0..from.len() { if from[k] == r.s.tri[i] {
+                    r.s.tri[i] = to[k]
+                    break
+                } }
+                r.next[i] = r.head[b.to_u64()]
+                r.head[b.to_u64()] = c
+            }
+        }
+        c = n
+    }
+    r.dead[a.to_u64()] = true
+    r.ver[b.to_u64()] += 1
+    true
+}
+
+/// Collapses edges, cheapest first, until `target` triangles are left or the next step would exceed `max_error`.
+/// Returns the simplified soup (compacted) and the largest error made, in mesh units.
+fn reduce(move soup: Soup, target: u64, max_error: f32, snap: bool) -> (Soup, f32) {
+    let np = soup.pos.len() / 3
+    let nt = soup.tri.len() / 3
+    // Work near the origin so the quadrics keep their precision.
+    let lo = math.Vec3.splat(HUGE)
+    let hi = math.Vec3.splat(-HUGE)
+    for i in 0..np {
+        let v = soup.at(i.to_u32())
+        lo = lo.min(v)
+        hi = hi.max(v)
+    }
+    let mid = if np == 0 { math.Vec3.ZERO } else { lo.lerp(hi, 0.5).round() }
+    for i in 0..np {
+        soup.pos[i * 3] -= mid.x
+        soup.pos[i * 3 + 1] -= mid.y
+        soup.pos[i * 3 + 2] -= mid.z
+    }
+    let nw = soup.wpos.len()
+    let r = Reducer {
+        s: move soup
+        q: Vec.filled(np, Quadric {})
+        head: Vec.filled(np, NONE)
+        next: Vec.filled(nt * 3, NONE)
+        ver: Vec.filled(np, 0u32)
+        dead: Vec.filled(np, false)
+        gone: Vec.filled(nt, false)
+        mark: Vec.filled(np, 0u32)
+        weight: Vec.filled(nw, 0.0f32)
+        heap: Vec.filled(nt * 3, Pick { cost: 0.0, a: 0, b: 0, stamp: 0 })
+        snap
+    }
+    for t in 0..nt {
+        let (a, b, c) = (r.corner(t * 3), r.corner(t * 3 + 1), r.corner(t * 3 + 2))
+        if a == b || b == c || a == c {
+            r.gone[t] = true
+            continue
+        }
+        r.live += 1
+        let (pa, pb, pc) = (r.s.at(a), r.s.at(b), r.s.at(c))
+        let n = pb.sub(pa).cross(pc.sub(pa))
+        let area = n.length()
+        for k in 0..3u64 {
+            let i = t * 3 + k
+            let v = r.corner(i).to_u64()
+            r.next[i] = r.head[v]
+            r.head[v] = i.to_u32()
+            r.weight[r.s.tri[i].to_u64()] += area
+        }
+        if area > 0.0 {
+            let u = n.scale(1.0 / area)
+            let (x, y, z) = (u.x.to_f64(), u.y.to_f64(), u.z.to_f64())
+            let q = Quadric.plane(x, y, z, -(x * pa.x.to_f64() + y * pa.y.to_f64() + z * pa.z.to_f64()), area.to_f64())
+            for v in [a, b, c] { r.q[v.to_u64()] = r.q[v.to_u64()].add(q) }
+        }
+    }
+    // Borders and seams hold their line: add a wall across the surface along each such edge.
+    for i in 0..nt * 3 {
+        let t = i / 3
+        if r.gone[t] { continue }
+        let j = t * 3 + (i + 1) % 3
+        let (a, b) = (r.corner(i), r.corner(j))
+        if r.s.locked[a.to_u64()] && r.s.locked[b.to_u64()] { continue }
+        let smooth = false
+        let c = r.head[b.to_u64()]
+        while c != NONE {
+            let u = c.to_u64() / 3
+            let after = u * 3 + (c.to_u64() + 1) % 3
+            if u != t && !r.gone[u] && r.corner(after) == a && r.s.tri[c.to_u64()] == r.s.tri[j] && r.s.tri[after] == r.s.tri[i] { smooth = true }
+            c = r.next[c.to_u64()]
+        }
+        if smooth { continue }
+        let (pa, pb, pc) = (r.s.at(a), r.s.at(b), r.s.at(r.corner(t * 3 + (i + 2) % 3)))
+        let e = pb.sub(pa)
+        let n = e.cross(pc.sub(pa)).cross(e).normalize_or_zero()
+        let (x, y, z) = (n.x.to_f64(), n.y.to_f64(), n.z.to_f64())
+        let q = Quadric { w: 0.0, ..Quadric.plane(x, y, z, -(x * pa.x.to_f64() + y * pa.y.to_f64() + z * pa.z.to_f64()), e.length_sq().to_f64() * 2.0) }
+        for v in [a, b] { r.q[v.to_u64()] = r.q[v.to_u64()].add(q) }
+    }
+    for i in 0..nt * 3 {
+        let t = i / 3
+        if r.gone[t] { continue }
+        let (a, b) = (r.corner(i), r.corner(t * 3 + (i + 1) % 3))
+        // An inner edge shows up in both directions; a border only in one.
+        if a < b || r.shared_count(a, b) < 2 { r.offer(a, b) }
+    }
+    let worst: f32 = 0.0
+    let from: Vec<u32> = []
+    let to: Vec<u32> = []
+    while r.live > target && r.size > 0 {
+        let x = r.heap_pop()
+        if r.dead[x.a.to_u64()] || r.dead[x.b.to_u64()] || x.stamp != r.ver[x.a.to_u64()] + r.ver[x.b.to_u64()] { continue }
+        let (a, b) = if r.s.locked[x.a.to_u64()] { (x.b, x.a) } else { (x.a, x.b) }
+        let (p, e) = r.plan(a, b)
+        if e > max_error { break }
+        if !r.merge(a, b, p, mut from, mut to) {
+            // The other way round may keep the seam whole.
+            if r.s.locked[b.to_u64()] || !r.merge(b, a, p, mut from, mut to) { continue }
+            let t = a
+            a = b
+            b = t
+        }
+        worst = std.f32.max(worst, e)
+        // Triangles that held both are gone; offer the edges around the merged vertex again.
+        r.tick += 2
+        let seen = r.tick
+        let c = r.head[b.to_u64()]
+        while c != NONE {
+            let t = c.to_u64() / 3
+            if !r.gone[t] {
+                for k in 0..3u64 {
+                    let n = r.corner(t * 3 + k)
+                    if n != b && r.mark[n.to_u64()] != seen {
+                        r.mark[n.to_u64()] = seen
+                        if n < b { r.offer(n, b) } else { r.offer(b, n) }
+                    }
+                }
+            }
+            c = r.next[c.to_u64()]
+        }
+    }
+    (r.pack(mid), worst)
+}
+fn Reducer.shared_count(r: Reducer, a: u32, b: u32) -> u64 {
+    let n: u64 = 0
+    let c = r.head[a.to_u64()]
+    while c != NONE {
+        let t = c.to_u64() / 3
+        if !r.gone[t] { for k in 0..3u64 { if r.corner(t * 3 + k) == b { n += 1 } } }
+        c = r.next[c.to_u64()]
+    }
+    n
+}
+/// The surviving triangles with everything unused dropped, moved back by `mid`.
+fn Reducer.pack(r: Reducer, mid: math.Vec3) -> Soup {
+    let (np, nw) = (r.dead.len(), r.weight.len())
+    let pmap: Vec<u32> = Vec.filled(np, NONE)
+    let wmap: Vec<u32> = Vec.filled(nw, NONE)
+    let o = Soup { tri: Vec.with_capacity(r.live * 3) }
+    for i in 0..r.s.tri.len() {
+        if r.gone[i / 3] { continue }
+        let w = r.s.tri[i].to_u64()
+        if wmap[w] == NONE {
+            let p = r.s.wpos[w].to_u64()
+            if pmap[p] == NONE {
+                pmap[p] = o.locked.len().to_u32()
+                o.locked.push(r.s.locked[p])
+                o.pos.push(r.s.pos[p * 3] + mid.x)
+                o.pos.push(r.s.pos[p * 3 + 1] + mid.y)
+                o.pos.push(r.s.pos[p * 3 + 2] + mid.z)
+            }
+            wmap[w] = o.wpos.len().to_u32()
+            o.wpos.push(pmap[p])
+            o.src.push(r.s.src[w])
+            for k in 0..ATTRS { o.attr.push(r.s.attr[w * ATTRS + k]) }
+        }
+        o.tri.push(wmap[w])
+    }
+    o
+}
+
+@overflow(wrap) fn mix(h: u64, v: u64) -> u64 {
+    let x = (h ^ v) * 0x9E3779B97F4A7C15u64
+    x ^ (x >> 29)
+}
+/// Numbers equal records of `n` words alike, in order of first appearance. Returns (number per item, item per number).
+fn weld(count: u64, n: u64, words: [u32]) -> (Vec<u32>, Vec<u32>) {
+    let size: u64 = 16
+    while size < count * 2 { size *= 2 }
+    let table: Vec<u32> = Vec.filled(size, NONE)
+    let id: Vec<u32> = Vec.filled(count, 0u32)
+    let first: Vec<u32> = []
+    for i in 0..count {
+        let h: u64 = 0
+        for k in 0..n { h = mix(h, words[i * n + k].to_u64()) }
+        let at = h & (size - 1)
+        loop {
+            if table[at] == NONE {
+                table[at] = first.len().to_u32()
+                id[i] = table[at]
+                first.push(i.to_u32())
+                break
+            }
+            let j = first[table[at].to_u64()].to_u64()
+            let same = for k in 0..n { if words[i * n + k] != words[j * n + k] { break false } } else { true }
+            if same {
+                id[i] = table[at]
+                break
+            }
+            at = (at + 1) & (size - 1)
+        }
+    }
+    (id, first)
+}
+
+fn Soup.from_mesh(m: geo.Mesh) -> Soup {
+    let n = m.vertex_count()
+    // Places closer than a millionth of the size are one place. Adding zero turns -0 into 0, so both weld.
+    let b = m.bounds()
+    let size = if n == 0 { math.Vec3.ONE } else { b.max.sub(b.min) }
+    let grain = 1.0e6 / std.f32.max(size.x, std.f32.max(size.y, std.f32.max(size.z, 1.0e-20)))
+    let words: Vec<u32> = [((x * grain).round() + 0.0).to_bits() for x in m.pos]
+    let (wpos, first) = weld(n, 3, words)
+    let s = Soup { locked: Vec.filled(first.len(), false), pos: Vec.with_capacity(first.len() * 3) }
+    for i in first { for k in 0..3u64 { s.pos.push(m.pos[i.to_u64() * 3 + k]) } }
+    let all: Vec<f32> = Vec.filled(n * ATTRS, 1.0f32)
+    let keys: Vec<u32> = Vec.filled(n * (ATTRS + 1), 0u32)
+    for i in 0..n {
+        let o = i * ATTRS
+        for k in 0..3u64 { all[o + k] = m.nrm[i * 3 + k] }
+        if m.color.len() > 0 { for k in 0..4u64 { all[o + 3 + k] = m.color[i * 4 + k] } }
+        for k in 0..2u64 { all[o + 7 + k] = if m.uv.len() > 0 { m.uv[i * 2 + k] } else { 0.0 } }
+        keys[i * (ATTRS + 1)] = wpos[i]
+        for k in 0..ATTRS { keys[i * (ATTRS + 1) + 1 + k] = (all[o + k] + 0.0).to_bits() }
+    }
+    let (wedge, from) = weld(n, ATTRS + 1, keys)
+    for i in from {
+        s.wpos.push(wpos[i.to_u64()])
+        s.src.push(i)
+        for k in 0..ATTRS { s.attr.push(all[i.to_u64() * ATTRS + k]) }
+    }
+    for i in m.idx { s.tri.push(wedge[i.to_u64()]) }
+    s
+}
+fn Soup.to_mesh(s: Soup, m: geo.Mesh) -> geo.Mesh {
+    let n = s.wpos.len()
+    let o = geo.Mesh { name: m.name.clone(), material: m.material, idx: s.tri.clone(), pos: Vec.with_capacity(n * 3), nrm: Vec.with_capacity(n * 3) }
+    for w in 0..n {
+        let (p, a) = (s.wpos[w].to_u64() * 3, w * ATTRS)
+        for k in 0..3u64 { o.pos.push(s.pos[p + k]) }
+        for k in 0..3u64 { o.nrm.push(s.attr[a + k]) }
+        if m.color.len() > 0 { for k in 3..7u64 { o.color.push(s.attr[a + k]) } }
+        if m.uv.len() > 0 { for k in 7..9u64 { o.uv.push(s.attr[a + k]) } }
+        if m.joints.len() > 0 {
+            let j = s.src[w].to_u64() * 4
+            for k in 0..4u64 {
+                o.joints.push(m.joints[j + k])
+                o.weights.push(m.weights[j + k])
+            }
+        }
+    }
+    o
+}
+
+/// One step of a level-of-detail chain. `error` is how far, in metres, the surface may be from the original.
+pub struct Lod { pub mesh: geo.Mesh, pub error: f32 }
+
+/// The mesh with about `target` triangles: normals, colours, uvs and skin weights follow, creases and uv seams stay whole.
+/// Stops early when nothing more can go without tearing the mesh.
+pub fn simplify(m: geo.Mesh, target: u64) -> Lod { simplify_within(m, target, HUGE) }
+/// Like `simplify`, but also never moves the surface further than about `max_error` metres.
+pub fn simplify_within(m: geo.Mesh, target: u64, max_error: f32) -> Lod {
+    let (s, e) = reduce(Soup.from_mesh(m), target, max_error, false)
+    Lod { mesh: s.to_mesh(m), error: e }
+}
+/// `count` levels, finest (the mesh itself) first, each with `ratio` (0..1) of the triangles of the one before.
+/// Draw the last level whose `error`, seen from the camera, is under a pixel.
+pub fn lods(m: geo.Mesh, count: u32, ratio: f32) -> Vec<Lod> {
+    let out: Vec<Lod> = [Lod { mesh: m.clone(), error: 0.0 }]
+    while out.len() < count.to_u64() {
+        let last = out.len() - 1
+        let n = out[last].mesh.triangle_count()
+        let l = simplify(out[last].mesh, (n.to_f32() * ratio).to_u64())
+        if l.mesh.triangle_count() == n || l.mesh.triangle_count() == 0 { break }
+        out.push(Lod { error: out[last].error + l.error, mesh: l.mesh.clone() })
+    }
+    out
+}
+
+/// Edges used in only one direction: 0 for a closed surface.
+fn open_edges(m: geo.Mesh) -> u64 {
+    let s = Soup.from_mesh(m)
+    let e: Vec<u64> = []
+    for i in 0..s.tri.len() {
+        let (a, b) = (s.wpos[s.tri[i].to_u64()].to_u64(), s.wpos[s.tri[i / 3 * 3 + (i + 1) % 3].to_u64()].to_u64())
+        e.push(a * 0x100000000u64 + b)
+    }
+    e.sort()
+    let n: u64 = 0
+    for x in e {
+        let back = x % 0x100000000u64 * 0x100000000u64 + x / 0x100000000u64
+        if (try e.binary_search(back)).is_err() { n += 1 }
+    }
+    n
+}
+test "a simplified sphere stays closed, round and near its size" {
+    let m = geo.sphere(1.0, 96)
+    let l = simplify(m, 600)
+    assert l.mesh.problem() == ""
+    let n = l.mesh.triangle_count()
+    assert n <= 600 && n > 500
+    assert open_edges(l.mesh) == 0
+    for i in 0..l.mesh.vertex_count() { assert (l.mesh.at(i).length() - 1.0).abs() < 0.02 }
+    assert l.error > 0.0 && l.error < 0.05
+}
+test "a box keeps its corners and creases" {
+    let m = geo.box(math.Vec3.new(2.0, 1.0, 3.0))
+    let g = geo.Mesh {}
+    // Split every triangle twice so there is something to remove.
+    for t in 0..m.triangle_count() {
+        let (a, b, c) = (m.idx[t * 3].to_u64(), m.idx[t * 3 + 1].to_u64(), m.idx[t * 3 + 2].to_u64())
+        let n = m.normal_at(a)
+        let mid = m.at(a).add(m.at(b)).add(m.at(c)).scale(1.0 / 3.0)
+        let k = [g.add(m.at(a), n, 0.0, 0.0), g.add(m.at(b), n, 0.0, 0.0), g.add(m.at(c), n, 0.0, 0.0), g.add(mid, n, 0.0, 0.0)]
+        g.tri(k[0], k[1], k[3])
+        g.tri(k[1], k[2], k[3])
+        g.tri(k[2], k[0], k[3])
+    }
+    let l = simplify_within(g, 0, 0.001)
+    assert l.mesh.triangle_count() == 12
+    let b = l.mesh.bounds()
+    assert b.min.distance(math.Vec3.new(-1.0, -0.5, -1.5)) < 0.0001 && b.max.distance(math.Vec3.new(1.0, 0.5, 1.5)) < 0.0001
+}
+test "a chain of levels gets coarser and says by how much" {
+    let c = lods(geo.sphere(2.0, 64), 5, 0.4)
+    assert c.len() == 5
+    for i in 1..c.len() { assert c[i].mesh.triangle_count() < c[i - 1].mesh.triangle_count() && c[i].error > c[i - 1].error }
+}
