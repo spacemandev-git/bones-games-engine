@@ -12,6 +12,8 @@ int bones_quit; // engine/hotload stops on it
 static SDL_Window *win; static int headless, opened; static SDL_AudioStream *au; static SDL_Gamepad *pad[4]; static char title_[256];
 // n: bytes, -1 while a thread reads, -2 when there is no such file, -3 when nobody wants it any more.
 static struct { uint8_t *p; int64_t n; int used, go; char path[2048]; } files[256];
+static char *drops[16]; static int dropped;
+static void drop_add(const char *f) { if (f && dropped < 16 && (drops[dropped] = strdup(f))) dropped++; } // files somebody dropped on the window
 #define PUT(x, v) __atomic_store_n(&(x), v, __ATOMIC_RELEASE)
 #define GET(x) __atomic_load_n(&(x), __ATOMIC_ACQUIRE)
 
@@ -65,6 +67,7 @@ uint32_t bones_plat_poll(uint32_t *o, size_t n) { memset(scripted, 0, sizeof scr
       case SDL_EVENT_MOUSE_WHEEL: EV(7, 0, U(e.wheel.x), U(e.wheel.y), 0); break; case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: bones_gpu_resize(e.window.data1 > 0 ? (uint32_t)e.window.data1 : 0, e.window.data2 > 0 ? (uint32_t)e.window.data2 : 0); bones_gpu_size(&W, &H); EV(8, 0, W, H, 0); break;
       case SDL_EVENT_QUIT: bones_quit = 1; EV(9, 0, 0, 0, 0); break; case SDL_EVENT_WINDOW_FOCUS_LOST: EV(10, 0, 0, 0, 0); break;
       case SDL_EVENT_FINGER_DOWN: EV(11, (uint32_t)e.tfinger.fingerID, U(e.tfinger.x * W), U(e.tfinger.y * H), 0); break; case SDL_EVENT_FINGER_MOTION: EV(12, (uint32_t)e.tfinger.fingerID, U(e.tfinger.x * W), U(e.tfinger.y * H), 0); break; case SDL_EVENT_FINGER_UP: EV(13, (uint32_t)e.tfinger.fingerID, U(e.tfinger.x * W), U(e.tfinger.y * H), 0); break;
+      case SDL_EVENT_DROP_FILE: drop_add(e.drop.data); break;
       case SDL_EVENT_TEXT_INPUT: { const char *s = e.text.text; size_t l = strlen(s); while (l && (size_t)(k + 2) * 6 <= n) { uint32_t cp = SDL_StepUTF8(&s, &l); if (cp) EV(14, cp, 0, 0, 0); else break; } break; }
       case SDL_EVENT_GAMEPAD_ADDED: for (int i = 0; i < 4; i++) if (!pad[i]) { pad[i] = SDL_OpenGamepad(e.gdevice.which); break; } break;
       case SDL_EVENT_GAMEPAD_REMOVED: for (int i = 0; i < 4; i++) if (pad[i] && SDL_GetGamepadID(pad[i]) == e.gdevice.which) { SDL_CloseGamepad(pad[i]); pad[i] = NULL; } break; }
@@ -100,10 +103,25 @@ static void drop(uint32_t t) { free(files[t].p); files[t].p = NULL; PUT(files[t]
 static int SDLCALL file_fill(void *arg) { uint32_t i = (uint32_t)(uintptr_t)arg; int64_t got = slurp((int)i), was = -1; if (!__atomic_compare_exchange_n(&files[i].n, &was, got, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) drop(i); return 0; }
 // SDL frees a detached thread as it ends, and SDL_DetachThread still reads it then: so the thread waits until it has been let go.
 static int SDLCALL file_thread(void *arg) { while (!GET(files[(uintptr_t)arg].go)) SDL_DelayNS(20000); return file_fill(arg); }
+// Files that a graft put in the place of others, newest first. Main thread only: readers get a copy.
+static struct over { struct over *next; uint8_t *v; size_t n, vn; double stamp; uint8_t path[]; } *overs; static double stamps = 1e15;
+static struct over *over_of(const uint8_t *p, size_t n) { for (struct over *o = overs; o; o = o->next) if (o->n == n && !memcmp(o->path, p, n)) return o; return NULL; }
+void bones_plat_file_put(const uint8_t *p, size_t n, const uint8_t *v, size_t vn) {
+  for (struct over **at = &overs; *at; at = &(*at)->next) if ((*at)->n == n && !memcmp((*at)->path, p, n)) { struct over *o = *at; *at = o->next; free(o->v); free(o); break; }
+  if (!vn || vn > INT32_MAX) return; struct over *o = malloc(sizeof *o + n); uint8_t *c = malloc(vn); if (!o || !c) { free(o); free(c); return; }
+  memcpy(o->path, p, n); memcpy(c, v, vn); o->n = n; o->v = c; o->vn = vn; o->stamp = ++stamps; o->next = overs; overs = o; }
+// 1 when the ticket was answered from there.
+static int over_fill(uint32_t i, const uint8_t *p, size_t n) { struct over *o = over_of(p, n); if (!o || !(files[i].p = malloc(o->vn))) return 0; memcpy(files[i].p, o->v, o->vn); PUT(files[i].n, (int64_t)o->vn); return 1; }
+static SDL_EnumerationResult SDLCALL dir_name(void *to, const char *dir, const char *name) { SDL_IOStream *o = to; char f[2300]; SDL_PathInfo q; snprintf(f, sizeof f, "%s%s", dir, name);
+  if (*name != '.' && !strchr(name, '\n') && SDL_GetPathInfo(f, &q)) SDL_IOprintf(o, "%s%s\n", name, q.type == SDL_PATHTYPE_DIRECTORY ? "/" : ""); return SDL_ENUM_CONTINUE; }
+int32_t bones_plat_dir_list(const uint8_t *p, size_t n, uint8_t *o, size_t cap) { char f[2048]; asset_path(f, sizeof f, p, n); SDL_IOStream *t = SDL_IOFromDynamicMem(); if (!t) return -1; int32_t m = -1;
+  if (SDL_EnumerateDirectory(f, dir_name, t)) { int64_t k = SDL_TellIO(t); void *d = SDL_GetPointerProperty(SDL_GetIOProperties(t), SDL_PROP_IOSTREAM_DYNAMIC_MEMORY_POINTER, NULL); m = k > INT32_MAX ? -1 : (int32_t)k; if (m > 0 && d && cap >= (size_t)m) memcpy(o, d, (size_t)m); }
+  SDL_CloseIO(t); return m; }
+int32_t bones_plat_dropped(uint8_t *o, size_t cap) { if (!dropped) return -1; size_t m = strlen(drops[0]); if (m > cap) m = 0; memcpy(o, drops[0], m); free(drops[0]); memmove(drops, drops + 1, (size_t)--dropped * sizeof *drops); return (int32_t)m; }
 static uint32_t file_slot(const uint8_t *p, size_t n) { uint32_t i = 1; while (i < 256 && GET(files[i].used)) i++; if (i == 256) { fprintf(stderr, "[bones] 255 files are being read at once; the next one is refused\n"); return 0; } files[i].p = NULL; files[i].n = -1; files[i].go = 0; files[i].used = 1; asset_path(files[i].path, sizeof files[i].path, p, n); return i; }
-uint32_t bones_plat_file_open(const uint8_t *p, size_t n) { uint32_t i = file_slot(p, n); if (i) file_fill((void *)(uintptr_t)i); return i; }
-uint32_t bones_plat_file_start(const uint8_t *p, size_t n) { uint32_t i = file_slot(p, n); if (i) { SDL_Thread *t = SDL_CreateThread(file_thread, "bones file", (void *)(uintptr_t)i); if (t) { SDL_DetachThread(t); PUT(files[i].go, 1); } else file_fill((void *)(uintptr_t)i); } return i; }
-double bones_plat_file_time(const uint8_t *p, size_t n) { char f[2048]; struct stat st; asset_path(f, sizeof f, p, n); if (stat(f, &st)) return -1;
+uint32_t bones_plat_file_open(const uint8_t *p, size_t n) { uint32_t i = file_slot(p, n); if (i && !over_fill(i, p, n)) file_fill((void *)(uintptr_t)i); return i; }
+uint32_t bones_plat_file_start(const uint8_t *p, size_t n) { uint32_t i = file_slot(p, n); if (i && !over_fill(i, p, n)) { SDL_Thread *t = SDL_CreateThread(file_thread, "bones file", (void *)(uintptr_t)i); if (t) { SDL_DetachThread(t); PUT(files[i].go, 1); } else file_fill((void *)(uintptr_t)i); } return i; }
+double bones_plat_file_time(const uint8_t *p, size_t n) { struct over *o = over_of(p, n); if (o) return o->stamp; char f[2048]; struct stat st; asset_path(f, sizeof f, p, n); if (stat(f, &st)) return -1;
 #if defined(_WIN32)
   return st.st_mtime * 1e3; }
 #elif defined(__APPLE__)
