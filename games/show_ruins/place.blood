@@ -1,0 +1,257 @@
+namespace show_ruins
+
+/// A built piece: its handle among the fine meshes, and that of its coarse twin in the ray scene.
+@derive(Copy) struct Piece { fine: u32, coarse: u32, tris: u64 }
+@derive(Copy) struct Thing { traced: u32, at: math.Mat4 }
+const LIME: math.Vec3 = math.Vec3 { x: 0.40, y: 0.355, z: 0.28 }
+const EARTH: math.Vec3 = math.Vec3 { x: 0.10, y: 0.085, z: 0.04 }
+/// `Material.ior` tells the stone shader what it covers.
+const STONE: f32 = 1.5
+const SOIL: f32 = 1.4
+const WOOD: f32 = 1.3
+
+fn Game.build(mut g: Game, move fine: geo.Mesh, move coarse: geo.Mesh, kind: f32) -> Piece needs { std.tasks.Tasks } {
+    let tris = fine.triangle_count()
+    let look = geo.Material { albedo: LIME, rough: 0.9, ior: kind }
+    let a = g.v.add(vgeo.build(geo.Model { name: fine.name.clone(), meshes: [fine], materials: [look] }))
+    // The rays read plain colours; the shader's data must not tint them.
+    let m = geo.Mesh { color: [], ..coarse }
+    g.unique += tris
+    Piece { fine: a, coarse: g.light.add_mesh(m, geo.Material { albedo: if kind == STONE { math.Vec3.new(0.33, 0.30, 0.22) } else { EARTH }, rough: 0.9 }), tris }
+}
+fn Game.put(mut g: Game, p: Piece, pos: math.Vec3, rot: math.Quat, scale: f32, traced: bool) {
+    let _ = g.v.place(p.fine, vgeo.Place { pos, rot, scale })
+    if traced { g.things.push(Thing { traced: p.coarse, at: math.Mat4.from_scale_rotation_translation(math.Vec3.splat(scale), rot, pos) }) }
+}
+fn turn(degrees: f32) -> math.Quat { math.Quat.from_rotation_y(degrees * PI / 180.0) }
+/// Middle of bay `k`, 0..7 from the entrance.
+fn bay(k: i32) -> f32 { 21.0 - 6.0 * k.to_f32() }
+/// Line of pillar `j`, 0..8.
+fn line(j: i32) -> f32 { 24.0 - 6.0 * j.to_f32() }
+fn right_gone(k: i32) -> bool { k == 4 || k == 5 }
+
+const STEPS: u32 = 27
+/// Builds one piece of the site and stands its copies up. Each step takes a moment, so a page can show how far it is.
+fn Game.raise(mut g: Game, step: u32) needs { rhi.Host, std.tasks.Tasks } {
+    let q = g.fine
+    let lo: f32 = 0.09
+    if step == 0 {
+        let p = g.build(move paving(q, 3), move paving(0.05, 3), STONE)
+        for k in 0..8i32 { for i in 0..4i32 { if (k + i) % 2 == 0 { g.pave(p, k, i) } } }
+    } else if step == 1 {
+        let p = g.build(move paving(q, 8), move paving(0.05, 8), STONE)
+        for k in 0..8i32 { for i in 0..4i32 { if (k + i) % 2 == 1 { g.pave(p, k, i) } } }
+    } else if step == 2 || step == 3 {
+        let s = step.to_i32() - 1
+        let p = g.build(move pier(q, s, 0.0), move pier(lo, s, 0.0), STONE)
+        for j in 0..9i32 { for side in [-1.0f32, 1.0f32] {
+            if side > 0.0 && j == 5 { continue }
+            if (j + (if side > 0.0 { 1 } else { 0 })) % 2 == s - 1 { g.put(p, v3(side * NAVE, 0.0, line(j)), turn((j * 90).to_f32()), 1.0, true) } else {
+                g.put(p, v3(side * 9.55, 0.0, line(j)), turn((j * 90 + 45).to_f32()), 1.0, false)
+            }
+        } }
+    } else if step == 4 {
+        let p = g.build(move pier(q, 5, 2.1), move pier(lo, 5, 2.1), STONE)
+        g.put(p, v3(NAVE, 0.0, line(5)), turn(20.0), 1.0, true)
+        g.put(p, v3(9.55, -0.4, line(5)), turn(140.0), 1.0, false)
+        // Two lengths of the fallen pillar.
+        g.put(p, v3(2.9, 0.42, -4.6), turn(64.0).mul(math.Quat.from_rotation_x(1.62)), 0.92, true)
+        g.put(p, v3(4.4, 1.15, -10.4), turn(-28.0).mul(math.Quat.from_rotation_x(1.34)), 0.95, true)
+        g.put(p, v3(8.7, 2.2, -5.4), turn(110.0).mul(math.Quat.from_rotation_x(1.1)), 0.9, false)
+    } else if step == 5 {
+        let p = g.build(move respond(q), move respond(lo), STONE)
+        for j in 0..9i32 { for side in [-1.0f32, 1.0f32] {
+            if side > 0.0 && j >= 4 && j <= 6 { continue }
+            g.put(p, v3(side * 4.55, 0.0, line(j)), turn(side * -90.0), 1.0, false)
+        } }
+    } else if step == 6 || step == 7 {
+        let s = step.to_i32()
+        let p = g.build(move arcade(q, s * 3, 0), move arcade(lo, s * 3, 0), STONE)
+        for k in 0..8i32 { for side in [-1.0f32, 1.0f32] {
+            if side > 0.0 && k >= 3 && k <= 6 { continue }
+            if (k + (if side > 0.0 { 1 } else { 0 })) % 2 == s - 6 { g.put(p, v3(side * NAVE, 0.0, bay(k)), turn(side * -90.0), 1.0, true) }
+        } }
+    } else if step == 8 {
+        let p = g.build(move arcade(q, 4, 4), move arcade(lo, 4, 4), STONE)
+        g.put(p, v3(NAVE, 0.0, bay(3)), turn(-90.0), 1.0, true)
+    } else if step == 9 {
+        let p = g.build(move arcade(q, 9, 1), move arcade(lo, 9, 1), STONE)
+        g.put(p, v3(NAVE, 0.0, bay(6)), turn(-90.0), 1.0, true)
+    } else if step == 10 || step == 11 {
+        let s = step.to_i32()
+        let p = g.build(move outer(q, s * 5, 0), move outer(lo, s * 5, 0), STONE)
+        for k in 0..8i32 { for side in [-1.0f32, 1.0f32] {
+            if (side > 0.0 && right_gone(k)) || (side < 0.0 && k == 5) { continue }
+            if (k + (if side > 0.0 { 1 } else { 0 })) % 2 == s - 10 { g.put(p, v3(side * 9.6, 0.0, bay(k)), turn(side * -90.0), 1.0, true) }
+        } }
+        for side in [-1.0f32, 1.0f32] { g.put(p, v3(side * 7.6, 0.0, if s == 10 { -24.0 } else { 24.0 }), turn(if s == 10 { 0.0 } else { 180.0 }), 1.0, true) }
+    } else if step == 12 {
+        let p = g.build(move outer(q, 6, 2), move outer(lo, 6, 2), STONE)
+        g.put(p, v3(9.6, 0.0, bay(4)), turn(-90.0), 1.0, true)
+        g.put(p, v3(9.6, 0.0, bay(5)), turn(90.0), 1.0, true)
+        g.put(p, v3(-9.6, 0.0, bay(5)), turn(90.0), 1.0, true)
+    } else if step == 13 {
+        let p = g.build(move tracery(q), move tracery(0.2), STONE)
+        let panes: Vec<Pane> = []
+        for k in 0..8i32 { for side in [-1.0f32, 1.0f32] {
+            let n = k.to_f32() + (if side < 0.0 { 20.0 } else { 0.0f32 })
+            if !(side > 0.0 && right_gone(k)) && !(side < 0.0 && k == 5) {
+                g.put(p, v3(side * 9.6, 4.1, bay(k)), turn(side * -90.0), 1.0, false)
+                panes.push(Pane { at: v3(side * 9.6, 4.1, bay(k)), right: v3(0.0, 0.0, 1.0), half: 1.27, lo: -2.5, hi: 1.78, k: n })
+            }
+            if side < 0.0 || k < 3 || k == 7 {
+                g.put(p, v3(side * NAVE, 12.6, bay(k)), turn(side * -90.0), 1.0, false)
+                panes.push(Pane { at: v3(side * NAVE, 12.6, bay(k)), right: v3(0.0, 0.0, 1.0), half: 1.27, lo: -1.5, hi: 1.78, k: n + 9.0 })
+            }
+        } }
+        for side in [-1.0f32, 1.0f32] { for end in [-1.0f32, 1.0f32] {
+            g.put(p, v3(side * 7.6, 4.1, end * 24.0), turn(if end < 0.0 { 0.0 } else { 180.0 }), 1.0, false)
+            panes.push(Pane { at: v3(side * 7.6, 4.1, end * 24.0), right: v3(1.0, 0.0, 0.0), half: 1.27, lo: -2.5, hi: 1.78, k: 40.0 + side + end * 3.0 })
+        } }
+        panes.push(Pane { at: v3(0.0, ROSE_Y, -24.0), right: v3(1.0, 0.0, 0.0), half: 3.4, lo: -3.4, hi: 3.4, k: 50.0 })
+        panes.push(Pane { at: v3(0.0, ROSE_Y, 24.0), right: v3(1.0, 0.0, 0.0), half: 3.4, lo: -3.4, hi: 3.4, k: 51.0 })
+        g.paint.set_panes(panes)
+    } else if step == 14 {
+        let p = g.build(move petal(q), move petal(0.25), STONE)
+        for i in 0..12i32 { for end in [-1.0f32, 1.0f32] { g.put(p, v3(0.0, ROSE_Y, end * 24.0), (if end < 0.0 { turn(0.0) } else { turn(180.0) }).mul(math.Quat.from_rotation_z(i.to_f32() * PI / 6.0)), 1.0, false) } }
+    } else if step == 15 {
+        let p = g.build(move gable(q), move gable(lo), STONE)
+        for end in [-1.0f32, 1.0f32] { g.put(p, v3(0.0, 0.0, end * 24.0), turn(if end < 0.0 { 0.0 } else { 180.0 }), 1.0, true) }
+    } else if step == 16 {
+        let p = g.build(move vault(q, NAVE, RISE, 4, 0), move vault(lo * 1.4, NAVE, RISE, 4, 0), STONE)
+        for k in [0i32, 1, 7] { g.put(p, v3(0.0, SPRING, bay(k)), turn(if k == 1 { 180.0 } else { 0.0 }), 1.0, true) }
+    } else if step == 17 {
+        let p = g.build(move vault(q, NAVE, RISE, 9, 3), move vault(lo * 1.4, NAVE, RISE, 9, 3), STONE)
+        g.put(p, v3(0.0, SPRING, bay(2)), turn(0.0), 1.0, true)
+    } else if step == 18 {
+        let p = g.build(move vault(q, NAVE, RISE, 11, 1), move vault(lo * 1.4, NAVE, RISE, 11, 1), STONE)
+        g.put(p, v3(0.0, SPRING, bay(3)), turn(0.0), 1.0, true)
+    } else if step == 19 {
+        let p = g.build(move vault(q, NAVE, RISE, 14, 4), move vault(lo * 1.4, NAVE, RISE, 14, 4), STONE)
+        g.put(p, v3(0.0, SPRING, bay(6)), turn(0.0), 1.0, true)
+    } else if step == 20 {
+        let p = g.build(move vault(q, NAVE, RISE, 17, 2), move vault(lo * 1.4, NAVE, RISE, 17, 2), STONE)
+        for k in [4i32, 5] { g.put(p, v3(0.0, SPRING, bay(k)), turn(0.0), 1.0, true) }
+    } else if step == 21 {
+        let p = g.build(move vault(q, 2.35, 2.5, 21, 0), move vault(lo * 1.6, 2.35, 2.5, 21, 0), STONE)
+        for k in 0..8i32 { for side in [-1.0f32, 1.0f32] {
+            if (side > 0.0 && right_gone(k)) || (side < 0.0 && k == 5) { continue }
+            g.put(p, v3(side * 7.3, PIER_TOP, bay(k)), turn(if k % 2 == 0 { 0.0 } else { 180.0 }), 1.0, true)
+        } }
+    } else if step == 22 {
+        let p = g.build(move statue(q), move statue(0.12), STONE)
+        for a in STATUES { g.put(p, v3(a.0, 0.93, a.1), turn(a.2), 1.0, true) }
+    } else if step == 23 {
+        let p = g.build(move soil(q, true), move soil(0.12, true), SOIL)
+        g.put(p, math.Vec3.ZERO, math.Quat.IDENTITY, 1.0, true)
+        let w = g.build(move soil(q, false), move soil(0.2, false), SOIL)
+        g.put(w, math.Vec3.ZERO, math.Quat.IDENTITY, 1.0, true)
+    } else if step == 24 {
+        let p = g.build(move roots(q), move roots(0.12), WOOD)
+        g.put(p, math.Vec3.ZERO, math.Quat.IDENTITY, 1.0, false)
+    } else if step == 25 {
+        let kinds: Vec<Piece> = []
+        for s in 0..4i32 { let p = g.build(move block(q, s + 1), move block(0.12, s + 1), STONE); kinds.push(p) }
+        g.rubble(kinds)
+    } else if step == 26 { g.plant() }
+}
+fn Game.pave(mut g: Game, p: Piece, k: i32, i: i32) {
+    let x = -7.5 + i.to_f32() * TILE
+    g.put(p, v3(x, 0.0, bay(k)), turn(if i == 0 || i == 2 { 180.0 } else { 0.0 }), 1.0, true)
+}
+/// Guardians: place and the way they face, in degrees.
+const STATUES: [(f32, f32, f32); 7] = [(-3.62, 12.0, 90.0), (3.62, 12.0, -90.0), (-3.62, 6.0, 90.0), (3.62, 6.0, -90.0), (-3.62, -18.0, 90.0), (3.62, -18.0, -90.0), (3.62, 18.0, -90.0)]
+
+fn Game.rubble(mut g: Game, kinds: [Piece]) {
+    let n: i32 = 0
+    for i in 0..900i32 {
+        let (x, z) = (-9.0 + 22.0 * rnd(i, 1, 60), -20.0 + 24.0 * rnd(i, 2, 60))
+        let h = heap(x, z)
+        // Few on the open paving, many on the heaps and at their feet.
+        let near = std.f32.max(heap(x - 0.9, z), std.f32.max(heap(x + 0.9, z), std.f32.max(heap(x, z + 0.9), heap(x, z - 0.9))))
+        if rnd(i, 3, 60) > 0.05 + clamp01(near * 1.6) * 0.75 { continue }
+        if (x - TREE.x).abs() < 1.1 && (z - TREE.z).abs() < 1.1 { continue }
+        let big = rnd(i, 4, 60)
+        let size = 0.22 + 1.05 * big * big * big + (if h > 0.6 { 0.25 * rnd(i, 5, 60) } else { 0.0 })
+        let rot = turn(rnd(i, 6, 60) * 360.0).mul(math.Quat.from_rotation_x((rnd(i, 7, 60) - 0.5) * 1.1)).mul(math.Quat.from_rotation_z((rnd(i, 8, 60) - 0.5) * 0.9))
+        g.put(kinds[(i % 4).to_u64()], v3(x, std.f32.max(earth(x, z), -0.05) + size * 0.16, z), rot, size, size > 0.75)
+        n += 1
+    }
+    for i in 0..260i32 {
+        let side: f32 = if i % 2 == 0 { -1.0 } else { 1.0 }
+        let (x, z) = (side * (if i % 3 == 0 { 3.4 + rnd(i, 1, 61) * 1.2 } else { 8.0 + rnd(i, 1, 61) * 0.9 }), -22.0 + 44.0 * rnd(i, 2, 61))
+        let size = 0.06 + 0.22 * rnd(i, 3, 61) * rnd(i, 4, 61)
+        g.put(kinds[(i % 4).to_u64()], v3(x, ground_at(x, z) + size * 0.12, z), turn(rnd(i, 6, 61) * 360.0).mul(math.Quat.from_rotation_x((rnd(i, 7, 61) - 0.5) * 0.8)), size, false)
+    }
+}
+/// Height of whatever one stands on.
+fn ground_at(x: f32, z: f32) -> f32 {
+    let e = earth(x, z)
+    if x.abs() > 9.6 || z.abs() > 24.0 { return e }
+    let i = std.num.clamp(((x + 10.0) / TILE).floor().to_i32(), 0, 3)
+    let k = std.num.clamp(((24.0 - z) / 6.0).floor().to_i32(), 0, 7)
+    let (u, v) = (x + 7.5 - i.to_f32() * TILE, z - bay(k))
+    let flip = i == 0 || i == 2
+    std.f32.max(e, slab(if flip { -u } else { u }, if flip { -v } else { v }, if (k + i) % 2 == 0 { 3 } else { 8 }).0)
+}
+
+/// The forest outside, ferns and bushes inside, ivy on the stone.
+fn Game.plant(mut g: Game) needs { rhi.Host, std.tasks.Tasks } {
+    let great = foliage.Recipe { height: 17.5, trunk: 0.52, flare: 1.3, reach: 5.6, lean: 0.06, seed: 5, ..foliage.oak() }
+    great.boughs.start = 0.50
+    let recipes = [great, foliage.Recipe { seed: 3, ..foliage.oak() }, foliage.birch(), foliage.bush(), foliage.fern(), foliage.spruce()]
+    let land = geo.Heights.from_fn(161, 1.0) { x, z => earth(x, z) }
+    let s = foliage.Scatter.new(foliage.Planting { seed: 3, kinds: [r.kind() for r in recipes], rules: [] }, land)
+    let _ = s.add(0, TREE.sub(v3(0.0, 0.25, 0.0)), 0.7, 1.0)
+    for i in 0..620i32 {
+        let a = rnd(i, 1, 70) * TAU
+        let r = 15.0 + 55.0 * rnd(i, 2, 70).pow(0.8)
+        let (x, z) = (a.cos() * r, a.sin() * r)
+        if x.abs() < 13.5 && z.abs() < 30.0 { continue }
+        // The sun needs a gap to come in through.
+        if x > 0.0 && (z + 0.88 * x + 4.0).abs() < 8.5 && x < 44.0 { continue }
+        let pick = rnd(i, 3, 70)
+        let kind: u32 = if pick < 0.42 { 1 } else if pick < 0.66 { 2 } else if pick < 0.80 { 5 } else { 3 }
+        let _ = s.add(kind, v3(x, land.height(x, z) - 0.1, z), rnd(i, 4, 70) * TAU, 0.8 + 0.7 * rnd(i, 5, 70))
+    }
+    for i in 0..900i32 {
+        let (x, z) = (-13.0 + 28.0 * rnd(i, 1, 71), -24.0 + 47.0 * rnd(i, 2, 71))
+        let outside = x.abs() > 10.2
+        let h = heap(x, z)
+        let by_wall = x.abs() > 8.3 && x.abs() < 9.0
+        if !(outside || h > 0.12 || (by_wall && rnd(i, 3, 71) < 0.5) || (x.abs() > 4.0 && x.abs() < 4.6 && rnd(i, 3, 71) < 0.10)) { continue }
+        if (x - TREE.x).abs() < 0.8 && (z - TREE.z).abs() < 0.8 { continue }
+        let bush = rnd(i, 4, 71) < (if outside { 0.22 } else { 0.05 })
+        let _ = s.add(if bush { 3u32 } else { 4u32 }, v3(x, ground_at(x, z) - 0.03, z), rnd(i, 5, 71) * TAU, if bush { 0.35 + 0.4 * rnd(i, 6, 71) } else { 0.45 + 0.75 * rnd(i, 6, 71) })
+    }
+    let forest = foliage.Forest.new(g.frame, recipes, foliage.ForestDesc { detail: 0.7, spare: 64 })
+    forest.place(mut s)
+    g.forest = .Some(forest)
+    g.scatter = .Some(s)
+    g.vines()
+}
+fn stand(x: f32, y: f32, z: f32, yaw: f32, s: f32) -> math.Mat4 { math.Mat4.from_scale_rotation_translation(math.Vec3.splat(s), turn(yaw), v3(x, y, z)) }
+fn Game.vines(mut g: Game) needs { rhi.Host } {
+    let look = geo.Material { albedo: math.Vec3.ONE, rough: 0.5, translucency: 0.7, double_sided: true }
+    let round = [g.batch.add_mesh(ivy(s, 0.95, 5.6, 520, 0.62, false), look) for s in 1..3i32]
+    let flat = [g.batch.add_mesh(ivy(s, 2.6, 5.4, 760, 0.0, false), look) for s in 5..7i32]
+    let hang = [g.batch.add_mesh(ivy(s, 1.5, 3.4, 420, 0.0, true), look) for s in 9..12i32]
+    let lots: Vec<Vec<math.Mat4>> = [[], [], [], [], [], [], []]
+    for j in 0..9i32 { for side in [-1.0f32, 1.0f32] {
+        let k = j * 2 + (if side > 0.0 { 1 } else { 0 })
+        if side > 0.0 && j == 5 { continue }
+        if rnd(k, 1, 80) < 0.62 {
+            let yaw = side * -90.0 + (rnd(k, 2, 80) - 0.5) * 120.0
+            let d = yaw * PI / 180.0
+            lots[(k % 2).to_u64()].push(stand(side * NAVE + d.sin() * 0.62, 0.3, line(j) + d.cos() * 0.62, yaw, 0.75 + 0.35 * rnd(k, 3, 80)))
+        }
+        if j < 8 && !(side > 0.0 && right_gone(j)) && !(side < 0.0 && j == 5) && rnd(k, 4, 80) < 0.7 { lots[(2 + k % 2).to_u64()].push(stand(side * 9.12, 0.0, bay(j) + 1.6 * (if k % 3 == 0 { 1.0 } else { -1.0f32 }), side * -90.0, 0.7 + 0.5 * rnd(k, 5, 80))) }
+        // Curtains from the string course.
+        if j < 8 && !(side > 0.0 && j >= 3 && j <= 6) && rnd(k, 6, 80) < 0.75 { lots[(4 + k % 3).to_u64()].push(stand(side * 4.52, 10.2, bay(j) + 2.6 * (rnd(k, 7, 80) - 0.5), side * -90.0, 0.7 + 0.5 * rnd(k, 8, 80))) }
+    } }
+    // Along the broken edge of the vault, and over the niches of the end wall.
+    for i in 0..9i32 { lots[(4 + i % 3).to_u64()].push(stand(-0.6 + 0.35 * (rnd(i, 1, 81) - 0.5), 15.5 - 0.35 * (i % 3).to_f32(), 2.8 - i.to_f32() * 0.1 + rnd(i, 2, 81) * 4.0, rnd(i, 3, 81) * 360.0, 0.55 + 0.5 * rnd(i, 4, 81))) }
+    for x in [-4.2f32, 3.9f32] { lots[2].push(stand(x, 0.0, -23.25, 0.0, 1.15)) }
+    let all = [round[0], round[1], flat[0], flat[1], hang[0], hang[1], hang[2]]
+    for i in 0..7u64 { if lots[i].len() > 0 { let _ = g.batch.place(all[i], lots[i], []) } }
+}
