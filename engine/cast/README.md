@@ -21,23 +21,38 @@ Built over several frames: `let job = cast.begin("ranger", …)?`, each frame `i
 `job.progress()` for a loading picture. `Actor.share(a)` makes a second one with the same models.
 
 **Recipes.** `cast.recipe("ranger")` is the text: one part a line, `part key=value`. `cast.from_text(name, text, options)`
-builds your own. `Options.extra` adds lines, `Options.without` leaves parts out, `cast.colours(name)` lists the colours to
+builds your own. `Options.without` leaves parts of it out, `Options.extra` adds lines: both together put your own part in the place of one, `cast.colours(name)` lists the colours to
 change. `games/cast_view` takes pictures: `WHO=ranger AT=face|chest|hands|feet TURN=30 MOVE=wave LEVEL=0`;
 `MOVE=stress` goes through hard poses, `WHO=adult|woman|child|stout|thin` shows bodies without clothes over them, and
 `WHO=wayfarer,wayfarer AT=face EXTRA="-hair;hair cut=bun|beard"` tries lines.
+
+**Hair.** `hair cut=NAME`: `curtain` (parted in the middle, ears free), `side` (side parting), `crop` (short, rough top), `chin` (one edge at the
+chin), `layers` (to the shoulders), `back` (combed back) or `plain`. Every number of a cut can be changed, and so makes a new one:
+
+| | |
+| --- | --- |
+| `long` `full` `flick` | length, volume, how far tips stand off, in metres for a head of 0.26 |
+| `front` `sides` `back` | heights of the hairline over the jaw, `fringe`: the lowest hair over the brows |
+| `part` `sweep` `open` | the parting as an angle from the middle of the forehead, how clear it is (0 none, 1), how far aside hair is drawn from the face |
+| `over` `short` `layers` | 0 frees the ears, 1 covers them; what is left of length and volume at the sides; 0 cuts all to one edge |
+| `rough` `curl` `wisps` | tips that stand every way, waves, loose hairs |
+| `wide` `locks` `seed` | half the width of a lock, how many (120), another throw of the same cut |
+
+It is a cap that covers the whole scalp, broad locks in three rows, and narrow ones over them, all cut out of one computed
+picture of hairs (no file); the nearest level has 320 narrow ones and 120 single hairs, about 9,000 to 14,000 triangles, the farthest 480. Hats and helmets press it flat. Fur (`fur on=beard|mane|brow|cheeks|trunk|arms|legs`) and plumes are bands of the same picture; `Root.long` shortens a tuft of your own `tufts`.
 
 `hero.repaint(mut batch, other)` dresses an actor in the colours of the same character made again, without new GPU memory.
 
 | | triangles near / middle / far | made in |
 | --- | --- | --- |
-| ranger | 61,784 / 23,770 / 8,918 | 24 ms |
-| explorer | 43,870 / 16,532 / 6,144 | 17 ms |
-| knight | 72,110 / 27,950 / 10,474 | 27 ms |
-| witch | 57,922 / 22,674 / 8,662 | 27 ms |
-| robot | 19,832 / 7,110 / 2,612 | 14 ms |
-| fox | 48,068 / 20,560 / 9,422 | 25 ms |
-| giant | 40,354 / 17,904 / 9,026 | 25 ms |
-| keeper | 51,078 / 19,378 / 7,334 | 22 ms |
+| ranger | 66,496 / 23,440 / 8,694 | 24 ms |
+| explorer | 48,814 / 16,212 / 5,920 | 17 ms |
+| knight | 80,838 / 27,694 / 10,574 | 27 ms |
+| witch | 61,470 / 22,492 / 8,566 | 27 ms |
+| robot | 19,124 / 6,610 / 2,786 | 14 ms |
+| fox | 59,668 / 20,432 / 8,678 | 25 ms |
+| giant | 55,794 / 17,760 / 8,026 | 25 ms |
+| keeper | 56,818 / 19,286 / 7,190 | 22 ms |
 
 Measured natively with all three levels together; `step` cuts it into small pieces. Levels change at `hero.levels`, in heights of the character.
 
@@ -117,4 +132,5 @@ and may pass through cloth. Colours are per vertex, so patterns finer than the m
 Parts: body face hair hands torso arms legs feet; ears braids fur tail horns; shirt tunic vest coat robe cloak scarf cowl
 trousers boots gloves; belt strap pouch pack flask lantern hat sword; helmet cuirass pauldrons plates; robot.
 
-Source: S. Worley, "A Cellular Texture Basis Function" (1996), for the grain of leather and horn.
+Sources: S. Worley, "A Cellular Texture Basis Function" (1996), for the grain of leather and horn; J. Kajiya and T. Kay, "Rendering Fur with Three
+Dimensional Textures" (1989), and S. Marschner et al., "Light Scattering from Human Hair Fibers" (2003), for the light on hair.
