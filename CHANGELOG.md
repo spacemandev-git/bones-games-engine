@@ -194,6 +194,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - A recipe for a line in any script with a caret that never cuts a letter.
 - `ui`: text in every language. One call, `k.speak()` before `k.show()` (`u.canvas.speak()` without kit), and Arabic joins, Hindi reorders, Hebrew runs from the right, Thai and Japanese find their line ends, emoji have colours, and whole screens turn round for languages read from the right. Fonts for 20 scripts come with Bones and are only added when the words of a game need them; the others are the system's or the browser's. Games that do not call it look as before.
 - `ui`: fields select, copy, cut and paste, move by whole letters of any script, and take input methods in browsers.
+- `ui`: coloured emoji on Linux from an installed `NotoColorEmoji.ttf` (CBDT), flags, families and skin colours too. They were boxes. Emoji fonts of coloured outlines (COLR) are not read in colour.
 - `ui.Strings`: plural forms of all languages of Unicode's list, `number` (`1.234.567`, `12,34,567`), `choose(app.languages())` for the language of the player, `pseudo_rtl`. `ui.check_languages` tries a screen in all languages of a game and names letters without a font and texts too long.
 - `lines`: Unicode's rules for direction, letters and line ends as a package of its own. `app.languages()` tells what the player's system or browser prefers.
 - `ui`: `Painter.draw_into` paints an interface into a texture, for a sign or a screen in the world; the board in `games/market` does so.

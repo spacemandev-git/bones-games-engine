@@ -146,8 +146,10 @@ fn part(ticket: u32, at: u64, n: u64) -> Vec<u8> needs { rhi.Host } {
     out.truncate(got.to_u64())
     out
 }
-/// One face out of a font file or a collection, with only the tables that are read here.
-fn read_face(ticket: u32, name: str) -> Result<(Vec<u8>, u64), str> needs { rhi.Host } {
+/// A face with only the tables that are read here, and where in the file its coloured pictures are: `sbix`, which has no `length`, or CBDT.
+struct Found { data: Vec<u8>, pictures: u64 = 0, length: u64 = 0 }
+/// One face out of a font file or a collection.
+fn read_face(ticket: u32, name: str) -> Result<Found, str> needs { rhi.Host } {
     let at: u64 = 0
     let head = part(ticket, 0, 12)
     if b32(head, 0) == 0x74746366 {
@@ -160,21 +162,26 @@ fn read_face(ticket: u32, name: str) -> Result<(Vec<u8>, u64), str> needs { rhi.
     let count = std.num.min(at16(head, 4), 64)
     let dir = part(ticket, at + 12, count * 16)
     let keep: Vec<(u32, Vec<u8>)> = []
-    let pictures: u64 = 0
+    let (pictures, bits): (u64, (u64, u64)) = (0, (0, 0))
+    let spots: Vec<u8> = []
     let total: u64 = 0
     for i in 0..dir.len() / 16 {
         let tag = b32(dir, i * 16)
         let (from, n) = (at32(dir, i * 16 + 8), at32(dir, i * 16 + 12))
-        // sbix: only its header, the pictures are read one by one.
+        // sbix and CBDT: only where they are, the pictures are read one by one.
         if tag == 0x73626978 { pictures = from }
+        if tag == 0x43424454 { bits = (from, n) }
         if !TABLES.contains(tag_name(tag)) { continue }
         total += n
         if total > FACE_MOST { return .Err("font ${name}: more than ${FACE_MOST / 1000000} MB in one face") }
-        keep.push((tag, part(ticket, from, n)))
+        if tag == CBLC { spots = part(ticket, from, n) } else { keep.push((tag, part(ticket, from, n))) }
     }
-    .Ok((write_sfnt(b32(head, 0), move keep), pictures))
+    // CBLC, the list of the pictures in CBDT, is of use only together with it.
+    if pictures > 0 || spots.len() == 0 { bits = (pictures, 0) } else if bits.1 > 0 { keep.push((CBLC, move spots)) }
+    .Ok(Found { data: write_sfnt(b32(head, 0), move keep), pictures: bits.0, length: bits.1 })
 }
-const TABLES: str = "cmap glyf loca head hhea hmtx maxp GSUB GPOS GDEF CFF  kern COLR CPAL"
+const CBLC: u32 = 0x43424c43
+const TABLES: str = "cmap glyf loca head hhea hmtx maxp GSUB GPOS GDEF CFF  kern COLR CPAL CBLC"
 fn tag_name(t: u32) -> str {
     let s: str = ""
     for k in 0..4u32 { push_char(mut s, std.num.max(t >> (24 - k * 8) & 255, 32) % 128) }
@@ -259,13 +266,14 @@ fn Canvas.fetch(mut c: Canvas) -> bool needs { rhi.Host } {
             let open = false
             match file {
                 .Ok(x) => {
-                    if c.fonts.add_face(name, x.0.clone(), true) is .Ok(face) {
+                    if c.fonts.add_face(name, x.data.clone(), true) is .Ok(face) {
                         c.fonts.chain.read.push(name)
                         c.fonts.chain.wishes[w].faces.push(face)
                         c.fonts.chain.wishes[w].want = false
-                        if x.1 > 0 {
+                        if x.pictures > 0 {
                             c.fonts.faces[face.to_u64()].file = t
-                            c.fonts.faces[face.to_u64()].pictures = x.1
+                            c.fonts.faces[face.to_u64()].pictures = x.pictures
+                            c.fonts.faces[face.to_u64()].pictures_len = x.length
                             open = true
                         }
                         news = true
@@ -357,11 +365,36 @@ fn coverage_field(a: [u8], w: u64, h: u64, pad: u64) -> Vec<u8> {
     out
 }
 fn covered(a: [u8], w: u64, h: u64, x: i64, y: i64) -> f32 { if x < 0 || y < 0 || x >= w.to_i64() || y >= h.to_i64() { 0.0 } else { a[y.to_u64() * w + x.to_u64()].to_f32() / 255.0 } }
-/// Reads a coloured picture out of a system font (`sbix`).
+/// Reads coloured picture `i` out of its font and puts it on the sheet. One that is damaged or too large stays empty.
 fn Canvas.draw_pict(mut c: Canvas, i: u64) needs { rhi.Host } {
-    let (face, g) = (c.fonts.chain.picts[i].face.to_u64(), c.fonts.chain.picts[i].glyph)
     c.fonts.chain.picts[i].state = 2
-    let (t, at) = (c.fonts.faces[face].file, c.fonts.faces[face].pictures)
+    // There the browser draws them.
+    if std.os.target() is .Wasm { return }
+    let (face, g) = (c.fonts.chain.picts[i].face.to_u64(), c.fonts.chain.picts[i].glyph)
+    let read = if c.fonts.faces[face].pictures_len > 0 { c.fonts.faces[face].cbdt_picture(g) } else { c.fonts.faces[face].sbix_picture(g) }
+    let .Some((raw, x, y, ppem)) = read else { return }
+    let .Some(png) = plain_png(raw) else { return }
+    let size: Vec<u32> = [0, 0]
+    let px: Vec<u8> = Vec.filled((PICTURE_SIDE * PICTURE_SIDE * 4).to_u64(), 0u8)
+    if rhi.Host.font_png(png, mut size, mut px) < 0 { return }
+    let (w, h) = (size[0].to_f32(), size[1].to_f32())
+    c.fonts.chain.picts[i].image = c.add_image(size[0], size[1], px)
+    c.fonts.chain.picts[i].x = x / ppem.0
+    c.fonts.chain.picts[i].y = -(if c.fonts.faces[face].pictures_len > 0 { y } else { y + h }) / ppem.1
+    c.fonts.chain.picts[i].w = w / ppem.0
+    c.fonts.chain.picts[i].h = h / ppem.1
+    c.fonts.chain.picts[i].state = 1
+}
+/// The PNG of a glyph in CBDT, its left and top in pixels, and the pixels of an em.
+fn Font.cbdt_picture(f: Font, g: u32) -> Option<(Vec<u8>, f32, f32, (f32, f32))> needs { rhi.Host } {
+    let s = picture_spot(f.data[f.spots..f.spots_end], f.pictures_len, g)?
+    let d = part(f.file, f.pictures + s.from, s.size)
+    let (png, x, y) = picture_in(d, s)?
+    .Some((move png, x, y, (s.wide, s.high)))
+}
+/// The PNG of a glyph in `sbix`, its left and bottom in pixels, and the pixels of an em.
+fn Font.sbix_picture(f: Font, g: u32) -> Option<(Vec<u8>, f32, f32, (f32, f32))> needs { rhi.Host } {
+    let (t, at) = (f.file, f.pictures)
     let head = part(t, at, 8 + 64 * 4)
     // The size nearest to 96 pixels: sharp up to that, and small enough for the sheet.
     let (best, off, ppem) = (1.0e9f32, 0u64, 96.0f32)
@@ -374,19 +407,11 @@ fn Canvas.draw_pict(mut c: Canvas, i: u64) needs { rhi.Host } {
             ppem = p
         }
     }
-    if off == 0 { return }
+    if off == 0 { return .None }
     let where_ = part(t, off + 4 + g.to_u64() * 4, 8)
     let (a, b) = (at32(where_, 0), at32(where_, 4))
-    if b <= a + 8 || b - a > 1000000 { return }
+    if b <= a + 8 || b - a > PICTURE_MOST { return .None }
     let d = part(t, off + a, b - a)
-    if b32(d, 4) != 0x706e6720 { return }
-    let size: Vec<u32> = [0, 0]
-    let px: Vec<u8> = Vec.filled(1048576, 0u8)
-    if rhi.Host.font_png(d[8..d.len()], mut size, mut px) < 0 { return }
-    c.fonts.chain.picts[i].image = c.add_image(size[0], size[1], px)
-    c.fonts.chain.picts[i].x = i16at(d, 0) / ppem
-    c.fonts.chain.picts[i].y = -(i16at(d, 2) + size[1].to_f32()) / ppem
-    c.fonts.chain.picts[i].w = size[0].to_f32() / ppem
-    c.fonts.chain.picts[i].h = size[1].to_f32() / ppem
-    c.fonts.chain.picts[i].state = 1
+    if b32(d, 4) != 0x706e6720 { return .None }
+    .Some((d[8..d.len()].to_vec(), i16at(d, 0), i16at(d, 2), (ppem, ppem)))
 }
