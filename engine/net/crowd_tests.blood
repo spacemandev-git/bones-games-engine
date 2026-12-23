@@ -232,3 +232,105 @@ test "with the budget full, over a bad network, nothing on a client ever goes ba
     // Everyone in turn: nobody waits long, though the budget holds only some.
     assert reads > 200 && oldest < 60
 }
+
+/// So many walkers in one square of 40 metres, four of whom we watch through a slow network. Returns the longest time without news
+/// of anyone they see (near: within 8 metres), how many came into view after the start, and the bytes of a tick.
+struct Square { oldest: u32 = 0, oldest_near: u32 = 0, sum: u64 = 0, count: u64 = 0, least: u64 = 100000, most: u64 = 0, entries: u64 = 0, bytes: u64 = 0, news: Vec<u64> = [] }
+fn square(d: ServerDesc, walkers: u32, ticks: u32, seed: u64) -> Square {
+    let (s, r, q) = (Server.new(d), Rng { state: seed }, Square { news: [0, 0, 0, 0] })
+    s.kind(1, Kind { weight: 0.25 })
+    let (at, way): (Vec<(f32, f32)>, Vec<f32>) = ([], [])
+    for _ in 0..walkers {
+        at.push((r.unit() * 40.0 - 20.0, r.unit() * 40.0 - 20.0))
+        way.push(r.unit() * 6.28)
+    }
+    let clients: Vec<Client> = []
+    let was: Vec<Set<u32>> = []
+    for _ in 0..4u32 {
+        clients.push(Client.new(ClientDesc {}))
+        was.push(Set.new<u32>())
+    }
+    let sea = SimNet.new(Weather { latency: 80, jitter: 20, loss: 1.0 }, seed)
+    for t in 1..=ticks {
+        s.tick = t
+        for i in 0..walkers.to_u64() {
+            way[i] += (r.unit() - 0.5) * 0.3
+            at[i] = ((at[i].0 + way[i].cos() * 0.2).clamp(-20.0, 20.0), (at[i].1 + way[i].sin() * 0.2).clamp(-20.0, 20.0))
+            s.put(i.to_u32() + 1, (i & 1).to_u8(), i.to_u32() + 1, at[i].0, at[i].1, [quant(at[i].0, 0.01), quant(at[i].1, 0.01), t.to_i32(), 100, 3, 0])
+        }
+        for k in 0..4u64 {
+            s.look(k.to_u32() + 1, at[k].0, at[k].1)
+            s.ask(k.to_u32() + 1)
+        }
+        s.prepare()
+        write_all(s.stage, mut s.viewers)
+        s.post()
+        for p in move std.mem.take(mut s.outbox) {
+            if t > 60 { q.bytes += p.data.len() }
+            sea.send(t.to_u64() * 50, 0, p.to.to_u64(), p.data)
+        }
+        while sea.arrive(t.to_u64() * 50) is .Some(p) { if p.to == 0 { let _ = s.hear(p.from.to_u32(), p.data) } else { let _ = clients[p.to - 1].read(p.data) } }
+        for k in 0..4u64 {
+            sea.send(t.to_u64() * 50, k + 1, 0, clients[k].report())
+            let here = Set.new<u32>()
+            for b in clients[k].bodies {
+                if b.born == 0 || b.gone != 0 { continue }
+                let _ = here.insert(b.id)
+                if t <= 60 { continue }
+                if !was[k].contains(b.id) { q.entries += 1 }
+                let age = clients[k].tick - b.ticks[b.place(b.count - 1)]
+                q.oldest = std.num.max(q.oldest, age)
+                let i = b.id.to_u64() - 1
+                let far = ((at[i].0 - at[k].0) * (at[i].0 - at[k].0) + (at[i].1 - at[k].1) * (at[i].1 - at[k].1)).sqrt()
+                if far < 8.0 && b.kind == 0 { q.oldest_near = std.num.max(q.oldest_near, age) }
+                if age == 0 { q.news[(if far < 8.0 { 0 } else if far > 20.0 { 2 } else { 1 })] += 1 }
+                if age == 0 && b.kind == 1 { q.news[3] += 1 }
+                q.sum += age.to_u64()
+                q.count += 1
+            }
+            if t > 60 {
+                q.least = std.num.min(q.least, here.len())
+                q.most = std.num.max(q.most, here.len())
+            }
+            was[k] = here
+        }
+    }
+    q.bytes = q.bytes / 4 / (ticks - 60).to_u64()
+    q
+}
+test "500 in one square: everyone is seen, near ones move most, and nobody is forgotten" {
+    let q = square(ServerDesc { fields: 6, radius: 80.0, budget: 1000 }, 500, 260, 5)
+    dbg("500 in a square, 1000 bytes: ${q.bytes} used, news ${q.sum.to_f32() / q.count.to_f32()} ticks old, at most ${q.oldest}, near ${q.oldest_near}; ${q.least} to ${q.most} seen")
+    assert q.least >= 498 && q.most == 500 && q.entries < 20
+    assert q.oldest <= 30 && q.oldest_near <= 12
+}
+test "more than a viewer may have at once: the nearest, and nobody flickers at the edge" {
+    let q = square(ServerDesc { fields: 6, radius: 80.0, budget: 1000, most: 100 }, 500, 260, 9)
+    let each = q.entries.to_f32() / 800.0
+    dbg("100 of 500: ${q.least} to ${q.most} seen, $each come into view a tick, news at most ${q.oldest} old, near ${q.oldest_near}")
+    assert q.least >= 60 && q.most <= 125 && each < 1.5 && q.oldest_near <= 12
+}
+test "distance, kind and rest decide how often there is news; own things and the group's are always there" {
+    let s = Server.new(ServerDesc { fields: 2, radius: 50.0, far_every: 5 })
+    let c = Client.new(ClientDesc {})
+    s.kind(9, Kind { reach: 0.2 })
+    let news: Vec<u32> = Vec.filled(8, 0)
+    for t in 1..=200u32 {
+        s.tick = t
+        s.put(1, 0, 0, 1.0, 0.0, [t.to_i32(), 0])
+        s.put(2, 0, 0, 49.0, 0.0, [t.to_i32(), 0])
+        s.put(3, 0, 0, 2.0, 0.0, [7, 0])
+        s.put(4, 9, 0, 9.0, 0.0, [t.to_i32(), 0])
+        s.put(5, 9, 0, 11.0, 0.0, [t.to_i32(), 0])
+        s.put_at(6, 0, 1, Place { x: 9000.0, layer: 4 }, [t.to_i32(), 0])
+        s.put_at(7, 0, 0, Place { x: -9000.0, layer: 4, group: 3 }, [t.to_i32(), 0])
+        s.look_from(1, Place { group: 3 }, 0.0, 0.0)
+        assert c.read(s.snapshot(1)) && s.hear(1, c.report())
+        for b in c.bodies { if b.born != 0 && b.gone == 0 && b.ticks[b.place(b.count - 1)] == t { news[b.id.to_u64()] += 1 } }
+    }
+    assert news[1] == 200 && news[2] >= 38 && news[2] <= 45 && news[3] == 1 && news[4] >= 38 && news[5] == 0 && news[6] == 200 && news[7] >= 38
+    // Leaving the group is leaving its sight.
+    s.tick = 201
+    s.look_from(1, Place {}, 0.0, 0.0)
+    assert c.read(s.snapshot(1)) && c.latest(7) is .None && c.latest(6) is .Some(_)
+}
