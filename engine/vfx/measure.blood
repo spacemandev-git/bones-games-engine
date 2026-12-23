@@ -31,6 +31,8 @@ pub struct Reading {
     /// The same twice as fine, and how much fine detail each coarse cell holds.
     pub map: Vec<f32> = []
     pub rough: Vec<f32> = []
+    /// What it is drawn with: detail of one, three and seven pixels in 90 rows, then strokes lying, rising, standing and falling.
+    pub strokes: Vec<f32> = []
 }
 
 /// A picture brought to 90 rows of linear-in-sRGB floats by averaging.
@@ -78,7 +80,7 @@ fn blur(a: [f32], w: u32, h: u32, r: u32) -> Vec<f32> {
 }
 fn read(a: Small, empty: Small, time: f32) -> Reading {
     let count = (a.w * a.h).to_u64()
-    let r = Reading { time, hues: Vec.filled(13, 0.0f32), grid: Vec.filled((GRID_W * GRID_H * 3).to_u64(), 0.0f32), map: Vec.filled((GRID_W * GRID_H * 12).to_u64(), 0.0f32), rough: Vec.filled((GRID_W * GRID_H).to_u64(), 0.0f32) }
+    let r = Reading { time, hues: Vec.filled(13, 0.0f32), grid: Vec.filled((GRID_W * GRID_H * 3).to_u64(), 0.0f32), map: Vec.filled((GRID_W * GRID_H * 12).to_u64(), 0.0f32), rough: Vec.filled((GRID_W * GRID_H).to_u64(), 0.0f32), strokes: Vec.filled(7, 0.0f32) }
     if empty.w != a.w || empty.h != a.h { return r }
     let d: Vec<f32> = Vec.filled(count, 0.0f32)
     let total: f32 = 0.0
@@ -137,6 +139,25 @@ fn read(a: Small, empty: Small, time: f32) -> Reading {
         if e > far[i] * 3.0 + 0.04 { r.specks += e * k }
     }
     r.size = r.size.sqrt() * 1.6
+    let (mid, broad) = (blur(near, a.w, a.h, 2), blur(near, a.w, a.h, 5))
+    let turned: f32 = 0.00001
+    let wide = a.w.to_u64()
+    for i in 0..count {
+        r.strokes[0] += (d[i] - near[i]).abs() * k
+        r.strokes[1] += (near[i] - mid[i]).abs() * k
+        r.strokes[2] += (mid[i] - broad[i]).abs() * k
+        if i < wide || i + wide >= count || i % wide == 0 || i % wide == wide - 1 { continue }
+        let (gx, gy) = (near[i + 1] - near[i - 1], near[i - wide] - near[i + wide])
+        let g = std.f32.hypot(gx, gy)
+        if g < 0.01 { continue }
+        // A stroke runs across its gradient.
+        let way = std.f32.rem_euclid(std.f32.atan2(gx, -gy) / std.f32.PI, 1.0) * 4.0
+        let b = way.floor()
+        r.strokes[3 + b.to_u64() % 4] += g * (1.0 - way + b)
+        r.strokes[3 + (b.to_u64() + 1) % 4] += g * (way - b)
+        turned += g
+    }
+    for i in 3..7u64 { r.strokes[i] /= turned }
     r
 }
 
@@ -288,6 +309,7 @@ pub fn Film.compare(a: Film, b: Film) -> Difference {
     // Wrong and wanted amounts of change on three maps, from coarse to fine.
     let (wrong, wanted): ([f32; 3], [f32; 3]) = ([0.0, 0.0, 0.0], [0.0, 0.0, 0.0])
     let (rough, rs, off, ow): (f32, f32, f32, f32) = (0.0, 0.0, 0.0, 0.0)
+    let stroke: f32 = 0.0
     for i in 0..std.num.min(a.frames.len(), b.frames.len()) {
         let p = a.frames[i].clone()
         let q = b.frames[i].clone()
@@ -308,6 +330,8 @@ pub fn Film.compare(a: Film, b: Film) -> Difference {
         let r = gap(p.rough, q.rough)
         rough += r.0
         rs += r.1
+        let (bands, ways) = (gap(p.strokes.slice(0, 3), q.strokes.slice(0, 3)), gap(p.strokes.slice(3, 7), q.strokes.slice(3, 7)))
+        stroke += w * (bands.0 / std.f32.max(bands.1, 0.0001) + std.f32.min(ways.0 * 1.5, 1.0)) * 0.5
         let both = std.f32.max(p.power, q.power)
         off += both * std.f32.min(std.f32.hypot(p.x - q.x, p.y - q.y) * 5.0, 1.0)
         ow += both
@@ -326,11 +350,12 @@ pub fn Film.compare(a: Film, b: Film) -> Difference {
         ("timing", ((ha - hb).abs() + (ea - eb).abs() * 0.5) / long),
         ("texture", apart(a, b) { r => r.fine }),
         ("specks", apart(a, b) { r => r.specks }),
+        ("strokes", if cw > 0.0 { stroke / cw } else { 1.0 }),
         ("where the detail is", if rs > 0.0 { rough / rs } else { 0.0 }),
         ("place", if ow > 0.0 { off / ow } else { 0.0 }),
     ]
     // Being right in the right place counts most; the rest shows the way there and tells looks apart.
-    let weight: [f32; 12] = [1.3, 0.8, 0.8, 2.0, 4.0, 4.0, 1.5, 0.5, 0.5, 0.3, 0.7, 0.8]
+    let weight: [f32; 13] = [1.3, 0.8, 0.8, 2.0, 4.0, 4.0, 2.0, 0.5, 1.0, 0.6, 3.0, 1.6, 0.8]
     let (sum, ws): (f32, f32) = (0.0, 0.0)
     for i in 0..parts.len() {
         sum += parts[i].1 * weight[i]
