@@ -16,7 +16,7 @@ a native game and a browser game (WebGPU).
 | **a game in 3D** | `tools/bones new my_game --kind third` | sections 2 to 5; `docs/uses/games-in-3d.md` |
 | **a game in 2D** | `tools/bones new my_tiles --kind tiles` | `docs/uses/games-in-2d.md` |
 | **to play with others**: friends in a match | `tools/bones new my_coop --kind coop` | [references/shared-worlds.md](references/shared-worlds.md) |
-| … or strangers in a world that stays, "an MMO" | `tools/blood build realm_demo.server.main -o build/plaza-server` | the same; `docs/uses/worlds-for-many.md` |
+| … or strangers in a world that stays, "an MMO" | `tools/bones new my_world --kind world`, then `tools/bones run my_world` | the same; `docs/uses/worlds-for-many.md` |
 | **data for a model** that learns from play | `tools/bones record my_game --episodes 4 --length 10 --out data/try` | [references/world-data.md](references/world-data.md); `docs/uses/worlds-to-learn-from.md` |
 | **a mod** for a finished game, or a game that takes mods | `tools/bones graft new my_first start_top` | [references/mods.md](references/mods.md); `docs/uses/worlds-that-others-change.md` |
 | **a module** for games, such as weather | `tools/bones organ list` | the same |
@@ -54,7 +54,7 @@ tools/bones profile my_game
 tools/bones preflight my_game                        # everything at once, before you show it
 ```
 
-**Start from the nearest kind**, then change it: `first` person, `third` person, `side`-scroller, `top` view, `boat`, `flight`, `race`, `tiles` (isometric pixel art), `click` (mouse), `coop` (two over the network).
+**Start from the nearest kind**, then change it: `first` person, `third` person, `side`-scroller, `top` view, `boat`, `flight`, `race`, `tiles` (isometric pixel art), `click` (mouse), `coop` (two over the network), `world` (many on a server).
 Only `tiles` is made of sprites; `side`, `top` and `click` are 3D worlds played flat. A platform game in pixel art is `games/sprite_demo`, to copy.
 They stand on `engine/kit`, which holds the window, camera, input, menus and sound, and most keep their world in `assets/NAME.scene`, which the running game follows. Without `--kind` you get the starter: a landscape and a
 walking hero. `tools/bones guide` lists short guides by topic; `docs/RECIPES.md` has short code for common wishes.
@@ -174,11 +174,11 @@ Say this to the user early instead of working around it in silence:
 - Games run on macOS on Apple silicon, on Linux with NVIDIA cards (Vulkan, tried without a window so far) and in Chromium and Safari's engine. Windows has no build yet. No consoles, no phone apps; phone browsers are untested.
 - Voices are babble: actors speak a text with its melody and moving lips, but no clear words. No lip-sync from recordings. No visual editor.
 - Hardware ray tracing is experimental and native only, and needs a graphics library that you build yourself (`docs/RAY_TRACING.md`). No browser has it.
-- A room of `net` is for people who trust each other, and needs a relay you run yourself across the internet. For strangers take `realm`.
-- `realm` was measured on one machine only, never over the internet, and nobody outside has examined its encryption and accounts. No payment, no matchmaking, no mail.
+- A room of `net` is for people who trust each other: never publish its code. Across the internet it needs a relay you run yourself. For strangers take `realm`.
+- `realm` was measured on one machine only, never over the internet, and nobody independent has checked the cryptography below it and `net`: send no secrets. A large flood can still make a server unreachable. No payment, no matchmaking, no mail.
   Never promise a number of players that was not measured with your rules.
 - Recorded pictures may differ in their last bits on another graphics card; the play does not.
-- A graft can do only what the game's author offers. Nobody outside has audited its box.
+- A graft can do only what the game's author offers. Nobody independent has checked its box: for now, only grafts from authors you trust.
 - Generated people are stylised, not realistic. `describe` functions follow fixed rules and skip words they do not know: read what they say they understood.
 - Package limits are at the end of each README. Check them before promising a feature.
 

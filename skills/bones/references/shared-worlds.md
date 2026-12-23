@@ -9,9 +9,9 @@ Two different things. Choose before you write a rule, because the rules are buil
 | Your rules | `impl net.Game`: `tick`, `save`, `load` | `impl realm.World` on the server, `impl net.Mover` on both sides |
 | To run | nothing on one network; a relay across the internet | a server program |
 | Accounts, saving | no | yes |
-| Begin with | `tools/bones new NAME --kind coop` | copy `games/realm_demo` and `games/realm_visitor` |
+| Begin with | `tools/bones new NAME --kind coop` | `tools/bones new NAME --kind world` |
 
-**For strangers always the server.** A room believes its players: whoever changes their own game can cheat. Say so when your user wants a public game with rooms.
+**For strangers always the server.** A room believes its players: whoever changes their own game can cheat. No public codes, no matchmaking on top of rooms. Say so when your user wants a public game with them.
 A game that exists and was made for one player: rooms are the shorter way when its whole state fits into `save` and `load` and `tick` has no clock and no chance of its own.
 
 ## A room
@@ -24,15 +24,19 @@ Settings: `BONES_NET=lan-host`, then `BONES_NET=lan-join BONES_ROOM=CODE` on the
 
 ## A shared world
 ```sh
-tools/blood build realm_demo.server.main -o build/plaza-server
-build/plaza-server --data build/plaza                                        # prints: key JL3YS…   Ctrl+C or SIGTERM saves and ends it
-REALM_KEY=JL3YS… tools/blood run realm_visitor.main                          # a window into it
-REALM_KEY=JL3YS… REALM_WALK=1 BONES_HEADLESS=1 BONES_FRAMES=1200 tools/blood run realm_visitor.main     # walks by itself, for tests
+tools/bones new my_world --kind world
+tools/bones run my_world --crowd 100                   # a server on this machine, and a hundred simulated players
+tools/bones run my_world                               # you, without a window, paused until told; --window for a person, --web in a browser
+tools/bones play my_world "hold W 2s, wait 6s"         # prints how many people you see
+tools/bones look my_world --out build/world.png
+tools/bones stop my_world                              # everybody out, the world is saved
+tools/bones test my_world                              # the rules, in seconds
 ```
-The last one ends with a line like `tick 516, at 12.4 11.0, saw 8, 74 words, 30 KB in, 38 KB out`. It needs a graphics card, also without a window. In a browser: `tools/build-web.sh realm_visitor`, then the page with `?REALM_KEY=…`.
+`screenshot` and `playtest` see the same world without a server, with six who walk by themselves, the same every time. Read the `README.md` that comes with it, then `rules.blood`.
+The smallest server there is, dots that walk: `games/realm_demo`, with `games/realm_visitor`.
 
-Three packages make a clean game: rules (both sides), server, and the game with its window. Copy the server's `package.blood` from `games/realm_demo`, it grants what a server needs.
-Order of work: 1. `Mover.step`, the one rule that both sides share. 2. `enter`, `tick`, `leave` with dots. 3. Two visitors see each other. 4. The look. 5. Wishes in `mail`, each checked. 6. `store`. 7. Accounts.
+Order of work: 1. `step`, the one rule of moving that both sides share. 2. What is true, in `rules.blood`, with a test for each rule. 3. Two players see each other. 4. The look. 5. Wishes from players, each checked. 6. What is kept. 7. A crowd.
+Raise `VERSION` when the rules change. The world is kept from run to run in `build/agent`, with what the old rules made of it.
 
 What goes wrong at first:
 - **A jump gets lost** when the line stutters: name the bits that are presses in `net.ServerDesc.presses`.
@@ -42,7 +46,11 @@ What goes wrong at first:
 - `World` cannot open files, clocks or sockets. Work of that kind belongs to the program around it.
 - After an update of the engine a new library may be missing: `tools/blood pkg fetch`.
 
-**A crowd**: `tools/test/realm.sh short` sends 300 simulated players (20 s, Linux only: it uses addresses that a Mac does not have). `tools/swarm/README.md` has the settings and the table.
+**For others**: `tools/blood build my_world.main -o build/my_world`, then `build/my_world serve --lan --data FOLDER`. `FOLDER/server.key` is what makes it your server: one copy apart, as safe as a password, not in ordinary backups.
+32 players from one address are let in; `--per-address` raises it.
+
+**Numbers.** `--crowd` shows how it feels. `tools/swarm` measures and finds errors (`tools/test/realm.sh short`, Linux only: it uses addresses that a Mac does not have).
 Name a number of players to your user only with its conditions: everything so far was measured on one machine over loopback, never over the internet, and your own `tick` comes on top.
+A large flood can still make a server or relay unreachable. Nobody independent has checked the cryptography: no secrets over it. Zones, several processes for one world, are experimental and do not go together with accounts.
 
 `engine/realm/README.md`: accounts, saving, running a server for others, what strangers can cost, limits. `engine/net/README.md`: rooms, relay, viewers.

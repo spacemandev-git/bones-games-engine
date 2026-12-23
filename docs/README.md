@@ -6,7 +6,7 @@
 | --- | --- | --- | --- |
 | 1 | a game in 3D | `tools/bones new my_game --kind third` | [Games in 3D](uses/games-in-3d.md) |
 | 2 | a game in 2D | `tools/bones new my_tiles --kind tiles` | [Games in 2D](uses/games-in-2d.md) |
-| 3 | to play together, in a match or in a world that many share | `tools/bones new my_coop --kind coop`, `games/realm_demo` | [Worlds for many](uses/worlds-for-many.md) |
+| 3 | to play together, in a match or in a world that many share | `tools/bones new my_coop --kind coop`, or `--kind world` | [Worlds for many](uses/worlds-for-many.md) |
 | 4 | training data for a model that learns worlds | `tools/bones record my_game` | [Worlds to learn from](uses/worlds-to-learn-from.md) |
 | 5 | to change a game, or to let others change yours | `tools/bones graft new my_first start_top` | [Worlds that others change](uses/worlds-that-others-change.md) |
 

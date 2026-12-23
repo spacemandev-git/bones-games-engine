@@ -1,6 +1,12 @@
 # Worlds for many
 
-There are two ways to play together, and the first question decides which: **do the players know each other, and does the world go on without them?**
+Two friends in one match, or a hill on which strangers meet: both can be made, natively and for browsers.
+
+![A crowd on a green hill pulls stones up around a fire; the corner says "69 here"](worlds-for-many.webp)
+
+*`tools/bones run my_world` with a hundred simulated players, seen by one who came along. The server shows each player only those who are near.*
+
+There are two ways, and one question decides: **do the players know each other, and does the world end with the match?**
 
 | | A room | A shared world |
 | --- | --- | --- |
@@ -8,8 +14,8 @@ There are two ways to play together, and the first question decides which: **do 
 | Who decides | everybody's machine plays the same game and only keys travel | a server decides everything; players send keys and wishes |
 | You run | nothing on one network, a small relay across the internet | a server program |
 | Accounts, saved world | no | yes |
-| Trust | **the players trust each other**: a changed game can cheat | the server believes nothing it is told |
-| Begin with | `tools/bones new NAME --kind coop` | `games/realm_demo` |
+| Trust | **the players trust each other**: a changed game can cheat, so give the code of a room to friends and never publish it | the server believes nothing it is told |
+| Begin with | `tools/bones new my_coop --kind coop` | `tools/bones new my_world --kind world` |
 | Package | [net](../../engine/net/README.md) | [realm](../../engine/realm/README.md) |
 
 **You need** a working checkout: [README, Quick start](../../README.md#quick-start), steps 1 and 2. Run everything from its folder.
@@ -41,68 +47,86 @@ Across the internet both need a relay that you run: [Run a relay for real](../..
 
 ## A shared world
 
-**1. Start a server.** `games/realm_demo` is a whole one in 80 lines: people walk, talk to those near them, and leave.
+**1. Make it, and go in.** The first `run` starts a server on this machine and a player; the next one is a second player in the same world.
 ```sh
-tools/blood build realm_demo.server.main -o build/plaza-server
-build/plaza-server --data build/plaza
+tools/bones new my_world --kind world
+tools/bones run my_world --window
+tools/bones run my_world --window         # again: somebody else
 ```
 ```
-plaza 1 on port 24700 of this machine, 20 ticks a second, up to 2000 players, 0 records
-key JL3YS72BMVVLPW5FUYHB5DMGM5KWY4JSWRBRPUFEB38RVQWV8DLE
+made games/my_world
+the server has started: REALM_URL=udp://127.0.0.1:60198 REALM_KEY=RY9QHDP8DBHVL85WEY2Z…
 ```
-The key tells a game that this is really your server. It is made at the first start and kept in `build/plaza/server.key`: **keep a copy of that file**, for no game that is already out can get in with another one.
+A ring of stones has fallen, and it takes many hands to raise it. Walk with W, A, S, D, hold E at a rope, talk with Enter. The button in the corner makes an account; guests need none.
 
-**2. Walk in**, from a second terminal with the key you got. Start it several times; W, A, S, D walk, Space says hello.
+**2. Send a crowd.** A hundred players who walk and pull by themselves, over real connections:
 ```sh
-REALM_KEY=… tools/blood run realm_visitor.main
+tools/bones run my_world --crowd 100
+tools/bones run my_world                                    # a player without a window, for tools: it stands still until told
+tools/bones play my_world "hold W 2s, wait 6s"
+tools/bones look my_world --out build/world.png             # the picture above
+tools/bones stop my_world                                   # everybody out; the world is saved
 ```
+```
+100 simulated players are on their way
+tick 482 (8.0 s), paused, 1280x720
+values: things 64, first stone distance 3600, whole ring distance 21600, does 0, people 69
+stopped my_world-dbcab3, my_world-8bc276, my_world-0cfc3c, my_world-18f1a6
+```
+`--web` lets a browser in: `tools/bones run my_world --web` plays the browser build in the same world.
 
-**3. From a browser**, into the same world: build the page, serve its folder, and put the key into the address.
+**3. Change a rule.** They are all in `games/my_world/rules.blood`, and server and game use the same file. Let people run instead of walk, and count the version up, so that older games are told they do not fit:
+```blood
+pub const VERSION: u32 = 2                // was 1
+const STRIDE: f32 = 0.4                   // was 0.24: metres in a tick, and 20 ticks are a second
+```
 ```sh
-tools/build-web.sh realm_visitor
-python3 -m http.server -d build/web/realm_visitor      # then open http://localhost:8000/?REALM_KEY=…
+tools/bones test my_world
 ```
-![A yellow dot and a blue dot on a dark plane; the line above them says "2 here, 2 words heard, WebSocket"](worlds-for-many.webp)
+```
+ok: 6 tests pass in games/my_world
+```
+Change `WORK`, how heavy a stone is, and two of these tests fail: they count on it. That is what they are for; say there what must be true now.
+A world that is kept remembers the old rules too: stones that lay half raised still do. To begin again, use another `--data` folder in step 5.
 
-*A visitor in a browser, over WebSocket, sees one who came natively, over UDP. The server takes both on one port. A dot is all the demo draws: how people look is your game's affair.*
-
-**4. Make it yours.** `world.blood` holds the rules, `server.blood` starts them, and `games/realm_visitor` is the player's side. The parts that every world has:
+**4. Understand the parts.** `README.md` in the folder of the game names every file. These are the moments that every world has, in `server.blood`:
 
 | In the world | When |
 | --- | --- |
-| `admit` | somebody knocks: give them a number, or say why not |
+| `admit` | somebody knocks, and `realm` has checked who they are: let them in, or say why not |
 | `enter`, `leave` | they are in, they are gone: read and write their record |
 | `tick` | 20 times a second: move everybody by their input, say with `put` what others see of them, with `look` from where they look |
 | `mail` | a word or a wish has come. Believe nothing in it, check it like a letter from a stranger |
 
-The game draws the player's own steps at once and corrects them when the server's word comes; the others glide a moment behind. All of that is in `realm.Visit`.
-[A world on a server that a thousand players share](../RECIPES.md#a-world-on-a-server-that-a-thousand-players-share) has both sides in 40 lines to copy.
+The game draws the player's own steps at once and corrects them when the server's word comes; the others glide a moment behind. `realm.Visit` does all of that.
+`store.set("person/$uid", bytes)` keeps something. What changes in one tick is saved together or not at all, so no trade is ever half done.
+The same in 40 lines, to copy: [A world on a server that a thousand players share](../RECIPES.md#a-world-on-a-server-that-a-thousand-players-share).
 
-**5. Accounts.** One more field in the server's `RealmDesc`, and the player's side says who they are:
-```blood
-realm.serve(realm.RealmDesc { game: "town", accounts: .Some(realm.AccountsDesc {}) }, mut world)            // the server
-let v = realm.Visit.open_as(url, key, "town", 1, .Password { name, password, fresh: true }, hello)          // the player; `fresh` makes the account
-```
-Then `who.uid` in `admit` is the same person's for ever. Guests, tickets instead of passwords, bans and roles are there too: [accounts](../../engine/realm/README.md#accounts-accountsblood).
-
-**6. What stays.** `store.set("hero/$uid", bytes)` keeps something. What changes in one tick is saved together or not at all, so no trade is ever half done. Look into the saved world, also while the server runs:
+**5. For others.** Build the program and let it serve. It prints its key, which a game needs to know that this is really your server.
 ```sh
-tools/blood build realm_data.main -o build/realm-data
-build/realm-data check build/plaza/world
+tools/blood build my_world.main -o build/my_world
+build/my_world serve --lan --data build/my-world            # --help lists all settings
+REALM_URL=udp://203.0.113.5:24700 REALM_KEY=… BONES_ASSETS=games/my_world/assets build/my_world         # a player elsewhere
 ```
+```
+my_world 2 on port 24700 of this machine, 20 ticks a second, up to 2000 players, 0 records
+120 players, 127 things; tick 1.1 ms, 99 % 35.0, worst 38.3, late 7; out 138 KB/s, in 172; turned away 0, dropped 0
+```
+- **The key** is in `server.key` in the data folder. Lose it, and no game that is already out gets in again; whoever has it can pose as your server. Keep one copy apart, as safe as a password, and leave it out of ordinary backups.
+- **32 players from one address** are let in, the others are turned away. For a school, an event or your own crowd: `--per-address 200`.
+- **The saved world**: `tools/blood build realm_data.main -o build/realm-data`, then `build/realm-data check build/my-world/world`. The same tool lists, copies, bans, makes the first admin and gives a new password, some of it only while the server is stopped.
+- A service for Linux, browsers on `https://` pages, firewalls: [Running it](../../engine/realm/README.md#running-it).
 
-**7. For others.** `--lan` lets other machines in. A service for Linux, what to do about browsers on `https://` pages, firewalls and a new version of your game: [Running it](../../engine/realm/README.md#running-it).
+## Will it carry them?
 
-## Will it carry them? Simulate the crowd
-
-`tools/swarm` sends real connections, half over UDP and half over WebSocket, that walk, wave and talk, and compare what they are shown with what the others really did.
+`tools/swarm` measures it: real connections, half over UDP and half over WebSocket, that walk, wave and talk, and compare what they are shown with what the others really did.
 ```sh
 tools/test/realm.sh short          # 300 players who come, go and lose their line: 20 seconds
 tools/test/realm.sh foes           # 13 kinds of hostile clients beside honest players: 3 minutes
 ```
-**This needs Linux**: the players use addresses that a Mac does not have. On a Mac, start the visitor of step 2 several times with `REALM_WALK=1`, and it walks by itself; eight at once did here.
+**These two need Linux**: their players use addresses that a Mac does not have. `--crowd` works on both.
 
-What came out for the bare world of the tool, 20 ticks a second with a snapshot in each:
+What came out for the bare world of that tool, 20 ticks a second with a snapshot in each:
 
 | | 1,000 players, spread out | 500 players in a square of 40 m |
 | --- | --- | --- |
@@ -118,8 +142,10 @@ With 4,000 players spread out an action took 344 ms until half of the neighbours
 ## Limits
 
 - **It has not met the internet.** Delay and loss were acted out. No finished game with real people has run on it.
-- Nobody outside the project has examined the encryption or the accounts. Do not trust them with more than a game.
-- A power cut costs about the last second. Everything saved is in the server's memory, and on one machine: send copies elsewhere.
-- No payment, no matchmaking, no mail: who forgets a password gets a new one from you, with `realm-data`.
-- One world is one process, up to 2,000 players unless you say otherwise; the table above is what has been measured.
+- **Nobody independent has checked the cryptography** of rooms, sessions and accounts. Send no secrets over them, and do not trust them with more than a game.
+- **A large flood can still make a server or a relay unreachable.** What a stranger can make grow has a limit, but the line to the machine has one too. A flood can also keep people from logging in with a password from a place that is new to their account.
+- A power cut costs about the last second. The whole world is in the server's memory and on one machine: send copies elsewhere.
+- Accounts never expire. No payment, no matchmaking, no mail: who forgets a password gets a new one from you, with `realm-data`.
+- One world is one process. Several for one world (zones) are **experimental**: not together with accounts; the ports between them must never be open to the internet; their clocks must agree to a second or two; and whoever
+  was sent away can come back once all zones have been started again.
 - The server keeps out strangers who flood it, not players who play by your rules in a way you did not think of: check every wish.

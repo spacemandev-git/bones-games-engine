@@ -40,14 +40,15 @@ The level is text in the code, a sign for each cell. Rules live in a struct with
 packages: net
 about: worlds for many: two friends in a room, or strangers on a server
 `docs/uses/worlds-for-many.md` has both paths. First question: do the players trust each other?
-- **Friends, 2 to 8, for a match**: a room of `net`. Everybody's machine plays the same game and only keys travel, so a changed game can cheat.
+- **Friends who trust each other, 2 to 8, for a match**: a room of `net`. Everybody's machine plays the same game and only keys travel, so a changed game can cheat.
 - **Strangers, or a world that goes on without them**: a server with `realm`. It decides everything and has accounts and a store. `bones guide realm` prints its README.
 ```
 bones new my_coop --kind coop
 tools/net-two.sh my_coop "120 20 5"                                       two windows, 120 ms there and back, 5 % lost
-tools/blood build realm_demo.server.main -o build/plaza-server            a world on a server; it prints its key
-REALM_KEY=KEY tools/blood run realm_visitor.main                          a visitor
-tools/test/realm.sh short                                                 300 simulated players (Linux)
+bones new my_world --kind world                                           a small world on a server, with accounts and saving
+bones run my_world                                                        its server and a player; again: another player; --window to play
+bones run my_world --crowd 100                                            simulated players
+bones stop my_world
 ```
 Say how many players it carries only with numbers you measured, and say how.
 

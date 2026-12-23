@@ -7,7 +7,7 @@ A finished game can go on growing in the hands of other people. There are two wa
 | For | players: they change a game that somebody has finished | makers of games: they add a finished part to their own |
 | How | one file, dropped on the game's window, also in a browser | a command, and the part is built in |
 | May do | only what the game offers; no files, no network, no clock | everything the game may, at full speed |
-| Trust | not needed: it runs in a closed box and has a limit on work and memory | needed, as for any code that you build with |
+| Trust | it runs in a closed box with a limit on work and memory. Nobody independent has checked the box, so for now **switch on only grafts from authors you trust** | needed, as for any code that you build with |
 | Example | a wolf made of moonlight, a winter, another way to play | rain that comes by itself, a fishing rod |
 | All about it | [GRAFTS.md](../GRAFTS.md) | [ORGANS.md](../ORGANS.md) |
 
@@ -93,5 +93,5 @@ To publish it, push it to a public repository with a tag; that is all.
 - A graft's code is about 25 times slower than the game's own. That is plenty for rules and some hundred things, not for pictures or physics.
 - A graft gets 3 million instructions a tick and 1 MB of memory unless the game says otherwise. Whoever takes more is let go of, and the game goes on without it.
 - Grafts cannot talk to each other or bring sounds as code. There is no catalogue to download from.
-- The box is our own work. It has been tested with thousands of damaged and hostile files, but nobody outside has audited it. What a graft says or shows may still be rude.
+- The box has been tested with thousands of damaged and hostile files. What a graft says or shows may still be rude.
 - An organ is somebody else's code in your game. Look at it before you build it. No organ by others is listed yet.
