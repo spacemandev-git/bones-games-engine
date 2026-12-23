@@ -3,7 +3,8 @@
 An organ, a module that extends the engine ([what is that?](../../docs/ORGANS.md)): rods at the water, seven kinds of fish, a line that can break, and a book of what was caught. It comes with the engine.
 
 ```sh
-tools/bones organ add fishing my_game
+tools/bones organ add fishing my_game        # shows what it brings and changes nothing
+tools/bones organ add fishing my_game --yes  # adds it
 ```
 
 ![An eel on the line, in the rain](../../games/lakeside/eel.webp)

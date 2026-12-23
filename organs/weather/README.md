@@ -3,7 +3,8 @@
 An organ, a module that extends the engine ([what is that?](../../docs/ORGANS.md)): rain, storm, mist and snow that come and go by themselves, over half a minute, in any game on `engine/kit`. It comes with the engine.
 
 ```sh
-tools/bones organ add weather my_game
+tools/bones organ add weather my_game        # shows what it brings and changes nothing
+tools/bones organ add weather my_game --yes  # adds it
 ```
 
 ![The village of the starter game in a storm, the lamps mirrored in the wet ground](storm.webp)

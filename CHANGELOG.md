@@ -14,7 +14,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - The organ [`weather`](organs/weather): rain, storm, mist and snow that come and go by themselves, wet ground, wind, thunder, and a report for other organs.
 - The organ [`fishing`](organs/fishing): rods at the water, seven fish, a line that can break, and a book of catches that is saved. With `weather` in the game, rain brings the fish up.
 - The game [`lakeside`](games/lakeside): both organs together, a soup of three kinds of fish and a stone that calls the rain.
-- `tools/bones organ`: `new` makes an organ with tests, a demo and a workflow that tests it; `add` takes one from a Git repository into your game. It shows first what the organ brings and may touch, changes nothing before `--yes`, and never runs its code. `remove`, `list`, `demo` and `undo` do the rest.
+- `tools/bones organ`: `new` makes an organ with tests, a demo and a workflow that tests it; `add` takes one from a Git repository into your game. It shows first what the organ, its tests and its demo bring and may touch, changes nothing before you have seen that and say `--yes`, refuses what it cannot read for certain, and never runs its code. `remove`, `list`, `demo` and `undo` do the rest.
 - `tools/bones scene` and `preflight` know the blocks that the organs of a game bring; `scene blocks GAME` prints them too.
 - [docs/ORGANS.md](docs/ORGANS.md): what organs are, your first one in ten minutes from `new` to published, how they meet, and what they may touch. An organ's own repository tests itself inside the engine with one step, `.github/actions/organ`.
 - `ui`: `Settings.extras`, lines that a game adds to the settings. With any, the screen has a tab "More".

@@ -62,18 +62,15 @@ fn run(args: Vec<str>, cwd: str) -> std.sys.Output needs { std.sys.Process } fai
 }
 /// Git as we want it: no hooks, no filters, no links, no other protocols, no questions.
 fn git(cwd: str, more: Vec<str>) -> str needs { std.sys.Process } fails { No, std.sys.IoError } {
-    let a: Vec<str> = ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.symlinks=false", "-c", "credential.helper=", "-c", "protocol.ext.allow=never", "-c", "filter.lfs.smudge=", "-c", "filter.lfs.required=false", "-c", "advice.detachedHead=false"]
+    let a: Vec<str> = ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.symlinks=false", "-c", "credential.helper=", "-c", "protocol.ext.allow=never", "-c", "filter.lfs.process=", "-c", "filter.lfs.smudge=", "-c", "filter.lfs.required=false", "-c", "advice.detachedHead=false"]
     for m in more { a.push(m.clone()) }
     let r = run(a, cwd)?
     if !(r.status is .Code { code: 0 }) { fail no("git could not do that:\n${r.stderr.trim()}", "check the address and the tag") }
     r.stdout.trim().clone()
 }
-/// Brings the files of an organ to the empty folder `to`. Returns the commit, or "" for a folder without one.
-fn Shop.fetch(s: Shop, a: Address, to: str) -> str needs { std.sys.Fs, std.sys.Process } fails { No, std.sys.IoError } {
-    if a.folder && a.tag.is_empty() {
-        copy_tree(a.url, to)?
-        return ""
-    }
+/// Brings the files of an organ to the empty folder `to`. Returns the commit, or "" for a folder without one, and the folders that were left out.
+fn Shop.fetch(s: Shop, a: Address, to: str) -> (str, Vec<str>) needs { std.sys.Fs, std.sys.Process } fails { No, std.sys.IoError } {
+    if a.folder && a.tag.is_empty() { return ("", copy_tree(a.url, to)?) }
     let from = if a.folder { std.sys.Fs.resolve(a.url)? } else { a.url.clone() }
     if a.tag.len() == 40 && all_of(a.tag, "") {
         // A commit has no name to clone by.
@@ -93,17 +90,28 @@ fn Shop.fetch(s: Shop, a: Address, to: str) -> str needs { std.sys.Fs, std.sys.P
     }
     let commit = git(to, ["rev-parse", "HEAD"])?
     std.sys.Fs.remove_tree("$to/.git")?
-    commit
+    let left = walk(to, true)?.1
+    for p in left { std.sys.Fs.remove_tree("$to/$p")? }
+    (commit, left)
 }
-/// The files under `dir`, as paths within it, sorted. A link is refused: it could lead anywhere.
-fn tree(dir: str) -> Vec<str> needs { std.sys.Fs } fails { No, std.sys.IoError } {
-    let out: Vec<str> = []
+/// Folders that tools fill. They never come along with an organ: a store or a built program in one would be used without anybody having read it.
+fn filled(name: str) -> bool { std.text.ascii_lower_str(name) is ".git" | "build" | ".blood" | "node_modules" }
+/// Every file under `dir`, as a path within it, sorted.
+fn tree(dir: str) -> Vec<str> needs { std.sys.Fs } fails { No, std.sys.IoError } { walk(dir, false)?.0 }
+/// The files under `dir`, and with `skip` the folders of tools, which are then not looked into. A link is refused: it could lead anywhere.
+fn walk(dir: str, skip: bool) -> (Vec<str>, Vec<str>) needs { std.sys.Fs } fails { No, std.sys.IoError } {
+    let (out, left): (Vec<str>, Vec<str>) = ([], [])
     let open: Vec<str> = [""]
     while open.len() > 0 {
         let at = open.pop() ?? ""
         for e in std.sys.Fs.list(if at.is_empty() { dir.clone() } else { "$dir/$at" })? {
             let p = if at.is_empty() { e.name.clone() } else { "$at/${e.name}" }
-            if at.is_empty() && e.name is ".git" | "build" | ".blood" | "node_modules" | ".DS_Store" { continue }
+            // The Finder of macOS leaves these behind.
+            if e.name == ".DS_Store" && e.kind == .File { continue }
+            if skip && filled(e.name) {
+                left.push(p)
+                continue
+            }
             match e.kind {
                 .Dir => open.push(p)
                 .File => out.push(p)
@@ -113,14 +121,18 @@ fn tree(dir: str) -> Vec<str> needs { std.sys.Fs } fails { No, std.sys.IoError }
         if out.len() > 20000 { fail no("$dir holds more than 20000 files", "that is not an organ") }
     }
     out.sort()
-    out
+    left.sort()
+    (out, left)
 }
 fn parent(p: str) -> str { std.path.parent(p) ?? "." }
-fn copy_tree(from: str, to: str) needs { std.sys.Fs } fails { No, std.sys.IoError } {
-    for p in tree(from)? {
+/// Copies the files, and returns the folders of tools that it left out.
+fn copy_tree(from: str, to: str) -> Vec<str> needs { std.sys.Fs } fails { No, std.sys.IoError } {
+    let (files, left) = walk(from, true)?
+    for p in files {
         std.sys.Fs.make_dir_all(parent("$to/$p"))?
         let _ = std.sys.Fs.copy_file("$from/$p", "$to/$p")?
     }
+    left
 }
 /// A number for the contents of a folder; `origin.toml`, which we write ourselves, does not count.
 @overflow(wrap) fn mark(dir: str) -> str needs { std.sys.Fs } fails { No, std.sys.IoError } {
