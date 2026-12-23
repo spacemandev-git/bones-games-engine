@@ -11,9 +11,11 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 ### Changed
 - Five Beacons: the mountains behind the coast have gullies, ledges and scree, where one smooth orange wall stood.
 - Five Beacons: the five dots that count the beacons can be seen, and the touch hint fits on a phone.
+- The ruins: the two switches say what they show, candles wake ahead of the ranger, and the end names what still sleeps.
 
 ### Fixed
 - Five Beacons: the keeper's thighs no longer come through the tunic; the cloak makes room for the swinging hem.
+- The ruins: nobody runs on the spot against a wall, a pillar or the altar.
 
 ## [0.1.0] - 2026-12-22
 
