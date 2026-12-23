@@ -1,0 +1,390 @@
+namespace wasm
+
+/// Reads the binary format. Every count is held against the bytes that are left before anything is made of it.
+struct Reader { b: [u8], at: u64, end: u64 }
+fn Reader.bad(r: Reader, text: str) -> Fault { Fault { text: text.clone(), at: r.at.to_u32() } }
+fn Reader.left(r: Reader) -> u64 { r.end - r.at }
+fn Reader.byte(mut r: Reader) -> u8 fails { Fault } {
+    if r.at >= r.end { fail r.bad("the file ends too early") }
+    r.at += 1
+    r.b[r.at - 1]
+}
+fn Reader.skip(mut r: Reader, n: u64) fails { Fault } {
+    if n > r.left() { fail r.bad("the file ends too early") }
+    r.at += n
+}
+/// An unsigned number of at most `bits` bits.
+@overflow(wrap) fn Reader.uint(mut r: Reader, bits: u64) -> u64 fails { Fault } {
+    let (x, s): (u64, u64) = (0, 0)
+    loop {
+        let b = r.byte()?.to_u64()
+        if s + 7 > bits && (b & 127) >> (bits - s) != 0 { fail r.bad("a number is too large") }
+        x = x | ((b & 127) << s)
+        s += 7
+        if b < 128 { return x }
+        if s >= bits { fail r.bad("a number is written too long") }
+    }
+}
+fn Reader.u32(mut r: Reader) -> u32 fails { Fault } {
+    // Nearly all are one byte.
+    if r.at < r.end && r.b[r.at] < 128 {
+        r.at += 1
+        return r.b[r.at - 1].to_u32()
+    }
+    r.uint(32)?.to_u32()
+}
+/// A signed number of at most `bits` bits, sign-extended to 64.
+@overflow(wrap) fn Reader.sint(mut r: Reader, bits: u64) -> u64 fails { Fault } {
+    let (x, s): (u64, u64) = (0, 0)
+    loop {
+        let b = r.byte()?.to_u64()
+        if s + 7 > bits {
+            // The bits past the end must all repeat the sign.
+            let over = ((b << 57).to_i64() >> (57 + (bits - s - 1)).to_i64())
+            if over != 0 && over != -1 { fail r.bad("a number is too large") }
+        }
+        x = x | ((b & 127) << s)
+        s += 7
+        if b < 128 { return if s < 64 { ((x << (64 - s)).to_i64() >> (64 - s).to_i64()).to_u64() } else { x } }
+        if s >= bits { fail r.bad("a number is written too long") }
+    }
+}
+/// How many items follow; each takes at least `least` bytes.
+fn Reader.count(mut r: Reader, least: u64, what: str) -> u64 fails { Fault } {
+    let n = r.u32()?.to_u64()
+    if n * least > r.left() { fail r.bad("says it has $n $what, more than fit in the file") }
+    n
+}
+fn Reader.text(mut r: Reader) -> str fails { Fault } {
+    let n = r.count(1, "letters in a name")?
+    let from = r.at
+    r.at += n
+    std.text.from_utf8_slice(r.b[from..from + n]) catch { std.Malformed { .. } => fail r.bad("a name is not UTF-8") }
+}
+fn Reader.kind(mut r: Reader) -> Kind fails { Fault } {
+    let b = r.byte()?
+    kind_of(b) ?? fail r.bad(if b == 0x7b { "uses SIMD, which grafts cannot: build with BLOOD_CPU=-mno-simd128" } else if b > 0x60 && b < 0x78 { "uses references as values, which this machine does not know" } else { "an unknown type of value" })
+}
+fn kind_of(b: u8) -> Option<Kind> { match b { 0x7f => .Some(.I32), 0x7e => .Some(.I64), 0x7d => .Some(.F32), 0x7c => .Some(.F64), _ => .None } }
+/// Least and most of a memory or table. `.None` for no upper limit.
+fn Reader.range(mut r: Reader, what: str) -> (u32, Option<u32>) fails { Fault } {
+    let f = r.byte()?
+    if f > 1 { fail r.bad(if f == 3 || f == 2 { "$what is shared between threads, which this machine does not know" } else if f >= 4 && f < 8 { "$what has 64-bit addresses, which this machine does not know" } else { "$what has unknown limits" }) }
+    let least = r.u32()?
+    if f == 0 { return (least, .None) }
+    let most = r.u32()?
+    if most < least { fail r.bad("$what has a most below its least") }
+    (least, .Some(most))
+}
+/// A constant expression that gives a value of kind `k`.
+fn Reader.constant(mut r: Reader, k: Kind, globals: [Global]) -> u64 fails { Fault } {
+    let op = r.byte()?
+    let (got, bits): (Kind, u64) = match op {
+        0x41 => (.I32, r.sint(32)? & 0xffffffff)
+        0x42 => (.I64, r.sint(64)?)
+        0x43 => (.F32, r.fixed(4)?)
+        0x44 => (.F64, r.fixed(8)?)
+        0x23 => {
+            let g = r.u32()?
+            if g >= globals.len() || globals[g].changes { fail r.bad("a constant takes an unknown global") }
+            (globals[g].kind, globals[g].bits)
+        }
+        _ => fail r.bad("a start value is not a constant")
+    }
+    if got != k { fail r.bad("a start value has the wrong type") }
+    if r.byte()? != 0x0b { fail r.bad("a start value is more than one constant") }
+    bits
+}
+/// `n` bytes, the lowest first.
+fn Reader.fixed(mut r: Reader, n: u64) -> u64 fails { Fault } {
+    r.skip(n)?
+    let x: u64 = 0
+    for i in 0..n { x = x | (r.b[r.at - n + i].to_u64() << (i * 8)) }
+    x
+}
+fn Reader.funcs(mut r: Reader, n: u64, all: u64) -> Vec<u32> fails { Fault } {
+    let out: Vec<u32> = Vec.with_capacity(n)
+    for _i in 0..n {
+        let f = r.u32()?
+        if f >= all { fail r.bad("names function $f, of $all") }
+        out.push(f)
+    }
+    out
+}
+
+/// More than any compiler makes, and few enough that nothing below takes long.
+const MOST_TYPES: u64 = 4096
+const MOST_VALUES: u64 = 128
+const MOST_FUNCS: u64 = 65536
+const MOST_LOCALS: u64 = 20000
+const MOST_SECTIONS: u64 = 1024
+/// Imports, exports, globals, and pieces of data or of the table: each of these at most.
+const MOST_PARTS: u64 = 4096
+/// Blocks inside each other in one function.
+const MOST_BLOCKS: u64 = 10000
+
+fn Reader.parts(mut r: Reader, least: u64, what: str) -> u64 fails { Fault } {
+    let n = r.count(least, what)?
+    if n > MOST_PARTS { fail r.bad("has $n $what, more than $MOST_PARTS") }
+    n
+}
+
+fn read_module(b: [u8], limits: Limits) -> Code fails { Fault } {
+    let r = Reader { b, at: 0, end: b.len() }
+    if b.len() > limits.size { fail r.bad("the file has ${b.len()} bytes, more than the ${limits.size} allowed") }
+    if b.len() < 8 || b[0] != 0 || b[1] != 'a' || b[2] != 's' || b[3] != 'm' { fail r.bad("this is not a WebAssembly file") }
+    if b[4] != 1 || b[5] != 0 || b[6] != 0 || b[7] != 0 { fail r.bad("an unknown version of WebAssembly") }
+    r.at = 8
+    let m = Code { imports: [], exports: [], limits, hash: hash_bytes(b, 0), code: [], notes: [], heads: [], names: [], pool: [.I32, .I64, .F32, .F64, .I32, .I32, .I32], types: [], globals: [], pages: 0, most: 0, image: [], table: [], datas: [], elems: [], dropped: [], start: NOBODY }
+    let (last, bodies, declared, has_memory, has_table): (u64, u64, u64, bool, bool) = (0, 0, 0, false, false)
+    let said: Option<u64> = .None
+    let named: Option<(u64, u64)> = .None
+    let sections: u64 = 0
+    while r.at < b.len() {
+        r.end = b.len()
+        let id = r.byte()?
+        let n = r.u32()?.to_u64()
+        if n > r.left() { fail r.bad("a section is longer than the file") }
+        sections += 1
+        if sections > MOST_SECTIONS { fail r.bad("has too many sections") }
+        r.end = r.at + n
+        if id == 0 {
+            let to = r.end
+            let name = r.text()?
+            // Read when all functions are known; a second list is left out.
+            if name == "name" && named is .None { named = .Some((r.at, to)) }
+            r.at = to
+            continue
+        }
+        // Their order in the file: the count of data segments stands before the code.
+        let rank: u64 = match id { 12 => 10, 10 => 11, 11 => 12, 13 => fail r.bad("uses exceptions, which this machine does not know"), _ if id < 10 => id.to_u64(), _ => fail r.bad("an unknown section, number $id") }
+        if rank <= last { fail r.bad("sections stand in the wrong order") }
+        last = rank
+        match id {
+            1 => read_types(mut r, mut m)?
+            2 => read_imports(mut r, mut m)?
+            3 => {
+                let n = r.count(1, "functions")?
+                if n > MOST_FUNCS { fail r.bad("has $n functions, more than $MOST_FUNCS") }
+                declared = n
+                for _i in 0..n { m.head(r.u32()?, r)? }
+            }
+            4 => {
+                let n = r.count(3, "tables")?
+                if n > 1 { fail r.bad("has $n tables; this machine knows one") }
+                if n == 1 {
+                    if r.byte()? != 0x70 { fail r.bad("has a table of something else than functions") }
+                    let (least, _) = r.range("the table")?
+                    if least > limits.table { fail r.bad("has a table of $least entries, more than the ${limits.table} allowed") }
+                    m.table = Vec.filled(least.to_u64(), NOBODY)
+                    has_table = true
+                }
+            }
+            5 => {
+                let n = r.count(2, "memories")?
+                if n > 1 { fail r.bad("has $n memories; this machine knows one") }
+                if n == 1 {
+                    let (least, most) = r.range("the memory")?
+                    if least > 65536 || (most ?? 0) > 65536 { fail r.bad("asks for more than 4 GB of memory") }
+                    if least > limits.pages { fail r.bad("asks for $least pages of memory, more than the ${limits.pages} allowed") }
+                    m.pages = least
+                    m.most = std.num.min(most ?? limits.pages, limits.pages)
+                    has_memory = true
+                }
+            }
+            6 => {
+                let n = r.parts(4, "globals")?
+                for _i in 0..n {
+                    let kind = r.kind()?
+                    let changes = r.byte()?
+                    if changes > 1 { fail r.bad("a global that neither changes nor stays") }
+                    m.globals.push(Global { kind, changes: changes == 1, bits: r.constant(kind, m.globals)? })
+                }
+            }
+            7 => read_exports(mut r, mut m, has_table, has_memory)?
+            8 => {
+                let f = r.u32()?
+                if f >= m.heads.len() { fail r.bad("starts with an unknown function") }
+                let s = m.types[m.heads[f].sig]
+                if s.pn != 0 || s.rn != 0 { fail r.bad("starts with a function that takes or gives values") }
+                m.start = f
+            }
+            9 => read_elems(mut r, mut m, has_table)?
+            10 => {
+                bodies = r.count(1, "function bodies")?
+                if bodies != declared { fail r.bad("says $declared functions, but has $bodies bodies") }
+                make_code(mut r, mut m, bodies, has_table, has_memory, said)?
+            }
+            11 => {
+                let n = r.parts(1, "pieces of data")?
+                read_datas(mut r, mut m, n, has_memory)?
+            }
+            _ => { said = .Some(r.u32()?.to_u64()) }
+        }
+        if r.at != r.end { fail r.bad("a section has bytes left over") }
+    }
+    if bodies != declared { fail r.bad("says $declared functions, but has none of their bodies") }
+    if said is .Some(k) && k != m.datas.len() { fail r.bad("says $k pieces of data, but has ${m.datas.len()}") }
+    if named is .Some(place) {
+        let names: Vec<str> = ["" for _i in 0..m.heads.len()]
+        // They only serve messages: a broken list is used up to where it breaks.
+        let _ = try read_names(Reader { b, at: place.0, end: place.1 }, mut names)
+        m.names = move names
+    }
+    m
+}
+
+fn read_types(mut r: Reader, mut m: Code) fails { Fault } {
+    let n = r.count(3, "types")?
+    if n > MOST_TYPES { fail r.bad("has $n types, more than $MOST_TYPES") }
+    for i in 0..n {
+        let form = r.byte()?
+        if form != 0x60 { fail r.bad("a type that is not that of a function") }
+        let s = Sig { p: m.pool.len(), pn: 0, r: 0, rn: 0, same: i.to_u32() }
+        s.pn = r.values(mut m.pool)?
+        s.r = m.pool.len()
+        s.rn = r.values(mut m.pool)?
+        for j in 0..i {
+            let o = m.types[j]
+            if o.pn == s.pn && o.rn == s.rn && m.pool.view_of()[o.p..o.r + o.rn] == m.pool.view_of()[s.p..s.r + s.rn] {
+                s.same = o.same
+                break
+            }
+        }
+        m.types.push(s)
+    }
+}
+fn Reader.values(mut r: Reader, mut pool: Vec<Kind>) -> u64 fails { Fault } {
+    let n = r.count(1, "values")?
+    if n > MOST_VALUES { fail r.bad("a function that takes or gives $n values, more than $MOST_VALUES") }
+    for _i in 0..n { pool.push(r.kind()?) }
+    n
+}
+/// Adds a function of type `t`.
+fn Code.head(mut m: Code, t: u32, r: Reader) fails { Fault } {
+    if t >= m.types.len() { fail r.bad("a function has type $t, of ${m.types.len()}") }
+    m.heads.push(Head { entry: HOST, sig: m.types[t].same, params: m.types[t].pn.to_u16(), clear: 0, cost: 0, places: 0 })
+}
+fn read_imports(mut r: Reader, mut m: Code) fails { Fault } {
+    let n = r.parts(4, "imports")?
+    for _i in 0..n {
+        let module = r.text()?
+        let name = r.text()?
+        let what = r.byte()?
+        if what != 0 { fail r.bad("wants the ${match what { 1 => "table", 2 => "memory", 3 => "global", _ => "unknown thing" }} \"$module.$name\" from its host; only functions can be had") }
+        m.head(r.u32()?, r)?
+        m.imports.push(Import { module, name, shape: m.shape(m.types[m.heads[m.heads.len() - 1].sig]) })
+    }
+}
+fn read_exports(mut r: Reader, mut m: Code, has_table: bool, has_memory: bool) fails { Fault } {
+    let n = r.parts(3, "exports")?
+    let names: Vec<str> = Vec.with_capacity(n)
+    for _i in 0..n {
+        let name = r.text()?
+        let what = r.byte()?
+        let i = r.u32()?
+        let known = match what { 0 => i < m.heads.len(), 1 => i == 0 && has_table, 2 => i == 0 && has_memory, 3 => i < m.globals.len(), _ => fail r.bad("exports something unknown") }
+        if !known { fail r.bad("exports \"$name\", which is not there") }
+        if what == 0 { m.exports.push(Export { name: name.clone(), func: i, shape: m.shape(m.types[m.heads[i].sig]) }) }
+        names.push(move name)
+    }
+    names.sort()
+    for i in 1..names.len() { if names[i] == names[i - 1] { fail r.bad("exports \"${names[i]}\" twice") } }
+}
+fn read_elems(mut r: Reader, mut m: Code, has_table: bool) fails { Fault } {
+    let n = r.parts(2, "pieces of the table")?
+    for _i in 0..n {
+        let form = r.u32()?
+        // Bit 0: not placed at the start; bit 1: says which table, or that it only declares; bit 2: written as expressions.
+        if form > 7 { fail r.bad("an unknown kind of piece of the table") }
+        let placed = form & 1 == 0
+        if placed && form & 2 != 0 && r.u32()? != 0 { fail r.bad("fills an unknown table") }
+        if placed && !has_table { fail r.bad("fills a table that is not there") }
+        let to = if placed { r.constant(.I32, m.globals)? } else { 0 }
+        if form & 3 != 0 {
+            let k = r.byte()?
+            if k != (if form & 4 == 0 { 0u8 } else { 0x70u8 }) { fail r.bad("a table of something else than functions") }
+        }
+        let count = r.count(1, "functions")?
+        let fs: Vec<u32> = if form & 4 == 0 { r.funcs(count, m.heads.len())? } else {
+            let out: Vec<u32> = Vec.with_capacity(count)
+            for _j in 0..count {
+                let op = r.byte()?
+                if op == 0xd2 { out.push(r.funcs(1, m.heads.len())?[0]) } else if op == 0xd0 && r.byte()? == 0x70 { out.push(NOBODY) } else { fail r.bad("a table of something else than functions") }
+                if r.byte()? != 0x0b { fail r.bad("an entry of the table is more than one constant") }
+            }
+            out
+        }
+        if placed {
+            if to + count > m.table.len() { fail r.bad("fills the table past its end") }
+            for j in 0..count { m.table[to + j] = fs[j] }
+        }
+        // Those placed at the start, and those that only declare, are used up.
+        m.dropped.push(placed || form & 3 == 3)
+        m.elems.push(if placed || form & 3 == 3 { [] } else { move fs })
+    }
+}
+fn read_datas(mut r: Reader, mut m: Code, n: u64, has_memory: bool) fails { Fault } {
+    for _i in 0..n {
+        let form = r.u32()?
+        if form > 2 { fail r.bad("an unknown kind of data") }
+        let placed = form != 1
+        if form == 2 && r.u32()? != 0 { fail r.bad("fills an unknown memory") }
+        if placed && !has_memory { fail r.bad("has data, but no memory") }
+        let to = if placed { r.constant(.I32, m.globals)? } else { 0 }
+        let count = r.count(1, "bytes of data")?
+        let from = r.at
+        r.at += count
+        if placed {
+            if to + count > m.pages.to_u64() * PAGE { fail r.bad("puts data past the end of its memory") }
+            if count > 0 && m.image.len() < to + count { m.image.resize_u8(to + count, 0) }
+            for j in 0..count { m.image[to + j] = r.b[from + j] }
+        }
+        m.dropped.push(placed)
+        m.datas.push(if placed { [] } else { r.b[from..from + count].to_vec() })
+    }
+}
+/// The names of functions, for messages.
+fn read_names(from: Reader, mut names: [str]) fails { Fault } {
+    let r = from
+    while r.at < r.end {
+        let id = r.byte()?
+        let n = r.u32()?.to_u64()
+        let to = r.at + n
+        if n > r.left() { return }
+        if id == 1 { for _i in 0..r.count(2, "names")? {
+            let f = r.u32()?.to_u64()
+            let name = r.text()?
+            if f >= names.len() { return }
+            names[f] = short(name)
+        } }
+        r.at = to
+    }
+}
+fn short(s: str) -> str { if s.len() > 120 { "${s[0..s.floor_char_boundary(120)]}…" } else { s.clone() } }
+
+/// A hash of bytes that is the same everywhere. Not for secrets.
+@overflow(wrap) fn hash_bytes(b: [u8], seed: u64) -> u64 {
+    let (p, q): (u64, u64) = (0x9E3779B185EBCA87, 0xC2B2AE3D27D4EB4F)
+    let n = b.len()
+    let (h0, h1, h2, h3) = (seed + p + q, seed + q, seed, seed - p)
+    let at: u64 = 0
+    while at + 32 <= n {
+        h0 = (h0 + std.bytes.load_u64_le(b, at) * q).rotate_left(31) * p
+        h1 = (h1 + std.bytes.load_u64_le(b, at + 8) * q).rotate_left(31) * p
+        h2 = (h2 + std.bytes.load_u64_le(b, at + 16) * q).rotate_left(31) * p
+        h3 = (h3 + std.bytes.load_u64_le(b, at + 24) * q).rotate_left(31) * p
+        at += 32
+    }
+    let h = mix(mix(mix(mix(n, h0), h1), h2), h3)
+    while at < n {
+        h = (h ^ b[at].to_u64()) * p
+        at += 1
+    }
+    mix(h, n)
+}
+@overflow(wrap) fn mix(h: u64, x: u64) -> u64 {
+    let z = (h ^ (x * 0xC2B2AE3D27D4EB4Fu64)) * 0x9E3779B185EBCA87u64
+    z = (z ^ (z >> 32)) * 0xBF58476D1CE4E5B9u64
+    z ^ (z >> 29)
+}

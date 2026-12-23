@@ -40,7 +40,14 @@ pub struct Hero {
     /// The finger that walks and where it came down, and the finger that turns the view and where it was last.
     walk_finger: app.Touch = NO_TOUCH
     look_finger: app.Touch = NO_TOUCH
+    /// What the ticks moved, before them and as this picture shows it.
+    was: Seen
+    seen: Seen
+    /// How far the ticks alone have turned the view.
+    turned: f32 = 0.0
 }
+/// The part of the hero's state that the camera hangs on and that moves in ticks. The hand that turns the view does not wait for them.
+@derive(Copy) struct Seen { pos: math.Vec3, focus: math.Vec3, near: f32 = 1.0, rise: f32 = 0.0, drift: f32 = 0.0, turned: f32 = 0.0, time: f32 = 0.0, yaw: f32 }
 /// What people do when nothing happens: shift their weight, look round, settle the pack.
 const HABITS: [str; 3] = [
     "0 idle; 0.9 hips right 0.08 tilt_r 7 spine tilt_l 8 head tilt_l 6 foot_l out 0.05; 3.6 hold; 4.6 idle"
@@ -61,7 +68,8 @@ pub fn Hero.new(mut s: Stage, name: str, looks: cast.Options, x: f32, z: f32, ya
     let at = s.ground(x, z)
     actor.walker.at = at
     actor.walker.yaw = yaw
-    Hero { actor, view_yaw: yaw, focus: at }
+    let seen = Seen { pos: at, focus: at, yaw, time: actor.time }
+    Hero { actor, view_yaw: yaw, focus: at, was: seen, seen }
 }
 /// Arms up for joy for three seconds, while the legs go on.
 pub fn Hero.cheer(mut h: Hero) {
@@ -69,6 +77,9 @@ pub fn Hero.cheer(mut h: Hero) {
     h.joy = 3.0
 }
 pub fn Hero.pos(h: Hero) -> math.Vec3 { h.actor.walker.at }
+/// Where the hero stands in this picture, which may lie between the last two ticks: for what is drawn beside or upon the hero.
+pub fn Hero.shown(h: Hero) -> math.Vec3 { h.seen.pos }
+fn Hero.state(h: Hero) -> Seen { Seen { pos: h.pos(), focus: h.focus, near: h.near, rise: h.rise, drift: h.drift, turned: h.turned, time: h.actor.time, yaw: h.actor.walker.yaw } }
 
 fn turn_to(from: f32, to: f32) -> f32 {
     let d = to - from
@@ -159,6 +170,7 @@ pub fn Hero.play(mut h: Hero, mut s: Stage, a: app.App) needs { rhi.Plat, std.ta
     let dt: f32 = 1.0 / 60.0
     let land = s.land
     let edge = (land.n - 1).to_f32() * land.cell * 0.5 - 30.0
+    if s.steps > 0 { h.was = h.state() }
     for _ in 0..s.steps {
         h.rested += dt
         h.still += dt
@@ -174,7 +186,7 @@ pub fn Hero.play(mut h: Hero, mut s: Stage, a: app.App) needs { rhi.Plat, std.ta
             turn = (off * 6.0).clamp(-5.0, 5.0)
             speed = if run { h.run_speed } else { h.walk_speed * wish } * smooth(2.6, 0.9, off.abs())
             // The view swings round behind the hero by itself.
-            if h.rested > 1.2 { h.view_yaw += turn_to(h.view_yaw, yaw) * dt * 0.9 }
+            if h.rested > 1.2 { h.swing(turn_to(h.view_yaw, yaw) * dt * 0.9) }
         }
         h.actor.tick(cast.Act { go: anim.Move { forward: speed, turn }, look: h.look }, dt) { u, v => land.height(u, v) }
         h.actor.walker.at.x = h.actor.walker.at.x.clamp(-edge, edge)
@@ -184,17 +196,28 @@ pub fn Hero.play(mut h: Hero, mut s: Stage, a: app.App) needs { rhi.Plat, std.ta
         if h.actor.walker.go.forward > 0.4 && (feet & ~h.contacts) != 0 { h.stepped = true }
         h.contacts = feet
         h.focus = h.focus.lerp(h.pos(), 1.0 - (-dt * 9.0).exp())
-        let (target, back) = h.gaze()
-        let free = std.f32.max(s.sight(target, target.add(back.scale(h.reach()))), 0.3)
+        let now = h.state()
+        let (target, back) = h.gaze(now)
+        let free = std.f32.max(s.sight(target, target.add(back.scale(h.reach(now)))), 0.3)
         h.near += (free - h.near) * (1.0 - (-dt * if free < h.near { 10.0 } else { 1.5 }).exp())
     }
+    let (a, b, t) = (h.was, h.state(), s.ticks)
+    h.seen = Seen {
+        pos: t.mix(a.pos, b.pos), focus: t.mix(a.focus, b.focus), near: t.mix_f(a.near, b.near), rise: t.mix_f(a.rise, b.rise), drift: t.mix_f(a.drift, b.drift)
+        turned: t.mix_f(a.turned, b.turned), time: t.mix_f(a.time, b.time), yaw: t.mix_f(b.yaw - turn_to(a.yaw, b.yaw), b.yaw)
+    }
+}
+/// Turns the view within a tick.
+fn Hero.swing(mut h: Hero, by: f32) {
+    h.view_yaw += by
+    h.turned += by
 }
 /// Habits and camera of a hero left alone, and the camera's way to a `vista`.
 fn Hero.rest(mut h: Hero, dt: f32) {
     if h.vista is .Some(p) {
         h.still = 0.0
         let way = p.sub(h.pos())
-        if h.rested > 0.6 { h.view_yaw += turn_to(h.view_yaw, std.f32.atan2(-way.x, -way.z)) * dt * 0.7 }
+        if h.rested > 0.6 { h.swing(turn_to(h.view_yaw, std.f32.atan2(-way.x, -way.z)) * dt * 0.7) }
     }
     let up: f32 = if h.vista.is_some() { 1.0 } else { 0.0 }
     h.rise += (up - h.rise) * (1.0 - (-dt * 0.7).exp())
@@ -207,29 +230,30 @@ fn Hero.rest(mut h: Hero, dt: f32) {
     }
 }
 /// Metres from the camera to the point it looks at, when nothing is in the way.
-fn Hero.reach(h: Hero) -> f32 { h.distance * (1.0 + 1.5 * h.rise) * (1.0 - 0.3 * h.drift) }
+fn Hero.reach(h: Hero, s: Seen) -> f32 { h.distance * (1.0 + 1.5 * s.rise) * (1.0 - 0.3 * s.drift) }
 /// Shows the hero in this frame.
 pub fn Hero.show(h: Hero, mut s: Stage) {
     let eye = h.camera(s).eye
     h.actor.draw(mut s.batch, eye)
     // To the middle of the body, so that leaves that touch the back go too.
-    s.clear = .Some((eye, h.pos().add(v3(0.0, 1.0, 0.0))))
-    s.press(h.pos(), 0.55)
+    s.clear = .Some((eye, h.shown().add(v3(0.0, 1.0, 0.0))))
+    s.press(h.shown(), 0.55)
 }
 /// The point the camera looks at, and the direction from there to the camera.
-fn Hero.gaze(h: Hero) -> (math.Vec3, math.Vec3) {
-    let sway = if h.awake { 0.0 } else { (h.actor.time * 0.22).sin() * 0.07 }
-    let yaw = h.view_yaw + sway + turn_to(h.view_yaw, h.actor.walker.yaw + std.f32.PI - 0.5) * h.drift
-    let pitch = h.view_pitch + 0.12 * h.rise
+fn Hero.gaze(h: Hero, s: Seen) -> (math.Vec3, math.Vec3) {
+    let sway = if h.awake { 0.0 } else { (s.time * 0.22).sin() * 0.07 }
+    let view = if s.turned == h.turned { h.view_yaw } else { h.view_yaw - (h.turned - s.turned) }
+    let yaw = view + sway + turn_to(view, s.yaw + std.f32.PI - 0.5) * s.drift
+    let pitch = h.view_pitch + 0.12 * s.rise
     let back = v3(yaw.sin() * pitch.cos(), pitch.sin(), yaw.cos() * pitch.cos())
     let right = v3(yaw.cos(), 0.0, -yaw.sin())
-    let target = h.focus.add(v3(0.0, 1.6 + 1.7 * h.rise, 0.0)).add(right.scale(0.55 * std.f32.min(h.aspect / 1.6, 1.0) * (1.0 - h.rise)))
+    let target = s.focus.add(v3(0.0, 1.6 + 1.7 * s.rise, 0.0)).add(right.scale(0.55 * std.f32.min(h.aspect / 1.6, 1.0) * (1.0 - s.rise)))
     (target, back)
 }
 /// The view over the hero's shoulder. Until the player does something it sways slowly. It comes nearer when a tree or a rock stands in the way.
 pub fn Hero.camera(h: Hero, s: Stage) -> gfx.Camera {
-    let (target, back) = h.gaze()
-    let eye = target.add(back.scale(h.reach() * h.near))
+    let (target, back) = h.gaze(h.seen)
+    let eye = target.add(back.scale(h.reach(h.seen) * h.seen.near))
     eye.y = std.f32.max(eye.y, s.land.height(eye.x, eye.z) + 0.45)
     // Upright pictures are narrow: a wider lens shows some land beside the hero.
     gfx.Camera { eye, target, fov: 0.82 + 0.4 * (1.0 - h.aspect).clamp(0.0, 0.6) }

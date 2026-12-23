@@ -1,0 +1,71 @@
+namespace blocks
+
+/// The steps of `EAC` by their number, 16 tables each, and the middle and the width of each table.
+const EAC_BY: [f32; 128] = [
+    -3.0, -3.0, -2.0, -2.0, -3.0, -3.0, -4.0, -3.0, -2.0, -2.0, -2.0, -2.0, -3.0, -1.0, -4.0, -3.0
+    -6.0, -7.0, -5.0, -4.0, -6.0, -7.0, -7.0, -5.0, -6.0, -5.0, -4.0, -5.0, -4.0, -2.0, -6.0, -5.0
+    -9.0, -10.0, -8.0, -6.0, -8.0, -9.0, -8.0, -8.0, -8.0, -8.0, -8.0, -7.0, -7.0, -3.0, -8.0, -7.0
+    -15.0, -13.0, -13.0, -13.0, -12.0, -11.0, -11.0, -11.0, -10.0, -10.0, -10.0, -10.0, -10.0, -10.0, -9.0, -9.0
+    2.0, 2.0, 1.0, 1.0, 2.0, 2.0, 3.0, 2.0, 1.0, 1.0, 1.0, 1.0, 2.0, 0.0, 3.0, 2.0
+    5.0, 6.0, 4.0, 3.0, 5.0, 6.0, 6.0, 4.0, 5.0, 4.0, 3.0, 4.0, 3.0, 1.0, 5.0, 4.0
+    8.0, 9.0, 7.0, 5.0, 7.0, 8.0, 7.0, 7.0, 7.0, 7.0, 7.0, 6.0, 6.0, 2.0, 7.0, 6.0
+    14.0, 12.0, 12.0, 12.0, 11.0, 10.0, 10.0, 10.0, 9.0, 9.0, 9.0, 9.0, 9.0, 9.0, 8.0, 8.0
+]
+/// One channel of 16 values (0 to 255, column by column, from `at`) as a block of alpha, or of R11 when `eleven`.
+fn eac_bits(px: [f32], at: u64, eleven: bool, fine: bool) -> u64 {
+    let v: [f32; 16] = [0.0; 16]
+    let (lo, hi): (f32, f32) = (1.0e9, -1.0)
+    for i in 0..16u64 {
+        v[i] = if eleven { (px[at + i] * (2047.0 / 255.0) + 0.5).floor() } else { px[at + i] }
+        lo = std.f32.min(lo, v[i])
+        hi = std.f32.max(hi, v[i])
+    }
+    if lo == hi && !eleven { return (lo.to_u64() << 56) | (1u64 << 52) | (13u64 << 48) | 0x924924924924u64 }
+    // In R11 a step counts eight times, or once when the multiplier is 0.
+    let (unit, off, top): (f32, f32, f32) = if eleven { (8.0, 4.0, 2047.0) } else { (1.0, 0.0, 255.0) }
+    let (err, base, times, table): (f32, f32, f32, u64) = (1.0e30, 0.0, 1.0, 0)
+    let tries: [f32; 3] = [0.0, 1.0, -1.0]
+    for turn in 0..(if fine { 15u64 } else { 1 }) {
+        for half in 0..2u64 {
+            let (first, last) = (l8(EAC_BY, 48 + half * 8), l8(EAC_BY, 112 + half * 8))
+            let fit = whole8(s8(hi - lo) / ((last - first) * s8(unit)))
+            let m = min8(max8(fit + s8(tries[turn % 3]), s8(if eleven { 0.0 } else { 1.0 })), s8(15.0))
+            let size = if eleven { std.simd.f32x8.select(m > s8(0.0), m * s8(8.0), s8(1.0)) } else { m }
+            let b = byte8(whole8((s8((lo + hi) * 0.5 - off) - (first + last) * size * s8(0.5)) * s8(1.0 / unit)) + s8([0.0f32, 1.0, -1.0, 2.0, -2.0][turn / 3]))
+            let level: [simd<f32, 8>; 8] = [s8(0.0); 8]
+            for k in 0..8u64 { level[k] = min8(max8(b * s8(unit) + s8(off) + l8(EAC_BY, k * 16 + half * 8) * size, s8(0.0)), s8(top)) }
+            let sum = s8(0.0)
+            for i in 0..16u64 {
+                let x = s8(v[i])
+                let best = s8(1.0e30)
+                for k in 0..8u64 {
+                    let d = x - level[k]
+                    best = min8(best, d * d)
+                }
+                sum = sum + best
+            }
+            let (e, k) = least(sum)
+            if e < err {
+                err = e
+                table = half * 8 + k
+                base = std.simd.f32x8.to_array(b)[k]
+                times = std.simd.f32x8.to_array(m)[k]
+            }
+        }
+        if err == 0.0 { break }
+    }
+    let size = if !eleven { times } else if times > 0.0 { times * 8.0 } else { 1.0 }
+    let o = (base.to_u64() << 56) | (times.to_u64() << 52) | (table << 48)
+    for i in 0..16u64 {
+        let (e, k): (f32, u64) = (1.0e30, 0)
+        for j in 0..8u64 {
+            let d = v[i] - std.f32.min(std.f32.max(base * unit + off + EAC_BY[j * 16 + table] * size, 0.0), top)
+            if d * d < e {
+                e = d * d
+                k = j
+            }
+        }
+        o = o | (k << (45 - i * 3))
+    }
+    o
+}

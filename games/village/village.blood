@@ -78,19 +78,30 @@ fn number(name: str, other: f32) -> f32 needs { rhi.Plat } { try { std.num.parse
 fn point(name: str, other: math.Vec3) -> math.Vec3 needs { rhi.Plat } { triple(app.env(name) ?? "") ?? other }
 
 const SCENE: str = "village.scene"
-/// Share of the screen's size that is drawn, by quality.
-const SCALE: [f32; 3] = [0.6, 0.8, 1.0]
+/// Share of the screen's size that is drawn at most, by quality. A frame that takes too long gets less (`post.target_ms`).
+const SCALE: [f32; 3] = [0.9, 0.9, 1.0]
 fn quality(q: u64) -> Quality { if q == 0 { .Low } else if q == 1 { .Medium } else { .High } }
-/// Builds the game from its scene file's text; `watch` goes on looking for edits.
-pub fn init(move watch: scene.Watch, text: str) -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+/// Where the scene file is: the page's folder or `$BONES_ASSETS`, and for a program started from the repository its own assets.
+fn scene_file() -> str needs { rhi.Plat } {
+    let own = "games/village/assets/${SCENE}"
+    if rhi.Plat.is_web() == 0 && app.load_now(SCENE).is_none() && app.load_now(own).is_some() { own } else { SCENE.clone() }
+}
+/// Builds the game from its scene file's text; `watch` goes on looking for edits. None when nothing stands in that village:
+/// without its things there is no evening to play.
+pub fn init(move watch: scene.Watch, text: str) -> Option<Game> needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let a = app.App.open("Lantern Eve", 1280, 720)
     let t0 = rhi.Plat.now_ms()
     let f = gfx.Frame.new()
     let bad: Vec<str> = []
     let p = Place.new()
     for s in p.problems { bad.push(s.clone()) }
-    if text.is_empty() { bad.push("${SCENE} is missing or empty: nothing stands in the village") }
-    let b = Book.new(p, props_of(p, text, mut bad))
+    let props = props_of(p, text, mut bad)
+    if props.is_empty() {
+        for q in bad { app.log("village: ${q}") }
+        app.log("village: ${SCENE} is missing or empty. It lies in games/village/assets: start from the repository's folder, or set BONES_ASSETS to that folder")
+        return .None
+    }
+    let b = Book.new(p, move props)
     if !b.problem().is_empty() { bad.push(b.problem()) }
     let sim = Sim.new(p, b, 7)
     let live = Live.new(p, b, sim)
@@ -130,7 +141,7 @@ pub fn init(move watch: scene.Watch, text: str) -> Game needs { rhi.Host, rhi.Pl
     }
     for q in bad { app.log("village: ${q}") }
     app.log("ready in ${(rhi.Plat.now_ms() - t0).round()} ms")
-    g
+    .Some(g)
 }
 /// Lets the bot play for some ticks, unseen.
 fn Game.skip(mut g: Game, n: u32) needs { std.tasks.Tasks } {
@@ -156,6 +167,7 @@ fn settle(mut h: Hud) needs { rhi.Plat } {
     if app.env("QUALITY") is .Some(q) { h.settings.quality = if q == "low" { 0 } else if q == "high" { 2 } else { 1 } }
     if app.env("LANG_") is .Some(l) { h.settings.language = if l == "de" { 1 } else { 0 } }
     h.settings.quality = std.num.min(h.settings.quality, 2u64)
+    h.ui.touch = app.env("TOUCH") is .Some(_)
     h.dress()
 }
 /// Takes over what the settings screen changed.
@@ -165,6 +177,17 @@ fn Hud.dress(mut h: Hud) {
     if a.text_scale != h.ui.access.text_scale || a.ui_scale != h.ui.access.ui_scale || a.high_contrast != h.ui.access.high_contrast || a.reduced_motion != h.ui.access.reduced_motion || a.palette != h.ui.access.palette { if ui.Theme.parse(THEME) is .Ok(t) { h.ui.set_look(t, a) } }
 }
 
+/// Saves the evening. `tell` says so on the screen; trouble is always told, and then "Continue" works until the game is closed.
+fn Game.keep(mut g: Game, tell: bool) needs { rhi.Plat } {
+    // Before the first talk there is nothing to lose, but perhaps an older evening.
+    if g.tape.mode != .Off || g.bot || g.agent.on || !g.began || g.sim.facts.get("met_oda") == 0.0 { return }
+    let trouble = logic.save("village", g.sim, 1)
+    if !trouble.is_empty() { app.log("village: $trouble") }
+    if !trouble.is_empty() { g.hud.ui.toast("@play.unsaved", .Info, .Warn) } else if tell { g.hud.ui.toast("@play.saved", .Check, .Good) }
+    // The title screen goes on from here, not from where the last visit ended.
+    g.old = .Some(g.sim.clone())
+    g.hud.saved = true
+}
 /// One tick, whoever plays: a person, the bot or a tape.
 fn Game.tick(mut g: Game) needs { std.tasks.Tasks, rhi.Plat } {
     if g.bot && g.tape.mode != .Play { g.pilot.play(g.sim, g.book, mut g.live, mut g.actions) } else {
@@ -185,15 +208,7 @@ fn Game.tick(mut g: Game) needs { std.tasks.Tasks, rhi.Plat } {
     g.effects.tick(g.sim, g.book, g.things, g.people)
     let line = g.hud.speak(g.sim.talk.text)
     if g.sound.len() > 0 { for c in g.sound[0].tick(g.sim, g.book, g.place, g.people, g.live, line) { g.agent.cue(c) } }
-    if g.sim.keep && g.tape.mode == .Off && !g.bot && !g.agent.on {
-        let trouble = logic.save("village", g.sim, 1)
-        g.hud.ui.toast(if trouble.is_empty() { "@play.saved" } else { trouble }, .Check, .Good)
-        // The title screen goes on from here, not from where the last visit ended.
-        if trouble.is_empty() {
-            g.old = .Some(g.sim.clone())
-            g.hud.saved = true
-        }
-    }
+    if g.sim.keep { g.keep(true) }
     let done: u32 = 0
     for n in g.sim.journey.names { if g.sim.journey.complete(g.book.quests, n) { done += 1 } }
     if done > g.done && g.reel == 0 { for n in g.sim.journey.names { if g.sim.journey.complete(g.book.quests, n) && !g.told.contains(n) {
@@ -226,7 +241,10 @@ fn Game.edited(mut g: Game, text: str) needs { rhi.Host, rhi.Plat, std.tasks.Tas
 }
 
 pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
-    if !g.app.begin() { return }
+    if !g.app.begin() {
+        if g.hud.page == .Play { g.keep(false) }
+        return
+    }
     if !g.agent.begin(mut g.app) { return }
     if g.views.len() > 0 { return g.film() }
     if g.reel > 0 { return g.film_play() }
@@ -270,6 +288,8 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
         if (g.app.input.events.any { e => e.kind == app.EV_BLUR }) && !g.bot && !g.agent.on && app.env("BONES_HOT").is_none() { g.hud.page = .Pause }
         // `keep` lasts until the next tick, and on a fast screen not every picture has one.
         if n > 0 && g.sim.over && g.sim.keep { g.hud.page = .End }
+        // Whoever opens the menu may leave from there, or close the page: the evening is safe by then.
+        if g.hud.page == .Pause { g.keep(false) }
     } else {
         // What was pressed in a menu must not reach the story, not even if it is still held when the menu closes.
         g.actions.reset()
@@ -306,6 +326,9 @@ fn Game.draw(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
         cam = gfx.Camera { eye: v3(3.9 + 0.8 * u, 1.5, -0.9), target: v3(-16.0, 3.2, -15.0), fov: 0.85 }
         dusk = 0.42
     }
+    // A picture that is higher than wide sees more, or it would cut off whoever stands beside its middle.
+    let tall = g.app.h.to_f32() / std.f32.max(g.app.w.to_f32(), 1.0)
+    if tall > 1.0 { cam.fov = 2.0 * ((cam.fov * 0.5).tan() * std.f32.min(tall, 1.45)).atan() }
     let lights: Vec<gfx.Light> = []
     g.scenery.batch.clear()
     g.scenery.bounce.begin()
@@ -452,9 +475,10 @@ pub fn main() -> u8 {
             dry(what)
             return 0
         }
-        let watch = scene.Watch.new(SCENE)
-        let text = watch.poll() ?? std.text.from_utf8_lossy(app.load_now(SCENE) ?? [])
-        let g = init(move watch, text)
+        let file = scene_file()
+        let watch = scene.Watch.new(file)
+        let text = watch.poll() ?? std.text.from_utf8_lossy(app.load_now(file) ?? [])
+        let .Some(g) = init(move watch, text) else { return 1 }
         if app.env("SCREENS").is_some() {
             let n = g.screens()
             app.log("${n} mistakes on screens")
@@ -482,14 +506,35 @@ pub fn main() -> u8 {
     }
 }
 /// The game in a page: it begins once its scene file has arrived.
-struct Boot { watch: scene.Watch, game: Vec<Game> = [] }
+struct Boot { watch: scene.Watch, game: Vec<Game> = [], lost: Vec<Lost> = [] }
+/// What a page shows instead of the game when the scene file did not come.
+struct Lost { app: app.App, hud: Hud, pad: ui.Pad }
+fn Lost.frame(mut l: Lost) needs { rhi.Host, rhi.Plat } {
+    if !l.app.begin() { return }
+    let u = l.hud.ui
+    u.begin(l.app.input, l.pad, l.app.w, l.app.h, l.app.dt)
+    u.open("lost", ui.Area { anchor: .Center, align: .Some(.Center), gap: 10.0 })
+    u.title("@title")
+    u.text("@title.lost")
+    u.close()
+    u.finish()
+    let c = rhi.Cmd.new()
+    l.hud.paint.draw(mut u.canvas, mut c, .Some(ui.rgb(0x101820)))
+    let _ = c.submit()
+    l.hud.ui = u
+    l.app.end()
+}
 @export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat, par.Web } { std.hot.box_new(Boot { watch: scene.Watch.new(SCENE) }) } }
 @export("bones_frame") pub fn web_frame(h: u64) {
     provide { rhi.Host, rhi.Plat, par.Web } {
         let b: Boot = std.hot.box_take(h)
-        if b.game.len() > 0 { frame(mut b.game[0]) } else {
+        if b.game.len() > 0 { frame(mut b.game[0]) } else if b.lost.len() > 0 { b.lost[0].frame() } else {
             let text = b.watch.poll()
-            if text.is_some() || b.watch.missing { b.game.push(init(scene.Watch.new(SCENE), text ?? "")) }
+            if text.is_some() || b.watch.missing { if init(scene.Watch.new(SCENE), text ?? "") is .Some(g) { b.game.push(move g) } else {
+                let hud = Hud.new(mut [])
+                settle(mut hud)
+                b.lost.push(Lost { app: app.App.open("Lantern Eve", 1280, 720), hud: move hud, pad: ui.Pad.new() })
+            } }
         }
         std.hot.box_put(h, move b)
     }

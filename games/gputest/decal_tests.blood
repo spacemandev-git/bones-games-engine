@@ -1,0 +1,132 @@
+namespace gputest
+
+fn paint(c: [u8; 4]) -> geo.Image { geo.Image { w: 64, h: 64, pixels: [c[i % 4] for i in 0..64 * 64 * 4u64] } }
+/// Its left half red, its right half green.
+fn halves() -> geo.Image {
+    let m = paint([255, 0, 0, 255])
+    for i in 0..64 * 64u64 { if i % 64 >= 32 {
+        m.pixels[i * 4] = 0
+        m.pixels[i * 4 + 1] = 255
+    } }
+    m
+}
+/// On the front of a wall whose face is at z = -0.95.
+fn on_wall(picture: u32, x: f32, side: f32) -> gfx.Decal { gfx.Decal { picture, at: math.Vec3.new(x, 0.0, -0.95), facing: math.Vec3.Z, size: math.Vec2.new(side, side) } }
+fn front() -> Vec<gfx.Light> { [gfx.Light { pos: math.Vec3.new(0.0, 0.0, 3.0), range: 20.0, color: math.Vec3.splat(18.0), shadow: false }] }
+fn wall_of(mut f: gfx.Frame, mut b: gfx.Batch, groups: u32) needs { rhi.Host } {
+    b.clear()
+    b.push(b.add_mesh(geo.box(math.Vec3.new(8.0, 8.0, 0.1)), geo.Material { rough: 0.9, groups }), math.Mat4.from_translation(math.Vec3.new(0.0, 0.0, -1.0)))
+}
+fn differ(a: [u8], b: [u8]) -> u64 {
+    let n: u64 = 0
+    for i in 0..a.len() { if a[i] != b[i] { n += 1 } }
+    n
+}
+fn red(c: Rgb) -> bool { c.r > c.g * 2 + 20 && c.r > c.b * 2 + 20 }
+fn green(c: Rgb) -> bool { c.g > c.r * 2 + 20 && c.g > c.b * 2 + 20 }
+
+test "a decal colours what is in its box and leaves the rest as it was" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let b = gfx.Batch.new(f)
+        wall_of(mut f, mut b, 1)
+        let bare = shoot(mut f, mut b, dim(), front())
+        let ink = f.decals.picture([paint([255, 0, 0, 255])], 0)
+        let id = f.decals.add(on_wall(ink, 0.0, 1.5))
+        let laid = shoot(mut f, mut b, dim(), front())
+        assert f.decals.shown == 1 && red(middle(laid)) && !red(middle(bare))
+        // Two rows well outside, and a count: no lines anywhere else.
+        for x in 0..SIDE { for y in [4u32, SIDE - 5] { assert pixel(laid, x, y).g == pixel(bare, x, y).g } }
+        // A quarter of the picture is not red: the wall is about 5.4 m across the view.
+        assert differ(bare, laid) < (SIDE * SIDE).to_u64()
+        // Turned from the wall, too far before it, or for another group, it does not show.
+        for d in [gfx.Decal { facing: math.Vec3.X, ..on_wall(ink, 0.0, 1.5) }, gfx.Decal { at: math.Vec3.new(0.0, 0.0, 0.0), ..on_wall(ink, 0.0, 1.5) }, gfx.Decal { on: gfx.ON_ACTORS, ..on_wall(ink, 0.0, 1.5) }, gfx.Decal { strength: 0.0, ..on_wall(ink, 0.0, 1.5) }] {
+            f.decals.set(id, d)
+            assert differ(bare, shoot(mut f, mut b, dim(), front())) == 0
+        }
+        f.decals.remove(id)
+        assert differ(bare, shoot(mut f, mut b, dim(), front())) == 0
+        // A wall of both groups takes one for the second.
+        wall_of(mut f, mut b, 3)
+        let _ = f.decals.add(gfx.Decal { on: gfx.ON_ACTORS, ..on_wall(ink, 0.0, 1.5) })
+        assert red(middle(shoot(mut f, mut b, dim(), front())))
+    }
+}
+test "decals lie in their order, turn, mirror and show a part" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let b = gfx.Batch.new(f)
+        wall_of(mut f, mut b, 1)
+        let (r, g, h) = (f.decals.picture([paint([255, 0, 0, 255])], 0), f.decals.picture([paint([0, 255, 0, 255])], 0), f.decals.picture([halves()], 0))
+        let first = f.decals.add(on_wall(r, 0.0, 1.5))
+        let _ = f.decals.add(on_wall(g, 0.0, 1.5))
+        assert green(middle(shoot(mut f, mut b, dim(), front())))
+        f.decals.set(first, gfx.Decal { order: 1, ..on_wall(r, 0.0, 1.5) })
+        assert red(middle(shoot(mut f, mut b, dim(), front())))
+        f.decals.clear()
+        let (left, right, up, down) = ((SIDE / 2 - 8, SIDE / 2), (SIDE / 2 + 8, SIDE / 2), (SIDE / 2, SIDE / 2 - 8), (SIDE / 2, SIDE / 2 + 8))
+        let id = f.decals.add(on_wall(h, 0.0, 1.5))
+        let px = shoot(mut f, mut b, dim(), front())
+        assert red(pixel(px, left.0, left.1)) && green(pixel(px, right.0, right.1))
+        f.decals.set(id, gfx.Decal { size: math.Vec2.new(-1.5, 1.5), ..on_wall(h, 0.0, 1.5) })
+        px = shoot(mut f, mut b, dim(), front())
+        assert green(pixel(px, left.0, left.1)) && red(pixel(px, right.0, right.1))
+        // A quarter turn counterclockwise: what was right is on top.
+        f.decals.set(id, gfx.Decal { turn: std.f32.HALF_PI, ..on_wall(h, 0.0, 1.5) })
+        px = shoot(mut f, mut b, dim(), front())
+        assert green(pixel(px, up.0, up.1)) && red(pixel(px, down.0, down.1))
+        // Of the turned one the first half from the picture's top: nothing stretches or moves across.
+        f.decals.set(id, gfx.Decal { part: 0.5, size: math.Vec2.new(1.5, 0.75), ..on_wall(h, 0.0, 1.5) })
+        px = shoot(mut f, mut b, dim(), front())
+        assert red(pixel(px, left.0, left.1)) && green(pixel(px, right.0, right.1))
+    }
+}
+test "small and far pictures take nothing from their neighbours, also beside a mirror" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let b = gfx.Batch.new(f)
+        wall_of(mut f, mut b, 1)
+        let _ = f.decals.picture([paint([0, 255, 0, 255])], 256)
+        let r = f.decals.picture([paint([255, 0, 0, 255])], 256)
+        let _ = f.decals.picture([paint([0, 255, 0, 255])], 256)
+        for mirror in [0.0f32, 1.0] { for side in [0.25f32, 0.5, 2.0, 5.0] {
+            f.decals.clear()
+            let _ = f.decals.add(on_wall(r, 0.0, side))
+            let env = dim()
+            env.mirror = mirror
+            let px = shoot(mut f, mut b, env, front())
+            for x in 0..SIDE { for y in 0..SIDE { assert !green(pixel(px, x, y)) } }
+            assert red(middle(px))
+        } }
+        // More pictures make the atlas larger; the ones it holds stay.
+        for _ in 0..5 { let _ = f.decals.picture([paint([0, 0, 255, 255])], 1024) }
+        assert red(middle(shoot(mut f, mut b, dim(), front())))
+        assert f.decals.bytes() > 30000000
+    }
+}
+test "in a crowd the ones on top are kept" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let b = gfx.Batch.new(f)
+        wall_of(mut f, mut b, 1)
+        let (r, g) = (f.decals.picture([paint([255, 0, 0, 255])], 0), f.decals.picture([paint([0, 255, 0, 255])], 0))
+        let _ = f.decals.add(on_wall(r, 0.0, 1.0))
+        // Beyond the 64 of a cell, and beyond what is in view at once.
+        for n in [100u32, 5000] {
+            for _ in 0..n { let _ = f.decals.add(on_wall(g, 0.0, 1.0)) }
+            assert green(middle(shoot(mut f, mut b, dim(), front())))
+            let _ = f.decals.add(on_wall(r, 0.0, 1.0))
+            assert red(middle(shoot(mut f, mut b, dim(), front())))
+        }
+        assert f.decals.shown.to_u64() == gfx.MAX_DECALS
+        // One frame only.
+        f.decals.clear()
+        f.decals.push(on_wall(r, 0.0, 1.0))
+        let c = shoot(mut f, mut b, dim(), front())
+        assert !red(middle(c)) && f.decals.shown == 0
+    }
+}

@@ -1,0 +1,120 @@
+namespace fishing
+
+@derive(organ.Set, logic.State) struct Alone { fishing: Fishing = Fishing {} }
+@derive(organ.Set, logic.State) struct Wet { fishing: Fishing = Fishing {}, weather: weather.Weather = weather.Weather { minutes: 0.0, first: .Rain } }
+/// A world with one rod, an angler beside it, and the two controls.
+fn pond(fish: str) -> organ.World {
+    let s = scene.Schemas.standard()
+    let _ = s.add_text(BLOCKS)
+    let d = scene.parse("scene a min=-20,-9,-20 max=20,9,20\nentity rod at=1,0,0\n  fishing_spot fish=\"$fish\"\n", s)
+    let w = organ.World { who: [organ.Who { feet: v3(0.5, 0.0, 0.5) }] }
+    w.read_scene(["fishing_spot"], d.flatten(s), s)
+    w.controls = [organ.Press { organ: 0, name: "rod" }, organ.Press { organ: 0, name: "book" }]
+    w
+}
+fn set_tick<S: organ.Set>(mut s: S, mut w: organ.World, hold: bool) {
+    w.tick += 1
+    w.deeds.clear()
+    // Organs are counted in the order they are called.
+    for c in mut w.controls { if c.name == "rod" {
+        c.pressed = hold && c.value < 0.5
+        c.value = if hold { 1.0 } else { 0.0 }
+    } }
+    organ.Set.before(mut s, mut w)
+    organ.Set.tick(mut s, mut w)
+    organ.Set.after(mut s, mut w)
+}
+/// Whether a patient angler holds the key in this tick.
+fn patient(f: Fishing) -> bool {
+    match f.stage { .Rest | .Bite => f.ticks % 2 == 0, .Reel => f.strain < 0.6, _ => false }
+}
+fn fish_for(mut a: Alone, mut w: organ.World, ticks: u32) -> Vec<str> {
+    let got: Vec<str> = []
+    for _i in 0..ticks {
+        let hold = patient(a.fishing)
+        set_tick(mut a, mut w, hold)
+        for c in a.fishing.caught.said { got.push(c.name.clone()) }
+    }
+    got
+}
+test "a patient angler catches fish, and the book keeps them" {
+    let a = Alone {}
+    let w = pond("")
+    organ.Set.start(mut a, mut w)
+    let got = fish_for(mut a, mut w, 14400)
+    assert got.len() > 4 && a.fishing.count("") == got.len().to_u32()
+    assert !got.contains("eel")
+    // The book outlives the round, and saves.
+    organ.Set.start(mut a, mut w)
+    let b = Alone {}
+    assert logic.from_bytes(mut b, logic.to_bytes(a)) == 0 && b.fishing.count("") == a.fishing.count("") && b.fishing.book[0].best > 0.0
+}
+test "easy fishing takes one press, and other presses do no harm" {
+    let a = Alone { fishing: Fishing { easy: true } }
+    let w = pond("")
+    organ.Set.start(mut a, mut w)
+    set_tick(mut a, mut w, true)
+    let got: u64 = 0
+    for i in 0..900u32 { if got == 0 {
+        set_tick(mut a, mut w, i % 40 < 6)
+        got = a.fishing.caught.said.len()
+    } }
+    assert got == 1 && a.fishing.count("") == 1
+    // Whoever holds the rod knows where to look.
+    assert a.fishing.toward == w.places[0].yaw
+}
+test "the same ticks give the same fish" {
+    let (a, b) = (Alone {}, Alone {})
+    let (w, v) = (pond(""), pond(""))
+    organ.Set.start(mut a, mut w)
+    organ.Set.start(mut b, mut v)
+    assert fish_for(mut a, mut w, 5000) == fish_for(mut b, mut v, 5000) && logic.hash(a) == logic.hash(b)
+}
+test "a spot has its own fish, and an eel comes only with the rain" {
+    let a = Alone {}
+    let w = pond("perch, eel")
+    organ.Set.start(mut a, mut w)
+    for n in fish_for(mut a, mut w, 9000) { assert n == "perch" }
+    let r = Wet {}
+    let v = pond("eel")
+    // Fishing asks weather, so weather is called first and the rod belongs to organ 1.
+    assert Wet.order().starts_with("1 weather")
+    for c in mut v.controls { c.organ = 1 }
+    organ.Set.start(mut r, mut v)
+    let eels: u32 = 0
+    for _i in 0..5000 {
+        let hold = patient(r.fishing)
+        set_tick(mut r, mut v, hold)
+        eels += r.fishing.caught.said.len().to_u32()
+    }
+    assert eels > 0 && r.fishing.count("eel") == eels
+}
+test "who only holds the key breaks the line, who strikes early gets nothing, and who leaves loses the rod" {
+    let a = Alone { fishing: Fishing { fish: [Fish { name: "whale", least: 5.0, most: 6.0, fight: 1.0 }] } }
+    let w = pond("")
+    organ.Set.start(mut a, mut w)
+    set_tick(mut a, mut w, true)
+    assert a.fishing.stage == .Cast
+    for _i in 0..60 { set_tick(mut a, mut w, false) }
+    set_tick(mut a, mut w, true)
+    assert a.fishing.stage == .Rest && a.fishing.say.starts_with("Too early")
+    set_tick(mut a, mut w, false)
+    set_tick(mut a, mut w, true)
+    while a.fishing.stage != .Bite { set_tick(mut a, mut w, false) }
+    for _i in 0..400 { if a.fishing.stage is .Bite | .Reel { set_tick(mut a, mut w, true) } }
+    assert a.fishing.stage == .Rest && a.fishing.say.starts_with("The line broke") && a.fishing.count("") == 0
+    set_tick(mut a, mut w, false)
+    set_tick(mut a, mut w, true)
+    w.who[0].feet = v3(9.0, 0.0, 9.0)
+    set_tick(mut a, mut w, false)
+    assert a.fishing.stage == .Rest
+}
+test "every recipe can be built" {
+    for r in [ROD, REST, LINE, BOBBER, FISH] {
+        let wrong = provide { std.tasks.PoolTasks } { try {
+            let _ = model.build_text(r, "")?
+            ""
+        } catch { model.Bad { text } => text } }
+        assert wrong == ""
+    }
+}

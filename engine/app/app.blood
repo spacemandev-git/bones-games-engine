@@ -135,14 +135,19 @@ pub fn Input.apply(mut i: Input, e: Event) {
 pub struct App {
     pub input: Input
     pub frame: u64 = 0
-    /// Seconds since start, and for this frame (clamped to 0.1). Exactly 1/60 per frame when headless.
+    /// Seconds since start, and for this frame (at most 0.1). Exactly 1/60 per frame when headless. In a window they follow the
+    /// steady beat of the screen, not the moment at which the frame happened to begin. `Ticks` makes 60 Hz ticks of them.
     pub time: f64 = 0.0
     pub dt: f32 = 0.0
     pub w: u32 = 0
     pub h: u32 = 0
     pub quit: bool = false
     pub headless: bool = false
-    last_ms: f64 = 0.0
+    /// What `keyboard` was last told.
+    keyboard_on: Option<bool> = Option.None
+    /// A player watches, so that it pays to draw between ticks. Films and tools turn it off to get the same pictures every time.
+    pub live: bool = true
+    pulse: Pulse = Pulse {}
     max_frames: u64 = 0
     shot: str = ""
     film: str = ""
@@ -158,6 +163,8 @@ pub fn env(key: str) -> Option<str> needs { rhi.Plat } {
     let s = std.text.from_utf8_slice(v[0..n.to_u64()]) catch { _ => return .None }
     .Some(s)
 }
+/// Whether BONES_PACK asks for textures in blocks: then call `gfx.Frame.pack_textures` right after `gfx.Frame.new`.
+pub fn packs() -> bool needs { rhi.Plat } { (env("BONES_PACK") ?? "0") != "0" }
 pub fn log(text: str) needs { rhi.Plat } { rhi.Plat.log(text) }
 
 /// Parses "frame kind code x y" lines; `#` starts a comment. Lines that cannot be read are left out: `script_problem` names them.
@@ -192,7 +199,7 @@ fn scripted(line: str) -> Option<Scripted> {
 /// BONES_SCRIPT=file of scripted input. Native only: BONES_FILM=dir writes every second frame there as 1.png, 2.png, …
 pub fn App.open(title: str, w: u32, h: u32) -> App needs { rhi.Plat } {
     let r = rhi.Plat.open(title, w, h, 0)
-    let a = App { input: Input.new(), headless: rhi.Plat.headless() != 0 }
+    let a = App { input: Input.new(), headless: rhi.Plat.headless() != 0, live: rhi.Plat.headless() == 0 }
     if r != 0 {
         log("bones: cannot open the GPU or window (${r})")
         a.quit = true
@@ -207,7 +214,6 @@ pub fn App.open(title: str, w: u32, h: u32) -> App needs { rhi.Plat } {
             if !script_problem(t).is_empty() { log("bones: ${s}, ${script_problem(t)}") }
         }
     }
-    a.last_ms = rhi.Plat.now_ms()
     a.refresh_size()
     a
 }
@@ -229,6 +235,13 @@ fn App.refresh_size(mut a: App) needs { rhi.Plat } {
     rhi.Plat.size(mut s)
     a.w = s[0]
     a.h = s[1]
+}
+/// Says whether a text field waits for typing: phones and tablets show their keyboard then. Call it every frame.
+/// Natively, text events (`EV_TEXT`) come always until the first call, and from then on only while this is true.
+pub fn App.keyboard(mut a: App, on: bool) needs { rhi.Plat } {
+    if a.headless || a.keyboard_on == .Some(on) { return }
+    a.keyboard_on = .Some(on)
+    rhi.Plat.keyboard(if on { 1 } else { 0 })
 }
 /// Hands the game an event as if a device had sent it.
 pub fn App.feed(mut a: App, e: Event) needs { rhi.Plat } {
@@ -255,9 +268,7 @@ pub fn App.begin(mut a: App) -> bool needs { rhi.Plat } {
     a.show_pads()
     for i in 0..a.script.len() { if a.script[i].frame == a.frame { a.feed(a.script[i].event) } }
     a.refresh_size()
-    let now = rhi.Plat.now_ms()
-    a.dt = if a.headless { 1.0 / 60.0 } else { ((now - a.last_ms) / 1000.0).clamp(0.0, 0.1).to_f32() }
-    a.last_ms = now
+    a.dt = if a.headless { 1.0 / 60.0 } else { (a.pulse.step(rhi.Plat.frame_ms()) / 60.0).to_f32() }
     a.time += a.dt.to_f64()
     !a.quit
 }
