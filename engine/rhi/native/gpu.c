@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 // An id is a slot, and above it (bit 20 to 30) how often the slot was used before, so that a freed id does not reach what came after it.
 // Bit 31 marks the default view of a texture.
@@ -65,6 +66,11 @@ static void make_target(void) { TexRec *r = T[TEX].n > 1 ? T[TEX].p[1] : calloc(
   r->t = wgpuDeviceCreateTexture(D, &d); r->v = wgpuTextureCreateView(r->t, NULL); if (T[TEX].n <= 1) put(TEX, r); }
 static void config_surface(void) { if (!S) return; WGPUSurfaceConfiguration c = { .device = D, .format = SF, .usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_CopyDst, .width = W, .height = H, .alphaMode = WGPUCompositeAlphaMode_Auto, .presentMode = WGPUPresentMode_Fifo }; wgpuSurfaceConfigure(S, &c); }
 static uint32_t fit(uint32_t v) { return v < 1 ? 1 : v > lim.maxTextureDimension2D ? lim.maxTextureDimension2D : v; }
+#ifdef __GLIBC__
+// At exit the NVIDIA driver frees what its own compiler thread may still read, and now and then a game that had ended well died of it.
+// This handler is newer than the driver's, so it comes first, and it ends the program there.
+static void leave(int status, void *u) { (void)u; fflush(NULL); _exit(status); }
+#endif
 int32_t bones_gpu_start(WGPUInstance inst, WGPUSurface surf, uint32_t w, uint32_t h) {
   if (D) return 0; I = inst; S = surf; SF = WGPUTextureFormat_BGRA8Unorm;
   WGPURequestAdapterOptions o = { .compatibleSurface = S, .powerPreference = WGPUPowerPreference_HighPerformance, .featureLevel = WGPUFeatureLevel_Core };
@@ -76,6 +82,9 @@ int32_t bones_gpu_start(WGPUInstance inst, WGPUSurface surf, uint32_t w, uint32_
   if (mode && !strcmp(mode, "low")) { nf = 0; has_ts = 0; lim = (WGPULimits)WGPU_LIMITS_INIT; } // what every browser has, and nothing more
   WGPUDeviceDescriptor d = { .requiredFeatureCount = nf, .requiredFeatures = f, .requiredLimits = &lim, .uncapturedErrorCallbackInfo = { .callback = on_err }, .deviceLostCallbackInfo = { .mode = WGPUCallbackMode_AllowSpontaneous, .callback = on_lost } };
   wgpuAdapterRequestDevice(A, &d, (WGPURequestDeviceCallbackInfo){ .mode = WGPUCallbackMode_AllowSpontaneous, .callback = on_device }); if (!D) return -2; wgpuDeviceGetLimits(D, &lim); lim.nextInChain = NULL;
+#ifdef __GLIBC__
+  static int once; if (!once++) on_exit(leave, NULL);
+#endif
   if (S) { WGPUSurfaceCapabilities k = { 0 }; wgpuSurfaceGetCapabilities(S, A, &k); int ok = 0; for (size_t i = 0; i < k.formatCount; i++) ok |= k.formats[i] == SF; ok = ok && k.usages & WGPUTextureUsage_CopyDst; wgpuSurfaceCapabilitiesFreeMembers(k);
     if (!ok) { bones_fail("this window takes no BGRA8 pictures"); wgpuDeviceRelease(D); D = NULL; return -3; } }
   Q = wgpuDeviceGetQueue(D); W = fit(w); H = fit(h); config_surface(); make_target();
