@@ -30,6 +30,10 @@ pub struct RealmDesc {
     /// Header in which a proxy names the visitor's address, such as X-Forwarded-For, and where that proxy calls from.
     pub proxy: str = ""
     pub proxy_from: str = "127.0.0.1"
+    /// Keep the world's records in `data`/world: `World.begin` and `World.keep` are given a `Store`. `serve` only.
+    pub keep: bool = false
+    /// Who may come in is up to accounts, and `World.login` hears who they are. Brings `keep` with it. None: the world decides by itself.
+    pub accounts: Option<AccountsDesc> = .None
 }
 const USAGE: str = "settings, on the command line or in the environment (--players 500 is REALM_PLAYERS=500):
   --port N          UDP and TCP port (47900)
@@ -96,7 +100,7 @@ fn key_of(raw: [u8]) -> [u8; 32] {
 }
 
 /// Runs the world until told to stop (SIGTERM or Ctrl-C): then the door closes, everybody leaves the world, and they are told.
-/// Gives the program's exit status. What the world keeps is the world's to save, in `leave` and after `serve` came back.
+/// Gives the program's exit status. With `keep`, what the world set in its store is on the disk when `serve` comes back.
 pub fn serve<W: World>(move d: RealmDesc, mut w: W) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Env, std.sys.Fs, std.sys.Signals, std.os.Libc, std.tasks.Tasks } {
     let settled = d.settle(std.os.args())
     let ready = match move settled {
@@ -107,9 +111,13 @@ pub fn serve<W: World>(move d: RealmDesc, mut w: W) -> u8 needs { std.sys.Net, s
         }
     }
     try {
-        run(move ready, mut w)?
+        if ready.keep || ready.accounts is .Some(_) { run_kept(move ready, mut w)? } else { run(move ready, mut w)? }
         0
     } catch {
+        Trouble { why, .. } => {
+            say("realm: $why")
+            1
+        }
         std.sys.IoError { kind, path } => {
             say("realm: ${kind.message()}: $path")
             1
@@ -125,13 +133,14 @@ fn run<W: World>(move d: RealmDesc, mut w: W) needs { std.sys.Net, std.sys.Poll,
     defer std.sys.Signals.close(move signals) catch { std.sys.IoError { .. } => say("realm: signals are still watched") }
     let r = Realm.open(move d)?
     say("${r.desc.game} ${r.desc.version} on port ${r.port()} of ${if r.desc.lan { "every network" } else { "this machine" }}, ${r.desc.tick_rate} ticks a second, up to ${r.desc.players} players\nkey ${r.key()}")
-    while r.turn(mut w)? {
-        while std.sys.Signals.try_recv(signals)? is .Some(sig) { if sig is .Usr1 { r.report(true) } else {
-            say("realm: closing the door")
-            r.close(mut w)
-        } }
-    }
+    while r.turn(mut w)? { r.obey(mut w, signals)? }
     say("realm: goodbye")
+}
+fn Realm.obey<W: World>(mut r: Realm, mut w: W, signals: std.sys.SignalWatcher) needs { std.sys.Clock, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError } {
+    while std.sys.Signals.try_recv(signals)? is .Some(sig) { if sig is .Usr1 { r.report(true) } else {
+        say("realm: closing the door")
+        r.close(mut w)
+    } }
 }
 
 /// A server that somebody else's loop runs: a game that hosts, or a test. `serve` is this and the signals of the system.
@@ -180,16 +189,25 @@ pub fn Realm.players(r: Realm) -> u64 { r.gate.inside }
 
 /// Waits for the time of the next tick, listening all the while, and takes it. False when the door is closed and everybody was told.
 pub fn Realm.turn<W: World>(mut r: Realm, mut w: W) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
+    let now = r.wait()?
+    r.gate.step(mut w, now / 1000000)
+    r.after(now)?
+}
+/// Listens until the next tick is due; its time in nanoseconds.
+fn Realm.wait(mut r: Realm) -> u64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.os.Libc } fails { std.sys.IoError } {
     let now = std.sys.Clock.now()
     while now < r.due {
         r.listen((r.due - now + 999999) / 1000000)?
         now = std.sys.Clock.now()
     }
+    now
+}
+/// What comes after the world's step of the tick that began at `now`.
+fn Realm.after(mut r: Realm, now: u64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
     // Whoever is late goes on from now: ticks left out are counted, never made up for in a rush.
     let period = 1000000000 / r.desc.tick_rate.to_u64()
     let late = now > r.due + LATE_NS
     r.due = if now >= r.due + period { now + period } else { r.due + period }
-    r.gate.step(mut w, now / 1000000)
     let t = std.sys.Clock.now()
     r.settle()
     let end = std.sys.Clock.now()
@@ -285,7 +303,7 @@ pub fn Realm.report(r: Realm, json: bool) needs { std.sys.Stdio, std.sys.Clock }
     let door = r.sockets.full + r.sockets.crowded
     let (inside, things, late) = (r.gate.inside, r.gate.server.count(), r.span.late)
     if json || r.desc.json {
-        let line = "{\"tick\":${r.gate.server.tick},\"players\":$inside,\"visitors\":${r.gate.guests.len()},\"things\":$things,\"tick_us\":{\"median\":$half,\"p99\":$most,\"worst\":$worst},\"late\":$late,\"sent_kb_s\":$sent,\"received_kb_s\":$got,\"refused\":{\"full\":${no.full + door},\"crowded\":${no.crowded},\"by_world\":${no.by_world},\"nonsense\":${no.nonsense},\"flooded\":${no.flooded},\"slow\":${no.slow},\"silent\":${no.silent}}}\n"
+        let line = "{\"tick\":${r.gate.server.tick},\"players\":$inside,\"visitors\":${r.gate.guests.len()},\"things\":$things,\"tick_us\":{\"median\":$half,\"p99\":$most,\"worst\":$worst},\"late\":$late,\"sent_kb_s\":$sent,\"received_kb_s\":$got,\"refused\":{\"full\":${no.full + door},\"crowded\":${no.crowded},\"by_world\":${no.by_world},\"by_login\":${no.by_login},\"nonsense\":${no.nonsense},\"flooded\":${no.flooded},\"slow\":${no.slow},\"silent\":${no.silent}}}\n"
         std.sys.Stdio.write_out(std.bytes.of_str(line)) catch { std.sys.IoError { .. } => return }
-    } else { say("$inside players, $things things; tick ${half / 1000}.${half / 100 % 10} ms, 99 % ${most / 1000}.${most / 100 % 10}, worst ${worst / 1000}.${worst / 100 % 10}, late $late; out $sent KB/s, in $got; turned away ${no.full + door + no.crowded + no.by_world}, dropped ${no.nonsense + no.flooded + no.slow + no.silent}") }
+    } else { say("$inside players, $things things; tick ${half / 1000}.${half / 100 % 10} ms, 99 % ${most / 1000}.${most / 100 % 10}, worst ${worst / 1000}.${worst / 100 % 10}, late $late; out $sent KB/s, in $got; turned away ${no.full + door + no.crowded + no.by_world + no.by_login}, dropped ${no.nonsense + no.flooded + no.slow + no.silent}") }
 }
