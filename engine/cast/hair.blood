@@ -135,7 +135,8 @@ fn Cut.on(k: Cut, q: math.Vec2, off: f32) -> math.Vec3 {
     let (a, y) = (std.f32.atan2(q.x, -q.y), down(s))
     let hold = anim.lerp(y, std.f32.max(y, 0.045), k.over)
     // Round a free ear it lies close to the skull.
-    let up = off * anim.lerp(1.0, 0.30, (1.0 - k.over) * bell(a.abs() - 1.78, 0.55) * anim.smooth(0.050, 0.0, y - k.low(a)))
+    let side = (1.0 - k.over) * bell(a.abs() - 1.78, 0.55)
+    let up = off * (if side > 0.01 { anim.lerp(1.0, 0.30, side * anim.smooth(0.050, 0.0, y - k.low(a))) } else { 1.0 })
     let ear = 0.017 * k.over * bell(a.abs() - 1.74, 0.42) * bell(hold - 0.066, 0.045)
     // In a helmet and above the edge of a hat there is little room.
     let most = if k.under is .Helmet { 0.0075 } else if k.under is .Hat { anim.lerp(0.003, 0.030, anim.smooth(-0.004, 0.035, k.brim(a) - y)) } else { 1.0 }
@@ -234,17 +235,17 @@ fn Cut.left(k: Cut, q: math.Vec2) -> f32 {
 /// Gives the place and the metres left to the ends.
 fn Cut.cap(k: Cut, x: f32, t: f32) -> (math.Vec3, f32) {
     let f = k.flow((x * 2.0 - 1.0) * std.f32.PI)
-    let to = k.reach(f, 0.0, 0.0)
+    let to = k.reach(f, 0.0, 0.0, 9.0)
     let d = to * t
     let rise = anim.lerp(anim.lerp(0.75, 0.25, f.on), 1.0, anim.smooth(0.0, 0.04, d)) * anim.smooth(0.0, 0.050, to - d)
     let q = f.at(d).0
     (k.on(q, 0.0070 + k.full * 0.62 * rise * k.left(q)), to - d)
 }
 /// How far along `f` hair may lie before it meets brows, ears or collar, from `d` on. The cap ends at the hairline, or a
-/// `more` later.
-fn Cut.reach(k: Cut, f: Flow, d: f32, more: f32) -> f32 {
+/// `more` later. Nobody asks what lies further than `far` from `d`.
+fn Cut.reach(k: Cut, f: Flow, d: f32, more: f32, far: f32) -> f32 {
     let x = d
-    while x < f.way + more {
+    while x < f.way + more && x < d + far {
         let q = f.at(x + 0.008).0
         if down(std.f32.hypot(q.x, q.y)) < k.low(std.f32.atan2(q.x, -q.y)) { return std.f32.max(x, 0.02) }
         x += 0.008
@@ -254,7 +255,7 @@ fn Cut.reach(k: Cut, f: Flow, d: f32, more: f32) -> f32 {
 /// Length of a lock that begins at `from`. Short hair ends `short` metres on, wherever that is. Longer hair is cut where it
 /// hangs, so most of it runs to the common edge, and `r` picks the few that end higher.
 fn Cut.length(k: Cut, f: Flow, from: f32, short: f32, r: f32) -> f32 {
-    let most = k.reach(f, from, 0.4) - from
+    let most = k.reach(f, from, 0.4, if k.long <= 0.055 { short * 1.2 } else { 9.0 }) - from
     let all = most * (1.06 - 0.10 * r - 0.42 * k.layers * r.pow(3.0))
     anim.lerp(std.f32.min(short, most * (0.84 + 0.24 * r)), all, anim.smooth(0.055, 0.085, k.long))
 }
@@ -391,17 +392,20 @@ fn Sculpt.strand_cap(mut s: Sculpt, b: Body, c: math.Vec3, k: Cut, cols: u32, ro
 fn Sculpt.strand_lock(mut s: Sculpt, b: Body, k: Cut, l: Tress, cols: u32, rows: u32, strip: (f32, f32), c: math.Vec3) {
     let g = STRANDS.to_u64()
     let base = s.same[g].len().to_u32()
+    let grid: Vec<math.Vec3> = [l.at(k, (q % cols).to_f32() / (cols - 1).to_f32() * 2.0 - 1.0, (q / cols).to_f32() / rows.to_f32()) for q in 0..(rows + 1) * cols]
     for j in 0..=rows {
         let t = j.to_f32() / rows.to_f32()
-        let row: Vec<math.Vec3> = [l.at(k, i.to_f32() / (cols - 1).to_f32() * 2.0 - 1.0, t) for i in 0..cols]
-        let way = l.at(k, 0.0, t + 0.04).sub(l.at(k, 0.0, t - 0.04))
-        let side_way = row[row.len() - 1].sub(row[0]).normalize_or_zero()
+        let (row, over, under) = ((j * cols).to_u64(), (if j > 0 { j - 1 } else { 0 }) * cols, std.num.min(j + 1, rows) * cols)
+        let last = (cols - 1).to_u64()
+        // Along both edges, from the row before to the row after.
+        let way = grid[under.to_u64()].add(grid[under.to_u64() + last]).sub(grid[over.to_u64()]).sub(grid[over.to_u64() + last])
+        let side_way = grid[row + last].sub(grid[row]).normalize_or_zero()
         let shade = c.scale(anim.lerp(0.60, 1.15, anim.smooth(0.0, 0.9, t)))
         // The strip narrows with the lock, so that hairs run straight through all triangles.
         let wide = l.width(t)
         for i in 0..cols {
             let x = i.to_f32() / (cols - 1).to_f32() * 2.0 - 1.0
-            let p = row[i.to_u64()]
+            let p = grid[row + i.to_u64()]
             let n = p.sub(HEART).normalize_or_zero().add(side_way.scale(x * (0.18 + 1.1 * l.arch))).normalize_or_zero()
             // Edges lie deeper than the middle and get less light.
             let _ = s.hair_vertex(b, p, n, way, strip.0 + strip.1 * (0.5 + 0.5 * x * wide), 0.02 + 0.96 * t, shade.scale(1.0 - 0.5 * l.arch * x * x))
@@ -417,11 +421,12 @@ fn Sculpt.strand_lock(mut s: Sculpt, b: Body, k: Cut, l: Tress, cols: u32, rows:
 fn Sculpt.strand_loose(mut s: Sculpt, b: Body, k: Cut, l: Tress, rows: u32, c: math.Vec3) {
     let g = STRANDS.to_u64()
     let base = s.same[g].len().to_u32()
+    let grid: Vec<math.Vec3> = [l.at(k, (q % 2).to_f32() * 2.0 - 1.0, (q / 2).to_f32() / rows.to_f32()) for q in 0..(rows + 1) * 2]
     for j in 0..=rows {
         let t = j.to_f32() / rows.to_f32()
-        let way = l.at(k, 0.0, t + 0.04).sub(l.at(k, 0.0, t - 0.04))
+        let way = grid[(std.num.min(j + 1, rows) * 2).to_u64()].sub(grid[((if j > 0 { j - 1 } else { 0 }) * 2).to_u64()])
         for x in [-1.0f32, 1.0] {
-            let p = l.at(k, x, t)
+            let p = grid[(j * 2).to_u64() + (if x > 0.0 { 1 } else { 0 })]
             let _ = s.hair_vertex(b, p, p.sub(HEART).normalize_or_zero(), way, 0.5 + 0.002 * x, 0.3 + 0.1 * t, c)
         }
     }
@@ -454,6 +459,7 @@ fn strand_maps() -> Vec<geo.Image> {
     let high: Vec<f32> = Vec.filled(n, 0.0f32)
     let a: Vec<u8> = Vec.filled(n * 4, 255u8)
     let (b, c) = (a.clone(), a.clone())
+    let shade = geo.Steps.new { x => byte(geo.to_srgb(x)) }
     for x in 0..ACROSS.to_u64() {
         let u = (x.to_f32() + 0.5) / ACROSS.to_f32()
         // The two hairs that lie over this column.
@@ -488,7 +494,7 @@ fn strand_maps() -> Vec<geo.Image> {
             }
             let at = y * ACROSS.to_u64() + x
             high[at] = 0.30 * h + 0.9 * bulk
-            let lit = byte(geo.to_srgb(tone * (0.55 + 0.45 * h)))
+            let lit = shade.of(tone * (0.55 + 0.45 * h))
             for k in 0..3u64 { a[at * 4 + k] = lit }
             a[at * 4 + 3] = byte(cover)
             c[at * 4] = byte(0.65 + 0.20 * h + 0.15 * bulk)
