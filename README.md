@@ -256,8 +256,8 @@ Each package README ends with its own limits.
 | --- | --- |
 | Foundation | `rhi` graphics card and platform · `app` window, loop, input · `geo` meshes, ground, rays · `par` threads · `gfx` renderer |
 | Look | `sky` `gi` `mat` `vgeo` `vfx` |
-| World | `terrain` `foliage` `town` `plans` `floorplan` `city` `water` `scene` |
-| Motion | `phys` `vehicle` `cloth` `fluid` `anim` |
+| World | `stage` `terrain` `foliage` `town` `plans` `floorplan` `city` `water` `scene` |
+| Motion | `phys` `vehicle` `cloth` `fluid` `anim` `cast` |
 | Play | `logic` `nav` `net` |
 | Senses | `mixer` `ui` `sprite` `seq` |
 | Making | `model` `asset` `gltf` `agent` `hotload` |
