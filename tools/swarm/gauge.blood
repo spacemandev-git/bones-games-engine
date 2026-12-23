@@ -1,0 +1,71 @@
+/// What the server and the machine are doing, from Linux's /proc and the server's own notes.
+namespace swarm
+
+@derive(Copy) struct Used { cpu_ms: u64 = 0, kb: u64 = 0, files: u64 = 0, busy: u64 = 0, whole: u64 = 0 }
+fn file(path: str) -> str needs { std.sys.Fs } {
+    let b = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => return "" }
+    std.text.from_utf8_lossy(b)
+}
+fn number(line: str, k: u64) -> u64 {
+    let n: u64 = 0
+    for w in line.replace("\t", " ").split(" ") { if !w.is_empty() {
+        if n == k { return std.num.parse_u64(w) ?? 0 }
+        n += 1
+    } }
+    0
+}
+/// Processor time (in tens of milliseconds, as Linux counts) and memory of a process, and how busy the whole machine is.
+fn Used.of(pid: u64) -> Used needs { std.sys.Fs } {
+    let u = Used {}
+    let stat = file("/proc/${pid}/stat")
+    // The name in brackets may hold anything; what counts comes after it.
+    let at = stat.find(") ") ?? 0
+    if at > 0 { u.cpu_ms = (number(stat[at + 2..stat.len()], 11) + number(stat[at + 2..stat.len()], 12)) * 10 }
+    for l in file("/proc/${pid}/status").lines() { if l.starts_with("VmRSS:") { u.kb = number(l, 1) } }
+    let all = file("/proc/stat").lines()
+    if !all.is_empty() { for k in 1..9u64 {
+        let v = number(all[0], k)
+        u.whole += v
+        if k != 4 && k != 5 { u.busy += v }
+    } }
+    u
+}
+fn load() -> str needs { std.sys.Fs } {
+    let l = file("/proc/loadavg")
+    let end = l.find(" ") ?? 0
+    "${l[0..end]}"
+}
+
+/// The server's notes, a line a second: `tick players late sent received | µs of each tick … | µs in receiving, world, snapshots, sending`.
+struct Notes { ticks: Vec<u64> = [], late: u64 = 0, sent: u64 = 0, received: u64 = 0, parts: Vec<u64> = [], lines: u64 = 0 }
+fn Notes.read(text: str) -> Notes {
+    let n = Notes {}
+    for l in text.lines() {
+        let p = l.split("|")
+        if p.len() < 3 { continue }
+        n.lines += 1
+        n.late += number(p[0], 2)
+        n.sent += number(p[0], 3)
+        n.received += number(p[0], 4)
+        for w in p[1].split(" ") { if !w.is_empty() { n.ticks.push(std.num.parse_u64(w) ?? 0) } }
+        let k: u64 = 0
+        for w in p[2].split(" ") { if !w.is_empty() {
+            if k == n.parts.len() { n.parts.push(0) }
+            n.parts[k] += std.num.parse_u64(w) ?? 0
+            k += 1
+        } }
+    }
+    n.ticks.sort()
+    n
+}
+fn Notes.rank(n: Notes, q: f64) -> f64 {
+    if n.ticks.is_empty() { return 0.0 }
+    let i = std.num.min((n.ticks.len().to_f64() * q).to_u64(), n.ticks.len() - 1)
+    n.ticks[i].to_f64() / 1000.0
+}
+
+test "the server's notes are added up" {
+    let n = Notes.read("20 5 1 1000 300 | 900 1100 5000 | 10 20 30 40\n40 5 0 1000 300 | 1000 1000 1000 | 1 2 3 4\nrubbish\n")
+    assert n.lines == 2 && n.late == 1 && n.sent == 2000 && n.ticks.len() == 6 && n.rank(1.0) == 5.0 && n.rank(0.5) == 1.0 && n.parts == [11, 22, 33, 44]
+}
+test "a number in a line" { assert number("VmRSS:\t  1234 kB", 1) == 1234 && number("a b", 5) == 0 }
