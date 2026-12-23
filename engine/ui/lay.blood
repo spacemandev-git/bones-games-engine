@@ -18,14 +18,26 @@ fn joined(script: u32) -> bool { "Arab Syrc Mong Deva Beng Guru Mand Phag Nkoo T
 /// Scripts that look right without shaping when no marks are in the text.
 fn simple(script: u32) -> bool { script == lines.COMMON || script == lines.LATIN || script == lines.HAN || script == lines.HIRAGANA || script == lines.KATAKANA || script == lines.BOPOMOFO || "Grek Cyrl Geor Armn Hang".contains(lines.script_name(script)) }
 
-/// Reads markup and capitals off `t`.
-fn signs_of(t: str, s: TextStyle, markup: Option<Markup>) -> Vec<Sign> {
-    let out: Vec<Sign> = Vec.with_capacity(t.len())
+/// No language piles more marks on one letter; what comes on top is there to cover other people's words. `PILE` for the marks every
+/// script shares, `PILE_OWN` for those of one script.
+const PILE: u32 = 3
+const PILE_OWN: u32 = 8
+
+/// Texts and fonts may come from strangers, so each has an end: the code points of one text, those of a text that has to fit on one line,
+/// and the glyphs a font may make of a span, for each of its code points. What is above is left out.
+const TEXT_MOST: u64 = 20000
+const LINE_MOST: u64 = 2000
+const GLYPHS_MOST: u64 = 8
+
+/// Reads markup and capitals off `t`, and leaves out the marks above `PILE` and what follows after `most` code points.
+fn signs_of(u: lines.Tables, t: str, s: TextStyle, markup: Option<Markup>, most: u64) -> Vec<Sign> {
+    let out: Vec<Sign> = Vec.with_capacity(std.num.min(t.len(), most))
     let color: Option<Color> = .None
     let stack: Vec<(Option<Color>, u32)> = []
     let face = s.font
     let i: u64 = 0
-    while i < t.len() {
+    let marks: u32 = 0
+    while i < t.len() && out.len() < most {
         let d = std.text.decode_char(t, i)
         let c: u32 = d.c
         let at = i
@@ -39,6 +51,10 @@ fn signs_of(t: str, s: TextStyle, markup: Option<Markup>) -> Vec<Sign> {
                 }
             }
         }
+        if u.is_mark(c) {
+            marks += 1
+            if marks > (if u.script(c) == lines.COMMON || u.script(c) == lines.INHERITED { PILE } else { PILE_OWN }) { continue }
+        } else if !u.is_hidden(c) { marks = 0 }
         out.push(Sign { c: if s.upper { upper_of(c) } else { c }, at, color, face })
     }
     out
@@ -48,7 +64,7 @@ fn signs_of(t: str, s: TextStyle, markup: Option<Markup>) -> Vec<Sign> {
 /// `Layout.waits` then says so.
 pub fn Fonts.arrange(mut f: Fonts, t: str, s: TextStyle, width: f32, markup: Option<Markup>) -> Layout {
     let u = if std.mem.take(mut f.uni) is .Some(x) { move x } else { lines.Tables.new() }
-    let signs = signs_of(t, s, markup)
+    let signs = signs_of(u, t, s, markup, if width < 0.0 { LINE_MOST } else { TEXT_MOST })
     let l = f.arrange_signs(u, signs, t.len(), s, std.f32.max(width, 0.0))
     if width < 0.0 && l.w > 1.0 - width {
         let k = -width / l.w
@@ -155,7 +171,7 @@ fn Fonts.cast(mut f: Fonts, u: lines.Tables, signs: [Sign], cps: [u32], begins: 
             let k = INKED
             if pick is .Some(p) { k = p } else if f.chain.ink_off {
                 k = ask
-                for q in part { if q > 32 && !u.is_hidden(q) && !u.is_mark(q) && !f.missing.contains(q) { f.missing.push(q) } }
+                for q in part { if q > 32 && !u.is_hidden(q) && !u.is_mark(q) && f.missing.len() < 1000 && !f.missing.contains(q) { f.missing.push(q) } }
             }
             if k == WAITING { waits = true }
             // Packs have one weight; bold is that one with thicker lines.
@@ -191,7 +207,10 @@ fn Fonts.shape(mut f: Fonts, u: lines.Tables, clean: str, at: [u64], cps: [u32],
         for q in parts {
             if k == WAITING { out.push(Bit { glyph: 0, sign: q.0, advance: if u.is_wide(cps[q.0]) { 1.0 } else { 0.55 } }) } else if k == INKED {
                 let piece = clean[at[q.0]..at[q.1]].clone()
-                let n = f.ink(piece, p.who & THICK != 0, size > 60.0)
+                let .Some(n) = f.ink(piece, p.who & THICK != 0, size > 60.0) else {
+                    waits = true
+                    continue
+                }
                 if f.chain.inks[n.to_u64()].state == 0 { waits = true }
                 out.push(Bit { glyph: n, sign: q.0, advance: f.chain.inks[n.to_u64()].advance })
             } else {
@@ -216,15 +235,33 @@ fn Fonts.shape(mut f: Fonts, u: lines.Tables, clean: str, at: [u64], cps: [u32],
     f.shaper(k)
     let placed: Vec<letters.Shaped> = []
     if f.chain.shapers[k.to_u64()] is .Some(face) { letters.shape(face, clean, at[p.from], at[p.to], letters.script(lines.script_name(p.script)), p.rtl, lang, mut placed) }
+    let most = out.len() + (p.to - p.from) * GLYPHS_MOST + 32
     for g in placed {
+        // A font may name glyphs it does not have, or make thousands of one letter.
+        if out.len() >= most { break }
+        if g.glyph >= f.faces[k.to_u64()].glyphs { continue }
         // The code point that starts at this byte.
         let (lo, hi) = (p.from, p.to)
         while hi - lo > 1 {
             let m = (lo + hi) / 2
             if at[m] <= g.cluster.to_u64() { lo = m } else { hi = m }
         }
+        // A mark the font lacks is left out instead of drawn as a box.
+        if g.glyph == 0 && g.advance == 0.0 { continue }
         out.push(Bit { glyph: g.glyph, sign: lo, x: g.x, y: g.y, advance: g.advance })
     }
+}
+/// How high a mark stands, kept between the edges of its line, so that no pile of marks reaches the words above or below.
+fn Fonts.held(f: Fonts, b: Bit, face: u32, s: TextStyle) -> f32 {
+    let (low, high) = (1.0e9f32, -1.0e9f32)
+    let o = f.faces[face.to_u64()].outline(b.glyph)
+    for i in 0..o.pts.len() / 2 {
+        low = std.f32.min(low, o.pts[i * 2 + 1])
+        high = std.f32.max(high, o.pts[i * 2 + 1])
+    }
+    if high < low { return b.y }
+    let (top, foot) = ((s.line + f.cap(s.font)) * 0.5, (f.cap(s.font) - s.line) * 0.5)
+    std.f32.max(std.f32.min(b.y, top - high), foot - low)
 }
 /// Space to add behind the letters of a span, in ems.
 fn gap_of(s: TextStyle, script: u32) -> f32 { if joined(script) { 0.0 } else { s.spacing } }
@@ -331,16 +368,26 @@ fn Fonts.line(mut f: Fonts, u: lines.Tables, signs: [Sign], cps: [u32], clean: s
     let pen: f32 = 0.0
     let last_gap: f32 = 0.0
     let quiet = false
+    let wide: Vec<f32> = Vec.filled(cps.len(), 0.0f32)
     for q in level.pieces(from, vis) {
         let parts: Vec<Span> = []
-        for p in spans { if p.to > q.from && p.from < q.to { parts.push(Span { from: std.num.max(p.from, q.from), to: std.num.min(p.to, q.to), rtl: q.level % 2 == 1, ..p }) } }
+        // The spans stand in the order of the text: the first that reaches into this piece, then on until one begins behind it.
+        let (lo, hi) = (0u64, spans.len())
+        while lo < hi {
+            let m = (lo + hi) / 2
+            if spans[m].to > q.from { hi = m } else { lo = m + 1 }
+        }
+        for j in lo..spans.len() {
+            let p = spans[j]
+            if p.from >= q.to { break }
+            parts.push(Span { from: std.num.max(p.from, q.from), to: std.num.min(p.to, q.to), rtl: q.level % 2 == 1, ..p })
+        }
         if q.level % 2 == 1 { parts.reverse() }
         for p in parts {
             let bits: Vec<Bit> = []
             f.shape(u, clean, at, cps, begins, p, s.size, lang, mut bits, mut quiet)
             let gap = gap_of(s, p.script)
             last_gap = gap
-            let wide: Vec<f32> = Vec.filled(cps.len(), 0.0f32)
             spread(bits, begins, p, gap, mut wide)
             let start = pen
             let last: u64 = 0xffffffffffff
@@ -350,7 +397,8 @@ fn Fonts.line(mut f: Fonts, u: lines.Tables, signs: [Sign], cps: [u32], clean: s
                 if gap != 0.0 && k > 0 && b.sign != last { pen += gap * s.size }
                 last = b.sign
                 if (!is_blank(cps[b.sign]) || p.who & 0xffff == INKED) && !(u.is_hidden(cps[b.sign]) && b.advance == 0.0) {
-                    out.glyphs.push(Glyph { x: pen + b.x * s.size, y: y - b.y * s.size, face: p.who, glyph: b.glyph, color: signs[b.sign].color })
+                    let up = if p.who < f.faces.len().to_u32() && simple(p.script) && b.advance == 0.0 { f.held(b, p.who, s) } else { b.y }
+                    out.glyphs.push(Glyph { x: pen + b.x * s.size, y: y - up * s.size, face: p.who, glyph: b.glyph, color: signs[b.sign].color })
                     out.order.push(place[b.sign - from])
                 }
                 pen += b.advance * s.size
