@@ -86,6 +86,7 @@ games/NAME/assets/          files it loads, if any
 - **Fair to the playtester**: after a win or a loss a key that you declared with `control` must start again, or it reports a soft lock. It walks straight to its goals and cannot flee or fight: offer a setting that takes the danger away, `app.env("CALM") is .Some(_)`. The tester uses it by itself when a goal is missed without it; all games of `bones new` have one where they can be lost.
   It starts the game some 20 times, so let that setting shorten `init` too. `agent.player` wants the yaw in which "forward" walks: the camera's, when the keys follow the camera.
 - **Order of a frame**: tick → report → sky → `Frame.begin` → uploads → compute → shadows → opaque → late → `finish` → UI → submit.
+- **Gamepads** play a kit game without your doing. Name controls with `k.keys("jump")`, never as "A"; `k.shake("hit", 1.0)` shakes; `tools/bones playtest NAME --pad` proves that a pad alone reaches the goals. Not tried with real pads yet (`docs/CONTROLLERS.md`).
 
 [references/frame.md](references/frame.md) has the exact order, how packages pass data to each other, and a whole small game with physics, sky, a model, effects, sound and a HUD. Start from that
 game when yours needs more than the starter.

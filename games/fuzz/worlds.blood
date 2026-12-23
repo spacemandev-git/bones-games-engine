@@ -5,7 +5,7 @@ namespace fuzz
 const PHYS: [str; 1] = ["phys/snapshot"]
 const CLOTH: [str; 2] = ["cloth/world", "cloth/rubble"]
 const NET: [str; 8] = ["net/client", "net/server", "net/link", "net/room", "net/restore", "net/weather", "net/session", "net/door"]
-const FILES: [str; 6] = ["vgeo/file", "vgeo/sealed", "fluid/liquid", "fluid/gas", "fluid/strands", "app/script"]
+const FILES: [str; 7] = ["vgeo/file", "vgeo/sealed", "fluid/liquid", "fluid/gas", "fluid/strands", "app/script", "app/pad"]
 const SPRITE: [str; 1] = ["sprite/art"]
 
 const LIQUID: str = """
@@ -264,6 +264,7 @@ fn world_samples(name: str) -> (bool, Vec<Vec<u8>>) needs { std.tasks.Tasks } {
         "fluid/gas" => (true, of([SMOKE]))
         "fluid/strands" => (true, of([HAIR]))
         "app/script" => (true, of([INPUTS]))
+        "app/pad" => (false, [device(3), device(24)])
         "sprite/art" => (true, of([PICTURE]))
         _ => (true, of([]))
     }
@@ -445,6 +446,7 @@ fn world_call(name: str, b: [u8], den: Option<Den>) -> str needs { std.tasks.Tas
             let bad = app.script_problem(t)
             if bad.is_empty() { "" } else { told(bad) }
         }
+        "app/pad" => plugged(b)
         "sprite/art" => {
             let rows = t.lines()
             let a = sprite.Art.from_text(rows, [("r", 0xff0000), ("é", 0x00ff00), ("", 1), ("█", 0x0000ff)])
@@ -455,3 +457,54 @@ fn world_call(name: str, b: [u8], den: Option<Den>) -> str needs { std.tasks.Tas
         _ => "there is no target \"$name\""
     }
 }
+
+/// A device of `n` axes and buttons, and a player who shows them one after another: 36 bytes of numbers, its name, then what it says.
+fn device(n: u8) -> Vec<u8> {
+    let b: Vec<u8> = [0u8 for _ in 0..36]
+    b[4] = 0x34
+    b[5] = 0x12
+    b[12] = 128
+    b[16] = 80
+    b[32] = 1
+    let name = std.bytes.of_str("0f0d-0011-Arcade Stick (Vendor: 0f0d)")
+    b.push(name.len().to_u8())
+    for x in name { b.push(x) }
+    b.push(n)
+    for k in 0..n { for on in [false, true] { for i in 0..n { b.push(if i == k && on { 227 } else { 127 }) } } }
+    b
+}
+/// Somebody plugs that in, learns it, keeps it and plays.
+fn plugged(b: [u8]) -> str {
+    let o = [said(b, i * 4).to_u32() | said(b, i * 4 + 1).to_u32() << 8 | said(b, i * 4 + 2).to_u32() << 16 | said(b, i * 4 + 3).to_u32() << 24 for i in 0..9u64]
+    let at = std.num.min(37 + said(b, 36).to_u64(), b.len())
+    let info = app.PadInfo.told(o, b[std.num.min(37, b.len())..at])
+    if info.id.is_empty() || info.id.contains(" ") || info.id.contains("\n") { return "an id that a settings file cannot hold: ${info.id}" }
+    if info.battery > 100 && info.battery != 255 { return "a battery of ${info.battery} percent" }
+    let n = said(b, at).to_u64() % 80
+    let l = app.Learn.new()
+    let look = app.Look {}
+    let feel = app.Feel {}
+    let k = at + 1
+    while k < b.len() && k < at + 4000 {
+        let raw = [odd_number(said(b, k + i)) for i in 0..n]
+        k += std.num.max(n, 1)
+        for _ in 0..24 { let _ = l.feed(raw, 1.0 / 60.0) }
+        if n < 2 { continue }
+        let (x, y) = feel.stick(raw[0], raw[1])
+        if !(std.f32.hypot(x, y) <= 1.001) { return "a stick held out to $x, $y" }
+        let (u, v) = look.step(x, y, feel, 1.0 / 60.0)
+        if !(u.abs() < 0.2 && v.abs() < 0.2) { return "a camera turned by $u, $v" }
+        let _ = feel.pulled(raw[0], raw[1] > 0.5)
+    }
+    if l.map.len() != 63 { return "a map of ${l.map.len()} numbers" }
+    // What was learned is kept, and is the same tomorrow.
+    let s = ui.Settings {}
+    s.load("pad ${info.id} ${app.Feel { map: l.map }.text()}\n")
+    let q = ui.Settings {}
+    q.load(s.text())
+    if s.pads.len() != 1 { return "a learned device is not kept" }
+    same(s.text(), q.text())
+}
+fn said(b: [u8], i: u64) -> u8 { if i < b.len() { b[i] } else { 0 } }
+/// Mostly what an axis says, and now and then what none should.
+fn odd_number(b: u8) -> f32 { match b { 255 => std.f32.from_bits(0x7fc00000), 254 => std.f32.from_bits(0x7f800000), 253 => -1.0e30, 252 => 3.2857, _ => (b.to_f32() - 127.0) / 100.0 } }

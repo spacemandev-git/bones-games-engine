@@ -83,6 +83,11 @@ const cases = {
     const m = Array(63).fill(0); for (let i = 0; i < 21; i++) m[i * 3] = -1; const set = (k, s, a, b) => m.splice(k * 3, 3, s, a, b); set(0, 1, 0, -1); set(5, 0, -1, 1); set(6, 4, 0, 1); set(17, 1002, 0, -1); set(20, 1002, 0, -0.4286); new Float32Array(M.buffer, 600, 63).set(m); H.bones_plat_pad_map(0, 600, 63)
     const b = at(); g.axes[2] = -0.7143; g.axes[0] = 1; const c = at(), n = H.bones_plat_pad_raw(0, 0, 21); H.bones_plat_pad_map(0, 0, 0); const back = at()[7] === 1
     return rest && seen && Math.abs(b[0] + 0.1) < 1e-6 && b[5] === 0 && b[6] === 1 && !b[17] && !b[20] && c[5] === 1 && c[17] === 1 && c[20] === 1 && n === (5 | 3 << 8) && back || [a, b, c, n].join(' | ') }),
+  'whatever a file calls a map, every number of a pad stays in its range': async p => p.evaluate(() => {
+    navigator.getGamepads = () => [{ index: 0, id: 'Odd Stick', connected: true, mapping: '', axes: [-1, 0.1, 1.2857], buttons: [{ value: 0 }, { value: 1 }] }]
+    const odd = [NaN, Infinity, -Infinity, 1e30, -1e30, 0, 1, -1, 1000, 1999, 2000, 0.0001, 3.2857]; let luck = 7, bad = 0
+    for (let t = 0; t < 5000; t++) { new Float32Array(M.buffer, 0, 63).set(Array.from({ length: 63 }, () => { luck = Math.imul(luck, 1664525) + 1013904223 | 0; const c = luck >>> 8; return c & 1 ? odd[(c >> 1) % odd.length] : (c >> 1) % 400 / 10 - 5 })); H.bones_plat_pad_map(0, 0, 63); poll(); H.bones_plat_gamepad(0, 0, 21); bad += new Float32Array(M.buffer, 0, 21).some((x, k) => !(x <= 1 && x >= (k < 4 ? -1 : 0))) }
+    return !bad || bad + ' of 5000 maps' }),
   'motors stop when the player goes away, and a pad is silent then': async p => p.evaluate(async () => {
     const said = [], g = { index: 0, id: 'P', connected: true, mapping: 'standard', axes: [1, 0, 0, 0], buttons: [], vibrationActuator: { effects: ['dual-rumble', 'trigger-rumble'], playEffect: async (k, o) => { said.push(k[0] + [o.strongMagnitude, o.weakMagnitude, o.rightTrigger, o.duration].join(':')) } } }; navigator.getGamepads = () => [g]; poll()
     const motors = (...v) => { new Float32Array(M.buffer, 0, 4).set(v); H.bones_plat_pad_rumble(0, 0, 4, 9000) }, x = () => { H.bones_plat_gamepad(0, 0, 21); return new Float32Array(M.buffer, 0, 1)[0] }

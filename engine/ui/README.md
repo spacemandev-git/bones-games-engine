@@ -24,6 +24,7 @@ paint.draw(mut u.canvas, mut cmd, .None)                       // after gfx.Fram
 - **Screens**: `title_screen pause_screen settings_screen results_screen loading_screen dialogue`. Settings has rebinding and saves with `Settings.text` / `load`.
 - **Text**: `<b> <accent> <good> <bad> <warn> <dim> <#ffcc00> </>`; outline, glow, `reveal` for typing out. `Fonts.add` appends a .ttf/.otf to the fallback chain; `Canvas.glyph_run` draws glyphs shaped elsewhere.
 - **Themes** are text (`Theme.parse`): Midnight, Parchment, Redline, Meadow, Relay. `Access` adds text scale, high contrast, reduced motion and colour-blind palettes.
+- **Gamepads**: `ui.pad_sign(u.family, ui.PAD_A)` is a letter that shows what is written on the button of this pad, in any text; tabs by the shoulders, sliders by the cross, scrolling by the right stick, and a keyboard on the screen for fields. The settings have a page for the gamepad; in browsers with the line `u.pads_page(mut settings, mut pad)` before the screen. [More](../../docs/CONTROLLERS.md).
 - **Strings**: `[en]` tables, `{name}`, plurals ` | ` for every language of Unicode's list (Arabic has six forms, Japanese one), `number(1234567)`, and `choose(app.languages())` for the player's language. `pseudo` and `pseudo_rtl` find what is not translated or does not fit.
 - **Every language**: see below. One call, `speak`, and a game that leaves it out carries nothing of it.
 - **Touch**: `stick`, `touch_button`, `Swiper`; hidden until a finger is used.
@@ -67,7 +68,7 @@ One draw per layer; a dialog adds a blur and a second draw. A glyph costs about 
 - No vertical text, no small letters over Japanese signs, no hyphenation, no justified lines, no dates by language. Thai lines end by a list of words, Lao, Khmer and Burmese by syllables: [lines](../lines/README.md) has the numbers.
 - Packs have one weight; bold is that one with thicker lines.
 - Fonts with overlapping contours show faint seams; flatten them first as `fonts/make.py` does.
-- A field is one line. Under a finger a `field` opens the phone's own keyboard when the game passes `Ui.wants_keyboard` to `App.keyboard` (`kit` does), and a `code_field` a pad with its letters, also for a gamepad; a gamepad alone cannot fill a plain `field`. Blur shows the scene and lower layers, not the same layer.
+- A field is one line. Under a finger a `field` opens the phone's own keyboard when the game passes `Ui.wants_keyboard` to `App.keyboard` (`kit` does), and a `code_field` a pad with its letters. For a gamepad a keyboard comes up, with Latin letters and accents only. Blur shows the scene and lower layers, not the same layer.
 
 Fonts: subsets of Inter, Overpass and STIX, renamed, SIL OFL 1.1 (`fonts/OFL.txt`); the packs are subsets of Noto Sans, renamed, SIL OFL 1.1 (`packs/OFL.txt`).
 Sources: Bjorge, *Bandwidth-efficient rendering* (SIGGRAPH 2015) for the blur; Green, *Improved alpha-tested magnification* (2007) for distance-field text; Jimenez, interleaved gradient noise (2014); Okabe and Ito palette; WCAG 2 contrast; CLDR plural rules; Adobe TN 5176/5177 (CFF).

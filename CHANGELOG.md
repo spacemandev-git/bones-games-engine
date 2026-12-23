@@ -189,6 +189,13 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `kit`: ponds mirror lamps. A lamp near the water of a scene lays a path of light on it that the ripples break up. `Pools` also works without `Kit`.
 - `agent.rewind`: tools go back to an earlier moment of a game instead of starting it anew. Write `if agent.rewind(g.k.agent.wish(), mut g, mut saves) is .Some(now) { g.k.keep(now.k) }` in `main`, and take over yourself what else of yours lies on the graphics card.
 - Games made by `tools/bones new` pass `tools/bones playtest` as they are, the kinds `race`, `top`, `tiles`, `click`, `boat` and `flight` too.
+- Gamepads, all in [docs/CONTROLLERS.md](docs/CONTROLLERS.md): hints, menus and settings show the signs of the pad in the hand (Xbox, PlayStation, Nintendo, Steam Deck, others), and yes and no sit where its family has them. Not tried with real pads yet.
+- A gamepad alone reaches everything in a `kit` game: a keyboard on the screen for names, tabs, sliders, scrolling, and a pointer on the stick for games played by mouse (`KitDesc.stick_points`).
+- Any device can play: *Set up the buttons* in the settings asks for each button of a pad, stick or wheel that nobody knows, and keeps the answer.
+- `app`: `Pads` reads eight gamepads with name, family and abilities, and gives a pad that comes back its number again; `Look` turns a stick into a camera's movement, `Gyro` a turned pad, `Shaker` shakes by name, `Feel` holds dead zones, curve and speed.
+- `kit`: `k.shake("hit", 1.0)`, `k.mine` for one pad of several, `k.pads_page()` for the gamepad's page of the settings in browsers, 15 KB that all starters with settings have. The game pauses with a sentence when the pad in use disappears.
+- `rhi`: `Plat.pad_info`, `pad_raw`, `pad_map`, `pad_motion`, `pad_rumble` (motors in the triggers too) and `pad_light`. `logic`: `PadL2` and `PadR2`, the triggers pressed.
+- `tools/bones playtest my_game --pad` plays to the goals on a gamepad instead of the keys.
 - `kit`: two to four players at one screen, natively and in browsers. `KitDesc { players: 4 }` shares the window, each with a camera, exposure, controls and display of their own; others join with A on a gamepad or Enter, leave with Back held, and an unplugged gamepad pauses for all. `Kit.turn_to(p)` makes `actions`, `follow`, `keys` and `rumble` those of a player.
 - `tools/bones new NAME --kind split` copies Crown Hill, a cheerful game for two to four at one screen, with a monitor, a mirror and a map in it.
 - `kit`: further cameras. `Kit.add_camera` with `aim` or `mirror` draws the world once more into a small picture, for a monitor or a mirror (`camera_mesh`), or for a map, a scope or a portrait in the interface (`camera_image`). One of 480x270 in every frame costs 0.16 ms on an RTX 5090.
@@ -231,6 +238,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - The isles: the help stands on a dark plate and is larger; the camera goes round houses and under trees instead of into them.
 - `tools/bones playtest` no longer fails a game for slow frames while other programs use the GPU, or for one lone slow frame while the machine is overloaded: it notes them. On Linux with an NVIDIA card it can now tell, and so can `profile`.
 - `tools/bones playtest` looks for one goal by random moves for a minute at most, and says when a slow start of the game makes the test long.
+- `ui`: the buttons of a running game's display are out of a gamepad's way, so that nobody presses one while walking; View (Create, Minus, Select) takes them. Panels and dialogs take the pad by themselves, as before.
 - Windmill Village: the child you play is low-poly, `rambler` of `cast`: a face you can read from afar, and a scarf that flies.
 
 ### Fixed
@@ -321,6 +329,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `gfx`: the edges of models came out a little different in every run, at a few pixels: `Batch` worked out derivatives from values that are undefined just outside a triangle. Without a window, the same frame now is the same picture in every run of the Isle, Low Tide, City Demo and most starters. Games with many trees, grass or spray (the Jungle, and the starters `race`, `boat` and `flight`) may still differ by a few pixels, and so may the first pictures of the neon street, which had the same mistake in its own shader.
 - `net`: a headless game that `Online` starts without a network uses the same seed every time, so its pictures can be compared. With a network, and in a window, every match keeps a seed of its own.
 - Headless, the Jungle builds its whole world before the first picture, so frame 90 shows the same moment on every machine.
+- `kit`: a button of a gamepad pressed and let go between two ticks is no longer lost.
 - `sky`: every new window size left one object on the graphics card behind.
 - `ui`: a broken font file whose letters point at the signs of gamepads no longer crashes the game.
 
