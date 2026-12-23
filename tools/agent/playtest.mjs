@@ -75,6 +75,9 @@ async function learn(w, base, controls) {
   return { idle, controls: list, frame, yaw0, movers, turners: list.filter(c => Math.abs(c.turn) > 0.002), jumps: list.filter(c => c.rise > 0.15 && speed(c) < 0.004), speed: best ? speed(best) : 0 }
 }
 
+/// True when a marker went along with the player: a point kept ahead of a vehicle, not a place to walk to.
+export const keepsAhead = (p0, p1, m0, m1) => { const [x, z] = [p1[0] - p0[0], p1[2] - p0[2]], n = Math.hypot(x, z); return n > 2 && ((m1[0] - m0[0]) * x + (m1[2] - m0[2]) * z) / (n * n) > 0.6 }
+
 /// Steers with a learned model over a map it draws by walking into things.
 class Pilot {
   constructor(w, model, run) { this.w = w; this.m = model; this.run = run; this.deadly = new Set(); this.combos = [[], ...model.movers.map(c => [c]), ...model.turners.filter(c => !model.movers.includes(c)).map(c => [c]), ...pairs([...new Set([...model.movers, ...model.turners])])].map(l => ({ keys: l.map(c => c.key), move: clamp(l.reduce((s, c) => [s[0] + c.move[0], s[1] + c.move[1]], [0, 0]), model.speed), turn: l.reduce((s, c) => s + c.turn, 0) })) }
@@ -91,10 +94,25 @@ class Pilot {
   /// Walks to `goal`'s marker and does what may be needed there. Resolves to { done } or { why }.
   async seek(goal, find, limit) {
     const { w, m } = this; let cell = Math.min(4, Math.max(0.5, m.speed * 15)), tries = 0
-    while (tries < 3) { const r = await this.leg(goal, find, limit, cell); if (r.done || r.stop) return r; this.why = r.why; tries++; cell *= tries === 1 ? 0.6 : 1.4 }
+    while (tries < 3) { let r = await this.leg(goal, find, limit, cell); if (r.ahead) { this.drives = await this.drive(goal, find, limit); r = this.drives; this.walks = !r.done } if (r.done || r.stop) return r; this.why = r.why; tries++; cell *= tries === 1 ? 0.6 : 1.4 }
     return { why: this.why }
   }
+  /// Follows a marker that keeps ahead, as on a road: holds the key that goes, and turns only when it points well away.
+  async drive(goal, find, limit) {
+    const { w, m } = this, go = m.movers.toSorted((a, b) => Math.hypot(...b.move) - Math.hypot(...a.move))[0], t0 = this.run.t; let last = this.run.state.player, since = t0
+    while (this.run.t - t0 < limit) {
+      const s = this.run.state, p = s.player, to = find(s); if (s.goals[goal]) return { done: true }
+      const bad = hazard(w, s); if (bad) { w.report(bad.kind, bad.text, this.run.history, bad.hint); return { stop: true, why: bad.text } }
+      if (!p || !to) return { why: 'its marker disappeared' }
+      const d = flat(p, to); if (d < w.closest.d) w.closest = { d, history: this.run.history, p }
+      if (flat(p, last) > 1) { last = p; since = this.run.t } else if (this.run.t - since > 600) return { why: `holding "${go.name}" moves the player no more` }
+      const off = wrap(Math.atan2(p[0] - to[0], p[2] - to[2]) - p[3]), side = Math.abs(off) > 0.6 ? m.turners.find(c => c !== go && Math.sign(c.turn) === Math.sign(off)) : null
+      await this.run.step(EVERY, side ? [go.key, side.key] : [go.key])
+    }
+    return this.run.state.goals[goal] ? { done: true } : { why: `not there after ${secs(limit)} of driving` }
+  }
   async leg(goal, find, limit, cell) {
+    const first = this.run.state.player, mark = find(this.run.state)
     const run = () => this.run, blocked = new Set(), key = (x, z) => `${Math.floor(x / cell)},${Math.floor(z / cell)}`, t0 = this.run.t; let trail = [], bumps = [], cleared = 0, near = Infinity, seenGoals = JSON.stringify(this.run.state.goals)
     const deadly = new Set([...this.deadly].map(s => key(...JSON.parse(s))))
     for (;;) {
@@ -102,6 +120,7 @@ class Pilot {
       if (s.goals[goal]) return { done: true }
       const bad = hazard(this.w, s); if (bad) { const again = await this.recover(bad, trail, cell); if (!again) return { stop: true, why: bad.text }; deadly.add(key(...again)); trail = []; bumps = []; continue }
       if (!target) return { why: 'its marker disappeared' }
+      if (!this.walks && first && mark && (this.drives || keepsAhead(first, p, mark, target))) return { ahead: true }
       if (run().t - t0 > limit) return { why: `not there after ${secs(limit)} of trying` }
       if (JSON.stringify(s.goals) !== seenGoals) { seenGoals = JSON.stringify(s.goals); blocked.clear(); cleared = 0 }
       const d = flat(p, target); near = Math.min(near, d); if (d < this.w.closest.d) this.w.closest = { d, history: run().history, p }
