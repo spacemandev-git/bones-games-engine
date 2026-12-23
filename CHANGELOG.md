@@ -145,6 +145,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `gfx`: corners no longer flash bright for a frame, up to twice a second, when a busy GPU makes the engine change its render scale: the shading in corners is kept over the change.
 - Surfaces that flickered as the camera moved: the kerb and shop fronts of Neon Rain, gables, thresholds and timber of generated houses, the well of the Isle, crates and piers of Voyage, pieces of four starter games and nine library models.
 - `cloth`: sails, tents and leather (`SAIL`, `CANVAS`, `LEATHER`) no longer tremble between their pins; the sails of The Last Lamps (`games/voyage`) are smooth and full of wind instead of crumpled and flickering.
+- The Ruins: the picture no longer shakes when a pillar, a guardian or the oak stands between the camera and the hero.
 
 ### Faster
 - `vgeo.build` takes about half the time for models of many small loose pieces, such as a village.
