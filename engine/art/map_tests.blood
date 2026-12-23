@@ -1,0 +1,173 @@
+namespace art
+
+/// Four tiles of 16 x 16 in a row: stone, plank, lamp, water in two pictures.
+fn tiles_png() -> Vec<u8> {
+    let a = sprite.Art.new(80, 16)
+    for i in 0..5i32 { a.rect(i * 16, 0, 16, 16, ui.rgb(0x203040 + i.to_u32() * 0x181818)) }
+    a.rect(0, 0, 8, 4, ui.rgb(0xff0000))
+    png_of(a)
+}
+const TSX: str = """
+<?xml version="1.0" encoding="UTF-8"?>
+<tileset version="1.10" name="ground &amp; more" tilewidth="16" tileheight="16" tilecount="5" columns="5">
+ <image source="ground.png" width="80" height="16"/>
+ <tile id="0" type="stone"><properties><property name="solid" type="bool" value="true"/></properties></tile>
+ <tile id="1"><objectgroup draworder="index"><object id="1" x="0" y="0" width="16" height="4"/></objectgroup></tile>
+ <tile id="2"><properties><property name="light" type="float" value="90"/><property name="light_color" type="color" value="#ffff8800"/><property name="glow" type="float" value="1.5"/></properties></tile>
+ <tile id="3"><properties><property name="cost" type="float" value="0"/></properties><animation><frame tileid="3" duration="200"/><frame tileid="4" duration="100"/></animation></tile>
+</tileset>
+"""
+fn tmx(data: str) -> str {
+    """
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- a comment -->
+<map version="1.10" orientation="orthogonal" renderorder="right-down" width="4" height="3" tilewidth="16" tileheight="16" infinite="0" backgroundcolor="#203040">
+ <properties><property name="music" value="cave"/></properties>
+ <tileset firstgid="1" source="../tiles/ground.tsx"/>
+ <group name="all" offsetx="2" opacity="0.5">
+  <layer id="1" name="floor" width="4" height="3"><properties><property name="sorted" type="bool" value="true"/></properties>
+   $data
+  </layer>
+ </group>
+ <objectgroup id="2" name="things">
+  <object id="1" name="start" x="24" y="32"><point/></object>
+  <object id="2" name="chest" type="box" gid="1" x="16" y="48" width="16" height="16"/>
+  <object id="3" name="way" x="10" y="20"><polyline points="0,0 5,5 10,-5"/></object>
+  <object id="4" name="lamp" type="light" x="30" y="10" width="40" height="40"><ellipse/></object>
+ </objectgroup>
+</map>
+"""
+}
+fn map_files() -> Vec<File> { [File { name: "tiles/ground.tsx", bytes: std.bytes.of_str(TSX) }, File { name: "tiles/ground.png", bytes: tiles_png() }] }
+const CELLS: [u32; 12] = [0, 0, 3, 0, 2147483649, 2, 2, 536870913, 1, 1, 4, 1]
+fn packed(how: str) -> str {
+    let raw = std.bytes.Bytes.new()
+    for c in CELLS { raw.push_u32_le(c) }
+    let z = match how {
+        "zlib" => std.compress.deflate.deflate_zlib(raw.view_of())
+        "gzip" => std.compress.gzip.compress(raw.view_of())
+        "zstd" => std.compress.zstd.compress(raw.view_of())
+        _ => [x for x in raw.view_of()]
+    }
+    let attr = if how.is_empty() { "" } else { " compression=\"$how\"" }
+    "<data encoding=\"base64\"$attr>\n   ${std.enc.base64_str(z, .Standard)}\n  </data>"
+}
+fn as_csv() -> str { "<data encoding=\"csv\">\n${std.text.join(["$c" for c in CELLS], ",")}\n</data>" }
+test "a map in every way its tiles can be packed" {
+    assert depends("maps/a.tmx", std.bytes.of_str(tmx(as_csv())))[0] == "tiles/ground.tsx"
+    assert depends("tiles/ground.tsx", std.bytes.of_str(TSX))[0] == "tiles/ground.png"
+    let old = "<data>${std.text.join(["<tile gid=\"$c\"/>" for c in CELLS], "")}</data>"
+    for d in [as_csv(), packed(""), packed("zlib"), packed("gzip"), packed("zstd"), old] {
+        let m = read_map("maps/a.tmx", std.bytes.of_str(tmx(d)), Options { files: map_files() })?
+        assert m.w == 4 && m.h == 3 && m.layers.len() == 2 && m.layers[0].cells.view_of() == CELLS && m.notes.len() == 0
+        assert m.layers[0].tint.a == 0.5 && m.layers[0].x == 2.0 && m.layers[0].sorted
+        assert m.rules.solid(0, 1) == sprite.Solid.Full && m.rules.solid(1, 1) == sprite.Solid.Top && m.rules.solid(2, 0) == sprite.Solid.None && m.rules.solid(3, 1) == sprite.Solid.Full
+        assert !m.rules.walkable(2, 2) && m.rules.walkable(0, 0) && !m.rules.walkable(0, 2)
+        assert m.props.text("music", "") == "cave" && m.back.is_some()
+    }
+}
+test "objects, lights and what they say" {
+    let m = read_map("maps/a.tmx", std.bytes.of_str(tmx(as_csv())), Options { files: map_files() })?
+    let .Some(s) = m.find("start") else { assert false; return }
+    assert s.form == Form.Point && s.x == 24.0 && s.y == 32.0
+    let .Some(c) = m.find("chest") else { assert false; return }
+    // An object with a picture stands on its lower left corner in the file.
+    assert c.y == 32.0 && c.foot().0 == 24.0 && c.foot().1 == 48.0 && c.props.flag("solid", false) && m.of_class("box").len() == 1
+    let .Some(w) = m.find("way") else { assert false; return }
+    assert w.points.len() == 6 && w.points[2] == 15.0 && w.y == 15.0 && w.h == 10.0
+    assert m.lights.len() == 2 && m.lights[0].r == 90.0 && m.lights[0].x == 42.0 && m.lights[1].r == 20.0 && m.lights[1].x == 50.0
+}
+test "a map draws what is in view, mirrored, turned and moving" {
+    let m = read_map("maps/a.tmx", std.bytes.of_str(tmx(as_csv())), Options { files: map_files() })?
+    let b = sprite.Batch.new()
+    b.begin(sprite.View { w: 200.0, h: 200.0 })
+    m.draw(mut b, 0, 0.0)
+    assert b.count() == 0
+    m.place(mut b.sheet)
+    m.draw(mut b, 0, 0.0)
+    // Nine tiles and the chest.
+    assert b.count() == 10
+    b.begin(sprite.View { left: 1000.0, w: 200.0, h: 200.0 })
+    m.draw(mut b, 0, 0.0)
+    assert b.count() == 0
+    let cells = b.sheet.cells.len()
+    for _ in 0..20u32 {
+        m.lift(mut b.sheet)
+        m.place(mut b.sheet)
+    }
+    assert b.sheet.cells.len() == cells
+}
+test "isometric, staggered and hexagonal cells lie where the game's rules have them" {
+    let flat = "{\"width\":5,\"height\":6,\"tilewidth\":32,\"tileheight\":16,\"orientation\":\"ORI\",\"staggeraxis\":\"y\",\"staggerindex\":\"IDX\",\"hexsidelength\":SIDE,\"tilesets\":[],\"layers\":[{\"type\":\"tilelayer\",\"name\":\"a\",\"width\":5,\"height\":6,\"data\":[${std.text.join(["0" for _ in 0..30u32], ",")}]}, {\"type\":\"objectgroup\",\"name\":\"o\",\"objects\":[{\"id\":1,\"name\":\"p\",\"x\":40,\"y\":24,\"point\":true}]}]}"
+    for q in [("isometric", "odd", "0"), ("staggered", "odd", "0"), ("staggered", "even", "0"), ("hexagonal", "odd", "8"), ("hexagonal", "even", "4")] {
+        let m = read_map("a.tmj", std.bytes.of_str(flat.replace("ORI", q.0).replace("IDX", q.1).replace("SIDE", q.2)), Options {})?
+        // The middle of a cell in the picture is the one in the rules.
+        for j in 0..m.h { for i in 0..m.w {
+            let (a, c) = (m.corner(i, j), m.rules.center(i, j))
+            assert (a.0 + 16.0 - c.0).abs() < 0.01 && (a.1 - 8.0 - c.1).abs() < 0.01
+        } }
+        if q.0 == "isometric" {
+            // 40, 24 is two and a half cells along and one and a half across.
+            let .Some(o) = m.find("p") else { assert false; return }
+            let k = m.rules.cell_at(o.x, o.y)
+            assert k.0 == 2 && k.1 == 1
+        }
+    }
+}
+test "an endless map becomes one that starts at 0, 0" {
+    let data = std.text.join(["1" for _ in 0..16u32], ",")
+    let t = "{\"width\":99,\"height\":99,\"infinite\":true,\"tilewidth\":16,\"tileheight\":16,\"orientation\":\"orthogonal\",\"tilesets\":[{\"firstgid\":1,\"source\":\"tiles/ground.tsx\"}],\"layers\":[{\"type\":\"tilelayer\",\"name\":\"a\",\"encoding\":\"csv\",\"chunks\":[{\"x\":-4,\"y\":-8,\"width\":4,\"height\":4,\"data\":[$data]},{\"x\":8,\"y\":0,\"width\":4,\"height\":4,\"data\":[$data]}]},{\"type\":\"objectgroup\",\"name\":\"o\",\"objects\":[{\"id\":1,\"name\":\"p\",\"x\":-64,\"y\":0,\"point\":true}]}]}"
+    let m = read_map("a.tmj", std.bytes.of_str(t), Options { files: map_files() })?
+    assert m.w == 16 && m.h == 12 && m.layers[0].cells[0] == 1 && m.layers[0].cells[4] == 0 && m.layers[0].cells[8 * 16 + 12] == 1
+    let .Some(p) = m.find("p") else { assert false; return }
+    assert p.x == 0.0 && p.y == 128.0
+    let far = t.replace("\"x\":8", "\"x\":900000")
+    let e = read_map("a.tmj", std.bytes.of_str(far), Options { files: map_files() }) catch { e => {
+        assert e.message.contains("cells apart")
+        return
+    } }
+    assert e.w == 0
+}
+test "what is wrong with a map is said with its file and line" {
+    for q in [(tmx(as_csv()).replace("</layer>", "</lair>"), "line 11"), (tmx(as_csv()).replace("infinite=\"0\"", "infinite=0"), "needs quotes"), (tmx("<data encoding=\"csv\">1,2,3</data>"), "holds 3 tiles instead of 12"), (tmx(as_csv()).replace("ground.tsx", "sky.tsx"), "tiles/sky.tsx, which was not given")] {
+        let ok = true
+        let _ = read_map("maps/a.tmx", std.bytes.of_str(q.0), Options { files: map_files() }) catch { e => {
+            assert e.message.starts_with("maps/a.tmx") && e.message.contains(q.1)
+            ok = false
+            continue
+        } }
+        assert !ok
+    }
+}
+test "one tile or object of a map as a sprite" {
+    let m = read_map("maps/a.tmx", std.bytes.of_str(tmx(as_csv())), Options { files: map_files() })?
+    // Empty, outside, and no layer of tiles.
+    assert m.tile_at(0, 0, 0).is_none() && m.tile_at(0, -1, 0).is_none() && m.tile_at(0, 0, 3).is_none() && m.tile_at(1, 0, 0).is_none() && m.tile_at(9, 0, 0).is_none()
+    let .Some(t) = m.tile_at(0, 2, 0) else { assert false; return }
+    assert t.0 == 0 && t.1 == 2
+    // Before `place` there is nothing to draw; afterwards it is what `draw` puts.
+    assert m.sprite_at(0, 2, 0, 0.0).is_none()
+    let b = sprite.Batch.new()
+    m.place(mut b.sheet)
+    let .Some(q) = m.sprite_at(0, 2, 0, 0.0) else { assert false; return }
+    assert q.x == 42.0 && q.y == 8.0 && q.glow == 1.5 && q.tint.a == 0.5
+    // The first cell of the second row is mirrored.
+    let .Some(f) = m.sprite_at(0, 0, 1, 0.0) else { assert false; return }
+    assert f.sx == -1.0
+    let shown = [i for i in 0..m.objects.len() if m.object_sprite(i, 0.0).is_some()]
+    assert shown.len() == 1 && m.objects[shown[0]].name == "chest" && m.object_sprite(99, 0.0).is_none()
+}
+/// What the batch does with every sprite, for two that touch.
+fn gap(a: f32, v: sprite.View) -> u32 { if ((a + 640.0 - v.left) * v.scale).round() - ((a - v.left) * v.scale).round() == 640.0 * v.scale { 0 } else { 1 } }
+test "far pictures side by side leave no line between them" {
+    let c = sprite.Camera { x: 300.0, y: 100.0, min_w: 480.0, min_h: 270.0, glide: true }
+    let (raw, good): (u32, u32) = (0, 0)
+    for i in 0..4000 {
+        c.x = 300.0 + i.to_f32() * 0.0666667
+        let v = c.view(1920, 1080)
+        let at = (v.left + v.w * 0.5) * 0.45
+        raw += gap(at - 640.0, v)
+        good += gap(even(at, v.left, v) - 640.0, v)
+    }
+    assert raw > 0 && good == 0
+}

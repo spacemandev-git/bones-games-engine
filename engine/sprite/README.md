@@ -30,6 +30,9 @@ paint.draw(mut b, sprite.Sky {}, mut cmd)
 - **Light**: `Sprite.glow` 0 is lit, 1 keeps its own colours, above 1 blooms. `Sky.haze` shows lit air.
 - **Isometric art**: `Art.solids([sprite.Lump.box(..), sprite.Lump.ball(..)], w, h, foot, false)` paints houses, trees and people from small solids, all in one light. `games/start_tiles` shows it.
 - **Leaning pictures and nets**: `Batch.lean(x, y, ax, ay, bx, by, s)` draws a picture with its two half sides anywhere, `Batch.net(at, uv, triangles, s)` triangles that bend; both are lit, sorted and drawn with the sprites. Figures of bones: `engine/puppet`.
+- **Your own art**, from `.png`, `.aseprite` and Tiled maps: [art](../art/README.md). `Sheet.add_all` takes many pictures at once.
+- **Clips**: `Actor` plays the clips of a `Look`: `play("run")` every tick, `then("idle")` waits for the end, `cues` has the events of this tick (steps, blows), `box` a named rectangle such as the blade.
+- **Frames that stretch**: `sheet.nine(cell, 6.0, 6.0, 6.0, 6.0)` once, `batch.nine(n, rect, sprite.Sprite { layer: 3 })` for signs and boxes of any size.
 - **Also**: `Anim`, `Batch.parallax`, `rect`, `blob`, `Camera.kick`, `View.to_world`, `noise`, `debug_text`, `debug_rect`, `debug_world`.
 
 Movement, physics and paths use no clock and no random numbers: the same input gives the same game.
@@ -46,11 +49,11 @@ Movement, physics and paths use no clock and no random numbers: the same input g
 | platformer 4K, gliding | 177 | 0.05 ms | 1.56 ms | 0.02 ms |
 | platformer + 20 000 at 4K, gliding | 20 137 | 0.57 ms | 12.3 ms | 0.02 ms |
 
-Enlarging to the screen adds 0.31 ms at 4K without gliding; the small bloom passes are not timed. All sprites are one draw. 200 stacked boxes take 1.5 ms a tick, a path across 116 x 32 cells 0.12 ms, a new `Field` for that map 7.6 ms. Timer slots 63 (lights) and 64 (sprites).
+Enlarging to the screen adds 0.31 ms at 4K without gliding; the small bloom passes are not timed. All sprites are one draw. 200 stacked boxes take 1.5 ms a tick, a path across 116 x 32 cells 0.12 ms, a new `Field` for that map 7.6 ms. Timer slots 63 (lights) and 64 (sprites). Several pages of the sheet cost nothing that can be measured: sprites from 1, 3 and 5 pages take the same time and are still one draw.
 
 ## Limits
 
-- One 2048 x 2048 sheet (`sheet.full` tells), 255 kinds of tile, 256 lights on the screen.
+- Pictures of at most 2046 x 2046, on up to 8 pages of 2048 x 2048 (`sheet.most`; 16 MB each on the card and as much beside it; `sheet.full` tells), 255 kinds of tile, 256 lights on the screen.
 - No slopes. Bodies never sleep, do not push the `Walker`, and fast small ones can pass through each other.
 - Only tiles cast shadows. `Field` is made whole on the CPU, so walls that change every frame are too dear. On hex maps the sky is open everywhere.
 

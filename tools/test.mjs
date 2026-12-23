@@ -66,6 +66,7 @@ const suites = {
   kinds: { run: node('kinds'), of: [...played, 'engine/kit', 'games/start_'], guess: 170, extra: true },
   library: { run: node('library'), of: [...played, 'library/', 'games/studio'], guess: 40, card: true },
   make: { run: node('make'), of: [...played, 'games/studio'], guess: 40, card: true },
+  'hot-art': { run: ['node', 'tools/test/hot-art.mjs'], of: ['art', 'show_sprites', 'show_sprites_art', 'tools/test/hot-art.mjs'], guess: 15, card: true },
   snippets: { run: ['node', 'tools/recipes.mjs', '--check'], of: ['recipes', 'docs/RECIPES.md', 'tools/recipes.mjs'], guess: 1 },
   playtest: { run: node('playtest'), of: played, guess: 150, card: true },
   same: { run: ['tools/same.sh'], of: ['same', 'tools/same.sh'], guess: 60, extra: true },
