@@ -1,0 +1,95 @@
+/// The upper edge of everything worn round the neck: it runs smoothly and lies outside the skin, in every look and for any mix of parts.
+namespace cast
+
+/// Places round the neck.
+const AROUND: u64 = 72
+/// The plainest person, and what is put on over that: the lines, and the part whose edge is looked at.
+const PLAINEST: str = "body\nface\nhands\nshirt\ntrousers\nboots\nbelt"
+const OVER_IT: [(str, str); 8] = [("", "shirt"), ("vest", "vest"), ("coat", "coat"), ("robe", "robe"), ("tunic", "tunic"), ("cuirass", "cuirass"), ("wear half_armour", "cuirass"), ("wear full_armour", "cuirass")]
+/// Bodies with necks of every width.
+const NECKS: [str; 4] = ["body", "body height=1.9 chest=1.3 limbs=1.25 neck=0.85", "body chest=0.88 neck=1.15 waist=0.9 bust=0.7", "body height=1.3 head=1.25"]
+
+/// Where the triangles `idx` of a mesh cross the upright half plane that goes out from `o` at the angle `a`: pairs of ends, each
+/// as metres from the axis and height.
+fn section(m: geo.Mesh, from: u32, count: u32, o: math.Vec3, a: f32, low: f32, mut out: Vec<(f32, f32, f32, f32)>) {
+    let (sn, cs) = std.f32.sin_cos(a)
+    let (d, n) = (v3(sn, 0.0, -cs), v3(cs, 0.0, sn))
+    for t in 0..(count / 3).to_u64() {
+        let k = from.to_u64() + t * 3
+        let p = [m.at(m.idx[k].to_u64()), m.at(m.idx[k + 1].to_u64()), m.at(m.idx[k + 2].to_u64())]
+        if p[0].y.max(p[1].y).max(p[2].y) < low { continue }
+        let h = [p[0].sub(o).dot(n), p[1].sub(o).dot(n), p[2].sub(o).dot(n)]
+        let ends: Vec<(f32, f32)> = []
+        for i in 0..3u64 {
+            let q = (i + 1) % 3
+            if (h[i] < 0.0) == (h[q] < 0.0) { continue }
+            let x = p[i].lerp(p[q], h[i] / (h[i] - h[q])).sub(o)
+            ends.push((x.dot(d), x.y + o.y))
+        }
+        if ends.len() == 2 && ends[0].0 > 0.0 && ends[1].0 > 0.0 { out.push((ends[0].0, ends[0].1, ends[1].0, ends[1].1)) }
+    }
+}
+/// What is wrong with the upper edge of `part`, in millimetres of a person of 1.8 m: steps of more than 5 between neighbours, and
+/// where the skin comes out over it.
+fn torn_neck(c: Cast, part: str) -> str {
+    let size = c.height / 1.8
+    let joint = c.rig.world[c.rig.find("head").to_u64()].p
+    let o = v3(0.0, joint.y, joint.z)
+    let low = joint.y - 0.25 * size
+    let edge: Vec<(f32, f32)> = []
+    let (bare, deepest) = (0u32, 0.0f32)
+    for i in 0..AROUND {
+        let a = i.to_f32() / AROUND.to_f32() * std.f32.TAU
+        let cloth: Vec<(f32, f32, f32, f32)> = []
+        let skin: Vec<(f32, f32, f32, f32)> = []
+        for s in c.surfaces(0) {
+            if s.name == part { section(c.models[0].meshes[s.mesh], s.first, s.count, o, a, low, mut cloth) }
+            else if c.models[0].meshes[s.mesh].material == SKIN && s.name != "hands" { section(c.models[0].meshes[s.mesh], s.first, s.count, o, a, low, mut skin) }
+        }
+        // The highest place of the cloth, and the outer one of the two rims that its thickness gives it.
+        let (r, y) = (0.0f32, -1.0f32)
+        for q in cloth { for e in [(q.0, q.1), (q.2, q.3)] { if e.0 < 0.17 * size { y = y.max(e.1) } } }
+        for q in cloth { for e in [(q.0, q.1), (q.2, q.3)] { if e.1 > y - 0.002 * size && e.0 < 0.17 * size { r = r.max(e.0) } } }
+        edge.push((r, y))
+        if y < 0.0 { continue }
+        for q in skin {
+            if (q.1 < y) == (q.3 < y) || q.0.min(q.2) > 0.17 * size { continue }
+            let far = anim.lerp(q.0, q.2, (y - q.1) / (q.3 - q.1)) - r
+            if far > 0.0 {
+                bare += 1
+                deepest = deepest.max(far)
+            }
+        }
+    }
+    let (worst, at) = (0.0f32, 0u64)
+    for i in 0..AROUND {
+        let (p, q, r) = (edge[(i + AROUND - 1) % AROUND], edge[i], edge[(i + 1) % AROUND])
+        // Beside an open front the edge runs down.
+        let open = false
+        for k in 0..7u64 { if edge[(i + AROUND + k - 3) % AROUND].1 < 0.0 { open = true } }
+        if open { continue }
+        let step = (q.1 - 0.5 * (p.1 + r.1)).abs().max((q.0 - 0.5 * (p.0 + r.0)).abs())
+        if step > worst {
+            worst = step
+            at = i
+        }
+    }
+    let k = 1000.0 / size
+    let out = ""
+    if worst * k > 5.0 { out.push("a step of ${worst * k} mm at ${at * 360 / AROUND} degrees; ") }
+    if deepest * k > 0.5 { out.push("skin comes out ${deepest * k} mm in ${bare} places; ") }
+    out
+}
+fn necks_of(look: str) -> str fails { Bad } {
+    let told = ""
+    for i in 0..NECKS.len() { for q in OVER_IT {
+        // Odd bodies wear the plain shirt, the vest and the breastplate.
+        if i > 0 && q.0 != "" && q.0 != "vest" && q.0 != "cuirass" { continue }
+        let why = torn_neck(build("neck", "look ${look}\n${PLAINEST.replace("body\n", "${NECKS[i]}\n")}\n${q.0}", Options {})?, q.1)
+        if !why.is_empty() { told.push("${look}, ${NECKS[i]}, ${if q.0 == "" { q.1 } else { q.0 }}: ${why}\n") }
+    } }
+    told
+}
+test "necklines of look real are smooth and outside the skin" { assert necks_of("real")? == "" }
+test "necklines of look painted are smooth and outside the skin" { assert necks_of("painted")? == "" }
+test "necklines of look facet are smooth and outside the skin" { assert necks_of("facet")? == "" }
