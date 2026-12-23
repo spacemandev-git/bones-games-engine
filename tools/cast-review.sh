@@ -1,6 +1,6 @@
 #!/bin/bash
-# tools/cast-review.sh OUT [WHO] [PART…]: pictures of every ready character and of the simple people, always from the same cameras.
-#   WHO    names with commas between them, or `all`: ranger,witch,person0
+# tools/cast-review.sh OUT [WHO] [PART…]: pictures of every ready character and of four townspeople, always from the same cameras.
+#   WHO    names with commas between them, or `all`: ranger,witch,folk-7
 #   PART   sheets, plain (three views on dark grey), films, moves, budget; without any: sheets, plain and films
 #          moves: 16 pictures of each move of MOVES=wave,hit (default: all), or from tick FROM every EVERY ticks, seen from AROUND degrees
 # Sheets are NAME-LETTER-what.jpg, and every tile has a number: "ranger B3" is the same view in every review. Films show all
