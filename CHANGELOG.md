@@ -182,6 +182,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ### Fixed
 - `start_world`: a resident looks the same to everybody. The look went by the order in which one met people, so Nell was a fox to one player and herself to another.
+- `start_world`: what somebody says no longer lies under the name of another who stands close.
 - `ui`: a line no longer ends behind a slash or a minus that begins a word, such as `/mute` or `-5`.
 - `start_world`: what two say who stand close no longer covers each other.
 - `start_world`: Enter opens the field for talking again after the first line. It closed at once until an arrow key was pressed, so most visitors could say one thing only.
