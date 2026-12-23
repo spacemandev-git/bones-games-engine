@@ -15,6 +15,8 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `geo.Material.strands` lights any surface as hair.
 - `cast.Options`: a part left out with `without` can be put back in another form with `extra`; until now `without` removed the added line as well.
 - `cast`: people in clear flat planes. The line `look facet` in a recipe builds them on the same skeleton with the same moves; `wayfarer` and `wanderer` are two to start from, and [the README](engine/cast/README.md) lists the functions for gear and haircuts of your own.
+- `cast`: people that look painted by hand. The line `look painted` in a recipe gives smooth, strong shapes, big sculpted locks, cloth with thick edges and folds, and brushed light; `courier`, `falconer` and `ferryman` are three to start from, and [the README](engine/cast/README.md) lists the words.
+- `geo.Material.paint` shades any solid surface as if by hand, and `contour` gives it a thin dark outline.
 - Native games run without a graphics card or driver when nothing is drawn: `BONES_HEADLESS=1 BONES_DRAW=0`, for tests of the game itself on a server. So does `tools/bones playtest --draw=false`.
 - `tools/bones playtest GAME --paths` also writes where the player went in every run, with goals and findings, as a text file to draw or measure.
 - A small game, [Low Tide](games/low_tide/README.md): carry five bells home over the sand before the sea returns. It shows a tide that rises over a beach, wet sand as a surface shader, and a start behind a picture.
