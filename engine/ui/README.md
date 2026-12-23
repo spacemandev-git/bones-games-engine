@@ -26,7 +26,8 @@ paint.draw(mut u.canvas, mut cmd, .None)                       // after gfx.Fram
 - **Themes** are text (`Theme.parse`): Midnight, Parchment, Redline, Meadow, Relay. `Access` adds text scale, high contrast, reduced motion and colour-blind palettes.
 - **Strings**: `[en]` tables, `{name}`, plurals ` | `, `pseudo` locale.
 - **Touch**: `stick`, `touch_button`, `Swiper`; hidden until a finger is used.
-- **Check**: `ui.check_screen(mut u, ui.check_sizes()) { v => my_screen(mut v) }` returns clipped, overlapping, off-screen, unsafe, too small, low-contrast, untranslated and glyph-less items as sentences. Put it in a test, as `games/ui_demo/pages_tests.blood` does. `u.dump()` prints the tree with rectangles.
+- **Check**: `ui.check_screen(mut u, ui.check_sizes()) { v => my_screen(mut v) }` returns clipped, overlapping, off-screen, unsafe, too small, low-contrast, untranslated and glyph-less items as sentences. Put it in a test, as `games/ui_demo/pages_tests.blood` does. `u.dump()` prints the tree with rectangles;
+  `u.shows()` gives the words on the screen and what can be chosen, as a person reads them.
 
 ## Numbers (M4, least of 300 frames, machine shared with other builds)
 
