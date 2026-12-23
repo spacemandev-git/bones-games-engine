@@ -19,9 +19,9 @@ start_third, task mill: Collect every coin in the village, then go to the windmi
 3-5  still     all   8     0.00 ±0.00 (0, 0)  180.00 ±0.00 (180, 180)     0.00 ±0.00 (0, 0)     tie with explore (all)
 
 Average ±spread of single runs (best, worst). A lead that may be chance is a tie, and 1-3 is any of these places; more seeds decide it.
-random, seed 2: the game ended the round early: "fell out of the world"
-explore, seeds 3, 6..8: the game ended the round early: "fell out of the world"
-goals, seeds 1..3, 7: the game ended the round early: "fell out of the world"
+random, seed 2: the game ended the round early: "fell off the edge"
+explore, seeds 3, 6..8: the game ended the round early: "fell off the edge"
+goals, seeds 1..3, 7: the game ended the round early: "fell off the edge"
 ```
 Seconds with the first five seeds: `newcomer` 46.28, 32.35, 30.57, 28.52, 22.87, median 30.57; `random` 180 each time, the whole time of the task.
 
@@ -124,6 +124,7 @@ A `live` round lasts as long as its play: 8 rounds of 180 s, 4 at once, up to 6 
   Two players, one of which always finishes and the other half the time: with two measures, about 10 of 100 tables tell them apart with 5 seeds, 40 with 8 and 98 with 20; with three measures 5, 20 and 95. **So a tie at 8 seeds does not mean equally good.**
   `--seeds 101..132` plays others than the task names.
 - **Two versions of a program are two players.** The bench knows them by the command and the files it names, so `python3 me.py` is another one after you change `me.py`, but not after you change what `me.py` loads. They get a row each, as `me#1a2b` and `me#9f0e`. A row with runs from more than one `bench run` has a remark, for the program may have changed in between.
+- **`the game ended the round early`** means that the game itself said the round was over, in its own words. Above, players walked off the edge of the land, as you could too. Such a round counts as not finished, with all of its time used; what was collected before stays, and nobody gets a second try.
 - **`!`** behind a name: something was wrong with its runs. The remarks under the table say what, for which seeds, the runs' own first.
 - Two tables may be compared when `build` and `bench` are the same. `build` is a number made from the sources of the game and of the parts of the engine it uses: change one, and old runs are left out.
 - `bench run` shows only what it has just played. `tools/bones bench table start_third` counts all that lies in `data/bench` for this build anew, such as two programs you tried one after the other.
