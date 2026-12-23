@@ -36,6 +36,9 @@ pub struct Actor {
     /// Joints of an arm that carries a lantern, how it is held at rest and at a run, and which of the two it is now.
     carried: Vec<(u64, math.Quat, math.Quat)> = []
     haste: f32 = 0.0
+    /// How far each arm is held off the clothes, as a turn at the shoulder.
+    aside: [math.Vec3; 2] = [math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }; 2]
+    new: bool = true
     /// What the hands do with weapons; `Fighter` fills it in.
     pub grasp: Grasp = Grasp {}
 }
@@ -156,6 +159,10 @@ pub fn Actor.finish(mut a: Actor, act: Act, dt: f32) {
     }
     a.show_face(act.face, dt)
     anim.to_world(r, a.pose, mut a.world)
+    // What hangs on the trunk swings first, so that the arms keep clear of where it really is.
+    for l in mut a.loads { if l.sort != .Lamp { l.tick(r, mut a.pose, mut a.world, at, dt) } }
+    clear_arms(r, mut a.pose, mut a.world, a.cast.limbs, mut a.aside, a.new)
+    a.new = false
     a.carry(at)
     a.swing(at, dt)
     r.palette(a.world, mut a.skin)
@@ -224,7 +231,7 @@ fn Actor.head_size(a: Actor) -> f32 {
 }
 fn Actor.swing(mut a: Actor, at: anim.Xf, dt: f32) {
     let r = a.cast.rig
-    for l in mut a.loads { l.tick(r, mut a.pose, mut a.world, at, dt) }
+    for l in mut a.loads { if l.sort == .Lamp { l.tick(r, mut a.pose, mut a.world, at, dt) } }
     let k = r.hip_height / 0.93
     let near: Vec<anim.Ball> = []
     for q in [(anim.HIPS, 0.0f32, -0.02f32, 0.02f32, 0.165f32), (anim.CHEST, 0.0, 0.0, 0.03, 0.150), (anim.THIGH, 0.0, -0.22, 0.02, 0.115), (anim.THIGH + anim.RIGHT, 0.0, -0.22, 0.02, 0.115), (anim.SHIN, 0.0, -0.08, 0.03, 0.085), (anim.SHIN + anim.RIGHT, 0.0, -0.08, 0.03, 0.085)] {
@@ -232,13 +239,24 @@ fn Actor.swing(mut a: Actor, at: anim.Xf, dt: f32) {
         if j >= 0 { near.push(anim.Ball { at: at.mul(a.world[j.to_u64()]).point(v3(q.1, q.2, q.3).scale(k)), radius: q.4 * k }) }
     }
     for s in mut a.cast.springs { s.tick(r, mut a.pose, mut a.world, at, dt, near) }
-    // The cloak lies over the skirt.
-    for i in 0..a.cast.drapes.len() {
-        let d = std.mem.replace(mut a.cast.drapes[i], Drape { h: Hang { base: 0, first: 0, cols: 0, rows: 0, ring: false, pad: 0.0, hertz: 0.0, light: 0.0 } })
-        let none: Vec<math.Vec3> = []
-        if i > 0 { d.tick(r, mut a.world, at, a.time, dt, a.cast.drapes[0].at, a.cast.drapes[0].h.cols.to_u64(), a.cast.drapes[0].h.rows.to_u64()) } else { d.tick(r, mut a.world, at, a.time, dt, none, 0, 0) }
-        a.cast.drapes[i] = d
+    // From the body outwards: the skirt, then what hangs at the belt, then the cloak over both.
+    let none: Vec<math.Vec3> = []
+    let under: i32 = -1
+    for i in 0..a.cast.drapes.len() { if a.cast.drapes[i].h.ring {
+        under = i.to_i32()
+        a.hang(i, at, dt, none, 0, 0)
+    } }
+    let (skirt, cols, rows) = if under >= 0 { (a.cast.drapes[under.to_u64()].at.clone(), a.cast.drapes[under.to_u64()].h.cols.to_u64(), a.cast.drapes[under.to_u64()].h.rows.to_u64()) } else { (none, 0u64, 0u64) }
+    if a.cast.dangles.len() > 0 {
+        let limbs = posed(a.cast.limbs, a.world, 0.0)
+        for d in mut a.cast.dangles { d.tick(r, mut a.world, at, dt, limbs, skirt, cols, rows) }
     }
+    for i in 0..a.cast.drapes.len() { if !a.cast.drapes[i].h.ring { a.hang(i, at, dt, skirt, cols, rows) } }
+}
+fn Actor.hang(mut a: Actor, i: u64, at: anim.Xf, dt: f32, skirt: [math.Vec3], cols: u64, rows: u64) {
+    let d = std.mem.replace(mut a.cast.drapes[i], Drape { h: Hang { base: 0, first: 0, cols: 0, rows: 0, ring: false, pad: 0.0, hertz: 0.0, light: 0.0 } })
+    d.tick(a.cast.rig, mut a.world, at, a.time, dt, skirt, cols, rows)
+    a.cast.drapes[i] = d
 }
 /// Queues the character for this frame at the detail its distance from `eye` asks for.
 pub fn Actor.draw(a: Actor, mut batch: gfx.Batch, eye: math.Vec3) {

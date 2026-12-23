@@ -1,0 +1,120 @@
+/// SHOTS: lines `NAME KEY=VALUE …`: WHO, POSE (a pose, a way of going or a move, with its tick after a colon), LEVEL, SPOT=x,y,z or JOINT,
+/// WIDE metres across, TURN degrees, HIGH degrees, EXTRA recipe lines with ; and ~ for spaces, LIGHT=sun. OUT: folder for raw pictures.
+namespace gear_shot
+
+const S: u32 = 640
+fn word(l: [str], key: str, d: str) -> str {
+    for w in l { if w.starts_with("${key}=") { return w[key.len() + 1..w.len()].clone() } }
+    d.clone()
+}
+fn num(l: [str], key: str, d: f32) -> f32 { (std.num.parse_f64(word(l, key, "x")) ?? d.to_f64()).to_f32() }
+fn made(name: str, text: str) -> cast.Cast fails { cast.Bad } {
+    let j = cast.from_text(name, text, cast.Options {})?
+    while !j.step()? {}
+    j.finish()?
+}
+fn run() -> str needs { rhi.Host, rhi.Plat } fails { cast.Bad } {
+    let a = app.App.open("gear shot", S, S)
+    let size = (a.w, a.h)
+    let f = gfx.Frame.new()
+    let b = gfx.Batch.new(f)
+    let m = geo.Mesh {}
+    for q in [(-9.0f32, 9.0f32), (9.0f32, 9.0f32), (9.0f32, -9.0f32), (-9.0f32, -9.0f32)] { let _ = m.add(v3(q.0, 0.0, q.1), math.Vec3.Y, 0.0, 0.0) }
+    m.tri(0, 1, 2)
+    m.tri(0, 2, 3)
+    let floor = b.add_mesh(m, geo.Material { albedo: v3(0.20, 0.19, 0.18), rough: 0.9 })
+    let out = app.env("OUT") ?? "build"
+    let had = ""
+    let base: Vec<cast.Actor> = []
+    for raw in (app.env("SHOTS") ?? "").lines() {
+        let l = [w.clone() for w in raw.trim().split(" ") if !w.is_empty()]
+        if l.len() < 2 { continue }
+        let who = word(l, "WHO", "ranger")
+        let extra = word(l, "EXTRA", "").replace(";", "\n").replace("~", " ")
+        let key = "${who}|${extra}"
+        if key != had {
+            base = [cast.Actor.new(mut b, made(who, "${text_of(who)?}\n${extra}")?)]
+            had = key
+        }
+        let x = base[0].share()
+        let pose = word(l, "POSE", "stand")
+        let tick: u32 = 70
+        let q = pose.split(":")
+        if q.len() == 2 {
+            tick = (std.num.parse_u64(q[1]) ?? 70).to_u32()
+            pose = q[0].clone()
+        }
+        let known = false
+        for p in POSES { if p == pose { known = true } }
+        if pose.starts_with("f_") {
+            let g = cast.Fighter.new(x.share())?
+            g.arm()
+            for _i in 0..30u32 { g.tick(cast.Act {}, 1.0 / 60.0) { _x, _z => 0.0 } }
+            g.play(pose.replace("f_", ""))?
+            for _i in 0..tick { g.tick(cast.Act {}, 1.0 / 60.0) { _x, _z => 0.0 } }
+            x.pose = g.actor.pose.clone()
+            x.world = g.actor.world.clone()
+            x.skin = g.actor.skin.clone()
+            x.walker.at = g.actor.walker.at
+            x.walker.yaw = g.actor.walker.yaw
+        } else if known { hold(mut x, pose, 70) } else {
+            for _i in 0..25u32 { step(mut x, "idle", 0) }
+            let way = false
+            for w in WAYS { if w.0 == pose { way = true } }
+            if !way { x.play(pose, false)? }
+            for i in 0..tick { step(mut x, pose, i) }
+        }
+        let spot = v3(0.0, x.cast.height * 0.52, 0.0)
+        let sp = word(l, "SPOT", "").split(",")
+        if sp.len() == 3 { spot = v3((std.num.parse_f64(sp[0]) ?? 0.0).to_f32(), (std.num.parse_f64(sp[1]) ?? 0.0).to_f32(), (std.num.parse_f64(sp[2]) ?? 0.0).to_f32()) }
+        let j = word(l, "JOINT", "")
+        if x.cast.rig.find(j) >= 0 { spot = x.world[x.cast.rig.find(j).to_u64()].p }
+        let wide = num(l, "WIDE", 2.2)
+        let at = x.walker.place()
+        let first = at.point(spot)
+        let turn = at.q.mul(math.Quat.from_rotation_y(num(l, "TURN", 0.0) * 0.0174533)).mul(math.Quat.from_rotation_x(num(l, "HIGH", 5.0) * 0.0174533))
+        let fov: f32 = 0.30
+        let eye = first.add(anim.rot(turn, v3(0.0, 0.0, -wide * 0.5 / (fov * 0.5).tan())))
+        let sun = anim.rot(turn, v3(0.55, 0.75, -0.62))
+        if sun.y < 0.3 { sun.y = 0.3 }
+        let env = gfx.Environment { sun_dir: sun.normalize_or_zero(), sun_color: v3(4.6, 4.2, 3.7), zenith: v3(0.42, 0.48, 0.58), horizon: v3(0.62, 0.62, 0.64), ground: v3(0.30, 0.27, 0.25), fog_density: 0.0, shadow_distance: 16.0 }
+        f.post = gfx.Post { auto_exposure: 0.0, vignette: 0.0, ao: 0.85 }
+        b.clear()
+        b.push(floor, math.Mat4.from_translation(v3(at.p.x, 0.0, at.p.z)))
+        x.draw_level(mut b, num(l, "LEVEL", 0.0).to_u64())
+        b.upload()
+        let buf = rhi.buffer(size.0.to_u64() * size.1.to_u64() * 4, rhi.BUF_COPY_DST | rhi.BUF_COPY_SRC)
+        for k in 0..2u32 {
+            let _ = a.begin()
+            f.begin(size.0, size.1, a.time, gfx.Camera { eye, target: first, fov, near: 0.05 }, env, [])
+            let c = rhi.Cmd.new()
+            for s in f.shadows() {
+                f.begin_shadow(mut c, s)
+                b.cast(mut c)
+                c.end()
+            }
+            f.begin_opaque(mut c)
+            b.draw(mut c)
+            c.end()
+            f.begin_late(mut c)
+            b.draw_late(mut c)
+            c.end()
+            f.finish(mut c)
+            if k == 1 { c.copy_to_buffer(rhi.SCREEN, rhi.Region { x: 0, w: size.0, h: size.1 }, buf, 0, size.0 * 4) }
+            let _ = c.submit()
+            a.end()
+        }
+        let px = rhi.read_now(buf, 0, size.0.to_u64() * size.1.to_u64() * 4)
+        rhi.destroy_buffer(buf)
+        if rhi.Plat.file_write("${out}/${l[0]}.raw", px) != 0 { app.log("cannot write") }
+        app.log("shot ${l[0]} ${size.0}x${size.1}")
+    }
+    ""
+}
+pub fn main() -> u8 {
+    provide { rhi.Host, rhi.Plat } {
+        let why = try { run()? } catch { cast.Bad { why } => why }
+        if !why.is_empty() { app.log("FAIL $why") }
+        if why.is_empty() { 0 } else { 1 }
+    }
+}
