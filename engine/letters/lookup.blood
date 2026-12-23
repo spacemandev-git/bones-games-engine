@@ -4,6 +4,8 @@ namespace letters
 const DEEP: u32 = 24
 /// The longest sequence a rule may name.
 const LONG: u64 = 64
+/// A ligature counts no more parts than this: split and joined again and again, it would have more than a number holds.
+const MOST_PARTS: u32 = 4096
 
 /// Offset of lookup `index`, 0 when the table has none.
 fn lookup_at(d: [u8], index: u32) -> u64 {
@@ -31,19 +33,28 @@ fn subtable(d: [u8], at: u64, s: u64, extension: u32) -> (u32, u64) {
 /// Applies one lookup everywhere.
 fn Run.pass(mut r: Run, d: [u8], f: Face, l: Look, bits: [u64]) {
     let at = lookup_at(d, l.index)
-    if at == 0 { return }
+    r.work -= 1 + (r.g.len() / 64).to_i64()
+    if at == 0 || r.work < 0 { return }
     let i = 0u64
     let kind = if b16(d, at) == 7 && !l.gpos { subtable(d, at, 0, 7).0 } else { b16(d, at) }
     if kind == 8 && !l.gpos {
         i = r.g.len()
         while i > 0 {
             i -= 1
+            r.work -= 1
+            if r.work < 0 { break }
             if hit(bits, r.g[i].id) && r.g[i].mask & l.mask != 0 && !r.skips(f, l, i) { let _ = r.apply(d, f, l, at, i, 0) }
         }
         return
     }
-    while i < r.g.len() {
-        if hit(bits, r.g[i].id) && r.g[i].mask & l.mask != 0 && !r.skips(f, l, i) {
+    while i < r.g.len() && r.work >= 0 {
+        if hit(bits, r.g[i].id) && r.g[i].mask & l.mask != 0 {
+            // A flag may look far to tell that this glyph is to be passed by.
+            r.work -= 1
+            if r.skips(f, l, i) {
+                i += 1
+                continue
+            }
             if r.apply(d, f, l, at, i, 0) is .Some(next) {
                 i = std.num.max(next, i + 1)
                 continue
@@ -147,7 +158,7 @@ fn Run.ligate(mut r: Run, d: [u8], f: Face, l: Look, t: u64, i: u64) -> Option<u
         }
         k = found ?? i
         r.at.push(k)
-        total += std.num.max(r.g[k].parts, 1)
+        total = std.num.min(total + std.num.max(r.g[k].parts, 1), MOST_PARTS)
         marks = marks && r.g[k].class == 3
     }
     r.merge(i, k + 1)
@@ -189,10 +200,11 @@ fn Run.ligate(mut r: Run, d: [u8], f: Face, l: Look, t: u64, i: u64) -> Option<u
     .Some(k + 1)
 }
 /// Whether the base that mark `x` hangs on is one this lookup looks past.
-fn Run.bridged(r: Run, f: Face, l: Look, x: u64) -> bool {
+fn Run.bridged(mut r: Run, f: Face, l: Look, x: u64) -> bool {
     let k = x
     while k > 0 {
         k -= 1
+        r.work -= 1
         let g = r.g[k]
         if g.lig != r.g[x].lig { return false }
         if g.part == 0 { return r.skips(f, l, k) }

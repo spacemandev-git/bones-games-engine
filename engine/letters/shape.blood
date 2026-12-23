@@ -31,8 +31,34 @@ fn letters_near(text: str, from: u64, to: u64) -> (Vec<u32>, Vec<u32>) {
     }
     (before, after)
 }
-/// Steps the rules of a font may take. Real fonts need up to a few thousand for a glyph; a hostile one stops after a quarter of a second at worst.
-fn budget(n: u64) -> i64 { std.num.min(500000 + n.to_i64() * 8192, 40000000) }
+/// Steps the rules of a font may take, once for its substitutions and once for its places. The hungriest real font needs 4,000 for a letter of
+/// four bytes, half of this for the longest piece. Once a text has used them all up the font is taken for broken, and the rest of the text gets few.
+fn Run.budget(r: Run) -> i64 {
+    let n = r.letters.to_i64()
+    if r.tired { n * 64 } else { std.num.min(50000 + n * 8192, 4000000) }
+}
+/// Longer runs are shaped in pieces of about this many bytes, cut behind a space where there is one, so that time and memory grow with the text and no faster.
+const PIECE: u64 = 2048
+/// Where the piece that starts at `from` ends.
+fn piece_end(text: str, from: u64, end: u64) -> u64 {
+    if end - from <= PIECE { return end }
+    let i = from + PIECE
+    while i > from + PIECE / 2 {
+        i -= 1
+        if text.byte(i) == ' ' && !is_mark(class_of(std.text.decode_char(text, i + 1).c)) { return i + 1 }
+    }
+    // No space: before the last letter that does not lean on the one in front of it.
+    i = text.floor_char_boundary(from + PIECE)
+    let k = i
+    while k > from + PIECE / 2 {
+        let c: u32 = std.text.decode_char(text, k).c
+        let b = text.floor_char_boundary(k - 1)
+        let before: u32 = std.text.decode_char(text, b).c
+        if !goes_on(G { c: before, kind: class_of(before) }, G { c, kind: class_of(c) }, 1) && before != 0x200d && c != 0x200c && kind_of(class_of(before)) == LETTER { return k }
+        k = b
+    }
+    i
+}
 /// Whether `g` belongs to the letter before it, as far as a caret is concerned.
 fn goes_on(before: G, g: G, flags: u32) -> bool {
     if is_mark(g.kind) || g.c == 0x200d || g.c == 0xff9e || g.c == 0xff9f || g.c >= 0x1f3fb && g.c <= 0x1f3ff || g.c >= 0xe0020 && g.c <= 0xe007f { return true }
@@ -41,8 +67,20 @@ fn goes_on(before: G, g: G, flags: u32) -> bool {
 }
 fn Plan.run(p: Plan, f: Face, text: str, from: u64, to: u64, rtl: bool, mut r: Run, mut out: Vec<Shaped>) {
     let end = text.floor_char_boundary(std.num.min(to, text.len()))
-    let i = text.floor_char_boundary(std.num.min(from, end))
-    let start = i
+    let start = text.floor_char_boundary(std.num.min(from, end))
+    r.tired = false
+    r.sorts.clear()
+    if end - start <= PIECE { return p.piece(f, text, start, end, rtl, mut r, mut out) }
+    let cuts: Vec<u64> = [start]
+    while cuts[cuts.len() - 1] < end { cuts.push(piece_end(text, cuts[cuts.len() - 1], end)) }
+    let n = cuts.len() - 1
+    for k in 0..n {
+        let i = if rtl && !p.column { n - 1 - k } else { k }
+        p.piece(f, text, cuts[i], cuts[i + 1], rtl, mut r, mut out)
+    }
+}
+fn Plan.piece(p: Plan, f: Face, text: str, start: u64, end: u64, rtl: bool, mut r: Run, mut out: Vec<Shaped>) {
+    let i = start
     r.g.clear()
     r.p.clear()
     r.at.clear()
@@ -55,6 +93,8 @@ fn Plan.run(p: Plan, f: Face, text: str, from: u64, to: u64, rtl: bool, mut r: R
         let d = std.text.decode_char(text, i)
         let kind = class_of(d.c)
         let c: u32 = d.c
+        // A mark that opens a text has no letter to stand on, and gets the circle Unicode shows in its place.
+        if i == 0 && is_mark(kind) && f.glyph(0x25cc) != 0 { r.g.push(G { c: 0x25cc, kind: class_of(0x25cc) }) }
         let g = G { c, kind, cluster: i.to_u32() }
         if is_hidden(kind) { g.state = HIDDEN | (if d.c == 0x200d { JOINER } else if d.c == 0x200c { NON_JOINER } else { 0 }) }
         letters = letters || kind_of(kind) == LETTER
@@ -72,8 +112,9 @@ fn Plan.run(p: Plan, f: Face, text: str, from: u64, to: u64, rtl: bool, mut r: R
     }
     let n = r.g.len()
     if n == 0 { return }
-    r.work = budget(n)
-    r.most = 4096 + n * 32
+    r.letters = n
+    r.work = r.budget()
+    r.most = 256 + n * 12
     // Text set against its script's own direction is turned round letter by letter first, so that the font's rules still fit.
     let own = if p.column { false } else { leftward(p.script) && !(numbers && !letters && !rtl) }
     let against = !p.column && own != rtl
@@ -101,7 +142,8 @@ fn Plan.run(p: Plan, f: Face, text: str, from: u64, to: u64, rtl: bool, mut r: R
     for i in 0..m {
         let k = if own { m - 1 - i } else { i }
         let (g, q) = (r.g[k], r.p[k])
-        out.push(Shaped { glyph: g.id, cluster: g.cluster, x: q.x.to_f32() * em, y: q.y.to_f32() * em, advance: (if p.column { q.ay } else { q.ax }).to_f32() * em })
+        // Rules may name glyphs that the font does not have; whoever draws need not look.
+        out.push(Shaped { glyph: if g.id < f.glyphs { g.id } else { 0 }, cluster: g.cluster, x: q.x.to_f32() * em, y: q.y.to_f32() * em, advance: (if p.column { q.ay } else { q.ax }).to_f32() * em })
     }
 }
 fn Run.mirror(mut r: Run, f: Face, i: u64) {
@@ -181,8 +223,10 @@ fn Plan.position(p: Plan, f: Face, mut r: Run) {
     let early = p.way == Way.Myanmar || p.way == Way.Use
     let late = !early && p.way != Way.Indic && p.way != Way.Khmer && p.way != Way.Hangul
     if early { r.flatten_marks() }
-    r.work = budget(n)
+    r.tired = r.tired || r.work < 0
+    r.work = r.budget()
     for k in 0..p.places.len() { r.pass(f.gpos, f, p.places[k], p.place_bits.view_of()[k * 16..k * 16 + 16]) }
+    r.tired = r.tired || r.work < 0
     if late { r.flatten_marks() }
     // Nothing to see, nothing to move.
     for i in 0..n {
@@ -194,8 +238,8 @@ fn Plan.position(p: Plan, f: Face, mut r: Run) {
     r.settle()
     if p.column {
         for i in 0..n {
-            r.p[i].x -= f.width(r.g[i].id) / 2
-            r.p[i].y -= f.top(r.g[i].id)
+            r.p[i].x = r.p[i].x.wrapping_sub(f.width(r.g[i].id) / 2)
+            r.p[i].y = r.p[i].y.wrapping_sub(f.top(r.g[i].id))
         }
     }
 }

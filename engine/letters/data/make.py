@@ -71,11 +71,11 @@ def span(t):
     s = set()
     for x in t.split(): a, _, b = x.partition('-'); s.update(range(int(a, 16), int(b or a, 16) + 1))
     return s
-FIX = [('PLACE', '00A0 00D7 2010-2014 2022 25FB-25FE'), ('DOT', '25CC'), ('ZWNJ', '200C'), ('ZWJ', '200D')]
-INDIC = FIX + [('SM', '0953 0954 1CF7'), ('A', '0951 0952 1CD0-1CD2 1CD4-1CE8 1CED 1CF4 1CF8 1CF9 20F0 A8E0-A8F1'), ('SYM', '1CE9-1CEC 1CEE-1CF1 A8F2-A8F7 1CFA'), ('C', '0A72 0A73 1CF5 1CF6'), ('N', '0AFB'), ('REPHA', '0D4E'), ('PLACE', '0980 0C80')]
+FIX = [('PLACE', '0030-0039 00A0 00D7 2010-2014 2022 25FB-25FE'), ('DOT', '25CC'), ('ZWNJ', '200C'), ('ZWJ', '200D')]
+INDIC = FIX + [('SM', '0953 0954'), ('A', '1CF7 0951 0952 1CD0-1CD2 1CD4-1CE8 1CED 1CF4 1CF8 1CF9 20F0 A8E0-A8F1'), ('SYM', '1CE9-1CEC 1CEE-1CF1 A8F2-A8F7 1CFA'), ('C', '0A72 0A73 1CF2 1CF3'), ('CS', '1CF5 1CF6'), ('N', '0AFB 0B55 1133B 1133C'), ('REPHA', '0D4E'), ('PLACE', '0980 0C80 09FC 0D04'), ('V', 'A8FE'), ('M', 'A8FF 0A51')]
 KHMER = FIX + [('C', '1780-17A2'), ('RA', '179A'), ('V', '17A3-17B3'), ('H', '17D2'), ('VPST', '17B6 17BF 17C0 17C4 17C5'), ('VABV', '17B7-17BA 17BE'), ('VBLW', '17BB-17BD'), ('VPRE', '17C1-17C3'), ('ROBAT', '17CC 17C9 17CA'),
         ('XG', '17C6 17CB 17CD-17D1'), ('YG', '17C7 17C8 17DD 17D3'), ('PLACE', '17E0-17E9')]
-MYAN = FIX + [('PLACE', '2015 1040-1049 1090-1099'), ('C', '1000-1020 103F 1050 1051 105A-105D 1061 1065 1066 106E-1070 1075-1081 108E AA60-AA6F AA71-AA76 AA7A A9E0-A9E4 A9E7-A9EF A9FA-A9FE'), ('PLACE', '104E AA74-AA76'), ('RA', '1004 101B 105A'), ('V', '1021-102A 1052-1055'),
+MYAN = FIX + [('PLACE', '2015 1040-1049 1090-1099'), ('C', '1000-1020 103F 1050 1051 105A-105D 1061 1065 1066 106E-1070 1075-1081 108E AA60-AA6F AA71-AA76 AA7A AA7E AA7F A9E0-A9E4 A9E7-A9EF A9FA-A9FE'), ('PLACE', '104E AA74-AA76'), ('RA', '1004 101B 105A'), ('V', '1021-102A 1052-1055'),
         ('AN', '1032 1036'), ('AS', '103A'), ('DB', '1037'), ('H', '1039'), ('MH', '103E 1060'), ('MR', '103C'), ('MW', '103D 1082'), ('MY', '103B 105E 105F'), ('PT', '1063 1064 1069-106D AA7B'),
         ('SM', '1038 1087-108D 108F 109A-109C'), ('VABV', '102D 102E 1033-1035 1071-1074 1085 1086 109D A9E5'), ('VBLW', '102F 1030 1058 1059'), ('VPRE', '1031 1084'), ('VPST', '102B 102C 1056 1057 1062 1067 1068 1083'), ('VS', 'FE00-FE0F')]
 def hand(t):
@@ -99,6 +99,7 @@ def side(base, c, default):
     p = uipc.get(c, 'NA')
     if base == 'V': s = {'Top': 'ABV', 'Top_And_Bottom': 'ABV', 'Top_And_Bottom_And_Right': 'ABV', 'Top_And_Right': 'ABV', 'Bottom': 'BLW', 'Overstruck': 'BLW', 'Bottom_And_Right': 'BLW', 'Right': 'PST',
                          'Left': 'PRE', 'Top_And_Left': 'PRE', 'Top_And_Left_And_Right': 'PRE', 'Left_And_Right': 'PRE'}.get(p, default)
+    elif base == 'M' and p == 'Top_And_Bottom_And_Left': s = 'PRE'
     else: s = {'Top': 'ABV', 'Bottom': 'BLW', 'Overstruck': 'BLW', 'Left': 'PRE', 'Right': 'PST', 'Bottom_And_Left': 'BLW', 'Bottom_And_Right': 'BLW'}.get(p, default)
     return base + s
 def use(c):
@@ -106,6 +107,10 @@ def use(c):
     lo = g == 'Lo'
     if c == 0x34F: return 'CGJ'
     if c == 0x1A60: return 'SAKOT'
+    if c in (0x11302, 0x11303, 0x114C1): return 'VMABV'  # Written on the right, but followed by the signs above.
+    if c in (0xF18, 0xF19): return 'VBLW'
+    if c == 0xF3E: return 'VPST'
+    if c == 0xF3F: return 'VPRE'
     if c == 0xDCA: return 'HVM'
     if 0xFE00 <= c <= 0xFE0F or 0xE0100 <= c <= 0xE01EF or c in (0x180B, 0x180C, 0x180D, 0x180F): return 'VS'
     if c == 0x2060: return 'O'
