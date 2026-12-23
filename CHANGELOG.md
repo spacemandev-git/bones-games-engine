@@ -30,6 +30,20 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `net`: up to 1,024 viewers watch a match through the relay with a watch code that does not lead back to the room (`Online.present`, `net.Watch`). The [README](engine/net/README.md) tells how to run a relay.
 - [27 short recipes](docs/RECIPES.md) for common wishes, each taken from code that is built and tested.
 - Experimental, native only: sun shadows and reflections traced by the graphics card, with [`rays`](engine/rays/README.md) and a wgpu-native you build yourself: [docs/RAY_TRACING.md](docs/RAY_TRACING.md).
+- `gfx`: levels of detail. `Batch.add_levels` draws a model with fewer triangles the smaller it is on screen, and as a picture at the far end; `Batch` also draws morph targets and models with several skeletons.
+- `gfx`: `Environment.roofs` keeps sky light out of houses, `Light.room` keeps a lamp's light inside its walls, and parts that glow no longer shade their own lamp.
+- [`globe`](engine/globe/README.md): a whole planet, from orbit down to the grass, over a height map of your own or the Earth's.
+- Worlds without a border: `Frame.rebase` and `sky.View.east`/`south` let a game move its origin while light, shadows and clouds stay where they are.
+- `gi`: light settles in about 8 frames after a start or a cut; `Gi.stir` says that much has changed at once.
+- `sky`: falling rain and snow (`Sky.draw_rain`, `Weather.SNOW`) and lightning with a bolt you can see.
+- `water`: breakers curl over and land, wakes reach 256 m, and `Water.spray` tells where water flies. `fluid`: `Liquid.mesh` turns a splash into a mesh.
+- `town`: attics, a great tower to climb, stairs wide enough to walk. `city`: shops to walk into, courtyards, cars that drive to places and never touch at junctions.
+- `terrain`: islands that join into an archipelago, and maps from heights made elsewhere (`over`). `vgeo`: copies can be stretched, meshes dropped.
+- `logic`: `Actions.tap`, so buttons on the screen leave the keys working. `nav`: `Crowd.place` for cuts and loaded games. `anim`: `Walker.follow` climbs stairs smoothly.
+- For films: movement between ticks (`Batch.between`, `Drape.between`, `Vfx.look_back`), sharper shadow maps (`set_shadow_size`, `set_lamp_size`), pictures drawn up to twice as large (`Post.scale`), and `Stage.steady`, which keeps the quality.
+- `stage`: `exposure`, `shadows` and your own `lights`.
+- Two larger games to play and read: Lantern Eve (`games/village`), an evening in a village, and The Last Lamps (`games/voyage`), a ship between islands in a storm.
+- `BONES_TIMES=1` prints what every GPU pass of a native game cost.
 
 ### Changed
 - `net` speaks protocol 2: old and new games cannot play together, and an old relay does not fit. Build the relay again, put it up, and give all players the new game.
@@ -38,16 +52,27 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Linux releases from `tools/pack.sh` start on every system with glibc 2.31 or newer, not only on ones as new as yours. Run `tools/fetch-native.sh` once more before you pack: it fetches what this needs.
 - `vfx`: smoke throws a soft shadow of the sun on the scene and is lit by the glow of other effects. Look at your effects again: scenes with much smoke become darker below it.
 - Errors about a wrong buffer, texture or pipeline name the kind of thing that was expected.
+- `gfx`: lamps cast shadows in every demo now. If your game loops over `0..gfx.CASCADES`, loop over `frame.shadows()` instead to get them; give lamps that only tint `shadow: false`.
+- `gfx`: glass with `alpha: .Blend` is a thin wall that shows what is inside it. Leave `.Blend` out for solid glass that bends light.
+- `gfx`: its GPU timers take slots 24 to 60 too, and `sky` 19 to 23. Move timers of your own to 4 to 15.
+- Model recipes: a `loft` with a negative size, or with an empty section in the middle, is refused; it used to give a wrong shape. For a line of points use `pipe`.
 
 ### Fixed
 - `anim`: held feet roll over heel and ball instead of sliding (5 mm a step, was 56), feet no longer jump between walk and run, paws no longer drag in fast gaits, and distant people in crowds move evenly.
 - `sky`: far clouds no longer flicker in front of trees at dusk, and puddles mirror whole clouds.
 - `seq`: a `Group` shot no longer drifts to its default distance.
 - Native games: writing a file makes its missing folders.
+- Model recipes: `ground=no` means no. A `param` or loop variable that hides a material (`param paint=0.3`, then `mat=paint`) is named in the error, as is a length given beside `from` and `to`.
+
+- `mixer`: an unknown tone in a sound recipe is an error instead of silence.
+- `foliage`: flowers keep their shape further away on large pictures.
+- Demos: no slit of sky under the islands of Isle, no holes in the mist of Jungle, no sky in the puddles beside the walls of Ruins.
 
 ### Faster
 - `net`: snapshots for players in a crowd take less than half the time.
 - Pictures and tests of native games compile only the shaders they use, and keep them between runs on macOS.
+- Light, shadows and cut-out leaves cost a quarter to a third less on the GPU, and far shadows of the sun are redrawn less often.
+- `water`, `sky`, `vgeo`, `fluid`, `town` and `city` cost less in every scene; streets take about half the GPU time they did.
 
 ## [0.1.0] - 2026-12-22
 
