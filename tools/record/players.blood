@@ -1,0 +1,596 @@
+namespace record
+
+/// Who plays. `random` holds keys for random times, `explore` seeks places nobody has been, `goals` walks to what the game
+/// marks, `mix` switches between them, errs and stands still, `file` plays what is given, `yours` asks another program.
+@derive(Copy, Eq, std.Json) pub enum Kind { Random, Explore, Goals, Mix, File, Yours }
+pub fn Kind.parse(t: str) -> Option<Kind> {
+    for k in KINDS { if k.name() == t { return .Some(k) } }
+    .None
+}
+const KINDS: [Kind; 6] = [Kind.Random, Kind.Explore, Kind.Goals, Kind.Mix, Kind.File, Kind.Yours]
+pub fn Kind.name(k: Kind) -> str { match k { .Random => "random", .Explore => "explore", .Goals => "goals", .Mix => "mix", .File => "file", .Yours => "yours" } }
+
+/// One player for one episode. It sees what the game tells about itself, and every choice comes from its dice.
+pub struct Player {
+    kind: Kind
+    model: Model
+    dice: Dice
+    finder: Finder
+    /// Ticks between two decisions, and the size of the picture the pointer moves over.
+    every: u64
+    w: f64
+    h: f64
+    bounds: Vec<f64> = []
+    /// Keys held, each until its tick.
+    held: Vec<(u64, u64)> = []
+    next_key: u64 = 0
+    /// When a vehicle was last seen rolling.
+    moved_at: u64 = 0
+    /// How fast the view swings now and shall swing, in radians a tick; when to choose again; how far up it looks.
+    swing: f64 = 0.0
+    swing_to: f64 = 0.0
+    swing_until: u64 = 0
+    pitch: f64 = 0.0
+    pitch_to: f64 = 0.0
+    /// How far beside its way it looks.
+    aside: f64 = 0.0
+    aside_until: u64 = 0
+    /// The pointer, where it goes, and how long its button stays down.
+    at: Spot = Spot {}
+    at_to: Spot = Spot {}
+    click_until: u64 = 0
+    /// Where it goes, the marker it is, and when it gives up.
+    target: Option<Spot> = Option.None
+    goal: str = ""
+    until: u64 = 0
+    done: Vec<(str, Spot)> = []
+    /// At a goal: since when it tries its hands.
+    trying: Option<u64> = Option.None
+    leg: u64 = 0
+    legs: Vec<Spot> = []
+    /// A marker the game shall say the way to; the caller asks and clears it.
+    asks: str = ""
+    run_until: u64 = 0
+    last: Option<State> = Option.None
+    /// Where it began, and whether it has got away from there.
+    origin: Spot = Spot {}
+    off: bool = false
+    /// What `mix` is at, until when, and the wrong key it holds.
+    mood: Kind = Kind.Explore
+    rest: bool = false
+    mood_until: u64 = 0
+    slip: u64 = 0
+    slip_until: u64 = 0
+    height: Option<f64> = Option.None
+    /// Metres a tick this driver likes.
+    pace: f64 = 0.0
+    script: Vec<Event> = []
+    line: u64 = 0
+}
+pub fn Player.new(kind: Kind, model: Model, seed: u64, every: u64, w: f64, h: f64, bounds: Vec<f64>) -> Player {
+    let cell = model.cell()
+    Player { kind, model: model.clone(), dice: Dice.new(seed, 0x706c61), finder: Finder.new(cell), every, w, h, bounds: bounds.clone(), at: Spot { x: w / 2.0, y: h / 2.0 }, at_to: Spot { x: w / 2.0, y: h / 2.0 } }
+}
+/// The width of the squares it thinks in: about a third of a second at full speed.
+pub fn Model.cell(m: Model) -> f64 { std.num.min(std.num.max(std.f64.round(m.speed * 60.0 * 0.35 * 2.0) / 2.0, 1.0), 40.0) }
+
+/// Keys a player may use. Those that put it back or change the camera would end the episode.
+fn usable(c: Control) -> bool { c.role != .Never && !unlikely(c.name) }
+
+pub fn Player.wish(mut p: Player, s: State, world: Atlas, own: Atlas, tick: u64) -> Wish {
+    if p.last.is_none() {
+        p.origin = s.player ?? Spot {}
+        // Others were lost there (a car is lost by how it drives, not by the place). Now and then somebody goes and looks all the same.
+        if p.model.style != .Steer && !p.model.side() { for k in world.deadly.keys_view() { if p.dice.chance(0.85) && p.finder.cell * 2.0 < p.origin.flat(middle(square_of(k), p.finder.cell)) { let _ = p.finder.blocked.insert(k) } } }
+    }
+    let w = match p.kind {
+        .Random => p.random(world, tick)
+        .Explore => p.explore(s, world, own, tick)
+        .Goals => p.goals(s, world, own, tick)
+        .Mix => p.mix(s, world, own, tick)
+        .File => p.file(tick)
+        .Yours => Wish {}
+    }
+    p.last = .Some(s.clone())
+    w
+}
+
+// ---- random -----------------------------------------------------------------------------------------------------------
+
+fn Player.random(mut p: Player, world: Atlas, tick: u64) -> Wish {
+    p.held = [k for k in p.held if k.1 > tick]
+    if tick >= p.next_key && p.held.len() < 3 {
+        let weights: Vec<f64> = []
+        let steer = p.model.style == .Steer
+        for c in p.model.controls {
+            let taken = p.held.any({ k => k.0 == c.key })
+            weights.push(if taken || !usable(c) { 0.0 } else { match c.role {
+                .Move => if c.ahead > big(c.right) { if steer { 9.0 } else { 4.0 } } else if steer { 1.0 } else { 2.0 }
+                .Turn => 2.5
+                .Climb => 2.0
+                .Hold => 1.0
+                .Jump => 0.8
+                _ => 0.6
+            } })
+        }
+        // Keys seldom held in the data set so far come up more often.
+        for i in 0..weights.len() { weights[i] *= p.rare(world, p.model.controls[i].key) }
+        let sum: f64 = 0.0
+        for x in weights { sum += x }
+        if sum > 0.0 {
+            let c = p.model.controls[p.dice.weighted(weights)].clone()
+            let ahead = c.role == .Move && c.ahead > big(c.right)
+            let mid: f64 = match c.role { .Move => if ahead && steer { 240.0 } else if ahead { 80.0 } else { 40.0 }, .Turn => 25.0, .Climb => 25.0, .Hold => 60.0, _ => 7.0 }
+            p.held.push((c.key, tick + std.num.max(p.dice.span(mid).to_u64(), p.every)))
+        }
+        p.next_key = tick + p.dice.span(18.0).to_u64()
+    }
+    let w = Wish { keys: [k.0 for k in p.held] }
+    p.sweep(mut w, tick)
+    w
+}
+/// 1 for a key used as much as the others, up to 3 for one hardly used.
+fn Player.rare(p: Player, world: Atlas, key: u64) -> f64 {
+    let sum: f64 = 1.0
+    for c in p.model.controls { if usable(c) { sum += (world.keys.lookup(c.key) ?? 0).to_f64() } }
+    let share = (world.keys.lookup(key) ?? 0).to_f64() / sum * p.model.controls.len().to_f64()
+    1.0 + 2.0 / (1.0 + 8.0 * share)
+}
+/// The mouse in smooth sweeps; now and then its button.
+fn Player.sweep(mut p: Player, mut w: Wish, tick: u64) {
+    if p.pointing() { return p.point(mut w, tick) }
+    if !p.model.looks { return }
+    if tick >= p.swing_until {
+        p.swing_to = if p.dice.chance(0.35) { 0.0 } else { p.dice.between(-0.035, 0.035) }
+        p.pitch_to = p.dice.between(-0.3, 0.3)
+        p.swing_until = tick + p.dice.span(45.0).to_u64()
+    }
+    p.swing += (p.swing_to - p.swing) * p.ease(8.0)
+    p.look(mut w, p.swing * p.every.to_f64())
+    p.fire(mut w, tick, 0.004)
+}
+/// How much of a gap closes until the next decision, for one that closes with this many ticks.
+fn Player.ease(p: Player, ticks: f64) -> f64 { 1.0 - std.f64.exp(-(p.every.to_f64()) / ticks) }
+/// Turns the view by this much to the left, and nods towards the pitch it wants.
+fn Player.look(mut p: Player, mut w: Wish, turn: f64) {
+    let scale = if big(p.model.mouse) > 0.0001 { p.model.mouse } else { -0.0024 }
+    w.dx = turn / scale
+    let nod = (p.pitch_to - p.pitch) * p.ease(20.0)
+    p.pitch += nod
+    w.dy = -nod / big(scale)
+}
+fn Player.fire(mut p: Player, mut w: Wish, tick: u64, often: f64) {
+    if tick >= p.click_until && p.dice.chance(often * p.every.to_f64()) { p.click_until = tick + std.num.max(p.dice.span(9.0).to_u64(), 1) }
+    w.button = tick < p.click_until
+}
+fn Player.pointing(p: Player) -> bool { p.model.points }
+/// The pointer glides from place to place and clicks there: for games that are played by pointing.
+fn Player.point(mut p: Player, mut w: Wish, tick: u64) {
+    if tick >= p.swing_until {
+        if p.swing_until > 0 { p.click_until = tick + std.num.max(p.dice.span(if p.dice.chance(0.3) { 50.0 } else { 7.0 }).to_u64(), 1) }
+        let (a, b) = (p.dice.unit() + p.dice.unit(), p.dice.unit() + p.dice.unit())
+        p.at_to = Spot { x: p.w * (0.05 + 0.45 * a), y: p.h * (0.05 + 0.45 * b) }
+        p.swing_until = tick + 15 + p.dice.span(40.0).to_u64()
+    }
+    w.button = tick < p.click_until
+    if !w.button || p.click_until > tick + 20 {
+        p.glide(p.at_to, 7.0)
+    }
+    w.at = .Some((p.at.x, p.at.y))
+}
+fn Player.glide(mut p: Player, to: Spot, ticks: f64) {
+    let e = p.ease(ticks)
+    p.at.x += (to.x - p.at.x) * e
+    p.at.y += (to.y - p.at.y) * e
+}
+/// Points and clicks so that the player walks there, in games where a click on the ground does that.
+fn Player.point_at(mut p: Player, mut w: Wish, here: Spot, to: Spot, tick: u64) {
+    if p.model.click_right.len() < 2 || p.model.click_up.len() < 2 { return p.point(mut w, tick) }
+    let (a, b) = ((p.model.click_right[0], p.model.click_right[1]), (p.model.click_up[0], p.model.click_up[1]))
+    let (dx, dz) = (to.x - here.x, to.z - here.z)
+    let det = a.0 * b.1 - a.1 * b.0
+    if big(det) < 1.0e-9 { return p.point(mut w, tick) }
+    let (u, v) = ((dx * b.1 - dz * b.0) / det, (a.0 * dz - a.1 * dx) / det)
+    let far = std.num.max(size(u, v), 0.000001)
+    let r = std.num.min(far, 0.32)
+    p.glide(Spot { x: p.w * 0.5 + u / far * r * p.h, y: p.h * 0.5 - v / far * r * p.h }, 5.0)
+    w.at = .Some((p.at.x, p.at.y))
+    if tick >= p.swing_until {
+        p.click_until = tick + 6
+        p.swing_until = tick + 20 + p.dice.span(25.0).to_u64()
+    }
+    w.button = tick < p.click_until
+}
+
+// ---- getting about ----------------------------------------------------------------------------------------------------
+
+/// Keys and mouse that bring the player nearer to `to`.
+fn Player.walk(mut p: Player, mut w: Wish, s: State, here: Spot, to: Spot, tick: u64) {
+    if p.model.points { return p.point_at(mut w, here, to, tick) }
+    if p.model.style == .Steer { return p.steer(mut w, s, here, to, tick) }
+    let ahead = yaw_to(here, to)
+    if p.model.looks {
+        if tick >= p.aside_until {
+            p.aside = if p.dice.chance(0.5) { 0.0 } else { p.dice.between(-1.1, 1.1) }
+            p.pitch_to = p.dice.between(-0.25, 0.2)
+            p.aside_until = tick + p.dice.span(70.0).to_u64()
+        }
+        let gap = wrap(ahead + p.aside - (s.heading ?? s.yaw))
+        // As quick as a hand turns a mouse, no quicker.
+        let most = 0.055 * p.every.to_f64()
+        p.look(mut w, std.num.max(std.num.min(gap * p.ease(14.0), most), -most))
+    }
+    let (x, y) = local(to.x - here.x, to.z - here.z, p.model.yaw(s))
+    let far = std.num.max(size(x, y), 0.001)
+    let best: f64 = 0.5
+    let keys: Vec<u64> = []
+    let l = p.model.controls
+    for i in 0..l.len() { if l[i].role == .Move && usable(l[i]) { for j in i..l.len() { if l[j].role == .Move && usable(l[j]) {
+        let (r, a) = if i == j { (l[i].right, l[i].ahead) } else { (l[i].right + l[j].right, l[i].ahead + l[j].ahead) }
+        let v = size(r, a)
+        // Two keys only when they are clearly better than one, and never two that work against each other.
+        if v < p.model.speed * 0.2 { continue }
+        let fit = (r * x + a * y) / (v * far) - if i == j { 0.0 } else { 0.03 }
+        if fit > best {
+            best = fit
+            keys = if i == j { [l[i].key] } else { [l[i].key, l[j].key] }
+        }
+    } } } }
+    // Nothing leads there, as in games seen from the side: whatever leads nearest.
+    if keys.is_empty() { for c in l { if c.role == .Move && usable(c) && (c.right * x + c.ahead * y) / std.num.max(size(c.right, c.ahead), 0.001) > 0.15 * far { keys = [c.key] } } }
+    // A run now and then.
+    if tick >= p.run_until + 120 && p.dice.chance(0.01 * p.every.to_f64()) { p.run_until = tick + p.dice.span(100.0).to_u64() }
+    if tick < p.run_until { for c in l { if c.role == .Hold && usable(c) { let n = std.text.ascii_lower_str(c.name); if n.contains("run") || n.contains("sprint") { keys.push(c.key) } } } }
+    for k in keys { w.keys.push(k) }
+}
+/// The key for a purpose that is best at it.
+fn Player.best(p: Player, role: Role, worth: |Control| -> f64) -> Option<u64> {
+    let (top, out) = (0.0f64, Option<u64>.None)
+    for c in p.model.controls { if c.role == role && usable(c) {
+        let v = worth(c)
+        if v > top {
+            top = v
+            out = .Some(c.key)
+        }
+    } }
+    out
+}
+fn named_back(name: str) -> bool {
+    let n = std.text.ascii_lower_str(name)
+    !n.contains("hand") && (n.contains("brake") || n.contains("back") || n.contains("reverse"))
+}
+/// Vehicles: hold the pedal, turn towards the target ahead of time, back out of dead ends. Aircraft also keep their height.
+fn Player.steer(mut p: Player, mut w: Wish, s: State, here: Spot, to: Spot, tick: u64) {
+    let spin: f64 = 0.0
+    let speed: f64 = 0.0
+    if p.last is .Some(b) {
+        spin = wrap(p.model.yaw(s) - p.model.yaw(b)) / p.every.to_f64()
+        if b.player is .Some(q) { speed = here.flat(q) / p.every.to_f64() }
+    }
+    let gap = wrap(yaw_to(here, to) + p.aside - p.model.yaw(s))
+    if tick >= p.aside_until {
+        // Nobody drives a perfect line.
+        p.aside = p.dice.between(-0.12, 0.12)
+        p.aside_until = tick + p.dice.span(80.0).to_u64()
+    }
+    let soon = gap - spin * 14.0
+    let backing = tick < p.finder.back_until
+    let left = if backing { p.finder.back_turn } else { soon > 0.0 }
+    if backing || big(soon) > 0.09 {
+        let k = if left { p.best(.Turn, |c| c.turn) } else { p.best(.Turn, |c| -c.turn) }
+        if k is .Some(x) { w.keys.push(x) }
+    }
+    let go = p.best(.Move, |c| c.ahead)
+    let back = p.best(.Move, |c| -c.ahead)
+    // From a stand a brake does nothing for a while, and its use is not seen when the keys are tried.
+    if back.is_none() { for c in p.model.controls { if named_back(c.name) && usable(c) { back = .Some(c.key) } } }
+    if speed > p.model.speed * 0.04 || backing || !p.off || p.model.flies { p.moved_at = tick } else if tick > p.moved_at + 50 {
+        // Something stands in the way. Some games soon take a car that does not get on off the road.
+        p.finder.back_until = tick + 70 + p.dice.below(50)
+        p.finder.back_turn = soon < 0.0
+        p.finder.mark_at = p.finder.back_until
+    }
+    if p.pace == 0.0 { p.pace = p.model.speed * p.dice.between(0.5, 1.1) }
+    if backing { if back is .Some(x) { w.keys.push(x) } } else if p.model.flies { if go is .Some(x) { w.keys.push(x) } } else {
+        // No faster than the wheel can still turn it onto the target, and each driver has a pace of their own.
+        let bend: f64 = 0.0
+        for c in p.model.controls { if c.role == .Turn { bend = std.num.max(bend, big(c.turn)) } }
+        let side = std.num.max(big(std.f64.sin(gap)), if big(gap) > std.f64.PI / 2.0 { 1.0 } else { 0.05 })
+        let most = std.num.min(p.pace, std.num.max(0.8 * bend * here.flat(to) / (2.0 * side), p.model.speed * 0.3))
+        if speed < most { if go is .Some(x) { w.keys.push(x) } } else if speed > most * 1.25 { if back is .Some(x) { w.keys.push(x) } }
+    }
+    if p.model.flies {
+        if p.height.is_none() { p.height = .Some(here.y) }
+        let want = p.height ?? here.y
+        let rate: f64 = 0.0
+        if p.last is .Some(b) { if b.player is .Some(q) { rate = (here.y - q.y) / p.every.to_f64() } }
+        let off = want - here.y - rate * 45.0
+        let k = if off > 4.0 { p.best(.Climb, |c| c.rise) } else if off < -6.0 { p.best(.Climb, |c| -c.rise) } else { Option<u64>.None }
+        if k is .Some(x) { w.keys.push(x) }
+    }
+}
+/// Notices when it does not get on: remembers what is in the way, jumps, backs out, and at last gives the target up.
+fn Player.stuck(mut p: Player, mut w: Wish, here: Spot, next: Spot, tick: u64) {
+    let f = p.finder.mark
+    let slow = p.model.style == .Steer
+    let look: u64 = if slow { 150 } else { 30 }
+    // Before the lights of a race turn green nothing gets on.
+    if !p.off { if here.flat(p.origin) > p.model.speed * 25.0 || tick > 500 { p.off = true } else {
+        p.finder.mark = here
+        p.finder.mark_at = tick
+        return
+    } }
+    if tick < p.finder.mark_at + look { return }
+    let little = here.flat(f) < p.model.speed * look.to_f64() * if slow { 0.12 } else { 0.25 }
+    let fresh = tick > p.finder.mark_at + look * 2
+    p.finder.mark = here
+    p.finder.mark_at = tick
+    if fresh || !little || tick < p.finder.back_until || p.model.flies { return }
+    p.finder.bumps += 1
+    if slow {
+        p.finder.back_until = tick + 60 + p.dice.below(60)
+        p.finder.back_turn = p.dice.chance(0.5)
+        // Getting going again takes a while.
+        p.finder.mark_at = p.finder.back_until
+        if p.finder.bumps < 3 { return }
+    }
+    if p.finder.bumps % 2 == 1 { if p.best(.Jump, |c| big(c.rise) + 0.01) is .Some(k) {
+        p.held.push((k, tick + 12))
+        return
+    } }
+    p.finder.wall(here, next)
+    if p.finder.bumps > 6 { p.drop_target() }
+}
+fn Player.drop_target(mut p: Player) {
+    if !p.goal.is_empty() { p.done.push((p.goal.clone(), p.target ?? Spot {})) }
+    p.target = .None
+    p.goal = ""
+    p.asks = "-"
+    p.trying = .None
+    p.finder.bumps = 0
+    p.finder.path.clear()
+}
+/// Taps that are still going on, and new ones now and then.
+fn Player.taps(mut p: Player, mut w: Wish, world: Atlas, tick: u64, often: f64) {
+    p.held = [k for k in p.held if k.1 > tick]
+    if p.held.is_empty() && p.dice.chance(often * p.every.to_f64()) {
+        let l: Vec<u64> = [c.key for c in p.model.controls if usable(c) && (c.role == .Tap || c.role == .Jump || c.role == .Hold)]
+        let weights: Vec<f64> = [p.rare(world, k) for k in l]
+        if !l.is_empty() { p.held.push((l[p.dice.weighted(weights)], tick + std.num.max(p.dice.span(9.0).to_u64(), p.every))) }
+    }
+    for k in p.held { if !w.keys.contains(k.0) { w.keys.push(k.0) } }
+}
+
+// ---- explore ----------------------------------------------------------------------------------------------------------
+
+fn Player.inside(p: Player, q: Spot) -> bool {
+    let b = p.bounds
+    b.len() < 6 || b[3] - b[0] < 1.0 || q.x > b[0] && q.x < b[3] && q.z > b[2] && q.z < b[5]
+}
+/// Seen from the side the world is a line: more often on than back.
+fn Player.along(mut p: Player, s: State, here: Spot, world: Atlas, far: f64) -> Spot {
+    let r = p.model.controls[0].clone()
+    for c in p.model.controls { if c.role == .Move && big(c.right) > big(r.right) { r = c.clone() } }
+    let a = p.model.yaw(s)
+    let on = if p.dice.chance(0.6) { 1.0 } else { -1.0 }
+    let (x, z) = (std.f64.cos(a) * on, -std.f64.sin(a) * on)
+    // The end of the world, where many fell and nobody ever came further: the other way.
+    let n = (far / p.finder.cell).to_u64() + 1
+    for i in 0..n {
+        let l = [id(square(here.x + x * p.finder.cell * (i + j).to_f64(), here.z + z * p.finder.cell * (i + j).to_f64(), p.finder.cell)) for j in 0..4u64]
+        if (world.deadly.lookup(l[0]) ?? 0) >= 3 && !world.seen.contains(l[2]) && !world.seen.contains(l[3]) {
+            x = -x
+            z = -z
+            break
+        }
+    }
+    Spot { x: here.x + x * far, y: here.y, z: here.z + z * far }
+}
+/// A place worth going to: seldom visited in the whole data set, not yet in this episode, and not too far.
+fn Player.unseen(mut p: Player, s: State, here: Spot, world: Atlas, own: Atlas) -> Spot {
+    let cell = p.finder.cell
+    let yaw = p.model.yaw(s)
+    let best = here
+    let top: f64 = -1.0e30
+    let known = world.seen.keys_view()
+    let thin = !known.is_empty() && p.dice.chance(0.33)
+    for _ in 0..24u32 {
+        let q = here
+        if thin { q = middle(square_of(known[p.dice.below(known.len())]), cell) } else {
+            let a = yaw + (p.dice.unit() + p.dice.unit() - 1.0) * if p.model.style == .Steer { 1.6 } else { std.f64.PI }
+            let far = cell * p.dice.between(4.0, 25.0)
+            q = Spot { x: here.x - std.f64.sin(a) * far, y: here.y, z: here.z - std.f64.cos(a) * far }
+            if p.model.side() { q = p.along(s, here, world, far) }
+        }
+        if !p.inside(q) || !p.finder.free(square(q.x, q.z, cell)) { continue }
+        let v = 1.0 / (1.0 + world.visits(q).to_f64()) + 1.0 / (1.0 + 3.0 * own.visits(q).to_f64()) - here.flat(q) / cell * if thin { 0.02 } else { 0.008 }
+        if v > top {
+            top = v
+            best = q
+        }
+    }
+    best
+}
+fn Player.explore(mut p: Player, s: State, world: Atlas, own: Atlas, tick: u64) -> Wish {
+    let .Some(here) = s.player else { return p.random(world, tick) }
+    if p.model.style == .Still && !p.model.points { return p.random(world, tick) }
+    // Behind a wheel the ways are where the game wants one to go: mostly there, and off them now and then.
+    if p.model.style == .Steer && p.kind == .Explore {
+        if tick >= p.mood_until {
+            // Off the road most games soon put a car back, and that ends the episode.
+            let on = !s.markers.is_empty() && p.dice.chance(0.85)
+            p.mood_until = tick + if on { p.dice.between(400.0, 1200.0) } else { p.dice.between(100.0, 300.0) }.to_u64()
+            if on != (p.mood == .Goals) { p.drop_target() }
+            p.mood = if on { .Goals } else { .Explore }
+        }
+        if p.mood == .Goals { return p.goals(s, world, own, tick) }
+    }
+    let w = Wish {}
+    let near = if p.target is .Some(t) { here.flat(t) < p.finder.cell * if p.model.style == .Steer { 2.0 } else { 0.9 } } else { true }
+    if near || tick >= p.until {
+        p.drop_target()
+        let to = p.unseen(s, here, world, own)
+        p.target = .Some(to)
+        p.until = tick + 240 + (here.flat(to) / std.num.max(p.model.speed, 0.01) * 2.0).to_u64()
+    }
+    p.go(mut w, s, here, world, own, tick)
+    p.taps(mut w, world, tick, 0.002)
+    if p.model.looks { p.fire(mut w, tick, 0.0008) }
+    w
+}
+/// One step on the way to the target.
+fn Player.go(mut p: Player, mut w: Wish, s: State, here: Spot, world: Atlas, own: Atlas, tick: u64) {
+    let to = p.target ?? here
+    let next = to
+    if s.way.len() > 1 && !p.goal.is_empty() {
+        // The way the game gives, corner by corner; it is given anew about twice a second.
+        if s.way.len() != p.legs.len() || s.way[0].flat(p.legs[0]) > 0.01 {
+            p.legs = s.way.clone()
+            p.leg = 1
+        }
+        let reach = if p.model.style == .Steer { p.finder.cell * 1.6 } else { std.num.max(p.finder.cell * 0.6, 0.7) }
+        while p.leg + 1 < p.legs.len() && p.legs[p.leg].flat(here) < reach { p.leg += 1 }
+        next = p.legs[p.leg]
+    } else if !p.model.flies && !(p.model.style == .Steer && p.finder.clear(here, to)) { next = p.finder.next(own, here, to, tick) }
+    if p.model.side() {
+        p.hop(here, to, world, tick)
+        next = to
+    }
+    p.stuck(mut w, here, next, tick)
+    p.walk(mut w, s, here, next, tick)
+}
+
+/// Side view: jumps in the square where others fell, at the last moment or a little before, and else often enough to find out what is up there.
+fn Player.hop(mut p: Player, here: Spot, to: Spot, world: Atlas, tick: u64) {
+    if tick < p.next_key { return }
+    let .Some(k) = p.best(.Jump, |c| big(c.rise) + 0.01) else { return }
+    let d = std.num.max(here.flat(to), 0.001)
+    let fell = false
+    for step in [0.0f64, 0.15] {
+        let q = Spot { x: here.x + (to.x - here.x) / d * step * p.finder.cell, z: here.z + (to.z - here.z) / d * step * p.finder.cell }
+        if world.deadly.contains(id(square(q.x, q.z, p.finder.cell))) { fell = true }
+    }
+    if fell && p.dice.chance(0.12 * p.every.to_f64()) || !fell && to.y > here.y + 1.0 && d < p.finder.cell * 6.0 || !fell && p.dice.chance(0.012 * p.every.to_f64()) {
+        // A long press jumps far in most games.
+        p.held.push((k, tick + 18 + p.dice.below(20)))
+        p.next_key = tick + 45
+    }
+}
+
+// ---- goals ------------------------------------------------------------------------------------------------------------
+
+/// The next marker to go to: goals not met yet first, among them those seldom met in the whole data set, then what is near.
+fn Player.wanted(mut p: Player, s: State, here: Spot, world: Atlas) -> Option<(str, Spot)> {
+    let best = Option<(str, Spot)>.None
+    let top: f64 = -1.0e30
+    for m in s.markers {
+        if p.done.any({ d => d.0 == m.name && d.1.flat(m.at) < p.finder.cell }) { continue }
+        let v = p.dice.unit() - here.flat(m.at) / (p.finder.cell * 40.0)
+        for g in s.goals { if g.0 == m.name || m.name.starts_with(g.0) || g.0.starts_with(m.name) { v += if g.1 { -1.5 } else { 1.0 + 1.0 / (1.0 + (world.goals.lookup(g.0) ?? 0).to_f64()) } } }
+        if v > top {
+            top = v
+            best = .Some((m.name.clone(), m.at))
+        }
+    }
+    best
+}
+const TRY: u64 = 24
+fn Player.goals(mut p: Player, s: State, world: Atlas, own: Atlas, tick: u64) -> Wish {
+    let .Some(here) = s.player else { return p.random(world, tick) }
+    if p.model.style == .Still && !p.model.points { return p.random(world, tick) }
+    if p.goal.is_empty() || tick >= p.until {
+        if !p.goal.is_empty() { p.drop_target() }
+        let .Some(m) = p.wanted(s, here, world) else {
+            p.mood = .Explore
+            return p.explore(s, world, own, tick)
+        }
+        p.target = .Some(m.1)
+        p.goal = m.0.clone()
+        p.asks = m.0.clone()
+        p.until = tick + 1200 + (here.flat(m.1) / std.num.max(p.model.speed, 0.01) * 2.5).to_u64()
+    }
+    let w = Wish {}
+    // Markers move, and vanish when they are done with.
+    let .Some(at) = s.marker(p.goal) else {
+        p.drop_target()
+        return w
+    }
+    let moved = if p.target is .Some(t) { t.flat(at) > p.finder.cell * 3.0 } else { false }
+    p.target = .Some(at)
+    let reach = if p.model.style == .Steer { p.finder.cell * 1.2 } else { 1.7 }
+    if p.trying is .Some(since) {
+        // There. If being there was not enough, hands may do it: each key in turn.
+        let l: Vec<u64> = [c.key for c in p.model.controls if usable(c) && (c.role == .Tap || c.role == .Hold || c.role == .Jump)]
+        let i = (tick - since) / TRY
+        if moved || i >= l.len() || p.met(s) || p.model.style == .Steer {
+            p.drop_target()
+            return w
+        }
+        if (tick - since) % TRY < TRY / 2 { w.keys.push(l[i]) }
+        return w
+    }
+    if here.flat(at) < reach {
+        p.trying = .Some(tick)
+        return w
+    }
+    p.go(mut w, s, here, world, own, tick)
+    p.taps(mut w, world, tick, 0.0005)
+    w
+}
+/// Something was achieved since the last decision.
+fn Player.met(p: Player, s: State) -> bool {
+    let .Some(b) = p.last else { return false }
+    for g in s.goals { if g.1 && b.goals.any({ x => x.0 == g.0 && !x.1 }) { return true } }
+    false
+}
+
+// ---- mix, file --------------------------------------------------------------------------------------------------------
+
+fn Player.mix(mut p: Player, s: State, world: Atlas, own: Atlas, tick: u64) -> Wish {
+    if tick >= p.mood_until {
+        let i = p.dice.weighted([3.0, 3.0, 1.5, if p.rest { 0.0 } else { 1.2 }])
+        p.rest = i == 3
+        if !p.rest { p.mood = [Kind.Explore, Kind.Goals, Kind.Random][i] }
+        p.mood_until = tick + if p.rest { p.dice.between(50.0, 220.0) } else { p.dice.between(240.0, 900.0) }.to_u64()
+        p.drop_target()
+        p.held.clear()
+    }
+    if p.rest {
+        // Standing still, perhaps looking around.
+        let w = Wish {}
+        if p.model.looks && p.dice.s % 3 != 0 { p.sweep(mut w, tick) }
+        w.button = false
+        return w
+    }
+    let w = match p.mood { .Goals => p.goals(s, world, own, tick), .Random => p.random(world, tick), _ => p.explore(s, world, own, tick) }
+    // A wrong key now and then, let go again as soon as it is noticed.
+    if tick >= p.slip_until && p.dice.chance(0.006 * p.every.to_f64()) {
+        let l: Vec<u64> = [c.key for c in p.model.controls if usable(c)]
+        if !l.is_empty() {
+            p.slip = l[p.dice.below(l.len())]
+            p.slip_until = tick + p.dice.span(14.0).to_u64()
+        }
+    }
+    if tick < p.slip_until && !w.keys.contains(p.slip) { w.keys.push(p.slip) }
+    w
+}
+fn Player.file(mut p: Player, tick: u64) -> Wish {
+    let w = Wish {}
+    while p.line < p.script.len() && p.script[p.line].tick < tick + p.every {
+        w.raw.push(p.script[p.line])
+        p.line += 1
+    }
+    w
+}
+/// Actions out of a file: lines `TICK KIND CODE X Y`, as `BONES_SCRIPT` takes them; `#` starts a remark.
+pub fn read_script(t: str) -> Vec<Event> {
+    let out: Vec<Event> = []
+    for l in t.lines() {
+        let f = [q.clone() for q in l.trim().split(" ") if !q.is_empty()]
+        if f.len() < 3 || f[0].starts_with("#") { continue }
+        let n: Vec<f64> = [std.num.parse_f64(x) ?? 0.0 for x in f]
+        out.push(Event { tick: n[0].to_u64(), kind: n[1].to_u64(), code: n[2].to_u64(), x: if n.len() > 3 { n[3] } else { 0.0 }, y: if n.len() > 4 { n[4] } else { 0.0 } })
+    }
+    out.sort_by_key({ e => e.tick })
+    out
+}

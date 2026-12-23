@@ -17,6 +17,8 @@ tools/bones record sheep_run --hours 0.1 --size 256x256 --fps 20 --out data/shee
 tools/bones record --check data/sheep_run                    does everything fit together?
 python3 docs/world_data.py data/sheep_run                    what is in it, read from outside
 ```
+[tools/record](../tools/record/README.md) explains the players, how to let your own program play, how a run goes on after a stop, and what is left out.
+
 Look at the pictures before you record for days. A set in which every episode shows the same hill teaches one hill.
 
 **Give it variety.** A game that says nothing records the same world each time. One question changes that:
@@ -47,7 +49,7 @@ A shard is a tar file. An episode lies in one shard, its frames in order. Files 
 | File | Type and shape | What it holds |
 | --- | --- | --- |
 | `E000123.actions.npy` | float32, ticks x actions | the input of every tick: with seed and variant, the whole recipe |
-| `E000123.objects.json` | list | `id`, `name`, `class` of every object; `count` when an entry stands for that many numbers, from `id` on |
+| `E000123.objects.json` | list | `id`, `name`, `class` of every object; with `count` n the numbers from `id` to `id + n - 1` are n things of that kind |
 | `E000123-000456.rgb.png` | 8 bits, sRGB | the picture, without interface |
 | `E000123-000456.labels.npz` | a zip file, for `numpy.load` | the arrays below, one for every label |
 | … `depth` | float16, h x w | metres **along the camera's axis**, not along the ray; `inf` where there is only sky |
