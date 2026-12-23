@@ -30,7 +30,7 @@ A GLB with levels of detail (`tools/bones model export X --lods 1,0.3,0.08`) cha
 An edit, in the file or through `Level.edit`, rebuilds only the entities it changed; a problem leaves the last good world standing and is printed.
 
 ## For tools
-The kit declares everything `tools/bones` needs: goals and pickups as markers, controls, bounds, zones for the profiler, commands `restart` and `menu title|play|pause|settings|over`,
+The kit declares everything `tools/bones` needs: goals and pickups as markers, controls, bounds, zones for the profiler (simulate, gather, record, interface, submit), commands `restart` and `menu title|play|pause|settings|over`,
 and the note `interface`: clipped, overlapping, too small or low-contrast widgets of the present screen.
 
 ## Numbers (M4)
@@ -38,6 +38,9 @@ and the note `interface`: clipped, overlapping, too small or low-contrast widget
 | --- | --- |
 | `yard.scene`: 30 things, house, 6 materials | 1.8 s to build (ground 0.8, things 0.7, models 0.25) |
 | `village.scene` after an edit of 2 of its 48 things | 11 ms |
+| start_third at 1920x1080, CPU, median | 2.2 ms: submit 1.5, record 0.3, simulate 0.16, interface 0.04, gather 0.03 |
+| the same, what it draws | 1106 draws, 2.8 M triangles with shadows, 41 passes |
+| the same, GPU | **not known**: other programs held 88 to 100 % of the GPU at every try. Opaque was 8 ms at best; measure again on a quiet machine |
 | start_third in the browser | 6 MB with its files |
 
 ## Limits
