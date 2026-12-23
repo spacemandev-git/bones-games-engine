@@ -12,7 +12,7 @@ typedef struct { WGPURenderPipeline r; WGPUComputePipeline c; } PipeRec;
 typedef struct { WGPUBuffer b; uint64_t size; int done; } Read;
 static WGPUInstance I; static WGPUAdapter A; static WGPUDevice D; static WGPUQueue Q; static WGPUSurface S;
 static WGPUTextureFormat SF; static uint32_t W, H; static char err[4096]; static uint32_t errn, errcount;
-static Read reads[256]; static WGPUQuerySet qs; static WGPUBuffer qres, qmap; static int qstate, has_ts; static uint64_t qused, qpend; static float ms[32];
+static Read reads[256]; static WGPUQuerySet qs; static WGPUBuffer qres, qmap; static int qstate, has_ts; static uint64_t qused, qpend; static float ms[33];  // by slot; last, from the first pass to the last
 static WGPULimits lim;
 
 static uint32_t put(int k, void *v) { Tab *t = &T[k]; if (!v) return 0; if (t->nf) { uint32_t i = t->fr[--t->nf]; t->p[i] = v; return i; }
@@ -65,7 +65,9 @@ void bones_gpu_present(void) { presents++; read_timers(); if (S) { WGPUSurfaceTe
       wgpuCommandEncoderCopyTextureToTexture(e, &a, &b, &x); WGPUCommandBuffer c = wgpuCommandEncoderFinish(e, NULL); wgpuQueueSubmit(Q, 1, &c); wgpuCommandBufferRelease(c); wgpuCommandEncoderRelease(e); wgpuSurfacePresent(S); } else config_surface();
     if (st.texture) wgpuTextureRelease(st.texture); }
   // Without a window nothing paces the game: wait now and then, or a gigabyte of unfinished frames piles up.
-  static unsigned k; wgpuDevicePoll(D, !S && ++k % 4 == 0, NULL); }
+  // BONES_SYNC=1 waits after every picture: one at a time, so that a timer slot holds nothing of its neighbours.
+  static unsigned k; static int sync = -1; if (sync < 0) { const char *e = getenv("BONES_SYNC"); sync = e && *e == '1'; }
+  wgpuDevicePoll(D, !S && (sync || ++k % 4 == 0), NULL); }
 
 uint32_t bones_gpu_caps(uint32_t *o, size_t n) { uint32_t v[] = { 0, has_ts, lim.maxTextureDimension2D, lim.maxStorageBuffersPerShaderStage, (uint32_t)(lim.maxStorageBufferBindingSize > 0xffffffffu ? 0xffffffffu : lim.maxStorageBufferBindingSize), lim.minUniformBufferOffsetAlignment, lim.maxComputeInvocationsPerWorkgroup, wgpuDeviceHasFeature(D, WGPUFeatureName_Float32Filterable), wgpuDeviceHasFeature(D, WGPUFeatureName_TextureCompressionBC), lim.maxStorageTexturesPerShaderStage, lim.maxSampledTexturesPerShaderStage, lim.maxColorAttachments };
   uint32_t k = sizeof v / 4; for (uint32_t i = 0; i < k && i < n; i++) o[i] = v[i]; return k; }
@@ -133,7 +135,9 @@ void bones_gpu_destroy(uint32_t k, uint32_t id) { if (k < 1 || k > 8 || (k == TE
     case PIPE: { PipeRec *r = p; if (r->r) wgpuRenderPipelineRelease(r->r); if (r->c) wgpuComputePipelineRelease(r->c); free(r); break; } }
   Tab *t = &T[k]; t->p[id] = NULL; if (t->nf >= t->cf) { t->cf = t->cf ? t->cf * 2 : 64; t->fr = realloc(t->fr, t->cf * 4); } t->fr[t->nf++] = id; }
 
-static void on_q(WGPUMapAsyncStatus s, WGPUStringView m, void *u, void *v) { if (s == WGPUMapAsyncStatus_Success) { const uint64_t *t = wgpuBufferGetConstMappedRange(qmap, 0, 32 * 256); for (int i = 0; i < 32; i++) if (qpend >> i & 1 && t[i * 32 + 1] >= t[i * 32]) ms[i] = (float)((double)(t[i * 32 + 1] - t[i * 32]) * wgpuQueueGetTimestampPeriod(Q) / 1e6); wgpuBufferUnmap(qmap); } qstate = 0; }
+static void on_q(WGPUMapAsyncStatus s, WGPUStringView m, void *u, void *v) { if (s == WGPUMapAsyncStatus_Success) { const uint64_t *t = wgpuBufferGetConstMappedRange(qmap, 0, 32 * 256); double k = wgpuQueueGetTimestampPeriod(Q) / 1e6; uint64_t lo = UINT64_MAX, hi = 0;
+  for (int i = 0; i < 32; i++) { uint64_t a = t[i * 32], b = t[i * 32 + 1]; if (qpend >> i & 1 && b >= a) { ms[i] = (float)((double)(b - a) * k); if (a < lo) lo = a; if (b > hi) hi = b; } }
+  if (hi > lo) ms[32] = (float)((double)(hi - lo) * k); wgpuBufferUnmap(qmap); } qstate = 0; }
 // Timers of every submit since the last present are read together. Only slots that were written are resolved: Vulkan waits for
 // the others for ever. Resolve offsets must be 256-aligned, so each slot has 256 bytes.
 static void read_timers(void) { if (!qused || qstate) return; WGPUCommandEncoder e = wgpuDeviceCreateCommandEncoder(D, NULL); for (uint32_t i = 0; i < 32; i++) if (qused >> i & 1) wgpuCommandEncoderResolveQuerySet(e, qs, i * 2, 2, qres, i * 256); wgpuCommandEncoderCopyBufferToBuffer(e, qres, 0, qmap, 0, 32 * 256);
@@ -169,7 +173,7 @@ int32_t bones_gpu_submit(const uint32_t *c, size_t n) { const uint32_t *end = c 
   WGPUCommandBuffer b = wgpuCommandEncoderFinish(E, NULL); wgpuCommandEncoderRelease(E); if (!b) return -1; wgpuQueueSubmit(Q, 1, &b); wgpuCommandBufferRelease(b);
   return errcount == e0 ? 0 : -1;
 bad: bones_fail("submit: bad command stream near opcode"); if (R) { wgpuRenderPassEncoderEnd(R); wgpuRenderPassEncoderRelease(R); } if (C) { wgpuComputePassEncoderEnd(C); wgpuComputePassEncoderRelease(C); } wgpuCommandEncoderRelease(E); return -1; }
-uint32_t bones_gpu_timings(float *o, size_t n) { if (!presents) { read_timers(); wgpuDevicePoll(D, 0, NULL); } for (size_t i = 0; i < n && i < 32; i++) o[i] = ms[i]; return has_ts; }
+uint32_t bones_gpu_timings(float *o, size_t n) { if (!presents) { read_timers(); wgpuDevicePoll(D, 0, NULL); } for (size_t i = 0; i < n && i < 33; i++) o[i] = ms[i]; return has_ts; }
 
 static void on_read(WGPUMapAsyncStatus s, WGPUStringView m, void *u, void *v) { ((Read *)u)->done = s == WGPUMapAsyncStatus_Success ? 1 : -1; }
 uint32_t bones_gpu_read(uint32_t buf, uint32_t off, uint32_t size) { WGPUBuffer s = get(BUF, buf); if (!s) return 0; int i = 1; while (i < 256 && reads[i].b) i++; if (i == 256) { bones_fail("read: 255 reads in flight"); return 0; }
