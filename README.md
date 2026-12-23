@@ -85,15 +85,16 @@ The skill is [skills/bones](skills/bones/SKILL.md). It works as plain reading fo
 
 ## The starter game
 
-[`games/starter/starter.blood`](games/starter/starter.blood) is one file of 70 lines: hills, a crate and a glass ball. It has three parts.
+[`games/starter/starter.blood`](games/starter/starter.blood) is one file of 75 lines: hills, a crate and a glass ball. It has three parts.
 
 ```blood
 pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     let a = app.App.open("Bones starter", 1280, 720)
     let f = gfx.Frame.new()                                   // the renderer
+    f.set_sky(gfx.Sky { wgsl: gfx.SKY_PAINTED })              // a cheap sky with clouds
     let b = gfx.Batch.new(f)                                  // holds meshes, draws copies of them
-    let g = geo.Heights.from_fn(129, 1.0) { x, z => (x * 0.11).sin() * (z * 0.09).cos() * 2.5 }
-    let hills = b.add_mesh(g.mesh(), geo.Material { albedo: math.Vec3.new(0.16, 0.30, 0.09), rough: 0.9 })
+    let g = geo.Heights.from_fn(129, 1.0) { x, z => (x * 0.11).sin() * (z * 0.09).cos() * 2.5 + (x * 0.031 + 1.0).sin() * (z * 0.043).sin() * 3.0 }
+    let hills = b.add_mesh(g.mesh(), geo.Material { albedo: math.Vec3.new(0.20, 0.30, 0.07), rough: 0.9 })
     …
 ```
 
