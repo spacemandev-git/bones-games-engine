@@ -12,7 +12,7 @@ pub const EFFECTS: Bus = Bus { id: 2 }
 pub const SPEECH: Bus = Bus { id: 3 }
 pub const AMBIENCE: Bus = Bus { id: 4 }
 const ROOM_A: u64 = 5
-const HISTORY: u64 = 40
+const HISTORY: u64 = 128
 const SLOTS: u64 = 512
 const RECENT: u64 = 4096
 
@@ -75,10 +75,6 @@ struct Stored { name: str, l: Vec<f32> = [], r: Vec<f32> = [], frames: u64 = 0, 
     vu: f32 = 0.0
     f1: f32 = 0.0
     f2: f32 = 0.0
-    lx: f32 = 0.0
-    ly: f32 = 0.0
-    rx: f32 = 0.0
-    ry: f32 = 0.0
 }
 /// Lowers one bus while another speaks.
 @derive(Copy) pub struct Duck {
@@ -118,6 +114,9 @@ pub struct Mixer {
     pub listener: Listener = Listener {}
     /// 0 plain panning for loudspeakers .. 1 a full head model for headphones.
     pub head: f32 = 0.7
+    /// How much the folds of the outer ear colour a sound by where it is, above, below and behind: 0 not at all .. 1 as
+    /// modelled. Straight ahead they change nothing. `head` scales it too.
+    pub folds: f32 = 1.0
     /// Voices mixed at once. Loops beyond it fall silent and come back; one-shots play out unheard.
     pub max_voices: u32 = 64
     /// Samples rendered so far, 48000 a second: the clock `Play.at` counts on.
@@ -128,6 +127,8 @@ pub struct Mixer {
     sounds: Vec<Stored> = []
     slots: Vec<Slot> = []
     past: Vec<f32> = []
+    pinnae: Pinnae
+    ears: Vec<EarFilters>
     nodes: Vec<Node> = []
     order: Vec<u64> = []
     streams: Vec<Stream> = []
@@ -153,7 +154,7 @@ fn node(name: str, parent: u64) -> Node { Node { name: name.clone(), parent, l: 
 /// A mixer with buses master > music, effects, speech, ambience; speech ducks music and ambience, and a limiter guards the end.
 pub fn Mixer.new() -> Mixer {
     let slots: Vec<Slot> = Vec.filled(SLOTS, Slot {})
-    let m = Mixer { outside: Room.outdoors(), slots, past: Vec.filled(SLOTS * HISTORY, 0.0f32), xl: Vec.filled(HISTORY + BLOCK, 0.0f32), xr: Vec.filled(HISTORY + BLOCK, 0.0f32), spare: Vec.filled(BLOCK * 2, 0.0f32), recent: Vec.filled(RECENT, 0.0f32) }
+    let m = Mixer { outside: Room.outdoors(), slots, past: Vec.filled(SLOTS * HISTORY, 0.0f32), pinnae: Pinnae.new(), ears: [EarFilters {} for _ in 0..SLOTS], xl: Vec.filled(HISTORY + BLOCK, 0.0f32), xr: Vec.filled(HISTORY + BLOCK, 0.0f32), spare: Vec.filled(BLOCK * 2, 0.0f32), recent: Vec.filled(RECENT, 0.0f32) }
     for n in ["master", "music", "effects", "speech", "ambience", "room a", "room b"] { m.nodes.push(node(n, 0)) }
     m.sounds.push(Stored { name: "none" })
     m.nodes[MUSIC.id.to_u64()].duck = .Some(Duck { by: SPEECH, amount_db: 8.0 })
@@ -627,7 +628,8 @@ fn Mixer.mix_voice(mut m: Mixer, i: u64) {
             for k in 0..HISTORY { m.xl[k] = m.past[i * HISTORY + k] }
             shape(mut s, e0, e1, gain0, gain1, mut m.xl)
             for k in 0..HISTORY { m.past[i * HISTORY + k] = m.xl[BLOCK + k] }
-            ears(mut s, e0, e1, m.xl, mut m.nodes[s.bus].l, mut m.nodes[s.bus].r)
+            m.ears[i].aim(m.pinnae, s.now.turn, s.now.up, s.now.folds * m.head.clamp(0.0, 1.0) * m.folds.clamp(0.0, 1.0), e1.al, e1.ar, m.listener.head.clamp(0.05, 0.15), s.fresh)
+            m.ears[i].run(e0, e1, m.xl, mut m.nodes[s.bus].l, mut m.nodes[s.bus].r)
             // What the room hears: the same sound without the head.
             for j in 0..2u64 {
                 let to = m.nodes[ROOM_A + j].now * 0.7 + m.nodes[ROOM_A + j].gain * 0.3
@@ -679,43 +681,6 @@ fn Mixer.mix_voice(mut m: Mixer, i: u64) {
     s.f2 = f2
     s.cut = a1
 }
-/// Two ears: a gliding delay, a head-shadow shelf and a gain each.
-@overflow(wrap) fn ears(mut s: Slot, e0: Ears, e1: Ears, x: [f32], mut l: [f32], mut r: [f32]) {
-    // Bilinear form of (alpha s + b) / (s + b) with b twice the speed of sound over the head's radius.
-    let b = 2.0 * SOUND_SPEED / HEAD
-    let k = 2.0 * SR
-    let u = 1.0 / (b + k)
-    let (p, q, z, n) = (b * u, k * u, (b - k) * u, 1.0 / BLOCK.to_f32())
-    let (dl, ddl, dr, ddr) = (e0.dl, (e1.dl - e0.dl) * n, e0.dr, (e1.dr - e0.dr) * n)
-    // The shelf's gain rides on `alpha`, the fader on `g`.
-    let (al, dal, ar, dar) = (e0.al * q, (e1.al - e0.al) * q * n, e0.ar * q, (e1.ar - e0.ar) * q * n)
-    let (gl, dgl, gr, dgr) = (e0.gl, (e1.gl - e0.gl) * n, e0.gr, (e1.gr - e0.gr) * n)
-    let (lx, ly, rx, ry) = (s.lx, s.ly, s.rx, s.ry)
-    let w = x[0..HISTORY + BLOCK]
-    for i in 0..BLOCK {
-        dl += ddl
-        dr += ddr
-        al += dal
-        ar += dar
-        gl += dgl
-        gr += dgr
-        let (a, c) = (dl.to_i32(), dr.to_i32())
-        let i0 = HISTORY + i - (a.to_u64() & 31)
-        let i1 = HISTORY + i - (c.to_u64() & 31)
-        let v = w[i0] + (w[i0 - 1] - w[i0]) * (dl - a.to_f32())
-        let y = w[i1] + (w[i1 - 1] - w[i1]) * (dr - c.to_f32())
-        ly = (p + al) * v + (p - al) * lx - z * ly + TINY
-        ry = (p + ar) * y + (p - ar) * rx - z * ry + TINY
-        lx = v
-        rx = y
-        l[i] += ly * gl
-        r[i] += ry * gr
-    }
-    s.lx = lx
-    s.ly = ly
-    s.rx = rx
-    s.ry = ry
-}
 /// What the ears get of a voice, smoothed so that 60 moves a second sound like one motion.
 fn Slot.listen(mut s: Slot, l: Listener, head: f32) {
     let q = if s.placed { s.place.hear(l, head, s.block) } else {
@@ -731,7 +696,7 @@ fn Slot.listen(mut s: Slot, l: Listener, head: f32) {
     s.now = Ears {
         gl: e.gl + (q.gl - e.gl) * k, gr: e.gr + (q.gr - e.gr) * k, dl: e.dl + (q.dl - e.dl) * k, dr: e.dr + (q.dr - e.dr) * k,
         al: e.al + (q.al - e.al) * k, ar: e.ar + (q.ar - e.ar) * k, cut: e.cut + (q.cut - e.cut) * k, pitch: e.pitch + (q.pitch - e.pitch) * k,
-        send: e.send + (q.send - e.send) * k, dist: q.dist,
+        send: e.send + (q.send - e.send) * k, dist: q.dist, turn: q.turn, up: q.up, folds: q.folds,
     }
 }
 
