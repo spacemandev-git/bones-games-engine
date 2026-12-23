@@ -112,7 +112,8 @@ build/hero.png
 ```
 The picture shows every clip, picture by picture, with its events and the point the figure stands on. The clips are the tags of the file; the words in the user data of a cel are events.
 It reads `.png`, `.gif`, `.webp`, `.jpg`, `.aseprite`, packed sheets as `.json` or `.atlas`, and maps from Tiled as `.tmx` or `.tmj`.
-A plain sheet needs its size, `--with "32x32"`, or a name such as `hero_32x32.png`; else it is guessed from its empty rows, and you are told.
+A plain sheet needs its size, `--with "32x32"`, or a name such as `hero_32x32.png`; else it is guessed from its empty rows, and you are told. With gaps: `--with "16x16 gap=1 margin=1"`. The tool reads only files inside the checkout, so copy yours into `games/NAME/assets` first.
+A new `--kind tiles` game names no folder yet: write `assets: "games/NAME/assets"` into its `kit.KitDesc`, then `k.path("hero.aseprite")` finds the file.
 
 **2. Say what the tiles are**, in Tiled, with custom properties on a tile or a whole layer: `solid`, `plank` (carries from above only), `light` (how far a lamp reaches, in pixels). Objects are found by name or class.
 ```sh

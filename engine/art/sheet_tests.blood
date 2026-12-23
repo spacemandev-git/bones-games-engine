@@ -126,3 +126,68 @@ test "a file leads only to its own surroundings" {
     for q in [("village.tmx", "sky.png"), ("a/b.tmx", "a/c/d.png"), ("a/maps/b.tmx", "a/tiles/c.png"), ("a/b/c/d.tmx", "a/x/y.png"), ("/home/me/game/assets/maps/b.tmx", "/home/me/game/tiles.png")] { assert within(q.0, q.1) }
     for q in [("village.tmx", "../sky.png"), ("village.tmx", "/dev/zero"), ("village.tmx", "http://x/y.png"), ("a/b/c/d.tmx", "z/y.png"), ("/a.tmx", "/dev/zero"), ("/g/a/b.tmx", "/dev/zero"), ("/home/me/game/assets/maps/b.tmx", "/home/me/.ssh/key"), ("a/b.tmx", "")] { assert !within(q.0, q.1) }
 }
+/// What a player of the look sees: pictures by time, events, marks and pivots.
+fn played(l: sprite.Look, clip: str, marks: [str], before: str) -> str {
+    let a = sprite.Actor.new("$before$clip")
+    let out = ""
+    for _ in 0..90 {
+        a.tick(l, 1.0 / 30.0)
+        let p = l.poses[a.pose(l).to_u64()]
+        out.push("${a.clip.replace(before, "")} ${(p.px * 1000.0).round()} ${(p.py * 1000.0).round()} ${std.text.join(a.cues, "+")}")
+        for m in marks { if a.box(l, "$before$m", 0.0, 0.0) is .Some(b) { out.push(" $m ${b.x} ${b.y} ${b.w} ${b.h}") } }
+        out.push("\n")
+    }
+    out
+}
+fn walk_of(text: str) -> Set fails { Error } { read("walk.clips", std.bytes.of_str(text), Options { files: [File { name: "walk.png", bytes: png_of(blobs(24, 32, 4, 2, 7)) }] })? }
+test "a packed sheet keeps how clips play, their events, and the slices" {
+    let text = "picture walk.png\ngrid 24x32\npivot 0.4 0.9\nwalk 0-3 8 fps step@1 step@3\nblow 4-6 12 fps once next=walk hit@1\nfall 6 5 times=3\n"
+    let one = walk_of(text)?
+    one.slices = [Slice { name: "blade", from: 4, box: ui.rect(3.0, 5.0, 12.0, 6.5), text: "sharp" }, Slice { name: "blade", from: 6, box: ui.rect(1.0, 2.0, 3.0, 4.0), nine: .Some([1.0, 1.0, 1.0, 2.0]) }, Slice { name: "hand", box: ui.rect(9.0, 9.0, 1.0, 1.0), pivot: .Some([0.5, 0.25]) }]
+    for twice in [false, true] {
+        let before = if twice { "walk/" } else { "" }
+        let first = read("hero.ase", hero(), Options {})?
+        let sets: Vec<Set> = []
+        if twice { sets.push(first) }
+        sets.push(walk_of(text)?)
+        let n = sets.len() - 1
+        sets[n].slices = [Slice { text: q.text.clone(), name: q.name.clone(), ..q } for q in one.slices]
+        let (art, json) = pack(sets, "p.png")?
+        let s = read("p.json", std.bytes.of_str(json), Options { files: [File { name: "p.png", bytes: png(art)? }] })?
+        assert s.notes == []
+        let (a, b) = (sprite.Sheet.new(), sprite.Sheet.new())
+        let (la, lb) = (one.place(mut a), s.place(mut b))
+        for c in ["walk", "blow", "fall"] { assert played(la, c, ["blade", "hand"], "") == played(lb, c, ["blade", "hand"], before) }
+        let .Some(m) = lb.mark("${before}blade", (s.frames.len() - 1).to_u32()) else { assert false; return }
+        assert m.nine.is_some()
+    }
+    assert played(one.place(mut sprite.Sheet.new()), "blow", [], "").contains("hit")
+}
+fn why(name: str, b: [u8]) -> str {
+    let _ = read(name, b, Options {}) catch { e => return e.message.clone() }
+    ""
+}
+test "files that cannot be used say so in words that help" {
+    assert why("a.json", std.bytes.of_str("{\"tilesets\": [], \"tilewidth\": 8}")).contains("rename it to .tmj")
+    assert why("a.ldtk", std.bytes.of_str("{}")).contains("not supported")
+    assert why("a.json", std.bytes.of_str("{\"frames\": {\"x\": {\"frame\": {\"x\": 0, \"y\": 0, \"w\": 4, \"h\": 4}}}, \"meta\": {\"image\": \"no.png\"}}")).contains("no.png, which is not there")
+    let m = read_map("a.tmx", [], Options {}) catch { e => { assert e.message.contains("a.tmx is empty"); return } }
+    assert m.w == 0
+}
+test "a clip of 0 fps is refused, an animated PNG tells that it is one" {
+    for w in ["0 fps", "0fps"] {
+        let slow = walk_of("picture walk.png\nrun 0-3 $w\n") catch { e => {
+            assert e.message.contains("10 fps")
+            continue
+        } }
+        assert slow.clips.len() == 99
+    }
+    let p = png_of(blobs(24, 32, 1, 1, 7))
+    let q = p[0..33].to_vec()
+    for x in [0u8, 0, 0, 8, 'a', 'c', 'T', 'L', 0, 0, 0, 2, 0, 0, 0, 0] { q.push(x) }
+    let crc = std.hash.crc32(q[37..49])
+    for i in 0..4u32 { q.push((crc >> (24 - i * 8) & 255).to_u8()) }
+    for i in 33..p.len() { q.push(p[i]) }
+    let s = read("a.png", q, Options { whole: true })?
+    assert s.notes.len() == 1 && s.notes[0].contains("several pictures")
+}

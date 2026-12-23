@@ -18,7 +18,7 @@ shelf.maps[cave].draw(mut batch, 0, seconds)             // every picture: layer
 batch.put(sprite.Sprite { x: walker.x, y: walker.y, layer: 5, ..me.sprite(shelf.looks[hero]) })
 ```
 
-`tools/bones sprite show FILE` pictures every clip with its events, or a map with what is solid; `check GAME` says what is wrong and what to do; `pack A,B --save games/NAME/assets/all.png` makes one sheet.
+`tools/bones sprite show FILE` pictures every clip with its events, or a map with what is solid; `check GAME` says what is wrong with any of its files, also with the pictures and sheets they name; `pack A,B --save games/NAME/assets/all.png` makes one sheet that keeps clips, events and slices, of several files as `hero/run`.
 
 | File | What is taken from it |
 | --- | --- |
@@ -65,6 +65,9 @@ M4, least of 30, other builds running. Reading and placing in the sheet:
 - Animated WebP and PNG files give their first picture. Take `.gif` or `.aseprite`.
 - Files are watched natively only, not in browsers. Files inside an `asset` pack are not found: leave them loose in `assets`.
 - A file may name others beside it, below it and up to two folders above. Anything further away, or an address, is not read.
+- A grid is guessed only where empty rows and columns part the pictures. Sheets with gaps are often guessed wrong: say it, with `Options { w: 16, h: 16, gap: 1, margin: 1 }`, `--with "16x16 gap=1 margin=1"`, or in a `.clips` file.
+- Blend modes over paint that is half clear follow the W3C text and can differ a little from what Aseprite shows.
+- Of Tiled maps, text objects are not drawn (`object.text` has the words), and the blend mode of a layer is ignored.
 - LDtk and oblique maps are not read. Hexagons in columns are drawn, but have no rules. Whole cells are solid or not: slopes and small shapes come from `map.shapes()`, for you to use.
 - Tile maps inside `.aseprite` files become pictures, not maps.
 

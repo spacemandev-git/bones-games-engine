@@ -75,10 +75,12 @@ const vec = (s, n) => { const v = s.split(',').map(Number); if (v.length !== n |
 const checkedLand = r => { if (/^terrain: /m.test(r.text)) r.code ||= 1; return r }
 
 /// The 2D art of a game: what is played or drawn as a whole, not the pictures those files name.
-const artOf = g => {
+const artOf = (g, rest) => {
   const d = join(ROOT, 'games', g, 'assets'), f = existsSync(d) ? readdirSync(d, { recursive: true }).filter(f => /\.(aseprite|ase|clips|atlas|tmx|tmj|gif)$/.test(f)).sort().map(f => join(d, f)) : []
-  if (!f.length) throw new Refusal(`games/${g}/assets has no 2D art`, 'put .aseprite, .clips, .tmx or .gif files there, or name a file: bones sprite show FILE'); return f
+  if (!f.length && !rest) throw new Refusal(`games/${g}/assets has no 2D art`, 'put .aseprite, .clips, .tmx or .gif files there, or name a file: bones sprite show FILE'); return f
 }
+/// What else lies there and may be broken: the pictures, sheets and tile sets that those name, and what the game reads itself.
+const restOf = g => { const d = join(ROOT, 'games', g, 'assets'); return /^[\w-]+$/.test(g) && existsSync(d) ? readdirSync(d, { recursive: true }).filter(f => /\.(png|jpe?g|webp|bmp|qoi|json|tsx|tsj|ldtk)$/i.test(f)).sort().map(f => join(d, f)) : [] }
 
 export const MAKE = {
   model: {
@@ -120,10 +122,10 @@ export const MAKE = {
     about: 'Your own 2D art: show (every picture of a file, clip by clip, with its events; a map with what is solid), check (what is wrong with files, or with all art of a game, and what to do), pack (many files into one sheet). Reads .png .webp .jpg .gif .aseprite .json .atlas .clips, and maps as .tmx or .tmj.',
     args: { do: act(['show', 'check', 'pack'], 'what to do'), what: what('the file; several with commas for check and pack; a game for check'), with: { type: 'string', about: 'how to cut it, such as "32x32 gap=1 margin=1 pivot=0.5,1", "only=LAYER", "without=LAYER", "split" (a set for every layer), "whole" (one picture)' }, save: { ...SAVE, about: 'pack: the sheet to write, a .png; its .json goes beside it' }, out: OUT },
     run: async (ctx, a) => {
-      const w = need(a, 'what', 'a file such as games/NAME/assets/hero.aseprite'), art = w => /^[\w-]+$/.test(w) && existsSync(join(ROOT, 'games', w)) ? artOf(w) : [source('sprite', /[/\\]/.test(w) ? w : './' + w)]
-      const files = w.split(',').flatMap(f => art(f.trim())); if (a.do === 'check') return answer(await program(ctx, 'sprite_tool', ['check', ...files]))
-      if (a.do === 'pack') { const to = saving(need(a, 'save', 'the sheet to write, a .png'), '.png'); return answer(await program(ctx, 'sprite_tool', ['pack', to, ...files]), [to], to) }
-      if (files.length !== 1) throw new Refusal('show takes one file', 'one after another, or: bones sprite check A,B'); const out = shot(ctx, 'sprite', a.out); return answer(await program(ctx, 'sprite_tool', ['show', files[0], out, ...(a.with ?? '').split(/\s+/).filter(Boolean)]), [out])
+      const w = need(a, 'what', 'a file such as games/NAME/assets/hero.aseprite'), art = w => /^[\w-]+$/.test(w) && existsSync(join(ROOT, 'games', w)) ? artOf(w, a.do === 'check') : [source('sprite', /[/\\]/.test(w) ? w : './' + w)]
+      const files = w.split(',').flatMap(f => art(f.trim())); if (a.do === 'check') { const rest = w.split(',').flatMap(f => restOf(f.trim())); if (!files.length && !rest.length) throw new Refusal(`${w} has no 2D art in its assets`, 'put .aseprite, .clips, .tmx or .png files there'); return answer(await program(ctx, 'sprite_tool', ['check', ...files, ...rest.length ? ['--', ...rest] : []])) }
+      if (a.do === 'pack') { const to = saving(need(a, 'save', 'the sheet to write, a .png'), '.png'); const r = await program(ctx, 'sprite_tool', ['pack', to, ...files]); return r.code ? answer(r) : answer(r, [to], to) }
+      if (files.length !== 1) throw new Refusal('show takes one file', 'one after another, or: bones sprite check A,B'); const out = shot(ctx, 'sprite', a.out); const r = await program(ctx, 'sprite_tool', ['show', files[0], out, ...(a.with ?? '').split(/\s+/).filter(Boolean)]); return answer(r, r.code ? [] : [out])
     }
   },
   sound: {
