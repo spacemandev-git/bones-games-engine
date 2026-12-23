@@ -3,8 +3,15 @@ import { readdirSync, existsSync } from 'node:fs'; import { join } from 'node:pa
 import { chromium } from 'playwright-core'
 const mac = process.platform === 'darwin', cache = process.env.PLAYWRIGHT_BROWSERS_PATH || join(homedir(), mac ? 'Library/Caches/ms-playwright' : '.cache/ms-playwright')
 const places = ['chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing', 'chrome-mac/Chromium.app/Contents/MacOS/Chromium', 'chrome-linux/chrome', 'chrome-linux64/chrome', 'chrome-linux-arm64/chrome']
+// Two graphics cards in one machine: Chromium draws the page with one and WebGPU with the other, and cannot pass the picture between them.
+const nvidia = mac || process.env.VK_DRIVER_FILES ? undefined : ['/etc/vulkan/icd.d/nvidia_icd.json', '/usr/share/vulkan/icd.d/nvidia_icd.json'].find(existsSync)
 export async function launch() {
   const exe = process.env.CHROME || (existsSync(cache) ? readdirSync(cache) : []).filter(d => /^chromium-\d+$/.test(d)).sort().reverse().flatMap(d => places.map(p => join(cache, d, p))).find(existsSync)
   if (!exe) { console.error(`no Chromium in ${cache}. Do: npx playwright-core install chromium, or set CHROME to a browser with WebGPU`); process.exit(1) }
-  return chromium.launch({ executablePath: exe, args: ['--headless=new', '--enable-unsafe-webgpu', '--enable-gpu', '--enable-features=Vulkan', ...(mac ? ['--use-angle=metal'] : ['--use-angle=vulkan', '--disable-vulkan-surface', '--ignore-gpu-blocklist'])] })
+  return chromium.launch({ executablePath: exe, ...(nvidia && { env: { ...process.env, VK_DRIVER_FILES: nvidia } }), args: ['--headless=new', '--enable-unsafe-webgpu', '--enable-gpu', '--enable-features=Vulkan', ...(mac ? ['--use-angle=metal'] : ['--use-angle=vulkan', '--disable-vulkan-surface', '--ignore-gpu-blocklist'])] })
+}
+/** Takes a picture of the page. Headless Chromium on Linux leaves the WebGPU canvas black, so there the finished frame is read back and laid over it. */
+export async function shoot(page, path) {
+  if (!mac) await page.evaluate(async () => { if (!window.bones?.picture) return; const { w, h, rgba } = await window.bones.picture(), s = document.createElement('canvas'); s.id = 'still'; s.width = w; s.height = h; s.style.cssText = 'position:fixed;inset:0'; s.getContext('2d').putImageData(new ImageData(rgba, w, h), 0, 0); document.getElementById('c').after(s) })
+  await page.screenshot({ path }); if (!mac) await page.evaluate(() => document.getElementById('still')?.remove())
 }
