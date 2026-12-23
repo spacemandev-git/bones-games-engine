@@ -13,6 +13,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
   `tools/bones graft new my_first start_top` begins one ([docs/GRAFTS.md](docs/GRAFTS.md)); `build`, `play`, `test`, `pack` and `list` do the rest, and `tools/dev.sh GAME GRAFT` loads it again whenever you save.
 - `graft` and `nerve`: what a game needs to take grafts, and what they are written with. `start_top` takes them, with three to try: `frost_garden`, `ghost_wolf` and `moon_harvest`; so does `start_coop`, a game for two, with `gusty_night`: who lacks it gets it from the host after a question.
 - `net`: `RoomDesc.extras` names the grafts of a room. Whoever comes with others is turned away and told what differs; `Online.lend`, `Room.offer` and `Online.answer` hand the host's to those who agree.
+- `rhi`: `Plat.file_fence` keeps a game to the files of one folder, whatever names stand in files that others wrote. Games with grafts do it by themselves, so a graft can neither read a player's files nor call a server.
 - `kit`: a page of switches in the title menu (`Kit.page`, `switched`), for grafts and other extras.
 - `rhi`: `Plat.dropped` gives files that were dropped on the game, `file_put` lays a file over another, `dir_list` lists a folder.
 - [`wasm`](engine/wasm/README.md): a small, safe machine that runs WebAssembly inside a game, natively and in browsers with the same bits: a budget of instructions, calls into the game as answers, marks to go back to, states to save and hash. It is what grafts (mods) run on.

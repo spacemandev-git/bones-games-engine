@@ -4,6 +4,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#if defined(_WIN32)
+#include <windows.h>
+#else
+#include <limits.h>
+#endif
 #if defined(__APPLE__)
 #include <SDL3/SDL_metal.h>
 #endif
@@ -94,6 +99,28 @@ static int full_path(const uint8_t *p, size_t n) {
 #endif
   return n && p[0] == '/'; }
 static void path_of(char *o, size_t cap, const char *root, const uint8_t *p, size_t n) { snprintf(o, cap, "%s%.*s", full_path(p, n) ? "" : root, (int)n, p); }
+// A fence for names that stand in files of strangers: see file_fence in host.blood. The web host has the same rules.
+static struct { int on; size_t n; uint8_t *root; } fence;
+void bones_plat_file_fence(const uint8_t *p, size_t n, uint32_t on) { free(fence.root); fence.root = malloc(n + 1); fence.on = on != 0; fence.n = n; if (fence.root) memcpy(fence.root, p, n); }
+static int outside(const uint8_t *p, size_t n) {
+  if (!fence.on) return 0;
+  int bad = !fence.root || n <= fence.n || memcmp(p, fence.root, fence.n) || p[fence.n] == '/';
+  for (size_t i = fence.n; i < n && !bad; i++) { int c = p[i], d = i + 1 < n ? p[i + 1] : 0; bad = c < 32 || c == 127 || strchr("\\:%?#", c) || (c == '.' && d == '.') || (c == '/' && d == '/'); }
+  return bad; }
+// Where a file really is, with every link followed; 0 when it is not there.
+static int really(const char *f, char *o, size_t cap) {
+#if defined(_WIN32)
+  HANDLE h = CreateFileA(f, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL); if (h == INVALID_HANDLE_VALUE) return 0;
+  DWORD k = GetFinalPathNameByHandleA(h, o, (DWORD)cap, 0); CloseHandle(h); return k && k < cap; }
+#else
+  char *r = realpath(f, NULL); int ok = r && strlen(r) < cap; if (ok) strcpy(o, r); free(r); return ok; }
+#endif
+// A link inside the folder may lead out of it: `f` ends in the `rest` letters that stand behind the root.
+static int strays(const char *f, size_t rest) {
+  if (!fence.on) return 0;
+  char root[2048], a[4096], b[4096]; size_t n = strlen(f); if (n < rest || n - rest >= sizeof root - 2) return 1; memcpy(root, f, n - rest); root[n - rest] = 0; if (!really(f, b, sizeof b)) { struct stat st; return !stat(f, &st); }
+  if (!really(*root ? root : ".", a, sizeof a)) return 1; n = strlen(a); while (n && (a[n - 1] == '/' || a[n - 1] == '\\')) n--; return strncmp(a, b, n) || (b[n] != '/' && b[n] != '\\'); }
+static void refused(const uint8_t *p, size_t n) { static int told; if (told < 20 && ++told) { fprintf(stderr, "[bones] not opened, because it does not lie in the game's folder: "); for (size_t i = 0; i < n && i < 200; i++) fputc(p[i] < 32 || p[i] == 127 ? '?' : p[i], stderr); fputc('\n', stderr); } }
 // Assets come from $BONES_ASSETS, or the working folder, or beside the program (Contents/Resources in an app folder).
 static void asset_path(char *o, size_t cap, const uint8_t *p, size_t n) {
   const char *r = getenv("BONES_ASSETS"), *base; char root[1024]; struct stat st; snprintf(root, sizeof root, "%s/", r ? r : "."); path_of(o, cap, root, p, n);
@@ -120,10 +147,10 @@ int32_t bones_plat_dir_list(const uint8_t *p, size_t n, uint8_t *o, size_t cap) 
   if (SDL_EnumerateDirectory(f, dir_name, t)) { int64_t k = SDL_TellIO(t); void *d = SDL_GetPointerProperty(SDL_GetIOProperties(t), SDL_PROP_IOSTREAM_DYNAMIC_MEMORY_POINTER, NULL); m = k > INT32_MAX ? -1 : (int32_t)k; if (m > 0 && d && cap >= (size_t)m) memcpy(o, d, (size_t)m); }
   SDL_CloseIO(t); return m; }
 int32_t bones_plat_dropped(uint8_t *o, size_t cap) { if (!dropped) return -1; size_t m = strlen(drops[0]); if (m > cap) m = 0; memcpy(o, drops[0], m); free(drops[0]); memmove(drops, drops + 1, (size_t)--dropped * sizeof *drops); return (int32_t)m; }
-static uint32_t file_slot(const uint8_t *p, size_t n) { uint32_t i = 1; while (i < 256 && GET(files[i].used)) i++; if (i == 256) { fprintf(stderr, "[bones] 255 files are being read at once; the next one is refused\n"); return 0; } files[i].p = NULL; files[i].n = -1; files[i].go = 0; files[i].used = 1; asset_path(files[i].path, sizeof files[i].path, p, n); return i; }
-uint32_t bones_plat_file_open(const uint8_t *p, size_t n) { uint32_t i = file_slot(p, n); if (i && !over_fill(i, p, n)) file_fill((void *)(uintptr_t)i); return i; }
-uint32_t bones_plat_file_start(const uint8_t *p, size_t n) { uint32_t i = file_slot(p, n); if (i && !over_fill(i, p, n)) { SDL_Thread *t = SDL_CreateThread(file_thread, "bones file", (void *)(uintptr_t)i); if (t) { SDL_DetachThread(t); PUT(files[i].go, 1); } else file_fill((void *)(uintptr_t)i); } return i; }
-double bones_plat_file_time(const uint8_t *p, size_t n) { struct over *o = over_of(p, n); if (o) return o->stamp; char f[2048]; struct stat st; asset_path(f, sizeof f, p, n); if (stat(f, &st)) return -1;
+static uint32_t file_slot(const uint8_t *p, size_t n) { uint32_t i = 1; while (i < 256 && GET(files[i].used)) i++; if (i == 256) { fprintf(stderr, "[bones] 255 files are being read at once; the next one is refused\n"); return 0; } files[i].p = NULL; files[i].n = -1; files[i].go = 0; files[i].used = 1; int bad = outside(p, n); if (!bad) { asset_path(files[i].path, sizeof files[i].path, p, n); bad = !over_of(p, n) && strays(files[i].path, n - fence.n); } if (bad) { *files[i].path = 0; files[i].n = -2; refused(p, n); } return i; }
+uint32_t bones_plat_file_open(const uint8_t *p, size_t n) { uint32_t i = file_slot(p, n); if (i && *files[i].path && !over_fill(i, p, n)) file_fill((void *)(uintptr_t)i); return i; }
+uint32_t bones_plat_file_start(const uint8_t *p, size_t n) { uint32_t i = file_slot(p, n); if (i && *files[i].path && !over_fill(i, p, n)) { SDL_Thread *t = SDL_CreateThread(file_thread, "bones file", (void *)(uintptr_t)i); if (t) { SDL_DetachThread(t); PUT(files[i].go, 1); } else file_fill((void *)(uintptr_t)i); } return i; }
+double bones_plat_file_time(const uint8_t *p, size_t n) { if (outside(p, n)) return -1; struct over *o = over_of(p, n); if (o) return o->stamp; char f[2048]; struct stat st; asset_path(f, sizeof f, p, n); if (strays(f, n - fence.n) || stat(f, &st)) return -1;
 #if defined(_WIN32)
   return st.st_mtime * 1e3; }
 #elif defined(__APPLE__)
