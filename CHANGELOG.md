@@ -241,6 +241,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `anim`: who falls and comes to rest propped on hands or knees lets go and gets up in time; before, that body stayed frozen for up to four seconds.
 - `cast`: aprons lie over what moves below them. The apron of townspeople with a skirt bends at the same corners as the skirt, so no stride tears a notch into it; bibs and straps of all aprons lie on the shirt; and thin leather no longer shows dark patches of its inner side when it is twisted.
 - `anim`: when a sprint stops the arms come down with elbows bent instead of pointing ahead.
+- `cast`: the skirt of somebody who lies on the back rests on the thighs instead of standing up like a tent.
 - `cast`: the cloak of somebody who fell on the back lies spread out below the body; its edge no longer stands up beside the neck with shoulder and arm in it.
 - `cast`: hair no longer comes through hats, caps, hoods and helmets, whatever the cut; the end of a scarf grows out of the ring round the neck, and a braid lies over it.
 - `cast`: a low-poly helmet has a back, a low-poly tall hat keeps its round crown from afar, a raised hood closes behind, and the skull of people who look painted no longer shows through a hat.
