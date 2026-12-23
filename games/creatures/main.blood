@@ -7,9 +7,12 @@
 ///   HIGH=0.3          the camera, heights above what it looks at
 ///   SHEET=6 FROM=0 STEP=0.1   the same creature at so many moments of the move, side by side: `GAP` apart, in rows of `ROW`
 ///   LEVEL=0..2        forces a level of detail         EXTRA="shell spikes=1;tail joints=7"
+///   PLAY="0 walk 1; 3 walk 0; 3.2 open"   what it does from which second on, instead of MOVE; walk in heights a second, `turn` in
+///                     radians a second, `side`, `stop`, `look 0`, `strike SECONDS` at what lies ahead, or a move
 ///   LOOK=0            it does not look at the camera   STRIKE=0,0,-1.5,0.6  strikes that point (heights) after so many seconds
 namespace creatures
 
+struct Cue { at: f32, what: str, much: f32 }
 pub struct Game {
     app: app.App
     frame: gfx.Frame
@@ -18,6 +21,9 @@ pub struct Game {
     set: Set
     who: Vec<cast.Being> = []
     move_name: str = ""
+    cues: Vec<Cue> = []
+    go: anim.Move = anim.Move { forward: 0.0 }
+    looks: bool = true
     turn: f32 = 0.0
     ticks: u32 = 0
     spent: f32 = 0.0
@@ -49,10 +55,18 @@ fn Game.begin_move(mut g: Game, i: u64) needs { rhi.Plat } {
         if !why.is_empty() { app.log(why) }
     }
 }
+/// What `PLAY` wants in this tick.
+fn Game.cue(mut g: Game, t: f32) needs { rhi.Plat } {
+    let h = g.who[0].creature.height
+    for c in g.cues {
+        if c.at < t - 0.00001 || c.at >= t + 1.0 / 60.0 - 0.00001 { continue }
+        if c.what == "walk" { g.go.forward = c.much * h } else if c.what == "turn" { g.go.turn = c.much } else if c.what == "side" { g.go.right = c.much * h } else if c.what == "stop" { g.who[0].stop() } else if c.what == "look" { g.looks = c.much > 0.0 } else if c.what == "strike" { g.who[0].strike(g.who[0].at().point(v3(0.0, 0.1, -1.5).scale(h)), c.much) } else { g.who[0].play(c.what) catch { cast.Bad { why } => app.log(why) } }
+    }
+}
 fn Game.step(mut g: Game, i: u64, eye: math.Vec3) needs { rhi.Plat } {
     let h = g.who[i].creature.height
     let start = now()
-    let act = cast.Act { go: way(g.move_name, h), look: if g.turn.abs() < 100.0 && number("LOOK", 1.0) > 0.0 { .Some(eye) } else { .None } }
+    let act = cast.Act { go: if g.cues.len() > 0 { g.go } else { way(g.move_name, h) }, look: if g.looks && g.turn.abs() < 100.0 { .Some(eye) } else { .None } }
     let set = g.set.clone()
     g.who[i].tick(act, 1.0 / 60.0) { x, z => set.ground(x, z) }
     g.spent += (now() - start).to_f32() / 1000.0
@@ -64,6 +78,12 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     let b = gfx.Batch.new(f)
     let crew = film.Film.open(mut a, mut f)
     let g = Game { app: a, frame: f, batch: b, film: crew, set: Set { name: "studio", h: 1.0 }, turn: number("TURN", 30.0), move_name: app.env("MOVE") ?? "" }
+    g.looks = number("LOOK", 1.0) > 0.0
+    for p in (app.env("PLAY") ?? "").split(";") {
+        let w = [x.clone() for x in p.trim().split(" ") if !x.is_empty()]
+        if w.len() < 2 { continue }
+        g.cues.push(Cue { at: (std.num.parse_f64(w[0]) ?? 0.0).to_f32(), what: w[1].clone(), much: if w.len() > 2 { (std.num.parse_f64(w[2]) ?? 0.0).to_f32() } else { 0.0 } })
+    }
     let why = try {
         let t = now()
         let c = cast.creature(app.env("WHO") ?? "thornback", cast.Options { height: number("HEIGHT", 0.0), extra: std.text.join((app.env("EXTRA") ?? "").split(";"), "\n") })?
@@ -116,7 +136,7 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     let due = if g.film.on { g.film.ticks() } else { 1 }
     if n == 1 { for _k in 0..due {
         let every = (number("EVERY", 3.0) * 60.0).to_u32()
-        if g.ticks % std.num.max(every, 1) == 30 { g.begin_move(0) }
+        if g.cues.len() > 0 { g.cue(g.ticks.to_f32() / 60.0) } else if g.ticks % std.num.max(every, 1) == 30 { g.begin_move(0) }
         g.step(0, eye)
         g.ticks += 1
         if g.app.headless && g.ticks % 120 == 0 {

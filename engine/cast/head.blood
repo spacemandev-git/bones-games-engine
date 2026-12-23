@@ -1,4 +1,4 @@
-/// Faces, eyes, ears, brows and hair.
+/// Faces, eyes, ears, brows and braids.
 namespace cast
 
 /// What makes one face differ from another. Lengths scale features against the average.
@@ -121,6 +121,8 @@ fn face_angle(u: f32) -> f32 {
     let t = u * 2.0 - 1.0
     std.f32.copysign(t.abs().pow(1.45), t) * std.f32.PI
 }
+/// A place on the ridge of the brow, `off` in front of the skin.
+fn brow_at(k: Looks, x: f32, y: f32, off: f32) -> math.Vec3 { k.face(x / 0.082, y).0.add(v3(x * 4.0, 0.0, -1.0).normalize_or_zero().scale(off)) }
 /// Head, neck, eyes, lids, brows and ears.
 pub fn Sculpt.head(mut s: Sculpt, b: Body, k: Looks, ears: bool) {
     let at = b.head_at()
@@ -203,19 +205,26 @@ fn Sculpt.eye(mut s: Sculpt, b: Body, k: Looks, i: u64) {
             Pt { p: c.add(v3(sx * (1.0 + 0.10 * v), se * cx, -ce * cx).scale(r * long)), c: k.hair.scale(0.2), b: lid }
         }
     }
-    // Brow: overlapping short hairs along the ridge.
+    // Brow: fine hairs along the ridge, upright at the nose and lying down outwards, over a soft ground of their colour.
     let brow = Bones.one(b.j(J_BROW + i))
-    let n = s.count(11, 4)
+    let first = s.start(STRANDS)
+    let (n, wide, rows) = if s.fine > 0.5 { (54u32, 0.0019f32, 3u32) } else if s.fine > 0.3 { (16u32, 0.0062f32, 1u32) } else { (8u32, 0.0095f32, 1u32) }
     for q in 0..n {
-        let t = q.to_f32() / (n - 1).to_f32()
-        let x = 0.0125 + 0.042 * t
-        let y = 0.1105 + 0.0075 * (t * 2.6).sin() - 0.006 * t + 0.002 * anim.chance(7, q)
-        let a = x / 0.082
-        let foot = k.face(o * a, y).0
-        let path: [math.Vec3; 3] = [foot.add(v3(-o * 0.004, -0.0035, 0.002)), foot.add(v3(o * 0.004, 0.0010, -0.0028 * k.brow)), foot.add(v3(o * 0.0145, 0.0022 - 0.006 * t, 0.0035 * t + 0.0002))]
-        let world: Vec<math.Vec3> = [b.head_at().add(p.scale(h)) for p in path]
-        s.strand(HAIR, world, v3(0.0, 0.0, -1.0), Strand { w: 0.0036 * k.brow * h * (1.05 - 0.45 * t), d: 0.0026 * h, root: k.hair.scale(0.8), tip: k.hair, sides: 5, steps: 4 }) { _v => brow }
+        let (r1, r2) = (anim.chance(41, q * 2), anim.chance(41, q * 2 + 1))
+        let t = (q.to_f32() + 0.5) / n.to_f32()
+        // Two rows that meet: the lower lies up, the upper down.
+        let row: f32 = if q % 2 == 0 { -1.0 } else { 1.0 }
+        let high = 0.0024 * k.brow * (1.0 - 0.8 * t * t) * anim.smooth(-0.25, 0.2, t)
+        let x = 0.0115 + 0.043 * t
+        let y = 0.1088 + 0.0085 * (t * 2.2).sin() - 0.0052 * t * t + row * high * (0.35 + 0.5 * r1)
+        let root = brow_at(k, o * x, y, 0.0004)
+        let lie = v3(o * anim.lerp(0.45, 1.0, anim.smooth(0.0, 0.35, t)), anim.lerp(0.75, -0.05, anim.smooth(0.0, 0.45, t)) - 0.35 * row * anim.smooth(0.1, 0.4, t) - 0.25 * t, 0.0).normalize_or_zero().scale((0.0095 + 0.004 * r2) * anim.lerp(0.75, 1.0, anim.smooth(0.0, 0.3, t)))
+        let mid = brow_at(k, o * x + lie.x * 0.5, y + lie.y * 0.5, 0.0010 * k.brow)
+        let tip = brow_at(k, o * x + lie.x, y + lie.y, 0.0010)
+        let world: Vec<math.Vec3> = [b.head_at().add(b.soft(p).scale(h)) for p in [root, mid, tip]]
+        s.tuft(world, v3(o * 0.35, 0.1, -1.0).normalize_or_zero(), wide * (0.8 + 0.4 * r2) * h, rows, r1, k.hair.scale(0.7), k.hair.scale(0.8 + 0.3 * r2)) { _v => brow }
     }
+    s.pieces.push(Piece { mat: STRANDS, first: first.to_u32(), count: (s.start(STRANDS) - first).to_u32() })
 }
 fn Sculpt.ear(mut s: Sculpt, b: Body, k: Looks, i: u64) {
     let o = side(i)
@@ -239,114 +248,12 @@ fn Sculpt.ear(mut s: Sculpt, b: Body, k: Looks, i: u64) {
     }
 }
 
-/// Hair that hugs the skull below `line` (front, sides, back heights), the ground for the locks.
-fn Sculpt.scalp(mut s: Sculpt, b: Body, c: math.Vec3, line: math.Vec3, top: f32, thick: f32) {
-    let at = b.head_at()
-    let bone = Bones.one(b.j(J_HEAD))
-    s.sheet(HAIR, 48, 16, true, thick * b.head * 1.4) { u, v =>
-        let a = (u * 2.0 - 1.0) * std.f32.PI
-        let low = hairline(a, line)
-        let y = anim.lerp(low, std.f32.min(crown(a, top), 0.2283), 1.0 - (1.0 - v) * (1.0 - v))
-        let strands = 0.8 + 0.2 * pleat(u * 26.0 + v)
-        Pt { p: at.add(skull(a, y, thick * anim.smooth(-0.05, 0.25, v) * strands).scale(b.head)), c: c.scale(0.80 * strands), b: bone }
-    }
-}
-/// The highest hair at angle `a`: a hat sits higher in front than behind.
-fn crown(a: f32, top: f32) -> f32 { if top > 0.22 { top } else { top - 0.019 * (1.0 - a.cos()) } }
-fn hairline(a: f32, line: math.Vec3) -> f32 {
-    let t = a.abs() / std.f32.PI
-    if t < 0.5 { anim.lerp(line.x, line.y, anim.smooth(0.16, 0.42, t)) } else { anim.lerp(line.y, line.z, anim.smooth(0.55, 0.80, t)) }
-}
 /// Children's faces: everything below the eyes is shorter and rounder.
 fn Body.soft(b: Body, p: math.Vec3) -> math.Vec3 {
     if b.baby <= 0.0 { return p }
     let low = std.f32.max(0.078 - p.y, 0.0)
     let round = 0.0080 * b.baby * bell(p.y - 0.030, 0.026) * anim.smooth(0.05, -0.02, p.z)
     v3(p.x + std.f32.copysign(anim.smooth(0.02, 0.055, p.x.abs()) * round, p.x), p.y + low * 0.40 * b.baby, p.z)
-}
-/// How locks fall.
-@derive(Copy) pub struct Cut {
-    /// Hairline heights in front, over the ears and behind, head units.
-    pub line: math.Vec3 = math.Vec3 { x: 0.168, y: 0.108, z: 0.010 }
-    /// Lock length, head units; volume over the skull; and how far tips stand off.
-    pub long: f32 = 0.09
-    pub full: f32 = 0.014
-    pub flick: f32 = 0.012
-    pub wide: f32 = 0.0135
-    pub locks: u32 = 120
-    /// Side of the parting, -1..1, and how far it sweeps the fringe sideways.
-    pub part: f32 = 0.35
-    pub sweep: f32 = 0.8
-    pub curl: f32 = 0.0
-    pub seed: u32 = 3
-    /// Highest roots: lower than the crown under a hat.
-    pub top: f32 = 0.2284
-}
-/// Locks laid over the skull from the crown down, in rows like tiles.
-fn Sculpt.locks(mut s: Sculpt, b: Body, c: math.Vec3, cut: Cut, far: |math.Vec3| -> Bones from {}) {
-    let at = b.head_at()
-    let n = s.count(cut.locks, 20)
-    for i in 0..n {
-        // A spiral from the crown outwards covers the scalp evenly.
-        let f = (i.to_f32() + 0.5) / n.to_f32()
-        let a0 = i.to_f32() * 2.3999632 % std.f32.TAU - std.f32.PI
-        let (r1, r2, r3) = (anim.chance(cut.seed, i * 3), anim.chance(cut.seed, i * 3 + 1), anim.chance(cut.seed, i * 3 + 2))
-        let low = hairline(a0, cut.line)
-        let y = std.f32.min(anim.lerp(0.2284, low + 0.006, f.pow(1.15)), crown(a0, cut.top))
-        // In front the hair sweeps from the parting to the sides and stops above the brows.
-        let front = anim.smooth(1.5, 0.5, a0.abs())
-        let long = std.f32.min(cut.long * (0.75 + 0.5 * r1) * (0.75 + 0.45 * f), anim.lerp(9.0, 0.075 + 0.035 * r1, front))
-        let away = if a0 > cut.part { 1.0f32 } else { -1.0f32 }
-        let a = a0
-        let path: Vec<math.Vec3> = []
-        let steps: u32 = 7
-        let p = math.Vec3.ZERO
-        for q in 0..=steps {
-            let t = q.to_f32() / steps.to_f32()
-            let lift = cut.full * (0.35 + 0.65 * anim.smooth(0.0, 0.4, t)) * (0.8 + 0.4 * r2) + cut.flick * t * t * (0.4 + r3)
-            let wave = cut.curl * (t * 9.0 + r3 * 6.0).sin() * t
-            if y > 0.012 || cut.long < 0.12 {
-                p = skull(a + wave * 0.12, y, lift).scale(b.head)
-            } else {
-                // Below the jaw the lock hangs free, a little away from the neck.
-                let o = skull(a, 0.03, lift + 0.004).scale(b.head)
-                p = v3(o.x * (1.0 + 0.10 * t) + wave * 0.012, y * b.head, o.z * (1.0 + 0.08 * t) + wave * 0.008)
-            }
-            path.push(at.add(p))
-            // Down the skull at an even pace, whatever its slope.
-            let slope = (skull(a, y - 0.004, 0.0).distance(skull(a, y, 0.0)) / 0.004).clamp(1.0, 7.0)
-            y -= long / steps.to_f32() / slope
-            a += away * front * cut.sweep * 0.17 * (if slope > 1.6 { 1.0 } else { 0.7 })
-            if front > 0.2 { y += long / steps.to_f32() / slope * 0.35 * cut.sweep * front }
-        }
-        let tone = c.scale(0.72 + 0.55 * r2)
-        let out = path[3].sub(at.add(v3(0.0, 0.09, 0.0).scale(b.head)))
-        s.strand(HAIR, path, out, Strand { w: cut.wide * b.head * (0.8 + 0.5 * r1), d: cut.wide * 0.46 * b.head, root: tone.scale(0.75), tip: tone.scale(1.12), start: 0.45, sides: 8, steps: 10, groove: 0.16, twist: (r3 - 0.5) * 0.7 }) { v => far(along(path, v)) }
-    }
-}
-/// Hair combed from the parting to both sides, over the forehead's edge.
-fn Sculpt.fringe(mut s: Sculpt, b: Body, c: math.Vec3, cut: Cut) {
-    let at = b.head_at()
-    let bone = Bones.one(b.j(J_HEAD))
-    let n: u32 = 26
-    for i in 0..n {
-        let f = (i / 2).to_f32() / (n / 2 - 1).to_f32()
-        let o: f32 = if i % 2 == 0 { -1.0 } else { 1.0 }
-        let (r1, r2) = (anim.chance(cut.seed, 900 + i * 2), anim.chance(cut.seed, 901 + i * 2))
-        // Near the forehead first, then back along the parting to the crown.
-        let y0 = std.f32.min(anim.lerp(cut.line.x - 0.002, 0.2275, f.pow(0.7)), cut.top)
-        let turn = 1.15 + 0.35 * r1 + 0.9 * f
-        let path: Vec<math.Vec3> = []
-        for q in 0..=7u32 {
-            let t = q.to_f32() / 7.0
-            let a = cut.part * (1.0 - 0.3 * f) + o * (turn * t - 0.10)
-            let y = y0 - (0.030 + 0.050 * r2 + 0.02 * f) * t.pow(1.7) + 0.006 * (t * 3.14).sin() * (1.0 - f)
-            let lift = cut.full * (0.30 + 1.0 * (t * 2.6).sin()) + 0.003 + cut.flick * 0.5 * t.pow(3.0) * r1
-            path.push(at.add(skull(a, y, lift).scale(b.head)))
-        }
-        let tone = c.scale(0.78 + 0.45 * r2)
-        s.strand(HAIR, path, path[3].sub(at.add(v3(0.0, 0.10, 0.0).scale(b.head))), Strand { w: cut.wide * 1.15 * b.head * (0.85 + 0.4 * r1), d: cut.wide * 0.46 * b.head, root: tone.scale(0.8), tip: tone.scale(1.12), start: 0.5, sides: 8, steps: 12, groove: 0.16, twist: (r2 - 0.5) * 0.5 }) { _v => bone }
-    }
 }
 /// A braid along a path: three locks that change places. `turns` crossings.
 fn Sculpt.braid(mut s: Sculpt, path: [math.Vec3], r: f32, turns: f32, c: math.Vec3, out: math.Vec3, bones: |f32| -> Bones from {}) {

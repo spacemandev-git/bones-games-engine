@@ -66,8 +66,8 @@ pub fn Bones.mix(a: Bones, b: Bones, k: f32) -> Bones {
     for i in 0..4u64 { r.w[i] = r.w[i] / sum }
     r
 }
-/// One point of a surface: place, colour, joints.
-@derive(Copy) pub struct Pt { pub p: math.Vec3, pub c: math.Vec3, pub b: Bones }
+/// One point of a surface: place, colour, joints. `hid`: what is worn over it covers it in every pose; faces between such points are not drawn.
+@derive(Copy) pub struct Pt { pub p: math.Vec3, pub c: math.Vec3, pub b: Bones, pub hid: bool = false }
 
 // Materials.
 pub const SKIN: u32 = 0
@@ -82,28 +82,40 @@ pub const GLOW: u32 = 7
 pub const HORN: u32 = 8
 /// Three more things that shine in colours of their own.
 pub const GLOWS: [u32; 4] = [7, 9, 10, 11]
-pub const MATERIALS: u64 = 12
+/// Hair of the head: flat strands cut out of a picture, see `hair.blood`.
+pub const STRANDS: u32 = 12
+pub const MATERIALS: u64 = 13
 /// Metres covered by one repeat of each material's texture.
-const TILE: [f32; 12] = [0.035, 0.018, 0.022, 0.055, 0.12, 0.030, 1.0, 1.0, 0.1, 1.0, 1.0, 1.0]
+const TILE: [f32; 13] = [0.035, 0.018, 0.022, 0.055, 0.12, 0.030, 1.0, 1.0, 0.1, 1.0, 1.0, 1.0, 1.0]
 /// How much edges lighten and hollows darken, for each material: use shows on edges.
-const WORN: [(f32, f32); 12] = [(0.0, 0.35), (0.25, 0.6), (0.25, 0.65), (0.9, 0.7), (0.8, 0.75), (0.35, 0.8), (0.0, 0.0), (0.0, 0.0), (0.6, 0.7), (0.0, 0.0), (0.0, 0.0), (0.0, 0.0)]
+const WORN: [(f32, f32); 13] = [(0.0, 0.35), (0.25, 0.6), (0.25, 0.65), (0.9, 0.7), (0.8, 0.75), (0.35, 0.8), (0.0, 0.0), (0.0, 0.0), (0.6, 0.7), (0.0, 0.0), (0.0, 0.0), (0.0, 0.0), (0.0, 0.0)]
 
-/// A range of triangles that forms one closed surface. `line` is its place in `Cast.parts`.
-@derive(Copy) pub struct Piece { pub mat: u32, pub first: u32, pub count: u32, pub line: u32 = 0 }
+/// A range of triangles that forms one closed surface. `line` is its place in `Cast.parts`. The last `hid` corners are never seen: they are
+/// there with `Options.whole` only, and without them the surface has holes where other clothes cover it.
+@derive(Copy) pub struct Piece { pub mat: u32, pub first: u32, pub count: u32, pub line: u32 = 0, pub hid: u32 = 0 }
 /// Collects surfaces, one mesh per material.
 pub struct Sculpt {
     pub meshes: Vec<geo.Mesh> = []
     /// For each vertex the first vertex at the same place; seams share their normals through it.
     pub same: Vec<Vec<u32>> = []
     pub pieces: Vec<Piece> = []
+    /// For each vertex whether it is covered, and the covered triangles of the surface in hand.
+    hid: Vec<Vec<bool>> = []
+    under: Vec<u32> = []
     /// Segments are multiplied by this: 1 near, less for farther levels.
     pub fine: f32 = 1.0
+    /// Colour of the rims `tailor` makes; black for that of the cloth.
+    rim: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// For `mould`: the way a limb runs, as the turn that brings y there, and how much longer than wide its cells are.
+    grain: math.Quat = math.Quat.IDENTITY
+    long: f32 = 1.0
 }
 pub fn Sculpt.new(fine: f32) -> Sculpt {
     let s = Sculpt { fine }
     for i in 0..MATERIALS {
         s.meshes.push(geo.Mesh { name: "part", material: i.to_u32(), firm: true })
         s.same.push([])
+        s.hid.push([])
     }
     s
 }
@@ -119,12 +131,16 @@ fn Sculpt.vertex(mut s: Sculpt, mat: u32, q: Pt, u: f32, v: f32) -> u32 {
         s.meshes[g].weights.push(q.b.w[k])
     }
     s.same[g].push(i)
+    s.hid[g].push(q.hid)
     i
 }
 fn Sculpt.start(s: Sculpt, mat: u32) -> u64 { s.meshes[mat.to_u64()].idx.len() }
 /// Ends a surface: turns it the right way out and notes it down.
 fn Sculpt.close(mut s: Sculpt, mat: u32, first: u64) {
     let g = mat.to_u64()
+    let hid = s.under.len().to_u32()
+    for i in s.under { s.meshes[g].idx.push(i) }
+    s.under.clear()
     let end = s.meshes[g].idx.len()
     if end == first { return }
     let o = s.meshes[g].at(s.meshes[g].idx[first].to_u64())
@@ -144,10 +160,14 @@ fn Sculpt.close(mut s: Sculpt, mat: u32, first: u64) {
             i += 3
         }
     }
-    s.pieces.push(Piece { mat, first: first.to_u32(), count: (end - first).to_u32() })
+    s.pieces.push(Piece { mat, first: first.to_u32(), count: (end - first).to_u32(), hid })
 }
 fn Sculpt.quad(mut s: Sculpt, mat: u32, a: u32, b: u32, c: u32, d: u32) {
     let g = mat.to_u64()
+    if s.hid[g][a.to_u64()] && s.hid[g][b.to_u64()] && s.hid[g][c.to_u64()] && s.hid[g][d.to_u64()] {
+        for i in [a, b, c, a, c, d] { s.under.push(i) }
+        return
+    }
     // Triangles whose corners share a place would leave open edges.
     let (sa, sb, sc, sd) = (s.same[g][a.to_u64()], s.same[g][b.to_u64()], s.same[g][c.to_u64()], s.same[g][d.to_u64()])
     if sa != sb && sb != sc && sa != sc { s.meshes[g].tri(a, b, c) }
@@ -362,6 +382,45 @@ pub fn Sculpt.band(mut s: Sculpt, mat: u32, path: [math.Vec3], wide: f32, thick:
         Pt { p: p.add(x.scale((u - 0.5) * wide)).add(n.scale(thick * (0.6 + 0.4 * anim.smooth(0.0, 0.3, edge)))), c: c.scale(0.8 + 0.2 * anim.smooth(0.0, 0.3, edge)), b: bones(p) }
     }
 }
+/// Drops the faces nobody sees, and the corners only they use.
+fn strip(mut meshes: [geo.Mesh], mut pieces: [Piece]) {
+    for m in mut meshes {
+        let idx: Vec<u32> = []
+        for p in mut pieces { if p.mat == m.material {
+            let first = idx.len().to_u32()
+            for i in p.first..p.first + p.count - p.hid { idx.push(m.idx[i.to_u64()]) }
+            p.count -= p.hid
+            p.hid = 0
+            p.first = first
+        } }
+        if idx.len() == m.idx.len() { continue }
+        let n = m.vertex_count()
+        let to: Vec<u32> = Vec.filled(n, 4294967295u32)
+        for i in idx { to[i.to_u64()] = 0 }
+        let k: u64 = 0
+        for i in 0..n { if to[i] == 0 {
+            to[i] = k.to_u32()
+            for c in 0..3u64 {
+                m.pos[k * 3 + c] = m.pos[i * 3 + c]
+                m.nrm[k * 3 + c] = m.nrm[i * 3 + c]
+            }
+            for c in 0..2u64 { m.uv[k * 2 + c] = m.uv[i * 2 + c] }
+            for c in 0..4u64 {
+                m.color[k * 4 + c] = m.color[i * 4 + c]
+                m.joints[k * 4 + c] = m.joints[i * 4 + c]
+                m.weights[k * 4 + c] = m.weights[i * 4 + c]
+            }
+            k += 1
+        } }
+        m.pos.truncate(k * 3)
+        m.nrm.truncate(k * 3)
+        m.uv.truncate(k * 2)
+        m.color.truncate(k * 4)
+        m.joints.truncate(k * 4)
+        m.weights.truncate(k * 4)
+        m.idx = [to[i.to_u64()] for i in idx]
+    }
+}
 /// Normals, and wear by curvature: edges catch light, hollows hold dirt. Drops empty meshes.
 pub fn Sculpt.finish(move s: Sculpt, scale: f32) -> Vec<geo.Mesh> {
     let out: Vec<geo.Mesh> = []
@@ -369,6 +428,12 @@ pub fn Sculpt.finish(move s: Sculpt, scale: f32) -> Vec<geo.Mesh> {
         let m = std.mem.replace(mut s.meshes[g], geo.Mesh {})
         let n = m.vertex_count()
         if n == 0 { continue }
+        if m.material == STRANDS {
+            // Strands come with normals of their own.
+            for i in 0..n * 3 { m.pos[i] = m.pos[i] * scale }
+            out.push(move m)
+            continue
+        }
         let same = s.same[g].clone()
         let sum: Vec<math.Vec3> = Vec.filled(n, math.Vec3.ZERO)
         for t in 0..m.triangle_count() {
