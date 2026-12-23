@@ -1,0 +1,126 @@
+/// Dust, stones, sparks and flashes as small faceted bodies.
+namespace crag
+
+@derive(Copy, Eq) enum Kind { Dust, Stone, Spark, Flash, Mote }
+@derive(Copy) struct Bit { kind: Kind, at: math.Vec3, v: math.Vec3, size: f32, life: f32, age: f32 = 0.0, spin: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, form: u64 = 0 }
+struct Fx {
+    bits: Vec<Bit> = []
+    dust: Vec<u32> = []
+    stone: Vec<u32> = []
+    spark: u32 = 0
+    flash: u32 = 0
+    mote: u32 = 0
+    rnd: Rand = Rand { s: 5 }
+    /// Where the last flash was, and how bright its light still is.
+    glow_at: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    glow: f32 = 0.0
+}
+fn Fx.new(mut b: gfx.Batch) -> Fx needs { rhi.Host } {
+    let f = Fx {}
+    for k in 0..3u32 {
+        let s = Shape { rnd: Rand { s: k + 60 }, vary: 0.05 }
+        s.paint([0xd9b892u32, 0xcaa683, 0xe2c7a4][k.to_u64()])
+        s.ball(math.Vec3.ZERO, v3(1.0, 0.82, 1.0), if k == 0 { 1 } else { 0 }, 0.14)
+        f.dust.push(b.add_mesh(s.mesh, geo.Material { albedo: math.Vec3.ONE, rough: 1.0, translucency: 0.4, casts: false }))
+        let r = Shape { rnd: Rand { s: k + 90 }, vary: 0.07 }
+        r.paint([0x9a8a80u32, 0x7f7170, 0xb09b84][k.to_u64()])
+        r.rock(v3(1.0, 0.75, 0.85), 5)
+        f.stone.push(b.add_mesh(r.mesh, STONE))
+    }
+    // Long along -Z.
+    let s = Shape { vary: 0.0 }
+    let (n, z) = (v3(0.0, 0.0, -0.5), v3(0.0, 0.0, 0.5))
+    let q = [v3(0.045, 0.0, 0.1), v3(0.0, 0.045, 0.1), v3(-0.045, 0.0, 0.1), v3(0.0, -0.045, 0.1)]
+    for i in 0..4u64 {
+        s.tri(n, q[(i + 1) % 4], q[i])
+        s.tri(z, q[i], q[(i + 1) % 4])
+    }
+    f.spark = b.add_mesh(s.mesh, geo.Material { albedo: v3(1.0, 0.7, 0.3), emissive: v3(46.0, 20.0, 4.5), rough: 1.0, casts: false })
+    f.mote = b.add_mesh(s.mesh, geo.Material { albedo: v3(0.4, 1.0, 0.9), emissive: v3(3.0, 15.0, 12.0), rough: 1.0, casts: false })
+    // A star of flat blades around the line of sight, which looks along -Z.
+    let w = Shape { vary: 0.0 }
+    for i in 0..9u32 {
+        let a = i.to_f32() / 9.0 * 2.0 * PI + (i % 3).to_f32() * 0.13
+        let long = [1.0f32, 0.55, 0.78][(i % 3).to_u64()]
+        let (d, side) = (v3(a.cos(), a.sin(), 0.0), v3(-a.sin(), a.cos(), 0.0).scale(0.085))
+        w.tri(d.scale(-0.05).add(side), d.scale(-0.05).sub(side), d.scale(long))
+    }
+    f.flash = b.add_mesh(w.mesh, geo.Material { albedo: math.Vec3.ONE, emissive: v3(70.0, 46.0, 20.0), rough: 1.0, casts: false, double_sided: true })
+    f
+}
+fn Fx.dir(mut f: Fx) -> math.Vec3 {
+    let (a, y) = (f.rnd.span(0.0, 2.0 * PI), f.rnd.span(-1.0, 1.0))
+    let r = std.f32.max(1.0 - y * y, 0.0).sqrt()
+    v3(a.cos() * r, y, a.sin() * r)
+}
+/// Dust that rolls away over the ground from `at`, `n` clumps with speed `v`.
+fn Fx.puff(mut f: Fx, at: math.Vec3, n: u32, v: f32, size: f32, along: math.Vec3) {
+    for i in 0..n {
+        let a = (i.to_f32() + f.rnd.next()) / n.to_f32() * 2.0 * PI
+        let k = f.rnd.span(0.45, 1.0)
+        f.bits.push(Bit { kind: .Dust, at: at.add(v3(a.cos() * size, f.rnd.span(0.02, 0.15), a.sin() * size)), v: v3(a.cos() * v * k, f.rnd.span(0.15, 0.55) * v, a.sin() * v * k).add(along), size: size * f.rnd.span(0.5, 1.15), life: f.rnd.span(0.45, 1.05), spin: f.dir().scale(2.5), form: (f.rnd.next() * 2.99).to_u64() })
+    }
+}
+fn Fx.stones(mut f: Fx, at: math.Vec3, n: u32, v: f32, size: f32) {
+    for i in 0..n {
+        let a = (i.to_f32() + f.rnd.next()) / n.to_f32() * 2.0 * PI
+        let k = f.rnd.span(0.25, 1.0)
+        f.bits.push(Bit { kind: .Stone, at: at.add(v3(a.cos() * 0.25, 0.1, a.sin() * 0.25)), v: v3(a.cos() * v * k, v * f.rnd.span(0.6, 1.5), a.sin() * v * k), size: size * f.rnd.span(0.3, 1.0), life: 3.0, spin: f.dir().scale(f.rnd.span(3.0, 14.0)), form: (f.rnd.next() * 2.99).to_u64() })
+    }
+}
+/// Sparks from a blow at `at` that flew along `d`.
+fn Fx.sparks(mut f: Fx, at: math.Vec3, d: math.Vec3, n: u32, v: f32) {
+    for _ in 0..n {
+        let u = d.add(f.dir().scale(0.85)).normalize_or_zero()
+        f.bits.push(Bit { kind: .Spark, at: at.add(u.scale(0.05)), v: u.scale(v * f.rnd.span(0.3, 1.0)), size: f.rnd.span(0.5, 1.1), life: f.rnd.span(0.16, 0.55) })
+    }
+    f.bits.push(Bit { kind: .Flash, at, v: math.Vec3.ZERO, size: 1.0, life: 0.13 })
+    f.glow_at = at
+    f.glow = 1.0
+}
+fn Fx.mote(mut f: Fx, at: math.Vec3, v: math.Vec3) { f.bits.push(Bit { kind: .Mote, at, v, size: f.rnd.span(0.12, 0.3), life: f.rnd.span(0.4, 0.9) }) }
+fn Fx.tick(mut f: Fx, dt: f32, land: Land) {
+    f.glow *= (-dt * 14.0).exp()
+    let i: u64 = 0
+    while i < f.bits.len() {
+        let b = f.bits[i]
+        b.age += dt
+        if b.age >= b.life {
+            let _ = f.bits.remove(i) ?? break
+            continue
+        }
+        match b.kind {
+            .Dust => { b.v = b.v.scale((-dt * 3.4).exp()).add(v3(0.9 * dt, 0.25 * dt, 0.0)) }
+            .Stone => {
+                b.v.y -= 9.81 * dt
+                let low = land.height(b.at.x, b.at.z) + b.size * 0.5
+                if b.at.y < low && b.v.y < 0.0 {
+                    b.at.y = low
+                    b.v = v3(b.v.x * 0.45, if b.v.y < -1.0 { -b.v.y * 0.28 } else { 0.0 }, b.v.z * 0.45)
+                    b.spin = b.spin.scale(0.4)
+                }
+            }
+            .Spark => { b.v = b.v.scale((-dt * 2.6).exp()).add(v3(0.0, -8.0 * dt, 0.0)) }
+            .Mote => { b.v = b.v.scale((-dt * 1.5).exp()).add(v3(0.8 * dt, 0.9 * dt, 0.0)) }
+            .Flash => {}
+        }
+        b.at = b.at.add(b.v.scale(dt))
+        f.bits[i] = b
+        i += 1
+    }
+}
+fn Fx.draw(f: Fx, mut o: gfx.Batch, eye: math.Vec3) {
+    for b in f.bits {
+        let u = b.age / b.life
+        let turn = anim.quat_exp(b.spin.scale(b.age * 0.5))
+        let (model, q, s) = match b.kind {
+            .Dust => (f.dust[b.form], turn, v3(1.0, 1.0, 1.0).scale(b.size * (0.35 + 0.85 * (1.0 - (1.0 - u) * (1.0 - u))) * (1.0 - smooth(0.45, 1.0, u))))
+            .Stone => (f.stone[b.form], turn, v3(1.0, 1.0, 1.0).scale(b.size * (1.0 - smooth(0.85, 1.0, u))))
+            .Spark => (f.spark, facing(b.v, math.Quat.IDENTITY), v3(0.42 * b.size * (1.0 - u), 0.42 * b.size * (1.0 - u), std.f32.max(b.v.length() * 0.055, 0.06) * b.size * (1.0 - u * 0.6)))
+            .Mote => (f.mote, facing(b.v, math.Quat.IDENTITY), v3(0.6, 0.6, 0.5).scale(b.size * (1.0 - u)))
+            .Flash => (f.flash, facing(b.at.sub(eye), math.Quat.IDENTITY), v3(1.0, 1.0, 1.0).scale(b.size * (1.0 - u * u) * (0.55 + 0.45 * u)))
+        }
+        if s.x < 0.002 { continue }
+        o.push(model, math.Mat4.from_translation(b.at).mul(math.Mat4.from_quat(q)).mul(math.Mat4.from_scale(s)))
+    }
+}
