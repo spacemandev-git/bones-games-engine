@@ -63,8 +63,8 @@ Linux, 24 cores shared with other builds (load 60 to 80), release builds, level 
 **Speed:** 20 minutes of play take 5 s (`start_tiles`) to 52 s (`planted`).
 
 **What it costs a game that uses none of it:** no allocation (a test holds that); 20 000 ticks of `start_tiles` took 1.92 s of processor time before and 1.95 s after, 4 000 of `start_third` 1.75 s and 1.76 s (medians of 7 and 6 runs in
-turn), which is less than the runs differ among themselves. In browsers the senses are left out; what remains is 8.8 kB of 2.25 MB for
-`start_tiles` and 2.7 kB of 7.5 MB for `start_third` (2.4 and 2.0 kB packed).
+turn), which is less than the runs differ among themselves. In browsers the senses and promises
+are left out. What remains is what frees their empty fields, and a compiler that arranges its code a little differently: 0.6 kB of 2.3 MB for `start_tiles`, 2.4 kB of 7.6 MB for `start_third`.
 
 ## Limits
 - **It finds what its players meet.** The rates above are for bugs planted by the same hand that made the players; yours may hide better. Silence is no proof.
