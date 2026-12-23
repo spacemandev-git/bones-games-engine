@@ -5,6 +5,7 @@ A narrow street of a city that does not exist, at night. A courier carries three
 - Walk: WASD, the arrow keys, a gamepad stick, or a finger on the left half of the screen.
 - Look: hold the mouse button and move, the right stick, or a finger on the right half.
 - Run: Shift or Space, a gamepad trigger, or pull the finger farther. M is silence.
+- The next dark shop has a blinking parcel and a thread of light over its door; an arrow at the edge points to it when it is out of the picture. The count is at the top left.
 - Touch nothing and the courier does the round alone.
 
 ## What it shows
@@ -19,7 +20,7 @@ A narrow street of a city that does not exist, at night. A courier carries three
 All made from text, in `play.blood`: the effects `steam`, `ignite`, `call` and `spit` (package `vfx`), and the sounds "bright electric spark zap with short echo", "huge soft magic powerup with long echo", "tiny electric spark", "low distant wind", a rain preset and footsteps on asphalt (package `mixer`).
 
 ## What it costs
-Measured on a shared Linux arm64 machine with an NVIDIA GPU, 1920x1080 at full resolution, 4x MSAA, 427 lamps, opening view. The GPU numbers are the lowest seen for each pass over 250 frames, in the quietest of four runs; the other three gave 4.7 to 6.2 ms.
+Measured on a shared Linux arm64 machine with an NVIDIA GPU, 1920x1080 at full resolution, 4x MSAA, 427 lamps, opening view, without the words on top. The GPU numbers are the lowest seen for each pass over 250 frames, in the quietest of four runs; the other three gave 4.7 to 6.2 ms.
 
 | GPU pass | ms |
 | --- | --- |
@@ -35,12 +36,12 @@ Measured on a shared Linux arm64 machine with an NVIDIA GPU, 1920x1080 at full r
 
 - An Apple M4 was not measured. At three times these numbers it needs about 12 ms, which is the whole budget; the resolution drops by itself when the GPU takes longer than 11 ms.
 - Script: 1.2 to 3.3 ms a frame natively, 2.1 ms (median) in a browser.
-- Street: 615,102 vertices, 593,146 triangles, built by code at the start in 0.4 to 1 s.
-- Download: 1.56 MB of wasm, 0.59 MB with gzip. No other files.
+- Street: 615,318 vertices, 593,254 triangles, built by code at the start in 0.4 to 1 s.
+- Download: 2.04 MB of wasm, 0.80 MB with gzip. No other files.
 
 ## Limits
 - The faces are simple, and hands do not close around what they hold.
 - Lamps without shadows shine a little through walls.
 - Characters are missing from the mirror when they are outside the picture.
 
-`AT=20` starts 20 seconds into the tour, `EYE=x,y,z,tx,ty,tz` fixes the camera, `TIMES=1` prints the cost, `WAIT=1` shows the loading picture without a window.
+`AT=20` starts 20 seconds into the tour, `EYE=x,y,z,tx,ty,tz` fixes the camera, `HUD=0` leaves out the words, `TIMES=1` prints the cost, `WAIT=1` shows the loading picture without a window.
