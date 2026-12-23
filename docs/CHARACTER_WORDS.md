@@ -54,6 +54,27 @@ Lengths are metres on a person of 1.86.
 | --- | --- | --- |
 | `name` | word |  |
 
+**`gait`** A way of walking, over what the build gives by itself. A mood comes on top.
+
+| | | |
+| --- | --- | --- |
+| `age` | 1 to 110 | walks like somebody of these years |
+| `load` | 0 to 1 | carries this share of the own weight |
+| `tempo` | 0.6 to 1.6 | steps in the same time, against 1 |
+| `swing` | 0 to 2 | how far the arms swing, against 1 |
+| `bounce` | 0.2 to 2 | rise and fall, against 1 |
+| `width` | 0.3 to 2.5 | space between the feet, against 1 |
+| `sway` | 0 to 3 | hips and shoulders from side to side, against 1 |
+| `weight` | 0.5 to 2.5 | mass of the body for its steps, against 1 |
+| `lean` | -15 to 40 | back bent forward, degrees |
+| `head` | -20 to 40 | head bent down, degrees |
+| `open` | -4 to 30 | arms away from the body, degrees |
+| `elbow` | 0 to 90 | elbows bent further, degrees |
+| `shrug` | -10 to 15 | shoulders raised, degrees |
+| `toes` | -8 to 20 | toes turned out, degrees |
+| `crouch` | 0 to 1 | knees kept bent |
+| `grip` | 0 to 1 | 0 open hands, 1 fists |
+
 **`mood NAME`** How it carries itself, walks and looks.
 
 | | | |
@@ -164,12 +185,15 @@ Lengths are metres on a person of 1.86.
 | `sides` | -0.03 to 0.225 | over the ears |
 | `back` | -0.03 to 0.225 | at the neck |
 | `fringe` | 0.05 to 0.2284 | the lowest hair over the brows |
-| `open` | 0 to 3 | how far aside hair is drawn from the face |
+| `open` | 0 to 2 | how far aside hair is drawn from the face |
 | `over` | 0 to 1 | 0 leaves the ears free, 1 covers them |
 | `short` | 0 to 1 | length and volume left at the sides, against the top |
 | `layers` | 0 to 2 | 0 cuts all to one edge |
 | `rough` | 0 to 2 | tips that stand every way |
 | `wisps` | 0 to 4 | loose hairs |
+| `tied` | 0 to 0.225 | height of the knot of tied hair |
+| `ring` | 0 to 0.05 | radius of ringlets, metres |
+| `puff` | 0 to 0.1 | depth of tight coils, metres |
 | `style` | swept, bun, crop | the mass of hair, painted only |
 
 **`braids`** Two braids that swing.
@@ -1013,7 +1037,7 @@ A name marked with a look is built only in that look, or differs there.
 | `side` | any | Short sides, parted at the side |
 | `crop` | any | Short, with a rough top |
 | `buzz` | any | A few millimetres all over |
-| `shaved` | any | Nothing at all |
+| `shaved` | any | Only a shadow on the skin |
 | `back` | any | Combed back from the forehead |
 | `swept` | any | Combed to the back in broad ridges |
 | `quiff` | any | A side parting, short at the sides and full on top |
@@ -1025,7 +1049,10 @@ A name marked with a look is built only in that look, or differs there.
 | `layers` | any | Layered to the shoulders |
 | `long` | any | Smooth, below the shoulders |
 | `waves` | any | Waves to the shoulders |
-| `braids` | any | Two braids over the shoulders |
+| `braids` | any | Two braids over the shoulders; they swing |
+| `ponytail` | any | Tied high at the back; it swings |
+| `bun` | any | Wound up behind |
+| `braid` | any | One braid behind; it swings |
 | `crop` | facet | Short, with a rough top |
 | `shaved` | facet | A shadow of hair |
 | `buzz` | facet | A few millimetres all over |
