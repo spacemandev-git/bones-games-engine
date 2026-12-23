@@ -108,6 +108,8 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `tools/bones playtest` looks for one goal by random moves for a minute at most, and says when a slow start of the game makes the test long.
 
 ### Fixed
+- `tools/dev.sh`: on Linux the game no longer stays behind when the script is stopped from outside, and a game that finds no window or graphics card ends instead of running unseen.
+- `tools/shot.sh` fails when no picture came out, instead of ending as if all were well.
 - `ui`: a tap shorter than one frame counts, for buttons of the interface and touch buttons alike; the first tap on a phone hits what it aimed at even then.
 - `ui`: the Escape that opens `pause_screen` no longer closes it in the same frame. Games that set their pause from `Ui.back` could not be paused by keyboard at all.
 - Browsers: Escape in a game that has caught the mouse opens its menu at once. The browser kept that key for itself, gave the mouse back, and the game ran on.
