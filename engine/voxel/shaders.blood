@@ -9,12 +9,12 @@ struct World { lo: vec4f, hi: vec4f, k: vec4f, dim: vec4f, sea: vec4f, more: vec
 @group(1) @binding(1) var<storage, read> lots: array<Lot>;
 @group(1) @binding(2) var<storage, read> looks: array<Look>;
 @group(1) @binding(3) var<uniform> world: World;
-struct Corner { p: vec3f, n: vec3f, uv: vec2f, face: u32, block: u32, day: f32, up: f32 };
+struct Corner { p: vec3f, n: vec3f, uv: vec2f, face: u32, block: u32, day: f32, up: f32, hurt: u32 };
 fn normal_of(face: u32) -> vec3f { let s = 1.0 - 2.0 * f32(face & 1u); return vec3f(select(0.0, s, face < 2u), select(0.0, s, face >> 1u == 1u), select(0.0, s, face >> 1u == 2u)); }
 fn corner(vi: u32) -> Corner {
   let q = quads[vi / 6u]; let k = vi % 6u; let c = select(select(k - 2u, 0u, k == 3u), k, k < 3u);  // 0 1 2 0 2 3
   let a = q.x; let face = (a >> 25u) & 7u; let o = vec3f(vec3u(a & 31u, (a >> 5u) & 31u, (a >> 10u) & 31u)); let wide = f32((a >> 15u) & 31u) + 1.0; let high = f32((a >> 20u) & 31u) + 1.0;
-  var r: Corner; r.face = face; r.block = q.y & 255u; r.day = f32((a >> 29u) & 7u) / 7.0;
+  var r: Corner; r.face = face; r.block = q.y & 255u; r.hurt = (q.y >> 8u) & 255u; r.day = f32((a >> 29u) & 7u) / 7.0;
   if (face == 6u) {
     let s = select(0.0, 1.0, c == 1u || c == 2u); let t = select(0.0, 1.0, c >= 2u); let x = s * 0.9 + 0.05; let cross = ((a >> 15u) & 31u) == 1u;
     r.p = o + vec3f(x, t, select(x, 1.0 - x, cross)); r.n = vec3f(0, 1, 0); r.uv = vec2f(s, t); r.up = t; return r;
@@ -48,7 +48,7 @@ fn sway(c: Corner, w: vec3f) -> vec3f {
 }
 @vertex fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) li: u32) -> O {
   let c = corner(vi); let l = lots[li]; let at = (l.m * vec4f(c.p, 1)).xyz; let w = (l.m * vec4f(c.p + grow(vi, c, distance(at, bones.eye.xyz) / world.lo.w), 1)).xyz + sway(c, at);
-  return O(bones.vp * vec4f(w, 1), w, c.p + l.at.xyz, c.uv + tile_shift(c.face, l.at.xyz), vec4u(c.block, c.face, li, 0), normalize((l.m * vec4f(c.n, 0)).xyz), c.day);
+  return O(bones.vp * vec4f(w, 1), w, c.p + l.at.xyz, c.uv + tile_shift(c.face, l.at.xyz), vec4u(c.block, c.face, li, c.hurt), normalize((l.m * vec4f(c.n, 0)).xyz), c.day);
 }
 fn tile_shift(face: u32, at: vec3f) -> vec2f { let q = at - floor(at / 16.0) * 16.0; return select(select(q.xy, q.xz, face < 4u), q.zy, face < 2u); }
 fn mess(p: vec3f) -> f32 { let q = vec3u(vec3i(p)); var h = (q.x * 0x8DA6B343u) ^ (q.y * 0xD8163841u) ^ (q.z * 0xCB1AB31Fu); h = (h ^ (h >> 15u)) * 0x2C1B3C6Du; h = (h ^ (h >> 12u)) * 0x297A2D39u; return f32((h ^ (h >> 15u)) >> 8u) / 16777216.0; }
@@ -72,6 +72,22 @@ fn tile_of(i: O, look: Look) -> Tile {
   }
   return r;
 }
+/// Cracks as numbers: x how deep the crack is here, y a lit rim beside it, z soot, w embers. They run between points strewn over the face.
+fn cracks(i: O) -> vec4f {
+  let level = f32(i.what.w & 15u) / 15.0; let fine = world.k.x < 1.0; let cell = floor(i.c - i.n * 0.5); let f = fract(i.uv);
+  // Blocks of a metre break in texels, each in its own way; fine cells share one net that runs on over their edges.
+  let q = select((floor(f * 16.0) + 0.5) / 16.0, i.uv * world.lo.w, fine); let seed = select(cell + vec3f(f32(i.what.y) * 31.0, 0, 0), vec3f(f32(i.what.y), 0, 0), fine);
+  let p = q * 3.0; let at = floor(p); var a = 9.0; var b = 9.0;
+  for (var y = -1; y <= 1; y++) { for (var x = -1; x <= 1; x++) {
+    let g = at + vec2f(f32(x), f32(y)); let k = vec3f(g.x + seed.x * 7.0, g.y + seed.y * 13.0, seed.z * 5.0 + g.x * 3.0); let d = distance(p, g + vec2f(mess(k), mess(k + vec3f(11, 5, 3))));
+    if (d < a) { b = a; a = d; } else if (d < b) { b = d; }
+  } }
+  let edge = b - a; let far = saturate(1.6 - 14.0 * max(abs(uv_dx.x) + abs(uv_dy.x), abs(uv_dx.y) + abs(uv_dy.y)) * select(0.25, world.lo.w, fine));
+  // The first blow marks the middle; each further one drives the net outwards and opens it.
+  let out = length(f - 0.5) * 1.42; let grown = select(smoothstep(level * 1.45 + 0.12, level * 1.45 - 0.05, out + (mess(cell + 3.0) - 0.5) * 0.1), 1.0, fine); let wide = 0.045 + 0.15 * level;
+  let deep = smoothstep(wide, wide * 0.35, edge) * grown * step(0.01, level); let rim = smoothstep(wide * 2.6, wide * 1.2, edge) * (1.0 - deep) * grown * level;
+  let soot = select(0.0, 0.35 + 0.65 * level, (i.what.w & 16u) != 0u); return vec4f(deep * far, rim * far, soot, select(0.0, 1.0, (i.what.w & 32u) != 0u));
+}
 struct Air { lamp: vec3f, day: f32, ao: f32 };
 /// Light at a place outside a surface, from the cells around it. Closed cells hold nothing, so the blend is divided by the open share.
 fn air_at(w: vec3f, n: vec3f, day: f32) -> Air {
@@ -85,6 +101,10 @@ fn surface(i: O, front: bool) -> BonesSurface {
   let t = tile_of(i, look); let cell = floor(i.c - i.n * 0.5); var c = t.color.rgb;
   let tone = mess(cell + 7.0); c *= 1.0 + (tone - 0.5) * select(0.07, 0.16, (look.flags & 4u) != 0u);
   if ((look.flags & 1u) != 0u) { let big = bones_spots(i.w.xz * 0.045) - 0.5; c *= vec3f(1.0 + big * 0.3, 1.0 + big * 0.1, 1.0 - big * 0.15); }
+  var hurt = vec4f(0); if (i.what.w != 0u) { hurt = cracks(i);
+    if (look.kind == 3.0) { c = mix(c, vec3f(1), hurt.x * 0.9 + hurt.y * 0.3); } else { c *= (1.0 - 0.78 * hurt.x) * (1.0 + 0.3 * hurt.y); }
+    c = mix(c, vec3f(0.018, 0.016, 0.015), hurt.z * (0.35 + 0.45 * bones_spots(i.w.xz * 1.7 + i.w.y * 1.3)));
+  }
   let lot = lots[i.what.z]; bones_flat_normal = n;
   n = normalize(n - normalize((lot.m * vec4f(t.n + vec3f(1e-6), 0)).xyz) * min(length(t.n) * 0.9, 0.6));
   // Cells of fine things catch the light on their edges.
@@ -95,6 +115,7 @@ fn surface(i: O, front: bool) -> BonesSurface {
   let a = air_at(i.w, i.n, i.day); var s = bones_surface(c, n, clamp(t.relief.y, 0.03, 1.0), t.relief.w);
   s.ao = mix(1.0, a.ao, world.k.z) * max(a.day, world.k.y);
   s.emissive = c * a.lamp * (world.hi.w * mix(1.0, a.ao, 0.6) * mix(1.0, 0.1, a.day)) + look.light * t.relief.z * c * (world.hi.w * 1.6);
+  if (hurt.w > 0.0) { s.emissive += vec3f(5.0, 1.1, 0.12) * (hurt.x + hurt.y * 0.25) * (0.7 + 0.5 * sin(bones.eye.w * 5.0 + tone * 40.0) * sin(bones.eye.w * 3.1 + tone * 17.0)); }
   if (look.kind == 2.0 || look.kind == 4.0) { s.translucency = 0.45; } return s;
 }
 @fragment fn fs(i: O, @builtin(front_facing) front: bool) -> @location(0) vec4f { slopes(i); return vec4f(bones_fog(bones_light(surface(i, front), i.w, i.p.xy), i.w), 1.0); }
@@ -117,7 +138,7 @@ fn behind(i: O, n: vec3f, bend: f32) -> vec4f {  // colour behind the surface an
 fn clear(i: O, front: bool) -> vec4f {
   let look = looks[i.what.x]; let v = normalize(bones.eye.xyz - i.w); let a = air_at(i.w, i.n, i.day);
   if ((look.flags & 2u) == 0u) {
-    if (!front) { discard; } let t = tile_of(i, look); let b = behind(i, i.n, 0.0); var s = surface(i, front); s.albedo *= 1.0; let nv = saturate(dot(i.n, v)); var gloss = s; gloss.albedo = vec3f(0); gloss.emissive = vec3f(0);
+    if (!front) { discard; } var t = tile_of(i, look); if (i.what.w != 0u) { let k = cracks(i); t.color.a = max(t.color.a, k.x * 0.85 + k.y * 0.2); } let b = behind(i, i.n, 0.0); var s = surface(i, front); s.albedo *= 1.0; let nv = saturate(dot(i.n, v)); var gloss = s; gloss.albedo = vec3f(0); gloss.emissive = vec3f(0);
     let tint = mix(vec3f(1), t.color.rgb, 0.35); let body = bones_light(s, i.w, i.p.xy); let shine = bones_light(gloss, i.w, i.p.xy); let f = 0.04 + 0.96 * pow(1.0 - nv, 5.0);
     return vec4f(mix(b.rgb * tint * (1.0 - f), bones_fog(body, i.w), t.color.a) + bones_fog(shine, i.w) * (1.0 - t.color.a), 1.0);
   }

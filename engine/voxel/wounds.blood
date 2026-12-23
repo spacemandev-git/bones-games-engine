@@ -1,0 +1,202 @@
+namespace voxel
+
+// Blocks that were hurt and did not break. They stand in one list, in the order of their chunks and cells, so that a save of it is the same
+// however the blows came, and at most `WOUNDS` of them: then the oldest are forgotten.
+
+/// Most blocks that show cracks at one time.
+pub const WOUNDS: u64 = 8192
+/// Ticks a block is left alone before it begins to heal.
+const REST: u32 = 240
+/// Blackened by a blast or a fire; glowing.
+const SOOT: u8 = 1
+const EMBER: u8 = 2
+
+/// `harm` 1 to 255 is how far it is broken. It heals down to `scar`, which is what a blast left.
+@derive(Copy) struct Wound { chunk: u64, cell: u16, block: u8, harm: u8 = 0, scar: u8 = 0, look: u8 = 0, since: u32 = 0 }
+/// What one blow did to a block. `harm` goes from 0 to 1, where it breaks.
+@derive(Copy) pub struct Chip { pub block: u8, pub harm: f32, pub broke: bool }
+
+fn lodge(c: [i32; 3]) -> (u64, u16) { (key_of(chunk_of(c[0]), chunk_of(c[1]), chunk_of(c[2])), index(in_chunk(c[0]), in_chunk(c[1]), in_chunk(c[2])).to_u16()) }
+/// The first wound at or after a place.
+fn first_of(w: Vec<Wound>, chunk: u64, cell: u16) -> u64 {
+    let (lo, hi) = (0u64, w.len())
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if w[mid].chunk < chunk || (w[mid].chunk == chunk && w[mid].cell < cell) { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+fn wound_at(w: Vec<Wound>, c: [i32; 3]) -> Option<u64> {
+    if w.len() == 0 { return .None }
+    let (k, i) = lodge(c)
+    let at = first_of(w, k, i)
+    if at < w.len() && w[at].chunk == k && w[at].cell == i { .Some(at) } else { .None }
+}
+/// How the shader sees it: 1 to 15 for the cracks, then the look.
+fn Wound.shown(w: Wound) -> u8 { ((w.harm.to_u32() * 15 + 254) / 255).to_u8() | w.look << 4 }
+fn Wound.place(w: Wound) -> [i32; 3] {
+    let i = w.cell.to_i32()
+    [((w.chunk >> 42).to_i32() - 1048576) * 32 + (i & 31), ((w.chunk >> 21 & 2097151).to_i32() - 1048576) * 32 + (i >> 5 & 31), ((w.chunk & 2097151).to_i32() - 1048576) * 32 + (i >> 10)]
+}
+fn Map.relook(mut m: Map, chunk: u64) { if m.at.lookup(chunk) is .Some(i) { m.chunks[i.to_u64()].look += 1 } }
+
+/// How far a block is broken, 0 to 1.
+pub fn Map.harm(m: Map, c: [i32; 3]) -> f32 { if wound_at(m.wounds, c) is .Some(i) { m.wounds[i].harm.to_f32() / 255.0 } else { 0.0 } }
+/// Hurts a block by a part of what breaks it. `stays`: what heals no more. Returns the harm it has now; 1 and more should break it.
+fn Map.hurt(mut m: Map, c: [i32; 3], block: u8, more: f32, stays: bool, look: u8) -> f32 {
+    let (k, i) = lodge(c)
+    let at = first_of(m.wounds, k, i)
+    let fresh = !(at < m.wounds.len() && m.wounds[at].chunk == k && m.wounds[at].cell == i)
+    if fresh { m.wounds.insert(at, Wound { chunk: k, cell: i, block }) ?? () }
+    let w = m.wounds[at]
+    let old = w.shown()
+    let now = w.harm.to_f32() / 255.0 + more
+    w.harm = (std.f32.clamp(now, 0.004, 1.0) * 255.0).to_u8()
+    if stays { w.scar = std.num.max(w.scar, w.harm) }
+    w.look |= look
+    w.since = m.clock
+    m.wounds[at] = w
+    if fresh || w.shown() != old { m.relook(k) }
+    if m.wounds.len() > WOUNDS { m.forget_wounds() }
+    now
+}
+/// The oldest go, until a quarter of the room is free.
+fn Map.forget_wounds(mut m: Map) {
+    let ages: Vec<u32> = [w.since for w in m.wounds]
+    ages.sort()
+    let spare = m.wounds.len() - WOUNDS * 3 / 4
+    let edge = ages[spare]
+    let kept: Vec<Wound> = []
+    let gone: u64 = 0
+    for w in m.wounds {
+        if w.since > edge || gone >= spare {
+            kept.push(w)
+            continue
+        }
+        gone += 1
+    }
+    let old = std.mem.replace(mut m.wounds, kept)
+    let seen: u64 = 0
+    for w in old { if w.chunk != seen {
+        seen = w.chunk
+        m.relook(seen)
+    } }
+}
+/// Forgets the wounds of blocks that are gone or were replaced, from cell `lo` to `hi`.
+fn Map.unhurt(mut m: Map, lo: [i32; 3], hi: [i32; 3]) {
+    if m.wounds.len() == 0 { return }
+    if lo == hi {
+        if wound_at(m.wounds, lo) is .Some(i) && m.get(lo[0], lo[1], lo[2]) != m.wounds[i].block { let _ = m.wounds.try_remove(i) }
+        return
+    }
+    let any = false
+    let kept: Vec<Wound> = []
+    for w in m.wounds {
+        let c = w.place()
+        let there = c[0] < lo[0] || c[1] < lo[1] || c[2] < lo[2] || c[0] > hi[0] || c[1] > hi[1] || c[2] > hi[2] || m.get(c[0], c[1], c[2]) == w.block
+        if there { kept.push(w) } else { any = true }
+    }
+    if any { m.wounds = kept }
+}
+/// Blocks that were left alone for four seconds heal: a third a second, down to what a blast did to them.
+fn Map.heal(mut m: Map) {
+    if m.clock % 6 != 0 || m.wounds.len() == 0 { return }
+    let healed = false
+    for i in 0..m.wounds.len() {
+        let w = m.wounds[i]
+        if w.harm <= w.scar || w.since + REST > m.clock { continue }
+        let old = w.shown()
+        w.harm = std.num.max(if w.harm > 8 { w.harm - 8 } else { 0 }, w.scar)
+        m.wounds[i] = w
+        if w.harm == 0 && w.look == 0 { healed = true }
+        if w.shown() != old { m.relook(w.chunk) }
+    }
+    if healed { m.wounds = [w for w in m.wounds if w.harm > 0 || w.look != 0] }
+}
+/// One sixtieth of a second passes: sand runs and cracks heal. Call it every tick, then `loose`.
+pub fn Map.tick(mut m: Map) {
+    m.clock += 1
+    if m.clock % 3 == 0 { let _ = m.sink() }
+    m.heal()
+}
+/// One blow with a tool at one block: `power` against its `hard`, so a pick of 1 takes four blows for stone and one for dirt. What does
+/// not break shows cracks, which the next blow drives on and four seconds of peace begin to heal. `None` where there is nothing to hit.
+pub fn Map.chip(mut m: Map, c: [i32; 3], power: f32) -> Option<Chip> {
+    let b = m.get(c[0], c[1], c[2])
+    if b == AIR || b == UNKNOWN || !(power > 0.0) { return .None }
+    let hard = m.palette.blocks[b.to_u64()].hard
+    if hard < 0.0 { return .Some(Chip { block: b, harm: 0.0, broke: false }) }
+    // A hair more, or four blows of a quarter would leave a last crumb.
+    let part = power / std.f32.max(hard, 0.001) + 0.002
+    let had = m.harm(c)
+    if had + part < 1.0 { return .Some(Chip { block: b, harm: m.hurt(c, b, part, false, 0), broke: false }) }
+    let _ = m.set(c[0], c[1], c[2], AIR)
+    .Some(Chip { block: b, harm: 1.0, broke: true })
+}
+/// Cracks what a blast did not break: the closer, the deeper, out to 1.5 times its radius, and blackens it. Only blocks that show.
+/// These cracks stay, and the next blow has less to do. Returns how many.
+pub fn Map.shatter(mut m: Map, at: math.Vec3, radius: f32, power: f32) -> u64 {
+    if !(radius > 0.0) || !(radius < 1.0e5) { return 0 }
+    let c = at.scale(1.0 / m.cell)
+    let r = radius / m.cell
+    let far = math.Vec3.splat(radius * RIMS)
+    let hits: Vec<Wound> = []
+    let (lo, hi) = (m.cell_at(at.sub(far)), m.cell_at(at.add(far)))
+    for cz in chunk_of(lo[2])..=chunk_of(hi[2]) { for cy in chunk_of(lo[1])..=chunk_of(hi[1]) { for cx in chunk_of(lo[0])..=chunk_of(hi[0]) {
+        let .Some(i) = m.slot(cx, cy, cz) else { continue }
+        if m.chunks[i].cells.len() == 0 && m.chunks[i].fill == AIR { continue }
+        let chunk = key_of(cx, cy, cz)
+        for z in std.num.max(lo[2], cz * 32)..=std.num.min(hi[2], cz * 32 + 31) { for y in std.num.max(lo[1], cy * 32)..=std.num.min(hi[1], cy * 32 + 31) { for x in std.num.max(lo[0], cx * 32)..=std.num.min(hi[0], cx * 32 + 31) {
+            let b = m.chunks[i].get(index(in_chunk(x), in_chunk(y), in_chunk(z)))
+            if b == AIR { continue }
+            let t = math.Vec3.new(x.to_f32() + 0.5, y.to_f32() + 0.5, z.to_f32() + 0.5).distance(c) / r
+            if t >= RIMS { continue }
+            let hard = m.palette.blocks[b.to_u64()].hard
+            if hard < 0.0 || m.palette.blocks[b.to_u64()].form is .Plant || !m.shows(x, y, z) { continue }
+            let part = (1.0 - t / RIMS) * 1.9 * std.f32.min(power / std.f32.max(hard, 0.3), 1.4) * (0.55 + 0.9 * unit(hash(x, y, z, 91)))
+            if part <= 0.07 { continue }
+            let harm = std.num.max((std.f32.min(part, 0.9) * 255.0).to_u8(), 1)
+            hits.push(Wound { chunk, cell: index(in_chunk(x), in_chunk(y), in_chunk(z)).to_u16(), block: b, harm, scar: harm, look: if part > 0.28 { SOOT } else { 0 }, since: m.clock })
+        } } }
+    } } }
+    m.add_wounds(hits)
+    hits.len()
+}
+/// Many at once: two sorted lists become one. Where both have a wound, the deeper goes on and half the other comes on top.
+fn Map.add_wounds(mut m: Map, more: Vec<Wound>) {
+    if more.len() == 0 { return }
+    let new = more.clone()
+    new.sort_by { a, b => if a.chunk < b.chunk || (a.chunk == b.chunk && a.cell < b.cell) { .Less } else if a.chunk == b.chunk && a.cell == b.cell { .Equal } else { .Greater } }
+    let old = std.mem.take(mut m.wounds)
+    let out: Vec<Wound> = Vec.with_capacity(old.len() + new.len())
+    let i: u64 = 0
+    let last = 0u64
+    for w in new {
+        while i < old.len() && (old[i].chunk < w.chunk || (old[i].chunk == w.chunk && old[i].cell < w.cell)) {
+            out.push(old[i])
+            i += 1
+        }
+        let q = w
+        if i < old.len() && old[i].chunk == w.chunk && old[i].cell == w.cell {
+            q.harm = std.num.min(std.num.max(old[i].harm, w.harm).to_u32() + std.num.min(old[i].harm, w.harm).to_u32() / 2, 245).to_u8()
+            q.scar = q.harm
+            q.look |= old[i].look
+            i += 1
+        }
+        if w.chunk != last { m.relook(w.chunk) }
+        last = w.chunk
+        out.push(q)
+    }
+    while i < old.len() {
+        out.push(old[i])
+        i += 1
+    }
+    m.wounds = out
+    if m.wounds.len() > WOUNDS { m.forget_wounds() }
+}
+const RIMS: f32 = 1.5
+/// Whether one sees a cell from any side.
+fn Map.shows(m: Map, x: i32, y: i32, z: i32) -> bool {
+    for d in NEAR { if m.forms[m.get(x + d[0], y + d[1], z + d[2]).to_u64()] != 1 { return true } }
+    false
+}

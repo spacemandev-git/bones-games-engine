@@ -3,7 +3,8 @@ namespace voxel
 /// Faces of up to 32 cells a side, two words each, in runs: `from[k]..from[k + 1]` with k 0 to 5 for solid faces towards +x -x +y -y +z
 /// -z, 6 to 11 the same for holed ones, 12 for plants, 13 for what one sees through.
 ///
-/// First word, from the lowest bit: x 5, y 5, z 5, width - 1 5, height - 1 5, face 3, lowered 1, daylight 3. Second word: the block.
+/// First word, from the lowest bit: x 5, y 5, z 5, width - 1 5, height - 1 5, face 3, lowered 1, daylight 3. Second word: the block 8,
+/// cracks 4, soot 1, embers 1.
 /// A plant is two faces of number 6, one for each diagonal, told apart by the width.
 struct Skin { words: Vec<u32> = [], from: [u32; 15] = [0; 15] }
 
@@ -13,7 +14,7 @@ const OUT: [i64; 6] = [1, -1, 34, -34, 1156, -1156]
 
 /// Makes the faces of a window of 34 cells a side, of which the outermost are only looked at. `tops` tells how high the column over a
 /// cell is, in the window's cells; empty when that does not matter.
-fn skin_of(w: Vec<u8>, forms: Vec<u8>, wet: Vec<bool>, tops: Vec<i32>) -> Skin {
+fn skin_of(w: Vec<u8>, forms: Vec<u8>, wet: Vec<bool>, tops: Vec<i32>, hurt: Vec<u8>) -> Skin {
     let out = Skin {}
     // One bit per cell, one word per row along x: solid, holed, clear.
     let rows: [Vec<u64>; 3] = [Vec.filled(1156, 0u64), Vec.filled(1156, 0u64), Vec.filled(1156, 0u64)]
@@ -83,22 +84,22 @@ fn skin_of(w: Vec<u8>, forms: Vec<u8>, wet: Vec<bool>, tops: Vec<i32>) -> Skin {
             for layer in 0..32u64 { for v in 0..32u64 {
                 while planes[layer * 32 + v] != 0 {
                     let u = planes[layer * 32 + v].trailing_zeros().to_u64()
-                    let key = look(w, wet, tops, face, layer, u, v)
+                    let key = look(w, wet, tops, hurt, face, layer, u, v)
                     let wide: u64 = 1
-                    while u + wide < 32 && planes[layer * 32 + v] >> (u + wide).to_u32() & 1 == 1 && look(w, wet, tops, face, layer, u + wide, v) == key { wide += 1 }
+                    while u + wide < 32 && planes[layer * 32 + v] >> (u + wide).to_u32() & 1 == 1 && look(w, wet, tops, hurt, face, layer, u + wide, v) == key { wide += 1 }
                     let mask = if wide == 32 { 0xffffffffu32 } else { ((1u32 << wide.to_u32()) - 1) << u.to_u32() }
                     planes[layer * 32 + v] &= ~mask
                     let high: u64 = 1
                     while v + high < 32 && planes[layer * 32 + v + high] & mask == mask {
                         let same = true
-                        for k in 0..wide { if look(w, wet, tops, face, layer, u + k, v + high) != key { same = false } }
+                        for k in 0..wide { if look(w, wet, tops, hurt, face, layer, u + k, v + high) != key { same = false } }
                         if !same { break }
                         planes[layer * 32 + v + high] &= ~mask
                         high += 1
                     }
                     let (x, y, z) = place(face, layer, u, v)
-                    out.words.push(x.to_u32() | y.to_u32() << 5 | z.to_u32() << 10 | (wide - 1).to_u32() << 15 | (high - 1).to_u32() << 20 | face.to_u32() << 25 | (key >> 8) << 28)
-                    out.words.push(key & 255)
+                    out.words.push(x.to_u32() | y.to_u32() << 5 | z.to_u32() << 10 | (wide - 1).to_u32() << 15 | (high - 1).to_u32() << 20 | face.to_u32() << 25 | (key >> 8 & 15) << 28)
+                    out.words.push(key & 255 | (key >> 12) << 8)
                 }
             } }
         }
@@ -107,13 +108,13 @@ fn skin_of(w: Vec<u8>, forms: Vec<u8>, wet: Vec<bool>, tops: Vec<i32>) -> Skin {
     out
 }
 @inline fn place(face: u64, layer: u64, u: u64, v: u64) -> (u64, u64, u64) { if face < 2 { (layer, v, u) } else if face < 4 { (u, layer, v) } else { (u, v, layer) } }
-/// All that two cells must share for one face to cover both: block, lowered water, daylight.
-@inline fn look(w: Vec<u8>, wet: Vec<bool>, tops: Vec<i32>, face: u64, layer: u64, u: u64, v: u64) -> u32 {
+/// All that two cells must share for one face to cover both: block, lowered water, daylight, cracks.
+@inline fn look(w: Vec<u8>, wet: Vec<bool>, tops: Vec<i32>, hurt: Vec<u8>, face: u64, layer: u64, u: u64, v: u64) -> u32 {
     let (x, y, z) = place(face, layer, u, v)
     let i = win(x, y, z)
     let b = w[i]
     let low = if wet[b.to_u64()] && w[i + 34] != b { 256u32 } else { 0 }
-    b.to_u32() | low | day(tops, x, y, z) << 9
+    b.to_u32() | low | day(tops, x, y, z) << 9 | (if hurt.len() > 0 { hurt[i].to_u32() << 12 } else { 0 })
 }
 /// How much daylight a cell has as seen from far away, 0 to 7: less the deeper it lies under the top of its column.
 @inline fn day(tops: Vec<i32>, x: u64, y: u64, z: u64) -> u32 {
@@ -140,7 +141,16 @@ fn Map.skin(m: Map, i: u64) -> Skin {
     }
     let tops: Vec<i32> = []
     if m.light && m.tops.get_view(key_of(c.at[0], 0, c.at[2])) is .Some(t) { tops = [std.num.max(k, DEEP) - c.at[1] * 32 for k in t.view_of()] }
-    skin_of(m.window(c.at, 1), m.forms, m.palette.wet(), tops)
+    let hurt: Vec<u8> = []
+    let k = key_of(c.at[0], c.at[1], c.at[2])
+    let j = first_of(m.wounds, k, 0)
+    while j < m.wounds.len() && m.wounds[j].chunk == k {
+        if hurt.len() == 0 { hurt = Vec.filled(39304, 0u8) }
+        let q = m.wounds[j].cell.to_u64()
+        hurt[win(q & 31, q >> 5 & 31, q >> 10)] = m.wounds[j].shown()
+        j += 1
+    }
+    skin_of(m.window(c.at, 1), m.forms, m.palette.wet(), tops, hurt)
 }
 /// Per number: whether its surface lies a little below the top of the cell.
 fn Palette.wet(p: Palette) -> Vec<bool> {
@@ -152,7 +162,12 @@ fn Palette.wet(p: Palette) -> Vec<bool> {
 fn Piece.skin(p: Piece, palette: Palette, forms: Vec<u8>, from: [i32; 3]) -> Skin {
     let w: Vec<u8> = Vec.filled(39304, AIR)
     for z in -1..33i32 { for y in -1..33i32 { for x in -1..33i32 { w[((z + 1) * 1156 + (y + 1) * 34 + x + 1).to_u64()] = p.get(from[0] + x, from[1] + y, from[2] + z) } } }
-    skin_of(w, forms, palette.wet(), [])
+    let hurt: Vec<u8> = []
+    if p.hurt.len() > 0 {
+        hurt = Vec.filled(39304, 0u8)
+        for z in 0..std.num.min(32i32, p.size[2] - from[2]) { for y in 0..std.num.min(32i32, p.size[1] - from[1]) { for x in 0..std.num.min(32i32, p.size[0] - from[0]) { hurt[win(x.to_u64(), y.to_u64(), z.to_u64())] = p.hurt[p.index(from[0] + x, from[1] + y, from[2] + z)] } } }
+    }
+    skin_of(w, forms, palette.wet(), [], hurt)
 }
 
 /// A mesh of the firm cells of a box, for navigation, baking and other things that want triangles. Positions are in metres.
@@ -173,7 +188,7 @@ pub fn Map.mesh(m: Map, lo: [i32; 3], hi: [i32; 3]) -> geo.Mesh {
         for i in 0..w.len() { if forms[w[i].to_u64()] == 1 { w[i] = 1 } else { w[i] = 0 } }
         let one: Vec<u8> = Vec.filled(256, 0u8)
         one[1] = 1
-        let s = skin_of(w, one, dry, [])
+        let s = skin_of(w, one, dry, [], [])
         let at = math.Vec3.new((x * 32).to_f32(), (y * 32).to_f32(), (z * 32).to_f32())
         for q in 0..s.words.len() / 2 {
             let c = corners(s.words[q * 2])
