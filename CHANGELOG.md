@@ -10,7 +10,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ### Added
 - `residents`, experimental: characters with a home, wishes, habits and memory who live in a world for days and wake only when something concerns them. Habits are rules in a text file and need no model; an outside program may think for them over stdin and stdout, within a daily budget. A scripted one comes with it.
-- `start_world`: `serve --residents games/start_world/residents` lets three people live on the hill. Their names say that they are machines, a note on the screen says it again to whoever speaks to one, and `/mute oda` quiets one. Games from before cannot join a new server: the rules have version 3.
+- `start_world`: `serve --residents games/start_world/residents` lets three people live on the hill. Their names say that they are machines, a note on the screen says it again to whoever speaks to one, and `/mute oda` quiets one.
 - `tools/bones record my_game --hours 2` turns any game that has `agent` into training data for world models: many games at once, played by varied players in varied worlds, with pictures, actions, exact depth, objects, classes, normals and motion, sound, state and rewards in plain tar, PNG and NumPy files. `--again` makes the same episodes once more in another size, `--check` looks for faults, `--branches` continues one moment in several ways. A program can also [step many games live](engine/episode/README.md#live).
 - `kit`: a recorded game varies its sun, clouds, haze, fog, wind and exposure from the number of the variant without your doing; the lens and the height of the eye with `--camera`.
 - `agent`: five optional calls for games that are recorded as training data. `variant()` gives a number to build another world from, `varied`, `reward` and `done` say what was chosen, what was earned and why the run ended, `recording()` is true while a recorder is at work. `BONES_VARIANT=7` tries a variant without one.
@@ -157,6 +157,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Games made by `tools/bones new` pass `tools/bones playtest` as they are, the kinds `race`, `top`, `tiles`, `click`, `boat` and `flight` too.
 
 ### Changed
+- `ui`: `scene_text` keeps off the edges of a narrow screen, and in a column in the middle of the screen its lines are centred.
 - `tools/bones playtest` notices lost rounds: it goes back and tries again, plays once more with `CALM=1` when your game reads that setting, and otherwise tells you to add it. It waits for the countdown of a race, gives each checkpoint the full time, and leaves the driving to an autopilot that is switched on.
 - `gfx`: `Frame.finish` takes the frame as `mut` and needs `rhi.Host`. A function of yours that calls it without `needs { rhi.Host }` has to say so now.
 - Browser: a phone or tablet is known as one from the first frame, so the title is large and names no keys before the first touch (`Ui.touch`).
@@ -182,9 +183,6 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ### Fixed
 - `ui`: a line no longer ends behind a slash or a minus that begins a word, such as `/mute` or `-5`.
-- `start_world`: what two say who stand close no longer covers each other.
-- `start_world`: Enter opens the field for talking again after the first line. It closed at once until an arrow key was pressed, so most visitors could say one thing only.
-- `start_world` played alone stopped with an integer overflow at its first feast, when the company began to wave.
 - `tools/bones playtest` drives on winding roads, brakes before a bend when the game shows it the road with `agent.way`, sails to crates that lie still, and flies: up, down, with more power for climbing, and slow enough to land. It answers people who talk to the player.
 - `games/show_neon`: in a small window the rain was dark dashes; now it is light at every size.
 - `agent`: a game that a program steps through its link ends with that program, by a crash too, when it was started with `BONES_LINK_ONCE=1`; before, it stayed for 15 minutes.

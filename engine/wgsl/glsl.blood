@@ -31,9 +31,17 @@ struct Gen {
     /// Textures with the samplers they are read with.
     pairs: Vec<(str, str)> = []
     lines: Vec<str> = []
-    /// How deep types and values are inside each other: a type that holds itself has no end.
+    /// How deep types, values and calls are inside each other: a type that holds itself has no end.
     deep: u32 = 0
+    /// Structs already laid out, with alignment and size: 40 of them that hold the one before twice are 2^40 otherwise.
+    laid: Vec<(str, u32, u32)> = []
+    /// Letters worked out so far, for text that is written twice grows as fast.
+    bulk: u64 = 0
 }
+/// Values, calls and types in each other, all functions on the way counted together. A page's stack must hold them: tools/wasm-ld-deep.sh.
+const FARTHEST: u32 = 300
+/// The most values of an array that is read from a buffer in one piece.
+const WHOLE: u64 = 65536
 
 /// Translates the entry point `entry` and all it calls.
 pub fn translate(src: str, entry: str) -> Translated fails { Refused } {
@@ -45,7 +53,11 @@ fn refuse(line: u32, why: str) -> Refused { Refused { line, text: if why.len() >
 
 fn Gen.enter(mut g: Gen, line: u32) fails { Refused } {
     g.deep += 1
-    if g.deep > DEEPEST { fail refuse(line, "this is nested too deep, or holds itself") }
+    if g.deep > FARTHEST { fail refuse(line, "this is nested too deep, or holds itself") }
+}
+fn Gen.grow(mut g: Gen, letters: u64, line: u32) fails { Refused } {
+    g.bulk += letters
+    if g.bulk > 1u64 << 26 { fail refuse(line, "this becomes too long in GLSL") }
 }
 fn Gen.record(g: Gen, name: str) -> Option<u64> {
     for i in 0..g.p.records.len() { if g.p.records[i].name == name { return .Some(i) } }
@@ -74,6 +86,7 @@ fn Gen.real(mut g: Gen, t: str, line: u32) -> str fails { Refused } {
         return r
     } }
     if !is_array(t) { return t.clone() }
+    if t.len() > 1000 { fail refuse(line, "this type is too long") }
     let (of, n) = array_parts(t)
     let inner = g.real(of, line)?
     if n.is_empty() { return "array<$inner>" }
@@ -95,12 +108,14 @@ fn Gen.named(mut g: Gen, t: str, line: u32) -> str fails { Refused } {
     if is_scalar(t) || is_vec(t) || is_mat(t) { return plain_name(t) }
     if g.record(t) is .Some(i) {
         if g.fresh("type $t") {
+            g.enter(line)?
             let text = "struct S_$t {"
             for k in 0..g.p.records[i].fields.len() {
                 let (name, ty) = (g.p.records[i].fields[k].name.clone(), g.p.records[i].fields[k].ty.clone())
                 text.push(" ${g.named(ty, line)?} w_$name;")
             }
             g.types.push("$text };\n")
+            g.deep -= 1
         }
         return "S_$t"
     }
@@ -117,9 +132,12 @@ fn Gen.layout(mut g: Gen, t: str, line: u32) -> (u32, u32) fails { Refused } {
     if is_array(t) {
         let (of, n) = array_parts(t)
         let (a, s) = g.layout(of, line)?
-        return (a, up(s, a) * if n.is_empty() { 1 } else { g.length(n, line)?.to_u32() })
+        let many: u64 = if n.is_empty() { 1 } else { g.length(n, line)? }
+        if many > HUGE || many * up(s, a).to_u64() > HUGE { fail refuse(line, "`$t` is too large") }
+        return (a, up(s, a) * many.to_u32())
     }
     if is_scalar(t) { return (4, 4) }
+    for l in g.laid { if l.0 == t { return (l.1, l.2) } }
     let .Some(i) = g.record(t) else { fail refuse(line, "the type `$t` is not known") }
     g.enter(line)?
     let (most, at): (u32, u32) = (4, 0)
@@ -127,10 +145,14 @@ fn Gen.layout(mut g: Gen, t: str, line: u32) -> (u32, u32) fails { Refused } {
         let (a, s) = g.layout(g.p.records[i].fields[k].ty.clone(), line)?
         most = std.num.max(most, a)
         at = up(at, a) + s
+        if at.to_u64() > HUGE { fail refuse(line, "`$t` is too large") }
     }
     g.deep -= 1
+    g.laid.push((t, most, up(at, most)))
     (most, up(at, most))
 }
+/// More bytes than any buffer has.
+const HUGE: u64 = 1u64 << 30
 fn up(x: u32, to: u32) -> u32 { (x + to - 1) / to * to }
 
 /// Finds a constant of the module; its text is written down when it is not just a number.
@@ -196,6 +218,7 @@ fn Gen.load(mut g: Gen, a: Place, t: str, line: u32) -> str fails { Refused } {
     let name = g.named(t, line)?
     let f = "l_${t.replace("<", "_").replace(">", "_").replace(",", "_")}"
     if g.fresh("load $t") {
+        g.enter(line)?
         let parts: Vec<str> = []
         if is_mat(t) {
             let c = column(t)
@@ -204,7 +227,10 @@ fn Gen.load(mut g: Gen, a: Place, t: str, line: u32) -> str fails { Refused } {
         } else if is_array(t) {
             let (of, n) = array_parts(t)
             let (al, s) = g.layout(of, line)?
-            for k in 0..g.length(n, line)?.to_u32() { parts.push(g.load(Place { buf: "b", base: "at", add: k * up(s, al) / 4 }, of, line)?) }
+            let many = g.length(n, line)?
+            if many > WHOLE { fail refuse(line, "`$t` is too long to be read in one piece") }
+            g.grow(many * 32, line)?
+            for k in 0..many.to_u32() { parts.push(g.load(Place { buf: "b", base: "at", add: k * up(s, al) / 4 }, of, line)?) }
         } else {
             let .Some(r) = g.record(t) else { fail refuse(line, "`$t` cannot be read from a buffer") }
             let at: u32 = 0
@@ -217,6 +243,7 @@ fn Gen.load(mut g: Gen, a: Place, t: str, line: u32) -> str fails { Refused } {
             }
         }
         g.funcs.push("$name $f(highp usampler2D b, uint at) { return $name(${std.text.join(parts, ", ")}); }\n")
+        g.deep -= 1
     }
     "$f(${a.buf}, $at)"
 }
@@ -279,22 +306,33 @@ fn Gen.zero(mut g: Gen, t: str, line: u32) -> str fails { Refused } {
     if is_mat(t) { return "${plain_name(t)}(0.0)" }
     if is_vec(t) { return "${plain_name(t)}(${if scalar(t) == "bool" { "false" } else { number(0.0, scalar(t)) }})" }
     let name = g.named(t, line)?
+    g.enter(line)?
     let parts: Vec<str> = []
     if is_array(t) {
         let (of, n) = array_parts(t)
         let one = g.zero(of, line)?
         let many = g.length(n, line)?
         if many > 256 { fail refuse(line, "an array of $many values is too long") }
+        g.grow(many * one.len(), line)?
         for _ in 0..many { parts.push(one.clone()) }
     } else if g.record(t) is .Some(r) { for k in 0..g.p.records[r].fields.len() {
         let ty = g.real(g.p.records[r].fields[k].ty.clone(), line)?
-        parts.push(g.zero(ty, line)?)
+        let one = g.zero(ty, line)?
+        g.grow(one.len(), line)?
+        parts.push(one)
     } }
+    g.deep -= 1
     "$name(${std.text.join(parts, ", ")})"
 }
 
 fn Gen.some(mut g: Gen, i: u32) -> Val fails { Refused } {
-    let line = g.line(i)
+    g.enter(g.line(i))?
+    let v = g.some_of(i, g.line(i))?
+    g.grow(v.code.len(), g.line(i))?
+    g.deep -= 1
+    v
+}
+fn Gen.some_of(mut g: Gen, i: u32, line: u32) -> Val fails { Refused } {
     let text = g.p.nodes[i.to_u64()].text.clone()
     match g.kind(i) {
         .Num => read_number(text, line)?
@@ -414,7 +452,10 @@ fn Gen.index(mut g: Gen, i: u32, line: u32) -> Val fails { Refused } {
     if v.at is .Some(a) { if !is_vec(v.ty) {
         let (al, s) = g.layout(of, line)?
         let step = up(s, al) / 4
-        if k.num is .Some(x) { return Val { code: "", ty: of, at: .Some(Place { buf: a.buf.clone(), base: a.base.clone(), add: a.add + x.to_u32() * step }) } }
+        if k.num is .Some(x) {
+            if x < 0.0 || x * step.to_f64() + a.add.to_f64() > HUGE.to_f64() { fail refuse(line, "there is no part $x") }
+            return Val { code: "", ty: of, at: .Some(Place { buf: a.buf.clone(), base: a.base.clone(), add: a.add + x.to_u32() * step }) }
+        }
         let n = if kt == "u32" { k.code.clone() } else { "uint(${k.code})" }
         let mine = if step == 1 { n } else { "$n * ${step}u" }
         return Val { code: "", ty: of, at: .Some(Place { buf: a.buf.clone(), base: if a.base == "0u" { mine } else { "${a.base} + $mine" }, add: a.add }) }
