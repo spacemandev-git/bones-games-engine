@@ -160,3 +160,65 @@ fn apart(a: [anim.Xf], b: [anim.Xf]) -> f32 {
     for i in 0..a.len() { d = std.f32.max(d, (a[i].q.x - b[i].q.x).abs() + (a[i].q.y - b[i].q.y).abs() + (a[i].q.z - b[i].q.z).abs() + a[i].p.distance(b[i].p)) }
     d
 }
+
+test "an actor speaks the lines written for them, from where they are, and moves the mouth in time" {
+    let film = film_of("sequence s 4\nmove hero\n 0 at 0 0 -3\nsay hero\n 1 \"Hello, how are you today?\" for 2\nsay\n 3 \"Silence.\"")
+    let (s, m) = (Stage {}, mixer.Mixer.new())
+    s.voice(mut m, film, "hero", mixer.Talker {}, mixer.Play { bus: mixer.SPEECH })
+    assert s.problems(film, actors()).len() == 0
+    let (p, dt, begin, wide) = (seq.Player {}, 1.0f32 / 60.0, -1.0f32, 0.0f32)
+    while p.playing {
+        let (_, first) = frame(mut s, mut m, film, mut p, dt)
+        if first >= 0.0 && begin < 0.0 { begin = first }
+        wide = std.f32.max(wide, s.mouth("hero", moment(film, p.time)).open)
+        if p.time < 1.0 { assert wide == 0.0 }
+    }
+    assert begin >= 1.0 && begin < 1.06 && wide > 0.4 && s.unknown.len() == 0
+    // A jump into the middle of the line goes on from there.
+    p = seq.Player { time: 1.5 }
+    let _ = frame(mut s, mut m, film, mut p, dt)
+    assert m.counts().0 == 1
+    let w: Vec<f32> = Vec.filled(anim.SHAPE_NAMES.len(), 0.0f32)
+    let most: f32 = 0.0
+    for i in 0..30 { if s.shapes("hero", moment(film, 1.0 + i.to_f32() * 0.03), anim.SHAPE_NAMES, mut w) { most = std.f32.max(most, w[0]) } }
+    assert most > 0.3 && !s.shapes("hero", moment(film, 0.5), anim.SHAPE_NAMES, mut w) && !s.shapes("queen", moment(film, 1.5), anim.SHAPE_NAMES, mut w)
+}
+test "faces in clips blend as the clips do" {
+    let film = film_of("sequence s 4\nanim hero\n 0 glad\n 2 plain blend 1")
+    let rig = anim.HumanDesc { detail: 0 }.make().rig
+    let s = Stage {}
+    let glad = anim.describe(rig, "0 idle face smile 1; 3 idle face smile 1") catch { anim.Bad { .. } => return assert false }
+    s.clip("hero", "glad", move glad)
+    let plain = anim.describe(rig, "0 idle; 3 idle") catch { anim.Bad { .. } => return assert false }
+    s.clip("hero", "plain", move plain)
+    let w: Vec<f32> = Vec.filled(1, 0.0f32)
+    assert s.shapes("hero", moment(film, 1.0), ["smile"], mut w) && (w[0] - 1.0).abs() < 0.02
+    assert s.shapes("hero", moment(film, 2.5), ["smile"], mut w) && (w[0] - 0.5).abs() < 0.02
+    assert !s.shapes("hero", moment(film, 3.5), ["smile"], mut w)
+}
+test "live songs change over, stingers play on them, and a jump starts the right one" {
+    let film = film_of("sequence s 12\nfloat intensity\n 0 0.9\nsound\n 0 calm\n 3 win\n 5 fight")
+    let (s, m) = (Stage {}, mixer.Mixer.new())
+    s.music("calm", mixer.compose(mixer.SongDesc { mood: .Epic, key: 2, seed: 4 }), mixer.Change {})
+    s.music("fight", mixer.compose(mixer.SongDesc { mood: .Epic, key: 5, seed: 9 }), mixer.Change { when: .Beat, how: .Cut })
+    s.stinger("win", mixer.Stinger.preset("win") ?? mixer.Stinger { notes: [] }, .Beat)
+    assert s.problems(film, actors()).len() == 0
+    let (p, dt) = (seq.Player {}, 1.0f32 / 20.0)
+    let _ = frame(mut s, mut m, film, mut p, dt)
+    let first = s.tune
+    assert m.playing(first) && m.music(first) is .Some(_)
+    while p.time < 4.9 { let _ = frame(mut s, mut m, film, mut p, dt) }
+    assert s.tune == first
+    while p.time < 8.0 { let _ = frame(mut s, mut m, film, mut p, dt) }
+    assert s.tune != first && m.playing(s.tune) && !m.playing(first) && s.unknown.len() == 0
+    let second = s.tune
+    p.time = 1.0
+    for _i in 0..6 { let _ = frame(mut s, mut m, film, mut p, dt) }
+    assert m.playing(s.tune) && s.tune != second && !m.playing(second)
+    // Without a song a stinger says what it lacks.
+    let alone = Stage {}
+    alone.stinger("win", mixer.Stinger.preset("win") ?? mixer.Stinger { notes: [] }, .Beat)
+    let q = seq.Player { time: 2.9 }
+    for _i in 0..6 { let _ = frame(mut alone, mut m, film, mut q, dt) }
+    assert alone.unknown.len() == 1 && alone.unknown[0].contains("live song")
+}
