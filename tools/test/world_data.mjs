@@ -6,7 +6,8 @@ import { fileURLToPath } from 'node:url'
 const root = join(dirname(fileURLToPath(import.meta.url)), '../..'), set = 'build/test/world_data', read = f => readFileSync(join(root, f), 'utf8')
 let bad = 0
 const tell = (ok, what, why = '') => { bad += !ok; console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}${ok ? '' : '\n  ' + why}`) }
-const run = (...a) => { const r = spawnSync(a[0], a.slice(1), { cwd: root, encoding: 'utf8' }); return { ok: r.status === 0, text: (r.stdout ?? '') + (r.stderr ?? '') + (r.error ?? '') } }
+const within = (ms, ...a) => { const r = spawnSync(a[0], a.slice(1), { cwd: root, encoding: 'utf8', timeout: ms }); return { ok: r.status === 0, text: (r.stdout ?? '') + (r.stderr ?? '') + (r.error ?? '') } }
+const run = (...a) => within(0, ...a)
 
 const guide = read('docs/WORLD_DATA.md'), code = read('docs/world_data.py')
 const quotes = [...guide.matchAll(/^```python\n([\s\S]*?)^```/gm)].map(m => m[1])
@@ -37,7 +38,7 @@ const [truth, late] = [given('truth'), given('late')]; tell(truth === 100 && lat
 const proof = ask('proof', set); tell(proof.ok && /\nno verdict, for there are too few worlds/.test(proof.text) && !/WRONG/.test(proof.text), 'proof finds nothing wrong, and gives no verdict from one world', proof.text)
 const none = ask('score', set, 'docs'); tell(!none.ok && /holds no answer/.test(none.text), 'a folder without answers is refused', none.text)
 mkdirSync(join(root, `${set}/odd`)); run('mkfifo', `${set}/odd/a.tar`); run('ln', '-s', '/dev/zero', `${set}/odd/b.tar`)
-const odd = run('timeout', '20', 'build/bench_models', 'score', set, `${set}/odd`)
+const odd = within(20000, 'build/bench_models', 'score', set, `${set}/odd`)
 tell(!odd.ok && /a.tar is no ordinary file/.test(odd.text) && /b.tar is a link/.test(odd.text), 'a pipe and a link are refused and do not hang', odd.text)
 const example = existsSync(join(root, 'docs/BENCH.md')) && read('docs/BENCH.md').match(/^```python\n([\s\S]*?)^```/m)?.[1]
 if (!example || !run('python3', '-c', 'import PIL').ok) console.log('skip the program in docs/BENCH.md: no guide, or no Pillow')
