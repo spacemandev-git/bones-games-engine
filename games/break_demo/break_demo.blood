@@ -1,0 +1,360 @@
+/// Two places where things break. SCENE=tower: a stone watchtower beside a fjord, struck by a boulder. SCENE=sluice: water
+/// behind a timber gate breaks it and carries off what stands in the channel. HIT=seconds until it happens; PACE=0.6 slows
+/// time; CELL=metres of the water's grid.
+namespace break_demo
+
+@derive(Copy) struct Pose { p: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, q: math.Quat = math.Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 } }
+/// A mesh that moves with a body, or stands still when `body` is `phys.NONE`; then `local` is its place in the world.
+struct Thing { body: u32 = 0xffffffff, mesh: u32, skin: u32, local: math.Mat4, tint: math.Vec4 = math.Vec4 { x: 1.0, y: 1.0, z: 1.0, w: 1.0 } }
+/// What the water feels of a body. `drag` is the mass of water that moves along with it, kilograms.
+@derive(Copy) struct Wet { body: u32, shape: fluid.Shape, size: math.Vec3, drag: f32 }
+/// One of each material, made once.
+@derive(Copy) struct Skins { stone: u32, damp: u32, wood: u32, wet_wood: u32, iron: u32, snow: u32, shingle: u32, slab: u32, yard: u32 }
+
+pub struct Game {
+    app: app.App
+    film: film.Film
+    frame: gfx.Frame
+    paint: mat.Painter
+    skins: Skins
+    fx: vfx.Vfx
+    dust: Vec<vfx.Known> = []
+    scene: str
+    w: phys.World
+    things: Vec<Thing> = []
+    was: Vec<Pose> = []
+    speed: Vec<math.Vec3> = []
+    map: terrain.Map
+    view: terrain.View
+    sea: Vec<water.Water> = []
+    solids: fluid.Solids
+    liquids: Vec<fluid.Liquid> = []
+    wet: Vec<Wet> = []
+    /// The things that make up the gate, still until it breaks.
+    gate: Vec<u64> = []
+    /// Where the scene stands in the land.
+    site: math.Vec3
+    env: gfx.Environment
+    cam: gfx.Camera
+    hit: f32
+    pace: f32
+    struck: bool = false
+    puffs: u32 = 0
+    /// Until which tick a body makes no more dust.
+    calm: Vec<u32> = []
+    /// The tick in which the boulder was thrown, and its thing.
+    thrown: u32 = 0
+    shot: u64 = 0
+    tick: u32 = 0
+    /// Steps of the water per tick, and how many it has made.
+    split: u32
+    poured: u32 = 0
+    /// Without a window nothing holds the CPU back; reading this after each frame does.
+    wait: Option<rhi.Buffer> = .None
+}
+fn number(s: Option<str>, or: f32) -> f32 { (std.num.parse_f64(s ?? "") ?? or.to_f64()).to_f32() }
+
+const QUARTER: f32 = 1.5707964
+const STONE: str = """
+about One hewn block of limestone
+size = 1.7
+depth = 0.022
+broad = fbm(3, octaves=4)
+grain = fbm(18, octaves=6)
+pits = smooth(fbm(26, octaves=3), 0.62, 0.8)
+chips = smooth(fbm(9), 0.6, 0.72)
+tool = blocks(20, y=70, octaves=2)
+height = 0.5 + broad*0.2 + grain*0.24 + tool*0.05 - chips*0.16 - pits*0.14
+color = ramp(broad*0.7+grain*0.3, #7d7466, 0.5 #9f9583, #b8ad98)*(0.6+grain*0.7)*(1-pits*0.4)*(1-chips*0.1)
+rough = 0.88 + grain*0.1
+"""
+const WOOD: str = """
+about Weathered oak without joints, the grain along u
+size = 1.5
+depth = 0.007
+long = fbm(2, y=64, octaves=6)
+swirl = fbm(1, y=9, octaves=3)
+ring = wave(v*26 + swirl*7 + long)
+broad = fbm(2, y=5, octaves=4)
+split = smooth(ridged(1, y=34, octaves=4), 0.78, 0.92)
+pore = blocks(8, y=260, octaves=3)
+wood = ramp(ring*0.22+long*0.78, #473c33, 0.4 #6c5e50, 0.75 #8c7d6b, #a39482)
+color = mix(wood, wood*#c9a888, broad*0.7)*(0.62+pore*0.7)*(1-split*0.75)
+height = 0.6 + long*0.17 + ring*0.08 - split*0.4 - pore*0.04
+rough = 0.84
+"""
+const DUST: str = """
+effect dust
+duration 0.5
+layer puff sprites
+  burst 22 over 0.09
+  shape sphere 0.5
+  look smoke
+  spread 70
+  out 0.6..2.4
+  speed 0.4..2.6
+  drag 1.7
+  gravity 0.5
+  life 1.2..2.6
+  size 0.6..1.3
+  grow 0:0.4 0.15:1 1:2.2
+  spin -40..40
+  noise 0.8 0.7
+  wind 0.3
+  color 0:#8d9096 1:#a9adb4
+  alpha 0:0 0.08:0.30 0.4:0.15 1:0
+  erode 0:0.12 0.4:0.42 1:0.95
+  vary 0.1
+  soft 0.4
+layer grit meshes
+  burst 60
+  look rock
+  spread 75
+  speed 2..8
+  gravity 9.8
+  life 0.8..1.6
+  size 0.012..0.045
+  spin -700..700
+  color #857a68
+  alpha 0:1 0.9:1 1:0
+"""
+const SNOW: str = """
+effect snow
+duration 0.4
+layer puff sprites
+  burst 30 over 0.05
+  shape disc 0.35
+  look smoke
+  spread 60
+  out 0.9..3.2
+  speed 0.5..2.6
+  drag 2.1
+  gravity 1.6
+  life 0.8..1.7
+  size 0.25..0.6
+  grow 0:0.4 0.2:1 1:1.8
+  spin -40..40
+  noise 0.6 0.7
+  wind 0.3
+  color 0:#f0f2f6 1:#ffffff
+  alpha 0:0 0.06:0.6 0.4:0.35 1:0
+  erode 0:0.2 0.4:0.5 1:1
+  soft 0.3
+layer lumps sprites
+  burst 50
+  shape disc 0.3
+  look snow
+  spread 55
+  speed 1.5..5
+  gravity 9.8
+  life 0.6..1.1
+  size 0.012..0.05
+  color #f4f6fa
+  alpha 0:1 0.9:1 1:0
+"""
+
+fn skin(mut b: mat.Baker, mut p: mat.Painter, text: str, size: u32, l: mat.Layers) -> u32 needs { rhi.Host, rhi.Plat } {
+    let prog = mat.compile(text, [], 3) catch { mat.Bad { line, why } => {
+        app.log("material, line ${line}: ${why}")
+        mat.compile("color = #e000b0", [], 0) catch { mat.Bad { .. } => { return 0 } }
+    } }
+    let id = p.material(b.bake(prog, size, .Raw, 9), false)
+    p.map_box(id, true)
+    p.set_layers(id, l)
+    id
+}
+fn land(words: str) -> terrain.Map needs { std.tasks.Tasks, rhi.Plat } {
+    let r = terrain.Recipe.describe(words) catch { terrain.Bad { why } => {
+        app.log(why)
+        terrain.Recipe { steps: [.Noise(terrain.Noise {})] }
+    } }
+    loop {
+        return terrain.build(r) catch { terrain.Bad { why } => {
+            app.log(why)
+            r = terrain.Recipe { steps: [.Noise(terrain.Noise {})] }
+            continue
+        } }
+    }
+}
+/// Makes the land level around the site; the edge is soft. The answer is the level.
+fn level(mut m: terrain.Map, x: f32, z: f32, radius: f32, rise: f32) -> f32 needs { std.tasks.Tasks } {
+    let y = m.heights.height(x, z) + rise
+    for _i in 0..12 { let _ = m.brush(terrain.Brush { tool: .Flatten, x, z, radius, strength: 1.0, level: y }) }
+    y
+}
+
+pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    let a = app.App.open("Bones breaking", 1280, 720)
+    let f = gfx.Frame.new()
+    f.set_sky(gfx.Sky { wgsl: gfx.SKY_PAINTED })
+    f.post = gfx.Post { contrast: 1.12, saturation: 1.12, highlights: 0.85 }
+    let crew = film.Film.open(mut a, mut f)
+    let scene = if (app.env("SCENE") ?? "tower") == "sluice" { "sluice" } else { "tower" }
+    let tower = scene == "tower"
+    let m = land(if tower { "frozen arctic fjord" } else { "alpine valley with a lake and snowy peaks" })
+    let at = [number(.Some(p.clone()), 0.0) for p in (app.env("SITE") ?? (if tower { "-82,60" } else { "-700,120" })).split(",")]
+    let y = level(mut m, at[0], at[1], if tower { 26.0 } else { 40.0 }, 0.0)
+    let site = v3(at[0], y, at[1])
+    app.log("site ${site.x} ${site.y} ${site.z}, sea ${m.water.sea}")
+    let film_look = crew.on
+    let v = terrain.View.new(f, m, if film_look { terrain.ViewDesc { fine: 1.0, spacing: 0.12, detail: 1.5, page: 2048 } } else { terrain.ViewDesc {} })
+    let (b, p) = (mat.Baker.new(), mat.Painter.new(f))
+    let size: u32 = if film_look { 2048 } else { 512 }
+    let skins = Skins {
+        stone: skin(mut b, mut p, STONE, size, mat.Layers {})
+        damp: skin(mut b, mut p, STONE, size, if tower { mat.Layers { moss: 0.25, dirt: 0.3, snow: 0.35 } } else { mat.Layers { wet: 0.42, moss: 0.24, dirt: 0.4, moss_color: v3(0.055, 0.075, 0.018) } })
+        wood: skin(mut b, mut p, WOOD, size, mat.Layers {})
+        wet_wood: skin(mut b, mut p, WOOD, size, mat.Layers { wet: 0.4 })
+        iron: skin(mut b, mut p, mat.recipe("iron"), size / 2, mat.Layers { dirt: 0.2 })
+        snow: skin(mut b, mut p, mat.recipe("snow"), size, mat.Layers {})
+        shingle: skin(mut b, mut p, WOOD, size, mat.Layers { snow: if tower { 0.2 } else { 0.0 }, moss: 0.2 })
+        yard: skin(mut b, mut p, mat.recipe("cobbles"), size, mat.Layers { wet: 0.42, dirt: 0.35, moss: 0.2, moss_color: v3(0.06, 0.08, 0.018) })
+        slab: skin(mut b, mut p, STONE, size, mat.Layers { wet: 0.62, dirt: 0.45, moss: 0.15, moss_color: v3(0.05, 0.07, 0.018) })
+    }
+    let fx = vfx.Vfx.new(f, vfx.VfxDesc {})
+    let sea: Vec<water.Water> = []
+    if tower && m.water.sea > -9998.0 {
+        let s = water.Water.new(f, water.WaterDesc { level: m.water.sea, detail: 160.0, shore_detail: 1.0, weather: water.Weather { wind: 4.2, wind_dir: 2.6, fetch: 9000.0, swell: 0.10, swell_period: 6.0, swell_dir: 2.9 }, look: water.Look { absorb: v3(1.30, 1.00, 0.86), scatter: v3(0.006, 0.022, 0.030) } })
+        s.set_ground(m.heights, .None)
+        sea.push(s)
+    }
+    let env = gfx.Environment { sun_dir: v3(-0.5, 0.35, -0.6), sun_color: v3(7.6, 5.6, 3.6), zenith: v3(0.10, 0.30, 0.80), horizon: v3(0.85, 0.84, 0.86), fog_density: 0.00022, fog_falloff: 0.0012, shadow_distance: if tower { 90.0 } else { 40.0 } }
+    let cam = if tower { gfx.Camera { eye: site.add(v3(24.0, 3.0, 9.0)), target: site.add(v3(0.0, 5.0, 0.0)), near: 0.2, fov: 0.75 } } else { gfx.Camera { eye: site.add(v3(7.6, 3.7, 2.3)), target: site.add(v3(0.6, 1.45, -0.35)), near: 0.1, fov: 0.80 } }
+    let g = Game { app: a, film: crew, frame: f, paint: p, skins, fx, scene, w: phys.World.new(), map: m, view: v, sea, solids: fluid.Solids.none(), site, env, cam, hit: number(app.env("HIT"), 1.5), pace: number(app.env("PACE"), 1.0), split: if film_look { 16 } else { 2 } }
+    for t in [DUST, SNOW] {
+        let e = vfx.parse(t)
+        if e.errors != "" { app.log("effect: ${e.errors}") }
+        g.dust.push(g.fx.define(e.effect))
+    }
+    if app.env("BONES_HEADLESS").is_some() { g.wait = .Some(rhi.buffer(4, rhi.BUF_COPY_SRC | rhi.BUF_COPY_DST)) }
+    let t = rhi.Plat.now_ms()
+    if tower { g.build_tower() } else { g.build_sluice() }
+    g.keep()
+    app.log("${g.scene}: ${g.w.len()} bodies, ${g.things.len()} meshes in ${(rhi.Plat.now_ms() - t).round()} ms")
+    g
+}
+/// Shows a mesh where a body is.
+fn Game.show(mut g: Game, body: u32, m: geo.Mesh, skin: u32, local: math.Mat4, shade: f32) needs { rhi.Host } {
+    let mesh = m.clone()
+    let back = slide(mut mesh, v3((body * 37 % 101).to_f32() * 0.317, (body * 61 % 97).to_f32() * 0.223, (body * 17 % 89).to_f32() * 0.271))
+    let id = g.paint.mesh(mesh)
+    g.things.push(Thing { body, mesh: id, skin, local: local.mul(back), tint: math.Vec4.new(shade, shade, shade, 1.0) })
+}
+/// Shows a mesh that never moves.
+fn Game.place(mut g: Game, m: geo.Mesh, skin: u32, at: math.Mat4, shade: f32) needs { rhi.Host } {
+    let mesh = m.clone()
+    let k = g.things.len()
+    let back = slide(mut mesh, v3((k * 37 % 101).to_f32() * 0.317, (k * 61 % 97).to_f32() * 0.223, (k * 17 % 89).to_f32() * 0.271))
+    let id = g.paint.mesh(mesh)
+    g.things.push(Thing { mesh: id, skin, local: at.mul(back), tint: math.Vec4.new(shade, shade, shade, 1.0) })
+}
+fn Game.keep(mut g: Game) {
+    g.was.clear()
+    for i in 0..g.w.len() { g.was.push(Pose { p: g.w.position(i), q: g.w.rotation(i) }) }
+}
+/// Dust or snow where something struck.
+fn Game.puff(mut g: Game, kind: u64, pos: math.Vec3, dir: math.Vec3, scale: f32) {
+    g.puffs += 1
+    let _ = g.fx.play(g.dust[kind], vfx.Place { pos, dir, scale, seed: g.puffs * 31 + 7 })
+}
+fn Game.step(mut g: Game) needs { std.tasks.Tasks } {
+    g.keep()
+    let t = g.tick.to_f32() / 60.0
+    if !g.struck && t >= g.hit {
+        g.struck = true
+        if g.scene == "tower" { g.strike() } else { g.burst() }
+        while g.was.len() < g.w.len().to_u64() {
+            let i = g.was.len().to_u32()
+            g.was.push(Pose { p: g.w.position(i), q: g.w.rotation(i) })
+        }
+    }
+    if g.liquids.len() > 0 { g.float() }
+    g.speed.clear()
+    for i in 0..g.w.len() { g.speed.push(if g.w.alive(i) { g.w.velocity(i) } else { math.Vec3.ZERO }) }
+    g.w.step()
+    if g.scene == "tower" { g.stir() }
+    let _ = g.fx.tick()
+    g.tick += 1
+}
+
+pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    if !g.app.begin() { return }
+    g.film.begin(mut g.app)
+    let now = g.app.time * 60.0 * g.pace.to_f64()
+    let (lens, air) = g.film.view(mut g.frame, g.app, g.cam, g.env)
+    g.frame.begin(g.app.w, g.app.h, g.app.time, lens, air, [])
+    let n: u32 = 0
+    while g.tick.to_f64() < now && n < 4 {
+        if g.liquids.len() > 0 { g.pour(now) }
+        g.step()
+        n += 1
+    }
+    if g.liquids.len() > 0 { g.pour(now) }
+    // Drawn between the last two ticks.
+    let k = (1.0 - (g.tick.to_f64() - now).to_f32()).clamp(0.0, 1.0)
+    for s in mut g.sea {
+        s.tick(g.app.time)
+        s.upload(lens, g.app.w, g.app.h)
+    }
+    g.paint.clear()
+    for t in g.things {
+        let m = t.local
+        if t.body != phys.NONE {
+            if !g.w.alive(t.body) { continue }
+            let p = g.was[t.body.to_u64()]
+            m = math.Mat4.from_rotation_translation(p.q.nlerp(g.w.rotation(t.body), k), p.p.lerp(g.w.position(t.body), k)).mul(t.local)
+        }
+        g.paint.push_with(t.mesh, t.skin, m, 1.0, 1.0, t.tint, 0.0)
+    }
+    g.paint.upload()
+    g.fx.upload()
+    g.view.update(mut g.map, g.frame)
+    let c = rhi.Cmd.new()
+    g.view.compute(mut c, 4)
+    for s in mut g.sea { s.compute(mut c) }
+    for l in mut g.liquids {
+        l.upload(g.frame)
+        l.compute(g.frame, mut c)
+    }
+    g.fx.compute(g.frame, mut c, true)
+    for i in 0..gfx.CASCADES {
+        g.frame.begin_shadow(mut c, i)
+        g.view.cast(mut c, i)
+        g.paint.cast(mut c)
+        g.fx.cast(mut c)
+        c.end()
+    }
+    g.film.compute(g.frame, mut c)
+    g.frame.begin_opaque(mut c)
+    g.paint.draw(mut c)
+    g.view.draw(mut c)
+    g.fx.draw(mut c)
+    g.film.sky_draw(mut c)
+    c.end()
+    g.frame.begin_late(mut c)
+    g.film.sky_late(mut c)
+    for s in g.sea { s.draw_late(mut c) }
+    for l in g.liquids { l.draw_late(mut c) }
+    g.fx.draw_late(mut c)
+    c.end()
+    g.frame.finish(mut c)
+    let _ = c.submit()
+    if g.wait is .Some(b) { let _ = rhi.read_now(b, 0, 4) }
+    g.film.end(mut g.app)
+    g.app.end()
+}
+pub fn main() -> u8 {
+    provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
+        let g = init()
+        while !g.app.quit { frame(mut g) }
+        0
+    }
+}
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat, par.Web } { std.hot.box_new(init()) } }
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { rhi.Host, rhi.Plat, par.Web } {
+        let g: Game = std.hot.box_take(h)
+        frame(mut g)
+        std.hot.box_put(h, move g)
+    }
+}
