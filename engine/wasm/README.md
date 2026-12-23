@@ -22,7 +22,11 @@ let bytes = m.save(); other.load(bytes)?; m.hash()                // between cal
 ```
 
 - **Budget.** Counted in instructions of the original code. A budget is looked at where a loop turns back and where a function is called, so a call can use a little more
-  than it was given; `m.used()` is exact. `answer` and `go_on` add to what is left. Copying memory counts one more for every 16 bytes, new memory 4096 for a page, a call one more for every 16 variables.
+  than it was given; `m.used()` is exact. `answer` and `go_on` add to what is left. What takes longer than an instruction costs more: one for every 16 bytes copied or filled,
+  4 values a jump or call hands on, 16 variables of a called function, 16 entries of the table when it changes; 500 for each block of 4 KB of memory a call changes, 4096 for a new page.
+- **Limits.** `wasm.Limits` holds what a game may choose: `pages` of 64 KB (256), `blocks` of 4 KB one call may change (1024), `depth` of calls (1024), `places` for variables (131072),
+  entries of the `table` (65536), `size` of the file (1 MB; reading it takes up to 20 times as much memory for a moment). Fixed: 65,536 functions, 4096 types, imports, exports, globals or pieces of data,
+  20,000 variables a function, 128 values a function, 10,000 blocks inside each other, half an inner instruction for a byte of the file and 10,000 more. Real code stays far below.
 - **After `Tired` or `Broken`** memory may be half way through a change. Go back to a mark before the module is used again.
 - **What it knows.** Core 1.0 and what Blood's compiler adds: sign extension, conversions that saturate, several results, copying and filling of memory and table.
   Imports are functions only. SIMD, threads, 64-bit memory, exceptions, tail calls and references as values are refused by name.

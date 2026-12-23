@@ -2,12 +2,12 @@
 namespace wasm
 
 /// A block as it was, and the epoch in which it had become so.
-@derive(Copy) struct Old { block: u32, epoch: u32 }
+@derive(Copy) struct Old { block: u64, epoch: u64 }
 /// A moment to go back to.
 struct Moment {
     id: u64
     /// Changes of this epoch and earlier ones belong to the moment.
-    epoch: u32
+    epoch: u64
     size: u64
     globals: Vec<u64>
     /// Blocks that changed since, as they were; their bytes stand one after the other in `bytes`.
@@ -18,35 +18,44 @@ struct Moment {
 }
 struct Past {
     /// The epoch in which each block last changed; 0 is as the file made it. An epoch never comes twice, so block and epoch name a content.
-    epochs: Vec<u32>
-    now: u32
+    epochs: Vec<u64>
+    now: u64
+    /// Blocks the open call may still change.
+    room: u64 = 0
     moments: Vec<Moment>
     next: u64
     /// Hashes of blocks, and the epochs they were made of.
-    hashes: Vec<(u64, u32)>
+    hashes: Vec<(u64, u64)>
     /// The hash of the table and the dropped pieces, while they stay.
     table: Option<u64>
 }
-const NEVER: u32 = 0xffffffff
+const NEVER: u64 = 0xffffffffffffffff
+/// What the first change to a block costs in each call. After a mark the block is copied then, and later hashed; whether there is a mark must not show in the budget.
+const FRESH: i64 = 500
 fn Past.new(size: u64) -> Past { Past { epochs: Vec.filled(size >> BLOCK, 0), now: 1, moments: [], next: 1, hashes: Vec.filled(size >> BLOCK, (0, NEVER)), table: .None } }
 fn Past.resize(mut p: Past, size: u64) {
     let n = size >> BLOCK
     fit(mut p.epochs, n, 0)
     fit(mut p.hashes, n, (0, NEVER))
 }
-/// Must be told before `n > 0` bytes at `at` change.
-@inline(never) fn Past.touch(mut p: Past, mem: [u8], at: u64, n: u64) {
+/// Must be told before `n > 0` bytes at `at` change. Gives what that costs, or -1 when the call may not change so many blocks.
+@inline(never) fn Past.touch(mut p: Past, mem: [u8], at: u64, n: u64) -> i64 {
+    let paid: i64 = 0
     for b in at >> BLOCK..((at + n - 1) >> BLOCK) + 1 {
         if p.epochs[b] == p.now { continue }
+        if p.room == 0 { return -1 }
+        p.room -= 1
+        paid += FRESH
         if p.moments.len() > 0 {
             let i = p.moments.len() - 1
             if p.epochs[b] <= p.moments[i].epoch && b << BLOCK < p.moments[i].size {
-                p.moments[i].old.push(Old { block: b.to_u32(), epoch: p.epochs[b] })
+                p.moments[i].old.push(Old { block: b, epoch: p.epochs[b] })
                 p.moments[i].bytes.push_bytes(mem[b << BLOCK..(b + 1) << BLOCK])
             }
         }
         p.epochs[b] = p.now
     }
+    paid
 }
 fn Past.touch_table(mut p: Past, table: [u32], dropped: [bool]) {
     p.table = .None
@@ -75,7 +84,7 @@ pub fn Machine.back(mut m: Machine, mark: u64) -> bool {
         i -= 1
         let o = m.past.moments[i]
         for j in 0..o.old.len() {
-            let b = o.old[j].block.to_u64()
+            let b = o.old[j].block
             m.mem.copy_from_slice(b << BLOCK, o.bytes, j << BLOCK, BLOCK_SIZE)
             m.past.epochs[b] = o.old[j].epoch
         }

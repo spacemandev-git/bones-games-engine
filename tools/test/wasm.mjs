@@ -23,13 +23,13 @@ const NASTY32 = [0, 1, 2, -1, -2, 31, 32, 33, 0x7fffffff, -0x80000000, 255, 256,
 const NASTY64 = [0n, 1n, -1n, 63n, 64n, 65n, 0x7fffffffffffffffn, -0x8000000000000000n, 0xffffffffn, 0x100000000n, 0x80000000n, -0x80000000n, 0x7ff0000000000000n, 0x3ff0000000000000n, 0x43e0000000000000n, 0x41e0000000000000n, 0xc1e0000000200000n]
 const FLOATS = [0, -0, 1, -1, 0.5, -0.5, 1.5, 2.5, -2.5, NaN, Infinity, -Infinity, 2147483647, 2147483648, -2147483648, -2147483649, 4294967295, 4294967296, 9223372036854775807, -9223372036854775808, 18446744073709551615, 1e-45, 1e38, 3.4e38, 1e300, 5e-324, 0.1, 8388609, 4503599627370497, -0.99999994, 1e10]
 
-/// One random module: { plain, counted, calls }. `counted` counts its own instructions in its last global.
+/// One random module: { plain, counted, calls }. `counted` counts its own instructions in its last global, and tells its last import, `touch`, where it writes.
 function make(seed) {
   const r = dice(seed), wild = r.odds(1, 2)
   // Tame modules cannot make a NaN of other bits than the usual ones, so their arithmetic stays bare and is merged as in real code.
   const nImports = r.below(3), nFuncs = 1 + r.below(5), types = [], typeOf = t => { const k = JSON.stringify(t); let i = types.findIndex(x => JSON.stringify(x) === k); return i < 0 ? types.push(t) - 1 : i }
   const some = n => Array.from({ length: r.below(n + 1) }, () => r.pick(ALL))
-  const funcs = Array.from({ length: nImports + nFuncs }, () => ({ p: some(4), r: some(r.odds(1, 4) ? 3 : 1) }))
+  const funcs = Array.from({ length: nImports + nFuncs }, () => ({ p: some(r.odds(1, 8) ? 14 : 4), r: some(r.odds(1, 4) ? r.odds(1, 4) ? 12 : 3 : 1) }))
   const leaf = funcs.length - 1, table = Array.from({ length: 1 + r.below(6) }, () => r.odds(1, 6) ? -1 : r.odds(1, 4) && nImports ? r.below(nImports) : leaf)
   const globals = Array.from({ length: r.below(5) }, () => ({ t: r.pick(ALL), mut: r.odds(4, 5) }))
   const count = globals.length, pages = 1 + r.below(2), grows = r.odds(1, 3)
@@ -38,6 +38,8 @@ function make(seed) {
   const op = (...b) => { if (!grows) B.push(0x23, ...uleb(count), 0x42, 1, 0x7c, 0x24, ...uleb(count)); raw(...b) }
   // Copying and filling costs more when it does not trap, so it is paid after it.
   const pay = n => { if (!grows && n) B.push(0x23, ...uleb(count), 0x42, ...sleb(n), 0x7c, 0x24, ...uleb(count)) }
+  // A jump and a call pay one more for every 4 values they hand on.
+  const carries = n => pay(n >> 2), callTo = g => { carries(funcs[g].p.length + funcs[g].r.length); op(); A.push(0x10, ...uleb(g)); B.push(0x10, ...uleb(g < nImports ? g : g + 1)) }
   const constant = t => t === I32 ? [0x41, ...sleb(r.odds(1, 2) ? r.pick(NASTY32) : r.odds(1, 2) ? r.below(100) : r.next() | 0)]
     : t === I64 ? [0x42, ...sleb(BigInt.asIntN(64, r.odds(1, 2) ? r.pick(NASTY64) : r.odds(1, 2) ? BigInt(r.below(100)) : (BigInt(r.next()) << 32n) | BigInt(r.next())))]
       : t === F32 ? (buf.setFloat32(0, r.pick(FLOATS), true), [0x43, ...(Number.isNaN(buf.getFloat32(0, true)) ? [0, 0, 0xc0, 0x7f] : new Uint8Array(buf.buffer.slice(0, 4)))])
@@ -48,7 +50,7 @@ function make(seed) {
     const fn = funcs[f], locals = [...fn.p]
     const extra = Array.from({ length: r.odds(1, 10) ? 20 + r.below(40) : r.below(7) }, () => r.pick(ALL))
     locals.push(...extra)
-    const scratch = { [F32]: locals.push(F32) - 1, [F64]: locals.push(F64) - 1 }, counters = [locals.push(I32) - 1, locals.push(I32) - 1, locals.push(I32) - 1]
+    const scratch = { [F32]: locals.push(F32) - 1, [F64]: locals.push(F64) - 1, [I32]: locals.push(I32) - 1, [I64]: locals.push(I64) - 1 }, at = locals.push(I32) - 1, counters = [locals.push(I32) - 1, locals.push(I32) - 1, locals.push(I32) - 1]
     const pool = t => locals.map((x, i) => x === t && i < fn.p.length + extra.length ? i : -1).filter(i => i >= 0)
     let size = 40 + r.below(120), loops = 0
     const labels = [{ r: fn.r }]
@@ -63,6 +65,7 @@ function make(seed) {
       const k = r.below(labels.length), l = labels[labels.length - 1 - k]
       if (l.loop) return false
       args(l.r, d - 1)
+      carries(l.r.length)
       op(0x0c, ...uleb(k))
       return true
     }
@@ -85,12 +88,12 @@ function make(seed) {
       if (c === 7) { expr(t, d - 1); expr(t, d - 1); expr(I32, d - 1); return r.odds(1, 4) ? op(0x1c, 1, t) : op(0x1b) }
       if (c === 8) {
         const can = funcs.map((x, i) => i).filter(i => (i < nImports || i > f) && funcs[i].r.length === 1 && funcs[i].r[0] === t)
-        if (can.length) { const g = r.pick(can); args(funcs[g].p, d - 2); return op(0x10, ...uleb(g)) }
+        if (can.length) { const g = r.pick(can); args(funcs[g].p, d - 2); return callTo(g) }
       }
       if (c === 9 && f < leaf) {
         // Through the table, now and then with the wrong type. Only the last function and imports are in it, so nothing calls itself.
         const can = funcs.filter(x => x.r.length === 1 && x.r[0] === t)
-        if (can.length) { const g = r.pick(can); args(g.p, d - 2); expr(I32, 0); if (r.odds(9, 10)) { op(0x41, ...sleb(table.length)); op(0x70) } return op(0x11, ...uleb(typeOf(g)), 0) }
+        if (can.length) { const g = r.pick(can); args(g.p, d - 2); expr(I32, 0); if (r.odds(9, 10)) { op(0x41, ...sleb(table.length)); op(0x70) } carries(g.p.length + g.r.length); return op(0x11, ...uleb(typeOf(g)), 0) }
       }
       if (c === 10) { address(d - 1); const [o, a] = r.pick({ [I32]: [[0x28, 2], [0x2c, 0], [0x2d, 0], [0x2e, 1], [0x2f, 1]], [I64]: [[0x29, 3], [0x30, 0], [0x31, 0], [0x32, 1], [0x33, 1], [0x34, 2], [0x35, 2]], [F32]: wild ? [[0x2a, 2]] : [], [F64]: wild ? [[0x2b, 3]] : [] }[t]) ?? [0]; if (o) return op(o, ...uleb(r.below(a + 1)), ...offset()); op(0x1a); return op(...constant(t)) }
       if (c === 11 && t === I32) return grows && r.odds(1, 6) ? (op(0x41, r.below(3)), op(0x40, 0)) : op(0x3f, 0)
@@ -123,7 +126,7 @@ function make(seed) {
       labels.push({ r: ts })
       for (let i = r.below(3); i > 0; i--) stmt(d - 1)
       args(ts, d - 1)
-      if (ts.length === 1 && r.odds(1, 3)) { expr(I32, d - 1); op(0x0d, 0) }
+      if (ts.length && r.odds(1, 3)) { expr(I32, d - 1); carries(ts.length); op(0x0d, 0) }
       if (kind === 0x04) { raw(0x05); for (let i = r.below(2); i > 0; i--) stmt(d - 1); args(ts, d - 1) }
       labels.pop()
       raw(0x0b)
@@ -133,9 +136,13 @@ function make(seed) {
       const t = r.pick(ALL), mine = pool(t), c = r.below(size < 0 ? 4 : 17)
       if (c < 4 || d <= 0) { if (!mine.length) return op(0x01); expr(t, d - 1); return op(0x21, ...uleb(r.pick(mine))) }
       if (c === 4) { const g = globals.map((x, i) => x.mut ? i : -1).filter(i => i >= 0); if (!g.length) return; const i = r.pick(g); expr(globals[i].t, d - 1); return op(0x24, ...uleb(i)) }
-      if (c < 8) { address(d - 1); const [o, a, u] = r.pick([[0x36, 2, I32], [0x37, 3, I64], [0x38, 2, F32], [0x39, 3, F64], [0x3a, 0, I32], [0x3b, 1, I32], [0x3c, 0, I64], [0x3d, 1, I64], [0x3e, 2, I64]]); expr(u, d - 1); return op(o, ...uleb(r.below(a + 1)), ...offset()) }
+      if (c < 8) { address(d - 1); const [o, a, u] = r.pick([[0x36, 2, I32], [0x37, 3, I64], [0x38, 2, F32], [0x39, 3, F64], [0x3a, 0, I32], [0x3b, 1, I32], [0x3c, 0, I64], [0x3d, 1, I64], [0x3e, 2, I64]]); expr(u, d - 1)
+        const to = offset()
+        if (!grows) B.push(0x21, ...uleb(scratch[u]), 0x22, ...uleb(at), 0x20, ...uleb(at), 0x41, ...sleb(BigInt.asIntN(32, BigInt(valueOf(to)))), 0x41, 1 << a, 0x10, ...uleb(nImports), 0x20, ...uleb(scratch[u]))
+        return op(o, ...uleb(r.below(a + 1)), ...to)
+      }
       if (c === 8) { expr(t, d - 1); return op(0x1a) }
-      if (c === 9) return opened(r.pick([0x02, 0x04]), [], d)
+      if (c === 9) { const ts = r.odds(1, 4) ? some(9) : []; opened(r.pick([0x02, 0x04]), ts, d); ts.forEach(() => op(0x1a)); return }
       if (c === 10) { expr(I32, d - 1); op(0x04, 0x40); labels.push({ r: [] }); stmt(d - 1); labels.pop(); return raw(0x0b) }
       if ((c === 11 || c === 12) && loops < 2) {
         // A loop with its own counter.
@@ -147,8 +154,8 @@ function make(seed) {
         op(0x0d, 0); labels.pop(); raw(0x0b); loops--; return
       }
       if (c === 13) { const k = r.below(labels.length), l = labels[labels.length - 1 - k]; if (l.loop || l.r.length) return; expr(I32, d - 1); return op(0x0d, ...uleb(k)) }
-      if (c === 14) { const g = r.pick(funcs.map((x, i) => i).filter(i => i < nImports || i > f).concat(-1)); if (g < 0) return; args(funcs[g].p, d - 2); op(0x10, ...uleb(g)); funcs[g].r.forEach(() => op(0x1a)); return }
-      if (c === 15) { const n = r.odds(1, 8) ? 70000 : r.below(300); op(0x41, ...sleb(r.below(65000))); op(0x41, ...sleb(r.below(65000))); op(0x41, ...sleb(n)); if (r.odds(1, 2)) op(0xfc, 10, 0, 0); else op(0xfc, 11, 0); return pay(n >> 4) }
+      if (c === 14) { const g = r.pick(funcs.map((x, i) => i).filter(i => i < nImports || i > f).concat(-1)); if (g < 0) return; args(funcs[g].p, d - 2); callTo(g); funcs[g].r.forEach(() => op(0x1a)); return }
+      if (c === 15) { const n = r.odds(1, 8) ? 70000 : r.below(300), to = r.below(65000); op(0x41, ...sleb(to)); op(0x41, ...sleb(r.below(65000))); op(0x41, ...sleb(n)); if (r.odds(1, 2)) op(0xfc, 10, 0, 0); else op(0xfc, 11, 0); if (!grows) B.push(0x41, ...sleb(to), 0x41, 0, 0x41, ...sleb(n), 0x10, ...uleb(nImports)); return pay(n >> 4) }
       raw(0x02, 0x40); labels.push({ r: [] }); stmt(d - 1); if (table_jump(d)) dead(); labels.pop(); raw(0x0b)
     }
     for (let i = 1 + r.below(6); i > 0; i--) stmt(4)
@@ -160,21 +167,24 @@ function make(seed) {
     const wrap = b => [...uleb(b.length), ...b]
     bodies.push(wrap([...head, ...A, 0x0b])); counted.push(wrap([...head, ...first, ...B, 0x0b]))
   }
-  const sec = (id, b) => [id, ...uleb(b.length), ...b], ft = funcs.map(typeOf)
+  const sec = (id, b) => [id, ...uleb(b.length), ...b], ft = funcs.map(typeOf), touch = typeOf({ p: [I32, I32, I32], r: [] })
   const inits = globals.map(g => [g.t, g.mut ? 1 : 0, ...constant(g.t), 0x0b])
   const data = Array.from({ length: r.below(4) }, () => [0, 0x41, ...sleb(r.below(65000)), 0x0b, ...vec(Array.from({ length: r.below(200) }, () => [r.below(256)]))])
-  const file = (code, more) => new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+  // Names of functions, now and then twice or before everything.
+  const list = vec(funcs.map((_, i) => [...uleb(i), ...name(`fn${i}`)])), names = () => r.odds(1, 4) ? sec(0, [...name('name'), 1, ...uleb(list.length), ...list]) : [], early = names(), late = [...names(), ...names()]
+  const file = (code, more) => new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, ...early,
     ...sec(1, vec(types.map(t => [0x60, ...vec(t.p.map(x => [x])), ...vec(t.r.map(x => [x]))]))),
-    ...sec(2, vec(Array.from({ length: nImports }, (_, i) => [...name('env'), ...name(`h${i}`), 0, ...uleb(ft[i])]))),
+    ...sec(2, vec([...Array.from({ length: nImports }, (_, i) => [...name('env'), ...name(`h${i}`), 0, ...uleb(ft[i])]), ...more.map(() => [...name('env'), ...name('touch'), 0, ...uleb(touch)])])),
     ...sec(3, vec(ft.slice(nImports).map(uleb))),
     ...sec(4, vec([[0x70, 0, ...uleb(table.length)]])), ...sec(5, vec([[1, pages, pages + 3]])),
     ...sec(6, vec([...inits, ...more])),
-    ...sec(7, vec([...funcs.slice(nImports).map((_, i) => [...name(`f${i + nImports}`), 0, ...uleb(i + nImports)]), [...name('memory'), 2, 0], ...globals.map((_, i) => [...name(`g${i}`), 3, i]), ...more.map(() => [...name('count'), 3, count])])),
-    ...sec(9, vec(table.map((f, i) => f < 0 ? null : [0, 0x41, i, 0x0b, 1, ...uleb(f)]).filter(Boolean))),
-    ...sec(10, vec(code)), ...sec(11, vec(data))])
+    ...sec(7, vec([...funcs.slice(nImports).map((_, i) => [...name(`f${i + nImports}`), 0, ...uleb(i + nImports + more.length)]), [...name('memory'), 2, 0], ...globals.map((_, i) => [...name(`g${i}`), 3, i]), ...more.map(() => [...name('count'), 3, count])])),
+    ...sec(9, vec(table.map((f, i) => f < 0 ? null : [0, 0x41, i, 0x0b, 1, ...uleb(f < nImports ? f : f + more.length)]).filter(Boolean))),
+    ...sec(10, vec(code)), ...sec(11, vec(data)), ...late])
   const calls = Array.from({ length: 1 + r.below(4) }, () => { const f = nImports + r.below(nFuncs); return { name: `f${f}`, args: funcs[f].p.map(t => { const b = constant(t); return [ALL.indexOf(t), bits(b)] }) } })
   return { plain: file(bodies, []), counted: !grows ? file(counted, [[I64, 1, 0x42, 0, 0x0b]]) : null, calls, slice: r.odds(1, 2) ? 1 + r.below(60) : 1000000, kinds: globals.map(g => ALL.indexOf(g.t)) }
 }
+const valueOf = b => b.reduceRight((x, c) => x * 128 + (c & 127), 0)
 /// The bits of a constant instruction.
 function bits(b) {
   if (b[0] === 0x43 || b[0] === 0x44) return b.slice(1).reduceRight((x, y) => (x << 8n) | BigInt(y), 0n)
@@ -211,10 +221,13 @@ function sum(b) { let h = 2166136261; for (const x of new Uint32Array(b)) h = Ma
 function inNode(file, calls, kinds, countedToo) {
   const out = [], { imports, exports } = kindsOf(file), given = {}
   imports.forEach((k, i) => { (given[k.module] ??= {})[k.name] = (...vs) => reply(k, i, vs) })
+  // The first change to a block of 4 KB costs 500 in each call.
+  let seen = new Set()
+  if (countedToo) given.env.touch = (at, offset, n) => { const to = (at >>> 0) + (offset >>> 0); if (n && to + n <= e.memory.buffer.byteLength) for (let b = to >>> 12; b <= (to + n - 1) >>> 12; b++) if (!seen.has(b)) { seen.add(b); e.count.value += 500n } }
   const e = new WebAssembly.Instance(new WebAssembly.Module(file), given).exports
   for (const c of calls) {
     let line
-    if (countedToo) e.count.value = 0n
+    if (countedToo) { e.count.value = 0n; seen = new Set() }
     try { const x = e[c.name](...c.args.map(toJs)), r = exports[c.name].r; line = 'done' + (r.length === 0 ? [] : r.length === 1 ? [x] : x).map((v, j) => ' ' + fromJs(r[j], v)).join('') } catch (err) { line = `broken ${why(err.message)}` }
     out.push(countedToo ? `${line} used ${e.count.value}` : line)
   }

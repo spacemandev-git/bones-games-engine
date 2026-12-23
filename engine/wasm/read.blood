@@ -118,6 +118,16 @@ const MOST_VALUES: u64 = 128
 const MOST_FUNCS: u64 = 65536
 const MOST_LOCALS: u64 = 20000
 const MOST_SECTIONS: u64 = 1024
+/// Imports, exports, globals, and pieces of data or of the table: each of these at most.
+const MOST_PARTS: u64 = 4096
+/// Blocks inside each other in one function.
+const MOST_BLOCKS: u64 = 10000
+
+fn Reader.parts(mut r: Reader, least: u64, what: str) -> u64 fails { Fault } {
+    let n = r.count(least, what)?
+    if n > MOST_PARTS { fail r.bad("has $n $what, more than $MOST_PARTS") }
+    n
+}
 
 fn read_module(b: [u8], limits: Limits) -> Code fails { Fault } {
     let r = Reader { b, at: 0, end: b.len() }
@@ -128,6 +138,7 @@ fn read_module(b: [u8], limits: Limits) -> Code fails { Fault } {
     let m = Code { imports: [], exports: [], limits, hash: hash_bytes(b, 0), code: [], notes: [], heads: [], names: [], pool: [.I32, .I64, .F32, .F64, .I32, .I32, .I32], types: [], globals: [], pages: 0, most: 0, image: [], table: [], datas: [], elems: [], dropped: [], start: NOBODY }
     let (last, bodies, declared, has_memory, has_table): (u64, u64, u64, bool, bool) = (0, 0, 0, false, false)
     let said: Option<u64> = .None
+    let named: Option<(u64, u64)> = .None
     let sections: u64 = 0
     while r.at < b.len() {
         r.end = b.len()
@@ -140,8 +151,8 @@ fn read_module(b: [u8], limits: Limits) -> Code fails { Fault } {
         if id == 0 {
             let to = r.end
             let name = r.text()?
-            // Names only serve messages: a broken list of them is left out.
-            if name == "name" { read_names(mut r, mut m) catch { Fault { .. } => {} } }
+            // Read when all functions are known; a second list is left out.
+            if name == "name" && named is .None { named = .Some((r.at, to)) }
             r.at = to
             continue
         }
@@ -182,7 +193,7 @@ fn read_module(b: [u8], limits: Limits) -> Code fails { Fault } {
                 }
             }
             6 => {
-                let n = r.count(4, "globals")?
+                let n = r.parts(4, "globals")?
                 for _i in 0..n {
                     let kind = r.kind()?
                     let changes = r.byte()?
@@ -205,7 +216,7 @@ fn read_module(b: [u8], limits: Limits) -> Code fails { Fault } {
                 make_code(mut r, mut m, bodies, has_table, has_memory, said)?
             }
             11 => {
-                let n = r.count(1, "pieces of data")?
+                let n = r.parts(1, "pieces of data")?
                 read_datas(mut r, mut m, n, has_memory)?
             }
             _ => { said = .Some(r.u32()?.to_u64()) }
@@ -214,6 +225,12 @@ fn read_module(b: [u8], limits: Limits) -> Code fails { Fault } {
     }
     if bodies != declared { fail r.bad("says $declared functions, but has none of their bodies") }
     if said is .Some(k) && k != m.datas.len() { fail r.bad("says $k pieces of data, but has ${m.datas.len()}") }
+    if named is .Some(place) {
+        let names: Vec<str> = ["" for _i in 0..m.heads.len()]
+        // They only serve messages: a broken list is used up to where it breaks.
+        read_names(Reader { b, at: place.0, end: place.1 }, mut names) catch { Fault { .. } => {} }
+        m.names = move names
+    }
     m
 }
 
@@ -249,8 +266,7 @@ fn Code.head(mut m: Code, t: u32, r: Reader) fails { Fault } {
     m.heads.push(Head { entry: HOST, sig: m.types[t].same, params: m.types[t].pn.to_u16(), clear: 0, cost: 0, places: 0 })
 }
 fn read_imports(mut r: Reader, mut m: Code) fails { Fault } {
-    let n = r.count(4, "imports")?
-    if n > MOST_FUNCS { fail r.bad("has $n imports, more than $MOST_FUNCS") }
+    let n = r.parts(4, "imports")?
     for _i in 0..n {
         let module = r.text()?
         let name = r.text()?
@@ -261,8 +277,7 @@ fn read_imports(mut r: Reader, mut m: Code) fails { Fault } {
     }
 }
 fn read_exports(mut r: Reader, mut m: Code, has_table: bool, has_memory: bool) fails { Fault } {
-    let n = r.count(3, "exports")?
-    if n > MOST_FUNCS { fail r.bad("has $n exports, more than $MOST_FUNCS") }
+    let n = r.parts(3, "exports")?
     let names: Vec<str> = Vec.with_capacity(n)
     for _i in 0..n {
         let name = r.text()?
@@ -277,7 +292,7 @@ fn read_exports(mut r: Reader, mut m: Code, has_table: bool, has_memory: bool) f
     for i in 1..names.len() { if names[i] == names[i - 1] { fail r.bad("exports \"${names[i]}\" twice") } }
 }
 fn read_elems(mut r: Reader, mut m: Code, has_table: bool) fails { Fault } {
-    let n = r.count(2, "pieces of the table")?
+    let n = r.parts(2, "pieces of the table")?
     for _i in 0..n {
         let form = r.u32()?
         // Bit 0: not placed at the start; bit 1: says which table, or that it only declares; bit 2: written as expressions.
@@ -330,22 +345,19 @@ fn read_datas(mut r: Reader, mut m: Code, n: u64, has_memory: bool) fails { Faul
     }
 }
 /// The names of functions, for messages.
-fn read_names(mut r: Reader, mut m: Code) fails { Fault } {
+fn read_names(from: Reader, mut names: [str]) fails { Fault } {
+    let r = from
     while r.at < r.end {
         let id = r.byte()?
         let n = r.u32()?.to_u64()
-        if n > r.left() { return }
         let to = r.at + n
-        if id == 1 {
-            let count = r.count(2, "names")?
-            for _i in 0..count {
-                let f = r.u32()?.to_u64()
-                let name = r.text()?
-                if f >= m.heads.len() { return }
-                if m.names.len() == 0 { m.names = ["" for _j in 0..m.heads.len()] }
-                m.names[f] = short(name)
-            }
-        }
+        if n > r.left() { return }
+        if id == 1 { for _i in 0..r.count(2, "names")? {
+            let f = r.u32()?.to_u64()
+            let name = r.text()?
+            if f >= names.len() { return }
+            names[f] = short(name)
+        } }
         r.at = to
     }
 }

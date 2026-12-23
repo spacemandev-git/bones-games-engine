@@ -52,6 +52,8 @@ pub fn Machine.call(mut m: Machine, func: u32, args: [Value], fuel: u64) -> Step
     m.given = std.num.min(fuel, 1u64 << 62).to_i64()
     m.rest = Rest { pc: h.entry.to_u64(), fp: 0, left: m.given - h.cost.to_i64(), depth: 1 }
     m.calls[0] = Back { pc: 0, fp: 0 }
+    m.past.now += 1
+    m.past.room = m.code.limits.blocks.to_u64()
     m.func = func
     if h.places > m.places.len() && !m.room(h.places.to_u64()) { return m.broken(.Deep) }
     for i in 0..args.len() { m.places[i] = args[i].bits() }
@@ -92,8 +94,9 @@ fn Machine.more(mut m: Machine, fuel: u64) -> Step {
 pub fn Machine.stop(mut m: Machine) { m.wait = .Free }
 /// Whether no call is open.
 pub fn Machine.free(m: Machine) -> bool { m.wait == .Free }
-/// Instructions of the original code used since `start`, over all budgets. Copying and filling memory counts one more for every 16 bytes, new memory 4096 for a page,
-/// a call one more for every 16 local variables. `block`, `loop`, `else` and `end` count nothing.
+/// Instructions of the original code used since `start`, over all budgets, and what costs more than its instruction:
+/// one for every 16 bytes copied or filled, 4 values a jump or call hands on, 16 local variables of a called function, 16 entries of the table when it changes;
+/// 500 for each block of 4 KB a call changes, 4096 for a page of new memory. `block`, `loop`, `else` and `end` count nothing.
 pub fn Machine.used(m: Machine) -> u64 { std.num.max(m.given - m.rest.left, 0).to_u64() }
 
 fn Machine.room(mut m: Machine, want: u64) -> bool {
@@ -145,6 +148,7 @@ fn Machine.broken(mut m: Machine, out: Out) -> Step {
         .Outside => "reads or writes outside its memory or table"
         .Deep => "has too many calls inside each other"
         .NoEntry => "calls through an empty entry of its table"
+        .Busy => "changes more than ${m.code.limits.blocks} blocks of memory in one call"
         .WrongType => "calls a function through its table with other types than it has"
         _ => "stopped itself"
     }
@@ -179,7 +183,7 @@ fn Machine.aside(mut m: Machine) -> Out {
         return .Done
     }
     if i.op == .DataDrop || i.op == .ElemDrop {
-        m.past.touch_table(m.table, m.dropped)
+        m.touch_table()
         m.dropped[if i.op == .ElemDrop { i.x } else { m.code.elems.len() + i.x }] = true
         return .Done
     }
@@ -189,7 +193,9 @@ fn Machine.aside(mut m: Machine) -> Out {
         if from + n > d || to + n > m.mem.len() { return .Outside }
         m.rest.left -= (n / 16).to_i64()
         if n > 0 {
-            m.past.touch(m.mem, to, n)
+            let paid = m.past.touch(m.mem, to, n)
+            if paid < 0 { return .Busy }
+            m.rest.left -= paid
             for j in 0..n { m.mem[to + j] = m.code.datas[i.x][from + j] }
         }
         return .Done
@@ -198,10 +204,16 @@ fn Machine.aside(mut m: Machine) -> Out {
     if from + n > d || to + n > m.table.len() { return .Outside }
     m.rest.left -= (n / 4).to_i64()
     if n > 0 {
-        m.past.touch_table(m.table, m.dropped)
+        m.touch_table()
         if i.op == .TableCopy { m.table.copy_within(to, from, n) } else { for j in 0..n { m.table[to + j] = m.code.elems[i.x][from + j] } }
     }
     .Done
+}
+
+/// The table is kept and hashed as a whole.
+fn Machine.touch_table(mut m: Machine) {
+    m.rest.left -= ((m.table.len() + m.dropped.len()) / 16).to_i64()
+    m.past.touch_table(m.table, m.dropped)
 }
 
 /// The size of memory in bytes.
@@ -216,7 +228,11 @@ pub fn Machine.write(mut m: Machine, at: u32, bytes: [u8]) -> bool {
     let to = at.to_u64()
     if to + bytes.len() > m.mem.len() { return false }
     if bytes.len() == 0 { return true }
-    m.past.touch(m.mem, to, bytes.len())
+    // The host pays nothing and has no limit, and leaves the call what it had.
+    let room = m.past.room
+    m.past.room = NEVER
+    let _ = m.past.touch(m.mem, to, bytes.len())
+    m.past.room = room
     m.mem.copy_from_slice(to, bytes, 0, bytes.len())
     true
 }

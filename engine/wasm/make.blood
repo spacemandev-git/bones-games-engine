@@ -47,14 +47,16 @@ struct Maker {
     /// Values looked at in blocks and calls so far. Real code stays far below `patience`; a file made to waste time does not.
     work: u64
     patience: u64
+    /// Most inner instructions.
+    most: u64
 }
 /// The budget is paid at jumps, calls and at least this often. Costs must fit 16 bits with a sign.
 const PAY: u32 = 16000
 
 fn make_code(mut r: Reader, mut m: Code, n: u64, has_table: bool, has_memory: bool, datas: Option<u64>) fails { Fault } {
-    let k = Maker { func: 0, locals: [], uses: [], vals: [], blocks: [], firm: 0, high: 0, due: 0, fence: 0, fresh: 0, fresh_op: 0, live: true, at: 0, work: 0, patience: r.b.len() * 8 + 1000000 }
-    m.code.reserve(r.left() / 2)
-    m.notes.reserve(r.left() / 2)
+    let k = Maker { func: 0, locals: [], uses: [], vals: [], blocks: [], firm: 0, high: 0, due: 0, fence: 0, fresh: 0, fresh_op: 0, live: true, at: 0, work: 0, patience: r.b.len() * 8 + 1000000, most: r.b.len() / 2 + 10000 }
+    m.code.reserve(r.left() / 4)
+    m.notes.reserve(r.left() / 4)
     let (first, end, all) = (m.imports.len(), r.end, 0u64)
     for i in 0..n {
         k.func = (first + i).to_u32()
@@ -88,6 +90,7 @@ fn make_code(mut r: Reader, mut m: Code, n: u64, has_table: bool, has_memory: bo
         while k.blocks.len() > 0 {
             k.step(mut m, mut r, has_table, has_memory, datas)?
             if k.work > k.patience { fail k.bad(m, r, "hands too many values to its blocks and calls") }
+            if m.code.len() > k.most { fail k.too_long(m, r) }
         }
         if r.at != r.end { fail k.bad(m, r, "has bytes after its end") }
         let clear = (k.locals.len() - sig.pn).to_u32()
@@ -96,6 +99,8 @@ fn make_code(mut r: Reader, mut m: Code, n: u64, has_table: bool, has_memory: bo
     }
 }
 fn Maker.bad(k: Maker, m: Code, r: Reader, text: str) -> Fault { Fault { text: text.clone(), place: m.name(k.func), at: r.at.to_u32() } }
+
+fn Maker.too_long(k: Maker, m: Code, r: Reader) -> Fault { k.bad(m, r, "becomes more than ${k.most} inner instructions, too many for a file of ${r.b.len()} bytes") }
 
 fn Maker.emit(mut k: Maker, mut m: Code, i: Ins) {
     m.code.push(i)
@@ -143,6 +148,9 @@ fn Maker.push_all(mut k: Maker, m: Code, r: Reader, from: u64, n: u64) fails { F
     k.work += n
     for i in 0..n { k.push(m, r, Val { kind: .Some(m.pool[from + i]) })? }
 }
+
+/// Handing `n` values on takes time: a jump and a call cost one more for every 4 of them.
+fn Maker.pay_for(mut k: Maker, n: u64) { if k.live { k.due += (n / 4).to_u32() } }
 
 /// Puts the values from `from` on into their own places.
 fn Maker.settle(mut k: Maker, mut m: Code, from: u64) {
@@ -352,6 +360,7 @@ fn Maker.step(mut k: Maker, mut m: Code, mut r: Reader, has_table: bool, has_mem
                 k.push_all(m, r, sig.p, sig.pn)?
             }
             for j in 0..sig.pn { k.vals[b.height + j].kind = .Some(m.pool[sig.p + j]) }
+            if k.blocks.len() > MOST_BLOCKS { fail k.bad(m, r, "has more than $MOST_BLOCKS blocks inside each other") }
             k.blocks.push(b)
         }
         0x05 => {
@@ -378,6 +387,7 @@ fn Maker.step(mut k: Maker, mut m: Code, mut r: Reader, has_table: bool, has_mem
             let depth = r.u32()?
             let to = k.target(m, r, depth)?
             let n = k.check_carried(m, r, to)?
+            k.pay_for(n)
             if k.live {
                 if to == 0 { k.give_back(mut m) } else {
                     k.settle(mut m, k.vals.len() - n)
@@ -392,6 +402,7 @@ fn Maker.step(mut k: Maker, mut m: Code, mut r: Reader, has_table: bool, has_mem
             let cond = k.pop(m, r, .I32)?
             let i = k.vals.len()
             let n = k.check_carried(m, r, to)?
+            k.pay_for(n)
             if k.live {
                 if n > 0 { k.settle(mut m, i - n) }
                 if k.lies_well(to, n) {
@@ -405,7 +416,7 @@ fn Maker.step(mut k: Maker, mut m: Code, mut r: Reader, has_table: bool, has_mem
                     let _ = k.land(mut m, over)
                 }
                 k.fence = m.code.len()
-            } else { k.retype(m, to, n) }
+            } else { k.retype(m, r, to, n)? }
         }
         0x0e => {
             let n = r.count(1, "ways to go")?
@@ -422,7 +433,9 @@ fn Maker.step(mut k: Maker, mut m: Code, mut r: Reader, has_table: bool, has_mem
                 if j > 0 && c != carried { fail k.bad(m, r, "goes to places that take different values") }
                 carried = c
             }
+            k.pay_for(carried)
             if k.live {
+                if m.code.len() + n > k.most { fail k.too_long(m, r) }
                 if carried > 0 { k.settle(mut m, i - carried) }
                 let a = k.read(mut m, v, i)
                 k.emit(mut m, Ins { op: .Switch, a, c: k.due.to_u16(), x: n })
@@ -439,6 +452,7 @@ fn Maker.step(mut k: Maker, mut m: Code, mut r: Reader, has_table: bool, has_mem
                 for j in first..first + n + 1 {
                     let x = m.code[j].x
                     if x >> 63 == 0 { continue }
+                    if m.code.len() > k.most { fail k.too_long(m, r) }
                     m.code[j].x = m.code.len()
                     k.carry(mut m, x & 0xffffffff, carried)
                 }
@@ -555,13 +569,11 @@ fn Maker.pop_params(mut k: Maker, m: Code, r: Reader, s: Sig) fails { Fault } {
     }
 }
 /// After a conditional jump in an unreachable place, what it carries is there and has its types.
-fn Maker.retype(mut k: Maker, m: Code, to: u64, n: u64) {
+fn Maker.retype(mut k: Maker, m: Code, r: Reader, to: u64, n: u64) fails { Fault } {
     let (from, _) = k.carries(to)
-    let low = k.blocks[k.blocks.len() - 1].height
-    let have = std.num.min(k.vals.len() - low, n)
-    k.drop_to(k.vals.len() - have)
-    for i in 0..n { k.vals.push(Val { kind: .Some(m.pool[from + i]) }) }
-    k.high = std.num.max(k.high, k.vals.len())
+    let there = k.vals.len() - k.blocks[k.blocks.len() - 1].height
+    k.drop_to(k.vals.len() - std.num.min(there, n))
+    k.push_all(m, r, from, n)?
 }
 /// The values at the end of a block are its results and nothing more.
 fn Maker.check_end(mut k: Maker, m: Code, r: Reader) fails { Fault } {
@@ -597,6 +609,7 @@ fn Maker.end(mut k: Maker, mut m: Code, r: Reader) fails { Fault } {
 }
 fn Maker.call(mut k: Maker, mut m: Code, r: Reader, s: Sig, i: Ins) fails { Fault } {
     k.pop_params(m, r, s)?
+    k.pay_for(s.pn + s.rn)
     if k.live { k.settle(mut m, k.vals.len() - s.pn) }
     k.pop_all(m, r, s.p, s.pn)?
     if k.live {
