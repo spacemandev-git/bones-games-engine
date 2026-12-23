@@ -112,8 +112,10 @@ struct Part {
     /// Packed thickness for refraction; see `glass_bits`.
     glass: u32
 }
+/// First material and how many, and the texture layers: size, whether colour, layer.
+struct Own { live: bool = false, first: u32 = 0, rows: u32 = 0, layers: Vec<(u64, bool, u32)> = [] }
 @derive(Copy) struct Ball { at: math.Vec3, radius: f32 }
-struct Run { part: u32, first: u32, count: u32, chunk: u64 }
+@derive(Copy) struct Run { part: u32, first: u32, count: u32, chunk: u64 }
 /// Instances on the GPU, sorted by part, with a bounding ball for every CHUNK of a run.
 struct Lot { buf: rhi.Buffer = rhi.Buffer {}, room: u64 = 0, group: rhi.Group = rhi.Group {}, runs: Vec<Run> = [], chunks: Vec<Ball> = [], glass: Vec<Pane> = [], live: bool = true }
 @derive(Copy) struct Pane { part: u32, slot: u32, at: math.Vec3 }
@@ -124,6 +126,11 @@ struct Lot { buf: rhi.Buffer = rhi.Buffer {}, room: u64 = 0, group: rhi.Group = 
 pub struct Batch {
     parts: Vec<Part> = []
     models: Vec<Vec<u32>> = []
+    /// What else each model holds, and what removed ones left to be used again.
+    owned: Vec<Own> = []
+    spare_models: Vec<u32> = []
+    spare_parts: Vec<u32> = []
+    spare_rows: Vec<(u32, u32)> = []
     materials: Vec<f32> = []
     shelf: Shelf
     /// This frame's instances in push order: 16 words each, their parts and bounds.
@@ -202,8 +209,10 @@ fn late_pipe(s: rhi.Shader, skinned: bool, entry: str, layouts: [rhi.Layout], cu
 /// A material with clearcoat over metal shows flakes, like car paint. Transmission bends light: `albedo` is then the
 /// colour after passing straight through.
 pub fn Batch.add(mut b: Batch, m: geo.Model) -> u32 needs { rhi.Host } {
-    let base = (b.materials.len() / 20).to_u32()
     let mats: Vec<geo.Material> = if m.materials.len() == 0 { [geo.Material {}] } else { m.materials.clone() }
+    let base = b.rows_for(mats.len().to_u32())
+    let own = Own { live: true, first: base, rows: mats.len().to_u32() }
+    let row = base.to_u64() * 20
     let shelves: Vec<u64> = []
     // Layer of each (image, size, colour or data) already stored for this model.
     let kept: Vec<(i32, u64, bool, u32)> = []
@@ -214,7 +223,10 @@ pub fn Batch.add(mut b: Batch, m: geo.Model) -> u32 needs { rhi.Host } {
         shelves.push(if edge == 0 { 0 } else { size })
         let cut: f32 = if k.alpha is .Mask { k.cutoff } else { 0.0 }
         let blend = k.alpha is .Blend || k.transmission > 0.0
-        for f in [k.albedo.x, k.albedo.y, k.albedo.z, if blend { k.opacity } else { 1.0 }, k.rough, k.metal, k.clearcoat, k.sheen, k.emissive.x, k.emissive.y, k.emissive.z, k.translucency, k.ior, cut, k.transmission, 0.0] { b.materials.push(f) }
+        for f in [k.albedo.x, k.albedo.y, k.albedo.z, if blend { k.opacity } else { 1.0 }, k.rough, k.metal, k.clearcoat, k.sheen, k.emissive.x, k.emissive.y, k.emissive.z, k.translucency, k.ior, cut, k.transmission, 0.0] {
+            b.materials[row] = f
+            row += 1
+        }
         for want in [(k.albedo_tex, true), (k.normal_tex, false), (k.orm_tex, false), (k.emissive_tex, true)] {
             let layer: f32 = -1.0
             if usable(m, want.0) {
@@ -222,10 +234,12 @@ pub fn Batch.add(mut b: Batch, m: geo.Model) -> u32 needs { rhi.Host } {
                 if layer < 0.0 {
                     let l = b.shelf.add(m.textures[want.0.to_u64()], size, want.1)
                     kept.push((want.0, size, want.1, l))
+                    own.layers.push((size, want.1, l))
                     layer = l.to_f32()
                 }
             }
-            b.materials.push(layer)
+            b.materials[row] = layer
+            row += 1
         }
     }
     let parts: Vec<u32> = []
@@ -243,8 +257,58 @@ pub fn Batch.add(mut b: Batch, m: geo.Model) -> u32 needs { rhi.Host } {
             }
         }
     }
+    if b.spare_models.len() > 0 {
+        let at = b.spare_models.pop() ?? 0
+        b.models[at.to_u64()] = parts
+        b.owned[at.to_u64()] = own
+        return at
+    }
     b.models.push(parts)
+    b.owned.push(own)
     (b.models.len() - 1).to_u32()
+}
+/// Room for `n` materials in a row: where a removed model had some, or at the end.
+fn Batch.rows_for(mut b: Batch, n: u32) -> u32 {
+    b.mat_sent = 0
+    for i in 0..b.spare_rows.len() {
+        let (from, room) = b.spare_rows[i]
+        if room < n { continue }
+        b.spare_rows[i] = (from + n, room - n)
+        return from
+    }
+    let from = (b.materials.len() / 20).to_u32()
+    for _ in 0..n * 20 { b.materials.push(0.0) }
+    from
+}
+/// Takes a model out of the batch, with everything of it that was pushed or placed. Its memory and its handle are used again
+/// by a later `add`. Levels that come and go need this; what is only out of sight does not.
+pub fn Batch.remove(mut b: Batch, model: u32) needs { rhi.Host } {
+    let m = model.to_u64()
+    if m >= b.owned.len() || !b.owned[m].live { return }
+    let gone: Vec<bool> = Vec.filled(b.parts.len(), false)
+    for p in std.mem.take(mut b.models[m]) {
+        let q = p.to_u64()
+        for x in [b.parts[q].vb, b.parts[q].skin, b.parts[q].ib] { if x.id != 0 { rhi.destroy_buffer(x) } }
+        gone[q] = true
+        b.spare_parts.push(p)
+    }
+    for l in mut b.lots {
+        l.runs = [x for x in l.runs if !gone[x.part.to_u64()]]
+        l.glass = [x for x in l.glass if !gone[x.part.to_u64()]]
+    }
+    let kept: u64 = 0
+    for i in 0..b.count { if !gone[b.part_of[i].to_u64()] {
+        for k in 0..16u64 { b.words[kept * 16 + k] = b.words[i * 16 + k] }
+        b.part_of[kept] = b.part_of[i]
+        b.balls[kept] = b.balls[i]
+        kept += 1
+    } }
+    b.count = kept
+    let own = std.mem.replace(mut b.owned[m], Own {})
+    for x in own.layers { b.shelf.spare.push(x) }
+    b.spare_rows = [x for x in b.spare_rows if x.1 > 0]
+    b.spare_rows.push((own.first, own.rows))
+    b.spare_models.push(model)
 }
 fn usable(m: geo.Model, tex: i32) -> bool {
     if tex < 0 || tex.to_u64() >= m.textures.len() { return false }
@@ -310,7 +374,13 @@ fn Batch.part(mut b: Batch, m: geo.Mesh, mats: [geo.Material], shelves: [u64], b
     b.prepare(look, skin.id != 0)
     let scale = largest_scale(local)
     let glass = if n == 0 { 0 } else { glass_bits(box.max.sub(box.min).scale(scale)) }
-    b.parts.push(Part { vb: rhi.buffer_u32(v, rhi.BUF_VERTEX), skin, ib, count: m.idx.len().to_u32(), short, look, material: base + which.to_u32(), shelf: shelves[which], local, centre, radius, glass })
+    let part = Part { vb: rhi.buffer_u32(v, rhi.BUF_VERTEX), skin, ib, count: m.idx.len().to_u32(), short, look, material: base + which.to_u32(), shelf: shelves[which], local, centre, radius, glass }
+    if b.spare_parts.len() > 0 {
+        let at = b.spare_parts.pop() ?? 0
+        b.parts[at.to_u64()] = part
+        return at
+    }
+    b.parts.push(part)
     (b.parts.len() - 1).to_u32()
 }
 fn pack_short(idx: [u32]) -> Vec<u32> {

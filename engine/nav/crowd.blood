@@ -46,6 +46,7 @@ pub const TICK: f32 = 1.0 / 60.0
     planned: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
     /// Mesh changes this agent has looked at.
     changes: u32
+    id: u32
     /// Seconds without getting anywhere, and the leap in progress.
     slow: f32 = 0.0
     air: f32 = 0.0
@@ -75,6 +76,9 @@ struct Route { goals: Vec<math.Vec3>, filter: u8, field: Field, crowding: f32, m
 pub struct Crowd {
     agents: Vec<Agent> = []
     paths: Vec<Path> = []
+    /// Removed since the last tick, and the numbers to give out next.
+    gone: Vec<u32> = []
+    free: Vec<u32> = []
     /// What agents may cross; `Body.filter` picks one. The first is plain walking.
     pub filters: Vec<Filter>
     routes: Vec<Route> = []
@@ -88,6 +92,9 @@ pub struct Crowd {
     next_plan: u32 = 0
     grid: Near = Near {}
 }
+/// An agent's number: its place in the list, and above that how often the place was used before.
+const PLACE_BITS: u32 = 20
+@inline fn place_of(id: u32) -> u64 { (id & ((1u32 << PLACE_BITS) - 1)).to_u64() }
 struct Planner { search: Search, jobs: Vec<u32> = [], paths: Vec<Path> = [] }
 const PLANNERS: u64 = 8
 
@@ -98,33 +105,59 @@ pub fn Crowd.add(mut c: Crowd, m: Mesh, at: math.Vec3, body: Body) -> u32 {
     let on = m.nearest(at, 2.0)
     if !on.found() { return NOWHERE }
     let id = c.agents.len().to_u32()
-    c.agents.push(Agent { body, on, goal: on.pos, changes: m.changes, lane: noise(77, id.to_u64()) * 2.0 - 1.0 })
-    c.paths.push(Path {})
+    if c.free.len() > 0 { id = c.free.pop() ?? id }
+    let a = Agent { id, body, on, goal: on.pos, changes: m.changes, lane: noise(77, id.to_u64()) * 2.0 - 1.0 }
+    if place_of(id) == c.agents.len() {
+        c.agents.push(a)
+        c.paths.push(Path {})
+    } else { c.agents[place_of(id)] = a }
     id
 }
-/// Takes an agent out. Its number is not used again.
-pub fn Crowd.remove(mut c: Crowd, id: u32) { c.agents[id.to_u64()].doing = .Gone }
+/// Takes an agent out. Orders to its number do nothing from now on, and whoever followed it walks to where it was last.
+pub fn Crowd.remove(mut c: Crowd, id: u32) {
+    if c.doing(id) == .Gone { return }
+    c.agents[place_of(id)].doing = .Gone
+    c.gone.push(id)
+}
+/// Places that removed agents leave are filled again, or a world where people come and go would get slower for ever.
+fn Crowd.clear_out(mut c: Crowd) {
+    if c.gone.len() == 0 { return }
+    for i in 0..c.agents.len() {
+        let a = c.agents[i]
+        if a.aim != .Follow || a.doing == .Gone || c.doing(a.of) != .Gone { continue }
+        c.agents[i].aim = .Path
+        c.agents[i].goal = c.agents[place_of(a.of)].on.pos
+        c.agents[i].plan = true
+    }
+    for id in std.mem.take(mut c.gone) {
+        c.paths[place_of(id)] = Path {}
+        c.free.push(if id >> PLACE_BITS < 4094 { id + (1u32 << PLACE_BITS) } else { place_of(id).to_u32() })
+    }
+}
+/// How many places there are. As long as nobody has been removed, the agents are numbers 0 up to this; after that ask `ids`.
 pub fn Crowd.len(c: Crowd) -> u32 { c.agents.len().to_u32() }
-pub fn Crowd.pos(c: Crowd, id: u32) -> math.Vec3 { c.agents[id.to_u64()].on.pos }
-pub fn Crowd.spot(c: Crowd, id: u32) -> Spot { c.agents[id.to_u64()].on }
-pub fn Crowd.velocity(c: Crowd, id: u32) -> math.Vec3 { math.Vec3.new(c.agents[id.to_u64()].vel_x, 0.0, c.agents[id.to_u64()].vel_z) }
+/// The numbers of everybody who is there.
+pub fn Crowd.ids(c: Crowd) -> Vec<u32> { [a.id for a in c.agents if a.doing != .Gone] }
+pub fn Crowd.pos(c: Crowd, id: u32) -> math.Vec3 { c.agents[place_of(id)].on.pos }
+pub fn Crowd.spot(c: Crowd, id: u32) -> Spot { c.agents[place_of(id)].on }
+pub fn Crowd.velocity(c: Crowd, id: u32) -> math.Vec3 { math.Vec3.new(c.agents[place_of(id)].vel_x, 0.0, c.agents[place_of(id)].vel_z) }
 /// Unit vector on the map; turns smoothly.
-pub fn Crowd.facing(c: Crowd, id: u32) -> math.Vec3 { math.Vec3.new(c.agents[id.to_u64()].face_x, 0.0, c.agents[id.to_u64()].face_z) }
-pub fn Crowd.doing(c: Crowd, id: u32) -> Doing { c.agents[id.to_u64()].doing }
+pub fn Crowd.facing(c: Crowd, id: u32) -> math.Vec3 { math.Vec3.new(c.agents[place_of(id)].face_x, 0.0, c.agents[place_of(id)].face_z) }
+pub fn Crowd.doing(c: Crowd, id: u32) -> Doing { if place_of(id) < c.agents.len() && c.agents[place_of(id)].id == id { c.agents[place_of(id)].doing } else { .Gone } }
 /// Link kind and progress from 0 to 1 while leaping, for animation.
 pub fn Crowd.leap(c: Crowd, id: u32) -> (u8, f32) {
-    let a = c.agents[id.to_u64()]
+    let a = c.agents[place_of(id)]
     if a.doing == .Leaping { (a.kind, (a.air / a.air_time).min(1.0)) } else { (WALK_LINK, 0.0) }
 }
 /// What is left of an agent's own path, for drawing.
 pub fn Crowd.path(c: Crowd, id: u32) -> Vec<math.Vec3> {
-    let p = c.paths[id.to_u64()]
-    [p.turns[k].pos for k in c.agents[id.to_u64()].turn.to_u64()..p.turns.len()]
+    let p = c.paths[place_of(id)]
+    [p.turns[k].pos for k in c.agents[place_of(id)].turn.to_u64()..p.turns.len()]
 }
 
 fn Crowd.set(mut c: Crowd, id: u32, aim: Aim, of: u32, goal: math.Vec3) {
-    let a = c.agents[id.to_u64()]
-    if a.doing == .Gone { return }
+    if c.doing(id) == .Gone { return }
+    let a = c.agents[place_of(id)]
     a.aim = aim
     a.of = of
     a.goal = goal
@@ -132,15 +165,16 @@ fn Crowd.set(mut c: Crowd, id: u32, aim: Aim, of: u32, goal: math.Vec3) {
     a.slow = 0.0
     a.way_poly = NOWHERE
     if a.doing != .Leaping { a.doing = if aim == .None { .Idle } else { .Walking } }
-    c.agents[id.to_u64()] = a
+    c.agents[place_of(id)] = a
 }
 /// Sends an agent to a point along its own path.
 pub fn Crowd.go(mut c: Crowd, id: u32, to: math.Vec3) { c.set(id, .Path, 0, to) }
-pub fn Crowd.stop(mut c: Crowd, id: u32) { c.set(id, .None, 0, c.agents[id.to_u64()].on.pos) }
+pub fn Crowd.stop(mut c: Crowd, id: u32) { c.set(id, .None, 0, c.agents[place_of(id)].on.pos) }
 /// Keeps an agent behind another one, `gap` metres away.
 pub fn Crowd.follow(mut c: Crowd, id: u32, target: u32, gap: f32) {
-    c.set(id, .Follow, target, c.agents[target.to_u64()].on.pos)
-    c.agents[id.to_u64()].slot.x = gap
+    if c.doing(id) == .Gone || c.doing(target) == .Gone { return }
+    c.set(id, .Follow, target, c.agents[place_of(target)].on.pos)
+    c.agents[place_of(id)].slot.x = gap
 }
 /// Makes a goal many agents share: one search serves them all. `crowding` spreads them over several ways, in metres of
 /// detour per agent per square metre; 0 sends all the shortest way. Returns the route's number.
@@ -153,7 +187,7 @@ pub fn Crowd.route(mut c: Crowd, m: Mesh, goals: [math.Vec3], filter: u8, crowdi
 /// Sends an agent along a shared route.
 pub fn Crowd.send(mut c: Crowd, id: u32, route: u32) { c.set(id, .Field, route, c.routes[route.to_u64()].goals[0]) }
 /// Metres of walking an agent on a route has left.
-pub fn Crowd.route_left(c: Crowd, m: Mesh, id: u32) -> f32 { c.routes[c.agents[id.to_u64()].of.to_u64()].field.distance(m, c.agents[id.to_u64()].on) }
+pub fn Crowd.route_left(c: Crowd, m: Mesh, id: u32) -> f32 { c.routes[c.agents[place_of(id)].of.to_u64()].field.distance(m, c.agents[place_of(id)].on) }
 /// Agents per square metre of each polygon times `weight`: what `Mesh.field` takes to lead crowds round a crush.
 pub fn Crowd.crowding(c: Crowd, m: Mesh, weight: f32) -> Vec<f32> {
     let n: Vec<f32> = Vec.filled(m.polygons().to_u64(), 0.0f32)

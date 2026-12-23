@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 // An id is a slot, and above it (bit 20 to 30) how often the slot was used before, so that a freed id does not reach what came after it.
 // Bit 31 marks the default view of a texture.
@@ -58,7 +59,9 @@ int bones_gpu_lost(void) { return lost; }
 #ifdef BONES_HOST_TEST
 void bones_gpu_lose(void) { wgpuDeviceDestroy(D); wgpuDevicePoll(D, 0, NULL); }
 #endif
-static void on_err(WGPUDevice const *d, WGPUErrorType t, WGPUStringView m, void *u, void *v) { if (lost) { errcount++; return; } if (in_try) { if (!trying) { if ((trying = calloc(1, m.length + 1))) memcpy(trying, m.data, m.length); } return; } bones_fail("%.*s", (int)m.length, m.data); }
+// Calls between the loss and the word of it fail one by one; they say it first.
+static int tells_loss(WGPUStringView m) { static const char w[] = "device is lost"; for (size_t i = 0; i + sizeof w - 1 <= m.length; i++) if (!memcmp(m.data + i, w, sizeof w - 1)) return 1; return 0; }
+static void on_err(WGPUDevice const *d, WGPUErrorType t, WGPUStringView m, void *u, void *v) { if (!lost && tells_loss(m)) on_lost(d, 0, sv("device lost", 11), u, v); if (lost) { errcount++; return; } if (in_try) { if (!trying) { if ((trying = calloc(1, m.length + 1))) memcpy(trying, m.data, m.length); } return; } bones_fail("%.*s", (int)m.length, m.data); }
 
 // On Linux only Vulkan will do: OpenGL cannot draw what the engine asks for, and offered in its place it would only hide what is missing.
 WGPUInstance bones_gpu_instance(void) { if (I) return I;
@@ -72,6 +75,11 @@ static void make_target(void) { TexRec *r = T[TEX].n > 1 ? T[TEX].p[1] : calloc(
   r->t = wgpuDeviceCreateTexture(D, &d); r->v = wgpuTextureCreateView(r->t, NULL); if (T[TEX].n <= 1) put(TEX, r); }
 static void config_surface(void) { if (!S) return; WGPUSurfaceConfiguration c = { .device = D, .format = SF, .usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_CopyDst, .width = W, .height = H, .alphaMode = WGPUCompositeAlphaMode_Auto, .presentMode = WGPUPresentMode_Fifo }; wgpuSurfaceConfigure(S, &c); }
 static uint32_t fit(uint32_t v) { return v < 1 ? 1 : v > lim.maxTextureDimension2D ? lim.maxTextureDimension2D : v; }
+#ifdef __GLIBC__
+// At exit the NVIDIA driver frees what its own compiler thread may still read, and now and then a game that had ended well died of it.
+// This handler is newer than the driver's, so it comes first, and it ends the program there.
+static void leave(int status, void *u) { (void)u; fflush(NULL); _exit(status); }
+#endif
 int32_t bones_gpu_start(WGPUInstance inst, WGPUSurface surf, uint32_t w, uint32_t h) {
   if (D) return 0; I = inst; S = surf; SF = WGPUTextureFormat_BGRA8Unorm;
   WGPURequestAdapterOptions o = { .compatibleSurface = S, .powerPreference = WGPUPowerPreference_HighPerformance, .featureLevel = WGPUFeatureLevel_Core };
@@ -83,6 +91,9 @@ int32_t bones_gpu_start(WGPUInstance inst, WGPUSurface surf, uint32_t w, uint32_
   if (mode && !strcmp(mode, "low")) { nf = 0; has_ts = 0; lim = (WGPULimits)WGPU_LIMITS_INIT; } // what every browser has, and nothing more
   WGPUDeviceDescriptor d = { .requiredFeatureCount = nf, .requiredFeatures = f, .requiredLimits = &lim, .uncapturedErrorCallbackInfo = { .callback = on_err }, .deviceLostCallbackInfo = { .mode = WGPUCallbackMode_AllowSpontaneous, .callback = on_lost } };
   wgpuAdapterRequestDevice(A, &d, (WGPURequestDeviceCallbackInfo){ .mode = WGPUCallbackMode_AllowSpontaneous, .callback = on_device }); if (!D) return -2; wgpuDeviceGetLimits(D, &lim); lim.nextInChain = NULL;
+#ifdef __GLIBC__
+  static int once; if (!once++) on_exit(leave, NULL);
+#endif
   if (S) { WGPUSurfaceCapabilities k = { 0 }; wgpuSurfaceGetCapabilities(S, A, &k); int ok = 0; for (size_t i = 0; i < k.formatCount; i++) ok |= k.formats[i] == SF; wgpuSurfaceCapabilitiesFreeMembers(k); // k.usages never names CopyDst, which wgpu-native 29.0.1.1 forgets
     if (!ok) { bones_fail("this window takes no BGRA8 pictures"); wgpuDeviceRelease(D); D = NULL; return -3; } }
   Q = wgpuDeviceGetQueue(D); W = fit(w); H = fit(h); uint32_t e = errcount; config_surface(); if (errcount != e) { wgpuDeviceRelease(D); D = NULL; return -3; } make_target();
@@ -111,7 +122,9 @@ static void read_timers(void); static uint32_t presents;
 // BONES_COUNT=600 writes every 600 frames how many objects of each kind are alive: numbers that keep growing are a leak.
 static void count_objects(void) { static uint32_t every = ~0u; if (every == ~0u) { const char *e = getenv("BONES_COUNT"); every = e ? (uint32_t)atoi(e) : 0; } if (!every || presents % every) return; char o[200]; size_t k = 0; static const char *name[] = { "", "buffers", "textures", "views", "samplers", "shaders", "layouts", "groups", "pipelines" };
   for (int i = BUF; i <= PIPE; i++) k += (size_t)snprintf(o + k, sizeof o - k, " %s %u", name[i], T[i].n ? T[i].n - 1 - T[i].nf : 0); fprintf(stderr, "[bones] frame %u:%s\n", presents, o); }
-void bones_gpu_present(void) { if (!D || lost) return; if (!drawn) bones_link_start(compiled, drawn = 1); presents++; count_objects(); read_timers(); if (S) { WGPUSurfaceTexture st = { 0 }; wgpuSurfaceGetCurrentTexture(S, &st);
+// BONES_LOSE=60 takes the GPU away after the 60th frame, as a driver reset or a pulled cable does.
+static int losing(void) { static uint32_t at = ~0u; if (at == ~0u) { const char *e = getenv("BONES_LOSE"); at = e ? (uint32_t)atoi(e) : 0; } if (!at || presents != at) return 0; wgpuDeviceDestroy(D); wgpuDevicePoll(D, 0, NULL); return 1; }
+void bones_gpu_present(void) { if (!D || lost) return; if (!drawn) bones_link_start(compiled, drawn = 1); presents++; if (losing()) return; count_objects(); read_timers(); if (S) { WGPUSurfaceTexture st = { 0 }; wgpuSurfaceGetCurrentTexture(S, &st);
     if (st.status == WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal || st.status == WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal) {
       WGPUCommandEncoder e = wgpuDeviceCreateCommandEncoder(D, NULL); WGPUTexelCopyTextureInfo a = { .texture = ((TexRec *)T[TEX].p[1])->t }, b = { .texture = st.texture }; WGPUExtent3D x = { W, H, 1 };
       wgpuCommandEncoderCopyTextureToTexture(e, &a, &b, &x); WGPUCommandBuffer c = wgpuCommandEncoderFinish(e, NULL); wgpuQueueSubmit(Q, 1, &c); wgpuCommandBufferRelease(c); wgpuCommandEncoderRelease(e); wgpuSurfacePresent(S); wgpuTextureRelease(st.texture); }

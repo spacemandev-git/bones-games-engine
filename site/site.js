@@ -30,19 +30,28 @@ document.documentElement.classList.add('js')
 }
 
 // Native against browser.
-{ const s = $('.slide'); $('input', s).addEventListener('input', e => s.style.setProperty('--at', e.target.value + '%')) }
+// The range input is there for keys. Fingers and mice move the line from anywhere on the picture; a finger that moves up or down scrolls.
+{
+  const s = $('.slide'), at = $('input', s), move = v => s.style.setProperty('--at', v + '%')
+  at.addEventListener('input', () => move(at.value))
+  const to = e => { const r = s.getBoundingClientRect(); at.value = Math.min(100, Math.max(0, (e.clientX - r.left) / r.width * 100)); move(at.value) }
+  s.addEventListener('dragstart', e => e.preventDefault())
+  s.addEventListener('pointerdown', e => { if (e.button) return; s.setPointerCapture(e.pointerId); if (e.pointerType === 'mouse') to(e) })
+  s.addEventListener('pointermove', e => { if (s.hasPointerCapture(e.pointerId)) to(e) })
+  s.addEventListener('click', e => { if (e.detail) to(e) })
+}
 
 // The spine: the picture follows the reader, and any vertebra that is pointed at or focused.
 {
-  const items = all('.region li'), img = $('#shown-img'), cap = $('#shown-cap'), cmd = $('#shown-cmd'); let now, held = 0
+  const items = all('.region li'), img = $('#shown-img'), cap = $('#shown-cap'), cmd = $('#shown-cmd'), small = Object.fromEntries((img.dataset.small || '').split(' ').map(n => [n, 1])); let now, held = 0
   const show = li => {
     if (li === now) return
     now?.classList.remove('at'); now = li; li.classList.add('at')
-    const src = `img/${li.dataset.img}.webp`; cap.textContent = li.dataset.cap; cmd.textContent = li.dataset.cmd; img.alt = li.dataset.cap
+    const src = `img/${small[li.dataset.img] && innerWidth <= 760 ? 'small/' : ''}${li.dataset.img}.webp`; cap.textContent = li.dataset.cap; cmd.textContent = li.dataset.cmd; img.alt = li.dataset.cap
     if (!img.src.endsWith(src)) { const next = new Image(); next.src = src; next.decode().catch(() => {}).then(() => { if (now === li) img.src = src }) }
   }
   items.forEach(li => { li.addEventListener('pointerenter', e => { if (e.pointerType === 'mouse') { held = scrollY; show(li) } }); li.addEventListener('focusin', () => { held = scrollY; show(li) }) })
-  const line = () => matchMedia('(max-width: 760px)').matches ? innerHeight * .62 : innerHeight * .5
+  const line = () => innerWidth <= 760 ? innerHeight * .62 : innerHeight * .5
   let wait
   addEventListener('scroll', () => {
     if (wait) return
@@ -73,55 +82,122 @@ all('.copy').forEach(c => { const b = $('button', c), t = $('code', c).textConte
   all('img[data-src]').forEach(i => look.observe(i))
 }
 
-// Live demos: loaded only when asked for, one at a time, in the place of their picture or above their row of the gallery.
+// Live demos: loaded only when asked for, one at a time. Three ways to show one, chosen by what this device can do:
+//   full   the demo at the size of its place;
+//   light  a phone, a tablet or a weak graphics card: fewer pixels, and thumbs on the picture;
+//   film   no WebGPU, a start that failed, a GPU that went away, or a demo that stands still: a short film of the same demo.
+// ?demo=full, light or film in the address asks for one, to try it.
 {
-  const cannot = async () => {
-    if (location.protocol === 'file:') return 'Browsers do not load games from a file on disk. Serve this folder, for example with <code>python3 -m http.server</code>, and open it from there.'
-    if (!navigator.gpu) return 'This browser has no WebGPU, which the demo needs. So far Bones has been tested only in Chromium, the base of Chrome and Edge. The picture shows what it looks like.'
-    try { if (await navigator.gpu.requestAdapter()) return '' } catch {}
-    return 'This browser has WebGPU, but found no graphics card it can use. The picture shows what the demo looks like.'
+  const forced = /[?&]demo=(full|light|film)\b/.exec(location.search)?.[1], coarse = matchMedia('(pointer: coarse)').matches, phone = coarse && Math.min(screen.width, screen.height) < 600
+  const NO = 'Your browser cannot run this live, so here is a film of it.', mb = n => (n / 1e6).toFixed(1)
+  const none = forced === 'film' || !navigator.gpu || location.protocol === 'file:'
+  const choose = async () => {
+    if (none) return 'film'
+    let a; try { a = await Promise.race([navigator.gpu.requestAdapter(), new Promise(r => setTimeout(r, 6000))]) } catch {}
+    if (!a) return 'film'
+    // Only the least that WebGPU promises, a graphics card imitated by the processor, or little memory: a weak device.
+    return forced || (coarse || a.info?.isFallbackAdapter || a.isFallbackAdapter || a.limits.maxBufferSize <= 1 << 28 || navigator.deviceMemory < 4 ? 'light' : 'full')
   }
-  const mb = n => (n / 1e6).toFixed(1), touch = matchMedia('(hover: none) and (pointer: coarse)').matches
   let close, quiet = false, asked
-  const start = (b, place) => {
-    const { live: id, name, bytes, keys } = b.dataset, row = b.closest('.demos'), card = b.closest('.demo'), box = document.createElement(row ? 'li' : 'div')
-    box.className = row ? 'live stage' : 'live'
-    box.innerHTML = `<iframe src="demo/${id}/index.html" allow="autoplay; fullscreen; gamepad"></iframe>
-      <div class="bar"><p role="status"></p><progress max="${bytes}" value="0" aria-label="Loading"></progress><span class="buttons"><button type="button" class="sound" aria-pressed="${!quiet}"></button><button type="button" class="full">Full screen</button><button type="button" class="close">Close</button></span></div>`
-    const f = $('iframe', box), say = $('[role=status]', box), sound = $('.sound', box), full = $('.full', box), bar = $('progress', box), t0 = Date.now()
-    f.title = name; sound.setAttribute('aria-label', 'Sound')
-    const player = () => { try { return f.contentWindow?.player } catch {} }, hush = () => { sound.textContent = quiet ? 'Sound off' : 'Sound on'; sound.setAttribute('aria-pressed', !quiet); player()?.quiet(quiet) }, play = () => { f.focus({ preventScroll: true }); f.contentDocument?.getElementById('c')?.focus({ preventScroll: true }) }
-    hush(); sound.addEventListener('click', () => { quiet = !quiet; hush(); play() })
-    if (box.requestFullscreen) full.addEventListener('click', () => { (document.fullscreenElement ? document.exitFullscreen() : box.requestFullscreen()).then(play, () => {}) }); else full.hidden = true
-    box.addEventListener('fullscreenchange', () => { full.textContent = document.fullscreenElement ? 'Leave full screen' : 'Full screen' })
+  const start = (b, place, way) => {
+    const { live: id, name, bytes, keys, button = '', touch = '', film, poster } = b.dataset, row = b.closest('.demos'), card = b.closest('.demo'), over = coarse, box = document.createElement(row && !over ? 'li' : 'div')
+    box.className = 'live' + (over ? ' over' : row ? ' stage' : '')
+    box.innerHTML = `<div class="screen">${poster ? `<img src="${poster}" alt="">` : ''}</div>
+      <div class="bar"><p role="status"></p><progress max="${bytes}" value="0" aria-label="Loading"></progress><span class="buttons"><button type="button" class="offer" hidden>Show a film instead</button><button type="button" class="sound" aria-label="Sound"></button><button type="button" class="pause" hidden>Pause</button><button type="button" class="send" hidden></button><button type="button" class="again" hidden>Try it live</button><button type="button" class="full">Full screen</button><button type="button" class="close">Close</button></span></div>`
+    const [say, bar, screen, offer, sound, pause, send, again, full, shut] = ['[role=status]', 'progress', '.screen', '.offer', '.sound', '.pause', '.send', '.again', '.full', '.close'].map(s => $(s, box))
+    let f, t, told, fade
+    const tell = (t, brief) => { if (told === t) return; say.textContent = told = t; box.classList.remove('quiet'); clearTimeout(fade); if (brief && over) fade = setTimeout(() => box.classList.add('quiet'), 7000) }
+    const player = () => { try { return f?.contentWindow?.player } catch {} }, play = () => { f?.focus({ preventScroll: true }); f?.contentDocument?.getElementById('c')?.focus({ preventScroll: true }) }
+    const hush = () => { sound.textContent = quiet ? 'Sound off' : 'Sound on'; sound.setAttribute('aria-pressed', !quiet); player()?.quiet(quiet) }
+    const stop = () => { clearInterval(t); if (f) { f.src = 'about:blank'; f.remove(); f = undefined } }
+    // The film. `why` is for the reader, `can` says that a live start is worth another try.
+    const roll = (why, can) => {
+      stop(); box.classList.add('film'); box.classList.remove('ready'); for (const x of [bar, sound, offer]) x.hidden = true
+      again.hidden = !can; if (over) full.hidden = true; send.hidden = false; send.textContent = navigator.share ? 'Send the link' : 'Copy the link'
+      tell(why + (film ? '' : ' There is no film of it yet, so this is a picture.') + (why !== NO || navigator.gpu && !coarse ? '' : coarse ? ' On a computer with Chrome or Edge you can play it.' : ' In Chrome or Edge you can play it.'))
+      if (!film) return
+      const v = document.createElement('video'); v.muted = v.defaultMuted = v.loop = v.playsInline = true; v.setAttribute('muted', ''); v.setAttribute('playsinline', ''); if (poster) v.poster = poster; v.width = 1280; v.height = 720; v.setAttribute('aria-label', `A silent film of ${name}`)
+      const label = () => { pause.textContent = v.paused ? 'Play' : 'Pause' }, flip = () => { v.paused ? v.play().catch(label) : v.pause() }
+      v.addEventListener('play', label); v.addEventListener('pause', label); v.addEventListener('error', () => { if (v.isConnected) { v.remove(); pause.hidden = true; tell('The film did not arrive. This is a picture of the demo.') } })
+      pause.hidden = false; pause.onclick = v.onclick = flip; v.src = film; screen.append(v); v.play().catch(label); label()
+    }
+    const live = () => {
+      box.classList.remove('film'); $('video', screen)?.remove(); for (const x of [pause, send, again]) x.hidden = true
+      sound.hidden = bar.hidden = false; full.hidden = !wide || over && !!whole(); bar.max = +bytes; bar.value = 0
+      const light = way === 'light', own = touch && !button, q = new URLSearchParams({ thumbs: own ? 'own' : coarse ? '1' : '0' })
+      if (button) q.set('button', button); if (light) { q.set('BONES_LIGHT', '1'); q.set('pixels', phone ? '700000' : '1100000') }
+      f = document.createElement('iframe'); f.title = name; f.allow = 'autoplay; fullscreen; gamepad'; f.src = `demo/${id}/index.html?${q}`; screen.append(f); hush(); tell(`Loading ${name}`)
+      const inset = () => { const s = getComputedStyle(box), n = k => s.getPropertyValue(k).trim() || '0px'; player()?.safe?.(n('--sl'), n('--sr'), n('--sb')) }
+      const t0 = performance.now(); let got = 0, gotAt = t0, loaded, first, seen = 0, seenAt, slow = 0, checked = false
+      const here = f
+      t = setInterval(() => {
+        const p = player(), now = performance.now(); if (f !== here) return
+        if (!p) { if (now - t0 > 20000) roll('The demo did not arrive, so here is a film of it.', true); return }
+        if (p.problem) { console.warn(`${id}: ${p.problem}`); return roll(first ? 'The live demo stopped, so here is a film of it.' : NO, !!first) }
+        const n = p.frames()
+        if (!first) {
+          if (n > 3) { first = seenAt = now; seen = n; inset(); hush(); return }
+          if (p.got > got) { got = p.got; gotAt = now }
+          if (!p.whole) { bar.value = got; told = say.textContent = `Loading ${name}: ${mb(got)} of ${mb(bytes)} MB`; if (now - gotAt > 10000) offer.hidden = false; if (now - gotAt > 30000) roll('The demo did not arrive, so here is a film of it.', true); return }
+          loaded ??= now; bar.removeAttribute('value'); tell(`Starting ${name}. The first start takes a few seconds.`)
+          if (now - loaded > 8000) { offer.hidden = false; tell('This is taking long.') } if (now - loaded > 30000) roll('The demo did not start here, so here is a film of it.', true)
+          return
+        }
+        // Frames come. A first look: no complaint of the GPU, and not one flat colour. Until then the picture stays in front.
+        if (p.errors() && (now - first < 6000 || !checked)) return roll(NO, false)
+        if (!checked) { if (n < 8) return; checked = true; p.flat().catch(() => false).then(flat => { if (f !== here) return; if (flat) return roll(NO, false); box.classList.add('ready'); bar.hidden = offer.hidden = true; inset()
+          tell(coarse ? own ? touch : `Left thumb: move.${/look/i.test(keys) ? ' Right thumb: look.' : ''}${innerHeight > innerWidth ? ' Turn the phone for a wider view.' : ''}` : `${keys} Tab: these buttons.`, true); play() }); return }
+        if (document.hidden || now - seenAt > 9000) { seen = n; seenAt = now; return }
+        if (now - seenAt < 3000) return
+        const rate = (n - seen) * 1000 / (now - seenAt); seen = n; seenAt = now
+        if (rate < (light ? 25 : 10) && p.smaller()) return
+        slow = rate < 10 ? slow + 1 : 0
+        if (slow > 1 && offer.hidden) { offer.hidden = false; tell('This runs slowly here.') } else if (!slow && !offer.hidden) { offer.hidden = true; tell('') }
+      }, 200)
+      box.onresize = inset
+    }
+    sound.addEventListener('click', () => { quiet = !quiet; hush(); play() })
+    offer.addEventListener('click', () => roll('Here is a film of it.', true)); again.addEventListener('click', () => { if (way === 'film') way = coarse ? 'light' : 'full'; live() })
+    send.addEventListener('click', async () => {
+      const url = location.origin + location.pathname + (row ? '#play' : ''), back = send.textContent
+      if (navigator.share) { try { await navigator.share({ title: `Bones: ${name}`, url }) } catch {} return }
+      try { await navigator.clipboard.writeText(url); send.textContent = 'Copied' } catch { tell(url) } setTimeout(() => { send.textContent = back }, 2000)
+    })
+    const wide = box.requestFullscreen ? 'requestFullscreen' : box.webkitRequestFullscreen ? 'webkitRequestFullscreen' : '', whole = () => document.fullscreenElement || document.webkitFullscreenElement
+    const widen = () => Promise.resolve(box[wide]()).then(play, () => {})
+    if (wide) full.addEventListener('click', () => { if (whole()) Promise.resolve((document.exitFullscreen || document.webkitExitFullscreen).call(document)).then(play, () => {}); else widen() }); else full.hidden = true
+    for (const n of ['fullscreenchange', 'webkitfullscreenchange']) box.addEventListener(n, () => { if (over) full.hidden = !!whole() || box.classList.contains('film'); full.textContent = whole() ? 'Leave full screen' : 'Full screen' })
+    const turned = () => { box.onresize?.() }; addEventListener('resize', turned)
+    const rest = over ? all('body > *') : []
+    if (over) {
+      // Over the whole window. The page behind stands still, and the way back closes the demo. The entry in the history also
+      // tells the next visit of this tab that the browser gave up while the demo ran.
+      for (const x of rest) x.inert = true
+      document.documentElement.classList.add('still-page'); document.body.append(box); history.pushState({ demo: id }, '')
+      if (wide && way === 'light') widen()
     // The stage goes above the row of the card, so that no other card moves out of its row.
-    if (row) row.insertBefore(box, all('.demo', row).find(c => Math.abs(c.offsetTop - card.offsetTop) < 4)); else place.append(box)
-    if (row || place.id === 'top') box.scrollIntoView({ block: innerWidth > innerHeight ? 'center' : 'start' })
-    b.setAttribute('aria-expanded', 'true'); say.textContent = `Loading ${name}`; $('.close', box).focus({ preventScroll: true })
-    let told
-    const tell = t => { if (told !== t) say.textContent = told = t }
-    const t = setInterval(() => {
-      const p = player(); if (!p) return
-      if (p.problem) { tell(`${name} stopped: ${p.problem}`); bar.hidden = true; clearInterval(t) }
-      else if (!told && p.frames() > 3) { bar.hidden = true; tell(touch ? b.dataset.touch || 'This demo needs a keyboard.' : `${keys} Tab: these buttons.`); hush(); play() }
-      else if (told) return
-      else if (p.got < bytes * .98) { bar.value = p.got; say.textContent = `Loading ${name}: ${mb(p.got)} of ${mb(bytes)} MB` }
-      else if (Date.now() - t0 > 60000) say.textContent = 'It is taking long. This graphics card may be too slow for this demo.'
-      else { bar.removeAttribute('value'); say.textContent = `Starting ${name}. The first start takes a few seconds.` }
-    }, 200)
-    close = back => { close = undefined; clearInterval(t); f.src = 'about:blank'; box.remove(); b.removeAttribute('aria-expanded'); if (back) { (card || place).scrollIntoView({ block: 'nearest', behavior: 'instant' }); b.focus({ preventScroll: true }) } }
-    $('.close', box).addEventListener('click', () => close(true))
+    } else if (row) row.insertBefore(box, all('.demo', row).find(c => Math.abs(c.offsetTop - card.offsetTop) < 4)); else place.append(box)
+    if (!over && (row || place.id === 'top')) box.scrollIntoView({ block: innerWidth > innerHeight ? 'center' : 'start' })
+    b.setAttribute('aria-expanded', 'true'); shut.focus({ preventScroll: true })
+    close = (back, gone) => {
+      close = undefined; clearTimeout(fade); stop(); removeEventListener('resize', turned); $('video', box)?.removeAttribute('src'); if (whole()) (document.exitFullscreen || document.webkitExitFullscreen).call(document); box.remove(); b.removeAttribute('aria-expanded')
+      for (const x of rest) x.inert = false
+      if (over) { document.documentElement.classList.remove('still-page'); if (!gone && history.state?.demo) history.back() }
+      if (back) { if (!over) (card || place).scrollIntoView({ block: 'nearest', behavior: 'instant' }); b.focus({ preventScroll: true }) }
+    }
+    shut.addEventListener('click', () => close(true))
+    if (way === 'film') roll(NO, false); else if (way === 'crash') { way = 'light'; roll('Your browser gave up on the live demo, so here is a film of it.', true) } else live()
   }
+  addEventListener('popstate', () => close?.(true, true))
+  const crashed = history.state?.demo; if (crashed) history.replaceState(null, '')
   all('[data-live]').forEach(b => {
-    b.title = `Loads ${b.dataset.size}`
-    if (touch && !b.dataset.touch) b.closest('.demo')?.querySelector('.size').append(', needs a keyboard')
+    b.title = `Loads ${none && b.dataset.film ? b.dataset.filmSize : b.dataset.size}`
+    if (none) { const s = b.closest('.demo')?.querySelector('.size'); if (s && b.dataset.film) { s.textContent = b.dataset.filmSize; b.textContent = 'Watch'; b.setAttribute('aria-label', `Watch ${b.dataset.name}`) } }
     b.addEventListener('click', async () => {
-      const place = b.closest('.demo') || document.getElementById(b.dataset.into), ask = asked = {}, why = await cannot()
+      const place = b.closest('.demo') || document.getElementById(b.dataset.into), ask = asked = {}
+      const way = crashed === b.dataset.live && !none ? 'crash' : await choose()
       if (ask !== asked) return
-      $('.sorry', place)?.remove(); close?.()
-      if (!why) return start(b, place)
-      const s = document.createElement('p'); s.className = 'sorry'; s.setAttribute('role', 'status'); s.innerHTML = why
-      if (b.closest('.demo')) b.parentElement.after(s); else { b.after(s); b.hidden = true }
+      close?.(); start(b, place, way)
     })
   })
 }
