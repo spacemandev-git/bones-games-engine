@@ -63,6 +63,8 @@ export function pkg(name) {
 /// Observable: it uses engine/agent itself, or engine/kit, which does.
 export const hasAgent = g => /name:\s*"(agent|kit)"/.test(readFileSync(join(ROOT, 'games', g, 'package.blood'), 'utf8'))
 
+/// The file names a value may hold: all of it, and its parts, since a game may split a list where it likes ("a.vfx,b.vfx").
+const names = s => [s, ...s.replaceAll(ROOT + sep, '').split(/[\s,;|=]+|:(?!\/\/)/).filter(p => p && !/^[/\\]+$/.test(p))]
 /// Settings a caller may pass to a game: only names some source file asks for, so a typo is caught and nothing else gets through.
 const OURS = /^(BONES_LINK|BONES_LINK_TOKEN|BONES_LINK_IDLE|BONES_PAUSED|BONES_SHOT|BONES_SCRIPT|BONES_FRAMES|BONES_HEADLESS|BONES_SAVE|BONES_ASSETS|BONES_LAZY)$/
 export function settings(g, env = {}) {
@@ -76,7 +78,7 @@ export function settings(g, env = {}) {
     if (!known.has(k)) throw new Refusal(`${g} reads no setting named ${k}`, `it reads: ${[...known].filter(x => !OURS.test(x)).join(', ')}`)
     const s = String(v); if (s.length > 1000 || s.includes('\0')) throw new Refusal(`the value of ${k} is too long`)
     // Many settings name a file to read or write, such as BONES_RECORD; which ones, only the game knows.
-    if (s) inside(s, ROOT, `the value of ${k}`); out[k] = s
+    if (s) for (const p of names(s)) inside(p, ROOT, `the value of ${k}`); out[k] = s
   }
   return out
 }
