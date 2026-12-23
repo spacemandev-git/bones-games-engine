@@ -6,7 +6,7 @@ An organ, a module that extends the engine ([what is that?](../../docs/ORGANS.md
 tools/bones organ add weather my_game
 ```
 
-![A lake in the rain](../../games/lakeside/eel.webp)
+![The village of the starter game in a storm, the lamps mirrored in the wet ground](storm.webp)
 
 Without a word from you it begins with the sky your game has, and turns every few minutes. A block in the scene says otherwise; put it on any one entity:
 
