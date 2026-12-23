@@ -53,8 +53,9 @@ pub struct Forest {
     cull_group: rhi.Group = rhi.Group {}
     find: rhi.Pipeline
     cull: rhi.Pipeline
-    near_draw: rhi.Pipeline
-    far_draw: rhi.Pipeline
+    /// Each finds the visible surface (0), then lights it (1).
+    near_draw: Vec<rhi.Pipeline>
+    far_draw: Vec<rhi.Pipeline>
     near_cast: rhi.Pipeline
     far_cast: rhi.Pipeline
 }
@@ -67,6 +68,12 @@ fn vertex_layout(with_slot: bool) -> Vec<rhi.VertexBuffer> {
 fn slot_layout() -> Vec<rhi.VertexBuffer> { [rhi.VertexBuffer { stride: 4, instance: true, attrs: [rhi.Attr { format: rhi.VF_U32, offset: 0, location: 0 }] }] }
 fn byte4(a: f32, b: f32, c: f32, d: f32) -> u32 { unorm8(a).to_u32() | unorm8(b).to_u32() << 8 | unorm8(c).to_u32() << 16 | unorm8(d).to_u32() << 24 }
 fn snorm(x: f32) -> u32 { ((x.clamp(-1.0, 1.0) * 127.0).round().to_i32() + 256).to_u32() & 255 }
+
+/// The pipeline that only fills depth, for fragment entries ending in `pre`, or the one that lights what is left.
+fn two_step(s: rhi.Shader, vs: str, fs: str, layouts: [rhi.Layout], move buffers: Vec<rhi.VertexBuffer>) -> rhi.Pipeline needs { rhi.Host } {
+    let first = fs.ends_with("pre")
+    rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, vs_entry: vs.clone(), fs_entry: fs.clone(), layouts: [l for l in layouts], cull: .None, depth_format: gfx.DEPTH, depth_write: first, depth_cmp: if first { .Greater } else { .Equal }, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR, mask: if first { 0 } else { 15 } }], buffers })
+}
 
 /// Lays the meshes of all plants and levels into one vertex and one index list.
 fn pack_meshes(plants: [Plant]) -> (Vec<u32>, Vec<u32>, Vec<(u32, u32, u32)>) {
@@ -122,10 +129,9 @@ pub fn Forest.new(f: gfx.Frame, recipes: [Recipe], d: ForestDesc) -> Forest need
     let c = rhi.COMPUTE
     let find_layout = rhi.layout([rhi.Slot.uniform(0, c), rhi.Slot.read(1, c), rhi.Slot.storage(2, c), rhi.Slot.storage(3, c)])
     let cull_layout = rhi.layout([rhi.Slot.uniform(0, c), rhi.Slot.read(1, c), rhi.Slot.storage(2, c), rhi.Slot.read(4, c), rhi.Slot.read(5, c), rhi.Slot.read(6, c), rhi.Slot.storage(7, c), rhi.Slot.storage(8, c)])
-    let draw = rhi.shader("${gfx.PRELUDE}${WIND}${PLANT}${PLANT_IN}${PLANT_DRAW}")
+    let draw = rhi.shader("${gfx.PRELUDE}${WIND}${FAR_LIGHT}${PLANT}${PLANT_IN}${PLANT_DRAW}")
     let cast = rhi.shader("${gfx.SHADOW_PRELUDE}${WIND}${PLANT}${PLANT_IN}${PLANT_CAST}")
     let cull = rhi.shader("${gfx.PRELUDE}${WIND}${PLANT}${PLANT_CULL}")
-    let hdr = rhi.Target { format: gfx.HDR }
     let use_ = rhi.TEX_BIND | rhi.TEX_COPY_DST | rhi.TEX_RENDER
     let far = rhi.TextureDesc { w: FAR_SIZE, h: FAR_SIZE, layers: std.num.max(n, 2), mips: FAR_MIPS, format: rhi.Format.RGBA8, usage: use_ }
     let o = Forest {
@@ -144,8 +150,8 @@ pub fn Forest.new(f: gfx.Frame, recipes: [Recipe], d: ForestDesc) -> Forest need
         layout, find_layout, cull_layout
         find: rhi.compute(cull, "chunks_cs", [f.layout, find_layout])
         cull: rhi.compute(cull, "plants_cs", [f.layout, cull_layout])
-        near_draw: rhi.pipeline(rhi.PipelineDesc { vs: draw, fs: draw, layouts: [f.layout, layout], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [hdr], buffers: vertex_layout(true) })
-        far_draw: rhi.pipeline(rhi.PipelineDesc { vs: draw, fs: draw, vs_entry: "far_vs", fs_entry: "far_fs", layouts: [f.layout, layout], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [hdr], buffers: slot_layout() })
+        near_draw: [two_step(draw, "vs", e, [f.layout, layout], vertex_layout(true)) for e in ["pre", "fs"]]
+        far_draw: [two_step(draw, "far_vs", e, [f.layout, layout], slot_layout()) for e in ["far_pre", "far_fs"]]
         near_cast: rhi.pipeline(rhi.PipelineDesc { vs: cast, fs: cast, layouts: [f.cast_layout, layout], cull: .None, depth_format: gfx.DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0, buffers: vertex_layout(true) })
         far_cast: rhi.pipeline(rhi.PipelineDesc { vs: cast, fs: cast, vs_entry: "far_vs", fs_entry: "far_fs", layouts: [f.cast_layout, layout], cull: .None, depth_format: gfx.DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0, buffers: slot_layout() })
     }
@@ -429,4 +435,4 @@ fn Forest.record(o: Forest, mut c: rhi.Cmd, view: u32, near: rhi.Pipeline, far: 
 /// Inside `Frame.begin_shadow(cascade)`.
 pub fn Forest.cast(o: Forest, mut c: rhi.Cmd, cascade: u32) { o.record(mut c, cascade + 1, o.near_cast, o.far_cast) }
 /// Inside `Frame.begin_opaque`.
-pub fn Forest.draw(o: Forest, mut c: rhi.Cmd) { o.record(mut c, 0, o.near_draw, o.far_draw) }
+pub fn Forest.draw(o: Forest, mut c: rhi.Cmd) { for i in 0..2u64 { o.record(mut c, 0, o.near_draw[i], o.far_draw[i]) } }
