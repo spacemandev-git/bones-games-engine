@@ -15,14 +15,12 @@ tools/bones new my_stars
 tools/bones screenshot my_stars --play "hold W 1s"
 ```
 
-This makes `games/my_stars` with two files: `package.blood` lists the engine packages, `my_stars.blood` is the game. The second command prints the name of a picture: open it. You see a crate on green hills.
+This makes `games/my_stars` with four files: `package.blood` lists the engine packages, `my_stars.blood` is the game, `recipes.blood` holds the texts its lantern and lights are made from, and `README.md` waits for your words. The second command prints the name of a picture: open it. You see a traveller in a red cloak on a path between lanterns: a small finished game, which you now replace with your own.
 To play it yourself: `tools/blood build my_stars.main -o build/my_stars && build/my_stars`.
 
 ## 2. The rules, without a picture
 
 Rules that know nothing about windows and graphics can be tested in a second. They go in a file of their own. All files of a folder share its names, so no imports are needed.
-
-**Remove `const STEP` from `my_stars.blood`**, with its comment: the rules bring their own.
 
 **New file `rules.blood`** (in `games/my_stars`): what exists.
 
@@ -224,7 +222,7 @@ Package {
 
 The engine has two ready shapes, `geo.box` and `geo.sphere`. The rest you make: here `spiky` builds stars and trees from triangles. For furniture, vehicles or creatures write a [model recipe](../skills/bones/references/recipes.md#models) instead.
 
-**Replace everything above `pub fn main` in `my_stars.blood`**:
+**Delete `recipes.blood`**, and **replace all of `my_stars.blood`**:
 
 ```blood
 /// Fallen stars: gather ten of them on a hill at dusk, before the shadow or the night gets you.
@@ -388,9 +386,26 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     let _ = c.submit()
     g.app.end()
 }
+
+pub fn main() -> u8 {
+    provide { rhi.Host, rhi.Plat } {
+        let g = init()
+        while !g.app.quit { frame(mut g) }
+        app.log("gpu ms: opaque ${rhi.timing(1)} late ${rhi.timing(2)} post ${rhi.timing(3)}")
+        0
+    }
+}
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat } { std.hot.box_new(init()) } }
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { rhi.Host, rhi.Plat } {
+        let g: Game = std.hot.box_take(h)
+        frame(mut g)
+        std.hot.box_put(h, move g)
+    }
+}
 ```
 
-`frame` is always the same three parts: run the ticks that are due, `report` to the tools, draw. `show` takes `g.rules` as a parameter, which lends it. `let r = g.rules` would move the rules out of the game, and the compiler refuses.
+`main` runs the game natively, the two exports in a browser. `frame` is always the same three parts: run the ticks that are due, `report` to the tools, draw. `show` takes `g.rules` as a parameter, which lends it. `let r = g.rules` would move the rules out of the game, and the compiler refuses.
 
 ```sh
 tools/bones check
