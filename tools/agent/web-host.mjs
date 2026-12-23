@@ -18,8 +18,8 @@ const srv = http((q, r) => {
   } catch { r.statusCode = 404; r.end() }
 }).listen(0, '127.0.0.1')
 await new Promise(r => srv.once('listening', r))
-// BONES_WEBGL2=1 plays as in a browser without WebGPU: BONES_WEBGL2=1 tools/bones playtest NAME --web
-const old = !!process.env.BONES_WEBGL2, browser = await launch(old)
+// GPU=webgl2 plays as in a browser without WebGPU: GPU=webgl2 tools/bones playtest NAME --web. (link.mjs hands on no BONES_ settings.)
+const old = process.env.GPU === 'webgl2', browser = await launch(old)
 let errors = 0; const quit = async () => { await browser.close().catch(() => {}); process.exit(0) }
 // Nobody asked anything for 15 minutes: whoever started this is gone.
 let idle = setTimeout(quit, 900000); const awake = () => { clearTimeout(idle); idle = setTimeout(quit, 900000) }
@@ -35,6 +35,8 @@ const query = new URLSearchParams(set); query.delete('BONES_SIZE'); if (old) que
 await page.goto(`http://127.0.0.1:${srv.address().port}/?${query}`)
 await page.waitForFunction(() => window.bones || document.getElementById('m')?.textContent, null, { timeout: 60000 })
 const failed = await page.evaluate(() => window.bones ? '' : document.getElementById('m').textContent); if (failed) { console.log('page error: ' + failed); await browser.close(); process.exit(1) }
+if (old && !await page.evaluate(() => !!window.bones.device.webgl)) { console.log('page error: GPU=webgl2 was asked for, but the page draws with WebGPU'); await browser.close(); process.exit(1) }
+if (old) console.log('drawn with WebGL2')
 const linked = await page.evaluate(() => { const l = window.bones.link; if (!l) return false; l.send = t => { l.fast = false; window.bonesReply(t) }; return true })
 
 /// DOM names of the key codes games know (USB usages).
