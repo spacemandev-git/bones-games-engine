@@ -9,10 +9,10 @@ You need a clone that is [set up](../README.md#quick-start), so that `tools/bloo
 That plays the task `mill` in 8 villages with five players that come with Bones, 4 games at once, and ends with this:
 ```
 start_third, task mill: Collect every coin in the village, then go to the windmill.
-180 s, clock paused, build 791fbfa243d072e3, bench 2, Bones 0.1.0
+180 s, clock paused, build 3d15477446db05ce, bench 2, Bones 0.1.0
 
    player    sees  runs  finished           time                         reward
-1  newcomer  near  8     1.00 ±0.00 (1, 1)  31.64 ±17.90 (14.35, 73.47)  11.00 ±0.00 (11, 11)
+1  newcomer  near  8     1.00 ±0.00 (1, 1)  32.78 ±20.97 (14.35, 82.58)  11.00 ±0.00 (11, 11)
 1  goals     all   8     0.38 ±0.52 (1, 0)  120.08 ±82.81 (13.95, 180)   10.38 ±0.52 (11, 10)  tie with newcomer
 3  explore   all   8     0.00 ±0.00 (0, 0)  180.00 ±0.00 (180, 180)      1.00 ±1.07 (2, 0)     behind newcomer by finished, in 8 of 8 seeds
 3  random    all   8     0.00 ±0.00 (0, 0)  180.00 ±0.00 (180, 180)      0.50 ±0.93 (2, 0)     tie with explore (all)
@@ -101,7 +101,7 @@ Goals, probes and rewards are what the game tells tools anyway: `agent.goal("bea
 ## Two clocks
 `paused`: the world stands still while the player thinks. It asks how well somebody decides. `--patience 60` limits one answer in seconds (120).
 `live`: the world goes on at 60 ticks a second, and an answer begins at the tick at which it comes. It asks how well somebody plays. Where a slow player stands still, glooms and rivals do not.
-The program above, made to wait 2 s before each answer, took 26.0 s for its fastest run of `start_third` on the live clock; without the wait and on the paused one it took 12.9 s.
+The program above, made to wait 2 s before each answer, took 23 s and 26 s for its fastest run of `start_third` in two tries on the live clock; without the wait and on the paused one it took 12.9 s, every time. No two live runs are alike, so take more seeds there.
 Thinking time stands in the table for both and is never part of `time`.
 A `live` round lasts as long as its play: 8 rounds of 180 s, 4 at once, up to 6 minutes. `--clock live` is for your program; ours are always played on the task's clock, and since they need no time to think that costs them nothing.
 
