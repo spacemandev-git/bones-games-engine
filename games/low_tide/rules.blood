@@ -1,0 +1,255 @@
+/// The rules of Low Tide: no window, no graphics card, no sound. The same wishes always give the same game.
+/// Metres; -Z is out to sea, the quay is at +Z.
+namespace low_tide
+
+const STEP: f32 = 0.016666668
+pub const BELLS: u64 = 5
+/// Where the sea stands at the start and at the end, and the seconds between.
+pub const LOW: f32 = -4.3
+pub const HIGH: f32 = 0.15
+pub const FLOOD: f32 = 150.0
+const QUAY: f32 = 1.3
+const WALL_Z: f32 = 9.0
+/// Half the width of the slipway at its top. It is the only way up and down, and fans out towards the sand.
+const SLIP: f32 = 4.2
+const FAN: f32 = 0.9
+/// Where the frame for the bells stands.
+pub const HOME: math.Vec3 = math.Vec3 { x: 0.0, y: QUAY, z: 14.0 }
+/// Deeper than this the sea takes you off your feet.
+const DEEP: f32 = 1.15
+
+@derive(Copy) pub enum Place { Sand, Carried, Hung, Lost }
+@derive(Copy) pub struct Bell { pub at: math.Vec3, pub is: Place = .Sand, pub turn: f32 = 0.0 }
+/// Something nobody can walk through: a circle seen from above.
+@derive(Copy) pub struct Solid { pub x: f32, pub z: f32, pub r: f32 }
+/// What the player wants in one tick; `x`, `z` in the world, at most 1 long.
+@derive(Copy) pub struct Wish { pub x: f32 = 0.0, pub z: f32 = 0.0, pub run: bool = false, pub again: bool = false }
+/// What just happened, for sounds and effects.
+@derive(Copy) pub enum Event { Nothing, Took(u64), Hung(u64), Swept, Over }
+
+pub struct Rules {
+    pub land: geo.Heights
+    pub bells: Vec<Bell>
+    pub solids: Vec<Solid>
+    pub hero: math.Vec3
+    /// Where the hero looks, in radians; 0 is -Z. And metres a second, as walked.
+    pub face: f32 = 0.0
+    pub speed: f32 = 0.0
+    /// Seconds played, and the height of the sea.
+    pub time: f32 = 0.0
+    pub sea: f32 = LOW
+    pub over: bool = false
+    /// Seconds since the end.
+    pub after: f32 = 0.0
+    /// The sea stays away: to look around, and for the playtester.
+    pub calm: bool = false
+    /// Bells that hang, in the order they were brought.
+    pub rung: Vec<u64> = []
+}
+
+fn smooth(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+/// The bed of the sea: a long slope with banks and gullies, so that the flood comes round behind you.
+fn sand(x: f32, z: f32) -> f32 {
+    let out = 8.0 - z
+    let slope = -0.5 - out * 0.036 - std.f32.max(out - 88.0, 0.0) * 0.10
+    let banks = (x * 0.075 + (z * 0.04).sin() * 1.6).sin() * 0.42 + (z * 0.11 + x * 0.03).sin() * 0.24
+    let gully = (x - 7.0 - (z * 0.07).sin() * 9.0) / 4.5
+    slope + banks * smooth(0.0, 14.0, out) - 0.85 * (-gully * gully).exp() * smooth(4.0, 20.0, out)
+}
+/// The headland behind the quay and to its left, with the lighthouse on top.
+pub fn head(x: f32, z: f32) -> f32 {
+    let left = smooth(-13.0, -25.0, x) * smooth(-9.0, 5.0, z + (x * 0.2).sin() * 2.0) * 4.2
+    let back = smooth(22.0, 46.0, z) * 7.0
+    left + back + (x * 0.11).sin() * (z * 0.13).cos() * 0.5 * smooth(20.0, 34.0, z)
+}
+pub fn ground(x: f32, z: f32) -> f32 {
+    let bed = sand(x, z)
+    let up = if x.abs() < SLIP + (WALL_Z - z).clamp(0.0, 8.5) * FAN && z < WALL_Z + 0.5 || x.abs() < SLIP { smooth(0.0, 1.0, (z - 0.5) / 9.0) } else if z >= WALL_Z { 1.0 } else { 0.0 }
+    let base = bed + (QUAY - bed) * up
+    let h = head(x, z)
+    // Out of the sand the headland rises steeper than behind the quay. Far to the sides the coast falls into the sea.
+    base + h * (if z < WALL_Z { 1.35 } else { 1.0 }) - std.f32.max(x.abs() - 50.0, 0.0) * 0.32
+}
+
+fn on(x: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, ground(x, z), z) }
+
+pub const WRECK_AT: (f32, f32, f32) = (19.0, -58.0, 0.55)
+pub const BOAT_AT: (f32, f32, f32) = (-11.0, -9.0, 0.9)
+pub const LIGHT_AT: (f32, f32) = (-27.0, 14.0)
+/// Rocks: x, z, size, turn.
+pub const ROCKS: [(f32, f32, f32, f32); 15] = [(-15.5, -4.0, 1.7, 0.3), (-18.0, -9.0, 2.3, 1.9), (-21.0, -15.5, 1.5, 4.0), (-26.0, -34.0, 2.5, 2.2), (-29.5, -37.5, 1.8, 0.8), (-23.0, -38.5, 1.2, 5.0), (-31.0, -31.0, 1.4, 3.1), (9.5, -22.0, 1.2, 0.4), (11.6, -23.2, 0.7, 2.0), (-7.0, -50.0, 1.6, 1.1), (-4.6, -52.0, 0.9, 3.7), (30.0, -30.0, 2.1, 2.7), (33.5, -27.0, 1.3, 0.2), (21.0, -3.0, 1.9, 5.3), (24.5, 0.5, 2.6, 1.4)]
+/// Each bell and the way it lies.
+const LIE: [(f32, f32, f32); 5] = [(17.4, -56.0, 0.4), (-25.8, -29.6, 2.1), (-3.0, -72.0, 1.2), (8.0, -19.2, 4.4), (-8.6, -10.4, 5.4)]
+
+pub fn Rules.new() -> Rules {
+    let solids = [Solid { x: r.0, z: r.1, r: r.2 * 1.02 } for r in ROCKS]
+    // The boat, both sides of the wreck, the legs of the frame, the lighthouse.
+    solids.push(Solid { x: BOAT_AT.0, z: BOAT_AT.1, r: 1.1 })
+    let (s, c) = (WRECK_AT.2.sin(), WRECK_AT.2.cos())
+    for i in 0..9u64 {
+        let along = i.to_f32() * 1.5 - 6.6
+        for side in [-2.3f32, 2.3] { solids.push(Solid { x: WRECK_AT.0 + c * side + s * along, z: WRECK_AT.1 - s * side + c * along, r: 0.35 }) }
+    }
+    for x in [-2.75f32, 2.75] { solids.push(Solid { x: HOME.x + x, z: HOME.z, r: 0.3 }) }
+    solids.push(Solid { x: LIGHT_AT.0, z: LIGHT_AT.1, r: 3.8 })
+    let land = geo.Heights.from_fn(321, 0.5) { x, z => ground(x, z - 30.0) }
+    land.origin_z -= 30.0
+    Rules {
+        land
+        bells: [Bell { at: on(x, z), turn: t } for (x, z, t) in LIE]
+        solids, hero: on(0.6, 5.0)
+    }
+}
+pub fn Rules.restart(mut r: Rules) {
+    let calm = r.calm
+    r = Rules.new()
+    r.calm = calm
+}
+pub fn Rules.count(r: Rules, what: Place) -> u64 {
+    let n = 0u64
+    for b in r.bells {
+        let same = match (b.is, what) { (.Sand, .Sand) => true, (.Carried, .Carried) => true, (.Hung, .Hung) => true, (.Lost, .Lost) => true, _ => false }
+        if same { n += 1 }
+    }
+    n
+}
+/// How deep the hero stands in the sea, 0 when dry.
+pub fn Rules.depth(r: Rules) -> f32 { std.f32.max(r.sea - r.hero.y, 0.0) }
+
+/// Moves on the ground, slides round solid things and along walls.
+fn Rules.walk(mut r: Rules, by: math.Vec3) {
+    let p = r.hero.add(by)
+    for s in r.solids {
+        let (dx, dz) = (p.x - s.x, p.z - s.z)
+        let d = (dx * dx + dz * dz).sqrt()
+        let gap = s.r + 0.35
+        if d < gap && d > 0.001 { p = math.Vec3.new(s.x + dx / d * gap, 0.0, s.z + dz / d * gap) }
+    }
+    p.x = p.x.clamp(-34.0, 38.0)
+    p.z = p.z.clamp(-84.0, 21.0)
+    // A step up of more than a hand is a wall: try each direction alone.
+    let from = r.hero
+    if !climb(from, p.x, p.z) {
+        if climb(from, p.x, from.z) { p.z = from.z } else if climb(from, from.x, p.z) { p.x = from.x } else { p = from }
+    }
+    r.hero = on(p.x, p.z)
+}
+fn climb(from: math.Vec3, x: f32, z: f32) -> bool {
+    let run = ((x - from.x) * (x - from.x) + (z - from.z) * (z - from.z)).sqrt()
+    (ground(x, z) - from.y).abs() <= 0.02 + run * 1.1
+}
+
+/// One sixtieth of a second.
+pub fn Rules.tick(mut r: Rules, w: Wish) -> Event {
+    if r.over { r.after += STEP }
+    if r.over && w.again && r.after > 1.0 {
+        r.restart()
+        return .Nothing
+    }
+    if !r.over { r.time += STEP }
+    // The sea comes slowly, then in a hurry, then settles.
+    r.sea = if r.calm { LOW } else { LOW + (HIGH - LOW) * smooth(-0.12, 1.0, r.time / FLOOD) }
+    let load = r.count(.Carried).to_f32()
+    let wade = 1.0 - 0.55 * smooth(0.15, DEEP, r.depth())
+    let push = math.Vec3.new(w.x, 0.0, w.z)
+    let want = std.f32.min(push.length(), 1.0) * (if w.run { 6.4 } else { 3.6 }) * (1.0 - 0.09 * load) * wade
+    r.speed += (want - r.speed) * 0.14
+    if push.length() > 0.05 {
+        r.face = std.f32.atan2(-push.x, -push.z)
+        r.walk(push.normalize_or_zero().scale(r.speed * STEP))
+    } else { r.speed *= 0.86 }
+    if r.over { return .Nothing }
+    if r.depth() > DEEP {
+        // The sea keeps the bell taken last and puts you back on the slip.
+        let kept = false
+        for i in 0..BELLS { if r.bells[BELLS - 1 - i].is is .Carried && !kept { r.bells[BELLS - 1 - i].is = .Lost; kept = true } }
+        r.hero = on(0.0, 8.5)
+        r.speed = 0.0
+        return if r.finish() { .Over } else { .Swept }
+    }
+    for i in 0..BELLS {
+        let b = r.bells[i]
+        if b.is is .Sand && math.Vec3.new(b.at.x - r.hero.x, 0.0, b.at.z - r.hero.z).length() < 1.5 {
+            r.bells[i].is = .Carried
+            return .Took(i)
+        }
+        if b.is is .Sand && r.sea - b.at.y > DEEP + 0.35 { r.bells[i].is = .Lost }
+    }
+    if math.Vec3.new(HOME.x - r.hero.x, 0.0, HOME.z - r.hero.z).length() < 2.6 {
+        for i in 0..BELLS {
+            if r.bells[i].is is .Carried {
+                r.bells[i].is = .Hung
+                r.rung.push(i)
+                if r.finish() { return .Over }
+                return .Hung(i)
+            }
+        }
+    }
+    if r.finish() { .Over } else { .Nothing }
+}
+/// The game ends when no bell is left on the sand or on your back.
+fn Rules.finish(mut r: Rules) -> bool {
+    if r.count(.Hung) + r.count(.Lost) == BELLS { r.over = true }
+    r.over
+}
+
+/// A round that brings all five bells home in time, for `DEMO=1` and the tests.
+pub const ROUND: [(f32, f32); 7] = [(-3.0, -72.0), (17.4, -56.0), (8.0, -19.2), (-25.8, -29.6), (-8.6, -10.4), (0.0, 1.0), (0.0, 13.0)]
+/// What somebody wants who walks that round; `next` counts the points passed.
+pub fn Rules.guide(r: Rules, mut next: u64) -> Wish {
+    if next >= ROUND.len() { return Wish {} }
+    let d = math.Vec3.new(ROUND[next].0 - r.hero.x, 0.0, ROUND[next].1 - r.hero.z)
+    if d.length() < 0.8 { next += 1 }
+    let go = d.normalize_or_zero()
+    Wish { x: go.x, z: go.z, run: true }
+}
+/// Walks a player along `way`, one point after another.
+fn follow(mut r: Rules, way: [(f32, f32)], run: bool) {
+    for (x, z) in way {
+        for _ in 0..3600u32 {
+            let (dx, dz) = (x - r.hero.x, z - r.hero.z)
+            if (dx * dx + dz * dz).sqrt() < 0.8 || r.over { break }
+            let d = math.Vec3.new(dx, 0.0, dz).normalize_or_zero()
+            let _ = r.tick(Wish { x: d.x, z: d.z, run })
+        }
+    }
+}
+test "whoever waits on the quay loses every bell and may try again" {
+    let r = Rules.new()
+    for _ in 0..(FLOOD * 60.0).to_u32() { let _ = r.tick(Wish {}) }
+    assert r.over
+    assert r.count(.Lost) == BELLS
+    for _ in 0..70u32 { let _ = r.tick(Wish {}) }
+    let _ = r.tick(Wish { again: true })
+    assert !r.over && r.count(.Sand) == BELLS && r.sea < -4.0
+}
+test "one brisk round brings all five home" {
+    let r = Rules.new()
+    let next = 0u64
+    while !r.over && r.time < FLOOD { let _ = r.tick(r.guide(mut next)) }
+    assert r.count(.Hung) == BELLS
+    assert r.over && r.time < FLOOD
+}
+test "the sea takes one bell from whoever stays too long" {
+    let r = Rules.new()
+    follow(mut r, [(-3.0, -72.0)], true)
+    assert r.count(.Carried) == 1
+    let swept = false
+    for _ in 0..(FLOOD * 60.0).to_u32() { if r.tick(Wish {}) is .Swept { swept = true; break } }
+    assert swept
+    assert r.count(.Lost) >= 1 && r.hero.z > 0.0
+}
+test "the wall can only be passed on the slip" {
+    let r = Rules.new()
+    follow(mut r, [(0.0, 0.0), (18.0, 0.0), (18.0, 12.0)], false)
+    assert r.hero.z < WALL_Z
+}
+test "straight from the boat to the frame is a way home" {
+    let r = Rules.new()
+    r.calm = true
+    follow(mut r, [(-8.6, -10.4), (0.0, 14.0)], true)
+    assert r.count(.Hung) == 1
+}
