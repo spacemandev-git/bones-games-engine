@@ -11,6 +11,7 @@ let plan = foliage.Planting { seed: 3, kinds: [r.kind() for r in recipes], rules
     foliage.Rule { species: [foliage.Share { species: 2, weight: 1.0 }], spacing: 0.9, near: 0, near_max: 6.0 }
 ], clearings: [foliage.Clearing { x: 0.0, z: 0.0, radius: 30.0 }] }
 let scatter = foliage.Scatter.new(move plan, land)              // plan.problem(land) says what is wrong, "" if nothing
+                                                                // or in steps: Planter.new, step(land) until true, finish(land)
 let forest = foliage.Forest.new(frame, recipes, foliage.ForestDesc {})
 forest.place(mut scatter)
 let turf = foliage.Turf.new(frame, land, foliage.TurfDesc {}) { x, z => (1.0, scatter.cover_at(x, z), 0.0, 1.0) }  // grass, crowns, bare, flowers
