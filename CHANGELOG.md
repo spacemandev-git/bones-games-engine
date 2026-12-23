@@ -33,6 +33,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
   Big crowds, much physics and the making of large worlds gain. Light scenes do not, nor do those that wait for the graphics card.
 - `foliage.grow_in` grows a plant in a bark that you made yourself, and `geo.Steps` is an exact, quick table for a rising function from 0..1 to a byte, such as a colour curve.
+- READMEs for [`app`](engine/app/README.md), [`geo`](engine/geo/README.md) and [`par`](engine/par/README.md).
 - `tools/test.sh`: every test side by side; `--changed` runs only those your changes touch.
 - Ten small complete games to start from: `tools/bones new NAME --kind first`, or `third`, `side`, `top`, `boat`, `flight`, `race`, `tiles`, `click`, `coop`. Six of them keep their world in a scene file that the running game follows.
 - [`kit`](engine/kit/README.md): the wiring every game shares, so that a small game fits in 200 lines: window, sky, camera, keys and gamepad, menus, settings, heroes, vehicles, creatures that chase, levels with pickups, goals, gates and people, films, and `kit.Country` for landscapes.
@@ -108,6 +109,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `gfx`: rain leaves soil and turf rough, puddles have ragged edges and stand on level ground only.
 - `terrain`: a moving sun no longer costs one slow frame in eight; far shadows follow it over eight frames.
 - Isles: the underside of a coat no longer flickers, best seen from below while gliding.
+- The Last Lamps (`games/voyage`): the "Next" button of a talk works with a finger and the mouse; before, only the E key went on.
 - `sky`: with the camera just inside the edge of a cloud, its haze over the land no longer ends in steps and holes.
 - The agent tools (`tools/bones` and its MCP server) refuse a setting that names a file outside your project inside a list too, such as `VFX=fire,../../other/file.vfx`.
 - `net`: a room or watch code typed with letters outside ASCII is refused; it used to stop the game. A match message of one byte cannot stop a guest any more.
