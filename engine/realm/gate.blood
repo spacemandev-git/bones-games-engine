@@ -62,7 +62,8 @@ pub trait World {
     /// They are in. When the same id came in while an older connection of theirs still stood, `leave` was called first.
     fn enter(mut w: Self, mut s: net.Server, mut store: Store, uid: u32);
     fn leave(mut w: Self, mut s: net.Server, mut store: Store, uid: u32);
-    /// A message of theirs, as sent with `Visit.tell`. Believe nothing in it.
+    /// A message of theirs, as sent with `Visit.tell`. Believe nothing in it. `RealmDesc.words` rations them, 20 a second for each visitor;
+    /// ration further what is passed on to many, as `games/realm_demo` does. Whoever's line is filled by reliable words is taken for too slow and has to leave.
     fn mail(mut w: Self, mut s: net.Server, mut store: Store, uid: u32, m: net.Mail);
     /// One step. Inputs from `s.input(uid)`, results with `s.put`, what each sees with `s.look`, words with `s.tell(uid, call, data, reliable)`.
     fn tick(mut w: Self, mut s: net.Server, mut store: Store, tick: u32);
@@ -71,7 +72,8 @@ pub trait World {
 struct Guest {
     /// Where their packets come from and go to, or `NOWHERE` while their WebSocket is broken.
     from: u64
-    /// The UDP address in whose share they are counted; 0: the sockets count.
+    /// The address in whose share they are counted, as `ws.address` numbers them. Theirs until they leave the world, also when their
+    /// WebSocket is closed: the sockets of `ws` are counted again by themselves.
     share: u64
     /// Where newer packets came from than from `from`: they moved there, or somebody sent a copy. A probe tells.
     claim: Claim = Claim {}
@@ -86,6 +88,9 @@ struct Guest {
     inbox_bytes: u64 = 0
     strange: u64 = 0
     out: Vec<Vec<u8>> = []
+    /// Thousandths of messages, and bytes, that the world still hears from them.
+    words: u64 = 0
+    word_bytes: i64 = 0
     /// When the goodbye was said; 0 while they are welcome.
     parting: u64 = 0
 }
@@ -105,11 +110,16 @@ struct Gate {
     where: std.SecureMap<u64, u64>
     /// WebSockets in the order they opened, until it is known whose they are.
     lobby: Vec<(u64, u64)> = []
-    /// Visitors by UDP from one address.
+    /// WebSockets that are open, and from where.
+    homes: std.SecureMap<u64, u64>
+    /// Visitors from one address.
     places: std.SecureMap<u64, u64>
     players: u64
     per_address: u64
     snapshot_every: u32
+    /// A tick's share of `RealmDesc.words`, in thousandths, and of its bytes.
+    words: u64
+    word_bytes: u64
     rate: u8
     welcomes: u64 = 0
     out: Vec<(u64, Vec<u8>)> = []
@@ -124,12 +134,18 @@ struct Gate {
 fn Gate.new(d: RealmDesc, secret: [u8; 32], entropy: [u8; 32], keys: (std.crypto.SipKey, std.crypto.SipKey)) -> Gate {
     Gate {
         porter: net.Porter.new(net.PorterDesc { game: d.game.clone(), version: d.version, per_address: std.num.max(d.per_address, 50), limits: d.limits }, secret, entropy), server: net.Server.new(net.ServerDesc { packet: std.num.min(d.server.packet, SNAPSHOT), ..d.server })
-        where: std.SecureMap.with_key<u64, u64>(keys.0), places: std.SecureMap.with_key<u64, u64>(keys.1)
+        where: std.SecureMap.with_key<u64, u64>(keys.0), homes: std.SecureMap.with_key<u64, u64>(keys.0), places: std.SecureMap.with_key<u64, u64>(keys.1)
         players: d.players, per_address: d.per_address, snapshot_every: std.num.max(d.snapshot_every, 1), rate: d.tick_rate.to_u8()
+        words: std.num.max(d.words.to_u64() * 1000 / d.tick_rate.to_u64(), 1), word_bytes: std.num.max(d.word_bytes.to_u64() / d.tick_rate.to_u64(), 1)
     }
 }
-/// A WebSocket opened.
-fn Gate.opened(mut g: Gate, now: u64, from: u64) { g.lobby.push((from, now)) }
+/// A WebSocket opened, by somebody at `address`.
+fn Gate.opened(mut g: Gate, now: u64, from: u64, address: u64) {
+    g.lobby.push((from, now))
+    g.homes.insert(from, address)
+}
+/// Who somebody is counted for. 0: a WebSocket that is gone.
+fn Gate.share_of(g: Gate, from: u64) -> u64 { if from & SOCKET == 0 { 0xffff00000000 | from >> 16 } else { g.homes.get_cloned(from) ?? 0 } }
 /// A packet from `from`: a UDP address and port, or a socket's number with the bit `SOCKET`.
 fn Gate.heard(mut g: Gate, now: u64, from: u64, move data: Vec<u8>) {
     if data.len() > net.MTU {
@@ -149,9 +165,12 @@ fn Gate.heard(mut g: Gate, now: u64, from: u64, move data: Vec<u8>) {
     }
     // Who is not let in now asks again soon.
     if g.closed || id != 0 && g.welcomes >= WELCOMES_A_TICK { return }
-    match move g.porter.answer(now, from, data) {
+    let share = g.share_of(from)
+    if share == 0 { return }
+    // The porter counts by what is above the lowest 16 bits. All WebSockets from one address are one there.
+    match move g.porter.answer(now, if from & SOCKET == 0 { from } else { SOCKET | ((share ^ share >> 47) & 0x7fffffffffff) << 16 | (from & 0xffff) }, data) {
         .Reply(bytes) => g.out.push((from, bytes))
-        .Welcome { session, hello } => g.welcome(now, from, move session, hello)
+        .Welcome { session, hello } => g.welcome(share, from, move session, hello)
         .Drop => {
             g.refused.nonsense += 1
             // Somebody from before the server began again, or no visitor at all. Over UDP nobody can be told so.
@@ -159,25 +178,27 @@ fn Gate.heard(mut g: Gate, now: u64, from: u64, move data: Vec<u8>) {
         }
     }
 }
-fn Gate.welcome(mut g: Gate, now: u64, from: u64, move session: net.Session, hello: [u8]) {
+fn Gate.welcome(mut g: Gate, share: u64, from: u64, move session: net.Session, hello: [u8]) {
     // Those who are being told that it is full need a place for a moment, but not without end.
     if g.guests.len() >= g.players + 256 {
         g.refused.full += 1
         return
     }
-    let share = if from & SOCKET == 0 { from >> 16 } else { 0 }
-    let had = if share != 0 { g.places.get_cloned(share) ?? 0 } else { 0 }
+    let had = g.places.get_cloned(share) ?? 0
     if had >= g.per_address {
         g.refused.crowded += 1
         return
     }
-    if share != 0 { g.places.insert(share, had + 1) }
+    g.places.insert(share, had + 1)
     g.welcomes += 1
     g.where.insert(session.id.to_u64(), g.guests.len())
     g.guests.push(Guest { from, share, session, hello: hello.to_vec() })
 }
 /// A WebSocket broke. Whose it was stays in the world and may come back through another.
-fn Gate.lost(mut g: Gate, from: u64) { for v in mut g.guests { v.without(from) } }
+fn Gate.lost(mut g: Gate, from: u64) {
+    let _ = g.homes.remove(from)
+    for v in mut g.guests { v.without(from) }
+}
 fn Guest.without(mut v: Guest, way: u64) {
     if v.from == way { v.from = NOWHERE }
     if v.claim.to == way { v.claim = Claim {} }
@@ -233,6 +254,8 @@ fn Gate.admit<W: World>(mut g: Gate, mut w: W, mut store: Store, i: u64, now: u6
                 g.send_off(k, now, GATE_TWICE, "You came in from somewhere else.")
             } }
             g.guests[i].uid = uid
+            g.guests[i].words = 2 * g.words * g.rate.to_u64()
+            g.guests[i].word_bytes = (g.word_bytes * g.rate.to_u64()).to_i64()
             g.inside += 1
             let note = std.bytes.Bytes.new()
             note.push_byte(GATE_IN)
@@ -288,7 +311,10 @@ fn Gate.seal(mut g: Gate, now: u64) needs { std.tasks.Tasks } { par.chunks(mut g
 fn Guest.hear(mut v: Guest) {
     for p in std.mem.take(mut v.inbox) {
         if !v.session.receive(p.at, p.data) { continue }
-        if v.claim.asked != 0 && v.session.proven() { v.move_to(v.claim.to, p.at) }
+        if v.claim.asked != 0 && v.session.proven() {
+            // An answer from elsewhere: they are not where we asked, and somebody there passed the question on; or they went on already.
+            if p.from == v.claim.to { v.move_to(p.from, p.at) } else { v.claim = if p.from == v.from { Claim {} } else { Claim { to: p.from, began: p.at } } }
+        }
         if p.from == v.from || !v.session.newest() { continue }
         // The packet is theirs, but anybody on the way can send a copy of it from elsewhere. So the way in use stays until a probe was
         // answered, for which one must be at the new address and hold the session's keys.
@@ -333,12 +359,19 @@ fn Gate.attend<W: World>(mut g: Gate, mut w: W, mut store: Store, i: u64, now: u
     }
     if g.guests[i].uid == 0 && g.guests[i].session.state is .Open { g.admit(mut w, mut store, i, now) }
     let uid = g.guests[i].uid
-    if uid == 0 || g.guests[i].session.mail.is_empty() { return }
+    if uid == 0 { return }
+    let most = 2 * g.words * g.rate.to_u64()
+    g.guests[i].words = std.num.min(g.guests[i].words + g.words, most)
+    g.guests[i].word_bytes = std.num.min(g.guests[i].word_bytes + g.word_bytes.to_i64(), (g.word_bytes * g.rate.to_u64()).to_i64())
+    if g.guests[i].session.mail.is_empty() { return }
     let kept: Vec<net.Mail> = []
     let given: u64 = 0
     for m in move std.mem.take(mut g.guests[i].session.mail) {
-        if m.call == net.CALL_INPUTS { let _ = g.server.hear(uid, m.data) } else if m.call >= 65000 { continue } else if given < MAIL_A_TICK {
+        if m.call == net.CALL_INPUTS { let _ = g.server.hear(uid, m.data) } else if m.call >= 65000 { continue } else if kept.is_empty() && given < MAIL_A_TICK && g.guests[i].words >= std.num.min(1000, most) && g.guests[i].word_bytes > 0 {
             given += 1
+            g.guests[i].words -= std.num.min(1000, most)
+            // One long message may go into debt.
+            g.guests[i].word_bytes -= m.data.len().to_i64()
             W.mail(mut w, mut g.server, mut store, uid, net.Mail { from: uid, ..m })
         } else { kept.push(move m) }
     }
@@ -380,10 +413,8 @@ fn Gate.remove(mut g: Gate, i: u64) {
     let (from, share) = (g.guests[i].from, g.guests[i].share)
     if from & SOCKET != 0 { g.hang_up.push((from, "goodbye")) }
     for o in g.guests[i].old { g.hang_up.push((o.0, "goodbye")) }
-    if share != 0 {
-        let n = g.places.get_cloned(share) ?? 1
-        if n > 1 { g.places.insert(share, n - 1) } else { let _ = g.places.remove(share) }
-    }
+    let n = g.places.get_cloned(share) ?? 1
+    if n > 1 { g.places.insert(share, n - 1) } else { let _ = g.places.remove(share) }
     let _ = g.where.remove(g.guests[i].session.id.to_u64())
     for p in move std.mem.take(mut g.guests[i].out) { g.out.push((from, p)) }
     let _ = g.guests.swap_remove(i) catch { NotFound {} => return }
