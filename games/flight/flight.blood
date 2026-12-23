@@ -236,6 +236,11 @@ fn Play.attract(mut p: Play) {
 }
 /// In the hangar the chosen aircraft waits outside.
 fn Play.park(mut p: Play) {
+    if p.watching {
+        // A replay left half way must not play again at the next take-off.
+        p.watching = false
+        p.tape = logic.Recorder.record()
+    }
     p.arena.start(if Mission.of(p.arena.land, TASKS[p.pick]).copter { Task.Rescue } else { Task.Free })
     p.fresh_scene(.Hangar)
 }
@@ -302,6 +307,11 @@ fn Play.link(mut p: Play, mode: str, code: str) needs { rhi.Net, rhi.Plat } {
     p.online = net.Online.enter(room(), mode, code)
     p.linked = !mode.is_empty()
 }
+/// Back to the hangar, and out of the race with someone else.
+fn Play.leave(mut p: Play) needs { rhi.Net, rhi.Plat } {
+    if p.linked { p.link("", "") }
+    p.park()
+}
 /// Lobby manners and what the room reports.
 fn Play.greet(mut p: Play, mut f: Front) needs { rhi.Plat } {
     let want = number("BONES_PLAYERS", 0.0).to_u64()
@@ -315,7 +325,11 @@ fn Play.greet(mut p: Play, mut f: Front) needs { rhi.Plat } {
             p.fresh_scene(.Fly)
             app.log("net: match started, seed $seed")
         }
-        .CaughtUp(_) => { p.fresh_scene(.Fly) }
+        .CaughtUp(_) => {
+            // The host's state is for a race, whatever stood outside the hangar.
+            p.arena.start(.Race)
+            p.fresh_scene(.Fly)
+        }
         .Joined(name) => {
             app.log("net: $name joined")
             f.ui.toast("$name joined", .User, .Good)
@@ -393,7 +407,8 @@ fn Play.frame(mut p: Play, mut a: app.App, mut f: Front, mut t: agent.Agent) nee
     let dt = a.dt
     p.time += dt.to_f64()
     let look = p.read(f, a)
-    if p.page == .Fly {
+    let flying = p.page == .Fly
+    if flying {
         let b = f.settings.bindings
         if b.hit(a.input, f.pad, "view") || p.pressed(1) {
             p.views.seat = p.views.seat.next()
@@ -451,7 +466,11 @@ fn Play.frame(mut p: Play, mut a: app.App, mut f: Front, mut t: agent.Agent) nee
     let t1 = rhi.Plat.now_ms()
     f.ui.safe = ui.phone_insets(a.w.to_f32(), a.h.to_f32())
     f.ui.begin(a.input, f.pad, a.w, a.h, dt)
+    // The key that opened the pause menu must not close it in the same picture.
+    if flying && p.page == .Pause { f.ui.back = false }
     p.menus(mut a, mut f)
+    // Leaving the race takes one of the two aircraft away.
+    mine = std.num.min(p.mine, p.arena.sim.crafts.len() - 1)
     p.thumbs(mut f)
     f.ui.finish()
     if p.page == .Fly {
@@ -524,7 +543,8 @@ fn Play.progress(mut p: Play, mut a: app.App, mut f: Front) needs { rhi.Plat } {
     let i = p.arena.sim.mission.task.code()
     let (time, medal) = (p.arena.sim.clock(p.mine), p.arena.sim.medal(p.mine))
     p.fresh = p.records.best[i] == 0 || time < p.records.best[i]
-    if p.bot { return }
+    // Someone who came back late only watches: the time is another pilot's.
+    if p.bot || (p.linked && p.online.room.roll.me > 1) { return }
     if p.fresh { p.records.best[i] = time }
     p.records.medals[i] = std.num.max(p.records.medals[i], medal)
     p.records.flown += 1
@@ -563,6 +583,11 @@ fn Play.menus(mut p: Play, mut a: app.App, mut f: Front) needs { rhi.Host, rhi.P
         .Pause => match f.ui.pause_screen() {
             .Resume => { p.page = .Fly }
             .Restart => {
+                if p.linked {
+                    p.page = .Fly
+                    f.ui.toast("Two are flying: nobody can restart alone", .Info, .Warn)
+                    return
+                }
                 let again = p.arena.sim.mission.task
                 p.start(again)
             }
@@ -570,7 +595,7 @@ fn Play.menus(mut p: Play, mut a: app.App, mut f: Front) needs { rhi.Host, rhi.P
                 p.back = .Pause
                 p.page = .Settings
             }
-            .Quit => { p.park() }
+            .Quit => { p.leave() }
             _ => {}
         }
         .Results => p.results(mut f)
@@ -645,10 +670,7 @@ fn Play.lobby(mut p: Play, mut f: Front) needs { rhi.Plat, rhi.Net } {
         if f.ui.button_as("Back", ui.Button { tone: .Quiet }) { leave = true }
     }
     f.ui.close()
-    if leave {
-        if p.linked { p.link("", "") }
-        p.park()
-    }
+    if leave { p.leave() }
 }
 fn Play.results(mut p: Play, mut f: Front) needs { rhi.Plat, rhi.Net } {
     let s = p.arena.sim
@@ -671,10 +693,7 @@ fn Play.results(mut p: Play, mut f: Front) needs { rhi.Plat, rhi.Net } {
     let picked = f.ui.results_screen(title, medal, rows, actions)
     if f.ui.back { picked = .Some(0) }
     if picked is .Some(i) {
-        if i == 0 {
-            if p.linked { p.link("", "") }
-            p.park()
-        } else if i == 1 { p.watch() } else {
+        if i == 0 { p.leave() } else if i == 1 { p.watch() } else {
             let again = s.mission.task
             p.start(again)
         }
@@ -755,10 +774,11 @@ fn Play.talk(mut p: Play, mut t: agent.Agent, mut a: app.App) needs { rhi.Plat }
     }
     if s.crafts.len() > 1 { t.entity("other pilot", s.crafts[1 - p.mine].body.pos, "goal ${s.crafts[1 - p.mine].stage}") }
     let again = s.mission.task
-    if t.command("restart") { p.start(again) }
+    // In a race with someone else a new start would part the two.
+    if t.command("restart") && !p.linked { p.start(again) }
     if t.command("autopilot") { p.bot = !p.bot }
     if t.command("view") { p.views.seat = p.views.seat.next() }
-    for k in 0..MISSIONS.len() { if t.command(MISSIONS[k]) { p.start(Task.named(MISSIONS[k])) } }
+    for k in 0..MISSIONS.len() { if t.command(MISSIONS[k]) && !p.linked { p.start(Task.named(MISSIONS[k])) } }
     t.gpu_zone(TIMER_GROUND, "terrain")
 }
 pub fn main() -> u8 {

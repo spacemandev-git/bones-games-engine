@@ -58,6 +58,9 @@ pub struct Craft {
     pub touch: f32 = 0.0
     held: u32 = 0
 }
+/// How many parcels the world holds, and how many ticks one lies before its place is given to a new one.
+const PARCELS: u64 = 24
+const COLLECTED: u32 = 1200
 @derive(Copy) pub struct Parcel {
     /// Body in the physics world.
     pub id: u32
@@ -177,7 +180,7 @@ fn Craft.fly(mut c: Craft, l: Land, h: Hands, wind: math.Vec3) -> str {
 }
 /// Puts a broken craft back where its present goal can be tried again.
 fn Sim.again(mut s: Sim, l: Land, i: u64) {
-    let (stage, old) = (s.crafts[i].stage.to_u64(), s.crafts[i].penalty)
+    let (stage, old, done) = (s.crafts[i].stage.to_u64(), s.crafts[i].penalty, s.crafts[i].done)
     let (reached, points, people, formation) = (s.crafts[i].reached, s.crafts[i].points, s.crafts[i].people, s.crafts[i].formation)
     let side: f32 = if s.crafts.len() == 1 { 0.0 } else if i == 0 { -14.0 } else { 14.0 }
     // Back to the last strip that was landed on, or before the ring that comes next.
@@ -190,7 +193,9 @@ fn Sim.again(mut s: Sim, l: Land, i: u64) {
     c.points = points
     c.people = people
     c.formation = formation
-    c.penalty = old + if s.mission.task == .Free { 0 } else { PENALTY }
+    // Whoever has finished stays finished, at the same time.
+    c.done = done
+    c.penalty = old + if done || s.mission.task == .Free { 0 } else { PENALTY }
     s.crafts[i] = move c
 }
 /// Points for a landing: gentle, and in the middle of the strip.
@@ -271,13 +276,31 @@ pub fn Sim.step(mut s: Sim, l: Land, hands: [u64]) {
 pub fn Sim.step_parcels(mut s: Sim, l: Land, hands: [u64], before: [u64]) needs { std.tasks.Tasks } {
     let press = Hands.unpack(hands[0]).drop && !Hands.unpack(before[0]).drop
     let c = s.crafts[0].body
-    if press && s.crafts[0].wreck == 0 && !s.crafts[0].grounded && s.parcels.len() < 24 {
+    if press && s.crafts[0].wreck == 0 && !s.crafts[0].grounded {
+        // Someone picks up what has lain longest, so there is always one more to drop.
+        let slot = s.parcels.len()
+        if slot == PARCELS {
+            let rested = COLLECTED
+            for i in 0..PARCELS { if s.parcels[i].still > rested {
+                rested = s.parcels[i].still
+                slot = i
+            } }
+            if slot == PARCELS {
+                s.tell("All parcels are out. Wait until one is picked up.")
+                return s.fall(l)
+            }
+            s.world.remove(s.parcels[slot].id)
+        }
         let at = c.at(v3(0.0, -1.5, 0.6))
         let shape = s.world.box(v3(0.8, 0.6, 0.8))
         let id = s.world.add(phys.BodyDesc { shape, pos: at, rot: c.rot, vel: c.vel.add(c.up().scale(-2.0)), mass: 30.0, friction: 0.8, damping: 0.0, spin_damping: 0.6 })
-        s.parcels.push(Parcel { id, pos: at, vel: c.vel })
+        let p = Parcel { id, pos: at, vel: c.vel }
+        if slot < s.parcels.len() { s.parcels[slot] = p } else { s.parcels.push(p) }
         s.tell("Parcel away.")
     }
+    s.fall(l)
+}
+fn Sim.fall(mut s: Sim, l: Land) needs { std.tasks.Tasks } {
     if s.parcels.len() == 0 { return }
     for i in 0..s.parcels.len() {
         let p = s.parcels[i]
