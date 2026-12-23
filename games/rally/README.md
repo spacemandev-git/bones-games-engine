@@ -97,7 +97,8 @@ ready 3 s after the page. Download 4.4 MB, 1.7 with gzip.
 
 **Dust** of three cars, NVIDIA GB10 shared with other programs, 1920x1080 at full resolution, median and 95th percentile of the same 180
 frames: from the driver's camera the late pass takes 0.41 / 0.87 ms with it and 0.16 / 0.21 without, from a camera low in the dust
-0.52 / 1.60 and 0.22 / 0.32. Moving and lighting it takes 0.17 ms more. Not yet measured on an M4.
+0.52 / 1.60 and 0.22 / 0.32. Moving and lighting it takes 0.17 ms more. That is High; Medium makes 65 % of the puffs, Low 35 %,
+each a little larger. Not yet measured on an M4.
 
 ## Limits
 
