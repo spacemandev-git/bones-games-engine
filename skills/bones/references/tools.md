@@ -79,7 +79,7 @@ combat, give it the way with `--play`, take the danger away with a setting of yo
 | `tools/play.sh NAME record FILE`, then `check FILE [web]` | a run that must give the same result every time; for games that use `logic.Recorder` |
 | `tools/net-two.sh NAME "120 20 5"` | two players on this machine with 120 ms delay, 20 ms jitter, 5 % loss |
 | `tools/assets.sh` | checks, converts and packs models, pictures and sounds; without a verb it lists them |
-| `tools/pack.sh NAME "Title"` | a release: a macOS app or Linux archive, and a zip for any static web host |
+| `tools/pack.sh NAME "Title"` | a release: a macOS app or Linux archive, and a zip for any static web host; with `windows` behind the title, a zip for Windows (`docs/WINDOWS.md`) |
 
 ### What `tools/dev.sh` keeps
 
