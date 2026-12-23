@@ -77,23 +77,24 @@ tools/bones record my_game --hours 10 --layers rgb,depth,ids,classes,normals,flo
 Step by step: [docs/uses/worlds-to-learn-from.md](docs/uses/worlds-to-learn-from.md)
 
 <br clear="right">
-<!-- grafts: this block, up to its end, can be cut -->
 <img align="right" width="300" alt="A garden at night, half of it under snow" src="docs/graft.webp">
 
 ### 5. Worlds that others change
 
-A **graft** is a mod for players: one small file in Blood, dropped on the window of the game, in the browser too. **Grafts run in a closed box that nobody independent has checked yet. Switch on only grafts from authors you trust.** What a graft can see and do is what the game offers it: [docs/GRAFTS.md](docs/GRAFTS.md).
-An **organ** is a part for people who make games, such as weather or a fishing rod, added with one command: [docs/ORGANS.md](docs/ORGANS.md).
+A **graft** is a mod for players: one small file, dropped on the window of the game, in the browser too. It brings new looks, creatures, rules, or a whole new way to play, written in Blood, the whole language.
+**Grafts run in a closed box that nobody independent has checked yet. Switch on only grafts from authors you trust.** What a graft can see and do is what the game offers it.
+[Your first one takes ten minutes](docs/GRAFTS.md#your-first-graft-in-ten-minutes).
+
+An **organ** is a part for people who make games, such as weather or a fishing rod. It becomes part of your game's code: read it, and add only organs from authors you trust. The command shows what one brings; with `--yes` it does it: [docs/ORGANS.md](docs/ORGANS.md).
 
 ```sh
 tools/bones graft new my_first start_top
-tools/bones organ add fishing my_game
+tools/bones organ add fishing my_game --yes   # my_game made with --kind third
 ```
 
 Step by step: [docs/uses/worlds-that-others-change.md](docs/uses/worlds-that-others-change.md)
 
 <br clear="right">
-<!-- end of grafts -->
 
 All five are made the same way: you say it in words, the agent writes it, looks at it and plays it, and it runs natively and in the browser.
 
@@ -246,6 +247,12 @@ Each name links to a README with the API by example, and with measured costs and
 - **[logic](engine/logic/README.md)**: game state that can be saved, compared and replayed; input actions with rebinding; guards that see and hear; quests, dialogue, timers.
 - **[nav](engine/nav/README.md)**: paths over ground, jumps, ladders and doors; crowds and formations; flyers, swimmers and cars.
 
+### Mods and organs
+- **[graft](engine/graft/README.md)**: the game's side of mods: finds them, asks them, lists them in the menu, hands them on to guests. Whom to trust: [Worlds that others change](#5-worlds-that-others-change).
+- **[nerve](engine/nerve/README.md)**: what a graft is written with.
+- **[wasm](engine/wasm/README.md)**: a small machine for WebAssembly that runs the grafts, with the same bits natively and in browsers.
+- **[organ](engine/organ/README.md)**: parts that a game takes in with one line, called in an order that follows from what they declare. [`weather`](organs/weather/README.md) and [`fishing`](organs/fishing/README.md) come with the engine.
+
 ### Effects and fluids
 - **[vfx](engine/vfx/README.md)**: particle effects from words (“blue ice explosion with lingering mist”), simulated on the GPU, with tools to refine them and to match a reference picture.
 - **[fluid](engine/fluid/README.md)**: water, honey, mud, lava, sand and snow to pour; smoke and fire; fur.
@@ -322,7 +329,7 @@ From start to finish: [docs/AGENTS_GUIDE.md](docs/AGENTS_GUIDE.md). Rules of thi
 | macOS, Apple silicon | Works. Most of the engine was made on it, and the numbers below are from it. |
 | Browser: Chromium | Works, through WebGPU. Up to four threads where the page may share memory, else one. |
 | Linux, x86-64 and arm64 | Native: every demo runs on an NVIDIA GB10 (arm64) through Vulkan, most were also run on an RTX 5090 (x86-64). Tried without a window so far. Most run in Chromium there too: [docs/LINUX.md](docs/LINUX.md). |
-| Windows, x86-64 | New: tried on one PC, with an RTX 5080 and Windows 10, through Vulkan. Games are built for it on Linux; there is no Bones to install there yet: [docs/WINDOWS.md](docs/WINDOWS.md). |
+| Windows, x86-64 | New: tried on one PC, with an RTX 5080 and Windows 10, through Vulkan; Windows 11 has not been tried. Games are built for it on Linux; there is no Bones to install there yet: [docs/WINDOWS.md](docs/WINDOWS.md). |
 | Browser: Safari's engine | Eight demos of the web site ran in WebKit on macOS 27 (M4 Max) without a GPU error; Safari itself has not been tried. It compiles shaders one at a time, so the first start of a demo can take a minute. |
 | Firefox, phones | No demo has run live there yet. |
 | Consoles | No. |
@@ -355,13 +362,14 @@ One Apple M4 with 10 cores, 1920 × 1080 unless a line says otherwise, **while m
 - Generated people are stylised, not realistic. Their voices are babble with the melody of the sentence, not words.
 - The `describe` functions know a fixed set of words and skip the others, and say so.
 - The first start of a game on a busy Mac can wait a minute or more while the system compiles shaders. The tools say what they wait for; later starts take seconds.
+- Grafts (mods) run about 25 times slower than the game itself, and their closed box has had no outside audit.
 - The language and the engine are young, and names still change.
 
 The package READMEs name further limits.
 
 ## Packages
 
-43 packages under `engine/`. Most depend only on the foundation ones and take plain data from the others. `stage`, `cast`, `kit` and `theatre` are built from several.
+47 packages under `engine/`. Most depend only on the foundation ones and take plain data from the others. `stage`, `cast`, `kit` and `theatre` are built from several.
 
 | Group | Packages |
 | --- | --- |
@@ -369,7 +377,7 @@ The package READMEs name further limits.
 | Look | `sky` `gi` `rays` `mat` `vgeo` `vfx` |
 | World | `globe` `stage` `terrain` `foliage` `town` `plans` `floorplan` `city` `water` `scene` |
 | Motion | `phys` `vehicle` `cloth` `fluid` `anim` `cast` |
-| Play | `kit` `logic` `nav` `net` `ws` `realm` |
+| Play | `kit` `logic` `nav` `net` `ws` `realm` `organ` `graft` `nerve` `wasm` |
 | Senses | `mixer` `ui` `sprite` `seq` `theatre` |
 | Making | `model` `asset` `gltf` `agent` `hotload` |
 

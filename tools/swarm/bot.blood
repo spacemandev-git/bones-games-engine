@@ -53,6 +53,7 @@ struct Plan {
 @derive(Copy) enum Life { Away, Coming, In }
 /// What one snapshot showed, kept until the others have learned where they were.
 struct Claim { tick: u32, due: u64, at: Spot, seen: Vec<(u32, Spot)>, early: bool = false }
+@derive(Copy) struct Then { tick: u32 = 0, came: u64 = 0, refused: u64 = 0, unread: u64 = 0 }
 struct Bot {
     uid: u32
     witness: bool
@@ -72,6 +73,13 @@ struct Bot {
     came: u32 = 0
     /// When the last snapshot came; 0 before the first.
     news_at: u64 = 0
+    /// How far everything was then, and when the bot last went on through another socket.
+    then: Then = Then {}
+    moved_at: u64 = 0
+    /// Snapshots the client could not use; packets of the last read; whether that read was one the poller had not called for.
+    unread: u64 = 0
+    lump: u64 = 0
+    unasked: bool = false
     next: u64 = 0
     dir: u64 = 0
     dir_left: u64 = 0
@@ -144,8 +152,23 @@ fn Bot.look(mut b: Bot, p: Plan, now: u64, truth: [std.sync.Atomic<u64>], mut t:
     t.snapshots += 1
     if b.life is .Coming { b.news_at = 0 }
     if b.news_at > 0 && now >= p.from && now < p.to { if b.line.web { t.web_gaps.add(now - b.news_at) } else { t.udp_gaps.add(now - b.news_at) } }
-    b.news_at = now
     let tick = b.client.tick
+    if b.news_at > 0 && now >= p.from && now < p.to && !b.line.web && now >= b.news_at + QUIET_MS {
+        t.quiet.push(Quiet {
+            at: now, ms: now - b.news_at, uid: b.uid, ticks: tick - b.then.tick, came: b.line.came - b.then.came - b.lump, lump: b.lump, refused: b.session.refused - b.then.refused
+            unread: b.unread - b.then.unread, moved: b.moved_at > 0 && b.moved_at + 1000 > b.news_at, found: b.unasked
+        })
+    }
+    b.news_at = now
+    b.then = Then { tick, came: b.line.came, refused: b.session.refused, unread: b.unread }
+    // How far behind the newest that anybody was told.
+    let newest = truth.len() - 1
+    let top = truth[newest].load(.Relaxed)
+    if tick.to_u64() > top { truth[newest].store(tick.to_u64(), .Relaxed) }
+    if now >= p.from && now < p.to {
+        if b.line.web { t.web_late.add(top.saturating_sub(tick.to_u64())) } else { t.udp_late.add(top.saturating_sub(tick.to_u64())) }
+        if b.line.web { t.web_trip.add(b.session.rtt.to_u64()) } else { t.udp_trip.add(b.session.rtt.to_u64()) }
+    }
     let .Some(mine) = b.client.latest(b.uid) else { return }
     if mine.len() != FIELDS || mine[F_SEAL] != seal_of(b.uid) {
         t.garbled += 1

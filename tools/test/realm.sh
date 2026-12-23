@@ -41,7 +41,7 @@ players() { (on "${BOT_CPUS:-}" "$SWARM" bots key="$key" port=$port pid=$world s
 case "${1:-short}" in
   short)
     open; foe kind=named seconds=9 count=4 rate=1000
-    players players=300 threads=4 settle=3 seconds=6 churn=6 most_mb=250; calm; shut ;;
+    players players=300 threads=4 settle=3 seconds=6 churn=6 silences=16 most_mb=250; calm; shut ;;
   foes)
     alone; turn=0
     for k in "connects rate=500" "halfopen count=1200 rate=1200" "slow count=1200 rate=600" "breaker rate=300" "claims count=300 rate=300" "noise rate=50000" "hellos rate=20000" "begun rate=5000 count=500" "replay count=20" "spam count=20 rate=20000" "deaf count=40" "named count=4 rate=5000" "pointed count=20"; do

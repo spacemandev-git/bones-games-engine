@@ -1,0 +1,76 @@
+/// How long the events of `games/wasm_graft` take in the machine. `tools/bench-wasm.mjs` starts it, natively and in a browser, and compares with the same events compiled.
+namespace wasm_lab
+
+const EVENTS: [str; 4] = ["on_little", "on_things", "on_text", "on_vectors"]
+struct Bench { m: wasm.Machine, world: wasm.Value }
+
+/// Only reads the file: what a graft costs when it is loaded. Gives the inner instructions.
+fn load_only(b: [u8]) -> u64 {
+    let c = wasm.Code.load(b, wasm.Limits { size: 1 << 26 }) catch { wasm.Fault { .. } => return 0 }
+    c.len()
+}
+fn open(b: [u8]) -> u64 {
+    let c = wasm.Code.load(b, wasm.Limits {}) catch { wasm.Fault { .. } => return 0 }
+    let m = wasm.Machine.new(move c)
+    let _ = m.begin(10000000)
+    let .Done(vs) = m.start("graft_open", [], 100000000) else { return 0 }
+    std.hot.box_new(Bench { m, world: vs[0] })
+}
+/// Runs one event `times` times as a game does: a mark before each, and the marks of the last 8 kept. Gives the budget used by all, plus the sum of the results in the upper half.
+fn events(h: u64, which: u64, times: u64) -> u64 {
+    let b: Bench = std.hot.box_take(h)
+    let (used, sum) = (0u64, 0u32)
+    let func = b.m.code.find(EVENTS[which]) ?? 0
+    for i in 0..times {
+        let mark = b.m.mark()
+        let s = b.m.call(func, [b.world, .I32(i.to_u32())], 10000000)
+        used += b.m.used()
+        if s is .Done(vs) { sum = sum.wrapping_add(vs[0].u32()) }
+        if mark > 8 { b.m.forget(mark - 8) }
+    }
+    std.hot.box_put(h, move b)
+    used | (sum.to_u64() << 40)
+}
+fn compiled(h: u64, which: u64, times: u64) -> u64 {
+    let sum: u32 = 0
+    for i in 0..times {
+        let x = i.to_u32()
+        sum = sum.wrapping_add(match which { 0 => wasm_graft.little(h, x), 1 => wasm_graft.things(h, x), 2 => wasm_graft.text(h, x), _ => wasm_graft.vectors(h, x) })
+    }
+    sum.to_u64() << 40
+}
+@export("speed_load") pub fn speed_load(b: [u8]) -> u64 { load_only(b) }
+@export("speed_open") pub fn speed_open(b: [u8]) -> u64 { open(b) }
+@export("speed_run") pub fn speed_run(h: u64, which: u64, times: u64) -> u64 { events(h, which, times) }
+
+/// One line for each file that is only read: bytes, nanoseconds, inner instructions. Then one for each event: name, nanoseconds and instructions of one in the machine,
+/// nanoseconds of one compiled, and whether both gave the same.
+fn speed(b: [u8], more: [Vec<u8>]) -> str {
+    let out = ""
+    for f in more {
+        let (n, best) = (0u64, 1u64 << 60)
+        for _i in 0..10 {
+            let t = std.perf.now_ns()
+            n = load_only(f)
+            best = std.num.min(best, std.perf.now_ns() - t)
+        }
+        out.push("load ${f.len()} $best $n\n")
+    }
+    let (h, own) = (open(b), wasm_graft.open())
+    if h == 0 { return "the graft does not run\n" }
+    for k in 0..EVENTS.len() {
+        let times: u64 = if k == 0 { 20000 } else { 100 }
+        let (a, mine, bare, same) = (0u64, 1u64 << 60, 1u64 << 60, true)
+        // The best of many short rounds, so that other work on the computer shows little.
+        for _round in 0..20 {
+            let t0 = std.perf.now_ns()
+            a = events(h, k, times)
+            let t1 = std.perf.now_ns()
+            same = compiled(own, k, times) >> 40 == a >> 40
+            mine = std.num.min(mine, t1 - t0)
+            bare = std.num.min(bare, std.perf.now_ns() - t1)
+        }
+        out.push("${EVENTS[k]} ${mine / times} ${(a & 0xffffffffff) / times} ${bare / times} $same\n")
+    }
+    out
+}
