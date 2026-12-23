@@ -1,0 +1,82 @@
+namespace fuzz
+
+// What strangers send to a game that waits for calls over WebRTC: cards, questions, and whole conversations.
+
+const RTC: [str; 3] = ["rtc/card", "rtc/question", "rtc/call"]
+const HERE: u32 = 0x0a000001
+const THERE: u32 = 0x0a000002
+fn callers() -> (rtc.Peer, rtc.Peer) {
+    let a = rtc.Peer.new(rtc.Identity.new([1u8; 32]), true, [3u8; 32])
+    let b = rtc.Peer.new(rtc.Identity.new([2u8; 32]), false, [4u8; 32])
+    a.place(.Own, HERE, 1000)
+    b.place(.Own, THERE, 1000)
+    let _ = a.meet(0, b.card())
+    let _ = b.meet(0, a.card())
+    (a, b)
+}
+fn call_samples(name: str) -> (bool, Vec<Vec<u8>>) {
+    let (a, b) = callers()
+    if name == "rtc/card" {
+        a.place(.Seen, 0x08080404, 65535)
+        return (true, [a.card().pack(), std.bytes.of_str("1 abcd 0123456789abcdefghijkl ${"0f".repeat(32)}\nh 2c5a1f2e-0000.local 50000\nh fe80::1 50000\ns 8.8.4.4 1")])
+    }
+    let out: Vec<rtc.Packet> = []
+    if name == "rtc/question" {
+        a.flush(0, mut out)
+        return (false, [out[0].data.clone(), rtc.stun_ask([7u8; 12])])
+    }
+    // All that A says to B, each packet with its length before it.
+    let all: Vec<u8> = []
+    for t in 1..30u64 {
+        if t == 20 {
+            let _ = a.send(b"hello")
+            let _ = a.tell(Vec.filled(5000, 9u8))
+        }
+        if t == 28 { a.close("") }
+        let (x, y): (Vec<rtc.Packet>, Vec<rtc.Packet>) = ([], [])
+        a.flush(t * 10, mut x)
+        for p in x {
+            all.push_u16_be(p.data.len().to_u16())
+            all.push_bytes(p.data)
+            let _ = b.receive(t * 10, HERE, 1000, p.data)
+        }
+        // The time goes on in the call as here.
+        all.push_u16_be(0)
+        b.flush(t * 10, mut y)
+        for p in y { let _ = a.receive(t * 10, THERE, 1000, p.data) }
+    }
+    (false, [all])
+}
+fn call_call(name: str, b: [u8]) -> str {
+    if name == "rtc/card" {
+        let c = rtc.Card.read(b) catch { rtc.BadCard { why } => { return told(why) } }
+        let again = rtc.Card.read(c.pack()) catch { rtc.BadCard { why } => { return "its own text is refused: $why" } }
+        return if again == c { "" } else { "it reads back as another card" }
+    }
+    let (_, y) = callers()
+    let out: Vec<rtc.Packet> = []
+    if name == "rtc/question" {
+        let id = rtc.callee(b)
+        let mine = y.receive(1, 0x07070707, 1, b)
+        y.flush(1, mut out)
+        if rtc.stun_answer(b, HERE, 1) is .Some(a) { if a.len() > b.len() + 12 { return "the answer has ${a.len()} bytes to ${b.len()}" } }
+        let size: u64 = 0
+        for p in out { if p.ip == 0x07070707 { size += p.data.len() } }
+        return if size > b.len() { "a stranger gets $size bytes for ${b.len()}" } else if mine && id != .Some(y.name()) { "it takes a question for somebody else" } else { "" }
+    }
+    let (at, t, heard) = (0u64, 1u64, 0u64)
+    while at + 2 <= b.len() && t < 10000 {
+        let n = std.bytes.load_u16_be(b, at).to_u64()
+        at += 2
+        if n == 0 {
+            y.flush(t * 10, mut out)
+            t += 1
+            heard += std.mem.take(mut y.mail).len()
+            continue
+        }
+        let end = std.num.min(at + n, b.len())
+        let _ = y.receive(t * 10, HERE, 1000, b[at..end])
+        at = end
+    }
+    if heard == 2 { "" } else { told("$heard messages of 2 were heard") }
+}
