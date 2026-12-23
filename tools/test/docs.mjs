@@ -1,10 +1,10 @@
-// node tools/test/docs.mjs [new|first|graft|frame|packages|base|blood|characters|recipes|words|organ]: does the code in the guides compile? Makes each game as a reader would, in games/docs_*,
+// node tools/test/docs.mjs [new|first|graft|frame|packages|base|blood|characters|recipes|words|organ] [--no-draw]: does the code in the guides compile? Makes each game as a reader would, in games/docs_*,
 // type checks it and takes it away again. FIRST_GAME.md is followed step by step, checked wherever the page says the game runs.
 import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
-const root = join(dirname(fileURLToPath(import.meta.url)), '../..'), want = process.argv.slice(2), refs = 'skills/bones/references/'
+const root = join(dirname(fileURLToPath(import.meta.url)), '../..'), args = process.argv.slice(2), drawn = !args.includes('--no-draw'), want = args.filter(a => a !== '--no-draw'), refs = 'skills/bones/references/'
 const read = f => readFileSync(join(root, f), 'utf8'), blocks = t => [...t.matchAll(/^```blood\n([\s\S]*?)^```/gm)].map(m => ({ code: m[1], before: t.slice(0, m.index).trimEnd().split('\n\n').pop() }))
 let bad = 0
 const check = what => {
@@ -17,9 +17,10 @@ const game = (name, run) => {
   try { run('docs_' + name, dir) } catch (e) { bad++; console.log(`FAIL ${name}: ${e.message}`) } finally { rmSync(dir, { recursive: true, force: true }) }
 }
 const make = name => execFileSync('tools/bones', ['new', name], { cwd: root, stdio: 'pipe' })
-const DEPS = `Dep { name: "agent" }, Dep { name: "app" }, Dep { name: "gfx" }, Dep { name: "geo" }, Dep { name: "stage", caps: [.Scheduler], allow_ffi: true }, Dep { name: "mat" }, Dep { name: "sky" }, Dep { name: "gi" }, Dep { name: "vfx" }, Dep { name: "town" }, Dep { name: "city" }, Dep { name: "water" }, Dep { name: "scene" }, Dep { name: "vehicle" }, Dep { name: "fluid" }, Dep { name: "mixer" }, Dep { name: "ui" }, Dep { name: "sprite" }, Dep { name: "seq" }, Dep { name: "asset" }, Dep { name: "gltf" }, Dep { name: "plans" }, Dep { name: "floorplan" }, Dep { name: "net", allow_ffi: true }, ${'phys nav anim model terrain vgeo par cast kit globe theatre'.split(' ').map(n => `Dep { name: "${n}", caps: [.Scheduler] }`).join(', ')}, ${'foliage cloth logic'.split(' ').map(n => `Dep { name: "${n}", caps: [.Scheduler], allow_ffi: true }`).join(', ')}, Dep { name: "rhi", allow_ffi: true }, Dep { name: "math", source: .Blood }`
+const SERVER = '[.Net, .Clock, .Env, .Stdio, .Random, .Fs, .Process, .Scheduler]'   // what `realm` needs
+const DEPS = `Dep { name: "realm", caps: ${SERVER}, allow_ffi: true }, Dep { name: "agent" }, Dep { name: "app" }, Dep { name: "gfx" }, Dep { name: "geo" }, Dep { name: "stage", caps: [.Scheduler], allow_ffi: true }, Dep { name: "mat" }, Dep { name: "sky" }, Dep { name: "gi" }, Dep { name: "vfx" }, Dep { name: "town" }, Dep { name: "city" }, Dep { name: "water" }, Dep { name: "scene" }, Dep { name: "vehicle" }, Dep { name: "fluid" }, Dep { name: "mixer" }, Dep { name: "ui" }, Dep { name: "sprite" }, Dep { name: "seq" }, Dep { name: "asset" }, Dep { name: "gltf" }, Dep { name: "plans" }, Dep { name: "floorplan" }, Dep { name: "net", allow_ffi: true }, ${'phys nav anim model terrain vgeo par cast kit globe theatre'.split(' ').map(n => `Dep { name: "${n}", caps: [.Scheduler] }`).join(', ')}, ${'foliage cloth logic'.split(' ').map(n => `Dep { name: "${n}", caps: [.Scheduler], allow_ffi: true }`).join(', ')}, Dep { name: "rhi", allow_ffi: true }, Dep { name: "math", source: .Blood }`
 const loose = (name, dir, code) => {   // functions without a game around them, behind a main that does nothing
-  mkdirSync(dir); writeFileSync(join(dir, 'package.blood'), `Package {\n    name: "${name}"\n    entry: "${name}.main"\n    caps: [.Scheduler]\n    deps: [${DEPS}]\n    ffi: Ffi { symbols: [] }\n}\n`)
+  mkdirSync(dir); writeFileSync(join(dir, 'package.blood'), `Package {\n    name: "${name}"\n    entry: "${name}.main"\n    caps: ${SERVER}\n    deps: [${DEPS}]\n    ffi: Ffi { symbols: [] }\n}\n`)
   writeFileSync(join(dir, name + '.blood'), `namespace ${name}\n\n${code.join('\n')}\npub fn main() -> u8 { 0 }\n`)
 }
 
@@ -59,11 +60,12 @@ game('packages', (name, dir) => { loose(name, dir, blocks(read(refs + 'packages.
 game('base', (name, dir) => { loose(name, dir, ['app', 'geo', 'par'].flatMap(p => blocks(read(`engine/${p}/README.md`)).map(b => b.code))); check('the READMEs of app, geo and par') })
 game('blood', (name, dir) => { loose(name, dir, blocks(read(refs + 'blood.md')).map(b => b.code)); check('blood.md, the shapes') })
 game('characters', (name, dir) => { loose(name, dir, blocks(read('docs/CHARACTERS.md')).map(b => b.code)); check('CHARACTERS.md, the functions') })
-game('recipes', name => {   // every recipe of the guide is built and drawn once, in one picture
+game('recipes', name => {   // every recipe of the guide is built and drawn once, in one picture; without a graphics card (--no-draw) it is only checked
   const all = [...read('docs/CHARACTERS.md').matchAll(/^```recipe\n([\s\S]*?)^```/gm)].map(m => m[1]), f = 'build/docs_recipes.txt'; mkdirSync(join(root, 'build'), { recursive: true })
   writeFileSync(join(root, f), all.map((r, i) => `=== r${i + 1}\n${r}`).join(''))
-  const r = spawnSync('tools/bones', ['character', 'sheet', f, '--view', 'three,portrait', '--out', 'build/docs_recipes.png'], { cwd: root, encoding: 'utf8' })
-  if (r.status) { bad++; console.log(`FAIL CHARACTERS.md, the recipes\n  ${(r.stdout + r.stderr).trim().split('\n').slice(0, 4).join('\n  ')}`) } else console.log(`ok   CHARACTERS.md, ${all.length} recipes: build/docs_recipes.png`)
+  const r = spawnSync('tools/bones', ['character', ...(drawn ? ['sheet', f, '--view', 'three,portrait', '--out', 'build/docs_recipes.png'] : ['check', f])], { cwd: root, encoding: 'utf8' })
+  // `check` finds fault with the looks of a recipe, too; here it counts that it was built.
+  if (drawn ? r.status : all.some((_, i) => !r.stdout.includes(` r${i + 1}: `))) { bad++; console.log(`FAIL CHARACTERS.md, the recipes\n  ${(r.stdout + r.stderr).trim().split('\n').slice(0, 4).join('\n  ')}`) } else console.log(`ok   CHARACTERS.md, ${all.length} recipes${drawn ? ': build/docs_recipes.png' : ', not drawn'}`)
 })
 game('words', () => {
   const r = spawnSync('node', ['tools/character-words.mjs', 'check'], { cwd: root, encoding: 'utf8' })

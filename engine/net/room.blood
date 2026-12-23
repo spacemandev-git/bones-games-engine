@@ -15,7 +15,7 @@ pub struct RoomDesc {
     pub spectate: bool = false
     /// Machines allowed in the room, players and watchers, up to 16.
     pub members: u64 = 12
-    /// Silence after which someone counts as gone, milliseconds.
+    /// Silence after which someone counts as gone, milliseconds. Whoever has just come in, or begins a match, has longer: see `BUILDING`.
     pub timeout: u64 = 3000
     /// How long a slot waits for its player to come back, milliseconds.
     pub reserve: u64 = 60000
@@ -79,6 +79,8 @@ pub struct Member {
     fed: u32 = 0
     asked: bool = false
     traced: bool = false
+    /// Silent for longer than `timeout` at the last `update`, and here only because of `BUILDING`.
+    lingers: bool = false
     /// Host: how long the match has waited for them, less what it won since, milliseconds.
     held: u64 = 0
     /// Reliable mail of ours: what went out, and what their game has read of it, if they say so.
@@ -128,6 +130,13 @@ const MAX_MAIL: u64 = 4 * MAX_MESSAGE
 const MAX_QUEUE: u64 = 20971520
 /// Who confirms nothing for this long, milliseconds, is dropped by the host.
 const MAX_STUCK: u64 = 60000
+/// The first pictures of a level or a match can take a phone many seconds, and until they are made it says nothing. So silence means less, up
+/// to this many milliseconds, until somebody has talked for `SETTLED` since they came or since the match began. After that `timeout` counts.
+/// It keeps nobody waiting for longer than `patience` allows as well.
+const BUILDING: u64 = 20000
+const SETTLED: u64 = 5000
+/// Late arrivals watch, which holds up nobody, and get a seat when they have talked for this long since they had the state of the match.
+const FLUENT: u64 = 1000
 /// People and addresses the host keeps out.
 const MAX_BANNED: u64 = 256
 /// Newcomers who said hello and have not answered yet.
@@ -278,6 +287,11 @@ pub fn Room.is_host(r: Room) -> bool { r.state != .Joining && r.host == r.me }
 pub fn Room.mine(r: Room) -> Option<u64> { r.find(r.me) }
 /// Players and watchers present.
 pub fn Room.present(r: Room) -> u64 { r.members.fold(0u64) { n, m => if m.met && !m.gone { n + 1 } else { n } } }
+/// Host: in a full room somebody who is here goes before somebody who only may be, such as the page that a guest has just loaded again.
+fn Room.make_room(mut r: Room, who: u64) {
+    if !r.full(who) { return }
+    if r.members.find_index({ m => m.lingers && !m.gone }) is .Some(i) { r.lose(i) }
+}
 /// Whether everyone present, not counting an earlier stay of `who`, leaves no place.
 fn Room.full(r: Room, who: u64) -> bool {
     r.members.fold(0u64) { n, m => if m.met && !m.gone && m.who != who { n + 1 } else { n } } >= std.num.clamp(r.desc.members, 1, 16)
@@ -474,6 +488,7 @@ fn Room.begin(mut r: Room, seed: u64, mask: u64) {
     r.slow.clear()
     for m in mut r.members {
         m.held = 0
+        m.link.talked = 0
         m.peer = Peer.new(m.slot)
         m.fed = r.round
         m.traced = false
@@ -598,6 +613,7 @@ pub fn Room.receive(mut r: Room, now: u64, from: u64, packet: [u8]) {
         return
     }
     if !r.members[i].link.receive(r.now, e, packet) { return }
+    r.members[i].lingers = false
     let host_addr = if r.find(r.host) is .Some(h) { r.members[h].addr } else { 0 }
     if from != host_addr || e.from == r.host {
         r.members[i].addr = from
@@ -605,6 +621,7 @@ pub fn Room.receive(mut r: Room, now: u64, from: u64, packet: [u8]) {
     }
     let inbox = std.mem.take(mut r.members[i].link.inbox)
     if r.is_host() && !r.members[i].met {
+        r.make_room(r.members[i].who)
         if r.full(r.members[i].who) {
             r.refuse(e.from, from, "The room is full.")
             let _ = r.members.try_remove(i)
@@ -683,7 +700,7 @@ fn Room.take_letter(mut r: Room, from: u64, e: Envelope, content: [u8]) {
             r.refuse(e.from, from, "The host removed you from the room.")
         } else if r.locked && !r.members.any({ m => m.met && m.who == who }) {
             r.refuse(e.from, from, "The host lets nobody new in.")
-        } else if r.full(who) {
+        } else if r.full(who) && !r.members.any({ m => m.lingers && !m.gone }) {
             r.refuse(e.from, from, "The room is full.")
         } else if x.hash != hash_of(r.desc.extras) {
             // The last reason of all, so whoever then gets them comes in. They never were a member: no place, no event, nothing kept.
@@ -919,7 +936,7 @@ fn Room.succeed(mut r: Room) {
     for m in r.members {
         if m.gone || !m.met || m.uid == r.host { continue }
         if m.uid != r.me {
-            if r.now < m.link.last_heard + r.desc.timeout { return }
+            if r.now < m.link.last_heard + r.silence(m) { return }
             continue
         }
         let old = r.host
@@ -946,6 +963,8 @@ fn Room.succeed(mut r: Room) {
     }
 }
 
+/// How long this one may say nothing before they count as gone, milliseconds.
+fn Room.silence(r: Room, m: Member) -> u64 { if m.met && m.link.talked < SETTLED { std.num.max(r.desc.timeout, BUILDING) } else { r.desc.timeout } }
 /// Once a frame, after the packets are in: greetings, timeouts, seats for late arrivals.
 pub fn Room.update(mut r: Room, now: u64) {
     let gap = now - std.num.min(now, r.now)
@@ -969,10 +988,13 @@ pub fn Room.update(mut r: Room, now: u64) {
     if !r.is_host() { if r.find(r.host) is .Some(h) { if r.members[h].gone { r.succeed() } } }
     r.confirm_mail()
     if r.is_host() && r.state == .Playing && !r.desc.authoritative { r.lose_patience() }
+    // Judged here and not when a newcomer knocks: a pause of our own is forgiven above.
+    let (me, late) = (r.me, r.now - std.num.min(r.now, r.desc.timeout))
+    for m in mut r.members { m.lingers = m.uid != me && m.met && m.link.last_heard < late }
     let i: u64 = 0
     while i < r.members.len() {
         let m = r.members[i]
-        let silent = m.uid != r.me && !m.gone && r.now > m.link.last_heard + r.desc.timeout
+        let silent = m.uid != r.me && !m.gone && r.now > m.link.last_heard + r.silence(m)
         let id = m.uid
         let met = m.met
         let expired = m.gone && r.now > m.gone_at + r.desc.reserve && !(m.slot < MAX_PLAYERS && r.state == .Playing && r.roll.frozen >> m.slot.to_u32() & 1 == 1)
@@ -987,6 +1009,9 @@ pub fn Room.update(mut r: Room, now: u64) {
         }
         // Who is heard but confirms nothing would make us keep everything for them.
         let deaf = !m.gone && (m.link.stuck > MAX_STUCK || m.link.waiting > MAX_WAITING - MAX_QUEUE / 2)
+        // Silence that the match waited for longer than `timeout`, as it can when it begins, counts like any other waiting.
+        let (who, waited) = (m.who, m.held)
+        if r.is_host() && silent && waited > r.desc.timeout { r.slow.push(who) }
         if r.is_host() && (silent || deaf) { r.lose(i) }
         if silent && id == r.host {
             r.succeed()
@@ -1037,10 +1062,11 @@ fn Room.usher(mut r: Room) {
             w.blob(s)
             let _ = r.members[i].link.send(w.finish(), true)
             r.members[i].fed = r.round
+            r.members[i].link.talked = 0
             r.members[i].asked = false
             continue
         }
-        if m.slot != NO_SLOT || !m.plays || !m.peer.heard || m.peer.tick + 20 < r.roll.tick { continue }
+        if m.slot != NO_SLOT || !m.plays || !m.peer.heard || m.link.talked < FLUENT || m.peer.tick + 20 < r.roll.tick { continue }
         // Who held the match up three times only watches the rest of it.
         if r.times_slow(m.who) >= 3 { continue }
         let back = if m.seat != NO_SLOT && !r.members.any({ o => o.slot == m.seat }) { m.seat } else { r.free_slot() }
@@ -1049,6 +1075,8 @@ fn Room.usher(mut r: Room) {
         if r.roll.admit(back, notice) {
             r.members[i].slot = back
             r.members[i].peer.slot = back
+            // In the middle of a match nobody waits longer than `timeout` for somebody who is gone.
+            r.members[i].link.talked = SETTLED
             r.publish()
         }
     }

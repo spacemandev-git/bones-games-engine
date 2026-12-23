@@ -1,0 +1,18 @@
+// node --test tools/agent/test/start.test.mjs: how long a browser is waited for, and when not. The page is a stand-in, so no browser is needed.
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import { started } from '../web-start.mjs'
+
+/// A page whose text and game are what `see` says.
+const page = see => Object.assign(new EventEmitter(), { evaluate: async () => see() }), quick = async f => { const t0 = Date.now(), said = await f(); assert.ok(Date.now() - t0 < 2000, 'at once'); return said }
+
+test('a page that starts late is waited for', async () => { const t0 = Date.now(); assert.equal(await started(page(() => Date.now() - t0 > 300 ? { up: true } : {}), 5000, 10), '') })
+test('a page that never starts says so, with the load of the machine and what to do', async () => { assert.match(await started(page(() => ({})), 1000, 10), /^the game has not started within 1 s \(load \d+ on \d+ cores\)\. The machine is (busy: wait|not busy, so look)/) })
+test('a page that says why it cannot start is not waited for', async () => { assert.equal(await quick(() => started(page(() => ({ said: 'This browser has no WebGPU' })))), 'This browser has no WebGPU') })
+test('an error on the page ends the wait', async () => { const p = page(() => ({})); setTimeout(() => p.emit('pageerror', Error('unreachable')), 50); assert.equal(await quick(() => started(p)), 'unreachable') })
+test('a page that dies ends the wait', async () => {
+  const p = page(() => ({})); setTimeout(() => p.emit('crash'), 50); assert.match(await quick(() => started(p)), /^the page has died/)
+  // The question that was on its way fails as well: what is told is the death.
+  let dead; const q = page(() => { if (dead) throw Error('Target crashed'); return {} }); setTimeout(() => { dead = true; setTimeout(() => q.emit('crash'), 20) }, 50); assert.match(await quick(() => started(q)), /^the page has died/)
+})

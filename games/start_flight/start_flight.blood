@@ -41,7 +41,7 @@ pub struct Game {
     field: u32
     gold: u32
     pale: u32
-    /// 1 lets the aeroplane fly itself: for tools, and to watch. Set PILOT=1.
+    /// 1 lets the aeroplane fly itself: to watch, and for the playtester where it lost by itself. Set PILOT=1 or CALM=1.
     pilot: f32 = 0.0
     /// What tools see of rounds already over.
     most: u64 = 0
@@ -86,7 +86,7 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
         gold: k.batch.add_mesh(ring_mesh(), geo.Material { albedo: v3(0.9, 0.6, 0.1), rough: 0.3, emissive: v3(5.0, 2.7, 0.5) }), pale: k.batch.add_mesh(ring_mesh(), geo.Material { albedo: v3(0.8, 0.8, 0.8), rough: 0.4, emissive: v3(0.25, 0.28, 0.32) })
         rings: rings(land.map.heights), body: plane.desc.body(math.Vec3.ZERO, 0.0), was: plane.desc.body(math.Vec3.ZERO, 0.0), k, land, plane, motor, air
     }
-    if app.env("PILOT") is .Some(_) { g.pilot = 1.0 }
+    if app.env("PILOT") is .Some(_) || app.env("CALM") is .Some(_) { g.pilot = 1.0 }
     g.restart()
     g
 }
@@ -135,9 +135,9 @@ fn Game.step(mut g: Game) {
     g.most = std.num.max(g.most, g.next)
     for i in 1..=g.rings.len() {
         g.k.agent.goal("ring $i", g.most >= i)
-        if g.next + 1 == i { g.k.agent.marker("ring $i", g.target()) }
+        if g.most < i { g.k.agent.marker("ring $i", g.ahead()) }
     }
-    if g.next == g.rings.len() { g.k.agent.marker("landing", RUNWAY) }
+    g.k.agent.marker("landing", g.ahead())
     g.k.agent.goal("landing", g.result == "won")
     let still = rolling && g.body.vel.length() < STOPPED
     if g.plane.impact > HARD || (rolling && falling > HARD) || g.land.bump(mut g.body, 1.6) > 3.0 { g.crash("Crashed"); return }
@@ -169,26 +169,50 @@ fn Game.hands(mut g: Game) -> vehicle.Stick {
 }
 /// The front wheel that turns the aeroplane at `rate` radians per second, to the right, and stops it swinging round.
 fn taxi(b: vehicle.Body, rate: f32) -> f32 { ((rate + b.spin.y) * 2.5).clamp(-1.0, 1.0) }
+/// The height to come down on, before the runway and over it.
+fn glide(x: f32) -> f32 { RUNWAY.y + ((x - RUNWAY.x - LONG * 0.36) * GLIDE).max(0.0) + 1.0 }
+/// The heading to the next ring: straight at it, the last one squarely, as the runway follows. Past a missed ring it flies on until there is room to turn.
+fn Game.course(g: Game) -> f32 {
+    let to = g.target().sub(g.body.pos)
+    let far = to.x.hypot(to.z)
+    let back: f32 = if g.next + 1 == g.rings.len() { (far * 0.35).min(250.0) } else { 0.0 }
+    let aim = to.sub(g.rings[g.next].1.scale(back))
+    let ahead = g.body.vel.x.atan2(-g.body.vel.z)
+    let want = aim.x.atan2(-aim.z)
+    if far < 380.0 && vehicle.turn_to(ahead, want).abs() > 1.3 { ahead } else { want }
+}
+/// The height that clears the land of the next six seconds.
+fn Game.over(g: Game) -> f32 {
+    let floor: f32 = 0.0
+    for i in 1..7u32 { floor = floor.max(g.land.height(g.body.pos.x + g.body.vel.x * i.to_f32(), g.body.pos.z + g.body.vel.z * i.to_f32()) + 28.0) }
+    floor
+}
+/// Where the playtester steers: a little ahead on the way that the autopilot takes. Close by, the ring itself; then down the glide, and a place to stand on the runway.
+fn Game.ahead(g: Game) -> math.Vec3 {
+    let (p, at, far) = (g.body.pos, g.target(), 160.0f32)
+    if g.next == g.rings.len() {
+        // Down to the ground first, then to a stop: a marker just ahead asks for slowness.
+        if on_runway(p.x, p.z) { return if g.height() < 2.0 { v3(p.x - 5.0, p.y, RUNWAY.z + (p.z - RUNWAY.z) * 0.9) } else { v3(p.x - 36.0, RUNWAY.y - 4.0, RUNWAY.z) } }
+        return v3(p.x - 36.0, glide(p.x - 60.0), RUNWAY.z + (p.z - RUNWAY.z) * 0.6)
+    }
+    let to = at.sub(p)
+    let flat = to.x.hypot(to.z)
+    if flat < far { return at }
+    let c = g.course()
+    v3(p.x + c.sin() * far, at.y.max(g.over()), p.z - c.cos() * far)
+}
 /// Flies from ring to ring, over what stands between, then down the glide to the runway.
 fn Game.auto(mut g: Game, high: f32) -> vehicle.Stick {
     let p = g.body.pos
-    let to = g.target().sub(p)
-    let far = to.x.hypot(to.z)
     if g.next < g.rings.len() {
-        // Straight at the ring; the last one squarely, as the runway follows. It leads the turn, for an aeroplane answers late.
-        let back: f32 = if g.next + 1 == g.rings.len() { (far * 0.35).min(250.0) } else { 0.0 }
-        let aim = to.sub(g.rings[g.next].1.scale(back))
+        // It leads the turn, for an aeroplane answers late.
         let ahead = g.body.vel.x.atan2(-g.body.vel.z)
-        let off = vehicle.turn_to(ahead, aim.x.atan2(-aim.z))
-        // Past a missed ring it flies on until there is room to turn.
-        let heading = if far < 380.0 && off.abs() > 1.3 { ahead } else { ahead + (off * 2.5).clamp(-1.5, 1.5) }
-        let floor: f32 = 0.0
-        for i in 1..7u32 { floor = floor.max(g.land.height(p.x + g.body.vel.x * i.to_f32(), p.z + g.body.vel.z * i.to_f32()) + 28.0) }
-        return g.plane.fly(g.body, vehicle.Hold { heading, altitude: g.target().y.max(floor), speed: 44.0, climb: 9.0, bank: 0.9 }, kit.TICK)
+        let heading = ahead + (vehicle.turn_to(ahead, g.course()) * 2.5).clamp(-1.5, 1.5)
+        return g.plane.fly(g.body, vehicle.Hold { heading, altitude: g.target().y.max(g.over()), speed: 44.0, climb: 9.0, bank: 0.9 }, kit.TICK)
     }
     // Down the middle line: the runway runs to the west.
     let across = p.z - RUNWAY.z
-    let want = RUNWAY.y + ((p.x - RUNWAY.x - LONG * 0.36) * GLIDE).max(0.0) + 1.0
+    let want = glide(p.x)
     let climb = if high < 7.0 { -(0.6 + (high - 1.2).max(0.0) * 0.4) } else { ((want - p.y) * 0.6 - 3.2).clamp(-7.0, 4.0) }
     let off = vehicle.turn_to(g.body.vel.x.atan2(-g.body.vel.z), -std.f32.HALF_PI + (across * 0.012).clamp(-0.5, 0.5))
     let s = g.plane.guide(g.body, if high < 2.5 { 0.0 } else { (off * 1.4).clamp(-0.5, 0.5) }, climb, kit.TICK)
@@ -241,6 +265,7 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     g.k.mix.set_gain(g.motor, 0.35 * on, 0.2)
     g.k.mix.set_gain(g.air, (g.plane.airspeed * 0.006).min(0.5) * on, 0.3)
     g.k.agent.player(g.body.pos, -g.body.heading())
+    g.k.agent.bounds(v3(-AWAY - 100.0, -50.0, -AWAY - 100.0), v3(AWAY + 100.0, 3000.0, AWAY + 100.0))
     g.k.agent.tune("autopilot", mut g.pilot, 0.0, 1.0)
     g.k.agent.probe("speed", g.plane.airspeed)
     g.k.agent.probe("height", g.height())
@@ -263,7 +288,11 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
 pub fn main() -> u8 {
     provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
         let g = init()
-        while !g.k.app.quit { frame(mut g) }
+        let saves: Vec<Game> = []
+        while !g.k.app.quit {
+            frame(mut g)
+            if agent.rewind(g.k.agent.wish(), mut g, mut saves) is .Some(now) { g.k.keep(now.k) }
+        }
         0
     }
 }

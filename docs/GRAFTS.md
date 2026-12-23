@@ -244,6 +244,8 @@ let agreed = [(w.name.clone(), w.print.clone()) for w in o.room.wanted]
 if o.files[0].done() { let why = g.shelf.borrow(o.files[0].got, agreed) }    // then enter again, with the new `extras`; `files[0].failed` says why not
 g.shelf.give_back()                                                    // afterwards: the player's own are on again
 ```
+Enter only when the level stands with the files of the grafts and a few frames have come since (`CALM` in `start_coop`): to build it takes a slow phone many seconds in one frame, and in a room the others wait for that.
+The same source gives the same graft on every computer with the same versions of Bones, Blood and Clang, whatever else lies in the folder and wherever that is. Still, hand out the file: another version gives another one.
 With rollback, `Grafts` belongs into the state that is saved and loaded: `to.bytes(g.grafts.save())`, and `g.grafts.back(bytes)`. For another round inside a tick there is `g.grafts.again(seed)`.
 Borrowed grafts are gone when the round is over; nothing is written to the guest's disk. What came must have the name and the content that were announced, and runs in the same closed box.
 At most 12 grafts can be lent, of 8 MB each, and 64 MB together once unpacked; with more than 12, everybody needs the same files beforehand.
