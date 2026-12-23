@@ -53,6 +53,8 @@ pub struct Options {
     pub meshes: Vec<(str, geo.Mesh)> = []
     /// Parts of your own with their keys, built by the function you give to `build_with`.
     pub words: Vec<Word> = []
+    /// Keeps the faces that other clothes cover, so that every surface is closed: for tests, not for games.
+    pub whole: bool = false
 }
 /// The names of the ready characters.
 pub fn names() -> Vec<str> {
@@ -89,7 +91,9 @@ pub struct Job {
     joints: Vec<anim.Joint> = []
     springs: Vec<(str, f32, anim.SpringDesc)> = []
     hangs: Vec<Hang> = []
+    loose: Vec<Loose> = []
     sculpt: Vec<Sculpt> = []
+    whole: bool = false
     /// Next line to build.
     at: u64 = 0
     done: Vec<Vec<geo.Mesh>> = []
@@ -122,7 +126,7 @@ pub fn from_text(name: str, text: str, o: Options) -> Job fails { Bad } { from_t
 pub fn from_text_with(name: str, text: str, o: Options, own: |mut Job, mut Sculpt, Line| -> bool from {} fails E) -> Job fails { Bad, E } {
     if !(o.height == 0.0 || (o.height >= 0.2 && o.height <= 12.0)) { fail Bad { why: "Options.height is ${o.height}; it should be metres, 0.2 to 12, or 0 for the recipe's" } }
     if !(o.belly >= -2.0 && o.belly <= 2.0) { fail Bad { why: "Options.belly is ${o.belly}; it should be from -0.3 to 0.6" } }
-    let j = Job { name: name.clone(), lines: [], paints: [], body: Body {}, looks: Looks { skin: grey(0.4), eyes: grey(0.1), hair: grey(0.05), lips: v3(0.4, 0.15, 0.12) }, seed: o.seed, meshes: o.meshes.clone(), words: o.words.clone() }
+    let j = Job { name: name.clone(), lines: [], paints: [], body: Body {}, looks: Looks { skin: grey(0.4), eyes: grey(0.1), hair: grey(0.05), lips: v3(0.4, 0.15, 0.12) }, seed: o.seed, whole: o.whole, meshes: o.meshes.clone(), words: o.words.clone() }
     j.read(text, o)?
     for c in o.colours {
         let found = false
@@ -277,6 +281,11 @@ fn have_part(all: [Line], part: str) -> bool {
     for l in all { if l.part == part { return true } }
     false
 }
+fn word_covers(part: str, own: [Word]) -> str { (word_of(part, own) catch { std.NotFound { .. } => { return "" } }).covers.clone() }
+fn Job.body_num(j: Job, key: str, d: f32) -> f32 fails { Bad } {
+    for l in j.lines { if l.part == "body" { return l.num(key, d)? } }
+    d
+}
 /// Skin wherever no garment lies.
 fn Job.fill_skin(mut j: Job, own: [Word]) fails { Bad } {
     if whole_body(j.lines, own) { return }
@@ -289,6 +298,21 @@ fn Job.fill_skin(mut j: Job, own: [Word]) fails { Bad } {
             if l.num("low", low_of(l.part))? < 0.25 { legs = true }
         } else if covers == "legs" { if l.num("low", 0.45)? < 0.7 { legs = true } } else if covers == "feet" { feet = true } else if covers == "hands" { hands = true }
         if l.part == "arms" { arms = 1.0 } else if l.part == "legs" { legs = true } else if l.part == "feet" { feet = true } else if l.part == "hands" { hands = true } else if l.part == "torso" { neck = 2.0 }
+    }
+    // Nobody stands there bare: plain underwear, unless the recipe asks for `legs` or `torso`.
+    if !legs && !have_part(j.lines, "legs") {
+        for l in j.lines { if word_covers(l.part, own) == "legs" { legs = true } }
+        if !legs { j.lines.push(Line { part: "trousers", text: "underwear", name: "underwear", keys: [("low", "1.55"), ("ease", "0.003"), ("color", "charcoal"), ("full", "0")] }) }
+        legs = false
+    }
+    if neck < 1.0 && !have_part(j.lines, "torso") && (j.body_num("female", 0.5)? > 0.55 || j.body_num("age", 30.0)? < 16.0) {
+        if j.painted {
+            j.lines.push(Line { part: "bodice", text: "underwear", name: "underwear", keys: [("of", "linen"), ("color", "charcoal"), ("trim", "charcoal")] })
+        } else {
+            j.lines.push(Line { part: "shirt", text: "underwear", name: "underwear", keys: [("of", "linen"), ("low", "1.02"), ("ease", "0.007"), ("top", "1.475"), ("sleeves", "0.2"), ("color", "charcoal"), ("trim", "charcoal"), ("flare", "0"), ("depth", "0")] })
+            arms = 0.2
+            neck = 1.475
+        }
     }
     // The painted body has trunk and arms in one piece, seen beside its own tops, which have no sleeves.
     if j.painted {
@@ -326,7 +350,8 @@ fn Job.layer(mut j: Job, own: [Word]) fails { Bad } {
         let under = if w.covers == "legs" { legs } else { top }
         if e.starts_with("+") {
             let more = (std.num.parse_f64(e[1..e.len()]) catch { std.Malformed { .. } => { fail l.bad("ease=${e} should be a number") } }).to_f32()
-            l.set("ease", "${under + more}")
+            // A top that hangs over trousers clears their waist too.
+            l.set("ease", "${std.f32.max(under + more, if w.covers == "top" && legs > 0.0 { legs * 0.6 + 0.005 } else { 0.0 })}")
         }
         if w.covers == "top" { top = std.f32.max(top, l.num("ease", ease_of(l.part))? + 0.004) } else if w.covers == "legs" { legs = std.f32.max(legs, l.num("ease", 0.012)? + 0.004) }
     }
@@ -379,6 +404,7 @@ pub fn Job.step_with(mut j: Job, own: |mut Job, mut Sculpt, Line| -> bool from {
     if j.level >= j.sculpt.len() { return true }
     if j.at < j.lines.len() {
         let line = j.lines[j.at].clone()
+        j.body.over = j.covers(j.at)?
         let s = std.mem.replace(mut j.sculpt[j.level], Sculpt {})
         let had = s.pieces.len()
         let mine = own(mut j, mut s, line)? || j.of_look(mut s, line)?
@@ -394,9 +420,12 @@ pub fn Job.step_with(mut j: Job, own: |mut Job, mut Sculpt, Line| -> bool from {
         j.pieces.push(pieces)
         j.done.push(meshes)
     } else {
-        j.pieces.push(s.pieces.clone())
         if j.painted { s.glaze() }
-        j.done.push(s.finish(j.scale))
+        let pieces = s.pieces.clone()
+        let meshes = s.finish(j.scale)
+        if !j.whole { strip(mut meshes, mut pieces) }
+        j.pieces.push(pieces)
+        j.done.push(meshes)
     }
     j.level += 1
     j.at = 0
@@ -413,6 +442,10 @@ pub struct Cast {
     pub springs: Vec<anim.Spring> = []
     /// Skirt and cloak, in the order they hang.
     pub drapes: Vec<Drape> = []
+    /// Scarf ends, pouches, belt ends.
+    pub dangles: Vec<Dangle> = []
+    /// Trunk, arms and legs with what is worn on them, for `Dangle` and `clear_arms`.
+    limbs: Vec<Cone> = []
     /// Places to hang things on, by the names in `SOCKETS`.
     pub sockets: Vec<Socket> = []
     pub height: f32
@@ -454,7 +487,11 @@ pub fn Job.finish(move j: Job) -> Cast fails { Bad } {
     let springs: Vec<anim.Spring> = []
     for s in j.springs { springs.push(anim.Spring.new(rig, s.0, s.1 * j.scale, s.2) catch { anim.Bad { why } => { fail Bad { why } } }) }
     let b = j.body
-    Cast { name: j.name.clone(), sockets: j.fixed(rig)?, rig, models, springs, drapes: [Drape.new(rig, h, j.scale) for h in j.hangs], height: b.height, eyes: (b.head_at().y + EYE_AT.y * b.head) * j.scale, pieces: j.pieces.clone(), parts: [l.part.clone() for l in j.lines], seed: j.seed, grip: j.grip, look: j.look, manner: j.manner.clone(), weapons: weapons_in(j.weapons, j.scale), fists: [sized(b.fist(0, 0.0), j.scale), sized(b.fist(1, 0.0), j.scale)] }
+    let loose = std.mem.take(mut j.loose)
+    let body = j.bones_below(.Cloak, 0.0)?
+    for l in loose { if l.name.starts_with("pouch") || l.name.starts_with("flask") { body.push(Cone { a: l.base, b: l.base, p: l.path[0], q: l.path[1], r0: l.swing.thick, r1: l.swing.thick, give: .Gear }) } }
+    let limbs = fasten(rig, body, j.scale)
+    Cast { name: j.name.clone(), sockets: j.fixed(rig)?, rig, models, springs, drapes: [Drape.new(rig, h, j.scale) for h in j.hangs], dangles: [Dangle.new(l, j.scale) for l in loose], limbs, height: b.height, eyes: (b.head_at().y + EYE_AT.y * b.head) * j.scale, pieces: j.pieces.clone(), parts: [l.part.clone() for l in j.lines], seed: j.seed, grip: j.grip, look: j.look, manner: j.manner.clone(), weapons: weapons_in(j.weapons, j.scale), fists: [sized(b.fist(0, 0.0), j.scale), sized(b.fist(1, 0.0), j.scale)] }
 }
 /// A ready character by name.
 pub fn make(name: str, o: Options) -> Cast fails { Bad } { build(name, recipe(name)?, o)? }
@@ -488,7 +525,7 @@ fn Job.cloak_of(j: Job, l: Line) -> Cloak fails { Bad } {
 fn is_gown(part: str) -> bool { part == "tunic" || part == "robe" || part == "coat" || part == "shirt" || part == "vest" || part == "panels" }
 fn low_of(part: str) -> f32 { if part == "robe" { 0.10 } else if part == "coat" { 0.42 } else { 0.72 } }
 /// The limbs under a cloth, as thick as what is worn on them: legs for a skirt, and trunk and arms too for a cloak.
-/// A cloak hangs over the arms, a packed one beside them. `low` is where the cloth ends.
+/// A cloak hangs over the arms, a packed one beside them. `low` is where the cloth ends; 0 asks for the whole body.
 fn Job.bones_below(j: Job, sort: Cloth, low: f32) -> Vec<Cone> fails { Bad } {
     let b = j.body
     let cloak = !(sort is .Skirt)
@@ -509,35 +546,54 @@ fn Job.bones_below(j: Job, sort: Cloth, low: f32) -> Vec<Cone> fails { Bad } {
         }
     }
     let out: Vec<Cone> = []
+    // What hangs at the belt lies under a cloak too, where it has swung.
+    if cloak { for l in j.loose { if l.name.starts_with("pouch") || l.name.starts_with("flask") { out.push(Cone { a: l.first, b: l.first, p: l.path[0], q: l.path[1], r0: l.swing.thick, r1: l.swing.thick }) } } }
     if cloak { for l in j.lines { if l.part == "sword" {
         let (top, hips) = (b.trunk(-1.45, 0.97, l.num("ease", 0.030)? + 0.030), b.j(J_HIPS))
         out.push(Cone { a: hips, b: hips, p: top, q: top.add(SHEATH.normalize_or_zero().scale(0.80)), r0: 0.032, r1: 0.022 })
     } } }
+    // Everything is measured on the body itself, so that these limbs fit whoever wears the clothes.
     for s in 0..2u64 {
-        let (o, x) = (side(s), side(s) * b.leg_x())
-        let (hip, knee) = (0.086 * b.hips + leg, 0.058 * b.limbs + leg + cop)
-        out.push(Cone { a: b.j(J_THIGH + s), b: b.j(J_SHIN + s), p: v3(x, b.hip_y() - 0.02, 0.006), q: v3(x, b.knee_y(), 0.004), r0: hip, r1: knee })
-        out.push(Cone { a: b.j(J_SHIN + s), b: b.j(J_FOOT + s), p: v3(x, b.knee_y(), 0.006), q: v3(x, ANKLE + 0.03, 0.012), r0: std.f32.max(knee, 0.063 * b.limbs + shin), r1: 0.044 * b.limbs + shin })
+        let k = b.knee_y()
+        let (t0, r0) = b.leg_core(s, b.hip_y() - 0.02)
+        let (t1, r1) = b.leg_core(s, k)
+        let (_, calf) = b.leg_core(s, k * 0.70)
+        let (t2, r2) = b.leg_core(s, ANKLE + 0.03)
+        out.push(Cone { a: b.j(J_THIGH + s), b: b.j(J_SHIN + s), p: t0, q: t1, r0: r0 + leg, r1: r1 + leg + cop })
+        out.push(Cone { a: b.j(J_SHIN + s), b: b.j(J_FOOT + s), p: t1, q: t2, r0: std.f32.max(r1 + leg + cop, calf + shin), r1: r2 + shin })
         // A heel that kicks up behind meets a hem at the knee as well.
+        let x = side(s) * b.leg_x()
         if low < 0.45 { out.push(Cone { a: b.j(J_FOOT + s), b: b.j(J_TOE + s), p: v3(x, 0.050, 0.050 * b.feet), q: v3(x, 0.040 + 0.012 * tip, (-0.165 - 0.045 * tip) * b.feet), r0: 0.050 * b.feet + 0.014, r1: 0.046 * b.feet + 0.014 + 0.012 * tip }) }
-        // The seat.
-        let deep = (0.35 + 0.65 * b.hips) * 0.105 + (if cloak { trunk } else { leg })
-        let wide = std.f32.max(0.160 * b.hips + (if cloak { trunk } else { leg }) - deep, 0.0)
+        let (h0, d0) = b.trunk_core(s, 0.90, if cloak { trunk } else { leg })
         if !cloak {
-            out.push(Cone { a: b.j(J_HIPS), b: b.j(J_HIPS), p: v3(o * wide, 0.93 + b.up, 0.012), q: v3(o * wide, 0.88 + b.up, 0.018), r0: deep, r1: deep })
+            // The seat.
+            out.push(Cone { a: b.j(J_HIPS), b: b.j(J_HIPS), p: h0.add(v3(0.0, 0.03, 0.0)), q: h0.add(v3(0.0, -0.02, 0.006)), r0: d0, r1: d0 })
             continue
         }
-        let gut = 0.03 * b.belly
-        let up = (0.35 + 0.65 * b.chest) * 0.108 + trunk
-        let broad = std.f32.max(0.158 * b.chest + trunk - up, 0.0)
-        out.push(Cone { a: b.j(J_HIPS), b: b.j(J_SPINE), p: v3(o * wide, 0.90 + b.up, 0.014), q: v3(o * wide * 0.8, 1.07 + b.up, 0.006 + gut), r0: deep + gut, r1: deep * 0.92 })
-        out.push(Cone { a: b.j(J_SPINE), b: b.j(J_CHEST), p: v3(o * wide * 0.8, 1.07 + b.up, 0.006 + gut), q: v3(o * broad, 1.30 + b.up, 0.010), r0: deep * 0.92, r1: up })
+        let (h1, d1) = b.trunk_core(s, 1.07, trunk)
+        let (h2, d2) = b.trunk_core(s, 1.29, trunk)
+        let (h3, d3) = b.trunk_core(s, 1.40, trunk)
+        out.push(Cone { a: b.j(J_HIPS), b: b.j(J_SPINE), p: h0, q: h1, r0: d0, r1: d1 })
+        out.push(Cone { a: b.j(J_SPINE), b: b.j(J_CHEST), p: h1, q: h2, r0: d1, r1: d2 })
+        // A cloak lies on the shoulders by itself.
+        if low <= 0.0 { out.push(Cone { a: b.j(J_CHEST), b: b.j(J_CHEST), p: h2, q: h3, r0: d2, r1: d3 }) }
         let give: Way = if sort is .Packed { .Aside } else { .Arm }
-        let (e, w) = (b.shoulder(s).add(arm_dir(s).scale(UPPER)), b.wrist(s))
-        out.push(Cone { a: b.j(J_ARM + s), b: b.j(J_FORE + s), p: b.shoulder(s).add(arm_dir(s).scale(0.12)), q: e, r0: 0.048 * b.limbs + arm, r1: 0.044 * b.limbs + arm, give })
-        out.push(Cone { a: b.j(J_FORE + s), b: b.j(J_HAND + s), p: e, q: w.add(arm_dir(s).scale(0.09 * b.hands)), r0: 0.044 * b.limbs + arm, r1: 0.044 * b.hands + arm, give })
+        let (up, e, w) = (b.arm_core(s, 0.12), b.arm_core(s, UPPER), b.arm_core(s, UPPER + LOWER))
+        out.push(Cone { a: b.j(J_ARM + s), b: b.j(J_FORE + s), p: up.0, q: e.0, r0: up.1 + arm, r1: e.1 + arm, give })
+        out.push(Cone { a: b.j(J_FORE + s), b: b.j(J_HAND + s), p: e.0, q: w.0.add(arm_dir(s).scale(0.09 * b.hands)), r0: e.1 + 0.004 + arm, r1: std.f32.max(w.1 + 0.006, 0.044 * b.hands) + arm, give })
     }
     out
+}
+/// The middle and the mean radius of a limb.
+fn core(a: math.Vec3, b: math.Vec3, c: math.Vec3, d: math.Vec3) -> (math.Vec3, f32) { (a.add(b).add(c).add(d).scale(0.25), (a.distance(c) + b.distance(d)) * 0.25) }
+fn Body.leg_core(b: Body, s: u64, y: f32) -> (math.Vec3, f32) { core(b.leg_at(s, y, 0.0, 0.0), b.leg_at(s, y, 1.5708, 0.0), b.leg_at(s, y, 3.1416, 0.0), b.leg_at(s, y, 4.7124, 0.0)) }
+fn Body.arm_core(b: Body, s: u64, t: f32) -> (math.Vec3, f32) { core(b.arm_at(s, t, 0.0, 0.0), b.arm_at(s, t, 1.5708, 0.0), b.arm_at(s, t, 3.1416, 0.0), b.arm_at(s, t, 4.7124, 0.0)) }
+/// One of the two round columns that fill the trunk at height `y`, as thick as it is deep there.
+fn Body.trunk_core(b: Body, s: u64, y: f32, ease: f32) -> (math.Vec3, f32) {
+    let (f, k, w) = (b.trunk(0.0, y, ease), b.trunk(3.1416, y, ease), b.trunk(1.5708, y, ease))
+    // The front is measured beside the breast bone, where belly and breast are.
+    let deep = (k.z - std.f32.min(f.z, b.trunk(0.45, y, ease).z)) * 0.5
+    (v3(side(s) * std.f32.max(w.x - deep, 0.0), w.y, k.z - deep), deep)
 }
 /// The joints of the skirt: one ring for all that hangs below the waist, as wide as the longest of it.
 fn Job.plan_skirt(mut j: Job) fails { Bad } {
@@ -578,6 +634,46 @@ fn Job.plan_skirt(mut j: Job) fails { Bad } {
     j.body.ring_low = end
     j.hangs.push(h)
 }
+/// What the clothes worn over line `i` cover: clothes are worn in the order of the recipe, the first on the skin.
+fn Job.covers(j: Job, i: u64) -> Vec<Cover> fails { Bad } {
+    let b = j.body
+    let out: Vec<Cover> = []
+    let mine = j.lines[i].part
+    if j.facet { return out }
+    for k in 0..j.lines.len() {
+        let l = j.lines[k]
+        if k == i || l.part == mine || !(is_wear(mine) && k > i || is_skin(mine)) { continue }
+        if is_gown(l.part) {
+            let y = b.hip_y() * l.num("low", low_of(l.part))? - b.up
+            // Below the waist a skirt swings open.
+            out.push(Cover { low: std.f32.max(y, 0.90), high: l.num("top", 1.478)?, open: l.num("open", if l.part == "coat" { 0.28 } else { 0.0 })?, arm: if l.part == "vest" || (j.painted && l.part == "tunic") { -9.0 } else { l.num("sleeves", 0.97)? * (UPPER + LOWER) - l.num("wide", 0.0)? } })
+        } else if l.part == "trousers" { if is_skin(mine) { out.push(Cover { low: 0.79, high: 1.03, leg_low: b.knee_y() * l.num("low", 0.45)?, leg_high: 9.0 }) } } else if l.part == "boots" { out.push(Cover { leg_low: -9.0, leg_high: b.knee_y() * l.num("top", 0.72)? }) } else if l.part == "cuirass" { out.push(Cover { low: 0.985, high: 1.462 }) }
+    }
+    out
+}
+fn is_wear(p: str) -> bool { is_gown(p) || p == "trousers" || p == "boots" || p == "cuirass" }
+fn is_skin(p: str) -> bool { p == "torso" || p == "arms" || p == "legs" }
+/// Room taken by what is worn on the trunk, metres.
+fn Job.padding(j: Job) -> f32 fails { Bad } {
+    let most: f32 = 0.004
+    for l in j.lines { if l.part == "cuirass" { most = std.f32.max(most, 0.044) } else if is_gown(l.part) { most = std.f32.max(most, l.num("ease", if l.part == "coat" { 0.024 } else if l.part == "vest" { 0.020 } else { 0.012 })? + 0.006) } }
+    most
+}
+/// The first joint of the `n`th chain whose name starts with `kind`, in the order of the recipe.
+fn Job.chain(j: Job, kind: str, n: u32) -> u32 {
+    let at: u32 = 0
+    for l in j.loose { if l.name.starts_with(kind) {
+        if at == n { return l.first }
+        at += 1
+    } }
+    0
+}
+/// Which of the lines of its kind a line is, counted from 0.
+fn Job.which(j: Job, part: str) -> u32 {
+    let n: u32 = 0
+    for i in 0..j.at { if j.lines[i].part == part { n += 1 } }
+    n
+}
 /// Joints a part needs beyond the common ones.
 fn Job.plan(mut j: Job, l: Line) fails { Bad } {
     let b = j.body
@@ -599,6 +695,21 @@ fn Job.plan(mut j: Job, l: Line) fails { Bad } {
             }
         }
         j.hangs.push(h)
+    } else if l.part == "pouch" {
+        let (path, size) = pouch_way(b, l)?
+        let _ = j.dangle("pouch${j.loose.len()}", J_HIPS, b.trunk_bones(path[0]), path, Swing { light: 0.02, calm: 5.0, stiff: 0.10, thick: size.z, bend: 60.0 })
+    } else if l.part == "flask" {
+        let p = b.trunk(l.num("side", 1.2)?, l.num("at", 0.965)?, l.num("ease", 0.026)? + 0.022)
+        let _ = j.dangle("flask${j.loose.len()}", J_HIPS, b.trunk_bones(p), [p, p.add(v3(0.0, -0.075, 0.0))], Swing { light: 0.02, calm: 3.0, thick: 0.026, bend: 60.0 })
+    } else if l.part == "belt" {
+        let path = belt_end(b.trunk(0.0, l.num("at", 0.975)?, l.num("ease", 0.022)? + 0.004))
+        let _ = j.dangle("belt${j.loose.len()}", J_HIPS, b.trunk_bones(path[0]), [path[1], path[2], path[3]], Swing { light: 0.25, calm: 4.0, stiff: 0.10, thick: 0.006 })
+    } else if (l.part == "scarf" || l.part == "cowl") && l.num("ends", if l.part == "scarf" { 0.36 } else { 0.0 })? > 0.0 {
+        let long = l.num("ends", 0.36)?
+        for i in 0..2u64 {
+            let path = scarf_end(b, i, long, j.padding()?)
+            let _ = j.dangle("scarf${i}_", J_CHEST, b.trunk_bones(path[0]), path, Swing { light: 0.5, calm: 2.5, stiff: 0.12, thick: 0.014, bend: 120.0, arms: true })
+        }
     } else if l.part == "helmet" {
         for k in 0..3u32 { j.joints.push(anim.Joint { name: "plume${k + 1}", parent: if k == 0 { "head" } else { "plume${k}" }, at: b.head_at().add(v3(0.0, 0.250 - 0.075 * (k * k).to_f32() * 0.7, 0.085 + 0.060 * k.to_f32()).scale(b.head)) }) }
         j.springs.push(("plume1", 0.10, anim.SpringDesc { hertz: 2.6, damping: 0.28, gravity: 3.0, bend: 40.0 }))
@@ -635,6 +746,12 @@ fn Job.plan(mut j: Job, l: Line) fails { Bad } {
         j.joints.push(anim.Joint { name: "lantern_low", parent: "lantern", at: at.sub(v3(0.0, 0.18, 0.0)) })
         j.grip[i] = 0.92
     }
+}
+/// Where a pouch is fastened and how it hangs, and its half sizes.
+fn pouch_way(b: Body, l: Line) -> ([math.Vec3; 2], math.Vec3) fails { Bad } {
+    let (a, size) = (l.num("side", 1.2)?, v3(0.040, 0.046, 0.024).scale(l.num("size", 1.0)?))
+    let top = b.trunk(a, l.num("at", 0.965)?, l.num("ease", 0.026)?).add(v3(a.sin(), 0.0, -a.cos()).scale(size.z * 0.8))
+    ([top, top.add(v3(0.0, -size.y * 1.7, 0.0))], size)
 }
 /// Builds one line at the level in hand.
 fn Job.build(mut j: Job, l: Line) fails { Bad } {
@@ -681,9 +798,10 @@ fn Job.build(mut j: Job, l: Line) fails { Bad } {
         let c = j.col(l, "color", "leather")?
         j.sculpt[g].boots(b, Boot { color: c, top: l.num("top", 0.72)?, cuff: l.num("cuff", 0.0)?, trim: j.col(l, "trim", "trim")?, point: l.num("point", 0.0)?, mat: cloth_of(l.word("of", "leather"))? })
     } else if p == "belt" {
-        j.sculpt[g].belt(b, l.num("at", 0.975)?, l.num("wide", 0.044)?, l.num("ease", 0.022)?, j.col(l, "color", "leather")?, j.col(l, "metal", "metal")?, l.num("tilt", 0.0)?)
+        j.sculpt[g].belt(b, j.chain("belt", j.which("belt")), l.num("at", 0.975)?, l.num("wide", 0.044)?, l.num("ease", 0.022)?, j.col(l, "color", "leather")?, j.col(l, "metal", "metal")?, l.num("tilt", 0.0)?)
     } else if p == "pouch" {
-        j.sculpt[g].pouch(b, l.num("side", 1.2)?, l.num("at", 0.965)?, l.num("ease", 0.026)?, v3(0.040, 0.046, 0.024).scale(l.num("size", 1.0)?), j.col(l, "color", "leather")?, j.col(l, "metal", "metal")?)
+        let (path, size) = pouch_way(b, l)?
+        j.sculpt[g].pouch(path[0], l.num("side", 1.2)?, size, j.chain("pouch", j.which("pouch")), j.col(l, "color", "leather")?, j.col(l, "metal", "metal")?)
     } else if p == "strap" {
         let o = l.num("over", 1.0)?
         j.sculpt[g].strap(b, LEATHER, [(-o * 1.75, 0.98), (-o * 1.15, 1.06), (-o * 0.55, 1.17), (0.0, 1.27), (o * 0.55, 1.37), (o * 1.0, 1.435), (o * 1.9, 1.45), (o * 2.6, 1.38), (3.1416 * o, 1.25), (o * 3.75, 1.12), (o * 4.4, 1.0)], l.num("wide", 0.034)?, l.num("ease", 0.024)?, j.col(l, "color", "leather")?)
@@ -691,6 +809,8 @@ fn Job.build(mut j: Job, l: Line) fails { Bad } {
         j.sculpt[g].cloak(b, j.cloak_of(l)?, j.first("cloak_0_0"))
     } else if p == "cowl" || p == "scarf" {
         j.sculpt[g].cowl(b, cloth_of(l.word("of", "wool"))?, j.col(l, "color", "cloak")?, l.num("size", 1.0)?, l.num("back", if p == "cowl" { 1.0 } else { 0.0 })?)
+        let long = l.num("ends", if p == "scarf" { 0.36 } else { 0.0 })?
+        if long > 0.0 { for i in 0..2u64 { j.sculpt[g].scarf_end(b, cloth_of(l.word("of", "wool"))?, j.col(l, "color", "cloak")?, scarf_end(b, i, long, j.padding()?), 0.075 * l.num("size", 1.0)?, j.chain("scarf", i.to_u32())) } }
     } else if p == "pack" {
         j.sculpt[g].pack(b, j.col(l, "color", "leather")?, j.col(l, "roll", "second")?, j.col(l, "metal", "metal")?, l.num("size", 1.0)?, l.num("ease", 0.030)?)
     } else if p == "cuirass" || p == "pauldrons" || p == "plates" || p == "helmet" {
@@ -698,7 +818,7 @@ fn Job.build(mut j: Job, l: Line) fails { Bad } {
         if p == "cuirass" { j.sculpt[g].cuirass(b, k) } else if p == "pauldrons" { j.sculpt[g].pauldrons(b, k, l.num("layers", 4.0)?.to_u32(), l.num("size", 1.0)?) } else if p == "plates" { j.sculpt[g].limb_plates(b, k) } else { j.sculpt[g].helmet(b, k, j.col(l, "plume", "main")?, j.first("plume1")) }
     } else if p == "hat" { j.sculpt[g].hat(b, cloth_of(l.word("of", "wool"))?, j.col(l, "color", "main")?, j.col(l, "band", "second")?, j.col(l, "metal", "metal")?, l.num("brim", 0.215)?, j.first("hat1")) } else if p == "braids" { j.sculpt[g].braids(b, j.col(l, "color", "hair")?, j.col(l, "ribbon", "trim")?, j.first("braid_l1")) } else if p == "flask" {
         let shine = j.glow(j.col(l, "glow", "glow")?.scale(2.2))?
-        j.sculpt[g].flask(b, l.num("side", 1.2)?, l.num("at", 0.965)?, l.num("ease", 0.026)?, shine)
+        j.sculpt[g].flask(b, l.num("side", 1.2)?, l.num("at", 0.965)?, l.num("ease", 0.026)?, shine, j.chain("flask", j.which("flask")))
     } else if p == "tail" { j.sculpt[g].tail(b, j.col(l, "color", "skin")?, j.col(l, "tip", "pale")?, l.num("size", 1.0)?, j.first("tail1")) } else if p == "ears" { j.sculpt[g].tall_ears(b, j.col(l, "color", "skin")?, j.col(l, "inside", "pale")?, j.col(l, "tip", "dark")?, l.num("size", 1.0)?, j.first("ear_l1")) } else if p == "horns" { j.sculpt[g].horns(b, j.col(l, "color", "horn")?, l.num("size", 1.0)?) } else if p == "lantern" {
         let shine = j.glow(j.col(l, "glow", "glow")?.scale(7.0))?
         j.sculpt[g].lantern(b, if l.word("hand", "l") == "r" { 1 } else { 0 }, j.col(l, "metal", "metal")?, j.first("lantern"), l.num("size", 1.0)?, shine)
