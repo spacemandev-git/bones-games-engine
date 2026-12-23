@@ -118,20 +118,47 @@ pub fn serve<W: World>(move d: RealmDesc, mut w: W) -> u8 needs { std.sys.Net, s
             say("realm: this machine gives no random numbers")
             1
         }
+        Trouble { why, .. } => {
+            say("realm: $why")
+            1
+        }
     }
 }
-fn run<W: World>(move d: RealmDesc, mut w: W) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Fs, std.sys.Signals, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError, std.os.Errno } {
+fn run<W: World>(move d: RealmDesc, mut w: W) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Fs, std.sys.Signals, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError, std.os.Errno, Trouble } {
     let signals = std.sys.Signals.open([.Term, .Int, .Usr1])?
     defer std.sys.Signals.close(move signals) catch { std.sys.IoError { .. } => say("realm: signals are still watched") }
+    let kept = StoreDesc { folder: "${d.data}/world" }
+    // Makes the folder too, readable by nobody else.
     let r = Realm.open(move d)?
-    say("${r.desc.game} ${r.desc.version} on port ${r.port()} of ${if r.desc.lan { "every network" } else { "this machine" }}, ${r.desc.tick_rate} ticks a second, up to ${r.desc.players} players\nkey ${r.key()}")
-    while r.turn(mut w)? {
-        while std.sys.Signals.try_recv(signals)? is .Some(sig) { if sig is .Usr1 { r.report(true) } else {
-            say("realm: closing the door")
-            r.close(mut w)
-        } }
+    let line = Line.new()
+    defer Line.close(move line)
+    let desk = line.desk()
+    scope {
+        let saver = fork { save(kept, desk) }
+        defer desk.close(move saver)
+        let store = Store.start(kept, desk)?
+        say("${r.desc.game} ${r.desc.version} on port ${r.port()} of ${if r.desc.lan { "every network" } else { "this machine" }}, ${r.desc.tick_rate} ticks a second, up to ${r.desc.players} players, ${store.len()} records\nkey ${r.key()}")
+        while r.turn(mut w, mut store)? {
+            store.pump(desk, std.sys.Clock.now() / 1000000)
+            for n in std.mem.take(mut store.news) { say("realm: $n") }
+            r.saving(store.state)
+            while std.sys.Signals.try_recv(signals)? is .Some(sig) { if sig is .Usr1 { r.report(true) } else {
+                say("realm: closing the door")
+                r.close(mut w, mut store)
+            } }
+        }
+        store.stop(kept, desk)?
     }
-    say("realm: goodbye")
+    say("realm: saved, goodbye")
+}
+/// Lets nobody new in while the disk refuses, or is a minute behind: what they do could be lost.
+fn Realm.saving(mut r: Realm, s: SaveState) {
+    let bad = match s {
+        .Fine => false
+        .Late { ms } => ms > 60000
+        .Failing { .. } => true
+    }
+    if bad == r.gate.shut.is_empty() { r.gate.shut = if bad { "The server cannot save at the moment." } else { "" } }
 }
 
 /// A server that somebody else's loop runs: a game that hosts, or a test. `serve` is this and the signals of the system.
@@ -179,7 +206,7 @@ pub fn Realm.port(r: Realm) -> u16 { r.sockets.port() }
 pub fn Realm.players(r: Realm) -> u64 { r.gate.inside }
 
 /// Waits for the time of the next tick, listening all the while, and takes it. False when the door is closed and everybody was told.
-pub fn Realm.turn<W: World>(mut r: Realm, mut w: W) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
+pub fn Realm.turn<W: World>(mut r: Realm, mut w: W, mut store: Store) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
     let now = std.sys.Clock.now()
     while now < r.due {
         r.listen((r.due - now + 999999) / 1000000)?
@@ -190,7 +217,7 @@ pub fn Realm.turn<W: World>(mut r: Realm, mut w: W) -> bool needs { std.sys.Net,
     let late = now > r.due + LATE_NS
     r.due = if now >= r.due + period { now + period } else { r.due + period }
     let ms = now / 1000000
-    r.gate.step(mut w, ms)
+    r.gate.step(mut w, mut store, ms)
     // The system keeps only so many packets for us, so a long tick must not leave them lying.
     r.listen(0)?
     r.gate.look(ms)
@@ -219,12 +246,12 @@ pub fn Realm.turn<W: World>(mut r: Realm, mut w: W) -> bool needs { std.sys.Net,
     false
 }
 /// Closes the door: everybody leaves the world and is told. Go on with `turn` until it says that all is done.
-pub fn Realm.close<W: World>(mut r: Realm, mut w: W) needs { std.sys.Clock } {
+pub fn Realm.close<W: World>(mut r: Realm, mut w: W, mut store: Store) needs { std.sys.Clock } {
     if r.closing != 0 { return }
     r.closing = std.sys.Clock.now()
-    r.gate.close(mut w, r.closing / 1000000)
+    r.gate.close(mut w, mut store, r.closing / 1000000)
 }
-fn Realm.listen(mut r: Realm, ms: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.os.Libc } fails { std.sys.IoError } {
+fn Realm.listen(mut r: Realm, ms: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
     r.sockets.wait(ms, mut r.events)?
     let now = std.sys.Clock.now() / 1000000
     for e in move std.mem.take(mut r.events) {
@@ -245,7 +272,7 @@ fn Realm.listen(mut r: Realm, ms: u64) needs { std.sys.Net, std.sys.Poll, std.sy
     if r.gate.out.len() + r.gate.hang_up.len() > 0 { r.settle() }
 }
 /// Gives the sockets what the gate wants sent and hung up.
-fn Realm.settle(mut r: Realm) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+fn Realm.settle(mut r: Realm) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
     for p in std.mem.take(mut r.gate.out) { post(mut r.sockets, p.0, p.1, mut r.traffic) }
     for v in mut r.gate.guests {
         for p in std.mem.take(mut v.out) { post(mut r.sockets, v.from, p, mut r.traffic) }

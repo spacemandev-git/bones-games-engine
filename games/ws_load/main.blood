@@ -1,5 +1,9 @@
-/// ws_load serve PORT [CONNECTIONS]: an echo server, until it is killed. It says every second what went through.
+/// ws_load serve PORT [CONNECTIONS] [THREADS] [GREETING]: an echo server, until it is killed. It says every second what went through.
+/// ws_load tick PORT CONNECTIONS THREADS SIZE: like a game: collects what comes, and 20 times a second sends SIZE bytes to everyone; says what a tick costs.
 /// ws_load echo PORT CLIENTS SIZE RATE SECONDS: so many clients, each sending RATE messages of SIZE bytes a second; prints the delays.
+/// ws_load idle PORT CONNECTIONS SECONDS: so many clients that say nothing.
+/// ws_load doors PORT CONNECTIONS SECONDS: so many connections that never greet; whoever is thrown out comes again.
+/// ws_load flood PORT CONNECTIONS SECONDS: so many clients that send empty messages as fast as they can.
 namespace ws_load
 
 fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(text) }
@@ -7,25 +11,30 @@ fn number(args: [str], at: u64, other: u64) -> u64 { if at < args.len() { std.nu
 fn clock() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1000 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } {
         let args = std.os.args()
         let what = if args.len() > 0 { args[0].clone() } else { "" }
-        let port = number(args, 1, 47900).to_u16()
+        let port = number(args, 1, 24700).to_u16()
         if what == "serve" {
-            serve(port, number(args, 2, 20000)) catch { std.sys.IoError { path, .. } => {
+            serve(port, number(args, 2, 20000), number(args, 3, 8), number(args, 4, 1024)) catch { std.sys.IoError { path, .. } => {
                 say("cannot listen: ${path}")
                 return 1
             } }
-        } else if what == "echo" { echo(port, number(args, 2, 100), number(args, 3, 64), number(args, 4, 20), number(args, 5, 5)) } else {
-            say("usage: ws_load serve PORT [CONNECTIONS] | echo PORT CLIENTS SIZE RATE SECONDS")
+        } else if what == "tick" {
+            tick(port, number(args, 2, 20000), number(args, 3, 8), number(args, 4, 1000)) catch { std.sys.IoError { path, .. } => {
+                say("cannot listen: ${path}")
+                return 1
+            } }
+        } else if what == "echo" { echo(port, number(args, 2, 100), number(args, 3, 64), number(args, 4, 20), number(args, 5, 5)) } else if what == "idle" { idle(port, number(args, 2, 1000), number(args, 3, 5)) } else if what == "doors" { doors(port, number(args, 2, 1000), number(args, 3, 5)) } else if what == "flood" { flood(port, number(args, 2, 10), number(args, 3, 5)) } else {
+            say("usage: ws_load serve PORT [CONNECTIONS] [THREADS] | tick PORT CONNECTIONS THREADS SIZE | echo PORT CLIENTS SIZE RATE SECONDS | idle, doors or flood PORT CONNECTIONS SECONDS")
             return 2
         }
         0
     }
 }
 
-fn serve(port: u16, connections: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
-    let s = ws.Server.open(ws.ServerDesc { port, connections, per_address: connections, greeting: connections })?
+fn serve(port: u16, connections: u64, threads: u64, greeting: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks, std.os.Libc } fails { std.sys.IoError } {
+    let s = ws.Server.open(ws.ServerDesc { port, connections, per_address: connections, greeting, threads })?
     let events: Vec<ws.Event> = []
     let told = clock()
     let messages: u64 = 0
@@ -56,6 +65,63 @@ fn serve(port: u16, connections: u64) needs { std.sys.Net, std.sys.Poll, std.sys
     }
 }
 
+fn tick(port: u16, connections: u64, threads: u64, size: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks, std.os.Libc } fails { std.sys.IoError } {
+    let s = ws.Server.open(ws.ServerDesc { port, connections, per_address: connections, greeting: connections, threads })?
+    let events: Vec<ws.Event> = []
+    let ids: Vec<u64> = []
+    let last: Vec<Vec<u8>> = []
+    let body: Vec<u8> = Vec.filled(std.num.max(size, 8), 7u8)
+    let next = clock()
+    let reads: Vec<u64> = []
+    let writes: Vec<u64> = []
+    let messages: u64 = 0
+    while true {
+        s.cork()
+        let busy: u64 = 0
+        while clock() < next {
+            let t = clock()
+            s.wait(0, mut events)?
+            if events.is_empty() {
+                s.wait(std.num.max((next - std.num.min(clock(), next)) / 1000, 1), mut events)?
+                t = clock()
+            }
+            for e in events {
+                match e {
+                    .Opened(id) => {
+                        let _ = id
+                    }
+                    .Message { id, data } => {
+                        messages += 1
+                        ids.push(id)
+                        last.push(data.clone())
+                    }
+                    _ => {}
+                }
+            }
+            busy += clock() - t
+        }
+        next += 50000
+        for k in 0..ids.len() {
+            for b in 0..std.num.min(last[k].len(), 8) { body[b] = last[k][b] }
+            let _ = s.send(ids[k], body)
+        }
+        let t = clock()
+        s.flush()
+        writes.push(clock() - t)
+        reads.push(busy)
+        ids.clear()
+        last.clear()
+        if writes.len() == 20 {
+            reads.sort()
+            writes.sort()
+            if messages > 0 { say("${s.count()} connections, ${messages} messages in; ms in a tick, half and worst: reading ${reads[10].to_f64() / 1000.0} ${reads[19].to_f64() / 1000.0}, writing ${writes[10].to_f64() / 1000.0} ${writes[19].to_f64() / 1000.0}") }
+            messages = 0
+            reads.clear()
+            writes.clear()
+        }
+    }
+}
+
 fn echo(port: u16, n: u64, size: u64, rate: u64, seconds: u64) needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.Stdio } {
     let clients: Vec<ws.Client> = []
     let got: Vec<Vec<u8>> = []
@@ -65,7 +131,7 @@ fn echo(port: u16, n: u64, size: u64, rate: u64, seconds: u64) needs { std.sys.N
         if k % 64 == 63 { for c in mut clients { if c.state() == .Connecting { c.poll(clock() / 1000, mut got) } } }
     }
     let open: u64 = 0
-    while open < n && clock() < started + 20000000 {
+    while open < n && clock() < started + 5000000 {
         open = 0
         for c in mut clients {
             if c.state() == .Connecting { c.poll(clock() / 1000, mut got) }
@@ -73,6 +139,12 @@ fn echo(port: u16, n: u64, size: u64, rate: u64, seconds: u64) needs { std.sys.N
         }
     }
     say("${open} of ${n} open after ${(clock() - started) / 1000} ms")
+    if open < n {
+        for c in clients { if c.state() is .Closed { why, .. } {
+            say("one says: ${why}")
+            break
+        } }
+    }
     let begin = clock()
     let next: Vec<u64> = Vec.from_fn(n) { k => begin + k * 1000000 / (rate * n) }
     let body: Vec<u8> = Vec.filled(std.num.max(size, 8), 7u8)
@@ -98,5 +170,78 @@ fn echo(port: u16, n: u64, size: u64, rate: u64, seconds: u64) needs { std.sys.N
     delays.sort()
     let m = delays.len()
     if m == 0 { say("nothing came back, ${gone} gone") } else { say("${sent} sent, ${refused} refused, ${m} back, ${gone} gone; delay in us: half under ${delays[m / 2]}, 99 % under ${delays[m * 99 / 100]}, all under ${delays[m - 1]}") }
+    for c in mut clients { c.stop() }
+}
+
+/// Connects `n` clients and says how many got in.
+fn gather(port: u16, n: u64) -> Vec<ws.Client> needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.Stdio } {
+    let clients: Vec<ws.Client> = []
+    let got: Vec<Vec<u8>> = []
+    let started = clock()
+    for k in 0..n {
+        clients.push(ws.Client.dial("ws://127.0.0.1:${port}/"))
+        if k % 64 == 63 { for c in mut clients { if c.state() == .Connecting { c.poll(clock() / 1000, mut got) } } }
+    }
+    while clients.any({ c => c.state() == .Connecting }) && clock() < started + 5000000 { for c in mut clients { if c.state() == .Connecting { c.poll(clock() / 1000, mut got) } } }
+    say("${clients.count { c => c.state() == .Open }} of ${n} open after ${(clock() - started) / 1000} ms")
+    clients
+}
+fn idle(port: u16, n: u64, seconds: u64) needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.Stdio } {
+    let clients = gather(port, n)
+    let got: Vec<Vec<u8>> = []
+    let end = clock() + seconds * 1000000
+    while clock() < end {
+        std.sys.Clock.sleep(std.time.millis(100))
+        for c in mut clients { c.poll(clock() / 1000, mut got) }
+    }
+    say("${clients.count { c => c.state() == .Open }} still open")
+    for c in mut clients { c.stop() }
+}
+fn doors(port: u16, n: u64, seconds: u64) needs { std.sys.Net, std.sys.Clock, std.sys.Stdio } {
+    let fds: Vec<i32> = Vec.filled(n, -1i32)
+    let b = std.bytes.Bytes.new()
+    let (made, thrown): (u64, u64) = (0, 0)
+    let end = clock() + seconds * 1000000
+    while clock() < end {
+        for fd in mut fds {
+            if fd >= 0 {
+                let f = std.os.from_raw(fd)
+                b.clear()
+                let alive = try { std.sys.Net.recv_upto(f, mut b, 100)? > 0 } catch { std.sys.IoError { kind, .. } => kind == .WouldBlock }
+                if alive {
+                    let _ = std.os.into_raw(move f)
+                    continue
+                }
+                std.sys.Net.close_quiet(move f)
+                fd = -1
+                thrown += 1
+            }
+            let started = std.sys.Net.connect_start(std.sys.SocketAddr.localhost(port)) catch { std.sys.IoError { .. } => continue }
+            let f = match move started {
+                .Connected { fd: f } => f,
+                .InProgress { fd: f } => f,
+            }
+            fd = std.os.into_raw(move f)
+            made += 1
+        }
+        // Much faster, and it is the system's own table of connections that runs over.
+        std.sys.Clock.sleep(std.time.millis(1500))
+    }
+    say("${made} connections made, ${thrown} thrown out")
+    for fd in fds { if fd >= 0 { std.sys.Net.close_quiet(std.os.from_raw(fd)) } }
+}
+fn flood(port: u16, n: u64, seconds: u64) needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.Stdio } {
+    let clients = gather(port, n)
+    let got: Vec<Vec<u8>> = []
+    let sent: u64 = 0
+    let end = clock() + seconds * 1000000
+    while clock() < end { for c in mut clients {
+        for _ in 0..500u32 {
+            if c.waiting() > 20000 || !c.send([]) { break }
+            sent += 1
+        }
+        c.poll(clock() / 1000, mut got)
+    } }
+    say("${sent} sent, ${clients.count { c => c.state() == .Open }} still open")
     for c in mut clients { c.stop() }
 }
