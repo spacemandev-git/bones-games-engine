@@ -1,9 +1,9 @@
 /// Eight travellers of `engine/cast` round a fire in an old forest.
 ///
 ///   drag turns, wheel or two fingers come closer, W A S D or the arrows walk, Shift runs, Space jumps,
-///   1 to 8 or Q and E choose, G shows everybody, F the face, C the next dye, R a lap, M sound, H hides the words
+///   a click on somebody, 1 to 8 or Q and E choose, G shows everybody, F the face, C the next dye, R a lap, M sound, H hides the words
 ///
-/// Settings for pictures: AT=ranger.. ZOOM=0..1 TURN=degrees HUD=0 MOVE=wave GO=1|2 LAMPS=n SCALE=0..1 TOUR=0
+/// Settings for pictures: AT=ranger.. ZOOM=0..1 TURN=degrees HUD=0 MOVE=wave GO=1|2 LAMPS=n SCALE=0..1 TOUR=0 SLOW=1 (shows the loading)
 namespace show_cast
 
 const LOOKS: [(str, str); 8] = [("Lap", "walk"), ("Run", "run"), ("Jump", "jump"), ("Wave", "wave"), ("Bow", "bow"), ("Cheer", "cheer"), ("Dance", "dance_twist"), ("Salute", "salute")]
@@ -30,6 +30,8 @@ pub struct Game {
     /// The chosen one, or -1 for everybody; and whether a visitor or the slow tour chose.
     who: i32 = -1
     tour: bool = true
+    /// The tour ended with a press of this very frame.
+    toured: bool = false
     quiet: f32 = 0.0
     tour_at: f32 = 0.0
     // Camera: wanted and shown.
@@ -130,11 +132,39 @@ fn Game.choose(mut g: Game, i: i32, by_tour: bool) {
         return
     }
     let p = g.people[i.to_u64()]
-    // From in front, a little to the side that looks past the fire.
-    let front = p.actor.walker.yaw + std.f32.PI + (if p.home.x > 0.0 { -0.42 } else { 0.42 })
-    g.turn = turn_near(g.turn, front)
     g.pitch = 0.07
     g.zoom = if by_tour { 0.52 } else { 0.84 }
+    g.turn = turn_near(g.turn, g.clear_view(i.to_u64(), p.actor.walker.yaw + std.f32.PI))
+}
+/// How far the camera stands from somebody.
+fn reach(tall: f32, zoom: f32) -> f32 { anim.lerp(0.86 * (tall / 1.8).clamp(0.78, 1.45), 2.35 * tall, zoom.pow(1.25)) }
+/// The turn nearest to `front` from which neither the fire nor a neighbour stands before the chosen one.
+fn Game.clear_view(g: Game, who: u64, front: f32) -> f32 {
+    let at = g.people[who].actor.walker.at
+    let far = reach(g.people[who].actor.cast.height, g.zoom)
+    let (best, least) = (front, 1.0e9f32)
+    for k in 0..25u32 {
+        let off = (k.to_f32() - 12.0) * 0.1
+        let way = v3((front + off).sin(), 0.0, (front + off).cos())
+        // A slight angle flatters more than straight from the front.
+        let cost = (off.abs() - 0.35).abs() * 0.5 + 3.0 * std.f32.max(1.35 - apart(at, way, far, FIRE), 0.0)
+        for i in 0..g.people.len() { if i != who {
+            let o = g.people[i].actor
+            cost += 2.0 * std.f32.max(0.30 + 0.28 * o.cast.height - apart(at, way, far, o.walker.at), 0.0)
+        } }
+        if cost < least {
+            least = cost
+            best = front + off
+        }
+    }
+    best
+}
+/// How near the line of sight passes by a place; what is behind the one looked at does not count.
+fn apart(at: math.Vec3, way: math.Vec3, far: f32, p: math.Vec3) -> f32 {
+    let d = v3(p.x - at.x, 0.0, p.z - at.z)
+    let along = d.dot(way)
+    if along < 0.15 { return 9.0 }
+    d.sub(way.scale(std.f32.min(along, far))).length()
 }
 fn turn_near(from: f32, to: f32) -> f32 { from + turn_to(from, to) }
 fn Game.move_it(mut g: Game, name: str) {
@@ -219,7 +249,7 @@ fn Game.aim(mut g: Game, k: f32) {
         let size = (tall / 1.8).clamp(0.78, 1.45)
         let z = smooth(0.0, 0.80, g.zoom_v)
         let eyes = if p.doing() == "sit" { p.cast.eyes * 0.72 } else { p.cast.eyes }
-        (p.walker.at.add(v3(0.0, anim.lerp(eyes - 0.035 * size, tall * 0.53, z), 0.0)), anim.lerp(0.86 * size, 2.35 * tall, g.zoom_v.pow(1.25)) * (1.0 + (slim - 1.0) * 0.5 * g.zoom_v))
+        (p.walker.at.add(v3(0.0, anim.lerp(eyes - 0.035 * size, tall * 0.53, z), 0.0)), reach(tall, g.zoom_v) * (1.0 + (slim - 1.0) * 0.5 * g.zoom_v))
     }
     g.focus = g.focus.add(to.sub(g.focus).scale(k))
     g.dist += (dist - g.dist) * k
@@ -228,8 +258,12 @@ fn Game.aim(mut g: Game, k: f32) {
     let e = g.focus.add(v3(st * cp, sp, ct * cp).scale(g.dist))
     // Inside the clearing and above the grass.
     let r = v3(e.x, 0.0, e.z).length()
-    let most: f32 = if g.who < 0 { 9.5 } else { 7.2 }
+    let most: f32 = if g.who < 0 { 9.5 } else { 7.2 + std.f32.max(g.people[g.who.to_u64()].actor.cast.height - 1.8, 0.0) * 2.0 }
     if r > most { e = v3(e.x * most / r, e.y, e.z * most / r) }
+    // Never in the flames.
+    let f = v3(e.x - FIRE.x, 0.0, e.z - FIRE.z)
+    let near = f.length()
+    if e.y < 2.6 && near < 1.5 { e = e.add(f.normalize_or_zero().scale(1.5 - near)) }
     e.y = std.f32.max(e.y, ground(e.x, e.z) + 0.22)
     g.eye = e
 }
@@ -256,6 +290,7 @@ fn Game.read(mut g: Game, dt: f32) needs { rhi.Plat } {
     if i.hit(app.KEY_C) || g.pad.hit[ui.PAD_UP.to_u64()] { g.next_dye() }
     if i.hit(16) { g.loud = !g.loud }
     if i.hit(11) { g.hidden = !g.hidden }
+    let pick: Option<(f32, f32)> = .None
     // Fingers left over from the buttons turn the view, or steer when they start low on the left.
     for e in i.events {
         if e.kind == app.EV_TOUCH_MOVE {
@@ -271,7 +306,11 @@ fn Game.read(mut g: Game, dt: f32) needs { rhi.Plat } {
             } }
         }
         if e.kind == app.EV_TOUCH_UP {
-            if g.thumb is .Some(t) && t.id == e.code { g.thumb = .None }
+            if g.thumb is .Some(t) && t.id == e.code {
+                if short(t) { pick = .Some((t.x, t.y)) }
+                g.thumb = .None
+            }
+            for f in g.fingers { if f.id == e.code && short(f) { pick = .Some((f.x, f.y)) } }
             g.fingers = [f for f in g.fingers if f.id != e.code]
         }
     }
@@ -279,7 +318,15 @@ fn Game.read(mut g: Game, dt: f32) needs { rhi.Plat } {
         let f = g.fingers[0]
         g.swing(i.mouse_x - f.x, i.mouse_y - f.y)
         g.fingers[0] = Finger { x: i.mouse_x, y: i.mouse_y, ..f }
-    } else { g.fingers = [f for f in g.fingers if f.id != 0xffff] }
+    } else {
+        for f in g.fingers { if f.id == 0xffff && short(f) { pick = .Some((f.x, f.y)) } }
+        g.fingers = [f for f in g.fingers if f.id != 0xffff]
+    }
+    // A press that did not drag chooses whoever stands there.
+    if pick is .Some(at) {
+        let k = g.under(at.0, at.1)
+        if k >= 0 && k != g.who { g.choose(k, false) }
+    }
     if i.wheel != 0.0 { g.zoom = (g.zoom - i.wheel.clamp(-1.5, 1.5) * 0.07).clamp(0.0, 1.0) }
     g.swing(-g.pad.rx * dt * 700.0, -g.pad.ry * dt * 400.0)
     g.zoom = (g.zoom + (g.pad.lt - g.pad.rt) * dt * 0.8).clamp(0.0, 1.0)
@@ -306,9 +353,41 @@ fn Game.read(mut g: Game, dt: f32) needs { rhi.Plat } {
     g.steer = v3(x * ct - y * st, 0.0, -x * st - y * ct)
     g.run = fast
     if used {
-        if g.tour && g.who >= 0 { g.tour = false }
+        g.toured = g.tour
+        g.tour = false
         g.quiet = 0.0
-    } else { g.quiet += dt }
+    } else {
+        g.toured = false
+        g.quiet += dt
+    }
+}
+/// Pressed and let go without dragging.
+fn short(f: Finger) -> bool { std.f32.hypot(f.x - f.x0, f.y - f.y0) < 7.0 }
+/// Where a place in the world is in the picture, in pixels, and how far away.
+fn Game.seen(g: Game, p: math.Vec3) -> (f32, f32, f32) {
+    let ahead = g.focus.sub(g.eye).normalize_or_zero()
+    let side = ahead.cross(v3(0.0, 1.0, 0.0)).normalize_or_zero()
+    let up = side.cross(ahead)
+    let d = p.sub(g.eye)
+    let far = std.f32.max(d.dot(ahead), 0.01)
+    let k = g.app.h.to_f32() * 0.5 / (g.fov() * 0.5).tan() / far
+    (g.app.w.to_f32() * 0.5 + d.dot(side) * k, g.app.h.to_f32() * 0.5 - d.dot(up) * k, far)
+}
+fn Game.fov(g: Game) -> f32 { if g.who < 0 { 0.60 } else { 0.56 } }
+/// Who stands at this place of the picture, or -1.
+fn Game.under(g: Game, x: f32, y: f32) -> i32 {
+    let (best, near) = (-1i32, 1000.0f32)
+    for i in 0..g.people.len() {
+        let a = g.people[i].actor
+        let tall = a.cast.height * (if a.doing() == "sit" { 0.76 } else { 1.0 })
+        let (fx, fy, far) = g.seen(a.walker.at)
+        let (_, hy, _) = g.seen(a.walker.at.add(v3(0.0, tall, 0.0)))
+        if far > 0.5 && far < near && y > hy && y < fy && (x - fx).abs() < (fy - hy) * 0.20 {
+            best = i.to_i32()
+            near = far
+        }
+    }
+    best
 }
 fn dead(x: f32) -> f32 { if x.abs() < 0.18 { 0.0 } else { x } }
 fn Game.swing(mut g: Game, dx: f32, dy: f32) {
@@ -391,6 +470,14 @@ fn Game.panels(mut g: Game, mut d: Hud) {
     let top: f32 = if slim { 54.0 } else { 30.0 }
     if d.chip(if !g.loud { "Sound off" } else { "Sound on" }, w - edge - 88.0, top, 88.0, 30.0, false) { g.loud = !g.loud }
     d.words("Lanterns lit  ${g.lit()} / 6", w - edge - 180.0, top + 38.0, 13.0, ui.SANS, pale.alpha(0.8), .Right, 180.0)
+    if g.who < 0 && d.px >= 0.0 {
+        let k = g.under(d.px * d.s, d.py * d.s)
+        if k >= 0 {
+            let a = g.people[k.to_u64()].actor
+            let (x, y, _) = g.seen(a.walker.at.add(v3(0.0, a.cast.height * (if a.doing() == "sit" { 0.80 } else { 1.06 }), 0.0)))
+            d.words(g.people[k.to_u64()].part.name, x / d.s - 100.0, y / d.s - 26.0, 19.0, ui.SERIF, ui.rgb(AMBER), .Center, 200.0)
+        }
+    }
     // Everybody, along the bottom.
     let (cols, gap): (u32, f32) = if slim { (4, 6.0) } else { (8, 8.0) }
     let cw = std.f32.min((w - edge * 2.0 - gap * (cols - 1).to_f32()) / cols.to_f32(), 104.0)
@@ -400,7 +487,7 @@ fn Game.panels(mut g: Game, mut d: Hud) {
     for k in 0..g.people.len() {
         let (cx, cy) = ((k.to_u32() % cols).to_f32(), (k.to_u32() / cols).to_f32())
         let on = g.who == k.to_i32()
-        if d.chip(g.people[k].part.name, x0 + cx * (cw + gap), y0 + cy * 40.0, cw, 34.0, on) { g.choose(if on && !g.tour { -1 } else { k.to_i32() }, false) }
+        if d.chip(g.people[k].part.name, x0 + cx * (cw + gap), y0 + cy * 40.0, cw, 34.0, on) { g.choose(if on && !g.toured { -1 } else { k.to_i32() }, false) }
     }
     if g.who < 0 || g.tour { return }
     let i = g.who.to_u64()
@@ -454,8 +541,7 @@ fn Game.draw(mut g: Game, mut c: rhi.Cmd) needs { rhi.Host } {
     let close = g.who >= 0 && g.zoom_v < 0.45
     g.frame.post.aperture = if close { 0.012 * smooth(0.45, 0.10, g.zoom_v) } else { 0.0 }
     g.frame.post.focus = std.f32.max(g.dist - 0.10, 0.2)
-    let fov: f32 = if g.who < 0 { 0.60 } else { 0.56 }
-    g.frame.begin(g.app.w, g.app.h, t.to_f64(), gfx.Camera { eye: g.eye, target: g.focus, fov, near: 0.06 }, env, lights)
+    g.frame.begin(g.app.w, g.app.h, t.to_f64(), gfx.Camera { eye: g.eye, target: g.focus, fov: g.fov(), near: 0.06 }, env, lights)
     g.fx.upload()
     g.fx.compute(g.frame, mut c, true)
     for k in g.frame.shadows() {
@@ -482,7 +568,7 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     let c = rhi.Cmd.new()
     if !g.ready {
         // Pictures without a window wait for the whole world.
-        let many: u32 = if g.app.headless { 100000 } else { 1 }
+        let many: u32 = if g.app.headless && number("SLOW", 0.0) < 0.5 { 100000 } else { 1 }
         for _i in 0..many {
             let done = g.make() catch { cast.Bad { why } => {
                 app.log(why)
