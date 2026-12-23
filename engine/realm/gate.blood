@@ -22,6 +22,11 @@ const QUIET_MS: u64 = 2000
 /// How long a word at parting may take to arrive before the session is closed, and the session to say so.
 const GOODBYE_MS: u64 = 500
 const GONE_MS: u64 = 5000
+/// How often another address is asked whether it is them, and how long before a third one gets a turn or it is forgotten.
+const PROBE_MS: u64 = 200
+const CLAIM_MS: u64 = 1500
+/// How long a WebSocket stays open after they left it.
+const OLD_MS: u64 = 3000
 /// How long a WebSocket may be open without belonging to a visitor.
 const LOBBY_MS: u64 = 10000
 /// Who came by WebSocket has this bit in their address.
@@ -52,8 +57,12 @@ struct Guest {
     from: u64
     /// The UDP address in whose share they are counted; 0: the sockets count.
     share: u64
-    /// A WebSocket they do not use any more.
-    old: u64 = NOWHERE
+    /// Where newer packets came from than from `from`: they moved there, or somebody sent a copy. A probe tells.
+    claim: Claim = Claim {}
+    /// Ways they do not use any more, and when they left them.
+    old: Vec<(u64, u64)> = []
+    /// Probes, and where to.
+    aside: Vec<(u64, Vec<u8>)> = []
     uid: u32 = 0
     session: net.Session
     hello: Vec<u8> = []
@@ -63,6 +72,7 @@ struct Guest {
     /// When the goodbye was said; 0 while they are welcome.
     parting: u64 = 0
 }
+@derive(Copy) struct Claim { to: u64 = NOWHERE, began: u64 = 0, asked: u64 = 0 }
 struct Parcel { at: u64, from: u64, data: Vec<u8> }
 /// Turned away or lost, by reason.
 @derive(Copy) pub struct Refusals { pub full: u64 = 0, pub crowded: u64 = 0, pub by_world: u64 = 0, pub nonsense: u64 = 0, pub flooded: u64 = 0, pub slow: u64 = 0, pub silent: u64 = 0 }
@@ -143,7 +153,12 @@ fn Gate.welcome(mut g: Gate, now: u64, from: u64, move session: net.Session, hel
     g.guests.push(Guest { from, share, session, hello: hello.to_vec() })
 }
 /// A WebSocket broke. Whose it was stays in the world and may come back through another.
-fn Gate.lost(mut g: Gate, from: u64) { for v in mut g.guests { if v.from == from { v.from = NOWHERE } } }
+fn Gate.lost(mut g: Gate, from: u64) { for v in mut g.guests { v.without(from) } }
+fn Guest.without(mut v: Guest, way: u64) {
+    if v.from == way { v.from = NOWHERE }
+    if v.claim.to == way { v.claim = Claim {} }
+    v.old.retain({ o => o.0 != way })
+}
 /// Hangs up on WebSockets that have long been open and belong to nobody.
 fn Gate.sweep(mut g: Gate, now: u64) {
     let n: u64 = 0
@@ -203,7 +218,7 @@ fn Gate.admit<W: World>(mut g: Gate, mut w: W, i: u64, now: u64) {
         }
     }
 }
-/// One tick: hears everybody, lets the world take its step, and prepares what each is sent.
+/// One tick, in three parts between which `heard` may take in more: hears everybody and lets the world take its step,
 fn Gate.step<W: World>(mut g: Gate, mut w: W, now: u64) needs { std.tasks.Tasks } {
     let t0 = std.perf.now_ns()
     g.welcomes = 0
@@ -214,20 +229,27 @@ fn Gate.step<W: World>(mut g: Gate, mut w: W, now: u64) needs { std.tasks.Tasks 
     let tick = g.server.tick
     W.tick(mut w, mut g.server, tick)
     for v in g.guests { if v.uid != 0 { g.server.hurry(v.uid, SPARE_INPUTS) } }
-    let t2 = std.perf.now_ns()
+    g.spent = Phases { hear: (t1 - t0) / 1000, world: (std.perf.now_ns() - t1) / 1000 }
+}
+/// makes what each is shown,
+fn Gate.look(mut g: Gate, now: u64) needs { std.tasks.Tasks } {
+    let began = std.perf.now_ns()
     g.show()
     g.deliver(now)
-    let t3 = std.perf.now_ns()
+    g.spent.look = (std.perf.now_ns() - began) / 1000
+}
+/// and seals it, and sees who goes.
+fn Gate.finish(mut g: Gate, now: u64) needs { std.tasks.Tasks } {
+    let began = std.perf.now_ns()
     g.seal(now)
-    let t4 = std.perf.now_ns()
-    g.spent = Phases { hear: (t1 - t0) / 1000, world: (t2 - t1) / 1000, look: (t3 - t2) / 1000, seal: (t4 - t3) / 1000 }
+    g.spent.seal = (std.perf.now_ns() - began) / 1000
     // Backwards, because the last one takes the place of whoever goes.
     let n = g.guests.len()
     for back in 1..=n {
         let i = n - back
-        if g.guests[i].old != NOWHERE {
-            g.hang_up.push((g.guests[i].old, "you came back through another"))
-            g.guests[i].old = NOWHERE
+        while !g.guests[i].old.is_empty() && now > g.guests[i].old[0].1 + OLD_MS {
+            g.hang_up.push((g.guests[i].old[0].0, "you came back through another"))
+            g.guests[i].old.drop_front(1)
         }
         let parting = g.guests[i].parting
         if parting == 0 { continue }
@@ -238,15 +260,39 @@ fn Gate.step<W: World>(mut g: Gate, mut w: W, now: u64) needs { std.tasks.Tasks 
 fn Gate.seal(mut g: Gate, now: u64) needs { std.tasks.Tasks } { par.chunks(mut g.guests, TEAM) { _, mut team => for v in mut team { v.seal(now) } } }
 fn Guest.hear(mut v: Guest) {
     for p in std.mem.take(mut v.inbox) {
-        if !v.session.receive(p.at, p.data) || p.from == v.from || !v.session.newest() { continue }
-        // They moved, and only who holds the session's keys can say so.
-        if v.from & SOCKET != 0 { v.old = v.from }
-        v.from = p.from
-        v.session.moved()
+        if !v.session.receive(p.at, p.data) { continue }
+        if v.claim.asked != 0 && v.session.proven() { v.move_to(v.claim.to, p.at) }
+        if p.from == v.from || !v.session.newest() { continue }
+        // The packet is theirs, but anybody on the way can send a copy of it from elsewhere. So the way in use stays until a probe was
+        // answered, for which one must be at the new address and hold the session's keys.
+        if v.from == NOWHERE { v.move_to(p.from, p.at) } else if v.claim.to == NOWHERE || v.claim.to != p.from && p.at > v.claim.began + CLAIM_MS { v.claim = Claim { to: p.from, began: p.at, asked: 0 } }
     }
     v.inbox_bytes = 0
 }
-fn Guest.seal(mut v: Guest, now: u64) { v.session.flush(now, mut v.out) }
+fn Guest.move_to(mut v: Guest, to: u64, now: u64) {
+    v.old.retain({ o => o.0 != to })
+    if v.from & SOCKET != 0 { v.old.push((v.from, now)) }
+    v.from = to
+    v.claim = Claim {}
+    v.session.moved()
+}
+/// Asks an address that packets came from whether it is theirs.
+fn Guest.probe(mut v: Guest, now: u64) {
+    if v.claim.to == NOWHERE || now < v.claim.asked + PROBE_MS { return }
+    if now > v.claim.began + CLAIM_MS * 2 {
+        v.claim = Claim {}
+        return
+    }
+    let out: Vec<Vec<u8>> = []
+    v.session.probe(now, v.claim.asked == 0, mut out)
+    let to = v.claim.to
+    for p in move out { v.aside.push((to, p)) }
+    v.claim.asked = now
+}
+fn Guest.seal(mut v: Guest, now: u64) {
+    v.session.flush(now, mut v.out)
+    v.probe(now)
+}
 
 /// What one visitor said and how they are, in the world's thread.
 fn Gate.attend<W: World>(mut g: Gate, mut w: W, i: u64, now: u64) {
@@ -303,6 +349,7 @@ fn Gate.show(mut g: Gate) needs { std.tasks.Tasks } {
 fn Gate.remove(mut g: Gate, i: u64) {
     let (from, share) = (g.guests[i].from, g.guests[i].share)
     if from & SOCKET != 0 { g.hang_up.push((from, "goodbye")) }
+    for o in g.guests[i].old { g.hang_up.push((o.0, "goodbye")) }
     if share != 0 {
         let n = g.places.get_cloned(share) ?? 1
         if n > 1 { g.places.insert(share, n - 1) } else { let _ = g.places.remove(share) }

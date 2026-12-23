@@ -70,7 +70,7 @@ pub struct RealmDesc { game, version, port, tick_rate = 20, players = 2000, serv
 pub fn serve<W: World>(d: RealmDesc, mut w: W) -> u8     // until told to stop (SIGTERM: closes the door, saves, says goodbye); the exit status
 
 // realm/visit.blood: the player's side; native and browser
-let v = realm.Visit.open("ws://127.0.0.1:47900", key, "market", 1, hello)   // udp://… natively; wss:// in browsers
+let v = realm.Visit.open("ws://127.0.0.1:24700", key, "market", 1, hello)   // udp://… natively; wss:// in browsers
 v.pump(now); v.client.drive(mut me, id, input); v.client.sample(id); v.tell(call, data, reliable); v.mail; v.flush(now); v.state()
 ```
 How it stands in `mmo` now (`games/realm_demo` is the smallest world, `games/realm_visitor` walks in it):
