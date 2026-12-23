@@ -24,7 +24,8 @@ f.finish(mut c); let _ = c.submit()
 - **Picture**: `f.post` has exposure, local exposure, bloom, grade, vignette, grain, AO, `aperture`/`focus`, `motion_blur`, FXAA, sharpen, `scale`, and `target_ms` for dynamic resolution. The defaults are meant to look good.
 - **Your own effect**: `f.add_effect("fn effect(uv: vec2f, color: vec3f) -> vec3f {...}", hdr)`, then `f.set_effect(id, on, params)`.
 - **Culling for your own draws**: `gfx.view_of(c)` in any pass gives a `View`; ask `view.sees(centre, radius)`.
-- Timer slots 1..3 and 24..32 are taken; 4..23 are free.
+- **Behind glass**: inside the late pass and before `b.draw_late`, `if f.begin_behind(mut c, b) { …; f.end_behind(mut c) }` draws things that glass then tints, bends and blurs. Their shader keeps fragments with `p.z < bones_scene_depth.y`, the nearest glass; whatever you draw after the glass drops those. `begin_under(mut c, level)` is the same for water. `engine/vfx` does this for you.
+- Timer slots 1..3 and 24..32 are taken, 18 and 19 too once a late pass is split; the rest is free.
 
 ## Numbers
 
@@ -46,7 +47,7 @@ Extra load: 300,000 placed instances cost 0.3 + 1.7 ms in the shadow passes. 100
 ## Limits
 
 - A cell holds 128 lights. With more, a fair share is kept and brightened, which shows as faint tiles when hundreds overlap.
-- Glass bends only the opaque picture on screen; it does not show other glass bent. Skinned glass is not supported.
+- Glass bends only the opaque picture on screen, and what was drawn with `begin_behind`; it does not show other glass bent. Skinned glass is not supported.
 - AO comes from the last frame. Motion blur follows the camera only, not moving objects.
 - Out-of-focus highlights are grainy (48 samples).
 - Sky light reaches interiors unless a GI volume blocks it.
