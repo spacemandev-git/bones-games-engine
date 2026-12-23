@@ -1,0 +1,411 @@
+namespace net
+
+/// Calls used by `Server` and `Client` in `Room` mail; yours stay below.
+const CALL_SNAPSHOT: u16 = 65530
+const CALL_INPUTS: u16 = 65531
+const SENT: u64 = 64
+
+@derive(Copy) pub struct ServerDesc {
+    /// Numbers per entity, 1 to 32: positions, speeds, health, all as `quant`ised whole numbers.
+    pub fields: u64 = 8
+    /// Metres around a viewer in which entities are sent, and how much further out before they are taken away again.
+    pub radius: f32 = 80.0
+    pub margin: f32 = 10.0
+    /// Bytes per snapshot, 100 to 60000. When more has changed, near and long-neglected entities go first.
+    pub budget: u64 = 1000
+}
+/// Things and their numbers, in order of `id`.
+priv struct View { tick: u32 = 0, ids: Vec<u32> = [], kinds: Vec<u8> = [], values: Vec<i32> = [], fresh: Vec<u32> = [] }
+priv struct Viewer {
+    uid: u32
+    at: Place = Place { x: 0.0, z: 0.0 }
+    base: View = View {}
+    sent: Vec<View>
+    inputs: Vec<(u32, u64)> = []
+    /// Newest input handed to the simulation.
+    used: u32 = 0
+}
+@derive(Copy) priv struct Place { x: f32, z: f32 }
+
+/// The machine that decides. Each tick: `pull`, simulate with `input`, `put` what changed, `push`.
+/// Every viewer gets only what is near, as differences from the last snapshot they confirmed.
+pub struct Server {
+    pub desc: ServerDesc
+    pub tick: u32 = 0
+    all: View = View {}
+    places: Vec<Place> = []
+    owners: Vec<u32> = []
+    viewers: Vec<Viewer> = []
+}
+pub fn Server.new(d: ServerDesc) -> Server { Server { desc: ServerDesc { fields: std.num.clamp(d.fields, 1, 32), budget: std.num.clamp(d.budget, 100, 60000), ..d } } }
+
+fn View.find(v: View, id: u32) -> Option<u64> {
+    let i = v.place(id)
+    if i < v.ids.len() && v.ids[i] == id { .Some(i) } else { .None }
+}
+/// Where `id` is or belongs.
+fn View.place(v: View, id: u32) -> u64 {
+    let lo: u64 = 0
+    let hi = v.ids.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if v.ids[mid] < id { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+fn View.push(mut v: View, id: u32, kind: u8, values: [i32], fresh: u32) {
+    v.ids.push(id)
+    v.kinds.push(kind)
+    v.fresh.push(fresh)
+    for x in values { v.values.push(x) }
+}
+/// Adds or changes an entity. `owner` is the member whose own it is (0: nobody): they see it at any distance.
+/// `kind` is fixed for as long as the id lives. Missing fields are 0.
+pub fn Server.put(mut s: Server, id: u32, kind: u8, owner: u32, x: f32, z: f32, fields: [i32]) {
+    let i = s.all.place(id)
+    let n = s.desc.fields
+    if i == s.all.ids.len() || s.all.ids[i] != id {
+        s.all.ids.insert(i, id) catch { NotFound {} => return }
+        s.all.kinds.insert(i, kind) catch { NotFound {} => return }
+        s.places.insert(i, Place { x, z }) catch { NotFound {} => return }
+        s.owners.insert(i, owner) catch { NotFound {} => return }
+        for _ in 0..n { s.all.values.push(0) }
+        s.all.values.copy_within((i + 1) * n, i * n, (s.all.ids.len() - 1 - i) * n)
+    }
+    s.places[i] = Place { x, z }
+    s.owners[i] = owner
+    for k in 0..n { s.all.values[i * n + k] = if k < fields.len() { fields[k] } else { 0 } }
+}
+pub fn Server.remove(mut s: Server, id: u32) {
+    let .Some(i) = s.all.find(id) else { return }
+    let n = s.desc.fields
+    let _ = s.all.ids.remove(i) catch { NotFound {} => return }
+    let _ = s.all.kinds.remove(i) catch { NotFound {} => return }
+    let _ = s.places.remove(i) catch { NotFound {} => return }
+    let _ = s.owners.remove(i) catch { NotFound {} => return }
+    let left = s.all.ids.len()
+    s.all.values.copy_within(i * n, (i + 1) * n, (left - i) * n)
+    s.all.values.truncate(left * n)
+}
+pub fn Server.count(s: Server) -> u64 { s.all.ids.len() }
+
+fn Server.viewer(mut s: Server, uid: u32) -> u64 {
+    for i in 0..s.viewers.len() { if s.viewers[i].uid == uid { return i } }
+    s.viewers.push(Viewer { uid, sent: Vec.from_fn(SENT) { _ => View {} } })
+    s.viewers.len() - 1
+}
+/// Where a member looks from: the middle of what they are sent.
+pub fn Server.look(mut s: Server, uid: u32, x: f32, z: f32) {
+    let i = s.viewer(uid)
+    s.viewers[i].at = Place { x, z }
+}
+/// The member's next input, oldest first, one per tick; `None` when it is late, so repeat the last or do nothing.
+pub fn Server.input(mut s: Server, uid: u32) -> Option<u64> {
+    let i = s.viewer(uid)
+    // Never let a burst build up more than a few ticks of delay.
+    while s.viewers[i].inputs.len() > 6 { s.viewers[i].inputs.drop_front(1) }
+    if s.viewers[i].inputs.is_empty() { return .None }
+    let first = s.viewers[i].inputs[0]
+    s.viewers[i].inputs.drop_front(1)
+    s.viewers[i].used = first.0
+    .Some(first.1)
+}
+
+@derive(Copy) priv struct Change { id: u32, here: u64, there: u64, weight: f32, gone: bool }
+const NOWHERE: u64 = std.u64.MAX
+/// What to send one member now.
+pub fn Server.snapshot(mut s: Server, uid: u32) -> Vec<u8> {
+    let vi = s.viewer(uid)
+    let n = s.desc.fields
+    let at = s.viewers[vi].at
+    let base = std.mem.replace(mut s.viewers[vi].base, View {})
+    let list: Vec<Change> = []
+    let (i, j): (u64, u64) = (0, 0)
+    while i < s.all.ids.len() || j < base.ids.len() {
+        let a = if i < s.all.ids.len() { s.all.ids[i] } else { std.u32.MAX }
+        let b = if j < base.ids.len() { base.ids[j] } else { std.u32.MAX }
+        if b < a || a == b && s.all.kinds[i] != base.kinds[j] {
+            list.push(Change { id: b, here: NOWHERE, there: j, weight: 1000000.0, gone: true })
+            if b == a { i += 1 }
+            j += 1
+            continue
+        }
+        let dx = s.places[i].x - at.x
+        let dz = s.places[i].z - at.z
+        let far = (dx * dx + dz * dz).sqrt()
+        let mine = s.owners[i] == uid
+        let near = mine || far <= s.desc.radius || a == b && far <= s.desc.radius + s.desc.margin
+        let there = if a == b { j } else { NOWHERE }
+        if !near && a == b { list.push(Change { id: a, here: NOWHERE, there, weight: 1000000.0, gone: true }) } else if near {
+            let age = if a == b { s.tick - std.num.min(s.tick, base.fresh[j]) } else { 60 }
+            let changed = a != b
+            if a == b { for k in 0..n { if s.all.values[i * n + k] != base.values[j * n + k] { changed = true } } }
+            list.push(Change { id: a, here: i, there, weight: if !changed { -1.0 } else if mine { 500000.0 } else { (age + 1).to_f32() / (1.0 + 4.0 * far / s.desc.radius.max(1.0)) }, gone: false })
+        }
+        i += 1
+        if a == b { j += 1 }
+    }
+    // Weigh, take what fits, and put the choice back in order of id.
+    let order = [k for k in list if k.weight >= 0.0]
+    order.sort_by { a, b => if a.weight != b.weight { if a.weight > b.weight { .Less } else { .Greater } } else { a.id.cmp(b.id) } }
+    let taken: Vec<bool> = Vec.filled(list.len(), false)
+    let size: u64 = 16
+    for c in order {
+        size += s.cost(c, base)
+        if size > s.desc.budget && size > 80 { break }
+        let k = list.find_index { l => l.id == c.id } ?? 0
+        taken[k] = true
+    }
+    let w = Writer.new()
+    let next = View { tick: s.tick }
+    w.put(s.tick.to_u64(), 32)
+    w.put(base.tick.to_u64(), 32)
+    w.put(s.viewers[vi].used.to_u64(), 32)
+    w.put(n, 6)
+    let last: u32 = 0
+    for k in 0..list.len() {
+        let c = list[k]
+        if !taken[k] {
+            if c.there != NOWHERE { next.push(c.id, base.kinds[c.there], base.values[c.there * n..(c.there + 1) * n], base.fresh[c.there]) }
+            continue
+        }
+        w.flag(true)
+        w.varint((c.id - last).to_u64())
+        last = c.id
+        w.flag(c.gone)
+        if c.gone { continue }
+        let now = s.all.values[c.here * n..(c.here + 1) * n]
+        if c.there == NOWHERE {
+            w.flag(true)
+            w.put(s.all.kinds[c.here].to_u64(), 8)
+            for x in now { w.signed(x.to_i64()) }
+        } else {
+            w.flag(false)
+            for f in 0..n {
+                let d = now[f].to_i64() - base.values[c.there * n + f].to_i64()
+                w.flag(d != 0)
+                if d != 0 { w.signed(d) }
+            }
+        }
+        next.push(c.id, s.all.kinds[c.here], now, s.tick)
+    }
+    w.flag(false)
+    s.viewers[vi].base = base
+    s.viewers[vi].sent[s.tick.to_u64() % SENT] = next
+    w.finish()
+}
+/// About how many bytes a change takes.
+fn Server.cost(s: Server, c: Change, base: View) -> u64 {
+    if c.gone { return 2 }
+    let n = s.desc.fields
+    let bits: u64 = 12
+    for f in 0..n {
+        let was: i64 = if c.there == NOWHERE { 0 } else { base.values[c.there * n + f].to_i64() }
+        let d = zigzag(s.all.values[c.here * n + f].to_i64() - was)
+        bits += if d == 0 { 1 } else { 6 + (64 - d.leading_zeros()) * 5 / 4 }
+    }
+    bits / 8 + 1
+}
+/// Takes a client's inputs and confirmation, as `Client.report` wrote them.
+pub fn Server.hear(mut s: Server, uid: u32, data: [u8]) -> bool {
+    let d = Reader.new(data)
+    let seen = d.u32()
+    let first = d.u32()
+    let got: Vec<u64> = []
+    for _ in 0..d.upto(64) { got.push(read_input(mut d)) }
+    if d.bad || first > 0xf0000000 { return false }
+    let i = s.viewer(uid)
+    if seen > s.viewers[i].base.tick && seen <= s.tick {
+        let k = seen.to_u64() % SENT
+        if s.viewers[i].sent[k].tick == seen { s.viewers[i].base = std.mem.replace(mut s.viewers[i].sent[k], View {}) }
+    }
+    let newest = if s.viewers[i].inputs.is_empty() { s.viewers[i].used } else { s.viewers[i].inputs[s.viewers[i].inputs.len() - 1].0 }
+    for k in 0..got.len() {
+        let q = first + k.to_u32()
+        if q > newest { s.viewers[i].inputs.push((q, got[k])) }
+    }
+    true
+}
+/// Starts a tick: reads everybody's inputs from the room.
+pub fn Server.pull(mut s: Server, mut room: Room) {
+    s.tick += 1
+    for m in move std.mem.take(mut room.mail) { if m.call == CALL_INPUTS { let _ = s.hear(m.from, m.data) } else { room.mail.push(move m) } }
+    let gone = [v.uid for v in s.viewers if !room.members.any({ m => m.uid == v.uid && !m.gone })]
+    for id in gone { if s.viewers.find_index({ v => v.uid == id }) is .Some(i) { let _ = s.viewers.swap_remove(i) catch { NotFound {} => return } } }
+}
+/// Ends a tick: sends every member their snapshot. Calling it every second or third tick saves bandwidth.
+pub fn Server.push(mut s: Server, mut room: Room) {
+    let list = [m.uid for m in room.members if m.uid != room.me && m.met && !m.gone]
+    for uid in list {
+        let data = s.snapshot(uid)
+        let _ = room.tell(uid, CALL_SNAPSHOT, data, false)
+    }
+}
+
+@derive(Copy) pub struct ClientDesc {
+    /// Ticks behind the newest snapshot at which others are shown, so there is always a next one to blend towards.
+    /// Two or three times the ticks between snapshots, plus the jitter.
+    pub delay: f32 = 6.0
+    /// Changes larger than this many steps in one snapshot are jumps, not motion.
+    pub jump: i32 = 100000
+}
+/// What a client predicts for itself: one step with an input, and starting over from what the server says.
+pub trait Mover {
+    fn step(mut m: Self, input: u64);
+    fn correct(mut m: Self, fields: [i32]);
+}
+/// A machine that shows what the server decides. Each tick: `pull`, `drive` your own entity, `push`; `sample` the others.
+pub struct Client {
+    pub desc: ClientDesc
+    views: Vec<View>
+    fields: u64 = 0
+    /// Newest snapshot.
+    pub tick: u32 = 0
+    /// The moment being shown, in server ticks.
+    pub clock: f32 = 0.0
+    seq: u32 = 0
+    used: u32 = 0
+    pending: Vec<u64> = []
+    corrected: u32 = 0
+}
+pub fn Client.new(d: ClientDesc) -> Client { Client { desc: d, views: Vec.from_fn(SENT) { _ => View {} } } }
+/// Takes a `Server.snapshot`. False if it is old, malformed, or builds on one we no longer have.
+pub fn Client.read(mut c: Client, data: [u8]) -> bool {
+    let d = Reader.new(data)
+    let tick = d.u32()
+    let base = d.u32()
+    let used = d.u32()
+    let n = d.get(6)
+    if d.bad || n == 0 || n > 32 || tick <= c.tick || base >= tick || c.fields != 0 && c.fields != n { return false }
+    let old = View {}
+    if base != 0 {
+        if c.views[base.to_u64() % SENT].tick != base { return false }
+        old = c.views[base.to_u64() % SENT].clone()
+    }
+    let next = View { tick }
+    let j: u64 = 0
+    let id: u32 = 0
+    let first = true
+    while d.flag() {
+        let step = d.upto(0xffffffff)
+        if d.bad || step == 0 && !first || step + id.to_u64() > 0xffffffff || next.ids.len() > 65535 { return false }
+        first = false
+        id = (step + id.to_u64()).to_u32()
+        while j < old.ids.len() && old.ids[j] < id {
+            next.push(old.ids[j], old.kinds[j], old.values[j * n..(j + 1) * n], 0)
+            j += 1
+        }
+        let known = j < old.ids.len() && old.ids[j] == id
+        if d.flag() {
+            if known { j += 1 }
+            continue
+        }
+        let all: Vec<i32> = []
+        let kind: u8 = 0
+        if d.flag() {
+            kind = d.get(8).to_u8()
+            for _ in 0..n { all.push(small(d.signed())) }
+        } else {
+            if !known { return false }
+            kind = old.kinds[j]
+            for f in 0..n { all.push(if d.flag() { small(std.num.clamp(d.signed(), -4294967296, 4294967296) + old.values[j * n + f].to_i64()) } else { old.values[j * n + f] }) }
+        }
+        if known { j += 1 }
+        next.push(id, kind, all, 0)
+    }
+    if d.bad { return false }
+    while j < old.ids.len() {
+        next.push(old.ids[j], old.kinds[j], old.values[j * n..(j + 1) * n], 0)
+        j += 1
+    }
+    c.fields = n
+    c.tick = tick
+    if used > c.used && used <= c.seq {
+        let done = std.num.min((used - c.used).to_u64(), c.pending.len())
+        c.pending.drop_front(done)
+        c.used = used
+    }
+    c.views[tick.to_u64() % SENT] = next
+    true
+}
+fn small(v: i64) -> i32 { std.num.clamp(v, -2147483647, 2147483647).to_i32() }
+
+/// Everyone in the newest snapshot, as (id, kind).
+pub fn Client.present(c: Client) -> Vec<(u32, u8)> {
+    let v = c.views[c.tick.to_u64() % SENT]
+    let out: Vec<(u32, u8)> = []
+    for i in 0..v.ids.len() { out.push((v.ids[i], v.kinds[i])) }
+    out
+}
+/// The newest numbers of an entity.
+pub fn Client.latest(c: Client, id: u32) -> Option<Vec<i32>> {
+    let v = c.views[c.tick.to_u64() % SENT]
+    let .Some(i) = v.find(id) else { return .None }
+    .Some(v.values.slice(i * c.fields, (i + 1) * c.fields))
+}
+/// An entity's numbers at `clock`, blended between the snapshots around it. `None` when it is not there yet or any more.
+pub fn Client.sample(c: Client, id: u32) -> Option<Vec<f32>> {
+    let (before, after): (u64, u64) = (SENT, SENT)
+    for i in 0..SENT {
+        let t = c.views[i].tick
+        if t == 0 { continue }
+        if t.to_f32() <= c.clock { if before == SENT || t > c.views[before].tick { before = i } } else if after == SENT || t < c.views[after].tick { after = i }
+    }
+    if before == SENT { before = after }
+    if before == SENT { return .None }
+    if after == SENT { after = before }
+    let a = c.views[before]
+    let b = c.views[after]
+    let .Some(i) = a.find(id) else { return .None }
+    let k = b.find(id) ?? i
+    let whole = b.find(id) is .Some(_)
+    let t = if b.tick > a.tick { ((c.clock - a.tick.to_f32()) / (b.tick - a.tick).to_f32()).clamp(0.0, 1.0) } else { 0.0 }
+    let out: Vec<f32> = []
+    for f in 0..c.fields {
+        let from = a.values[i * c.fields + f]
+        let to = if whole { b.values[k * c.fields + f] } else { from }
+        let far = (to.to_i64() - from.to_i64()).abs() > c.desc.jump.to_i64()
+        out.push(if far { if t < 1.0 { from.to_f32() } else { to.to_f32() } } else { from.to_f32() + (to.to_f32() - from.to_f32()) * t })
+    }
+    .Some(out)
+}
+/// Moves the shown moment on by `ticks`, drifting towards `delay` behind the newest snapshot.
+pub fn Client.advance(mut c: Client, ticks: f32) {
+    let goal = c.tick.to_f32() - c.desc.delay
+    c.clock += ticks
+    let off = goal - c.clock
+    c.clock = if off.abs() > 30.0 { goal } else { c.clock + off * 0.05 }.max(0.0)
+}
+/// Moves your own entity at once instead of waiting for the server, and quietly corrects it when a snapshot
+/// disagrees: starts from the server's numbers and repeats every input the server has not seen.
+pub fn Client.drive<M: Mover>(mut c: Client, mut me: M, id: u32, input: u64) {
+    if c.corrected != c.tick {
+        c.corrected = c.tick
+        if c.latest(id) is .Some(f) {
+            M.correct(mut me, f)
+            for q in c.pending { M.step(mut me, q) }
+        }
+    }
+    c.seq += 1
+    c.pending.push(input)
+    if c.pending.len() > 64 {
+        c.pending.drop_front(1)
+        c.used += 1
+    }
+    M.step(mut me, input)
+}
+/// What `Server.hear` wants: the inputs it may not have, and which snapshot we hold.
+pub fn Client.report(c: Client) -> Vec<u8> {
+    let w = Writer.new()
+    w.put(c.tick.to_u64(), 32)
+    w.put((c.used + 1).to_u64(), 32)
+    w.varint(c.pending.len())
+    for q in c.pending { write_input(mut w, q) }
+    w.finish()
+}
+pub fn Client.pull(mut c: Client, mut room: Room) {
+    for m in move std.mem.take(mut room.mail) { if m.call == CALL_SNAPSHOT && m.from == room.host { let _ = c.read(m.data) } else { room.mail.push(move m) } }
+}
+pub fn Client.push(c: Client, mut room: Room) {
+    if room.host != 0 && room.host != room.me { let _ = room.tell(room.host, CALL_INPUTS, c.report(), false) }
+}

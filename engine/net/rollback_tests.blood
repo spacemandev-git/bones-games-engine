@@ -1,0 +1,231 @@
+namespace net
+
+/// Balls that push each other about: a small state where any lost or late input shows at once.
+struct Toy { at: Vec<f32>, vel: Vec<f32>, rng: Rng, score: u32 = 0, cheat: u32 = 0, ticks: u32 = 0 }
+fn toy() -> Toy { Toy { at: [0.0, 3.0, 6.0, 9.0, 12.0, 15.0, 18.0, 21.0], vel: Vec.filled(8, 0.0f32), rng: Rng { state: 9 } } }
+impl Game for Toy {
+    fn save(g: Toy, mut to: Saver) {
+        to.f32s(g.at)
+        to.f32s(g.vel)
+        to.u64(g.rng.state)
+        to.u32(g.score)
+        to.u32(g.ticks)
+    }
+    fn load(mut g: Toy, mut from: Loader) {
+        for i in 0..8u64 { g.at[i] = from.f32() }
+        for i in 0..8u64 { g.vel[i] = from.f32() }
+        g.rng = Rng { state: from.u64() }
+        g.score = from.u32()
+        g.ticks = from.u32()
+    }
+    fn tick(mut g: Toy, inputs: [Input]) {
+        g.ticks += 1
+        for i in 0..inputs.len() {
+            if !inputs[i].here {
+                g.vel[i] = 0.0
+                continue
+            }
+            let push = (inputs[i].bits & 15).to_f32() - 7.0
+            g.vel[i] = g.vel[i] * 0.97 + push * 0.01
+            g.at[i] += g.vel[i]
+            if inputs[i].bits & 16 != 0 { g.at[i] += g.rng.unit() - 0.5 }
+            for j in 0..inputs.len() {
+                let d = g.at[i] - g.at[j]
+                if i != j && d.abs() < 1.0 {
+                    g.vel[i] += d * 0.1
+                    g.vel[j] -= d * 0.1
+                    g.score += 1
+                }
+            }
+        }
+        if g.cheat != 0 && g.ticks == g.cheat { g.at[2] += 0.001 }
+    }
+}
+struct Node { r: Rollback, game: Toy, peers: Vec<Peer>, dead: bool = false, rng: Rng, held: u64 = 0 }
+struct World { nodes: Vec<Node>, sea: SimNet, frame: u64 = 0, seq: u32 = 1 }
+
+fn world(count: u64, players: u64, w: Weather, seed: u64, d: RollbackDesc) -> World {
+    let nodes: Vec<Node> = []
+    for i in 0..count {
+        let r = Rollback.new(RollbackDesc { players, ..d }, if i < players { i } else { NO_SLOT })
+        for s in 0..std.num.min(count, players) { r.seat(s) }
+        r.authority = i == 0
+        let peers: Vec<Peer> = []
+        for j in 0..count {
+            let p = Peer.new(if j < players { j } else { NO_SLOT })
+            p.authority = j == 0
+            peers.push(p)
+        }
+        nodes.push(Node { r, game: toy(), peers, rng: Rng { state: seed * 100 + i } })
+    }
+    World { nodes, sea: SimNet.new(w, seed) }
+}
+fn World.run(mut w: World, frames: u64) {
+    let n = w.nodes.len()
+    for _ in 0..frames {
+        w.frame += 1
+        let now = w.frame * 16
+        while w.sea.arrive(now) is .Some(k) {
+            let to = k.to
+            let from = k.from
+            if w.nodes[to].dead { continue }
+            let seq = std.bytes.load_u32_le(k.data, 0)
+            let node = std.mem.replace(mut w.nodes[to], blank())
+            assert node.r.read(mut node.peers[from], seq, w.sea.weather.latency.to_f32() * 2.0, k.data[4..])
+            w.nodes[to] = node
+        }
+        for i in 0..n {
+            let node = std.mem.replace(mut w.nodes[i], blank())
+            if !node.dead {
+                if node.rng.below(9) == 0 { node.held = node.rng.below(32) }
+                let _ = node.r.advance(mut node.game, node.held)
+                let others: Vec<Peer> = []
+                for j in 0..n { if j != i && !node_dead(w, j) { others.push(node.peers[j].clone()) } }
+                node.r.decide(others)
+                for j in 0..n {
+                    if j == i { continue }
+                    node.r.compare(mut node.peers[j])
+                    let out = Writer.new()
+                    out.put(w.seq.to_u64(), 32)
+                    w.seq += 1
+                    node.r.write(mut node.peers[j], mut out)
+                    w.sea.send(now, i, j, out.finish())
+                }
+            }
+            w.nodes[i] = node
+        }
+    }
+}
+fn node_dead(w: World, j: u64) -> bool { w.nodes[j].dead }
+fn blank() -> Node { Node { r: Rollback.new(RollbackDesc {}, 0), game: toy(), peers: [], rng: Rng { state: 0 } } }
+/// Every living node agrees on every tick both have confirmed, and got at least `least` ticks far.
+fn World.check_same(w: World, least: u32) {
+    let a = w.nodes[0].r.confirmed
+    for n in w.nodes { if !n.dead {
+        assert n.r.confirmed >= least
+        a = std.num.min(a, n.r.confirmed)
+        for p in n.peers { assert p.differs is .None }
+    } }
+    for t in a - std.num.min(a, 600)..=a {
+        let .Some(h) = w.nodes[0].r.hash_at(t) else { continue }
+        for n in w.nodes { if !n.dead { if n.r.hash_at(t) is .Some(k) { assert k == h } } }
+    }
+}
+
+test "everyone ends in the same state on any network" (seed: u64) {
+    let r = Rng { state: seed + 3 }
+    let players = 2 + r.below(7)
+    let sky = Weather { latency: r.below(90).to_u32(), jitter: r.below(60).to_u32(), loss: r.unit() * 20.0, repeat: r.unit() * 10.0 }
+    let w = world(players, players, sky, seed, RollbackDesc { delay: r.below(4).to_u32(), max_prediction: 12 })
+    w.run(1500)
+    w.check_same(500)
+    assert w.nodes[0].r.stats.deepest <= 12
+}
+test "a calm network never rolls back when the delay covers it" {
+    let w = world(2, 2, Weather { latency: 16 }, 1, RollbackDesc { delay: 3 })
+    w.run(600)
+    w.check_same(590)
+    assert w.nodes[0].r.stats.rollbacks == 0 && w.nodes[1].r.stats.rollbacks == 0
+}
+test "the match survives a player vanishing" (seed: u64) {
+    let w = world(4, 4, Weather { latency: 40, jitter: 30, loss: 10.0 }, seed, RollbackDesc {})
+    w.run(300)
+    w.nodes[2].dead = true
+    w.run(60)
+    let stuck = w.nodes[1].r.confirmed
+    w.nodes[0].r.freeze(2)
+    w.run(300)
+    w.check_same(stuck + 200)
+    assert !w.nodes[1].r.seated(2) && w.nodes[1].r.seated(3)
+    assert !w.nodes[1].r.dropped()
+}
+test "joining late: watch, catch up, then play" (seed: u64) {
+    let w = world(3, 4, Weather { latency: 50, jitter: 20, loss: 5.0 }, seed, RollbackDesc {})
+    w.run(400)
+    let r = Rollback.new(RollbackDesc { players: 4 }, NO_SLOT)
+    let peers: Vec<Peer> = [Peer.new(0), Peer.new(1), Peer.new(2), Peer.new(NO_SLOT)]
+    peers[0].authority = true
+    let g = toy()
+    let .Some(snap) = w.nodes[0].r.snapshot() else { return }
+    assert r.restore(mut g, snap)
+    for i in 0..3u64 { w.nodes[i].peers.push(Peer.new(NO_SLOT)) }
+    w.nodes.push(Node { r, game: g, peers, rng: Rng { state: 5 } })
+    w.run(200)
+    w.check_same(500)
+    assert w.nodes[0].r.admit(3, 20) && !w.nodes[0].r.admit(3, 20)
+    w.nodes[3].r.me = 3
+    for i in 0..3u64 { w.nodes[i].peers[3].slot = 3 }
+    w.run(300)
+    w.check_same(800)
+    assert w.nodes[1].r.seated(3)
+    assert w.nodes[1].game.vel[3] != 0.0
+}
+test "a difference is traced to its first tick" {
+    let w = world(2, 4, Weather { latency: 30, loss: 5.0 }, 4, RollbackDesc {})
+    w.nodes[1].game.cheat = 333
+    w.run(500)
+    let found: u64 = 0
+    for i in 0..2u64 { if w.nodes[i].peers[1 - i].differs is .Some(_) { found += 1 } }
+    assert found == 2
+    let hashes = w.nodes[1].r.write_hashes()
+    let .Some(m) = w.nodes[0].r.first_difference(hashes) else {
+        assert false
+        return
+    }
+    assert m.tick == 333 && m.mine != m.theirs
+}
+/// Forgets to save one field.
+@derive(Copy) struct Leaky { a: u32 = 0, b: u32 = 0 }
+impl Game for Leaky {
+    fn save(g: Leaky, mut to: Saver) {
+        to.u32(7)
+        to.u32(g.a)
+    }
+    fn load(mut g: Leaky, mut from: Loader) {
+        let _ = from.u32()
+        g.a = from.u32()
+    }
+    fn tick(mut g: Leaky, inputs: [Input]) {
+        g.b += 1
+        g.a += g.b + inputs.len().to_u32()
+    }
+}
+test "the sync test names the tick and byte that differ" {
+    let good = Rollback.new(RollbackDesc { players: 1, sync_test: 6 }, 0)
+    good.seat(0)
+    good.authority = true
+    let g = toy()
+    for i in 0..300u64 { assert good.advance(mut g, i & 31) }
+    assert good.broken is .None && good.confirmed > 290
+    let r = Rollback.new(RollbackDesc { players: 1, sync_test: 6 }, 0)
+    r.seat(0)
+    r.authority = true
+    let l = Leaky {}
+    for _ in 0..10u64 { let _ = r.advance(mut l, 0) }
+    let .Some(m) = r.broken else {
+        assert false
+        return
+    }
+    assert m.byte == 4 && m.tick == 1
+}
+test "hostile payloads neither trap nor break a match" (seed: u64) {
+    let w = world(2, 4, Weather { latency: 10 }, seed, RollbackDesc {})
+    w.run(100)
+    let rng = Rng { state: seed }
+    let node = std.mem.replace(mut w.nodes[0], blank())
+    let good = Writer.new()
+    node.r.write(mut node.peers[1], mut good)
+    let base = good.finish()
+    for i in 0..600u64 {
+        let junk = if i % 2 == 0 { base.clone() } else { Vec.filled(rng.below(200), 0u8) }
+        for _ in 0..1 + rng.below(6) { if junk.len() > 0 { junk[rng.below(junk.len())] = (rng.next() & 255).to_u8() } }
+        let p = Peer.new(rng.below(4))
+        p.authority = rng.below(2) == 0
+        let _ = node.r.read(mut p, 1, 10.0, junk)
+        let _ = node.r.first_difference(junk)
+        let _ = node.r.advance(mut node.game, 3)
+        node.r.compare(mut p)
+        let out = Writer.new()
+        node.r.write(mut p, mut out)
+    }
+}

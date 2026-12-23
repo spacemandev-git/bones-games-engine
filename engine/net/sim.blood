@@ -1,0 +1,62 @@
+namespace net
+
+/// How bad a pretend network is.
+@derive(Copy) pub struct Weather {
+    /// One way, milliseconds.
+    pub latency: u32 = 0
+    /// Up to this many more milliseconds, different for every packet, so packets overtake each other.
+    pub jitter: u32 = 0
+    /// Percent.
+    pub loss: f32 = 0.0
+    pub repeat: f32 = 0.0
+}
+/// Reads "120 20 5 1": round trip ms, jitter ms, loss %, repeats %. Missing numbers are 0.
+pub fn Weather.parse(text: str) -> Weather {
+    let n: [f64; 4] = [0.0; 4]
+    let i: u64 = 0
+    for p in text.replace(",", " ").split(" ") {
+        if p.is_empty() || i == 4 { continue }
+        n[i] = (std.num.parse_f64(p) ?? 0.0).clamp(0.0, 10000.0)
+        i += 1
+    }
+    Weather { latency: (n[0] / 2.0).to_u32(), jitter: n[1].to_u32(), loss: n[2].to_f32(), repeat: n[3].to_f32() }
+}
+priv struct Flight { due: u64, order: u64, from: u64, to: u64, data: Vec<u8> }
+
+/// A pretend network between numbered addresses, the same every time for the same seed. Tests run on it, and the
+/// transports put their packets through one to act out a slow connection.
+pub struct SimNet {
+    pub weather: Weather
+    rng: Rng
+    order: u64 = 0
+    flights: Vec<Flight> = []
+    pub sent: u64 = 0
+    pub lost: u64 = 0
+}
+pub fn SimNet.new(weather: Weather, seed: u64) -> SimNet { SimNet { weather, rng: Rng { state: seed } } }
+pub fn SimNet.send(mut n: SimNet, now: u64, from: u64, to: u64, data: [u8]) {
+    n.sent += 1
+    if n.rng.unit() * 100.0 < n.weather.loss {
+        n.lost += 1
+        return
+    }
+    let copies: u64 = if n.rng.unit() * 100.0 < n.weather.repeat { 2 } else { 1 }
+    for _ in 0..copies {
+        let due = now + n.weather.latency.to_u64() + n.rng.below(n.weather.jitter.to_u64() + 1)
+        n.order += 1
+        n.flights.push(Flight { due, order: n.order, from, to, data: copy(data) })
+    }
+}
+/// The next packet that has arrived by `now`, if any.
+pub fn SimNet.arrive(mut n: SimNet, now: u64) -> Option<Packet> {
+    let best = n.flights.len()
+    for i in 0..n.flights.len() {
+        if n.flights[i].due > now { continue }
+        if best == n.flights.len() || (n.flights[i].due, n.flights[i].order) < (n.flights[best].due, n.flights[best].order) { best = i }
+    }
+    if best == n.flights.len() { return .None }
+    let f = n.flights.swap_remove(best) catch { std.NotFound { .. } => return .None }
+    .Some(Packet { from: f.from, to: f.to, data: f.data })
+}
+/// A packet with the transport's own addresses. `to` 0 means everyone who might be in the room.
+pub struct Packet { pub from: u64 = 0, pub to: u64 = 0, pub data: Vec<u8> }

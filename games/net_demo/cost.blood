@@ -1,0 +1,107 @@
+/// Prints what the netcode costs, for the tables in the READMEs: `BONES_COST=1 build/net_demo`.
+namespace net_demo
+
+/// A game that is nothing but state.
+priv struct Lump { data: Vec<f32> }
+impl net.Game for Lump {
+    fn save(g: Lump, mut to: net.Saver) { to.f32s(g.data) }
+    fn load(mut g: Lump, mut from: net.Loader) { for x in mut g.data { x = from.f32() } }
+    fn tick(mut g: Lump, inputs: [net.Input]) { g.data[0] += inputs[0].bits.to_f32() }
+}
+fn ms_since(from: u64) -> f64 { (std.perf.now_ns() - from).to_f64() / 1000000.0 }
+
+/// Milliseconds per tick when every tick rolls back `depth` ticks: the best of several runs.
+fn rollback_ms<G: net.Game>(mut g: G, depth: u32) -> f64 {
+    let r = net.Rollback.new(net.RollbackDesc { players: 1, delay: 0, sync_test: depth }, 0)
+    r.seat(0)
+    let best: f64 = 1000000.0
+    for _ in 0..8u32 {
+        let t = std.perf.now_ns()
+        for i in 0..60u64 { let _ = r.advance(mut g, i & 7) }
+        best = best.min(ms_since(t) / 60.0)
+    }
+    best
+}
+/// `n` machines play the arena over a pretend network for 40 seconds.
+fn match_cost(n: u64, lag: str) needs { rhi.Plat } {
+    let sea = net.SimNet.new(net.Weather.parse(lag), 3)
+    let rooms: Vec<net.Room> = []
+    let games: Vec<Arena> = []
+    for i in 0..n {
+        let desc = net.RoomDesc { rollback: net.RollbackDesc { players: n, hold: HOLD } }
+        rooms.push(if i == 0 { net.Room.host(move desc, "ABC234", 1, 0) } else { net.Room.join(move desc, "ABC234", i + 1, 0) })
+        games.push(Arena.new(2))
+    }
+    let dice = net.Rng { state: 8 }
+    let held: Vec<u64> = Vec.filled(n, 0u64)
+    let bytes: u64 = 0
+    let packets: u64 = 0
+    let spent: f64 = 0.0
+    for f in 0..2700u64 {
+        let now = f * 1000 / 60
+        if f == 300 { let _ = rooms[0].start(2) }
+        let t = std.perf.now_ns()
+        while sea.arrive(now) is .Some(p) { for i in 0..n { if p.from != i + 1 && (p.to == 0 || p.to == i + 1) { rooms[i].receive(now, p.from, p.data) } } }
+        for i in 0..n {
+            if dice.below(12) == 0 { held[i] = pack(dice.unit() * 2.0 - 1.0, dice.unit() * 2.0 - 1.0, dice.below(3) == 0) }
+            rooms[i].update(now)
+            let _ = rooms[i].step(mut games[i], 1.0 / 60.0, held[i])
+            rooms[i].flush(now)
+            for p in std.mem.take(mut rooms[i].out) {
+                if f >= 300 {
+                    bytes += p.data.len() + 28
+                    packets += 1
+                }
+                sea.send(now, i + 1, p.to, p.data)
+            }
+        }
+        if f >= 300 { spent += ms_since(t) }
+    }
+    let frames = 2400.0 * n.to_f64()
+    let s = rooms[0].roll.stats
+    let same = true
+    let at = rooms[0].roll.confirmed - 60
+    for r in rooms { same = same && r.roll.hash_at(at) == rooms[0].roll.hash_at(at) }
+    app.log("$n players, '$lag': ${bytes.to_f64() / 40.0 / n.to_f64() / 1024.0} KB/s up each with UDP headers, ${packets.to_f64() / 40.0 / n.to_f64()} packets/s, ${spent / frames} ms a frame each, ${s.resimulated.to_f64() / 2400.0} ticks replayed per tick, deepest ${s.deepest}, stalls ${s.stalls}, same $same")
+}
+/// 2000 things of 8 numbers, half of them moving; 32 viewers who see about 250 each.
+fn replicate_cost() needs { rhi.Plat } {
+    let s = net.Server.new(net.ServerDesc { fields: 8, radius: 70.0, budget: 1100 })
+    let clients: Vec<net.Client> = []
+    for _ in 0..32u32 { clients.push(net.Client.new(net.ClientDesc {})) }
+    let bytes: u64 = 0
+    let spent: f64 = 0.0
+    for t in 0..240u32 {
+        s.tick += 1
+        for i in 0..2000u32 {
+            let r = net.Rng { state: i.to_u64() * 77 }
+            let turn = if i % 2 == 0 { t.to_f32() * 0.05 } else { 0.0 }
+            let (x, z) = (r.unit() * 350.0 + (turn + r.unit()).sin() * 4.0, r.unit() * 350.0 + (turn + r.unit()).cos() * 4.0)
+            s.put(i + 1, 0, 0, x, z, [net.quant(x, 0.01), net.quant(z, 0.01), net.quant(turn, 0.01), 100, 3, 0, 0, i.to_i32()])
+        }
+        for v in 0..32u32 {
+            s.look(v + 1, 50.0 + (v % 6).to_f32() * 50.0, 50.0 + (v / 6).to_f32() * 50.0)
+            let from = std.perf.now_ns()
+            let data = s.snapshot(v + 1)
+            if t >= 120 {
+                spent += ms_since(from)
+                bytes += data.len()
+            }
+            let _ = clients[v.to_u64()].read(data)
+            let _ = s.hear(v + 1, clients[v.to_u64()].report())
+        }
+    }
+    let n = 120.0 * 32.0
+    app.log("replication: ${bytes.to_f64() / n} bytes and ${spent / n} ms a snapshot, ${clients[0].present().len()} of ${s.count()} things in view")
+}
+fn cost() needs { rhi.Plat } {
+    let a = Arena.new(2)
+    app.log("arena: ${rollback_ms(mut a, 1)} ms a tick at depth 1, ${rollback_ms(mut a, 8)} at depth 8")
+    for kb in [1u64, 16, 64, 256] {
+        let g = Lump { data: Vec.filled(kb * 256, 0.5f32) }
+        app.log("$kb KB of state: ${rollback_ms(mut g, 1)} ms a tick at depth 1, ${rollback_ms(mut g, 8)} at depth 8")
+    }
+    match_cost(2, "120 20 5 1")
+    match_cost(4, "120 20 5 1")
+    replicate_cost()
+}

@@ -1,0 +1,727 @@
+namespace net
+
+/// Who may meet and how they play. Everyone in a room must use the same `game` and `version`.
+pub struct RoomDesc {
+    /// Part of the key: rooms of different games never see each other.
+    pub game: str = "bones"
+    /// Raise it whenever the simulation changes; other versions are turned away with a reason.
+    pub version: u32 = 1
+    pub name: str = "player"
+    /// Rollback settings, including how many can play. The host's settings win.
+    pub rollback: RollbackDesc = RollbackDesc {}
+    /// The host simulates and sends state (`Server`, `Client`) instead of everybody simulating.
+    pub authoritative: bool = false
+    /// Only watch.
+    pub spectate: bool = false
+    /// Machines allowed in the room, players and watchers, up to 16.
+    pub members: u64 = 12
+    /// Silence after which someone counts as gone, milliseconds.
+    pub timeout: u64 = 3000
+    /// How long a slot waits for its player to come back, milliseconds.
+    pub reserve: u64 = 60000
+    /// Come back by itself after being dropped.
+    pub rejoin: bool = true
+    /// Keep this between runs to get the same slot back after a crash. 0 picks a new one.
+    pub token: u64 = 0
+}
+@derive(Copy, Eq) pub enum RoomState { Joining, Lobby, Playing, Closed }
+
+pub enum RoomEvent {
+    /// The match begins: reset your game with this seed before the next `step`.
+    Started(u64)
+    /// You came in while a match runs: `step` loads its state into your game.
+    CaughtUp(u64)
+    Joined(str)
+    Left(str)
+    /// This machine is the host now.
+    Hosting
+    /// The others went on without us. With `rejoin` it comes back by itself.
+    Dropped
+    /// The room is over for us, and why.
+    Closed(str)
+    Chat { from: str, text: str }
+    /// Two machines no longer agree. The simulation is not deterministic, or someone changed it.
+    Desync { with: str, at: Mismatch }
+}
+/// A message of your own, sent with `tell`.
+pub struct Mail { pub from: u32, pub call: u16, pub reliable: bool, pub data: Vec<u8> }
+
+pub struct Member {
+    pub uid: u32
+    pub name: str
+    /// Slot in the match, or `NO_SLOT` for a watcher.
+    pub slot: u64 = NO_SLOT
+    pub ready: bool = false
+    /// Left or silent; the slot is kept for a while.
+    pub gone: bool = false
+    pub link: Link
+    pub peer: Peer
+    who: u32
+    plays: bool
+    addr: u64
+    direct_at: u64 = 0
+    /// Proved to be alive by answering us, not merely replayed.
+    met: bool = false
+    gone_at: u64 = 0
+    /// The slot they had before they were dropped.
+    seat: u64 = NO_SLOT
+    /// The match they are in.
+    fed: u32 = 0
+    asked: bool = false
+    traced: bool = false
+}
+
+const MSG_ROSTER: u64 = 1
+const MSG_START: u64 = 2
+const MSG_READY: u64 = 3
+const MSG_CHAT: u64 = 4
+const MSG_LEAVE: u64 = 5
+const MSG_HASHES: u64 = 6
+const MSG_SNAPSHOT: u64 = 7
+const MSG_MAIL: u64 = 8
+const MSG_MATCH: u64 = 9
+const LETTER_HELLO: u64 = 1
+const LETTER_REFUSED: u64 = 2
+const LETTER_GONE: u64 = 3
+
+/// People with the same code, one of them the host, and the match they play. Pure: give it packets with `receive`,
+/// call `update` and `step` each frame, and send what `flush` leaves in `out`. `Wire` does that over a real network.
+pub struct Room {
+    pub desc: RoomDesc
+    pub code: str
+    pub key: RoomKey
+    pub me: u32
+    pub host: u32 = 0
+    pub state: RoomState = .Joining
+    /// Everyone, in order of arrival. The first one left takes over when the host goes.
+    pub members: Vec<Member> = []
+    pub events: Vec<RoomEvent> = []
+    pub mail: Vec<Mail> = []
+    pub out: Vec<Packet> = []
+    pub roll: Rollback
+    pub seed: u64 = 0
+    /// Counts matches; 0 before the first.
+    pub round: u32 = 0
+    rng: Rng
+    token: u64
+    epoch: u32 = 0
+    edition: u32 = 0
+    now: u64 = 0
+    asked_at: u64 = 0
+    joining_since: u64 = 0
+    told_gone: u64 = 0
+    wrote_at: u64 = 0
+    credit: f32 = 0.0
+    snapshot: Option<Vec<u8>> = .None
+    banned: Vec<u32> = []
+}
+
+fn Room.base(move d: RoomDesc, code: str, entropy: u64, now: u64) -> Room {
+    let rng = Rng { state: entropy }
+    let token = if d.token != 0 { d.token } else { rng.next() | 1 }
+    let key = RoomKey.new(d.game, code)
+    let me = uid(mut rng)
+    let roll = Rollback.new(d.rollback, NO_SLOT)
+    Room { desc: d, code: tidy_code(code), key, me, roll, rng, token, now, joining_since: now }
+}
+fn uid(mut r: Rng) -> u32 { (r.next() & 0x7fffffff).to_u32() | 1 }
+fn who_of(token: u64) -> u32 {
+    let b = std.bytes.Bytes.new()
+    b.push_u64_le(token)
+    std.bytes.load_u32_le(std.hash.blake3(b), 0)
+}
+/// Opens a room. Give `code` to friends; `new_code` makes one. `entropy` must be unpredictable: `Wire.entropy`.
+pub fn Room.host(move d: RoomDesc, code: str, entropy: u64, now: u64) -> Room {
+    let plays = !d.spectate
+    let name = d.name.clone()
+    let r = Room.base(move d, code, entropy, now)
+    r.host = r.me
+    r.epoch = 1
+    r.state = .Lobby
+    let me = r.member(r.me, move name, who_of(r.token), plays, 0)
+    me.met = true
+    me.slot = if plays { 0 } else { NO_SLOT }
+    r.members.push(me)
+    r
+}
+/// Looks for the room with this code and joins it.
+pub fn Room.join(move d: RoomDesc, code: str, entropy: u64, now: u64) -> Room { Room.base(move d, code, entropy, now) }
+
+fn Room.member(r: Room, id: u32, move name: str, who: u32, plays: bool, addr: u64) -> Member {
+    Member { uid: id, name, who, plays, addr, link: Link.new(r.key, r.me, id, r.now), peer: Peer.new(NO_SLOT) }
+}
+fn Room.find(r: Room, id: u32) -> Option<u64> {
+    for i in 0..r.members.len() { if r.members[i].uid == id { return .Some(i) } }
+    .None
+}
+pub fn Room.is_host(r: Room) -> bool { r.state != .Joining && r.host == r.me }
+/// Our place in `members`, if we are in.
+pub fn Room.mine(r: Room) -> Option<u64> { r.find(r.me) }
+/// Players and watchers present.
+pub fn Room.present(r: Room) -> u64 { r.members.fold(0u64) { n, m => if m.met && !m.gone { n + 1 } else { n } } }
+/// Everyone taking up a place, including those still arriving.
+fn Room.crowd(r: Room) -> u64 { r.members.fold(0u64) { n, m => if m.gone { n } else { n + 1 } } }
+/// Everyone who plays has said ready. The host does not need to.
+pub fn Room.all_ready(r: Room) -> bool {
+    for m in r.members { if m.met && !m.gone && m.plays && !m.ready && m.uid != r.host { return false } }
+    true
+}
+
+fn note(kind: u64) -> Writer {
+    let w = Writer.new()
+    w.put(kind, 8)
+    w
+}
+/// Sends to one member, or to all when `to` is 0.
+fn Room.post(mut r: Room, to: u32, data: [u8], reliable: bool) {
+    for m in mut r.members {
+        if m.uid == r.me || m.gone || to != 0 && m.uid != to { continue }
+        let _ = m.link.send(data, reliable)
+    }
+}
+/// Sends your own message to a member (0: everyone else). `call` is yours to number your remote calls with.
+/// It arrives in `mail` over there. False when too large (8 MB reliable, 255 KB not).
+pub fn Room.tell(mut r: Room, to: u32, call: u16, data: [u8], reliable: bool) -> bool {
+    if data.len() > (if reliable { MAX_MESSAGE - 16 } else { 250000 }) { return false }
+    let w = note(MSG_MAIL)
+    w.put(call.to_u64(), 16)
+    w.blob(data)
+    r.post(to, w.finish(), reliable)
+    true
+}
+pub fn Room.chat(mut r: Room, text: str) {
+    let cut: view str = text[0..text.floor_char_boundary(std.num.min(text.len(), 400))]
+    let w = note(MSG_CHAT)
+    w.text(cut)
+    r.post(0, w.finish(), true)
+    r.events.push(.Chat { from: r.desc.name.clone(), text: cut.to_owned() })
+}
+pub fn Room.set_ready(mut r: Room, on: bool) {
+    let .Some(i) = r.mine() else { return }
+    if r.members[i].ready == on { return }
+    r.members[i].ready = on
+    if r.is_host() { r.publish() } else {
+        let w = note(MSG_READY)
+        w.flag(on)
+        r.post(r.host, w.finish(), true)
+    }
+}
+/// Says goodbye, so the others need not wait for the timeout. Flush once more after it.
+pub fn Room.leave(mut r: Room) {
+    r.post(0, note(MSG_LEAVE).finish(), true)
+    r.flush(r.now)
+    r.state = .Closed
+}
+/// Host: removes someone and keeps them out.
+pub fn Room.kick(mut r: Room, id: u32) {
+    let .Some(i) = r.find(id) else { return }
+    if !r.is_host() || id == r.me { return }
+    r.banned.push(r.members[i].who)
+    r.refuse(id, r.members[i].addr, "The host removed you from the room.")
+    r.lose(i)
+}
+/// Host: starts a match with everyone who has a slot. False when this is not the host or a match runs.
+pub fn Room.start(mut r: Room, seed: u64) -> bool {
+    if !r.is_host() || r.state != .Lobby { return false }
+    r.round += 1
+    r.publish()
+    let w = note(MSG_START)
+    let mask: u64 = 0
+    for m in r.members { if m.slot < MAX_PLAYERS && m.met && !m.gone { mask |= 1u64 << m.slot } }
+    w.put(r.round.to_u64(), 32)
+    w.put(seed, 64)
+    w.put(mask, 8)
+    r.post(0, w.finish(), true)
+    r.begin(seed, mask)
+    true
+}
+/// Host: ends the match and brings everyone back to the lobby.
+pub fn Room.stop(mut r: Room) {
+    if !r.is_host() || r.state != .Playing { return }
+    r.state = .Lobby
+    for m in mut r.members { m.ready = false }
+    r.publish()
+}
+fn Room.begin(mut r: Room, seed: u64, mask: u64) {
+    let slot = if r.mine() is .Some(i) { r.members[i].slot } else { NO_SLOT }
+    r.roll = Rollback.new(r.desc.rollback, slot)
+    r.roll.authority = r.is_host()
+    for s in 0..MAX_PLAYERS { if (mask >> s) & 1 == 1 { r.roll.seat(s) } }
+    r.seed = seed
+    r.state = .Playing
+    r.credit = 0.0
+    r.snapshot = .None
+    for m in mut r.members {
+        m.peer = Peer.new(m.slot)
+        m.fed = r.round
+        m.traced = false
+        m.peer.authority = m.uid == r.host
+    }
+    r.events.push(.Started(seed))
+}
+
+/// Host: tells everyone who is here.
+fn Room.publish(mut r: Room) {
+    r.edition += 1
+    let w = note(MSG_ROSTER)
+    w.put(r.epoch.to_u64(), 32)
+    w.put(r.edition.to_u64(), 32)
+    w.put(r.me.to_u64(), 32)
+    w.put(r.round.to_u64(), 32)
+    w.flag(r.state == .Playing)
+    let d = r.desc.rollback
+    w.put(d.players, 4)
+    w.put(d.delay.to_u64(), 4)
+    w.put(d.max_prediction.to_u64(), 5)
+    w.put(d.hold, 64)
+    w.varint(r.members.fold(0u64) { n, m => if m.met { n + 1 } else { n } })
+    for m in r.members {
+        if !m.met { continue }
+        w.put(m.uid.to_u64(), 32)
+        w.put(m.who.to_u64(), 32)
+        w.put(m.addr, 64)
+        w.put(m.slot, 8)
+        w.flag(m.ready)
+        w.flag(m.gone)
+        w.flag(m.plays)
+        w.text(m.name)
+    }
+    r.post(0, w.finish(), true)
+}
+priv struct Entry { uid: u32, who: u32, addr: u64, slot: u64, ready: bool, gone: bool, plays: bool, name: str }
+fn Room.take_roster(mut r: Room, from: u32, mut d: Reader) {
+    let epoch = d.u32()
+    let edition = d.u32()
+    let host = d.u32()
+    let round = d.u32()
+    let playing = d.flag()
+    let roll = RollbackDesc { players: d.get(4), delay: d.get(4).to_u32(), max_prediction: d.get(5).to_u32(), hold: d.get(64), ..r.desc.rollback }
+    let list: Vec<Entry> = []
+    for _ in 0..d.upto(16) { list.push(Entry { uid: d.u32(), who: d.u32(), addr: d.get(64), slot: d.get(8), ready: d.flag(), gone: d.flag(), plays: d.flag(), name: d.text(64) }) }
+    if d.bad || host != from || epoch < r.epoch || epoch == r.epoch && (host != r.host && r.host != 0 && host > r.host || host == r.host && edition <= r.edition) { return }
+    let here = false
+    for e in list { if e.uid == r.me && !e.gone { here = true } }
+    if !here { return }
+    r.epoch = epoch
+    r.edition = edition
+    r.host = host
+    r.desc.rollback = roll
+    if r.state == .Joining { r.state = .Lobby }
+    r.roll.authority = false
+    let old = std.mem.take(mut r.members)
+    for e in list {
+        let at = old.find_index { m => m.uid == e.uid }
+        let known = at is .Some(_)
+        let m = if at is .Some(i) { old.swap_remove(i) catch { std.NotFound { .. } => r.member(e.uid, "", 0, false, 0) } } else { r.member(e.uid, "", 0, false, e.addr) }
+        if e.uid == r.host && !known { m.addr = e.addr }
+        if !e.gone && e.uid != r.me && !known { r.events.push(.Joined(e.name.clone())) }
+        if e.gone && !m.gone && known { r.events.push(.Left(e.name.clone())) }
+        m.name = e.name.clone()
+        m.who = e.who
+        m.plays = e.plays
+        m.ready = e.ready
+        m.gone = e.gone
+        m.slot = if e.slot < MAX_PLAYERS { e.slot } else { NO_SLOT }
+        m.met = true
+        m.peer.slot = m.slot
+        m.peer.authority = e.uid == host
+        if e.uid == r.me && r.state == .Playing && r.roll.me != m.slot { r.roll.me = m.slot }
+        r.members.push(m)
+    }
+    if r.state == .Playing && !playing {
+        r.state = .Lobby
+        r.round = round
+    }
+    if r.desc.authoritative && r.state == .Lobby && playing {
+        r.round = round
+        r.state = .Playing
+        r.events.push(.CaughtUp(0))
+    }
+}
+
+/// A packet from the transport address `from`.
+pub fn Room.receive(mut r: Room, now: u64, from: u64, packet: [u8]) {
+    r.now = std.num.max(r.now, now)
+    if r.state == .Closed { return }
+    let .Some(e) = open(r.key, packet) else { return }
+    if e.from == r.me { return }
+    if e.seq == 0 {
+        r.take_letter(from, e, body(packet))
+        return
+    }
+    if e.to != r.me {
+        // Someone cannot reach a member directly: pass it on unopened.
+        if r.is_host() { if r.find(e.to) is .Some(i) { if !r.members[i].gone { r.out.push(Packet { to: r.members[i].addr, data: copy(packet) }) } } }
+        return
+    }
+    if r.state == .Joining && r.find(e.from).is_none() && r.members.len() < 4 {
+        let m = r.member(e.from, "", 0, false, from)
+        r.members.push(m)
+    }
+    let .Some(i) = r.find(e.from) else {
+        r.say_gone(e.from, from)
+        return
+    }
+    if r.members[i].gone {
+        r.say_gone(e.from, from)
+        return
+    }
+    if !r.members[i].link.receive(r.now, e, packet) { return }
+    let host_addr = if r.find(r.host) is .Some(h) { r.members[h].addr } else { 0 }
+    if from != host_addr || e.from == r.host {
+        r.members[i].addr = from
+        r.members[i].direct_at = r.now
+    }
+    let inbox = std.mem.take(mut r.members[i].link.inbox)
+    if r.is_host() && !r.members[i].met { r.welcome(i) }
+    for m in inbox { r.take_message(e.from, m) }
+}
+fn Room.say_gone(mut r: Room, id: u32, addr: u64) {
+    if r.state == .Joining || r.now < r.told_gone + 200 { return }
+    r.told_gone = r.now
+    let w = note(LETTER_GONE)
+    w.put(r.epoch.to_u64(), 32)
+    r.out.push(Packet { to: addr, data: letter(r.key, r.me, id, w.finish()) })
+}
+fn Room.refuse(mut r: Room, id: u32, addr: u64, why: str) {
+    let w = note(LETTER_REFUSED)
+    w.text(why)
+    r.out.push(Packet { to: addr, data: letter(r.key, r.me, id, w.finish()) })
+}
+fn Room.take_letter(mut r: Room, from: u64, e: Envelope, content: [u8]) {
+    let d = Reader.new(content)
+    let kind = d.get(8)
+    if kind == LETTER_REFUSED && e.to == r.me && (r.state == .Joining || e.from == r.host) {
+        let why = d.text(300)
+        if d.bad { return }
+        r.close(move why)
+    } else if kind == LETTER_GONE && e.to == r.me && r.state != .Joining {
+        let epoch = d.u32()
+        let .Some(i) = r.find(e.from) else { return }
+        if d.bad || epoch < r.epoch || epoch == r.epoch && r.members[i].uid != r.host { return }
+        r.dropped()
+    } else if kind == LETTER_HELLO && r.is_host() {
+        if e.protocol != PROTOCOL {
+            r.refuse(e.from, from, "This room speaks network protocol ${PROTOCOL}, you speak ${e.protocol}. Install the same version of the game.")
+            return
+        }
+        let version = d.u32()
+        let token = d.get(64)
+        let plays = d.flag()
+        let name = d.text(64)
+        if d.bad || r.find(e.from) is .Some(_) { return }
+        let who = who_of(token)
+        if version != r.desc.version {
+            r.refuse(e.from, from, "The host plays version ${r.desc.version} of this game, you have ${version}. Install the same version.")
+        } else if r.banned.contains(who) {
+            r.refuse(e.from, from, "The host removed you from the room.")
+        } else if r.crowd() >= std.num.clamp(r.desc.members, 1, 16) {
+            r.refuse(e.from, from, "The room is full.")
+        } else {
+            let m = r.member(e.from, move name, who, plays, from)
+            r.members.push(m)
+        }
+    }
+}
+/// Host: someone who said hello also answers, so they are really there.
+fn Room.welcome(mut r: Room, i: u64) {
+    r.members[i].met = true
+    let who = r.members[i].who
+    let back = r.members.find_index { m => m.who == who && m.met && m.uid != r.members[i].uid }
+    let at = i
+    let seat = NO_SLOT
+    if back is .Some(b) {
+        // The same person again: their old entry goes, their slot stays theirs.
+        seat = r.members[b].slot
+        if r.state == .Playing { r.roll.freeze(seat) }
+        let _ = r.members.try_remove(b)
+        if b < at { at -= 1 }
+    }
+    if (r.state == .Lobby || r.desc.authoritative) && r.members[at].plays { r.members[at].slot = if seat != NO_SLOT { seat } else { r.free_slot() } }
+    r.members[at].seat = seat
+    r.members[at].fed = 0
+    r.members[at].peer = Peer.new(NO_SLOT)
+    r.events.push(.Joined(r.members[at].name.clone()))
+    r.publish()
+}
+fn Room.free_slot(r: Room) -> u64 {
+    for s in 0..std.num.min(r.desc.rollback.players, MAX_PLAYERS) {
+        let taken = false
+        for m in r.members { if m.slot == s { taken = true } }
+        if !taken { return s }
+    }
+    NO_SLOT
+}
+/// A member left or fell silent.
+fn Room.lose(mut r: Room, i: u64) {
+    if r.members[i].gone { return }
+    r.members[i].gone = true
+    r.members[i].gone_at = r.now
+    if r.members[i].met { r.events.push(.Left(r.members[i].name.clone())) }
+    if r.is_host() {
+        if r.state == .Playing { r.roll.freeze(r.members[i].slot) }
+        r.publish()
+    }
+}
+fn Room.close(mut r: Room, move why: str) {
+    r.state = .Closed
+    r.events.push(.Closed(why))
+}
+/// The others went on without us.
+fn Room.dropped(mut r: Room) {
+    r.events.push(.Dropped)
+    if !r.desc.rejoin {
+        r.close("The connection was lost for too long.")
+        return
+    }
+    r.me = uid(mut r.rng)
+    r.state = .Joining
+    r.host = 0
+    r.epoch = 0
+    r.edition = 0
+    r.round = 0
+    r.members.clear()
+    r.joining_since = r.now
+    r.asked_at = 0
+}
+
+fn Room.take_message(mut r: Room, from: u32, m: Message) {
+    let d = Reader.new(m.data)
+    let kind = d.get(8)
+    let .Some(i) = r.find(from) else { return }
+    if kind == MSG_MATCH {
+        if r.state != .Playing || r.snapshot is .Some(_) || d.u32() != r.round { return }
+        let rtt = r.members[i].link.rtt
+        let _ = r.roll.read(mut r.members[i].peer, m.seq, rtt, m.data[5..])
+        return
+    }
+    if kind == MSG_MAIL {
+        let call = d.get(16).to_u16()
+        let data = d.blob(MAX_MESSAGE)
+        if !d.bad && r.mail.len() < 4096 { r.mail.push(Mail { from, call, reliable: m.reliable, data }) }
+        return
+    }
+    if !m.reliable { return }
+    if kind == MSG_ROSTER {
+        r.take_roster(from, mut d)
+    } else if kind == MSG_CHAT {
+        let text = d.text(400)
+        if !d.bad { r.events.push(.Chat { from: r.members[i].name.clone(), text }) }
+    } else if kind == MSG_LEAVE {
+        r.lose(i)
+        if from == r.host { r.succeed() }
+    } else if kind == MSG_READY && r.is_host() {
+        r.members[i].ready = d.flag()
+        r.publish()
+    } else if kind == MSG_START && from == r.host {
+        let round = d.u32()
+        let seed = d.get(64)
+        let mask = d.get(8)
+        if d.bad || round <= r.round { return }
+        r.round = round
+        r.begin(seed, mask)
+    } else if kind == MSG_SNAPSHOT && from == r.host {
+        let round = d.u32()
+        let seed = d.get(64)
+        let data = d.blob(MAX_MESSAGE)
+        if d.bad || r.state == .Playing { return }
+        r.round = round
+        r.begin(seed, 0)
+        r.events.truncate(r.events.len() - 1)
+        r.roll.me = NO_SLOT
+        r.snapshot = .Some(data)
+        r.events.push(.CaughtUp(seed))
+    } else if kind == MSG_HASHES && r.state == .Playing {
+        if r.members[i].traced { return }
+        if r.roll.first_difference(d.blob(MAX_MESSAGE)) is .Some(at) {
+            r.members[i].traced = true
+            r.events.push(.Desync { with: r.members[i].name.clone(), at })
+            let w = note(MSG_HASHES)
+            w.blob(r.roll.write_hashes())
+            r.post(from, w.finish(), true)
+        }
+    }
+}
+/// The host is gone: the first member left takes over.
+fn Room.succeed(mut r: Room) {
+    for m in r.members {
+        if m.gone || !m.met || m.uid == r.host { continue }
+        if m.uid != r.me {
+            if r.now < m.link.last_heard + r.desc.timeout { return }
+            continue
+        }
+        let old = r.host
+        r.host = r.me
+        r.epoch += 1
+        r.edition = 0
+        r.roll.authority = true
+        r.events.push(.Hosting)
+        for m in mut r.members {
+            m.peer.authority = m.uid == r.me
+            m.fed = r.round
+            if m.uid == old {
+                if m.gone { m.gone_at = r.now }
+                m.gone = true
+            }
+            if m.gone && r.state == .Playing { r.roll.freeze(m.slot) }
+        }
+        r.publish()
+        return
+    }
+}
+
+/// Once a frame, after the packets are in: greetings, timeouts, seats for late arrivals.
+pub fn Room.update(mut r: Room, now: u64) {
+    let gap = now - std.num.min(now, r.now)
+    r.now = std.num.max(r.now, now)
+    if r.state == .Closed { return }
+    if r.state == .Joining {
+        if r.now >= r.asked_at + 400 || r.asked_at == 0 {
+            r.asked_at = std.num.max(r.now, 1)
+            let w = note(LETTER_HELLO)
+            w.put(r.desc.version.to_u64(), 32)
+            w.put(r.token, 64)
+            w.flag(!r.desc.spectate)
+            w.text(r.desc.name[0..r.desc.name.floor_char_boundary(std.num.min(r.desc.name.len(), 40))])
+            r.out.push(Packet { to: 0, data: letter(r.key, r.me, 0, w.finish()) })
+        }
+        return
+    }
+    // After a long pause of our own the silence is ours, not theirs.
+    if gap > 1000 { for m in mut r.members { m.link.last_heard = std.num.max(m.link.last_heard, r.now - r.desc.timeout / 2) } }
+    if !r.is_host() { if r.find(r.host) is .Some(h) { if r.members[h].gone { r.succeed() } } }
+    let i: u64 = 0
+    while i < r.members.len() {
+        let m = r.members[i]
+        let silent = m.uid != r.me && !m.gone && r.now > m.link.last_heard + r.desc.timeout
+        let id = m.uid
+        let met = m.met
+        let expired = m.gone && r.now > m.gone_at + r.desc.reserve && !(m.slot < MAX_PLAYERS && r.state == .Playing && r.roll.frozen >> m.slot.to_u32() & 1 == 1)
+        if silent && r.is_host() && !met || expired && r.is_host() {
+            let _ = r.members.try_remove(i)
+            if met { r.publish() }
+            continue
+        }
+        if silent && r.is_host() { r.lose(i) }
+        if silent && id == r.host {
+            r.succeed()
+            if r.is_host() { r.events.push(.Left(r.members[i].name.clone())) }
+        }
+        i += 1
+    }
+    if r.is_host() && r.state == .Playing && !r.desc.authoritative { r.usher() }
+}
+/// Host: brings late arrivals up to date, then gives them a slot.
+fn Room.usher(mut r: Room) {
+    for i in 0..r.members.len() {
+        let m = r.members[i]
+        if m.uid == r.me || m.gone || !m.met { continue }
+        if m.fed != r.round {
+            let .Some(s) = r.roll.snapshot() else { return }
+            let w = note(MSG_SNAPSHOT)
+            w.put(r.round.to_u64(), 32)
+            w.put(r.seed, 64)
+            w.blob(s)
+            let _ = r.members[i].link.send(w.finish(), true)
+            r.members[i].fed = r.round
+            r.members[i].asked = false
+            continue
+        }
+        if m.slot != NO_SLOT || !m.plays || !m.peer.heard || m.peer.tick + 20 < r.roll.tick { continue }
+        let back = if m.seat != NO_SLOT && !r.members.any({ o => o.slot == m.seat }) { m.seat } else { r.free_slot() }
+        if back == NO_SLOT { continue }
+        let notice = 20 + (m.link.rtt / 16.0).to_u32()
+        if r.roll.admit(back, notice) {
+            r.members[i].slot = back
+            r.members[i].peer.slot = back
+            r.publish()
+        }
+    }
+}
+
+/// Runs the match up to now: `dt` is the time since the last call in seconds, `input` this machine's input. Returns
+/// how many new ticks ran. Games that render between ticks can blend with `fraction`.
+pub fn Room.step<G: Game>(mut r: Room, mut g: G, dt: f32, input: u64) -> u32 {
+    if r.state != .Playing || r.desc.authoritative { return 0 }
+    if std.mem.replace(mut r.snapshot, Option<Vec<u8>>.None) is .Some(s) {
+        if !r.roll.restore(mut g, s) {
+            r.close("The host sent a game state this version cannot read.")
+            return 0
+        }
+    }
+    let peers: Vec<Peer> = [m.peer.clone() for m in r.members if m.uid != r.me && !m.gone]
+    r.credit = (r.credit + dt * 60.0 * r.roll.pace(peers)).min(5.0)
+    let ran: u32 = 0
+    let limit: u32 = 5
+    let behind = r.roll.me == NO_SLOT && r.roll.horizon > r.roll.tick + 12
+    if behind {
+        r.credit = 8.0
+        limit = 8
+    }
+    while r.credit >= 1.0 && ran < limit {
+        if !r.roll.advance(mut g, input) {
+            r.credit = r.credit.min(1.0)
+            break
+        }
+        r.credit -= 1.0
+        ran += 1
+    }
+    if ran == 0 { r.roll.settle(mut g) }
+    r.roll.decide(peers)
+    for i in 0..r.members.len() {
+        if r.members[i].uid == r.me || r.members[i].gone { continue }
+        r.roll.compare(mut r.members[i].peer)
+        if r.members[i].peer.differs is .Some(_) && !r.members[i].asked {
+            r.members[i].asked = true
+            let w = note(MSG_HASHES)
+            w.blob(r.roll.write_hashes())
+            let _ = r.members[i].link.send(w.finish(), true)
+        }
+    }
+    if ran > 0 || r.now >= r.wrote_at + 33 {
+        r.wrote_at = r.now
+        for i in 0..r.members.len() {
+            let m = r.members[i]
+            // Watchers get by with 20 packets a second.
+            if m.uid == r.me || m.gone || !m.met || r.is_host() && m.fed != r.round || m.slot == NO_SLOT && m.peer.wrote > 0 && r.roll.tick % 3 != 0 && r.roll.me != NO_SLOT { continue }
+            let w = note(MSG_MATCH)
+            w.put(r.round.to_u64(), 32)
+            r.roll.write(mut r.members[i].peer, mut w)
+            let _ = r.members[i].link.send(w.finish(), false)
+        }
+    }
+    ran
+}
+/// How far time has moved from the last tick towards the next, 0 to 1.
+pub fn Room.fraction(r: Room) -> f32 { r.credit.clamp(0.0, 1.0) }
+
+/// Puts everything that should go out now into `out`. Call last in the frame.
+pub fn Room.flush(mut r: Room, now: u64) {
+    r.now = std.num.max(r.now, now)
+    if r.state == .Closed { return }
+    let relay = r.find(r.host)
+    let host_addr = if relay is .Some(h) { r.members[h].addr } else { 0 }
+    let idle: u64 = if r.state == .Playing { 100 } else { 250 }
+    let packets: Vec<Vec<u8>> = []
+    for m in mut r.members {
+        if m.uid == r.me || m.gone { continue }
+        packets.clear()
+        m.link.flush(r.now, idle, mut packets)
+        let direct = r.now < m.direct_at + 2000 && m.direct_at > 0
+        let detour = !direct && r.host != r.me && m.uid != r.host && host_addr != 0
+        for p in packets {
+            if detour { r.out.push(Packet { to: host_addr, data: p.clone() }) }
+            if m.addr != 0 { r.out.push(Packet { to: m.addr, data: p.clone() }) }
+        }
+    }
+}
+
+/// One line per member for logs and debug screens.
+pub fn Room.report(r: Room) -> str {
+    let s = "room ${r.code} ${r.present()} here, tick ${r.roll.tick} confirmed ${r.roll.confirmed}, rollback deepest ${r.roll.stats.deepest}, resimulated ${r.roll.stats.resimulated}, waited ${r.roll.stats.stalls}"
+    for m in r.members {
+        if m.uid == r.me { continue }
+        s.push("\n  ${m.name} slot ${m.slot}${if m.uid == r.host { " host" } else { "" }}${if m.gone { " gone" } else { "" }} rtt ${m.link.rtt.round()} ms, loss ${(m.link.loss * 100.0).round()} %, out ${m.link.bytes_out} B, in ${m.link.bytes_in} B")
+    }
+    s
+}

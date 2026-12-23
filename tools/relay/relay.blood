@@ -1,0 +1,100 @@
+/// relay [port] [--lan]: passes packets between members of `engine/net` rooms. Listens on this machine only unless
+/// `--lan` is given, which lets anyone who can reach the port use it.
+namespace relay
+
+fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(text) }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let port: u64 = 47790
+        let lan = false
+        for a in std.os.args() {
+            let n = std.num.parse_u64(a) ?? 0
+            if a == "--lan" { lan = true } else if n > 0 && n < 65536 { port = n } else {
+                say("usage: relay [port] [--lan]")
+                return 2
+            }
+        }
+        serve(port.to_u16(), lan) catch { std.sys.IoError { .. } => {
+            say("relay: cannot listen on port ${port}. Is another relay running?")
+            return 1
+        } }
+        0
+    }
+}
+fn serve(port: u16, lan: bool) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let addr = if lan { std.sys.SocketAddr.unspecified(port) } else { std.sys.SocketAddr.localhost(port) }
+    let listener = std.sys.Net.listen(addr, std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move listener)
+    std.sys.Net.set_nonblocking(listener, true)?
+    let poll = std.sys.Poll.open()?
+    let door = std.sys.Token { raw: MAX_CLIENTS }
+    std.sys.Poll.register_fd(mut poll, std.os.Fd.borrow(listener), door, std.sys.Interest.of(.Readable))?
+    say("relay on ws://${if lan { "0.0.0.0" } else { "127.0.0.1" }}:$port")
+    let hub = Hub.new()
+    let fds: Vec<Option<std.os.Fd>> = Vec.new_linear<Option<std.os.Fd>>()
+    defer close_all(move fds)
+    for _ in 0..MAX_CLIENTS { fds.push_linear(Option<std.os.Fd>.None) }
+    let events: Vec<std.sys.PollEvent> = []
+    let waiting = false
+    while true {
+        // While someone's socket is full, look again soon.
+        let _ = std.sys.Poll.wait(mut poll, mut events, .Some(if waiting { 2000000 } else { 1000000000 }))?
+        waiting = false
+        let now = std.sys.Clock.now() / 1000000
+        for e in events {
+            if e.token.raw == MAX_CLIENTS { accept(listener, mut hub, mut fds, mut poll, now) } else { read(e.token.raw, mut hub, fds, now) }
+        }
+        for i in 0..MAX_CLIENTS {
+            if hub.clients[i].stage == .Free { continue }
+            let alive = write(i, mut hub, fds) && !hub.idle(i, now)
+            if alive && (hub.clients[i].stage != .Closing || !hub.clients[i].tx.is_empty()) {
+                waiting = waiting || !hub.clients[i].tx.is_empty()
+                continue
+            }
+            let fd = std.mem.replace(mut fds[i], Option<std.os.Fd>.None)
+            if move fd is .Some(f) {
+                std.sys.Poll.deregister_fd(mut poll, std.os.Fd.borrow(f)) catch { std.sys.IoError { .. } => say("relay: could not forget socket ${i}") }
+                std.sys.Net.close_quiet(move f)
+            }
+            hub.remove(i)
+        }
+    }
+}
+
+fn accept(listener: std.os.Fd, mut hub: Hub, mut fds: Vec<Option<std.os.Fd>>, mut poll: std.sys.Poller, now: u64) needs { std.sys.Net, std.sys.Poll } {
+    for _ in 0..64u32 {
+        let fd = std.sys.Net.accept_nonblocking(listener) catch { std.sys.IoError { .. } => return }
+        let .Some(i) = hub.enter(now) else {
+            std.sys.Net.close_quiet(move fd)
+            return
+        }
+        std.sys.Poll.register_fd(mut poll, std.os.Fd.borrow(fd), std.sys.Token { raw: i }, std.sys.Interest.of(.Readable)) catch { std.sys.IoError { .. } => {
+            hub.clients[i].stage = .Closing
+        } }
+        let old = std.mem.replace(mut fds[i], .Some(move fd))
+        if move old is .Some(f) { std.sys.Net.close_quiet(move f) }
+    }
+}
+fn read(i: u64, mut hub: Hub, fds: Vec<Option<std.os.Fd>>, now: u64) needs { std.sys.Net } {
+    if fds[i] is .Some(fd) {
+        let n = std.sys.Net.recv_upto(fd, mut hub.clients[i].rx, 65536) catch { std.sys.IoError { kind, .. } => {
+            if kind != .WouldBlock { hub.clients[i].stage = .Closing }
+            return
+        } }
+        if n == 0 { hub.clients[i].stage = .Closing } else { hub.feed(i, now) }
+    }
+}
+/// Sends what fits. False once the connection is broken.
+fn write(i: u64, mut hub: Hub, fds: Vec<Option<std.os.Fd>>) -> bool needs { std.sys.Net } {
+    if hub.clients[i].tx.is_empty() { return true }
+    if fds[i] is .Some(fd) {
+        let n = std.sys.Net.send_from(fd, hub.clients[i].tx, 0) catch { std.sys.IoError { kind, .. } => return kind == .WouldBlock }
+        hub.clients[i].tx.consume(n)
+        return true
+    }
+    false
+}
+fn close_all(move fds: Vec<Option<std.os.Fd>>) needs { std.sys.Net } {
+    for slot in move fds { if move slot is .Some(f) { std.sys.Net.close_quiet(move f) } }
+}

@@ -1,0 +1,360 @@
+namespace net
+
+/// Raise when the wire format changes. Different versions refuse each other with a clear reason.
+pub const PROTOCOL: u8 = 1
+/// Largest packet handed to a transport: fits every common link without IP fragmentation.
+pub const MTU: u64 = 1200
+/// Largest message `Link.send` accepts, and largest that arrives.
+pub const MAX_MESSAGE: u64 = 8388608
+const FRAG: u64 = 1024
+const HEAD: u64 = 14
+const TAG: u64 = 8
+const WINDOW: u32 = 256
+const RECORDS: u64 = 256
+const NEVER: u64 = std.u64.MAX
+
+/// What a room code turns into: the key that authenticates packets, and a public tag that names the room to a relay.
+@derive(Copy) pub struct RoomKey { key: [u8; 32], pub tag: u64 }
+/// Slow on purpose (a few tens of milliseconds): guessing codes from recorded packets costs that much per guess.
+pub fn RoomKey.new(game: str, code: str) -> RoomKey {
+    let salt = std.hash.blake3(std.bytes.of_str("bones net 1 ${game}"))
+    // These settings are always accepted. Were they not, the empty key stops the program below: no key, no room.
+    let k = std.crypto.argon2id(std.bytes.of_str(tidy_code(code)), salt, 8192, 2, 1, 32) ?? []
+    let key: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 { key[i] = k[i] }
+    RoomKey { key, tag: std.bytes.load_u64_le(std.hash.blake3_derive_key("bones net room tag", key), 0) }
+}
+const CODE_LETTERS: str = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+/// A six-letter room code: easy to read aloud, 30 bits.
+pub fn new_code(entropy: u64) -> str {
+    let r = Rng { state: entropy }
+    let b = std.bytes.Bytes.new()
+    for _ in 0..6u64 { b.push_byte(CODE_LETTERS.byte(r.below(32))) }
+    b.to_str() ?? "ABCDEF"
+}
+/// Upper case, without spaces and dashes, so " ab-cd ef" finds "ABCDEF".
+pub fn tidy_code(code: str) -> str {
+    let b = std.bytes.Bytes.new()
+    for c in std.bytes.of_str(code) {
+        if c >= 97 && c <= 122 { b.push_byte(c - 32) } else if c > 32 && c != 45 { b.push_byte(c) }
+    }
+    b.to_str() ?? ""
+}
+
+/// One message that arrived. Reliable ones come once and in order; the others may be lost or overtaken.
+///
+/// `seq` grows with every unreliable packet, so a reader can tell an overtaken one; 0 for reliable and split ones.
+pub struct Message { pub reliable: bool, pub seq: u32 = 0, pub data: Vec<u8> }
+
+priv struct Frag { id: u32, last: bool, data: Vec<u8>, sent_at: u64 = NEVER, acked: bool = false }
+priv struct Sent { seq: u32 = 0, at: u64 = 0, open: bool = false, frags: Vec<u32> = [] }
+priv struct Partial { id: u32, got: u64, count: u64, parts: Vec<Vec<u8>> }
+
+/// One authenticated conversation with one other machine, over any transport that loses, repeats or reorders packets.
+/// Pure: feed it packets with `receive`, collect packets with `flush`, and read `inbox`.
+pub struct Link {
+    key: RoomKey
+    pub me: u32
+    pub them: u32
+    seq: u32 = 1
+    seen: u32 = 0
+    seen_bits: u64 = 0
+    seen_at: u64 = 0
+    /// Something arrived that the other side does not know we have.
+    owe_ack: bool = false
+    pub last_heard: u64 = 0
+    last_sent: u64 = 0
+    sent: Vec<Sent>
+    /// Newest of our packets the other side has.
+    pub acked: u32 = 0
+    out: Vec<Frag> = []
+    next_frag: u32 = 0
+    window: u64 = 16
+    want: u32 = 0
+    held: Vec<Option<(bool, Vec<u8>)>>
+    build: std.bytes.Bytes
+    loose: Vec<Vec<u8>> = []
+    next_loose: u32 = 0
+    partial: Vec<Partial> = []
+    pub inbox: Vec<Message> = []
+    /// Round trip in milliseconds, smoothed.
+    pub rtt: f32 = 0.0
+    rtt_var: f32 = 30.0
+    /// Share of our packets that got lost lately, 0 to 1.
+    pub loss: f32 = 0.0
+    pub bytes_in: u64 = 0
+    pub bytes_out: u64 = 0
+    pub packets_in: u64 = 0
+    pub packets_out: u64 = 0
+    /// Packets thrown away: wrong key, repeated, malformed.
+    pub refused: u64 = 0
+}
+pub fn Link.new(key: RoomKey, me: u32, them: u32, now: u64) -> Link {
+    Link {
+        key
+        me
+        them
+        last_heard: now
+        sent: Vec.from_fn(RECORDS) { _ => Sent {} }
+        held: Vec.from_fn(WINDOW.to_u64()) { _ => Option<(bool, Vec<u8>)>.None }
+        build: std.bytes.Bytes.new()
+    }
+}
+/// Queues a message. Any size up to `MAX_MESSAGE`; longer ones are refused with false.
+/// Unreliable messages over about a packet are split, and lost whole if one part is.
+pub fn Link.send(mut l: Link, data: [u8], reliable: bool) -> bool {
+    if data.len() > (if reliable { MAX_MESSAGE } else { FRAG * 255 }) { return false }
+    if !reliable {
+        l.loose.push(copy(data))
+        return true
+    }
+    let at: u64 = 0
+    while at < data.len() || at == 0 {
+        let end = std.num.min(at + FRAG, data.len())
+        l.out.push(Frag { id: l.next_frag, last: end == data.len(), data: copy(data[at..end]) })
+        l.next_frag += 1
+        at = end
+        if end == data.len() { break }
+    }
+    true
+}
+/// Reliable bytes not yet confirmed by the other side.
+pub fn Link.pending(l: Link) -> u64 { l.out.fold(0u64) { n, f => n + f.data.len() } }
+
+/// The packet with its authentication tag added.
+priv fn seal(move p: std.bytes.Bytes, key: RoomKey) -> Vec<u8> {
+    let t = std.hash.blake3_keyed(key.key, p)
+    p.push_bytes(t[0..TAG])
+    std.bytes.Bytes.into_vec(move p)
+}
+priv fn header(me: u32, them: u32, seq: u32) -> std.bytes.Bytes {
+    let p = std.bytes.Bytes.with_capacity(MTU)
+    p.push_byte(0xb0)
+    p.push_byte(PROTOCOL)
+    p.push_u32_le(me)
+    p.push_u32_le(them)
+    p.push_u32_le(seq)
+    p
+}
+/// Who sent a packet, for whom, its number and protocol, if it was made with this room's key.
+@derive(Copy) pub struct Envelope { pub from: u32, pub to: u32, pub seq: u32, pub protocol: u8 }
+pub fn open(key: RoomKey, p: [u8]) -> Option<Envelope> {
+    let n = p.len()
+    if n < HEAD + TAG || n > MTU || p[0] != 0xb0 { return .None }
+    let t = std.hash.blake3_keyed(key.key, p[0..n - TAG])
+    let diff: u8 = 0
+    for i in 0..TAG { diff |= t[i] ^ p[n - TAG + i] }
+    if diff != 0 { return .None }
+    .Some(Envelope { from: std.bytes.load_u32_le(p, 2), to: std.bytes.load_u32_le(p, 6), seq: std.bytes.load_u32_le(p, 10), protocol: p[1] })
+}
+/// The part of an opened packet between header and tag.
+pub fn body(p: [u8]) -> [u8] { p[HEAD..p.len() - TAG] }
+/// A packet outside any link, for finding a room: `to` 0 means whoever holds the key.
+pub fn letter(key: RoomKey, me: u32, to: u32, content: [u8]) -> Vec<u8> {
+    let p = header(me, to, 0)
+    p.push_bytes(content)
+    seal(move p, key)
+}
+
+/// Takes a packet that `open` accepted and that is addressed to this link. False if it was a repeat or malformed.
+pub fn Link.receive(mut l: Link, now: u64, e: Envelope, packet: [u8]) -> bool {
+    if e.from != l.them || e.to != l.me || e.protocol != PROTOCOL || !l.fresh(e.seq) {
+        l.refused += 1
+        return false
+    }
+    l.last_heard = now
+    l.packets_in += 1
+    l.bytes_in += packet.len()
+    if e.seq == l.seen { l.seen_at = now }
+    let r = Reader.new(body(packet))
+    let low = r.get(16).to_u32()
+    let bits = if r.flag() { 0xffffffffu64 } else { r.get(32) }
+    let held = r.get(6)
+    if r.bad { return false }
+    l.on_ack(now, low, bits, held)
+    loop {
+        let kind = r.get(2)
+        if kind == 0 || r.bad { break }
+        if kind == 1 {
+            let id = r.u32()
+            let last = r.flag()
+            let data = r.blob(FRAG)
+            l.owe_ack = true
+            if r.bad { break }
+            l.take_frag(id, last, move data)
+        } else if kind == 2 {
+            let data = r.blob(MTU)
+            if r.bad { break }
+            l.inbox.push(Message { reliable: false, seq: e.seq, data })
+        } else {
+            let id = r.u32()
+            let index = r.get(8)
+            let count = r.get(8)
+            let data = r.blob(FRAG)
+            if r.bad || index >= count { break }
+            l.take_part(id, index, count, move data)
+        }
+    }
+    true
+}
+/// Whether this number is new, remembering it. Numbers over 64 behind count as repeats.
+fn Link.fresh(mut l: Link, seq: u32) -> bool {
+    if seq == 0 || seq == std.u32.MAX { return false }
+    if seq > l.seen {
+        let by = (seq - l.seen).to_u64()
+        l.seen_bits = if by > 63 { 1 } else { (l.seen_bits << by) | 1 }
+        l.seen = seq
+        return true
+    }
+    let back = (l.seen - seq).to_u64()
+    if back > 63 || (l.seen_bits >> back) & 1 == 1 { return false }
+    l.seen_bits |= 1u64 << back
+    true
+}
+fn Link.on_ack(mut l: Link, now: u64, low: u32, bits: u64, held: u64) {
+    if l.seq < 2 || low == 0 && bits == 0 { return }
+    let top = l.seq - 1
+    let back = (top + 65536 - low) & 0xffff
+    if back >= top || back >= RECORDS.to_u32() { return }
+    let ack = top - back
+    if ack > l.acked {
+        l.acked = ack
+        let s = l.sent[ack.to_u64() % RECORDS].at
+        let sample = (now - std.num.min(now, s + held)).to_f32()
+        if l.rtt == 0.0 { l.rtt = sample }
+        l.rtt_var += ((sample - l.rtt).abs() - l.rtt_var) * 0.1
+        l.rtt += (sample - l.rtt) * 0.1
+    }
+    for i in 0..32u32 {
+        if i >= ack { break }
+        let n = ack - i
+        let k = n.to_u64() % RECORDS
+        if !l.sent[k].open || l.sent[k].seq != n { continue }
+        let got = (bits >> i.to_u64()) & 1 == 1
+        // Three newer packets arrived and this one did not: it is lost.
+        if !got && i < 3 { continue }
+        l.sent[k].open = false
+        l.loss += ((if got { 0.0f32 } else { 1.0 }) - l.loss) * 0.02
+        if got { l.window = std.num.min(l.window + 1, 128) } else if !l.sent[k].frags.is_empty() { l.window = std.num.max(l.window * 3 / 4, 4) }
+        let ids = std.mem.take(mut l.sent[k].frags)
+        for id in ids {
+            if l.out.is_empty() || id < l.out[0].id { continue }
+            let j = (id - l.out[0].id).to_u64()
+            if j >= l.out.len() { continue }
+            if got { l.out[j].acked = true } else { l.out[j].sent_at = NEVER }
+        }
+    }
+    let done: u64 = 0
+    while done < l.out.len() && l.out[done].acked { done += 1 }
+    if done > 0 { l.out.drop_front(done) }
+}
+fn Link.take_frag(mut l: Link, id: u32, last: bool, move data: Vec<u8>) {
+    if id < l.want || id - l.want >= WINDOW { return }
+    l.held[(id % WINDOW).to_u64()] = .Some((last, data))
+    loop {
+        let k = (l.want % WINDOW).to_u64()
+        let got = std.mem.replace(mut l.held[k], Option<(bool, Vec<u8>)>.None)
+        let .Some(f) = got else { break }
+        l.want += 1
+        if l.build.len() + f.1.len() <= MAX_MESSAGE { l.build.push_bytes(f.1) }
+        if f.0 {
+            l.inbox.push(Message { reliable: true, data: copy(l.build) })
+            l.build.clear()
+        }
+    }
+}
+fn Link.take_part(mut l: Link, id: u32, index: u64, count: u64, move data: Vec<u8>) {
+    let at: u64 = l.partial.len()
+    for i in 0..l.partial.len() { if l.partial[i].id == id && l.partial[i].count == count { at = i } }
+    if at == l.partial.len() {
+        if at == 4 {
+            l.partial.drop_front(1)
+            at = 3
+        }
+        l.partial.push(Partial { id, got: 0, count, parts: Vec.from_fn(count) { _ => let none: Vec<u8> = []; none } })
+    }
+    if !l.partial[at].parts[index].is_empty() || data.is_empty() { return }
+    l.partial[at].parts[index] = data
+    l.partial[at].got += 1
+    if l.partial[at].got < count { return }
+    let whole = std.bytes.Bytes.new()
+    for p in l.partial[at].parts { whole.push_bytes(p) }
+    let _ = l.partial.try_remove(at)
+    l.inbox.push(Message { reliable: false, data: std.bytes.Bytes.into_vec(move whole) })
+}
+
+/// Makes the packets that should go out now and appends them to `out`: queued messages, repeats of lost
+/// reliable ones, and at least an acknowledgement every `idle_ms`.
+pub fn Link.flush(mut l: Link, now: u64, idle_ms: u64, mut out: Vec<Vec<u8>>) {
+    let resend = (l.rtt + l.rtt_var * 4.0 + 40.0).clamp(80.0, 2000.0).to_u64()
+    let busy: u64 = 0
+    let ready: Vec<u64> = []
+    for j in 0..std.num.min(l.out.len(), WINDOW.to_u64()) {
+        if l.out[j].acked { continue }
+        if busy >= l.window { break }
+        busy += 1
+        if l.out[j].sent_at == NEVER || now >= l.out[j].sent_at + resend { ready.push(j) }
+    }
+    let loose = std.mem.take(mut l.loose)
+    let li: u64 = 0
+    let part: u64 = 0
+    let ri: u64 = 0
+    let force = l.owe_ack || now >= l.last_sent + idle_ms
+    while force || li < loose.len() || ri < ready.len() {
+        force = false
+        let w = Writer.new()
+        w.put(l.seen.to_u64() & 0xffff, 16)
+        w.flag(l.seen_bits & 0xffffffff == 0xffffffff)
+        if l.seen_bits & 0xffffffff != 0xffffffff { w.put(l.seen_bits & 0xffffffff, 32) }
+        w.put(std.num.min(now - std.num.min(now, l.seen_at), 63), 6)
+        let room = MTU - HEAD - TAG - 12
+        let ids: Vec<u32> = []
+        while li < loose.len() {
+            let n = loose[li].len()
+            if n <= MTU - HEAD - TAG - 24 {
+                if w.len() + n > room { break }
+                w.put(2, 2)
+                w.blob(loose[li])
+                li += 1
+            } else {
+                let count = (n + FRAG - 1) / FRAG
+                let end = std.num.min((part + 1) * FRAG, n)
+                if w.len() + (end - part * FRAG) > room { break }
+                w.put(3, 2)
+                w.put(l.next_loose.to_u64(), 32)
+                w.put(part, 8)
+                w.put(count, 8)
+                w.blob(loose[li][part * FRAG..end])
+                part += 1
+                if part == count {
+                    part = 0
+                    li += 1
+                    l.next_loose += 1
+                }
+            }
+        }
+        while ri < ready.len() {
+            let j = ready[ri]
+            if w.len() + l.out[j].data.len() > room { break }
+            w.put(1, 2)
+            w.put(l.out[j].id.to_u64(), 32)
+            w.flag(l.out[j].last)
+            w.blob(l.out[j].data)
+            l.out[j].sent_at = now
+            ids.push(l.out[j].id)
+            ri += 1
+        }
+        w.put(0, 2)
+        let p = header(l.me, l.them, l.seq)
+        let bytes = w.finish()
+        p.push_bytes(bytes)
+        let sealed = seal(move p, l.key)
+        l.bytes_out += sealed.len()
+        l.packets_out += 1
+        l.sent[l.seq.to_u64() % RECORDS] = Sent { seq: l.seq, at: now, open: true, frags: ids }
+        l.seq += 1
+        l.last_sent = now
+        l.owe_ack = false
+        out.push(sealed)
+    }
+}

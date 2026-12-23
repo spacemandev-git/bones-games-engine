@@ -1,0 +1,169 @@
+namespace net
+
+/// The state one client believes equals the server's for everything the client is meant to see.
+fn agree(s: Server, c: Client, uid: u32) -> bool {
+    let v = s.viewers[s.viewers.find_index({ v => v.uid == uid }) ?? 0]
+    for i in 0..s.all.ids.len() {
+        let (dx, dz) = (s.places[i].x - v.at.x, s.places[i].z - v.at.z)
+        let far = (dx * dx + dz * dz).sqrt()
+        let has = c.latest(s.all.ids[i])
+        if s.owners[i] == uid || far <= s.desc.radius {
+            let .Some(f) = has else { return false }
+            if f != s.all.values.slice(i * s.desc.fields, (i + 1) * s.desc.fields) { return false }
+        } else if far > s.desc.radius + s.desc.margin && has is .Some(_) { return false }
+    }
+    for p in c.present() { if !s.all.ids.contains(p.0) { return false } }
+    true
+}
+test "clients end up with exactly what is near them" (seed: u64) {
+    let r = Rng { state: seed }
+    let s = Server.new(ServerDesc { fields: 5, radius: 40.0, budget: 200 + r.below(900) })
+    let clients = [Client.new(ClientDesc {}), Client.new(ClientDesc {})]
+    let sea = SimNet.new(Weather { latency: 50, jitter: 40, loss: 10.0, repeat: 3.0 }, seed)
+    for t in 0..700u64 {
+        s.tick += 1
+        if t < 500 {
+            for _ in 0..6u64 {
+                let id = 1 + r.below(120).to_u32()
+                if r.below(12) == 0 { s.remove(id) } else {
+                    let (x, z) = (r.unit() * 200.0 - 100.0, r.unit() * 200.0 - 100.0)
+                    s.put(id, (id & 3).to_u8(), if id == 7 { 1 } else { 0 }, x, z, [quant(x, 0.01), quant(z, 0.01), r.below(9).to_i32(), -5, (r.next() & 0x7fffffff).to_i32()])
+                }
+            }
+            s.look(1, t.to_f32() * 0.1, 0.0)
+            s.look(2, -30.0, t.to_f32() * 0.05)
+        }
+        let now = t * 16
+        while sea.arrive(now) is .Some(p) {
+            if p.to == 0 { assert s.hear(p.from.to_u32(), p.data) } else { let _ = clients[p.to - 1].read(p.data) }
+        }
+        for k in 0..2u64 {
+            let data = s.snapshot(k.to_u32() + 1)
+            assert data.len() <= s.desc.budget + 40
+            sea.send(now, 0, k + 1, data)
+            sea.send(now, k + 1, 0, clients[k].report())
+        }
+    }
+    assert agree(s, clients[0], 1) && agree(s, clients[1], 2)
+    // Nothing changes any more, so nothing but the frame around it is sent.
+    assert s.snapshot(1).len() < 16
+}
+@derive(Copy) struct Runner { x: f32 = 0.0, v: f32 = 0.0 }
+impl Mover for Runner {
+    fn step(mut m: Runner, input: u64) {
+        m.v = m.v * 0.9 + (input.to_f32() - 2.0) * 0.1
+        m.x += m.v
+    }
+    fn correct(mut m: Runner, fields: [i32]) {
+        m.x = unquant(fields[0], 0.0001)
+        m.v = unquant(fields[1], 0.0001)
+    }
+}
+test "your own entity moves at once and stays right; others glide" (seed: u64) {
+    let r = Rng { state: seed }
+    let s = Server.new(ServerDesc { fields: 2 })
+    let c = Client.new(ClientDesc { delay: 8.0 })
+    let sea = SimNet.new(Weather { latency: 60, jitter: 15, loss: 5.0 }, seed)
+    let truth = Runner {}
+    let mine = Runner {}
+    let other: f32 = 0.0
+    let last: f32 = 0.0
+    let worst: f32 = 0.0
+    let held: u64 = 2
+    let shove = false
+    for t in 0..1200u64 {
+        let now = t * 16
+        s.tick += 1
+        while sea.arrive(now) is .Some(p) { if p.to == 0 { assert s.hear(1, p.data) } else { let _ = c.read(p.data) } }
+        if s.input(1) is .Some(q) { truth.step(q) }
+        if t == 600 {
+            truth.x += 5.0
+            shove = true
+        }
+        other += 0.05
+        s.put(1, 0, 1, truth.x, 0.0, [quant(truth.x, 0.0001), quant(truth.v, 0.0001)])
+        s.put(2, 0, 0, other, 0.0, [quant(other, 0.0001), 0])
+        if t % 3 == 0 { sea.send(now, 0, 1, s.snapshot(1)) }
+        if r.below(20) == 0 { held = r.below(5) }
+        c.drive(mut mine, 1, held)
+        c.advance(1.0)
+        sea.send(now, 1, 0, c.report())
+        if t > 100 && c.sample(2) is .Some(f) {
+            let x = unquant(f[0].to_i32(), 0.0001)
+            worst = worst.max((x - last - 0.05).abs())
+            last = x
+        } else { last = other - 0.05 * 16.0 }
+        if t == 400 { worst = 0.0 }
+    }
+    assert shove
+    // Let the last inputs arrive, then both must agree.
+    for t in 1200..1300u64 {
+        let now = t * 16
+        s.tick += 1
+        while sea.arrive(now) is .Some(p) { if p.to == 0 { assert s.hear(1, p.data) } else { let _ = c.read(p.data) } }
+        if s.input(1) is .Some(q) { truth.step(q) }
+        s.put(1, 0, 1, truth.x, 0.0, [quant(truth.x, 0.0001), quant(truth.v, 0.0001)])
+        sea.send(now, 0, 1, s.snapshot(1))
+        c.drive(mut mine, 1, 2)
+        sea.send(now, 1, 0, c.report())
+    }
+    assert (mine.x - truth.x).abs() < 0.02
+    assert worst < 0.06
+}
+test "hostile snapshots and reports never trap" (seed: u64) {
+    let r = Rng { state: seed }
+    let s = Server.new(ServerDesc { fields: 3 })
+    s.tick = 5
+    s.put(4, 1, 0, 0.0, 0.0, [1, 2, 3])
+    s.put(9, 1, 0, 0.0, 0.0, [std.i32.MAX, -2, 3])
+    let good = s.snapshot(1)
+    let c = Client.new(ClientDesc {})
+    assert c.read(good)
+    let own = c.report()
+    s.tick = 6
+    let next = s.snapshot(1)
+    for i in 0..3000u64 {
+        let q = if i % 3 == 0 { good.clone() } else if i % 3 == 1 { next.clone() } else { own.clone() }
+        for _ in 0..1 + r.below(5) { q[r.below(q.len())] = (r.next() & 255).to_u8() }
+        let _ = c.read(q)
+        let _ = s.hear(1, q)
+        let _ = c.sample(4)
+        c.advance(1.0)
+        if i % 50 == 0 { let _ = s.snapshot(1) }
+    }
+}
+test "server and clients through a room" {
+    let sea = SimNet.new(Weather { latency: 30, loss: 5.0 }, 3)
+    let d = RoomDesc { game: "auth", authoritative: true }
+    let rooms = [Room.host(d.clone(), "aaaaaa", 1, 1000), Room.join(d.clone(), "aaaaaa", 2, 1000), Room.join(d.clone(), "aaaaaa", 3, 1000)]
+    let s = Server.new(ServerDesc { fields: 1 })
+    let clients = [Client.new(ClientDesc {}), Client.new(ClientDesc {}), Client.new(ClientDesc {})]
+    for t in 0..500u64 {
+        let now = 1000 + t * 16
+        while sea.arrive(now) is .Some(p) { for i in 0..3u64 { if p.from != i + 1 && (p.to == 0 || p.to == i + 1) && (i < 2 || t > 250) { rooms[i].receive(now, p.from, p.data) } } }
+        for i in 0..3u64 {
+            rooms[i].update(now)
+            if t == 100 && i == 0 { assert rooms[0].start(9) }
+            if rooms[i].state == .Playing {
+                if i == 0 {
+                    s.pull(mut rooms[0])
+                    s.put(1, 0, 0, 0.0, 0.0, [t.to_i32()])
+                    s.push(mut rooms[0])
+                } else {
+                    clients[i].pull(mut rooms[i])
+                    clients[i].push(mut rooms[i])
+                }
+            }
+            rooms[i].flush(now)
+            for p in std.mem.take(mut rooms[i].out) { sea.send(now, i + 1, p.to, p.data) }
+        }
+    }
+    for i in 1..3u64 {
+        assert rooms[i].state == .Playing
+        let .Some(f) = clients[i].latest(1) else {
+            assert false
+            return
+        }
+        assert f[0] > 480
+    }
+}

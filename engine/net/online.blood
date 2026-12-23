@@ -1,0 +1,95 @@
+namespace net
+
+fn setting(key: str) -> str needs { rhi.Plat } {
+    let v: Vec<u8> = Vec.filled(1024, 0u8)
+    let n = rhi.Plat.env(key, mut v)
+    if n <= 0 { return "" }
+    std.text.from_utf8_slice(v[0..n.to_u64()]) ?? ""
+}
+
+/// A room and its wire, set up from settings, so that any game can be tried by two processes with one command
+/// (`tools/net-two.sh`) or by opening a link. Settings, from the environment or the URL:
+///
+/// BONES_NET=host, join, or lan-host and lan-join to leave this machine. Unset: a room of one, offline.
+/// BONES_ROOM=code. BONES_RELAY=ws://address goes through a relay (always, in browsers). BONES_NAME=name.
+/// BONES_LAG="120 20 5 1": act out 120 ms round trip, up to 20 ms jitter, 5 % loss and 1 % repeats; give every machine the same.
+pub struct Online {
+    pub room: Room
+    pub wire: Option<Wire>
+    pub now: u64 = 0
+    last: f64 = 0.0
+    frame_due: f64 = 0.0
+}
+pub fn Online.open(move d: RoomDesc) -> Online needs { rhi.Net, rhi.Plat } {
+    let mode = setting("BONES_NET")
+    let name = setting("BONES_NAME")
+    if !name.is_empty() { d.name = name }
+    let code = setting("BONES_ROOM")
+    let hosting = !mode.contains("join")
+    if code.is_empty() { code = new_code(entropy()) }
+    let ms = rhi.Plat.now_ms()
+    let now = ms.to_u64()
+    let room = if hosting { Room.host(move d, code, entropy(), now) } else { Room.join(move d, code, entropy(), now) }
+    let url = setting("BONES_RELAY")
+    let wire: Option<Wire> = if mode.is_empty() { .None } else if !url.is_empty() { .Some(Wire.relay(url, room.key)) } else if mode.starts_with("lan") { Wire.lan() } else { Wire.here() }
+    if !mode.is_empty() && wire is .None { rhi.Plat.log("net: no network here. In a browser, set BONES_RELAY to a relay's address.") }
+    let sea = Weather.parse(setting("BONES_LAG"))
+    if wire is .Some(_) { rhi.Plat.log("net: ${if hosting { "hosting" } else { "looking for" }} room ${room.code}") }
+    let o = Online { room, wire, now, last: ms }
+    o.weather(sea)
+    o
+}
+/// Changes the pretended connection.
+pub fn Online.weather(mut o: Online, sea: Weather) {
+    let w = std.mem.replace(mut o.wire, Option<Wire>.None)
+    let .Some(x) = w else { return }
+    x.sea.weather = sea
+    o.wire = .Some(x)
+}
+/// First in the frame: receives. Returns the seconds since the last call, or exactly 1/60 for a headless game with
+/// no network, which keeps scripted runs repeatable. A headless game with a network is held to 60 frames a second.
+pub fn Online.begin(mut o: Online) -> f32 needs { rhi.Net, rhi.Plat } {
+    let ms = rhi.Plat.now_ms()
+    let w = std.mem.replace(mut o.wire, Option<Wire>.None)
+    let offline = w is .None
+    if w is .Some(x) {
+        if rhi.Plat.headless() != 0 && rhi.Plat.is_web() == 0 {
+            o.frame_due = (o.frame_due + 1000.0 / 60.0).max(ms - 100.0)
+            while ms < o.frame_due {
+                rhi.Net.wait(1)
+                ms = rhi.Plat.now_ms()
+            }
+        }
+        o.now = ms.to_u64()
+        x.pump(mut o.room, o.now)
+        o.wire = .Some(x)
+    } else {
+        o.now += 16
+        o.room.update(o.now)
+    }
+    let dt = ((ms - o.last) / 1000.0).clamp(0.0, 0.25).to_f32()
+    o.last = ms
+    if offline && rhi.Plat.headless() != 0 { 1.0 / 60.0 } else { dt }
+}
+/// Last in the frame: sends.
+pub fn Online.end(mut o: Online) needs { rhi.Net } {
+    let w = std.mem.replace(mut o.wire, Option<Wire>.None)
+    if w is .Some(x) {
+        x.flush(mut o.room, o.now)
+        o.wire = .Some(x)
+    } else {
+        o.room.flush(o.now)
+        o.room.out.clear()
+    }
+}
+/// Says goodbye, so nobody has to wait for a timeout.
+pub fn Online.leave(mut o: Online) needs { rhi.Net } {
+    o.room.leave()
+    // Goodbyes are not repeated once we are gone, so send a few.
+    let w = std.mem.replace(mut o.wire, Option<Wire>.None)
+    if w is .Some(x) {
+        x.sea.weather = Weather {}
+        for p in std.mem.take(mut o.room.out) { for _ in 0..3u32 { x.send(p.to, p.data) } }
+        x.close()
+    }
+}
