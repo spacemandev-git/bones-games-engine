@@ -33,3 +33,233 @@ test "every preset stands, bears itself and is made of sound pieces" {
         dbg("${p.name}: ${p.pieces.len()} pieces, $fixed fixed, ${p.bonds.len()} bonds, $hard strengthened, $tris triangles, ${p.mass()} kg, $rounds rounds, sag $sag")
     }
 }
+
+fn ground(mut w: phys.World) {
+    let s = w.box(v3(200.0, 1.0, 200.0))
+    let _ = w.add(phys.BodyDesc { shape: s, kind: .Static, pos: v3(0.0, -0.5, 0.0), ground: geo.GRASS })
+}
+fn put_up(mut w: phys.World, text: str, o: Options) -> Ruins fails { Bad } {
+    ground(mut w)
+    let r = Ruins.new(mut w, o)
+    let _ = r.add(mut w, build(text)?, V0, QI)?
+    r
+}
+fn tally(r: Ruins) -> str {
+    let n = [0u32; 6]
+    for e in r.events { n[match e.what { .Crack => 0, .Creak => 1, .Break => 2, .Fall => 3, .Land => 4, .Dust => 5 }] += 1 }
+    "crack ${n[0]} creak ${n[1]} break ${n[2]} fall ${n[3]} land ${n[4]} dust ${n[5]}"
+}
+
+/// Runs until everything is quiet, at most so many ticks; returns how many it took.
+fn wait_quiet(mut r: Ruins, mut w: phys.World, most: u32) -> u32 needs { std.tasks.Tasks } {
+    for t in 0..most {
+        r.step(mut w)
+        if !r.busy(w) { return t + 1 }
+    }
+    most
+}
+/// Whether all that stands is carried, every body is where a body can be, and the lists agree with each other.
+fn sound(r: Ruins, w: phys.World) -> bool {
+    for k in 0..r.sites.len() {
+        if r.adrift(k).len() > 0 { return false }
+        for i in 0..r.sites[k].bits.len() {
+            let s = r.sites[k].state[i]
+            if s == GONE { continue }
+            let p = r.pose(w, k, i)
+            if !p.p.is_finite() || p.p.y < -1.0 || p.p.length() > 300.0 { return false }
+            if s == LOOSE || s == FROZEN { if !w.alive(r.sites[k].body[i]) { return false } }
+            if s == GROUP { if !r.slots[r.sites[k].body[i].to_u64()].pieces.contains(i.to_u32()) { return false } }
+        }
+        for m in r.joints(w, k.to_u32(), 0.5) { if !m.is_finite() { return false } }
+    }
+    true
+}
+fn count(r: Ruins, what: Happening) -> u32 {
+    let n: u32 = 0
+    for e in r.events { if e.what == what { n += 1 } }
+    n
+}
+
+test "a hall loses two columns, groans, and comes down on that side" {
+    provide { std.tasks.PoolTasks } {
+        let w = phys.World.new()
+        let r = put_up(mut w, HALL, Options {}) catch { Bad { .. } => { assert false; return } }
+        for _i in 0..30u32 { r.step(mut w) }
+        // Whole, it is a few fixed bodies and nothing to do.
+        assert r.standing(0).0 == r.standing(0).1 && !r.busy(w) && w.stats.awake == 0 && w.stats.bodies < 24 && r.events.len() == 0
+        for z in [0.0f32, 5.0f32] { for y in [0.5f32, 1.0f32, 1.5f32, 2.0f32, 2.5f32] { let _ = r.hit(mut w, v3(0.0, y, z), math.Vec3.X.neg(), 20000.0) } }
+        let (after, _) = r.standing(0)
+        assert after < 425 && after > 410 && r.changed.len() > 0
+        let (first, creaks): (u32, u32) = (0, 0)
+        for t in 0..260u32 {
+            r.step(mut w)
+            creaks += count(r, .Creak)
+            if first == 0 && count(r, .Fall) > 0 { first = t }
+        }
+        assert first > 20 && creaks > 0
+        assert r.standing(0).0 < after - 60
+        assert sound(r, w)
+    }
+}
+test "a boulder goes through a wall and leaves the rest standing" {
+    provide { std.tasks.PoolTasks } {
+        let w = phys.World.new()
+        let r = put_up(mut w, WALL, Options {}) catch { Bad { .. } => { assert false; return } }
+        let s = w.sphere(0.5)
+        let b = w.add(phys.BodyDesc { shape: s, pos: v3(4.0, 1.2, 4.0), vel: v3(0.0, 0.0, -14.0), density: 5000.0, bullet: true })
+        let broke: u32 = 0
+        for _i in 0..50u32 {
+            r.step(mut w)
+            broke += count(r, .Break)
+        }
+        assert w.position(b).z < -1.0 && w.velocity(b).z > -10.0
+        assert broke > 5 && r.standing(0).0 > 50
+        // A pebble does nothing.
+        let before = r.standing(0).0
+        let _ = w.add(phys.BodyDesc { shape: w.sphere(0.03), pos: v3(0.6, 1.2, 1.0), vel: v3(0.0, 0.0, -8.0), density: 2500.0 })
+        for _i in 0..60u32 { r.step(mut w) }
+        assert r.standing(0).0 + 2 >= before && sound(r, w)
+    }
+}
+test "debris keeps to its budgets, and rests" {
+    provide { std.tasks.PoolTasks } {
+        for rest in [Rest.Freeze, Rest.Fade, Rest.Keep] {
+            let w = phys.World.new()
+            let r = put_up(mut w, COTTAGE, Options { live: 70, frozen: 30, slots: 6, wait: 0.5, rest }) catch { Bad { .. } => { assert false; return } }
+            assert r.blast(mut w, v3(3.2, 1.0, 2.5), 5.0, 1500000.0) > 50
+            for _i in 0..420u32 {
+                r.step(mut w)
+                let (a, b) = r.debris()
+                assert a <= 76 && b <= 30 && w.stats.bodies < 160
+            }
+            assert sound(r, w)
+            if rest is .Fade { assert r.debris().0 < 20 }
+            if rest is .Freeze { assert r.debris().1 > 10 }
+            r.remove(mut w, 0)
+            assert r.debris().0 == 0 && r.debris().1 == 0
+        }
+    }
+}
+
+/// A house is shelled for a while; a number that says how everything ended.
+fn shelled(ticks: u32) -> u64 needs { std.tasks.Tasks } {
+    let w = phys.World.new()
+    let r = put_up(mut w, COTTAGE, Options { wait: 1.0 }) catch { Bad { .. } => return 0 }
+    shell(mut r, mut w, 0, ticks)
+    print_of(mut r, mut w)
+}
+fn shell(mut r: Ruins, mut w: phys.World, from: u32, to: u32) needs { std.tasks.Tasks } {
+    for t in from..to {
+        if t == 5 { let _ = r.hit(mut w, v3(4.0, 0.8, 5.2), v3(0.0, 0.0, -1.0), 30000.0) }
+        if t == 40 { let _ = r.blast(mut w, v3(0.5, 1.0, 0.5), 3.0, 300000.0) }
+        if t == 70 { let _ = r.hit(mut w, v3(3.0, 4.0, 3.6), v3(0.0, -1.0, 0.0), 40000.0) }
+        r.step(mut w)
+    }
+}
+@overflow(wrap) fn print_of(mut r: Ruins, mut w: phys.World) -> u64 {
+    let h: u64 = 0xcbf29ce484222325
+    for b in r.snapshot(mut w) { h = (h ^ b.to_u64()) * 0x100000001b3 }
+    h
+}
+test "the same bits whatever the number of threads" {
+    let one = provide { std.tasks.Tasks.Deterministic } { shelled(150) }
+    let many = provide { std.tasks.PoolTasks } { shelled(150) }
+    assert one != 0 && one == many
+}
+test "a snapshot goes back, into the same ruins and into new ones" {
+    provide { std.tasks.PoolTasks } {
+        let w = phys.World.new()
+        let r = put_up(mut w, COTTAGE, Options { wait: 1.0 }) catch { Bad { .. } => { assert false; return } }
+        let whole = r.snapshot(mut w)
+        shell(mut r, mut w, 0, 60)
+        let s = r.snapshot(mut w)
+        shell(mut r, mut w, 60, 130)
+        let end = print_of(mut r, mut w)
+        assert r.restore(mut w, s) == ""
+        assert r.snapshot(mut w) == s && sound(r, w)
+        shell(mut r, mut w, 60, 130)
+        assert print_of(mut r, mut w) == end
+        // A machine that joins has the same plans and nothing else.
+        let w2 = phys.World.new()
+        let r2 = put_up(mut w2, COTTAGE, Options { wait: 1.0 }) catch { Bad { .. } => { assert false; return } }
+        assert r2.restore(mut w2, s) == ""
+        shell(mut r2, mut w2, 60, 130)
+        assert print_of(mut r2, mut w2) == end
+        assert r.restore(mut w, whole) == "" && r.standing(0).0 == r.standing(0).1 && !r.busy(w)
+        // Spoiled bytes are refused or harmless, never fatal.
+        let seed: u32 = 5
+        for _i in 0..60u32 {
+            let bad = s.clone()
+            let at = (dice(mut seed) * bad.len().to_f32()).to_u64() % bad.len()
+            bad[at] = (dice(mut seed) * 255.0).to_u8()
+            let _ = r.restore(mut w, bad)
+            let _ = r.restore(mut w, s[0..at])
+        }
+        assert r.restore(mut w, s) == "" && sound(r, w)
+    }
+}
+test "damage travels in a few bytes, and is built up again" {
+    provide { std.tasks.PoolTasks } {
+        let w = phys.World.new()
+        let r = put_up(mut w, COTTAGE, Options {}) catch { Bad { .. } => { assert false; return } }
+        assert r.damage(0).len() <= 3
+        shell(mut r, mut w, 0, 100)
+        let news = r.damage(0)
+        assert news.len() > 10 && news.len() < 400
+        let w2 = phys.World.new()
+        let r2 = put_up(mut w2, COTTAGE, Options {}) catch { Bad { .. } => { assert false; return } }
+        assert r2.show_damage(mut w2, 0, news, true) == ""
+        assert r2.damage(0) == news && r2.debris().0 > 10 && sound(r2, w2)
+        assert !r2.show_damage(mut w2, 0, news[0..news.len() - 2], true).is_empty()
+        assert !r2.show_damage(mut w2, 0, [3u8, 7u8], true).is_empty() && !r2.show_damage(mut w2, 7, news, true).is_empty()
+        let steps: u32 = 0
+        while r.mend(mut w, 0, 12) > 0 && steps < 400 {
+            r.step(mut w)
+            steps += 1
+        }
+        assert steps < 100
+        let _ = wait_quiet(mut r, mut w, 600)
+        assert r.standing(0).0 == r.standing(0).1 && r.damage(0).len() <= 3 && sound(r, w)
+    }
+}
+test "pieces cut elsewhere stand, break and are refused when they cannot stand" {
+    provide { std.tasks.PoolTasks } {
+        let w = phys.World.new()
+        ground(mut w)
+        let r = Ruins.new(mut w, Options {})
+        let p = Plan { name: "crate stack" }
+        let ids: Vec<u32> = []
+        for i in 0..6u32 { ids.push(p.chunk(.Wood, geo.box(v3(1.0, 0.5, 1.0)), [], v3(0.0, 0.25 + i.to_f32() * 0.5, 0.0), 0.5, i == 0)) }
+        for i in 0..5u64 { p.join(ids[i], ids[i + 1], 1.0, v3(0.0, 0.5 + i.to_f32() * 0.5, 0.0), UP) }
+        let id = r.add(mut w, p, v3(3.0, 0.0, 2.0), math.Quat.from_rotation_y(0.5)) catch { Bad { .. } => { assert false; return } }
+        assert p.model([]).meshes.len() == 1 && r.joints(w, id, 1.0).len() == 6
+        assert r.hit(mut w, v3(3.0, 1.2, 2.0), math.Vec3.X, 30000.0) > 0
+        let _ = wait_quiet(mut r, mut w, 600)
+        assert r.standing(id).0 < 6 && sound(r, w)
+        p.pieces[0].fixed = false
+        let why = ""
+        let _ = r.add(mut w, p, V0, QI) catch { Bad { what, .. } => {
+            why = what
+            0u32
+        } }
+        assert why.contains("nothing is fixed")
+    }
+}
+test "a recipe that is wrong says where and what to write" {
+    let wrong: Vec<(str, u32, str)> = [
+        ("", 0, "write something like"), ("wal stone", 1, "is not a word here; use wall"), ("wall stone from 0 0 to 5 0", 1, "high"), ("\nwall jelly from 0 0 to 5 0 high 2", 2, "stone, brick")
+        ("wall stone from 0 0 to 5 0 high tall", 1, "is not a number"), ("wall stone from 0 0 to 5 0 high 900", 1, "use 0.1 to 60"), ("door at 2", 1, "write a wall")
+        ("wall stone from 0 0 to 5 0 high 3\ndoor at 9", 2, "outside this wall"), ("floor wood from 0 0 to 4 4 up 3", 1, "rests on nothing"), ("seed x", 1, "number")
+    ]
+    for q in wrong {
+        let (line, what): (u32, str) = (99, "")
+        let _ = build(q.0) catch { Bad { line: l, what: w } => {
+            line = l
+            what = w
+            Plan {}
+        } }
+        if line != q.1 || !what.contains(q.2) { dbg("${q.0}: $line $what") }
+        assert line == q.1 && what.contains(q.2)
+    }
+    assert help().contains("bridge stone")
+}

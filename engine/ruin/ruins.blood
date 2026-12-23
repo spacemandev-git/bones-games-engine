@@ -1,0 +1,363 @@
+namespace ruin
+
+/// What happens to a loose piece that has come to rest.
+@derive(Copy, Eq) pub enum Rest {
+    /// It stays a body that can be pushed. Only the limit on live pieces takes it away.
+    Keep
+    /// It becomes part of the scenery until something is taken away beside it or something hits it hard.
+    Freeze
+    /// It shrinks away.
+    Fade
+}
+@derive(Copy) pub struct Options {
+    /// Most loose bodies that move or can be pushed, and most pieces lying as scenery. Beyond them the ones longest at rest go.
+    pub live: u32 = 260
+    pub frozen: u32 = 500
+    /// Most groups of pieces that fall in one part. When all are taken, what breaks off falls as single pieces.
+    pub slots: u32 = 48
+    pub rest: Rest = .Freeze
+    /// Seconds a piece lies still before that.
+    pub wait: f32 = 5.0
+    /// Pieces smaller than this many cubic metres only make a `Dust` event.
+    pub dust: f32 = 0.0012
+    /// Most joints looked at per tick to find where the weight goes: a limit on time that is the same on every machine.
+    pub work: u32 = 60000
+    /// Layer and mask of everything the ruins put into the world, as in `phys.BodyDesc`.
+    pub layer: u32 = 1
+    pub mask: u32 = 0xffffffff
+}
+
+@derive(Copy, Eq) pub enum Happening {
+    /// A blow left a crack; the piece still holds.
+    Crack
+    /// A joint gives slowly under too much load: time for a groan and some grit.
+    Creak
+    /// A piece came off.
+    Break
+    /// A group of pieces lost its hold and starts to fall. `volume` is that of all of them.
+    Fall
+    /// Something loose struck something, for the sound of it.
+    Land
+    /// A piece went to dust.
+    Dust
+}
+@derive(Copy) pub struct Event {
+    pub what: Happening
+    /// The structure and the piece.
+    pub id: u32
+    pub piece: u32
+    pub stuff: Stuff
+    pub pos: math.Vec3
+    /// Where the blow went, or how it moves.
+    pub dir: math.Vec3
+    /// Joules.
+    pub energy: f32
+    /// Cubic metres.
+    pub volume: f32
+}
+
+const STAND: u8 = 0
+const GROUP: u8 = 1
+const LOOSE: u8 = 2
+const FROZEN: u8 = 3
+const GONE: u8 = 4
+const NOBODY: u32 = 0xffffffff
+const TICK: f32 = 0.016666668
+
+/// What is fixed about a piece.
+@derive(Copy) struct Bit { stuff: Stuff, at: math.Vec3, rot: math.Quat, shape: u32, volume: f32, mass: f32, reach: f32, ground: bool, cell: u32 }
+/// A part of a structure that stands: one fixed body.
+struct Cell { shape: u32, body: u32, pieces: Vec<u32>, stale: bool = false }
+/// How far a piece is drawn from where it is: it eases to `to`.
+@derive(Copy) struct Drift { p: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, q: math.Quat = math.Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }, size: f32 = 1.0 }
+struct Site {
+    name: str
+    pos: math.Vec3
+    rot: math.Quat
+    seed: u32
+    bits: Vec<Bit>
+    cells: Vec<Cell>
+    truss: Truss
+    /// How it bends at rest.
+    sag: Vec<math.Vec3>
+    lean: Vec<math.Vec3>
+    /// The joints of piece i are `tie[from[i]..from[i + 1]]`.
+    tie: Vec<u32>
+    from: Vec<u32>
+    /// Joules that part each joint.
+    tough: Vec<f32>
+    state: Vec<u8>
+    /// The body of a loose or frozen piece, the slot of one in a group.
+    body: Vec<u32>
+    /// 0 sound to 1, for the look.
+    crack: Vec<f32>
+    drift: Vec<Drift>
+    /// Something happened to it since it was added.
+    touched: bool = false
+    /// Pieces left: what stands must be looked over. Then: loads are not settled, for so many ticks.
+    torn: bool = false
+    busy: bool = false
+    ticks: u32 = 0
+    /// Drifts are moving.
+    easing: bool = false
+}
+struct Slot { shape: u32, body: u32 = 0xffffffff, site: u32 = 0, pieces: Vec<u32> = [] }
+/// A loose or frozen piece, oldest first.
+@derive(Copy) struct Loose { site: u32, piece: u32, body: u32, frozen: bool = false, still: f32 = 0.0 }
+@derive(Copy) struct Pose { p: math.Vec3, q: math.Quat }
+/// What a body of the world is to us.
+@derive(Copy, Eq) enum Role { Other, Standing, Falling, Single }
+@derive(Copy) struct Owner { role: Role = Role.Other, site: u32 = 0, k: u32 = 0 }
+
+/// All structures of one `phys.World`.
+pub struct Ruins {
+    pub options: Options
+    /// What the materials are, in the order of `STUFFS`. Change them before `add`.
+    pub makes: Vec<Make>
+    /// What happened since `step` began, or since you hit something after it.
+    pub events: Vec<Event> = []
+    /// Where something that stood or lay still is different now, in the world: for `nav` and for light that is kept.
+    pub changed: Vec<math.Aabb> = []
+    sites: Vec<Site> = []
+    slots: Vec<Slot> = []
+    loose: Vec<Loose> = []
+    /// By body of the world.
+    owners: Vec<Owner> = []
+    was: Vec<Pose> = []
+    vel: Vec<math.Vec3> = []
+    spin: Vec<math.Vec3> = []
+    /// `events` and `changed` were read: the next thing that happens starts them again.
+    old: bool = false
+}
+pub fn Ruins.new(mut w: phys.World, o: Options) -> Ruins {
+    let r = Ruins { options: o, makes: makes() }
+    // Shapes to fill later, so that the world has the same shapes whatever breaks.
+    let grain = w.box(v3(0.01, 0.01, 0.01))
+    for _i in 0..o.slots { r.slots.push(Slot { shape: w.compound([phys.Part { shape: grain }]) }) }
+    r
+}
+/// Puts a structure into the world and returns its number. Its ground is at `pos`. Fails with `plan.problem()` if there is one.
+pub fn Ruins.add(mut r: Ruins, mut w: phys.World, p: Plan, pos: math.Vec3, rot: math.Quat) -> u32 fails { Bad } {
+    let bad = p.problem()
+    if !bad.is_empty() { fail say(0, bad) }
+    let plan = p.clone()
+    if plan.sag.len() != plan.pieces.len() { plan.settle(r.makes) }
+    let n = plan.pieces.len()
+    let q = rot.normalize_or_identity()
+    let s = Site {
+        name: plan.name.clone(), pos, rot: q, seed: mix(r.sites.len().to_u32() + 41), bits: [], cells: [], truss: Truss.new(plan, r.makes), sag: plan.sag.clone(), lean: plan.lean.clone(), tie: [], from: [], tough: []
+        state: Vec.filled(n, STAND), body: Vec.filled(n, NOBODY), crack: Vec.filled(n, 0.0f32), drift: Vec.filled(n, Drift {})
+    }
+    s.truss.down = q.conjugate().mul_vec3(UP.neg())
+    for k in 0..plan.bonds.len() {
+        let b = plan.bonds[k]
+        let (x, y) = (r.makes[plan.pieces[b.a.to_u64()].stuff.at()].tough, r.makes[plan.pieces[b.b.to_u64()].stuff.at()].tough)
+        let luck = s.seed + k.to_u32()
+        s.tough.push(b.area * fmin(x, y) * (0.6 + 0.8 * dice(mut luck)))
+    }
+    let ties: Vec<Vec<u32>> = [[] for _i in 0..n]
+    for k in 0..plan.bonds.len().to_u32() {
+        ties[plan.bonds[k.to_u64()].a.to_u64()].push(k)
+        ties[plan.bonds[k.to_u64()].b.to_u64()].push(k)
+    }
+    for l in ties {
+        s.from.push(s.tie.len().to_u32())
+        for k in l { s.tie.push(k) }
+    }
+    s.from.push(s.tie.len().to_u32())
+    for g in plan.pieces {
+        let m = r.makes[g.stuff.at()]
+        let reach: f32 = 0.0
+        for c in g.corners() { reach = fmax(reach, c.distance(g.at)) }
+        // A little smaller than it looks, so that neighbours start apart.
+        let shape = if g.size != V0 { w.box(g.size.sub(math.Vec3.splat(0.005)).max(math.Vec3.splat(0.01))) } else {
+            let l: Vec<math.Vec3> = [c.sub(g.at).scale(1.0 - 0.003 / reach) for c in g.points]
+            // Points in a plane have no hull: a box of about their size will do.
+            w.hull(l) ?? w.box(math.Vec3.splat(fmax(reach * 0.6, 0.02)))
+        }
+        s.bits.push(Bit { stuff: g.stuff, at: g.at, rot: if g.size != V0 { g.rot } else { QI }, shape, volume: g.volume, mass: g.volume * m.density, reach, ground: g.fixed, cell: 0 })
+    }
+    let all: Vec<u32> = [i.to_u32() for i in 0..n]
+    let lots: Vec<Vec<u32>> = []
+    let at: Vec<math.Vec3> = [b.at for b in s.bits]
+    halve(at, move all, 48, mut lots)
+    let id = r.sites.len().to_u32()
+    for l in lots {
+        let k = s.cells.len().to_u32()
+        for i in l { s.bits[i.to_u64()].cell = k }
+        let shape = w.compound(s.parts(l))
+        s.cells.push(Cell { shape, body: NOBODY, pieces: l.clone() })
+    }
+    r.sites.push(move s)
+    for k in 0..r.sites[id.to_u64()].cells.len() { r.stand(mut w, id.to_u64(), k) }
+    id
+}
+pub fn Ruins.len(r: Ruins) -> u32 { r.sites.len().to_u32() }
+/// Takes a structure and everything that fell off it out of the world. Its number stays taken.
+pub fn Ruins.remove(mut r: Ruins, mut w: phys.World, id: u32) {
+    let k = id.to_u64()
+    for c in 0..r.sites[k].cells.len() { r.drop_body(mut w, r.sites[k].cells[c].body) }
+    for i in 0..r.slots.len() { if r.slots[i].body != NOBODY && r.slots[i].site == id { r.empty(mut w, i) } }
+    for l in r.loose { if l.site == id { r.drop_body(mut w, l.body) } }
+    r.loose = [l for l in r.loose if l.site != id]
+    for i in 0..r.sites[k].state.len() { r.sites[k].state[i] = GONE }
+    for c in 0..r.sites[k].cells.len() {
+        r.sites[k].cells[c].body = NOBODY
+        r.sites[k].cells[c].pieces.clear()
+    }
+    r.sites[k].busy = false
+    r.sites[k].torn = false
+    r.sites[k].touched = true
+}
+
+/// Splits pieces into lots of at most `most` that lie together.
+fn halve(at: [math.Vec3], move l: Vec<u32>, most: u64, mut out: Vec<Vec<u32>>) {
+    if l.len() <= most {
+        l.sort()
+        out.push(move l)
+        return
+    }
+    let b = EMPTY
+    for i in l { b = widen(b, at[i.to_u64()]) }
+    let d = b.max.sub(b.min)
+    let way = if d.x >= d.y && d.x >= d.z { math.Vec3.X } else if d.y >= d.z { UP } else { math.Vec3.Z }
+    l.sort_by { i, j =>
+        let (x, y) = (at[i.to_u64()].dot(way), at[j.to_u64()].dot(way))
+        if x < y { .Less } else if x > y { .Greater } else { i.cmp(j) }
+    }
+    let half = l.len() / 2
+    halve(at, l.slice(0, half), most, mut out)
+    halve(at, l.slice(half, l.len()), most, mut out)
+}
+fn Site.parts(s: Site, l: [u32]) -> Vec<phys.Part> { [phys.Part { shape: s.bits[i.to_u64()].shape, pos: s.bits[i.to_u64()].at, rot: s.bits[i.to_u64()].rot } for i in l] }
+@inline fn Site.out(s: Site, p: math.Vec3) -> math.Vec3 { s.pos.add(s.rot.mul_vec3(p)) }
+@inline fn Site.home(s: Site, p: math.Vec3) -> math.Vec3 { s.rot.conjugate().mul_vec3(p.sub(s.pos)) }
+/// The other end of a joint.
+@inline fn Site.over(s: Site, bond: u32, i: u32) -> u32 {
+    let b = s.truss.bonds[bond.to_u64()]
+    if b.a == i { b.b } else { b.a }
+}
+/// Whether two pieces are parts of the same thing now: both standing, or both in one falling group.
+@inline fn Site.one(s: Site, i: u64, j: u64) -> bool { s.state[i] == s.state[j] && (s.state[i] == STAND || (s.state[i] == GROUP && s.body[i] == s.body[j])) }
+
+fn Ruins.own(mut r: Ruins, body: u32, o: Owner) {
+    while r.owners.len() <= body.to_u64() { r.owners.push(Owner {}) }
+    r.owners[body.to_u64()] = o
+}
+fn Ruins.owner(r: Ruins, body: u32) -> Owner { if body.to_u64() < r.owners.len() { r.owners[body.to_u64()] } else { Owner {} } }
+fn Ruins.drop_body(mut r: Ruins, mut w: phys.World, body: u32) {
+    if body == NOBODY { return }
+    if w.alive(body) { w.remove(body) }
+    r.own(body, Owner {})
+}
+/// The fixed body of a cell.
+fn Ruins.stand(mut r: Ruins, mut w: phys.World, k: u64, c: u64) {
+    let s = r.sites[k].cells[c].pieces[0].to_u64()
+    let ground = r.makes[r.sites[k].bits[s].stuff.at()].ground
+    let body = w.add(phys.BodyDesc { shape: r.sites[k].cells[c].shape, kind: .Static, pos: r.sites[k].pos, rot: r.sites[k].rot, friction: 0.7, ground, events: true, layer: r.options.layer, mask: r.options.mask })
+    r.sites[k].cells[c].body = body
+    r.own(body, Owner { role: .Standing, site: k.to_u32(), k: c.to_u32() })
+}
+fn Ruins.empty(mut r: Ruins, mut w: phys.World, slot: u64) {
+    r.drop_body(mut w, r.slots[slot].body)
+    r.slots[slot].body = NOBODY
+    r.slots[slot].pieces.clear()
+}
+fn Ruins.tell(mut r: Ruins, e: Event) {
+    r.fresh()
+    if r.events.len() < 512 { r.events.push(e) }
+}
+fn Ruins.fresh(mut r: Ruins) {
+    if !r.old { return }
+    r.old = false
+    r.events.clear()
+    r.changed.clear()
+}
+fn Ruins.note(mut r: Ruins, k: u64, l: [u32]) {
+    r.fresh()
+    let b = EMPTY
+    for i in l {
+        let (p, e) = (r.sites[k].out(r.sites[k].bits[i.to_u64()].at), r.sites[k].bits[i.to_u64()].reach)
+        b = math.Aabb { min: b.min.min(p.sub(math.Vec3.splat(e))), max: b.max.max(p.add(math.Vec3.splat(e))) }
+    }
+    if l.len() > 0 { r.changed.push(b) }
+}
+
+/// Where a piece is now.
+fn Ruins.pose(r: Ruins, w: phys.World, k: u64, i: u64) -> Pose {
+    let s = r.sites[k]
+    let b = s.bits[i]
+    let body = if s.state[i] == GROUP { r.slots[s.body[i].to_u64()].body } else { s.body[i] }
+    if s.state[i] == GROUP { return Pose { p: w.to_world(body, b.at), q: w.rotation(body).mul(b.rot) } }
+    if s.state[i] == LOOSE || s.state[i] == FROZEN { return Pose { p: w.position(body), q: w.rotation(body) } }
+    Pose { p: s.out(b.at), q: s.rot.mul(b.rot) }
+}
+/// How many pieces of a structure stand, and how many it has.
+pub fn Ruins.standing(r: Ruins, id: u32) -> (u32, u32) {
+    let n: u32 = 0
+    for x in r.sites[id.to_u64()].state { if x == STAND { n += 1 } }
+    (n, r.sites[id.to_u64()].state.len().to_u32())
+}
+/// Loose bodies and frozen pieces, for a line on the screen.
+pub fn Ruins.debris(r: Ruins) -> (u32, u32) {
+    let (a, b): (u32, u32) = (0, 0)
+    for s in r.slots { if s.body != NOBODY { a += 1 } }
+    for l in r.loose { if l.frozen { b += 1 } else { a += 1 } }
+    (a, b)
+}
+/// Whether anything is still falling, or giving way.
+pub fn Ruins.busy(r: Ruins, w: phys.World) -> bool {
+    for s in r.sites { if s.busy || s.torn { return true } }
+    for s in r.slots { if s.body != NOBODY && w.is_awake(s.body) { return true } }
+    for l in r.loose { if !l.frozen && w.is_awake(l.body) { return true } }
+    false
+}
+
+/// A matrix for each piece, for `gfx.Batch.push_skinned` with the plan's model at `math.Mat4.IDENTITY`. `blend` runs from 0, where
+/// everything was one tick ago, to 1, now. Cracked pieces sit askew and what bears too much sags: both are only for the eye.
+pub fn Ruins.joints(r: Ruins, w: phys.World, id: u32, blend: f32) -> Vec<math.Mat4> {
+    let s = r.sites[id.to_u64()]
+    let whole = math.Mat4.from_rotation_translation(s.rot, s.pos)
+    if !s.touched { return Vec.filled(s.bits.len(), whole) }
+    let out: Vec<math.Mat4> = Vec.with_capacity(s.bits.len())
+    for i in 0..s.bits.len() {
+        let (b, d) = (s.bits[i], s.drift[i])
+        if s.state[i] == STAND {
+            if d.size == 1.0 && d.p == V0 && d.q == QI && s.crack[i] == 0.0 {
+                out.push(whole)
+                continue
+            }
+            let luck = mixed(s.seed, i.to_u32())
+            // A crack opens the joints: the piece shrinks a little and turns.
+            let c = s.crack[i]
+            let a = v3(dice(mut luck) - 0.5, dice(mut luck) - 0.5, dice(mut luck) - 0.5).scale(c * 0.03 / fmax(b.reach, 0.2))
+            let q = d.q.mul(math.Quat { x: a.x, y: a.y, z: a.z, w: 1.0 }.normalize_or_identity())
+            let size = d.size * (1.0 - c * fmin(0.012 / fmax(b.reach, 0.05), 0.05))
+            out.push(whole.mul(about(b.at, b.at.add(d.p), q, size)))
+            continue
+        }
+        if s.state[i] == GONE && d.size <= 0.01 {
+            out.push(math.Mat4.from_scale(V0))
+            continue
+        }
+        // A piece that fades has no body any more: `d` holds its place in the world.
+        if s.state[i] == GONE {
+            out.push(math.Mat4.from_scale_rotation_translation(math.Vec3.splat(d.size), d.q, d.p).mul(math.Mat4.from_translation(b.at.neg())))
+            continue
+        }
+        let group = s.state[i] == GROUP
+        let body = if group { r.slots[s.body[i].to_u64()].body } else { s.body[i] }
+        let now = Pose { p: w.position(body), q: w.rotation(body) }
+        if blend < 1.0 && s.state[i] != FROZEN && w.is_awake(body) && body.to_u64() < r.was.len() {
+            let old = r.was[body.to_u64()]
+            now = Pose { p: old.p.lerp(now.p, blend), q: old.q.nlerp(now.q, blend) }
+        }
+        let m = math.Mat4.from_rotation_translation(now.q, now.p)
+        if !group { m = m.mul(about(b.at, V0, b.rot.conjugate(), 1.0)) }
+        if d.p != V0 || d.q != QI || d.size != 1.0 { m = m.mul(about(b.at, b.at.add(d.p), d.q, d.size)) }
+        out.push(m)
+    }
+    out
+}
+/// Turns and scales about `mid`, which goes to `to`.
+fn about(mid: math.Vec3, to: math.Vec3, q: math.Quat, size: f32) -> math.Mat4 { math.Mat4.from_scale_rotation_translation(math.Vec3.splat(size), q, to.sub(q.mul_vec3(mid).scale(size))) }

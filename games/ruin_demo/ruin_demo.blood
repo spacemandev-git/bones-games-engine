@@ -1,7 +1,9 @@
 /// A corner of a hamlet that can be shot, rolled over and blown down.
 namespace ruin_demo
 
-struct Stand { id: u32, model: u32, pieces: u64 }
+struct Stand { id: u32, model: u32 }
+/// Something a script does at a tick: `hit X Y Z  DX DY DZ JOULES`, `ball X Y Z  VX VY VZ RADIUS`, `blast X Y Z RADIUS JOULES`, `mend N`.
+struct Act { at: u32, what: str, v: Vec<f32> }
 pub struct Game {
     app: app.App
     film: film.Film
@@ -10,6 +12,14 @@ pub struct Game {
     skins: Skins
     ground: u32
     stands: Vec<Stand> = []
+    w: phys.World
+    ruins: ruin.Ruins
+    acts: Vec<Act> = []
+    balls: Vec<(u32, f32)> = []
+    ball: u32
+    left: f32 = 0.0
+    ms: f64 = 0.0
+    worst: f64 = 0.0
     at: math.Vec3 = math.Vec3 { x: 0.0, y: 2.0, z: 0.0 }
     yaw: f32 = 0.5
     pitch: f32 = 0.2
@@ -22,7 +32,17 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     let b = gfx.Batch.new(f)
     let s = Skins.new()
     let ground = if s.bake("grass") is .Some(k) { b.add_maps(meadow(k.traits.size), k.material(), k.maps()) } else { b.add_mesh(meadow(1.0), geo.Material {}) }
-    let g = Game { app: a, film: crew, frame: f, batch: b, skins: s, ground }
+    let w = phys.World.new()
+    let floor = w.box(v(400.0, 2.0, 400.0))
+    let _ = w.add(phys.BodyDesc { shape: floor, kind: .Static, pos: v(0.0, -1.0, 0.0), friction: 0.8, ground: geo.GRASS })
+    let ball = b.add_mesh(geo.sphere(1.0, 32), geo.Material { albedo: v(0.05, 0.05, 0.055), rough: 0.45, metal: 0.8 })
+    let ruins = ruin.Ruins.new(mut w, ruin.Options {})
+    let g = Game { app: a, film: crew, frame: f, batch: b, skins: s, ground, w, ruins, ball }
+    for line in (app.env("ACTS") ?? "").split(";") {
+        let l: Vec<str> = [q.clone() for q in line.trim().split(" ") if !q.is_empty()]
+        if l.len() < 2 { continue }
+        g.acts.push(Act { at: (std.num.parse_u64(l[0]) ?? 0).to_u32(), what: l[1].clone(), v: [(std.num.parse_f64(l[i]) ?? 0.0).to_f32() for i in 2..l.len()] })
+    }
     let text = match app.env("PLAN") ?? "cottage" { "wall" => ruin.WALL, "bridge" => ruin.BRIDGE, "tower" => ruin.TOWER, "hall" => ruin.HALL, "cottage" => ruin.COTTAGE, x => x.replace(";", "\n") }
     let p = ruin.build(text) catch { ruin.Bad { line, what } => {
         app.log("line $line: $what")
@@ -36,12 +56,50 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     if app.env("PITCH") is .Some(y) { g.pitch = (std.num.parse_f64(y) ?? 0.5).to_f32() }
     if app.env("AWAY") is .Some(y) { g.away *= (std.num.parse_f64(y) ?? 1.0).to_f32() }
     let model = g.skins.add(mut g.batch, p)
-    g.stands.push(Stand { id: 0, model, pieces: p.pieces.len() })
+    let id = g.ruins.add(mut g.w, p, math.Vec3.ZERO, math.Quat.IDENTITY) catch { ruin.Bad { what, .. } => {
+        app.log(what)
+        return g
+    } }
+    g.stands.push(Stand { id, model })
     g
+}
+fn Game.tick(mut g: Game) needs { std.tasks.Tasks, rhi.Plat } {
+    let now = g.w.tick.to_u32()
+    for a in g.acts.clone() { if a.at == now {
+        let x = a.v
+        if a.what == "hit" && x.len() >= 7 { let _ = g.ruins.hit(mut g.w, v(x[0], x[1], x[2]), v(x[3], x[4], x[5]), x[6]) }
+        if a.what == "blast" && x.len() >= 5 { let _ = g.ruins.blast(mut g.w, v(x[0], x[1], x[2]), x[3], x[4]) }
+        if a.what == "ball" && x.len() >= 7 {
+            let s = g.w.sphere(x[6])
+            g.balls.push((g.w.add(phys.BodyDesc { shape: s, pos: v(x[0], x[1], x[2]), vel: v(x[3], x[4], x[5]), density: 5000.0, bullet: true, ground: geo.METAL }), x[6]))
+        }
+    } }
+    for a in g.acts { if a.what == "mend" && now >= a.at && a.v.len() > 0 { for s in g.stands { let _ = g.ruins.mend(mut g.w, s.id, a.v[0].to_u32()) } } }
+    let t0 = rhi.Plat.now_ms()
+    g.ruins.step(mut g.w)
+    let took = rhi.Plat.now_ms() - t0
+    g.ms += took
+    if took > g.worst { g.worst = took }
+    if now % 60 == 59 {
+        let (a, b) = g.ruins.standing(0)
+        let (l, z) = g.ruins.debris()
+        app.log("tick $now: ${(g.ms / 60.0).to_f32()} ms, worst ${g.worst.to_f32()}; standing $a of $b, loose $l frozen $z, awake ${g.w.stats.awake} contacts ${g.w.stats.contacts}")
+        g.ms = 0.0
+        g.worst = 0.0
+    }
 }
 pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     if !g.app.begin() { return }
     g.film.begin(mut g.app)
+    g.left += g.app.dt
+    let steps: u32 = 0
+    while g.left > 0.0166 && steps < 4 {
+        g.tick()
+        g.left -= phys.TICK
+        steps += 1
+    }
+    if steps == 4 { g.left = 0.0 }
+    let k = if g.app.headless { 1.0 } else { (g.left / phys.TICK).clamp(0.0, 1.0) }
     let i = g.app.input
     if i.button[0] {
         g.yaw -= i.mouse_dx * 0.005
@@ -54,9 +112,9 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     g.batch.clear()
     g.batch.push(g.ground, math.Mat4.IDENTITY)
     for s in g.stands {
-        let j: Vec<math.Mat4> = Vec.filled(s.pieces, math.Mat4.IDENTITY)
-        g.batch.push_skinned(s.model, math.Mat4.IDENTITY, j)
+        g.batch.push_skinned(s.model, math.Mat4.IDENTITY, g.ruins.joints(g.w, s.id, k))
     }
+    for b in g.balls { g.batch.push(g.ball, g.w.transform(b.0).mul(math.Mat4.from_scale(math.Vec3.splat(b.1)))) }
     g.batch.upload()
     let sky = gfx.Environment {
         sun_dir: v(0.55, 0.55, 0.62).normalize_or_zero(), sun_color: v(8.5, 6.8, 4.9), zenith: v(0.13, 0.30, 0.66), horizon: v(0.75, 0.78, 0.80), ground: v(0.16, 0.14, 0.10)
