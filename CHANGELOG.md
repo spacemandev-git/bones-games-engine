@@ -383,6 +383,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `ui.check`: letters that had no font before the first `speak` are no longer reported once they have one.
 - `ui`: a font file of the game's own that is broken is named in one line, by the builds for browsers as well, and the engine's pack takes its place. Before, it could stop the game, or gave way to some font of the system without a word.
 - Web: after Ctrl or Command A with Caps Lock or a Russian or Arabic keyboard, text from an emoji picker or another helper of the browser no longer deletes what stands in the field.
+- `ui`: natively on a Mac, or without a font for emoji, a key cap shows its digit and a flag its two letters. They were a box and a blank.
 - `ui`: a session that meets thousands of letters only the browser can draw goes on showing new ones; after 8,000 they stayed empty and every frame took 50 ms.
 - `ui`: emoji no longer use up the sheet of images. They take at most half of it, from its far end, and give it back; after some hundred different ones new emoji stayed empty and `Canvas.add_image` had no room.
 

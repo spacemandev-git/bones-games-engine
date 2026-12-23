@@ -163,7 +163,9 @@ fn Fonts.cast(mut f: Fonts, u: lines.Tables, signs: [Written], cps: [u32], begin
             let c = cps[i]
             let ask = std.num.min(signs[i].face, f.faces.len().to_u32() - 1)
             let common = u.script(c) == lines.COMMON
-            let picture = u.is_picture(c) && (u.is_emoji(c) && !has(part, 0xfe0e) || has(part, 0xfe0f)) || c >= 0x1f1e6 && c <= 0x1f1ff
+            let cap = has(part, 0x20e3)
+            let flag = c >= 0x1f1e6 && c <= 0x1f1ff
+            let picture = u.is_picture(c) && (u.is_emoji(c) && !has(part, 0xfe0e) || has(part, 0xfe0f)) || flag
             let pick: Option<u32> = .None
             // Signs of gamepads are glyphs of every face but of no file, so shaping would not find them.
             if padded(c) { pick = .Some(ask) } else if picture { pick = f.face_for(u, ask, "pict", lang, [c]) } else {
@@ -172,8 +174,14 @@ fn Fonts.cast(mut f: Fonts, u: lines.Tables, signs: [Written], cps: [u32], begin
             }
             let k = INKED
             if pick is .Some(p) { k = p } else if f.chain.ink_off {
-                k = ask
-                for q in part { if q > 32 && !u.is_hidden(q) && !u.is_mark(q) && f.missing.len() < 1000 && !f.missing.contains(q) { f.missing.push(q) } }
+                k = if cap || flag { ask | BARE } else { ask }
+                if k == ask { for q in part { if q > 32 && !u.is_hidden(q) && !u.is_mark(q) && f.missing.len() < 1000 && !f.missing.contains(q) { f.missing.push(q) } } }
+            }
+            // The font of a Mac joins them in a table that is not read here, and shows nothing for half a flag.
+            if (cap || flag) && k < WAITING && f.faces[k.to_u64()].pictures > 0 {
+                let t: str = ""
+                for q in part { push_char(mut t, q) }
+                if part.len() < 2 || f.joined_picture(k, t, 0, t.len()) == 0 { k = ask | BARE }
             }
             if k == WAITING { waits = true }
             // Packs have one weight; bold is that one with thicker lines.
@@ -222,6 +230,22 @@ fn leftward_piece(u: lines.Tables, cps: [u32], piece: str) -> str {
 /// Turns one span into glyphs from left to right.
 fn Fonts.shape(mut f: Fonts, u: lines.Tables, clean: str, at: [u64], cps: [u32], begins: [bool], p: Span, size: f32, lang: str, mut out: Vec<Bit>, mut waits: bool) {
     let k = p.who & 0xffff
+    if p.who & BARE != 0 {
+        let first = out.len()
+        for i in p.from..p.to {
+            let flag = cps[i] >= 0x1f1e6 && cps[i] <= 0x1f1ff
+            if !begins[i] && !flag { continue }
+            let g = f.faces[k.to_u64()].glyph(if flag { cps[i] - 0x1f1e6 + 65 } else { cps[i] })
+            out.push(Bit { glyph: g, sign: i, advance: f.faces[k.to_u64()].advance(g) })
+        }
+        if p.rtl { for i in 0..(out.len() - first) / 2 {
+            let b = out[first + i]
+            let j = out.len() - 1 - i
+            out[first + i] = out[j]
+            out[j] = b
+        } }
+        return
+    }
     if k == WAITING || k == INKED || f.faces[k.to_u64()].pictures > 0 {
         // One picture for each cluster; for each word where letters join.
         let whole = k == INKED && joined(p.script)
@@ -440,7 +464,7 @@ fn Fonts.line(mut f: Fonts, u: lines.Tables, signs: [Written], cps: [u32], clean
                 last = b.sign
                 if (!is_blank(cps[b.sign]) || p.who & 0xffff == INKED) && !(u.is_hidden(cps[b.sign]) && b.advance == 0.0) {
                     let up = if p.who < f.faces.len().to_u32() && simple(p.script) && b.advance == 0.0 { f.held(b, p.who, s) } else { b.y }
-                    out.glyphs.push(Glyph { x: pen + b.x * s.size, y: y - up * s.size, face: p.who, glyph: b.glyph, color: signs[b.sign].color })
+                    out.glyphs.push(Glyph { x: pen + b.x * s.size, y: y - up * s.size, face: p.who & ~BARE, glyph: b.glyph, color: signs[b.sign].color })
                     out.order.push(place[b.sign - from])
                 }
                 pen += b.advance * s.size
