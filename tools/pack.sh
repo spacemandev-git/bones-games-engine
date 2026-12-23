@@ -14,6 +14,8 @@ title=${2:-$(echo "$g" | tr _ ' ' | awk '{ for (i = 1; i <= NF; i++) $i = touppe
 case "$title" in *[!A-Za-z0-9\ ._-]*) echo "a title may hold letters, digits, spaces, dots, dashes and underscores" >&2; exit 1 ;; esac
 file=$(echo "$title" | tr ' ' -); out=build/release/$g; rm -rf "$out"; mkdir -p "$out/assets"
 bytes() { wc -c < "$1" | tr -d ' '; }
+# The licences go with every release, because it holds the engine, its fonts and the libraries.
+licences() { mkdir -p "$1"; cp LICENSE "$1/bones.txt"; cp THIRD_PARTY.md "$1/third-party.txt"; cp engine/ui/fonts/OFL.txt "$1/fonts-ofl.txt"; }
 row() { printf '%-34s %9s KB\n' "$1" "$(( ($2 + 512) / 1024 ))"; }
 
 if [ -d "$src/assets" ]; then
@@ -27,7 +29,7 @@ native=$(bytes "$out/$g")
 case "$(uname -s)" in
 Darwin)
   app="$out/$title.app/Contents"; mkdir -p "$app/MacOS" "$app/Resources"
-  mv "$out/$g" "$app/MacOS/$g"; cp -R "$out/assets/." "$app/Resources/"
+  mv "$out/$g" "$app/MacOS/$g"; cp -R "$out/assets/." "$app/Resources/"; licences "$app/Resources/licences"
   icon=$src/icon.png
   if [ ! -f "$icon" ]; then icon=$out/icon.png; BONES_ASSETS="$out/assets" BONES_HEADLESS=1 BONES_FRAMES=30 BONES_SIZE=1024x1024 BONES_SHOT="$icon" "$app/MacOS/$g" >/dev/null 2>&1 </dev/null || true; fi
   if [ -f "$icon" ]; then
@@ -53,13 +55,13 @@ PLIST
   codesign --force -s - "$out/$title.app"; codesign --verify --strict "$out/$title.app"
   (cd "$out" && ditto -c -k --keepParent "$title.app" "$file-mac.zip"); system="macOS $(uname -m)"; archive=$file-mac.zip ;;
 Linux)
-  mkdir "$out/$file"; mv "$out/$g" "$out/$file/$g"; cp -R "$out/assets/." "$out/$file/"
+  mkdir "$out/$file"; mv "$out/$g" "$out/$file/$g"; cp -R "$out/assets/." "$out/$file/"; licences "$out/$file/licences"
   tar -czf "$out/$file-linux.tar.gz" -C "$out" "$file"; system="Linux $(uname -m)"; archive=$file-linux.tar.gz ;;
 *) echo "no release is made for $(uname -s)" >&2; exit 1 ;;
 esac
 
 tools/build-web.sh "$g" >&2
-mkdir "$out/web"; cp "build/web/$g/game.wasm" engine/rhi/web/host.js "$out/web/"; cp -R "$out/assets/." "$out/web/"
+mkdir "$out/web"; cp "build/web/$g/game.wasm" engine/rhi/web/host.js "$out/web/"; cp -R "$out/assets/." "$out/web/"; licences "$out/web/licences"
 # What the page fetches before it starts: name and size, so the bar is right even when the host compresses.
 parts="[\"game.wasm\",$(bytes "$out/web/game.wasm")]"
 [ ! -f "$out/web/game.pack" ] || parts="$parts,[\"game.pack\",$(bytes "$out/web/game.pack")]"

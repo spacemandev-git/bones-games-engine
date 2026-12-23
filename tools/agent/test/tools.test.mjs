@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { symlinkSync, mkdirSync, rmSync, writeFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { ROOT, inside, output, settings, game, lock, Session, sleep } from '../core.mjs'
+import { ROOT, inside, output, settings, game, lock, Session, sleep, exec } from '../core.mjs'
 import { compile, toFile, fromFile, isFile, chunks, EV } from '../script.mjs'
 import { encode, decode, compare, sheet, suspicious, shrink } from '../png.mjs'
 import { items, search, signature } from '../docs.mjs'
@@ -47,6 +47,17 @@ test('paths stay inside the workspace', () => {
   no(() => output('AGENTS.md', '.png'), /outside build/); no(() => output('engine/x.png', '.png'), /outside build/); no(() => output('build/x.txt', '.png'), /must end in/)
   const d = join(ROOT, 'build/agent/test-links'); rmSync(d, { recursive: true, force: true }); mkdirSync(d, { recursive: true }); symlinkSync('/etc', join(d, 'out')); no(() => inside('build/agent/test-links/out/passwd'), /outside/); no(() => output('build/agent/test-links/out/new/x.png', '.png'), /outside/); rmSync(d, { recursive: true })
   no(() => new Session('../x'), /session name/); no(() => game('demo; rm -rf /'), /there is no game/); no(() => game('../engine/app'), /there is no game/)
+})
+test('a link that leads nowhere is not a way out', () => {
+  const d = join(ROOT, 'build/agent/test-dangle'); rmSync(d, { recursive: true, force: true }); mkdirSync(d, { recursive: true }); symlinkSync('/tmp/bones-not-there.png', join(d, 'x.png'))
+  try { no(() => output('build/agent/test-dangle/x.png', '.png'), /leads nowhere/); no(() => inside('build/agent/test-dangle/x.png/y'), /leads nowhere/); assert.ok(output('build/agent/test-dangle/new.png', '.png')) } finally { rmSync(d, { recursive: true, force: true }) }
+})
+test('long waits are cut to what a game takes, bad script files are refused', () => {
+  assert.deepEqual(chunks([{ t: 0, kind: 1, code: 4, x: 0, y: 0 }], 80000).map(c => [c[0], c[1] !== '']), [[36000, true], [36000, false], [8000, false]])
+  for (const l of ['-1 1 4', '0.5 1 4', '1 300 4', '1 1 -4', '1 1 1.5', '1 1 1e12']) no(() => fromFile(l), /is not "frame/); no(() => fromFile('999999999 1 4'), /30 minutes/)
+})
+test('help for a word that is no command', async () => {
+  const { code, out, err } = await exec(join(ROOT, 'tools/bones'), ['help', 'constructor']); assert.ok(!/TypeError/.test(out + err), out + err); assert.match(out, /screenshot/); assert.equal(code, 0)
 })
 test('only settings the game reads get through', () => {
   assert.deepEqual(settings('agent_demo', { BUG: 'dead' }), { BUG: 'dead' }); no(() => settings('agent_demo', { BGU: 'x' }), /reads no setting named BGU[\s\S]*BUG/)

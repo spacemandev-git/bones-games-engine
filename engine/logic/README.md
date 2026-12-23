@@ -49,7 +49,7 @@ printed and the game goes on; a changed type carries its state over by field nam
 | replay of 6,400 ticks: native 320x180, native 1080p with another camera, Chromium | same hash every tick |
 | hot reload: swap (types changed) / build | 0.2 to 0.4 s (1.3 s) / 2 s for `starter` at load 7, 8 s at load 25; 4 to 13 s for the demo at load 40 |
 
-**Limits.** Replays compare fields of the top struct, 63 of them; deeper differences need `diff` of two dumps. Tapes are uncompressed. State must not hold GPU
+**Limits.** Replays compare fields of the top struct, 63 of them; deeper differences need `diff` of two dumps. Tapes are uncompressed and grow with every tick: begin a new one now and then in a game that never ends. State must not hold GPU
 handles. Behaviour trees run on one thread; crowds use `Rules`. No path finding here (the demo floods its small map). Touch gives two sticks and two taps.
 Hot reload is for macOS and Linux (tested on macOS); old code stays loaded until you quit. Sessions with a window were not tested, only headless ones.
 
