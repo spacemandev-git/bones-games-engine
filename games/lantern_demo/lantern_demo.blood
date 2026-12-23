@@ -1,0 +1,406 @@
+/// Ten thousand people with lanterns come down a snowy valley at dusk. Each is an agent of `nav.Crowd` that finds a way
+/// of its own round stones, trees and ruins; nobody follows a drawn line. COUNT=people (2,000 in browsers), WARM=ticks walked before the start.
+namespace lantern_demo
+
+@derive(Copy) struct Spot { p: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, yaw: f32 = 0.0, phase: f32 = 0.0 }
+/// One of the ten thousand. `off` is where across the way it likes to walk, -1 to 1.
+struct Walker { id: u32, kind: u32, way: u32, off: f32, size: f32, tone: f32, aim: f32 = 0.0, was: Spot = Spot {}, now: Spot = Spot {}, actor: i32 = -1 }
+/// An actor, and its joints before the last tick. `bare` wears the hood down; `gaze` is what it looks at, in its own space.
+struct Living { actor: cast.Actor, who: u64, was: Vec<math.Mat4> = [], hood_was: anim.Xf, lamp_was: math.Vec3, bare: bool, gaze: math.Vec3 }
+
+pub struct Game {
+    app: app.App
+    film: film.Film
+    frame: gfx.Frame
+    paint: mat.Painter
+    batch: gfx.Batch
+    kinds: Vec<Kind>
+    /// Pictures of light on the ground, dim to bright.
+    pools: Vec<u32>
+    ruin: u32
+    stone: u32
+    map: terrain.Map
+    view: terrain.View
+    mesh: nav.Mesh
+    crowd: nav.Crowd
+    folk: Vec<Walker> = []
+    living: Vec<Living> = []
+    /// Fires in the ruins.
+    hung: Vec<math.Vec3> = []
+    env: gfx.Environment
+    cam: gfx.Camera
+    /// Ticks walked, and how many of them before the first picture.
+    tick: u32 = 0
+    begun: u32 = 0
+    trips: u64 = 0
+    wait: Option<rhi.Buffer> = .None
+}
+const WARM: math.Vec3 = math.Vec3 { x: 1.0, y: 0.47, z: 0.145 }
+/// How bright a lantern is, and the picture of its light on the snow.
+const LAMP: f32 = 0.25
+const POOL: f32 = 0.045
+fn number(s: Option<str>, or: f32) -> f32 { (std.num.parse_f64(s ?? "") ?? or.to_f64()).to_f32() }
+
+const STONE: str = """
+about One hewn block of grey stone
+size = 1.7
+depth = 0.022
+broad = fbm(3, octaves=4)
+grain = fbm(18, octaves=6)
+pits = smooth(fbm(26, octaves=3), 0.62, 0.8)
+chips = smooth(fbm(9), 0.6, 0.72)
+tool = blocks(20, y=70, octaves=2)
+height = 0.5 + broad*0.2 + grain*0.24 + tool*0.05 - chips*0.16 - pits*0.14
+color = ramp(broad*0.7+grain*0.3, #5f5c58, 0.5 #7f7a72, #9a948a)*(0.6+grain*0.7)*(1-pits*0.4)*(1-chips*0.1)
+rough = 0.88 + grain*0.1
+"""
+fn hewn(mut b: mat.Baker, mut p: mat.Painter, size: u32) -> u32 needs { rhi.Host, rhi.Plat } {
+    let prog = mat.compile(STONE, [], 3) catch { mat.Bad { line, why } => {
+        app.log("material, line ${line}: ${why}")
+        return 0
+    } }
+    p.material(b.bake(prog, size, .Raw, 9), false)
+}
+/// Light on the snow under a far lantern: a soft round picture.
+fn glow_picture() -> geo.Image {
+    let n: u32 = 64
+    let px: Vec<u8> = []
+    for j in 0..n { for i in 0..n {
+        let (x, y) = ((i.to_f32() + 0.5) / n.to_f32() * 2.0 - 1.0, (j.to_f32() + 0.5) / n.to_f32() * 2.0 - 1.0)
+        let r2 = x * x + y * y
+        // A lamp 0.7 m up lights a floor like this, cut off softly at the rim.
+        let v = 1.0 / (1.0 + r2 * 9.0).pow(1.5) * smooth(1.0, 0.45, r2)
+        let b = (v.pow(0.4545) * 255.0).to_u8()
+        for q in [b, b, b, 255u8] { px.push(q) }
+    } }
+    geo.Image { w: n, h: n, srgb: true, pixels: px }
+}
+/// Where the ways part: round these.
+fn posts() -> Vec<(Post, f32)> {
+    let out: Vec<(Post, f32)> = []
+    let s: u32 = 77
+    // Standing stones on the first islands, tall ones that throw long gaps into the crowd.
+    for q in [(23.0f32, -0.1f32, 1.9f32, 3.4f32), (47.0, 0.5, 1.6, 5.2), (40.0, -0.5, 1.5, 5.6), (52.0, -0.62, 1.2, 4.2), (66.0, -0.5, 1.7, 6.4), (133.0, -0.42, 1.6, 6.0), (146.0, -0.6, 1.2, 4.6), (150.0, 0.5, 1.5, 5.4), (232.0, 0.45, 1.8, 7.0), (250.0, 0.6, 1.3, 5.0), (318.0, -0.5, 1.7, 6.5), (410.0, 0.5, 2.0, 7.5), (440.0, -0.5, 2.0, 7.0)] { out.push((Post { s: q.0, u: middle(q.0) + q.1 * WIDE * std.f32.max(apart(q.0), 0.35), r: q.2 }, q.3)) }
+    // And lone ones in the middle of the crowd.
+    for q in 0..15u32 {
+        let at = 24.0 + q.to_f32() * 34.0 + 9.0 * roll(mut s)
+        let u = way((roll(mut s) * 3.0).to_u32() % 3, at) + (roll(mut s) - 0.5) * 10.0
+        out.push((Post { s: at, u, r: 0.7 + 0.5 * roll(mut s) }, 2.2 + 2.2 * roll(mut s)))
+    }
+    out
+}
+/// Trees that lost their leaves, and spruces: place, height factor, which.
+fn trees() -> Vec<(Post, f32, u32)> {
+    let out: Vec<(Post, f32, u32)> = []
+    let s: u32 = 5
+    for q in [(84.0f32, -0.5f32), (112.0, -0.45), (225.0, -0.5), (262.0, -0.48), (300.0, 0.5), (390.0, -0.5), (470.0, 0.45)] { out.push((Post { s: q.0, u: middle(q.0) + q.1 * WIDE * apart(q.0), r: 0.6 }, 0.85 + 0.4 * roll(mut s), 0)) }
+    // Spruces stand along the edges, and in small groups between the ways higher up.
+    for q in 0..270u32 {
+        let at = -20.0 + 660.0 * roll(mut s)
+        let side: f32 = if roll(mut s) < 0.5 { -1.0 } else { 1.0 }
+        let out_by = WIDE * apart(at) + half_wide(at) + 9.0 + 55.0 * roll(mut s) * roll(mut s)
+        // The near left stays open.
+        if side < 0.0 && at < 34.0 { continue }
+        if q % 9 == 0 && apart(at) > 0.8 { out.push((Post { s: at, u: middle(at) + side * 0.5 * WIDE * apart(at) + (roll(mut s) - 0.5) * 3.0, r: 0.5 }, 0.45 + 0.35 * roll(mut s), 1)) } else { out.push((Post { s: at, u: middle(at) + side * out_by, r: 0.5 }, 0.6 + 0.6 * roll(mut s), 1)) }
+    }
+    out
+}
+fn block(mut w: nav.World, m: terrain.Map, p: Post) {
+    let (x, z) = plan(p.s, p.u)
+    let i = w.mesh(geo.box(v3(p.r * 1.85, 6.0, p.r * 1.85)))
+    for k in 0..2u32 { let _ = w.place(i, math.Mat4.from_translation(v3(x, m.surface(x, z) + 1.0, z)).mul(math.Mat4.from_rotation_y(k.to_f32() * 0.785)), nav.BLOCKED, true) }
+}
+
+pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    let a = app.App.open("Bones lanterns", 1280, 720)
+    let f = gfx.Frame.new()
+    f.set_sky(gfx.Sky { wgsl: gfx.SKY_PAINTED })
+    f.post = gfx.Post { contrast: 1.08, saturation: 1.08, highlights: 0.8, bloom: 0.08 }
+    let crew = film.Film.open(mut a, mut f)
+    let fine = crew.on
+    let m = land()
+    let v = terrain.View.new(f, m, if fine { terrain.ViewDesc { fine: 1.0, spacing: 0.12, detail: 1.5, page: 2048 } } else { terrain.ViewDesc {} })
+    let (b, p, batch) = (mat.Baker.new(), mat.Painter.new(f), gfx.Batch.new(f))
+    let stone = hewn(mut b, mut p, if fine { 2048 } else { 512 })
+    p.map_box(stone, true)
+    p.set_layers(stone, mat.Layers { dirt: 0.25, snow: 0.45 })
+
+    let w = nav.World.new()
+    w.ground(m.patch(plan(300.0, 0.0).0, plan(300.0, 0.0).1, 401, 2.0))
+    // Ruins: a gateway over the middle way, and the stump of a tower.
+    let wall = geo.Mesh { name: "ruin" }
+    let gate = 74.0f32
+    let (gx, gz) = plan(gate, way(1, gate))
+    gateway(mut wall, v3(gx, m.surface(gx, gz), gz), 3.6, 4.6)
+    for side in [-1.0f32, 1.0f32] { for k in 0..3u32 { block(mut w, m, Post { s: gate, u: way(1, gate) + side * (4.4 + k.to_f32() * 1.35), r: 0.95 }) } }
+    for t in [(118.0f32, 0.5f32, 3.6f32, 9.5f32), (330.0, 0.5, 3.4, 8.0)] {
+        let post = Post { s: t.0, u: middle(t.0) + t.1 * WIDE * apart(t.0), r: t.2 }
+        let (x, z) = plan(post.s, post.u)
+        ring_wall(mut wall, v3(x, m.surface(x, z), z), t.2, t.3, 11 + t.0.to_u32())
+        block(mut w, m, Post { r: t.2 + 0.7, ..post })
+    }
+    let hung: Vec<math.Vec3> = [v3(gx, m.surface(gx, gz) + 6.2, gz), v3(gx + 7.5, m.surface(gx, gz) + 3.4, gz - 1.6), v3(gx - 7.5, m.surface(gx, gz) + 3.4, gz - 1.6)]
+    for t in [118.0f32, 330.0f32] {
+        let (x, z) = plan(t, middle(t) + 0.5 * WIDE * apart(t))
+        hung.push(v3(x, m.surface(x, z) + 2.6, z))
+    }
+    let k: u32 = 0
+    for q in posts() {
+        k += 1
+        stand(mut v, m, q.0, q.1, k)
+        block(mut w, m, q.0)
+    }
+    let ruin = p.mesh(wall)
+    let grown = [foliage.grow(foliage.dead_tree()).model(0), foliage.grow(foliage.spruce()).model(if fine { 0 } else { 1 }), foliage.grow(foliage.Recipe { seed: 7, height: 15.0, ..foliage.spruce() }).model(if fine { 0 } else { 1 })]
+    let wood: Vec<u32> = [batch.add(t) for t in grown]
+    let stands: Vec<Vec<math.Mat4>> = [[], [], []]
+    k = 0
+    for t in trees() {
+        k += 1
+        let (x, z) = plan(t.0.s, t.0.u)
+        stands[if t.2 == 0 { 0 } else { (1 + k % 2).to_u64() }].push(math.Mat4.from_translation(v3(x, m.surface(x, z) - 0.15, z)).mul(math.Mat4.from_rotation_y(k.to_f32() * 2.4)).mul(math.Mat4.from_scale(math.Vec3.splat(t.1))))
+        block(mut w, m, t.0)
+    }
+    let plain = math.Vec4.splat(1.0)
+    for i in 0..3u64 { let _ = batch.place(wood[i], stands[i], Vec.filled(stands[i].len(), plain)) }
+    let t0 = rhi.Plat.now_ms()
+    let mesh = nav.Mesh.bake(w, nav.Bake { cell: 0.3 })
+    app.log("walked on: ${mesh.report()} in ${(rhi.Plat.now_ms() - t0).round()} ms")
+    let kinds: Vec<Kind> = []
+    for i in 0..KINDS { if Kind.new(mut batch, i) is .Some(one) { kinds.push(one) } }
+    let round = glow_picture()
+    let pools: Vec<u32> = [batch.add_textured(flat(), geo.Material { albedo: math.Vec3.ZERO, opacity: 0.0, alpha: .Blend, rough: 1.0, emissive: WARM.scale(POOL * (i.to_f32() + 1.0) / 8.0), emissive_tex: 0 }, [round.clone()]) for i in 0..8u32]
+    let base = m.surface(FOOT.x, FOOT.z)
+    let (ex, ez) = plan(0.0, -3.0)
+    let (tx, tz) = plan(30.0, 4.0)
+    let env = gfx.Environment { sun_dir: v3(0.2, 0.25, 0.9), sun_color: v3(0.030, 0.045, 0.085), zenith: v3(0.007, 0.017, 0.050), horizon: v3(0.030, 0.036, 0.065), fog_density: 0.0009, fog_falloff: 0.01, shadow_distance: 60.0, exposure: 1.2 }
+    let cam = gfx.Camera { eye: v3(ex, base + 6.0, ez), target: v3(tx, base + 2.0, tz), near: 0.1, fov: 0.8 }
+    let g = Game { app: a, film: crew, frame: f, paint: p, batch, kinds, pools, ruin, stone, map: m, view: v, mesh, crowd: nav.Crowd.new(), env, cam, hung }
+    if app.env("BONES_HEADLESS").is_some() { g.wait = .Some(rhi.buffer(4, rhi.BUF_COPY_SRC | rhi.BUF_COPY_DST)) }
+    // A browser starts within seconds with fewer people who have walked a shorter way.
+    let web = std.os.target() is .Wasm
+    g.gather(number(app.env("COUNT"), if web { 2000.0 } else { 10000.0 }).to_u64(), number(app.env("WARM"), if web { 200.0 } else { 600.0 }).to_u32(), number(app.env("ACTORS"), if fine { 150.0 } else { 24.0 }).to_u64())
+    g
+}
+/// A square metre of nothing but light.
+fn flat() -> geo.Mesh {
+    let m = geo.Mesh { name: "pool" }
+    for q in [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] { let _ = m.add(v3(q.0, 0.0, q.1), math.Vec3.Y, q.0 * 0.5 + 0.5, q.1 * 0.5 + 0.5) }
+    m.tri(0, 2, 1)
+    m.tri(0, 3, 2)
+    m
+}
+/// Puts everybody on the ways and lets them walk until they have found their places.
+fn Game.gather(mut g: Game, count: u64, warm: u32, actors: u64) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    let t0 = rhi.Plat.now_ms()
+    g.crowd.plans_per_tick = 600
+    let s: u32 = 2024
+    let tries: u64 = 0
+    while g.folk.len() < count && tries < count * 3 {
+        tries += 1
+        let at = -34.0 + (LONG + 20.0) * roll(mut s)
+        let k = (roll(mut s) * 3.0).to_u32() % 3
+        let off = roll(mut s) + roll(mut s) - 1.0
+        let (x, z) = plan(at, way(k, at) + off * half_wide(at))
+        // Nobody starts where the lens is.
+        if at < 12.0 && at > -8.0 && x > plan(0.0, -1.2).0 { continue }
+        let id = g.crowd.add(g.mesh, v3(x, g.map.surface(x, z), z), nav.Body { radius: 0.33, speed: 1.16 + 0.32 * roll(mut s), accel: 5.0 })
+        if id == nav.NOWHERE { continue }
+        g.folk.push(Walker { id, kind: (roll(mut s) * g.kinds.len().to_f32()).to_u32() % g.kinds.len().to_u32(), way: k, off, size: 0.92 + 0.16 * roll(mut s), tone: 0.65 + 0.6 * roll(mut s), now: Spot { p: g.crowd.pos(id), yaw: std.f32.PI, phase: roll(mut s) } })
+    }
+    for i in 0..g.folk.len() { g.send(i) }
+    let settle: u32 = 170
+    for t in 0..warm {
+        if t + settle == warm { g.wake(actors, settle.to_f32() / 60.0) }
+        g.step()
+    }
+    g.begun = g.tick
+    let walking: u32 = 0
+    for w in g.folk { if g.crowd.velocity(w.id).length() > 0.5 { walking += 1 } }
+    app.log("${g.folk.len()} people, ${walking} walking, ${g.living.len()} of them actors, ${warm} ticks in ${(rhi.Plat.now_ms() - t0).round()} ms")
+}
+/// The next piece of somebody's own way, about 40 m further down. Where the ways meet, some choose another one.
+fn Game.send(mut g: Game, i: u64) {
+    let (w, id) = (g.folk[i], g.folk[i].id)
+    let here = g.crowd.pos(id).z - FOOT.z
+    let to = here - 30.0 - 16.0 * nav.noise(61, i * 131 + g.trips)
+    g.trips += 1
+    if apart(here) < 0.15 { w.way = (nav.noise(62, i * 77 + g.trips) * 3.0).to_u32() % 3 }
+    w.off = (w.off + (nav.noise(63, i * 57 + g.trips) - 0.5) * 0.5).clamp(-1.0, 1.0)
+    let (x, z) = plan(to, way(w.way, to) + w.off * half_wide(to))
+    w.aim = to
+    g.folk[i] = w
+    let spot = g.mesh.nearest(v3(x, g.map.surface(x, z), z), 4.0)
+    if spot.found() { g.crowd.go(id, spot.pos) }
+}
+/// Gives the people who will be near the lens after `ahead` seconds a body that lives.
+fn Game.wake(mut g: Game, count: u64, ahead: f32) {
+    let near: Vec<(f32, u64)> = []
+    for i in 0..g.folk.len() {
+        let p = g.folk[i].now.p
+        let (s, u) = (p.z - FOOT.z - ahead * PACE, FOOT.x - p.x)
+        // An ellipse in front of the lens.
+        near.push((std.f32.hypot((s - 13.0) * 0.8, u - 4.0), i))
+    }
+    near.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } }
+    for q in 0..std.num.min(count, near.len()) {
+        let i = near[q].1
+        let w = g.folk[i]
+        let k = g.kinds[w.kind.to_u64()]
+        let a = cast.Actor.on(k.cast, k.models[0..k.cast.models.len()])
+        a.cast.seed = i.to_u32() + 5
+        a.time = roll_of(i) * 9.0
+        if carry(a.cast) is .Some(c) { a.play_clip(c, true) }
+        a.walker.at = w.now.p
+        a.walker.yaw = w.now.yaw
+        a.walker.phase = w.now.phase
+        g.folk[i].actor = g.living.len().to_i32()
+        g.living.push(Living { was: a.skin.clone(), hood_was: a.world[0], lamp_was: math.Vec3.Y, bare: k.bare || roll_of(i + 9000) < 0.2, gaze: v3((roll_of(i + 777) - 0.5) * 7.0, 1.2 + roll_of(i + 555) * 0.9, -3.5), actor: a, who: i })
+    }
+}
+fn roll_of(i: u64) -> f32 { nav.noise(71, i) }
+fn turned_to(from: f32, to: f32) -> f32 { from + (to - from) - ((to - from) / std.f32.TAU).round() * std.f32.TAU }
+
+fn Game.step(mut g: Game) needs { std.tasks.Tasks } {
+    g.crowd.tick(g.mesh)
+    for i in 0..g.folk.len() {
+        let w = g.folk[i]
+        let p = g.crowd.pos(w.id)
+        w.was = w.now
+        p.y = g.map.surface(p.x, p.z)
+        let f = g.crowd.facing(w.id)
+        let gone = std.f32.hypot(p.x - w.was.p.x, p.z - w.was.p.z)
+        w.now = Spot { p, yaw: turned_to(w.was.yaw, std.f32.atan2(-f.x, -f.z)), phase: w.was.phase + gone / (g.kinds[w.kind.to_u64()].stride * w.size) }
+        let d = g.crowd.doing(w.id)
+        let near = p.z - FOOT.z < w.aim + 9.0
+        g.folk[i] = w
+        if d == .Idle || d == .Stuck || near { g.send(i) }
+    }
+    let living = std.mem.take(mut g.living)
+    par.chunks(mut living, 4) { _, mut some =>
+        for l in mut some {
+            let w = g.folk[l.who]
+            l.was = l.actor.skin.clone()
+            l.hood_was = l.actor.world[l.actor.cast.rig.find("head").to_u64()]
+            l.lamp_was = l.actor.world[l.actor.cast.rig.find("lantern_low").to_u64()].p
+            let speed = std.f32.hypot(w.now.p.x - w.was.p.x, w.now.p.z - w.was.p.z) * 60.0 / w.size
+            l.actor.walker.at = w.was.p
+            l.actor.walker.yaw = w.was.yaw
+            l.actor.tick(cast.Act { go: anim.Move { forward: speed }, look: if l.gaze.x.abs() > 1.2 { .Some(l.actor.at().point(l.gaze)) } else { .None } }, 1.0 / 60.0) { x, z => g.map.surface(x, z) }
+        }
+    }
+    g.living = living
+    g.tick += 1
+}
+/// The people as they are `k` of the way from the last tick to this one, and their lights.
+fn Game.show(mut g: Game, eye: math.Vec3, k: f32) -> Vec<gfx.Light> {
+    let lights: Vec<(f32, gfx.Light)> = []
+    for l in g.living {
+        let w = g.folk[l.who]
+        let kind = g.kinds[w.kind.to_u64()]
+        let at = w.was.p.lerp(w.now.p, k)
+        let far = eye.distance(at)
+        let level: u64 = if far < 11.0 { 0 } else { 1 }
+        let skin = [mixed(l.was[j], l.actor.skin[j], k) for j in 0..l.was.len()]
+        let place = anim.Xf { p: at, q: math.Quat.from_rotation_y(mix(w.was.yaw, w.now.yaw, k)), s: w.size }
+        g.batch.push_skinned(l.actor.models[level], place.to_mat4(), skin)
+        let r = l.actor.cast.rig
+        if !l.bare { g.batch.push(kind.hood, place.mul(l.hood_was.mix(l.actor.world[r.find("head").to_u64()], k)).to_mat4()) }
+        let lamp = place.point(l.lamp_was.lerp(l.actor.world[r.find("lantern_low").to_u64()].p, k))
+        lights.push((far, gfx.Light { pos: lamp, range: 3.1, color: WARM.scale(LAMP * flicker(l.who, g.tick.to_f32() + k)), shadow: far < 9.0 }))
+    }
+    for i in 0..g.folk.len() {
+        let w = g.folk[i]
+        let kind = g.kinds[w.kind.to_u64()]
+        let at = w.was.p.lerp(w.now.p, k)
+        let far = eye.distance(at)
+        if far > 900.0 { continue }
+        let place = math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(mix(w.was.yaw, w.now.yaw, k)), at).mul(math.Mat4.from_scale(math.Vec3.splat(w.size)))
+        let phase = mix(w.was.phase, w.now.phase, k)
+        let q = ((phase - phase.floor()) * PHASES.to_f32()).to_u64() % PHASES
+        let lamp = place.transform_point3(kind.flame[q])
+        if w.actor < 0 {
+            let level: u64 = if far < 110.0 { 0 } else if far < 190.0 { 1 } else { 2 }
+            g.batch.push_tinted(kind.still[level * PHASES + q], place, math.Vec4.new(w.tone, w.tone, w.tone, 1.0))
+        }
+        // Far lights are pictures of light on the snow; between 120 and 165 m one goes over into the other.
+        let real = 1.0 - smooth(120.0, 165.0, far)
+        let glow = flicker(i, g.tick.to_f32() + k)
+        // Further off every second lamp shines for two, then every fourth for four: a cell of the view holds 128.
+        let (half, quarter) = (smooth(24.0, 46.0, far), smooth(62.0, 92.0, far))
+        let share = (if i % 2 == 0 { 1.0 + half } else { 1.0 - half }) * (if i % 4 == 0 { 1.0 + quarter } else { 1.0 - quarter })
+        if w.actor < 0 && real * share > 0.0 { lights.push((far, gfx.Light { pos: lamp, range: 2.75 + 0.3 * share, color: WARM.scale(LAMP * glow * real * share), shadow: false })) }
+        if real < 1.0 {
+            let n = g.map.heights.normal(at.x, at.z)
+            g.batch.push(g.pools[(((1.0 - real) * glow * 7.0).clamp(0.0, 7.5)).to_u64() % 8], math.Mat4.from_rotation_translation(math.Quat.from_rotation_arc(math.Vec3.Y, n), v3(lamp.x, at.y, lamp.z).add(n.scale(0.06 + far * 0.0005))).mul(math.Mat4.from_scale(v3(1.8, 1.0, 1.8))))
+        }
+    }
+    for p in g.hung { lights.push((eye.distance(p), gfx.Light { pos: p, range: 15.0, color: WARM.scale(LAMP * 22.0), shadow: false })) }
+    lights.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } }
+    [lights[i].1 for i in 0..std.num.min(lights.len(), gfx.MAX_LIGHTS)]
+}
+fn flicker(i: u64, t: f32) -> f32 { 1.0 + 0.10 * terrain.noise(t * 0.11, i.to_f32() * 3.7, 3) }
+fn mixed(a: math.Mat4, b: math.Mat4, k: f32) -> math.Mat4 { math.Mat4.from_cols(a.x_axis.lerp(b.x_axis, k), a.y_axis.lerp(b.y_axis, k), a.z_axis.lerp(b.z_axis, k), a.w_axis.lerp(b.w_axis, k)) }
+
+pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    if !g.app.begin() { return }
+    g.film.begin(mut g.app)
+    let now = g.app.time * 60.0
+    let n: u32 = 0
+    while (g.tick - g.begun).to_f64() < now && n < 4 {
+        g.step()
+        n += 1
+    }
+    let k = (1.0 - ((g.tick - g.begun).to_f64() - now).to_f32()).clamp(0.0, 1.0)
+    let (lens, air) = g.film.view(mut g.frame, g.app, g.cam, g.env)
+    // A sun that has set lights nothing from below.
+    if air.sun_dir.y < 0.03 { air.sun_color = math.Vec3.ZERO }
+    g.batch.clear()
+    let lamps = g.show(lens.eye, k)
+    g.batch.upload()
+    g.paint.clear()
+    g.paint.push(g.ruin, g.stone, math.Mat4.IDENTITY)
+    g.paint.upload()
+    g.frame.begin(g.app.w, g.app.h, g.app.time, lens, air, lamps)
+    g.view.update(mut g.map, g.frame)
+    let c = rhi.Cmd.new()
+    g.view.compute(mut c, 4)
+    for i in g.frame.shadows() {
+        g.frame.begin_shadow(mut c, i)
+        if i < gfx.CASCADES { g.view.cast(mut c, i) }
+        g.paint.cast(mut c)
+        g.batch.cast(mut c)
+        c.end()
+    }
+    g.film.compute(g.frame, mut c)
+    g.frame.begin_opaque(mut c)
+    g.paint.draw(mut c)
+    g.batch.draw(mut c)
+    g.view.draw(mut c)
+    g.film.sky_draw(mut c)
+    c.end()
+    g.frame.begin_late(mut c)
+    g.film.sky_late(mut c)
+    g.batch.draw_late(mut c)
+    c.end()
+    g.frame.finish(mut c)
+    let _ = c.submit()
+    if g.wait is .Some(b) { let _ = rhi.read_now(b, 0, 4) }
+    g.film.end(mut g.app)
+    g.app.end()
+}
+pub fn main() -> u8 {
+    provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
+        let g = init()
+        while !g.app.quit { frame(mut g) }
+        0
+    }
+}
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat, par.Web } { std.hot.box_new(init()) } }
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { rhi.Host, rhi.Plat, par.Web } {
+        let g: Game = std.hot.box_take(h)
+        frame(mut g)
+        std.hot.box_put(h, move g)
+    }
+}

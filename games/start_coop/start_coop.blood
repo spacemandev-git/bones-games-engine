@@ -52,12 +52,22 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, rhi.Net } {
     }
     let cloth: [u32; 2] = [k.batch.add_mesh(squares(0), geo.Material { albedo: math.Vec3.new(0.78, 0.07, 0.06), rough: 0.9 }), k.batch.add_mesh(squares(1), geo.Material { albedo: math.Vec3.new(0.86, 0.83, 0.76), rough: 0.9 })]
     let ring = k.batch.add_mesh(circle(), geo.Material { albedo: math.Vec3.new(1.0, 0.95, 0.75), emissive: math.Vec3.new(0.9, 0.75, 0.35), rough: 0.9 })
-    let online = net.Online.open(net.RoomDesc { game: "bones owlets", version: 1, name: "keeper", rollback: net.RollbackDesc { players: 2, hold: HOLD, delay: if app.env("BONES_NET").is_some() { 2 } else { 0 } } })
-    // Whoever comes to meet somebody does not want the front page.
-    if online.wire is .Some(_) { k.start() }
+    let online = net.Online.open(room(if app.env("BONES_NET").is_some() { 2 } else { 0 }))
+    // Whoever comes to meet somebody does not want the front page, and the match goes on while they are away.
+    if online.wire is .Some(_) {
+        k.start()
+        k.desc.pause_away = false
+    }
     let g = Game { k, level: l, online, yard: Yard.new(7), bodies, cloth, ring, auto: number(app.env("BONES_AUTO")), stop: number(app.env("BONES_TICKS")).to_u32() }
     for _ in 0..20u32 { g.walk() }
     g
+}
+fn room(delay: u32) -> net.RoomDesc { net.RoomDesc { game: "bones owlets", version: 1, name: "keeper", rollback: net.RollbackDesc { players: 2, hold: HOLD, delay } } }
+/// Leaves the room, if there is one, and goes on alone with a bot.
+fn Game.part(mut g: Game) needs { rhi.Plat, rhi.Net } {
+    g.online.leave()
+    g.online = net.Online.enter(room(0), "", "")
+    g.k.desc.pause_away = true
 }
 /// Every second square of a hanging cloth, seen from both sides. x runs from hand to hand; a sag of 1 hangs one metre.
 fn squares(odd: u32) -> geo.Mesh {
@@ -98,7 +108,11 @@ fn Game.me(g: Game) -> u64 { if g.online.room.roll.me < 2 { g.online.room.roll.m
 /// Which owlets jump when: another match each time, but always the same one for tools, which repeat what they played.
 fn Game.luck(g: Game) -> u64 { if g.k.agent.on { 7 } else { std.hash.mix64(g.online.room.me.to_u64()) } }
 /// Meets the other player and starts the match. Offline it starts at once.
-fn Game.meet(mut g: Game) needs { rhi.Plat } {
+fn Game.meet(mut g: Game) needs { rhi.Plat, rhi.Net } {
+    // "Quit" leaves the match. "Restart" begins another one for both, so it is the host's to choose.
+    if g.online.wire is .Some(_) && g.k.menu == .Title { g.part() }
+    if g.online.wire is .Some(_) && g.k.starting() && g.online.room.state == .Playing { if g.online.room.is_host() { g.online.room.stop() } else { g.k.ui.toast("Only the host can start again", .Info, .Warn) } }
+    let closed = false
     let luck = g.luck()
     let r = g.online.room
     if r.state == .Lobby {
@@ -110,11 +124,16 @@ fn Game.meet(mut g: Game) needs { rhi.Plat } {
         .Started(seed) => g.yard = Yard.new(seed)
         .Joined(name) => app.log("net: $name joined")
         .Left(name) => app.log("net: $name left, a bot takes over")
-        .Closed(why) => app.log("net: closed: $why")
+        .Closed(why) => {
+            app.log("net: closed: $why")
+            g.k.ui.toast(why, .Info, .Warn)
+            closed = true
+        }
         .Desync { with, at } => app.log("net: DESYNC with $with at tick ${at.tick}")
         _ => {}
     } }
     g.online.room = r
+    if closed { g.part() }
 }
 /// Plays the match up to now: `dt` seconds.
 fn Game.play(mut g: Game, dt: f32) {
@@ -263,7 +282,7 @@ fn Game.hud(mut g: Game) {
     for i in 0..MISSES { u.icon(.Heart, 24.0, if i + y.missed < MISSES { ui.rgb(0xff5d6c) } else { ui.rgba(0x1a1020, 0.55) }) }
     u.close()
     u.close()
-    let line = if room.state == .Joining { "Looking for room ${room.code}" } else if room.state == .Closed { "The room is closed" } else if room.state == .Lobby { "Room ${room.code}: waiting for a friend. Dash starts with a bot" } else if y.tick < 420 { "Hold the blanket under the ring, one of you on each side" } else { "" }
+    let line = if room.state == .Joining { "Looking for room ${room.code}" } else if room.state == .Lobby { "Room ${room.code}: waiting for a friend. Dash starts with a bot" } else if y.tick < 420 { "Hold the blanket under the ring, one of you on each side" } else { "" }
     if !line.is_empty() {
         u.open("line", ui.Area { anchor: .Bottom, dy: 30.0 })
         u.scene_text(line, 20.0)

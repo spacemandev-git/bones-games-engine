@@ -13,7 +13,6 @@ const DEEP_W: u32 = 256
 const DEEP_H: u32 = 144
 const FAR_SIZE: u32 = 1024
 const FAR_MIPS: u32 = 5
-const PICTURE_MIPS: u32 = 9
 
 @derive(Copy) pub struct ForestDesc {
     /// Scales every distance at which detail drops, 0.3 (fast) .. 2 (fine).
@@ -22,6 +21,9 @@ const PICTURE_MIPS: u32 = 9
     pub shade: f32 = 1.0
     /// Plants to leave room for beyond those first placed.
     pub spare: u32 = 8192
+    /// Pixels a side of leaf and bark pictures, a power of two. Above 512 trunks also grow round and their bark gets
+    /// depth. For films: seven species at 2048 take 630 MB of GPU memory and seconds to paint.
+    pub picture: u32 = PICTURE
 }
 pub struct Forest {
     pub plants: Vec<Plant> = []
@@ -121,18 +123,24 @@ fn pack_meshes(plants: [Plant]) -> (Vec<u32>, Vec<u32>, Vec<(u32, u32, u32)>) {
 }
 
 /// Grows many recipes at once, on every core there is.
-pub fn grow_all(recipes: [Recipe]) -> Vec<Plant> needs { std.tasks.Tasks } {
+pub fn grow_all(recipes: [Recipe]) -> Vec<Plant> needs { std.tasks.Tasks } { grow_all_at(recipes, PICTURE) }
+fn grow_all_at(recipes: [Recipe], size: u32) -> Vec<Plant> needs { std.tasks.Tasks } {
     let out: Vec<Plant> = [Plant { recipe: r } for r in recipes]
-    par.chunks(mut out, 1) { _i, mut c => c[0] = grow(c[0].recipe) }
+    par.chunks(mut out, 1) { _i, mut c => c[0] = grow_at(c[0].recipe, size, .None) }
     out
 }
 /// Grows every recipe, uploads it and bakes its impostor. At most 32 recipes; a plant's species is its place here.
-pub fn Forest.new(f: gfx.Frame, recipes: [Recipe], d: ForestDesc) -> Forest needs { rhi.Host, std.tasks.Tasks } { Forest.of_plants(f, grow_all(recipes), d) }
+pub fn Forest.new(f: gfx.Frame, recipes: [Recipe], d: ForestDesc) -> Forest needs { rhi.Host, std.tasks.Tasks } { Forest.of_plants(f, grow_all_at(recipes, d.picture), d) }
 /// Movers that bend plants at once.
 pub const PUSHERS: u64 = 8
 /// The same for plants that are grown already, say one a frame of a loading screen, or made by hand: three levels of detail in `lods`, four pictures of
-/// `PICTURE` pixels a side in `textures`, and `radius`, `low` and `high` filled in. `recipe` gives leaf colour, stiffness and gloss.
+/// `ForestDesc.picture` pixels a side in `textures`, and `radius`, `low` and `high` filled in. `recipe` gives leaf colour, stiffness and gloss.
 pub fn Forest.of_plants(f: gfx.Frame, move plants: Vec<Plant>, d: ForestDesc) -> Forest needs { rhi.Host } {
+    let fine = d.picture > PICTURE
+    let mips = 31 - d.picture.leading_zeros()
+    let deep_bark = ""
+    if fine { for i in 0..plants.len() { deep_bark = "${deep_bark}case ${i}u: { return ${bark_depth(plants[i].recipe)}; } " } }
+    let sizes = "const F_PICTURE = ${d.picture}.0; const F_DEEP = ${fine};\nfn f_bark(k: u32) -> f32 { switch k { ${deep_bark}default: { return 0.0; } } }\n"
     let n = plants.len().to_u32()
     let (v, ix, ranges) = pack_meshes(plants)
     for q in [0u32, 1, 2, 2, 1, 3] { ix.push(q) }
@@ -153,8 +161,8 @@ pub fn Forest.of_plants(f: gfx.Frame, move plants: Vec<Plant>, d: ForestDesc) ->
     let cull_layout = rhi.layout([rhi.Slot.uniform(0, c), rhi.Slot.read(1, c), rhi.Slot.storage(2, c), rhi.Slot.read(4, c), rhi.Slot.read(5, c), rhi.Slot.read(6, c), rhi.Slot.storage(7, c), rhi.Slot.storage(8, c), rhi.Slot.texture_raw(9, c, .D2)])
     let deep_layout = rhi.layout([rhi.Slot.image_write(10, c, .D2, rhi.Format.R32F)])
     let deep = rhi.texture(rhi.TextureDesc { w: DEEP_W, h: DEEP_H, format: rhi.Format.R32F, usage: rhi.TEX_BIND | rhi.TEX_STORAGE })
-    let draw = rhi.shader("${gfx.PRELUDE}${WIND}${FAR_LIGHT}${PLANT}${PLANT_IN}${PLANT_DRAW}")
-    let cast = rhi.shader("${gfx.SHADOW_PRELUDE}${WIND}${PLANT}${PLANT_IN}${PLANT_CAST}")
+    let draw = rhi.shader("${gfx.PRELUDE}${sizes}${WIND}${far_light(fine)}${PLANT}${PLANT_IN}${PLANT_DRAW}")
+    let cast = rhi.shader("${gfx.SHADOW_PRELUDE}${sizes}${WIND}${PLANT}${PLANT_IN}${PLANT_CAST}")
     let cull = rhi.shader("${gfx.PRELUDE}${WIND}${PLANT}${PLANT_CULL}")
     let use_ = rhi.TEX_BIND | rhi.TEX_COPY_DST | rhi.TEX_RENDER
     let far = rhi.TextureDesc { w: FAR_SIZE, h: FAR_SIZE, layers: std.num.max(n, 2), mips: FAR_MIPS, format: rhi.Format.RGBA8, usage: use_ }
@@ -163,7 +171,7 @@ pub fn Forest.of_plants(f: gfx.Frame, move plants: Vec<Plant>, d: ForestDesc) ->
         vb: rhi.buffer_u32(v, rhi.BUF_VERTEX)
         ib: rhi.buffer_u32(ix, rhi.BUF_INDEX)
         kind_buf: rhi.buffer_f32(kinds, rhi.BUF_STORAGE | rhi.BUF_COPY_SRC)
-        pictures: rhi.texture(rhi.TextureDesc { w: PICTURE, h: PICTURE, layers: n * 4, mips: PICTURE_MIPS, format: rhi.Format.RGBA8, usage: use_ })
+        pictures: rhi.texture(rhi.TextureDesc { w: d.picture, h: d.picture, layers: n * 4, mips, format: rhi.Format.RGBA8, usage: use_ })
         far_color: rhi.texture(far)
         far_normal: rhi.texture(far)
         groups: rhi.buffer(12, rhi.BUF_STORAGE | rhi.BUF_INDIRECT | rhi.BUF_COPY_DST)
@@ -186,8 +194,8 @@ pub fn Forest.of_plants(f: gfx.Frame, move plants: Vec<Plant>, d: ForestDesc) ->
     let halve = Halver.new()
     for i in 0..plants.len() { for k in 0..4u64 {
         let layer = (i * 4 + k).to_u32()
-        rhi.write_texture(o.pictures, rhi.Region { z: layer, w: PICTURE, h: PICTURE }, PICTURE * 4, plants[i].textures[k].pixels)
-        halve.chain(o.pictures, layer, PICTURE_MIPS)
+        rhi.write_texture(o.pictures, rhi.Region { z: layer, w: d.picture, h: d.picture }, d.picture * 4, plants[i].textures[k].pixels)
+        halve.chain(o.pictures, layer, mips)
     } }
     o.bake(halve)
     o.plants = move plants
@@ -195,7 +203,7 @@ pub fn Forest.of_plants(f: gfx.Frame, move plants: Vec<Plant>, d: ForestDesc) ->
 }
 
 /// Makes mips with small render passes, and frees what it used when done.
-@derive(Copy) priv struct Halver { layout: rhi.Layout, pipe: rhi.Pipeline }
+@derive(Copy) struct Halver { layout: rhi.Layout, pipe: rhi.Pipeline }
 fn Halver.new() -> Halver needs { rhi.Host } {
     let layout = rhi.layout([rhi.Slot.texture(0, rhi.FRAGMENT, .D2)])
     let s = rhi.shader(HALVE)
@@ -227,7 +235,7 @@ fn Forest.bake(o: Forest, halve: Halver) needs { rhi.Host } {
     let normal = rhi.texture(rhi.TextureDesc { w: big, h: big, format: rhi.Format.RGBA8, usage: use_ })
     let depth = rhi.texture(rhi.TextureDesc { w: big, h: big, format: gfx.DEPTH, usage: rhi.TEX_RENDER })
     let layout = rhi.layout([rhi.Slot.uniform(0, rhi.VERTEX | rhi.FRAGMENT), rhi.Slot.uniform(1, rhi.FRAGMENT), rhi.Slot.texture(2, rhi.FRAGMENT, .D2Array), rhi.Slot.sampler(3, rhi.FRAGMENT)])
-    let s = rhi.shader("${PLANT}${PLANT_BAKE}")
+    let s = rhi.shader("const F_PICTURE = ${o.desc.picture}.0;\n${PLANT}${PLANT_BAKE}")
     let t = rhi.Target { format: rhi.Format.RGBA8 }
     let pipe = rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, vs_entry: "bake_vs", fs_entry: "bake_fs", layouts: [layout], cull: .None, depth_format: gfx.DEPTH, targets: [t, t], buffers: vertex_layout(false) })
     let kind = rhi.buffer(64, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)

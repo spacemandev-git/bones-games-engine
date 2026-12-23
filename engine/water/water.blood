@@ -30,6 +30,9 @@ pub struct WaterDesc {
     pub mirror: bool = true
     /// 0..1. Broken foam round rocks and cliffs: over ground, as given to `set_ground`, less than 9 m under still water.
     pub surf: f32 = 0.0
+    /// 0..1: ripples, bubbles, lobes along the edge of each wave and a sharp mirror of the sky on the beach. For films
+    /// and close views on a strong GPU; 0 draws the beach as cheaply as ever.
+    pub shore_detail: f32 = 0.0
 }
 
 /// Metres per texel of the finest camera-centred map, and the side of the wake simulation.
@@ -76,6 +79,7 @@ pub struct Water {
     pub detail: f32
     surf: f32
     pub mirror: bool
+    shore_detail: f32
     seed: u32
     hulls: Vec<Wake> = []
     splashes: Vec<Splash> = []
@@ -201,10 +205,13 @@ pub fn Water.new(f: gfx.Frame, d: WaterDesc) -> Water needs { rhi.Host } {
     let drop_layout = rhi.layout([rhi.Slot.uniform(0, c), rhi.Slot.storage(1, c)])
     // Drawing.
     let vf = rhi.VERTEX | rhi.FRAGMENT | rhi.COMPUTE
-    let draw_layout = rhi.layout([
+    let draw_slots: Vec<rhi.Slot> = [
         rhi.Slot.uniform(0, vf), rhi.Slot.texture(1, vf, .D2Array), rhi.Slot.texture(2, vf, .D2Array), rhi.Slot.texture(3, vf, .D2Array),
         rhi.Slot.texture(5, vf, .D2), rhi.Slot.sampler(6, vf), rhi.Slot.texture(7, vf, .D2Array), rhi.Slot.read(8, rhi.VERTEX | rhi.COMPUTE), rhi.Slot.read(9, rhi.FRAGMENT),
-    ])
+    ]
+    let close = d.shore_detail > 0.0
+    if close { draw_slots.push(rhi.Slot.read(10, rhi.FRAGMENT)) }
+    let draw_layout = rhi.layout(draw_slots)
     let seen_layout = rhi.layout([rhi.Slot.storage(0, rhi.FRAGMENT)])
     let tops_layout = rhi.layout([rhi.Slot.storage(0, c), rhi.Slot.storage(1, c)])
     let glass_layout = rhi.layout([rhi.Slot.image_write(0, c, .D2, gfx.HDR)])
@@ -214,23 +221,23 @@ pub fn Water.new(f: gfx.Frame, d: WaterDesc) -> Water needs { rhi.Host } {
         let wake = rhi.shader(wgsl([common("0"), FFT.replace("LANES", "1u").replace("DIR", "way"), WAKE.replace("WAKE_SIZE", size)]))
         for e in ["rows_in", "columns_in", "rows_out", "columns_out"] { wake_steps.push(rhi.compute(wake, e, [wake_layout])) }
     }
-    let screen = rhi.shader(wgsl([gfx.PRELUDE, common("1"), kind(true, true), FIELD, LOOK, SCREEN]))
+    let screen = rhi.shader(wgsl([gfx.PRELUDE, common("1"), kind(true, true), fine(close), FIELD, LOOK, SCREEN]))
     let hdr = rhi.Target { format: gfx.HDR }
     let sea_draw: Vec<rhi.Pipeline> = []
     for k in [(false, false), (false, true), (true, true)] {
-        let s = rhi.shader(wgsl([gfx.PRELUDE, common("1"), kind(k.0, k.1), FIELD, LOOK, RAIN, SEA]))
+        let s = rhi.shader(wgsl([gfx.PRELUDE, common("1"), kind(k.0, k.1), fine(close), FIELD, LOOK, RAIN, SEA]))
         sea_draw.push(rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [f.layout, draw_layout], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [hdr] }))
     }
     let inland_draw: Vec<rhi.Pipeline> = []
     for lens in [false, true] {
-        let s = rhi.shader(wgsl([gfx.PRELUDE, common("1"), kind(lens, true), FIELD, LOOK, RAIN, INLAND]))
+        let s = rhi.shader(wgsl([gfx.PRELUDE, common("1"), kind(lens, true), fine(false), FIELD, LOOK, RAIN, INLAND]))
         inland_draw.push(rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [f.layout, draw_layout], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [hdr], buffers: [rhi.VertexBuffer { stride: 48, attrs: [rhi.Attr { format: rhi.VF_F32X3, offset: 0, location: 0 }, rhi.Attr { format: rhi.VF_F32X2, offset: 12, location: 1 }, rhi.Attr { format: rhi.VF_F32X2, offset: 20, location: 2 }, rhi.Attr { format: rhi.VF_F32X4, offset: 28, location: 3 }, rhi.Attr { format: rhi.VF_F32, offset: 44, location: 4 }] }] }))
     }
     paint_pattern(pattern)
     let w = Water {
         centre: (0.0, 0.0)
         sea: Sea.new(d.weather, d.seed, d.level)
-        look: d.look, ocean: d.ocean, detail: d.detail, surf: d.surf, mirror: d.mirror, seed: d.seed
+        look: d.look, ocean: d.ocean, detail: d.detail, surf: d.surf, mirror: d.mirror, shore_detail: d.shore_detail, seed: d.seed
         uni, node_buf, shore_buf, foam, head, drops, moves, slopes, rings, ring_views, pattern, wakes, wrap, trilinear, clip_layout, draw_layout
         index: rhi.buffer_u32(patch_indices(), rhi.BUF_INDEX)
         clip_group: rhi.Group {}
@@ -281,10 +288,12 @@ fn Water.bind(mut w: Water) needs { rhi.Host } {
     ])
 }
 fn Water.draw_binds(w: Water, instances: rhi.Buffer, wakes: rhi.Bind) -> rhi.Group needs { rhi.Host } {
-    rhi.group(w.draw_layout, [
+    let binds: Vec<rhi.Bind> = [
         rhi.Bind.buffer(0, w.uni), rhi.Bind.texture(1, w.moves), rhi.Bind.texture(2, w.slopes), rhi.Bind.texture(3, w.rings), rhi.Bind.texture(5, w.pattern),
         rhi.Bind.sampler(6, w.wrap), wakes, rhi.Bind.buffer(8, instances), rhi.Bind.buffer(9, w.tops),
-    ])
+    ]
+    if w.shore_detail > 0.0 { binds.push(rhi.Bind.buffer(10, w.shore_buf)) }
+    rhi.group(w.draw_layout, binds)
 }
 /// Whole periods per loop of every wave of every cascade, as the shader indexes them.
 fn periods(depth: f32) -> Vec<f32> {
@@ -476,7 +485,7 @@ pub fn Water.upload(mut w: Water, cam: gfx.Camera, width: u32, height: u32) need
             push4(mut u, p.x, p.z, p.radius, p.height)
         } else { push4(mut u, 0.0, 0.0, 1.0, 0.0) }
     }
-    push4(mut u, w.surf, 0.0, 0.0, 0.0)
+    push4(mut u, w.surf, w.shore_detail, 0.0, 0.0)
     rhi.write_f32(w.uni, 0, u)
     w.nodes.clear()
     w.rims.clear()
