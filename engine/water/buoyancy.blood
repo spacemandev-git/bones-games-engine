@@ -1,0 +1,101 @@
+namespace water
+
+pub const SEAWATER: f32 = 1025.0
+
+/// A piece of a floating thing: where it sits in the body, its volume in cubic metres and its height in metres.
+@derive(Copy) pub struct Cell { pub at: math.Vec3, pub volume: f32, pub height: f32 }
+/// A floating thing as a handful of cells. 8 will do for a crate, 20 to 40 for a boat.
+pub struct Hull {
+    pub cells: Vec<Cell>
+    /// Resistance along the body's own x, y and z axes; 1 is a blunt box. A boat pointing along z has a small z.
+    pub drag: math.Vec3 = math.Vec3 { x: 1.0, y: 1.0, z: 1.0 }
+    /// Kilograms per cubic metre of the liquid.
+    pub density: f32 = SEAWATER
+}
+/// The state of a rigid body, whoever simulates it. `pos` is the centre of mass; `spin` is in radians per second, world axes.
+@derive(Copy) pub struct Body {
+    pub pos: math.Vec3
+    pub rot: math.Quat = math.Quat.IDENTITY
+    pub vel: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub spin: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+}
+/// Newtons and newton metres about the centre of mass, world axes. `wet` is the share of the volume under water.
+@derive(Copy) pub struct Push { pub force: math.Vec3, pub torque: math.Vec3, pub wet: f32 = 0.0 }
+
+/// A box of `size` metres in `nx` x `ny` x `nz` cells around the body's origin.
+pub fn Hull.block(size: math.Vec3, nx: u32, ny: u32, nz: u32) -> Hull {
+    let c: Vec<Cell> = []
+    let s = math.Vec3.new(size.x / nx.to_f32(), size.y / ny.to_f32(), size.z / nz.to_f32())
+    for i in 0..nx { for j in 0..ny { for k in 0..nz {
+        c.push(Cell { at: math.Vec3.new((i.to_f32() + 0.5) * s.x, (j.to_f32() + 0.5) * s.y, (k.to_f32() + 0.5) * s.z).sub(size.scale(0.5)), volume: s.x * s.y * s.z, height: s.y })
+    } } }
+    Hull { cells: c }
+}
+/// A boat pointing along +z, narrow at the bow, V-shaped below. `depth` runs from keel to rim. The centre of mass, the body's
+/// origin, lies 0.4 of it under the rim: ballast lower for a stiffer boat by raising the cells' `at.y`.
+pub fn Hull.boat(length: f32, beam: f32, depth: f32) -> Hull {
+    let c: Vec<Cell> = []
+    for i in 0..9u32 { for j in 0..2u32 { for k in 0..3u32 {
+        let (u, v) = ((i.to_f32() + 0.5) / 9.0, (j.to_f32() + 0.5) / 2.0)
+        let wide = beam * (if u > 0.5 { 1.0 - (2.0 * u - 1.0) * (2.0 * u - 1.0) } else { 0.86 + 0.28 * u }) * (0.45 + 0.55 * v)
+        c.push(Cell { at: math.Vec3.new(wide * (k.to_f32() - 1.0) / 3.0, depth * (v - 0.6), length * (u - 0.5)), volume: wide / 3.0 * depth * 0.5 * length / 9.0, height: depth * 0.5 })
+    } } }
+    Hull { cells: c, drag: math.Vec3.new(0.9, 1.0, 0.07) }
+}
+/// Centre of the hull's volume.
+pub fn Hull.middle(h: Hull) -> math.Vec3 {
+    let (sum, all) = (math.Vec3.ZERO, 0.0f32)
+    for c in h.cells {
+        sum = sum.add(c.at.scale(c.volume))
+        all += c.volume
+    }
+    sum.scale(1.0 / std.f32.max(all, 0.000001))
+}
+/// The same hull with its centre of mass, the body's origin, moved to `at`. A boat floats level when that is under or over `middle`.
+pub fn Hull.about(h: Hull, at: math.Vec3) -> Hull { Hull { cells: [Cell { at: c.at.sub(at), ..c } for c in h.cells], drag: h.drag, density: h.density } }
+/// Buoyancy, drag and the carrying current on a hull. `water` answers for any (x, z): pass `{ x, z => sea.surface(x, z, t) }`.
+/// Add the result to gravity in your own physics step; steps of 1/60 s are stable for bodies over a tenth of water's density.
+pub fn Hull.push(h: Hull, b: Body, water: |f32, f32| -> Surface from {}) -> Push {
+    let force = math.Vec3.ZERO
+    let torque = math.Vec3.ZERO
+    let (under, all) = (0.0f32, 0.0f32)
+    let back = b.rot.conjugate()
+    for c in h.cells {
+        let arm = b.rot.mul_vec3(c.at)
+        let p = b.pos.add(arm)
+        let s = water(p.x, p.z)
+        all += c.volume
+        let wet = clampf((s.height - p.y) / c.height + 0.5, 0.0, 1.0)
+        if wet <= 0.0 || s.depth < -0.5 { continue }
+        under += c.volume * wet
+        let mass = h.density * c.volume * wet
+        // Pressure acts square to the surface, which is also what makes things slide down waves.
+        let f = s.normal.scale(mass * GRAVITY)
+        let v = back.mul_vec3(b.vel.add(b.spin.cross(arm)).sub(s.velocity))
+        let speed = std.f32.min(v.length(), 12.0)
+        // Per kilogram of water moved: friction, and the pressure of a face as wide as the cell.
+        let k = 0.5 + 0.55 * speed / std.f32.max(c.height, 0.1).sqrt()
+        let drag = b.rot.mul_vec3(v.mul(h.drag).scale(-std.f32.min(k, 6.0) * mass))
+        let sum = f.add(drag)
+        force = force.add(sum)
+        torque = torque.add(arm.cross(sum))
+    }
+    Push { force, torque, wet: if all > 0.0 { under / all } else { 0.0 } }
+}
+
+test "a crate floats at the depth Archimedes says" {
+    let h = Hull.block(math.Vec3.new(1.0, 1.0, 1.0), 3, 4, 3)
+    let (y, v, mass) = (1.0f32, 0.0f32, 512.5f32)
+    for _i in 0..1200 {
+        let p = h.push(Body { pos: math.Vec3.new(0.0, y, 0.0), vel: math.Vec3.new(0.0, v, 0.0) }) { _x, _z => Surface { height: 0.0 } }
+        v += (p.force.y / mass - GRAVITY) / 60.0
+        y += v / 60.0
+    }
+    assert y.abs() < 0.01
+}
+test "a tilted hull rights itself, and a current drags it along" {
+    let h = Hull.boat(6.0, 2.0, 0.8)
+    let b = Body { pos: math.Vec3.new(0.0, 0.0, 0.0), rot: math.Quat.from_rotation_z(0.2) }
+    assert h.push(b) { _x, _z => Surface { height: 0.0 } }.torque.z < 0.0
+    assert h.push(b) { _x, _z => Surface { height: 0.0, velocity: math.Vec3.new(2.0, 0.0, 0.0) } }.force.x > 0.0
+}

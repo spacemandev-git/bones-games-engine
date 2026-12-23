@@ -1,0 +1,305 @@
+namespace water
+
+// Four square patches of sea of different size add up to all wave lengths. Each carries its own band of wave numbers,
+// and each is turned by its own angle so their repeats never line up. The CPU computes the first two: waves over 3.3 m.
+pub const CASCADES: u32 = 4
+const CPU_CASCADES: u64 = 2
+/// Patch sides in metres.
+const SIDE: [f32; 4] = [664.0, 141.3, 30.07, 6.4]
+const TURN: [f32; 4] = [0.0, 0.61, 1.13, 1.87]
+/// Lowest wave number index of a band; the band ends where the next begins.
+const BAND: f32 = 9.0
+/// Samples per side of the CPU grids.
+const M: u64 = 128
+
+fn band(c: u32) -> (f32, f32) {
+    let lo: f32 = if c == 0 { 0.5 * TAU / SIDE[0] } else { BAND * TAU / SIDE[c.to_u64()] }
+    let hi: f32 = if c == 3 { 126.0 * TAU / SIDE[3] } else { BAND * TAU / SIDE[c.to_u64() + 1] }
+    (lo, hi)
+}
+
+/// What a floating or swimming thing needs to know about the water at one place.
+@derive(Copy) pub struct Surface {
+    /// World height of the surface.
+    pub height: f32
+    pub normal: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+    /// Of the water itself, m/s: orbits under waves, currents in rivers.
+    pub velocity: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// Metres from the still surface to the ground; large in open sea, negative on land.
+    pub depth: f32 = 1000.0
+}
+
+/// One wave of a band. Its mirror image travels the other way.
+@derive(Copy) priv struct Bin { at: u32, mirror: u32, ix: i32, iz: i32, kx: f32, kz: f32, w: f32, re: f32 = 0.0, im: f32 = 0.0, mre: f32 = 0.0, mim: f32 = 0.0 }
+
+/// The sea as physics sees it: the long waves of the drawn ocean, the same bits on every machine.
+/// `tick` once per simulation step, then ask for `height`, `normal`, `velocity` or all at once with `surface`.
+pub struct Sea {
+    pub weather: Weather
+    pub seed: u32
+    /// World height of still water.
+    pub level: f32
+    /// Time of the last `tick`, seconds.
+    pub time: f64 = 0.0
+    pub shore: Shore
+    bins: Vec<Vec<Bin>>
+    /// Per cascade three packed transforms (height + i east, south + i rise, east' + i south'), re and im planes.
+    freq: Vec<Vec<f32>>
+    field: Vec<Vec<f32>>
+    mid: Vec<f32>
+    a: Vec<f32>
+    b: Vec<f32>
+    twiddle: Vec<f32>
+}
+
+pub fn Sea.new(weather: Weather, seed: u32, level: f32) -> Sea {
+    let bins: Vec<Vec<Bin>> = []
+    for c in 0..CPU_CASCADES.to_u32() {
+        let (lo, hi) = band(c)
+        let side = SIDE[c.to_u64()]
+        let (cs, sn) = (TURN[c.to_u64()].cos(), TURN[c.to_u64()].sin())
+        let v: Vec<Bin> = []
+        let r = (hi * side / TAU).ceil().to_i32()
+        for iz in 0..=r { for ix in -r..=r {
+            if iz == 0 && ix <= 0 { continue }
+            let (lx, lz) = (ix.to_f32() * TAU / side, iz.to_f32() * TAU / side)
+            let k = (lx * lx + lz * lz).sqrt()
+            if k < lo || k >= hi { continue }
+            let m = M.to_i32()
+            let at = iz * m + (ix + m) % m
+            let mirror = (m - iz) % m * m + (m - ix) % m
+            v.push(Bin { at: at.to_u32(), mirror: mirror.to_u32(), ix, iz, kx: lx * cs - lz * sn, kz: lx * sn + lz * cs, w: dispersion(k, weather.depth) })
+        } }
+        bins.push(v)
+    }
+    let tw: Vec<f32> = []
+    for n in [128u32, 32, 8] { for p in 0..n / 4 { for j in 1..4u32 {
+        let (s, c) = (TAU * (p * j).to_f32() / n.to_f32()).sin_cos()
+        tw.push(c)
+        tw.push(s)
+    } } }
+    let s = Sea {
+        weather, seed, level, bins
+        shore: Shore.none()
+        freq: [Vec.filled(M * M * 6, 0.0f32) for _c in 0..CPU_CASCADES]
+        field: [Vec.filled(M * M * 6, 0.0f32) for _c in 0..CPU_CASCADES]
+        mid: Vec.filled(M * M * 2, 0.0f32)
+        a: Vec.filled(M * 8, 0.0f32)
+        b: Vec.filled(M * 8, 0.0f32)
+        twiddle: tw
+    }
+    s.set_weather(weather)
+    s.tick(0.0)
+    s
+}
+
+fn gauss(ix: i32, iz: i32, s: u32) -> (f32, f32) {
+    let r = (-2.0 * std.f32.max(unit(hash(ix, iz, s)), 0.0000001).ln()).sqrt()
+    let (sn, cs) = (TAU * unit(hash(ix, iz, s + 64))).sin_cos()
+    (r * cs, r * sn)
+}
+/// Changes the sea state. Waves keep their phase, so small steps every tick look like weather. `depth` stays as created.
+pub fn Sea.set_weather(mut s: Sea, w: Weather) {
+    s.weather = Weather { depth: s.weather.depth, ..w }
+    let (p, al) = (s.weather.peak(), s.weather.alpha())
+    for c in 0..CPU_CASCADES {
+        let dk = TAU / SIDE[c]
+        for i in 0..s.bins[c].len() {
+            let b = s.bins[c][i]
+            let seed = s.seed * 128 + c.to_u32()
+            let (r, m) = (gauss(b.ix, b.iz, seed), gauss(-b.ix, -b.iz, seed))
+            let e = 0.5 * dk * (spectrum(s.weather, p, al, b.kx, b.kz)).sqrt()
+            let f = 0.5 * dk * (spectrum(s.weather, p, al, -b.kx, -b.kz)).sqrt()
+            s.bins[c][i] = Bin { re: r.0 * e, im: r.1 * e, mre: m.0 * f, mim: m.1 * f, ..b }
+        }
+    }
+}
+/// Turns of the loop at time `t`, 0..1. Wave phases are whole multiples of it.
+fn loop_part(t: f64) -> f32 {
+    let q = t / LOOP
+    (q - q.floor()).to_f32()
+}
+/// Computes the waves at time `t` in seconds. The result depends on `t` alone, not on earlier ticks.
+pub fn Sea.tick(mut s: Sea, t: f64) {
+    s.time = t
+    let part = loop_part(t)
+    let w0 = TAU / LOOP.to_f32()
+    let lean = s.weather.choppy
+    for c in 0..CPU_CASCADES {
+        for q in s.bins[c] {
+            let ph = q.w * part
+            let (sn, cs) = (TAU * (ph - ph.floor())).sin_cos()
+            // h = a e^-iwt + conj(b) e^iwt; r is its time derivative.
+            let (ar, ai) = (q.re * cs + q.im * sn, q.im * cs - q.re * sn)
+            let (br, bi) = (q.mre * cs + q.mim * sn, q.mre * sn - q.mim * cs)
+            let (hr, hi) = (ar + br, ai + bi)
+            let w = q.w * w0
+            let (vr, vi) = (w * (ai - bi), w * (br - ar))
+            let ik = lean / (q.kx * q.kx + q.kz * q.kz).sqrt()
+            let (dx, dz) = (q.kx * ik, q.kz * ik)
+            let (xr, xi, zr, zi) = (-hi * dx, hr * dx, -hi * dz, hr * dz)
+            let (ur, ui, wr, wi) = (-vi * dx, vr * dx, -vi * dz, vr * dz)
+            let (i, j) = (q.at.to_u64(), q.mirror.to_u64())
+            pack(mut s.freq[c], i, j, 0, hr, hi, xr, xi)
+            pack(mut s.freq[c], i, j, M * M * 2, zr, zi, vr, vi)
+            pack(mut s.freq[c], i, j, M * M * 4, ur, ui, wr, wi)
+        }
+        for p in 0..3u64 { transform(s.freq[c][p * M * M * 2..(p + 1) * M * M * 2], mut s.mid, mut s.a, mut s.b, s.twiddle, mut s.field[c][p * M * M * 2..(p + 1) * M * M * 2]) }
+    }
+}
+/// Writes a + i b for a wave and its mirror, where a and b are transforms of real fields.
+@inline fn pack(mut f: [f32], i: u64, j: u64, o: u64, ar: f32, ai: f32, br: f32, bi: f32) {
+    f[o + i] = ar - bi
+    f[o + M * M + i] = ai + br
+    f[o + j] = ar + bi
+    f[o + M * M + j] = br - ai
+}
+/// Inverse 2D transform of M x M complex numbers, four lines at a time. The result is indexed [x * M + z].
+fn transform(src: [f32], mut mid: [f32], mut a: [f32], mut b: [f32], tw: [f32], mut out: [f32]) {
+    for g in 0..M / 4 {
+        // Columns above the band are empty.
+        if g >= 11 && g < 21 { continue }
+        for i in 0..M {
+            std.simd.f32x4.load_slice(src, i * M + g * 4).store_slice(mut a, i * 8)
+            std.simd.f32x4.load_slice(src, M * M + i * M + g * 4).store_slice(mut a, i * 8 + 4)
+        }
+        lines(mut a, mut b, tw)
+        for z in 0..M { for l in 0..4u64 {
+            mid[(g * 4 + l) * M + z] = a[z * 8 + l]
+            mid[M * M + (g * 4 + l) * M + z] = a[z * 8 + 4 + l]
+        } }
+    }
+    for g in 0..M / 4 {
+        for i in 0..M {
+            std.simd.f32x4.load_slice(mid, i * M + g * 4).store_slice(mut a, i * 8)
+            std.simd.f32x4.load_slice(mid, M * M + i * M + g * 4).store_slice(mut a, i * 8 + 4)
+        }
+        lines(mut a, mut b, tw)
+        for x in 0..M {
+            std.simd.f32x4.load_slice(a, x * 8).store_slice(mut out, x * M + g * 4)
+            std.simd.f32x4.load_slice(a, x * 8 + 4).store_slice(mut out, M * M + x * M + g * 4)
+        }
+    }
+}
+/// Four inverse transforms of length 128 side by side (Stockham, radix 4, 4, 4, 2). Input and result in `a`.
+fn lines(mut a: [f32], mut b: [f32], tw: [f32]) {
+    stage(a, mut b, tw[0..192], 32, 1)
+    stage(b, mut a, tw[192..240], 8, 4)
+    stage(a, mut b, tw[240..252], 2, 16)
+    for q in 0..64u64 {
+        for k in [0u64, 4] {
+            let (x, y) = (std.simd.f32x4.load_slice(b, q * 8 + k), std.simd.f32x4.load_slice(b, (q + 64) * 8 + k))
+            x.add(y).store_slice(mut a, q * 8 + k)
+            x.sub(y).store_slice(mut a, (q + 64) * 8 + k)
+        }
+    }
+}
+@inline fn stage(x: [f32], mut y: [f32], tw: [f32], m: u64, s: u64) {
+    for p in 0..m {
+        let t = p * 6
+        let (w1r, w1i) = (std.simd.f32x4.splat(tw[t]), std.simd.f32x4.splat(tw[t + 1]))
+        let (w2r, w2i) = (std.simd.f32x4.splat(tw[t + 2]), std.simd.f32x4.splat(tw[t + 3]))
+        let (w3r, w3i) = (std.simd.f32x4.splat(tw[t + 4]), std.simd.f32x4.splat(tw[t + 5]))
+        for q in 0..s {
+            let (ia, ib, ic, id) = ((q + s * p) * 8, (q + s * (p + m)) * 8, (q + s * (p + 2 * m)) * 8, (q + s * (p + 3 * m)) * 8)
+            let (ar, ai) = (std.simd.f32x4.load_slice(x, ia), std.simd.f32x4.load_slice(x, ia + 4))
+            let (br, bi) = (std.simd.f32x4.load_slice(x, ib), std.simd.f32x4.load_slice(x, ib + 4))
+            let (cr, ci) = (std.simd.f32x4.load_slice(x, ic), std.simd.f32x4.load_slice(x, ic + 4))
+            let (dr, di) = (std.simd.f32x4.load_slice(x, id), std.simd.f32x4.load_slice(x, id + 4))
+            let (pr, pi, mr, mi) = (ar.add(cr), ai.add(ci), ar.sub(cr), ai.sub(ci))
+            let (qr, qi, jr, ji) = (br.add(dr), bi.add(di), di.sub(bi), br.sub(dr))
+            let o = (q + s * 4 * p) * 8
+            pr.add(qr).store_slice(mut y, o)
+            pi.add(qi).store_slice(mut y, o + 4)
+            let (er, ei) = (mr.add(jr), mi.add(ji))
+            er.mul(w1r).sub(ei.mul(w1i)).store_slice(mut y, o + s * 8)
+            er.mul(w1i).add(ei.mul(w1r)).store_slice(mut y, o + s * 8 + 4)
+            let (fr, fi) = (pr.sub(qr), pi.sub(qi))
+            fr.mul(w2r).sub(fi.mul(w2i)).store_slice(mut y, o + s * 16)
+            fr.mul(w2i).add(fi.mul(w2r)).store_slice(mut y, o + s * 16 + 4)
+            let (gr, gi) = (mr.sub(jr), mi.sub(ji))
+            gr.mul(w3r).sub(gi.mul(w3i)).store_slice(mut y, o + s * 24)
+            gr.mul(w3i).add(gi.mul(w3r)).store_slice(mut y, o + s * 24 + 4)
+        }
+    }
+}
+
+/// Displacement and velocity of the water that rests at (x, z).
+@derive(Copy) priv struct Motion { dx: f32 = 0.0, dy: f32 = 0.0, dz: f32 = 0.0, vx: f32 = 0.0, vy: f32 = 0.0, vz: f32 = 0.0 }
+/// Cubic weights (Catmull and Rom).
+fn cubic(t: f32) -> simd<f32, 4> {
+    let (t2, t3) = (t * t, t * t * t)
+    std.simd.f32x4.from_array([-0.5 * t3 + t2 - 0.5 * t, 1.5 * t3 - 2.5 * t2 + 1.0, -1.5 * t3 + 2.0 * t2 + 0.5 * t, 0.5 * t3 - 0.5 * t2])
+}
+fn Sea.waves(s: Sea, x: f32, z: f32, depth: f32, calm: f32, all: bool) -> Motion {
+    let sum: [f32; 6] = [0.0; 6]
+    for c in 0..CPU_CASCADES {
+        let k = calm * fade(c, depth, s.shore.deep)
+        if k <= 0.0 { continue }
+        let (cs, sn) = (TURN[c].cos(), TURN[c].sin())
+        let scale = M.to_f32() / SIDE[c]
+        let (u, v) = ((x * cs + z * sn) * scale, (z * cs - x * sn) * scale)
+        let (fu, fv) = (u.floor(), v.floor())
+        let (wx, wz) = (cubic(u - fu), cubic(v - fv))
+        let m = M.to_f32()
+        let i0 = (fu - (fu / m).floor() * m).to_u64() + M - 1
+        let j0 = (fv - (fv / m).floor() * m).to_u64() + M - 1
+        let f: [f32] = s.field[c]
+        let whole = j0 % M <= M - 4
+        for p in 0..(if all { 6u64 } else { 3u64 }) {
+            let r: f32 = 0.0
+            for i in 0..4u64 {
+                let row = p * M * M + (i0 + i) % M * M
+                let t = if whole { std.simd.f32x4.load_slice(f, row + j0 % M) } else { std.simd.f32x4.from_array([f[row + j0 % M], f[row + (j0 + 1) % M], f[row + (j0 + 2) % M], f[row + (j0 + 3) % M]]) }
+                r += t.mul(wz).reduce_add() * wx.lane(i)
+            }
+            sum[p] += r * k
+        }
+    }
+    Motion { dy: sum[0], dx: sum[1], dz: sum[2], vy: sum[3], vx: sum[4], vz: sum[5] }
+}
+
+/// Where the water that rests at (x, z) is now, relative to there, `dt` seconds after the tick.
+fn Sea.motion(s: Sea, x: f32, z: f32, dt: f32, all: bool) -> Motion {
+    let g = s.shore.at(x, z)
+    let o = s.waves(x, z, -g.ground, g.calm, all || dt != 0.0)
+    if s.shore.n == 0 { return o.after(dt) }
+    let t = loop_part(s.time) * LOOP.to_f32() + dt
+    let w = s.shore.wave(g, x, z, t, s.weather)
+    let m = o.after(dt)
+    let y = m.dy + w.dy
+    let r = Motion { dx: m.dx + w.dx, dy: y, dz: m.dz + w.dz, vx: m.vx + w.vx, vy: m.vy + w.vy, vz: m.vz + w.vz }
+    if g.ground < -3.0 { return r }
+    Motion { dy: std.f32.max(y, sheet(g.ground, s.shore.swash(g, x, z, t, s.weather))), ..r }
+}
+fn Motion.after(m: Motion, dt: f32) -> Motion { Motion { dx: m.dx + m.vx * dt, dy: m.dy + m.vy * dt, dz: m.dz + m.vz * dt, ..m } }
+/// The resting place of the water now at (x, z).
+fn Sea.source(s: Sea, x: f32, z: f32, dt: f32) -> (f32, f32) {
+    let (u, v) = (x, z)
+    for _i in 0..5 {
+        let m = s.motion(u, v, dt, false)
+        u += 0.9 * (x - u - m.dx)
+        v += 0.9 * (z - v - m.dz)
+    }
+    (u, v)
+}
+/// Height of the surface above (x, z) at time `t`, world metres. Best within 0.1 s of the last `tick`.
+pub fn Sea.height(s: Sea, x: f32, z: f32, t: f64) -> f32 {
+    let dt = (t - s.time).to_f32()
+    let (u, v) = s.source(x, z, dt)
+    s.level + s.motion(u, v, dt, false).dy
+}
+pub fn Sea.normal(s: Sea, x: f32, z: f32, t: f64) -> math.Vec3 { s.surface(x, z, t).normal }
+/// Velocity of the water at the surface, m/s.
+pub fn Sea.velocity(s: Sea, x: f32, z: f32, t: f64) -> math.Vec3 { s.surface(x, z, t).velocity }
+/// Everything about the surface above (x, z) at once.
+pub fn Sea.surface(s: Sea, x: f32, z: f32, t: f64) -> Surface {
+    let dt = (t - s.time).to_f32()
+    let (u, v) = s.source(x, z, dt)
+    let m = s.motion(u, v, dt, true)
+    let e: f32 = 0.6
+    let (a, b) = (s.motion(u + e, v, dt, false), s.motion(u, v + e, dt, false))
+    let p = math.Vec3.new(e + a.dx - m.dx, a.dy - m.dy, a.dz - m.dz)
+    let q = math.Vec3.new(b.dx - m.dx, b.dy - m.dy, e + b.dz - m.dz)
+    Surface { height: s.level + m.dy, normal: q.cross(p).normalize_or_zero(), velocity: math.Vec3.new(m.vx, m.vy, m.vz), depth: -s.shore.at(u, v).ground }
+}
