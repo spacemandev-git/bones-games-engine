@@ -1,0 +1,405 @@
+/// Water in all its states: river, falls, spray, mist and the light in it. Also footprints and what floats in the air.
+namespace show_jungle
+
+const WET_BIND: str = """
+struct Wet { ripples: array<vec4f, 24>, flow: vec4f, fall: vec4f };  // ripples: x, z, when, strength; flow.x: the temple's water, 0..1; fall: x, z, lip height, unused
+@group(1) @binding(0) var<uniform> wet: Wet;
+@group(1) @binding(1) var waves: texture_2d<f32>;  // slope xy, height, foam cells
+@group(1) @binding(2) var waves_s: sampler;
+"""
+const RIVER: str = """
+struct V { @location(0) p: vec3f, @location(1) a: vec4f };  // a: flow xz in m/s, foam, unused
+struct O { @builtin(position) p: vec4f, @location(0) w: vec3f, @location(1) a: vec4f };
+@vertex fn vs(v: V) -> O { return O(bones.vp * vec4f(v.p, 1), v.p, v.a); }
+fn carried(p: vec2f, flow: vec2f, s: f32, t: f32) -> vec4f {
+  // Two copies ride with the current and take turns, so nothing stretches.
+  let a = fract(t * 0.45); let b = fract(t * 0.45 + 0.5); let k = abs(a * 2.0 - 1.0);
+  return mix(textureSample(waves, waves_s, (p - flow * (a - 0.5) * 2.2) * s), textureSample(waves, waves_s, (p - flow * (b - 0.5) * 2.2) * s + 0.37), k);
+}
+fn mirror(w: vec3f, r: vec3f, pixel: vec2f) -> vec4f {
+  var t = 0.35 + bones_noise(pixel) * 0.35; for (var i = 0; i < 12; i++) {
+    let q = w + r * t; let c = bones.vp * vec4f(q, 1); if (c.w <= 0.05) { break; } let uv = c.xy / c.w * vec2f(0.5, -0.5) + 0.5; if (any(uv < vec2f(0.0)) || any(uv > vec2f(1.0))) { break; }
+    let z = textureLoad(bones_scene_depth, vec2i(uv * bones.screen.xy), 0).r; let mine = c.z / c.w;
+    if (z > mine) { let there = 0.1 / max(z, 1e-6); let here = c.w; if (here - there < 0.6 + t * 0.7) { let e = min(uv, 1.0 - uv); return vec4f(textureSampleLevel(bones_scene_color, bones_linear, uv, 1.0).rgb, smoothstep(0.0, 0.08, min(e.x, e.y))); } }
+    t *= 1.55;
+  } return vec4f(0);
+}
+@fragment fn fs(i: O) -> @location(0) vec4f {
+  let p = i.w; let time = bones.eye.w; let away = distance(p, bones.eye.xyz); let v = (bones.eye.xyz - p) / away; let speed = length(i.a.xy);
+  let big = carried(p.xz, i.a.xy, 0.16, time); let small = carried(p.xz + 3.0, i.a.xy * 1.2, 0.47, time * 1.1); let fine = textureSample(waves, waves_s, p.xz * 1.3 - i.a.xy * time * 0.25 + vec2f(time * 0.03, 0.0));
+  var tilt = (big.xy - 0.5) * (0.22 + speed * 0.20) + (small.xy - 0.5) * (0.20 + speed * 0.22) + (fine.xy - 0.5) * 0.10 * saturate(1.0 - away / 25.0);
+  var ring = 0.0; for (var k = 0; k < 24; k++) { let r = wet.ripples[k]; let age = time - r.z; if (r.w <= 0.0 || age > 3.2 || age < 0.0) { continue; } let d = p.xz - r.xy; let l = length(d); let front = age * 1.15; if (l > front + 0.5) { continue; }
+    let wave = sin((l - front) * 17.0) * exp(-abs(l - front) * 3.2) * exp(-age * 1.1) * r.w; tilt += d / max(l, 0.05) * wave * 0.55; ring += abs(wave) * exp(-age * 2.5) * 0.25; }
+  tilt *= 1.0 / (1.0 + away * 0.018); let n = normalize(vec3f(-tilt.x, 1.0, -tilt.y)); let uv = i.p.xy * bones.screen.zw;
+  let z0 = textureLoad(bones_scene_depth, vec2i(i.p.xy), 0).r; let flat_deep = length(bones_world_from_depth(uv, z0) - p); let bent = clamp(uv + n.xz * vec2f(0.055, 0.075) * saturate(flat_deep * 0.8) * saturate(9.0 / away), vec2f(0.001), vec2f(0.999));
+  let z1 = textureLoad(bones_scene_depth, vec2i(bent * bones.screen.xy), 0).r; let ok = z1 < i.p.z; let deep = select(flat_deep, length(bones_world_from_depth(bent, z1) - p), ok); let bed = textureSampleLevel(bones_scene_color, bones_linear, select(uv, bent, ok), 0.0).rgb;
+  let shadow = bones_shadow(p, vec3f(0, 1, 0)); let sun = bones.sun_color.rgb * max(bones.sun_dir.y, 0.0) * shadow; let sky = bones_irradiance(vec3f(0, 1, 0), p);
+  let through = exp(-deep * vec3f(0.62, 0.17, 0.27)); let body = vec3f(0.012, 0.070, 0.050) * (sun * 0.32 + sky * 2.2); var c = bed * through + body * (1.0 - through);
+  let f = 0.02 + 0.98 * pow(1.0 - saturate(dot(n, v)), 5.0); var r = reflect(-v, n); r.y = abs(r.y) + 0.01; let gorge = mix(sky * vec3f(0.10, 0.15, 0.07) * 1.3, bones_sky_reflection(r, 0.05, p), smoothstep(0.42, 0.78, r.y)); let m = mirror(p, normalize(r), i.p.xy); let seen = mix(gorge, m.rgb, m.a);
+  let h = normalize(v + bones.sun_dir.xyz); let glint = pow(saturate(dot(n, h)), 700.0) * 60.0; c = mix(c, seen, f) + bones.sun_color.rgb * shadow * glint * (0.04 + f);
+  // Foam where it is shallow at a stone, where it falls and where it is stirred.
+  let thin = flat_deep * max(v.y, 0.18); let edge = (1.0 - smoothstep(0.0, 0.10 + speed * 0.05, thin)) * (0.25 + 0.4 * saturate(speed)); let amount = saturate(i.a.z + edge + ring); let cells = small.w * 0.6 + big.w * 0.4 + (fine.z - 0.5) * 0.35; let foam = smoothstep(1.06 - amount * 0.9, 1.42 - amount * 0.8, cells + 0.22) * saturate(amount * 3.0);
+  c = mix(c, vec3f(0.80, 0.86, 0.84) * (sun * 0.30 + sky * 0.95), foam * 0.72);
+  return vec4f(bones_fog(c, p), smoothstep(0.0, 0.05, thin));
+}
+"""
+const FALLS: str = """
+struct V { @location(0) p: vec3f, @location(1) a: vec4f, @location(2) b: vec4f };  // a: across 0..1, metres fallen, seed, thickness; b: normal xyz, gate (0 always, else how far along the channel)
+struct O { @builtin(position) p: vec4f, @location(0) w: vec3f, @location(1) a: vec4f, @location(2) b: vec4f };
+@vertex fn vs(v: V) -> O { let t = bones.eye.w; let k = sqrt(v.a.y + 0.6); var w = v.p; w += v.b.xyz * (jn(vec2f(v.a.x * 5.0 + v.a.z * 7.0, k * 2.2 - t * 2.4)) - 0.5) * min(v.a.y * 0.12, 0.7) * v.a.w; return O(bones.vp * vec4f(w, 1), w, v.a, v.b); }
+@fragment fn fs(i: O) -> @location(0) vec4f {
+  let t = bones.eye.w; let gate = i.b.w; if (gate > 0.0 && gate > wet.flow.x * 1.08) { discard; } let k = sqrt(i.a.y + 0.6); let s = i.a.z; let wide = i.a.w;
+  // Falling water stretches: its pattern runs with the time it has fallen, not with metres.
+  let u = i.a.x * wide * 1.5 + s * 3.7; let a = textureSample(waves, waves_s, vec2f(u * 0.5, k * 0.19 - t * 0.42)).z; let b = textureSample(waves, waves_s, vec2f(u * 1.3 + 0.3, k * 0.33 - t * 0.61)).w; let c = textureSample(waves, waves_s, vec2f(u * 0.21, k * 0.09 - t * 0.27 + s)).z;
+  let edge = i.a.x * (1.0 - i.a.x) * 4.0; let fray = smoothstep(0.0, 0.35 + 0.5 * saturate(i.a.y * 0.03), edge + (a - 0.5) * 0.7); let body = smoothstep(0.30, 0.78, a * 0.55 + b * 0.35 + c * 0.5 - 0.10 + 0.25 * saturate(1.0 - i.a.y * 0.2)); let alpha = saturate(fray * (0.22 + 0.85 * body));
+  let shadow = bones_shadow(i.w, normalize(i.b.xyz)); let sky = bones_irradiance(normalize(i.b.xyz + vec3f(0, 0.7, 0)), i.w); let sun = bones.sun_color.rgb * shadow; let lit = (sun * 0.24 + sky * 0.9) * mix(vec3f(0.42, 0.60, 0.60), vec3f(0.92, 0.97, 0.98), body);
+  return vec4f(bones_fog(lit, i.w), alpha * smoothstep(0.0, 0.5, i.a.y + 0.3));
+}
+"""
+/// One full-screen draw: sunlight standing in the haze between leaves and walls, mist over the pool, and its rainbow.
+const AIR: str = """
+struct O { @builtin(position) p: vec4f, @location(0) uv: vec2f };
+@vertex fn vs(@builtin(vertex_index) i: u32) -> O { let q = vec2f(f32((i << 1u) & 2u), f32(i & 2u)); return O(vec4f(q * 2.0 - 1.0, 0.5, 1.0), vec2f(q.x, 1.0 - q.y)); }
+fn sun_at(w: vec3f) -> f32 { for (var c = 0u; c < 4u; c++) { let p = bones.cascade_vp[c] * vec4f(w, 1); if (max(abs(p.x), abs(p.y)) < 0.98 && p.z < 1.0) { return textureSampleCompareLevel(bones_shadow_map, bones_shadow_cmp, p.xy * vec2f(0.5, -0.5) + 0.5, c, p.z); } } return 1.0; }
+fn bow(angle: f32) -> vec3f { let d = (vec3f(angle) - vec3f(42.6, 41.4, 40.2)) / 0.75; let e = (vec3f(angle) - vec3f(50.4, 51.8, 53.3)) / 1.1; return exp(-d * d) + 0.22 * exp(-e * e) + 0.06 * (1.0 - smoothstep(38.0, 41.0, angle)); }
+@fragment fn fs(i: O) -> @location(0) vec4f {
+  let z = textureLoad(bones_scene_depth, vec2i(i.p.xy) * 2, 0).r; let end = bones_world_from_depth(i.uv, max(z, 1e-5)) - bones.eye.xyz; let full = length(end); let d = end / full; let far = min(full, 125.0); let n = bones_noise(i.p.xy);
+  var sun = 0.0; var veil = 0.0; var mist = 0.0; var before = 0.0; const N = 24; for (var k = 0; k < N; k++) { let e = (f32(k) + n) / f32(N); let s = far * e * sqrt(e); let w = bones.eye.xyz + d * s; let long = far * 1.5 * sqrt(e) / f32(N);
+    let haze = 0.0036 * exp(-max(w.y, 0.0) * 0.022) * (0.55 + 0.9 * jn(w.xz * 0.09 + vec2f(w.y * 0.13 - bones.eye.w * 0.10, bones.eye.w * 0.05))); let q = w - vec3f(wet.fall.x, 0.0, wet.fall.y + 5.0); let r2 = dot(q.xz, q.xz);
+    let bank = smoothstep(0.30, 0.75, jn(vec2f(w.x * 0.10 + w.z * 0.07 - bones.eye.w * 0.05, w.y * 0.42 + jn(w.xz * 0.14) * 2.0 + bones.eye.w * 0.03))); let m = exp(-r2 / 150.0) * (exp(-max(w.y - 1.0, 0.0) * 0.30) * 0.075 + exp(-max(w.y - 1.0, 0.0) * 0.085) * 0.034 * bank) + exp(-dot(q.xz + vec2f(0, 4.0), q.xz + vec2f(0, 4.0)) / 40.0) * 0.012 * step(w.y, 36.0); let l = sun_at(w) ; let t = exp(-before); sun += (haze + m) * l * long * t; mist += m * l * long * t; veil += (haze * 0.22 + m) * long * t; before += (haze * 0.22 + m) * long; }
+  let c = dot(d, bones.sun_dir.xyz); let g = 0.62; let phase = 0.0796 * (1.0 - g * g) / pow(1.0 + g * g - 2.0 * g * c, 1.5) + 0.045; let angle = degrees(acos(clamp(-c, -1.0, 1.0))); let sky = bones_irradiance(vec3f(0, 1, 0), bones.eye.xyz);
+  return vec4f(bones.sun_color.rgb * vec3f(0.96, 1.0, 0.80) * (sun * phase * 2.0 + mist * 0.05) + bones.sun_color.rgb * bow(angle) * mist * 0.20 + sky * vec3f(0.74, 1.0, 0.92) * veil * 0.60, 1.0 - exp(-before));
+}
+"""
+/// The haze is marched at half size before the late pass; this spreads it out again, kept inside edges of depth.
+const AIR_OVER: str = """
+@group(1) @binding(0) var half_air: texture_2d<f32>;
+struct O { @builtin(position) p: vec4f, @location(0) uv: vec2f };
+@vertex fn vs(@builtin(vertex_index) i: u32) -> O { let q = vec2f(f32((i << 1u) & 2u), f32(i & 2u)); return O(vec4f(q * 2.0 - 1.0, 0.5, 1.0), vec2f(q.x, 1.0 - q.y)); }
+@fragment fn fs(i: O) -> @location(0) vec4f {
+  let size = vec2i(textureDimensions(half_air)); let at = i.p.xy * 0.5 - 0.5; let b = vec2i(floor(at)); let z = 0.08 / max(textureLoad(bones_scene_depth, vec2i(i.p.xy), 0).r, 1e-5); var sum = vec4f(0); var all = 0.0;
+  for (var y = -1; y <= 2; y++) { for (var x = -1; x <= 2; x++) { let q = clamp(b + vec2i(x, y), vec2i(0), size - 1); let there = 0.08 / max(textureLoad(bones_scene_depth, q * 2, 0).r, 1e-5); let k = exp(-abs(there - z) / (0.05 * z + 0.2)) + 1e-4; sum += textureLoad(half_air, q, 0) * k; all += k; } }
+  return sum / all;
+}
+"""
+/// Soft discs: mist, drops, floating pollen, spray.
+const SPRITES: str = """
+struct I { @location(0) p: vec4f, @location(1) k: vec4f };  // p: place, size; k: kind, seed, strength, unused
+struct O { @builtin(position) p: vec4f, @location(0) w: vec3f, @location(1) q: vec2f, @location(2) @interpolate(flat) k: vec4f, @location(3) @interpolate(flat) size: f32 };
+@vertex fn vs(@builtin(vertex_index) v: u32, i: I) -> O {
+  var corner = array(vec2f(-1, -1), vec2f(1, -1), vec2f(1, 1), vec2f(-1, -1), vec2f(1, 1), vec2f(-1, 1)); let q = corner[v]; let t = bones.eye.w; var w = i.p.xyz; var size = i.p.w; var k = i.k;
+  if (k.x < 0.5) { let life = fract(t * (0.05 + 0.03 * k.y) + k.y * 7.13); w += vec3f(sin(k.y * 40.0) * 4.0 * life, 5.0 * life * fract(k.y * 13.7), (2.0 + 5.0 * fract(k.y * 31.0)) * life); size *= 0.5 + life; k.z *= sin(life * 3.14159); }
+  else if (k.x > 1.5 && k.x < 2.5) { w += vec3f(sin(t * 0.21 + k.y * 40.0) * 1.6, sin(t * 0.33 + k.y * 71.0) * 0.8, cos(t * 0.17 + k.y * 93.0) * 1.6); }
+  let right = vec3f(bones.view[0][0], bones.view[1][0], bones.view[2][0]); let up = vec3f(bones.view[0][1], bones.view[1][1], bones.view[2][1]); let at = w + (right * q.x + up * q.y) * size; return O(bones.vp * vec4f(at, 1), at, q, k, size);
+}
+@fragment fn fs(i: O) -> @location(0) vec4f {
+  let r = length(i.q); if (r > 1.0) { discard; } let l = bones_shadow(i.w, vec3f(0, 1, 0)); let sky = bones_irradiance(vec3f(0, 1, 0), i.w); var a = 0.0; var c = vec3f(0);
+  let z = textureLoad(bones_scene_depth, vec2i(i.p.xy), 0).r; let gap = 0.1 / max(z, 1e-6) - 0.1 / max(i.p.z, 1e-6);
+  if (i.k.x < 0.5) { let n = textureSampleLevel(waves, waves_s, i.q * 0.16 + i.k.y * 9.0 + vec2f(0, -bones.eye.w * 0.02), 0.0); a = (1.0 - r) * (1.0 - r) * smoothstep(0.32, 0.75, n.z * 0.7 + n.w * 0.4) * i.k.z * saturate(gap * 0.4) * saturate(distance(i.w, bones.eye.xyz) * 0.12 - 0.3); c = bones.sun_color.rgb * l * 0.20 + sky * 0.95; }
+  else if (i.k.x < 1.5) { a = (1.0 - r * r) * i.k.z; c = (bones.sun_color.rgb * l * 0.35 + sky) * (0.6 + 1.2 * smoothstep(0.5, 0.0, length(i.q - vec2f(-0.3, 0.3)))); }
+  else { let near = saturate(distance(i.w, bones.eye.xyz) - 0.6); a = (1.0 - r) * i.k.z * near; c = bones.sun_color.rgb * vec3f(1.0, 0.92, 0.65) * l * 0.55 + sky * 0.12; }
+  let h = bones_haze(i.w); return vec4f(mix(c * a, h.rgb * a, h.a), a);
+}
+"""
+/// A sole pressed into mud: darkened, with a wet glint left to the ground's own shine.
+const PRINTS: str = """
+struct I { @location(0) p: vec4f, @location(1) k: vec4f };  // p: place, heading; k: slope xz, side, strength
+struct O { @builtin(position) p: vec4f, @location(0) q: vec2f, @location(1) k: vec4f };
+@vertex fn vs(@builtin(vertex_index) v: u32, i: I) -> O { var corner = array(vec2f(-1, -1), vec2f(1, -1), vec2f(1, 1), vec2f(-1, -1), vec2f(1, 1), vec2f(-1, 1)); let q = corner[v]; let a = vec2f(-sin(i.p.w), -cos(i.p.w)); let o = a * q.y * 0.17 + vec2f(-a.y, a.x) * q.x * 0.085; let at = i.p.xyz + vec3f(o.x, 0.022 - dot(o, i.k.xy), o.y); return O(bones.vp * vec4f(at, 1), vec2f(q.x * i.k.z, q.y), i.k); }
+@fragment fn fs(i: O) -> @location(0) vec4f {
+  let y = i.q.y; let wide = select(0.62, 0.80, y > -0.05) - 0.18 * smoothstep(0.35, 0.95, y) - 0.12 * exp(-pow((y + 0.12) * 5.0, 2.0)); let x = i.q.x + 0.10 * (1.0 - y * y); let d = max(abs(x) / wide, abs(y) / 0.94); let in_ = 1.0 - smoothstep(0.80, 0.94, d); let rim = smoothstep(0.80, 0.94, d) * (1.0 - smoothstep(0.96, 1.0, d));
+  let tread = 0.82 + 0.18 * step(0.5, fract(y * 6.0 + abs(x) * 0.8)) * step(0.14, abs(y + 0.12)); return vec4f(vec3f(1.0 - in_ * 0.62 * i.k.w * tread + rim * 0.16 * i.k.w), 1.0);
+}
+"""
+
+pub const RIPPLES: u64 = 24
+const MAX_DROPS: u64 = 256
+const MAX_PRINTS: u64 = 96
+@derive(Copy) struct Drop { p: math.Vec3, v: math.Vec3, life: f32, size: f32 }
+pub struct Wet {
+    layout: rhi.Layout
+    group: rhi.Group
+    uni: rhi.Buffer
+    river: rhi.Pipeline
+    river_vb: rhi.Buffer = rhi.Buffer {}
+    river_ib: rhi.Buffer = rhi.Buffer {}
+    river_n: u32 = 0
+    falls: rhi.Pipeline
+    falls_vb: rhi.Buffer = rhi.Buffer {}
+    falls_n: u32 = 0
+    air: rhi.Pipeline
+    over: rhi.Pipeline
+    over_layout: rhi.Layout
+    over_group: rhi.Group = rhi.Group {}
+    half: rhi.Texture = rhi.Texture {}
+    half_w: u32 = 0
+    half_h: u32 = 0
+    sprites: rhi.Pipeline
+    still_vb: rhi.Buffer
+    still_n: u32
+    drops_vb: rhi.Buffer
+    drops: Vec<Drop> = []
+    prints: rhi.Pipeline
+    prints_vb: rhi.Buffer
+    print_data: Vec<f32>
+    print_at: u64 = 0
+    ripples: Vec<f32>
+    ripple_at: u64 = 0
+    pub flow: f32 = 0.0
+    dice: Dice = Dice { s: 5 }
+}
+/// Noise that repeats every `n` cells.
+fn tiled(x: f32, y: f32, n: i32, seed: i32) -> f32 {
+    let (i, j) = (x.floor(), y.floor())
+    let (u, v) = (x - i, y - j)
+    let (a, b) = (u * u * (3.0 - 2.0 * u), v * v * (3.0 - 2.0 * v))
+    let (i0, j0) = (i.to_i32() % n, j.to_i32() % n)
+    let (i1, j1) = ((i0 + 1) % n, (j0 + 1) % n)
+    mix(mix(hash3(i0, j0, seed), hash3(i1, j0, seed), a), mix(hash3(i0, j1, seed), hash3(i1, j1, seed), a), b)
+}
+/// 256 x 256 texels that tile: slopes, height and foam cells, with mips.
+fn wave_texture() -> rhi.Texture needs { rhi.Host } {
+    let n: u64 = 256
+    let h: Vec<f32> = Vec.filled(n * n, 0.0f32)
+    let cell: Vec<f32> = Vec.filled(n * n, 0.0f32)
+    for y in 0..n { for x in 0..n {
+        let (u, v) = (x.to_f32() / n.to_f32(), y.to_f32() / n.to_f32())
+        let s = 0.0f32
+        let (a, k) = (0.5f32, 6i32)
+        for o in 0..5i32 {
+            s += tiled(u * k.to_f32() + 0.31 * o.to_f32(), v * k.to_f32() + 0.17 * o.to_f32(), k, o + 1) * a
+            a *= 0.52
+            k *= 2
+        }
+        h[y * n + x] = s
+        // Bubbles gather along the borders between cells.
+        let (w1, w2) = (tiled(u * 8.0, v * 8.0, 8, 21), tiled(u * 8.0, v * 8.0, 8, 22))
+        let m = 0.0f32
+        for q in [(14i32, 31i32, 0.6f32), (28, 32, 0.4)] {
+            let f = q.0.to_f32()
+            let e = 1.0 - (2.0 * tiled(u * f + w1 * 1.5 + 4.0, v * f + w2 * 1.5 + 4.0, q.0, q.1) - 1.0).abs()
+            m += e * e * q.2
+        }
+        cell[y * n + x] = m
+    } }
+    let t = rhi.texture(rhi.TextureDesc { w: 256, h: 256, mips: 9, format: rhi.Format.RGBA8, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
+    let px: Vec<f32> = Vec.filled(n * n * 4, 0.0f32)
+    for y in 0..n { for x in 0..n {
+        let i = (y * n + x) * 4
+        px[i] = sat(0.5 + (h[y * n + (x + 1) % n] - h[y * n + (x + n - 1) % n]) * 5.0)
+        px[i + 1] = sat(0.5 + (h[(y + 1) % n * n + x] - h[(y + n - 1) % n * n + x]) * 5.0)
+        px[i + 2] = sat((h[y * n + x] - 0.2) * 1.5)
+        px[i + 3] = sat(cell[y * n + x])
+    } }
+    let size = n
+    for mip in 0..9u32 {
+        let bytes: Vec<u8> = [(f * 255.0 + 0.5).to_u8() for f in px]
+        rhi.write_texture(t, rhi.Region { mip, w: size.to_u32(), h: size.to_u32() }, size.to_u32() * 4, bytes)
+        if size == 1 { break }
+        let half = size / 2
+        let next: Vec<f32> = Vec.filled(half * half * 4, 0.0f32)
+        for y in 0..half { for x in 0..half { for c in 0..4u64 {
+            next[(y * half + x) * 4 + c] = (px[(y * 2 * size + x * 2) * 4 + c] + px[(y * 2 * size + x * 2 + 1) * 4 + c] + px[((y * 2 + 1) * size + x * 2) * 4 + c] + px[((y * 2 + 1) * size + x * 2 + 1) * 4 + c]) * 0.25
+        } } }
+        px = next
+        size = half
+    }
+    t
+}
+fn four(loc: u32, offset: u32) -> rhi.Attr { rhi.Attr { format: rhi.VF_F32X4, offset, location: loc } }
+pub fn Wet.new(f: gfx.Frame) -> Wet needs { rhi.Host } {
+    let both = rhi.VERTEX | rhi.FRAGMENT
+    let layout = rhi.layout([rhi.Slot.uniform(0, both), rhi.Slot.texture(1, rhi.FRAGMENT, .D2), rhi.Slot.sampler(2, rhi.FRAGMENT)])
+    let uni = rhi.buffer((RIPPLES + 2) * 16, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+    let group = rhi.group(layout, [rhi.Bind.buffer(0, uni), rhi.Bind.texture(1, wave_texture()), rhi.Bind.sampler(2, rhi.sampler(rhi.SamplerDesc { wrap: .Repeat, aniso: 4 }))])
+    let head = "${gfx.PRELUDE}${COMMON}${WET_BIND}"
+    let (river, falls, air, sprites, prints) = (rhi.shader("${head}${RIVER}"), rhi.shader("${head}${FALLS}"), rhi.shader("${head}${AIR}"), rhi.shader("${head}${SPRITES}"), rhi.shader("${head}${PRINTS}"))
+    let over = rhi.shader("${gfx.PRELUDE}${AIR_OVER}")
+    let over_layout = rhi.layout([rhi.Slot.texture(0, rhi.FRAGMENT, .D2)])
+    let inst: Vec<rhi.VertexBuffer> = [rhi.VertexBuffer { stride: 32, instance: true, attrs: [four(0, 0), four(1, 16)] }]
+    // What hangs in the air for good: mist over the pool and along the river, pollen in the light.
+    let d = Dice { s: 77 }
+    let v: Vec<f32> = []
+    let n: u32 = 0
+    for i in 0..64u32 {
+        let pool = i < 44
+        let p = if pool { v3(FALL_X + d.span(-7.0, 7.0), water_at(-60.0) + d.span(0.0, 3.0), d.span(-65.0, -56.0)) } else { v3(d.span(-14.0, 14.0), d.span(1.0, 6.0), d.span(-50.0, 10.0)) }
+        for f in [p.x, p.y, p.z, if pool { d.span(2.0, 5.5) } else { d.span(4.0, 9.0) }, 0.0, d.next(), if pool { d.span(0.25, 0.6) } else { d.span(0.05, 0.13) }, 0.0] { v.push(f) }
+        n += 1
+    }
+    for _i in 0..420u32 {
+        for f in [d.span(-15.0, 15.0), d.span(0.4, 11.0), d.span(-45.0, 26.0), d.span(0.008, 0.022), 2.0, d.next(), d.span(0.3, 1.0), 0.0] { v.push(f) }
+        n += 1
+    }
+    let base = rhi.PipelineDesc { vs: river, fs: river, layouts: [f.layout, layout], cull: .None, depth_format: gfx.DEPTH, depth_write: false, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR, blend: .Alpha }] }
+    Wet {
+        layout, group, uni
+        river: rhi.pipeline(rhi.PipelineDesc { buffers: [rhi.VertexBuffer { stride: 28, attrs: [rhi.Attr { format: rhi.VF_F32X3, offset: 0, location: 0 }, four(1, 12)] }], ..base })
+        falls: rhi.pipeline(rhi.PipelineDesc { vs: falls, fs: falls, layouts: [f.layout, layout], cull: .None, depth_format: gfx.DEPTH, depth_write: false, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR, blend: .Alpha }], buffers: [rhi.VertexBuffer { stride: 44, attrs: [rhi.Attr { format: rhi.VF_F32X3, offset: 0, location: 0 }, four(1, 12), four(2, 28)] }] })
+        air: rhi.pipeline(rhi.PipelineDesc { vs: air, fs: air, layouts: [f.layout, layout], cull: .None, targets: [rhi.Target { format: gfx.HDR }] })
+        over_layout, over: rhi.pipeline(rhi.PipelineDesc { vs: over, fs: over, layouts: [f.layout, over_layout], cull: .None, depth_format: gfx.DEPTH, depth_write: false, depth_cmp: .Always, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR, blend: .Premul }] })
+        sprites: rhi.pipeline(rhi.PipelineDesc { vs: sprites, fs: sprites, layouts: [f.layout, layout], cull: .None, depth_format: gfx.DEPTH, depth_write: false, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR, blend: .Premul }], buffers: [rhi.VertexBuffer { stride: 32, instance: true, attrs: [four(0, 0), four(1, 16)] }] })
+        prints: rhi.pipeline(rhi.PipelineDesc { vs: prints, fs: prints, layouts: [f.layout, layout], cull: .None, depth_format: gfx.DEPTH, depth_write: false, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR, blend: .Multiply }], buffers: inst })
+        still_vb: rhi.buffer_f32(v, rhi.BUF_VERTEX), still_n: n
+        drops_vb: rhi.buffer(MAX_DROPS * 32, rhi.BUF_VERTEX | rhi.BUF_COPY_DST)
+        prints_vb: rhi.buffer(MAX_PRINTS * 32, rhi.BUF_VERTEX | rhi.BUF_COPY_DST)
+        print_data: Vec.filled(MAX_PRINTS * 8, 0.0f32)
+        ripples: Vec.filled(RIPPLES * 4, 0.0f32)
+    }
+}
+/// Lays the river's face over the bed. `rocks` are places and radii that stand in the stream and stir it.
+pub fn Wet.fill(mut o: Wet, land: geo.Heights, rocks: [math.Vec4]) needs { rhi.Host } {
+    let cell = 0.5f32
+    let (nx, nz) = (88u32, 312u32)
+    let (x0, z0) = (-22.0f32, FALL_Z - 2.0)
+    let v: Vec<f32> = []
+    let ix: Vec<u32> = []
+    let id: Vec<u32> = Vec.filled(((nx + 1) * (nz + 1)).to_u64(), 0xffffffffu32)
+    for j in 0..=nz { for i in 0..=nx {
+        let (x, z) = (x0 + i.to_f32() * cell, z0 + j.to_f32() * cell)
+        let y = water_at(z)
+        let deep = y - land.height(x, z)
+        if deep < -0.45 || (x - river_x(z)).abs() > river_half(z) + 3.5 { continue }
+        let drop = (water_at(z - 0.5) - water_at(z + 0.5)).abs()
+        let slope = river_x(z + 0.5) - river_x(z - 0.5)
+        let pace = (0.55 + drop * 6.0) * sat(deep * 2.5 + 0.15) * (1.0 - 0.75 * step_to(-42.0, -52.0, z))
+        let (fx, fz) = (slope * pace, pace)
+        let foam = step_to(0.05, 0.24, drop) * 0.62 + 0.10 * step_to(0.5, 0.1, deep) * step_to(-60.0, -20.0, z)
+        for r in rocks {
+            let (dx, dz) = (x - r.x, z - r.z)
+            let q = (dx * dx + dz * dz).sqrt()
+            if q > r.w * 5.0 || r.y + r.w * 0.55 < y { continue }
+            // Water parts round a stone and leaves a trail behind it.
+            let part = std.f32.max(1.0 - (q - r.w) / (r.w * 1.6), 0.0)
+            fx += dx / std.f32.max(q, 0.1) * part * pace * 0.8
+            if dz > 0.0 { foam += 0.42 * step_to(r.w * 1.1, r.w * 0.3, dx.abs()) * step_to(r.w * 5.0, r.w * 0.8, q) }
+            foam += 0.34 * step_to(r.w * 1.45, r.w * 0.95, q)
+        }
+        let (px, pz) = (x - FALL_X, z - FALL_Z)
+        let pd = (px * px + pz * pz).sqrt()
+        foam += 1.1 * step_to(8.5, 1.5, pd) + 0.35 * step_to(15.0, 5.0, pd)
+        let push = 1.5 * step_to(16.0, 2.0, pd)
+        fx += px / std.f32.max(pd, 0.3) * push
+        fz += pz / std.f32.max(pd, 0.3) * push
+        id[(j * (nx + 1) + i).to_u64()] = (v.len() / 7).to_u32()
+        for f in [x, y, z, fx, fz, sat(foam), 0.0] { v.push(f) }
+    } }
+    for j in 0..nz { for i in 0..nx {
+        let k = (j * (nx + 1) + i).to_u64()
+        let (a, b, c, d) = (id[k], id[k + 1], id[k + nx.to_u64() + 1], id[k + nx.to_u64() + 2])
+        if a == 0xffffffff || b == 0xffffffff || c == 0xffffffff || d == 0xffffffff { continue }
+        for q in [a, c, b, b, c, d] { ix.push(q) }
+    } }
+    o.river_vb = rhi.buffer_f32(v, rhi.BUF_VERTEX)
+    o.river_ib = rhi.buffer_u32(ix, rhi.BUF_INDEX)
+    o.river_n = ix.len().to_u32()
+}
+const SHEET: u32 = 10
+fn sheet_row(path: [math.Vec3], wide: [f32], side: math.Vec3, seed: f32, gate: (f32, f32), i: u64, k: u32) -> [f32; 11] {
+    let n = path.len()
+    let u = k.to_f32() / SHEET.to_f32()
+    let p = path[i].add(side.scale((u - 0.5) * wide[i]))
+    let d = path[std.num.min(i + 1, n - 1)].sub(path[if i == 0 { 0 } else { i - 1 }]).normalize_or_zero()
+    let m = side.cross(d).normalize_or_zero()
+    [p.x, p.y, p.z, u, path[0].y - p.y, seed, wide[i], m.x, m.y, m.z, if gate.1 > 0.0 { mix(gate.0, gate.1, i.to_f32() / (n - 1).to_f32()) } else { 0.0 }]
+}
+/// One sheet of falling water along `path`; `wide` metres, `gate` above 0 for the temple's channels.
+fn sheet(mut v: Vec<f32>, path: [math.Vec3], wide: [f32], side: math.Vec3, seed: f32, gate: (f32, f32)) {
+    let n = path.len()
+    for i in 0..n - 1 { for k in 0..SHEET {
+        for q in [sheet_row(path, wide, side, seed, gate, i, k), sheet_row(path, wide, side, seed, gate, i + 1, k), sheet_row(path, wide, side, seed, gate, i, k + 1), sheet_row(path, wide, side, seed, gate, i, k + 1), sheet_row(path, wide, side, seed, gate, i + 1, k), sheet_row(path, wide, side, seed, gate, i + 1, k + 1)] { for f in q { v.push(f) } }
+    } }
+}
+pub fn Wet.set_falls(mut o: Wet, v: Vec<f32>) needs { rhi.Host } {
+    o.falls_vb = rhi.buffer_f32(v, rhi.BUF_VERTEX)
+    o.falls_n = (v.len() / 11).to_u32()
+}
+/// A ring spreading from (x, z).
+pub fn Wet.ripple(mut o: Wet, x: f32, z: f32, now: f32, strength: f32) {
+    let k = o.ripple_at * 4
+    let q = [x, z, now, strength]
+    for i in 0..4u64 { o.ripples[k + i] = q[i] }
+    o.ripple_at = (o.ripple_at + 1) % RIPPLES
+}
+pub fn Wet.splash(mut o: Wet, p: math.Vec3, along: math.Vec3, count: u32, power: f32) {
+    for _i in 0..count {
+        if o.drops.len() >= MAX_DROPS { return }
+        let a = o.dice.span(0.0, 6.283)
+        let r = o.dice.span(0.2, 0.9) * power
+        o.drops.push(Drop { p: p.add(v3(a.cos() * 0.09, 0.02, a.sin() * 0.09)), v: v3(a.cos() * r, o.dice.span(0.9, 2.5) * power, a.sin() * r).add(along.scale(0.55)), life: o.dice.span(0.35, 0.8), size: o.dice.span(0.006, 0.022) })
+    }
+}
+/// A sole's mark on the ground. `slope` is how much the ground falls towards +x and +z.
+pub fn Wet.step_on(mut o: Wet, p: math.Vec3, yaw: f32, slope: (f32, f32), side: f32, strength: f32) {
+    let k = o.print_at * 8
+    let q = [p.x, p.y, p.z, yaw, slope.0, slope.1, side, strength]
+    for i in 0..8u64 { o.print_data[k + i] = q[i] }
+    o.print_at = (o.print_at + 1) % MAX_PRINTS
+}
+pub fn Wet.tick(mut o: Wet, dt: f32, now: f32) {
+    let left: Vec<Drop> = []
+    for d in o.drops {
+        let q = d
+        q.life -= dt
+        q.v.y -= 9.8 * dt
+        q.p = q.p.add(q.v.scale(dt))
+        if q.life > 0.0 && q.p.y > water_at(q.p.z) - 0.03 { left.push(q) } else if q.p.y <= water_at(q.p.z) && o.dice.next() < 0.12 { o.ripple(q.p.x, q.p.z, now, 0.12) }
+    }
+    o.drops = left
+    for i in 0..MAX_PRINTS { o.print_data[i * 8 + 7] = std.f32.max(o.print_data[i * 8 + 7] - dt * 0.011, 0.0) }
+}
+pub fn Wet.upload(o: Wet) needs { rhi.Host } {
+    let u = o.ripples.clone()
+    for f in [o.flow, 0.0, 0.0, 0.0, FALL_X, FALL_Z, 35.0, 0.0f32] { u.push(f) }
+    rhi.write_f32(o.uni, 0, u)
+    let v: Vec<f32> = []
+    for d in o.drops { for f in [d.p.x, d.p.y, d.p.z, d.size, 1.0, 0.0, sat(d.life * 5.0), 0.0f32] { v.push(f) } }
+    if v.len() > 0 { rhi.write_f32(o.drops_vb, 0, v) }
+    rhi.write_f32(o.prints_vb, 0, o.print_data)
+}
+/// Keeps the haze picture at half the scene's size.
+pub fn Wet.resize(mut o: Wet, f: gfx.Frame) needs { rhi.Host } {
+    let (w, h) = ((f.w + 1) / 2, (f.h + 1) / 2)
+    if w == o.half_w && h == o.half_h { return }
+    if o.half_w > 0 {
+        rhi.destroy_group(o.over_group)
+        rhi.destroy_texture(o.half)
+    }
+    o.half_w = w
+    o.half_h = h
+    o.half = rhi.texture(rhi.TextureDesc { w, h, format: gfx.HDR, usage: rhi.TEX_RENDER | rhi.TEX_BIND })
+    o.over_group = rhi.group(o.over_layout, [rhi.Bind.texture(0, o.half)])
+}
+/// Marches the haze, between `Frame.resolve_scene` and `Frame.resume_late`. GPU timer 11.
+pub fn Wet.haze(o: Wet, f: gfx.Frame, mut c: rhi.Cmd) {
+    c.render([rhi.Color { view: o.half.view(), clear: .Some((0.0f32, 0.0f32, 0.0f32, 0.0f32)) }], .None, 11)
+    c.group(0, f.group(true))
+    c.pipeline(o.air)
+    c.group(1, o.group)
+    c.draw(3, 1)
+    c.end()
+}
+/// First in the late pass.
+pub fn Wet.draw(o: Wet, mut c: rhi.Cmd) {
+    c.group(1, o.group)
+    c.pipeline(o.prints)
+    c.vertices(0, o.prints_vb, 0)
+    c.draw(6, MAX_PRINTS.to_u32())
+    c.pipeline(o.falls)
+    c.vertices(0, o.falls_vb, 0)
+    c.draw(o.falls_n, 1)
+    c.pipeline(o.river)
+    c.vertices(0, o.river_vb, 0)
+    c.indices(o.river_ib)
+    c.draw_indexed(o.river_n, 1, 0, 0, 0)
+    c.pipeline(o.sprites)
+    c.vertices(0, o.still_vb, 0)
+    c.draw(6, o.still_n)
+    if o.drops.len() > 0 {
+        c.vertices(0, o.drops_vb, 0)
+        c.draw(6, o.drops.len().to_u32())
+    }
+    c.pipeline(o.over)
+    c.group(1, o.over_group)
+    c.draw(3, 1)
+}
