@@ -1,0 +1,108 @@
+/// Encrypted sessions between players and a dedicated server.
+namespace same
+
+/// Three players and the server's end, over a bad network: handshakes, letters both ways, players who move, leave and come back.
+struct Line { porter: net.Porter, here: Vec<net.Session> = [], route: Vec<u64> = [], players: Vec<net.Session>, sea: net.SimNet, sum: Sum = Sum {}, ticks: u64 = 0 }
+pub struct Calls { now: Line, kept: Vec<Line> = [] }
+fn bytes_of(n: u64) -> [u8; 32] {
+    let b: [u8; 32] = [0u8; 32]
+    for i in 0..8u64 { b[i] = ((n >> (i * 8)) & 255).to_u8() }
+    b
+}
+fn dial(k: u64, now: u64) -> net.Session { net.Session.dial(net.ServerKey.of(bytes_of(1)), "same", 1, [k.to_u8()], bytes_of(1000 + now * 8 + k), now) }
+pub fn Calls.new() -> Calls {
+    Calls { now: Line {
+        porter: net.Porter.new(net.PorterDesc { game: "same", version: 1 }, bytes_of(1), bytes_of(2))
+        players: [dial(k, 0) for k in 0..3u64]
+        sea: net.SimNet.new(net.Weather { latency: 50, jitter: 40, loss: 8.0, repeat: 3.0 }, 9)
+    } }
+}
+fn Line.arrive(mut p: Line, now: u64, from: u64, data: [u8]) {
+    let id = net.session_id(data)
+    for i in 0..p.here.len() {
+        if p.here[i].id != id { continue }
+        if p.here[i].receive(now, data) && p.here[i].newest() && p.route[i] != from {
+            p.route[i] = from
+            p.here[i].moved(from)
+        }
+        return
+    }
+    match p.porter.answer(now, from, data) {
+        .Reply(b) => { p.post(now, 0, from, b) }
+        .Welcome { session, hello } => {
+            p.sum.bytes(hello)
+            p.here.push(session)
+            p.route.push(from)
+        }
+        .Drop => {}
+    }
+}
+fn Line.post(mut p: Line, now: u64, from: u64, to: u64, data: [u8]) {
+    p.sum.bytes(data)
+    p.sea.send(now, from, to, data)
+}
+fn Line.tick(mut p: Line) {
+    let (t, now) = (p.ticks, p.ticks * 16)
+    let d = dice(71, t)
+    // The last part of an address says from where, the first who.
+    let place = t / 200
+    for k in 0..3u64 {
+        if t % 200 == 0 && t > 0 { p.players[k].moved() }
+        if p.players[k].state is .Closed(_) { p.players[k] = dial(k, now) }
+        if t % 700 == 600 && k == 1 { p.players[k].close("Tea.") }
+        let _ = p.players[k].tell(1, Vec.filled(d.below(600).to_u64(), k.to_u8()), d.unit() < 0.3)
+    }
+    for i in 0..p.here.len() {
+        let _ = p.here[i].tell(2, Vec.filled(d.below(3000).to_u64(), (t & 255).to_u8()), d.unit() < 0.2)
+    }
+    let out: Vec<Vec<u8>> = []
+    for k in 0..3u64 {
+        out.clear()
+        p.players[k].flush(now, mut out)
+        for q in out { p.post(now, (k + 1) * 1000 + place, 0, q) }
+    }
+    for i in 0..p.here.len() {
+        out.clear()
+        p.here[i].flush(now, mut out)
+        let to = p.route[i]
+        for q in out { p.post(now, 0, to, q) }
+    }
+    while p.sea.arrive(now) is .Some(q) { if q.to == 0 { p.arrive(now, q.from, q.data) } else { let _ = p.players[q.to / 1000 - 1].receive(now, q.data) } }
+    for k in 0..3u64 {
+        p.sum.mail(p.players[k].mail)
+        p.players[k].mail.clear()
+    }
+    for i in 0..p.here.len() {
+        p.sum.mail(p.here[i].mail)
+        p.here[i].mail.clear()
+    }
+    let i: u64 = 0
+    while i < p.here.len() {
+        if p.here[i].gone() {
+            let _ = p.here.try_remove(i)
+            let _ = p.route.try_remove(i)
+        } else { i += 1 }
+    }
+    p.ticks += 1
+}
+fn Sum.mail(mut s: Sum, m: [net.Mail]) {
+    for x in m {
+        s.u(x.call.to_u64())
+        s.bytes(x.data)
+    }
+}
+fn Calls.tick(mut p: Calls) { p.now.tick() }
+impl Play for Calls {
+    fn hash(mut p: Self) -> u64 {
+        let s = p.now.sum
+        for c in p.now.players {
+            s.f(c.rtt)
+            s.f(c.loss)
+        }
+        s.u(p.now.here.len())
+        s.h
+    }
+    fn save(mut p: Self) { p.kept = [p.now.clone()] }
+    fn load(mut p: Self) { p.now = p.kept[0].clone() }
+    fn fresh(p: Self) -> Self { Calls { now: p.kept[0].clone() } }
+}

@@ -4,7 +4,7 @@ namespace fuzz
 
 const PHYS: [str; 1] = ["phys/snapshot"]
 const CLOTH: [str; 2] = ["cloth/world", "cloth/rubble"]
-const NET: [str; 6] = ["net/client", "net/server", "net/link", "net/room", "net/restore", "net/weather"]
+const NET: [str; 8] = ["net/client", "net/server", "net/link", "net/room", "net/restore", "net/weather", "net/session", "net/door"]
 const FILES: [str; 6] = ["vgeo/file", "vgeo/sealed", "fluid/liquid", "fluid/gas", "fluid/strands", "app/script"]
 const SPRITE: [str; 1] = ["sprite/art"]
 
@@ -193,6 +193,39 @@ fn split(b: [u8]) -> Vec<Vec<u8>> {
     }
     out
 }
+fn few(n: u8) -> [u8; 32] { [n; 32] }
+/// A server's door, a player who called it, and all that both said up to the player's hello, which the door has not heard yet.
+fn door() -> (net.Porter, net.Session, Vec<Vec<u8>>, Vec<Vec<u8>>) {
+    let p = net.Porter.new(net.PorterDesc { game: "fuzz", version: 1 }, few(1), few(2))
+    let c = net.Session.dial(net.ServerKey.of(few(1)), "fuzz", 1, [1, 2, 3], few(3), 1000)
+    let (up, down): (Vec<Vec<u8>>, Vec<Vec<u8>>) = ([], [])
+    for k in 0..3u64 {
+        c.flush(1000 + k, mut up)
+        if k == 2 { break }
+        if p.answer(1000 + k, 5, up[k]) is .Reply(b) {
+            let _ = c.receive(1000 + k, b)
+            down.push(b)
+        }
+    }
+    (p, c, up, down)
+}
+fn listed(packets: [Vec<u8>]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for p in packets {
+        out.push_u16_le(p.len().to_u16())
+        out.push_bytes(p)
+    }
+    out
+}
+/// The insides of packets of a running session, one of each kind of thing and some together.
+fn insides() -> Vec<u8> {
+    let long: Vec<u8> = [4u8, 1, 0, 0, 2, 9, 0, 0, 4]
+    for _ in 0..1024u32 { long.push(7) }
+    listed([
+        [1u8, 3, 0, 0, 0, 5, 1, 1, 0, 1, 0, 1, 0, 2, 0, 0, 0, 0, 9, 0, 4, 0, 0, 1, 0, 1, 2, 3, 4], [2u8, 9, 0, 0, 0, 3, 0, 0, 0, 0], [2u8, 200, 0, 0, 0, 2, 0, 1, 1]
+        [3u8, 7, 0, 2, 0, 1, 2, 3, 8, 0, 0, 0], long, [4u8, 1, 0, 1, 2, 9, 0, 3, 0, 1, 2, 3], [6u8, 2, 0, 65, 66], [7u8, 8, 1, 2, 3, 4, 5, 6, 7, 8, 9, 1, 2, 3, 4, 5, 6, 7, 8], [5u8, 3, 0, 98, 121, 101]
+    ])
+}
 fn vgeo_file() -> Vec<u8> needs { std.tasks.Tasks } { vgeo.build(geo.Model { name: "ball", meshes: [geo.sphere(1.0, 24)], materials: [geo.Material {}] }).save() }
 /// Puts the checksum right again, so that what lies behind it is read.
 @overflow(wrap) fn reseal(mut b: Vec<u8>) {
@@ -219,6 +252,11 @@ fn world_samples(name: str) -> (bool, Vec<Vec<u8>>) needs { std.tasks.Tasks } {
         }
         "net/link" => (false, [packets()])
         "net/room" => (false, [visit()])
+        "net/session" => (false, [insides()])
+        "net/door" => {
+            let d = door()
+            (false, [listed(d.2), listed(d.3)])
+        }
         "net/restore" => (false, [match_of(40).0.snapshot() ?? []])
         "net/weather" => (true, of(["120 20 5 1", "80, 10"]))
         "vgeo/file" | "vgeo/sealed" => (false, [vgeo_file()])
@@ -312,6 +350,47 @@ fn world_call(name: str, b: [u8], den: Option<Den>) -> str needs { std.tasks.Tas
                 h.events.clear()
             }
             let _ = h.report()
+            ""
+        }
+        "net/session" => {
+            // Each end hears it from the other, who holds the right keys.
+            let (p, c, up, _) = door()
+            let .Welcome { session, hello } = p.answer(1003, 5, up[2]) else { return "the door is shut" }
+            if hello != [1u8, 2, 3] { return "the hello is another" }
+            let s = move session
+            let _ = c.tell(1, Vec.filled(3000, 1u8), true)
+            let _ = s.tell(1, Vec.filled(3000, 1u8), true)
+            let now: u64 = 1010
+            let out: Vec<Vec<u8>> = []
+            for q in split(b) {
+                now += 20
+                let _ = s.receive(now, c.raw(q))
+                let _ = c.receive(now, s.raw(q))
+                s.flush(now, mut out)
+                c.flush(now, mut out)
+                for x in out { if x.len() > net.MTU { return "a packet of ${x.len()} bytes" } }
+                out.clear()
+            }
+            for m in s.mail { if m.data.len() > 65536 { return "a message of ${m.data.len()} bytes" } }
+            ""
+        }
+        "net/door" => {
+            let (p, _, up, _) = door()
+            let c = net.Session.dial(net.ServerKey.of(few(1)), "fuzz", 1, [1, 2, 3], few(3), 1000)
+            let out: Vec<Vec<u8>> = []
+            for q in split(b) {
+                match p.answer(1003, 5, q) {
+                    .Reply(x) => { if x.len() > q.len() { return "the answer is longer than the question" } }
+                    .Welcome { session, .. } => {
+                        if q != up[2] { return "a changed packet opened the door" }
+                        let s = move session
+                        s.flush(1004, mut out)
+                    }
+                    .Drop => {}
+                }
+                let _ = c.receive(1003, q)
+                c.flush(1004, mut out)
+            }
             ""
         }
         "net/restore" => {
