@@ -44,7 +44,9 @@ node tools/web-shot.mjs starter build/web.png  # a picture from Chromium; must r
 python3 -m http.server -d build/web/starter    # then open http://localhost:8000 in a browser with WebGPU
 ```
 
-To begin your own:
+Put the `export PATH` line in your shell's profile, or every new terminal has to repeat it.
+
+To begin your own, follow [Your first game](docs/FIRST_GAME.md): a goal, a hunter, a score, sound and an ending in five steps. Or start straight away:
 
 ```sh
 tools/bones new my_game      # makes games/my_game
@@ -85,15 +87,16 @@ The skill is [skills/bones](skills/bones/SKILL.md). It works as plain reading fo
 
 ## The starter game
 
-[`games/starter/starter.blood`](games/starter/starter.blood) is one file of 70 lines: hills, a crate and a glass ball. It has three parts.
+[`games/starter/starter.blood`](games/starter/starter.blood) is one file of 75 lines: hills, a crate and a glass ball. It has three parts.
 
 ```blood
 pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     let a = app.App.open("Bones starter", 1280, 720)
     let f = gfx.Frame.new()                                   // the renderer
+    f.set_sky(gfx.Sky { wgsl: gfx.SKY_PAINTED })              // a cheap sky with clouds
     let b = gfx.Batch.new(f)                                  // holds meshes, draws copies of them
-    let g = geo.Heights.from_fn(129, 1.0) { x, z => (x * 0.11).sin() * (z * 0.09).cos() * 2.5 }
-    let hills = b.add_mesh(g.mesh(), geo.Material { albedo: math.Vec3.new(0.16, 0.30, 0.09), rough: 0.9 })
+    let g = geo.Heights.from_fn(129, 1.0) { x, z => (x * 0.11).sin() * (z * 0.09).cos() * 2.5 + (x * 0.031 + 1.0).sin() * (z * 0.043).sin() * 3.0 }
+    let hills = b.add_mesh(g.mesh(), geo.Material { albedo: math.Vec3.new(0.20, 0.30, 0.07), rough: 0.9 })
     …
 ```
 
@@ -233,7 +236,7 @@ One Apple M4 with 10 cores, 1920 × 1080, **while many other programs were using
 - Play across the internet needs a relay that you run ([tools/relay](tools/relay)). Packets are signed, not encrypted. Two physical machines have not been tried.
 - Generated people are stylised, not realistic. No speech synthesis.
 - The `describe` functions know a fixed set of words and skip the others, and say so.
-- The first start of a game on a busy Mac can wait a minute or more while the system compiles shaders. Tools may then say that the game did not open its link.
+- The first start of a game on a busy Mac can wait a minute or more while the system compiles shaders. The tools say what they wait for; later starts take seconds.
 - The language and the engine are young, and names still change.
 
 Each package README ends with its own limits.
