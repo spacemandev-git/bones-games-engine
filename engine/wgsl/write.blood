@@ -1,0 +1,247 @@
+namespace wgsl
+
+fn Gen.function(mut g: Gen, i: u64) fails { Refused } {
+    let name = g.p.funcs[i].name.clone()
+    let line = g.p.funcs[i].line
+    if g.p.funcs[i].stage != "" && g.scopes.len() > 0 { fail refuse(line, "`$name` is an entry point and cannot be called") }
+    if !g.fresh("func $name") { return }
+    let (outer, was) = (std.mem.take(mut g.scopes), std.mem.take(mut g.gives))
+    let gives = g.real(g.p.funcs[i].gives.ty.clone(), line)?
+    let head = if gives.is_empty() { "void" } else { g.named(gives, line)? }
+    g.gives = gives
+    let known: Vec<Known> = []
+    let params: Vec<str> = []
+    for k in 0..g.p.funcs[i].params.len() {
+        let (n, t) = (g.p.funcs[i].params[k].name.clone(), g.p.funcs[i].params[k].ty.clone())
+        if t.starts_with("ptr<") || t.starts_with("texture") || t.starts_with("sampler") { fail refuse(line, "`$t` cannot be handed to a function here") }
+        let ty = g.real(t, line)?
+        params.push("${g.named(ty, line)?} w_$n")
+        known.push(Known { name: n.clone(), ty, code: "w_$n" })
+    }
+    g.scopes = [known]
+    let body = g.block(g.p.funcs[i].body)?
+    g.scopes = outer
+    g.gives = was
+    g.funcs.push("$head f_$name(${std.text.join(params, ", ")}) $body\n")
+}
+fn Gen.block(mut g: Gen, i: u32) -> str fails { Refused } {
+    g.scopes.push([])
+    let o = "{"
+    for k in g.p.nodes[i.to_u64()].kids.clone() { o.push(" ${g.statement(k)?}") }
+    g.leave()
+    o.push(" }")
+    o
+}
+fn Gen.leave(mut g: Gen) { g.scopes.truncate(g.scopes.len() - 1) }
+fn Gen.keep(mut g: Gen, move k: Known) { g.scopes[g.scopes.len() - 1].push(k) }
+fn Gen.test(mut g: Gen, i: u32) -> str fails { Refused } {
+    let v = g.val(i)?
+    if v.ty != "bool" { fail refuse(g.line(i), "a bool belongs here, not `${v.ty}`") }
+    v.code.clone()
+}
+fn Gen.statement(mut g: Gen, i: u32) -> str fails { Refused } {
+    let line = g.line(i)
+    let kids = g.p.nodes[i.to_u64()].kids.clone()
+    match g.kind(i) {
+        .Block => g.block(i)?
+        .If => {
+            let o = "if (${g.test(kids[0])?}) ${g.block(kids[1])?}"
+            if kids.len() > 2 { o.push(" else ${g.statement(kids[2])?}") }
+            o
+        }
+        .While => "while (${g.test(kids[0])?}) ${g.block(kids[1])?}"
+        .Loop => "while (true) ${g.block(kids[0])?}"
+        .For => {
+            g.scopes.push([])
+            let first = if g.kind(kids[0]) == .Nothing { ";" } else { g.statement(kids[0])? }
+            let cond = if g.kind(kids[1]) == .Nothing { "true" } else { g.test(kids[1])? }
+            let after = if g.kind(kids[2]) == .Nothing { "" } else { g.simple(kids[2])? }
+            let body = g.block(kids[3])?
+            g.leave()
+            // GLSL takes the body for the same scope as the head: a second pair of brackets lets a name be used again.
+            "for ($first $cond; $after) { $body }"
+        }
+        .Switch => {
+            let v = g.val(kids[0])?
+            let t = settled(v.ty)
+            let o = "switch (${g.firm(v, t, line)?}) {"
+            let has = false
+            for c in kids[1..] {
+                let parts = g.p.nodes[c.to_u64()].kids.clone()
+                for k in 0..parts.len() - 1 {
+                    let label = g.val(parts[k])?
+                    o.push(" case ${g.firm(label, t, line)?}:")
+                }
+                if g.p.nodes[c.to_u64()].text == "default" {
+                    o.push(" default:")
+                    has = true
+                }
+                o.push(" ${g.block(parts[parts.len() - 1])?} break;")
+            }
+            if !has { fail refuse(line, "a `switch` needs a `default`") }
+            o.push(" }")
+            o
+        }
+        .Return => {
+            if kids.is_empty() { return "return;" }
+            let want = g.gives.clone()
+            let v = g.val(kids[0])?
+            "return ${g.firm(v, want, line)?};"
+        }
+        .Break => "break;"
+        .Continue => "continue;"
+        .Discard => "discard;"
+        .Const => g.declare(i)?
+        _ => "${g.simple(i)?};"
+    }
+}
+fn Gen.declare(mut g: Gen, i: u32) -> str fails { Refused } {
+    let line = g.line(i)
+    let (name, ty) = (g.p.nodes[i.to_u64()].text.clone(), g.p.nodes[i.to_u64()].ty.clone())
+    let kids = g.p.nodes[i.to_u64()].kids.clone()
+    let fixed = g.kind(i) == .Const
+    let want = if ty.is_empty() { "" } else { g.real(ty, line)? }
+    if kids.is_empty() {
+        let t = g.named(want, line)?
+        let zero = g.zero(want, line)?
+        g.keep(Known { name: name.clone(), ty: want, code: "w_$name" })
+        return "$t w_$name = $zero"
+    }
+    let v = g.val(kids[0])?
+    if fixed && ty.is_empty() && v.num.is_some() {
+        g.keep(Known { name, ty: v.ty.clone(), code: "", num: v.num })
+        return ""
+    }
+    if want.is_empty() { want = settled(v.ty) }
+    if want.is_empty() { fail refuse(line, "`$name` is made from a function that gives nothing") }
+    let code = g.firm(v, want, line)?
+    let t = g.named(want, line)?
+    g.keep(Known { name: name.clone(), ty: want, code: "w_$name" })
+    "$t w_$name = $code${if fixed { ";" } else { "" }}"
+}
+fn Gen.simple(mut g: Gen, i: u32) -> str fails { Refused } {
+    let line = g.line(i)
+    let text = g.p.nodes[i.to_u64()].text.clone()
+    match g.kind(i) {
+        .Let => g.declare(i)?
+        .Var => g.declare(i)?
+        .Do => g.val(g.kid(i, 0))?.code.clone()
+        .Step => {
+            let v = g.some(g.kid(i, 0))?
+            if v.at.is_some() { fail refuse(line, "a read-only buffer is written") }
+            "${v.code}$text"
+        }
+        .Set => {
+            let (l, r) = (g.kid(i, 0), g.kid(i, 1))
+            let v = g.val(r)?
+            if g.kind(l) == .Name && g.p.nodes[l.to_u64()].text == "_" { return g.firm(v, settled(v.ty), line)? }
+            let to = g.some(l)?
+            if to.at.is_some() { fail refuse(line, "a read-only buffer is written") }
+            if text == "=" { return "${to.code} = ${g.firm(v, to.ty, line)?}" }
+            let s = scalar(to.ty)
+            if s == "bool" || (text == "%=" && s == "f32") { fail refuse(line, "`$text` with `${to.ty}` is not translated: write it out") }
+            if is_mat(v.ty) && !is_mat(to.ty) || wide(v.ty) > wide(to.ty) { fail refuse(line, "`${v.ty}` does not go into `${to.ty}`") }
+            "${to.code} $text ${g.near(v, s, line)?}"
+        }
+        _ => fail refuse(line, "this statement is not translated")
+    }
+}
+
+const HEAD: str = "#version 300 es\nprecision highp float; precision highp int; precision highp sampler2D; precision highp sampler3D; precision highp samplerCube; precision highp sampler2DArray; precision highp usampler2D; precision highp usampler3D; precision highp usampler2DArray; precision highp isampler2D; precision highp sampler2DShadow; precision highp sampler2DArrayShadow; precision highp samplerCubeShadow;\n"
+/// Words of a data texture. Those of a vec3 or vec4 always share a texel, those of a vec2 half of one.
+const READ: str = """
+uvec4 d_4(highp usampler2D b, uint at) { uint t = at >> 2u; return texelFetch(b, ivec2(int(t & 2047u), int(t >> 11u)), 0); }
+uint d_1(highp usampler2D b, uint at) { return d_4(b, at)[at & 3u]; }
+uvec2 d_2(highp usampler2D b, uint at) { uvec4 v = d_4(b, at); return (at & 2u) == 0u ? v.xy : v.zw; }
+"""
+/// The value a stage starts with, or an input called `v_1` or `a_1`.
+fn Gen.given(mut g: Gen, f: Field, vertex: bool, mut ins: str) -> str fails { Refused } {
+    let line = f.line
+    if !f.builtin.is_empty() {
+        let v = match f.builtin {
+            "vertex_index" => "uint(gl_VertexID)"
+            "instance_index" => {
+                if g.fresh("first") {
+                    ins.push("uniform highp uint u_first;\n")
+                    g.lines.push("first")
+                }
+                "(uint(gl_InstanceID) + u_first)"
+            }
+            "position" => "gl_FragCoord"
+            "front_facing" => "gl_FrontFacing"
+            _ => fail refuse(line, "@builtin(${f.builtin}) does not exist in WebGL2")
+        }
+        if vertex != (f.builtin.ends_with("_index")) { fail refuse(line, "@builtin(${f.builtin}) does not belong here") }
+        return v
+    }
+    if f.location < 0 { fail refuse(line, "`${f.name}` has neither @location nor @builtin") }
+    let ty = g.real(f.ty.clone(), line)?
+    let whole = scalar(ty) != "f32"
+    if vertex {
+        if ty == "f32" || is_vec(ty) || ty == "u32" || ty == "i32" {} else { fail refuse(line, "`$ty` is no vertex attribute") }
+        ins.push("layout(location = ${f.location}) in ${plain_name(ty)} a_${f.location};\n")
+        g.lines.push("input ${f.location} ${if whole { "i" } else { "f" }}")
+        return "a_${f.location}"
+    }
+    ins.push("${if f.flat || whole { "flat " } else if f.centroid { "centroid " } else { "" }}in ${plain_name(ty)} v_${f.location};\n")
+    "v_${f.location}"
+}
+fn copy_field(f: Field) -> Field { Field { name: f.name.clone(), ty: f.ty.clone(), builtin: f.builtin.clone(), location: f.location, flat: f.flat, centroid: f.centroid, invariant: f.invariant, line: f.line } }
+/// A parameter or a result taken apart: the fields of its struct, or itself.
+fn Gen.apart(g: Gen, f: Field) -> Vec<Field> {
+    if g.record(f.ty) is .Some(r) { return [copy_field(x) for x in g.p.records[r].fields] }
+    [copy_field(f)]
+}
+fn Gen.program(mut g: Gen, entry: str) -> Translated fails { Refused } {
+    let .Some(i) = g.func(entry) else { fail refuse(1, "there is no `$entry`") }
+    let line = g.p.funcs[i].line
+    let stage = g.p.funcs[i].stage.clone()
+    if stage != "vertex" && stage != "fragment" { fail refuse(line, "`$entry` is a compute shader: WebGL2 has none") }
+    let vertex = stage == "vertex"
+    g.function(i)?
+    let (ins, outs, main): (str, str, str) = ("", "", "void main() {")
+    let args: Vec<str> = []
+    for k in 0..g.p.funcs[i].params.len() {
+        let f = copy_field(g.p.funcs[i].params[k])
+        let parts: Vec<str> = []
+        for x in g.apart(f) { parts.push(g.given(x, vertex, mut ins)?) }
+        args.push(if g.record(f.ty) is .Some(_) { "S_${f.ty}(${std.text.join(parts, ", ")})" } else { parts[0].clone() })
+    }
+    let gives = copy_field(g.p.funcs[i].gives)
+    let call = "f_$entry(${std.text.join(args, ", ")})"
+    if gives.ty.is_empty() { main.push(" $call;") } else {
+        let whole = g.record(gives.ty).is_some()
+        main.push(" ${g.named(gives.ty.clone(), line)?} o = $call;")
+        for x in g.apart(gives) {
+            let from = if whole { "o.w_${x.name}" } else { "o" }
+            let ty = g.real(x.ty.clone(), line)?
+            if x.builtin == "position" && vertex {
+                if x.invariant { outs.push("invariant gl_Position;\n") }
+                main.push(" gl_Position = $from; gl_Position.y = -gl_Position.y; gl_Position.z = 2.0 * gl_Position.z - gl_Position.w;")
+            } else if x.builtin == "frag_depth" && !vertex { main.push(" gl_FragDepth = $from;") } else if !x.builtin.is_empty() || x.location < 0 { fail refuse(line, "`${x.name}` cannot leave the $stage stage") } else if vertex {
+                outs.push("${if x.flat || scalar(ty) != "f32" { "flat " } else if x.centroid { "centroid " } else { "" }}out ${plain_name(ty)} v_${x.location};\n")
+                main.push(" v_${x.location} = $from;")
+            } else {
+                outs.push("layout(location = ${x.location}) out ${plain_name(ty)} o_${x.location};\n")
+                main.push(" o_${x.location} = $from;")
+            }
+        }
+    }
+    main.push(" }\n")
+    let maps = ""
+    for p in g.pairs {
+        // A texture read by texel shares the place of the same texture read through a sampler: it asks the sampler nothing.
+        let other: Option<str> = .None
+        if p.1.is_empty() { for q in g.pairs { if q.0 == p.0 && !q.1.is_empty() { if g.global(q.1) is .Some(s) { if g.p.globals[s].ty != "sampler_comparison" { other = .Some(q.1.clone()) } } } } }
+        if other is .Some(o) {
+            maps.push("#define t_${p.0}_ t_${p.0}_$o\n")
+            continue
+        }
+        let .Some(t) = g.global(p.0) else { continue }
+        let (group, binding, ty) = (g.p.globals[t].group, g.p.globals[t].binding, g.p.globals[t].ty.clone())
+        let (sampler, compares) = if p.1.is_empty() { ("- -", false) } else if g.global(p.1) is .Some(s) { ("${g.p.globals[s].group} ${g.p.globals[s].binding}", g.p.globals[s].ty == "sampler_comparison") } else { ("- -", false) }
+        maps.push("uniform highp ${sampler_name(ty, compares)} t_${p.0}_${p.1};\n")
+        g.lines.push("texture $group $binding $sampler t_${p.0}_${p.1}")
+    }
+    Translated { glsl: "$HEAD${g.types}${g.binds_text}$maps$ins$outs$READ\n${g.defs}${g.funcs}$main", binds: std.mem.take(mut g.lines) }
+}

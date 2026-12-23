@@ -30,7 +30,9 @@ touch "$d/seen"; n=1; until make_version 1; do echo "dev: fix that to begin"; wh
 "$host" & pid=$!; trap '[ -z "$pid" ] || kill "$pid" 2>/dev/null' EXIT; trap 'exit 1' HUP INT TERM; echo "dev: starting $g (the first time, macOS may take minutes to compile its shaders); edit games/$g, organs/* or engine/*"
 while :; do
   if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then
-    wait "$pid"; r=$?; pid=; [ "$r" -eq 0 ] && exit 0; echo "dev: the game stopped (status $r); waiting for an edit"
+    wait "$pid"; r=$?; pid=; [ "$r" -eq 0 ] && exit 0
+    if [ "$r" -eq 69 ]; then echo "dev: $g needs a screen and a graphics card. To test its rules without them: tools/bones playtest $g --draw=false" >&2; exit 1; fi
+    echo "dev: the game stopped (status $r); waiting for an edit"
   fi
   if [ -n "$(find engine organs "games/$g" -name '*.blood' -newer "$d/seen" | head -1)" ]; then
     t=$(clock); touch "$d/seen"; n=$((n + 1))
