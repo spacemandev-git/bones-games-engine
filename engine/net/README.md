@@ -89,7 +89,7 @@ reliable ones are sent again, and the speed follows what the line carries (a 200
 **What it protects against.** The handshake is the Noise protocol framework's NK (revision 34) with X25519, ChaCha20-Poly1305 and SHA-256, and gives its published test vectors byte for byte.
 - Listening: names, logins, chat and inputs are sealed, and so are the game's name and version. Recorded traffic stays closed even if the server's secret is stolen later, but for that name and version: every session has keys of its own, and they are replaced, one way only, every 10 minutes or 1,048,576 packets.
 - Changing, forging or replaying packets. Another server posing as yours: the login goes out only after the server has proven to hold the secret behind the key in the game.
-- Forged senders: the first answer costs one hash (0.15 us), keeps nothing, and no answer is longer than its question. A copied packet cannot point a server's stream at a stranger.
+- Forged senders: the first answer costs one hash (0.15 us), keeps nothing, and no answer is longer than its question. Neither a copied packet nor a player who writes with a stranger's address can point the server's stream at that stranger: a new address first has to say back a number that was sent there.
 
 **What it does not.**
 - Blood's cryptography calls itself early and unaudited, and nobody has audited this either. Do not trust it with what must stay secret.

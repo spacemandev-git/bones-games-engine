@@ -95,8 +95,8 @@ Every packet carries the number, and only who holds the keys can seal one. So a 
 dialled again, just goes on sending the same `Session` through the new way. The gate finds it by `session_id`, sees that the packet is real and the
 newest, and answers there from now on. Nothing that was told reliably is lost or comes twice.
 - A session stays for `Limits.patience` (20 s) of silence. While the other end is silent it sends about one small packet a second, not the world.
-- `moved` starts the speed anew and sends at most three times what came from the new address until that address has confirmed something sent
-  there: nobody can point a server's stream at a stranger with a copied packet.
+- `moved` starts the speed anew and sends at most three times what came from the new address until somebody there has said back a number that
+  only went to that address: neither a copied packet nor a player who forges a sender can point the server's stream at a stranger.
 - `visit.blood` keeps the `Session` when a socket breaks and dials the socket again; it must not call `Session.dial` for that.
 - A program that was closed, or a browser page loaded anew, has lost the keys: it dials again, and `World.admit` gives the same person the same
   uid (and closes the older session). Keys are never written to disk.
