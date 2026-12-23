@@ -50,16 +50,16 @@ Fur (`fur on=beard|mane|brow|cheeks|trunk|arms|legs`) and plumes are bands of th
 
 | | triangles near / middle / far | made in |
 | --- | --- | --- |
-| ranger | 65,880 / 23,534 / 8,718 | 24 ms |
-| explorer | 48,362 / 16,212 / 5,888 | 17 ms |
-| knight | 73,060 / 27,822 / 10,502 | 27 ms |
-| witch | 61,366 / 22,512 / 8,534 | 27 ms |
-| robot | 19,832 / 7,110 / 2,612 | 14 ms |
-| fox | 60,220 / 20,432 / 8,646 | 25 ms |
-| giant | 56,346 / 17,760 / 7,994 | 25 ms |
-| keeper | 56,306 / 19,362 / 7,158 | 22 ms |
+| ranger | 65,840 / 23,638 / 8,908 | 16 ms |
+| explorer | 48,386 / 16,316 / 6,078 | 13 ms |
+| knight | 73,084 / 27,926 / 10,454 | 18 ms |
+| witch | 71,314 / 24,044 / 8,890 | 17 ms |
+| robot | 19,124 / 6,610 / 2,786 | 6 ms |
+| fox | 60,244 / 20,264 / 8,474 | 16 ms |
+| giant | 56,370 / 17,508 / 7,758 | 15 ms |
+| keeper | 56,294 / 19,418 / 7,242 | 14 ms |
 
-Measured natively with all three levels together; `step` cuts it into small pieces. Levels change at `hero.levels`, in heights of the character.
+Measured natively with all three levels together (`curls` and `coils` take 5 ms more); `step` cuts it into small pieces. Levels change at `hero.levels`, in heights of the character.
 
 **Joints.** Every character has these, whatever its look; more hang below them for skirts, cloaks, hair and tails. `_l` stands for `_r` too.
 
