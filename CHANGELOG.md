@@ -111,6 +111,8 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `tools/bones playtest` looks for one goal by random moves for a minute at most, and says when a slow start of the game makes the test long.
 
 ### Fixed
+- `games/start_click`: the hearth is cold again in a new round. The button after a win says Play again (`ui.again`), after a loss Try again.
+- `vfx`: `puff of smoke` and `burst of embers` happen once and end. The words were not understood, so smoke, steam, embers and leaves went on forever: in `start_click` and `start_race` every blow and every slide left a smoking spot. `burst of X` adds no violet magic of its own, and `golden` is gold.
 - Browser: games with mouse look can be played by finger. Play used to catch the mouse for a finger too, and the browser then reported every touch at one frozen place: stick, buttons and pause were dead (`games/start_third`, `start_first`, `voyage`, `village` and every `kit` game with `mouse_look`).
 - Touch screens on Linux and Windows: a finger no longer arrives as a mouse too, which clicked twice and hid the buttons for fingers, and a touch that the system cancels is lifted.
 - The Last Lamps: the chart opens from a button on touch screens and closes with a tap, and its key can be changed in the settings.
