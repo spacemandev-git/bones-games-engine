@@ -108,9 +108,9 @@ means nothing happens.
 2. The second drawing has one sample a pixel at its middle and a depth buffer of its own: no smoothing, no jitter, no post effect can reach it. It may have another size than the picture; `rgb` is then averaged down.
 3. While labels are asked for, `gfx.Frame` itself sets the render scale to 1 and leaves out motion blur, depth of field, lens faults and grain, so picture and labels are the same pinhole picture.
 4. What no twin describes is found by comparing with the depth of the real picture: class 1 (`unsaid`), id 1, normal 0, `seen` 0, bit 2 in `marks`; its depth is right. Never the label of what lies behind.
-5. One number for all of a kind: 0 sky, 2 ground (with its rocks), 3 water, 4 plants of `foliage` (trees, grass, flowers). Everything in a `gfx.Batch` has a number of its own from 256 on.
+5. One number for all of a kind: 0 sky, 2 ground (with its rocks), 3 water, 4 plants of `foliage` (trees, grass, flowers), 10 `cloth`. Everything in a `gfx.Batch` has a number of its own from 256 on, every thing of a `town` one from 16777216 on.
 6. Things pushed anew every frame are followed by model, order and place; things out of sight keep their number. `Batch.thing(key)` makes it certain and joins parts into one thing. The same frames give the same numbers.
-7. Flow: each twin works out where its spot was in the last *labelled* frame, by the thing's own pose, joints, bend or wind then, seen by the camera then. Water has no known motion: `seen` 0.
+7. Flow: each twin works out where its spot was in the last *labelled* frame, by the thing's own pose, joints, bend or wind then, seen by the camera then. Water and cloth have no known motion: `seen` 0.
 8. `seen` is 1 only if the labels of that frame show the same number at the depth expected there. After a jump of over 20 m or 90 degrees, after `cut` and in the first frame nothing is.
 9. See-through things (glass, smoke, particles, sprites) have no labels: the layers show the first solid surface behind, and bit 1 of `marks` where they changed the picture by over 2 %. Water counts as solid.
 10. One buffer holds all layers of a frame; copies of it come back while the next frames are drawn, 12 at most on their way, then the oldest is waited for. Without labels none of this is made.
