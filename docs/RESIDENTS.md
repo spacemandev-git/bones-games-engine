@@ -1,0 +1,88 @@
+# Residents
+
+Residents are characters who live in your world for days: they have a home, wishes, habits and a memory, sleep until something concerns them, and need no language model, though a program of yours may think for them.
+
+```sh
+tools/bones run residents_demo --window        # a mill, its miller Mara, and you
+```
+Go to Mara, press R, and ask her to light the lamp at the quay. She writes it down, goes on working, and lights it after nightfall. Her memory is on the screen.
+Alone and always the same: `--env MILL_GUEST=1 --env MILL_HOUR=20`.
+
+**In a shared world** three live on the hill of `start_world`:
+```sh
+tools/blood build start_world.main -o build/start_world --release
+tools/blood build residents.thinker.main -o build/thinker --release
+build/start_world serve --residents games/start_world/residents --thinker "$PWD/build/thinker" --data hill
+```
+Leave `--thinker` out and they live by habit alone. **To stop all thinking at once, without stopping the world, make a file**: `touch hill/habits-only`. Within a second the
+program is ended and everybody goes on by habit; delete the file and it thinks again.
+
+## One resident is two text files
+
+```
+resident mara                                              # mara.resident
+  name    Mara Quill
+  about   Talks to the mill wheel as to a colleague.
+  home    mill
+  wants   keep flour in the mill [flour >= 1]; save 20 coins for a boat [coins >= 20]
+  may     walk, talk, work, rest, eat, light
+  wakes   spoken_to, nightfall, endangered, every 6 h
+  habit   mill_day
+  says    spoken_to: Mind the third step, {who}. | The wheel says good day.
+  says    enough: I've told you, {who}. The sacks won't fill themselves.
+  budget  12 thoughts a day, 900 letters a note, 20 memories
+```
+```
+hour < 6 -> walk mill; rest                                # mill_day.habit: the first line that fits is what she does
+hour >= 21 -> walk mill; rest
+flour < 2 -> walk field; work for 2 h
+-> walk mill; talk wheel; work for 100 min
+```
+- Places, verbs and facts (`flour`, `coins`) come from your game. What is wrong in a file is told with its line and what would be right.
+- `[…]` lets the world judge a wish. One that begins with `keep` is to hold always: when it no longer does, she wakes with `endangered`.
+- `may` is a promise of the world, not a request to a model: nothing that is not in this list is ever done, whoever asks and whatever an answer says.
+- The same person hears no line twice within ten minutes; after four answers comes one of `enough`, and then she works on.
+
+Write many lines, and lines with a point of view. Habits repeat themselves: that is what the numbers below say.
+
+## A program that thinks
+
+It reads a line from stdin and writes a line to stdout, in any language. There is no key, no provider and no network in the engine: that is your program's business.
+```
+{"id":17,"who":"mara","woke":"spoken_to","by":"Ann","said":"Could you light the lamp at the quay?","hour":14.5,"at":"mill","left":7,"limit":900,"may":["walk PLACE","light"], …}
+{"id":17,"say":"Not now, Ann. Tonight.","notes":[{"key":"later","text":"Ann wants light at the quay","weight":4}]}
+```
+and at nightfall
+```
+{"id":18,"do":"walk quay; light","notes":[{"key":"later","text":"on my way to the lamp"}],"then":[{"key":"later","text":"I lit the lamp for Ann"}]}
+```
+`notes` are remembered at once. What is true only after `do` belongs under `then`: it is remembered when the world has seen the whole plan done, and never if not.
+How a plan ended the world writes down itself. Everything in an answer may be missing but the `id`.
+
+If the program is late (20 s), talks nonsense, or dies, habits go on; it is started again after 1 s, then 2, 4, up to 5 minutes.
+[`script.blood`](../engine/residents/script.blood) is a whole thinker without a model: begin from it.
+
+## What a model would cost: an estimate
+
+**Reckoned from the sizes of notes, not measured with any model.** With 40 visits a day a note of the three on the hill has 960 letters on average. At about 3 letters a token that is
+320 tokens, with 500 for your own instructions 820 in and about 80 out for each thought. The 12 thoughts of a day are then 9,800 tokens in and 1,000 out for each resident; in 30 days
+**295,000 in and 29,000 out**. Multiply by the prices of whoever you ask.
+
+`budget` is the most that is ever asked, also over a restart: a thought counts as spent, on disk, before it is asked. **A day is a day of their world**: with `--day 10` twelve thoughts are
+twelve in ten minutes, 144 times the cost above. Your program should have a limit of its own as well.
+
+## What you owe your players
+
+- **Tell them that they talk to a machine.** The law asks for it in a growing number of countries, and decency everywhere. The engine helps: `Village.label` ends in "(machine)", `start_world` says it
+  once to everybody who talks to one, and the plainest claims to be a person ("I am a human") are not said. If you write your own name plates, keep it there.
+- **Let them be left alone**: `/mute oda` in `start_world`. Whoever mutes a resident is neither spoken to nor listened to.
+- **What players say goes to the program**, with their names in the game. If it sends that to somebody else, say so before they play.
+- A thinker's own words are checked only for length, web addresses and your list `never`. If children play, your program has to do more.
+
+## In your own game
+
+[engine/residents](../engine/residents/README.md) has the calls and the numbers. Two games to copy from: [`residents_demo`](../games/residents_demo/rules.blood) for one player without a server, and
+[`start_world`](../games/start_world/residents.blood) for many. To see days pass in seconds, with visitors who chat, order, threaten and flood:
+```sh
+tools/blood build residents_day.main -o build/residents_day --release && build/residents_day --visits 40 --mind scripted --words
+```
