@@ -24,7 +24,7 @@ for s in "$@"; do
     printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>bones.dev.%s</string><key>CFBundleExecutable</key><string>%s</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>\n' "$(echo "$g" | tr _ -)" "$g" > "$app/Info.plist"
   fi
   until ln -s $$ $lock 2>/dev/null; do kill -0 "$(readlink $lock)" 2>/dev/null || rm -f $lock; sleep 1; done
-  trap 'rm -f "$lock"' EXIT
+  trap '[ "$(readlink $lock)" != $$ ] || rm -f "$lock"' EXIT
   pipe="$out/$s.$$.pipe"; rm -f "$pipe"; mkfifo "$pipe"
   ffmpeg -v error -y -f rawvideo -pixel_format rgba64le -video_size "$size" -framerate "$fps" -i "$pipe" -vf scale=out_color_matrix=bt709:out_range=tv,format=yuv420p10le \
     $enc_as -color_primaries bt709 -color_trc bt709 -colorspace bt709 "$out/$s.part.mkv" 9>&- & enc=$!
