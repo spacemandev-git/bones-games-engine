@@ -30,9 +30,10 @@ for (const top of ['engine', 'games', 'tools']) for (const d of readdirSync(top)
   pkgs.set(name, { name, dir, tests, deps: [...text.matchAll(/Dep \{[^}]*?name:\s*"([^"]+)"(?![^}]*source:)/g)].map(m => m[1]), gpu: tests.some(t => drawing.has(t)) })
 }
 const closure = (from, next) => { const all = new Set(from); for (const n of all) for (const m of next(n)) all.add(m); return all }
-const needs = n => pkgs.get(n)?.deps ?? [], users = n => [...pkgs.values()].filter(p => p.deps.includes(n)).map(p => p.name)
+const users = n => [...pkgs.values()].filter(p => p.deps.includes(n)).map(p => p.name)
 
-// The other suites. `of`: the packages and the start of the paths that they test. `gpu`: how much of the graphics card they take.
+// The other suites. `of`: the packages and the start of the paths that they test. `card`: they open a GPU; `bare`: what they
+// can do without one. `extra`: only by name. `alone`: after everything else.
 const node = (f, ...a) => ['node', '--test', '--test-force-exit', `tools/agent/test/${f}.test.mjs`, ...a]
 // Not every package under agent_demo: those two test the tools, which only these can break.
 const played = ['tools/agent', 'engine/agent', 'engine/app', 'engine/rhi', 'games/agent_demo']
@@ -141,7 +142,7 @@ for (const j of jobs.filter(j => j.alone)) await run(j)
 
 if (some.length) {
   const list = jobs.find(j => j.name === 'list'), want = [...read(list).matchAll(/^(.+) \(depth \d+, \w+\) \w+$/gm)].map(m => m[1]), mine = new Set(some.map(p => p.name)), asked = new Set(jobs.flatMap(j => j.tests ?? []))
-  const lost = want.filter(n => mine.has(n.split('.')[0]) && !asked.has(n)); if (lost.length || !want.length) { failed++; console.log(want.length ? `FAIL these tests did not run: ${lost.join('; ')}` : `FAIL list\n${tail(read(list), 12)}`) }
+  const lost = want.filter(n => mine.has(n.split('.')[0]) && !asked.has(n) && !(flags['no-gpu'] && drawing.has(n))); if (lost.length || !want.length) { failed++; console.log(want.length ? `FAIL these tests did not run: ${lost.join('; ')}` : `FAIL list\n${tail(read(list), 12)}`) }
   writeFileSync(timesFile, JSON.stringify(times))
   if (flags.v) console.log(`slowest: ${[...asked].filter(n => times[n]).sort((a, b) => times[b] - times[a]).slice(0, 10).map(n => `${n} ${(times[n] / 1000).toFixed(1)} s`).join('; ')}`)
 }
