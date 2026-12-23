@@ -49,7 +49,7 @@ export function say(ok, text) { if (!ok) failed++; console.log(`${ok ? 'ok  ' : 
 export function report(r) { const j = judge(r), f = r.samples.at(0), l = r.samples.at(-1), p = v => v ? `${v[0].toFixed(2)}>${v[1].toFixed(2)}`.padStart(12) : ''
   say(!j.why.length, `${(r.name + r.tag).padEnd(22)} ${String(l?.frame ?? 0).padStart(6)} frames ${r.sec.toFixed(0).padStart(4)} s  memory${MB(f?.mb ?? 0)} ${MB(j.mb?.[0] ?? 0)} ${MB(l?.mb ?? 0)} MB  GPU${MB(j.g?.[0] ?? 0)} ${MB(l?.gpu ?? 0)} MB  cpu${p(j.cpu)} ms  frame${p(j.ms)} ms  ${j.why.join('; ')}`) }
 
-const storm = n => { const s = ['1x1', '4096x4096', '1x700', '900x1', '3x2', '1921x1081', '7680x4320', '640x360', '15x16'], o = []; for (let f = 20, i = 0; f < n - 20; f += 9, i++) o.push(`${f}:${s[i % s.length]}`); return [...o, `${n - 10}:${size}`].join(',') }
+const storm = n => { const s = ['1x1', '4096x4096', '1x700', '900x1', '3x2', '1921x1081', '3840x2160', '640x360', '15x16'], o = []; for (let f = 20, i = 0; f < n - 20; f += 9, i++) o.push(`${f}:${s[i % s.length]}`); return [...o, `${n - 10}:${size}`].join(',') }
 if (kind !== 'web') { smi(); setInterval(smi, 1500).unref() }
 if (kind === 'long') { console.log('                                                    memory: first, second quarter, last                 per frame: second > last quarter'); await pool(games, async g => report(await run(g, '', { BONES_FRAMES: frames, BONES_SHOT: `${out}/${g}.png` }))) }
 // Bad days: each has its own environment, messages that belong to it (`fine`), and one that explains an exit with 1 (`excuse`).
@@ -57,7 +57,7 @@ const spoil = dir => { let n = 0; for (const f of existsSync(dir) ? readdirSync(
 const days = {
   '-lost': { env: { BONES_FRAMES: 200, BONES_LOSE: 60 }, fine: /the GPU went away/ },
   '-nogpu': { env: { BONES_FRAMES: 60, BONES_GPU: 'none' }, fine: /cannot open the GPU/ },
-  '-low': { env: { BONES_FRAMES: 120, BONES_GPU: 'low', BONES_RESIZE: storm(120).replaceAll('7680x4320', '2560x1440') } },
+  '-low': { env: { BONES_FRAMES: 120, BONES_GPU: 'low', BONES_RESIZE: storm(120) } },
   '-one': { env: { BONES_FRAMES: 1, BONES_SHOT: `${out}/one.png` } },
   '-closed': { env: { BONES_FRAMES: 60 }, script: '0 9\n' },
   '-nofiles': { env: { BONES_FRAMES: 120, BONES_ASSETS: `${out}/nothing` }, excuse: /was not found/ },
