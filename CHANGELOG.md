@@ -109,6 +109,9 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - The ruins: nobody runs on the spot against a wall, a pillar or the altar.
 - The cast: one sound button instead of two; on a phone the buttons make room for the walking thumb; neighbours no longer stand before the lens.
 - The jungle: beside a cliff the camera changes shoulders and goes round; it no longer looks at rock, into the explorer or down on her from above.
+- Meadow: a phone sees the whole word BONES, and the first step glides into the view behind the walker instead of cutting away from the word.
+- Neon: the courier stops at walls and at the ends of the street instead of running on the spot, and the hint is large enough to read.
+- The cast: neighbours who stand between the camera and the chosen character step out of the picture.
 
 ### Faster
 - `net`: snapshots for players in a crowd take less than half the time.
