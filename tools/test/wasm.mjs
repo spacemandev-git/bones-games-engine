@@ -1,5 +1,5 @@
-// node tools/test/wasm.mjs [COUNT] [FIRST] [web]: makes COUNT (2000) random WebAssembly modules, runs them in Node and in engine/wasm, and compares every result,
-// trap, byte of memory, global and the budget used. With `web` the engine's own machine runs inside WebAssembly too, as it does in a browser build.
+// node tools/test/wasm.mjs [COUNT] [FIRST] [web|chromium]: makes COUNT (2000) random WebAssembly modules, runs them in Node and in engine/wasm, and compares every result,
+// trap, byte of memory, global and the budget used. With `web` the engine's own machine runs inside WebAssembly too, as it does in a browser build; with `chromium` that happens in a real browser.
 // With `broken` the modules are damaged first, and both must refuse the same ones.
 // Start several with different FIRST to use more processors. Build first: tools/blood build wasm_lab.main -o build/wasm_lab
 // node tools/test/wasm.mjs file MODULE.wasm NAME [ARG...] [, NAME [ARG...]]...: calls one after the other in both. `$` is the result of the first call.
@@ -229,19 +229,30 @@ const flat = s => s.replace(/ f(\d+)/g, (w, x) => (x & 0x7fffffff) > 0x7f800000 
 const tidy = s => flat(s).replace(/^broken (.*?)( used \d+)?$/, (_, w, u) => `broken ${why(w)}${u ?? ''}`)
 /// Whether a line of Node's and one of ours say the same. Of a wrong place in a table Node does not say whether it was called or copied.
 const equal = (a, b) => a === b || a === 'broken table' && (b === 'broken entry' || b === 'broken outside')
-/// What the engine's machine says of a file of cases: a list of lines for each.
-function inBones(cases, web, raw = false) {
+/// Runs a file of cases in the machine that is itself a WebAssembly module. Also sent to the browser, so it uses nothing from outside.
+function inWeb(e, file) {
+  e.__wasm_call_ctors?.()
+  const at = e.blood_alloc(file.length, 16) >>> 0
+  new Uint8Array(e.memory.buffer, at, file.length).set(file)
+  const h = e.lab_run(at, file.length), n = Number(e.lab_len(h)), to = e.blood_alloc(n, 16) >>> 0
+  e.lab_take(h, to, n)
+  return new TextDecoder().decode(new Uint8Array(e.memory.buffer, to, n))
+}
+let browser, page
+async function inChromium(file) {
+  if (!browser) {
+    browser = await (await import('../browser.mjs')).launch(); page = await browser.newPage()
+    await page.evaluate(`{ ${inWeb}\nconst bytes = s => Uint8Array.from(atob(s), c => c.charCodeAt(0)); window.play = async (lab, s) => inWeb((await WebAssembly.instantiate(bytes(lab), {})).instance.exports, bytes(s)); 0 }`)
+  }
+  return page.evaluate(([lab, s]) => window.play(lab, s), [readFileSync('build/wasm_lab.wasm').toString('base64'), file.toString('base64')])
+}
+/// What the engine's machine says of a file of cases: a list of lines for each. `where` is empty for a native build, `web` or `chromium`.
+async function inBones(cases, where, raw = false) {
   const file = Buffer.concat(cases.map(pack))
   let text
-  if (web) {
-    const e = new WebAssembly.Instance(new WebAssembly.Module(readFileSync('build/wasm_lab.wasm')), {}).exports
-    e.__wasm_call_ctors?.()
-    const at = e.blood_alloc(file.length, 16) >>> 0
-    new Uint8Array(e.memory.buffer, at, file.length).set(file)
-    const h = e.lab_run(at, file.length), n = Number(e.lab_len(h)), to = e.blood_alloc(n, 16) >>> 0
-    e.lab_take(h, to, n)
-    text = Buffer.from(new Uint8Array(e.memory.buffer, to, n)).toString()
-  } else {
+  if (where === 'chromium') text = await inChromium(file)
+  else if (where) text = inWeb(new WebAssembly.Instance(new WebAssembly.Module(readFileSync('build/wasm_lab.wasm')), {}).exports, file)
+  else {
     const at = `build/wasm_cases_${process.pid}.bin`
     writeFileSync(at, file)
     const p = spawnSync('build/wasm_lab', [at, 'used'], { encoding: 'utf8', maxBuffer: 1 << 30 })
@@ -284,13 +295,13 @@ function mend(b, old) {
 }
 /// Things that Node knows and this machine refuses on purpose, by the words it does it with. Node also takes an offset written in up to ten bytes, as for a 64-bit memory; the standard allows five.
 const OURS = /does not know|written too long|which grafts cannot|more than|this machine knows|only functions can be had|past (its|the) end|a start value|too many|says it has|names an unknown table|takes or gives/
-function hostile(count, first, web) {
+async function hostile(count, first, web) {
   const tally = { both: 0, ours: 0, run: 0, traps: 0 }
   let bad = 0
   const say = (seed, c, s) => { bad++; writeFileSync(`build/wasm_bad_${seed}.wasm`, c.plain); console.log(`seed ${seed}: ${s}  (build/wasm_bad_${seed}.wasm)`) }
   for (let at = first; at < first + count && bad < 6; at += 1000) {
     const cases = Array.from({ length: Math.min(1000, first + count - at) }, (_, i) => { const c = make(at + i >> 2); c.plain = damage(c.plain, at + i); c.slice = 20000; return c })
-    const got = inBones(cases, web)
+    const got = await inBones(cases, web)
     cases.forEach((c, i) => {
       const mine = got[i] ?? ['nothing'], refused = mine[0]?.startsWith('refused '), node = WebAssembly.validate(c.plain)
       if (refused && !node) { tally.both++; return }
@@ -306,13 +317,14 @@ function hostile(count, first, web) {
       if (n >= 0 && !(n === want.length - 1 && /[\x8b-\xa6]/.test(Buffer.from(c.plain).toString('latin1')))) say(at + i, c, `line ${n}: Node says "${want[n]}", engine/wasm "${mine[n]}"`)
     })
   }
-  console.log(bad ? `${bad} damaged modules differ` : `${count} damaged modules: ${tally.both} refused by both, ${tally.ours} only here and on purpose, ${tally.run} run in both (${tally.traps} calls end in a trap): no difference${web ? ' in wasm' : ''}`)
+  console.log(bad ? `${bad} damaged modules differ` : `${count} damaged modules: ${tally.both} refused by both, ${tally.ours} only here and on purpose, ${tally.run} run in both (${tally.traps} calls end in a trap): no difference${web ? ` in ${web}` : ''}`)
   return bad
 }
 
 mkdirSync('build', { recursive: true })
-export { make, inNode, inBones, kindsOf, fromJs, toJs, why, pack }
-const args = process.argv.slice(2)
+export { make, inNode, inBones, kindsOf, fromJs, toJs, why, pack, where }
+export const done = () => browser?.close()
+const where = process.argv.find(a => a === 'web' || a === 'chromium') ?? '', args = process.argv.slice(2).filter(a => a !== where)
 if (import.meta.filename !== process.argv[1]) { } else if (args[0] === 'file') {
   const file = readFileSync(args[1]), { exports } = kindsOf(file), calls = [], lists = args.slice(2).join(' ').split(',').map(s => s.trim().split(/\s+/))
   let first = 0n
@@ -320,19 +332,19 @@ if (import.meta.filename !== process.argv[1]) { } else if (args[0] === 'file') {
     calls.push({ name: n, args: exports[n].p.map((t, i) => { const v = vs[i] === '$' ? first : vs[i] ?? 0; return [t, t < 2 ? BigInt.asUintN(t ? 64 : 32, BigInt(v)) : BigInt(fromJs(t, +v).slice(1))] }) })
     if (calls.length === 1 && lists.length > 1) first = BigInt(inNode(file, calls, [], false)[0].match(/\d+/)?.[0] ?? 0)
   }
-  const t0 = performance.now(), want = inNode(file, calls, [], false), t1 = performance.now(), mine = inBones([{ plain: file, slice: 1n << 50n, calls }], false)[0], t2 = performance.now()
+  const t0 = performance.now(), want = inNode(file, calls, [], false), t1 = performance.now(), mine = (await inBones([{ plain: file, slice: 1n << 50n, calls }], where))[0], t2 = performance.now()
   // Only what both can see: this module need not export its globals.
   const bare = l => l.replace(/^(end \d+ \d+).*$/, '$1').replace(/ used \d+$/, ''), n = want.findIndex((l, i) => !equal(l, bare(mine[i] ?? '')))
   const used = mine.reduce((s, l) => s + +(l.match(/used (\d+)$/)?.[1] ?? 0), 0)
   console.log(n < 0 ? `the same: ${want.length > 4 ? `${want.length - 1} calls` : want.join(', ')}; ${(used / 1e6).toFixed(1)} million instructions, ${(t2 - t1).toFixed(0)} ms, Node ${(t1 - t0).toFixed(0)} ms` : `line ${n}: Node says "${want[n]}", engine/wasm "${mine[n]}"`)
-  process.exit(n < 0 ? 0 : 1)
-} else if (args[0] === 'broken') process.exit(hostile(+(args[1] ?? 10000), +(args[2] ?? 0), args.includes('web')) ? 1 : 0)
+  process.exitCode = n < 0 ? 0 : 1
+} else if (args[0] === 'broken') process.exitCode = await hostile(+(args[1] ?? 10000), +(args[2] ?? 0), where) ? 1 : 0
 else {
-  const count = +(args[0] ?? 2000), first = +(args[1] ?? 0), web = args.includes('web')
+  const count = +(args[0] ?? 2000), first = +(args[1] ?? 0), web = where
   let bad = 0, calls = 0, broken = 0, counts = 0
   for (let at = first; at < first + count; at += 500) {
     const cases = Array.from({ length: Math.min(500, first + count - at) }, (_, i) => make(at + i))
-    const got = inBones(cases, web)
+    const got = await inBones(cases, web)
     cases.forEach((c, i) => {
       if (bad > 4) return
       const want = inNode(c.plain, c.calls, c.kinds, false), mine = got[i] ?? ['nothing']
@@ -348,6 +360,7 @@ else {
     })
     if (bad > 4) break
   }
-  console.log(bad ? `${bad} modules differ` : `${count} random modules, ${calls} calls (${broken} end in a trap), ${counts} budgets: no difference${web ? ' in wasm' : ''}`)
-  process.exit(bad ? 1 : 0)
+  console.log(bad ? `${bad} modules differ` : `${count} random modules, ${calls} calls (${broken} end in a trap), ${counts} budgets: no difference${web ? ` in ${web}` : ''}`)
+  process.exitCode = bad ? 1 : 0
 }
+await done()

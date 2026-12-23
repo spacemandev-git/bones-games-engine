@@ -1,12 +1,12 @@
-// node tools/test/wasm-spec.mjs CORE WABT [FILE-PART] [web]: runs the public test suite of WebAssembly on engine/wasm and counts.
+// node tools/test/wasm-spec.mjs CORE WABT [FILE-PART] [web|chromium]: runs the public test suite of WebAssembly on engine/wasm and counts.
 // CORE is the folder test/core of a checkout of github.com/WebAssembly/spec (v2.0.0 was used), WABT a folder where `npm install wabt` was run; neither is kept here.
 // Build first: tools/blood build wasm_lab.main -o build/wasm_lab
 import { readFileSync, readdirSync, mkdirSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
-import { inBones, why } from './wasm.mjs'
+import { inBones, why, where, done } from './wasm.mjs'
 
-const web = process.argv.includes('web'), [core, home, part = ''] = process.argv.slice(2).filter(a => a !== 'web')
+const [core, home, part = ''] = process.argv.slice(2).filter(a => a !== where)
 const wabt = await createRequire(resolve(home, 'x.js'))('wabt')()
 const KNOWS = { exceptions: false, mutable_globals: true, sat_float_to_int: true, sign_extension: true, simd: false, threads: false, multi_value: true, tail_call: false, bulk_memory: true, reference_types: true }
 mkdirSync('build', { recursive: true })
@@ -94,7 +94,7 @@ for (const file of readdirSync(core).filter(f => f.endsWith('.wast') && f.includ
   }
   const bits = values.length ? constants(values) : []
   for (const c of cases) for (const k of c.calls) k.args = k.args.map(v => [KIND[v.k], bits[v.at]])
-  const out = cases.length ? inBones(cases, web, true) : []
+  const out = cases.length ? await inBones(cases, where, true) : []
   cases.forEach((c, i) => { c.out = out[i]; c.refused = out[i][0].startsWith('refused') ? out[i][0] : ''; if (out[i][0].startsWith('start ')) c.start = out[i].shift() })
   for (const k of checks) {
     const line = k.i === undefined ? '' : k.c.out[k.i]
@@ -116,4 +116,5 @@ for (const file of readdirSync(core).filter(f => f.endsWith('.wast') && f.includ
 }
 for (const w of wrong.slice(0, 200)) console.log(w)
 for (const k of Object.keys(total).sort()) console.log(`${String(total[k]).padStart(7)}  ${k}`)
+await done()
 process.exit(wrong.length ? 1 : 0)
