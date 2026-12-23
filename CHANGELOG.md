@@ -241,6 +241,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `anim`: when a sprint stops the arms come down with elbows bent instead of pointing ahead.
 - `cast`: the cloak of somebody who fell on the back lies spread out below the body; its edge no longer stands up beside the neck with shoulder and arm in it.
 - `cast`: hair no longer comes through hats, caps, hoods and helmets, whatever the cut; the end of a scarf grows out of the ring round the neck, and a braid lies over it.
+- `cast`: a low-poly helmet has a back, a low-poly tall hat keeps its round crown from afar, a raised hood closes behind, and the skull of people who look painted no longer shows through a hat.
 - `cast`: in low sun the shine of parted hair turns away from the parting slowly, so no hard dark line runs along it.
 - `cast`: the cloak of somebody who sets off to run opens over several pictures instead of slamming open in one or two.
 - `anim`, `cast`: a frame of no length, of a negative or unknown one, or of many seconds no longer breaks a figure: walkers, springs, cloaks, crowds and creatures stay as they were or go on calmly. The tails of `thornback` and `gustling` no longer flip about at 30 ticks a second.
