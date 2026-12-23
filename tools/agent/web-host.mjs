@@ -5,7 +5,7 @@ import { createServer } from 'node:net'
 import { timingSafeEqual } from 'node:crypto'
 import { readFileSync, realpathSync } from 'node:fs'
 import { join, extname, sep } from 'node:path'
-import { launch, shoot } from '../browser.mjs'
+import { launch, shoot, ISOLATED } from '../browser.mjs'
 
 const { dir, set, size, script } = JSON.parse(process.env.BONES_WEB), token = Buffer.from(process.env.BONES_LINK_TOKEN), [width, height] = size.split('x').map(Number), root = realpathSync(dir)
 const mime = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm' }
@@ -14,7 +14,7 @@ const srv = http((q, r) => {
     if (q.headers.host !== `127.0.0.1:${srv.address().port}`) throw 0
     const p = decodeURIComponent(new URL(q.url, 'http://x').pathname); if (p === '/bones-script') { r.end(readFileSync(script)); return }
     const f = realpathSync(join(root, p === '/' ? 'index.html' : p)); if (!f.startsWith(root + sep)) throw 0
-    const b = readFileSync(f); r.setHeader('content-type', mime[extname(f)] || 'application/octet-stream'); r.end(b)
+    const b = readFileSync(f); for (const k in ISOLATED) r.setHeader(k, ISOLATED[k]); r.setHeader('content-type', mime[extname(f)] || 'application/octet-stream'); r.end(b)
   } catch { r.statusCode = 404; r.end() }
 }).listen(0, '127.0.0.1')
 await new Promise(r => srv.once('listening', r))
