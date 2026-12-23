@@ -281,7 +281,7 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
     // The development link: only the page itself (tools/agent/web-host.mjs) can reach `link`; `fast` runs many undrawn ticks per display frame, `hold` runs none.
     link_recv: (_wait, p, n) => { if (!link) return -1; if (!n) return 0; const l = link.in.shift(); return l === undefined ? 0 : out(l, p, n) }, link_send: (p, n) => link?.send(str(p, n))
   }
-  // Sockets: only WebSocket exists here. Handles start at 1.
+  // Sockets: WebSocket to servers, WebRTC to other browsers and games. Handles start at 1.
   const socks = [], sock = h => socks[h]
   Object.assign(plat, {
     // Fonts for `ui`: FONTS names the files in fonts/ (tools/build-web.sh fills it in), so that nothing is asked for in vain.
@@ -297,10 +297,27 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
     clip_set: (p, n) => { const s = str(p, n); navigator.clipboard?.writeText(s).catch(() => {}) }, clip_get: () => -1,
     typing_at: (x, y, w, h) => { const r = canvas.getBoundingClientRect(); spot = [x * r.width / W, y * r.height / H, w * r.width / W, h * r.height / H]; if (typing && !finger) place() },
     languages: (p, n) => { const s = (navigator.languages ?? [navigator.language]).join(','); return out(s, p, n) },
-    net_udp: () => -1, net_port: () => 0, net_wait: () => {}, net_nearby: () => 0, net_random: (p, n) => { u8(p, n).set(crypto.getRandomValues(new Uint8Array(n >>> 0))) },
+    net_udp: () => -1, net_port: () => 0, net_wait: () => {}, net_nearby: () => 0, net_addresses: () => 0, net_random: (p, n) => { u8(p, n).set(crypto.getRandomValues(new Uint8Array(n >>> 0))) },
     net_ws: (p, n) => { const s = { q: [], state: 0 }; try { s.w = new WebSocket(str(p, n)) } catch { return -1 } s.w.binaryType = 'arraybuffer'; s.w.onopen = () => s.state = 1; s.w.onclose = s.w.onerror = () => s.state = 2; s.w.onmessage = e => { if (typeof e.data !== 'string' && s.q.length < 4096) s.q.push(new Uint8Array(e.data)) }; return keep(socks, s) },
-    net_state: h => sock(h)?.state ?? 2, net_close: h => { sock(h)?.w.close(); if (sock(h)) socks[h] = null },
-    net_send: (h, _ip, _port, p, n) => { const s = sock(h); if (s?.state !== 1 || s.w.bufferedAmount > 1 << 20) return -1; s.w.send(u8(p, n).slice()); return 0 },
+    // A direct line. What the two sides tell each other is a card (`engine/net/direct.blood`): "1 name password print", then a line for each address, "h" our own,
+    // "s" as a STUN server sees it. The rest of a session description is the same for all of them, so it is written here.
+    net_peer: (calls, p, n) => { const stun = str(p, n); let c; try { c = new RTCPeerConnection({ iceServers: stun ? [{ urls: stun }] : [] }) } catch { return -1 }
+      const s = { q: [], state: 0, c, calls, places: [], theirs: [] }; s.w = c.createDataChannel('bones', { negotiated: true, id: 0, ordered: false, maxRetransmits: 0 }); s.w.binaryType = 'arraybuffer'
+      s.w.onopen = () => s.state = 1; const over = () => s.state = 2; s.w.onclose = s.w.onerror = over; c.onconnectionstatechange = () => { if (/failed|closed/.test(c.connectionState)) over() }
+      s.w.onmessage = e => { if (typeof e.data !== 'string' && s.q.length < 4096) s.q.push(new Uint8Array(e.data)) }
+      c.onicecandidate = e => { const [, , proto, , ip, port, , typ] = (e.candidate?.candidate ?? '').split(' '); if (/^udp$/i.test(proto) && /^(host|srflx)$/.test(typ) && s.places.length < 12) s.places.push(`${typ[0]} ${ip} ${port}`) }
+      s.mine = () => c.setLocalDescription().then(() => { const t = c.localDescription.sdp, f = k => RegExp(`^a=${k}(.*)$`, 'm').exec(t)[1].trim(); s.card = `1 ${f('ice-ufrag:')} ${f('ice-pwd:')} ${f('fingerprint:sha-256 ').replaceAll(':', '').toLowerCase()}` })
+      s.after = calls ? s.mine().catch(over) : Promise.resolve(); s.over = over; return keep(socks, s) },
+    net_card: (h, p, n) => { const s = sock(h); return s?.card ? out([s.card, ...s.places].join('\n'), p, n) : 0 },
+    net_meet: (h, p, n) => { const s = sock(h); if (!s?.c) return -1; const [head, ...places] = str(p, n).split('\n'), m = /^1 ([\w+/-]{4,256}) ([\w+/-]{22,256}) ([0-9a-f]{64})$/.exec(head); if (!m) return -1
+      const line = l => { const [, k, ip, port] = /^([hs]) ([\w.:-]{1,64}) (\d{1,5})$/.exec(l) ?? []; return k && `candidate:${k === 'h' ? 1 : 2} 1 udp ${k === 'h' ? 2130706431 : 1694498815} ${ip} ${port} typ ${k === 'h' ? 'host' : 'srflx raddr 0.0.0.0 rport 0'}` }
+      const add = places.filter(l => !s.theirs.includes(l) && line(l)).slice(0, 12), first = !s.met; s.met = true; s.theirs.push(...add)
+      const sdp = ['v=0', 'o=- 1 1 IN IP4 127.0.0.1', 's=-', 't=0 0', 'a=group:BUNDLE 0', 'm=application 9 UDP/DTLS/SCTP webrtc-datachannel', 'c=IN IP4 0.0.0.0', 'a=mid:0', `a=ice-ufrag:${m[1]}`, `a=ice-pwd:${m[2]}`,
+        `a=fingerprint:sha-256 ${m[3].toUpperCase().match(/../g).join(':')}`, `a=setup:${s.calls ? 'active' : 'actpass'}`, 'a=sctp-port:5000', 'a=max-message-size:262144', ''].join('\r\n')
+      if (first) s.after = s.after.then(() => s.c.setRemoteDescription({ type: s.calls ? 'answer' : 'offer', sdp })).then(() => s.calls || s.mine()).catch(s.over)
+      for (const l of add) s.after = s.after.then(() => s.c.addIceCandidate({ candidate: line(l), sdpMid: '0' })).catch(() => {}); return 0 },
+    net_state: h => sock(h)?.state ?? 2, net_close: h => { const s = sock(h); if (s) { s.w.close(); s.c?.close(); socks[h] = null } },
+    net_send: (h, _ip, _port, p, n) => { const s = sock(h); if (s?.state !== 1 || s.w.bufferedAmount > (s.c ? 1 << 16 : 1 << 20)) return -1; try { s.w.send(u8(p, n).slice()) } catch { return -1 } return 0 },
     net_recv: (h, f, fn, p, n) => { const b = sock(h)?.q.shift(); if (!b) return -1; u32(f, fn).fill(0); const k = Math.min(b.length, n >>> 0); u8(p, n).set(b.subarray(0, k)); return k }
   })
   const at = e => { const r = canvas.getBoundingClientRect(); return [(e.clientX - r.left) * W / r.width, (e.clientY - r.top) * H / r.height] }

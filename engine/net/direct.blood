@@ -1,0 +1,183 @@
+namespace net
+
+/// Everyone else in the largest room.
+const MAX_PATHS: u64 = 15
+/// Longest text of a card.
+const MAX_CARD: u64 = 1100
+/// An unanswered call is given up after this, milliseconds, and made again later: after a rest that doubles up to a minute.
+const CALL_MS: u64 = 15000
+const REST_MS: u64 = 4000
+/// Silence on a direct line after which packets go through the relay as well, and after which a line says that it is there.
+const QUIET_MS: u64 = 600
+const PULSE_MS: u64 = 200
+/// Whoever is at the relay says so every ten seconds. After this long without a word they have left.
+const GONE_MS: u64 = 60000
+const SAY_HERE: u8 = 1
+const SAY_CARD: u8 = 2
+const SAY_BROKEN: u8 = 3
+
+/// The direct line to one other machine. Who drives it (`Wire`) gives it a connection: `card` is what the others need to reach that,
+/// `theirs` what it needs to reach them.
+struct Path {
+    /// A number they picked for this run. It stays when they reach the relay again under another address.
+    who: u64
+    /// Their address at the relay.
+    at: u64
+    /// We call and they answer.
+    calls: bool
+    /// Grows from call to call. An answer to an old one means nothing.
+    call: u32 = 0
+    /// Being made or made. When not, a new call waits for `rest_until`.
+    live: bool = false
+    open: bool = false
+    card: str = ""
+    theirs: str = ""
+    born: u64 = 0
+    /// When anything last came from them, by either way.
+    seen_at: u64 = 0
+    told_at: u64 = 0
+    /// What came and went on the line itself.
+    heard_at: u64 = 0
+    sent_at: u64 = 0
+    rest_until: u64 = 0
+    rest: u64 = REST_MS
+    /// The connection, which call it was made for, and what of `theirs` it knows.
+    handle: i32 = 0
+    made: u32 = 0
+    met: str = ""
+}
+
+/// Finds out who else at a relay can be reached without it, and exchanges what both ends need for that. Knows no sockets and no clocks.
+///
+/// Everybody says `SAY_HERE` with the number of their run. Of two, the one with the smaller number calls: its card goes to the other, whose
+/// card comes back. All of it is signed with the room's key, prints of the certificates included, so that the relay cannot put itself
+/// between the two. Until a line is open, and when it falls silent, packets take the relay.
+struct Direct {
+    key: RoomKey
+    me: u64
+    paths: Vec<Path> = []
+    /// For the relay to pass on.
+    out: Vec<Packet> = []
+    here_at: u64 = 0
+}
+fn Direct.new(key: RoomKey, me: u64) -> Direct { Direct { key, me } }
+
+fn Direct.word(d: Direct, kind: u8, to: u64, call: u32, text: str) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(40 + text.len())
+    b.push_byte(0xb2)
+    b.push_byte(PROTOCOL)
+    b.push_byte(kind)
+    b.push_u64_le(d.me)
+    b.push_u64_le(to)
+    b.push_u32_le(call)
+    b.push_str(text)
+    seal(move b, d.key)
+}
+const WORD_HEAD: u64 = 23
+
+/// Once a frame while the relay listens.
+fn Direct.update(mut d: Direct, now: u64) {
+    // Now and then again: a relay may drop what it is given.
+    if d.here_at == 0 || now >= d.here_at + 10000 {
+        d.here_at = std.num.max(now, 1)
+        let data = d.word(SAY_HERE, 0, 0, "")
+        d.out.push(Packet { to: 0, data })
+    }
+    let gone = d.paths.find_index { x => !x.live && x.handle == 0 && now >= x.seen_at + GONE_MS }
+    if gone is .Some(i) { let _ = d.paths.try_remove(i) }
+    for i in 0..d.paths.len() {
+        let left = now >= d.paths[i].seen_at + GONE_MS
+        if d.paths[i].live && !d.paths[i].open && left { d.lost(now, i) }
+        if left && !d.paths[i].open { continue }
+        if d.paths[i].live && !d.paths[i].open && now >= d.paths[i].born + CALL_MS { d.lost(now, i) }
+        if !d.paths[i].live && d.paths[i].calls && now >= d.paths[i].rest_until {
+            // By the clock, so that they grow even when this path was forgotten in between.
+            d.paths[i].call = std.num.max(d.paths[i].call + 1, (now / 1000).to_u32())
+            d.begin(now, i)
+        }
+        // Said again until the line stands, for the same reason.
+        if d.paths[i].live && !d.paths[i].open && !d.paths[i].card.is_empty() && now >= d.paths[i].told_at + 1000 { d.tell(now, i) }
+    }
+}
+fn Direct.begin(mut d: Direct, now: u64, i: u64) {
+    d.paths[i].live = true
+    d.paths[i].open = false
+    d.paths[i].card = ""
+    d.paths[i].theirs = ""
+    d.paths[i].born = now
+    d.paths[i].told_at = 0
+}
+fn Direct.tell(mut d: Direct, now: u64, i: u64) {
+    d.paths[i].told_at = std.num.max(now, 1)
+    let data = d.word(SAY_CARD, d.paths[i].who, d.paths[i].call, d.paths[i].card)
+    d.out.push(Packet { to: d.paths[i].at, data })
+}
+/// The connection's own card, once it is known and whenever it grew.
+fn Direct.carry(mut d: Direct, now: u64, i: u64, card: str) {
+    if d.paths[i].card == card || card.len() > MAX_CARD { return }
+    d.paths[i].card = card.clone()
+    d.tell(now, i)
+}
+/// The connection stands.
+fn Direct.opened(mut d: Direct, now: u64, i: u64) {
+    d.paths[i].open = true
+    d.paths[i].heard_at = now
+    d.paths[i].rest = REST_MS
+}
+/// The connection broke or never came about.
+fn Direct.lost(mut d: Direct, now: u64, i: u64) {
+    if !d.paths[i].live { return }
+    d.paths[i].live = false
+    d.paths[i].open = false
+    d.paths[i].rest_until = now + d.paths[i].rest
+    d.paths[i].rest = std.num.min(d.paths[i].rest * 2, 60000)
+    if d.paths[i].calls { return }
+    // Only the caller can call again.
+    let data = d.word(SAY_BROKEN, d.paths[i].who, d.paths[i].call, "")
+    d.out.push(Packet { to: d.paths[i].at, data })
+}
+/// A packet from the relay. False when it is not one of these.
+fn Direct.hear(mut d: Direct, now: u64, from: u64, p: [u8]) -> bool {
+    if p.len() < WORD_HEAD + TAG || p[0] != 0xb2 { return false }
+    let t = std.hash.blake3_keyed(d.key.key, p[0..p.len() - TAG])
+    if p[1] != PROTOCOL || !std.crypto.ct_eq(t[0..TAG], p[p.len() - TAG..]) { return true }
+    let who = std.bytes.load_u64_le(p, 3)
+    let to = std.bytes.load_u64_le(p, 11)
+    let call = std.bytes.load_u32_le(p, 19)
+    if who == d.me || to != 0 && to != d.me { return true }
+    let known = d.paths.find_index { x => x.who == who }
+    if known is .None && d.paths.len() >= MAX_PATHS { return true }
+    let i = known ?? {
+        d.paths.push(Path { who, at: from, calls: d.me < who })
+        // They may have come after we last said so.
+        let data = d.word(SAY_HERE, who, 0, "")
+        d.out.push(Packet { to: from, data })
+        d.paths.len() - 1
+    }
+    d.paths[i].at = from
+    d.paths[i].seen_at = now
+    let kind = p[2]
+    if kind == SAY_CARD {
+        let text = std.text.from_utf8_slice(p[WORD_HEAD..p.len() - TAG]) ?? return true
+        if text.is_empty() || text.len() > MAX_CARD { return true }
+        if !d.paths[i].calls && call > d.paths[i].call && call < std.u32.MAX {
+            d.paths[i].call = call
+            d.begin(now, i)
+        }
+        if d.paths[i].live && call == d.paths[i].call { d.paths[i].theirs = text }
+    } else if kind == SAY_BROKEN && call == d.paths[i].call && d.paths[i].calls { d.lost(now, i) }
+    true
+}
+/// Something came on the line: the relay address it counts as.
+fn Direct.heard(mut d: Direct, now: u64, i: u64) -> u64 {
+    d.paths[i].heard_at = now
+    d.paths[i].seen_at = now
+    d.paths[i].at
+}
+/// How a packet to `to` travels: on the line `.0`, if there is one, and through the relay.
+fn Direct.route(d: Direct, now: u64, to: u64) -> (Option<u64>, bool) {
+    let i = d.paths.find_index { x => x.open && x.at == to } ?? return (.None, true)
+    (.Some(i), now >= d.paths[i].heard_at + QUIET_MS)
+}
+/// Whether the line should give a sign of life now, so that the other end does not take silence for a break.
+fn Path.due(p: Path, now: u64) -> bool { p.open && now >= p.sent_at + PULSE_MS }

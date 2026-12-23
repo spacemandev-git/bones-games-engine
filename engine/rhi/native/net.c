@@ -226,12 +226,18 @@ void bones_plat_net_wait(uint32_t ms) {
 #endif
 }
 void bones_plat_net_close(int32_t h) { Sock *s = get(h); if (!s) return; if (s->ws && s->state == OPEN_) { frame(s, 8, NULL, 0); drain(s); } close(s->fd); free(s->in); free(s->out); *s = (Sock){ 0 }; }
-// Broadcast addresses of the networks this machine is on.
+// Broadcast addresses of the networks this machine is on, or its own addresses there.
 #if defined(_WIN32)
-uint32_t bones_plat_net_nearby(uint32_t *o, size_t n) { ULONG size = 1 << 16; IP_ADAPTER_ADDRESSES *l = malloc(size), *p; uint32_t k = 0; ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+static uint32_t networks(uint32_t *o, size_t n, int own) { ULONG size = 1 << 16; IP_ADAPTER_ADDRESSES *l = malloc(size), *p; uint32_t k = 0; ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
   if (l && GetAdaptersAddresses(AF_INET, flags, NULL, l, &size) == ERROR_BUFFER_OVERFLOW) { free(l); l = malloc(size); } if (!l || GetAdaptersAddresses(AF_INET, flags, NULL, l, &size)) { free(l); return 0; }
-  for (p = l; p; p = p->Next) if (p->OperStatus == IfOperStatusUp && p->IfType != IF_TYPE_SOFTWARE_LOOPBACK) for (IP_ADAPTER_UNICAST_ADDRESS *a = p->FirstUnicastAddress; a && k < n; a = a->Next) if (a->OnLinkPrefixLength && a->OnLinkPrefixLength < 31) o[k++] = ntohl(((struct sockaddr_in *)a->Address.lpSockaddr)->sin_addr.s_addr) | 0xffffffffu >> a->OnLinkPrefixLength;
+  for (p = l; p; p = p->Next) if (p->OperStatus == IfOperStatusUp && p->IfType != IF_TYPE_SOFTWARE_LOOPBACK) for (IP_ADAPTER_UNICAST_ADDRESS *a = p->FirstUnicastAddress; a && k < n; a = a->Next) if (a->OnLinkPrefixLength && a->OnLinkPrefixLength < 31) o[k++] = ntohl(((struct sockaddr_in *)a->Address.lpSockaddr)->sin_addr.s_addr) | (own ? 0 : 0xffffffffu >> a->OnLinkPrefixLength);
   free(l); return k; }
 #else
-uint32_t bones_plat_net_nearby(uint32_t *o, size_t n) { struct ifaddrs *l, *p; uint32_t k = 0; if (getifaddrs(&l)) return 0; for (p = l; p && k < n; p = p->ifa_next) if (p->ifa_addr && p->ifa_addr->sa_family == AF_INET && (p->ifa_flags & IFF_BROADCAST) && (p->ifa_flags & IFF_UP) && p->ifa_broadaddr) o[k++] = ntohl(((struct sockaddr_in *)p->ifa_broadaddr)->sin_addr.s_addr); freeifaddrs(l); return k; }
+static uint32_t networks(uint32_t *o, size_t n, int own) { struct ifaddrs *l, *p; uint32_t k = 0; if (getifaddrs(&l)) return 0; for (p = l; p && k < n; p = p->ifa_next) if (p->ifa_addr && p->ifa_addr->sa_family == AF_INET && (p->ifa_flags & IFF_BROADCAST) && (p->ifa_flags & IFF_UP) && p->ifa_broadaddr) o[k++] = ntohl(((struct sockaddr_in *)(own ? p->ifa_addr : p->ifa_broadaddr))->sin_addr.s_addr); freeifaddrs(l); return k; }
 #endif
+uint32_t bones_plat_net_nearby(uint32_t *o, size_t n) { return networks(o, n, 0); }
+uint32_t bones_plat_net_addresses(uint32_t *o, size_t n) { return networks(o, n, 1); }
+// The browser's WebRTC. Here `engine/net` makes such lines itself, over UDP.
+int32_t bones_plat_net_peer(uint32_t calls, const uint8_t *s, size_t n) { (void)calls; (void)s; (void)n; return -1; }
+int32_t bones_plat_net_card(int32_t h, uint8_t *o, size_t n) { (void)h; (void)o; (void)n; return 0; }
+int32_t bones_plat_net_meet(int32_t h, const uint8_t *s, size_t n) { (void)h; (void)s; (void)n; return -1; }
