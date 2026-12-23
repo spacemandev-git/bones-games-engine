@@ -4,6 +4,8 @@ namespace realm
 const LOGIN_MS: u64 = 2000
 /// Inputs without an answer after which we stand still.
 const STALLED: u64 = 20
+/// Milliseconds without an answer after which we ask at the desk where we are, beside waiting on.
+const STUCK_MS: u64 = 2500
 
 priv struct Stay { zone: u8, visit: Visit }
 /// A player's side of a world that is divided into zones: like `Visit`, natively and in browsers. It connects to the zones around by itself
@@ -31,6 +33,7 @@ pub struct Journey {
     hello: Vec<u8>
     again: u64 = 0
     clock: u64 = 0
+    answered: u64 = 0
     owed: f64 = 0.0
     why: str = ""
     over: bool = false
@@ -63,7 +66,8 @@ pub fn Journey.pump(mut j: Journey, now: u64) needs { rhi.Net } {
         j.owed = (j.owed + ticks).min(5.0)
         j.tour.mix = (j.tour.mix - ticks.to_f32() / MIX).max(0.0)
     }
-    if !j.at_home() && j.stay(0) is .None && now >= j.again {
+    if !j.stalled() { j.answered = now }
+    if (!j.at_home() || j.stuck(now)) && j.stay(0) is .None && now >= j.again {
         j.again = now + LOGIN_MS
         j.go(now, 0, j.desk, j.hello)
     }
@@ -74,6 +78,7 @@ pub fn Journey.pump(mut j: Journey, now: u64) needs { rhi.Net } {
     if was != 0 && j.tour.home != was { j.crossings += 1 }
 }
 fn Journey.at_home(j: Journey) -> bool { j.tour.home != 0 && !j.tour.lost() }
+fn Journey.stuck(j: Journey, now: u64) -> bool { j.stalled() && now > j.answered + STUCK_MS }
 fn Journey.visit(mut j: Journey, now: u64, asked: u8) needs { rhi.Net } {
     let zone = asked
     let .Some(i) = j.stay(zone) else { return }
@@ -98,7 +103,8 @@ fn Journey.visit(mut j: Journey, now: u64, asked: u8) needs { rhi.Net } {
             let _ = j.tour.yours(zone, m.data)
         } else if m.call == CALL_TICKET && m.data.len() > 1 + TICKET_LEN {
             let to = m.data[0]
-            if j.stay(to) is .None { j.go(now, to, std.text.from_utf8_slice(m.data[1 + TICKET_LEN..]) ?? "", m.data[1..1 + TICKET_LEN]) }
+            // A zone that began again does not know our session with it any more.
+            if j.stay(to) is .None || to == j.tour.home && zone != to && j.stuck(now) { j.go(now, to, std.text.from_utf8_slice(m.data[1 + TICKET_LEN..]) ?? "", m.data[1..1 + TICKET_LEN]) }
         } else if zone == j.tour.home { j.mail.push(move m) }
     }
     let .Some(k) = j.stay(zone) else { return }
@@ -113,7 +119,7 @@ fn Journey.visit(mut j: Journey, now: u64, asked: u8) needs { rhi.Net } {
     } else if zone != 0 && j.stays[k].visit.now is .Waiting {
         // That zone is gone. If it was home, the desk knows more; if not, a neighbour gives us a new ticket when it is back.
         j.drop(now, zone)
-    } else if zone == 0 && j.at_home() { j.drop(now, 0) }
+    } else if zone == 0 && j.at_home() && !j.stuck(now) { j.drop(now, 0) }
 }
 /// Steps of the server that passed since the last call: as many inputs are due. None while nobody answers to them, for what we walk
 /// then would only be taken back.
