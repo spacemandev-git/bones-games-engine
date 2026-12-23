@@ -24,6 +24,8 @@ struct Game {
     paint: ui.Painter
     /// The walk through the terminal instead of a journey.
     inside: bool
+    /// The data set is still on its way.
+    waiting: bool
     shots: Vec<Shot>
     /// The journey, around `target`; empty while single shots are shown.
     keys: Vec<Key>
@@ -51,7 +53,7 @@ fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let batch = gfx.Batch.new(frame)
     let field = Field.new(mut batch, runway.build(p))
     let terminal = Terminal.new(mut batch, p, runway)
-    let town = Town.new(frame, p, houses)
+    let town = Town.new(frame, p, TOWN, houses)
     app.log("planet and town ${(t1 - t0) / 1000000} ms, sky ${(t2 - t1) / 1000000} ms, globe ${(t3 - t2) / 1000000} ms, houses ${(std.perf.now_ns() - t3) / 1000000} ms")
     let (at, dir) = town.street()
     let target = town.frame.place(p.desc.shape, at)
@@ -68,7 +70,7 @@ fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let start = if inside { target } else if keys.len() > 0 { travel(keys, target, p.desc.shape, 0.0).at } else { shots[0].at }
     let origin = globe.Origin.new(p.desc.shape, start)
     origin.homes = [town.frame]
-    Game { app: a, frame, origin, planet: p, view, sky: air, batch, town, field, terminal, canvas: ui.Canvas.new(), paint: ui.Painter.new(), inside, shots, keys, target }
+    Game { app: a, frame, origin, planet: p, view, sky: air, batch, town, field, terminal, canvas: ui.Canvas.new(), paint: ui.Painter.new(), inside, waiting: mode == "island", shots, keys, target }
 }
 /// "lat lon height yaw pitch hour [fov]" for each picture, separated by semicolons.
 fn read_shots(s: str) -> Vec<Shot> {
@@ -86,6 +88,7 @@ fn dir_of(yaw: f64, pitch: f64) -> globe.Vec3d {
 }
 fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     if !g.app.begin() { return }
+    if g.waiting && !g.island() { return g.app.end() }
     let time = g.app.time
     // A journey plays from start to end and again; TIMES picks moments of it, in seconds, for pictures.
     let times: Vec<f64> = [std.num.parse_f64(w) ?? 0.0 for w in (app.env("TIMES") ?? "").split(" ") if !w.is_empty()]
@@ -109,6 +112,36 @@ fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
         }
     }
     g.app.end()
+}
+/// Loads the example data set and puts its town in the place of the other; true when all of it is there.
+fn Game.island(mut g: Game) -> bool needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    if g.planet.data.towns.len() == 0 {
+        let .Some(b) = app.load_now("globe.txt") else { return false }
+        let text = std.text.from_utf8(b) catch { _ => "" }
+        g.planet.data = try { globe.Data.read(text, "")? } catch { globe.Bad { line, why } => {
+            app.log("globe.txt line $line: $why")
+            globe.Data {}
+        } }
+        if g.planet.data.towns.len() == 0 {
+            g.waiting = false
+            return true
+        }
+    }
+    let at = g.planet.data.towns[0].at
+    let .Some(b) = app.load_now(g.planet.data.towns[0].file) else { return false }
+    if !g.planet.fetch(at, TOWN_SIZE.to_f64(), 4.0) { return false }
+    let plan = try { city.read_map(std.text.from_utf8(b) catch { _ => "" })? } catch { city.Bad { line, why } => {
+        app.log("town map line $line: $why")
+        city.Plan {}
+    } }
+    g.planet.add_pad(globe.Pad { at, length: 1100.0, width: 1100.0, blend: 900.0, keep: 1.0, lights: 0.7 })
+    g.town = Town.new(g.frame, g.planet, at, city.City.build(plan, town_ground(g.planet, at, 321, false)))
+    let (p, dir) = g.town.street()
+    g.origin.homes = [g.town.frame]
+    g.target = g.town.frame.place(g.planet.desc.shape, p)
+    g.keys = if g.keys.len() > 0 { descent(std.f64.atan2(dir.x.to_f64(), -dir.y.to_f64()) / 0.017453292519943295) } else { [] }
+    g.waiting = false
+    true
 }
 /// The walker's view of the terminal as a camera on the planet, at half past two in the afternoon there.
 fn Game.indoors(g: Game, t: f64) -> Shot needs { rhi.Plat } {
