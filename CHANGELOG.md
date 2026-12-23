@@ -73,6 +73,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `gfx`: `Post.lens`, a depth of field that keeps sharp edges clean; `Frame.blur_from` chooses the camera that motion blur starts at.
 - `sky`: looks, a whole mood under one name (`sky.Look.named("rainy_dusk")`) or in a few lines of text.
 - `vfx`: smoke goes behind glass and under water. Call `fx.draw_behind(mut frame, batch, mut cmd)` just before `batch.draw_late`.
+- `vfx`: the look `dust`, for haze behind wheels, hooves and falling walls: no outline, bright at the rim against the sun, thin close to the camera.
 - `vfx`: `fit` takes a reference film apart into layers, reads AVI, and says how far off the effect was and is.
 - [`floorplan`](engine/floorplan/README.md) and `plans`: a drawing of a floor plan, or a plan written in letters, becomes a house with doors, stairs, windows, roofs and furniture.
 - `water`: any number of rivers and lakes, as long as they share 32 styles; the rivers of `terrain` flow in it.
