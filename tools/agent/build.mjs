@@ -73,6 +73,8 @@ function home(ctx, g, exe) {
   writeFileSync(join(dirname(app), '../Info.plist'), `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>bones.dev.${g.replaceAll('_', '-')}</string><key>CFBundleExecutable</key><string>${g}</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>\n`)
   return app
 }
+/// Two builds in one store of the compiler can cancel each other, so sessions take turns.
+const alone = f => lock('compiler', f)
 /// Builds into the session's own folder and returns the program, or the folder of the web build. Does nothing when no
 /// source has changed since, so an unchanged game starts at once even when every compiler slot is taken.
 export function build(ctx, g, web) {
@@ -82,11 +84,11 @@ export function build(ctx, g, web) {
     if (existsSync(mark) && readFileSync(mark, 'utf8') === now && existsSync(web ? join(dir, 'game.wasm') : exe)) return web ? dir : home(ctx, g, exe)
     rmSync(mark, { force: true })
     if (!web) {
-      const r = await exec(BLOOD, ['build', `${g}.main`, '-o', exe], ctx)
+      const r = await alone(() => exec(BLOOD, ['build', `${g}.main`, '-o', exe], ctx))
       if (r.code) throw new Refusal(`${g} does not build\n${refusals(r.all).slice(0, 8).join('\n')}`)
       writeFileSync(mark, now); return home(ctx, g, exe)
     }
-    const r = await exec(join(ROOT, 'tools/build-web.sh'), [g, dir], ctx)
+    const r = await alone(() => exec(join(ROOT, 'tools/build-web.sh'), [g, dir], ctx))
     if (r.code) throw new Refusal(`${g} does not build for the web\n${refusals(r.all).slice(0, 8).join('\n')}`)
     writeFileSync(mark, now); return dir
   })

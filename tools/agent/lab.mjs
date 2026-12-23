@@ -28,7 +28,7 @@ const past = (events, t) => events.filter(e => e.t < t).map(e => `${e.t}:${e.kin
 class Host {
   constructor(w) { this.w = w; this.saves = []; this.used = 0; this.t = 0; this.p = start(w.session, w.game, { exe: w.exe, web: w.webDir, size: SIZE, env: w.env, paused: true, idle: 600, lazy: true }); this.born = Date.now(); w.runs.add(this.p.r); this.up = this.boot(); this.up.catch(() => {}) }
   async boot() {
-    this.link = await Link.open(this.p.r, { dead: () => this.p.code !== undefined }); this.first = await this.link.ask('state')
+    const { w } = this; this.link = await Link.open(this.p.r, { dead: () => this.p.code !== undefined, say: t => { if (!w.told) { w.told = true; w.say(t) } } }); w.starts.push(Date.now() - this.born); this.first = await this.link.ask('state')
   }
   /// Plays the first tick, which most games spend on loading, and tries to keep a copy of it.
   async ready() {

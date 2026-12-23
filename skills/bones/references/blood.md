@@ -53,7 +53,7 @@ Callers repeat it. Only `main`, tests and the two `@export` functions `provide` 
 A game that uses a threaded package changes three things; [frame.md](frame.md#a-whole-small-game) shows them in place:
 1. `package.blood`: `caps: [.Scheduler]`, `Dep { name: "par", caps: [.Scheduler] }`, and the `caps` in the lines of those packages.
 2. `init` and `frame` gain `std.tasks.Tasks` in `needs`.
-3. `main` provides `std.tasks.PoolTasks`; `bones_start` and `bones_frame` provide `par.Web`, which runs the same work on one thread.
+3. `main` provides `std.tasks.PoolTasks`; `bones_start` and `bones_frame` provide `par.Web`, which runs the same work on the page's thread, with helpers where the page may share memory.
 
 `par.chunks(mut items, chunk, f)` runs your own work in parallel. Its result may not depend on the number of threads.
 
