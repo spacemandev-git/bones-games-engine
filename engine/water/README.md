@@ -48,6 +48,7 @@ CPU: `tick` 0.45 ms, `height` 0.7 us, `surface` 1 us (2.7 us near a shore), `pus
 
 ## Limits
 - CPU heights leave out waves shorter than 3.3 m, wakes, ripples, the tumbling of broken waves and bumps in rapids.
+- Shore waves are made for beaches. At cliffs give `set_ground` a map that stays 3.2 m or more under water at the rock and set `WaterDesc.surf`: broken foam then lies where that map is less than 9 m deep.
 - Shore waves, foam and wet sand reach 1 km from the camera. Their period is fixed by `set_ground`; call it again after big weather changes.
 - Breakers spill; they do not curl over into a tube. Ground is a height map: no caves, and waves do not feel other meshes.
 - One wake patch, 128 m around the camera. 8 hulls and 16 splashes a frame, 32 rivers and lakes together, 16384 drops.

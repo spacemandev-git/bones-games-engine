@@ -60,13 +60,19 @@ pub struct Stage {
     way: Vec<(f32, f32)>
     sky: sky.Sky
     far: Far
-    forest: foliage.Forest
     scatter: foliage.Scatter
     turf: foliage.Turf
-    grass: foliage.Grass
+    /// None or one of each: they arrive after the first pictures, see `Stage.grow`.
+    forest: Vec<foliage.Forest> = []
+    grass: Vec<foliage.Grass> = []
+    /// 0 fast .. 1 fine. Falls by itself while pictures come too slowly.
+    pub quality: f32 = 1.0
+    slow: u32 = 0
     /// Round things the hero walks around: x, z, radius. The rocks, and what `solid` added.
     solids: Vec<(f32, f32, f32)> = []
     lights: Vec<gfx.Light> = []
+    /// Set it when models you show are of glass or otherwise see-through.
+    pub see_through: bool = false
     movers: Vec<math.Vec4> = []
     carry: f32 = 0.0
 }
@@ -113,7 +119,7 @@ const CELLS: u32 = 449
 const LOOSE: u32 = 90
 
 pub fn Stage.new(move scene: Scene) -> Stage needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
-    let t0 = std.perf.now_ns()
+    let t0 = rhi.Plat.now_ms()
     let f = gfx.Frame.new()
     let s = sky.Sky.new(mut f, sky.SkyDesc { sun_light: v3(9.6, 8.2, 6.4), steps: 72, air_w: 128, air_h: 72, air_d: 56 })
     let b = gfx.Batch.new(f)
@@ -121,16 +127,9 @@ pub fn Stage.new(move scene: Scene) -> Stage needs { rhi.Host, rhi.Plat, std.tas
     let land = geo.Heights.from_fn(CELLS, 1.0) { x, z => scene.shape(way, x, z) }
     let half = (CELLS - 1).to_f32() * 0.5
     let far = Far.new(f, far_mesh(scene, half) { x, z => land.height(x.clamp(-half, half), z.clamp(-half, half)) })
-    let t1 = std.perf.now_ns()
-
-    let recipes: Vec<foliage.Recipe> = []
-    for r in scene.grove { recipes.push(r.clone()) }
-    for r in scene.woods { recipes.push(r.clone()) }
-    recipes.push(bush())
-    let scatter = foliage.Scatter.new(planting(scene, way, [r.kind() for r in recipes]), land)
-    let forest = foliage.Forest.new(f, recipes, foliage.ForestDesc { detail: 0.8 })
-    forest.place(mut scatter)
-    let t2 = std.perf.now_ns()
+    let t1 = rhi.Plat.now_ms()
+    let scatter = foliage.Scatter.new(planting(scene, way, [r.kind() for r in scene.plants()]), land)
+    let t2 = rhi.Plat.now_ms()
 
     // Stones by the path and in the meadow. Grass keeps off them.
     let stones: Vec<(f32, f32, f32)> = []
@@ -163,7 +162,7 @@ pub fn Stage.new(move scene: Scene) -> Stage needs { rhi.Host, rhi.Plat, std.tas
         } }
         if at.len() > 0 { let _ = b.place(rock, at, []) }
     }
-    let turf = foliage.Turf.new(f, land, foliage.TurfDesc { grass: v3(0.15, 0.205, 0.038), dry: v3(0.29, 0.25, 0.075), dirt: v3(0.31, 0.225, 0.145), gravel: 1.0, litter: v3(0.21, 0.12, 0.05) }) { x, z =>
+    let turf = foliage.Turf.new(f, land, foliage.TurfDesc { grass: v3(0.15, 0.205, 0.038), dry: v3(0.29, 0.25, 0.075), dirt: v3(0.31, 0.225, 0.145), gravel: 1.0, horizon: false, litter: v3(0.21, 0.12, 0.05) }) { x, z =>
         let cover = scatter.cover_at(x, z)
         let verge = nearest(way, x, z).2 - 0.75
         let bare = under[(((z + half) / dot).to_u32() * 1024 + ((x + half) / dot).to_u32()).to_u64()]
@@ -171,8 +170,7 @@ pub fn Stage.new(move scene: Scene) -> Stage needs { rhi.Host, rhi.Plat, std.tas
         let open = smooth(0.95, 0.35, cover)
         (open, cover * 0.7, bare, open * (0.35 + 0.65 * smooth(16.0, 3.0, verge)))
     }
-    let grass = foliage.Grass.new(f, turf, meadow())
-    let t3 = std.perf.now_ns()
+    let t3 = rhi.Plat.now_ms()
     let fx = vfx.Vfx.new(f, vfx.VfxDesc { particles: 16384, trails: 256 })
     fx.set_ground(land)
     // Slower graphics cards draw fewer pixels. Pictures taken without a window always have all of them.
@@ -181,8 +179,37 @@ pub fn Stage.new(move scene: Scene) -> Stage needs { rhi.Host, rhi.Plat, std.tas
     f.post.saturation = 1.16
     f.post.contrast = 1.08
     f.post.temperature = 0.10
-    app.log("stage: land ${(t1 - t0) / 1000000} ms, ${scatter.plants.len()} trees ${(t2 - t1) / 1000000} ms, grass ${(t3 - t2) / 1000000} ms, effects ${(std.perf.now_ns() - t3) / 1000000} ms")
-    Stage { scene, frame: f, batch: b, fx, land, way, sky: s, far, forest, scatter, turf, grass, solids: [(r.0, r.1, r.2 * 0.8) for r in stones if r.2 > 0.35] }
+    app.log("stage: land ${(t1 - t0).round()} ms, ${scatter.plants.len()} plants ${(t2 - t1).round()} ms, ground ${(t3 - t2).round()} ms, effects ${(rhi.Plat.now_ms() - t3).round()} ms")
+    let s = Stage { scene, frame: f, batch: b, fx, land, way, sky: s, far, scatter, turf, solids: [(r.0, r.1, r.2 * 0.8) for r in stones if r.2 > 0.35] }
+    // Pictures taken without a window are whole from the first one on.
+    if app.env("BONES_HEADLESS") is .Some(_) { while s.grow() {} }
+    s
+}
+/// Makes the trees, then the grass, one of them in each call, so that a first picture need not wait for them. False when
+/// all is there.
+fn Stage.grow(mut s: Stage) -> bool needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    let t = rhi.Plat.now_ms()
+    if s.forest.len() == 0 {
+        let f = foliage.Forest.new(s.frame, s.scene.plants(), foliage.ForestDesc { detail: 0.8 })
+        f.place(mut s.scatter)
+        s.forest.push(move f)
+        app.log("stage: trees ${(rhi.Plat.now_ms() - t).round()} ms")
+        return true
+    }
+    if s.grass.len() == 0 {
+        s.grass.push(foliage.Grass.new(s.frame, s.turf, meadow()))
+        app.log("stage: grass ${(rhi.Plat.now_ms() - t).round()} ms")
+        return true
+    }
+    false
+}
+/// The kinds of plants, in the order in which `planting` counts them.
+fn Scene.plants(s: Scene) -> Vec<foliage.Recipe> {
+    let out: Vec<foliage.Recipe> = []
+    for r in s.grove { out.push(r.clone()) }
+    for r in s.woods { out.push(r.clone()) }
+    out.push(bush())
+    out
 }
 /// The point of the ground at x, z.
 pub fn Stage.ground(s: Stage, x: f32, z: f32) -> math.Vec3 { v3(x, s.land.height(x, z), z) }
@@ -222,7 +249,9 @@ pub fn Stage.sight(s: Stage, from: math.Vec3, to: math.Vec3) -> f32 {
 }
 
 /// Call first in every frame, after `App.begin`: forgets what the last frame showed.
-pub fn Stage.begin(mut s: Stage, a: app.App) {
+pub fn Stage.begin(mut s: Stage, a: app.App) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    if a.frame > 2 { let _ = s.grow() }
+    s.pace(a)
     s.batch.clear()
     s.lights.clear()
     s.movers.clear()
@@ -232,6 +261,15 @@ pub fn Stage.begin(mut s: Stage, a: app.App) {
         s.carry -= 1.0 / 60.0
         s.steps += 1
     }
+}
+/// Two thirds of a second below 45 pictures a second lower the quality by a step. It does not rise again by itself.
+fn Stage.pace(mut s: Stage, a: app.App) needs { rhi.Plat } {
+    if a.headless || a.frame < 60 { return }
+    if a.dt < 0.022 { s.slow = 0 } else { s.slow += 1 }
+    if s.slow.to_f32() * a.dt < 0.66 || s.quality <= 0.0 { return }
+    s.slow = 0
+    s.quality = std.f32.max(s.quality - if a.dt > 0.045 { 0.5 } else { 0.25 }, 0.0)
+    app.log("stage: pictures come slowly, quality ${s.quality}")
 }
 /// Shows a model from `batch.add` in this frame, turned by `yaw` radians about its own middle.
 pub fn Stage.show(mut s: Stage, model: u32, at: math.Vec3, yaw: f32) {
@@ -259,40 +297,44 @@ pub fn Stage.effect(mut s: Stage, text: str) -> vfx.Known needs { rhi.Plat } {
 /// Draws the whole picture: the land, and all that was shown since `begin`. Submit what it returns.
 pub fn Stage.draw(mut s: Stage, a: app.App, cam: gfx.Camera) -> rhi.Cmd needs { rhi.Host } {
     let env = s.sky.prepare(a.w, a.h, sky.View { time: a.time + 40.0, eye: cam.eye, heavens: sky.Heavens.angles(s.scene.sun_height, s.scene.sun_side), weather: s.scene.weather.clone() })
-    env.shadow_distance = 110.0
+    env.shadow_distance = 50.0 + 60.0 * s.quality
+    s.frame.post.scale = 0.55 + 0.45 * s.quality
     for _ in 0..s.steps { let _ = s.fx.tick() }
     s.fx.lights(mut s.lights)
     s.frame.begin(a.w, a.h, a.time, cam, env, s.lights)
-    s.forest.sync(mut s.scatter)
+    for g in mut s.grass { g.share = 0.35 + 0.65 * s.quality }
+    for f in mut s.forest { f.sync(mut s.scatter) }
     s.turf.upload(s.frame)
-    s.grass.upload(s.frame, s.land, s.movers)
+    for g in mut s.grass { g.upload(s.frame, s.land, s.movers) }
     s.batch.upload()
     s.fx.upload()
     let c = rhi.Cmd.new()
-    s.forest.compute(s.frame, mut c)
-    s.grass.compute(s.frame, s.turf, mut c)
+    for f in s.forest { f.compute(s.frame, mut c) }
+    for g in s.grass { g.compute(s.frame, s.turf, mut c) }
     s.fx.compute(s.frame, mut c, true)
     for k in s.frame.shadows() {
         s.frame.begin_shadow(mut c, k)
         s.batch.cast(mut c)
-        if k < gfx.CASCADES { s.forest.cast(mut c, k) }
+        if k < gfx.CASCADES { for f in s.forest { f.cast(mut c, k) } }
         c.end()
     }
     s.sky.compute(s.frame, mut c)
     s.frame.begin_opaque(mut c)
     s.batch.draw(mut c)
-    s.forest.draw(mut c)
-    s.grass.draw(s.turf, mut c)
+    for f in s.forest { f.draw(mut c) }
+    for g in s.grass { g.draw(s.turf, mut c) }
     s.turf.draw(mut c)
     s.far.draw(mut c)
     s.fx.draw(mut c)
     s.sky.draw(mut c)
     c.end()
-    s.frame.begin_late(mut c)
-    s.sky.draw_late(mut c)
-    s.batch.draw_late(mut c)
-    s.fx.draw_late(mut c)
-    c.end()
+    // `Sky.draw_late` is for clouds in front of things. Here they hang above the mountains, so it is left out.
+    if s.see_through || s.fx.late() {
+        s.frame.begin_late(mut c)
+        s.batch.draw_late(mut c)
+        s.fx.draw_late(mut c)
+        c.end()
+    } else { s.frame.skip_late(mut c) }
     s.frame.finish(mut c)
     c
 }
