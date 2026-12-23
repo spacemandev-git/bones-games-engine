@@ -26,7 +26,7 @@ if [ -n "$want" ]; then
   rm -rf "$w"
 fi
 if [ -e "$out" ] && [ -n "$(ls -A "$out")" ]; then echo "$out is not empty" >&2; exit 1; fi
-mkdir -p "$out"; cp -R site/. engine/rhi/web/isolate.js "$out/"; rm -rf "$out/address.txt" "$out/trailer.txt" "$out/scene" "$out/demos.txt" "$out/player.html"; find "$out" -name .DS_Store -delete
+mkdir -p "$out"; cp -R site/. engine/rhi/web/isolate.js "$out/"; rm -rf "$out/address.txt" "$out/trailer.txt" "$out/scene" "$out/part" "$out/demos.txt" "$out/player.html"; find "$out" -name .DS_Store -delete
 a=${SITE_ADDRESS:-$(cat site/address.txt)}; a=${a%/}
 case $a in http://*|https://*) ;; *) echo "not an address: $a" >&2; exit 1;; esac
 for f in index.html sitemap.xml; do sed -e "s|@ADDRESS@|$a|g" "site/$f" > "$out/$f"; done
