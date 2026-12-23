@@ -1,0 +1,118 @@
+namespace realm
+
+// Attacks on what keeps zones fair and shut, after its repair.
+
+/// Everybody is a dot that goes a metre to the right for 1 and to the left for 2; every step anywhere is counted.
+struct Pace { who: Vec<(u32, f32, f32)> = [], steps: u64 = 0 }
+impl Land for Pace {
+    fn login(mut g: Pace, hello: [u8]) -> Result<u32, str> { if hello.len() == 1 { .Ok(hello[0].to_u32()) } else { .Err("banned") } }
+    fn born(mut g: Pace, uid: u32) -> Traveller { Traveller { uid, x: -30.0, z: 0.0, used: 0, epoch: 0, data: [] } }
+    fn settle(mut g: Pace, mut s: net.Server, who: Traveller) { g.who.push((who.uid, who.x, who.z)) }
+    fn pack(mut g: Pace, uid: u32) -> Traveller {
+        for w in g.who { if w.0 == uid { return Traveller { uid, x: w.1, z: w.2, used: 0, epoch: 0, data: [] } } }
+        Traveller { uid, x: 0.0, z: 0.0, used: 0, epoch: 0, data: [] }
+    }
+    fn unsettle(mut g: Pace, uid: u32) { g.who.retain({ w => w.0 != uid }) }
+    fn stop(mut g: Pace, mut s: net.Server, uid: u32, x: f32, z: f32) { for w in mut g.who { if w.0 == uid { w = (uid, x, z) } } }
+    fn mail(mut g: Pace, mut s: net.Server, mut z: Zones, uid: u32, m: net.Mail) {}
+    fn deed(mut g: Pace, mut s: net.Server, mut z: Zones, d: Deed) {}
+    fn tick(mut g: Pace, mut s: net.Server, mut z: Zones, tick: u32) {
+        for w in mut g.who {
+            for _ in 0..z.inputs_due(mut s, w.0) { if s.input(w.0) is .Some(q) {
+                g.steps += 1
+                w.1 += if q == 1 { 1.0 } else { -1.0 }
+            } }
+            s.put(w.0, 1, w.0, w.1, w.2, [0])
+        }
+    }
+}
+fn half(id: u8) -> Province<Pace> fails { BadChart } { Province.new<Pace>(Pace {}, Zones.new(ZonesDesc { fields: 1 }, Chart.parse(WIDE)?, id, RealmKey.new([7u8; 32]))) }
+fn server() -> net.Server { net.Server.new(net.ServerDesc { fields: 1 }) }
+fn stored(mut k: Keeper) { for q in move std.mem.take(mut k.writes) { k.on_disk(q.n) } }
+
+/// Two minutes back and forth over the border with `each` inputs a tick, and none in every `gap`th stretch of a second: steps, ticks, crossings.
+fn bounce(each: u64, gap: u64) -> (u64, u64, u64) fails { BadChart } {
+    let (a, b, sa, sb, store) = (half(1)?, half(2)?, server(), server(), shop())
+    let (ca, cb, ma, mb) = (net.Client.new(net.ClientDesc {}), net.Client.new(net.ClientDesc {}), Foot {}, Foot {})
+    assert meet(mut a.zones, mut b.zones, 0, [5u8; 32], [5u8; 32])
+    assert World.admit(mut a, mut store, Login { extra: [5] }) is .Ok(_)
+    World.enter(mut a, mut sa, mut store, 5)
+    let way: u64 = 1
+    let ticks: u64 = 2400
+    for t in 1..ticks.to_u32() + 1 {
+        a.now = t.to_u64() * 50
+        b.now = a.now
+        a.zones.seconds = 1000 + a.now / 1000
+        b.zones.seconds = a.zones.seconds
+        sa.tick = t
+        sb.tick = t
+        if !b.zones.keeper.clients.contains(5) {
+            let p = a.zones.ticket_for(5, 2, a.zones.keeper.epoch(5))[1..1 + TICKET_LEN].to_vec()
+            if World.admit(mut b, mut store, Login { extra: p }) is .Ok(_) { World.enter(mut b, mut sb, mut store, 5) }
+        }
+        for w in a.game.who { if w.1 < -12.0 { way = 1 } }
+        for w in b.game.who { if w.1 > 12.0 { way = 2 } }
+        if gap == 0 || t.to_u64() / 20 % gap != 0 { for _ in 0..each {
+            ca.drive(mut ma, 5, way)
+            cb.drive(mut mb, 5, way)
+        } }
+        let _ = sa.hear(5, ca.report())
+        let _ = sb.hear(5, cb.report())
+        World.tick(mut a, mut sa, mut store, t)
+        World.tick(mut b, mut sb, mut store, t)
+        stored(mut a.zones.keeper)
+        stored(mut b.zones.keeper)
+        assert carry(mut a.zones, mut b.zones, a.now)
+        stored(mut a.zones.keeper)
+        stored(mut b.zones.keeper)
+        let _ = ca.read(sa.snapshot(5))
+        let _ = cb.read(sb.snapshot(5))
+        sa.outbox.clear()
+        sb.outbox.clear()
+    }
+    (a.game.steps + b.game.steps, ticks, a.crossed + b.crossed)
+}
+test "nobody gets anywhere sooner by running over a border again and again" {
+    // Inputs a tick, and one second in how many without any: a cheat may save them up, too.
+    for q in [(1u64, 0u64), (2u64, 0u64), (3u64, 2u64), (20u64, 3u64)] {
+        let r = bounce(q.0, q.1)?
+        assert r.0 <= r.1 && r.2 > 40
+    }
+}
+test "somebody who is sent away while they are between two zones" {
+    let (a, b, sa, sb, store) = (half(1)?, half(2)?, server(), server(), shop())
+    assert meet(mut a.zones, mut b.zones, 0, [5u8; 32], [5u8; 32]) && carry(mut a.zones, mut b.zones, 0)
+    assert World.admit(mut a, mut store, Login { extra: [5] }) is .Ok(_)
+    World.enter(mut a, mut sa, mut store, 5)
+    stored(mut a.zones.keeper)
+    assert a.zones.keeper.post(5, 2, packed(5.0, 0.0, 0, []))
+    // Given and not yet arrived: the word lies on the road when the game speaks.
+    stored(mut a.zones.keeper)
+    a.zones.send_away(5, 600)
+    for t in 1..400u32 {
+        World.tick(mut a, mut sa, mut store, t)
+        World.tick(mut b, mut sb, mut store, t)
+        stored(mut a.zones.keeper)
+        stored(mut b.zones.keeper)
+        assert carry(mut a.zones, mut b.zones, 0)
+    }
+    // Their place and record are in the other zone, and nobody plays them.
+    assert b.zones.keeper.here(5) && !a.zones.keeper.here(5) && b.zones.is_away(5)
+    assert !b.playing.contains(5) && b.game.who.is_empty() && a.game.who.is_empty()
+    // Someone nobody has ever seen, and numbers that are not people's.
+    for uid in [0u32, 77, FIRST_THING, 0xffffffff] { a.zones.send_away(uid, 600) }
+    World.tick(mut a, mut sa, mut store, 401)
+    assert !a.zones.is_away(0) && a.zones.is_away(77) && !a.zones.is_away(FIRST_THING)
+}
+test "open: when all zones start again, they have forgotten who was sent away" {
+    let (a, s, store) = (half(1)?, server(), shop())
+    a.zones.seconds = 1000
+    assert World.admit(mut a, mut store, Login { extra: [5] }) is .Ok(_)
+    a.zones.send_away(5, 86400)
+    World.tick(mut a, mut s, mut store, 1)
+    assert World.admit(mut a, mut store, Login { extra: [5] }) is .Err(_)
+    let again = half(1)?
+    again.zones.seconds = 1010
+    for w in move std.mem.take(mut a.zones.keeper.writes) { for r in w.rows { assert again.zones.keeper.load(r.0, r.1) } }
+    assert World.admit(mut again, mut store, Login { extra: [5] }) is .Ok(_)
+}
