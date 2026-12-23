@@ -267,6 +267,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Windmill Village: the child you play is low-poly, `rambler` of `cast`: a face you can read from afar, and a scarf that flies.
 
 ### Fixed
+- `tools/bones profile`: with several players or cameras in the window it says that the GPU times are those of the first view only, and how to get the time of all.
 - `kit`: a further camera may change its size with `camera_desc` in any frame, also while its picture is on a model or in the interface. Before, such a frame was thrown away and the window stood still.
 - `kit`: `camera_on(c, false)` lasts: `aim` and `mirror` no longer switch the camera on again.
 - `kit`: a camera of size 0, or larger than the graphics card can draw, gets the nearest size that works, and one sentence in the log says so.
