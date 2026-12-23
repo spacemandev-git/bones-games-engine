@@ -1,0 +1,177 @@
+namespace net
+
+/// Longest text of a letter that is read.
+const MAX_LETTER: u64 = 1500
+/// A card is ready to be sent when it has not grown for this long, milliseconds: afterwards nothing can be added.
+const SETTLE_MS: u64 = 1200
+const LETTER_START: str = "BONES1-"
+
+/// What an invitation or the answer to it says: the room, who writes, for an answer to whom, and how to reach them.
+struct Note {
+    answer: bool
+    room: str = ""
+    who: u64
+    to: u64 = 0
+    /// Which of the host's invitations.
+    call: u32
+    card: str
+}
+
+/// As text of about 150 letters that survives chats and links.
+fn Note.write(l: Note) -> str {
+    let w = Writer.new()
+    w.flag(l.answer)
+    w.put(l.who, 64)
+    w.put(l.call.to_u64(), 32)
+    if l.answer { w.put(l.to, 64) } else { w.text(l.room) }
+    let lines = l.card.split("\n")
+    let head = lines[0].split(" ")
+    w.text(if head.len() > 1 { head[1] } else { "" })
+    w.text(if head.len() > 2 { head[2] } else { "" })
+    let print = std.enc.hex_decode_vec(if head.len() > 3 { head[3] } else { "" }) catch { _ => [] }
+    w.blob(print)
+    let places = std.num.min(lines.len() - 1, 12)
+    w.put(places, 4)
+    for k in 1..places + 1 {
+        let p = lines[k].split(" ")
+        if p.len() != 3 { p = ["h".clone(), "0.0.0.0".clone(), "0".clone()] }
+        w.flag(p[0] == "s")
+        w.put(std.num.min(std.num.parse_u64(p[2]) ?? 0, 65535), 16)
+        write_place(mut w, p[1])
+    }
+    let b = w.finish()
+    // A letter somebody copied only in part is refused at once, not after waiting in vain.
+    let t = std.hash.blake3(b)
+    for i in 0..3u64 { b.push(t[i]) }
+    "$LETTER_START${std.enc.base64_str(b, .UrlNoPad)}"
+}
+/// An address in few bits: IPv4, the name of digits behind which browsers hide their own, or any other text.
+fn write_place(mut w: Writer, a: str) {
+    let part = a.split(".")
+    if part.len() == 4 && !part.any({ x => (std.num.parse_u64(x) ?? 256) > 255 }) {
+        w.put(0, 2)
+        for x in part { w.put(std.num.parse_u64(x) ?? 0, 8) }
+        return
+    }
+    if a.len() == 42 && a.ends_with(".local") {
+        let hex = a.replace(".local", "").replace("-", "")
+        let b = std.enc.hex_decode_vec(hex) catch { _ => [] }
+        if b.len() == 16 && "${uuid(b)}.local" == a {
+            w.put(1, 2)
+            for x in b { w.put(x.to_u64(), 8) }
+            return
+        }
+    }
+    w.put(2, 2)
+    w.text(a)
+}
+fn uuid(b: [u8]) -> str {
+    let h = std.enc.hex_str(b)
+    "${h[0..8]}-${h[8..12]}-${h[12..16]}-${h[16..20]}-${h[20..32]}"
+}
+/// Reads a letter, also in the middle of other text, such as a link or a whole message.
+fn Note.read(text: str) -> Option<Note> {
+    let at = text.find(LETTER_START) ?? return .None
+    let from = at + LETTER_START.len()
+    let end = from
+    while end < text.len() && end < from + MAX_LETTER && letter_sign(text.byte(end)) { end += 1 }
+    let b = std.enc.base64_decode_vec(std.bytes.of_str(text[from..end]), .UrlNoPad) catch { _ => return .None }
+    if b.len() < 16 { return .None }
+    let body = b.slice(0, b.len() - 3)
+    let t = std.hash.blake3(body)
+    for i in 0..3u64 { if b[body.len() + i] != t[i] { return .None } }
+    let r = Reader.new(body)
+    let answer = r.flag()
+    let who = r.get(64)
+    let call = r.u32()
+    let to = if answer { r.get(64) } else { 0 }
+    let room = if answer { "" } else { r.text(64) }
+    let card = "1 ${r.text(64)} ${r.text(64)} "
+    card.push(std.enc.hex_str(r.blob(32)))
+    for _ in 0..r.upto(12) {
+        card.push(if r.flag() { "\ns " } else { "\nh " })
+        let port = r.get(16)
+        card.push(read_place(mut r))
+        card.push(" $port")
+    }
+    if r.bad || who == 0 || !answer && room.is_empty() || card.len() > MAX_CARD { return .None }
+    .Some(Note { answer, room, who, to, call, card })
+}
+fn read_place(mut r: Reader) -> str {
+    let kind = r.get(2)
+    if kind == 0 { return "${r.get(8)}.${r.get(8)}.${r.get(8)}.${r.get(8)}" }
+    if kind == 1 {
+        let b: Vec<u8> = []
+        for _ in 0..16u32 { b.push(r.get(8).to_u8()) }
+        return "${uuid(b)}.local"
+    }
+    let s = r.text(64)
+    // It becomes part of a line, so it may hold nothing that begins another.
+    if std.bytes.of_str(s).any({ c => c <= 32 }) { return "none" }
+    s
+}
+fn letter_sign(c: u8) -> bool { c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c == '-' || c == '_' }
+
+/// The number under which a room knows the machine of run `who` when no relay gives out numbers.
+fn hand_place(who: u64) -> u64 { (who & 0xfffffffe) + 1 }
+
+/// No relay and no network of our own: only direct lines, for which people carry the letters.
+fn Wire.by_hand(key: RoomKey) -> Wire needs { rhi.Net } {
+    let w = Wire.base(0)
+    w.lines.key = key
+    w.hand = true
+    w.direct = true
+    w
+}
+/// Begins an invitation for one more guest and gives its number.
+fn Wire.invite(mut w: Wire, now: u64) -> u64 {
+    w.invited += 1
+    w.lines.paths.push(Path { who: 0, at: 0, calls: true, call: w.invited, live: true, born: now })
+    w.lines.paths.len() - 1
+}
+
+/// Host, without a relay: begins an invitation for one guest. `letter` has its text a moment later. Each guest needs one of their own, up to 15.
+/// None when this is no such room, or full.
+pub fn Online.invite(mut o: Online) -> Option<u64> {
+    let w = std.mem.replace(mut o.wire, Option<Wire>.None)
+    let .Some(x) = w else { return .None }
+    let n: Option<u64> = if x.hand && x.lines.paths.len() < MAX_PATHS { .Some(x.invite(o.now)) } else { .None }
+    o.wire = .Some(x)
+    n
+}
+/// The text to send to the other one: the host's invitation number `n`, or for a guest, with 0, the answer that has to go back to the host.
+/// "" while it is being made, about two seconds, and once it has served.
+pub fn Online.letter(o: Online, n: u64) -> str {
+    let .Some(w) = o.wire else { return "" }
+    if !w.hand || n >= w.lines.paths.len() { return "" }
+    let p = w.lines.paths[n].clone()
+    if !p.live || p.open || p.card.is_empty() || o.now < p.told_at + SETTLE_MS || p.calls && !p.theirs.is_empty() { return "" }
+    Note { answer: !p.calls, room: o.room.code.clone(), who: w.lines.me, to: p.who, call: p.call, card: p.card }.write()
+}
+/// Host: the answer that came back from a guest. False when it is none, or belongs to no invitation that still waits.
+/// Whoever has the invitation can answer it, once.
+pub fn Online.reply(mut o: Online, text: str) -> bool {
+    let n = Note.read(text) ?? return false
+    let w = std.mem.replace(mut o.wire, Option<Wire>.None)
+    let .Some(x) = w else { return false }
+    let i = if x.hand && n.answer && n.to == x.lines.me { x.lines.paths.find_index { p => p.calls && p.live && p.theirs.is_empty() && p.call == n.call } } else { Option<u64>.None }
+    if i is .Some(k) {
+        x.lines.paths[k].who = n.who
+        x.lines.paths[k].at = hand_place(n.who)
+        x.lines.paths[k].theirs = n.card.clone()
+    }
+    let found = i.is_some()
+    o.wire = .Some(x)
+    found
+}
+/// Guest: enters the room of an invitation. Show `letter(0)` to the player, who has to send it back to the host. None when `text` holds no invitation.
+pub fn Online.accept(move d: RoomDesc, text: str) -> Option<Online> needs { rhi.Net, rhi.Plat } {
+    let n = Note.read(text) ?? return .None
+    if n.answer { return .None }
+    let o = Online.enter(move d, "hand-join", n.room)
+    let w = std.mem.replace(mut o.wire, Option<Wire>.None)
+    let .Some(x) = w else { return .None }
+    x.lines.paths.push(Path { who: n.who, at: hand_place(n.who), calls: false, call: n.call, live: true, born: o.now, theirs: n.card })
+    o.wire = .Some(x)
+    .Some(o)
+}
