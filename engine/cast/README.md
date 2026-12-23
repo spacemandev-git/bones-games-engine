@@ -144,13 +144,13 @@ shoulders, so starts, turns and stops run down the folds.
 A new kind is one file: joints and `Facets` (`planes.blood`: `loft` through sections, `limb`, `horn`, `blade` for feathers, scales and leaves, `gem`, `eye`, `shade` for
 dark creases), a list of knobs, moves as text, and a function that turns knobs into a pose. `crawler.blood` is the one to copy.
 
-| | triangles near, middle, far | joints | one tick |
+| | triangles near, middle, far | joints | one tick, fast core / slow core |
 | --- | --- | --- | --- |
-| thornback | 5106, 3042, 1470 | 58 | 13 µs |
-| gustling | 5376, 3260, 1152 | 69 | 5 to 8 µs |
-| ashwarden | 2030, 1342, 874 | 118 | 13 µs |
+| thornback | 5186, 3092, 1470 | 58 | 5 / 10 µs |
+| gustling | 5472, 3380, 1152 | 69 | 4 / 9 µs |
+| ashwarden | 2158, 1342, 874 | 118 | 14 / 29 µs |
 
-Native, one thread of an arm64 desktop, walking on uneven ground; making one takes 10 to 20 ms. They meet neither walls nor each other, and their legs do not
+Native, one thread of an arm64 desktop with two kinds of cores, walking; making one takes 10 to 20 ms. They meet neither walls nor each other, and their legs do not
 avoid their own claws and wings.
 
 **Gear and heroes.** With `look facet` a recipe also takes belts with buckles, `pouch`, `strap`, `harness`, `jerkin`, `shoulders`, `panels`, `bracers`,
