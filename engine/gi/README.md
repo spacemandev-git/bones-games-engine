@@ -39,7 +39,7 @@ M4 at 1920x1080, `games/gi_demo`, best of 60 batches on a shared machine. Cost i
 | High: + full-size rays | 16.3 ms | 18 %, 17 % | 240 MB |
 
 Error: mean difference from an 800-path reference at 640x360, over mean brightness; it includes the reference's own noise. Medium is 8 to 13 % too dark.
-Medium by timer slot: probe rays 0.5, update 0.7, surface 0.05, screen rays 2.3, filter 1.1 ms.
+Medium by timer slot, from `gi.TIMER` on: probe rays 0.5, update 0.7, surface 0.05, screen rays 2.3, filter 1.1 ms.
 Probes take 53 MB. `upload` on the CPU: 0.03 ms for 16 instances, 0.5 ms for 1000, 1.2 ms for 4000. `add`: 1 to 2 ms per thousand triangles.
 Repeat with `GI_MODE=measure`, `settle`, `time` or `bench`, and `GI_QUALITY`.
 

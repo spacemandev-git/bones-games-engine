@@ -1,0 +1,58 @@
+namespace gputest
+
+test "no two systems share a GPU timer slot, and 4 to 12 are left to games" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let (words, flat) = (ui.Painter.new(), sprite.Painter.new())
+        // The first slot of each and how many follow.
+        let taken: [(u32, u32); 21] = [
+            (gfx.TIMER_OPAQUE, 1), (gfx.TIMER_LATE, 1), (gfx.TIMER_TONE, 1), (gfx.TIMER_BEHIND, 1), (gfx.TIMER_FRONT, 1), (gfx.TIMER_SKY, 7), (gfx.TIMER_SHADOW, gfx.CASCADES), (gfx.TIMER_LAMPS, 12), (gfx.TIMER_COPY, 1), (gfx.TIMER_ROOF, 1)
+            (vfx.VfxDesc {}.timer, 3), (17, 1), (sky.TIMER_CUBE, 5), (gi.GiDesc {}.timer, 5), (vgeo.Desc {}.timer, 4), (water.TIMER, 1), (foliage.TIMER_FOREST, 1), (foliage.TIMER_GRASS, 1)
+            (words.timer, 1), (words.blur_timer, 1), (flat.light_timer, 2)
+        ]
+        let used: Vec<u32> = Vec.filled(rhi.TIMER_FRAME.to_u64(), 0u32)
+        for t in taken { for k in t.0..t.0 + t.1 { used[k.to_u64()] += 1 } }
+        for k in 0..used.len() { assert used[k] == if k == 0 || (k >= 4 && k <= 12) { 0 } else { 1 } }
+    }
+}
+test "a frame with more lamp views than timer slots times the first twelve and writes no slot of another system" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let b = gfx.Batch.new(f)
+        let wall = b.add_mesh(geo.box(math.Vec3.new(9.0, 9.0, 0.1)), geo.Material { rough: 1.0 })
+        b.push(wall, math.Mat4.from_translation(math.Vec3.new(0.0, 0.0, -1.0)))
+        b.upload()
+        let lamps: Vec<gfx.Light> = []
+        for i in 0..2u32 { lamps.push(gfx.Light { pos: math.Vec3.new(i.to_f32() - 0.5, 0.0, 0.5), range: 6.0, color: math.Vec3.splat(2.0) }) }
+        for i in 0..12u32 { lamps.push(gfx.Light { pos: math.Vec3.new(i.to_f32() * 0.2 - 1.2, 1.0, 1.0), range: 6.0, color: math.Vec3.splat(2.0), dir: math.Vec3.new(0.0, -0.5, -1.0), spot: true }) }
+        let most: u64 = 0
+        for i in 0..4u32 {
+            // The lamps move, so that all their views that can be seen are drawn again.
+            for k in 0..lamps.len() { lamps[k].pos.z += 0.3 }
+            f.begin(SIDE, SIDE, i.to_f64() / 60.0, gfx.Camera { eye: math.Vec3.new(0.0, 0.0, 4.0) }, dim(), lamps)
+            let c = rhi.Cmd.new()
+            let n: u64 = 0
+            for v in f.shadows() {
+                f.begin_shadow(mut c, v)
+                b.cast(mut c)
+                c.end()
+                if v >= gfx.CASCADES { n += 1 }
+            }
+            most = std.num.max(most, n)
+            f.begin_opaque(mut c)
+            b.draw(mut c)
+            c.end()
+            f.finish(mut c)
+            assert c.submit()
+            let _ = rhi.read_pixels(rhi.SCREEN, SIDE, SIDE, true)
+            let _ = rhi.timing(1)
+        }
+        assert rhi.take_error() == ""
+        assert most > 12
+        // Without timers in this GPU there is nothing to see.
+        for _i in 0..50 { if rhi.timing(gfx.TIMER_OPAQUE) > 0.0 { break } }
+        if rhi.timing(gfx.TIMER_OPAQUE) > 0.0 { for k in 0..12u32 { assert rhi.timing(gfx.TIMER_LAMPS + k) > 0.0 } }
+        for k in gfx.TIMER_LAMPS + 12..gfx.TIMER_COPY { assert rhi.timing(k) == 0.0 }
+    }
+}
