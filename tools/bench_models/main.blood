@@ -46,22 +46,15 @@ fn read_plan(dir: str, data: str) -> Asked needs { std.sys.Fs } fails { Bad } {
     let head = std.sys.Fs.read_text("$dir/plan.json") catch { _ => fail Bad { why: "there is no $dir/plan.json. Write the questions first: tools/bones bench models plan $data" } }
     let plan = std.json.decode<Plan>(head) catch { _ => fail Bad { why: "$dir/plan.json cannot be read" } }
     if plan.format != "bones-model-questions" || plan.version != 1 || plan.size.len() != 2 { fail Bad { why: "$dir/plan.json is of another kind or version: write it again" } }
-    let questions: Vec<Question> = []
-    let n: u64 = 0
-    for l in (std.sys.Fs.read_text("$dir/plan.jsonl") catch { _ => fail Bad { why: "there is no $dir/plan.jsonl" } }).lines() {
-        n += 1
-        if l.trim().is_empty() { continue }
-        questions.push(std.json.decode<Question>(l) catch { _ => fail Bad { why: "line $n of $dir/plan.jsonl cannot be read" } })
-    }
+    let questions = questions_of(std.sys.Fs.read_text("$dir/plan.jsonl") catch { _ => fail Bad { why: "there is no $dir/plan.jsonl" } }) catch { Bad { why } => fail Bad { why: "$dir/plan.jsonl, $why" } }
     let sets: Vec<Source> = [Source.open(data)?]
     if !plan.known.is_empty() { sets.push(Source.open(plan.known)?) }
     if [sets[0].set.w, sets[0].set.h] != plan.size || sets[0].set.fps != plan.fps { fail Bad { why: "$dir was written for another set than $data" } }
     for q in questions {
-        if q.known && sets.len() < 2 || q.seen < 1 || q.frames < 1 || q.frames > 100000 || q.seen > 100000 { fail Bad { why: "${q.id} in $dir/plan.jsonl makes no sense" } }
+        if q.known && sets.len() < 2 { fail Bad { why: "${q.id} asks about a known world, but $dir/plan.json names no second set" } }
         let from: u64 = if q.known { 1 } else { 0 }
         if sets[from].shelf.frames(q.episode) < q.from + q.seen + q.frames { fail Bad { why: "${q.id} asks about ${q.episode}, which is not there or is shorter" } }
     }
-    if questions.is_empty() { fail Bad { why: "$dir/plan.jsonl holds no questions" } }
     Asked { plan, questions, sets }
 }
 fn say(t: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(std.bytes.of_str(t)) catch { std.sys.IoError { .. } => {} } }
@@ -74,7 +67,6 @@ fn do_it(a: Args) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fai
         if !wish.known.is_empty() {
             if wish.known == data { fail Bad { why: "--known wants another set: a model has seen the training episodes of $data themselves" } }
             sets.push(Source.open(wish.known)?)
-            if sets[1].set.game != sets[0].set.game || sets[1].set.w != sets[0].set.w || sets[1].set.h != sets[0].set.h || sets[1].set.fps != sets[0].set.fps { fail Bad { why: "${wish.known} is of another game, size or speed than $data" } }
         }
         let q = ask(sets, wish)?
         let s = sets[0].set
@@ -86,7 +78,9 @@ fn do_it(a: Args) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fai
     }
     if what == "score" && a.words.len() == 3 {
         let x = read_plan(a.get("plan", "${a.words[1]}/questions"), a.words[1])?
-        let shelf = Shelf.open(a.words[2])
+        let most: u64 = 0
+        for q in x.questions { most = std.num.max(most, q.frames) }
+        let shelf = Shelf.open(a.words[2], most)
         for b in shelf.bad { std.sys.Stdio.eprintln("${a.words[2]}: $b") }
         if !x.questions.any({ q => shelf.frames(q.id) > 0 }) { fail Bad { why: "${a.words[2]} holds no answer: tar files with ${x.questions[0].id}-000000.rgb.png and so on" } }
         let (r, floor) = run(x.sets, x.questions, .Folder(shelf))
@@ -102,7 +96,7 @@ fn do_it(a: Args) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fai
         let (text, bad) = proof(x.plan, x.questions, fakes, r)
         say(text)
         for b in bad { say("WRONG: $b\n") }
-        say(if bad.is_empty() { "ok: the truth is first everywhere, and each fault is worst in the test meant for it (*)\n" } else { "" })
+        say(if bad.is_empty() { "ok: the truth is first everywhere, and each fault that was tried is worst in the test meant for it (*)\n" } else { "" })
         return if bad.is_empty() { 0 } else { 1 }
     }
     if what == "fake" && a.words.len() == 4 {

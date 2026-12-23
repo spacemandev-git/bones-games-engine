@@ -143,11 +143,14 @@ fn Result.value(r: Result, which: str, but: str) -> Option<f64> {
             t.join(m.told)
         } }
         if t.score() is .Some(x) { l.push(x) }
-    } else if which == "worlds" {
+    } else if which == "worlds" || which == "held" {
         let (new, old): (Vec<f64>, Vec<f64>) = ([], [])
-        for m in r.marks { if m.unit != but { if m.known { old.push(mean(m.drift)) } else { new.push(mean(m.drift)) } } }
+        for m in r.marks { if m.unit != but && m.worlds {
+            let x = if which == "held" { m.still } else { mean(m.drift) }
+            if m.known { old.push(x) } else { new.push(x) }
+        } }
         if new.is_empty() || old.is_empty() || mean(old) <= 0.0 { return .None }
-        return .Some(std.f64.min(100.0 * mean(new) / mean(old), 100.0))
+        return .Some(100.0 * mean(new) / mean(old))
     } else { for m in r.marks { if m.unit != but {
         if which == "drift" { l.push(100.0 * mean(m.drift)) } else if which == "memory" { for x in m.memory { l.push(x) } } else if which == "space" { if m.space is .Some(x) { l.push(x) } } else if which == "depth" { if m.depth is .Some(x) { l.push(x) } }
     } } }
@@ -158,19 +161,42 @@ pub fn mean(l: [f64]) -> f64 {
     for x in l { sum += x }
     if l.is_empty() { 0.0 } else { sum / l.len().to_f64() }
 }
-/// The spread comes from leaving out one stretch of play after the other: Tukey's jackknife, 1958.
-pub fn Result.number(r: Result, which: str) -> Option<Number> {
-    let .Some(all) = r.value(which, "-") else { return .None }
-    let units: Vec<str> = []
-    if which == "action" { for w in r.ways { if w.of > 0 { units.push(w.moment.clone()) } } } else { for m in r.marks {
-        let has = if which == "memory" { !m.memory.is_empty() } else if which == "space" { m.space.is_some() } else if which == "depth" { m.depth.is_some() } else if which == "events" { m.shown.of + m.told.of > 0 } else { true }
-        if has && !units.any({ u => u == m.unit }) { units.push(m.unit.clone()) }
-    } }
-    let n = units.len()
-    if n < 3 { return .Some(Number { mean: all, n }) }
+/// The stretches of play a test rests on. New worlds, and the held picture beside them, rest on two piles, held out and known; everything else on one.
+fn Result.units(r: Result, which: str) -> [Vec<str>; 2] {
+    let u: [Vec<str>; 2] = [[], []]
+    let two = which == "worlds" || which == "held"
+    if which == "action" {
+        for w in r.ways { if w.of > 0 { u[0].push(w.moment.clone()) } }
+        return u
+    }
+    for m in r.marks {
+        let has = if which == "memory" { !m.memory.is_empty() } else if which == "space" { m.space.is_some() } else if which == "depth" { m.depth.is_some() } else if which == "events" { m.shown.of + m.told.of > 0 } else if two { m.worlds } else { true }
+        let k: u64 = if two && m.known { 1 } else { 0 }
+        if has && !u[k].any({ x => x == m.unit }) { u[k].push(m.unit.clone()) }
+    }
+    u
+}
+/// How far a number moves when one stretch of play after the other is left out: Tukey's jackknife, 1958. Squared, for one pile.
+fn Result.sway(r: Result, which: str, units: [str]) -> f64 {
     let l: Vec<f64> = []
     for u in units { if r.value(which, u) is .Some(x) { l.push(x) } }
+    if l.is_empty() { return 0.0 }
     let (m, sum) = (mean(l), 0.0f64)
     for x in l { sum += (x - m) * (x - m) }
-    .Some(Number { mean: all, spread: 2.0 * (sum * (l.len() - 1).to_f64() / l.len().to_f64()).sqrt(), n })
+    sum * (l.len() - 1).to_f64() / l.len().to_f64()
+}
+pub fn Result.number(r: Result, which: str) -> Option<Number> {
+    let .Some(x) = r.value(which, "-") else { return .None }
+    let all = if which == "held" { x } else { std.f64.min(x, 100.0) }
+    let u = r.units(which)
+    let n = if !u[1].is_empty() { std.num.min(u[0].len(), u[1].len()) } else { u[0].len() }
+    if n < 3 { return .Some(Number { mean: all, n }) }
+    .Some(Number { mean: all, spread: 2.0 * (r.sway(which, u[0]) + r.sway(which, u[1])).sqrt(), n })
+}
+/// Questions of either kind that would show new worlds to be `points` worse, by the scatter seen so far.
+pub fn Result.needed(r: Result, points: f64) -> Option<u64> {
+    let u = r.units("worlds")
+    if u[0].len() < 3 || u[1].len() < 3 { return .None }
+    let one = r.sway("worlds", u[0]) * u[0].len().to_f64() + r.sway("worlds", u[1]) * u[1].len().to_f64()
+    .Some(std.num.max(std.f64.min(4.0 * one / (points * points), 1000000.0).to_u64() + 1, 5))
 }
