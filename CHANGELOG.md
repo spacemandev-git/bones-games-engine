@@ -199,6 +199,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Windmill Village: the child you play is low-poly, `rambler` of `cast`: a face you can read from afar, and a scarf that flies.
 
 ### Fixed
+- `anim`: `punch` and `jab` land in front of the chest. They went 42 and 34 cm past it, across the body.
 - `sprite`: a light with a cone may turn on and on: past half a turn its `aim` lit the wrong places.
 - `fluid`: no more black specks and broken dark lines along the edges of liquids, lava, mud and other matter, nor on things in front of them.
 - A Mac game whose window can get no layer for Metal says so and ends, instead of crashing.
