@@ -165,13 +165,15 @@ pub fn Forest.of_plants(f: gfx.Frame, move plants: Vec<Plant>, d: ForestDesc) ->
     let cast = rhi.shader("${gfx.SHADOW_PRELUDE}${sizes}${WIND}${PLANT}${PLANT_IN}${PLANT_CAST}")
     let cull = rhi.shader("${gfx.PRELUDE}${WIND}${PLANT}${PLANT_CULL}")
     let use_ = rhi.TEX_BIND | rhi.TEX_COPY_DST | rhi.TEX_RENDER
-    let far = rhi.TextureDesc { w: FAR_SIZE, h: FAR_SIZE, layers: std.num.max(n, 2), mips: FAR_MIPS, format: rhi.Format.RGBA8, usage: use_ }
+    let kept = if f.press is .Some(p) { p.format(false) } else { rhi.Format.RGBA8 }
+    if f.press is .Some(_) { use_ = rhi.TEX_BIND | rhi.TEX_COPY_DST }
+    let far = rhi.TextureDesc { w: FAR_SIZE, h: FAR_SIZE, layers: std.num.max(n, 2), mips: FAR_MIPS, format: kept, usage: use_ }
     let o = Forest {
         desc: d, kinds: n, ranges
         vb: rhi.buffer_u32(v, rhi.BUF_VERTEX)
         ib: rhi.buffer_u32(ix, rhi.BUF_INDEX)
         kind_buf: rhi.buffer_f32(kinds, rhi.BUF_STORAGE | rhi.BUF_COPY_SRC)
-        pictures: rhi.texture(rhi.TextureDesc { w: d.picture, h: d.picture, layers: n * 4, mips, format: rhi.Format.RGBA8, usage: use_ })
+        pictures: rhi.texture(rhi.TextureDesc { w: d.picture, h: d.picture, layers: n * 4, mips, format: kept, usage: use_ })
         far_color: rhi.texture(far)
         far_normal: rhi.texture(far)
         groups: rhi.buffer(12, rhi.BUF_STORAGE | rhi.BUF_INDIRECT | rhi.BUF_COPY_DST)
@@ -191,13 +193,7 @@ pub fn Forest.of_plants(f: gfx.Frame, move plants: Vec<Plant>, d: ForestDesc) ->
         near_cast: rhi.pipeline(rhi.PipelineDesc { vs: cast, fs: cast, layouts: [f.cast_layout, layout], cull: .None, depth_format: gfx.DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0, buffers: vertex_layout(true) })
         far_cast: rhi.pipeline(rhi.PipelineDesc { vs: cast, fs: cast, vs_entry: "far_vs", fs_entry: "far_fs", layouts: [f.cast_layout, layout], cull: .None, depth_format: gfx.DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0, buffers: slot_layout() })
     }
-    let halve = Halver.new()
-    for i in 0..plants.len() { for k in 0..4u64 {
-        let layer = (i * 4 + k).to_u32()
-        rhi.write_texture(o.pictures, rhi.Region { z: layer, w: d.picture, h: d.picture }, d.picture * 4, plants[i].textures[k].pixels)
-        halve.chain(o.pictures, layer, mips)
-    } }
-    o.bake(halve)
+    o.paint(f, plants)
     o.plants = move plants
     o
 }
@@ -209,26 +205,25 @@ fn Halver.new() -> Halver needs { rhi.Host } {
     let s = rhi.shader(HALVE)
     Halver { layout, pipe: rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [layout], targets: [rhi.Target { format: rhi.Format.RGBA8 }] }) }
 }
-fn Halver.step(h: Halver, from: rhi.View, to: rhi.View) needs { rhi.Host } {
+fn Halver.step(h: Halver, mut c: rhi.Cmd, mut after: press.Scraps, from: rhi.View, to: rhi.View) needs { rhi.Host } {
     let g = rhi.group(h.layout, [rhi.Bind.view(0, from)])
-    let c = rhi.Cmd.new()
     c.render([rhi.Color { view: to, clear: .Some((0.0f32, 0.0f32, 0.0f32, 0.0f32)) }], .None, 0)
     c.pipeline(h.pipe)
     c.group(0, g)
     c.draw(3, 1)
     c.end()
-    let _ = c.submit()
-    rhi.destroy_group(g)
+    after.groups.push(g)
 }
 fn one_mip(t: rhi.Texture, layer: u32, mip: u32) -> rhi.View needs { rhi.Host } { rhi.view(t, rhi.ViewDesc { dim: .D2, mip, mips: 1, layer, layers: 1 }) }
-fn Halver.chain(h: Halver, t: rhi.Texture, layer: u32, mips: u32) needs { rhi.Host } {
+fn Halver.chain(h: Halver, mut c: rhi.Cmd, mut after: press.Scraps, t: rhi.Texture, layer: u32, mips: u32) needs { rhi.Host } {
     let views = [one_mip(t, layer, m) for m in 0..mips]
-    for m in 1..views.len() { h.step(views[m - 1], views[m]) }
-    for v in views { rhi.destroy_view(v) }
+    for m in 1..views.len() { h.step(mut c, mut after, views[m - 1], views[m]) }
+    for v in views { after.views.push(v) }
 }
 
-/// Photographs every species from 64 directions of the upper hemisphere.
-fn Forest.bake(o: Forest, halve: Halver) needs { rhi.Host } {
+/// What photographs a species from 64 directions of the upper hemisphere.
+struct Oven { color: rhi.Texture, normal: rhi.Texture, depth: rhi.Texture, pipe: rhi.Pipeline, kind: rhi.Buffer, which: rhi.Buffer, sets: rhi.Buffer, group: rhi.Group }
+fn Forest.oven(o: Forest, pictures: rhi.Texture) -> Oven needs { rhi.Host } {
     let big = FAR_SIZE * 2
     let use_ = rhi.TEX_BIND | rhi.TEX_RENDER
     let color = rhi.texture(rhi.TextureDesc { w: big, h: big, format: rhi.Format.RGBA8, usage: use_ })
@@ -240,30 +235,79 @@ fn Forest.bake(o: Forest, halve: Halver) needs { rhi.Host } {
     let pipe = rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, vs_entry: "bake_vs", fs_entry: "bake_fs", layouts: [layout], cull: .None, depth_format: gfx.DEPTH, targets: [t, t], buffers: vertex_layout(false) })
     let kind = rhi.buffer(64, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
     let which = rhi.buffer(16, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
-    let group = rhi.group(layout, [rhi.Bind.buffer(0, kind), rhi.Bind.buffer(1, which), rhi.Bind.view(2, rhi.view(o.pictures, rhi.ViewDesc { dim: .D2Array })), rhi.Bind.sampler(3, o.repeat)])
-    for k in 0..o.kinds {
-        rhi.write_u32(which, 0, [k, 0, 0, 0])
-        let c = rhi.Cmd.new()
-        c.copy_buffer(o.kind_buf, k.to_u64() * 64, kind, 0, 64)
-        let none = rhi.Color { view: color.view(), clear: .Some((0.0f32, 0.0f32, 0.0f32, 0.0f32)) }
-        c.render([none, rhi.Color { view: normal.view(), ..none }], .Some(rhi.Depth { view: depth.view(), clear: .Some(0.0f32) }), 0)
-        c.pipeline(pipe)
-        c.group(0, group)
-        c.vertices(0, o.vb, 0)
-        c.indices(o.ib)
-        let r = o.ranges[k.to_u64() * LODS]
-        c.draw_indexed(r.0, 64, r.1, r.2.to_i32(), 0)
-        c.end()
-        let _ = c.submit()
-        for (from, to) in [(color, o.far_color), (normal, o.far_normal)] {
-            let v = one_mip(to, k, 0)
-            halve.step(from.view(), v)
-            rhi.destroy_view(v)
-            halve.chain(to, k, FAR_MIPS)
-        }
+    let sets: Vec<u32> = []
+    for i in 0..o.kinds { for v in [i, 0, 0, 0] { sets.push(v) } }
+    Oven { color, normal, depth, pipe, kind, which, sets: rhi.buffer_u32(sets, rhi.BUF_COPY_SRC), group: rhi.group(layout, [rhi.Bind.buffer(0, kind), rhi.Bind.buffer(1, which), rhi.Bind.view(2, rhi.view(pictures, rhi.ViewDesc { dim: .D2Array })), rhi.Bind.sampler(3, o.repeat)]) }
+}
+fn Oven.destroy(q: Oven) needs { rhi.Host } {
+    for x in [q.color, q.normal, q.depth] { rhi.destroy_texture(x) }
+    for x in [q.kind, q.which, q.sets] { rhi.destroy_buffer(x) }
+}
+/// Photographs species `k`, whose four pictures are number `set` in the oven's, into a layer of two textures.
+fn Forest.bake(o: Forest, mut c: rhi.Cmd, mut after: press.Scraps, q: Oven, halve: Halver, k: u32, set: u32, far_color: rhi.Texture, far_normal: rhi.Texture, layer: u32) needs { rhi.Host } {
+    c.copy_buffer(q.sets, set.to_u64() * 16, q.which, 0, 16)
+    c.copy_buffer(o.kind_buf, k.to_u64() * 64, q.kind, 0, 64)
+    let none = rhi.Color { view: q.color.view(), clear: .Some((0.0f32, 0.0f32, 0.0f32, 0.0f32)) }
+    c.render([none, rhi.Color { view: q.normal.view(), ..none }], .Some(rhi.Depth { view: q.depth.view(), clear: .Some(0.0f32) }), 0)
+    c.pipeline(q.pipe)
+    c.group(0, q.group)
+    c.vertices(0, o.vb, 0)
+    c.indices(o.ib)
+    let r = o.ranges[k.to_u64() * LODS]
+    c.draw_indexed(r.0, 64, r.1, r.2.to_i32(), 0)
+    c.end()
+    for (from, to) in [(q.color, far_color), (q.normal, far_normal)] {
+        let v = one_mip(to, layer, 0)
+        halve.step(mut c, mut after, from.view(), v)
+        after.views.push(v)
+        halve.chain(mut c, mut after, to, layer, FAR_MIPS)
     }
-    for x in [color, normal, depth] { rhi.destroy_texture(x) }
-    for x in [kind, which] { rhi.destroy_buffer(x) }
+}
+fn send_pictures(mut c: rhi.Cmd, mut after: press.Scraps, p: Plant, halve: Halver, to: rhi.Texture, first: u32) needs { rhi.Host } {
+    let size = p.textures[0].w
+    for k in 0..4u32 {
+        rhi.write_texture(to, rhi.Region { z: first + k, w: size, h: size }, size * 4, p.textures[k.to_u64()].pixels)
+        halve.chain(mut c, mut after, to, first + k, 31 - size.leading_zeros())
+    }
+}
+/// Sends the pictures of all species and photographs them. Where they are kept in blocks, one species after the other passes through plain textures.
+fn Forest.paint(o: Forest, f: gfx.Frame, plants: [Plant]) needs { rhi.Host } {
+    let halve = Halver.new()
+    if f.press is .Some(p) {
+        let (size, mips) = (o.desc.picture, 31 - o.desc.picture.leading_zeros())
+        let plain = rhi.TextureDesc { w: size, h: size, layers: 4, mips, format: rhi.Format.RGBA8, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST | rhi.TEX_RENDER }
+        let four = rhi.texture(plain)
+        let far = [rhi.texture(rhi.TextureDesc { w: FAR_SIZE, h: FAR_SIZE, layers: 1, mips: FAR_MIPS, ..plain }) for _i in 0..2u32]
+        let q = o.oven(four)
+        for k in 0..o.kinds {
+            let c = rhi.Cmd.new()
+            let after = press.Scraps {}
+            send_pictures(mut c, mut after, plants[k.to_u64()], halve, four, 0)
+            o.bake(mut c, mut after, q, halve, k, 0, far[0], far[1], 0)
+            let l = press.Load { from: four, srgb: false, w: size, h: size, mips }
+            // Normals as if they were colour, for all three numbers are read.
+            for i in 0..4u32 { p.record(mut c, mut after, press.Load { layer: i, ..l }, if i % 2 == 0 { press.Kind.Cutout } else { press.Kind.Colour }, p.format(false), o.pictures, k * 4 + i) }
+            let wide = press.Load { from: far[0], w: FAR_SIZE, h: FAR_SIZE, mips: FAR_MIPS, ..l }
+            p.record(mut c, mut after, wide, .Cutout, p.format(false), o.far_color, k)
+            p.record(mut c, mut after, press.Load { from: far[1], ..wide }, .Data, p.format(false), o.far_normal, k)
+            let _ = c.submit()
+            after.destroy()
+        }
+        q.destroy()
+        for t in [four, far[0], far[1]] { rhi.destroy_texture(t) }
+        return
+    }
+    // A submission costs about as much as drawing a species, so each takes one.
+    let q = o.oven(o.pictures)
+    for k in 0..o.kinds {
+        let c = rhi.Cmd.new()
+        let after = press.Scraps {}
+        send_pictures(mut c, mut after, plants[k.to_u64()], halve, o.pictures, k * 4)
+        o.bake(mut c, mut after, q, halve, k, k, o.far_color, o.far_normal, k)
+        let _ = c.submit()
+        after.destroy()
+    }
+    q.destroy()
 }
 
 fn pack_plant(s: Scatter, p: Plant.Spot) -> u32 {
