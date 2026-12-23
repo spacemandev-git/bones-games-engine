@@ -1,0 +1,573 @@
+namespace sky
+
+/// What the sky needs to know each frame.
+pub struct View {
+    /// Seconds. Clouds and lightning depend only on this and the weather, so everyone sees the same sky.
+    pub time: f64 = 0.0
+    pub eye: math.Vec3
+    pub heavens: Heavens = Heavens {}
+    pub weather: Weather = Weather.FAIR
+}
+/// Quality and look, fixed at start.
+@derive(Copy) pub struct SkyDesc {
+    /// Most steps along a cloud ray, 48 fast .. 160 fine.
+    pub steps: u32 = 112
+    /// Cells of the air and fog volume.
+    pub air_w: u32 = 160
+    pub air_h: u32 = 90
+    pub air_d: u32 = 72
+    /// Metres the air volume reaches; aerial perspective of geometry stops growing there.
+    pub air_far: f32 = 50000.0
+    /// Texels across the cloud shadow map.
+    pub shadow_size: u32 = 384
+    /// Sunlight above the atmosphere, in the units of `gfx.Environment.sun_color`.
+    pub sun_light: math.Vec3 = math.Vec3 { x: 7.6, y: 7.2, z: 6.9 }
+    /// Light of a full moon. Far more than nature gives, so nights stay readable.
+    pub moon_light: math.Vec3 = math.Vec3 { x: 0.15, y: 0.18, z: 0.24 }
+    /// Times the true size of the discs (half a degree).
+    pub sun_size: f32 = 1.0
+    pub moon_size: f32 = 2.0
+    /// Veil of light the eye sees around the sun. Lower it when a bloom pass does the same.
+    pub glare: f32 = 0.0
+    /// 0 keeps exposure at 1; 1 opens the eye fully as it gets dark.
+    pub adapt: f32 = 0.0
+}
+
+/// GPU timer slots used by `compute`; see `rhi.timing`.
+pub const TIMER_AIR: u32 = 20
+pub const TIMER_CLOUDS: u32 = 21
+pub const TIMER_SHADOW: u32 = 22
+pub const TIMER_FOG: u32 = 23
+pub const TIMER_CUBE: u32 = 24
+
+const CUBE: u32 = 128
+const CUBE_LEVELS: u32 = 6
+const SHAPE_SIZE: u32 = 128
+const SHAPE_LEVELS: u32 = 5
+const FINE_SIZE: u32 = 64
+const FINE_LEVELS: u32 = 4
+const UNIFORMS: u64 = 1264
+/// Metres after which cloud noise repeats exactly.
+const DRIFT: f64 = 213200.0
+const MAP_TILE: f64 = 96000.0
+
+/// Atmosphere, clouds, fog and stars. Each frame:
+///   prepare -> Frame.begin with the returned environment -> shadow passes -> compute
+///   -> begin_opaque, your draws, draw -> begin_late, draw_late, your draws -> finish.
+pub struct Sky {
+    /// Up to 8 of each; extra ones are ignored.
+    pub placed: Vec<PlacedCloud> = []
+    pub boxes: Vec<FogBox> = []
+    /// Lightning falls within 9 km of this point.
+    pub storm_centre: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// This frame's flash; add thunder by the distance to it.
+    pub flash: Flash = Flash {}
+    pub desc: SkyDesc
+    air: Air
+    data: rhi.Buffer
+    frame_data: rhi.Buffer
+    clamped: rhi.Sampler
+    tiled: rhi.Sampler
+    trans: rhi.Texture
+    multi: rhi.Texture
+    view_tex: rhi.Texture
+    shape: rhi.Texture
+    fine: rhi.Texture
+    weather: rhi.Texture
+    heaps: rhi.Texture
+    galaxy: rhi.Texture
+    stars: rhi.Buffer
+    star_count: u32
+    cube: rhi.Texture
+    shadow: rhi.Texture
+    dummy: rhi.Texture
+    cells: Vec<rhi.Texture>
+    cells_fog: Vec<rhi.Texture>
+    air_sum: rhi.Texture
+    fog_far: rhi.Texture
+    tables: Vec<rhi.Pipeline>
+    table_groups: Vec<rhi.Group>
+    cloud_layout: rhi.Layout
+    marching: rhi.Pipeline
+    shading: rhi.Pipeline
+    facing: rhi.Pipeline
+    shade_group: rhi.Group
+    resolve_layout: rhi.Layout
+    resolving: rhi.Pipeline
+    lighting: rhi.Pipeline
+    summing: rhi.Pipeline
+    light_groups: Vec<rhi.Group>
+    sum_groups: Vec<rhi.Group>
+    blurring: rhi.Pipeline
+    blur_groups: Vec<rhi.Group>
+    draw_layout: rhi.Layout
+    sky_pipe: rhi.Pipeline
+    front_pipe: rhi.Pipeline
+    star_pipe: rhi.Pipeline
+    // Made for the size of the screen.
+    w: u32 = 0
+    h: u32 = 0
+    mw: u32 = 0
+    mh: u32 = 0
+    screen_tex: Vec<rhi.Texture> = []
+    march_group: rhi.Group = rhi.Group {}
+    resolve_groups: Vec<rhi.Group> = []
+    draw_groups: Vec<rhi.Group> = []
+    // Carried from frame to frame.
+    index: u32 = 0
+    last_time: f64 = 0.0
+    last_eye: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    last_haze: f32 = -1.0
+    redo_tables: bool = true
+    cloudy: bool = false
+    starry: bool = false
+}
+
+fn tex2(w: u32, h: u32, format: rhi.Format) -> rhi.Texture needs { rhi.Host } { rhi.texture(rhi.TextureDesc { w, h, format, usage: rhi.TEX_BIND | rhi.TEX_STORAGE }) }
+fn tex3(w: u32, h: u32, d: u32, mips: u32, format: rhi.Format) -> rhi.Texture needs { rhi.Host } { rhi.texture(rhi.TextureDesc { w, h, layers: d, mips, d3: true, format, usage: rhi.TEX_BIND | rhi.TEX_STORAGE }) }
+fn level(t: rhi.Texture, dim: rhi.Dim, mip: u32) -> rhi.View needs { rhi.Host } { rhi.view(t, rhi.ViewDesc { dim, mip, mips: 1 }) }
+
+/// Fills the textures that never change. One submit, before the first frame.
+fn bake(shape: rhi.Texture, fine: rhi.Texture, weather: rhi.Texture, heaps: rhi.Texture, galaxy: rhi.Texture) needs { rhi.Host } {
+    let s = rhi.shader(BAKE)
+    let c = rhi.Cmd.new()
+    let blobs = rhi.buffer_f32(heap_data(), rhi.BUF_STORAGE)
+    let d3: rhi.Dim = .D3
+    let into3 = rhi.layout([rhi.Slot.image_write(0, rhi.COMPUTE, d3, rhi.Format.RGBA8)])
+    let into2 = rhi.layout([rhi.Slot.image_write(1, rhi.COMPUTE, .D2, rhi.Format.RGBA8)])
+    let with_blobs = rhi.layout([rhi.Slot.image_write(0, rhi.COMPUTE, d3, rhi.Format.RGBA8), rhi.Slot.read(2, rhi.COMPUTE)])
+    let from3 = rhi.layout([rhi.Slot.image_write(0, rhi.COMPUTE, d3, rhi.Format.RGBA8), rhi.Slot.texture(3, rhi.COMPUTE, d3)])
+    c.compute(0)
+    for j in [(shape, SHAPE_SIZE, "shape_noise"), (fine, FINE_SIZE, "fine_noise")] {
+        c.pipeline(rhi.compute(s, j.2, [into3]))
+        c.group(0, rhi.group(into3, [rhi.Bind.view(0, level(j.0, d3, 0))]))
+        c.dispatch(j.1 / 4, j.1 / 4, j.1 / 4)
+    }
+    let halve = rhi.compute(s, "halve", [from3])
+    c.pipeline(halve)
+    for j in [(shape, SHAPE_SIZE, SHAPE_LEVELS), (fine, FINE_SIZE, FINE_LEVELS)] { for m in 1..j.2 {
+        let n = std.num.max((j.1 >> m) / 4, 1)
+        c.group(0, rhi.group(from3, [rhi.Bind.view(0, level(j.0, d3, m)), rhi.Bind.view(3, level(j.0, d3, m - 1))]))
+        c.dispatch(n, n, n)
+    } }
+    c.pipeline(rhi.compute(s, "heaps", [with_blobs]))
+    c.group(0, rhi.group(with_blobs, [rhi.Bind.view(0, level(heaps, d3, 0)), rhi.Bind.buffer(2, blobs)]))
+    c.dispatch(SHAPE_SIZE / 4, SHAPE_SIZE / 4, SHAPE_SIZE / 4)
+    c.pipeline(rhi.compute(s, "weather_map", [into2]))
+    c.group(0, rhi.group(into2, [rhi.Bind.texture(1, weather)]))
+    c.dispatch(128, 128, 1)
+    c.pipeline(rhi.compute(s, "milky_way", [into2]))
+    c.group(0, rhi.group(into2, [rhi.Bind.texture(1, galaxy)]))
+    c.dispatch(128, 64, 1)
+    c.end()
+    let _ = c.submit()
+}
+
+/// Makes everything and lends it to the frame. Call before the first `Frame.begin`.
+pub fn Sky.new(mut f: gfx.Frame, desc: SkyDesc) -> Sky needs { rhi.Host } {
+    let cs = rhi.COMPUTE
+    let hdr = gfx.HDR
+    let image = rhi.TEX_BIND | rhi.TEX_STORAGE
+    let data = rhi.buffer(UNIFORMS, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+    let frame_data = rhi.buffer(48, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+    let clamped = rhi.sampler(rhi.SamplerDesc {})
+    let tiled = rhi.sampler(rhi.SamplerDesc { wrap: .Repeat })
+    let trans = tex2(256, 64, hdr)
+    let multi = tex2(32, 32, hdr)
+    let view_tex = tex2(256, 144, hdr)
+    let shape = tex3(SHAPE_SIZE, SHAPE_SIZE, SHAPE_SIZE, SHAPE_LEVELS, rhi.Format.RGBA8)
+    let fine = tex3(FINE_SIZE, FINE_SIZE, FINE_SIZE, FINE_LEVELS, rhi.Format.RGBA8)
+    let weather = tex2(1024, 1024, rhi.Format.RGBA8)
+    let heaps = tex3(SHAPE_SIZE, SHAPE_SIZE, SHAPE_SIZE, 1, rhi.Format.RGBA8)
+    let galaxy = tex2(1024, 512, rhi.Format.RGBA8)
+    bake(shape, fine, weather, heaps, galaxy)
+    let cube = rhi.texture(rhi.TextureDesc { w: CUBE, h: CUBE, layers: 6, mips: CUBE_LEVELS, format: hdr, usage: image })
+    let shadow = tex2(desc.shadow_size, desc.shadow_size, hdr)
+    let dummy = tex2(1, 1, hdr)
+    let dummy2 = tex2(1, 1, hdr)
+    let (vw, vh, vd) = (desc.air_w, desc.air_h, desc.air_d)
+    let cells: Vec<rhi.Texture> = [tex3(vw, vh, vd, 1, hdr), tex3(vw, vh, vd, 1, hdr)]
+    let cells_fog: Vec<rhi.Texture> = [tex3(vw, vh, vd, 1, hdr), tex3(vw, vh, vd, 1, hdr)]
+    let air_sum = tex3(vw, vh, vd, 1, hdr)
+    let fog_far = tex2(vw, vh, hdr)
+    let blank3 = tex3(1, 1, 1, 1, hdr)
+
+    let table_layout = rhi.layout([rhi.Slot.uniform(0, cs), rhi.Slot.texture(1, cs, .D2), rhi.Slot.texture(2, cs, .D2), rhi.Slot.sampler(3, cs), rhi.Slot.image_write(4, cs, .D2, hdr)])
+    let table_shader = rhi.shader("${gfx.PRELUDE}${COMMON}${AIR_TABLES}${TABLES}${VIEW_MAP}")
+
+    let cloud_layout = rhi.layout([
+        rhi.Slot.uniform(0, cs), rhi.Slot.texture(1, cs, .D2), rhi.Slot.texture(2, cs, .D2), rhi.Slot.sampler(3, cs), rhi.Slot.sampler(4, cs), rhi.Slot.texture(5, cs, .D3), rhi.Slot.texture(6, cs, .D3), rhi.Slot.texture(7, cs, .D2), rhi.Slot.texture(8, cs, .D3), rhi.Slot.texture(9, cs, .D2),
+        rhi.Slot.image_write(10, cs, .D2, hdr), rhi.Slot.image_write(11, cs, .D2, hdr), rhi.Slot.image_write(12, cs, .D2Array, hdr),
+    ])
+    let cloud_shader = rhi.shader("${gfx.PRELUDE}${COMMON}${TABLES}${VIEW_MAP}${SCREEN}${CLOUD}${MARCH}")
+    let resolve_layout = rhi.layout([rhi.Slot.uniform(0, cs), rhi.Slot.texture(1, cs, .D2), rhi.Slot.texture(2, cs, .D2), rhi.Slot.sampler(3, cs), rhi.Slot.texture(4, cs, .D2), rhi.Slot.texture(5, cs, .D2), rhi.Slot.image_write(6, cs, .D2, hdr), rhi.Slot.image_write(7, cs, .D2, hdr)])
+    let fog_layout = rhi.layout([
+        rhi.Slot.uniform(0, cs), rhi.Slot.texture(1, cs, .D2), rhi.Slot.texture(2, cs, .D2), rhi.Slot.sampler(3, cs), rhi.Slot.sampler(4, cs), rhi.Slot.texture(5, cs, .D3), rhi.Slot.texture(6, cs, .D2), rhi.Slot.texture(7, cs, .D3), rhi.Slot.texture(8, cs, .D3),
+        rhi.Slot.image_write(9, cs, .D3, hdr), rhi.Slot.image_write(10, cs, .D3, hdr), rhi.Slot.image_write(11, cs, .D2, hdr),
+    ])
+    let fog_shader = rhi.shader("${gfx.PRELUDE}${COMMON}${TABLES}${SCREEN}${FOG}")
+    let blur_layout = rhi.layout([rhi.Slot.texture(0, cs, .Cube), rhi.Slot.sampler(1, cs), rhi.Slot.image_write(2, cs, .D2Array, hdr)])
+    let vf = rhi.VERTEX | rhi.FRAGMENT
+    let draw_layout = rhi.layout([rhi.Slot.uniform(0, vf), rhi.Slot.texture(1, vf, .D2), rhi.Slot.texture(2, vf, .D2), rhi.Slot.sampler(3, vf), rhi.Slot.texture(4, vf, .D2), rhi.Slot.texture(5, vf, .D2), rhi.Slot.texture(6, vf, .D2), rhi.Slot.texture(7, vf, .D2), rhi.Slot.sampler(8, vf), rhi.Slot.read(9, rhi.VERTEX)])
+    let draw_shader = rhi.shader("${gfx.PRELUDE}${COMMON}${VIEW_MAP}${SCREEN}${DRAW}")
+    // Drawn at the far plane, so only samples no geometry covers pass; the front pass takes exactly the others.
+    let behind = rhi.PipelineDesc { vs: draw_shader, fs: draw_shader, fs_entry: "sky", layouts: [f.layout, draw_layout], cull: .None, depth_format: gfx.DEPTH, depth_write: false, depth_cmp: .GreaterEqual, samples: gfx.SAMPLES, targets: [rhi.Target { format: hdr }] }
+    let front = rhi.PipelineDesc { vs: draw_shader, fs: draw_shader, vs_entry: "vs_front", fs_entry: "front", layouts: [f.layout, draw_layout], cull: .None, depth_format: gfx.DEPTH, depth_write: false, depth_cmp: .Less, samples: gfx.SAMPLES, targets: [rhi.Target { format: hdr, blend: .Premul }] }
+    let dots = rhi.PipelineDesc { vs: draw_shader, fs: draw_shader, vs_entry: "vs_star", fs_entry: "star", layouts: [f.layout, draw_layout], topology: .TriangleStrip, cull: .None, depth_format: gfx.DEPTH, depth_write: false, depth_cmp: .GreaterEqual, samples: gfx.SAMPLES, targets: [rhi.Target { format: hdr, blend: .Additive }] }
+    let stars = star_data()
+    let cube_all = rhi.view(cube, rhi.ViewDesc { dim: .Cube })
+    let cube_top = level(cube, .D2Array, 0)
+    f.use_sky(gfx.SkyViews { env: cube_all, air: air_sum.view(), clouds: shadow.view(), data: frame_data })
+
+    let light_groups: Vec<rhi.Group> = []
+    let sum_groups: Vec<rhi.Group> = []
+    for i in 0..2u64 {
+        let base: Vec<rhi.Bind> = [rhi.Bind.buffer(0, data), rhi.Bind.texture(1, trans), rhi.Bind.texture(2, multi), rhi.Bind.sampler(3, clamped), rhi.Bind.sampler(4, tiled), rhi.Bind.texture(5, fine), rhi.Bind.texture(6, shadow)]
+        let l = base.clone()
+        for b in [rhi.Bind.texture(7, cells[1 - i]), rhi.Bind.texture(8, cells_fog[1 - i]), rhi.Bind.texture(9, cells[i]), rhi.Bind.texture(10, cells_fog[i]), rhi.Bind.texture(11, dummy)] { l.push(b) }
+        light_groups.push(rhi.group(fog_layout, l))
+        let s = base.clone()
+        for b in [rhi.Bind.texture(7, cells[i]), rhi.Bind.texture(8, cells_fog[i]), rhi.Bind.texture(9, air_sum), rhi.Bind.texture(10, blank3), rhi.Bind.texture(11, fog_far)] { s.push(b) }
+        sum_groups.push(rhi.group(fog_layout, s))
+    }
+    let sky = Sky {
+        desc
+        air: Air.new()
+        data
+        frame_data
+        clamped
+        tiled
+        trans
+        multi
+        view_tex
+        shape
+        fine
+        weather
+        heaps
+        galaxy
+        stars: rhi.buffer_f32(stars, rhi.BUF_STORAGE)
+        star_count: (stars.len() / 8).to_u32()
+        cube
+        shadow
+        dummy
+        cells
+        cells_fog
+        air_sum
+        fog_far
+        tables: [rhi.compute(table_shader, "transmittance", [f.layout, table_layout]), rhi.compute(table_shader, "scattering", [f.layout, table_layout]), rhi.compute(table_shader, "sky_view", [f.layout, table_layout])]
+        table_groups: [table_group(table_layout, data, clamped, dummy, dummy2, trans), table_group(table_layout, data, clamped, trans, dummy2, multi), table_group(table_layout, data, clamped, trans, multi, view_tex)]
+        cloud_layout
+        marching: rhi.compute(cloud_shader, "screen", [f.layout, cloud_layout])
+        shading: rhi.compute(cloud_shader, "shadow_map", [f.layout, cloud_layout])
+        facing: rhi.compute(cloud_shader, "cube_face", [f.layout, cloud_layout])
+        shade_group: rhi.Group {}
+        resolve_layout
+        resolving: rhi.compute(rhi.shader("${gfx.PRELUDE}${COMMON}${SCREEN}${RESOLVE}"), "resolve", [f.layout, resolve_layout])
+        lighting: rhi.compute(fog_shader, "light", [f.layout, fog_layout])
+        summing: rhi.compute(fog_shader, "sum", [f.layout, fog_layout])
+        light_groups
+        sum_groups
+        blurring: rhi.compute(rhi.shader(CUBE_MIPS), "blur", [blur_layout])
+        blur_groups: [rhi.group(blur_layout, [rhi.Bind.view(0, level(cube, .Cube, m - 1)), rhi.Bind.sampler(1, clamped), rhi.Bind.view(2, level(cube, .D2Array, m))]) for m in 1..CUBE_LEVELS]
+        draw_layout
+        sky_pipe: rhi.pipeline(behind)
+        front_pipe: rhi.pipeline(front)
+        star_pipe: rhi.pipeline(dots)
+    }
+    sky.shade_group = sky.cloud_group(shadow, dummy2, cube_top)
+    sky
+}
+fn table_group(l: rhi.Layout, data: rhi.Buffer, s: rhi.Sampler, a: rhi.Texture, b: rhi.Texture, out: rhi.Texture) -> rhi.Group needs { rhi.Host } {
+    rhi.group(l, [rhi.Bind.buffer(0, data), rhi.Bind.texture(1, a), rhi.Bind.texture(2, b), rhi.Bind.sampler(3, s), rhi.Bind.texture(4, out)])
+}
+fn Sky.cloud_group(s: Sky, out: rhi.Texture, out_depth: rhi.Texture, out_cube: rhi.View) -> rhi.Group needs { rhi.Host } {
+    rhi.group(s.cloud_layout, [
+        rhi.Bind.buffer(0, s.data), rhi.Bind.texture(1, s.trans), rhi.Bind.texture(2, s.multi), rhi.Bind.sampler(3, s.clamped), rhi.Bind.sampler(4, s.tiled), rhi.Bind.texture(5, s.shape), rhi.Bind.texture(6, s.fine), rhi.Bind.texture(7, s.weather), rhi.Bind.texture(8, s.heaps), rhi.Bind.texture(9, s.view_tex),
+        rhi.Bind.texture(10, out), rhi.Bind.texture(11, out_depth), rhi.Bind.view(12, out_cube),
+    ])
+}
+fn Sky.resize(mut s: Sky, w: u32, h: u32) needs { rhi.Host } {
+    for t in s.screen_tex { rhi.destroy_texture(t) }
+    if s.w != 0 {
+        rhi.destroy_group(s.march_group)
+        for i in 0..2u64 {
+            rhi.destroy_group(s.resolve_groups[i])
+            rhi.destroy_group(s.draw_groups[i])
+        }
+    }
+    s.w = w
+    s.h = h
+    s.mw = (w + 3) / 4
+    s.mh = (h + 3) / 4
+    let (rw, rh) = (s.mw * 2, s.mh * 2)
+    let hdr = gfx.HDR
+    // Marched colour and depth, then two pairs that take turns as this and the last resolved picture.
+    let t: Vec<rhi.Texture> = [tex2(s.mw, s.mh, hdr), tex2(s.mw, s.mh, hdr), tex2(rw, rh, hdr), tex2(rw, rh, hdr), tex2(rw, rh, hdr), tex2(rw, rh, hdr)]
+    s.march_group = s.cloud_group(t[0], t[1], level(s.dummy, .D2Array, 0))
+    s.resolve_groups.clear()
+    s.draw_groups.clear()
+    for i in 0..2u64 {
+        let (now, old) = (2 + i * 2, 4 - i * 2)
+        s.resolve_groups.push(rhi.group(s.resolve_layout, [rhi.Bind.buffer(0, s.data), rhi.Bind.texture(1, t[0]), rhi.Bind.texture(2, t[1]), rhi.Bind.sampler(3, s.clamped), rhi.Bind.texture(4, t[old]), rhi.Bind.texture(5, t[old + 1]), rhi.Bind.texture(6, t[now]), rhi.Bind.texture(7, t[now + 1])]))
+        s.draw_groups.push(rhi.group(s.draw_layout, [rhi.Bind.buffer(0, s.data), rhi.Bind.texture(1, s.trans), rhi.Bind.texture(2, s.view_tex), rhi.Bind.sampler(3, s.clamped), rhi.Bind.texture(4, t[now]), rhi.Bind.texture(5, t[now + 1]), rhi.Bind.texture(6, s.fog_far), rhi.Bind.texture(7, s.galaxy), rhi.Bind.sampler(8, s.tiled), rhi.Bind.buffer(9, s.stars)]))
+    }
+    s.screen_tex = t
+    s.index = 0
+}
+
+fn put(mut u: Vec<f32>, a: f32, b: f32, c: f32, d: f32) { for f in [a, b, c, d] { u.push(f) } }
+fn put3(mut u: Vec<f32>, v: math.Vec3, w: f32) { put(mut u, v.x, v.y, v.z, w) }
+fn luma(v: math.Vec3) -> f32 { v.x * 0.2126 + v.y * 0.7152 + v.z * 0.0722 }
+/// Offset of a drifting, seeded pattern, wrapped to its period to stay exact.
+fn slide(speed: f32, time: f64, seed: u32, axis: u32, period: f64) -> f32 { std.f64.rem_euclid(chance(seed, 200 + axis).to_f64() * period - speed.to_f64() * time, period).to_f32() }
+/// How much a layer closes the sky, 0..1, and how thick it is on the whole.
+fn CloudLayer.closes(l: CloudLayer) -> f32 { std.f32.smoothstep(0.35, 0.95, l.cover) * std.f32.min(l.density * l.height / 500.0, 1.0) }
+
+/// Colours of the light for a view: what `gfx` needs to light the scene like this sky. Also usable without a GPU.
+struct Light { key: math.Vec3, key_e: math.Vec3, moon_e: math.Vec3, up: math.Vec3, down: math.Vec3, under: math.Vec3, shut: f32, closed: f32, env: gfx.Environment }
+fn Air.light(a: Air, d: SkyDesc, v: View, flash: Flash) -> Light {
+    let w = v.weather
+    let sun = v.heavens.sun.normalize_or_zero()
+    let moon = v.heavens.moon.normalize_or_zero()
+    let y = std.f32.max(v.eye.y, 1.0)
+    // Below -6 degrees no cloud sees the sun any more: the moon takes over as the light that casts shadows.
+    let night = std.f32.smoothstep(-0.105, -0.16, sun.y)
+    let key = if sun.y > -0.105 { sun } else { moon }
+    let moon_up = std.f32.smoothstep(-0.02, 0.10, moon.y) * v.heavens.moon_lit
+    let moon_e = d.moon_light.scale(moon_up * std.f32.smoothstep(0.02, -0.14, sun.y))
+    let key_e = if sun.y > -0.105 { d.sun_light } else { d.moon_light.scale(moon_up * night) }
+    let direct = sunlight(y, key.y, w.haze).mul(key_e)
+    let top = math.Vec3.ZERO
+    let low = math.Vec3.ZERO
+    let glow = math.Vec3.new(0.0026, 0.0038, 0.0062)
+    for i in 0..5u32 {
+        let t = i.to_f32() * std.f32.TAU / 5.0
+        let s = if i == 0 { math.Vec3.Y } else { math.Vec3.new(t.cos() * 0.6, 0.8, t.sin() * 0.6) }
+        top = top.add(a.sky(y, s, sun, moon, d.sun_light, moon_e, w.haze).scale(0.2))
+    }
+    for i in 0..6u32 {
+        let t = i.to_f32() * std.f32.TAU / 6.0 + 0.3
+        low = low.add(a.sky(y, math.Vec3.new(t.cos() * 0.985, 0.17, t.sin() * 0.985), sun, moon, d.sun_light, moon_e, w.haze).scale(1.0 / 6.0))
+    }
+    top = top.add(glow)
+    low = low.add(glow)
+    let up = top.lerp(low, 0.2)
+    let mu = std.f32.max(key.y, 0.0)
+    // Under a closed ceiling the light is what the clouds let through, grey and even.
+    let shut: f32 = 1.0 - (1.0 - w.low.closes()) * (1.0 - w.mid.closes())
+    let below = std.f32.smoothstep(w.low.base + w.low.height, w.low.base, v.eye.y)
+    let thick = 0.045 * 0.6 * (w.low.height * w.low.density * w.low.cover + w.mid.height * w.mid.density * w.mid.cover)
+    let through = 1.0 / (1.0 + 0.11 * thick)
+    let above = sunlight(w.low.base + w.low.height, key.y, w.haze).mul(key_e).scale(mu + 0.02).scale(1.0 / std.f32.PI).add(up)
+    let grey = above.lerp(math.Vec3.splat(luma(above)), 0.35).scale(through)
+    let c = shut * below
+    let open = 1.0 - std.f32.min(w.low.cover + w.mid.cover * 0.6, 1.0) * 0.35
+    let burst = math.Vec3.new(0.60, 0.70, 1.0).scale(flash.strength * 0.5)
+    let zenith = top.lerp(grey.scale(1.15), c).add(burst)
+    // gfx lights upward faces with the middle of zenith and horizon: that middle should be the true average.
+    let horizon = up.scale(2.0).sub(top).max(up.scale(0.5)).lerp(grey.scale(0.85), c).add(burst)
+    let around = zenith.lerp(horizon, 0.4)
+    let ground = direct.scale(mu * open * (1.0 - c) / std.f32.PI).add(around).mul(math.Vec3.new(0.20, 0.19, 0.16))
+    let deck = luma(above) * 0.7
+    let seen = lerp(luma(direct.scale((mu * 0.7 + 0.12) * (1.0 - c * 0.9) / std.f32.PI).add(up.lerp(grey, c))), std.f32.max(deck, luma(direct) * 0.14), shut * (1.0 - below))
+    // Lit fog around the eye dazzles.
+    seen += luma(direct) * std.f32.min(w.fog * 200.0, 1.0) * 0.22 * below
+    let exposure = std.f32.clamp(std.f32.pow(1.9 / std.f32.max(seen, 0.0001), 0.42), 0.8, 9.0)
+    Light {
+        key
+        key_e
+        moon_e
+        up
+        down: direct.scale(mu * open / std.f32.PI).add(up).mul(math.Vec3.new(0.20, 0.19, 0.16))
+        under: grey.add(burst)
+        shut
+        closed: std.f32.max(shut, std.f32.min(w.low.cover + w.mid.cover * 0.5, 1.0) * 0.55)
+        env: gfx.Environment { sun_dir: key, sun_color: direct, zenith, horizon, ground, fog_density: w.fog, fog_falloff: w.fog_falloff, fog_base: w.fog_base, wind: w.wind, gust: w.gust, exposure: lerp(1.0, exposure, d.adapt) }
+    }
+}
+fn Air.sky(a: Air, y: f32, d: math.Vec3, sun: math.Vec3, moon: math.Vec3, sun_e: math.Vec3, moon_e: math.Vec3, haze: f32) -> math.Vec3 {
+    let c = if sun.y > -0.35 { a.radiance(y, d, sun, haze).mul(sun_e) } else { math.Vec3.ZERO }
+    if moon_e.y > 0.0 { c.add(a.radiance(y, d, moon, haze).mul(moon_e)) } else { c }
+}
+
+/// Uploads this frame's sky and returns the matching environment for `Frame.begin`. `w` and `h` are the screen's.
+pub fn Sky.prepare(mut s: Sky, w: u32, h: u32, v: View) -> gfx.Environment needs { rhi.Host } {
+    if w != s.w || h != s.h { s.resize(w, h) }
+    let d = s.desc
+    let e = v.weather
+    s.flash = e.flash(v.time, s.storm_centre)
+    let l = s.air.light(d, v, s.flash)
+    let dt = v.time - s.last_time
+    // A jump in time or place: nothing of the last picture can be used.
+    let kept = s.index > 0 && dt >= 0.0 && dt < 0.5 && v.eye.distance(s.last_eye) < 400.0
+    if (e.haze - s.last_haze).abs() > 0.01 * std.f32.max(e.haze, 0.1) {
+        s.last_haze = e.haze
+        s.redo_tables = true
+    }
+    let layers = [x for x in [e.low, e.mid] if x.cover > 0.001 && x.height > 1.0]
+    let placed = std.num.min(s.placed.len(), 8)
+    let boxes = std.num.min(s.boxes.len(), 8)
+    let lo: f32 = 1.0e9
+    let hi: f32 = -1.0e9
+    for x in layers {
+        lo = std.f32.min(lo, x.base)
+        hi = std.f32.max(hi, x.base + x.height)
+    }
+    for i in 0..placed {
+        lo = std.f32.min(lo, s.placed[i].pos.y)
+        hi = std.f32.max(hi, s.placed[i].pos.y + s.placed[i].size.y)
+    }
+    if hi < lo {
+        lo = 100000.0
+        hi = 99999.0
+    }
+    s.cloudy = hi > lo || e.high.cover > 0.001
+    let u: Vec<f32> = Vec.with_capacity(UNIFORMS / 4)
+    put(mut u, e.haze, GROUND_ALBEDO, if luma(l.moon_e) > 0.00001 { 2.0 } else { 1.0 }, 0.0)
+    put3(mut u, l.under, l.shut)
+    let night = std.f32.smoothstep(-0.05, -0.20, v.heavens.sun.y)
+    put3(mut u, v.heavens.sun.normalize_or_zero(), (0.00465 * d.sun_size).cos())
+    put3(mut u, d.sun_light, d.glare)
+    put3(mut u, v.heavens.moon.normalize_or_zero(), (0.00452 * d.moon_size).cos())
+    put3(mut u, l.moon_e, 0.20 + 0.25 * std.f32.smoothstep(-0.1, 0.1, v.heavens.sun.y))
+    put3(mut u, l.key, 0.0)
+    put3(mut u, l.key_e, 0.0)
+    put3(mut u, l.up, 0.0)
+    put3(mut u, l.down, 0.0)
+    put3(mut u, s.flash.pos, s.flash.strength * 14.0)
+    put(mut u, lo, hi, layers.len().to_f32(), placed.to_f32())
+    for i in 0..2u64 {
+        if i >= layers.len() {
+            for _k in 0..12 { u.push(0.0) }
+            continue
+        }
+        let x = layers[i]
+        put(mut u, x.cover, x.form, x.base, x.height)
+        put(mut u, slide(x.wind.x, v.time, x.seed, 0, MAP_TILE) / MAP_TILE.to_f32(), slide(x.wind.z, v.time, x.seed, 1, MAP_TILE) / MAP_TILE.to_f32(), slide(x.wind.x, v.time, x.seed, 2, DRIFT), slide(x.wind.z, v.time, x.seed, 3, DRIFT))
+        // The noise sinks slowly through the field, so tops seem to boil upwards.
+        put(mut u, x.density, slide(1.1, v.time, x.seed, 4, DRIFT), 0.0, 0.0)
+    }
+    put(mut u, e.high.cover, e.high.height, e.high.density, e.high.angle)
+    let (ca, sa) = (e.high.angle.cos(), e.high.angle.sin())
+    put(mut u, slide(e.high.wind.x * ca + e.high.wind.z * sa, v.time, e.high.seed, 5, 60000.0) / 60000.0, slide(e.high.wind.z * ca - e.high.wind.x * sa, v.time, e.high.seed, 6, 60000.0) / 60000.0, 0.0, 0.0)
+    for i in 0..8u64 {
+        if i >= placed {
+            for _k in 0..12 { u.push(0.0) }
+            continue
+        }
+        let x = s.placed[i]
+        put3(mut u, x.pos, x.shape.channel())
+        put3(mut u, x.size, x.density)
+        put(mut u, x.turn.cos(), x.turn.sin(), std.f32.rem_euclid((x.pos.x + x.pos.z) * 7.0, 5000.0), 0.0)
+    }
+    put(mut u, e.fog, e.fog_falloff, e.fog_base, 0.72)
+    put3(mut u, e.fog_color, 0.0)
+    for i in 0..8u64 {
+        if i >= boxes {
+            for _k in 0..12 { u.push(0.0) }
+            continue
+        }
+        let x = s.boxes[i]
+        put3(mut u, x.centre, x.density)
+        put3(mut u, x.size.scale(0.5), x.edge)
+        put3(mut u, x.color, 0.0)
+    }
+    // Towards a very low sun the map would stretch without end; shadows stop leaning at about 4 degrees.
+    let steep = std.f32.max(l.key.y, 0.07)
+    let (sx, sz) = (l.key.x / steep, l.key.z / steep)
+    let width = std.f32.max(26000.0, v.eye.y * 5.0)
+    let texel = width / d.shadow_size.to_f32()
+    let (cx, cz) = (((v.eye.x - sx * v.eye.y) / texel).floor() * texel, ((v.eye.z - sz * v.eye.y) / texel).floor() * texel)
+    let beyond = 1.0 - l.closed * 0.9
+    put(mut u, cx, cz, 1.0 / width, beyond)
+    put(mut u, sx, sz, boxes.to_f32(), 0.0)
+    put(mut u, s.mw.to_f32(), s.mh.to_f32(), (s.mw * 2).to_f32(), (s.mh * 2).to_f32())
+    let phase = [(0.0f32, 0.0f32), (1.0f32, 1.0f32), (1.0f32, 0.0f32), (0.0f32, 1.0f32)][(s.index % 4).to_u64()]
+    put(mut u, phase.0, phase.1, d.steps.to_f32(), (s.index % 1024).to_f32())
+    let move_by = if layers.len() > 0 { layers[0].wind.scale(dt.to_f32()) } else { math.Vec3.ZERO }
+    put3(mut u, move_by, if kept { (s.index % 6).to_f32() } else { -1.0 })
+    put(mut u, d.air_far, 10.0, 0.0, if kept { 1.0 } else { 0.0 })
+    put3(mut u, v.heavens.star_x, night)
+    put3(mut u, v.heavens.star_y, night * 0.055)
+    put3(mut u, v.heavens.star_z, std.f64.rem_euclid(v.time, 3600.0).to_f32())
+    s.starry = night > 0.0
+    rhi.write_f32(s.data, 0, u)
+    rhi.write_f32(s.frame_data, 0, [1.0, d.air_far, 10.0, (CUBE_LEVELS - 1).to_f32(), cx, cz, 1.0 / width, beyond, sx, 0.0, sz, 0.0])
+    s.index += 1
+    s.last_time = v.time
+    s.last_eye = v.eye
+    l.env
+}
+/// Tables, clouds, cloud shadows, fog and the environment cube. After the shadow passes, before `begin_opaque`.
+pub fn Sky.compute(mut s: Sky, f: gfx.Frame, mut c: rhi.Cmd) {
+    let turn = ((s.index - 1) % 2).to_u64()
+    let bind = f.group_for_sky()
+    c.compute(TIMER_AIR)
+    c.group(0, bind)
+    if s.redo_tables {
+        c.pipeline(s.tables[0])
+        c.group(1, s.table_groups[0])
+        c.dispatch(32, 8, 1)
+        c.pipeline(s.tables[1])
+        c.group(1, s.table_groups[1])
+        c.dispatch(4, 4, 1)
+        s.redo_tables = false
+    }
+    c.pipeline(s.tables[2])
+    c.group(1, s.table_groups[2])
+    c.dispatch(32, 18, 1)
+    c.end()
+    c.compute(TIMER_SHADOW)
+    c.group(0, bind)
+    c.group(1, s.shade_group)
+    c.pipeline(s.shading)
+    c.dispatch((s.desc.shadow_size + 7) / 8, (s.desc.shadow_size + 7) / 8, 1)
+    c.end()
+    c.compute(TIMER_CLOUDS)
+    c.group(0, bind)
+    c.pipeline(s.marching)
+    c.group(1, s.march_group)
+    c.dispatch((s.mw + 7) / 8, (s.mh + 7) / 8, 1)
+    c.pipeline(s.resolving)
+    c.group(1, s.resolve_groups[turn])
+    c.dispatch((s.mw * 2 + 7) / 8, (s.mh * 2 + 7) / 8, 1)
+    c.end()
+    c.compute(TIMER_FOG)
+    c.group(0, bind)
+    c.pipeline(s.lighting)
+    c.group(1, s.light_groups[turn])
+    c.dispatch((s.desc.air_w + 3) / 4, (s.desc.air_h + 3) / 4, (s.desc.air_d + 3) / 4)
+    c.pipeline(s.summing)
+    c.group(1, s.sum_groups[turn])
+    c.dispatch((s.desc.air_w + 7) / 8, (s.desc.air_h + 7) / 8, 1)
+    c.end()
+    c.compute(TIMER_CUBE)
+    c.group(0, bind)
+    c.group(1, s.shade_group)
+    c.pipeline(s.facing)
+    c.dispatch(CUBE * 6 / 8, CUBE / 8, 1)
+    c.pipeline(s.blurring)
+    for m in 1..CUBE_LEVELS {
+        c.group(0, s.blur_groups[(m - 1).to_u64()])
+        let n = std.num.max((CUBE >> m) / 4, 1)
+        c.dispatch(n, n, 1)
+    }
+    c.end()
+}
+/// The sky, sun, moon, stars and clouds wherever no geometry is. Last in the opaque pass.
+pub fn Sky.draw(s: Sky, mut c: rhi.Cmd) {
+    c.group(1, s.draw_groups[((s.index - 1) % 2).to_u64()])
+    c.pipeline(s.sky_pipe)
+    c.draw(3, 1)
+    if s.starry {
+        c.pipeline(s.star_pipe)
+        c.draw(4, s.star_count)
+    }
+}
+/// Clouds between the eye and the scene. First in the late pass.
+pub fn Sky.draw_late(s: Sky, mut c: rhi.Cmd) {
+    if !s.cloudy { return }
+    c.group(1, s.draw_groups[((s.index - 1) % 2).to_u64()])
+    c.pipeline(s.front_pipe)
+    c.draw(3, 1)
+}

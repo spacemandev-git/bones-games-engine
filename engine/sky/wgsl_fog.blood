@@ -1,0 +1,58 @@
+namespace sky
+
+/// Fog and air in a volume along the view: light in every cell, then summed from the eye (Wronski 2014, Hillaire 2015).
+const FOG: str = """
+@group(1) @binding(1) var trans: texture_2d<f32>;
+@group(1) @binding(2) var multi: texture_2d<f32>;
+@group(1) @binding(3) var clamped: sampler;
+@group(1) @binding(4) var tiled: sampler;
+@group(1) @binding(5) var fine_tex: texture_3d<f32>;
+@group(1) @binding(6) var cloud_map: texture_2d<f32>;
+@group(1) @binding(7) var last: texture_3d<f32>;
+@group(1) @binding(8) var last_fog: texture_3d<f32>;
+@group(1) @binding(9) var dst: texture_storage_3d<rgba16float, write>;
+@group(1) @binding(10) var dst_fog: texture_storage_3d<rgba16float, write>;
+@group(1) @binding(11) var dst_far: texture_storage_2d<rgba16float, write>;
+fn cell_far(z: f32) -> f32 { return k.vol.x * (exp(z * k.vol.y) - 1.0) / (exp(k.vol.y) - 1.0); }
+fn cloud_shade(p: vec3f) -> f32 {
+  let q = (p.xz - k.slope.xy * p.y - k.map.xy) * k.map.z; let m = textureSampleLevel(cloud_map, clamped, q + 0.5, 0.0); let t = pow(max(m.r, 1e-4), clamp((m.g - p.y) / max(m.g - m.b, 1.0), 0.0, 1.0));
+  return mix(t, k.map.w, smoothstep(0.4, 0.5, max(abs(q.x), abs(q.y))));
+}
+fn solid_shade(p: vec3f, depth: f32) -> f32 {
+  var c = 4u; for (var i = 0u; i < 4u; i++) { if (depth < bones.cascade_far[i]) { c = i; break; } } if (c == 4u) { return 1.0; }
+  let q = bones.cascade_vp[c] * vec4f(p, 1.0); return textureSampleCompareLevel(bones_shadow_map, bones_shadow_cmp, q.xy * vec2f(0.5, -0.5) + 0.5, c, q.z);
+}
+/// Density per metre of fog, and its colour.
+fn fog_at(p: vec3f, dist: f32) -> vec4f {
+  var d = k.fog.x * exp(-max(p.y - k.fog.z, 0.0) * k.fog.y); var c = k.fog_c.rgb * d;
+  if (d > 1e-6 && dist < 1500.0) { let q = p + k.star_z.w * vec3f(1.2, 0.05, 0.5); let n = textureSampleLevel(fine_tex, tiled, q * vec3f(0.0045, 0.012, 0.0045), 0.0); let v = mix(0.35 + 1.3 * n.b, 1.0, smoothstep(500.0, 1500.0, dist)); d *= v; c *= v; }
+  for (var i = 0; i < i32(k.slope.z); i++) { let b = k.boxes[i]; let o = abs(p - b.p.xyz) - b.h.xyz; let e = max(o.x, max(o.y, o.z)); if (e < 0.0) {
+    let n = textureSampleLevel(fine_tex, tiled, (p + k.star_z.w * vec3f(0.5, 0.1, 0.2)) * 0.03, 0.0); let v = b.p.w * clamp(-e / max(b.h.w, 0.01), 0.0, 1.0) * (0.3 + 1.4 * n.b); d += v; c += b.c.rgb * v; } }
+  return vec4f(c, d);
+}
+@compute @workgroup_size(4, 4, 4) fn light(@builtin(global_invocation_id) id: vec3u) {
+  let n = vec3f(textureDimensions(dst)); let j = fract(ign(vec2f(id.xy)) + f32(id.z) * 0.38196601 + k.step.w * 0.61803399); let uv = (vec2f(id.xy) + 0.5) / n.xy; let r = screen_ray(uv); let a = cell_far(f32(id.z) / n.z); let b = cell_far((f32(id.z) + 1.0) / n.z);
+  let t = mix(a, b, j); let p = bones.eye.xyz + r.xyz * t; let h = altitude(vec3f(r.x * t, p.y, r.z * t)); let up = normalize(vec3f(r.x * t, p.y + RG, r.z * t)); let cs = dot(r.xyz, k.sun.xyz);
+  let m = air_at(h); let fog = fog_at(vec3f(p.x, h, p.z), t); let ms = dot(up, k.sun.xyz); let shade = cloud_shade(p) * solid_shade(p, t / r.w); let u = below_ceiling(h);
+  let sun_key = step(0.99, dot(k.key.xyz, k.sun.xyz)); let sun_s = mix(1.0, shade, sun_key); let sl = sun_at(h, ms) * k.sun_e.rgb * sun_s;
+  var air = sl * (m.ray * ray_phase(cs) + m.mie * mix(hg(0.8, cs), hg(-0.3, cs), 0.1)) + mix(multi_at(h, ms) * k.sun_e.rgb, k.under.rgb, u) * (m.ray + m.mie);
+  if (k.air.z > 1.5) { let cm = dot(r.xyz, k.moon.xyz); let mm = dot(up, k.moon.xyz); air += (sun_at(h, mm) * mix(shade, 1.0, sun_key) * (m.ray * ray_phase(cm) + m.mie * hg(0.8, cm)) + multi_at(h, mm) * (1.0 - u) * (m.ray + m.mie)) * k.moon_e.rgb; }
+  let ck = dot(r.xyz, k.key.xyz); var into = k.key_e.rgb * sun_at(h, dot(up, k.key.xyz)) * shade * mix(hg(k.fog.w, ck), 0.0796, 0.35) + mix(k.up.rgb * 0.7 + k.down.rgb * 0.3, k.under.rgb * 0.8, u);
+  if (fog.a > 1e-6 && t < 250.0) { for (var i = 0u; i < min(bones.counts.x, 64u); i++) { let g = bones_lights[i]; let e = g.pos - p; let r2 = dot(e, e); if (r2 > g.range * g.range) { continue; } let l = e / sqrt(max(r2, 1e-6)); let w = clamp(1.0 - pow(r2 / (g.range * g.range), 2.0), 0.0, 1.0);
+    var f = w * w / max(r2, 0.25); if (g.kind > 0.5) { f *= smoothstep(g.cone, mix(g.cone, 1.0, 0.3), dot(-l, g.dir)); } into += g.color * f * mix(hg(k.fog.w, dot(r.xyz, l)), 0.0796, 0.35); } }
+  let ext = dot(m.ext, vec3f(0.333)) + fog.a; var now = vec4f(air + fog.rgb * into, ext); var now_fog = vec4f(fog.rgb * into, fog.a);
+  if (k.vol.w > 0.0) {
+    let mid = mix(a, b, 0.5); let q = bones.prev_vp * vec4f(bones.eye.xyz + r.xyz * mid, 1.0); let s = q.xy / q.w * vec2f(0.5, -0.5) + 0.5;
+    if (q.w > 0.0 && all(s > vec2f(0.0)) && all(s < vec2f(1.0))) { let w = vec3f(s, (f32(id.z) + 0.5) / n.z); now = mix(textureSampleLevel(last, clamped, w, 0.0), now, 0.08); now_fog = mix(textureSampleLevel(last_fog, clamped, w, 0.0), now_fog, 0.08); }
+  }
+  textureStore(dst, id, now); textureStore(dst_fog, id, now_fog);
+}
+@compute @workgroup_size(8, 8) fn sum(@builtin(global_invocation_id) id: vec3u) {
+  let n = textureDimensions(dst); if (id.x >= n.x || id.y >= n.y) { return; } var l = vec3f(0); var t = 1.0; var fl = vec3f(0); var ft = 1.0; var a = 0.0;
+  for (var z = 0u; z < n.z; z++) {
+    let b = cell_far((f32(z) + 1.0) / f32(n.z)); let s = textureLoad(last, vec3u(id.xy, z), 0); let f = textureLoad(last_fog, vec3u(id.xy, z), 0);
+    let e = max(s.a, 1e-9); let x = exp(-e * (b - a)); l += t * s.rgb * (1.0 - x) / e; t *= x; let g = max(f.a, 1e-9); let y = exp(-g * (b - a)); fl += ft * f.rgb * (1.0 - y) / g; ft *= y; a = b; textureStore(dst, vec3u(id.xy, z), vec4f(l, t));
+  }
+  textureStore(dst_far, id.xy, vec4f(fl, ft));
+}
+"""
