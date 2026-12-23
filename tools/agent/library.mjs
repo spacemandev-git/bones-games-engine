@@ -1,4 +1,4 @@
-// The shared library: models, materials, effects and sounds as small text files under library/, found by words, looked at and copied into games.
+// The shared library: models, materials, decals, effects and sounds as small text files under library/, found by words, looked at and copied into games.
 // library/words/KIND.txt holds what people say about each ("name | words | one line"); library/index.json and the pictures are made from it and the files.
 import { existsSync, readFileSync, writeFileSync, readdirSync, mkdirSync, copyFileSync, rmSync } from 'node:fs'
 import { createHash } from 'node:crypto'
@@ -22,7 +22,7 @@ export function written(kind) {
 }
 export const index = () => { try { return JSON.parse(readFileSync(INDEX, 'utf8')).entries } catch { throw new Refusal('library/index.json is missing or damaged', 'make it with: bones assets index') } }
 
-const facts = e => [e.size && (Array.isArray(e.size) ? `${e.size.join(' x ')} m` : `${e.size} m a tile`), e.triangles && `${e.triangles} triangles`, e.seconds && `${e.seconds} s`, e.loops && 'loops'].filter(Boolean).join(', ')
+const facts = e => [e.size && (Array.isArray(e.size) ? `${e.size.join(' x ')} m` : `${e.size} m ${e.kind === 'decals' ? 'wide' : 'a tile'}`), e.triangles && `${e.triangles} triangles`, e.seconds && `${e.seconds} s`, e.loops && 'loops'].filter(Boolean).join(', ')
 const line = e => `${KINDS[e.kind].one} ${e.name}: ${e.about} (${facts(e)})`
 /// The entry of that name; `sound blast_small` where two kinds share one.
 function named(text) {
@@ -34,6 +34,7 @@ function named(text) {
 const advice = e => { const f = e.name + KINDS[e.kind].end; return {
   models: `scene file:\n  entity ${e.name} at=0,0,0\n    model file=${f}\nas a mesh for other programs: bones model export ${e.name} --save build/${e.name}.glb`,
   materials: `scene file, on an entity with a mesh or terrain:\n    material file=${f}\nin code: paint.material(baker.bake(mat.compile(text, [], 1)?, 1024, .Fine, 0), false)`,
+  decals: `scene file:\n  entity ${e.name} at=0,0,0\n    decal file=${f}\nin code: let d = baker.decal(mut frame, mat.compile(text, [], 1)?, 512), then frame.decals.add(gfx.Decal { at: place, facing: away_from_the_surface, ..d })`,
   effects: e.loops ? `scene file:\n    effect name=${e.name} file=${f}` : `scene file, so that the game knows it:\n    effect name=${e.name} file=${f} play=no\nthen in code: k.burst("${e.name}", pos)`,
   sounds: e.loops ? `scene file:\n    sound file=${f} range=20` : `scene file, so that the game knows it:\n    sound name=${e.name} file=${f} loop=no\nthen in code: k.hear("${e.name}") or k.hear_at("${e.name}", pos)`
 }[e.kind] }
@@ -44,6 +45,7 @@ const number = (re, t, what) => { const m = re.exec(t); if (!m) throw new Refusa
 const DRAW = {
   models: async (ctx, name, to) => { const r = await program(ctx, 'studio', ['model', 'thumb', file('models', name), to, '192']), m = number(/size (\S+) (\S+) (\S+) triangles (\d+)/, r.text, name); return { size: [+m[1], +m[2], +m[3]], triangles: +m[4] } },
   materials: async (ctx, name, to) => { const r = await program(ctx, 'studio', ['mat', 'show', file('materials', name), '', to, '', '512', '192']); return { size: +number(/([\d.]+) m a tile/, r.text, name)[1] } },
+  decals: async (ctx, name, to) => { const r = await program(ctx, 'studio', ['mat', 'show', file('decals', name), '', to, '', '384', 'decal']); return { size: +number(/([\d.]+) m a tile/, r.text, name)[1] } },
   sounds: async (ctx, name, to) => {
     const r = await program(ctx, 'studio', ['sound', 'render', file('sounds', name), to, '', '', '192']), text = readFileSync(file('sounds', name), 'utf8'), loops = /^sound .*\bloops\b/.test(text), bad = /^ *((?:CLICKS|CLIPPING|SILENT):.*)$/m.exec(r.text)
     if (bad) throw new Refusal(`sound ${name}: ${bad[1]}`, `mend library/sounds/${name}.sfx`); return { seconds: loops ? +number(/ seconds ([\d.]+)/, text, name)[1] : +number(/: ([\d.]+) s,/, r.text, name)[1], ...(loops ? { loops } : {}) }
@@ -98,10 +100,10 @@ const there = (p, what) => { const f = inside(p, ROOT, what); if (!existsSync(f)
 
 export const LIBRARY = {
   assets: {
-    about: 'The shared library of ready models, materials, effects and sounds: search it with plain words before you make something new, show one, use one in a game, sheet of a whole kind, index (after adding files). Also for model files: check, info, convert, pack.',
+    about: 'The shared library of ready models, materials, decals (marks laid onto surfaces), effects and sounds: search it with plain words before you make something new, show one, use one in a game, sheet of a whole kind, index (after adding files). Also for model files: check, info, convert, pack.',
     args: {
       do: { type: 'string', pos: 0, required: true, choices: ['search', 'show', 'use', 'sheet', 'index', 'check', 'info', 'convert', 'pack'], about: 'what to do' },
-      what: { type: 'string', pos: 1, rest: true, about: 'search: words such as "something to sit on" or "rain sound"; show: a name; use: a name and a game; sheet and index: models, materials, effects or sounds; check, info, convert: a model file (.glb, .gltf, .obj, .stl, .ply); pack: a folder' },
+      what: { type: 'string', pos: 1, rest: true, about: 'search: words such as "something to sit on" or "rain sound"; show: a name; use: a name and a game; sheet and index: models, materials, decals, effects or sounds; check, info, convert: a model file (.glb, .gltf, .obj, .stl, .ply); pack: a folder' },
       say: { type: 'string', about: 'for search: the words, instead of what' }, save: { type: 'string', about: 'for convert (.glb .obj .stl .ply) and pack (.pack): the file to write, under games/NAME/assets/, library/ or build/' }, out: { type: 'string', about: 'PNG file under build/ for the picture of search' }
     },
     run: async (ctx, a) => {

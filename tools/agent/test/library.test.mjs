@@ -21,12 +21,12 @@ before(async () => {
 after(() => { p.stdin.end(); rmSync(dir, { recursive: true, force: true }); if (!had) rmSync(assets, { recursive: true, force: true }) })
 
 test('the index is up to date, and every entry has a file, words and a picture', () => {
-  const all = index(), least = { models: 60, materials: 60, effects: 25, sounds: 80 }
+  const all = index(), least = { models: 60, materials: 60, decals: 20, effects: 25, sounds: 80 }
   for (const [kind, { end }] of Object.entries(KINDS)) {
     const l = all.filter(e => e.kind === kind), names = readdirSync(join(ROOT, 'library', kind)).filter(f => f.endsWith(end)).map(f => f.slice(0, -end.length)).sort(), w = written(kind); assert.ok(l.length >= least[kind], kind); assert.deepEqual(l.map(e => e.name), names)
     for (const e of l) {
       assert.equal(createHash('sha256').update(readFileSync(join(ROOT, 'library', kind, e.name + end))).update(w[e.name].view ?? '').digest('hex').slice(0, 12), e.hash, `${kind}/${e.name} changed: bones assets index`)
-      assert.deepEqual([e.about, e.words], [w[e.name].about, w[e.name].words], `${kind}/${e.name}: bones assets index`); assert.ok(e.words.length > 2 && e.about.length > 8 && e.title, e.name); assert.ok(kind === 'models' ? e.triangles > 0 && e.size.every(x => x > 0) : kind === 'materials' ? e.size > 0 : e.seconds > 0, e.name)
+      assert.deepEqual([e.about, e.words], [w[e.name].about, w[e.name].words], `${kind}/${e.name}: bones assets index`); assert.ok(e.words.length > 2 && e.about.length > 8 && e.title, e.name); assert.ok(kind === 'models' ? e.triangles > 0 && e.size.every(x => x > 0) : kind === 'materials' || kind === 'decals' ? e.size > 0 : e.seconds > 0, e.name)
       const im = load(join(ROOT, 'library/thumbs', kind, e.name + '.png')); assert.equal(im.w, 192, e.name); assert.ok(new Set(im.px).size > 8, `${e.name} is empty`)
     }
     assert.ok(existsSync(join(ROOT, 'library/thumbs', kind + '.png')))
@@ -35,7 +35,7 @@ test('the index is up to date, and every entry has a file, words and a picture',
 })
 test('plain words find what is meant', () => {
   const top = (q, n = 5) => find(index(), q).slice(0, n).map(h => `${KINDS[h.entry.kind].one} ${h.entry.name}`)
-  for (const [q, ...want] of [['something to sit on', 'model chair', 'model bench', 'model stool'], ['a place to sleep', 'model bed'], ['rain sound', 'sound drizzle_loop', 'sound storm_rain_loop'], ['noise of a crowd', 'sound tavern_loop'], ['footsteps in snow', 'effect snow_step', 'sound step_snow'], ['wooden box', 'model crate', 'model chest'], ['castle wall texture', 'material dungeon_wall'], ['Sci-Fi weapon', 'model turret'], ['particles for picking up a coin', 'effect pickup_glint'], ['the player gets hurt', 'sound player_hurt'], ['lanterrn', 'model lantern']]) for (const w of want) assert.ok(top(q).includes(w), `${q}: ${top(q)}`)
+  for (const [q, ...want] of [['something to sit on', 'model chair', 'model bench', 'model stool'], ['a place to sleep', 'model bed'], ['rain sound', 'sound drizzle_loop', 'sound storm_rain_loop'], ['noise of a crowd', 'sound tavern_loop'], ['footsteps in snow', 'effect snow_step', 'sound step_snow'], ['footprints on the ground', 'decal footprint'], ['blood on the wall', 'decal blood_drips', 'decal blood_splash'], ['skid marks', 'decal tyre_track'], ['wooden box', 'model crate', 'model chest'], ['castle wall texture', 'material dungeon_wall'], ['Sci-Fi weapon', 'model turret'], ['particles for picking up a coin', 'effect pickup_glint'], ['the player gets hurt', 'sound player_hurt'], ['lanterrn', 'model lantern']]) for (const w of want) assert.ok(top(q).includes(w), `${q}: ${top(q)}`)
   assert.equal(top('car')[0], 'model car'); assert.deepEqual(find(index(), 'qqqq'), []); assert.deepEqual(find(index(), 'something for the'), []); assert.ok(find(index(), 'rain sound').every(h => h.entry.kind === 'sounds')); assert.equal(find(index(), 'materials').length, index().filter(e => e.kind === 'materials').length)
 })
 test('search and show answer with words and a picture over the protocol', async () => {

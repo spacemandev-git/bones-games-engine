@@ -31,7 +31,7 @@ Run every command below from the checkout. Read its `AGENTS.md` once: it holds t
 
 ```sh
 tools/bones new my_game --kind third                 # games/my_game: a small complete game with menus, sound, goals, tools
-tools/bones assets search "something to sit on"      # ready models, materials, effects and sounds, before you make your own
+tools/bones assets search "something to sit on"      # ready models, materials, decals, effects and sounds, before you make your own
 tools/bones check                                    # after every edit: file, line, reason, fix
 tools/bones screenshot my_game --play "hold W 1s"    # then open the picture and judge it (section 5)
 tools/bones playtest my_game                         # plays to your goals; reports bugs with picture and replay
