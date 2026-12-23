@@ -1,0 +1,202 @@
+/// Which moments a model is asked about.
+namespace bench_models
+
+/// Shown the frames `from` to `from + seen` of an episode and every action, the model tells the next `frames`.
+@derive(std.Json) pub struct Question {
+    pub id: str
+    /// Of the held-out worlds, or of a world the model was trained on.
+    pub known: bool = false
+    pub episode: str = ""
+    pub variant: str = ""
+    pub from: u64 = 0
+    pub seen: u64 = 1
+    pub frames: u64 = 0
+    pub tests: Vec<str> = []
+    /// Questions with the same moment begin alike and go on with other actions.
+    pub moment: str = ""
+    /// What is done from each frame to the next, in the order of `actions` in dataset.json: `seen + frames - 1` lists, the first from the first shown frame to the second.
+    pub actions: Vec<Vec<f32>> = []
+}
+@derive(std.Json) pub struct Plan {
+    pub format: str = "bones-model-questions"
+    pub version: u64 = 1
+    pub game: str = ""
+    pub build: str = ""
+    pub data: str = ""
+    pub known: str = ""
+    pub size: Vec<u64> = []
+    pub fps: u64 = 20
+    pub actions: Vec<str> = []
+    pub questions: u64 = 0
+}
+pub struct Wish { pub known: str = "", pub out: str = "", pub seconds: f64 = 5.0, pub shown: f64 = 1.0, pub most: u64 = 40 }
+pub struct Bad { pub why: str }
+
+/// One data set with its frames at hand.
+pub struct Source { pub dir: str, pub set: record_check.Data, pub list: Vec<record_check.Episode>, pub shelf: Shelf, pub build: str = "" }
+pub fn Source.open(dir: str) -> Source needs { std.sys.Fs } fails { Bad } {
+    let r = record_check.Report.new()
+    let .Some(l) = record_check.load(dir, mut r) else { fail Bad { why: "$dir: ${if r.faults.is_empty() { "cannot be read" } else { r.faults[0].text.clone() }}" } }
+    for n in ["rgb", "depth", "ids", "classes"] { if l.set.layer(n).is_none() { fail Bad { why: "$dir has no layer $n: the tests need rgb, depth, ids and classes. Record it with --layers rgb,depth,ids,classes" } } }
+    if l.set.w < 48 || l.set.h < 48 { fail Bad { why: "$dir: pictures of ${l.set.w} x ${l.set.h} are too small, 48 x 48 is the least" } }
+    Source { dir: dir.clone(), set: l.set, list: l.list, shelf: Shelf.open(dir) }
+}
+/// Pixels a thing needs to be looked for: a four-hundredth of the picture, and for something that is taken or falls much less.
+pub fn least(w: u64, h: u64, small: bool) -> u32 { std.num.max((w * h) / (if small { 1300 } else { 400 }), 8).to_u32() }
+
+/// True frames of a question, the shown ones first.
+pub fn Source.window(s: Source, episode: str, from: u64, n: u64) -> Vec<Frame> needs { std.sys.Fs, std.tasks.Tasks } {
+    let (w, h) = (s.set.w, s.set.h)
+    std.tasks.par_map(s.shelf.read(episode, from, n), { f => Frame.of(f, w, h, true) })
+}
+
+/// Questions out of the split `test` of the first set, and as many out of the second, if there is one: other episodes in worlds that the first trains on.
+pub fn ask(from: [Source], wish: Wish) -> Vec<Question> needs { std.sys.Fs, std.tasks.Tasks, std.sys.Stdio } fails { Bad } {
+    let data = from[0]
+    let fps = data.set.fps
+    let (seen, frames) = ((wish.shown * fps.to_f64()).round().to_u64(), (wish.seconds * fps.to_f64()).round().to_u64())
+    if seen < 1 || frames < fps { fail Bad { why: "a question needs a frame to begin with and a second to go on" } }
+    let out: Vec<Question> = []
+    let tests: Vec<record_check.Episode> = [e.clone() for e in data.list if e.split == "test"]
+    if tests.is_empty() { fail Bad { why: "${data.dir} has no split test: record with --hold-out" } }
+    let few: [u64; 2] = [0, 0]
+    for e in tests {
+        let branches = if e.moment.is_empty() { 0u64 } else { tests.count({ x => x.moment == e.moment && x.frames > frames }) }
+        // Continuations of one moment share their first frame and nothing before it, so one frame is all that can be shown.
+        let first = if branches > 1 { 1u64 } else { seen }
+        if e.frames < first + frames { continue }
+        let q = Question { id: "", episode: e.id.clone(), variant: e.variant.clone(), from: 0, seen: first, frames, tests: ["drift", "space"], moment: if branches > 1 { e.moment.clone() } else { "" } }
+        if branches > 1 { q.tests.push("action") }
+        if out.count({ x => x.from == 0 }) < wish.most { out.push(q.clone()) } else { continue }
+        if few[0] >= wish.most && few[1] >= wish.most { continue }
+        // The whole episode, to find where something comes back or happens.
+        let l = data.window(e.id, 0, e.frames)
+        let (w, h) = (data.set.w, data.set.h)
+        let best: Option<(u64, u64)> = .None
+        let at: u64 = 0
+        while at + seen + fps < e.frames && few[0] < wish.most {
+            let n = std.num.min(seen + frames, e.frames - at)
+            for b in returns(l[at..at + n], seen, fps, e.player_id, least(w, h, false)) {
+                if !contrast(l[at..at + n], b) { continue }
+                if best is .Some(x) { if x.1 >= b.frames.len() { continue } }
+                best = .Some((at, b.frames.len()))
+            }
+            at += fps / 2
+        }
+        if best is .Some(b) {
+            few[0] += 1
+            out.push(Question { from: b.0, seen, frames: std.num.min(frames, e.frames - b.0 - seen), tests: ["memory", "drift", "space"], moment: "", ..q.clone() })
+        }
+        let happens: Vec<u64> = [c.at for c in changes(l, 1, fps, e.player_id, least(w, h, true))]
+        for x in told(l) { happens.push(x.1) }
+        happens.sort()
+        let covered = first + frames
+        for t in happens {
+            if t + fps + fps / 2 >= e.frames || t < seen + fps || t + fps < covered || few[1] >= wish.most { continue }
+            let start = t - fps - seen
+            few[1] += 1
+            out.push(Question { from: start, seen, frames: std.num.min(frames, e.frames - start - seen), tests: ["events", "drift", "space"], moment: "", ..q.clone() })
+            covered = start + seen + frames
+        }
+    }
+    if out.is_empty() { fail Bad { why: "no episode of the split test lasts ${first_need(frames, fps)} s or longer" } }
+    if from.len() > 1 {
+        let k = from[1]
+        let worlds: Set<str> = Set.new()
+        for e in data.list { if e.split == "train" { let _ = worlds.insert(e.variant.clone()) } }
+        let n = out.count({ x => x.from == 0 })
+        let asked: u64 = 0
+        for e in k.list {
+            if asked >= n || !worlds.contains(e.variant) || e.frames < seen + frames { continue }
+            if data.list.any({ x => x.seed == e.seed && x.variant == e.variant }) { continue }
+            asked += 1
+            out.push(Question { id: "", known: true, episode: e.id.clone(), variant: e.variant.clone(), seen: if e.moment.is_empty() { seen } else { 1 }, frames, tests: ["drift", "space", "worlds"] })
+        }
+        if asked == 0 { fail Bad { why: "${k.dir} has no episode of ${frames + seen} frames in a world that ${data.dir} trains on, played with another seed" } }
+        for i in 0..out.len() { if !out[i].known && out[i].from == 0 { out[i].tests.push("worlds") } }
+    }
+    for i in 0..out.len() {
+        let s = "$i"
+        while s.len() < 5 { s = "0$s" }
+        out[i].id = "Q$s"
+    }
+    out
+}
+fn first_need(frames: u64, fps: u64) -> f64 { (frames + fps).to_f64() / fps.to_f64() }
+/// Does the thing look otherwise than what is round it? Else nobody could tell whether it is there.
+pub fn contrast(l: [Frame], b: Back) -> bool {
+    let (sum, n): (f64, u64) = (0.0, 0)
+    for k in b.frames {
+        let gone = without(l[k], b.id)
+        for i in 0..gone.len() / 4 { for c in 0..3u64 { sum += (gone[i * 4 + 1 + c] - l[k].look.rgb[gone[i * 4].to_u64() * 3 + c]).abs().to_f64() } }
+        n += gone.len() / 4 * 3
+    }
+    n > 0 && sum / n.to_f64() > 0.06
+}
+/// The pixels of a thing with the colours that the picture would have there if it held only what is left and right of the thing: pixel, r, g, b, again and again.
+pub fn without(f: Frame, id: u32) -> Vec<f32> {
+    let (w, o) = (f.look.w, Vec.new<f32>())
+    for y in 0..f.look.h {
+        let x: u64 = 0
+        while x < w {
+            if f.ids[y * w + x] != id {
+                x += 1
+                continue
+            }
+            let a = x
+            while x < w && f.ids[y * w + x] == id { x += 1 }
+            if a == 0 && x == w { continue }
+            for i in a..x {
+                o.push((y * w + i).to_f32())
+                let t = if a == 0 { 1.0 } else if x == w { 0.0 } else { (i - a + 1).to_f32() / (x - a + 1).to_f32() }
+                for c in 0..3u64 {
+                    let l = if a == 0 { 0.0f32 } else { f.look.rgb[(y * w + a - 1) * 3 + c] }
+                    let r = if x == w { 0.0f32 } else { f.look.rgb[(y * w + x) * 3 + c] }
+                    o.push(l * (1.0 - t) + r * t)
+                }
+            }
+        }
+    }
+    o
+}
+
+/// Writes plan.json, plan.jsonl and shown.tar: all that a model needs, and none of what it is asked about.
+pub fn write_plan(p: Plan, q: [Question], sets: [Source], out: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    make_dir(out)
+    let text = ""
+    let tar = std.bytes.Bytes.new()
+    for x in q {
+        let y = x.clone()
+        let files = sets[if x.known { 1 } else { 0 }].shelf.read(x.episode, x.from, x.seen + x.frames)
+        for k in 0..files.len() - 1 { 
+            let m = record_check.Moment.parse(files[k].text) catch { std.json.Bad { .. } => record_check.Moment {} }
+            y.actions.push(m.action.clone())
+         }
+        for k in 0..x.seen {
+            let name = "${x.id}-${digits(k)}"
+            episode.tar_add(mut tar, "$name.rgb.png", files[k].rgb)
+            episode.tar_add(mut tar, "$name.labels.npz", files[k].labels)
+            episode.tar_add(mut tar, "$name.json", files[k].text)
+        }
+        text.push(std.json.encode(y))
+        text.push("\n")
+    }
+    episode.tar_end(mut tar)
+    std.sys.Fs.write("$out/shown.tar", std.bytes.Bytes.into_vec(move tar))?
+    std.sys.Fs.write("$out/plan.jsonl", std.bytes.of_str(text))?
+    std.sys.Fs.write("$out/plan.json", std.bytes.of_str(std.json.encode(p)))?
+}
+/// Makes a folder and those above it. What goes wrong shows when something is written there.
+pub fn make_dir(path: str) needs { std.sys.Fs } {
+    let far = ""
+    for p in path.split("/") {
+        far.push(p)
+        if !far.is_empty() { std.sys.Fs.create_dir(far) catch { std.sys.IoError { .. } => {} } }
+        far.push("/")
+    }
+}
+pub fn digits(n: u64) -> str {
+    let s = "$n"
+    while s.len() < 6 { s = "0$s" }
+    s
+}

@@ -1,0 +1,115 @@
+/// Recorded or predicted episodes in a folder: any number of tar files whose members are called EPISODE-FRAME.KIND.
+namespace bench_models
+
+@derive(Copy) struct Place { tar: u64 = 0, at: u64 = 0, len: u64 = 0 }
+struct Slot { text: Place = Place {}, rgb: Place = Place {}, labels: Place = Place {} }
+/// What one tar holds of an episode, in order.
+pub struct Shelf { dir: str, tars: Vec<str> = [], ids: Map<str, u64>, rows: Vec<Vec<Slot>> = [], pub bad: Vec<str> = [] }
+
+/// The files of one frame as they lie in the tar.
+pub struct Files { pub text: Vec<u8> = [], pub rgb: Vec<u8> = [], pub labels: Vec<u8> = [] }
+
+pub fn Shelf.open(dir: str) -> Shelf needs { std.sys.Fs } {
+    let s = Shelf { dir: dir.clone(), ids: Map.new<str, u64>() }
+    let names: Vec<str> = [f.name.clone() for f in std.sys.Fs.list(dir) ?? [] if f.name.ends_with(".tar")]
+    names.sort()
+    for n in names {
+        let path = "$dir/$n"
+        let len = (std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => continue }).len
+        let fd = std.sys.Fs.open(path, .Read) catch { std.sys.IoError { .. } => {
+            s.bad.push("$n cannot be opened")
+            continue
+        } }
+        let (list, why) = record_check.tar_list(fd, len)
+        std.sys.Fs.close_quiet(move fd)
+        if !why.is_empty() { s.bad.push("$n $why") }
+        let tar = s.tars.len()
+        s.tars.push(n.clone())
+        for x in list { s.take(tar, x) }
+    }
+    s
+}
+fn Shelf.take(mut s: Shelf, tar: u64, x: record_check.Entry) {
+    // E000001-000012.rgb.png, in any folder inside the archive.
+    let l = x.name.split("/")
+    let name = l[l.len() - 1].clone()
+    let dot = name.find(".") catch { NotFound => return }
+    let line = name[0..dot].find("-") catch { NotFound => return }
+    let k = std.num.parse_u64(name[line + 1..dot]) catch { _ => return }
+    let (id, kind) = (name[0..line].clone(), name[dot + 1..name.len()].clone())
+    if k > 100000 || id.is_empty() { return }
+    let row = s.ids.get_cloned(id) ?? {
+        s.rows.push([])
+        let _ = s.ids.insert(id, s.rows.len() - 1)
+        s.rows.len() - 1
+    }
+    while s.rows[row].len() <= k { s.rows[row].push(Slot {}) }
+    let p = Place { tar, at: x.at, len: x.len }
+    if kind == "json" { s.rows[row][k].text = p } else if kind == "rgb.png" { s.rows[row][k].rgb = p } else if kind == "labels.npz" { s.rows[row][k].labels = p }
+}
+pub fn Shelf.frames(s: Shelf, id: str) -> u64 { if s.ids.get_cloned(id) is .Some(r) { s.rows[r].len() } else { 0 } }
+/// The files of frames `from` to `from + n`; what is missing stays empty.
+pub fn Shelf.read(s: Shelf, id: str, from: u64, n: u64) -> Vec<Files> needs { std.sys.Fs } {
+    let out: Vec<Files> = [Files {} for _ in 0..n]
+    let .Some(row) = s.ids.get_cloned(id) else { return out }
+    for t in 0..s.tars.len() {
+        let here = false
+        for i in from..std.num.min(from + n, s.rows[row].len()) { if s.rows[row][i].rgb.tar == t || s.rows[row][i].text.tar == t { here = true } }
+        if !here { continue }
+        let fd = std.sys.Fs.open("${s.dir}/${s.tars[t]}", .Read) catch { std.sys.IoError { .. } => continue }
+        for i in 0..n {
+            if from + i >= s.rows[row].len() { break }
+            let q = s.rows[row][from + i].clone()
+            if q.text.len > 0 && q.text.tar == t { out[i].text = std.sys.Fs.read_exact_at(fd, q.text.at, q.text.len) ?? [] }
+            if q.rgb.len > 0 && q.rgb.tar == t { out[i].rgb = std.sys.Fs.read_exact_at(fd, q.rgb.at, q.rgb.len) ?? [] }
+            if q.labels.len > 0 && q.labels.tar == t { out[i].labels = std.sys.Fs.read_exact_at(fd, q.labels.at, q.labels.len) ?? [] }
+        }
+        std.sys.Fs.close_quiet(move fd)
+    }
+    out
+}
+
+/// One frame, unpacked. What a prediction leaves out is empty; `look.w` is 0 without a picture.
+pub struct Frame {
+    pub look: Look = Look {}
+    pub depth: Vec<f32> = []
+    pub ids: Vec<u32> = []
+    pub classes: Vec<u32> = []
+    pub m: record_check.Moment = record_check.Moment {}
+    /// Is there a json file, and what it says was earned and reached.
+    pub told: bool = false
+    pub reward: Vec<(str, f64)> = []
+    pub goals: Vec<str> = []
+    pub done: bool = false
+}
+/// `labels`: the arrays wanted.
+pub fn Frame.of(f: Files, w: u64, h: u64, labels: bool) -> Frame {
+    let o = Frame {}
+    if !f.rgb.is_empty() { if (try image.decode(f.rgb, image.Caps {})).ok() is .Some(p) { if p.w.to_u64() == w && p.h.to_u64() == h {
+        let v: Vec<f32> = Vec.filled(w * h * 3, 0.0f32)
+        for i in 0..w * h { for c in 0..3u64 { v[i * 3 + c] = p.pixels[i * 4 + c].to_f32() / 255.0 } }
+        o.look = Look.of(w, h, move v)
+    } } }
+    if labels && !f.labels.is_empty() { for a in (record_check.unzip(f.labels) ?? []) {
+        if a.0 != "depth" && a.0 != "ids" && a.0 != "classes" { continue }
+        let v = record_check.Npy.parse(a.1) catch { record_check.Unreadable { .. } => continue }
+        if v.len() != w * h { continue }
+        if a.0 == "depth" { o.depth = v.floats() } else if a.0 == "ids" { o.ids = v.whole() } else { o.classes = v.whole() }
+    } }
+    if !f.text.is_empty() {
+        o.m = record_check.Moment.parse(f.text) catch { std.json.Bad { .. } => record_check.Moment {} }
+        try { o.facts(f.text)? } catch { std.json.Bad { .. } => {} }
+    }
+    o
+}
+fn Frame.facts(mut o: Frame, text: [u8]) fails { std.json.Bad } {
+    let c = std.json.Cursor.new(text)
+    if c.opt_field("reward")? is .Some(r) {
+        o.told = true
+        while r.next_field()? is .Some(f) { o.reward.push((std.text.from_utf8_slice(f.key_raw) ?? "", f.value.as_f64()?)) }
+    }
+    if c.opt_field("done")? is .Some(d) { o.done = d.as_bool()? }
+    if c.opt_field("state")? is .Some(s) { if s.opt_field("goals")? is .Some(g) {
+        while g.next_field()? is .Some(f) { if f.value.as_bool()? { o.goals.push(std.text.from_utf8_slice(f.key_raw) ?? "") } }
+    } }
+}

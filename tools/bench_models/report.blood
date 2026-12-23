@@ -1,0 +1,122 @@
+/// The numbers in words.
+namespace bench_models
+
+fn pad(s: str, n: u64) -> str {
+    let o = s.clone()
+    let wide: u64 = 0
+    for b in std.bytes.of_str(s) { if b < 128 || b > 191 { wide += 1 } }
+    for _ in wide..std.num.max(n, wide) { o.push(" ") }
+    o
+}
+/// One predictor in full.
+pub fn report(name: str, p: Plan, q: [Question], r: Result, floor: Floor) -> str {
+    let o = "$name on ${p.game}: ${q.len()} questions of ${p.size[0]}x${p.size[1]}, ${p.fps} pictures a second\n\n"
+    let gone: u64 = 0
+    for m in r.marks { gone += m.missing }
+    if gone > 0 { o.push("$gone predicted pictures are missing, cannot be read or are of another size; they count as black.\n\n") }
+    for t in TESTS {
+        o.push("${pad(t.0, 8)}")
+        match r.number(t.0) {
+            .None => o.push("not asked: ${why_not(t.0)}\n")
+            .Some(x) => o.push("${pad(x.text(), 14)} ${t.1}\n         ${t.2} From ${x.n} ${if x.n == 1 { "stretch" } else { "stretches" }} of play${if x.n < 5 { ": too few to trust" } else { "" }}.\n")
+        }
+        if t.0 == "action" { o.push(action_more(r)) } else if t.0 == "space" {
+            if r.number("depth") is .Some(x) { o.push("         Predicted distances: ${x.text()} of 100 pixels within a quarter of the true distance.\n") }
+        } else if t.0 == "events" { o.push(events_more(r)) } else if t.0 == "drift" { o.push(curve(r, p.fps)) }
+    }
+    o.push("\nTwo results differ only when they are further apart than their spreads (±). 0 in drift are pictures as far apart as unrelated ones of this game: structure ${fixed(floor.ssim, 2)}, colour ${fixed(floor.rmse, 3)}.\n")
+    o
+}
+fn why_not(t: str) -> str {
+    match t {
+        "action" => "no moment goes on in several ways that can be told apart. Record with --branches 4"
+        "memory" => "nothing that was shown goes out of sight and comes back"
+        "space" => "the camera hardly moves"
+        "events" => "nothing happens that the labels or the game tell of"
+        "worlds" => "give plan a second set with --known, played with another seed in the worlds of training"
+        _ => "there are no pictures"
+    }
+}
+fn action_more(r: Result) -> str {
+    let (sum, n, chance, of): (f64, u64, f64, u64) = (0.0, 0, 0.0, 0)
+    for w in r.ways { if w.of > 0 {
+        sum += w.same_way
+        n += w.pairs
+        chance += w.of.to_f64() / w.ways.to_f64()
+        of += w.of
+    } }
+    if n == 0 { "" } else { "         Who guesses gets ${fixed(100.0 * chance / of.to_f64(), 1)}. Differences between ways point where the true ones do: ${fixed(sum / n.to_f64(), 2)} (1 exactly, 0 anywhere, -1 the other way).\n" }
+}
+fn events_more(r: Result) -> str {
+    let (a, b) = (Tick {}, Tick {})
+    for m in r.marks {
+        a.join(m.shown)
+        b.join(m.told)
+    }
+    let o = ""
+    if a.of > 0 { o.push("         In the pictures: ${a.hit} of ${a.of} changes in time, ${a.quiet} of ${a.quiet_of} quiet seconds kept.\n") }
+    if b.of > 0 { o.push("         Told in the json files: ${b.hit} of ${b.of} rewards, goals and ends in time, ${b.quiet} of ${b.quiet_of} quiet seconds kept.\n") }
+    o
+}
+/// Second by second.
+fn curve(r: Result, fps: u64) -> str {
+    let most: u64 = 0
+    for m in r.marks { most = std.num.max(most, m.drift.len()) }
+    let o = "         second   good   structure (SSIM)   colour (PSNR)   edges (GMSD)\n"
+    let fell: Option<u64> = .None
+    let s: u64 = 0
+    while s * fps < most {
+        let (g, a, b, c): (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>) = ([], [], [], [])
+        for m in r.marks {
+            for k in s * fps..std.num.min((s + 1) * fps, m.drift.len()) { g.push(100.0 * m.drift[k]) }
+            for k in s * fps / 2..std.num.min((s + 1) * fps / 2, m.ssim.len()) {
+                a.push(m.ssim[k])
+                b.push(m.psnr[k])
+                c.push(m.gmsd[k])
+            }
+        }
+        o.push("         ${pad("${s + 1}", 8)} ${pad("${fixed(mean(g), 1)}", 6)} ${pad("${fixed(mean(a), 2)}", 18)} ${pad("${fixed(mean(b), 1)} dB", 15)} ${fixed(mean(c), 3)}\n")
+        s += 1
+    }
+    for k in 0..most {
+        let l: Vec<f64> = [m.drift[k] for m in r.marks if m.drift.len() > k]
+        if fell.is_none() && mean(l) < 0.5 { fell = .Some(k) }
+    }
+    o.push(if fell is .Some(k) { "         Falls apart (under 50) after ${fixed(k.to_f64() / fps.to_f64(), 1)} s.\n" } else { "         Does not fall under 50 within ${fixed(most.to_f64() / fps.to_f64(), 1)} s.\n" })
+    o
+}
+
+/// All fakes side by side, and what is wrong with the tests, if anything. The number of the test meant for a fake has a star.
+pub fn proof(p: Plan, q: [Question], fakes: [Fake], r: [Result]) -> (str, Vec<str>) {
+    let o = "${pad("", 9)}"
+    let bad: Vec<str> = []
+    for t in TESTS { o.push(pad(t.0, 15)) }
+    o.push("\n")
+    let best: Vec<Option<Number>> = [r[0].number(t.0) for t in TESTS]
+    for i in 0..fakes.len() {
+        let f = FAKES[FAKES.find_index({ x => x.0 == fakes[i] }) ?? 0]
+        o.push(pad(f.1, 9))
+        let (low, own, second): (str, f64, f64) = ("", 1000.0, 1000.0)
+        for t in 0..TESTS.len() {
+            let name = TESTS[t].0
+            let .Some(x) = r[i].number(name) else {
+                o.push(pad("-", 15))
+                if name == f.2 { bad.push("${f.1}: $name could not be asked") }
+                continue
+            }
+            o.push(pad("${x.text()}${if name == f.2 { " *" } else { "" }}", 15))
+            if name == f.2 { own = x.mean } else if x.mean < second {
+                second = x.mean
+                low = name.clone()
+            }
+            if best[t] is .Some(b) {
+                if x.mean > b.mean { bad.push("${f.1} beats the truth in $name") }
+                if name == f.2 && x.mean + std.f64.max(x.spread, 0.0) >= b.mean { bad.push("${f.1} cannot be told from the truth in $name") }
+            }
+        }
+        if !f.2.is_empty() && own >= second { bad.push("${f.1} is worse in $low than in ${f.2}, which is meant for it") }
+        if f.1 == "noise" && second < 60.0 { bad.push("a little noise costs too much in $low") }
+        o.push("  ${f.3}\n")
+    }
+    (o, bad)
+}

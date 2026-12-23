@@ -1,0 +1,149 @@
+/// What the labels of the true frames know: things that were out of sight and came back, and things that happened.
+namespace bench_models
+
+const GROUND: u32 = 2
+const WATER: u32 = 3
+const THING: u32 = 5
+const FIGURE: u32 = 6
+const VEHICLE: u32 = 7
+const CLOTH: u32 = 10
+
+/// A thing seen in the first stretch, then out of sight, then back: its number, and the frames in which it is back.
+pub struct Back { pub id: u32, pub left: u64, pub frames: Vec<u64> }
+struct Tracks { ids: Vec<u32>, class: Vec<u32>, n: Vec<Vec<u32>> }
+/// How many pixels each single thing has in each frame.
+fn Tracks.of(l: [Frame]) -> Tracks {
+    let t = Tracks { ids: [], class: [], n: [] }
+    let row: Map<u32, u64> = Map.new<u32, u64>()
+    for k in 0..l.len() {
+        let (last, at) = (0u32, 0u64)
+        for i in 0..l[k].ids.len() {
+            let id = l[k].ids[i]
+            if id < 256 { continue }
+            if id != last {
+                at = row.get_cloned(id) ?? {
+                    t.ids.push(id)
+                    t.class.push(if i < l[k].classes.len() { l[k].classes[i] } else { 0 })
+                    t.n.push(Vec.filled(l.len(), 0u32))
+                    let _ = row.insert(id, t.ids.len() - 1)
+                    t.ids.len() - 1
+                }
+                last = id
+            }
+            t.n[at][k] += 1
+        }
+    }
+    t
+}
+/// `seen`: how many frames the model is shown; `least`: pixels a thing needs to count.
+pub fn returns(l: [Frame], seen: u64, fps: u64, player: u32, least: u32) -> Vec<Back> {
+    let t = Tracks.of(l)
+    let out: Vec<Back> = []
+    for i in 0..t.ids.len() {
+        if t.ids[i] == player || t.class[i] == GROUND || t.class[i] == WATER { continue }
+        let n = t.n[i]
+        if !n[0..std.num.min(seen, n.len())].any({ x => x >= least }) { continue }
+        let (gone, left): (u64, u64) = (0, 0)
+        for k in 1..n.len() {
+            if n[k] == 0 {
+                if gone == 0 { left = k }
+                gone += 1
+                continue
+            }
+            // Half a second out of sight at least, and back where the model is on its own.
+            if gone * 2 >= fps && k >= seen {
+                let frames: Vec<u64> = [q for q in k..std.num.min(k + fps, n.len()) if n[q] >= least]
+                if frames.len() >= 3 {
+                    out.push(Back { id: t.ids[i], left, frames })
+                    break
+                }
+            }
+            gone = 0
+        }
+    }
+    out
+}
+
+/// A thing that was there and is gone in frame `at`, or the other way round: places on it, with their colour while it is there and without it.
+pub struct Change { pub id: u32, pub at: u64, pub comes: bool, pub points: Vec<math.Vec3>, pub with: Vec<f32>, pub without: Vec<f32> }
+
+fn near(x: f32, w: u64) -> Option<u64> { if x >= 0.0 && x < w.to_f32() { .Some(x.to_u64()) } else { .None } }
+/// The pixel where a place in the world is seen, its distance, and the distance of what is seen there.
+fn spot(f: Frame, p: math.Vec3) -> Option<(u64, f32, f32)> {
+    let (x, y, z) = f.m.project(p)
+    if z < 0.1 { return .None }
+    let .Some(i) = near(x, f.look.w) else { return .None }
+    let .Some(j) = near(y, f.look.h) else { return .None }
+    .Some((j * f.look.w + i, z, f.depth[j * f.look.w + i]))
+}
+/// Fills in the places: from the picture `f` where the thing is there, and `g` where it is not.
+fn Change.look(mut c: Change, f: Frame, g: Frame) {
+    for p in 0..f.ids.len() {
+        if f.ids[p] != c.id || !(f.depth[p] < 1000.0) { continue }
+        let at = f.m.unproject((p % f.look.w).to_f32() + 0.5, (p / f.look.w).to_f32() + 0.5, f.depth[p])
+        // One must be able to look at its place and see what is behind it. Otherwise it is only hidden.
+        let .Some((q, z, d)) = spot(g, at) else { continue }
+        if d < z * 1.03 + 0.05 { continue }
+        let far: f32 = 0.0
+        for x in 0..3u64 { far += (f.look.rgb[p * 3 + x] - g.look.rgb[q * 3 + x]).abs() }
+        if far < 0.2 { continue }
+        c.points.push(at)
+        for x in 0..3u64 {
+            c.with.push(f.look.rgb[p * 3 + x])
+            c.without.push(g.look.rgb[q * 3 + x])
+        }
+    }
+}
+/// Single things that vanish or appear while one looks at their place.
+pub fn changes(l: [Frame], seen: u64, fps: u64, player: u32, least: u32) -> Vec<Change> {
+    let t = Tracks.of(l)
+    let out: Vec<Change> = []
+    let wide = std.num.max(fps / 4, 1)
+    for i in 0..t.ids.len() {
+        if t.ids[i] == player || t.class[i] != THING { continue }
+        let n = t.n[i]
+        for k in seen + wide..n.len() {
+            let comes = n[k - 1] == 0 && n[k] >= least
+            if !comes && !(n[k] == 0 && n[k - 1] >= least) { continue }
+            // Not a flicker behind a leaf: half a second there or not there on both sides.
+            if k < fps / 2 || k + fps / 2 >= n.len() { continue }
+            let (before, after) = (n[k - fps / 2..k - 1], n[k + 1..k + fps / 2])
+            if comes && (before.any({ x => x > 0 }) || after.any({ x => x == 0 })) || !comes && (after.any({ x => x > 0 }) || before.any({ x => x == 0 })) { continue }
+            let (there, empty) = if comes { (k, k - wide) } else { (k - 1, k + wide) }
+            if there >= l.len() || empty >= l.len() { continue }
+            let c = Change { id: t.ids[i], at: k, comes, points: [], with: [], without: [] }
+            c.look(l[there], l[empty])
+            if c.points.len() * 3 >= n[there].to_u64() && c.points.len() >= 6 { out.push(c) }
+        }
+    }
+    out
+}
+/// Is the thing there in this picture? 1 yes, 0 no; none when its place cannot be seen. The camera and the depth are the true ones, the picture may be a prediction.
+pub fn Change.there(c: Change, f: Frame, pic: Look, tint: [(f32, f32); 3]) -> Option<f64> {
+    let (with, without, n): (f64, f64, u64) = (0.0, 0.0, 0)
+    for i in 0..c.points.len() {
+        let .Some((q, z, d)) = spot(f, c.points[i]) else { continue }
+        if d < z * 0.97 - 0.1 { continue }
+        n += 1
+        for x in 0..3u64 {
+            let v = pic.rgb[q * 3 + x] * tint[x].0 + tint[x].1
+            with += (v - c.with[i * 3 + x]).abs().to_f64()
+            without += (v - c.without[i * 3 + x]).abs().to_f64()
+        }
+    }
+    if n < 5 || n * 3 < c.points.len() || with + without <= 0.0 { .None } else { .Some(without / (with + without)) }
+}
+
+/// What the game said happened: a reward by its name, a goal, the end. (name, frame). What is earned all the time, such as every metre of a drive, is no event.
+pub fn told(l: [Frame]) -> Vec<(str, u64)> {
+    let out: Vec<(str, u64)> = []
+    for k in 0..l.len() {
+        for r in l[k].reward { if r.1 != 0.0 { out.push(("reward ${r.0}", k)) } }
+        if k > 0 && l[k - 1].told { for g in l[k].goals { if !l[k - 1].goals.any({ x => x == g }) { out.push(("goal $g", k)) } } }
+        if l[k].done { out.push(("done", k)) }
+    }
+    let often: Vec<str> = []
+    for e in out { if out.count({ x => x.0 == e.0 }) * 10 > l.len() && !often.any({ x => x == e.0 }) { often.push(e.0.clone()) } }
+    out.retain { e => !often.any({ x => x == e.0 }) }
+    out
+}
