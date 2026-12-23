@@ -17,12 +17,27 @@ fn line(name: str, ms_per_second: f64) needs { rhi.Plat } {
 }
 /// Prints what mixing costs. Run with MIXER_BENCH=1.
 pub fn bench() needs { rhi.Plat } {
+    let only = app.env("MIXER_BENCH") ?? ""
     let m = mixer.Mixer.new()
     line("empty mixer", span(mut m, 4.0))
     let s = m.add_recipe(mixer.Recipe { loops: true, seconds: 3.0, layers: [mixer.Layer { kind: .Noise, sustain: 1.0 }] })
     for i in 0..64u64 { let _ = m.play(s, mixer.Play { looped: true, pitch: 0.7 + i.to_f32() * 0.01, gain: 0.2, place: .Some(mixer.Place { pos: math.Vec3.new(i.to_f32() * 0.5 - 16.0, 0.0, -4.0), vel: math.Vec3.new(1.0, 0.0, 0.0) }) }) }
     let _ = span(mut m, 0.5)
     line("64 placed voices, resampled, head model, rooms", span(mut m, 4.0))
+    // A wall with an end between the ears and most of the voices, which then drift, so ways are looked for all the time.
+    let v: Vec<f32> = Vec.filled(1600, 0.0f32)
+    let took: Vec<f64> = []
+    for i in 0..240u64 {
+        m.listener.pos.x = (i.to_f32() * 0.05).sin() * 2.0
+        let t = std.perf.now_ns()
+        m.bend { a, b => if (a.z + 2.0) * (b.z + 2.0) < 0.0 && (a.x + (b.x - a.x) * (a.z + 2.0) / (a.z - b.z)).abs() < 9.0 { 1.0 } else { 0.0 } }
+        took.push((std.perf.now_ns() - t).to_f64() / 1000.0)
+        m.render(mut v)
+    }
+    took.sort_by { a, b => if a < b { Ordering.Less } else { Ordering.Greater } }
+    app.log("bending 64 voices round a wall: ${took[120].round()} us per frame, one in ten takes over ${took[216].round()}")
+    m.listener.pos.x = 0.0
+    if only == "head" { return }
     m.stop_all(0.0)
     let _ = span(mut m, 0.5)
     for _ in 0..64u64 { let _ = m.play(s, mixer.Play { looped: true, gain: 0.2 }) }
@@ -33,6 +48,20 @@ pub fn bench() needs { rhi.Plat } {
     line("8 engines", span(mut m, 4.0))
     m.stop_all(0.0)
     let _ = span(mut m, 0.5)
+    for name in RECORDS { if app.load_now(name) is .Some(bytes) {
+        match m.add_stream(name, bytes) {
+            .Ok(tape) => {
+                for i in 0..8u64 { let _ = m.play(tape, mixer.Play { looped: true, gain: 0.2, from: i.to_f32() }) }
+                // Files are decoded a packet at a time, so here the mean counts.
+                let t = std.perf.now_ns()
+                for _ in 0..600u64 { m.render(mut v) }
+                line("8 streams of $name", (std.perf.now_ns() - t).to_f64() / 1.0e7)
+            }
+            .Err(e) => app.log(e)
+        }
+        m.stop_all(0.0)
+        let _ = span(mut m, 0.5)
+    } }
     let (sum, most, which) = (0u64, 0u64, "")
     for n in mixer.PRESETS { if mixer.Sfx.preset(n, 1) is .Some(r) {
         let t = std.perf.now_ns()
@@ -45,6 +74,14 @@ pub fn bench() needs { rhi.Plat } {
         }
     } }
     app.log("rendering all ${mixer.PRESETS.len()} presets: ${sum / 1000000} ms, the slowest is $which with ${most / 1000000} ms")
+    let (said, best) = (0.0f32, std.f64.INFINITY)
+    for _ in 0..10u64 {
+        let t = std.perf.now_ns()
+        let line = mixer.Talker {}.say("The bridge is broken, but the river is low. Will you cross it with me?")
+        best = std.num.min(best, (std.perf.now_ns() - t).to_f64() / 1.0e6)
+        said = line.clip.seconds()
+    }
+    app.log("saying ${said.round()} seconds of babble: ${best.round()} ms")
     let t = std.perf.now_ns()
     let p = mixer.Player.new(mixer.compose(mixer.SongDesc { mood: .Epic }))
     p.intensity = 1.0

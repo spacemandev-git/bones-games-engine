@@ -77,7 +77,7 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   // An id is a slot, and above it (bit 20 to 30) how often the slot was used before, so that a freed id does not reach what came after it.
   const SLOT = 0xfffff, gen = Array.from({ length: 9 }, () => [])
   const put = (k, v) => { const i = free[k].length ? free[k].pop() : T[k].length; if (i > SLOT) { fail('too many objects of kind ' + k); throw 0 } T[k][i] = v; return i | (gen[k][i] ??= 0) << 20 }
-  const get = (k, i) => { i >>>= 0; const s = i & SLOT, v = T[k][s]; if (!v || (gen[k][s] ?? 0) !== i >>> 20) { fail(`bad handle: kind ${k} id ${i}`); throw 0 } return v }
+  const get = (k, i) => { i >>>= 0; const s = i & SLOT, v = T[k][s]; if (!v || (gen[k][s] ?? 0) !== i >>> 20) { fail(`bad handle: ${['', 'buffer', 'texture', 'view', 'sampler', 'shader', 'layout', 'group', 'pipeline'][k]} ${i}${i ? ' is gone, or never was' : ', which stands for none: it was not made, or making it failed'}`); throw 0 } return v }
   const safe = (f, bad = 0) => (...a) => { try { return f(...a) } catch (e) { if (e !== 0) fail(String(e)); return bad } }
   const keep = (list, v) => { let i = list.indexOf(null, 1); if (i < 0) i = Math.max(1, list.length); list[i] = v; return i } // tickets start at 1 and are used again
   // When a helper has made the memory larger, this thread may still hold the shorter view of it.
@@ -96,13 +96,13 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   fit()
   const view = id => { id >>>= 0; if (!id) return undefined; if (id & 0x80000000) { const x = get(TEX, id & 0x7fffffff); return x.v ??= x.t.createView() } return get(VIEW, id) }
   // Timestamps, when the browser allows them.
-  const ts = D.features.has('timestamp-query'), ms = new Float32Array(33); let qs, qres, qmap, qbusy = false, qused = 0
-  if (ts) { qs = D.createQuerySet({ type: 'timestamp', count: 64 }); qres = D.createBuffer({ size: 512, usage: 0x204 }); qmap = D.createBuffer({ size: 512, usage: 9 }) }
+  const ts = D.features.has('timestamp-query'), ms = new Float32Array(65); let qs, qres, qmap, qbusy = false, qused = new Set(), qnow = new Set()
+  if (ts) { qs = D.createQuerySet({ type: 'timestamp', count: 128 }); qres = D.createBuffer({ size: 1024, usage: 0x204 }); qmap = D.createBuffer({ size: 1024, usage: 9 }) }
   // Timers of every submit since the last present are read together.
-  // Nanoseconds in which any timed pass ran: passes may overlap and count once.
-  const busy = (t, used) => { let sum = 0n, at = 0n; for (const [a, b] of Array.from({ length: 32 }, (_, k) => k).filter(k => used >>> k & 1).map(k => [t[k * 2], t[k * 2 + 1]]).sort((p, q) => p[0] < q[0] ? -1 : 1)) if (b > at) { sum += b - (a > at ? a : at); at = b } return sum }
-  const readTimers = () => { if (!qused || qbusy || late.length) return; const used = qused, E = D.createCommandEncoder(); E.resolveQuerySet(qs, 0, 64, qres, 0); E.copyBufferToBuffer(qres, 0, qmap, 0, 512); Q.submit([E.finish()]); qbusy = true; qused = 0
-    mapped(qmap).then(() => { const t = new BigUint64Array(qmap.getMappedRange()); for (let k = 0; k < 32; k++) if (used >>> k & 1) ms[k] = Number(t[k * 2 + 1] - t[k * 2]) / 1e6; ms[32] = Number(busy(t, used)) / 1e6; qmap.unmap(); qbusy = false }, () => { qbusy = false }) }
+  // Nanoseconds in which any of these passes ran: passes may overlap and count once.
+  const busy = (t, used) => { let sum = 0n, at = 0n; for (const [a, b] of [...used].map(k => [t[k * 2], t[k * 2 + 1]]).sort((p, q) => p[0] < q[0] ? -1 : 1)) if (b > at && b > a) { sum += b - (a > at ? a : at); at = b } return sum }
+  const readTimers = () => { if (late.length) return; const used = qused, now = qnow; qnow = new Set(); if (!used.size || qbusy) return; const E = D.createCommandEncoder(); E.resolveQuerySet(qs, 0, 128, qres, 0); E.copyBufferToBuffer(qres, 0, qmap, 0, 1024); Q.submit([E.finish()]); qbusy = true; qused = new Set()
+    mapped(qmap).then(() => { const t = new BigUint64Array(qmap.getMappedRange()); for (const k of used) ms[k] = Number(t[k * 2 + 1] - t[k * 2]) / 1e6; ms[64] = Number(busy(t, now)) / 1e6; qmap.unmap(); qbusy = false }, () => { qbusy = false }) }
   // Pipelines are made side by side, off the browser's GPU thread: a dozen seconds of shaders take a third of that. A submit
   // that needs one still in the making waits in `late`, and with it all that must come after it. The game's frame goes on; the
   // next one starts when `late` is empty, or at once while the game loads, so that it soon asks for all its pipelines and builds
@@ -117,9 +117,10 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   // WebKit compiles shaders when they are made and when they are first drawn with. A page that shows a picture meanwhile stands
   // still, and after 15 seconds its line to the GPU stays broken. So after a frame with new ones the picture waits, and the
   // next frame until that picture is on the screen.
+  // Timers of submits that waited belong to that frame, not to the next one's sum.
   let fresh = false, behind = false, due = false, calm
   const settled = async () => { do { await flush(); fresh = false; await Q.onSubmittedWorkDone(); step('graphics card done') } while (late.length && !quit) }
-  const settle = () => { fresh = false; behind = true; ahead = 0; calm = new Promise(r => { const go = () => { if (!quit) show(); requestAnimationFrame(() => { behind = false; r() }) }; settled().then(go, go) }) }
+  const settle = () => { fresh = false; behind = true; ahead = 0; calm = new Promise(r => { const go = () => { qnow = new Set(); if (!quit) show(); requestAnimationFrame(() => { behind = false; r() }) }; settled().then(go, go) }) }
   // A picture among what waits is shown in its turn, but not when another came a moment ago and one more follows. `state.frames`, by
   // which pages know that there is a picture, leaves out the frames that run ahead of it.
   let pictures = 0, last = 0, ran = false; const hang = () => { let hung = false; due = false; pictures++; late.push(() => { if (hung) return; hung = true; if (--pictures && performance.now() - last < 200) return; const put = () => new Promise(r => { if (!quit) { due = true; show(); last = performance.now(); state.frames++ } requestAnimationFrame(r) }); return Q.onSubmittedWorkDone().then(put, () => {}) }) }
@@ -128,16 +129,16 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   // A pipeline that cannot be made is made once more in the plain way, which reports why. A layout taken from the shader is asked for at once: no waiting there.
   const pipeline = (d, make, soon) => { fresh = made = true; const q = { now: () => q.p ??= D[make](d) }; if (d.layout === 'auto') q.now(); else { q.wait = new Promise(r => { q.start = () => { q.start = null; making++; const t = performance.now(); D[soon](d).then(p => { q.p ??= p }, () => { q.now() }).then(() => { making--; seen = performance.now(); if (starting) { step('pipelines'); if (seen - t > slow) { slow = seen - t; slowest = d.compute?.entryPoint ?? d.vertex.entryPoint + ' ' + (d.fragment?.entryPoint ?? '') } } r(); fill() }) } }); spare.push(q); fill() } return put(PIPE, q) }
   // Some at a time, or Safari's engine starts them all and each waits for all. Those a submit needs go first, in their order: the others may never be drawn with.
-  const wanted = [], spare = [], crew = Math.min(16, 2 * (navigator.hardwareConcurrency || 8)); let making = 0, seen = performance.now()
-  const want = q => { if (q.start && !q.wanted) { q.wanted = true; wanted.push(q); queueMicrotask(fill) } return q.wait }
-  const fill = () => { while (making < crew + (performance.now() - seen) / 25) { const q = wanted.shift() ?? spare.shift(); if (!q) return; q.start?.() } }
+  const first = [], spare = [], crew = Math.min(16, 2 * (navigator.hardwareConcurrency || 8)); let making = 0, seen = performance.now()
+  const want = q => { if (q.start && !q.asked) { q.asked = true; first.push(q); queueMicrotask(fill) } return q.wait }
+  const fill = () => { while (making < crew + (performance.now() - seen) / 25) { const q = first.shift() ?? spare.shift(); if (!q) return; q.start?.() } }
   // The content of a mapped buffer would make the page wait in the same way.
   const mapped = b => b.mapAsync(1).then(() => calm)
   const show = () => { if (!due) return; due = false; step(steps.has('first picture') ? 'last picture' : 'first picture'); const E = D.createCommandEncoder(); E.copyTextureToTexture({ texture: T[TEX][1].t }, { texture: ctx.getCurrentTexture() }, [W, H]); Q.submit([E.finish()]) }
-  const reads = [], files = [], ready = new Map(), tried = new WeakMap(), link = params.has('BONES_LINK') ? { in: [], send: () => {}, fast: false } : null
+  const reads = [], files = [], ready = new Map(), tried = new WeakMap(), link = params.has('BONES_LINK') ? { in: [], send: () => {}, fast: false, hold: false } : null
   const drop = (k, id) => { const v = get(k, id); if (k === BUF) v.destroy(); if (k === TEX) v.t.destroy(); const s = id & SLOT; T[k][s] = null; gen[k][s] = (gen[k][s] + 1) & 0x7ff; free[k].push(s) }
   // Sends the words of a submit, or gives a promise for the pipelines they still miss. With `look` it only asks for those.
-  const encode = (w, look) => { const wait = [], E = D.createCommandEncoder(); let i = 0, P = null; const x = () => w[i++], tw = s => { if (!ts || !s || s > 32) return undefined; qused |= 1 << (s - 1); return { querySet: qs, beginningOfPassWriteIndex: s * 2 - 2, endOfPassWriteIndex: s * 2 - 1 } }
+  const encode = (w, look) => { const wait = [], E = D.createCommandEncoder(); let i = 0, P = null; const x = () => w[i++], tw = s => { if (!ts || look || !s || s > 64) return undefined; qused.add(s - 1); qnow.add(s - 1); return { querySet: qs, beginningOfPassWriteIndex: s * 2 - 2, endOfPassWriteIndex: s * 2 - 1 } }
       while (i < w.length) { const op = x(); switch (op) {
         case 1: { const colorAttachments = Array.from({ length: x() }, () => ({ view: view(x()), resolveTarget: view(x()), loadOp: x() ? 'clear' : 'load', storeOp: x() ? 'store' : 'discard', clearValue: [F(x()), F(x()), F(x()), F(x())] })), dv = x(), dl = x(), ds = x(), dc = F(x()), ro = x(), t = x(); P = E.beginRenderPass({ colorAttachments, depthStencilAttachment: dv ? { view: view(dv), depthReadOnly: !!ro, ...(ro ? {} : { depthLoadOp: dl ? 'clear' : 'load', depthStoreOp: ds ? 'store' : 'discard', depthClearValue: dc }) } : undefined, timestampWrites: tw(t) }); break }
         case 2: { const q = get(PIPE, x()); if (!q.used) q.used = fresh = true; if (q.p) P.setPipeline(q.p); else wait.push(want(q)); break }
@@ -185,20 +186,24 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
     compute_pipeline: (s, lp, ln, p, n) => pipeline({ layout: stage([...u32(lp, ln)]), compute: { module: get(SHAD, s), entryPoint: str(p, n) } }, 'createComputePipeline', 'createComputePipelineAsync'),
     destroy: (k, id) => { if (k === TEX && id === 1) return; if (late.length) { get(k, id); late.push(() => { drop(k, id) }) } else drop(k, id) },
     submit: (ptr, len) => { const w = u32(ptr, len), before = errCount; if (encode(w, late.length) || late.length) { const c = w.slice(); fresh = true; turn++; late.push(() => encode(c)) } return errCount === before ? 0 : -1 },
-    timings: (p, n) => { f32(p, n).set(ms.subarray(0, n)); return +ts },
+    timings: (p, n) => { f32(p, n).set(ms.subarray(0, Math.min(n, 65))); return +ts },
     read: (b, off, size) => { size = ((size >>> 0) + 3) & ~3; get(BUF, b); const r = { s: 0 }, go = () => { const m = D.createBuffer({ size, usage: 9 }), E = D.createCommandEncoder(); E.copyBufferToBuffer(get(BUF, b), off >>> 0, m, 0, size); Q.submit([E.finish()]); r.m = m; mapped(m).then(() => { r.b = new Uint8Array(m.getMappedRange()).slice(); r.s = 1 }).catch(() => { r.s = -1 }) }; if (late.length) { turn++; late.push(go) } else go(); return keep(reads, r) },
     read_poll: (t, _wait, p, n) => { const r = reads[t]; if (!r) return -1; if (!r.s) return 0; if (r.s === 1) u8(p, n).set(r.b.subarray(0, n >>> 0)); r.m.destroy(); reads[t] = null; return r.s }
   }
   // Audio: a worklet ring fed by audio_push.
   let AC, node, queued = 0, sounding = false
   const wake = () => AC?.resume()
+  // Browsers only give the mouse after a press on the page, and take it back at Escape: while the game wants it, every press asks again.
+  let wanted = false; const grab = () => { if (wanted && document.pointerLockElement !== canvas) canvas.requestPointerLock?.()?.catch?.(() => {}) }
+  const scripted = []
   const plat = {
     open: (p, n) => { document.title = str(p, n); return 0 },
-    poll: (p, n) => { const k = Math.min(events.length, n / 6 | 0), o = u32(p, n); for (let i = 0; i < k; i++) o.set(events[i], i * 6); events.splice(0, k); return k },
+    poll: (p, n) => { scripted.length = 0; const k = Math.min(events.length, n / 6 | 0), o = u32(p, n); for (let i = 0; i < k; i++) o.set(events[i], i * 6); events.splice(0, k); return k },
     size: (p, n) => u32(p, n).set([W, H]), now_ms: () => performance.now(),
     present: () => { readTimers(); due = true },
-    capture_mouse: on => { if (on) canvas.requestPointerLock?.(); else document.exitPointerLock?.() },
-    gamepad: (i, p, n) => { const g = navigator.getGamepads?.()[i]; if (!g || n < 21) return 0; const b = k => g.buttons[k]?.value || 0; f32(p, 21).set([...[0, 1, 2, 3].map(k => g.axes[k] || 0), b(6), b(7), ...[0, 1, 2, 3, 8, 16, 9, 10, 11, 4, 5, 12, 13, 14, 15].map(b)]); return 1 },
+    capture_mouse: on => { wanted = !!on; if (on) grab(); else document.exitPointerLock?.() },
+    gamepad_set: (i, p, n) => { scripted[i] = f32(p, n).slice() },
+    gamepad: (i, p, n) => { if (scripted[i] && n >= 21) { f32(p, 21).set(scripted[i]); return 1 } const g = navigator.getGamepads?.()[i]; if (!g || n < 21) return 0; const b = k => g.buttons[k]?.value || 0; f32(p, 21).set([...[0, 1, 2, 3].map(k => g.axes[k] || 0), b(6), b(7), ...[0, 1, 2, 3, 8, 16, 9, 10, 11, 4, 5, 12, 13, 14, 15].map(b)]); return 1 },
     rumble: (i, lo, hi, ms) => navigator.getGamepads?.()[i]?.vibrationActuator?.playEffect?.('dual-rumble', { duration: ms, strongMagnitude: lo, weakMagnitude: hi })?.catch(() => {}),
     audio_open: () => { if (sounding) return 48000; sounding = true; const src = `registerProcessor('bones',class extends AudioWorkletProcessor{constructor(){super();this.q=[];this.o=0;this.port.onmessage=e=>this.q.push(e.data)}process(_,[c]){let n=0;for(;n<c[0].length&&this.q.length;n++){const b=this.q[0];c[0][n]=b[this.o++];(c[1]||c[0])[n]=b[this.o++];if(this.o>=b.length){this.q.shift();this.o=0}}if(n)this.port.postMessage(n);return true}})`
       speakers.then(() => { AC = new AudioContext({ sampleRate: 48000 }); return AC.audioWorklet.addModule(URL.createObjectURL(new Blob([src], { type: 'text/javascript' }))) }).then(() => { node = new AudioWorkletNode(AC, 'bones', { outputChannelCount: [2] }); node.port.onmessage = e => { queued = Math.max(0, queued - e.data) }; node.connect(AC.destination) }); return 48000 },
@@ -212,7 +217,7 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
     store_set: (k, kn, p, n) => { try { let s = ''; for (const b of u8(p, n)) s += String.fromCharCode(b); localStorage.setItem('bones:' + location.pathname + ':' + str(k, kn), btoa(s)); return 0 } catch { return -1 } },
     store_get: (k, kn, p, n) => { try { const s = localStorage.getItem('bones:' + location.pathname + ':' + str(k, kn)); if (s === null) return -1; const b = Uint8Array.from(atob(s), c => c.charCodeAt(0)); if (n >= b.length) u8(p, n).set(b); return b.length } catch { return -1 } },
     env: (k, kn, p, n) => { const v = params.get(str(k, kn)); return v === null ? -1 : out(v, p, n) }, is_web: () => 1, headless: () => +(params.get('BONES_HEADLESS') === '1'),
-    // The development link: only the page itself (tools/agent/web-host.mjs) can reach `link`; `fast` runs many undrawn ticks per display frame.
+    // The development link: only the page itself (tools/agent/web-host.mjs) can reach `link`; `fast` runs many undrawn ticks per display frame, `hold` runs none.
     link_recv: (_wait, p, n) => { if (!link) return -1; if (!n) return 0; const l = link.in.shift(); return l === undefined ? 0 : out(l, p, n) }, link_send: (p, n) => link?.send(str(p, n))
   }
   // Sockets: only WebSocket exists here. Handles start at 1.
@@ -230,7 +235,7 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   // Browsers report only the first button down and the last one up as such; the others come as moves with other `buttons`.
   let held = 0; const press = (now, x, y) => { for (const [bit, code] of [[1, 1], [4, 2], [2, 3], [8, 4], [16, 5]]) if ((now ^ held) & bit) ev(now & bit ? 5 : 6, code, x, y); held = now }
   canvas.addEventListener('pointermove', e => { const [x, y] = at(e); if (e.pointerType === 'touch') return ev(12, e.pointerId, x, y); ev(3, 0, x, y); ev(4, 0, e.movementX, e.movementY); press(e.buttons, x, y) })
-  canvas.addEventListener('pointerdown', e => { wake(); const [x, y] = at(e); canvas.setPointerCapture?.(e.pointerId); if (e.pointerType === 'touch') ev(11, e.pointerId, x, y); else press(e.buttons, x, y) })
+  canvas.addEventListener('pointerdown', e => { wake(); if (e.pointerType !== 'touch') grab(); const [x, y] = at(e); canvas.setPointerCapture?.(e.pointerId); if (e.pointerType === 'touch') ev(11, e.pointerId, x, y); else press(e.buttons, x, y) })
   for (const n of ['pointerup', 'pointercancel']) canvas.addEventListener(n, e => { const [x, y] = at(e); if (e.pointerType === 'touch') ev(13, e.pointerId, x, y); else press(n === 'pointerup' ? e.buttons : 0, x, y) })
   canvas.addEventListener('wheel', e => { ev(7, 0, -e.deltaX / 100, -e.deltaY / 100); e.preventDefault() }, { passive: false }); canvas.addEventListener('contextmenu', e => e.preventDefault())
   const env = {}; for (const [k, f] of Object.entries(gpu)) env['bones_gpu_' + k] = safe(f, k === 'submit' || k === 'read_poll' ? -1 : 0); for (const [k, f] of Object.entries(plat)) env['bones_plat_' + k] = safe(f)
@@ -251,6 +256,6 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   const picture = async () => { if (behind) await calm; const w = W, h = H, row = Math.ceil(w / 64) * 256, b = D.createBuffer({ size: row * h, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }), E = D.createCommandEncoder(); E.copyTextureToBuffer({ texture: T[TEX][1].t }, { buffer: b, bytesPerRow: row }, [w, h]); Q.submit([E.finish()])
     await mapped(b); const p = new Uint8Array(b.getMappedRange()), rgba = new Uint8ClampedArray(w * h * 4); for (let y = 0, o = 0; y < h; y++) for (let i = y * row, end = i + w * 4; i < end; i += 4, o += 4) { rgba[o] = p[i + 2]; rgba[o + 1] = p[i + 1]; rgba[o + 2] = p[i]; rgba[o + 3] = 255 } b.destroy(); return { w, h, rgba } }
   const game = X.bones_start(); step('game started'); if (late.length) settle(); const state = { frames: 0, errors: () => errCount, text: () => errs, busy: () => behind, threads: () => 1 + (threads ? X.bones_helpers() : 0), device: D, link, picture }
-  const loop = t0 => { if (quit) return; seen = performance.now(); if (!ran) step('first frame'); if (starting && !behind && quiet > 2) started(true); if (behind && (quiet > 2 || ahead++ > 200)) return requestAnimationFrame(loop); if (!behind) fit(); do { made = false; try { X.bones_frame(game) } catch (e) { quit = true; threads?.end(); stopped('The game stopped: ' + (e.message || e)); throw e } ran = true; if (!behind) state.frames++; if (quiet < 3) quiet = made ? 0 : quiet + 1; if (late.length && due) hang(); if (!behind) { if (fresh) settle(); else show() } } while (!behind && link?.fast && performance.now() - t0 < 14); requestAnimationFrame(loop) }
+  const loop = t0 => { if (quit) return; seen = performance.now(); if (!ran) step('first frame'); if (starting && !behind && quiet > 2) started(true); if (link?.hold || behind && (quiet > 2 || ahead++ > 200)) return requestAnimationFrame(loop); if (!behind) fit(); do { made = false; try { X.bones_frame(game) } catch (e) { quit = true; threads?.end(); stopped('The game stopped: ' + (e.message || e)); throw e } ran = true; if (!behind) state.frames++; if (quiet < 3) quiet = made ? 0 : quiet + 1; if (late.length && due) hang(); if (!behind) { if (fresh) settle(); else show() } } while (!behind && link?.fast && performance.now() - t0 < 14); requestAnimationFrame(loop) }
   requestAnimationFrame(loop); return state
 }

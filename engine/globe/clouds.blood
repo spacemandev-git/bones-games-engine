@@ -1,0 +1,124 @@
+namespace globe
+
+const CUBE: u64 = 512
+const GRAIN: u32 = 64
+/// The weather of a whole planet as it looks from outside: belts, fronts and storms, drawn on a shell above the ground.
+pub struct Clouds {
+    seed: u32
+    storms: Vec<Storm>
+    /// Metres of the shell over the sea.
+    height: f32 = 9000.0
+    cube: rhi.View
+    /// Whether the shell is to be drawn from the present height.
+    seen: bool = false
+    pipe: rhi.Pipeline = rhi.Pipeline {}
+    group: rhi.Group = rhi.Group {}
+}
+@derive(Copy) struct Storm { eye: Vec3d, size: f64, spin: f64 }
+
+fn Clouds.new(d: PlanetDesc) -> Clouds needs { rhi.Host, std.tasks.Tasks } {
+    let c = Clouds { seed: d.seed * 1000 + 500, storms: storms_of(d.seed), cube: rhi.View {} }
+    let t = rhi.texture(rhi.TextureDesc { w: CUBE.to_u32(), h: CUBE.to_u32(), layers: 6, format: rhi.Format.RGBA8, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
+    let px: Vec<u8> = Vec.filled(CUBE * CUBE * 24, 0u8)
+    par.chunks(mut px, CUBE * 4) { j, mut row => for i in 0..CUBE {
+        let (a, b) = ((i.to_f64() * 2.0 + 1.0) / CUBE.to_f64() - 1.0, ((j % CUBE).to_f64() * 2.0 + 1.0) / CUBE.to_f64() - 1.0)
+        // The faces of a cube texture: +X -X +Y -Y +Z -Z.
+        let q = match j / CUBE { 0 => Vec3d.new(1.0, -b, -a), 1 => Vec3d.new(-1.0, -b, a), 2 => Vec3d.new(a, 1.0, b), 3 => Vec3d.new(a, -1.0, -b), 4 => Vec3d.new(a, -b, 1.0), _ => Vec3d.new(-a, -b, -1.0) }
+        let (cover, thick) = c.at(q.unit())
+        for (k, f) in [(0u64, cover), (1u64, thick), (2u64, 0.0f32), (3u64, 1.0f32)] { row[i * 4 + k] = (f * 255.0 + 0.5).to_u8() }
+    } }
+    rhi.write_texture(t, rhi.Region { w: CUBE.to_u32(), h: CUBE.to_u32(), d: 6 }, CUBE.to_u32() * 4, px)
+    c.cube = rhi.view(t, rhi.ViewDesc { dim: .Cube })
+    c
+}
+fn storms_of(seed: u32) -> Vec<Storm> { [storm_of(seed % 100000 * 7919 + i * 131) for i in 0..18u32] }
+fn storm_of(k: u32) -> Storm {
+    let (a, b, c) = (chance(k), chance(k + 1), chance(k + 2))
+    let north = chance(k + 3) > 0.5
+    let lat = 14.0 + 44.0 * a
+    // Air turns left around a low in the north and right in the south.
+    Storm { eye: Place { lat: if north { lat } else { -lat }, lon: b * 360.0 }.up(), size: 0.045 + 0.10 * c * (lat / 58.0), spin: if north { 5.5 } else { -5.5 } }
+}
+@overflow(wrap) fn chance(k: u32) -> f64 { (mix3(k * 0x9E3779B1u32) % 10000).to_f64() / 10000.0 }
+/// How much of the sky is covered over a direction, and how thick, both 0..1.
+fn Clouds.at(c: Clouds, b: Vec3d) -> (f32, f32) {
+    let p = b
+    let extra: f64 = 0.0
+    let calm: f64 = 0.0
+    for s in c.storms {
+        let far = std.f64.acos(b.dot(s.eye).clamp(-1.0, 1.0)) / s.size
+        if far < 4.0 {
+            // Wind the air up around the eye: rotate about it by an angle that falls with distance (Rodrigues).
+            let pull = (-far * far * 0.42).exp()
+            let (sin, cos) = std.f64.sin_cos(s.spin * (-far * 0.95).exp() * 1.4)
+            p = p.scale(cos).add(s.eye.cross(p).scale(sin)).add(s.eye.scale(s.eye.dot(p) * (1.0 - cos)))
+            extra += pull * 0.42
+            calm = std.f64.max(calm, (-far * far * 90.0).exp())
+        }
+    }
+    let q = Vec3d.new(p.x, p.y, p.z * 1.7).scale(6360000.0)
+    let s = Span { least: 12000.0 }
+    let bend = Vec3d.new(layers(q, 2400000.0, c.seed, 3, 0.5, s).to_f64(), layers(q, 2400000.0, c.seed + 5, 3, 0.5, s).to_f64(), layers(q, 2400000.0, c.seed + 10, 3, 0.5, s).to_f64()).scale(900000.0)
+    let v = layers(q.add(bend), 1900000.0, c.seed + 20, 8, 0.58, s)
+    let lat = b.z.abs().to_f32()
+    // Rising air at the equator and where cold meets warm, sinking air over the deserts.
+    let belt = 0.20 * (-(lat * 9.0) * (lat * 9.0)).exp() - 0.24 * (-((lat - 0.40) * 6.5) * ((lat - 0.40) * 6.5)).exp() + 0.14 * (-((lat - 0.80) * 5.0) * ((lat - 0.80) * 5.0)).exp()
+    let sum = v * 0.95 + belt + extra.to_f32() - 0.03
+    let cover = smooth(-0.12, 0.62, sum) * (1.0 - calm.to_f32())
+    (cover, smooth(0.1, 0.9, sum))
+}
+/// Radians the clouds have drifted eastwards.
+fn Clouds.drift(c: Clouds, time: f64) -> f64 { std.f64.rem_euclid(time * 0.0000022, 6.283185307179586) }
+/// How much of the shell to draw from a height: all of it from space, nothing from below 25 km, where the clouds of `sky` take over.
+fn Clouds.shown(c: Clouds, height: f64) -> f32 { smooth(25000.0, 70000.0, height.to_f32()) }
+/// Cloud cover over a place, 0..1: give it to `sky.Weather.low.cover` on the way down so that the weather stays the same.
+pub fn View.cover(v: View, at: Place, time: f64) -> f32 {
+    let (s, c) = std.f64.sin_cos(v.clouds.drift(time))
+    let b = at.up()
+    let (cover, _) = v.clouds.at(Vec3d.new(b.x * c + b.y * s, b.y * c - b.x * s, b.z))
+    cover
+}
+fn Clouds.pipes(mut c: Clouds, f: gfx.Frame, slots: [rhi.Slot], binds: [rhi.Bind]) needs { rhi.Host } {
+    let l = rhi.layout(slots)
+    c.group = rhi.group(l, binds)
+    let s = rhi.shader("${gfx.PRELUDE}${COMMON}${SHELL}")
+    c.pipe = rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [f.layout, l], cull: .None, depth_format: gfx.DEPTH, depth_write: false, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR, blend: .Premul }] })
+}
+/// Draws the clouds as seen from far above, in the late pass after `sky.draw_late`.
+pub fn View.draw_late(v: View, mut c: rhi.Cmd, f: gfx.Frame) {
+    if !v.clouds.seen { return }
+    c.pipeline(v.clouds.pipe)
+    c.group(1, v.clouds.group)
+    c.draw(96 * 96 * 36, 1)
+}
+/// Tileable gradient noise with its slope, for detail in the shaders: red the value, the rest how it grows along each axis.
+fn make_grain() -> Vec<u8> {
+    let n = GRAIN.to_u64()
+    let h: Vec<f32> = Vec.filled(n * n * n, 0.0f32)
+    for i in 0..n * n * n {
+        let (x, y, z) = ((i % n).to_f32() / 8.0, (i / n % n).to_f32() / 8.0, (i / n / n).to_f32() / 8.0)
+        h[i] = round_noise(x, y, z, 7, 11) + round_noise(x * 2.0, y * 2.0, z * 2.0, 15, 12) * 0.5
+    }
+    let out: Vec<u8> = Vec.filled(n * n * n * 4, 0u8)
+    for i in 0..n * n * n {
+        let (x, y, z) = (i % n, i / n % n, i / n / n)
+        let dx = h[i - x + (x + 1) % n] - h[i - x + (x + n - 1) % n]
+        let dy = h[i - y * n + (y + 1) % n * n] - h[i - y * n + (y + n - 1) % n * n]
+        let dz = h[(z + 1) % n * n * n + y * n + x] - h[(z + n - 1) % n * n * n + y * n + x]
+        for (k, f) in [(0u64, h[i] * 0.55), (1u64, dx * 1.1), (2u64, dy * 1.1), (3u64, dz * 1.1)] { out[i * 4 + k] = ((f + 0.5).clamp(0.0, 1.0) * 255.0 + 0.5).to_u8() }
+    }
+    out
+}
+/// Gradient noise that repeats every `last` + 1 units.
+@overflow(wrap) fn round_noise(px: f32, py: f32, pz: f32, last: u32, seed: u32) -> f32 {
+    let (x, y, z) = (px - px.floor(), py - py.floor(), pz - pz.floor())
+    let (i, j, k) = (px.to_u32() & last, py.to_u32() & last, pz.to_u32() & last)
+    let (u, v, w) = (quint(x), quint(y), quint(z))
+    let sum: f32 = 0.0
+    for c in 0..8u32 {
+        let (cx, cy, cz) = (c & 1, (c >> 1) & 1, c >> 2)
+        let t = (if cx == 1 { u } else { 1.0 - u }) * (if cy == 1 { v } else { 1.0 - v }) * (if cz == 1 { w } else { 1.0 - w })
+        sum += t * pull((((i + cx) & last) * PX) ^ (((j + cy) & last) * PY) ^ (((k + cz) & last) * PZ) ^ (seed * 0x9E3779B1u32), x - cx.to_f32(), y - cy.to_f32(), z - cz.to_f32())
+    }
+    sum * 0.00262
+}

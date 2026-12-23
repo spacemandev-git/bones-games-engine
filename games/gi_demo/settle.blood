@@ -1,0 +1,114 @@
+namespace gi_demo
+
+/// A sudden change of light, and what stands still around it.
+@derive(Copy, Eq) enum Jolt { LampOn, LampOff, Door, Sun }
+const LAST: u32 = 64
+
+fn Jolt.name(j: Jolt) -> str { match j { .LampOn => "lamp on", .LampOff => "lamp off", .Door => "door", .Sun => "sun" } }
+/// The scene before the change, or after it.
+fn Game.set(mut g: Game, j: Jolt, after: bool) {
+    g.clock = 1.0
+    g.dark = match j { .LampOn => !after, .LampOff => after, _ => true }
+    g.shut = j == .Door && !after
+    g.sun = if j == .Sun && after { rgb(0.42, 0.50, -0.80) } else { rgb(-0.18, 0.62, -0.80) }
+}
+/// Prints, for each change and quality, how the picture settles. "Left" is the share of the change still missing: the
+/// picture's distance from the settled one along the line from the unchanged bounce light to it, so noise cancels out.
+/// "Error" is the mean difference from the settled picture over its brightness, noise included. Then the noise of the
+/// steady picture: how far a pixel, and the mean of 16 x 16 pixels, strays over 600 frames, over the mean brightness.
+fn settle(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    let only = app.env("GI_JOLT") ?? ""
+    if only == "" || only == "carried" { carried(mut g) }
+    let marks: [u32; 13] = [1, 2, 3, 4, 5, 6, 8, 10, 12, 16, 24, 32, 64]
+    for j in [Jolt.LampOn, .LampOff, .Door, .Sun] {
+        if only != "" && only != j.name() { continue }
+        g.set(j, false)
+        g.run(.On, 200)
+        g.set(j, true)
+        // New direct light over the old bounce light: where the curve starts.
+        g.frozen = true
+        g.run(.On, 1)
+        g.frozen = false
+        let start = g.picture()
+        let seen: Vec<Vec<f32>> = []
+        let at: u32 = 0
+        for m in marks {
+            g.run(.On, m - at)
+            at = m
+            seen.push(g.picture())
+        }
+        g.run(.On, 200)
+        let still: Vec<Vec<f32>> = []
+        // Far apart, because probes remember some 200 frames: neighbours would share their errors.
+        for _i in 0..24 {
+            g.run(.On, 25)
+            still.push(g.picture())
+        }
+        let goal = average(still)
+        let line = "${j.name()}:"
+        let error = "  error %:"
+        for i in 0..seen.len() {
+            line = "${line} ${marks[i]}=${percent(left(seen[i], start, goal))}"
+            error = "${error} ${marks[i]}=${percent(compare(seen[i], goal).0)}"
+        }
+        app.log(line)
+        app.log("${error}; at the start ${percent(compare(start, goal).0)}")
+        app.log("  noise %: pixel ${percent(g.stray(still, goal, 1))} block ${percent(g.stray(still, goal, 16))}; brightness ${mean(goal)}")
+    }
+    let e = rhi.take_error()
+    if e != "" { app.log("gpu error: ${e}") }
+}
+/// A lamp that moves all the time: how far the picture lags behind the settled one, and how much it jitters from frame to
+/// frame (the second difference in time, scaled so that plain noise reads as in `stray`), both over the mean brightness.
+fn carried(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    g.clock = 1.0
+    g.run(.On, 200)
+    let last: Vec<Vec<f32>> = []
+    let jitter: f32 = 0.0
+    for i in 0..150u32 {
+        g.clock += 1.0 / 60.0
+        g.run(.On, 1)
+        if i < 126 { continue }
+        last.push(g.picture())
+        let n = last.len()
+        if n < 3 { continue }
+        let sum: f64 = 0.0
+        for k in 0..last[0].len() { sum += (std.f32.min(last[n - 1][k], 4.0) - 2.0 * std.f32.min(last[n - 2][k], 4.0) + std.f32.min(last[n - 3][k], 4.0)).abs().to_f64() }
+        jitter += (sum / last[0].len().to_f64()).to_f32() / 2.449 / 22.0
+    }
+    g.run(.On, 400)
+    let goal = g.picture()
+    app.log("carried: lag ${percent(compare(last[last.len() - 1], goal).0)} %, jitter ${percent(jitter / mean(goal))} %")
+}
+fn percent(x: f32) -> f32 { (x * 1000.0).round() / 10.0 }
+fn average(p: [Vec<f32>]) -> Vec<f32> {
+    let out: Vec<f32> = Vec.filled(p[0].len(), 0.0f32)
+    for a in p { for i in 0..out.len() { out[i] += a[i] / p.len().to_f32() } }
+    out
+}
+fn left(now: [f32], start: [f32], goal: [f32]) -> f32 {
+    let (a, b) = (0.0f64, 0.0f64)
+    for i in 0..now.len() {
+        // Overexposed pixels would drown the rest.
+        let d = std.f32.min(start[i], 4.0) - std.f32.min(goal[i], 4.0)
+        a += (d * (std.f32.min(now[i], 4.0) - std.f32.min(goal[i], 4.0))).to_f64()
+        b += (d * d).to_f64()
+    }
+    (a / b).to_f32()
+}
+/// Root mean square over time of the means of `size` x `size` pixels, less that of `goal`, over the mean brightness.
+fn Game.stray(g: Game, p: [Vec<f32>], goal: [f32], size: u64) -> f32 {
+    let (w, h) = (g.frame.w.to_u64(), g.frame.h.to_u64())
+    let (sum, n) = (0.0f64, 0.0f64)
+    for a in p { for y in 0..h / size { for x in 0..w / size {
+        let d: f32 = 0.0
+        for v in 0..size { for u in 0..size { for k in 0..3u64 {
+            let i = ((y * size + v) * w + x * size + u) * 3 + k
+            d += std.f32.min(a[i], 4.0) - std.f32.min(goal[i], 4.0)
+        } } }
+        d /= (size * size * 3).to_f32()
+        sum += (d * d).to_f64()
+        n += 1.0
+    } } }
+    (sum / n).to_f32().sqrt() / mean(goal)
+}

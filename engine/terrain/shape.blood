@@ -10,6 +10,12 @@ struct Work {
     h: Vec<f32>
     /// Beds cut by a `Rivers` step.
     rivers: Vec<Stream> = []
+    /// Ground levelled by `Flatten` and `Road` steps, 0..255; empty until there is some.
+    calm: Vec<u8> = []
+}
+fn Work.keep_calm(mut w: Work, i: u64, k: f32) {
+    if w.calm.len() == 0 { w.calm = Vec.filled(w.h.len(), 0u8) }
+    w.calm[i] = std.num.max(w.calm[i], (sat(k) * 255.0).to_u8())
 }
 /// A step that decides each height from its place, the height there and the seed.
 trait Shape { fn at(k: Self, x: f32, z: f32, h: f32, seed: u32) -> f32; }
@@ -88,7 +94,11 @@ impl Shape for IslandAt {
         let d = std.f32.sqrt(px * px + pz * pz) + fbm(px * 1.6, pz * 1.6, seed, 6, 0.5) * 0.55 * k.rough
         let land = 1.0 - smooth(0.45, 1.0, d)
         let rim = 1.0 - smooth(0.7, 1.35, d)
-        sea - k.depth + rim * (k.depth + 1.0) + land * (k.height + std.f32.max(h, 0.0))
+        let base_h = sea - k.depth + rim * (k.depth + 1.0)
+        if !k.join { return base_h + land * (k.height + std.f32.max(h, 0.0)) }
+        // Relief of its own: what earlier steps drew here is sea floor by now.
+        let hills = fbm(px * 2.2 + 5.0, pz * 2.2, seed + 40, 5, 0.5) * k.rough
+        std.f32.max(h, base_h + land * k.height * (1.0 + 0.9 * hills))
     }
 }
 /// 0 on the floor of a gorge `width` wide, 1 on the rim, with cliffs between.
@@ -101,9 +111,12 @@ fn gorge(d: f32, width: f32) -> f32 {
 impl Shape for CanyonAt {
     fn at(i: CanyonAt, x: f32, z: f32, h: f32, base: u32) -> f32 {
         let k = i.k
+        let (dx, dz) = (x - k.x, z - k.z)
+        let ends = if k.reach > 0.0 { smooth(k.reach * 0.75, k.reach, std.f32.sqrt(dx * dx + dz * dz)) } else { 0.0 }
+        if ends >= 1.0 { return h }
         let seed = base + 630
         let (c, s) = turn(k.angle)
-        let (along, side) = (x * c + z * s, -x * s + z * c)
+        let (along, side) = (dx * c + dz * s, -dx * s + dz * c)
         let rough = fbm(x / 160.0, z / 160.0, seed + 5, 5, 0.55)
         let bend = fbm(along / k.scale * 0.8, 0.3, seed, 3, 0.5) * k.scale * 0.55
         let river = (side - bend).abs() * (1.0 + 0.3 * rough) + rough * k.width * 0.1
@@ -114,7 +127,7 @@ impl Shape for CanyonAt {
         let main = 1.0 - gorge(river, k.width)
         let arm = (1.0 - gorge(line, k.width * 0.45 * (1.0 - 0.6 * reach))) * (1.0 - reach) * 0.92
         let bed = i.mean - k.depth + along * 0.012 + rough * 2.0
-        lerp(lerp(h, bed + reach * k.depth * 0.7, arm), bed, main)
+        lerp(lerp(lerp(h, bed + reach * k.depth * 0.7, arm), bed, main), h, ends)
     }
 }
 impl Shape for Dunes {
@@ -195,6 +208,11 @@ fn Work.flatten(mut w: Work, k: Flatten) needs { std.tasks.Tasks } {
         y = sum / count
     }
     w.each(Flatten { height: y, ..k }, 0)
+    for i in 0..w.h.len() {
+        let (dx, dz) = ((i % w.n.to_u64()).to_f32() * w.cell - w.half - k.x, (i / w.n.to_u64()).to_f32() * w.cell - w.half - k.z)
+        let d = std.f32.sqrt(dx * dx + dz * dz)
+        if d < k.radius + k.blend { w.keep_calm(i, 1.0 - smooth(k.radius, k.radius + k.blend, d)) }
+    }
 }
 impl Shape for Flatten {
     fn at(k: Flatten, x: f32, z: f32, h: f32, base: u32) -> f32 { lerp(k.height, h, smooth(k.radius, k.radius + k.blend, std.f32.sqrt((x - k.x) * (x - k.x) + (z - k.z) * (z - k.z)))) }
@@ -234,8 +252,9 @@ impl Shape for ShoreAt {
 }
 /// One place on a bed: position, height of its middle, half its width.
 @derive(Copy) struct Spot { x: f32, z: f32, y: f32, half: f32 }
-/// Presses a bed through the ground: level across `half`, bowl-shaped by `bowl` metres, eased out over `blend`.
-fn Work.press(mut w: Work, line: [Spot], blend: f32, bowl: f32) {
+/// Presses a bed through the ground: level across `half`, bowl-shaped by `bowl` metres, eased out over `blend`. `calm`
+/// beds keep level in fine tiles too.
+fn Work.press(mut w: Work, line: [Spot], blend: f32, bowl: f32, calm: bool) {
     if line.len() < 2 { return }
     let n = w.n.to_i32()
     let far: Vec<f32> = Vec.filled(w.h.len(), std.f32.INFINITY)
@@ -266,7 +285,11 @@ fn Work.press(mut w: Work, line: [Spot], blend: f32, bowl: f32) {
             }
         }
     }
-    for c in 0..far.len() { if far[c] < 2.0 { w.h[c] = lerp(bed[c], w.h[c], smooth(1.0, 2.0, far[c])) } }
+    for c in 0..far.len() { if far[c] < 2.0 {
+        let k = smooth(1.0, 2.0, far[c])
+        w.h[c] = lerp(bed[c], w.h[c], k)
+        if calm { w.keep_calm(c, 1.0 - k) }
+    } }
 }
 fn Work.height(w: Work, x: f32, z: f32) -> f32 {
     let m = (w.n - 1).to_f32()
@@ -293,13 +316,18 @@ fn Work.road(mut w: Work, k: Road) {
     let gap = std.f32.max(w.cell, 1.0)
     let line: Vec<Spot> = [Spot { x: p.0, z: p.1, y: w.height(p.0, p.1), half: k.width * 0.5 } for p in follow(k.path, gap)]
     let n = line.len()
+    if k.grade <= 0.0 {
+        let sum: f32 = 0.0
+        for s in line { sum += s.y }
+        for s in mut line { s.y = sum / n.to_f32() }
+    }
     // Average along the way, then never climb faster than the grade allows.
     for _p in 0..30 { for i in 1..n - 1 { line[i].y = (line[i - 1].y + line[i].y * 2.0 + line[i + 1].y) * 0.25 } }
     for _p in 0..3 {
         for i in 1..n { line[i].y = std.f32.clamp(line[i].y, line[i - 1].y - k.grade * gap, line[i - 1].y + k.grade * gap) }
         for i in 1..n { line[n - 1 - i].y = std.f32.clamp(line[n - 1 - i].y, line[n - i].y - k.grade * gap, line[n - i].y + k.grade * gap) }
     }
-    w.press(line, k.blend, 0.0)
+    w.press(line, k.blend, 0.0, true)
 }
 fn Work.river(mut w: Work, k: River) {
     let line: Vec<Spot> = [Spot { x: p.0, z: p.1, y: w.height(p.0, p.1), half: k.width * 0.5 } for p in follow(k.path, std.f32.max(w.cell, 1.0))]
@@ -308,6 +336,6 @@ fn Work.river(mut w: Work, k: River) {
     for i in 1..line.len() { line[i].y = std.f32.min(line[i].y, line[i - 1].y) }
     let points: Vec<RiverPoint> = [RiverPoint { x: s.x, z: s.z, y: s.y - k.depth * 0.35, width: k.width, discharge: k.width * k.depth * 0.6 } for s in line]
     for s in mut line { s.y -= k.depth }
-    w.press(line, k.blend, k.depth)
+    w.press(line, k.blend, k.depth, false)
     w.rivers.push(Stream { points })
 }

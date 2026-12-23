@@ -30,13 +30,19 @@ Run every command below from the checkout. Read its `AGENTS.md` once: it holds t
 ## 2. From an idea to a tested game
 
 ```sh
-tools/bones new my_game                              # games/my_game: lit, driveable, observable
+tools/bones new my_game --kind third                 # games/my_game: a small complete game with menus, sound, goals, tools
+tools/bones assets search "something to sit on"      # ready models, materials, effects and sounds, before you make your own
 tools/bones check                                    # after every edit: file, line, reason, fix
 tools/bones screenshot my_game --play "hold W 1s"    # then open the picture and judge it (section 5)
 tools/bones playtest my_game                         # plays to your goals; reports bugs with picture and replay
 tools/bones screenshot my_game --web                 # the browser build must look the same
 tools/bones profile my_game
+tools/bones preflight my_game                        # everything at once, before you show it
 ```
+
+**Start from the nearest kind**, then change it: `first` person, `third` person, `side`-scroller, `top` view, `boat`, `flight`, `race`, `tiles` (isometric 2D), `click` (mouse), `coop` (two over the network).
+They stand on `engine/kit`, which holds the window, camera, input, menus and sound, and most keep their world in `assets/NAME.scene`, which the running game follows. Without `--kind` you get the starter: a landscape and a
+walking hero. `tools/bones guide` lists short guides by topic; `docs/RECIPES.md` has 27 snippets for common wishes.
 
 Your first Bones game? The checkout's `docs/FIRST_GAME.md` builds a complete one in five steps, and `games/first_game` is the result: rules with tests, sky, effects, sound, HUD, a win and a loss, without threads.
 
@@ -73,6 +79,7 @@ game when yours needs more than the starter.
 
 | Need | Package |
 | --- | --- |
+| A whole small game: window, camera, input, menus, heroes, levels | `kit` |
 | Meshes, light, shadows, materials, post effects | `gfx`, `geo` |
 | Any object, from a text recipe | `model` |
 | Surfaces from words | `mat` |
@@ -82,6 +89,8 @@ game when yours needs more than the starter.
 | Particle effects from words | `vfx` |
 | A finished valley to walk in, with a hero | `stage` |
 | Landscapes · forests and grass · villages · cities | `terrain` · `foliage` · `town` · `city` |
+| A house from a drawing of its floor plan | `floorplan`, `plans` |
+| A whole planet, from orbit to the ground | `globe` |
 | Sea, rivers, lakes, floating things | `water` |
 | Liquid, sand, smoke, fire you can pour | `fluid` |
 | Rigid bodies, joints, a walking character | `phys` |
@@ -95,9 +104,11 @@ game when yours needs more than the starter.
 | Menus, bars, text, touch controls | `ui` |
 | A 2D game | `sprite` |
 | Cameras, cutscenes, films | `seq` |
+| Playing a film's sounds, voices, clips and effects | `theatre` |
 | A level as text | `scene` |
 | Files: models, pictures, packs | `asset`, `gltf` |
 | Two or more players | `net` |
+| Experimental, native only: shadows and reflections traced by the graphics card | `rays` |
 
 [references/packages.md](references/packages.md) has the dependency line and the smallest working code for each. The package's `engine/NAME/README.md` has its numbers and limits, and `games/NAME_demo` a
 working scene. Never guess a signature: `tools/bones docs gfx.Batch`.
@@ -135,14 +146,15 @@ node tools/web-shot.mjs my_game build/web.png                         # must rep
 tools/pack.sh my_game "My Game"                                       # an app, and a zip for any static host
 ```
 
-The browser build runs on one thread, or up to four where the host allows it (`references/web.md`), has no hardware ray tracing, no file system, and must be served over http or https to a browser with WebGPU. What takes 5 ms on eight cores can take 40 ms there:
+The browser build runs on one thread, or up to four where the host allows it (`references/web.md`), has no hardware ray tracing and no file system, and must be served over http or https to a browser with WebGPU. What takes 5 ms on eight cores can take 40 ms there:
 do heavy generation once at start, or bake it. Details and hosting: [references/web.md](references/web.md).
 
 ## 8. What the engine cannot do
 
 Say this to the user early instead of working around it in silence:
 - Games run on macOS on Apple silicon, on Linux with NVIDIA cards (Vulkan, tried without a window so far) and in Chromium. Windows has no build yet. No consoles, no phone apps; phone browsers are untested.
-- No speech synthesis and no lip-sync from recordings. No hardware ray tracing. No visual editor.
+- Voices are babble: actors speak a text with its melody and moving lips, but no clear words. No lip-sync from recordings. No visual editor.
+- Hardware ray tracing is experimental and native only, and needs a graphics library that you build yourself (`docs/RAY_TRACING.md`). No browser has it.
 - `net` needs a relay you run yourself for play across the internet. There are no accounts, matchmaking or stores.
 - Generated people are stylised, not realistic. `describe` functions follow fixed rules and skip words they do not know: read what they say they understood.
 - Package limits are at the end of each README. Check them before promising a feature.

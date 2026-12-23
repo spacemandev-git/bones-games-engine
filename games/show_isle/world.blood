@@ -1,7 +1,11 @@
 /// Where everything stands, built a piece at a time so that the page never freezes.
 namespace show_isle
 
-@derive(Copy) struct Solid { x: f32, z: f32, r: f32, y: f32 }
+/// What nobody walks through. What hides the hero from the camera has a height, `tall`, and half a width, `wide`; `crown` is
+/// the height of a tree with a round crown.
+@derive(Copy) struct Solid { x: f32, z: f32, r: f32, y: f32, tall: f32 = 0.0, wide: f32 = 0.0, crown: f32 = 0.0, crown_x: f32 = 0.0, crown_z: f32 = 0.0 }
+/// Height of each kind of tree. The last two are pines.
+const TREES: [f32; 7] = [5.0, 4.4, 5.6, 4.6, 6.0, 6.4, 4.6]
 @derive(Copy) struct Bell { at: math.Vec3, isle: u64, yaw: f32, rung: f32 = -1.0, swing: f32 = 0.0, speed: f32 = 0.0 }
 @derive(Copy) struct Seed { at: math.Vec3, got: f32 = -1.0 }
 @derive(Copy, Eq) enum Job { Sell, Sweep, Hang, Pick, Herd, Fish, Rest, Fly, Carry, Greet }
@@ -38,6 +42,9 @@ struct World {
     glim: u64 = 0
     petal: u64 = 0
     trees: Vec<u64> = []
+    leans: Vec<math.Vec3> = []
+    /// What only the camera minds: washing on the line.
+    veils: Vec<Solid> = []
     /// Next piece to build.
     step: u32 = 0
 }
@@ -107,9 +114,40 @@ fn World.scatter(w: World, mut p: Paint, i: u64, form: u64, n: u32, seed: u32, l
         if drift && !landing && w.free(i, x, z, 0.6, room) { p.put(form, turned(w.ground(i, x, z), yaw, s), k) }
     }
 }
+/// How far one gets from `a` towards `b`, 0..1, before this stands in the way.
+fn Solid.clear(s: Solid, a: math.Vec3, b: math.Vec3) -> f32 {
+    let way = b.sub(a)
+    // A house as a round tower, the leaves as a ball, flatter than wide, with some air for the lens.
+    let ball = s.crown > 0.0
+    let o = if ball { v3(a.x - s.crown_x, (a.y - s.y - 0.67 * s.crown) * 1.35, a.z - s.crown_z) } else { v3(a.x - s.x, 0.0, a.z - s.z) }
+    let d = v3(way.x, if ball { way.y * 1.35 } else { 0.0 }, way.z)
+    // Whoever leans on the wall or stands under the leaves is just outside.
+    let r = std.f32.min(if ball { 0.47 * s.crown + 0.2 } else { s.wide }, o.length() - 0.05)
+    let (e, f, g) = (d.dot(d), o.dot(d), o.dot(o) - r * r)
+    let root = f * f - e * g
+    if e < 0.0001 || g <= 0.0 || f >= 0.0 || root <= 0.0 { return 1.0 }
+    let t = (-f - root.sqrt()) / e
+    if t < 1.0 && (ball || a.y + way.y * t < s.y + s.tall) { t } else { 1.0 }
+}
+/// How much of the way from `a` to `b`, 0..1, no house, mill or tree stands in.
+fn World.clear(w: World, a: math.Vec3, b: math.Vec3) -> f32 {
+    let free: f32 = 1.0
+    for s in w.solids { if s.tall != 0.0 || s.crown != 0.0 { free = std.f32.min(free, s.clear(a, b)) } }
+    for s in w.veils { free = std.f32.min(free, s.clear(a, b)) }
+    free
+}
 fn World.plant(mut w: World, mut p: Paint, i: u64, form: u64, x: f32, z: f32, s: f32) {
     p.put(form, turned(w.ground(i, x, z), x * 3.7 + z, s), (x * 0.37).fract().abs())
-    w.solids.push(Solid { x, z, r: 0.45 * s, y: w.isles[i].height(x, z) })
+    let high: f32 = 0.0
+    let pine = false
+    let lean = math.Vec3.ZERO
+    for k in 0..w.trees.len() { if w.trees[k] == form {
+        high = TREES[k] * s
+        pine = k >= 5
+        lean = w.leans[k].scale(s)
+    } }
+    let (c, d) = ((x * 3.7 + z).cos(), (x * 3.7 + z).sin())
+    w.solids.push(Solid { x, z, crown_x: x + lean.x * c + lean.z * d, crown_z: z - lean.x * d + lean.z * c, r: 0.45 * s, y: w.isles[i].height(x, z), tall: if pine { high * 0.9 } else { 0.0 }, wide: high * 0.2, crown: if pine { 0.0 } else { high } })
 }
 fn World.post(mut w: World, mut s: Shape, i: u64, x: f32, z: f32, yaw: f32) {
     let g = w.ground(i, x, z)
@@ -197,7 +235,7 @@ fn World.build(mut w: World, mut p: Paint) -> bool needs { rhi.Host } {
             s.stand(w.beacon, 0.25)
             s.beacon()
             s.pop()
-            w.solids.push(Solid { x: 12.0, z: -87.0, r: 2.6, y: w.beacon.y })
+            w.solids.push(Solid { x: 12.0, z: -87.0, r: 2.6, y: w.beacon.y, tall: 8.0, wide: 3.0 })
             w.hang_bell(mut s, FAR, 7.0, -79.0, 0.2, 0xe0604a)
             w.post(mut s, FAR, 9.4, -76.0, 1.0)
             let _ = w.fix(mut p, s)
@@ -244,7 +282,7 @@ fn World.village(mut w: World, mut p: Paint) needs { rhi.Host } {
         // Light that falls out of the windows.
         w.lamps.push(s.m.transform_point3(v3(0.0, 1.7, h.3 * 0.5 + 0.9)))
         s.pop()
-        w.solids.push(Solid { x: h.0, z: h.1, r: h.2 * 0.56, y: g.y })
+        w.solids.push(Solid { x: h.0, z: h.1, r: h.2 * 0.56, y: g.y, tall: h.4 + h.2 * 0.5, wide: h.2 * 0.7 + 0.7 })
     }
     let m = w.ground(VILLAGE, 13.0, -12.5)
     w.mill_yaw = -0.62
@@ -253,14 +291,14 @@ fn World.village(mut w: World, mut p: Paint) needs { rhi.Host } {
     w.mill = s.m.transform_point3(v3(0.62, 8.95, 2.75))
     w.lamps.push(s.m.transform_point3(v3(0.0, 2.6, 3.6)))
     s.pop()
-    w.solids.push(Solid { x: 13.0, z: -12.5, r: 2.9, y: m.y })
+    w.solids.push(Solid { x: 13.0, z: -12.5, r: 2.9, y: m.y, tall: 9.0, wide: 3.4 })
     for e in [(-5.6f32, 5.6f32, 2.5f32, 0u32), (6.4, 5.4, -2.45, 1), (7.4, -1.2, -1.35, 2)] {
         let g = w.ground(VILLAGE, e.0, e.1)
         s.stand(g, e.2)
         match e.3 { 0 => s.stall(0xe8604c, [0xf26a3a, 0xe8483c, 0xffc14a, 0x8fb64a]), 1 => s.stall(0x2f9a96, [0xffd36a, 0xf7a3b4, 0x9a5480, 0xf08a4e]), _ => s.stall(0xeeaa3c, [0xe8483c, 0x7ea84a, 0xf4e2b0, 0xc96a3c]) }
         w.lamps.push(s.m.transform_point3(v3(1.2, 1.9, 0.9)))
         s.pop()
-        w.solids.push(Solid { x: e.0, z: e.1, r: 1.35, y: g.y })
+        w.solids.push(Solid { x: e.0, z: e.1, r: 1.35, y: g.y, tall: 2.9, wide: 1.9 })
     }
     s.stand(w.ground(VILLAGE, 2.6, -2.4), 0.4)
     s.well()
@@ -272,6 +310,10 @@ fn World.village(mut w: World, mut p: Paint) needs { rhi.Host } {
     for e in [(11.2f32, 8.8f32, -0.5f32), (-17.6, -0.8, 1.9)] {
         s.stand(w.ground(VILLAGE, e.0, e.1), e.2)
         s.laundry()
+        for k in -3i32..4 {
+            let q = s.m.transform_point3(v3(k.to_f32() * 0.88, 0.0, 0.0))
+            w.veils.push(Solid { x: q.x, z: q.z, r: 0.0, y: q.y, tall: 2.4, wide: 0.6 })
+        }
         s.pop()
     }
     for e in [(-1.5f32, -5.4f32, 0.0f32), (-6.4, 11.4, 2.7), (4.6, 20.0, 3.4)] {
@@ -315,15 +357,17 @@ fn World.woods(mut w: World, mut p: Paint) needs { rhi.Host } {
     for k in 0u32..7 {
         let s = Shape { rnd: Rand { s: 31 + k * 17 } }
         match k {
-            0 => s.tree(5.0, [0x7db04a, 0x6fa24e, 0x8fbe54], 0xe8483c)
-            1 => s.tree(4.4, [0x8fb84e, 0x78a84a, 0x9cc65a], 0xf0883a)
-            2 => s.tree(5.6, [0xf4a4b0, 0xf6aeb8, 0xf19aaa, 0xf8b8bf], 0)
-            3 => s.tree(4.6, [0xf8bcc0, 0xf6b0b8, 0xfac8c8], 0)
-            4 => s.tree(6.0, [0xf0a050, 0xe88a48, 0xf6b45e], 0)
-            5 => s.pine(6.4)
-            _ => s.pine(4.6)
+            0 => s.tree(TREES[0], [0x7db04a, 0x6fa24e, 0x8fbe54], 0xe8483c)
+            1 => s.tree(TREES[1], [0x8fb84e, 0x78a84a, 0x9cc65a], 0xf0883a)
+            2 => s.tree(TREES[2], [0xf4a4b0, 0xf6aeb8, 0xf19aaa, 0xf8b8bf], 0)
+            3 => s.tree(TREES[3], [0xf8bcc0, 0xf6b0b8, 0xfac8c8], 0)
+            4 => s.tree(TREES[4], [0xf0a050, 0xe88a48, 0xf6b45e], 0)
+            5 => s.pine(TREES[5])
+            _ => s.pine(TREES[6])
         }
+        let lean = s.lean
         add[k.to_u64()] = p.add(s, true)
+        w.leans.push(lean)
         w.trees.push(add[k.to_u64()])
     }
     for e in [(4.2f32, 14.6f32, 2u64, 1.0f32), (12.6, 14.4, 3, 1.0), (-19.2, -4.8, 2, 1.05), (-9.0, -15.6, 3, 1.1), (3.6, -17.6, 4, 0.95), (9.4, 19.0, 4, 0.9), (21.4, -8.4, 3, 1.0), (19.6, 10.2, 2, 0.9), (-2.0, 22.6, 3, 0.8), (6.6, -21.6, 5, 0.9), (-14.2, -15.8, 5, 1.0), (-3.4, -21.8, 6, 1.0)] { w.plant(mut p, VILLAGE, add[e.2], e.0, e.1, e.3) }

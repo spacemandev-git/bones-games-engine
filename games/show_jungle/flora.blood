@@ -28,28 +28,39 @@ const CANE: u32 = 23
 pub const KINDS: u32 = 24
 
 @derive(Copy) struct Texel { c: math.Vec3, a: f32, nx: f32 = 0.0, ny: f32 = 0.0 }
-/// Paints a picture from a formula over u, v in 0..1. The formula is also given the row at v of each leaf in `arts`.
-fn picture(arts: [LeafArt], f: |[Row], f32, f32| -> Texel from {}) -> (geo.Image, geo.Image) {
+/// What a plant's picture shows. Data and no function, because threads may only share data.
+@derive(Copy) enum Art { Bark(BarkArt), One(LeafArt), Two(LeafArt, LeafArt) }
+/// One row of it, v from 0 to 1.
+enum ArtRow { Bark(BarkArt, f32), One(Row), Two(Row, Row) }
+fn Art.row(a: Art, v: f32) -> ArtRow { match a { .Bark(b) => .Bark(b, v), .One(l) => .One(l.row(v)), .Two(l, m) => .Two(l.row(v), m.row(v)) } }
+fn ArtRow.at(r: ArtRow, u: f32) -> Texel { match r { .Bark(b, v) => b.at(u, v), .One(l) => l.at(u), .Two(l, m) => if u < 0.5 { l.at(u * 2.0) } else { m.at(u * 2.0 - 1.0) } } }
+fn picture(art: Art) -> (geo.Image, geo.Image) needs { std.tasks.Tasks } {
     let n = foliage.PICTURE.to_u64()
-    let a: Vec<u8> = Vec.filled(n * n * 4, 255u8)
-    let b: Vec<u8> = Vec.filled(n * n * 4, 255u8)
+    // Colour and normal of a pixel side by side, so that threads can share the rows.
+    let both: Vec<u8> = Vec.filled(n * n * 8, 255u8)
     // Close to sRGB.
     let light = geo.Steps.new { x => (sat(x).sqrt().pow(0.909) * 255.0).to_u8() }
-    for y in 0..n {
+    par.chunks(mut both, n * 8) { y, mut o =>
         let v = (y.to_f32() + 0.5) / n.to_f32()
-        let rows = [l.row(v) for l in arts]
+        let row = art.row(v)
         for x in 0..n {
-            let t = f(rows, (x.to_f32() + 0.5) / n.to_f32(), v)
-            let i = (y * n + x) * 4
-            a[i] = light.of(t.c.x)
-            a[i + 1] = light.of(t.c.y)
-            a[i + 2] = light.of(t.c.z)
-            a[i + 3] = (sat(t.a) * 255.0).to_u8()
-            b[i] = (sat(t.nx * 0.5 + 0.5) * 255.0).to_u8()
-            b[i + 1] = (sat(t.ny * 0.5 + 0.5) * 255.0).to_u8()
-            b[i + 2] = (std.f32.max(1.0 - t.nx * t.nx - t.ny * t.ny, 0.1).sqrt() * 127.0 + 128.0).to_u8()
+            let t = row.at((x.to_f32() + 0.5) / n.to_f32())
+            let i = x * 8
+            o[i] = light.of(t.c.x)
+            o[i + 1] = light.of(t.c.y)
+            o[i + 2] = light.of(t.c.z)
+            o[i + 3] = (sat(t.a) * 255.0).to_u8()
+            o[i + 4] = (sat(t.nx * 0.5 + 0.5) * 255.0).to_u8()
+            o[i + 5] = (sat(t.ny * 0.5 + 0.5) * 255.0).to_u8()
+            o[i + 6] = (std.f32.max(1.0 - t.nx * t.nx - t.ny * t.ny, 0.1).sqrt() * 127.0 + 128.0).to_u8()
         }
     }
+    let a: Vec<u8> = Vec.filled(n * n * 4, 255u8)
+    let b: Vec<u8> = Vec.filled(n * n * 4, 255u8)
+    for i in 0..n * n { for k in 0..4u64 {
+        a[i * 4 + k] = both[i * 8 + k]
+        b[i * 4 + k] = both[i * 8 + 4 + k]
+    } }
     (geo.Image { w: foliage.PICTURE, h: foliage.PICTURE, pixels: a }, geo.Image { w: foliage.PICTURE, h: foliage.PICTURE, srgb: false, pixels: b })
 }
 @derive(Copy, Eq) enum Outline { Paddle, Heart, Strap, Round, Petal }
@@ -119,15 +130,15 @@ fn bark_high(u: f32, v: f32, seed: f32) -> f32 {
     sat(1.1 - r * r * 0.9) * 0.75 + noise(v3(x * 40.0, y * 24.0, seed)) * 0.25
 }
 /// Old bark with ridges and moss, for everything that has a trunk.
-fn bark_art(seed: f32, a: math.Vec3, b: math.Vec3, moss: f32) -> (geo.Image, geo.Image) {
-    picture([]) { _rows, u, v =>
-        let (x, y) = (1.0 - (u * 2.0 - 1.0).abs(), 1.0 - (v * 2.0 - 1.0).abs())
-        let h = bark_high(u, v, seed)
-        let e = 0.003f32
-        let m = sat((noise(v3(x * 3.0, y * 4.0, seed + 5.0)) * 0.6 + noise(v3(x * 14.0, y * 15.0, seed + 6.0)) * 0.4 - 0.52 + moss * 0.25) * 7.0) * moss
-        let c = b.lerp(a, h).lerp(v3(0.045, 0.080, 0.012).scale(0.6 + 0.9 * noise(v3(x * 60.0, y * 60.0, seed))), m)
-        Texel { c, a: 1.0, nx: ((bark_high(u - e, v, seed) - h) * 3.0).clamp(-0.7, 0.7), ny: ((bark_high(u, v - e, seed) - h) * 3.0).clamp(-0.7, 0.7) }
-    }
+@derive(Copy) struct BarkArt { seed: f32, a: math.Vec3, b: math.Vec3, moss: f32 }
+fn BarkArt.at(k: BarkArt, u: f32, v: f32) -> Texel {
+    let seed = k.seed
+    let (x, y) = (1.0 - (u * 2.0 - 1.0).abs(), 1.0 - (v * 2.0 - 1.0).abs())
+    let h = bark_high(u, v, seed)
+    let e = 0.003f32
+    let m = sat((noise(v3(x * 3.0, y * 4.0, seed + 5.0)) * 0.6 + noise(v3(x * 14.0, y * 15.0, seed + 6.0)) * 0.4 - 0.52 + k.moss * 0.25) * 7.0) * k.moss
+    let c = k.b.lerp(k.a, h).lerp(v3(0.045, 0.080, 0.012).scale(0.6 + 0.9 * noise(v3(x * 60.0, y * 60.0, seed))), m)
+    Texel { c, a: 1.0, nx: ((bark_high(u - e, v, seed) - h) * 3.0).clamp(-0.7, 0.7), ny: ((bark_high(u, v - e, seed) - h) * 3.0).clamp(-0.7, 0.7) }
 }
 
 /// Builds the meshes of one level of detail.
@@ -285,16 +296,16 @@ fn buttress(mut p: foliage.Plant, r: f32, seed: u32) {
 }
 
 /// Grown by its recipe; `moss` above 0 also gives it old bark.
-fn plain(r: foliage.Recipe, moss: f32) -> foliage.Plant {
+fn plain(r: foliage.Recipe, moss: f32) -> foliage.Plant needs { std.tasks.Tasks } {
     if moss <= 0.0 { return foliage.grow(r) }
-    foliage.grow_in(r, .Some(bark_art(r.seed.to_f32() * 3.0, r.bark.color, r.bark.color2, moss)))
+    foliage.grow_in(r, .Some(picture(.Bark(BarkArt { seed: r.seed.to_f32() * 3.0, a: r.bark.color, b: r.bark.color2, moss }))))
 }
 fn stem(c: math.Vec3, through: f32, gloss: f32, stiff: f32) -> foliage.Recipe { foliage.Recipe { leaf: foliage.Leaf { color: c, through }, gloss, stiff, height: 1.0, reach: 0.8 } }
-fn one(l: LeafArt) -> (geo.Image, geo.Image) { picture([l]) { rows, u, _v => rows[0].at(u) } }
+fn one(l: LeafArt) -> (geo.Image, geo.Image) needs { std.tasks.Tasks } { picture(.One(l)) }
 /// Two leaves side by side.
-fn two(a: LeafArt, b: LeafArt) -> (geo.Image, geo.Image) { picture([a, b]) { rows, u, _v => if u < 0.5 { rows[0].at(u * 2.0) } else { rows[1].at(u * 2.0 - 1.0) } } }
+fn two(a: LeafArt, b: LeafArt) -> (geo.Image, geo.Image) needs { std.tasks.Tasks } { picture(.Two(a, b)) }
 /// Everything that grows, one kind per call, so that a loading screen can breathe between them.
-pub fn plant_kind(k: u32) -> foliage.Plant {
+pub fn plant_kind(k: u32) -> foliage.Plant needs { std.tasks.Tasks } {
     let old = foliage.Bark { style: .Smooth, color: green(0.17, 0.145, 0.105), color2: green(0.065, 0.058, 0.036), scale: 2.0 }
     let dark = green(0.028, 0.085, 0.018)
     let fresh = green(0.085, 0.185, 0.022)
@@ -346,7 +357,7 @@ pub fn plant_kind(k: u32) -> foliage.Plant {
 @derive(Copy) struct Hang { x: f32, z: f32, len: f32, bow: f32, tall: f32 }
 fn Hang.at(h: Hang, t: f32) -> math.Vec3 { v3(h.x + h.bow * (t * 3.1).sin() * 0.5 + 0.08 * (t * 13.0 + h.x * 9.0).sin(), h.tall - h.len * t, 0.10 + h.z * (t * 2.0).min(1.0) + 0.06 * (t * 9.0 + h.x).cos()) }
 /// The kinds whose leaves are shaped one by one.
-fn broad(k: u32, dark: math.Vec3, fresh: math.Vec3) -> foliage.Plant {
+fn broad(k: u32, dark: math.Vec3, fresh: math.Vec3) -> foliage.Plant needs { std.tasks.Tasks } {
     // Leaves and stems only.
     let bark = foliage.blank()
     match k {
@@ -521,6 +532,6 @@ fn petal(mut b: Sprig, from: math.Vec3, along: math.Vec3, face: math.Vec3, len: 
 
 test "the kinds given a blank bark have none to show" {
     for k in [BANANA, HELICONIA, EAR, NEST, BROMELIAD, ORCHID, VINE, CARPET, STAR] {
-        for l in plant_kind(k).lods { assert l.parts[foliage.BARK.to_u64()].idx.len() == 0 && l.parts[foliage.LEAF.to_u64()].idx.len() > 0 }
+        for l in provide { std.tasks.PoolTasks } { plant_kind(k) }.lods { assert l.parts[foliage.BARK.to_u64()].idx.len() == 0 && l.parts[foliage.LEAF.to_u64()].idx.len() > 0 }
     }
 }

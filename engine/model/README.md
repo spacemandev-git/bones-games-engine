@@ -35,7 +35,7 @@ Measured on an M-series laptop (10 cores) that was busy with other builds, so th
 | Light bake (12 rays, 128²) | 20–390 ms; all 31 models 14 s in a browser on one thread, room included |
 | Boolean fuzz | 120 odd pairs, 3 operations each: no open edge, no wrong volume |
 | LODs of a 48k model, 3 levels | 0.26 s |
-| Gallery, 628k triangles, 1920×1080 | GPU opaque 2.6, late 0.7, post 0.2 ms at best (2–4 times that while sharing the GPU); shadows have no timer; CPU 1.1–2.1 ms |
+| Gallery, 628k triangles, 1920×1080 | 3.5 ms GPU for the whole frame on an M4 Max at full clock, 0.8 of it for the shadows of two lamps; CPU 1.1–2.1 ms |
 
 Limits: booleans want closed solids and fall back to a 3D grid (rounded edges) when exact cutting fails. UVs of a plain
 `finish` repeat, so painting details needs `atlas`; it projects along the axes, keeps no texture for skinned or glass

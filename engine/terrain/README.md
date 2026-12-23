@@ -7,6 +7,7 @@ The same recipe gives the same bits natively and in the browser (compared for ni
 let r = terrain.Recipe.describe("alpine valley with a lake and snowy peaks")?   // plain rules; r.print() is text to tune
 let r = terrain.Recipe.parse(text)?                                             // errors say what to change
 let m = terrain.build(r)?                      // m.heights is geo.Heights; m.water has rivers, lakes, sea as plain data
+                                               // for engine/water: river.line(), .widths(), .flow() and lake.ring()
 let m = terrain.build_with(r, [terrain.File { name: "alps.png", bytes }])?      // for `import`: 16-bit PNG or square raw
 
 let v = terrain.View.new(frame, m, terrain.ViewDesc {})
@@ -26,6 +27,9 @@ let v = terrain.View.of_world(frame, w, terrain.ViewDesc {})
 w.follow(x, z)                                 // each tick
 v.update_world(mut w, frame)                   // instead of update
 ```
+
+`Flatten` and `Road` ground stays level in fine tiles, and so does paint (`Map.calm`, `Map.painted`); a road with
+`grade=0` is one level strip, for a runway. `canyon x= z= reach=` keeps a canyon in one part of a large map.
 
 Steps: level slope valley noise mountains island canyon dunes terraces crater volcano erode thermal smooth flatten road
 river rivers lake shore import. Ground rules choose rock, dirt, grass, sand, snow, mud, gravel or asphalt by height,
@@ -60,6 +64,7 @@ size and load without a jump; the most that was left is a few pixels on stones f
 
 - Drainage follows brushes only when `drain` is called, and it looks at the whole map (about 0.15 s). Fine tiles are cut
   from the map as it was when they loaded.
+- When the sun moves by a quarter of a degree the far shadows follow it over eight frames, an eighth of the map in each.
 - A height edit works out far shadows and mip levels for the whole map again; its GPU time was not measured.
 - The coarse map of a world stays in memory; only the fine tiles come and go.
 - `describe` knows about a hundred words. Close-up grass is a texture; blades belong to a plant system.

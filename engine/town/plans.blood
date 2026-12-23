@@ -1,0 +1,80 @@
+namespace town
+
+/// One storey as `plans.Plan`, the plan that `floorplan` reads from drawings, criticises and builds: walls by their centre
+/// lines, openings, and the rooms under their names. The plan's x and y are the building's x and z.
+/// `town.Kit.sketch(text)?.plan(0)` makes a plan from text.
+pub fn Kit.plan(k: Kit, storey: u32) -> plans.Plan {
+    let p = plans.Plan { height: k.style.storey }
+    let runs = [r for r in k.runs() if k.cells[r.a].storey == storey]
+    for r in runs {
+        let thick = if r.b < 0 { WALL } else { PARTITION }
+        if r.side.along_x() { let _ = p.wall(r.t0, r.line, r.t1, r.line, thick) } else { let _ = p.wall(r.line, r.t0, r.line, r.t1, thick) }
+    }
+    for h in k.holes {
+        for i in 0..runs.len() {
+            if !runs[i].has(h) { continue }
+            let kind = match h.fit { .Door => plans.Kind.Door, .Window => plans.Kind.Window, .Opening => plans.Kind.Opening }
+            p.openings.push(plans.Opening { wall: i.to_u32(), at: h.at - runs[i].t0, w: h.w, kind, sill: h.sill, h: h.h })
+            break
+        }
+    }
+    let _ = p.find_rooms()
+    for c in k.cells { if c.storey == storey { let _ = p.name((c.x0 + c.x1) * 0.5, (c.z0 + c.z1) * 0.5, c.name) } }
+    p
+}
+
+/// A building from a plan, such as one read from a drawing: rooms, doors and windows where the plan has them, in a style,
+/// with furniture. A room's kind is the first word of `kitchen`, `hall`, `bedroom`… in its name; without one, the room behind
+/// the front door is a hall and the others are bedrooms. Rooms must be rectangles along the two axes. A plan whose outline
+/// is no rectangle gets a flat roof over each room.
+pub fn Kit.from_plan(name: str, p: plans.Plan, style: Style, seed: u32) -> Result<Kit, str> {
+    if p.rooms.is_empty() { return .Err("The plan has no rooms; close its walls and call `find_rooms`.") }
+    let k = Kit.new(name, style, seed)
+    let front: Vec<bool> = Vec.filled(p.rooms.len(), false)
+    for o in p.openings {
+        let (a, b) = p.beside(o)
+        if o.kind is .Door && (a < 0) != (b < 0) { front[std.num.max(a, b).to_u64()] = true }
+    }
+    let (lo, hi) = (math.Vec2 { x: 1.0e9, y: 1.0e9 }, math.Vec2 { x: -1.0e9, y: -1.0e9 })
+    let covered: f32 = 0.0
+    for i in 0..p.rooms.len() {
+        let r = p.rooms[i]
+        let (a, b) = plans.extent(r.corners)
+        if !r.holes.is_empty() || r.area() < (b.x - a.x) * (b.y - a.y) * 0.97 { return .Err("Room '${r.name}' is not a rectangle; a wall or an `Opening` across it makes two that are.") }
+        // Walls are shared, so a room reaches to their centre lines.
+        let mid = a.add(b).scale(0.5)
+        for s in r.sides {
+            if s == plans.NONE { continue }
+            let w = p.walls[s.to_u64()]
+            let d = w.dir()
+            if d.x.abs() > 0.9995 { if w.a.y < mid.y { a.y = a.y.min(w.a.y) } else { b.y = b.y.max(w.a.y) } } else if d.y.abs() > 0.9995 { if w.a.x < mid.x { a.x = a.x.min(w.a.x) } else { b.x = b.x.max(w.a.x) } } else { return .Err("Wall $s of '${r.name}' runs askew; a building of this kind needs walls along the two axes.") }
+        }
+        let kind = if front[i] { "hall" } else { "bedroom" }
+        let said = std.text.ascii_lower_str(r.name)
+        for q in ROOM_KINDS { if said.contains(q) { kind = q.clone() } }
+        let _ = k.room(r.name, kind, 0, a.x, a.y, b.x, b.y)
+        lo = lo.min(a)
+        hi = hi.max(b)
+        covered += (b.x - a.x) * (b.y - a.y)
+    }
+    for o in p.openings {
+        let (left, right) = p.beside(o)
+        if left < 0 && right < 0 { continue }
+        // The way out of the room whose side the opening is given to.
+        let n = plans.right(p.walls[o.wall.to_u64()].dir()).scale(if left >= 0 { 1.0 } else { -1.0 })
+        let side = if n.y > 0.7 { Side.South } else if n.y < -0.7 { Side.North } else if n.x > 0.0 { Side.East } else { Side.West }
+        let c = p.centre(o)
+        let fit = match o.kind { .Door => Fit.Door, .Window => Fit.Window, .Opening => Fit.Opening }
+        k.hole(Hole { room: (if left >= 0 { left } else { right }).to_u32(), side, at: if side.along_x() { c.x } else { c.y }, fit, w: o.w, h: o.h, sill: o.sill })
+    }
+    if covered > (hi.x - lo.x) * (hi.y - lo.y) * 0.99 {
+        let _ = k.roof_over([i.to_u32() for i in 0..k.cells.len()])
+    } else {
+        for i in 0..k.cells.len() {
+            let r = k.roof_over([i.to_u32()])
+            k.roofs[r.to_u64()].shape = Shape.Flat
+        }
+    }
+    k.furnish()
+    .Ok(k)
+}

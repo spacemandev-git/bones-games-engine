@@ -33,13 +33,13 @@ export function decode(b) {
   }
   return { w, h, px }
 }
-/// Opaque RGB, filtered against the row above, which suits rendered pictures.
-export function encode({ w, h, px }) {
+/// Opaque RGB, filtered against the row above, which suits rendered pictures. `plain` leaves the filter out: smaller for pictures of few colours.
+export function encode({ w, h, px }, plain) {
   const row = w * 3, z = Buffer.alloc((row + 1) * h)
-  for (let y = 0; y < h; y++) { const o = y * (row + 1); z[o] = y ? 2 : 0; for (let x = 0; x < w; x++) for (let k = 0; k < 3; k++) { const i = (y * w + x) * 4 + k; z[o + 1 + x * 3 + k] = px[i] - (y ? px[i - w * 4] : 0) } }
+  for (let y = 0; y < h; y++) { const o = y * (row + 1); const up = y && !plain; z[o] = up ? 2 : 0; for (let x = 0; x < w; x++) for (let k = 0; k < 3; k++) { const i = (y * w + x) * 4 + k; z[o + 1 + x * 3 + k] = px[i] - (up ? px[i - w * 4] : 0) } }
   const chunk = (k, d) => { const b = Buffer.alloc(12 + d.length); b.writeUInt32BE(d.length, 0); b.write(k, 4, 'latin1'); d.copy(b, 8); b.writeUInt32BE(crc32(b.subarray(4, 8 + d.length)), 8 + d.length); return b }
   const head = Buffer.alloc(13); head.writeUInt32BE(w, 0); head.writeUInt32BE(h, 4); head[8] = 8; head[9] = 2
-  return Buffer.concat([MAGIC, chunk('IHDR', head), chunk('IDAT', deflateSync(z, { level: 6 })), chunk('IEND', Buffer.alloc(0))])
+  return Buffer.concat([MAGIC, chunk('IHDR', head), chunk('IDAT', deflateSync(z, { level: plain ? 9 : 6 })), chunk('IEND', Buffer.alloc(0))])
 }
 export const load = f => { try { return decode(readFileSync(f)) } catch (e) { if (e.refusal) throw new Refusal(`${f}: ${e.message}`); throw new Refusal(`cannot read ${f}`, 'check the path') } }
 export const save = (f, im) => writeFileSync(f, encode(im))

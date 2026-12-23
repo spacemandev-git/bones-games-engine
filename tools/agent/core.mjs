@@ -60,10 +60,13 @@ export function pkg(name) {
   if (!p) throw new Refusal(`there is no package "${name}"`, `pick one of: ${all.join(', ')}`)
   return p
 }
-export const hasAgent = g => /name:\s*"agent"/.test(readFileSync(join(ROOT, 'games', g, 'package.blood'), 'utf8'))
+/// Observable: it uses engine/agent itself, or engine/kit, which does.
+export const hasAgent = g => /name:\s*"(agent|kit)"/.test(readFileSync(join(ROOT, 'games', g, 'package.blood'), 'utf8'))
 
+/// The file names a value may hold: all of it, and its parts, since a game may split a list where it likes ("a.vfx,b.vfx").
+const names = s => [s, ...s.replaceAll(ROOT + sep, '').split(/[\s,;|=]+|:(?!\/\/)/).filter(p => p && !/^[/\\]+$/.test(p))]
 /// Settings a caller may pass to a game: only names some source file asks for, so a typo is caught and nothing else gets through.
-const OURS = /^(BONES_LINK|BONES_LINK_TOKEN|BONES_LINK_IDLE|BONES_PAUSED|BONES_SHOT|BONES_SCRIPT|BONES_FRAMES|BONES_HEADLESS|BONES_SAVE|BONES_ASSETS)$/
+const OURS = /^(BONES_LINK|BONES_LINK_TOKEN|BONES_LINK_IDLE|BONES_PAUSED|BONES_SHOT|BONES_SCRIPT|BONES_FRAMES|BONES_HEADLESS|BONES_SAVE|BONES_ASSETS|BONES_LAZY)$/
 export function settings(g, env = {}) {
   if (typeof env !== 'object' || env === null || Array.isArray(env)) throw new Refusal('env must be an object of names and texts')
   const known = new Set(['BONES_SIZE'])
@@ -75,17 +78,17 @@ export function settings(g, env = {}) {
     if (!known.has(k)) throw new Refusal(`${g} reads no setting named ${k}`, `it reads: ${[...known].filter(x => !OURS.test(x)).join(', ')}`)
     const s = String(v); if (s.length > 1000 || s.includes('\0')) throw new Refusal(`the value of ${k} is too long`)
     // Many settings name a file to read or write, such as BONES_RECORD; which ones, only the game knows.
-    if (s) inside(s, ROOT, `the value of ${k}`); out[k] = s
+    if (s) for (const p of names(s)) inside(p, ROOT, `the value of ${k}`); out[k] = s
   }
   return out
 }
 
 /// A warning when other work makes timings useless, else ''.
 export const busy = () => { const l = loadavg()[0], n = availableParallelism(); return l > n ? `the machine is busy (load ${l.toFixed(0)} on ${n} cores): times are too high` : '' }
-/// The same for the graphics chip, asked before our own game starts. Only macOS tells.
+/// The same for the graphics chip, asked before our own game starts. macOS tells, and Linux with an NVIDIA card.
 export function gpuBusy() {
-  if (process.platform !== 'darwin') return ''
-  try { const n = Number(/"Device Utilization %"=(\d+)/.exec(execFileSync('ioreg', ['-r', '-d1', '-c', 'IOAccelerator'], { encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] }))?.[1]); return n > 40 ? `other programs already use ${n}% of the GPU: GPU times are too high and were not compared` : '' } catch { return '' }
+  const ask = (cmd, args) => execFileSync(cmd, args, { encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] })
+  try { const n = process.platform === 'darwin' ? Number(/"Device Utilization %"=(\d+)/.exec(ask('ioreg', ['-r', '-d1', '-c', 'IOAccelerator']))?.[1]) : Math.max(...ask('nvidia-smi', ['--query-gpu=utilization.gpu', '--format=csv,noheader,nounits']).trim().split('\n').map(Number)); return n > 40 ? `other programs already use ${n}% of the GPU: GPU times are too high and were not compared` : '' } catch { return '' }
 }
 export const alive = pid => { try { process.kill(pid, 0); return true } catch (e) { return e.code === 'EPERM' } }
 export function killGroup(pid, sig = 'SIGTERM') { try { process.kill(-pid, sig) } catch { try { process.kill(pid, sig) } catch {} } }

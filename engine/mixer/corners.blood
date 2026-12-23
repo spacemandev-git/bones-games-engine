@@ -1,0 +1,438 @@
+namespace mixer
+
+// How sound finds its way round corners. Around the listener lies a grid of points; rays given by the game tell which
+// neighbours see each other, a few per call. One shortest-path search from the ears serves all voices, and each blocked
+// voice then pulls its path tight around the real corners.
+
+/// Settings and memory of `Mixer.bend`. Change the public fields at any time.
+pub struct Corners {
+    /// Metres between grid points. Openings narrower than this may be missed: list them in `openings`.
+    pub step: f32 = 1.25
+    /// Points along each side of the grid, 8..64: it reaches `step * size / 2` metres each way.
+    pub size: u32 = 28
+    /// A second layer of points this far above the ears lets sound over walls and fences.
+    pub over: f32 = 2.5
+    /// Rays cast per call, on top of one for each placed voice that can be heard; four times as many while the
+    /// surroundings are still unknown, which takes a dozen calls after a start or a leap.
+    pub rays: u32 = 160
+    /// Middles of doors, windows and stairwells, wherever they are: sound finds them even far outside the grid.
+    pub openings: Vec<math.Vec3> = []
+    /// How strongly corners dampen: 1 as at the edge of a lone wall in the open; less where surroundings throw sound back.
+    pub shade: f32 = 0.6
+    /// A ray that answers this much or more is a wall.
+    pub wall: f32 = 0.4
+    w: i64 = 0
+    /// Per point, for each neighbour in `WAY`: 0 not asked yet, 1 open, 2 shut.
+    links: Vec<u8> = []
+    ox: i64 = 0
+    oz: i64 = 0
+    y: f32 = 0.0
+    laid: f32 = 0.0
+    /// Openings to each other, and to the eight grid points around them.
+    doors: Vec<u8> = []
+    steps: Vec<u8> = []
+    /// Links still to be asked for the first time before the usual pace is enough.
+    unknown: u64 = 0
+    dist: Vec<f32> = []
+    from: Vec<u32> = []
+    heap: Vec<(f32, u32)> = []
+    /// What the scan looks at next, and whose turn it is.
+    scan: u64 = 0
+    door_scan: u64 = 0
+    turn: u64 = 0
+    age: u32 = 0
+    left: u32 = 0
+    used: u32 = 0
+    ways: Vec<Way> = []
+}
+/// The way a voice's sound takes: up to four corners from the ear to the source.
+@derive(Copy) struct Way {
+    n: u64 = 0
+    c: [math.Vec3; 4] = [math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }; 4]
+    gen: u32 = 0
+    /// Consecutive looks that found no way.
+    lost: u32 = 0
+    /// Found only after the voice had been out of sight for a while: then it fades in slowly.
+    slow: bool = false
+}
+/// Neighbours of a point: x, z, layer. The other directions belong to the neighbour.
+const WAY: [(i64, i64, u64); 9] = [(1, 0, 0), (0, 1, 0), (1, 1, 0), (1, -1, 0), (1, 0, 1), (0, 1, 1), (1, 1, 1), (1, -1, 1), (0, 0, 2)]
+const NOWHERE: u32 = 0xffffffff
+
+fn wrap(a: i64, w: i64) -> u64 { (((a % w) + w) % w).to_u64() }
+fn Corners.cell(c: Corners, x: i64, z: i64) -> u64 { wrap(z, c.w) * c.w.to_u64() + wrap(x, c.w) }
+fn Corners.inside(c: Corners, x: i64, z: i64) -> bool { x >= c.ox && x < c.ox + c.w && z >= c.oz && z < c.oz + c.w }
+fn Corners.at(c: Corners, x: i64, z: i64, layer: u64) -> math.Vec3 { math.Vec3.new(x.to_f32() * c.laid, c.y + (if layer == 1 { c.over } else { 0.0 }), z.to_f32() * c.laid) }
+/// Where a search node is: grid points first, then openings.
+fn Corners.point(c: Corners, n: u32) -> math.Vec3 {
+    let k = n.to_u64()
+    let half = (c.w * c.w).to_u64()
+    if k >= half * 2 { return c.openings[k - half * 2] }
+    let (cell, layer) = (k % half, k / half)
+    let (sx, sz) = ((cell % c.w.to_u64()).to_i64(), (cell / c.w.to_u64()).to_i64())
+    c.at(c.ox + wrap(sx - c.ox, c.w).to_i64(), c.oz + wrap(sz - c.oz, c.w).to_i64(), layer)
+}
+/// Keeps the grid around the ears. Points stay fixed in the world, so moving only costs the rows that come in.
+fn Corners.follow(mut c: Corners, ear: math.Vec3) {
+    let w = std.num.clamp(c.size, 8u32, 64u32).to_i64()
+    let step = std.f32.max(c.step, 0.25)
+    let (ox, oz) = ((ear.x / step).floor().to_i64() - w / 2 + 1, (ear.z / step).floor().to_i64() - w / 2 + 1)
+    let n = (w * w).to_u64()
+    if w != c.w || step != c.laid || (ear.y - c.y).abs() > 6.0 || (ox - c.ox).abs() >= w || (oz - c.oz).abs() >= w {
+        c.w = w
+        c.laid = step
+        c.y = ear.y
+        c.ox = ox
+        c.oz = oz
+        c.links = Vec.filled(n * 9, 0u8)
+        c.unknown = n * 9
+        for d in mut c.steps { d = 0 }
+        return
+    }
+    // A jump or a flight of stairs lifts the grid; what was seen holds until it is asked again.
+    if (ear.y - c.y).abs() > 1.2 { c.y = ear.y }
+    while c.ox != ox {
+        let up = ox > c.ox
+        let x = if up { c.ox + w } else { c.ox - 1 }
+        c.ox += if up { 1i64 } else { -1i64 }
+        for z in 0..w { for k in 0..9u64 { c.links[c.cell(x, z) * 9 + k] = 0 } }
+    }
+    while c.oz != oz {
+        let up = oz > c.oz
+        let z = if up { c.oz + w } else { c.oz - 1 }
+        c.oz += if up { 1i64 } else { -1i64 }
+        for x in 0..w { for k in 0..9u64 { c.links[c.cell(x, z) * 9 + k] = 0 } }
+    }
+}
+/// Asks one more ray and counts it.
+@inline fn Corners.sees(mut c: Corners, a: math.Vec3, b: math.Vec3, f: |math.Vec3, math.Vec3| -> f32 from {}) -> bool {
+    c.used += 1
+    if c.left > 0 { c.left -= 1 }
+    f(a, b) < c.wall
+}
+/// Looks again at some neighbours, those never looked at first: the world may have changed, a door may have opened.
+fn Corners.survey(mut c: Corners, f: |math.Vec3, math.Vec3| -> f32 from {}) {
+    let n = c.links.len()
+    let rays = c.left
+    let looked: u64 = 0
+    while c.left > c.rays / 4 && looked < n * 2 {
+        // Most rays go to what is unknown, if there is any.
+        let old = c.unknown == 0 && c.left <= rays * 2 / 5 || looked >= n
+        let k = c.scan
+        c.scan = (c.scan + 1) % n
+        looked += 1
+        if c.unknown > 0 { c.unknown -= 1 }
+        if !old && c.links[k] != 0 { continue }
+        let (cell, way) = (k / 9, WAY[k % 9])
+        let (sx, sz) = ((cell % c.w.to_u64()).to_i64(), (cell / c.w.to_u64()).to_i64())
+        let (x, z) = (c.ox + wrap(sx - c.ox, c.w).to_i64(), c.oz + wrap(sz - c.oz, c.w).to_i64())
+        if !c.inside(x + way.0, z + way.1) {
+            c.links[k] = 0
+            continue
+        }
+        let (a, b) = if way.2 == 2 { (c.at(x, z, 0), c.at(x, z, 1)) } else { (c.at(x, z, way.2), c.at(x + way.0, z + way.1, way.2)) }
+        c.links[k] = if c.sees(a, b, f) { 1 } else { 2 }
+    }
+    let m = c.openings.len()
+    if c.doors.len() != m * m {
+        c.doors = Vec.filled(m * m, 0u8)
+        c.steps = Vec.filled(m * 8, 0u8)
+    }
+    let pairs = m * m + m * 8
+    for _ in 0..std.num.min(pairs, (c.rays / 8).to_u64()) {
+        let k = c.door_scan % pairs
+        c.door_scan = k + 1
+        if k < m * m {
+            let (i, j) = (k / m, k % m)
+            if i < j {
+                let open: u8 = if c.openings[i].sub(c.openings[j]).length() < 80.0 && c.sees(c.openings[i], c.openings[j], f) { 1 } else { 2 }
+                c.doors[i * m + j] = open
+                c.doors[j * m + i] = open
+            }
+        } else {
+            let q = k - m * m
+            let p = c.openings[q / 8]
+            let g = c.near(p, (q % 8).to_u32())
+            c.steps[q] = if g != NOWHERE && c.sees(p, c.point(g), f) { 1 } else { 2 }
+        }
+    }
+}
+/// One of the eight grid points around a place: `corner` counts x, z, layer in binary.
+fn Corners.near(c: Corners, p: math.Vec3, corner: u32) -> u32 {
+    let (x, z) = ((p.x / c.laid).floor().to_i64() + (corner & 1).to_i64(), (p.z / c.laid).floor().to_i64() + ((corner >> 1) & 1).to_i64())
+    if !c.inside(x, z) { return NOWHERE }
+    (c.cell(x, z) + (corner >> 2).to_u64() * (c.w * c.w).to_u64()).to_u32()
+}
+fn Corners.reach(mut c: Corners, n: u32, d: f32, from: u32) {
+    if d >= c.dist[n.to_u64()] { return }
+    c.dist[n.to_u64()] = d
+    c.from[n.to_u64()] = from
+    // Sift up.
+    c.heap.push((d, n))
+    let i = c.heap.len() - 1
+    while i > 0 && c.heap[(i - 1) / 2].0 > d {
+        c.heap[i] = c.heap[(i - 1) / 2]
+        i = (i - 1) / 2
+    }
+    c.heap[i] = (d, n)
+}
+fn Corners.nearest(mut c: Corners) -> (f32, u32) {
+    let top = c.heap[0]
+    let last = c.heap[c.heap.len() - 1]
+    c.heap.truncate(c.heap.len() - 1)
+    let n = c.heap.len()
+    if n == 0 { return top }
+    let i: u64 = 0
+    loop {
+        let k = i * 2 + 1
+        if k >= n { break }
+        if k + 1 < n && c.heap[k + 1].0 < c.heap[k].0 { k += 1 }
+        if c.heap[k].0 >= last.0 { break }
+        c.heap[i] = c.heap[k]
+        i = k
+    }
+    c.heap[i] = last
+    top
+}
+/// Distances from the ears to every point along open links (Dijkstra).
+fn Corners.search(mut c: Corners, ear: math.Vec3, f: |math.Vec3, math.Vec3| -> f32 from {}) {
+    let half = (c.w * c.w).to_u64()
+    let m = c.openings.len()
+    let n = half * 2 + m
+    if c.dist.len() != n {
+        c.dist = Vec.filled(n, 0.0f32)
+        c.from = Vec.filled(n, NOWHERE)
+    }
+    for i in 0..n {
+        c.dist[i] = std.f32.INFINITY
+        c.from[i] = NOWHERE
+    }
+    c.heap.clear()
+    for k in 0..8u32 {
+        let g = c.near(ear, k)
+        if g == NOWHERE { continue }
+        let p = c.point(g)
+        if c.sees(ear, p, f) { c.reach(g, p.sub(ear).length(), NOWHERE) }
+    }
+    for j in 0..m {
+        let d = c.openings[j].sub(ear).length()
+        if d < 60.0 && c.sees(ear, c.openings[j], f) { c.reach((half * 2 + j).to_u32(), d, NOWHERE) }
+    }
+    let diagonal = c.laid * 1.41421356
+    while c.heap.len() > 0 {
+        let (d, node) = c.nearest()
+        let k = node.to_u64()
+        if d > c.dist[k] { continue }
+        if k >= half * 2 {
+            let j = k - half * 2
+            for i in 0..m { if c.doors[j * m + i] == 1 { c.reach((half * 2 + i).to_u32(), d + c.openings[i].sub(c.openings[j]).length(), node) } }
+            for q in 0..8u32 { if c.steps[j * 8 + q.to_u64()] == 1 {
+                let g = c.near(c.openings[j], q)
+                if g != NOWHERE { c.reach(g, d + c.point(g).sub(c.openings[j]).length(), node) }
+            } }
+            continue
+        }
+        let (cell, layer) = (k % half, k / half)
+        let (sx, sz) = ((cell % c.w.to_u64()).to_i64(), (cell / c.w.to_u64()).to_i64())
+        let (x, z) = (c.ox + wrap(sx - c.ox, c.w).to_i64(), c.oz + wrap(sz - c.oz, c.w).to_i64())
+        for e in 0..4u64 {
+            let way = WAY[e]
+            let cost = d + (if e < 2 { c.laid } else { diagonal })
+            if c.links[cell * 9 + layer * 4 + e] == 1 { c.reach((c.cell(x + way.0, z + way.1) + layer * half).to_u32(), cost, node) }
+            if c.inside(x - way.0, z - way.1) {
+                let back = c.cell(x - way.0, z - way.1)
+                if c.links[back * 9 + layer * 4 + e] == 1 { c.reach((back + layer * half).to_u32(), cost, node) }
+            }
+        }
+        if c.links[cell * 9 + 8] == 1 { c.reach((cell + (1 - layer) * half).to_u32(), d + c.over, node) }
+        // Openings nearby.
+        for j in 0..m { if (c.openings[j].x - x.to_f32() * c.laid).abs() <= c.laid && (c.openings[j].z - z.to_f32() * c.laid).abs() <= c.laid {
+            for q in 0..8u32 { if c.steps[j * 8 + q.to_u64()] == 1 && c.near(c.openings[j], q) == node { c.reach((half * 2 + j).to_u32(), d + c.openings[j].sub(c.point(node)).length(), node) } }
+        } }
+    }
+}
+fn Way.length(w: Way, ear: math.Vec3, src: math.Vec3) -> f32 {
+    let (p, s) = (ear, 0.0f32)
+    for i in 0..w.n {
+        s += w.c[i].sub(p).length()
+        p = w.c[i]
+    }
+    s + src.sub(p).length()
+}
+fn Corners.clear(mut c: Corners, w: Way, ear: math.Vec3, src: math.Vec3, f: |math.Vec3, math.Vec3| -> f32 from {}) -> bool {
+    let p = ear
+    for i in 0..w.n {
+        if !c.sees(p, w.c[i], f) { return false }
+        p = w.c[i]
+    }
+    c.sees(p, src, f)
+}
+/// Slides `q` along the open line towards `to` for as long as it still sees `keep`. That only ever shortens the way.
+fn Corners.slide(mut c: Corners, q: math.Vec3, to: math.Vec3, keep: math.Vec3, f: |math.Vec3, math.Vec3| -> f32 from {}) -> math.Vec3 {
+    let d = to.sub(q)
+    let (good, step) = (0.0f32, 0.5f32)
+    while step * d.length() > 0.02 {
+        if c.sees(q.add(d.scale(good + step)), keep, f) { good += step }
+        step *= 0.5
+    }
+    q.add(d.scale(good))
+}
+/// Pulls a way tight like a string: every corner slides along both of its legs until it rests against the wall.
+fn Corners.tighten(mut c: Corners, mut w: Way, ear: math.Vec3, src: math.Vec3, f: |math.Vec3, math.Vec3| -> f32 from {}) {
+    for _ in 0..w.n { for i in 0..w.n {
+        let a = if i == 0 { ear } else { w.c[i - 1] }
+        let b = if i + 1 == w.n { src } else { w.c[i + 1] }
+        w.c[i] = c.slide(w.c[i], a, b, f)
+        w.c[i] = c.slide(w.c[i], b, a, f)
+    } }
+}
+/// The best way to a source that is not in sight, or none.
+fn Corners.find(mut c: Corners, ear: math.Vec3, src: math.Vec3, f: |math.Vec3, math.Vec3| -> f32 from {}) -> Option<Way> {
+    let half = (c.w * c.w).to_u64()
+    let spots: Vec<(f32, u32)> = []
+    for k in 0..8u32 {
+        let g = c.near(src, k)
+        if g != NOWHERE && c.dist[g.to_u64()] < std.f32.INFINITY { spots.push((c.dist[g.to_u64()] + c.point(g).sub(src).length(), g)) }
+    }
+    for j in 0..c.openings.len() {
+        let n = half * 2 + j
+        let d = c.openings[j].sub(src).length()
+        if d < 60.0 && c.dist[n] < std.f32.INFINITY { spots.push((c.dist[n] + d, n.to_u32())) }
+    }
+    spots.sort_by { a, b => if a.0 < b.0 { Ordering.Less } else if a.0 > b.0 { Ordering.Greater } else if a.1 < b.1 { Ordering.Less } else { Ordering.Greater } }
+    for s in spots {
+        if !c.sees(src, c.point(s.1), f) { continue }
+        // From the source back to the ear, then the other way round.
+        let line: Vec<math.Vec3> = [src]
+        let n = s.1
+        while n != NOWHERE && line.len() < 200 {
+            line.push(c.point(n))
+            n = c.from[n.to_u64()]
+        }
+        line.push(ear)
+        line.reverse()
+        // Keep only the points where the line of sight must turn.
+        let w = Way {}
+        let i: u64 = 0
+        loop {
+            let j = line.len() - 1
+            // Far points first, in coarser steps the longer the way is.
+            while j > i + 1 && !c.sees(line[i], line[j], f) { j -= 1 + (j - i) / 12 }
+            i = std.num.max(j, i + 1)
+            if i >= line.len() - 1 { break }
+            if w.n == 4 { return .None }
+            w.c[w.n] = line[i]
+            w.n += 1
+        }
+        if w.n == 0 { return .None }
+        c.tighten(mut w, ear, src, f)
+        return .Some(w)
+    }
+    .None
+}
+/// Loss in decibels at a frequency for a detour of `extra` metres: Maekawa's chart, 10 log (3 + 20 N), with its 3 made 1
+/// so that nothing jumps when the source just goes out of sight.
+fn detour_db(extra: f32, hz: f32) -> f32 { 10.0 * std.f32.log10(1.0 + 40.0 * std.f32.max(extra, 0.0) * hz / SOUND_SPEED) }
+/// Gain and low-pass cutoff of a detour: its loss at 250 Hz, and what 4 kHz loses beyond that.
+fn detour(extra: f32, shade: f32) -> (f32, f32) {
+    let low = detour_db(extra, 250.0) * shade
+    let more = std.f32.max(detour_db(extra, 4000.0) * shade - low, 0.01)
+    (db(-low), 4000.0 / (db(more) - 1.0).sqrt())
+}
+
+/// Like `occlude`, but sound also bends round corners and over walls: a blocked voice is heard from the corner or doorway
+/// its sound comes through, at the length of that way, later and duller the sharper it must turn. Use it instead of
+/// `occlude`, with the same function: `f(from, to)` returns 0 for a clear line .. 1 for a thick wall. Call it once a frame,
+/// after starting sounds and before `pump`. It casts a ray per audible voice and at most about `corners.rays` more.
+pub fn Mixer.bend(mut m: Mixer, f: |math.Vec3, math.Vec3| -> f32 from {}) {
+    let ear = m.listener.pos
+    let c = std.mem.replace(mut m.corners, Corners {})
+    c.follow(ear)
+    if c.ways.len() != SLOTS { c.ways = Vec.filled(SLOTS, Way {}) }
+    c.used = 0
+    c.left = std.num.max(c.rays, 32u32) * (if c.unknown > 0 { 4 } else { 1 })
+    c.survey(f)
+    if c.age % 4 == 0 || c.dist.is_empty() { c.search(ear, f) }
+    c.age += 1
+    // New voices first, so that they start in the right place; then the others by turns while rays are left.
+    let first = c.turn
+    for pass in 0..2u64 { for k in 0..SLOTS {
+        let i = if pass == 0 { k } else { (first + k) % SLOTS }
+        let s = m.slots[i]
+        if !s.on || !s.placed || s.live <= 0.0 || (pass == 0) != s.fresh { continue }
+        let w = c.ways[i]
+        if w.gen != s.gen { w = Way { gen: s.gen } }
+        let (at, wide) = s.place.nearest(ear)
+        let block = f(ear, at).clamp(0.0, 1.0)
+        c.used += 1
+        s.block = block
+        if block < c.wall || wide > at.sub(ear).length() || at.sub(ear).length() > s.place.far {
+            // In sight: the way shrinks to nothing by itself, as its corner lies on the straight line by then.
+            w.n = 0
+            w.lost = 0
+            w.slow = false
+        } else if s.fresh || (w.n == 0 && w.lost == 0) || c.left > 0 {
+            if pass == 1 { c.turn = (i + 1) % SLOTS }
+            let still = w.n > 0 && c.clear(w, ear, at, f)
+            if still { c.tighten(mut w, ear, at, f) }
+            // Another way must be clearly shorter, or two equal ones would take turns.
+            match c.find(ear, at, f) {
+                .Some(q) => {
+                    if !still || q.length(ear, at) < w.length(ear, at) * 0.96 - 0.05 {
+                        if w.lost > 0 && w.n == 0 && !s.fresh { w.slow = true }
+                        w.n = q.n
+                        w.c = q.c
+                    }
+                    w.lost = 0
+                }
+                .None => if !still {
+                    w.lost += 1
+                    if w.lost > 3 { w.n = 0 }
+                }
+            }
+        }
+        c.ways[i] = w
+        if s.fresh {
+            // A sound that has yet to start is late by the longer way.
+            let late = if w.n > 0 { ((w.length(ear, at) - at.sub(ear).length()) / SOUND_SPEED * SR).round() } else { 0.0 }
+            s.start = s.start + late.to_u64() - s.lag.to_u64()
+            s.lag = late
+        }
+        m.slots[i] = s
+    } }
+    m.corners = move c
+}
+/// The corners a voice's sound comes round, from the ear outwards; empty while it comes straight. For debug drawing.
+pub fn Mixer.way(m: Mixer, v: Voice) -> Vec<math.Vec3> {
+    let i = v.slot.to_u64()
+    if !m.valid(v) || m.corners.ways.len() != SLOTS || m.corners.ways[i].gen != v.gen { return [] }
+    [m.corners.ways[i].c[k] for k in 0..m.corners.ways[i].n]
+}
+/// What the ears get of a sound that comes round corners: it seems to stand at the end of its way, in the direction of the
+/// first corner.
+fn Place.hear_round(p: Place, l: Listener, head: f32, w: Way, shade: f32) -> Ears {
+    let (at, _) = p.nearest(l.pos)
+    let len = w.length(l.pos, at)
+    let dir = safe(w.c[0].sub(l.pos), l.forward)
+    let out = safe(at.sub(w.c[w.n - 1]), dir)
+    let q = p
+    q.pos = l.pos.add(dir.scale(len))
+    q.area = .Point
+    q.dir = math.Vec3.ZERO
+    q.vel = dir.scale(p.vel.dot(out))
+    let e = q.hear(l, head, 0.0)
+    let (gain, cut) = detour(len - at.sub(l.pos).length(), shade)
+    let cone = p.cone(out.scale(-1.0))
+    e.gl *= gain * cone
+    e.gr *= gain * cone
+    e.send *= (0.5 + 0.5 * gain) * (0.45 + 0.55 * cone)
+    e.cut = 1.0 / (1.0 / (e.cut * e.cut) + 1.0 / (cut * cut)).sqrt()
+    e
+}
+fn Ears.toward(a: Ears, b: Ears, k: f32) -> Ears {
+    let near = if k < 0.5 { a } else { b }
+    Ears {
+        gl: a.gl + (b.gl - a.gl) * k, gr: a.gr + (b.gr - a.gr) * k, dl: a.dl + (b.dl - a.dl) * k, dr: a.dr + (b.dr - a.dr) * k, al: a.al + (b.al - a.al) * k, ar: a.ar + (b.ar - a.ar) * k,
+        cut: a.cut + (b.cut - a.cut) * k, pitch: a.pitch + (b.pitch - a.pitch) * k, send: a.send + (b.send - a.send) * k, dist: near.dist, turn: near.turn, up: near.up, folds: near.folds,
+    }
+}

@@ -1,6 +1,9 @@
 /// Water that needs no setup: `Water.new(frame, WaterDesc {})` is an ocean. Add ground for shores, rivers and lakes as data.
 namespace water
 
+/// The GPU timer slot `water` takes unless told otherwise.
+pub const TIMER: u32 = 56
+
 /// How a body of water takes light. All colours linear.
 @derive(Copy) pub struct Look {
     /// Share of red, green, blue light lost per metre (natural log). Clear sea 0.35, 0.05, 0.03.
@@ -23,7 +26,7 @@ pub struct WaterDesc {
     pub look: Look = Look {}
     /// Cells between the eye and the first coarser ring: 80 light, 110 good, 160 fine.
     pub detail: f32 = 110.0
-    /// Mirrors nearby things in the water. Costs about 2 ms at 1080p; without it water mirrors the sky alone.
+    /// Mirrors things on screen in the water. Costs most where much stands above it; without it water mirrors the sky alone.
     pub mirror: bool = true
     /// 0..1. Broken foam round rocks and cliffs: over ground, as given to `set_ground`, less than 9 m under still water.
     pub surf: f32 = 0.0
@@ -31,9 +34,12 @@ pub struct WaterDesc {
 
 /// Metres per texel of the finest camera-centred map, and the side of the wake simulation.
 const CELL: f32 = 0.25
-const UNIFORM_WORDS: u64 = 60 + 64 + 64 + 4
+const WAKE_SIDE: f32 = 128.0
+const UNIFORM_WORDS: u64 = 72 + 64 + 64 + 4
 const DROPS_MAX: u32 = 16384
 const LEVELS: u32 = 15
+/// Ground this far above still water never sees the sea: `CLIP` looks for its edge below that.
+const DRY: f32 = 6.0
 
 /// A hull that pushes water aside this frame. See `Water.hull`.
 @derive(Copy) pub struct Wake {
@@ -49,16 +55,27 @@ const LEVELS: u32 = 15
     /// Keeps the water out of an open boat.
     pub dry: bool = false
 }
+/// A place where water is thrown up. See `Water.spray`.
+@derive(Copy) pub struct Spray {
+    pub pos: math.Vec3
+    /// Metres per second.
+    pub velocity: math.Vec3
+    /// Height of the wave or depth of the hull that throws it, metres.
+    pub size: f32
+}
 @derive(Copy) priv struct Splash { x: f32, z: f32, radius: f32, height: f32 }
 
 pub struct Water {
     /// The CPU side: ask it for heights, normals and velocities.
     pub sea: Sea
     pub look: Look
+    /// GPU timer slot of `compute`.
+    pub timer: u32 = TIMER
     ocean: bool
-    detail: f32
+    /// As in `WaterDesc`; `detail` and `mirror` may change while running.
+    pub detail: f32
     surf: f32
-    mirror: bool
+    pub mirror: bool
     seed: u32
     hulls: Vec<Wake> = []
     splashes: Vec<Splash> = []
@@ -68,7 +85,11 @@ pub struct Water {
     centre: (f32, f32)
     frame: u32 = 0
     near: bool = false
+    /// Patches of sea to draw: corner, cell, range. `rims` are those where ground or an open boat may cut the water.
     nodes: Vec<f32> = []
+    rims: Vec<f32> = []
+    /// The nearest patch is one of `rims`.
+    rim_near: bool = false
     uni: rhi.Buffer
     node_buf: rhi.Buffer
     index: rhi.Buffer
@@ -80,10 +101,11 @@ pub struct Water {
     pub drops: rhi.Buffer
     moves: rhi.Texture
     slopes: rhi.Texture
-    /// Layers 0 to 2: shapes of the rings; 3 to 5: their foam. Together, to stay below 16 textures in the draw.
+    /// Layers 0 to 2: shapes of the rings; 3 to 5: their foam; 6 to 8: what the sea left wet on land. Together, to stay below 16 textures in the draw.
     rings: rhi.Texture
     ring_views: Vec<rhi.View>
     pattern: rhi.Texture
+    /// Layers 0 and 1: the wakes, near and further out. A corner of layer 2: where the lens is wet.
     wakes: rhi.Texture
     wrap: rhi.Sampler
     trilinear: rhi.Sampler
@@ -96,14 +118,25 @@ pub struct Water {
     drop_group: rhi.Group
     draw_group: rhi.Group
     drops_group: rhi.Group
-    wake_group: rhi.Group
+    wake_groups: Vec<rhi.Group>
+    glass_out: rhi.Group
+    /// `draw_group` without the layer that `glass_step` is writing.
+    glass_group: rhi.Group
+    glass_step: rhi.Pipeline
+    /// How high things rise over the water in 128 directions, for `mirror`: noted by a draw, spread by the next frame's compute pass.
+    tops: rhi.Buffer
+    seen_group: rhi.Group
+    tops_group: rhi.Group
+    survey: rhi.Pipeline
+    tops_step: rhi.Pipeline
     spectrum: rhi.Pipeline
     rows: rhi.Pipeline
     columns: rhi.Pipeline
     mips: rhi.Pipeline
     clip: rhi.Pipeline
     drop_step: rhi.Pipeline
-    sea_draw: rhi.Pipeline
+    /// For the open sea, for a sea with coasts or open boats, and for a lens near the surface.
+    sea_draw: Vec<rhi.Pipeline>
     wake_steps: Vec<rhi.Pipeline>
     wet: rhi.Pipeline
     below: rhi.Pipeline
@@ -111,7 +144,7 @@ pub struct Water {
     drop_draw: rhi.Pipeline
     /// Rivers and lakes, for `surface` and `flow`. Set with `set_inland`.
     pub inland: Inland = Inland {}
-    inland_draw: rhi.Pipeline
+    inland_draw: Vec<rhi.Pipeline>
     kinds: rhi.Buffer
     kinds_group: rhi.Group
     inland_vb: rhi.Buffer = rhi.Buffer {}
@@ -126,8 +159,10 @@ pub struct Water {
 fn wgsl(parts: [str]) -> str {
     let s = ""
     for p in parts { s.push(p) }
-    s.replace("CELL", "0.25").replace("WAKE_SIZE", "128.0")
+    s.replace("CELL", "0.25")
 }
+/// Which work the surface shaders leave out: looking up from below, and cutting holes for ground and open boats.
+priv fn kind(lens: bool, coast: bool) -> str { "const LENS: bool = $lens; const COAST: bool = $coast;\n" }
 fn common(at: str) -> str { COMMON.replace("GRP", at) }
 fn array_view(t: rhi.Texture, mip: u32) -> rhi.View needs { rhi.Host } { rhi.view(t, rhi.ViewDesc { dim: .D2Array, mip, mips: 1 }) }
 
@@ -137,11 +172,11 @@ pub fn Water.new(f: gfx.Frame, d: WaterDesc) -> Water needs { rhi.Host } {
     let uni = rhi.buffer(UNIFORM_WORDS * 4, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
     let waves = rhi.TextureDesc { w: 256, h: 256, layers: 4, mips: 9, format: gfx.HDR, usage: tex }
     let (moves, slopes) = (rhi.texture(waves), rhi.texture(waves))
-    let maps = rhi.TextureDesc { w: 512, h: 512, layers: 6, format: gfx.HDR, usage: tex }
+    let maps = rhi.TextureDesc { w: 512, h: 512, layers: 9, format: gfx.HDR, usage: tex }
     let rings = rhi.texture(maps)
-    let ring_views = [rhi.view(rings, rhi.ViewDesc { dim: .D2Array, layer, layers: 3 }) for layer in [0u32, 3]]
+    let ring_views = [rhi.view(rings, rhi.ViewDesc { dim: .D2Array, layer, layers: 3 }) for layer in [0u32, 3, 6]]
     let pattern = rhi.texture(rhi.TextureDesc { w: 1024, h: 1024, mips: 11, format: rhi.Format.RGBA8, usage: tex })
-    let wakes = rhi.texture(rhi.TextureDesc { w: 256, h: 256, format: gfx.HDR, usage: tex })
+    let wakes = rhi.texture(rhi.TextureDesc { w: 256, h: 256, layers: 3, format: gfx.HDR, usage: tex })
     let wrap = rhi.sampler(rhi.SamplerDesc { wrap: .Repeat, aniso: 2 })
     let trilinear = rhi.sampler(rhi.SamplerDesc { wrap: .Repeat })
     let h0 = rhi.buffer(4 * 65536 * 16, sto)
@@ -151,6 +186,7 @@ pub fn Water.new(f: gfx.Frame, d: WaterDesc) -> Water needs { rhi.Host } {
     let drops = rhi.buffer(DROPS_MAX.to_u64() * 32, sto)
     let shore_buf = rhi.buffer(128, sto)
     let node_buf = rhi.buffer(4096 * 16, sto)
+    let (seen, tops) = (rhi.buffer(128 * 4, sto), rhi.buffer(128 * 4, sto))
     let c = rhi.COMPUTE
     // Waves.
     let spectrum_layout = rhi.layout([rhi.Slot.uniform(0, c), rhi.Slot.storage(1, c)])
@@ -160,21 +196,36 @@ pub fn Water.new(f: gfx.Frame, d: WaterDesc) -> Water needs { rhi.Host } {
     // Camera-centred maps.
     let clip_layout = rhi.layout([
         rhi.Slot.uniform(0, c), rhi.Slot.read(1, c), rhi.Slot.storage(2, c), rhi.Slot.texture(3, c, .D2Array), rhi.Slot.texture(4, c, .D2Array), rhi.Slot.sampler(5, c),
-        rhi.Slot.image_write(6, c, .D2Array, gfx.HDR), rhi.Slot.image_write(7, c, .D2Array, gfx.HDR), rhi.Slot.storage(8, c), rhi.Slot.storage(9, c),
+        rhi.Slot.image_write(6, c, .D2Array, gfx.HDR), rhi.Slot.image_write(7, c, .D2Array, gfx.HDR), rhi.Slot.storage(8, c), rhi.Slot.storage(9, c), rhi.Slot.image_write(10, c, .D2Array, gfx.HDR),
     ])
     let drop_layout = rhi.layout([rhi.Slot.uniform(0, c), rhi.Slot.storage(1, c)])
     // Drawing.
     let vf = rhi.VERTEX | rhi.FRAGMENT | rhi.COMPUTE
     let draw_layout = rhi.layout([
         rhi.Slot.uniform(0, vf), rhi.Slot.texture(1, vf, .D2Array), rhi.Slot.texture(2, vf, .D2Array), rhi.Slot.texture(3, vf, .D2Array),
-        rhi.Slot.texture(5, vf, .D2), rhi.Slot.sampler(6, vf), rhi.Slot.texture(7, vf, .D2), rhi.Slot.read(8, rhi.VERTEX | rhi.COMPUTE), rhi.Slot.read(9, rhi.FRAGMENT),
+        rhi.Slot.texture(5, vf, .D2), rhi.Slot.sampler(6, vf), rhi.Slot.texture(7, vf, .D2Array), rhi.Slot.read(8, rhi.VERTEX | rhi.COMPUTE), rhi.Slot.read(9, rhi.FRAGMENT),
     ])
+    let seen_layout = rhi.layout([rhi.Slot.storage(0, rhi.FRAGMENT)])
+    let tops_layout = rhi.layout([rhi.Slot.storage(0, c), rhi.Slot.storage(1, c)])
+    let glass_layout = rhi.layout([rhi.Slot.image_write(0, c, .D2, gfx.HDR)])
     let wake_layout = rhi.layout([rhi.Slot.uniform(0, c), rhi.Slot.storage(1, c), rhi.Slot.storage(2, c), rhi.Slot.image_write(3, c, .D2, gfx.HDR)])
-    let wake = rhi.shader(wgsl([common("0"), FFT.replace("LANES", "1u").replace("DIR", "way"), WAKE]))
-    let screen = rhi.shader(wgsl([gfx.PRELUDE, common("1"), LOOK, SHORE, SCREEN]))
-    let sea_shader = rhi.shader(wgsl([gfx.PRELUDE, common("1"), LOOK, RAIN, SEA]))
-    let inland = rhi.shader(wgsl([gfx.PRELUDE, common("1"), LOOK, RAIN, INLAND]))
+    let wake_steps: Vec<rhi.Pipeline> = []
+    for size in ["128.0", "512.0"] {
+        let wake = rhi.shader(wgsl([common("0"), FFT.replace("LANES", "1u").replace("DIR", "way"), WAKE.replace("WAKE_SIZE", size)]))
+        for e in ["rows_in", "columns_in", "rows_out", "columns_out"] { wake_steps.push(rhi.compute(wake, e, [wake_layout])) }
+    }
+    let screen = rhi.shader(wgsl([gfx.PRELUDE, common("1"), kind(true, true), FIELD, LOOK, SCREEN]))
     let hdr = rhi.Target { format: gfx.HDR }
+    let sea_draw: Vec<rhi.Pipeline> = []
+    for k in [(false, false), (false, true), (true, true)] {
+        let s = rhi.shader(wgsl([gfx.PRELUDE, common("1"), kind(k.0, k.1), FIELD, LOOK, RAIN, SEA]))
+        sea_draw.push(rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [f.layout, draw_layout], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [hdr] }))
+    }
+    let inland_draw: Vec<rhi.Pipeline> = []
+    for lens in [false, true] {
+        let s = rhi.shader(wgsl([gfx.PRELUDE, common("1"), kind(lens, true), FIELD, LOOK, RAIN, INLAND]))
+        inland_draw.push(rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [f.layout, draw_layout], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [hdr], buffers: [rhi.VertexBuffer { stride: 48, attrs: [rhi.Attr { format: rhi.VF_F32X3, offset: 0, location: 0 }, rhi.Attr { format: rhi.VF_F32X2, offset: 12, location: 1 }, rhi.Attr { format: rhi.VF_F32X2, offset: 20, location: 2 }, rhi.Attr { format: rhi.VF_F32X4, offset: 28, location: 3 }, rhi.Attr { format: rhi.VF_F32, offset: 44, location: 4 }] }] }))
+    }
     paint_pattern(pattern)
     let w = Water {
         centre: (0.0, 0.0)
@@ -189,11 +240,19 @@ pub fn Water.new(f: gfx.Frame, d: WaterDesc) -> Water needs { rhi.Host } {
         drop_group: rhi.group(drop_layout, [rhi.Bind.buffer(0, uni), rhi.Bind.buffer(1, drops)])
         draw_group: rhi.Group {}
         drops_group: rhi.Group {}
-        wake_group: rhi.group(wake_layout, [rhi.Bind.buffer(0, uni), rhi.Bind.buffer(1, rhi.buffer(65536 * 16, sto)), rhi.Bind.buffer(2, rhi.buffer(65536 * 16, sto)), rhi.Bind.texture(3, wakes)])
-        wake_steps: [rhi.compute(wake, e, [wake_layout]) for e in ["rows_in", "columns_in", "rows_out", "columns_out"]]
+        wake_groups: [rhi.group(wake_layout, [rhi.Bind.buffer(0, uni), rhi.Bind.buffer(1, rhi.buffer(65536 * 16, sto)), rhi.Bind.buffer(2, rhi.buffer(65536 * 16, sto)), rhi.Bind.view(3, rhi.view(wakes, rhi.ViewDesc { dim: .D2, layer, layers: 1 }))]) for layer in [0u32, 1]]
+        glass_out: rhi.group(glass_layout, [rhi.Bind.view(0, rhi.view(wakes, rhi.ViewDesc { dim: .D2, layer: 2, layers: 1 }))])
+        glass_group: rhi.Group {}
+        glass_step: rhi.compute(rhi.shader(wgsl([common("1"), FIELD, GLASS])), "main", [glass_layout, draw_layout])
+        tops
+        seen_group: rhi.group(seen_layout, [rhi.Bind.buffer(0, seen)])
+        tops_group: rhi.group(tops_layout, [rhi.Bind.buffer(0, seen), rhi.Bind.buffer(1, tops)])
+        survey: rhi.pipeline(rhi.PipelineDesc { vs: screen, vs_entry: "survey_vs", fs: screen, fs_entry: "survey", layouts: [f.layout, draw_layout, seen_layout], depth_format: gfx.DEPTH, depth_write: false, depth_cmp: .Always, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR, blend: .Premul }] })
+        tops_step: rhi.compute(rhi.shader(TOPS), "main", [tops_layout])
+        wake_steps
         kinds: rhi.buffer(32 * 32, sto)
         kinds_group: rhi.Group {}
-        inland_draw: rhi.pipeline(rhi.PipelineDesc { vs: inland, fs: inland, layouts: [f.layout, draw_layout], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [hdr], buffers: [rhi.VertexBuffer { stride: 48, attrs: [rhi.Attr { format: rhi.VF_F32X3, offset: 0, location: 0 }, rhi.Attr { format: rhi.VF_F32X2, offset: 12, location: 1 }, rhi.Attr { format: rhi.VF_F32X2, offset: 20, location: 2 }, rhi.Attr { format: rhi.VF_F32X4, offset: 28, location: 3 }, rhi.Attr { format: rhi.VF_F32, offset: 44, location: 4 }] }] })
+        inland_draw
         wet: rhi.pipeline(rhi.PipelineDesc { vs: screen, vs_entry: "screen", fs: screen, fs_entry: "wet", layouts: [f.layout, draw_layout], depth_format: gfx.DEPTH, depth_write: false, depth_cmp: .Always, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR, blend: .Premul }] })
         below: rhi.pipeline(rhi.PipelineDesc { vs: screen, vs_entry: "screen", fs: screen, fs_entry: "below", layouts: [f.layout, draw_layout], depth_format: gfx.DEPTH, depth_write: false, depth_cmp: .Always, samples: gfx.SAMPLES, targets: [hdr] })
         line: rhi.pipeline(rhi.PipelineDesc { vs: screen, vs_entry: "screen", fs: screen, fs_entry: "line", layouts: [f.layout, draw_layout], depth_format: gfx.DEPTH, depth_write: false, depth_cmp: .Always, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR, blend: .Alpha }] })
@@ -204,25 +263,27 @@ pub fn Water.new(f: gfx.Frame, d: WaterDesc) -> Water needs { rhi.Host } {
         mips: rhi.compute(rhi.shader(MIPS), "main", [mip_layout])
         clip: rhi.compute(rhi.shader(wgsl([common("0"), SHORE, CLIP])), "main", [clip_layout])
         drop_step: rhi.compute(rhi.shader(wgsl([common("0"), DROPS])), "main", [drop_layout])
-        sea_draw: rhi.pipeline(rhi.PipelineDesc { vs: sea_shader, fs: sea_shader, layouts: [f.layout, draw_layout], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [hdr] })
+        sea_draw
     }
     w.bind()
     w
 }
 fn Water.bind(mut w: Water) needs { rhi.Host } {
-    for g in [w.clip_group, w.draw_group, w.drops_group, w.kinds_group] { if g.id != 0 { rhi.destroy_group(g) } }
-    w.draw_group = w.draw_binds(w.node_buf)
-    w.drops_group = w.draw_binds(w.drops)
-    w.kinds_group = w.draw_binds(w.kinds)
+    for g in [w.clip_group, w.draw_group, w.drops_group, w.kinds_group, w.glass_group] { if g.id != 0 { rhi.destroy_group(g) } }
+    let wakes = rhi.Bind.texture(7, w.wakes)
+    w.draw_group = w.draw_binds(w.node_buf, wakes)
+    w.drops_group = w.draw_binds(w.drops, wakes)
+    w.kinds_group = w.draw_binds(w.kinds, wakes)
+    w.glass_group = w.draw_binds(w.node_buf, rhi.Bind.view(7, rhi.view(w.wakes, rhi.ViewDesc { dim: .D2Array, layers: 2 })))
     w.clip_group = rhi.group(w.clip_layout, [
         rhi.Bind.buffer(0, w.uni), rhi.Bind.buffer(1, w.shore_buf), rhi.Bind.buffer(2, w.foam), rhi.Bind.texture(3, w.moves), rhi.Bind.texture(4, w.slopes), rhi.Bind.sampler(5, w.trilinear),
-        rhi.Bind.view(6, w.ring_views[0]), rhi.Bind.view(7, w.ring_views[1]), rhi.Bind.buffer(8, w.drops), rhi.Bind.buffer(9, w.head),
+        rhi.Bind.view(6, w.ring_views[0]), rhi.Bind.view(7, w.ring_views[1]), rhi.Bind.buffer(8, w.drops), rhi.Bind.buffer(9, w.head), rhi.Bind.view(10, w.ring_views[2]),
     ])
 }
-fn Water.draw_binds(w: Water, instances: rhi.Buffer) -> rhi.Group needs { rhi.Host } {
+fn Water.draw_binds(w: Water, instances: rhi.Buffer, wakes: rhi.Bind) -> rhi.Group needs { rhi.Host } {
     rhi.group(w.draw_layout, [
         rhi.Bind.buffer(0, w.uni), rhi.Bind.texture(1, w.moves), rhi.Bind.texture(2, w.slopes), rhi.Bind.texture(3, w.rings), rhi.Bind.texture(5, w.pattern),
-        rhi.Bind.sampler(6, w.wrap), rhi.Bind.texture(7, w.wakes), rhi.Bind.buffer(8, instances), rhi.Bind.buffer(9, w.shore_buf),
+        rhi.Bind.sampler(6, w.wrap), wakes, rhi.Bind.buffer(8, instances), rhi.Bind.buffer(9, w.tops),
     ])
 }
 /// Whole periods per loop of every wave of every cascade, as the shader indexes them.
@@ -274,7 +335,7 @@ pub fn Water.set_ground(mut w: Water, ground: geo.Heights, calm: Option<geo.Heig
     w.shore_buf = rhi.buffer_f32(w.sea.shore.map, rhi.BUF_STORAGE)
     w.bind()
 }
-/// Replaces all rivers and lakes, up to 32 together. `ground` tells how deep they are; without it a bed is assumed.
+/// Replaces all rivers and lakes; together they may have 32 different styles. `ground` tells how deep they are; without it a bed is assumed.
 /// Rivers that make no sense are left out: ask `River.problem` first.
 pub fn Water.set_inland(mut w: Water, move rivers: Vec<River>, move lakes: Vec<Lake>, ground: Option<geo.Heights>) needs { rhi.Host } {
     w.inland = Inland.new(move rivers, move lakes)
@@ -288,9 +349,9 @@ pub fn Water.set_inland(mut w: Water, move rivers: Vec<River>, move lakes: Vec<L
     w.inland_vb = rhi.buffer_f32(m.v, rhi.BUF_VERTEX)
     w.inland_ib = rhi.buffer_u32(m.idx, rhi.BUF_INDEX)
     let k: Vec<f32> = []
-    for c in w.inland.courses { push_style(mut k, c.style) }
-    for l in w.inland.lakes { push_style(mut k, l.style) }
-    rhi.write_f32(w.kinds, 0, k[0..std.num.min(k.len(), 256)])
+    let (looks, _) = w.inland.looks()
+    for s in looks { push_style(mut k, s) }
+    rhi.write_f32(w.kinds, 0, k)
     for c in w.inland.courses { for i in 1..c.stations.len() {
         let (a, b) = (c.stations[i - 1], c.stations[i])
         if a.drop > 0.5 && b.drop <= 0.5 { w.feet.push(math.Vec4.new(b.p.x, b.p.y, b.p.z, b.half)) }
@@ -334,6 +395,37 @@ pub fn Water.hull(mut w: Water, h: Wake) { if w.hulls.len() < 8 { w.hulls.push(h
 /// Something falls in or jumps out: `height` metres of water move within `radius`. Up to 16 per frame.
 pub fn Water.splash(mut w: Water, x: f32, z: f32, radius: f32, height: f32) { if w.splashes.len() < 16 { w.splashes.push(Splash { x, z, radius, height }) } }
 
+/// Adds places where water flies at this moment within `reach` of `near`: along breakers and at the bows of hulls. For effects of
+/// your own, such as `vfx.play`, beside the simple spray drawn here. Call once per step, after `hull` and before `upload`.
+/// `tries` places are looked at, others each time: with 100 and 30 m a beach gives one to three a step.
+pub fn Water.spray(w: Water, near: math.Vec3, reach: f32, tries: u32, mut out: Vec<Spray>) {
+    let step = (w.sea.time * 60.0).round().to_i64().to_i32()
+    if w.ocean && w.sea.shore.n > 0 {
+        let t = loop_part(w.sea.time) * LOOP.to_f32()
+        for i in 0..tries.to_i32() {
+            let (turn, far) = (TAU * unit(hash(i, step, 21)), reach * unit(hash(i, step, 22)).sqrt())
+            let (x, z) = (near.x + far * turn.cos(), near.z + far * turn.sin())
+            let g = w.sea.shore.at(x, z)
+            let m = w.sea.shore.wave(g, x, z, t, w.sea.weather)
+            if m.tumbles <= 0.5 { continue }
+            let (u, v) = (x + g.dir_x * m.lands, z + g.dir_z * m.lands)
+            out.push(Spray { pos: math.Vec3.new(u, w.sea.height(u, v, w.sea.time) + 0.2 * m.dy, v), velocity: math.Vec3.new(g.dir_x * m.tumbles, 0.5 * m.tumbles, g.dir_z * m.tumbles), size: m.dy + 0.3 })
+        }
+    }
+    for h in w.hulls {
+        if h.speed < 2.0 { continue }
+        for side in [-1.0f32, 1.0] {
+            let at = h.half_length * (0.55 + 0.4 * unit(hash(step, side.to_i32(), 23)))
+            let (x, z) = (h.x + h.dir_x * at - h.dir_z * side * h.half_beam * 0.6, h.z + h.dir_z * at + h.dir_x * side * h.half_beam * 0.6)
+            let out_x = h.dir_x * 0.4 - h.dir_z * side * 0.5
+            let out_z = h.dir_z * 0.4 + h.dir_x * side * 0.5
+            out.push(Spray { pos: math.Vec3.new(x, w.sea.height(x, z, w.sea.time) + 0.1, z), velocity: math.Vec3.new(out_x * h.speed, 0.45 * h.speed, out_z * h.speed), size: h.half_beam * 0.6 })
+        }
+    }
+}
+
+/// Does an eye `above` metres over the sea see it from below, or through the waterline? Never where there is no sea: land may lie lower.
+fn touches(ocean: bool, above: f32) -> bool { ocean && above < 1.5 }
 /// Sends this frame's state to the GPU. `cam` is the camera the frame will be drawn with.
 pub fn Water.upload(mut w: Water, cam: gfx.Camera, width: u32, height: u32) needs { rhi.Host } {
     let s = w.sea.weather
@@ -346,7 +438,7 @@ pub fn Water.upload(mut w: Water, cam: gfx.Camera, width: u32, height: u32) need
     w.mist()
     let pool = w.inland.pool(cam.eye)
     let look = if pool is .Some(q) { q.1 } else { w.look }
-    w.near = pool is .Some(_) || w.ocean && (cam.eye.y - at_eye).abs() < 1.5 || cam.eye.y < at_eye
+    w.near = pool is .Some(_) || touches(w.ocean, cam.eye.y - at_eye)
     let u: Vec<f32> = []
     push4(mut u, SIDE[0], SIDE[1], SIDE[2], SIDE[3])
     push4(mut u, TURN[0].cos(), TURN[1].cos(), TURN[2].cos(), TURN[3].cos())
@@ -364,6 +456,13 @@ pub fn Water.upload(mut w: Water, cam: gfx.Camera, width: u32, height: u32) need
     push4(mut u, here.0, here.1, last.0, last.1)
     push4(mut u, if w.near { 1.0 } else { 0.0 }, mirror, w.frame.to_f32(), w.detail)
     push4(mut u, if pool is .Some(q) { q.0 } else { 0.0 }, if pool is .Some(_) { 1.0 } else { 0.0 }, s.steepness(2), s.steepness(3))
+    // The lens, a little in front of the near plane.
+    let ahead = cam.target.sub(cam.eye).normalize_or_zero()
+    let right = ahead.cross(cam.up).normalize_or_zero()
+    let (far, tall) = (cam.near * 1.04, (cam.fov * 0.5).tan())
+    let stirred: f32 = if w.stirred > 0.0 || w.hulls.len() + w.splashes.len() > 0 { 1.0 } else { 0.0 }
+    let low = if w.ocean && w.inland_count == 0 { w.sea.level } else { -1000000.0 }
+    for v in [(cam.eye.add(ahead.scale(far)), low), (right.scale(far * tall * width.to_f32() / height.to_f32()), stirred), (right.cross(ahead).scale(far * tall), 0.0)] { push4(mut u, v.0.x, v.0.y, v.0.z, v.1) }
     for i in 0..8u64 {
         if i < w.hulls.len() {
             let h = w.hulls[i]
@@ -380,8 +479,10 @@ pub fn Water.upload(mut w: Water, cam: gfx.Camera, width: u32, height: u32) need
     push4(mut u, w.surf, 0.0, 0.0, 0.0)
     rhi.write_f32(w.uni, 0, u)
     w.nodes.clear()
+    w.rims.clear()
     if w.ocean { w.choose_nodes(cam, width.to_f32() / height.to_f32()) }
     if w.nodes.len() > 0 { rhi.write_f32(w.node_buf, 0, w.nodes) }
+    if w.rims.len() > 0 { rhi.write_f32(w.node_buf, w.nodes.len() * 4, w.rims) }
     w.stirred = if w.hulls.len() + w.splashes.len() > 0 { 60.0 } else { w.stirred - dt }
     w.hulls.clear()
     w.splashes.clear()
@@ -429,14 +530,24 @@ fn Water.node(mut w: Water, v: Sides, x: f32, z: f32, size: f32, level: u32, swe
         // Nearest first, so what is hidden behind waves is not shaded.
         let (a, b) = (if v.eye.x > x + h { h } else { 0.0 }, if v.eye.z > z + h { h } else { 0.0 })
         for q in [(a, b), (h - a, b), (a, h - b), (h - a, h - b)] { w.node(v, x + q.0, z + q.1, h, level - 1, swell) }
-    } else if w.nodes.len() < 4096 * 4 {
-        push4(mut w.nodes, x, z, cell, w.detail * cell)
+    } else if w.nodes.len() + w.rims.len() < 4096 * 4 {
+        // The maps the shader asks about the ground have texels of up to 4 m.
+        let (low, high) = w.sea.shore.span(x - 8.0, z - 8.0, size + 16.0)
+        if low > DRY { return }
+        let boat = w.hulls.any { h => h.dry && {
+            let reach = h.half_length + h.half_beam + swell
+            h.x > x - reach && h.x < x + size + reach && h.z > z - reach && h.z < z + size + reach
+        } }
+        // Near the lens one shader does both.
+        let rim = !w.near && (high > -3.0 || boat)
+        if w.nodes.len() + w.rims.len() == 0 { w.rim_near = rim }
+        if rim { push4(mut w.rims, x, z, cell, w.detail * cell) } else { push4(mut w.nodes, x, z, cell, w.detail * cell) }
     }
 }
 
-/// Moves waves, foam and spray on the GPU. Outside any pass, after `upload`. Uses timer slot 10.
+/// Moves waves, foam and spray on the GPU. Outside any pass, after `upload`. Uses timer slot `timer`.
 pub fn Water.compute(mut w: Water, mut c: rhi.Cmd) {
-    c.compute(10)
+    c.compute(w.timer)
     if w.dirty {
         c.pipeline(w.spectrum)
         c.group(0, w.spectrum_group)
@@ -455,9 +566,9 @@ pub fn Water.compute(mut w: Water, mut c: rhi.Cmd) {
         c.dispatch(n, n, 1)
     }
     if w.stirred > 0.0 {
-        c.group(0, w.wake_group)
-        for p in w.wake_steps {
-            c.pipeline(p)
+        for k in 0..8u64 {
+            c.pipeline(w.wake_steps[k])
+            c.group(0, w.wake_groups[k / 4])
             c.dispatch(256, 1, 1)
         }
     }
@@ -468,6 +579,17 @@ pub fn Water.compute(mut w: Water, mut c: rhi.Cmd) {
         c.pipeline(w.clip)
         c.group(0, w.clip_group)
         c.dispatch(64, 64, 1)
+    }
+    if w.mirror {
+        c.pipeline(w.tops_step)
+        c.group(0, w.tops_group)
+        c.dispatch(1, 1, 1)
+    }
+    if w.near {
+        c.pipeline(w.glass_step)
+        c.group(0, w.glass_out)
+        c.group(1, w.glass_group)
+        c.dispatch(8, 5, 1)
     }
     c.end()
 }
@@ -481,7 +603,7 @@ pub fn Water.drawn(w: Water, at: [math.Vec2]) -> Vec<(f32, f32)> needs { rhi.Hos
     let layout = rhi.layout([rhi.Slot.storage(0, rhi.COMPUTE)])
     let c = rhi.Cmd.new()
     c.compute(0)
-    c.pipeline(rhi.compute(rhi.shader(wgsl([gfx.PRELUDE, common("1"), LOOK, PROBE])), "probe", [layout, w.draw_layout]))
+    c.pipeline(rhi.compute(rhi.shader(wgsl([gfx.PRELUDE, common("1"), FIELD, PROBE])), "probe", [layout, w.draw_layout]))
     c.group(0, rhi.group(layout, [rhi.Bind.buffer(0, b)]))
     c.group(1, w.draw_group)
     c.dispatch(at.len().to_u32(), 1, 1)
@@ -495,6 +617,11 @@ pub fn Water.drawn(w: Water, at: [math.Vec2]) -> Vec<(f32, f32)> needs { rhi.Hos
 /// Inside `Frame.begin_late`, before other transparent things. Writes depth, so waves hide each other and what floats behind them.
 pub fn Water.draw_late(w: Water, mut c: rhi.Cmd) {
     c.group(1, w.draw_group)
+    if w.mirror {
+        c.pipeline(w.survey)
+        c.group(2, w.seen_group)
+        c.draw(3, 1)
+    }
     if w.sea.shore.n > 0 && w.ocean {
         c.pipeline(w.wet)
         c.draw(3, 1)
@@ -503,13 +630,17 @@ pub fn Water.draw_late(w: Water, mut c: rhi.Cmd) {
         c.pipeline(w.below)
         c.draw(3, 1)
     }
-    if w.nodes.len() > 0 {
-        c.pipeline(w.sea_draw)
-        c.indices(w.index)
-        c.draw_indexed(1536, (w.nodes.len() / 4).to_u32(), 0, 0, 0)
+    let (open, cut) = ((w.nodes.len() / 4).to_u32(), (w.rims.len() / 4).to_u32())
+    c.indices(w.index)
+    // The nearest first, for what hides behind it is not shaded.
+    for rim in [w.rim_near, !w.rim_near] {
+        let (count, from) = if rim { (cut, open) } else { (open, 0u32) }
+        if count == 0 { continue }
+        c.pipeline(w.sea_draw[if w.near { 2u64 } else if rim { 1u64 } else { 0u64 }])
+        c.draw_indexed(1536, count, 0, 0, from)
     }
     if w.inland_count > 0 {
-        c.pipeline(w.inland_draw)
+        c.pipeline(w.inland_draw[if w.near { 1u64 } else { 0u64 }])
         c.group(1, w.kinds_group)
         c.vertices(0, w.inland_vb, 0)
         c.indices(w.inland_ib)

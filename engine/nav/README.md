@@ -20,6 +20,7 @@ m.nearest(p, 2.0); m.raycast(spot, to, f); m.random_near(mut s, spot, 8.0, f, se
 let c = nav.Crowd.new()
 let id = c.add(m, at, nav.Body { speed: 1.6 })
 c.go(id, goal); c.follow(id, other, 1.5); c.march(m, ids, goal, .Wedge, 1.1)
+c.place(m, id, at)                                  // set down elsewhere: cuts, loaded games
 let r = c.route(m, [goal], 0, 0.0); c.send(id, r)   // one search for any number of agents
 c.tick(m)                                           // 60 a second; then c.pos, c.facing, c.velocity, c.leap for drawing
 
@@ -53,7 +54,7 @@ Against a 10 cm grid of any-angle paths: mean length 1.003, worst 1.10; routes 1
 - Moving platforms are no ground: use a door zone and an authored link.
 - There is no snapshot in bytes: for rollback keep a `clone()` of the crowd, and of the world and mesh if doors or things move.
 - `Crowd.remove` does not free the number, so a crowd that people keep joining and leaving grows; make a new one now and then.
-- The web may have only one thread: count on the right-hand column or worse there.
+- The web has up to four threads, and only one on a first visit or where the host allows no more: count on the right-hand column there.
 
 ## Papers
 Euclidean distance transform for shrinking walkable ground: Danielsson 1980. Convex merging: Hertel and Mehlhorn 1983. String pulling: Lee and Preparata 1984. Avoidance: van den Berg, Guy, Lin and Manocha, *Reciprocal n-body collision avoidance*, 2011. Volumes: Nash, Daniel, Koenig and Felner, *Theta\**, 2007; Amanatides and Woo 1987. Cars: Dubins 1957; Dolgov, Thrun, Montemerlo and Diebel 2008; Coulter 1992 (pure pursuit).

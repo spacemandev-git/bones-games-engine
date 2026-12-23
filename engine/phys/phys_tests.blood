@@ -199,6 +199,18 @@ test "forces, impulses and blasts move bodies as Newton says" {
     w.blast(v3(20.0, -2.0, 0.0), 5.0, 100.0)
     assert w.velocity(c).y > 1.0 && w.velocity(a).y == 0.0
 }
+test "ballast rights a box that is set on its edge" {
+    let w = floor_world()
+    let plain = w.box(v3(1.0, 1.0, 1.0))
+    let heavy = w.balanced(plain, v3(0.0, -0.45, 0.0))
+    // Tipped a little past the edge: an even box falls onto its side, ballast pulls it back.
+    let lean = math.Quat.from_rotation_z(0.9)
+    let (a, b) = (w.add(BodyDesc { shape: plain, pos: v3(-3.0, 0.75, 0.0), rot: lean }), w.add(BodyDesc { shape: heavy, pos: v3(3.0, 0.75, 0.0), rot: lean }))
+    assert (w.position(b).x - 3.0).abs() < 0.0001 && (w.center(b).sub(w.position(b)).length() - 0.45).abs() < 0.0001
+    provide { std.tasks.PoolTasks } { run(mut w, 400) }
+    assert w.rotation(a).mul_vec3(math.Vec3.Y).y.abs() < 0.01 && w.rotation(b).mul_vec3(math.Vec3.Y).y > 0.99
+    assert (w.position(b).y - 0.5).abs() < 0.01
+}
 test "a body asleep wakes when hit and when its support goes" {
     let w = floor_world()
     let s = w.box(v3(1.0, 1.0, 1.0))
@@ -238,6 +250,25 @@ test "a restored world goes on bit for bit, and threads change nothing" {
     // A torn tape is refused.
     assert w.restore(saved[0..saved.len() / 2]) != ""
 }
+test "ballast low in a box rights it, the same box top-heavy falls over, and a torque turns it as its inertia says" {
+    let w = floor_world()
+    let b = w.box(v3(1.0, 2.0, 1.0))
+    let round = v3(0.2, 0.2, 0.2)
+    // Leaning 40 degrees on one edge.
+    let rot = math.Quat.from_rotation_z(0.7)
+    let low = w.add(BodyDesc { shape: w.ballast(b, v3(0.0, -0.9, 0.0), round), pos: v3(-5.0, 1.12, 0.0), rot, mass: 500.0 })
+    let high = w.add(BodyDesc { shape: w.ballast(b, v3(0.0, 0.5, 0.0), round), pos: v3(5.0, 1.12, 0.0), rot, mass: 500.0 })
+    assert (w.center(low).y - (1.12 - 0.9 * 0.7f32.cos())).abs() < 0.001 && w.position(low).distance(v3(-5.0, 1.12, 0.0)) < 0.001
+    let free = w.add(BodyDesc { shape: w.ballast(b, V0, v3(0.5, 0.25, 0.5)), pos: v3(0.0, 9.0, 0.0), mass: 100.0, gravity: 0.0, spin_damping: 0.0 })
+    provide { std.tasks.PoolTasks } {
+        w.twist(free, v3(0.0, 150.0, 0.0))
+        run(mut w, 1)
+        assert (w.spin_of(free).y - 0.1).abs() < 0.0005
+        run(mut w, 300)
+    }
+    assert w.to_world(low, UP).sub(w.position(low)).y > 0.99
+    assert w.to_world(high, UP).sub(w.position(high)).y < 0.1
+}
 priv fn debris(i: u64) -> math.Vec3 { v3(0.1 + (i % 150).to_f32() * 0.01, 0.1 + (i / 150).to_f32() * 0.01, 0.5) }
 test "debris of thousands of sizes gets its shapes at once, and each size only one" {
     let w = World.new()
@@ -245,4 +276,21 @@ test "debris of thousands of sizes gets its shapes at once, and each size only o
     for i in 0..20000u64 { assert w.box(debris(i)) == ids[i] }
     assert w.pool.shapes.len() == 20000
     assert w.sphere(0.5) != w.box(debris(0)) && w.capsule(0.5, 2.0) != w.cylinder(0.5, 2.0)
+}
+test "a floating deck turns and drifts as pushed, whatever loose cargo stands on it" {
+    let w = World.new()
+    let (hull, crate_) = (w.box(v3(4.0, 1.0, 12.0)), w.box(v3(0.9, 0.9, 0.9)))
+    let ship = w.add(BodyDesc { shape: hull, mass: 15000.0, damping: 0.0, spin_damping: 0.0, can_sleep: false })
+    for k in 0..6 { let _ = w.add(BodyDesc { shape: crate_, mass: 230.0, pos: v3((k % 2).to_f32() - 0.5, 0.95, (k / 2).to_f32() * 1.5 - 1.5), can_sleep: false, damping: 0.0, spin_damping: 0.0 }) }
+    let all: f32 = 15000.0 + 6.0 * 230.0
+    provide { std.tasks.PoolTasks } {
+        for _t in 0..120 {
+            // Lift that carries everything, a steady shove and a gentle turn.
+            w.push(ship, v3(all * 0.5, all * 9.81, 0.0))
+            w.twist(ship, v3(0.0, 15000.0 * (16.0 + 144.0) / 12.0 * 0.05, 0.0))
+            w.step()
+        }
+    }
+    assert (w.velocity(ship).x - 1.0).abs() < 0.03
+    assert w.spin_of(ship).y > 0.09 && w.spin_of(ship).y < 0.101
 }

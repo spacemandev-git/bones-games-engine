@@ -3,10 +3,13 @@
 /// Arrows or WASD drive; SPACE is the handbrake, the kart's hop and the way up, SHIFT the way down; Q and E turn the tail of
 /// aircraft. A gamepad and touch work too. Settings for playtests: VEHICLE=0..16, AUTO=1 lets the driver drive, ORBIT=degrees and
 /// ZOOM=factor fix the view, FAR=metres starts further along the road; REPORT=1 prints measured figures instead of playing.
+/// HOLD=throttle,steer keeps the player's controls where they are said to be, without AUTO.
+/// TRACE=1 logs tick, position and heading of everyone six times a second, for planning a camera.
 namespace vehicle_demo
 
 pub struct Game {
     app: app.App
+    film: film.Film
     frame: gfx.Frame
     batch: gfx.Batch
     world: World
@@ -23,6 +26,8 @@ pub struct Game {
     tick: u32 = 0
     late: f32 = 0.0
     auto: bool = false
+    trace: bool = false
+    hold: Option<Pad> = .None
     /// 0 chase, 1 around, 2 bonnet.
     view: u32 = 0
     orbit: f32 = 0.6
@@ -51,6 +56,7 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     let f = gfx.Frame.new()
     f.set_sky(gfx.Sky { wgsl: gfx.SKY_PAINTED })
     f.post = gfx.Post { contrast: 1.12, saturation: 1.12, highlights: 0.85 }
+    let crew = film.Film.open(mut a, mut f)
     let b = gfx.Batch.new(f)
     let w = World.new(f)
     let s = Scenery.new(w, mut b)
@@ -59,8 +65,13 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     let mv = vehicle.MarksView.new(f, m)
     let p = Puffs.new(f)
     let h = Hud.new(f)
-    let g = Game { app: a, frame: f, batch: b, world: w, scenery: s, looks: Looks.new(), line, marks: m, marks_view: mv, puffs: p, hud: h }
+    let g = Game { app: a, film: crew, frame: f, batch: b, world: w, scenery: s, looks: Looks.new(), line, marks: m, marks_view: mv, puffs: p, hud: h }
     g.auto = number("AUTO", 0.0) > 0.0
+    g.trace = number("TRACE", 0.0) > 0.0
+    if app.env("HOLD") is .Some(t) {
+        let n: Vec<f32> = [(std.num.parse_f64(w) ?? 0.0).to_f32() for w in t.split(",")]
+        if n.len() == 2 { g.hold = .Some(Pad { throttle: n[0], steer: n[1] }) }
+    }
     if app.env("ORBIT").is_some() {
         g.view = 1
         g.turning = false
@@ -200,6 +211,15 @@ fn Rig.mark(r: Rig, mut m: vehicle.Marks, slot: u32) {
     for c in r.kart { for i in 0..4u64 { m.add(slot + i.to_u32(), c.wheels[i], 0.13, r.body, c.desc.surfaces) } }
     for c in r.tank { for i in 0..c.wheels.len() { m.add(slot + i.to_u32(), c.wheels[i], c.desc.width, r.body, c.desc.surfaces) } }
 }
+/// Moves and turns as it does now for `dt` seconds more, for a picture between two ticks.
+fn Rig.coast(mut r: Rig, dt: f32) {
+    let b = r.body
+    b.pos = b.pos.add(b.vel.scale(dt))
+    b.rot = b.rot.integrate(b.spin, dt).normalize_or_identity()
+    r.body = b
+    for c in mut r.car { for i in 0..c.wheels.len() { c.wheels[i].angle += c.wheels[i].spin * dt } }
+    for c in r.plane { r.turn += (12.0 + c.throttle * 30.0) * dt }
+}
 /// Place of the player among the field, 1 is first.
 fn Game.place(g: Game) -> u32 {
     let mine = g.rigs[0].progress()
@@ -244,6 +264,7 @@ fn Game.floor(g: Game, p: math.Vec3) -> f32 { std.f32.max(g.world.ground.height(
 
 pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     if !g.app.begin() { return }
+    g.film.begin(mut g.app)
     let t0 = std.perf.now_ns()
     let kind = g.rigs[0].kind
     if g.app.input.hit(app.KEY_TAB) { g.start((kind + 1) % KINDS, 0.0) }
@@ -251,18 +272,30 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     for k in 0..9u32 { if g.app.input.hit(app.KEY_1 + k) { g.start(k, 0.0) } }
     if g.app.input.hit(app.KEY_C) { g.view = (g.view + 1) % 3 }
     if g.app.input.hit(app.KEY_R) { g.reset() }
-    let pad = g.read_pad()
+    let pad = g.hold ?? g.read_pad()
     g.late = std.f32.min(g.late + g.app.dt, 0.1)
     while g.late >= vehicle.TICK * 0.999 {
         g.late -= vehicle.TICK
         g.step(pad)
+        if g.trace && g.tick % 10 == 0 { for i in 0..g.rigs.len() {
+            let b = g.rigs[i].body
+            app.log("trace ${g.tick} $i ${b.pos.x} ${b.pos.y} ${b.pos.z} ${b.heading()} ${b.vel.length()}")
+        } }
         if !g.auto { let _ = g.rigs[0].auto([], vehicle.TICK) }
     }
     let t1 = std.perf.now_ns()
     let time = g.tick.to_f64() / 60.0
-    let cam = g.camera()
+    // While filming, subframes fall between ticks: everybody is drawn that much further on, so what the camera follows
+    // stays sharp and what it passes is blurred.
+    let real = [r.body for r in g.rigs]
+    if g.film.on { for r in mut g.rigs { r.coast(g.late) } }
+    let cam = g.film.camera(mut g.frame, g.app, g.camera())
     g.batch.clear()
     for r in g.rigs { r.show(mut g.batch, time.to_f32()) }
+    if g.film.on { for i in 0..real.len() {
+        g.rigs[i].coast(-g.late)
+        g.rigs[i].body = real[i]
+    } }
     g.scenery.show(mut g.batch, cam.eye, cam.target.sub(cam.eye).normalize_or_zero(), time.to_f32())
     g.batch.upload()
     g.marks_view.upload(g.marks)
@@ -271,24 +304,28 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     let racing = kind < SPEEDBOAT
     g.hud.set(Shown { kmh: me.body.vel.length() * 3.6, effort: me.effort(), gear: me.gear(), touch: g.touched, place: if racing { g.place() } else { 0 }, field: g.rigs.len().to_u32(), lap: std.num.max(me.driver.laps, 1), steer: g.pad.steer, throttle: g.pad.throttle, brake: g.pad.brake })
     let sky = gfx.Environment { sun_dir: v3(-0.62, 0.38, 0.30).normalize_or_zero(), sun_color: v3(8.0, 6.0, 4.0), zenith: v3(0.10, 0.31, 0.84), horizon: v3(0.86, 0.88, 0.92), ground: v3(0.11, 0.12, 0.07), fog_density: 0.0011, shadow_distance: 190.0 }
-    g.frame.begin(g.app.w, g.app.h, time, cam, sky, [])
+    let air = g.film.light(mut g.frame, g.app, cam.eye, sky)
+    g.frame.begin(g.app.w, g.app.h, time, cam, air, [])
     let c = rhi.Cmd.new()
-    for k in 0..gfx.CASCADES {
+    for k in g.frame.shadows() {
         g.frame.begin_shadow(mut c, k)
         g.batch.cast(mut c)
         g.world.cast(mut c)
         c.end()
     }
+    g.film.compute(g.frame, mut c)
     g.frame.begin_opaque(mut c)
     g.batch.draw(mut c)
     g.world.draw(mut c)
+    g.film.sky_draw(mut c)
     c.end()
     g.frame.begin_late(mut c)
+    g.film.sky_late(mut c)
     g.world.draw_late(mut c)
     g.marks_view.draw_late(mut c)
     g.batch.draw_late(mut c)
     g.puffs.draw_late(mut c)
-    g.hud.draw_late(mut c)
+    if !g.film.on { g.hud.draw_late(mut c) }
     c.end()
     g.frame.finish(mut c)
     g.sim_ns += t1 - t0
@@ -300,6 +337,7 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
         let t = rhi.timing(i + 1)
         if g.frames > 60 && t > 0.0 { g.gpu[i.to_u64()] = std.f32.min(g.gpu[i.to_u64()], t) }
     }
+    g.film.end(mut g.app)
     g.app.end()
 }
 /// Back on the road, or upright on the water, where it is.

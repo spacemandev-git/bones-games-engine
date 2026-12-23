@@ -107,6 +107,8 @@ pub struct View {
     /// Triangles sent to the visible pass and to all shadow passes together last frame.
     pub triangles: u64 = 0
     pub cast_triangles: u64 = 0
+    /// Ground wholly below this height is not drawn, and ground under the map's sea casts no shadow: for water too deep to see through.
+    pub floor: f32 = std.f32.NEG_INFINITY
     n: u32
     cell: f32
     origin: f32
@@ -143,6 +145,8 @@ pub struct View {
     /// Samples whose slopes are stale, and whether the far shadows are.
     stale: Option<Rect> = Option.None
     dark: bool = true
+    /// The next band of the far shadows to work out again; `BANDS` when none is left.
+    band: u32 = BANDS
     lit_for: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
     /// Whole tiles and quarter tiles for the camera, then for each cascade.
     counts: [u32; 10] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
@@ -236,8 +240,29 @@ fn pages_of(t: rhi.Texture) -> rhi.View needs { rhi.Host } { rhi.view(t, rhi.Vie
 const MAX_TILES: u64 = 4096
 /// Materials, and one page of plain noise. As in `DRAW_WGSL`.
 const PAGES: u32 = 9
-/// Metres in front of a cascade from which land still throws shadows into it, as in `gfx.Frame.begin`.
-const CASTER_REACH: f32 = 300.0
+/// Metres in front of a cascade from which land still throws shadows into it. A low sun behind a mountain needs them all.
+const CASTER_REACH: f32 = 8000.0
+/// Which way a cell is cut in two. Cuts alternate, so slopes facing any way keep their shape, and a grid settled onto
+/// the one twice as coarse is cut as that one is: only its cells with two odd numbers are left, and those look one up.
+fn leans(i: u32, j: u32) -> bool {
+    let (a, b) = (i, j)
+    while a % 2 == 1 && b % 2 == 1 {
+        a /= 2
+        b /= 2
+    }
+    (a + b) % 2 == 0
+}
+test "a settled tile is cut like the coarser one that takes over" {
+    let first: u32 = 0
+    for i in 0..STEPS / 2 { for j in 0..STEPS / 2 {
+        for (x, z) in [(0u32, 0u32), (STEPS / 2, 0u32), (STEPS / 2, STEPS / 2)] {
+            assert (i & j) == STEPS / 2 - 1 || leans(i * 2 + 1, j * 2 + 1) == leans(i + x, j + z)
+        }
+        if leans(i, j) { first += 1 }
+    } }
+    // A third are cut the first way, spread evenly.
+    assert first > 320 && first < 360
+}
 /// A square of STEPS x STEPS cells whose first quarter of indices covers its first quarter of ground.
 fn grid_mesh() -> (Vec<f32>, Vec<u32>) {
     let v: Vec<f32> = []
@@ -251,8 +276,7 @@ fn grid_mesh() -> (Vec<f32>, Vec<u32>) {
         for j in oz..oz + half { for i in ox..ox + half {
             let a = j * (STEPS + 1) + i
             let (b, c, d) = (a + 1, a + STEPS + 1, a + STEPS + 2)
-            // Alternate the diagonal, so slopes facing any way keep their shape.
-            let list = if (i + j) % 2 == 0 { [a, c, d, a, d, b] } else { [a, c, b, b, c, d] }
+            let list = if leans(i, j) { [a, c, d, a, d, b] } else { [a, c, b, b, c, d] }
             for k in list { idx.push(k) }
         } }
     }
@@ -291,7 +315,7 @@ fn View.send(mut v: View, m: Map, r: Rect) needs { rhi.Host } {
 
 struct Pick { full: Vec<f32>, part: Vec<f32> }
 /// A camera, or with `shadow` a cascade: a ball at `mid` that is lit from `sun`.
-struct Eye { x: f32, y: f32, z: f32, planes: [math.Vec4; 4], shadow: bool = false, sun: math.Vec3, mid: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, wide: f32 = 0.0 }
+struct Eye { x: f32, y: f32, z: f32, planes: [math.Vec4; 4], shadow: bool = false, sun: math.Vec3, mid: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, wide: f32 = 0.0, floor: f32 = std.f32.NEG_INFINITY }
 /// The same balls `gfx.Frame.begin` fits its cascades to.
 fn Eye.cascade(e: Eye, f: gfx.Frame, k: u32) -> Eye {
     let far = math.Vec2.new(k.to_f32(), (k + 1).to_f32()).scale(1.0 / gfx.CASCADES.to_f32())
@@ -305,6 +329,7 @@ fn Eye.cascade(e: Eye, f: gfx.Frame, k: u32) -> Eye {
 }
 /// True when a box may be seen, or may throw a shadow into view.
 fn Eye.sees(e: Eye, x: f32, z: f32, size: f32, lo: f32, hi: f32) -> bool {
+    if hi < e.floor { return false }
     if e.shadow {
         let c = math.Vec3.new(x + size * 0.5, (lo + hi) * 0.5, z + size * 0.5).sub(e.mid)
         let r = std.f32.sqrt(size * size * 0.5 + (hi - lo) * (hi - lo) * 0.25) + e.wide
@@ -385,9 +410,13 @@ pub fn View.update(mut v: View, mut m: Map, f: gfx.Frame) needs { rhi.Host } {
     let r1 = math.Vec4.new(p.x_axis.y, p.y_axis.y, p.z_axis.y, p.w_axis.y)
     let r3 = math.Vec4.new(p.x_axis.w, p.y_axis.w, p.z_axis.w, p.w_axis.w)
     let planes = [r3.add(r0), r3.sub(r0), r3.add(r1), r3.sub(r1)]
-    let eye = Eye { x: f.camera.eye.x, y: f.camera.eye.y, z: f.camera.eye.z, planes, sun }
+    let eye = Eye { x: f.camera.eye.x, y: f.camera.eye.y, z: f.camera.eye.z, planes, sun, floor: v.floor }
     let eyes: Vec<Eye> = [eye]
-    for k in 0..gfx.CASCADES { eyes.push(eyes[0].cascade(f, k)) }
+    for k in 0..gfx.CASCADES {
+        let c = eyes[0].cascade(f, k)
+        if v.floor.is_finite() { c.floor = v.sea }
+        eyes.push(move c)
+    }
     let all: Vec<f32> = []
     for i in 0..eyes.len() {
         let e = eyes[i]
@@ -407,10 +436,18 @@ pub fn View.update(mut v: View, mut m: Map, f: gfx.Frame) needs { rhi.Host } {
     v.cast_triangles = 0
     for k in 1..5u64 { v.cast_triangles += (v.counts[k * 2].to_u64() * 4 + v.counts[k * 2 + 1].to_u64()) * q }
 }
+/// Frames over which the far shadows follow a sun that moved: all at once they cost milliseconds.
+const BANDS: u32 = 8
+/// First row of samples of band `k` of `n` rows, and its groups of eight rows.
+fn band_of(n: u32, k: u32) -> (u32, u32) {
+    let groups = (n + 7) / 8
+    let (a, b) = (groups * k / BANDS, groups * (k + 1) / BANDS)
+    (a * 8, b - a)
+}
 /// Records what must be worked out before drawing: materials once, slopes after edits, far shadows when the sun moves.
 /// `timer` is a GPU timer slot, 0 for none.
 pub fn View.compute(mut v: View, mut c: rhi.Cmd, timer: u32) needs { rhi.Host } {
-    if v.baked && v.stale is .None && !v.dark && !v.near.stale { return }
+    if v.baked && v.stale is .None && !v.dark && !v.near.stale && v.band >= BANDS { return }
     c.compute(timer)
     if !v.baked {
         c.pipeline(v.bake_pipe)
@@ -438,11 +475,20 @@ pub fn View.compute(mut v: View, mut c: rhi.Cmd, timer: u32) needs { rhi.Host } 
         c.group_at(0, v.job_group, 256)
         c.dispatch((v.n + 7) / 8, (v.n + 7) / 8, 1)
     }
-    if v.dark || edited {
+    let whole = edited || !v.baked
+    if v.dark && v.band >= BANDS && !whole {
+        v.band = 0
+        v.dark = false
+    }
+    if whole || v.band < BANDS {
+        let (row, rows) = if whole { (0u32, (v.n + 7) / 8) } else { band_of(v.n, v.band) }
+        jobs[129] = row
         c.pipeline(v.sun_pipe)
         c.group(1, v.ground_group)
         c.group_at(0, v.job_group, 512)
-        c.dispatch((v.n + 7) / 8, (v.n + 7) / 8, 1)
+        if rows > 0 { c.dispatch((v.n + 7) / 8, rows, 1) }
+        v.band = if whole { BANDS } else { v.band + 1 }
+        if whole { v.dark = false }
     }
     for h in v.halves {
         if (h.once && v.baked) || (!h.once && !edited && !v.near.stale) { continue }
@@ -454,7 +500,6 @@ pub fn View.compute(mut v: View, mut c: rhi.Cmd, timer: u32) needs { rhi.Host } 
     rhi.write_u32(v.job, 0, jobs)
     v.baked = true
     v.stale = .None
-    v.dark = false
     v.near.stale = false
 }
 /// Tiles of the camera (0) or of a cascade (1 and up).
@@ -468,8 +513,9 @@ fn View.tiles_of(v: View, mut c: rhi.Cmd, who: u64) {
     if full > 0 { c.draw_indexed(v.quarter * 4, full, 0, 0, first) }
     if part > 0 { c.draw_indexed(v.quarter, part, 0, 0, first + full) }
 }
-/// Inside `Frame.begin_shadow`, with the same cascade.
+/// Inside `Frame.begin_shadow`, with the same view. Land throws no shadow from lamps: views past the sun's cascades draw nothing.
 pub fn View.cast(v: View, mut c: rhi.Cmd, cascade: u32) {
+    if cascade >= gfx.CASCADES { return }
     c.pipeline(v.cast_pipe)
     c.group(1, v.cast_group)
     v.tiles_of(mut c, cascade.to_u64() + 1)
@@ -490,4 +536,23 @@ test "tiles cover the ground around the eye once, without gaps" {
     for j in 5..70i32 { for i in 3..60i32 { assert g.sample(i, j) >= lo && g.sample(i, j) <= hi } }
     let (a, z) = b.span(-300.0, -300.0, 500.0, 500.0, true)
     assert a <= -60.0 && z >= 60.0
+}
+test "the bands of the far shadows cover every row once" {
+    for n in [1u32, 7, 64, 100, 1025, 2049] {
+        let next: u32 = 0
+        for k in 0..BANDS {
+            let (row, rows) = band_of(n, k)
+            assert row == next
+            next += rows * 8
+        }
+        assert next >= n && next < n + 8
+    }
+}
+test "ground wholly under the floor is left out, seen or casting" {
+    let none = math.Vec4.new(0.0, 0.0, 0.0, 1.0)
+    for shadow in [false, true] {
+        let e = Eye { x: 0.0, y: 5.0, z: 0.0, planes: [none, none, none, none], shadow, sun: math.Vec3.Y, wide: 50.0, floor: -14.0 }
+        assert e.sees(-8.0, -8.0, 16.0, -20.0, -13.0)
+        assert !e.sees(-8.0, -8.0, 16.0, -20.0, -15.0)
+    }
 }

@@ -4,6 +4,11 @@
 ///
 /// Parts end in `on`: entries are split by `;` or line ends, `#` starts a comment. An entry that begins with a number is a key:
 /// what the body has reached at that second. Whatever a key does not mention stays as the key before left it.
+///
+///   0 idle face happy; 0.5 arm_r up 70 face jaw 0.6 blink_l 1; 1 face neutral; 1.2 shape cheekPuff 1; 2 idle say hello there, friend
+///
+/// `face` takes a mood, or shapes from `SHAPE_NAMES` with weights 0..1; `shape` any other morph target by name. `say` speaks the
+/// rest of its entry from that moment on. They become `Anim.shapes`.
 namespace anim
 
 /// One moment of a recipe: the whole body and where it has travelled.
@@ -23,6 +28,11 @@ pub struct Recipe {
     pub duration: f32 = 0.0
     /// Breaths over the whole clip, 0 for none.
     pub breaths: u32 = 0
+    /// Morph shapes the keys name, and their weights at each key; a short row ends in zeros.
+    pub shapes: Vec<str> = []
+    pub faces: Vec<Vec<f32>> = []
+    /// Spoken lines and when they start.
+    pub says: Vec<Event> = []
 }
 
 /// Verb table: part, verb, channel (0..13 arm, 100 + leg, 200 + body, 300 travel), scale, value when no number follows.
@@ -195,6 +205,7 @@ const MOST_KEYS: u64 = 500
 pub fn Recipe.parse(text: str) -> Recipe fails { Bad } {
     let r = Recipe {}
     let k = Pose { t: 0.0, body: Controls.stand() }
+    let face: Vec<f32> = []
     let length: f32 = -1.0
     for line in text.lines() {
         let end = line.find("#") ?? line.len()
@@ -204,7 +215,10 @@ pub fn Recipe.parse(text: str) -> Recipe fails { Bad } {
             let w = words_of(at)
             if w.len() == 0 { continue }
             if number(w[0]) is .Some(t) {
-                if r.keys.len() == 0 && t > 0.0 { r.keys.push(k) }
+                if r.keys.len() == 0 && t > 0.0 {
+                    r.keys.push(k)
+                    r.faces.push([])
+                }
                 if t < 0.0 || r.keys.len() > 0 && t <= r.keys[r.keys.len() - 1].t { fail bad(at, "times must grow; this one is not after ${exact(k.t)}") }
                 if t > LONGEST { fail bad(at, "a motion lasts at most ${LONGEST} seconds") }
                 if r.keys.len() >= MOST_KEYS { fail bad(at, "a motion has at most $MOST_KEYS keys") }
@@ -217,6 +231,9 @@ pub fn Recipe.parse(text: str) -> Recipe fails { Bad } {
                         if i + 1 >= w.len() { fail bad(at, "\"event\" needs a name after it") }
                         r.events.push(Event { t, name: w[i + 1].clone() })
                         i += 2
+                    } else if w[i] == "face" || w[i] == "shape" { i = r.read_face(w, i, mut face, at)? } else if w[i] == "say" {
+                        r.says.push(Event { t, name: at[(at.find(" say ") ?? at.len() - 4) + 4..at.len()].trim() })
+                        i = w.len()
                     } else {
                         rest.push(w[i].clone())
                         i += 1
@@ -224,6 +241,7 @@ pub fn Recipe.parse(text: str) -> Recipe fails { Bad } {
                 }
                 apply_words(mut k, rest, at)?
                 r.keys.push(k)
+                r.faces.push(face.clone())
             } else if w[0] == "loop" { r.looped = true } else if w[0] == "once" { r.looped = false } else if w[0] == "name" && w.len() > 1 { r.name = w[1].clone() } else if w[0] == "length" && w.len() > 1 { length = amount(w, 1, at, LONGEST)? } else if w[0] == "breathe" { r.breaths = (if w.len() > 1 { amount(w, 1, at, 1000.0)? } else { 1.0 }).to_u32() } else { fail bad(at, "a key starts with its time in seconds, as in \"0.4 arm_r up 80\"; other entries are name, loop, once, length, breathe") }
         }
     }
@@ -234,9 +252,75 @@ pub fn Recipe.parse(text: str) -> Recipe fails { Bad } {
     if r.looped {
         // A loop ends where it began.
         let end = Pose { t: r.duration, body: r.keys[0].body, at: r.keys[r.keys.len() - 1].at }
-        if r.duration > last { r.keys.push(end) } else { r.keys[r.keys.len() - 1] = end }
+        let first = r.faces[0].clone()
+        if r.duration > last {
+            r.keys.push(end)
+            r.faces.push(first)
+        } else {
+            r.keys[r.keys.len() - 1] = end
+            r.faces[r.faces.len() - 1] = first
+        }
     }
     r
+}
+
+/// Reads "face happy", "face jaw 0.6 wide 0.4" or "shape NAME 0.5" starting at word `i`; returns the first word after it.
+fn Recipe.read_face(mut r: Recipe, w: [str], start: u64, mut face: Vec<f32>, at: str) -> u64 fails { Bad } {
+    let i = start + 1
+    if w[start] == "shape" {
+        if i + 1 >= w.len() || number(w[i + 1]) is .None { fail bad(at, "\"shape\" needs a morph target's name and a weight, as in \"shape cheekPuff 0.5\"") }
+        r.set_shape(w[i], number(w[i + 1]) ?? 0.0, mut face)
+        return i + 2
+    }
+    while i < w.len() {
+        let mood = mood_named(w[i])
+        if mood is .Some(m) {
+            let f = Face.of(m)
+            // Only shapes in use get a track; the mood sets the others back to nothing.
+            for s in 0..SHAPES { if f.w[s] != 0.0 || r.shapes.contains(SHAPE_NAMES[s]) { r.set_shape(SHAPE_NAMES[s], f.w[s], mut face) } }
+        } else if shape_named(w[i]) is .Some(_) {
+            let v: Option<f32> = if i + 1 < w.len() { number(w[i + 1]) } else { .None }
+            r.set_shape(w[i], v ?? 1.0, mut face)
+            if v is .Some(_) { i += 1 }
+        } else { break }
+        i += 1
+    }
+    if i == start + 1 { fail bad(at, "\"face\" needs a mood (${std.text.join([m.0.clone() for m in MOODS], ", ")}) or shapes with weights (${std.text.join([n.clone() for n in SHAPE_NAMES], ", ")}); any other morph target goes by \"shape NAME 0.5\"") }
+    i
+}
+fn Recipe.set_shape(mut r: Recipe, name: str, v: f32, mut face: Vec<f32>) {
+    if !r.shapes.contains(name) { r.shapes.push(name.clone()) }
+    while face.len() < r.shapes.len() { face.push(0.0) }
+    for i in 0..r.shapes.len() { if r.shapes[i] == name { face[i] = v } }
+}
+const MOODS: [(str, Mood); 8] = [("neutral", Mood.Neutral), ("happy", Mood.Happy), ("sad", Mood.Sad), ("angry", Mood.Angry), ("proud", Mood.Proud), ("tired", Mood.Tired), ("scared", Mood.Scared), ("sneaky", Mood.Sneaky)]
+/// The index of a face shape by name.
+pub fn shape_named(word: str) -> Option<u64> {
+    for i in 0..SHAPES { if SHAPE_NAMES[i] == word { return .Some(i) } }
+    .None
+}
+/// The mood a word names.
+pub fn mood_named(word: str) -> Option<Mood> {
+    for m in MOODS { if m.0 == word { return .Some(m.1) } }
+    .None
+}
+/// The weight tracks of a recipe: its keys, with speech laid over the mouth.
+fn Recipe.tracks(r: Recipe) -> Shapes {
+    let names = r.shapes.clone()
+    let lines: Vec<Speech> = [speak(s.name, 14.0) for s in r.says]
+    if lines.len() > 0 { for i in [JAW, WIDE, ROUND, PRESS] { if !names.contains(SHAPE_NAMES[i]) { names.push(SHAPE_NAMES[i].clone()) } } }
+    if names.len() == 0 { return Shapes {} }
+    Shapes.record(names, r.duration) { t, mut w =>
+        for i in 0..r.shapes.len() { w[i] = r.along(t, CHANNELS + 3 + i) }
+        for l in 0..lines.len() {
+            let u = t - r.says[l].t
+            if u < 0.0 || u > lines[l].duration { continue }
+            // The mood keeps a hold on the mouth while it talks, easing in and out.
+            let f = Face.read(names, w)
+            let g = f.mix(f.over(lines[l].at(u)), smooth(0.0, 0.08, u) * smooth(lines[l].duration, lines[l].duration - 0.08, u))
+            for i in 0..names.len() { for s in [JAW, WIDE, ROUND, PRESS] { if names[i] == SHAPE_NAMES[s] { w[i] = g.w[s] } } }
+        }
+    }
 }
 
 /// Value of one channel along the keys: a monotone cubic, so nothing overshoots a pose that was asked for.
@@ -260,7 +344,7 @@ fn Recipe.along(r: Recipe, t: f32, ch: u64) -> f32 {
 fn tangent(a: f32, b: f32) -> f32 { if a * b <= 0.0 { 0.0 } else { 2.0 * a * b / (a + b) } }
 fn Recipe.value(r: Recipe, i: u64, ch: u64) -> f32 {
     let k = r.keys[i]
-    if ch < CHANNELS { k.body.c[ch] } else if ch == CHANNELS { k.at.x } else if ch == CHANNELS + 1 { k.at.z } else { k.at.yaw }
+    if ch < CHANNELS { k.body.c[ch] } else if ch == CHANNELS { k.at.x } else if ch == CHANNELS + 1 { k.at.z } else if ch == CHANNELS + 2 { k.at.yaw } else if ch - CHANNELS - 3 < r.faces[i].len() { r.faces[i][ch - CHANNELS - 3] } else { 0.0 }
 }
 /// The body and its travel at `t` seconds.
 pub fn Recipe.pose(r: Recipe, t: f32) -> (Controls, Motion) {
@@ -307,6 +391,7 @@ pub fn Recipe.clip(r: Recipe, rig: Rig) -> Anim fails { Bad } {
         keep_toes_up(rig, mut p, mut w)
         Motion { x: m.x * k, z: m.z * k, yaw: m.yaw }
     }
+    raw.shapes = r.tracks()
     for e in r.events { raw.events.push(Event { t: e.t, name: e.name.clone() }) }
     raw.pack(rig, 0.006)
 }

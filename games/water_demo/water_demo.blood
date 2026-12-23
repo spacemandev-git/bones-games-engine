@@ -1,16 +1,72 @@
 /// SCENE = ocean, gale, beach, river, boat, under. START = seconds to skip. EYE = "x y z tx ty tz" overrides the camera.
 /// RAIN = 0..1, MIRROR = 0, BITS = 1 logs a hash of the waves, CALM = 1 shelters a part of the beach,
-/// STYLE = muddy, STONES = 1 throws stones in.
+/// STYLE = muddy, STONES = 1 throws stones in, SPRAY = 1 plays an effect of engine/vfx where water flies,
+/// RIDE = 0..1 lets the camera of a film rise and fall with the waves,
+/// SHADE = 0..1 takes a share of the sun, for clouds in the sky of a film.
 namespace water_demo
 
 /// A floating thing moved by nothing but gravity, water and its propeller.
 struct Floater { model: u32, hull: water.Hull, body: water.Body, mass: f32, inertia: math.Vec3 }
 
+/// A handful of water thrown along +Y, one metre high.
+const SURF: str = """
+effect surf
+duration 0.2
+layer sheets sprites
+  burst 5
+  shape disc 0.3
+  look splash
+  facing motion
+  spread 24
+  speed 1.5..3.4
+  gravity 9.8
+  life 0.45..0.8
+  size 0.16..0.34
+  grow 0:0.5 0.4:1 1:1.4
+  stretch 0.08
+  color #ffffff
+  glow #dce8ee*0.25
+  alpha 0:0 0.1:0.8 0.5:0.6 1:0
+  erode 0:0.1 0.5:0.4 1:1
+  detail 1.4
+  soft 0.3
+layer beads sprites
+  burst 40 over 0.1
+  shape disc 0.3
+  look drop
+  facing motion
+  spread 30
+  speed 1.5..5
+  gravity 9.8
+  life 0.5..1.0
+  size 0.008..0.022
+  stretch 0.02
+  color #ffffff
+  glow #e6f0f4*0.4
+  alpha 0:1 0.8:0.8 1:0
+layer mist sprites
+  burst 2 over 0.1
+  shape sphere 0.3
+  look smoke
+  speed 0.4..1.2
+  drag 1.5
+  life 0.9..1.7
+  size 0.5..0.9
+  grow 0:0.5 1:1.6
+  color #ffffff
+  alpha 0:0 0.2:0.2 1:0
+  soft 0.6
+"""
+
 pub struct Game {
     app: app.App
+    film: film.Film
     frame: gfx.Frame
     batch: gfx.Batch
     water: water.Water
+    /// With SPRAY: one player of effects, and the effect.
+    fx: Vec<vfx.Vfx>
+    surf: vfx.Known
     scene: str
     env: gfx.Environment
     cam: gfx.Camera
@@ -19,6 +75,9 @@ pub struct Game {
     /// The camera was given with EYE.
     fixed: bool = false
     stones: bool = false
+    /// How much of the waves under it the filmed camera follows.
+    ride: f32 = 0.0
+    shade: f32 = 0.0
     /// Models that never move.
     props: Vec<u32>
     still: Vec<(u32, math.Mat4)>
@@ -256,6 +315,8 @@ fn Game.float(mut g: Game) {
 pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     let a = app.App.open("Bones water", 1280, 720)
     let f = gfx.Frame.new()
+    if app.env("STILL") is .Some(_) { f.post = gfx.Post.STILL }
+    let crew = film.Film.open(mut a, mut f)
     let b = gfx.Batch.new(f)
     let scene = app.env("SCENE") ?? "beach"
     let e = gfx.Environment { sun_dir: v3(-0.55, 0.42, -0.75), fog_density: 0.00006, fog_falloff: 0.002 }
@@ -292,6 +353,13 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     if app.env("RAIN") is .Some(r) { d.weather.rain = (std.num.parse_f64(r) ?? 0.0).to_f32() }
     if app.env("MIRROR") == .Some("0") { d.mirror = false }
     let w = water.Water.new(f, d)
+    let fx: Vec<vfx.Vfx> = []
+    let surf = vfx.Known { id: 0 }
+    if app.env("SPRAY") is .Some(_) {
+        let v = vfx.Vfx.new(f, vfx.VfxDesc {})
+        surf = v.define(vfx.parse(SURF).effect)
+        fx.push(move v)
+    }
     let props: Vec<u32> = []
     let still: Vec<(u32, math.Mat4)> = []
     let floats: Vec<Floater> = []
@@ -366,11 +434,12 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
         let n = [(std.num.parse_f64(p) ?? 0.0).to_f32() for p in s.replace(",", " ").split(" ")]
         if n.len() >= 6 { cam = gfx.Camera { eye: v3(n[0], n[1], n[2]), target: v3(n[3], n[4], n[5]) } }
     }
-    Game { app: a, frame: f, batch: b, water: w, scene, env: e, cam, clock: start, props, still, floats, aft, fixed, stones: app.env("STONES") is .Some(_) }
+    Game { app: a, film: crew, frame: f, batch: b, water: w, fx, surf, scene, env: e, cam, clock: start, props, still, floats, aft, fixed, stones: app.env("STONES") is .Some(_), ride: (std.num.parse_f64(app.env("RIDE") ?? "") ?? 0.0).to_f32(), shade: (std.num.parse_f64(app.env("SHADE") ?? "") ?? 0.0).to_f32() }
 }
 
 pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     if !g.app.begin() { return }
+    g.film.begin(mut g.app)
     // Fixed 60 Hz steps, whatever the screen does.
     g.owed += g.app.dt.to_f64() * 60.0 + 0.0001
     let steps = std.num.min(g.owed.floor().to_u64(), 4)
@@ -406,27 +475,56 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
             cam = gfx.Camera { eye: v3(f.body.pos.x, 3.4, f.body.pos.z).add(ahead.scale(7.5)).add(side.scale(8.5)), target: v3(f.body.pos.x, 0.4, f.body.pos.z).sub(ahead.scale(3.0)) }
         }
     }
+    for v in mut g.fx {
+        let spray: Vec<water.Spray> = []
+        for _s in 0..steps {
+            spray.clear()
+            g.water.spray(cam.eye, 40.0, 300, mut spray)
+            for n in 0..spray.len() {
+                let q = spray[n]
+                let _ = v.play(g.surf, vfx.Place { pos: q.pos, dir: q.velocity, scale: q.size, seed: (g.app.frame * 16 + n).to_u32() })
+            }
+            let _ = v.tick()
+        }
+        v.upload()
+    }
     g.batch.upload()
-    g.water.upload(cam, g.app.w, g.app.h)
-    g.frame.begin(g.app.w, g.app.h, g.clock, cam, g.env, [])
+    let (lens, air) = g.film.view(mut g.frame, g.app, cam, g.env)
+    if g.ride > 0.0 {
+        // A float some metres wide under the camera: the middle of nine heights.
+        let h: f32 = 0.0
+        for i in 0..9i32 { h += g.water.sea.height(lens.eye.x + (i % 3 - 1).to_f32() * 2.5, lens.eye.z + (i / 3 - 1).to_f32() * 2.5, g.clock) * g.ride / 9.0 }
+        lens.eye.y += h
+        lens.target.y += h * 0.8
+    }
+    // Clouds over a film's sky take a share of the sun.
+    air.sun_color = air.sun_color.scale(1.0 - g.shade)
+    g.water.upload(lens, g.app.w, g.app.h)
+    g.frame.begin(g.app.w, g.app.h, g.clock, lens, air, [])
     let c = rhi.Cmd.new()
     g.water.compute(mut c)
-    for k in 0..gfx.CASCADES {
+    for v in mut g.fx { v.compute(g.frame, mut c, true) }
+    for k in g.frame.shadows() {
         g.frame.begin_shadow(mut c, k)
         g.batch.cast(mut c)
         c.end()
     }
+    g.film.compute(g.frame, mut c)
     g.frame.begin_opaque(mut c)
     g.batch.draw(mut c)
+    g.film.sky_draw(mut c)
     c.end()
     g.frame.begin_late(mut c)
+    g.film.sky_late(mut c)
     g.water.draw_late(mut c)
     g.batch.draw_late(mut c)
+    for v in g.fx { v.draw_late(mut c) }
     c.end()
     g.frame.finish(mut c)
     let _ = c.submit()
+    g.film.end(mut g.app)
     g.app.end()
-    let slots: [u32; 3] = [10, 2, 1]
+    let slots: [u32; 3] = [water.TIMER, gfx.TIMER_LATE, gfx.TIMER_OPAQUE]
     for i in 0..3u64 {
         let ms = rhi.timing(slots[i]).to_f64()
         if ms > 0.0 { g.best[i] = std.f64.min(g.best[i], ms) }

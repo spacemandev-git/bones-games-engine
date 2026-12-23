@@ -89,13 +89,15 @@ fn measure(mut g: Game) needs { rhi.Host, rhi.Plat } {
 /// overlap on tile-based GPUs (99 = pass not used), so the cost of a feature is the difference between two lines here.
 fn time(mut g: Game) needs { rhi.Host, rhi.Plat } {
     let probe = rhi.buffer(4, rhi.BUF_COPY_SRC | rhi.BUF_COPY_DST)
-    let kinds = [("off", gi.Quality.Off), ("low", gi.Quality.Low), ("medium", gi.Quality.Medium), ("high", gi.Quality.High)]
-    let best: Vec<f64> = Vec.filled(4, 1e9)
-    let cpu: Vec<u64> = Vec.filled(4, 1000000000u64)
-    let slot: Vec<f32> = Vec.filled(4 * 32, 99.0f32)
-    for _i in 0..60 { for k in 0..4u64 {
+    // Busy: the frames right after a sudden change of light. Between them others must run, as busy frames are rationed.
+    let kinds = [("off", gi.Quality.Off), ("low", gi.Quality.Low), ("medium", gi.Quality.Medium), ("high", gi.Quality.High), ("low, busy", gi.Quality.Low), ("medium, busy", gi.Quality.Medium), ("high, busy", gi.Quality.High)]
+    let best: Vec<f64> = Vec.filled(kinds.len(), 1e9)
+    let cpu: Vec<u64> = Vec.filled(kinds.len(), 1000000000u64)
+    let slot: Vec<f32> = Vec.filled(kinds.len() * 6, 99.0f32)
+    for _i in 0..15 { for k in 0..kinds.len() {
         g.quality = kinds[k].1
-        g.run(.On, 6)
+        g.run(.On, 16)
+        if k > 3 { g.gi.stir(g.eye, 100.0) }
         let _ = rhi.read_now(probe, 0, 4)
         let t = std.perf.now_ns()
         for _j in 0..5 {
@@ -103,11 +105,15 @@ fn time(mut g: Game) needs { rhi.Host, rhi.Plat } {
             cpu[k] = std.num.min(cpu[k], g.cpu_ns)
         }
         let _ = rhi.read_now(probe, 0, 4)
-        for q in [1u64, 20, 21, 22, 23, 24] { let x = rhi.timing(q.to_u32()); if x > 0.0 && (q == 1 || k > (q / 24)) { slot[k * 32 + q] = std.f32.min(slot[k * 32 + q], x) } }
+        // The opaque pass, then the five of gi. Slots keep their last time, so what a quality does not have is skipped: off has none of gi, low no filter.
+        for q in 0..6u64 {
+            let x = rhi.timing(if q == 0 { gfx.TIMER_OPAQUE } else { gi.TIMER + q.to_u32() - 1 })
+            if x > 0.0 && (q == 0 || k > 0) && (q < 5 || k % 3 != 1) { slot[k * 6 + q] = std.f32.min(slot[k * 6 + q], x) }
+        }
         best[k] = std.f64.min(best[k], (std.perf.now_ns() - t).to_f64() / 5e6)
     } }
-    for k in 0..4u64 {
-        let t = slot.view_of()[k * 32..k * 32 + 32]
-        app.log("${kinds[k].0}: frame ${best[k]} ms, upload on the CPU ${cpu[k] / 1000} us; probe rays ${t[20]}, probe update ${t[21]}, surface ${t[22]}, screen rays ${t[23]}, screen filter ${t[24]}, opaque ${t[1]}")
+    for k in 0..kinds.len() {
+        let t = slot.view_of()[k * 6..k * 6 + 6]
+        app.log("${kinds[k].0}: frame ${best[k]} ms, upload on the CPU ${cpu[k] / 1000} us; probe rays ${t[1]}, probe update ${t[2]}, surface ${t[3]}, screen rays ${t[4]}, screen filter ${t[5]}, opaque ${t[0]}")
     }
 }

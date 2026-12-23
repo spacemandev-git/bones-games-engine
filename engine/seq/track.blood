@@ -142,8 +142,8 @@ pub struct Script { pub sequences: Vec<Sequence> = [] }
 pub struct Placed { pub name: str, pub pos: math.Vec3, pub yaw: f32, pub pitch: f32, pub roll: f32, pub scale: f32 }
 pub struct Lamp { pub name: str, pub light: gfx.Light }
 pub struct Value { pub name: str, pub v: math.Vec3 }
-/// A clip, sound or effect that is on now. `time` is seconds into it; `weight` rises over its blend.
-pub struct Playing { pub kind: CueKind, pub name: str, pub text: str, pub time: f32, pub weight: f32, pub gain: f32 }
+/// A clip, sound, effect or subtitle that is on now. `time` is seconds into it, and `rate` how fast that runs; `weight` rises over its blend.
+pub struct Playing { pub kind: CueKind, pub name: str, pub text: str, pub time: f32, pub weight: f32, pub gain: f32, pub rate: f32 = 1.0, pub loops: bool = false }
 /// Everything a sequence says about one instant. It depends only on the time, so scrubbing and playing agree.
 pub struct Moment {
     pub time: f32 = 0.0
@@ -160,12 +160,16 @@ pub struct Moment {
     pub moves: Vec<Placed> = []
     pub lights: Vec<Lamp> = []
     pub playing: Vec<Playing> = []
+    /// Animation clips that a clip in `playing` is blending away from.
+    pub leaving: Vec<Playing> = []
     pub say: str = ""
+    /// The subtitles that are on, each with who says it and for how long already.
+    pub saying: Vec<Playing> = []
     pub fade: math.Vec4 = math.Vec4 { x: 0.0, y: 0.0, z: 0.0, w: 0.0 }
     pub bars: f32 = 0.0
 }
-/// A cue whose start was passed.
-pub struct Fired { pub at: f32, pub kind: CueKind, pub name: str, pub text: str, pub gain: f32 }
+/// A cue whose start was passed, with its settings. `seconds` 0 only starts; anything longer is in `Moment.playing` until it ends.
+pub struct Fired { pub at: f32, pub kind: CueKind, pub name: str, pub text: str, pub gain: f32, pub seconds: f32 = 0.0, pub blend: f32 = 0.0, pub rate: f32 = 1.0, pub from: f32 = 0.0, pub loops: bool = false }
 
 pub fn Moment.float(m: Moment, name: str, or: f32) -> f32 {
     for f in m.floats { if f.name == name { return f.v.x } }
@@ -183,6 +187,10 @@ fn Line.end(l: Line, i: u64, total: f32) -> f32 {
     let c = l.cues[i].at + l.cues[i].seconds
     let next = if i + 1 < l.cues.len() { l.cues[i + 1].at } else { total }
     if l.cues[i].seconds > 0.0 { c } else { next }
+}
+fn Line.playing(l: Line, i: u64, at: f32, rate: f32) -> Playing {
+    let c = l.cues[i].clone()
+    Playing { kind: l.kind, name: l.name.clone(), text: c.text.clone(), time: (at - c.at) * c.rate + c.from, weight: if c.blend > 0.0 { std.f32.min((at - c.at) / c.blend, 1.0) } else { 1.0 }, gain: c.gain, rate: rate * c.rate, loops: c.loops }
 }
 fn Track.place(t: Track, at: f32, ground: |f32, f32| -> f32 from {}) -> Placed {
     let p = t.vec3(at, 0)
@@ -237,10 +245,10 @@ fn Sequence.camera(q: Sequence, l: Line, i: u64, at: f32, actors: [Subject], now
 /// Everything at time `at` of sequence `index`. `actors` are the subjects at rest; `ground` is the height of the ground.
 pub fn Script.at(s: Script, index: u64, at: f32, actors: [Subject], ground: |f32, f32| -> f32 from {}) -> Moment {
     let m = Moment { time: at, subjects: actors.to_vec() }
-    if index < s.sequences.len() { s.into_moment(index, at, ground, mut m, 0) }
+    if index < s.sequences.len() { s.into_moment(index, at, 1.0, ground, mut m, 0) }
     m
 }
-fn Script.into_moment(s: Script, index: u64, at: f32, ground: |f32, f32| -> f32 from {}, mut m: Moment, depth: u32) {
+fn Script.into_moment(s: Script, index: u64, at: f32, rate: f32, ground: |f32, f32| -> f32 from {}, mut m: Moment, depth: u32) {
     let q = s.sequences[index]
     // Nested clips first: the sequence that plays them has the last word.
     for l in q.lines {
@@ -252,7 +260,7 @@ fn Script.into_moment(s: Script, index: u64, at: f32, ground: |f32, f32| -> f32 
             let long = s.sequences[n.to_u64()].seconds
             let x = (at - c.at) * c.rate + c.from
             if c.loops { x = std.f32.rem_euclid(x, std.f32.max(long, 0.001)) } else if x > long { continue }
-            s.into_moment(n.to_u64(), x, ground, mut m, depth + 1)
+            s.into_moment(n.to_u64(), x, rate * c.rate, ground, mut m, depth + 1)
         }
     }
     let actors = m.subjects.clone()
@@ -280,9 +288,13 @@ fn Script.into_moment(s: Script, index: u64, at: f32, ground: |f32, f32| -> f32 
                 m.seen = true
                 m.shot = i.to_i32()
                 m.shot_time = at - c.at
-            } else if l.kind == .Say { m.say = c.text.clone() } else if l.kind != .Clip && !(l.kind == .Event) {
+            } else if l.kind == .Say {
+                m.say = c.text.clone()
+                m.saying.push(l.playing(i, at, rate))
+            } else if l.kind != .Clip && !(l.kind == .Event) {
                 if l.kind != .Anim && c.seconds == 0.0 { continue }
-                m.playing.push(Playing { kind: l.kind, name: l.name.clone(), text: c.text.clone(), time: (at - c.at) * c.rate + c.from, weight: if c.blend > 0.0 { std.f32.min((at - c.at) / c.blend, 1.0) } else { 1.0 }, gain: c.gain })
+                m.playing.push(l.playing(i, at, rate))
+                if l.kind == .Anim && i > 0 && at < c.at + c.blend { m.leaving.push(l.playing(i - 1, at, rate)) }
             }
         }
     }
@@ -299,7 +311,7 @@ fn Script.collect(s: Script, index: u64, from: f32, to: f32, base: f32, rate: f3
     for l in q.lines {
         for i in 0..l.cues.len() {
             let c = l.cues[i].clone()
-            if c.at > from && c.at <= to { out.push(Fired { at: base + c.at / rate, kind: l.kind, name: l.name.clone(), text: c.text.clone(), gain: c.gain }) }
+            if c.at > from && c.at <= to { out.push(Fired { at: base + c.at / rate, kind: l.kind, name: l.name.clone(), text: c.text.clone(), gain: c.gain, seconds: c.seconds / rate, blend: c.blend / rate, rate: rate * c.rate, from: c.from, loops: c.loops }) }
             let n = s.find(c.text)
             if l.kind != .Clip || n < 0 || depth > 7 { continue }
             let long = s.sequences[n.to_u64()].seconds
@@ -330,26 +342,35 @@ pub fn Sequence.advance(q: Sequence, at: f32, dt: f32) -> f32 {
     for _i in 0..n { t += q.speed(t + q.speed(t) * h * 0.5) * h }
     std.f32.min(t, q.seconds)
 }
-/// `at`, held back before the first cut after `start`.
-pub fn Sequence.within_shot(q: Sequence, start: f32, at: f32) -> f32 {
+/// `at`, held on the same side of every cut as `start`.
+pub fn Sequence.within_shot(q: Sequence, start: f32, wanted: f32) -> f32 {
+    let at = wanted
     for l in q.lines { if l.kind == .Shot { for c in l.cues { if c.blend == 0.0 && c.at > start + 0.0001 && c.at <= at { return c.at - 0.0005 } } } }
+    if at < start { for l in q.lines { if l.kind == .Shot { for c in l.cues { if c.blend == 0.0 && c.at <= start + 0.0001 && c.at > at { at = c.at } } } } }
     at
 }
-/// Plays one sequence of a script in real time.
-@derive(Copy) pub struct Player { pub index: u64 = 0, pub time: f32 = 0.0, pub playing: bool = true, pub loops: bool = false, begun: bool = false }
-/// Moves on by `dt` real seconds and returns the cues passed.
+/// Frames every shot for a picture this wide for its height. Shots are made for 16:9 until this is called.
+pub fn Script.fit(mut s: Script, aspect: f32) { for q in mut s.sequences { for x in mut q.shots { x.aspect = aspect } } }
+/// Plays one sequence of a script in real time. Set `time` to jump: cues at that very moment then fire with the next tick.
+@derive(Copy) pub struct Player {
+    pub index: u64 = 0
+    pub time: f32 = 0.0
+    pub playing: bool = true
+    pub loops: bool = false
+    /// Where the last tick began. The same as `time` when nothing moved.
+    pub since: f32 = 0.0
+    /// Where it ended.
+    reached: f32 = -1.0
+}
+/// Moves on by `dt` real seconds and returns the cues passed. Call it while paused too.
 pub fn Player.tick(mut p: Player, s: Script, dt: f32) -> Vec<Fired> {
+    p.since = p.time
     if !p.playing || p.index >= s.sequences.len() { return [] }
     let q = s.sequences[p.index]
-    let from = if p.begun { p.time } else { p.time - 0.0001 }
-    p.begun = true
+    let from = if p.time == p.reached { p.time } else { p.time - 0.0001 }
     p.time = q.advance(p.time, dt)
+    p.reached = p.time
     let out = s.fired(p.index, from, p.time)
-    if p.time >= q.seconds {
-        if p.loops {
-            p.time = 0.0
-            p.begun = false
-        } else { p.playing = false }
-    }
+    if p.time >= q.seconds { if p.loops { p.time = 0.0 } else { p.playing = false } }
     out
 }

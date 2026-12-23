@@ -11,9 +11,9 @@ fn place(p: vec2f) -> Place {
 }
 fn crest(m: f32, along: f32) -> f32 { let n = round(1200.0 / water.shore2.x); return 0.45 + 1.1 * w_noise(vec2f(along / 70.0, (m - n * floor(m / n)) * 5.0), 7u); }
 fn phase(arrive: f32, p: vec2f) -> f32 { return (water.now.z - arrive) / water.shore2.x + 0.35 * w_noise(p / 70.0, 3u); }
-struct Breaker { shift: vec3f, foam: f32, front: f32, speed: f32 };
+struct Breaker { shift: vec3f, foam: f32, front: f32, speed: f32, lip: vec2f };  // lip: metres the crest is thrown forward and has fallen
 fn shore_wave(g: Place, p: vec2f) -> Breaker {
-  let depth = -g.ground; let f = smoothstep(0.3 * water.shore2.y, water.shore2.y, depth); let share = g.calm * sqrt(1.0 - f * f); if (depth <= 0.02 || share * g.gain <= 0.001) { return Breaker(vec3f(0), 0.0, 0.0, 0.0); }
+  let depth = -g.ground; let f = smoothstep(0.3 * water.shore2.y, water.shore2.y, depth); let share = g.calm * sqrt(1.0 - f * f); if (depth <= 0.02 || share * g.gain <= 0.001) { return Breaker(vec3f(0), 0.0, 0.0, 0.0, vec2f(0)); }
   let along = dot(p, water.shore2.zw); let ph = phase(g.arrive, p); let u = fract(ph); let h0 = 0.85 * water.state.w * g.gain * share; let limit = 0.78 * depth;
   let w = TAU / water.shore2.x; let c = 9.81 / w * sqrt(tanh(min(w * w / 9.81 * max(depth, 0.15), 20.0)));
   let steep = smoothstep(0.15, 0.9, h0 / limit); let front = clamp(max(0.5 - 0.42 * steep, 1.3 * min(h0, limit) / (c * water.shore2.x)), 0.04, 0.5); let q = 1.0 + 2.0 * smoothstep(0.05, 0.6, h0 / limit);
@@ -22,7 +22,10 @@ fn shore_wave(g: Place, p: vec2f) -> Breaker {
   let lean = h * shape * water.swell.w * mix(0.4, 0.9, steep);
   // Broken water: tumbling at the front, a trail behind it.
   let broken = smoothstep(0.75, 1.25, tall / limit); let roll = select(exp(-u * water.shore2.x / 0.5), smoothstep(1.0, 0.35, v), rise);
-  return Breaker(vec3f(g.dir.x * lean, h * shape - mean, g.dir.y * lean), broken * roll, h, c);
+  // Where it starts to break the crest shoots ahead of its foot and falls like anything thrown. The front stays clear until the lip lands.
+  let fall = saturate((tall / limit - 0.70) / 0.55); let ahead = select(-v * (1.0 - front) / front, v, rise); let e = (ahead - 0.30) / select(0.17, 0.30, ahead < 0.30); let lip = exp(-e * e) * smoothstep(1.5, 1.2, tall / limit);
+  let clear = smoothstep(0.0, 0.1, fall) * smoothstep(1.0, 0.75, fall) * select(0.0, 1.0, rise);
+  return Breaker(vec3f(g.dir.x * lean, h * shape - mean, g.dir.y * lean), broken * roll * (1.0 - clear * (1.0 - 0.8 * smoothstep(0.75, 1.0, lip))), h, c, h * vec2f(1.5 * fall * lip, 0.8 * fall * fall * lip * lip));
 }
 fn reach(g: Place, m: f32, along: f32, p: vec2f) -> f32 { return g.climb * g.calm * sqrt(water.state.w) * crest(m, along) * (0.8 + 0.4 * w_noise(vec2f(p.x / 6.0 + m * 3.0, p.y / 6.0), 11u)); }
 // x: how high the edge of the sea stands. y: highest recent edge. z: seconds since the water left this ground.
@@ -46,15 +49,18 @@ struct Drop { at: vec4f, vel: vec4f };  // position, seconds left; velocity, siz
 @group(0) @binding(7) var foam_out: texture_storage_2d_array<rgba16float, write>;   // fresh, old, stirred sand, still ground
 @group(0) @binding(8) var<storage, read_write> drops: array<Drop>;
 @group(0) @binding(9) var<storage, read_write> head: atomic<u32>;
+@group(0) @binding(10) var film_out: texture_storage_2d_array<rgba16float, write>;   // highest recent edge, how much of the film of water is left, lip of a breaker
 fn spray(at: vec3f, vel: vec3f, size: f32, life: f32) { let i = atomicAdd(&head, 1u) % (arrayLength(&drops) - 1024u); drops[i] = Drop(vec4f(at, life), vec4f(vel, size)); }
 @compute @workgroup_size(8, 8, 3) fn main(@builtin(global_invocation_id) id: vec3u) {
   let l = id.z; let cell = CELL * pow(4.0, f32(l)); let c = vec2i(floor(water.clip.xy / cell)) - 256; let t = vec2i(id.xy); let i = c + ((t - c) & vec2i(511)); let p = (vec2f(i) + 0.5) * cell;
   let was = vec2i(floor(water.clip.zw / cell)) - 256; let at = l * 262144u + id.y * 512u + id.x; var old = unpack2x16float(foam[at]); if (any(i < was) || any(i >= was + 512)) { old = vec2f(0); }
-  let g = place(p); let depth = -g.ground; let k = w_fade(depth) * g.calm; var b = Breaker(vec3f(0), 0.0, 0.0, 0.0); if (depth < water.shore2.y) { b = shore_wave(g, p); }
+  let g = place(p); let depth = -g.ground; let k = w_fade(depth) * g.calm; var b = Breaker(vec3f(0), 0.0, 0.0, 0.0, vec2f(0)); if (depth < water.shore2.y) { b = shore_wave(g, p); }
   var stretch = 0.0; var m = vec3f(0); var slope = vec2f(0); for (var j = 0u; j < 4u; j++) { if (k[j] <= 0.0) { continue; } let uv = w_patch(j, p); let lod = max(log2(cell * 256.0 / water.side[j]), 0.0); let s = textureSampleLevel(slopes, wrap, uv, j, lod); stretch += (s.z + s.w) * k[j]; slope += s.xy * k[j]; if (j < 3u) { m += textureSampleLevel(moves, wrap, uv, j, lod).xyz * k[j]; } }
   // Broken water tumbles.
-  if (b.foam > 0.01) { let q = p * 1.1 - g.dir * water.now.z * b.speed * 0.8; b.shift.y += b.foam * min(b.front, 1.6) * (0.30 * (w_noise(q, 51u) - 0.5) + 0.22 * (w_noise(q * 2.7 + water.now.z, 52u) - 0.5)); }
-  let dt = water.now.w; var edge = 0.0; if (g.ground > -3.0 && g.ground < 6.0) { edge = swash(g, p).x; }
+  if (b.foam > 0.01) { let q = p * 1.1 - g.dir * water.now.z * b.speed * 0.8; b.shift.y += b.foam * min(b.front, 1.6) * (0.40 * (w_noise(q, 51u) - 0.5) + 0.36 * (w_noise(q * 2.7 + water.now.z, 52u) - 0.5)); }
+  let dt = water.now.w; var edge = 0.0; var film = vec2f(-1, 0);
+  if (g.ground > -3.0 && g.ground < 6.0) { let s = swash(g, p); edge = s.x; if (g.climb * g.calm > 0.01) { film = vec2f(s.y, select(clamp(1.15 - s.z / 5.5, 0.0, 1.0), 1.0, g.ground < s.x + 0.02)); } }
+  textureStore(film_out, id.xy, l, vec4f(film, b.lip));
   // Crests break where the surface is squeezed most; the limit is set so that they cover the area seen at sea.
   let kmax = 2.0 / cell; let sd = water.swell.w * sqrt(water.wind.w * 0.5 * log(max(kmax * 9.81 / (water.wind.z * water.wind.z), 1.5)));
   let crisp = smoothstep(water.absorb.w, water.absorb.w + 0.9, -stretch / sd);

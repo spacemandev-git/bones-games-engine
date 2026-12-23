@@ -4,6 +4,9 @@ namespace net
 pub const LAN_PORT: u32 = 47800
 const LAN_PORTS: u32 = 16
 
+/// The relay's name for everyone who watches.
+const ALL_VIEWERS: u64 = 0xffffffff
+
 /// Carries a `Room`'s packets: UDP on this machine or the local network, or a WebSocket to a relay.
 ///
 ///   wire.pump(mut room, now)                  // first in the frame
@@ -15,6 +18,8 @@ pub struct Wire {
     pub url: str = ""
     hello: Vec<u8> = []
     greeted: bool = false
+    /// Why the relay turned us away, until it lets us in.
+    pub refused: str = ""
     retry_at: u64 = 0
     called_at: u64 = 0
     port: u32 = 0
@@ -36,6 +41,12 @@ pub fn entropy() -> u64 needs { rhi.Net } {
     rhi.Net.random(mut b)
     std.bytes.load_u64_le(b, 0)
 }
+/// An unguessable room code.
+pub fn Wire.new_code() -> str needs { rhi.Net } {
+    let b: Vec<u8> = Vec.filled(10, 0u8)
+    rhi.Net.random(mut b)
+    spell(b, CODE_LEN)
+}
 /// This machine only: for trying a game against yourself. `None` in browsers.
 pub fn Wire.here() -> Option<Wire> needs { rhi.Net } { Wire.udp(0) }
 /// The local network. `None` in browsers, which must use a relay.
@@ -56,12 +67,13 @@ fn Wire.udp(lan: u32) -> Option<Wire> needs { rhi.Net } {
     .None
 }
 /// A relay, such as `ws://192.168.1.5:47790`. Opt in: it sees who talks to whom, and names and chat in the clear.
-pub fn Wire.relay(url: str, key: RoomKey) -> Wire needs { rhi.Net } {
+pub fn Wire.relay(url: str, key: RoomKey) -> Wire needs { rhi.Net } { Wire.call(url, "BNR1", key.tag) }
+fn Wire.call(url: str, hello: str, tag: u64) -> Wire needs { rhi.Net } {
     let w = Wire.base(rhi.Net.ws(url))
     w.url = url.clone()
     let b = std.bytes.Bytes.new()
-    b.push_str("BNR1")
-    b.push_u64_le(key.tag)
+    b.push_str(hello)
+    b.push_u64_le(tag)
     w.hello = std.bytes.Bytes.into_vec(move b)
     w
 }
@@ -87,10 +99,16 @@ pub fn Wire.pump(mut w: Wire, mut room: Room, now: u64) needs { rhi.Net } {
             room.receive(now, (from[0].to_u64() << 16) | from[1].to_u64(), w.buffer[0..size])
         } else if size > 4 {
             let id = std.bytes.load_u32_le(w.buffer, 0)
-            if id != 0 { room.receive(now, id.to_u64(), w.buffer[4..size]) }
+            if id != 0 { room.receive(now, id.to_u64(), w.buffer[4..size]) } else { w.heed(now, size) }
         }
     }
     room.update(now)
+}
+/// A word from the relay itself: our number, or 0 and why it does not want us.
+fn Wire.heed(mut w: Wire, now: u64, size: u64) {
+    if size < 8 { return }
+    w.refused = if std.bytes.load_u32_le(w.buffer, 4) != 0 { "" } else { std.text.from_utf8_slice(w.buffer[8..size]) ?? "" }
+    if !w.refused.is_empty() { w.retry_at = now + 10000 }
 }
 fn Wire.keep_open(mut w: Wire, now: u64) needs { rhi.Net } {
     let s = if w.handle > 0 { rhi.Net.state(w.handle) } else { 2 }
@@ -142,6 +160,13 @@ fn Wire.raw(mut w: Wire, ip: u32, port: u32, data: [u8]) needs { rhi.Net } {
         w.packets_out += 1
     }
 }
+/// Sends one packet of the show to all viewers. False without a relay, or when it is too large.
+pub fn Wire.show(mut w: Wire, s: Show, n: u64, data: [u8]) -> bool needs { rhi.Net } {
+    if w.url.is_empty() || !w.greeted { return false }
+    let p = s.seal(n, data) ?? return false
+    w.send(ALL_VIEWERS, p)
+    true
+}
 pub fn Wire.close(move w: Wire) needs { rhi.Net } { rhi.Net.close(w.handle) }
 /// Where a packet for the transport address `to` goes: address and port, or nowhere.
 ///
@@ -150,4 +175,31 @@ fn udp_place(to: u64, anywhere: bool) -> Option<(u32, u32)> {
     if to >> 48 != 0 || to & 0xffff == 0 { return .None }
     let ip = (to >> 16).to_u32()
     if anywhere || private(ip) { .Some((ip, (to & 0xffff).to_u32())) } else { .None }
+}
+
+/// Watches a game through a relay, without being in its room. Only packets of the real show come out, newest last; when
+/// we are too slow the relay leaves some out.
+pub struct Watch { pub wire: Wire, key: WatchKey, last: u64 = 0 }
+pub fn Watch.open(url: str, key: WatchKey) -> Watch needs { rhi.Net } { Watch { wire: Wire.call(url, "BNW1", key.place), key } }
+/// Once a frame: what arrived.
+pub fn Watch.pump(mut v: Watch, now: u64) -> Vec<Vec<u8>> needs { rhi.Net } {
+    v.wire.keep_open(now)
+    let from: Vec<u32> = [0, 0]
+    let got: Vec<Vec<u8>> = []
+    for _ in 0..64u32 {
+        let n = rhi.Net.recv(v.wire.handle, mut from, mut v.wire.buffer)
+        if n < 0 { break }
+        let size = n.to_u64()
+        v.wire.bytes_in += size
+        if size <= 4 { continue }
+        if std.bytes.load_u32_le(v.wire.buffer, 0) == 0 {
+            v.wire.heed(now, size)
+            continue
+        }
+        if v.key.open(v.last, v.wire.buffer[4..size]) is .Some(p) {
+            v.last = p.0
+            got.push(p.1.clone())
+        }
+    }
+    got
 }

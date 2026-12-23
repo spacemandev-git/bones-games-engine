@@ -1,0 +1,191 @@
+namespace gputest
+
+fn moved_by(m: geo.Mesh, d: math.Vec3, weight: f32) -> geo.Morph {
+    let p: Vec<f32> = []
+    for _ in 0..m.vertex_count() { for f in [d.x, d.y, d.z] { p.push(f) } }
+    geo.Morph { pos: p, weight }
+}
+/// 0 where nothing glows; the box is one unit wide, 24 pixels.
+fn lit(px: [u8], x: i32, y: i32) -> bool { pixel(px, (SIDE.to_i32() / 2 + x).to_u32(), (SIDE.to_i32() / 2 + y).to_u32()).g > 150 }
+
+test "morph targets move a mesh by their weights" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let b = gfx.Batch.new(f)
+        let m = geo.box(math.Vec3.splat(0.6))
+        m.morphs = [moved_by(m, math.Vec3.new(1.0, 0.0, 0.0), 0.0), moved_by(m, math.Vec3.new(0.0, 1.0, 0.0), 0.0), moved_by(m, math.Vec3.new(0.0, -1.0, 0.0), 1.0)]
+        let id = b.add_mesh(m, glowing(math.Vec3.new(0.0, 1.0, 0.0)))
+        // Without weights the resting ones hold: the third is fully on.
+        b.push(id, math.Mat4.IDENTITY)
+        let rest = shoot(mut f, mut b, dim(), [])
+        assert lit(rest, 0, 26) && !lit(rest, 0, 0)
+        b.clear()
+        let w: Vec<Vec<f32>> = [[1.0f32, 1.0f32, 0.0f32]]
+        b.push_posed(id, math.Mat4.IDENTITY, [], w)
+        let both = shoot(mut f, mut b, dim(), [])
+        assert lit(both, 26, -26) && !lit(both, 0, 0) && !lit(both, 26, 0)
+        b.clear()
+        let none: Vec<Vec<f32>> = [[0.0f32, 0.0f32, 0.0f32]]
+        b.push_posed(id, math.Mat4.IDENTITY, [], none)
+        assert lit(shoot(mut f, mut b, dim(), []), 0, 0)
+    }
+}
+test "a posed model moves its nodes, its skin and its morphs at once" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let b = gfx.Batch.new(f)
+        let rigid = geo.box(math.Vec3.splat(0.5))
+        let soft = geo.box(math.Vec3.splat(0.5))
+        for _ in 0..soft.vertex_count() {
+            for j in [1u32, 0u32, 0u32, 0u32] { soft.joints.push(j) }
+            for w in [1.0f32, 0.0f32, 0.0f32, 0.0f32] { soft.weights.push(w) }
+        }
+        soft.morphs = [moved_by(soft, math.Vec3.new(0.0, 1.0, 0.0), 0.0)]
+        let t = math.Transform.IDENTITY
+        let model = geo.Model {
+            meshes: [rigid, soft], materials: [glowing(math.Vec3.new(0.0, 1.0, 0.0))]
+            nodes: [geo.Node { name: "a", local: t, mesh: 0 }, geo.Node { name: "b", local: t }, geo.Node { name: "c", local: t, mesh: 1, skin: 0 }]
+            skeletons: [geo.Skeleton { joints: [0, 1], inverse_bind: [math.Mat4.IDENTITY, math.Mat4.IDENTITY] }]
+        }
+        let id = b.add(model)
+        // The rigid box goes left with node 0. The soft one goes right with joint 1, and up by its morph; its own node is ignored.
+        let far = math.Mat4.from_translation(math.Vec3.new(0.0, -50.0, 0.0))
+        let nodes: Vec<math.Mat4> = [math.Mat4.from_translation(math.Vec3.new(-1.0, 0.0, 0.0)), math.Mat4.from_translation(math.Vec3.new(1.0, 0.0, 0.0)), far]
+        let w: Vec<Vec<f32>> = [[], [1.0f32]]
+        b.push_posed(id, math.Mat4.IDENTITY, nodes, w)
+        let px = shoot(mut f, mut b, dim(), [])
+        assert lit(px, -26, 0)
+        assert lit(px, 26, -26)
+        assert !lit(px, 0, 0) && !lit(px, 26, 0)
+    }
+}
+test "glass may be skinned" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let b = gfx.Batch.new(f)
+        let wall = b.add_mesh(geo.box(math.Vec3.new(6.0, 6.0, 0.1)), glowing(math.Vec3.ONE))
+        let pane = geo.box(math.Vec3.new(0.7, 0.7, 0.02))
+        for _ in 0..pane.vertex_count() {
+            for j in [0u32, 0u32, 0u32, 0u32] { pane.joints.push(j) }
+            for w in [1.0f32, 0.0f32, 0.0f32, 0.0f32] { pane.weights.push(w) }
+        }
+        let red = b.add_mesh(pane, geo.Material { albedo: math.Vec3.new(0.9, 0.05, 0.05), rough: 0.0, transmission: 1.0 })
+        b.push(wall, math.Mat4.from_translation(math.Vec3.new(0.0, 0.0, -1.0)))
+        b.push_skinned(red, math.Mat4.IDENTITY, [math.Mat4.from_translation(math.Vec3.new(1.0, 0.0, 0.0))])
+        let px = shoot(mut f, mut b, dim(), [])
+        let through = pixel(px, SIDE / 2 + 26, SIDE / 2)
+        assert through.r > through.g + 60
+        let past = middle(px)
+        assert (past.r - past.g).abs() < 10
+    }
+}
+/// One box on a bone, in a colour of its own.
+fn boned(mut b: gfx.Batch, c: math.Vec3) -> u32 needs { rhi.Host } {
+    let m = geo.box(math.Vec3.splat(0.5))
+    for _ in 0..m.vertex_count() {
+        for j in [0u32, 0u32, 0u32, 0u32] { m.joints.push(j) }
+        for w in [1.0f32, 0.0f32, 0.0f32, 0.0f32] { m.weights.push(w) }
+    }
+    b.add_mesh(m, glowing(c))
+}
+test "between two steps a bone moves with its own model, whatever the order of the pushes" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let b = gfx.Batch.new(f)
+        let (one, two) = (boned(mut b, math.Vec3.new(0.0, 1.0, 0.0)), boned(mut b, math.Vec3.new(0.0, 1.0, 0.0)))
+        let (left, right) = (math.Mat4.from_translation(math.Vec3.new(-1.0, 0.0, 0.0)), math.Mat4.from_translation(math.Vec3.new(1.0, 0.0, 0.0)))
+        b.between(0.5, true)
+        b.push_skinned(one, math.Mat4.IDENTITY, [left])
+        b.push_skinned(two, math.Mat4.IDENTITY, [right])
+        b.upload()
+        b.clear()
+        b.between(0.5, true)
+        b.push_skinned(two, math.Mat4.IDENTITY, [right])
+        b.push_skinned(one, math.Mat4.IDENTITY, [left.mul(math.Mat4.from_translation(math.Vec3.new(0.0, 1.0, 0.0)))])
+        let px = shoot(mut f, mut b, dim(), [])
+        assert lit(px, 26, 0)
+        assert !lit(px, 0, 0)
+        // The left one is half way up.
+        assert lit(px, -26, -13) && !lit(px, -26, 6)
+    }
+}
+test "between two steps one morph target fades out while another fades in" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let b = gfx.Batch.new(f)
+        let m = geo.box(math.Vec3.splat(0.5))
+        let (none, side, up) = (math.Vec3.ZERO, math.Vec3.new(1.0, 0.0, 0.0), math.Vec3.new(0.0, 1.0, 0.0))
+        m.morphs = [moved_by(m, side, 0.0), moved_by(m, none, 0.0), moved_by(m, up, 0.0)]
+        let id = b.add_mesh(m, glowing(up))
+        let first: Vec<Vec<f32>> = [[2.0f32, 0.0f32, 0.0f32]]
+        let then: Vec<Vec<f32>> = [[0.0f32, 0.0f32, 2.0f32]]
+        b.between(0.5, true)
+        b.push_posed(id, math.Mat4.IDENTITY, [], first)
+        b.upload()
+        b.clear()
+        b.between(0.5, true)
+        b.push_posed(id, math.Mat4.IDENTITY, [], then)
+        let px = shoot(mut f, mut b, dim(), [])
+        assert lit(px, 26, -26) && !lit(px, 0, 0) && !lit(px, 26, 0) && !lit(px, 0, -26)
+        // And from rest, and back to it.
+        b.clear()
+        b.between(0.5, true)
+        b.push_posed(id, math.Mat4.IDENTITY, [], [[0.0f32, 0.0f32, 0.0f32]])
+        assert lit(shoot(mut f, mut b, dim(), []), 0, -26)
+        b.clear()
+        b.between(0.5, true)
+        b.push_posed(id, math.Mat4.IDENTITY, [], first)
+        assert lit(shoot(mut f, mut b, dim(), []), 26, 0)
+    }
+}
+test "between two steps a morph never borrows a target that neither step uses" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let b = gfx.Batch.new(f)
+        let m = geo.box(math.Vec3.splat(0.6))
+        m.morphs = [moved_by(m, math.Vec3.new(1.0, 0.0, 0.0), 0.0), moved_by(m, math.Vec3.new(0.0, 1.0, 0.0), 0.0), moved_by(m, math.Vec3.new(-1.0, 0.0, 0.0), 0.0)]
+        let id = b.add_mesh(m, glowing(math.Vec3.new(0.0, 1.0, 0.0)))
+        b.between(1.0, true)
+        let was: Vec<Vec<f32>> = [[1.0f32, 0.0f32, 0.0f32]]
+        b.push_posed(id, math.Mat4.IDENTITY, [], was)
+        assert lit(shoot(mut f, mut b, dim(), []), 26, 0)
+        b.clear()
+        let now: Vec<Vec<f32>> = [[0.0f32, 0.0f32, 1.0f32]]
+        b.push_posed(id, math.Mat4.IDENTITY, [], now)
+        b.between(0.5, true)
+        let px = shoot(mut f, mut b, dim(), [])
+        assert !lit(px, 0, -26)
+        assert lit(px, 0, 0)
+    }
+}
+test "between two steps no model takes on the shape of another, pushed in another order" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let b = gfx.Batch.new(f)
+        let m = geo.box(math.Vec3.splat(0.6))
+        m.morphs = [moved_by(m, math.Vec3.new(1.0, 0.0, 0.0), 0.0)]
+        let seen = b.add_mesh(m, glowing(math.Vec3.new(0.0, 1.0, 0.0)))
+        let away = b.add_mesh(m, glowing(math.Vec3.new(1.0, 0.0, 0.0)))
+        let far = math.Mat4.from_translation(math.Vec3.new(0.0, 100.0, 0.0))
+        let bent: Vec<Vec<f32>> = [[1.0f32]]
+        let still: Vec<Vec<f32>> = [[0.0f32]]
+        b.between(1.0, true)
+        b.push_posed(seen, math.Mat4.IDENTITY, [], bent)
+        b.push_posed(away, far, [], still)
+        assert lit(shoot(mut f, mut b, dim(), []), 26, 0)
+        b.clear()
+        b.push_posed(away, far, [], still)
+        b.push_posed(seen, math.Mat4.IDENTITY, [], bent)
+        b.between(0.5, true)
+        let px = shoot(mut f, mut b, dim(), [])
+        assert lit(px, 26, 0)
+        assert !lit(px, 0, 0)
+    }
+}

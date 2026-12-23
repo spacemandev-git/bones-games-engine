@@ -1,0 +1,94 @@
+namespace kit
+
+/// A film of `engine/seq` from a file, played inside a level: shots, moves, words, fades. Edit the file while it plays.
+pub struct Film {
+    pub time: f32 = 0.0
+    pub script: seq.Script = seq.Script {}
+    /// What is wrong with the file, or "".
+    pub problem: str = ""
+    file: scene.Watch
+    text: str = ""
+}
+/// Opens `assets/NAME.film` of the game.
+pub fn Film.open(k: Kit, name: str) -> Film needs { rhi.Plat } { Film { file: scene.Watch.new(k.path("$name.film")) } }
+/// Reads the file when it changed. Call once a frame, after `Level.follow`. True while there is a film to show.
+pub fn Film.follow(mut f: Film, l: Level) -> bool needs { rhi.Plat } {
+    if f.file.poll() is .Some(t) { f.text = t }
+    if f.file.missing && f.script.sequences.is_empty() && f.problem.is_empty() {
+        f.problem = "${f.file.path} cannot be read"
+        app.log("film: ${f.problem}")
+    }
+    if !l.ready { return false }
+    if !f.text.is_empty() {
+        match seq.Script.parse(f.text, l.actors()) {
+            .Ok(s) => {
+                f.script = s
+                f.problem = ""
+            }
+            .Err(e) => {
+                f.problem = e.clone()
+                app.log("film: $e")
+            }
+        }
+        f.text = ""
+    }
+    f.script.sequences.len() > 0
+}
+pub fn Film.seconds(f: Film) -> f32 { if f.script.sequences.is_empty() { 0.0 } else { f.script.sequences[0].seconds } }
+/// Shows the film at `time`: people stand where it puts them, the camera is its camera.
+pub fn Film.show(f: Film, mut k: Kit, mut l: Level) {
+    let m = f.script.at(0, f.time, l.actors(), { x, z => l.height(x, z) })
+    for s in m.subjects { l.stand(s.name, s.pos, s.yaw) }
+    for q in m.lights { k.light(q.light) }
+    k.view = m.view
+    k.moment = [m]
+}
+/// What the critic says about the film, and what would mend it.
+pub fn Film.critic(f: Film, l: Level) -> str {
+    let who = l.actors()
+    let t = f.script.take(0, who, 24.0, 16.0 / 9.0, { x, z => l.height(x, z) })
+    let notes = t.critique(seq.Rules {}, { a, b, c => l.world.ray(a, b, c, phys.Filter { movers: false }) }, { x, z => l.height(x, z) })
+    let o = std.text.join([s.plan() for s in f.script.sequences[0].shots], "\n")
+    o.push("\n${seq.report(notes)}")
+    // Only who the film names: a scene has many things that no shot is about.
+    let words = f.script.text()
+    for x in t.visibility({ a, b, c => l.world.ray(a, b, c, phys.Filter { movers: false }) }).lines() {
+        if x.contains(":") && words.contains(x.split(":")[0]) { o.push("\n$x") }
+    }
+    if notes.len() > 0 { o.push("\n${f.script.advise(0, who, 16.0 / 9.0, { a, b, c => l.world.ray(a, b, c, phys.Filter { movers: false }) }, { x, z => l.height(x, z) })}") }
+    o
+}
+
+/// Everything with a name, as a camera sees it: people first.
+pub fn Level.actors(l: Level) -> Vec<seq.Subject> {
+    let o: Vec<seq.Subject> = []
+    for x in l.things { for n in x.folk { o.push(seq.Subject { name: n.name.clone(), pos: n.pos, yaw: n.walker.yaw, size: math.Vec3.new(0.6, n.look.rig.hip_height * 1.9, 0.4) }) } }
+    let .Some(b) = l.built else { return o }
+    for i in 0..b.flat.items.len() {
+        let q = b.flat.items[i]
+        if q.name.contains(".") || q.block("npc").is_some() { continue }
+        let (from, to) = b.solids.range(i.to_u32())
+        let house = q.block("building").is_some()
+        if from == to && !house && q.block("goal").is_none() && q.block("vehicle").is_none() { continue }
+        let (lo, hi) = (math.Vec3.splat(1.0e9), math.Vec3.splat(-1.0e9))
+        for k in from..to {
+            lo = lo.min(b.solids.all[k].lo)
+            hi = hi.max(b.solids.all[k].hi)
+        }
+        let size = if to > from { hi.sub(lo) } else if house { math.Vec3.new(8.0, 7.0, 8.0) } else { math.Vec3.new(0.6, 1.7, 0.4) }
+        let foot = if to > from { math.Vec3.new((lo.x + hi.x) * 0.5, lo.y, (lo.z + hi.z) * 0.5) } else { q.pos() }
+        o.push(seq.Subject { name: q.name.clone(), pos: foot, yaw: seq.yaw_of(q.forward()), size })
+    }
+    o
+}
+/// Puts a person of the level somewhere, for films.
+pub fn Level.stand(mut l: Level, name: str, pos: math.Vec3, yaw: f32) {
+    for x in mut l.things { for n in mut x.folk { if n.name == name {
+        let pace = pos.distance(n.pos) / TICK
+        n.pos = pos
+        n.walker.yaw = yaw
+        n.pace(anim.Move { forward: if pace < 8.0 { pace } else { 0.0 } })
+    } } }
+}
+/// The box around the scene.
+pub fn Level.bounds(l: Level) -> math.Aabb { if l.built is .Some(b) { math.Aabb { min: b.lo, max: b.hi } } else { math.Aabb { min: math.Vec3.ZERO, max: math.Vec3.ONE } } }

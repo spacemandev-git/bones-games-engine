@@ -1,0 +1,184 @@
+namespace globe
+
+// Three kinds of positions, all in 64-bit floats:
+//   Place    degrees of latitude and longitude, and metres above the sea
+//   Vec3d      metres from the planet's centre: +X through 0 N 0 E, +Y through 0 N 90 E, +Z through the north pole
+//   Local    a frame standing on the ground: +X east, +Y up, -Z north, as everywhere in the engine
+// The f32 world that games, physics and shaders see is a Local frame near the camera; `Origin` moves it along.
+
+@derive(Copy, Eq) pub struct Vec3d { pub x: f64 = 0.0, pub y: f64 = 0.0, pub z: f64 = 0.0 }
+pub fn Vec3d.new(x: f64, y: f64, z: f64) -> Vec3d { Vec3d { x, y, z } }
+pub fn Vec3d.of(v: math.Vec3) -> Vec3d { Vec3d { x: v.x.to_f64(), y: v.y.to_f64(), z: v.z.to_f64() } }
+pub fn Vec3d.small(a: Vec3d) -> math.Vec3 { math.Vec3.new(a.x.to_f32(), a.y.to_f32(), a.z.to_f32()) }
+pub fn Vec3d.add(a: Vec3d, b: Vec3d) -> Vec3d { Vec3d { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+pub fn Vec3d.sub(a: Vec3d, b: Vec3d) -> Vec3d { Vec3d { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+pub fn Vec3d.scale(a: Vec3d, s: f64) -> Vec3d { Vec3d { x: a.x * s, y: a.y * s, z: a.z * s } }
+pub fn Vec3d.dot(a: Vec3d, b: Vec3d) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
+pub fn Vec3d.cross(a: Vec3d, b: Vec3d) -> Vec3d { Vec3d { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x } }
+pub fn Vec3d.length(a: Vec3d) -> f64 { a.dot(a).sqrt() }
+pub fn Vec3d.unit(a: Vec3d) -> Vec3d {
+    let l = a.length()
+    if l > 0.0 { a.scale(1.0 / l) } else { a }
+}
+
+const RAD: f64 = 0.017453292519943295
+
+/// A place on a planet: degrees, north and east positive, and metres above the sea.
+@derive(Copy, Eq) pub struct Place { pub lat: f64 = 0.0, pub lon: f64 = 0.0, pub height: f64 = 0.0 }
+pub fn Place.up_by(p: Place, metres: f64) -> Place { Place { height: p.height + metres, ..p } }
+/// The same place with longitude in -180..180.
+pub fn Place.tidy(p: Place) -> Place { Place { lon: std.f64.rem_euclid(p.lon + 180.0, 360.0) - 180.0, ..p } }
+pub fn Place.show(p: Place) -> str { "${(p.lat * 1000000.0).round() / 1000000.0} ${(p.lon * 1000000.0).round() / 1000000.0} ${(p.height * 100.0).round() / 100.0}" }
+/// The direction that points straight up here.
+pub fn Place.up(p: Place) -> Vec3d {
+    let (sp, cp) = std.f64.sin_cos(p.lat * RAD)
+    let (sl, cl) = std.f64.sin_cos(p.lon * RAD)
+    Vec3d { x: cp * cl, y: cp * sl, z: sp }
+}
+/// The place on the sea whose `up` is `u`.
+pub fn Place.under(u: Vec3d) -> Place { Place { lat: std.f64.atan2(u.z, std.f64.hypot(u.x, u.y)) / RAD, lon: std.f64.atan2(u.y, u.x) / RAD } }
+
+/// The sea level of a planet as an ellipsoid: metres from the centre to the equator and to the poles.
+@derive(Copy, Eq) pub struct Shape { pub equator: f64, pub pole: f64 }
+/// The Earth of maps and satellite navigation.
+pub const Shape.WGS84: Shape = Shape { equator: 6378137.0, pole: 6356752.314245 }
+/// A ball the size of the Earth in `engine/sky`. Use it to draw: then the air sits on the ground everywhere.
+pub const Shape.BALL: Shape = Shape { equator: 6360000.0, pole: 6360000.0 }
+
+/// The point on the sea where `up` points straight up.
+pub fn Shape.sea(s: Shape, up: Vec3d) -> Vec3d {
+    let (a, b) = (s.equator * s.equator, s.pole * s.pole)
+    let k = 1.0 / (a * (up.x * up.x + up.y * up.y) + b * up.z * up.z).sqrt()
+    Vec3d { x: a * up.x * k, y: a * up.y * k, z: b * up.z * k }
+}
+pub fn Shape.point(s: Shape, p: Place) -> Vec3d {
+    let u = p.up()
+    s.sea(u).add(u.scale(p.height))
+}
+/// The place of a point: exact to under a micrometre from deep in the ground to far beyond the moon (Bowring 1985).
+pub fn Shape.place(s: Shape, v: Vec3d) -> Place {
+    let r = std.f64.hypot(v.x, v.y)
+    let (a, b) = (s.equator, s.pole)
+    let e2 = (a * a - b * b) / (a * a)
+    let up = Vec3d { x: r, y: 0.0, z: v.z }.unit()
+    if e2 != 0.0 {
+        let lift = (a * a - b * b) / (b * b)
+        let (y, x) = (v.z * (1.0 + lift * b / std.f64.hypot(r, v.z)), r * b / a)
+        for _i in 0..3 {
+            let t = Vec3d { x, y, z: 0.0 }.unit()
+            let n = Vec3d { x: r - e2 * a * t.x * t.x * t.x, y: 0.0, z: v.z + lift * b * t.y * t.y * t.y }.unit()
+            up = n
+            x = n.x * a
+            y = n.z * b
+        }
+    }
+    let k = 1.0 / (a * a * up.x * up.x + b * b * up.z * up.z).sqrt()
+    let on = Vec3d { x: a * a * up.x * k, y: 0.0, z: b * b * up.z * k }
+    let lon = if r > 0.0 { std.f64.atan2(v.y, v.x) / RAD } else { 0.0 }
+    Place { lat: std.f64.atan2(up.z, up.x) / RAD, lon, height: Vec3d { x: r - on.x, y: 0.0, z: v.z - on.z }.dot(up) }
+}
+fn Shape.mean(s: Shape) -> f64 { (2.0 * s.equator + s.pole) / 3.0 }
+/// Metres over the ground between two places, along a great circle of the mean radius: within 0.6 % on WGS84.
+pub fn Shape.distance(s: Shape, a: Place, b: Place) -> f64 {
+    let (u, v) = (a.up(), b.up())
+    std.f64.atan2(u.cross(v).length(), u.dot(v)) * s.mean()
+}
+/// The place `metres` away along a great circle that starts towards `bearing`, degrees clockwise from north.
+pub fn Shape.away(s: Shape, p: Place, bearing: f64, metres: f64) -> Place {
+    let f = Local.facing(p.up(), bearing)
+    let (sa, ca) = std.f64.sin_cos(metres / s.mean())
+    Place { height: p.height, ..Place.under(p.up().scale(ca).sub(f.south.scale(sa))) }
+}
+/// Degrees clockwise from north at `a` towards `b`.
+pub fn Place.bearing(a: Place, b: Place) -> f64 {
+    let f = Local.facing(a.up(), 0.0)
+    let v = b.up()
+    std.f64.rem_euclid(std.f64.atan2(v.dot(f.east), -v.dot(f.south)) / RAD, 360.0)
+}
+/// `t` 0 is `a`, 1 is `b`, along the great circle; heights go in a straight line.
+pub fn Place.lerp(a: Place, b: Place, t: f64) -> Place {
+    let (u, v) = (a.up(), b.up())
+    let all = std.f64.atan2(u.cross(v).length(), u.dot(v))
+    let height = a.height + (b.height - a.height) * t
+    if all < 0.000000001 { return Place { height, ..b } }
+    Place { height, ..Place.under(u.scale(((1.0 - t) * all).sin()).add(v.scale((t * all).sin()))) }
+}
+
+/// A frame on the ground. Coordinates in it are metres: x east, y up, z south.
+@derive(Copy, Eq) pub struct Local { pub origin: Vec3d, pub east: Vec3d, pub up: Vec3d, pub south: Vec3d }
+/// The frame at a place. Its floor touches the planet there and nowhere else: after 1 km the sea lies 8 cm below it, after 10 km 8 m.
+pub fn Local.at(s: Shape, p: Place) -> Local { Local.turned(s, p, 0.0) }
+/// The same, turned so that -Z points along `bearing`, degrees clockwise from north: for runways and buildings.
+pub fn Local.turned(s: Shape, p: Place, bearing: f64) -> Local { Local { origin: s.point(p), ..Local.facing(p.up(), bearing) } }
+fn Local.facing(up: Vec3d, bearing: f64) -> Local {
+    // At the poles every way is south; keep to the meridian of 0 degrees there.
+    let side = if up.x * up.x + up.y * up.y > 0.000000000000000001 { Vec3d { x: -up.y, y: up.x, z: 0.0 }.unit() } else { Vec3d { x: 0.0, y: 1.0, z: 0.0 } }
+    let back = side.cross(up)
+    let (sb, cb) = std.f64.sin_cos(bearing * RAD)
+    Local { origin: Vec3d {}, east: side.scale(cb).add(back.scale(sb)), up, south: back.scale(cb).sub(side.scale(sb)) }
+}
+pub fn Local.turn_in(l: Local, v: Vec3d) -> Vec3d { Vec3d { x: v.dot(l.east), y: v.dot(l.up), z: v.dot(l.south) } }
+pub fn Local.turn_out(l: Local, v: Vec3d) -> Vec3d { l.east.scale(v.x).add(l.up.scale(v.y)).add(l.south.scale(v.z)) }
+/// From the planet's centre into this frame, and back.
+pub fn Local.into(l: Local, v: Vec3d) -> Vec3d { l.turn_in(v.sub(l.origin)) }
+pub fn Local.out(l: Local, v: Vec3d) -> Vec3d { l.origin.add(l.turn_out(v)) }
+/// Where a point given in f32 in this frame really is, and the other way round.
+pub fn Local.place(l: Local, s: Shape, p: math.Vec3) -> Place { s.place(l.out(Vec3d.of(p))) }
+pub fn Local.see(l: Local, s: Shape, p: Place) -> math.Vec3 { l.into(s.point(p)).small() }
+/// The move that takes coordinates in `l` to coordinates in `to`.
+pub fn Local.shift(l: Local, to: Local) -> Shift { Shift { x: to.turn_in(l.east), y: to.turn_in(l.up), z: to.turn_in(l.south), by: to.into(l.origin) } }
+
+/// A rigid move from one frame to another: turn, then slide. Apply it to every position, direction and matrix you keep.
+@derive(Copy) pub struct Shift { pub x: Vec3d, pub y: Vec3d, pub z: Vec3d, pub by: Vec3d }
+pub fn Shift.turn(s: Shift, v: Vec3d) -> Vec3d { s.x.scale(v.x).add(s.y.scale(v.y)).add(s.z.scale(v.z)) }
+pub fn Shift.apply(s: Shift, v: Vec3d) -> Vec3d { s.turn(v).add(s.by) }
+pub fn Shift.point(s: Shift, p: math.Vec3) -> math.Vec3 { s.apply(Vec3d.of(p)).small() }
+/// For velocities, normals and view directions.
+pub fn Shift.dir(s: Shift, d: math.Vec3) -> math.Vec3 { s.turn(Vec3d.of(d)).small() }
+pub fn Shift.mat(s: Shift) -> math.Mat4 { math.Mat4.from_cols(s.x.small().extend(0.0), s.y.small().extend(0.0), s.z.small().extend(0.0), s.by.small().extend(1.0)) }
+
+/// The floating origin: keeps the f32 world small by moving its frame along with the viewer.
+///
+///     if let .Some(s) = o.follow(eye) { frame.rebase(s.mat()); body.pos = s.point(body.pos); … }
+pub struct Origin {
+    pub shape: Shape = Shape.BALL
+    /// The frame that the f32 world lives in now.
+    pub frame: Local
+    /// Frames to stand on whenever the viewer is near: a city or an airport whose data is in its own coordinates.
+    pub homes: Vec<Local> = []
+    /// Metres over the ground within which a home is used, and the height above which none is.
+    pub reach: f64 = 12000.0
+    pub ceiling: f64 = 60000.0
+    /// Metres the viewer may stray before the world moves. Above `ceiling` it moves with every frame.
+    pub slack: f64 = 2000.0
+    /// Metres the world has moved east and south since the start, for `sky.View`.
+    pub east: f64 = 0.0
+    pub south: f64 = 0.0
+}
+pub fn Origin.new(shape: Shape, p: Place) -> Origin { Origin { shape, frame: Local.at(shape, Place { height: 0.0, ..p }) } }
+/// Moves the world under the viewer when it is time to. Returns the move for everything that is kept in world coordinates.
+pub fn Origin.follow(mut o: Origin, eye: Vec3d) -> Option<Shift> {
+    let p = o.shape.place(eye)
+    let next = Local.at(o.shape, Place { height: 0.0, ..p })
+    let here = o.frame.into(eye)
+    let strayed = std.f64.hypot(here.x, here.z)
+    if p.height < o.ceiling {
+        // A home keeps its place a little longer than it takes to win it.
+        for h in o.homes {
+            let q = h.into(eye)
+            let d = std.f64.hypot(q.x, q.z)
+            if d < o.reach || (h == o.frame && d < o.reach * 1.1) {
+                next = h
+                break
+            }
+        }
+        let at_home = next.origin != o.shape.point(Place { height: 0.0, ..p })
+        if !at_home && strayed < o.slack && !o.homes.contains(o.frame) { return .None }
+    }
+    if next == o.frame { return .None }
+    let s = o.frame.shift(next)
+    o.east -= s.by.x
+    o.south -= s.by.z
+    o.frame = next
+    .Some(s)
+}

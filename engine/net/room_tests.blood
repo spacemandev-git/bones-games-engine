@@ -229,12 +229,8 @@ test "greetings alone do not fill a room" {
     let p = party(1, Weather { latency: 20 }, 3)
     let key = p.rooms[0].key
     for i in 0..40u32 {
-        let w = note(LETTER_HELLO)
-        w.put(1, 32)
-        w.put(i.to_u64() + 5, 64)
-        w.flag(true)
-        w.text("ghost")
-        p.rooms[0].receive(p.now, 50 + i.to_u64(), letter(key, 1000 + i, 0, w.finish()))
+        let said = hello(key, 1000 + i, person_of(i.to_u64() + 5, key), 1, true, "ghost")
+        p.rooms[0].receive(p.now, 50 + i.to_u64(), letter(key, 1000 + i, 0, said))
     }
     assert p.rooms[0].members.len() <= 16
     p.enter(desc("real"))
@@ -275,7 +271,7 @@ test "numbers at the edge do not stop a room" {
             w.varint(2)
             for id in [r, p.rooms[1].me] {
                 w.put(id.to_u64(), 32)
-                w.put(7, 32)
+                w.put(7, 64)
                 w.put(std.u64.MAX, 64)
                 w.put(0, 8)
                 w.flag(true)
@@ -293,6 +289,19 @@ test "numbers at the edge do not stop a room" {
         p.run(20)
     }
 }
+test "an empty word about a match that never began does not stop a guest" {
+    let d = desc("a")
+    d.authoritative = true
+    let p = party(0, Weather { latency: 10 }, 9)
+    p.enter(d.clone())
+    p.enter(d)
+    p.run(100)
+    p.rooms[0].state = .Playing
+    p.rooms[0].publish()
+    p.run(20)
+    assert p.rooms[1].state == .Playing && p.rooms[1].round == 0
+    p.rooms[1].take_message(p.rooms[0].me, Message { reliable: false, data: [MSG_MATCH.to_u8()] })
+}
 test "mail nobody reads has a limit in bytes" {
     let p = party(2, Weather { latency: 10 }, 9)
     p.run(100)
@@ -308,4 +317,71 @@ test "addresses from others go nowhere strange" {
     assert udp_place((0xc0a80105u64 << 16) | 47800, false) == .Some((0xc0a80105u32, 47800u32))
     assert udp_place((0x08080808u64 << 16) | 53, false) is .None && udp_place((0x08080808u64 << 16) | 53, true) is .Some(_)
     assert udp_place(std.u64.MAX, true) is .None && udp_place(0x7f000001u64 << 16, true) is .None
+}
+fn has(p: [u8], what: [u8]) -> bool {
+    for i in 0..p.len() { if std.bytes.starts_with(p[i..], what) { return true } }
+    false
+}
+test "the token never travels, and nobody else can come back as us" {
+    let secret: u64 = 0x1122334455667788
+    let p = party(1, Weather { latency: 10 }, 3)
+    p.enter(RoomDesc { token: secret, ..desc("ann") })
+    let hellos: Vec<Vec<u8>> = []
+    for _ in 0..60u32 {
+        p.run(1)
+        // What the network carries, in both directions.
+        for f in p.sea.flights {
+            let k = f.data.clone()
+            assert !has(k, le64(secret))
+            let .Some(e) = open(p.rooms[0].key, k) else { continue }
+            if e.seq == 0 { hellos.push(k) }
+        }
+    }
+    let ann = p.rooms[1].me
+    let at = p.rooms[0].find(ann) ?? 9
+    let who = p.rooms[0].members[at].who
+    assert p.rooms[1].state == .Lobby && !hellos.is_empty()
+    // Someone with the room code takes her proof and puts a number of their own on it.
+    let key = p.rooms[0].key
+    let stolen = body(hellos[0]).to_vec()
+    let before = p.rooms[0].members.len()
+    p.rooms[0].receive(p.now, 9, letter(key, 4321, 0, stolen))
+    // Or takes the public half and signs with another key.
+    let other = hello(key, 4323, person_of(5, key), 1, true, "ann")
+    for i in 0..32u64 { other[5 + i] = stolen[5 + i] }
+    p.rooms[0].receive(p.now, 9, letter(key, 4323, 0, other))
+    assert p.rooms[0].members.len() == before
+    // The same person has another name in another room.
+    let far = RoomKey.new("test", "other")
+    assert who_of(std.crypto.ed25519_public(person_of(secret, key))) == who && who_of(std.crypto.ed25519_public(person_of(secret, far))) != who
+}
+test "member numbers do not lead to the token" {
+    // The number everyone sees must not be the generator's step after or before the token.
+    let r = Room.join(desc("a"), "abc", 77, 0)
+    let g = Rng { state: 77 }
+    for _ in 0..8u32 {
+        let x = g.next()
+        assert (x & 0x7fffffff).to_u32() | 1 != r.me && person_of(x | 1, r.key) != r.person && person_of(x, r.key) != r.person
+    }
+}
+test "an older version is refused with a reason" {
+    let p = party(1, Weather {}, 3)
+    let key = p.rooms[0].key
+    let b = std.bytes.Bytes.new()
+    b.push_byte(0xb0)
+    b.push_byte(1)
+    b.push_u32_le(555)
+    b.push_u32_le(0)
+    b.push_u32_le(0)
+    let w = note(LETTER_HELLO)
+    w.put(1, 32)
+    w.put(99, 64)
+    w.flag(true)
+    w.text("old")
+    b.push_bytes(w.finish())
+    p.rooms[0].out.clear()
+    p.rooms[0].receive(p.now, 7, seal(move b, key))
+    assert p.rooms[0].out.len() == 1 && p.rooms[0].out[0].to == 7
+    let d = Reader.new(body(p.rooms[0].out[0].data))
+    assert d.get(8) == LETTER_REFUSED && d.text(300) == "This room speaks network protocol 2, you speak 1. Install the same version of the game."
 }

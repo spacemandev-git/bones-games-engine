@@ -217,8 +217,11 @@ pub fn BeastDesc.make(d: BeastDesc) -> Beast {
     pub lands: [f32; 4]
     trot: f32
     gallop: f32
+    /// How far the trunk hangs below its bind height.
+    low: f32
     h: f32
 }
+const LANDS: [[f32; 4]; 3] = [[0.25, 0.75, 0.0, 0.5], [0.0, 0.5, 0.5, 0.0], [0.52, 0.66, 0.0, 0.13]]
 pub fn Beast.plan(b: Beast, go: Move) -> BeastStride {
     let h = b.desc.height
     let leg = 0.72 * h
@@ -230,14 +233,53 @@ pub fn Beast.plan(b: Beast, go: Move) -> BeastStride {
     let length = 2.3 * froude.pow(0.3) * leg * (1.0 + 0.45 * gallop) * go.style.stride
     let duty = lerp(lerp(0.66, 0.44, trot), 0.27, gallop)
     // Lateral-sequence walk, diagonal trot, transverse gallop.
-    let lands: [f32; 4] = if gallop > 0.5 { [0.52, 0.66, 0.0, 0.13] } else if trot > 0.5 { [0.0, 0.5, 0.5, 0.0] } else { [0.25, 0.75, 0.0, 0.5] }
-    BeastStride { go, period: (length / v).clamp(0.22 * (h / 0.6).sqrt(), 1.8), duty, lands, trot, gallop, h }
+    let lands = LANDS[if gallop > 0.5 { 2 } else if trot > 0.5 { 1 } else { 0 }]
+    let s = BeastStride { go, period: (length / v).clamp(0.22 * (h / 0.6).sqrt(), 1.8), duty, lands, trot, gallop, h, low: h * (0.022 + 0.022 * smooth(0.08, 0.35, froude) + 0.012 * trot + 0.041 * gallop + 0.22 * go.style.crouch) }
+    // Legs that cannot cover the ground of a whole stance take quicker, lighter steps instead of dragging the paw.
+    let k = std.f32.min(b.stretch(s) / (v * s.period * s.duty), 1.0).sqrt()
+    s.period *= k
+    s.duty *= k
+    s
 }
-/// The pose at phase `ph`; `pose` and `world` hold one transform per joint.
-pub fn Beast.pose(b: Beast, s: BeastStride, ph: f32, mut pose: [Xf], mut world: [Xf]) {
+/// Lower joint of a leg against its paw, when the paw is rolled.
+fn Beast.hock(b: Beast, i: u64, roll: f32) -> math.Vec3 {
+    let w = b.body.rig.world
+    rot(rx(-roll), w[b.legs[i].lower.to_u64()].p.sub(w[b.legs[i].foot.to_u64()].p))
+}
+/// Longest straight line from the top of leg `i` to its lower joint.
+fn Beast.leg_length(b: Beast, i: u64) -> f32 {
+    let l = b.legs[i]
+    let mid = b.body.rig.world[l.middle.to_u64()].p
+    (mid.distance(b.body.rig.world[l.upper.to_u64()].p) + mid.distance(b.body.rig.world[l.lower.to_u64()].p)) * 0.98
+}
+/// Shoulder blades slide along the chest with the leg, and hips give a little: the share of the paw's way they take, and the most.
+fn Beast.glide(b: Beast, i: u64) -> (f32, f32) { if b.legs[i].front { (0.28, 0.09 * b.desc.height) } else { (0.12, 0.035 * b.desc.height) } }
+/// Longest way a standing paw can travel under the body with every leg still reaching it.
+fn Beast.stretch(b: Beast, s: BeastStride) -> f32 {
+    let w = b.body.rig.world
+    let most: f32 = 1.0e9
+    for i in [0u64, 2u64] {
+        let (land, push, _) = b.angles(s, i)
+        let (top, full) = (w[b.legs[i].upper.to_u64()].p, b.leg_length(i))
+        // Landing ahead and leaving behind, with the trunk where the bounce lifts it.
+        for e in [(land, 1.0f32), (push, -1.0f32)] {
+            let k = b.hock(i, e.0)
+            let high = top.y - s.low - w[b.legs[i].foot.to_u64()].p.y - k.y + s.h * (0.006 * s.trot + 0.034 * s.gallop)
+            let ahead = b.home(s, i).y - k.z + top.z
+            let way = std.f32.max(full * full - high * high, 0.0).sqrt() - e.1 * ahead
+            let (share, end) = b.glide(i)
+            most = std.f32.min(most, 2.0 * std.f32.min(way / (1.0 - share), way + end))
+        }
+    }
+    std.f32.max(most, 0.2 * s.h)
+}
+/// How much of a full walk a movement asks for, 0..1.
+fn Move.stir(go: Move) -> f32 { smooth(0.0, 0.3, std.f32.hypot(go.forward, go.right) + go.turn.abs() * 0.3) }
+/// Everything but the legs, at phase `ph` of a stride.
+fn Beast.trunk(b: Beast, s: BeastStride, ph: f32, mut pose: [Xf]) {
     let r = b.body.rig
     let h = s.h
-    let still = smooth(0.0, 0.3, std.f32.hypot(s.go.forward, s.go.right) + s.go.turn.abs() * 0.3)
+    let still = s.go.stir()
     for i in 0..r.len() { pose[i] = r.rest[i] }
     let st = s.go.style
     // The body as a whole: a small dip walking, a bounce trotting, a rocking leap galloping.
@@ -245,13 +287,12 @@ pub fn Beast.pose(b: Beast, s: BeastStride, ph: f32, mut pose: [Xf], mut world: 
     let bob = -h * st.bounce * (0.008 * (1.0 - s.trot) + 0.026 * s.trot * (1.0 - s.gallop)) * step + 0.030 * h * s.gallop * wave(2.0 * ph, 0.9)
     let rock = 6.5 * s.gallop * wave(ph, 0.25) + 0.8 * (1.0 - s.gallop) * wave(2.0 * ph, 0.1)
     let flex = 13.0 * s.gallop * wave(ph, 0.97)
-    let low = h * (0.022 + 0.030 * s.trot + 0.045 * s.gallop + 0.22 * st.crouch)
     let centre = v3(0.0, r.rest[0].p.y, 0.0)
     let bank = std.f32.atan(-s.go.forward * s.go.turn / 9.81).clamp(-0.5, 0.5) * 57.29578 * 0.7
     let tilt = rz(-bank + 1.6 * (1.0 - s.gallop) * still * wave(ph, 0.1)).mul(rx(rock * still))
     let bend = -s.go.turn.clamp(-2.0, 2.0) * 7.0
     let sway = 3.2 * (1.0 - s.trot) * wave(ph, 0.2) * still
-    pose[0].p = centre.add(rot(tilt, r.rest[0].p.sub(centre))).add(v3(0.004 * h * wave(ph, 0.1) * still, bob * still - low, 0.0))
+    pose[0].p = centre.add(rot(tilt, r.rest[0].p.sub(centre))).add(v3(0.004 * h * wave(ph, 0.1) * still, bob * still - s.low, 0.0))
     pose[0].q = tilt.mul(ry(-bend * 0.5 - sway)).mul(rx(flex))
     pose[1].q = ry(-bend * 0.5 + sway).mul(rx(-flex * 0.9))
     pose[2].q = ry(-bend * 0.5 + sway).mul(rx(-flex * 0.5))
@@ -266,35 +307,67 @@ pub fn Beast.pose(b: Beast, s: BeastStride, ph: f32, mut pose: [Xf], mut world: 
         pose[7 + i].q = ry((5.0 + 3.0 * i.to_f32()) * late * still * (1.0 - 0.6 * s.gallop) + bend).mul(rx(fly - 4.0 * s.gallop * wave(ph, 0.3 + 0.08 * i.to_f32()) - 2.0 * s.trot * wave(2.0 * ph, 0.2 + 0.07 * i.to_f32())))
     }
     for e in [11u64, 12u64] { pose[e].q = rx(26.0 * s.gallop + 5.0 * s.trot * wave(2.0 * ph, 0.25)) }
-    to_world(r, pose, mut world)
-    let stance = s.duty * s.period
-    for i in 0..4u64 {
-        let g = b.legs[i]
-        let p = wrap01(ph - s.lands[i])
-        let rest = r.world[g.foot.to_u64()].p
-        let ahead = h * (if g.front { 0.02 - 0.03 * s.trot + 0.02 * s.gallop } else { -0.02 - 0.02 * s.trot + 0.05 * s.gallop })
-        let home = math.Vec2 { x: g.home.x * (1.0 - 0.35 * s.trot) * st.width, y: g.home.y + ahead }
-        let (land, push, curl) = if g.front { (-14.0f32, 38.0f32, lerp(46.0, 74.0, s.trot)) } else { (-10.0f32, 44.0f32, lerp(24.0, 40.0, s.trot)) }
-        let (at, a, up, free) = if p < s.duty {
-            let u = p / s.duty
-            (ground_path(s.go, home, (u - 0.5) * stance), (land * (1.0 - smooth(0.0, 0.3, u)) + push * sat((u - 0.5) / 0.5).pow(1.6)) * still, 0.0f32, 0.0f32)
-        } else {
-            let w = (p - s.duty) / (1.0 - s.duty)
-            let lift = h * (lerp(lerp(0.075, 0.13, s.trot), 0.20, s.gallop) + st.lift) * still
-            (swing_path(s.go, home, w, stance, (1.0 - s.duty) * s.period, 0.4), (lerp(push, land, smooth(0.15, 0.85, w)) + curl * bump(w, 0.38)) * still, lift * bump(w, if g.front { 0.45 } else { 0.40 }), smooth(0.0, 0.2, w) * smooth(1.0, 0.8, w))
-        }
-        let q = rx(-a)
-        let paw = v3(at.x, rest.y + up, -at.y)
-        let goal = paw.add(rot(q, r.world[g.lower.to_u64()].p.sub(rest)))
-        reach(r, mut pose, mut world, g.upper.to_u64(), g.middle.to_u64(), g.lower.to_u64(), goal, v3(0.0, 0.0, if g.front { 1.0 } else { -1.0 }), 1.0)
-        turn_to(r, mut pose, mut world, g.lower.to_u64(), q)
-        turn_to(r, mut pose, mut world, g.foot.to_u64(), rx(-a * free * 0.9))
+}
+/// Where one paw is and how it is turned, seen from the body: x right, y forward; `roll` and `flop` in degrees.
+@derive(Copy) struct Paw { at: math.Vec2, roll: f32, up: f32 = 0.0, flop: f32 = 0.0 }
+/// Middle of the stance of leg `i`.
+fn Beast.home(b: Beast, s: BeastStride, i: u64) -> math.Vec2 {
+    let g = b.legs[i]
+    let ahead = s.h * (if g.front { 0.02 - 0.03 * s.trot + 0.02 * s.gallop } else { -0.02 - 0.02 * s.trot + 0.05 * s.gallop })
+    math.Vec2 { x: g.home.x * (1.0 - 0.35 * s.trot) * s.go.style.width, y: g.home.y + ahead }
+}
+fn Beast.angles(b: Beast, s: BeastStride, i: u64) -> (f32, f32, f32) { if b.legs[i].front { (-14.0, 38.0, lerp(46.0, 74.0, s.trot)) } else { (-10.0, 44.0, lerp(24.0, 40.0, s.trot)) } }
+/// Leg `i` on the ground, `u` 0..1 of the way through its stance.
+fn Beast.stand_paw(b: Beast, s: BeastStride, i: u64, u: f32, still: f32) -> Paw {
+    let (land, push, _) = b.angles(s, i)
+    Paw { at: ground_path(s.go, b.home(s, i), (u - 0.5) * s.duty * s.period), roll: (land * (1.0 - smooth(0.0, 0.3, u)) + push * sat((u - 0.5) / 0.5).pow(1.6)) * still }
+}
+/// Leg `i` in the air, `w` 0..1 of the way to its next place.
+fn Beast.swing_paw(b: Beast, s: BeastStride, i: u64, w: f32, still: f32) -> Paw {
+    let (land, push, curl) = b.angles(s, i)
+    let lift = s.h * (lerp(lerp(0.075, 0.13, s.trot), 0.20, s.gallop) + s.go.style.lift) * still
+    Paw {
+        at: swing_path(s.go, b.home(s, i), w, s.duty * s.period, (1.0 - s.duty) * s.period, 0.4)
+        roll: (lerp(push, land, smooth(0.15, 0.85, w)) + curl * bump(w, 0.38)) * still
+        up: lift * bump(w, if b.legs[i].front { 0.45 } else { 0.40 }), flop: smooth(0.0, 0.2, w) * smooth(1.0, 0.8, w)
     }
 }
-/// Standing: breathing, looking about, wagging. `wag` 0..1. Repeats every `IDLE` seconds.
-pub fn Beast.idle(b: Beast, t: f32, wag: f32, mut pose: [Xf], mut world: [Xf]) {
-    let s = b.plan(Move { forward: 0.0 })
-    b.pose(s, 0.1, mut pose, mut world)
+/// How far the top of leg `i`, now at `top`, must come down for the leg to reach its paw.
+fn Beast.strain(b: Beast, i: u64, top: math.Vec3, at: math.Vec3, roll: f32) -> f32 {
+    let (share, end) = b.glide(i)
+    let g = at.add(v3(0.0, b.body.rig.world[b.legs[i].foot.to_u64()].p.y, 0.0)).add(b.hock(i, roll))
+    let full = b.leg_length(i)
+    let flat = std.f32.hypot(g.x - top.x, g.z - top.z - ((at.z + b.legs[i].home.y) * share).clamp(-end, end))
+    top.y - g.y - std.f32.max(full * full - flat * flat, 0.0).sqrt()
+}
+/// Bends leg `i` so its paw is at a model-space place. `turn` is laid over the paw's own roll.
+fn Beast.leg_to(b: Beast, i: u64, at: math.Vec3, p: Paw, turn: math.Quat, mut pose: [Xf], mut world: [Xf]) {
+    let r = b.body.rig
+    let g = b.legs[i]
+    let (share, end) = b.glide(i)
+    let top = g.upper.to_u64()
+    pose[top].p = r.rest[top].p.add(v3(0.0, 0.0, ((at.z + g.home.y) * share).clamp(-end, end)))
+    refresh(r, pose, mut world, top)
+    let q = turn.mul(rx(-p.roll))
+    let goal = at.add(rot(q, r.world[g.lower.to_u64()].p.sub(r.world[g.foot.to_u64()].p)))
+    reach(r, mut pose, mut world, g.upper.to_u64(), g.middle.to_u64(), g.lower.to_u64(), goal, v3(0.0, 0.0, if g.front { 1.0 } else { -1.0 }), 1.0)
+    turn_to(r, mut pose, mut world, g.lower.to_u64(), q)
+    turn_to(r, mut pose, mut world, g.foot.to_u64(), turn.mul(rx(-p.roll * p.flop * 0.9)))
+}
+/// The pose at phase `ph`; `pose` and `world` hold one transform per joint.
+pub fn Beast.pose(b: Beast, s: BeastStride, ph: f32, mut pose: [Xf], mut world: [Xf]) {
+    let r = b.body.rig
+    b.trunk(s, ph, mut pose)
+    to_world(r, pose, mut world)
+    let still = s.go.stir()
+    for i in 0..4u64 {
+        let p = wrap01(ph - s.lands[i])
+        let paw = if p < s.duty { b.stand_paw(s, i, p / s.duty, still) } else { b.swing_paw(s, i, (p - s.duty) / (1.0 - s.duty), still) }
+        b.leg_to(i, v3(paw.at.x, r.world[b.legs[i].foot.to_u64()].p.y + paw.up, -paw.at.y), paw, math.Quat.IDENTITY, mut pose, mut world)
+    }
+}
+/// Breathing, looking about and wagging, laid over a standing pose.
+fn Beast.fidget(b: Beast, t: f32, wag: f32, mut pose: [Xf]) {
     let ph = t / IDLE
     let breath = wave(3.0 * ph, 0.0)
     pose[0].p = pose[0].p.add(v3(0.0, 0.004 * b.desc.height * breath, 0.0))
@@ -303,6 +376,12 @@ pub fn Beast.idle(b: Beast, t: f32, wag: f32, mut pose: [Xf], mut world: [Xf]) {
     for i in 0..4u64 { pose[7 + i].q = ry(14.0 * wag * wave(20.0 * ph, 0.06 * i.to_f32()) + 5.0 * wave(2.0 * ph, 0.1 * i.to_f32())) }
     pose[11].q = rz(8.0 * sat(wave(7.0 * ph, 0.2) * 4.0 - 3.0))
     pose[12].q = rz(-8.0 * sat(wave(5.0 * ph, 0.7) * 4.0 - 3.0))
+}
+/// Standing: breathing, looking about, wagging. `wag` 0..1. Repeats every `IDLE` seconds.
+pub fn Beast.idle(b: Beast, t: f32, wag: f32, mut pose: [Xf], mut world: [Xf]) {
+    let s = b.plan(Move { forward: 0.0 })
+    b.pose(s, 0.1, mut pose, mut world)
+    b.fidget(t, wag, mut pose)
     let feet: [math.Vec3; 4] = [world[b.legs[0].lower.to_u64()].p, world[b.legs[1].lower.to_u64()].p, world[b.legs[2].lower.to_u64()].p, world[b.legs[3].lower.to_u64()].p]
     to_world(b.body.rig, pose, mut world)
     for i in 0..4u64 { reach(b.body.rig, mut pose, mut world, b.legs[i].upper.to_u64(), b.legs[i].middle.to_u64(), b.legs[i].lower.to_u64(), feet[i], math.Vec3.ZERO, 1.0) }

@@ -1,0 +1,73 @@
+namespace net
+
+/// Largest `Show.seal` content: one packet.
+pub const MAX_SHOW: u64 = 1080
+const SHOW_HEAD: u64 = 42
+
+/// Shows a game to any number of viewers through a relay: each packet is sent once, and the relay copies it.
+///
+/// Viewers get a watch code, which is worked out from the room code but does not lead back to it: whoever has it can
+/// watch, and cannot join, read the players' own packets, or make up a show.
+pub struct Show { seed: [u8; 32], public: [u8; 32], pub key: WatchKey }
+/// Where a show is, and the print of the key that signs it.
+@derive(Copy, Eq) pub struct WatchKey { pub place: u64, print: u64 }
+
+/// The show of the room with this key. Everyone in the room can make it, so a new host goes on with it.
+pub fn Show.new(room: RoomKey) -> Show {
+    let seed = std.hash.blake3_derive_key("bones net show", room.key)
+    let public = std.crypto.ed25519_public(seed)
+    let tag = std.bytes.Bytes.new()
+    tag.push_u64_le(room.tag)
+    Show { seed, public, key: WatchKey { place: std.bytes.load_u64_le(std.crypto.sha256(tag), 0), print: print_of(public) } }
+}
+fn print_of(public: [u8; 32]) -> u64 { std.bytes.load_u64_le(std.hash.blake3(public), 0) }
+fn show_text(place: u64, packet: [u8]) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(packet.len() + 32)
+    b.push_str("bones net show 1")
+    b.push_u64_le(place)
+    b.push_bytes(packet)
+    std.bytes.Bytes.into_vec(move b)
+}
+/// One packet of the show, signed. `n` must grow from packet to packet, also from one host to the next: round and tick do.
+/// None when `data` is larger than `MAX_SHOW`.
+pub fn Show.seal(s: Show, n: u64, data: [u8]) -> Option<Vec<u8>> {
+    if data.len() > MAX_SHOW { return .None }
+    let b = std.bytes.Bytes.with_capacity(MTU)
+    b.push_byte(0xb1)
+    b.push_byte(PROTOCOL)
+    b.push_u64_le(n)
+    b.push_bytes(s.public)
+    b.push_bytes(data)
+    let sign = std.crypto.ed25519_sign_bytes(s.seed, show_text(s.key.place, b))
+    b.push_bytes(sign)
+    .Some(std.bytes.Bytes.into_vec(move b))
+}
+/// Number and content of a packet, if it belongs to this show and is newer than number `after`.
+pub fn WatchKey.open(k: WatchKey, after: u64, p: [u8]) -> Option<(u64, Vec<u8>)> {
+    if p.len() < SHOW_HEAD + 64 || p[0] != 0xb1 || p[1] != PROTOCOL { return .None }
+    let n = std.bytes.load_u64_le(p, 2)
+    let public: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 { public[i] = p[10 + i] }
+    if n <= after || print_of(public) != k.print { return .None }
+    let end = p.len() - 64
+    if std.crypto.ed25519_verify_bytes(public, show_text(k.place, p[0..end]), p[end..]) != .Valid { return .None }
+    .Some((n, p[SHOW_HEAD..end].to_vec()))
+}
+/// 26 letters for people and links.
+pub fn WatchKey.code(k: WatchKey) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_u64_le(k.place)
+    b.push_u64_le(k.print)
+    spell(b, 26)
+}
+pub fn WatchKey.parse(code: str) -> Option<WatchKey> {
+    let t = tidy_code(code)
+    if t.len() != 26 { return .None }
+    let r = Writer.new()
+    for c in std.bytes.of_str(t) {
+        let v = std.bytes.of_str(CODE_LETTERS).find_index { x => x == c } ?? return .None
+        r.put(v, 5)
+    }
+    let b = r.finish()
+    .Some(WatchKey { place: std.bytes.load_u64_le(b, 0), print: std.bytes.load_u64_le(b, 8) })
+}

@@ -16,13 +16,15 @@ struct Sheet { path: str = "", at: u64 = 0, cells: Vec<geo.Image> = [] }
 pub struct Viewer {
     app: app.App
     frame: gfx.Frame
-    drawer: Drawer
+    floor: Floor
+    batch: gfx.Batch
+    /// The model in the batch, once there is one.
+    id: Option<u32> = Option.None
     store: asset.Store
     files: Vec<str>
     file: u64 = 0
     handle: asset.Handle
     seen: u32 = 0
-    gpu: Gpu = Gpu {}
     shown: Shown = Shown {}
     clip: i32 = 0
     time: f32 = 0.0
@@ -43,13 +45,15 @@ fn number(key: str, otherwise: f32) -> f32 needs { rhi.Plat } { if app.env(key) 
 pub fn init() -> Viewer needs { rhi.Host, rhi.Plat } {
     let a = app.App.open("Bones model viewer", 1280, 720)
     let f = gfx.Frame.new()
-    let d = Drawer.new(f)
+    f.set_sky(gfx.Sky { wgsl: STUDIO })
+    let floor = Floor.new(f)
+    let b = gfx.Batch.new(f)
     let s = asset.Store.new(asset.StoreDesc { anywhere: true })
     let files: Vec<str> = if app.env("BONES_MODEL") is .Some(p) { [p] } else { ["walker.glb", "swatches.glb"] }
     let plain = app.env("BONES_PLAIN") is .Some(_)
     let h = s.load(files[0])
     let rad = std.f32.PI / 180.0
-    let v = Viewer { app: a, frame: f, drawer: d, store: s, files, handle: h, plain, spin: !plain && !a.headless, opened: rhi.Plat.now_ms(), clip: number("BONES_CLIP", 0.0).to_i32() }
+    let v = Viewer { app: a, frame: f, floor, batch: b, store: s, files, handle: h, plain, spin: !plain && !a.headless, opened: rhi.Plat.now_ms(), clip: number("BONES_CLIP", 0.0).to_i32() }
     v.orbit.yaw = number("BONES_YAW", 22.0) * rad
     v.orbit.pitch = number("BONES_PITCH", 17.0) * rad
     if app.env("BONES_SHEET") is .Some(p) && rhi.Plat.is_web() == 0 { v.sheet.path = p }
@@ -73,17 +77,18 @@ fn Viewer.take(mut v: Viewer) needs { rhi.Host, rhi.Plat } {
     let size = box.max.sub(box.min)
     let k = 3.0 / std.f32.max(size.length(), 0.000001)
     let mid = box.min.add(box.max).scale(0.5)
-    v.gpu.free()
-    v.gpu = v.drawer.upload(geo.Model { textures: m.textures.clone(), meshes: light.meshes.clone(), materials: light.materials.clone(), nodes: light.nodes.clone(), skeletons: light.skeletons.clone() })
+    let old = std.mem.replace(mut v.batch, gfx.Batch.new(v.frame))
+    gfx.Batch.free(move old)
+    v.id = .Some(v.batch.add(geo.Model { textures: m.textures.clone(), meshes: light.meshes.clone(), materials: light.materials.clone(), nodes: light.nodes.clone(), skeletons: light.skeletons.clone() }))
     let triangles: u64 = 0
     for g in light.meshes { triangles += g.triangle_count() }
-    app.log("${v.files[v.file]}: ${light.meshes.len()} meshes, $triangles triangles, ${m.textures.len()} textures, ${light.clips.len()} clips, ${size.x} x ${size.y} x ${size.z} m; ready after ${start - v.opened} ms, uploaded in ${rhi.Plat.now_ms() - start} ms, ${v.gpu.bytes / 1024} KB on the GPU")
+    app.log("${v.files[v.file]}: ${light.meshes.len()} meshes, $triangles triangles, ${m.textures.len()} textures, ${light.clips.len()} clips, ${size.x} x ${size.y} x ${size.z} m; ready after ${start - v.opened} ms, uploaded in ${rhi.Plat.now_ms() - start} ms")
     for w in v.store.warnings(v.handle) { app.log("  $w") }
     v.shown = Shown { model: move light, still: List { joints: still }, half: size.scale(k * 0.5), root: math.Mat4.from_scale(math.Vec3.splat(k)).mul(math.Mat4.from_translation(math.Vec3.new(-mid.x, -box.min.y, -mid.z))) }
     // Lines a power of ten apart in the model's own metres, about ten across it.
     let step: f32 = 0.0001
     while step * 14.0 < size.length() { step *= 10.0 }
-    rhi.write_f32(v.drawer.look, 0, [step * k, std.f32.max(size.x, size.z) * k * 0.5, if v.plain { 0.0 } else { 1.0 }, 0.0])
+    rhi.write_f32(v.floor.look, 0, [step * k, std.f32.max(size.x, size.z) * k * 0.5, if v.plain { 0.0 } else { 1.0 }, 0.0])
     if v.seen == 0 { v.fit() }
     v.seen = n
 }
@@ -163,7 +168,9 @@ pub fn frame(mut v: Viewer) needs { rhi.Host, rhi.Plat } {
     let long: f32 = if v.clip >= 0 && v.clip.to_u64() < v.shown.model.clips.len() { v.shown.model.clips[v.clip.to_u64()].duration } else { 1.0 }
     let t = v.time - (v.time / std.f32.max(long, 0.001)).floor() * long
     let p = pose_at(v.shown.model, v.shown.still.joints, v.clip, t)
-    if v.gpu.group.id != 0 { v.gpu.set(v.shown.model, p, v.shown.root, eye) }
+    v.batch.clear()
+    if v.id is .Some(id) { v.batch.push_posed(id, v.shown.root, p.world, p.morphs) }
+    v.batch.upload()
     // A studio: a soft bright surround, a warm key from the side and two cool lamps behind.
     let e = gfx.Environment {
         sun_dir: math.Vec3.new(-0.55, 0.8, 0.45), sun_color: math.Vec3.new(5.6, 4.8, 3.9), zenith: math.Vec3.new(0.30, 0.38, 0.52), horizon: math.Vec3.new(0.035, 0.055, 0.10)
@@ -175,17 +182,17 @@ pub fn frame(mut v: Viewer) needs { rhi.Host, rhi.Plat } {
     ]
     v.frame.begin(v.app.w, v.app.h, v.app.time, gfx.Camera { eye, target: o.target, fov: FOV, near: 0.02 }, e, lamps)
     let c = rhi.Cmd.new()
-    for k in 0..gfx.CASCADES {
+    for k in v.frame.shadows() {
         v.frame.begin_shadow(mut c, k)
-        v.drawer.cast(mut c, v.gpu)
+        v.batch.cast(mut c)
         c.end()
     }
     v.frame.begin_opaque(mut c)
-    v.drawer.solid_parts(mut c, v.gpu)
-    v.drawer.ground(mut c)
+    v.batch.draw(mut c)
+    v.floor.draw(mut c)
     c.end()
     v.frame.begin_late(mut c)
-    v.drawer.late_parts(mut c, v.gpu)
+    v.batch.draw_late(mut c)
     c.end()
     v.frame.finish(mut c)
     v.best[0] = std.f64.min(v.best[0], rhi.Plat.now_ms() - start)

@@ -15,6 +15,17 @@ Build a demo once, then use it as a tool: `tools/blood build model_demo.main -o 
 | Sound | `mixer.Sfx.describe` | code | spectrogram and words | |
 | Shot | `seq.RigDesc.parse` | film words | film sheet | |
 
+**Look in the library first.** `library/` holds 87 models, 70 materials, 46 effects and 124 sounds, all small text that you may change after copying:
+
+```sh
+tools/bones assets search "rain sound"        # plain words; a kind in them keeps to that kind
+tools/bones assets show crate                 # size, triangles, a picture, and how to use it
+tools/bones assets use crate my_game          # copies it into games/my_game/assets and prints the lines for the scene file and the code
+tools/bones assets sheet models               # all of a kind in one picture
+```
+
+`tools/bones model`, `mat`, `sound`, `vfx`, `terrain`, `town`, `scene` and `seq` make things without a game: words in, a picture and a report out. `tools/bones guide TOPIC` shows each loop.
+
 ## Models
 
 ```sh
@@ -33,8 +44,7 @@ ring i 3 r=0.13
 `look` also checks: `sound: closed, facing out, nothing floating`. Metres and degrees, +Y up, front is -Z. Read `guide example` before the first model. Work in this order:
 big shapes and proportions, silhouette from every side, second shapes, edges and materials, small detail. Look after each. 31 finished recipes are in `games/model_demo/assets`.
 
-Traps: leave `ground` out rather than writing `ground=no`, which counts as yes. A `param` must not carry the name of a material (`paint`, `stone`), or `mat=` finds the number instead.
-The entries of a `loft` are `(place along axis, width, height, lift, square)`, not points: `(x,y,z)` triples are accepted and give a wrong shape. Look at the picture after every new part.
+The entries of a `loft` are `(place along axis, width, height, lift, square)`, not points in space; `pipe` follows points. A mistake is answered with its line and a way out. Look at the picture after every new part.
 
 ## Land
 
