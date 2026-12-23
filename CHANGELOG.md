@@ -151,7 +151,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Water takes about a sixth less GPU time; particle fluids skip empty blocks and hidden drops.
 - Scattering plants takes half the time in browsers.
 - Loading: models are shaded in half the time, plants are painted faster, and a browser game with sound no longer stands still for up to a second while the sound starts. On a first visit the meadow is ready in 5.7 s instead of 10.0, the Jungle in 3.4 instead of 6.7.
-- The first visit in Safari is shorter: a game that loads goes on while its shaders are prepared, those of the first picture come first, grass takes two pipelines instead of six, and the ground one instead of two.
+- A first visit in Safari, which prepares every shader then, is shorter in large scenes: on a fast 16-core Mac the starter stands complete after 9 seconds instead of 12, the beacons after 11 instead of 12.6. The shaders needed first are prepared first, a game goes on loading meanwhile, and grass and ground take three pipelines instead of eight. Small scenes gain nothing.
 
 ## [0.1.0] - 2026-12-22
 
