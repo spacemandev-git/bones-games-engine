@@ -1,0 +1,260 @@
+/// Unicode's rules for text in every language: which way it runs, which code points make one letter, where a line may end,
+/// which script a stretch has. Nothing here knows fonts or screens. Everything works on code points; `Text.at` leads back to bytes.
+namespace lines
+
+/// Which way a paragraph runs. `Auto` asks its first strong letter.
+@derive(Copy, Eq) pub enum Dir { Auto, Ltr, Rtl }
+
+/// The Unicode tables, unpacked. Make one, keep it, and hand it to every call; it takes about 60 KB and a millisecond.
+pub struct Tables {
+    /// Where each run of like code points starts, and its kind.
+    starts: Vec<u32> = []
+    kinds: Vec<u16> = []
+    /// The kinds of the first code points, which most text is made of.
+    quick: Vec<u16> = []
+    /// Six numbers for each kind.
+    facts: Vec<u16> = []
+    /// Code point, partner, and 0, 1 for an opening or 2 for a closing bracket; sorted.
+    mirrors: Vec<(u32, u32, u8)> = []
+}
+const QUICK: u32 = 0x3100
+const F_WIDE: u16 = 1
+const F_OPENS: u16 = 2
+const F_CLOSES: u16 = 4
+const F_MARK: u16 = 8
+const F_PICTURE: u16 = 16
+const F_FUTURE: u16 = 32
+const F_WORD: u16 = 64
+const F_EMOJI: u16 = 128
+const F_HIDDEN: u16 = 256
+
+/// Reads the numbers of tables.blood: one sign up to 55, two up to 2119, three up to 39099, else five.
+@derive(Copy) priv struct Reader { at: u64 = 0 }
+fn Reader.sign(mut r: Reader, t: str) -> u32 {
+    let c = t.byte(r.at).to_u32()
+    r.at += 1
+    if c > 0x5c { c - 0x29 } else { c - 0x28 }
+}
+fn Reader.next(mut r: Reader, t: str) -> u32 {
+    let a = r.sign(t)
+    if a < 56 { return a }
+    let b = r.sign(t)
+    if a < 80 { return 56 + (a - 56) * 86 + b }
+    let c = r.sign(t)
+    if a < 85 { return 2120 + (a - 80) * 7396 + b * 86 + c }
+    let d = r.sign(t)
+    ((b * 86 + c) * 86 + d) * 86 + r.sign(t)
+}
+pub fn Tables.new() -> Tables {
+    let t = Tables {}
+    let r = Reader {}
+    let c: u32 = 0
+    while r.at < RUNS.len() {
+        let n = r.next(RUNS)
+        let k = r.next(RUNS).to_u16()
+        t.starts.push(c)
+        t.kinds.push(k)
+        for _ in c..std.num.min(c + n, QUICK) { t.quick.push(k) }
+        c += n
+    }
+    r = Reader {}
+    while r.at < KINDS.len() { t.facts.push(r.next(KINDS).to_u16()) }
+    r = Reader {}
+    let last: u32 = 0
+    while r.at < MIRRORS.len() {
+        last += r.next(MIRRORS)
+        let d = r.next(MIRRORS)
+        let k = r.next(MIRRORS).to_u8()
+        t.mirrors.push((last, if d % 2 == 0 { last + d / 2 } else { last - (d + 1) / 2 }, k))
+    }
+    t
+}
+fn Tables.kind(t: Tables, c: u32) -> u64 {
+    if c < QUICK { return t.quick[c.to_u64()].to_u64() * 6 }
+    let lo: u64 = 0
+    let hi = t.starts.len()
+    while hi - lo > 1 {
+        let m = (lo + hi) / 2
+        if t.starts[m] <= c { lo = m } else { hi = m }
+    }
+    t.kinds[lo].to_u64() * 6
+}
+fn Tables.bidi(t: Tables, c: u32) -> u8 { t.facts[t.kind(c)].to_u8() }
+fn Tables.line(t: Tables, c: u32) -> u8 {
+    let l = t.facts[t.kind(c) + 1].to_u8()
+    if l == L_H2 && (c - 0xac00) % 28 != 0 { L_H3 } else { l }
+}
+fn Tables.cluster(t: Tables, c: u32) -> u8 {
+    let g = t.facts[t.kind(c) + 2].to_u8()
+    if g == G_LV && (c - 0xac00) % 28 != 0 { G_LVT } else { g }
+}
+fn Tables.flags(t: Tables, c: u32) -> u16 { t.facts[t.kind(c) + 5] }
+/// The script of a code point: a number below `script_name`'s. Common signs and marks have `COMMON` and `INHERITED`.
+pub fn Tables.script(t: Tables, c: u32) -> u32 { t.facts[t.kind(c) + 4].to_u32() }
+/// The ISO 15924 name of a script, such as "Arab".
+pub fn script_name(s: u32) -> str {
+    let at = s.to_u64() * 4
+    if at + 4 > SCRIPTS.len() { return "Zyyy" }
+    SCRIPTS[at..at + 4].clone()
+}
+/// The number of a script by its name, or `COMMON`.
+pub fn script_of(name: str) -> u32 {
+    if name.len() == 4 { for k in 0..SCRIPTS.len() / 4 { if SCRIPTS[k * 4..k * 4 + 4] == name { return k.to_u32() } } }
+    COMMON
+}
+/// Accents, vowel signs and everything else that sits on the letter before it.
+pub fn Tables.is_mark(t: Tables, c: u32) -> bool { t.flags(c) & F_MARK != 0 }
+/// Joiners, direction signs and others that never show.
+pub fn Tables.is_hidden(t: Tables, c: u32) -> bool { t.flags(c) & F_HIDDEN != 0 }
+/// A sign that is shown as a coloured picture without being asked to.
+pub fn Tables.is_emoji(t: Tables, c: u32) -> bool { t.flags(c) & F_EMOJI != 0 }
+/// Could be a picture: with U+FE0F behind it, it is one.
+pub fn Tables.is_picture(t: Tables, c: u32) -> bool { t.flags(c) & F_PICTURE != 0 }
+/// A letter or digit.
+pub fn Tables.is_word(t: Tables, c: u32) -> bool { t.flags(c) & F_WORD != 0 }
+/// Chinese, Japanese, Korean and other signs that fill a square.
+pub fn Tables.is_wide(t: Tables, c: u32) -> bool { t.flags(c) & F_WIDE != 0 }
+/// The sign that stands for `c` in text from right to left: `)` for `(`.
+pub fn Tables.mirror(t: Tables, c: u32) -> u32 { if t.partner(c) is .Some(p) { p.0 } else { c } }
+fn Tables.partner(t: Tables, c: u32) -> Option<(u32, u8)> {
+    let lo: u64 = 0
+    let hi = t.mirrors.len()
+    while lo < hi {
+        let m = (lo + hi) / 2
+        let x = t.mirrors[m]
+        if x.0 < c { lo = m + 1 } else if x.0 > c { hi = m } else { return .Some((x.1, x.2)) }
+    }
+    .None
+}
+
+/// Whether plain left to right text without joined, stacked or reordered letters can hold `c`: Latin, Greek, Cyrillic, Armenian,
+/// Georgian and the signs around them. Text of these alone needs nothing of this package. Works without tables.
+pub fn plain(c: u32) -> bool {
+    if c < 0x300 { return c != 0xad }
+    if c < 0x370 { return false }
+    if c < 0x590 { return c < 0x483 || c > 0x489 }
+    if c < 0x1e00 { return c >= 0x10a0 && c < 0x1100 }
+    if c < 0x2c00 { return !(c >= 0x200b && c <= 0x200f || c >= 0x2028 && c <= 0x202e || c >= 0x2060 && c <= 0x206f || c >= 0x20d0 && c <= 0x20ff || c >= 0x231a && c < 0x2400) }
+    c == 0xfffd
+}
+/// Whether `t` holds nothing but `plain` letters.
+pub fn plain_text(t: str) -> bool {
+    let high = false
+    for i in 0..t.len() { if t.byte(i) >= 128 { high = true } }
+    if high { for c in t.chars() { if !plain(c) { return false } } }
+    true
+}
+
+/// A text as code points, with the byte each starts at; `at` has one entry more, the length.
+pub struct Text { pub cps: Vec<u32> = [], pub at: Vec<u64> = [] }
+pub fn Text.of(t: str) -> Text {
+    let o = Text {}
+    let i: u64 = 0
+    while i < t.len() {
+        let d = std.text.decode_char(t, i)
+        let c: u32 = d.c
+        o.cps.push(c)
+        o.at.push(i)
+        i += d.len
+    }
+    o.at.push(t.len())
+    o
+}
+
+/// A stretch of one script: code points `from` to `to`.
+@derive(Copy, Eq) pub struct Run { pub from: u64, pub to: u64, pub script: u32 }
+/// Cuts text where its script changes. Spaces, digits, signs and marks go with the letters before them, or after them at the start;
+/// a closing bracket goes with its opening one.
+pub fn scripts(t: Tables, cps: [u32]) -> Vec<Run> {
+    let out: Vec<Run> = []
+    let now = COMMON
+    let from: u64 = 0
+    let open: Vec<(u32, u32)> = []
+    for i in 0..cps.len() {
+        let c = cps[i]
+        let s = t.script(c)
+        if s == COMMON {
+            if t.partner(c) is .Some(p) {
+                if p.1 == 1 && open.len() < 64 { open.push((c, now)) }
+                if p.1 == 2 {
+                    while open.len() > 0 {
+                        let o = open[open.len() - 1]
+                        open.truncate(open.len() - 1)
+                        if o.0 == p.0 {
+                            s = o.1
+                            break
+                        }
+                    }
+                }
+            }
+        }
+        if s == COMMON || s == INHERITED || s == now { continue }
+        // Kana and Chinese signs are one text.
+        if japanese(s) && japanese(now) { continue }
+        if now != COMMON {
+            out.push(Run { from, to: i, script: now })
+            from = i
+        }
+        now = s
+    }
+    if cps.len() > from { out.push(Run { from, to: cps.len(), script: now }) }
+    out
+}
+fn japanese(s: u32) -> bool { s == HAN || s == HIRAGANA || s == KATAKANA }
+
+/// Which code points begin a cluster, what a reader takes for one letter (UAX 29, extended clusters). One entry for each code point.
+pub fn clusters(t: Tables, cps: [u32]) -> Vec<bool> {
+    let out: Vec<bool> = Vec.filled(cps.len(), true)
+    let last = G_CONTROL
+    let flags: u32 = 0
+    // What the rules for flags, emoji and Indian conjuncts remember: 1 a linker with nothing but extenders behind it; 1 a picture, 2 with a joiner.
+    let linked = false
+    let picture: u32 = 0
+    for i in 0..cps.len() {
+        let c = cps[i]
+        let g = t.cluster(c)
+        let k = t.kind(c)
+        let conjunct = t.facts[k + 3]
+        let pic = t.facts[k + 5] & F_PICTURE != 0
+        let joined = if i == 0 { false } else if last == G_CR { g == G_LF } else if last == G_CONTROL || last == G_LF || g == G_CONTROL || g == G_CR || g == G_LF { false } else {
+            last == G_L && (g == G_L || g == G_V || g == G_LV || g == G_LVT) || (last == G_LV || last == G_V) && (g == G_V || g == G_T) || (last == G_LVT || last == G_T) && g == G_T || g == G_EXTEND || g == G_ZWJ || g == G_SPACINGMA || last == G_PREPEND || linked && conjunct == 1 || picture == 2 && pic || last == G_REGIONAL_ && g == G_REGIONAL_ && flags % 2 == 1
+        }
+        out[i] = !joined
+        flags = if g == G_REGIONAL_ { flags + 1 } else { 0 }
+        linked = conjunct == 2 || linked && conjunct == 3
+        picture = if pic { 1 } else if picture == 1 && g == G_EXTEND { 1 } else if picture == 1 && g == G_ZWJ { 2 } else { 0 }
+        last = g
+    }
+    out
+}
+/// The byte where the cluster after byte `at` begins, or the end. `at` must stand between two letters.
+pub fn next_cluster(t: Tables, text: str, at: u64) -> u64 {
+    // A cluster is short; a wall of marks is cut after 64.
+    let part = Text.of(text[at..text.floor_char_boundary(std.num.min(text.len(), at + 256))])
+    let c = clusters(t, part.cps)
+    for i in 1..c.len() { if c[i] { return at + part.at[i] } }
+    at + part.at[part.at.len() - 1]
+}
+/// The byte where the cluster before byte `at` begins, or 0.
+pub fn last_cluster(t: Tables, text: str, at: u64) -> u64 {
+    // From a place that surely starts one: a line's or word's begin, or far enough back.
+    let from = at
+    while from > 0 && at - from < 256 {
+        from = text.floor_char_boundary(from - 1)
+        if (text.byte(from) == ' ' || text.byte(from) == '\n') && from + 1 < at { break }
+    }
+    let part = Text.of(text[from..at])
+    let c = clusters(t, part.cps)
+    let k = c.len()
+    while k > 0 {
+        k -= 1
+        if c[k] { return from + part.at[k] }
+    }
+    0
+}
+/// How many clusters `text` has.
+pub fn count_clusters(t: Tables, text: str) -> u64 {
+    let n: u64 = 0
+    for b in clusters(t, Text.of(text).cps) { if b { n += 1 } }
+    n
+}

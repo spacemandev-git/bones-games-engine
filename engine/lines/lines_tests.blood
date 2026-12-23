@@ -1,0 +1,124 @@
+namespace lines
+
+fn hex(t: str) -> u32 {
+    let v: u32 = 0
+    for i in 0..t.len() {
+        let b = t.byte(i).to_u32()
+        v = v * 16 + if b >= 97 { b - 87 } else if b >= 65 { b - 55 } else { b - 48 }
+    }
+    v
+}
+fn class_named(t: str) -> u8 {
+    let names = "L R AL EN ES ET AN CS NSM BN B S WS ON LRE LRO RLE RLO PDF LRI RLI FSI PDI".split(" ")
+    for k in 0..names.len() { if names[k] == t { return k.to_u8() } }
+    255
+}
+fn file(name: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let dir: str = std.sys.Env.var("BONES_UCD") ?? ""
+    if dir.is_empty() { return "" }
+    try { std.sys.Fs.read_text("${dir}/${name}")? } catch { _ => "" }
+}
+/// The order of the code points of a line from left to right, without those that rule X9 takes out.
+fn order(l: Levels, n: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for p in l.pieces(0, n) {
+        for k in 0..p.to - p.from {
+            let i = if p.level % 2 == 1 { p.to - 1 - k } else { p.from + k }
+            if !removed(l.class[i]) { out.push(i) }
+        }
+    }
+    out
+}
+fn shown(l: Levels, n: u64) -> str {
+    let v = l.of_line(0, n)
+    std.text.join([if removed(l.class[i]) { "x" } else { "${v[i]}" } for i in 0..n], " ")
+}
+/// "÷ 0061 × 0308 ÷" as code points and whether each has a break before it.
+fn cut_line(l: str) -> (Vec<u32>, Vec<bool>) {
+    let cps: Vec<u32> = []
+    let cut: Vec<bool> = []
+    let may = false
+    for w in l.split("#")[0].trim().split(" ") {
+        if w == "÷" { may = true } else if w == "×" { may = false } else if !w.trim().is_empty() {
+            cps.push(hex(w.trim()))
+            cut.push(may)
+        }
+    }
+    (cps, cut)
+}
+// Unicode's own files are 18 MB and stay outside: BONES_UCD=FOLDER names where they lie. Without it these four pass at once.
+test "BidiTest.txt" {
+    provide { std.sys.Host } {
+        let (levels_, order_) = ("", "")
+        let (n, bad) = (0u64, 0u64)
+        for l in file("BidiTest.txt").lines() {
+            if l.starts_with("@Levels:") { levels_ = l[8..l.len()].trim() } else if l.starts_with("@Reorder:") { order_ = l[9..l.len()].trim() } else if !l.starts_with("#") && !l.trim().is_empty() {
+                let f = l.split(";")
+                let class = [class_named(w) for w in f[0].trim().split(" ")]
+                let ways = std.num.parse_u64(f[1].trim()) ?? 0
+                let none: Vec<(u32, u8)> = Vec.filled(class.len(), (0u32, 0u8))
+                for w in 0..3u64 {
+                    if ways >> w & 1 == 0 { continue }
+                    let r = resolve(class.clone(), none, if w == 0 { Dir.Auto } else if w == 1 { Dir.Ltr } else { Dir.Rtl })
+                    n += 1
+                    if shown(r, class.len()) != levels_ || std.text.join(["${i}" for i in order(r, class.len())], " ") != order_ {
+                        bad += 1
+                        if bad < 6 { std.sys.Stdio.eprintln("${l} way ${w}: ${shown(r, class.len())} not $levels_") }
+                    }
+                }
+            }
+        }
+        std.sys.Stdio.eprintln("BidiTest.txt: ${n} cases, ${bad} wrong")
+        assert bad == 0
+    }
+}
+test "BidiCharacterTest.txt" {
+    provide { std.sys.Host } {
+        let t = Tables.new()
+        let (n, bad) = (0u64, 0u64)
+        for l in file("BidiCharacterTest.txt").lines() {
+            if l.starts_with("#") || l.trim().is_empty() { continue }
+            let f = l.split(";")
+            let cps = [hex(w) for w in f[0].trim().split(" ")]
+            let r = levels(t, cps, if f[1] == "0" { Dir.Ltr } else if f[1] == "1" { Dir.Rtl } else { Dir.Auto })
+            n += 1
+            if "${r.base}" != f[2] || shown(r, cps.len()) != f[3].trim() || std.text.join(["${i}" for i in order(r, cps.len())], " ") != f[4].trim() { bad += 1 }
+        }
+        std.sys.Stdio.eprintln("BidiCharacterTest.txt: ${n} cases, ${bad} wrong")
+        assert bad == 0
+    }
+}
+test "GraphemeBreakTest.txt" {
+    provide { std.sys.Host } {
+        let t = Tables.new()
+        let (n, bad) = (0u64, 0u64)
+        for l in file("GraphemeBreakTest.txt").lines() {
+            if l.starts_with("#") || l.trim().is_empty() { continue }
+            let (cps, cut) = cut_line(l)
+            n += 1
+            if clusters(t, cps) != cut { bad += 1 }
+        }
+        std.sys.Stdio.eprintln("GraphemeBreakTest.txt: ${n} cases, ${bad} wrong")
+        assert bad == 0
+    }
+}
+test "LineBreakTest.txt" {
+    provide { std.sys.Host } {
+        let t = Tables.new()
+        let (n, bad) = (0u64, 0u64)
+        for l in file("LineBreakTest.txt").lines() {
+            if l.starts_with("#") || l.trim().is_empty() { continue }
+            let (cps, cut) = cut_line(l)
+            let b = uax14(t, cps, false)
+            n += 1
+            let same = true
+            for i in 1..cps.len() { if (b[i] != .No) != cut[i] { same = false } }
+            if !same {
+                bad += 1
+                if bad < 12 { std.sys.Stdio.eprintln("${l} got ${std.text.join([if x == .No { "x" } else { "/" } for x in b], " ")}") }
+            }
+        }
+        std.sys.Stdio.eprintln("LineBreakTest.txt: ${n} cases, ${bad} wrong")
+        assert bad == 0
+    }
+}
