@@ -83,10 +83,10 @@ export function settings(g, env = {}) {
 
 /// A warning when other work makes timings useless, else ''.
 export const busy = () => { const l = loadavg()[0], n = availableParallelism(); return l > n ? `the machine is busy (load ${l.toFixed(0)} on ${n} cores): times are too high` : '' }
-/// The same for the graphics chip, asked before our own game starts. Only macOS tells.
+/// The same for the graphics chip, asked before our own game starts. macOS tells, and Linux with an NVIDIA card.
 export function gpuBusy() {
-  if (process.platform !== 'darwin') return ''
-  try { const n = Number(/"Device Utilization %"=(\d+)/.exec(execFileSync('ioreg', ['-r', '-d1', '-c', 'IOAccelerator'], { encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] }))?.[1]); return n > 40 ? `other programs already use ${n}% of the GPU: GPU times are too high and were not compared` : '' } catch { return '' }
+  const ask = (cmd, args) => execFileSync(cmd, args, { encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] })
+  try { const n = process.platform === 'darwin' ? Number(/"Device Utilization %"=(\d+)/.exec(ask('ioreg', ['-r', '-d1', '-c', 'IOAccelerator']))?.[1]) : Math.max(...ask('nvidia-smi', ['--query-gpu=utilization.gpu', '--format=csv,noheader,nounits']).trim().split('\n').map(Number)); return n > 40 ? `other programs already use ${n}% of the GPU: GPU times are too high and were not compared` : '' } catch { return '' }
 }
 export const alive = pid => { try { process.kill(pid, 0); return true } catch (e) { return e.code === 'EPERM' } }
 export function killGroup(pid, sig = 'SIGTERM') { try { process.kill(-pid, sig) } catch { try { process.kill(pid, sig) } catch {} } }

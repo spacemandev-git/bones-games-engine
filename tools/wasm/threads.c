@@ -1,0 +1,96 @@
+// What a browser build with threads has beyond Blood's own code: a lock round the allocator, and the sharing of one job.
+// Linked into game.threads.wasm by tools/wasm-ld-threads.sh as threads.o, which tools/test-threads.mjs makes anew and compares (clang 23):
+//   clang --target=wasm32 -matomics -mbulk-memory -O2 -ffreestanding -fno-builtin -fno-ident -c threads.c -o threads.o
+typedef unsigned u32; typedef unsigned long long u64;
+#define NEW __ATOMIC_SEQ_CST
+#define OUT(n) __attribute__((export_name(#n), noinline))
+__attribute__((import_module("env"), import_name("bones_now"))) double bones_now(void); // milliseconds
+
+static u32 owner, depth;    // whose lock it is, as the address of its `helper`, and how often it was taken again
+static _Thread_local u32 helper; // 1 in a helper; the page's own thread has 0
+
+// Blood's allocator for wasm expects one thread. Its callers keep freed blocks per thread, so the lock is rarely wanted and
+// held for some tens of nanoseconds; only a large realloc copies inside it. Everybody spins: a page may not sleep.
+static void lock(void) {
+  u32 me = (u32)&helper, none = 0;
+  if (__atomic_load_n(&owner, __ATOMIC_RELAXED) == me) { depth++; return; }
+  while (!__atomic_compare_exchange_n(&owner, &none, me, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) { while (__atomic_load_n(&owner, __ATOMIC_RELAXED)) {} none = 0; }
+}
+static void unlock(void) { if (depth) depth--; else __atomic_store_n(&owner, 0, __ATOMIC_RELEASE); }
+#define GIVES(type, name, params, args) type __real_##name params; type __wrap_##name params { lock(); type r = __real_##name args; unlock(); return r; }
+#define DOES(name, params, args) void __real_##name params; void __wrap_##name params { lock(); __real_##name args; unlock(); }
+GIVES(void *, malloc, (u32 n), (n))
+GIVES(void *, realloc, (void *p, u32 n), (p, n))
+GIVES(u32, posix_memalign, (void **to, u32 align, u32 n), (to, align, n))
+GIVES(void *, blood_alloc, (u32 n, u32 align), (n, align))
+GIVES(void *, __blood_cell_alloc, (u64 n, u64 align, void *site), (n, align, site))
+DOES(free, (void *p), (p))
+DOES(blood_free, (void *p, u32 n), (p, n))
+DOES(__blood_cell_free, (void *p), (p))
+// These three allocate or free inside, and may call back into the ones above.
+DOES(__blood_schedule_drop, (void *cell, void *drop), (cell, drop))
+DOES(__blood_schedule_clone, (void *slot, void *clone), (slot, clone))
+DOES(__blood_arena_foreign_exit, (void), ())
+void *__wrap_calloc(u32 n, u32 size) { // zeroes outside the lock
+  u64 all = (u64)n * size; void *p = all >> 31 ? 0 : __wrap_malloc((u32)all); if (p) __builtin_memset(p, 0, (u32)all); return p;
+}
+
+// One job at a time. `gate`: bit 0 says that helpers may come in, the rest counts those inside. `turn` counts jobs; helpers
+// without work sleep on it. `job` holds the arguments of the page's own call of par.team, good until that call returns.
+static u32 gate, turn, helpers, broken, theirs, job[2]; // `theirs`: chunks done by helpers
+// threads.mjs puts Blood's par.team here: 2 did a chunk and there are more, 1 did the last, 0 found none. The empty assembly hides the result from the
+// compiler: with a plain `return 0` it knows the answer in every caller, and only the first chunk of a job is done.
+OUT(bones_step) u32 bones_step(u32 a, u32 b) { u32 more; __asm__ volatile("local.get %1\n local.set %0" : "=r"(more) : "r"(a), "r"(b)); return more; }
+// Takes turns until nothing is left; how many chunks that were.
+static u32 take(u32 a, u32 b) { for (u32 n = 0;;) { u32 r = bones_step(a, b); n += r > 0; if (r < 2) return n; } }
+
+static void invite(u32 a, u32 b) {
+  job[0] = a; job[1] = b; theirs = 0; __atomic_store_n(&gate, 1, NEW); __atomic_fetch_add(&turn, 1, NEW); __builtin_wasm_memory_atomic_notify((int *)&turn, helpers);
+}
+// Waking a helper costs some microseconds, and on a busy machine a helper may hold a chunk while it waits for a core. So a
+// site of work that was done within SMALL ms the last time is begun alone, and helpers are asked when it takes longer after
+// all; and one where the page was slower with them several times running goes on alone for a while, unless it takes LONG ms.
+// Sites are told apart by the address of their code; a mix-up only costs time, never changes a result.
+#define SMALL 0.03
+#define LONG 4.0
+static struct { unsigned char small, lost, alone; } sites[256];
+// Stands in for par.team. All chunks are done when it returns, so there is never a next turn.
+OUT(bones_team) u32 bones_team(u32 a, u32 b, u32 code) {
+  if (helper || !__atomic_load_n(&helpers, NEW) || __atomic_load_n(&gate, NEW)) { take(a, b); return 0; }
+  __typeof__(&sites[0]) s = &sites[(code ^ code >> 8) & 255]; double began = bones_now(), asked = -1, after = s->alone ? LONG : SMALL; u32 mine = 0, r;
+  if (s->alone) s->alone--;
+  else if (!s->small) { asked = began; invite(a, b); }
+  do { r = bones_step(a, b); if (asked >= 0) mine += r > 0; else if (r > 1) { double t = bones_now(); if (t - began > after) { asked = t; invite(a, b); } } } while (r > 1);
+  double done = bones_now(); s->small = done - began < SMALL;
+  if (asked >= 0) { // no chunk is left to begin: helpers still inside are at their last one, and the page waits awake
+    __atomic_fetch_and(&gate, ~1u, NEW); while (__atomic_load_n(&gate, NEW)) {}
+    if (__atomic_load_n(&broken, NEW)) __builtin_trap(); // it trapped, as this thread would have without helpers
+    // Alone, the page would have needed its own time for their chunks too. Did it wait for longer than that?
+    if (bones_now() - done <= (done - asked) * theirs / (mine ? mine : 1)) s->lost = 0; else if (++s->lost == 4) { s->lost = 0; s->alone = 100; }
+  }
+  return 0;
+}
+
+// A forked job in Blood puts the thread's scratch memory back when it ends; so do these.
+void blood_rt_run_job(u64 code, u64 env);
+static unsigned char turns(void *none) { __atomic_fetch_add(&theirs, take(job[0], job[1]), NEW); return 0; }
+/// A helper's whole life. It counts only once it is here, so nobody waits for one that never starts.
+OUT(bones_help) void bones_help(void) {
+  helper = 1; u32 seen = __atomic_load_n(&turn, NEW); __atomic_fetch_add(&helpers, 1, NEW);
+  for (;;) {
+    u32 g = __atomic_load_n(&gate, NEW);
+    while (g & 1) if (__atomic_compare_exchange_n(&gate, &g, g + 2, 0, NEW, NEW)) {
+      seen = __atomic_load_n(&turn, NEW); blood_rt_run_job((u32)&turns, 0); __atomic_fetch_sub(&gate, 2, NEW); break;
+    }
+    // The next job of the same frame often comes at once: awake for a moment, then asleep.
+    for (double t = bones_now(); __atomic_load_n(&turn, NEW) == seen && bones_now() - t < 0.05;) for (int i = 0; i < 100 && __atomic_load_n(&turn, NEW) == seen; i++) {}
+    __builtin_wasm_memory_atomic_wait32((int *)&turn, seen, -1); seen = __atomic_load_n(&turn, NEW);
+  }
+}
+/// A helper trapped: the page's thread stops too, instead of waiting.
+OUT(bones_broken) void bones_broken(void) {
+  __atomic_store_n(&broken, 1, NEW); if (__atomic_load_n(&owner, NEW) == (u32)&helper) { depth = 0; __atomic_store_n(&owner, 0, NEW); }
+  __atomic_fetch_sub(&helpers, 1, NEW); __atomic_fetch_sub(&gate, 2, NEW);
+}
+/// How many helpers are there.
+OUT(bones_helpers) u32 bones_helpers(void) { return __atomic_load_n(&helpers, NEW); }

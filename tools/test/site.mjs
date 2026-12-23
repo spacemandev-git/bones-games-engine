@@ -80,6 +80,7 @@ const pocket = phone(390, 664), desk = { viewport: { width: 1280, height: 800 } 
 const cases = [
   ['full on a desk', 'chromium', desk, 'starter', '', null, 'live'], ['light, own fingers', 'chromium', pocket, 'starter', '', null, 'live'], ['light on its side', 'chromium', phone(750, 342), 'starter', '', null, 'live'],
   ['meadow with 16 textures', 'chromium', pocket, 'meadow', '', null, 'live'], ['film asked for', 'chromium', desk, 'starter', '?demo=film', null, 'film'],
+  ['second visit, live', 'chromium', desk, 'starter', '', null, 'live'], ['second visit, film asked for', 'chromium', desk, 'starter', '?demo=film', null, 'film'], ['second visit, no adapter', 'chromium', pocket, 'starter', '', noAdapter, 'film'], ['second visit, trapped', 'chromium', pocket, 'starter', '', trap, 'film'],
   ['no WebGPU, phone', 'chromium', pocket, 'meadow', '', strip, 'film'], ['no WebGPU, WebKit', 'webkit', pocket, 'meadow', '', null, 'film'], ['no WebGPU, WebKit, side', 'webkit', phone(750, 342), 'starter', '', null, 'film'], ['no WebGPU, desk', 'webkit', desk, 'starter', '', null, 'film'],
   ['no adapter', 'chromium', pocket, 'starter', '', noAdapter, 'film'], ['no device', 'chromium', pocket, 'starter', '', noDevice, 'film'], ['device lost', 'chromium', pocket, 'starter', '', lost, 'film'], ['trapped', 'chromium', pocket, 'starter', '', trap, 'film'],
   ['blank picture', 'chromium', pocket, 'starter', '', blank, 'film'], ['start hangs', 'chromium', pocket, 'starter', '', still, 'offer'], ['five frames a second', 'chromium', pocket, 'starter', '', slow, 'offer']]
@@ -87,11 +88,13 @@ const page = readFileSync(join(root, 'index.html'), 'utf8'); for (const [, id] o
 async function demo([name, engine, how, id, query, broken, want], b) {
   const c = await b.newContext(how), p = await c.newPage(); let note = ''; p.on('pageerror', e => { if (!/out of bounds/.test(e.message)) note += ' ' + e.message }); if (broken) await p.addInitScript(broken)
   try {
-    await p.goto(home + query); await p.locator(`[data-live="${id}"][data-into="${id === 'meadow' ? 'top' : id === 'starter' ? 'starter' : 'stage'}"]`).click()
+    // On a second visit the service worker of the page (isolate.js) is there, and demos may use several threads.
+    if (/second visit/.test(name)) { await p.goto(home); await p.evaluate(() => navigator.serviceWorker.ready); await p.goto(home + query); if (!await p.evaluate(() => crossOriginIsolated)) note += ' NOT isolated' } else await p.goto(home + query); await p.locator(`[data-live="${id}"][data-into="${id === 'meadow' ? 'top' : id === 'starter' ? 'starter' : 'stage'}"]`).click()
     const state = () => p.evaluate(() => { const l = document.querySelector('.live'), v = l?.querySelector('video'), f = l?.querySelector('iframe')?.contentWindow; return !l ? 'closed' : v ? (v.currentTime > .1 && v.videoWidth === 1280 ? 'film' : 'film waits') : !l.querySelector('.offer').hidden ? 'offer' : l.classList.contains('ready') ? 'live' : 'loading' })
     let s, t0 = Date.now(), soon = /lost|trapped|frames a/.test(name); while (Date.now() - t0 < 50000) { s = await state(); if (want === 'any' ? /^(film|live)$/.test(s) : s === want) break; await p.waitForTimeout(200) }
     const took = Date.now() - t0; await p.waitForTimeout(700); const say_ = await p.evaluate(() => document.querySelector('.live [role=status]')?.textContent)
     if (dir) await p.screenshot({ path: `${dir}/way-${name.replace(/\W+/g, '-')}.png` })
+    if (s === 'live') note += ` ${await p.evaluate(() => document.querySelector('.live iframe').contentWindow.bones.threads?.() ?? 1)} threads,`
     if (s === 'live' && how.hasTouch) { // Push the stick up with the left thumb, then the picture must change; the canvas must be small.
       const x = await p.evaluate(() => { const w = document.querySelector('.live iframe').contentWindow, k = w.document.getElementById('c'); w.keys = []; for (const n of ['keydown', 'keyup']) w.addEventListener(n, e => w.keys.push(n[3] + e.code)); w.mouse = 0; k.addEventListener('pointermove', e => { w.mouse += Math.abs(e.movementX) }); return { px: k.width * k.height, w: k.width, css: k.clientWidth } })
       const cdp = await c.newCDPSession(p), { width: W, height: H } = how.viewport, touch = (type, pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map(([x, y, id]) => ({ x, y, id })) })
@@ -100,7 +103,7 @@ async function demo([name, engine, how, id, query, broken, want], b) {
       await p.setViewportSize({ width: H, height: W }); await p.waitForTimeout(500); const t = await p.evaluate(() => { const k = document.querySelector('.live iframe').contentDocument.getElementById('c'); return [k.width / k.height, innerWidth / innerHeight] }); if (Math.abs(t[0] - t[1]) > .1) s = `turned wrongly ${t}`
     }
     if (how.hasTouch && s !== 'closed') { await p.goBack({ waitUntil: 'commit' }).catch(() => {}); await p.waitForTimeout(300); if (await p.locator('.live').count()) note += ' STAYS OPEN after going back' }
-    say((want === 'any' ? /^(film|live)$/.test(s) : s === want) && !/STAYS/.test(note), `demo ${name}`, `${s} after ${(took / 1000).toFixed(1)} s;${note} "${say_}"`)
+    say((want === 'any' ? /^(film|live)$/.test(s) : s === want) && !/STAYS|NOT/.test(note), `demo ${name}`, `${s} after ${(took / 1000).toFixed(1)} s;${note} "${say_}"`)
   } catch (e) { say(false, `demo ${name}`, String(e.message).split('\n')[0] + note) } await c.close()
 }
 const open = {}, of = e => open[e] ??= e === 'webkit' ? webkit.launch() : launch(), jobs = []
