@@ -43,7 +43,7 @@ Games read settings from environment variables natively and URL parameters on th
 - Shadows: `for k in g.frame.shadows() { begin_shadow(k) … cast … end }`. This also gives lamps shadows and skips cascades that did not change.
 - Sky: `sky.Sky.new(mut frame, …)`, `prepare` gives the `gfx.Environment`, `compute` after the shadow passes, `draw` last in the opaque pass, `draw_late` first in the late pass. Every lit surface then reads its light, air and cloud shadows.
 - Bounce light: `gi.Gi.new(mut frame, …)`. Look: `frame.post`; `gfx.Post.STILL` gives pictures that repeat exactly.
-- Late pass order: `sky.draw_late`, water (writes depth), glass (`batch.draw_late`), particles. Then `Frame.finish`, then interface.
+- Late pass order: `sky.draw_late`, water (writes depth), glass (`batch.draw_late`), particles. Between water and glass, `fx.draw_behind(mut frame, batch, mut c)` puts smoke behind the glass. Then `Frame.finish`, then interface.
 - Models face -Z; glTF files face +Z.
 
 ## Done means
