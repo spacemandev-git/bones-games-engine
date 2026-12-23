@@ -53,6 +53,10 @@ pub struct Actor {
     glance: math.Vec2 = math.Vec2 { x: 0.0, y: 0.0 }
     features: anim.FaceRig
     head: u32
+    loads: Vec<Load> = []
+    /// Joints of an arm that carries a lantern, how it is held at rest and at a run, and which of the two it is now.
+    carried: Vec<(u64, math.Quat, math.Quat)> = []
+    haste: f32 = 0.0
     /// The joints of the skirt as it hangs, while arms and springs move.
     hung: Vec<anim.Xf> = []
     /// The first of the five joints of a beast's tail, or -1.
@@ -67,17 +71,8 @@ pub struct Actor {
     /// Too far away for anybody to see whether an arm in a move touches the clothes: `seen_from` says so.
     remote: bool = false
     new: bool = true
-    /// How far a lantern leans because the ground holds its foot up, and the speed of that, radians.
-    lean: f32 = 0.0
-    lean_v: f32 = 0.0
     /// The face as last shown, for characters whose face is made of shapes.
     shown: [f32; 22] = [0.0; 22]
-    /// The lantern's joint, or -1, and how it swings.
-    lamp: i32 = -1
-    sway: math.Vec2 = math.Vec2 { x: 0.0, y: 0.0 }
-    sway_v: math.Vec2 = math.Vec2 { x: 0.0, y: 0.0 }
-    lamp_at: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
-    lamp_v: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
     /// The pose of the recipe, shown while standing still, and how far it has faded in.
     stance: Vec<anim.Anim> = []
     stance_w: f32 = 0.0
@@ -149,10 +144,24 @@ pub fn Actor.on(c: Cast, models: [u32]) -> Actor {
         let own: f32 = if job < anim.CLAVICLE.to_i32() { 0.0 } else if job.to_u32() == anim.ARM || job.to_u32() == anim.ARM + anim.RIGHT { 0.18 } else if job.to_u32() == anim.FORE || job.to_u32() == anim.FORE + anim.RIGHT { 0.28 } else if job.to_u32() == anim.HAND || job.to_u32() == anim.HAND + anim.RIGHT { 0.38 } else { 0.0 }
         a.late[i] = std.f32.max(own, if r.parent[i] < 0 { 0.0 } else { a.late[r.parent[i].to_u64()] })
     }
-    a.lamp = r.find("lantern")
+    a.loads = loads(c)
+    for s in 0..2u64 {
+        let n = ["l", "r"][s]
+        let j = r.find("lantern")
+        if j < 0 || r.parent[j.to_u64()] != r.find("hand_$n") { continue }
+        // Out and forward, clear of coat and leg; further where the coat flies.
+        let held = anim.describe(r, "loop; 0 idle arm_$n out 18 forward 22 elbow_$n bend 52; 1 idle arm_$n out 40 forward 32 elbow_$n bend 66; 2 hold") catch { anim.Bad { .. } => { continue } }
+        let (p, q) = (r.rest.clone(), r.rest.clone())
+        held.sample(0.0, mut p)
+        held.sample(1.0, mut q)
+        for k in ["arm_$n", "fore_$n"] {
+            let j = r.find(k).to_u64()
+            a.carried.push((j, p[j].q, q[j].q))
+        }
+    }
     a.tail = if r.find("tail5") >= 0 && r.parent[r.find("tail1").to_u64()] == r.of(anim.HIPS) { r.find("tail1") } else { -1 }
     // Who carries it: up the arm from the lantern.
-    let j = a.lamp
+    let j = r.find("lantern")
     while j >= 0 {
         for s in 0..2u64 { if r.job[j.to_u64()] == (anim.HAND + s.to_u32() * anim.RIGHT).to_i32() { a.walker.carry[s] = 1.0 } }
         j = r.parent[j.to_u64()]
@@ -285,6 +294,14 @@ pub fn Actor.tick(mut a: Actor, act: Act, dt: f32, ground: |f32, f32| -> f32 fro
     let go = act.go
     if untouched(go.style) { go.style = a.cast.manner.style }
     a.walker.tick(r, go, dt, mut a.pose, mut a.world, ground)
+    if a.carried.len() > 0 {
+        let busy: f32 = 0.0
+        for p in a.playing { busy = std.f32.max(busy, p.w) }
+        let fast = std.f32.hypot(act.go.forward, act.go.right) * 0.93 / r.hip_height
+        a.haste += (anim.smooth(1.0, 3.6, fast) - a.haste) * (1.0 - (-dt * 6.0).exp())
+        for q in a.carried { a.pose[q.0].q = anim.mix_q(a.pose[q.0].q, anim.mix_q(q.1, q.2, a.haste), (0.85 + 0.10 * a.haste) * (1.0 - busy)) }
+        anim.to_world(r, a.pose, mut a.world)
+    }
     swing_beside(a.cast.shell, r, a.cast.drapes, mut a.pose, mut a.world, a.walker.loose)
     if a.stance.len() > 0 {
         let still = go.forward.abs() + go.right.abs() + go.turn.abs() < 0.05 && a.walker.go.forward.abs() < 0.25
@@ -381,17 +398,20 @@ pub fn Actor.finish(mut a: Actor, act: Act, dt: f32) {
     a.show_face(face)
     a.wag()
     anim.to_world(r, a.pose, mut a.world)
+    // What hangs on the trunk swings first, so that the arms keep clear of where it really is.
+    let lamp = -1
+    for l in mut a.loads { if l.sort == .Lamp { lamp = l.joint.to_i32() } else { l.tick(r, mut a.pose, mut a.world, at, dt) } }
     clear_legs(r, mut a.pose, mut a.world, a.cast.limbs)
     let ring = a.ring()
     let air = a.gust(at)
     for d in mut a.cast.drapes { d.air = air }
     if ring >= 0 { a.hang(ring.to_u64(), at, dt, [], 0, 0) }
-    if ring < 0 { clear_arms(r, mut a.pose, mut a.world, a.cast.limbs, mut a.aside, a.new, [], 0, 0, 0.0, a.lamp) } else {
+    if ring < 0 { clear_arms(r, mut a.pose, mut a.world, a.cast.limbs, mut a.aside, a.new, [], 0, 0, 0.0, lamp) } else {
         let d = a.cast.drapes[ring.to_u64()]
         let (first, n) = (d.h.first.to_u64(), (d.h.cols * d.h.rows).to_u64())
         // Turning an arm puts all later joints where the pose has them.
         let hung = a.world[first..first + n].to_vec()
-        clear_arms(r, mut a.pose, mut a.world, a.cast.limbs, mut a.aside, a.new, d.at, d.h.cols.to_u64(), d.h.rows.to_u64(), d.h.pad, a.lamp)
+        clear_arms(r, mut a.pose, mut a.world, a.cast.limbs, mut a.aside, a.new, d.at, d.h.cols.to_u64(), d.h.rows.to_u64(), d.h.pad, lamp)
         a.hung = hung
     }
     a.new = false
@@ -514,28 +534,8 @@ fn Actor.gust(a: Actor, at: anim.Xf) -> math.Vec3 {
     a.wind.scale(0.72 + 0.20 * (a.time * 2.3 + at.p.x * 0.4).sin() + 0.12 * (a.time * 5.9 + at.p.z).sin())
 }
 fn Actor.swing(mut a: Actor, at: anim.Xf, dt: f32) {
-    if a.lamp >= 0 {
-        // A pendulum: the hand's acceleration pushes it, gravity brings it back upright.
-        let j = a.lamp.to_u64()
-        let here = at.point(a.world[j].p)
-        let v = if a.lamp_at.length_sq() == 0.0 || here.distance(a.lamp_at) > 0.5 { math.Vec3.ZERO } else { here.sub(a.lamp_at).scale(1.0 / dt) }
-        let push = v.sub(a.lamp_v)
-        a.lamp_at = here
-        a.lamp_v = v
-        let w2: f32 = 42.0
-        a.sway_v.x += (-a.sway.x * w2 - a.sway_v.x * 1.6) * dt - push.x.clamp(-0.6, 0.6) * 3.2
-        a.sway_v.y += (-a.sway.y * w2 - a.sway_v.y * 1.6) * dt - push.z.clamp(-0.6, 0.6) * 3.2
-        a.sway.x = (a.sway.x + a.sway_v.x * dt).clamp(-0.4, 0.4)
-        a.sway.y = (a.sway.y + a.sway_v.y * dt).clamp(-0.5, 0.5)
-        // A hand lower than the lantern is long lays it down, away from the body.
-        let (long, thick) = (a.cast.lamp[0], a.cast.lamp[1])
-        ease(mut a.lean, mut a.lean_v, std.f32.acos(((a.world[j].p.y - thick) / std.f32.max(long, 0.01)).clamp(-0.1, 1.0)), 40.0, dt)
-        let free = 1.0 - anim.sat(a.lean)
-        let out = anim.rot(at.q, a.world[j].p.sub(a.world[a.cast.rig.of(anim.HIPS).to_u64()].p))
-        let q = math.Quat.from_axis_angle(v3(-out.z, 0.0, out.x).normalize_or_zero(), a.lean).mul(math.Quat.from_rotation_z(a.sway.x * free)).mul(math.Quat.from_rotation_x(-a.sway.y * free))
-        anim.turn_to(a.cast.rig, mut a.pose, mut a.world, j, anim.unit(at.q.conjugate().mul(q).mul(at.q)))
-    }
     let r = a.cast.rig
+    for l in mut a.loads { if l.sort == .Lamp { l.tick(r, mut a.pose, mut a.world, at, dt) } }
     let k = r.hip_height / 0.93
     let near: Vec<anim.Ball> = []
     for q in [(anim.HIPS, 0.0f32, -0.02f32, 0.02f32, 0.165f32), (anim.CHEST, 0.0, 0.0, 0.03, 0.150), (anim.THIGH, 0.0, -0.22, 0.02, 0.115), (anim.THIGH + anim.RIGHT, 0.0, -0.22, 0.02, 0.115), (anim.SHIN, 0.0, -0.08, 0.03, 0.085), (anim.SHIN + anim.RIGHT, 0.0, -0.08, 0.03, 0.085)] {
