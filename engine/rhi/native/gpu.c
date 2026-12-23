@@ -22,7 +22,9 @@ static WGPUTextureFormat SF; static uint32_t W, H; static char err[4096]; static
 static Read reads[256]; static WGPUQuerySet qs; static WGPUBuffer qres, qmap; static int qstate, has_ts; static uint64_t qused, qpend; static float ms[32];
 static WGPULimits lim;
 
-static uint32_t put(int k, void *v) { Tab *t = &T[k]; if (!v) return 0; if (t->nf) { uint32_t i = t->fr[--t->nf]; t->p[i] = v; return i | (uint32_t)t->g[i] << SLOT_BITS; }
+static uint32_t compiled; static int drawn;
+static uint32_t put(int k, void *v) { Tab *t = &T[k]; if (!v) return 0; if (k == PIPE && !drawn) bones_link_start(++compiled, 0);
+  if (t->nf) { uint32_t i = t->fr[--t->nf]; t->p[i] = v; return i | (uint32_t)t->g[i] << SLOT_BITS; }
   if (!t->n) t->n = 1; if (t->n >= SLOTS) { bones_fail("more than %d objects of kind %d", SLOTS - 1, k); return 0; }
   if (t->n >= t->cap) { t->cap = t->cap ? t->cap * 2 : 64; t->p = realloc(t->p, t->cap * sizeof *t->p); t->g = realloc(t->g, t->cap * sizeof *t->g); } t->p[t->n] = v; t->g[t->n] = 0; return t->n++; }
 static int alive(int k, uint32_t i) { uint32_t s = i & (SLOTS - 1); return s && s < T[k].n && T[k].p[s] && T[k].g[s] == i >> SLOT_BITS; }
@@ -58,7 +60,13 @@ void bones_gpu_lose(void) { wgpuDeviceDestroy(D); wgpuDevicePoll(D, 0, NULL); }
 #endif
 static void on_err(WGPUDevice const *d, WGPUErrorType t, WGPUStringView m, void *u, void *v) { if (lost) { errcount++; return; } if (in_try) { if (!trying) { if ((trying = calloc(1, m.length + 1))) memcpy(trying, m.data, m.length); } return; } bones_fail("%.*s", (int)m.length, m.data); }
 
-WGPUInstance bones_gpu_instance(void) { if (!I) I = wgpuCreateInstance(NULL); return I; }
+// On Linux only Vulkan will do: OpenGL cannot draw what the engine asks for, and offered in its place it would only hide what is missing.
+WGPUInstance bones_gpu_instance(void) { if (I) return I;
+#if defined(__linux__)
+  WGPUInstanceExtras x = { .chain = { .sType = (WGPUSType)WGPUSType_InstanceExtras }, .backends = WGPUInstanceBackend_Vulkan }; WGPUInstanceDescriptor d = { .nextInChain = &x.chain }; return I = wgpuCreateInstance(&d); }
+#else
+  return I = wgpuCreateInstance(NULL); }
+#endif
 static void make_target(void) { TexRec *r = T[TEX].n > 1 ? T[TEX].p[1] : calloc(1, sizeof *r); if (r->v) wgpuTextureViewRelease(r->v); if (r->t) wgpuTextureRelease(r->t);
   WGPUTextureDescriptor d = { .usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_CopySrc | WGPUTextureUsage_CopyDst | WGPUTextureUsage_TextureBinding, .dimension = WGPUTextureDimension_2D, .size = { W, H, 1 }, .format = WGPUTextureFormat_BGRA8Unorm, .mipLevelCount = 1, .sampleCount = 1 };
   r->t = wgpuDeviceCreateTexture(D, &d); r->v = wgpuTextureCreateView(r->t, NULL); if (T[TEX].n <= 1) put(TEX, r); }
@@ -75,9 +83,9 @@ int32_t bones_gpu_start(WGPUInstance inst, WGPUSurface surf, uint32_t w, uint32_
   if (mode && !strcmp(mode, "low")) { nf = 0; has_ts = 0; lim = (WGPULimits)WGPU_LIMITS_INIT; } // what every browser has, and nothing more
   WGPUDeviceDescriptor d = { .requiredFeatureCount = nf, .requiredFeatures = f, .requiredLimits = &lim, .uncapturedErrorCallbackInfo = { .callback = on_err }, .deviceLostCallbackInfo = { .mode = WGPUCallbackMode_AllowSpontaneous, .callback = on_lost } };
   wgpuAdapterRequestDevice(A, &d, (WGPURequestDeviceCallbackInfo){ .mode = WGPUCallbackMode_AllowSpontaneous, .callback = on_device }); if (!D) return -2; wgpuDeviceGetLimits(D, &lim); lim.nextInChain = NULL;
-  if (S) { WGPUSurfaceCapabilities k = { 0 }; wgpuSurfaceGetCapabilities(S, A, &k); int ok = 0; for (size_t i = 0; i < k.formatCount; i++) ok |= k.formats[i] == SF; ok = ok && k.usages & WGPUTextureUsage_CopyDst; wgpuSurfaceCapabilitiesFreeMembers(k);
+  if (S) { WGPUSurfaceCapabilities k = { 0 }; wgpuSurfaceGetCapabilities(S, A, &k); int ok = 0; for (size_t i = 0; i < k.formatCount; i++) ok |= k.formats[i] == SF; wgpuSurfaceCapabilitiesFreeMembers(k); // k.usages never names CopyDst, which wgpu-native 29.0.1.1 forgets
     if (!ok) { bones_fail("this window takes no BGRA8 pictures"); wgpuDeviceRelease(D); D = NULL; return -3; } }
-  Q = wgpuDeviceGetQueue(D); W = fit(w); H = fit(h); config_surface(); make_target();
+  Q = wgpuDeviceGetQueue(D); W = fit(w); H = fit(h); uint32_t e = errcount; config_surface(); if (errcount != e) { wgpuDeviceRelease(D); D = NULL; return -3; } make_target();
   if (has_ts) { WGPUQuerySetDescriptor q = { .type = WGPUQueryType_Timestamp, .count = 64 }; qs = wgpuDeviceCreateQuerySet(D, &q);
     WGPUBufferDescriptor b = { .usage = WGPUBufferUsage_QueryResolve | WGPUBufferUsage_CopySrc, .size = 32 * 256 }; qres = wgpuDeviceCreateBuffer(D, &b); b.usage = WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst; qmap = wgpuDeviceCreateBuffer(D, &b); }
   return 0; }
@@ -103,7 +111,7 @@ static void read_timers(void); static uint32_t presents;
 // BONES_COUNT=600 writes every 600 frames how many objects of each kind are alive: numbers that keep growing are a leak.
 static void count_objects(void) { static uint32_t every = ~0u; if (every == ~0u) { const char *e = getenv("BONES_COUNT"); every = e ? (uint32_t)atoi(e) : 0; } if (!every || presents % every) return; char o[200]; size_t k = 0; static const char *name[] = { "", "buffers", "textures", "views", "samplers", "shaders", "layouts", "groups", "pipelines" };
   for (int i = BUF; i <= PIPE; i++) k += (size_t)snprintf(o + k, sizeof o - k, " %s %u", name[i], T[i].n ? T[i].n - 1 - T[i].nf : 0); fprintf(stderr, "[bones] frame %u:%s\n", presents, o); }
-void bones_gpu_present(void) { if (!D || lost) return; presents++; count_objects(); read_timers(); if (S) { WGPUSurfaceTexture st = { 0 }; wgpuSurfaceGetCurrentTexture(S, &st);
+void bones_gpu_present(void) { if (!D || lost) return; if (!drawn) bones_link_start(compiled, drawn = 1); presents++; count_objects(); read_timers(); if (S) { WGPUSurfaceTexture st = { 0 }; wgpuSurfaceGetCurrentTexture(S, &st);
     if (st.status == WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal || st.status == WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal) {
       WGPUCommandEncoder e = wgpuDeviceCreateCommandEncoder(D, NULL); WGPUTexelCopyTextureInfo a = { .texture = ((TexRec *)T[TEX].p[1])->t }, b = { .texture = st.texture }; WGPUExtent3D x = { W, H, 1 };
       wgpuCommandEncoderCopyTextureToTexture(e, &a, &b, &x); WGPUCommandBuffer c = wgpuCommandEncoderFinish(e, NULL); wgpuQueueSubmit(Q, 1, &c); wgpuCommandBufferRelease(c); wgpuCommandEncoderRelease(e); wgpuSurfacePresent(S); wgpuTextureRelease(st.texture); }

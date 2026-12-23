@@ -16,6 +16,8 @@
 #include <unistd.h>
 static int lfd = -2, cfd = -1, authed; static char tok[128], in[65536]; static size_t inn;
 
+// $BONES_LINK.start holds the pipelines compiled so far and whether a frame was drawn.
+void bones_link_start(uint32_t pipelines, int drawn) { const char *p = getenv("BONES_LINK"); char f[256]; if (!p || !*p || (size_t)snprintf(f, sizeof f, "%s.start", p) >= sizeof f) return; FILE *h = fopen(f, "w"); if (h) { fprintf(h, "%u %d\n", pipelines, drawn); fclose(h); } }
 static void hang_up(void) { if (cfd >= 0) close(cfd); cfd = -1; authed = 0; inn = 0; }
 static void start(void) {
   lfd = -1; const char *p = getenv("BONES_LINK"), *t = getenv("BONES_LINK_TOKEN"); struct sockaddr_un a = { .sun_family = AF_UNIX };
@@ -44,4 +46,5 @@ void bones_plat_link_send(const uint8_t *p, size_t n) { if (!authed) return; pus
 #else
 int32_t bones_plat_link_recv(uint32_t wait_ms, uint8_t *o, size_t n) { return -1; }
 void bones_plat_link_send(const uint8_t *p, size_t n) { }
+void bones_link_start(uint32_t pipelines, int drawn) { }
 #endif

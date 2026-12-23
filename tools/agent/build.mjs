@@ -1,7 +1,7 @@
 // Compiler front end: check, test, lint, build, with answers cut down to file, line, reason and fix.
-import { existsSync, readFileSync, rmSync, cpSync, writeFileSync, readdirSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync, cpSync, writeFileSync, readdirSync, statSync, linkSync } from 'node:fs'
 import { createHash } from 'node:crypto'
-import { join } from 'node:path'
+import { join, dirname } from 'node:path'
 import { ROOT, Refusal, exec, lock, game, games, rel } from './core.mjs'
 import { signature } from './docs.mjs'
 
@@ -14,12 +14,13 @@ const FIX = {
   untyped_literal: 'write the type: `let x: u64 = 5` or `5u64`',
   unbound_name: 'check the spelling with: bones docs NAME; a new package also needs a Dep in package.blood',
   argument_arity_mismatch: 'match the signature',
+  closure: 'a closure can only be written inside a call: name a function with fn instead, or write the result with a comprehension',
   integer_overflow: 'use wider types, or @overflow(wrap) for hashes'
 }
 /// One diagnostic of the compiler as "file:line:col code: reason", the source line, and the fix.
 export function shorten(d) {
-  const head = d.split('\n')[0], m = /^(?:\[\w+\] )?rejected (\w+): ([\s\S]*?)(?: \(([^()]*)\))? at ([^\s:]+):(\d+):(\d+)/.exec(head); if (!m) return head.slice(0, 400)
-  const [, code, why, , file, line, col] = m, src = d.split('\n').find(l => l.startsWith(line + ' |'))?.replace(/^\d+ \|\s?/, '').trim(), hint = /did you mean ([\w.]+)/.exec(why)?.[1]
+  const head = d.split('\n')[0], m = /^(?:\[\w+\] )?(?:rejected|unsupported) (\w+): ([\s\S]*?)(?: \(([^()]*)\))? at ([^\s:]+):(\d+):(\d+)/.exec(head); if (!m) return head.slice(0, 400)
+  const [, code, long, , file, line, col] = m, why = code === 'closure' ? 'closures cannot be stored' : long, src = d.split('\n').find(l => l.startsWith(line + ' |'))?.replace(/^\d+ \|\s?/, '').trim(), hint = /did you mean ([\w.]+)/.exec(why)?.[1]
   // The call being made: the signature is what the reader needs next.
   const called = src && [...src.matchAll(/([A-Za-z_][\w.]*)\s*\(/g)].map(x => x[1]).find(n => signature(hint || n)), sig = signature(hint || called || '')
   const more = d.split('\n').slice(1).filter(l => /^ at .*: `/.test(l)).map(l => l.trim().replace(/ \(expr \d+\)/, ''))
@@ -27,7 +28,7 @@ export function shorten(d) {
 }
 /// Pulls the compiler's refusals out of its plain output.
 export function refusals(text) {
-  const out = []; for (const l of text.split('\n')) if (/^(\[\w+\] )?rejected /.test(l)) out.push(l); else if (out.length) out[out.length - 1] += '\n' + l
+  const out = []; for (const l of text.split('\n')) if (/^(\[\w+\] )?(rejected|unsupported) /.test(l)) out.push(l); else if (out.length) out[out.length - 1] += '\n' + l
   return out.length ? out.map(shorten) : [text.trim().split('\n').slice(-12).join('\n')]
 }
 const json = t => { try { return JSON.parse(t.slice(t.indexOf('{'))) } catch { return null } }
@@ -42,6 +43,7 @@ export async function check(ctx) {
 }
 export async function test(ctx, pkg, name) {
   const r = await exec(BLOOD, ['--json', 'test', ...(pkg ? [pkg] : []), ...(name ? ['-k', name] : [])], { ...ctx, timeout: 900000, limit: 8 << 20 }), j = json(r.out)
+  if (j?.refusals?.length) throw new Refusal(`${pkg || 'the workspace'} does not compile, so no test ran\n${refusals(j.refusals.map(x => x.why).join('\n')).slice(0, 12).join('\n')}`)
   if (!j?.choices?.length) { if (j && !j.diagnostics?.length && r.code !== 1) return `no tests${pkg ? ` in ${pkg}` : ''}`; throw new Refusal(refusals(j?.diagnostics?.join('\n') || r.all).slice(0, 12).join('\n')) }
   const bad = j.choices.filter(c => !c.cached && !c.replay_passed && c.observation?.stop !== 'Complete'), ok = j.choices.length - bad.length
   if (r.code === 0 && !bad.length) return `ok: ${j.choices.length} tests pass${pkg ? ` in ${pkg}` : ''}`
@@ -62,18 +64,27 @@ function stamp(g) {
   const walk = d => { for (const e of readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : 1)) if (e.isDirectory()) { if (e.name !== 'third_party') walk(join(d, e.name)) } else if (e.isFile()) add(join(d, e.name)) }
   walk(join(ROOT, 'engine')); walk(join(ROOT, 'games', g)); for (const f of ['package.lock', 'workspace.blood', 'tools/build-web.sh']) add(join(ROOT, f)); return h.digest('hex')
 }
+/// Where a program is started from. macOS keeps compiled shaders between runs only for programs with a bundle identity;
+/// all sessions share one name for a game, so they share its shaders.
+function home(ctx, g, exe) {
+  if (process.platform !== 'darwin') return exe
+  const app = ctx.session.path('apps', `${g}.app`, 'Contents', 'MacOS', g); if (existsSync(app) && statSync(app).ino === statSync(exe).ino) return app
+  rmSync(app, { force: true }); linkSync(exe, app)
+  writeFileSync(join(dirname(app), '../Info.plist'), `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>bones.dev.${g.replaceAll('_', '-')}</string><key>CFBundleExecutable</key><string>${g}</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>\n`)
+  return app
+}
 /// Builds into the session's own folder and returns the program, or the folder of the web build. Does nothing when no
 /// source has changed since, so an unchanged game starts at once even when every compiler slot is taken.
 export function build(ctx, g, web) {
   game(g)
   return lock(`${ctx.session.name}-${g}-${web ? 'web' : 'native'}`, async () => {
     const mark = ctx.session.path('stamps', `${g}-${web ? 'web' : 'native'}`), now = stamp(g), exe = ctx.session.path('bin', g), dir = ctx.session.path('web', g, 'game.wasm').slice(0, -10)
-    if (existsSync(mark) && readFileSync(mark, 'utf8') === now && existsSync(web ? join(dir, 'game.wasm') : exe)) return web ? dir : exe
+    if (existsSync(mark) && readFileSync(mark, 'utf8') === now && existsSync(web ? join(dir, 'game.wasm') : exe)) return web ? dir : home(ctx, g, exe)
     rmSync(mark, { force: true })
     if (!web) {
       const r = await exec(BLOOD, ['build', `${g}.main`, '-o', exe], ctx)
       if (r.code) throw new Refusal(`${g} does not build\n${refusals(r.all).slice(0, 8).join('\n')}`)
-      writeFileSync(mark, now); return exe
+      writeFileSync(mark, now); return home(ctx, g, exe)
     }
     const r = await exec(join(ROOT, 'tools/build-web.sh'), [g, dir], ctx)
     if (r.code) throw new Refusal(`${g} does not build for the web\n${refusals(r.all).slice(0, 8).join('\n')}`)

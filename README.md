@@ -44,7 +44,9 @@ node tools/web-shot.mjs starter build/web.png  # a picture from Chromium; must r
 python3 -m http.server -d build/web/starter    # then open http://localhost:8000 in a browser with WebGPU
 ```
 
-To begin your own:
+Put the `export PATH` line in your shell's profile, or every new terminal has to repeat it.
+
+To begin your own, follow [Your first game](docs/FIRST_GAME.md): a goal, a hunter, a score, sound and an ending in five steps. Or start straight away:
 
 ```sh
 tools/bones new my_game      # makes games/my_game
@@ -238,7 +240,7 @@ One Apple M4 with 10 cores, 1920 × 1080, **while many other programs were using
 - Play across the internet needs a relay that you run ([tools/relay](tools/relay)). Packets are signed, not encrypted. Two physical machines have not been tried.
 - Generated people are stylised, not realistic. No speech synthesis.
 - The `describe` functions know a fixed set of words and skip the others, and say so.
-- The first start of a game on a busy Mac can wait a minute or more while the system compiles shaders. Tools may then say that the game did not open its link.
+- The first start of a game on a busy Mac can wait a minute or more while the system compiles shaders. The tools say what they wait for; later starts take seconds.
 - The language and the engine are young, and names still change.
 
 Each package README ends with its own limits.

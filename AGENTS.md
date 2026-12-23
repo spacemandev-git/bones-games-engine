@@ -64,7 +64,7 @@ Making a game rather than changing the engine? Follow the skill in `skills/bones
 - Games need `ffi: Ffi { symbols: ["bones_start", "bones_frame"] }`.
 - A function that uses a service says `needs { rhi.Host }` (GPU) or `needs { rhi.Plat }` (window, files, audio). Only `main`, tests and `@export` functions may `provide`.
 - Tests that use the GPU are refused in engine packages. Put them in a test package like `games/gputest` (`ffi: Ffi { symbols: [] }`).
-- Threads: `par.chunks(mut items, chunk, f) needs { std.tasks.Tasks }`. Native `main` and tests provide `std.tasks.PoolTasks`; `bones_start` and `bones_frame` provide `par.Web`. Browsers run it serially.
+- Threads: `par.chunks(mut items, chunk, f) needs { std.tasks.Tasks }`. Native `main` and tests provide `std.tasks.PoolTasks`; `bones_start` and `bones_frame` provide `par.Web`. Browsers run it serially, and so does `tools/dev.sh` without a `GAME_dev` package.
 - `region` is a keyword. A test title and a function may not share a name. `///` must touch the item below it.
 - Closures are parameters only: they cannot be stored in variables or fields. Give the parameter an effect row: `f: |f32| -> f32 from {}`.
 - No operator overloading: `a.add(b)`, `v.scale(s)`. No `.R32F` shorthand for struct constants (`rhi.Format.R32F`); enum variants do have it (`.Alpha`).

@@ -64,33 +64,64 @@ all('.copy').forEach(c => { const b = $('button', c), t = $('code', c).textConte
     setTimeout(() => { b.textContent = 'Copy' }, 2000)
   }) })
 
-// Live demos: loaded only when asked for.
+// Pictures of the gallery: loaded when they are nearly in view, so that opening the page stays light.
+{
+  const look = new IntersectionObserver(seen => seen.forEach(({ isIntersecting, target: i }) => {
+    if (!isIntersecting) return
+    look.unobserve(i); if (i.dataset.srcset) { i.srcset = i.dataset.srcset } i.src = i.dataset.src
+  }), { rootMargin: '200px 0px' })
+  all('img[data-src]').forEach(i => look.observe(i))
+}
+
+// Live demos: loaded only when asked for, one at a time, in the place of their picture or above their row of the gallery.
 {
   const cannot = async () => {
     if (location.protocol === 'file:') return 'Browsers do not load games from a file on disk. Serve this folder, for example with <code>python3 -m http.server</code>, and open it from there.'
-    if (!navigator.gpu) return 'This browser has no WebGPU, which the game needs. So far Bones has been tested only in Chromium, the base of Chrome and Edge. The pictures on this page come from the same engine.'
+    if (!navigator.gpu) return 'This browser has no WebGPU, which the demo needs. So far Bones has been tested only in Chromium, the base of Chrome and Edge. The picture shows what it looks like.'
     try { if (await navigator.gpu.requestAdapter()) return '' } catch {}
-    return 'This browser has WebGPU, but found no graphics card it can use.'
+    return 'This browser has WebGPU, but found no graphics card it can use. The picture shows what the demo looks like.'
   }
-  const keys = { meadow: 'Walk: WASD or arrow keys. Shift runs. Drag to look round. A finger walks and looks.', starter: 'Walk up to the stone lanterns: WASD or arrow keys, Shift runs, drag to look round. A finger or a gamepad works too.' }
+  const mb = n => (n / 1e6).toFixed(1), touch = matchMedia('(hover: none) and (pointer: coarse)').matches
+  let close, quiet = false, asked
+  const start = (b, place) => {
+    const { live: id, name, bytes, keys } = b.dataset, row = b.closest('.demos'), card = b.closest('.demo'), box = document.createElement(row ? 'li' : 'div')
+    box.className = row ? 'live stage' : 'live'
+    box.innerHTML = `<iframe src="demo/${id}/index.html" allow="autoplay; fullscreen; gamepad"></iframe>
+      <div class="bar"><p role="status"></p><progress max="${bytes}" value="0" aria-label="Loading"></progress><span class="buttons"><button type="button" class="sound" aria-pressed="${!quiet}"></button><button type="button" class="full">Full screen</button><button type="button" class="close">Close</button></span></div>`
+    const f = $('iframe', box), say = $('[role=status]', box), sound = $('.sound', box), full = $('.full', box), bar = $('progress', box), t0 = Date.now()
+    f.title = name; sound.setAttribute('aria-label', 'Sound')
+    const player = () => { try { return f.contentWindow?.player } catch {} }, hush = () => { sound.textContent = quiet ? 'Sound off' : 'Sound on'; sound.setAttribute('aria-pressed', !quiet); player()?.quiet(quiet) }, play = () => { f.focus({ preventScroll: true }); f.contentDocument?.getElementById('c')?.focus({ preventScroll: true }) }
+    hush(); sound.addEventListener('click', () => { quiet = !quiet; hush(); play() })
+    if (box.requestFullscreen) full.addEventListener('click', () => { (document.fullscreenElement ? document.exitFullscreen() : box.requestFullscreen()).then(play, () => {}) }); else full.hidden = true
+    box.addEventListener('fullscreenchange', () => { full.textContent = document.fullscreenElement ? 'Leave full screen' : 'Full screen' })
+    // The stage goes above the row of the card, so that no other card moves out of its row.
+    if (row) row.insertBefore(box, all('.demo', row).find(c => Math.abs(c.offsetTop - card.offsetTop) < 4)); else place.append(box)
+    if (row || place.id === 'top') box.scrollIntoView({ block: innerWidth > innerHeight ? 'center' : 'start' })
+    b.setAttribute('aria-expanded', 'true'); say.textContent = `Loading ${name}`; $('.close', box).focus({ preventScroll: true })
+    let told
+    const tell = t => { if (told !== t) say.textContent = told = t }
+    const t = setInterval(() => {
+      const p = player(); if (!p) return
+      if (p.problem) { tell(`${name} stopped: ${p.problem}`); bar.hidden = true; clearInterval(t) }
+      else if (!told && p.frames() > 3) { bar.hidden = true; tell(touch ? b.dataset.touch || 'This demo needs a keyboard.' : `${keys} Tab: these buttons.`); hush(); play() }
+      else if (told) return
+      else if (p.got < bytes * .98) { bar.value = p.got; say.textContent = `Loading ${name}: ${mb(p.got)} of ${mb(bytes)} MB` }
+      else if (Date.now() - t0 > 60000) say.textContent = 'It is taking long. This graphics card may be too slow for this demo.'
+      else { bar.removeAttribute('value'); say.textContent = `Starting ${name}. The first start takes a few seconds.` }
+    }, 200)
+    close = back => { close = undefined; clearInterval(t); f.src = 'about:blank'; box.remove(); b.removeAttribute('aria-expanded'); if (back) { (card || place).scrollIntoView({ block: 'nearest', behavior: 'instant' }); b.focus({ preventScroll: true }) } }
+    $('.close', box).addEventListener('click', () => close(true))
+  }
   all('[data-live]').forEach(b => {
-    const label = b.textContent; b.title = `Loads ${b.dataset.size}`
+    b.title = `Loads ${b.dataset.size}`
+    if (touch && !b.dataset.touch) b.closest('.demo')?.querySelector('.size').append(', needs a keyboard')
     b.addEventListener('click', async () => {
-      const name = b.dataset.live, place = document.getElementById(b.dataset.into), why = await cannot()
-      $('.sorry', place)?.remove()
-      if (why) { const s = document.createElement('p'); s.className = 'sorry'; s.setAttribute('role', 'status'); s.innerHTML = why; b.after(s); b.hidden = true; return }
-      const box = document.createElement('div'); box.className = 'live'
-      box.innerHTML = `<iframe title="${label}" src="demo/${name}/index.html"></iframe><div class="bar"><span role="status">Loading ${b.dataset.size}. The first start takes a few seconds.</span><button type="button">Leave</button></div>`
-      const leave = () => { box.remove(); clearInterval(t); b.focus() }
-      $('button', box).addEventListener('click', leave)
-      place.append(box); if (place.id === 'top') scrollTo({ top: 0 })
-      const f = $('iframe', box), say = $('[role=status]', box), t0 = Date.now()
-      const t = setInterval(() => {
-        const w = f.contentWindow, bad = w?.document?.getElementById('m')?.textContent
-        if (w?.bones?.frames > 3) { say.textContent = keys[name]; f.focus(); w.document.getElementById('c')?.focus(); w.addEventListener('keydown', e => { if (e.key === 'Escape') leave() }); clearInterval(t) }
-        else if (bad) { say.textContent = `It did not start: ${bad}`; clearInterval(t) }
-        else if (Date.now() - t0 > 60000) { say.textContent = 'It is taking long. Your graphics card may be too slow for this one.' }
-      }, 250)
+      const place = b.closest('.demo') || document.getElementById(b.dataset.into), ask = asked = {}, why = await cannot()
+      if (ask !== asked) return
+      $('.sorry', place)?.remove(); close?.()
+      if (!why) return start(b, place)
+      const s = document.createElement('p'); s.className = 'sorry'; s.setAttribute('role', 'status'); s.innerHTML = why
+      if (b.closest('.demo')) b.parentElement.after(s); else { b.after(s); b.hidden = true }
     })
   })
 }
