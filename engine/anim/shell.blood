@@ -1,0 +1,198 @@
+/// The outline of a dressed body, and arms that swing beside it instead of through it.
+namespace anim
+
+const ROWS: u64 = 18
+const COLS: u64 = 20
+/// How far a body and its clothes reach outwards from the middle, by height and direction, measured on its meshes in the
+/// rest pose; and how thick its forearms and hands are. Empty, it keeps nothing out.
+pub struct Shell {
+    /// Metres from the axis, row by row from `low` upwards, each round from the back by the right.
+    pub reach: Vec<f32> = []
+    pub low: f32 = 0.0
+    pub step: f32 = 0.05
+    /// Half the thickness of forearm and hand.
+    pub fore: f32 = 0.04
+    pub hand: f32 = 0.02
+    /// Half the width of a sleeve at the wrist.
+    pub cuff: f32 = 0.04
+    /// From the wrist to the finger tips.
+    pub long: f32 = 0.17
+}
+/// Joints that hang from one of `roots`, by the start of their names.
+fn hanging(r: Rig, roots: [str]) -> Vec<bool> {
+    let on: Vec<bool> = []
+    for i in 0..r.len() {
+        let yes = r.parent[i] >= 0 && on[r.parent[i].to_u64()]
+        for n in roots { yes = yes || r.names[i].starts_with(n) }
+        on.push(yes)
+    }
+    on
+}
+/// Measures a humanoid that wears `meshes`. Arms, head and what swings from them do not count, nor do joints whose names start with one of `loose`.
+pub fn Shell.of(r: Rig, meshes: [geo.Mesh], loose: [str]) -> Shell {
+    if !r.is_humanoid() { return Shell {} }
+    let k = r.hip_height
+    let s = Shell { reach: Vec.filled(ROWS * COLS, 0.0f32), low: 0.56 * k, step: 0.056 * k }
+    let names: Vec<str> = loose.to_vec()
+    for role in [CLAVICLE, CLAVICLE + RIGHT, ARM, ARM + RIGHT, NECK, HEAD] { if r.of(role) >= 0 { names.push(r.names[r.of(role).to_u64()].clone()) } }
+    let off = hanging(r, names)
+    let (fore, hand) = ((0.0f32, 0.0f32), (0.0f32, 0.0f32))
+    let cuff: f32 = 0.0
+    let ends: [(math.Vec3, math.Vec3); 2] = [(r.world[r.of(FORE).to_u64()].p, r.world[r.of(HAND).to_u64()].p), (r.world[r.of(FORE + RIGHT).to_u64()].p, r.world[r.of(HAND + RIGHT).to_u64()].p)]
+    for m in meshes {
+        if m.joints.len() < m.vertex_count() * 4 { continue }
+        for t in 0..m.triangle_count() {
+            let a = m.idx[t * 3].to_u64()
+            let main = m.joints[a * 4].to_u64()
+            let (p, q, o) = (m.at(a), m.at(m.idx[t * 3 + 1].to_u64()), m.at(m.idx[t * 3 + 2].to_u64()))
+            let job = r.job[main]
+            if off[main] {
+                // The limb itself: how far its skin lies from the bone, on average.
+                for e in 0..2u64 {
+                    let side = e.to_u32() * RIGHT
+                    if job != (FORE + side).to_i32() && job != (HAND + side).to_i32() { continue }
+                    let along = ends[e].1.sub(ends[e].0).normalize_or_zero()
+                    let d = p.sub(ends[e].0)
+                    let far = d.sub(along.scale(d.dot(along))).length()
+                    if job == (FORE + side).to_i32() {
+                        fore = (fore.0 + far, fore.1 + 1.0)
+                        if d.dot(along) > 0.6 * ends[e].0.distance(ends[e].1) { cuff = std.f32.max(cuff, far) }
+                    } else { hand = (hand.0 + far, hand.1 + 1.0) }
+                }
+                continue
+            }
+            // Corners, middles of edges and the middle: even coarse meshes leave no gaps.
+            for x in [p, q, o, p.add(q).scale(0.5), q.add(o).scale(0.5), o.add(p).scale(0.5), p.add(q).add(o).scale(1.0 / 3.0)] {
+                let row = ((x.y - s.low) / s.step + 0.5).floor()
+                if row < 0.0 || row >= ROWS.to_f32() { continue }
+                let col = (std.f32.atan2(x.x, x.z) / 6.2831853 + 1.0) * COLS.to_f32() + 0.5
+                let c = row.to_u64() * COLS + col.to_u64() % COLS
+                s.reach[c] = std.f32.max(s.reach[c], std.f32.hypot(x.x, x.z))
+            }
+        }
+    }
+    if fore.1 > 0.0 { s.fore = std.f32.min(fore.0 / fore.1, 0.09 * k) }
+    s.cuff = std.f32.max(s.fore, std.f32.min(cuff * 0.85, 0.12 * k))
+    // The last joint of a finger sits a good finger's breadth before its end.
+    let long: f32 = 0.0
+    for side in 0..2u64 { for d in r.digits[side] { if d >= 0 { long = std.f32.max(long, r.world[d.to_u64()].p.distance(ends[side].1)) } } }
+    s.long = if long > 0.0 { std.f32.min(long + 0.025 * k, 0.34 * k) } else { 0.19 * k }
+    if hand.1 > 0.0 { s.hand = std.f32.min(hand.0 / hand.1, 0.05 * k) }
+    s
+}
+/// How far the body reaches from its axis at height `y` in the direction of `x`, `z`, in the rest pose.
+pub fn Shell.at(s: Shell, x: f32, y: f32, z: f32) -> f32 {
+    if s.reach.len() == 0 { return 0.0 }
+    let v = (y - s.low) / s.step
+    if v <= -1.0 || v >= ROWS.to_f32() { return 0.0 }
+    let u = (std.f32.atan2(x, z) / 6.2831853 + 1.0) * COLS.to_f32()
+    let (i, j) = (u.floor(), v.floor())
+    let sum: f32 = 0.0
+    for q in 0..2u64 {
+        let row = j + q.to_f32()
+        if row < 0.0 || row >= ROWS.to_f32() { continue }
+        let b = if q == 0 { 1.0 - (v - j) } else { v - j }
+        for c in 0..2u64 { sum += s.reach[row.to_u64() * COLS + (i.to_u64() + c) % COLS] * b * (if c == 0 { 1.0 - (u - i) } else { u - i }) }
+    }
+    sum
+}
+/// Moves the arms of a pose out of the body, from the elbow to the finger tips, by turning them at the shoulder.
+/// `free` says how much of each arm may be moved: 0 for one that touches the body on purpose. `cloth` says how deep a point
+/// of the character's space lies in what has moved since the rest pose, a swinging skirt, or something negative.
+pub fn Shell.part(s: Shell, r: Rig, mut pose: [Xf], mut world: [Xf], free: [f32; 2], cloth: |math.Vec3| -> f32 from {}) {
+    if s.reach.len() == 0 { return }
+    let k = r.hip_height
+    let (hips, chest) = (r.of(HIPS).to_u64(), if r.of(CHEST) >= 0 { r.of(CHEST).to_u64() } else { r.of(HIPS).to_u64() })
+    // What the trunk has done since the rest pose, below and above the waist.
+    let (low, high) = (r.world[hips].mul(world[hips].inverse()), r.world[chest].mul(world[chest].inverse()))
+    let (low_back, high_back) = (low.q.conjugate(), high.q.conjugate())
+    let waist = r.world[hips].p.y
+    for side in 0..2u64 {
+        if free[side] <= 0.0 { continue }
+        let o = side.to_u32() * RIGHT
+        let (arm, fore, hand) = (r.of(ARM + o).to_u64(), r.of(FORE + o).to_u64(), r.of(HAND + o).to_u64())
+        let root = world[arm].p
+        let down = world[hand].q.mul(r.stand[hand].conjugate())
+        let (e, w) = (world[fore].p, world[hand].p)
+        // Fingers curl towards the body and the thumb lies in front.
+        let palm: f32 = if side == 0 { 1.0 } else { -1.0 }
+        let of_hand = [w.add(rot(down, v3(palm * 0.16, -0.40, -0.24).scale(s.long))), w.add(rot(down, v3(palm * 0.27, -0.60, 0.0).scale(s.long))), w.add(rot(down, v3(palm * 0.27, -0.88, 0.0).scale(s.long)))]
+        let all = math.Quat.IDENTITY
+        for x in [(e, s.fore), (mix_v(e, w, 0.5), s.fore), (w, s.cuff), (of_hand[0], s.hand), (of_hand[1], s.hand), (of_hand[2], s.hand)] {
+            let p = root.add(rot(all, x.0.sub(root)))
+            let (a, b) = (low.point(p), high.point(p))
+            let t = smooth(waist, waist + 0.3 * k, a.y)
+            let q = mix_v(a, b, t)
+            let far = std.f32.max(std.f32.hypot(q.x, q.z), 0.01)
+            let deep = soft_plus(std.f32.max(s.at(q.x, q.y, q.z) - far, cloth(p)) + x.1 + 0.009 * k, 0.012 * k) * free[side]
+            if deep <= 0.0 { continue }
+            let n = v3(q.x / far, 0.0, q.z / far)
+            let out = mix_v(rot(low_back, n), rot(high_back, n), t)
+            let from = p.sub(root)
+            all = math.Quat.from_rotation_arc(from, from.add(out.scale(deep))).mul(all)
+        }
+        turn_to(r, mut pose, mut world, arm, unit(all.mul(world[arm].q)))
+    }
+}
+/// A body that crouches, sits or lies rests on the ground and not in it: the trunk rises by as much as its thickness asks for, and
+/// hands and feet that were near the ground stay there, above it. `share` 0 leaves alone who stands or walks, whose feet others mind;
+/// 1 looks after any pose. `at` is where the body is in the world, `ground` the height there.
+pub fn Shell.rest_on(s: Shell, r: Rig, mut pose: [Xf], mut world: [Xf], share: f32, at: Xf, ground: |f32, f32| -> f32 from {}) {
+    if s.reach.len() == 0 { return }
+    let (hips, chest) = (r.of(HIPS).to_u64(), if r.of(CHEST) >= 0 { r.of(CHEST).to_u64() } else { r.of(HIPS).to_u64() })
+    let k = r.hip_height
+    let much = std.f32.max(smooth(0.80, 0.62, world[hips].p.y / k), share)
+    if much <= 0.0 { return }
+    let (low, high) = (world[hips].mul(r.world[hips].inverse()), world[chest].mul(r.world[chest].inverse()))
+    let waist = r.world[hips].p.y
+    let deep: f32 = -1.0
+    for row in 0..ROWS {
+        let y = s.low + row.to_f32() * s.step
+        // What hangs on the back or the belly does not carry the body.
+        let thick = std.f32.min(s.reach[row * COLS], s.reach[row * COLS + COLS / 2])
+        if y < waist || thick <= 0.0 { continue }
+        let t = smooth(waist, waist + 0.3 * k, y)
+        for z in [-thick, thick] { deep = std.f32.max(deep, -above(at, mix_v(low.point(v3(0.0, y, z)), high.point(v3(0.0, y, z)), t), ground)) }
+    }
+    let lift = soft_plus(deep, 0.01 * k) * much
+    // Who lies lets the feet sink all the way. Moves of a body that knows its pads have laid them down already.
+    let flat = smooth(0.42, 0.30, world[hips].p.y / k)
+    let ends = [HAND, HAND + RIGHT, FOOT, FOOT + RIGHT]
+    let was: [math.Vec3; 4] = [math.Vec3.ZERO; 4]
+    for i in 0..4u64 { was[i] = world[r.of(ends[i]).to_u64()].p }
+    let base = if r.parent[hips] < 0 { Xf {} } else { world[r.parent[hips].to_u64()] }
+    pose[hips].p = base.inverse().point(world[hips].p.add(v3(0.0, lift, 0.0)))
+    refresh(r, pose, mut world, hips)
+    for i in 0..4u64 {
+        let tip = r.of(ends[i]).to_u64()
+        let now = world[tip].p
+        let near = smooth(0.28 * k, 0.08 * k, above(at, was[i], ground))
+        let goal = mix_v(now, was[i], near)
+        // How far its lowest point lies below the wrist or the ankle.
+        let hang: f32 = 0.0
+        let side = i % 2
+        if i < 2 {
+            for d in r.digits[side] { if d >= 0 { hang = std.f32.max(hang, now.y - world[d.to_u64()].p.y) } }
+            hang += s.hand
+        } else {
+            let sole = r.sole(side)
+            let turned = world[tip].mul(r.world[tip].inverse())
+            let toe = r.of(TOE + side.to_u32() * RIGHT)
+            let front = if toe >= 0 { world[toe.to_u64()].mul(r.world[toe.to_u64()].inverse()) } else { turned }
+            let long = sole.heel.z - sole.ball.z
+            for p in [turned.point(sole.heel), turned.point(sole.ball), front.point(sole.ball.add(v3(0.0, 0.0, -0.40 * long)))] { hang = std.f32.max(hang, now.y - p.y) }
+        }
+        let over = above(at, goal, ground) - hang
+        goal.y += soft_plus(-over, 0.004 * k) * much
+        if i >= 2 && r.pads.is_empty() { goal.y -= std.f32.max(over, 0.0) * flat * smooth(0.34 * k, 0.16 * k, over) * much }
+        if goal.distance(now) < 1.0e-4 { continue }
+        let (a, b) = if i < 2 { (r.of(ARM + side.to_u32() * RIGHT).to_u64(), r.of(FORE + side.to_u32() * RIGHT).to_u64()) } else { (r.of(THIGH + side.to_u32() * RIGHT).to_u64(), r.of(SHIN + side.to_u32() * RIGHT).to_u64()) }
+        let pole = if i < 2 { math.Vec3.ZERO } else { rot(world[b].q.mul(r.stand[b].conjugate()), math.Vec3.NEG_Z) }
+        reach(r, mut pose, mut world, a, b, tip, goal, pole, 1.0)
+    }
+}
+/// Height of a point of the body above the ground.
+fn above(at: Xf, p: math.Vec3, ground: |f32, f32| -> f32 from {}) -> f32 {
+    let q = at.point(p)
+    q.y - ground(q.x, q.z)
+}

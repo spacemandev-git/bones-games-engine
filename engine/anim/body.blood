@@ -95,6 +95,11 @@ pub fn Controls.stand() -> Controls {
 pub fn Controls.mix(a: Controls, b: Controls, t: f32) -> Controls {
     let r = a
     for i in 0..CHANNELS { r.c[i] = a.c[i] + (b.c[i] - a.c[i]) * t }
+    // A pose that puts no hand anywhere has no place for it to go: it keeps the other's while it lets go.
+    for s in 0..2u64 {
+        let (u, v) = (a.c[arm(s, HAND_IK)] > 0.0, b.c[arm(s, HAND_IK)] > 0.0)
+        if u != v { for i in HAND_X..=HAND_Z { r.c[arm(s, i)] = if u { a.c[arm(s, i)] } else { b.c[arm(s, i)] } } }
+    }
     r
 }
 /// Left and right swapped.
@@ -118,6 +123,8 @@ pub fn Controls.mirror(a: Controls) -> Controls {
     pub ankle: math.Vec3
     pub heel: math.Vec3
     pub ball: math.Vec3
+    /// How high above the sole the toes are hinged.
+    pub hinge: f32 = 0.0
 }
 /// Side 0 is left, 1 is right.
 pub fn Rig.sole(r: Rig, side: u64) -> Sole {
@@ -125,7 +132,7 @@ pub fn Rig.sole(r: Rig, side: u64) -> Sole {
     let base = r.at(r.rest, r.of(FOOT + o).to_u64()).p
     let toe = if r.of(TOE + o) >= 0 { r.at(r.rest, r.of(TOE + o).to_u64()).p } else { base.add(v3(0.0, -0.06, -0.13).scale(r.hip_height / 0.93)) }
     let reach = std.f32.hypot(toe.x - base.x, toe.z - base.z)
-    Sole { ankle: base, heel: v3(base.x, 0.0, base.z + reach * 0.42), ball: v3(toe.x, 0.0, toe.z) }
+    Sole { ankle: base, heel: v3(base.x, 0.0, base.z + reach * 0.42), ball: v3(toe.x, 0.0, toe.z), hinge: if r.of(TOE + o) >= 0 { std.f32.max(toe.y, 0.0) } else { 0.0 } }
 }
 /// Where the ankle goes, and how the foot is turned, for a sole set by FOOT_* channels.
 fn ankle_for(s: Sole, side: u64, c: Controls, k: f32) -> (math.Vec3, math.Quat, math.Quat) {
@@ -139,9 +146,13 @@ fn ankle_for(s: Sole, side: u64, c: Controls, k: f32) -> (math.Vec3, math.Quat, 
     let flat = v3(s.ankle.x + out * c.c[leg(side, FOOT_X)] * k, (c.c[leg(side, FOOT_Y)] + c.c[BODY_Y]) * k, s.ankle.z - c.c[leg(side, FOOT_Z)] * k)
     let centre = v3(s.ankle.x, 0.0, s.ankle.z)
     let at = flat.add(rot(yaw, pivot.sub(centre))).add(rot(q, s.ankle.sub(pivot)))
-    // While the heel is up the toes stay flat on the ground; in the air they follow the foot.
-    let bend = if roll > 0.0 { std.f32.min(roll, 55.0) * (1.0 - smooth(0.0, 0.05, c.c[leg(side, FOOT_Y)])) } else { 0.0 }
-    (at, q, q.mul(rx(bend)))
+    // While the heel is up the toes stay flat on the ground. In the air they spring back as the foot rises, never so fast that they would touch it.
+    let long = std.f32.hypot(s.ball.x - s.ankle.x, s.ball.z - s.ankle.z)
+    let free = 75.0 * (1.0 - (-std.f32.max(c.c[leg(side, FOOT_Y)] - 0.010, 0.0) * k / long).exp())
+    let bend = if roll > 0.0 { soft_top(soft_plus(roll - free, 6.0) - soft_plus(-free, 6.0), 62.0, 8.0) } else { 0.0 }
+    // The foot turns about the ball, the toes about a hinge above it, which sinks: they tip up as much as keeps their ends on the ground.
+    let tip = if bend > 0.0 { std.f32.atan(s.hinge * (1.0 - deg(roll).cos()) / (0.5 * long)) * 57.29578 * sat(bend / std.f32.max(roll, 1.0)) } else { 0.0 }
+    (at, q, q.mul(rx(bend + tip)))
 }
 
 /// Shoulder-elbow-wrist or hip-knee-ankle: rotations for both bones, as frames whose -Y runs along the bone and whose
@@ -151,7 +162,7 @@ pub fn two_bone(root: math.Vec3, tip: math.Vec3, l1: f32, l2: f32, pole: math.Ve
     let d0 = std.f32.max(to.length(), 1.0e-4)
     let full = l1 + l2
     // Soft limit: the last percent of reach is approached, never hit, so the joint does not snap straight.
-    let (edge, soft) = (full * 0.988, full * 0.011)
+    let (edge, soft) = (full * 0.9955, full * 0.004)
     let d = std.f32.max(if d0 > edge { edge + soft * (1.0 - (-(d0 - edge) / soft).exp()) } else { d0 }, (l1 - l2).abs() + 0.02 * full)
     let u = to.scale(1.0 / d0)
     let side = pole.cross(u.neg()).normalize_or_zero()
@@ -233,6 +244,21 @@ pub fn Controls.set_hand(mut c: Controls, side: u64, h: Hand) {
     c.c[arm(side, THUMB)] = h.thumb
 }
 
+/// Degrees a hand bends back so that its fingers lie on the ground instead of in it, with the wrist `high` above.
+fn Rig.lean_on(r: Rig, side: u64, q: math.Quat, high: f32) -> f32 {
+    let (hand, tip) = (r.of(HAND + (side * 8).to_u32()), r.digits[side][8])
+    let k = r.hip_height / 0.93
+    let long = if hand >= 0 && tip >= 0 { r.world[hand.to_u64()].p.distance(r.world[tip.to_u64()].p) + 0.03 * k } else { 0.19 * k }
+    let least = (0.015 * k - high) / long
+    if least < -1.0 { return 0.0 }
+    // The fingers' height against the bend is a wave: as far up it as they need.
+    let (x, y) = (rot(q, math.Vec3.X).y * (if side == 0 { -1.0f32 } else { 1.0 }), -rot(q, math.Vec3.Y).y)
+    let much = std.f32.max(std.f32.hypot(x, y), 1.0e-4)
+    let from = std.f32.atan2(x, y)
+    if from < -1.0 { from += std.f32.TAU }
+    // One that lies on its back cannot give that way.
+    ((from - (least / much).clamp(-1.0, 1.0).acos()) * 57.29578).clamp(0.0, 80.0) * smooth(-0.9, -0.5, x)
+}
 const HALF_TURN: math.Quat = math.Quat { x: 0.0, y: 1.0, z: 0.0, w: 0.0 }
 /// Solves controls onto a humanoid rig. `pose` receives local transforms, `world` model-space ones; both hold `rig.len()`.
 pub fn solve(r: Rig, c: Controls, mut pose: [Xf], mut world: [Xf]) {
@@ -299,6 +325,7 @@ pub fn solve(r: Rig, c: Controls, mut pose: [Xf], mut world: [Xf]) {
                     }
                     fore[s] = f
                     hand[s] = f.mul(ry(out * v[arm(s, FORE_ROLL)])).mul(rz(-out * v[arm(s, WRIST)])).mul(rx(v[arm(s, WRIST_SIDE)]))
+                    if w > 0.0 { hand[s] = hand[s].mul(rz(out * w * r.lean_on(s, hand[s], v[arm(s, HAND_Y)] * k))) }
                     want = a.mul(want)
                 } else if part == FORE {
                     // Without a twist joint the forearm takes half of the hand's turn.

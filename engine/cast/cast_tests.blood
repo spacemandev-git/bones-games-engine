@@ -93,58 +93,92 @@ fn check_cast(name: str, c: Cast) fails { Bad } {
     } }
     h
 }
-/// How many of 160 rays from the middle of the head leave it through skin without hair over it.
-fn bare_scalp(name: str, level: u64, bare_headed: Options) -> u64 fails { Bad } {
-    let j = begin(name, bare_headed)?
-    let (at, h) = (j.body.head_at(), j.body.head)
-    let c = make(name, bare_headed)?
-    let skin = c.models[level].meshes[mesh_of(c, level, SKIN)].clone()
-    let hair = c.models[level].meshes[mesh_of(c, level, STRANDS)].clone()
-    let from = at.add(HEART.scale(h)).scale(j.scale)
-    let bare: u64 = 0
-    for i in 0..160u32 {
-        // Even over the head above the ears but for the face.
-        let f = i.to_f32() / 160.0
-        let a = i.to_f32() * 2.3999632
-        let y = anim.lerp(0.98, 0.14, f)
-        let r = (1.0 - y * y).sqrt()
-        let d = v3(a.sin() * r, y, a.cos() * r)
-        if d.z < 0.25 && y < 0.85 { continue }
-        if hit(hair, from, d) < hit(skin, from, d) + 0.002 { bare += 1 }
+/// Where rays from the middle of the head leave it through skin without hair over it, of 160 at every level; empty when none do.
+fn bare_scalp(name: str, extra: str, without: [str]) -> str fails { Bad } {
+    // Only the head counts here, and it is made quickly.
+    let less: Vec<str> = [w.clone() for w in without]
+    for w in ["hat", "helmet", "shirt", "tunic", "vest", "coat", "robe", "cloak", "cowl", "scarf", "pack", "belt", "boots", "trousers", "strap", "pouch", "flask", "hands", "gloves", "cuirass", "pauldrons", "plates", "fur"] { less.push(w.clone()) }
+    let how = Options { without: less, extra: extra.clone() }
+    let j = begin(name, how)?
+    let from = j.body.head_at().add(HEART.scale(j.body.head)).scale(j.scale)
+    let c = make(name, how)?
+    let told = ""
+    for level in 0..3u64 {
+        let skin = faces(c.models[level].meshes[mesh_of(c, level, SKIN)], from)
+        let hair = faces(c.models[level].meshes[mesh_of(c, level, STRANDS)], from)
+        for i in 0..160u32 {
+            // Even over the head above the ears but for the face.
+            let a = i.to_f32() * 2.3999632
+            let y = anim.lerp(0.98, 0.14, i.to_f32() / 160.0)
+            let r = (1.0 - y * y).sqrt()
+            let d = v3(a.sin() * r, y, a.cos() * r)
+            if d.z < 0.25 && y < 0.85 { continue }
+            if hit(hair, d) < hit(skin, d) + 0.002 { told.push("$name $extra level ${level}: bare towards ${d.x} ${d.y} ${d.z}; ") }
+        }
     }
-    bare
+    told
 }
-/// The farthest place where a ray meets a mesh, 0 for none.
-fn hit(m: geo.Mesh, o: math.Vec3, d: math.Vec3) -> f32 {
-    let best: f32 = 0.0
+/// A triangle by one corner and two edges, seen from the place rays start at.
+@derive(Copy) struct Face { a: math.Vec3, e: math.Vec3, f: math.Vec3 }
+fn faces(m: geo.Mesh, o: math.Vec3) -> Vec<Face> {
+    let out: Vec<Face> = []
     for t in 0..m.triangle_count() {
         let a = m.at(m.idx[t * 3].to_u64())
-        let (e, f) = (m.at(m.idx[t * 3 + 1].to_u64()).sub(a), m.at(m.idx[t * 3 + 2].to_u64()).sub(a))
-        let p = d.cross(f)
-        let det = e.dot(p)
+        out.push(Face { a: a.sub(o), e: m.at(m.idx[t * 3 + 1].to_u64()).sub(a), f: m.at(m.idx[t * 3 + 2].to_u64()).sub(a) })
+    }
+    out
+}
+/// The farthest place where a ray meets them, 0 for none.
+fn hit(l: [Face], d: math.Vec3) -> f32 {
+    let best: f32 = 0.0
+    for i in 0..l.len() {
+        let t = l[i]
+        // Most lie behind.
+        if t.a.dot(d) < 0.0 { continue }
+        let p = d.cross(t.f)
+        let det = t.e.dot(p)
         if det.abs() < 0.0000000001 { continue }
-        let s = o.sub(a)
-        let u = s.dot(p) / det
-        let q = s.cross(e)
+        let u = -t.a.dot(p) / det
+        if u < 0.0 || u > 1.0 { continue }
+        let q = t.e.cross(t.a)
         let v = d.dot(q) / det
-        if u >= 0.0 && v >= 0.0 && u + v <= 1.0 { best = std.f32.max(best, f.dot(q) / det) }
+        if v >= 0.0 && u + v <= 1.0 { best = std.f32.max(best, t.f.dot(q) / det) }
     }
     best
 }
 test "no bare scalp between the hair, near or far" {
     let told = ""
-    for name in ["ranger", "explorer", "knight", "witch", "keeper"] { for level in 0..3u64 {
-        let n = bare_scalp(name, level, Options { without: ["hat", "helmet"] })?
-        if n > 0 { told.push("${name} level ${level}: ${n} of 160 rays; ") }
-    } }
+    for name in ["ranger", "explorer", "knight", "witch", "keeper"] { told.push(bare_scalp(name, "", [])?) }
     assert told == ""
 }
-test "no haircut leaves the scalp bare" {
+/// Every second haircut, from the first or the second on; what is shaved shows skin.
+fn bare_cuts(first: u64) -> str fails { Bad } {
     let told = ""
-    for cut in HAIRCUTS { for level in 0..3u64 {
-        let n = bare_scalp("ranger", level, Options { without: ["hair"], extra: "hair cut=${cut}" })?
-        if n > 0 { told.push("${cut} level ${level}: ${n} of 160 rays; ") }
-    } }
+    for i in 0..HAIR_STYLES.len() { if i % 2 == first && HAIR_STYLES[i] != "shaved" && HAIR_STYLES[i] != "buzz" { told.push(bare_scalp("ranger", "hair cut=${HAIR_STYLES[i]}", ["hair"])?) } }
+    told
+}
+test "no haircut leaves the scalp bare" { assert bare_cuts(0)? == "" }
+test "no other haircut leaves the scalp bare" { assert bare_cuts(1)? == "" }
+test "tied and long hair swings and comes to rest" {
+    let told = ""
+    for q in [("ponytail", "pony3"), ("braid", "pony3"), ("braids", "braid_l3"), ("long", "hair_b2"), ("waves", "hair_l2")] {
+        let c = make("ranger", Options { without: ["hair"], extra: "hair cut=${q.0}" })?
+        let a = Actor.on(c, [])
+        if a.cast.rig.find(q.1) < 0 {
+            told.push("${q.0}: no joint ${q.1}; ")
+            continue
+        }
+        a.tick(Act {}, 1.0 / 60.0) { _x, _z => 0.0 }
+        let rest = a.joint("head").inverse().point(a.joint(q.1).p)
+        // Running pulls it back; standing, it settles.
+        for _i in 0..50u32 { a.tick(Act { go: anim.Move { forward: 4.2 } }, 1.0 / 60.0) { _x, _z => 0.0 } }
+        let blown = a.joint("head").inverse().point(a.joint(q.1).p).distance(rest)
+        for _i in 0..200u32 { a.tick(Act {}, 1.0 / 60.0) { _x, _z => 0.0 } }
+        let before = a.joint(q.1).p
+        a.tick(Act {}, 1.0 / 60.0) { _x, _z => 0.0 }
+        let still = a.joint(q.1).p.distance(before)
+        if blown < 0.015 || blown > 0.40 || still > 0.0015 { told.push("${q.0}: blown ${blown}, still moves ${still}; ") }
+    }
     assert told == ""
 }
 test "ranger is whole" { check_shape("ranger")? }
@@ -177,13 +211,24 @@ fn why_not_hair(line: str) -> str { try {
     check_cast(line, c)?
     if c.triangles(0) > 9000 || c.triangles(1) > 1750 || c.triangles(2) > 430 { fail Bad { why: "${line} has ${c.triangles(0)}, ${c.triangles(1)} and ${c.triangles(2)} triangles" } }
     "" } catch { Bad { why } => why } }
+/// What a recipe with this line is told.
+fn told_off(line: str) -> str { try {
+    let _ = make("ranger", Options { without: ["hair"], extra: line.clone() })?
+    "" } catch { Bad { why } => why } }
+test "numbers of hair and fur that would take minutes are refused" {
+    assert told_off("hair locks=100000").contains("locks=100000 should be from 0 to 600")
+    assert told_off("hair cut=curls ring=-1").contains("ring=-1 should be from 0 to 0.05")
+    assert told_off("hair long=nan") != ""
+    assert told_off("hair seed=-3") != ""
+    assert told_off("fur on=beard n=1000000") != ""
+}
 /// People of every build, each on the plain low-poly man.
 test "children, stout and old people are whole" {
     for q in ["body height=1.0 head=1.5 legs=0.85 chest=0.82 limbs=0.9 baby=1 neck=0", "body height=1.72 head=1.10 neck=0.5 chest=1.16 hips=1.18 waist=1.32 limbs=1.12 belly=0.9", "body height=1.6 head=1.12 waist=1.15 limbs=0.88 belly=0.3 bust=0.9"] {
         for f in ["face smile=1 anger=-0.5", "face age=1 anger=1 lip=0.3 nose=1.3"] { assert why_not_build(q, f) == "" }
     }
 }
-test "every haircut and a beard are whole" { for q in CUTS { assert why_not_hair("hair cut=${q}") == "" } }
+test "every haircut and a beard are whole" { for q in FACET_CUTS { assert why_not_hair("hair cut=${q}") == "" } }
 fn why_not_build(body: str, face: str) -> str { try {
     let text: Vec<str> = [body.clone(), face.clone()]
     for l in recipe("wayfarer")?.split("\n") { if !l.trim().starts_with("body") && !l.trim().starts_with("face") { text.push(l.clone()) } }
@@ -201,7 +246,7 @@ test "archer is whole" { assert torn("archer") == "" }
 test "mender is whole" { assert torn("mender") == "" }
 test "veteran is whole" { assert torn("veteran") == "" }
 test "smith is whole" { assert torn("smith") == "" }
-/// Three painted people who between them wear every word that has a painted shape, and fur, which has none. Their cut cloth is not closed.
+/// Three painted people who between them wear every word that has a painted shape, and fur, which has none.
 const PAINTED: [str; 3] = [
     """
         body height=1.72 chest=0.90 hips=0.84 legs=1.05
@@ -236,7 +281,7 @@ const PAINTED: [str; 3] = [
         face age=0.9
         hair style=crop
         beard long=0.060
-        fur on=arms
+        fur on=arms from=0.06 to=0.36
         hands
         skin low=1.22
         tunic low=0.66 slits=2 vee=0.07
@@ -248,17 +293,11 @@ fn why_not_painted(i: u64) -> str { try {
     let j = from_text("painted ${i}", "look painted\ncolours skin=#c98a6b eyes=#4a6f8a hair=#d8d2c4 lips=#a05a4c main=#46526e trim=#c9b98a second=#57493a cloak=#c08a34 leather=#533a26 metal=#b9a074\n${PAINTED[i]}", Options {})?
     while !j.step()? {}
     let c = j.finish()?
-    for m in c.models { for g in m.meshes {
-        for k in 0..g.vertex_count() {
-            if !g.at(k).is_finite() { fail Bad { why: "broken numbers" } }
-            let sum: f32 = 0.0
-            for q in 0..4u64 { sum += g.weights[k * 4 + q] }
-            if (sum - 1.0).abs() > 0.001 { fail Bad { why: "weights add up to ${sum}" } }
-        }
-    } }
+    check_cast("painted ${i}", c)?
+    if c.triangles(0) > 55000 || c.triangles(2) > 9500 { fail Bad { why: "${c.triangles(0)} and ${c.triangles(2)} triangles" } }
     if c.triangles(1) * 2 > c.triangles(0) || c.triangles(2) * 2 > c.triangles(1) { fail Bad { why: "farther levels are not much lighter" } }
     "" } catch { Bad { why } => why } }
-test "painted people can be made with all they can wear" { for i in 0..PAINTED.len() { assert why_not_painted(i) == "" } }
+test "painted people are whole in all they can wear" { for i in 0..PAINTED.len() { assert why_not_painted(i) == "" } }
 test "every move keeps every character together" {
     for name in names() {
         let a = Actor.on(make(name, Options {})?, [])
@@ -306,6 +345,139 @@ test "every move of every fighter ends in its stance" {
     }
 }
 
+fn why_of(text: str) -> str { try { build("test", text, Options {})?
+    "" } catch { Bad { why } => why } }
+const ANN: str = "look real\nbody age=30 sex=female build=slim\nhair bob color=black\nwear tshirt color=navy\nwear jeans\nwear shoes"
+test "a recipe in words becomes a person in every look" {
+    for look in ["facet", "painted", "real"] {
+        let c = build("ann", ANN.replace("look real", "look ${look}"), Options {})?
+        assert c.look.name() == look
+        assert c.rig.is_humanoid()
+        assert c.height > 1.55 && c.height < 1.75
+        for p in ["face", "hands", "arms", "shirt", "trousers", "boots"] { assert c.parts.contains(p) }
+        assert !c.parts.contains("torso")
+        assert c.sockets.len() == sockets().len()
+        for i in 0..2u64 { assert c.triangles(i) > c.triangles(i + 1) }
+    }
+}
+/// What goes wrong when a ready thing is built in a look, or "".
+fn thing_fails(look: str, word: str, name: str) -> str {
+    try {
+        let j = from_text(name, "look ${look}\n${word} ${name}", Options {})?
+        // The farthest level alone is enough, and quick.
+        j.level = 2
+        while !j.step()? {}
+        for m in j.finish()?.models[0].meshes { for x in m.pos { if !x.is_finite() || x.abs() > 4.0 { return "${look}: ${word} ${name} has a corner at ${x}" } } }
+        ""
+    } catch { Bad { why } => "${look}: ${word} ${name}: ${why}" }
+}
+test "every garment, cut, beard and thing builds, in every look" {
+    for look in ["facet", "painted", "real"] { for k in KINDS { if k.1 != "pose" { for r in ready(k.1) { if r.look == "" || r.look == look { assert thing_fails(look, k.0, r.name) == "" } } } } }
+}
+test "tied hair swings in every look, and `gait` is a word like any other" {
+    for look in ["facet", "painted", "real"] {
+        let c = build("ann", ANN.replace("look real", "look ${look}").replace("hair bob", "hair ponytail"), Options {})?
+        assert c.springs.len() == 1
+        // Low-poly people have a tail of their own.
+        assert c.rig.find(if look == "facet" { "tail1" } else { "pony1" }) >= 0
+    }
+    assert build("ann", "${ANN}\ngait age=70 toes=10", Options {})?.gait.toes > 8.0
+    assert why_of("${ANN}\ngait swagger=2").contains("swagger")
+}
+test "poses and moods show" {
+    let c = build("ann", "${ANN}\npose relaxed\nmood tired", Options {})?
+    let d = build("ann", ANN, Options {})?
+    let (a, b) = (Actor.on(c, []), Actor.on(d, []))
+    for _i in 0..30u32 {
+        a.tick(Act {}, 1.0 / 60.0) { _x, _z => 0.0 }
+        b.tick(Act {}, 1.0 / 60.0) { _x, _z => 0.0 }
+    }
+    assert a.joint("head").p.distance(b.joint("head").p) > 0.01
+    assert a.joint("grip_r").p.distance(a.joint("hand_r").p) < 0.16
+    for p in ready("pose") { if !p.lines.is_empty() { let _ = anim.Recipe.parse(p.lines)?.clip(c.rig)? } }
+}
+test "a slip is named with its line and the word that was meant" {
+    assert why_of("look real\n\nhair bobb").contains("line 3, \"hair bobb\": no cut called \"bobb\"; did you mean \"bob\"?")
+    assert why_of("look reel").contains("did you mean \"real\"?")
+    assert why_of("look real\nwear hoody").contains("did you mean \"hoodie\"?")
+    assert why_of("look real\nhoodie").contains("write \"wear hoodie\"")
+    assert why_of("look real\nbody heigth=1.7").contains("did you mean \"height\"?")
+    assert why_of("look real\nwear hoodie colour=red").contains("did you mean \"color\"?")
+    assert why_of("look real\nwear hoodie color=nvay").contains("did you mean \"navy\"?")
+    assert why_of("look real\nbody height=tall").contains("should be a number")
+    assert why_of("look real\ngear staff at=hand_r").contains("did you mean \"grip_r\"?")
+    assert why_of("look real\ngear staff at=back").contains("did you mean \"on_back\"?")
+    assert why_of("look real\ncolours skin=#12").contains("line 2")
+    assert why_of("look real\npose relax").contains("relaxed")
+    assert why_of("look real\nwear").contains("say which")
+    assert why_of("look real\nface lenght=3").contains("line 2, \"face lenght=3\": face has no \"lenght\"")
+    assert why_of("look real\nfur on=nose").contains("there are trunk, arms")
+    assert why_of("body height=1.7").contains("no part to draw")
+}
+test "numbers nobody can use are refused with what is allowed" {
+    for t in ["pack size=0", "hair part=nan", "body limbs=0", "body legs=0", "body height=nan", "body height=inf", "body height=-1", "body height=0", "hair locks=100000", "fur on=arms n=1000000", "shirt pleats=-1"] {
+        for look in ["", "look real\n"] {
+            let why = why_of("${look}${t}")
+            assert why.contains(t) && why.contains(" should be from ") && why.contains(" to ")
+        }
+    }
+    assert why_of("look real\nhair length=huge").contains("a number from 0 to 0.8")
+    assert (try { make("ranger", Options { height: 0.0 / 0.0 })?
+        "" } catch { Bad { why } => why }).contains("Options.height")
+}
+test "layers lie over each other in the order they are put on" {
+    let j = from_text("ann", "look real\nwear tshirt\nwear hoodie\nwear coat\nwear sword_belt", Options {})?
+    let last: f32 = 0.0
+    for l in j.lines { if l.part == "shirt" || l.part == "coat" || l.part == "belt" {
+        assert l.num("ease", 0.0)? > last
+        last = l.num("ease", 0.0)?
+    } }
+    assert last > 0.04
+}
+test "trousers go into boots that are put on after them, and over boots that were there" {
+    let tucked = from_text("ann", "look real\nwear jeans\nwear long_boots", Options {})?
+    let over = from_text("ann", "look real\nwear long_boots\nwear jeans", Options {})?
+    for q in [(tucked, true), (over, false)] { for l in q.0.lines { if l.part == "trousers" {
+        assert (l.num("low", 0.0)? > 0.5) == q.1
+        assert (l.num("ease", 0.0)? < 0.02) == q.1
+    } } }
+}
+test "people met by chance are whole and differ" {
+    for style in FOLK { for n in 0..12u32 {
+        let t = random(n, "real", style)
+        assert t == random(n, "real", style)
+        assert t != random(n + 1, "real", style)
+        let _ = from_text("some", t, Options {}) catch { Bad { why } => { fail Bad { why: "${style} ${n}: ${why}\n${t}" } } }
+    } }
+    let c = build("some", "look real\nseed 5\nhair buzz", Options {})?
+    assert c.parts.contains("face") && c.parts.contains("trousers") || c.parts.contains("robe")
+}
+fn mine(mut j: Job, mut s: Sculpt, l: Line) -> bool fails { Bad } {
+    if l.part != "banner" { return false }
+    let back = j.socket("on_back")?
+    let top = back.at.point(v3(0.0, 0.5, -0.05))
+    let tip = j.joint("banner1", "chest", top)?
+    j.spring("banner1", 0.05, anim.SpringDesc { hertz: 2.0, damping: 0.3, gravity: 1.0, bend: 40.0 })
+    let c = j.color(l, "color", "main")?
+    s.sheet(LINEN, 6, 8, false, 0.004) { u, v => Pt { p: top.add(v3((u - 0.5) * 0.4, -v * 0.6, 0.05)), c, b: back.bones.mix(Bones.one(tip), 1.0 - v) } }
+    true
+}
+test "a game brings its own part, garment and mesh" {
+    let box = geo.Mesh {}
+    for p in [(0.0f32, 0.0f32, 0.0f32), (0.1, 0.0, 0.0), (0.0, 0.1, 0.0), (0.0, 0.0, 0.1)] { let _ = box.add(v3(p.0, p.1, p.2), math.Vec3.Y, 0.0, 0.0) }
+    for t in [(0u32, 2u32, 1u32), (0, 1, 3), (0, 3, 2), (1, 2, 3)] { box.tri(t.0, t.1, t.2) }
+    let o = Options {
+        words: [Word { part: "banner", group: "gear", says: "A flag on the back.", keys: "color colour" }]
+        own: [Ready { kind: "garment", name: "poncho", says: "Wool poncho", lines: "tunic color=@color:rust of=wool ease=+0.02 low=0.7 sleeves=0.5 wide=0.1" }]
+        meshes: [("box", box)]
+    }
+    let c = build_with("ann", "look real\nwear poncho color=teal\nbanner color=red\nmesh box at=grip_r\nmesh box y=1.2", o) { j, s, l => mine(mut j, mut s, l)? }?
+    assert c.rig.find("banner1") > 0
+    assert c.parts.contains("banner") && c.parts.contains("tunic")
+    let slip = try { build_with("ann", "look real\nbaner", o) { j, s, l => mine(mut j, mut s, l)? }?
+        "" } catch { Bad { why } => why }
+    assert slip.contains("did you mean \"banner\"?")
+}
 /// Joints of each ready character before fingers and twist joints, to hold the budget of 1.6 times.
 const JOINTS_WERE: [(str, u64); 8] = [("ranger", 93), ("explorer", 67), ("knight", 124), ("witch", 158), ("robot", 39), ("fox", 74), ("giant", 79), ("keeper", 65)]
 test "the skeleton keeps its names, its hands and its budget" {
@@ -315,7 +487,7 @@ test "the skeleton keeps its names, its hands and its budget" {
         if c.rig.len().to_f32() > q.1.to_f32() * 1.6 { fail Bad { why: "${q.0} has ${c.rig.len()} joints, ${q.1} before" } }
         for n in ["hips", "spine", "chest", "neck", "head", "clavicle_l", "arm_l", "fore_l", "hand_l", "fingers_l", "curl_l", "thumb_l", "thigh_l", "shin_l", "foot_l", "toe_l"] { assert c.rig.find(n) >= 0 }
         for s in 0..2u64 { for k in 0..15u64 { assert c.rig.digits[s][k] >= 0 } }
-        assert c.sockets.len() == SOCKETS.len()
+        assert c.sockets.len() == sockets().len()
         assert c.rig.twists.len() == (if q.0 == "robot" { 0 } else { 6 })
     }
 }

@@ -9,6 +9,14 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 ## [Unreleased]
 
 ### Added
+- `cast`: people who stand are alive: they breathe, shift their weight from leg to leg with planted feet, and change between ways of resting their hands, each in an order of their own. Walking, no two people and no two steps are quite alike, and arms swing beside the body and its clothes.
+- `cast`: the line `gait` in a recipe says how somebody walks and stands: `gait tempo=0.9 weight=1.4 age=70`. Without it the body decides.
+- `cast`: `hero.hold("NAME", cast.Zone.ArmR, 0.9)` keeps a pose or a looping move over one part of the body until `release`, under whatever `play` brings.
+- `anim`: a recipe may say `stay`: its last pose lasts until the next move. `death`, `death_front` and `sit_down` do, so the fallen lie where they fell until `get_up_back`, `get_up_front`, another move or `stop`.
+- `cast.adopt`: a rigged model made elsewhere, on the skeleton of our people: it walks, looks, talks, holds things and plays its own clips. Joints are found by name, by place or by a small table; rest pose, units, axes and proportions may be anything, missing fingers, toes and spines are added. `Cast.export` writes a character with skeleton and moves. In the tool: `bones character adopt hero.glb`, `bones character export ranger`.
+- [Characters](docs/CHARACTERS.md): a guide from the first figure to a finished hero in each look, with garments, haircuts, parts and creatures of your own, and [every word of a recipe](docs/CHARACTER_WORDS.md) with its range.
+- `tools/bones character`: people made of words without opening a game. `new` writes a recipe and a small viewer, `sheet` shows it from all sides in one picture, `film` a move, `check` names every fault with its place, `list` shows haircuts, clothes, gear and faces, `random` invents people. Also over MCP.
+- `cast`: people in words. `look facet|painted|real`, `body age=34 sex=female build=athletic`, `hair bob`, `wear jeans`, `gear staff at=grip_r`, `pose relaxed`, `mood happy`, and `seed 12` for a believable person by chance; 22 cuts, 38 garments, 14 things and 27 sockets, listed by `cast.ready` and `cast.sockets`. A game adds its own cut, garment, mesh or whole part through `Options.own`, `Options.meshes` and `cast.build_with`.
 - `anim.Talk`: who says a line nods on the words that matter, shifts the weight and speaks with the hands. The people of `games/village` do, and their lips follow the words on the screen; before, they read the name of the text.
 - `anim.Brace`: people who push a crate or a barrel take hold of its edge, lean on it and walk with short steps. The hero of `games/village` does.
 - `cast`: creatures from recipes, built of clear flat planes on skeletons of their own: `cast.creature("thornback", …)`, an armoured beast with claws whose tail strikes a given point at a given moment, and `gustling`, a feathered young beast that folds and beats its wings. A `cast.Being` walks on any ground, looks, blinks, and plays moves; the game `creatures` shows them. See [the README](engine/cast/README.md).
@@ -16,12 +24,15 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `anim`: `Treads` keeps the feet of bodies with any number of legs planted on uneven ground, `Knobwork` reads moves for bodies that are not human from text, and `bend` is a quick two-bone reach for them.
 - `geo.Mesh.firm`: a skinned mesh that keeps its thickness at bent elbows and twisted wrists. Characters of `cast` use it.
 - `cast`: hands with five separate fingers and a jointed thumb, shaped by one word in a move (`hand_r fist`, `relaxed`, `point`, `spread`, `grasp`, `thumb_up`) or by `anim.shape_hand`; joints that spread the turn of forearms, shoulders and thighs by themselves; sockets with fixed names for gear (`Actor.joint("grip_r")`, `"on_back"`); `body heads=7.3 waist= shoulders=`. Old joint names, moves and recipes keep working; whoever turned `fingers_l`, `curl_l` and `thumb_l` by hand calls `shape_hand` instead.
-- `cast`: hair looks like hair: it covers the whole head at every distance, falls in fine strands from a parting and shines along them. All ready characters have it, and beards, fur and the knight's plume are made the same way. `hair cut=curtain`, `side`, `crop`, `chin`, `layers` or `back` in a recipe picks a haircut, and its numbers make new ones.
+- `cast`: hair looks like hair: it covers the whole head at every distance, falls in fine strands from a parting and shines along them. All ready characters have it, and beards, fur and the knight's plume are made the same way. `hair cut=NAME` in a recipe picks one of 22 haircuts, from `curtain` and `crop` to `curls`, `coils`, `buzz` and `shaved`, and its numbers make new ones.
+- `cast`: tied hair: `hair cut=ponytail`, `bun`, `braid` or `braids`. Tails, braids and hair that reaches the shoulders swing on joints of their own.
 - `geo.Material.strands` lights any surface as hair.
 - `cast.Options`: a part left out with `without` can be put back in another form with `extra`; until now `without` removed the added line as well.
 - `cast`: five low-poly heroes, `fighter`, `archer`, `mender`, `veteran` and `smith`, and recipe words for their gear: belts with buckles, pouches, harness, shoulder plates, quilted panels, cloak, hood, scarf, apron, braid, scabbard, quiver and more
 - `cast`: `Fighter` moves a character with sword, axe, hammer, bow or staff: it draws and stows, stands ready, strikes, blocks, leaps, looses arrows that fly, casts, and tells the game when a blow lands. [`games/heroes`](games/heroes/README.md) shows all of it.
 - `cast`: people in clear flat planes. The line `look facet` in a recipe builds them on the same skeleton with the same moves; `wayfarer` and `wanderer` are two to start from, and [the README](engine/cast/README.md) lists the functions for gear and haircuts of your own.
+- `cast`: people that look painted by hand. The line `look painted` in a recipe gives smooth, strong shapes, big sculpted locks, cloth with thick edges and folds, and brushed light; `courier`, `falconer` and `ferryman` are three to start from, and [the README](engine/cast/README.md) lists the words.
+- `geo.Material.paint` shades any solid surface as if by hand, and `contour` gives it a thin dark outline.
 - Native games run without a graphics card or driver when nothing is drawn: `BONES_HEADLESS=1 BONES_DRAW=0`, for tests of the game itself on a server. So does `tools/bones playtest --draw=false`.
 - `tools/bones playtest GAME --paths` also writes where the player went in every run, with goals and findings, as a text file to draw or measure.
 - A small game, [Low Tide](games/low_tide/README.md): carry five bells home over the sand before the sea returns. It shows a tide that rises over a beach, wet sand as a surface shader, and a start behind a picture.
@@ -115,6 +126,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `tools/bones playtest` tells what it is doing without a terminal too, and what it has found when it is interrupted.
 
 ### Changed
+- `cast`: a recipe with a key nobody reads, or a number nobody can use (`face lenght=3`, `body height=0`, `hair locks=100000`), is refused with its line, what is allowed and the nearest word. They were taken in silence before.
 - `cast`, `anim`: gestures and moves take the whole person: weight, chest and head go first, the hand comes last, wrists follow late, and each move brings its face. `hit`, `get_up_back` and `get_up_front` now travel (a step back, a step forward): a game that places the body itself reads the way from the clip's root.
 - `kit.Hero`: jumps crouch, push off and give on landing, and sharp turns at a run lean in with the head first. The buttons and the body answer in the same tick as before. What a game hangs on its hero by hand goes by the new `Hero.stance(alpha)`, where the hero is drawn.
 - `net`: one `Server` serves thousands: snapshots look only at what is near, can be written on many threads (`ask`, `prepare`, `write_all`, `take`), and send each thing as the difference from what the player surely has. A snapshot may be several packets, each readable alone. `Shape`, `Place`, `Kind`, `tell`, `publish`, `Client.show` are new.
@@ -138,6 +150,10 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Windmill Village: the child you play is low-poly, `rambler` of `cast`: a face you can read from afar, and a scarf that flies.
 
 ### Fixed
+- `cast`: bodies that kneel, fall, lie and get up rest on the ground with their own thickness, also a giant's; backs, hands and feet no longer sink into it, and it may be uneven.
+- `cast`: in moves too the arms keep clear of the body, its coat and its skirt: broad people sit, crouch, bow and pick up with their hands beside or on their thighs, not in them. `sit_down` stays seated until the next move; play `stand_up` or call `stop`.
+- `cast`: one move goes over into the next from the pose it finds: who gets up starts from the ground, not from standing, and arms no longer flip through the body.
+- `cast`: run, stop, turn and curves with less knee: legs swing low as people's do, feet land where they stay, and heavy bodies walk upright.
 - `cast`: who falls lies on the ground with all that is worn. Packs, bellies, horns and armour sank into the floor by up to 22 cm; now the body rests on them. For rigs of your own, `anim.Rig.set_pads` says how thick trunk and head are.
 - `anim`: falling, getting up, jumping, punching and kicking without feet that flip or hands and boots that sink into the floor, and guarding fists stay out of the face.
 - `town`: where a wing meets a higher house, its eaves no longer hang through the ceiling of the room behind the wall.
