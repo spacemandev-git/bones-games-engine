@@ -9,6 +9,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 ## [Unreleased]
 
 ### Added
+- The game `games/market`, [Lampwick](games/market/README.md): a market town for everybody at once, over the network, in the browser, or alone. Carry crates, trade with other players, talk, and let the lanterns rise together. It shows `realm` with accounts and a store, one set of rules for server and client, and hundreds of clothed people on the screen. `tools/market-crowd.sh 1020 FILE` fills its square with real connections.
 - `town`: `Recipe.keep` lists ground that no house or street may take, such as a quay; streets end at its edge. `Pen.paving` lays a level pavement of worn setts.
 - Grafts: mods for Bones games. Players drop a `.graft` file on a game and switch it in the menu; it brings files, rules, or a whole new way to play. Its code is written in Blood and runs in a closed box, natively and in browsers with the same results.
   `tools/bones graft new my_first start_top` begins one ([docs/GRAFTS.md](docs/GRAFTS.md)); `build`, `play`, `test`, `pack` and `list` do the rest, and `tools/dev.sh GAME GRAFT` loads it again whenever you save.

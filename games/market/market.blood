@@ -30,6 +30,11 @@ pub struct Game {
     /// What the thumb stick on the screen said in the picture before.
     fingers: [f32; 2] = [0.0, 0.0]
     walked: f32 = 0.0
+    /// Off, unless `FILM` names a shot of the trailer.
+    take: film.Film
+    /// What was recorded of a real server, for the film: none or one.
+    record: Vec<Record> = []
+    called: bool = false
 }
 /// A townsperson's head on a player's shoulders.
 struct Pilot { mind: market_rules.Mind, tick: u32 = 0, stride: market_rules.Stride = market_rules.Stride {}, wish: market_rules.Wish = market_rules.Wish.None }
@@ -58,7 +63,12 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, rhi.Net, std.tasks.Tasks } {
     let p = Place.new()
     let t1 = rhi.Plat.now_ms()
     for s in p.problems { bad.push(s.clone()) }
-    let s = Scene.new(mut f, p, match app.env("QUALITY") ?? "high" { "low" => .Low, "medium" => .Medium, _ => .High }, mut bad)
+    // `QUALITY=low|medium|high` comes before what the player chose, films are always high, and a browser begins with the lowest.
+    let settings = ui.Settings { quality: if rhi.Plat.is_web() != 0 { 0 } else { 2 } }
+    settings.load(kept("market.settings"))
+    if app.env("FILM").is_some() { settings.quality = 2 }
+    if app.env("QUALITY") is .Some(q) { settings.quality = match q { "low" => 0, "medium" => 1, _ => 2 } }
+    let s = Scene.new(mut f, p, match settings.quality { 0 => .Low, 1 => .Medium, _ => .High }, mut bad)
     let t2 = rhi.Plat.now_ms()
     s.crowd.make(99, mut bad)
     app.log("figures ${(rhi.Plat.now_ms() - t2).round()} ms")
@@ -67,18 +77,18 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, rhi.Net, std.tasks.Tasks } {
     if app.env("ROADS").is_some() { for r in p.town.roads { app.log("road ${r.width}: ${r.points[0].x},${r.points[0].z} to ${r.points[r.points.len() - 1].x},${r.points[r.points.len() - 1].z}") } }
     app.log("place ${(t1 - t0).round()} ms, scene ${(rhi.Plat.now_ms() - t1).round()} ms")
     let papers = Papers.read(kept("market.papers"))
-    if papers.key[0] == 0 {
+    if papers.secret[0] == 0 {
         let dice: [u8; 32] = [0u8; 32]
         rhi.Net.random(mut dice)
-        papers.key = [std.bytes.load_u64_le(dice, 0) | 1, std.bytes.load_u64_le(dice, 8)]
-        let d = net.Rng { state: papers.key[1] }
+        papers.secret = [std.bytes.load_u64_le(dice, 0) | 1, std.bytes.load_u64_le(dice, 8), std.bytes.load_u64_le(dice, 16), std.bytes.load_u64_le(dice, 24)]
+        rhi.Net.random(mut dice)
+        let d = net.Rng { state: std.bytes.load_u64_le(dice, 0) }
         papers.name = market_rules.folk_name(d.below(400).to_u32() + 1).split(" ")[0].clone()
-        papers.figure = d.below(market_rules.FIGURES.to_u64()).to_u8()
-        papers.dyes = [d.below(18).to_u8(), d.below(18).to_u8(), d.below(18).to_u8()]
+        // Whoever does not choose still looks like somebody of this town.
+        papers.figure = [2u8, 3, 6, 7, 8, 11][d.below(6)]
+        papers.dyes = [[0u8, 15, 12], [5, 3, 12], [7, 15, 12], [6, 3, 13], [1, 14, 8], [9, 15, 13], [4, 15, 12], [8, 3, 0]][d.below(8)]
     }
-    let settings = ui.Settings { quality: match s.quality { .Low => 0, .Medium => 1, .High => 2 } }
-    settings.load(kept("market.settings"))
-    let hello = papers.hello()
+    let (name, look) = (papers.name.clone(), papers.look())
     let hud = Hud.new(move papers, move settings, mut bad)
     let actions = controls(mut bad)
     for q in bad { app.log("market: ${q}") }
@@ -87,11 +97,14 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, rhi.Net, std.tasks.Tasks } {
     if !a.headless { sound.push(Sound.new(p)) }
     for q in mut sound { q.levels(hud.settings) }
     let t3 = rhi.Plat.now_ms()
+    let take = film.Film.open(mut a, mut f)
     let g = Game {
-        app: a, frame: f, scene: s, views: views(), links: [Link.offline(folk, hello)], server: (app.env("MARKET_URL") ?? "", app.env("MARKET_KEY") ?? "")
-        shots: [std.num.parse_u64(q) ?? 0 for q in (app.env("SHOTS") ?? "").split(" ")], you: You.new(), hud: move hud, pad: ui.Pad.new(), actions, sound, place: p
+        app: a, frame: f, scene: s, views: views(), links: [Link.offline(folk, name, look)], server: (app.env("MARKET_URL") ?? "", app.env("MARKET_KEY") ?? "")
+        shots: [std.num.parse_u64(q) ?? 0 for q in (app.env("SHOTS") ?? "").split(" ") if !q.is_empty()], you: You.new(), hud: move hud, pad: ui.Pad.new(), actions, sound, place: p, take: move take
     }
     app.log("townspeople ${(rhi.Plat.now_ms() - t3).round()} ms")
+    g.hud.shared = !g.server.0.is_empty()
+    if app.env("RECORD") is .Some(path) { if Record.open(path, number("RECORD_AT", 0.0)) is .Some(r) { g.record.push(move r) } else { app.log("market: there is no record in $path") } }
     if app.env("PILOT") is .Some(_) { g.pilot.push(Pilot { mind: market_rules.Mind.new(77, number("PILOT", 1.0).to_u64()) })
         g.roads.push(market_rules.Roads.new(g.you.me.ground))
     }
@@ -107,7 +120,7 @@ fn kept(name: str) -> str needs { rhi.Plat } {
 fn controls(mut bad: Vec<str>) -> logic.Actions {
     let a = logic.Actions.new()
     for q in [
-        ("move_x", "D -A Right -Left LX"), ("move_y", "W -S Up -Down -LY"), ("run", "LeftShift RightShift PadL3 LT"), ("cam_x", "RX"), ("cam_y", "RY"), ("act", "E Space PadA"), ("trade", "T PadX"), ("talk", "Enter"), ("quick", "Q PadY")
+        ("move_x", "D -A Right -Left LX"), ("move_y", "W -S Up -Down -LY"), ("run", "LeftShift RightShift PadL3 LT"), ("cam_x", "RX"), ("cam_y", "RY"), ("act", "E Space PadA"), ("trade", "T PadX"), ("refuse", "N PadB"), ("talk", "Enter"), ("quick", "Q PadY")
         ("wave", "1 PadUp"), ("bow", "2 PadLeft"), ("dance", "3 PadRight"), ("cheer", "4 PadDown"), ("menu", "Escape PadStart"), ("closer", "Wheel"),
     ] {
         let e = a.add(q.0, q.1)
@@ -120,19 +133,25 @@ fn Game.now(g: Game) -> u64 needs { rhi.Plat } { if g.app.headless && g.links.le
 
 /// Goes in as who one says one is.
 fn Game.enter(mut g: Game) needs { rhi.Plat, rhi.Net } {
-    g.hud.papers.name = market_rules.tidy_name(g.hud.papers.name)
-    let _ = rhi.Plat.store_set(std.bytes.of_str("market.papers"), std.bytes.of_str(g.hud.papers.text()))
-    let hello = g.hud.papers.hello()
+    g.hud.papers.name = g.hud.papers.name.trim().clone()
+    // What the realm would refuse is said at once. A guest may come without a name.
+    if g.hud.shared && !(g.hud.papers.guest && g.hud.papers.name.is_empty()) { if realm.name_of(g.hud.papers.name) is .Err(why) {
+        g.gate = why
+        g.hud.page = .Arrive
+        return
+    } }
+    g.keep_papers()
     g.gate = ""
     g.hud.page = .Play
     g.news = News {}
-    if g.server.0.is_empty() { g.links[0].again(hello) } else {
+    if g.server.0.is_empty() { g.links[0].again(g.hud.papers.name, g.hud.papers.look()) } else {
         let now = g.now()
         g.part(now)
-        g.links.push(Link.online(g.server.0, g.server.1, hello))
+        g.links.push(Link.online(g.server.0, g.server.1, g.hud.papers.pass(), g.hud.papers.look()))
     }
     g.you.lose()
 }
+fn Game.keep_papers(g: Game) needs { rhi.Plat } { let _ = rhi.Plat.store_set(std.bytes.of_str("market.papers"), std.bytes.of_str(g.hud.papers.text())) }
 /// Back to the town in this program.
 fn Game.part(mut g: Game, now: u64) needs { rhi.Net } {
     while g.links.len() > 1 {
@@ -142,7 +161,7 @@ fn Game.part(mut g: Game, now: u64) needs { rhi.Net } {
     g.on = 0
     g.you.lose()
 }
-fn Game.link_up(mut g: Game, now: u64) needs { rhi.Net } {
+fn Game.link_up(mut g: Game, now: u64) needs { rhi.Plat, rhi.Net } {
     g.links[g.on].pump(now)
     if g.links.len() < 2 { return }
     if g.on == 0 { g.links[1].pump(now) }
@@ -151,6 +170,11 @@ fn Game.link_up(mut g: Game, now: u64) needs { rhi.Net } {
         g.on = 1
         g.news = News {}
         g.you.lose()
+        if !g.hud.papers.guest {
+            g.hud.papers.known = true
+            g.hud.papers.name = g.links[1].name()
+            g.keep_papers()
+        }
     }
     g.gate = g.links[1].words()
     if g.on == 1 && g.links[1].uid() == 0 { g.you.lose() }
@@ -164,6 +188,8 @@ fn Game.link_up(mut g: Game, now: u64) needs { rhi.Net } {
 
 pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, rhi.Net, std.tasks.Tasks } {
     if !g.app.begin() { return }
+    g.take.begin(mut g.app)
+    if g.take.on { return g.shoot() }
     if g.views.len() > 0 { return g.film() }
     let (now, dt) = (g.now(), g.app.dt)
     g.link_up(now)
@@ -206,11 +232,42 @@ fn Game.film(mut g: Game) needs { rhi.Host, rhi.Plat, rhi.Net, std.tasks.Tasks }
     g.links[0].pump((g.app.time * 1000.0).to_u64() + 1)
     if app.env("LINEUP") is .Some(w) { g.line_up(w) } else { g.links[0].gather(mut g.scene.crowd, g.place, g.app.dt) }
     let shot = Shot { cam: gfx.Camera { eye: v.eye, target: v.aim, fov: 0.95 }, time: g.app.time, step: g.app.dt, dusk: v.dusk }
-    let _ = g.scene.draw(mut g.frame, mut g.place, shot, g.app.w, g.app.h).submit()
+    let _ = g.scene.draw(mut g.frame, mut g.place, shot, g.app.w, g.app.h, g.take).submit()
     if g.app.frame % hold == hold - 1 {
         app.screenshot("build/${v.name}.png", g.app.w, g.app.h)
         app.log("${v.name}: ${g.scene.crowd.shown} figures, ${g.scene.crowd.triangles / 1000} k triangles")
     }
+    g.app.end()
+}
+/// A shot of the trailer: the town goes on by itself, without a player or an interface. `DUSK=0.7` sets the hour of the
+/// evening, `GATHER=60` how many seconds after the start the lanterns rise.
+fn Game.shoot(mut g: Game) needs { rhi.Host, rhi.Plat, rhi.Net, std.tasks.Tasks } {
+    if app.env("GATHER") is .Some(_) && !g.called {
+        g.called = true
+        for v in mut g.links[0].home {
+            // Whom the town tells what it sees stands in the middle of the square and out of the picture.
+            if v.town.market.find(v.uid) is .Some(i) { v.town.market.people[i].body = market_rules.Body { x: market_rules.SQUARE.0, z: market_rules.SQUARE.1 } }
+            v.town.market.call(number("GATHER", 60.0).to_u32() * market_rules.TICKS)
+        }
+    }
+    if g.record.is_empty() {
+        g.links[0].pump((g.app.time * 1000.0).to_u64() + 1)
+        g.news.hear(g.links[0].mail())
+        if g.news.piles is .Some(p) { g.scene.goods.piles = p }
+        g.links[0].gather(mut g.scene.crowd, g.place, g.app.dt)
+    }
+    for r in g.record {
+        let m = r.gather(mut g.scene.crowd, g.place, g.app.time, g.app.dt)
+        for k in 0..4u64 { g.scene.goods.piles[k] = m.piles[k].to_u32() }
+        if g.app.frame % 120 == 0 { app.log("record: tick ${m.clock.round()}, ${m.count} figures, ${g.scene.crowd.shown} drawn") }
+    }
+    // Of the time before the film only the last moments are drawn.
+    if g.take.t > -2.0 {
+        let cam = g.take.camera(mut g.frame, g.app, gfx.Camera { eye: v3(0.0, 9.0, 12.0), target: v3(0.0, 3.0, -12.0), fov: 0.9 })
+        let shot = Shot { cam, time: g.app.time, step: g.app.dt, dusk: number("DUSK", 0.7).to_f32(), lamps: number("LAMPS", 0.0).to_u64() }
+        let _ = g.scene.draw(mut g.frame, mut g.place, shot, g.app.w, g.app.h, g.take).submit()
+    }
+    g.take.end(mut g.app)
     g.app.end()
 }
 /// `LINEUP=z,act,goods,speed`: one of each figure in a row on the quay, `z` metres along, for looking at clothes and moves.

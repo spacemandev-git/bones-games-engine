@@ -40,22 +40,32 @@ const MOST_NAMES: u64 = 14
 const MOST_WORDS: u64 = 7
 const NAMES_FROM: f32 = 13.0
 
-/// Who one is: kept on this machine, with the key by which the market knows one again.
-pub struct Papers { pub key: [u64; 2] = [0, 0], pub name: str = "", pub figure: u8 = 8, pub dyes: [u8; 3] = [7, 12, 15] }
+/// Who one is: kept on this machine, with the secret by which the market knows one again. It never leaves this machine: the server gets
+/// a signature made with it. `known`: the market has an account for it, and the name there is the one that counts.
+pub struct Papers { pub secret: [u64; 4] = [0, 0, 0, 0], pub known: bool = false, pub guest: bool = false, pub name: str = "", pub figure: u8 = 8, pub dyes: [u8; 3] = [7, 12, 15] }
 pub fn Papers.look(p: Papers) -> market_rules.Look { market_rules.Look { figure: p.figure, colours: [dye(p.dyes[0]), dye(p.dyes[1]), dye(p.dyes[2])] } }
 fn dye(k: u8) -> u16 {
     let c = market_rules.DYES[k.to_u64() % market_rules.DYES.len()]
     ((c >> 19 & 31) | (c >> 11 & 31) << 5 | (c >> 3 & 31) << 10).to_u16()
 }
-pub fn Papers.hello(p: Papers) -> Vec<u8> { market_rules.Hello { key: p.key, name: p.name.clone(), look: p.look() }.bytes() }
-pub fn Papers.text(p: Papers) -> str { "key ${p.key[0]} ${p.key[1]}\nfigure ${p.figure}\ndyes ${p.dyes[0]} ${p.dyes[1]} ${p.dyes[2]}\nname ${p.name}\n" }
+pub fn Papers.pass(p: Papers) -> realm.Pass {
+    if p.guest { return .Guest { name: p.name.clone() } }
+    let seed: [u8; 32] = [0u8; 32]
+    for k in 0..32u64 { seed[k] = (p.secret[k / 8] >> (k % 8 * 8) & 255).to_u8() }
+    .Key { seed, name: p.name.clone() }
+}
+pub fn Papers.text(p: Papers) -> str { "secret ${p.secret[0]} ${p.secret[1]} ${p.secret[2]} ${p.secret[3]}\nknown ${if p.known { 1u32 } else { 0 }}\nguest ${if p.guest { 1u32 } else { 0 }}\nfigure ${p.figure}\ndyes ${p.dyes[0]} ${p.dyes[1]} ${p.dyes[2]}\nname ${p.name}\n" }
+/// As long as a name may be; what may be in it, the realm says.
+fn short(name: str) -> str { if name.len() > 60 { name[0..name.floor_char_boundary(60)].clone() } else { name.clone() } }
 pub fn Papers.read(text: str) -> Papers {
     let p = Papers {}
     for line in text.lines() {
         let w = line.split(" ")
-        if w[0] == "name" && line.len() > 5 { p.name = market_rules.tidy_name(line[5..]) }
+        if w[0] == "name" && line.len() > 5 { p.name = short(line[5..].trim()) }
         let v = [std.num.parse_u64(q) ?? 0 for q in w]
-        if w[0] == "key" && v.len() == 3 { p.key = [v[1], v[2]] }
+        if w[0] == "secret" && v.len() == 5 { p.secret = [v[1], v[2], v[3], v[4]] }
+        if w[0] == "known" && v.len() == 2 { p.known = v[1] == 1 }
+        if w[0] == "guest" && v.len() == 2 { p.guest = v[1] == 1 }
         if w[0] == "figure" && v.len() == 2 { p.figure = (v[1] % market_rules.FIGURES.to_u64()).to_u8() }
         if w[0] == "dyes" && v.len() == 4 { p.dyes = [(v[1] % 18).to_u8(), (v[2] % 18).to_u8(), (v[3] % 18).to_u8()] }
     }
@@ -71,6 +81,8 @@ pub struct Hud {
     pub papers: Papers
     /// The line for words is open, or the list of ready ones.
     pub talking: bool = false
+    /// There is a server to go to.
+    pub shared: bool = false
     pub quick: bool = false
     line: str = ""
     /// Has carried, sold, lit: hints go once they are understood.
@@ -109,7 +121,7 @@ pub fn Hud.new(move papers: Papers, move settings: ui.Settings, mut problems: Ve
     Hud { ui: move u, paint: ui.Painter.new(), settings, papers }
 }
 /// Whether keys and mouse belong to a window and not to the figure.
-pub fn Hud.busy(h: Hud, n: News) -> bool { h.page != .Play || h.talking || h.quick || n.table.open }
+pub fn Hud.busy(h: Hud, n: News) -> bool { h.page != .Play || h.talking || h.quick || n.table.opened }
 
 pub fn Hud.frame(mut h: Hud, i: app.Input, pad: ui.Pad, w: u32, hh: u32, dt: f32, n: News, s: Scenery, crowd: Crowd, eye: Lookout) -> Wish {
     let q = Wish {}
@@ -156,7 +168,15 @@ fn Hud.arrive(mut h: Hud, mut q: Wish) {
     h.ui.title("Lampwick")
     h.ui.small("A market town by the sea, on market evening")
     h.ui.space(4.0)
-    if h.ui.field("Your name", mut h.papers.name, "Your name") { q.enter = true }
+    // Of the shared market only: the town in this program knows nobody by name.
+    if h.shared && h.papers.known && !h.papers.guest { h.ui.heading(h.papers.name) } else {
+        if h.ui.field("Your name", mut h.papers.name, "Your name") { q.enter = true }
+        h.papers.name = short(h.papers.name)
+    }
+    if h.shared {
+        let _ = h.ui.toggle("Come as a guest", mut h.papers.guest)
+        if h.papers.guest { h.ui.small("What a guest earns stays at the market when they go.") }
+    }
     let figure = h.papers.figure.to_u64()
     if h.ui.choice("Figure", FIGURE_NAMES, mut figure) { h.papers.figure = figure.to_u8() }
     for part in 0..3u64 {
@@ -202,7 +222,8 @@ fn Hud.play(mut h: Hud, i: app.Input, n: News, s: Scenery, mut q: Wish) {
     if h.ui.icon_button("menu", .Gear) { h.page = .Pause }
     h.ui.close()
     h.bell(n, s)
-    if n.table.open { return h.trade(n, mut q) }
+    if n.table.opened { return h.trade(n, mut q) }
+    if n.table.open { h.question(n, mut q) }
     if h.talking { return h.speak(mut q) }
     if h.quick { return h.choose(mut q) }
     // What can be done here.
@@ -294,6 +315,23 @@ fn Hud.choose(mut h: Hud, mut q: Wish) {
     if h.ui.button_as("Close", ui.Button { tone: .Quiet }) || h.ui.back { h.quick = false }
     h.ui.close()
 }
+/// Somebody asks to trade, or is asked. It stands at the side while one walks on, and keys answer it: whoever asks cannot take the
+/// mouse or the screen away from anybody.
+fn Hud.question(mut h: Hud, n: News, mut q: Wish) {
+    let t = n.table
+    h.ui.open("question", ui.Area { anchor: if h.ui.narrow() { .Top } else { .Right }, dx: if h.ui.narrow() { 0.0 } else { 26.0 }, dy: if h.ui.narrow() { 84.0 } else { 0.0 }, gap: 8.0, pad: 14.0, look: .Panel, max_w: 320.0 })
+    h.ui.label(if t.mine { "You have asked ${n.name(t.other)} to trade." } else { "${n.name(t.other)} would like to trade with you." })
+    h.ui.row(12.0)
+    if h.ui.touch {
+        if !t.mine && h.ui.button_as("Let us see", ui.Button { tone: .Accent }) { q.trade = .Some(market_rules.trade_mail(0, t.other, false, false)) }
+        if h.ui.button_as(if t.mine { "Never mind" } else { "No, thank you" }, ui.Button { tone: .Quiet }) { q.trade = .Some(market_rules.trade_mail(3, 0, false, false)) }
+    } else {
+        if !t.mine { h.ui.prompt("T", "Let us see") }
+        h.ui.prompt("N", if t.mine { "Never mind" } else { "No, thank you" })
+    }
+    h.ui.close()
+    h.ui.close()
+}
 /// The table between two people. What is said here is only a wish: the market moves things when both have agreed to the same round.
 fn Hud.trade(mut h: Hud, n: News, mut q: Wish) {
     let t = n.table
@@ -302,20 +340,6 @@ fn Hud.trade(mut h: Hud, n: News, mut q: Wish) {
     h.ui.heading(name)
     let you = t.you
     let mine = market_rules.Offer { coins: you.coins, goods: you.goods, lamp: you.lamp }
-    if !t.opened {
-        if t.mine {
-            h.ui.text("You have asked to trade.")
-            if h.ui.button_as("Never mind", ui.Button { tone: .Quiet }) { q.trade = .Some(market_rules.trade_mail(3, 0, false, false)) }
-        } else {
-            h.ui.text("would like to trade with you.")
-            h.ui.row(12.0)
-            if h.ui.button_as("Let us see", ui.Button { tone: .Accent }) { q.trade = .Some(market_rules.trade_mail(0, t.other, false, false)) }
-            if h.ui.button_as("No, thank you", ui.Button { tone: .Quiet }) { q.trade = .Some(market_rules.trade_mail(3, 0, false, false)) }
-            h.ui.close()
-        }
-        h.ui.close()
-        return
-    }
     h.ui.small("You give")
     let next = mine
     h.ui.row(8.0)
@@ -442,6 +466,7 @@ pub fn Hud.toast(mut h: Hud, note: market_rules.Note, k: u32) {
         .Asked => ("Somebody would like to trade", .User, .Accent)
         .Gift => ("${k} coins for luck", .Coin, .Good)
         .Slow => ("One thing at a time", .Clock, .Warn)
+        .Enough => ("They would rather not trade just now", .User, .Warn)
         .Refused => ("They deal in ${if k < 5 { market_rules.GOODS[k.to_u64()] } else { "other things" }} here", .Info, .Warn)
     }
     h.ui.toast(t.0, t.1, t.2)
