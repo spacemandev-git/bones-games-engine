@@ -1,0 +1,15 @@
+#!/bin/sh
+# Stands in for wasm-ld and links a game whose par.chunks runs on several threads: see docs/WEB_THREADS.md.
+set -eu
+here=$(cd "$(dirname "$0")" && pwd); d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
+n=$#; while [ $n -gt 0 ]; do a=$1; shift; n=$((n - 1)); case $a in
+  --strip-all) ;; # threads.mjs needs the names of functions, and drops them
+  @*) node "$here/wasm/threads.mjs" before "${a#@}" "$d"; set -- "$@" "@$d/list" ;;
+  *) set -- "$@" "$a" ;;
+esac; done
+[ -f "$d/list" ] || { echo "threads: Blood calls the linker in another way" >&2; exit 1; }
+for f in malloc calloc realloc posix_memalign free blood_alloc blood_free __blood_cell_alloc __blood_cell_free __blood_schedule_drop __blood_schedule_clone __blood_arena_foreign_exit; do set -- "$@" "--wrap=$f"; done
+for f in __stack_pointer __wasm_init_tls __tls_size __tls_align; do set -- "$@" "--export=$f"; done
+# A cache of its own: the linker's own key does not see that the bitcode has changed.
+"${BONES_WASM_LD:-wasm-ld}" "$@" "$here/wasm/threads.o" --mllvm=-mattr=+atomics --extra-features=mutable-globals --thinlto-cache-dir="$here/../build/web/threads-cache" \
+  --shared-memory --import-memory --max-memory=4294967296 --allow-undefined-file="$BONES_IMPORTS"
