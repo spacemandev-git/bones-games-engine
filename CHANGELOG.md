@@ -9,6 +9,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 ## [Unreleased]
 
 ### Added
+- `cast`: townspeople from one number. `cast.folk(7)`, `cast.folk_of("baker", 7)` or the name `baker-7` anywhere a character is asked for (`npc who=baker-7`): 18 trades, four ages, five builds, clothes, hats and tools, light enough for crowds (9,000, 1,500 and 400 triangles, 32 to 35 joints). `cast.Throng` lets them walk through streets, stand and talk. The village, `town_demo`, `start_third` and the crowd of `anim_demo` are peopled with them, and `games/crowd_view` shows them.
 - `geo.Mesh.firm`: a skinned mesh that keeps its thickness at bent elbows and twisted wrists. Characters of `cast` use it.
 - `cast`: hands with five separate fingers and a jointed thumb, shaped by one word in a move (`hand_r fist`, `relaxed`, `point`, `spread`, `grasp`, `thumb_up`) or by `anim.shape_hand`; joints that spread the turn of forearms, shoulders and thighs by themselves; sockets with fixed names for gear (`Actor.joint("grip_r")`, `"on_back"`); `body heads=7.3 waist= shoulders=`. Old joint names, moves and recipes keep working; whoever turned `fingers_l`, `curl_l` and `thumb_l` by hand calls `shape_hand` instead.
 - `cast`: hair looks like hair: it covers the whole head at every distance, falls in fine strands from a parting and shines along them. All ready characters have it, and beards, fur and the knight's plume are made the same way. `hair cut=curtain`, `side`, `crop`, `chin`, `layers` or `back` in a recipe picks a haircut, and its numbers make new ones.

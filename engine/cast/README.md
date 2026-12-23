@@ -20,6 +20,33 @@ hero.draw(mut batch, eye)       // between batch.clear() and batch.upload(); pic
 Built over several frames: `let job = cast.begin("ranger", …)?`, each frame `if job.step()? { let c = job.finish()? }`, and
 `job.progress()` for a loading picture. `Actor.share(a)` makes a second one with the same models.
 
+**Townspeople.** One number is a whole person: age, build, height, skin, hair or hat, clothes of a trade, a tool or a bag, colours that
+go together. The same number is the same person on every machine, and neighbouring numbers are dealt from shuffled decks: 24 in a row
+differ in trade, build and colours.
+
+```blood
+let c = cast.folk(7)?                       // anybody; cast.make("folk-7", …) and `npc who=folk-7` in a scene file are the same
+let b = cast.folk_of("baker", 7)?           // or "baker-7"; cast.TRADES lists all: baker smith farmer fisher trader guard child herder …
+let p = cast.person(7)                      // who that is: trade, age, woman, build, height, recipe
+let text = cast.townsfolk(7)                // the recipe, to change lines of it and give it to from_text
+
+let street = cast.Throng {}                 // many of them, who walk along lines, stand and talk
+street.fill(mut batch, lines, 4.0, 60, 0)?  // sixty along these lines (Vec<Vec<math.Vec3>>), on streets 4 m wide, from number 0 on
+street.stand(mut batch, "baker-3", stall, yaw)?
+street.tick(eye, dt) { x, z => ground(x, z) }
+street.draw(mut batch, eye)
+```
+
+A person has at most 9,000 triangles near, 1,500 from five body heights away and 400 from thirteen, one draw each at the far levels, and 32
+to 35 joints (`body bones=few`: no twist joints, one row of fingers). What tells people apart survives the far levels: outline, hat, apron,
+what they carry and three or four groups of colour. `games/crowd_view` shows them: `N=24` on steps, `SHOW=street N=60 FAR=20` a crowd,
+`TRADE=smith`, `WHO=smith-3,folk-9`, `LEVEL=2`.
+
+Lines for clothes of your own with `look facet`: `bodice` `sleeves long=0.5` `waistcoat open=0.4` `skirt low=0.2 gap=0.4` `apron bib=yes`
+`surcoat badge=…` `sash` `shawl low=1.1 point=0.1`, `headwear kind=cook|straw|felt|flatcap|beanie|kerchief|hood|kettle|wreath`,
+`bag kind=satchel|sack|basket|wood`, `tool kind=hammer|spear|basket|tray|book|… hand=r` (the arm holds it by itself), `hold hand=l way=hip`,
+`stoop by=20`.
+
 **Recipes.** `cast.recipe("ranger")` is the text: one part a line, `part key=value`. `cast.from_text(name, text, options)`
 builds your own. `Options.without` leaves parts of it out, `Options.extra` adds lines: both together put your own part in the place of one, `cast.colours(name)` lists the colours to
 change. `games/cast_view` takes pictures: `WHO=ranger AT=face|chest|hands|feet TURN=30 MOVE=wave LEVEL=0`;
