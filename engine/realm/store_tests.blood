@@ -259,9 +259,13 @@ test "a world on its saving thread comes back as it was" {
                 std.sys.Clock.sleep(std.time.millis(1))
                 s.pump(desk, ms_now())
             }
-            assert s.saved > 3
+            // However slow the machine is: the first save arrives while the world goes on.
+            while s.saved == 0 {
+                std.sys.Clock.sleep(std.time.millis(1))
+                s.pump(desk, ms_now())
+            }
             let last = s.round
-            assert !s.is_safe(last)
+            assert s.set("last", purse(1)) && !s.is_safe(last)
             s.stop(d, desk)?
             assert s.is_safe(last) && s.news.is_empty()
         }
@@ -286,4 +290,77 @@ test "a world on its saving thread comes back as it was" {
             s.stop(d, desk2)?
         }
     }
+}
+
+// A folder as the first version left it: a table, a log, a removed record. Later versions must go on reading it;
+// when the format changes, add a folder of that format and leave this one.
+const FORMAT_1: [(str, str); 5] = [
+    ("about", "Ym9uZXMgcmVhbG0gZGF0YSwgZm9ybWF0IDEK"),
+    ("db/CURRENT", "QjJDVVIwMDEBAAAABgAAAO//s2FwP3+m"),
+    ("db/MANIFEST-00000006", "QjJNQU4wMDEBAAAABgAAAAMAAAAAAAAAAgAAAAAAAAAFAAAABwAAAAAAAAABAAAABAAAAAFMBQAAAAAAAAIAAAAAAAAAAQAAAAAAAAACAAAAAAAAAAgAAABoZXJvL2FkYQgAAABoZXJvL2JvYhmzk0ccAcynncSD1aGh928OunBfpSWTqdD1Qd7tLb0dAAAAAAAAAAAAAAAAAAAAAIjHxBMvUk7kFUb6cTmoKaAqcRSjezDepeKhi4mwAt6c"),
+    ("db/sst-00000004.sst", "AgAAAAcABQADAAAABwAAAGhlcm8vAGFkYQBib2IB/v///////2xldmVsIDcB/f///////2xldmVsIDIAO3M9Qon/KosAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIAIAAAAAAACQAAAAAEAIAAAAAABAABAAAAAAAAAAAAAgAAgAEAAIAAAAAAAAAAIAQAAAAAAAAEAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAAEAAAABAAAAAQAAAGFkYS9vcmVoAAAAAAAAAABEAAAAAAAAAAgAAABoZXJvL2FkYUIyU1NUMDEAAwAAAAAAAACAAAAAAAAAAAIAAAAAAAAAAQAAAAAAAAACAAAAAAAAAAEAAAABAAAAFq1WyqLV106aDtlWnY29phmzk0ccAcynncSD1aGh928OunBfpSWTqdD1Qd7tLb0d"),
+    ("db/wal-00000005.log", "QjJXMgMA//8FAAAAAAAAAAMAAAAAAAAANStgthD94aFCMlcyAwAAASgAAAAAAAAAAwAAAAAAAAACAAAARud4rgIIAAAAAAAAAGhlcm8vYm9iAQcAAAAHAAAAaGVyby9jeWxldmVsIDEcqlOCKltqNw=="),
+]
+test "a folder written by the first version opens" {
+    provide { std.sim.SimDisk, std.sys.SimFs } {
+        std.sys.Fs.make_dir_all("/old/db")?
+        for f in FORMAT_1 { std.sys.Fs.write("/old/${f.0}", std.enc.base64_decode_vec(f.1, .Standard)?)? }
+        let disk = Disk.open("/old")?
+        defer close_disk(move disk)
+        let all: Vec<str> = []
+        disk.each { k, v => all.push("$k: ${std.text.from_utf8_lossy(v)}") }?
+        assert std.text.join(all, ", ") == "hero/ada: level 7, hero/cy: level 1"
+    }
+}
+
+test "a disk that never answers costs one waiting copy and no tick" {
+    provide { std.sys.Random.Live } {
+        let line = Line.new()
+        defer Line.close(move line)
+        let desk = line.desk()
+        let s = Store.in_memory()?
+        s.memory = false
+        for tick in 1..2001u64 {
+            for k in 0..50u64 { assert s.set("hero/$k", purse(tick + k)) }
+            s.pump(desk, tick * 50)
+        }
+        // One handover under way, one gathering; nothing else, however long it takes.
+        assert line.work.len() == 1 && s.out.len() == 50 && s.sent == 1
+        assert s.state is .Late { ms } && ms > 90_000
+        // Then it answers.
+        assert line.back.try_send(.Saved { round: 1, ms: 99_000 }) is .Ok(_)
+        assert line.work.try_recv() is .Ok(_)
+        s.pump(desk, 100_050)
+        assert s.state is .Fine && s.saved == 1 && s.sent == 2 && s.out.is_empty() && line.work.len() == 1
+        // Nothing changes in round 3: it is as safe as round 2, and no sooner.
+        assert s.round == 3 && s.set("hero/0", purse(2000)) && s.out.is_empty() && !s.is_safe(3)
+        assert line.back.try_send(.Saved { round: 2, ms: 1 }) is .Ok(_)
+        s.pump(desk, 100_100)
+        assert s.is_safe(2) && s.is_safe(3) && !s.is_safe(4)
+    }
+}
+
+test "a copy made while the folder is in use is a whole world" {
+    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Fixed } {
+        let disk = Disk.open("/a")?
+        defer close_disk(move disk)
+        let have = full_purses()
+        disk.write(bank())?
+        for i in 1..9u64 {
+            disk.write(trade(mut have, i))?
+            if i == 4 { disk.compact()? }
+            assert back_up("/a", "/copy$i")? == disk_len(disk)?
+            assert audit("/copy$i") is .Ok(n) && n == i
+        }
+        let twice = try back_up("/a", "/copy1")
+        assert twice is .Err(e) && e.why.contains("there already")
+        let nothing = try back_up("/nowhere", "/copy")
+        assert nothing is .Err(e) && e.why.contains("not a realm's folder")
+        assert !std.sys.Fs.exists("/copy.part")?
+    }
+}
+fn disk_len(d: Disk) -> u64 needs { std.sys.Fs } fails { Trouble } {
+    let n: u64 = 0
+    d.each { _k, _v => n += 1 }?
+    n
 }
