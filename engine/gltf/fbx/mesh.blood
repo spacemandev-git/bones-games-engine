@@ -1,0 +1,359 @@
+namespace gltf.fbx
+
+/// Numbers that belong to corners, points or faces, straight or by way of a second list.
+struct Layer { by: By = By.No, idx: Vec<i64> = [], data: Vec<f32> = [], width: u64 = 1 }
+@derive(Copy, Eq) enum By { No, Corner, Point, Face, All, Edge }
+fn Scene.layer(s: Scene, rec: u32, data: str, index: str, width: u64, mut r: gltf.Reader) -> Layer fails { gltf.Error } {
+    if rec == 0 { return Layer {} }
+    let how = s.t.word(s.t.child(rec, "MappingInformationType"))
+    let l = Layer { width }
+    l.by = if how == "ByPolygonVertex" { .Corner } else if how == "ByVertice" || how == "ByVertex" { .Point } else if how == "ByPolygon" { .Face } else if how == "AllSame" { .All } else if how == "ByEdge" { .Edge } else { .No }
+    if l.by == By.No {
+        r.warn("${s.t.name(rec)} is laid out as \"$how\", which is not read; it was left out")
+        return l
+    }
+    l.data = s.t.f32s(s.t.child(rec, data), mut r)?
+    if s.t.word(s.t.child(rec, "ReferenceInformationType")) != "Direct" { l.idx = s.t.i64s(s.t.child(rec, index), mut r)? }
+    l
+}
+/// Which entry of the data a corner has.
+@inline fn Layer.at(l: Layer, corner: u64, point: u64, face: u64) -> Option<u64> {
+    let k = match l.by { .Corner => corner, .Point => point, .Face => face, .All => 0u64, _ => return .None }
+    if l.idx.len() > 0 {
+        if k >= l.idx.len() || l.idx[k] < 0 { return .None }
+        k = l.idx[k].to_u64()
+    }
+    if k < l.data.len() / l.width { .Some(k) } else { .None }
+}
+
+/// What a mesh is made with besides its own numbers.
+struct Making {
+    /// From the points of the file to ours.
+    into: M
+    /// Materials of the model, by slot.
+    mats: Vec<u32>
+    /// Four joints and weights for each point, or nothing.
+    joints: Vec<u32> = []
+    weights: Vec<f32> = []
+    /// For each slot what the texture coordinates are multiplied by and what is added.
+    place: Vec<[f32; 4]> = []
+    /// Name of the texture coordinates to take, or "" for the first.
+    uv: str = ""
+}
+/// The meshes that one of the file became, one for each material, and the point behind each of their corners.
+struct Made { first: u64, of: Vec<Vec<u32>>, points: u64 }
+/// Steps that cutting polygons and other searches may still take: a hostile file could ask for years.
+struct Work { left: u64 = 50_000_000 }
+
+/// Turns the geometry in node `rec` into meshes, one for each material it uses.
+fn Scene.build(s: Scene, rec: u32, name: str, k: Making, mut m: geo.Model, mut r: gltf.Reader, mut w: Work) -> Made fails { gltf.Error } {
+    let out = Made { first: m.meshes.len(), of: [], points: 0 }
+    let (before, kept) = (r.budget, 0u64)
+    let raw = s.t.f32s(s.t.child(rec, "Vertices"), mut r)?
+    let n = raw.len() / 3
+    out.points = n
+    let ring = s.t.i64s(s.t.child(rec, "PolygonVertexIndex"), mut r)?
+    if n == 0 || ring.len() == 0 { return out }
+    if w.left < ring.len() * 4 { fail bad("the FBX shows the mesh \"$name\" so often that reading it would take minutes") }
+    w.left -= ring.len() * 4
+    if n > 0xFFFFFFF0 || ring.len() > 0xFFFFFFF0 { fail bad("mesh \"$name\" is too large") }
+    r.charge(n * 12)?
+    let p: Vec<math.Vec3> = Vec.filled(n, math.Vec3.ZERO)
+    for i in 0..n {
+        let v = k.into.point(V { x: raw[i * 3].to_f64(), y: raw[i * 3 + 1].to_f64(), z: raw[i * 3 + 2].to_f64() }).small()
+        if !v.is_finite() { fail bad("mesh \"$name\" has a point that is not finite") }
+        p[i] = v
+    }
+    // Faces: a negative number ends each. Faces that name a missing point are left out.
+    let faces: Vec<u32> = [0]
+    let broken = false
+    for i in 0..ring.len() {
+        let last = ring[i] < 0
+        let v = if last { -(ring[i] + 1) } else { ring[i] }
+        if v >= n.to_i64() {
+            v = -1
+            broken = true
+        }
+        ring[i] = v
+        if last || i + 1 == ring.len() {
+            if faces.len() % 1024 == 0 { r.charge(4096)? }
+            faces.push(i.to_u32() + 1)
+        }
+    }
+    if broken { r.warn("mesh \"$name\" has faces with points that do not exist; they were left out") }
+    let count = faces.len() - 1
+    let mirrored = k.into.size() < 0.0
+    let skew = k.into.cofactor()
+    let nrm = s.layer(s.t.child(rec, "LayerElementNormal"), "Normals", "NormalsIndex", 3, mut r)?
+    if nrm.data.len() < 3 {
+        let smooth = s.layer(s.t.child(rec, "LayerElementSmoothing"), "Smoothing", "", 1, mut r)?
+        nrm = Layer { by: .Corner, width: 3, data: normals(p, ring, faces, smooth, mirrored, mut r)? }
+        skew = SAME
+    }
+    let uv = s.layer(s.uv_layer(rec, k.uv), "UV", "UVIndex", 2, mut r)?
+    let tint = s.layer(s.t.child(rec, "LayerElementColor"), "Colors", "ColorIndex", 4, mut r)?
+    // Faces by material.
+    let slots = std.num.max(k.mats.len(), 1)
+    let which = s.layer(s.t.child(rec, "LayerElementMaterial"), "Materials", "", 1, mut r)?
+    r.charge(count * 8 + slots * 8 + n * 12)?
+    let slot: Vec<u32> = Vec.filled(count, 0u32)
+    let start: Vec<u64> = Vec.filled(slots + 2, 0u64)
+    for f in 0..count {
+        let q = if which.at(faces[f].to_u64(), 0, f) is .Some(i) { which.data[i] } else { 0.0f32 }
+        slot[f] = if q > 0.0 { std.num.min(q.to_u64(), slots - 1).to_u32() } else { 0 }
+        start[slot[f].to_u64() + 2] += 1
+    }
+    for i in 2..slots + 2 { start[i] += start[i - 1] }
+    let order: Vec<u32> = Vec.filled(count, 0u32)
+    for f in 0..count {
+        let i = slot[f].to_u64() + 1
+        order[start[i]] = f.to_u32()
+        start[i] += 1
+    }
+    let head: Vec<u32> = Vec.filled(n, NOBODY)
+    let stamp: Vec<u32> = Vec.filled(n, NOBODY)
+    let cut = Cut {}
+    let me: Vec<u32> = []
+    for q in 0..slots {
+        let (from, to) = (start[q], start[q + 1])
+        if from == to { continue }
+        let corners: u64 = 0
+        for i in from..to { corners += (faces[order[i].to_u64() + 1] - faces[order[i].to_u64()]).to_u64() }
+        let size = corners * (8 + 32 + 12 + if tint.data.len() > 0 { 16 } else { 0 } + if k.joints.len() > 0 { 32 } else { 0 })
+        r.charge(size)?
+        kept += size
+        let g = geo.Mesh { name: name.clone(), material: if q < k.mats.len() { k.mats[q] } else { 0 }, pos: Vec.with_capacity(corners * 3), nrm: Vec.with_capacity(corners * 3), idx: Vec.with_capacity(corners * 3) }
+        let of: Vec<u32> = Vec.with_capacity(corners)
+        let chain: Vec<u32> = Vec.with_capacity(corners)
+        if uv.data.len() > 0 { g.uv = Vec.with_capacity(corners * 2) }
+        if tint.data.len() > 0 { g.color = Vec.with_capacity(corners * 4) }
+        for i in from..to {
+            let f = order[i].to_u64()
+            let (a, b) = (faces[f].to_u64(), faces[f + 1].to_u64())
+            if b - a < 3 { continue }
+            let whole = true
+            for c in a..b { if ring[c] < 0 { whole = false } }
+            if !whole { continue }
+            me.clear()
+            for c in a..b {
+                let v = ring[c].to_u64()
+                let d = V {}
+                if nrm.at(c, v, f) is .Some(x) { d = skew.turn(V { x: nrm.data[x * 3].to_f64(), y: nrm.data[x * 3 + 1].to_f64(), z: nrm.data[x * 3 + 2].to_f64() }).unit() }
+                let e = d.small()
+                if !(e.length_sq() > 0.5) { e = flat(p, ring[a..b], mirrored) }
+                let (tu, tv) = if uv.at(c, v, f) is .Some(x) { (fine(uv.data[x * 2], 0.0), 1.0 - fine(uv.data[x * 2 + 1], 1.0)) } else { (0.0f32, 0.0f32) }
+                if q < k.place.len() {
+                    tu = tu * k.place[q][0] + k.place[q][2]
+                    tv = 1.0 - ((1.0 - tv) * k.place[q][1] + k.place[q][3])
+                }
+                let col: [f32; 4] = [1.0, 1.0, 1.0, 1.0]
+                if tint.data.len() > 0 && tint.at(c, v, f) is .Some(x) { for h in 0..4u64 { col[h] = fine(tint.data[x * 4 + h], 1.0) } }
+                // The same corner as one before it? A point has few, and past 64 nobody looks.
+                let at = if stamp[v] == q.to_u32() { head[v] } else { NOBODY }
+                let tries: u32 = 0
+                while at != NOBODY {
+                    let o = at.to_u64()
+                    if g.nrm[o * 3] == e.x && g.nrm[o * 3 + 1] == e.y && g.nrm[o * 3 + 2] == e.z && (g.uv.len() == 0 || g.uv[o * 2] == tu && g.uv[o * 2 + 1] == tv) && (g.color.len() == 0 || g.color[o * 4] == col[0] && g.color[o * 4 + 1] == col[1] && g.color[o * 4 + 2] == col[2] && g.color[o * 4 + 3] == col[3]) { break }
+                    tries += 1
+                    at = if tries < 64 { chain[o] } else { NOBODY }
+                }
+                if at == NOBODY {
+                    at = of.len().to_u32()
+                    of.push(v.to_u32())
+                    chain.push(if stamp[v] == q.to_u32() { head[v] } else { NOBODY })
+                    head[v] = at
+                    stamp[v] = q.to_u32()
+                    let x = p[v]
+                    for h in [x.x, x.y, x.z] { g.pos.push(h) }
+                    for h in [e.x, e.y, e.z] { g.nrm.push(h) }
+                    if uv.data.len() > 0 {
+                        g.uv.push(tu)
+                        g.uv.push(tv)
+                    }
+                    if tint.data.len() > 0 { for h in col { g.color.push(h) } }
+                }
+                me.push(at)
+            }
+            cut.face(p, ring[a..b], mut w)
+            for t in 0..cut.out.len() / 3 {
+                let (x, y, z) = (me[cut.out[t * 3].to_u64()], me[cut.out[t * 3 + 1].to_u64()], me[cut.out[t * 3 + 2].to_u64()])
+                if x == y || y == z || x == z { continue }
+                g.idx.push(x)
+                g.idx.push(if mirrored { z } else { y })
+                g.idx.push(if mirrored { y } else { z })
+            }
+        }
+        if g.idx.len() == 0 { continue }
+        if k.joints.len() == n * 4 {
+            g.joints = Vec.filled(of.len() * 4, 0u32)
+            g.weights = Vec.filled(of.len() * 4, 0.0f32)
+            for i in 0..of.len() { for h in 0..4u64 {
+                g.joints[i * 4 + h] = k.joints[of[i].to_u64() * 4 + h]
+                g.weights[i * 4 + h] = k.weights[of[i].to_u64() * 4 + h]
+            } }
+        }
+        // Painted colours are meant as they look on a screen.
+        for i in 0..g.color.len() { if i % 4 != 3 { g.color[i] = geo.from_srgb(std.f32.max(g.color[i], 0.0)) } }
+        m.meshes.push(g)
+        out.of.push(of)
+    }
+    // What was only needed on the way is free again.
+    r.budget = before - std.num.min(before, kept)
+    if cut.gave_up { r.warn("mesh \"$name\" has polygons with a great many corners; some were cut plainly and may overlap") }
+    out
+}
+@inline fn fine(x: f32, other: f32) -> f32 { if x.is_finite() { x } else { other } }
+/// The texture coordinates called `name`, or the first ones.
+fn Scene.uv_layer(s: Scene, rec: u32, name: str) -> u32 {
+    let c = s.t.recs[rec.to_u64()].child
+    let first: u32 = 0
+    while c != 0 {
+        if s.t.is(c, "LayerElementUV") {
+            if first == 0 { first = c }
+            if name.is_empty() || s.t.word(s.t.child(c, "Name")) == name { return c }
+        }
+        c = s.t.recs[c.to_u64()].next
+    }
+    first
+}
+/// Twice the area of a polygon along its normal, whatever its shape (Newell).
+fn area(p: [math.Vec3], ring: [i64]) -> math.Vec3 {
+    let n = math.Vec3.ZERO
+    let o = p[ring[0].to_u64()]
+    for i in 1..ring.len() - 1 { n = n.add(p[ring[i].to_u64()].sub(o).cross(p[ring[i + 1].to_u64()].sub(o))) }
+    n
+}
+fn flat(p: [math.Vec3], ring: [i64], mirrored: bool) -> math.Vec3 {
+    let n = area(p, ring).normalize_or_zero()
+    if n.length_sq() < 0.5 { math.Vec3.Y } else if mirrored { n.neg() } else { n }
+}
+/// Normals for every corner of a mesh that brings none: smooth inside a smoothing group, or else across edges flatter than 60 degrees.
+fn normals(p: [math.Vec3], ring: [i64], faces: [u32], smooth: Layer, mirrored: bool, mut r: gltf.Reader) -> Vec<f32> fails { gltf.Error } {
+    let count = faces.len() - 1
+    r.charge(count * 12 + ring.len() * 16 + p.len() * 4)?
+    let face: Vec<math.Vec3> = Vec.filled(count, math.Vec3.ZERO)
+    let start: Vec<u32> = Vec.filled(p.len() + 2, 0u32)
+    for f in 0..count {
+        let (a, b) = (faces[f].to_u64(), faces[f + 1].to_u64())
+        let whole = b - a >= 3
+        for c in a..b { if ring[c] < 0 { whole = false } else { start[ring[c].to_u64() + 2] += 1 } }
+        if whole { face[f] = if mirrored { area(p, ring[a..b]).neg() } else { area(p, ring[a..b]) } }
+    }
+    for i in 2..start.len() { start[i] += start[i - 1] }
+    let near: Vec<u32> = Vec.filled(ring.len(), 0u32)
+    for f in 0..count { for c in faces[f].to_u64()..faces[f + 1].to_u64() { if ring[c] >= 0 {
+        let v = ring[c].to_u64() + 1
+        near[start[v].to_u64()] = f.to_u32()
+        start[v] += 1
+    } } }
+    let groups = smooth.by == By.Face && smooth.data.len() > 0
+    let out: Vec<f32> = Vec.filled(ring.len() * 3, 0.0f32)
+    for f in 0..count {
+        let group = if groups && f < smooth.data.len() { smooth.data[f].to_i64() } else { 0i64 }
+        let mine = face[f].normalize_or_zero()
+        for c in faces[f].to_u64()..faces[f + 1].to_u64() {
+            if ring[c] < 0 { continue }
+            let (a, b) = (start[ring[c].to_u64()].to_u64(), start[ring[c].to_u64() + 1].to_u64())
+            let n = face[f]
+            for i in a..std.num.min(b, a + 256) {
+                let o = near[i].to_u64()
+                if o == f { continue }
+                let joined = if groups { o < smooth.data.len() && (smooth.data[o].to_i64() & group) != 0 } else { face[o].normalize_or_zero().dot(mine) > 0.5 }
+                if joined { n = n.add(face[o]) }
+            }
+            let u = n.normalize_or_zero()
+            out[c * 3] = u.x
+            out[c * 3 + 1] = u.y
+            out[c * 3 + 2] = u.z
+        }
+    }
+    out
+}
+
+/// Cuts polygons into triangles. `out` holds places in the ring.
+struct Cut { out: Vec<u32> = [], x: Vec<f32> = [], y: Vec<f32> = [], next: Vec<u32> = [], back: Vec<u32> = [], gave_up: bool = false }
+fn Cut.tri(mut c: Cut, a: u64, b: u64, d: u64) { for i in [a, b, d] { c.out.push(i.to_u32()) } }
+fn Cut.face(mut c: Cut, p: [math.Vec3], ring: [i64], mut w: Work) {
+    c.out.clear()
+    let n = ring.len()
+    if n == 3 {
+        c.tri(0, 1, 2)
+        return
+    }
+    if n == 4 {
+        let q = [p[ring[0].to_u64()], p[ring[1].to_u64()], p[ring[2].to_u64()], p[ring[3].to_u64()]]
+        let (a, b) = (q[2].sub(q[0]), q[3].sub(q[1]))
+        let up = a.cross(b)
+        // A cut is good when both halves look the same way; of two good ones the shorter wins.
+        let first = std.f32.min(q[1].sub(q[0]).cross(a).dot(up), a.cross(q[3].sub(q[0])).dot(up))
+        let second = std.f32.min(b.cross(q[2].sub(q[1])).neg().dot(up), q[0].sub(q[1]).cross(b).neg().dot(up))
+        let over = if first > 0.0 && second > 0.0 { a.length_sq() <= b.length_sq() * 1.02 } else { first >= second }
+        if over {
+            c.tri(0, 1, 2)
+            c.tri(0, 2, 3)
+        } else {
+            c.tri(0, 1, 3)
+            c.tri(1, 2, 3)
+        }
+        return
+    }
+    // Seen along its normal, by the axis it faces most.
+    let up = area(p, ring)
+    let (ax, ay, az) = (up.x.abs(), up.y.abs(), up.z.abs())
+    c.x.clear()
+    c.y.clear()
+    let o = p[ring[0].to_u64()]
+    for i in ring {
+        let v = p[i.to_u64()].sub(o)
+        let (x, y) = if ax >= ay && ax >= az { (v.y, v.z) } else if ay >= az { (v.z, v.x) } else { (v.x, v.y) }
+        c.x.push(x)
+        c.y.push(y)
+    }
+    if (if ax >= ay && ax >= az { up.x } else if ay >= az { up.y } else { up.z }) < 0.0 { for i in 0..n { c.x[i] = -c.x[i] } }
+    let round = true
+    for i in 0..n { if c.side(i, (i + 1) % n, (i + 2) % n) < 0.0 { round = false } }
+    if round || w.left < n * n {
+        if !round { c.gave_up = true }
+        for i in 1..n - 1 { c.tri(0, i, i + 1) }
+        return
+    }
+    c.next = [((i + 1) % n).to_u32() for i in 0..n]
+    c.back = [((i + n - 1) % n).to_u32() for i in 0..n]
+    let (left, at, missed) = (n, 0u64, 0u64)
+    while left > 3 && missed < left && w.left > left {
+        let (a, b) = (c.back[at].to_u64(), c.next[at].to_u64())
+        if c.is_ear(a, at, b, mut w) {
+            c.tri(a, at, b)
+            c.next[a] = b.to_u32()
+            c.back[b] = a.to_u32()
+            left -= 1
+            missed = 0
+            // On from the corner after the next, so that the triangles do not all meet in one point.
+            at = c.next[b].to_u64()
+        } else {
+            missed += 1
+            at = b
+        }
+    }
+    if left > 3 && w.left <= left { c.gave_up = true }
+    // What is left is a triangle, or crosses itself.
+    let far = c.next[at].to_u64()
+    for _i in 0..left - 2 {
+        let b = c.next[far].to_u64()
+        c.tri(at, far, b)
+        far = b
+    }
+}
+/// Twice the area of a triangle of the flat picture; above zero when it turns left.
+@inline fn Cut.side(c: Cut, a: u64, b: u64, d: u64) -> f32 { (c.x[b] - c.x[a]) * (c.y[d] - c.y[a]) - (c.y[b] - c.y[a]) * (c.x[d] - c.x[a]) }
+fn Cut.is_ear(c: Cut, a: u64, b: u64, d: u64, mut w: Work) -> bool {
+    if !(c.side(a, b, d) > 0.0) { return false }
+    let i = c.next[d].to_u64()
+    while i != a {
+        w.left -= std.num.min(w.left, 1)
+        let same = c.x[i] == c.x[a] && c.y[i] == c.y[a] || c.x[i] == c.x[b] && c.y[i] == c.y[b] || c.x[i] == c.x[d] && c.y[i] == c.y[d]
+        if !same && c.side(a, b, i) >= 0.0 && c.side(b, d, i) >= 0.0 && c.side(d, a, i) >= 0.0 { return false }
+        i = c.next[i].to_u64()
+    }
+    true
+}
