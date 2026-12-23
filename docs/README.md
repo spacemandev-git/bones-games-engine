@@ -28,6 +28,7 @@ You talk to a coding agent, and it does the work? Give it the [skill](../skills/
 | `engine/NAME/README.md` | one for each package: what it does, an example, numbers, limits. The [list](../README.md#packages) |
 | `tools/bones docs gfx.Batch` | exact signatures; `tools/bones docs shadows` searches everything |
 | Characters | `tools/bones guide characters`, and the package [cast](../engine/cast/README.md): people and other figures, ready or your own |
+| [Controllers](CONTROLLERS.md) | gamepads: signs, feel, shakes, motion, unknown devices, what works natively and in browsers, and what was not tried yet |
 | [Grafts](GRAFTS.md) | mods for finished games: writing one, and opening your game to them. Nobody independent has checked their box yet: switch on only grafts from authors you trust |
 | [Organs](ORGANS.md) | modules that extend the engine: adding, writing and publishing one. They are code in your game: add only organs from authors you trust |
 | [World data](WORLD_DATA.md) | every file, field and unit of a recording, and [a reader](world_data.py) in one Python file |

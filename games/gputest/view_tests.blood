@@ -1,0 +1,386 @@
+namespace gputest
+
+const WIDE: u32 = 192
+fn spot(px: [u8], x: u32, y: u32) -> Rgb {
+    let o = ((y * WIDE + x) * 4).to_u64()
+    Rgb { r: px[o].to_i32(), g: px[o + 1].to_i32(), b: px[o + 2].to_i32() }
+}
+fn is_red(c: Rgb) -> bool { c.r > c.b + 80 }
+fn is_blue(c: Rgb) -> bool { c.b > c.r + 80 }
+/// A kit in a window of 192 x 96 for up to `n` players, with a lit box or two.
+fn party(n: u32, sky: bool) -> (kit.Kit, u32, u32) needs { rhi.Host, rhi.Plat } {
+    assert rhi.Plat.open("test", WIDE, SIDE, 1) == 0
+    let k = kit.Kit.open(kit.KitDesc { title: "views", sky, players: n })
+    k.menu = .Play
+    k.split.slide = 0.0
+    k.frame.post = gfx.Post.STILL
+    let red = k.batch.add_mesh(geo.box(math.Vec3.ONE), glowing(math.Vec3.new(1.0, 0.0, 0.0)))
+    let blue = k.batch.add_mesh(geo.box(math.Vec3.ONE), glowing(math.Vec3.new(0.0, 0.0, 1.0)))
+    k.view = seq.View { eye: math.Vec3.new(0.0, 0.0, 4.0) }
+    (k, red, blue)
+}
+/// Some frames of a red box at the origin and a blue one far to its right, each where a player looks.
+fn boxes(mut k: kit.Kit, red: u32, blue: u32, frames: u32) -> Vec<u8> needs { rhi.Host, rhi.Plat } {
+    for _ in 0..frames {
+        for p in k.players() {
+            k.turn_to(p)
+            let x = p.to_f32() * 40.0
+            k.view = seq.View { eye: math.Vec3.new(x, 0.0, 4.0) }
+        }
+        k.batch.clear()
+        k.ui.begin(k.app.input, ui.Pad.new(), k.app.w, k.app.h, 0.0)
+        k.batch.push(red, at(0.0, 0.0, 0.0))
+        k.batch.push(blue, at(40.0, 0.0, 0.0))
+        k.show()
+    }
+    rhi.read_pixels(rhi.SCREEN, WIDE, SIDE, true)
+}
+test "views: one player in a game for four sees to the bit what a game for one shows" {
+    provide { rhi.Host, rhi.Plat } {
+        let seen: Vec<Vec<u8>> = []
+        for n in [1u32, 4] {
+            let (k, red, blue) = party(n, true)
+            seen.push(boxes(mut k, red, blue, 4))
+            assert rhi.take_error() == ""
+        }
+        assert seen[0] == seen[1]
+    }
+}
+test "views: players come and go while the game runs, and the window is turned" {
+    provide { rhi.Host, rhi.Plat } {
+        let (k, red, blue) = party(4, true)
+        let alone = boxes(mut k, red, blue, 3)
+        assert is_red(spot(alone, WIDE / 2, SIDE / 2))
+        assert k.join(.RightKeys) == .Some(1) && k.players() == [0u64, 1]
+        // The display of whoever joins has its place at once, not a frame later.
+        assert k.drawing() && k.area(1).0 > 90.0
+        // Side by side: the red box on the left, the blue one on the right, and a line between.
+        let two = boxes(mut k, red, blue, 3)
+        assert is_red(spot(two, WIDE / 4, SIDE / 2)) && is_blue(spot(two, WIDE * 3 / 4, SIDE / 2))
+        assert spot(two, WIDE / 2, SIDE / 2).r < 60
+        assert k.area(1).0 > 90.0
+        // Quarters. The third and fourth look at nothing.
+        assert k.join(.Pad(0)) == .Some(2) && k.join(.Pad(1)) == .Some(3) && k.join(.Pad(2)).is_none()
+        let four = boxes(mut k, red, blue, 3)
+        assert is_red(spot(four, WIDE / 4, SIDE / 4)) && is_blue(spot(four, WIDE * 3 / 4, SIDE / 4))
+        assert !is_red(spot(four, WIDE / 4, SIDE * 3 / 4)) && !is_blue(spot(four, WIDE * 3 / 4, SIDE * 3 / 4))
+        k.leave(2)
+        k.leave(3)
+        // Held upright, one stands above the other.
+        k.app.w = 60
+        let stacked = boxes(mut k, red, blue, 3)
+        assert is_red(spot(stacked, WIDE / 2, SIDE / 4)) && is_blue(spot(stacked, WIDE / 2, SIDE * 3 / 4))
+        assert k.area(1).0 == 0.0 && k.area(1).1 > 40.0
+        k.app.w = WIDE
+        // The first may leave as well; whoever stays has the whole window.
+        k.leave(0)
+        assert k.players() == [1u64]
+        assert is_blue(spot(boxes(mut k, red, blue, 3), WIDE / 2, SIDE / 2))
+        // The last one stays.
+        k.leave(1)
+        assert k.players() == [1u64]
+        assert rhi.take_error() == ""
+    }
+}
+test "views: a mirror shows what stands behind the eye, on its own side, and a monitor what its camera sees" {
+    provide { rhi.Host, rhi.Plat } {
+        let (k, red, blue) = party(1, false)
+        let glass = k.add_camera(kit.CameraDesc { w: 128, h: 128, every: 1 })
+        let face = k.camera_mesh(glass, kit.mirror_face(2.0, 2.0), 1.0)
+        let film = k.add_camera(kit.CameraDesc { w: 64, h: 64, every: 1 })
+        let screen = k.camera_mesh(film, kit.monitor(2.0, 2.0), 1.0)
+        assert k.camera_image(film).is_none()
+        for _ in 0..4 {
+            k.batch.clear()
+            k.ui.begin(k.app.input, ui.Pad.new(), WIDE, SIDE, 0.0)
+            k.batch.push(face, at(-1.2, 0.0, 0.0))
+            k.mirror(glass, math.Vec3.new(-1.2, 0.0, 0.0), math.Vec3.X, math.Vec3.Y)
+            k.batch.push(screen, at(1.2, 0.0, 0.0))
+            k.aim(film, gfx.Camera { eye: math.Vec3.new(40.0, 0.0, 3.0), target: math.Vec3.new(40.0, 0.0, 0.0) })
+            // Behind the eye at z = 4, and to the left: seen by a ray that meets the glass at x = -1.6.
+            k.batch.push(red, math.Mat4.from_scale_rotation_translation(math.Vec3.splat(1.4), math.Quat.IDENTITY, math.Vec3.new(-4.8, 0.0, 8.0)))
+            k.batch.push(blue, at(40.0, 0.0, 0.0))
+            k.show()
+        }
+        let px = rhi.read_pixels(rhi.SCREEN, WIDE, SIDE, true)
+        // Pixels for a place on the plane z = 0.
+        let half = SIDE.to_f32() * 0.5 / (4.0 * (k.view.camera().fov * 0.5).tan())
+        assert spot(px, col(half, -1.6), SIDE / 2).r > spot(px, col(half, -1.6), SIDE / 2).b + 80
+        assert spot(px, col(half, -0.8), SIDE / 2).r < spot(px, col(half, -0.8), SIDE / 2).b + 20
+        assert is_blue(spot(px, col(half, 1.2), SIDE / 2))
+        assert k.camera_image(film).is_some()
+        assert rhi.take_error() == ""
+    }
+}
+test "views: a new part slides in from the edge, and the last picture of whoever leaves stays until it is covered" {
+    provide { rhi.Host, rhi.Plat } {
+        let (k, red, blue) = party(4, false)
+        k.split.slide = 1.0
+        let _ = boxes(mut k, red, blue, 2)
+        let _ = k.join(.RightKeys)
+        k.app.dt = 0.001
+        // Hardly there: the first still has the middle.
+        assert is_red(spot(boxes(mut k, red, blue, 1), WIDE / 2, SIDE / 2))
+        k.app.dt = 0.4
+        assert is_red(spot(boxes(mut k, red, blue, 1), WIDE / 3, SIDE / 2))
+        let two = boxes(mut k, red, blue, 3)
+        assert is_red(spot(two, WIDE / 4, SIDE / 2)) && is_blue(spot(two, WIDE * 3 / 4, SIDE / 2))
+        // The first goes. The second takes its picture along, over the last of the first.
+        k.leave(0)
+        k.app.dt = 0.05
+        let parting = boxes(mut k, red, blue, 1)
+        assert is_red(spot(parting, WIDE / 4, SIDE / 2)) && is_blue(spot(parting, WIDE * 3 / 4, SIDE / 2))
+        k.app.dt = 0.6
+        assert is_blue(spot(boxes(mut k, red, blue, 3), WIDE / 2, SIDE / 2))
+        assert rhi.take_error() == ""
+    }
+}
+/// Mean difference of the two halves of the window, but for the line between them, and how bright the left one is.
+fn two_sides(px: [u8]) -> (f32, f32) {
+    let (d, s, n): (f32, f32, f32) = (0.0, 0.0, 0.0)
+    for y in 0..SIDE { for x in 0..WIDE / 2 - 3 {
+        let (a, b) = (spot(px, x, y), spot(px, x + WIDE / 2 + 1, y))
+        d += ((a.r - b.r).abs() + (a.g - b.g).abs() + (a.b - b.b).abs()).to_f32() / 3.0
+        s += (a.r + a.g + a.b).to_f32() / 3.0
+        n += 1.0
+    } }
+    (d / n, s / n)
+}
+test "views: two players at one place see the same land, woods, grass, sea and sky" {
+    provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
+        let (k, _, _) = party(2, true)
+        let m = kit.land_from("terrain size=512 samples=128 seed=4\nnoise height=16 scale=160\n")
+        let land = kit.Country.new(mut k, m, kit.CountryDesc { grass: 80.0, sea: .Some(water.WaterDesc {}) })
+        let eye = math.Vec3.new(0.0, land.height(0.0, 0.0).max(0.0) + 6.0, 0.0)
+        let _ = k.join(.RightKeys)
+        for i in 0..6u32 {
+            for p in k.players() {
+                k.turn_to(p)
+                k.view = seq.View { eye, rot: math.Quat.from_rotation_y(-0.8).mul(math.Quat.from_rotation_x(-0.15)) }
+            }
+            k.batch.clear()
+            k.ui.begin(k.app.input, ui.Pad.new(), WIDE, SIDE, 0.0)
+            land.tick(i.to_f64() / 60.0)
+            land.show(mut k, [])
+        }
+        let (off, bright) = two_sides(rhi.read_pixels(rhi.SCREEN, WIDE, SIDE, true))
+        app.log("views: halves differ by $off of $bright")
+        assert bright > 20.0 && off < 4.0
+        assert rhi.take_error() == ""
+    }
+}
+fn col(half: f32, x: f32) -> u32 { (WIDE.to_f32() * 0.5 + x * half).to_u32() }
+/// Presses and lets go of a button, 0 is A, on pad `i`.
+fn tap(mut k: kit.Kit, i: u32, button: u32) needs { rhi.Host, rhi.Plat } {
+    for x in [1.0f32, 0.0] {
+        k.app.feed(app.Event { kind: app.EV_PAD_BUTTON, code: i * 256 + button, x })
+        let _ = k.begin()
+    }
+}
+test "views: a gamepad joins with A, one that is unplugged pauses for all, and its player goes on with another" {
+    provide { rhi.Host, rhi.Plat } {
+        let (k, _, _) = party(4, false)
+        tap(mut k, 0, 0)
+        tap(mut k, 5, 6)
+        // The second press of a pad that plays is no player.
+        tap(mut k, 0, 0)
+        assert k.players() == [0u64, 1, 2] && k.menu == .Play
+        assert k.seats[1].hands == .Pad(0) && k.seats[2].hands == .Pad(5)
+        // All gamepads gone.
+        k.app = app.App.open("test", WIDE, SIDE)
+        let _ = k.begin()
+        assert k.menu == .Pause && k.ui.notice.starts_with("Player 2") && k.players().len() == 3
+        tap(mut k, 3, 0)
+        assert k.seats[1].hands == .Pad(3) && k.ui.notice.starts_with("Player 3")
+        tap(mut k, 5, 11)
+        assert k.seats[2].hands == .Pad(5) && k.ui.notice == ""
+        assert rhi.take_error() == ""
+    }
+}
+test "views: pictures on models leave no objects of the card behind, however often they change" {
+    provide { rhi.Host, rhi.Plat } {
+        let (k, _, _) = party(1, false)
+        let one = k.batch.add_live(gfx.face(1.0, 1.0, false), geo.Material {}, 1.0)
+        let maps = [rhi.texture(rhi.TextureDesc { w: 1, h: 1, format: rhi.Format.RGBA8_SRGB, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST }) for _ in 0..20]
+        for m in maps { k.batch.show_live(one, m) }
+        // The lower 20 bits of a number are its place, and places are given again: with a leak the next one lies ever farther.
+        let first = rhi.view(maps[0], rhi.ViewDesc {})
+        for _ in 0..20 { for m in maps { k.batch.show_live(one, m) } }
+        assert (rhi.view(maps[0], rhi.ViewDesc {}).id & 0xfffff) < (first.id & 0xfffff) + 4
+        assert rhi.take_error() == ""
+    }
+}
+/// Holds or lets go Start on pad `pad`, a few frames long.
+fn start_button(mut k: kit.Kit, pad: u32, down: bool) needs { rhi.Host, rhi.Plat } {
+    k.app.feed(app.Event { kind: app.EV_PAD_BUTTON, code: pad * 256 + kit.PAD_START, x: if down { 1.0 } else { 0.0 }, y: 0.0 })
+    for _ in 0..4u32 {
+        assert k.begin()
+        while k.tick() {}
+        k.show()
+    }
+}
+test "Start pauses and plays on, whichever player presses it" {
+    provide { rhi.Host, rhi.Plat } {
+        for n in [1u32, 2] {
+            let (k, _, _) = party(n, false)
+            for i in 0..n { start_button(mut k, i, false) }
+            if n == 2 { assert k.join(.Pad(0)).is_some() && k.players().len() == 2 }
+            for (opens, closes) in [(0u32, 0u32), (0, n - 1), (n - 1, 0), (n - 1, n - 1)] {
+                start_button(mut k, opens, true)
+                // Held on, it neither closes what it opened nor opens what it closed.
+                assert k.menu == .Pause
+                start_button(mut k, opens, false)
+                assert k.menu == .Pause
+                start_button(mut k, closes, true)
+                assert k.menu == .Play
+                start_button(mut k, closes, false)
+                assert k.menu == .Play && k.players().len() == n.to_u64()
+            }
+            assert rhi.take_error() == ""
+        }
+    }
+}
+/// A game with a line for words, as `start_world` has one: Talk opens it, Enter ends it.
+struct Talk { k: kit.Kit, line: str = "", said: str = "", open: bool = false, moved: Vec<f32> = [0.0, 0.0], pressed: u32 = 0, opened: u32 = 0, hands: app.Input }
+fn Talk.new(n: u32) -> Talk needs { rhi.Host, rhi.Plat } {
+    let (k, _, _) = party(n, false)
+    k.menu = .Title
+    k.bind("talk", "Talk", app.KEY_ENTER, kit.PAD_X)
+    k.bind("use", "Use", app.KEY_E, kit.PAD_A)
+    k.ready()
+    k.start()
+    Talk { k, hands: app.Input.new() }
+}
+fn Talk.frame(mut t: Talk) needs { rhi.Host, rhi.Plat } {
+    t.k.reel = .Some(kit.Reel { input: t.hands.clone(), camera: gfx.Camera {}, interface: true })
+    t.hands.clear_edges()
+    assert t.k.begin()
+    while t.k.tick() {
+        for p in t.k.players() {
+            t.k.turn_to(p)
+            let m = t.k.move_stick()
+            t.moved[p] += m.x.abs() + m.y.abs()
+            if t.k.actions.pressed("use") { t.pressed += 1 }
+            if t.k.actions.pressed("talk") {
+                t.opened += 1
+                t.open = true
+            }
+        }
+    }
+    if t.open {
+        let done = t.k.ui.field("words", mut t.line, "Say something")
+        if !t.k.ui.write_last() || done {
+            t.said = std.mem.take(mut t.line)
+            t.open = false
+        }
+    }
+    t.k.show()
+}
+fn Talk.key(mut t: Talk, code: u32, down: bool) { t.hands.apply(app.Event { kind: if down { app.EV_KEY_DOWN } else { app.EV_KEY_UP }, code, x: 0.0, y: 0.0 }) }
+fn Talk.pad(mut t: Talk, code: u32, down: bool) needs { rhi.Host, rhi.Plat } {
+    t.k.app.feed(app.Event { kind: app.EV_PAD_BUTTON, code, x: if down { 1.0 } else { 0.0 }, y: 0.0 })
+    for _ in 0..3u32 { t.frame() }
+}
+/// Holds each key for three frames, as fingers do.
+fn Talk.write(mut t: Talk, words: str) needs { rhi.Host, rhi.Plat } {
+    for c in words.chars() {
+        let n: u32 = c
+        let code = if n == 32 { app.KEY_SPACE } else if n == 48 { 39u32 } else if n < 58 { n - 19 } else if n < 97 { n - 61 } else { n - 93 }
+        t.key(code, true)
+        t.hands.apply(app.Event { kind: app.EV_TEXT, code: n, x: 0.0, y: 0.0 })
+        for _ in 0..3u32 { t.frame() }
+        t.key(code, false)
+        t.frame()
+    }
+}
+fn Talk.tap(mut t: Talk, code: u32) needs { rhi.Host, rhi.Plat } {
+    t.key(code, true)
+    for _ in 0..4u32 { t.frame() }
+    t.key(code, false)
+    for _ in 0..3u32 { t.frame() }
+}
+test "who writes into a field does not steer the game" {
+    provide { rhi.Host, rhi.Plat } {
+        for n in [1u32, 3] {
+            let t = Talk.new(n)
+            t.frame()
+            if n == 3 {
+                // Two at the keyboard, a third with a gamepad.
+                t.moved = [0.0, 0.0, 0.0]
+                assert t.k.join(.RightKeys) == .Some(1)
+                t.pad(0, false)
+                assert t.k.join(.Pad(0)) == .Some(2)
+            }
+            t.write("w")
+            assert t.moved[0] > 1.0 && t.line == "" && t.k.players().len() == n.to_u64()
+            // W is still held when the line opens.
+            t.key(app.KEY_W, true)
+            t.k.app.feed(app.Event { kind: app.EV_PAD_AXIS, code: 1, x: if n == 3 { -1.0 } else { 0.0 }, y: 0.0 })
+            t.frame()
+            t.tap(app.KEY_ENTER)
+            assert t.open && t.k.writing() && !t.k.ui.writes_by_pad()
+            for x in mut t.moved { x = 0.0 }
+            let (pressed, opened) = (t.pressed, t.opened)
+            t.write("Wade Edgar 123 ")
+            t.tap(80)
+            t.tap(app.KEY_BACKSPACE)
+            assert t.line == "Wade Edgar 123" || t.line == "Wade Edgar 12 "
+            assert t.moved[0] == 0.0 && t.moved[1] == 0.0 && t.pressed == pressed && t.opened == opened
+            if n == 3 { assert t.moved[2] > 30.0 && t.k.players().len() == 3 }
+            // The Enter that ends the line does not open it again, however long it is held.
+            t.tap(app.KEY_ENTER)
+            assert !t.open && t.said.starts_with("Wade Edgar 12") && t.opened == opened && !t.k.writing()
+            assert t.k.menu == .Play && t.moved[0] == 0.0
+            t.write("we")
+            assert t.moved[0] > 1.0 && t.pressed == pressed + 1
+            assert rhi.take_error() == ""
+        }
+    }
+}
+test "the gamepad that writes on the screen does not steer, and its Start ends the line without a pause" {
+    provide { rhi.Host, rhi.Plat } {
+        let t = Talk.new(1)
+        t.pad(0, false)
+        t.pad(kit.PAD_X, true)
+        t.pad(kit.PAD_X, false)
+        assert t.open && t.k.writing()
+        let pressed = t.pressed
+        for _ in 0..3u32 {
+            t.pad(kit.PAD_A, true)
+            t.pad(kit.PAD_A, false)
+        }
+        assert t.line.len() == 3 && t.pressed == pressed && t.k.menu == .Play
+        t.pad(kit.PAD_START, true)
+        t.pad(kit.PAD_START, false)
+        assert !t.open && t.said.len() == 3 && t.k.menu == .Play
+        t.pad(kit.PAD_A, true)
+        assert t.pressed == pressed + 1
+        assert rhi.take_error() == ""
+    }
+}
+
+test "views: one writes by gamepad, the other plays on with theirs" {
+    provide { rhi.Host, rhi.Plat } {
+        let t = Talk.new(3)
+        t.moved = [0.0, 0.0, 0.0]
+        t.pad(0, false)
+        t.pad(256, false)
+        assert t.k.join(.Pad(0)) == .Some(1) && t.k.join(.Pad(1)) == .Some(2)
+        t.pad(kit.PAD_X, true)
+        t.pad(kit.PAD_X, false)
+        assert t.open && t.k.ui.writes_by_pad()
+        for x in mut t.moved { x = 0.0 }
+        let pressed = t.pressed
+        // The other one walks, uses something and presses what would close the line.
+        t.k.app.feed(app.Event { kind: app.EV_PAD_AXIS, code: 257, x: -1.0, y: 0.0 })
+        for b in [kit.PAD_A, kit.PAD_B] {
+            t.pad(256 + b, true)
+            t.pad(256 + b, false)
+        }
+        assert t.open && t.line == "" && t.pressed == pressed + 1 && t.moved[2] > 5.0
+        t.pad(kit.PAD_A, true)
+        t.pad(kit.PAD_A, false)
+        assert t.line.len() == 1 && t.pressed == pressed + 1 && t.moved[1] == 0.0
+        assert rhi.take_error() == ""
+    }
+}

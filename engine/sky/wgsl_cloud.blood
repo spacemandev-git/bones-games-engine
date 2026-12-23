@@ -135,9 +135,9 @@ const MARCH: str = """
 fn sky_seen(eye_y: f32, d: vec3f) -> vec3f { return textureSampleLevel(view_tex, clamped, view_uv(d, eye_y), 0.0).rgb; }
 /// The environment cube from the face `k.wind.w` on.
 @compute @workgroup_size(8, 8) fn cube_face(@builtin(global_invocation_id) id: vec3u) {
-  let n = textureDimensions(dst_cube).x; let f = u32(k.wind.w) + id.z; let at = id.xy; let u = (vec2f(at) + 0.5) / f32(n) * 2.0 - 1.0; var d = vec3f(-u.x, -u.y, -1.0);
+  let n = textureDimensions(dst_cube).x; let f = select(u32(k.wind.w) + id.z, id.z, WEBGL2); let at = id.xy; if (WEBGL2 && k.vol.w > 0.0 && f != u32(k.wind.w)) { return; } let u = (vec2f(at) + 0.5) / f32(n) * 2.0 - 1.0; var d = vec3f(-u.x, -u.y, -1.0);
   if (f == 0u) { d = vec3f(1.0, -u.y, -u.x); } else if (f == 1u) { d = vec3f(-1.0, -u.y, u.x); } else if (f == 2u) { d = vec3f(u.x, 1.0, u.y); } else if (f == 3u) { d = vec3f(u.x, -1.0, -u.y); } else if (f == 4u) { d = vec3f(u.x, -u.y, 1.0); }
-  d = normalize(d); let r = march(bones.eye.xyz, d, 0.5, 64, 1.5); textureStore(dst_cube, at, f, vec4f(min(sky_seen(bones.eye.y, d) * r.t + r.l, vec3f(60.0)), 1.0));
+  d = normalize(d); let r = march(bones.eye.xyz, d, 0.5, 64, 1.5); let c = vec4f(min(sky_seen(bones.eye.y, d) * r.t + r.l, vec3f(60.0)), 1.0); if (WEBGL2) { textureStore(dst_cube, id.xy, id.z, c); } else { textureStore(dst_cube, at, f, c); }
 }
 """
 /// Fills in the pixels this frame did not march from the last picture.
@@ -150,13 +150,8 @@ const RESOLVE: str = """
 @group(1) @binding(6) var dst: texture_storage_2d<rgba16float, write>;
 @group(1) @binding(7) var dst_depth: texture_storage_2d<rgba16float, write>;
 @group(1) @binding(8) var dst_tile: texture_storage_2d<rgba8unorm, write>;
-var<workgroup> most: atomic<u32>;
-/// Also notes how much cloud each tile of 8 by 8 holds at most, for the pass in front of the scene.
-@compute @workgroup_size(8, 8) fn resolve(@builtin(global_invocation_id) id: vec3u, @builtin(workgroup_id) tile: vec3u, @builtin(local_invocation_index) li: u32) {
-  if (li == 0u) { atomicStore(&most, 0u); } workgroupBarrier(); if (all(vec2f(id.xy) < k.size.zw)) { atomicMax(&most, u32(ceil(saturate(1.0 - blend(id) - 1e-4) * 255.0))); } workgroupBarrier(); if (li == 0u) { textureStore(dst_tile, tile.xy, vec4f(f32(atomicLoad(&most)) / 255.0)); }
-}
-/// Writes one pixel and returns how much light the clouds let through there.
-fn blend(id: vec3u) -> f32 {
+"""
+const RESOLVE_PIXEL: str = """
   let at = vec2f(id.xy); let c = vec2i(floor((at - k.step.xy) * 0.5 + 0.5)); let top = vec2i(k.size.xy) - 1; var lo = vec4f(1e9); var hi = vec4f(-1e9); var sum = vec4f(0); var sq = vec4f(0); var now = vec4f(0); var dep = vec2f(0); var dw = 0.0; var w = 0.0;
   for (var y = -1; y <= 1; y++) { for (var x = -1; x <= 1; x++) {
     let q = clamp(c + vec2i(x, y), vec2i(0), top); let v = textureLoad(fresh, q, 0); let z = textureLoad(fresh_depth, q, 0).rg; let o = vec2f(q) * 2.0 + k.step.xy - at; let g = exp(-dot(o, o) * 0.55); now += v * g; let s = g * (1.0 - v.a) + 1e-6; if (z.y > 0.0) { dep += z * s; dw += s; } w += g; sum += v; sq += v * v; lo = min(lo, v); hi = max(hi, v);
@@ -165,6 +160,29 @@ fn blend(id: vec3u) -> f32 {
   let q = bones.prev_vp * vec4f(bones.eye.xyz + r.xyz * t - k.wind.xyz * step(1.0, t), 1.0); let p = q.xy / q.w * vec2f(0.5, -0.5) + 0.5; var a = 1.0; let old_ok = k.vol.w > 0.0 && q.w > 0.0 && all(p > vec2f(0.0)) && all(p < vec2f(1.0));
   let hit = all(vec2i(vec2f(c) * 2.0 + k.step.xy) == vec2i(id.xy)); if (old_ok) { a = select(0.0, select(0.08, 0.24, hit) + min(length((p - uv) * k.size.zw) * 0.07, 0.3) + 0.35 * k.vol.z, marched(c)); }
   let h = clamp(textureSampleLevel(old, clamped, p, 0.0), max(mean - dev * 2.0, lo) - 0.002, min(mean + dev * 2.0, hi) + 0.002); let hz = textureSampleLevel(old_depth, clamped, p, 0.0).rg;
-  let c1 = mix(h, now, a); textureStore(dst, id.xy, c1); textureStore(dst_depth, id.xy, vec4f(select(dep, mix(hz, dep, max(a, 0.1)), hz.y > 0.0 && dw > 0.0), 0, 0)); return c1.a;
+  let c1 = mix(h, now, a); textureStore(dst, id.xy, c1); textureStore(dst_depth, id.xy, vec4f(select(dep, mix(hz, dep, max(a, 0.1)), hz.y > 0.0 && dw > 0.0), 0, 0));
+"""
+const RESOLVE_ALL: str = """
+var<workgroup> most: atomic<u32>;
+/// Also notes how much cloud each tile of 8 by 8 holds at most, for the pass in front of the scene.
+@compute @workgroup_size(8, 8) fn resolve(@builtin(global_invocation_id) id: vec3u, @builtin(workgroup_id) tile: vec3u, @builtin(local_invocation_index) li: u32) {
+  if (li == 0u) { atomicStore(&most, 0u); } workgroupBarrier(); if (all(vec2f(id.xy) < k.size.zw)) { atomicMax(&most, u32(ceil(saturate(1.0 - blend(id) - 1e-4) * 255.0))); } workgroupBarrier(); if (li == 0u) { textureStore(dst_tile, tile.xy, vec4f(f32(atomicLoad(&most)) / 255.0)); }
+}
+/// Writes one pixel and returns how much light the clouds let through there.
+fn blend(id: vec3u) -> f32 {
+${RESOLVE_PIXEL}  return c1.a;
+}
+"""
+/// The same without compute shaders: the pixels first, then the tiles from them.
+const RESOLVE_TWIN: str = """
+@compute @workgroup_size(8, 8) fn resolve(@builtin(global_invocation_id) id: vec3u) { if (any(vec2f(id.xy) >= k.size.zw)) { return; }
+${RESOLVE_PIXEL}}
+"""
+const TILES_TWIN: str = """
+@group(1) @binding(1) var shown: texture_2d<f32>;
+@group(1) @binding(2) var dst_tile: texture_storage_2d<rgba8unorm, write>;
+@compute @workgroup_size(8, 8) fn tiles(@builtin(global_invocation_id) id: vec3u) {
+  var most = 0.0; for (var i = 0u; i < 64u; i++) { let q = id.xy * 8u + vec2u(i & 7u, i >> 3u); if (all(vec2f(q) < k.size.zw)) { most = max(most, 1.0 - textureLoad(shown, vec2i(q), 0).a - 1e-4); } }
+  textureStore(dst_tile, id.xy, vec4f(ceil(saturate(most) * 255.0) / 255.0));
 }
 """

@@ -1,0 +1,62 @@
+namespace gi_test
+
+/// `run` with the camera anywhere, and with a second one if there is an eye.
+fn Stage.run_from(mut s: Stage, frames: u32, own: gfx.Camera, other: gfx.Camera, mut eye: gfx.Eye, both: bool) needs { rhi.Host } {
+    for _i in 0..frames {
+        s.batch.clear()
+        s.gi.clear()
+        for p in s.parts {
+            s.batch.push(p.0, p.2)
+            s.gi.push(p.1, p.2)
+        }
+        s.batch.upload()
+        if both { s.frame.expect([own, other]) }
+        s.view(own)
+        if !both { continue }
+        s.frame.trade(mut eye)
+        s.view(other)
+        s.frame.trade(mut eye)
+    }
+}
+fn Stage.view(mut s: Stage, cam: gfx.Camera) needs { rhi.Host } {
+    s.frame.begin(SIZE, SIZE, 0.0, cam, s.env, s.lights)
+    s.gi.upload(mut s.frame)
+    let c = rhi.Cmd.new()
+    s.gi.compute(s.frame, mut c)
+    for i in s.frame.shadows() {
+        s.frame.begin_shadow(mut c, i)
+        s.batch.cast(mut c)
+        c.end()
+    }
+    s.frame.begin_opaque(mut c)
+    s.batch.draw(mut c)
+    c.end()
+    s.frame.begin_late(mut c)
+    c.end()
+    s.frame.finish(mut c)
+    assert c.submit()
+}
+test "a second camera has the bounce light it would have alone" {
+    provide { rhi.Host, rhi.Plat } {
+        let own = gfx.Camera { eye: v(0.0, 0.0, 1.8), target: v(0.0, -0.2, 0.0), fov: 1.2, near: 0.05 }
+        let other = gfx.Camera { eye: v(-1.6, 0.8, 0.4), target: v(1.0, -1.0, -1.0), fov: 1.2, near: 0.05 }
+        let light: Vec<math.Vec3> = []
+        for both in [false, true] {
+            let s = Stage.new(.High)
+            s.shell(geo.Material { albedo: v(0.7, 0.7, 0.7) }, true)
+            s.place(v(0.6, 0.6, 0.6), v(0.8, -1.6, -0.8), geo.Material { albedo: v(0.8, 0.1, 0.1), emissive: v(3.0, 0.4, 0.4) })
+            let eye = gfx.Eye.new(SIZE, SIZE)
+            s.run_from(60, if both { own } else { other }, other, mut eye, both)
+            if both { s.frame.trade(mut eye) }
+            light.push(s.mean(0.0, 0.0, 1.0, 1.0))
+            if both {
+                s.frame.trade(mut eye)
+                s.frame.close_eye(mut eye)
+            }
+            assert rhi.take_error() == ""
+        }
+        let (alone, beside) = (light[0], light[1])
+        assert alone.x > 0.05
+        assert (beside.x / alone.x - 1.0).abs() < 0.15 && (beside.y / alone.y - 1.0).abs() < 0.2
+    }
+}

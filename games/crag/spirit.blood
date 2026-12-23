@@ -1,0 +1,309 @@
+/// The hooded spirit that rises: robe, cape and sleeves are nets of cloth, each corner a joint that is put anew every tick.
+namespace crag
+
+/// Corners in rows from top to hem; `ring`: the last column meets the first.
+struct Net { model: u32, cols: u64, rows: u64, ring: bool, rest: Vec<anim.Xf> }
+struct Spirit { hood: u32, dark: u32, jaw: u32, eye: u32, hand: u32, bone: u32, mist: u32, robe: Net, cape: Net, sleeves: Vec<Net> }
+
+/// How each corner of a net lies: along its row, down its column, and out of the cloth.
+fn frames(at: [math.Vec3], cols: u64, rows: u64, ring: bool) -> Vec<anim.Xf> {
+    let out: Vec<anim.Xf> = []
+    for j in 0..rows { for i in 0..cols {
+        let (l, r) = if ring { ((i + cols - 1) % cols, (i + 1) % cols) } else { (if i == 0 { 0 } else { i - 1 }, std.num.min(i + 1, cols - 1)) }
+        let (u, d) = (if j == 0 { 0 } else { j - 1 }, std.num.min(j + 1, rows - 1))
+        let x = at[j * cols + r].sub(at[j * cols + l]).normalize_or_zero()
+        let y = at[u * cols + i].sub(at[d * cols + i])
+        let z = x.cross(y).normalize_or_zero()
+        out.push(anim.Xf { p: at[j * cols + i], q: anim.quat_of(x, z.cross(x), z) })
+    } }
+    out
+}
+/// The look of one corner: colour, and how much of it is there.
+@derive(Copy) struct Dye { ink: math.Vec3, open: f32 = 1.0 }
+/// Sews a net. Rows from `thin` on are see-through where their dye says so; `gone` leaves out the cell below and right of a corner.
+fn Net.sew(mut b: gfx.Batch, at: [math.Vec3], cols: u64, ring: bool, thin: u64, dye: |u64, u64| -> Dye from {}, gone: |u64, u64| -> bool from {}) -> Net needs { rhi.Host } {
+    let rows = at.len() / cols
+    let meshes: Vec<geo.Mesh> = [geo.Mesh {}, geo.Mesh { material: 1 }]
+    let r = Rand { s: 19 }
+    for j in 0..rows - 1 { for m in 0..(if ring { cols } else { cols - 1 }) {
+        let k = r.span(0.965, 1.035)
+        // Column 0 is in front: what is see-through is drawn from the back forwards.
+        let i = if !ring { m } else if m % 2 == 0 { (cols / 2 + m / 2) % cols } else { cols / 2 - (m + 1) / 2 }
+        if gone(i, j) { continue }
+        let n = (i + 1) % cols
+        let q = [(i, j), (n, j), (n, j + 1), (i, j + 1)]
+        // The fold of a cell changes sides from one to the next.
+        let cut: [u64; 6] = if (i + j) % 2 == 0 { [0, 3, 2, 0, 2, 1] } else { [0, 3, 1, 3, 2, 1] }
+        let g: u64 = if j >= thin { 1 } else { 0 }
+        for f in 0..2u64 {
+            let c = [q[cut[f * 3]], q[cut[f * 3 + 1]], q[cut[f * 3 + 2]]]
+            let p = [at[e.1 * cols + e.0] for e in c]
+            let up = p[1].sub(p[0]).cross(p[2].sub(p[0])).normalize_or_zero()
+            let v: [u32; 3] = [0; 3]
+            for e in 0..3u64 {
+                v[e] = meshes[g].add(p[e], up, 0.0, 0.0)
+                let d = dye(c[e].0, c[e].1)
+                for x in [d.ink.x * k, d.ink.y * k, d.ink.z * k, d.open] { meshes[g].color.push(x) }
+                for x in [(c[e].1 * cols + c[e].0).to_u32(), 0, 0, 0] { meshes[g].joints.push(x) }
+                for x in [1.0f32, 0.0, 0.0, 0.0] { meshes[g].weights.push(x) }
+            }
+            meshes[g].tri(v[0], v[1], v[2])
+        }
+    } }
+    let cloth = geo.Material { albedo: math.Vec3.ONE, rough: 0.92, double_sided: true, translucency: 0.25 }
+    let model = b.add(geo.Model { name: "cloth", meshes: [m.clone() for m in meshes if m.idx.len() > 0], materials: [cloth, geo.Material { alpha: .Blend, casts: false, ior: 1.0, ..cloth }] })
+    Net { model, cols, rows, ring, rest: frames(at, cols, rows, ring) }
+}
+fn Net.draw(n: Net, mut o: gfx.Batch, place: math.Mat4, at: [math.Vec3]) {
+    let now = frames(at, n.cols, n.rows, n.ring)
+    let joints: Vec<math.Mat4> = []
+    for i in 0..now.len() { joints.push(now[i].mul(n.rest[i].inverse()).to_mat4()) }
+    o.push_skinned(n.model, place, joints)
+}
+/// A number of its own for each `i`, 0..1.
+fn odd(i: u64, seed: u32) -> f32 {
+    let r = Rand { s: i.to_u32() * 131 + seed }
+    let _ = r.next()
+    r.next()
+}
+/// A value along `keys` of (place, value).
+fn along(keys: [(f32, f32)], x: f32) -> f32 {
+    for i in 1..keys.len() { if x < keys[i].0 { return mixf(keys[i - 1].1, keys[i].1, ((x - keys[i - 1].0) / (keys[i].0 - keys[i - 1].0)).clamp(0.0, 1.0)) } }
+    keys[keys.len() - 1].1
+}
+
+const REST: f32 = 9.0
+/// The spirit looks along -Z in its own space, which stands on the ground; the wind then blows to -X.
+const ROBE: (u64, u64) = (30, 13)
+const ROBE_THIN: u64 = 8
+/// The robe hangs in strips of this many columns, each one broad fold; from the knee down they are torn apart.
+const STRIP: u64 = 5
+const FOLD: [f32; 5] = [-0.85, 0.25, 1.0, 0.45, -0.75]
+fn torn_from(i: u64) -> f32 { 5.0 + 3.5 * odd(i / STRIP, 29) }
+fn robe(t: f32) -> Vec<math.Vec3> {
+    let (cols, rows) = ROBE
+    let out: Vec<math.Vec3> = []
+    for j in 0..rows { for i in 0..cols {
+        let v = j.to_f32() / (rows - 1).to_f32()
+        let a = i.to_f32() / cols.to_f32() * 2.0 * PI
+        // Every part of the cloth comes after the one above it.
+        let head = spirit_head(t - 0.20 * v, math.Vec3.ZERO)
+        let own = odd(i / STRIP, 71) * 2.0 * PI
+        let fold = FOLD[i % STRIP] * (0.8 + 0.5 * odd(i / STRIP, 3)) * along([(0.0, 0.0), (0.12, 0.05), (0.5, 0.15), (1.0, 0.26)], v)
+        let wide = along([(0.0, 0.15), (0.09, 0.33), (0.30, 0.30), (0.48, 0.29), (0.72, 0.37), (1.0, 0.52)], v) * (1.0 + fold)
+        let deep = along([(0.0, 0.12), (0.09, 0.20), (0.30, 0.21), (0.48, 0.23), (0.72, 0.31), (1.0, 0.44)], v) * (1.0 + fold)
+        // A strip ends in a point, a little frayed.
+        let long = 1.42 + 0.34 * odd(i / STRIP, 7) * v * v + (0.17 * FOLD[i % STRIP] + 0.10 * odd(i, 7)) * smooth(0.5, 1.0, v)
+        let free = smooth(0.35, 1.0, v)
+        let swing = v * v * 0.13 * (t * 2.7 - v * 3.0).sin() + free * free * 0.17 * (t * 3.9 + own - v * 2.6).sin()
+        let p = v3(a.sin() * wide - 0.40 * v * v - swing, head.y - 0.27 - long * v, -head.z + 0.04 - a.cos() * deep + 0.30 * v * v + swing * 0.5)
+        // What has not left the ground yet lies on it in a heap.
+        let under = 0.05 + 0.05 * odd(i * 31 + j, 5) - p.y
+        if under > 0.0 {
+            let k = 1.0 + 0.42 * std.f32.min(under, 1.2)
+            p = v3(p.x * k, p.y + under, p.z * k)
+        }
+        out.push(p)
+    } }
+    out
+}
+const CAPE: (u64, u64) = (22, 5)
+fn cape(t: f32) -> Vec<math.Vec3> {
+    let (cols, rows) = CAPE
+    let out: Vec<math.Vec3> = []
+    let k = smooth(0.1, 0.75, t)
+    for j in 0..rows { for i in 0..cols {
+        let v = j.to_f32() / (rows - 1).to_f32()
+        let a = i.to_f32() / cols.to_f32() * 2.0 * PI
+        let head = spirit_head(t - 0.10 * v, math.Vec3.ZERO)
+        let fold = (if i % 2 == 0 { 1.0f32 } else { -1.0 }) * 0.075 * v
+        let wide = along([(0.0, 0.21), (0.35, 0.37), (0.6, 0.43), (1.0, 0.47)], v) * (1.0 + fold)
+        let deep = along([(0.0, 0.20), (0.35, 0.27), (0.6, 0.29), (1.0, 0.31)], v) * (1.0 + fold)
+        let long = along([(0.0, 0.0), (0.35, 0.13), (0.6, 0.28), (1.0, 0.50)], v) + (if i % 2 == 0 { 0.15 * odd(i, 11) + 0.04 } else { 0.0 }) * smooth(0.6, 1.0, v)
+        // Raised arms lift it at the sides.
+        let lift = 0.07 * k * a.sin().abs() * v
+        let wave = 0.035 * v * (t * 3.6 + a * 2.0).sin()
+        out.push(v3(a.sin() * (wide + wave) - 0.06 * v * v, std.f32.max(head.y - 0.12 - 0.09 * a.cos() * (1.0 - v) - long + lift, 0.10), -head.z + 0.03 - a.cos() * (deep + wave)))
+    } }
+    out
+}
+/// Shoulder, elbow and wrist of an arm; `e` is -1 or 1 along X.
+fn arm(t: f32, e: f32) -> (math.Vec3, math.Vec3, math.Vec3) {
+    let k = smooth(0.12, 0.85, t)
+    let head = spirit_head(t - 0.06, math.Vec3.ZERO)
+    let s = v3(e * 0.29, head.y - 0.34, -head.z + 0.02)
+    let float = 0.03 * (t * 2.2 + e).sin()
+    let m = s.add(v3(e * mixf(0.10, 0.33, k), mixf(-0.33, -0.13 + float, k), mixf(-0.05, -0.02, k)))
+    (s, m, m.add(v3(e * mixf(0.02, 0.24, k), mixf(-0.26, 0.10 + float * 1.6, k), mixf(-0.12, -0.24, k))))
+}
+const SLEEVE: (u64, u64) = (14, 8)
+fn sleeve(t: f32, e: f32) -> Vec<math.Vec3> {
+    let (cols, rows) = SLEEVE
+    let out: Vec<math.Vec3> = []
+    for j in 0..rows { for i in 0..cols {
+        let u = j.to_f32() / (rows - 1).to_f32()
+        let (s, m, w) = arm(t, e)
+        let c = s.scale((1.0 - u) * (1.0 - u)).add(m.scale(2.0 * u * (1.0 - u))).add(w.scale(u * u))
+        let d = m.sub(s).scale(1.0 - u).add(w.sub(m).scale(u)).normalize_or_zero()
+        let side = d.cross(math.Vec3.Y).normalize_or_zero()
+        let up = side.cross(d)
+        let a = i.to_f32() / cols.to_f32() * 2.0 * PI
+        let r = along([(0.0, 0.12), (0.5, 0.115), (1.0, 0.165)], u) * (1.0 + (if i % 2 == 0 { 0.10 } else { -0.10 }) * u)
+        // The lower half is cut long and falls from the arm.
+        let low = std.f32.max(-a.cos(), 0.0)
+        let late = arm(t - 0.16, e).2.sub(w).scale(0.8 * u * low)
+        let fall = low * low.sqrt() * along([(0.0, 0.0), (0.35, 0.12), (0.7, 0.46), (1.0, 0.88)], u) * smooth(-0.1, 0.6, t) + (if i % 2 == 1 { 0.07 * u * u } else { 0.0 })
+        let wave = fall * (0.13 * (t * 3.1 + e * 0.8 - fall * 2.4).sin())
+        let p = c.add(side.scale(a.sin() * r)).add(up.scale(a.cos() * r)).add(v3(-0.16 * fall * fall - wave, -fall, 0.10 * fall + wave)).add(late)
+        out.push(v3(p.x, std.f32.max(p.y, 0.09), p.z))
+    } }
+    out
+}
+/// A skin over `count` rings of `k` corners, open at both ends.
+fn Shape.tube(mut s: Shape, at: [math.Vec3], k: u64) { for j in 0..at.len() / k - 1 { for i in 0..k {
+    let n = (i + 1) % k
+    s.quad(at[j * k + n], at[j * k + i], at[j * k + k + i], at[j * k + k + n])
+} } }
+/// Rings of the hood from its mouth to the tip that hangs behind: (ahead, height, half width, half height).
+fn hood_ring(mut at: Vec<math.Vec3>, r: (f32, f32, f32, f32)) {
+    for i in 0..14u32 {
+        let a = i.to_f32() / 14.0 * 2.0 * PI
+        let c = a.cos()
+        // Pointed above, narrow below, and the brow stands out over the face.
+        let (peak, low) = (std.f32.max(c, 0.0), std.f32.max(-c, 0.0))
+        // Below the chin its sides run down into the shoulders.
+        let front = smooth(0.0, 0.36, r.0)
+        at.push(v3(a.sin() * r.2 * (1.0 + 0.10 * c), r.1 + c * r.3 * (1.0 + 0.22 * peak * peak * peak + 0.42 * low * low * front), -r.0 - 0.13 * peak * peak * front + 0.17 * low * low * front))
+    }
+}
+fn Spirit.new(mut b: gfx.Batch) -> Spirit needs { rhi.Host } {
+    let cloth = geo.Material { albedo: math.Vec3.ONE, rough: 0.92, double_sided: true, translucency: 0.15 }
+    let (night, slate, mould) = (light_of(0x1d2742), light_of(0x3d4d74), light_of(0x5b9a9c))
+    let s = Shape { vary: 0.035 }
+    s.paint(0x35436a)
+    let out: Vec<math.Vec3> = []
+    for r in [(0.36f32, 0.12f32, 0.225f32, 0.30f32), (0.20, 0.12, 0.272, 0.34), (0.0, 0.12, 0.275, 0.33), (-0.16, 0.13, 0.215, 0.27), (-0.31, 0.12, 0.12, 0.16), (-0.46, -0.02, 0.055, 0.075), (-0.54, -0.20, 0.008, 0.012)] { hood_ring(mut out, r) }
+    s.tube(out, 14)
+    // The edge of the mouth, and the lining that goes into the dark.
+    s.paint(0x2b3860)
+    let lip: Vec<math.Vec3> = []
+    for r in [(0.350f32, 0.12f32, 0.200f32, 0.274f32), (0.36, 0.12, 0.225, 0.30)] { hood_ring(mut lip, r) }
+    s.tube(lip, 14)
+    s.paint(0x0b101d)
+    let deep: Vec<math.Vec3> = []
+    for r in [(0.02f32, 0.12f32, 0.19f32, 0.25f32), (0.22, 0.12, 0.215, 0.285), (0.350, 0.12, 0.200, 0.274)] { hood_ring(mut deep, r) }
+    s.tube(deep, 14)
+    let hood = b.add_mesh(s.mesh, cloth)
+    let d = Shape { vary: 0.0 }
+    d.paint(0x020306)
+    d.ball(v3(0.0, 0.05, 0.02), v3(0.225, 0.37, 0.11), 1, 0.0)
+    let dark = b.add_mesh(d.mesh, geo.Material { albedo: math.Vec3.ONE, rough: 1.0 })
+    // No more of a face than cheekbones and a chin.
+    let j = Shape { vary: 0.05 }
+    j.paint(0x334248)
+    for e in [-1.0f32, 1.0] {
+        let (cheek, chin, ear, low) = (v3(e * 0.085, 0.055, -0.150), v3(e * 0.030, -0.115, -0.175), v3(e * 0.125, 0.03, -0.085), v3(e * 0.095, -0.065, -0.100))
+        let mid = v3(0.0, -0.105, -0.190)
+        let lip = v3(e * 0.034, -0.045, -0.178)
+        if e > 0.0 { for q in [(cheek, lip, low), (cheek, low, ear), (lip, chin, low), (lip, mid, chin)] { j.tri(q.0, q.2, q.1) } } else { for q in [(cheek, lip, low), (cheek, low, ear), (lip, chin, low), (lip, mid, chin)] { j.tri(q.0, q.1, q.2) } }
+    }
+    j.tri(v3(-0.034, -0.045, -0.178), v3(0.034, -0.045, -0.178), v3(0.0, -0.105, -0.190))
+    let jaw = b.add_mesh(j.mesh, geo.Material { double_sided: true, casts: false, ..cloth })
+    let e = Shape { vary: 0.0 }
+    e.tri(v3(-0.052, 0.024, 0.0), v3(0.0, -0.020, -0.010), v3(0.050, -0.006, 0.0))
+    let eye = b.add_mesh(e.mesh, geo.Material { albedo: math.Vec3.ONE, emissive: v3(5.0, 22.0, 17.0), rough: 1.0, casts: false, double_sided: true })
+    // A hand along +Y, its palm to -Z: thin bones, bent.
+    let h = Shape { vary: 0.05 }
+    h.paint(0x8fa9ad)
+    h.loft([(v3(0.0, -0.02, 0.0), 0.022, 0.018), (v3(0.0, 0.05, -0.004), 0.044, 0.016), (v3(0.0, 0.105, -0.010), 0.050, 0.014)], 6, 0.3)
+    for k in 0..5u32 {
+        let x = k.to_f32() - 2.0
+        let thumb = k == 0
+        let p = if thumb { v3(-0.040, 0.030, -0.005) } else { v3(x * 0.026 - 0.012, 0.100, -0.010) }
+        let v = if thumb { v3(-0.62, 0.60, -0.40) } else { v3(x * 0.16 - 0.06, 1.0, -0.10) }.normalize_or_zero()
+        let long: f32 = if thumb { 0.062 } else { 0.082 - 0.010 * (x - 0.5).abs() }
+        for n in 0..3u32 {
+            let q = p.add(v.scale(long))
+            h.rod(p, q, 0.0135 - 0.0030 * n.to_f32(), if n == 2 { 0.0015 } else { 0.0105 - 0.0030 * n.to_f32() }, 5)
+            p = q
+            v = v.add(v3(0.0, -0.12, -0.34)).normalize_or_zero()
+            long *= 0.86
+        }
+    }
+    let hand = b.add_mesh(h.mesh, geo.Material { double_sided: true, ..cloth })
+    let r = Shape { vary: 0.04 }
+    r.paint(0x55686e)
+    r.loft([(math.Vec3.ZERO, 0.034, 0.030), (v3(0.0, 0.5, 0.0), 0.024, 0.022), (v3(0.0, 1.0, 0.0), 0.020, 0.018)], 6, 0.0)
+    let bone = b.add_mesh(r.mesh, cloth)
+    // A soft round of mist, thick in the middle.
+    let w = geo.Mesh {}
+    let _ = w.add(math.Vec3.ZERO, math.Vec3.Z, 0.0, 0.0)
+    for _ in 0..3u32 { w.color.push(1.0) }
+    w.color.push(1.0)
+    for q in [(0.35f32, 0.62f32), (0.7, 0.20), (1.0, 0.0)] { for i in 0..20u32 {
+        let a = i.to_f32() / 20.0 * 2.0 * PI
+        let _ = w.add(v3(a.cos() * q.0, a.sin() * q.0, 0.0), math.Vec3.Z, 0.0, 0.0)
+        for x in [1.0f32, 1.0, 1.0, q.1] { w.color.push(x) }
+    } }
+    for i in 0..20u32 {
+        let n = (i + 1) % 20
+        w.tri(0, 1 + i, 1 + n)
+        for g in 0..2u32 {
+            w.tri(1 + g * 20 + i, 21 + g * 20 + i, 21 + g * 20 + n)
+            w.tri(1 + g * 20 + i, 21 + g * 20 + n, 1 + g * 20 + n)
+        }
+    }
+    let mist = b.add_mesh(w, geo.Material { albedo: v3(0.30, 0.52, 0.58), opacity: 0.30, alpha: .Blend, rough: 1.0, ior: 1.0, casts: false, double_sided: true })
+    let robe = Net.sew(mut b, robe(REST), ROBE.0, true, ROBE_THIN, { i, j =>
+        let v = j.to_f32() / (ROBE.1 - 1).to_f32()
+        let hem = smooth(0.55, 1.0, v)
+        Dye { ink: slate.lerp(night, 0.60 - 0.42 * FOLD[i % STRIP]).lerp(mould, 0.55 * hem), open: 1.0 - smooth(0.66, 1.0, v) }
+    }, { i, j => i % STRIP == STRIP - 1 && j.to_f32() >= torn_from(i) || j > 9 && odd(i * 17 + j, 23) < 0.12 * (j - 9).to_f32() })
+    let cape = Net.sew(mut b, cape(REST), CAPE.0, true, 99, { i, _ => Dye { ink: slate.lerp(night, if i % 2 == 0 { 0.0 } else { 0.38 }) } }, { _, _ => false })
+    let sleeves: Vec<Net> = []
+    for e in [-1.0f32, 1.0] { sleeves.push(Net.sew(mut b, sleeve(REST, e), SLEEVE.0, true, 99, { i, j =>
+        let low = std.f32.max(-(i.to_f32() / 14.0 * 2.0 * PI).cos(), 0.0) * j.to_f32() / 7.0
+        Dye { ink: slate.lerp(night, 0.20 + (if i % 2 == 0 { 0.0 } else { 0.32 })).lerp(mould, 0.22 * low) }
+    }, { _, _ => false })) }
+    Spirit { hood, dark, jaw, eye, hand, bone, mist, robe, cape, sleeves }
+}
+/// How bright the eyes are: closed until 0.3 s, a flare, then steady.
+fn eyes_at(t: f32) -> f32 { smooth(0.28, 0.36, t) * (1.0 + 1.3 * (-std.f32.max(t - 0.36, 0.0) * 7.0).exp()) }
+/// Where its head is, if it rises from `at`.
+fn spirit_head(t: f32, at: math.Vec3) -> math.Vec3 {
+    let up = 1.0 - (1.0 - smooth(-0.25, 0.75, t)) * (1.0 - smooth(-0.25, 0.75, t))
+    at.add(v3(0.0, mixf(0.35, 2.05, up) + 0.05 * (t * 2.6).sin(), mixf(-0.5, 0.0, up)))
+}
+fn Spirit.draw(p: Spirit, mut o: gfx.Batch, t: f32, at: math.Vec3, yaw: f32) {
+    let place = math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(yaw * DEG), at)
+    p.robe.draw(mut o, place, robe(t))
+    p.cape.draw(mut o, place, cape(t))
+    let up = smooth(-0.1, 0.7, t)
+    let h = spirit_head(t, math.Vec3.ZERO)
+    let head = place.mul(anim.Xf { p: v3(h.x, h.y - 0.05, -h.z - 0.05), q: turned(mixf(-38.0, -7.0, smooth(0.0, 0.5, t)), 0.0, mixf(10.0, -4.0, up) + 2.0 * (t * 1.9).sin()) }.to_mat4())
+    for m in [p.hood, p.dark, p.jaw] { o.push(m, head) }
+    let lit = eyes_at(t)
+    if lit > 0.01 { for e in [-1.0f32, 1.0] { o.push(p.eye, head.mul(math.Mat4.from_translation(v3(e * 0.074, 0.115, -0.185))).mul(math.Mat4.from_scale(v3(e * 1.15, 1.2 * std.f32.min(lit, 1.0), 1.0)))) } }
+    for k in 0..2u64 {
+        let e: f32 = if k == 0 { -1.0 } else { 1.0 }
+        p.sleeves[k].draw(mut o, place, sleeve(t, e))
+        let (_, m, w) = arm(t, e)
+        let long = w.distance(m)
+        o.push(p.bone, place.mul(aim(m, w.sub(m))).mul(math.Mat4.from_scale(v3(1.0, long, 1.0))))
+        // The hand opens towards who looks at it, palm down.
+        let y = w.sub(m).normalize_or_zero().add(v3(0.0, 0.10, -0.35)).normalize_or_zero()
+        let z = v3(-e * 0.25, 1.0, -0.15)
+        z = z.sub(y.scale(z.dot(y))).normalize_or_zero()
+        o.push(p.hand, place.mul(math.Mat4.from_rotation_translation(anim.quat_of(y.cross(z), y, z), w)).mul(math.Mat4.from_scale(v3(-e * 1.35, 1.35, 1.35))))
+    }
+    for i in 0..26u64 {
+        // Mist lies before and behind it, never inside the see-through hem, drifts with the wind and comes back.
+        let (a, r) = (odd(i, 41) * 2.0 * PI, 0.25 + 1.15 * odd(i, 43))
+        let u = odd(i, 47) + t * 0.35
+        u -= u.floor()
+        let big = 0.38 + 0.42 * odd(i, 53)
+        let q = at.add(v3(a.sin() * r + mixf(-0.5, 0.7, u), big * 0.50 + 0.34 * odd(i, 59) * odd(i, 61), (if i % 2 == 0 { 0.62 } else { -0.62 }) + a.cos() * r * 0.3))
+        o.push(p.mist, math.Mat4.from_translation(q).mul(math.Mat4.from_scale(v3(big * 1.7, big * 0.62, 1.0).scale(smooth(0.0, 0.25, u) * smooth(1.0, 0.75, u)))))
+    }
+}
+fn turned(x: f32, y: f32, z: f32) -> math.Quat { math.Quat.from_rotation_y(y * DEG).mul(math.Quat.from_rotation_x(x * DEG)).mul(math.Quat.from_rotation_z(z * DEG)) }

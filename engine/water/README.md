@@ -73,6 +73,8 @@ CPU: `tick` 0.45 ms, `height` 0.7 us, `surface` 1 us (2.7 us near a shore), `pus
 - Mirrored objects must be on screen, and one that appears is mirrored a frame later. Water writes depth in the late pass, so draw other transparent things after it.
 - The sea repeats after 1200 s and its cascades after 664, 141, 30 and 6.4 m, turned against each other so that no pattern shows.
 
+- Several cameras: after `compute` for the first one, `water.look(cam, w, h)` before the draws of each other shows the same sea at the same moment. Wakes, foam and the waves at the shore are kept round the first camera; a player far from it sees open sea without them.
+
 ## Papers
 Hasselmann and others 1973 (JONSWAP); Bouws and others 1985 (TMA); Donelan, Hamilton and Hui 1985 (spreading); Tessendorf 2001 and
 Horvath 2015 (spectral seas); Bruneton, Neyret and Holzschuch 2010 (mean Fresnel); Olano and Baker 2010 (slope variance);

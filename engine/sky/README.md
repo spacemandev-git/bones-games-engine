@@ -33,6 +33,9 @@ f.finish(mut c)
 - **By hand:** `s.placed = [sky.PlacedCloud { pos, size, shape: .Anvil }]`, `s.boxes = [sky.FogBox { centre, size, density }]`, `s.storm_centre`.
 - **Quality:** `SkyDesc.steps`, `air_w/h/d`, `shadow_size`. Set `glare: 0` when a bloom pass does that work, `adapt: 0` when auto-exposure does.
 
+## Several cameras
+A `sky.Eye` holds what the sky remembers of one more camera: `s.trade(mut f, mut eye, true)`, then `prepare`, `compute`, `draw`, `draw_late` as ever, then `trade(…, false)`. The sun, the wind and the shapes of the clouds are shared. Its air has half the cells each way; in the first frames its clouds are coarse. `kit` does this for its views.
+
 ## The hook in gfx
 
 `Frame.use_sky(SkyViews)` puts an environment cube, the air volume, the cloud shadow map and `BonesSky` into group 0 (`bones_env`, bindings 9, 10, 11). With them, `bones_sky`, `bones_reflection`, `bones_fog` and `bones_light` in the prelude read the sky; without them they work as before. Shaders of their own call `bones_cloud_shadow(world)` for sunlight and `bones_fog(color, world)` for air.

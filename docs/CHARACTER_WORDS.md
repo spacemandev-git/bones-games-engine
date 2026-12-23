@@ -127,9 +127,9 @@ Lengths are metres on a person of 1.86.
 | `bare` | 0 to 2.5 | how much of the teeth a smile shows, against 1 |
 | `joints` | all, few | of the face; few leaves out the wings of the nose, the finer lips and the tongue |
 | `ears` | yes, no |  |
-| `snout` | 0 to 0.2 | length of a muzzle, metres |
-| `snout_wide` | 0.01 to 0.08 | its width, metres |
-| `pale` | colour | under the muzzle |
+| `snout` | 0 to 0.2 | length of a muzzle, metres; natural faces only |
+| `snout_wide` | 0.01 to 0.08 | its width, metres; natural faces only |
+| `pale` | colour | under the muzzle; natural faces only |
 | `of` | stuff |  |
 
 **`hands`** Bare hands.
@@ -258,6 +258,7 @@ Lengths are metres on a person of 1.86.
 | `top` | 0 to 2 | height of the neckline |
 | `sleeves` | 0 to 1 | length, share of the arm; 0 for none |
 | `wide` | 0 to 0.3 | sleeves that widen, metres |
+| `lining` | colour | the inside of wide sleeves |
 | `flare` | 0 to 1.5 |  |
 | `pleats` | 0 to 60 |  |
 | `depth` | 0 to 0.15 | of the pleats |
@@ -288,6 +289,7 @@ Lengths are metres on a person of 1.86.
 | `top` | 0 to 2 | height of the neckline |
 | `sleeves` | 0 to 1 | length, share of the arm; 0 for none |
 | `wide` | 0 to 0.3 | sleeves that widen, metres |
+| `lining` | colour | the inside of wide sleeves |
 | `flare` | 0 to 1.5 |  |
 | `pleats` | 0 to 60 |  |
 | `depth` | 0 to 0.15 | of the pleats |
@@ -318,6 +320,7 @@ Lengths are metres on a person of 1.86.
 | `top` | 0 to 2 | height of the neckline |
 | `sleeves` | 0 to 1 | length, share of the arm; 0 for none |
 | `wide` | 0 to 0.3 | sleeves that widen, metres |
+| `lining` | colour | the inside of wide sleeves |
 | `flare` | 0 to 1.5 |  |
 | `pleats` | 0 to 60 |  |
 | `depth` | 0 to 0.15 | of the pleats |
@@ -348,6 +351,7 @@ Lengths are metres on a person of 1.86.
 | `top` | 0 to 2 | height of the neckline |
 | `sleeves` | 0 to 1 | length, share of the arm; 0 for none |
 | `wide` | 0 to 0.3 | sleeves that widen, metres |
+| `lining` | colour | the inside of wide sleeves |
 | `flare` | 0 to 1.5 |  |
 | `pleats` | 0 to 60 |  |
 | `depth` | 0 to 0.15 | of the pleats |
@@ -378,6 +382,7 @@ Lengths are metres on a person of 1.86.
 | `top` | 0 to 2 | height of the neckline |
 | `sleeves` | 0 to 1 | length, share of the arm; 0 for none |
 | `wide` | 0 to 0.3 | sleeves that widen, metres |
+| `lining` | colour | the inside of wide sleeves |
 | `flare` | 0 to 1.5 |  |
 | `pleats` | 0 to 60 |  |
 | `depth` | 0 to 0.15 | of the pleats |
@@ -465,6 +470,7 @@ Lengths are metres on a person of 1.86.
 | `color` | colour |  |
 | `of` | stuff |  |
 | `size` | 0.2 to 4 |  |
+| `turns` | 1 to 4 | how often it goes round the neck |
 | `back` | 0 to 2 |  |
 | `drop` | 0 to 0.3 | how low it hangs, painted only |
 | `seed` | 0 to 4000000000 |  |

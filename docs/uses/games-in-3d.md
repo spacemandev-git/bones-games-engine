@@ -86,6 +86,7 @@ If Windows says that VCRUNTIME140.dll is missing, install https://aka.ms/vs/17/r
 | `first` | first person: light three fires in a ruined temple, open its gate |
 | `side`, `top`, `click` | played from the side, from above, or with the mouse: 3D worlds with flat play, see [Games in 2D](games-in-2d.md) |
 | `boat`, `flight`, `race` | a speedboat before a storm; an aeroplane and rings; a circuit with two rivals |
+| `split` | two to four players at one screen, with a monitor, a mirror and a map: catch the crown |
 | `coop` | two players over the network, see [Worlds for many](worlds-for-many.md) |
 
 Without `--kind` you get the bare starter: a landscape and a walking hero. To understand every line of a game instead, follow [Your first game](../FIRST_GAME.md).
