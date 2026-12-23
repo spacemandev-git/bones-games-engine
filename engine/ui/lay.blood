@@ -1,0 +1,397 @@
+namespace ui
+
+// Text in every language: from words to placed glyphs, by the rules of `lines` and the shapes of `letters`. Nothing here is linked into a
+// game that never calls `Canvas.speak`.
+
+/// One code point of a text without its markup, with the byte it came from.
+@derive(Copy) priv struct Sign { c: u32, at: u64, color: Option<Color>, face: u32 }
+/// One glyph of a run in ems, pen offsets y up. `sign` is the code point it belongs to.
+@derive(Copy) priv struct Bit { glyph: u32, sign: u64, x: f32 = 0.0, y: f32 = 0.0, advance: f32 = 0.0 }
+/// A stretch in one face, script and direction.
+@derive(Copy) priv struct Span { from: u64, to: u64, who: u32, script: u32, rtl: bool }
+/// Where one cluster stands: bytes `from` to `to` of the text, shown between `x0`, where reading it begins, and `x1`.
+/// In text from right to left `x1` is the smaller one.
+@derive(Copy) pub struct Spot { pub from: u64, pub to: u64, pub x0: f32, pub x1: f32, pub line: u32 }
+
+/// Scripts whose letters join or hang from one line: no space may come between them.
+fn joined(script: u32) -> bool { "Arab Syrc Mong Deva Beng Guru Mand Phag Nkoo Tibt".contains(lines.script_name(script)) }
+/// Scripts that look right without shaping when no marks are in the text.
+fn simple(script: u32) -> bool { script == lines.COMMON || script == lines.LATIN || script == lines.HAN || script == lines.HIRAGANA || script == lines.KATAKANA || script == lines.BOPOMOFO || "Grek Cyrl Geor Armn Hang".contains(lines.script_name(script)) }
+
+/// Reads markup and capitals off `t`.
+fn signs_of(t: str, s: TextStyle, markup: Option<Markup>) -> Vec<Sign> {
+    let out: Vec<Sign> = Vec.with_capacity(t.len())
+    let color: Option<Color> = .None
+    let stack: Vec<(Option<Color>, u32)> = []
+    let face = s.font
+    let i: u64 = 0
+    while i < t.len() {
+        let d = std.text.decode_char(t, i)
+        let c: u32 = d.c
+        let at = i
+        i += d.len
+        if c == '<' && markup.is_some() {
+            if i < t.len() && t.byte(i) == '<' { i += 1 } else {
+                let tag = tag_at(t, i - 1)
+                if apply_tag(tag, markup, s.font, mut color, mut face, mut stack) {
+                    i += tag.len() + 1
+                    continue
+                }
+            }
+        }
+        out.push(Sign { c: if s.upper { upper_of(c) } else { c }, at, color, face })
+    }
+    out
+}
+/// Lays out `t` like `Fonts.layout`, in any language. Wraps at `width` above 0; below 0 the text stays one line and is made to fit into
+/// `-width`: a little smaller, or cut off with "…" between two letters. Letters whose font is not there yet take room and draw nothing;
+/// `Layout.waits` then says so.
+pub fn Fonts.arrange(mut f: Fonts, t: str, s: TextStyle, width: f32, markup: Option<Markup>) -> Layout {
+    let u = if std.mem.take(mut f.uni) is .Some(x) { move x } else { lines.Tables.new() }
+    let signs = signs_of(t, s, markup)
+    let l = f.arrange_signs(u, signs, t.len(), s, std.f32.max(width, 0.0))
+    if width < 0.0 && l.w > 1.0 - width {
+        let k = -width / l.w
+        if k > 0.8 {
+            l = f.arrange_signs(u, signs, t.len(), TextStyle { size: s.size * k * 0.995, ..s }, 0.0)
+        } else {
+            let cps: Vec<u32> = [x.c for x in signs]
+            let begins = lines.clusters(u, cps)
+            let at: Vec<u64> = []
+            for i in 0..begins.len() { if begins[i] { at.push(i) } }
+            let (lo, hi) = (0u64, at.len())
+            while hi - lo > 1 {
+                let m = (lo + hi) / 2
+                if f.arrange_signs(u, cut_off(signs, at[m]), t.len(), s, 0.0).w <= -width { lo = m } else { hi = m }
+            }
+            l = f.arrange_signs(u, cut_off(signs, if at.len() > 0 { at[lo] } else { 0 }), t.len(), s, 0.0)
+            l.cut = true
+        }
+    }
+    f.uni = .Some(move u)
+    l
+}
+fn cut_off(signs: [Sign], n: u64) -> Vec<Sign> {
+    let k = n
+    while k > 0 && signs[k - 1].c == ' ' { k -= 1 }
+    let out: Vec<Sign> = [signs[i] for i in 0..k]
+    if signs.len() > 0 { out.push(Sign { c: 0x2026, ..signs[std.num.min(k, signs.len() - 1)] }) }
+    out
+}
+fn Fonts.arrange_signs(mut f: Fonts, u: lines.Tables, signs: [Sign], len: u64, s: TextStyle, width: f32) -> Layout {
+    let out = Layout { size: s.size }
+    let widths: Vec<f32> = []
+    let turned: Vec<bool> = []
+    let firsts: Vec<(u64, u64)> = []
+    let from: u64 = 0
+    let rank: u32 = 0
+    let tall = s.line
+    loop {
+        let to = from
+        while to < signs.len() && signs[to].c != '\n' { to += 1 }
+        f.paragraph(u, signs[from..to], if to < signs.len() { signs[to].at } else { len }, s, width, mut out, mut widths, mut turned, mut firsts, mut rank, mut tall)
+        if to >= signs.len() { break }
+        from = to + 1
+    }
+    // Lines of scripts with tall letters stand further apart.
+    let pitch = s.size * tall
+    let base = pitch * 0.5 + f.cap(s.font) * s.size * 0.5
+    for g in mut out.glyphs { g.y += base }
+    for l in 0..widths.len() {
+        let (a, b) = (firsts[l], if l + 1 < firsts.len() { firsts[l + 1] } else { (out.glyphs.len(), out.spots.len()) })
+        let room: f32 = if width > 0.0 { width } else { out.w }
+        // Without a turned interface, a paragraph from right to left still begins at the right.
+        let align: Align = if (s.align is .Left) && turned[l] && !f.rtl && width > 0.0 { .Right } else { s.align }
+        let off = match align { .Left => 0.0, .Center => (room - widths[l]) * 0.5, .Right => room - widths[l] }
+        for g in a.0..b.0 {
+            out.glyphs[g].x += off
+            out.glyphs[g].y += l.to_f32() * (pitch - s.size * s.line)
+        }
+        for g in a.1..b.1 {
+            out.spots[g].x0 += off
+            out.spots[g].x1 += off
+        }
+    }
+    for p in out.spots { out.carets.push(p.x1) }
+    out.rtl = turned.len() > 0 && turned[0]
+    out.lines = std.num.max(widths.len(), 1).to_u32()
+    out.h = out.lines.to_f32() * pitch
+    out
+}
+
+/// The language a paragraph shows by its letters, for Chinese signs that Japanese and Korean write in their own way.
+fn Fonts.language(f: Fonts, u: lines.Tables, signs: [Sign]) -> str {
+    for x in signs {
+        let k = u.script(x.c)
+        if k == lines.HIRAGANA || k == lines.KATAKANA { return "ja" }
+        if k == lines.HANGUL { return "ko" }
+    }
+    f.lang.clone()
+}
+/// Chooses the face of every code point. Whole runs take one face where one has all their letters.
+fn Fonts.cast(mut f: Fonts, u: lines.Tables, signs: [Sign], cps: [u32], begins: [bool], runs: [lines.Run], s: TextStyle, lang: str, mut waits: bool) -> Vec<u32> {
+    let who: Vec<u32> = Vec.filled(cps.len(), 0u32)
+    for r in runs {
+        let key = source_key(r.script, lang)
+        let own: Vec<u32> = []
+        for i in r.from..r.to { if (u.script(cps[i]) != lines.COMMON) && own.len() < 400 && !own.contains(cps[i]) { own.push(cps[i]) } }
+        let first = std.num.min(s.font, f.faces.len().to_u32() - 1)
+        let home: Option<u32> = if own.len() == 0 { .Some(first) } else { f.face_for(u, first, key, own) }
+        let western = r.script == lines.LATIN || key == "Cyrl" || key == "Grek"
+        let i = r.from
+        while i < r.to {
+            let e = i + 1
+            while e < r.to && !begins[e] { e += 1 }
+            let part = cps[i..e]
+            let c = cps[i]
+            let ask = std.num.min(signs[i].face, f.faces.len().to_u32() - 1)
+            let common = u.script(c) == lines.COMMON
+            let picture = u.is_picture(c) && (u.is_emoji(c) && !has(part, 0xfe0e) || has(part, 0xfe0f)) || c >= 0x1f1e6 && c <= 0x1f1ff
+            let pick: Option<u32> = .None
+            if picture { pick = f.face_for(u, ask, "pict", [c]) } else {
+                if home is .Some(h) { if h == first && f.holds(u, ask, part) { pick = .Some(ask) } else if h != WAITING && !(common && c < 0x250 && !western && f.holds(u, ask, part)) && f.holds(u, h, part) { pick = .Some(h) } }
+                if pick.is_none() { pick = f.face_for(u, ask, key, part) }
+            }
+            let k = INKED
+            if pick is .Some(p) { k = p } else if f.chain.ink_off {
+                k = ask
+                for q in part { if q > 32 && !u.is_hidden(q) && !u.is_mark(q) && !f.missing.contains(q) { f.missing.push(q) } }
+            }
+            if k == WAITING { waits = true }
+            // Packs have one weight; bold is that one with thicker lines.
+            if k == INKED || k < WAITING && f.lent[k.to_u64()] { if ask == BOLD || ask == HEAVY { k |= THICK } }
+            for q in i..e { who[q] = k }
+            i = e
+        }
+    }
+    who
+}
+fn Fonts.shaper(mut f: Fonts, face: u32) {
+    while f.chain.shapers.len() <= face.to_u64() { f.chain.shapers.push(.None) }
+    if f.chain.shapers[face.to_u64()].is_none() {
+        let k = face.to_u64()
+        f.chain.shapers[k] = letters.Face.parse(f.faces[k].name, f.faces[k].data).ok()
+    }
+}
+/// Turns one span into glyphs from left to right.
+fn Fonts.shape(mut f: Fonts, u: lines.Tables, clean: str, at: [u64], cps: [u32], begins: [bool], p: Span, size: f32, lang: str, mut out: Vec<Bit>, mut waits: bool) {
+    let k = p.who & 0xffff
+    if k == WAITING || k == INKED || f.faces[k.to_u64()].pictures > 0 {
+        // One picture for each cluster; for each word where letters join.
+        let whole = k == INKED && joined(p.script)
+        let parts: Vec<(u64, u64)> = []
+        let i = p.from
+        while i < p.to {
+            let e = i + 1
+            while e < p.to && (!begins[e] || whole && cps[e] != 32 && cps[i] != 32) { e += 1 }
+            parts.push((i, e))
+            i = e
+        }
+        if p.rtl { parts.reverse() }
+        for q in parts {
+            if k == WAITING { out.push(Bit { glyph: 0, sign: q.0, advance: if u.is_wide(cps[q.0]) { 1.0 } else { 0.55 } }) } else if k == INKED {
+                let piece = clean[at[q.0]..at[q.1]].clone()
+                let n = f.ink(piece, p.who & THICK != 0, size > 60.0)
+                if f.chain.inks[n.to_u64()].state == 0 { waits = true }
+                out.push(Bit { glyph: n, sign: q.0, advance: f.chain.inks[n.to_u64()].advance })
+            } else {
+                let g = f.faces[k.to_u64()].glyph(cps[q.0])
+                out.push(Bit { glyph: g, sign: q.0, advance: f.faces[k.to_u64()].advance(g) })
+            }
+        }
+        return
+    }
+    let easy = !p.rtl && simple(p.script)
+    if easy { for i in p.from..p.to { if u.is_mark(cps[i]) || u.is_hidden(cps[i]) || cps[i] >= 0x1100 && cps[i] < 0x1200 { easy = false } } }
+    if easy {
+        let last: u32 = 0
+        for i in p.from..p.to {
+            let g = f.faces[k.to_u64()].glyph(blank_of(cps[i]))
+            if last != 0 && out.len() > 0 { out[out.len() - 1].advance += f.faces[k.to_u64()].kerning(last, g) }
+            out.push(Bit { glyph: g, sign: i, advance: if cps[i] == 0x3000 { 1.0 } else { f.faces[k.to_u64()].advance(g) } })
+            last = g
+        }
+        return
+    }
+    f.shaper(k)
+    let placed: Vec<letters.Shaped> = []
+    if f.chain.shapers[k.to_u64()] is .Some(face) { letters.shape(face, clean, at[p.from], at[p.to], letters.script(lines.script_name(p.script)), p.rtl, lang, mut placed) }
+    for g in placed {
+        // The code point that starts at this byte.
+        let (lo, hi) = (p.from, p.to)
+        while hi - lo > 1 {
+            let m = (lo + hi) / 2
+            if at[m] <= g.cluster.to_u64() { lo = m } else { hi = m }
+        }
+        out.push(Bit { glyph: g.glyph, sign: lo, x: g.x, y: g.y, advance: g.advance })
+    }
+}
+/// Space to add behind the letters of a span, in ems.
+fn gap_of(s: TextStyle, script: u32) -> f32 { if joined(script) { 0.0 } else { s.spacing } }
+/// The width of every cluster of a span, written at the code point it begins with. Letters that share one glyph share its width.
+fn spread(bits: [Bit], begins: [bool], p: Span, gap: f32, mut wide: Vec<f32>) {
+    for i in p.from..p.to { wide[i] = -1.0 }
+    for b in bits {
+        let i = b.sign
+        while i > p.from && !begins[i] { i -= 1 }
+        wide[i] = std.f32.max(wide[i], 0.0) + b.advance
+    }
+    let i = p.from
+    while i < p.to {
+        let e = i + 1
+        let n: u64 = 1
+        while e < p.to && wide[e] < 0.0 {
+            if begins[e] { n += 1 }
+            e += 1
+        }
+        let each = std.f32.max(wide[i], 0.0) / n.to_f32() + gap
+        for q in i..e { wide[q] = if begins[q] || q == p.from { each } else { 0.0 } }
+        i = e
+    }
+}
+fn has(list: [u32], c: u32) -> bool {
+    for x in list { if x == c { return true } }
+    false
+}
+fn is_blank(c: u32) -> bool { blank_of(c) == 32 && c != 0xa0 }
+
+fn Fonts.paragraph(mut f: Fonts, u: lines.Tables, signs: [Sign], end: u64, s: TextStyle, width: f32, mut out: Layout, mut widths: Vec<f32>, mut turned: Vec<bool>, mut firsts: Vec<(u64, u64)>, mut rank: u32, mut tall: f32) {
+    let cps: Vec<u32> = [x.c for x in signs]
+    let n = cps.len()
+    let clean: str = ""
+    let at: Vec<u64> = Vec.with_capacity(n + 1)
+    for c in cps {
+        at.push(clean.len())
+        push_char(mut clean, c)
+    }
+    at.push(clean.len())
+    let lang = f.language(u, signs)
+    let dir = lines.direction(u, cps)
+    let level = lines.levels(u, cps, if dir == .Auto { if f.rtl { .Rtl } else { .Ltr } } else { dir })
+    let begins = lines.clusters(u, cps)
+    let stops = lines.breaks(u, cps, true)
+    let runs = lines.scripts(u, cps)
+    let waits = false
+    let who = f.cast(u, signs, cps, begins, runs, s, lang, mut waits)
+    // Spans in the order of the text, and how wide their letters are.
+    let spans: Vec<Span> = []
+    for r in runs {
+        for i in r.from..r.to {
+            let rtl = level.level[i] % 2 == 1
+            let m = spans.len()
+            if m > 0 && spans[m - 1].to == i && i > r.from && spans[m - 1].who == who[i] && spans[m - 1].rtl == rtl && level.level[i] == level.level[i - 1] { spans[m - 1].to = i + 1 } else { spans.push(Span { from: i, to: i + 1, who: who[i], script: r.script, rtl }) }
+        }
+    }
+    let wide: Vec<f32> = Vec.filled(n, 0.0f32)
+    for p in spans {
+        let bits: Vec<Bit> = []
+        f.shape(u, clean, at, cps, begins, p, s.size, lang, mut bits, mut waits)
+        spread(bits, begins, p, gap_of(s, p.script), mut wide)
+        let k = (p.who & 0xffff).to_u64()
+        if k < f.faces.len() && f.lent[k] && f.faces[k].pictures == 0 && !simple(p.script) { tall = std.f32.max(tall, std.f32.min(f.faces[k].ascent + f.faces[k].descent, 2.0)) }
+    }
+    out.waits = out.waits || waits
+    // Lines.
+    let from: u64 = 0
+    loop {
+        let x: f32 = 0.0
+        let to = n
+        let good = from
+        for i in from..n {
+            if i > from && stops[i] == .Must {
+                to = i
+                break
+            }
+            if i > from && stops[i] == .May { good = i }
+            x += wide[i] * s.size
+            if width > 0.0 && !is_blank(cps[i]) && i > from && begins[i] && x - s.spacing * s.size > width + 0.01 {
+                to = if good > from { good } else { i }
+                break
+            }
+        }
+        f.line(u, signs, cps, clean, at, begins, level, spans, from, to, end, s, lang, mut out, mut widths, mut firsts, mut rank)
+        turned.push(level.base == 1)
+        if to >= n { break }
+        from = to
+    }
+}
+/// Places the code points `from..to` as one line. Its y is counted with the plain pitch; `arrange_signs` spreads the lines.
+fn Fonts.line(mut f: Fonts, u: lines.Tables, signs: [Sign], cps: [u32], clean: str, at: [u64], begins: [bool], level: lines.Levels, spans: [Span], from: u64, to: u64, end: u64, s: TextStyle, lang: str, mut out: Layout, mut widths: Vec<f32>, mut firsts: Vec<(u64, u64)>, mut rank: u32) {
+    let vis = to
+    if to < cps.len() { while vis > from && is_blank(cps[vis - 1]) { vis -= 1 } }
+    let line = widths.len()
+    let y = line.to_f32() * s.size * s.line
+    firsts.push((out.glyphs.len(), out.spots.len()))
+    // Which letter of the text each one is, for words that type themselves out.
+    let place: Vec<u32> = Vec.with_capacity(vis - from)
+    for i in from..vis {
+        if begins[i] && !is_blank(cps[i]) { rank += 1 }
+        place.push(std.num.max(rank, 1) - 1)
+    }
+    let pen: f32 = 0.0
+    let last_gap: f32 = 0.0
+    let quiet = false
+    for q in level.pieces(from, vis) {
+        let parts: Vec<Span> = []
+        for p in spans { if p.to > q.from && p.from < q.to { parts.push(Span { from: std.num.max(p.from, q.from), to: std.num.min(p.to, q.to), rtl: q.level % 2 == 1, ..p }) } }
+        if q.level % 2 == 1 { parts.reverse() }
+        for p in parts {
+            let bits: Vec<Bit> = []
+            f.shape(u, clean, at, cps, begins, p, s.size, lang, mut bits, mut quiet)
+            let gap = gap_of(s, p.script)
+            last_gap = gap
+            let wide: Vec<f32> = Vec.filled(cps.len(), 0.0f32)
+            spread(bits, begins, p, gap, mut wide)
+            let start = pen
+            let last: u64 = 0xffffffffffff
+            for k in 0..bits.len() {
+                let b = bits[k]
+                // The gap goes behind a letter with all its marks.
+                if gap != 0.0 && k > 0 && b.sign != last { pen += gap * s.size }
+                last = b.sign
+                if (!is_blank(cps[b.sign]) || p.who & 0xffff == INKED) && !(u.is_hidden(cps[b.sign]) && b.advance == 0.0) {
+                    out.glyphs.push(Glyph { x: pen + b.x * s.size, y: y - b.y * s.size, face: p.who, glyph: b.glyph, color: signs[b.sign].color })
+                    out.order.push(place[b.sign - from])
+                }
+                pen += b.advance * s.size
+            }
+            if bits.len() > 0 { pen += gap * s.size }
+            // Clusters in the order they are read.
+            let x = if p.rtl { pen } else { start }
+            let i = p.from
+            while i < p.to {
+                let e = i + 1
+                while e < p.to && !begins[e] { e += 1 }
+                let w = if p.rtl { -wide[i] * s.size } else { wide[i] * s.size }
+                out.spots.push(Spot { from: signs[i].at, to: if e < signs.len() { signs[e].at } else { end }, x0: x, x1: x + w, line: line.to_u32() })
+                x += w
+                i = e
+            }
+        }
+    }
+    let w = std.f32.max(pen - last_gap * s.size, 0.0)
+    widths.push(w)
+    out.w = std.f32.max(out.w, w)
+}
+/// Where the caret stands before byte `at`: x, line, and whether the text there runs from right to left.
+pub fn Layout.caret(l: Layout, at: u64, rtl: bool) -> (f32, u32, bool) {
+    // At the end of the cluster before it, which is where the next letter goes when one types on.
+    for p in l.spots { if p.to == at && at > 0 { return (p.x1, p.line, p.x1 < p.x0) } }
+    for p in l.spots { if p.from <= at && at < p.to { return (p.x0, p.line, p.x1 < p.x0) } }
+    (if rtl { l.w } else { 0.0 }, 0, rtl)
+}
+/// The byte whose caret is nearest to `x`,`y`.
+pub fn Layout.at(l: Layout, x: f32, y: f32) -> u64 {
+    let line = (y / std.f32.max(l.h, 1.0) * l.lines.to_f32()).clamp(0.0, l.lines.to_f32() - 1.0).to_u32()
+    let (best, at) = (1.0e9f32, 0u64)
+    for p in l.spots {
+        if p.line != line { continue }
+        for e in [(p.x0, p.from), (p.x1, p.to)] {
+            if (e.0 - x).abs() < best {
+                best = (e.0 - x).abs()
+                at = e.1
+            }
+        }
+    }
+    at
+}

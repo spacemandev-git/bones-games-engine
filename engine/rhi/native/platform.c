@@ -212,10 +212,12 @@ static int font_path(char *o, size_t cap, const char *name) {
   return 0;
 #endif
 }
+static struct { SDL_IOStream *io; int64_t n; } faces[32];
 uint32_t bones_plat_font_open(const uint8_t *p, size_t n) { char name[256], f[2048]; if (!n || n > 255 || memchr(p, '/', n) || memchr(p, '\\', n) || memchr(p, 0, n)) return 0; memcpy(name, p, n); name[n] = 0; if (!font_path(f, sizeof f, name)) return 0;
-  uint32_t i = 1; while (i < 256 && GET(files[i].used)) i++; if (i == 256) return 0; files[i].p = NULL; files[i].n = -1; files[i].go = 1; files[i].used = 1; snprintf(files[i].path, sizeof files[i].path, "%s", f); PUT(files[i].n, slurp((int)i)); return i; }
-int32_t bones_plat_font_size(uint32_t t) { return bones_plat_file_size(t); }
-uint32_t bones_plat_font_read(uint32_t t, uint8_t *o, size_t n) { return bones_plat_file_read(t, o, n); }
+  uint32_t i = 1; while (i < 32 && faces[i].io) i++; if (i == 32) return 0; if (!(faces[i].io = SDL_IOFromFile(f, "rb"))) return 0; faces[i].n = SDL_GetIOSize(faces[i].io); return i; }
+int32_t bones_plat_font_size(uint32_t t) { return t && t < 32 && faces[t].io && faces[t].n >= 0 && faces[t].n < INT32_MAX ? (int32_t)faces[t].n : -2; }
+uint32_t bones_plat_font_part(uint32_t t, uint32_t at, uint8_t *o, size_t n) { if (!t || t >= 32 || !faces[t].io || SDL_SeekIO(faces[t].io, at, SDL_IO_SEEK_SET) < 0) return 0; return (uint32_t)SDL_ReadIO(faces[t].io, o, n); }
+void bones_plat_font_close(uint32_t t) { if (t && t < 32 && faces[t].io) { SDL_CloseIO(faces[t].io); faces[t].io = NULL; } }
 int32_t bones_plat_font_ink(const uint8_t *p, size_t n, float em, uint32_t thick, float *f, size_t fn, uint8_t *o, size_t cap) { (void)p; (void)n; (void)em; (void)thick; (void)f; (void)fn; (void)o; (void)cap; return -1; } // see engine/ui/chain.blood: natively the system's font files do
 int32_t bones_plat_font_png(const uint8_t *p, size_t n, uint32_t *wh, size_t k, uint8_t *o, size_t cap) { if (k < 2) return -1; SDL_IOStream *io = SDL_IOFromConstMem(p, n); SDL_Surface *a = io ? SDL_LoadPNG_IO(io, true) : NULL, *b = a ? SDL_ConvertSurface(a, SDL_PIXELFORMAT_RGBA32) : NULL; int32_t m = -1; SDL_DestroySurface(a);
   if (b && b->w > 0 && b->h > 0 && b->w < 1024 && b->h < 1024 && (size_t)(b->w * b->h * 4) <= cap) { wh[0] = (uint32_t)b->w; wh[1] = (uint32_t)b->h; m = b->w * b->h * 4; for (int y = 0; y < b->h; y++) memcpy(o + y * b->w * 4, (uint8_t *)b->pixels + y * b->pitch, (size_t)b->w * 4); }

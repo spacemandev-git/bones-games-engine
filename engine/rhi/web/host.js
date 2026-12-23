@@ -253,7 +253,8 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   Object.assign(plat, {
     // Fonts for `ui`: FONTS names the files in fonts/ (tools/build-web.sh fills it in), so that nothing is asked for in vain.
     font_open: (p, n) => { const f = str(p, n); if (!FONTS.includes(f)) return 0; const t = { n: -1 }; fetch('fonts/' + f).then(r => r.ok ? r.arrayBuffer() : Promise.reject()).then(b => { t.b = new Uint8Array(b); t.n = t.b.length }).catch(() => t.n = -2); return keep(files, t) },
-    font_size: t => files[t]?.n ?? -2, font_read: (t, p, n) => plat.file_read(t, p, n), font_png: () => -1,
+    font_size: t => files[t]?.n ?? -2, font_close: t => { files[t] = null }, font_png: () => -1,
+    font_part: (t, at, p, n) => { const b = files[t]?.b?.subarray(at, at + n); if (!b) return 0; u8(p, n).set(b); return b.length },
     // The page's own fonts, for letters the game has none for: one cluster or word, drawn into a small canvas.
     font_ink: (p, n, em, thick, f, fn, o, cap) => { const s = str(p, n), c = pen ??= (globalThis.OffscreenCanvas ? new OffscreenCanvas(1, 1) : document.createElement('canvas')).getContext('2d', { willReadFrequently: true }), set = () => { c.font = `${thick ? 700 : 500} ${em}px system-ui, -apple-system, "Segoe UI", "Noto Sans", sans-serif`; c.fillStyle = '#000' }; set()
       const m = c.measureText(s), l = Math.ceil(m.actualBoundingBoxLeft) + 2, t = Math.ceil(m.actualBoundingBoxAscent) + 2, w = l + Math.ceil(m.actualBoundingBoxRight) + 2, h = t + Math.ceil(m.actualBoundingBoxDescent) + 2; if (!(w > 0 && h > 0) || w > 1000 || h > 400 || w * h * 4 > cap || fn < 6) return -1
