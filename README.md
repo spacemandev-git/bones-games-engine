@@ -14,7 +14,7 @@ Every game builds natively and for the browser (WebGPU) from the same source. It
 
 [![The trailer: the word BONES built from bones before a forest, somebody walking a dog in front. Opens on YouTube](docs/trailer.webp)](https://www.youtube.com/watch?v=WSfxiplNreo)
 
-The trailer, two minutes, on YouTube.
+The trailer, on YouTube.
 
 Every picture is a frame from the engine. More pictures, sounds and scenes to play in the browser: [bloodandbones.dev](https://bloodandbones.dev/).
 
