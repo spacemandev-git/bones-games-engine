@@ -7,6 +7,7 @@ Pixel art or smooth sprites, tile maps, lights that throw shadows, and platform 
 *Left: what the first two commands below give. Right: the platform game in `games/sprite_demo`. All pictures in both are made in code.*
 
 **You need** a working checkout: [README, Quick start](../../README.md#quick-start), steps 1 and 2. Run everything from its folder.
+**No graphics card?** Skip the windows and the pictures, those with `--web` too, and add `--draw=false` to `playtest`.
 
 ## From nothing to a game you can play
 
@@ -31,7 +32,14 @@ const HEARTS: u32 = 5                 (this line was  … = 3)
 ```
 Keep every line of the map as long as it was.
 
+**A sign of your own**, say `C` for a stone, stands in four places of the same file:
+1. in `MAP`, where the thing is;
+2. in `Run.new`, in the list for `fill_text`, which says what kind of ground the sign means: `("C", LOW)` blocks the way and lets light over it;
+3. in `Run.new`, in the `match` below it, which makes a thing of the sign: `'T' | 'P' | 'R' | 'L' | 'C' => …`;
+4. in `draw`, in `match p.what`, which picture it gets: `'C' => put(mut b, l.rocks[0], x, y, 0.0, 1.0)`.
+
 **3. Look again.** The file has a `struct Run` with all rules and no graphics; `my_tiles_tests.blood` beside it plays them.
+Run both, `check` and `test`: the tests build only the rules, so they can be green while the game does not compile.
 ```sh
 tools/bones check
 tools/blood test games/my_tiles
@@ -71,9 +79,11 @@ goals 10/10: star 1 at 11.1 s, star 2 at 57.5 s, … beacon at 102.0 s; controls
 
 ## A platform game
 
-The smallest one is 25 lines, with its pictures and its map: [a platform game in pixels](../RECIPES.md#a-platform-game-in-pixels). It shows what every 2D game is made of: an atlas of small pictures, a layer of tiles, a body that runs and jumps, a camera.
+The smallest one is 25 lines, with its pictures and its map: [a platform game in pixels](../RECIPES.md#a-platform-game-in-pixels). It shows what every 2D game is made of: an atlas of small
+pictures, a layer of tiles, a body that runs and jumps, a camera.
 
-`games/sprite_demo` holds a whole one: run, jump, planks, a lift, crates, slimes, thirty coins, a flag. Start it with `tools/play.sh sprite_demo`; Tab changes to a village seen from above, where a click finds the way.
+`games/sprite_demo` holds a whole one: run, jump, planks, a lift, crates, slimes, thirty coins, a flag. Start it with `tools/play.sh sprite_demo`; Tab changes to a village seen from above,
+where a click finds the way.
 To make it yours, copy it under a name of your own:
 ```sh
 cp -r games/sprite_demo games/my_plat
@@ -81,7 +91,8 @@ mv games/my_plat/sprite_demo.blood games/my_plat/my_plat.blood
 perl -pi -e 's/sprite_demo/my_plat/g' games/my_plat/*.blood
 tools/bones check
 ```
-The level is the text at the top of `level.blood`: `#` earth, `=` planks, `c` a coin, `s` a slime, `M` a lift. How the hero runs and jumps is `sprite.Feel`: late and early jumps, short hops and slipping round corners are in it.
+The level is the text at the top of `level.blood`: `#` earth, `=` planks, `c` a coin, `s` a slime, `M` a lift. How the hero runs and jumps is `sprite.Feel`: late and early jumps, short hops
+and slipping round corners are in it.
 This one does not stand on `kit`: it has no menus and tells the playtester nothing. For those, begin with `tiles`.
 
 ## Flat play in a 3D world

@@ -9,7 +9,7 @@ Ask who will add the change.
 ```sh
 tools/bones graft new my_first start_top       # grafts/my_first; the second name is a game that takes grafts
 tools/bones graft build my_first               # build/grafts/my_first.graft
-tools/bones graft test my_first                # 20 s of the game without a window, and a picture: open it
+tools/bones graft test my_first                # 20 s of the game without a window, and a picture: open it (no graphics card: BONES_DRAW=0 before it, no picture)
 tools/bones graft play my_first                # a window; each later build arrives in the open game
 tools/bones graft pack my_first build/my_first-1.0.graft      # the file for players
 ```

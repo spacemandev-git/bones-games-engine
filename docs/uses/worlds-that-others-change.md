@@ -27,17 +27,23 @@ tools/bones graft new my_first start_top
 tools/bones graft build my_first
 tools/bones graft test my_first
 ```
-The last one plays twenty seconds without a window, with somebody fighting, and leaves a picture, `build/grafts/my_first.png`. In its corner stands what this graft did: "6 fallen, and an imp for each". Where a jelly falls, an imp climbs out.
+The last one plays twenty seconds without a window, with somebody fighting, and leaves a picture, `build/grafts/my_first.png`. In its corner stands what this graft did: "6 fallen, and an imp
+for each". Where a jelly falls, an imp climbs out.
 On a busy Mac building took 15 to 45 s the first time and the test one and a half to three and a half minutes, most of it for the first build of the game.
+Without a graphics card, build as above and test with `BONES_DRAW=0 tools/bones graft test my_first`; the picture then stays empty.
 
-What it does stands in `grafts/my_first/my_first.blood`. The game calls `on` when something happens, and `garden.World` holds all that a graft may do. Keep the game open while you work: `tools/bones graft play my_first`
+What it does stands in `grafts/my_first/my_first.blood`. The game calls `on` when something happens, and `garden.World` holds all that a graft may do.
+`garden` is the name that the maker of `start_top` gave to the list of what its grafts hear and may do. The list is a small package of its own beside the game, `games/start_top_api`; every
+game that takes grafts has one, `games/GAME_api`. Keep the game open while you work: `tools/bones graft play my_first`
 shows it, and each new `graft build` arrives in the open game.
 
-To give it away, pack it. The one file that comes out, some 30 KB, goes onto the window of the game:
+To give it away, pack it. The one file that comes out, some 30 KB, goes onto the window of the game. Its version is the line `version` in `grafts/my_first/graft.toml`; the name of the file
+is up to you, and without one you get `my_first-1.0.graft`:
 ```sh
 tools/bones graft pack my_first build/my_first-1.0.graft
 ```
-[Your first graft in ten minutes](../GRAFTS.md#your-first-graft-in-ten-minutes) goes on from here, with a model of your own. Before you write one for another game, read its list of events and wishes, `games/GAME_api/api.blood`:
+[Your first graft in ten minutes](../GRAFTS.md#your-first-graft-in-ten-minutes) goes on from here, with a model of your own. Before you write one for another game, read its list of events
+and wishes, `games/GAME_api/api.blood`:
 **what is not in it, no graft can do.**
 
 ## Open your own game to grafts
@@ -60,7 +66,8 @@ tools/bones organ add weather my_lake          # shows what it brings and may to
 tools/bones organ add weather my_lake --yes    # does it
 tools/bones check
 ```
-Give the place a rainy sky by adding these two lines to `games/my_lake/assets/village.scene`, then look after a while:
+That is all the code it needs: `add` has written the organ into `package.blood` and `my_lake.blood`. The weather now changes every few minutes by itself. To have rain from the start and for good, say so
+in the scene, `games/my_lake/assets/village.scene`, with these two lines, and look after a while:
 ```
 entity rainy at=0,0,0
   weather first=rain minutes=0
@@ -78,13 +85,16 @@ tools/bones organ new glow             # organs/glow: works already, with tests 
 tools/blood test organs/glow
 tools/bones organ demo glow            # games/glow_demo, to play it
 ```
-It is a struct with the moments you need (`tick`, `show`, `interface`, …), and it can listen to other organs without knowing the game: [Your first organ, in ten minutes](../ORGANS.md#your-first-organ-in-ten-minutes).
+It is a struct with the moments you need (`tick`, `show`, `interface`, …), and it can listen to other organs without knowing the game: [Your first organ, in ten
+minutes](../ORGANS.md#your-first-organ-in-ten-minutes).
 To publish it, push it to a public repository with a tag; that is all.
 
 ## What else is possible
 
-- **Several players with grafts.** Everybody in a round needs the same ones. A room checks that at its door, names the difference, and the host can lend its own after the guest has agreed: [Several players](../GRAFTS.md#several-players).
-- **Grafts beside a game on the web.** Put them into the game's folder, and a link switches them on: `index.html?BONES_GRAFTS=grafts/ghost_wolf.graft`. A link cannot bring files from anywhere else, for anybody can write one.
+- **Several players with grafts.** Everybody in a round needs the same ones. A room checks that at its door, names the difference, and the host can lend its own after the guest has agreed:
+  [Several players](../GRAFTS.md#several-players).
+- **Grafts beside a game on the web.** Put them into the game's folder, and a link switches them on: `index.html?BONES_GRAFTS=grafts/ghost_wolf.graft`. A link cannot bring files from
+  anywhere else, for anybody can write one.
 - **A graft without code**: `grafts/frost_garden` only replaces files of the game and turns summer into winter.
 - **From one to the other**: both are Blood, so a graft that proves itself can become an organ, or part of the game.
 - **A world for many** runs grafts on its server only, for now; players see what they do.

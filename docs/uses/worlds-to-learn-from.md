@@ -8,6 +8,8 @@ to the next, and exact labels: distance, which thing, what kind of thing, the sl
 *Six moments from the small set recorded below. From left to right: picture, distance, slope of the surface, things, classes, motion. Each variant has its own season, sky, houses and hero.*
 
 **You need** a working checkout ([README, Quick start](../../README.md#quick-start)) and Python 3. For the loader at the end: `pip install numpy torch pillow`.
+**Recording needs a graphics card**, also with `--layers none`. Everything after it does not. Without a card, make a small set of boxes with exact labels and go on at step 4 with `data/sample`:
+`tools/blood build record_check.main -o build/record_check`, then `build/record_check --sample data/sample`.
 An **episode** is one uncut stretch of play. A **variant** is a number from which the game makes another world.
 
 ## From nothing to a batch of clips
@@ -31,10 +33,12 @@ keys: forward 91.6 %, back 0.9 %, left 19.0 %, right 9.5 %, jump 1.3 %, run 40.5
 thin: the goal "mill" was met in 0 of 4 episodes
 thin: 91 of 121 squares were seen only once
 ```
-That took 109 seconds on a very busy Mac, building the game included. **Two players** did the playing: one seeks the goals, one looks for places it has not seen.
+That took 109 seconds on a very busy Mac, building the game included. **Two players** did the playing: `goals` seeks the goals, `explore` looks for places it has not seen. The numbers behind
+them are shares, not counts: `goals=1,explore=1` is half and half, `goals=3,explore=1` three episodes in four.
 Lines that begin with `thin:` tell what the set lacks. A small set lacks a lot.
 
 **3. Check it.** The checker shares no code with the recorder and looks for what spoils a set: labels one picture late, sudden cuts, a player who moves without input, a world in both training and test.
+The first command also builds the checker as a program, `build/record_check`, which can do more. The second draws a sheet of `6` moments from all over the set; `3` picks which, any other number gives others.
 ```sh
 tools/bones record --check data/sheep_layers
 build/record_check --sheet data/sheep_layers build/sheet.png 6 3      # the picture above; look at it before you record for days
@@ -77,6 +81,8 @@ E000000 {'sky': 'golden hour', 'season': 'dry', 'hero': 'knight', 'houses': 'ado
 in the middle of the picture: 7.133 m away, thing 576
 the player did [1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
 ```
+`marks` comes along with the labels, unasked. It is 0 where the labels of a pixel can be taken as they are, and tells otherwise why not: 1 glass, smoke or rain lies in front, 2 nobody
+described this surface, 4 an edge.
 The six numbers are forward, back, left, right, jump, run: this player ran straight ahead. `dataset.json` names all of them.
 
 **6. Feed a model.** Clips of 16 pictures and the 15 actions between them, as PyTorch batches. Save as `loader.py`:
@@ -114,10 +120,21 @@ Use Pillow or another image library for the pictures, as here. `world_data.pictu
 
 ## What else is possible
 
-- **Your own game.** Every game that opens the link of `agent` can be recorded, so all starters and everything on `kit`. In a `kit` game the recorder varies sun, clouds, haze and fog by itself; the place stays the same.
-  For other worlds ask for `agent.variant()` and make the world from that number: [WORLD_DATA, From a game to a data set](../WORLD_DATA.md#from-a-game-to-a-data-set). `BONES_VARIANT=7 tools/shot.sh sheep_run build/v7.png` shows variant 7 without recording.
+- **Your own game.** Every game that opens the link of `agent` can be recorded, so all starters and everything on `kit`. In a `kit` game the recorder varies sun, clouds, haze and fog by
+  itself; the place stays the same.
+  For other worlds ask for `variant()` at the start of `frame`, and make the world from that number alone (without `kit` it is `g.agent`):
+  ```blood
+  if g.k.agent.variant() is .Some(v) {                              // once, when an episode begins
+      let height = agent.between(v, "sun height", 8.0, 60.0)        // each choice has a name, so a new one leaves the others as they are
+      let trees = 5 + agent.choose(v, "trees", 40)                  // 5 to 44; now build the world from the two
+      g.k.agent.varied("trees", "$trees")                           // written down with the episode
+  }
+  ```
+  `games/sheep_run/variant.blood` is a whole one. `BONES_VARIANT=7 tools/shot.sh sheep_run build/v7.png` shows variant 7 without recording. More: [From a game to a data
+  set](../WORLD_DATA.md#from-a-game-to-a-data-set).
 - **Rewards and ends**: `agent.reward("coin", 1.0)` and `agent.done("fell into the lake")`.
-- **The same episodes, other pictures**: `tools/bones record --again data/sheep_layers --size 512x288 --layers rgb,depth --out data/sheep_wide` plays them again and draws them larger. A set can be handed on as its recipe.
+- **The same episodes, other pictures**: `tools/bones record --again data/sheep_layers --size 512x288 --layers rgb,depth --out data/sheep_wide` plays them again and draws them larger. A set
+  can be handed on as its recipe.
 - **What if**: `--episodes 8 --branches 4` records two moments, each going on in four ways with other actions.
 - **More, or longer**: `--hours 10 --jobs 8`. The same command goes on where a stopped one ended.
 - **Your own player**: `--yours "python3 my_player.py"` lets your program see the state and choose the input; `--script FILE` plays a file. [How it speaks](../../tools/record/README.md#players).
@@ -129,9 +146,13 @@ Use Pillow or another image library for the pictures, as here. `world_data.pictu
 
 - **The state repeats bit for bit, pictures nearly.** The same build and seed give the same play on any machine. No second graphics card has been tried: expect the last bits of a colour to differ there.
 - **Glass, smoke, rain and mirrors** have no distance or motion of their own; the label shows the solid surface behind, or the surface of the mirror. `marks` tells where.
-- **It is a game.** A model learns the physics, light and people that the game has, not nature. The players that come with it know keys, places and markers, not the rules of a game: they do not act like people, and in some games they do not get far. There, let your own program play (`--yours`).
-- **Size**: about 0.43 MB a moment with all labels at 256 × 256, 0.12 MB for the picture alone. The recorder says before it starts what it will need.
-- **Speed** hangs on the game, the labels and the machine. The recorder prints its own. An M4 Mac that was busy with other work recorded 3.9 hours of play in an hour: 8 episodes of 30 seconds at 256 × 256 with all labels, four games at once, 4,800 pictures and 2.1 GB in 74 seconds. Short episodes come out slower, for each game has to start. Try a minute before you plan a week.
+- **It is a game.** A model learns the physics, light and people that the game has, not nature. The players that come with it know keys, places and markers, not the rules of a game: they do
+  not act like people, and in some games they do not get far. There, let your own program play (`--yours`).
+- **Size**: 0.4 to 0.6 MB a moment with all labels at 256 × 256, by game, and here 0.12 MB for the picture alone. The recorder says before it starts what it will need; that is an estimate,
+  and the set above came out a fifth larger.
+- **Speed** hangs on the game, the labels and the machine. The recorder prints its own. An M4 Mac that was busy with other work recorded 3.9 hours of play in an hour: 8 episodes of 30
+  seconds at 256 × 256 with all labels, four games at once, 4,800 pictures and 2.1 GB in 74 seconds. Short episodes come out slower, for each game has to start. Try a minute before you plan
+  a week.
 - What you record from your own game is yours. Models and sounds of others must allow it, and other people's play needs their consent: [Whose data it is](../WORLD_DATA.md#whose-data-it-is).
 
 Every file, field and unit is described in [WORLD_DATA.md](../WORLD_DATA.md).

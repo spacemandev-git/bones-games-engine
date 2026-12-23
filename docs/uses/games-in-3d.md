@@ -8,6 +8,7 @@ and tools show you pictures, play the game for you and say what is wrong.
 *What the first two commands below give, before any change.*
 
 **You need** a working checkout: [README, Quick start](../../README.md#quick-start), steps 1 and 2. Run everything from its folder.
+**No graphics card?** Skip the windows and the pictures, those with `--web` too, and add `--draw=false` to `playtest`.
 Two words that come up all the time: a **scene** is the text file that says what stands where, a **goal** is something the player must reach.
 
 ## From nothing to a game you can play
@@ -28,7 +29,7 @@ Open the picture. The first start of a game took 69 seconds here, because the sy
 
 **2. Play it.** `tools/dev.sh my_game` opens a window. Leave it open: it takes every change you save from now on.
 
-**3. Change the world.** It is `games/my_game/assets/village.scene`. Edit it by hand, or in words; then add something ready-made from the library.
+**3. Change the world.** It is `games/my_game/assets/village.scene`. Edit it by hand, or with short commands that also check the result and draw it; then add something ready-made from the library.
 ```sh
 tools/bones scene edit my_game --say "move well by 2,0,0"
 tools/bones assets search "something to sit on"
@@ -47,9 +48,11 @@ scene file:
     model file=bench.txt
 ```
 Paste the two printed lines into the scene, with a place of your own: `entity bench at=-3,0,4`. `tools/bones scene undo my_game` takes the last edit back.
+The commands are few and exact: `make it night` is not one. `tools/bones scene guide` lists them; `tools/bones scene blocks` lists what a scene may contain, with all settings, such as the height of the sun.
 
 **4. Change the rules.** They are in `games/my_game/my_game.blood`, 120 lines. `Game.step` runs 60 times a second and decides everything; `Game.hud` writes on the screen.
 `tools/bones check` says in seconds whether it still compiles, with file, line and reason.
+A function has to name what it uses from outside. To read a setting with `app.env("NAME")` in `Game.step`, for example, write `rhi.Plat` into its `needs`: `needs { rhi.Plat, std.tasks.Tasks }`.
 
 **5. Let it be tested.** The tester walks to every goal, tries every key and the gamepad, and reports what breaks, with a picture and a way to repeat it.
 ```sh
@@ -59,6 +62,7 @@ tools/bones playtest my_game
 PASS my_game
 goals 6/6: coin_1.disc at 4.5 s, coin_2.disc at 11.7 s, … mill at 44.9 s; controls 6/6 work; gamepad 7/7 work
 ```
+**Can your game be lost?** The tester does not flee or fight. Give it a setting in which nobody loses, as in [Games in 2D, step 5](games-in-2d.md#from-nothing-to-a-game-you-can-play).
 
 **6. The same game in a browser, and a release.**
 ```sh

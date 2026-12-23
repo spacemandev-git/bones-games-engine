@@ -3,9 +3,11 @@
 `tools/bones record GAME` plays a game many times without a window and keeps pictures, the input between them and exact labels, in tar files that PyTorch loaders read. `docs/WORLD_DATA.md` describes every field; the walk from nothing
 to a batch is `docs/uses/worlds-to-learn-from.md`.
 
+**It needs a graphics card**, also with `--layers none`. Without one, only reading works: `build/record_check --sample data/sample` makes a small exact set to write a loader against.
+
 ## Ask the user first
 What is learned decides the settings, and a long recording made with the wrong ones is lost time:
-- What does the model see, and how large? `--size 256x256 --rate 20` is what you get without asking.
+- What does the model see, and how large? `--size 256x256 --fps 20` is what you get without asking.
 - Which labels? `rgb` alone is a third of the size of all. Labels can be made later from the same episodes (`--again`), other actions cannot.
 - What must it not have seen? `--variants N --hold-out 20%` keeps whole worlds apart for testing.
 

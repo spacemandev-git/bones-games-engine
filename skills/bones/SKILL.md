@@ -48,7 +48,7 @@ tools/bones new my_game --kind third                 # games/my_game: a small co
 tools/bones assets search "something to sit on"      # ready models, materials, effects and sounds, before you make your own
 tools/bones check                                    # after every edit: file, line, reason, fix
 tools/bones screenshot my_game --play "hold W 1s"    # then open the picture and judge it (section 5)
-tools/bones playtest my_game                         # plays to your goals; reports bugs with picture and replay
+tools/bones playtest my_game                         # plays to your goals; reports bugs with picture and replay; without a graphics card add --draw=false
 tools/bones screenshot my_game --web                 # the browser build must look the same
 tools/bones profile my_game
 tools/bones preflight my_game                        # everything at once, before you show it

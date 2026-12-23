@@ -26,7 +26,7 @@ There are two ways, and one question decides: **do the players know each other, 
 ```sh
 tools/bones new my_coop --kind coop
 tools/net-two.sh my_coop "120 20 5"                                             # two windows; 120 ms there and back, 20 ms uneven, 5 % lost
-tools/net-two.sh my_coop "120 20 5" headless BONES_AUTO=1 BONES_TICKS=600        # the same without windows, for tests
+tools/net-two.sh my_coop "120 20 5" headless BONES_DRAW=0 BONES_AUTO=1 BONES_TICKS=600    # without windows or a graphics card, for tests
 ```
 ```
 one: net: hosting room VKV7NY6Q837PH2AJ
@@ -73,6 +73,7 @@ tick 482 (8.0 s), paused, 1280x720
 values: things 64, first stone distance 3600, whole ring distance 21600, does 0, people 69
 stopped my_world-dbcab3, my_world-8bc276, my_world-0cfc3c, my_world-18f1a6
 ```
+This server lets everybody in, because it is for trying. One that you run yourself takes 32 players from one address: step 5.
 `--web` lets a browser in: `tools/bones run my_world --web` plays the browser build in the same world.
 
 **3. Change a rule.** They are all in `games/my_world/rules.blood`, and server and game use the same file. Let people run instead of walk, and count the version up, so that older games are told they do not fit:
@@ -112,9 +113,11 @@ REALM_URL=udp://203.0.113.5:24700 REALM_KEY=… BONES_ASSETS=games/my_world/asse
 my_world 2 on port 24700 of this machine, 20 ticks a second, up to 2000 players, 0 records
 120 players, 127 things; tick 1.1 ms, 99 % 35.0, worst 38.3, late 7; out 138 KB/s, in 172; turned away 0, dropped 0
 ```
-- **The key** is in `server.key` in the data folder. Lose it, and no game that is already out gets in again; whoever has it can pose as your server. Keep one copy apart, as safe as a password, and leave it out of ordinary backups.
+- **The key** is in `server.key` in the data folder. Lose it, and no game that is already out gets in again; whoever has it can pose as your server. Keep one copy apart, as safe as a
+  password, and leave it out of ordinary backups.
 - **32 players from one address** are let in, the others are turned away. For a school, an event or your own crowd: `--per-address 200`.
-- **The saved world**: `tools/blood build realm_data.main -o build/realm-data`, then `build/realm-data check build/my-world/world`. The same tool lists, copies, bans, makes the first admin and gives a new password, some of it only while the server is stopped.
+- **The saved world**: `tools/blood build realm_data.main -o build/realm-data`, then `build/realm-data check build/my-world/world`. The same tool lists, copies, bans, makes the first admin
+  and gives a new password, some of it only while the server is stopped.
 - A service for Linux, browsers on `https://` pages, firewalls: [Running it](../../engine/realm/README.md#running-it).
 
 ## Will it carry them?
@@ -143,10 +146,13 @@ With 4,000 players spread out an action took 344 ms until half of the neighbours
 
 - **It has not met the internet.** Delay and loss were acted out. No finished game with real people has run on it.
 - **Nobody independent has checked the cryptography** of rooms, sessions and accounts. Send no secrets over them, and do not trust them with more than a game.
-- **The code of a room is its only key.** Whoever has it and a changed program can speak as any other player, take over as host and open the lock that `room.locked` closes. To be rid of somebody, open a room with a new code.
-- **A large flood can still make a server or a relay unreachable.** What a stranger can make grow has a limit, but the line to the machine has one too. A flood can also keep people from logging in with a password from a place that is new to their account.
+- **The code of a room is its only key.** Whoever has it and a changed program can speak as any other player, take over as host and open the lock that `room.locked` closes. To be rid of
+  somebody, open a room with a new code.
+- **A large flood can still make a server or a relay unreachable.** What a stranger can make grow has a limit, but the line to the machine has one too. A flood can also keep people from
+  logging in with a password from a place that is new to their account.
 - A power cut costs about the last second. The whole world is in the server's memory and on one machine: send copies elsewhere.
 - Accounts never expire. No payment, no matchmaking, no mail: who forgets a password gets a new one from you, with `realm-data`.
-- One world is one process. Several for one world (zones) are **experimental**: not together with accounts; the ports between them must never be open to the internet; their clocks must agree to a second or two; and whoever
+- One world is one process. Several for one world (zones) are **experimental**: not together with accounts; the ports between them must never be open to the internet; their clocks must agree
+  to a second or two; and whoever
   was sent away can come back once all zones have been started again.
 - The server keeps out strangers who flood it, not players who play by your rules in a way you did not think of: check every wish.
