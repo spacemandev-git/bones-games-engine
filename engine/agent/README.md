@@ -49,7 +49,7 @@ What goes on by itself without a key flies: it takes one key for up and one for 
 A marker should lead to what can be done next: `start_boat` puts it on the course round the islands, `start_race` on the road ahead, `start_flight` over the hills and down the glide, `start_tiles` on the nearest star while the beacon wants more.
 
 Trials go back instead of starting over when `main` keeps copies of the game: `agent.rewind(g.agent.wish(), mut g, mut saves)` after each frame, with `let saves: Vec<Game> = []`.
-Without it every trial starts the game anew, which gives the same findings, minutes later. `Agent.way` answers `wants_way` with the way on foot, `Agent.pad` names the button of a control, `Agent.heading`
+Without it every trial starts the game anew, which gives the same findings, minutes later. `Agent.way` answers `wants_way` with the way on foot, or with the road ahead of a vehicle, so that the playtester brakes before a bend, `Agent.pad` names the button of a control, `Agent.heading`
 the direction of the view, and `Agent.loading` says that files are still on their way, so that a tick is the same tick in a browser. `--draw=false` is for machines without a graphics chip.
 
 | `BUG=` in agent_demo | reported as |
