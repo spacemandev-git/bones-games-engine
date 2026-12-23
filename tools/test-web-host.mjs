@@ -76,6 +76,17 @@ const cases = {
     await touch(20, 30); await p.evaluate(() => H.bones_plat_capture_mouse(1)); if (await locked()) return 'caught for a finger'
     await p.mouse.move(50, 50); await p.mouse.down(); await p.mouse.up(); if (!await p.evaluate(() => until(() => !!document.pointerLockElement))) return 'not caught for the mouse'
     await got(); await touch(20, 30); if (await locked()) return 'still caught under a finger'; const e = await got(); return !e.includes('1,41') || e.join(' ') },
+  'a phone types with its own keyboard while a text field waits, and only then': async p => {
+    const c = await p.context().newCDPSession(p), touch = async (x, y) => { await c.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] }); await c.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }) }
+    const on = () => p.evaluate(async () => { await tick(100); return document.activeElement.tagName === 'INPUT' }), ask = k => p.evaluate(k => H.bones_plat_keyboard(k), k), got = () => p.evaluate(async () => { await tick(50); return poll().filter(e => e[0] === 1 || e[0] === 14).map(e => e.join()).join(' ') })
+    await p.mouse.move(50, 50); await p.mouse.down(); await p.mouse.up(); await ask(1); if (await on()) return 'open for a mouse'; await ask(0)
+    await touch(20, 30); await ask(1); await touch(20, 30); if (!await on()) return 'not open for a finger'
+    await got(); await p.keyboard.type('a 7'); await p.keyboard.press('Backspace'); await p.keyboard.insertText('né'); const plain = await got()
+    // A keyboard that corrects what it wrote: the word under the finger is taken back and written anew.
+    await c.send('Input.imeSetComposition', { text: 'te', selectionStart: 2, selectionEnd: 2 }); await c.send('Input.imeSetComposition', { text: 'to', selectionStart: 2, selectionEnd: 2 }); await c.send('Input.insertText', { text: 'to' }); const mended = await got()
+    for (let i = 0; i < 50; i++) await p.keyboard.press('Backspace'); const many = (await got()).split(' ').filter(e => e === '1,42').length
+    await p.keyboard.press('Enter'); const enter = await got(); if (await on()) return 'still open after Enter'
+    await touch(20, 30); if (!await on()) return 'not open again'; await ask(0); return !await on() && plain === '14,97 14,32 14,55 1,42 14,110 14,233' && mended === '14,116 14,101 1,42 14,111' && many === 50 && enter === '1,40' || [plain, mended, many, enter].join(' | ') },
   'the number pad has keys': async p => { await p.evaluate(() => poll()); await p.keyboard.press('Numpad5'); await p.keyboard.press('Insert'); return p.evaluate(async () => { await tick(50); const e = poll().filter(e => e[0] === 1).join(' '); return e === '1,93 1,73' || e }) },
   'saves come back': async p => p.evaluate(() => H.bones_plat_store_set(...text(0, 'lv.1'), 200, 0) === 0 && H.bones_plat_store_get(0, 4, 300, 10) === 0 && H.bones_plat_store_get(...text(0, 'zz'), 300, 10) === -1),
   // The host takes the canvas's size at the start of a frame, and the browser gives none while a neighbour's page opens its device.

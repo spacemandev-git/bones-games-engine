@@ -77,6 +77,7 @@ void bones_plat_size(uint32_t *o, size_t n) { if (n >= 2) bones_gpu_size(o, o + 
 double bones_plat_now_ms(void) { return (double)SDL_GetTicksNS() / 1e6; }
 void bones_plat_present(void) { bones_gpu_present(); }
 void bones_plat_capture_mouse(uint32_t on) { if (win) SDL_SetWindowRelativeMouseMode(win, on); }
+void bones_plat_keyboard(uint32_t on) { if (win) { if (on) SDL_StartTextInput(win); else SDL_StopTextInput(win); } }
 // 6 axes (lx, ly, rx, ry, lt, rt) then 15 buttons as 0/1. Returns 0 when absent.
 int32_t bones_plat_gamepad(uint32_t i, float *o, size_t n) { if (i < 4 && scripted[i] && n >= 21) { memcpy(o, script_pad[i], sizeof script_pad[i]); return 1; } if (i > 3 || !pad[i] || n < 21) return 0; for (int a = 0; a < 6; a++) o[a] = SDL_GetGamepadAxis(pad[i], a) / 32767.0f; for (int b = 0; b < 15; b++) o[6 + b] = SDL_GetGamepadButton(pad[i], b); return 1; }
 static Uint16 share(float f) { return f > 0 ? (Uint16)((f < 1 ? f : 1) * 65535) : 0; }
