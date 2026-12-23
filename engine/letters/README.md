@@ -32,7 +32,8 @@ for g in out {
 ## A font with only the letters a game needs
 
 ```
-tools/bones font cut Whole.ttf games/my_game/assets/Text.ttf --text games/my_game/texts.json --script Latn
+cp ~/Downloads/Whole.ttf build/             # into build/, not into the assets, or the whole font ships too
+tools/bones font cut build/Whole.ttf games/my_game/assets/Text.ttf --text games/my_game/texts.json --range 20-7e
 tools/bones font show games/my_game/assets/Text.ttf
 ```
 
@@ -40,6 +41,36 @@ tools/bones font show games/my_game/assets/Text.ttf
 Everything that shaping makes of them comes along: joined forms, ligatures, reordered vowels, parts of accented letters. It prints the size before and after, which
 characters of the texts the font lacks, and what the font says about its licence. Fonts under the SIL Open Font License may have a Reserved Font Name, which a changed
 font must not use: `--name` gives another. In code: `letters.cut(name, bytes, letters.Keep { chars })`.
+
+- Give `--range 20-7e` besides the texts: words put together in code and capitals made by `TextStyle.upper` stand in no text file. The space, digits, hyphens, full stop,
+  ellipsis and H are always kept, because lines are measured and cut off by them.
+- For Japanese, Chinese and Korean use `--text`. `--script Jpan` (also `Hans`, `Hant`, `Kore`) works, but keeps thousands of letters and saves little.
+- A letter that was cut away comes from the next font that has it, and looks different. Cut again when the texts change.
+
+**A game with a font of its own** loads it like any other asset, natively and in browsers, where the file takes a moment to come. Packages: `app`, `asset`, `ui`, `rhi`.
+
+```blood
+pub struct Lettering { store: asset.Store, file: asset.Handle, face: Option<u32> = Option.None }
+pub fn lettering() -> Lettering needs { rhi.Plat } {
+    let store = asset.Store.new(asset.StoreDesc {})
+    let file = store.load("Text.ttf")                   // games/my_game/assets/Text.ttf
+    Lettering { store, file }
+}
+/// Once a frame, before any text. True when the font is there: show a loading screen until then, or the built-in font.
+pub fn Lettering.ready(mut l: Lettering, mut u: ui.Ui) -> bool needs { rhi.Plat } {
+    let _ = l.store.tick()
+    if l.face.is_none() && l.store.bytes(l.file) is .Some(b) {
+        match u.canvas.fonts.add("Text", b.to_vec()) {
+            .Ok(n) => { l.face = .Some(n) }
+            .Err(why) => app.log(why)
+        }
+    }
+    l.face.is_some()
+}
+// Then: u.canvas.text("Score 120", 40.0, 40.0, ui.TextStyle { font: l.face ?? ui.SANS, size: 28.0 }, 0.0)
+```
+
+For another script nothing has to be loaded: name the file after it, `assets/fonts/ja.ttf`, and call `speak`, see [ui](../ui/README.md#every-language).
 
 | font | whole | cut | what was kept |
 |---|---|---|---|
