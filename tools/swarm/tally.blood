@@ -34,6 +34,40 @@ fn Hist.rank(h: Hist, q: f64) -> u64 {
 }
 fn Hist.mean(h: Hist) -> f64 { if h.n == 0 { 0.0 } else { h.sum.to_f64() / h.n.to_f64() } }
 
+/// So long without news is a silence.
+const QUIET_MS: u64 = 150
+/// One silence: when it ended, how long it was, by how many ticks the world had gone on, packets that came meanwhile, came with the news,
+/// were thrown away by the session, and snapshots the client could not use; whether the bot had just moved to another socket; whether the
+/// news lay there without a word from the poller.
+@derive(Copy) struct Quiet { at: u64, ms: u64, uid: u32, ticks: u32, came: u64, lump: u64, refused: u64, unread: u64, moved: bool, found: bool }
+fn Quiet.text(q: Quiet, from: u64) -> str { "player ${q.uid}, ${q.at - from} ms: ${q.ms} ms, ${q.ticks} ticks on, packets meanwhile ${q.came}, at its end ${q.lump}, thrown away ${q.refused}, not taken ${q.unread}${if q.moved { ", moved" } else { "" }}${if q.found { ", the poller said nothing" } else { "" }}" }
+/// All of them in a line: a world that stops for everybody, a way that loses packets and one that keeps them back look different.
+fn silences(all: [Quiet]) -> str {
+    let (who, ends): (Vec<u32>, Vec<u64>) = ([], [])
+    let (moved, dry, back, found): (u64, u64, u64, u64) = (0, 0, 0, 0)
+    for q in all {
+        who.push(q.uid)
+        ends.push(q.at / 100)
+        if q.moved {
+            moved += 1
+            continue
+        }
+        if q.came == 0 { dry += 1 }
+        // Fewer ticks than the time was long: older news came first, so it had been on its way.
+        if q.ticks.to_u64() * STEP_MS + 2 * STEP_MS < q.ms { back += 1 }
+        if q.found { found += 1 }
+    }
+    who.sort()
+    who.dedup()
+    ends.sort()
+    let (most, run): (u64, u64) = (0, 0)
+    for i in 0..ends.len() {
+        run = if i > 0 && ends[i] == ends[i - 1] { run + 1 } else { 1 }
+        most = std.num.max(most, run)
+    }
+    "${all.len()} of $QUIET_MS ms and more by UDP, of ${who.len()} players, at most $most ended in one tenth of a second; $moved just after a move; of the others $dry without any packet, $back held back on the way, $found that the poller said nothing about"
+}
+
 /// What one thread of bots saw. Times in milliseconds.
 struct Tally {
     brake: Brake = Brake {}
@@ -46,6 +80,14 @@ struct Tally {
     /// Milliseconds between two pieces of news from the server, for those who come by UDP and by WebSocket: a server must not favour either.
     udp_gaps: Hist
     web_gaps: Hist
+    /// How many ticks news was behind the newest that anybody had been told, and how long the sessions think there and back takes.
+    udp_late: Hist
+    web_late: Hist
+    udp_trip: Hist
+    web_trip: Hist
+    quiet: Vec<Quiet> = []
+    /// What the bots' sessions counted, as in `Notes.ways`.
+    ways: Vec<u64> = [0, 0, 0, 0, 0, 0, 0, 0]
     /// Bytes a second to each player, and from them, headers included.
     down: Hist
     up: Hist
@@ -90,7 +132,7 @@ struct Tally {
     settled: u64 = 0
     why: Vec<str> = []
 }
-fn Tally.new() -> Tally { Tally { waves: Hist.new(), words: Hist.new(), joins: Hist.new(), stale: Hist.new(), udp_gaps: Hist.new(), web_gaps: Hist.new(), down: Hist.new(), up: Hist.new(), round: Hist.new() } }
+fn Tally.new() -> Tally { Tally { waves: Hist.new(), words: Hist.new(), joins: Hist.new(), stale: Hist.new(), udp_gaps: Hist.new(), web_gaps: Hist.new(), udp_late: Hist.new(), web_late: Hist.new(), udp_trip: Hist.new(), web_trip: Hist.new(), down: Hist.new(), up: Hist.new(), round: Hist.new() } }
 fn Tally.join(mut t: Tally, o: Tally) {
     t.waves.join(o.waves)
     t.words.join(o.words)
@@ -98,6 +140,12 @@ fn Tally.join(mut t: Tally, o: Tally) {
     t.stale.join(o.stale)
     t.udp_gaps.join(o.udp_gaps)
     t.web_gaps.join(o.web_gaps)
+    t.udp_late.join(o.udp_late)
+    t.web_late.join(o.web_late)
+    t.udp_trip.join(o.udp_trip)
+    t.web_trip.join(o.web_trip)
+    for q in o.quiet { t.quiet.push(q) }
+    for i in 0..t.ways.len() { t.ways[i] += o.ways[i] }
     t.down.join(o.down)
     t.up.join(o.up)
     t.round.join(o.round)
@@ -132,6 +180,13 @@ fn Tally.join(mut t: Tally, o: Tally) {
     t.astray += o.astray
     t.settled += o.settled
     for w in o.why { t.note(w) }
+}
+fn Tally.count(mut t: Tally, s: net.Session, web: bool) {
+    let k: u64 = if web { 4 } else { 0 }
+    for x in [s.lost_out, s.needless, s.waits, s.skipped] {
+        t.ways[k] += x
+        k += 1
+    }
 }
 /// Keeps the first few things that went wrong, in words.
 fn Tally.note(mut t: Tally, what: str) { if t.why.len() < 12 && !t.why.contains(what) { t.why.push(what.clone()) } }
