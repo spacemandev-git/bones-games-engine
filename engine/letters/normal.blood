@@ -1,0 +1,178 @@
+namespace letters
+
+// The order of marks, the Hebrew pairs and the widths of spaces are those of HarfBuzz: see THIRD_PARTY.md.
+
+/// The order marks are sorted in: Unicode's combining classes, but for scripts where those would put marks in the wrong place.
+fn order_of(c: u32, kind: u32) -> u32 {
+    let k = ccc_of(kind)
+    if c == 0x1a60 || c == 0xfc6 { return 254 }
+    if c == 0xf39 { return 127 }
+    if k < 10 || k > 132 { return k }
+    // Hebrew after the SBL manual: shin and sin dots, dagesh, rafe, vowels, meteg.
+    if k <= 26 { return [22u32, 15, 16, 17, 23, 18, 19, 20, 21, 14, 24, 12, 25, 13, 10, 11, 26][(k - 10).to_u64()] }
+    // Arabic: shadda before the vowels.
+    if k == 33 { return 27 }
+    if k >= 27 && k < 33 { return k + 1 }
+    // Telugu length marks stay where they are typed; Thai and Lao vowels below come before tone marks; Tibetan vowels below last.
+    if k == 84 || k == 91 { return 0 }
+    if k == 103 { return 3 }
+    if k == 130 { return 132 }
+    if k == 132 { return 131 }
+    k
+}
+/// Widths of spaces a font lacks, in fractions of an em: 0 for none, 100 for a digit, 101 for a full stop, 102 for a narrow one.
+fn space_width(c: u32) -> u32 {
+    if c == 0x2000 || c == 0x2002 { 2 } else if c == 0x2001 || c == 0x2003 || c == 0x3000 { 1 } else if c == 0x2004 { 3 } else if c == 0x2005 { 4 } else if c == 0x2006 { 6 } else if c == 0x2007 { 100 } else if c == 0x2008 { 101 }
+        else if c == 0x2009 { 5 } else if c == 0x200a { 16 } else if c == 0x202f { 102 } else if c == 0x205f { 118 } else { 0 }
+}
+fn Plan.split(p: Plan, c: u32) -> Option<(u32, u32)> {
+    if p.way == Way.Indic && (c == 0x931 || c == 0x9dc || c == 0x9dd || c == 0xb94) { return .None }
+    if p.way == Way.Khmer {
+        if c == 0x17be || c == 0x17bf || c == 0x17c0 || c == 0x17c4 || c == 0x17c5 { return .Some((0x17c1, c)) }
+    }
+    unjoin(c)
+}
+fn Plan.unite(p: Plan, a: u32, b: u32) -> u32 {
+    if p.way == Way.Indic || p.way == Way.Khmer || p.way == Way.Use {
+        // Vowels in two parts were taken apart on purpose.
+        if is_mark(class_of(a)) { return 0 }
+        if a == 0x9af && b == 0x9bc && p.way == Way.Indic { return 0x9df }
+    }
+    let c = join_two(a, b)
+    if c != 0 || p.way != Way.Hebrew || p.marks { return c }
+    hebrew_whole(a, b)
+}
+/// Hebrew letters with points as single characters, which Unicode never composes, for fonts that cannot place points.
+fn hebrew_whole(a: u32, b: u32) -> u32 {
+    if b == 0x5b4 { return if a == 0x5d9 { 0xfb1d } else { 0 } }
+    if b == 0x5b7 { return if a == 0x5f2 { 0xfb1f } else if a == 0x5d0 { 0xfb2e } else { 0 } }
+    if b == 0x5b8 { return if a == 0x5d0 { 0xfb2f } else { 0 } }
+    if b == 0x5b9 { return if a == 0x5d5 { 0xfb4b } else { 0 } }
+    if b == 0x5bc {
+        if a == 0xfb2a { return 0xfb2c }
+        if a == 0xfb2b { return 0xfb2d }
+        return if a >= 0x5d0 && a <= 0x5ea && !(a == 0x5d7 || a == 0x5dd || a == 0x5df || a == 0x5e2 || a == 0x5e5) { a - 0x5d0 + 0xfb30 } else { 0 }
+    }
+    if b == 0x5bf { return if a == 0x5d1 { 0xfb4c } else if a == 0x5db { 0xfb4d } else if a == 0x5e4 { 0xfb4e } else { 0 } }
+    if b == 0x5c1 { return if a == 0x5e9 { 0xfb2a } else if a == 0xfb49 { 0xfb2c } else { 0 } }
+    if b == 0x5c2 { return if a == 0x5e9 { 0xfb2b } else if a == 0xfb49 { 0xfb2d } else { 0 } }
+    0
+}
+/// Adds `c` as the parts it stands for, as long as the font has them; false when it cannot.
+fn Run.take_apart(mut r: Run, p: Plan, f: Face, g: G, c: u32, eager: bool, deep: u32) -> bool {
+    if deep > 8 { return false }
+    let .Some((a, b)) = p.split(c) else { return false }
+    let gb = if b == 0 { 0 } else { f.glyph(b) }
+    if b != 0 && gb == 0 { return false }
+    let ga = f.glyph(a)
+    if (eager && ga != 0) || !r.take_apart(p, f, g, a, eager, deep + 1) {
+        if ga == 0 { return false }
+        r.g.push(G { id: ga, c: a, kind: class_of(a), ..g })
+    }
+    if b != 0 { r.g.push(G { id: gb, c: b, kind: class_of(b), ..g }) }
+    true
+}
+/// Characters to glyphs. What a font lacks is taken apart, what it has whole is put together, marks are sorted.
+fn Run.normalize(mut r: Run, p: Plan, f: Face) {
+    let plain = true
+    let whole = p.marks || p.way == Way.Indic || p.way == Way.Khmer || p.way == Way.Use
+    let old = std.mem.take(mut r.g)
+    r.g = Vec.with_capacity(old.len() + 8)
+    let i = 0u64
+    while i < old.len() {
+        let g = old[i]
+        let next = if i + 1 < old.len() { old[i + 1] } else { G {} }
+        i += 1
+        let id = f.glyph(g.c)
+        // Followed by a selector: the font may have a glyph for the two.
+        if next.c >= 0xfe00 && next.c <= 0xfe0f || next.c >= 0xe0100 && next.c <= 0xe01ef || next.c >= 0x180b && next.c <= 0x180f && next.c != 0x180e {
+            if f.variant(g.c, next.c) is .Some(v) {
+                r.g.push(G { id: v, ..g })
+                i += 1
+                continue
+            }
+        }
+        let alone = !is_mark(next.kind)
+        if id != 0 && p.split(g.c) is .None && (alone || (!whole || p.way == Way.Hangul) && !is_mark(g.kind)) || p.way == Way.Hangul && id != 0 {
+            plain = plain && !is_mark(g.kind)
+            r.g.push(G { id, ..g })
+            continue
+        }
+        // A letter the font has whole and that nothing follows needs no work, except vowels the machines want in parts.
+        if id != 0 && alone && !is_mark(g.kind) || !r.take_apart(p, f, g, g.c, !whole && id == 0, 0) {
+            if id != 0 {
+                r.g.push(G { id, ..g })
+            } else if g.c == 0x2011 && f.glyph(0x2010) != 0 {
+                r.g.push(G { id: f.glyph(0x2010), ..g })
+            } else if (space_width(g.c) != 0 || g.c == 0xa0) && f.space != 0 {
+                r.g.push(G { id: f.space, state: g.state | BLANK, ..g })
+            } else { r.g.push(G { id: 0, ..g }) }
+        }
+        plain = plain && !is_mark(r.g[r.g.len() - 1].kind)
+    }
+    if plain { return }
+    let n = r.g.len()
+    // Sort each row of marks by where they sit; those that would sit on each other keep their order.
+    let a = 0u64
+    while a < n {
+        if order_of(r.g[a].c, r.g[a].kind) == 0 {
+            a += 1
+            continue
+        }
+        let b = a
+        while b < n && order_of(r.g[b].c, r.g[b].kind) != 0 {
+            r.g[b].pos = order_of(r.g[b].c, r.g[b].kind)
+            b += 1
+        }
+        if b - a > 1 && b - a <= 32 {
+            let moved = false
+            for k in a + 1..b { moved = moved || r.g[k].pos < r.g[k - 1].pos }
+            if moved {
+                r.sort(a, b)
+                r.merge(a, b)
+            }
+            if p.way == Way.Arabic { r.lift_hamza(a, b) }
+        }
+        for k in a..b { r.g[k].pos = 0 }
+        a = b
+    }
+    if p.way == Way.Hangul { return }
+    // Put together what the font has whole.
+    let (start, w) = (0u64, 1u64)
+    let last = 0u32
+    for i in 1..n {
+        let g = r.g[i]
+        let k = order_of(g.c, g.kind)
+        if is_mark(g.kind) && (start + 1 == w || last < k) {
+            let c = p.unite(r.g[start].c, g.c)
+            let id = if c == 0 { 0 } else { f.glyph(c) }
+            if id != 0 {
+                let low = std.num.min(r.g[start].cluster, g.cluster)
+                for x in start..w { r.g[x].cluster = std.num.min(r.g[x].cluster, low) }
+                r.g[start].id = id
+                r.g[start].c = c
+                r.g[start].kind = class_of(c)
+                continue
+            }
+        }
+        r.g[w] = g
+        if k == 0 { start = w }
+        last = k
+        w += 1
+    }
+    r.g.truncate(w)
+}
+/// Unicode's report 53: hamza and a few signs that belong to the letter itself come before vowels of their side.
+fn Run.lift_hamza(mut r: Run, a: u64, b: u64) {
+    let to = a
+    for side in [220u32, 230] {
+        let k = to
+        while k < b && r.g[k].pos < side { k += 1 }
+        let e = k
+        while e < b && r.g[e].pos == side && has([0x654, 0x655, 0x658, 0x6dc, 0x6e3, 0x6e7, 0x6e8, 0x8ca, 0x8cb, 0x8cd, 0x8ce, 0x8cf, 0x8d3, 0x8f3], r.g[e].c) { e += 1 }
+        if e == k { continue }
+        r.merge(to, e)
+        for m in 0..e - k { r.carry(k + m, to + m) }
+        to += e - k
+    }
+}
