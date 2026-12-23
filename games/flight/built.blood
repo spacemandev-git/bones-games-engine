@@ -1,0 +1,291 @@
+/// What people built: strips, hangar, tower, huts, windsock poles. Plain models, in each strip's own directions: +x to the
+/// right of the way it is taken off from, -z ahead, y up from its surface.
+namespace flight
+
+const TAR: u32 = 0
+const WORN: u32 = 1
+const PAINTED: u32 = 2
+const TURF: u32 = 3
+const TRACK: u32 = 4
+const CONCRETE: u32 = 5
+const TIN: u32 = 6
+const TIMBER: u32 = 7
+const RED: u32 = 8
+const PANE: u32 = 9
+const LAMPS: u32 = 10
+const DARK: u32 = 11
+const PALE: u32 = 12
+const GREEN: u32 = 13
+fn palette() -> Vec<geo.Material> {
+    let m = geo.Material { rough: 0.9 }
+    [
+        geo.Material { albedo: v3(0.055, 0.056, 0.060), ..m }, geo.Material { albedo: v3(0.034, 0.034, 0.037), rough: 0.8, ..m }
+        geo.Material { albedo: v3(0.62, 0.62, 0.58), rough: 0.7, ..m }, geo.Material { albedo: v3(0.105, 0.145, 0.045), ..m }
+        geo.Material { albedo: v3(0.135, 0.125, 0.062), ..m }, geo.Material { albedo: v3(0.27, 0.26, 0.24), ..m }
+        geo.Material { albedo: v3(0.36, 0.42, 0.44), rough: 0.45, metal: 0.55, ..m }, geo.Material { albedo: v3(0.15, 0.085, 0.045), ..m }
+        geo.Material { albedo: v3(0.55, 0.05, 0.03), rough: 0.55, ..m }, geo.Material { albedo: v3(0.03, 0.05, 0.06), rough: 0.08, clearcoat: 1.0, ..m }
+        geo.Material { albedo: v3(0.9, 0.8, 0.6), emissive: v3(9.0, 6.6, 3.6), ..m }, geo.Material { albedo: v3(0.02, 0.02, 0.022), rough: 0.7, ..m }
+        geo.Material { albedo: v3(0.52, 0.50, 0.44), ..m }, geo.Material { albedo: v3(0.05, 0.2, 0.08), emissive: v3(0.3, 6.0, 1.2), ..m }
+    ]
+}
+fn builder(name: str) -> vehicle.Kit { vehicle.Kit.new(name, palette(), math.Vec3.ZERO) }
+
+/// A rectangle of paint on the ground: x0, z0, x1, z1 and its material. Later ones cover earlier ones.
+@derive(Copy) struct Patch { x0: f32, z0: f32, x1: f32, z1: f32, mat: u32 }
+/// Lays patches edge to edge in one plane, so that no layer can flicker through another however far away.
+fn lay(mut k: vehicle.Kit, patches: [Patch], y: f32) {
+    let (xs, zs): (Vec<f32>, Vec<f32>) = ([], [])
+    for p in patches {
+        for x in [p.x0, p.x1] { if !xs.contains(x) { xs.push(x) } }
+        for z in [p.z0, p.z1] { if !zs.contains(z) { zs.push(z) } }
+    }
+    xs.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    zs.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    let parts: Vec<geo.Mesh> = [geo.Mesh {} for _p in palette()]
+    for j in 1..zs.len() {
+        let (z0, z1) = (zs[j - 1], zs[j])
+        // Neighbours of one material share a quad.
+        let (start, last) = (0u64, 255u32)
+        for i in 1..=xs.len() {
+            let mat: u32 = 255
+            if i < xs.len() {
+                let (x, z) = ((xs[i - 1] + xs[i]) * 0.5, (z0 + z1) * 0.5)
+                for p in patches { if x > p.x0 && x < p.x1 && z > p.z0 && z < p.z1 { mat = p.mat } }
+            }
+            if mat != last {
+                if last != 255 {
+                    let m = parts[last.to_u64()].clone()
+                    let a = m.add(v3(xs[start], y, z0), math.Vec3.Y, 0.0, 0.0)
+                    let b = m.add(v3(xs[i - 1], y, z0), math.Vec3.Y, 0.0, 0.0)
+                    let c = m.add(v3(xs[i - 1], y, z1), math.Vec3.Y, 0.0, 0.0)
+                    let d = m.add(v3(xs[start], y, z1), math.Vec3.Y, 0.0, 0.0)
+                    m.tri(a, d, c)
+                    m.tri(a, c, b)
+                    parts[last.to_u64()] = move m
+                }
+                start = i - 1
+                last = mat
+            }
+        }
+    }
+    for i in 0..parts.len() { if parts[i].idx.len() > 0 { k.put(i.to_u32(), parts[i], math.Mat4.IDENTITY) } }
+}
+/// Which bars of a seven-bar digit are lit: top, top right, bottom right, bottom, bottom left, top left, middle.
+const BARS: [u32; 10] = [0b0111111, 0b0000110, 0b1011011, 0b1001111, 0b1100110, 0b1101101, 0b1111101, 0b0000111, 0b1111111, 0b1101111]
+/// A painted digit `w` wide and twice as long, read by someone looking along `way` (-1 is -z).
+fn digit(mut out: Vec<Patch>, n: u64, x: f32, z: f32, w: f32, way: f32) {
+    let t = w * 0.26
+    let bars = [(0.0f32, 1.0f32, 1.0f32, 0.0f32), (0.5, 0.5, 0.0, 1.0), (0.5, -0.5, 0.0, 1.0), (0.0, -1.0, 1.0, 0.0), (-0.5, -0.5, 0.0, 1.0), (-0.5, 0.5, 0.0, 1.0), (0.0, 0.0, 1.0, 0.0)]
+    for i in 0..7u64 {
+        if BARS[n] >> i.to_u32() & 1 == 0 { continue }
+        let b = bars[i]
+        let (cx, cz) = (x - b.0 * w * way, z + b.1 * w * way)
+        let (hx, hz) = (b.2 * w * 0.5 + t * 0.5, b.3 * w * 0.5 + t * 0.5)
+        out.push(Patch { x0: cx - hx, x1: cx + hx, z0: cz - hz, z1: cz + hz, mat: PAINTED })
+    }
+}
+/// The strip with its paint, lamps and markers.
+pub fn strip_model(s: Strip) -> geo.Model {
+    let k = builder(s.name)
+    let (w, l) = (s.width * 0.5, s.length * 0.5)
+    let out: Vec<Patch> = []
+    if s.length <= s.width {
+        // A pad: a ring of paint round a letter H.
+        out.push(Patch { x0: -w, z0: -l, x1: w, z1: l, mat: if s.paved { TAR } else { CONCRETE } })
+        for q in [(-w + 1.0, -l + 1.0, w - 1.0, -l + 1.7), (-w + 1.0, l - 1.7, w - 1.0, l - 1.0), (-w + 1.0, -l + 1.0, -w + 1.7, l - 1.0), (w - 1.7, -l + 1.0, w - 1.0, l - 1.0), (-3.2, -4.5, -2.0, 4.5), (2.0, -4.5, 3.2, 4.5), (-2.0, -0.6, 2.0, 0.6)] { out.push(Patch { x0: q.0, z0: q.1, x1: q.2, z1: q.3, mat: PAINTED }) }
+        for i in 0..4u32 { for q in [-1.0f32, 1.0f32] {
+            let a = -w + s.width * i.to_f32() / 3.0
+            k.box(LAMPS, v3(a, 0.12, q * (l - 0.3)), v3(0.22, 0.24, 0.22), 0.05)
+        } }
+    } else if s.paved {
+        out.push(Patch { x0: -w, z0: -l, x1: w, z1: l, mat: TAR })
+        // Rubber where planes touch down, mended squares, then paint.
+        for q in [-1.0f32, 1.0f32] {
+            out.push(Patch { x0: -4.6, x1: -2.2, z0: q * (l - 190.0) - 70.0, z1: q * (l - 190.0) + 70.0, mat: WORN })
+            out.push(Patch { x0: 2.2, x1: 4.6, z0: q * (l - 190.0) - 70.0, z1: q * (l - 190.0) + 70.0, mat: WORN })
+        }
+        for i in 0..14u32 {
+            let r = logic.Rng.new(i.to_u64() + 3, "tar")
+            let (x, z) = (r.range(-w + 3.0, w - 7.0), r.range(-l + 20.0, l - 30.0))
+            out.push(Patch { x0: x, z0: z, x1: x + r.range(2.0, 4.0), z1: z + r.range(4.0, 16.0), mat: WORN })
+        }
+        for q in [-1.0f32, 1.0f32] {
+            out.push(Patch { x0: q * (w - 1.1) - 0.25, x1: q * (w - 1.1) + 0.25, z0: -l + 4.0, z1: l - 4.0, mat: PAINTED })
+            for i in 0..6u32 { for side in [-1.0f32, 1.0f32] {
+                let x = side * (2.6 + i.to_f32() * 1.8)
+                let z = q * (l - 17.0)
+                if x.abs() < w - 1.6 { out.push(Patch { x0: x - 0.5, x1: x + 0.5, z0: z - 11.0, z1: z + 11.0, mat: PAINTED }) }
+            } }
+            for side in [-1.0f32, 1.0f32] { out.push(Patch { x0: side * 5.6 - 1.6, x1: side * 5.6 + 1.6, z0: q * (l - 175.0) - 14.0, z1: q * (l - 175.0) + 14.0, mat: PAINTED }) }
+        }
+        for i in 0..18u32 {
+            let z = -l + 110.0 + i.to_f32() * (s.length - 220.0) / 18.0
+            out.push(Patch { x0: -0.3, x1: 0.3, z0: z, z1: z + 24.0, mat: PAINTED })
+        }
+        // Taking off, one reads the number at the near end; it is the heading in tens of degrees.
+        let near = ((s.heading * 57.29578 / 10.0 + 36.0).round().to_u32() % 36).to_u64()
+        let far = (near + 18) % 36
+        digit(mut out, near / 10, -2.9, l - 48.0, 3.4, -1.0)
+        digit(mut out, near % 10, 2.9, l - 48.0, 3.4, -1.0)
+        digit(mut out, far / 10, 2.9, -l + 48.0, 3.4, 1.0)
+        digit(mut out, far % 10, -2.9, -l + 48.0, 3.4, 1.0)
+        for i in 0..=(s.length / 50.0).to_u32() { for q in [-1.0f32, 1.0f32] {
+            let z = -l + i.to_f32() * 50.0
+            k.box(if i == 0 || z > l - 1.0 { RED } else { LAMPS }, v3(q * (w + 0.8), 0.22, z), v3(0.26, 0.44, 0.26), 0.08)
+        } }
+    } else {
+        out.push(Patch { x0: -w, z0: -l, x1: w, z1: l, mat: TURF })
+        for q in [-1.0f32, 1.0f32] { out.push(Patch { x0: q * 2.0 - 0.9, x1: q * 2.0 + 0.9, z0: -l + 6.0, z1: l - 6.0, mat: TRACK }) }
+        // White boards along the sides and a bar at each end.
+        for q in [-1.0f32, 1.0f32] { for x in [-0.6f32, 0.6f32] { out.push(Patch { x0: x * w - 2.4, x1: x * w + 2.4, z0: q * (l - 6.0) - 0.8, z1: q * (l - 6.0) + 0.8, mat: PAINTED }) } }
+        for i in 0..=(s.length / 35.0).to_u32() { for q in [-1.0f32, 1.0f32] { k.box(PAINTED, v3(q * (w + 0.6), 0.16, -l + i.to_f32() * 35.0), v3(0.5, 0.34, 2.2), 0.05) } }
+    }
+    lay(mut k, out, 0.0)
+    // A skirt hides the gap to the ground.
+    let edge = if s.paved { TAR } else { TURF }
+    for q in [-1.0f32, 1.0f32] {
+        k.put(edge, wall(v3(q * w, 0.0, -l * q), v3(q * w, 0.0, l * q), 0.9), math.Mat4.IDENTITY)
+        k.put(edge, wall(v3(w * q, 0.0, l * q), v3(-w * q, 0.0, l * q), 0.9), math.Mat4.IDENTITY)
+    }
+    k.finish()
+}
+/// An upright sheet hanging `deep` below the line from `a` to `b`, seen from the right of it.
+fn wall(a: math.Vec3, b: math.Vec3, deep: f32) -> geo.Mesh {
+    let m = geo.Mesh {}
+    let n = b.sub(a).cross(math.Vec3.Y).normalize_or_zero().scale(-1.0)
+    let down = v3(0.0, -deep, 0.0)
+    let (p, q, r, s) = (m.add(a, n, 0.0, 0.0), m.add(b, n, 0.0, 0.0), m.add(b.add(down), n, 0.0, 0.0), m.add(a.add(down), n, 0.0, 0.0))
+    m.tri(p, q, r)
+    m.tri(p, r, s)
+    m.tri(p, r, q)
+    m.tri(p, s, r)
+    m
+}
+/// A half circle of roof across x, `grow` metres larger than the hangar's 10.
+fn arch(x: f32, grow: f32) -> Vec<math.Vec3> { [v3(x, 2.6 + (j.to_f32() / 16.0 * std.f32.PI).sin() * (6.0 + grow), (j.to_f32() / 16.0 * std.f32.PI).cos() * (10.0 + grow)) for j in 0..=16u32] }
+/// A curved tin hangar, 26 deep and 20 wide, open towards -x. Its middle stands on the ground.
+pub fn hangar_model() -> geo.Model {
+    let k = builder("hangar")
+    k.box(CONCRETE, v3(-2.0, -0.2, 0.0), v3(31.0, 0.5, 22.0), 0.05)
+    // Skin outside and inside, ribs between.
+    let outer: Vec<Vec<math.Vec3>> = [arch(-13.0 + i.to_f32() * 3.25, 0.0) for i in 0..=8u32]
+    let inner: Vec<Vec<math.Vec3>> = [arch(13.0 - i.to_f32() * 3.25, -0.12) for i in 0..=8u32]
+    k.loft(outer, false) { _, j => if j % 4 == 1 { DARK } else { TIN } }
+    k.loft(inner, false) { _, _ => TIN }
+    for i in 0..=8u32 {
+        let r = arch(-13.0 + i.to_f32() * 3.25, 0.08)
+        for j in 1..r.len() { k.bar(TIN, r[j - 1], r[j], 0.09) }
+    }
+    for q in [-1.0f32, 1.0f32] {
+        k.box(PALE, v3(0.0, 1.3, q * 9.95), v3(26.0, 2.7, 0.24), 0.04)
+        for i in 0..5u32 { k.box(PANE, v3(-10.0 + i.to_f32() * 5.0, 1.75, q * 10.05), v3(2.4, 0.9, 0.12), 0.03) }
+        // The door leaves stand open beside the mouth.
+        k.box(TIN, v3(-13.25, 2.6, q * 8.6), v3(0.18, 5.1, 3.2), 0.05)
+    }
+    // Back wall: boards under the arch.
+    for i in 0..10u32 {
+        let z = -9.0 + i.to_f32() * 2.0
+        let top = 2.6 + (1.0 - (z / 10.0) * (z / 10.0)).sqrt() * 6.0
+        k.box(PALE, v3(12.9, top * 0.5, z), v3(0.2, top, 1.98), 0.03)
+    }
+    k.box(TIMBER, v3(11.6, 0.95, -4.0), v3(1.1, 0.12, 7.0), 0.03)
+    for i in 0..4u32 { k.box(if i % 2 == 0 { RED } else { DARK }, v3(11.6, 1.2, -6.4 + i.to_f32() * 1.6), v3(0.5, 0.45, 0.7), 0.05) }
+    k.box(RED, v3(10.8, 0.7, 5.6), v3(1.4, 1.2, 0.8), 0.06)
+    for i in 0..3u32 { k.box(LAMPS, v3(-8.0 + i.to_f32() * 8.0, 8.05, 0.0), v3(1.6, 0.08, 0.3), 0.03) }
+    k.finish()
+}
+/// Control tower: a square shaft with a glass cabin. Its middle stands on the ground.
+pub fn tower_model() -> geo.Model {
+    let k = builder("tower")
+    k.box(PALE, v3(0.0, 6.0, 0.0), v3(5.2, 12.0, 5.2), 0.12)
+    k.box(RED, v3(0.0, 11.0, 0.0), v3(5.3, 1.0, 5.3), 0.08)
+    k.box(CONCRETE, v3(0.0, 12.2, 0.0), v3(8.4, 0.4, 8.4), 0.08)
+    k.box(PANE, v3(0.0, 14.0, 0.0), v3(6.2, 2.7, 6.2), 0.1)
+    for q in [-1.0f32, 1.0f32] { for r in [-1.0f32, 1.0f32] {
+        k.bar(PALE, v3(q * 3.1, 12.3, r * 3.1), v3(q * 3.25, 15.5, r * 3.25), 0.1)
+        k.bar(TIN, v3(q * 4.1, 12.4, r * 4.1), v3(q * 4.1, 13.4, r * 4.1), 0.04)
+        k.bar(TIN, v3(q * 4.1, 13.4, -4.1), v3(q * 4.1, 13.4, 4.1), 0.04)
+        k.bar(TIN, v3(-4.1, 13.4, q * 4.1), v3(4.1, 13.4, q * 4.1), 0.04)
+    } }
+    k.box(DARK, v3(0.0, 15.6, 0.0), v3(7.4, 0.5, 7.4), 0.12)
+    k.bar(TIN, v3(1.6, 15.8, 1.6), v3(1.6, 21.0, 1.6), 0.06)
+    k.ball(RED, v3(1.6, 21.0, 1.6), v3(0.2, 0.2, 0.2))
+    for i in 0..3u32 { k.box(PANE, v3(-2.6, 2.4 + i.to_f32() * 3.2, 0.0), v3(0.12, 1.3, 1.1), 0.03) }
+    k.box(TIMBER, v3(-2.62, 1.05, 1.5), v3(0.12, 2.1, 1.0), 0.03)
+    k.finish()
+}
+/// A log hut with a steep roof, for the small strips and the summit.
+pub fn hut_model() -> geo.Model {
+    let k = builder("hut")
+    k.box(CONCRETE, v3(0.0, -0.5, 0.0), v3(7.6, 1.4, 6.0), 0.05)
+    for i in 0..9u32 {
+        let y = 0.45 + i.to_f32() * 0.3
+        for q in [-1.0f32, 1.0f32] {
+            k.bar(TIMBER, v3(-3.7, y, q * 2.5), v3(3.7, y, q * 2.5), 0.17)
+            k.bar(TIMBER, v3(q * 3.3, y + 0.15, -2.8), v3(q * 3.3, y + 0.15, 2.8), 0.17)
+        }
+    }
+    for q in [-1.0f32, 1.0f32] {
+        k.box_turned(RED, v3(0.0, 4.05, q * 1.75), v3(8.4, 0.16, 4.3), 0.04, math.Quat.from_rotation_x(q * 0.62))
+        for i in 0..6u32 { k.box(TIMBER, v3(q * 3.3, 3.2 + i.to_f32() * 0.32, 0.0), v3(0.2, 0.34, 5.0 - i.to_f32() * 0.9), 0.03) }
+        k.box(PANE, v3(q * 1.9, 1.75, -2.62), v3(1.1, 0.9, 0.16), 0.03)
+    }
+    k.box(DARK, v3(0.0, 1.35, -2.66), v3(1.0, 2.0, 0.14), 0.03)
+    k.box(PALE, v3(2.2, 5.2, 1.0), v3(0.7, 2.2, 0.7), 0.06)
+    k.finish()
+}
+/// The pole a windsock turns on.
+pub const SOCK: f32 = 6.4
+pub fn pole_model() -> geo.Model {
+    let k = builder("pole")
+    for i in 0..5u32 { k.bar(if i % 2 == 0 { RED } else { PAINTED }, v3(0.0, i.to_f32() * 1.3, 0.0), v3(0.0, (i + 1).to_f32() * 1.3, 0.0), 0.08) }
+    k.finish()
+}
+/// Fuel tank on legs with a pump beside it.
+pub fn tank_model() -> geo.Model {
+    let k = builder("fuel")
+    k.put(PALE, vehicle.lathe([(-2.8, 0.0), (-2.6, 0.7), (-2.2, 1.1), (2.2, 1.1), (2.6, 0.7), (2.8, 0.0)], 24), math.Mat4.from_translation(v3(0.0, 2.2, 0.0)))
+    k.box(RED, v3(0.0, 2.2, 0.0), v3(0.5, 2.26, 2.26), 0.9)
+    for q in [-1.0f32, 1.0f32] { for r in [-1.0f32, 1.0f32] { k.bar(TIN, v3(q * 1.7, 0.0, r * 0.9), v3(q * 1.7, 1.9, r * 0.6), 0.09) } }
+    k.box(RED, v3(0.0, 0.8, -2.4), v3(0.7, 1.6, 0.5), 0.06)
+    k.box(PANE, v3(0.0, 1.2, -2.66), v3(0.5, 0.4, 0.06), 0.02)
+    k.finish()
+}
+/// The frame of a strip's directions at a point beside it.
+pub fn Strip.frame(s: Strip, ahead: f32, right: f32, turn: f32) -> math.Mat4 { math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(-s.heading + turn), s.point(ahead, right)) }
+
+/// One hamlet, as the town builder makes it on level ground, in metres round its middle.
+pub fn Hamlet.town(h: Hamlet) -> town.Town {
+    let r = town.Recipe { name: h.name.clone(), seed: h.seed, style: h.style.clone(), houses: h.houses, trees: 0, fields: 0, stalls: 2, lamps: 22.0, gardens: 0.5, ways: 3 }
+    if h.chapel { r.buildings.push(town.House { kind: "chapel", style: h.style.clone(), seed: 3 }) }
+    r.build(geo.Heights.flat(129, 2.0))
+}
+/// Everything of a town in one model: what stands, doors shut.
+pub fn whole(t: town.Town) -> geo.Model {
+    let out = geo.Model { name: t.name.clone(), materials: town.materials() }
+    for _m in out.materials { out.meshes.push(geo.Mesh { material: out.meshes.len().to_u32() }) }
+    for p in t.placed { stamp(mut out, t.models[p.model.to_u64()], p.at, p.tint) }
+    for d in t.doors { stamp(mut out, t.models[d.model.to_u64()], d.at(0.0), d.tint) }
+    let full = geo.Model { name: out.name.clone() }
+    for i in 0..out.meshes.len() {
+        if out.meshes[i].idx.len() == 0 { continue }
+        let m = out.meshes[i].clone()
+        m.material = full.materials.len().to_u32()
+        full.materials.push(out.materials[i])
+        full.nodes.push(geo.Node { name: "part", local: math.Transform.IDENTITY, mesh: full.meshes.len().to_i32() })
+        full.meshes.push(move m)
+    }
+    full
+}
+fn stamp(mut out: geo.Model, from: geo.Model, at: math.Mat4, tint: math.Vec3) {
+    for g in from.meshes {
+        let k = g.material.to_u64()
+        let base = out.meshes[k].vertex_count().to_u32()
+        for v in 0..g.vertex_count() {
+            let _ = out.meshes[k].add(at.transform_point3(g.at(v)), at.transform_vector3(g.normal_at(v)).normalize_or_zero(), 0.0, 0.0)
+            let c = if g.color.len() > v * 4 { v3(g.color[v * 4], g.color[v * 4 + 1], g.color[v * 4 + 2]) } else { math.Vec3.ONE }
+            for x in [c.x * tint.x, c.y * tint.y, c.z * tint.z, 1.0f32] { out.meshes[k].color.push(x) }
+        }
+        for i in g.idx { out.meshes[k].idx.push(base + i) }
+    }
+}

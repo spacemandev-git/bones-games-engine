@@ -1,0 +1,487 @@
+/// Everything that moves in the picture: aircraft, parcels under their parachutes, windsocks, wreckage, dust and trails.
+/// It watches the rules and never changes them, so replays and the race are free to run without it.
+namespace flight
+
+const CONTRAIL: str = """
+effect contrail
+duration 5
+loop yes
+layer trail sprites
+  rate 34
+  shape sphere 0.12 0.12 0.12
+  look smoke
+  speed 0..0.3
+  life 9..13
+  size 0.5..0.7
+  grow 0:0.4 0.1:1 1:4.5
+  spin -12..12
+  color #eef2f8
+  alpha 0:0 0.02:0.42 0.4:0.2 1:0
+  erode 0:0.2 1:0.9
+  soft 1
+"""
+const DUST: str = """
+effect dust
+duration 0.5
+layer puff sprites
+  burst 40 over 0.3
+  shape ring 0.7 0.1
+  look smoke
+  offset 0 0.2 0
+  out 1.4..3.4
+  speed 0.4..1.6
+  drag 2
+  life 1.2..2.6
+  size 0.4..0.8
+  grow 0:0.4 0.2:1.2 1:3.4
+  spin -40..40
+  color 0:#a8977c 1:#c2b59a
+  alpha 0:0 0.1:0.4 0.4:0.24 1:0
+  erode 0:0.25 0.4:0.55 1:1
+  soft 0.5
+"""
+const WASH: str = """
+effect wash
+duration 1
+loop yes
+layer ring sprites
+  rate 46
+  shape ring 3.4 0.3
+  look smoke
+  out 5..9
+  speed 0.2..0.9
+  drag 1.6
+  life 0.9..1.8
+  size 0.5..0.9
+  grow 0:0.4 0.3:1.2 1:3
+  color 0:#b3a78f 1:#cdc4b0
+  alpha 0:0 0.15:0.2 0.5:0.12 1:0
+  erode 0:0.3 1:1
+  soft 0.6
+"""
+const EXHAUST: str = """
+effect exhaust
+duration 2
+loop yes
+layer puff sprites
+  rate 16
+  look smoke
+  speed 0.6..1.6
+  spread 14
+  drag 1.2
+  gravity -0.3
+  life 0.5..1.1
+  size 0.1..0.16
+  grow 0:0.5 1:3.4
+  color 0:#585858 1:#8c8c90
+  alpha 0:0 0.1:0.22 1:0
+  soft 0.2
+"""
+const FLARE: str = """
+effect flare
+duration 5
+loop yes
+layer smoke sprites
+  rate 13
+  shape disc 0.4 0.1 0.4
+  look smoke
+  speed 5..7
+  spread 6
+  drag 0.25
+  wind 0.5
+  life 9..12
+  size 1.2..1.8
+  grow 0:0.5 0.2:1.6 1:6
+  spin -14..14
+  color 0:#ff5a20 1:#ff9a68
+  alpha 0:0 0.04:0.55 0.5:0.32 1:0
+  erode 0:0.15 1:0.9
+  soft 0.8
+"""
+
+struct Effects { trail: vfx.Known, dust: vfx.Known, wash: vfx.Known, exhaust: vfx.Known, flare: vfx.Known, blast: vfx.Known, splash: vfx.Known }
+struct Models { hull: [u32; 2], wheel: u32, nose_wheel: u32, prop: u32, disc: u32, copter: u32, rotor: u32, tail: u32, wide: u32, crate_: u32, ring: u32, dash: u32, person: [u32; 3], cord: u32 }
+/// A parachute: cloth over the rim that the lines hold open.
+struct Chute { parcel: u64, cloth: cloth.World, rim: Vec<u32>, open: f32 = 0.0, age: u32 = 0 }
+/// Pose of the last tick, to draw between two.
+@derive(Copy) struct Was { pos: math.Vec3, rot: math.Quat }
+
+pub struct Actors {
+    pub fx: vfx.Vfx
+    pub drape: cloth.Drape
+    known: Effects
+    models: Models
+    socks: cloth.World
+    chutes: Vec<Chute> = []
+    wreck: cloth.Rubble
+    broken: Vec<(cloth.Broken, math.Vec3)>
+    silk: u32
+    was: Vec<Was> = []
+    parcel_was: Vec<Was> = []
+    turn: Vec<f32> = []
+    grounded: Vec<bool> = []
+    trails: Vec<vfx.Playing> = []
+    smoke: Vec<vfx.Playing> = []
+    washing: Vec<vfx.Playing> = []
+    flare: vfx.Playing = vfx.Playing {}
+    flare_for: u32 = 0xffffffffu32
+}
+
+fn sock_mesh() -> geo.Mesh {
+    // A tapered sleeve along +x from the origin.
+    let m = geo.Mesh { name: "sock" }
+    let (rings, sides) = (12u32, 14u32)
+    for i in 0..=rings { for j in 0..=sides {
+        let t = i.to_f32() / rings.to_f32()
+        let (s, c) = (j.to_f32() / sides.to_f32() * std.f32.TAU).sin_cos()
+        let r = 0.48 - 0.24 * t
+        let _ = m.add(v3(t * 3.4, s * r, c * r), v3(0.0, s, c), t * 3.4, j.to_f32() / sides.to_f32())
+    } }
+    for i in 0..rings { for j in 0..sides {
+        let a = i * (sides + 1) + j
+        m.tri(a, a + 1, a + sides + 1)
+        m.tri(a + 1, a + sides + 2, a + sides + 1)
+    } }
+    m
+}
+const CANOPY: f32 = 2.7
+const LINES: f32 = 4.4
+fn canopy_mesh() -> geo.Mesh {
+    let m = geo.Mesh { name: "canopy" }
+    let (rings, sides) = (7u32, 20u32)
+    for i in 0..=rings { for j in 0..=sides {
+        let t = 0.05 + 0.95 * i.to_f32() / rings.to_f32()
+        let (s, c) = (j.to_f32() / sides.to_f32() * std.f32.TAU).sin_cos()
+        let a = t * 1.35
+        let _ = m.add(v3(a.sin() * CANOPY * c, (a.cos() - 0.22) * CANOPY * 0.8, a.sin() * CANOPY * s), v3(c, 1.0, s).normalize_or_zero(), j.to_f32() / sides.to_f32() * 10.0, t)
+    } }
+    for i in 0..rings { for j in 0..sides {
+        let a = i * (sides + 1) + j
+        m.tri(a, a + 1, a + sides + 1)
+        m.tri(a + 1, a + sides + 2, a + sides + 1)
+    } }
+    m
+}
+fn glow(c: math.Vec3) -> geo.Material { geo.Material { albedo: c.scale(0.2), emissive: c } }
+fn person_model(coat: math.Vec3) -> geo.Model {
+    let k = vehicle.Kit.new("person", [geo.Material { albedo: coat, rough: 0.9 }, geo.Material { albedo: v3(0.42, 0.25, 0.17), rough: 0.7 }, geo.Material { albedo: v3(0.04, 0.045, 0.06), rough: 0.9 }], math.Vec3.ZERO)
+    for s in [-1.0f32, 1.0f32] {
+        k.bar(2, v3(s * 0.11, 0.0, 0.0), v3(s * 0.10, 0.86, 0.0), 0.085)
+        k.box(2, v3(s * 0.11, 0.05, -0.05), v3(0.13, 0.12, 0.3), 0.04)
+        // One arm waves.
+        k.bar(0, v3(s * 0.22, 1.36, 0.0), if s > 0.0 { v3(0.48, 1.86, -0.06) } else { v3(-0.30, 0.86, 0.04) }, 0.06)
+    }
+    k.ball(0, v3(0.0, 1.15, 0.0), v3(0.24, 0.36, 0.16))
+    k.ball(1, v3(0.0, 1.64, 0.0), v3(0.105, 0.13, 0.115))
+    k.ball(0, v3(0.0, 1.73, 0.01), v3(0.115, 0.08, 0.125))
+    k.box(2, v3(0.0, 1.2, 0.2), v3(0.34, 0.46, 0.18), 0.06)
+    k.finish()
+}
+/// Panel, coaming and frame, seen only from the pilot's seat.
+fn dash_model() -> geo.Model {
+    let k = vehicle.Kit.new("dash", [geo.Material { albedo: v3(0.018, 0.018, 0.02), rough: 0.85 }, geo.Material { albedo: v3(0.10, 0.10, 0.11), rough: 0.5, metal: 0.4 }], math.Vec3.ZERO)
+    k.box(0, v3(0.0, 0.08, -1.12), v3(1.06, 0.50, 0.12), 0.05)
+    k.box(0, v3(0.0, 0.34, -1.16), v3(1.10, 0.05, 0.34), 0.024)
+    for i in 0..6u32 { k.put(1, vehicle.lathe([(0.0, 0.058), (0.02, 0.066), (0.03, 0.056)], 20), math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(-QUARTER), v3(-0.38 + (i % 3).to_f32() * 0.16, 0.20 - (i / 3).to_f32() * 0.16, -1.055))) }
+    k.box(1, v3(0.2, 0.12, -1.05), v3(0.24, 0.30, 0.02), 0.01)
+    for s in [-1.0f32, 1.0f32] {
+        k.bar(0, v3(s * 0.52, 0.32, -1.1), v3(s * 0.47, 0.86, -0.62), 0.022)
+        k.bar(0, v3(s * 0.56, 0.32, -1.1), v3(s * 0.56, 0.30, 0.4), 0.025)
+    }
+    k.bar(0, v3(-0.47, 0.86, -0.62), v3(0.47, 0.86, -0.62), 0.025)
+    k.bar(1, v3(-0.26, -0.2, -0.95), v3(-0.26, 0.12, -0.74), 0.014)
+    k.bar(1, v3(-0.40, 0.17, -0.74), v3(-0.12, 0.17, -0.74), 0.016)
+    k.finish()
+}
+
+fn disc_mesh(radius: f32) -> geo.Mesh { vehicle.lathe([(0.0, 0.05), (0.004, radius)], 40) }
+fn broken_piece(size: math.Vec3, grain: math.Vec3, pieces: u32, seed: u32, skin: u32, inside: u32) -> cloth.Broken { cloth.fracture(cloth.round_box(size, size.y * 0.3, 2), cloth.Fracture { kind: .Wood, pieces, seed, grain, stretch: 3.0, density: 220.0, strength: 90000.0, skin, inside }) }
+pub fn Actors.new(mut f: gfx.Frame, mut b: gfx.Batch, l: Land, many: u32) -> Actors needs { rhi.Host } {
+    let red = vehicle.Paint { body: v3(0.62, 0.045, 0.02), second: v3(0.78, 0.76, 0.70) }
+    let blue = vehicle.Paint { body: v3(0.02, 0.13, 0.42), second: v3(0.85, 0.62, 0.08) }
+    let (plane, heli) = (vehicle.trainer_plane(), vehicle.helicopter())
+    let r = heli.rotors[0].radius
+    let haze = geo.Material { albedo: v3(0.12, 0.12, 0.13), alpha: .Blend, opacity: 0.16, double_sided: true }
+    let crate_ = vehicle.Kit.new("parcel", [geo.Material { albedo: v3(0.42, 0.27, 0.13), rough: 0.9 }, geo.Material { albedo: v3(0.62, 0.05, 0.03), rough: 0.7 }], math.Vec3.ZERO)
+    crate_.box(0, math.Vec3.ZERO, v3(0.8, 0.6, 0.8), 0.04)
+    crate_.box(1, math.Vec3.ZERO, v3(0.14, 0.62, 0.82), 0.02)
+    crate_.box(1, math.Vec3.ZERO, v3(0.82, 0.62, 0.14), 0.02)
+    let models = Models {
+        hull: [b.add(vehicle.plane_model(plane, red)), b.add(vehicle.plane_model(plane, blue))]
+        nose_wheel: b.add(vehicle.wheel_model(plane.gear[0].radius, plane.gear[0].width, 0))
+        wheel: b.add(vehicle.wheel_model(plane.gear[1].radius, plane.gear[1].width, 0))
+        prop: b.add(vehicle.prop_model(plane.prop_radius, 2, 0.16))
+        disc: b.add_mesh(disc_mesh(plane.prop_radius), haze)
+        copter: b.add(vehicle.copter_model(heli, vehicle.Paint { body: v3(0.75, 0.33, 0.02), second: v3(0.8, 0.8, 0.78) }))
+        rotor: b.add(vehicle.prop_model(r, 4, r * 0.075))
+        tail: b.add(vehicle.prop_model(0.95, 4, 0.16))
+        wide: b.add_mesh(disc_mesh(r), geo.Material { opacity: 0.09, ..haze })
+        crate_: b.add(crate_.finish())
+        ring: b.add_mesh(cloth.torus(1.0, 0.028, 56, 10), geo.Material { albedo: v3(0.3, 0.3, 0.3), emissive: v3(1.0, 1.0, 1.0), rough: 0.5 })
+        dash: b.add(dash_model())
+        person: [b.add(person_model(v3(0.70, 0.12, 0.03))), b.add(person_model(v3(0.05, 0.28, 0.55))), b.add(person_model(v3(0.75, 0.55, 0.05)))]
+        cord: b.add_mesh(vehicle.lathe([(0.0, 0.012), (1.0, 0.012)], 5), geo.Material { albedo: v3(0.8, 0.78, 0.7) })
+    }
+    let fx = vfx.Vfx.new(f, vfx.VfxDesc { particles: many })
+    let known = Effects {
+        trail: fx.define(vfx.parse(CONTRAIL).effect), dust: fx.define(vfx.parse(DUST).effect), wash: fx.define(vfx.parse(WASH).effect), exhaust: fx.define(vfx.parse(EXHAUST).effect), flare: fx.define(vfx.parse(FLARE).effect)
+        blast: fx.define((vfx.preset("explosion") ?? vfx.Effect {}).scaled(1.6)), splash: fx.define((vfx.preset("water_splash") ?? vfx.Effect {}).scaled(4.0))
+    }
+    let drape = cloth.Drape.new(f)
+    let orange = drape.look(cloth.Look { color: v3(0.80, 0.16, 0.02), second: v3(0.85, 0.85, 0.80), pattern: .Bands, scale: 1.36, w: 3.4, h: 1.0, translucency: 0.5, threads: 0.0 })
+    let silk = drape.look(cloth.Look { color: v3(0.82, 0.20, 0.03), second: v3(0.88, 0.86, 0.78), pattern: .Bands, scale: 2.0, w: 10.0, h: 1.0, translucency: 0.6, threads: 0.0 })
+    let skin = drape.look(cloth.Look { color: red.body, rough: 0.4, threads: 0.0, translucency: 0.0, sheen: 0.0 })
+    let inside = drape.look(cloth.Look { color: v3(0.35, 0.36, 0.36), rough: 0.5, metal: 0.6, threads: 0.0, translucency: 0.0, sheen: 0.0 })
+    let socks = cloth.World {}
+    for p in l.poles() {
+        let s = cloth.Body.from_mesh(sock_mesh(), cloth.Fabric { drag: 1.5, lift: 0.8, ..cloth.CANVAS })
+        s.look = orange
+        s.teleport(math.Mat4.from_translation(p.add(v3(0.0, SOCK, 0.0))))
+        s.pin_where { q => q.x < p.x + 0.02 }
+        let _ = socks.add(move s)
+    }
+    // What a crash leaves: an airframe in the sizes of the aeroplane, broken along its grain.
+    let broken: Vec<(cloth.Broken, math.Vec3)> = [
+        (broken_piece(v3(1.0, 1.2, 3.2), math.Vec3.Z, 16, 1, skin, inside), v3(0.0, 0.0, -0.8)), (broken_piece(v3(0.5, 0.6, 3.0), math.Vec3.Z, 8, 2, skin, inside), v3(0.0, 0.1, 2.4))
+        (broken_piece(v3(5.0, 0.18, 1.4), math.Vec3.X, 12, 3, skin, inside), v3(-3.0, 0.9, -0.1)), (broken_piece(v3(5.0, 0.18, 1.4), math.Vec3.X, 12, 4, skin, inside), v3(3.0, 0.9, -0.1)), (broken_piece(v3(3.4, 0.12, 0.9), math.Vec3.X, 6, 5, skin, inside), v3(0.0, 0.2, 4.4))
+    ]
+    Actors { fx: move fx, drape: move drape, known, models, socks: move socks, wreck: cloth.Rubble.new(), broken: move broken, silk }
+}
+
+/// Forgets the last mission.
+pub fn Actors.reset(mut a: Actors, s: Sim) {
+    for h in a.trails { a.fx.kill(h) }
+    for h in a.smoke { a.fx.kill(h) }
+    for h in a.washing { a.fx.kill(h) }
+    a.fx.kill(a.flare)
+    a.flare_for = 0xffffffff
+    a.trails = []
+    a.smoke = []
+    a.washing = []
+    a.chutes = []
+    a.wreck = cloth.Rubble.new()
+    a.grounded = [c.grounded for c in s.crafts]
+    a.turn = [0.0f32 for _c in s.crafts]
+    a.remember(s)
+}
+/// Call before the rules move on.
+pub fn Actors.remember(mut a: Actors, s: Sim) {
+    a.was = [Was { pos: c.body.pos, rot: c.body.rot } for c in s.crafts]
+    a.parcel_was = [Was { pos: p.pos, rot: p.rot } for p in s.parcels]
+}
+fn facing(q: math.Vec3) -> math.Quat { math.Quat.from_rotation_arc(math.Vec3.Y, q) }
+fn Land.patch(l: Land, at: math.Vec3, cells: u32, cell: f32) -> geo.Heights {
+    let half = (cells - 1).to_f32() * cell * 0.5
+    let g = geo.Heights { ground: Vec.filled((cells * cells).to_u64(), geo.GRASS.to_u8()), origin_x: at.x - half, origin_z: at.z - half, ..geo.Heights.flat(cells, cell) }
+    let n = cells.to_u64()
+    for k in 0..g.h.len() { g.h[k] = l.height(g.origin_x + (k % n).to_f32() * cell, g.origin_z + (k / n).to_f32() * cell) }
+    g
+}
+fn behind(b: vehicle.Body, p: math.Vec3) -> vfx.Place { vfx.Place { pos: p, dir: b.rot.mul_vec3(math.Vec3.Z) } }
+/// One tick after the rules: cloth, wreckage and what starts or stops smoking.
+pub fn Actors.tick(mut a: Actors, s: Sim, l: Land, eye: math.Vec3) needs { std.tasks.Tasks } {
+    for i in 0..s.crafts.len() {
+        let c = s.crafts[i]
+        let b = c.body
+        let tips = [b.at(v3(-5.4, 0.98, 0.5)), b.at(v3(5.4, 0.98, 0.5))]
+        if a.smoke.len() <= i {
+            a.smoke.push(a.fx.play(a.known.exhaust, behind(b, b.pos)))
+            a.washing.push(vfx.Playing {})
+        }
+        a.fx.move_to(a.smoke[i], behind(b, b.at(if c.copter { v3(0.3, 1.0, 1.5) } else { v3(0.25, -0.5, -1.9) })))
+        // Wings trail vapour where the air is cold, or when they pull hard.
+        let pull = c.plane.attack > 0.16 && c.plane.airspeed > 40.0
+        let vapour = !c.copter && c.wreck == 0 && (b.pos.y > 900.0 || pull)
+        if vapour {
+            while a.trails.len() < (i + 1) * 2 { a.trails.push(vfx.Playing {}) }
+            for k in 0..2u64 { if a.fx.alive(a.trails[i * 2 + k]) { a.fx.move_to(a.trails[i * 2 + k], behind(b, tips[k])) } else { a.trails[i * 2 + k] = a.fx.play(a.known.trail, behind(b, tips[k])) } }
+        } else if a.trails.len() >= (i + 1) * 2 {
+            for k in 0..2u64 {
+                a.fx.stop(a.trails[i * 2 + k])
+                a.trails[i * 2 + k] = vfx.Playing {}
+            }
+        }
+        let ground = l.height(b.pos.x, b.pos.z)
+        if c.copter {
+            let blows = b.pos.y - ground < 9.0 && c.heli.load > 0.15 && c.wreck == 0
+            let at = vfx.Place { pos: v3(b.pos.x, ground + 0.2, b.pos.z), dir: math.Vec3.Y }
+            if blows { if a.fx.alive(a.washing[i]) { a.fx.move_to(a.washing[i], at) } else { a.washing[i] = a.fx.play(a.known.wash, at) } } else { a.fx.stop(a.washing[i]) }
+        }
+        if c.grounded && !a.grounded[i] { for w in [v3(-1.25, -1.1, 0.4), v3(1.25, -1.1, 0.4)] { let _ = a.fx.play(a.known.dust, vfx.Place { pos: b.at(w), dir: math.Vec3.Y, scale: 0.6 + c.touch * 0.25 }) } }
+        a.grounded[i] = c.grounded
+        if c.wreck == 1 {
+            let wet = l.below(b.pos, 6.0) is .Some(h) && h.ground == geo.WATER
+            let _ = a.fx.play(if wet { a.known.splash } else { a.known.blast }, vfx.Place { pos: b.pos, dir: math.Vec3.Y })
+            a.wreck = cloth.Rubble.new()
+            a.wreck.ground = [l.patch(b.pos.add(b.vel.scale(0.4)), 65, 1.6)]
+            for p in a.broken { a.wreck.add(p.0, b.at(p.1), b.rot) { _ => false } }
+            for m in mut a.wreck.movers {
+                m.vel = b.vel.scale(0.45).add(v3(0.0, 3.0, 0.0))
+                m.spin = b.spin
+            }
+            a.wreck.blast(b.pos.sub(v3(0.0, 1.0, 0.0)), 7.0, 900.0)
+        }
+        if c.wreck > 0 { a.fx.stop(a.smoke[i]) } else if !a.fx.alive(a.smoke[i]) { a.smoke[i] = a.fx.play(a.known.exhaust, behind(b, b.pos)) }
+        let rate = if c.copter { 0.0 } else { 12.0 + c.plane.throttle * 26.0 + c.plane.airspeed * 0.25 }
+        a.turn[i] += rate / 6.0
+    }
+    if a.wreck.chunks.len() > 0 {
+        let any = false
+        for c in s.crafts { if c.wreck > 0 { any = true } }
+        if any { a.wreck.tick([]) } else { a.wreck = cloth.Rubble.new() }
+    }
+    // Coloured smoke stands where a parcel is wanted.
+    let c = s.crafts[0]
+    let want = if !c.done && c.stage.to_u64() < s.mission.goals.len() && s.mission.goals[c.stage.to_u64()].act == .Drop { c.stage } else { 0xffffffffu32 }
+    if want != a.flare_for {
+        a.fx.stop(a.flare)
+        a.flare_for = want
+        if want != 0xffffffff { a.flare = a.fx.play(a.known.flare, vfx.Place { pos: s.mission.goals[want.to_u64()].pos, dir: math.Vec3.Y }) }
+    }
+    a.tick_cloth(s, l, eye)
+    let _ = a.fx.tick()
+}
+fn Actors.tick_cloth(mut a: Actors, s: Sim, l: Land, eye: math.Vec3) needs { std.tasks.Tasks } {
+    let near: f32 = 100000.0
+    for p in l.poles() {
+        let d = p.distance(eye)
+        if d < near {
+            near = d
+            a.socks.air = cloth.Air { wind: s.wind(p), gust: 0.5 }
+        }
+    }
+    if near < 900.0 {
+        // The mouth turns into the wind.
+        let w = a.socks.air.wind
+        let q = math.Quat.from_rotation_y((-w.z).atan2(w.x))
+        let poles = l.poles()
+        for i in 0..poles.len() { for j in 0..14u32 {
+            let (y, z) = (j.to_f32() / 14.0 * std.f32.TAU).sin_cos()
+            a.socks.bodies[i].pin(j, poles[i].add(v3(0.0, SOCK, 0.0)).add(q.mul_vec3(v3(0.0, y * 0.48, z * 0.48))))
+        } }
+        a.socks.tick([])
+    }
+    for i in 0..s.parcels.len() {
+        let p = s.parcels[i]
+        let has = false
+        for c in a.chutes { if c.parcel == i { has = true } }
+        if !has && p.still == 0 && p.age > 12 {
+            let b = cloth.Body.from_mesh(canopy_mesh(), cloth.Fabric { steps: 6, ..cloth.SILK })
+            b.look = a.silk
+            b.teleport(math.Mat4.from_rotation_translation(math.Quat.IDENTITY, p.pos.add(v3(0.0, LINES, 0.0))))
+            let rim: Vec<u32> = [140 + k * 2 for k in 0..10u32]
+            let w = cloth.World { air: cloth.Air { wind: v3(0.0, 9.0, 0.0), gust: 0.1 } }
+            let _ = w.add(move b)
+            a.chutes.push(Chute { parcel: i, cloth: move w, rim })
+        }
+    }
+    for c in mut a.chutes {
+        let p = s.parcels[c.parcel]
+        c.age += 1
+        if p.still == 0 {
+            c.open = std.f32.smoothstep(15.0, 100.0, p.age.to_f32())
+            let rise = p.vel.scale(-1.0)
+            c.cloth.air = cloth.Air { wind: v3(rise.x * 0.4, std.f32.max(rise.y, 4.0) * 1.5, rise.z * 0.4), gust: 0.1 }
+            for k in 0..c.rim.len() {
+                let (y, x) = (k.to_f32() / 10.0 * std.f32.TAU).sin_cos()
+                let r = CANOPY * (0.12 + 0.86 * c.open)
+                c.cloth.bodies[0].pin(c.rim[k], p.pos.add(v3(x * r, LINES, y * r)))
+            }
+        } else if p.still == 1 {
+            // Down: the lines go slack and it settles in the wind.
+            for k in 0..c.rim.len() { c.cloth.bodies[0].unpin(c.rim[k]) }
+            c.cloth.air = cloth.Air { wind: s.wind(p.pos).scale(0.5), gust: 0.4 }
+            c.cloth.ground = [l.patch(p.pos, 33, 1.5)]
+        }
+        if p.still < 400 { c.cloth.tick([]) }
+    }
+    let kept: Vec<Chute> = []
+    for c in move std.mem.take(mut a.chutes) { if s.parcels[c.parcel].still < 1200 { kept.push(move c) } }
+    a.chutes = move kept
+}
+/// Where craft `i` is drawn, `k` of the way from the last tick to this one.
+pub fn Actors.pose(a: Actors, s: Sim, i: u64, k: f32) -> vehicle.Body {
+    let b = s.crafts[i].body
+    if i >= a.was.len() || a.was[i].pos.distance(b.pos) > 20.0 { return b }
+    vehicle.Body { pos: a.was[i].pos.lerp(b.pos, k), rot: a.was[i].rot.slerp(b.rot, k), ..b }
+}
+/// Puts everything into the batch. `inside` is the craft one looks out of, whose hull is left away.
+pub fn Actors.show(mut a: Actors, s: Sim, l: Land, k: f32, mine: u64, inside: bool, eye: math.Vec3, mut out: gfx.Batch) needs { rhi.Host, std.tasks.Tasks } {
+    let m = a.models
+    for i in 0..s.crafts.len() {
+        let c = s.crafts[i]
+        if c.wreck > 0 { continue }
+        let b = a.pose(s, i, k)
+        let at = b.matrix()
+        let spin = math.Quat.from_rotation_y(-QUARTER)
+        if c.copter {
+            out.push(m.copter, at)
+            let turn = c.heli.angle[0]
+            let hub = c.heli.desc.rotors[0].pos
+            let flat = math.Quat.from_rotation_z(QUARTER)
+            out.push(m.rotor, at.mul(math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(-turn).mul(flat), hub)))
+            if c.heli.load > 0.2 { out.push(m.wide, at.mul(math.Mat4.from_rotation_translation(flat, hub))) }
+            out.push(m.tail, at.mul(math.Mat4.from_rotation_translation(math.Quat.from_rotation_x(turn * 4.0), c.heli.desc.tail)))
+        } else {
+            out.push(m.hull[i % 2], at)
+            for w in 0..3u64 {
+                let d = c.plane.desc.gear[w]
+                let q = c.plane.wheels[w].matrix(d, b)
+                out.push(if w == 0 { m.nose_wheel } else { m.wheel }, if d.hub.x < 0.0 { q.mul(math.Mat4.from_quat(math.Quat.from_rotation_y(std.f32.PI))) } else { q })
+            }
+            let fast = a.turn[i]
+            out.push(m.prop, at.mul(math.Mat4.from_rotation_translation(spin.mul(math.Quat.from_rotation_x(fast)), c.plane.desc.engine)))
+            if !inside || i != mine { out.push(m.disc, at.mul(math.Mat4.from_rotation_translation(spin, c.plane.desc.engine))) }
+            if inside && i == mine { out.push(m.dash, at) }
+        }
+    }
+    for i in 0..s.parcels.len() {
+        let p = s.parcels[i]
+        let pos = if i < a.parcel_was.len() { a.parcel_was[i].pos.lerp(p.pos, k) } else { p.pos }
+        out.push(m.crate_, math.Mat4.from_rotation_translation(p.rot, pos))
+        for c in a.chutes { if c.parcel == i && p.still == 0 {
+            for j in 0..10u32 {
+                let (y, x) = (j.to_f32() / 10.0 * std.f32.TAU).sin_cos()
+                let r = CANOPY * (0.12 + 0.86 * c.open)
+                out.push(m.cord, cord(pos.add(v3(0.0, 0.3, 0.0)), pos.add(v3(x * r, LINES, y * r))))
+            }
+        } }
+    }
+    a.show_goals(s, l, mine, mut out)
+    a.socks.pose(k, eye)
+    a.drape.clear()
+    a.drape.push(a.socks, k)
+    for c in mut a.chutes {
+        c.cloth.pose(k, eye)
+        a.drape.push(c.cloth, k)
+    }
+    if a.wreck.chunks.len() > 0 { a.drape.push_rubble(a.wreck, k) }
+}
+/// A bar one unit long along x, stretched from `a` to `b`.
+fn cord(a: math.Vec3, b: math.Vec3) -> math.Mat4 { math.Mat4.from_scale_rotation_translation(v3(a.distance(b), 1.0, 1.0), math.Quat.from_rotation_arc(math.Vec3.X, b.sub(a).normalize_or_zero()), a) }
+fn Actors.show_goals(a: Actors, s: Sim, l: Land, mine: u64, mut out: gfx.Batch) {
+    let now = s.crafts[mine].stage.to_u64()
+    for i in now..std.num.min(now + 4, s.mission.goals.len()) {
+        let g = s.mission.goals[i]
+        let next = i == now
+        if g.act == .Gate {
+            let pulse = if next { 1.0 + (s.tick.to_f32() * 0.12).sin() * 0.25 } else { 0.35 }
+            let color = if next { v3(3.4, 1.25, 0.10) } else { v3(0.5, 0.9, 1.5) }
+            out.push_tinted(a.models.ring, math.Mat4.from_scale_rotation_translation(math.Vec3.splat(g.radius), facing(g.dir), g.pos), color.scale(pulse).extend(1.0))
+        }
+        if g.act == .Drop && next {
+            // Marks on the ground, each at its own height.
+            for k in 0..40u32 {
+                let (y, x) = (k.to_f32() / 40.0 * std.f32.TAU).sin_cos()
+                let (px, pz) = (g.pos.x + x * g.radius, g.pos.z + y * g.radius)
+                out.push_tinted(a.models.ring, math.Mat4.from_scale_rotation_translation(v3(1.6, 14.0, 1.6), math.Quat.IDENTITY, v3(px, l.height(px, pz) + 0.35, pz)), math.Vec4.new(3.0, 0.7, 0.08, 1.0))
+            }
+        }
+        if (g.act == .Board && s.crafts[mine].people == 0) || (g.act == .Alight && !next) {
+            for k in 0..3u64 {
+                let hut = l.strips[g.strip]
+                if hut.length <= hut.width && g.act == .Board { out.push(a.models.person[k], hut.frame(2.0 - k.to_f32() * 1.7, 11.2 + (k % 2).to_f32() * 0.6, QUARTER)) }
+            }
+        }
+    }
+}
