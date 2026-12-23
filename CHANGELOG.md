@@ -237,6 +237,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - The game `games/show_sprites`, Last Post: a courier gathers letters in a village at dusk. No picture, clip or level is in its code; `games/show_sprites_art` paints the files. A recipe, "A hero and a level from your own files".
 
 ### Changed
+- Guides: turning a game of kind `third` into one for two at one screen, with what `variant.blood` needs; code in the README of `kit` compiles when copied.
 - `ui`: `scene_text` keeps off the edges of a narrow screen, and in a column in the middle of the screen its lines are centred.
 - `cast`: a recipe with a key nobody reads, or a number nobody can use (`face lenght=3`, `body height=0`, `hair locks=100000`), is refused with its line, what is allowed and the nearest word. They were taken in silence before.
 - `cast`, `anim`: gestures and moves take the whole person: weight, chest and head go first, the hand comes last, wrists follow late, and each move brings its face. `hit`, `get_up_back` and `get_up_front` now travel (a step back, a step forward): a game that places the body itself reads the way from the clip's root.

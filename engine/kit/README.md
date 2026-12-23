@@ -7,16 +7,22 @@ scene file that changes while the game runs. Whole games: `games/start_*` (`tool
 let k = kit.Kit.open(kit.KitDesc { title: "Mill", assets: "games/mill/assets", camera: "orbit distance 5" })
 k.bind("jump", "Jump", app.KEY_SPACE, kit.PAD_A)        // move_x, move_y and looking around are there already
 k.ready()                                                // once everything is bound: loads the player's own keys and settings
-k.sound("coin", "coin")    k.effect("hit", "small burst of golden sparks")          // presets or words
+k.sound("coin", "coin")                                  // presets or words
+k.effect("hit", "small burst of golden sparks")
 let l = kit.Level.open(k, "village")                     // assets/village.scene
 let h = kit.Hero.cast(mut k, mut l.world, "ranger", cast.Options {}, pos, yaw)      // a character of engine/cast; or kit.Ride.new for a car
 
 if !g.k.begin() { return }                               // each frame
 if g.level.follow(mut g.k) { g.restart() }               // reads files that changed; true when the level stands
-while g.k.tick() { g.hero.step(…, g.k.move_world(), …)  g.level.step(mut g.k, feet) }          // 60 a second, never in a menu
+while g.k.tick() {                                       // 60 a second, never in a menu
+    g.hero.step(mut g.level.world, g.k.move_world(), g.k.actions.held("run"), g.k.actions.pressed("jump"), true)
+    g.level.step(mut g.k, g.hero.body.pos)
+}
 g.hero.film(mut g.k, g.level.world)                      // or k.follow(subjects) { from, dir, max => first wall }
 if !g.k.drawing() { return }                             // a tool only wants the simulation
-g.level.draw(mut g.k)    g.hero.draw(mut g.k)    g.k.batch.push(…)    g.k.show()
+g.level.draw(mut g.k)
+g.hero.draw(mut g.k)                                     // and g.k.batch.push(model, place) for things of your own
+g.k.show()
 ```
 **Even motion**: the kit draws the hero, people, cars, lifts, doors and effects between the last two ticks. Do the same with what you move: `was.lerp(now, g.k.ease())`, or take `g.k.back()` seconds off a time that counts in ticks. What a hand holds goes to `hero.stand(g.k.alpha()).mul(hero.look.joint(anim.HAND + anim.RIGHT))`, or to `hero.grip(g.k.alpha())`, after `hero.draw`.
 **Rules of a game**: `level.take(feet, 0.7)` collects pickups, `left()` and `nearest(feet)` (the next one), `at_goal`, `entered` (triggers), `talker`, `way` (walkable route), `spawn_of`, `find`, `tagged` (where all with a tag are now, scripts included), `route`, `reset`.
@@ -42,9 +48,17 @@ while g.k.tick() { for p in g.k.players() {
     g.k.turn_to(p)                                     // actions, move_world, view, follow, rumble, keys: those of player p from here on
     g.runners[p].step(g.k.move_world(), g.k.actions.pressed("jump"))
 } }
-for p in g.k.players() { g.k.turn_to(p)  g.k.follow([g.runners[p].subject()]) { from, dir, max => .None } }
-for p in g.k.players() { g.k.hud(p)  hearts(…)  g.k.hud_end() }        // widgets lie in that player's part, clear of its edges
-g.k.invite()    g.k.show()                             // "Press A or Enter to join" while there is a free seat
+for p in g.k.players() {
+    g.k.turn_to(p)
+    g.k.follow([g.runners[p].subject()]) { _, _, _ => .None }
+}
+for p in g.k.players() {
+    g.k.hud(p)                                         // widgets lie in that player's part, clear of its edges
+    g.hud(p)
+    g.k.hud_end()
+}
+g.k.invite()                                           // "Press A or Enter to join" while there is a free seat
+g.k.show()
 ```
 **Who plays**: the first holds what chose Play. A or Start on another gamepad joins; Enter shares the keyboard, left half and arrows (`bind_right` names their keys). Back or Backspace, held for 0.8 s, leaves. A gamepad that goes away pauses for all until it is back or another one presses A. `just_joined`, `just_left`, `join`, `leave`, `seats[p].hands` are there for rules of your own. Menus and pause belong to everybody.
 **The window**: `k.split` has the kind (`.Auto`, `.Columns`, `.Rows`), where the lines stand (`across`, `down`), their width and colour, and the seconds they slide. `k.area(p)` is a player's part in pixels, `k.hide_from(p, model)` leaves a model out of one player's view.
@@ -54,12 +68,14 @@ g.k.invite()    g.k.show()                             // "Press A or Enter to j
 ```
 let door = k.add_camera(kit.CameraDesc { w: 480, h: 270 })            // every second frame, small, without occlusion: cheap
 let screen = k.camera_mesh(door, kit.monitor(1.6, 0.9), 1.0)          // a model that shows it; 0 instead of 1 is lit like paint
-k.aim(door, gfx.Camera { eye, target, fov: 0.9 })    k.batch.push(screen, place)
+k.aim(door, gfx.Camera { eye, target, fov: 0.9 })
+k.batch.push(screen, place)
 let glass = k.add_camera(kit.CameraDesc { w: 512, h: 768, every: 1 }) // a mirror: right for each player who looks into it
-k.mirror(glass, centre, right, up)    let face = k.camera_mesh(glass, kit.mirror_face(1.0, 1.5), 1.0)
+k.mirror(glass, centre, right, up)
+let face = k.camera_mesh(glass, kit.mirror_face(1.0, 1.5), 1.0)
 if k.camera_image(map) is .Some(i) { k.ui.picture(i, 160.0, 160.0) }  // the same in the interface
 ```
-`every: 0` draws only after `k.refresh(camera)`: a portrait. `camera_on(c, false)` costs nothing and keeps the last picture; `camera_desc` changes size, rate and quality while it runs. A game with passes of its own takes `for v in k.views() { let c = k.open_view(v) … k.close_scene(mut c) }` instead of `show`.
+`every: 0` draws only after `k.refresh(camera)`: a portrait. `camera_on(c, false)` costs nothing, keeps the last picture and lasts until `camera_on(c, true)`, whatever `aim` and `mirror` do; `camera_desc` changes size, rate and quality while it runs, in every frame if you like (`games/cameras_demo`). Sides go from 1 to 8192 pixels or what the card can do; other sizes are clamped, and the log says so. A game with passes of its own takes `for v in k.views() { let c = k.open_view(v) … k.close_scene(mut c) }` instead of `show`.
 
 **Who can serve several cameras**
 
@@ -95,7 +111,7 @@ For [players who are programs](../../docs/PLAYERS.md) it also tells the camera, 
 | 1920x1080, CPU, median: third, first, side, top | 1.6, 1.6, 1.5, 1.3 ms |
 | the same, triangles with shadows | 2.8, 5.1, 2.2, 6.0 million |
 | the same, GPU | **not known**: other programs held 88 to 100 % of the GPU at every try. Measure again on a quiet machine |
-| start_split on an RTX 5090, GPU, 1920x1080: 1, 2, 4 views | 1.12, 1.26, 2.00 ms; two cost 1.13 x one |
+| start_split on an RTX 5090, GPU, 1920x1080: 1, 2, 4 views | 1.12, 1.26, 2.00 ms; two cost 1.13 x one. All views together, "any pass" with `BONES_TIMES=1`; `tools/bones profile` times the first view only |
 | the same at 3840x2160 | 2.75, 2.62, 3.72 ms |
 | the same with its monitor, mirror and map: 1080p; 2160p | 1.18, 1.42, 2.39 ms; 2.79, 2.79, 4.15 ms |
 | one further camera of 480x270 in every frame | 0.16 ms |
@@ -106,7 +122,7 @@ For [players who are programs](../../docs/PLAYERS.md) it also tells the camera, 
 - Four players at one screen, and a game for several is not one over the network: that is `--kind coop`, and the two are not joined.
 - The first player's keys can be changed in the settings, the arrows' only by the game (`bind_right`). Aiming by tilting the gamepad works in games for one.
 - With a finger there is one player. The interface shows the pictures of three cameras at most, models of any number. A mirror seen in another mirror or on a monitor is dull glass.
-- Without WebGPU there is no 3D, so no split screen either: the game says so.
+- Browsers without WebGPU: `start_split` runs there too, over WebGL2, which is experimental ([what is left out](../rhi/README.md#browsers-without-webgpu)).
 - Pools are flat rippled water that mirrors sky, sun and lamps; waves that carry boats are `engine/water`. Land comes from the small `terrain` block; `engine/terrain` is not a block.
 - A `material` covers solids and the ground, not models or houses; weather in its words is painted in, so it does not change in play.
 - Rigged models of a scene stand at rest; clips inside model files are not played. Move things with `script`.
