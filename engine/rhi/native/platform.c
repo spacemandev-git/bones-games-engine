@@ -34,6 +34,7 @@ int32_t bones_plat_open(const uint8_t *t, size_t tn, uint32_t w, uint32_t h, uin
   const char *sz = getenv("BONES_SIZE"); if (sz) { unsigned a, b; if (sscanf(sz, "%5ux%5u", &a, &b) == 2 && a && b) { W = a; H = b; } else fprintf(stderr, "[bones] BONES_SIZE should look like 1280x720, not %s\n", sz); }
   if (headless) { SDL_Init(SDL_INIT_EVENTS); int32_t r = bones_gpu_start(bones_gpu_instance(), NULL, W, H); if (r) no_gpu(r); else bones_quit = 0; return r; }
   SDL_InitSubSystem(SDL_INIT_GAMEPAD); // a game plays on without gamepads, or without sound (see audio_open)
+  SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0"); // a finger is a finger, as in browsers: sent as a mouse too, it would click twice and hide the buttons for fingers
   if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) { fprintf(stderr, "[bones] SDL: %s\n", SDL_GetError()); return -10; }
   size_t k = tn < 255 ? tn : 255; memcpy(title_, t, k); title_[k] = 0;
   win = SDL_CreateWindow(title_, (int)W, (int)H, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY); if (!win) { fprintf(stderr, "[bones] window: %s\n", SDL_GetError()); return -11; }
@@ -67,7 +68,7 @@ uint32_t bones_plat_poll(uint32_t *o, size_t n) { memset(scripted, 0, sizeof scr
       case SDL_EVENT_MOUSE_BUTTON_DOWN: EV(5, e.button.button, U(e.button.x * dpi), U(e.button.y * dpi), 0); break; case SDL_EVENT_MOUSE_BUTTON_UP: EV(6, e.button.button, U(e.button.x * dpi), U(e.button.y * dpi), 0); break;
       case SDL_EVENT_MOUSE_WHEEL: EV(7, 0, U(e.wheel.x), U(e.wheel.y), 0); break; case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: bones_gpu_resize(e.window.data1 > 0 ? (uint32_t)e.window.data1 : 0, e.window.data2 > 0 ? (uint32_t)e.window.data2 : 0); bones_gpu_size(&W, &H); EV(8, 0, W, H, 0); break;
       case SDL_EVENT_QUIT: bones_quit = 1; EV(9, 0, 0, 0, 0); break; case SDL_EVENT_WINDOW_FOCUS_LOST: EV(10, 0, 0, 0, 0); break;
-      case SDL_EVENT_FINGER_DOWN: EV(11, (uint32_t)e.tfinger.fingerID, U(e.tfinger.x * W), U(e.tfinger.y * H), 0); break; case SDL_EVENT_FINGER_MOTION: EV(12, (uint32_t)e.tfinger.fingerID, U(e.tfinger.x * W), U(e.tfinger.y * H), 0); break; case SDL_EVENT_FINGER_UP: EV(13, (uint32_t)e.tfinger.fingerID, U(e.tfinger.x * W), U(e.tfinger.y * H), 0); break;
+      case SDL_EVENT_FINGER_DOWN: EV(11, (uint32_t)e.tfinger.fingerID, U(e.tfinger.x * W), U(e.tfinger.y * H), 0); break; case SDL_EVENT_FINGER_MOTION: EV(12, (uint32_t)e.tfinger.fingerID, U(e.tfinger.x * W), U(e.tfinger.y * H), 0); break; case SDL_EVENT_FINGER_UP: case SDL_EVENT_FINGER_CANCELED: EV(13, (uint32_t)e.tfinger.fingerID, U(e.tfinger.x * W), U(e.tfinger.y * H), 0); break;
       case SDL_EVENT_TEXT_INPUT: { const char *s = e.text.text; size_t l = strlen(s); while (l && (size_t)(k + 2) * 6 <= n) { uint32_t cp = SDL_StepUTF8(&s, &l); if (cp) EV(14, cp, 0, 0, 0); else break; } break; }
       case SDL_EVENT_GAMEPAD_ADDED: for (int i = 0; i < 4; i++) if (!pad[i]) { pad[i] = SDL_OpenGamepad(e.gdevice.which); break; } break;
       case SDL_EVENT_GAMEPAD_REMOVED: for (int i = 0; i < 4; i++) if (pad[i] && SDL_GetGamepadID(pad[i]) == e.gdevice.which) { SDL_CloseGamepad(pad[i]); pad[i] = NULL; } break; }

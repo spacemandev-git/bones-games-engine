@@ -19,6 +19,13 @@ case $g in "" | *[!a-z0-9_]*) echo "a game name has small letters, digits and _"
 [ -f "$src/package.blood" ] || { echo "there is no $src/package.blood" >&2; exit 1; }
 title=${2:-$(echo "$g" | tr _ ' ' | awk '{ for (i = 1; i <= NF; i++) $i = toupper(substr($i, 1, 1)) substr($i, 2) } 1')}
 case "$title" in *[!A-Za-z0-9\ ._-]*) echo "a title may hold letters, digits, spaces, dots, dashes and underscores" >&2; exit 1 ;; esac
+# What is missing is said at once and all together, not one by one after minutes of building.
+short=; packages=; miss() { short=1; echo "missing: $1" >&2; }; tool() { command -v "$1" >/dev/null || { miss "$1 (package $2)"; packages=1; }; }
+if [ "$(uname -s)" = Darwin ]; then d=macos-arm64; from=brew; node=node; else d=linux; from="apt, dnf or pacman"; node=nodejs; fi
+lib=engine/rhi/third_party; for f in "wgpu/$d" "sdl3/$d" $([ "$d" != linux ] || echo sysroot); do [ -d "$lib/$f" ] || miss "$lib/$f (run tools/fetch-native.sh)"; done
+[ "$d" != linux ] || { tool clang "clang, 16 or newer"; tool "$(clang -print-prog-name=ld.lld 2>/dev/null || echo ld.lld)" lld; tool readelf binutils; }
+tool "${BONES_WASM_LD:-wasm-ld}" "lld, 23 for browser builds"; tool node "$node, 20.14 or newer"; tool zip zip
+[ -z "$packages" ] || echo "Packages come from $from; docs/LINUX.md says what to do when those are too old." >&2; [ -z "$short" ] || exit 1
 file=$(echo "$title" | tr ' ' -); out=build/release/$g; rm -rf "$out"; mkdir -p "$out/assets"
 bytes() { wc -c < "$1" | tr -d ' '; }
 # The licences go with every release, because it holds the engine, its fonts and the libraries.
@@ -40,7 +47,7 @@ fi
 if [ "$(uname -s)" = Linux ]; then
   # Linked against the old C library in third_party/sysroot, or the game would ask players for one as new as this machine's. The packed
   # relocations Blood likes need glibc 2.36, so they are off.
-  root=$PWD/engine/rhi/third_party/sysroot; [ -d "$root" ] || { echo "a release needs $root: run tools/fetch-native.sh" >&2; exit 1; }
+  root=$PWD/engine/rhi/third_party/sysroot
   gcc=$(clang --rtlib=libgcc -print-libgcc-file-name); cc=$PWD/build/cc-release.sh
   printf '#!/bin/sh\nexec clang -fuse-ld=lld --sysroot="%s" --gcc-install-dir="%s" "$@"\n' "$root" "$(dirname "$gcc")" > "$cc"; chmod +x "$cc"
   BLOOD_CC=$cc BLOOD_NO_RELR=1 tools/blood build "$g.main" -o "$out/$g" >&2

@@ -18,12 +18,12 @@ export const reason = r => { const l = readLog(r, 400).split('\n'), hit = l.filt
 // Games of this process that nobody asked to keep: they end with it.
 const mine = new Set(); process.on('exit', () => { for (const r of mine) forget(r) })
 
-/// Starts a built game. Options: exe or web (folder), size, env, headless, paused, script, frames, shot, idle.
+/// Starts a built game. Options: exe or web (folder), size, env, headless, paused, script, frames, shot, idle, blind (natively without a graphics card).
 /// The record it returns is plain data: any process that can read it can connect.
 export function start(session, game, o) {
   const id = `${game}-${randomBytes(3).toString('hex')}`, dir = mkdtempSync(join(tmpdir(), 'bones-')), token = randomBytes(24).toString('hex'), sock = join(dir, 's'), log = session.path('logs', id + '.log'), save = session.path('save', id, 'x').slice(0, -2)
   mkdirSync(save, { recursive: true }); const assets = join(ROOT, 'games', game, 'assets')
-  const set = { ...o.env, ...(o.size ? { BONES_SIZE: o.size } : {}), ...(o.headless !== false ? { BONES_HEADLESS: '1' } : {}), ...(o.paused ? { BONES_PAUSED: '1' } : {}), ...(o.lazy ? { BONES_LAZY: '1' } : {}), ...(o.frames ? { BONES_FRAMES: String(o.frames) } : {}) }
+  const set = { ...o.env, ...(o.size ? { BONES_SIZE: o.size } : {}), ...(o.headless !== false ? { BONES_HEADLESS: '1' } : {}), ...(o.paused ? { BONES_PAUSED: '1' } : {}), ...(o.lazy ? { BONES_LAZY: '1' } : {}), ...(o.blind ? { BONES_DRAW: '0' } : {}), ...(o.frames ? { BONES_FRAMES: String(o.frames) } : {}) }
   const env = { ...process.env }; for (const k of Object.keys(env)) if (k.startsWith('BONES_')) delete env[k]
   Object.assign(env, { BONES_LINK: sock, BONES_LINK_TOKEN: token })
   let cmd = o.exe, args = []
