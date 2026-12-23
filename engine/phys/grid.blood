@@ -1,0 +1,240 @@
+namespace phys
+
+/// Solid cells of one size, as voxel worlds have them. The shape's origin is the low corner of cell (0, 0, 0).
+pub struct GridDesc {
+    /// Cells along x, y and z, 1..62 each.
+    pub size: [u32; 3] = [32, 32, 32]
+    /// Metres a side.
+    pub cell: f32 = 1.0
+    /// One word for each row along x, with a rim of one cell all round: cell (x, y, z) is bit `x + 1` of
+    /// `rows[(z + 1) * (size[1] + 2) + y + 1]`. The rim holds what the grid next door has there, so that nothing catches on the
+    /// seam; it is not solid itself.
+    pub rows: Vec<u64> = []
+    /// A surface kind for each cell (x fastest, then y, then z), one for all, or nothing.
+    pub ground: Vec<u8> = []
+}
+struct Grid { n: [i32; 3], cell: f32, rows: Vec<u64>, ground: Vec<u8> }
+/// Two triangles of a rectangle where solid cells meet free ones, with the edges that stick out.
+@derive(Copy) struct Tile { a: [math.Vec3; 3], b: [math.Vec3; 3], sharp_a: u8, sharp_b: u8 }
+
+@inline fn Grid.row(g: Grid, y: i32, z: i32) -> u64 { g.rows[((z + 1) * (g.n[1] + 2) + y + 1).to_u64()] }
+/// Cells of the rim count too.
+@inline fn Grid.solid(g: Grid, x: i32, y: i32, z: i32) -> bool { (g.row(y, z) >> (x + 1).to_u32()) & 1 != 0 }
+fn Grid.kind(g: Grid, x: i32, y: i32, z: i32) -> u32 {
+    if g.ground.len() == 0 { return 255 }
+    if g.ground.len() == 1 { return g.ground[0].to_u32() }
+    if x < 0 || y < 0 || z < 0 || x >= g.n[0] || y >= g.n[1] || z >= g.n[2] { return 255 }
+    g.ground[((z * g.n[1] + y) * g.n[0] + x).to_u64()].to_u32()
+}
+/// The surface kind under a point of the surface whose outward normal is `n`.
+fn Grid.kind_at(g: Grid, p: math.Vec3, n: math.Vec3) -> u32 {
+    if g.ground.len() == 0 { return 255 }
+    let q = mad(p, n, -0.5 * g.cell).scale(1.0 / g.cell)
+    if !finite(q) { return 255 }
+    g.kind(cell_of(q.x, g.n[0]), cell_of(q.y, g.n[1]), cell_of(q.z, g.n[2]))
+}
+@inline fn cell_of(x: f32, n: i32) -> i32 { clamp(x.floor(), 0.0, (n - 1).to_f32()).to_i32() }
+
+/// The rim's rows and whatever is missing in a description, put right.
+fn Grid.of(d: GridDesc) -> Grid {
+    let n = [std.num.clamp(d.size[0], 1u32, 62u32).to_i32(), std.num.clamp(d.size[1], 1u32, 62u32).to_i32(), std.num.clamp(d.size[2], 1u32, 62u32).to_i32()]
+    let g = Grid { n, cell: fmax(d.cell, 0.001), rows: [], ground: [] }
+    g.fill(d.rows, d.ground)
+    g
+}
+fn Grid.fill(mut g: Grid, rows: [u64], ground: [u8]) {
+    let want = ((g.n[1] + 2) * (g.n[2] + 2)).to_u64()
+    g.rows.clear()
+    for i in 0..want { g.rows.push(if i < rows.len() { rows[i] } else { 0 }) }
+    let cells = (g.n[0] * g.n[1] * g.n[2]).to_u64()
+    g.ground.clear()
+    if ground.len() >= cells { g.ground.push_bytes(ground[..cells]) } else if ground.len() > 0 { g.ground.push(ground[0]) }
+}
+fn Pool.add_grid(mut p: Pool, d: GridDesc) -> u32 {
+    let g = Grid.of(d)
+    let hi = v3(g.n[0].to_f32(), g.n[1].to_f32(), g.n[2].to_f32()).scale(g.cell)
+    let at = p.grids.len().to_u32()
+    if p.spare_grids.len() > 0 {
+        at = p.spare_grids[p.spare_grids.len() - 1]
+        p.spare_grids.truncate(p.spare_grids.len() - 1)
+        p.grids[at.to_u64()] = move g
+    } else { p.grids.push(move g) }
+    p.put(Shape { kind: .Grid, at, reach: hi.length(), box: Box3 { lo: V0, hi } })
+}
+
+/// The surface within a box, as few rectangles as a sweep over each layer finds. Rectangles end at the box's cells, and an edge
+/// sticks out only where a free cell lies beside it.
+fn Grid.tiles(g: Grid, q: Box3, mut out: Vec<Tile>) {
+    out.clear()
+    let k = 1.0 / g.cell
+    if q.hi.x < 0.0 || q.hi.y < 0.0 || q.hi.z < 0.0 || !finite(q.lo) || !finite(q.hi) { return }
+    let far = v3(g.n[0].to_f32(), g.n[1].to_f32(), g.n[2].to_f32()).scale(g.cell)
+    if q.lo.x > far.x || q.lo.y > far.y || q.lo.z > far.z { return }
+    let lo = [cell_of(q.lo.x * k, g.n[0]), cell_of(q.lo.y * k, g.n[1]), cell_of(q.lo.z * k, g.n[2])]
+    let hi = [cell_of(q.hi.x * k, g.n[0]), cell_of(q.hi.y * k, g.n[1]), cell_of(q.hi.z * k, g.n[2])]
+    // Bits lo.x + 1 to hi.x + 1.
+    let mask = ((1u64 << (hi[0] - lo[0] + 1).to_u32()) - 1) << (lo[0] + 1).to_u32()
+    let any: u64 = 0
+    for z in lo[2]..=hi[2] { for y in lo[1]..=hi[1] { any |= g.row(y, z) & mask } }
+    if any == 0 { return }
+    let plane = [0u64; 64]
+    // Up and down: rows along x, side by side in z. Then front and back: rows along x, stacked in y.
+    for side in 0..4u32 {
+        let step: i32 = if side & 1 == 0 { 1 } else { -1 }
+        let flat = side < 2
+        let (a, b) = if flat { (1u64, 2u64) } else { (2u64, 1u64) }
+        for i in lo[a]..=hi[a] {
+            let some: u64 = 0
+            for j in lo[b]..=hi[b] {
+                let bits = if flat { g.row(i, j) & ~g.row(i + step, j) } else { g.row(j, i) & ~g.row(j, i + step) }
+                plane[(j - lo[b]).to_u64()] = bits & mask
+                some |= bits & mask
+            }
+            if some != 0 { g.rects(mut plane, i, lo[b], hi[b], a, 0, b, step > 0, mut out) }
+        }
+    }
+    for side in 0..2u32 {
+        let step: i32 = if side == 0 { 1 } else { -1 }
+        let some: u64 = 0
+        for z in lo[2]..=hi[2] { for y in lo[1]..=hi[1] {
+            let r = g.row(y, z)
+            some |= (if step > 0 { r & ~(r >> 1) } else { r & ~(r << 1) }) & mask
+        } }
+        for i in lo[0]..=hi[0] {
+            let at = (i + 1).to_u32()
+            if (some >> at) & 1 == 0 { continue }
+            for y in lo[1]..=hi[1] {
+                let bits: u64 = 0
+                for z in lo[2]..=hi[2] {
+                    let r = g.row(y, z)
+                    if ((if step > 0 { r & ~(r >> 1) } else { r & ~(r << 1) }) >> at) & 1 != 0 { bits |= 1u64 << (z + 1).to_u32() }
+                }
+                plane[(y - lo[1]).to_u64()] = bits
+            }
+            g.rects(mut plane, i, lo[1], hi[1], 0, 2, 1, step > 0, mut out)
+        }
+    }
+}
+/// Covers the set bits of layer `i` with rectangles. Axis `a` is the normal's, bits run along `u`, rows along `v`.
+fn Grid.rects(g: Grid, mut plane: [u64; 64], i: i32, first: i32, last: i32, a: u64, u: u64, v: u64, up: bool, mut out: Vec<Tile>) {
+    for r in first..=last {
+        while plane[(r - first).to_u64()] != 0 {
+            let row = plane[(r - first).to_u64()]
+            let from = row.trailing_zeros()
+            let run = (~(row >> from)).trailing_zeros()
+            let bits = (if run >= 64 { ~0u64 } else { (1u64 << run) - 1 }) << from
+            let end = r
+            loop {
+                plane[(end - first).to_u64()] &= ~bits
+                if end == last || plane[(end + 1 - first).to_u64()] & bits != bits { break }
+                end += 1
+            }
+            let (lo, hi) = ([0i32; 3], [0i32; 3])
+            lo[a] = i
+            hi[a] = i
+            lo[u] = from.to_i32() - 1
+            hi[u] = lo[u] + run.to_i32() - 1
+            lo[v] = r
+            hi[v] = end
+            out.push(g.tile(lo, hi, a, up))
+        }
+    }
+}
+/// Whether a free cell lies along one side of a rectangle of cells: axis `t`, below its low end or above its high end.
+fn Grid.open_side(g: Grid, lo: [i32; 3], hi: [i32; 3], t: u64, above: bool) -> bool {
+    let (p, q) = (lo, hi)
+    p[t] = if above { hi[t] + 1 } else { lo[t] - 1 }
+    q[t] = p[t]
+    for z in p[2]..=q[2] { for y in p[1]..=q[1] { for x in p[0]..=q[0] { if !g.solid(x, y, z) { return true } } } }
+    false
+}
+fn Grid.tile(g: Grid, lo: [i32; 3], hi: [i32; 3], a: u64, up: bool) -> Tile {
+    let (s, t) = ((a + 1) % 3, (a + 2) % 3)
+    let base = (if up { hi[a] + 1 } else { lo[a] }).to_f32() * g.cell
+    let (s0, s1) = (lo[s].to_f32() * g.cell, (hi[s] + 1).to_f32() * g.cell)
+    let (t0, t1) = (lo[t].to_f32() * g.cell, (hi[t] + 1).to_f32() * g.cell)
+    let (below_s, above_s) = (g.open_side(lo, hi, s, false), g.open_side(lo, hi, s, true))
+    let (below_t, above_t) = (g.open_side(lo, hi, t, false), g.open_side(lo, hi, t, true))
+    let c = [on_axis(a, base, s0, t0), on_axis(a, base, s1, t0), on_axis(a, base, s1, t1), on_axis(a, base, s0, t1)]
+    if up { return Tile { a: [c[0], c[1], c[2]], b: [c[0], c[2], c[3]], sharp_a: bit(below_t, 0) | bit(above_s, 1), sharp_b: bit(above_t, 1) | bit(below_s, 2) } }
+    Tile { a: [c[0], c[3], c[2]], b: [c[0], c[2], c[1]], sharp_a: bit(below_s, 0) | bit(above_t, 1), sharp_b: bit(above_s, 1) | bit(below_t, 2) }
+}
+@inline fn bit(on: bool, k: u8) -> u8 { if on { 1u8 << k } else { 0 } }
+/// A point given along axis `a` and the two that follow it.
+@inline fn on_axis(a: u64, x: f32, s: f32, t: f32) -> math.Vec3 { if a == 0 { v3(x, s, t) } else if a == 1 { v3(t, x, s) } else { v3(s, t, x) } }
+
+/// Walks a ray from cell to cell. A ray that starts in a solid cell answers 0 and looks back.
+fn ray_grid(g: Grid, o: math.Vec3, d: math.Vec3, max: f32) -> Option<(f32, math.Vec3)> {
+    let far = v3(g.n[0].to_f32(), g.n[1].to_f32(), g.n[2].to_f32()).scale(g.cell)
+    let inv = [safe_inv(d.x), safe_inv(d.y), safe_inv(d.z)]
+    let (from, dir, size) = ([o.x, o.y, o.z], [d.x, d.y, d.z], [far.x, far.y, far.z])
+    let (t, end, axis) = (0.0f32, max, 3u64)
+    for k in 0..3u64 {
+        let (x, y) = (-from[k] * inv[k], (size[k] - from[k]) * inv[k])
+        if fmin(x, y) > t {
+            t = fmin(x, y)
+            axis = k
+        }
+        end = fmin(end, fmax(x, y))
+    }
+    if t > end { return .None }
+    let (at, step, next, gap) = ([0i32; 3], [1i32; 3], [0.0f32; 3], [0.0f32; 3])
+    for k in 0..3u64 {
+        at[k] = cell_of((from[k] + dir[k] * t) / g.cell, g.n[k])
+        // On a face the rounding may say either side.
+        if k == axis { at[k] = if dir[k] > 0.0 { 0 } else { g.n[k] - 1 } }
+        if dir[k] < 0.0 { step[k] = -1 }
+        next[k] = ((if step[k] > 0 { at[k] + 1 } else { at[k] }).to_f32() * g.cell - from[k]) * inv[k]
+        gap[k] = g.cell * inv[k].abs()
+    }
+    loop {
+        if g.solid(at[0], at[1], at[2]) {
+            if axis == 3 { return .Some((0.0, d.neg())) }
+            let n = [0.0f32; 3]
+            n[axis] = -step[axis].to_f32()
+            return .Some((t, v3(n[0], n[1], n[2])))
+        }
+        axis = if next[0] <= next[1] && next[0] <= next[2] { 0 } else if next[1] <= next[2] { 1 } else { 2 }
+        t = next[axis]
+        if t > end { return .None }
+        next[axis] += gap[axis]
+        at[axis] += step[axis]
+        if at[axis] < 0 || at[axis] >= g.n[axis] { return .None }
+    }
+    .None
+}
+
+/// Voxels: solid cells for a static or kinematic body. Unlike a mesh they can change while things lie on them, see `set_cells`.
+pub fn World.grid(mut w: World, d: GridDesc) -> u32 { w.pool.add_grid(d) }
+/// Gives the grid of a body other cells: `rows` and `ground` as in `GridDesc`. Whatever leaned on the body wakes.
+/// The shape changes for every body that uses it, so give each its own.
+pub fn World.set_cells(mut w: World, id: u32, rows: [u64], ground: [u8]) {
+    if !w.alive(id) || w.shape[id.to_u64()] == NONE { return }
+    let s = w.shape[id.to_u64()].to_u64()
+    if !(w.pool.shapes[s].kind is .Grid) { return }
+    let at = w.pool.shapes[s].at.to_u64()
+    w.wake_neighbours(id)
+    w.pool.grids[at].fill(rows, ground)
+}
+/// Gives back the memory of a `grid`, `compound` or `ballast` that no body uses any more; the next shape may get its number.
+/// Worlds that break things up for hours need it. Snapshots taken before no longer fit, and `restore` says so.
+/// False, and nothing happens, while a body still has the shape, and for shapes that are shared or built into others.
+pub fn World.drop_shape(mut w: World, shape: u32) -> bool {
+    let s = shape.to_u64()
+    if s >= w.pool.shapes.len() || !(w.pool.shapes[s].kind is .Grid | .Compound) { return false }
+    for i in 0..w.kind.len() { if w.shape[i] == shape { return false } }
+    w.pool.drop_shape(s)
+}
+fn Pool.drop_shape(mut p: Pool, s: u64) -> bool {
+    if p.spare.contains(s.to_u32()) { return false }
+    if p.shapes[s].kind is .Grid {
+        let at = p.shapes[s].at
+        p.grids[at.to_u64()].rows = []
+        p.grids[at.to_u64()].ground = []
+        p.spare_grids.push(at)
+    }
+    p.shapes[s] = Shape { kind: .Compound }
+    p.spare.push(s.to_u32())
+    p.turns += 1
+    true
+}

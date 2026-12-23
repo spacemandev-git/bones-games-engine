@@ -14,7 +14,7 @@ namespace phys
 /// A convex piece placed in a shape. Positions are from the centre of mass.
 @derive(Copy) struct Piece { c: Convex, pos: math.Vec3, rot: math.Quat, m: math.Mat3, square: bool }
 
-@derive(Copy, Eq) pub enum ShapeKind { Convex, Compound, Mesh, Heights }
+@derive(Copy, Eq) pub enum ShapeKind { Convex, Compound, Mesh, Heights, Grid }
 
 struct Shape {
     kind: ShapeKind
@@ -47,6 +47,11 @@ struct Pool {
     hulls: Vec<Hull> = []
     meshes: Vec<MeshShape> = []
     fields: Vec<geo.Heights> = []
+    grids: Vec<Grid> = []
+    /// Numbers of dropped shapes and of their grids, to be used again, and how often either has happened.
+    spare: Vec<u32> = []
+    spare_grids: Vec<u32> = []
+    turns: u32 = 0
     /// Shapes made from the same numbers before.
     named: Map<(u32, u32, u32, u32), u32> = Map.new()
 }
@@ -74,10 +79,11 @@ fn Pool.name(mut p: Pool, id: u32, key: [u32; 4]) -> u32 {
 /// can refer to older hulls, so take the highest remaining hull number.
 fn Pool.rewind(mut p: Pool, n: u64) {
     p.shapes.truncate(n)
-    let (hulls, meshes, fields) = (0u64, 0u64, 0u64)
+    let (hulls, meshes, fields, grids) = (0u64, 0u64, 0u64, 0u64)
     for s in p.shapes {
         if s.kind == .Mesh { meshes += 1 }
         if s.kind == .Heights { fields += 1 }
+        if s.kind == .Grid { grids = std.num.max(grids, s.at.to_u64() + 1) }
         if s.kind == .Convex {
             let c = s.pieces[0].c
             if c.core is .Box | .Hull { hulls = std.num.max(hulls, c.hull.to_u64() + 1) }
@@ -86,6 +92,8 @@ fn Pool.rewind(mut p: Pool, n: u64) {
     p.hulls.truncate(hulls)
     p.meshes.truncate(meshes)
     p.fields.truncate(fields)
+    // While shapes have been dropped, numbers do not follow the order and spare ones may lie behind the last in use.
+    if p.turns == 0 { p.grids.truncate(grids) }
     // Names are inserted in shape order. Removing from the end preserves this order.
     while p.named.len() > 0 {
         let key = p.named.keys_view()[p.named.len() - 1]
@@ -94,6 +102,13 @@ fn Pool.rewind(mut p: Pool, n: u64) {
     }
 }
 fn Pool.put(mut p: Pool, move s: Shape) -> u32 {
+    if p.spare.len() > 0 {
+        let id = p.spare[p.spare.len() - 1]
+        p.spare.truncate(p.spare.len() - 1)
+        p.shapes[id.to_u64()] = move s
+        p.turns += 1
+        return id
+    }
     p.shapes.push(move s)
     (p.shapes.len() - 1).to_u32()
 }
@@ -162,7 +177,7 @@ fn Pool.add_compound(mut p: Pool, parts: [Part]) -> u32 {
 }
 /// A copy of a convex or compound shape that balances about another point.
 fn Pool.add_ballast(mut p: Pool, from: u32, com: math.Vec3, inertia: Option<math.Vec3>) -> u32 {
-    if p.shapes[from.to_u64()].kind is .Mesh | .Heights { return from }
+    if p.shapes[from.to_u64()].kind is .Mesh | .Heights | .Grid { return from }
     let s = p.shapes[from.to_u64()].clone()
     let by = s.com.sub(com)
     s.inertia = match inertia {

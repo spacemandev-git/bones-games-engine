@@ -1,0 +1,142 @@
+namespace phys
+
+/// Rows for a grid of `n` cells a side whose cell (x, y, z) is solid when `f` says so, rim included.
+fn rows_of(n: i32, f: |i32, i32, i32| -> bool) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for z in -1..=n { for y in -1..=n {
+        let bits: u64 = 0
+        for x in -1..=n { if f(x, y, z) { bits |= 1u64 << (x + 1).to_u32() } }
+        out.push(bits)
+    } }
+    out
+}
+@overflow(wrap) fn speck(x: i32, y: i32, z: i32) -> u32 {
+    let h = (x * 73 + y * 1931 + z * 40503).cast_unsigned() * 0x9e3779b1u32
+    h ^ (h >> 15)
+}
+fn dice(i: i32, k: i32) -> f32 { (speck(i, k, 7) & 0xffff).to_f32() / 65536.0 }
+/// Two grids side by side, solid below y = 4 cells of half a metre: ground at 2 m over x from 0 to 16.
+fn two_grids() -> World {
+    let w = World.new()
+    for k in 0..2u32 {
+        let s = w.grid(GridDesc { size: [16, 16, 16], cell: 0.5, rows: rows_of(16) { _x, y, _z => y < 4 }, ground: [geo.ROCK.to_u8()] })
+        let _ = w.add(BodyDesc { shape: s, kind: .Static, pos: v3(k.to_f32() * 8.0, 0.0, 0.0) })
+    }
+    w
+}
+test "every shape rests on voxels and on their seam" {
+    let w = two_grids()
+    let bx = w.box(v3(1.0, 1.0, 1.0))
+    let ball = w.sphere(0.5)
+    let bell = w.compound([Part { shape: ball, pos: v3(-0.8, 0.0, 0.0) }, Part { shape: ball, pos: v3(0.8, 0.0, 0.0) }, Part { shape: bx }])
+    let kinds = [bx, ball, w.capsule(0.3, 1.4), w.cylinder(0.5, 1.0), bell]
+    let ids: Vec<u32> = []
+    for i in 0..5u64 { ids.push(w.add(BodyDesc { shape: kinds[i], pos: v3(2.1 + 2.95 * i.to_f32(), 3.4, 4.1) })) }
+    provide { std.tasks.PoolTasks } { run(mut w, 500) }
+    for i in ids { assert !w.is_awake(i) && w.position(i).y > 2.25 && w.position(i).y < 2.75 }
+    assert (w.position(ids[0]).y - 2.5).abs() < 0.01 && (w.position(ids[3]).y - 2.5).abs() < 0.01
+}
+test "a box slides over voxels and seams without catching" {
+    let w = two_grids()
+    let s = w.box(v3(0.7, 0.4, 0.7))
+    let b = w.add(BodyDesc { shape: s, pos: v3(1.0, 2.2, 4.0), vel: v3(8.0, 0.0, 0.0), friction: 0.0, damping: 0.0 })
+    let low = 9.0f32
+    provide { std.tasks.PoolTasks } { for _t in 0..100u32 {
+        w.step()
+        low = fmin(low, w.velocity(b).x)
+        assert w.position(b).y < 2.23 && w.position(b).y > 2.17
+    } }
+    assert low > 7.8
+}
+test "voxels taken away let go of what slept on them, and new ones hold" {
+    let w = two_grids()
+    let s = w.box(v3(1.0, 1.0, 1.0))
+    let b = w.add(BodyDesc { shape: s, pos: v3(4.0, 2.5, 4.0) })
+    provide { std.tasks.PoolTasks } {
+        run(mut w, 120)
+        assert !w.is_awake(b)
+        w.set_cells(1, rows_of(16) { x, y, z => y < 1 || (y < 4 && (x < 4 || x > 11 || z < 4 || z > 11)) }, [])
+        run(mut w, 200)
+        assert (w.position(b).y - 1.0).abs() < 0.02 && !w.is_awake(b)
+    }
+    // Only its owner may drop a grid, and the number is used again.
+    let g = w.shape_of(1)
+    assert !w.drop_shape(g) && !w.drop_shape(s)
+    let saved = w.snapshot()
+    w.remove(1)
+    assert w.drop_shape(g) && !w.drop_shape(g)
+    assert w.restore(saved) != ""
+    assert w.grid(GridDesc { size: [4, 4, 4] }) == g
+}
+fn speckled(x: i32, y: i32, z: i32) -> bool { speck(x, y, z) % 5 < 2 }
+test "the tiles of a grid cover each free side of each cell once" {
+    let n = 9i32
+    let g = Grid.of(GridDesc { size: [9, 9, 9], cell: 0.25, rows: rows_of(n) { x, y, z => speckled(x, y, z) } })
+    let area = v3(0.0, 0.0, 0.0)
+    for z in 0..n { for y in 0..n { for x in 0..n {
+        if !speckled(x, y, z) { continue }
+        for d in [(1i32, 0i32, 0i32), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)] {
+            if !speckled(x + d.0, y + d.1, z + d.2) { area = area.add(v3(d.0.to_f32().abs(), d.1.to_f32().abs(), d.2.to_f32().abs()).scale(0.0625)) }
+        }
+    } } }
+    let tiles: Vec<Tile> = []
+    g.tiles(Box3 { lo: V0, hi: v3(2.25, 2.25, 2.25) }, mut tiles)
+    let got = V0
+    for t in tiles {
+        let (a, b) = (t.a[1].sub(t.a[0]).cross(t.a[2].sub(t.a[0])).scale(0.5), t.b[1].sub(t.b[0]).cross(t.b[2].sub(t.b[0])).scale(0.5))
+        assert a.dot(b) > 0.0
+        got = got.add(a.add(b).abs())
+        // The normal points from the solid cell to the free one.
+        let nrm = unit(a)
+        let c = t.a[0].lerp(t.a[1], 0.01).lerp(t.a[2], 0.005)
+        let (q, r) = (mad(c, nrm, -0.1).scale(4.0), mad(c, nrm, 0.1).scale(4.0))
+        assert g.solid(q.x.floor().to_i32(), q.y.floor().to_i32(), q.z.floor().to_i32())
+        assert !g.solid(r.x.floor().to_i32(), r.y.floor().to_i32(), r.z.floor().to_i32())
+    }
+    assert got.sub(area).length() < 0.001
+}
+test "rays and balls meet voxels where a mesh of the same cells is met" {
+    let n = 9i32
+    let (w, m) = (World.new(), World.new())
+    let s = w.grid(GridDesc { size: [9, 9, 9], cell: 0.5, rows: rows_of(n) { x, y, z => x >= 0 && y >= 0 && z >= 0 && x < n && y < n && z < n && speckled(x, y, z) } })
+    let _ = w.add(BodyDesc { shape: s, kind: .Static, pos: v3(-1.0, 0.5, 2.0), rot: math.Quat.from_rotation_y(0.4) })
+    let copy = m.mesh(w.shape_mesh(s), [])
+    let _ = m.add(BodyDesc { shape: copy, kind: .Static, pos: v3(-1.0, 0.5, 2.0), rot: math.Quat.from_rotation_y(0.4) })
+    w.refresh()
+    m.refresh()
+    let hits: u32 = 0
+    for i in 0..400i32 {
+        let from = v3(8.0, dice(i, 1) * 5.0, dice(i, 2) * 6.0)
+        let dir = unit(v3(dice(i, 3) * 4.0 - 1.0, 0.5 + dice(i, 4) * 4.5, dice(i, 5) * 6.0).sub(from))
+        let (a, b) = (w.ray(from, dir, 20.0, Filter {}), m.ray(from, dir, 20.0, Filter {}))
+        let (e, f) = (w.sweep(Convex.ball(0.2), from, math.Quat.IDENTITY, dir, 20.0, Filter {}), m.sweep(Convex.ball(0.2), from, math.Quat.IDENTITY, dir, 20.0, Filter {}))
+        assert a.is_some() == b.is_some() && e.is_some() == f.is_some()
+        if a is .Some(h) { if b is .Some(o) {
+            hits += 1
+            assert (h.t - o.t).abs() < 0.002 && h.nrm.dot(o.nrm) > 0.99
+        } }
+        if e is .Some(h) { if f is .Some(o) { assert (h.t - o.t).abs() < 0.01 } }
+    }
+    assert hits > 100
+}
+test "a character walks over voxels, up one and not up two" {
+    let w = World.new()
+    // Half-metre steps: one up at x = 8, two more at x = 12.
+    let s = w.grid(GridDesc { size: [32, 16, 16], cell: 0.5, rows: rows_wide(32, 16) { x, y, _z => y < (if x < 16 { 2 } else if x < 24 { 3 } else { 5 }) } })
+    let _ = w.add(BodyDesc { shape: s, kind: .Static })
+    let hero = w.character(CharacterDesc { pos: v3(1.0, 1.05, 4.0), step: 0.55 })
+    provide { std.tasks.PoolTasks } { for _t in 0..400u32 {
+        hero.step(mut w, Walk { go: v3(3.0, 0.0, 0.0) })
+        w.step()
+    } }
+    assert hero.grounded && (hero.pos.y - 1.5).abs() < 0.05 && hero.pos.x > 11.2 && hero.pos.x < 12.0
+}
+fn rows_wide(nx: i32, n: i32, f: |i32, i32, i32| -> bool) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for z in -1..=n { for y in -1..=n {
+        let bits: u64 = 0
+        for x in -1..=nx { if f(x, y, z) { bits |= 1u64 << (x + 1).to_u32() } }
+        out.push(bits)
+    } }
+    out
+}
