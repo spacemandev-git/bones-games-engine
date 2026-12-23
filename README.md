@@ -27,8 +27,14 @@ Every picture is a frame from the engine. More pictures, sounds and scenes to pl
 
 ## Quick start
 
-You need macOS on Apple silicon with Xcode's command line tools, Node, `cmake`, and LLVM's `lld` for browser builds: `brew install node cmake lld`.
-On Linux: Clang 16 or newer, Node, `cmake`, `unzip`, `lld` 23 for browser builds, a Vulkan driver, and the X11 or Wayland and audio development packages.
+You need macOS on Apple silicon with Xcode's command line tools, Node 20.14 or newer, `cmake`, and LLVM's `lld` for browser builds: `brew install node cmake lld`.
+On Linux: Clang 16 or newer, Node 20.14 or newer, `cmake`, `lld` 23 for browser builds, `zip` for releases, a Vulkan driver, and the development packages of X11 or Wayland and of sound. On Debian and Ubuntu, before you begin:
+
+```sh
+sudo apt install git curl clang lld cmake unzip zip xz-utils binutils pkg-config libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libegl-dev libpipewire-0.3-dev libpulse-dev libasound2-dev libudev-dev libdbus-1-dev
+```
+
+Node and `lld` are often older there: [Linux](docs/LINUX.md) says where to get them, and what to do without administrator rights. `tools/fetch-native.sh` names the packages of Fedora and Arch if something is missing.
 
 ```sh
 # 1. The Blood compiler, in the version this engine is tested with

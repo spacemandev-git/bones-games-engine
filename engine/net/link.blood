@@ -6,6 +6,9 @@ pub const PROTOCOL: u8 = 3
 pub const MTU: u64 = 1200
 /// Largest message `Link.send` accepts, and largest that arrives.
 pub const MAX_MESSAGE: u64 = 8388608
+/// Reliable bytes that may wait for the other side to confirm them, each part counted `PART_COST` larger.
+const MAX_WAITING: u64 = 41943040
+const PART_COST: u64 = 64
 const FRAG: u64 = 1024
 const HEAD: u64 = 14
 const TAG: u64 = 8
@@ -90,6 +93,11 @@ pub struct Link {
     /// Newest of our packets the other side has.
     pub acked: u32 = 0
     out: Vec<Frag> = []
+    /// What `out` takes up.
+    waiting: u64 = 0
+    /// Milliseconds for which something waits and nothing was confirmed. Pauses of our own do not count.
+    pub stuck: u64 = 0
+    flushed_at: u64 = 0
     next_frag: u32 = 0
     window: u64 = 16
     want: u32 = 0
@@ -122,7 +130,9 @@ pub fn Link.new(key: RoomKey, me: u32, them: u32, now: u64) -> Link {
         build: std.bytes.Bytes.new()
     }
 }
-/// Queues a message. Any size up to `MAX_MESSAGE`; longer ones are refused with false.
+/// What a reliable message of `n` bytes takes up while it waits.
+fn cost_of(n: u64) -> u64 { n + (n / FRAG + 1) * PART_COST }
+/// Queues a message. Any size up to `MAX_MESSAGE`; longer ones are refused with false, and reliable ones also while 40 MB wait.
 /// Unreliable messages over about a packet are split, and lost whole if one part is.
 pub fn Link.send(mut l: Link, data: [u8], reliable: bool) -> bool {
     if data.len() > (if reliable { MAX_MESSAGE } else { FRAG * 255 }) { return false }
@@ -130,10 +140,12 @@ pub fn Link.send(mut l: Link, data: [u8], reliable: bool) -> bool {
         l.loose.push(copy(data))
         return true
     }
+    if l.waiting + cost_of(data.len()) > MAX_WAITING { return false }
     let at: u64 = 0
     while at < data.len() || at == 0 {
         let end = std.num.min(at + FRAG, data.len())
         l.out.push(Frag { id: l.next_frag, last: end == data.len(), data: copy(data[at..end]) })
+        l.waiting += end - at + PART_COST
         l.next_frag += 1
         at = end
         if end == data.len() { break }
@@ -267,8 +279,14 @@ fn Link.on_ack(mut l: Link, now: u64, low: u32, bits: u64, held: u64) {
         }
     }
     let done: u64 = 0
-    while done < l.out.len() && l.out[done].acked { done += 1 }
-    if done > 0 { l.out.drop_front(done) }
+    while done < l.out.len() && l.out[done].acked {
+        l.waiting -= l.out[done].data.len() + PART_COST
+        done += 1
+    }
+    if done > 0 {
+        l.out.drop_front(done)
+        l.stuck = 0
+    }
 }
 fn Link.take_frag(mut l: Link, id: u32, last: bool, move data: Vec<u8>) {
     if id < l.want || id - l.want >= WINDOW { return }
@@ -309,6 +327,8 @@ fn Link.take_part(mut l: Link, id: u32, index: u64, count: u64, move data: Vec<u
 /// reliable ones, and at least an acknowledgement every `idle_ms`.
 pub fn Link.flush(mut l: Link, now: u64, idle_ms: u64, mut out: Vec<Vec<u8>>) {
     let resend = (l.rtt + l.rtt_var * 4.0 + 40.0).clamp(80.0, 2000.0).to_u64()
+    l.stuck = if l.out.is_empty() { 0 } else { l.stuck + std.num.min(now - std.num.min(now, l.flushed_at), 100) }
+    l.flushed_at = now
     let busy: u64 = 0
     let ready: Vec<u64> = []
     for j in 0..std.num.min(l.out.len(), WINDOW.to_u64()) {
