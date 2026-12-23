@@ -52,34 +52,6 @@ pub fn plain(name: str) -> Option<str> {
     .Some("${body}\n${PLAIN}")
 }
 
-fn axis(a: math.Vec4) -> math.Vec3 { v3(a.x, a.y, a.z) }
-/// The place of corner `i` as the shader of `gfx.Batch` puts it.
-fn skin_point(m: geo.Mesh, i: u64, skin: [math.Mat4]) -> math.Vec3 {
-    let p = m.at(i)
-    let loose: f32 = if !m.firm { 1.0 } else if i < m.loose.len() { (m.loose[i].clamp(0.0, 0.875) * 8.0).round() / 8.0 } else { 0.0 }
-    let o = math.Vec3.ZERO
-    if loose > 0.0 { for k in 0..4u64 {
-        let w = m.weights[i * 4 + k]
-        if w > 0.0 { o = o.add(skin[m.joints[i * 4 + k].to_u64()].transform_point3(p).scale(w)) }
-    } }
-    if loose == 1.0 { return o }
-    let (real, dual, first) = (math.Vec4.ZERO, math.Vec4.ZERO, math.Quat.IDENTITY)
-    for k in 0..4u64 {
-        let w = m.weights[i * 4 + k]
-        if w <= 0.0 { continue }
-        let a = skin[m.joints[i * 4 + k].to_u64()]
-        let x = anim.Xf { p: axis(a.w_axis), q: anim.quat_of(axis(a.x_axis).normalize_or_zero(), axis(a.y_axis).normalize_or_zero(), axis(a.z_axis).normalize_or_zero()) }
-        let q = if k > 0 && x.q.dot(first) < 0.0 { x.q.neg() } else { x.q }
-        if k == 0 { first = q }
-        let d = math.Quat { x: x.p.x, y: x.p.y, z: x.p.z, w: 0.0 }.mul(q)
-        real = real.add(math.Vec4.new(q.x, q.y, q.z, q.w).scale(w))
-        dual = dual.add(math.Vec4.new(d.x, d.y, d.z, d.w).scale(w * 0.5))
-    }
-    let l = 1.0 / real.length()
-    let q = math.Quat { x: real.x * l, y: real.y * l, z: real.z * l, w: real.w * l }
-    let t = math.Quat { x: dual.x * l, y: dual.y * l, z: dual.z * l, w: dual.w * l }.mul(q.conjugate())
-    anim.rot(q, p).add(v3(t.x, t.y, t.z).scale(2.0)).lerp(o, loose)
-}
 /// Folds in the skin and clothes of one joint: millimetres of edge that a pose bends sharper than a right angle.
 pub struct Fold { pub joint: str, pub part: str, pub pose: str, pub mm: f32 }
 /// The most each joint folds in the poses of `STRESS`, worst first; what is as sharp at rest does not count. Steel is left out.
@@ -88,6 +60,7 @@ pub fn folds(c: Cast, level: u64) -> Vec<Fold> {
     let m = c.models[level]
     let shown = [s.0.clone() for s in STRESS]
     let places: Vec<Vec<math.Mat4>> = []
+    let turns: Vec<Vec<Turn>> = []
     let world = c.rig.world.clone()
     for s in STRESS {
         let pose = c.rig.rest.clone()
@@ -95,8 +68,10 @@ pub fn folds(c: Cast, level: u64) -> Vec<Fold> {
         anim.to_world(c.rig, pose, mut world)
         let skin = [math.Mat4.IDENTITY for _j in 0..c.rig.len()]
         c.rig.palette(world, mut skin)
+        turns.push([turn_of(a) for a in skin])
         places.push(move skin)
     }
+    let none: Vec<Turn> = []
     for p in c.pieces[level] {
         let part = c.parts[p.line.to_u64()].clone()
         if p.mat == STEEL || p.mat == EYE || p.count < 300 || part == "face" || part == "hair" { continue }
@@ -107,7 +82,7 @@ pub fn folds(c: Cast, level: u64) -> Vec<Fold> {
         let still = [mesh.at(v.to_u64()) for v in folds.corners]
         let rest = folds.sharp(still, 0.25)
         for s in 0..places.len() {
-            let at = [skin_point(mesh, v.to_u64(), places[s]) for v in folds.corners]
+            let at = [skin_at(mesh, v.to_u64(), places[s], if mesh.firm { turns[s] } else { none }) for v in folds.corners]
             let now = folds.sharp(at, 0.0)
             let sum: Vec<f32> = Vec.filled(c.rig.names.len(), 0.0f32)
             for e in 0..now.len() { if now[e] && !rest[e] {

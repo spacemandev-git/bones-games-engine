@@ -1,0 +1,524 @@
+/// Nothing may come through cloth: skins a model on the CPU and measures how deep its parts cross while it moves.
+///
+/// Knows nothing about how the model was made: any `geo.Model` whose parts are closed surfaces will do, fine or in big planes.
+///
+///     let p = cast.Probe.of(c, 1)                      // the parts of a character at level 1, by its own rules
+///     p.look(c.models[1], actor.skin, "run")           // each frame that is worth a look
+///     for w in p.worst() { … w.deep, w.over, w.by, w.during … }
+namespace cast
+
+/// One closed surface: a range of corners in the index list of one mesh, with the name of its part.
+/// The last `hid` corners belong to faces that are not drawn: they close the surface, and nothing they do is held against it.
+pub struct Surface { pub name: str, pub mesh: u64, pub first: u32, pub count: u32, pub hid: u32 = 0 }
+/// The parts `over` stay outside the parts `under`: names with blanks between.
+pub struct Rule {
+    pub over: str
+    pub under: str
+    /// Looks only at points that hang mostly on joints whose names start with one of these words, or only at the others.
+    pub on: str = ""
+    pub off: str = ""
+    /// What reports call it; the word `over` when empty.
+    pub name: str = ""
+}
+/// The deepest crossing under one rule.
+pub struct Worst {
+    pub over: str
+    /// Metres; 0 when nothing came through.
+    pub deep: f32 = 0.0
+    /// The part that came through, where, and when.
+    pub by: str = ""
+    pub at: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub during: str = ""
+    /// The most points of `over` that were inside something at once, of `points` in all.
+    pub many: u32 = 0
+    pub points: u32 = 0
+    /// The most points at once that lay in one plane with a face of another part, which flickers, and the name of that part.
+    pub flat: u32 = 0
+    pub flat_by: str = ""
+}
+/// A point of a surface: the corners of its triangle and their shares, and the place of its own surface among those `under`, if it is there.
+@derive(Copy) struct Dot { mesh: u32, t: [u32; 3], w: math.Vec3, own: u32 }
+/// The outer skin of a surface as corners of its mesh: the lining of a sheet is left out, for inside a trouser leg it would cancel the outer face.
+/// The corners from `seen` on belong to faces that are not drawn.
+struct Husk { name: str, mesh: u64, idx: Vec<u32>, seen: u64 }
+struct Check { under: Vec<Surface> = [], solid: Vec<Husk> = [], points: Vec<Dot> = [], tucked: Vec<Vec<u32>> = [], worst: Worst }
+/// Watches a model for parts that come through each other.
+pub struct Probe { checks: Vec<Check> = [], used: Vec<Vec<u32>> = [] }
+
+/// Whether one of the words of `all` is `n`.
+fn one_of(n: str, all: str) -> bool {
+    for w in all.split(" ") { if w == n { return true } }
+    false
+}
+fn axis(a: math.Vec4) -> math.Vec3 { v3(a.x, a.y, a.z) }
+/// A joint's turn and half its shift, as firm skins mix them.
+@derive(Copy) struct Turn { q: math.Quat, d: math.Quat }
+fn turn_of(a: math.Mat4) -> Turn {
+    let q = anim.quat_of(axis(a.x_axis).normalize_or_zero(), axis(a.y_axis).normalize_or_zero(), axis(a.z_axis).normalize_or_zero())
+    Turn { q, d: math.Quat { x: a.w_axis.x, y: a.w_axis.y, z: a.w_axis.z, w: 0.0 }.mul(q) }
+}
+/// The place of corner `i` as the shader of `gfx.Batch` puts it: by `turns` for a firm mesh, by mixed matrices when there are none, and
+/// between the two where the mesh is `loose`.
+fn skin_at(m: geo.Mesh, i: u64, skin: [math.Mat4], turns: [Turn]) -> math.Vec3 {
+    let p = m.at(i)
+    let loose: f32 = if turns.is_empty() { 1.0 } else if i < m.loose.len() { (m.loose[i].clamp(0.0, 0.875) * 8.0).round() / 8.0 } else { 0.0 }
+    let o = math.Vec3.ZERO
+    if loose > 0.0 { for k in 0..4u64 {
+        let w = m.weights[i * 4 + k]
+        if w > 0.0 { o = o.add(skin[m.joints[i * 4 + k].to_u64()].transform_point3(p).scale(w)) }
+    } }
+    if loose == 1.0 { return o }
+    let (real, dual, first) = (math.Vec4.ZERO, math.Vec4.ZERO, math.Quat.IDENTITY)
+    for k in 0..4u64 {
+        let w = m.weights[i * 4 + k]
+        if w <= 0.0 { continue }
+        let t = turns[m.joints[i * 4 + k].to_u64()]
+        if k == 0 { first = t.q }
+        if k > 0 && t.q.dot(first) < 0.0 { w = -w }
+        real = real.add(math.Vec4.new(t.q.x, t.q.y, t.q.z, t.q.w).scale(w))
+        dual = dual.add(math.Vec4.new(t.d.x, t.d.y, t.d.z, t.d.w).scale(w * 0.5))
+    }
+    let l = 1.0 / real.length()
+    let q = math.Quat { x: real.x * l, y: real.y * l, z: real.z * l, w: real.w * l }
+    let t = math.Quat { x: dual.x * l, y: dual.y * l, z: dual.z * l, w: dual.w * l }.mul(q.conjugate())
+    anim.rot(q, p).add(v3(t.x, t.y, t.z).scale(2.0)).lerp(o, loose)
+}
+/// Places of the corners that `used` lists for one mesh, skinned; the others stay at zero.
+fn skinned(m: geo.Mesh, used: [u32], skin: [math.Mat4]) -> Vec<math.Vec3> {
+    let out: Vec<math.Vec3> = Vec.filled(m.vertex_count(), math.Vec3.ZERO)
+    let turns: Vec<Turn> = if m.firm { [turn_of(a) for a in skin] } else { [] }
+    for v in used { out[v.to_u64()] = skin_at(m, v.to_u64(), skin, turns) }
+    out
+}
+fn near_triangle(p: math.Vec3, a: math.Vec3, b: math.Vec3, c: math.Vec3) -> f32 {
+    let (ab, ac, ap) = (b.sub(a), c.sub(a), p.sub(a))
+    let (d1, d2) = (ab.dot(ap), ac.dot(ap))
+    if d1 <= 0.0 && d2 <= 0.0 { return ap.length() }
+    let bp = p.sub(b)
+    let (d3, d4) = (ab.dot(bp), ac.dot(bp))
+    if d3 >= 0.0 && d4 <= d3 { return bp.length() }
+    let vc = d1 * d4 - d3 * d2
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 { return ap.sub(ab.scale(d1 / (d1 - d3))).length() }
+    let cp = p.sub(c)
+    let (d5, d6) = (ab.dot(cp), ac.dot(cp))
+    if d6 >= 0.0 && d5 <= d6 { return cp.length() }
+    let vb = d5 * d2 - d1 * d6
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 { return ap.sub(ac.scale(d2 / (d2 - d6))).length() }
+    let va = d3 * d6 - d5 * d4
+    if va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0 { return bp.sub(c.sub(b).scale((d4 - d3) / (d4 - d3 + d5 - d6))).length() }
+    ap.dot(ab.cross(ac).normalize_or_zero()).abs()
+}
+/// How far along `dir` from `p` a triangle is met; negative when it is not.
+fn pierce(p: math.Vec3, dir: math.Vec3, a: math.Vec3, b: math.Vec3, c: math.Vec3) -> f32 {
+    let (e, f) = (b.sub(a), c.sub(a))
+    let h = dir.cross(f)
+    let det = e.dot(h)
+    if det.abs() < 0.0000000001 { return -1.0 }
+    let s = p.sub(a)
+    let u = s.dot(h) / det
+    if u < 0.0 || u > 1.0 { return -1.0 }
+    let q = s.cross(e)
+    let v = dir.dot(q) / det
+    if v < 0.0 || u + v > 1.0 { return -1.0 }
+    f.dot(q) / det
+}
+const SIDE: u64 = 48
+fn cell(x: f32, low: f32, size: f32) -> u64 { std.num.min(std.f32.max((x - low) / size, 0.0).to_u64(), SIDE - 1) }
+/// Points sorted into a grid seen along x, so that a triangle meets only those behind it.
+struct Sieve { lo: math.Vec3, hi: math.Vec3, dy: f32, dz: f32, first: Vec<u32>, order: Vec<u32> }
+fn Sieve.new(points: [math.Vec3]) -> Sieve {
+    let (lo, hi) = (points[0], points[0])
+    for p in points {
+        lo = lo.min(p)
+        hi = hi.max(p)
+    }
+    let (dy, dz) = ((hi.y - lo.y) / SIDE.to_f32() + 0.00001, (hi.z - lo.z) / SIDE.to_f32() + 0.00001)
+    let first: Vec<u32> = Vec.filled(SIDE * SIDE + 1, 0u32)
+    let where: Vec<u64> = [cell(p.y, lo.y, dy) * SIDE + cell(p.z, lo.z, dz) for p in points]
+    for w in where { first[w + 1] = first[w + 1] + 1 }
+    for i in 0..SIDE * SIDE { first[i + 1] = first[i + 1] + first[i] }
+    let next = first.clone()
+    let order: Vec<u32> = Vec.filled(points.len(), 0u32)
+    for i in 0..points.len() {
+        order[next[where[i]].to_u64()] = i.to_u32()
+        next[where[i]] = next[where[i]] + 1
+    }
+    Sieve { lo, hi, dy, dz, first, order }
+}
+/// Which of the solids hold each point: rays along +x and -x count the walls they leave through, and have to agree. Those along +z and -z may
+/// say so as well: a sleeve or a leg is open at its ends, and one pair of rays may leave through them.
+fn holders(solid: [Husk], at: [Vec<math.Vec3>], points: [math.Vec3], g: Sieve) -> Vec<Vec<u32>> {
+    let out: Vec<Vec<u32>> = Vec.filled(points.len(), [])
+    hold(mut out, solid, at, points, g)
+    let across: Vec<Vec<math.Vec3>> = [[v3(p.z, p.y, p.x) for p in v] for v in at]
+    let turned: Vec<math.Vec3> = [v3(p.z, p.y, p.x) for p in points]
+    hold(mut out, solid, across, turned, Sieve.new(turned))
+    out
+}
+fn hold(mut out: Vec<Vec<u32>>, solid: [Husk], at: [Vec<math.Vec3>], points: [math.Vec3], g: Sieve) {
+    for s in 0..solid.len() {
+        let o = solid[s]
+        let idx = o.idx
+        let v = at[o.mesh]
+        let (wind, wind2): (Vec<i32>, Vec<i32>) = (Vec.filled(points.len(), 0i32), Vec.filled(points.len(), 0i32))
+        let t: u64 = 0
+        while t < idx.len() {
+            let (a, b, d) = (v[idx[t].to_u64()], v[idx[t + 1].to_u64()], v[idx[t + 2].to_u64()])
+            t += 3
+            let (small, big) = (a.min(b).min(d), a.max(b).max(d))
+            if big.y < g.lo.y || small.y > g.hi.y || big.z < g.lo.z || small.z > g.hi.z { continue }
+            for y in cell(small.y, g.lo.y, g.dy)..=cell(big.y, g.lo.y, g.dy) { for z in cell(small.z, g.lo.z, g.dz)..=cell(big.z, g.lo.z, g.dz) {
+                let c = y * SIDE + z
+                for k in g.first[c]..g.first[c + 1] {
+                    let i = g.order[k.to_u64()].to_u64()
+                    let p = points[i]
+                    // Areas in the y-z plane.
+                    let (u, v, w) = ((b.y - p.y) * (d.z - p.z) - (b.z - p.z) * (d.y - p.y), (d.y - p.y) * (a.z - p.z) - (d.z - p.z) * (a.y - p.y), (a.y - p.y) * (b.z - p.z) - (a.z - p.z) * (b.y - p.y))
+                    let up = u >= 0.0 && v >= 0.0 && w >= 0.0
+                    if !up && !(u < 0.0 && v < 0.0 && w < 0.0) { continue }
+                    let sum = u + v + w
+                    if sum == 0.0 { continue }
+                    let one: i32 = if up { 1 } else { -1 }
+                    if (a.x * u + b.x * v + d.x * w) / sum > p.x { wind[i] = wind[i] + one } else { wind2[i] = wind2[i] + one }
+                }
+            } }
+        }
+        for i in 0..points.len() { if wind[i] != 0 && wind2[i] != 0 && !out[i].contains(s.to_u32()) { out[i].push(s.to_u32()) } }
+    }
+}
+/// Two faces that look the same way from one place take turns in the depth buffer: closer than this they flicker, metres.
+const TIGHT: f32 = 0.0003
+/// How many points lie in the plane of a face of another part, and in whose.
+fn flats(m: geo.Model, under: [Surface], at: [Vec<math.Vec3>], dots: [Dot], points: [math.Vec3], ways: [math.Vec3], g: Sieve) -> (u32, str) {
+    let (many, by) = (0u32, "")
+    let seen: Vec<bool> = Vec.filled(points.len(), false)
+    for s in 0..under.len() {
+        let o = under[s]
+        let idx = m.meshes[o.mesh].idx
+        let v = at[o.mesh]
+        let t = o.first.to_u64()
+        while t < (o.first + o.count - o.hid).to_u64() {
+            let (a, b, d) = (v[idx[t].to_u64()], v[idx[t + 1].to_u64()], v[idx[t + 2].to_u64()])
+            t += 3
+            let (small, big) = (a.min(b).min(d), a.max(b).max(d))
+            if big.x < g.lo.x || small.x > g.hi.x || big.y < g.lo.y || small.y > g.hi.y || big.z < g.lo.z || small.z > g.hi.z { continue }
+            let n = b.sub(a).cross(d.sub(a)).normalize_or_zero()
+            for y in cell(small.y, g.lo.y, g.dy)..=cell(big.y, g.lo.y, g.dy) { for z in cell(small.z, g.lo.z, g.dz)..=cell(big.z, g.lo.z, g.dz) {
+                let c = y * SIDE + z
+                for k in g.first[c]..g.first[c + 1] {
+                    let i = g.order[k.to_u64()].to_u64()
+                    let p = points[i]
+                    if seen[i] || dots[i].own == s.to_u32() || p.x > big.x + TIGHT || p.x < small.x - TIGHT || p.sub(a).dot(n).abs() > TIGHT || ways[i].dot(n) < 0.995 || near_triangle(p, a, b, d) > TIGHT { continue }
+                    seen[i] = true
+                    many += 1
+                    by = o.name.clone()
+                }
+            } }
+        }
+    }
+    (many, by)
+}
+fn place(d: Dot, at: [Vec<math.Vec3>]) -> math.Vec3 {
+    let v = at[d.mesh.to_u64()]
+    v[d.t[0].to_u64()].scale(d.w.x).add(v[d.t[1].to_u64()].scale(d.w.y)).add(v[d.t[2].to_u64()].scale(d.w.z))
+}
+fn facing(d: Dot, at: [Vec<math.Vec3>]) -> math.Vec3 {
+    let v = at[d.mesh.to_u64()]
+    let a = v[d.t[0].to_u64()]
+    v[d.t[1].to_u64()].sub(a).cross(v[d.t[2].to_u64()].sub(a)).normalize_or_zero()
+}
+/// Points looked at lie at most this far apart, as a share of the height of the model.
+const STEP: f32 = 0.016
+/// Points all over a triangle: big planes are looked at in many places, small ones once in the middle.
+fn sow(mut out: Vec<Dot>, own: u32, mesh: u64, t: [u32; 3], a: math.Vec3, b: math.Vec3, c: math.Vec3, step: f32) {
+    let long = std.f32.max(a.distance(b), std.f32.max(b.distance(c), c.distance(a)))
+    let n = std.num.max((long / step * 0.7).ceil().to_u32(), 1)
+    let f = 1.0 / n.to_f32()
+    for i in 0..n { for j in 0..n - i { for up in 0..2u32 {
+        if up == 1 && i + j + 2 > n { continue }
+        let k = if up == 0 { 1.0f32 / 3.0 } else { 2.0f32 / 3.0 }
+        let (x, y) = ((i.to_f32() + k) * f, (j.to_f32() + k) * f)
+        out.push(Dot { mesh: mesh.to_u32(), t, w: v3(1.0 - x - y, x, y), own })
+    } } }
+}
+/// Whether the heaviest joint of a corner has a name that starts with one of `words`.
+fn hangs_on(m: geo.Mesh, i: u32, names: [str], words: str) -> bool {
+    let (j, w) = (0u64, -1.0f32)
+    for k in 0..4u64 { if m.weights[i.to_u64() * 4 + k] > w {
+        w = m.weights[i.to_u64() * 4 + k]
+        j = m.joints[i.to_u64() * 4 + k].to_u64()
+    } }
+    for q in words.split(" ") { if names[j].starts_with(q) { return true } }
+    false
+}
+/// Watches the surfaces of `m` by `rules`; `joints` are the names of its rig (`anim.Rig.names`). A sheet of cloth counts only with the face that is seen from outside. What is tucked
+/// in on purpose is so at rest too, so points that are inside something in the bind pose are forgiven for that part.
+pub fn Probe.new(m: geo.Model, joints: [str], surfaces: [Surface], rules: [Rule]) -> Probe {
+    let at: Vec<Vec<math.Vec3>> = [[q.at(i) for i in 0..q.vertex_count()] for q in m.meshes]
+    let (low, high) = (9.0f32, -9.0f32)
+    for q in at { for p in q {
+        low = std.f32.min(low, p.y)
+        high = std.f32.max(high, p.y)
+    } }
+    let tall = high - low
+    let p = Probe {}
+    let solids: Vec<Husk> = [husk_of(m, s, at, tall) for s in surfaces]
+    for r in rules {
+        let k = Check { worst: Worst { over: if r.name.is_empty() { r.over.clone() } else { r.name.clone() } } }
+        for i in 0..surfaces.len() { if one_of(surfaces[i].name, r.under) {
+            k.under.push(surfaces[i].clone())
+            k.solid.push(solids[i].clone())
+        } }
+        if k.under.is_empty() { continue }
+        for s in surfaces {
+            if !one_of(s.name, r.over) { continue }
+            let own: u32 = 4294967295
+            for i in 0..k.under.len() { if k.under[i].mesh == s.mesh && k.under[i].first == s.first { own = i.to_u32() } }
+            let mesh = m.meshes[s.mesh]
+            let v = at[s.mesh]
+            let t = s.first.to_u64()
+            while t < (s.first + s.count - s.hid).to_u64() {
+                let tri = [mesh.idx[t], mesh.idx[t + 1], mesh.idx[t + 2]]
+                t += 3
+                if !r.on.is_empty() && !hangs_on(mesh, tri[0], joints, r.on) || !r.off.is_empty() && hangs_on(mesh, tri[0], joints, r.off) { continue }
+                let (a, b, c) = (v[tri[0].to_u64()], v[tri[1].to_u64()], v[tri[2].to_u64()])
+                let n = b.sub(a).cross(c.sub(a)).normalize_or_zero()
+                let mid = a.add(b).add(c).scale(1.0 / 3.0)
+                if within_sheet(m, s, at, mid, n, tall) && sees(m, s, k.under, at, mid, n, tall) { continue }
+                sow(mut k.points, own, s.mesh, tri, a, b, c, STEP * tall)
+            }
+        }
+        if k.points.is_empty() { continue }
+        let here: Vec<math.Vec3> = [place(d, at) for d in k.points]
+        k.tucked = holders(k.solid, at, here, Sieve.new(here))
+        k.worst.points = k.points.len().to_u32()
+        p.checks.push(move k)
+    }
+    for q in 0..m.meshes.len() {
+        let on: Vec<bool> = Vec.filled(m.meshes[q].vertex_count(), false)
+        for k in p.checks {
+            for o in k.under { if o.mesh == q { for t in o.first..o.first + o.count { on[m.meshes[q].idx[t.to_u64()].to_u64()] = true } } }
+            for d in k.points { if d.mesh.to_u64() == q { for i in d.t { on[i.to_u64()] = true } } }
+        }
+        p.used.push([i.to_u32() for i in 0..on.len() if on[i]])
+    }
+    p
+}
+/// The nearest triangle of a surface along `n`, up to `far`; 9 when there is none.
+fn ahead(m: geo.Model, s: Surface, at: [Vec<math.Vec3>], p: math.Vec3, n: math.Vec3, far: f32) -> f32 {
+    let idx = m.meshes[s.mesh].idx
+    let v = at[s.mesh]
+    let q = p.add(n.scale(far))
+    let (lo, hi) = (p.min(q), p.max(q))
+    let best: f32 = 9.0
+    let t = s.first.to_u64()
+    while t < (s.first + s.count).to_u64() {
+        let (a, b, c) = (v[idx[t].to_u64()], v[idx[t + 1].to_u64()], v[idx[t + 2].to_u64()])
+        t += 3
+        if a.x.max(b.x).max(c.x) < lo.x || a.x.min(b.x).min(c.x) > hi.x || a.y.max(b.y).max(c.y) < lo.y || a.y.min(b.y).min(c.y) > hi.y || a.z.max(b.z).max(c.z) < lo.z || a.z.min(b.z).min(c.z) > hi.z { continue }
+        let d = pierce(p, n, a, b, c)
+        if d > 0.0002 && d < best { best = d }
+    }
+    if best <= far { best } else { 9.0 }
+}
+/// Finds the outer skin of a surface. A surface is cut into faces along its sharp edges, such as the rim of a sheet. A face is lining when most of it has
+/// the rest of the sheet close behind and looks, in most directions, at its own far side.
+fn husk_of(m: geo.Model, s: Surface, at: [Vec<math.Vec3>], tall: f32) -> Husk {
+    let idx = m.meshes[s.mesh].idx
+    let v = at[s.mesh]
+    let n = (s.count / 3).to_u64()
+    let first = s.first.to_u64()
+    let ways: Vec<math.Vec3> = []
+    let edges: Map<((i32, i32, i32), (i32, i32, i32)), u32> = Map.new()
+    let boss: Vec<u32> = [i.to_u32() for i in 0..n]
+    for t in 0..n {
+        let c = [v[idx[first + t * 3].to_u64()], v[idx[first + t * 3 + 1].to_u64()], v[idx[first + t * 3 + 2].to_u64()]]
+        ways.push(c[1].sub(c[0]).cross(c[2].sub(c[0])).normalize_or_zero())
+        for e in 0..3u64 {
+            let (a, b) = (spot_of(c[e], tall), spot_of(c[(e + 1) % 3], tall))
+            match edges.get_cloned((b, a)) {
+                .Some(o) => if ways[o.to_u64()].dot(ways[t]) > 0.45 {
+                    let (x, y) = (root(boss, o), root(boss, t.to_u32()))
+                    boss[x.to_u64()] = y
+                }
+                .None => {}
+            }
+            let _ = edges.insert((a, b), t.to_u32())
+        }
+    }
+    let (inner, all): (Vec<f32>, Vec<f32>) = (Vec.filled(n, 0.0f32), Vec.filled(n, 0.0f32))
+    // A few hundred faces are enough to tell.
+    let skip = std.num.max(n / 400, 1)
+    let seen: Vec<u32> = Vec.filled(n, 0u32)
+    for t in 0..n {
+        let r = root(boss, t.to_u32()).to_u64()
+        seen[r] = seen[r] + 1
+        if seen[r].to_u64() % skip != 1 % skip { continue }
+        let (a, b, c) = (v[idx[first + t * 3].to_u64()], v[idx[first + t * 3 + 1].to_u64()], v[idx[first + t * 3 + 2].to_u64()])
+        let mid = a.add(b).add(c).scale(1.0 / 3.0)
+        let area = b.sub(a).cross(c.sub(a)).length()
+        all[r] = all[r] + area
+        if !within_sheet(m, s, at, mid, ways[t], tall) { continue }
+        let side = ways[t].cross(if ways[t].y.abs() < 0.9 { math.Vec3.Y } else { math.Vec3.X }).normalize_or_zero()
+        let hits: u32 = 0
+        for k in [-1.9f32, -0.9, 0.0, 0.9, 1.9] { if ahead(m, s, at, mid, ways[t].add(side.scale(k)).normalize_or_zero(), 0.5 * tall) < 1.0 { hits += 1 } }
+        if hits >= 4 { inner[r] = inner[r] + area }
+    }
+    let out = Husk { name: s.name.clone(), mesh: s.mesh, idx: [], seen: 0 }
+    for t in 0..n {
+        let r = root(boss, t.to_u32()).to_u64()
+        if inner[r] > 0.5 * all[r] && all[r] > 0.0 { continue }
+        for k in 0..3u64 { out.idx.push(idx[first + t * 3 + k]) }
+        if t.to_u32() * 3 < s.count - s.hid { out.seen = out.idx.len() }
+    }
+    out
+}
+fn spot_of(p: math.Vec3, tall: f32) -> (i32, i32, i32) {
+    let q = p.scale(40000.0 / tall)
+    ((q.x + 0.5).floor().to_i32(), (q.y + 0.5).floor().to_i32(), (q.z + 0.5).floor().to_i32())
+}
+fn root(boss: [u32], i: u32) -> u32 {
+    let r = i
+    while boss[r.to_u64()] != r { r = boss[r.to_u64()] }
+    r
+}
+/// The other face of the same sheet lies close behind this one.
+fn within_sheet(m: geo.Model, s: Surface, at: [Vec<math.Vec3>], p: math.Vec3, n: math.Vec3, tall: f32) -> bool { ahead(m, s, at, p, n.neg(), 0.010 * tall) < 1.0 }
+/// This face of a sheet looks at the body or at the sheet's own far side: it is the lining.
+fn sees(m: geo.Model, s: Surface, under: [Surface], at: [Vec<math.Vec3>], p: math.Vec3, n: math.Vec3, tall: f32) -> bool {
+    if ahead(m, s, at, p, n, 0.5 * tall) < 1.0 { return true }
+    for o in under { if ahead(m, o, at, p, n, 0.17 * tall) < 1.0 { return true } }
+    false
+}
+/// How far a point inside a solid is from its nearest face, and whether that face is drawn.
+fn depth_in(o: Husk, at: [Vec<math.Vec3>], q: math.Vec3) -> (f32, bool) {
+    let v = at[o.mesh]
+    let (near, seen) = (9.0f32, true)
+    let t: u64 = 0
+    while t < o.idx.len() {
+        let (a, b, c) = (v[o.idx[t].to_u64()], v[o.idx[t + 1].to_u64()], v[o.idx[t + 2].to_u64()])
+        t += 3
+        if a.y.min(b.y).min(c.y) - q.y > near || q.y - a.y.max(b.y).max(c.y) > near || a.x.min(b.x).min(c.x) - q.x > near || q.x - a.x.max(b.x).max(c.x) > near { continue }
+        let d = near_triangle(q, a, b, c)
+        if d < near {
+            near = d
+            seen = t <= o.seen
+        }
+    }
+    (near, seen)
+}
+/// Looks at the model once, as `skin` poses it: `Actor.skin`, or the palette of any rig. `during` names the move.
+pub fn Probe.look(mut p: Probe, m: geo.Model, skin: [math.Mat4], during: str) {
+    let at: Vec<Vec<math.Vec3>> = []
+    for q in 0..m.meshes.len() { at.push(skinned(m.meshes[q], p.used[q], skin)) }
+    for k in mut p.checks {
+        let points: Vec<math.Vec3> = [place(d, at) for d in k.points]
+        let ways: Vec<math.Vec3> = [facing(d, at) for d in k.points]
+        let g = Sieve.new(points)
+        let now = holders(k.solid, at, points, g)
+        let many: u32 = 0
+        let worst = k.worst.clone()
+        for i in 0..points.len() {
+            let any = false
+            for s in now[i] {
+                if k.tucked[i].contains(s) || k.points[i].own == s { continue }
+                let q = points[i]
+                let (near, seen) = depth_in(k.solid[s.to_u64()], at, q)
+                if !seen { continue }
+                any = true
+                if near > worst.deep {
+                    worst.deep = near
+                    worst.by = k.solid[s.to_u64()].name.clone()
+                    worst.at = q
+                    worst.during = during.clone()
+                }
+            }
+            if any { many += 1 }
+        }
+        worst.many = std.num.max(worst.many, many)
+        let (flat, by) = flats(m, k.under, at, k.points, points, ways, g)
+        if flat > worst.flat {
+            worst.flat = flat
+            worst.flat_by = by
+        }
+        k.worst = worst
+    }
+}
+/// Which parts under a rule hold the point `p` in the bind pose. Nobody can trust a test that cannot say this of the middle of a leg.
+pub fn Probe.around(p: Probe, m: geo.Model, rule: str, at: math.Vec3) -> Vec<str> {
+    let places: Vec<Vec<math.Vec3>> = [[q.at(i) for i in 0..q.vertex_count()] for q in m.meshes]
+    for k in p.checks { if k.worst.over == rule {
+        let one = [at]
+        return [k.solid[s.to_u64()].name.clone() for s in holders(k.solid, places, one, Sieve.new(one))[0]]
+    } }
+    []
+}
+/// What was seen since `new` or `forget`, one for every rule.
+pub fn Probe.worst(p: Probe) -> Vec<Worst> { [k.worst.clone() for k in p.checks] }
+/// Starts to count again.
+pub fn Probe.forget(mut p: Probe) { for k in mut p.checks { k.worst = Worst { over: k.worst.over.clone(), points: k.worst.points } } }
+
+/// The surfaces of a character at one level, named after the lines of its recipe.
+pub fn Cast.surfaces(c: Cast, level: u64) -> Vec<Surface> {
+    let out: Vec<Surface> = []
+    for p in c.pieces[level] { for i in 0..c.models[level].meshes.len() { if c.models[level].meshes[i].material == p.mat { out.push(Surface { name: c.parts[p.line.to_u64()].clone(), mesh: i, first: p.first, count: p.count, hid: p.hid }) } } }
+    out
+}
+const ON_TRUNK: str = "shirt tunic vest coat robe torso cuirass"
+const ON_LEGS: str = "trousers boots legs feet"
+const ON_ARMS: str = "clavicle arm fore hand finger thumb curl index ring pinky"
+/// What people wear from the skin outwards, and what each may not let through. Parts of other names can be given rules of their own.
+pub fn rules(parts: [str]) -> Vec<Rule> {
+    let body = "${ON_TRUNK} ${ON_LEGS}"
+    let all: [Rule; 14] = [
+        Rule { over: "shirt", under: "torso legs trousers", off: ON_ARMS }
+        Rule { over: "tunic", under: "shirt torso ${ON_LEGS}", off: ON_ARMS }
+        Rule { over: "vest", under: "shirt torso ${ON_LEGS}", off: ON_ARMS }
+        Rule { over: "robe", under: "shirt torso ${ON_LEGS}", off: ON_ARMS }
+        Rule { over: "coat", under: "shirt tunic vest torso ${ON_LEGS}", off: ON_ARMS }
+        Rule { name: "sleeves", over: "tunic coat robe plates pauldrons gloves", under: "shirt arms", on: ON_ARMS }
+        // Forearms and hands against the trunk and what hangs from it.
+        Rule { name: "arms", over: "shirt tunic coat robe plates gloves arms hands", under: "${body} belt pouch flask sword pack", on: "fore hand finger thumb curl index ring pinky" }
+        Rule { over: "boots", under: "trousers legs feet" }
+        Rule { over: "cuirass", under: "shirt tunic vest coat torso", off: ON_ARMS }
+        Rule { name: "belts", over: "belt strap", under: ON_TRUNK }
+        Rule { name: "gear", over: "pouch flask sword pack lantern", under: body.clone() }
+        Rule { over: "plates", under: ON_LEGS, off: ON_ARMS }
+        Rule { over: "cloak", under: "${body} arms hands gloves belt strap pouch flask sword plates pauldrons" }
+        Rule { name: "neck", over: "cowl scarf", under: "${ON_TRUNK} pauldrons" }
+    ]
+    let out: Vec<Rule> = []
+    for r in all { for p in parts { if one_of(p, r.over) {
+        out.push(r.clone())
+        break
+    } } }
+    out
+}
+/// Watches a character by the rules above. Make it with `Options.whole`, or its covered surfaces have holes.
+pub fn Probe.of(c: Cast, level: u64) -> Probe { Probe.new(c.models[level], c.rig.names, c.surfaces(level), rules(c.parts)) }
+
+/// Ways of going that put limbs under clothes to the test: name, speed, how it turns.
+const WAYS: [(str, f32, f32); 6] = [("idle", 0.0, 0.0), ("walk", 1.4, 0.0), ("run", 4.2, 0.0), ("sprint", 7.0, 0.0), ("walk and turn", 1.4, 2.6), ("run and turn", 4.2, 3.2)]
+/// Takes a character through every way of going (`moves` false) or every built-in move whose number leaves `part` when divided by
+/// `parts`, and says what came through: one entry for each rule and way. `only`: names with commas between, "" for all.
+pub fn Probe.tour(mut p: Probe, c: Cast, level: u64, moves: bool, part: u64, parts: u64, only: str) -> Vec<Worst> fails { Bad } {
+    let out: Vec<Worst> = []
+    let names = if moves { anim.move_names() } else { [w.0.clone() for w in WAYS] }
+    for n in 0..names.len() {
+        if n % parts != part || (!only.is_empty() && !only.split(",").contains(names[n])) { continue }
+        p.forget()
+        let a = Actor.on(c, [])
+        if moves {
+            for _i in 0..30u32 { a.tick(Act {}, 1.0 / 60.0) { _x, _z => 0.0 } }
+            a.play(names[n], false)?
+        }
+        for i in 0..(if moves { 110u32 } else { 200 }) {
+            // On foot: two seconds one way, then sharply the other.
+            let go = if moves { anim.Move { forward: 0.0 } } else { anim.Move { forward: WAYS[n].1, turn: if i < 110 { WAYS[n].2 } else { -WAYS[n].2 } } }
+            a.tick(Act { go }, 1.0 / 60.0) { _x, _z => 0.0 }
+            if (moves && i % 8 == 0) || (!moves && i >= 40 && i % 6 == 0) { p.look(c.models[level], a.skin, names[n]) }
+        }
+        for w in p.worst() { out.push(w.clone()) }
+    }
+    out
+}
