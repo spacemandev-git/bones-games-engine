@@ -178,7 +178,7 @@ pub struct Frame {
     prev: math.Mat4 = math.Mat4.IDENTITY
     index: u32 = 0
     time: f64 = 0.0
-    calm: u32 = 0
+    steady: Steady = Steady {}
     behind: Behind = Behind {}
     /// Set it before `begin`: then `finish` also draws where everything in view was in the frame before, see `was_map`.
     pub motion: bool = false
@@ -385,30 +385,19 @@ pub fn gpu_ms() -> f32 needs { rhi.Host } {
     let whole = v[rhi.TIMER_FRAME.to_u64() - 1]
     if whole > 0.0 { std.f32.min(sum, whole) } else { sum }
 }
-/// Moves the render scale one step when the GPU is too slow or has time to spare, at most twice a second.
-fn Frame.pick_scale(mut f: Frame) needs { rhi.Host } {
+/// Lets the render scale follow the GPU's time, if `post.target_ms` asks for it.
+fn Frame.pick_scale(mut f: Frame, time: f64) needs { rhi.Host } {
     let top = f.look().scale.clamp(0.4, 2.0)
     if f.look().target_ms <= 0.0 || f.index == 0 {
         f.scale = top
+        f.steady = Steady { scale: top }
         return
     }
-    f.calm += 1
-    if f.scale > top { f.scale = top }
-    if f.calm < 30 { return }
     let low = std.f32.min(f.post.least_scale.clamp(0.4, 1.0), top)
     // Slots of passes that ran at once add up to more than the frame took, so they are only for hosts without the whole.
     let whole = rhi.timing(rhi.TIMER_FRAME)
-    let next = next_scale(f.scale, low, top, if whole > 0.0 { whole } else { gpu_ms() + f.behind_ms() }, f.post.target_ms)
-    if next != f.scale {
-        f.scale = next
-        f.calm = 0
-    }
-}
-/// The render scale after one that took `ms`: a step down when that is too long, a step up when even then there is time to spare.
-fn next_scale(scale: f32, low: f32, top: f32, ms: f32, target: f32) -> f32 {
-    let up = std.f32.min(scale + 0.1, top)
-    if ms > target * 1.03 && scale > low + 0.05 { return std.f32.max(scale - 0.1, low) }
-    if up > scale + 0.01 && ms * (up / scale) * (up / scale) < target * 0.9 { up } else { scale }
+    let dt = f.steady.step((time - f.time).to_f32())
+    f.scale = f.steady.tick(dt, if whole > 0.0 { whole } else { gpu_ms() + f.behind_ms() }, f.post.target_ms, low, top)
 }
 /// Fits a cascade around its slice of the view, unless the last one still serves.
 fn Frame.fit_cascade(mut f: Frame, i: u64, near: f32, end: f32, fwd: math.Vec3, aspect: f32, sun: math.Vec3) {
@@ -506,7 +495,7 @@ pub fn Frame.rebase(mut f: Frame, m: math.Mat4) {
 /// Uploads camera, sun, cascades and lights, updates the sky capture and light clusters. Call before recording passes.
 pub fn Frame.begin(mut f: Frame, w: u32, h: u32, time: f64, camera: Camera, env: Environment, lights: [Light]) needs { rhi.Host } {
     f.send_for()
-    f.pick_scale()
+    f.pick_scale(time)
     f.out_w = std.num.max(w, 1)
     f.out_h = std.num.max(h, 1)
     let rw = std.num.max((f.out_w.to_f32() * f.scale).round().to_u32(), 1)
@@ -775,16 +764,6 @@ pub fn Frame.finish(mut f: Frame, mut c: rhi.Cmd) needs { rhi.Host } {
 /// Group 0 for compute work that wants the frame data. Set it yourself inside a compute pass.
 pub fn Frame.group(f: Frame, late: bool) -> rhi.Group { if late { f.late } else { f.early } }
 
-test "the picture gets coarser when a frame takes too long, and finer when there is time" {
-    assert next_scale(1.0, 0.4, 1.0, 20.0, 12.0) == 0.9
-    assert next_scale(1.0, 0.4, 1.0, 12.2, 12.0) == 1.0
-    assert next_scale(0.4, 0.4, 1.0, 50.0, 12.0) == 0.4
-    // One step up from 0.8 costs a quarter more: only when that fits.
-    assert next_scale(0.7, 0.7, 1.0, 50.0, 12.0) == 0.7
-    assert next_scale(0.8, 0.4, 1.0, 8.0, 12.0) == 0.8 + 0.1
-    assert next_scale(0.8, 0.4, 1.0, 9.0, 12.0) == 0.8
-    assert next_scale(0.8, 0.4, 0.8, 1.0, 12.0) == 0.8
-}
 test "shader time stays exact for days" {
     let day: f64 = 86400.0 * 9.0
     let step = shader_seconds(day + 1.0 / 60.0) - shader_seconds(day)
