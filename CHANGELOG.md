@@ -109,6 +109,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `tools/bones playtest` looks for one goal by random moves for a minute at most, and says when a slow start of the game makes the test long.
 
 ### Fixed
+- The Last Lamps: the chart opens from a button on touch screens and closes with a tap, and its key can be changed in the settings.
 - First Game can be played by touch and by gamepad; Low Tide waits while you are in another window, and Space no longer skips its results.
 - Lantern Eve finds its village when it is started as `build/village` from the repository, as its README says; without the scene file it says so and ends, or tells the page to reload, instead of trapping.
 - `ui`: a tap shorter than one frame counts, for buttons of the interface and touch buttons alike; the first tap on a phone hits what it aimed at even then.
