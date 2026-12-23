@@ -58,7 +58,7 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   // Timers of every submit since the last present are read together.
   // Nanoseconds in which any of these passes ran: passes may overlap and count once.
   const busy = (t, used) => { let sum = 0n, at = 0n; for (const [a, b] of [...used].map(k => [t[k * 2], t[k * 2 + 1]]).sort((p, q) => p[0] < q[0] ? -1 : 1)) if (b > at && b > a) { sum += b - (a > at ? a : at); at = b } return sum }
-  const readTimers = () => { const used = qused, now = qnow; qnow = new Set(); if (!used.size || qbusy || late.length) return; const E = D.createCommandEncoder(); E.resolveQuerySet(qs, 0, 128, qres, 0); E.copyBufferToBuffer(qres, 0, qmap, 0, 1024); Q.submit([E.finish()]); qbusy = true; qused = new Set()
+  const readTimers = () => { if (late.length) return; const used = qused, now = qnow; qnow = new Set(); if (!used.size || qbusy) return; const E = D.createCommandEncoder(); E.resolveQuerySet(qs, 0, 128, qres, 0); E.copyBufferToBuffer(qres, 0, qmap, 0, 1024); Q.submit([E.finish()]); qbusy = true; qused = new Set()
     mapped(qmap).then(() => { const t = new BigUint64Array(qmap.getMappedRange()); for (const k of used) ms[k] = Number(t[k * 2 + 1] - t[k * 2]) / 1e6; ms[64] = Number(busy(t, now)) / 1e6; qmap.unmap(); qbusy = false }, () => { qbusy = false }) }
   // Pipelines are made side by side, off the browser's GPU thread: a dozen seconds of shaders take a third of that. A submit
   // that needs one still in the making waits in `late`, and with it all that must come after it. The game's frame goes on; the
@@ -73,8 +73,9 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   // WebKit compiles shaders when they are made and when they are first drawn with. A page that shows a picture meanwhile stands
   // still, and after 15 seconds its line to the GPU stays broken. So after a frame with new ones the picture waits, and the
   // next frame until that picture is on the screen.
+  // Timers of submits that waited belong to that frame, not to the next one's sum.
   let fresh = false, behind = false, due = false, calm
-  const settle = () => { fresh = false; behind = true; calm = new Promise(r => { const go = () => { if (!quit) show(); requestAnimationFrame(() => { behind = false; r() }) }; flush().then(() => { fresh = false; return Q.onSubmittedWorkDone() }).then(go, go) }) }
+  const settle = () => { fresh = false; behind = true; calm = new Promise(r => { const go = () => { qnow = new Set(); if (!quit) show(); requestAnimationFrame(() => { behind = false; r() }) }; flush().then(() => { fresh = false; return Q.onSubmittedWorkDone() }).then(go, go) }) }
   // A pipeline that cannot be made is made once more in the plain way, which reports why. A layout taken from the shader is asked for at once: no waiting there.
   const pipeline = (d, make, soon) => { fresh = true; const q = { now: () => q.p ??= D[make](d) }; if (d.layout === 'auto') q.now(); else q.wait = D[soon](d).then(p => { q.p ??= p }, () => { q.now() }); return put(PIPE, q) }
   // The content of a mapped buffer would make the page wait in the same way.
