@@ -17,21 +17,27 @@ struct Global { name: str, ty: str, space: str, access: str = "", group: u32 = 0
 struct Program { nodes: Vec<Node>, records: Vec<Record>, funcs: Vec<Func>, globals: Vec<Global>, aliases: Vec<(str, str)> }
 
 struct Attrs { group: u32 = 0, binding: u32 = 0, location: i32 = -1, builtin: str = "", flat: bool = false, centroid: bool = false, invariant: bool = false, stage: str = "", size: u32 = 0 }
-struct Parser { src: str, t: Vec<Token>, at: u64, p: Program }
+struct Parser { src: str, t: Vec<Token>, at: u64, p: Program, deep: u32 = 0 }
+/// Brackets in brackets that are followed; more is no shader anybody wrote.
+const DEEPEST: u32 = 200
 
 fn parse(src: str) -> Program fails { Refused } {
     let q = Parser { src: src.clone(), t: cut(src)?, at: 0, p: Program { nodes: [], records: [], funcs: [], globals: [], aliases: [] } }
     while !q.over() { q.top()? }
     q.p
 }
-fn Parser.over(q: Parser) -> bool { q.t[q.at].kind == .End }
-fn Parser.line(q: Parser) -> u32 { q.t[q.at].line }
+fn Parser.enter(mut q: Parser) fails { Refused } {
+    q.deep += 1
+    if q.deep > DEEPEST { fail q.wrong("this is nested too deep") }
+}
+fn Parser.over(q: Parser) -> bool { q.at >= q.t.len() - 1 }
+fn Parser.line(q: Parser) -> u32 { q.t[std.num.min(q.at, q.t.len() - 1)].line }
 fn Parser.text(q: Parser, i: u64) -> str {
     let t = q.t[std.num.min(i, q.t.len() - 1)]
     q.src[t.from.to_u64()..t.to.to_u64()]
 }
 fn Parser.see(q: Parser, s: str) -> bool { q.text(q.at) == s }
-fn Parser.wrong(q: Parser, why: str) -> Refused { Refused { line: q.line(), text: why.clone() } }
+fn Parser.wrong(q: Parser, why: str) -> Refused { refuse(q.line(), why) }
 /// Takes this word or sign if it is next.
 fn Parser.take(mut q: Parser, s: str) -> bool {
     if q.over() || q.text(q.at) != s { return false }
@@ -52,6 +58,7 @@ fn Parser.add(mut q: Parser, move n: Node) -> u32 {
 fn Parser.touching(q: Parser, i: u64) -> bool { i + 1 < q.t.len() && q.t[i].to == q.t[i + 1].from }
 
 fn Parser.number(mut q: Parser) -> u32 fails { Refused } {
+    if q.t[q.at].kind != .Num { fail q.wrong("expected a number, found `${q.text(q.at)}`") }
     let s = q.text(q.at).clone()
     q.at += 1
     if s.ends_with("u") || s.ends_with("i") { s = s[0..s.len() - 1].clone() }
@@ -66,7 +73,7 @@ fn Parser.attrs(mut q: Parser) -> Attrs fails { Refused } {
             q.want("(")?
             let n = q.number()?
             q.want(")")?
-            if name == "group" { a.group = n } else if name == "binding" { a.binding = n } else if name == "location" { a.location = n.to_i32() } else { fail Refused { line, text: "@$name is not translated" } }
+            if name == "group" { a.group = n } else if name == "binding" { a.binding = n } else if name == "location" { a.location = std.num.min(n, 99).to_i32() } else { fail refuse(line, "@$name is not translated") }
         } else if name == "builtin" {
             q.want("(")?
             a.builtin = q.word()?
@@ -75,14 +82,17 @@ fn Parser.attrs(mut q: Parser) -> Attrs fails { Refused } {
             q.want("(")?
             loop {
                 let how = q.word()?
-                if how == "flat" { a.flat = true } else if how == "centroid" { a.centroid = true } else if how != "perspective" && how != "center" && how != "first" && how != "either" { fail Refused { line, text: "@interpolate($how) does not exist in WebGL2" } }
+                if how == "flat" { a.flat = true } else if how == "centroid" { a.centroid = true } else if how != "perspective" && how != "center" && how != "first" && how != "either" { fail refuse(line, "@interpolate($how) does not exist in WebGL2") }
                 if !q.take(",") { break }
             }
             q.want(")")?
         } else if name == "vertex" || name == "fragment" || name == "compute" { a.stage = name } else if name == "invariant" { a.invariant = true } else if name == "workgroup_size" {
             q.want("(")?
-            while !q.take(")") { q.at += 1 }
-        } else { fail Refused { line, text: "@$name is not known" } }
+            while !q.take(")") {
+                if q.over() { fail q.wrong("`)` is missing") }
+                q.at += 1
+            }
+        } else { fail refuse(line, "@$name is not known") }
     }
     a
 }
@@ -90,6 +100,7 @@ fn Parser.attrs(mut q: Parser) -> Attrs fails { Refused } {
 fn Parser.type_of(mut q: Parser) -> str fails { Refused } {
     let name = q.word()?
     if !q.take("<") { return name }
+    q.enter()?
     let parts: Vec<str> = []
     loop {
         if q.t[q.at].kind == .Num || (name == "array" && parts.len() == 1) { parts.push(q.count()?) } else { parts.push(q.type_of()?) }
@@ -97,6 +108,7 @@ fn Parser.type_of(mut q: Parser) -> str fails { Refused } {
         if q.see(">") { break }
     }
     q.want(">")?
+    q.deep -= 1
     let short = if parts.len() == 1 { match parts[0] { "f32" => "f", "u32" => "u", "i32" => "i", "bool" => "b", _ => "" } } else { "" }
     if (name.starts_with("vec") || name.starts_with("mat")) && short != "" { return "$name$short" }
     "$name<${std.text.join(parts, ",")}>"
@@ -195,6 +207,12 @@ fn Parser.block(mut q: Parser) -> u32 fails { Refused } {
 }
 fn Parser.statement(mut q: Parser) -> u32 fails { Refused } {
     let line = q.line()
+    q.enter()?
+    let n = q.statement_of(line)?
+    q.deep -= 1
+    n
+}
+fn Parser.statement_of(mut q: Parser, line: u32) -> u32 fails { Refused } {
     if q.see("{") { return q.block()? }
     if q.take("if") {
         let cond = q.expr()?
@@ -308,8 +326,14 @@ fn Parser.over_of(mut q: Parser, least: u32) -> u32 fails { Refused } {
 }
 fn Parser.unary(mut q: Parser) -> u32 fails { Refused } {
     let line = q.line()
+    q.enter()?
+    let n = q.unary_of(line)?
+    q.deep -= 1
+    n
+}
+fn Parser.unary_of(mut q: Parser, line: u32) -> u32 fails { Refused } {
     for s in ["-", "!", "~", "*", "&"] { if q.take(s) {
-        if s == "*" || s == "&" { fail Refused { line, text: "pointers are not translated" } }
+        if s == "*" || s == "&" { fail refuse(line, "pointers are not translated") }
         let of = q.unary()?
         return q.add(Node { kind: .Unary, text: s.clone(), kids: [of], line })
     } }

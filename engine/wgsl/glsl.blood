@@ -31,6 +31,8 @@ struct Gen {
     /// Textures with the samplers they are read with.
     pairs: Vec<(str, str)> = []
     lines: Vec<str> = []
+    /// How deep types and values are inside each other: a type that holds itself has no end.
+    deep: u32 = 0
 }
 
 /// Translates the entry point `entry` and all it calls.
@@ -38,8 +40,13 @@ pub fn translate(src: str, entry: str) -> Translated fails { Refused } {
     let g = Gen { p: parse(src)? }
     g.program(entry)?
 }
-fn refuse(line: u32, why: str) -> Refused { Refused { line, text: why.clone() } }
+/// A sentence stays a sentence, also when it names a type of a thousand letters.
+fn refuse(line: u32, why: str) -> Refused { Refused { line, text: if why.len() > 300 { "${why[0..300]}…" } else { why.clone() } } }
 
+fn Gen.enter(mut g: Gen, line: u32) fails { Refused } {
+    g.deep += 1
+    if g.deep > DEEPEST { fail refuse(line, "this is nested too deep, or holds itself") }
+}
 fn Gen.record(g: Gen, name: str) -> Option<u64> {
     for i in 0..g.p.records.len() { if g.p.records[i].name == name { return .Some(i) } }
     .None
@@ -60,7 +67,12 @@ fn Gen.fresh(mut g: Gen, name: str) -> bool {
 }
 /// Aliases put in; the length of an array worked out.
 fn Gen.real(mut g: Gen, t: str, line: u32) -> str fails { Refused } {
-    for a in g.p.aliases { if a.0 == t { return g.real(a.1.clone(), line)? } }
+    for a in g.p.aliases { if a.0 == t {
+        g.enter(line)?
+        let r = g.real(a.1.clone(), line)?
+        g.deep -= 1
+        return r
+    } }
     if !is_array(t) { return t.clone() }
     let (of, n) = array_parts(t)
     let inner = g.real(of, line)?
@@ -109,12 +121,14 @@ fn Gen.layout(mut g: Gen, t: str, line: u32) -> (u32, u32) fails { Refused } {
     }
     if is_scalar(t) { return (4, 4) }
     let .Some(i) = g.record(t) else { fail refuse(line, "the type `$t` is not known") }
+    g.enter(line)?
     let (most, at): (u32, u32) = (4, 0)
     for k in 0..g.p.records[i].fields.len() {
         let (a, s) = g.layout(g.p.records[i].fields[k].ty.clone(), line)?
         most = std.num.max(most, a)
         at = up(at, a) + s
     }
+    g.deep -= 1
     (most, up(at, most))
 }
 fn up(x: u32, to: u32) -> u32 { (x + to - 1) / to * to }
@@ -126,7 +140,9 @@ fn Gen.constant(mut g: Gen, name: str, line: u32) -> Option<Known> fails { Refus
     if g.p.globals[i].space != "const" { return .None }
     let ty = g.p.globals[i].ty.clone()
     let init = g.p.globals[i].init ?? 0
+    g.enter(line)?
     let v = g.val(init)?
+    g.deep -= 1
     let k = Known { name: name.clone(), ty: v.ty.clone(), code: "c_$name", num: v.num }
     if !ty.is_empty() {
         k.ty = g.real(ty, line)?
