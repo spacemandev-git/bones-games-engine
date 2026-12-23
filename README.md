@@ -24,8 +24,8 @@ You need macOS on Apple silicon with Xcode's command line tools, Node, `cmake`, 
 On Linux: Clang 16 or newer, Node, `cmake`, `unzip`, `lld` 23 for browser builds, a Vulkan driver, and the X11 or Wayland and audio development packages.
 
 ```sh
-# 1. The Blood compiler
-curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh && sh install.sh
+# 1. The Blood compiler, in the version this engine is tested with
+curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh && sh install.sh --version 0.0.19
 export PATH="$HOME/.blood/bin:$PATH"
 
 # 2. The engine
