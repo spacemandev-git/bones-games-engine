@@ -81,19 +81,62 @@ all('[data-reel]').forEach(a => a.addEventListener('click', e => {
       for (const e of r.entries) { e.at = n[e.kind] ??= 0; n[e.kind]++ } for (const e of r.entries) e.rows = Math.ceil(n[e.kind] / r.wide)
       find = m.find; search()
     } catch { box.hidden = true }
-  }, { rootMargin: '900px 0px' }); near.observe($('#things'))
+  }, { rootMargin: '900px 0px' }); near.observe(box)
 }
 
-// Native against browser.
-// The range input is there for keys. Fingers and mice move the line from anywhere on the picture; a finger that moves up or down scrolls.
-{
-  const s = $('.slide'), at = $('input', s), move = v => s.style.setProperty('--at', v + '%')
+// Two pictures and a line between them. The range input is there for keys. Fingers and mice move the line from anywhere on the
+// picture; a finger that moves up or down scrolls.
+all('.slide').forEach(s => {
+  const at = $('input', s), move = v => s.style.setProperty('--at', v + '%')
   at.addEventListener('input', () => move(at.value))
   const to = e => { const r = s.getBoundingClientRect(); at.value = Math.min(100, Math.max(0, (e.clientX - r.left) / r.width * 100)); move(at.value) }
   s.addEventListener('dragstart', e => e.preventDefault())
   s.addEventListener('pointerdown', e => { if (e.button) return; s.setPointerCapture(e.pointerId); if (e.pointerType === 'mouse') to(e) })
   s.addEventListener('pointermove', e => { if (s.hasPointerCapture(e.pointerId)) to(e) })
   s.addEventListener('click', e => { if (e.detail) to(e) })
+})
+
+// One frame of a recording. Buttons choose the layer; pointing tells what the files of the recording hold for that point.
+// learn/under.bin.gzip is those files at 320 x 180, six numbers a point, one after the other: centimetres (two), place in
+// things.json, how far it moved since the frame before (two, in quarters of a pixel at 1920; 128 is still), and 1 if it was seen there.
+{
+  const LAYERS = [['depth', 'Distance', 'Metres to whatever is there, for every pixel. Near is light, far is dark.'], ['normals', 'Surface', 'Which way each surface faces in the world, as a colour.'], ['things', 'Things', 'Every single thing has a number of its own, and keeps it for the whole episode.'], ['classes', 'Kinds', 'What each thing is: figure, umbrella, plant, building, road.'], ['motion', 'Motion', 'Where each point was one frame earlier. The colour is the direction, the strength is how far.']]
+  const box = $('#truth'), s = $('.slide', box), over = $('.over', s), row = $('.layers', box), say = $('.under', box), dot = $('.dot', s); let under, things
+  const pick = ([file, , text]) => { over.src = `learn/${file}.webp`; over.alt = text; say.textContent = text; dot.hidden = true; for (const b of row.children) b.setAttribute('aria-pressed', b.dataset.file === file) }
+  for (const l of LAYERS) { const b = document.createElement('button'); b.type = 'button'; b.dataset.file = l[0]; b.textContent = l[1]; b.setAttribute('aria-pressed', l[0] === 'depth'); b.addEventListener('click', () => pick(l)); row.append(b) }
+  const tell = e => {
+    if (!under) return
+    // On phones the picture is wider than its place, and only a part of it is seen.
+    const r = s.getBoundingClientRect(), px = e.clientX - r.left, py = e.clientY - r.top, wide = Math.max(r.width, r.height * 16 / 9), high = wide * 9 / 16, x = (px + (wide - r.width) * .55) / wide, y = (py + (high - r.height) / 2) / high
+    if (px < 0 || py < 0 || px >= r.width || py >= r.height) return
+    const at = n => under[n * 57600 + (y * 180 | 0) * 320 + (x * 320 | 0)], cm = at(0) * 256 + at(1), [id, name, kind] = things[at(2)], far = Math.hypot(at(3) - 128, at(4) - 128) / 4
+    dot.hidden = false; dot.style.left = px + 'px'; dot.style.top = py + 'px'
+    const b = document.createElement('b'); b.textContent = cm === 65535 ? 'Sky' : name[0].toUpperCase() + name.slice(1)
+    say.replaceChildren(b, cm === 65535 ? ', endlessly far away.' : `${id > 255 ? `, thing ${id}` : ''}${kind !== name && kind !== 'thing' ? `, a ${kind}` : ''}. ${(cm / 100).toFixed(cm < 1000 ? 2 : 1)} m away. ${at(5) ? `It moved ${far.toFixed(1)} pixels in the picture since the frame before.` : 'It was hidden in the frame before.'}`)
+  }
+  s.addEventListener('pointermove', e => { if (e.pointerType === 'mouse' && !e.buttons) tell(e) }); s.addEventListener('click', e => { if (e.detail) tell(e) })
+  const near = new IntersectionObserver(async ([x]) => {
+    if (!x.isIntersecting) return
+    near.disconnect()
+    try {
+      const [t, u] = await Promise.all(['things.json', 'under.bin.gzip'].map(f => fetch('learn/' + f).then(r => { if (!r.ok) throw r; return r })))
+      things = await t.json(); under = new Uint8Array(await new Response(u.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer())
+      say.textContent += matchMedia('(hover: hover)').matches ? ' Point at anything to read what is there.' : ' Tap anything to read what is there.'
+    } catch { under = undefined }
+  }, { rootMargin: '600px 0px' }); near.observe(box)
+}
+
+// Strips that move: a short silent film over the still, loaded when it is nearly in view and playing only while it is.
+if (!matchMedia('(prefers-reduced-motion: reduce)').matches && !navigator.connection?.saveData) {
+  const look = new IntersectionObserver(seen => seen.forEach(({ isIntersecting: on, target: i }) => {
+    let v = i.nextElementSibling; if (v?.tagName !== 'VIDEO') {
+      if (!on) return
+      v = document.createElement('video'); v.muted = v.defaultMuted = v.loop = v.playsInline = true; v.setAttribute('muted', ''); v.setAttribute('playsinline', ''); v.setAttribute('aria-hidden', 'true'); v.tabIndex = -1; v.src = i.dataset.loop
+      v.style.opacity = 0; v.addEventListener('playing', () => { v.style.opacity = 1 }, { once: true }); v.addEventListener('error', () => { look.unobserve(i); v.remove() }); i.after(v)
+    }
+    if (on) v.play().catch(() => {}); else v.pause()
+  }), { rootMargin: '80px 0px' })
+  all('img[data-loop]').forEach(i => look.observe(i))
 }
 
 // The spine: the picture follows the reader, and any vertebra that is pointed at or focused.
@@ -219,7 +262,7 @@ all('.copy').forEach(c => { const b = $('button', c), t = $('code', c).textConte
     sound.addEventListener('click', () => { quiet = !quiet; hush(); play() })
     offer.addEventListener('click', () => roll('Here is a film of it.', true)); again.addEventListener('click', () => { if (way === 'film') way = coarse ? 'light' : 'full'; live() })
     send.addEventListener('click', async () => {
-      const url = location.origin + location.pathname + (row ? '#play' : ''), back = send.textContent
+      const url = location.origin + location.pathname + (row ? '#' + row.closest('section').id : ''), back = send.textContent
       if (navigator.share) { try { await navigator.share({ title: `Bones: ${name}`, url }) } catch {} return }
       try { await navigator.clipboard.writeText(url); send.textContent = 'Copied' } catch { tell(url) } setTimeout(() => { send.textContent = back }, 2000)
     })
