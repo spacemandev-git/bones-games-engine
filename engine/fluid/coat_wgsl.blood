@@ -69,28 +69,30 @@ fn cell_of(p: vec2f) -> vec2f { return vec2f(p.x - coat.area.x, coat.area.y - p.
 fn tap(q: vec2f, view: f32) -> f32 {
   let size = vec2f(coat.deep.z, coat.area.w * 2.0); let c = clamp(q, vec2f(0.5), vec2f(coat.deep.z, coat.area.w) - 0.5) + vec2f(0, view * coat.area.w); return textureSampleLevel(flow, bones_linear, c / size, 0.0).x;
 }
+/// Sixteen cells around a place, four at a time: `rows[y][x]`, from one component of a map.
+fn cells_uv(q: vec2f, view: f32) -> vec2f { return (clamp(q, vec2f(1.0), vec2f(coat.deep.z, coat.area.w) - 1.0) + vec2f(0, view * coat.area.w)) / vec2f(coat.deep.z, coat.area.w * 2.0); }
+fn rows_of(a: vec4f, b: vec4f, c: vec4f, d: vec4f) -> mat4x4f { return mat4x4f(vec4f(a.wz, b.wz), vec4f(a.xy, b.xy), vec4f(c.wz, d.wz), vec4f(c.xy, d.xy)); }
+/// Weights of a cubic B-spline over four cells, and their slopes.
+fn spline(f: f32) -> vec4f { let g = 1.0 - f; return vec4f(g * g * g, 4.0 - 6.0 * f * f + 3.0 * f * f * f, 4.0 - 6.0 * g * g + 3.0 * g * g * g, f * f * f) / 6.0; }
+fn spline_slope(f: f32) -> vec4f { let g = 1.0 - f; return vec4f(-g * g, 3.0 * f * f - 4.0 * f, 4.0 * g - 3.0 * g * g, f * f) * 0.5; }
 /// Thickness and its slope across the picture, smooth over 4 x 4 cells.
 fn smooth_flow(q: vec2f, view: f32) -> vec3f {
-  let c = q - 0.5; let i = floor(c); let f = c - i; let g = 1.0 - f; let top = vec2i(vec2f(coat.deep.z, coat.area.w)) - 1;
-  let w = array<vec2f, 4>(g * g * g / 6.0, (4.0 - 6.0 * f * f + 3.0 * f * f * f) / 6.0, (4.0 - 6.0 * g * g + 3.0 * g * g * g) / 6.0, f * f * f / 6.0);
-  let d = array<vec2f, 4>(-g * g * 0.5, (3.0 * f * f - 4.0 * f) * 0.5, (4.0 * g - 3.0 * g * g) * 0.5, f * f * 0.5);
-  var o = vec3f(0);
-  for (var y = 0; y < 4; y++) { for (var x = 0; x < 4; x++) {
-    let h = textureLoad(flow, clamp(vec2i(i) + vec2i(x, y) - 1, vec2i(0), top) + vec2i(0, i32(view * coat.area.w)), 0).x;
-    o += h * vec3f(w[x].x * w[y].y, d[x].x * w[y].y, w[x].x * d[y].y);
-  } }
-  return o * vec3f(1, coat.area.z, -coat.area.z);
+  let c = q - 0.5; let i = floor(c) + 1.0; let f = c - floor(c);
+  let m = rows_of(textureGather(0, flow, bones_linear, cells_uv(i - vec2f(1, 1), view)), textureGather(0, flow, bones_linear, cells_uv(i + vec2f(1, -1), view)), textureGather(0, flow, bones_linear, cells_uv(i + vec2f(-1, 1), view)), textureGather(0, flow, bones_linear, cells_uv(i + vec2f(1, 1), view)));
+  let wy = spline(f.y); let r = m * wy; return vec3f(dot(r, spline(f.x)), dot(r, spline_slope(f.x)) * coat.area.z, -dot(m * spline_slope(f.y), spline(f.x)) * coat.area.z);
 }
-/// 0 where another part of the mesh stands in front of this one in the view.
+/// The same from five looks, for when a cell is about a pixel or less.
+fn plain_flow(q: vec2f, view: f32, h: f32) -> vec3f { return vec3f(h, vec2f(tap(q + vec2f(0.8, 0), view) - tap(q - vec2f(0.8, 0), view), tap(q - vec2f(0, 0.8), view) - tap(q + vec2f(0, 0.8), view)) * coat.area.z / 1.6); }
+/// 0 where another part of the mesh stands in front of this one in the view. The upper byte of the depth is enough.
 fn seen(q: vec2f, view: f32, z: f32, n: vec3f) -> f32 {
   // On faces turned to the side one cell covers a long stretch, so the depth is compared with the plane of the face.
   let lean = vec2f(-n.x, n.y) / (select(-1.0, 1.0, n.z >= 0.0) * max(abs(n.z), 0.12) * coat.area.z); let loose = 0.4 * (1.0 - abs(n.z));
-  let c = q - 0.5; let i = floor(c); let f = c - i; let top = vec2i(vec2f(coat.deep.z, coat.area.w)) - 1; let g = 1.0 - f; var o = 0.0;
-  let w = array<vec2f, 4>(g * g * g / 6.0, (4.0 - 6.0 * f * f + 3.0 * f * f * f) / 6.0, (4.0 - 6.0 * g * g + 3.0 * g * g * g) / 6.0, f * f * f / 6.0);
-  for (var y = 0; y < 4; y++) { for (var x = 0; x < 4; x++) {
-    let s = textureLoad(shape, clamp(vec2i(i) + vec2i(x, y) - 1, vec2i(0), top) + vec2i(0, i32(view * coat.area.w)), 0); let k = s.z * 65280.0 / 65535.0 + s.w * 255.0 / 65535.0; let d = vec2f(f32(x), f32(y)) - 1.0 - f;
-    let at = coat.deep.x + coat.deep.y * select(k, 1.0 - k, view > 0.5); o += w[x].x * w[y].y * select(1.0 - smoothstep(0.3, 0.5, abs(at - z - dot(d, lean)) - loose), 1.0, k <= 0.0);
-  } }
+  let c = q - 0.5; let i = floor(c) + 1.0; let f = c - floor(c); let back = view > 0.5;
+  let near = textureGather(2, shape, bones_linear, cells_uv(i, view)); let far = coat.deep.x + coat.deep.y * select(near, 1.0 - near, back) - z - vec4f(-f.x, 1.0 - f.x, 1.0 - f.x, -f.x) * lean.x - vec4f(1.0 - f.y, 1.0 - f.y, -f.y, -f.y) * lean.y;
+  if (all((abs(far) < vec4f(0.3 + loose)) | (near <= vec4f(0)))) { return 1.0; }
+  let m = rows_of(textureGather(2, shape, bones_linear, cells_uv(i - vec2f(1, 1), view)), textureGather(2, shape, bones_linear, cells_uv(i + vec2f(1, -1), view)), textureGather(2, shape, bones_linear, cells_uv(i + vec2f(-1, 1), view)), textureGather(2, shape, bones_linear, cells_uv(i + vec2f(1, 1), view)));
+  let w = spline(f.x); let wy = spline(f.y); var o = 0.0; let dx = vec4f(-1, 0, 1, 2) - f.x;
+  for (var y = 0; y < 4; y++) { let k = m[y]; let at = coat.deep.x + coat.deep.y * select(k, 1.0 - k, back); let gap = abs(at - z - dx * lean.x - (f32(y) - 1.0 - f.y) * lean.y) - loose; o += wy[y] * dot(w, select(1.0 - smoothstep(vec4f(0.3), vec4f(0.5), gap), vec4f(1), k <= vec4f(0))); }
   return smoothstep(0.15, 0.75, o);
 }
 /// The liquid as a surface: light falls through it, is thrown back by what lies below, and takes its colour on the way.
@@ -98,27 +100,58 @@ fn liquid(h: f32, n: vec3f) -> BonesSurface {
   let through = exp(-coat.clear.rgb * (h + 0.006 * smoothstep(0.001, 0.005, h))); let c = coat.base.rgb * through + coat.thick.rgb * (1.0 - exp(-h * coat.thick.w));
   var s = bones_surface(c, n, mix(0.3, coat.base.w, smoothstep(0.0012, 0.005, h)), 0.0); s.ior = 1.42; return s;
 }
-/// Fine runnels in a wide sheet, drawn out downwards and slowly on their way.
-fn runnel(q: vec2f) -> f32 { let t = coat.run.w; return noise2(vec2f(q.x * 0.2 + 0.7 * noise2(q * 0.07), q.y * 0.045 - t * 0.09)) * 0.7 + noise2(vec2f(q.x * 0.55 + 3.0, q.y * 0.11 - t * 0.2)) * 0.3; }
+/// Noise with its slope.
+fn noise3(p: vec2f) -> vec3f {
+  let i = floor(p); let f = p - i; let u = f * f * (3.0 - 2.0 * f); let e = 6.0 * f * (1.0 - f); let a = hash1(i); let b = hash1(i + vec2f(1, 0)); let c = hash1(i + vec2f(0, 1)); let k = a - b - c + hash1(i + vec2f(1, 1));
+  return vec3f(a + (b - a) * u.x + (c - a) * u.y + k * u.x * u.y, e * (vec2f(b - a, c - a) + k * u.yx));
+}
+/// Fine runnels in a wide sheet, drawn out downwards and slowly on their way; with their slope.
+fn runnel(q: vec2f, small: bool) -> vec3f {
+  let t = coat.run.w; let a = noise3(vec2f(q.x * 0.2 + 0.35 * sin(q.y * 0.05 + q.x * 0.03), q.y * 0.045 - t * 0.09)) * vec3f(0.7, 0.14, 0.0315);
+  if (small) { return a + vec3f(0.15, 0, 0); } return a + noise3(vec2f(q.x * 0.55 + 3.0, q.y * 0.11 - t * 0.2)) * vec3f(0.3, 0.165, 0.033);
+}
 struct O { @builtin(position) p: vec4f, @location(0) w: vec3f, @location(1) n: vec3f };
 @vertex fn vs(@location(0) p: vec3f, @location(1) n: vec3f) -> O {
   let q = cell_of(p.xy); let f = smoothstep(-0.3, 0.3, n.z); let h = tap(q, 0.0) * f + tap(q, 1.0) * (1.0 - f);
   let w = p + n * (h + 0.004); return O(bones.vp * vec4f(w, 1), p, n);
 }
-@fragment fn fs(i: O) -> @location(0) vec4f {
-  let n = normalize(i.n); let q = cell_of(i.w.xy); let f = smoothstep(-0.3, 0.3, n.z); let sun = bones.sun_dir.xyz; let side = sun - n * dot(sun, n);
-  // Most of the mesh is dry: one look, and one towards the sun for the shadow the liquid throws beside it.
-  let far = q + vec2f(side.x, -side.y) * coat.area.z * 0.045; var near = 0.0; var over = 0.0;
-  if (f > 0.0) { near += f * tap(q, 0.0); over += f * tap(far, 0.0); } if (f < 1.0) { near += (1.0 - f) * tap(q, 1.0); over += (1.0 - f) * tap(far, 1.0); }
-  if (max(near, over) < 0.0002) { discard; }
-  var v = vec3f(0); if (f > 0.0) { let k = f * seen(q, 0.0, i.w.z, n); v += k * select(vec3f(near, 0, 0), smooth_flow(q, 0.0), near > 0.0); } if (f < 1.0) { let k = (1.0 - f) * seen(q, 1.0, i.w.z, n); v += k * select(vec3f(near, 0, 0), smooth_flow(q, 1.0), near > 0.0); }
-  let wide = smoothstep(0.002, 0.007, v.x); let k0 = runnel(q); let run = 0.65 + 0.7 * k0; let turn = (vec2f(runnel(q + vec2f(0.5, 0)), runnel(q + vec2f(0, 0.5))) - k0) * 2.0 * 0.7 * coat.area.z;
-  v = mix(v, vec3f(v.x * run, v.yz * run + vec2f(turn.x, -turn.y) * v.x), wide); let h = v.x + (noise2(q * 0.5) - 0.5) * 0.0008; let edge = max(fwidth(h), 0.0005); let a = smoothstep(0.0018 - edge, 0.0018 + edge, h);
-  let dark = saturate((over - v.x) * 28.0) * saturate(dot(sun, n) * 3.0) * bones.sun_dir.w * 0.4;
-  if (max(a, dark) < 0.004) { discard; }
-  let slope = vec3f(v.y, v.z, 0.0); let m = normalize(n - (slope - n * dot(slope, n)) * 1.7);
-  bones_flat_normal = n; let c = bones_fog(bones_light(liquid(max(h, 0.0), m), i.w + n * h, i.p.xy), i.w); let t = a + (1.0 - a) * dark; return vec4f(c * a, t);
+/// Sunlight left on the liquid: five looks at the shadow map. On something this dark and smooth a finer filter does not show.
+fn film_sun(world: vec3f, n: vec3f) -> f32 {
+  let k = bones_cascade(world); if (k.x > 3.5) { return 1.0; } let grain = bones_noise(bones_pixel); let c = min(u32(k.x) + u32(grain < k.y), 3u);
+  let texel = bones.cascade_size[c] / f32(textureDimensions(bones_shadow_map).x); let p = bones.cascade_vp[c] * vec4f(world + n * texel * 3.0, 1.0); let uv = p.xy * vec2f(0.5, -0.5) + 0.5;
+  var s = 0.0; for (var i = 0u; i < 5u; i++) { s += textureSampleCompareLevel(bones_shadow_map, bones_shadow_cmp, uv + bones_disc(i, 5.0, grain * 6.2831853) * max(texel * 1.8, 0.03) / bones.cascade_size[c], c, p.z - 1.5 * texel / bones.cascade_depth[c]); } return s / 5.0;
 }
+/// `bones_light` cut down to what a smooth dark liquid shows.
+fn film_light(s: BonesSurface, world: vec3f, n: vec3f) -> vec3f {
+  let v = normalize(bones.eye.xyz - world); let sun = bones.sun_dir.xyz; var c = vec3f(0);
+  if (bones.sun_dir.w > 0.0 && dot(s.normal, sun) > 0.0) { c = bones_brdf_front(s, v, sun) * film_sun(world, n) * bones_cloud_shadow(world) * bones.sun_color.rgb * bones.sun_dir.w; }
+  if (bones.counts.x > 0u) { c += bones_lamps(s, v, world); }
+  let ao = min(bones_ao(world), 1.0); let nv = saturate(dot(s.normal, v)); let g = 1.0 - s.rough; let k = min(g * g, exp2(-9.28 * nv)) * g + 0.0425 - 0.0275 * s.rough; let f = (s.ior - 1.0) / (s.ior + 1.0);
+  let spec = f * f * (1.04 - 0.572 * s.rough - 1.04 * k) + 1.04 * k + 0.022 * s.rough - 0.04;
+  return c + s.albedo * (1.0 - spec) * bones_irradiance(s.normal, world) * ao + spec * bones_reflection(reflect(-v, s.normal), s.rough, world) * saturate(pow(nv + ao, exp2(-16.0 * s.rough - 1.0)) - 1.0 + ao);
+}
+/// `part` 0: where the liquid hides the mesh, drawn before it, so that the mesh need not be lit there. 1: the rest, over the mesh: soft edges, and the shadow beside them.
+fn film(i: O, part: u32) -> vec4f {
+  let n = normalize(i.n); let q = cell_of(i.w.xy); let f = smoothstep(-0.3, 0.3, n.z); let sun = bones.sun_dir.xyz; let side = sun - n * dot(sun, n);
+  let foot = fwidth(q); let small = max(foot.x, foot.y) > 0.6;
+  // Much of the mesh is dry: one look, and one towards the sun for the shadow the liquid throws beside it.
+  let far = q + vec2f(side.x, -side.y) * coat.area.z * 0.045; var near = vec2f(0); var over = 0.0;
+  if (f > 0.0) { near.x = tap(q, 0.0); } if (f < 1.0) { near.y = tap(q, 1.0); }
+  if (part == 1u && dot(sun, n) > 0.0) { if (f > 0.0) { over += f * tap(far, 0.0); } if (f < 1.0) { over += (1.0 - f) * tap(far, 1.0); } }
+  if (max(max(near.x, near.y), over) < select(0.0015, 0.0002, part == 1u)) { discard; }
+  var v = vec3f(0);
+  if (f > 0.0 && near.x > 0.0) { let k = f * seen(q, 0.0, i.w.z, n); if (small) { v += k * plain_flow(q, 0.0, near.x); } else { v += k * smooth_flow(q, 0.0); } }
+  if (f < 1.0 && near.y > 0.0) { let k = (1.0 - f) * seen(q, 1.0, i.w.z, n); if (small) { v += k * plain_flow(q, 1.0, near.y); } else { v += k * smooth_flow(q, 1.0); } }
+  let wide = smoothstep(0.002, 0.007, v.x); if (wide > 0.0) { let k = runnel(q, small); let run = 0.65 + 0.7 * k.x; v = mix(v, vec3f(v.x * run, v.yz * run + vec2f(k.y, -k.z) * 0.7 * coat.area.z * v.x), wide); }
+  let h = v.x; let edge = max(fwidth(h), 0.0005); let a = smoothstep(0.0018 - edge, 0.0018 + edge, h);
+  let dark = saturate((over - v.x) * 28.0) * saturate(dot(sun, n) * 3.0) * bones.sun_dir.w * 0.4;
+  if (select(a < 0.999, max(a, dark) < 0.004 || a >= 0.999, part == 1u)) { discard; }
+  if (a < 0.004) { return vec4f(0, 0, 0, dark); }
+  let slope = vec3f(v.y, v.z, 0.0); let m = normalize(n - (slope - n * dot(slope, n)) * 1.7);
+  bones_pixel = i.p.xy; let c = bones_fog(film_light(liquid(max(h, 0.0), m), i.w + n * h, n), i.w); let t = a + (1.0 - a) * dark; return vec4f(c * a, t);
+}
+@fragment fn fs_solid(i: O) -> @location(0) vec4f { return film(i, 0u); }
+@fragment fn fs(i: O) -> @location(0) vec4f { return film(i, 1u); }
 
 // Drops: a string from its hold down to a round end, or a free drop with a short tail.
 struct D { @builtin(position) p: vec4f, @location(0) w: vec3f, @location(1) n: vec3f, @location(2) t: f32 };
@@ -128,7 +161,8 @@ fn girth(s: f32, r: f32, len: f32, neck: f32) -> f32 {
 }
 @vertex fn vs_drop(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> D {
   let a = things[i * 2u]; let b = things[i * 2u + 1u]; let len = length(b.xyz); let axis = b.xyz / max(len, 1e-4); let r = a.w;
-  let c = v % 6u; let cell = v / 6u; let u = f32(cell % 14u + u32(c == 1u || c == 2u || c == 4u)) / 14.0 * 6.2831853; let k = f32(cell / 14u + u32(c == 2u || c == 4u || c == 5u)) / 16.0; let s = 1.0 - (1.0 - k) * (1.0 - k) * 0.6 - (1.0 - k) * 0.4;
+  let grid = select(vec2u(12, 14), vec2u(5, 4), b.w < -1.5);
+  let c = v % 6u; let cell = v / 6u; let u = f32(cell % grid.x + u32(c == 1u || c == 2u || c == 4u)) / f32(grid.x) * 6.2831853; let k = f32(cell / grid.x + u32(c == 2u || c == 4u || c == 5u)) / f32(grid.y); let s = 1.0 - (1.0 - k) * (1.0 - k) * 0.6 - (1.0 - k) * 0.4;
   let side = normalize(select(cross(axis, vec3f(0, 0, 1)), cross(axis, vec3f(1, 0, 0)), abs(axis.z) > 0.9)); let up = cross(side, axis); let ring = side * cos(u) + up * sin(u);
   let g = girth(s, r, len, b.w); let e = 0.004; let g0 = girth(max(s - e, 0.0), r, len, b.w); let g1 = girth(min(s + e, 1.0), r, len, b.w); let rise = (g1 - g0) / ((min(s + e, 1.0) - max(s - e, 0.0)) * (len + r));
   let w = a.xyz + axis * s * (len + r) + ring * g; let n = select(normalize(ring - axis * rise), axis, s > 0.999); return D(bones.vp * vec4f(w, 1), w, n, g);

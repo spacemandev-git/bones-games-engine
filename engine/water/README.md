@@ -24,6 +24,10 @@ bubbles, the wet film follows ripples in the sand, water mirrors the drawn sky, 
 declare `sand_wgsl(group)` in your own ground shader, bind `w.shore_buffers()` and add `sand_relief`. `games/water_demo/strand.blood` does.
 It costs several times the usual water: made for films and stills.
 `w.drops` holds spray (position, life, velocity, size) for your own particles; a simple spray is drawn already.
+
+**Tides.** The sea level may change while the game runs: set `w.sea.level`, then call `set_ground` again so that shores and breakers follow. That call costs by the size of its map, so
+give it a coarse one and only every few centimetres: 97 x 97 heights took 1.6 ms natively. The drawn ground can stay fine; `ground` here only tells the waves how deep it is.
+
 Demo: `SCENE=ocean|gale|beach|river|boat|under`, see `games/water_demo`.
 
 ## How far physics and picture differ

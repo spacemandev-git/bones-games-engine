@@ -34,7 +34,7 @@ for s in "$@"; do
   if [ $r -ge 128 ] && grep -q "blood crash" "$out/$s.log" && ! grep -qiE "gpu error|panic|trap" "$out/$s.log"; then echo "note $s: crash while quitting"; r=0; fi
   exec 9>&-; wait $enc; mv "$out/$s.part.mkv" "$out/$s.mkv"; rm -f "$pipe" $lock
   n=$(ffprobe -v error -count_packets -select_streams v -show_entries stream=nb_read_packets -of csv=p=0 "$out/$s.mkv" 2>/dev/null)
-  [ -z "${FILM_STILL:-}" ] || { mkdir -p build/trailer/look; ffmpeg -v error -y -i "$out/$s.mkv" -frames:v 1 "build/trailer/look/$s.png"; rm -f "$out/$s.mkv"; [ $r = 0 ] && [ -n "$n" ] && echo "ok   $s: still in $((SECONDS - start)) s" || { echo "FAIL $s still"; tail -5 "$out/$s.log" | cut -c1-300; bad=1; }; continue; }
+  [ -z "${FILM_STILL:-}" ] || { mkdir -p build/trailer/look; ffmpeg -v error -y -i "$out/$s.mkv" -frames:v 1 "build/trailer/look/$s.png"; rm -f "$out/$s.mkv"; [ $r = 0 ] && [ -n "$n" ] && ! grep -qiE "gpu error|panic|trap" "$out/$s.log" && echo "ok   $s: still in $((SECONDS - start)) s" || { echo "FAIL $s still"; tail -5 "$out/$s.log" | cut -c1-300; bad=1; }; continue; }
   want=$(awk -v f="$fps" '$1=="seconds"{s=$2} END{n=s*f-0.001; print int(n)+(n>int(n))}' "$f")
   if [ $r -ne 0 ] || [ "$n" != "$want" ] || grep -qiE 'gpu error|panic|trap' "$out/$s.log" || [ -z "$n" ]; then echo "FAIL $s ($r, ${n:-no} frames of $want)"; tail -5 "$out/$s.log" | cut -c1-400; bad=1; continue; fi
   step=$(( n > 12 ? n / 12 : 1 ))

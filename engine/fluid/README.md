@@ -30,7 +30,8 @@ fall, pools and stains below. See it on the letters of `site/scene/meadow`.
 let coat = fluid.Coat.new(frame, model, place, heights, fluid.CoatDesc {})   // blood; set the colours for paint, honey, slime
 coat.tick()                     // per 60 Hz step
 coat.upload(); coat.compute(mut cmd)
-coat.draw(mut cmd)              // in the opaque pass, after the mesh; draw_pools(mut cmd) after the ground
+coat.draw_first(mut cmd)        // in the opaque pass, before the mesh, which is then not lit where the liquid hides it
+coat.draw(mut cmd)              // after the mesh: soft edges and drops; draw_pools(mut cmd) after the ground
 coat.draw_late(mut cmd)         // in the late pass: stains on grass and whatever stands near a pool
 ```
 
@@ -38,6 +39,8 @@ It keeps two height maps, seen along z from the front and from behind, so the me
 both sides stay dry. `cell` sets how fine it is, `pour` and `most` how much, `warm` how long it has run when first seen, and `fine_drops`
 is for drops that fill the picture.
 A cell of the map takes 16 bytes on the GPU and 10 in memory: together 10 MB on 38 m of letters at 3.4 cm, 2.5 MB at 6.8 cm.
+The same letters at 1920x1080, near enough to fill the view: drawing takes 1.0 to 1.2 ms on an M4 and 0.3 ms on an M4 Max (what
+the opaque pass takes longer with it than without, lower quartile of 225 frames each, other programs running).
 
 ## Numbers
 
