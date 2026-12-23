@@ -22,7 +22,9 @@ Built over several frames: `let job = cast.begin("ranger", …)?`, each frame `i
 
 **Recipes.** `cast.recipe("ranger")` is the text: one part a line, `part key=value`. `cast.from_text(name, text, options)`
 builds your own. `Options.extra` adds lines, `Options.without` leaves parts out, `cast.colours(name)` lists the colours to
-change. `games/cast_view` takes pictures: `WHO=ranger AT=face|chest|hands|feet TURN=30 MOVE=wave LEVEL=0`.
+change. `games/cast_view` takes pictures: `WHO=ranger AT=face|chest|hands|feet TURN=30 MOVE=wave LEVEL=0`;
+`MOVE=stress` goes through hard poses, `WHO=adult|woman|child|stout|thin` shows bodies without clothes over them, and
+`WHO=wayfarer,wayfarer AT=face EXTRA="-hair;hair cut=bun|beard"` tries lines.
 
 `hero.repaint(mut batch, other)` dresses an actor in the colours of the same character made again, without new GPU memory.
 
@@ -39,6 +41,57 @@ change. `games/cast_view` takes pictures: `WHO=ranger AT=face|chest|hands|feet T
 
 Measured natively with all three levels together; `step` cuts it into small pieces. Levels change at `hero.levels`, in heights of the character.
 
+**Joints.** Every character has these, whatever its look; more hang below them for skirts, cloaks, hair and tails. `_l` stands for `_r` too.
+
+| joint | parent | what it does |
+| --- | --- | --- |
+| `hips` `spine` `chest` `neck` `head` | in this order | the trunk |
+| `clavicle_l` `arm_l` `fore_l` `hand_l` | `chest`, then in this order | the arm |
+| `thigh_l` `shin_l` `foot_l` `toe_l` | `hips`, then in this order | the leg |
+| `thumb_base_l` `thumb_l` `thumb_tip_l` | `hand_l`, then in this order | the thumb, from the wrist out |
+| `index_l` `index_mid_l` `index_tip_l` | `hand_l`, … | the index finger; also `ring…`, `pinky…` |
+| `fingers_l` `curl_l` `fingers_tip_l` | `hand_l`, … | the middle finger: its first two joints once moved all four |
+| `arm_twist_l` `thigh_twist_l` | `arm_l`, `thigh_l` | top of the limb: swings with it, does not turn about its length |
+| `fore_twist_l` | `fore_l` | the forearm at the wrist: turned as far as the hand |
+| `jaw` `lip_up` `lip_l` `brow_l` `eye_l` `lid_l` | `head` | the face |
+
+Nobody poses the twist joints: `Rig.palette` works them out from the pose, so old moves need no change, and `Rig.place` says where one
+is. Skin of a limb runs from one end to the other: `arm_twist` to `arm`, `fore` to `fore_twist`, `thigh_twist` to `thigh`; `Body.arm_bones`,
+`leg_bones` and `trunk_bones` give the shares of any point. That makes 67 joints instead of 37 before clothes. A robot has 58: no twist joints,
+lips or brows. An upper chest and a second neck joint are left out: bends spread well over the joints there are.
+
+**Hands** take one word in a move, `hand_r fist` (also `relaxed`, `point`, `spread`, `grasp`, `thumb_up`; `grip 0.6` is anything between
+open and closed), or `anim.shape_hand(rig, mut pose, side, anim.Hand { close: 0.7 })` before `finish`.
+
+**Sockets** are places with fixed names for gear, on top of what is worn there. `hero.joint("grip_r")` gives one in the world, `Cast.sockets` all:
+`grip_l` `grip_r` (+Y out of the fist on the thumb's side, where a blade goes; -Z the way it punches), `on_hip_l` `on_hip_r` `on_back` `on_chest`
+`on_head` `on_shoulder_l` `on_shoulder_r` `on_thigh_l` `on_thigh_r` (+Y up, -Z away from the body).
+
+**Proportions**, on the `body` line: `height`, `heads` (how many heads tall, 7 to 7.5 for adults, instead of `head`), `legs`, `chest`, `shoulders`, `waist`,
+`hips`, `limbs`, `belly`, `hands`, `feet`, `neck`, `bust`, `baby`.
+
+**Low-poly people.** The line `look facet` in a recipe builds body, face, hair, hands, clothes and boots from few large planes, on the
+same skeleton and with the same moves. `wayfarer` and `wanderer` are such people without gear, to start from.
+`hair` then reads a cut: `hair cut=crop|swept|parted|long|ponytail|braid|bun|curls|shaved color= tip= volume= length= parting= front= temple= side= nape=`.
+`beard full=0.008 length=0.02 droop=0.012 moustache=no jaw=no cheeks=no` lies on the jaw and moves with it. `face anger=1` draws the brows down, below 0 lifts
+them; `face smile=0.6` lifts the corners of the mouth.
+
+To make gear or a haircut in this look, write a function on `Sculpt` with these pieces (`facet.blood`, `facet_hair.blood`):
+
+| call | makes |
+| --- | --- |
+| `body.form(.Trunk, 0, level)`, also `.Neck`, `.Arm`, `.Leg` with side 0 or 1 | the planes of a part, on which everything lies: angle 0 in front, rising to the right; a place along it |
+| `s.wrap(mat, form, [(place, ease), …], thick, c0, c1)` | a ring round a limb or the trunk: sleeve, belt, cuff, bracer |
+| `s.shell(mat, form, angles, [(place, ease), …], thick, c0, c1)` | a piece of a ring: vest, half a bracer, breastplate; `form.arc(a0, a1)` gives the angles |
+| `s.plate(mat, form, angle, place, outline, ease, thick, crown, c)` | a flat outline on one point: badge, knee cap, shoulder plate |
+| `s.sling(mat, form, [(angle, place), …], wide, ease, thick, c)` | a strap over the form |
+| `s.buckle(form, …)`, `s.stud(form, …)` | a frame with its tongue, a rivet |
+| `s.solid(mat, rings)`, `s.strip(…)`, `s.wedge(…)` | free in space: a closed body through rings, a flat band, a ridged lock that ends in a point |
+| `form.spot(angle, place, ease)`, `spot.pt(across, along, out, c)` | a point of the body as a small table to build on |
+| `s.hair_cap`, `s.hair_comb`, `s.lock` | the ground of a haircut, hair combed to one place, a broad lock through (degrees, height 0..1, lift) |
+
+`ease` is the distance from the skin in metres: shirt 0.010, belt 0.022, armour 0.030 and more. All surfaces are shaded flat at the end.
+
 **Cloth.** Cloaks and the skirts of tunics, robes, vests and coats are grids of joints (`cloak_{column}_{row}`,
 `skirt_{column}_{row}`) that hang, trail in the wind of walking, and then open until they are clear of legs, trunk, arms, sword
 and pack. `drape_tests.blood` skins cloth and body through every way of walking and every move, and measures the deepest crossing:
@@ -53,7 +106,7 @@ and pack. `drape_tests.blood` skins cloth and body through every way of walking 
 
 A whole tick takes 47 µs for the ranger, 66 µs for the knight and 74 µs for the witch (native, best of three runs).
 
-**Limits.** A thigh drawn up to the chest, as in getting up, still goes 12 cm into the giant's kilt under the belt, and in a sprint his hand dips into it. Cloth does not meet the ground, other characters or itself. Fingers bend together. Hair swings on springs
+**Limits.** A thigh drawn up to the chest, as in getting up, still goes 12 cm into the giant's kilt under the belt, and in a sprint his hand dips into it. Cloth does not meet the ground, other characters or itself. Hair swings on springs
 and may pass through cloth. Colours are per vertex, so patterns finer than the mesh are not possible.
 
 Parts: body face hair hands torso arms legs feet; ears braids fur tail horns; shirt tunic vest coat robe cloak scarf cowl
