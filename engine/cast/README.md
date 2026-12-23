@@ -1,5 +1,7 @@
 # cast
 
+New here? [docs/CHARACTERS.md](../../docs/CHARACTERS.md) goes from the first figure to a finished hero; [every word](../../docs/CHARACTER_WORDS.md) of a recipe.
+
 Finished characters from text recipes: bodies with faces that blink, hands with fingers, hair in fine strands, clothes with
 thickness and hems, gear that is worn at its edges. No files are loaded: every surface is a function of (u, v), and
 the skeleton is the one `anim` uses, so every move, gait and clip of `anim` works on them.
@@ -26,35 +28,97 @@ change. `games/cast_view` takes pictures: `WHO=ranger AT=face|chest|hands|feet T
 `MOVE=stress` goes through hard poses, `WHO=adult|woman|child|stout|thin` shows bodies without clothes over them, and
 `WHO=wayfarer,wayfarer AT=face EXTRA="-hair;hair cut=bun|beard"` tries lines.
 
-**Hair.** `hair cut=NAME`: `curtain` (parted in the middle, ears free), `side` (side parting), `crop` (short, rough top), `chin` (one edge at the
-chin), `layers` (to the shoulders), `back` (combed back) or `plain`. Every number of a cut can be changed, and so makes a new one:
+**Hair.** `hair cut=NAME`: `plain`, `curtain` (parted in the middle, ears free), `side`, `crop` (short, rough top), `bowl`, `chin` or `bob` (one edge at
+the chin), `layers`, `waves` and `long` (to the shoulders), `back` or `swept` (combed back), `quiff`, `tousled`, `curls` (ringlets), `coils` (tight coils),
+`buzz`, `shaved`, and tied: `ponytail`, `bun`, `braid`, `braids`. The part `braids` hangs two braids under a hat. Every number of a cut can be changed, and so makes a new one:
 
 | | |
 | --- | --- |
-| `long` `full` `flick` | length, volume, how far tips stand off, in metres for a head of 0.26 |
+| `long` `full` `flick` | length (0 to 0.8), volume and how far tips stand off (0 to 0.1), in metres for a head of 0.26 |
 | `front` `sides` `back` | heights of the hairline over the jaw, `fringe`: the lowest hair over the brows |
 | `part` `sweep` `open` | the parting as an angle from the middle of the forehead, how clear it is (0 none, 1), how far aside hair is drawn from the face |
 | `over` `short` `layers` | 0 frees the ears, 1 covers them; what is left of length and volume at the sides; 0 cuts all to one edge |
 | `rough` `curl` `wisps` | tips that stand every way, waves, loose hairs |
-| `wide` `locks` `seed` | half the width of a lock, how many (120), another throw of the same cut |
+| `ring` `puff` | how wide a ringlet is (0.0062; 0 none), how deep tight coils stand (0.044; 0 none) |
+| `tied` `tie` | height of the knot over the jaw, colour of what ties it |
+| `wide` `locks` `seed` | half the width of a lock, how many (120, at most 600), another throw of the same cut |
 
 It is a cap that covers the whole scalp, broad locks in three rows, and narrow ones over them, all cut out of one computed
-picture of hairs (no file); the nearest level has 320 narrow ones and 120 single hairs, about 9,000 to 14,000 triangles, the farthest 480. Hats and helmets press it flat. Fur (`fur on=beard|mane|brow|cheeks|trunk|arms|legs`) and plumes are bands of the same picture; `Root.long` shortens a tuft of your own `tufts`.
+picture of hairs (no file); the nearest level has 320 narrow ones and 120 single hairs, about 9,000 to 14,000 triangles, the farthest 500. Hats and helmets press it flat, and skin takes its colour under it.
+Tails, braids and hair longer than 0.15 swing on joints (`pony1..3`, `braid_l1..3`, `braid_r1..3`, `hair_l1..2`, `hair_r1..2`, `hair_b1..2`) and are kept off chest and arms.
+Fur (`fur on=beard|mane|brow|cheeks|trunk|arms|legs`) and plumes are bands of the same picture; `Root.long` shortens a tuft of your own `tufts`.
+
+**`look painted`.** A line of its own in the recipe: smooth, strong shapes in materials that look painted by hand, without a picture file.
+`courier`, `falconer` and `ferryman` are three to start from. Body, hands and trousers are modelled in clay without a seam, cloth is cut to an outline with a
+thick edge, and light and shade are partly painted into the colours. Its own words, each with good defaults:
+
+| | |
+| --- | --- |
+| `hands` `skin low=1.22` | five clay fingers; bare skin of trunk and arms from that height up (what clothes hide need not be there) |
+| `hair style=swept` | `swept` `bun` `crop`: a few big locks. `locks` `long` `wide` `full` `flick` `sweep` (-1, 1), hairline `front` `sides` `back`, `seed` |
+| `beard long=0.06` | follows the jaw, leaves the mouth free |
+| `tunic` `bodice from=1.1` | without sleeves. `neck` `vee` `cap` `hem` `loose` (folds) `blouse` (how far it hangs over the belt) `ease` `seed`; a tunic also has a skirt to `low`, with `slits` (0 to 3), `gap` `folds` `depth` `flare` |
+| `trousers` `boots` | gathered below the knee: `full` `low` `top`; `top` `cuff` `trim` `wrap=1` (bands wound round) |
+| `wraps on=both` `scarf` `sash` | `from` `to` `turns` `second` `thick`; `size` `drop`; `at` `wide` `side`, with a loose end that swings |
+| `belt` `pouch` | `at` `wide` `ease` `tilt` `buckle` (its angle); two belts are two lines |
+| `ring on=l at=0.13` `necklace` `targe on=l` `dagger side=-1.3` | jewellery, a small shield, a dagger in its sheath |
+
+Words without a painted shape (`cloak`, `fur`, `pack` …) are the usual ones. `cast_view` shows them in a wood with `PLACE=wood`.
+The clay is skinned with surface nets (S. Gibson, 1998) and evened out after G. Taubin (1995).
 
 `hero.repaint(mut batch, other)` dresses an actor in the colours of the same character made again, without new GPU memory.
 
 | | triangles near / middle / far | made in |
 | --- | --- | --- |
-| ranger | 65,880 / 23,534 / 8,718 | 24 ms |
-| explorer | 48,362 / 16,212 / 5,888 | 17 ms |
-| knight | 73,060 / 27,822 / 10,502 | 27 ms |
-| witch | 61,366 / 22,512 / 8,534 | 27 ms |
-| robot | 19,832 / 7,110 / 2,612 | 14 ms |
-| fox | 60,220 / 20,432 / 8,646 | 25 ms |
-| giant | 56,346 / 17,760 / 7,994 | 25 ms |
-| keeper | 56,306 / 19,362 / 7,158 | 22 ms |
+| ranger | 69,854 / 20,980 / 7,878 | 32 ms |
+| explorer | 57,760 / 15,706 / 5,812 | 24 ms |
+| knight | 77,910 / 25,200 / 9,504 | 30 ms |
+| witch | 75,856 / 21,510 / 7,916 | 29 ms |
+| robot | 20,340 / 7,162 / 3,050 | 7 ms |
+| fox | 66,096 / 18,834 / 7,924 | 28 ms |
+| giant | 65,888 / 16,350 / 7,232 | 28 ms |
+| keeper | 61,796 / 16,792 / 6,260 | 27 ms |
+| nora | 50,452 / 12,720 / 4,562 | 23 ms |
+| tomas | 51,364 / 12,604 / 4,562 | 23 ms |
+| courier | 48,458 / 18,822 / 9,010 | 44 ms |
+| falconer | 44,558 / 17,328 / 8,642 | 40 ms |
+| ferryman | 47,312 / 18,094 / 8,786 | 47 ms |
 
-Measured natively with all three levels together; `step` cuts it into small pieces. Levels change at `hero.levels`, in heights of the character.
+Measured natively with all three levels together, best of six runs while other work kept every core busy, so rather too high (`curls` and `coils` take 5 ms more); `step` cuts it into small pieces. Levels change at `hero.levels`, in heights of the character.
+
+**People in words.** A recipe that begins with `look facet`, `look painted` or `look real` describes a person, and the engine adds what every
+person has: a head, hands, and skin wherever no garment lies.
+
+```
+look real
+body age=34 sex=female build=athletic height=1.72
+hair bob color=chestnut
+wear tshirt color=white
+wear jacket color=forest
+wear jeans
+wear trainers
+gear staff at=grip_r
+pose relaxed
+mood happy
+```
+
+Lines lie over each other in the order they are written: jeans before boots go into them, after boots over them. Words set numbers, and a number
+you write yourself wins: `body build=strong legs=1.05`. `seed 12 style=city` fills in a believable person by chance; `cast.random(n, look, style)`
+gives its text. Colours are `#a0522d`, a plain word such as `navy`, or a name of your own from the `colours` line, each with `*0.7` for darker.
+`cast.words()` is the whole language as a table, `cast.ready("cut" | "beard" | "garment" | "gear" | "pose")` the ready things, `cast.sockets()` the
+places for gear. A slip is answered with its line, what is allowed and the nearest word: `line 3, "hair bobb": no cut called "bobb"; did you mean "bob"?`
+
+**Of your own.** Three ways, all without a change in the engine:
+
+| what | how |
+| --- | --- |
+| a cut, garment, thing or pose made of existing parts | `Options { own: [cast.Ready { kind: "garment", name: "kilt", lines: "tunic top=1.0 sleeves=0 color=@color:main low=0.6" }] }`, then `wear kilt color=rust` |
+| a mesh | `Options { meshes: [("lamp", mesh)] }`, then the line `mesh lamp at=grip_l size=0.3` |
+| a part drawn by a function, or an engine part replaced | `cast.build_with(name, text, Options { words: [cast.Word { … }] }) { j, s, l => my_part(mut j, mut s, l)? }` |
+
+The function gets every line and answers true for those it has drawn: `s` takes surfaces, `j.color`, `l.num`, `j.socket`, `j.joint`, `j.spring`, `j.clasp`
+help. A look inside the engine has the same function in `looks.blood` (`Job.facet_part`, `painted_part`, `real_part`), and what it does not draw the common
+builder does. In the game, `actor.joint("grip_r")` is the place in the world.
 
 **What dangles.** Scarf ends, belt ends, pouches and flasks are chains of joints with weight (`dangle.blood`): they trail in the air, lie on
 the body and the skirt below them, and come to rest. A new one is `j.dangle(name, slot, pins, path, Swing { … })` in `Job.plan` and
@@ -77,12 +141,37 @@ then `p.worst()`. `Probe.new(model, joint names, surfaces, rules)` takes parts a
 | `fingers_l` `curl_l` `fingers_tip_l` | `hand_l`, … | the middle finger: its first two joints once moved all four |
 | `arm_twist_l` `thigh_twist_l` | `arm_l`, `thigh_l` | top of the limb: swings with it, does not turn about its length |
 | `fore_twist_l` | `fore_l` | the forearm at the wrist: turned as far as the hand |
-| `jaw` `lip_up` `lip_l` `brow_l` `eye_l` `lid_l` | `head` | the face |
+| `jaw` `eye_l` `lid_l` `lid_fold_l` `lid_low_l` | `head` | jaw, eyeballs, upper lid, the skin that folds over it, lower lid |
+| `brow_l` `brow_tail_l` `cheek_l` `nose_l` | `head` | inner and outer half of a brow, cheek, wing of the nose |
+| `lip_up` `lip_high_l` `lip_l` | `head` | upper lip: middle, beside it, corner of the mouth |
+| `lip_down` `lip_deep_l` `tongue` | `jaw` | lower lip: middle and beside it, the tongue |
 
 Nobody poses the twist joints: `Rig.palette` works them out from the pose, so old moves need no change, and `Rig.place` says where one
 is. Skin of a limb runs from one end to the other: `arm_twist` to `arm`, `fore` to `fore_twist`, `thigh_twist` to `thigh`; `Body.arm_bones`,
-`leg_bones` and `trunk_bones` give the shares of any point. That makes 67 joints instead of 37 before clothes. A robot has 58: no twist joints,
+`leg_bones` and `trunk_bones` give the shares of any point. That makes 83 joints before clothes, 76 with `face joints=few`. A robot has 58: no twist joints,
 lips or brows. An upper chest and a second neck joint are left out: bends spread well over the joints there are.
+
+**Faces.** `cast.make("person:12", …)` is a believable stranger, always the same one for a number; `"person:12:woman age=70 tone=0.8"` narrows it down:
+`woman`, `man`, `age=` in years from 4, `tone=` from 0 pale to 1 dark. `cast.person(12, "man")` gives the recipe without clothes. `nora` and `tomas` are two
+finished by hand. The `face` line of a recipe, everything 1 unless told otherwise:
+
+| words | what |
+| --- | --- |
+| `real=1` | eyes, iris and lids as large as in life; 0 (default) the larger ones of painted people. With it go `heads=7.3 crown=0.8` on the `body` line: `crown` is how much skull lies above the brows |
+| `eye` `open` `slant` `iris` `lash` | size of the eyes, how far they stand open, outer corners raised, size of the iris, lashes (0.5) |
+| `nose` `broad` `hump` | length and height of the nose, width of its wings, a bridge that bulges, below 0 hollow (0) |
+| `mouth` `lip` `jaw` `chin` `cheeks` `wide` `brow` | width of the mouth, fullness of the lips, width of jaw, chin and cheekbones, weight of the brows |
+| `corners` `grin` `curl` `bare` | corners of the mouth at rest, -1 hanging to 1 lifted (0); how wide this one smiles, how far the corners go up, how much the upper lip bares |
+| `age` `freckles` `stubble` `point` `odd` | 0 to 1.2 wrinkles and loose skin, freckles, stubble, pointed ears (all 0), how uneven the halves are |
+| `joints=few` | leaves out the joints of nostrils, tongue and half the lips: seven less for whoever stands at the back |
+
+Skin and eyes are shaded by `geo.Material.skin`: pores, blotches, stubble and freckles come from the shader and fade with distance; light goes on under
+the skin at the edge of a shadow; the iris lies behind its cornea. `cast.Act { face: anim.Face.named("happy+brow_up:0.4") ?? … }` sets an expression, `actor.play`
+brings the face of its move, and blinks, glances and lids that follow the gaze come by themselves. For other rigs see `anim.FaceRig`.
+
+Look at faces before you trust them. This writes one picture, a row for each of `WHO`, a column for each view:
+`SHEET=build/faces.png WHO=nora,person:3 VIEWS=quarter,profile,below+shade,front+laugh,mouth+say:o BONES_SIZE=600x600 build/cast_view`.
+`VIEWS=looks`, `moods` and `talk` are ready lists; `games/cast_view/sheet.blood` names all words.
 
 **Hands** take one word in a move, `hand_r fist` (also `relaxed`, `point`, `spread`, `grasp`, `thumb_up`; `grip 0.6` is anything between
 open and closed), or `anim.shape_hand(rig, mut pose, side, anim.Hand { close: 0.7 })` before `finish`.
@@ -100,7 +189,7 @@ same skeleton and with the same moves. `wayfarer` and `wanderer` are such people
 Brows take the colour of the hair line unless `face` gets its own `hair`. Children: `body baby=1 head=1.4 neck=0.1`; old people: `face age=1`, which hollows the cheeks
 and lets every plane of the skin show.
 `beard full=0.008 length=0.02 droop=0.012 moustache=no jaw=no cheeks=no` lies on the jaw and moves with it. `face anger=1` draws the brows down, below 0 lifts
-them; `face smile=0.6` lifts the corners of the mouth. The bones of a low-poly face: `broad=1.5` nostrils, `wide=1.1` mouth, `hook=1` a high bridge of the nose, `round=1` full
+them; `face smile=0.6` lifts the corners of the mouth. The bones of a low-poly face: `broad=1.5` nostrils, `mouth=1.1` its width, `hump=1` a high bridge of the nose, `round=1` full
 cheeks and jaw, `long=1.1` the lower face.
 
 To make gear or a haircut in this look, write a function on `Sculpt` with these pieces (`facet.blood`, `facet_hair.blood`):
@@ -135,28 +224,33 @@ beast.draw(mut batch, eye)
 | --- | --- | --- |
 | `thornback`, kind `crawler` | `crawler height= legs=4..12`, `shell plates= spikes=0..3 wide=`, `head horns=`, `claws size= big=`, `legs long=`, `tail joints= long= spikes=`; colours shell rim horn belly joint eye | notice attack strike hit threat die feast |
 | `gustling`, kind `fledgling` | `fledgling height=`, `body ruff=`, `head size= ears= muzzle= eyes=`, `crest plumes= long=`, `wings long= wide=`, `legs long=`, `tail long= feathers=`; colours coat breast tip dark eye | notice attack hit threat open flutter fly groom call die |
+| `ashwarden`, kind `spirit` | `spirit height= hover=`, `hood deep= tail=`, `eyes size=`, `mantle rows=0..3`, `cloak folds=4..10 wide= torn=`, `sleeves long=`, `hands long=`, `cinders count=0..6`; colours cloak ember lining bone glow | notice attack hit haunt heap rise beckon mourn die |
 | `grumm`, kind `brute` | `brute height=`; colours stand in the parts: `hide main= pale= deep=`, `mane root= tip=`, `paint main=`, `tusks root= tip=`, `mouth main=`, `eyes main=`, `shackle main=` | idle notice roar attack strike hit die |
 | `palemaw`, kind `plant` | `plant height=`; `petals root= main= tip=`, `mouth main= deep=`, `thorns root= tip=`, `stem main= pale=`, `leaves root= tip=`, `roots main= tip=`, `glow main=` | idle notice roar attack strike lash hit die |
 
 `play("open")` plays a move, `play_text("bow", "0; 0.4 nod -20; 0.9 rest")` one of your own out of the knobs in `creature.knobs`; `hurt(push, quiet)` knocks it
-back; `joint("sting")` is a joint in the world. Moves with `loop` (`fly`, `die`, `feast`) last until `stop`.
+back; `joint("sting")` is a joint in the world. `play("strike")` without a target hits what lies ahead. Moves with `loop` (`fly`, `die`, `feast`, `heap`) last until `stop`.
+`play("heap")` leaves the spirit as a heap of dark cloth, and `play("rise")` lifts it out of it: the eyes catch fire at the mark `eyes`. Its cloak is cloth that hangs from the
+shoulders, so starts, turns and stops run down the folds.
 
 A new kind is one file: joints and `Facets` (`planes.blood`: `loft` through sections, `limb`, `horn`, `blade` for feathers, scales and leaves, `gem`, `eye`, `shade` for
 dark creases), a list of knobs, moves as text, and a function that turns knobs into a pose. `crawler.blood` is the one to copy;
 `hull.blood` adds trunks and heads drawn point by point (`hull`), muscles that span two joints (`muscle`) and cuffs (`band`), and `plant_moves.blood` a vine that keeps its length (`vine`, `lay`).
 
-| | triangles near, middle, far | joints | one tick |
+| | triangles near, middle, far | joints | one tick, fast core / slow core |
 | --- | --- | --- | --- |
-| thornback | 5106, 3042, 1158 | 58 | 13 µs |
-| gustling | 5376, 3260, 848 | 69 | 5 to 8 µs |
-| grumm | 4735, 3168, 952 | 68 | 9 to 18 µs |
-| palemaw | 3781, 2609, 413 | 69 | 11 to 23 µs |
+| thornback | 5378, 3212, 1470 | 58 | 5 / 10 µs |
+| gustling | 5472, 3380, 1152 | 69 | 4 / 9 µs |
+| ashwarden | 2158, 1342, 874 | 118 | 16 / 32 µs |
+| grumm | 4759, 3168, 1132 | 68 | 9 / 19 µs |
+| palemaw | 3781, 2609, 533 | 69 | 16 / 33 µs |
 
-Native, one thread of an arm64 desktop (its fast cores to its slow ones), walking; making one takes 10 to 20 ms. `strike` brings the brute's fists down on both sides of the target and closes the
+Native, one thread of an arm64 desktop with two kinds of cores, walking; making one takes 10 to 20 ms. `strike` brings the brute's fists down on both sides of the target and closes the
 palemaw's petals on it, as near as arms and stem reach: about 1.7 m and 2.5 m from the middle at their own size. Marks to listen for: `roar`, `growl`, `contact`, `thud` of the brute,
-`hiss`, `roar`, `crack`, `contact`, `snap`, `thud` of the palemaw. The three links of the brute's chain sink a few centimetres into the ground when it lies dead, and the
-palemaw's stem is up to an eighth shorter where it winds tightly. They meet neither walls nor each other, and their legs do not
-avoid their own claws and wings.
+`hiss`, `roar`, `crack`, `contact`, `snap`, `thud` of the palemaw. The palemaw's stem is up to an eighth shorter where it winds tightly, and it creeps no faster than
+its roots can step, however fast `act.go` asks (`Creature.top`). Legs do not avoid their own claws and wings.
+They meet neither walls nor each other by themselves: a game adds each to an `engine/nav` `Crowd` with a `Body` as wide as the creature, ticks the crowd, and
+gives the creature an `act.go` that leads to `crowd.pos(id)`.
 
 **Gear and heroes.** With `look facet` a recipe also takes belts with buckles, `pouch`, `strap`, `harness`, `jerkin`, `shoulders`, `panels`, `bracers`,
 `gauntlets`, `cloak`, `hood`, `scarf`, `tabard`, `apron`, `braid`, `scar`, and things to hold: `sword`, `axe`, `hammer`, `bow` with `quiver`, `staff`, `shield`,
@@ -189,6 +283,11 @@ and pack. `drape_tests.blood` skins cloth and body through every way of walking 
 | giant's kilt | 136 / 139 | 56 / 121 |
 
 A whole tick takes 47 µs for the ranger, 66 µs for the knight and 74 µs for the witch (native, best of three runs).
+
+**From elsewhere.** `cast.adopt(model, name, cast.Adopt { map })` hangs the skin of any rigged person on this skeleton (`adopt.blood`, `mapping.blood`, `hide.blood`): it finds the joints by a table, by
+name and by shape, turns limbs, palms and feet into the bind stance, adds the joints that are missing and shares the skin out to them, measures sockets, limbs and fists on the skin, drives the file's face shapes, and
+brings its clips along. `Adopted.map` is the table it used, `Adopted.notes` says what was missing. `Cast.export(moves)` is the way back. Its limits: one level of detail, skirts and capes on springs only, two arms and two legs.
+The [guide](../../docs/CHARACTERS.md#a-model-from-elsewhere) shows both with the tool.
 
 **Limits.** A thigh drawn up to the chest, as in getting up, still goes 12 cm into the giant's kilt under the belt, and in a sprint his hand dips into it. Cloth does not meet the ground, other characters or itself. Hair swings on springs
 and may pass through cloth. Colours are per vertex, so patterns finer than the mesh are not possible.

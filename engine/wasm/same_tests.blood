@@ -1,0 +1,207 @@
+namespace wasm
+
+/// Random programs, each made twice: once with its constants written into it, once with the same numbers as arguments. What the reader of a file
+/// merges (a variable plus a constant as an address, comparisons turned round, numbers with a constant) may only happen in the first; both must end alike.
+struct Dice { s: u64 }
+fn Dice.next(mut d: Dice) -> u64 {
+    d.s = d.s ^ (d.s << 13)
+    d.s = d.s ^ (d.s >> 7)
+    d.s = d.s ^ (d.s << 17)
+    d.s >> 11
+}
+fn Dice.of(mut d: Dice, n: u64) -> u64 { d.next() % n }
+/// The variables: numbers that are constants in one of the two programs, then those that change, then two that gather what is left.
+const FIRST: [u8; 4] = [0, 6, 9, 13]
+const COUNT: [u8; 4] = [6, 3, 4, 4]
+const VARS: [u8; 4] = [17, 21, 23, 25]
+const VAR_COUNT: [u8; 4] = [4, 2, 2, 2]
+const KINDS: [u8; 29] = [0, 0, 0, 0, 0, 0, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 0, 1]
+const NAMES: [u8; 4] = [0x7f, 0x7e, 0x7d, 0x7c]
+const ODD_32: [u32; 12] = [0, 1, 4, 255, 4096, 65532, 65536, 0x7fffffff, 0x80000000, 0xffffffff, 0xfffffffc, 0xffff0000]
+const ODD_F32: [u32; 10] = [0, 0x80000000, 0x3f800000, 0xbf800000, 0x7f800000, 0xff800000, 0x7fc00000, 0xffc12345, 1, 0x7f7fffff]
+const ODD_F64: [u64; 10] = [0, 0x8000000000000000, 0x3ff0000000000000, 0xbff0000000000000, 0x7ff0000000000000, 0xfff0000000000000, 0x7ff8000000000000, 0xfff8000000012345, 1, 0x7fefffffffffffff]
+fn a_number(mut d: Dice, kind: u8) -> u64 { match kind {
+    0 => if d.of(3) == 0 { ODD_32[d.of(12)].to_u64() } else { d.of(60000) }
+    1 => if d.of(2) == 0 { ODD_32[d.of(12)].to_u64() | (ODD_32[d.of(12)].to_u64() << 32) } else { d.of(60000) }
+    2 => if d.of(2) == 0 { ODD_F32[d.of(10)].to_u64() } else { (d.of(2000).to_f32() / 16.0 - 60.0).to_bits().to_u64() }
+    _ => if d.of(2) == 0 { ODD_F64[d.of(10)] } else { (d.of(2000).to_f64() / 16.0 - 60.0).to_bits() }
+} }
+fn little(x: u64, n: u64) -> Vec<u8> { [(x >> (8 * j)).to_u8() for j in 0..n] }
+fn signed(x: i64) -> Vec<u8> {
+    let (o, x): (Vec<u8>, i64) = ([], x)
+    loop {
+        let low = (x & 127).to_u8()
+        x = x >> 7
+        if (x == 0 && low & 64 == 0) || (x == -1 && low & 64 != 0) {
+            o.push(low)
+            return o
+        }
+        o.push(low | 128)
+    }
+}
+struct Twin { d: Dice, numbers: Vec<u64>, plain: Vec<u8> = [], hidden: Vec<u8> = [], stack: Vec<u8> = [] }
+fn Twin.both(mut t: Twin, b: [u8]) {
+    t.plain.push_bytes(b)
+    t.hidden.push_bytes(b)
+}
+fn Twin.known(mut t: Twin, kind: u8) {
+    let i = FIRST[kind.to_u64()] + t.d.of(COUNT[kind.to_u64()].to_u64()).to_u8()
+    let x = t.numbers[i.to_u64()]
+    t.hidden.push_bytes([0x20, i])
+    match kind {
+        0 => { t.plain.push_bytes(with([0x41], signed(x.to_u32().to_i32().to_i64()))) }
+        1 => { t.plain.push_bytes(with([0x42], signed(x.to_i64()))) }
+        2 => { t.plain.push_bytes(with([0x43], little(x, 4))) }
+        _ => { t.plain.push_bytes(with([0x44], little(x, 8))) }
+    }
+    t.stack.push(kind)
+}
+fn Twin.var(mut t: Twin, kind: u8) -> u8 { VARS[kind.to_u64()] + t.d.of(VAR_COUNT[kind.to_u64()].to_u64()).to_u8() }
+fn Twin.get(mut t: Twin, kind: u8) {
+    let v = t.var(kind)
+    t.both([0x20, v])
+    t.stack.push(kind)
+}
+/// A constant or a variable.
+fn Twin.leaf(mut t: Twin, kind: u8) { if t.d.of(2) == 0 { t.known(kind) } else { t.get(kind) } }
+/// The top of the stack, when it lies above `floor`.
+fn Twin.top(t: Twin, floor: u64) -> Option<u8> { if t.stack.len() > floor { .Some(t.stack[t.stack.len() - 1]) } else { .None } }
+fn Twin.take(mut t: Twin) { t.stack.truncate(t.stack.len() - 1) }
+/// Work on two numbers of `kind`, that lie on the stack.
+fn Twin.pair(mut t: Twin, kind: u8) {
+    let two: [u8; 4] = [0x6a, 0x7c, 0x92, 0xa0]
+    let than: [u8; 4] = [0x46, 0x51, 0x5b, 0x61]
+    let k = kind.to_u64()
+    t.take()
+    t.take()
+    if t.d.of(4) == 0 {
+        let op = than[k] + t.d.of(if kind < 2 { 10 } else { 6 }).to_u8()
+        t.both([op])
+        t.stack.push(0)
+        for _i in 0..t.d.of(4) { t.both([0x45]) }
+        return
+    }
+    let op = two[k] + if kind >= 2 { t.d.of(7).to_u8() } else if t.d.of(3) > 0 { t.d.of(2).to_u8() } else { [2u8, 7, 8, 9, 10, 11, 12, 13, 14][t.d.of(9)] }
+    t.both([op])
+    t.stack.push(kind)
+}
+/// An address: a variable, mostly a small one, with up to two numbers added or taken away.
+fn Twin.address(mut t: Twin) {
+    let v = t.var(0)
+    if t.d.of(40) > 0 { t.both([0x20, v, 0x41, 0xff, 0xff, 1, 0x71, 0x21, v]) }
+    let turned = t.d.of(4) == 0
+    if turned { t.small() } else { t.both([0x20, v]) }
+    if turned { t.both([0x20, v, 0x6a]) }
+    for _i in 0..t.d.of(3) {
+        t.small()
+        t.both([if t.d.of(12) == 0 { 0x6b } else { 0x6a }])
+    }
+    t.stack.push(0)
+}
+/// One of the first two numbers, which are small.
+fn Twin.small(mut t: Twin) {
+    let i = t.d.of(2)
+    t.hidden.push_bytes([0x20, i.to_u8()])
+    t.plain.push_bytes(with([0x41], signed(t.numbers[i].to_i64())))
+}
+fn Twin.steps(mut t: Twin, n: u64, deep: u64) {
+    let floor = t.stack.len()
+    for _i in 0..n {
+        let kind = [0u8, 0, 0, 0, 1, 2, 3][t.d.of(7)]
+        match t.d.of(12) {
+            0 | 1 => t.leaf(kind)
+            // The top and one more.
+            2 | 3 | 4 => { if t.top(floor) is .Some(k) { t.leaf(k); t.pair(k) } else { t.leaf(kind) } }
+            5 => { t.leaf(kind); t.leaf(kind); t.pair(kind) }
+            6 => { if t.top(floor) is .Some(k) {
+                let (v, tee) = (t.var(k), t.d.of(2) == 0)
+                t.both([if tee { 0x22 } else { 0x21 }, v])
+                if !tee { t.take() }
+            } }
+            7 | 8 => {
+                t.address()
+                let op = 0x28 + t.d.of(14).to_u8()
+                t.both(with([op, 0], size(if t.d.of(60) == 0 { [65535u64, 0xffffffff][t.d.of(2)] } else { [0u64, 4, 300][t.d.of(3)] })))
+                t.take()
+                t.stack.push(if op == 0x2a { 2 } else if op == 0x2b { 3 } else if op == 0x29 || op >= 0x30 { 1 } else { 0 })
+            }
+            9 => {
+                t.address()
+                t.leaf(kind)
+                let op: u8 = match kind { 0 => [0x36u8, 0x3a, 0x3b][t.d.of(3)], 1 => [0x37u8, 0x3c, 0x3d, 0x3e][t.d.of(4)], 2 => 0x38, _ => 0x39 }
+                t.both(with([op, 0], size([0u64, 4, 300][t.d.of(3)])))
+                t.take()
+                t.take()
+            }
+            10 => { if deep > 0 {
+                // A block that may be left early.
+                t.both([0x02, 0x40])
+                let h = t.stack.len()
+                t.steps(4, deep - 1)
+                t.leaf(0); t.leaf(0); t.pair(0)
+                if t.top(h) != .Some(0) { t.known(0) }
+                t.both([0x0d, 0])
+                t.take()
+                t.steps(4, deep - 1)
+                while t.stack.len() > h { t.both([0x1a]); t.take() }
+                t.both([0x0b])
+            } }
+            _ => { if deep > 0 {
+                t.leaf(0); t.leaf(0); t.pair(0)
+                t.both([0x04, 0x40])
+                t.take()
+                let h = t.stack.len()
+                for part in 0..2u64 {
+                    t.steps(4, deep - 1)
+                    while t.stack.len() > h { t.both([0x1a]); t.take() }
+                    t.both([if part == 0 { 0x05 } else { 0x0b }])
+                }
+            } }
+        }
+    }
+}
+/// Gathers what is left on the stack, and puts all variables into memory.
+fn Twin.close(mut t: Twin) {
+    while t.top(0) is .Some(k) {
+        if k == 2 { t.both([0xbc]) }
+        if k == 3 { t.both([0xbd]) }
+        t.both(if k == 0 || k == 2 { [0x20, 27, 0x41, 31, 0x6c, 0x6a, 0x21, 27] } else { [0x20, 28, 0x42, 31, 0x7e, 0x7c, 0x21, 28] })
+        t.take()
+    }
+    for v in 17..29u8 {
+        t.both(with([0x41, 0, 0x20, v, [0x36u8, 0x37, 0x38, 0x39][KINDS[v.to_u64()].to_u64()], 0], size(v.to_u64() * 8)))
+    }
+}
+/// What came out, without the place in the file; what it cost; and what the memory holds.
+fn ended(body: [u8], numbers: [u64]) -> (str, u64, u64) fails { Fault } {
+    let f = File { middle: MEMORY.to_vec() }
+    let kinds: Vec<u8> = [NAMES[k.to_u64()] for k in KINDS]
+    f.func("f", kinds, [], [], body)
+    let m = f.run()?
+    let fill: Vec<u8> = [(i * 7 + (i >> 8) * 13).to_u8() for i in 0..65536u64]
+    let _ = m.write(0, fill)
+    let args: Vec<Value> = [Value.of([Kind.I32, .I64, .F32, .F64][KINDS[i].to_u64()], numbers[i]) for i in 0..29u64]
+    let s = says(m.start("f", args, 100000))
+    let cut = s.find(" (byte") ?? s.len()
+    (s[0..cut].clone(), m.used(), hash_bytes(m.read(0, 65536) ?? [], 1))
+}
+test "a constant in the file or the same number in a variable: every program ends alike" (seed: u64) {
+    let (done, broken) = (0u64, 0u64)
+    for n in 0..1500u64 {
+        let d = Dice { s: (seed >> 8) + n * 7919 + 1 }
+        for _i in 0..5 { let _ = d.next() }
+        let numbers: Vec<u64> = []
+        for k in KINDS { numbers.push(a_number(mut d, k)) }
+        for i in 0..2u64 { numbers[i] = d.of(9000) }
+        let t = Twin { d, numbers: numbers.clone() }
+        t.steps(6 + n % 20, 2)
+        t.close()
+        let a = ended(t.plain, numbers)?
+        let b = ended(t.hidden, numbers)?
+        let said = if a == b { "" } else { "program $n: ${a.0}, ${a.1} used, but ${b.0}, ${b.1} used" }
+        assert said == ""
+        if a.0 == "done" { done += 1 } else { broken += 1 }
+    }
+    let few = if done > 300 && broken > 50 { "" } else { "$done ended, $broken broke" }
+    assert few == ""
+}

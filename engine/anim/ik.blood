@@ -56,6 +56,13 @@ pub fn bend(r: Rig, mut pose: [Xf], mut world: [Xf], a: u64, goal: math.Vec3, po
     world[a + 1] = world[a].mul(pose[a + 1])
     world[a + 2] = world[a + 1].mul(pose[a + 2])
 }
+/// The pole for `bend` that turns with the limb: `pole` is where the knee points when the limb hangs as it was built, in the space
+/// of the joint that carries it. A pole that stands still lets the knee jump to the other side when the foot goes past it.
+pub fn pole_of(r: Rig, pose: [Xf], world: [Xf], a: u64, goal: math.Vec3, pole: math.Vec3) -> math.Vec3 {
+    let base = if r.parent[a] < 0 { Xf {} } else { world[r.parent[a].to_u64()] }
+    let way = rot(base.q.conjugate(), goal.sub(base.point(pose[a].p)))
+    rot(base.q, rot(math.Quat.from_rotation_arc(r.rest[a + 1].p.add(r.rest[a + 2].p), way), pole))
+}
 /// Puts a hand at a place, turned as `grip` says if given. `side` 0 left, 1 right; needs a humanoid.
 pub fn hand_to(r: Rig, mut pose: [Xf], mut world: [Xf], side: u32, goal: math.Vec3, grip: Option<math.Quat>, weight: f32) {
     let o = side * RIGHT
@@ -155,6 +162,52 @@ pub fn look_at(r: Rig, mut pose: [Xf], mut world: [Xf], goal: math.Vec3, weight:
     }
 }
 
+/// Lays head, neck and chest on a gaze given in angles, radians left and up against the way the body faces: the chest turns by `chest`,
+/// the head looks along `yaw` and `pitch`, the neck goes half the way. For gazes that are led by the eyes; see `look_at` for a point.
+pub fn gaze(r: Rig, mut pose: [Xf], mut world: [Xf], chest: f32, yaw: f32, pitch: f32, weight: f32) {
+    if !r.is_humanoid() || weight <= 0.0 { return }
+    if r.of(CHEST) >= 0 && chest != 0.0 { turn_to(r, mut pose, mut world, r.of(CHEST).to_u64(), math.Quat.from_rotation_y(chest * weight).mul(world[r.of(CHEST).to_u64()].q)) }
+    let head = r.of(HEAD).to_u64()
+    // What the gait does with the head stays by a fifth, or it would float.
+    let goal = mix_q(math.Quat.from_rotation_y(yaw).mul(math.Quat.from_rotation_x(pitch)), world[head].q.mul(r.stand[head].conjugate()), 1.0 - weight * 0.88)
+    if r.of(NECK) >= 0 {
+        let j = r.of(NECK).to_u64()
+        let up = if r.of(CHEST) >= 0 { r.of(CHEST).to_u64() } else { r.of(HIPS).to_u64() }
+        let half = mix_q(world[up].q.mul(r.stand[up].conjugate()), goal, 0.5)
+        turn_to(r, mut pose, mut world, j, mix_q(world[j].q, half.mul(r.stand[j]), weight))
+    }
+    turn_to(r, mut pose, mut world, head, goal.mul(r.stand[head]))
+}
+/// Lays part of another pose over this one: the joints of `mask` as they stand to each other, and the chest as it is turned in the
+/// room, so that a drawn bow points where it was meant to point whatever hips and legs are doing below. `square` is how much of that turn counts.
+pub fn overlay(r: Rig, mut pose: [Xf], mut world: [Xf], other: [Xf], mask: [f32], w: f32, square: f32) {
+    if w <= 0.0 { return }
+    let c = r.of(CHEST)
+    let mine = if c >= 0 { world[c.to_u64()].q } else { math.Quat.IDENTITY }
+    blend_masked(mut pose, other, mask, w)
+    if c >= 0 && mask[c.to_u64()] > 0.0 {
+        let j = c.to_u64()
+        let q = r.at(other, j).q
+        let p = r.parent[j]
+        let up = if p < 0 { Xf {} } else { r.at(pose, p.to_u64()) }
+        pose[j].q = local_rot(up, mix_q(mine, q, w * mask[j] * square))
+    }
+    to_world(r, pose, mut world)
+}
+/// Turns the upper body, by `yaw` to the left and `pitch` up, radians, so that what a pose points forwards points there.
+pub fn aim(r: Rig, mut pose: [Xf], mut world: [Xf], yaw: f32, pitch: f32, weight: f32) {
+    if !r.is_humanoid() || weight <= 0.0 { return }
+    for part in [(SPINE, 0.35f32), (CHEST, 0.65f32)] {
+        if r.of(part.0) < 0 { continue }
+        let j = r.of(part.0).to_u64()
+        // Up and down about the axis across the aim, whatever the body does.
+        let a = weight * part.1
+        let turn = math.Quat.from_rotation_y(yaw * a)
+        let side = rot(math.Quat.from_rotation_y(yaw * weight), math.Vec3.X)
+        turn_to(r, mut pose, mut world, j, math.Quat.from_axis_angle(side, pitch * a).mul(turn).mul(world[j].q))
+    }
+}
+
 @derive(Copy) struct Grip {
     held: bool = false
     /// Where the flat foot stands in the world and the heading it stands with.
@@ -171,10 +224,13 @@ pub fn look_at(r: Rig, mut pose: [Xf], mut world: [Xf], goal: math.Vec3, weight:
     step: f32 = 0.0
     /// The ground it stands on or will land on, and the height it last left: world metres.
     low: f32 = 0.0
+    lowing: f32 = 0.0
     from: f32 = 0.0
     normal: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }
     /// Raised by this much to clear what lies in the way.
     over: f32 = 0.0
+    /// Risen this far on the ball, radians, because the leg behind the body is too short.
+    tip: f32 = 0.0
 }
 /// Plants feet on real ground: holds each one still while the motion says it stands, matches height and slope, and lowers
 /// the hips, never with a jerk, until the lower foot reaches. Keep one per character.
@@ -213,6 +269,8 @@ pub fn look_at(r: Rig, mut pose: [Xf], mut world: [Xf], goal: math.Vec3, weight:
     duty: f32
     /// How much longer the legs are than they must be as a foot lands, in the middle of its stance and as it leaves, metres.
     room: [f32; 3]
+    /// How soon a foot that let go forgets where it stood, per second.
+    let_go: f32 = 13.0
 }
 /// Moves `x` to `goal` without a jerk or a swing past it, `w` times a second.
 fn glide(mut x: f32, mut v: f32, goal: f32, w: f32, dt: f32) {
@@ -266,7 +324,7 @@ fn edge_under(p: math.Vec3, fx: f32, fz: f32, toe: f32, heel: f32, chose: i32, g
     let (h, l) = (ground(p.x + fx * near, p.z + fz * near), ground(p.x + fx * far, p.z + fz * far))
     // A slope would not rise all of it within half a centimetre.
     if (h - l).abs() < (a - b).abs() * 0.7 { return .None }
-    let (up, down) = if a < b { (-std.f32.max(0.7 * toe - near, 0.0), near + heel + 0.3 * toe) } else { (std.f32.max(near - 0.45 * toe, 0.0), near - 1.2 * toe) }
+    let (up, down) = if a < b { (-std.f32.max(0.7 * toe - near, 0.0), near + heel + 0.45 * toe) } else { (std.f32.max(near - 0.45 * toe, 0.0), near - 1.2 * toe) }
     let higher = up.abs() < down.abs() + 0.5 * toe * chose.to_f32()
     .Some((higher, if higher { up } else { down }))
 }
@@ -335,9 +393,11 @@ fn Feet.place(mut f: Feet, r: Rig, mut pose: [Xf], mut world: [Xf], at: Xf, cont
         }
         // A released foot returns to the motion as smoothly as it left the ground.
         if !g.held {
-            glide(mut g.slip.x, mut g.slide.x, g.aim.x, 13.0, dt)
-            glide(mut g.slip.z, mut g.slide.z, g.aim.z, 13.0, dt)
-            glide(mut g.twist, mut g.twirl, 0.0, 13.0, dt)
+            // One that finds the edge of a step just before it lands has to hurry.
+            let quick: f32 = if ahead is .Some(a) && g.chose != 0 { (9.0 / std.f32.max(1.0 - a.air[s], 0.1)).clamp(13.0, 90.0) } else if ahead is .Some(a) { a.let_go } else { 13.0 }
+            glide(mut g.slip.x, mut g.slide.x, g.aim.x, quick, dt)
+            glide(mut g.slip.z, mut g.slide.z, g.aim.z, quick, dt)
+            glide(mut g.twist, mut g.twirl, 0.0, if ahead is .Some(a) { a.let_go } else { 13.0 }, dt)
         }
         g.step = if planted { std.f32.max(g.step - dt / 0.30, 0.0) } else { 0.0 }
         let hop = 0.055 * k * (g.step * std.f32.PI).sin() * (g.step * std.f32.PI).sin()
@@ -366,7 +426,7 @@ fn Feet.place(mut f: Feet, r: Rig, mut pose: [Xf], mut world: [Xf], at: Xf, cont
         let n = aside.cross(along).normalize_or_zero()
         let low = (if edge is .Some(e) { if e.0 { std.f32.max(a, b) } else { std.f32.min(a, b) } } else { std.f32.max(h, (a + b) * 0.5) }).clamp(f.was.y - f.depth, f.was.y + f.depth)
         let quick = if f.fresh { 1.0 } else { 1.0 - (-dt * 20.0).exp() }
-        g.low = lerp(g.low, low, quick)
+        if f.fresh { g.low = low } else { glide(mut g.low, mut g.lowing, low, 34.0, dt) }
         g.normal = mix_v(g.normal, if n.y > 0.5 { n } else { math.Vec3.Y }, quick).normalize_or_zero()
         if f.fresh { g.from = g.low }
         // Through the air it goes along a string from where it stood to where it will stand, drawn tight over what lies between.
@@ -381,7 +441,7 @@ fn Feet.place(mut f: Feet, r: Rig, mut pose: [Xf], mut world: [Xf], at: Xf, cont
         turn[s] = at.q.conjugate().mul(spin)
         f.grip[s] = g
     }
-    f.ride(at, ahead, above, dt)
+    f.ride(at, ahead, above, dt, k)
     f.fresh = false
     // A leg that still cannot reach asks for a little more.
     let up = f.level + f.seam + f.sag - at.p.y
@@ -405,13 +465,56 @@ fn Feet.place(mut f: Feet, r: Rig, mut pose: [Xf], mut world: [Xf], at: Xf, cont
         let o = (s * 8).to_u32()
         let foot = r.of(FOOT + o).to_u64()
         let q = turn[s].mul(world[foot].q)
-        reach(r, mut pose, mut world, r.of(THIGH + o).to_u64(), r.of(SHIN + o).to_u64(), foot, goal[s], math.Vec3.ZERO, 1.0)
+        // A leg that is nearly straight does not show which way its knee bends; the shin does.
+        let shin = r.of(SHIN + o).to_u64()
+        let knee = rot(world[shin].q.mul(r.stand[shin].conjugate()), math.Vec3.NEG_Z)
+        // A leg too short for its foothold behind the body rises on the ball of the foot.
+        if f.grip[s].held || f.grip[s].tip > 0.002 {
+            let sole = r.sole(s)
+            let plain = q.mul(r.world[foot].q.conjugate())
+            let (t, m) = (world[r.of(THIGH + o).to_u64()].p, world[r.of(SHIN + o).to_u64()].p)
+            let full = (t.distance(m) + m.distance(world[foot].p)) * 0.9955
+            let up = tiptoe(t, goal[s], rot(plain, sole.ball.sub(sole.ankle)), rot(plain, math.Vec3.X), full, 0.010 * k)
+            // In the air what is left of it goes on smoothly.
+            up = if f.grip[s].held { up } else { f.grip[s].tip * (-dt * 14.0).exp() }
+            f.grip[s].tip = up
+            if up > 0.0 {
+                let more = math.Quat.from_axis_angle(rot(plain, math.Vec3.X), -up)
+                goal[s] = goal[s].add(rot(plain, sole.ball.sub(sole.ankle))).sub(rot(more, rot(plain, sole.ball.sub(sole.ankle))))
+                let toe = r.of(TOE + o)
+                let flat = if toe >= 0 { turn[s].mul(world[toe.to_u64()].q) } else { q }
+                reach(r, mut pose, mut world, r.of(THIGH + o).to_u64(), shin, foot, goal[s], knee, 1.0)
+                turn_to(r, mut pose, mut world, foot, more.mul(q))
+                if toe >= 0 { turn_to(r, mut pose, mut world, toe.to_u64(), flat) }
+                continue
+            }
+        }
+        f.grip[s].tip = 0.0
+        reach(r, mut pose, mut world, r.of(THIGH + o).to_u64(), shin, foot, goal[s], knee, 1.0)
         turn_to(r, mut pose, mut world, foot, q)
     }
 }
+/// How far a foot has to turn about its ball, radians, for the ankle to come within `full` of the hip joint at `t`. `ball` is seen from the ankle,
+/// `across` points to the right of the foot, `w` is how softly it begins. 0 for a foot that is near enough or stands ahead.
+fn tiptoe(t: math.Vec3, ankle: math.Vec3, ball: math.Vec3, across: math.Vec3, full: f32, w: f32) -> f32 {
+    let over = ankle.distance(t) - full
+    if over <= -w || ball.x * (ankle.x - t.x) + ball.z * (ankle.z - t.z) > 0.0 { return 0.0 }
+    let much = if over >= w { over } else { (over + w) * (over + w) / (4.0 * w) }
+    let (a, h) = (ball.neg(), t.sub(ankle.add(ball)))
+    let side = across.scale(a.dot(across))
+    let e1 = a.sub(side)
+    let e2 = across.neg().cross(e1)
+    let (m, n) = (e1.dot(h), e2.dot(h))
+    let far = ankle.distance(t) - much
+    let want = (a.length_sq() + h.length_sq() - far * far) * 0.5 - side.dot(h)
+    // The nearest it gets is with the foot pointing at the hip; not all the way there.
+    let most = std.f32.max(std.f32.atan2(n, m) - 0.25, 0.0)
+    let up = std.f32.atan2(n, m) - (want / std.f32.max(std.f32.hypot(m, n), 1.0e-5)).clamp(-1.0, 1.0).acos()
+    up.clamp(0.0, std.f32.min(most, 0.6))
+}
 /// The height the body rides at. Walking it goes from foothold to foothold on a curve without corners, straight up a slope
 /// and past whatever lies between two steps, and sinks in time for a step down.
-fn Feet.ride(mut f: Feet, at: Xf, ahead: Option<Ahead>, above: [f32; 2], dt: f32) {
+fn Feet.ride(mut f: Feet, at: Xf, ahead: Option<Ahead>, above: [f32; 2], dt: f32, long: f32) {
     let low = [f.grip[0].low, f.grip[1].low]
     let level = (low[0] + low[1]) * 0.5
     let sag: f32 = 0.0
@@ -427,7 +530,7 @@ fn Feet.ride(mut f: Feet, at: Xf, ahead: Option<Ahead>, above: [f32; 2], dt: f32
             level = 0.5 * (1.0 - t) * (1.0 - t) * f.prior + (0.5 + t * (1.0 - t)) * now + 0.5 * t * t * low[1 - lead]
             for s in 0..2u64 {
                 let p = wrap01(a.phase + s.to_f32() * 0.5) / a.duty
-                for (u, room) in [(0.0f32, a.room[0]), (0.5, a.room[1]), (1.0, a.room[2])] {
+                for (u, room) in [(0.0f32, a.room[0]), (0.5, a.room[1]), (1.0, a.room[2] + 0.015 * long)] {
                     if p >= 1.0 || u >= p { sag = std.f32.min(sag, room + others(u, a.duty) * (low[s] - low[1 - s])) }
                 }
             }

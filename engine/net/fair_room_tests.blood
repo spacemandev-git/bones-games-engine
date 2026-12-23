@@ -1,0 +1,161 @@
+namespace net
+
+// Whether the rules that end a long wait can be turned against somebody honest.
+
+/// Three rooms side by side; the third keeps its inputs from the one with the number `from`.
+fn Party.starve(mut p: Party, frames: u32, from: u64) {
+    let who = p.rooms[from].me
+    for _ in 0..frames {
+        p.now += 16
+        for i in 0..3u64 {
+            p.rooms[i].update(p.now)
+            let input = p.rng.below(32)
+            if i == 2 { for m in mut p.rooms[2].members { if m.uid == who { m.peer.heard = false } } }
+            let _ = p.rooms[i].step(mut p.games[i], TICK, input)
+            p.rooms[i].flush(p.now)
+            for e in std.mem.take(mut p.rooms[i].events) { if e is .Left(name) { p.log.push("$i -$name") } }
+            for k in std.mem.take(mut p.rooms[i].out) { for j in 0..3u64 { if j != i && (k.to == 0 || k.to == j + 1) { p.rooms[j].receive(p.now, i + 1, k.data) } } }
+        }
+    }
+}
+test "who gives another player more than the host, and then nothing, is the one who has to go" {
+    let p = party(3, Weather { latency: 20 }, 3)
+    p.run(60)
+    p.rooms[2].desc.rejoin = false
+    assert p.rooms[0].start(5)
+    p.run(200)
+    let was = p.rooms[0].roll.tick
+    p.starve(2600, 0)
+    assert p.said("0 -p2") && !p.said("0 -p1") && p.rooms[0].roll.confirmed > was + 500
+    assert p.rooms[0].roll.slots[2].now.cut == p.rooms[1].roll.slots[2].now.cut && p.rooms[0].present() == 2
+}
+test "who keeps inputs from one player for a while, again and again, costs them nothing" {
+    let p = party(3, Weather { latency: 20 }, 3)
+    p.run(60)
+    for r in mut p.rooms { r.desc.patience = 3000 }
+    assert p.rooms[0].start(5)
+    p.run(200)
+    for _ in 0..12u32 {
+        p.starve(150, 1)
+        p.run(20)
+    }
+    assert !p.said("0 -p1") && p.rooms[0].slow.is_empty() && p.rooms[0].present() == 3
+}
+test "the lock stays when the host goes, and who was thrown out does not come back in through a relay" {
+    let p = party(3, Weather { latency: 20 }, 3)
+    p.run(60)
+    p.rooms[0].locked = true
+    let bad = p.rooms[2].me
+    p.rooms[0].kick(bad)
+    p.run(60)
+    // The host goes home; the next one never asked for a lock, and has it all the same.
+    p.rooms[0].leave()
+    p.run(2)
+    p.off[0] = true
+    p.off[2] = true
+    p.run(60)
+    assert p.rooms[1].is_host() && p.rooms[1].banned.len() == 1
+    // A new connection and a new token.
+    p.enter(desc("same one"))
+    p.run(130)
+    assert !p.said("1 +same one") && p.said("3 closed The host lets nobody new in.") && p.rooms[1].locked
+}
+test "a room keeps out a number for its whole life, so a relay must not give it to somebody else" {
+    let p = party(3, Weather { latency: 20 }, 3)
+    p.run(60)
+    p.rooms[0].kick(p.rooms[2].me)
+    p.run(60)
+    // What happened when a relay began again and counted from 1. Now it begins anywhere (`first_number` in tools/relay).
+    let e = p.rng.next()
+    p.rooms[2] = Room.join(desc("honest"), "ABC-234", e, p.now)
+    p.run(60)
+    assert p.said("2 closed The host removed you from the room.")
+}
+test "mail is counted from the beginning again for a player who crashed and came back" {
+    let p = party(2, Weather { latency: 20 }, 3)
+    p.enter(RoomDesc { token: 99, ..desc("ann") })
+    p.run(100)
+    let got: [u32; 2] = [0; 2]
+    let sent: u32 = 0
+    for stay in 0..3u64 {
+        let ann = p.rooms.len() - 1
+        for k in 0..6000u32 {
+            assert p.rooms[ann].tell(p.rooms[0].me, 1, [], true) && p.rooms[0].tell(p.rooms[ann].me, 1, [], true)
+        }
+        sent += 6000
+        for _ in 0..1500u32 {
+            got[0] += p.rooms[0].mail.len().to_u32()
+            got[1] += p.rooms[ann].mail.len().to_u32()
+            p.rooms[0].mail.clear()
+            p.rooms[ann].mail.clear()
+            p.run(1)
+        }
+        assert got[0] == sent && got[1] == sent
+        if stay == 2 { break }
+        p.off[ann] = true
+        p.run(5)
+        p.enter(RoomDesc { token: 99, ..desc("ann") })
+        p.run(100)
+    }
+    assert p.rooms[0].mail_lost == 0 && p.rooms[0].present() == 3
+}
+/// The third says that nothing came from the second, or that nothing came at all, and the match goes on or it is they who go.
+test "who lies about what arrived loses nobody else their place" {
+    for all in [false, true] {
+        let p = party(3, Weather { latency: 20 }, 3)
+        p.run(60)
+        for r in mut p.rooms { r.desc.patience = 3000 }
+        p.rooms[2].desc.rejoin = false
+        assert p.rooms[0].start(5)
+        p.run(200)
+        let ann = p.rooms[1].roll.me
+        for _ in 0..900u32 {
+            // What they have is what they say they have.
+            let true_have = p.rooms[2].roll.have[ann]
+            let true_first = p.rooms[2].roll.have[0]
+            p.rooms[2].roll.have[ann] = 100
+            if all { p.rooms[2].roll.have[0] = 100 }
+            p.rooms[2].flush(p.now)
+            for k in std.mem.take(mut p.rooms[2].out) { p.sea.send(p.now, 3, k.to, k.data) }
+            p.rooms[2].roll.have[ann] = true_have
+            p.rooms[2].roll.have[0] = true_first
+            p.run(1)
+        }
+        assert !p.said("0 -p1") && p.rooms[0].roll.confirmed > 700
+    }
+}
+test "under a lock that came from the host before, those who were there come back in, the old host too" {
+    let p = party(0, Weather { latency: 20 }, 3)
+    for k in 0..3u64 { p.enter(RoomDesc { token: 90 + k, ..desc("p$k") }) }
+    p.run(60)
+    p.rooms[0].locked = true
+    p.run(20)
+    p.off[0] = true
+    p.run(600)
+    assert p.rooms[1].is_host() && p.rooms[1].locked
+    // One crashes under the new host, and then the old host wakes up.
+    p.off[2] = true
+    p.enter(RoomDesc { token: 92, ..desc("p2") })
+    p.run(100)
+    assert p.rooms[3].state == .Lobby && p.rooms[3].locked
+    p.off[0] = false
+    p.run(600)
+    assert !p.rooms[0].is_host() && p.rooms[0].state == .Lobby && p.rooms[0].locked && p.rooms[1].present() == 3
+}
+test "nobody opens a room, or shuts it, by speaking to the host in the host's own name" {
+    for on in [false, true] {
+        let p = party(3, Weather { latency: 20 }, 3)
+        p.run(60)
+        p.rooms[0].locked = !on
+        p.run(20)
+        let (key, host) = (p.rooms[2].key, p.rooms[0].me)
+        let l = Link.new(key, host, host, p.now)
+        let _ = l.send(lock_note(on), true)
+        let out: Vec<Vec<u8>> = []
+        l.flush(p.now, 100, mut out)
+        assert out.len() > 0
+        for k in out { p.rooms[0].receive(p.now, 3, k) }
+        p.run(20)
+        assert p.rooms[0].locked != on && p.rooms[1].locked != on
+    }
+}

@@ -1,0 +1,299 @@
+namespace blocks
+
+/// A grid of weights on a block: how texels read it, and how it is best filled.
+struct Grid {
+    w: u64
+    h: u64
+    count: u64
+    /// One weight for each texel.
+    full: bool
+    /// The share of each grid weight (64 texels each) in every texel, and the least-squares inverse of that.
+    up: Vec<f32>
+    down: Vec<f32>
+}
+/// A way to share out the bits of a block.
+@derive(Copy) struct Plan {
+    /// The first 11 bits of the block.
+    head: u64
+    grid: u64
+    planes: u64
+    parts: u64
+    /// Ranges of weights and of endpoints, and how many endpoint numbers there are.
+    range: u64
+    ends: u64
+    values: u64
+    /// Error a texel gets from storing the endpoints, in squares of 1/255.
+    blur: f32
+}
+/// Everything about a size of block that does not depend on its pixels; made once for each picture.
+struct Astc {
+    n: u64
+    /// Vectors of 8 texels in a block.
+    v: u64
+    channels: u64
+    srgb: bool
+    /// Pixels inside the block, as 0 or 1.
+    on: Vec<f32>
+    grids: Vec<Grid>
+    /// Plans for one part, one part with two planes, and two parts, sorted by grid.
+    plans: [Vec<Plan>; 3]
+    /// Which of `PARTS` belongs to this side.
+    parts: u64
+}
+/// The endpoint modes used, by channels: brightness, brightness and alpha, colour, colour and alpha.
+const MODES: [u64; 5] = [0, 0, 4, 8, 12]
+
+/// For each range, the stored number nearest to each of 256 values; of two as near, the lower one. Worked out while compiling, as the tables below.
+const NEAREST: [[u8; 256]; 21] = nearest_stored()
+fn nearest_stored() -> [[u8; 256]; 21] {
+    let o: [[u8; 256]; 21] = [[0; 256]; 21]
+    for r in 4..21u64 {
+        // Numbers by what they stand for, 999 where none does; then the nearest from below and from above.
+        let at: [u32; 256] = [999; 256]
+        for q in 0..LEVELS[r] { at[wide_color(r, q).to_u64()] = q }
+        let below: [u64; 256] = [0; 256]
+        for x in 1..256u64 { below[x] = if at[x] != 999 { x } else { below[x - 1] } }
+        let above: u64 = 255
+        for i in 0..256u64 {
+            let x = 255 - i
+            if at[x] != 999 { above = x }
+            let (down, up) = (x - below[x], above - x)
+            o[r][x] = (if down < up || down == up && at[below[x]] < at[above] { at[below[x]] } else { at[above] }).to_u8()
+        }
+    }
+    o
+}
+/// What those numbers stand for.
+const WORTH: [[u8; 256]; 21] = worth()
+fn worth() -> [[u8; 256]; 21] {
+    let o: [[u8; 256]; 21] = [[0; 256]; 21]
+    for r in 4..21u64 { for x in 0..256u64 { o[r][x] = wide_color(r, NEAREST[r][x].to_u32()).to_u8() } }
+    o
+}
+/// How weights are stored, in order of size, for each range.
+const RANKED: [[u8; 32]; 12] = ranked()
+fn ranked() -> [[u8; 32]; 12] {
+    let o: [[u8; 32]; 12] = [[0; 32]; 12]
+    for r in 0..12u64 {
+        for q in 0..LEVELS[r] {
+            let (x, rank) = (wide_weight(r, q), 0u64)
+            for k in 0..LEVELS[r] { if wide_weight(r, k) < x { rank += 1 } }
+            o[r][rank] = q.to_u8()
+        }
+    }
+    o
+}
+/// What those stand for, as 0 to 1.
+const LEVEL: [[f32; 32]; 12] = ranked_level()
+fn ranked_level() -> [[f32; 32]; 12] {
+    let o: [[f32; 32]; 12] = [[0.0; 32]; 12]
+    for r in 0..12u64 { for i in 0..LEVELS[r].to_u64() { o[r][i] = wide_weight(r, RANKED[r][i].to_u32()).to_f32() / 64.0 } }
+    o
+}
+/// The packed form of five trits, two bits each, and of three quints, three bits each.
+const TRITS: [u8; 1024] = pack_trits()
+fn pack_trits() -> [u8; 1024] {
+    let o: [u8; 1024] = [0; 1024]
+    for t in 0..256u32 { o[trits(255 - t).to_u64()] = (255 - t).to_u8() }
+    o
+}
+const QUINTS: [u8; 512] = pack_quints()
+fn pack_quints() -> [u8; 512] {
+    let o: [u8; 512] = [0; 512]
+    for q in 0..128u32 { o[quints(127 - q).to_u64()] = (127 - q).to_u8() }
+    o
+}
+/// Patterns of two parts that differ, for a side of 4, 6 and 8: the texels of the second part, the number of the pattern, and how many there are.
+struct Parts { masks: [u64; 704], seeds: [u16; 704], count: u64 }
+const PARTS: [Parts; 3] = [find_parts(4), find_parts(6), find_parts(8)]
+fn find_parts(n: u64) -> Parts {
+    let o = Parts { masks: [0; 704], seeds: [0; 704], count: 0 }
+    let all: u64 = if n == 8 { std.u64.MAX } else { (1u64 << (n * n)) - 1 }
+    // A table of patterns met, found by a mix of their bits.
+    let met: [u64; 4096] = [0; 4096]
+    for seed in 0..1024u32 {
+        let m: u64 = 0
+        for i in 0..n * n { m = m | (part_of(seed, (i % n).to_u32(), (i / n).to_u32(), 2, n < 6).to_u64() << i) }
+        if m == 0 || m == all { continue }
+        // A pattern and its opposite count as one.
+        let key = if m & 1 == 0 { m } else { m ^ all }
+        let at = (key ^ (key >> 13) ^ (key >> 29) ^ (key >> 47)) & 4095
+        while met[at] != 0 && met[at] != key { at = (at + 1) & 4095 }
+        if met[at] == key { continue }
+        met[at] = key
+        o.masks[o.count] = m
+        o.seeds[o.count] = seed.to_u16()
+        o.count += 1
+    }
+    o
+}
+/// The first 11 bits of every block whose grid has sides of 2 to 8, by height, then width, then the bits themselves.
+struct Heads { heads: [u16; 2048], count: u64 }
+const HEADS: Heads = sort_heads()
+fn sort_heads() -> Heads {
+    let o = Heads { heads: [0; 2048], count: 0 }
+    let start: [u64; 82] = [0; 82]
+    for pass in 0..2u32 {
+        for head in 0..2048u32 {
+            let .Some(m) = Mode.read(head) else { continue }
+            if m.w > 8 || m.h > 8 { continue }
+            let at = m.h * 9 + m.w
+            if pass == 0 { start[at + 1] += 1 } else {
+                o.heads[start[at]] = head.to_u16()
+                start[at] += 1
+                o.count += 1
+            }
+        }
+        if pass == 0 { for i in 1..82u64 { start[i] += start[i - 1] } }
+    }
+    o
+}
+
+fn Astc.new(n: u64, channels: u64, srgb: bool, fine: bool) -> Astc {
+    let a = Astc { n, v: (n * n + 7) / 8, channels, srgb, on: Vec.filled(64, 0.0f32), grids: [], plans: [[], [], []], parts: n / 2 - 2 }
+    for i in 0..n * n { a.on[i] = 1.0 }
+    a.lay_plans(fine)
+    a
+}
+/// The plans `Quick` looks at, by side of the block (4, 6, 8), channels and group (one part, two planes, two parts): width and height of the grid
+/// and how many values its weights have, as 4 4 16. Chosen one after the other from all plans, each time the one that
+/// took most from the error of blocks of the pictures in `games/blocks_test`.
+const QUICK: [[[[u32; 10]; 3]; 4]; 3] = [
+    [
+        [[4412, 4424, 4432, 0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], [4416, 0, 0, 0, 0, 0, 0, 0, 0, 0]]
+        [[4432, 0, 0, 0, 0, 0, 0, 0, 0, 0], [4232, 4308, 4310, 4312, 2432, 3410, 4405, 4406, 0, 0], [4310, 3410, 4405, 4406, 4408, 4410, 0, 0, 0, 0]]
+        [[4332, 3432, 4410, 4412, 4416, 4420, 4424, 0, 0, 0], [4212, 3310, 4306, 2412, 3405, 3408, 4404, 4405, 0, 0], [4210, 4304, 2410, 3404, 4403, 4404, 4405, 4406, 0, 0]]
+        [[4232, 3332, 2432, 4404, 4408, 4410, 4412, 4416, 0, 0], [3212, 4216, 2312, 4305, 2416, 3404, 3408, 4404, 0, 0], [4208, 4304, 4305, 2408, 3404, 4403, 4404, 4405, 0, 0]]
+    ]
+    [
+        [[6412, 5512, 6508, 4612, 5608, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], [6312, 6406, 4510, 5506, 6504, 6505, 4606, 5604, 5605, 6604]]
+        [[6324, 6410, 6412, 5510, 3620, 3624, 4610, 4612, 5608, 0], [6210, 5306, 5308, 6305, 4406, 5404, 3506, 4504, 2610, 3605], [6308, 5406, 6405, 6406, 4505, 5504, 6504, 2616, 3608, 4605]]
+        [[6310, 6316, 5410, 6408, 5506, 6506, 2632, 4608, 5605, 6604], [6208, 2332, 3310, 4308, 5304, 6304, 4404, 5404, 2608, 4603], [6204, 5304, 6305, 4403, 6404, 2604, 3604, 4603, 6602, 6603]]
+        [[6232, 3332, 5308, 5316, 2432, 6408, 4506, 4508, 4606, 6604], [4208, 5208, 6208, 2312, 3308, 4305, 4405, 4503, 2608, 4602], [6204, 6205, 6305, 3404, 3503, 5502, 5504, 2604, 4602, 4604]]
+    ]
+    [
+        [[6412, 7410, 6508, 7506, 5608, 6606, 4710, 5706, 0, 0], [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], [7405, 5505, 5506, 6504, 6505, 5604, 7603, 4705, 5704, 4804]]
+        [[8312, 7408, 8406, 6508, 7506, 5706, 2832, 3810, 3812, 4806], [5308, 6305, 7304, 4406, 5404, 5405, 4504, 5503, 2805, 2806], [8305, 8306, 7404, 5505, 6504, 4605, 5604, 2810, 3805, 8802]]
+        [[8308, 3432, 5408, 6408, 7406, 5506, 2824, 3808, 5804, 7803], [8205, 2332, 4306, 5306, 6304, 7304, 4405, 5404, 2706, 2806], [6204, 8205, 4304, 5305, 8304, 4405, 5405, 2604, 3804, 7802]]
+        [[5232, 8212, 8308, 3416, 4410, 6408, 4606, 2724, 5803, 6802], [5208, 8205, 2312, 3308, 4305, 4308, 5404, 4503, 2608, 4602], [6204, 8204, 8205, 5308, 3404, 3503, 5504, 4602, 2704, 3804]]
+    ]
+]
+fn quick(n: u64, channels: u64, group: u64, plan: u32) -> bool {
+    for i in 0..10u64 { if QUICK[n / 2 - 2][channels - 1][group][i] == plan { return true } }
+    false
+}
+fn Astc.lay_plans(mut a: Astc, fine: bool) {
+    // Modes of one grid follow each other.
+    let (last, used): (u64, bool) = (0, false)
+    for i in 0..HEADS.count {
+        let head = HEADS.heads[i].to_u32()
+        let .Some(m) = Mode.read(head) else { continue }
+        if m.w > a.n || m.h > a.n { continue }
+        if m.h * 9 + m.w != last {
+            if used { a.grids.push(Grid.new(last % 9, last / 9, a.n)) }
+            last = m.h * 9 + m.w
+            used = false
+        }
+        let (grid, planes): (u64, u64) = (a.grids.len(), if m.dual { 2 } else { 1 })
+        let count = m.w * m.h * planes
+        let size = ise_size(count, m.range)
+        if count > 64 || size < 24 || size > 96 { continue }
+        for parts in 1..3u64 {
+            if m.dual && (parts == 2 || a.channels == 1) { continue }
+            let k: u64 = if parts == 2 { 2 } else { planes - 1 }
+            if !fine && !quick(a.n, a.channels, k, (m.w * 1000 + m.h * 100).to_u32() + LEVELS[m.range]) { continue }
+            let values = a.channels * 2 * parts
+            let taken = size + (if parts == 1 { 17 } else { 29 }) + (if m.dual { 2 } else { 0 })
+            if taken > 128 { continue }
+            let ends = ise_best(values, 128 - taken)
+            if ends == 0 { continue }
+            let known = false
+            for q in a.plans[k] { if q.grid == grid && q.range == m.range { known = true } }
+            if known { continue }
+            let step = 255.0 / (LEVELS[ends] - 1).to_f32()
+            a.plans[k].push(Plan { head: head.to_u64(), grid, planes, parts, range: m.range, ends, values, blur: if ends == 20 { 0.0 } else { step * step * 0.05 * a.channels.to_f32() } })
+            used = true
+        }
+    }
+    if used { a.grids.push(Grid.new(last % 9, last / 9, a.n)) }
+}
+fn Grid.new(w: u64, h: u64, n: u64) -> Grid {
+    let count = w * h
+    let g = Grid { w, h, count, full: w == n && h == n, up: Vec.filled(count * 64, 0.0f32), down: Vec.filled(count * 64, 0.0f32) }
+    let scale = (1024 + n / 2) / (n - 1)
+    // The normal equations, solved by elimination: the matrix is small, and positive once a little is added to its diagonal.
+    let m: Vec<f64> = Vec.filled(count * count, 0.0f64)
+    let r: Vec<f64> = Vec.filled(count * 64, 0.0f64)
+    for i in 0..count { m[i * count + i] = 0.001 }
+    // One past the last texel that a weight or one before it has a share in.
+    let reach: [u64; 64] = [0; 64]
+    for t in 0..n * n {
+        let (gx, gy) = ((scale * (t % n) * (w - 1) + 32) >> 6, (scale * (t / n) * (h - 1) + 32) >> 6)
+        let (fx, fy, k) = (gx & 15, gy & 15, (gx >> 4) + (gy >> 4) * w)
+        let both = (fx * fy + 8) >> 4
+        let share: [(u64, u64); 4] = [(k, 16 + both - fx - fy), (k + 1, fx - both), (k + w, fy - both), (k + w + 1, both)]
+        for (i, s) in share {
+            if s == 0 { continue }
+            let x = s.to_f64() / 16.0
+            g.up[i * 64 + t] = x.to_f32()
+            r[i * 64 + t] = x
+            reach[i] = t + 1
+            for (o, z) in share { if z > 0 { m[i * count + o] = m[i * count + o] + x * (z.to_f64() / 16.0) } }
+        }
+    }
+    for i in 1..count { reach[i] = std.num.max(reach[i], reach[i - 1]) }
+    for i in 0..count {
+        // Weights further away than the row below share no texel with this one: there are only zeros beyond.
+        let (d, far, all) = (1.0 / m[i * count + i], std.num.min(i + w + 2, count), reach[i])
+        for k in i..far { m[i * count + k] = m[i * count + k] * d }
+        for t in 0..all { r[i * 64 + t] = r[i * 64 + t] * d }
+        for o in 0..far {
+            let f = m[o * count + i]
+            if o == i || f == 0.0 { continue }
+            for k in i..far { m[o * count + k] = m[o * count + k] - m[i * count + k] * f }
+            for t in 0..all { r[o * 64 + t] = r[o * 64 + t] - r[i * 64 + t] * f }
+        }
+    }
+    for i in 0..count * 64 { g.down[i] = r[i].to_f32() }
+    g
+}
+
+/// Writes `n` bits of `x` from bit `at` up.
+fn Wide.put(mut w: Wide, at: u64, n: u64, x: u64) {
+    if at >= 64 { w.hi = w.hi | (x << (at - 64)) } else {
+        w.lo = w.lo | (x << at)
+        if at + n > 64 { w.hi = w.hi | (x >> (64 - at)) }
+    }
+}
+/// Writes `count` numbers of a range from bit `at` up.
+fn ise_write(mut w: Wide, at: u64, v: [u8], count: u64, range: u64) {
+    let n = BITS[range].to_u64()
+    let p = at
+    if BASE[range] == 0 {
+        for i in 0..count {
+            w.put(p, n, v[i].to_u64())
+            p += n
+        }
+        return
+    }
+    let (three, low) = (BASE[range] == 3, (1u64 << n) - 1)
+    let len: u64 = if three { 5 } else { 3 }
+    let parts: [u64; 5] = if three { [2, 2, 1, 2, 1] } else { [3, 2, 2, 0, 0] }
+    let end = at + ise_size(count, range)
+    let i: u64 = 0
+    while i < count {
+        let digits: u64 = 0
+        for k in 0..len { if i + k < count { digits = digits | ((v[i + k].to_u64() >> n) << (k * (if three { 2 } else { 3 }))) } }
+        let packed = (if three { TRITS[digits] } else { QUINTS[digits] }).to_u64()
+        for k in 0..len {
+            // Past the last number only zeros would follow, and they are not stored.
+            if p >= end { break }
+            if i + k < count { w.put(p, n, v[i + k].to_u64() & low) }
+            p += n
+            w.put(p, parts[k], packed & ((1u64 << parts[k]) - 1))
+            packed = packed >> parts[k]
+            p += parts[k]
+        }
+        i += len
+    }
+}

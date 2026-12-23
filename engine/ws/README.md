@@ -41,7 +41,7 @@ if c.state() == .Open { let _ = c.send(data) }
 - IPv6 on the server's side. The client takes both.
 - Many UDP packets in one call to the system. Tried with Linux's `sendmmsg` and `recvmmsg`, 64 at a time over loopback, load average 50 to 60: 1,046 ns
   a packet instead of 1,078 to send, 174 instead of 179 to receive. The system's work for each packet is what costs, so they go out one by one on several threads.
-- Windows compiles and is untried, macOS as well.
+- Windows compiles and is untried. macOS passes all tests here and carried 300 players of `realm`; how it does with thousands nobody has measured. There one thread sends all datagrams, because the system refuses the others while one sends through the same socket.
 
 ## Limits
 Each has a test that reaches it: `hostile_tests.blood`, `socket_tests.blood`, `rfc_tests.blood`, and `tools/test/relay.mjs` for the last. The names are fields of `ServerDesc`.
@@ -49,6 +49,7 @@ Each has a test that reaches it: `hostile_tests.blood`, `socket_tests.blood`, `r
 | What strangers can make grow | Default | Beyond it |
 |---|---|---|
 | connections in all | `connections` 4,096, at most 1,048,576 | hung up on, counted in `full` |
+| who may connect at all | `allow`, empty: everybody | hung up on before anything is read, counted in `foreign`; they take nobody's place |
 | connections from one address | `per_address` 32 | hung up on (behind a proxy: 429), counted in `crowded` |
 | connections that have not finished their greeting | `greeting` 1,024 | the oldest of them has to go |
 | time to greet; length of the request | `greet_ms` 5 s; 8 KB | hung up on; 431 |
