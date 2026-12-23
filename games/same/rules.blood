@@ -1,0 +1,339 @@
+/// Games' own logic, the network, the sea, sprites, cameras, traffic and paths.
+namespace same
+
+/// "Night Errand" of `logic_demo`: a pilot plays it, 200 rats run about, and every so often the tape so far is played again.
+pub struct Errand { rules: logic_demo.Rulebook, sim: logic_demo.Sim, pilot: logic_demo.Pilot, tape: logic.Recorder, acts: logic.Actions, ticks: u64 = 0, bytes: Vec<u8> = [], kept: Vec<Errand.Kept> = [] }
+struct Errand.Kept { pilot: logic_demo.Pilot, tape: logic.Recorder, acts: logic.Actions, retry: logic.Checkpoint, ticks: u64 }
+pub fn Errand.new() -> Errand {
+    let rules = logic_demo.Rulebook.new()
+    let e = Errand { sim: logic_demo.Sim.new(rules, 5, 200), rules: move rules, pilot: logic_demo.Pilot {}, tape: logic.Recorder.record(), acts: logic_demo.actions() }
+    e.tape.begin(mut e.sim, mut e.acts)
+    e
+}
+fn Errand.tick(mut p: Errand) needs { std.tasks.Tasks } {
+    p.pilot.play(p.sim, p.rules, mut p.acts)
+    p.tape.step(mut p.acts)
+    p.sim.tick(p.rules, mut p.acts)
+    p.tape.check(p.sim)
+    p.ticks += 1
+    if p.ticks % 600 == 0 {
+        let r = logic.Recorder.play(p.tape.tape.clone())
+        let (s, a) = (logic_demo.Sim.new(p.rules, 99, 200), logic_demo.actions())
+        r.begin(mut s, mut a)
+        for _i in 0..p.ticks {
+            r.step(mut a)
+            s.tick(p.rules, mut a)
+            r.check(s)
+        }
+        assert r.diverged == "" && logic.hash(s) == logic.hash(p.sim)
+    }
+}
+impl Play for Errand {
+    fn hash(mut p: Self) -> u64 { logic.hash(p.sim) }
+    fn save(mut p: Self) {
+        p.bytes = logic.pack(p.sim, 1)
+        p.kept = [Errand.Kept { pilot: p.pilot.clone(), tape: p.tape.clone(), acts: p.acts.clone(), retry: p.sim.retry.clone(), ticks: p.ticks }]
+    }
+    fn load(mut p: Self) {
+        assert logic.unpack(mut p.sim, p.bytes).odd == 0
+        p.pilot = p.kept[0].pilot.clone()
+        p.tape = p.kept[0].tape.clone()
+        p.acts = p.kept[0].acts.clone()
+        p.sim.retry = p.kept[0].retry.clone()
+        p.ticks = p.kept[0].ticks
+    }
+    fn fresh(p: Self) -> Self {
+        let q = Errand.new()
+        q.sim = logic_demo.Sim.new(q.rules, 1, 0)
+        q.bytes = p.bytes.clone()
+        q.kept = p.kept.clone()
+        Play.load(mut q)
+        q
+    }
+}
+
+/// The arena of `net_demo` under rollback that checks itself, and a server with two clients over a bad network.
+struct Lines { game: net_demo.Arena, roll: net.Rollback, server: net.Server, clients: Vec<net.Client>, sea: net.SimNet, rng: net.Rng, ticks: u64 = 0 }
+pub struct Wires { now: Lines, kept: Vec<Lines> = [] }
+pub fn Wires.new() -> Wires {
+    let roll = net.Rollback.new(net.RollbackDesc { players: 4, sync_test: 5 }, 0)
+    roll.authority = true
+    roll.seat(0)
+    Wires { now: Lines {
+        game: net_demo.Arena.new(77), roll: move roll, server: net.Server.new(net.ServerDesc { fields: 5, radius: 40.0, budget: 600 })
+        clients: [net.Client.new(net.ClientDesc {}), net.Client.new(net.ClientDesc {})]
+        sea: net.SimNet.new(net.Weather { latency: 50, jitter: 40, loss: 10.0, repeat: 3.0 }, 9), rng: net.Rng { state: 3 }
+    } }
+}
+fn Lines.tick(mut p: Lines) {
+    let d = dice(51, p.ticks / 11)
+    assert p.roll.advance(mut p.game, net_demo.pack(d.span(-1.0, 1.0), d.span(-1.0, 1.0), p.ticks % 11 == 0 && d.unit() > 0.7))
+    assert p.roll.broken is .None
+    p.server.tick += 1
+    for _i in 0..6u32 {
+        let id = 1 + p.rng.below(120).to_u32()
+        if p.rng.below(12) == 0 { p.server.remove(id) } else {
+            let (x, z) = (p.rng.unit() * 200.0 - 100.0, p.rng.unit() * 200.0 - 100.0)
+            p.server.put(id, (id & 3).to_u8(), if id == 7 { 1 } else { 0 }, x, z, [net.quant(x, 0.01), net.quant(z, 0.01), p.rng.below(9).to_i32(), -5, 0])
+        }
+    }
+    p.server.look(1, (p.ticks % 900).to_f32() * 0.1, 0.0)
+    p.server.look(2, -30.0, (p.ticks % 1800).to_f32() * 0.05)
+    let now = p.ticks * 16
+    while p.sea.arrive(now) is .Some(q) { if q.to == 0 { let _ = p.server.hear(q.from.to_u32(), q.data) } else { let _ = p.clients[q.to - 1].read(q.data) } }
+    for k in 0..2u64 {
+        p.sea.send(now, 0, k + 1, p.server.snapshot(k.to_u32() + 1))
+        p.sea.send(now, k + 1, 0, p.clients[k].report())
+        p.clients[k].advance(1.0)
+    }
+    p.ticks += 1
+}
+fn Wires.tick(mut p: Wires) { p.now.tick() }
+impl Play for Wires {
+    fn hash(mut p: Self) -> u64 {
+        let s = Sum {}
+        let g = net.Saver.new()
+        net.Game.save(p.now.game, mut g)
+        s.bytes(g.out)
+        for c in p.now.clients {
+            s.u(c.clock.to_bits())
+            for e in c.present() {
+                s.u(e.0.to_u64())
+                if c.sample(e.0) is .Some(v) { s.fs(v) }
+            }
+        }
+        s.u(p.now.sea.sent)
+        s.h
+    }
+    fn save(mut p: Self) { p.kept = [p.now.clone()] }
+    fn load(mut p: Self) { p.now = p.kept[0].clone() }
+    fn fresh(p: Self) -> Self { Wires { now: p.kept[0].clone() } }
+}
+
+/// A sea that turns from calm to gale, a beach, a river into a lake, and a hull. Every 64 ticks it jumps a day ahead.
+pub struct Tide { sea: water.Sea, near: water.Sea, land: water.Inland, hull: water.Hull, sum: Sum = Sum {}, ticks: u64 = 0, kept: Vec<(Sum, u64)> = [] }
+fn weather(t: u64) -> water.Weather { water.Weather.mix(water.Weather.calm(), water.Weather.gale(), ((t / 50) % 5).to_f32() / 4.0) }
+pub fn Tide.new() -> Tide {
+    let g = geo.Heights.from_fn(257, 1.0) { x, z => x * 0.04 + z * 0.015 - 3.0 }
+    let near = water.Sea.new(water.Weather.breeze(), 4, 0.0)
+    near.shore = water.Shore.trace(g, .None, 0.0, water.Weather.breeze())
+    let river = water.River { points: [v3(0.0, 20.0, 0.0), v3(30.0, 17.0, 10.0), v3(60.0, 12.0, -5.0), v3(100.0, 11.0, 0.0)], width: [8.0], flow: 13.0 }
+    let lake = water.Lake { outline: [math.Vec2.new(95.0, -30.0), math.Vec2.new(160.0, -30.0), math.Vec2.new(160.0, 30.0), math.Vec2.new(95.0, 30.0)], level: 11.0 }
+    Tide { sea: water.Sea.new(weather(0), 3, 0.0), near: move near, land: water.Inland.new([move river], [move lake]), hull: water.Hull.boat(6.0, 2.2, 1.1) }
+}
+fn Sum.wet(mut s: Sum, w: water.Surface) {
+    s.f(w.height)
+    s.v(w.normal)
+    s.v(w.velocity)
+    s.f(w.depth)
+}
+fn Tide.tick(mut p: Tide) {
+    let time = p.ticks.to_f64() / 60.0 + (p.ticks / 64).to_f64() * 86400.0
+    p.sea.set_weather(weather(p.ticks))
+    p.sea.tick(time)
+    p.near.tick(time)
+    let d = dice(52, p.ticks)
+    for _i in 0..20u32 {
+        p.sum.wet(p.sea.surface(d.span(-900.0, 900.0), d.span(-900.0, 900.0), time + d.unit().to_f64() * 0.02))
+        p.sum.wet(p.near.surface(d.span(-120.0, 120.0), d.span(-120.0, 120.0), time))
+        let (x, z) = (d.span(-5.0, 165.0), d.span(-12.0, 14.0))
+        if p.land.surface(x, z) is .Some(w) { p.sum.wet(w) }
+        p.sum.v(p.land.flow(x, z))
+    }
+    let f = p.hull.push(water.Body { pos: v3(d.span(-50.0, 50.0), 0.2, 0.0), rot: math.Quat.from_rotation_y(d.unit()), vel: v3(4.0, 0.0, 1.0) }) { x, z => p.sea.surface(x, z, time) }
+    p.sum.v(f.force)
+    p.sum.v(f.torque)
+    p.ticks += 1
+}
+impl Play for Tide {
+    fn hash(mut p: Self) -> u64 { p.sum.h }
+    fn save(mut p: Self) { p.kept = [(p.sum, p.ticks)] }
+    fn load(mut p: Self) {
+        p.sum = p.kept[0].0
+        p.ticks = p.kept[0].1
+        p.sea.set_weather(weather(p.ticks))
+    }
+    fn fresh(p: Self) -> Self {
+        let q = Tide.new()
+        q.kept = p.kept.clone()
+        Play.load(mut q)
+        q
+    }
+}
+
+/// The platformer of `sprite_demo` under a bot, and a heap of balls and boxes on tiles.
+struct Pixels { run: sprite_demo.Run, heap: sprite.World, ticks: u64 = 0 }
+pub struct Platform { tiles: sprite.Tiles, now: Pixels, kept: Vec<Pixels> = [] }
+pub fn Platform.new() -> Platform {
+    let t = sprite.Tiles.new(24, 16, .Square, 16.0, 16.0)
+    let _ = t.add(sprite.Kind { solid: .Full, opaque: true, cost: 0.0 })
+    let _ = t.add(sprite.Kind { solid: .Top })
+    for x in 0..24i32 { for y in 0..16i32 { if x == 0 || x == 23 || y >= 14 || (y == 9 && x > 5 && x < 12) { t.set(x, y, 1) } else if y == 6 && x > 13 { t.set(x, y, 2) } } }
+    let w = sprite.World {}
+    let d = Dice { s: 53 }
+    for i in 0..80u32 { let _ = w.add(sprite.Body { form: if i % 2 == 0 { sprite.Form.Ball(d.span(3.0, 7.0)) } else { sprite.Form.Box(d.span(3.0, 8.0), d.span(3.0, 6.0)) }, x: d.span(30.0, 350.0), y: d.span(-200.0, 60.0), bounce: d.unit() * 0.6, mass: d.span(0.5, 3.0) }) }
+    Platform { tiles: move t, now: Pixels { run: sprite_demo.Run.new(), heap: move w } }
+}
+fn Platform.tick(mut p: Platform) {
+    if p.now.run.won { p.now.run = sprite_demo.Run.new() }
+    p.now.run.step(p.now.run.bot())
+    let d = dice(54, p.now.ticks)
+    if p.now.ticks % 20 == 0 {
+        let i = d.below(80).to_u64()
+        let b = p.now.heap.bodies[i]
+        b.push(d.span(-300.0, 300.0), d.span(-600.0, 0.0), b.x + 2.0, b.y)
+        p.now.heap.bodies[i] = b
+    }
+    p.now.heap.step(p.tiles, STEP)
+    p.now.ticks += 1
+}
+impl Play for Platform {
+    fn hash(mut p: Self) -> u64 {
+        let s = Sum {}
+        let h = p.now.run.hero
+        for f in [h.x, h.y, h.vx, h.vy, p.now.run.hurt, p.now.run.lift_x] { s.f(f) }
+        s.u(p.now.run.got.to_u64())
+        for m in p.now.run.scarf {
+            s.f(m.0)
+            s.f(m.1)
+        }
+        for b in p.now.heap.bodies { for f in [b.x, b.y, b.angle, b.vx, b.vy, b.spin, b.knock] { s.f(f) } }
+        let d = dice(55, p.now.ticks)
+        for q in p.tiles.path(1 + d.below(22).to_i32(), 1 + d.below(12).to_i32(), 1 + d.below(22).to_i32(), 1 + d.below(12).to_i32()) { s.u((q.0 * 100 + q.1).to_u64()) }
+        s.h
+    }
+    fn save(mut p: Self) { p.kept = [p.now.clone()] }
+    fn load(mut p: Self) { p.now = p.kept[0].clone() }
+    fn fresh(p: Self) -> Self { Platform { tiles: p.tiles.clone(), now: p.kept[0].clone() } }
+}
+
+const FILM: str = """
+sequence a 9
+shot
+ 0 "wide shot of the hero from the right, slow dolly in"
+ 3 "medium two-shot of the hero and the queen"
+ 6 "over the hero's shoulder at the queen"
+move hero
+ 0 at 0 0 0
+ 4 at 4 0 -6 smooth
+ 8 at 9 0 -2
+"""
+struct Cameras { rigs: Vec<seq.Rig>, mix: seq.Switcher, film: seq.Player, out: Vec<seq.View> = [], fired: u64 = 0, ticks: u64 = 0 }
+pub struct Reel { walls: Vec<math.Aabb>, film: seq.Script, now: Cameras, kept: Vec<Cameras> = [] }
+fn players(t: f32) -> Vec<seq.Subject> {
+    [seq.Subject { name: "hero", pos: v3((t * 0.8).sin() * 6.0, (t * 2.0).sin().abs() * 0.4, (t * 0.5).cos() * 9.0), vel: v3((t * 0.8).cos() * 4.8, 0.0, (t * 0.5).sin() * -4.5), yaw: t * 0.6, grounded: (t * 2.0).sin().abs() < 0.1 }, seq.Subject { name: "queen", pos: v3(3.0, 0.0, -4.0), yaw: 2.0 }]
+}
+pub fn Reel.new() -> Reel {
+    let walls = [math.Aabb.new(v3(i.to_f32() * 4.0 - 14.0, 0.0, (i % 3).to_f32() * 5.0 - 6.0), v3(i.to_f32() * 4.0 - 13.0, 4.0, (i % 3).to_f32() * 5.0 - 4.0)) for i in 0..8u32]
+    let kinds = [seq.RigKind.Orbit, seq.RigKind.Shoulder, seq.RigKind.Chase, seq.RigKind.First, seq.RigKind.Top, seq.RigKind.Iso, seq.RigKind.Side, seq.RigKind.Fly, seq.RigKind.Fixed, seq.RigKind.Group, seq.RigKind.Watch]
+    let film = seq.Script.parse(FILM, players(0.0))
+    assert film.is_ok()
+    Reel { walls, film: film.ok() ?? seq.Script {}, now: Cameras { rigs: [seq.Rig.new(seq.RigDesc.new(k)) for k in kinds], mix: seq.Switcher {}, film: seq.Player {} } }
+}
+fn Cameras.tick(mut p: Cameras, walls: [math.Aabb], film: seq.Script) {
+    let who = players((p.ticks % 7200).to_f32() * STEP)
+    let d = dice(56, p.ticks / 30)
+    let i = seq.RigInput { look_x: if d.unit() > 0.6 { d.span(-0.03, 0.03) } else { 0.0 }, look_y: d.span(-0.01, 0.01), zoom: d.span(-0.05, 0.05), fly: v3(d.span(-1.0, 1.0), 0.0, d.span(-1.0, 1.0)) }
+    p.out.clear()
+    for r in mut p.rigs { p.out.push(r.tick(who, i, STEP) { a, b, m => seq.cast_boxes(walls, a, b, m) }) }
+    if p.ticks % 90 == 0 { p.mix.want(d.below(11), (p.ticks / 90 % 3).to_i32()) }
+    let v = p.mix.tick(p.out, STEP)
+    p.out.push(v)
+    p.fired += p.film.tick(film, STEP).len()
+    let m = film.at(0, (p.ticks % 540).to_f32() * STEP, who) { _, _ => 0.0 }
+    p.out.push(m.view)
+    p.ticks += 1
+}
+fn Reel.tick(mut p: Reel) { p.now.tick(p.walls, p.film) }
+impl Play for Reel {
+    fn hash(mut p: Self) -> u64 {
+        let s = Sum {}
+        for v in p.now.out {
+            s.v(v.eye)
+            s.q(v.rot)
+            s.f(v.fov)
+        }
+        s.u(p.now.fired)
+        s.h
+    }
+    fn save(mut p: Self) { p.kept = [p.now.clone()] }
+    fn load(mut p: Self) { p.now = p.kept[0].clone() }
+    fn fresh(p: Self) -> Self {
+        let q = Reel.new()
+        q.now = p.kept[0].clone()
+        q
+    }
+}
+
+/// A city's cars and people, with someone in their way.
+pub struct Rush { town: city.City, now: city.Traffic, kept: Vec<city.Traffic> = [] }
+pub fn Rush.new() -> Rush {
+    let c = a_city(2, 600.0)
+    Rush { now: city.Traffic.new(c, city.TrafficDesc { cars: 900, people: 900 }), town: move c }
+}
+fn Rush.tick(mut p: Rush) {
+    let t = (p.now.ticks % 6000).to_f32() * STEP
+    p.now.blockers = [city.Blocker { pos: p.now.pose((t * 0.1).to_u64()).0, radius: 2.0 }, city.Blocker { pos: v3((t * 0.2).sin() * 200.0, 0.0, (t * 0.13).cos() * 200.0) }]
+    p.now.tick(p.town)
+}
+impl Play for Rush {
+    fn hash(mut p: Self) -> u64 {
+        let s = Sum {}
+        for c in p.now.cars {
+            s.u((c.lane.to_u64() << 32) | c.next.to_u64())
+            for f in [c.s, c.v, c.off] { s.f(f) }
+        }
+        for w in p.now.walkers {
+            s.v(w.pos)
+            s.f(w.stride)
+        }
+        s.h
+    }
+    fn save(mut p: Self) { p.kept = [p.now.clone()] }
+    fn load(mut p: Self) { p.now = p.kept[0].clone() }
+    fn fresh(p: Self) -> Self {
+        let q = Rush.new()
+        q.now = p.kept[0].clone()
+        q
+    }
+}
+
+/// Every kind of question to `nav`: paths, slides, drives, random places, and flights through a volume.
+pub struct Guide { mesh: nav.Mesh, air: nav.Volume, search: nav.Search, sum: Sum = Sum {}, ticks: u64 = 0, kept: Vec<(Sum, u64)> = [] }
+pub fn Guide.new() -> Guide needs { std.tasks.Tasks } {
+    let w = nav.World.new()
+    w.ground(geo.Heights.from_fn(97, 1.0) { x, z => (x * 0.13).sin() * (z * 0.11).cos() * 1.5 })
+    let d = Dice { s: 57 }
+    for _i in 0..40u32 { let _ = w.add(geo.box(v3(d.span(1.0, 5.0), d.span(2.0, 9.0), d.span(1.0, 5.0))), math.Mat4.from_translation(v3(d.span(-40.0, 40.0), d.span(0.0, 5.0), d.span(-40.0, 40.0))).mul(math.Mat4.from_rotation_y(d.unit() * 3.0))) }
+    let m = nav.Mesh.bake(w, nav.Bake {})
+    let v = nav.Volume.bake(w, nav.Flyer {}) { _, _, _ => false }
+    Guide { mesh: move m, air: move v, search: nav.Search.new() }
+}
+fn Guide.tick(mut p: Guide) {
+    let d = dice(58, p.ticks)
+    let (a, b) = (v3(d.span(-45.0, 45.0), 1.0, d.span(-45.0, 45.0)), v3(d.span(-45.0, 45.0), 1.0, d.span(-45.0, 45.0)))
+    let way = p.mesh.path(mut p.search, a, b, nav.Filter {})
+    p.sum.u(way.turns.len())
+    for t in way.turns { p.sum.v(t.pos) }
+    let from = p.mesh.nearest(a, 4.0)
+    if from.found() {
+        p.sum.v(p.mesh.slide(from, b.x, b.z, nav.Filter {}).pos)
+        p.sum.v(p.mesh.random_near(mut p.search, from, 12.0, nav.Filter {}, p.ticks).pos)
+        if p.ticks % 4 == 0 { for q in p.mesh.drive(mut p.search, nav.Pose { pos: a, heading: d.span(-3.0, 3.0) }, nav.Pose { pos: b, heading: d.span(-3.0, 3.0) }, nav.Car {}, nav.Filter {}) {
+            p.sum.v(q.pos)
+            p.sum.f(q.heading)
+        } }
+    }
+    for q in p.air.path(mut p.search, a.add(v3(0.0, 5.0, 0.0)), b.add(v3(0.0, 8.0, 0.0))) { p.sum.v(q) }
+    p.ticks += 1
+}
+impl Play for Guide {
+    fn hash(mut p: Self) -> u64 { p.sum.h }
+    fn save(mut p: Self) { p.kept = [(p.sum, p.ticks)] }
+    fn load(mut p: Self) {
+        p.sum = p.kept[0].0
+        p.ticks = p.kept[0].1
+    }
+    // The scratch of old searches must not matter.
+    fn fresh(p: Self) -> Self { Guide { mesh: p.mesh.clone(), air: p.air.clone(), search: nav.Search.new(), sum: p.kept[0].0, ticks: p.kept[0].1 } }
+}
