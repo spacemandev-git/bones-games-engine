@@ -61,9 +61,10 @@ if !g.agent.drawing() { return g.app.end() }           before drawing: the teste
 g.frame.begin(…, g.agent.view(cam), …)                 lets tools move the camera
 g.agent.zone_start("ai") … g.agent.zone_end(); g.agent.count(c)      what the profiler shows
 ```
-A goal without a place can offer `probe("key distance", d)`: the tester then searches for input that makes it smaller.
+A goal without a place can offer `probe("key distance", d)`: the tester then searches for input that makes it smaller. With a place too, as for a wave of enemies, it goes there and keeps hitting while the number falls.
 
 ## Reading a playtest
 `FAIL` lists each finding with its time, a hint, a picture and an input file. Replay it with the printed `bones play … --script FILE --frame N`, before and after your fix.
-The tester relies on determinism (fixed ticks, seeded randomness); it checks that first. It walks and jumps on the ground plane: puzzles, menus and combat need your own `--play "…"`, which it plays first.
+The tester relies on determinism (fixed ticks, seeded randomness); it checks that first. It walks, jumps and strikes on the ground plane: puzzles and menus need your own `--play "…"`, which it plays first.
+`bones playtest NAME --web` then repeats every control, on the real keyboard, and the best run in the browser build, and reports the first state that differs, page errors and GPU errors.
 Everything stays local: games listen on a private socket with a one-time token, tools only read inside the workspace and write under `build/` (and `games/NEW`).

@@ -10,6 +10,7 @@ import { items, search, signature } from '../docs.mjs'
 import { shorten, create, kinds } from '../build.mjs'
 import { digest, report, regressions, saveBaseline, trace } from '../profile.mjs'
 import { checked } from '../ops.mjs'
+import { difference } from '../browser.mjs'
 
 const no = (f, re) => assert.throws(f, e => { assert.ok(e.refusal, `not a refusal: ${e.stack}`); assert.match(e.message, re); return true })
 
@@ -24,6 +25,13 @@ test('input text compiles to frames', () => {
 test('bad input says what is wrong', () => {
   no(() => compile('hold Q9 1s'), /"Q9" is not a key/); no(() => compile('dance'), /"dance" is not a step[\s\S]*hold W 2s/); no(() => compile('hold W soon'), /"soon" is not a time/)
   no(() => compile('look north 3'), /look left 90/); no(() => compile('3x(press E'), /not closed/); no(() => compile('type "x'), /quote/); no(() => compile('99999x(press E)'), /repeats/); no(() => compile('wait 9999999s'), /30 minutes/); no(() => compile('100x(100x(100x(press E)))'), /100000 events|30 minutes/)
+})
+test('gamepad words become pad events', () => {
+  const show = t => compile(t).events.map(e => [e.t, e.kind, e.code, e.x]); assert.deepEqual(show('pad A 0.5s'), [[0, EV.pad, 0, 1], [30, EV.pad, 0, 0]]); assert.deepEqual(show('pad down L1, wait 1s, pad up L1'), [[0, EV.pad, 9, 1], [60, EV.pad, 9, 0]])
+  assert.deepEqual(show('stick left 0,1 1s').filter(e => e[3]), [[0, EV.axis, 1, -1]], 'ahead is up'); assert.deepEqual(show('pad2 A 0.5s')[0], [0, EV.pad, 256, 1]); no(() => compile('pad Q 1s'), /"Q"/)
+})
+test('a browser and a native state are compared by meaning', () => {
+  const s = { player: [0, 1, 2, 0], values: { coins: 1 }, notes: {}, markers: { gate: [1, 2, 3, ''] }, cues: { gate: [1, 60, 0.2] } }; assert.equal(difference({ ...s, cues: { gate: [1, 60, 0.4] }, notes: { extra: 'x' } }, s), null); assert.equal(difference({ ...s, values: { coins: 2 } }, s), 'the value "coins" is 2 in the browser and 1 natively')
 })
 test('scripts survive the trip through a file', () => {
   const a = compile('hold W 1s, look up 10, press E'), b = fromFile(toFile(a.events, 'note\nmore')); assert.equal(b.events.length, a.events.length); assert.ok(isFile(toFile(a.events))); assert.ok(!isFile('hold W 1s')); assert.equal(b.frames, a.frames - 1)
