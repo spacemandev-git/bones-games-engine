@@ -20,6 +20,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `gfx.Baked` loads a saved probe volume once and lights static and moving objects. Brightness is adjustable and direct lights and shadows stay live.
 - `gi.Gi.bake` saves one to four cascades after a native render. `gi_demo` can bake a room and play it back with or without the wandering lamp.
 - Scenes can attach a baked volume with `sky bake=room.bgi`, tune its strength with `bounce`, and set sun width, roof darkening, ambient occlusion and its radius. The scene viewer can bake static geometry and lamps.
+- `tools/bones scene bake` and MCP `scene` save a native probe bake for a chosen centre, spacing and number of cascades. A failed bake leaves the previous file intact.
 
 ### Changed
 - On the web, synchronous `rhi.read_now` and `read_pixels` return zero-filled buffers. Use `read_start` and `read_done` across frames to read GPU data.

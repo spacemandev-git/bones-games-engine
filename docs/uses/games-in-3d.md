@@ -102,6 +102,25 @@ The tester (`tools/bones playtest`) plays the first player and goes for the goal
 
 Without `--kind` you get the bare starter: a landscape and a walking hero. To understand every line of a game instead, follow [Your first game](../FIRST_GAME.md).
 
+## Lighting a room
+
+Put `sun width=3 contact=0.3` on a lighting entity for soft shadows and fine detail where objects touch. Use `light rect size=2,0.4 aim=0,-1,0 up=0,0,1` for a panel, `light spot angle=30 inner=18` for a flashlight. For a low-cost interior try `sky roofs=0.9 ao=0.9 ao_radius=0.6`. The width is in degrees and the shadow and occlusion distances are in metres.
+
+**Bake indirect light** when the walls, sun and fixed lamps are in place. Here is a native bake around the temple entrance in the first-person starter. It leaves the original game untouched.
+
+```sh
+tools/bones scene bake start_first --center 0,1.6,8 --save build/ruin.bgi
+```
+```
+baked static instances 154, static lights 1, centre 0.0,1.6,8.0 in 6918 ms
+cascades 2 at 0.75 m, at least 18 updates per probe, 12582976 bytes
+saved build/ruin.bgi
+```
+
+In your own game save under `games/NAME/assets/`. Set `sky bake=ruin.bgi bounce=1` on the lighting entity or add just the fields to its existing `sky` block. Restart after replacing the file. Native and WebGPU use the same bytes. No hardware ray tracing or second UV set is required. Each cascade costs 6 MiB. The finest grid is 16 × 8 × 16 probes at `--spacing 0.75` metres. Each additional grid doubles the spacing. Set `--cascades` from 1 to 4. Walk through the room and beyond it to check the fade to sky. Missing, damaged and unsupported files leave the sky active.
+
+**Mixed lighting** keeps direct lamps and shadows live while static surfaces and characters sample fixed bounce. The baker includes terrain, buildings and static opaque meshes. It skips movers, loose objects, pickups, flickering lamps and characters. Add `tags=no_bake` to exclude a switchable object and its children. Bake again after changing geometry or lighting. The file uses the scene's fixed sky and sun. Clouds, animated weather and moving lights do not update it. For bounce that must change at runtime or sharp reflections, see [live GI](../../engine/gi/README.md).
+
 ## What else is possible
 
 For a sign that always faces the player, add one unit quad with `gfx.face(1.0, 1.0, false)` and push it with

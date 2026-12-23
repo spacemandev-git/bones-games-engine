@@ -57,6 +57,32 @@ test('a scene is checked, edited, and the edit taken back', async () => {
   writeFileSync(f, now + '\n'); const r = await tool('scene', { do: 'undo', what }); assert.ok(r.bad); assert.match(r.text, /changed by somebody else/); writeFileSync(f, now)
   assert.ok(!(await tool('scene', { do: 'undo', what })).bad); assert.equal(readFileSync(f, 'utf8'), text); assert.ok(!(await tool('scene', { do: 'redo', what })).bad); assert.equal(readFileSync(f, 'utf8'), now)
 })
+test('scene bake validates arguments before rendering', async () => {
+  const bake = args => tool('scene', { do: 'bake', what: 'start_first', save: 'build/make-test/test.bgi', ...args })
+  for (const args of [{ cascades: 0 }, { cascades: 1.5 }, { spacing: 0 }, { center: '1,2' }, { center: '1,,2' }, { save: 'engine/gfx/out.bgi' }, { save: 'build/make-test/wrong.png' }]) assert.ok((await bake(args)).bad)
+})
+test('a scene bakes static light only, plays it and keeps the file if a later bake fails', { skip: process.platform === 'linux' && 'needs a GPU' }, async () => {
+  const what = 'build/make-test/hall.scene', save = 'build/make-test/hall.bgi', scene = join(ROOT, what), path = join(ROOT, save)
+  writeFileSync(join(dir, 'lamp.ies'), 'IESNA:LM-63-2002\nTILT=NONE\n1 1000 1 3 1 1 2 0.1 0.1 0\n1 1 12\n0 45 90\n0\n100 50 0\n')
+  const src = 'scene hall\nentity air\n  sun width=3\n  sky bake=hall.bgi bounce=0.8 ao=0.7 roofs=0.2\nentity floor\n  mesh box size=5,0.3,5\nentity bulb at=0,2,0\n  light point power=18 ies=lamp.ies\nentity torch at=1,2,0 tags=no_bake\n  light spot\n  mesh sphere size=0.2,0.2,0.2\nentity coin at=2,3,0\n  mesh box\n  body kind=dynamic\n'
+  writeFileSync(scene, src)
+  const args = { do: 'bake', what, save, center: '0,1,0', cascades: 1, spacing: 0.5 }
+  const r = await tool('scene', args)
+  assert.ok(!r.bad, r.text)
+  assert.match(r.text, /baked static instances 1, static lights 1/)
+  const before = readFileSync(path)
+  assert.equal(before.length, 6291520)
+  assert.equal(before.toString('ascii', 0, 4), 'BGI1')
+  assert.equal(before.readFloatLE(8), 0.5)
+  const pic = await tool('scene', { do: 'view', what })
+  assert.ok(!pic.bad, pic.text)
+  assert.match(pic.text, /hall.bgi lights the scene/)
+  assert.doesNotMatch(pic.text, /not an IES|lamp.ies is missing/)
+  writeFileSync(scene, src + 'entity wrong\n  mesh box\n  place row of 3 every 1 along missing\n')
+  const bad = await tool('scene', args)
+  assert.ok(bad.bad, bad.text)
+  assert.deepEqual(readFileSync(path), before)
+})
 test('a film plays in the scene next to it, and a wrong one is a complaint', { skip: process.platform === 'linux' && 'needs a GPU' }, async () => {
   const film = 'games/start_third/assets/intro.film', r = await tool('seq', { do: 'shot', what: film, times: '2' }); assert.ok(!r.bad, r.text); assert.equal(r.pictures, 1); assert.match(r.text, /mill/)
   writeFileSync(join(dir, 'a.scene'), 'scene a\nentity floor\n  mesh box size=8,0.2,8\n'); writeFileSync(join(dir, 'a.film'), 'sequence x\n'); assert.ok((await tool('seq', { do: 'shot', what: 'build/make-test/a.film' })).bad)

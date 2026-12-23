@@ -167,13 +167,30 @@ export const MAKE = {
     run: async (ctx, a) => { const out = shot(ctx, 'town', a.out), env = { RECIPE: need(a, 'what', 'the town in words') }; if (a.seed !== undefined) env.SEED = String(a.seed); if (a.camera) { const v = vec(a.camera, 6); env.EYE = v.slice(0, 3).join(','); env.AIM = v.slice(3).join(',') } return answer(await filmed(ctx, 'town_demo', env, out, 40), [out]) }
   },
   scene: {
-    about: 'Scene files: check (rules of layout, reachability, missing files), map, outline, near (what is around an entity), view (real picture), edit (--say with lines such as "move crate by 1,0,0"), fix (applies the critic\'s advice), undo, redo, blocks (everything a scene may contain; name a game to see its organs\' blocks too), guide (edit and place commands). A running game follows the file.',
-    args: { do: act(['check', 'map', 'outline', 'near', 'view', 'edit', 'fix', 'undo', 'redo', 'blocks', 'guide'], 'what to do'), what: what('.scene file, or a game: then its first scene'), say: { type: 'string', about: 'for edit: one command a line or separated by ;' }, name: { type: 'string', about: 'the entity for near' }, radius: { type: 'number', about: 'metres for near, default 3' }, camera: { type: 'string', about: 'for view: eyeX,eyeY,eyeZ,targetX,targetY,targetZ' }, out: OUT },
+    about: 'Scene files: check (rules of layout, reachability, missing files), map, outline, near (what is around an entity), view (real picture), bake (static indirect light to --save FILE.bgi), edit (--say with lines such as "move crate by 1,0,0"), fix (applies the critic\'s advice), undo, redo, blocks (everything a scene may contain; name a game to see its organs\' blocks too), guide (edit and place commands). A running game follows the file.',
+    args: { do: act(['check', 'map', 'outline', 'near', 'view', 'bake', 'edit', 'fix', 'undo', 'redo', 'blocks', 'guide'], 'what to do'), what: what('.scene file, or a game: then its first scene'), say: { type: 'string', about: 'for edit: one command a line or separated by ;' }, name: { type: 'string', about: 'the entity for near' }, radius: { type: 'number', about: 'metres for near, default 3' }, camera: { type: 'string', about: 'for view: eyeX,eyeY,eyeZ,targetX,targetY,targetZ' }, out: OUT,
+      save: SAVE, center: { type: 'string', about: 'for bake, x,y,z in metres, default scene centre' }, spacing: { type: 'number', about: 'for bake, finest probe spacing in metres, 0.25 to 4, default 0.75' }, cascades: { type: 'number', about: 'for bake, 1 to 4 boxes of 6 MiB each, default 2' } },
     run: async (ctx, a) => {
       if (a.do === 'blocks' || a.do === 'guide') return answer(await program(ctx, 'studio', ['scene', a.do], a.what ? await blocksOf(ctx, sceneOf(a.what)) : {}))
       const f = sceneOf(need(a, 'what', 'a .scene file or a game')), out = shot(ctx, 'scene', a.out), env = await blocksOf(ctx, f)
       if (a.do === 'undo' || a.do === 'redo') { const note = History.step(ctx.session, f, a.do === 'undo'); return { text: `${a.do === 'undo' ? 'took back' : 'did again'}: ${note}` } }
       if (a.do === 'view') { const r = await filmed(ctx, 'scene_view', { ...env, ...staged(f), ...(a.camera ? { VIEW: vec(a.camera, 6).join(',') } : {}) }, out, 90); return answer(r, [out]) }
+      if (a.do === 'bake') {
+        const count = a.cascades ?? 2, spacing = a.spacing ?? 0.75
+        if (!Number.isInteger(count) || count < 1 || count > 4) throw new Refusal('cascades must be an integer from 1 to 4')
+        if (!Number.isFinite(spacing) || spacing < 0.25 || spacing > 4) throw new Refusal('spacing must be 0.25 to 4 metres')
+        const center = a.center === undefined ? [] : vec(a.center, 3)
+        if (center.some(x => Math.abs(x) > 1e6) || a.center?.split(',').some(x => !x.trim())) throw new Refusal('center needs three coordinates within a million metres')
+        const to = saving(need(a, 'save', 'a .bgi file under the game assets or build/'), '.bgi')
+        const r = await program(ctx, 'scene_view', ['bake', String(count), String(spacing), center.join(',')], { ...HEADLESS, BONES_SIZE: '64x64', ...env, ...staged(f) })
+        const file = r.made.find(p => p.endsWith('-light.bgi'))
+        if (r.code || r.sig || /\[bones gpu\]|^(?:line \d+: )?error:/m.test(r.text) || !file || statSync(file).size !== count * 6291456 + 64) {
+          return answer({ ...r, code: 1, text: r.text + '\nNo lighting file saved. Check the scene, static geometry and GPU.' })
+        }
+        copyFileSync(file, to)
+        rmSync(file)
+        return answer(r, [], to)
+      }
       if (a.do === 'edit' || a.do === 'fix') {
         const to = ctx.session.path('scripts', 'edited.scene'), ops = ctx.session.path('scripts', 'edit.txt'); rmSync(to, { force: true }); writeFileSync(ops, a.do === 'fix' ? '' : need(a, 'say', 'commands such as "move crate by 1,0,0" (bones scene guide)').split(';').map(s => s.trim()).join('\n'))
         const r = await program(ctx, 'studio', ['scene', a.do, f, ops, out, to], env); if (existsSync(to)) { const next = readFileSync(to, 'utf8'); if (next !== readFileSync(f, 'utf8')) { History.write(ctx.session, f, next, a.say ?? 'fix'); r.text += `\nwrote ${rel(f)} (bones scene undo ${rel(f)} takes it back)` } } return answer(r, [out])
