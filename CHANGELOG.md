@@ -105,6 +105,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `tools/bones playtest` looks for one goal by random moves for a minute at most, and says when a slow start of the game makes the test long.
 
 ### Fixed
+- The `coop` starter over the network: "Quit" leaves the match, "Restart" by the host begins another one for both, and whoever is refused by a room reads why and plays on with a bot instead of standing in a frozen garden.
 - Lantern Eve: "Continue" goes on from the evening just saved, not from the one before the program was started; a second evening announces its finished tasks again; "Stay" at the end holds on screens faster than 60 Hz; there is a pause button for fingers, and leaving the window pauses.
 - The Last Lamps: Escape opens the menu, which it never did; on a gamepad B only heaves to; there is a pause button for fingers; the voyage waits while you are in another window; and the key that chose "Resume" casts nothing off.
 - `ui`: the Escape that opens `pause_screen` no longer closes it in the same frame. Games that set their pause from `Ui.back` could not be paused by keyboard at all.
