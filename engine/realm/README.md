@@ -205,7 +205,16 @@ The player's side is a `Journey` in place of a `Visit`: `pump`, `steps`, `drive`
 **When a zone dies** its players stand still until it runs again, and are then where they were up to two seconds before; the others play on, and the border to it is closed. Nobody is lost or doubled, also when it dies in the middle of a crossing.
 **Copies: stop all zones, then copy all.** A zone that starts on an older copy than the others is not let back in, and the log says which one it is; otherwise people who crossed a border since would be there twice, or not at all.
 
-<!-- measured: to come -->
+**Measured** with `tools/test/zones.sh`: five real processes on a shared 20-core ARM machine (Linux, load average 40 to 85 from other work), 96 walkers over loopback, who cross borders all the time and go through doors to a zone apart.
+
+| | |
+|---|---|
+| 40 s of walking | 448 borders crossed. One's own figure never jumped, others moved at most 0.85 m in a tick (0.3 is a step), nobody vanished |
+| between the last tick in one zone and the first in the next | half of them 50 ms, 95 % 57, worst 98; a tick is 50 |
+| @SOAK@ |
+| tests without processes | every order, loss and repetition of the words of a crossing, with either side dying at any moment, for few players and few moves |
+
+Not tried: zones on several machines, real delay between them, more than 96 players crossing at a time, a day of running. The encryption and the proofs between zones have had no review from outside.
 
 ## Accounts: `accounts.blood`
 ```blood
