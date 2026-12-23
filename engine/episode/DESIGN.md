@@ -94,13 +94,27 @@ means nothing happens.
 - No machine name, user name or absolute path in any file. `dataset.json` has `license` (empty until the maker fills it) and `assets` with their licences.
 - `hash` says what it covers. It covers the state of the simulation, not the picture.
 
+## Names in the JSON files (what `check` and the guide read; a field more does no harm, one less does)
+```
+dataset.json    {"format": "bones-episodes", "version": 1, "game", "build", "size": [w, h], "fps": 20, "every": 3, "warm": 24, "cut_metres": 3.0,
+                 "layers": {"rgb": {"file": "rgb.png"}, "depth": {"file": "depth.npy", "type": "<f2", "unit": "m"}, …},
+                 "actions": [{"name": "forward", "kind": "key", "low": 0, "high": 1, "unit": "share of ticks held"}, {"name": "mouse_x", "kind": "mouse", "unit": "px"}, …],
+                 "classes": ["nothing", "unsaid", "ground", …], "shared": ["level"], "license": "", "assets": [],
+                 "splits": {"train": {"episodes", "frames", "shards": [{"file", "bytes", "episodes", "frames", "sha256"}]}, "val": …, "test": …}}
+episodes.jsonl  {"id": "E000123", "split": "train", "shard": "train-00000.tar", "seed": 7, "variant": 7, "varied": {"weather": "rain", …}, "moment": null, "player": "explore", "frames": 400,
+                 "ticks": 1200, "t0": 24, "end": {"terminated": false, "truncated": true, "why": "time"}, "hash": ["16 hex digits", …], "player_id": 1, "still": 0.02, "idle": 0.1, "light": 0.41}
+E…-000456.json  {"tick": 1392, "camera": {…}, "state": {"player": [x, y, z, yaw], "values": {…}, "notes": {…}, …}, "action": {"vector": […]}, "reward": {"coin": 1.0}}
+```
+`frames` counts pictures; `ticks` is `(frames - 1) * every`, the rows of `E….actions.npy`; `hash` has one entry for `t0` and one for every 60 ticks after it. `moment` names the saved moment a branch
+starts from. `E….actions.npy`, `E….objects.json` and `E….wav` stand in the tar before the frames of their episode.
+
 ## Parts and owners
 | Part | Files | Owner |
 |---|---|---|
 | layers: ids, classes, depth, normals, flow; small pictures quickly back from the graphics card | `engine/gfx/labels.blood` and hooks in the packages that draw | layers |
 | recorder, files, playing again, hashes, live stepping | `engine/episode/*.blood`, verbs in `engine/agent` | recorder |
 | players, variety, the program that runs many games: `tools/record/` in Blood, reached as `tools/bones record` | `tools/record/` | players |
-| proof: checks, example data, reading guide, three games made ready, measured numbers | `tools/record/check*`, `docs/WORLD_DATA.md`, `games/start_third`, `games/rally`, `games/show_neon` | proof |
+| proof: checks, example data, reading guide, three games made ready, measured numbers | `tools/record_check/` (a program of its own that shares no code with the recorder; `tools/bones record --check DIR` runs it), `docs/WORLD_DATA.md`, `games/start_third`, `games/rally`, `games/show_neon` | proof |
 
 ## Agreement
 ```blood
