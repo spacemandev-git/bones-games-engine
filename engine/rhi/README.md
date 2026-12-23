@@ -21,7 +21,7 @@ wgpu-native 29.0.1.1 never names `CopyDst` in what a surface can do, though it w
 | --- | --- |
 | Works, and looks the same: at most 1 step of 255 apart in the pictures compared | `sprite`, `ui`, and what a `kit` game draws without a 3D scene: `sprite_demo`, `start_tiles`, every widget of `ui_demo` |
 | Does not | `gfx` and all that builds on it: compute shaders and buffers or textures that shaders write do not exist there |
-| Tried in | Chromium 1248 on Linux, x86-64, NVIDIA, with keys, fingers and sound. **Not yet in Firefox, Safari or on a phone** |
+| Tried in | Chromium 1248 on Linux, x86-64, NVIDIA, with keys, fingers and sound; Chromium 148 and the WebKit of Safari 27.3 on macOS, Apple GPU, the latter with keys, made-up fingers and sound; Safari in the simulator of iOS 27.2, without sound. **Not yet in Firefox or on a real phone** |
 
 - `caps().compute` is false there. A game that can do without its 3D scene asks for it, as `ui_demo` does.
 - Asking for compute work is no fault: what it would have written counts as owed. The first draw that reads such a thing, or whose shader cannot be translated,
