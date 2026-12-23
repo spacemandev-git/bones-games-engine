@@ -110,21 +110,21 @@ The clay is skinned with surface nets (S. Gibson, 1998) and evened out after G. 
 
 | | triangles near / middle / far | made in |
 | --- | --- | --- |
-| ranger | 67,974 / 20,890 / 7,808 | 22 ms |
-| explorer | 55,028 / 15,616 / 5,742 | 22 ms |
-| knight | 75,144 / 24,536 / 9,294 | 27 ms |
-| witch | 74,454 / 21,336 / 7,742 | 24 ms |
-| robot | 20,340 / 7,162 / 3,050 | 5 ms |
-| fox | 66,192 / 18,866 / 7,956 | 19 ms |
-| giant | 65,888 / 16,350 / 7,232 | 22 ms |
-| keeper | 61,100 / 16,776 / 6,260 | 22 ms |
-| nora | 48,520 / 12,630 / 4,492 | 21 ms |
-| tomas | 49,588 / 12,508 / 4,492 | 22 ms |
-| courier | 49,740 / 19,080 / 9,126 | 44 ms |
-| falconer | 45,918 / 17,594 / 8,754 | 40 ms |
-| ferryman | 48,662 / 18,308 / 8,954 | 47 ms |
+| ranger | 68,664 / 18,794 / 6,886 | 30 ms |
+| explorer | 56,620 / 14,128 / 5,070 | 22 ms |
+| knight | 76,172 / 23,108 / 8,498 | 27 ms |
+| witch | 75,598 / 18,928 / 6,698 | 29 ms |
+| robot | 21,720 / 7,086 / 2,874 | 8 ms |
+| fox | 66,128 / 17,066 / 7,072 | 25 ms |
+| giant | 66,754 / 14,644 / 6,376 | 25 ms |
+| keeper | 61,780 / 14,808 / 5,384 | 26 ms |
+| nora | 49,588 / 11,174 / 3,864 | 20 ms |
+| tomas | 50,684 / 11,412 / 3,944 | 21 ms |
+| courier | 49,740 / 19,080 / 9,126 | 47 ms |
+| falconer | 45,918 / 17,594 / 8,754 | 46 ms |
+| ferryman | 48,662 / 18,308 / 8,954 | 50 ms |
 
-Measured natively with all three levels together, the first ten best of twelve runs with some other work on the machine, the last three while every core was busy, so rather too high (`curls` and `coils` take 5 ms more); `step` cuts it into small pieces. Levels change at `hero.levels`, in heights of the character.
+Measured natively with all three levels together, best of five runs with some other work on the machine, so rather too high (`curls` and `coils` take 5 ms more); `step` cuts it into small pieces. Levels change at `hero.levels`, in heights of the character.
 A face that fills a picture of 1920x1080 takes 2.5 to 4 ms of the GPU, floor, shadows and finish of the picture included; the robot, who has
 no skin or hair, 2.1 ms. That is the quickest frame, on the same machine; moving a character takes 0.05 to 0.12 ms a tick, the robot 0.03 ms.
 
