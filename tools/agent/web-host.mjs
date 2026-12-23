@@ -3,10 +3,9 @@
 import { createServer as http } from 'node:http'
 import { createServer } from 'node:net'
 import { timingSafeEqual } from 'node:crypto'
-import { readFileSync, readdirSync, existsSync, realpathSync } from 'node:fs'
+import { readFileSync, realpathSync } from 'node:fs'
 import { join, extname, sep } from 'node:path'
-import { homedir } from 'node:os'
-import { chromium } from 'playwright-core'
+import { launch } from '../browser.mjs'
 
 const { dir, set, size, script } = JSON.parse(process.env.BONES_WEB), token = Buffer.from(process.env.BONES_LINK_TOKEN), [width, height] = size.split('x').map(Number), root = realpathSync(dir)
 const mime = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm' }
@@ -19,10 +18,7 @@ const srv = http((q, r) => {
   } catch { r.statusCode = 404; r.end() }
 }).listen(0, '127.0.0.1')
 await new Promise(r => srv.once('listening', r))
-const cache = process.env.PLAYWRIGHT_BROWSERS_PATH || join(homedir(), process.platform === 'darwin' ? 'Library/Caches/ms-playwright' : '.cache/ms-playwright')
-const exe = process.env.CHROME || (existsSync(cache) ? readdirSync(cache) : []).filter(d => /^chromium-\d+$/.test(d)).sort().reverse().flatMap(d => ['chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing', 'chrome-mac/Chromium.app/Contents/MacOS/Chromium', 'chrome-linux/chrome', 'chrome-linux64/chrome'].map(p => join(cache, d, p))).find(existsSync)
-if (!exe) { console.error(`no Chromium in ${cache}. Do: npx playwright-core install chromium, or set CHROME to a browser with WebGPU`); process.exit(1) }
-const browser = await chromium.launch({ executablePath: exe, args: ['--headless=new', '--enable-unsafe-webgpu', '--enable-gpu', '--use-angle=metal', '--enable-features=Vulkan'] })
+const browser = await launch()
 let errors = 0; const quit = async () => { await browser.close().catch(() => {}); process.exit(0) }
 // Nobody asked anything for 15 minutes: whoever started this is gone.
 let idle = setTimeout(quit, 900000); const awake = () => { clearTimeout(idle); idle = setTimeout(quit, 900000) }
