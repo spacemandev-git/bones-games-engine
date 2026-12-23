@@ -119,5 +119,6 @@ int32_t bones_plat_store_set(const uint8_t *k, size_t kn, const uint8_t *v, size
 int32_t bones_plat_store_get(const uint8_t *k, size_t kn, uint8_t *o, size_t n) { char f[2048]; save_path(f, sizeof f, k, kn, 0); FILE *h = fopen(f, "rb"); if (!h) return -1; fseek(h, 0, SEEK_END); long m = ftell(h); fseek(h, 0, SEEK_SET); if (m > INT32_MAX) m = -1; if (m >= 0 && n >= (size_t)m && fread(o, 1, m, h) != (size_t)m) m = -1; fclose(h); return (int32_t)m; }
 uint32_t bones_plat_is_web(void) { return 0; }
 uint32_t bones_plat_headless(void) { return headless; }
-int32_t bones_plat_file_write(const uint8_t *p, size_t n, const uint8_t *v, size_t vn) { char f[2048]; path_of(f, sizeof f, "", p, n); return put_file(f, v, vn); }
+// Makes the folders that are missing on the way.
+int32_t bones_plat_file_write(const uint8_t *p, size_t n, const uint8_t *v, size_t vn) { char f[2048]; path_of(f, sizeof f, "", p, n); if (!put_file(f, v, vn)) return 0; char *s = strrchr(f, '/'); if (!s || s == f) return -1; *s = 0; SDL_CreateDirectory(f); *s = '/'; return put_file(f, v, vn); }
 int32_t bones_plat_env(const uint8_t *k, size_t kn, uint8_t *o, size_t n) { char b[256]; if (kn > 255) return -1; memcpy(b, k, kn); b[kn] = 0; const char *v = getenv(b); if (!v) return -1; size_t m = strlen(v); if (m > n) m = n; memcpy(o, v, m); return (int32_t)m; }

@@ -1,0 +1,299 @@
+namespace vfx
+
+// Reference footage: takes pictures of unknown size, timing and background to what `Studio.fit` compares against.
+
+fn word_at(b: [u8], i: u64) -> u64 { if i + 4 > b.len() { 0 } else { b[i].to_u64() | (b[i + 1].to_u64() << 8) | (b[i + 2].to_u64() << 16) | (b[i + 3].to_u64() << 24) } }
+fn tag_at(b: [u8], i: u64, tag: str) -> bool {
+    if i + 4 > b.len() { return false }
+    for k in 0..4u64 { if b[i + k] != tag.byte(k) { return false } }
+    true
+}
+/// Frames of an AVI file and its frames per second. Reads Motion-JPEG and uncompressed 24 or 32 bit video, at most `most`
+/// frames spread over its length.
+pub fn avi_frames(b: [u8], most: u64) -> Result<(Vec<image.Image>, f32), str> {
+    if !tag_at(b, 0, "RIFF") || !tag_at(b, 8, "AVI ") { return .Err("this is not an AVI file") }
+    let (micros, w, h): (u64, u64, u64) = (40000, 0, 0)
+    let (bits, raw, video): (u64, bool, bool) = (0, false, false)
+    let flip = true
+    let found: Vec<(u64, u64)> = []
+    let i: u64 = 12
+    while i + 8 <= b.len() {
+        let size = word_at(b, i + 4)
+        // Lists are stepped into, everything else is stepped over.
+        if tag_at(b, i, "LIST") || tag_at(b, i, "RIFF") {
+            i += 12
+            continue
+        }
+        if tag_at(b, i, "avih") { micros = std.num.max(word_at(b, i + 8), 1) }
+        if tag_at(b, i, "strh") {
+            video = tag_at(b, i + 8, "vids")
+            let (scale, rate) = (word_at(b, i + 28), word_at(b, i + 32))
+            if video && scale > 0 && rate > 0 { micros = std.num.max(1000000 * scale / rate, 1) }
+        }
+        if tag_at(b, i, "strf") && video && w == 0 {
+            w = word_at(b, i + 12)
+            h = word_at(b, i + 16)
+            if h > 0x80000000 {
+                h = 0x100000000 - h
+                flip = false
+            }
+            bits = word_at(b, i + 20) >> 16
+            raw = word_at(b, i + 24) == 0
+            if !raw && !tag_at(b, i + 24, "MJPG") && !tag_at(b, i + 24, "mjpg") { return .Err("the video inside is neither Motion-JPEG nor uncompressed; convert it with: ffmpeg -i in.mp4 -c:v mjpeg -q:v 3 out.avi") }
+            if raw && bits != 24 && bits != 32 { return .Err("uncompressed video must have 24 or 32 bits, this has $bits") }
+        }
+        if i + 4 <= b.len() && b[i + 2] == 100 && (b[i + 3] == 99 || b[i + 3] == 98) && size > 0 && i + 8 + size <= b.len() { found.push((i + 8, size)) }
+        i += 8 + size + size % 2
+    }
+    if w == 0 || h == 0 || w > 16384 || h > 16384 || found.len() == 0 { return .Err("no video frames found in this AVI file") }
+    let keep = std.num.min(std.num.max(most, 1), found.len())
+    let out: Vec<image.Image> = []
+    for k in 0..keep {
+        let (at, size) = found[k * found.len() / keep]
+        if raw {
+            let row = (w * bits / 8 + 3) / 4 * 4
+            if row * h > size { return .Err("a frame of this AVI file is cut short") }
+            let m = blank(w.to_u32(), h.to_u32(), (0, 0, 0))
+            for y in 0..h {
+                let from = at + (if flip { h - 1 - y } else { y }) * row
+                for x in 0..w { for c in 0..3u64 { m.pixels[(y * w + x) * 4 + c] = b[from + x * bits / 8 + 2 - c] } }
+            }
+            out.push(m)
+        } else { out.push(image.decode(b[at..at + size], image.Caps {}) catch { _ => return .Err("frame $k of this AVI file cannot be decoded") }) }
+    }
+    .Ok((out, 1000000.0 / micros.to_f32() * keep.to_f32() / found.len().to_f32()))
+}
+
+/// The picture at `w` by `h`: cut to that shape around its middle, then averaged or stretched. Frames smaller than the
+/// studio's keep working.
+pub fn conform(m: image.Image, w: u32, h: u32) -> image.Image {
+    if m.w == w && m.h == h { return m.clone() }
+    let k = std.f32.min(m.w.to_f32() / w.to_f32(), m.h.to_f32() / h.to_f32())
+    let (left, high) = ((m.w.to_f32() - w.to_f32() * k) * 0.5, (m.h.to_f32() - h.to_f32() * k) * 0.5)
+    let out = blank(w, h, (0, 0, 0))
+    let taps = std.num.clamp(k.ceil().to_u32(), 1, 16)
+    for y in 0..h { for x in 0..w {
+        let sum: [f32; 3] = [0.0, 0.0, 0.0]
+        for j in 0..taps { for i in 0..taps {
+            let px = (left + (x.to_f32() + (i.to_f32() + 0.5) / taps.to_f32()) * k).clamp(0.0, (m.w - 1).to_f32()).to_u32()
+            let py = (high + (y.to_f32() + (j.to_f32() + 0.5) / taps.to_f32()) * k).clamp(0.0, (m.h - 1).to_f32()).to_u32()
+            for c in 0..3u64 { sum[c] += m.pixels[(py * m.w + px).to_u64() * 4 + c].to_f32() }
+        } }
+        for c in 0..3u64 { out.pixels[(y * w + x).to_u64() * 4 + c] = (sum[c] / (taps * taps).to_f32() + 0.5).to_u8() }
+    } }
+    out
+}
+
+/// A background colour that gets a smaller share of the votes is not trusted.
+const UNSURE: f32 = 0.42
+/// The view without the effect, found from the frames alone. A pixel shows the background in most frames, or at least in
+/// those where the effect is small: every frame votes for the colours near its own, quiet frames with more weight. Where
+/// no colour wins, because the effect never leaves, the hole is filled from its surroundings.
+pub fn guess_empty(frames: [image.Image]) -> image.Image {
+    let (w, h) = (frames[0].w.to_u64(), frames[0].h.to_u64())
+    let n = frames.len()
+    let out = frames[0].clone()
+    if n < 2 { return out }
+    let sure: Vec<f32> = Vec.filled(w * h, 0.0f32)
+    let weight: Vec<f32> = Vec.filled(n, 1.0f32)
+    let guess = out.clone()
+    for pass in 0..3u32 {
+        let total: f32 = 0.0
+        for v in weight { total += v }
+        // Where the frames cannot agree, the colour that continues the surroundings gets a few votes more.
+        let open = [pass > 0 && s < UNSURE for s in sure]
+        for i in 0..w * h {
+            let best: f32 = -1.0
+            let who: u64 = 0
+            for a in 0..n {
+                let votes: f32 = 0.0
+                for b in 0..n { votes += weight[b] * std.f32.max(1.0 - far_apart(frames[a], frames[b], i) / 26.0, 0.0) }
+                if open[i] { votes += 0.2 * total * std.f32.max(1.0 - far_apart(frames[a], guess, i) / 80.0, 0.0) }
+                if votes > best {
+                    best = votes
+                    who = a
+                }
+            }
+            sure[i] = best / total
+            for c in 0..3u64 { out.pixels[i * 4 + c] = frames[who].pixels[i * 4 + c] }
+        }
+        guess = out.clone()
+        fill(mut guess, [s < UNSURE for s in sure])
+        // How much each frame differs from that background tells how much of the effect it holds.
+        let most: f32 = 0.0
+        for a in 0..n {
+            let off: f32 = 0.0
+            for i in 0..w * h { if sure[i] >= UNSURE { off += std.f32.min(far_apart(frames[a], out, i), 120.0) } }
+            weight[a] = off / (w * h).to_f32()
+            most = std.f32.max(most, weight[a])
+        }
+        for a in 0..n { weight[a] = (0.0 - 5.0 * weight[a] / std.f32.max(most, 0.5)).exp() + 0.01 }
+    }
+    guess
+}
+fn far_apart(a: image.Image, b: image.Image, i: u64) -> f32 {
+    let d: f32 = 0.0
+    for c in 0..3u64 { d += (a.pixels[i * 4 + c].to_f32() - b.pixels[i * 4 + c].to_f32()).abs() }
+    d
+}
+/// Fills the marked pixels from the nearest unmarked ones on four sides, nearer ones with more weight.
+fn fill(mut m: image.Image, holes: Vec<bool>) {
+    let (w, h) = (m.w.to_i64(), m.h.to_i64())
+    let from = m.clone()
+    for y in 0..h { for x in 0..w {
+        if !holes[(y * w + x).to_u64()] { continue }
+        let sum: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+        for d in [(1i64, 0i64), (-1, 0), (0, 1), (0, -1)] {
+            let (px, py, steps) = (x, y, 0i64)
+            while px >= 0 && py >= 0 && px < w && py < h && holes[(py * w + px).to_u64()] {
+                px += d.0
+                py += d.1
+                steps += 1
+            }
+            if px < 0 || py < 0 || px >= w || py >= h { continue }
+            let k = 1.0 / steps.to_f32()
+            for c in 0..3u64 { sum[c] += from.pixels[(py * w + px).to_u64() * 4 + c].to_f32() * k }
+            sum[3] += k
+        }
+        if sum[3] > 0.0 { for c in 0..3u64 { m.pixels[(y * w + x).to_u64() * 4 + c] = (sum[c] / sum[3]).to_u8() } }
+    } }
+}
+
+/// Pictures of an effect somebody else made, and whatever is known about them. Leave out what you do not know.
+pub struct Footage {
+    pub frames: Vec<image.Image>
+    /// Seconds of each frame, from any moment on. Empty: the frames follow each other at `fps`.
+    pub times: Vec<f32> = []
+    /// 0: not known. Then up to 16 frames are taken for the story of 1.5 seconds, more for 30 a second.
+    pub fps: f32 = 0.0
+    /// The view without the effect. Guessed from the frames when missing.
+    pub empty: Option<image.Image> = .None
+    /// The camera, when the frames show this package's own studio. Otherwise effects are drawn over the empty view.
+    pub camera: Option<gfx.Camera> = .None
+}
+/// Most frames a fit looks at in every try.
+const KEY_FRAMES: u64 = 10
+/// Makes footage ready for `Studio.fit` with a studio of `w` by `h`: finds the empty view, when the effect starts and
+/// whether it goes on without end, and picks the frames that tell most. `notes` gets what it found out.
+pub fn Goal.of(f: Footage, w: u32, h: u32, mut notes: Vec<str>) -> Goal {
+    let n = f.frames.len()
+    let all = [conform(m, w, h) for m in f.frames]
+    let times = f.times.clone()
+    if times.len() != n {
+        let fps = if f.fps > 0.0 { f.fps } else if n <= 16 { n.to_f32() / 1.5 } else { 30.0 }
+        if f.fps <= 0.0 { notes.push("no timing given: took ${two(fps)} frames a second, so speeds are only as right as that") }
+        times = [(i + 1).to_f32() / fps for i in 0..n]
+    }
+    let empty = if f.empty is .Some(m) { conform(m, w, h) } else {
+        let hop = (n + 15) / 16
+        let some: Vec<image.Image> = [all[i].clone() for i in 0..n if i % hop == 0]
+        guess_empty(some)
+    }
+    let whole = Shots { times: times.clone(), frames: all.clone(), empty: empty.clone(), camera: gfx.Camera {} }.measure()
+    let power = [r.power for r in whole.frames]
+    let sorted = power.clone()
+    sorted.sort_by { a, b => a.cmp(b) }
+    let (most, mid) = (sorted[n - 1], sorted[n / 2])
+    // Steady from the first frame to the last: a loop that has been running for a while.
+    let looping = n > 2 && f.camera.is_none() && power[0] > mid * 0.55 && power[n - 1] > mid * 0.55 && sorted[0] > most * 0.3 && whole.frames[0].size > whole.mean { r => r.size } * 0.7
+    let first: u64 = 0
+    let loose: f32 = 0.0
+    if looping {
+        let shift = 2.0 - times[0]
+        for t in mut times { t += shift }
+        notes.push("the effect fills every frame: taken for a loop that has been running")
+    } else if f.camera.is_none() {
+        while first + 1 < n && power[first] < most * 0.015 { first += 1 }
+        if first > 0 {
+            let start = (times[first] + times[first - 1]) * 0.5
+            loose = (times[first] - times[first - 1]) * 0.5
+            for t in mut times { t -= start }
+            notes.push("the effect starts at frame ${first + 1}, ${two(start)} s into the footage")
+        } else { loose = if n > 1 { std.f32.min((times[1] - times[0]) * 0.5, times[0]) } else { 0.0 } }
+    }
+    // Frames in which much changes tell more than frames of a long fade.
+    let left = n - first
+    let run: Vec<f32> = [0.0]
+    for i in first + 1..n {
+        let d: f32 = 0.0
+        for k in 0..whole.frames[i].grid.len() { d += (whole.frames[i].grid[k] - whole.frames[i - 1].grid[k]).abs() }
+        run.push(run[run.len() - 1] + d)
+    }
+    let total = std.f32.max(run[left - 1], 0.0001)
+    let keys: Vec<u64> = []
+    let want = std.num.min(KEY_FRAMES, left)
+    for k in 0..want {
+        let goal = k.to_f32() / std.num.max(want - 1, 1).to_f32()
+        let i: u64 = 0
+        while i + 1 < left && (run[i] / total + i.to_f32() / std.num.max(left - 1, 1).to_f32()) * 0.5 < goal - 0.0001 { i += 1 }
+        while keys.contains(first + i) && i + 1 < left { i += 1 }
+        if !keys.contains(first + i) { keys.push(first + i) }
+    }
+    keys.sort()
+    let later = [std.num.max((times[i] * 60.0).round().to_i64(), 1).to_f32() / 60.0 for i in 0..n if i >= first]
+    Goal {
+        film: Film { frames: [Reading { time: later[i - first], ..whole.frames[i].clone() } for i in keys] }
+        times: [later[i - first] for i in keys]
+        camera: f.camera
+        plate: if f.camera.is_none() { .Some(empty) } else { .None }
+        pictures: [all[i].clone() for i in keys]
+        whole: Film { frames: [Reading { time: later[i - first], ..whole.frames[i].clone() } for i in first..n] }
+        looping, loose
+    }
+}
+
+test "footage finds its start, its background and its loops" {
+    let back = blank(64, 36, (20, 60, 90))
+    for i in 0..64u32 { dot(mut back, i, (i * 7) % 36, (230, 200, 40)) }
+    let film: Vec<image.Image> = [back.clone(), back.clone()]
+    for r in [3u32, 6, 9, 11, 9] {
+        let m = back.clone()
+        for y in 18 - r..18 + r { for x in 30 - r..30 + r { dot(mut m, x, y, (255, 255, (r * 20).to_u8())) } }
+        film.push(m)
+    }
+    let notes: Vec<str> = []
+    let g = Goal.of(Footage { frames: film.clone(), fps: 10.0 }, 64, 36, mut notes)
+    assert g.plate is .Some(p) && p.pixels == back.pixels
+    assert !g.looping && g.times.len() == 5 && (g.times[0] - 0.05).abs() < 0.01 && notes.len() == 1
+    let run = Goal.of(Footage { frames: [film[4].clone(), film[5].clone(), film[4].clone(), film[5].clone()] }, 64, 36, mut notes)
+    assert run.looping && run.times[0] >= 2.0
+}
+fn chunk(mut b: Vec<u8>, tag: str, data: Vec<u8>) {
+    for i in 0..4u64 { b.push(tag.byte(i)) }
+    for k in 0..4u32 { b.push(((data.len().to_u32() >> (k * 8)) & 255).to_u8()) }
+    for d in data { b.push(d) }
+    if data.len() % 2 == 1 { b.push(0) }
+}
+test "an uncompressed AVI comes back as its frames, and broken ones as sentences" {
+    // Two frames of 2 by 2 pixels, rows from the bottom up and padded to 8 bytes.
+    let head: Vec<u8> = Vec.filled(56, 0u8)
+    head[1] = 200
+    let kind: Vec<u8> = Vec.filled(56, 0u8)
+    for i in 0..4u64 { kind[i] = "vids".byte(i) }
+    kind[20] = 1
+    kind[24] = 10
+    let form: Vec<u8> = Vec.filled(40, 0u8)
+    form[4] = 2
+    form[8] = 2
+    form[12] = 1
+    form[14] = 24
+    let a: Vec<u8> = [0, 0, 255, 0, 255, 0, 0, 0, 255, 0, 0, 9, 8, 7, 0, 0]
+    let body: Vec<u8> = []
+    chunk(mut body, "avih", head)
+    chunk(mut body, "strh", kind)
+    chunk(mut body, "strf", form)
+    chunk(mut body, "00db", a)
+    chunk(mut body, "00db", a)
+    let file: Vec<u8> = []
+    chunk(mut file, "RIFF", [0, 0, 0, 0])
+    for i in 0..4u64 { file[8 + i] = "AVI ".byte(i) }
+    for d in body { file.push(d) }
+    let .Ok(got) = avi_frames(file, 9) else {
+        assert false
+        return
+    }
+    assert got.0.len() == 2 && (got.1 - 10.0).abs() < 0.01
+    assert got.0[0].pixels[0..4] == [0u8, 0, 255, 255] && got.0[0].pixels[4..8] == [7u8, 8, 9, 255] && got.0[1].pixels[8] == 255
+    for cut in 0..file.len() { let _ = avi_frames(file[0..cut], 9) }
+    assert avi_frames([1u8, 2, 3], 9).is_err()
+}

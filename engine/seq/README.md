@@ -26,22 +26,33 @@ errors with the nearest known one; inside a shot they are ignored and listed in 
 subjects, walls and ground, speed, the 180-degree line), `visibility`, `ask("can you still see the palace when she turns?")`,
 `compare(a.only(3), b.only(3), …)` for two timings, and `Script.advise` for words that fix a shot.
 
-**Recorder.** Fixed steps, motion blur, depth of field and smooth edges from subframes; writes AVI (Motion-JPEG), PNGs, contact sheets
-and two timings side by side. In the demo:
-`BONES_HEADLESS=1 BONES_SIZE=1280x720 BONES_SUB=12 BONES_VIDEO=build/film.avi BONES_SHEET=build/film.png build/seq_demo`
-(`BONES_COMPARE=1`, `BONES_CRITIC=1`, `BONES_RIG=orbit`, `BONES_TIME=9` also work).
+**Narrow pictures.** `film.fit(w / h)` and `rig.aspect = w / h` frame for the picture there is. Below 4:3 they take in more height, stand
+less to the side and lead less, so that people keep their shoulders. Subtitles fold into lines and know the accents of Latin letters.
 
-**Numbers.** M4, taken while many other builds and games shared the machine (load average near 37), so read them as loose upper
-bounds and measure again on a quiet one. Demo at 1920x1080, quietest of 8 runs, last frame of each: opaque 4.2 ms, late 3.3 ms,
-post 3.8 ms of GPU; the busiest runs read many times that. Game CPU 0.24 to 0.98 ms a frame. Sampling the 20 s film (480 samples)
-2.5 to 4 ms, its critique 0.1 to 0.16 s. The film at 1280x720 with 12 subframes took 4 min 25 s to record, 44 MB.
+**Focus.** `View.opening()` is the width of the lens in metres: `frame.post.lens = view.opening(); frame.post.focus = view.focus`.
 
-**Limits.** The recorder is native only, and web builds must not reach `Recorder.capture`: LLVM 23 cannot compile the `image`
-library's JPEG encoder for wasm (`Cannot select CONVERT_LOW_U`); the demo calls it from `main` only. Output folders must exist. A
-video is kept in memory until the end and holds no sound. Depth of field shows in recorded films only; live, `View.focus` and
-`View.stop` are there for a post effect. Fewer than 16 subframes show rings in strong blur. Sounds, animations and effects are
-reported by name; the game plays them. Rigs frame for a 1.6:1 picture or wider. The font has Latin letters without accents.
+**Recorder.** Fixed steps, motion blur, depth of field and smooth edges from subframes; writes AVI (Motion-JPEG with 16-bit stereo sound),
+PNGs, contact sheets and two timings side by side, and makes missing folders. The shape of a frame, sound included (`theatre.Stage.dub` does the
+sound part for a film):
+```blood
+if tape.opens() { let v = Vec.filled(tape.samples() * 2, 0.0f32); mix.render(mut v); tape.hear(v) }
+let v = view_at(tape.time());  let cam = tape.camera(v)
+tape.fill(mut frame, v, view_at(tape.before()))     // each subframe blurs over its own part of lens and shutter: 8 look like 96
+… draw through cam, submit …;  tape.capture(w, h)
+```
+In the demo: `BONES_HEADLESS=1 BONES_SIZE=1280x720 BONES_SUB=8 BONES_VIDEO=build/film.avi BONES_SHEET=build/film.png build/seq_demo`
+(`FILM=file`, `BONES_COMPARE=1`, `BONES_CRITIC=1`, `BONES_RIG=orbit`, `BONES_TIME=9`, `BONES_DOF=0` also work).
+
+**Numbers.** Live focus makes the demo's 1080p frame 1.1 to 2.2 ms longer (M4 Max: 2.9 to 4.6 ms without it in the quieter runs, 4.3 to 6.4 ms with it; other
+work was running). The demo's CPU time is 0.35 ms a frame there.
+Sampling the 20 s film (480 samples) 2.5 to 4 ms, its critique 0.1 to 0.16 s. Recording takes 21 to 26 ms of CPU a subframe at 480x270 and
+25 to 108 ms from 360p to 720p on a busy M4. In a recorded film the sounds began 0 to 1.9 ms after the picture they belong to.
+
+**Limits.** Films are recorded by native games; in a browser `capture` ends the film with a message. A video stays in memory until its end
+and must stay below 4 GB, as the sizes in an AVI are 32-bit. `fill` blurs by the motion of the camera: what moves by itself and fast shows its steps below 16
+subframes. The live lens is a picture effect: it cannot see round what stands in front, as subframes do. Sounds, clips and effects are only
+names here; `engine/theatre` plays them. Shots are framed for 16:9 until `fit` is called.
 
 **Read for this.** Critically damped springs solved exactly; camera shake from squared trauma over smooth noise (S. Eiserloh, GDC 2016);
 S. Gibson, *Constrained elastic surface nets* (1998), for the demo's figures; the R2 sequence
-(M. Roberts, 2018) for subpixel shifts; Microsoft's AVI RIFF file reference.
+(M. Roberts, 2018) for subpixel shifts; H. Vogel (1979) for the points on the lens; ITU T.81 (JPEG); Microsoft's AVI RIFF file reference.
