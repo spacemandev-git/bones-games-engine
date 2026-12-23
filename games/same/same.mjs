@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { availableParallelism } from 'node:os'
+import { createHash } from 'node:crypto'
 
 // A long run, in ticks, for those that live on in a game: wasm memory only grows, so it tells the most ever held.
 const LONG = { litter: 200000, net: 200000, seq: 200000, traffic: 200000, sprite: 200000, logic: 200000, anim: 200000, vehicle: 100000, town_crowd: 50000, water: 20000, nav: 20000, rubble: 20000, cloth: 10000 }
@@ -76,7 +77,7 @@ function report(name, mine) {
   }
   if (new Set(first.lines.map(l => l.split(' ')[1])).size < 2) notes.push('the hash never changes')
   bad += notes.length ? 1 : 0
-  console.log(`${notes.length ? 'DIFFERS' : 'same   '} ${name.padEnd(12)} ${mine.filter(j => j.run[2] === 'plain').map(j => `${j.run[0]} ${j.got.ms.toFixed(2)} ms`).join(', ')}`)
+  console.log(`${notes.length ? 'DIFFERS' : 'same   '} ${name.padEnd(12)} ${createHash('sha256').update(first.lines.join()).digest('hex').slice(0, 12)} ${mine.filter(j => j.run[2] === 'plain').map(j => `${j.run[0]} ${j.got.ms.toFixed(2)} ms`).join(', ')}`)
   for (const n of notes) console.log(`        ${n}`)
 }
 await Promise.all(Array.from({ length: times ? 1 : Math.max(2, availableParallelism() >> 1) }, work))
