@@ -159,7 +159,7 @@ one zone that is the `desk` (accounts and logins). Each zone is one process with
 ```
 key   realm.key                                  # 32 random bytes in a file that only its owner may read
 desk  north
-zone  north  -512 -512    0    0   play=ws://127.0.0.1:47900  link=127.0.0.1:48900
+zone  north  -512 -512    0    0   play=ws://127.0.0.1:24700  link=127.0.0.1:48900
 zone  cave   apart                 play=ws://127.0.0.1:47904  link=127.0.0.1:48904
 ```
 **Seeing over the border.** Every tick a zone gives each neighbour what stands within `radius + margin + hold` of the neighbour's rectangle: a `net.Server` per

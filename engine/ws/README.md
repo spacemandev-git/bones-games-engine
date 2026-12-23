@@ -4,7 +4,7 @@ For servers with thousands of connections and for native clients. RFC 6455 on TC
 Knows nothing of games: `net` and `realm` build on it. Work in progress; the table of limits and the measurements follow.
 
 ```blood
-let s = ws.Server.open(ws.ServerDesc { port: 47900, lan: true })?
+let s = ws.Server.open(ws.ServerDesc { port: 24700, lan: true })?
 let events: Vec<ws.Event> = []
 while running {
     s.wait(5, mut events)?                       // empties `events`; returns as soon as something happened, at the latest after 5 ms
@@ -20,7 +20,7 @@ while running {
 }
 s.stop()
 
-let c = ws.Client.dial("ws://127.0.0.1:47900")   // waits for the name lookup, for nothing else
+let c = ws.Client.dial("ws://127.0.0.1:24700")   // waits for the name lookup, for nothing else
 c.poll(now, mut messages)                        // every frame
 if c.state() == .Open { let _ = c.send(data) }
 ```
