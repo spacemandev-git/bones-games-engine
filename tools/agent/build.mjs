@@ -112,7 +112,7 @@ export function create(name, kind) {
   const to = join(ROOT, 'games', name)
   if (kind !== undefined) {
     const old = 'start_' + kindOf(kind), word = new RegExp(`\\b${old}\\b`, 'g'); cpSync(join(ROOT, 'games', old), to, { recursive: true })
-    for (const f of readdirSync(to, { recursive: true }).map(f => join(to, f)).filter(f => /\.(blood|scene|film|txt|md)$/.test(f))) {
+    for (const f of readdirSync(to, { recursive: true }).map(f => join(to, f)).filter(f => /\.(blood|scene|film|task|txt|md)$/.test(f))) {
       const a = readFileSync(f, 'utf8'), b = a.replace(word, name); if (a !== b) writeFileSync(f, b); if (basename(f).includes(old)) renameSync(f, join(dirname(f), basename(f).replace(old, name)))
     }
     return rel(to)
