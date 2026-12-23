@@ -61,5 +61,6 @@ html = html.replace(/<img ([^>]*)src="img\/([\w-]+)\.webp"([^>]*)>/g, (all, a, n
   const full = +/width="(\d+)"/.exec(all)[1], third = name === 'flight' ? '100vw' : '(min-width: 87rem) 52rem, 60vw'
   return `<img ${a}src="img/${name}.webp" srcset="img/small/${name}.webp 800w, img/${name}.webp ${full}w" sizes="(max-width: 760px) 66vw, ${third}"${b}>`
 })
+if (small.includes('hero-tall')) html = html.replace('srcset="img/hero-tall.webp"', 'srcset="img/small/hero-tall.webp 720w, img/hero-tall.webp 900w" sizes="(max-width: 500px) 55vw, 100vw"')
 html = html.replace('id="shown-img"', `id="shown-img" data-small="${small.join(' ')}"`)
 writeFileSync(page, html)
