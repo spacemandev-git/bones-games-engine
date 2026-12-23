@@ -32,6 +32,27 @@ let bytes = m.save(); other.load(bytes)?; m.hash()                // between cal
   Imports are functions only. SIMD, threads, 64-bit memory, exceptions, tail calls and references as values are refused by name.
 - **NaNs** that come out of arithmetic always have the bits `0x7fc00000` or `0x7ff8000000000000`.
 
-`node tools/test/wasm.mjs 20000` makes random modules and compares results, traps, memory, globals and budgets with Node; `… wasm.mjs broken 20000` damages them first and compares the verdict too.
-`node tools/test/wasm-spec.mjs CORE WABT` runs the public test suite (version 2, without vectors): 19,899 results, 1,438 traps and 2,231 modules that must be refused, all as they should be;
-what needs references, more tables or a memory from outside is counted apart. Both take `web` for the machine inside a wasm build. `games/fuzz` has the targets `wasm/module` and `wasm/state`.
+## Numbers
+
+An Apple M-series processor, the best of 20 rounds: `node tools/bench-wasm.mjs [web] [FILE.wasm…]` measures `games/wasm_graft`. With much other work on the processor everything here took twice as long.
+
+| One event, with its mark | instructions | native | compiled Blood | Chromium | compiled Blood |
+|---|---|---|---|---|---|
+| nothing but the event | 18 | 0.03 µs | | 0.06 µs | 0.005 µs |
+| a loop over 1,000 things | 167,000 | 48 µs | 2.3 µs | 67 µs | 2.1 µs |
+| 20 lines of text built, looked up, searched | 100,000 | 65 µs | 1.5 µs | 79 µs | 2.9 µs |
+| 1,000 vectors turned and normalised | 215,000 | 143 µs | 21 µs | 143 µs | 20 µs |
+
+- **In 1 ms** fit 1.2 to 3.4 million instructions here; plan with 500,000 for slower computers. Compiled code is 7 to 43 times faster: large work belongs in the game, behind an import.
+- **Start.** Reading 6 KB takes 0.06 ms, 76 KB 0.6 ms (Chromium 1 ms), then 7 ms for each MB (Chromium 11 ms).
+- **State**, 1.1 MB of memory of which an event changed 11 blocks: hash 5 µs, back 1.3 µs, save 6 µs, load 42 µs, a new machine 80 µs (all with much other work). A block costs 0.1 to 0.3 µs when it first changes after a mark.
+
+## Tests
+
+`tools/blood test engine/wasm`. The rest needs Node (24 was used) and `tools/blood build wasm_lab.main -o build/wasm_lab`; all print one line when nothing differs. To use more processors, start several with other first numbers.
+
+- `node tools/test/wasm.mjs 20000 [FIRST]` makes random modules and compares results, traps, memory, globals and budgets with Node; `node tools/test/wasm.mjs broken 20000 [FIRST]` damages them first and compares the verdict too.
+- `node tools/test/wasm-spec.mjs CORE WABT` runs the public test suite: 19,899 results, 1,438 traps and 2,231 modules that must be refused, all as they should be; what needs references, more tables or a memory
+  from outside is counted apart. `CORE`: `git clone --depth 1 -b v2.0.0 https://github.com/WebAssembly/spec S`, then `S/test/core`. `WABT`: a folder where `npm install --ignore-scripts wabt@1.0.39` was run.
+- With `web` or `chromium` at the end both run the machine inside a wasm build, in Node or a browser: `BLOOD_CPU=-mno-simd128 tools/blood build wasm_lab --target wasm32-unknown-unknown --emit cdylib -o build/wasm_lab.wasm`.
+- `node tools/fuzz.mjs wasm/ 1000000 [FIRST]` breaks modules and saved states; it builds what it needs, uses 60% of the processors, and keeps what fails in `build/fuzz`.

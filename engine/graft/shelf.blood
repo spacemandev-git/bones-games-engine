@@ -2,9 +2,9 @@ namespace graft
 
 /// The grafts a player has: finds them, reads them, keeps what is switched on, and puts their files in the place of the game's own.
 ///
-/// They come from the folder `grafts` beside the game's files, from `$BONES_GRAFTS` (paths, or addresses in a browser, with commas
-/// between them; those are on at once), and from files dropped on the window, which are kept with the player's saves. A file that changes
-/// is read again.
+/// They come from the folder `grafts` beside the game's files, from `$BONES_GRAFTS` (paths with commas between them; those are on at
+/// once), and from files dropped on the window, which are kept with the player's saves. A file that changes is read again.
+/// In a browser anybody can write a link: there `$BONES_GRAFTS` names files in the game's own folder on its server and nothing else.
 pub struct Shelf {
     pub items: Vec<Item> = []
     /// Who replaced what, one line for each file, in the order it happened.
@@ -98,14 +98,22 @@ pub fn Shelf.turn(mut s: Shelf, name: str, on: bool) needs { rhi.Plat } {
 pub struct Loan { pub name: str, pub print: str, pub data: Vec<u8> }
 /// What is on, in the order it loads: every machine of a round needs the same.
 pub fn Shelf.worn(s: Shelf) -> Vec<Loan> { [Loan { name: s.items[k].parcel.about.name.clone(), print: s.items[k].parcel.print.clone(), data: s.items[k].parcel.pack() } for k in s.order()] }
-/// Plays with exactly these grafts of somebody else until `give_back`, instead of the player's own. Ask the player before you get them.
-/// `prints` are what was announced for each, or how they begin. Returns why it cannot be, and then changes nothing; "" when all is well.
-pub fn Shelf.borrow(mut s: Shelf, files: Vec<Vec<u8>>, prints: Vec<str>) -> str {
-    if files.len() != prints.len() { return "there are ${files.len()} files for ${prints.len()} grafts" }
+/// What all borrowed grafts together may hold once they are unpacked.
+const MOST_LENT: u64 = 64_000_000
+
+/// Plays with exactly these grafts of somebody else until `give_back`, instead of the player's own.
+/// `agreed` holds what the player said yes to: the name of each, and its print or how that begins, at least 32 letters.
+/// Returns why it cannot be, and then changes nothing; "" when all is well.
+pub fn Shelf.borrow(mut s: Shelf, files: Vec<Vec<u8>>, agreed: Vec<(str, str)>) -> str {
+    if files.len() != agreed.len() { return "there are ${files.len()} files for ${agreed.len()} grafts" }
     let items: Vec<Item> = []
+    let left = MOST_LENT
     for k in 0..files.len() {
-        let p = Parcel.open(files[k].clone(), "a graft of the host") catch { e => return e.message.clone() }
-        if prints[k].len() < 32 || !p.print.starts_with(prints[k]) { return "${p.about.name} is not what the host announced" }
+        let (name, print) = (agreed[k].0.clone(), agreed[k].1.clone())
+        let p = Parcel.open_within(files[k].clone(), "a graft of the host", left) catch { e => return e.message.clone() }
+        left -= std.num.min(left, p.weight())
+        if print.len() < 32 || !p.print.starts_with(print) || p.about.name != name { return "what came is not the ${short(name)} that the host announced" }
+        if items.any({ i => i.parcel.about.name == name }) { return "the host announced $name twice" }
         let why = s.fits(p)
         if !why.is_empty() { return "${p.about.name}: $why" }
         items.push(Item { parcel: p, on: true, path: "", wanted: true })
@@ -126,6 +134,8 @@ pub fn Shelf.give_back(mut s: Shelf) {
 /// True while files are on their way: wait with the first level until it is over.
 pub fn Shelf.busy(s: Shelf) -> bool { !s.looked || !s.lent && !s.jobs.is_empty() || s.dirty || s.dressing }
 
+/// Stands before the name of one that is among the player's saves, in the place of a path: it is not looked for on the disk.
+const KEPT: str = "kept::"
 fn say(l: str) needs { rhi.Plat } { rhi.Plat.log("[graft] $l") }
 /// Puts a graft that was dropped here among the player's saves.
 fn Shelf.keep(mut s: Shelf, path: str) needs { rhi.Plat } {
@@ -149,11 +159,27 @@ fn Shelf.look(mut s: Shelf) needs { rhi.Plat } {
         if n <= 0 { continue }
         let b: Vec<u8> = Vec.zeroed_u8(n.to_u64())
         let _ = rhi.Plat.store_get("graft_$name", mut b)
-        s.put(try Parcel.open(b, name), "kept $name", false)
+        s.put(try Parcel.open(b, name), "$KEPT$name", false)
     }
     let n = rhi.Plat.env("BONES_GRAFTS", mut v)
-    if n > 0 { for p in std.text.from_utf8_lossy(v[0..n.to_u64()]).split(",") { if !p.trim().is_empty() { s.fetch(p.trim(), 1) } } }
+    if n > 0 && n.to_u64() <= v.len() { for l in std.text.from_utf8_lossy(v[0..n.to_u64()]).split(",") {
+        let p = l.trim()
+        if p.is_empty() { continue }
+        if rhi.Plat.is_web() != 0 && !at_home(p) {
+            say("a link cannot bring $p: only files in the game's own folder. Get the file and drop it on the game.")
+            continue
+        }
+        s.fetch(p, 1)
+    } }
     if rhi.Plat.is_web() != 0 { s.fetch("${s.root}grafts/list.txt", -1) } else { for l in names("${s.root}grafts") { if l.ends_with("/") || l.ends_with(".graft") { s.fetch("${s.root}grafts/$l", 0) } } }
+}
+/// Whether an address in a browser can only mean a file in the folder of the game's page or below. Browsers read much into an address, so
+/// this knows only the plainest.
+fn at_home(path: str) -> bool {
+    let b: [u8] = path
+    if b.len() == 0 || b[0] == '/' || path.contains("..") || path.contains("//") { return false }
+    for c in b { if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.' || c == '/') { return false } }
+    true
 }
 /// The names in a folder, sorted. Empty when there is none.
 fn names(dir: str) -> Vec<str> needs { rhi.Plat } {
@@ -266,9 +292,10 @@ fn Shelf.fits(s: Shelf, p: Parcel) -> str {
     for a in p.about.asks { if !s.offers.contains(a) { return "it asks for `$a`, which this version of ${s.game} does not offer; get a newer one of either" } }
     ""
 }
-/// Reads files again that changed on the disk.
+/// Reads files again that changed on the disk. What was borrowed or kept did not come from there.
 fn Shelf.again(mut s: Shelf, mut g: Grafts) needs { rhi.Plat } {
     for k in 0..s.items.len() {
+        if !s.items[k].on_disk() { continue }
         let i = s.items[k].clone()
         let now = stamp(i.path)
         if now == i.stamp || now < 0.0 { continue }
@@ -301,6 +328,7 @@ fn Shelf.again(mut s: Shelf, mut g: Grafts) needs { rhi.Plat } {
         }
     }
 }
+fn Item.on_disk(i: Item) -> bool { !i.path.is_empty() && !i.path.starts_with(KEPT) }
 /// The grafts that are on, in the order they load: after those they name, else by name. The same on every machine.
 fn Shelf.order(s: Shelf) -> Vec<u64> {
     let left = [k for k in 0..s.items.len() if s.items[k].on]
@@ -385,8 +413,11 @@ fn Shelf.mend(mut s: Shelf) -> bool needs { rhi.Plat } {
 }
 /// `Ghost wolf 1.0`, for menus.
 pub fn Item.title(i: Item) -> str {
-    let n = i.parcel.about.name.replace("_", " ")
-    "${std.text.upper(n[0..1])}${n[1..n.len()]} ${i.parcel.about.version}"
+    // One that could not be read has the name of its file, which may be anything.
+    let n = short(i.parcel.about.name.replace("_", " "))
+    let first = std.num.min(n.len(), 1)
+    while !n.is_char_boundary(first) { first += 1 }
+    "${if n.is_empty() { "A file without a name" } else { std.text.upper(n[0..first]) }}${n[first..n.len()]} ${i.parcel.about.version}"
 }
 /// The line under the name: why it does not work, else what it is about, who made it, and whether it brings code or only files.
 pub fn Item.note(i: Item) -> str {

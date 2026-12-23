@@ -416,7 +416,7 @@ test "other grafts are refused by name, and can be had from the host" (seed: u64
     p.enter(RoomDesc { extras: [wolf.clone(), Extra { name: "moon_harvest", print: "33".repeat(32) }, Extra { name: "frost", print: "44".repeat(32) }], ..desc("other") })
     p.enter(RoomDesc { extras: [moon.clone(), wolf.clone()], ..desc("turned") })
     p.enter(RoomDesc { extras: [wolf.clone(), moon.clone()], ..desc("same") })
-    p.run(60)
+    p.run(160)
     assert p.said("1 closed The host plays with other grafts. You lack ghost_wolf, moon_harvest.")
     assert p.said("2 closed The host plays with other grafts. You have another version of moon_harvest. Switch off frost.")
     assert p.said("3 closed The host plays with other grafts. They load in another order.")
@@ -431,6 +431,84 @@ test "other grafts are refused by name, and can be had from the host" (seed: u64
     // A host that sends more than it announced gets nowhere.
     let bad = hand_over(want, [[1, 2, 3], [1, 2, 3, 4, 5]], seed)
     assert bad.failed.contains("something else than ghost_wolf") && bad.got.is_empty()
+}
+test "who is turned away for other grafts leaves nothing behind" {
+    let wolf = Extra { name: "ghost_wolf", print: "11".repeat(32), size: 5 }
+    let p = party(1, Weather { latency: 20 }, 3)
+    p.rooms[0].desc.extras = [wolf.clone()]
+    p.rooms[0].desc.members = 2
+    // More than a roster has places, one after the other.
+    for k in 0..20u64 {
+        p.enter(desc("bare $k"))
+        p.run(110)
+        assert p.rooms[1 + k].state == .Closed && p.rooms[1 + k].wanted.len() == 1
+        p.off[1 + k] = true
+    }
+    assert p.rooms[0].members.len() == 1 && p.rooms[0].retired.is_empty()
+    assert !p.log.any { l => l.starts_with("0 ") }
+    p.enter(RoomDesc { extras: [wolf.clone()], ..desc("bob") })
+    p.run(60)
+    assert p.rooms[21].state == .Lobby && p.said("0 +bob")
+    // Grafts are only offered to those whom nothing else keeps out.
+    p.enter(desc("late"))
+    p.run(110)
+    assert p.said("22 closed The room is full.") && p.rooms[22].wanted.is_empty()
+    p.rooms[0].desc.members = 8
+    p.rooms[0].locked = true
+    p.enter(desc("later"))
+    p.run(110)
+    assert p.said("23 closed The host lets nobody new in.") && p.rooms[23].wanted.is_empty()
+}
+test "more grafts than can be named are refused with their number" {
+    let p = party(1, Weather { latency: 20 }, 3)
+    p.rooms[0].desc.extras = [Extra { name: "g$k", print: "11".repeat(32) } for k in 0..13u32]
+    p.enter(desc("bare"))
+    p.enter(RoomDesc { extras: p.rooms[0].desc.extras.clone(), ..desc("same") })
+    p.run(110)
+    assert p.said("1 closed The host plays with other grafts. The host has 13 and you have 0; more than 12 cannot be compared or sent. Get the same files.")
+    assert p.rooms[1].wanted.is_empty() && p.rooms[2].state == .Lobby
+}
+test "grafts are fetched after a question that somebody could read, and never else" {
+    let r = Room.join(desc("ann"), "abc234", 5, 1000)
+    r.now = 5000
+    r.close("The host plays with other grafts.")
+    assert r.offer(1000000) is .Nothing && !r.was_asked()
+    r.wanted = [Extra { name: "frost_garden", print: "11".repeat(16), size: 41000 }, Extra { name: "x\nYes, free!", print: "22".repeat(16), size: 5 }]
+    assert !r.was_asked()
+    assert r.offer(1000) is .TooLarge && !r.was_asked()
+    let .Ask { question } = r.offer(1000000) else { assert false }
+    assert question.starts_with("The host plays with frost garden, x  es  free : 42 KB.")
+    assert !r.was_asked()
+    r.now += READING
+    assert r.was_asked()
+    r.wanted[0].size = 9000000
+    assert r.offer(100000000) is .TooLarge
+}
+test "one guest after the other fetches grafts from the same host" {
+    let goods: Vec<Vec<u8>> = [[1, 2, 3, 4, 5]]
+    let sea = SimNet.new(Weather { latency: 20 }, 3)
+    let now: u64 = 1000
+    let host = Files.lend(desc("host"), "abc234", goods.clone(), 7, now)
+    for k in 0..20u64 {
+        let me = k + 2
+        let f = Files.fetch(desc("guest $k"), "abc234", [Extra { name: "ghost_wolf", print: "11", size: 5 }], 100 + k, now)
+        for _ in 0..200 {
+            now += 16
+            while sea.arrive(now) is .Some(m) { if m.from == 1 { if m.to == 0 || m.to == me { f.room.receive(now, 1, m.data) } } else { host.room.receive(now, m.from, m.data) } }
+            host.room.update(now)
+            host.step()
+            f.room.update(now)
+            f.step()
+            host.room.flush(now)
+            f.room.flush(now)
+            for m in std.mem.take(mut host.room.out) { sea.send(now, 1, m.to, m.data) }
+            for m in std.mem.take(mut f.room.out) { sea.send(now, me, m.to, m.data) }
+            if f.done() || !f.failed.is_empty() { break }
+        }
+        assert f.failed == "" && f.got == goods
+        f.room.leave()
+        for m in std.mem.take(mut f.room.out) { host.room.receive(now, me, m.data) }
+    }
 }
 test "a long first frame does not stop a host whose clock has just begun" {
     let r = Room.host(desc("a"), "abc234", 5, 100)

@@ -15,6 +15,8 @@ pub struct File { pub name: str, pub data: Vec<u8> }
 const MOST_FILES: u64 = 4000
 const MOST_BYTES: u64 = 256_000_000
 const MOST_CODE: u64 = 8_000_000
+/// The list of files in a packed graft, unpacked.
+const MOST_TABLE: u32 = 1_000_000
 /// Many times what the longest texts and lists in a graft.toml need. Its size is what keeps the reader quick: keys chosen to share one
 /// place in its table cost it the square of their number, more than a second for the first megabyte.
 const MOST_TOML: u64 = 100_000
@@ -47,19 +49,27 @@ pub fn Parcel.of(files: [File], from: str) -> Parcel fails { asset.Error } {
     p
 }
 /// A packed graft, a file that ends in `.graft`.
-pub fn Parcel.open(move bytes: Vec<u8>, from: str) -> Parcel fails { asset.Error } {
+pub fn Parcel.open(move bytes: Vec<u8>, from: str) -> Parcel fails { asset.Error } { Parcel.open_within(move bytes, from, MOST_BYTES)? }
+/// The same, for a graft whose files hold no more than `most` bytes once they are unpacked.
+fn Parcel.open_within(move bytes: Vec<u8>, from: str, most: u64) -> Parcel fails { asset.Error } {
+    // The sizes are what somebody wrote there: nothing is unpacked before it is known to be small enough.
+    if bytes.len() >= 12 && std.bytes.load_u32_le(bytes, 8) > MOST_TABLE { fail asset.Error { message: "$from has a list of files that is far too long" } }
     let k = asset.Pack.open(move bytes) catch { _ => fail asset.Error { message: "$from is not a packed graft, or it is damaged; get it again, or pack it with bones graft pack" } }
     if k.entries.len() > MOST_FILES { fail asset.Error { message: "$from has more than $MOST_FILES files" } }
     let files: Vec<File> = []
     let sum: u64 = 0
-    for e in k.entries {
-        // One by one: the sizes are what somebody wrote there.
-        if e.size > MOST_BYTES || sum + e.size > MOST_BYTES { fail asset.Error { message: "$from unpacks to more than ${MOST_BYTES / 1_000_000} MB" } }
+    for i in 0..k.entries.len() {
+        let e = k.entries[i].clone()
+        // Read by its name it would be the last of that name, of any size.
+        if k.find(e.name) != .Some(i) { fail asset.Error { message: "$from has the file ${e.name} twice" } }
+        if e.size > most || sum + e.size > most { fail asset.Error { message: "$from unpacks to more than ${most / 1_000_000} MB" } }
         sum += e.size
         files.push(File { name: e.name.clone(), data: k.read(e.name) catch { _ => fail asset.Error { message: "$from is damaged at ${e.name}; get it again" } } })
     }
     Parcel.of(files, from)?
 }
+/// What it holds, unpacked, in bytes.
+fn Parcel.weight(p: Parcel) -> u64 { p.files.fold(p.code.len()) { n, f => n + f.data.len() } }
 /// The bytes of a `.graft` file. The same graft gives the same bytes.
 pub fn Parcel.pack(p: Parcel) -> Vec<u8> {
     let k = asset.Packer {}

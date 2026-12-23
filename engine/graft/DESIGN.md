@@ -7,7 +7,7 @@ A **graft** is a mod: added by a player afterwards, it runs in a closed box.
 | --- | --- | --- |
 | Who | a player of a finished game | a developer of a game or of the engine |
 | When | loaded while the game runs, also in a browser | built into the game |
-| Trust | none: it may only do what the game offers | that of a package: `caps` in package.blood say what it may touch |
+| Trust | it can reach only what the game offers; nobody independent has checked the box yet, so players should know the author | that of a package: `caps` in package.blood say what it may touch |
 | Written in | Blood, the whole language | Blood, the whole language |
 | Speed | interpreted, about 25 times slower: rules, events, a few hundred things | compiled: everything |
 | Packages | `engine/wasm`, `engine/nerve`, `engine/graft` | `engine/organ`, and `kit.Body` to host them |

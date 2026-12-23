@@ -26,27 +26,28 @@ const FLOATS = [0, -0, 1, -1, 0.5, -0.5, 1.5, 2.5, -2.5, NaN, Infinity, -Infinit
 /// One random module: { plain, counted, calls }. `counted` counts its own instructions in its last global, and tells its last import, `touch`, where it writes.
 function make(seed) {
   const r = dice(seed), wild = r.odds(1, 2)
-  // Tame modules cannot make a NaN of other bits than the usual ones, so their arithmetic stays bare and is merged as in real code.
+  // The arithmetic of tame modules stays bare and is merged as in real code. A NaN of theirs has the usual bits here and on ARM, but x86 sets its
+  // sign, and the standard allows both. So Node gets a copy of a tame module, N, that gives every NaN the usual bits; `counted` does it without paying.
   const nImports = r.below(3), nFuncs = 1 + r.below(5), types = [], typeOf = t => { const k = JSON.stringify(t); let i = types.findIndex(x => JSON.stringify(x) === k); return i < 0 ? types.push(t) - 1 : i }
   const some = n => Array.from({ length: r.below(n + 1) }, () => r.pick(ALL))
   const funcs = Array.from({ length: nImports + nFuncs }, () => ({ p: some(r.odds(1, 8) ? 14 : 4), r: some(r.odds(1, 4) ? r.odds(1, 4) ? 12 : 3 : 1) }))
   const leaf = funcs.length - 1, table = Array.from({ length: 1 + r.below(6) }, () => r.odds(1, 6) ? -1 : r.odds(1, 4) && nImports ? r.below(nImports) : leaf)
   const globals = Array.from({ length: r.below(5) }, () => ({ t: r.pick(ALL), mut: r.odds(4, 5) }))
   const count = globals.length, pages = 1 + r.below(2), grows = r.odds(1, 3)
-  let A, B
-  const raw = (...b) => { A.push(...b); B.push(...b) }
+  let A, B, N
+  const raw = (...b) => { A.push(...b); B.push(...b); N.push(...b) }
   const op = (...b) => { if (!grows) B.push(0x23, ...uleb(count), 0x42, 1, 0x7c, 0x24, ...uleb(count)); raw(...b) }
   // Copying and filling costs more when it does not trap, so it is paid after it.
   const pay = n => { if (!grows && n) B.push(0x23, ...uleb(count), 0x42, ...sleb(n), 0x7c, 0x24, ...uleb(count)) }
   // A jump and a call pay one more for every 4 values they hand on.
-  const carries = n => pay(n >> 2), callTo = g => { carries(funcs[g].p.length + funcs[g].r.length); op(); A.push(0x10, ...uleb(g)); B.push(0x10, ...uleb(g < nImports ? g : g + 1)) }
+  const carries = n => pay(n >> 2), callTo = g => { carries(funcs[g].p.length + funcs[g].r.length); op(); A.push(0x10, ...uleb(g)); N.push(0x10, ...uleb(g)); B.push(0x10, ...uleb(g < nImports ? g : g + 1)) }
   const constant = t => t === I32 ? [0x41, ...sleb(r.odds(1, 2) ? r.pick(NASTY32) : r.odds(1, 2) ? r.below(100) : r.next() | 0)]
     : t === I64 ? [0x42, ...sleb(BigInt.asIntN(64, r.odds(1, 2) ? r.pick(NASTY64) : r.odds(1, 2) ? BigInt(r.below(100)) : (BigInt(r.next()) << 32n) | BigInt(r.next())))]
       : t === F32 ? (buf.setFloat32(0, r.pick(FLOATS), true), [0x43, ...(Number.isNaN(buf.getFloat32(0, true)) ? [0, 0, 0xc0, 0x7f] : new Uint8Array(buf.buffer.slice(0, 4)))])
         : (buf.setFloat64(0, r.pick(FLOATS), true), [0x44, ...(Number.isNaN(buf.getFloat64(0, true)) ? [0, 0, 0, 0, 0, 0, 0xf8, 0x7f] : new Uint8Array(buf.buffer.slice(0, 8)))])
-  const bodies = [], counted = []
+  const bodies = [], counted = [], usual = []
   for (let f = nImports; f < funcs.length; f++) {
-    A = []; B = []
+    A = []; B = []; N = []
     const fn = funcs[f], locals = [...fn.p]
     const extra = Array.from({ length: r.odds(1, 10) ? 20 + r.below(40) : r.below(7) }, () => r.pick(ALL))
     locals.push(...extra)
@@ -54,7 +55,10 @@ function make(seed) {
     const pool = t => locals.map((x, i) => x === t && i < fn.p.length + extra.length ? i : -1).filter(i => i >= 0)
     let size = 40 + r.below(120), loops = 0
     const labels = [{ r: fn.r }]
-    const canon = t => { if (wild) { op(0x22, ...uleb(scratch[t])); op(...(t === F32 ? [0x43, 0, 0, 0xc0, 0x7f] : [0x44, 0, 0, 0, 0, 0, 0, 0xf8, 0x7f])); op(0x20, ...uleb(scratch[t])); op(0x20, ...uleb(scratch[t])); op(t === F32 ? 0x5b : 0x61); op(0x1b) } }
+    const canon = t => {
+      const nan = t === F32 ? [0x43, 0, 0, 0xc0, 0x7f] : [0x44, 0, 0, 0, 0, 0, 0, 0xf8, 0x7f], x = uleb(scratch[t]), steps = [[0x22, ...x], nan, [0x20, ...x], [0x20, ...x], [t === F32 ? 0x5b : 0x61], [0x1b]]
+      for (const b of steps) if (wild) op(...b); else { N.push(...b); B.push(...b) }
+    }
     const address = d => { if (r.odds(1, 40)) return expr(I32, d); expr(I32, d); op(0x41, ...sleb(r.odds(1, 30) ? 0x1ffff : 0xfff8)); op(0x71) }
     const offset = () => uleb(r.odds(1, 60) ? 0xfffffff0 : r.below(r.odds(1, 2) ? 9 : 4000))
     const args = (ts, d) => ts.forEach(t => expr(t, d))
@@ -165,7 +169,7 @@ function make(seed) {
     const head = [...vec(more.map(t => [1, t]))]
     const first = !grows && own ? [0x23, ...uleb(count), 0x42, ...sleb(own), 0x7c, 0x24, ...uleb(count)] : []
     const wrap = b => [...uleb(b.length), ...b]
-    bodies.push(wrap([...head, ...A, 0x0b])); counted.push(wrap([...head, ...first, ...B, 0x0b]))
+    bodies.push(wrap([...head, ...A, 0x0b])); usual.push(wrap([...head, ...N, 0x0b])); counted.push(wrap([...head, ...first, ...B, 0x0b]))
   }
   const sec = (id, b) => [id, ...uleb(b.length), ...b], ft = funcs.map(typeOf), touch = typeOf({ p: [I32, I32, I32], r: [] })
   const inits = globals.map(g => [g.t, g.mut ? 1 : 0, ...constant(g.t), 0x0b])
@@ -182,7 +186,7 @@ function make(seed) {
     ...sec(9, vec(table.map((f, i) => f < 0 ? null : [0, 0x41, i, 0x0b, 1, ...uleb(f < nImports ? f : f + more.length)]).filter(Boolean))),
     ...sec(10, vec(code)), ...sec(11, vec(data)), ...late])
   const calls = Array.from({ length: 1 + r.below(4) }, () => { const f = nImports + r.below(nFuncs); return { name: `f${f}`, args: funcs[f].p.map(t => { const b = constant(t); return [ALL.indexOf(t), bits(b)] }) } })
-  return { plain: file(bodies, []), counted: !grows ? file(counted, [[I64, 1, 0x42, 0, 0x0b]]) : null, calls, slice: r.odds(1, 2) ? 1 + r.below(60) : 1000000, kinds: globals.map(g => ALL.indexOf(g.t)) }
+  return { plain: file(bodies, []), usual: file(usual, []), counted: !grows ? file(counted, [[I64, 1, 0x42, 0, 0x0b]]) : null, calls, slice: r.odds(1, 2) ? 1 + r.below(60) : 1000000, kinds: globals.map(g => ALL.indexOf(g.t)) }
 }
 const valueOf = b => b.reduceRight((x, c) => x * 128 + (c & 127), 0)
 /// The bits of a constant instruction.
@@ -360,7 +364,7 @@ else {
     const got = await inBones(cases, web)
     cases.forEach((c, i) => {
       if (bad > 4) return
-      const want = inNode(c.plain, c.calls, c.kinds, false), mine = got[i] ?? ['nothing']
+      const want = inNode(c.usual, c.calls, c.kinds, false), mine = got[i] ?? ['nothing']
       calls += c.calls.length; broken += want.filter(l => l.startsWith('broken')).length
       const bare = mine.map(l => l.replace(/ used \d+$/, ''))
       const n = want.findIndex((l, j) => !equal(l, bare[j] ?? ''))

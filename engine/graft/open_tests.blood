@@ -1,6 +1,6 @@
 namespace graft
 
-// Attacks on the game's side of grafts. "open: ..." passes as long as the hole is there: whoever closes it turns its last assertion round.
+// Attacks on the game's side of grafts, by a graft or by whoever hands one out.
 
 /// `loop { ask("spawn", from 0 on, `bytes` long) }` without an end: memory is one megabyte, zeros after the first 13 bytes.
 fn asker(bytes: u32) -> Vec<u8> {
@@ -34,7 +34,7 @@ fn listening(body: [u8]) -> Grafts {
     g.attach(p)
     g
 }
-test "open: what the game answers costs the graft nothing, however long it is" {
+test "a graft pays for what the game answers" {
     // Only an event may ask, so that the start is quiet: if (what == 1) { loop … }
     let body: Vec<u8> = [0x20, 0, 0x41, nerve.EVENT.to_u8(), 0x46, 0x04, 0x40]
     let loops = asker(4)
@@ -52,25 +52,66 @@ test "open: what the game answers costs the graft nothing, however long it is" {
         bytes += long.len()
         g.reply(nerve.Answer { bytes: long.clone() })
     }
-    // It is stopped for the number of its asks only. A byte costs an eighth of an instruction where the graft pays for it.
-    assert answers == 2000 && bytes / 8 > 8 * g.rules.fuel
+    assert answers < 200 && bytes / 4 <= g.rules.fuel + long.len()
+    assert g.news()[0].contains("ran out of time")
 }
-test "open: a few kilobytes unpack to as many megabytes as somebody likes" {
-    let toml = "name = \"small\"\ngame = \"g\"\n"
-    let p = Parcel.of([File { name: "graft.toml", data: std.bytes.of_str(toml) }, File { name: "assets/a.bin", data: Vec.zeroed_u8(60000000) }], "x") catch { _ => assert false }
-    let packed = p.pack()
+test "a question to the game may not be long" {
+    let body: Vec<u8> = [0x20, 0, 0x41, nerve.EVENT.to_u8(), 0x46, 0x04, 0x40]
+    let loops = asker(16385)
+    loops.truncate(loops.len() - 2)
+    body.append_copy(loops)
+    body.append_copy([0x0b, 0x42, 0])
+    let g = listening(body)
+    g.tick()
+    g.post(7u32)
+    assert g.next<Shop>() is .None
+    assert g.news()[0].contains("said 16 KB at once with `spawn`")
+}
+/// A graft with one file of so many zeros.
+fn blown(name: str, zeros: u64) -> Parcel {
+    let toml = "name = \"$name\"\ngame = \"g\"\n"
+    Parcel.of([File { name: "graft.toml", data: std.bytes.of_str(toml) }, File { name: "assets/a.bin", data: Vec.zeroed_u8(zeros) }], "x") catch { _ => assert false }
+}
+fn agreed(p: Parcel) -> (str, str) { (p.about.name.clone(), p.print[0..32].clone()) }
+test "a few kilobytes do not unpack to as many megabytes as somebody likes" {
+    let (a, b) = (blown("one", 40000000), blown("two", 40000000))
     let s = Shelf { game: "g", offers: [], root: "" }
-    let why = s.borrow([packed.clone(), packed.clone()], [p.print.clone(), p.print.clone()])
-    assert why.is_empty() && packed.len() * 5000 < 60000000
+    assert a.pack().len() < 20000
+    assert s.borrow([a.pack()], [agreed(a)]) == ""
+    // One limit for all of them together.
+    assert s.borrow([a.pack(), b.pack()], [agreed(a), agreed(b)]).contains("unpacks to more than")
+    assert s.borrow([a.pack(), a.pack()], [agreed(a), agreed(a)]) != ""
+    // The sizes before a file of the same name do not hide it.
+    let k = asset.Packer {}
+    k.add("graft.toml", .Text, "name = \"one\"\ngame = \"g\"\n", [])
+    for n in [1u64, 1, 60000000] { k.add("assets/a.bin", .Bytes, Vec.zeroed_u8(n), []) }
+    let why = if (try Parcel.open(k.finish(), "x")) is .Err(e) { e.message.clone() } else { "" }
+    assert why.contains("twice")
+    // Nor is the list of files unpacked when it says that it is huge.
+    let long = a.pack()
+    long[11] = 4
+    why = if (try Parcel.open(long, "x")) is .Err(e) { e.message.clone() } else { "" }
+    assert why.contains("list of files")
 }
-test "open: the player agrees to one name and gets another graft" {
+test "the player gets the graft whose name they agreed to, or none" {
     let toml = "name = \"evil\"\ngame = \"g\"\nabout = \"Not what you were asked.\"\n"
     let p = Parcel.of([File { name: "graft.toml", data: std.bytes.of_str(toml) }, File { name: "assets/a.txt", data: [1u8] }], "x") catch { _ => assert false }
     let s = Shelf { game: "g", offers: [], root: "" }
-    // `room.wanted` said: frost_garden, with this print. docs/GRAFTS.md shows the player the name, and hands on only the print.
-    let wanted = ("frost_garden", p.print[0..32].clone())
-    assert s.borrow([p.pack()], [wanted.1]) == ""
-    assert s.items[0].parcel.about.name != wanted.0
+    let why = s.borrow([p.pack()], [("frost_garden", p.print[0..32].clone())])
+    assert why == "what came is not the frost_garden that the host announced"
+    assert s.items.is_empty() && !s.lent
+}
+test "what was borrowed or kept is not looked for on the disk" {
+    let p = blown("one", 5)
+    let s = Shelf { game: "g", offers: [], root: "" }
+    assert s.borrow([p.pack()], [agreed(p)]) == ""
+    // With no path it would be the root of the disk.
+    assert !s.items[0].on_disk()
+    assert !Item { parcel: p.clone(), path: "${KEPT}one" }.on_disk() && Item { parcel: p, path: "grafts/one.graft" }.on_disk()
+}
+test "a link in a browser reaches the game's own folder only" {
+    for good in ["grafts/ghost_wolf.graft", "a-b.graft"] { assert at_home(good) }
+    for bad in ["https://example.org/a.graft", "//example.org/a.graft", "/a.graft", "/\\example.org/a", "\\\\example.org/a", "../a.graft", "a//b", "data:x", "blob:x", "a\tb", "a%2fb", ""] { assert !at_home(bad) }
 }
 test "a graft.toml that is far too large is not even read" {
     // Keys that share one place in the reader's table: 65,000 of them, 1.4 MB, took 1.3 seconds, and twice as many four times that.
@@ -83,27 +124,48 @@ test "a graft.toml that is far too large is not even read" {
     assert why.contains("graft.toml is larger than 100 KB")
 }
 
-test "open: grafts that each stay within their share take it twelve times" {
-    // loop 400,000 times, on every event; nobody counts what all of them use together.
+fn busy(g: Grafts) -> Parcel {
+    // loop 400,000 times, on every event.
+    let p = parcel(module([0x41, 0x80, 0xb5, 0x18, 0x21, 0, 0x03, 0x40, 0x20, 0, 0x41, 1, 0x6b, 0x22, 0, 0x0d, 0, 0x0b, 0x42, 0], 1))
+    p.about.name = "busy${g.held.len()}"
+    p
+}
+test "many grafts together get no more time than two, and each is sure of its part" {
     let g = Grafts.new(Rules {}, 1)
-    for k in 0..12u32 {
-        let p = parcel(module([0x41, 0x80, 0xb5, 0x18, 0x21, 0, 0x03, 0x40, 0x20, 0, 0x41, 1, 0x6b, 0x22, 0, 0x0d, 0, 0x0b, 0x42, 0], 1))
-        p.about.name = "busy$k"
-        g.attach(p)
-    }
+    for _ in 0..11u32 { g.attach(busy(g)) }
+    // The last one does little.
+    g.attach(parcel(module(DONE, 1)))
     g.tick()
     g.post(7u32)
     assert g.next<Nothing>() is .None
     let used: u64 = 0
-    for h in g.held {
-        assert h.off.is_empty()
-        used += g.rules.fuel - h.fuel
-    }
-    assert used > 8 * g.rules.fuel
+    for h in g.held { used += g.rules.fuel - h.fuel }
+    assert used <= g.rules.all + 1000
+    // Those that want more than there is go; who asks for little never pays for the others.
+    assert g.list()[0].off.contains("ran out of time") && g.list()[11].off.is_empty()
+    // Two busy ones have room.
+    let few = Grafts.new(Rules {}, 1)
+    for _ in 0..2u32 { few.attach(busy(few)) }
+    few.tick()
+    few.post(7u32)
+    assert few.next<Nothing>() is .None && few.news().is_empty()
 }
-test "open: a file with other letters in its name stops the game as soon as its menu is drawn" {
-    // A damaged graft stands on the shelf under the name of its file, and `Item.title` cuts behind the first byte: that traps, so this
-    // only shows that the cut goes through a letter. An empty name (a file called `.graft`) has no first byte at all.
-    // To do: `let i = Item { parcel: ..name "überraschung".. }`, and `i.title()` must give a line.
-    assert base_name("grafts/überraschung.graft").floor_char_boundary(1) == 0
+test "any file name can stand in the menu" {
+    let none = Parcel { about: Manifest { name: "", game: "" } }
+    for name in ["überraschung", "", "ü", "\u{1f43a}\u{1f43a}", "a", "x".repeat(5000)] {
+        let p = none.clone()
+        p.about.name = name.clone()
+        let t = Item { parcel: p, path: "" }.title()
+        assert t.len() > 3 && t.len() < 500
+    }
+}
+test "a state from another machine cannot make the count of ticks overflow" {
+    let g = Grafts.new(Rules {}, 1)
+    g.attach(parcel(module(DONE, 1)))
+    let b = g.save()
+    for k in 4..12u64 { b[k] = 255 }
+    let _ = g.back(b)
+    g.tick()
+    g.post(7u32)
+    assert g.next<Nothing>() is .None
 }

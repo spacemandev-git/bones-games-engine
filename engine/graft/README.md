@@ -9,26 +9,28 @@ grafts are written with [`nerve`](../nerve/README.md). Both sides step by step: 
 let shelf = graft.Shelf.new<World.Ask>("my_game", k.path(""))     // finds grafts: folder `grafts`, $BONES_GRAFTS, dropped files
 if shelf.tick(mut grafts) { … }                                   // each frame; true: files changed, open the level again
 shelf.items, shelf.turn(name, on), shelf.changes                  // for the menu; who replaced what
-let grafts = shelf.round(graft.Rules { fuel: 3_000_000, memory: 4, size: 1_000_000, asks: 2000 }, seed)
+let grafts = shelf.round(graft.Rules { fuel: 3_000_000, all: 6_000_000, memory: 4, size: 1_000_000, asks: 2000 }, seed)
 
 grafts.tick(); grafts.post(Event.Tick { n })                      // each tick
 while grafts.next<World.Ask>() is .Some(a) { grafts.reply(answer(a)) }     // `to.give(value)`, `to.done()`, or `to.refuse("why")`, which lets go of the graft
 grafts.list(); grafts.news()                                      // name, print, why it is off; lines for the log
 
 let b = grafts.save(); grafts.back(b); grafts.hash()              // rollback and comparing; `logic.State` for saves that a newer build understands
-shelf.worn(); shelf.borrow(files, prints); shelf.give_back()      // for `net.Online.lend` and `fetch`
+shelf.worn(); shelf.borrow(files, agreed); shelf.give_back()      // for `net.Online.lend` and `answer`; `agreed`: names and prints
 ```
 `Parcel` reads and packs a graft (`of` a folder's files, `open` a `.graft`), `Manifest` is its `graft.toml`. `Shelf` needs `rhi.Plat`; everything else is pure.
 
 ## Holds
 - The same input gives the same state on every machine, also when saved, taken back or replaced in the middle.
 - Whatever a graft does, the game goes on: it runs out of time, memory or asks, or breaks, and is let go of with a sentence. `Graft rejected: ghost_wolf ran out of time (tick 812, on Killed). The game goes on without it. …`
-- `tools/test.sh graft` plays grafts plain, saved, rolled back every tick and replaced, natively and in Chromium, and one that misbehaves in thirteen ways.
+- `tools/test.sh graft` plays grafts plain, saved, rolled back every tick and replaced, natively and in Chromium, and one that misbehaves in thirteen ways; `open_tests.blood` holds the attacks: long answers, unpacking bombs, false names, odd file names.
 
 ## Numbers
 Apple M4 with other work going on: attaching a graft 1.1 ms; a tick of the example grafts 0.005 ms, in Chromium 0.02 to 0.03; the whole share of 3 million instructions 2.3 ms.
 
 ## Limits
+- Nobody independent has checked the box yet: players should switch on grafts from authors they trust.
+- `Rules.all` is for all grafts together. Each is sure of its part, so with twelve that is half a million instructions, and one that needs more may have to go when others are busy.
 - One mistake ends a graft for the round. It is not started again before the next one.
 - Two grafts cannot talk to each other, except through what the game tells both.
 - Games that pack all files into one `game.pack` do not list grafts inside it: put the folder `grafts` beside it.

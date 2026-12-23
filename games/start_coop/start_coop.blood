@@ -33,6 +33,9 @@ pub struct Game {
     auto: u64
     stop: u32
     linger: u32 = 0
+    /// The grafts, mods that players add, and how we meet somebody who has others: see grafts.blood.
+    shelf: graft.Shelf
+    door: Door
 }
 fn number(s: Option<str>) -> u64 { std.num.parse_u64(s ?? "") ?? 0 }
 
@@ -40,10 +43,8 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, rhi.Net } {
     let k = kit.Kit.open(kit.KitDesc { title: "Owlets", tagline: "Two keepers, one blanket, $NEED small birds", assets: "games/start_coop/assets", mouse_look: false, song: .Some(mixer.SongDesc { mood: .Playful, key: 2, seed: 9 }) })
     k.bind("dash", "Dash", app.KEY_SPACE, kit.PAD_A)
     k.ready()
-    for s in [("catch", "coin"), ("hoot", "whistle"), ("miss", "soft thud on grass"), ("dash", "whoosh"), ("win", "fanfare"), ("lost", "gong")] { k.sound(s.0, s.1) }
-    k.effect("feathers", "small burst of white feathers, slow")
-    k.effect("dust", "small puff of brown dust")
-    let l = kit.Level.open(k, "garden")
+    let shelf = graft.Shelf.new<owlery.World.Ask>("start_coop", k.path(""))
+    let l = stage(mut k)
     let bodies: Vec<Body> = []
     for s in 0..2u64 {
         let look = k.actor(WHO[s], cast.Options { height: 1.62, seed: s.to_u32() + 1 })
@@ -52,15 +53,18 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, rhi.Net } {
     }
     let cloth: [u32; 2] = [k.batch.add_mesh(squares(0), geo.Material { albedo: math.Vec3.new(0.78, 0.07, 0.06), rough: 0.9 }), k.batch.add_mesh(squares(1), geo.Material { albedo: math.Vec3.new(0.86, 0.83, 0.76), rough: 0.9 })]
     let ring = k.batch.add_mesh(circle(), geo.Material { albedo: math.Vec3.new(1.0, 0.95, 0.75), emissive: math.Vec3.new(0.9, 0.75, 0.35), rough: 0.9 })
-    let online = net.Online.open(room(if app.env("BONES_NET").is_some() { 2 } else { 0 }))
-    // Whoever comes to meet somebody does not want the front page, and the match goes on while they are away.
-    if online.wire is .Some(_) {
-        k.start()
-        k.desc.pause_away = false
-    }
-    let g = Game { k, level: l, online, yard: Yard.new(7), bodies, cloth, ring, auto: number(app.env("BONES_AUTO")), stop: number(app.env("BONES_TICKS")).to_u32() }
+    // The room is entered when the grafts are there: its host wants to know which.
+    let door = if app.env("BONES_NET").is_some() { Door.Waits } else { Door.Open }
+    let g = Game { k, level: l, online: net.Online.enter(room(0), "", ""), yard: Yard.new(7), bodies, cloth, ring, auto: number(app.env("BONES_AUTO")), stop: number(app.env("BONES_TICKS")).to_u32(), shelf, door }
     for _ in 0..20u32 { g.walk() }
     g
+}
+/// The garden, and what is heard and seen in it.
+fn stage(mut k: kit.Kit) -> kit.Level needs { rhi.Host, rhi.Plat } {
+    for s in [("catch", "coin"), ("hoot", "whistle"), ("miss", "soft thud on grass"), ("dash", "whoosh"), ("win", "fanfare"), ("lost", "gong")] { k.sound(s.0, s.1) }
+    k.effect("feathers", "small burst of white feathers, slow")
+    k.effect("dust", "small puff of brown dust")
+    kit.Level.open(k, "garden")
 }
 fn room(delay: u32) -> net.RoomDesc { net.RoomDesc { game: "bones owlets", version: 1, name: "keeper", rollback: net.RollbackDesc { players: 2, hold: HOLD, delay } } }
 /// Leaves the room, if there is one, and goes on alone with a bot.
@@ -68,6 +72,8 @@ fn Game.part(mut g: Game) needs { rhi.Plat, rhi.Net } {
     g.online.leave()
     g.online = net.Online.enter(room(0), "", "")
     g.k.desc.pause_away = true
+    g.door = .Open
+    g.shelf.give_back()
 }
 /// Every second square of a hanging cloth, seen from both sides. x runs from hand to hand; a sag of 1 hangs one metre.
 fn squares(odd: u32) -> geo.Mesh {
@@ -113,6 +119,7 @@ fn Game.meet(mut g: Game) needs { rhi.Plat, rhi.Net } {
     if g.online.wire is .Some(_) && g.k.menu == .Title { g.part() }
     if g.online.wire is .Some(_) && g.k.starting() && g.online.room.state == .Playing { if g.online.room.is_host() { g.online.room.stop() } else { g.k.ui.toast("Only the host can start again", .Info, .Warn) } }
     let closed = false
+    let begins: Option<u64> = .None
     let luck = g.luck()
     let r = g.online.room
     if r.state == .Lobby {
@@ -121,20 +128,23 @@ fn Game.meet(mut g: Game) needs { rhi.Plat, rhi.Net } {
         if r.is_host() && r.all_ready() && (alone || r.present() >= 2) { let _ = r.start(luck) }
     }
     for e in std.mem.take(mut r.events) { match e {
-        .Started(seed) => g.yard = Yard.new(seed)
+        .Started(seed) => begins = .Some(seed)
         .Joined(name) => app.log("net: $name joined")
         .Left(name) => app.log("net: $name left, a bot takes over")
         .Closed(why) => {
             app.log("net: closed: $why")
-            g.k.ui.toast(why, .Info, .Warn)
+            if r.wanted.is_empty() { g.k.ui.toast(why, .Info, .Warn) }
             closed = true
         }
         .Desync { with, at } => app.log("net: DESYNC with $with at tick ${at.tick}")
         _ => {}
     } }
     g.online.room = r
-    if closed { g.part() }
+    if begins is .Some(seed) { g.fresh(seed) }
+    if closed && !g.offered() { g.part() }
 }
+/// Another round, with the grafts that are on.
+fn Game.fresh(mut g: Game, seed: u64) needs { rhi.Plat } { g.yard = Yard.with(seed, g.shelf.round(graft.Rules {}, seed)) }
 /// Plays the match up to now: `dt` seconds.
 fn Game.play(mut g: Game, dt: f32) {
     let m = if g.k.playing() { g.k.move_stick() } else { math.Vec2.ZERO }
@@ -213,7 +223,7 @@ fn Game.tell(mut g: Game) {
     for name in ["first owlet", "full nest"] { g.k.agent.marker(name, math.Vec3.new(to.0, 0.0, to.1)) }
     g.k.agent.goal("first owlet", g.yard.caught > 0)
     g.k.agent.goal("full nest", g.yard.won())
-    g.k.agent.probe("full nest distance", (NEED - std.num.min(g.yard.caught, NEED)).to_f32())
+    g.k.agent.probe("full nest distance", (g.yard.need - std.num.min(g.yard.caught, g.yard.need)).to_f32())
     g.k.agent.probe("caught", g.yard.caught.to_f32())
     g.k.agent.probe("missed", g.yard.missed.to_f32())
     g.k.agent.note("round", if g.yard.won() { "won" } else if g.yard.lost() { "lost" } else { "playing" })
@@ -277,12 +287,12 @@ fn Game.hud(mut g: Game) {
     let y = g.yard
     let room = g.online.room
     u.open("nest", ui.Area { anchor: .TopLeft, dx: 22.0, dy: 18.0, gap: 8.0 })
-    u.scene_text("${y.caught} / $NEED owlets", 26.0)
+    u.scene_text("${y.caught} / ${y.need} owlets", 26.0)
     u.open("misses", ui.Area { dir: .Row, gap: 5.0 })
-    for i in 0..MISSES { u.icon(.Heart, 24.0, if i + y.missed < MISSES { ui.rgb(0xff5d6c) } else { ui.rgba(0x1a1020, 0.55) }) }
+    for i in 0..y.misses { u.icon(.Heart, 24.0, if i + y.missed < y.misses { ui.rgb(0xff5d6c) } else { ui.rgba(0x1a1020, 0.55) }) }
     u.close()
     u.close()
-    let line = if room.state == .Joining { "Looking for room ${room.code}" } else if room.state == .Lobby { "Room ${room.code}: waiting for a friend. Dash starts with a bot" } else if y.tick < 420 { "Hold the blanket under the ring, one of you on each side" } else { "" }
+    let line = if room.state == .Joining { "Looking for room ${room.code}" } else if room.state == .Lobby { "Room ${room.code}: waiting for a friend. Dash starts with a bot" } else if y.tick < y.said_until { y.said.clone() } else if y.tick < 420 { "Hold the blanket under the ring, one of you on each side" } else { "" }
     if !line.is_empty() {
         u.open("line", ui.Area { anchor: .Bottom, dy: 30.0 })
         u.scene_text(line, 20.0)
@@ -308,11 +318,20 @@ fn Game.finish(mut g: Game) needs { rhi.Plat } {
 pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, rhi.Net, std.tasks.Tasks } {
     if !g.k.begin() { return }
     let dt = g.online.begin()
+    g.mods()
+    // Other grafts bring other files: open the garden again with them.
+    if g.shelf.tick(mut g.yard.grafts) {
+        g.k.unlearn()
+        g.level = stage(mut g.k)
+        g.fresh(g.luck())
+    }
+    if g.shelf.busy() { g.k.loading() }
     let _ = g.level.follow(mut g.k)
+    g.knock()
     g.meet()
     // Offline a menu stops the game; with somebody else in it, it goes on.
     let offline = g.online.wire is .None
-    if g.k.starting() && offline { g.yard = Yard.new(g.luck()) }
+    if g.k.starting() && offline { g.fresh(g.luck()) }
     while g.k.tick() {
         if offline { g.play(TICK) }
         g.live()
