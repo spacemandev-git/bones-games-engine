@@ -152,6 +152,10 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `kit`: ponds mirror lamps. A lamp near the water of a scene lays a path of light on it that the ripples break up. `Pools` also works without `Kit`.
 - `agent.rewind`: tools go back to an earlier moment of a game instead of starting it anew. Write `if agent.rewind(g.k.agent.wish(), mut g, mut saves) is .Some(now) { g.k.keep(now.k) }` in `main`, and take over yourself what else of yours lies on the graphics card.
 - Games made by `tools/bones new` pass `tools/bones playtest` as they are, the kinds `race`, `top`, `tiles`, `click`, `boat` and `flight` too.
+- [`art`](engine/art/README.md), new: 2D games from the files a painter saves. Pictures and sheets, `.aseprite` files with layers, tags, slices and events, packed sheets (`.json`, `.atlas`), and Tiled maps with solid tiles, planks, lights and objects by plain words. `art.Shelf` loads them and follows every save while the game runs; a broken file keeps the last good picture and says what is wrong.
+- `tools/bones sprite show FILE` pictures every clip of a file, or a map with what is solid; `check` says what is wrong with a file or with all art of a game; `pack` makes one sheet of many. `tools/bones new` says for games made of sprites where to put your own.
+- `sprite`: the sheet grows by itself to 8 pages of 2048 x 2048, so games are no longer held to one. `Actor` plays clips by name with events on their frames, `Batch.nine` draws frames of any size, `Sheet.add_all` takes many pictures at once.
+- The game `games/show_sprites`, Last Post: a courier gathers letters in a village at dusk. No picture, clip or level is in its code; `games/show_sprites_art` paints the files. A recipe, "A hero and a level from your own files".
 
 ### Changed
 - `tools/bones playtest` notices lost rounds: it goes back and tries again, plays once more with `CALM=1` when your game reads that setting, and otherwise tells you to add it. It waits for the countdown of a race, gives each checkpoint the full time, and leaves the driving to an autopilot that is switched on.
@@ -251,6 +255,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - The Ruins: the picture no longer shakes when a pillar, a guardian or the oak stands between the camera and the hero.
 - `gfx`: with `post.target_ms` the picture no longer changes its resolution up to three times a second: a change needs more than one slow frame, and a resolution that was too slow is not tried again soon. The Isle changed 76 times a minute on a fast 16-core Mac; now it keeps its resolution there, and changes a few times a minute while other programs use the GPU.
 - Screenshots of the Cast, the Beacons, the Jungle and Low Tide are always drawn at full resolution, however busy the machine.
+- `rhi`: in browsers without WebGPU, a list of pictures (`texture_2d_array`) that holds only one is drawn; it was black.
 
 ### Faster
 - `water`: a tick of the `Sea` that boats float on takes about a third less time on the processor, with the same waves to the last bit.

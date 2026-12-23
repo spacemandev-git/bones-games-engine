@@ -3,7 +3,7 @@
 /// `hero.aseprite`, `fox.aseprite`, `toad.aseprite`, `letter.json` and `moth.clips`. Save one of them while the game runs and it changes.
 /// `games/show_sprites_art` paints them.
 ///
-/// Settings: BOT=1 (it plays itself), PAGES=n (so many full pages of the sheet come before the art), COST=1 (says what a frame takes), SCENE=sheet (from the sheet to the world, for films).
+/// Settings: BOT=1 (it plays itself), CALM=1 (toads do no harm and the water carries on to the other shore, for `tools/bones playtest`), PAGES=n (so many full pages of the sheet come before the art), COST=1 (says what a frame takes), SCENE=sheet (from the sheet to the world, for films).
 namespace show_sprites
 
 const TICK: f32 = kit.TICK
@@ -21,7 +21,7 @@ fn Files.ask(folder: str) -> Files {
 fn Files.whole(f: Files) -> bool { f.shelf.ready() && f.shelf.maps[f.village].objects.len() > 0 }
 @derive(Copy, Eq) enum Kind { Fox, Toad }
 struct Beast { kind: Kind, at: sprite.Walker, show: sprite.Actor, home: f32, wait: f32 = 1.0, way: f32 = 1.0, gone: f32 = 0.0 }
-struct Letter { x: f32, y: f32, got: bool = false }
+struct Letter { name: str, x: f32, y: f32, got: bool = false }
 @derive(Copy) struct Mote { x: f32, y: f32, vx: f32, vy: f32, life: f32, size: f32, color: u32, heavy: f32 }
 
 /// One round: all rules, no graphics.
@@ -37,6 +37,7 @@ pub struct Run {
     tick: u32 = 0
     safe: u32 = 0
     won: u32 = 0
+    calm: bool = false
     /// Sounds of this tick.
     cues: Vec<str> = []
 }
@@ -52,7 +53,7 @@ pub fn Run.new(m: art.Map) -> Run {
                 r.hero.y = y
             }
             "goal" => { r.door = (x, y) }
-            "letter" => r.letters.push(Letter { x, y })
+            "letter" => r.letters.push(Letter { name: "letter ${o.name}", x, y })
             "fox" => r.beasts.push(Beast { kind: .Fox, at: sprite.Walker { x, y, w: 20.0, h: 16.0 }, show: sprite.Actor.new("sit"), home: x })
             "toad" => r.beasts.push(Beast { kind: .Toad, at: sprite.Walker { x, y, w: 16.0, h: 14.0 }, show: sprite.Actor.new("sit"), home: x })
             _ => {}
@@ -107,13 +108,17 @@ pub fn Run.step(mut r: Run, f: Files, wish: sprite.Wish, strike: bool) {
     if r.hero.y > m.bounds().bottom() - 38.0 && !r.hero.ground || r.hero.y > m.bounds().bottom() - 30.0 {
         r.cues.push("splash")
         r.puff(r.hero.x, r.hero.y - 20.0, 26, 130.0, 120.0, 0xa8d8e8)
-        let x = r.hero.x - 16.0
-        while x > 24.0 && m.rules.solid((x / m.cw).floor().to_i32(), 13) == sprite.Solid.None { x -= 8.0 }
-        r.hero = sprite.Walker { x: x - 12.0, y: 160.0, w: r.hero.w, h: r.hero.h }
+        let way: f32 = if r.calm && r.hero.vx > 0.0 { 1.0 } else { -1.0 }
+        let x = r.hero.x + way * 16.0
+        while x > 24.0 && x < m.bounds().right() - 24.0 && m.rules.solid((x / m.cw).floor().to_i32(), 13) == sprite.Solid.None { x += way * 8.0 }
+        x += way * 12.0
+        let row: i32 = 5
+        while row < m.h - 1 && m.rules.solid((x / m.cw).floor().to_i32(), row) != sprite.Solid.Full { row += 1 }
+        r.hero = sprite.Walker { x, y: row.to_f32() * m.ch, w: r.hero.w, h: r.hero.h }
         r.safe = 60
     }
     for i in 0..r.letters.len() {
-        let l = r.letters[i]
+        let l = r.letters[i].clone()
         if l.got || std.f32.hypot(r.hero.x - l.x, r.hero.y - 20.0 - l.y + 8.0) > 26.0 { continue }
         r.letters[i].got = true
         r.got += 1
@@ -179,7 +184,7 @@ fn Run.think(mut r: Run, f: Files, i: u64, blow: Option<ui.Rect>) {
         wish.jump = b.show.cues.contains("leap") && b.gone <= 0.0
         wish.hold = true
         // Touching one costs the way back.
-        if r.safe == 0 && b.gone <= 0.0 && r.won == 0 && meets(b.at.box(), ui.rect(r.hero.x - 5.0, r.hero.y - 28.0, 10.0, 28.0)) {
+        if r.safe == 0 && !r.calm && b.gone <= 0.0 && r.won == 0 && meets(b.at.box(), ui.rect(r.hero.x - 5.0, r.hero.y - 28.0, 10.0, 28.0)) {
             r.safe = 70
             r.hero.vx = (if far > 0.0 { 1.0 } else { -1.0 }) * 210.0
             r.hero.vy = -170.0
@@ -279,9 +284,9 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     let r = Run.new(f.shelf.maps[f.village])
     Game { files: f, run: r, batch: b, paint: sprite.Painter.new(), camera: sprite.Camera { min_w: 400.0, min_h: 225.0, slack_x: 10.0, slack_y: 14.0, glide: true }, bot: app.env("BOT") is .Some(_), was: (0.0, 0.0, 0.0, 0.0), cost: app.env("COST") is .Some(_), k }
 }
-fn Game.restart(mut g: Game) {
+fn Game.restart(mut g: Game) needs { rhi.Plat } {
     let m = g.files.shelf.maps[g.files.village]
-    g.run = Run.new(m)
+    g.run = Run { calm: app.env("CALM") is .Some(_), ..Run.new(m) }
     g.camera.bounds = m.bounds()
     g.camera.x = g.run.hero.x + 60.0
     g.camera.y = g.run.hero.y - 40.0
@@ -296,7 +301,7 @@ fn Run.bot(r: Run, f: Files) -> (sprite.Wish, bool) {
     for b in r.beasts { if b.kind == .Toad && b.at.x > r.hero.x && b.at.x - r.hero.x < 46.0 && b.gone <= 0.0 { hit = true } }
     (sprite.Wish { move_x: if r.door.0 - r.hero.x < 4.0 { 0.0 } else { 1.0 }, jump: up && r.hero.ground, hold: true }, hit)
 }
-fn Game.step(mut g: Game) {
+fn Game.step(mut g: Game) needs { rhi.Plat } {
     if g.k.ticks == 1 || g.fresh { g.restart() }
     g.fresh = false
     g.was = (g.run.hero.x, g.run.hero.y, g.camera.x, g.camera.y)
@@ -312,6 +317,10 @@ fn Game.step(mut g: Game) {
     g.k.agent.player(math.Vec3.new(r.hero.x / 16.0, 0.0 - r.hero.y / 16.0, 0.0), if r.show.flip { std.f32.PI } else { 0.0 })
     g.k.agent.probe("letters", r.got.to_f32())
     g.k.agent.note("clip", r.show.clip)
+    for l in r.letters {
+        g.k.agent.goal(l.name, l.got)
+        g.k.agent.marker(l.name, math.Vec3.new(l.x / 16.0, 0.0 - l.y / 16.0, 0.0))
+    }
     g.k.agent.goal("door", r.won > 0)
     g.k.agent.marker("door", math.Vec3.new(r.door.0 / 16.0, 0.0 - r.door.1 / 16.0, 0.0))
     if r.won == 90 { g.k.over("Every door has its letter", 1 + (if r.got.to_u64() == r.letters.len() { 1 } else { 0 }) + (if r.tick < 3600 { 1 } else { 0 }), [ui.Score { label: "Letters", value: "${r.got} / ${r.letters.len()}" }, ui.Score { label: "Time", value: ui.clock(r.tick.to_f32() * TICK) }]) }

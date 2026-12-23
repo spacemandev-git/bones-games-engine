@@ -354,3 +354,15 @@ fn stroll(mut v: realm.Visit, mut me: Stroller, input: u64, now_ms: u64) -> Vec<
     others
 }
 ```
+
+### art: your own 2D pictures and maps, from files
+`Dep { name: "art", allow_ffi: true }` beside `sprite`. The whole of a hero in a level is a recipe: "A hero and a level from your own files" in `docs/RECIPES.md`. Look first: `tools/bones sprite show FILE`.
+```blood
+pub struct Pictures { pub shelf: art.Shelf, pub hero: u64, pub level: u64 }
+pub fn Pictures.ask(folder: str) -> Pictures {
+    let s = art.Shelf.new()
+    Pictures { hero: s.look("${folder}hero.aseprite"), level: s.map("${folder}level.tmx"), shelf: s }
+}
+/// Every frame. False until all is there; afterwards it follows files that are saved.
+pub fn Pictures.ready(mut p: Pictures, mut b: sprite.Batch) -> bool needs { rhi.Plat } { p.shelf.tick(mut b.sheet) }
+```
