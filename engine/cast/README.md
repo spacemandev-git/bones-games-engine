@@ -226,7 +226,8 @@ same skeleton and with the same moves. `wayfarer` and `wanderer` are such people
 Brows take the colour of the hair line unless `face` gets its own `hair`. Children: `body baby=1 head=1.4 neck=0.1`; old people: `face age=1`, which hollows the cheeks
 and lets every plane of the skin show.
 `beard full=0.008 length=0.02 droop=0.012 moustache=no jaw=no cheeks=no` lies on the jaw and moves with it. `face anger=1` draws the brows down, below 0 lifts
-them; `face smile=0.6` lifts the corners of the mouth.
+them; `face smile=0.6` lifts the corners of the mouth. The bones of a low-poly face: `broad=1.5` nostrils, `mouth=1.1` its width, `hump=1` a high bridge of the nose, `round=1` full
+cheeks and jaw, `long=1.1` the lower face.
 
 To make gear or a haircut in this look, write a function on `Sculpt` with these pieces (`facet.blood`, `facet_hair.blood`):
 
