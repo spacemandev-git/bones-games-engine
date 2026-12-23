@@ -1,0 +1,301 @@
+/// Hands: a palm out of which five digits of three segments grow, in one piece.
+namespace cast
+
+/// Radius of the thumb and the fingers at their four joints, metres before `hands`.
+const DIGIT_R: [[f32; 4]; 5] = [[0.0150, 0.0122, 0.0112, 0.0080], [0.0096, 0.0088, 0.0079, 0.0063], [0.0099, 0.0091, 0.0081, 0.0065], [0.0095, 0.0086, 0.0077, 0.0062], [0.0084, 0.0075, 0.0067, 0.0055]]
+/// Half width and half thickness of the palm along the hand from the wrist.
+const PALM_W: [(f32, f32); 6] = [(-0.03, 0.0255), (0.0, 0.0262), (0.03, 0.0330), (0.06, 0.0385), (0.085, 0.0390), (0.110, 0.0375)]
+const PALM_D: [(f32, f32); 6] = [(-0.03, 0.0205), (0.0, 0.0190), (0.03, 0.0178), (0.06, 0.0150), (0.085, 0.0118), (0.110, 0.0096)]
+/// Where one finger ends and the next begins across the palm, as shares of its half width.
+const BETWEEN: [f32; 5] = [-0.94, -0.475, 0.008, 0.470, 0.94]
+
+/// Rows of the palm, 0 at the wrist to 1 at the fingers; closer where the fingers bend.
+const ROWS: [f32; 13] = [0.0, 0.085, 0.17, 0.256, 0.35, 0.44, 0.535, 0.62, 0.705, 0.785, 0.85, 0.915, 1.0]
+const FEW_ROWS: [f32; 4] = [0.0, 0.30, 0.65, 1.0]
+/// Where the skin of the hand meets that of the arm, metres along from the wrist; for an arm under it, a little further.
+const HAND_START: f32 = -0.025
+/// One hand in the bind pose.
+struct Hand {
+    side: u64
+    size: f32
+    at: math.Vec3
+    along: math.Vec3
+    palm: math.Vec3
+    /// Four joints of the thumb and of each finger.
+    digit: [[math.Vec3; 4]; 5]
+    ease: f32
+}
+fn Body.hand(b: Body, s: u64, ease: f32) -> Hand {
+    let h = Hand { side: s, size: b.hands, at: b.wrist(s), along: arm_dir(s), palm: palm_dir(s), digit: [[math.Vec3.ZERO; 4]; 5], ease }
+    for f in 0..5u64 { for k in 0..4u64 { h.digit[f][k] = b.digit(s, f, k) } }
+    h
+}
+/// The line of the knuckles: how far along the hand they are, and how far towards the palm, at `x` across it (-1..1).
+fn knuckle_line(x: f32) -> (f32, f32) {
+    let q = ((x * 0.039 - FINGER[0][1]) / (FINGER[3][1] - FINGER[0][1]) * 3.0).clamp(0.0, 2.999)
+    let (i, k) = (q.to_u32().to_u64(), q - q.floor())
+    (anim.lerp(FINGER[i][0], FINGER[i + 1][0], k), anim.lerp(FINGER[i][2], FINGER[i + 1][2], anim.smooth(0.0, 1.0, k)))
+}
+/// A point of the palm: `x` across, `face` -1 on the back, 1 inside, 0 on the edge; `v` from the wrist to the fingers. Also
+/// how far along the hand it is.
+fn Hand.palm_at(h: Hand, b: Body, x: f32, face: f32, v: f32) -> (math.Vec3, f32) {
+    let (row, sunk) = knuckle_line(x)
+    // Inside, the palm reaches further along the fingers than on the back.
+    let t = anim.lerp(HAND_START, row + 0.0170 + 0.0065 * face, v)
+    // The ball of the thumb leads from the wrist out to where the thumb begins.
+    let w = table(PALM_W, t) + h.ease + 0.0075 * bell(t - 0.030, 0.022) * std.f32.max(-x, 0.0).pow(2.0)
+    let d = table(PALM_D, t) + h.ease
+    // The edges are thin at the fingers and thick at the root of the thumb and at the heel.
+    let edge = anim.lerp(0.62, if x < 0.0 { 0.30 } else { 0.45 }, anim.smooth(0.080, 0.045, t))
+    let deep = face * d * (1.0 - edge * x.abs().pow(3.6))
+    let inside = std.f32.max(face, 0.0)
+    // The heel of the hand, the ball under the little finger and those under the knuckles, and the hollow between them.
+    let ball = 0.0050 * bell(t - 0.028, 0.026) * bell(x - 0.62, 0.42) + 0.0060 * bell(t - 0.030, 0.026) * bell(x + 0.50, 0.40) + 0.0022 * bell(t - 0.080, 0.012) - 0.0035 * bell(t - 0.052, 0.018) * bell(x - 0.05, 0.42)
+    // On the back the knuckles stand out, with cords that run to them.
+    let ridge: f32 = 0.0
+    for f in 0..4u64 { ridge = std.f32.max(ridge, bell(x * w - FINGER[f][1] * anim.lerp(0.55, 1.0, anim.smooth(0.0, 0.085, t)), 0.0062)) }
+    let knob = std.f32.max(-face, 0.0) * ridge * (0.0026 * bell(t - row, 0.009) + 0.0008 * bell(t - 0.055, 0.025))
+    // Between the knuckles it dips.
+    let dip = 0.0036 * std.f32.max(-face, 0.0) * (1.0 - ridge) * anim.smooth(0.062, 0.092, t) * (1.0 - x.abs().pow(4.0))
+    let n = deep + dip + sunk * anim.smooth(0.03, 0.085, t) + ball * inside - knob
+    let p = h.at.add(h.along.scale(t * h.size)).add(v3(0.0, 0.0, x * w * h.size)).add(h.palm.scale(n * h.size))
+    // At the wrist it lies on the end of the arm, its corners spread round it.
+    let k = anim.smooth(0.020, -0.016, t)
+    if k > 0.0 { p = p.lerp(b.arm_at(h.side, UPPER + LOWER + t * h.size, std.f32.atan2(-face * (1.0 - x * x).max(0.0).sqrt(), -x), h.ease), k) }
+    (p, t)
+}
+/// The middle of digit `f` at `v` (0 at its first joint, 1 at the tip), the way it goes, across and back; and which bone, how far.
+fn Hand.frame(h: Hand, f: u64, v: f32, one: f32, two: f32) -> (math.Vec3, math.Vec3, math.Vec3, math.Vec3, u64, f32) {
+    let at = h.digit[f]
+    let (g, q) = if v < one { (0u64, v / one) } else if v < two { (1u64, (v - one) / (two - one)) } else { (2u64, (v - two) / (1.0 - two)) }
+    let dir = at[g + 1].sub(at[g]).normalize_or_zero()
+    // It turns gradually at each joint.
+    if q > 0.7 && g < 2 { dir = dir.lerp(at[g + 2].sub(at[g + 1]).normalize_or_zero(), (q - 0.7) / 0.6).normalize_or_zero() } else if q < 0.3 && g > 0 { dir = dir.lerp(at[g].sub(at[g - 1]).normalize_or_zero(), (0.3 - q) / 0.6).normalize_or_zero() }
+    let up = h.palm.neg()
+    // The thumb is turned: its nail looks forward.
+    if f == 0 { up = up.scale(0.62).add(v3(0.0, 0.0, -0.78)) }
+    up = up.sub(dir.scale(up.dot(dir))).normalize_or_zero()
+    let x = dir.cross(up)
+    if x.z < 0.0 && f > 0 || f == 0 && x.dot(h.palm) < 0.0 { x = x.neg() }
+    (at[g].lerp(at[g + 1], q), dir, x, up, g, q)
+}
+/// Joints for skin at `p` round the knuckles and in the palm, `t` along the hand.
+fn Hand.bones(h: Hand, b: Body, p: math.Vec3, t: f32) -> Bones {
+    let r = b.arm_bones(h.side, UPPER + LOWER + t * h.size)
+    // Skin between two fingers belongs to both alike, and goes as far with them as their own does.
+    let (sum, most, near) = (0.0f32, 0.0f32, 1.0f32)
+    let part: [f32; 5] = [0.0; 5]
+    for f in 0..5u64 {
+        if f > 0 && t < 0.055 { break }
+        let (a, c) = (h.digit[f][0], h.digit[f][1])
+        let dir = c.sub(a).normalize_or_zero()
+        let q = p.sub(a)
+        let along = q.dot(dir)
+        let off = q.sub(dir.scale(along)).length() / h.size - DIGIT_R[f][0] - h.ease
+        if f == 0 {
+            part[0] = 0.85 * anim.smooth(-0.016, 0.030, along / h.size) * anim.smooth(0.017, 0.0, off)
+            most = part[0]
+        } else {
+            let k = anim.smooth(-0.015, 0.015, along / h.size)
+            part[f] = k * (0.01 + 0.99 * anim.smooth(0.0065, -0.0015, off))
+            if off < near {
+                near = off
+                most = std.f32.max(part[0], k)
+            }
+        }
+        sum += part[f]
+    }
+    let had = 1.0 - most
+    for f in 0..5u64 { if part[f] > 0.0 {
+        let k = part[f] / sum * most
+        had += k
+        r = r.mix(Bones.one(b.j(if f == 0 { J_THUMB_BASE } else { J_INDEX + (f - 1) * 6 } + h.side)), k / had)
+    } }
+    r
+}
+/// Bare or gloved hands. `ease` is the thickness of the glove.
+fn Sculpt.hands(mut s: Sculpt, b: Body, mat: u32, c: math.Vec3, ease: f32) {
+    let red = if mat == SKIN { c.mul(v3(1.0, 0.72, 0.68)) } else { c.scale(0.8) }
+    if s.fine < 0.3 {
+        s.mittens(b, mat, c, ease)
+        return
+    }
+    let near = s.fine > 0.5
+    // Corners across one finger, and rows of the palm.
+    let (m, nv): (u32, u32) = if near { (3, 12) } else { (1, 3) }
+    let nu = 8 * m + 4
+    let g = mat.to_u64()
+    for i in 0..2u64 {
+        let h = b.hand(i, ease)
+        let first = s.start(mat)
+        // Columns: the edge of the little finger, the inside, the edge of the thumb, the back.
+        let cols: Vec<(f32, f32)> = [(1.0, 0.0)]
+        for q in 0..=4 * m { cols.push((between(4.0 - q.to_f32() / m.to_f32()), 1.0)) }
+        cols.push((-1.0, 0.0))
+        for q in 0..=4 * m { cols.push((between(q.to_f32() / m.to_f32()), -1.0)) }
+        let hole = Gapes { cols: Vec.filled(nv.to_u64(), (0u32, 0u32)) }
+        for j in if near { 2..7u64 } else { 1..2u64 } { hole.cols[j] = if near { (4 * m - 2, 4 * m + 4) } else { (4 * m, 4 * m + 4) } }
+        let ids: Vec<u32> = []
+        for j in 0..=nv { for q in 0..=nu {
+            let (x, face) = cols[(q % nu).to_u64()]
+            let v = if near { ROWS[j.to_u64()] } else { FEW_ROWS[j.to_u64()] }
+            let (p, t) = h.palm_at(b, x, face, v)
+            let inside = std.f32.max(face, 0.0)
+            let lines = 1.0 - 0.22 * inside * (bell(t - 0.074 + 0.004 * x, 0.0022) + bell(t - 0.058 - 0.010 * x, 0.0022))
+            let col = c.lerp(red, 0.40 * bell(t - 0.088, 0.010) * std.f32.max(-face, 0.0) + 0.30 * inside * anim.smooth(-0.01, 0.03, t)).scale(lines * (0.85 + 0.3 * noise(p.scale(12.0))))
+            let k = s.vertex(mat, Pt { p, c: col, b: h.bones(b, p, t) }, q.to_f32() / nu.to_f32() * 5.0, v * 3.5)
+            if q == nu { s.same[g][k.to_u64()] = k - nu }
+            ids.push(k)
+        } }
+        let w = nu + 1
+        for j in 0..nv { for q in 0..nu { if !hole.has(q, j) {
+            let a = (j * w + q).to_u64()
+            s.quad(mat, ids[a], ids[a + w.to_u64()], ids[a + w.to_u64() + 1], ids[a + 1])
+        } } }
+        // The end is closed inside the arm, with corners of its own: the skin that one sees keeps its normals.
+        let lid: Vec<u32> = []
+        for q in 0..nu { lid.push(s.vertex(mat, Pt { p: s.meshes[g].at(ids[q.to_u64()].to_u64()), c, b: h.bones(b, h.at, HAND_START) }, 0.0, 0.0)) }
+        s.fan(mat, lid, Pt { p: h.at.add(h.along.scale(HAND_START * h.size)), c, b: h.bones(b, h.at, HAND_START) })
+        let root = [ids[(q.1 * w + q.0).to_u64()] for q in hole.rim()]
+        s.digit(b, h, 0, mat, c, red, root)
+        // The skin between two fingers, half way between back and palm.
+        let end = nv * w
+        let webs: Vec<u32> = [ids[(end + 4 * m + 2).to_u64()]]
+        for f in 1..4u32 {
+            let (o, n) = (h.palm_at(b, BETWEEN[f.to_u64()], -1.0, 1.0), h.palm_at(b, BETWEEN[f.to_u64()], 1.0, 1.0))
+            let p = o.0.lerp(n.0, 0.5).sub(h.along.scale(0.0015 * h.size))
+            webs.push(s.vertex(mat, Pt { p, c: c.lerp(red, 0.4), b: h.bones(b, p, 0.10) }, 0.5, 3.5))
+        }
+        webs.push(ids[end.to_u64()])
+        for f in 0..4u32 {
+            let rim: Vec<u32> = []
+            for q in 0..=m { rim.push(ids[(end + 4 * m + 3 + (f + 1) * m - q).to_u64()]) }
+            rim.push(webs[f.to_u64()])
+            for q in 0..=m { rim.push(ids[(end + 1 + (4 - f) * m - q).to_u64()]) }
+            rim.push(webs[f.to_u64() + 1])
+            s.digit(b, h, f.to_u64() + 1, mat, c, red, rim)
+        }
+        s.close(mat, first)
+        if mat == SKIN && near { for f in 0..5u64 { s.nail(b, h, f, c) } }
+    }
+}
+/// Hands from afar: the four fingers are one piece, which still bends at their joints.
+fn Sculpt.mittens(mut s: Sculpt, b: Body, mat: u32, c: math.Vec3, ease: f32) {
+    let cols: [(f32, f32); 6] = [(1.0, 0.0), (0.45, 1.0), (-0.45, 1.0), (-1.0, 0.0), (-0.45, -1.0), (0.45, -1.0)]
+    let g = mat.to_u64()
+    for i in 0..2u64 {
+        let h = b.hand(i, ease)
+        let first = s.start(mat)
+        let rows: Vec<Vec<Pt>> = []
+        for v in [0.0f32, 0.55, 1.0] { rows.push([{
+            let (p, t) = h.palm_at(b, q.0, q.1, v)
+            Pt { p, c, b: h.bones(b, p, t) }
+        } for q in cols]) }
+        for k in 1..4u64 { rows.push([{
+            // Between which two fingers this corner lies.
+            let x = ((q.0 * 0.039 - FINGER[0][1]) / (FINGER[3][1] - FINGER[0][1]) * 3.0).clamp(0.0, 3.0)
+            let f = std.num.min(x.to_u32(), 2).to_u64()
+            let r = DIGIT_R[2][k] * (if k == 3 { 0.7 } else { 1.0 }) + ease
+            let p = h.digit[f + 1][k].lerp(h.digit[f + 2][k], x - f.to_f32())
+            let edge = if q.1 == 0.0 { v3(0.0, 0.0, q.0 * r * h.size) } else { h.palm.scale(q.1 * r * h.size) }
+            let near = b.j(J_INDEX + (if x > 1.5 { f + 1 } else { f }) * 6 + h.side + (k - 1) * 2)
+            let on = b.j(J_INDEX + (if x > 1.5 { f + 1 } else { f }) * 6 + h.side + std.num.min(k, 2) * 2)
+            Pt { p: p.add(edge), c, b: Bones.two(near, on, 0.5) }
+        } for q in cols]) }
+        let ids: Vec<u32> = []
+        for j in 0..rows.len() { for q in 0..=6u64 {
+            let k = s.vertex(mat, rows[j][q % 6], q.to_f32() / 6.0 * 5.0, j.to_f32() * 1.2)
+            if q == 6 { s.same[g][k.to_u64()] = k - 6 }
+            ids.push(k)
+        } }
+        // The thumb grows out of the edge.
+        for j in 0..rows.len() - 1 { for q in 0..6u64 { if j != 1 || q != 2 {
+            let a = j * 7 + q
+            s.quad(mat, ids[a], ids[a + 7], ids[a + 8], ids[a + 1])
+        } } }
+        let (at, r) = (h.digit[0], (DIGIT_R[0][1] + ease) * h.size)
+        let (end, root) = (at[3], [ids[9], ids[16], ids[17], ids[10]])
+        let mid = root.len().to_f32()
+        let m = math.Vec3.ZERO
+        for k in root { m = m.add(s.meshes[g].at(k.to_u64()).scale(1.0 / mid)) }
+        let ring: Vec<Vec<Pt>> = [[{
+            let d = s.meshes[g].at(k.to_u64()).sub(m).normalize_or_zero()
+            Pt { p: at[2].add(d.scale(r)), c, b: Bones.two(b.j(J_THUMB_BASE + i + 2), b.j(J_THUMB_BASE + i + 4), 0.5) }
+        } for k in root]]
+        let last = s.grow(mat, root, ring, true, false)
+        s.fan(mat, last, Pt { p: end, c, b: Bones.one(b.j(J_THUMB_BASE + i + 4)) })
+        let tip = math.Vec3.ZERO
+        for q in rows[5] { tip = tip.add(q.p.scale(1.0 / 6.0)) }
+        let front = [ids[40 - q] for q in 0..6u64]
+        s.fan(mat, front, Pt { p: tip.add(h.along.scale(0.004 * h.size)), ..rows[5][1] })
+        // Its end is closed inside the arm.
+        let back = [ids[q] for q in 0..6u64]
+        s.fan(mat, back, Pt { p: h.at.add(h.along.scale(HAND_START * h.size)), c, b: h.bones(b, h.at, HAND_START) })
+        s.close(mat, first)
+    }
+}
+fn between(x: f32) -> f32 {
+    let i = std.num.min(x.to_u32(), 3).to_u64()
+    anim.lerp(BETWEEN[i], BETWEEN[i + 1], x - i.to_f32())
+}
+fn Hand.joints(h: Hand, b: Body, f: u64) -> ([u32; 3], f32, f32) {
+    let j = (if f == 0 { J_THUMB_BASE } else { J_INDEX + (f - 1) * 6 }) + h.side
+    let (x, y, z) = (h.digit[f][0].distance(h.digit[f][1]), h.digit[f][1].distance(h.digit[f][2]), h.digit[f][2].distance(h.digit[f][3]))
+    ([b.j(j), b.j(j + 2), b.j(j + 4)], x / (x + y + z), (x + y) / (x + y + z))
+}
+/// A finger, or the thumb with `f` 0, from the corners `rim` of the palm to its tip.
+fn Sculpt.digit(mut s: Sculpt, b: Body, h: Hand, f: u64, mat: u32, c: math.Vec3, red: math.Vec3, rim: [u32]) {
+    let g = mat.to_u64()
+    let n = rim.len()
+    let near = s.fine > 0.5
+    let (chain, one, two) = h.joints(b, f)
+    let vs: Vec<f32> = if near {
+        if f == 0 { [0.10, 0.20, 0.31, one - 0.05, one + 0.05, (one + two) * 0.5, two - 0.05, two + 0.04, 0.86, 0.93, 0.975] } else { [0.24, 0.34, one - 0.05, one, one + 0.05, (one + two) * 0.5, two - 0.045, two, two + 0.045, 0.87, 0.93, 0.975] }
+    } else { [one, two, 0.93] }
+    let from = [s.meshes[g].at(r.to_u64()) for r in rim]
+    let held = [s.bones_of(mat, r) for r in rim]
+    // Where each corner stands round the digit.
+    let angles = [{
+        let (m, _, x, up, _, _) = h.frame(f, if f == 0 { 0.15 } else { 0.30 }, one, two)
+        let q = p.sub(m)
+        std.f32.atan2(q.dot(up), q.dot(x))
+    } for p in from]
+    let turns = unwind(angles)
+    let rows: Vec<Vec<Pt>> = []
+    for j in 0..vs.len() {
+        let v = vs[j]
+        let (m, _, x, up, bone, q) = h.frame(f, v, one, two)
+        let joint = bell(v - one, 0.05) + 0.8 * bell(v - two, 0.045)
+        let end = blunt(v)
+        // Out of the palm it takes its own shape over the first rows.
+        let own = if f == 0 { anim.smooth(-0.02, 0.36, v) } else { anim.smooth(0.10, 0.30, v) }
+        let row: Vec<Pt> = []
+        for i in 0..n {
+            let a = anim.lerp(turns.0[i], turns.1 + turns.2 * i.to_f32() / n.to_f32(), own)
+            let (sn, cs) = std.f32.sin_cos(a)
+            let pad = 0.06 * std.f32.max(-sn, 0.0) * (bell(v - one * 0.55, 0.10) + bell(v - (one + two) * 0.5, 0.08) + 1.5 * bell(v - (two + 1.0) * 0.5, 0.07))
+            let rad = (anim.lerp(DIGIT_R[f][bone], DIGIT_R[f][bone + 1], q) * (1.0 + 0.03 * joint + pad + 0.05 * joint * std.f32.max(sn, 0.0)) + h.ease) * h.size * end
+            let p = from[i].lerp(m.add(x.scale(cs * rad)).add(up.scale(sn * rad * 0.95)), own)
+            let col = c.lerp(red, 0.5 * joint + 0.5 * anim.smooth(0.8, 1.0, v)).scale(1.0 - 0.14 * joint * std.f32.max(sn, 0.0))
+            let r = held[i].mix(Bones.one(chain[0]), anim.smooth(0.02, if f == 0 { 0.34 } else { 0.26 }, v))
+            row.push(Pt { p, c: col, b: r.mix(Bones.one(chain[1]), anim.smooth(one - 0.09, one + 0.07, v)).mix(Bones.one(chain[2]), anim.smooth(two - 0.07, two + 0.05, v)) })
+        }
+        rows.push(move row)
+    }
+    let last = s.grow(mat, rim, rows, true, h.side == 0)
+    let (m, dir, _, _, _, _) = h.frame(f, 1.0, one, two)
+    s.fan(mat, last, Pt { p: m.sub(dir.scale(0.0006)), c: c.lerp(red, 0.5), b: Bones.one(chain[2]) })
+}
+/// A nail: a thin plate that lies on the back of the last segment and follows it round and over the tip.
+fn Sculpt.nail(mut s: Sculpt, b: Body, h: Hand, f: u64, c: math.Vec3) {
+    let (chain, one, two) = h.joints(b, f)
+    s.sheet(SKIN, 8, 5, false, 0.0009) { u, v0 =>
+        let v = anim.lerp(two + (1.0 - two) * 0.46, 0.972, v0)
+        let (m, _, x, up, bone, q) = h.frame(f, v, one, two)
+        let a = (u * 2.0 - 1.0) * (0.92 - 0.22 * (2.0 * v0 - 1.0).pow(2.0))
+        let rad = (anim.lerp(DIGIT_R[f][bone], DIGIT_R[f][bone + 1], q) + 0.0005) * h.size * blunt(v)
+        Pt { p: m.add(x.scale(a.sin() * rad)).add(up.scale(a.cos() * rad * 0.95)), c: c.lerp(v3(0.85, 0.62, 0.55), anim.lerp(0.35, 0.6, v0)), b: Bones.one(chain[2]) }
+    }
+}
+/// How a digit rounds off towards its tip.
+fn blunt(v: f32) -> f32 { (1.0 - std.f32.max((v - 0.88) / 0.12, 0.0).pow(2.4)).max(0.02).sqrt() }

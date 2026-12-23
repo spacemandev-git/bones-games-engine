@@ -1,0 +1,158 @@
+/// Where the arms grow out of the trunk: one round surface for skin and for everything that lies on it.
+namespace cast
+
+/// Trunk and arm melt into each other over this many metres.
+const WEB: f32 = 0.080
+/// The part of the trunk that `Body.cuts` holds: from this height up, a cut every centimetre.
+const CUT_LOW: f32 = 1.10
+const GIRTHS: u32 = 46
+/// How far a point is outside a surface, and the way out.
+@derive(Copy) struct Gap { d: f32, n: math.Vec3 }
+
+/// Half width, depth to the front and to the back of the trunk at height `y`.
+fn Body.girth(b: Body, y: f32) -> (f32, f32, f32) {
+    let up = anim.smooth(1.0, 1.25, y)
+    let wide = anim.lerp(b.hips, b.chest, up)
+    let gut = b.belly * bell(y - 1.06, 0.16)
+    let neck = anim.smooth(1.42, 1.48, y)
+    wide *= (1.0 + (b.waist - 1.0) * bell(y - 1.10, 0.11)) * (1.0 + (b.shoulders - 1.0) * anim.smooth(1.20, 1.36, y))
+    let deep = 0.35 + 0.65 * wide
+    (table(TRUNK_W, y) * anim.lerp(wide, 0.5 + 0.5 * b.chest, neck) + 0.055 * gut, table(TRUNK_F, y) * deep + 0.10 * gut, table(TRUNK_B, y) * deep + 0.03 * gut)
+}
+/// How square a cut through the trunk is.
+fn squareness(y: f32) -> f32 { anim.lerp(2.15, 2.5, bell(y - 1.33, 0.10)) }
+/// Half width across the bone and half depth of the bare arm `t` metres from the shoulder.
+fn Body.arm_size(b: Body, t: f32) -> (f32, f32) {
+    let k = b.limbs * anim.lerp(std.f32.min(b.chest, 1.12) / (1.0 + 0.45 * std.f32.max(b.limbs - 1.15, 0.0)), 1.0, anim.smooth(-0.02, 0.12, t))
+    (table(ARM_W, t) * k, table(ARM_D, t) * k)
+}
+fn Body.arm_sag(b: Body, t: f32) -> f32 { 0.030 * b.limbs * anim.smooth(0.0, -0.12, t) }
+
+fn Body.trunk_gap(b: Body, p: math.Vec3) -> Gap {
+    let y = ((p.y - b.up - CUT_LOW) * 100.0).clamp(0.0, (GIRTHS - 1).to_f32() - 0.001)
+    let (i, k) = (y.to_u32().to_u64(), y - y.floor())
+    let (c0, c1) = (b.cuts[i], b.cuts[i + 1])
+    let z = p.z - 0.006
+    let (w, d0, d1) = if z < 0.0 { (anim.lerp(c0.0, c1.0, k), c0.1, c1.1) } else { (anim.lerp(c0.0, c1.0, k), c0.2, c1.2) }
+    let d = anim.lerp(d0, d1, k)
+    let n = squareness(CUT_LOW + y * 0.01)
+    let (x, v) = (std.f32.max(p.x.abs() / w, 0.0001), std.f32.max(z.abs() / d, 0.0001))
+    let (xn, vn) = (x.pow(n - 1.0), v.pow(n - 1.0))
+    // `p` is this many times as far out as the surface.
+    let far = (xn * x + vn * v).pow(1.0 / n)
+    let r = std.f32.hypot(p.x, z)
+    let out = v3(std.f32.copysign(xn / w, p.x), 0.0, std.f32.copysign(vn / d, z)).normalize_or_zero()
+    // The way the wall leans, from the widths above and below, each for its share of this direction.
+    let share = x * x / (x * x + v * v)
+    let lean = ((c1.0 - c0.0) * share + (d1 - d0) * (1.0 - share)) * 100.0
+    let m = v3(out.x, -lean, out.z).normalize_or_zero()
+    Gap { d: (r - r / far) * (out.x * p.x + out.z * z) / std.f32.max(r, 0.0001) * std.f32.hypot(m.x, m.z), n: m }
+}
+fn Body.arm_gap(b: Body, s: u64, p: math.Vec3) -> Gap {
+    let (dir, up, q) = (arm_dir(s), palm_dir(s).neg(), p.sub(b.shoulder(s)))
+    let t = q.dot(dir)
+    let (w, h) = b.arm_size(t)
+    let (x, z) = (q.dot(up) + b.arm_sag(t), q.z)
+    let far = std.f32.max(std.f32.hypot(x / w, z / h), 0.0001)
+    let r = std.f32.hypot(x, z)
+    // Before its root the arm ends round.
+    let back = std.f32.min(t + 0.10, 0.0)
+    let side = r - r / far
+    let n = up.scale(x / (w * w)).add(v3(0.0, 0.0, z / (h * h))).normalize_or_zero()
+    if back >= 0.0 { return Gap { d: side, n } }
+    Gap { d: std.f32.max(side, 0.0).max(-back), n: if side > -back { n } else { dir.neg() } }
+}
+/// Moves a point of the trunk on to the surface that it forms together with the arm. What it stood off the barrel by, it keeps.
+fn Body.knit(b: Body, s: u64, p0: math.Vec3, ease: f32) -> math.Vec3 {
+    if b.form.skin.len() > 0 || p0.y - b.up < CUT_LOW + 0.02 || p0.x.abs() < 0.03 { return p0 }
+    let p = p0
+    let off: f32 = 0.0
+    for i in 0..3u32 {
+        let (t, a) = (b.trunk_gap(p), b.arm_gap(s, p))
+        if i == 0 {
+            if a.d - ease > WEB { return p0 }
+            off = t.d - ease
+        }
+        let (dt, da) = (t.d - ease - off, a.d - ease)
+        // Where the arm hangs beside the ribs there is no corner to fill.
+        let h = std.f32.max(1.0 - (dt - da).abs() / WEB, 0.0)
+        let fill = h * h * WEB * 0.25 * anim.smooth(-0.70, 0.10, t.n.dot(a.n))
+        let f = std.f32.min(dt, da) - fill
+        let way = if dt < da { t.n.lerp(a.n, h * 0.5) } else { a.n.lerp(t.n, h * 0.5) }
+        p = p.add(way.scale(-f / std.f32.max(way.length_sq(), 0.35)))
+    }
+    p
+}
+/// The trunk where the arms have grown on; `trunk` is the bare barrel.
+fn Body.torso_at(b: Body, a: f32, y: f32, ease: f32) -> math.Vec3 {
+    let p = b.trunk(a, y, ease)
+    // At the neck it stays the barrel, or collars would rise through a scarf.
+    p.lerp(b.knit(if p.x < 0.0 { 0 } else { 1 }, p, ease), anim.smooth(0.080, 0.130, p.x.abs() / std.f32.max(b.chest, 0.8)) * anim.smooth(1.478, 1.440, y))
+}
+/// For what lies on the chest and not on the arm: it follows the surface out to `far` metres off the barrel, and then goes under the arm.
+fn Body.chest_at(b: Body, a: f32, y: f32, ease: f32, far: f32) -> math.Vec3 {
+    let (p, q) = (b.trunk(a, y, ease), b.torso_at(a, y, ease))
+    p.lerp(q, anim.smooth(far * 2.0, far, p.distance(q)))
+}
+/// The place on the skin below a point that lies on the shoulder, on however many layers: all of them go with it.
+fn Body.skin_below(b: Body, s: u64, p0: math.Vec3) -> math.Vec3 {
+    if p0.y - b.up < CUT_LOW + 0.02 || p0.x.abs() < 0.03 { return p0 }
+    let p = p0
+    for _i in 0..2u32 {
+        let (t, a) = (b.trunk_gap(p), b.arm_gap(s, p))
+        let h = std.f32.max(1.0 - (t.d - a.d).abs() / WEB, 0.0) * 0.5
+        let way = if t.d < a.d { t.n.lerp(a.n, h) } else { a.n.lerp(t.n, h) }
+        p = p.sub(way.scale(std.f32.clamp(t.d.min(a.d), 0.0, 0.10)))
+    }
+    p
+}
+/// Share of the arm in the skin at `p`, 0 on the trunk to 1 on the arm.
+fn Body.armness(b: Body, s: u64, p: math.Vec3) -> f32 {
+    let y = p.y - b.up
+    if y > 1.52 || p.x.abs() < 0.05 { return 0.0 }
+    let out = b.arm_gap(s, p).d
+    // Ribs below the arm stay where they are.
+    let near = std.f32.max(anim.smooth(1.12, 1.27 - 0.12 * std.f32.max(b.limbs - 1.0, 0.0), y), anim.smooth(0.060, 0.030, out))
+    if near <= 0.0 { return 0.0 }
+    // Below the arm it begins far down the ribs, but ends soon on the arm: skin that hung back there would swing out round the
+    // raised shoulder like a balloon.
+    let low = anim.smooth(1.42, 1.33, y)
+    let (from, to) = (anim.lerp(0.0525, 0.210, low), anim.lerp(0.0525, 0.075, low))
+    let wide = b.limbs.clamp(1.0, 1.25)
+    let k = anim.smooth(-from * b.limbs.clamp(1.0, 1.4), to * wide, b.trunk_gap(p).d - out) * near
+    // A hand's breadth from the shoulder the arm goes with its bone, however close it hangs to the ribs.
+    let t = p.sub(b.shoulder(s)).dot(arm_dir(s))
+    std.f32.max(k, anim.smooth(0.03, 0.14, t) * anim.smooth(0.075 * wide, 0.0, out))
+}
+/// Joints for a point `p` of the arm near the shoulder. Below it the skin is long: it follows a raised arm bit by bit.
+fn Body.root_bones(b: Body, s: u64, p: math.Vec3) -> Bones {
+    let q = p.sub(b.shoulder(s))
+    let t = q.dot(arm_dir(s))
+    let under = anim.smooth(-0.01, 0.05, q.dot(palm_dir(s)))
+    b.arm_skin(s, t - 0.020 * under * anim.smooth(-0.02, 0.03, t) * anim.smooth(0.24, 0.12, t), 0.09)
+}
+/// Metres past the seam over which a sleeve goes over from the trunk to the arm.
+const SEWN: f32 = 0.08
+/// Joints for a point `p` of the arm, `t` metres from the shoulder and `from` past the seam: at its root those of the trunk around it.
+fn Body.limb_bones(b: Body, s: u64, t: f32, p: math.Vec3, from: f32) -> Bones {
+    let more = 0.08 * anim.sat((b.limbs - 1.0) / 0.6)
+    if t > 0.24 + more && from > SEWN {
+        let front = anim.sat(0.5 - (p.z - b.shoulder(s).z) / (0.08 * b.limbs))
+        return b.arm_skin(s, t, anim.lerp(0.108, 0.120, front))
+    }
+    b.trunk_bones(p).mix(b.root_bones(s, p), anim.smooth(0.12 + more * 0.5, 0.20 + more, t) * anim.smooth(0.0, SEWN, from))
+}
+/// Metres outside the line of the armhole, for the place `a`, `y` of the bare trunk; below 0 the arm takes its place.
+fn Body.armhole(b: Body, a: f32, y: f32, ease: f32) -> f32 {
+    if y < 1.25 || y > 1.47 { return AWAY }
+    let p = b.trunk(a, y, ease)
+    let s: u64 = if p.x < 0.0 { 0 } else { 1 }
+    std.f32.max(b.arm_gap(s, p).d - ease, -0.034 - p.sub(b.shoulder(s)).dot(arm_dir(s)))
+}
+/// Metres along the arm from the shoulder and the angle round it, as `arm_at` takes them, for a place near it.
+fn Body.round_arm(b: Body, s: u64, p: math.Vec3) -> (f32, f32) {
+    let q = p.sub(b.shoulder(s))
+    let t = q.dot(arm_dir(s))
+    let (w, h) = b.arm_size(t)
+    (t, std.f32.atan2((q.dot(palm_dir(s).neg()) + b.arm_sag(t)) / w, -q.z / h))
+}
