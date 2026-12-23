@@ -159,7 +159,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - A gamepad alone reaches everything in a `kit` game: a keyboard on the screen for names, tabs, sliders, scrolling, and a pointer on the stick for games played by mouse (`KitDesc.stick_points`).
 - Any device can play: *Set up the buttons* in the settings asks for each button of a pad, stick or wheel that nobody knows, and keeps the answer.
 - `app`: `Pads` reads eight gamepads with name, family and abilities, and gives a pad that comes back its number again; `Look` turns a stick into a camera's movement, `Gyro` a turned pad, `Shaker` shakes by name, `Feel` holds dead zones, curve and speed.
-- `kit`: `k.shake("hit", 1.0)`, `k.mine` for one pad of several, `k.pads_page()` for the gamepad's page of the settings in browsers. The game pauses with a sentence when the pad in use disappears.
+- `kit`: `k.shake("hit", 1.0)`, `k.mine` for one pad of several, `k.pads_page()` for the gamepad's page of the settings in browsers, 15 KB that all starters with settings have. The game pauses with a sentence when the pad in use disappears.
 - `rhi`: `Plat.pad_info`, `pad_raw`, `pad_map`, `pad_motion`, `pad_rumble` (motors in the triggers too) and `pad_light`. `logic`: `PadL2` and `PadR2`, the triggers pressed.
 - `tools/bones playtest my_game --pad` plays to the goals on a gamepad instead of the keys.
 

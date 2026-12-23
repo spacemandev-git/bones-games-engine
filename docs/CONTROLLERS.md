@@ -29,7 +29,7 @@ Without the kit: `let pads = app.Pads.new()`, `pads.read()` once a frame, `pad.t
 - **Rest.** Motors stop when the game pauses, ends, or its window is left. The game pauses when the pad in use disappears, and says so.
 - **Typing.** A `ui.field` or `ui.secret` opens a keyboard on the screen for a pad: letters, signs and accents of Latin script. `ui.write_last()` opens it for a line that a button of the game brings up.
 - **Buttons over a running game** are out of the pad's way, so that nobody presses one while walking. A panel or a dialog takes the pad by itself; for others the player presses View (Create, Minus, Select).
-- **Settings, Gamepad** is there in every native game. In a browser everything above works without it, with the feel of a new pad; the page itself comes with the line `k.pads_page()`, or `u.pads_page(mut settings, mut pad)` in a game on `ui` alone, because each visitor would download it.
+- **Settings, Gamepad** is there in every native game. In a browser everything above works without it, with the feel of a new pad; the page itself comes with the line `k.pads_page()`, or `u.pads_page(mut settings, mut pad)` in a game on `ui` alone, because each visitor would download its 15 KB (gzip). Every `games/start_*` with settings has the line. A game that leaves it out says so in its README.
 
 `tools/bones playtest my_game --pad` plays to the goals on a gamepad instead of the keys. Tools press pads too: `tools/bones play my_game "stick left 0,1 2s, pad A"`. `BONES_PAD=xbox|playstation|nintendo|deck|generic` is what such a pad claims to be. Runs without a window ignore pads plugged into the machine, unless `BONES_PADS=1`.
 
@@ -50,7 +50,7 @@ In a browser a page learns of a pad only after a press on it, and only while the
 
 ## Numbers
 
-Everything for pads adds 17.5 KB (gzip) to the browser build of `start_tiles`, 1.9 %: drawn signs, reading eight pads, families, shakes, the pointer, menus. A frame of `start_tiles` without a pad takes 0.148 ms with it and without it (nothing drawn, best of five runs, a busy Linux PC).
+Everything for pads adds 17.5 KB (gzip) to the browser build of `start_tiles`, 1.9 %: drawn signs, reading eight pads, families, shakes, the pointer, menus. With `k.pads_page()`, as it ships, it is 32.4 KB, 3.6 %. A frame of `start_tiles` without a pad takes 0.148 ms with it and without it (nothing drawn, best of five runs, a busy Linux PC).
 From the title to won results with a pad alone, in runs without a window: `start_third`, `first`, `top`, `side`, `tiles` (with `CALM=1`), `click`, `race`, `flight` and `boat`.
 
 ## Ten minutes with a real pad
