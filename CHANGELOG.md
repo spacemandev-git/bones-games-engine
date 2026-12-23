@@ -14,6 +14,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 ### Changed
 - On the web, synchronous `rhi.read_now` and `read_pixels` return zero-filled buffers. Use `read_start` and `read_done` across frames to read GPU data.
 - In Voyage, check the string returned by `Sim.thaw` and `Play.resume`. An empty string means success.
+- Stop running games before upgrading. The agent tools leave older sessions without an ownership record alone.
 
 ### Fixed
 - `Server.hurry` keeps a lone input even with zero spare inputs. The relay discards messages when nobody can receive them.
@@ -49,6 +50,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - The native WebSocket client checks the upgrade headers and the answer to its key. It refuses extensions and subprotocols it did not request.
 - Grafts now pay for host calls, faults and timeouts out of the shared work budget for the tick.
 - The asset store checks packs, loose files and their dependencies against the asset folder. Use `StoreDesc.anywhere` only in trusted tools that need outside files.
+- The agent tools verify run folders and process start times before cleanup. MCP reports side effects more accurately and accepts up to 4 MiB per line and 16 concurrent tool calls.
 
 ## [0.2.1] - 2026-12-23
 

@@ -32,6 +32,10 @@ describe('one server', { concurrency: 1 }, () => {
 test('the handshake', async () => {
   assert.equal((await c.ask('tools/list')).error.code, -32002); const r = await c.init(); assert.equal(r.protocolVersion, '2025-03-26'); assert.ok(r.capabilities.tools); assert.equal(r.serverInfo.name, 'bones'); assert.deepEqual((await c.ask('ping')).result, {})
   const { tools } = (await c.ask('tools/list')).result; for (const n of ['new', 'check', 'test', 'lint', 'run', 'stop', 'screenshot', 'sheet', 'play', 'profile', 'build', 'list', 'docs', 'compare', 'playtest', 'assets']) assert.ok(tools.some(t => t.name === n), n)
+  const hints = name => tools.find(t => t.name === name).annotations
+  for (const name of ['test', 'preflight', 'compare']) assert.equal(hints(name).readOnlyHint, false)
+  assert.equal(hints('organ').openWorldHint, true)
+  assert.deepEqual(hints('docs'), { readOnlyHint: true, openWorldHint: false })
   for (const t of tools) { assert.equal(t.inputSchema.type, 'object'); assert.equal(t.inputSchema.additionalProperties, false); assert.ok(t.description.length > 15) }
 })
 test('malformed input gets the right error and the server lives on', async () => {
@@ -52,6 +56,21 @@ test('a game is built, filmed, driven and closed over the protocol', async () =>
   const [x, y] = await Promise.all([c.tool('time', { action: 'step', amount: 30 }), c.tool('time', { action: 'step', amount: 30 })]); assert.notEqual(/tick (\d+)/.exec(x.text)[1], /tick (\d+)/.exec(y.text)[1])
   assert.match((await c.tool('stop', {})).text, /stopped/); for (let i = 0; i < 50 && alive(pid); i++) await sleep(100); assert.ok(!alive(pid)); assert.deepEqual(c.bad, [], 'only protocol on stdout')
 })
+})
+test('busy servers still accept ping and cancellation', async () => {
+  const d = new Client(); await d.init()
+  await lock('compiler', async () => {
+    const ids = []
+    for (let i = 0; i < 16; i++) {
+      d.ask('tools/call', { name: 'playtest', arguments: { game: 'agent_demo' } })
+      ids.push(d.id)
+    }
+    assert.equal((await d.ask('tools/call', { name: 'list' })).error?.code, -32000)
+    assert.deepEqual((await d.ask('ping')).result, {})
+    for (const requestId of ids) d.raw(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId } }))
+    assert.ok(await until(async () => !(await d.ask('tools/call', { name: 'guide' })).error, 5000))
+    d.p.stdin.end(); await new Promise(ok => d.p.on('exit', ok))
+  })
 })
 test('a call that waits for the compiler says so at once and keeps saying it', async () => {
   // This test holds the compiler, as a build of another session does, so the server cannot get past the build.

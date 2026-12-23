@@ -9,6 +9,8 @@ What to make decides where to begin: a game in 3D or 2D, a world for many, a dat
 { "mcpServers": { "bones": { "command": "/path/to/bones/tools/bones", "args": ["mcp"] } } }
 ```
 Each server is its own session: own builds, runs and pictures in `build/agent/SESSION`, removed when it ends. On the command line set `BONES_SESSION=name` when several assistants share a worktree.
+The MCP server accepts up to 4 MiB of UTF-8 per line and 16 tool calls at once. You can still cancel a call or ping the server while it is busy.
+Stop games with the version that started them before upgrading. Cleanup leaves old or damaged records alone when it cannot verify that the game and its folders belong to this session.
 
 ## The loop
 ```

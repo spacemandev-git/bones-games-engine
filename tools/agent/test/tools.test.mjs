@@ -1,5 +1,8 @@
 // node --test tools/agent/test/tools.test.mjs: everything that needs no game.
 import { test } from 'node:test'
+import { PassThrough } from 'node:stream'
+import { messages } from '../mcp.mjs'
+import { start, Runs } from '../link.mjs'
 import { spawnSync } from 'node:child_process'
 import assert from 'node:assert/strict'
 import { symlinkSync, mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync, readdirSync, existsSync } from 'node:fs'
@@ -72,9 +75,41 @@ test('README counts what is there', () => {
   assert.deepEqual(there.filter(k => !words.includes(`\`${k}\``)), []); const lib = JSON.parse(readFileSync(join(ROOT, 'library/index.json'), 'utf8')).entries, of = k => lib.filter(e => e.kind === k).length
   for (const [k, re] of [['models', /(\d+) models, /], ['materials', /models, (\d+) materials/], ['effects', /(\d+) effects and/], ['sounds', /effects and (\d+) sounds/]]) assert.equal(says(re), of(k), k)
 })
+test('stale game records require the original session, save path and private folder', async t => {
+  const s = new Session('test-runs-' + process.pid), other = mkdtempSync(join(tmpdir(), 'bones-'))
+  const p = start(s, 'starter', { exe: process.execPath, args: ['-e', 'process.exit(0)'] })
+  const r = p.r, file = Runs.file(s, r.id)
+  try {
+    Runs.keep(s, r); await p.exited
+    const warn = t.mock.method(console, 'warn', () => {})
+    for (const changes of [{ save: other }, { dir: other, sock: join(other, 's') }, { token: '0'.repeat(48) }, { id: '../other' }]) {
+      writeFileSync(file, JSON.stringify({ ...r, ...changes }))
+      assert.deepEqual(Runs.list(s), [])
+      for (const path of [file, r.dir, r.save, other]) assert.ok(existsSync(path), path)
+    }
+    assert.equal(warn.mock.callCount(), 4)
+    writeFileSync(file, JSON.stringify(r))
+    assert.deepEqual(Runs.list(s), [])
+    for (const path of [file, r.dir, r.save]) assert.ok(!existsSync(path), path)
+    assert.ok(existsSync(other))
+  } finally { for (const path of [s.dir, r.dir, other]) rmSync(path, { recursive: true, force: true }) }
+})
+test('the message limit counts bytes for complete and split lines and accepts the next message', () => {
+  const limit = 4 << 20, line = Buffer.from('"' + 'é'.repeat(limit / 2 - 1) + '"')
+  for (const split of [0, 2, limit - 1, limit, limit + 1]) {
+    const input = new PassThrough(), answers = [], data = Buffer.concat([line, Buffer.from(' \n42\n')])
+    messages(input, m => answers.push(typeof m === 'string' ? Buffer.byteLength(m) : m), (_, code) => answers.push(code))
+    input.write(data.subarray(0, split)); input.write(data.subarray(split))
+    input.write(line); input.end('\n')
+    assert.deepEqual(answers, [-32600, 42, limit - 2])
+  }
+})
 test('a suite that takes long on a busy machine has the time for it', () => {
   const list = (...a) => spawnSync(process.execPath, [join(ROOT, 'tools/test.mjs'), ...a, '--list', '-v'], { encoding: 'utf8' }).stdout
   assert.equal(list('docs', 'host', 'kinds', '--no-gpu'), 'kinds (at most 40 minutes)\ndocs (at most 30 minutes)\nhost (at most 15 minutes)\n'); assert.equal(list('docs'), 'docs (at most 40 minutes)\n')
+  const serial = list('--jobs=1')
+  assert.ok(serial.match(/^cpu\d+ /gm).length > 1)
+  for (const graft of ['frost_night', 'sky_whales']) assert.equal(serial.split(/\s+/).filter(s => s === graft).length, 1)
 })
 test('paths stay inside the workspace', () => {
   for (const p of ['../../etc/passwd', '/etc/passwd', 'build/../../x', '', 'a\0b']) no(() => inside(p), /outside|empty/)

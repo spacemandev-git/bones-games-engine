@@ -5,8 +5,8 @@ import { spawn, execFileSync } from 'node:child_process'
 import { connect as dial } from 'node:net'
 import { randomBytes } from 'node:crypto'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { existsSync, mkdirSync, mkdtempSync, openSync, closeSync, readFileSync, statSync, writeFileSync, rmSync, readdirSync } from 'node:fs'
+import { join, basename, dirname } from 'node:path'
+import { existsSync, mkdirSync, mkdtempSync, openSync, closeSync, readFileSync, statSync, writeFileSync, rmSync, readdirSync, lstatSync, realpathSync } from 'node:fs'
 import { ROOT, Refusal, sleep, alive, killGroup, hasAgent } from './core.mjs'
 import { chunks } from './script.mjs'
 
@@ -40,24 +40,65 @@ export function start(session, game, o) {
 }
 /// Native games turn SIGTERM into a quit event they may never read, so they are killed; the web host closes its browser first,
 /// and the server of a world saves it.
-export function discard(r) { mine.delete(r); killGroup(r.pid, r.web || r.part ? 'SIGTERM' : 'SIGKILL'); rmSync(r.dir, { recursive: true, force: true }); rmSync(r.save, { recursive: true, force: true }) }
+export function discard(r) { mine.delete(r); if (r.pid > 1) killGroup(r.pid, r.web || r.part ? 'SIGTERM' : 'SIGKILL'); rmSync(r.dir, { recursive: true, force: true }); rmSync(r.save, { recursive: true, force: true }) }
 /// Removes the logs of finished one-off runs.
 export const forget = r => { discard(r); rmSync(r.log, { force: true }) }
+
+// A saved record can outlive its process or be copied from another session. Only clean up
+// a private directory that still holds our original record of this run.
+const owner = (s, r) => JSON.stringify([s.dir, r.id, r.pid, r.born, r.token])
+function owns(s, r, file) {
+  if (!Number.isSafeInteger(r.pid) || r.pid <= 1 || !/^[a-zA-Z0-9_-]+-[0-9a-f]{6}$/.test(r.id) ||
+      file !== r.id + '.json' || !/^[0-9a-f]{48}$/.test(r.token)) return false
+  if (r.save !== join(s.dir, 'save', r.id) || r.log !== join(s.dir, 'logs', r.id + '.log') ||
+      r.sock !== join(r.dir, 's') || !/^bones-[a-zA-Z0-9]{6}$/.test(basename(r.dir))) return false
+  const marker = join(r.dir, '.owner')
+  return realpathSync(dirname(r.dir)) === realpathSync(tmpdir()) && lstatSync(r.dir).isDirectory() &&
+    lstatSync(marker).isFile() && readFileSync(marker, 'utf8') === owner(s, r) &&
+    [join(s.dir, 'run'), dirname(r.save), dirname(r.log)].every(d => realpathSync(d) === d)
+}
 
 /// Records of running games, so that later commands and other processes find them.
 export const Runs = {
   file: (s, id) => s.path('run', id + '.json'),
-  keep(s, r) { mine.delete(r); r.born = born(r.pid); writeFileSync(this.file(s, r.id), JSON.stringify(r), { mode: 0o600 }) },
+  keep(s, r) {
+    r.born = born(r.pid)
+    writeFileSync(join(r.dir, '.owner'), owner(s, r), { flag: 'wx', mode: 0o600 })
+    writeFileSync(this.file(s, r.id), JSON.stringify(r), { flag: 'wx', mode: 0o600 })
+    mine.delete(r)
+  },
   list(s) {
     const d = join(s.dir, 'run'); if (!existsSync(d)) return []
-    return readdirSync(d).filter(f => f.endsWith('.json')).flatMap(f => { try { const r = JSON.parse(readFileSync(join(d, f), 'utf8')); if (alive(r.pid) && (!r.born || born(r.pid) === r.born)) return [r]; rmSync(r.dir, { recursive: true, force: true }); rmSync(join(d, f), { force: true }) } catch {} return [] }).sort((a, b) => a.started - b.started)
+    const runs = []
+    for (const f of readdirSync(d).filter(f => f.endsWith('.json'))) {
+      const file = join(d, f)
+      try {
+        const r = JSON.parse(readFileSync(file, 'utf8'))
+        if (!owns(s, r, f)) throw new Error('run ownership does not match')
+        if (alive(r.pid)) {
+          if (!r.born || born(r.pid) !== r.born) throw new Error('process start time does not match')
+          runs.push(r)
+        } else {
+          rmSync(r.dir, { recursive: true, force: true })
+          rmSync(r.save, { recursive: true, force: true })
+          rmSync(file, { force: true })
+        }
+      } catch (e) { console.warn(`bones: leaving ${file} alone (${e.message})`) }
+    }
+    return runs.sort((a, b) => a.started - b.started)
   },
   /// The servers or crowds of a shared world, see world.mjs.
   parts(s, g, part) { return this.list(s).filter(r => r.game === g && r.part === part) },
   /// The live run a command means: by game or id; the only one when nothing is named.
   find(s, name) { const all = this.list(s).filter(r => !r.part), hit = name ? all.filter(r => r.id === name || r.game === name) : all; return hit.at(-1) },
   need(s, name) { const r = this.find(s, name); if (!r) throw new Refusal(`${name || 'no game'} is ${name ? 'not ' : ''}running in session "${s.name}"`, `start it with: bones run ${name || 'GAME'}`); return r },
-  stop(s, r) { discard(r); rmSync(this.file(s, r.id), { force: true }) }
+  stop(s, r) {
+    if (!mine.has(r)) {
+      if (!owns(s, r, r.id + '.json')) throw new Refusal('run ownership does not match')
+      if (alive(r.pid) && (!r.born || born(r.pid) !== r.born)) throw new Refusal('process start time does not match')
+    }
+    discard(r); rmSync(this.file(s, r.id), { force: true })
+  }
 }
 
 /// How long a start may stand still before it counts as hung. One shader can take macOS minutes on a busy machine.
