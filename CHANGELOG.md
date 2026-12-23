@@ -92,6 +92,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ### Fixed
 - In browsers, a game that captures the mouse no longer loses every touch: whoever plays with a finger is not asked for a mouse.
+- Lantern Eve (`games/village`): browsers draw it sharper from the start, and an upright phone no longer cuts off the heroine.
 - The Last Lamps (`games/voyage`): the "Next" button of a talk works with a finger and the mouse; before, only the E key went on.
 - `sky`: with the camera just inside the edge of a cloud, its haze over the land no longer ends in steps and holes.
 - The agent tools (`tools/bones` and its MCP server) refuse a setting that names a file outside your project inside a list too, such as `VFX=fire,../../other/file.vfx`.
