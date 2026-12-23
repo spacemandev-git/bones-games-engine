@@ -103,6 +103,66 @@ fn rest_on_pads(r: Rig, mut pose: [Xf], mut world: [Xf]) {
         reach(r, mut pose, mut world, r.of(top).to_u64(), r.of(top + 1).to_u64(), r.of(e.0).to_u64(), e.1.p, math.Vec3.ZERO, near)
     }
 }
+/// How far a knee folds, radians: calf and thigh meet there, on heavy legs a little before.
+const FOLD: f32 = 2.47
+/// Where a foot goes that was to be at `goal`: further back or forward along the ground when the knee would fold too far.
+fn unfolded(r: Rig, world: [Xf], side: u64, goal: math.Vec3) -> math.Vec3 {
+    let o = (side * 8).to_u32()
+    let (h, k, f) = (world[r.of(THIGH + o).to_u64()].p, world[r.of(SHIN + o).to_u64()].p, world[r.of(FOOT + o).to_u64()].p)
+    let (l1, l2) = (h.distance(k), k.distance(f))
+    let least = (l1 * l1 + l2 * l2 + 2.0 * l1 * l2 * FOLD.cos()).sqrt()
+    let d = goal.sub(h)
+    // The foot starts to give way early, so that it glides out instead of being flicked out at the limit.
+    let early = 0.45 * least
+    let far = d.length()
+    if far >= least + early { return goal }
+    let ease = std.f32.max(least + early - far, 0.0)
+    let keep = if far > least - early { far + ease * ease / (4.0 * early) } else { least }
+    let flat = v3(d.x, 0.0, d.z)
+    let ahead = rot(r.face.conjugate(), math.Vec3.Z).scale(-1.0)
+    let far_out = std.f32.max(keep * keep - d.y * d.y, 0.0).sqrt()
+    let own = if flat.length() > 0.01 { flat.normalize_or_zero() } else { ahead.scale(-1.0) }
+    // Who goes down upright or forward has the feet behind; they pass under the hips while there is still room, not at the limit.
+    let hips = r.of(HIPS).to_u64()
+    let up = rot(world[hips].q.mul(r.stand[hips].conjugate()), math.Vec3.Y)
+    let behind = (1.0 - smooth(0.15, 0.40, 0.0 - up.dot(ahead))) * (1.0 - smooth(0.25, 0.60, flat.dot(ahead) / least))
+    let across = flat.sub(ahead.scale(flat.dot(ahead)))
+    let back = across.sub(ahead.scale(std.f32.max(far_out * far_out - across.length_sq(), 0.0).sqrt()))
+    let to = flat.lerp(own.scale(far_out), 1.0 - behind).lerp(back, behind * smooth(0.0, 1.0, ease / early))
+    v3(h.x + to.x, goal.y, h.z + to.z)
+}
+/// Keeps legs from folding further than flesh lets them, in builds with short or heavy legs. Who squats stands up a little, over feet
+/// that stay; who lies puts the foot further away.
+fn unfold(r: Rig, mut pose: [Xf], mut world: [Xf]) {
+    let hips = r.of(HIPS).to_u64()
+    let feet: [math.Vec3; 2] = [math.Vec3.ZERO; 2]
+    let least: [f32; 2] = [0.0; 2]
+    let up: f32 = 0.0
+    let tight = false
+    for s in 0..2u64 {
+        let o = (s * 8).to_u32()
+        let (h, k) = (world[r.of(THIGH + o).to_u64()].p, world[r.of(SHIN + o).to_u64()].p)
+        feet[s] = world[r.of(FOOT + o).to_u64()].p
+        let (l1, l2) = (h.distance(k), k.distance(feet[s]))
+        least[s] = (l1 * l1 + l2 * l2 + 2.0 * l1 * l2 * FOLD.cos()).sqrt()
+        let d = h.sub(feet[s])
+        if d.length() >= least[s] { continue }
+        tight = true
+        let high = std.f32.max(least[s] * least[s] - d.x * d.x - d.z * d.z, 0.0).sqrt() - d.y
+        up = std.f32.max(up, high * smooth(0.2, 0.7, d.y / std.f32.max(d.length(), 1.0e-4)))
+    }
+    if !tight { return }
+    let hands: [Xf; 2] = [world[r.of(HAND).to_u64()], world[r.of(HAND + RIGHT).to_u64()]]
+    raise(r, mut pose, mut world, hips, up)
+    for s in 0..2u64 {
+        let o = (s * 8).to_u32()
+        let (thigh, shin, foot) = (r.of(THIGH + o).to_u64(), r.of(SHIN + o).to_u64(), r.of(FOOT + o).to_u64())
+        let d = feet[s].sub(world[thigh].p)
+        reach(r, mut pose, mut world, thigh, shin, foot, world[thigh].p.add(d.scale(std.f32.max(least[s] / std.f32.max(d.length(), 1.0e-4), 1.0))), math.Vec3.ZERO, 1.0)
+        let near = 1.0 - smooth(0.12, 0.30, hands[s].p.y / r.hip_height)
+        reach(r, mut pose, mut world, r.of(ARM + o).to_u64(), r.of(FORE + o).to_u64(), r.of(HAND + o).to_u64(), hands[s].p, math.Vec3.ZERO, near)
+    }
+}
 /// Lifts a body by its hips.
 fn raise(r: Rig, mut pose: [Xf], mut world: [Xf], hips: u64, by: f32) {
     if by <= 0.0 { return }
