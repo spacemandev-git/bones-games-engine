@@ -1250,7 +1250,7 @@ A name marked with a look is built only in that look, or differs there.
 | `skirt` | any | Skirt to the knees |
 | `shoes` | any | Low shoes |
 | `tracksuit` | any | Track top and bottoms |
-| `tanktop` | real | Shirt without sleeves |
+| `tanktop` | any | Shirt without sleeves |
 | `leggings` | any | Tight trousers |
 | `shorts` | any | Shorts above the knee |
 | `trainers` | any | Laced running shoes |
