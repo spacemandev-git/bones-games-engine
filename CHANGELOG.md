@@ -31,7 +31,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `net`: `Online.enter` opens or joins a room from inside a game, not only from the settings at its start.
 - `vehicle`: `Plane.state`, `Plane.set_state`, `Copter.state` and `Copter.set_state` give and take everything about a craft, for rollback and replays.
 - `games/rally`, Tarn Valley: a hill rally over 4.3 km with three cars, three kinds of weather, rivals, ghosts, pace notes, medals and replays. It puts terrain, foliage, town, sky, vehicle, phys, vfx, mixer, ui, seq, logic and agent to work together.
-- `phys`: `World.ballast` gives a shape another centre of mass and inertia, as a low car needs.
+- `phys`: `World.ballast` puts a shape's centre of mass where you want it, as a low car or a keel needs, with an inertia of your own or one that is worked out.
 - `foliage`: `ForestDesc.shade` lowers the detail of tree shadows alone; 0.4 is hard to tell from 1 and costs about half.
 - `foliage`: `Forest.refine` changes both kinds of detail while the game runs, for quality settings that act at once.
 - `tools/bones playtest` drives: it holds the throttle and steers after a marker that keeps ahead of a vehicle.
@@ -90,7 +90,6 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `fluid`: `Liquid.mesh` turns the particles into a mesh.
 - `anim.Walker.follow` animates a person that physics or navigation moves, stairs included; `nav.Crowd.place` sets one down elsewhere.
 - `terrain.over` makes a map from heights made elsewhere; islands can join; `View.floor` leaves out ground deep under water.
-- `phys.World.balanced` puts a body's centre of mass where ballast would.
 - `vgeo` copies can be stretched along each axis, and meshes can be dropped again.
 - `BONES_TIMES=1` prints what every GPU pass of a native game cost.
 - [`globe`](engine/globe/README.md): a whole planet, from orbit down to the grass, from a seed or from map data in files.
