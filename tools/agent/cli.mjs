@@ -26,8 +26,8 @@ export async function main(words) {
   if (!name || name === 'help' || name === '--help' || name === '-h') { console.log(help(rest[0])); return 0 }
   if (name === 'version' || name === '--version') { console.log(VERSION); return 0 }
   if (name === 'mcp') { const { serve } = await import('./mcp.mjs'); return serve(process.stdin, process.stdout) }
-  // Recording episodes and playing tasks are programs of their own, written in Blood: tools/record, tools/bench and tools/bench_models.
-  const own = { record: 'record.main', bench: 'bench_run.main', bench_models: 'bench_models.main' }
+  // Recording episodes, testing with players and playing tasks are programs of their own, written in Blood: tools/record, tools/players, tools/bench and tools/bench_models.
+  const own = { record: 'record.main', players: 'players.main', bench: 'bench_run.main', bench_models: 'bench_models.main' }
   if (name === 'bench' && rest[0] === 'models') return main(['bench_models', ...rest.slice(1)])
   if (Object.hasOwn(own, name)) { const { spawnSync } = await import('node:child_process'), b = spawnSync('tools/blood', ['build', own[name], '-o', `build/${name}`, '--release'], { cwd: ROOT, encoding: 'utf8' })
     if (b.status !== 0) { console.error((b.stdout ?? '') + (b.stderr ?? b.error)); return 1 }

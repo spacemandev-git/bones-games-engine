@@ -79,6 +79,7 @@ fn read_verb(t: str) -> Result<Verb, str> {
     match v.word {
         "wait" | "explore" => {
             v.name = ""
+            if rest.len() == 2 && rest[0] == "for" { rest = [rest[1].clone()] }
             v.n = [last ?? if v.word == "wait" { 1.0 } else { 10.0 }]
             if rest.len() > 1 || !rest.is_empty() && last.is_none() { return .Err("${v.word} takes only seconds") }
             if !(v.n[0] > 0.0 && v.n[0] <= LONG) { return .Err("${v.word} takes up to ${LONG.to_u64()} s") }
@@ -144,11 +145,11 @@ pub fn key_name(code: u64) -> str {
 const KEYS: [(str, u64); 17] = [("Enter", 40), ("Escape", 41), ("Backspace", 42), ("Tab", 43), ("Space", 44), ("Comma", 54), ("Period", 55), ("Right", 79), ("Left", 80), ("Down", 81), ("Up", 82), ("LeftCtrl", 224), ("LeftShift", 225), ("LeftAlt", 226), ("Shift", 225), ("Ctrl", 224), ("Return", 40)]
 
 test "verbs are read with names, places and times" {
-    let .Verbs(l) = read_answer("go star 3; take star 3 within 40;wait 1.5 ; go 4 -7.5; go left 3; press jump+right 0.4; press 2; look; look up 20; go house 12", 0) else {
+    let .Verbs(l) = read_answer("go star 3; take star 3 within 40;wait 1.5 ; go 4 -7.5; go left 3; press jump+right 0.4; press 2; look; look up 20; go house 12; explore for 20", 0) else {
         assert false
         return
     }
-    assert l.len() == 10 && l[0].name == "star 3" && l[0].seconds == 20.0 && l[1].name == "star 3" && l[1].seconds == 40.0 && l[2].n[0] == 1.5
+    assert l.len() == 11 && l[10].n[0] == 20.0 && l[0].name == "star 3" && l[0].seconds == 20.0 && l[1].name == "star 3" && l[1].seconds == 40.0 && l[2].n[0] == 1.5
     assert l[3].name.is_empty() && l[3].n[1] == -7.5 && l[4].name == "left" && l[4].n[0] == 3.0 && l[5].name == "jump+right" && l[5].n[0] == 0.4
     assert l[6].name == "2" && l[7].name == "around" && l[8].name == "up" && l[8].n[0] == 20.0 && l[9].name == "house 12"
 }
@@ -173,4 +174,52 @@ test "raw inputs and silence are answers too, and nonsense gets a reason" {
 test "keys have names both ways" {
     for c in [4u64, 26, 30, 39, 44, 225] { assert (key_code(key_name(c)) ?? 0) == c }
     assert key_code("wonder").is_none()
+}
+/// Real lines, broken in up to six places. `games/fuzz` has no leave to start processes, which this package needs, so its parsers are fed here.
+fn broken(mut d: record.Dice, samples: [str]) -> str {
+    let l: Vec<u8> = []
+    l.append_move(std.bytes.of_str(samples[d.below(samples.len())]))
+    for _ in 0..d.below(6) + 1 {
+        let (at, how) = (d.below(l.len() + 1), d.below(4))
+        let o: Vec<u8> = []
+        for i in 0..l.len() {
+            if i == at {
+                if how == 0 { continue }
+                if how == 1 { o.push(d.below(256).to_u8()) } else if how == 2 { o.append_move(std.bytes.of_str(samples[d.below(samples.len())])) }
+            }
+            o.push(l[i])
+        }
+        l = o
+    }
+    std.text.from_utf8_lossy(l)
+}
+test "twenty thousand broken lines are read or refused with a reason, and never more than allowed comes out" {
+    let d = record.Dice.new(7, 0x66757a7a)
+    let samples: Vec<str> = ["go star 3; take star 3 within 40;wait 1.5", "go 4 -7.5; go left 3", "press jump+right 0.4;look up 20", "1:26:0:0 4:0:12:-3@2", "choose 2;talk Älva;use", "9999999999999999999999;-;;", "look left 1e309", "1:18446744073709551615:nan:-inf@99999999999999999999"]
+    let (read, refused) = (0u32, 0u32)
+    for _ in 0..20000u32 {
+        match read_answer(broken(mut d, samples), 100) {
+            .Nothing => {}
+            .Raw(l) => {
+                read += 1
+                assert l.len() <= 200 && !l.any({ e => e.tick < 100 || e.tick >= 7300 || !e.x.is_finite() || !e.y.is_finite() })
+            }
+            .Verbs(l) => {
+                read += 1
+                assert l.len() <= MANY && !l.any({ v => v.name.len() > NAME || !(v.seconds > 0.0 && v.seconds <= LONG) || v.n.any({ x => !x.is_finite() }) })
+            }
+            .Wrong { said, why } => {
+                refused += 1
+                assert why.len() >= 12 && why.len() < 400 && said.len() <= NAME + 8
+            }
+        }
+    }
+    assert read > 1000 && refused > 1000
+}
+test "a broken file of a finding is no finding, or one that can be played" {
+    let d = record.Dice.new(9, 0x66757a7a)
+    let samples: Vec<str> = ["# episode 3 0 senses=1\n# finding stuck 1.5 0 -2 10 200 no key moves it\n# player a 1\n12 1 26 0 0\n", "# finding goal nan inf 1 5 -3 x\n", "# finding \n# episode \n1 2 3", "12 1 26 0 0\n99999999999999999999 1 1 1 1\n"]
+    let n = 0u32
+    for _ in 0..5000u32 { if read_finding(broken(mut d, samples)).is_some() { n += 1 } }
+    assert n > 100
 }

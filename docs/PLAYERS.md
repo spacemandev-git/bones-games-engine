@@ -1,0 +1,94 @@
+# Players
+
+`tools/bones players` lets up to five programs play your game with words such as `go` and `take`, and reports what is wrong with it only when the same inputs show it again.
+
+```
+tools/bones players my_game
+```
+Four players come with it and cost nothing: they are small programs, no models. Your own program can sit at the same table. The game needs [`agent`](../engine/agent/README.md), which every `kit` game has.
+
+```
+my_game at level near, seed 1: 4 players, 20 min of play in 14 s
+goals 4/4: coin_2 (hurried, round 1, 4 s), coin_1 (rule_breaker, round 1, 7.8 s), ...
+  newcomer: 9 rounds, 300 s, 88 lines, 71 of 88 verbs went well, 4 goals, 0 falls; rounds ended: found the chest (8 times), time; its time is up
+FOUND the figure is stuck at -4.55 0.42 2.96
+  first by explorer, round 1, 90.7 s; met 3 times, credited once
+  again: tools/bones players my_game --replay data/players/my_game/findings/1.txt
+not told at level near: the values coins, health
+```
+
+## The four
+| Player | What it does |
+| --- | --- |
+| `newcomer` | tries each key once, talks to people, clicks choices, takes what it sees |
+| `explorer` | wants to have been everywhere |
+| `hurried` | goes for the goals and has no patience |
+| `rule_breaker` | runs into walls, presses two keys at once, takes what is not there |
+
+`--team explorer,explorer,hurried` seats others. `--minutes 5` is play for each, in the time of the game, which runs much faster than a clock. What one learns stays with it for the next round: where it has been, where walls
+are, who has hurt it.
+
+## What counts
+| | |
+| --- | --- |
+| **FOUND** | the game stops or hangs, a number is none, the figure falls and falls, no key moves it any more, or a promise is broken. The inputs were played in a fresh game and showed it again. Met five times, it counts once |
+| **suspicion** | a goal nobody got to, or nobody even saw. A replay proves that a try fails, not that there is no way, so this never counts |
+| **not proven** | it happened, and did not happen again. Never counts; the inputs are kept |
+| **opinion** | what a player says it thinks. Never checked, never counted |
+
+It ends with 1 when something was FOUND, else with 0. No finding does not mean there is no bug: it means these players did not meet one in this time. More `--minutes` and another `--seed` look elsewhere.
+
+**Promises** let the players see what only you can know:
+```
+g.k.agent.promise("coins are never lost", g.coins >= g.most)
+```
+Call it each tick. When it does not hold, the state says so, and every player reports it with the inputs that led there.
+
+## What players are told
+At level `near`, the default, a player knows what its figure **sees** (in the picture, not behind a wall), **hears** (sounds and words within 25 m), **reads** on the screen and **remembers**. It is not told values, places it has
+not seen, or goals whose place nobody has seen, and nothing tells it that something was left out. **You are told**: the last line of the summary names what was kept from them. `--level handbook` adds the names, `--level all` everything.
+
+A kit game needs no line for this. A game may say more:
+```
+a.secret("chest")                                  // not even the handbook names it
+a.says("bert", "The mill stopped.", bert.pos)      // whoever is near hears it
+a.sight(30.0)                                      // how far one sees, in games without a camera of the kit: 10 unless told
+a.walls({ name, from, to => my_wall_between(from, to) })
+```
+
+## By hand
+```
+tools/bones players my_game --verbs "look around; explore | take coin | go mill within 40"
+```
+plays what stands between the `|`, and shows after each what a player is told. It is the quickest way to see your game as a player does. `--verbs FILE` reads a line at a time from a file. The verbs: `go`, `take`, `talk`, `use`, `fight`,
+`choose`, `press`, `look`, `jump`, `explore`, `wait`; the [table](../engine/agent/README.md#what-an-outside-player-is-told-and-what-it-answers) says what each takes. A verb becomes keys, mouse and clicks, nothing a person could not do, and
+ends with `ok` or with a reason: `"why":"every way there is blocked, still 3.6 m away"`.
+
+## Your own program
+```
+tools/bones players my_game --yours "python3 my_player.py" --yours "python3 my_player.py" --minutes 10
+```
+It reads one line of JSON and answers with one line of verbs, over and over:
+```python
+import json, sys
+for line in sys.stdin:
+    told = json.loads(line)
+    if "over" in told: continue               # the last line of a round wants no answer
+    print('{"note": "the gate needs two coins", "about": "gate", "source": "read"}')
+    print("take " + told["sees"][0]["name"] if told["sees"] else "explore", flush=True)
+```
+Beside the answer it may print lines that begin with `{`:
+| | |
+| --- | --- |
+| `{"note":"..","about":"gate","source":"saw"}` | a note in its own journal; a newer one about the same replaces it. It gets the journal back with the first line of each round. `source`: `saw`, `heard`, `read` or `guess` |
+| `{"claim":"mill"}` | tells the others on the board that it goes for this |
+| `{"found":"stuck"}` | the keys are tried; if none moves the figure, it is a finding |
+| `{"opinion":"..","why":".."}`, and any other `found` | written down as an opinion |
+| `{"tokens":1200,"money":0.004}` | what thinking has cost. It is added up and shown as reported; nothing is guessed |
+
+Each has its own copy of the game. What the others learnt comes in `board`: claims, routes to goals, ways that led nowhere, findings.
+`--think 60` is how many seconds it may take for a line, `--lines 2000` how often it is asked, `--notes 40` what its journal holds. The game stands still while it thinks. A program that ends or stays silent leaves the table; the others play on.
+It is started as you wrote it, with your rights: this is no cage for programs you do not trust. Only what it *says* is treated with care: names, notes and verbs are cut to length and are never a path or a command.
+
+## Where things are
+`data/players/my_game`: `findings/N.txt` (inputs, for `--replay`), `findings.jsonl`, `board.jsonl`, `opinions.jsonl`, `scores.jsonl`, `journal-NAME.jsonl`. No player is told of this folder. A new run replaces them.
