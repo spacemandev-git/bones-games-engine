@@ -1,0 +1,356 @@
+/// Low-poly people: the same skeleton, recipes and moves, built from few and large planes. A recipe asks for them with the line `facet`.
+///
+/// Every part of the body is a `Form`, rows of corners with an angle and a place along the part. Skin, cloth and gear are all laid over
+/// forms, so their planes run parallel. To hang something new on a body: `body.form(.Arm, 1, level)` and then
+///   `wrap`   a ring round it: sleeve, belt, cuff, bracer        `shell`  a piece of one: a vest, half a bracer, a breastplate
+///   `plate`  a flat outline laid on one point: badge, knee cap   `sling`  a strap over the form through (angle, place) points
+///   `buckle`, `stud`                                             and free in space:
+///   `solid`  corners in rings, closed: blade, bag, boot          `wedge`  a ridged lock that ends in a point: hair, feather, thorn
+///   `strip`  a flat band along points                            `sheet`  cloth with thickness from a function, as everywhere in `cast`
+/// The surface is flat-shaded at the end (`Sculpt.facets`): each quad gets one normal, and corners get darker where parts meet.
+namespace cast
+
+@derive(Copy, Eq) pub enum Part { Trunk, Neck, Arm, Leg }
+/// A part of the body as rows of corners.
+pub struct Form {
+    /// Rising angles of the corners, from -pi (behind) over 0 (in front); positive to the right, on arms up and outwards.
+    pub angles: Vec<f32>
+    /// Rising places of the rows: height before `Body.legs` moves it for trunk and neck, height above the sole for legs, metres from the shoulder for arms.
+    pub rows: Vec<f32>
+    at: Vec<math.Vec3> = []
+    /// Outwards, longer at sharp corners, so that a shift by it keeps planes parallel.
+    out: Vec<math.Vec3> = []
+    part: Part
+    side: u64
+    b: Body
+}
+
+// Corners of half a trunk from the front to the back: angle, share of the width, share of the depth.
+const TRUNK_A: [f32; 7] = [0.0, 0.50, 1.02, 1.5707964, 2.14, 2.68, 3.1415927]
+const TRUNK_X: [f32; 7] = [0.0, 0.46, 0.86, 1.0, 0.86, 0.46, 0.0]
+const TRUNK_Z: [f32; 7] = [1.0, 0.96, 0.66, 0.02, 0.70, 0.98, 0.92]
+/// Rows of the trunk: height, half width, depth in front and behind, and the farthest level that keeps the row.
+const TRUNK: [(f32, f32, f32, f32, u64); 12] = [
+    (0.800, 0.070, 0.058, 0.070, 2), (0.850, 0.146, 0.084, 0.116, 0), (0.905, 0.170, 0.100, 0.130, 2), (0.970, 0.158, 0.100, 0.112, 1), (1.060, 0.126, 0.090, 0.086, 2), (1.150, 0.140, 0.098, 0.094, 0)
+    (1.245, 0.164, 0.108, 0.110, 1), (1.325, 0.182, 0.122, 0.118, 2), (1.395, 0.176, 0.096, 0.110, 1), (1.436, 0.122, 0.070, 0.092, 2), (1.466, 0.074, 0.060, 0.074, 1), (1.500, 0.056, 0.052, 0.058, 2)
+]
+/// Rows of an arm: metres from the shoulder, then how far it reaches forward, back, out and in.
+const ARM: [(f32, f32, f32, f32, f32, u64); 12] = [
+    (-0.080, 0.036, 0.042, 0.022, 0.030, 2), (-0.030, 0.054, 0.058, 0.044, 0.044, 0), (0.025, 0.060, 0.060, 0.056, 0.050, 1), (0.085, 0.057, 0.055, 0.054, 0.046, 2), (0.150, 0.050, 0.050, 0.043, 0.042, 0), (0.225, 0.044, 0.044, 0.037, 0.038, 1)
+    (0.285, 0.038, 0.045, 0.036, 0.036, 2), (0.335, 0.043, 0.043, 0.046, 0.038, 0), (0.395, 0.040, 0.039, 0.042, 0.034, 1), (0.465, 0.032, 0.031, 0.031, 0.028, 0), (0.520, 0.028, 0.027, 0.023, 0.022, 1), (0.560, 0.027, 0.026, 0.021, 0.020, 2)
+]
+/// Rows of a leg: height above the sole before `legs` stretches it, then forward, back, out and in.
+const LEG: [(f32, f32, f32, f32, f32, u64); 13] = [
+    (0.060, 0.034, 0.044, 0.032, 0.032, 2), (0.120, 0.035, 0.043, 0.034, 0.034, 0), (0.200, 0.041, 0.050, 0.041, 0.040, 1), (0.300, 0.047, 0.067, 0.055, 0.050, 0), (0.365, 0.048, 0.070, 0.057, 0.052, 1), (0.440, 0.050, 0.057, 0.049, 0.046, 0)
+    (0.495, 0.061, 0.051, 0.052, 0.048, 2), (0.550, 0.063, 0.058, 0.056, 0.052, 0), (0.640, 0.078, 0.074, 0.068, 0.062, 1), (0.750, 0.091, 0.088, 0.084, 0.071, 0), (0.830, 0.094, 0.098, 0.090, 0.072, 1), (0.890, 0.088, 0.100, 0.088, 0.066, 0), (0.945, 0.066, 0.080, 0.066, 0.048, 2)
+]
+/// The part `p` of a body, `s` 0 left and 1 right, with the corners that `level` 0..2 keeps.
+pub fn Body.form(b: Body, p: Part, s: u64, level: u64) -> Form {
+    let f = Form { angles: [], rows: [], part: p, side: s, b: b.clone() }
+    match p {
+        .Trunk => {
+            let pick: Vec<u64> = if level == 0 { [0, 1, 2, 3, 4, 5, 6] } else if level == 1 { [0, 2, 3, 4, 6] } else { [0, 3, 6] }
+            let more: f32 = if level == 2 { 1.06 } else { 1.0 }
+            let corners: Vec<(f32, f32, f32)> = []
+            for k in 1..pick.len() {
+                let q = pick[pick.len() - k]
+                corners.push((-TRUNK_A[q], -TRUNK_X[q], if q > 3 { -TRUNK_Z[q] } else { TRUNK_Z[q] }))
+            }
+            for k in 0..pick.len() - 1 {
+                let q = pick[k]
+                corners.push((TRUNK_A[q], TRUNK_X[q], if q > 3 { -TRUNK_Z[q] } else { TRUNK_Z[q] }))
+            }
+            for c in corners { f.angles.push(c.0) }
+            for r in TRUNK { if r.4 >= level {
+                let y = r.0
+                let up = anim.smooth(1.02, 1.24, y)
+                let wide = anim.lerp(b.hips, b.chest, up)
+                let neck = anim.smooth(1.40, 1.47, y)
+                let mid = bell(y - 1.06, 0.075)
+                let gut = b.belly * bell(y - 1.05, 0.15)
+                let w = r.1 * anim.lerp(wide, 0.6 + 0.4 * b.chest, neck) * (1.0 + (b.waist - 1.0) * mid) + 0.050 * gut
+                let deep = 0.40 + 0.60 * wide
+                let (front, back) = (r.2 * deep * (1.0 + 0.5 * (b.waist - 1.0) * mid) + 0.115 * std.f32.max(gut, -0.10), r.3 * deep + 0.030 * gut)
+                f.rows.push(y)
+                for c in corners {
+                    let z = if c.2 >= 0.0 { -c.2 * front } else { -c.2 * back }
+                    let ax = c.1.abs()
+                    // Breasts on the second and third corner, collar bones and the hollow of the spine in the middle.
+                    let bust = b.bust * bell(y - 1.290, 0.048) * bell(ax - 0.50, 0.32) * (if c.2 > 0.0 { 1.0 } else { 0.0 })
+                    let chest = 0.010 * (1.0 - std.f32.min(b.bust, 1.0)) * b.chest * bell(y - 1.325, 0.05) * bell(ax - 0.46, 0.2) * (if c.2 > 0.0 { 1.0 } else { 0.0 })
+                    f.at.push(v3(c.1 * w * more, y + b.up, z * more - 0.048 * bust - chest + 0.006))
+                }
+            } }
+        }
+        .Neck => {
+            let n: u32 = if level == 0 { 8 } else if level == 1 { 6 } else { 4 }
+            for i in 0..n { f.angles.push(-std.f32.PI + i.to_f32() / n.to_f32() * std.f32.TAU) }
+            let r = 0.050 * (0.45 + 0.55 * b.chest) * (0.6 + 0.4 * b.head / 0.96)
+            for q in [(1.425f32, 1.32f32, 0.014f32), (1.475, 1.06, 0.010), (1.530, 0.96, 0.006), (1.592 + 0.06 * (b.neck - 1.0), 0.98, 0.008)] {
+                f.rows.push(q.0)
+                for a in f.angles { f.at.push(v3(a.sin() * r * q.1, q.0 + b.up, -a.cos() * r * 1.02 * q.1 + q.2)) }
+            }
+        }
+        .Arm => {
+            let n: u32 = if level == 0 { 8 } else if level == 1 { 6 } else { 4 }
+            for i in 0..n { f.angles.push(-std.f32.PI + i.to_f32() / n.to_f32() * std.f32.TAU) }
+            let (d, out) = (arm_dir(s), palm_dir(s).neg())
+            for r in ARM { if r.5 >= level {
+                let k = b.limbs * anim.lerp(0.5 + 0.5 * b.chest / b.limbs, 1.0, anim.smooth(-0.02, 0.12, r.0))
+                f.rows.push(r.0)
+                for a in f.angles {
+                    let (sn, cs) = std.f32.sin_cos(a)
+                    let (x, z) = corner(sn, cs, r.3, r.4, r.1, r.2)
+                    let sag = 0.036 * anim.smooth(0.0, -0.09, r.0)
+                    f.at.push(b.shoulder(s).add(d.scale(r.0)).add(out.scale(x * k - sag)).add(v3(0.0, 0.0, -z * k)))
+                }
+            } }
+        }
+        .Leg => {
+            let n: u32 = if level == 0 { 8 } else if level == 1 { 6 } else { 4 }
+            for i in 0..n { f.angles.push(-std.f32.PI + i.to_f32() / n.to_f32() * std.f32.TAU) }
+            let o = side(s)
+            for r in LEG { if r.5 >= level {
+                let y = if r.0 < 0.13 { r.0 } else { r.0 * b.legs }
+                let k = b.limbs * anim.lerp(1.0, b.hips / b.limbs, anim.smooth(0.55, 0.85, r.0))
+                f.rows.push(y)
+                let bow = 0.010 * bell(r.0 - 0.33, 0.10) - 0.004 * bell(r.0 - 0.62, 0.10)
+                for a in f.angles {
+                    let (sn, cs) = std.f32.sin_cos(a)
+                    let (x, z) = corner(sn * o, cs, r.3, r.4, r.1, r.2)
+                    f.at.push(v3(o * (b.leg_x() + x * k), y, bow - z * k + 0.006))
+                }
+            } }
+        }
+    }
+    f.edge()
+    f
+}
+/// A corner of a section that reaches `out` and `inner` sideways, `front` and `back` in depth.
+fn corner(sn: f32, cs: f32, out: f32, inner: f32, front: f32, back: f32) -> (f32, f32) { (sn * (if sn > 0.0 { out } else { inner }) * 1.04, cs * (if cs > 0.0 { front } else { back }) * 1.04) }
+/// Finds which way is out at each corner.
+fn Form.edge(mut f: Form) {
+    let n = f.angles.len()
+    let axis = f.axis()
+    f.out = Vec.filled(f.at.len(), math.Vec3.ZERO)
+    for r in 0..f.rows.len() {
+        let mid = math.Vec3.ZERO
+        for i in 0..n { mid = mid.add(f.at[r * n + i].scale(1.0 / n.to_f32())) }
+        for i in 0..n {
+            let p = f.at[r * n + i]
+            let u = flat(f.at[r * n + (i + n - 1) % n].sub(p), axis).cross(axis).normalize_or_zero()
+            let v = flat(p.sub(f.at[r * n + (i + 1) % n]), axis).cross(axis).normalize_or_zero()
+            let m = u.add(v).scale(1.0 / std.f32.max(1.0 + u.dot(v), 0.5))
+            f.out[r * n + i] = if m.dot(p.sub(mid)) < 0.0 { m.neg() } else { m }
+        }
+    }
+}
+/// The way its rows follow each other.
+pub fn Form.axis(f: Form) -> math.Vec3 { if f.part is .Arm { arm_dir(f.side) } else { math.Vec3.Y } }
+/// A point `ease` metres above the surface at an angle and a place along the form.
+pub fn Form.at(f: Form, a: f32, t: f32, ease: f32) -> math.Vec3 {
+    let n = f.angles.len()
+    let last = f.rows.len() - 1
+    let i: u64 = 0
+    while i + 1 < last && t > f.rows[i + 1] { i += 1 }
+    let v = ((t - f.rows[i]) / (f.rows[i + 1] - f.rows[i])).clamp(0.0, 1.0)
+    let x = std.f32.rem_euclid(a - f.angles[0], std.f32.TAU) + f.angles[0]
+    let j: u64 = 0
+    while j + 1 < n && x >= f.angles[j + 1] { j += 1 }
+    let far = if j + 1 < n { f.angles[j + 1] } else { f.angles[0] + std.f32.TAU }
+    let u = ((x - f.angles[j]) / (far - f.angles[j])).clamp(0.0, 1.0)
+    let k = (j + 1) % n
+    let get = [f.at[i * n + j].add(f.out[i * n + j].scale(ease)), f.at[i * n + k].add(f.out[i * n + k].scale(ease)), f.at[(i + 1) * n + j].add(f.out[(i + 1) * n + j].scale(ease)), f.at[(i + 1) * n + k].add(f.out[(i + 1) * n + k].scale(ease))]
+    get[0].lerp(get[1], u).lerp(get[2].lerp(get[3], u), v)
+}
+/// Joints for a point on or near the form.
+pub fn Form.bones(f: Form, p: math.Vec3, t: f32) -> Bones {
+    match f.part {
+        .Trunk => f.b.trunk_bones(p)
+        .Neck => f.b.trunk_bones(v3(p.x * 0.5, p.y, 0.0)).mix(Bones.one(f.b.j(J_HEAD)), anim.smooth(1.49 + f.b.up, f.b.head_at().y, p.y))
+        .Arm => f.b.arm_bones(f.side, t)
+        .Leg => f.b.leg_bones(f.side, p.y)
+    }
+}
+pub fn Form.pt(f: Form, a: f32, t: f32, ease: f32, c: math.Vec3) -> Pt {
+    let p = f.at(a, t, ease)
+    Pt { p, c, b: f.bones(p, t) }
+}
+/// All corners of the form at one place.
+pub fn Form.ring(f: Form, t: f32, ease: f32, c: math.Vec3) -> Vec<Pt> { [f.pt(a, t, ease, c) for a in f.angles] }
+/// Place, outward, along (the way the rows rise) and across at a point of the form.
+pub fn Form.frame(f: Form, a: f32, t: f32, ease: f32) -> (math.Vec3, math.Vec3, math.Vec3, math.Vec3) {
+    let p = f.at(a, t, ease)
+    let up = f.at(a, t + 0.012, ease).sub(f.at(a, t - 0.012, ease)).normalize_or_zero()
+    let x = flat(f.at(a + 0.16, t, ease).sub(f.at(a - 0.16, t, ease)), up)
+    let n = up.cross(x).normalize_or_zero()
+    let n = if n.dot(f.at(a, t, ease + 0.05).sub(p)) < 0.0 { n.neg() } else { n }
+    (p, n, up, x)
+}
+/// A point of the form as a small table to put things on: `x` across, `up` along, `n` out of it.
+pub struct Spot { pub p: math.Vec3, pub n: math.Vec3, pub up: math.Vec3, pub x: math.Vec3, pub b: Bones }
+pub fn Form.spot(f: Form, a: f32, t: f32, ease: f32) -> Spot {
+    let (p, n, up, x) = f.frame(a, t, ease)
+    Spot { p, n, up, x, b: f.bones(p, t) }
+}
+/// The point `u` across, `v` along and `h` above a spot.
+pub fn Spot.pt(o: Spot, u: f32, v: f32, h: f32, c: math.Vec3) -> Pt { Pt { p: o.p.add(o.x.scale(u)).add(o.up.scale(v)).add(o.n.scale(h)), c, b: o.b } }
+/// The rows of the form between two places, with both ends.
+pub fn Form.span(f: Form, t0: f32, t1: f32) -> Vec<f32> {
+    let (lo, hi) = (std.f32.min(t0, t1), std.f32.max(t0, t1))
+    let o: Vec<f32> = [lo]
+    for t in f.rows { if t > lo + 0.012 && t < hi - 0.012 { o.push(t) } }
+    o.push(hi)
+    if t0 > t1 { [o[o.len() - 1 - i] for i in 0..o.len()] } else { o }
+}
+
+/// A closed body through rings with the same number of corners each. A ring whose corners meet makes a point.
+pub fn Sculpt.solid(mut s: Sculpt, mat: u32, rings: [Vec<Pt>]) {
+    let g = mat.to_u64()
+    let first = s.start(mat)
+    let n = rings[0].len()
+    let base = s.same[g].len().to_u32()
+    for r in rings {
+        let k = s.same[g].len().to_u32()
+        let wide: f32 = 0.0
+        for q in r {
+            wide = std.f32.max(wide, q.p.distance(r[0].p))
+            let _ = s.vertex(mat, q, 0.0, 0.0)
+        }
+        if wide < 0.0001 { for i in 0..n { s.same[g][k.to_u64() + i] = k } }
+    }
+    let m = n.to_u32()
+    for j in 0..(rings.len() - 1).to_u32() { for i in 0..m {
+        let (a, b) = (base + j * m + i, base + j * m + (i + 1) % m)
+        s.quad(mat, a, a + m, b + m, b)
+    } }
+    s.lid(mat, base, m, false)
+    s.lid(mat, base + (rings.len() - 1).to_u32() * m, m, true)
+    s.close(mat, first)
+}
+/// Closes a ring of corners with quads that lie side by side.
+fn Sculpt.lid(mut s: Sculpt, mat: u32, at: u32, n: u32, far: bool) {
+    if s.same[mat.to_u64()][at.to_u64() + 1] == at { return }
+    let (i, k) = (0u32, n - 1)
+    while i + 1 < k {
+        if far { s.quad(mat, at + k, at + k - 1, at + i + 1, at + i) } else { s.quad(mat, at + i, at + i + 1, at + k - 1, at + k) }
+        i += 1
+        k -= 1
+    }
+}
+/// The bare form between two places, closed at both ends.
+pub fn Sculpt.bare(mut s: Sculpt, mat: u32, f: Form, t0: f32, t1: f32, ease: f32, c0: math.Vec3, c1: math.Vec3) {
+    let rings: Vec<Vec<Pt>> = []
+    for t in f.span(t0, t1) { rings.push([f.pt(a, t, ease, c0.lerp(c1, (t - t0) / (t1 - t0))) for a in f.angles]) }
+    s.solid(mat, rings)
+}
+/// A ring round a form through (place, ease) rows: sleeve, belt, cuff. Both ends turn inwards by `thick`, so it looks like cloth or leather
+/// from any side. The colour runs from `c0` at the first row to `c1` at the last.
+pub fn Sculpt.wrap(mut s: Sculpt, mat: u32, f: Form, rows: [(f32, f32)], thick: f32, c0: math.Vec3, c1: math.Vec3) {
+    let last = rows.len() - 1
+    let way: f32 = if rows[last].0 > rows[0].0 { 1.0 } else { -1.0 }
+    let deep = std.f32.min((rows[last].0 - rows[0].0).abs() * 0.4, 0.022)
+    let rings: Vec<Vec<Pt>> = []
+    rings.push(f.ring(rows[0].0 + way * deep, rows[0].1 - thick, c0.scale(0.35)))
+    rings.push(f.ring(rows[0].0, rows[0].1 - thick, c0.scale(0.6)))
+    for i in 0..rows.len() { rings.push(f.ring(rows[i].0, rows[i].1, c0.lerp(c1, i.to_f32() / last.to_f32()))) }
+    rings.push(f.ring(rows[last].0, rows[last].1 - thick, c1.scale(0.6)))
+    rings.push(f.ring(rows[last].0 - way * deep, rows[last].1 - thick, c1.scale(0.35)))
+    s.solid(mat, rings)
+}
+/// Part of a ring: the angles `a` by the (place, ease) rows, `thick` metres of material below it. For vests, breastplates, half bracers.
+pub fn Sculpt.shell(mut s: Sculpt, mat: u32, f: Form, a: [f32], rows: [(f32, f32)], thick: f32, c0: math.Vec3, c1: math.Vec3) {
+    let (nu, nv) = ((a.len() - 1).to_f32(), (rows.len() - 1).to_f32())
+    s.sheet(mat, a.len().to_u32() - 1, rows.len().to_u32() - 1, false, thick) { u, v =>
+        let r = rows[(v * nv + 0.5).to_u32().to_u64()]
+        f.pt(a[(u * nu + 0.5).to_u32().to_u64()], r.0, r.1, c0.lerp(c1, v))
+    }
+}
+/// The corners of the form between two angles, with both ends.
+pub fn Form.arc(f: Form, a0: f32, a1: f32) -> Vec<f32> {
+    let o: Vec<f32> = [a0]
+    for turn in [-std.f32.TAU, 0.0f32, std.f32.TAU] { for a in f.angles { if a + turn > a0 + 0.08 && a + turn < a1 - 0.08 { o.push(a + turn) } } }
+    o.push(a1)
+    o
+}
+/// A flat piece with a bevelled rim laid on the form: `outline` in metres across and along, round the point (a, t). The middle stands `crown`
+/// metres above the rim, which makes planes that meet there.
+pub fn Sculpt.plate(mut s: Sculpt, mat: u32, f: Form, a: f32, t: f32, outline: [(f32, f32)], ease: f32, thick: f32, crown: f32, c: math.Vec3) {
+    let o = f.spot(a, t, ease)
+    // It follows the roundness of the body a little.
+    let bend = if f.part is .Trunk { 2.6f32 } else { 6.0f32 }
+    let rings: Vec<Vec<Pt>> = []
+    for q in [(0.96f32, -0.004f32, 0.5f32), (1.0, thick * 0.55, 0.85), (0.86, thick, 1.0), (0.0, thick + crown, 1.08)] {
+        if q.0 == 0.0 && crown <= 0.0 { break }
+        rings.push([o.pt(e.0 * q.0, e.1 * q.0, q.1 - e.0 * e.0 * q.0 * q.0 * bend, c.scale(q.2)) for e in outline])
+    }
+    s.solid(mat, rings)
+}
+/// A flat band with square edges along points, `out` away from the body at each of them.
+pub fn Sculpt.strip(mut s: Sculpt, mat: u32, path: [Pt], out: [math.Vec3], wide: f32, thick: f32) {
+    let last = path.len() - 1
+    let rings: Vec<Vec<Pt>> = []
+    for i in 0..=last {
+        let q = path[i]
+        let dir = path[std.num.min(i + 1, last)].p.sub(path[if i > 0 { i - 1 } else { 0 }].p).normalize_or_zero()
+        let x = dir.cross(out[i]).normalize_or_zero().scale(wide * 0.5)
+        let n = out[i].scale(thick)
+        let dark = q.c.scale(0.55)
+        rings.push([Pt { p: q.p.sub(x), c: dark, ..q }, Pt { p: q.p.sub(x.scale(0.94)).add(n), ..q }, Pt { p: q.p.add(x.scale(0.94)).add(n), ..q }, Pt { p: q.p.add(x), c: dark, ..q }])
+    }
+    s.solid(mat, rings)
+}
+/// A strap over a form through (angle, place) points. It bends where the planes of the body do.
+pub fn Sculpt.sling(mut s: Sculpt, mat: u32, f: Form, way: [(f32, f32)], wide: f32, ease: f32, thick: f32, c: math.Vec3) {
+    let path: Vec<Pt> = []
+    let out: Vec<math.Vec3> = []
+    for i in 0..way.len() - 1 {
+        let (p, q) = (way[i], way[i + 1])
+        let n = std.num.max(((q.0 - p.0).abs() / 0.5).ceil().to_u32(), 1)
+        for k in 0..(if i + 2 == way.len() { n + 1 } else { n }) {
+            let x = k.to_f32() / n.to_f32()
+            let (a, t) = (anim.lerp(p.0, q.0, x), anim.lerp(p.1, q.1, x))
+            path.push(f.pt(a, t, ease, c))
+            out.push(f.frame(a, t, ease).1)
+        }
+    }
+    s.strip(mat, path, out, wide, thick)
+}
+/// A frame with a tongue, `w` by `h` metres outside.
+pub fn Sculpt.buckle(mut s: Sculpt, f: Form, a: f32, t: f32, w: f32, h: f32, ease: f32, c: math.Vec3) {
+    let o = f.spot(a, t, ease)
+    let bar = std.f32.min(w, h) * 0.17
+    let (u, v, d) = (w * 0.5, h * 0.5, bar * 0.9)
+    // One ring of eight corners with a square section.
+    s.torus(STEEL, 8, 4) { i, j =>
+        let k = ((i * 8.0 + 0.5).to_u32() % 8).to_u64()
+        let q = ((j * 4.0 + 0.5).to_u32() % 4).to_u64()
+        let (cx, cy) = ([1.0f32, 1.0, 0.6, -0.6, -1.0, -1.0, -0.6, 0.6][k], [0.6f32, -0.6, -1.0, -1.0, -0.6, 0.6, 1.0, 1.0][k])
+        let r = [0.0f32, 0.0, 1.0, 1.0][q]
+        o.pt(cx * (u - bar * r), cy * (v - bar * r), [-0.002f32, d, d, -0.002][q], c)
+    }
+    let e = bar * 0.4
+    let tongue: Vec<Vec<Pt>> = [[o.pt(x, -e, h0, c), o.pt(x, e, h0, c), o.pt(x, e, h0 + bar * 0.6, c), o.pt(x, -e, h0 + bar * 0.6, c)] for (x, h0) in [(-u * 0.95, d * 0.6), (u * 0.95, d * 0.9)]]
+    s.solid(STEEL, tongue)
+}
+/// The head of a rivet.
+pub fn Sculpt.stud(mut s: Sculpt, f: Form, a: f32, t: f32, r: f32, ease: f32, c: math.Vec3) {
+    s.plate(STEEL, f, a, t, [(r, 0.0), (r * 0.5, r * 0.87), (-r * 0.5, r * 0.87), (-r, 0.0), (-r * 0.5, -r * 0.87), (r * 0.5, -r * 0.87)], ease, r * 0.6, 0.0, c)
+}
+/// A solid lock along points: broad and flat below, with a ridge on top. `wide` and `deep` are half width and height at each point; 0 ends
+/// in a tip. `mid` lies inside what it covers, so the ridge points away from it.
+pub fn Sculpt.wedge(mut s: Sculpt, mat: u32, path: [math.Vec3], mid: math.Vec3, wide: [f32], deep: [f32], c0: math.Vec3, c1: math.Vec3, bones: |f32| -> Bones from {}) {
+    let last = path.len() - 1
+    let rings: Vec<Vec<Pt>> = []
+    for i in 0..=last {
+        let p = path[i]
+        let dir = path[std.num.min(i + 1, last)].sub(path[if i > 0 { i - 1 } else { 0 }]).normalize_or_zero()
+        let out = flat(p.sub(mid), dir)
+        let x = dir.cross(out).normalize_or_zero()
+        let v = i.to_f32() / last.to_f32()
+        let (c, b) = (c0.lerp(c1, v), bones(v))
+        let (w, d) = (x.scale(wide[i]), out.scale(deep[i]))
+        rings.push([Pt { p: p.sub(w), c: c.scale(0.80), b }, Pt { p: p.sub(w.scale(0.30)).add(d), c, b }, Pt { p: p.add(w.scale(0.38)).add(d.scale(0.92)), c: c.scale(1.05), b }, Pt { p: p.add(w), c: c.scale(0.86), b }, Pt { p: p.sub(d.scale(0.45)), c: c.scale(0.5), b }])
+    }
+    s.solid(mat, rings)
+}
