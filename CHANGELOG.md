@@ -32,7 +32,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Experimental, native only: sun shadows and reflections traced by the graphics card, with [`rays`](engine/rays/README.md) and a wgpu-native you build yourself: [docs/RAY_TRACING.md](docs/RAY_TRACING.md).
 - `gfx`: levels of detail. `Batch.add_levels` draws a model with fewer triangles the smaller it is on screen, and as a picture at the far end; `Batch` also draws morph targets and models with several skeletons.
 - `gfx`: `Environment.roofs` keeps sky light out of houses, `Light.room` keeps a lamp's light inside its walls, and parts that glow no longer shade their own lamp.
-- [`globe`](engine/globe/README.md): a whole planet, from orbit down to the grass, over a height map of your own or the Earth's.
+- [`globe`](engine/globe/README.md): a whole planet, from orbit down to the grass, from a seed or from map data in files.
 - Worlds without a border: `Frame.rebase` and `sky.View.east`/`south` let a game move its origin while light, shadows and clouds stay where they are.
 - `gi`: light settles in about 8 frames after a start or a cut; `Gi.stir` says that much has changed at once.
 - `sky`: falling rain and snow (`Sky.draw_rain`, `Weather.SNOW`) and lightning with a bolt you can see.
@@ -54,7 +54,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Errors about a wrong buffer, texture or pipeline name the kind of thing that was expected.
 - `gfx`: lamps cast shadows in every demo now. If your game loops over `0..gfx.CASCADES`, loop over `frame.shadows()` instead to get them; give lamps that only tint `shadow: false`.
 - `gfx`: glass with `alpha: .Blend` is a thin wall that shows what is inside it. Leave `.Blend` out for solid glass that bends light.
-- `gfx`: its GPU timers take slots 24 to 60 too, and `sky` 19 to 23. Move timers of your own to 4 to 15.
+- `gfx` and `sky` take more GPU timer slots. If you time passes of your own, use the slots that the [`gfx` README](engine/gfx/README.md) calls free.
 - Model recipes: a `loft` with a negative size, or with an empty section in the middle, is refused; it used to give a wrong shape. For a line of points use `pipe`.
 
 ### Fixed
@@ -64,7 +64,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Native games: writing a file makes its missing folders.
 - Model recipes: `ground=no` means no. A `param` or loop variable that hides a material (`param paint=0.3`, then `mat=paint`) is named in the error, as is a length given beside `from` and `to`.
 
-- `mixer`: an unknown tone in a sound recipe is an error instead of silence.
+- `mixer`: the report on a sound names only tones that are really in it.
 - `foliage`: flowers keep their shape further away on large pictures.
 - Demos: no slit of sky under the islands of Isle, no holes in the mist of Jungle, no sky in the puddles beside the walls of Ruins.
 
