@@ -55,6 +55,10 @@ const cases = {
     await p.evaluate(() => { window.asked = 0; window.loose = 0; addEventListener('unhandledrejection', () => loose++); document.getElementById('c').requestPointerLock = () => { asked++; return Promise.reject(Error('no press yet')) }; H.bones_plat_capture_mouse(1) })
     const press = async () => { await p.mouse.move(50, 50); await p.mouse.down(); await p.mouse.up() }; await press(); await p.evaluate(() => H.bones_plat_capture_mouse(0)); await press()
     return p.evaluate(async () => { await tick(50); return asked === 2 && loose === 0 || [asked, loose] }) },
+  'a finger plays on without giving up the mouse it does not have': async p => {
+    await p.evaluate(() => { poll(); window.asked = 0; document.getElementById('c').requestPointerLock = () => { asked++; return Promise.resolve() } })
+    const push = type => p.evaluate(type => { const c = document.getElementById('c'); for (const n of ['pointerdown', 'pointerup']) c.dispatchEvent(new PointerEvent(n, { pointerId: 7, pointerType: type, buttons: n === 'pointerdown' ? 1 : 0, clientX: 40, clientY: 40 })); H.bones_plat_capture_mouse(0); H.bones_plat_capture_mouse(1); return asked }, type)
+    const one = await push('touch'), two = await push('mouse'); return one === 0 && two > 0 || [one, two] },
   // Chromium without a window never gives a page the mouse on macOS (WrongDocumentError: it asks the system for an active window). There the test plays that part of the browser.
   'a mouse the browser took back is an Escape, once': async p => {
     await p.evaluate(() => { const c = document.getElementById('c'), real = c.requestPointerLock.bind(c); let held = null; const tell = e => setTimeout(() => { held = e; document.dispatchEvent(new Event('pointerlockchange')) })

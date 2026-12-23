@@ -36,6 +36,7 @@ tools/blood test games/rally --release    the rules (building the stage is too s
 - **Settings** has a quality choice: Low, Medium, High or Auto. Each holds 14.5 ms of GPU time by lowering the resolution when
   needed. Auto, the default, steps down a level when that would blur the picture too much, and climbs again with time to
   spare. It starts on High, in the browser on Medium, and on phones (`BONES_LIGHT=1`) on Low.
+  `TOUCH=1` shows the buttons for fingers before the first touch.
 
 ## How it is put together
 
