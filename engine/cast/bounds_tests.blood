@@ -1,0 +1,322 @@
+/// Hands stay out of the body, feet and hands above the floor, and nothing turns faster than a body can: every ready character
+/// through all ways of going and all moves. The tables are of the kind `Ledger` describes.
+namespace cast
+
+/// Name; metres a second forward and to the right and radians a second for the first 110 ticks, then the same for 90 more.
+const GOING: [(str, [f32; 3], [f32; 3]); 10] = [
+    ("idle", [0.0, 0.0, 0.0], [0.0, 0.0, 0.0])
+    ("walk", [1.4, 0.0, 0.0], [1.4, 0.0, 0.0])
+    ("run", [4.2, 0.0, 0.0], [4.2, 0.0, 0.0])
+    ("sprint", [7.0, 0.0, 0.0], [7.0, 0.0, 0.0])
+    ("walk_turn", [1.4, 0.0, 2.6], [1.4, 0.0, -2.6])
+    ("run_turn", [4.2, 0.0, 3.2], [4.2, 0.0, -3.2])
+    ("spin", [0.0, 0.0, 2.5], [0.0, 0.0, -2.5])
+    ("sideways", [0.0, 1.4, 0.0], [0.0, -1.4, 0.0])
+    ("walk_stop", [1.4, 0.0, 0.0], [0.0, 0.0, 0.0])
+    ("run_stop", [4.2, 0.0, 0.0], [0.0, 0.0, 0.0])
+]
+/// The body part a joint belongs to: 1 hand, 2 foot, 3 the trunk and legs, 0 anything else. Joints without a role go with the
+/// one that carries them.
+fn sort_of(r: anim.Rig, joint: u32) -> u32 {
+    let j = joint.to_i32()
+    while j >= 0 && r.job[j.to_u64()] < 0 { j = r.parent[j.to_u64()] }
+    if j < 0 { return 0 }
+    let k = r.job[j.to_u64()].to_u32()
+    if k == anim.HAND || k == anim.HAND + anim.RIGHT || k >= anim.FINGERS { return 1 }
+    if k == anim.FOOT || k == anim.TOE || k == anim.FOOT + anim.RIGHT || k == anim.TOE + anim.RIGHT { return 2 }
+    if k <= anim.CHEST || k == anim.THIGH || k == anim.SHIN || k == anim.THIGH + anim.RIGHT || k == anim.SHIN + anim.RIGHT { 3 } else { 0 }
+}
+/// What is looked at of one character: corners of hands and feet by mesh.
+struct Watch { hand: Vec<Vec<u32>> = [], foot: Vec<Vec<u32>> = [], used: Vec<Vec<u32>> = [] }
+fn watch(c: Cast) -> Watch {
+    let w = Watch {}
+    let meshes = c.models[1].meshes
+    // The joint with the largest share comes first in what `Bones.mix` makes, but not in what `Bones.two` does.
+    let sorts: Vec<Vec<u32>> = []
+    for m in meshes {
+        let s: Vec<u32> = Vec.filled(m.vertex_count(), 0u32)
+        for i in 0..s.len() {
+            let best: u64 = 0
+            for k in 1..4u64 { if m.weights[i * 4 + k] > m.weights[i * 4 + best] { best = k } }
+            s[i] = sort_of(c.rig, m.joints[i * 4 + best])
+        }
+        sorts.push(move s)
+    }
+    let hand: Vec<Vec<bool>> = [Vec.filled(m.vertex_count(), false) for m in meshes]
+    let foot = hand.clone()
+    let used = hand.clone()
+    for p in c.pieces[1] {
+        let n = c.parts[p.line.to_u64()]
+        let g = mesh_of(c, 1, p.mat)
+        let m = meshes[g]
+        for t in p.first..p.first + p.count {
+            let v = m.idx[t.to_u64()].to_u64()
+            if one_of(n, "hands gloves robot") && sorts[g][v] == 1 { hand[g][v] = true }
+            if one_of(n, "boots feet robot") && sorts[g][v] == 2 { foot[g][v] = true }
+        }
+    }
+    for g in 0..meshes.len() {
+        for i in 0..used[g].len() { if hand[g][i] || foot[g][i] { used[g][i] = true } }
+        w.hand.push([i.to_u32() for i in 0..used[g].len() if hand[g][i]])
+        w.foot.push([i.to_u32() for i in 0..used[g].len() if foot[g][i]])
+        w.used.push([i.to_u32() for i in 0..used[g].len() if used[g][i]])
+    }
+    w
+}
+/// Three ledgers of one character.
+struct Bounds { hands: Ledger = Ledger {}, floor: Ledger = Ledger {}, turns: Ledger = Ledger {} }
+fn Bounds.look(mut b: Bounds, w: Watch, a: Actor, during: str) {
+    let c = a.cast
+    let (low_hand, low_foot) = (0.0f32, 0.0f32)
+    for g in 0..w.used.len() {
+        let at = skinned(c.models[1].meshes[g], w.used[g], a.skin)
+        for v in w.hand[g] { low_hand = std.f32.min(low_hand, at[v.to_u64()].y + a.walker.at.y) }
+        for v in w.foot[g] { low_foot = std.f32.min(low_foot, at[v.to_u64()].y + a.walker.at.y) }
+    }
+    b.floor.note("${c.name} feet", during, -low_foot * 1000.0)
+    b.floor.note("${c.name} hands", during, -low_hand * 1000.0)
+}
+/// The bodies that hands must stay out of.
+const HANDS_OFF: [Rule; 1] = [Rule { name: "hands", over: "hands gloves", under: "shirt tunic robe coat vest bodice torso cuirass jerkin trousers legs" }]
+/// How far the joints of arms, legs and trunk turned against the ones that carry them since `was`, degrees.
+fn Bounds.turned(mut b: Bounds, a: Actor, mut was: [math.Quat], during: str, first: bool) {
+    let r = a.cast.rig
+    for k in 0..anim.FINGERS.to_u64() {
+        let j = r.role[k]
+        if j < 0 { continue }
+        let i = j.to_u64()
+        let q = if r.parent[i] < 0 { a.world[i].q } else { a.world[r.parent[i].to_u64()].q.conjugate().mul(a.world[i].q) }
+        let d = was[i].conjugate().mul(q)
+        was[i] = q
+        if first { continue }
+        let n = k.to_u32()
+        let limb = if n <= anim.HEAD { "trunk" } else if n % anim.RIGHT >= anim.THIGH % anim.RIGHT && n % anim.RIGHT <= anim.TOE % anim.RIGHT { "legs" } else { "arms" }
+        b.turns.note("${a.cast.name} $limb", during, 2.0 * std.f32.atan2((d.x * d.x + d.y * d.y + d.z * d.z).sqrt(), d.w.abs()) * 57.29578)
+    }
+}
+/// How deep a hand may be inside the trunk, the hips, a skirt or a leg, millimetres.
+const HANDS_WANTED: f32 = 5.0
+const HANDS: [(str, str); 24] = [
+    ("ranger hands, shirt", "run 18 sprint 36 run_stop 18")
+    ("ranger hands, trousers", "run 14 sprint 15 run_turn 20 sideways 24 run_stop 14")
+    ("ranger hands, tunic", "idle 34 walk 59 run 61 sprint 70 walk_turn 58 run_turn 59 spin 50 sideways 63 walk_stop 59 run_stop 66")
+    ("explorer hands, coat", "idle 23 walk 57 run 63 sprint 78 walk_turn 46 run_turn 95 spin 40 sideways 52 walk_stop 57 run_stop 63")
+    ("explorer hands, trousers", "run 12 sprint 9 run_turn 19 sideways 11 run_stop 12")
+    ("knight hands, shirt", "run 23 sprint 42 run_turn 28 run_stop 23")
+    ("knight hands, tunic", "walk 9 run 68 sprint 100 walk_turn 13 run_turn 61 sideways 65 walk_stop 6 run_stop 68")
+    ("witch hands, robe", "idle 57 walk 65 run 39 sprint 55 walk_turn 76 run_turn 49 spin 61 sideways 70 walk_stop 65 run_stop 55")
+    ("witch hands, shirt", "sprint 33")
+    ("fox hands, shirt", "run 53 sprint 51 walk_turn 8 run_turn 44 run_stop 55")
+    ("fox hands, trousers", "run 10 sprint 17 run_turn 22 sideways 22 run_stop 9")
+    ("fox hands, vest", "idle 10 walk 56 run 64 sprint 69 walk_turn 58 run_turn 85 spin 33 sideways 51 walk_stop 56 run_stop 68")
+    ("giant hands, legs", "run 99 sprint 90 run_turn 73 sideways 70 run_stop 99")
+    ("giant hands, vest", "idle 8 walk 107 run 259 sprint 233 walk_turn 119 run_turn 255 spin 40 sideways 224 walk_stop 103 run_stop 246")
+    ("keeper hands, coat", "walk 33 run 45 sprint 89 walk_turn 37 run_turn 72 sideways 29 walk_stop 33 run_stop 34")
+    ("keeper hands, shirt", "run 28 sprint 43 run_turn 29 run_stop 22")
+    ("mender hands, robe", "run_turn 11")
+    ("wayfarer hands, trousers", "sideways 16")
+    ("rambler hands, tunic", "walk 10 run 37 sprint 37 walk_turn 13 run_turn 21 sideways 14 walk_stop 10 run_stop 37")
+    ("courier hands, trousers", "run 11 sprint 17 walk_turn 16 run_turn 20 sideways 40 run_stop 9")
+    ("courier hands, tunic", "idle 18 walk 19 run 29 sprint 29 walk_turn 24 run_turn 26 spin 23 sideways 59 walk_stop 19 run_stop 34")
+    ("falconer hands, trousers", "idle 51 walk 53 run 68 sprint 67 walk_turn 49 run_turn 83 spin 40 sideways 67 walk_stop 49 run_stop 78")
+    ("ferryman hands, trousers", "run 17 sprint 9 run_turn 13 sideways 44 run_stop 9")
+    ("ferryman hands, tunic", "idle 21 walk 16 run 36 sprint 47 walk_turn 23 run_turn 41 spin 20 sideways 26 walk_stop 16 run_stop 18")
+]
+/// How deep feet and hands may go under a level floor, millimetres. (The review of movement asks for 0 to 3.)
+const FLOOR_WANTED: f32 = 3.0
+const FLOOR: [(str, str); 38] = [
+    ("ranger feet", "jump 23 land 37 crouch 65 swim 6 sit_down 73 sit 77 stand_up 75 punch 17 jab 15 kick 23 death 158 death_front 249 get_up_back 178 get_up_front 277 dance_step 17 dance_disco 14 dance_bounce 7 dance_twist 14 pick_up 13 block 23 guard 15 shiver 5 walk 28 run 30 sprint 37 walk_turn 18 run_turn 40 walk_stop 25 run_stop 30")
+    ("ranger hands", "death_front 28 get_up_back 118 get_up_front 125")
+    ("explorer feet", "jump 14 land 23 crouch 38 swim 6 sit_down 42 sit 44 stand_up 43 punch 12 jab 10 kick 13 death 93 death_front 172 get_up_back 113 get_up_front 204 dance_step 14 dance_disco 10 dance_bounce 4 dance_twist 10 pick_up 8 block 15 guard 10 walk 31 run 47 sprint 43 walk_turn 22 run_turn 38 walk_stop 31 run_stop 47")
+    ("explorer hands", "death_front 62 get_up_back 59 get_up_front 100")
+    ("knight feet", "jump 24 land 39 crouch 67 swim 7 sit_down 76 sit 80 stand_up 78 punch 18 jab 15 kick 26 death 164 death_front 273 get_up_back 186 get_up_front 314 dance_step 17 dance_disco 14 dance_bounce 8 dance_twist 14 pick_up 13 block 24 guard 16 shiver 5 walk 41 run 67 sprint 67 walk_turn 22 run_turn 50 walk_stop 40 run_stop 67")
+    ("knight hands", "death_front 25 get_up_back 128 get_up_front 133")
+    ("witch feet", "jump 22 land 34 crouch 60 swim 7 sit_down 68 sit 71 stand_up 70 punch 16 jab 13 kick 26 death 145 death_front 241 get_up_back 161 get_up_front 283 dance_step 14 dance_disco 12 dance_bounce 7 dance_twist 12 pick_up 12 block 21 guard 13 shiver 5 walk 42 run 72 sprint 56 walk_turn 34 run_turn 69 walk_stop 42 run_stop 72")
+    ("witch hands", "death_front 13 get_up_back 101 get_up_front 104")
+    ("robot feet", "jump 19 land 32 crouch 55 sit_down 63 sit 66 stand_up 65 punch 16 jab 13 kick 12 death 140 death_front 223 get_up_back 172 get_up_front 272 dance_step 17 dance_disco 12 dance_bounce 7 dance_twist 12 pick_up 10 block 20 guard 13 shiver 6 walk 21 run 31 sprint 35 walk_turn 9 run_turn 40 walk_stop 19 run_stop 24")
+    ("robot hands", "death_front 93 get_up_back 158 get_up_front 151")
+    ("fox feet", "jump 17 land 29 crouch 49 swim 4 sit_down 56 sit 59 stand_up 58 punch 14 jab 11 kick 15 death 123 death_front 217 get_up_back 140 get_up_front 257 dance_step 14 dance_disco 11 dance_bounce 4 dance_twist 10 pick_up 9 block 18 guard 12 walk 29 run 48 sprint 47 walk_turn 19 run_turn 44 walk_stop 29 run_stop 41")
+    ("fox hands", "death_front 57 get_up_back 116 get_up_front 121")
+    ("giant feet", "jump 29 land 54 crouch 87 swim 78 sit_down 96 sit 101 stand_up 99 punch 32 jab 24 kick 62 death 220 death_front 492 get_up_back 268 get_up_front 648 dance_step 39 dance_disco 24 dance_bounce 6 dance_twist 24 pick_up 17 block 37 guard 25 shiver 4 walk 95 run 156 sprint 112 walk_turn 55 run_turn 148 walk_stop 87 run_stop 151")
+    ("giant hands", "death_front 297 get_up_back 366 get_up_front 386 pick_up 187")
+    ("keeper feet", "jump 22 land 36 crouch 62 swim 7 sit_down 69 sit 73 stand_up 71 punch 17 jab 15 kick 21 death 150 death_front 254 get_up_back 175 get_up_front 290 dance_step 18 dance_disco 14 dance_bounce 7 dance_twist 14 pick_up 12 block 23 guard 15 shiver 5 walk 32 run 54 sprint 55 walk_turn 23 run_turn 49 walk_stop 32 run_stop 54")
+    ("keeper hands", "death_front 41 get_up_back 118 get_up_front 136")
+    ("fighter feet", "jump 10 land 24 crouch 52 sit_down 61 sit 65 stand_up 63 punch 4 kick 12 death 147 death_front 253 get_up_back 165 get_up_front 285 dance_step 4 block 10 walk 22 run 32 sprint 41 walk_turn 7 run_turn 35 walk_stop 20 run_stop 29")
+    ("fighter hands", "death_front 8 get_up_back 116 get_up_front 115")
+    ("archer feet", "jump 9 land 23 crouch 49 sit_down 57 sit 61 stand_up 59 punch 4 kick 11 death 136 death_front 224 get_up_back 151 get_up_front 247 block 9 walk 14 run 30 sprint 26 walk_turn 6 run_turn 25 walk_stop 13 run_stop 30")
+    ("archer hands", "get_up_back 98 get_up_front 93")
+    ("mender feet", "jump 9 land 21 crouch 47 sit_down 55 sit 58 stand_up 56 kick 10 death 131 death_front 221 get_up_back 147 get_up_front 245 block 9 walk 19 run 33 sprint 32 walk_turn 6 run_turn 32 walk_stop 17 run_stop 32")
+    ("mender hands", "get_up_back 95 get_up_front 97")
+    ("veteran feet", "jump 8 land 22 crouch 48 sit_down 56 sit 59 stand_up 57 punch 4 kick 10 death 135 death_front 242 get_up_back 154 get_up_front 276 dance_step 4 block 9 walk 21 run 44 sprint 37 walk_turn 10 run_turn 35 walk_stop 19 run_stop 44")
+    ("veteran hands", "death_front 11 get_up_back 117 get_up_front 120")
+    ("smith feet", "jump 8 land 21 crouch 46 sit_down 54 sit 57 stand_up 55 punch 4 kick 10 death 129 death_front 225 get_up_back 146 get_up_front 254 block 9 walk 21 run 36 sprint 40 walk_turn 11 run_turn 33 walk_stop 21 run_stop 36")
+    ("smith hands", "death_front 14 get_up_back 109 get_up_front 110")
+    ("wayfarer feet", "jump 9 land 24 crouch 51 sit_down 59 sit 63 stand_up 61 punch 4 kick 11 death 142 death_front 244 get_up_back 160 get_up_front 274 block 10 walk 21 run 36 sprint 33 walk_turn 8 run_turn 31 walk_stop 21 run_stop 21")
+    ("wayfarer hands", "death_front 24 get_up_back 112 get_up_front 118")
+    ("wanderer feet", "jump 9 land 22 crouch 47 sit_down 56 sit 59 stand_up 57 kick 10 death 132 death_front 217 get_up_back 147 get_up_front 237 block 9 walk 16 run 30 sprint 23 walk_turn 4 run_turn 19 walk_stop 13 run_stop 23")
+    ("wanderer hands", "death_front 4 get_up_back 94 get_up_front 92")
+    ("rambler feet", "jump 5 land 14 crouch 30 sit_down 35 sit 37 stand_up 36 kick 5 death 86 death_front 162 get_up_back 100 get_up_front 188 block 6 walk 20 run 34 sprint 28 walk_turn 13 run_turn 31 walk_stop 19 run_stop 32")
+    ("rambler hands", "death_front 28 get_up_back 80 get_up_front 80")
+    ("courier feet", "jump 21 land 35 crouch 59 swim 6 sit_down 67 sit 71 stand_up 69 punch 17 jab 14 kick 18 death 146 death_front 235 get_up_back 171 get_up_front 269 dance_step 17 dance_disco 14 dance_bounce 7 dance_twist 13 pick_up 12 block 22 guard 15 shiver 4 walk 22 run 41 sprint 28 walk_turn 10 run_turn 30 walk_stop 17 run_stop 33")
+    ("courier hands", "death_front 58 get_up_back 119 get_up_front 142")
+    ("falconer feet", "jump 23 land 37 crouch 63 swim 6 sit_down 72 sit 75 stand_up 73 punch 17 jab 15 kick 19 death 154 death_front 241 get_up_back 177 get_up_front 272 dance_step 17 dance_disco 14 dance_bounce 7 dance_twist 14 pick_up 13 block 23 guard 15 shiver 5 walk 20 run 39 sprint 35 walk_turn 9 run_turn 30 walk_stop 20 run_stop 35")
+    ("falconer hands", "death_front 53 get_up_back 122 get_up_front 142")
+    ("ferryman feet", "jump 22 land 36 crouch 61 swim 6 sit_down 69 sit 72 stand_up 70 punch 18 jab 15 kick 18 death 150 death_front 244 get_up_back 176 get_up_front 282 dance_step 18 dance_disco 15 dance_bounce 7 dance_twist 14 pick_up 12 block 23 guard 15 shiver 5 walk 21 run 45 sprint 39 walk_turn 12 run_turn 38 walk_stop 21 run_stop 45")
+    ("ferryman hands", "death_front 78 get_up_back 148 get_up_front 142")
+]
+/// How far a joint may turn in a tick of a sixtieth of a second, degrees: 25 are 1500 a second.
+const TURNS_WANTED: f32 = 25.0
+const FAST_TURNS: [(str, str); 38] = [
+    ("ranger arms", "jump 46 punch 35 throw 26")
+    ("ranger legs", "kick 32 death_front 113 get_up_front 51 run 34 sprint 51 run_turn 35 run_stop 33")
+    ("explorer arms", "jump 46 punch 35 throw 26")
+    ("explorer legs", "kick 32 death_front 141 get_up_front 50 run 51 sprint 55 walk_turn 26 run_turn 53 run_stop 51")
+    ("knight arms", "jump 46 punch 35 throw 26")
+    ("knight legs", "kick 32 death_front 115 get_up_front 29 run 33 sprint 50 run_turn 35 run_stop 33")
+    ("witch arms", "jump 46 punch 35 throw 26 get_up_back 35")
+    ("witch legs", "kick 32 death_front 108 get_up_front 52 run 43 sprint 52 run_turn 37 run_stop 43")
+    ("robot arms", "jump 46 punch 35 throw 26")
+    ("robot legs", "kick 32 death_front 136 get_up_front 51 run 39 sprint 54 run_turn 38 run_stop 39")
+    ("fox arms", "jump 46 punch 35 throw 26")
+    ("fox legs", "kick 32 death_front 133 get_up_front 51 run 43 sprint 54 run_turn 42 run_stop 43")
+    ("giant arms", "jump 46 punch 35 throw 26")
+    ("giant legs", "kick 32 death_front 153 get_up_front 32 run 28 sprint 42 run_turn 30 run_stop 28")
+    ("keeper arms", "jump 46 punch 35 throw 26")
+    ("keeper legs", "kick 32 death_front 125 get_up_front 29 run 35 sprint 52 run_turn 37 run_stop 35")
+    ("fighter arms", "jump 46 punch 35 throw 26")
+    ("fighter legs", "kick 32 death_front 120 get_up_front 51 run 33 sprint 49 run_turn 35 run_stop 33")
+    ("archer arms", "jump 46 punch 35 throw 26")
+    ("archer legs", "kick 32 death_front 113 get_up_front 52 run 35 sprint 52 run_turn 36 run_stop 35")
+    ("mender arms", "jump 46 punch 35 throw 26")
+    ("mender legs", "kick 32 death_front 119 get_up_front 52 run 41 sprint 53 run_turn 35 run_stop 41")
+    ("veteran arms", "jump 46 punch 35 throw 26")
+    ("veteran legs", "kick 32 death_front 127 get_up_front 29 run 40 sprint 50 run_turn 37 run_stop 40")
+    ("smith arms", "jump 46 punch 35 throw 26")
+    ("smith legs", "kick 32 death_front 124 get_up_front 51 run 36 sprint 53 run_turn 37 run_stop 36")
+    ("wayfarer arms", "jump 46 punch 35 throw 26")
+    ("wayfarer legs", "kick 32 death_front 120 get_up_front 51 run 34 sprint 51 run_turn 36 run_stop 34")
+    ("wanderer arms", "jump 46 punch 35 throw 26")
+    ("wanderer legs", "kick 32 death_front 113 get_up_front 28 run 44 sprint 53 run_turn 37 run_stop 44")
+    ("rambler arms", "jump 46 punch 35 throw 26")
+    ("rambler legs", "kick 32 death_front 136 get_up_front 29 run 51 sprint 56 run_turn 51 run_stop 51")
+    ("courier arms", "jump 46 punch 35 throw 26")
+    ("courier legs", "kick 32 death_front 124 get_up_front 51 run 45 sprint 52 run_turn 37 run_stop 45")
+    ("falconer arms", "jump 46 punch 35 throw 26")
+    ("falconer legs", "kick 32 death_front 120 get_up_front 29 run 34 sprint 47 run_turn 35 run_stop 34")
+    ("ferryman arms", "jump 46 punch 35 throw 26")
+    ("ferryman legs", "kick 32 death_front 128 get_up_front 51 run 38 sprint 52 run_turn 37 run_stop 38")
+]
+/// All that is worn, without what hangs mostly on an arm: a hand is always inside its own cuff.
+fn no_sleeves(c: Cast) -> Vec<Surface> {
+    let out: Vec<Surface> = []
+    for s in c.surfaces(1) {
+        let m = c.models[1].meshes[s.mesh]
+        let (on, x) = (0u32, 0.0f32)
+        for i in 0..s.count / 3 {
+            let v = m.idx[(s.first + i * 3).to_u64()]
+            if hangs_on(m, v, c.rig.names, ON_ARMS) { on += 1 }
+            x += m.at(v.to_u64()).x * 3.0 / s.count.to_f32()
+        }
+        // A shirt in one piece has more faces on its arms than on the trunk, but it is as much left as right.
+        if on * 6 <= s.count || x.abs() < 0.03 * c.height || one_of(s.name, "hands gloves") { out.push(s.clone()) }
+    }
+    out
+}
+fn in_bounds(name: str, moves: bool) needs { std.sys.Stdio } fails { Bad } {
+    let c = make(name, Options { whole: true })?
+    let w = watch(c)
+    let p = Probe.new(c.models[1], c.rig.names, no_sleeves(c), HANDS_OFF)
+    p.close_solids(c.models[1], c.rig.names, c.height, true)
+    let b = Bounds {}
+    let was: Vec<math.Quat> = Vec.filled(c.rig.len(), math.Quat.IDENTITY)
+    if moves { for mv in anim.move_names() {
+        let a = Actor.on(c, [])
+        for _i in 0..25u32 { a.tick(Act {}, 1.0 / 60.0) { _x, _z => 0.0 } }
+        a.play(mv, false)?
+        for i in 0..150u32 {
+            a.tick(Act {}, 1.0 / 60.0) { _x, _z => 0.0 }
+            b.turned(a, mut was, mv, i == 0)
+            if i % 6 == 0 { b.look(w, a, mv) }
+        }
+    } } else { for g in GOING {
+        let a = Actor.on(c, [])
+        for i in 0..200u32 {
+            let q = if i < 110 { g.1 } else { g.2 }
+            a.tick(Act { go: anim.Move { forward: q[0], right: q[1], turn: q[2] } }, 1.0 / 60.0) { _x, _z => 0.0 }
+            b.turned(a, mut was, g.0, i == 0)
+            if i % 5 == 4 { b.look(w, a, g.0) }
+            if i % 10 == 9 { p.note(c.models[1], a.skin, [], name, g.0, mut b.hands) }
+        }
+    } }
+    let bad: Vec<str> = []
+    for k in 0..3u32 {
+        let why = try { if k == 0 { b.hands.close(HANDS, HANDS_WANTED, "mm inside")? } else if k == 1 { b.floor.close(FLOOR, FLOOR_WANTED, "mm under the floor")? } else { b.turns.close(FAST_TURNS, TURNS_WANTED, "degrees in a tick")? }
+            "" } catch { Bad { why } => why }
+        if !why.is_empty() { bad.push(why) }
+    }
+    if bad.len() > 0 { fail Bad { why: std.text.join(bad, "; ") } }
+}
+test "ranger stays in bounds on foot" { provide { std.sys.Host } { in_bounds("ranger", false)? } }
+test "ranger stays in bounds in moves" { provide { std.sys.Host } { in_bounds("ranger", true)? } }
+test "explorer stays in bounds on foot" { provide { std.sys.Host } { in_bounds("explorer", false)? } }
+test "explorer stays in bounds in moves" { provide { std.sys.Host } { in_bounds("explorer", true)? } }
+test "knight stays in bounds on foot" { provide { std.sys.Host } { in_bounds("knight", false)? } }
+test "knight stays in bounds in moves" { provide { std.sys.Host } { in_bounds("knight", true)? } }
+test "witch stays in bounds on foot" { provide { std.sys.Host } { in_bounds("witch", false)? } }
+test "witch stays in bounds in moves" { provide { std.sys.Host } { in_bounds("witch", true)? } }
+test "robot stays in bounds on foot" { provide { std.sys.Host } { in_bounds("robot", false)? } }
+test "robot stays in bounds in moves" { provide { std.sys.Host } { in_bounds("robot", true)? } }
+test "fox stays in bounds on foot" { provide { std.sys.Host } { in_bounds("fox", false)? } }
+test "fox stays in bounds in moves" { provide { std.sys.Host } { in_bounds("fox", true)? } }
+test "giant stays in bounds on foot" { provide { std.sys.Host } { in_bounds("giant", false)? } }
+test "giant stays in bounds in moves" { provide { std.sys.Host } { in_bounds("giant", true)? } }
+test "keeper stays in bounds on foot" { provide { std.sys.Host } { in_bounds("keeper", false)? } }
+test "keeper stays in bounds in moves" { provide { std.sys.Host } { in_bounds("keeper", true)? } }
+test "fighter stays in bounds on foot" { provide { std.sys.Host } { in_bounds("fighter", false)? } }
+test "fighter stays in bounds in moves" { provide { std.sys.Host } { in_bounds("fighter", true)? } }
+test "archer stays in bounds on foot" { provide { std.sys.Host } { in_bounds("archer", false)? } }
+test "archer stays in bounds in moves" { provide { std.sys.Host } { in_bounds("archer", true)? } }
+test "mender stays in bounds on foot" { provide { std.sys.Host } { in_bounds("mender", false)? } }
+test "mender stays in bounds in moves" { provide { std.sys.Host } { in_bounds("mender", true)? } }
+test "veteran stays in bounds on foot" { provide { std.sys.Host } { in_bounds("veteran", false)? } }
+test "veteran stays in bounds in moves" { provide { std.sys.Host } { in_bounds("veteran", true)? } }
+test "smith stays in bounds on foot" { provide { std.sys.Host } { in_bounds("smith", false)? } }
+test "smith stays in bounds in moves" { provide { std.sys.Host } { in_bounds("smith", true)? } }
+test "wayfarer stays in bounds on foot" { provide { std.sys.Host } { in_bounds("wayfarer", false)? } }
+test "wayfarer stays in bounds in moves" { provide { std.sys.Host } { in_bounds("wayfarer", true)? } }
+test "wanderer stays in bounds on foot" { provide { std.sys.Host } { in_bounds("wanderer", false)? } }
+test "wanderer stays in bounds in moves" { provide { std.sys.Host } { in_bounds("wanderer", true)? } }
+test "rambler stays in bounds on foot" { provide { std.sys.Host } { in_bounds("rambler", false)? } }
+test "rambler stays in bounds in moves" { provide { std.sys.Host } { in_bounds("rambler", true)? } }
+test "courier stays in bounds on foot" { provide { std.sys.Host } { in_bounds("courier", false)? } }
+test "courier stays in bounds in moves" { provide { std.sys.Host } { in_bounds("courier", true)? } }
+test "falconer stays in bounds on foot" { provide { std.sys.Host } { in_bounds("falconer", false)? } }
+test "falconer stays in bounds in moves" { provide { std.sys.Host } { in_bounds("falconer", true)? } }
+test "ferryman stays in bounds on foot" { provide { std.sys.Host } { in_bounds("ferryman", false)? } }
+test "ferryman stays in bounds in moves" { provide { std.sys.Host } { in_bounds("ferryman", true)? } }
+/// Triangles near, in the middle and far, and joints, of the characters before their rebuilding began.
+const BEFORE: [(str, [u64; 4]); 8] = [
+    ("ranger", [60932, 23850, 8950, 93])
+    ("explorer", [43102, 16516, 6144, 67])
+    ("knight", [72110, 27950, 10474, 124])
+    ("witch", [57922, 22674, 8662, 158])
+    ("robot", [19832, 7110, 2612, 39])
+    ("fox", [48068, 20560, 9422, 74])
+    ("giant", [40354, 17904, 9026, 79])
+    ("keeper", [49806, 19198, 7326, 65])
+]
+/// The most triangles the giant may have near: the head has the new skin, as every realistic figure, and that alone is 9,500 more.
+const GIANT_NEAR: u64 = 67000
+/// Near, 1.4 times as many triangles are allowed (the giant has a number of its own), farther no more than before; and as many joints as `joints_allowed` says.
+/// The table says by how many triangles a character is over that today.
+const EXTRA: [(str, str); 1] = [("robot", "middle 52 far 438")]
+test "characters keep to their budgets of triangles and joints" { provide { std.sys.Host } {
+    let l = Ledger {}
+    for q in BEFORE {
+        let c = make(q.0, Options {})?
+        let now: [u64; 4] = [c.triangles(0), c.triangles(1), c.triangles(2), c.rig.len()]
+        let most: [u64; 4] = [if q.0 == "giant" { GIANT_NEAR } else { q.1[0] * 14 / 10 }, q.1[1], q.1[2], joints_allowed(c, q.1[3]).1.to_u64()]
+        for k in 0..4u64 { l.note(q.0, ["near", "middle", "far", "joints"][k], now[k].to_f32() - most[k].to_f32()) }
+    }
+    l.close(EXTRA, 0.0, "too many")?
+} }

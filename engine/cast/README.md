@@ -63,6 +63,10 @@ change. `games/cast_view` takes pictures: `WHO=ranger AT=face|chest|hands|feet T
 `MOVE=stress` goes through hard poses, `WHO=adult|woman|child|stout|thin` shows bodies without clothes over them, and
 `WHO=wayfarer,wayfarer AT=face EXTRA="-hair;hair cut=bun|beard"` tries lines.
 
+**One surface.** Sleeves, bare arms and bare legs grow out of the trunk, fingers and thumb out of the palm. Skin changes joints over a long way inside a bend
+and a short one outside, and the collar bone rises with the arm. `cast.folds(c, level)` lists what still folds sharper than a right angle in the
+poses of `cast.STRESS`: joint, part, pose and millimetres of edge. Programs that skin a character themselves have to honour `geo.Mesh.firm` and `loose`.
+
 **Hair.** `hair cut=NAME`: `plain`, `curtain` (parted in the middle, ears free), `side`, `crop` (short, rough top), `bowl`, `chin` or `bob` (one edge at
 the chin), `layers`, `waves` and `long` (to the shoulders), `back` or `swept` (combed back), `quiff`, `tousled`, `curls` (ringlets), `coils` (tight coils),
 `buzz`, `shaved`, and tied: `ponytail`, `bun`, `braid`, `braids`. The part `braids` hangs two braids under a hat. Every number of a cut can be changed, and so makes a new one:
@@ -71,7 +75,7 @@ the chin), `layers`, `waves` and `long` (to the shoulders), `back` or `swept` (c
 | --- | --- |
 | `long` `full` `flick` | length (0 to 0.8), volume and how far tips stand off (0 to 0.1), in metres for a head of 0.26 |
 | `front` `sides` `back` | heights of the hairline over the jaw, `fringe`: the lowest hair over the brows |
-| `part` `sweep` `open` | the parting as an angle from the middle of the forehead, how clear it is (0 none, 1), how far aside hair is drawn from the face |
+| `part` `sweep` `open` | the parting as an angle from the middle of the forehead, how clear it is (below 0.35 none, hair falls from the crown; 1), how far aside hair is drawn from the face |
 | `over` `short` `layers` | 0 frees the ears, 1 covers them; what is left of length and volume at the sides; 0 cuts all to one edge |
 | `rough` `curl` `wisps` | tips that stand every way, waves, loose hairs |
 | `ring` `puff` | how wide a ringlet is (0.0062; 0 none), how deep tight coils stand (0.044; 0 none) |
@@ -79,7 +83,8 @@ the chin), `layers`, `waves` and `long` (to the shoulders), `back` or `swept` (c
 | `wide` `locks` `seed` | half the width of a lock, how many (120, at most 600), another throw of the same cut |
 
 It is a cap that covers the whole scalp, broad locks in three rows, and narrow ones over them, all cut out of one computed
-picture of hairs (no file); the nearest level has 320 narrow ones and 120 single hairs, about 9,000 to 14,000 triangles, the farthest 500. Hats and helmets press it flat, and skin takes its colour under it.
+picture of hairs (no file); the nearest level has 320 narrow ones (200 where the hair covers the ears) and 90 single hairs, about 7,000 to 14,000 triangles, the farthest 500. Hats and helmets press it flat, and skin takes its colour under it.
+It follows the shape of every head, painted ones too. A beard (`fur on=beard`) is combed ground from the cheeks to a point under the chin with narrow locks on it, single hairs where it thins out, a moustache and a tint on the skin; under `long=0.012` it is stubble; the broader the locks (`wide`), the wilder. It goes with the jaw, the moustache with the upper lip. Hair takes a sixth of the time in which a person is built.
 Tails, braids and hair longer than 0.15 swing on joints (`pony1..3`, `braid_l1..3`, `braid_r1..3`, `hair_l1..2`, `hair_r1..2`, `hair_b1..2`) and are kept off chest and arms.
 Fur (`fur on=beard|mane|brow|cheeks|trunk|arms|legs`) and plumes are bands of the same picture; `Root.long` shortens a tuft of your own `tufts`.
 
@@ -105,21 +110,21 @@ The clay is skinned with surface nets (S. Gibson, 1998) and evened out after G. 
 
 | | triangles near / middle / far | made in |
 | --- | --- | --- |
-| ranger | 69,854 / 20,980 / 7,878 | 22 ms |
-| explorer | 57,760 / 15,706 / 5,812 | 22 ms |
-| knight | 77,910 / 25,200 / 9,504 | 27 ms |
-| witch | 75,856 / 21,510 / 7,916 | 24 ms |
-| robot | 20,340 / 7,162 / 3,050 | 5 ms |
-| fox | 66,096 / 18,834 / 7,924 | 19 ms |
-| giant | 65,888 / 16,350 / 7,232 | 22 ms |
-| keeper | 61,796 / 16,792 / 6,260 | 22 ms |
-| nora | 50,452 / 12,720 / 4,562 | 21 ms |
-| tomas | 51,364 / 12,604 / 4,562 | 22 ms |
-| courier | 48,458 / 18,822 / 9,010 | 44 ms |
-| falconer | 44,558 / 17,328 / 8,642 | 40 ms |
-| ferryman | 47,312 / 18,094 / 8,786 | 47 ms |
+| ranger | 67,918 / 18,140 / 7,016 | 30 ms |
+| explorer | 55,528 / 13,328 / 4,662 | 22 ms |
+| knight | 80,818 / 21,572 / 8,258 | 27 ms |
+| witch | 74,822 / 18,552 / 6,870 | 29 ms |
+| robot | 19,948 / 6,322 / 2,506 | 8 ms |
+| fox | 63,850 / 15,918 / 6,784 | 25 ms |
+| giant | 64,766 / 13,964 / 6,092 | 25 ms |
+| keeper | 59,716 / 13,934 / 5,036 | 26 ms |
+| nora | 49,480 / 11,130 / 3,860 | 20 ms |
+| tomas | 50,574 / 11,368 / 3,940 | 21 ms |
+| courier | 49,740 / 19,080 / 9,126 | 47 ms |
+| falconer | 45,918 / 17,594 / 8,754 | 46 ms |
+| ferryman | 48,662 / 18,308 / 8,954 | 50 ms |
 
-Measured natively with all three levels together, the first ten best of twelve runs with some other work on the machine, the last three while every core was busy, so rather too high (`curls` and `coils` take 5 ms more); `step` cuts it into small pieces. Levels change at `hero.levels`, in heights of the character.
+Measured natively with all three levels together, best of five runs with some other work on the machine, so rather too high (`curls` and `coils` take 5 ms more); `step` cuts it into small pieces. Levels change at `hero.levels`, in heights of the character.
 A face that fills a picture of 1920x1080 takes 2.5 to 4 ms of the GPU, floor, shadows and finish of the picture included; the robot, who has
 no skin or hair, 2.1 ms. That is the quickest frame, on the same machine; moving a character takes 0.05 to 0.12 ms a tick, the robot 0.03 ms.
 
@@ -159,11 +164,17 @@ builder does. In the game, `actor.joint("grip_r")` is the place in the world.
 
 **What dangles.** Scarf ends, belt ends, pouches and flasks are chains of joints with weight (`dangle.blood`): they trail in the air, lie on
 the body and the skirt below them, and come to rest. A new one is `j.dangle(name, slot, pins, path, Swing { … })` in `Job.plan` and
-`chain_bones(…)` where its surface is made; it knows joints only, so it serves every look. Arms keep clear of trunk, thighs and pouches (`clear_arms`).
+`chain_bones(…)` where its surface is made; it knows joints only, so it serves every look. Arms keep clear of trunk, thighs, skirt and pouches
+(`clear_arms`), calves and feet of each other (`clear_legs`).
+
+**What lies on what.** Garments of one trunk share the joints of the shirt below them (`trunk_bones`), so layers do not part. What lies on a skirt takes
+its place from `on_skirt(angle, height, room)` and its joints from `ring_bones` of the same place; cloth beside the arms asks `past_arms`. Skin and cloth that
+a garment always covers is left out (`hid_trunk`, `hid_arm`, `hid_leg`); `Options.whole` keeps it.
 
 **What comes through.** `Probe` skins any model whose parts are closed surfaces and measures how deep they cross, and which faces lie in one
 plane and flicker: `let p = Probe.of(c, 1)`, then `p.look(c.models[1], actor.skin, "run")` or `p.tour(…)` for every way of going and every move,
-then `p.worst()`. `Probe.new(model, joint names, surfaces, rules)` takes parts and rules of your own. All of it without a picture:
+then `p.worst()`. Three lines through every point decide what is inside, two must agree. A `Rule` looks at points on some joints (`on`, `off`) and at
+parts under it on some (`but`, `only`). `Probe.new(model, joint names, surfaces, rules)` takes parts and rules of your own. All of it without a picture:
 `BONES_HEADLESS=1 BONES_DRAW=0 POKES=1 WHO=ranger build/cast_view`, two to ten seconds a character. `POKES=run,sit` looks at some moves only.
 
 **Joints.** Every character has these, whatever its look; more hang below them for skirts, cloaks, hair and tails. `_l` stands for `_r` too.
@@ -182,6 +193,11 @@ then `p.worst()`. `Probe.new(model, joint names, surfaces, rules)` takes parts a
 | `brow_l` `brow_tail_l` `cheek_l` `nose_l` | `head` | inner and outer half of a brow, cheek, wing of the nose |
 | `lip_up` `lip_high_l` `lip_l` | `head` | upper lip: middle, beside it, corner of the mouth |
 | `lip_down` `lip_deep_l` `tongue` | `jaw` | lower lip: middle and beside it, the tongue |
+
+**What is carried** has joints of its own where the recipe names it: `pack` on the `chest` with `pack_ring` for the rope at its side, `sword` on the `hips`,
+`lantern` in a hand. `tick` and `finish` move them: a pack bounces one or two centimetres and two or three frames late, rope and scabbard swing, a lantern hangs
+plumb. The arm with a lantern is held out from coat and leg, further at a run, unless a move uses it. A hand never closes on the guard of a sword: a fist, however
+large, stops beside it (`Weapon.guard`), and one that changes sides goes round it.
 
 Nobody poses the twist joints: `Rig.palette` works them out from the pose, so old moves need no change, and `Rig.place` says where one
 is. Skin of a limb runs from one end to the other: `arm_twist` to `arm`, `fore` to `fore_twist`, `thigh_twist` to `thigh`; `Body.arm_bones`,
@@ -238,8 +254,9 @@ To make gear or a haircut in this look, write a function on `Sculpt` with these 
 | `s.shell(mat, form, angles, [(place, ease), …], thick, c0, c1)` | a piece of a ring: vest, half a bracer, breastplate; `form.arc(a0, a1)` gives the angles |
 | `s.plate(mat, form, angle, place, outline, ease, thick, crown, c)` | a flat outline on one point: badge, knee cap, shoulder plate |
 | `s.sling(mat, form, [(angle, place), …], wide, ease, thick, c)` | a strap over the form |
+| `s.taut(mat, form, [(angle, place), …], wide, ease, thick, c)` | a strap that hangs free and is pulled tight: it bends at every edge it crosses and spans what is hollow |
 | `s.buckle(form, …)`, `s.stud(form, …)` | a frame with its tongue, a rivet |
-| `s.solid(mat, rings)`, `s.strip(…)`, `s.wedge(…)` | free in space: a closed body through rings, a flat band, a ridged lock that ends in a point |
+| `s.solid(mat, rings)`, `s.strip(…)`, `s.wedge(…)` | free in space: a closed body through rings, a flat band, a ridged lock that ends in a point; `s.solid(mat, rings, .First)` leaves out the first end, which lies inside another part, and `wrap` and `bare` take the same word (`.First`, `.Last`, `.Both`) |
 | `form.spot(angle, place, ease)`, `spot.pt(across, along, out, c)` | a point of the body as a small table to build on |
 | `s.hair_cap`, `s.hair_comb`, `s.lock` | the ground of a haircut, hair combed to one place, a broad lock through (degrees, height 0..1, lift) |
 
@@ -266,7 +283,7 @@ beast.draw(mut batch, eye)
 | `palemaw`, kind `plant` | `plant height=`; `petals root= main= tip=`, `mouth main= deep=`, `thorns root= tip=`, `stem main= pale=`, `leaves root= tip=`, `roots main= tip=`, `glow main=` | idle notice roar attack strike lash hit die |
 
 `play("open")` plays a move, `play_text("bow", "0; 0.4 nod -20; 0.9 rest")` one of your own out of the knobs in `creature.knobs`; `hurt(push, quiet)` knocks it
-back; `joint("sting")` is a joint in the world. `play("strike")` without a target hits what lies ahead. Moves with `loop` (`fly`, `die`, `feast`, `heap`) last until `stop`.
+back; `joint("sting")` is a joint in the world. `play("strike")` without a target sends the tail at what lies ahead. Moves with `loop` (`fly`, `die`, `feast`, `heap`) last until `stop`.
 `play("heap")` leaves the spirit as a heap of dark cloth, and `play("rise")` lifts it out of it: the eyes catch fire at the mark `eyes`. Its cloak is cloth that hangs from the
 shoulders, so starts, turns and stops run down the folds.
 
@@ -309,15 +326,35 @@ move, and the top of `fight.blood` explains paths. `hero.tip()` is the point of 
 
 **Cloth.** Cloaks and the skirts of tunics, robes, vests and coats are grids of joints (`cloak_{column}_{row}`,
 `skirt_{column}_{row}`) that hang, trail in the wind of walking, and then open until they are clear of legs, trunk, arms, sword
-and pack. `drape_tests.blood` skins cloth and body through every way of walking and every move, and measures the deepest crossing:
+and pack. `pokes.blood` skins cloth and body and measures how deep parts cross, through every way of
+walking and every move. The deepest today, in millimetres; 5 are wanted:
 
-| mm, on foot / any move | joints swinging on springs | now |
+| cloth | what comes through | depth |
 | --- | --- | --- |
-| ranger's cloak, tunic | 16 / 88, 6 / 31 | 4 / 3, 0 / 9 |
-| knight's cloak, tunic | 21 / 86, 27 / 52 | 4 / 7, 0 / 24 |
-| witch's cloak, robe | 13 / 21, 33 / 33 | 3 / 3, 0 / 0 |
-| keeper's coat, explorer's coat, fox's vest | 20 / 42, 22 / 22, 2 / 19 | 0 / 7, 0 / 2, 0 / 3 |
-| giant's kilt | 136 / 139 | 56 / 121 |
+| giant's vest | bare thighs, in getting up, sitting and a sprint | 131 |
+| keeper's coat, knight's and ranger's tunic, fox's vest | thighs, in getting up and sitting | 91, 84, 82, 67 |
+| tunics of ferryman and courier | thighs, in a run | 86, 63 |
+| cloaks of knight, ranger, witch, fighter, mender | elbow plates, sleeves, trunk | 65, 63, 61, 46, 40 |
+
+**Limits of faults.** `cloth_tests`, `drape_tests`, `pierce_tests`, `limb_tests`, `bounds_tests`, `shoulder_tests` and, in `anim`, `limit_tests` hold a number for every character and move:
+cloth, armour that comes out through a cloak or tunic, limbs that lose their section or crease, hands in the body, feet under the floor, joints that turn too fast, triangles, and the knees and arms of walk and run.
+Every table starts at the number of the day it was written, with the wanted value beside it, and may only go down (`ledger_tests.blood` says how). They are made for optimised builds:
+
+    tools/blood test --release engine/cast -k "inside the clothes" -k "stays under the clothes" -k "steel under the cloth" -k "in hard poses" -k "in bounds" -k "budgets of" -k "stays in shape" -k "inside the shoulders" -k "known fault" --show-output
+
+Faults that are over a limit and wait for a repair stand in one list, `known_tests.blood`: date, unit, who and what, and for each move how far it goes now and the limit. Above each line stands its largest case and
+what a picture of it shows: "seen" at the distance of a film, "close up only", or "not seen". The tests are red for a fault that is not in the list, for one that grows, and for one that is repaired and still listed: take it out then.
+
+The largest that is seen: when the knight falls on the back, the breastplate comes 3 cm through the cloak.
+The largest that is not seen: when the giant gets up from the front, the vest lies up to 16 cm inside the chest, under the fur.
+Others that are seen: the heels of explorer and keeper come 3 cm through the hem of the coat in a fall on the front, and a boot of the witch comes as far through the hem of the robe in getting up.
+
+Cloth is measured on the middle level and, as "near the camera", on the nearest. `shoulder_tests` looks at plates, fur, vest, coat and cape on the shoulders as built, standing and with raised arms, and
+forgives nothing that is inside the layer below already in the bind pose, as `Probe` does. What is worn over something else counts in `drape_tests`; `pierce_tests` adds up the steel that lies outside the cloth meant to cover it.
+Creases count where they can be seen: `limb_tests` tells those more than 5 mm inside other cloth in lines that begin with `HIDDEN`, and does not fail for them.
+
+`drawn_tests` counts what every line of a recipe draws, for the ready characters, for everything ready made in every look and for 60 townspeople: a part that is named and draws nothing is an error,
+and so is a belt without its buckle or a pack without its straps (table `PIECES`).
 
 A whole tick takes 47 µs for the ranger, 66 µs for the knight and 74 µs for the witch (native, best of three runs).
 

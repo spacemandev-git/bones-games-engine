@@ -1,0 +1,127 @@
+/// Steel under cloth: how much of a plate has come out through the cloak or the tunic above it. The other tests ask whether a point lies
+/// inside a body, but the rim of a breastplate is thin: it goes through a cloak and nothing of the cloak is inside it.
+namespace cast
+
+/// What lies over what, both as names of parts, and the bones of the steel that count. Pauldrons and the plates of hip and arm are worn
+/// over the cloth.
+const OVER_STEEL: [(str, str, str); 2] = [("cloak", "cuirass plates", ""), ("tunic", "plates", "thigh shin")]
+/// One triangle in space and the box around it.
+@derive(Copy) struct Shard { a: math.Vec3, b: math.Vec3, c: math.Vec3, lo: math.Vec3, hi: math.Vec3 }
+fn shard(a: math.Vec3, b: math.Vec3, c: math.Vec3) -> Shard { Shard { a, b, c, lo: a.min(b).min(c), hi: a.max(b).max(c) } }
+fn shards(m: geo.Model, s: Surface, at: [Vec<math.Vec3>]) -> Vec<Shard> {
+    let v = at[s.mesh]
+    let idx = m.meshes[s.mesh].idx
+    let first = s.first.to_u64()
+    [shard(v[idx[first + t * 3].to_u64()], v[idx[first + t * 3 + 1].to_u64()], v[idx[first + t * 3 + 2].to_u64()]) for t in 0..((s.count - s.hid) / 3).to_u64()]
+}
+/// Whether a cloth is met between `from` and `to`.
+fn met(cloth: [Shard], from: math.Vec3, to: math.Vec3) -> bool {
+    let (lo, hi, way) = (from.min(to), from.max(to), to.sub(from))
+    for c in cloth {
+        if c.lo.x > hi.x || c.hi.x < lo.x || c.lo.y > hi.y || c.hi.y < lo.y || c.lo.z > hi.z || c.hi.z < lo.z { continue }
+        let t = pierce(from, way, c.a, c.b, c.c)
+        if t >= 0.0 && t <= 1.0 { return true }
+    }
+    false
+}
+/// The cloth is so close behind a face that has come through, and nowhere so far before it: metres.
+const CLOTH_BACK: f32 = 0.08
+const CLOTH_AHEAD: f32 = 0.16
+/// The faces that look away from their bone and have the cloth behind them instead of before them: the area of each in square metres, 0 for
+/// the others. `bone` gives a point of the bone and its direction for each face.
+fn come_out(steel: [Shard], bone: [(math.Vec3, math.Vec3)], cloth: [Shard]) -> Vec<f32> {
+    let out: Vec<f32> = Vec.filled(steel.len(), 0.0f32)
+    for i in 0..steel.len() {
+        let s = steel[i]
+        let cross = s.b.sub(s.a).cross(s.c.sub(s.a))
+        let n = cross.normalize_or_zero()
+        let mid = s.a.add(s.b).add(s.c).scale(1.0 / 3.0)
+        let arm = mid.sub(bone[i].0)
+        if arm.sub(bone[i].1.scale(arm.dot(bone[i].1))).normalize_or_zero().dot(n) < 0.3 { continue }
+        if met(cloth, mid, mid.add(n.scale(-CLOTH_BACK))) && !met(cloth, mid, mid.add(n.scale(CLOTH_AHEAD))) { out[i] = cross.length() * 0.5 }
+    }
+    out
+}
+/// The joint that carries most of a corner.
+fn carrier(m: geo.Mesh, i: u32) -> u64 {
+    let (j, w) = (0u64, -1.0f32)
+    for k in 0..4u64 { if m.weights[i.to_u64() * 4 + k] > w {
+        w = m.weights[i.to_u64() * 4 + k]
+        j = m.joints[i.to_u64() * 4 + k].to_u64()
+    } }
+    j
+}
+/// All that one pair of `OVER_STEEL` puts to the test: a cloth, a plate, and which of its faces lie outside in the bind pose, as they should.
+struct Armed { cloth: Vec<Surface>, steel: Vec<Surface>, bones: str, what: str, meant: Vec<f32> = [] }
+fn Armed.look(p: Armed, m: geo.Model, names: [str], world: [anim.Xf], at: [Vec<math.Vec3>]) -> Vec<f32> {
+    let cloth: Vec<Shard> = []
+    for s in p.cloth { for t in shards(m, s, at) { cloth.push(t) } }
+    let steel: Vec<Shard> = []
+    let bone: Vec<(math.Vec3, math.Vec3)> = []
+    for s in p.steel {
+        let faces = shards(m, s, at)
+        for t in 0..faces.len() {
+            let k = m.meshes[s.mesh].idx[s.first.to_u64() + t * 3]
+            if !p.bones.is_empty() && !hangs_on(m.meshes[s.mesh], k, names, p.bones) { continue }
+            let j = world[carrier(m.meshes[s.mesh], k)]
+            steel.push(faces[t])
+            bone.push((j.p, j.point(math.Vec3.Y).sub(j.p).normalize_or_zero()))
+        }
+    }
+    come_out(steel, bone, cloth)
+}
+/// `part` 0 on foot, 1 and 2 one half of the moves each, on the middle level.
+fn covers_steel(name: str, part: u64) needs { std.sys.Stdio } fails { Bad } {
+    let c = make(name, Options { whole: true })?
+    let m = c.models[1]
+    let every: Vec<Vec<u32>> = [[i.to_u32() for i in 0..g.vertex_count()] for g in m.meshes]
+    let rest: Vec<Vec<math.Vec3>> = [[g.at(i) for i in 0..g.vertex_count()] for g in m.meshes]
+    let pairs: Vec<Armed> = []
+    for r in OVER_STEEL { for w in r.1.split(" ") {
+        let p = Armed { cloth: [s.clone() for s in c.surfaces(1) if s.name == r.0], steel: [s.clone() for s in c.surfaces(1) if s.name == w], bones: r.2.clone(), what: "${name} ${r.0}, ${w}" }
+        if p.cloth.is_empty() || p.steel.is_empty() { continue }
+        p.meant = p.look(m, c.rig.names, c.rig.world, rest)
+        pairs.push(p)
+    } }
+    if pairs.is_empty() { fail Bad { why: "${name} wears no steel under cloth" } }
+    let l = Ledger {}
+    let names = if part == 0 { [w.0.clone() for w in WAYS] } else { anim.move_names() }
+    for n in 0..names.len() {
+        if part > 0 && n % 2 + 1 != part { continue }
+        let a = Actor.on(c, [])
+        if part > 0 {
+            for _i in 0..30u32 { a.tick(Act {}, 1.0 / 60.0) { _x, _z => 0.0 } }
+            a.play(names[n], false)?
+        }
+        for i in 0..(if part > 0 { 110u32 } else { 200 }) {
+            // On foot: two seconds one way, then sharply the other.
+            let go = if part > 0 { anim.Move { forward: 0.0 } } else { anim.Move { forward: WAYS[n].1, turn: if i < 110 { WAYS[n].2 } else { -WAYS[n].2 } } }
+            a.tick(Act { go }, 1.0 / 60.0) { _x, _z => 0.0 }
+            if i % 8 != 0 || part == 0 && i < 40 { continue }
+            let at: Vec<Vec<math.Vec3>> = [skinned(m.meshes[g], every[g], a.skin) for g in 0..m.meshes.len()]
+            for p in pairs {
+                let sum: f32 = 0.0
+                let now = p.look(m, c.rig.names, a.world, at)
+                for k in 0..now.len() { if p.meant[k] == 0.0 { sum += now[k] } }
+                l.note(p.what, names[n], sum * 10000.0)
+            }
+        }
+    }
+    l.close(STEEL_OUT, STEEL_OUT_WANTED, "cm2 of steel")?
+}
+/// Square centimetres: a corner that touches, not a rim.
+const STEEL_OUT_WANTED: f32 = 5.0
+const STEEL_OUT: [(str, str); 2] = [
+    ("knight cloak, plates", "bow 27 swim 27 run 7 sprint 10 walk_and_turn 17 run_and_turn 24")
+    ("knight tunic, plates", "sit_down 60 stand_up 60 death_front 60 get_up_front 25")
+]
+test "a plate before the cloth has come out, one behind it has not" {
+    let plate = [shard(v3(-0.1, -0.1, 0.1), v3(0.1, -0.1, 0.1), v3(0.0, 0.1, 0.1))]
+    let bone = [(math.Vec3.ZERO, math.Vec3.Y)]
+    assert (come_out(plate, bone, [shard(v3(-1.0, -1.0, 0.07), v3(1.0, -1.0, 0.07), v3(0.0, 2.0, 0.07))])[0] - 0.02).abs() < 0.0001
+    assert come_out(plate, bone, [shard(v3(-1.0, -1.0, 0.12), v3(1.0, -1.0, 0.12), v3(0.0, 2.0, 0.12))])[0] == 0.0
+    assert come_out(plate, bone, [])[0] == 0.0
+}
+test "knight keeps the steel under the cloth on foot" { provide { std.sys.Host } { covers_steel("knight", 0)? } }
+test "knight keeps the steel under the cloth in moves" { provide { std.sys.Host } { covers_steel("knight", 1)? } }
+test "knight keeps the steel under the cloth in more moves" { provide { std.sys.Host } { covers_steel("knight", 2)? } }

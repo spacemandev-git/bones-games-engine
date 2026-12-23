@@ -1,0 +1,138 @@
+/// What a walk and a run of living people keep to, beside what ours do today. The limits in `TODAY` began as the numbers of the day
+/// they were written and may only go down, until they reach `WANTED`. When a repair makes one smaller, run the tests with
+/// `--show-output` and put the printed rows in place of the old ones. Nobody raises a limit: a number that grew is a fault that
+/// came back.
+namespace anim
+
+const MEASURES: u64 = 6
+const NAMES: [str; 6] = ["knee as the heel lands", "straightest knee in mid-stance", "arm against the other leg", "toes under the floor", "foot points down", "turn of a joint in a tick"]
+const UNITS: [str; 6] = ["degrees", "degrees", "% of a stride", "mm", "degrees", "degrees"]
+/// Walking: knees nearly straight as the heel lands and again in mid-stance, arms with the opposite leg.
+const WANTED_WALK: [f32; 6] = [5.0, 8.0, 5.0, 3.0, 25.0, 25.0]
+/// Running lands on a bent knee and never straightens it while it carries.
+const WANTED_RUN: [f32; 6] = [25.0, 45.0, 5.0, 3.0, 30.0, 25.0]
+/// Metres a second from which the numbers of a run hold.
+const RUNS: f32 = 2.4
+/// Who, metres a second, and the limits in the order of `NAMES`.
+const TODAY: [(str, f32, [f32; 6]); 17] = [
+    ("person", 0.8, [33.0, 17.0, 2.0, 9.0, 15.0, 7.0])
+    ("person", 1.4, [31.0, 17.0, 1.0, 22.0, 35.0, 10.0])
+    ("person", 1.9, [30.0, 32.0, 1.0, 23.0, 36.0, 13.0])
+    ("person", 2.5, [30.0, 36.0, 16.0, 24.0, 40.0, 16.0])
+    ("person", 4.2, [36.0, 40.0, 20.0, 31.0, 85.0, 35.0])
+    ("person", 7.0, [49.0, 44.0, 23.0, 32.0, 130.0, 53.0])
+    ("child", 0.8, [33.0, 17.0, 1.0, 6.0, 14.0, 9.0])
+    ("child", 1.4, [34.0, 25.0, 1.0, 14.0, 37.0, 18.0])
+    ("child", 1.9, [31.0, 39.0, 16.0, 15.0, 37.0, 19.0])
+    ("child", 2.5, [34.0, 43.0, 21.0, 19.0, 65.0, 35.0])
+    ("child", 4.2, [48.0, 48.0, 21.0, 20.0, 97.0, 51.0])
+    ("heavy", 0.8, [34.0, 17.0, 3.0, 10.0, 15.0, 6.0])
+    ("heavy", 1.4, [32.0, 17.0, 1.0, 24.0, 33.0, 9.0])
+    ("heavy", 1.9, [25.0, 25.0, 1.0, 26.0, 37.0, 12.0])
+    ("heavy", 2.5, [28.0, 35.0, 16.0, 26.0, 37.0, 13.0])
+    ("heavy", 4.2, [34.0, 40.0, 21.0, 36.0, 84.0, 33.0])
+    ("heavy", 7.0, [43.0, 40.0, 23.0, 31.0, 123.0, 50.0])
+]
+fn body_of(who: str) -> Rig {
+    let d = match who {
+        "child" => HumanDesc { height: 1.15, head: 1.35, legs: 0.95, detail: 0 }
+        "heavy" => HumanDesc { height: 1.95, heft: 1.0, muscle: 0.8, detail: 0 }
+        _ => HumanDesc { detail: 0 }
+    }
+    d.make().rig
+}
+/// Turn of joint `y` against joint `x`, 0 for a body that stands straight.
+fn Rig.bend(r: Rig, w: [Xf], x: u32, y: u32) -> math.Quat {
+    let (i, j) = (r.of(x).to_u64(), r.of(y).to_u64())
+    w[i].q.mul(r.stand[i].conjugate()).conjugate().mul(w[j].q.mul(r.stand[j].conjugate()))
+}
+/// Degrees a turn goes about the axis from left to right; forward and up are positive.
+fn about_right(q: math.Quat) -> f32 {
+    let a = 2.0 * std.f32.atan2(q.x, q.w) * 57.29578
+    if a > 180.0 { a - 360.0 } else if a < -180.0 { a + 360.0 } else { a }
+}
+/// A swing as its first wave: sums of angle times cosine and sine of the stride's phase.
+struct Wave { c: f32 = 0.0, s: f32 = 0.0 }
+fn Wave.add(mut a: Wave, x: f32, phase: f32) {
+    let (s, c) = std.f32.sin_cos(phase * std.f32.TAU)
+    a.c += x * c
+    a.s += x * s
+}
+/// Percent of a stride between the tops of two waves, 0 to 50.
+fn Wave.apart(a: Wave, b: Wave) -> f32 {
+    let d = (std.f32.atan2(a.s, a.c) - std.f32.atan2(b.s, b.c)).abs() / std.f32.TAU
+    std.f32.min(d, 1.0 - d) * 100.0
+}
+/// Someone goes straight ahead on level ground; the worst of each measure over whole strides once the speed is reached.
+fn gait_of(r: Rig, speed: f32) -> [f32; 6] {
+    let (p, w) = (r.rest.clone(), r.rest.clone())
+    let k = Walker {}
+    let out: [f32; 6] = [0.0; 6]
+    let (thigh, arm): ([Wave; 2], [Wave; 2]) = ([Wave {}, Wave {}], [Wave {}, Wave {}])
+    let straight: [f32; 2] = [180.0; 2]
+    let was: Vec<math.Quat> = Vec.filled(ROLES, math.Quat.IDENTITY)
+    let (had, ph, strides) = (k.contacts, k.phase, 0u32)
+    let size = r.hip_height / 0.93
+    for i in 0..900u32 {
+        k.tick(r, Move { forward: speed }, 1.0 / 60.0, mut p, mut w) { x, z => flat_ground(x, z) }
+        let wrapped = k.phase < ph - 0.5
+        ph = k.phase
+        if i >= 180 && wrapped { strides += 1 }
+        let on = strides > 0
+        for s in 0..2u64 {
+            let o = (s * 8).to_u32()
+            let bit = 1u8 << s.to_u8()
+            let knee = -about_right(r.bend(w, THIGH + o, SHIN + o))
+            // Time since this foot landed as a share of the stride, and how long it stands.
+            let t = wrap01(k.phase + (if s == 1 { 0.5f32 } else { 0.0 }))
+            if on && had & bit == 0 && k.contacts & bit != 0 { out[0] = std.f32.max(out[0], knee) }
+            if on && k.contacts & bit != 0 && t > 0.15 && t < 0.45 { straight[s] = std.f32.min(straight[s], knee) }
+            if on && t > 0.8 && straight[s] < 180.0 {
+                out[1] = std.f32.max(out[1], straight[s])
+                straight[s] = 180.0
+            }
+            if on {
+                thigh[s].add(about_right(r.bend(w, HIPS, THIGH + o)), k.phase)
+                arm[s].add(about_right(r.bend(w, CHEST, ARM + o)), k.phase)
+                out[4] = std.f32.max(out[4], -about_right(r.bend(w, SHIN + o, FOOT + o)))
+                let toe = r.of(TOE + o).to_u64()
+                let tip = v3(r.world[toe].p.x, 0.0, r.world[toe].p.z - 0.05 * size)
+                out[3] = std.f32.max(out[3], -(w[toe].mul(r.world[toe].inverse()).point(tip).y + k.at.y) * 1000.0)
+            }
+        }
+        for role in 0..ROLES.to_u32() { if r.of(role) >= 0 && role < FINGERS {
+            let j = r.of(role).to_u64()
+            let q = if r.parent[j] < 0 { w[j].q } else { w[r.parent[j].to_u64()].q.conjugate().mul(w[j].q) }
+            let d = was[role.to_u64()].conjugate().mul(q)
+            was[role.to_u64()] = q
+            if on { out[5] = std.f32.max(out[5], 2.0 * std.f32.atan2(v3(d.x, d.y, d.z).length(), d.w.abs()) * 57.29578) }
+        } }
+        had = k.contacts
+        if strides > 6 { break }
+    }
+    out[2] = std.f32.max(arm[0].apart(thigh[1]), arm[1].apart(thigh[0]))
+    out
+}
+fn keeps_to_limits(who: str) -> bool {
+    let r = body_of(who)
+    let good = true
+    for speed in [0.8f32, 1.4, 1.9, 2.5, 4.2, 7.0] {
+        if who == "child" && speed > 5.0 { continue }
+        let now = gait_of(r, speed)
+        let wanted = if speed > RUNS { WANTED_RUN } else { WANTED_WALK }
+        let most = wanted
+        for t in TODAY { if t.0 == who && t.1 == speed { for i in 0..MEASURES { most[i] = std.f32.max(t.2[i], wanted[i]) } } }
+        dbg("ROW     (\"${who}\", ${speed}, [${std.text.join(["${x.ceil().to_i32()}.0" for x in now], ", ")}])")
+        for i in 0..MEASURES {
+            if now[i] > wanted[i] { dbg("${who} at ${speed} m/s: ${NAMES[i]} ${now[i]} ${UNITS[i]}, limit ${most[i]}, wanted ${wanted[i]}") }
+            if !(now[i] <= most[i]) {
+                dbg("OVER ${who} at ${speed} m/s: ${NAMES[i]}")
+                good = false
+            }
+        }
+    }
+    good
+}
+test "a person walks and runs within the limits" { assert keeps_to_limits("person") }
+test "a child walks and runs within the limits" { assert keeps_to_limits("child") }
+test "a heavy body walks and runs within the limits" { assert keeps_to_limits("heavy") }

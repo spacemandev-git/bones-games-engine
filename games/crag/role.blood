@@ -1,0 +1,160 @@
+/// Choreography: who is where at what second. Feet stand on places in the world and never slide unless they are told to;
+/// the body is written in the pose words of `anim`; everything is a function of time, so any moment can be asked for.
+namespace crag
+
+/// A foot on the ground from one second to another, at x, z, pointing to `yaw` degrees. With `rest`, a second above 0, it slides to
+/// `tx`, `tz` and has stopped by then.
+@derive(Copy) struct Stance { side: u64, from: f32, to: f32, x: f32, z: f32, yaw: f32, tx: f32 = 0.0, tz: f32 = 0.0, rest: f32 = 0.0 }
+fn Stance.at(s: Stance, t: f32) -> math.Vec2 {
+    if s.rest <= 0.0 { return math.Vec2.new(s.x, s.z) }
+    let u = 1.0 - ((t - s.from) / (s.rest - s.from)).clamp(0.0, 1.0)
+    let k = 1.0 - u * u
+    math.Vec2.new(mixf(s.x, s.tx, k), mixf(s.z, s.tz, k))
+}
+/// Where a foot is: its place, its bearing, 0..1 through its swing (0 while it stands), how long the swing lasts.
+@derive(Copy) struct Foot { x: f32, z: f32, yaw: f32, u: f32 = 0.0, long: f32 = 0.0 }
+fn foot_at(steps: [Stance], side: u64, t: f32) -> Foot {
+    let (a, b) = (-1i64, -1i64)
+    for i in 0..steps.len() { if steps[i].side == side {
+        if steps[i].from <= t { a = i.to_i64() } else if b < 0 { b = i.to_i64() }
+    } }
+    if a < 0 { a = b }
+    if b < 0 { b = a }
+    let (p, q) = (steps[a.to_u64()], steps[b.to_u64()])
+    if a == b || t <= p.to {
+        let at = p.at(t)
+        return Foot { x: at.x, z: at.y, yaw: p.yaw }
+    }
+    let u = ((t - p.to) / (q.from - p.to)).clamp(0.0, 1.0)
+    // Off the ground quickly, there a moment before it carries.
+    let k = smooth(0.0, 1.0, (u * 1.06).clamp(0.0, 1.0))
+    let (from, to) = (p.at(p.to), q.at(q.from))
+    Foot { x: mixf(from.x, to.x, k), z: mixf(from.y, to.y, k), yaw: mixf(p.yaw, q.yaw, k), u: std.f32.max(u, 0.0001), long: q.from - p.to }
+}
+
+/// Named numbers over time, written as text: `0.6 snap x 1.2 pitch -8` sets those two at second 0.6 and keeps the others.
+/// `snap` arrives at full speed, for blows.
+struct Track { names: Vec<str> = [], at: Vec<f32> = [], snap: Vec<bool> = [], v: Vec<Vec<f32>> = [] }
+fn Track.read(names: [str], text: str) -> Track {
+    let s = Track { names: names.to_vec() }
+    let now: Vec<f32> = Vec.filled(names.len(), 0.0f32)
+    for line in text.lines() {
+        let w = [p.clone() for p in line.trim().split(" ") if !p.is_empty()]
+        if w.len() == 0 || w[0].starts_with("#") { continue }
+        s.at.push(amount(w[0]))
+        let (snap, i) = (false, 1u64)
+        while i < w.len() {
+            if w[i] == "snap" { snap = true } else { for k in 0..names.len() { if names[k] == w[i] && i + 1 < w.len() {
+                now[k] = amount(w[i + 1])
+                i += 1
+                break
+            } } }
+            i += 1
+        }
+        s.snap.push(snap)
+        s.v.push(now.clone())
+    }
+    s
+}
+fn amount(s: str) -> f32 { (std.num.parse_f64(s) ?? 0.0).to_f32() }
+fn slope(a: f32, b: f32) -> f32 { if a * b <= 0.0 { 0.0 } else { 2.0 * a * b / (a + b) } }
+/// A cubic through the keys that never overshoots them (Fritsch and Butland, 1984).
+fn Track.get(s: Track, ch: u64, t: f32) -> f32 {
+    let n = s.at.len()
+    if n == 1 || t <= s.at[0] { return s.v[0][ch] }
+    if t >= s.at[n - 1] { return s.v[n - 1][ch] }
+    let i: u64 = 0
+    while i + 2 < n && t >= s.at[i + 1] { i += 1 }
+    let (a, b, h) = (s.v[i][ch], s.v[i + 1][ch], s.at[i + 1] - s.at[i])
+    if a == b { return a }
+    let u = ((t - s.at[i]) / h).clamp(0.0, 1.0)
+    if s.snap[i + 1] { return a + (b - a) * u * u * (0.4 + 0.6 * u) }
+    let line = (b - a) / h
+    let before = if i > 0 { (a - s.v[i - 1][ch]) / (s.at[i] - s.at[i - 1]) } else { 0.0 }
+    let after = if i + 2 < n { (s.v[i + 2][ch] - b) / (s.at[i + 2] - s.at[i + 1]) } else { 0.0 }
+    let (m0, m1) = ((if s.snap[i] { 0.0 } else { slope(before, line) }) * h, slope(line, after) * h)
+    let (u2, u3) = (u * u, u * u * u)
+    a * (2.0 * u3 - 3.0 * u2 + 1.0) + m0 * (u3 - 2.0 * u2 + u) + b * (3.0 * u2 - 2.0 * u3) + m1 * (u3 - u2)
+}
+fn Track.named(s: Track, name: str, t: f32) -> f32 {
+    for k in 0..s.names.len() { if s.names[k] == name { return s.get(k, t) } }
+    0.0
+}
+
+/// What one person does from beginning to end.
+struct Role {
+    /// Poses by time; a later part takes over from its second on.
+    parts: Vec<(f32, anim.Recipe)> = []
+    /// x, z and yaw of the hips over the ground.
+    path: Track
+    steps: Vec<Stance> = []
+    /// A push of the whole body, so that a blade ends exactly where it should: grows from second x, whole at y, gone by z.
+    nudge: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    window: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+}
+fn Role.new(path: str, parts: [(f32, str)], steps: [Stance]) -> Role needs { rhi.Plat } {
+    let way = Track.read(["x", "z", "yaw"], path)
+    let r = Role { path: way, steps: steps.to_vec() }
+    for p in parts {
+        r.parts.push((p.0, anim.Recipe.parse(p.1) catch { anim.Bad { why } => {
+            app.log("role: ${why}")
+            anim.Recipe {}
+        } }))
+    }
+    r
+}
+fn Role.shift(r: Role, t: f32) -> math.Vec3 { r.nudge.scale(smooth(r.window.x, r.window.y, t) * (1.0 - smooth(r.window.y, r.window.z, t))) }
+/// Poses the actor for second `t`. Returns how far the worse foot misses its place, in metres.
+fn Role.pose(r: Role, mut a: cast.Actor, t: f32, land: Land) -> f32 {
+    let part: u64 = 0
+    for i in 0..r.parts.len() { if r.parts[i].0 <= t { part = i } }
+    let begun = std.f32.max(t - r.parts[part].0, 0.0)
+    let (c, _) = r.parts[part].1.pose(begun)
+    // A recipe lets elbows and wrists arrive a little late; a blow has to land with the whole arm at its second.
+    let (e, _) = r.parts[part].1.pose(begun + 0.02)
+    let (w, _) = r.parts[part].1.pose(begun + 0.045)
+    for s in 0..2u64 {
+        c.c[anim.arm(s, anim.ELBOW)] = e.c[anim.arm(s, anim.ELBOW)]
+        for k in [anim.WRIST, anim.WRIST_SIDE, anim.FORE_ROLL] { c.c[anim.arm(s, k)] = w.c[anim.arm(s, k)] }
+    }
+    let push = r.shift(t)
+    let (x, z, yaw) = (r.path.get(0, t) + push.x, r.path.get(1, t) + push.z, r.path.get(2, t) * DEG)
+    let k = a.cast.rig.hip_height / 0.93
+    let y = (land.height(x + 0.3, z) + land.height(x - 0.3, z) + land.height(x, z + 0.3) + land.height(x, z - 0.3)) * 0.25
+    let at = anim.Xf { p: v3(x, y + push.y, z), q: math.Quat.from_rotation_y(yaw) }
+    a.walker.at = at.p
+    a.walker.yaw = yaw
+    let bare = anim.Controls { c: c.c }
+    let want: [math.Vec3; 2] = [math.Vec3.ZERO; 2]
+    let held: [f32; 2] = [0.0; 2]
+    for s in 0..2u64 {
+        let f = foot_at(r.steps, s, t)
+        let sole = a.cast.rig.sole(s)
+        let out: f32 = if s == 0 { -1.0 } else { 1.0 }
+        let ground = land.height(f.x, f.z)
+        want[s] = v3(f.x, ground, f.z)
+        let p = at.inverse().point(want[s])
+        c.c[anim.leg(s, anim.FOOT_X)] = (p.x - sole.ankle.x) * out / k
+        c.c[anim.leg(s, anim.FOOT_Z)] = (sole.ankle.z - p.z) / k
+        c.c[anim.leg(s, anim.FOOT_YAW)] = (yaw / DEG - f.yaw) * out
+        let lift = p.y / k - c.c[anim.BODY_Y]
+        if f.u > 0.0 {
+            // Heel first off the ground and first back on it, unless the pose words say how the leg flies.
+            let up = (f.u * PI).sin()
+            let high = std.f32.min(0.07 + f.long * 0.28, 0.30)
+            c.c[anim.leg(s, anim.FOOT_Y)] = lift + high * up.pow(0.8) + bare.c[anim.leg(s, anim.FOOT_Y)]
+            c.c[anim.leg(s, anim.FOOT_ROLL)] = 58.0 * smooth(0.0, 0.10, f.u) * (1.0 - smooth(0.25, 0.70, f.u)) - 16.0 * smooth(0.65, 0.92, f.u) * (1.0 - smooth(0.96, 1.0, f.u)) + bare.c[anim.leg(s, anim.FOOT_ROLL)]
+        } else {
+            c.c[anim.leg(s, anim.FOOT_Y)] = lift
+            c.c[anim.leg(s, anim.LEG_IK)] = 1.0
+            held[s] = 1.0
+        }
+    }
+    anim.solve(a.cast.rig, c, mut a.pose, mut a.world)
+    let miss: f32 = 0.0
+    for s in 0..2u64 { if held[s] > 0.0 && c.c[anim.leg(s, anim.FOOT_ROLL)] < 1.0 {
+        let foot = at.point(a.world[a.cast.rig.of(anim.FOOT + (s * 8).to_u32()).to_u64()].p)
+        miss = std.f32.max(miss, (std.f32.hypot(foot.x - want[s].x, foot.z - want[s].z)))
+    } }
+    miss
+}
