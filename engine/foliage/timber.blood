@@ -1,0 +1,271 @@
+/// Trees as things to climb, bump into and cut down: plain shapes for any physics, and models of the two halves.
+namespace foliage
+
+/// A piece of a trunk or bough of a plant at scale 1 that stands at the origin: from `a` to `b`, with a radius at each end.
+@derive(Copy) pub struct Bone { pub a: math.Vec3, pub b: math.Vec3, pub ra: f32, pub rb: f32 }
+/// The bone of a plant that stands in the world, as a capsule of its mean radius.
+pub fn Bone.on(b: Bone, p: Plant.Spot) -> Capsule { Capsule { a: p.point(b.a), b: p.point(b.b), radius: (b.ra + b.rb) * 0.5 * p.scale, id: p.id } }
+/// Where a point of the plant at scale 1 is in the world.
+pub fn Plant.Spot.point(p: Plant.Spot, q: math.Vec3) -> math.Vec3 {
+    let (c, s) = (p.yaw.cos(), p.yaw.sin())
+    p.pos.add(math.Vec3.new(q.x * c + q.z * s, q.y, q.z * c - q.x * s).scale(p.scale))
+}
+/// Like `trunks`, with every bone given for a species (`bones[species]`): boughs to stand on, not only a pole to walk round.
+pub fn Scatter.boughs(s: Scatter, bones: [Vec<Bone>], x: f32, z: f32, radius: f32) -> Vec<Capsule> {
+    let out: Vec<Capsule> = []
+    for i in s.near(x, z, radius) {
+        let p = s.plants[i.to_u64()]
+        if p.species.to_u64() < bones.len() { for b in bones[p.species.to_u64()] { out.push(b.on(p)) } }
+    }
+    out
+}
+
+/// A plant cut in two. Both halves keep the plant's own origin, so one matrix from its `Plant.Spot` draws them where it stood.
+pub struct Felled {
+    pub stump: geo.Model
+    pub log: geo.Model
+    /// What to collide with: the pieces below the cut, and those above it. Of a falling bough only the inner half is there,
+    /// for the outer one snaps: the tree comes to lie instead of standing on its fingers.
+    pub stays: Vec<Bone> = []
+    pub falls: Vec<Bone> = []
+    /// Wood above the cut, cubic metres. Green wood weighs 600 to 1000 kg each.
+    pub wood: f32 = 0.0
+}
+/// Cuts a plant level at `y` metres above its foot (at scale 1). Boughs and leaves go with the half they grow from. `least` as for `bones`.
+pub fn Plant.fell(p: Plant, y: f32, least: f32) -> Felled {
+    let low = geo.Model { name: "stump", materials: p.materials.clone(), textures: p.textures.clone() }
+    let high = geo.Model { name: "log", materials: p.materials.clone(), textures: p.textures.clone() }
+    let grain = p.materials.len().to_u32()
+    let mat = geo.Material { albedo: math.Vec3.ONE, rough: 0.85, albedo_tex: p.textures.len().to_i32() }
+    low.materials.push(mat)
+    high.materials.push(mat)
+    low.textures.push(end_grain(p.recipe.seed))
+    high.textures.push(end_grain(p.recipe.seed))
+    let caps = (geo.Mesh { name: "cut", material: grain }, geo.Mesh { name: "cut", material: grain })
+    for m in p.lods[0].parts {
+        if m.idx.len() == 0 { continue }
+        let (a, b) = split(m, y, mut caps.0, mut caps.1)
+        if m.material == LEAF {
+            outward(mut a)
+            outward(mut b)
+        }
+        if a.idx.len() > 0 { low.meshes.push(move a) }
+        if b.idx.len() > 0 { high.meshes.push(move b) }
+    }
+    if caps.0.idx.len() > 0 {
+        low.meshes.push(caps.0.clone())
+        high.meshes.push(caps.1.clone())
+    }
+    let out = Felled { stump: move low, log: move high }
+    let bones = p.recipe.bones(least)
+    let trunks = p.recipe.stems.to_u64() * 6
+    // A bough goes where it begins; only a trunk is cut.
+    for i in 0..trunks {
+        let b = bones[i]
+        if b.a.y >= y { out.falls.push(b) } else if b.b.y <= y { out.stays.push(b) } else {
+            let t = (y - b.a.y) / (b.b.y - b.a.y)
+            let (q, r) = (b.a.lerp(b.b, t), lerp(b.ra, b.rb, t))
+            out.stays.push(Bone { b: q, rb: r, ..b })
+            out.falls.push(Bone { a: q, ra: r, ..b })
+        }
+    }
+    for b in out.falls { out.wood += b.volume() }
+    let k = trunks
+    while k + 1 < bones.len() {
+        let (b, c) = (bones[k], bones[k + 1])
+        k += 2
+        if b.a.y < y {
+            out.stays.push(b)
+            out.stays.push(c)
+            continue
+        }
+        out.wood += b.volume() + c.volume()
+        out.falls.push(b)
+    }
+    out
+}
+/// Cubic metres of wood in it.
+pub fn Bone.volume(b: Bone) -> f32 { std.f32.PI / 3.0 * b.a.distance(b.b) * (b.ra * b.ra + b.ra * b.rb + b.rb * b.rb) }
+
+/// The two sides of a mesh made of loose pieces. A piece rooted in the ground is cut and closed; any other goes whole.
+fn split(m: geo.Mesh, y: f32, mut below: geo.Mesh, mut above: geo.Mesh) -> (geo.Mesh, geo.Mesh) {
+    let n = m.vertex_count()
+    // Pieces by union-find; the smallest index leads, and that is where a limb or a leaf begins.
+    let lead: Vec<u32> = [i.to_u32() for i in 0..n]
+    for t in 0..m.triangle_count() { for e in [1u64, 2] {
+        let a = root(mut lead, m.idx[t * 3])
+        let b = root(mut lead, m.idx[t * 3 + e])
+        if a < b { lead[b.to_u64()] = a } else { lead[a.to_u64()] = b }
+    } }
+    let lo = Half.new(m)
+    let hi = Half.new(m)
+    // The cut edges of each rooted piece, and the middle of them.
+    let edges: Map<u32, Vec<(math.Vec3, math.Vec3)>> = Map.new()
+    for t in 0..m.triangle_count() {
+        let v = [m.idx[t * 3], m.idx[t * 3 + 1], m.idx[t * 3 + 2]]
+        let r = root(mut lead, v[0])
+        let foot = m.pos[r.to_u64() * 3 + 1]
+        let tall = [m.pos[k.to_u64() * 3 + 1] >= y for k in v]
+        let whole = foot >= 0.0 || (tall[0] == tall[1] && tall[1] == tall[2])
+        if whole {
+            let up = if foot >= 0.0 { foot >= y } else { tall[0] }
+            if up { hi.take(m, v) } else { lo.take(m, v) }
+            continue
+        }
+        // One corner stands alone on its side.
+        let k: u64 = if tall[1] == tall[2] { 0 } else if tall[0] == tall[2] { 1 } else { 2 }
+        let (a, b, c) = (v[k], v[(k + 1) % 3], v[(k + 2) % 3])
+        let (s, u) = (cross_at(m, a, b, y), cross_at(m, a, c, y))
+        let (p, q) = (m.at(a.to_u64()).lerp(m.at(b.to_u64()), s), m.at(a.to_u64()).lerp(m.at(c.to_u64()), u))
+        if tall[k] {
+            hi.corner(m, a, b, c, s, u)
+            lo.rest(m, a, b, c, s, u)
+        } else {
+            lo.corner(m, a, b, c, s, u)
+            hi.rest(m, a, b, c, s, u)
+        }
+        let list = edges.get(r) ?? []
+        list.push((p, q))
+        edges.insert(r, move list)
+    }
+    for r in edges.keys_view() {
+        let list = edges.get(r) ?? []
+        let c = math.Vec3.ZERO
+        for e in list { c = c.add(e.0).add(e.1) }
+        c = c.scale(0.5 / list.len().to_f32())
+        let wide: f32 = 0.0001
+        for e in list { wide = std.f32.max(wide, e.0.distance(c)) }
+        for e in list {
+            let turned = e.0.sub(c).cross(e.1.sub(c)).y > 0.0
+            let (p, q) = if turned { (e.0, e.1) } else { (e.1, e.0) }
+            fan(mut below, c, p, q, 1.0, wide)
+            fan(mut above, c, q, p, -1.0, wide)
+        }
+    }
+    (lo.mesh.clone(), hi.mesh.clone())
+}
+/// Winds every leaf so that its front looks out of the crown, where its normals point: a renderer turns the normals of backs round.
+fn outward(mut m: geo.Mesh) {
+    for t in 0..m.triangle_count() {
+        let (a, b, c) = (m.idx[t * 3].to_u64(), m.idx[t * 3 + 1].to_u64(), m.idx[t * 3 + 2].to_u64())
+        let n = m.normal_at(a).add(m.normal_at(b)).add(m.normal_at(c))
+        if m.at(b).sub(m.at(a)).cross(m.at(c).sub(m.at(a))).dot(n) < 0.0 {
+            m.idx[t * 3 + 1] = c.to_u32()
+            m.idx[t * 3 + 2] = b.to_u32()
+        }
+    }
+}
+fn fan(mut m: geo.Mesh, c: math.Vec3, p: math.Vec3, q: math.Vec3, up: f32, wide: f32) {
+    let base = m.vertex_count().to_u32()
+    for v in [c, p, q] {
+        let _ = m.add(v, UP.scale(up), 0.5 + (v.x - c.x) / wide * 0.49, 0.5 + (v.z - c.z) / wide * 0.49)
+    }
+    m.tri(base, base + 1, base + 2)
+}
+fn cross_at(m: geo.Mesh, a: u32, b: u32, y: f32) -> f32 {
+    let (p, q) = (m.pos[a.to_u64() * 3 + 1], m.pos[b.to_u64() * 3 + 1])
+    saturate((y - p) / (q - p))
+}
+fn root(mut lead: Vec<u32>, i: u32) -> u32 {
+    let k = i
+    while lead[k.to_u64()] != k {
+        lead[k.to_u64()] = lead[lead[k.to_u64()].to_u64()]
+        k = lead[k.to_u64()]
+    }
+    k
+}
+struct Half { mesh: geo.Mesh, at: Vec<u32> }
+fn Half.new(m: geo.Mesh) -> Half { Half { mesh: geo.Mesh { name: m.name.clone(), material: m.material }, at: Vec.filled(m.vertex_count(), 0u32) } }
+/// The vertex in this half's mesh, copied the first time it is asked for.
+fn Half.of(mut h: Half, m: geo.Mesh, i: u32) -> u32 {
+    if h.at[i.to_u64()] == 0 { h.at[i.to_u64()] = h.between(m, i, i, 0.0) + 1 }
+    h.at[i.to_u64()] - 1
+}
+fn Half.between(mut h: Half, m: geo.Mesh, a: u32, b: u32, t: f32) -> u32 {
+    let (i, j) = (a.to_u64(), b.to_u64())
+    if m.color.len() > 0 { for k in 0..4u64 { h.mesh.color.push(lerp(m.color[i * 4 + k], m.color[j * 4 + k], t)) } }
+    h.mesh.add(m.at(i).lerp(m.at(j), t), m.normal_at(i).lerp(m.normal_at(j), t).normalize_or_zero(), lerp(m.uv[i * 2], m.uv[j * 2], t), lerp(m.uv[i * 2 + 1], m.uv[j * 2 + 1], t))
+}
+fn Half.take(mut h: Half, m: geo.Mesh, v: [u32; 3]) {
+    let a = h.of(m, v[0])
+    let b = h.of(m, v[1])
+    let c = h.of(m, v[2])
+    h.mesh.tri(a, b, c)
+}
+/// The corner at `a` of the triangle a b c, cut at `s` along a-b and `u` along a-c.
+fn Half.corner(mut h: Half, m: geo.Mesh, a: u32, b: u32, c: u32, s: f32, u: f32) {
+    let k = h.of(m, a)
+    let p = h.between(m, a, b, s)
+    let q = h.between(m, a, c, u)
+    h.mesh.tri(k, p, q)
+}
+fn Half.rest(mut h: Half, m: geo.Mesh, a: u32, b: u32, c: u32, s: f32, u: f32) {
+    let j = h.of(m, b)
+    let k = h.of(m, c)
+    let p = h.between(m, a, b, s)
+    let q = h.between(m, a, c, u)
+    h.mesh.tri(p, j, k)
+    h.mesh.tri(p, k, q)
+}
+/// Sawn wood seen end on: rings, darker towards the heart, with cracks that run outwards, and a rim of bark.
+fn end_grain(seed: u32) -> geo.Image {
+    let n: u32 = 256
+    let out: Vec<u8> = Vec.with_capacity((n * n * 4).to_u64())
+    for j in 0..n { for i in 0..n {
+        let (x, z) = ((i.to_f32() + 0.5) / n.to_f32() * 2.0 - 1.0, (j.to_f32() + 0.5) / n.to_f32() * 2.0 - 1.0)
+        let a = z.atan2(x) / 6.2831853 + 0.5
+        let r = x.hypot(z)
+        let wob = r + (tile_noise(a * 7.0, r * 3.0, 7, 1000, seed) - 0.5) * 0.09
+        let year = (wob * 17.0 + tile_noise(a * 3.0, r * 9.0, 3, 1000, seed + 1)).fract()
+        let ring = 0.72 + 0.28 * std.f32.smoothstep(1.0, 0.45, year)
+        let crack = std.f32.smoothstep(0.80, 0.90, tile_noise(a * 40.0, 0.5, 40, 1000, seed + 2)) * std.f32.smoothstep(0.9, 0.2, r) * std.f32.smoothstep(0.02, 0.12, r)
+        let heart = std.f32.smoothstep(0.62, 0.45, wob)
+        let k = ring * (1.0 - 0.55 * crack) * (0.92 + 0.16 * tile_noise(a * 90.0, r * 40.0, 90, 1000, seed + 3))
+        let rim = std.f32.smoothstep(0.93, 0.97, wob)
+        let c = math.Vec3.new(0.80, 0.62, 0.40).lerp(math.Vec3.new(0.62, 0.40, 0.22), heart).scale(k).lerp(math.Vec3.new(0.20, 0.14, 0.09), rim)
+        for v in [c.x, c.y, c.z, 1.0f32] { out.push((saturate(v) * 255.0).to_u8()) }
+    } }
+    geo.Image { w: n, h: n, pixels: move out }
+}
+
+test "bones follow the trunk that is drawn" {
+    let bones = oak().bones(0.05)
+    assert bones.len() > 10 && bones[0].a.y == 0.0
+    // Boughs begin inside the trunk.
+    for i in 6..bones.len() { if (i - 6) % 2 == 0 {
+        let near: f32 = 100.0
+        for t in 0..6u64 { for k in 0..=8u32 { near = std.f32.min(near, bones[t].a.lerp(bones[t].b, k.to_f32() / 8.0).distance(bones[i].a)) } }
+        assert near < 0.5
+    } }
+    let p = Plant.Spot { id: 7, species: 0, pos: math.Vec3.new(10.0, 2.0, 5.0), yaw: 1.0, scale: 2.0 }
+    let c = bones[5].on(p)
+    assert c.id == 7 && c.b.y > oak().height * 1.7 && (c.radius - (bones[5].ra + bones[5].rb)).abs() < 0.0001
+}
+fn area_up(m: geo.Mesh) -> f32 {
+    let sum: f32 = 0.0
+    for t in 0..m.triangle_count() {
+        let (a, b, c) = (m.at(m.idx[t * 3].to_u64()), m.at(m.idx[t * 3 + 1].to_u64()), m.at(m.idx[t * 3 + 2].to_u64()))
+        sum += b.sub(a).cross(c.sub(a)).y * 0.5
+    }
+    sum
+}
+test "a felled tree is two sound halves with the cut closed" {
+    for r in [oak(), spruce(), palm()] {
+        let p = grow(r)
+        let f = p.fell(1.0, 0.05)
+        for m in f.stump.meshes { assert m.problem() == "" }
+        for m in f.log.meshes { assert m.problem() == "" }
+        let (a, b) = (f.stump.meshes[f.stump.meshes.len() - 1].clone(), f.log.meshes[f.log.meshes.len() - 1].clone())
+        assert a.name == "cut" && b.name == "cut"
+        let disc = area_up(a)
+        assert disc > 3.0 * r.trunk * r.trunk * 0.7 && disc < 3.2 * r.trunk * r.trunk * 2.5 && (disc + area_up(b)).abs() < 0.001
+        // Boughs that start below the cut may rise above it.
+        if r.boughs.count == 0 || r.boughs.start * r.height > 1.0 { for i in 0..f.stump.meshes[0].vertex_count() { assert f.stump.meshes[0].pos[i * 3 + 1] <= 1.0001 } }
+        // No wood is lost: both halves have together what the whole tree has.
+        let all: f32 = 0.0
+        for b in r.bones(0.05) { all += b.volume() }
+        let left: f32 = 0.0
+        for b in f.stays { left += b.volume() }
+        assert f.wood > left && (f.wood + left - all).abs() < all * 0.02
+    }
+}

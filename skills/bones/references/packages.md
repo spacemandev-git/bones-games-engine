@@ -122,6 +122,8 @@ fn alpine() -> terrain.Map needs { std.tasks.Tasks } fails { terrain.Bad } {
     terrain.build(terrain.Recipe.describe("alpine valley with a lake and snowy peaks")?)?      // .heights is the ground for everything else
 }
 ```
+Landforms it knows: valley, gorge, canyon, mesas, buttes, badlands, karst, plateau, dunes, oasis, savanna, swamp, delta, meanders, waterfall, sea cliffs, stacks, fjord, island, archipelago, atoll, volcano, craters, tundra.
+The same words choose the plants, with their season: `foliage.Wild.describe(words, site)`, then `wild.water(m.heights, m.damp())` (recipe "A land and its plants from one sentence").
 
 ### foliage: forests, grass, flowers
 ```blood

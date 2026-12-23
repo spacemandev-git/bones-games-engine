@@ -1,0 +1,333 @@
+/// What grows on a land, from the words that made it. It knows nothing of how the land was built: heights, ground kinds,
+/// dampness and a few numbers are enough, so it works on any `geo.Heights`.
+namespace foliage
+
+/// What `Wild.describe` must know of the land besides the words.
+@derive(Copy) pub struct Site {
+    /// Metres along one side.
+    pub size: f32 = 2048.0
+    /// Height of the sea, or -9999.
+    pub sea: f32 = -9999.0
+    /// Height where snow begins: trees thin out and end below it.
+    pub snow: f32 = 99999.0
+    /// Middle and radius in metres of the part that gets ferns, flowers, mushrooms and other small things. Over a whole map
+    /// of kilometres they would be tens of millions.
+    pub x: f32 = 0.0
+    pub z: f32 = 0.0
+    pub reach: f32 = 260.0
+    pub seed: u32 = 1
+}
+/// Species, rules and grass that belong together. Every field may be changed before planting.
+pub struct Wild {
+    pub recipes: Vec<Recipe> = []
+    pub plan: Planting = Planting { kinds: [], rules: [] }
+    pub turf: TurfDesc = TurfDesc {}
+    pub grass: GrassDesc = GrassDesc {}
+    /// How much grass and how many flowers the open ground has, 0..1.
+    pub meadow: f32 = 1.0
+    pub bloom: f32 = 0.5
+    /// Metres that roots reach towards standing water: an oasis is green that far from its pond.
+    pub seep: f32 = 0.0
+}
+/// The land's habitat, as the words lean.
+@derive(Copy, Eq) enum Habitat { None, Wood, Conifer, Jungle, Savanna, Desert, Swamp, South, Heath, Tundra, Ash }
+
+/// The words of a sentence in small letters, without those that "no" or "without" takes away.
+fn heard(text: str) -> Vec<str> {
+    let (out, word): (Vec<str>, str) = ([], "")
+    let not = false
+    for c in "${text} ".chars() {
+        let low: u32 = if c >= 65u32 && c <= 90u32 { c + 32u32 } else { c }
+        if low >= 97u32 && low <= 122u32 { word.push(std.text.from_utf8([low.to_u8()]) ?? "") } else if !word.is_empty() {
+            if word == "no" || word == "not" || word == "without" { not = true } else if word == "with" || word == "and" || word == "but" || word == "in" || word == "on" { not = false } else if !not { out.push(word.clone()) }
+            word = ""
+        }
+    }
+    out
+}
+fn says(words: [str], list: str) -> bool {
+    for w in words { for k in list.split(" ") { if w == k { return true } } }
+    false
+}
+fn habitat(w: [str]) -> Habitat {
+    if says(w, "moon lunar mars asteroid playa salt") { return .None }
+    let steamy = says(w, "tropical jungle rainforest palm palms bamboo banana mangrove mangroves lagoon")
+    if says(w, "swamp swamps marsh marshes bog bogs wetland wetlands fen bayou mangrove mangroves") { return .Swamp }
+    if says(w, "savanna savannah acacia acacias baobab baobabs outback") { return .Savanna }
+    if says(w, "desert dune dunes sahara oasis cactus cacti cactuses mesa mesas butte buttes badlands hoodoo hoodoos arid dry canyon canyons barren wasteland") { return .Desert }
+    if says(w, "mediterranean cypress cypresses") { return .South }
+    if steamy || says(w, "atoll atolls reef") { return .Jungle }
+    if says(w, "volcano volcanic lava") { return if says(w, "lush green forest forests trees") { .Jungle } else { .Ash } }
+    if says(w, "heath heather moor moors moorland") { return .Heath }
+    let conifers = says(w, "pine pines spruce spruces fir firs conifer conifers taiga boreal")
+    if says(w, "tundra") || ((says(w, "arctic polar") || (says(w, "glacier glacial") && !says(w, "fjord fjords alpine alps norwegian"))) && !conifers) { return .Tundra }
+    if says(w, "oak oaks birch birches maple maples cherry cherries blossom blossoms orchard orchards") { return .Wood }
+    if conifers || says(w, "alpine alps mountain mountains mountainous peak peaks summit summits fjord fjords highland highlands") { return .Conifer }
+    if says(w, "karst island islands isle isles islet islets archipelago") { return if says(w, "skerries cliffs rugged windswept") { .Heath } else { .Jungle } }
+    .Wood
+}
+fn season(w: [str]) -> Season {
+    if says(w, "autumn autumnal fall") { .Autumn } else if says(w, "winter frozen icy") || (says(w, "snowy snow") && !says(w, "peak peaks summit summits mountain mountains alpine alps range")) { .Winter } else if says(w, "spring blossom blossoms") { .Spring } else { .Summer }
+}
+/// Adds a species and up to `more` others of its kind; gives their shares.
+fn Wild.kind(mut w: Wild, r: Recipe, season: Season, more: u32, weight: f32) -> Vec<Share> {
+    let out: Vec<Share> = []
+    let q = r.in_season(season)
+    for i in 0..=more {
+        if w.recipes.len() >= 32 { break }
+        out.push(Share { species: w.recipes.len().to_u32(), weight: weight / (more + 1).to_f32() })
+        w.recipes.push(q.sibling(i))
+    }
+    out
+}
+fn join(a: Vec<Share>, b: Vec<Share>) -> Vec<Share> {
+    let out = a.clone()
+    for s in b { out.push(s) }
+    out
+}
+
+/// The trees a sentence names.
+fn named(w: [str]) -> Vec<Recipe> {
+    let out: Vec<Recipe> = []
+    for (list, r) in [("oak oaks", oak()), ("birch birches", birch()), ("maple maples", maple()), ("pine pines", pine()), ("spruce spruces fir firs", spruce()), ("willow willows", willow()), ("cherry cherries blossom blossoms orchard orchards", cherry()), ("palm palms", palm()), ("acacia acacias", acacia()), ("baobab baobabs", baobab()), ("cypress cypresses", cypress()), ("bamboo", bamboo())] {
+        if says(w, list) { out.push(r.clone()) }
+    }
+    out
+}
+fn Wild.all(mut w: Wild, list: [Recipe], when: Season, more: u32, weight: f32) -> Vec<Share> {
+    let out: Vec<Share> = []
+    for r in list { for s in w.kind(r, when, more, weight) { out.push(s) } }
+    out
+}
+/// Adds a rule and says which one it is, for `near`.
+fn Wild.rule(mut w: Wild, move r: Rule) -> i32 {
+    if w.plan.rules.len() < 15 && r.species.len() > 0 { w.plan.rules.push(r) }
+    w.plan.rules.len().to_i32() - 1
+}
+/// Closed woods with glades, or groves in open country.
+fn stands(move r: Rule, wooded: bool, much: f32, k: f32) -> Rule {
+    if wooded { Rule { density: much, patch: 110.0 * k, bare: 0.16, ..r } } else { Rule { density: much, patch: 190.0 * k, bare: 0.66, ..r } }
+}
+
+/// The plants for a sentence such as "autumn forest with a waterfall" or "volcanic island with black beaches and jungle":
+/// the one `terrain.Recipe.describe` got. The habitat chooses species, the words season and thickness; height, slope,
+/// ground and dampness then decide who stands where. A species that is named is there, and leads.
+///
+/// ```blood
+/// let wild = foliage.Wild.describe(words, foliage.Site { size: m.recipe.size, sea: m.water.sea, snow: m.recipe.snow_line() })
+/// wild.water(m.heights, m.damp())
+/// let scatter = foliage.Scatter.new(wild.plan, m.heights)
+/// let forest = foliage.Forest.new(frame, wild.recipes, foliage.ForestDesc {})
+/// ```
+pub fn Wild.describe(text: str, site: Site) -> Wild {
+    let words = heard(text)
+    let w = words.view_of()
+    let home = habitat(w)
+    let when = season(w)
+    let o = Wild {}
+    o.plan.seed = site.seed
+    if home is .None {
+        o.meadow = 0.0
+        o.bloom = 0.0
+        return o
+    }
+    let wooded = says(w, "forest forests wood woods woodland woodlands wooded jungle rainforest taiga boreal overgrown dense thick")
+    let treeless = says(w, "treeless bare prairie steppe barren") && !wooded
+    let much: f32 = if says(w, "sparse scattered few") { 0.35 } else if says(w, "dense thick overgrown") { 1.0 } else { 0.8 }
+    let asked = named(w)
+    // Larger maps get wider woods, not more trees than a machine can hold.
+    let k = std.f32.max(site.size / 4096.0, 1.0)
+    let shore = site.sea + 2.2
+    let near: Vec<Clearing> = [Clearing { x: site.x, z: site.z, radius: site.reach }]
+    let soil: Vec<u32> = if when is .Winter { [geo.GRASS, geo.DIRT, geo.MUD, geo.SNOW] } else { [geo.GRASS, geo.DIRT, geo.MUD] }
+    let line = site.snow * if home is .Conifer { 1.0 } else { 0.85 }
+    let top = Rule { species: [], spacing: 5.6 * k, slope_max: 0.66, height_min: shore, height_max: line, fade: if site.snow < 90000.0 { std.f32.min(site.snow * 0.3, 120.0) } else { 0.0 }, grounds: soil.clone(), damp_max: 0.92, clear: 1.5, scale_min: 0.7, scale_max: 1.3 }
+    let low = Rule { species: [], spacing: 2.0, height_min: shore, height_max: site.snow, grounds: soil.clone(), damp_max: 0.98, slope_max: 0.8, only: near.clone(), clear: 0.5, scale_min: 0.6, scale_max: 1.3 }
+    let bank = Rule { species: [], spacing: 1.7 * k, density: 0.8, damp_min: 0.80, damp_max: 1.13, height_min: site.sea - 0.4, slope_max: 0.35, patch: 16.0, bare: 0.42, clear: 0.4, grounds: [geo.GRASS, geo.DIRT, geo.MUD, geo.GRAVEL, geo.SAND], scale_min: 0.7, scale_max: 1.2 }
+    match home {
+        .None => {}
+        .Wood | .Conifer => {
+            let needles = home is .Conifer
+            let tops = o.all(asked, when, 2, 1.0)
+            if tops.len() == 0 { tops = if needles { join(o.kind(spruce(), when, 2, 1.4), join(o.kind(pine(), when, 1, 0.8), o.kind(birch(), when, 0, 0.35))) } else { join(o.kind(oak(), when, 2, 1.2), join(o.kind(maple(), when, 1, 0.8), o.kind(birch(), when, 1, 0.8))) } }
+            let first = if asked.len() > 0 { asked[0].clone() } else if needles { spruce() } else { oak() }
+            let orchard = says(w, "orchard orchards")
+            let wood = -1i32
+            if !treeless { wood = o.rule(stands(Rule { species: tops.clone(), spacing: if orchard { 7.5 } else if needles { 4.6 * k } else { 5.8 * k }, slope_max: if needles { 0.78 } else { 0.62 }, ..top.clone() }, wooded, much, k)) }
+            // Conifers hold on in the cracks of walls too steep for soil.
+            if needles && !treeless { let _ = o.rule(Rule { species: tops.clone(), spacing: 6.5 * k, density: 0.6, slope_max: 0.95, patch: 85.0 * k, bare: 0.38, grounds: [geo.ROCK, geo.GRAVEL], scale_min: 0.45, scale_max: 0.95, ..top.clone() }) }
+            // Trees that stand alone in the open.
+            if !needles || !wooded { let _ = o.rule(Rule { species: tops.clone(), spacing: 46.0 * k, density: if treeless { 0.12 } else { 0.6 }, clear: 9.0, scale_min: 0.9, scale_max: 1.4, ..top.clone() }) }
+            if !treeless { let _ = o.rule(Rule { species: o.kind(first.aged(0.32), when, 1, 1.0), spacing: 4.4, density: 0.4, near: wood, near_max: 11.0, clear: 1.8, scale_min: 0.4, scale_max: 1.1, ..low.clone() }) }
+            let _ = o.rule(Rule { species: o.kind(bush(), when, 1, 1.0), spacing: 3.0, density: if wooded { 0.45 } else { 0.25 }, near: if treeless { -1 } else { wood }, near_max: 12.0, patch: 18.0, bare: 0.35, clear: 0.9, ..low.clone() })
+            if !treeless { let _ = o.rule(Rule { species: o.kind(fern(), when, 0, 1.0), spacing: 1.0, density: 0.8, near: wood, near_max: 7.0, patch: 11.0, bare: 0.42, ..low.clone() }) }
+            if when is .Autumn || says(w, "mushroom mushrooms") { let _ = o.rule(Rule { species: o.kind(mushroom(), .Summer, 0, 1.0), spacing: 1.8, density: 0.5, near: wood, near_max: 6.0, patch: 9.0, bare: 0.5, clear: 0.3, ..low.clone() }) }
+            if when is .Winter {} else { let _ = o.rule(Rule { species: o.kind(flowers(), .Summer, 0, 1.0), spacing: 1.5, density: 0.35, patch: 14.0, bare: 0.55, ..low.clone() }) }
+            if !needles { let _ = o.rule(Rule { species: o.kind(willow(), when, 0, 1.0), spacing: 17.0 * k, density: 0.6, damp_min: 0.42, slope_max: 0.3, clear: 5.0, ..top.clone() }) }
+            let _ = o.rule(Rule { species: o.kind(reeds(), when, 0, 1.0), ..bank.clone() })
+            o.meadow = if when is .Winter { 0.0 } else { 1.0 }
+            o.bloom = if says(w, "flower flowers wildflowers flowery meadow meadows spring") { 1.0 } else if when is .Summer { 0.5 } else { 0.05 }
+        }
+        .Jungle => {
+            let giants = join(o.kind(kapok(), .Summer, 2, 1.0), o.kind(palm().aged(1.6), .Summer, 0, 0.35))
+            let under = join(o.kind(maple(), .Summer, 1, 1.0), join(o.kind(palm(), .Summer, 1, 0.9), o.kind(banana(), .Summer, 1, 0.8)))
+            let steep: f32 = 0.88
+            let wood = o.rule(stands(Rule { species: giants, spacing: 9.5 * k, slope_max: steep, height_min: shore + 4.0, scale_min: 0.6, scale_max: 1.15, ..top.clone() }, true, much, k))
+            let _ = o.rule(stands(Rule { species: under, spacing: 4.8 * k, slope_max: steep, height_min: shore + 2.5, clear: 1.9, scale_min: 0.6, scale_max: 1.35, ..top.clone() }, true, much * 0.8, k))
+            if says(w, "bamboo karst") { let _ = o.rule(Rule { species: o.kind(bamboo(), .Summer, 1, 1.0), spacing: 3.6 * k, patch: 90.0, bare: if says(w, "bamboo") { 0.3 } else { 0.62 }, clear: 1.6, ..top.clone() }) }
+            // Palms lean over the beach, where nothing else stands the salt.
+            if site.sea > -9998.0 { let _ = o.rule(Rule { species: join(o.kind(Recipe { lean: 0.34, ..palm() }, .Summer, 1, 1.0), []), spacing: 6.5, density: 0.6, grounds: [geo.SAND, geo.GRASS, geo.DIRT], height_min: site.sea + 1.5, height_max: site.sea + 7.5, damp_max: 1.05, slope_max: 0.45, patch: 60.0, bare: 0.3, clear: 2.0, scale_min: 0.7, scale_max: 1.3 }) }
+            let _ = o.rule(Rule { species: o.kind(banana(), .Summer, 0, 1.0), spacing: 3.2, density: 0.45, patch: 20.0, bare: 0.4, clear: 1.2, ..low.clone() })
+            let _ = o.rule(Rule { species: join(o.kind(fern(), .Summer, 1, 1.0), o.kind(Recipe { gloss: 0.4, ..bush() }, .Summer, 0, 0.35)), spacing: 1.1, density: 0.9, patch: 9.0, bare: 0.22, near: wood, near_max: 14.0, scale_min: 0.8, scale_max: 1.9, ..low.clone() })
+            o.meadow = 0.9
+            o.bloom = 0.12
+            o.dress(rgb(0.030, 0.062, 0.010), rgb(0.095, 0.175, 0.032), rgb(0.060, 0.110, 0.020), rgb(0.105, 0.145, 0.035))
+        }
+        .Savanna => {
+            // Baobabs keep far apart by a rule of their own.
+            let trees: Vec<Recipe> = [a.clone() for a in asked if a.trunk < 1.0]
+            let _ = o.rule(Rule { species: if trees.len() > 0 { o.all(trees, .Summer, 1, 1.0) } else { o.kind(acacia(), .Summer, 2, 1.0) }, spacing: 17.0 * k, density: if wooded { 0.9 } else { 0.55 * much }, patch: 260.0 * k, bare: 0.40, scale_min: 0.6, scale_max: 1.35, ..top.clone() })
+            let _ = o.rule(Rule { species: o.kind(baobab(), .Summer, 1, 1.0), spacing: 150.0 * k, density: if says(w, "baobab baobabs") { 1.0 } else { 0.35 }, clear: 9.0, scale_min: 0.8, scale_max: 1.3, ..top.clone() })
+            let _ = o.rule(Rule { species: o.kind(Recipe { leaf: Leaf { color: rgb(0.13, 0.125, 0.045), color2: rgb(0.21, 0.18, 0.07), ..bush().leaf }, ..bush() }, .Summer, 1, 1.0), spacing: 9.0 * k, density: 0.5, patch: 50.0, bare: 0.45, clear: 2.0, ..top.clone() })
+            let _ = o.rule(Rule { species: o.kind(tussock(), .Summer, 1, 1.0), spacing: 1.5, density: 0.55, patch: 14.0, bare: 0.4, scale_min: 0.5, scale_max: 1.25, ..low.clone() })
+            let _ = o.rule(Rule { species: o.kind(reeds(), .Autumn, 0, 1.0), ..bank.clone() })
+            o.meadow = 0.85
+            o.bloom = 0.0
+            o.dress(rgb(0.100, 0.082, 0.030), rgb(0.36, 0.28, 0.115), rgb(0.235, 0.178, 0.066), rgb(0.29, 0.21, 0.085))
+        }
+        .Desert => {
+            let sandy: Vec<u32> = [geo.SAND, geo.DIRT, geo.GRAVEL, geo.GRASS]
+            let dunes = says(w, "dune dunes sahara oasis")
+            let oasis = says(w, "oasis")
+            if oasis {
+                o.seep = 95.0
+                let _ = o.rule(Rule { species: o.kind(palm(), .Summer, 2, 1.0), spacing: 4.4, density: 0.8, damp_min: 0.12, damp_max: 0.97, slope_max: 0.6, grounds: sandy.clone(), clear: 1.5, scale_min: 0.6, scale_max: 1.4 })
+                let _ = o.rule(Rule { species: join(o.kind(bush(), .Summer, 0, 1.0), o.kind(banana(), .Summer, 0, 0.3)), spacing: 2.2, density: 0.7, damp_min: 0.30, damp_max: 1.0, grounds: sandy.clone(), clear: 1.0 })
+                let _ = o.rule(Rule { species: o.kind(reeds(), .Summer, 0, 1.0), ..bank.clone() })
+            }
+            if !dunes || says(w, "cactus cacti cactuses") {
+                let _ = o.rule(Rule { species: o.kind(cactus(), .Summer, 3, 1.0), spacing: 11.0 * k, density: 0.5 * much, patch: 120.0 * k, bare: 0.4, grounds: sandy.clone(), slope_max: 0.42, damp_max: 0.8, height_min: shore, clear: 1.5, scale_min: 0.45, scale_max: 1.35 })
+                let _ = o.rule(Rule { species: o.kind(dead_tree(), .Summer, 1, 1.0), spacing: 70.0 * k, density: 0.4, grounds: sandy.clone(), slope_max: 0.4, clear: 3.0, scale_min: 0.3, scale_max: 0.7 })
+                let _ = o.rule(Rule { species: join(o.kind(agave(), .Summer, 1, 1.0), o.kind(Recipe { leaf: Leaf { color: rgb(0.17, 0.16, 0.085), color2: rgb(0.26, 0.24, 0.14), count: 4, ..bush().leaf }, ..bush() }, .Summer, 1, 0.8)), spacing: 4.2, density: 0.6, patch: 24.0, bare: 0.38, grounds: sandy.clone(), slope_max: 0.6, height_min: shore, only: near.clone(), scale_min: 0.4, scale_max: 1.2 })
+                let _ = o.rule(Rule { species: o.kind(tussock(), .Summer, 0, 1.0), spacing: 2.4, density: 0.4, patch: 15.0, bare: 0.45, grounds: sandy.clone(), slope_max: 0.5, height_min: shore, only: near.clone(), scale_min: 0.4, scale_max: 0.9 })
+            }
+            o.meadow = 0.0
+            o.bloom = 0.0
+        }
+        .Swamp => {
+            let moss = Recipe { leaf: Leaf { color: rgb(0.085, 0.105, 0.040), color2: rgb(0.16, 0.17, 0.075), ..willow().leaf }, ..willow() }
+            let wet = Rule { damp_max: 1.4, height_min: site.sea - 0.5, slope_max: 0.6, ..top.clone() }
+            let _ = o.rule(stands(Rule { species: join(o.kind(moss, when, 2, 1.0), join(o.kind(dead_tree(), .Summer, 1, if says(w, "dead bare leafless") { 2.4 } else { 0.7 }), o.kind(dead_tree().aged(1.7), .Summer, 0, 0.3))), spacing: 7.5 * k, ..wet.clone() }, true, much, k))
+            let _ = o.rule(Rule { species: o.kind(bush(), when, 1, 1.0), spacing: 4.0, density: 0.4, clear: 1.2, height_min: site.sea + 0.3, damp_max: 1.3, ..low.clone() })
+            let _ = o.rule(Rule { species: o.kind(reeds(), when, 1, 1.0), damp_min: -1.0, damp_max: 1.4, height_max: site.sea + 0.7, spacing: 1.6 * k, patch: 22.0, bare: 0.46, ..bank.clone() })
+            let _ = o.rule(Rule { species: o.kind(fern(), when, 0, 1.0), spacing: 1.3, density: 0.7, patch: 12.0, bare: 0.4, height_min: site.sea + 0.4, damp_max: 1.3, ..low.clone() })
+            o.meadow = 0.7
+            o.bloom = 0.05
+            o.dress(rgb(0.032, 0.045, 0.013), rgb(0.125, 0.145, 0.045), rgb(0.066, 0.082, 0.025), rgb(0.12, 0.115, 0.04))
+        }
+        .South => {
+            let stone_pine = pine().aged(1.3)
+            let _ = o.rule(stands(Rule { species: join(o.kind(cypress(), .Summer, 1, 1.0), o.kind(stone_pine, .Summer, 1, 0.9)), spacing: 7.0 * k, ..top.clone() }, wooded, much, k))
+            let _ = o.rule(Rule { species: o.kind(cypress(), .Summer, 0, 1.0), spacing: 38.0 * k, density: 0.5, clear: 5.0, ..top.clone() })
+            let _ = o.rule(Rule { species: o.kind(Recipe { leaf: Leaf { color: rgb(0.105, 0.125, 0.065), color2: rgb(0.18, 0.20, 0.12), ..bush().leaf }, ..bush() }, .Summer, 1, 1.0), spacing: 6.0 * k, density: 0.6, patch: 60.0, bare: 0.35, scale_min: 0.6, scale_max: 1.5, ..top.clone() })
+            let _ = o.rule(Rule { species: join(o.kind(heather(), .Summer, 0, 0.8), o.kind(tussock(), .Summer, 0, 1.0)), spacing: 1.7, density: 0.6, patch: 16.0, bare: 0.36, ..low.clone() })
+            o.meadow = 0.8
+            o.bloom = 0.25
+            o.dress(rgb(0.085, 0.080, 0.028), rgb(0.27, 0.225, 0.10), rgb(0.20, 0.17, 0.065), rgb(0.25, 0.20, 0.085))
+        }
+        .Heath => {
+            if asked.len() > 0 || wooded { let _ = o.rule(stands(Rule { species: if asked.len() > 0 { o.all(asked, when, 1, 1.0) } else { join(o.kind(pine(), when, 1, 1.0), o.kind(birch(), when, 1, 0.8)) }, ..top.clone() }, wooded, much, k)) }
+            let _ = o.rule(Rule { species: join(o.kind(birch().aged(0.55), when, 1, 1.0), o.kind(pine().aged(0.5), when, 0, 0.6)), spacing: 40.0 * k, density: 0.35, clear: 4.0, ..top.clone() })
+            let _ = o.rule(Rule { species: o.kind(heather(), .Summer, 1, 1.0), spacing: 1.05, density: 0.95, patch: 26.0, bare: 0.32, scale_min: 0.7, scale_max: 1.5, ..low.clone() })
+            let _ = o.rule(Rule { species: o.kind(tussock(), when, 0, 1.0), spacing: 1.6, density: 0.6, patch: 12.0, bare: 0.35, ..low.clone() })
+            let _ = o.rule(Rule { species: o.kind(reeds(), when, 0, 1.0), ..bank.clone() })
+            o.meadow = 0.9
+            o.bloom = 0.2
+            o.dress(rgb(0.055, 0.060, 0.020), rgb(0.19, 0.17, 0.060), rgb(0.115, 0.115, 0.036), rgb(0.19, 0.155, 0.055))
+        }
+        .Tundra => {
+            let cold: Vec<u32> = [geo.GRASS, geo.DIRT, geo.GRAVEL, geo.SNOW]
+            let white: Season = if says(w, "tundra") && !(when is .Winter) { .Autumn } else { .Winter }
+            if asked.len() > 0 || wooded { let _ = o.rule(stands(Rule { species: if asked.len() > 0 { o.all(asked, white, 1, 1.0) } else { o.kind(spruce(), white, 2, 1.0) }, grounds: cold.clone(), ..top.clone() }, wooded, much, k)) }
+            let _ = o.rule(Rule { species: o.kind(spruce().aged(0.35), white, 1, 1.0), spacing: 21.0 * k, density: 0.35, patch: 160.0, bare: 0.5, grounds: cold.clone(), clear: 3.0, scale_min: 0.4, scale_max: 1.1, ..top.clone() })
+            let _ = o.rule(Rule { species: o.kind(tussock(), white, 1, 1.0), spacing: 2.6, density: 0.4, patch: 18.0, bare: 0.45, grounds: cold.clone(), scale_min: 0.4, scale_max: 0.9, ..low.clone() })
+            o.meadow = if white is .Winter { 0.0 } else { 0.7 }
+            o.bloom = 0.0
+            o.dress(rgb(0.070, 0.055, 0.022), rgb(0.25, 0.18, 0.07), rgb(0.155, 0.115, 0.045), rgb(0.21, 0.15, 0.06))
+        }
+        .Ash => {
+            let _ = o.rule(Rule { species: join(o.kind(dead_tree(), .Summer, 1, 1.0), o.kind(pine().aged(0.45), .Summer, 0, 0.8)), spacing: 24.0 * k, density: 0.4, patch: 180.0, bare: 0.45, scale_min: 0.4, scale_max: 1.0, ..top.clone() })
+            let _ = o.rule(Rule { species: join(o.kind(tussock(), .Summer, 0, 1.0), o.kind(fern(), .Summer, 0, 0.6)), spacing: 1.7, density: 0.6, patch: 15.0, bare: 0.4, ..low.clone() })
+            o.meadow = 0.6
+            o.bloom = 0.0
+        }
+    }
+    if when is .Autumn && (home is .Wood || home is .Conifer) { o.dress(rgb(0.070, 0.062, 0.020), rgb(0.245, 0.195, 0.065), rgb(0.175, 0.125, 0.042), rgb(0.21, 0.15, 0.05)) }
+    o.plan.kinds = [r.kind() for r in o.recipes]
+    o
+}
+/// Tells the plan how damp each sample of the land is, such as `terrain.Map.damp()`: 0 dry, 1 the water's edge, above it
+/// standing water. Then water banks get reeds and willows, and no tree stands in a lake.
+pub fn Wild.water(mut o: Wild, land: geo.Heights, wet: [f32]) {
+    o.plan.damp = [w for w in wet]
+    if o.seep <= 0.0 { return }
+    // Distance to standing water in two sweeps (Rosenfeld and Pfaltz 1966), as dampness that fades with it.
+    let n = land.n.to_u64()
+    let far: Vec<f32> = [if w > 0.95 && w < 2.0 { 0.0 } else { 1000000.0 } for w in wet]
+    for i in 0..far.len() {
+        let (x, z) = (i % n, i / n)
+        if x > 0 { far[i] = std.f32.min(far[i], far[i - 1] + 1.0) }
+        if z > 0 { far[i] = std.f32.min(far[i], far[i - n] + 1.0) }
+        if x > 0 && z > 0 { far[i] = std.f32.min(far[i], far[i - n - 1] + 1.414) }
+        if x + 1 < n && z > 0 { far[i] = std.f32.min(far[i], far[i - n + 1] + 1.414) }
+    }
+    for k in 0..far.len() {
+        let i = far.len() - 1 - k
+        let (x, z) = (i % n, i / n)
+        if x + 1 < n { far[i] = std.f32.min(far[i], far[i + 1] + 1.0) }
+        if z + 1 < n { far[i] = std.f32.min(far[i], far[i + n] + 1.0) }
+        if x + 1 < n && z + 1 < n { far[i] = std.f32.min(far[i], far[i + n + 1] + 1.414) }
+        if x > 0 && z + 1 < n { far[i] = std.f32.min(far[i], far[i + n - 1] + 1.414) }
+        if o.plan.damp[i] < 0.8 { o.plan.damp[i] = std.f32.max(o.plan.damp[i], 0.8 * (1.0 - far[i] * land.cell / o.seep)) }
+    }
+}
+/// Colours of the grass, from foot to tip, and of the ground it is seen as from afar, fresh and dry.
+fn Wild.dress(mut o: Wild, foot: math.Vec3, tip: math.Vec3, far: math.Vec3, dry: math.Vec3) {
+    for b in mut o.grass.blades {
+        b.base = foot
+        b.tip = if b.seeds > 0.0 { tip.lerp(math.Vec3.new(0.30, 0.25, 0.13), 0.6) } else { tip.scale(0.85 + b.height * 0.4) }
+    }
+    o.turf.grass = far
+    o.turf.dry = dry
+}
+/// The mask that `Turf.new` asks for, over a land with ground kinds: grass where the ground is grass and crowns let light through.
+pub fn Wild.grows(o: Wild, land: geo.Heights, s: Scatter, x: f32, z: f32) -> (f32, f32, f32, f32) {
+    let cover = s.cover_at(x, z)
+    let open = std.f32.smoothstep(0.92, 0.35, cover)
+    let green: f32 = if land.kind(x, z) == geo.GRASS { 1.0 } else { 0.0 }
+    (open * o.meadow * green, cover, 1.0 - green, open * o.bloom * green)
+}
+
+test "roots reach towards a pond" {
+    let land = geo.Heights { ground: Vec.filled(65 * 65, geo.SAND.to_u8()), ..geo.Heights.flat(65, 8.0) }
+    let wet: Vec<f32> = Vec.filled(65 * 65, 0.0f32)
+    wet[32 * 65 + 32] = 1.2
+    let w = Wild.describe("oasis", Site { size: 512.0 })
+    w.water(land, wet)
+    assert w.plan.damp[32 * 65 + 37] > 0.4 && w.plan.damp[32 * 65 + 27] == w.plan.damp[32 * 65 + 37] && w.plan.damp[32 * 65 + 50] < 0.0 + 0.001
+}
+test "a sentence names its plants" {
+    let site = Site { size: 1024.0 }
+    let pines = Wild.describe("snowy pine forest at night", site)
+    assert pines.recipes[0].leaf.shape is .Tuft && pines.recipes[0].snow > 0.0 && pines.plan.rules.len() > 3
+    let fall = Wild.describe("an autumn wood without birches", site)
+    assert fall.recipes.any { r => r.leaf.shape is .Lobed && r.leaf.color.x > r.leaf.color.y * 1.5 }
+    assert Wild.describe("the moon", site).recipes.len() == 0
+    assert Wild.describe("red desert", site).recipes.any { r => r.bark.style is .Ribbed }
+    let flat = geo.Heights { ground: Vec.filled(129 * 129, geo.GRASS.to_u8()), ..geo.Heights.flat(129, 8.0) }
+    for t in ["oak forest", "alpine valley", "tropical island with a jungle", "savanna", "mesas", "oasis in the dunes", "swamp with dead trees", "mediterranean hills", "scottish moor", "tundra", "volcano", "bamboo grove", "meadow", ""] {
+        let w = Wild.describe(t, site)
+        assert w.plan.problem(flat) == "" && w.plan.kinds.len() == w.recipes.len() && w.recipes.len() > 1
+        for r in w.recipes { assert r.problem() == "" }
+    }
+}

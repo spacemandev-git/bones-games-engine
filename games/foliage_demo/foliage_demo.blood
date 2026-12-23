@@ -4,6 +4,8 @@
 /// FINE=1 is for films: large pictures, bark and ground with depth, things lying on the forest floor, smoother shafts.
 /// EYE=x,y,z and LOOK=x,y,z place the camera; y counts from the ground. GLIDE=m/s moves it ahead at a steady pace.
 /// FELL=x,z,radius clears a circle after everything stands, as a brush in an editor would.
+/// In the nursery SPECIES=oak,cactus picks presets, SEASON=spring|autumn|winter and AGE=0..2 change them, SIBLINGS=3 shows others of each kind.
+/// CHOP=x,z fells the tree nearest to that spot a second after the start.
 /// STILL=1 fixes exposure. SKIP lists parts to leave out: grass plants ground cast.
 namespace foliage_demo
 
@@ -35,6 +37,7 @@ pub struct Game {
     haze: f32
     glide: f32 = 0.0
     skip: str = ""
+    chop: Vec<Chop> = []
 }
 
 /// Sunlight on haze: marches the shadow maps from the eye to the scene.
@@ -106,6 +109,18 @@ fn edge() -> Scene needs { rhi.Plat, std.tasks.Tasks } {
         eye: v3(8.0, 1.8, 44.0), look: v3(-14.0, 3.0, -10.0), meadow: 1.0, maps: [move m]
     }
 }
+/// Every preset, or those asked for, at the season and age asked for.
+fn nursery() -> Vec<foliage.Recipe> needs { rhi.Plat } {
+    let names: Vec<str> = if app.env("SPECIES") is .Some(s) { s.split(",") } else { [n.clone() for n in foliage.PRESETS] }
+    let season: foliage.Season = match app.env("SEASON") ?? "" { "spring" => .Spring, "autumn" => .Autumn, "winter" => .Winter, _ => .Summer }
+    let age = (std.num.parse_f64(app.env("AGE") ?? "1") ?? 1.0).to_f32()
+    let more = (std.num.parse_u64(app.env("SIBLINGS") ?? "1") ?? 1).to_u32()
+    let out: Vec<foliage.Recipe> = []
+    for n in names { for i in 0..more { if foliage.preset(n) is .Some(r) && out.len() < 32 {
+        out.push((if app.env("SEASON") is .None { r } else { r.in_season(season) }).aged(age).sibling(i))
+    } } }
+    out
+}
 fn scene_of(name: str) -> Scene needs { rhi.Plat, std.tasks.Tasks } {
     if name == "edge" { return edge() }
     if name == "forest" {
@@ -132,7 +147,7 @@ fn scene_of(name: str) -> Scene needs { rhi.Plat, std.tasks.Tasks } {
     }
     if name == "nursery" {
         return Scene {
-            recipes: [foliage.preset(s) ?? foliage.Recipe {} for s in foliage.PRESETS], land: geo.Heights.flat(257, 1.0)
+            recipes: nursery(), land: geo.Heights.flat(257, 1.0)
             plan: foliage.Planting { kinds: [], rules: [] }
             env: gfx.Environment { sun_dir: v3(0.5, 0.6, 0.6), wind: v3(1.0, 0.0, 0.5) }
             eye: v3(0.0, 4.0, 42.0), look: v3(0.0, 5.0, 0.0), bloom: 0.0
@@ -197,12 +212,23 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let scatter = foliage.Scatter.new(move plan, s.land)
     let t1 = std.perf.now_ns()
     if name == "nursery" {
-        let x: f32 = -42.0
-        for k in 0..recipes.len() {
-            let w = std.f32.max(recipes[k].kind().reach, 0.7)
-            x += w
-            let _ = scatter.add(k.to_u32(), v3(x, 0.0, 0.0), 0.0, 1.0)
-            x += w + 0.7
+        // Rows of at most 84 metres, each behind the one before, in the middle of the view.
+        let (from, z): (u64, f32) = (0, 0.0)
+        while from < recipes.len() {
+            let (to, wide): (u64, f32) = (from, 0.0)
+            while to < recipes.len() && (to == from || wide < 72.0) {
+                wide += std.f32.max(recipes[to].kind().reach, 0.7) * 2.0 + 0.7
+                to += 1
+            }
+            let x = -wide * 0.5
+            for k in from..to {
+                let w = std.f32.max(recipes[k].kind().reach, 0.7)
+                x += w
+                let _ = scatter.add(k.to_u32(), v3(x, 0.0, z), 0.0, 1.0)
+                x += w + 0.7
+            }
+            from = to
+            z -= 22.0
         }
     }
     let fine = app.env("FINE") is .Some(_)
@@ -241,7 +267,9 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     }
     if fine && name == "forest" { strew(mut batch, s.land, scatter.plan, s.eye) }
     let ball = batch.add_mesh(geo.sphere(0.5, 40), geo.Material { albedo: v3(0.55, 0.16, 0.05), rough: 0.45 })
-    Game { app: a, film: crew, batch, ball, best: Vec.filled(rhi.TIMER_FRAME.to_u64(), 1000.0f32), shafts, haze: if fine { s.shafts * 0.74 } else { s.shafts }, frame: f, land: s.land, turf, grass, has_grass: s.grass, forest, scatter, env: s.env, eye, yaw: d.x.atan2(-d.z), pitch: d.y.asin(), scene: name, views, maps: s.maps, skip: app.env("SKIP") ?? "", glide: (std.num.parse_f64(app.env("GLIDE") ?? "0") ?? 0.0).to_f32(), fly: if s.grass { 5.0 } else { 90.0 } }
+    let chop: Vec<Chop> = []
+    if app.env("CHOP") is .Some(e) { if point("$e,0") is .Some(p) { if Chop.new(mut batch, recipes, scatter, s.land, p) is .Some(c) { chop.push(c) } } }
+    Game { app: a, film: crew, chop: move chop, batch, ball, best: Vec.filled(rhi.TIMER_FRAME.to_u64(), 1000.0f32), shafts, haze: if fine { s.shafts * 0.74 } else { s.shafts }, frame: f, land: s.land, turf, grass, has_grass: s.grass, forest, scatter, env: s.env, eye, yaw: d.x.atan2(-d.z), pitch: d.y.asin(), scene: name, views, maps: s.maps, skip: app.env("SKIP") ?? "", glide: (std.num.parse_f64(app.env("GLIDE") ?? "0") ?? 0.0).to_f32(), fly: if s.grass { 5.0 } else { 90.0 } }
 }
 
 /// Grass where crowns leave light and no path runs, flowers with it.
@@ -251,7 +279,7 @@ fn grows(s: foliage.Scatter, meadow: f32, bloom: f32, x: f32, z: f32) -> (f32, f
     (open * meadow, cover, std.f32.smoothstep(0.7, -0.5, s.plan.path_at(x, z)), open * bloom)
 }
 
-pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
+pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     if !g.app.begin() { return }
     g.film.begin(mut g.app)
     let t0 = std.perf.now_ns()
@@ -273,6 +301,8 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     let cam = gfx.Camera { eye: g.eye, target: g.eye.add(fwd), fov: if g.scene == "aerial" { 0.8 } else { 0.95 } }
     let (lens, air) = g.film.view(mut g.frame, g.app, cam, g.env)
     g.frame.begin(g.app.w, g.app.h, g.app.time, lens, air, [])
+    g.batch.clear()
+    for c in mut g.chop { c.step(mut g.scatter, mut g.batch, g.app.time) }
     g.forest.sync(mut g.scatter)
     g.turf.upload(g.frame)
     let c = rhi.Cmd.new()
@@ -297,7 +327,6 @@ fn draw_all(mut g: Game, mut c: rhi.Cmd) needs { rhi.Host } {
         let t = g.app.time.to_f32() * 0.5
         let (x, z) = (3.5 + t.sin() * 3.0, 32.0 + t.cos() * 2.5)
         let at = v3(x, g.land.height(x, z) + 0.45, z)
-        g.batch.clear()
         if g.scene == "meadow" { g.batch.push(g.ball, math.Mat4.from_translation(at)) }
         g.grass.upload(g.frame, g.land, [math.Vec4.new(at.x, at.y, at.z, if g.scene == "meadow" { 0.75 } else { 0.0 })])
         g.grass.compute(g.frame, g.turf, mut c)
@@ -343,7 +372,7 @@ pub fn main() -> u8 {
 }
 @export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat, par.Web } { std.hot.box_new(init()) } }
 @export("bones_frame") pub fn web_frame(h: u64) {
-    provide { rhi.Host, rhi.Plat } {
+    provide { rhi.Host, rhi.Plat, par.Web } {
         let g: Game = std.hot.box_take(h)
         frame(mut g)
         std.hot.box_put(h, move g)

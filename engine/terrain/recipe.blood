@@ -46,8 +46,9 @@ namespace terrain
 /// A bed for a road through `path` (x, z, x, z, … metres). `grade` is the steepest climb, rise over run (0..1);
 /// 0 makes one level strip at the mean height of the path, for a runway.
 pub struct Road { pub path: Vec<f32> = [], pub width: f32 = 7.0, pub blend: f32 = 14.0, pub grade: f32 = 0.12 }
-/// A river bed through `path` that only runs downhill. Metres.
-pub struct River { pub path: Vec<f32> = [], pub width: f32 = 14.0, pub depth: f32 = 2.0, pub blend: f32 = 20.0 }
+/// A river bed through `path` that only runs downhill. Metres. `meander` 0..1 swings it from side to side in loops
+/// about twelve times its width long.
+pub struct River { pub path: Vec<f32> = [], pub width: f32 = 14.0, pub depth: f32 = 2.0, pub blend: f32 = 20.0, pub meander: f32 = 0.0 }
 /// Beds for every river the rain makes, once `catchment` square kilometres (0.001..1000) feed it.
 /// `width` is metres at one square kilometre and grows with the root of the flow.
 @derive(Copy) pub struct Rivers { pub catchment: f32 = 0.6, pub width: f32 = 6.0, pub depth: f32 = 1.4 }
@@ -55,6 +56,18 @@ pub struct River { pub path: Vec<f32> = [], pub width: f32 = 14.0, pub depth: f3
 @derive(Copy) pub struct Lake { pub x: f32 = 0.0, pub z: f32 = 0.0, pub radius: f32 = 260.0, pub depth: f32 = 18.0 }
 /// Beaches where the ground meets the sea: slopes gentler than `width` metres for each 3 m of height.
 @derive(Copy) pub struct Shore { pub width: f32 = 45.0, pub amount: f32 = 0.9 }
+/// Steep rocks standing alone on a plain: mesas, buttes, karst towers, hoodoos, sea stacks. `height` metres (0..3000),
+/// `width` metres (2..20000) across, one in `cover` 0..1 of the places `spacing` metres (4..50000) apart. `top` 0..1 from a
+/// round head to a flat table; flat tops lie level with each other. `foot` 0..1 is the share of the height that is a slope of
+/// fallen rock below the cliff, `vary` 0..1 how much they differ. `patch` metres (0..50000) gathers them in groups, 0
+/// spreads them evenly. Above 0, `shallow` keeps them to water less than that many metres deep (0..500).
+@derive(Copy) pub struct Towers { pub height: f32 = 150.0, pub width: f32 = 320.0, pub spacing: f32 = 800.0, pub cover: f32 = 0.6, pub top: f32 = 1.0, pub foot: f32 = 0.35, pub vary: f32 = 0.5, pub patch: f32 = 0.0, pub shallow: f32 = 0.0, pub seed: u32 = 0 }
+/// A cliff right across the map through (`x`, `z`): the side that `angle` points to stands `height` metres higher
+/// (0..3000). `foot` 0..1 is the share of it that is fallen rock, `wander` 0..1 makes bays and spurs.
+@derive(Copy) pub struct Scarp { pub height: f32 = 90.0, pub x: f32 = 0.0, pub z: f32 = 0.0, pub angle: f32 = 270.0, pub foot: f32 = 0.35, pub wander: f32 = 0.5 }
+/// A ring of low islets round a lagoon: `radius` metres (10..50000), the ring `width` metres (1..5000) wide and `height`
+/// metres (0..200) above the sea, the lagoon `lagoon` metres (0..500) deep, the sea floor outside `depth` (0..5000).
+@derive(Copy) pub struct Atoll { pub x: f32 = 0.0, pub z: f32 = 0.0, pub radius: f32 = 1300.0, pub width: f32 = 130.0, pub height: f32 = 5.0, pub lagoon: f32 = 9.0, pub depth: f32 = 60.0 }
 /// Real height data by file name, spread over the map from `low` to `high` metres. A 16-bit (or 8-bit) grey PNG,
 /// or raw little-endian 16-bit samples of a square map.
 pub struct Import { pub file: str = "", pub low: f32 = 0.0, pub high: f32 = 1000.0 }
@@ -82,6 +95,9 @@ pub enum Step {
     Lake(Lake)
     Shore(Shore)
     Import(Import)
+    Towers(Towers)
+    Scarp(Scarp)
+    Atoll(Atoll)
 }
 
 /// `lo..hi`, fading over `soft` on both sides.
@@ -127,6 +143,9 @@ pub struct Recipe {
     pub sea: f32 = -9999.0
     /// Metres of rain a year that run off, 0..10. 0 leaves hollows and channels dry.
     pub rain: f32 = 0.9
+    /// Hollows that would hold less than this many square metres of water stay dry, 0..1e9, unless a river runs through
+    /// them. 0 fills every one.
+    pub pond: f32 = 0.0
     pub steps: Vec<Step> = []
     pub ground: Vec<Rule> = []
     pub tints: Vec<Tint> = []
@@ -140,7 +159,7 @@ pub struct Bad { pub why: str }
 pub const GROUNDS: [str; 8] = ["rock", "dirt", "grass", "sand", "snow", "mud", "gravel", "asphalt"]
 const TONES: [str; 5] = ["smooth", "billow", "ridged", "warped", "cells"]
 const JOINS: [str; 4] = ["add", "max", "min", "scale"]
-const NAMES: [str; 21] = ["level", "slope", "valley", "noise", "mountains", "island", "canyon", "dunes", "terraces", "crater", "volcano", "erode", "thermal", "smooth", "flatten", "road", "river", "rivers", "lake", "shore", "import"]
+const NAMES: [str; 24] = ["level", "slope", "valley", "noise", "mountains", "island", "canyon", "dunes", "terraces", "crater", "volcano", "erode", "thermal", "smooth", "flatten", "road", "river", "rivers", "lake", "shore", "import", "towers", "scarp", "atoll"]
 
 // One visitor reads, writes and checks every field, so the three can never disagree.
 struct Fields {
@@ -298,14 +317,15 @@ fn Step.named(name: str) -> Option<Step> {
         else if name == "crater" { .Crater(Crater {}) } else if name == "volcano" { .Volcano(Volcano {}) } else if name == "erode" { .Erode(Erode {}) }
         else if name == "thermal" { .Thermal(Thermal {}) } else if name == "smooth" { .Smooth(Smooth {}) } else if name == "flatten" { .Flatten(Flatten {}) }
         else if name == "road" { .Road(Road {}) } else if name == "river" { .River(River {}) } else if name == "rivers" { .Rivers(Rivers {}) }
-        else if name == "lake" { .Lake(Lake {}) } else if name == "shore" { .Shore(Shore {}) } else if name == "import" { .Import(Import {}) } else { return .None }
+        else if name == "lake" { .Lake(Lake {}) } else if name == "shore" { .Shore(Shore {}) } else if name == "import" { .Import(Import {}) }
+        else if name == "towers" { .Towers(Towers {}) } else if name == "scarp" { .Scarp(Scarp {}) } else if name == "atoll" { .Atoll(Atoll {}) } else { return .None }
     .Some(s)
 }
 /// The step's name in the text form.
 pub fn Step.name(s: Step) -> str {
     let i: u64 = match s {
         .Level(_) => 0, .Slope(_) => 1, .Valley(_) => 2, .Noise(_) => 3, .Mountains(_) => 4, .Island(_) => 5, .Canyon(_) => 6, .Dunes(_) => 7, .Terraces(_) => 8, .Crater(_) => 9
-        .Volcano(_) => 10, .Erode(_) => 11, .Thermal(_) => 12, .Smooth(_) => 13, .Flatten(_) => 14, .Road(_) => 15, .River(_) => 16, .Rivers(_) => 17, .Lake(_) => 18, .Shore(_) => 19, .Import(_) => 20
+        .Volcano(_) => 10, .Erode(_) => 11, .Thermal(_) => 12, .Smooth(_) => 13, .Flatten(_) => 14, .Road(_) => 15, .River(_) => 16, .Rivers(_) => 17, .Lake(_) => 18, .Shore(_) => 19, .Import(_) => 20, .Towers(_) => 21, .Scarp(_) => 22, .Atoll(_) => 23
     }
     NAMES[i].clone()
 }
@@ -327,11 +347,14 @@ fn Fields.step(mut f: Fields, s: Step) -> Step {
         .Smooth(k) => .Smooth(Smooth { scale: f.num("scale", k.scale, 0.0, 5000.0), amount: f.num("amount", k.amount, 0.0, 1.0) })
         .Flatten(k) => .Flatten(Flatten { x: f.num("x", k.x, -FAR, FAR), z: f.num("z", k.z, -FAR, FAR), radius: f.num("radius", k.radius, 0.0, 50000.0), blend: f.num("blend", k.blend, 0.1, 50000.0), height: f.num("height", k.height, -9999.0, 9000.0) })
         .Road(k) => .Road(Road { path: f.points("path", k.path, 4), width: f.num("width", k.width, 0.5, 500.0), blend: f.num("blend", k.blend, 0.1, 1000.0), grade: f.num("grade", k.grade, 0.0, 1.0) })
-        .River(k) => .River(River { path: f.points("path", k.path, 4), width: f.num("width", k.width, 0.5, 5000.0), depth: f.num("depth", k.depth, 0.0, 500.0), blend: f.num("blend", k.blend, 0.1, 5000.0) })
+        .River(k) => .River(River { path: f.points("path", k.path, 4), width: f.num("width", k.width, 0.5, 5000.0), depth: f.num("depth", k.depth, 0.0, 500.0), blend: f.num("blend", k.blend, 0.1, 5000.0), meander: f.num("meander", k.meander, 0.0, 1.0) })
         .Rivers(k) => .Rivers(Rivers { catchment: f.num("catchment", k.catchment, 0.001, 1000.0), width: f.num("width", k.width, 0.1, 500.0), depth: f.num("depth", k.depth, 0.0, 100.0) })
         .Lake(k) => .Lake(Lake { x: f.num("x", k.x, -FAR, FAR), z: f.num("z", k.z, -FAR, FAR), radius: f.num("radius", k.radius, 1.0, 50000.0), depth: f.num("depth", k.depth, 0.0, 1000.0) })
         .Shore(k) => .Shore(Shore { width: f.num("width", k.width, 1.0, 5000.0), amount: f.num("amount", k.amount, 0.0, 1.0) })
         .Import(k) => .Import(Import { file: f.text("file", k.file), low: f.num("low", k.low, -12000.0, 9000.0), high: f.num("high", k.high, -12000.0, 9000.0) })
+        .Towers(k) => .Towers(Towers { height: f.num("height", k.height, 0.0, 3000.0), width: f.num("width", k.width, 2.0, 20000.0), spacing: f.num("spacing", k.spacing, 4.0, 50000.0), cover: f.num("cover", k.cover, 0.0, 1.0), top: f.num("top", k.top, 0.0, 1.0), foot: f.num("foot", k.foot, 0.0, 1.0), vary: f.num("vary", k.vary, 0.0, 1.0), patch: f.num("patch", k.patch, 0.0, 50000.0), shallow: f.num("shallow", k.shallow, 0.0, 500.0), seed: f.count("seed", k.seed, 0, 1000000) })
+        .Scarp(k) => .Scarp(Scarp { height: f.num("height", k.height, 0.0, 3000.0), x: f.num("x", k.x, -FAR, FAR), z: f.num("z", k.z, -FAR, FAR), angle: f.num("angle", k.angle, -360.0, 360.0), foot: f.num("foot", k.foot, 0.0, 1.0), wander: f.num("wander", k.wander, 0.0, 1.0) })
+        .Atoll(k) => .Atoll(Atoll { x: f.num("x", k.x, -FAR, FAR), z: f.num("z", k.z, -FAR, FAR), radius: f.num("radius", k.radius, 10.0, 50000.0), width: f.num("width", k.width, 1.0, 5000.0), height: f.num("height", k.height, 0.0, 200.0), lagoon: f.num("lagoon", k.lagoon, 0.0, 500.0), depth: f.num("depth", k.depth, 0.0, 5000.0) })
     }
 }
 fn Fields.rule(mut f: Fields, r: Rule) -> Rule {
@@ -358,6 +381,7 @@ fn Fields.head(mut f: Fields, mut r: Recipe) {
     r.samples = f.count("samples", r.samples, 32, 4096)
     r.sea = f.num("sea", r.sea, -9999.0, 9000.0)
     r.rain = f.num("rain", r.rain, 0.0, 10.0)
+    r.pond = f.num("pond", r.pond, 0.0, 1000000000.0)
 }
 /// Fields given that nothing asked for.
 fn Fields.leftover(mut f: Fields) {

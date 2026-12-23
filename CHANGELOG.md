@@ -8,6 +8,23 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ## [Unreleased]
 
+### Added
+- `terrain.Recipe.describe` knows about 290 words instead of about a hundred: mesas, buttes, badlands, karst, sea stacks, atoll, archipelago, delta, meanders, waterfall, plateau, swamp, savanna, oasis, salt flat, tundra, seasons and trees.
+- Terrain steps `towers` (mesas, buttes, karst, sea stacks), `scarp` (a cliff across the map) and `atoll`; `river meander=` winds and runs out in the sea.
+- `pond=` in a terrain recipe is the smallest lake kept, in square metres. It changes the water, never the heights.
+- `foliage.Wild.describe` picks species, season, rules and grass from the sentence that made the land. `Wild.water` with `terrain.Map.damp()` puts reeds on banks and keeps trees out of lakes and roads.
+- Twelve plants: maple, acacia, baobab, cypress, kapok, banana, bamboo, cactus, agave, tussock, heather, mushroom.
+- `foliage.Recipe.in_season`, `aged` and `sibling`: spring blossom, autumn colours, bare winter twigs with snow, saplings, ancient trees, others of a kind.
+- `foliage.Rule.damp_min`, `damp_max`, `fade` and `only` plant by moisture, thin out towards a height, or keep to circles.
+- `foliage.Recipe.bones` and `Scatter.boughs` give trunks and thick boughs as capsules. `Plant.fell` cuts a tree into a stump and a log with what each collides with.
+- `terrain_demo` grows the plants of its `LAND` (`PLANTS=0` leaves them out); `foliage_demo` takes `SPECIES`, `SEASON`, `AGE`, `SIBLINGS` and `CHOP`.
+- Recipe `wild`: a land and its plants from one sentence.
+
+### Changed
+- Sentences with mesas, buttes, badlands, atoll, islands or archipelago, swamp, or a coast with cliffs now build those landforms, so their heights differ from 0.3.0. Print the old recipe with 0.3.0 and keep its text if you placed things on such a land.
+- Lands from sentences lose their puddles: small lakes dry up and short streams are gone. Set `pond` to 0 for the old water. The heights stay.
+- Snow on terrain holds by the slope of its wider surroundings, so it covers ribs of rock instead of striping them.
+
 ## [0.3.0] - 2026-12-23
 
 ### Added

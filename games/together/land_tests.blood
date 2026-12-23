@@ -130,3 +130,56 @@ test "land built in steps is the land built at once" {
         assert ok
     }
 }
+
+fn planted(words: str) -> (terrain.Map, foliage.Wild, foliage.Scatter) needs { std.tasks.Tasks } fails { terrain.Bad } {
+    let m = terrain.build(terrain.Recipe { size: 2048.0, samples: 512, ..terrain.Recipe.describe(words)? })?
+    let wild = foliage.Wild.describe(words, foliage.Site { size: 2048.0, sea: m.water.sea, snow: m.recipe.snow_line(), reach: 200.0 })
+    wild.water(m.heights, m.damp())
+    let s = foliage.Scatter.new(wild.plan.clone(), m.heights)
+    (m, wild, s)
+}
+test "one sentence makes a land and the plants that belong to it, and no tree stands in its water" {
+    provide { std.tasks.PoolTasks } {
+        for words in ["african savanna with acacias", "snowy pine forest at night", "alpine valley with a lake and snowy peaks", "desert oasis with palm trees", "tropical island with beaches and jungle"] {
+            let (m, wild, s) = planted(words) catch { terrain.Bad { why } => {
+                dbg(why)
+                assert false
+                return
+            } }
+            let inland = water.Inland.new([], [water.Lake { outline: p.ring(), level: p.level } for p in m.water.lakes])
+            let (trees, wet): (u32, u32) = (0, 0)
+            for p in s.plants {
+                if s.plan.kinds[p.species.to_u64()].trunk < 0.12 { continue }
+                trees += 1
+                let deep = if inland.surface(p.pos.x, p.pos.z) is .Some(at) { at.height - p.pos.y } else { m.water.sea - p.pos.y }
+                if deep > 0.3 { wet += 1 }
+            }
+            dbg("$words: ${m.water.lakes.len()} lakes, ${s.plants.len()} plants, $trees trees, $wet of them in water")
+            assert wild.recipes.len() > 3 && trees > 200 && wet * 200 <= trees
+        }
+    }
+}
+test "a felled oak topples off its stump and comes to lie on the ground" {
+    provide { std.tasks.PoolTasks } {
+        let r = foliage.oak()
+        let f = foliage.grow(r).fell(0.7, 0.05)
+        let w = phys.World.new()
+        let _ = w.add(phys.BodyDesc { shape: w.box(math.Vec3.new(80.0, 2.0, 80.0)), pos: math.Vec3.new(0.0, -1.0, 0.0), kind: .Static, friction: 0.9 })
+        let (up, low): (Vec<phys.Part>, Vec<phys.Part>) = ([], [])
+        for b in f.falls { up.push(wood(mut w, b)) }
+        for b in f.stays { low.push(wood(mut w, b)) }
+        let _ = w.add(phys.BodyDesc { shape: w.compound(low), kind: .Static })
+        let log = w.add(phys.BodyDesc { shape: w.compound(up), density: 800.0, friction: 0.8, rolling: 0.0 })
+        // It turns about its foot.
+        let turn = math.Vec3.new(0.1, 0.0, -0.4)
+        w.set_spin(log, turn)
+        w.set_velocity(log, turn.cross(w.center(log).sub(math.Vec3.new(0.0, 0.7, 0.0))))
+        assert w.mass(log) > 2000.0 && w.mass(log) < 8000.0
+        for _i in 0..600u32 { w.step() }
+        assert w.rotation(log).mul_vec3(math.Vec3.Y).y < 0.5 && w.center(log).y < 5.0 && w.center(log).y > 0.0
+    }
+}
+fn wood(mut w: phys.World, b: foliage.Bone) -> phys.Part {
+    let d = b.b.sub(b.a)
+    phys.Part { shape: w.cylinder((b.ra + b.rb) * 0.5, d.length()), pos: b.a.add(b.b).scale(0.5), rot: math.Quat.from_rotation_arc(math.Vec3.Y, d.normalize_or_zero()) }
+}
