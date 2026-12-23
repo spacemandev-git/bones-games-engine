@@ -4,16 +4,17 @@
 #   scenes  the gallery: site/film/NAME.txt says which moment (tools/film-demo.sh). Or one scene, such as show_cast
 #   kinds   the starter games with somebody in them (tools/site-kinds.sh)
 #   queen   the film whose actors speak        fall   people who are hit by balls        crowd   a thousand dancers
+#   market  the crowd with its lanterns, cut from two shots of the trailer: FILMS=folder says where market_in.mkv and market_up.mkv lie
 #   pages   what is cut from the pictures above, and the small copies for phones
 # Old and new stand side by side in build/site-people/NAME.webp: look at each, for a changed walk can need another moment.
-# Not in it: the market, the layers and the worlds of "Worlds to learn from", and the graft; each is one recording of its own.
+# Not in it: the layers and the worlds of "Worlds to learn from", and the graft; each is one recording of its own.
 set -eu
 cd "$(dirname "$0")/.."; for t in ffmpeg cwebp; do command -v $t >/dev/null || { echo "$t is missing" >&2; exit 1; }; done
-w=$PWD/build/site-people; mkdir -p "$w"; [ $# != 0 ] || set -- scenes kinds queen fall crowd pages
+w=$PWD/build/site-people; mkdir -p "$w"; [ $# != 0 ] || set -- scenes kinds queen fall crowd market pages
 scenes="show_cast village starter show_beacons show_neon show_isle show_jungle show_ruins low_tide start_side"
 # before FILE… keeps the old pictures; after FILE… puts them beside the new ones.
-before() { for f in "$@"; do [ ! -f "$f" ] || cp "$f" "$w/$(echo "$f" | tr / _)"; done; }
-after() { for f in "$@"; do o="$w/$(echo "$f" | tr / _)"; [ ! -f "$o" ] || { ffmpeg -nostdin -v error -y -i "$o" -i "$f" -filter_complex '[0]scale=960:540[a];[1]scale=960:540[b];[a][b]hstack' -frames:v 1 "$w/pair.png"; cwebp -quiet -q 80 "$w/pair.png" -o "$o"; echo "look at $o"; }; done; }
+before() { for p in "$@"; do [ ! -f "$p" ] || cp "$p" "$w/$(echo "$p" | tr / _)"; done; }
+after() { for p in "$@"; do o="$w/$(echo "$p" | tr / _)"; [ ! -f "$o" ] || { ffmpeg -nostdin -v error -y -i "$o" -i "$p" -filter_complex '[0]scale=960:540[a];[1]scale=960:540[b];[a][b]hstack' -frames:v 1 "$w/pair.png"; cwebp -quiet -q 80 "$w/pair.png" -o "$o"; echo "look at $o"; }; done; }
 picture() { cwebp -quiet -q 76 -resize "$2" 0 "$1" -o "$3"; }  # PNG WIDTH OUT
 for n in "$@"; do case $n in
   scenes) "$0" $scenes ;;
@@ -31,6 +32,16 @@ for n in "$@"; do case $n in
   crowd)
     before site/img/crowd.webp; tools/blood build anim_demo.main --release -o build/anim_demo >&2
     SCENE=crowd BONES_HEADLESS=1 BONES_SIZE=1920x1080 BONES_FRAMES=240 BONES_SHOT="$w/crowd.png" build/anim_demo >&2; picture "$w/crowd.png" 1400 site/img/crowd.webp; after site/img/crowd.webp ;;
+  market)
+    f=${FILMS:-build/trailer/shots}; [ -f "$f/market_in.mkv" ] && [ -f "$f/market_up.mkv" ] || { echo "market: left as it is, no market_in.mkv and market_up.mkv in $f"; continue; }
+    before site/img/market.webp site/img/use-many.webp
+    # The second shot goes on where the first one stands at 4.8 s.
+    for crf in 27 29 31 33 35; do
+      ffmpeg -nostdin -v error -y -t 4.8 -i "$f/market_in.mkv" -i "$f/market_up.mkv" -filter_complex '[0][1]concat=n=2:v=1,fps=30,scale=1280:720:flags=lanczos,format=yuv420p' -an -c:v libx264 -profile:v high -preset slow -crf $crf -movflags +faststart -map_metadata -1 site/reel/market.mp4
+      [ "$(wc -c < site/reel/market.mp4)" -gt 2600000 ] || break
+    done
+    ffmpeg -nostdin -v error -y -ss 4.9 -i "$f/market_up.mkv" -frames:v 1 "$w/market.png"; picture "$w/market.png" 1600 site/img/market.webp
+    tools/site-loop.sh many "$f/market_up.mkv@2+3.1:0.4" "$f/market_in.mkv@2.6+2.4:0.75"; after site/img/market.webp site/img/use-many.webp ;;
   pages)
     # PICTURE WIDTH OUT: a page has its own size of some stills. A game that is not here is left out.
     while read -r from width to; do [ -f "$from" ] || continue; before "$to"; ffmpeg -nostdin -v error -y -i "$from" -frames:v 1 "$w/page.png"; picture "$w/page.png" "$width" "$to"; after "$to"; done <<'PAGES'

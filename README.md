@@ -48,7 +48,7 @@ tools/bones new my_game --kind side    # or top, tiles, click
 Step by step: [docs/uses/games-in-2d.md](docs/uses/games-in-2d.md)
 
 <br clear="right">
-<img align="right" width="300" alt="A market square at dusk with hundreds of people" src="site/img/use-many.webp">
+<img align="right" width="300" alt="A market square at night with a thousand people and their lanterns, 1,020 simulated players on one server" src="site/img/use-many.webp">
 
 ### 3. Worlds for many
 
