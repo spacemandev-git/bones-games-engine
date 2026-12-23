@@ -8,8 +8,9 @@
 ///     film.end(mut app)                                    // after submitting, before `app.end`
 ///
 /// `FILM` is a text file, one setting a line, or its text. In a browser the pictures stay on the page: `tools/film-web.mjs` takes them.
-/// `FILM_OUT` is the file every finished picture is written to, as raw RGBA:
-/// a named pipe read by a video encoder. Settings:
+/// `FILM_OUT` is the file every finished picture is written to, as raw RGBA with 16 bits a channel (`rgba64le`):
+/// a named pipe read by a video encoder. `FILM_SUB`, `FILM_SCALE` and `FILM_SHADOW` set the quality of a whole film:
+/// subframes, size of the scene as a multiple of the picture (1..2), and texels of the sun's shadow maps. Settings:
 ///
 ///     fps 30 · sub 8 · shutter 0.5     pictures averaged into a frame, and the share of the frame the shutter is open
 ///     from 4 · seconds 5               the film starts after so many seconds of play and lasts so long
@@ -19,12 +20,13 @@
 ///     sky NAME · sun HEIGHT BEARING · clouds T0 · cloud X Y Z W H D SHAPE · set FIELD VALUE
 namespace film
 
-/// Averages screens in linear light, then writes them back as bytes with a little noise against banding.
+/// Averages screens in linear light, then writes them with 16 bits and a little noise against banding.
 const DEVELOP: str = """
 struct U { w: u32, h: u32, row: u32, n: u32 }
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var<storage, read_write> raw: array<u32>;
 @group(0) @binding(2) var<storage, read_write> sum: array<f32>;
+@group(0) @binding(3) var<storage, read_write> fine: array<vec2u>;
 fn lin(c: vec3f) -> vec3f { return select(pow((c + 0.055) / 1.055, vec3f(2.4)), c / 12.92, c <= vec3f(0.04045)); }
 fn dis(c: vec3f) -> vec3f { return select(1.055 * pow(c, vec3f(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3f(0.0031308)); }
 fn hash(p: vec2u) -> f32 { var h = p.x * 374761393u + p.y * 668265263u + u.n * 2246822519u; h = (h ^ (h >> 13u)) * 1274126177u; return f32(h ^ (h >> 16u)) / 4294967296.0; }
@@ -36,8 +38,8 @@ fn hash(p: vec2u) -> f32 { var h = p.x * 374761393u + p.y * 668265263u + u.n * 2
 @compute @workgroup_size(8, 8) fn develop(@builtin(global_invocation_id) g: vec3u) {
   if (g.x >= u.w || g.y >= u.h) { return; }
   let k = g.y * u.w + g.x; let i = k * 3u; let e = f32(max(u.n & 255u, 1u));
-  let c = dis(vec3f(sum[i], sum[i + 1u], sum[i + 2u]) / e) + (hash(g.xy) + hash(g.yx + 77u) - 1.0) * 0.6 / 255.0;
-  raw[k] = pack4x8unorm(vec4f(saturate(c), 1.0));
+  let c = dis(vec3f(sum[i], sum[i + 1u], sum[i + 2u]) / e) + (hash(g.xy) + hash(g.yx + 77u) - 1.0) * 0.6 / 1023.0;
+  let q = saturate(c); fine[k] = vec2u(pack2x16unorm(q.xy), pack2x16unorm(vec2f(q.z, 1.0)));
   sum[i] = 0.0; sum[i + 1u] = 0.0; sum[i + 2u] = 0.0;
 }
 """
@@ -75,6 +77,13 @@ pub struct Film {
     uni: rhi.Buffer = rhi.Buffer {}
     raw: rhi.Buffer = rhi.Buffer {}
     sum: rhi.Buffer = rhi.Buffer {}
+    fine: rhi.Buffer = rhi.Buffer {}
+    scale: f32 = 0.0
+    /// The camera of the last step, and how far it moved in it, without the shifts inside a pixel.
+    was: gfx.Camera = gfx.Camera {}
+    step_eye: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    step_aim: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    step_up: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
     expose: rhi.Pipeline = rhi.Pipeline {}
     develop: rhi.Pipeline = rhi.Pipeline {}
     group: rhi.Group = rhi.Group {}
@@ -128,6 +137,7 @@ fn Film.read(mut s: Film, text: str) needs { rhi.Plat } {
 /// Reads the shot file named by `FILM`. While filming, the demo sees itself as running in a window.
 pub fn Film.open(mut a: app.App, mut f: gfx.Frame) -> Film needs { rhi.Host, rhi.Plat } {
     let s = Film.plain(mut a)
+    if s.on { if app.env("FILM_SHADOW") is .Some(n) { f.set_shadow_size(num(n).to_u32()) } }
     if s.on && s.weather != "" { s.dome.push(sky.Sky.new(mut f, sky.SkyDesc {})) }
     s
 }
@@ -146,6 +156,7 @@ pub fn Film.plain(mut a: app.App) -> Film needs { rhi.Host, rhi.Plat } {
     s.on = true
     s.out = app.env("FILM_OUT") ?? ""
     if app.env("FILM_SUB") is .Some(n) { s.sub = std.num.max(num(n).to_u32(), 1u32) }
+    if app.env("FILM_SCALE") is .Some(n) { s.scale = num(n) }
     s.warm = (s.from * 60.0).to_u32()
     a.headless = false
     s
@@ -188,7 +199,7 @@ pub fn Film.view(mut s: Film, mut f: gfx.Frame, a: app.App, cam: gfx.Camera, env
     (c, s.light(mut f, a, c.eye, env))
 }
 /// The camera alone, for demos that need it before their light.
-pub fn Film.camera(s: Film, mut f: gfx.Frame, a: app.App, cam: gfx.Camera) -> gfx.Camera {
+pub fn Film.camera(mut s: Film, mut f: gfx.Frame, a: app.App, cam: gfx.Camera) -> gfx.Camera {
     if !s.on { return cam }
     let c = cam
     if s.keys.len() > 0 {
@@ -220,17 +231,43 @@ pub fn Film.camera(s: Film, mut f: gfx.Frame, a: app.App, cam: gfx.Camera) -> gf
         c.eye = c.eye.add(by)
         c.target = c.target.add(by).add(right.scale(wave(t, 9.0) * s.shake * 0.35)).add(up.scale(wave(t, 13.0) * s.shake * 0.35))
     }
-    // Each subframe looks a fraction of a pixel aside, which smooths edges and shader detail.
-    if s.sub > 1 && s.warm == 0 {
-        let i = s.k.to_f32() + 0.5
-        let px = 2.0 * (c.fov * 0.5).tan() * away / a.h.to_f32()
-        c.target = c.target.add(right.scale((std.f32.fract(i * 0.7548777) - 0.5) * px)).add(up.scale((std.f32.fract(i * 0.5698403) - 0.5) * px))
-    }
+    let focus = if s.focus > 0.0 { s.focus } else { away }
     if s.aperture > 0.0 {
-        f.post.aperture = s.aperture
-        f.post.focus = if s.focus > 0.0 { s.focus } else { away }
+        f.post.lens = s.aperture
+        f.post.focus = focus
     }
-    c
+    // Over the closed shutter the camera moves further than between two steps, so the first step repeats the last one's move.
+    if s.k > 0 || s.warm > 0 {
+        s.step_eye = c.eye.sub(s.was.eye)
+        s.step_aim = c.target.sub(s.was.target)
+        s.step_up = c.up.sub(s.was.up)
+    }
+    s.was = c
+    if s.sub < 2 || s.warm > 0 { return c }
+    // Each subframe looks a fraction of a pixel aside, which smooths edges and shader detail, and through its own part
+    // of the lens. It blurs by itself over that part, and over its share of the time the shutter is open.
+    let step = std.num.max(s.sub * 5 / 8, 1)
+    while common(step, s.sub) > 1 { step += 1 }
+    let i = (s.k * step % s.sub).to_f32() + 0.5
+    let px = 2.0 * (c.fov * 0.5).tan() * away / a.h.to_f32()
+    let own = 1.15 / s.sub.to_f32().sqrt()
+    let wide = 0.5 * s.aperture * (i / s.sub.to_f32() * std.f32.max(1.0 - own * own, 0.0)).sqrt()
+    let shift = right.scale((i * 2.3999632).cos() * wide).add(up.scale((i * 2.3999632).sin() * wide))
+    let aim = shift.scale(1.0 - away / focus).add(right.scale((std.f32.fract(i * 0.7548777) - 0.5) * px)).add(up.scale((std.f32.fract(i * 0.5698403) - 0.5) * px))
+    if s.aperture > 0.0 { f.post.lens = s.aperture * std.f32.min(own, 1.0) }
+    f.post.motion_blur = 1.0
+    let from = gfx.Camera { eye: c.eye.sub(s.step_eye).add(shift), target: c.target.sub(s.step_aim).add(aim), up: c.up.sub(s.step_up), ..c }
+    f.blur_from = .Some(from)
+    gfx.Camera { eye: c.eye.add(shift), target: c.target.add(aim), ..c }
+}
+fn common(a: u32, b: u32) -> u32 {
+    let (x, y) = (a, b)
+    while y > 0 {
+        let z = x % y
+        x = y
+        y = z
+    }
+    x
 }
 /// The light alone; `eye` is where the camera stands.
 pub fn Film.light(mut s: Film, mut f: gfx.Frame, a: app.App, eye: math.Vec3, env: gfx.Environment) -> gfx.Environment needs { rhi.Host } {
@@ -259,6 +296,7 @@ pub fn Film.light(mut s: Film, mut f: gfx.Frame, a: app.App, eye: math.Vec3, env
 pub fn Film.look(s: Film, mut f: gfx.Frame, env: gfx.Environment) -> gfx.Environment {
     let e = env
     if !s.on { return e }
+    if s.scale > 0.0 { f.post.scale = s.scale }
     for x in s.set { match x.0 {
         "exposure" => { e.exposure = x.1 }
         "shadow_distance" => { e.shadow_distance = x.1 }
@@ -275,6 +313,9 @@ pub fn Film.look(s: Film, mut f: gfx.Frame, env: gfx.Environment) -> gfx.Environ
         "temperature" => { f.post.temperature = x.1 }
         "tint" => { f.post.tint = x.1 }
         "vignette" => { f.post.vignette = x.1 }
+        "scale" => { f.post.scale = x.1 }
+        "ao" => { f.post.ao = x.1 }
+        "ao_radius" => { f.post.ao_radius = x.1 }
         "sharpen" => { f.post.sharpen = x.1 }
         _ => {}
     } }
@@ -306,11 +347,12 @@ pub fn Film.end(mut s: Film, mut a: app.App) needs { rhi.Host, rhi.Plat } {
         s.uni = rhi.buffer(16, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
         s.raw = rhi.buffer((row * h).to_u64(), storage)
         s.sum = rhi.buffer(bytes * 3, storage)
-        let l = rhi.layout([rhi.Slot.uniform(0, rhi.COMPUTE), rhi.Slot.storage(1, rhi.COMPUTE), rhi.Slot.storage(2, rhi.COMPUTE)])
+        s.fine = rhi.buffer(bytes * 2, storage)
+        let l = rhi.layout([rhi.Slot.uniform(0, rhi.COMPUTE), rhi.Slot.storage(1, rhi.COMPUTE), rhi.Slot.storage(2, rhi.COMPUTE), rhi.Slot.storage(3, rhi.COMPUTE)])
         let sh = rhi.shader(DEVELOP)
         s.expose = rhi.compute(sh, "expose", [l])
         s.develop = rhi.compute(sh, "develop", [l])
-        s.group = rhi.group(l, [rhi.Bind.buffer(0, s.uni), rhi.Bind.buffer(1, s.raw), rhi.Bind.buffer(2, s.sum)])
+        s.group = rhi.group(l, [rhi.Bind.buffer(0, s.uni), rhi.Bind.buffer(1, s.raw), rhi.Bind.buffer(2, s.sum), rhi.Bind.buffer(3, s.fine)])
     }
     rhi.write_u32(s.uni, 0, [w, h, row / 4, s.sub + s.frame * 256])
     let last = s.k + 1 >= s.sub
@@ -330,7 +372,7 @@ pub fn Film.end(mut s: Film, mut a: app.App) needs { rhi.Host, rhi.Plat } {
     if !last { return }
     s.k = 0
     s.frame += 1
-    let px = rhi.read_now(s.raw, 0, bytes)
+    let px = rhi.read_now(s.fine, 0, bytes * 2)
     if s.out != "" { if rhi.Plat.file_write(s.out, px) != 0 { app.log("film: cannot write ${s.out}") } }
     if s.frame.to_f64() >= s.seconds * s.fps - 0.001 { a.quit = true }
 }

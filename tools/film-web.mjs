@@ -1,4 +1,4 @@
-// node tools/film-web.mjs SHOT: films games/trailer/shots/SHOT.shot in headless Chromium, from build/web/GAME, into build/trailer/shots/SHOT.web.mkv.
+// node tools/film-web.mjs SHOT: films games/trailer/shots/SHOT.shot in headless Chromium, from build/web/GAME, into build/trailer/shots/SHOT.web.mkv or OUT, at SIZE (1920x1080).
 // The page's clock is taken over: a frame of the game runs only when its picture is wanted, so nothing is skipped or repeated.
 import { createServer } from 'node:http'; import { readFileSync, readdirSync, existsSync, renameSync } from 'node:fs'; import { join, extname } from 'node:path'; import { homedir } from 'node:os'; import { spawn } from 'node:child_process'
 import { chromium } from 'playwright-core'
@@ -27,7 +27,7 @@ try {
     const url = await p.evaluate(() => { window.turn(0); return document.getElementById('c').toDataURL('image/png') })
     if (!enc.stdin.write(Buffer.from(url.slice(url.indexOf(',') + 1), 'base64'))) await new Promise(r => enc.stdin.once('drain', r))
   }
-  enc.stdin.end(); bad += await new Promise(r => enc.once('close', r)); if (!bad) renameSync(part, `build/trailer/shots/${shot}.web.mkv`)
+  enc.stdin.end(); bad += await new Promise(r => enc.once('close', r)); if (!bad) renameSync(part, process.env.OUT || `build/trailer/shots/${shot}.web.mkv`)
   const errors = await p.evaluate(() => bones.errors()); bad += errors
   console.log(`${bad ? 'FAIL' : 'ok  '} ${shot} in the browser: ${frames} frames, ${errors} gpu errors`)
 } catch (e) { bad++; console.error(String(e.message)) } finally { await b.close(); srv.close() }
