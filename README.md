@@ -17,10 +17,11 @@ Every game builds natively and for the browser (WebGPU) from the same source. It
 | ![The coast of a planet from orbit](site/img/planet.webp) | ![A scanned floor plan and the house built from it](site/img/plan.webp) | ![A motor boat on its way to an island](site/img/kind-boat.webp) |
 | `globe`: from orbit to the ground | `floorplan`: a drawing becomes a house | `tools/bones new my_game --kind boat` |
 
-<!-- The trailer. When its address stands in site/trailer.txt, put this line here, with the same address:
-[![The trailer: eight characters round a fire at night](site/img/trailer.webp)](ADDRESS)
--->
-Every picture is a frame from the engine. More pictures, sounds and eight scenes to play in the browser: [bloodandbones.dev](https://bloodandbones.dev/).
+[![The trailer: the word BONES built from bones before a forest, somebody walking a dog in front. Opens on YouTube](site/img/trailer.webp)](https://www.youtube.com/watch?v=WSfxiplNreo)
+
+The trailer, two minutes, on YouTube.
+
+Every picture is a frame from the engine. More pictures, sounds and nine scenes to play in the browser: [bloodandbones.dev](https://bloodandbones.dev/).
 
 **Contents:** [Quick start](#quick-start) · [Use it with your agent](#use-it-with-your-agent) · [The starter game](#the-starter-game) · [Features](#features) · [How agents work with it](#how-agents-work-with-it) · [Where it runs](#where-it-runs) · [Numbers](#numbers) · [Limits](#limits) · [Packages](#packages) · [Changelog](CHANGELOG.md) · [Contributing](#contributing) · [Licence](#licence)
 
