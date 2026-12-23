@@ -21,7 +21,7 @@ async function pool(list, n, f) { const out = []; let i = 0; await Promise.all(A
 class Run {
   static async open(w, base = { events: [], t: 0 }) {
     if (w.signal?.aborted) throw new Refusal('cancelled')
-    const p = start(w.session, w.game, { exe: w.exe, size: SIZE, env: w.env, paused: true, idle: 120 }), r = new Run(); w.runs.add(p.r)
+    const p = start(w.session, w.game, { exe: w.exe, size: SIZE, env: w.env, paused: true, idle: 120, lazy: true }), r = new Run(); w.runs.add(p.r)
     Object.assign(r, { w, p, events: base.events.filter(e => e.t < base.t), t: base.t, held: new Set() })
     try {
       r.link = await Link.open(p.r, { dead: () => p.code !== undefined })
