@@ -42,7 +42,7 @@ say
   9   "The lamps were lit." for 2
   14.6 "You are late, sister." for 1.9
 move herald ground
-  0 at 0.5 0 16.2 turn 172
+  0 at 3.2 0 16.2 turn 172
 anim herald
   0 idle
   12.4 bow blend 0.3
@@ -90,8 +90,12 @@ pub struct Game {
     fx: vfx.Vfx
     /// Film ticks the effects have done.
     burnt: u32 = 0
+    /// Depth of field live.
+    shallow: bool = true
     herald: Herald
     cpu_ns: u64 = 0
+    /// Fastest GPU time of each pass so far: opaque, late, tone, then the four of the lens.
+    least: [f32; 7] = [1000.0; 7]
     ticks: u64 = 0
 }
 /// A figure made and moved by `anim`: it plays the clips the film names.
@@ -121,6 +125,7 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     g.set_stage()
     g.held = env_number("BONES_TIME", -1.0)
     if app.env("BONES_RIG") is .Some(name) { for i in 0..RIGS.len() { if RIGS[i].starts_with(name) { g.pick(i.to_u32() + 1) } } }
+    if app.env("BONES_DOF") is .Some(x) { g.shallow = x != "0" }
     if app.env("BONES_CRITIC") is .Some(_) {
         g.report()
         g.app.quit = true
@@ -242,6 +247,7 @@ fn Game.draw(mut g: Game) -> bool needs { rhi.Host, rhi.Plat } {
     for k in 0..10u32 { if g.app.input.hit(app.KEY_1 + k) { g.pick(k) } }
     if g.app.input.hit(45) { g.pick(10) }
     if g.app.input.hit(46) { g.pick(11) }
+    if g.app.input.hit(app.KEY_F) { g.shallow = !g.shallow }
     let say_note: str = ""
     let m = seq.Moment {}
     let cam = gfx.Camera {}
@@ -304,6 +310,10 @@ fn Game.draw(mut g: Game) -> bool needs { rhi.Host, rhi.Plat } {
     g.fx.lights(mut lights)
     g.cpu_ns += std.perf.now_ns() - t0
     g.ticks += 1
+    // Subframes already blur a recorded film; one drawn whole gets the live lens.
+    g.frame.post.lens = if g.shallow && !(film && g.tape[0].desc.subframes >= 4) { v.opening() } else { 0.0 }
+    g.frame.post.lens_timer = 4
+    g.frame.post.focus = v.focus
     g.frame.begin(g.app.w, g.app.h, time, cam, env, lights)
     let c = rhi.Cmd.new()
     g.fx.upload()
@@ -322,6 +332,10 @@ fn Game.draw(mut g: Game) -> bool needs { rhi.Host, rhi.Plat } {
     g.fx.draw_late(mut c)
     c.end()
     g.frame.finish(mut c)
+    for i in 0..7u32 {
+        let ms = rhi.timing(i + 1)
+        if ms > 0.0 { g.least[i] = std.f32.min(g.least[i], ms) }
+    }
     let (w, h) = (g.app.w, g.app.h)
     g.overlay.draw(mut c, w, h, m, say_note)
     let _ = c.submit()
@@ -360,7 +374,10 @@ pub fn main() -> u8 {
             g.record()
             g.app.end()
         }
-        if g.ticks > 0 { app.log("gpu ms: opaque ${rhi.timing(1)} late ${rhi.timing(2)} post ${rhi.timing(3)}; cpu ms per frame ${num2(g.cpu_ns.to_f64() / g.ticks.to_f64() / 1000000.0)}") }
+        if g.ticks > 0 {
+            let l = [num2(x.to_f64()) for x in g.least if x < 1000.0]
+            app.log("least gpu ms: opaque, late, tone${if l.len() > 3 { ", lens in four passes" } else { "" }}: ${std.text.join(l, " ")}; cpu ms per frame ${num2(g.cpu_ns.to_f64() / g.ticks.to_f64() / 1000000.0)}")
+        }
         0
     }
 }
