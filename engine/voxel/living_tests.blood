@@ -1,0 +1,97 @@
+namespace voxel
+
+fn floor_of(name: str) -> Map fails { Bad } {
+    let m = Map.new(MapDesc { light: false })
+    let _ = m.fill([-20, -3, -20], [20, 0, 20], m.palette.id(name)?)
+    m
+}
+test "a block cracks blow by blow, heals when left alone and breaks when hit on" {
+    let m = floor_of("stone")?
+    let c: [i32; 3] = [2, 0, 3]
+    for n in 1..=3u32 {
+        let .Some(k) = m.chip(c, 1.0) else { assert false }
+        assert !k.broke && (k.harm - n.to_f32() * 0.25).abs() < 0.03 && m.harm(c) > 0.0
+        m.tick()
+    }
+    // Cracks show as faces of their own, and only this chunk is drawn anew.
+    let i = m.chunk([0, 0, 0]) ?? 99
+    let s = m.skin(i)
+    assert [q for q in 0..s.words.len() / 2 if s.words[q * 2 + 1] >> 8 != 0].len() == 1
+    for _ in 0..200 { m.tick() }
+    assert m.harm(c) > 0.7
+    for _ in 0..300 { m.tick() }
+    assert m.harm(c) == 0.0 && m.wounds.len() == 0
+    for _ in 0..3 { let _ = m.chip(c, 1.0) }
+    let .Some(k) = m.chip(c, 1.0) else { assert false }
+    assert k.broke && m.get(2, 0, 3) == AIR && m.wounds.len() == 0 && m.chip(c, 1.0) is .None
+    // Dirt takes one blow, bedrock none.
+    let d = floor_of("dirt")?
+    assert d.chip(c, 1.0) is .Some(k) && k.broke
+    let b = floor_of("bedrock")?
+    assert b.chip(c, 1000.0) is .Some(k) && !k.broke && k.harm == 0.0
+}
+test "a blast leaves cracks that stay and make the next one easier" {
+    let m = floor_of("stone")?
+    let (at, r) = (math.Vec3.new(0.5, 1.0, 0.5), 3.0f32)
+    let first = m.dig(at, r, 9.0).count
+    let n = m.shatter(at, r, 9.0)
+    assert first > 10 && n > 10 && m.wounds.len() == n
+    for w in m.wounds {
+        let c = w.place()
+        assert m.get(c[0], c[1], c[2]) == w.block && w.harm > 0 && w.harm < 255
+    }
+    for _ in 0..900 { m.tick() }
+    assert m.wounds.len() == n
+    // The same blast on fresh stone and on cracked stone.
+    let fresh = m.clone()
+    fresh.wounds = []
+    let (a, b) = (m.dig(at, r + 1.0, 6.0).count, fresh.dig(at, r + 1.0, 6.0).count)
+    assert a > b
+    for w in m.wounds {
+        let c = w.place()
+        assert m.get(c[0], c[1], c[2]) == w.block
+    }
+}
+test "cracks are bounded, stay in order, and the oldest are forgotten first" {
+    let m = Map.new(MapDesc { light: false })
+    let _ = m.fill([0, 0, 0], [149, 0, 149], m.palette.id("stone")?)
+    for i in 0..9000i32 {
+        if i % 1000 == 0 { m.clock += 1 }
+        let _ = m.chip([i % 150, 0, i / 150], 0.5)
+    }
+    assert m.wounds.len() <= WOUNDS && m.wounds.len() > WOUNDS / 2
+    assert m.harm([0, 0, 0]) == 0.0 && m.harm([149, 0, 59]) > 0.0
+    for i in 1..m.wounds.len() { assert m.wounds[i - 1].chunk < m.wounds[i].chunk || (m.wounds[i - 1].chunk == m.wounds[i].chunk && m.wounds[i - 1].cell < m.wounds[i].cell) }
+}
+test "what goes on in a world is saved with it" {
+    let m = floor_of("stone")?
+    let _ = m.fill([4, 9, 4], [6, 12, 6], m.palette.id("sand")?)
+    let _ = m.shatter(math.Vec3.new(0.5, 1.0, 0.5), 3.0, 9.0)
+    let _ = m.chip([9, 0, 9], 1.0)
+    for _ in 0..7 { m.tick() }
+    let s = m.save()
+    let n = Map.new(MapDesc { light: false })
+    n.load(s)?
+    assert n.save() == s
+    for _ in 0..400 {
+        m.tick()
+        n.tick()
+    }
+    assert n.save() == m.save() && m.get(5, 1, 5) == m.palette.id("sand")? && m.harm([9, 0, 9]) == 0.0
+}
+test "clods of a blast are made of what it took, and pieces crack and break under a tool" {
+    let m = floor_of("stone")?
+    let stone = m.palette.id("stone")?
+    let (d, clods) = m.dig_lumps(math.Vec3.new(0.5, 0.5, 0.5), 3.5, 9.0, 8)
+    let n: u64 = 0
+    for p in clods {
+        n += p.count
+        assert p.most() == stone && p.count > 0 && p.split(m.palette, 1.0).len() == 1
+    }
+    assert clods.len() > 3 && clods.len() <= 8 && n <= d.count
+    let p = Piece { size: [3, 1, 1], cells: Vec.filled(3, stone) }
+    p.weigh(m.palette, 1.0)
+    for _ in 0..3 { assert p.chip(m.palette, 1.0, math.Vec3.new(1.4, 0.9, 0.5), 1.0) is .Some(c) && !c.0.broke }
+    assert p.chip(m.palette, 1.0, math.Vec3.new(1.4, 0.9, 0.5), 1.0) is .Some(c) && c.0.broke && c.1 == [1, 0, 0]
+    assert p.count == 2 && p.split(m.palette, 1.0).len() == 2
+}
