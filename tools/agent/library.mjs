@@ -98,11 +98,11 @@ const there = (p, what) => { const f = inside(p, ROOT, what); if (!existsSync(f)
 
 export const LIBRARY = {
   assets: {
-    about: 'The shared library of ready models, materials, effects and sounds: search it with plain words before you make something new, show one, use one in a game, sheet of a whole kind, index (after adding files). Also for model files: check, info, convert, pack.',
+    about: 'The shared library of ready models, materials, effects and sounds: search it with plain words before you make something new, show one, use one in a game, sheet of a whole kind, index (after adding files). Also for model files: check, info, convert, texture (compress), pack.',
     args: {
-      do: { type: 'string', pos: 0, required: true, choices: ['search', 'show', 'use', 'sheet', 'index', 'check', 'info', 'convert', 'pack'], about: 'what to do' },
-      what: { type: 'string', pos: 1, rest: true, about: 'search: words such as "something to sit on" or "rain sound"; show: a name; use: a name and a game; sheet and index: models, materials, effects or sounds; check, info, convert: a model file (.glb, .gltf, .obj, .stl, .ply); pack: a folder' },
-      say: { type: 'string', about: 'for search: the words, instead of what' }, save: { type: 'string', about: 'for convert (.glb .obj .stl .ply) and pack (.pack): the file to write, under games/NAME/assets/, library/ or build/' }, out: { type: 'string', about: 'PNG file under build/ for the picture of search' }
+      do: { type: 'string', pos: 0, required: true, choices: ['search', 'show', 'use', 'sheet', 'index', 'check', 'info', 'convert', 'texture', 'pack'], about: 'what to do' },
+      what: { type: 'string', pos: 1, rest: true, about: 'search: words such as "something to sit on" or "rain sound"; show: a name; use: a name and a game; sheet and index: models, materials, effects or sounds; check, info, convert: a model file (.glb, .gltf, .obj, .stl, .ply); pack: a folder; texture: a model or picture, then bc (desktops), astc (phones, Apple) or etc2 (older phones), and for a picture that is no colour its kind: normal, data or mask' },
+      say: { type: 'string', about: 'for search: the words, instead of what' }, save: { type: 'string', about: 'for convert (.glb .obj .stl .ply), texture (.ktx2 for a picture, .glb for a model) and pack (.pack): the file to write, under games/NAME/assets/, library/ or build/' }, out: { type: 'string', about: 'PNG file under build/ for the picture of search' }
     },
     run: async (ctx, a) => {
       const w = (a.what ?? (a.do === 'search' ? a.say : undefined) ?? '').trim(), must = about => { if (!w) throw new Refusal(`"${a.do}" needs what: ${about}`) }
@@ -124,6 +124,7 @@ export const LIBRARY = {
         case 'check': must('model files'); return shelf(ctx, ['check', ...w.split(/\s+/).map(f => there(f, 'file'))])
         case 'info': must('a model file'); return shelf(ctx, ['info', there(w, 'file')])
         case 'convert': { must('a model file'); if (!a.save) throw new Refusal('"convert" needs save: the file to write'); const f = there(w, 'file'), to = saving(a.save, '.glb', '.obj', '.stl', '.ply'); return shelf(ctx, ['convert', f, to], to) }
+        case 'texture': { must('a model or picture and a family, such as "rock.glb bc"'); if (!a.save) throw new Refusal('"texture" needs save: the file to write'); const l = w.split(/\s+/), f = there(l[0], 'file'), to = saving(a.save, '.ktx2', '.glb'); return shelf(ctx, ['texture', f, to, l[1] ?? 'bc', ...l.slice(2, 3)], to) }
         case 'pack': { must('a folder'); if (!a.save) throw new Refusal('"pack" needs save: the .pack file to write'); const f = there(w, 'folder'), to = saving(a.save, '.pack'); return shelf(ctx, ['pack', f, to], to) }
       }
     }

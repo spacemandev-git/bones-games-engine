@@ -13,6 +13,11 @@ to one is added to both. `tools/fetch-native.sh` gets the libraries, `tools/test
 
 wgpu-native 29.0.1.1 never names `CopyDst` in what a surface can do, though it works. Do not check for it.
 
+## Compressed textures
+`Format.BC1` to `BC7`, `ASTC4`, `ASTC6`, `ASTC8`, `ETC2_*` and `EAC_*`, plain and `_SRGB`, are optional: `caps().bc`, `.astc` and `.etc2` say which a card has, and
+`caps().holds(format)` asks for one. Desktops have BC, Apple devices ASTC (new Macs both), phones ASTC and ETC2. `write_blocks` uploads them. Sides must be multiples of the block, 4, 6 or 8;
+a copy between textures takes whole blocks even where a mip is smaller. They cannot be drawn into. [press](../press/README.md) makes and loads them.
+
 ## When pipelines are compiled
 Games call `rhi.pipeline` and `rhi.compute` and get a handle at once; no call says when the compiler runs. Each host decides that alone:
 
