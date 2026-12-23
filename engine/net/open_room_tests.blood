@@ -80,6 +80,66 @@ test "open: any player can end the stay of any other, the host too" {
     p.run(30)
     assert p.rooms[0].roll.dropped()
 }
+test "the lock outlives its host, in the same frame too, and a new host's game can open it" {
+    for quick in [false, true] {
+        let p = party(3, Weather { latency: 20 }, 3)
+        p.run(60)
+        if !quick {
+            p.rooms[0].locked = true
+            p.run(20)
+        }
+        p.enter(RoomDesc { token: 99, ..desc("late") })
+        p.run(60)
+        assert p.said("3 closed The host lets nobody new in.") == !quick
+        p.rooms[0].kick(p.rooms[2].me)
+        p.rooms[0].locked = true
+        p.rooms[0].leave()
+        for k in std.mem.take(mut p.rooms[0].out) { p.sea.send(p.now, 1, k.to, k.data) }
+        p.off[0] = true
+        p.run(60)
+        assert p.rooms[1].is_host() && p.rooms[1].locked && p.said("1 hosts")
+        // Through a relay: a new connection and a new token.
+        p.enter(desc("same one"))
+        p.run(60)
+        assert p.said("4 closed The host lets nobody new in.") && !p.said("1 +same one")
+        // What a game does at `.Hosting`, or later, counts.
+        p.rooms[1].locked = false
+        p.enter(desc("friend"))
+        p.run(60)
+        assert p.said("1 +friend") && !p.rooms[5].locked
+        if quick { assert !p.rooms[3].locked }
+    }
+}
+test "a new host's game that opens the room at once opens it for the next host too" {
+    let p = party(3, Weather { latency: 20 }, 3)
+    p.run(60)
+    p.rooms[0].locked = true
+    p.run(20)
+    assert p.rooms[2].locked
+    p.off[0] = true
+    // In one frame: they become host, and their game reads `.Hosting`.
+    p.rooms[1].succeed()
+    assert p.rooms[1].is_host() && p.rooms[1].locked
+    p.rooms[1].locked = false
+    p.run(60)
+    assert p.rooms[2].host == p.rooms[1].me && !p.rooms[1].locked && !p.rooms[2].locked
+}
+test "who comes into a locked room later knows of the lock, and it does not follow them out" {
+    let p = party(2, Weather { latency: 20 }, 3)
+    p.enter(RoomDesc { token: 99, ..desc("ann") })
+    p.run(60)
+    p.rooms[0].locked = true
+    p.off[2] = true
+    p.enter(RoomDesc { token: 99, ..desc("ann") })
+    p.run(60)
+    assert p.rooms[3].state == .Lobby && p.rooms[3].locked && p.rooms[1].locked
+    p.rooms[3].dropped()
+    assert !p.rooms[3].locked
+    // A guest's word opens nothing.
+    p.rooms[1].post(p.rooms[0].me, lock_note(false), true)
+    p.run(30)
+    assert p.rooms[0].locked
+}
 /// The match of the others went on past `least`, and they agree on it and on where the third one's stay ended.
 fn Party.went_on(p: Party, least: u32) {
     for t in p.rooms[0].roll.confirmed - 60..p.rooms[0].roll.confirmed {
@@ -306,4 +366,20 @@ test "open: a player who tells each of the others something else splits the matc
     }
     assert rolls[0].confirmed > 300 && rolls[1].confirmed > 300
     assert peers[1].differs is .Some(_) && peers[2].differs is .None
+}
+test "a guest who stalls in the door for longer than the timeout still gets in" {
+    // Loading, or one very long frame: the host has met them, they have not read who is in the room, and then nothing for a while.
+    for pause in [4000u64, 70000] {
+        let p = party(1, Weather { latency: 20 }, 3)
+        p.run(20)
+        p.enter(desc("late"))
+        while !p.said("0 +late") { p.run(1) }
+        assert p.rooms[1].state == .Joining
+        p.off[1] = true
+        p.run(pause / 16)
+        assert p.said("0 -late")
+        p.off[1] = false
+        p.run(120)
+        assert p.rooms[1].state == .Lobby && p.rooms[0].present() == 2
+    }
 }
