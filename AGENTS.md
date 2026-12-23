@@ -29,6 +29,8 @@ Games read settings from environment variables natively and URL parameters on th
 `BONES_GPU=low` (only what WebGPU promises everywhere) or `none`. Native only: `BONES_RESIZE=30:400x300,60:1x1` (window sizes from those frames on) and
 `BONES_COUNT=n` (prints living GPU objects every n frames). Use `app.env("NAME")` for your own.
 
+Making a game rather than changing the engine? Follow the skill in `skills/bones/SKILL.md`.
+
 ## Rules
 - Own your folders (`engine/NAME`, `games/NAME_demo`). Touch shared packages (`rhi`, `app`, `gfx`, `geo`, `par`, `tools`) only for a bug or a small missing
   piece you need: keep it additive, in its own commit, and say so in your report. Never change a public name others use.
@@ -70,6 +72,7 @@ Games read settings from environment variables natively and URL parameters on th
 - Integer overflow traps. Hashes and random numbers need `@overflow(wrap)` on the function.
 - `Vec` push in hot loops is slow: size with `Vec.filled` and index. Structs of arrays beat arrays of structs for thousands of items.
 - Browsers are stricter about WGSL than native: write `(a & b) << c` with its parentheses, and test shaders in both.
+- `var<workgroup>` memory does not start at zero natively (wgpu-native turns that off), though it does in browsers: clear it first, then `workgroupBarrier()`. `node tools/test/workgroup.mjs` finds shaders that forget.
 - A shader's own global must not carry the name of a WGSL function (`step`, `mix`, `sign`): the prelude uses them.
 - The `image` library's JPEG encoder and `image.resample` do not compile for wasm. Keep them out of code a browser build reaches.
 - Two builds in one worktree at once cancel each other. Run them one after the other.
