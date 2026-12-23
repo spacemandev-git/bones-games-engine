@@ -128,16 +128,21 @@ export const OPS = {
     args: { game: GAME, window: { type: 'boolean', about: 'open a real window that runs in real time, for a person to watch' }, crowd: { type: 'number', about: 'for a shared world (bones new NAME --kind world): so many simulated players instead of one of your own' }, web: WEB, size: SIZE, env: ENV },
     run: async (ctx, a) => {
       game(a.game); if (a.window && a.web) throw new Refusal('window and web cannot be combined'); if (!hasAgent(a.game) && !a.window) throw new Refusal(`${a.game} has no link, so it cannot be driven while it runs`, `use screenshot, sheet or profile, open it with --window, or add engine/agent to it: docs/AGENTS_GUIDE.md`)
-      const env = settings(a.game, a.env), t = await target(ctx, a.game, a.web), world = isWorld(a.game) && !env.REALM_URL
+      const env = settings(a.game, a.env), t = await target(ctx, a.game, a.web), shared = isWorld(a.game), world = shared && !env.REALM_URL
       if (a.crowd !== undefined && !world) throw new Refusal(`${a.game} has no server of its own to send a crowd to`, 'make a shared world with: bones new NAME --kind world'); if (a.crowd !== undefined) range(a.crowd, 1, 500, 'crowd')
-      const old = world ? [] : Runs.list(ctx.session).filter(r => r.game === a.game); for (const r of old) Runs.stop(ctx.session, r); let served = ''
+      const old = shared ? [] : Runs.list(ctx.session).filter(r => r.game === a.game); for (const r of old) Runs.stop(ctx.session, r); let served = '', fresh
       if (world) {
-        const exe = await blood.build(ctx, a.game, false), s = await serverOf(ctx, a.game, exe); Object.assign(env, s.env); served = `the server ${s.fresh ? 'has started' : 'is running'}: REALM_URL=${s.env.REALM_URL} REALM_KEY=${s.env.REALM_KEY}\n`
+        const exe = await blood.build(ctx, a.game, false), s = await serverOf(ctx, a.game, exe); Object.assign(env, s.env); fresh = s.fresh; served = `the server ${s.fresh ? 'has started' : 'is running'}: REALM_URL=${s.env.REALM_URL} REALM_KEY=${s.env.REALM_KEY}\n`
         if (a.crowd !== undefined) { crowd(ctx, a.game, exe, s.env, Math.round(a.crowd)); return { text: `${served}${Math.round(a.crowd)} simulated players are on their way\nnext: bones run ${a.game} --window, bones stop ${a.game}` } }
       }
-      const p = start(ctx.session, a.game, { ...t, size: sized(a.size), env, headless: !a.window, paused: !a.window && !world, lazy: !a.window }); Runs.keep(ctx.session, p.r)
-      try { if (p.r.linked) { const l = await Link.open(p.r, { dead: () => p.code !== undefined, say: teller(ctx) }); await l.ask('state'); l.close() } else await Promise.race([p.exited, new Promise(r => setTimeout(r, 700))]); if (p.code !== undefined) throw new Refusal(`${a.game} stopped at once`, `read what it said:\n${reason(p.r)}`) } catch (e) { Runs.stop(ctx.session, p.r); throw e }
-      return { text: `${served}${p.r.id} is running (process ${p.r.pid})${a.window ? ' in a window' : `${a.web ? ', web' : ', headless'}${world ? '' : ', paused at tick 0'}`}${old.length ? '; the older one was stopped' : ''}\nnext: bones play ${a.game} "hold W 2s", bones look, bones state, bones stop` }
+      const p = start(ctx.session, a.game, { ...t, size: sized(a.size), env, headless: !a.window, paused: !a.window && !shared, lazy: !a.window }); Runs.keep(ctx.session, p.r)
+      try { if (p.r.linked) { const l = await Link.open(p.r, { dead: () => p.code !== undefined, say: teller(ctx) }); await l.ask('state'); l.close() } else await Promise.race([p.exited, new Promise(r => setTimeout(r, 700))]); if (p.code !== undefined) throw new Refusal(`${a.game} stopped at once`, `read what it said:\n${reason(p.r)}`) } catch (e) {
+        Runs.stop(ctx.session, p.r)
+        // The server that was started for this player goes with them; one that ran before stays.
+        if (fresh) { const parts = Runs.parts(ctx.session, a.game, 'server'); for (const r of parts) Runs.stop(ctx.session, r); e.message += '\nthe server that was started for it has been stopped too' }
+        throw e
+      }
+      return { text: `${served}${p.r.id} is running (process ${p.r.pid})${a.window ? ' in a window' : `${a.web ? ', web' : ', headless'}${shared ? '' : ', paused at tick 0'}`}${old.length ? '; the older one was stopped' : ''}\nnext: bones play ${a.game} "hold W 2s", bones look, bones state, bones stop` }
     }
   },
   status: { about: 'Games running in this session.', args: {}, run: ctx => { const l = Runs.list(ctx.session); return { text: l.length ? l.map(r => `${r.id}: process ${r.pid}, ${r.part ?? (r.web ? 'web' : r.window ? 'window' : 'headless')}, ${Math.round((Date.now() - r.started) / 1000)} s${Object.keys(r.env).length ? ', ' + Object.entries(r.env).map(([k, v]) => `${k}=${v}`).join(' ') : ''}, log ${rel(r.log)}`).join('\n') : `nothing is running in session "${ctx.session.name}"` } } },
