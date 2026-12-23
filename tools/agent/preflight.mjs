@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { ROOT, Refusal, game, hasAgent, rel, busy } from './core.mjs'
 import * as blood from './build.mjs'
 import { program, scenesOf } from './make.mjs'
+import { blocksOf } from './organ.mjs'
 import { readLog } from './link.mjs'
 import { load, save, sheet, suspicious, shrink } from './png.mjs'
 
@@ -37,7 +38,7 @@ export const preflight = ({ session, target, complaints, shotFile }) => ({
       })
       await part('scenes', async () => {
         const all = scenesOf(g); if (!all.length) return say('PASS', 'scenes', 'the game has no scene files')
-        for (const f of all) { const out = shotFile(ctx, g + '-map'), r = await program(ctx, 'studio', ['scene', 'check', f, '', out]); say(r.sig || r.code ? 'FAIL' : /nothing to criticise/.test(r.text) ? 'PASS' : 'WARN', 'scenes', `${rel(f)}: ${r.text}`); if (existsSync(out)) images.push(out) }
+        for (const f of all) { const out = shotFile(ctx, g + '-map'), r = await program(ctx, 'studio', ['scene', 'check', f, '', out], await blocksOf(ctx, f)); say(r.sig || r.code ? 'FAIL' : /nothing to criticise/.test(r.text) ? 'PASS' : 'WARN', 'scenes', `${rel(f)}: ${r.text}`); if (existsSync(out)) images.push(out) }
       })
       await part('assets', async () => {
         const lost = want.files.filter(f => !existsSync(join(dir, f))); for (const f of lost) say('FAIL', 'assets', `${f} is named in a scene but is not in ${rel(dir)}`)

@@ -45,7 +45,7 @@ export function output(p, ext) {
 const dirs = d => existsSync(join(ROOT, d)) ? readdirSync(join(ROOT, d)).filter(n => existsSync(join(ROOT, d, n, 'package.blood'))).sort() : []
 /// Games are the packages that have an entry point.
 export const games = () => dirs('games').filter(n => /entry:/.test(readFileSync(join(ROOT, 'games', n, 'package.blood'), 'utf8')))
-export const packages = () => [...dirs('engine').map(n => 'engine/' + n), ...dirs('games').map(n => 'games/' + n)]
+export const packages = () => [...dirs('engine').map(n => 'engine/' + n), ...dirs('organs').map(n => 'organs/' + n), ...dirs('games').map(n => 'games/' + n)]
 /// What a package is, from its manifest or, failing that, the first comment of its main file.
 export function summary(p) {
   const first = f => { try { return readFileSync(join(ROOT, p, f), 'utf8').match(/^\/\/\/ (.*)$/m)?.[1] } catch { return '' } }
@@ -65,17 +65,18 @@ export const hasAgent = g => /name:\s*"(agent|kit)"/.test(readFileSync(join(ROOT
 
 /// The file names a value may hold: all of it, and its parts, since a game may split a list where it likes ("a.vfx,b.vfx").
 const names = s => [s, ...s.replaceAll(ROOT + sep, '').split(/[\s,;|=]+|:(?!\/\/)/).filter(p => p && !/^[/\\]+$/.test(p))]
+/// Does a file of the game itself ask for this setting?
+export const reads = (g, name) => readdirSync(join(ROOT, 'games', g), { recursive: true }).some(f => f.endsWith('.blood') && readFileSync(join(ROOT, 'games', g, f), 'utf8').includes(`env("${name}")`))
 /// Settings a caller may pass to a game: only names some source file asks for, so a typo is caught and nothing else gets through.
 const OURS = /^(BONES_LINK|BONES_LINK_TOKEN|BONES_LINK_IDLE|BONES_PAUSED|BONES_SHOT|BONES_SCRIPT|BONES_FRAMES|BONES_HEADLESS|BONES_SAVE|BONES_ASSETS|BONES_LAZY|BONES_DRAW)$/
-const reads = (d, known = new Set()) => { for (const e of readdirSync(d, { withFileTypes: true })) if (e.isDirectory()) reads(join(d, e.name), known); else if (e.name.endsWith('.blood')) for (const m of readFileSync(join(d, e.name), 'utf8').matchAll(/\benv\("([A-Z][A-Z0-9_]*)"/g)) known.add(m[1]); return known }
-/// True when the game has the setting that takes its danger away, for a tester that cannot flee.
-export const hasCalm = g => reads(join(ROOT, 'games', g)).has('CALM')
 export function settings(g, env = {}) {
   if (typeof env !== 'object' || env === null || Array.isArray(env)) throw new Refusal('env must be an object of names and texts')
-  const known = new Set(['BONES_SIZE', ...reads(join(ROOT, 'games', g)), ...Object.keys(env).length ? dirs('engine').flatMap(p => [...reads(join(ROOT, 'engine', p))]) : []])
+  const known = new Set(['BONES_SIZE'])
+  const scan = d => { for (const e of readdirSync(d, { withFileTypes: true })) if (e.isDirectory()) scan(join(d, e.name)); else if (e.name.endsWith('.blood')) for (const m of readFileSync(join(d, e.name), 'utf8').matchAll(/\benv\("([A-Z][A-Z0-9_]*)"/g)) known.add(m[1]) }
+  scan(join(ROOT, 'games', g)); if (Object.keys(env).length) for (const p of packages()) if (!p.startsWith('games/')) scan(join(ROOT, p))
   const out = {}
   for (const [k, v] of Object.entries(env)) {
-    if (OURS.test(k)) throw new Refusal(`${k} is set by the tools`, 'use the option of the command instead (frame, size, play, out)')
+    if (OURS.test(k)) throw new Refusal(`${k} is set by the tools`, 'use the option of the command instead (frame, size, play, draw, out)')
     if (!known.has(k)) throw new Refusal(`${g} reads no setting named ${k}`, `it reads: ${[...known].filter(x => !OURS.test(x)).join(', ')}`)
     const s = String(v); if (s.length > 1000 || s.includes('\0')) throw new Refusal(`the value of ${k} is too long`)
     // Many settings name a file to read or write, such as BONES_RECORD; which ones, only the game knows.

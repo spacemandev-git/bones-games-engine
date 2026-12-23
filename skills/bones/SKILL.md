@@ -68,7 +68,7 @@ games/NAME/assets/          files it loads, if any
 - **Rules in `tick`, pictures in `frame`.** `tick` runs exactly 60 times a second and decides everything. `frame` draws the result and decides nothing.
 - **Deterministic**: no clocks, no unseeded randomness, no `Map` iteration order in rules. The same input then gives the same game natively, in a browser, in replays and over the network.
 - **Observable**: `agent.player`, `goal`, `marker`, `control`, `entity`, `probe` for everything worth checking. Without goals the playtester can only look for crashes.
-- **Fair to the playtester**: after a win or a loss a key that you declared with `control` must start again, or it reports a soft lock. It walks straight to its goals and cannot flee or fight: offer a setting that takes the danger away, `app.env("CALM") is .Some(_)`, and run `tools/bones playtest NAME --env CALM=1`.
+- **Fair to the playtester**: after a win or a loss a key that you declared with `control` must start again, or it reports a soft lock. It walks straight to its goals and cannot flee or fight: offer a setting that takes the danger away, `app.env("CALM") is .Some(_)`. The tester uses it by itself when a goal is missed without it; all games of `bones new` have one where they can be lost.
   It starts the game some 20 times, so let that setting shorten `init` too. `agent.player` wants the yaw in which "forward" walks: the camera's, when the keys follow the camera.
 - **Order of a frame**: tick → report → sky → `Frame.begin` → uploads → compute → shadows → opaque → late → `finish` → UI → submit.
 
@@ -108,6 +108,7 @@ game when yours needs more than the starter.
 | A level as text | `scene` |
 | Files: models, pictures, packs | `asset`, `gltf` |
 | Two or more players | `net` |
+| Let players add mods, here called grafts, or write one: `tools/bones graft new NAME GAME`, `tools/bones guide grafts` | `graft`, `nerve` |
 | Experimental, native only: shadows and reflections traced by the graphics card | `rays` |
 
 [references/packages.md](references/packages.md) has the dependency line and the smallest working code for each. The package's `engine/NAME/README.md` has its numbers and limits, and `games/NAME_demo` a
@@ -152,7 +153,7 @@ do heavy generation once at start, or bake it. Details and hosting: [references/
 ## 8. What the engine cannot do
 
 Say this to the user early instead of working around it in silence:
-- Games run on macOS on Apple silicon, on Linux with NVIDIA cards (Vulkan, tried without a window so far) and in Chromium. Windows has no build yet. No consoles, no phone apps; phone browsers are untested.
+- Games run on macOS on Apple silicon, on Linux with NVIDIA cards (Vulkan, tried without a window so far) and in Chromium. Games for Windows are built on Linux and were tried on one PC (`docs/WINDOWS.md`). No consoles, no phone apps; phone browsers are untested.
 - Voices are babble: actors speak a text with its melody and moving lips, but no clear words. No lip-sync from recordings. No visual editor.
 - Hardware ray tracing is experimental and native only, and needs a graphics library that you build yourself (`docs/RAY_TRACING.md`). No browser has it.
 - `net` needs a relay you run yourself for play across the internet. There are no accounts, matchmaking or stores.

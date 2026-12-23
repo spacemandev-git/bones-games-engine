@@ -14,7 +14,7 @@ const LEAP: f32 = 0.5
 const LAND: f32 = 0.86
 const HOP: f32 = 1.66
 /// `beat` is the seconds since it crouched to leap, or below 0 while it hops closer; `hurt` those a blow still shows.
-struct Jelly { c: kit.Chaser, king: bool, hp: u32, age: f32 = 0.0, beat: f32 = -1.0, hurt: f32 = 0.0 }
+struct Jelly { who: u32, kind: str, look: garden.Look, c: kit.Chaser, hp: u32, age: f32 = 0.0, beat: f32 = -1.0, hurt: f32 = 0.0 }
 pub struct Game {
     k: kit.Kit
     level: kit.Level
@@ -24,9 +24,24 @@ pub struct Game {
     /// Jellies of this wave still in the wells, kings last.
     coming: u32 = 0
     hearts: u32 = HEARTS
+    /// Leaps hurt but take no heart: for the playtester, who is no fighter. Set CALM=1.
+    calm: bool = false
     /// Seconds since the last roll, and seconds nothing can hurt the player.
     rolled: f32 = 9.0
     safe: f32 = 0.0
+    /// How each kind of creature looks. Grafts, the game's mods, may add to them: see grafts.blood.
+    kinds: Map<str, garden.Look> = Map.new()
+    shelf: graft.Shelf
+    grafts: graft.Grafts = graft.Grafts {}
+    /// What grafts put here and said, whether the game's own waves come, and the last number given to a creature or a thing.
+    things: Vec<Thing> = []
+    said: str = ""
+    said_until: u64 = 0
+    banner: str = ""
+    waves: bool = true
+    finished: Option<(str, u32)> = Option.None
+    count: u32 = 0
+    rounds: u64 = 0
 }
 
 pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
@@ -37,13 +52,19 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     k.bind("strike", "Strike", app.KEY_SPACE, kit.PAD_X)
     k.bind("roll", "Roll", app.KEY_LSHIFT, kit.PAD_A)
     k.ready()
+    let shelf = graft.Shelf.new<garden.World.Ask>("start_top", k.path(""))
+    let (level, hero) = stage(mut k)
+    Game { k, level, hero, shelf, calm: app.env("CALM") is .Some(_) }
+}
+/// The garden and who walks in it.
+fn stage(mut k: kit.Kit) -> (kit.Level, kit.Hero) needs { rhi.Host, rhi.Plat } {
     let l = kit.Level.open(k, "garden")
     let h = kit.Hero.cast(mut k, mut l.world, "knight", cast.Options { height: 1.75, without: ["sword"] }, math.Vec3.ZERO, 0.0)
     h.look.hold(-1.0, 1.0)
     h.learn("slash", kit.SLASH)
-    Game { k, level: l, hero: h }
+    (l, h)
 }
-fn Game.restart(mut g: Game) {
+fn Game.restart(mut g: Game) needs { rhi.Plat } {
     g.hero.spawn(mut g.level, "player")
     g.level.reset()
     for j in g.jellies { j.c.leave(mut g.level) }
@@ -53,8 +74,21 @@ fn Game.restart(mut g: Game) {
     g.hearts = HEARTS
     g.rolled = 9.0
     g.safe = 0.0
+    g.kinds = Map.new()
+    g.kinds.insert("jelly", garden.Look {})
+    g.kinds.insert("king", garden.Look { model: "king.txt", size: 1.6, hearts: 5 })
+    g.things = []
+    g.said_until = 0
+    g.banner = ""
+    g.waves = true
+    g.finished = .None
+    g.rounds += 1
+    g.grafts = g.shelf.round(graft.Rules {}, g.rounds)
+    g.tell(.Start)
+    g.listen()
+    if g.waves { g.tell(.Wave { n: 1 }) }
 }
-fn Game.step(mut g: Game) needs { std.tasks.Tasks } {
+fn Game.step(mut g: Game) needs { rhi.Plat, std.tasks.Tasks } {
     if g.k.ticks == 1 { g.restart() }
     g.rolled += kit.TICK
     g.safe -= kit.TICK
@@ -70,14 +104,19 @@ fn Game.step(mut g: Game) needs { std.tasks.Tasks } {
     g.hero.step(mut g.level.world, if rolling { seq.heading(g.hero.yaw, 0.0) } else { go }, true, false, !striking)
     if g.k.actions.buffered("strike") && !striking { g.strike() }
     for i in 0..g.jellies.len() { g.think(i) }
+    g.bury()
     g.level.step(mut g.k, g.hero.body.pos)
-    if g.coming > 0 && g.k.ticks % 45 == 0 { g.hatch() }
-    if g.coming == 0 && g.jellies.is_empty() {
+    if g.waves && g.coming > 0 && g.k.ticks % 45 == 0 { g.climb() }
+    if g.waves && g.coming == 0 && g.jellies.is_empty() {
         g.wave += 1
         g.hearts = std.num.min(g.hearts + 2, HEARTS)
         if g.wave < 3 { g.coming = WAVES[g.wave].0 + WAVES[g.wave].1 }
         g.k.hear(if g.wave < 3 { "wave" } else { "win" })
+        if g.wave < 3 { g.tell(.Wave { n: g.wave + 1 }) }
     }
+    g.grafts.tick()
+    g.tell(.Tick { n: g.k.ticks })
+    g.listen()
     // What is left of a wave falls with every blow: the playtester goes on as long as it does.
     let blows = g.coming * 5
     for j in g.jellies { blows += j.hp }
@@ -87,17 +126,23 @@ fn Game.step(mut g: Game) needs { std.tasks.Tasks } {
         g.k.agent.marker("wave_${i + 1}", g.nearest())
     }
     let time = ui.Score { label: "Time", value: ui.clock(g.k.ticks.to_f32() / 60.0) }
-    if g.wave == 3 { g.k.over("The garden sleeps", if g.hearts > 3 { 3 } else { 2 }, [time]) } else if g.hearts == 0 { g.k.over("The jellies win", 0, [time]) }
+    if g.finished is .Some(f) { g.k.over(f.0, f.1, [time]) } else if g.wave == 3 { g.k.over("The garden sleeps", if g.hearts > 3 { 3 } else { 2 }, [time]) } else if g.hearts == 0 { g.k.over("The jellies win", 0, [time]) }
 }
-/// One more jelly climbs out of a well.
-fn Game.hatch(mut g: Game) {
+/// One more jelly of the wave climbs out of a well, the kings last.
+fn Game.climb(mut g: Game) {
     let well = g.level.find("well_${g.k.ticks / 45 % 3 + 1}") ?? math.Vec3.ZERO
-    let king = g.coming <= WAVES[g.wave].1
-    let size: f32 = if king { 1.6 } else { 1.0 }
-    g.jellies.push(Jelly { c: kit.Chaser.new(mut g.level, well.sub(well.normalize_or_zero().scale(1.7)), 0.7 * size, 0.33 * size), king, hp: if king { 5 } else { 2 } })
+    let kind = if g.coming <= WAVES[g.wave].1 { "king" } else { "jelly" }
+    if g.kinds.get_cloned(kind) is .Some(look) { let _ = g.hatch(kind, look, well.sub(well.normalize_or_zero().scale(1.7))) }
     g.coming -= 1
     let _ = g.k.burst("slime_burst", well)
     g.k.hear_at("pop", well)
+}
+/// A creature comes into the garden. Its number.
+fn Game.hatch(mut g: Game, kind: str, look: garden.Look, at: math.Vec3) -> u32 {
+    g.count += 1
+    g.jellies.push(Jelly { who: g.count, kind: kind.clone(), look: look.clone(), c: kit.Chaser.new(mut g.level, at, 0.7 * look.size, 0.33 * look.size), hp: look.hearts })
+    g.tell(.Born { who: g.count, kind: kind.clone(), at })
+    g.count
 }
 /// The place of the nearest jelly, or the player's own.
 fn Game.nearest(g: Game) -> math.Vec3 {
@@ -113,20 +158,33 @@ fn Game.strike(mut g: Game) {
     g.k.hear("swing")
     let to = g.nearest().sub(g.hero.body.pos)
     if to.length() > 0.0 && to.length() < REACH + 1.0 { g.hero.yaw = seq.yaw_of(to) }
-    for j in mut g.jellies {
-        let (pos, to) = (j.c.body.pos, j.c.body.pos.sub(g.hero.body.pos))
+    for i in 0..g.jellies.len() {
+        let j = g.jellies[i].clone()
+        let to = j.c.body.pos.sub(g.hero.body.pos)
         if to.length() > REACH + j.c.body.d.radius || to.normalize_or_zero().dot(seq.heading(g.hero.yaw, 0.0)) < -0.2 { continue }
-        j.hp -= 1
-        j.hurt = 0.22
-        j.beat = HOP - 0.35
-        j.c.shove(to.normalize_or_zero().scale(if j.king { 3.0 } else { 7.0 }), j.hurt)
-        let _ = g.k.burst_as("slime_burst", vfx.Place { pos, tint: if j.king { math.Vec3.new(4.0, 0.4, 1.2) } else { math.Vec3.ONE } })
+        g.jellies[i].beat = HOP - 0.35
+        g.jellies[i].c.shove(to.normalize_or_zero().scale(if j.look.size > 1.3 { 3.0 } else { 7.0 }), 0.22)
         g.k.rig.shake.trauma = 0.25
-        g.k.hear_at(if j.hp > 0 { "squish" } else { "pop" }, pos)
-        if j.hp == 0 { j.c.leave(mut g.level) }
+        g.wound(i, 1)
     }
-    g.jellies = [j.clone() for j in g.jellies if j.hp > 0]
+    g.bury()
 }
+/// Takes hearts from a creature. `bury` takes those away that have none left.
+fn Game.wound(mut g: Game, i: u64, hearts: u32) {
+    let j = g.jellies[i].clone()
+    if j.hp == 0 { return }
+    j.hp -= std.num.min(j.hp, hearts)
+    j.hurt = 0.22
+    let pos = j.c.body.pos
+    let _ = g.k.burst_as("slime_burst", vfx.Place { pos, tint: if j.kind == "king" { math.Vec3.new(4.0, 0.4, 1.2) } else { j.look.tint } })
+    g.k.hear_at(if j.hp > 0 { "squish" } else { "pop" }, pos)
+    if j.hp == 0 {
+        j.c.leave(mut g.level)
+        g.tell(.Killed { who: j.who, kind: j.kind.clone(), at: pos })
+    } else { g.tell(.Hit { who: j.who, kind: j.kind.clone(), at: pos }) }
+    g.jellies[i] = j
+}
+fn Game.bury(mut g: Game) { g.jellies = [j.clone() for j in g.jellies if j.hp > 0] }
 /// One tick of a jelly: hop closer, crouch, leap, catch its breath.
 fn Game.think(mut g: Game, i: u64) {
     let j = g.jellies[i].clone()
@@ -137,24 +195,36 @@ fn Game.think(mut g: Game, i: u64) {
         if j.beat < LEAP && j.beat + kit.TICK >= LEAP { j.c.shove(to.normalize_or_zero().scale(8.0), LAND - LEAP) }
         j.beat = if j.beat < HOP { j.beat + kit.TICK } else { -1.0 }
     } else if to.length() < 2.6 && j.age > 1.0 { j.beat = 0.0 }
-    j.c.step(mut g.level, g.hero.body.pos, if j.beat < 0.0 { 2.6 * (j.age * 9.0).sin().abs() + 0.4 } else { 0.0 })
-    if j.beat > LEAP && j.beat < LAND && g.safe < 0.0 && g.hearts > 0 && to.length() < 0.35 + j.c.body.d.radius * 2.2 {
-        g.hearts -= 1
+    j.c.step(mut g.level, g.hero.body.pos, if j.beat < 0.0 { j.look.speed * (j.age * 9.0).sin().abs() + 0.4 } else { 0.0 })
+    if !j.look.harmless && j.beat > LEAP && j.beat < LAND && g.safe < 0.0 && g.hearts > 0 && to.length() < 0.35 + j.c.body.d.radius * 2.2 {
+        if !g.calm { g.hearts -= 1 }
         g.safe = 1.2
         g.k.hear("hurt")
         g.k.rig.shake.trauma = 0.6
+        g.tell(.Hurt { hearts: g.hearts })
+    }
+    if j.look.seconds > 0.0 && j.age > j.look.seconds {
+        j.hp = 0
+        j.c.leave(mut g.level)
     }
     g.jellies[i] = j
 }
 /// Jellies squash and stretch; the sword follows the hand, a trail of light follows the sword.
 fn Game.cast(mut g: Game) {
     let alpha = g.k.alpha()
-    for j in g.jellies { if g.level.model(if j.king { "king.txt" } else { "slime.txt" }) is .Some(m) {
+    for j in g.jellies { if g.level.model(j.look.model) is .Some(m) {
         let hop = (j.age * 9.0).sin().abs()
         let (tall, up): (f32, f32) = if j.beat < 0.0 { (0.86 + hop * 0.26, hop * 0.22) } else if j.beat < LEAP { (0.62, 0.0) } else if j.beat < LAND { (1.18, ((j.beat - LEAP) / (LAND - LEAP) * std.f32.PI).sin() * 0.8) } else { (0.85 + (j.beat * 18.0).sin() * 0.12, 0.0) }
         let size = j.c.body.d.radius * 3.0 * (j.age * 3.0).min(1.0)
         let at = kit.squash(j.c.at(alpha).add(math.Vec3.new(0.0, up, 0.0)), j.c.yaw, size, tall)
-        g.k.batch.push_tinted(m, at, if j.hurt > 0.0 { math.Vec4.new(3.0, 3.0, 3.0, 1.0) } else { math.Vec4.splat(1.0) })
+        g.k.batch.push_tinted(m, at, if j.hurt > 0.0 { math.Vec4.new(3.0, 3.0, 3.0, 1.0) } else { math.Vec4.new(j.look.tint.x, j.look.tint.y, j.look.tint.z, 1.0) })
+    } }
+    for t in g.things { if g.level.model(t.t.model) is .Some(m) {
+        let time = g.k.ticks.to_f32() / 60.0 + t.who.to_f32()
+        let at = t.t.at.add(math.Vec3.new(0.0, if t.t.floats { 0.25 + (time * 2.0).sin() * 0.12 } else { 0.0 }, 0.0))
+        g.k.batch.push(m, math.Mat4.from_scale_rotation_translation(math.Vec3.splat(t.t.size), math.Quat.from_rotation_y(if t.t.floats { time } else { 0.0 }), at))
+        let glow = t.t.glow
+        if glow.length() > 0.0 { g.k.light(gfx.Light { pos: at.add(math.Vec3.new(0.0, 0.6, 0.0)), color: glow, range: 5.0, shadow: false }) }
     } }
     if g.level.model("sword.txt") is .Some(m) { g.k.batch.push(m, g.hero.grip(alpha)) }
     let t = (g.hero.acting() - 0.05) / 0.2
@@ -166,7 +236,16 @@ fn Game.cast(mut g: Game) {
 
 pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     if !g.k.begin() { return }
-    if g.level.follow(mut g.k) { g.restart() }
+    g.mods()
+    // Other grafts bring other files: open the garden again with them.
+    if g.shelf.tick(mut g.grafts) {
+        g.k.unlearn()
+        g.jellies = []
+        let (level, hero) = stage(mut g.k)
+        g.level = level
+        g.hero = hero
+    }
+    if g.shelf.busy() { g.k.loading() } else if g.level.follow(mut g.k) { g.restart() }
     if g.level.ready { while g.k.tick() { g.step() } }
     g.hero.film(mut g.k, g.level.world)
     if !g.k.drawing() { return }
@@ -175,7 +254,7 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     g.cast()
     if g.k.playing() {
         g.k.hearts(g.hearts, HEARTS)
-        g.k.caption("Wave ${std.num.min(g.wave + 1, 3)} of 3")
+        g.k.caption(if g.k.ticks < g.said_until { g.said.clone() } else if !g.banner.is_empty() { g.banner.clone() } else { "Wave ${std.num.min(g.wave + 1, 3)} of 3" })
     }
     g.k.show()
 }
