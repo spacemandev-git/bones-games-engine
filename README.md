@@ -174,6 +174,13 @@ Each name links to a README with the API by example, and with measured costs and
 - **[logic](engine/logic/README.md)**: game state that can be saved, compared and replayed; input actions with rebinding; guards that see and hear; quests, dialogue, timers.
 - **[nav](engine/nav/README.md)**: paths over ground, jumps, ladders and doors; crowds and formations; flyers, swimmers and cars.
 
+### Grafts: mods for your game
+- **[graft](engine/graft/README.md)**: players add grafts, which are mods, to a finished game: new looks, creatures, rules, whole new ways to play. Written in Blood, the whole language, and run in a closed box
+  ([wasm](engine/wasm/README.md)) that can do only what the game offers, natively and in browsers with the same results. `tools/bones graft new my_first start_top` makes one;
+  [the first takes ten minutes](docs/GRAFTS.md#your-first-graft-in-ten-minutes).
+
+[![A garden game with three grafts: snow, a wolf, a hunt for moon drops, and the menu page that switches them](docs/grafts.webp)](docs/GRAFTS.md)
+
 ### Effects and fluids
 - **[vfx](engine/vfx/README.md)**: particle effects from words (“blue ice explosion with lingering mist”), simulated on the GPU, with tools to refine them and to match a reference picture.
 - **[fluid](engine/fluid/README.md)**: water, honey, mud, lava, sand and snow to pour; smoke and fire; fur.
@@ -250,7 +257,7 @@ From start to finish: [docs/AGENTS_GUIDE.md](docs/AGENTS_GUIDE.md). Rules of thi
 | macOS, Apple silicon | Works. Most of the engine was made on it, and the numbers below are from it. |
 | Browser: Chromium | Works, through WebGPU. Up to four threads where the page may share memory, else one. |
 | Linux, x86-64 and arm64 | Native: every demo runs on an NVIDIA GB10 (arm64) through Vulkan, most were also run on an RTX 5090 (x86-64). Tried without a window so far. Most run in Chromium there too: [docs/LINUX.md](docs/LINUX.md). |
-| Windows, x86-64 | New: tried on one PC, with an RTX 5080 and Windows 10, through Vulkan. Games are built for it on Linux; there is no Bones to install there yet: [docs/WINDOWS.md](docs/WINDOWS.md). |
+| Windows, x86-64 | New: tried on one PC, with an RTX 5080 and Windows 10, through Vulkan; Windows 11 has not been tried. Games are built for it on Linux; there is no Bones to install there yet: [docs/WINDOWS.md](docs/WINDOWS.md). |
 | Browser: Safari's engine | The eight demos of the web site ran in WebKit on macOS 27 (M4 Max) without a GPU error; Safari itself has not been tried. It compiles shaders one at a time, so the first start of a demo can take a minute. |
 | Firefox, phones | No demo has run live there yet. |
 | Consoles | No. |
@@ -283,13 +290,14 @@ One Apple M4 with 10 cores, 1920 × 1080 unless a line says otherwise, **while m
 - Generated people are stylised, not realistic. Their voices are babble with the melody of the sentence, not words.
 - The `describe` functions know a fixed set of words and skip the others, and say so.
 - The first start of a game on a busy Mac can wait a minute or more while the system compiles shaders. The tools say what they wait for; later starts take seconds.
+- Grafts (mods) run about 25 times slower than the game itself, and their closed box has had no outside audit.
 - The language and the engine are young, and names still change.
 
 The package READMEs name further limits.
 
 ## Packages
 
-43 packages under `engine/`. Most depend only on the foundation ones and take plain data from the others. `stage`, `cast`, `kit` and `theatre` are built from several.
+47 packages under `engine/`. Most depend only on the foundation ones and take plain data from the others. `stage`, `cast`, `kit` and `theatre` are built from several.
 
 | Group | Packages |
 | --- | --- |
@@ -297,7 +305,7 @@ The package READMEs name further limits.
 | Look | `sky` `gi` `rays` `mat` `vgeo` `vfx` |
 | World | `globe` `stage` `terrain` `foliage` `town` `plans` `floorplan` `city` `water` `scene` |
 | Motion | `phys` `vehicle` `cloth` `fluid` `anim` `cast` |
-| Play | `kit` `logic` `nav` `net` `ws` `realm` |
+| Play | `kit` `logic` `nav` `net` `ws` `realm` `organ` `graft` `nerve` `wasm` |
 | Senses | `mixer` `ui` `sprite` `seq` `theatre` |
 | Making | `model` `asset` `gltf` `agent` `hotload` |
 

@@ -13,11 +13,12 @@ test "who was thrown out stays out, and cannot close the room for the others" {
     // The same connection with a new token.
     let again = Room.join(desc("nobody you know"), "ABC-234", 77, p.now)
     p.rooms[2] = again
-    p.run(60)
+    p.run(110)
     assert p.rooms[2].state == .Closed && p.said("2 closed The host removed you from the room.") && p.rooms[0].present() == 2
     // A word in the host's name, with the key everybody has.
     let w = note(LETTER_REFUSED)
     w.text("The host removed you from the room.")
+    w.flag(false)
     let key = p.rooms[2].key
     let (host, ann) = (p.rooms[0].me, p.rooms[1].me)
     p.rooms[1].receive(p.now, 3, letter(key, host, ann, w.finish()))
@@ -54,7 +55,7 @@ test "a locked room lets nobody new in, and who was there back in" {
     p.off[2] = true
     p.enter(desc("new"))
     p.enter(RoomDesc { token: 99, ..desc("ann") })
-    p.run(60)
+    p.run(110)
     assert p.said("3 closed The host lets nobody new in.") && p.rooms[4].state == .Lobby && p.rooms[0].present() == 3
 }
 test "open: any player can take the room from the machine that decides" {
@@ -89,7 +90,7 @@ test "the lock outlives its host, in the same frame too, and a new host's game c
             p.run(20)
         }
         p.enter(RoomDesc { token: 99, ..desc("late") })
-        p.run(60)
+        p.run(130)
         assert p.said("3 closed The host lets nobody new in.") == !quick
         p.rooms[0].kick(p.rooms[2].me)
         p.rooms[0].locked = true
@@ -100,12 +101,12 @@ test "the lock outlives its host, in the same frame too, and a new host's game c
         assert p.rooms[1].is_host() && p.rooms[1].locked && p.said("1 hosts")
         // Through a relay: a new connection and a new token.
         p.enter(desc("same one"))
-        p.run(60)
+        p.run(130)
         assert p.said("4 closed The host lets nobody new in.") && !p.said("1 +same one")
         // What a game does at `.Hosting`, or later, counts.
         p.rooms[1].locked = false
         p.enter(desc("friend"))
-        p.run(60)
+        p.run(130)
         assert p.said("1 +friend") && !p.rooms[5].locked
         if quick { assert !p.rooms[3].locked }
     }
@@ -261,7 +262,7 @@ test "many greetings from one player do not keep the others at the door" {
     for k in 0..600u32 {
         for j in 0..4u32 {
             let id = 5000 + k * 4 + j
-            let said = letter(key, id, 0, hello(key, id, person_of(id.to_u64(), key), 1, true, "x"))
+            let said = letter(key, id, 0, hello(key, id, person_of(id.to_u64(), key), 1, true, "x", []))
             p.rooms[0].receive(p.now, 50, said)
         }
         p.run(1)
@@ -366,6 +367,89 @@ test "open: a player who tells each of the others something else splits the matc
     }
     assert rolls[0].confirmed > 300 && rolls[1].confirmed > 300
     assert peers[1].differs is .Some(_) && peers[2].differs is .None
+}
+/// What a player says who poses as the host: that these grafts are needed. `hash` stands before the list, `count` of them.
+fn Party.pose_as(mut p: Party, at: u64, x: Extra, hash: u64, count: u64) {
+    let w = note(LETTER_REFUSED)
+    w.text("The host plays with other grafts. You lack ghost_wolf.")
+    w.flag(true)
+    w.put(hash, 64)
+    w.put(count, 8)
+    w.text(x.name)
+    w.text(x.print)
+    w.put(x.size.to_u64(), 32)
+    p.rooms[at].receive(p.now, 2, letter(p.rooms[1].key, p.rooms[1].me, p.rooms[at].me, w.finish()))
+}
+fn Party.pose(mut p: Party, at: u64, print: str) {
+    let x = Extra { name: "ghost_wolf", print: print.repeat(16), size: 5 }
+    p.pose_as(at, x, hash_of([x.clone()]), 1)
+}
+test "the number of the host's grafts before a list of others deceives nobody" {
+    let wolf = Extra { name: "ghost_wolf", print: "11".repeat(32), size: 300000 }
+    let truth = hash_of([wolf.clone()])
+    // Another print, another size (no part of the number), and a count that says the list is not whole.
+    for (print, size, count) in [("66".repeat(16), 300000u32, 1u64), ("11".repeat(16), 5, 1), ("66".repeat(16), 300000, 13)] {
+        let p = party(2, Weather { latency: 20 }, 3)
+        p.rooms[0].desc.extras = [wolf.clone()]
+        p.rooms[1].desc.extras = [wolf.clone()]
+        p.run(60)
+        p.enter(desc("ann"))
+        p.pose_as(2, Extra { name: "ghost_wolf", print: print.clone(), size }, truth, count)
+        p.run(110)
+        assert p.rooms[2].state == .Closed
+        for w in p.rooms[2].wanted { assert w.print == "11".repeat(16) && w.size == 300000 }
+    }
+}
+test "a player who poses as the host hands nobody their own grafts" {
+    let p = party(2, Weather { latency: 20 }, 3)
+    let wolf = Extra { name: "ghost_wolf", print: "11".repeat(32), size: 300000 }
+    p.rooms[0].desc.extras = [wolf.clone()]
+    p.rooms[1].desc.extras = [wolf.clone()]
+    p.run(60)
+    // Under the name of the host's graft, and before the host itself can answer.
+    p.enter(desc("ann"))
+    p.pose(2, "66")
+    p.run(110)
+    assert p.rooms[2].state == .Closed && p.rooms[2].wanted.is_empty()
+    assert p.log.any { l => l.starts_with("2 closed Two in this room say that they are its host") }
+    // Nor can they make the guest forget what the host said, by sending them to knock again.
+    p.enter(desc("eve"))
+    p.pose(3, "66")
+    let heard = p.rooms[3].nos.len()
+    p.rooms[3].knock_anew()
+    assert heard == 1 && p.rooms[3].nos.len() == 1
+    p.run(110)
+    assert p.rooms[3].state == .Closed && p.rooms[3].wanted.is_empty()
+    // Whom the host lets in is in, whatever others say.
+    p.enter(RoomDesc { extras: [wolf.clone()], ..desc("bob") })
+    p.pose(4, "66")
+    p.run(110)
+    assert p.rooms[4].state == .Lobby && p.rooms[4].wanted.is_empty()
+}
+test "a guest gets each file from the host once" {
+    let now: u64 = 1000
+    let a = Files.lend(desc("host"), "abc234", [Vec.filled(100000, 7u8)], 5, now)
+    let b = Files.fetch(desc("guest"), "abc234", [Extra { name: "x", print: "", size: 100000 }], 6, now)
+    let (sent, times) = (0u64, 0u32)
+    for _ in 0..3000 {
+        now += 16
+        a.room.update(now)
+        a.step()
+        b.room.update(now)
+        b.step()
+        if b.done() {
+            times += 1
+            b.got = []
+        }
+        a.room.flush(now)
+        b.room.flush(now)
+        for k in std.mem.take(mut a.room.out) {
+            sent += k.data.len()
+            b.room.receive(now, 1, k.data)
+        }
+        for k in std.mem.take(mut b.room.out) { a.room.receive(now, 2, k.data) }
+    }
+    assert times == 1 && sent < 300000
 }
 test "a guest who stalls in the door for longer than the timeout still gets in" {
     // Loading, or one very long frame: the host has met them, they have not read who is in the room, and then nothing for a while.
