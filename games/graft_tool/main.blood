@@ -102,15 +102,10 @@ fn build(name: str, dev: bool) -> (graft.Parcel, str) needs { std.sys.Fs, std.sy
             let new = toml.set_value(text("$dir/graft.toml")?, "asks", list) catch { _ => fail Stop { why: "$dir/graft.toml: write a line asks = [] first" } }
             write("$dir/graft.toml", new)?
         }
-        let wasm = "build/grafts/${m.name}.wasm"
-        write(wasm, [])?
-        let words: Vec<str> = ["/usr/bin/env", "BLOOD_CPU=-mno-simd128", "BLOOD_WASM_LD=tools/wasm-ld-graft.sh", "tools/blood", "build", m.name.clone(), "--target", "wasm32-unknown-unknown", "--emit", "cdylib", "--symbols", "-o", wasm.clone()]
-        words.push("--opt")
-        words.push(if dev { "0" } else { "s" })
-        let (good, said) = run(words)?
-        if !good { return stop(said)? }
-        files.push(graft.File { name: "code.wasm", data: read(wasm)? })
-        let _ = try std.sys.Fs.remove(wasm)
+        match compile(m.name, dir, dev)? {
+            .Ok(code) => files.push(graft.File { name: "code.wasm", data: code })
+            .Err(said) => return stop(said)?
+        }
     }
     files.push(graft.File { name: "graft.toml", data: read("$dir/graft.toml")? })
     let p = graft.Parcel.of(files, dir) catch { e => fail Stop { why: e.message.clone() } }
@@ -147,17 +142,20 @@ fn list(at: str) needs { std.sys.Fs, std.sys.Stdio } fails { Stop } {
     if found.is_empty() { say("no packed grafts there") }
     if at.is_empty() { say("sources: ${std.text.join([n.0.clone() for n in names("grafts") if n.1], ", ")}") }
 }
-fn play(name: str, frames: u64) -> (bool, str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Stop } {
+/// `blind`: draws nothing, for a machine without a graphics card.
+fn play(name: str, frames: u64, blind: bool) -> (bool, str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Stop } {
     let (p, to) = build(name, frames > 0)?
     let game = p.about.game.clone()
     let (api, _) = api_of(game)?
     let (_, here) = run(["pwd"])?
     let words: Vec<str> = ["/usr/bin/env", "BONES_GRAFTS=${here.trim()}/$to"]
     if frames > 0 && there("$api/test.txt") { words.push("BONES_SCRIPT=${here.trim()}/$api/test.txt") }
-    let how: Vec<str> = if frames > 0 { ["tools/shot.sh", game, "build/grafts/$name.png", "$frames", "640x360"] } else { ["tools/play.sh", game] }
+    let how: Vec<str> = if blind { ["BONES_HEADLESS=1", "BONES_DRAW=0", "BONES_FRAMES=$frames", "BONES_ASSETS=games/$game/assets", "build/$game"] } else if frames > 0 { ["tools/shot.sh", game, "build/grafts/$name.png", "$frames", "640x360"] } else { ["tools/play.sh", game] }
     words.append_cloned(how)
     run(words)?
 }
+/// What a game says that finds no graphics card, see engine/rhi.
+fn no_card(said: str) -> bool { said.contains("needs a graphics driver") || said.contains("found no graphics card") }
 fn try_out(name: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Stop } {
     let dir = home(name)?
     let good = true
@@ -166,7 +164,14 @@ fn try_out(name: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Stdio
         say(said.trim())
         good = fine
     } }
-    let (ended, said) = play(name, 1200)?
+    let (ended, said) = play(name, 1200, false)?
+    let blind = !ended && no_card(said)
+    if blind {
+        say("This machine has no graphics card, so the game is played without drawing.")
+        let again = play(name, 1200, true)?
+        ended = again.0
+        said = again.1
+    }
     let lines = [l.clone() for l in said.lines() if l.starts_with("[graft] ")]
     for l in lines { say(l) }
     if !ended {
@@ -175,7 +180,7 @@ fn try_out(name: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Stdio
         return false
     }
     for l in lines { if l.contains("rejected") || l.contains("left out") { return false } }
-    say("$name lived through 20 seconds of the game; the last of it: build/grafts/$name.png${if good { "" } else { ", but its own tests fail" }}")
+    say("$name lived through 20 seconds of the game${if blind { ", which drew nothing" } else { "; the last of it: build/grafts/$name.png" }}${if good { "" } else { ", but its own tests fail" }}")
     good
 }
 fn work(a: Vec<str>) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Stop } {
@@ -207,7 +212,7 @@ fn work(a: Vec<str>) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Stdio 
         "test" => return try_out(what)?
         "play" => {
             say("playing; edit the graft and run bones graft build $what in another window: the game takes it at once")
-            let (good, said) = play(what, 0)?
+            let (good, said) = play(what, 0, false)?
             say(said.trim())
             return good
         }
@@ -238,4 +243,10 @@ pub fn main() -> u8 {
         } }
         if good { 0 } else { 1 }
     }
+}
+
+test "a machine without a graphics card is not the fault of a graft" {
+    assert no_card("[bones] This game needs a graphics driver with Vulkan, and none was found.")
+    assert no_card("[bones] This game found no graphics card it can use. A newer graphics driver may help.")
+    assert !no_card("blood trap: index out of range")
 }

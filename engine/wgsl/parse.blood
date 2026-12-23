@@ -1,0 +1,375 @@
+namespace wgsl
+
+@derive(Copy, Eq) enum Kind {
+    // Expressions. `text` is the name, the number or the sign.
+    Num, Name, Unary, Binary, Index, Member, Call
+    // Statements.
+    Let, Var, Const, Set, Step, If, For, While, Loop, Switch, Case, Return, Break, Continue, Discard, Do, Block, Nothing
+}
+/// One piece of the program. `kids` are other pieces; `kind` of a declaration's type is in `ty`, as normal text such as `vec2f` or `array<Item,4>`.
+struct Node { kind: Kind, text: str = "", ty: str = "", kids: Vec<u32> = [], line: u32 = 0 }
+/// A field, a parameter or what a function gives, with the attributes that matter.
+struct Field { name: str, ty: str, builtin: str = "", location: i32 = -1, flat: bool = false, centroid: bool = false, invariant: bool = false, line: u32 = 0, size: u32 = 0 }
+struct Record { name: str, fields: Vec<Field> }
+struct Func { name: str, params: Vec<Field>, gives: Field, body: u32, stage: str = "", line: u32 }
+/// A variable of the module: `space` is uniform, storage, private, handle (textures and samplers) or const.
+struct Global { name: str, ty: str, space: str, access: str = "", group: u32 = 0, binding: u32 = 0, init: Option<u32> = Option.None, line: u32 = 0 }
+struct Program { nodes: Vec<Node>, records: Vec<Record>, funcs: Vec<Func>, globals: Vec<Global>, aliases: Vec<(str, str)> }
+
+struct Attrs { group: u32 = 0, binding: u32 = 0, location: i32 = -1, builtin: str = "", flat: bool = false, centroid: bool = false, invariant: bool = false, stage: str = "", size: u32 = 0 }
+struct Parser { src: str, t: Vec<Token>, at: u64, p: Program, deep: u32 = 0 }
+/// Brackets in brackets that are followed; more is no shader anybody wrote.
+const DEEPEST: u32 = 200
+
+fn parse(src: str) -> Program fails { Refused } {
+    let q = Parser { src: src.clone(), t: cut(src)?, at: 0, p: Program { nodes: [], records: [], funcs: [], globals: [], aliases: [] } }
+    while !q.over() { q.top()? }
+    q.p
+}
+fn Parser.enter(mut q: Parser) fails { Refused } {
+    q.deep += 1
+    if q.deep > DEEPEST { fail q.wrong("this is nested too deep") }
+}
+fn Parser.over(q: Parser) -> bool { q.at >= q.t.len() - 1 }
+fn Parser.line(q: Parser) -> u32 { q.t[std.num.min(q.at, q.t.len() - 1)].line }
+fn Parser.text(q: Parser, i: u64) -> str {
+    let t = q.t[std.num.min(i, q.t.len() - 1)]
+    q.src[t.from.to_u64()..t.to.to_u64()]
+}
+fn Parser.see(q: Parser, s: str) -> bool { q.text(q.at) == s }
+fn Parser.wrong(q: Parser, why: str) -> Refused { refuse(q.line(), why) }
+/// Takes this word or sign if it is next.
+fn Parser.take(mut q: Parser, s: str) -> bool {
+    if q.over() || q.text(q.at) != s { return false }
+    q.at += 1
+    true
+}
+fn Parser.want(mut q: Parser, s: str) fails { Refused } { if !q.take(s) { fail q.wrong("expected `$s`, found `${q.text(q.at)}`") } }
+fn Parser.word(mut q: Parser) -> str fails { Refused } {
+    if q.t[q.at].kind != .Word { fail q.wrong("expected a name, found `${q.text(q.at)}`") }
+    q.at += 1
+    q.text(q.at - 1).clone()
+}
+fn Parser.add(mut q: Parser, move n: Node) -> u32 {
+    q.p.nodes.push(n)
+    (q.p.nodes.len() - 1).to_u32()
+}
+/// Whether the sign at `i` touches the one after it: `>` `>` is then a shift.
+fn Parser.touching(q: Parser, i: u64) -> bool { i + 1 < q.t.len() && q.t[i].to == q.t[i + 1].from }
+
+fn Parser.number(mut q: Parser) -> u32 fails { Refused } {
+    if q.t[q.at].kind != .Num { fail q.wrong("expected a number, found `${q.text(q.at)}`") }
+    let s = q.text(q.at).clone()
+    q.at += 1
+    if s.ends_with("u") || s.ends_with("i") { s = s[0..s.len() - 1].clone() }
+    (std.num.parse_u64(s) catch { _ => fail q.wrong("expected a whole number, found `$s`") }).to_u32()
+}
+fn Parser.attrs(mut q: Parser) -> Attrs fails { Refused } {
+    let a = Attrs {}
+    while q.take("@") {
+        let line = q.line()
+        let name = q.word()?
+        if name == "group" || name == "binding" || name == "location" || name == "align" || name == "size" {
+            q.want("(")?
+            let n = q.number()?
+            q.want(")")?
+            if name == "group" { a.group = n } else if name == "binding" { a.binding = n } else if name == "location" { a.location = std.num.min(n, 99).to_i32() } else { fail refuse(line, "@$name is not translated") }
+        } else if name == "builtin" {
+            q.want("(")?
+            a.builtin = q.word()?
+            q.want(")")?
+        } else if name == "interpolate" {
+            q.want("(")?
+            loop {
+                let how = q.word()?
+                if how == "flat" { a.flat = true } else if how == "centroid" { a.centroid = true } else if how != "perspective" && how != "center" && how != "first" && how != "either" { fail refuse(line, "@interpolate($how) does not exist in WebGL2") }
+                if !q.take(",") { break }
+            }
+            q.want(")")?
+        } else if name == "vertex" || name == "fragment" || name == "compute" { a.stage = name } else if name == "invariant" { a.invariant = true } else if name == "workgroup_size" {
+            q.want("(")?
+            while !q.take(")") {
+                if q.over() { fail q.wrong("`)` is missing") }
+                q.at += 1
+            }
+        } else { fail refuse(line, "@$name is not known") }
+    }
+    a
+}
+/// A type as normal text: `vec2<f32>` becomes `vec2f`, everything else keeps its brackets without spaces.
+fn Parser.type_of(mut q: Parser) -> str fails { Refused } {
+    let name = q.word()?
+    if !q.take("<") { return name }
+    q.enter()?
+    let parts: Vec<str> = []
+    loop {
+        if q.t[q.at].kind == .Num || (name == "array" && parts.len() == 1) { parts.push(q.count()?) } else { parts.push(q.type_of()?) }
+        if !q.take(",") { break }
+        if q.see(">") { break }
+    }
+    q.want(">")?
+    q.deep -= 1
+    let short = if parts.len() == 1 { match parts[0] { "f32" => "f", "u32" => "u", "i32" => "i", "bool" => "b", _ => "" } } else { "" }
+    if (name.starts_with("vec") || name.starts_with("mat")) && short != "" { return "$name$short" }
+    "$name<${std.text.join(parts, ",")}>"
+}
+/// The length of an array type: a number, or a constant by name.
+fn Parser.count(mut q: Parser) -> str fails { Refused } {
+    if q.t[q.at].kind == .Num { return "${q.number()?}" }
+    q.word()?
+}
+
+fn Parser.top(mut q: Parser) fails { Refused } {
+    if q.take(";") { return }
+    let line = q.line()
+    if q.see("enable") || q.see("requires") || q.see("diagnostic") { fail q.wrong("`${q.text(q.at)}` is not translated") }
+    let a = q.attrs()?
+    if q.take("struct") {
+        let name = q.word()?
+        q.want("{")?
+        let fields: Vec<Field> = []
+        while !q.take("}") {
+            fields.push(q.field()?)
+            if !q.take(",") { let _ = q.take(";") }
+        }
+        q.p.records.push(Record { name, fields })
+        return
+    }
+    if q.take("alias") {
+        let name = q.word()?
+        q.want("=")?
+        let to = q.type_of()?
+        q.p.aliases.push((name, to))
+        q.want(";")?
+        return
+    }
+    if q.take("const") || q.take("override") {
+        let name = q.word()?
+        let ty = if q.take(":") { q.type_of()? } else { "" }
+        q.want("=")?
+        let init = q.expr()?
+        q.want(";")?
+        q.p.globals.push(Global { name, ty, space: "const", init: .Some(init), line })
+        return
+    }
+    if q.take("var") {
+        let g = Global { name: "", ty: "", space: "handle", group: a.group, binding: a.binding, line }
+        if q.take("<") {
+            g.space = q.word()?
+            if q.take(",") { g.access = q.word()? }
+            q.want(">")?
+        }
+        g.name = q.word()?
+        q.want(":")?
+        g.ty = q.type_of()?
+        if q.take("=") { g.init = .Some(q.expr()?) }
+        q.want(";")?
+        q.p.globals.push(g)
+        return
+    }
+    if q.take("fn") {
+        let name = q.word()?
+        q.want("(")?
+        let params: Vec<Field> = []
+        while !q.take(")") {
+            params.push(q.field()?)
+            let _ = q.take(",")
+        }
+        let gives = Field { name: "", ty: "" }
+        if q.take("->") {
+            let b = q.attrs()?
+            gives = Field { name: "", ty: q.type_of()?, builtin: b.builtin, location: b.location, flat: b.flat, centroid: b.centroid, invariant: b.invariant, line }
+        }
+        let body = q.block()?
+        q.p.funcs.push(Func { name, params, gives, body, stage: a.stage, line })
+        return
+    }
+    fail q.wrong("`${q.text(q.at)}` does not begin anything known")
+}
+fn Parser.field(mut q: Parser) -> Field fails { Refused } {
+    let a = q.attrs()?
+    let line = q.line()
+    let name = q.word()?
+    q.want(":")?
+    Field { name, ty: q.type_of()?, builtin: a.builtin, location: a.location, flat: a.flat, centroid: a.centroid, invariant: a.invariant, line }
+}
+
+fn Parser.block(mut q: Parser) -> u32 fails { Refused } {
+    let line = q.line()
+    q.want("{")?
+    let kids: Vec<u32> = []
+    while !q.take("}") {
+        if q.over() { fail q.wrong("a block does not end") }
+        if q.take(";") { continue }
+        kids.push(q.statement()?)
+    }
+    q.add(Node { kind: .Block, kids, line })
+}
+fn Parser.statement(mut q: Parser) -> u32 fails { Refused } {
+    let line = q.line()
+    q.enter()?
+    let n = q.statement_of(line)?
+    q.deep -= 1
+    n
+}
+fn Parser.statement_of(mut q: Parser, line: u32) -> u32 fails { Refused } {
+    if q.see("{") { return q.block()? }
+    if q.take("if") {
+        let cond = q.expr()?
+        let kids: Vec<u32> = [cond, q.block()?]
+        if q.take("else") { kids.push(if q.see("if") { q.statement()? } else { q.block()? }) }
+        return q.add(Node { kind: .If, kids, line })
+    }
+    if q.take("for") {
+        q.want("(")?
+        let first = if q.see(";") { q.add(Node { kind: .Nothing, line }) } else { q.simple()? }
+        q.want(";")?
+        let cond = if q.see(";") { q.add(Node { kind: .Nothing, line }) } else { q.expr()? }
+        q.want(";")?
+        let after = if q.see(")") { q.add(Node { kind: .Nothing, line }) } else { q.simple()? }
+        q.want(")")?
+        let body = q.block()?
+        return q.add(Node { kind: .For, kids: [first, cond, after, body], line })
+    }
+    if q.take("while") {
+        let cond = q.expr()?
+        let body = q.block()?
+        return q.add(Node { kind: .While, kids: [cond, body], line })
+    }
+    if q.take("loop") {
+        let body = q.block()?
+        return q.add(Node { kind: .Loop, kids: [body], line })
+    }
+    if q.take("switch") {
+        let list: Vec<u32> = [q.expr()?]
+        q.want("{")?
+        while !q.take("}") {
+            let at = q.line()
+            let labels: Vec<u32> = []
+            let text = ""
+            if q.take("default") { text = "default" } else {
+                q.want("case")?
+                loop {
+                    if q.take("default") { text = "default" } else { labels.push(q.expr()?) }
+                    if !q.take(",") || q.see("{") || q.see(":") { break }
+                }
+            }
+            let _ = q.take(":")
+            labels.push(q.block()?)
+            list.push(q.add(Node { kind: .Case, text, kids: labels, line: at }))
+        }
+        return q.add(Node { kind: .Switch, kids: list, line })
+    }
+    if q.see("continuing") { fail q.wrong("`continuing` is not translated") }
+    let n = if q.take("return") {
+        let kids: Vec<u32> = []
+        if !q.see(";") { kids.push(q.expr()?) }
+        q.add(Node { kind: .Return, kids, line })
+    } else if q.take("break") {
+        if q.see("if") { fail q.wrong("`break if` is not translated") }
+        q.add(Node { kind: .Break, line })
+    } else if q.take("continue") { q.add(Node { kind: .Continue, line }) } else if q.take("discard") { q.add(Node { kind: .Discard, line }) } else { q.simple()? }
+    q.want(";")?
+    n
+}
+const SETS: [str; 9] = ["=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^="]
+/// A declaration, an assignment, a step or a call: what may also stand in the head of a `for`.
+fn Parser.simple(mut q: Parser) -> u32 fails { Refused } {
+    let line = q.line()
+    let kind: Option<Kind> = if q.take("let") { .Some(.Let) } else if q.take("var") { .Some(.Var) } else if q.take("const") { .Some(.Const) } else { .None }
+    if kind is .Some(k) {
+        if q.take("<") {
+            q.want("function")?
+            q.want(">")?
+        }
+        let name = q.word()?
+        let ty = if q.take(":") { q.type_of()? } else { "" }
+        let kids: Vec<u32> = []
+        if q.take("=") { kids.push(q.expr()?) }
+        return q.add(Node { kind: k, text: name, ty, kids, line })
+    }
+    let left = q.unary()?
+    for s in SETS { if q.take(s) {
+        let right = q.expr()?
+        return q.add(Node { kind: .Set, text: s.clone(), kids: [left, right], line })
+    } }
+    if q.see("<<=") || (q.see(">") && q.touching(q.at)) { fail q.wrong("`<<=` and `>>=` are not translated: write them out") }
+    if q.take("++") { return q.add(Node { kind: .Step, text: "++", kids: [left], line }) }
+    if q.take("--") { return q.add(Node { kind: .Step, text: "--", kids: [left], line }) }
+    q.add(Node { kind: .Do, kids: [left], line })
+}
+
+/// How strongly a sign between two values binds; 0 for none.
+fn Parser.sign(q: Parser) -> (str, u32, u64) {
+    let s = q.text(q.at)
+    if s == ">" && q.t[q.at].kind == .Sign {
+        if q.touching(q.at) {
+            if q.text(q.at + 1) == ">" { return (">>", 9, 2) }
+            if q.text(q.at + 1) == "=" || q.text(q.at + 1) == "==" { return (">=", 7, 2) }
+        }
+        return (">", 7, 1)
+    }
+    let k: u32 = match s { "||" => 1, "&&" => 2, "|" => 3, "^" => 4, "&" => 5, "==" => 6, "!=" => 6, "<" => 7, "<=" => 7, "<<" => 9, "+" => 10, "-" => 10, "*" => 11, "/" => 11, "%" => 11, _ => 0 }
+    (s.clone(), k, 1)
+}
+fn Parser.expr(mut q: Parser) -> u32 fails { Refused } { q.over_of(1)? }
+fn Parser.over_of(mut q: Parser, least: u32) -> u32 fails { Refused } {
+    let left = q.unary()?
+    loop {
+        let (s, k, n) = q.sign()
+        if k == 0 || k < least { return left }
+        let line = q.line()
+        q.at += n
+        let right = q.over_of(k + 1)?
+        left = q.add(Node { kind: .Binary, text: s, kids: [left, right], line })
+    }
+}
+fn Parser.unary(mut q: Parser) -> u32 fails { Refused } {
+    let line = q.line()
+    q.enter()?
+    let n = q.unary_of(line)?
+    q.deep -= 1
+    n
+}
+fn Parser.unary_of(mut q: Parser, line: u32) -> u32 fails { Refused } {
+    for s in ["-", "!", "~", "*", "&"] { if q.take(s) {
+        if s == "*" || s == "&" { fail refuse(line, "pointers are not translated") }
+        let of = q.unary()?
+        return q.add(Node { kind: .Unary, text: s.clone(), kids: [of], line })
+    } }
+    let e = q.primary()?
+    loop {
+        let line = q.line()
+        if q.take("[") {
+            let i = q.expr()?
+            q.want("]")?
+            e = q.add(Node { kind: .Index, kids: [e, i], line })
+        } else if q.take(".") {
+            let name = q.word()?
+            e = q.add(Node { kind: .Member, text: name, kids: [e], line })
+        } else { return e }
+    }
+}
+/// Names after which `<` opens a list of types.
+fn templated(s: str) -> bool { s == "array" || s == "bitcast" || s == "vec2" || s == "vec3" || s == "vec4" || (s.starts_with("mat") && s.len() == 6 && s.byte(4) == 120) }
+fn Parser.primary(mut q: Parser) -> u32 fails { Refused } {
+    let line = q.line()
+    if q.take("(") {
+        let e = q.expr()?
+        q.want(")")?
+        return e
+    }
+    if q.t[q.at].kind == .Num {
+        q.at += 1
+        return q.add(Node { kind: .Num, text: q.text(q.at - 1).clone(), line })
+    }
+    if q.t[q.at].kind != .Word { fail q.wrong("expected a value, found `${q.text(q.at)}`") }
+    let name = if templated(q.text(q.at)) && q.text(q.at + 1) == "<" { q.type_of()? } else { q.word()? }
+    if !q.take("(") { return q.add(Node { kind: .Name, text: name, line }) }
+    let kids: Vec<u32> = []
+    while !q.take(")") {
+        kids.push(q.expr()?)
+        if !q.take(",") && !q.see(")") { fail q.wrong("expected `,` or `)`, found `${q.text(q.at)}`") }
+    }
+    q.add(Node { kind: .Call, text: name, kids, line })
+}
