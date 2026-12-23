@@ -1,0 +1,113 @@
+namespace globe_demo
+
+/// A town at a place on the planet: its own ground, streets and traffic, in a frame of its own.
+struct Town {
+    frame: globe.Local
+    city: city.City
+    view: city.View
+    traffic: city.Traffic
+    hole: globe.Hole
+    ticks: u64 = 0
+}
+const TOWN: globe.Place = globe.Place { lat: 25.953, lon: 99.117 }
+/// Metres across the town's ground.
+const TOWN_SIZE: f32 = 4096.0
+
+/// Levels the land for the town and lays the town's picture over it, so that it is there long before its houses are.
+fn found_town(mut p: globe.Planet) -> city.City needs { std.tasks.Tasks } {
+    p.add_pad(globe.Pad { at: TOWN, length: 3600.0, width: 3600.0, blend: 2600.0, keep: 0.3, lights: 0.95 })
+    let ground = p.patch(TOWN, 1025, TOWN_SIZE / 1024.0)
+    // The rim dips under the globe's own ground, which begins a few metres further in.
+    let n = ground.n.to_u64()
+    for i in 0..n * n { if i % n < 2 || i % n > n - 3 || i / n < 2 || i / n > n - 3 { ground.h[i] -= 6.0 } }
+    let c = city.generate(city.Recipe { pattern: .Coastal, style: .European, seed: 7, radius: 1300.0, water: 1.5, tallest: 90.0 }, ground)
+    p.add_decal(globe.Decal { at: TOWN, width: 4700.0, length: 4700.0, image: from_above(c) })
+    c
+}
+/// The town as a picture from straight above, sRGB, 4 m a pixel. Beyond its ground the picture fades out.
+fn from_above(c: city.City) -> geo.Image {
+    let n: u64 = 1175
+    let px: Vec<u8> = Vec.filled(n * n * 4, 0u8)
+    for i in 0..n * n {
+        let (x, z) = ((i % n).to_f32() * 4.0 - 2350.0, (i / n).to_f32() * 4.0 - 2350.0)
+        let out = std.f32.max(x.abs(), z.abs())
+        let a = 1.0 - std.f32.smoothstep(2030.0, 2340.0, out)
+        paint(mut px, i, v3(0.095, 0.120, 0.036), a)
+        // The beach and the sea floor stay the planet's own.
+        if out < 2040.0 && c.ground.height(x, z) < 0.6 { px[i * 4 + 3] = 0 }
+    }
+    for a in c.areas { fill(mut px, n, a.ring, match a.kind { .Park => v3(0.055, 0.095, 0.025), .Forest => v3(0.025, 0.045, 0.014), .Plaza => v3(0.30, 0.28, 0.25), .Parking => v3(0.10, 0.10, 0.10), .Sand => v3(0.42, 0.35, 0.24), .Water => v3(0.01, 0.04, 0.05), _ => v3(0.10, 0.13, 0.04) }) }
+    for t in c.trees { stamp(mut px, n, t.pos.x, t.pos.z, 3.0, v3(0.028, 0.050, 0.016)) }
+    for r in c.roads { for i in 0..r.pts.len() - 1 {
+        let (a, b) = (r.pts[i], r.pts[i + 1])
+        let steps = (a.distance(b) / 3.0).ceil().to_u32()
+        for k in 0..steps {
+            let q = a.lerp(b, k.to_f32() / steps.to_f32())
+            stamp(mut px, n, q.x, q.y, r.half + 1.5, v3(0.115, 0.112, 0.110))
+        }
+    } }
+    let roofs = [v3(0.26, 0.095, 0.055), v3(0.20, 0.075, 0.05), v3(0.19, 0.17, 0.15), v3(0.30, 0.12, 0.07), v3(0.13, 0.13, 0.14)]
+    for s in c.sites { fill(mut px, n, s.ring, if s.height > 24.0 { v3(0.27, 0.27, 0.27) } else { roofs[(s.seed % 5).to_u64()] }) }
+    geo.Image { w: n.to_u32(), h: n.to_u32(), pixels: px }
+}
+fn paint(mut px: Vec<u8>, i: u64, c: math.Vec3, a: f32) { for (k, f) in [(0u64, std.f32.pow(c.x, 0.4545)), (1u64, std.f32.pow(c.y, 0.4545)), (2u64, std.f32.pow(c.z, 0.4545)), (3u64, a)] { px[i * 4 + k] = (f.clamp(0.0, 1.0) * 255.0).to_u8() } }
+fn stamp(mut px: Vec<u8>, n: u64, x: f32, z: f32, r: f32, c: math.Vec3) {
+    let (cx, cz) = ((x + 2350.0) / 4.0, (z + 2350.0) / 4.0)
+    let k = r / 4.0
+    for j in std.f32.max(cz - k + 0.5, 0.0).to_u64()..std.num.min((cz + k + 0.5).to_u64() + 1, n) { for i in std.f32.max(cx - k + 0.5, 0.0).to_u64()..std.num.min((cx + k + 0.5).to_u64() + 1, n) {
+        let (dx, dz) = (i.to_f32() - cx, j.to_f32() - cz)
+        if dx * dx + dz * dz <= k * k + 0.3 { paint(mut px, j * n + i, c, 1.0) }
+    } }
+}
+/// Fills a ring by its even and odd crossings, row by row.
+fn fill(mut px: Vec<u8>, n: u64, ring: Vec<math.Vec2>, c: math.Vec3) {
+    let (lo, hi) = (1.0e9f32, -1.0e9f32)
+    for p in ring {
+        lo = std.f32.min(lo, p.y)
+        hi = std.f32.max(hi, p.y)
+    }
+    for j in std.f32.max((lo + 2350.0) / 4.0, 0.0).to_u64()..std.num.min((std.f32.max(hi + 2350.0, 0.0) / 4.0).to_u64() + 1, n) {
+        let z = j.to_f32() * 4.0 - 2350.0
+        let at: Vec<f32> = []
+        for i in 0..ring.len() {
+            let (a, b) = (ring[i], ring[(i + 1) % ring.len()])
+            if (a.y > z) != (b.y > z) { at.push(a.x + (z - a.y) / (b.y - a.y) * (b.x - a.x)) }
+        }
+        at.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+        let k: u64 = 0
+        while k + 1 < at.len() {
+            for i in std.f32.max((at[k] + 2350.0) / 4.0 + 0.5, 0.0).to_u64()..std.num.min((std.f32.max(at[k + 1] + 2350.0, 0.0) / 4.0 + 0.5).to_u64(), n) { paint(mut px, j * n + i, c, 1.0) }
+            k += 2
+        }
+    }
+}
+fn Town.new(f: gfx.Frame, p: globe.Planet, move c: city.City) -> Town needs { rhi.Host } {
+    let traffic = city.Traffic.new(c, city.TrafficDesc { cars: 1500, people: 2500 })
+    for _i in 0..600 { traffic.tick(c) }
+    let view = city.View.new(f, c, city.ViewDesc { near: 200.0, middle: 800.0, far: 16000.0, budget: 3 })
+    let g = c.ground.height(0.0, 0.0)
+    Town { frame: globe.Local.at(p.desc.shape, globe.Place { height: 0.0, ..TOWN }), view, traffic, hole: globe.Hole { at: v3(0.0, g, 0.0), length: TOWN_SIZE - 24.0, width: TOWN_SIZE - 24.0 }, city: c }
+}
+
+/// The runway outside the town, and what is drawn of it.
+struct Field { field: globe.Airfield, parts: Vec<u32>, lamp: u32 }
+fn runway_of(p: globe.Planet) -> globe.Runway { globe.Runway { at: p.desc.shape.away(TOWN, 112.0, 6400.0), bearing: 58.0 } }
+fn Field.new(mut b: gfx.Batch, move a: globe.Airfield) -> Field needs { rhi.Host } {
+    let parts: Vec<u32> = [
+        b.add_mesh(a.asphalt, geo.Material { albedo: v3(0.050, 0.050, 0.052), rough: 0.9 }), b.add_mesh(a.concrete, geo.Material { albedo: v3(0.24, 0.235, 0.22), rough: 0.9 })
+        b.add_mesh(a.white, geo.Material { albedo: v3(0.72, 0.72, 0.70), rough: 0.7 }), b.add_mesh(a.yellow, geo.Material { albedo: v3(0.70, 0.45, 0.05), rough: 0.7 })
+    ]
+    Field { field: a, parts, lamp: b.add_mesh(geo.sphere(0.5, 8), geo.Material { albedo: v3(0.0, 0.0, 0.0), emissive: v3(1.0, 1.0, 1.0) }) }
+}
+/// Everything of the runway as seen from the world's present frame. Lamps never get smaller than a pixel or so.
+fn Field.push(f: Field, mut b: gfx.Batch, world: globe.Local, eye: math.Vec3, night: f32) {
+    let s = f.field.frame.shift(world)
+    for m in f.parts { b.push(m, s.mat()) }
+    for (at, color) in f.field.lamps {
+        let p = s.point(at)
+        let far = p.distance(eye)
+        let size = std.f32.max(0.3, far * 0.0016)
+        let glow = (0.6 + 14.0 * night) * std.f32.min(1.0, 5000.0 / std.f32.max(far, 1.0))
+        b.push_tinted(f.lamp, math.Mat4.from_translation(p).mul(math.Mat4.from_scale(v3(size, size, size))), color.scale(glow).extend(1.0))
+    }
+}

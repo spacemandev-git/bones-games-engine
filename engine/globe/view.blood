@@ -24,8 +24,6 @@ namespace globe
 
 const EMPTY: u32 = 0xFFFFFFFFu32
 struct Node {
-    /// False for a slot without a tile.
-    full: bool = true
     id: TileId
     middle: Vec3d
     up: Vec3d
@@ -42,6 +40,7 @@ struct Node {
     born: f64 = -1.0
     used: u32 = 0
 }
+fn Node.blank() -> Node { Node { id: TileId { face: 0, level: 0, x: 0, y: 0 }, middle: Vec3d.new(0.0, 0.0, 0.0), up: Vec3d.new(0.0, 0.0, 0.0), low: 0.0, high: 0.0, radius: 0.0, mesh: [], parent: EMPTY } }
 /// Draws a planet. Slots come in fours, one for each child, so a tile splits all at once or not at all.
 pub struct View {
     pub desc: ViewDesc
@@ -108,7 +107,7 @@ pub fn View.new(f: gfx.Frame, p: Planet, d: ViewDesc, trans: rhi.Texture, multi:
     let idx = tile_index()
     let attrs: Vec<rhi.Attr> = [rhi.Attr { format: rhi.VF_F32X3, offset: 0, location: 0 }, rhi.Attr { format: rhi.VF_F32X3, offset: 12, location: 1 }]
     let v = View {
-        desc: d, nodes: [Node { full: false, id: TileId { face: 0, level: 0, x: 0, y: 0 }, middle: Vec3d.new(0.0, 0.0, 0.0), up: Vec3d.new(0.0, 0.0, 0.0), low: 0.0, high: 0.0, radius: 0.0, mesh: [], parent: EMPTY } for _ in 0..slots], across, free: [slots - 4 - i * 4 for i in 0..slots / 4 - 2], uni, data
+        desc: d, nodes: [Node.blank() for _ in 0..slots], across, free: [slots - 4 - i * 4 for i in 0..slots / 4 - 2], uni, data
         verts: rhi.buffer(slots.to_u64() * SKIRT * 24, rhi.BUF_VERTEX | rhi.BUF_COPY_DST)
         index: rhi.buffer_u32(idx, rhi.BUF_INDEX), count: idx.len().to_u32(), form, kind, paint, group: rhi.group(layout, binds)
         pipe: rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [f.layout, layout], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }], buffers: [rhi.VertexBuffer { stride: 24, attrs }] })
@@ -224,7 +223,8 @@ pub fn View.settle(mut v: View, mut p: Planet, o: Origin, f: gfx.Frame, look: Lo
         v.frame += 1
         v.choose(e, look.time - 100.0)
         p.data.load()
-        if v.make(mut p, 64) == 0 && (!p.data.busy() || std.os.target() is .Wasm || std.perf.now_ns() - t0 > 10000000000) { break }
+        let made = v.make(mut p, 64)
+        if made == 0 && (!p.data.busy() || std.os.target() is .Wasm || std.perf.now_ns() - t0 > 10000000000) { break }
     }
     v.choose(e, look.time - 100.0)
 }
@@ -285,7 +285,7 @@ fn View.make(mut v: View, mut p: Planet, budget: u32) -> u32 needs { rhi.Host, r
         let ready = true
         for i in 0..4u32 { if !p.data.ready(id.child(i), p.desc.shape) { ready = false } }
         if !ready { continue }
-        let .Some(at) = v.room() else { break }
+        let .Some(at) = room(mut v.nodes, mut v.free, v.frame) else { break }
         homes.push((w.slot, at))
         for i in 0..4u32 { jobs.push(Skin.blank(id.child(i))) }
     }
@@ -297,29 +297,29 @@ fn View.make(mut v: View, mut p: Planet, budget: u32) -> u32 needs { rhi.Host, r
     }
     jobs.len().to_u32()
 }
-/// Four free slots, if need be those that were not needed for the longest time.
-fn View.room(mut v: View) -> Option<u32> {
-    if v.free.len() > 0 { return .Some(v.free.pop() ?? 0) }
+/// Four free slots, if need be those that were not needed for the longest time. They count as needed from now on, or the next to ask in this frame would get them too.
+fn room(mut nodes: Vec<Node>, mut free: Vec<u32>, frame: u32) -> Option<u32> {
     let best = EMPTY
-    let oldest = v.frame
-    let k: u32 = 8
-    while k.to_u64() + 3 < v.nodes.len() {
-        let (last, leaf): (u32, bool) = (0, true)
-        for i in 0..4u32 {
-            last = std.num.max(last, v.nodes[(k + i).to_u64()].used)
-            if v.nodes[(k + i).to_u64()].kids != EMPTY { leaf = false }
+    if free.len() > 0 { best = free.pop() ?? EMPTY } else {
+        let oldest = frame
+        let k: u32 = 8
+        while k.to_u64() + 3 < nodes.len() {
+            let (last, leaf): (u32, bool) = (0, true)
+            for i in 0..4u32 {
+                last = std.num.max(last, nodes[(k + i).to_u64()].used)
+                if nodes[(k + i).to_u64()].kids != EMPTY { leaf = false }
+            }
+            if leaf && last + 1 < oldest {
+                oldest = last
+                best = k
+            }
+            k += 4
         }
-        if leaf && last + 1 < oldest {
-            oldest = last
-            best = k
-        }
-        k += 4
+        if best == EMPTY { return .None }
+        let up = nodes[best.to_u64()].parent
+        if up != EMPTY { nodes[up.to_u64()].kids = EMPTY }
     }
-    if best == EMPTY { return .None }
-    let up = v.nodes[best.to_u64()].parent
-    if up != EMPTY { v.nodes[up.to_u64()].kids = EMPTY }
-    // Taken from now on, or the next to ask in this frame would get them too.
-    for i in 0..4u32 { v.nodes[(best + i).to_u64()].used = v.frame }
+    for i in 0..4u32 { nodes[(best + i).to_u64()].used = frame }
     .Some(best)
 }
 fn View.send_frame(mut v: View, p: Planet, o: Origin, f: gfx.Frame, e: Eye, look: Look) needs { rhi.Host } {
