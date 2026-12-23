@@ -38,7 +38,7 @@ if [ "$how" = kill ]; then
 fi
 for p in $crowd; do wait "$p" || bad=1; done; crowd=
 cat "$dir"/crew* | awk '/walkers,/ { n += $1; i += $5; c += $10; d += $13; next } /own figure/ { if ($7 + 0 > own + 0) own = $7; oj += $9; fj += $15; next } /others:/ { if ($4 + 0 > oth + 0) oth = $4; h += $9; j += $15; b += $20; next }
-  /without a zone/ { l += $1; if ($6 + 0 > away + 0) away = $6; st += $10; if ($16 + 0 > mute + 0) mute = $16; next } { print }
+  /without a zone/ { l += $1; if ($6 + 0 > away + 0) away = $6; st += $10; if ($17 + 0 > mute + 0) mute = $17; next } { print }
   END { printf "%d walkers, %d in at the end, %d borders crossed, %d times through a door\nown figure off by %s m at most, %d times more than 5 cm, %d more than 3 m\nothers: %s m in a tick at most, %d times more than 2 steps, %d more than 4, %d vanished nearby\n%d times without a zone, %d ms at most; %d times no answer for a second, %d ms beyond that second at most\n", n, i, c, d, own, oj, fj, oth, h, j, b, l, away, st, mute }'
 for n in 1 2 3 4 5; do eval "kill -TERM \$z$n"; done
 for n in 1 2 3 4 5; do eval "wait \$z$n" || { echo "zone $n ended badly"; tail -3 "$dir/$n.log"; bad=1; }; eval "z$n="; done

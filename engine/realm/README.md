@@ -47,6 +47,35 @@ players who crossed a border in between are there twice or not at all.
 `export` writes a text file with a checksum that later versions read, whatever becomes of the folder's format: make one before you change
 to another version of Bones or Blood. `trial` kills a trading server over and over on your disk and audits what it leaves behind.
 
+## A world larger than one process: `zones.blood`, `land.blood`, `journey.blood`
+The world is divided into rectangles, each run by a process of its own, on one machine or several; players walk from one into the next. Beside them there may be zones that lie `apart`, such as dungeons, reached by `z.travel`.
+`tools/realm-zones.sh` starts four zones of the example [`zones_demo`](../../games/zones_demo/plain.blood) on this machine and writes the map they share, `zones.map`:
+```
+key realm.key                 # 32 random bytes, readable by its owner only; the same file for every zone, and for nobody else
+desk 1                        # the zone where everybody logs in
+zone 1 west -200 -200   0 200 play=udp://127.0.0.1:24700 link=127.0.0.1:24800
+zone 2 east    0 -200 200 200 play=udp://127.0.0.1:24701 link=127.0.0.1:24801
+```
+`play` is where players connect, `link` where the other zones do: keep that port away from the internet. For pages of `https://` add `web=wss://...`. All zones need the same map; after a change, start them all again.
+
+The server is a `Land`, much like a `World`, and `main` one call; run it with `--map zones.map --zone west --data FOLDER`:
+```blood
+realm.serve_zone(realm.RealmDesc { game: "plain", server: net.ServerDesc { fields: 3 } }, realm.ZonesDesc { sight: 90.0 }, Plain {})
+```
+- `login` and `born` are asked at the desk. `pack` gives everything about a player that must survive, `settle` puts them into the world from that, `unsettle` forgets them. A record may have 256 KB.
+- `stop` puts a player back who cannot go on, because the next zone is down.
+- In `tick`, take `realm.inputs_due(s, uid)` inputs for each player.
+- What neighbours show stands in `s` like your own things. Look at it, do not change it: to hit somebody, `z.send(id, call, data)`, which arrives as a `deed` in the zone that decides about them.
+
+The player's side is a `Journey` in place of a `Visit`: `pump`, `steps`, `drive`, `tell`, `flush`, and `j.tour.sample(id)` for others. It connects to the zones around by itself.
+
+**What a game must not do across a border.** Trade: ask `z.both_here(a, b)` first, and save both with `z.save_both`. Keep a trade or a ride open while one of them leaves: `pack` ends it. Expect a deed to arrive for certain: if the other zone dies just then, it is lost.
+
+**When a zone dies** its players stand still until it runs again, and are then where they were up to two seconds before; the others play on, and the border to it is closed. Nobody is lost or doubled, also when it dies in the middle of a crossing.
+**Copies: stop all zones, then copy all.** A zone that starts on an older copy than the others is not let back in, and the log says which one it is; otherwise people who crossed a border since would be there twice, or not at all.
+
+<!-- measured: to come -->
+
 ## Measured
 On a shared 20-core ARM machine (Linux, NVMe, other work running), characters of 600 bytes, with `realm-data measure` and `trial`:
 
