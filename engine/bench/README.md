@@ -23,7 +23,7 @@ out(bench.table(task, game, build, engine, scores).text())
 
 ## Rules
 - **Only the clean build counts.** A score comes from a game built out of this folder that was given the episode's line from the task and the inputs of the run, and nothing else. It is built anew each time, and its checksum is taken before and after every count; when it differs once, the whole table is dropped.
-- **Nobody plays while others count.** Rounds of an outside program come first. When its last one is over and the program is gone, its runs are counted out of memory, and only then do ours play. Scores are never kept in files: `bench table` counts the runs anew.
+- **Nobody plays while others count.** Rounds of an outside program come first. When its last one is over and the program has been ended, its runs are counted out of memory, and only then do ours play. Scores are never kept in files: `bench table` counts the runs anew.
 - **`build`** is a hash of the folders of the game and of every package it uses, as `workspace.blood` resolves them, without documents, tests, tasks and `third_party`. A package that is in none of these folders is refused.
 - **Same looks for everybody.** Whether a task is done is looked at every 3 ticks, however the answers fell. A goal counts once it was reached, a probe only at a look.
 - **Who does not finish has used all the time.** Whoever leaves early, breaks or gives no answer lets go of every key and stands still for the rest: the world goes on without them. A run that cannot be counted at all is worth nothing, but it stays in the table.
@@ -58,6 +58,6 @@ Averages of 8 seeds, each another world, paused clock; `still` gets 0 everywhere
 ## What it does not do
 - Windows has not been tried.
 - Seeds are not paired when players are compared. Pairing would need fewer of them where some seeds are hard for everybody.
-- It does not lock a player in, and does not catch every cheat: a player has your rights.
+- It does not lock a player in, and does not catch every cheat: a player has your rights. A program that hides itself can outlast its turn and answer in place of the clean build. A table is worth as much as your trust in the players' authors.
 - Raw inputs of an outside program are keys and mouse (kinds 1 to 6). Pad and touch only come from runs handed in.
 - [What a table does not prove](../../docs/BENCH.md#what-bench-cannot-promise).

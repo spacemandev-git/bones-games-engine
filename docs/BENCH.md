@@ -126,11 +126,11 @@ A `live` round lasts as long as its play: 8 rounds of 180 s, 4 at once, up to 6 
 - `--json table.json` writes the same for programs. On a terminal the table fills while the runs come in.
 
 ## Can a run be believed?
-**A player runs on your machine with your rights; the bench measures honest players, it does not catch every cheat.** It is made to compare your own players with each other, not for a public ranking against people who want to win by any means.
+**A player runs on your machine with your rights; the bench measures honest players, it does not catch every cheat.** It is made to compare your own players with each other, not for a public ranking against people who want to win by any means. **A table is worth as much as your trust in the authors of the players in it.**
 
 What it does see to:
-- What a player's copy of the game says is never counted. A run is a seed and the inputs with their ticks. When your program is gone, the bench plays them again in a copy it built itself, and counts there. If the two went different ways, the table says from which second on.
-- That copy is built anew for each `bench run` and looked at before and after every count. If somebody has changed it, there is no table at all.
+- What a player's own copy of the game says is not what counts. A run is a seed and the inputs with their ticks. When your program's turn is over, the bench plays them again in a copy it built itself, and counts there. If the two went different ways, the table says from which second on. **This finds mistakes and simple tricks, no more:** a program that hides itself can outlast its turn and answer in place of that copy, on every system. The table then shows what it made up, without a remark.
+- The file of that copy is built anew for each `bench run` and looked at before and after every count. If somebody has changed the file, there is no table at all.
 - A round in which your program or its game breaks is a lost round. None can vanish. An older run never fills its place.
 - Whoever did the very same as another player at every tick is told, for it may be a run played back.
 
