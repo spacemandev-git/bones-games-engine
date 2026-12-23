@@ -76,6 +76,8 @@ pub struct Game {
     /// A page to open at once: setup, times, settings, pause, results or replay; `hold` stops the race on the road, to measure.
     open: str = ""
     fixed: bool = false
+    size: f32 = 0.0
+    auto: Auto = Auto {}
     shots: u32 = 0
     late: u32 = 0
     best: Vec<f32>
@@ -108,7 +110,7 @@ pub fn init(web: bool) -> Game needs { rhi.Host, rhi.Plat } {
     let quick = app.env("BONES_LINK").is_some() || app.env("RALLY_BOT").is_some()
     // Tools start from the same page every time.
     if !quick && app.env("RALLY_PAGE").is_none() && app.env("BONES_RECORD").is_none() && app.env("BONES_REPLAY").is_none() { let _ = logic.load("rally", mut book) }
-    let set = ui.Settings { quality: if web { 1 } else { 2 }, theme: 2 }
+    let set = ui.Settings { quality: if quick { 2 } else { AUTO }, theme: 2, speaks: true }
     set.load(book.settings)
     let setup = book.setup
     if quick { setup = Setup { car: 0, weather: 0, help: 2, rivals: 1 } }
@@ -116,24 +118,30 @@ pub fn init(web: bool) -> Game needs { rhi.Host, rhi.Plat } {
     if app.env("QUALITY").is_some() { set.quality = number(app.env("QUALITY"), 2.0).to_u64() }
     let g = Game {
         app: a, ui: u, paint: ui.Painter.new(), pad: ui.Pad.new(), hands: hands_of(), keys: keys_of(), clock: logic.Clock {}, sounds: Sounds.new(), agent: link, web, settings: set, book, setup
-        mine: Ghost { model: 0, time: 0.0, splits: [], poses: [] }, tape: logic.Recorder.open(), cams: Cams.new(), fast: number(app.env("BONES_FAST"), 0.0).to_u32(), quick, sheet: app.env("SHEET") ?? "", from: number(app.env("RALLY_FROM"), START), open: app.env("RALLY_PAGE") ?? "", fixed: app.env("RALLY_FIXED").is_some(), most: number(app.env("SHEET_MAX"), 1000.0).to_u32(), best: Vec.filled(rhi.TIMER_FRAME.to_u64() + 1, 1000.0f32), frame: Vec.filled(rhi.TIMER_FRAME.to_u64() + 1, 1000.0f32)
+        mine: Ghost { model: 0, time: 0.0, splits: [], poses: [] }, tape: logic.Recorder.open(), cams: Cams.new(), fast: number(app.env("BONES_FAST"), 0.0).to_u32(), quick, sheet: app.env("SHEET") ?? "", from: number(app.env("RALLY_FROM"), START), open: app.env("RALLY_PAGE") ?? "", fixed: app.env("RALLY_FIXED").is_some(), size: number(app.env("RALLY_FIXED"), 0.0), most: number(app.env("SHEET_MAX"), 1000.0).to_u32(), best: Vec.filled(rhi.TIMER_FRAME.to_u64() + 1, 1000.0f32), frame: Vec.filled(rhi.TIMER_FRAME.to_u64() + 1, 1000.0f32)
     }
+    if web { g.auto.level = if app.env("BONES_LIGHT") is .Some("1") { 0 } else { 1 } }
     if app.env("RALLY_BOT").is_some() { g.setup.help = 3 }
     if app.env("RALLY_CAM") is .Some(c) { g.cams.seat = match c { "bonnet" => .Bonnet, "far" => .Far, "side" => .Trackside, _ => .Chase } }
     g.look()
     g.load.began = rhi.Plat.now_ms()
     g
 }
+/// The level of quality in use.
+fn Game.level(g: Game) -> u32 { if g.settings.quality >= AUTO { g.auto.level } else { g.settings.quality.to_u32() } }
 /// Applies the settings screen.
-fn Game.look(mut g: Game) {
+fn Game.look(mut g: Game) needs { rhi.Host } {
     let all = ui.themes()
     let i = std.num.min(g.settings.theme, all.len() - 1)
     g.ui.set_look(all[i], g.settings.access)
     g.sounds.volumes(g.settings)
     if g.world.len() > 0 {
-        let q = quality(std.num.min(g.settings.quality, 2).to_u32())
+        let q = quality(g.level())
         // Measurements want the same pixels every time.
-        if g.fixed { q.target = 0.0 }
+        if g.fixed {
+            q.target = 0.0
+            if g.size > 0.0 { q.scale = g.size }
+        }
         g.world[0].scene.apply(q)
         g.world[0].scene.frame.post.gain = math.Vec3.splat(0.7 + 0.6 * g.settings.brightness)
     }
@@ -159,8 +167,7 @@ fn Game.build(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
         }
         3 => { g.load.scatter = [plant(g.load.stage[0], mut g.load.layout)] }
         4 => {
-            let q = quality(std.num.min(g.settings.quality, 2).to_u32())
-            q.forest = number(app.env("FOREST"), q.forest)
+            let q = quality(g.level())
             if (try g.load.scatter.pop()).ok() is .Some(s) { g.load.scene = [Scene.new(g.load.stage[0], move s, q)] }
         }
         5 => {
@@ -440,9 +447,9 @@ fn Game.screens(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
         }
     }
 }
-fn Game.settings_page(mut g: Game) -> bool needs { rhi.Plat } {
+fn Game.settings_page(mut g: Game) -> bool needs { rhi.Host, rhi.Plat } {
     let names: Vec<str> = [t.name.clone() for t in ui.themes()]
-    let back = g.ui.settings_screen(mut g.settings, names, ["English"], ["Low", "Medium", "High"])
+    let back = g.ui.settings_screen(mut g.settings, names, ["English"], ["Low", "Medium", "High", "Auto: ${quality_name(g.auto.level)}"])
     g.look()
     if back { g.keep() }
     back
@@ -481,6 +488,13 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     g.agent.zone_start("race")
     let still = g.mode is .Menu && g.page is .Setup
     let ticks = if still { 0 } else if g.fast > 0 && !g.clock.paused { g.fast } else { g.clock.advance(g.app.dt) }
+    if g.settings.quality >= AUTO && !g.clock.paused && !g.fixed && !still {
+        let (top, f) = (g.world[0].scene.q, g.world[0].scene.frame.scale)
+        if g.auto.tick(g.app.dt, rhi.timing(rhi.TIMER_FRAME), top.target, f, top.scale) {
+            app.log("quality: ${quality_name(g.auto.level)}, after pictures at ${(f * 100.0).round()} % of the window")
+            g.look()
+        }
+    }
     for _ in 0..ticks { if !(g.mode is .Replay && g.tape.done) { g.tick() } }
     if g.pacer.len() > 0 && !g.clock.paused { g.pacer[0].step(g.world[0].stage, if g.race[0].started() { 4 } else { 6 }) }
     if g.race[0].racers[0].done && !g.clock.paused { g.settle += g.app.dt }
@@ -559,8 +573,9 @@ fn Game.picture(mut g: Game, t0: f64) needs { rhi.Host, rhi.Plat, std.tasks.Task
         }
         if pose is .Some(p) {
             let gap = p.pos.distance(body.pos)
-            // Thin when it is in the way, gone when it sits inside the car.
-            if g.race[0].started() && gap > 2.5 && p.run < w.stage.finish - 5.0 { w.garage.push_ghost(mut w.scene.batch, if g.pacer.len() > 0 { g.pacer[0].ghost.model } else if g.ghost is .Some(b) { b.model } else { 0 }, p.pos, p.rot, smooth(2.5, 14.0, gap)) }
+            // Thin when it is in the way, gone when it sits inside the car or before the camera.
+            let thin = smooth(2.5, 14.0, gap) * smooth(5.0, 13.0, p.pos.distance(cam.eye))
+            if g.race[0].started() && thin > 0.02 && p.run < w.stage.finish - 5.0 { w.garage.push_ghost(mut w.scene.batch, if g.pacer.len() > 0 { g.pacer[0].ghost.model } else if g.ghost is .Some(b) { b.model } else { 0 }, p.pos, p.rot, thin) }
         }
         if dark { for l in w.layout.lamps { if l.pos.distance(cam.eye) < 70.0 && lights.len() < 24 { lights.push(gfx.Light { pos: l.pos, range: l.range, color: l.color.scale(0.6), shadow: false }) } } }
         w.fx.v.lights(mut lights)
@@ -653,7 +668,7 @@ pub fn Game.report(mut g: Game) needs { rhi.Plat } {
         text.push("; fastest tenth ${ui.number(g.millis[g.millis.len() / 10], 2)} ms, median ${ui.number(g.millis[g.millis.len() / 2], 2)} ms")
         text.push("; mean frame ${ui.number((g.gpu / n).to_f32(), 2)} ms at ${(g.scales / n * 100.0).round()} % of the resolution")
     }
-    if g.cpu_n > 0 { app.log("$text; cpu ${ui.number((g.cpu / g.cpu_n.to_f64()).to_f32(), 2)} ms a frame over ${g.cpu_n}") }
+    if g.cpu_n > 0 { app.log("$text; ${quality_name(g.level())}; cpu ${ui.number((g.cpu / g.cpu_n.to_f64()).to_f32(), 2)} ms a frame over ${g.cpu_n}") }
 }
 pub fn main() -> u8 {
     provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
@@ -664,7 +679,7 @@ pub fn main() -> u8 {
         let g = init(false)
         while !g.app.quit {
             frame(mut g)
-            if g.fast > 0 && g.mode is .Drive && g.race.len() > 0 && (g.tape.done || (g.race[0].over && g.sheet.is_empty())) { g.app.quit = true }
+            if g.fast > 0 && g.open.is_empty() && g.mode is .Drive && g.race.len() > 0 && (g.tape.done || (g.race[0].over && g.sheet.is_empty())) { g.app.quit = true }
         }
         g.report()
         0

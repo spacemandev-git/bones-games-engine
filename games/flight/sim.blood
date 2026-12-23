@@ -58,6 +58,9 @@ pub struct Craft {
     pub touch: f32 = 0.0
     held: u32 = 0
 }
+/// How many parcels the world holds, and how many ticks one lies before its place is given to a new one.
+const PARCELS: u64 = 24
+const COLLECTED: u32 = 1200
 @derive(Copy) pub struct Parcel {
     /// Body in the physics world.
     pub id: u32
@@ -128,6 +131,15 @@ pub fn Craft.upright(c: Craft) -> bool { c.body.up().y > 0.5 }
 /// Standing on its wheels or skids.
 pub fn Craft.stands(c: Craft) -> bool { if c.copter { c.heli.height < 0.15 } else { c.plane.wheels[1].touching || c.plane.wheels[2].touching } }
 
+/// Steering on the wheels: rudder or stick, and with neither the nose stays along the strip.
+fn Craft.track(c: Craft, l: Land, h: Hands) -> f32 {
+    let turn = (h.yaw + h.roll * 0.6).clamp(-1.0, 1.0)
+    if turn != 0.0 { return turn }
+    let .Some(i) = l.strip_at(c.body.pos.x, c.body.pos.z) else { return 0.0 }
+    let off = vehicle.turn_to(c.body.heading(), l.strips[i].heading)
+    if off.abs() > 1.6 { off = vehicle.turn_to(c.body.heading(), l.strips[i].heading + std.f32.PI) }
+    if off.abs() < 0.5 { (off * 3.0).clamp(-1.0, 1.0) } else { 0.0 }
+}
 /// Moves one craft. Answers what broke it, if anything did this tick.
 fn Craft.fly(mut c: Craft, l: Land, h: Hands, wind: math.Vec3) -> str {
     if c.wreck > 0 {
@@ -153,7 +165,7 @@ fn Craft.fly(mut c: Craft, l: Land, h: Hands, wind: math.Vec3) -> str {
             let quick = c.plane.airspeed
             c.flaps = if c.lever < 0.3 && !c.grounded { if quick < 46.0 { 1.0 } else if quick > 50.0 { 0.0 } else { c.flaps } } else if quick > 43.0 { 0.0 } else if quick < 38.0 { 0.5 } else { c.flaps }
             let taxi = c.grounded && h.pitch < 0.1
-            if taxi { s = vehicle.Stick { yaw: h.yaw } } else {
+            if taxi { s = vehicle.Stick { yaw: c.track(l, h) } } else {
                 let quick = c.body.vel.length()
                 s = c.plane.guide(c.body, h.roll * 1.0, h.pitch * std.f32.max(quick * 0.32, 6.0), DT)
                 s.yaw = (s.yaw + h.yaw * 0.7).clamp(-1.0, 1.0)
@@ -167,11 +179,12 @@ fn Craft.fly(mut c: Craft, l: Land, h: Hands, wind: math.Vec3) -> str {
     let hard = if c.copter { c.heli.impact } else { c.plane.impact }
     let nose = c.body.at(v3(0.0, 0.2, -2.6))
     let wet = if l.below(c.body.pos, 1.3) is .Some(q) { q.ground == geo.WATER } else { false }
-    let struck = l.in_block(c.body.pos, 1.0) || l.in_block(nose, 0.4)
-    if !struck {
+    let wall = l.in_block(c.body.pos, 1.0) || l.in_block(nose, 0.4)
+    let struck = false
+    if !wall {
         for p in if c.copter { [v3(0.0, 0.0, -1.5), v3(0.0, 0.3, 5.0), v3(0.0, 1.6, 0.0)] } else { [v3(0.0, 0.0, -2.4), v3(-3.6, 0.7, 0.2), v3(3.6, 0.7, 0.2)] } { if l.in_trees(c.body.at(p), 0.5) { struck = true } }
     }
-    let why = if struck { "Into the trees." } else if wet { "In the water." } else if hard > 4.5 || (c.stands() && c.touch > 5.5) { "Too hard." } else { "" }
+    let why = if wall { "Into a wall." } else if struck { "Into the trees." } else if wet { "In the water." } else if hard > 4.5 || (c.stands() && c.touch > 5.5) { "Too hard." } else { "" }
     if !why.is_empty() { c.wreck = 1 }
     why
 }
@@ -273,13 +286,31 @@ pub fn Sim.step(mut s: Sim, l: Land, hands: [u64]) {
 pub fn Sim.step_parcels(mut s: Sim, l: Land, hands: [u64], before: [u64]) needs { std.tasks.Tasks } {
     let press = Hands.unpack(hands[0]).drop && !Hands.unpack(before[0]).drop
     let c = s.crafts[0].body
-    if press && s.crafts[0].wreck == 0 && !s.crafts[0].grounded && s.parcels.len() < 24 {
+    if press && s.crafts[0].wreck == 0 && !s.crafts[0].grounded {
+        // Someone picks up what has lain longest, so there is always one more to drop.
+        let slot = s.parcels.len()
+        if slot == PARCELS {
+            let rested = COLLECTED
+            for i in 0..PARCELS { if s.parcels[i].still > rested {
+                rested = s.parcels[i].still
+                slot = i
+            } }
+            if slot == PARCELS {
+                s.tell("All parcels are out. Wait until one is picked up.")
+                return s.fall(l)
+            }
+            s.world.remove(s.parcels[slot].id)
+        }
         let at = c.at(v3(0.0, -1.5, 0.6))
         let shape = s.world.box(v3(0.8, 0.6, 0.8))
         let id = s.world.add(phys.BodyDesc { shape, pos: at, rot: c.rot, vel: c.vel.add(c.up().scale(-2.0)), mass: 30.0, friction: 0.8, damping: 0.0, spin_damping: 0.6 })
-        s.parcels.push(Parcel { id, pos: at, vel: c.vel })
+        let p = Parcel { id, pos: at, vel: c.vel }
+        if slot < s.parcels.len() { s.parcels[slot] = p } else { s.parcels.push(p) }
         s.tell("Parcel away.")
     }
+    s.fall(l)
+}
+fn Sim.fall(mut s: Sim, l: Land) needs { std.tasks.Tasks } {
     if s.parcels.len() == 0 { return }
     for i in 0..s.parcels.len() {
         let p = s.parcels[i]

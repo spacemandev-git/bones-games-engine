@@ -19,6 +19,10 @@ pub struct RoomDesc {
     pub timeout: u64 = 3000
     /// How long a slot waits for its player to come back, milliseconds.
     pub reserve: u64 = 60000
+    /// How long a match with rollback waits for somebody who is there but sends no inputs, milliseconds; 0: for ever. Then it goes on
+    /// without them, as if they had left. They come back by themselves, and then get half as long; after the third time they only
+    /// watch until the next match. A game whose guests stop calling `step` for longer, to load or to pause, sets more. Only the host's value counts.
+    pub patience: u64 = 20000
     /// Come back by itself after being dropped.
     pub rejoin: bool = true
     /// Keep this between runs, and secret, to get the same slot back after a crash: an unguessable number, such as
@@ -70,7 +74,31 @@ pub struct Member {
     fed: u32 = 0
     asked: bool = false
     traced: bool = false
+    /// Host: how long the match has waited for them, less what it won since, milliseconds.
+    held: u64 = 0
+    /// Reliable mail of ours: what went out, and what their game has read of it, if they say so.
+    sent: Tally = Tally {}
+    read: Tally = Tally {}
+    counts: bool = false
+    mailed_at: u64 = 0
+    /// Mail that waits until their game has read more, with the length of its data.
+    later: Vec<(u64, Vec<u8>)> = []
+    later_cost: u64 = 0
+    /// Reliable mail of theirs: what arrived, what of it lies in `mail`, and what we last said that our game has read.
+    got: Tally = Tally {}
+    unread: Tally = Tally {}
+    told: Tally = Tally {}
+    greeted: bool = false
 }
+/// Messages, and the bytes in them.
+@derive(Copy, Eq) priv struct Tally { n: u64 = 0, bytes: u64 = 0 }
+fn Tally.add(mut t: Tally, bytes: u64) {
+    t.n += 1
+    t.bytes += bytes
+}
+fn Tally.less(t: Tally, o: Tally) -> Tally { Tally { n: t.n - std.num.min(t.n, o.n), bytes: t.bytes - std.num.min(t.bytes, o.bytes) } }
+/// Whether so much unread mail leaves room for one more message.
+fn Tally.fits(t: Tally, bytes: u64) -> bool { t.n < MAX_MAILS && t.bytes + bytes <= MAX_MAIL }
 
 const MSG_ROSTER: u64 = 1
 const MSG_START: u64 = 2
@@ -81,10 +109,24 @@ const MSG_HASHES: u64 = 6
 const MSG_SNAPSHOT: u64 = 7
 const MSG_MAIL: u64 = 8
 const MSG_MATCH: u64 = 9
-/// Bytes of mail that wait for the game to read them; more is dropped.
+/// How much of the receiver's mail its game has read.
+const MSG_READ: u64 = 10
+/// Who was thrown out, for whoever is host after us.
+const MSG_BANNED: u64 = 11
+/// Mail that waits for the game to read it: reliable messages of one sender, or all others together. More reliable ones stay with their
+/// sender, more others are dropped.
+const MAX_MAILS: u64 = 4096
 const MAX_MAIL: u64 = 4 * MAX_MESSAGE
+/// Reliable mail for one member that a sender keeps, counted as in `Link`: two of the largest messages, and a little.
+const MAX_QUEUE: u64 = 20971520
+/// Who confirms nothing for this long, milliseconds, is dropped by the host.
+const MAX_STUCK: u64 = 60000
+/// People and addresses the host keeps out.
+const MAX_BANNED: u64 = 256
 /// Newcomers who said hello and have not answered yet.
 const MAX_KNOCKING: u64 = 8
+/// Members a roster has room for, with those who left and may come back.
+const MAX_ROSTER: u64 = 16
 const LETTER_HELLO: u64 = 1
 const LETTER_REFUSED: u64 = 2
 const LETTER_GONE: u64 = 3
@@ -107,6 +149,10 @@ pub struct Room {
     pub seed: u64 = 0
     /// Counts matches; 0 before the first.
     pub round: u32 = 0
+    /// Host: nobody new comes in. Who is in the room, or left less than `reserve` ago, still can. A new host has to set it again.
+    pub locked: bool = false
+    /// Reliable messages thrown away because several members' unread mail filled 128 MB. 0 as long as the game reads `mail`.
+    pub mail_lost: u64 = 0
     rng: Rng
     /// Proves who we are, without telling anybody the token.
     person: [u8; 32]
@@ -117,9 +163,21 @@ pub struct Room {
     joining_since: u64 = 0
     told_gone: u64 = 0
     wrote_at: u64 = 0
+    /// Host: somebody became ready or not since the last roster, and when that went out.
+    stale: bool = false
+    told_at: u64 = 0
     credit: f32 = 0.0
     snapshot: Option<Vec<u8>> = .None
+    /// People, and addresses.
     banned: Vec<u64> = []
+    barred: Vec<u64> = []
+    /// How long `mail` was when it was counted.
+    counted: u64 = 0
+    /// Host: whether the match was to go on since the last `update`, how far it had come, and who held it up until they were dropped.
+    stepped: bool = false
+    judged_at: u64 = 0
+    was: u32 = 0
+    slow: Vec<u64> = []
     /// Members who were here and are not any more. Nobody honest uses their number again, but whoever recorded their
     /// packets could play them back.
     retired: Vec<u32> = []
@@ -226,14 +284,74 @@ fn Room.post(mut r: Room, to: u32, data: [u8], reliable: bool) {
     }
 }
 /// Sends your own message to a member (0: everyone else). `call` is yours to number your remote calls with.
-/// It arrives in `mail` over there. False when too large (8 MB reliable, 255 KB not).
+/// It arrives in `mail` over there. False when too large (8 MB reliable, 255 KB not): nobody gets it. False also when somebody has 20 MB
+/// of reliable messages waiting, because they are slow or their game does not read `mail`: they miss this one, the others get it.
 pub fn Room.tell(mut r: Room, to: u32, call: u16, data: [u8], reliable: bool) -> bool {
     if data.len() > (if reliable { MAX_MESSAGE - 16 } else { 250000 }) { return false }
     let w = note(MSG_MAIL)
     w.put(call.to_u64(), 16)
     w.blob(data)
-    r.post(to, w.finish(), reliable)
+    let word = w.finish()
+    if !reliable {
+        r.post(to, word, false)
+        return true
+    }
+    let all = true
+    for m in mut r.members {
+        if m.uid == r.me || m.gone || to != 0 && m.uid != to { continue }
+        if !m.offer(r.now, data.len(), word) { all = false }
+    }
+    all
+}
+/// Reliable mail for them: into the link, or into the queue behind it. False when that is full.
+fn Member.offer(mut m: Member, now: u64, size: u64, word: [u8]) -> bool {
+    let cost = cost_of(word.len())
+    if m.link.waiting + m.later_cost + cost > MAX_QUEUE { return false }
+    if m.sent.n == 0 { m.mailed_at = now }
+    if m.later.is_empty() && m.may_send(now, size) && m.link.send(word, true) {
+        m.sent.add(size)
+        return true
+    }
+    m.later.push((size, copy(word)))
+    m.later_cost += cost
     true
+}
+/// Whether their mail has room. Who never says how much was read, as programs from before 0.2, gets everything at once.
+fn Member.may_send(m: Member, now: u64, size: u64) -> bool { !m.counts && now > m.mailed_at + 5000 || m.sent.less(m.read).fits(size) }
+fn Member.send_later(mut m: Member, now: u64) {
+    let n: u64 = 0
+    while n < m.later.len() && m.may_send(now, m.later[n].0) && m.link.send(m.later[n].1, true) {
+        m.sent.add(m.later[n].0)
+        m.later_cost -= cost_of(m.later[n].1.len())
+        n += 1
+    }
+    if n > 0 { m.later.drop_front(n) }
+}
+/// Counts the reliable mail that the game has not read, for each sender.
+fn Room.count_mail(mut r: Room) {
+    if r.mail.len() == r.counted { return }
+    r.counted = r.mail.len()
+    for m in mut r.members { m.unread = Tally {} }
+    for k in 0..r.mail.len() {
+        if !r.mail[k].reliable { continue }
+        if r.find(r.mail[k].from) is .Some(i) { r.members[i].unread.add(r.mail[k].data.len()) }
+    }
+}
+/// Tells the others now and then how much of theirs was read, so that they send no more than fits.
+fn Room.confirm_mail(mut r: Room) {
+    r.count_mail()
+    for m in mut r.members {
+        if m.got.n == 0 || m.gone { continue }
+        let read = m.got.less(m.unread)
+        let news = read.less(m.told)
+        if m.greeted && news.n < MAX_MAILS / 8 && news.bytes < MAX_MAIL / 8 { continue }
+        m.greeted = true
+        m.told = read
+        let w = note(MSG_READ)
+        w.put(read.n, 64)
+        w.put(read.bytes, 64)
+        let _ = m.link.send(w.finish(), true)
+    }
 }
 pub fn Room.chat(mut r: Room, text: str) {
     let cut: view str = text[0..text.floor_char_boundary(std.num.min(text.len(), 400))]
@@ -258,14 +376,34 @@ pub fn Room.leave(mut r: Room) {
     r.flush(r.now)
     r.state = .Closed
 }
-/// Host: removes someone and keeps them out.
+/// Host: removes someone. For the life of the room, whoever is host, nobody comes in with their token or from their address: without a
+/// relay that is their machine, through a relay only their connection. They still know the code, so through a relay a new connection with
+/// a new token gets in, unless the room is `locked`.
 pub fn Room.kick(mut r: Room, id: u32) {
     let .Some(i) = r.find(id) else { return }
     if !r.is_host() || id == r.me { return }
-    r.banned.push(r.members[i].who)
-    r.refuse(id, r.members[i].addr, "The host removed you from the room.")
+    let (who, addr) = (r.members[i].who, r.members[i].addr)
+    // By UDP their whole machine, unless somebody else plays behind the same address. On our own machine everybody has the same.
+    let shared = r.members.any { m => m.uid != id && m.met && m.addr >> 16 == addr >> 16 }
+    let place = if addr >> 40 == 0 || addr >> 40 == 127 || shared { addr } else { addr >> 16 << 16 }
+    r.ban(who, place)
+    r.post(0, banned_note(who, place), true)
+    r.refuse(id, addr, "The host removed you from the room.")
     r.lose(i)
 }
+fn banned_note(who: u64, place: u64) -> Vec<u8> {
+    let w = note(MSG_BANNED)
+    w.put(who, 64)
+    w.put(place, 64)
+    w.finish()
+}
+fn Room.ban(mut r: Room, who: u64, place: u64) {
+    if r.banned.len() >= MAX_BANNED || r.banned.contains(who) && r.barred.contains(place) { return }
+    r.banned.push(who)
+    r.barred.push(place)
+}
+/// Whether this is the address of somebody who was thrown out, or for a UDP address without a port, their machine.
+fn Room.keeps_out(r: Room, addr: u64) -> bool { r.barred.any { b => b != 0 && (b == addr || b >> 40 != 0 && b == addr >> 16 << 16) } }
 /// Host: starts a match with everyone who has a slot. False when this is not the host or a match runs.
 pub fn Room.start(mut r: Room, seed: u64) -> bool {
     if !r.is_host() || r.state != .Lobby { return false }
@@ -297,7 +435,10 @@ fn Room.begin(mut r: Room, seed: u64, mask: u64) {
     r.state = .Playing
     r.credit = 0.0
     r.snapshot = .None
+    r.was = 0
+    r.slow.clear()
     for m in mut r.members {
+        m.held = 0
         m.peer = Peer.new(m.slot)
         m.fed = r.round
         m.traced = false
@@ -308,6 +449,8 @@ fn Room.begin(mut r: Room, seed: u64, mask: u64) {
 
 /// Host: tells everyone who is here.
 fn Room.publish(mut r: Room) {
+    r.stale = false
+    r.told_at = r.now
     r.edition += 1
     let w = note(MSG_ROSTER)
     w.put(r.epoch.to_u64(), 32)
@@ -343,7 +486,7 @@ fn Room.take_roster(mut r: Room, from: u32, mut d: Reader) {
     let playing = d.flag()
     let roll = RollbackDesc { players: d.get(4), delay: d.get(4).to_u32(), max_prediction: d.get(5).to_u32(), hold: d.get(64), ..r.desc.rollback }
     let list: Vec<Entry> = []
-    for _ in 0..d.upto(16) { list.push(Entry { uid: d.u32(), who: d.get(64), addr: d.get(64), slot: d.get(8), ready: d.flag(), gone: d.flag(), plays: d.flag(), name: d.text(64) }) }
+    for _ in 0..d.upto(MAX_ROSTER) { list.push(Entry { uid: d.u32(), who: d.get(64), addr: d.get(64), slot: d.get(8), ready: d.flag(), gone: d.flag(), plays: d.flag(), name: d.text(64) }) }
     if d.bad || epoch > FAR || round > FAR || host != from || epoch < r.epoch || epoch == r.epoch && (host != r.host && r.host != 0 && host > r.host || host == r.host && edition <= r.edition) { return }
     let here = false
     let led = false
@@ -449,7 +592,9 @@ fn Room.refuse(mut r: Room, id: u32, addr: u64, why: str) {
 fn Room.take_letter(mut r: Room, from: u64, e: Envelope, content: [u8]) {
     let d = Reader.new(content)
     let kind = d.get(8)
-    if kind == LETTER_REFUSED && e.to == r.me && (r.state == .Joining || e.from == r.host) {
+    // Everybody has the key, so a word in the host's name counts only from the host's address.
+    let from_host = r.members.any { m => m.uid == r.host && m.uid == e.from && m.addr == from }
+    if kind == LETTER_REFUSED && e.to == r.me && (r.state == .Joining || from_host) {
         let why = d.text(300)
         if d.bad { return }
         r.close(move why)
@@ -474,8 +619,10 @@ fn Room.take_letter(mut r: Room, from: u64, e: Envelope, content: [u8]) {
         let who = who_of(public)
         if version != r.desc.version {
             r.refuse(e.from, from, "The host plays version ${r.desc.version} of this game, you have ${version}. Install the same version.")
-        } else if r.banned.contains(who) {
+        } else if r.banned.contains(who) || r.keeps_out(from) {
             r.refuse(e.from, from, "The host removed you from the room.")
+        } else if r.locked && !r.members.any({ m => m.met && m.who == who }) {
+            r.refuse(e.from, from, "The host lets nobody new in.")
         } else if r.full(who) {
             r.refuse(e.from, from, "The room is full.")
         } else {
@@ -507,8 +654,34 @@ fn Room.welcome(mut r: Room, i: u64) {
     r.members[at].seat = seat
     r.members[at].fed = 0
     r.members[at].peer = Peer.new(NO_SLOT)
+    let id = r.members[at].uid
     r.events.push(.Joined(r.members[at].name.clone()))
+    r.forget()
     r.publish()
+    // After the roster, which tells them who is host.
+    for k in 0..r.banned.len() { r.post(id, banned_note(r.banned[k], r.barred[k]), true) }
+}
+/// Host: a longer roster would be refused by everybody, so whoever left first loses the place that was kept for them.
+fn Room.forget(mut r: Room) {
+    while (r.members.fold(0u64) { n, m => if m.met { n + 1 } else { n } }) > MAX_ROSTER {
+        let first: Option<u64> = .None
+        for i in 0..r.members.len() {
+            if !r.members[i].gone || !r.members[i].met { continue }
+            if first is .Some(k) { if r.members[k].gone_at <= r.members[i].gone_at { continue } }
+            first = .Some(i)
+        }
+        let .Some(k) = first else { return }
+        r.retire(r.members[k])
+        let _ = r.members.try_remove(k)
+    }
+}
+/// Host: slots that came free go to those who play and have none. In a match with rollback `usher` does that.
+fn Room.fill(mut r: Room) {
+    if r.state != .Lobby && !r.desc.authoritative { return }
+    for i in 0..r.members.len() {
+        let m = r.members[i]
+        if m.met && !m.gone && m.plays && m.slot == NO_SLOT { r.members[i].slot = r.free_slot() }
+    }
 }
 fn Room.free_slot(r: Room) -> u64 {
     for s in 0..std.num.min(r.desc.rollback.players, MAX_PLAYERS) {
@@ -565,13 +738,51 @@ fn Room.take_message(mut r: Room, from: u32, m: Message) {
     if kind == MSG_MAIL {
         let call = d.get(16).to_u16()
         let data = d.blob(MAX_MESSAGE)
-        let kept = r.mail.fold(data.len()) { n, m => n + m.data.len() }
-        if !d.bad && r.mail.len() < 4096 && kept <= MAX_MAIL { r.mail.push(Mail { from, call, reliable: m.reliable, data }) }
+        if m.reliable {
+            if d.bad { return }
+            r.count_mail()
+            let size = data.len()
+            r.members[i].got.add(size)
+            let all = r.members.fold(0u64) { n, o => n + o.unread.bytes }
+            // Only who sends more than we said fits is turned away by the first two.
+            if !r.members[i].unread.fits(size) || r.mail.len() >= 4 * MAX_MAILS || all + size > 4 * MAX_MAIL {
+                r.mail_lost += 1
+                return
+            }
+            r.members[i].unread.add(size)
+            r.mail.push(Mail { from, call, reliable: true, data })
+            r.counted += 1
+            return
+        }
+        // What `Server` and `Client` read every tick is counted by itself and for each sender: mail that the game leaves lying must
+        // not keep it out, nor one member another's.
+        let own = call >= CALL_SNAPSHOT
+        let (count, kept) = (0u64, data.len())
+        for o in r.mail { if (o.call >= CALL_SNAPSHOT) == own && (!own || o.from == from) {
+            count += 1
+            kept += o.data.len()
+        } }
+        if !d.bad && count < (if own { 256 } else { MAX_MAILS }) && kept <= MAX_MAIL {
+            r.count_mail()
+            r.mail.push(Mail { from, call, reliable: false, data })
+            r.counted += 1
+        }
         return
     }
     if !m.reliable { return }
     if kind == MSG_ROSTER {
         r.take_roster(from, mut d)
+    } else if kind == MSG_READ {
+        let read = Tally { n: d.get(64), bytes: d.get(64) }
+        let sent = r.members[i].sent
+        let before = r.members[i].read
+        if d.bad || read.n > sent.n || read.bytes > sent.bytes || read.n < before.n || read.bytes < before.bytes { return }
+        r.members[i].read = read
+        r.members[i].counts = true
+    } else if kind == MSG_BANNED && from == r.host {
+        let who = d.get(64)
+        let addr = d.get(64)
+        if !d.bad { r.ban(who, addr) }
     } else if kind == MSG_CHAT {
         let text = d.text(400)
         if !d.bad { r.events.push(.Chat { from: r.members[i].name.clone(), text }) }
@@ -579,8 +790,12 @@ fn Room.take_message(mut r: Room, from: u32, m: Message) {
         r.lose(i)
         if from == r.host { r.succeed() }
     } else if kind == MSG_READY && r.is_host() {
-        r.members[i].ready = d.flag()
-        r.publish()
+        // Not at once: a roster goes to everybody, and a word costs its sender next to nothing.
+        let on = d.flag()
+        if r.members[i].ready != on {
+            r.members[i].ready = on
+            r.stale = true
+        }
     } else if kind == MSG_START && from == r.host {
         let round = d.u32()
         let seed = d.get(64)
@@ -623,8 +838,10 @@ fn Room.succeed(mut r: Room) {
         r.epoch += 1
         r.edition = 0
         r.roll.authority = true
+        r.was = r.roll.confirmed
         r.events.push(.Hosting)
         for m in mut r.members {
+            m.held = 0
             m.peer.authority = m.uid == r.me
             m.fed = r.round
             if m.uid == old {
@@ -653,8 +870,10 @@ pub fn Room.update(mut r: Room, now: u64) {
         return
     }
     // After a long pause of our own the silence is ours, not theirs.
-    if gap > 1000 { for m in mut r.members { m.link.last_heard = std.num.max(m.link.last_heard, r.now - r.desc.timeout / 2) } }
+    if gap > 1000 { for m in mut r.members { m.link.last_heard = std.num.max(m.link.last_heard, r.now - std.num.min(r.now, r.desc.timeout / 2)) } }
     if !r.is_host() { if r.find(r.host) is .Some(h) { if r.members[h].gone { r.succeed() } } }
+    r.confirm_mail()
+    if r.is_host() && r.state == .Playing && !r.desc.authoritative { r.lose_patience() }
     let i: u64 = 0
     while i < r.members.len() {
         let m = r.members[i]
@@ -665,17 +884,50 @@ pub fn Room.update(mut r: Room, now: u64) {
         if silent && r.is_host() && !met || expired && r.is_host() {
             r.retire(r.members[i])
             let _ = r.members.try_remove(i)
-            if met { r.publish() }
+            if met {
+                r.fill()
+                r.publish()
+            }
             continue
         }
-        if silent && r.is_host() { r.lose(i) }
+        // Who is heard but confirms nothing would make us keep everything for them.
+        let deaf = !m.gone && (m.link.stuck > MAX_STUCK || m.link.waiting > MAX_WAITING - MAX_QUEUE / 2)
+        if r.is_host() && (silent || deaf) { r.lose(i) }
         if silent && id == r.host {
             r.succeed()
             if r.is_host() { r.events.push(.Left(r.members[i].name.clone())) }
         }
         i += 1
     }
+    if r.is_host() && r.stale && r.now >= r.told_at + 100 { r.publish() }
     if r.is_host() && r.state == .Playing && !r.desc.authoritative { r.usher() }
+}
+/// How often the match has gone on without this person because it had to wait for them.
+fn Room.times_slow(r: Room, who: u64) -> u32 { r.slow.fold(0u32) { n, w => if w == who { n + 1 } else { n } } }
+/// Host: the match does not wait for ever. Whoever it waits for has `patience` in all; each tick that it gets on gives them 64 ms back,
+/// four times what a tick lasts, so slow machines and bad lines cost nobody their place while the match runs at a quarter of its speed.
+fn Room.lose_patience(mut r: Room) {
+    // Not since the last `update`: `receive` moves the clock too. A long frame of our own counts for little.
+    let gap = std.num.min(r.now - r.judged_at, 100)
+    r.judged_at = r.now
+    let won = (r.roll.confirmed - std.num.min(r.roll.confirmed, r.was)).to_u64() * 64
+    r.was = r.roll.confirmed
+    // Only while our own game wants to go on.
+    let ours = r.stepped
+    r.stepped = false
+    for i in 0..r.members.len() {
+        if r.members[i].uid == r.me || r.members[i].gone || !r.members[i].met { continue }
+        let held = r.members[i].held + if ours && r.roll.waits_for(r.members[i].peer) { gap } else { 0 }
+        let left = held - std.num.min(held, won)
+        r.members[i].held = left
+        // It may be somebody else who keeps their inputs from them.
+        if left > 1000 { r.members[i].peer.help = true }
+        let who = r.members[i].who
+        if r.desc.patience > 0 && left > r.desc.patience >> r.times_slow(who) {
+            r.slow.push(who)
+            r.lose(i)
+        }
+    }
 }
 /// Host: brings late arrivals up to date, then gives them a slot.
 fn Room.usher(mut r: Room) {
@@ -694,6 +946,8 @@ fn Room.usher(mut r: Room) {
             continue
         }
         if m.slot != NO_SLOT || !m.plays || !m.peer.heard || m.peer.tick + 20 < r.roll.tick { continue }
+        // Who held the match up three times only watches the rest of it.
+        if r.times_slow(m.who) >= 3 { continue }
         let back = if m.seat != NO_SLOT && !r.members.any({ o => o.slot == m.seat }) { m.seat } else { r.free_slot() }
         if back == NO_SLOT { continue }
         let notice = 20 + (m.link.rtt / 16.0).to_u32()
@@ -709,6 +963,7 @@ fn Room.usher(mut r: Room) {
 /// how many new ticks ran. Games that render between ticks can blend with `fraction`.
 pub fn Room.step<G: Game>(mut r: Room, mut g: G, dt: f32, input: u64) -> u32 {
     if r.state != .Playing || r.desc.authoritative { return 0 }
+    r.stepped = true
     if std.mem.replace(mut r.snapshot, Option<Vec<u8>>.None) is .Some(s) {
         if !r.roll.restore(mut g, s) {
             r.close("The host sent a game state this version cannot read.")
@@ -772,6 +1027,7 @@ pub fn Room.flush(mut r: Room, now: u64) {
     for m in mut r.members {
         if m.uid == r.me || m.gone { continue }
         packets.clear()
+        m.send_later(r.now)
         m.link.flush(r.now, idle, mut packets)
         let direct = r.now < m.direct_at + 2000 && m.direct_at > 0
         let detour = !direct && r.host != r.me && m.uid != r.host && host_addr != 0
@@ -789,5 +1045,6 @@ pub fn Room.report(r: Room) -> str {
         if m.uid == r.me { continue }
         s.push("\n  ${m.name} slot ${m.slot}${if m.uid == r.host { " host" } else { "" }}${if m.gone { " gone" } else { "" }} rtt ${m.link.rtt.round()} ms, loss ${(m.link.loss * 100.0).round()} %, out ${m.link.bytes_out} B, in ${m.link.bytes_in} B")
     }
+    if r.mail_lost > 0 { s.push("\n  ${r.mail_lost} messages lost: the game does not read its mail") }
     s
 }

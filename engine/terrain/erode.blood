@@ -41,79 +41,117 @@ fn resample(h: [f32], n: u32, m: u32) -> Vec<f32> needs { std.tasks.Tasks } {
 /// Rivers cut in proportion to slope times the root of the water passing (the stream power law), solved implicitly from
 /// the outlets upwards after Braun & Willett 2013, with settling after Yuan et al. 2019 and a slope limit on the hillsides
 /// after Cordonnier et al. 2016. Starts on a small grid, where valleys find their shape, and refines.
-fn Work.erode(mut w: Work, k: Erode) needs { std.tasks.Tasks } {
-    if k.amount <= 0.0 { return }
+/// This is that work on its way through the grid sizes.
+struct Erosion {
+    k: Erode
+    seed: u32
+    /// The land before, from which `goal` is what it would be without rain at the present size.
+    whole: Vec<f32>
+    sizes: Vec<u32>
+    level: u64 = 0
+    /// Rounds done and rounds to do at this size.
+    round: u32 = 0
+    rounds: u32 = 0
+    lift: f32 = 1.0
+    h: Vec<f32>
+    goal: Vec<f32> = []
+    hard: Vec<f32> = []
+    load: Vec<f32> = []
+    flow: Flow
+    floor: f32 = 0.0
+    span: f32 = 1.0
+}
+fn Erosion.new(w: Work, k: Erode) -> Erosion needs { std.tasks.Tasks } {
     let whole = w.h.clone()
     let sizes: Vec<u32> = [w.n]
     while sizes[sizes.len() - 1] > 384 { sizes.push(sizes[sizes.len() - 1] / 2) }
-    let seed = w.seed + k.seed * 131 + 977
-    let lift: f32 = 1.0
     let h = resample(whole, w.n, sizes[sizes.len() - 1])
-    for level in 0..sizes.len() {
-        let m = sizes[sizes.len() - 1 - level]
-        let cell = w.half * 2.0 / (m - 1).to_f32()
-        // What the land would be without rain, at this size.
-        let goal = resample(whole, w.n, m)
-        if level > 0 {
-            let before = sizes[sizes.len() - level]
-            let up = resample(h, before, m)
-            let rough = resample(resample(goal, m, before), before, m)
-            for i in 0..up.len() { up[i] += (goal[i] - rough[i]) * 0.3 }
-            h = up
-        }
-        let hard: Vec<f32> = Vec.filled(goal.len(), 0.0f32)
-        let (mw, half, rock) = (m.to_u64(), w.half, k.rock)
-        par.chunks(mut hard, mw * 8) { c, mut rows =>
-            for q in 0..rows.len() {
-                let (x, z) = ((q % mw).to_f32() * cell - half, (c * 8 + q / mw).to_f32() * cell - half)
-                let bend = fbm(x / 900.0, z / 900.0, seed + 40, 4, 0.5)
-                let bed = noise(goal[c * 8 * mw + q] / 70.0 + bend * 3.0, 0.5, seed + 41)
-                rows[q] = 1.0 + rock * (0.5 * bend + 0.45 * bed)
-            }
-        }
-        let full: f32 = if level == 0 { 70.0 } else if m == w.n { 9.0 } else { 18.0 }
-        let steps = (full * (0.3 + 0.7 * k.amount)).to_u32()
-        let f = Flow.new(m)
-        let load: Vec<f32> = Vec.filled(h.len(), 0.0f32)
-        let slope = (k.talus * std.f32.PI / 180.0).tan()
-        let (cut, count): (f32, u64) = (0.16, h.len())
-        let floor = low(goal)
-        let span = std.f32.max(high(goal) - floor, 1.0)
-        for s in 0..steps {
-            f.route(h, w.sea, 0.75, seed + s * 7 + level.to_u32() * 1000)
-            for i in 0..count {
-                load[i] = std.f32.min(load[i] / f.area[i], 4.0) * k.deposit
-            }
-            for a in 0..count {
-                let i = f.order[a].to_u64()
-                let r = f.recv[i].to_u64()
-                if r == i {
-                    load[i] = 0.0
-                    continue
-                }
-                let run = if (if r > i { r - i } else { i - r }) == mw || (if r > i { r - i } else { i - r }) == 1 { cell } else { cell * 1.4142135 }
-                let e = cut * std.f32.sqrt(f.area[i]) * cell / run / std.f32.max(hard[i], 0.3)
-                // High ground rises most, so plains stay plains.
-                let g = goal[i] - floor
-                let was = h[i] + g * (0.15 + 0.85 * g / span) * cut * 0.2 * lift * hard[i] + load[i]
-                let to = std.f32.min((was + e * h[r]) / (1.0 + e), h[r] + slope * hard[i] * run)
-                load[i] = std.f32.max(was - to, 0.0)
-                h[i] = to
-            }
-            for a in 0..count {
-                let i = f.order[count - 1 - a].to_u64()
-                let r = f.recv[i].to_u64()
-                if r != i { load[r] += load[i] }
-            }
-            // Soil creep rounds what is only a sample or two wide.
-            if s % 3 == 2 { soften(mut h, m, 1, 0.35) }
-            // Keep the summits as high as the recipe asked.
-            if level == 0 && s % 8 == 7 { lift = std.f32.clamp(lift * (span + 1.0) / (high(h) - floor + 1.0), 0.2, 6.0) }
+    Erosion { k, seed: w.seed + k.seed * 131 + 977, whole, sizes, h, flow: Flow.new(2) }
+}
+/// Goes on for about as long as one round takes on a grid of a thousand samples a side. True when the land is done.
+fn Erosion.step(mut e: Erosion, mut w: Work) -> bool needs { std.tasks.Tasks } {
+    if e.level >= e.sizes.len() {
+        let mix = sat(e.k.amount * 2.5)
+        for i in 0..e.h.len() { w.h[i] = lerp(e.whole[i], e.h[i], mix) }
+        w.blur(1, 0.35)
+        return true
+    }
+    let m = e.sizes[e.sizes.len() - 1 - e.level]
+    if e.goal.len() == 0 {
+        e.enter(w, m)
+        return false
+    }
+    for _ in 0..std.num.max(1048576 / (m * m), 1) { if e.round < e.rounds { e.rain(w, m) } }
+    if e.round >= e.rounds {
+        e.goal = []
+        e.level += 1
+    }
+    false
+}
+/// Takes the land over to a grid of `m` samples a side.
+fn Erosion.enter(mut e: Erosion, w: Work, m: u32) needs { std.tasks.Tasks } {
+    let cell = w.half * 2.0 / (m - 1).to_f32()
+    let goal = resample(e.whole, w.n, m)
+    if e.level > 0 {
+        let before = e.sizes[e.sizes.len() - e.level]
+        let up = resample(e.h, before, m)
+        let rough = resample(resample(goal, m, before), before, m)
+        for i in 0..up.len() { up[i] += (goal[i] - rough[i]) * 0.3 }
+        e.h = up
+    }
+    let hard: Vec<f32> = Vec.filled(goal.len(), 0.0f32)
+    let (mw, half, rock, seed) = (m.to_u64(), w.half, e.k.rock, e.seed)
+    par.chunks(mut hard, mw * 8) { c, mut rows =>
+        for q in 0..rows.len() {
+            let (x, z) = ((q % mw).to_f32() * cell - half, (c * 8 + q / mw).to_f32() * cell - half)
+            let bend = fbm(x / 900.0, z / 900.0, seed + 40, 4, 0.5)
+            let bed = noise(goal[c * 8 * mw + q] / 70.0 + bend * 3.0, 0.5, seed + 41)
+            rows[q] = 1.0 + rock * (0.5 * bend + 0.45 * bed)
         }
     }
-    let mix = sat(k.amount * 2.5)
-    for i in 0..h.len() { w.h[i] = lerp(whole[i], h[i], mix) }
-    w.blur(1, 0.35)
+    let full: f32 = if e.level == 0 { 70.0 } else if m == w.n { 9.0 } else { 18.0 }
+    e.rounds = (full * (0.3 + 0.7 * e.k.amount)).to_u32()
+    e.round = 0
+    e.flow = Flow.new(m)
+    e.load = Vec.filled(e.h.len(), 0.0f32)
+    e.floor = low(goal)
+    e.span = std.f32.max(high(goal) - e.floor, 1.0)
+    e.goal = goal
+    e.hard = hard
+}
+/// One round of rain on a grid of `m` samples a side.
+fn Erosion.rain(mut e: Erosion, w: Work, m: u32) needs { std.tasks.Tasks } {
+    let (s, mw, count) = (e.round, m.to_u64(), e.h.len())
+    let (cell, slope) = (w.half * 2.0 / (m - 1).to_f32(), (e.k.talus * std.f32.PI / 180.0).tan())
+    let (cut, lift, floor, span): (f32, f32, f32, f32) = (0.16, e.lift, e.floor, e.span)
+    e.flow.route(e.h, w.sea, 0.75, e.seed + s * 7 + e.level.to_u32() * 1000)
+    for i in 0..count { e.load[i] = std.f32.min(e.load[i] / e.flow.area[i], 4.0) * e.k.deposit }
+    for a in 0..count {
+        let i = e.flow.order[a].to_u64()
+        let r = e.flow.recv[i].to_u64()
+        if r == i {
+            e.load[i] = 0.0
+            continue
+        }
+        let run = if (if r > i { r - i } else { i - r }) == mw || (if r > i { r - i } else { i - r }) == 1 { cell } else { cell * 1.4142135 }
+        let bite = cut * std.f32.sqrt(e.flow.area[i]) * cell / run / std.f32.max(e.hard[i], 0.3)
+        // High ground rises most, so plains stay plains.
+        let g = e.goal[i] - floor
+        let was = e.h[i] + g * (0.15 + 0.85 * g / span) * cut * 0.2 * lift * e.hard[i] + e.load[i]
+        let to = std.f32.min((was + bite * e.h[r]) / (1.0 + bite), e.h[r] + slope * e.hard[i] * run)
+        e.load[i] = std.f32.max(was - to, 0.0)
+        e.h[i] = to
+    }
+    for a in 0..count {
+        let i = e.flow.order[count - 1 - a].to_u64()
+        let r = e.flow.recv[i].to_u64()
+        if r != i { e.load[r] += e.load[i] }
+    }
+    // Soil creep rounds what is only a sample or two wide.
+    if s % 3 == 2 { soften(mut e.h, m, 1, 0.35) }
+    // Keep the summits as high as the recipe asked.
+    if e.level == 0 && s % 8 == 7 { e.lift = std.f32.clamp(lift * (span + 1.0) / (high(e.h) - floor + 1.0), 0.2, 6.0) }
+    e.round += 1
 }
 fn low(h: [f32]) -> f32 {
     let v: f32 = std.f32.INFINITY
