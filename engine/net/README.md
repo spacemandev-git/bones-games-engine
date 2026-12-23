@@ -35,7 +35,7 @@ for w in std.mem.take(mut s.outbox) { .. }      // what `tell` has for them
 `publish` does the middle part on one thread. `forget(uid)` when somebody leaves; `remove(id)` takes their things away.
 - **What goes first:** what is near, in view (`look_from`) and has waited longest; everything gets its turn. Far things come every `far_every` ticks. `kind(k, Kind { weight, reach })` makes a kind matter more or be seen from less far; `most` caps how many one player sees.
 - **Always seen:** their own things, and with `Place.group` those of their group. `Place.layer` keeps floors or instances apart; `ServerDesc.height` limits what is seen above and below.
-- **Lost packets** need no waiting: each thing is the difference from a state the client surely has. A `budget` above `packet` (1150 bytes) makes several packets, and each can be read when the others are lost.
+- **Lost packets** need no waiting: each thing is the difference from a state the client surely has. A `budget` above `packet` (1150 bytes) makes several packets, and each can be read when the others are lost. Your own thing is in the first, so when that is lost `client.own`, the tick of the news about yourself, stays behind `client.tick`.
 - **`Shape`** says how many bits a number needs and which are `rare` (name, clothes): those travel only when they change.
 - **Clients** call `Client.show(mut seen)` once a frame for everything in view; it allocates nothing once `seen` has grown.
 
