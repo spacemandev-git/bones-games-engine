@@ -53,8 +53,8 @@ fn Across.area_of(s: Across, at: [math.Vec3]) -> f32 {
     for w in s.way { sum = sum.add(cut_place(at, w.0, w.1, w.2).sub(o).cross(cut_place(at, w.3, w.4, w.5).sub(o))) }
     sum.length() * 0.5
 }
-/// Two neighbouring triangles near a joint: the edge as the first has it, and the corners across it.
-struct Elbow { place: str, mesh: u64, a: u32, b: u32, c: u32, d: u32, pit: bool = false }
+/// Two neighbouring triangles near a joint: the edge as the first has it, the corners across it and the piece of the model it is on.
+struct Elbow { place: str, mesh: u64, a: u32, b: u32, c: u32, d: u32, pit: bool = false, piece: u32 = 0 }
 /// What is worn or bare on the left limbs, cut and hinged as `LIMB_PLACES` says.
 fn limbs(c: Cast) -> (Vec<Across>, Vec<Elbow>) {
     let (cuts, hinges): (Vec<Across>, Vec<Elbow>) = ([], [])
@@ -119,7 +119,9 @@ fn limbs(c: Cast) -> (Vec<Across>, Vec<Elbow>) {
                 }
             }
         }
+        let before = hinges.len()
         f.hinge(c, m, rest, size, if whole { OF_A_LIMB } else if hand { OF_A_FINGER } else { "" }, mut hinges)
+        for i in before..hinges.len() { hinges[i].piece = p.first }
     }
     // The closed tip of an arm or a leg that sits in the trunk is no cut across it.
     let full: Vec<Across> = []
@@ -236,14 +238,32 @@ fn Actor.deep_inside(a: Actor, p: math.Vec3) -> bool {
     }
     false
 }
-fn bent(name: str, mut lost: Ledger, mut folds: Ledger) fails { Bad } {
+/// What covers a limb: nobody sees a crease that lies in it. What hangs open, such as a cloak, covers nothing for certain.
+const BLANKETS: str = "skin torso arms legs hands feet shirt tunic robe coat vest jerkin cuirass pauldrons plates gloves trousers boots"
+/// Millimetres that a crease has to lie inside other cloth to be out of sight.
+const OUT_OF_SIGHT: f32 = 5.0
+/// A solid that covers, with the piece of the model it comes from and the limb: 0 trunk and legs, 1 left arm, 2 right arm.
+struct Blanket { piece: u32, limb: u64, husk: Husk }
+fn blankets(c: Cast) -> Vec<Blanket> {
+    let m = c.models[0]
+    let rest: Vec<Vec<math.Vec3>> = [[g.at(k) for k in 0..g.vertex_count()] for g in m.meshes]
+    let out: Vec<Blanket> = []
+    for s in c.surfaces(0) { if one_of(s.name, BLANKETS) {
+        for h in trunk_and_arms(husk_of(m, s, rest, c.height), m.meshes[s.mesh], c.rig.names) { out.push(Blanket { piece: s.first, limb: arm_of(m.meshes[s.mesh], h.idx[0], c.rig.names), husk: h.clone() }) }
+    } }
+    out
+}
+fn bent(name: str, mut lost: Ledger, mut folds: Ledger, mut hidden: Ledger) fails { Bad } {
     let c = someone(name)?
     let (cuts, hinges) = limbs(c)
+    let over = blankets(c)
+    let solid: Vec<Husk> = [q.husk.clone() for q in over]
     let used: Vec<Vec<u32>> = [[] for _m in c.models[0].meshes]
     for g in 0..used.len() {
         let on: Vec<bool> = Vec.filled(c.models[0].meshes[g].vertex_count(), false)
         for s in cuts { if s.mesh == g { for w in s.way { for v in [w.0, w.1, w.3, w.4] { on[v.to_u64()] = true } } } }
         for h in hinges { if h.mesh == g { for v in [h.a, h.b, h.c, h.d] { on[v.to_u64()] = true } } }
+        for o in solid { if o.mesh == g { for v in o.idx { on[v.to_u64()] = true } } }
         used[g] = [i.to_u32() for i in 0..on.len() if on[i]]
     }
     // A robe hides the legs of the mender, and lined trousers those of the painted, whose arms and trunk are one piece.
@@ -263,11 +283,27 @@ fn bent(name: str, mut lost: Ledger, mut folds: Ledger) fails { Bad } {
         // An arm that hangs shuts the armpit, as it does on anybody: only sleeves of their own have nothing to fold there.
         let hangs = a.world[c.rig.find("fore_l").to_u64()].p.sub(a.world[c.rig.find("arm_l").to_u64()].p).normalize_or_zero().y < -0.85
         for s in cuts { if hand || s.place != "fingers" { lost.note("${name} ${s.place}", pose.0, 100.0 * (1.0 - s.area_of(at[s.mesh]) / s.area)) } }
+        let shut: Vec<Elbow> = [h.clone() for h in hinges if (hand || h.place != "fingers") && !(h.pit && hangs) && h.fold(at[h.mesh]) > 90.0 && !a.deep_inside(at[h.mesh][h.a.to_u64()].lerp(at[h.mesh][h.b.to_u64()], 0.5))]
+        let middles: Vec<math.Vec3> = [at[h.mesh][h.a.to_u64()].lerp(at[h.mesh][h.b.to_u64()], 0.5) for h in shut]
+        let inside: Vec<Vec<u32>> = if middles.is_empty() { [] } else { holders(solid, at, middles, Sieve.new(middles)) }
         for q in LIMB_PLACES {
             if !hand && q.0 == "fingers" { continue }
-            let long: f32 = 0.0
-            for h in hinges { if h.place == q.0 && !(h.pit && hangs) && h.fold(at[h.mesh]) > 90.0 && !a.deep_inside(at[h.mesh][h.a.to_u64()].lerp(at[h.mesh][h.b.to_u64()], 0.5)) { long += at[h.mesh][h.a.to_u64()].distance(at[h.mesh][h.b.to_u64()]) } }
-            folds.note("${name} ${q.0}", pose.0, long * 1000.0 / (c.rig.hip_height / 0.93))
+            let (seen, unseen) = (0.0f32, 0.0f32)
+            for i in 0..shut.len() { if shut[i].place == q.0 {
+                let h = shut[i]
+                let limb = arm_of(c.models[0].meshes[h.mesh], h.a, c.rig.names)
+                let deep: f32 = 0.0
+                for k in inside[i] {
+                    let o = over[k.to_u64()]
+                    // A limb that is squeezed into itself does not hide its own crease.
+                    if o.piece == h.piece && o.husk.mesh == h.mesh && o.limb == limb { continue }
+                    deep = std.f32.max(deep, depth_of(o.husk, at[o.husk.mesh], middles[i]) * 1000.0)
+                }
+                let long = at[h.mesh][h.a.to_u64()].distance(at[h.mesh][h.b.to_u64()])
+                if deep > OUT_OF_SIGHT { unseen += long } else { seen += long }
+            } }
+            folds.note("${name} ${q.0}", pose.0, seen * 1000.0 / (c.rig.hip_height / 0.93))
+            hidden.note("${name} ${q.0}", pose.0, unseen * 1000.0 / (c.rig.hip_height / 0.93))
         }
     }
 }
@@ -289,80 +325,66 @@ const LOST: [(str, str); 12] = [
 ]
 /// Hard creases at the inner side of a joint: how long the edges are, all together, at which two neighbouring triangles fold
 /// more than a right angle towards each other. Millimetres for a person whose hips are 0.93 m high. A limb whose bend is spread
-/// over a few rows has none. Skin that keeps its thickness can still crease, so this stands beside `LOST`.
+/// over a few rows has none. Only creases in sight count: those more than 5 mm inside other cloth are told as `HIDDEN`. Skin that keeps its thickness can still crease, so this stands beside `LOST`.
 const FOLDS_WANTED: f32 = 10.0
-const FOLDS: [(str, str); 66] = [
+const FOLDS: [(str, str); 52] = [
     ("bare elbow", "arm_roll 34 elbows 18")
     ("bare fingers", "fists 13")
-    ("bare hip", "squat 57 kick 86 knee_up 86")
+    ("bare hip", "squat 57 kick 57 knee_up 57")
     ("bare knee", "squat 29 knee_up 21 heel_up 21")
-    ("bare shoulder", "arms_up 53 arms_forward 72")
+    ("bare shoulder", "arms_up 53 arms_forward 48")
     ("ranger elbow", "arm_roll 51 elbows 48")
     ("ranger fingers", "fists 19")
-    ("ranger hip", "squat 140 kick 85 knee_up 58")
     ("ranger knee", "squat 85 knee_up 86 heel_up 85")
-    ("ranger shoulder", "arms_up 116 arms_forward 162")
+    ("ranger shoulder", "arms_up 25 arms_forward 52")
     ("knight elbow", "arm_roll 57 elbows 34")
     ("knight fingers", "fists 38")
-    ("knight hip", "squat 141 kick 85 knee_up 29")
-    ("knight knee", "squat 60 knee_up 60 heel_up 60")
-    ("knight shoulder", "arms_up 104 arms_forward 56")
+    ("knight shoulder", "arms_up 52 arms_forward 31")
     ("knight wrist", "wrists 46")
     ("giant elbow", "arm_roll 36 elbows 30 fists 66 wrists 66")
-    ("giant fingers", "fists 84 wrists 84")
-    ("giant hip", "squat 242 kick 242 knee_up 194")
-    ("giant knee", "squat 43 knee_up 42 heel_up 43")
-    ("giant shoulder", "arms_up 189 arms_forward 104 arms_back 91 squat 91")
-    ("giant wrist", "wrists 44")
+    ("giant fingers", "fists 84")
+    ("giant shoulder", "arms_up 93 arms_forward 60 arms_back 45 squat 45")
     ("fighter elbow", "arm_roll 83")
     ("fighter fingers", "fists 60")
-    ("fighter hip", "squat 143 kick 143 knee_up 143")
-    ("fighter shoulder", "arms_forward 184")
+    ("fighter hip", "squat 72 kick 72 knee_up 72")
+    ("fighter shoulder", "arms_forward 69")
     ("archer elbow", "elbows 31")
     ("archer fingers", "fists 53")
     ("archer hip", "squat 68 kick 68 knee_up 67")
-    ("archer shoulder", "arms_up 103")
     ("mender elbow", "arm_roll 82 fists 82 wrists 82")
     ("mender fingers", "fists 49")
-    ("mender shoulder", "arms_forward 175")
+    ("mender shoulder", "arms_forward 66")
     ("veteran elbow", "arm_roll 97")
     ("veteran fingers", "fists 15")
-    ("veteran hip", "squat 171 kick 175 knee_up 87")
-    ("veteran knee", "squat 59 knee_up 28 heel_up 60")
-    ("veteran shoulder", "arms_forward 209")
-    ("smith elbow", "elbows 53")
+    ("veteran knee", "knee_up 28 heel_up 60")
+    ("veteran shoulder", "arms_forward 139")
     ("smith fingers", "fists 46")
-    ("smith hip", "squat 167 kick 172 knee_up 86")
+    ("smith hip", "squat 86 kick 86 knee_up 86")
     ("smith knee", "squat 24")
-    ("smith shoulder", "arms_forward 191")
+    ("smith shoulder", "arms_forward 72")
     ("wayfarer fingers", "fists 52")
-    ("wayfarer hip", "squat 145 kick 145 knee_up 145")
-    ("wayfarer shoulder", "arms_forward 181")
+    ("wayfarer shoulder", "arms_forward 120")
     ("wanderer fingers", "fists 46")
-    ("wanderer hip", "squat 71 kick 142 knee_up 142")
-    ("wanderer shoulder", "arms_up 106 arms_forward 119 arm_roll 82 elbows 77 fists 76 wrists 76 squat 76")
+    ("wanderer shoulder", "arms_forward 77 elbows 77 fists 76 wrists 76 squat 76")
     ("rambler elbow", "arm_roll 49")
-    ("rambler hip", "squat 247 kick 167 knee_up 167")
-    ("rambler shoulder", "arms_up 129 arms_forward 209")
+    ("rambler shoulder", "arms_forward 79")
     ("courier fingers", "fists 125")
-    ("courier hip", "squat 59 kick 153 knee_up 163")
-    ("courier knee", "squat 43 knee_up 49 heel_up 43")
-    ("courier shoulder", "arms_up 296 arms_forward 206 arms_back 187 elbows 28 fists 47 wrists 47 squat 122")
-    ("falconer fingers", "fists 183")
-    ("falconer hip", "squat 131 kick 244 knee_up 325")
+    ("courier hip", "squat 59 kick 80 knee_up 158")
+    ("courier knee", "squat 31 knee_up 36 heel_up 31")
+    ("courier shoulder", "arms_up 33 arms_forward 82")
+    ("falconer fingers", "fists 143")
+    ("falconer hip", "squat 35 kick 51 knee_up 36")
     ("falconer knee", "squat 95 knee_up 77 heel_up 78")
-    ("falconer shoulder", "arms_up 147 arms_forward 90 arms_back 232 fists 34 wrists 34 squat 158")
-    ("ferryman elbow", "arm_roll 22")
+    ("falconer shoulder", "arms_up 21 arms_forward 41")
     ("ferryman fingers", "fists 140")
-    ("ferryman hip", "squat 199 kick 159 knee_up 231")
-    ("ferryman knee", "squat 61 knee_up 47 heel_up 48")
-    ("ferryman shoulder", "arms_up 177 arms_forward 135 arms_back 110 elbows 11 fists 59 wrists 59 squat 141")
-    ("ferryman wrist", "fists 13")
+    ("ferryman hip", "squat 115 kick 59 knee_up 122")
+    ("ferryman knee", "squat 61 heel_up 48")
+    ("ferryman shoulder", "arms_up 73 arms_forward 37")
 ]
 fn keeps_shape(name: str) needs { std.sys.Stdio } fails { Bad } {
     say("limbs of ${name}")
-    let (lost, folds) = (Ledger {}, Ledger {})
-    let blind = try { bent(name, mut lost, mut folds)?
+    let (lost, folds, hidden) = (Ledger {}, Ledger {}, Ledger {})
+    let blind = try { bent(name, mut lost, mut folds, mut hidden)?
         "" } catch { Bad { why } => why }
     if !blind.is_empty() {
         say("BLIND ${blind}")
@@ -371,6 +393,7 @@ fn keeps_shape(name: str) needs { std.sys.Stdio } fails { Bad } {
     let thin = try { lost.close(LOST, LOST_WANTED, "% lost")?
         "" } catch { Bad { why } => why }
     say("creases of ${name}")
+    for h in hidden.rows { if h.2 > FOLDS_WANTED { say("HIDDEN ${h.0}, ${h.1}: ${h.2.round()} mm of crease inside other cloth, only a note") } }
     folds.close(FOLDS, FOLDS_WANTED, "mm of crease")?
     if !thin.is_empty() { fail Bad { why: thin } }
 }

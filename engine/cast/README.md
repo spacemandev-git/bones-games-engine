@@ -293,6 +293,7 @@ Faults that are over a limit and wait for a repair stand in one list, `known_tes
 The tests are red for a fault that is not in it, for one that grows, and for one that is repaired and still listed: take it out then. Cloth is measured on the
 middle level and, as "near the camera", on the nearest. `shoulder_tests` looks at plates, fur, vest, coat and cape on the shoulders as built, standing and with raised arms, and
 forgives nothing that is inside the layer below already in the bind pose, as `Probe` does.
+Creases count where they can be seen: `limb_tests` tells those more than 5 mm inside other cloth in lines that begin with `HIDDEN`, and does not fail for them.
 
 A whole tick takes 47 µs for the ranger, 66 µs for the knight and 74 µs for the witch (native, best of three runs).
 
