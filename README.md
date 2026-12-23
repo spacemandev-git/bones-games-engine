@@ -196,7 +196,8 @@ build/model_demo guide recipes      # teaches the language
 - **[theatre](engine/theatre/README.md)**: plays a film's voices, sounds, effects and clips by name. Actors speak their subtitles with moving lips.
 
 ### Assets
-- **[blocks](engine/blocks/README.md)**: compresses textures into ETC2, EAC and ASTC for phones and Apple devices, and reads and writes KTX2 files.
+- **[blocks](engine/blocks/README.md)**: compresses textures into BC, ASTC, ETC2 and EAC, decodes them, and reads and writes KTX2 files.
+- **[press](engine/press/README.md)**: keeps textures compressed on the graphics card: packs them while a game starts, or takes KTX2 files as they are.
 - **[asset](engine/asset/README.md)**: loads files by name in the background, reloads them when they change, packs them for release.
 - **[gltf](engine/gltf/README.md)**: reads and writes glTF, OBJ, STL and PLY.
 

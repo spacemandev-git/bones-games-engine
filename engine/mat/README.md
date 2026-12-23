@@ -86,7 +86,7 @@ M4, taken while about 25 other builds shared the machine: the fastest of many ru
 - `Cost.ms` is a guide: within a factor of 1.7 for the nine effects it was fitted to, and it leaves out lighting.
 - Natively a type error names the function, not the line; browsers give the line. Browsers also want brackets around `*`
   beside `^`, `&` or `|`, which native accepts, so try a shader in both.
-- BC7 uses mode 6 only. Relief stays uncompressed. Without BC support every `Pack` is `Raw`.
+- BC7 uses mode 6 only: about 1 dB below what `press` makes, 49.0 against 50.2 on average, and packed together with the bake. Relief stays uncompressed. Phones and Apple devices get ASTC 4x4 for `Small` and `Fine` alike, made by `press`; `Baker.press` has another card's textures packed by it too. With neither BC nor ASTC every `Pack` is `Raw`.
 - Late items are not sorted by depth. Reflections are the frame's sky only, so mirrors look plain.
 - `blended` keeps pattern counts per tile: choose two recipes of similar `size`. `flag` wants a cloth one unit square.
 - `Baker.images` waits for the GPU: native only.
