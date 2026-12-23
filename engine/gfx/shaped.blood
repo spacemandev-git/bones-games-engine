@@ -1,0 +1,301 @@
+namespace gfx
+
+// Lights with a shape, a pattern, an inner cone, a group or contact shadows. They have a list of their own behind the plain point and spot lights, so that
+// a game without any runs the same shader loop as before: `bones.counts.w` says how many, and `bones_light` asks once whether that is 0.
+// Each takes two entries of `bones_lights`, the second `counts.w` further on. The clusters sort them with the others; a cell's head
+// has the number of plain lights in x and that of all in z. Their tables lie in `bones_clusters` below the cells: see `Store`.
+
+/// Shapes, at most. More are left out.
+pub const MAX_SHAPED: u64 = 512
+/// Light profiles and pictures, at most.
+pub const MAX_PROFILES: u64 = 15
+pub const MAX_PICTURES: u64 = 16
+
+/// What gives the light. A game changes a lamp into a window or a neon tube and keeps its `color`: seen straight on from
+/// far away all three light a wall alike.
+@derive(Copy, Eq) pub enum Form {
+    /// A point, or a spot when `Light.spot` is set.
+    Lamp,
+    /// A flat rectangle of `size`, facing `dir`, with its second side along `up`: a window, a softbox, a screen.
+    Rect,
+    /// A flat disc, or an ellipse, of `size` across, facing `dir`.
+    Disc,
+    /// A glowing stick along `dir`: `size.x` long and `size.y` thick, dark at its ends.
+    Tube,
+}
+
+pub const SHAPED_LIGHT: str = """
+const BONES_STORE = 432;  // the row of `bones_clusters` where the tables of lights begin
+/// Light left after what stands close to a surface on the way to a lamp, 0..1, from the depth of the last picture: `reach` metres towards `l`.
+fn bones_contact(world: vec3f, n: vec3f, l: vec3f, reach: f32) -> f32 {
+  let dim = vec2f(textureDimensions(bones_ao_map)); let from_eye = length(bones.eye.xyz - world); let lift = 0.0015 * from_eye + 0.002; let turn = bones_noise(bones_pixel); if (dot(n, l) <= 0.0) { return 1.0; }
+  for (var i = 0; i < 12; i++) {
+    let t = (f32(i) + 0.2 + 0.8 * turn) / 12.0; let q = bones.prev_vp * vec4f(world + n * lift + l * (t * reach), 1.0); if (q.w <= 0.05 || max(abs(q.x), abs(q.y)) >= q.w) { return 1.0; }
+    let px = floor((q.xy / q.w * vec2f(0.5, -0.5) + 0.5) * dim); let z = textureLoad(bones_ao_map, vec2i(px), 0).y; let gap = q.w - z; if (gap <= 0.0 || gap > reach * 0.7 + 0.02 * z) { continue; }
+    if (dot(bones_past(px, dim, z) - world, n) > lift * 2.0) { return smoothstep(0.6, 1.0, t); }
+  } return 1.0;
+}
+/// The place that the last picture showed at a texel of `bones_ao_map`.
+fn bones_past(px: vec2f, dim: vec2f, z: f32) -> vec3f { let q = (px + 0.5) / dim * vec2f(2.0, -2.0) + vec2f(-1.0, 1.0); let p = bones.prev_inv * vec4f(q, bones.proj[3].z / max(z, 1e-3), 1.0); return p.xyz / p.w; }
+/// What a polished or wet surface mirrors of the last picture, over `was` where the picture does not hold it.
+fn bones_mirror(r: vec3f, rough: f32, world: vec3f, n: vec3f, was: vec3f) -> vec3f {
+  let shown = bones.slices.w * (1.0 - smoothstep(0.25, 0.45, rough)); let size = vec2f(textureDimensions(bones_scene_color)); if (shown <= 0.0 || size.x <= 1.0 || dot(r, n) <= 0.0) { return was; }
+  let dim = vec2f(textureDimensions(bones_ao_map)); let from_eye = length(bones.eye.xyz - world); let lift = 0.002 * from_eye + 0.004; let reach = 6.0 + 2.5 * from_eye; let turn = bones_noise(bones_pixel); var near = 0.0;
+  for (var i = 0; i < 40; i++) {
+    let e = (f32(i) + 0.3 + 0.7 * turn) / 40.0; var far = e * e * reach; let q = bones.prev_vp * vec4f(world + n * lift + r * far, 1.0); if (q.w <= 0.05 || max(abs(q.x), abs(q.y)) >= q.w) { break; }
+    let px = floor((q.xy / q.w * vec2f(0.5, -0.5) + 0.5) * dim); let z = textureLoad(bones_ao_map, vec2i(px), 0).y;
+    if (q.w - z > 0.0 && q.w - z < (far - near) * 1.5 + 0.15 + 0.01 * z && dot(bones_past(px, dim, z) - world, n) > lift * 2.0) {
+      for (var k = 0; k < 5; k++) { let mid = (near + far) * 0.5; let h = bones.prev_vp * vec4f(world + n * lift + r * mid, 1.0); let there = textureLoad(bones_ao_map, vec2i((h.xy / h.w * vec2f(0.5, -0.5) + 0.5) * dim), 0).y; if (h.w > there) { far = mid; } else { near = mid; } }
+      let h = bones.prev_vp * vec4f(world + n * lift + r * far, 1.0); let uv = h.xy / h.w * vec2f(0.5, -0.5) + 0.5; let blur = min(rough * rough * far / h.w * bones.proj[1][1], 0.08) * vec2f(size.y / size.x, 1.0); let angle = turn * 6.2831853; var c = vec3f(0.0);
+      for (var k = 0u; k < 8u; k++) { let t = textureSampleLevel(bones_scene_color, bones_linear, uv + bones_turned(BONES_DISC8[k], vec2f(cos(angle), sin(angle))) * blur, 0.0).rgb; c += t * min(1.0, 3.0 / max(dot(t, vec3f(0.3, 0.5, 0.2)), 1e-4)); }  // lamps in the picture are dimmed: their highlight is there already
+      let rim = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y)); return mix(was, c / 8.0, shown * smoothstep(0.0, 0.08, rim) * smoothstep(1.0, 0.8, e));
+    } near = far;
+  } return was;
+}
+/// Which groups the thing being drawn belongs to, a sum of powers of two below 2^24; 0 counts as 1. Lights with `Light.groups` light only things that share one.
+var<private> bones_groups: u32;
+/// theta / sin(theta) for the cosine between two directions, by a polynomial within 3e-5.
+fn bones_bow(c: f32) -> f32 { let x = abs(c); let f = 1.5707675 + x * (-0.9978972 + x * (0.7592518 + x * (-0.5393959 + x * (0.2731272 - x * 0.0658685)))); return select(3.14159265 * inverseSqrt(max(1.0 - c * c, 1e-7)) - f, f, c > 0.0); }
+/// What the edge from p to q = p + e adds to the light on a level surface (Lambert 1760).
+fn bones_edge(p: vec3f, e: vec3f, q: vec3f) -> f32 { let k = inverseSqrt(max(dot(p, p) * dot(q, q), 1e-24)); return (p.x * e.y - p.y * e.x) * k * bones_bow(clamp(dot(p, q) * k, -1.0, 1.0)); }
+/// The share 0..1 of a surface's cosine-weighed view, with its normal along z, that a flat shape around `c` takes up: a rectangle of half sides x and y, or
+/// the ellipse within it. What lies below the surface is cut off exactly.
+fn bones_form(c: vec3f, x: vec3f, y: vec3f, oval: bool) -> f32 {
+  let n = select(4u, 12u, oval); var turn = select(vec2f(1.0, 1.0), vec2f(1.0233267, 0.0), oval); let by = select(vec2f(0.0, 1.0), vec2f(0.8660254, 0.5), oval);
+  var p = c + x * turn.x + y * turn.y; var sum = 0.0; var gone = vec3f(0.0); var back = vec3f(0.0); var cut = false;
+  for (var i = 0u; i < n; i++) {
+    turn = vec2f(turn.x * by.x - turn.y * by.y, turn.x * by.y + turn.y * by.x); let q = c + x * turn.x + y * turn.y;
+    if (p.z > 0.0 || q.z > 0.0) {
+      var a = p; var b = q; if (p.z <= 0.0) { a = p + (q - p) * (p.z / (p.z - q.z)); a.z = 0.0; back = a; cut = true; } else if (q.z <= 0.0) { b = p + (q - p) * (p.z / (p.z - q.z)); b.z = 0.0; gone = b; cut = true; }
+      sum += bones_edge(a, b - a, b);
+    } p = q;
+  }
+  if (cut) { sum += bones_edge(gone, back - gone, back); } return min(abs(sum) * 0.15915494, 1.0);
+}
+/// The highlight of a surface as a bent cosine: its matrix, all the light it sends on, and the part of that which grows towards grazing angles.
+struct BonesLobe { side: vec3f, m: vec4f, up: vec3f, whole: f32, n: vec3f, edge: f32 };
+struct BonesLobeRow { m: vec4f, k: vec2f };
+fn bones_lobe_row(w: vec3u) -> BonesLobeRow { return BonesLobeRow(vec4f(unpack2x16float(w.x), unpack2x16float(w.y)), unpack2x16float(w.z)); }
+fn bones_lobe(n: vec3f, v: vec3f, rough: f32) -> BonesLobe {
+  let nv = clamp(abs(dot(n, v)), 0.0, 1.0); let at = vec2f(sqrt(1.0 - nv), clamp(rough, 0.045, 1.0)) * 31.0; let b = min(floor(at), vec2f(30.0)); let f = at - b; let i = vec2i(i32(b.x) * 3, i32(b.y) + BONES_STORE);
+  let p = textureLoad(bones_clusters, i, 0); let q = textureLoad(bones_clusters, i + vec2i(1, 0), 0); let r = textureLoad(bones_clusters, i + vec2i(2, 0), 0);
+  let a0 = bones_lobe_row(p.xyz); let a1 = bones_lobe_row(vec3u(p.w, q.xy)); let b0 = bones_lobe_row(vec3u(q.zw, r.x)); let b1 = bones_lobe_row(r.yzw);
+  let m = mix(mix(a0.m, a1.m, f.x), mix(b0.m, b1.m, f.x), f.y); let k = mix(mix(a0.k, a1.k, f.x), mix(b0.k, b1.k, f.x), f.y);
+  var side = v - n * dot(n, v); let len = dot(side, side); if (len > 1e-8) { side *= inverseSqrt(len); } else { side = normalize(cross(select(vec3f(0, 1, 0), vec3f(1, 0, 0), abs(n.y) > 0.9), n)); }
+  return BonesLobe(side, m, cross(n, side), k.x, n, k.y);
+}
+fn bones_lobe_in(o: BonesLobe, d: vec3f) -> vec3f { return vec3f(dot(o.side, d), dot(o.up, d), dot(o.n, d)); }
+fn bones_lobe_bend(o: BonesLobe, d: vec3f) -> vec3f { return vec3f(o.m.x * d.x + o.m.y * d.z, d.y, o.m.z * d.x + o.m.w * d.z); }
+
+/// How much a lamp shines in a direction by its profile, 0..1. `d` leaves the lamp, in its own frame: z along `dir`.
+fn bones_profile(id: u32, d: vec3f) -> f32 {
+  let u = acos(clamp(d.z, -1.0, 1.0)) * (63.0 / 3.14159265); let w = fract(atan2(d.y, d.x) / 6.2831853 + 1.0) * 32.0; let b = vec2f(min(floor(u), 62.0), min(floor(w), 31.0)); let f = vec2f(u, w) - b;
+  let slot = id + select(1u, 0u, id < 7u); let t = bitcast<vec4f>(textureLoad(bones_clusters, vec2i(i32(slot & 7u) * 64 + select(0, 96, id < 7u) + i32(b.x), BONES_STORE + i32(slot >> 3u) * 32 + i32(b.y)), 0));
+  return mix(mix(t.x, t.y, f.x), mix(t.z, t.w, f.x), f.y);
+}
+/// The colour a picture gives the light; `uv` 0..1 across it, dark outside.
+fn bones_picture(id: u32, uv: vec2f) -> vec3f {
+  let at = uv * 256.0 - 0.5; if (any(at < vec2f(-0.5)) || any(at > vec2f(255.5))) { return vec3f(0.0); } let b = clamp(floor(at), vec2f(0.0), vec2f(254.0)); let f = saturate(at - b);
+  let t = textureLoad(bones_clusters, vec2i(i32(id & 1u) * 256 + i32(b.x), BONES_STORE + 64 + i32(id >> 1u) * 256 + i32(b.y)), 0); let c0 = unpack4x8unorm(t.x).rgb; let c1 = unpack4x8unorm(t.y).rgb; let c2 = unpack4x8unorm(t.z).rgb; let c3 = unpack4x8unorm(t.w).rgb;
+  return mix(mix(c0 * c0, c1 * c1, f.x), mix(c2 * c2, c3 * c3, f.x), f.y);
+}
+
+/// Soft shadow of a lamp with half axes x and y around `c`: towards points spread over it, where the light passes the depth of whatever stands in the way (Fernando 2005).
+fn bones_shaped_shadow(k: vec4f, world: vec3f, n: vec3f, c: vec3f, x: vec3f, y: vec3f) -> f32 {
+  let away = world - c; let dist = length(away); let start = world + n * (dist * k.y * 1.5 + 0.004); let dim = f32(textureDimensions(bones_lamp_map).x); let angle = bones_noise(bones_pixel) * 6.2831853; let turn = vec2f(cos(angle), sin(angle));
+  let wide = max(length(x), length(y)) > 0.01; var part = 0.0;
+  if (wide) {
+    var sum = 0.0; var hit = 0.0;
+    for (var i = 0u; i < 16u; i++) { let q = bones_turned(BONES_DISC16[i], turn); let s = bones_shaped_tap(k, mix(start, c + x * q.x + y * q.y, 0.55) - c, start - c, n); if (s.w <= 0.0) { continue; }
+      let z = textureLoad(bones_lamp_map, vec2i(clamp(s.xy, vec2f(0.0), vec2f(0.9999)) * dim), u32(s.w) - 1u, 0); let there = 0.05 * k.z / (k.z - z * (k.z - 0.05)); let gap = 1.0 - there / s.z; if (gap > 0.004) { sum += gap; hit += 1.0; } }
+    if (hit == 0.0) { return 1.0; } part = clamp(sum / hit, 0.01, 0.95);
+  }
+  let blur = dist * k.y * 1.3; var s = 0.0; let count = select(8u, 32u, wide);
+  for (var i = 0u; i < count; i++) {
+    var q = bones_turned(BONES_DISC16[i & 15u], turn); if (i > 15u) { q = vec2f(-q.y, q.x) * 0.97; } if (!wide) { q = bones_turned(BONES_DISC8[i], turn); }
+    var p = mix(start, c + x * q.x + y * q.y, part) - c; let o = bones_turned(BONES_DISC8[i & 7u], turn) * blur; p += vec3f(o.x, o.y, o.x - o.y) * 0.6;
+    let t = bones_shaped_tap(k, p, start - c, n); if (t.w <= 0.0) { s += 1.0; continue; } s += textureSampleCompareLevel(bones_lamp_map, bones_shadow_cmp, t.xy, u32(t.w) - 1u, (1.0 - 0.05 / (t.z * 0.996)) * k.z / (k.z - 0.05));
+  } return s / f32(count);
+}
+/// Where in the map a direction from the lamp falls, how deep the surface itself lies there, and the layer + 1; w = 0 when outside.
+fn bones_shaped_tap(k: vec4f, p: vec3f, at: vec3f, n: vec3f) -> vec4f {
+  var layer = u32(k.x); if (k.w > 0.5) { let a = abs(p); if (a.x >= a.y && a.x >= a.z) { layer += select(1u, 0u, p.x > 0.0); } else if (a.y >= a.z) { layer += select(3u, 2u, p.y > 0.0); } else { layer += select(5u, 4u, p.z > 0.0); } }
+  let m = bones.lamp_vp[layer]; let h = m * vec4f(p, 0.0); if (h.w <= 1e-4) { return vec4f(0.0); } let uv = h.xy / h.w * vec2f(0.5, -0.5) + 0.5; if (any(uv < vec2f(0.0)) || any(uv > vec2f(1.0))) { return vec4f(0.0); }
+  // The surface is a plane: `t` times p lies on it.
+  let along = dot(n, p); var t = dot(n, at) / select(along, -1e-6, along > -1e-6); if (t <= 0.0) { t = 4.0; } let straight = length(at) / length(p); return vec4f(uv, max(h.w * min(t, straight * 1.6), 0.0501), f32(layer + 1u));
+}
+
+struct BonesShade { lit: BonesLit, lobe: BonesLobe, coat: BonesLobe, flat_n: vec3f };
+fn bones_shaped_light(i: u32, s: BonesSurface, m: BonesShade, world: vec3f) -> vec3f {
+  let d = bones_lights[i].pos - world; let reach = bones_lights[i].range; let r2 = max(dot(d, d), 1e-6); let far = r2 / (reach * reach); if (far >= 1.0) { return vec3f(0.0); }
+  let g = bones_lights[i]; let h = bones_lights[i + bones.counts.w]; if (h.kind > 0.0 && (u32(h.kind) & max(bones_groups, 1u)) == 0u) { return vec3f(0.0); }
+  let l = d * inverseSqrt(r2); let v = m.lit.v; var light = g.color * ((1.0 - far * far) * (1.0 - far * far)); var c = vec3f(0.0); var x = vec3f(0.0); var y = vec3f(0.0);
+  if (g.kind > 4.5) {
+    light /= max(r2, 0.01); let q = vec3f(-dot(l, h.pos), -dot(l, h.color), -dot(l, g.dir));
+    if (g.kind > 5.5) { if (q.z <= g.cone) { return vec3f(0.0); } if (h.dir.y > 0.0) { light *= bones_picture(u32(h.dir.y) - 1u, vec2f(q.x, -q.y) / q.z * h.dir.z * 0.5 + 0.5); } else { light *= smoothstep(g.cone, h.dir.z, q.z); } }
+    if (h.dir.x > 0.0) { light *= bones_profile(u32(h.dir.x) - 1u, q); } if (max(light.r, max(light.g, light.b)) <= 0.0) { return vec3f(0.0); } c = bones_brdf(s, v, l);
+  } else {
+    if (g.kind > 3.5) { let u = cross(h.pos, d); let len = dot(u, u); if (len < 1e-12) { return vec3f(0.0); } x = h.pos; y = u * (h.color.x * inverseSqrt(len)); } else { if (g.cone < 0.5 && dot(g.dir, d) >= 0.0) { return vec3f(0.0); } x = h.pos; y = h.color; }
+    let oval = g.kind > 2.5 && g.kind < 3.5; let o = m.lobe; let lc = bones_lobe_in(o, d); let lx = bones_lobe_in(o, x); let ly = bones_lobe_in(o, y); let form = bones_form(lc, lx, ly, oval);
+    let half = normalize(v + l + vec3f(1e-6)); let b = 1.0 - saturate(dot(v, half)); let F = m.lit.f0 + (1.0 - m.lit.f0) * (b * b * b * b * b);
+    if (form > 0.0) {
+      let gloss = bones_form(bones_lobe_bend(o, lc), bones_lobe_bend(o, lx), bones_lobe_bend(o, ly), oval); c = s.albedo * (1.0 - s.metal) * (1.0 - F) * form + (m.lit.f0 * (o.whole - o.edge) + o.edge) * gloss;
+      if (s.sheen > 0.0) { let nh = saturate(dot(s.normal, half)); let nl = max(dot(s.normal, l), 0.05); let nv = m.lit.nv; c = c * (1.0 - 0.3 * s.sheen) + s.sheen * mix(vec3f(1), s.albedo, 0.5) * (5.0 * pow(1.0 - nh * nh, 1.5) / 8.0) / (nl + nv - nl * nv) * form; }
+    }
+    if (s.clearcoat > 0.0) { let e = m.coat; let gloss = bones_form(bones_lobe_bend(e, bones_lobe_in(e, d)), bones_lobe_bend(e, bones_lobe_in(e, x)), bones_lobe_bend(e, bones_lobe_in(e, y)), oval); c = c * (1.0 - s.clearcoat * (0.04 + 0.96 * b * b * b * b * b)) + s.clearcoat * (0.04 * (e.whole - e.edge) + e.edge) * gloss; }
+    if (s.translucency > 0.0) { let behind = bones_form(vec3f(lc.xy, -lc.z), vec3f(lx.xy, -lx.z), vec3f(ly.xy, -ly.z), oval); c += s.albedo * sqrt(max(s.albedo, vec3f(0))) * s.translucency * (1.0 - s.metal) * (0.75 * behind + pow(saturate(dot(v, -l)), 6.0) * max(behind, 0.0)); }
+  }
+  if (h.range > 0.0) { c *= bones_shaped_shadow(bones.lamp_shadow[u32(h.range) - 1u], world, select(-m.flat_n, m.flat_n, dot(m.flat_n, l) > 0.0), g.pos, x, y); }
+  if (h.cone > 0.0) { c *= bones_contact(world, m.flat_n, l, min(h.cone, sqrt(r2))); } return c * light;
+}
+/// Every light with a shape, a pattern or a group at a point, like `bones_lamps` for the plain ones.
+fn bones_shaped(s: BonesSurface, v: vec3f, flat_n: vec3f, world: vec3f) -> vec3f {
+  let p = bones.vp * vec4f(world, 1.0); let whole = p.w <= 0.0 || max(abs(p.x), abs(p.y)) > p.w * 1.01; var first = bones.counts.x; var n = first + bones.counts.w; var at = vec2i(0);
+  if (!whole) { let t = vec2i(clamp((p.xy / p.w * 0.5 + 0.5) * vec2f(32, 18), vec2f(0), vec2f(31, 17))); at = vec2i(t.x * 17, i32(clamp(log2(p.w) * bones.slices.x + bones.slices.y, 0.0, 23.0)) * 18 + t.y); let head = textureLoad(bones_clusters, at, 0); first = head.x; n = head.z; }
+  var c = vec3f(0.0); if (first >= n) { return c; } var m = BonesShade(bones_lit(s, v), bones_lobe(s.normal, v, s.rough), BonesLobe(), flat_n); if (s.clearcoat > 0.0) { m.coat = bones_lobe(bones_coat_n(s), v, 0.06); }
+  for (var j = first; j < n; j++) { var i = j; if (!whole) { let b = textureLoad(bones_clusters, vec2i(at.x + 1 + i32(j >> 3u), at.y), 0); let e = j & 7u; i = (b[e >> 1u] >> ((e & 1u) * 16u)) & 0xffffu; } c += bones_shaped_light(i, s, m, world); }
+  return c;
+}
+"""
+
+/// Tables of lights below the cells of the cluster texture, made when the first light needs them: a game without any has the small texture.
+struct Store {
+    /// Rows the texture has now below the cells.
+    rows: u32 = 0
+    profiles: Vec<Vec<u8>> = []
+    pictures: Vec<Vec<u8>> = []
+    /// How many of each are on the GPU.
+    sent_profiles: u64 = 0
+    sent_pictures: u64 = 0
+}
+fn Light.shaped(l: Light) -> bool { l.form != .Lamp || l.inner > 0.0 || l.profile != 0 || l.picture != 0 || l.groups != 0 || l.contact > 0.0 }
+/// Whether one shadow view covers all it lights, as for a spot. The others take the six of a point.
+fn Light.one_view(l: Light) -> bool { match l.form { .Lamp => l.spot, .Tube => false, .Rect => !l.two_sided, .Disc => !l.two_sided } }
+
+/// Half axes or, for lamps, the unit axes across `dir`.
+fn axes(l: Light) -> (math.Vec3, math.Vec3, math.Vec3) {
+    let z = l.dir.normalize_or_zero()
+    let up = l.up.sub(z.scale(l.up.dot(z)))
+    if up.length() < 0.001 { up = if z.y.abs() < 0.9 { math.Vec3.Y.sub(z.scale(z.y)) } else { math.Vec3.X.sub(z.scale(z.x)) } }
+    let y = up.normalize_or_zero()
+    (z.cross(y), y, z)
+}
+/// The two entries of one light, see `SHAPED_LIGHT`. `slot` counts from 1, 0 without shadows.
+fn push_shaped(mut a: Vec<f32>, mut b: Vec<f32>, l: Light, slot: u64) {
+    let (x, y, z) = axes(l)
+    let (w, h) = (std.f32.max(l.size.x, 0.001), std.f32.max(if l.size.y > 0.0 || l.form == .Tube { l.size.y } else { l.size.x }, 0.001))
+    let area = match l.form { .Lamp => 1.0f32, .Disc => w * h * std.f32.PI * 0.25, _ => w * h }
+    let wide = std.f32.clamp(l.angle, 0.01, 1.5)
+    let cone = match l.form {
+        .Lamp => if l.picture != 0 { (wide.tan() * 1.4142135).atan().cos() } else { wide.cos() },
+        _ => if l.two_sided { 1.0f32 } else { 0.0f32 }
+    }
+    push4(mut a, l.pos, std.f32.max(l.range, 0.01))
+    push4(mut a, l.color.scale(1.0 / area), match l.form { .Lamp => if l.spot { 6.0f32 } else { 5.0f32 }, .Rect => 2.0f32, .Disc => 3.0f32, .Tube => 4.0f32 })
+    push4(mut a, z, cone)
+    let (p, q) = match l.form { .Lamp => (x, y), .Tube => (z.scale(w * 0.5), math.Vec3.new(h * 0.5, 0.0, 0.0)), _ => (x.scale(w * 0.5), y.scale(h * 0.5)) }
+    let edge = if l.picture != 0 { 1.0 / wide.tan() } else if l.inner > 0.0 { std.f32.max(std.f32.min(l.inner, wide).cos(), cone + 0.0005) } else { cone + (1.0 - cone) * 0.3 }
+    push4(mut b, p, slot.to_f32())
+    push4(mut b, q, (l.groups & 0xffffff).to_f32())
+    push4(mut b, math.Vec3.new(l.profile.to_f32(), l.picture.to_f32(), edge), std.f32.max(l.contact, 0.0))
+}
+
+/// Takes a light profile, for `Light.profile`: how a real lamp spreads its light. Up to `MAX_PROFILES`; 0 when there is no room.
+pub fn Frame.add_profile(mut f: Frame, p: Profile) -> u32 {
+    if f.store.profiles.len() >= MAX_PROFILES || p.gain.len() != PROFILE_W * PROFILE_H { return 0 }
+    // Every texel holds the four corners it lies between, so that a shader reads one.
+    let out = std.bytes.Bytes.with_capacity(PROFILE_W * PROFILE_H * 16)
+    for y in 0..PROFILE_H { for x in 0..PROFILE_W { for k in 0..4u64 {
+        let at = ((y + k / 2) % PROFILE_H) * PROFILE_W + std.num.min(x + k % 2, PROFILE_W - 1)
+        out.push_u32_le(p.gain[at].to_bits())
+    } } }
+    f.store.profiles.push(std.bytes.Bytes.into_vec(move out))
+    f.store.profiles.len().to_u32()
+}
+/// Takes a picture for `Light.picture`, which a spot throws like a slide: window bars, leaves, stained glass. Stored 256 texels square,
+/// so a square one is best; its rows run down along `Light.up`. Up to `MAX_PICTURES`, 1 MB each; 0 when there is no room.
+pub fn Frame.add_picture(mut f: Frame, m: geo.Image) -> u32 {
+    if f.store.pictures.len() >= MAX_PICTURES || m.w == 0 || m.h == 0 || m.pixels.len() < (m.w * m.h * 4).to_u64() { return 0 }
+    let n = PICTURE.to_u64()
+    let small: Vec<u32> = Vec.filled(n * n, 0u32)
+    for y in 0..n { for x in 0..n {
+        // The mean of the pixels under a texel, in linear light; stored as square roots, which 8 bits suit better.
+        let (x0, x1) = (x * m.w.to_u64() / n, std.num.max((x + 1) * m.w.to_u64() / n, x * m.w.to_u64() / n + 1))
+        let (y0, y1) = (y * m.h.to_u64() / n, std.num.max((y + 1) * m.h.to_u64() / n, y * m.h.to_u64() / n + 1))
+        let packed: u32 = 0
+        for c in 0..3u64 {
+            let sum: f32 = 0.0
+            for q in y0..y1 { for p in x0..x1 {
+                let v = m.pixels[(q * m.w.to_u64() + p) * 4 + c].to_f32() / 255.0
+                sum += if m.srgb { v.pow(2.2) } else { v }
+            } }
+            packed |= ((sum / ((x1 - x0) * (y1 - y0)).to_f32()).sqrt() * 255.0).round().to_u32() << (c * 8).to_u32()
+        }
+        small[y * n + x] = packed
+    } }
+    let out = std.bytes.Bytes.with_capacity(n * n * 16)
+    for y in 0..n { for x in 0..n { for k in 0..4u64 { out.push_u32_le(small[std.num.min(y + k / 2, n - 1) * n + std.num.min(x + k % 2, n - 1)]) } } }
+    f.store.pictures.push(std.bytes.Bytes.into_vec(move out))
+    f.store.pictures.len().to_u32()
+}
+const PICTURE: u32 = 256
+
+/// Makes room for the tables and sends what is new. Called at the start of a frame that has such lights.
+fn Frame.fill_store(mut f: Frame) needs { rhi.Host } {
+    let rows = 64 + (f.store.pictures.len().to_u32() + 1) / 2 * PICTURE
+    if rows > f.store.rows {
+        let old = f.cells
+        f.cells = rhi.texture(rhi.TextureDesc { w: CLUSTER_W, h: CLUSTER_H + rows, format: rhi.Format.RGBA32U, usage: rhi.TEX_BIND | rhi.TEX_STORAGE | rhi.TEX_COPY_DST })
+        rhi.destroy_group(f.cluster_group)
+        f.cluster_group = rhi.group(f.cluster_layout, [rhi.Bind.texture(0, f.cells)])
+        f.store.rows = rows
+        f.store.sent_profiles = 0
+        f.store.sent_pictures = 0
+        if f.w != 0 { f.regroup() }
+        rhi.destroy_texture(old)
+        rhi.write_texture(f.cells, rhi.Region { y: CLUSTER_H, w: 93, h: 31 }, 93 * 16, lobe_texels())
+    }
+    for i in f.store.sent_profiles..f.store.profiles.len() {
+        let k = (if i < 7 { i } else { i + 1 }).to_u32()
+        rhi.write_texture(f.cells, rhi.Region { x: (k & 7) * 64 + if i < 7 { 96 } else { 0 }, y: CLUSTER_H + (k >> 3) * 32, w: 64, h: 32 }, 64 * 16, f.store.profiles[i])
+    }
+    for i in f.store.sent_pictures..f.store.pictures.len() {
+        let k = i.to_u32()
+        rhi.write_texture(f.cells, rhi.Region { x: (k & 1) * PICTURE, y: CLUSTER_H + 64 + (k >> 1) * PICTURE, w: PICTURE, h: PICTURE }, PICTURE * 16, f.store.pictures[i])
+    }
+    f.store.sent_profiles = f.store.profiles.len()
+    f.store.sent_pictures = f.store.pictures.len()
+}
+/// `AREA_TABLE` as the shader reads it: three texels hold the four corners of a cell, six half floats each.
+fn lobe_texels() -> Vec<u8> {
+    let words: Vec<u32> = Vec.with_capacity(3072)
+    let half: u32 = 0
+    let n: u32 = 0
+    let low: u32 = 0
+    for i in 0..AREA_TABLE.len() {
+        let c = AREA_TABLE.byte(i).to_u32()
+        let d: u32 = if c >= 48 && c < 58 { c - 48 } else if c >= 97 && c < 103 { c - 87 } else { continue }
+        half = half * 16 + d
+        n += 1
+        if n % 4 == 0 {
+            if n % 8 == 0 { words.push(low | (half << 16)) } else { low = half }
+            half = 0
+        }
+    }
+    let out = std.bytes.Bytes.with_capacity(31 * 93 * 16)
+    for y in 0..31u64 { for x in 0..31u64 { for k in 0..4u64 { for j in 0..3u64 { out.push_u32_le(words[((y + k / 2) * 32 + x + k % 2) * 3 + j]) } } } }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+test "the table of highlights is whole" {
+    let b = lobe_texels()
+    assert b.len() == 31 * 93 * 16
+    // The first entry is a mirror seen from straight above: 1, 0, 0, twice the square of the least roughness, and all light sent on.
+    assert b[0] == 0 && b[1] == 0x3c && b[9] == 0x3c
+}
+test "a shape at any angle has square axes" {
+    for d in [math.Vec3.X, math.Vec3.NEG_Y, math.Vec3.new(0.3, -0.8, 0.5), math.Vec3.Z] {
+        let (x, y, z) = axes(Light { pos: math.Vec3.ZERO, color: math.Vec3.ONE, dir: d })
+        assert x.dot(y).abs() < 0.001 && x.dot(z).abs() < 0.001 && y.dot(z).abs() < 0.001 && (x.length() - 1.0).abs() < 0.001 && (y.length() - 1.0).abs() < 0.001
+    }
+}
