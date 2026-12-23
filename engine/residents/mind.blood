@@ -5,8 +5,11 @@ namespace residents
 //     {"id":17,"who":"mara","name":"Mara Quill","woke":"spoken_to","by":"Ann","said":"Is the boat ready?","day":3,"hour":14.5,"at":"mill","left":7,"limit":900,
 //      "may":["walk PLACE","talk TOPIC","work"],"wants":[{"wish":"save 40 coins for a boat","holds":false}],"facts":{"coins":12},"places":["mill","quay"],
 //      "about":"..","remembers":[{"key":"talk:Ann","text":"..","hours":3,"from":"heard"}]}
-//     {"id":17,"do":"walk quay; work for 2 h","say":"Not yet. Twenty-eight coins to go.","notes":[{"key":"boat","text":"Ann asked about it","weight":3}]}
+//     {"id":17,"do":"walk quay; work for 2 h","say":"Not yet. Twenty-eight coins to go.","notes":[{"key":"boat","text":"Ann asked about it","weight":3}],
+//      "then":[{"key":"boat","text":"worked at the quay for the boat","weight":3}]}
 //
+// `notes` are kept at once. `then` is for what is true only when `do` is done: those are kept when the world has done all of it, and never if not.
+// How each plan ended the world writes down itself, as `event:plan`.
 // Everything in an answer may be left out but the id. Nothing in it is believed: verbs that the file does not allow, places that do not exist
 // and words that are too long are refused here, by the world's own list, whatever the thinker or a visitor says about rights.
 
@@ -103,7 +106,8 @@ pub fn Village.hear(mut v: Village, line: str) -> str {
     v.folk[i].tally.taken += 1
     v.folk[i].changed = true
     let why = ""
-    if j.get_view("notes") is .Some(l) { for k in 0..std.num.min(l.len(), NOTES_MOST) { if l.at_view(k) is .Some(n) { if !v.own_note(i, n) { why = "a note needs a `key` of small letters and a `text`" } } } }
+    let (notes, then) = (own_notes(j, "notes", mut why), own_notes(j, "then", mut why))
+    for n in notes { v.note(i, n.key, n.text, .Thought, n.weight) }
     let text = if j.get_view("say") is .Some(x) { x.as_str() ?? "" } else { "" }
     if !text.trim().is_empty() {
         let bad = v.unsayable(i, text)
@@ -118,7 +122,10 @@ pub fn Village.hear(mut v: Village, line: str) -> str {
     let plan = if j.get_view("do") is .Some(x) { x.as_str() ?? "" } else { "" }
     if !plan.trim().is_empty() {
         let bad = v.set_plan(i, one_line(plan))
-        if bad.is_empty() { v.folk[i].until = v.now() + PLAN_SECS } else { why = bad }
+        if bad.is_empty() {
+            v.folk[i].until = v.now() + PLAN_SECS
+            v.folk[i].then = then
+        } else { why = bad }
     }
     if why.is_empty() { return "" }
     v.folk[i].tally.refused += 1
@@ -134,19 +141,24 @@ fn Village.unsayable(v: Village, i: u64, text: str) -> str {
     } }
     "they may not talk"
 }
-fn Village.own_note(mut v: Village, i: u64, n: std.json.Value) -> bool {
-    let key = if n.get_view("key") is .Some(x) { x.as_str() ?? "" } else { "" }
-    let text = if n.get_view("text") is .Some(x) { x.as_str() ?? "" } else { "" }
-    if !is_word(key) || text.trim().is_empty() { return false }
-    let weight = if n.get_view("weight") is .Some(x) { std.num.clamp(x.as_i64() ?? 2, 1, 5).to_u32() } else { 2 }
-    v.note(i, key, one_line(text.trim()), .Thought, weight)
-    true
+/// Notes of an answer, three at most.
+fn own_notes(j: std.json.Value, name: str, mut why: str) -> Vec<Note> {
+    let l = j.get_view(name) ?? return []
+    let out: Vec<Note> = []
+    for k in 0..std.num.min(l.len(), NOTES_MOST) { if l.at_view(k) is .Some(n) {
+        let key = if n.get_view("key") is .Some(x) { x.as_str() ?? "" } else { "" }
+        let text = if n.get_view("text") is .Some(x) { x.as_str() ?? "" } else { "" }
+        let weight = if n.get_view("weight") is .Some(x) { std.num.clamp(x.as_i64() ?? 2, 1, 5).to_u32() } else { 2 }
+        if !is_word(key) || text.trim().is_empty() { why = "a note needs a `key` of small letters and a `text`" } else { out.push(Note { key: key.clone(), text: cut(one_line(text.trim()), NOTE_LETTERS), weight, from: .Thought }) }
+    } }
+    out
 }
 fn Village.set_plan(mut v: Village, i: u64, text: str) -> str {
     match Act.parse(text, v.known, v.sheets[i].may, v.sheets[i].topics) {
         .Err(e) => e
         .Ok(a) => {
             if a.steps.len() > PLAN_STEPS { return "a plan has at most $PLAN_STEPS steps" }
+            v.drop_plan(i)
             v.folk[i].plan = a.text.clone()
             v.folk[i].mind = logic.Mind {}
             v.folk[i].deed = Deed {}
