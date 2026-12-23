@@ -58,8 +58,8 @@ It has 10 seconds for an answer, and is started anew for each episode.
 - **Nearly the same**: an episode that ends in the same state as one of the 2000 before it, or in which for more than 95 of 100 seconds the same keys were held within half a square of the same
   place. A square is 1 m for a walker and larger for the fast. With `--again` nothing is left out.
 - **Standing still**: an episode ends when nothing has moved for 10 s.
-- **Broken**: a crash, a number that is not one, lost pictures. It costs that one episode; `findings.jsonl` keeps its recipe, the reason and the last lines of the log: a bug of the game to look
-  at. When the graphics card reports errors, the episode is played once more in a new process; if it fails again, the run stops and says which one it was.
+- **Broken**: a crash, or a number that is not one. It costs that one episode; `findings.jsonl` keeps its recipe, the reason and the last lines of the log: a bug of the game to look
+  at. When the graphics card reports errors or loses pictures, the episode is played once more in a new process; if it fails again, the run stops and says which one it was.
 
 ## Quality
 Told at the end, and kept under `quality` in `dataset.json`: how much of the time each key is held, how long nothing moved, how many squares were seen, how many new ones the first and the last episodes
