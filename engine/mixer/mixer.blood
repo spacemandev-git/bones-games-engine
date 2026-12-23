@@ -137,6 +137,7 @@ pub struct Mixer {
     /// Places in `sounds` that belong to `play_once`.
     once: Vec<u64> = []
     slots: Vec<Slot> = []
+    scores: Vec<f32> = []
     past: Vec<f32> = []
     pinnae: Pinnae
     ears: Vec<EarFilters>
@@ -332,17 +333,22 @@ pub fn Mixer.play(mut m: Mixer, s: Sound, p: Play) -> Voice {
     let q = Slot { bus: p.bus.id.to_u64(), looped: p.looped, loud: m.sounds[i].loud, index: i }
     let from = std.num.min((std.f32.max(p.from, 0.0) * m.sounds[i].rate.to_f32()).to_u64(), m.sounds[i].frames - 1)
     if m.sounds[i].stream {
+        q.source = .Stream
+        let v = m.begin(q, p)
+        if v.gen == 0 { return v }
         let st = Stream.new(m.sounds[i].track, from)
         st.sound = i
-        q.source = .Stream
         let free = m.streams.len()
-        for k in 0..m.streams.len() { if !m.streams[k].used { free = k } }
+        for k in 0..m.streams.len() { if !m.streams[k].used {
+            free = k
+            break
+        } }
         if free == m.streams.len() { m.streams.push(move st) } else { m.streams[free] = move st }
-        q.index = free
-    } else {
-        q.pos = (from.to_i64()) << 32
-        q.rate = m.sounds[i].rate.to_f32() / SR
+        m.slots[v.slot.to_u64()].index = free
+        return v
     }
+    q.pos = (from.to_i64()) << 32
+    q.rate = m.sounds[i].rate.to_f32() / SR
     m.begin(q, p)
 }
 /// `play` at a point in the world.
@@ -399,6 +405,7 @@ fn Mixer.begin(mut m: Mixer, q: Slot, p: Play) -> Voice {
     }
     if free == SLOTS { free = worst }
     if free == SLOTS { return Voice {} }
+    if m.slots[free].on { m.finish(free) }
     s.on = true
     s.gen = m.slots[free].gen + 1
     s.start = if p.at > 0 { p.at } else { m.now + (std.f32.max(p.delay, 0.0) * SR).to_u64() }
@@ -419,14 +426,18 @@ fn Mixer.begin(mut m: Mixer, q: Slot, p: Play) -> Voice {
     for k in 0..HISTORY { m.past[free * HISTORY + k] = 0.0 }
     Voice { slot: free.to_u32(), gen: s.gen }
 }
+fn Mixer.finish(mut m: Mixer, i: u64) {
+    m.slots[i].on = false
+    if m.slots[i].source == .Stream { m.streams[m.slots[i].index].used = false }
+}
 fn Mixer.valid(m: Mixer, v: Voice) -> bool { v.slot.to_u64() < SLOTS && v.gen > 0 && m.slots[v.slot.to_u64()].on && m.slots[v.slot.to_u64()].gen == v.gen }
 pub fn Mixer.playing(m: Mixer, v: Voice) -> bool { m.valid(v) && !m.slots[v.slot.to_u64()].ending }
 /// Fades out over `seconds` and ends. Even 0 takes 3 ms, so nothing clicks.
 pub fn Mixer.stop(mut m: Mixer, v: Voice, seconds: f32) {
     if !m.valid(v) { return }
     let i = v.slot.to_u64()
-    if m.slots[i].start > m.now + BLOCK {
-        m.slots[i].on = false
+    if m.slots[i].start >= m.now + BLOCK {
+        m.finish(i)
         return
     }
     m.slots[i].ending = true
@@ -472,7 +483,7 @@ pub fn Mixer.occlude(mut m: Mixer, f: |math.Vec3, math.Vec3| -> f32 from {}) {
 
 /// Picks the voices to mix: everything audible, or the best `max_voices` by loudness and priority.
 fn Mixer.arrange(mut m: Mixer) {
-    let scores: Vec<f32> = []
+    m.scores.clear()
     for i in 0..SLOTS {
         let s = m.slots[i]
         if !s.on { continue }
@@ -481,15 +492,18 @@ fn Mixer.arrange(mut m: Mixer) {
         s.score = to_db(level) + s.priority * 0.6
         s.chosen = level > 0.00003 && !s.paused && s.start < m.now + BLOCK
         m.slots[i] = s
-        if s.chosen { scores.push(s.score) }
+        if s.chosen { m.scores.push(s.score) }
     }
     let most = m.max_voices.to_u64()
-    if scores.len() <= most { return }
-    scores.sort_by { a, b => if a > b { Ordering.Less } else if a < b { Ordering.Greater } else { Ordering.Equal } }
-    let bar = if most == 0 { std.f32.INFINITY } else { scores[most - 1] }
-    let taken: u64 = 0
-    for i in 0..SLOTS { if m.slots[i].on && m.slots[i].chosen {
-        if m.slots[i].score < bar || taken >= most { m.slots[i].chosen = false } else { taken += 1 }
+    if m.scores.len() <= most { return }
+    m.scores.sort_by { a, b => if a > b { Ordering.Less } else if a < b { Ordering.Greater } else { Ordering.Equal } }
+    let bar = if most == 0 { std.f32.INFINITY } else { m.scores[most - 1] }
+    // Reserve the places above the cutoff, then break ties in slot order.
+    let ties: u64 = 0
+    while ties < most && m.scores[most - 1 - ties] == bar { ties += 1 }
+    for s in mut m.slots { if s.on && s.chosen && s.score <= bar {
+        s.chosen = s.score == bar && ties > 0
+        if s.chosen { ties -= 1 }
     } }
 }
 /// The two rooms that matter most at the listener ring; a third waits until one of them has faded.
@@ -604,6 +618,7 @@ fn Mixer.mix_voice(mut m: Mixer, i: u64) {
     if s.fresh { rate0 = rate1 }
     if s.paused && s.live == 0.0 && gain0 == 0.0 {
         m.slots[i] = s
+        if s.ending { m.finish(i) }
         return
     }
     let silent = gain0 == 0.0 && gain1 == 0.0
@@ -677,11 +692,8 @@ fn Mixer.mix_voice(mut m: Mixer, i: u64) {
     s.vu += ((loud / (BLOCK / 4).to_f32()).sqrt() * gain1 - s.vu) * 0.25
     s.fresh = false
     s.was = s.now
-    if !alive || (s.ending && s.gain == 0.0) {
-        s.on = false
-        if s.source == .Stream { m.streams[s.index].used = false }
-    }
     m.slots[i] = s
+    if !alive || (s.ending && s.gain == 0.0) { m.finish(i) }
 }
 @overflow(wrap) fn add_line(x: [f32], g0: f32, g1: f32, mut out: [f32]) {
     let d = (g1 - g0) / BLOCK.to_f32()

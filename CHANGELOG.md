@@ -29,6 +29,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Scripted quit closes the game before another frame is drawn. Browsers ignore native film and screenshot settings.
 - Physics rollback clears discarded shape IDs and geometry. Sleeping bodies wake when their support moves or stops colliding.
 - Animation transitions that depend only on time work without parameters.
+- Cancelling a scheduled stream frees its decoder. Ties at the voice limit no longer silence a higher-priority sound.
 
 ### Faster
 - Realm handles a batch of WebSocket closures in one pass over connected players.
@@ -37,6 +38,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Input replay sorts events once and advances a cursor. Events in the same frame keep their order, including after a rewind.
 - Physics steps reuse storage for sleeping contacts and avoid copying the active pair list.
 - Animation layers reuse morph buffers and preserve old weights only when a fade starts.
+- The mixer reuses its voice score buffer.
 
 ### Security
 - The native WebSocket client checks the upgrade headers and the answer to its key. It refuses extensions and subprotocols it did not request.
