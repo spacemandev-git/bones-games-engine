@@ -8,6 +8,8 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-23
+
 ### Added
 - `rhi.Plat.asset_start` and `asset_time` check paths against the asset folder and any active file fence.
 - `logic.HitStop`, `Strike`, `squash` and `Slicer` support short pauses, one hit per target, sprite deformation and a fixed work budget per tick.
@@ -524,7 +526,8 @@ The first complete version, kept private: 0.2.0 is the first public one. Needs t
 - No Windows build. Browser games run on one thread. No hardware ray tracing.
 - In Safari the first visit to a large scene can take a minute, while Safari prepares the shaders.
 
-[Unreleased]: https://github.com/spacemandev-git/bones-games-engine/compare/v0.2.1...main
+[Unreleased]: https://github.com/spacemandev-git/bones-games-engine/compare/v0.3.0...main
+[0.3.0]: https://github.com/spacemandev-git/bones-games-engine/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/spacemandev-git/bones-games-engine/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/spacemandev-git/bones-games-engine/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/spacemandev-git/bones-games-engine/releases/tag/v0.1.0
