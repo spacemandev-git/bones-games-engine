@@ -9,6 +9,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 ## [Unreleased]
 
 ### Added
+- `cast`: townspeople from one number. `cast.folk(7)`, `cast.folk_of("baker", 7)` or the name `baker-7` anywhere a character is asked for (`npc who=baker-7`): 18 trades, four ages, five builds, clothes, hats and tools, light enough for crowds (9,000, 1,500 and 400 triangles, 32 to 35 joints). `cast.Throng` lets them walk through streets, talk in small circles and lean against the walls `Town.nooks` finds; `Actor.stance` and `Actor.gesture` are nine ways to stand and six to talk with the hands. The village, `town_demo`, `start_third` and the crowd of `anim_demo` are peopled with them, and `games/crowd_view` shows them.
 - `geo.Material.skin`: skin with pores, blotches, stubble or freckles and soft edges of shadow, and eyeballs with an iris behind the cornea.
 - `geo.Mesh.loose`: how far single vertices of a `firm` mesh follow mixed matrices after all, so that an armpit draws in and does not swing out.
 - `cast`: people who stand are alive: they breathe, shift their weight from leg to leg with planted feet, and change between ways of resting their hands, each in an order of their own. Walking, no two people and no two steps are quite alike, and arms swing beside the body and its clothes.
