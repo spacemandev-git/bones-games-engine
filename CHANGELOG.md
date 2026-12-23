@@ -9,6 +9,11 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 ## [Unreleased]
 
 ### Added
+- The game `games/flight`: fly a small plane and a helicopter from a mountain airfield. Mail drops, a canyon run, a rescue above the clouds, short strips, and a formation race for two over the network. It uses 21 engine packages at once.
+- `gfx`: `Post.least_scale` sets how far dynamic resolution may go down.
+- `terrain`: `canyon x= z= reach=` keeps a canyon in one part of a large map, a `road` with `grade=0` is one level strip, for a runway, and levelled or painted ground stays so in fine tiles (`Map.calm`, `Map.painted`).
+- `net`: `Online.enter` opens or joins a room from inside a game, not only from the settings at its start.
+- `vehicle`: `Plane.state`, `Plane.set_state`, `Copter.state` and `Copter.set_state` give and take everything about a craft, for rollback and replays.
 - `games/rally`, Tarn Valley: a hill rally over 4.3 km with three cars, three kinds of weather, rivals, ghosts, pace notes, medals and replays. It puts terrain, foliage, town, sky, vehicle, phys, vfx, mixer, ui, seq, logic and agent to work together.
 - phys: `World.ballast` gives a shape another centre of mass and inertia, as a low car needs.
 - foliage: `ForestDesc.shade` lowers the detail of tree shadows alone; 0.4 is hard to tell from 1 and costs about half.
@@ -94,6 +99,11 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `tools/bones playtest` looks for one goal by random moves for a minute at most, and says when a slow start of the game makes the test long.
 
 ### Fixed
+- `terrain`: tiles change their level of detail without a visible jump, steep slopes show no saw teeth, and far mountains keep their shadows.
+- `foliage`: distant trees no longer flash or get holes when they turn into images, and their shadows fade instead of jumping.
+- `vgeo`: no cracks where simplified vertices left the packing grid.
+- `sky`: clouds stand in front of water where they are nearer, and the light of the sky follows the hour smoothly instead of in steps.
+- `gfx`: the last shadow cascade fades out at its end.
 - vehicle: replacing skid marks while a `MarksView` draws them no longer stops the game.
 - gfx: rain leaves soil and turf rough, puddles have ragged edges and stand on level ground only.
 - terrain: a moving sun no longer costs one slow frame in eight; far shadows follow it over eight frames.
@@ -109,6 +119,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - No tiles show where more than 128 lamps light one place.
 - Light things leaning on a heavy body no longer slow its spin.
 - `logic`: a button on the screen no longer blocks the key for the same action. Press it with `Actions.tap`.
+- Native games no longer crash now and then: the time of a frame was read past the end of its buffer.
 - A refused mouse capture in a browser is no error.
 - Model recipes: `ground=no` means no. A `param` or loop variable that hides a material (`param paint=0.3`, then `mat=paint`) is named in the error, as is a length given beside `from` and `to`.
 - `mixer`: the report on a sound names only tones that are really in it.
@@ -123,6 +134,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - The cast: neighbours who stand between the camera and the chosen character step out of the picture.
 
 ### Faster
+- `vgeo.build` takes about half the time for models of many small loose pieces, such as a village.
 - `net`: snapshots for players in a crowd take less than half the time.
 - Pictures and tests of native games compile only the shaders they use, and keep them between runs on macOS.
 - Light, shadows and cut-out leaves cost a quarter to a third less on the GPU, and far shadows of the sun are redrawn less often.

@@ -47,7 +47,7 @@ fn World.fine(w: World) -> f32 { w.map.heights.cell / w.desc.split.to_f32() }
 /// Metres along one side of a tile.
 pub fn World.side(w: World) -> f32 { w.fine() * w.desc.tile.to_f32() }
 /// The refined ground at any place, loaded or not.
-pub fn World.height(w: World, x: f32, z: f32) -> f32 { refine(w.map.heights, w.map.recipe.seed, w.desc, x, z) }
+pub fn World.height(w: World, x: f32, z: f32) -> f32 { refine(w.map.heights, w.map.calm, w.map.recipe.seed, w.desc, x, z) }
 /// The ground exactly as drawn near the camera; see `Map.surface`.
 pub fn World.surface(w: World, x: f32, z: f32) -> f32 { w.height(x, z) + w.map.bump(x, z) }
 /// The loaded tile that holds a place.
@@ -56,10 +56,19 @@ pub fn World.tile_at(w: World, x: f32, z: f32) -> Option<u64> {
     for k in 0..w.tiles.len() { if w.tiles[k].i == i && w.tiles[k].j == j { return .Some(k) } }
     .None
 }
-fn refine(g: geo.Heights, seed: u32, d: WorldDesc, x: f32, z: f32) -> f32 {
+/// A byte per map sample, blended between samples, 0..1.
+fn between(v: [u8], n: u64, x: f32, z: f32) -> f32 {
+    let (i, j) = (x.floor().to_u64(), z.floor().to_u64())
+    let (i1, j1) = (std.num.min(i + 1, n - 1), std.num.min(j + 1, n - 1))
+    let (u, w) = (x - i.to_f32(), z - j.to_f32())
+    lerp(lerp(v[j * n + i].to_f32(), v[j * n + i1].to_f32(), u), lerp(v[j1 * n + i].to_f32(), v[j1 * n + i1].to_f32(), u), w) / 255.0
+}
+fn refine(g: geo.Heights, calm: [u8], seed: u32, d: WorldDesc, x: f32, z: f32) -> f32 {
     let (n, top) = (g.n.to_i32(), (g.n - 1).to_f32())
     let (u, v) = (std.f32.clamp((x - g.origin_x) / g.cell, 0.0, top), std.f32.clamp((z - g.origin_z) / g.cell, 0.0, top))
     let h = cubic(g.h, n, u, v)
+    let rough: f32 = if calm.len() > 0 { 1.0 - between(calm, g.n.to_u64(), u, v) } else { 1.0 }
+    if rough <= 0.0 { return h }
     let gx = cubic(g.h, n, std.f32.min(u + 0.5, top), v) - cubic(g.h, n, std.f32.max(u - 0.5, 0.0), v)
     let gz = cubic(g.h, n, u, std.f32.min(v + 0.5, top)) - cubic(g.h, n, u, std.f32.max(v - 0.5, 0.0))
     let steep = std.f32.sqrt(gx * gx + gz * gz) / g.cell
@@ -68,7 +77,7 @@ fn refine(g: geo.Heights, seed: u32, d: WorldDesc, x: f32, z: f32) -> f32 {
     let bend = noise(x * k * 0.7, z * k * 0.7, seed + 701) * 0.4
     let rib = ridged(x * k + bend, z * k - bend, seed + 700, 5, 0.52) - 0.45
     let soft = fbm(x * k * 0.6, z * k * 0.6, seed + 720, 4, 0.5)
-    h + g.cell * d.relief * (rib * 0.95 * smooth(0.25, 1.1, steep) + soft * (0.05 + 0.16 * smooth(0.05, 0.6, steep)))
+    h + g.cell * d.relief * rough * (rib * 0.95 * smooth(0.25, 1.1, steep) + soft * (0.05 + 0.16 * smooth(0.05, 0.6, steep)))
 }
 /// Loads missing tiles nearest the player first, at most `budget` of them, and drops those left behind. Call every tick.
 pub fn World.follow(mut w: World, x: f32, z: f32) needs { std.tasks.Tasks } {
@@ -116,16 +125,17 @@ fn World.make(w: World, i: i32, j: i32) -> Tile needs { std.tasks.Tasks } {
     let m = (t + 3).to_u64()
     let h: Vec<f32> = Vec.filled(m * m, 0.0f32)
     let g = w.map.heights
-    let seed = w.map.recipe.seed
+    let (calm, seed) = (w.map.calm.view_of(), w.map.recipe.seed)
     let (sx, sz) = (i * t - 1, j * t - 1)
     par.chunks(mut h, m * 4) { c, mut rows =>
-        for q in 0..rows.len() { rows[q] = refine(g, seed, d, (sx + (q % m).to_i32()).to_f32() * fine, (sz + (c * 4 + q / m).to_i32()).to_f32() * fine) }
+        for q in 0..rows.len() { rows[q] = refine(g, calm, seed, d, (sx + (q % m).to_i32()).to_f32() * fine, (sz + (c * 4 + q / m).to_i32()).to_f32() * fine) }
     }
     let rules = w.map.rules()
     let n = m - 2
     let mixed: Vec<u8> = Vec.filled(n * n * 8, 0u8)
     let map = w.map
     let (wet, flow, ni, top) = (map.wet.view_of(), map.flow.view_of(), g.n.to_i32(), (g.n - 1).to_f32())
+    let (painted, paint_a, paint_b) = (map.painted.view_of(), map.splat_a.view_of(), map.splat_b.view_of())
     let tall = h.view_of()
     par.chunks(mut mixed, n * 8 * 4) { c, mut rows =>
         for q in 0..rows.len() / 8 {
@@ -138,7 +148,11 @@ fn World.make(w: World, i: i32, j: i32) -> Tile needs { std.tasks.Tasks } {
             let ring = (cubic(g.h, ni, std.f32.max(u - 3.0, 0.0), v) + cubic(g.h, ni, std.f32.min(u + 3.0, top), v) + cubic(g.h, ni, u, std.f32.max(v - 3.0, 0.0)) + cubic(g.h, ni, u, std.f32.min(v + 3.0, top))) * 0.25
             let near = (v.round().to_i32() * ni + u.round().to_i32()).to_u64()
             let s = weigh(rules, seed, x, z, tall[k], slope, cubic(wet, ni, u, v), flow[near], cubic(g.h, ni, u, v) - ring)
-            for e in 0..8u64 { rows[q * 8 + e] = (s[e] * 255.0 + 0.5).to_u8() }
+            let keep: f32 = if painted.len() > 0 { painted[near].to_f32() / 255.0 } else { 0.0 }
+            for e in 0..8u64 {
+                let hand = if keep > 0.0 { (if e < 4 { paint_a[near * 4 + e] } else { paint_b[near * 4 + e - 4] }).to_f32() } else { 0.0f32 }
+                rows[q * 8 + e] = (lerp(s[e] * 255.0, hand, keep) + 0.5).to_u8()
+            }
         }
     }
     let out = Tile { i, j, heights: geo.Heights { n: n.to_u32(), cell: fine, origin_x: (i * t).to_f32() * fine, origin_z: (j * t).to_f32() * fine, h: Vec.filled(n * n, 0.0f32), ground: Vec.filled(n * n, 0u8) }, splat_a: Vec.filled(n * n * 4, 0u8), splat_b: Vec.filled(n * n * 4, 0u8) }
@@ -223,5 +237,21 @@ test "tiles meet bit for bit and load nearest first" {
             assert q.ready == wide
         }
         for t in q.tiles { if t.i == w.tiles[0].i && t.j == w.tiles[0].j { assert t.heights.h[5].to_bits() == far.to_bits() } }
+    }
+}
+test "fine tiles keep levelled ground level and painted ground painted" {
+    provide { std.tasks.PoolTasks } {
+        let m = build(Recipe { size: 4096.0, samples: 128, steps: [.Mountains(Mountains {}), .Road(Road { path: [-600.0, 40.0, 600.0, 40.0], width: 160.0, blend: 100.0, grade: 0.0 }), .Flatten(Flatten { x: 0.0, z: -1200.0, radius: 200.0 })] })?
+        for _i in 0..20 { let _ = m.brush(Brush { tool: .Paint, x: 0.0, z: 40.0, radius: 90.0, ground: geo.ASPHALT }) }
+        let w = World.new(m, WorldDesc { tile: 16, budget: 64 })?
+        w.follow(0.0, 0.0)
+        for i in 0..40u32 {
+            let x = i.to_f32() * 7.0 - 140.0
+            assert (w.height(x, 40.0) - w.height(0.0, 60.0)).abs() < 0.05
+            assert (w.height(x, -1200.0) - w.height(0.0, -1200.0)).abs() < 0.05
+        }
+        let k = w.tile_at(1.0, 41.0) ?? 99
+        assert w.tiles[k].heights.kind(1.0, 41.0) == geo.ASPHALT
+        assert World.new(build(Recipe { size: 4096.0, samples: 128, steps: [.Level(Level { height: 90.0 }), .Canyon(Canyon { x: 900.0, z: 0.0, reach: 800.0 })] })?, WorldDesc { tile: 16 })?.height(-900.0, 0.0) > 80.0
     }
 }

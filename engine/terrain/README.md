@@ -28,6 +28,9 @@ w.follow(x, z)                                 // each tick
 v.update_world(mut w, frame)                   // instead of update
 ```
 
+`Flatten` and `Road` ground stays level in fine tiles, and so does paint (`Map.calm`, `Map.painted`); a road with
+`grade=0` is one level strip, for a runway. `canyon x= z= reach=` keeps a canyon in one part of a large map.
+
 Steps: level slope valley noise mountains island canyon dunes terraces crater volcano erode thermal smooth flatten road
 river rivers lake shore import. Ground rules choose rock, dirt, grass, sand, snow, mud, gravel or asphalt by height,
 slope, moisture, flow, curvature and noise. `Map.heights` is the ground as drawn to 7 cm, and `Map.surface` adds those

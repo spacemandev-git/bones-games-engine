@@ -1,0 +1,96 @@
+/// The cameras: behind the craft, in its seat, from the tower, and beside its way, for replays.
+namespace flight
+
+@derive(Copy, Eq) pub enum Seat { Chase, Cockpit, Tower, Flyby }
+pub fn Seat.next(s: Seat) -> Seat { match s { .Chase => .Cockpit, .Cockpit => .Flyby, .Flyby => .Tower, .Tower => .Chase } }
+pub fn Seat.name(s: Seat) -> str { match s { .Chase => "Chase", .Cockpit => "Cockpit", .Tower => "Tower", .Flyby => "Flyby" } }
+
+pub struct Views {
+    pub seat: Seat = Seat.Chase
+    chase: seq.Rig
+    switch: seq.Switcher = seq.Switcher {}
+    /// Where the flyby camera stands, and for how long yet.
+    post: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    stand: f32 = 0.0
+    side: f32 = 1.0
+    /// Looking round in the cockpit, radians.
+    turn: f32 = 0.0
+    tilt: f32 = 0.0
+    zoom: f32 = 0.6
+    was: Seat = Seat.Chase
+}
+const PLANE_RIG: str = "chase distance 13 height 1.6 pitch -9 fov 54 follow 0.02 follow_y 0.05 turn 0.5 speed_fov 14 speed_distance 5 fast 70 zoom_min 8 zoom_max 60 radius 0.6 pull_in 0.1"
+fn rig(text: str) -> seq.Rig { match seq.RigDesc.parse(text) { .Ok(d) => seq.Rig.new(d), .Err(_) => seq.Rig.new(seq.RigDesc.new(.Chase)) } }
+pub fn Views.new() -> Views { Views { chase: rig(PLANE_RIG) } }
+/// Starts afresh: after a new mission or a crash the camera must not sweep across the country.
+pub fn Views.cut(mut v: Views) {
+    v.chase = rig(PLANE_RIG)
+    v.switch = seq.Switcher {}
+    v.stand = 0.0
+}
+/// The ground on a line of sight; water counts.
+fn Land.sight(l: Land, from: math.Vec3, dir: math.Vec3, max: f32) -> Option<geo.Hit> {
+    let step = max / 16.0
+    for i in 1..=16u32 {
+        let t = step * i.to_f32()
+        let p = from.add(dir.scale(t))
+        if p.y < l.height(p.x, p.z) + 0.8 { return .Some(geo.Hit { t: t - step, pos: p, nrm: math.Vec3.Y, ground: geo.GRASS }) }
+    }
+    .None
+}
+/// `look` is radians to turn right and up this frame, `zoom` wheel notches.
+pub fn Views.tick(mut v: Views, l: Land, c: Craft, b: vehicle.Body, look: (f32, f32), zoom: f32, dt: f32) -> seq.View {
+    if v.seat != v.was {
+        v.stand = 0.0
+        v.was = v.seat
+    }
+    let own = seq.Subject { name: "craft", pos: b.pos, yaw: -b.heading(), size: v3(9.0, 2.4, 8.0), vel: b.vel, grounded: c.grounded }
+    let input = seq.RigInput { look_x: if v.seat == .Chase { look.0 } else { 0.0 }, look_y: if v.seat == .Chase { look.1 } else { 0.0 }, zoom: if v.seat == .Chase { zoom } else { 0.0 } }
+    let behind = v.chase.tick([own], input, dt) { from, dir, max => l.sight(from, dir, max) }
+    v.turn = if look.0 != 0.0 { (v.turn - look.0).clamp(-2.4, 2.4) } else { v.turn * (-dt * 1.2).exp() }
+    v.tilt = if look.1 != 0.0 { (v.tilt + look.1).clamp(-0.9, 0.9) } else { v.tilt * (-dt * 1.2).exp() }
+    let out = match v.seat {
+        .Chase => behind
+        .Cockpit => {
+            // The head leans into turns a little and shakes on rough ground.
+            let up = b.rot.mul_vec3(math.Vec3.Y)
+            let lean = (up.x * b.heading().cos() + up.z * b.heading().sin()).clamp(-0.5, 0.5)
+            let rough = if c.grounded { std.f32.min(b.vel.length() * 0.0004, 0.012) } else { 0.0 }
+            let bump = (b.pos.x * 3.1).sin() * (b.pos.z * 2.7).sin() * rough
+            let at = if c.copter { v3(0.30, 0.46 + bump, -0.86) } else { v3(-0.20, 0.60 + bump, -0.30) }
+            seq.View { eye: b.at(at), rot: b.rot.mul(seq.turn(v.turn, v.tilt - 0.05, lean * 0.12)), fov: 1.05 }
+        }
+        .Tower => {
+            let s = l.strips[l.nearest(b.pos)]
+            let eye = if s.name == l.strips[HOME].name { s.point(TOWER.0, TOWER.1 - 5.5).add(v3(0.0, 14.2, 0.0)) } else { s.point(-s.length * 0.3, s.width * 0.5 + 14.0).add(v3(0.0, 3.0, 0.0)) }
+            let far = eye.distance(b.pos)
+            v.zoom += ((18.0 / std.f32.max(far, 20.0)).atan() * 2.0 - v.zoom) * (1.0 - (-dt * 2.0).exp())
+            seq.View.look(eye, b.pos, v.zoom.clamp(0.06, 1.1))
+        }
+        .Flyby => {
+            v.stand -= dt
+            let gone = v.post.sub(b.pos)
+            if v.stand <= 0.0 || gone.length() > 420.0 || (gone.dot(b.vel) < 0.0 && gone.length() > 170.0) {
+                // Ahead and to the side, above whatever is there.
+                v.stand = 14.0
+                v.side = -v.side
+                let along = if b.vel.length() > 3.0 { b.vel.normalize_or_zero() } else { b.rot.mul_vec3(math.Vec3.NEG_Z) }
+                let right = v3(-along.z, 0.0, along.x)
+                let lead = std.f32.clamp(b.vel.length() * 3.2, 14.0, 190.0)
+                let p = b.pos.add(along.scale(lead)).add(right.scale(v.side * (9.0 + lead * 0.13))).add(v3(0.0, 2.0 - lead * 0.03, 0.0))
+                p.y = std.f32.max(p.y, l.height(p.x, p.z) + 1.7)
+                v.post = p
+            }
+            let far = v.post.distance(b.pos)
+            seq.View.look(v.post, b.pos, ((11.0 / std.f32.max(far, 8.0)).atan() * 2.0).clamp(0.14, 1.0))
+        }
+    }
+    // Between seat and chase it glides; the others cut.
+    for s in [Seat.Chase, Seat.Cockpit] { if s == v.seat { v.switch.want_in(if s == .Chase { 0 } else { 1 }, 1, 0.6) } else { v.switch.drop(if s == .Chase { 0 } else { 1 }) } }
+    if v.seat == .Chase || v.seat == .Cockpit { v.switch.tick(if v.seat == .Chase { [out, out] } else { [behind, out] }, dt) } else { out }
+}
+pub fn Land.nearest(l: Land, p: math.Vec3) -> u64 {
+    let best: u64 = 0
+    for i in 0..4u64 { if p.distance(l.strips[i].point(0.0, 0.0)) < p.distance(l.strips[best].point(0.0, 0.0)) { best = i } }
+    best
+}
