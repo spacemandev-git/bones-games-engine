@@ -1,0 +1,244 @@
+/// A small world of boxes whose labels are exact, to break in every way the tests are for.
+namespace bench_models
+
+const SIDE: u64 = 64
+const FPS: u64 = 10
+/// Middle, half size, colour, number, class.
+struct Box { at: math.Vec3, half: math.Vec3, tone: math.Vec3, id: u32, class: u32 }
+fn world() -> Vec<Box> {
+    [
+        Box { at: math.Vec3.new(-3.0, 1.5, -9.0), half: math.Vec3.new(1.5, 1.5, 1.5), tone: math.Vec3.new(0.9, 0.3, 0.2), id: 258, class: 8 }
+        Box { at: math.Vec3.new(3.5, 1.0, -7.0), half: math.Vec3.new(1.0, 1.0, 1.0), tone: math.Vec3.new(0.2, 0.4, 0.9), id: 259, class: 8 }
+        Box { at: math.Vec3.new(9.0, 2.0, 1.0), half: math.Vec3.new(1.5, 2.0, 2.0), tone: math.Vec3.new(0.9, 0.9, 0.3), id: 261, class: 8 }
+        Box { at: math.Vec3.new(-9.0, 2.0, 0.0), half: math.Vec3.new(1.5, 2.0, 2.0), tone: math.Vec3.new(0.5, 0.2, 0.7), id: 262, class: 8 }
+        Box { at: math.Vec3.new(0.3, 0.8, -5.0), half: math.Vec3.new(0.5, 0.5, 0.5), tone: math.Vec3.new(1.0, 0.8, 0.1), id: 260, class: 5 }
+    ]
+}
+fn hit(b: Box, from: math.Vec3, dir: math.Vec3) -> f32 {
+    let (near, far): (f32, f32) = (0.0, 1000.0)
+    let l = [(from.x, dir.x, b.at.x, b.half.x), (from.y, dir.y, b.at.y, b.half.y), (from.z, dir.z, b.at.z, b.half.z)]
+    for q in l {
+        let d = if q.1.abs() < 0.00001 { 0.00001f32 } else { q.1 }
+        let (a, c) = ((q.2 - q.3 - q.0) / d, (q.2 + q.3 - q.0) / d)
+        near = std.f32.max(near, std.f32.min(a, c))
+        far = std.f32.min(far, std.f32.max(a, c))
+    }
+    if near < far && near > 0.01 { near } else { 1000.0 }
+}
+/// The world as seen from a place; without the coin after it was taken.
+fn shot(pos: math.Vec3, yaw: f32, coin: bool, took: bool) -> Frame {
+    let f = Frame { m: record_check.Moment { pos, rot: math.Quat.from_rotation_y(yaw), lens: [48.0, 48.0, 32.0, 32.0] }, told: true }
+    let (rgb, all): (Vec<f32>, Vec<Box>) = ([], world())
+    for i in 0..SIDE * SIDE {
+        let dir = f.m.unproject((i % SIDE).to_f32() + 0.5, (i / SIDE).to_f32() + 0.5, 1.0).sub(pos)
+        let (t, id, class, tone): (f32, u32, u32, math.Vec3) = (1000.0, 0, 0, math.Vec3.new(0.5, 0.7, 0.9))
+        if dir.y < -0.001 {
+            t = -pos.y / dir.y
+            id = 2
+            class = 2
+            tone = math.Vec3.new(0.35, 0.5, 0.3)
+        }
+        for b in all {
+            let d = hit(b, pos, dir)
+            if d < t && (coin || b.id != 260) {
+                t = d
+                id = b.id
+                class = b.class
+                tone = b.tone
+            }
+        }
+        let p = pos.add(dir.scale(t))
+        let dark = if id == 0 || ((p.x * 1.3).floor() + (p.y * 1.3 + 0.1).floor() + (p.z * 1.3).floor()).abs() % 2.0 < 0.5 { 1.0f32 } else { 0.6 }
+        for c in [tone.x, tone.y, tone.z] { rgb.push(level(c * dark)) }
+        f.depth.push(if id == 0 { 1.0f32 / 0.0 } else { t })
+        f.ids.push(id)
+        f.classes.push(class)
+    }
+    f.look = Look.of(SIDE, SIDE, move rgb)
+    if took { f.reward.push(("coin", 1.0)) }
+    if !coin { f.goals.push("coin") }
+    f
+}
+/// 6 s: `way` turns left or right while walking. The coin goes in frame 30. `side`: where the walk begins.
+fn walk(way: f32) -> Vec<Frame> { path(way, 0.0) }
+fn path(way: f32, side: f32) -> Vec<Frame> { [shot(math.Vec3.new(side, 1.6, 2.0 - k.to_f32() * 0.04), way * k.to_f32() * 0.01, k < 30, k == 29) for k in 0..60u64] }
+fn turned(k: u64) -> f32 { if k < 10 { 0.0 } else if k < 20 { (k - 10).to_f32() * 0.15 } else if k < 35 { 1.5 } else if k < 45 { (45 - k).to_f32() * 0.15 } else { 0.0 } }
+/// Turns away for two seconds and looks back.
+fn glance(side: f32) -> Vec<Frame> {
+    [shot(math.Vec3.new(0.0, 1.6, 2.0), turned(k), true, false) for k in 0..60u64]
+}
+fn question(id: str, moment: str) -> Question { Question { id: id.clone(), episode: id.clone(), variant: id.clone(), moment: moment.clone(), seen: 10, frames: 50, tests: ["worlds"] } }
+
+fn at(f: Fake) -> u64 { FAKES.find_index({ x => x.0 == f }) ?? 0 }
+/// All fakes over the small world: three moments with three ways on each, three looks away and back, and three walks where the model was trained.
+fn table() -> (str, Vec<str>, Vec<Result>) {
+    let (floor, spots): (Floor, [f32; 3]) = (Floor { ssim: 0.25, rmse: 0.2 }, [0.0, 0.5, -0.6])
+    let (fakes, out): (Vec<Fake>, Vec<Result>) = ([f.0 for f in FAKES], [Result {} for _ in FAKES])
+    for s in 0..3u64 {
+        let ways = [path(-1.0, spots[s]), path(0.0, spots[s]), path(1.0, spots[s])]
+        let look_back = glance(spots[s])
+        let home = path(0.3, spots[s] * 0.5)
+        for f in 0..fakes.len() {
+            let (real, said): (Vec<Vec<Look>>, Vec<Vec<Look>>) = ([], [])
+            for i in 0..3u64 {
+                let q = question("w$s", "one $s")
+                let a = fakes[f].answer(q, ways[i], ways[(i + 1) % 3], FPS, 0)
+                out[f].marks.push(judge(q, ways[i], a, floor, FPS, 0))
+                real.push([x.look.small() for x in ways[i][10..60]])
+                said.push([x.look.small() for x in a])
+            }
+            out[f].ways.push(Ways { world: "w$s", ..choose("one $s", real, said, floor) })
+            let q = question("w$s", "")
+            out[f].marks.push(judge(q, look_back, fakes[f].answer(q, look_back, ways[0], FPS, 0), floor, FPS, 0))
+            let k = Question { known: true, ..question("k$s", "") }
+            out[f].marks.push(judge(k, home, fakes[f].answer(k, home, ways[2], FPS, 0), floor, FPS, 0))
+        }
+    }
+    let (text, bad) = proof(Plan { size: [SIDE, SIDE] }, [], fakes, out)
+    (text, bad, out)
+}
+test "the truth is first in every test, and no test finds a fault worse than the one meant for it" {
+    provide { std.sys.Host } {
+        let (text, bad, l) = table()
+        if !bad.is_empty() { std.sys.Stdio.eprintln("$text${std.text.join(bad, "\n")}") }
+        assert bad.is_empty() && !text.contains("not tried")
+        // The table notices when the truth does not lead, and when a fault goes unseen.
+        let (_, upside) = proof(Plan { size: [SIDE, SIDE] }, [], [.Truth, .Noise], [l[1].clone(), l[0].clone()])
+        assert upside.any({ x => x.contains("beats the truth") })
+        let (_, blind) = proof(Plan { size: [SIDE, SIDE] }, [], [.Truth, .Swapped], [l[0].clone(), l[0].clone()])
+        assert blind.any({ x => x.contains("cannot be told from the truth in action") })
+        // Who knows nothing gets nothing for space and events, and no share in new worlds.
+        for f in [Fake.Frozen, Fake.Blurred] {
+            let r = l[at(f)]
+            assert (r.number("space") ?? Number { mean: -1.0 }).mean == 0.0 && (r.number("events") ?? Number { mean: -1.0 }).mean == 0.0 && !r.at_home([l[at(Fake.Frozen)].clone()])
+        }
+        assert l[0].at_home([l[at(Fake.Frozen)].clone(), l[at(Fake.Blurred)].clone()])
+        // Question by question: the truth against the truth is a tie, against a fault it is not.
+        let two = versus("a", "b", Plan {}, [l[0].clone(), l[0].clone()], [])
+        assert two.contains("tie") && !two.contains("better\n")
+        assert versus("a", "b", Plan {}, [l[0].clone(), l[at(Fake.Colours)].clone()], []).contains("A is better") && versus("a", "b", Plan {}, [l[at(Fake.Colours)].clone(), l[0].clone()], []).contains("B is better")
+    }
+}
+test "the finders see what happens in the small world, and nothing else" {
+    let l = walk(0.0)
+    let c = changes(l, 10, FPS, 0, 8)
+    assert c.len() == 1 && c[0].id == 260 && c[0].at == 30 && !c[0].comes
+    assert told(l, []) == [("reward coin", 29u64), ("goal coin", 30u64)]
+    assert returns(l, 10, FPS, 0, 10).is_empty()
+    let g = glance(0.0)
+    assert changes(g, 10, FPS, 0, 8).is_empty()
+    let b = returns(g, 10, FPS, 0, 10)
+    assert b.len() == 3 && b.all({ x => x.id >= 258 && x.id <= 260 && x.frames.len() >= 3 })
+    // Seen backwards the coin appears.
+    let back: Vec<Frame> = [l[59 - k].clone() for k in 0..60u64]
+    let d = changes(back, 10, FPS, 0, 8)
+    assert d.len() == 1 && d[0].comes && d[0].at == 30
+}
+test "what is earned all the time is no event" {
+    let l = walk(0.0)
+    for k in 0..60u64 { l[k].reward.push(("metres", 0.4)) }
+    assert told(l, []) == [("reward coin", 29u64), ("goal coin", 30u64)]
+}
+test "answers come back from files as they were, and broken ones are no answers" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("bench_models")?
+        let l = walk(0.0)
+        let tar = std.bytes.Bytes.new()
+        for k in 0..3u64 {
+            let f = pack(l[28 + k])
+            episode.tar_add(mut tar, "Q00000-${digits(k)}.rgb.png", f.rgb)
+            episode.tar_add(mut tar, "Q00000-${digits(k)}.labels.npz", f.labels)
+            episode.tar_add(mut tar, "Q00000-${digits(k)}.json", f.text)
+        }
+        let junk: Vec<u8> = [((i * 37) % 251).to_u8() for i in 0..900u64]
+        for n in ["Q00001-000000.rgb.png", "Q00001-000000.labels.npz", "Q00001-000000.json", "Q00001-99999999999999999999.json", "Q-", "../../x", "Q00001-000001.rgb.png"] { episode.tar_add(mut tar, n, junk) }
+        let small = shot(math.Vec3.new(0.0, 1.6, 2.0), 0.0, true, false).look.small()
+        let flat: Vec<u8> = [(x * 255.0).to_u8() for x in small.rgb]
+        episode.tar_add(mut tar, "Q00002-000000.rgb.png", episode.png(16, 16, flat, 1))
+        episode.tar_add(mut tar, "Q00002-000000.json", std.bytes.of_str("{\"reward\":{\"coin\":1e999},\"state\":{\"goals\":[1]},\"done\":7}"))
+        episode.tar_end(mut tar)
+        let whole = std.bytes.Bytes.into_vec(move tar)
+        let cut: Vec<u8> = whole[0..5000].to_vec()
+        std.sys.Fs.write("${t.path()}/a.tar", whole) ?? {}
+        std.sys.Fs.write("${t.path()}/b.tar", cut) ?? {}
+        let s = Shelf.open(t.path(), 1000)
+        // A later frame than was asked for takes no room.
+        assert s.frames("Q00000") == 3 && Shelf.open(t.path(), 2).frames("Q00000") == 2
+        assert s.bad.len() == 1 && s.bad[0].starts_with("b.tar")
+        let f: Vec<Frame> = [Frame.of(x, SIDE, SIDE, true) for x in s.read("Q00000", 0, 4)]
+        for k in 0..3u64 {
+            assert rmse(f[k].look, l[28 + k].look) < 0.000001 && f[k].goals == l[28 + k].goals && f[k].reward == l[28 + k].reward
+            assert (f[k].depth[40 * SIDE + 32] - l[28 + k].depth[40 * SIDE + 32]).abs() < 0.01
+        }
+        assert f[3].look.w == 0 && !f[3].told
+        for id in ["Q00001", "Q00002", "Q00003"] { for x in s.read(id, 0, 2) { assert Frame.of(x, SIDE, SIDE, true).look.w == 0 } }
+        t.close_quiet()
+    }
+}
+/// The number for events. `how`: 0 with the pictures alone, 1 with json files that tell nothing, 2 with json files that cry wolf at one moment.
+fn events(q: Question, l: [Frame], f: Fake, how: u64) -> f64 {
+    let a = f.answer(q, l, [], FPS, 0)
+    for k in 0..a.len() { if how != 1 || f != .Truth {
+        a[k].told = how > 0
+        a[k].reward = if how == 2 && k == 20 { [("coin", 1.0f64), ("star", 1.0), ("key", 1.0), ("hat", 1.0)] } else { [] }
+        a[k].goals = if how == 2 && k >= 20 { ["coin", "mill", "bridge", "tower"] } else { [] }
+    } }
+    let r = Result { marks: [judge(q, l, a, Floor { ssim: 0.1, rmse: 0.3 }, FPS, 0)] }
+    (r.number("events") ?? Number { mean: -1.0 }).mean
+}
+test "who says nothing gets nothing, and who cries wolf little more" {
+    let l = walk(0.0)
+    let q = question("a", "")
+    assert events(q, l, .Truth, 0) == 100.0 && events(q, l, .Truth, 1) == 100.0
+    assert events(q, l, .Frozen, 0) == 0.0 && events(q, l, .Frozen, 1) == 0.0
+    // Even at the right moment: two of eight happen.
+    let wolf = events(q, l, .Frozen, 2)
+    assert wolf > 0.0 && wolf < 45.0
+}
+/// The number for space of noise (0), of black (1), of the truth with half of it missing (2) and of the truth.
+fn space(q: Question, l: [Frame], how: u64) -> f64 {
+    let a = Fake.Truth.answer(q, l, [], FPS, 0)
+    for k in 0..a.len() {
+        let v = a[k].look.rgb.clone()
+        for i in 0..v.len() { v[i] = if how == 0 { dice(k, i / 3) } else if how == 1 { 0.0 } else { v[i] } }
+        a[k].look = if how == 2 && k >= 25 { Look {} } else { Look.of(SIDE, SIDE, move v) }
+    }
+    judge(q, l, a, Floor {}, FPS, 0).space ?? -1.0
+}
+test "pictures that show nothing do not move rightly" {
+    let l = glance(0.0)
+    let q = question("a", "")
+    assert space(q, l, 3) == 100.0 && space(q, l, 0) < 10.0 && space(q, l, 1) == 0.0
+    // Half of the pictures is missing.
+    assert space(q, l, 2) > 35.0 && space(q, l, 2) < 65.0
+}
+fn scatter(n: u64) -> Number {
+    let r = Result {}
+    for i in 0..n { for _ in 0..5u64 { r.marks.push(Marks { world: "w$i", drift: [0.5 + (i % 2).to_f64() * 0.1] }) } }
+    r.number("drift") ?? Number { mean: -1.0 }
+}
+test "fewer worlds, wider spreads" {
+    assert scatter(2).n == 2 && scatter(2).spread < 0.0 && scatter(4).spread > 3.0 * scatter(20).spread && scatter(20).spread > 0.0
+    let same = Result { marks: [Marks { world: "w${i % 5}", drift: [0.25] } for i in 0..10u64] }
+    assert (same.number("drift") ?? Number { mean: -1.0 }).text() == "25.0 (all)"
+}
+test "an answer that is not there counts as wrong and stops nothing" {
+    let l = walk(0.0)
+    let q = question("a", "")
+    let m = judge(q, l, [], Floor {}, FPS, 0)
+    assert m.missing == 50 && mean(m.drift) == 0.0 && m.depth.is_none() && m.told.of == 0 && m.shown.hit == 0
+    // What is handed in and cannot be read is counted, not passed over.
+    let f = Frame.of(Files { text: std.bytes.of_str("{\"reward\":{\"coin\":NaN}}"), labels: std.bytes.of_str("no zip") }, SIDE, SIDE, true)
+    assert f.broken == 2 && judge(q, l, [f], Floor {}, FPS, 0).broken == 2
+    // Distances that are no numbers are wrong distances.
+    let a = Fake.Truth.answer(q, l, [], FPS, 0)
+    for k in 0..a.len() { for i in 0..a[k].depth.len() { a[k].depth[i] = 0.0f32 / 0.0 } }
+    assert judge(q, l, a, Floor {}, FPS, 0).depth == .Some(0.0)
+    // Twice the distance everywhere is the same world in other metres.
+    let b = Fake.Truth.answer(q, l, [], FPS, 0)
+    for k in 0..b.len() { for i in 0..b[k].depth.len() { b[k].depth[i] *= 2.0 } }
+    assert (judge(q, l, b, Floor {}, FPS, 0).depth ?? 0.0) > 99.9
+}
+test "numbers are printed with the digits asked for" {
+    assert fixed(0.045, 1) == "0.0" && fixed(-0.26, 1) == "-0.3" && fixed(99.96, 1) == "100.0" && fixed(3.14159, 3) == "3.142" && fixed(-0.001, 1) == "0.0"
+}

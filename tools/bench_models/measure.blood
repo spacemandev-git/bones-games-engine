@@ -1,0 +1,153 @@
+/// How far two pictures are apart. Each measure is published and looks at another side; none of them sees as people do.
+namespace bench_models
+
+/// A picture: brightness, and colours one after the other, all 0..1.
+pub struct Look {
+    pub w: u64 = 0
+    pub h: u64 = 0
+    pub rgb: Vec<f32> = []
+    pub luma: Vec<f32> = []
+}
+pub fn Look.of(w: u64, h: u64, move rgb: Vec<f32>) -> Look {
+    let luma: Vec<f32> = Vec.filled(w * h, 0.0f32)
+    for i in 0..w * h { luma[i] = rgb[i * 3] * 0.299 + rgb[i * 3 + 1] * 0.587 + rgb[i * 3 + 2] * 0.114 }
+    Look { w, h, rgb, luma }
+}
+
+/// Structure: 1 for the same picture, near 0 for unrelated ones, below 0 for opposite ones. Mean over windows of 8 x 8, every 4 pixels.
+/// Wang, Bovik, Sheikh and Simoncelli, "Image Quality Assessment: From Error Visibility to Structural Similarity", 2004.
+pub fn ssim(a: Look, b: Look) -> f64 {
+    let (c1, c2) = (0.0001f64, 0.0009f64)
+    let (sum, n): (f64, u64) = (0.0, 0)
+    let y: u64 = 0
+    while y + 8 <= a.h {
+        let x: u64 = 0
+        while x + 8 <= a.w {
+            let (ma, mb, aa, bb, ab): (f32, f32, f32, f32, f32) = (0.0, 0.0, 0.0, 0.0, 0.0)
+            for j in y..y + 8 { for i in j * a.w + x..j * a.w + x + 8 {
+                let (p, q) = (a.luma[i], b.luma[i])
+                ma += p
+                mb += q
+                aa += p * p
+                bb += q * q
+                ab += p * q
+            } }
+            let (u, v) = (ma.to_f64() / 64.0, mb.to_f64() / 64.0)
+            let (va, vb, cov) = (aa.to_f64() / 64.0 - u * u, bb.to_f64() / 64.0 - v * v, ab.to_f64() / 64.0 - u * v)
+            sum += (2.0 * u * v + c1) * (2.0 * cov + c2) / ((u * u + v * v + c1) * (va + vb + c2))
+            n += 1
+            x += 4
+        }
+        y += 4
+    }
+    if n == 0 { 1.0 } else { sum / n.to_f64() }
+}
+/// Colour: the root of the mean square difference, 0..1.
+pub fn rmse(a: Look, b: Look) -> f64 {
+    let sum: f64 = 0.0
+    for i in 0..a.rgb.len() {
+        let d = (a.rgb[i] - b.rgb[i]).to_f64()
+        sum += d * d
+    }
+    (sum / std.num.max(a.rgb.len(), 1).to_f64()).sqrt()
+}
+/// The same in decibels, as papers print it: 40 is hard to see, 20 is plain. No limit for equal pictures; here 99.
+pub fn psnr(r: f64) -> f64 { if r < 0.0000112 { 99.0 } else { -20.0 * r.log10() } }
+
+/// Edges: 0 for the same picture; over 0.2 the shapes differ. The spread of how alike the slopes of brightness are, at half size.
+/// Xue, Zhang, Mou and Bovik, "Gradient Magnitude Similarity Deviation", 2014.
+pub fn gmsd(a: Look, b: Look) -> f64 {
+    let (w, h) = (a.w / 2, a.h / 2)
+    if w < 3 || h < 3 { return 0.0 }
+    let (p, q) = (half(a), half(b))
+    let c = 170.0f32 / 65025.0
+    let (sum, sq, n): (f64, f64, f64) = (0.0, 0.0, 0.0)
+    for y in 1..h - 1 { for x in 1..w - 1 {
+        let (g, k) = (slope(p, w, y * w + x), slope(q, w, y * w + x))
+        let s = ((2.0 * g * k + c) / (g * g + k * k + c)).to_f64()
+        sum += s
+        sq += s * s
+        n += 1.0
+    } }
+    std.f64.max(sq / n - sum / n * (sum / n), 0.0).sqrt()
+}
+fn half(a: Look) -> Vec<f32> {
+    let (w, h) = (a.w / 2, a.h / 2)
+    let o: Vec<f32> = Vec.filled(w * h, 0.0f32)
+    for y in 0..h { for x in 0..w {
+        let i = y * 2 * a.w + x * 2
+        o[y * w + x] = (a.luma[i] + a.luma[i + 1] + a.luma[i + a.w] + a.luma[i + a.w + 1]) * 0.25
+    } }
+    o
+}
+fn slope(p: [f32], w: u64, i: u64) -> f32 {
+    let dx = (p[i - w - 1] + p[i - 1] + p[i + w - 1] - p[i - w + 1] - p[i + 1] - p[i + w + 1]) / 3.0
+    let dy = (p[i - w - 1] + p[i - w] + p[i - w + 1] - p[i + w - 1] - p[i + w] - p[i + w + 1]) / 3.0
+    (dx * dx + dy * dy).sqrt()
+}
+
+/// The picture at a quarter of its size, where a shift by a pixel is no longer another picture.
+pub fn Look.small(a: Look) -> Look {
+    let (w, h) = (a.w / 4, a.h / 4)
+    let v: Vec<f32> = Vec.filled(w * h * 3, 0.0f32)
+    for y in 0..h * 4 { for x in 0..w * 4 { for c in 0..3u64 { v[(y / 4 * w + x / 4) * 3 + c] += a.rgb[(y * a.w + x) * 3 + c] / 16.0 } } }
+    Look.of(w, h, move v)
+}
+/// How far apart two pictures are for all purposes here: 0 the same, about 1 unrelated. Half structure, half colour, each measured by how far
+/// unrelated pictures of the same game are apart. Give it small pictures: grass that moves by a pixel is still the same meadow.
+@derive(Copy) pub struct Floor { pub ssim: f64 = 0.2, pub rmse: f64 = 0.25 }
+pub fn Floor.apart(f: Floor, a: Look, b: Look) -> f64 { 0.5 * (1.0 - ssim(a, b)) / std.f64.max(1.0 - f.ssim, 0.05) + 0.5 * rmse(a, b) / std.f64.max(f.rmse, 0.01) }
+/// 1 as good as the truth, 0 no better than any other picture of the game.
+pub fn Floor.good(f: Floor, a: Look, b: Look) -> f64 { std.f64.clamp(1.0 - f.apart(a, b), 0.0, 1.0) }
+
+/// A gain and an offset for each colour that bring `a` as near to `b` as they can: takes light and tint of the whole picture out, so that only what is
+/// in it is compared. `skip`: pixels to leave out of the estimate.
+pub fn tint(a: Look, b: Look, skip: [bool]) -> [(f32, f32); 3] {
+    let o: [(f32, f32); 3] = [(1.0, 0.0), (1.0, 0.0), (1.0, 0.0)]
+    for c in 0..3u64 {
+        let (n, x, y, xx, xy): (f64, f64, f64, f64, f64) = (0.0, 0.0, 0.0, 0.0, 0.0)
+        for i in 0..a.luma.len() {
+            if !skip.is_empty() && skip[i] { continue }
+            let (p, q) = (a.rgb[i * 3 + c].to_f64(), b.rgb[i * 3 + c].to_f64())
+            n += 1.0
+            x += p
+            y += q
+            xx += p * p
+            xy += p * q
+        }
+        if n < 16.0 { continue }
+        let (mx, my) = (x / n, y / n)
+        let (var, cov) = (xx / n - mx * mx, xy / n - mx * my)
+        // Pictures that have little to do with each other must not be flattened into one colour.
+        let gain = if var > 0.00001 { std.f64.clamp(cov / var, 0.5, 2.0) } else { 1.0 }
+        o[c] = (gain.to_f32(), (my - gain * mx).to_f32())
+    }
+    o
+}
+
+fn sketch(seed: u32) -> Look {
+    let v: Vec<f32> = []
+    for y in 0..32u32 { for x in 0..32u32 { for c in 0..3u32 { v.push((((x / 4 + seed) * 7 + (y / 4) * 13 * (seed + 1) + c * 5) % 17).to_f32() / 17.0) } } }
+    Look.of(32, 32, v)
+}
+test "a picture is nearest to itself, and noise is nearer than another picture" {
+    let (a, b) = (sketch(1), sketch(5))
+    let noisy = a.rgb.clone()
+    for i in 0..noisy.len() { noisy[i] += if i % 2 == 0 { 0.02 } else { -0.02 } }
+    let n = Look.of(32, 32, noisy)
+    assert (ssim(a, a) - 1.0).abs() < 0.000001 && rmse(a, a) == 0.0 && gmsd(a, a) < 0.000001 && psnr(0.0) == 99.0
+    assert ssim(a, n) > 0.9 && ssim(a, b) < 0.5 && rmse(a, n) < 0.021 && rmse(a, b) > 0.2
+    assert gmsd(a, n) < gmsd(a, b) && (psnr(0.1) - 20.0).abs() < 0.0001
+    let f = Floor { ssim: ssim(a, b), rmse: rmse(a, b) }
+    assert f.good(a, a) == 1.0 && f.good(a, b) < 0.0001 && f.good(a, n) > 0.85
+}
+test "a tint is taken out, another picture is not" {
+    let a = sketch(1)
+    let v = a.rgb.clone()
+    for i in 0..v.len() / 3 {
+        v[i * 3] = v[i * 3] * 0.8 + 0.1
+        v[i * 3 + 2] = v[i * 3 + 2] * 0.6
+    }
+    let t = tint(Look.of(32, 32, v), a, [])
+    assert (t[0].0 - 1.25).abs() < 0.001 && (t[0].1 + 0.125).abs() < 0.001 && (t[2].0 - 1.6667).abs() < 0.001 && (t[1].0 - 1.0).abs() < 0.001
+}

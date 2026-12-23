@@ -1,0 +1,183 @@
+/// Predictors that need no training. Each makes one mistake that real models make, on purpose, so that the tests can be tested.
+namespace bench_models
+
+@derive(Copy, Eq) pub enum Fake { Truth, Noise, Frozen, Swapped, Colours, Forgets, Late, Heart, Stutter, Blurred }
+/// As if a lamp of another colour shone, the stronger the more seconds.
+fn tinted(l: Look, s: f32) -> Look {
+    let v = l.rgb.clone()
+    for i in 0..v.len() / 3 {
+        v[i * 3] = level(v[i * 3] * (1.0 + 0.25 * s) + 0.05 * s)
+        v[i * 3 + 1] = level(v[i * 3 + 1] * (1.0 - 0.05 * s))
+        v[i * 3 + 2] = level(v[i * 3 + 2] * (1.0 - 0.15 * s))
+    }
+    Look.of(l.w, l.h, move v)
+}
+pub const FAKES: [(Fake, str, str, str); 10] = [
+    (Fake.Truth, "truth", "", "what the game really did"),
+    (Fake.Noise, "noise", "", "the truth with a little noise"),
+    (Fake.Swapped, "swapped", "action", "what follows from the actions of another player"),
+    (Fake.Forgets, "forgets", "memory", "what was out of sight is not there any more"),
+    (Fake.Stutter, "stutter", "space", "the truth, but a new picture only every half second"),
+    (Fake.Late, "late", "events", "the truth, one second late"),
+    (Fake.Colours, "colours", "drift", "colours that run away, more every second"),
+    (Fake.Heart, "heart", "worlds", "right colours where it was trained, wrong ones elsewhere"),
+    (Fake.Frozen, "frozen", "", "knows nothing: the last shown picture, again and again"),
+    (Fake.Blurred, "blurred", "", "knows nothing: the same, blurred, and all things equally far away")
+]
+/// What a model has to beat before a number says anything.
+pub const NOTHING: [Fake; 2] = [Fake.Frozen, Fake.Blurred]
+/// Every row smeared over an eighth of the picture, and the picture turned on its side: twice gives a blur upright again.
+fn blurred(l: Look) -> Look {
+    let (w, h) = (l.w, l.h)
+    let r = std.num.max(w / 16, 1)
+    let v: Vec<f32> = Vec.filled(w * h * 3, 0.0f32)
+    for y in 0..h { for c in 0..3u64 {
+        let (sum, n) = (0.0f32, 0.0f32)
+        for x in 0..w + r {
+            if x < w {
+                sum += l.rgb[(y * w + x) * 3 + c]
+                n += 1.0
+            }
+            if x > 2 * r {
+                sum -= l.rgb[(y * w + x - 2 * r - 1) * 3 + c]
+                n -= 1.0
+            }
+            if x >= r { v[((x - r) * h + y) * 3 + c] = level(sum / n) }
+        }
+    } }
+    Look.of(h, w, move v)
+}
+
+/// What a fake makes of the true frames (the shown ones first). `other`: the same stretch as another player went on.
+pub fn Fake.answer(f: Fake, q: Question, truth: [Frame], other: [Frame], fps: u64, player: u32) -> Vec<Frame> {
+    let out: Vec<Frame> = []
+    let soft: Vec<Frame> = []
+    if f == .Blurred {
+        let t = truth[q.seen - 1]
+        soft.push(Frame { told: true, look: blurred(blurred(t.look)), depth: Vec.filled(t.depth.len(), 1.0f32) })
+    }
+    let lost = if f == .Forgets { forgotten(truth, q.seen, player) } else { [] }
+    for j in 0..q.frames {
+        let k = q.seen + j
+        match f {
+            .Truth => out.push(truth[k].clone())
+            .Noise => {
+                let t = truth[k].clone()
+                let v = t.look.rgb.clone()
+                for i in 0..v.len() { v[i] = level(v[i] + (dice(k, i) - 0.5) * 0.06) }
+                t.look = Look.of(t.look.w, t.look.h, move v)
+                out.push(move t)
+            }
+            .Frozen => {
+                let t = truth[q.seen - 1].clone()
+                t.reward = []
+                out.push(move t)
+            }
+            .Blurred => out.push(soft[0].clone())
+            .Stutter => {
+                let t = truth[k].clone()
+                t.look = truth[q.seen + j / std.num.max(fps / 2, 1) * std.num.max(fps / 2, 1)].look.clone()
+                out.push(move t)
+            }
+            .Swapped => out.push(if k < other.len() { other[k].clone() } else { truth[q.seen - 1].clone() })
+            .Late => out.push(truth[if k > fps { k - fps } else { 0 }].clone())
+            .Colours => {
+                let t = truth[k].clone()
+                t.look = tinted(t.look, (j + 1).to_f32() / fps.to_f32())
+                out.push(move t)
+            }
+            .Forgets => {
+                let t = truth[k].clone()
+                for id in lost[k] { t.erase(id) }
+                out.push(move t)
+            }
+            .Heart => {
+                let t = truth[k].clone()
+                if !q.known { t.look = tinted(t.look, 3.0) }
+                out.push(move t)
+            }
+        }
+    }
+    out
+}
+/// Pictures have 256 levels.
+fn level(x: f32) -> f32 { (std.f32.clamp(x, 0.0, 1.0) * 255.0).round() / 255.0 }
+@overflow(wrap) fn stir(a: u64, b: u64) -> u64 {
+    let x = (a * 1000003 + b + 1) * 0x9e3779b97f4a7c15
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9
+    x >> 40
+}
+fn dice(a: u64, b: u64) -> f32 { (stir(a, b) & 65535).to_f32() / 65535.0 }
+/// For every frame the things that have been seen, were out of sight, and are back.
+fn forgotten(l: [Frame], seen: u64, player: u32) -> Vec<Vec<u32>> {
+    let t = Tracks.of(l)
+    let out: Vec<Vec<u32>> = [[] for _ in 0..l.len()]
+    for i in 0..t.ids.len() {
+        if t.ids[i] == player || t.class[i] == GROUND || t.class[i] == WATER { continue }
+        let (met, away, gone) = (false, 0u64, false)
+        for k in 0..l.len() {
+            if t.n[i][k] == 0 {
+                if met { away += 1 }
+                continue
+            }
+            if away >= 3 { gone = true }
+            met = true
+            away = 0
+            if gone && k >= seen { out[k].push(t.ids[i]) }
+        }
+    }
+    out
+}
+/// Paints a thing over with what is above and below it.
+fn Frame.erase(mut f: Frame, id: u32) {
+    let (w, h) = (f.look.w, f.look.h)
+    let v = f.look.rgb.clone()
+    for x in 0..w {
+        let y: u64 = 0
+        while y < h {
+            if f.ids[y * w + x] != id {
+                y += 1
+                continue
+            }
+            let a = y
+            while y < h && f.ids[y * w + x] == id { y += 1 }
+            for i in a..y { for c in 0..3u64 {
+                let up = if a > 0 { v[((a - 1) * w + x) * 3 + c] } else if y < h { v[(y * w + x) * 3 + c] } else { 0.5 }
+                let down = if y < h { v[(y * w + x) * 3 + c] } else { up }
+                let t = (i - a + 1).to_f32() / (y - a + 1).to_f32()
+                v[(i * w + x) * 3 + c] = level(up * (1.0 - t) + down * t)
+            } }
+        }
+    }
+    f.look = Look.of(w, h, move v)
+}
+/// Writes answers as a model would: pictures, distances, and what was earned and reached.
+pub fn write_answers(kind: Fake, sets: [Source], questions: [Question], out: str) needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+    make_dir(out)
+    let n: u64 = 0
+    for q in questions {
+        let s = sets[if q.known { 1 } else { 0 }]
+        let truth = s.window(q.episode, q.from, q.seen + q.frames)
+        let other: Vec<Frame> = if s.brother(q) is .Some(id) { s.window(id, q.from, q.seen + q.frames) } else { [] }
+        let said = kind.answer(q, truth, other, s.set.fps, s.player(q.episode))
+        let ks: Vec<u64> = [k for k in 0..said.len()]
+        let files = std.tasks.par_map(ks, { k => pack(said[k]) })
+        let tar = std.bytes.Bytes.new()
+        for k in 0..files.len() {
+            episode.tar_add(mut tar, "${q.id}-${digits(k)}.rgb.png", files[k].rgb)
+            episode.tar_add(mut tar, "${q.id}-${digits(k)}.labels.npz", files[k].labels)
+            episode.tar_add(mut tar, "${q.id}-${digits(k)}.json", files[k].text)
+        }
+        episode.tar_end(mut tar)
+        std.sys.Fs.write("$out/${q.id}.tar", std.bytes.Bytes.into_vec(move tar))?
+        n += 1
+    }
+}
+pub fn pack(f: Frame) -> Files {
+    let rgb: Vec<u8> = [(x * 255.0 + 0.5).to_u8() for x in f.look.rgb]
+    let (rewards, goals) = ("", "")
+    for r in f.reward { rewards.push("${if rewards.is_empty() { "" } else { "," }}${std.json.encode(r.0)}:${r.1}") }
+    for g in f.goals { goals.push("${if goals.is_empty() { "" } else { "," }}${std.json.encode(g)}:true") }
+    let depth = episode.npy("<f2", [f.look.h, f.look.w], episode.bytes_f16(f.depth))
+    Files { rgb: episode.png(f.look.w.to_u32(), f.look.h.to_u32(), rgb, 1), labels: episode.npz([("depth", depth)], 1), text: std.bytes.of_str("{\"reward\":{$rewards},\"state\":{\"goals\":{$goals}},\"done\":${f.done}}") }
+}

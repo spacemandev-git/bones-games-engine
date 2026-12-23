@@ -1,0 +1,158 @@
+/// `tools/bones bench models …`
+namespace bench_models
+
+const USAGE: str = """
+tools/bones bench models plan DATA [options]       writes the questions: which moments, from where, how long, which actions
+  --known DIR     a second set, played with another seed in worlds that DATA trains on: for the test of new worlds
+  --seconds 5     to predict           --shown 1       seconds shown before; one picture where a moment has branches
+  --most 40       stretches of play to ask about, all branches of a moment being one; and as many at most where a thing
+                  comes back, where something happens, and where nothing does
+  --out DIR       (DATA/questions)     plan.json, plan.jsonl and shown.tar, all that a model needs; DIR.key beside it is for score
+tools/bones bench models score DATA ANSWERS        compares a folder of predicted episodes with what the game did
+  --plan DIR      (DATA/questions)     --json FILE     the numbers for programs
+tools/bones bench models compare DATA A B          two folders of answers, question by question: which model is better, and at what?
+tools/bones bench models proof DATA                tests the tests: predictors with known faults, no training needed
+tools/bones bench models fake KIND DATA ANSWERS    writes the answers of one of them: truth, noise, swapped, forgets, stutter, late, colours,
+                                                   heart, frozen or blurred
+Answers are tar files with Q00000-000000.rgb.png and so on, frame 0 the first after the shown ones; labels.npz with depth and
+json with reward, state.goals and done where the model tells them. docs/BENCH.md begins at the beginning.
+"""
+struct Args { words: Vec<str> = [], named: Vec<(str, str)> = [] }
+fn Args.get(a: Args, name: str, other: str) -> str {
+    for x in a.named { if x.0 == name { return x.1.clone() } }
+    other.clone()
+}
+fn Args.number(a: Args, name: str, other: f64) -> f64 fails { Bad } {
+    let t = a.get(name, "$other")
+    let x = std.num.parse_f64(t) catch { _ => fail Bad { why: "--$name wants a number, not '$t'" } }
+    if x < 0.01 || x > 10000.0 { fail Bad { why: "--$name $t is out of all bounds" } }
+    x
+}
+fn read_args(l: [str]) -> Args fails { Bad } {
+    let a = Args {}
+    let i: u64 = 0
+    while i < l.len() {
+        if l[i].starts_with("--") {
+            let name = l[i][2..l[i].len()].clone()
+            if !["known", "seconds", "shown", "most", "out", "plan", "json"].any({ x => x == name }) { fail Bad { why: "there is no option --$name" } }
+            if i + 1 >= l.len() { fail Bad { why: "--$name needs a value" } }
+            a.named.push((name, l[i + 1].clone()))
+            i += 1
+        } else { a.words.push(l[i].clone()) }
+        i += 1
+    }
+    a
+}
+/// The questions of a set, and the sets they come from.
+struct Asked { plan: Plan, questions: Vec<Question>, sets: Vec<Source> }
+fn read_plan(dir: str, data: str) -> Asked needs { std.sys.Fs } fails { Bad } {
+    let text = std.sys.Fs.read_text("$dir.key") catch { _ => fail Bad { why: "there is no $dir.key. Write the questions first: tools/bones bench models plan $data" } }
+    let (plan, questions) = key_of(text) catch { Bad { why } => fail Bad { why: "$dir.key, $why" } }
+    let sets: Vec<Source> = [Source.open(data)?]
+    if !plan.known.is_empty() { sets.push(Source.open(plan.known)?) }
+    if [sets[0].set.w, sets[0].set.h] != plan.size || sets[0].set.fps != plan.fps || sum_of(sets) != plan.sum { fail Bad { why: "$dir was written for another recording than $data: write it again, and have the model answer again" } }
+    for q in questions {
+        if q.known && sets.len() < 2 { fail Bad { why: "${q.id} asks about a known world, but $dir.key names no second set" } }
+        let from: u64 = if q.known { 1 } else { 0 }
+        if sets[from].shelf.frames(q.episode) < q.from + q.seen + q.frames { fail Bad { why: "${q.id} asks about ${q.episode}, which is not there or is shorter" } }
+    }
+    Asked { plan, questions, sets }
+}
+/// The answers in a folder.
+fn answers(dir: str, x: Asked) -> Shelf needs { std.sys.Fs, std.sys.Stdio } fails { Bad } {
+    let most: u64 = 0
+    for q in x.questions { most = std.num.max(most, q.frames) }
+    let shelf = Shelf.open(dir, most)
+    for b in shelf.bad { std.sys.Stdio.eprintln("$dir: $b") }
+    if !x.questions.any({ q => shelf.frames(q.id) > 0 }) { fail Bad { why: "$dir holds no answer: tar files with ${x.questions[0].id}-000000.rgb.png and so on" } }
+    shelf
+}
+fn no_slash(d: str) -> str { if d.len() > 1 && d.ends_with("/") { d[0..d.len() - 1].clone() } else { d.clone() } }
+fn say(t: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(std.bytes.of_str(t)) catch { std.sys.IoError { .. } => {} } }
+fn do_it(a: Args) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Bad, std.sys.IoError } {
+    let what = if a.words.is_empty() { "" } else { a.words[0].clone() }
+    if what == "plan" && a.words.len() == 2 {
+        let data = no_slash(a.words[1])
+        let wish = Wish { known: no_slash(a.get("known", "")), out: no_slash(a.get("out", "$data/questions")), seconds: a.number("seconds", 5.0)?, shown: a.number("shown", 1.0)?, most: a.number("most", 40.0)?.to_u64() }
+        let sets: Vec<Source> = [Source.open(data)?]
+        if !wish.known.is_empty() {
+            if wish.known == data { fail Bad { why: "--known wants another set: a model has seen the training episodes of $data themselves" } }
+            sets.push(Source.open(wish.known)?)
+        }
+        let q = ask(sets, wish)?
+        let s = sets[0].set
+        let p = Plan { game: s.game.clone(), known: wish.known.clone(), build: sets[0].build.clone(), sum: sum_of(sets), size: [s.w, s.h], fps: s.fps, actions: [x.name.clone() for x in s.actions], questions: q.len() }
+        write_plan(p, q, sets, wish.out)?
+        say("${wish.out}: ${q.len()} questions, ${q.count({ x => x.known })} of them in known worlds. Give the model this folder, and not ${wish.out}.key\n")
+        for t in TESTS { say("  ${pad(t.0, 8)} ${pad("${q.count({ x => x.tests.any({ y => y == t.0 }) })}", 5)} ${t.1}\n") }
+        say("  ${pad("quiet", 8)} ${pad("${q.count({ x => x.tests.any({ y => y == "quiet" }) })}", 5)} Is nothing told where nothing happens?\n")
+        return 0
+    }
+    if what == "score" && a.words.len() == 3 {
+        let x = read_plan(no_slash(a.get("plan", "${no_slash(a.words[1])}/questions")), a.words[1])?
+        let (r, floor) = run(x.sets, x.questions, [answers(a.words[2], x)?], NOTHING)
+        say(report(a.words[2], x.plan, x.questions, r[0], r[1..], floor))
+        let file = a.get("json", "")
+        if !file.is_empty() { std.sys.Fs.write(file, std.bytes.of_str(as_json(x.plan, r[0], r[1..])))? }
+        return 0
+    }
+    if what == "compare" && a.words.len() == 4 {
+        let x = read_plan(no_slash(a.get("plan", "${no_slash(a.words[1])}/questions")), a.words[1])?
+        let (r, _) = run(x.sets, x.questions, [answers(a.words[2], x)?, answers(a.words[3], x)?], NOTHING)
+        say(versus(a.words[2], a.words[3], x.plan, r[0..2], r[2..]))
+        return 0
+    }
+    if what == "proof" && a.words.len() == 2 {
+        let x = read_plan(no_slash(a.get("plan", "${no_slash(a.words[1])}/questions")), a.words[1])?
+        let fakes: Vec<Fake> = [f.0 for f in FAKES if (f.0 != .Heart || x.sets.len() > 1) && (f.0 != .Swapped || x.questions.any({ q => !q.moment.is_empty() }))]
+        let (r, _) = run(x.sets, x.questions, [], fakes)
+        let (text, bad) = proof(x.plan, x.questions, fakes, r)
+        say(text)
+        for b in bad { say("WRONG: $b\n") }
+        say(if bad.is_empty() { "ok: the truth is first everywhere, and each fault that was tried is worst in the test meant for it (*), or as bad there as elsewhere within the spread\n" } else { "" })
+        return if bad.is_empty() { 0 } else { 1 }
+    }
+    if what == "fake" && a.words.len() == 4 {
+        for f in FAKES { if f.1 == a.words[1] {
+            let x = read_plan(no_slash(a.get("plan", "${no_slash(a.words[2])}/questions")), a.words[2])?
+            write_answers(f.0, x.sets, x.questions, a.words[3])?
+            return 0
+        } }
+        fail Bad { why: "there is no fake ${a.words[1]}" }
+    }
+    std.sys.Stdio.eprintln(USAGE)
+    if what == "help" || what.is_empty() { 0 } else { 2 }
+}
+/// The numbers for programs: each test with mean, spread and how many worlds, and what those get who know nothing; or null.
+pub fn as_json(p: Plan, r: Result, nothing: [Result]) -> str {
+    let o = "{\"format\":\"bones-model-score\",\"version\":2,\"game\":${std.json.encode(p.game)},\"build\":${std.json.encode(p.build)},\"questions\":\"${p.sum}\",\"tests\":{"
+    let names = [t.0.clone() for t in TESTS]
+    for n in ["depth", "away", "home", "home space"] { names.push(n.clone()) }
+    for i in 0..names.len() {
+        o.push("${if i > 0 { "," } else { "" }}\"${names[i]}\":")
+        let there: Option<Number> = if names[i] == "worlds" && !r.at_home(nothing) { .None } else { r.number(names[i]) }
+        let .Some(x) = there else {
+            o.push("null")
+            continue
+        }
+        o.push("{\"mean\":${fixed(x.mean, 1)},\"spread\":${if x.spread < 0.0 { "null" } else { "${fixed(x.spread, 1)}" }},\"worlds\":${x.n}")
+        for k in 0..nothing.len() { if nothing[k].number(names[i]) is .Some(y) { o.push(",\"${if k == 0 { "held" } else { "blurred" }}\":${fixed(y.mean, 1)}") } }
+        o.push("}")
+    }
+    o.push("}}\n")
+    o
+}
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        try { do_it(read_args(std.os.args())?)? } catch {
+            Bad { why } => {
+                std.sys.Stdio.eprintln("bench models: $why")
+                2
+            }
+            std.sys.IoError { path, .. } => {
+                std.sys.Stdio.eprintln("bench models: cannot write $path")
+                2
+            }
+        }
+    }
+}
