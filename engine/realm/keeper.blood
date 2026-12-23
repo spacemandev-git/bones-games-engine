@@ -29,7 +29,7 @@ pub struct Word { pub say: Say, pub uid: u32, pub epoch: u32, pub record: Vec<u8
 pub const MAX_RECORD: u64 = 262144
 
 /// Rows to put in the store, all of them or none. `n` counts up from 1 in every run.
-pub struct RowWrite { pub n: u64, pub rows: Vec<(u32, Vec<u8>)> }
+pub struct BookWrite { pub n: u64, pub rows: Vec<(u32, Vec<u8>)> }
 
 /// What to do with a client that shows a ticket.
 @derive(Copy, Eq) pub enum Entry {
@@ -42,7 +42,7 @@ pub struct RowWrite { pub n: u64, pub rows: Vec<(u32, Vec<u8>)> }
     /// The ticket fits nothing we know.
     Refused
 }
-priv struct PlayerRow {
+priv struct BookRow {
     epoch: u32
     place: Place
     /// As last saved. Empty once they are gone.
@@ -51,7 +51,7 @@ priv struct PlayerRow {
     moved: u64 = 0
 }
 @derive(Copy) priv struct Seat { uid: u32, to: u8, ready: bool = false, refused: bool = false }
-@derive(Copy) priv struct Arrival { uid: u32, epoch: u32, from: u8 }
+@derive(Copy) priv struct Expected { uid: u32, epoch: u32, from: u8 }
 @derive(Copy) priv struct Owed { n: u64, to: u8, uid: u32, epoch: u32 }
 
 /// Who is in this zone, and the only way in and out of it. Every player is in the books of exactly one zone as `Here`,
@@ -63,26 +63,26 @@ pub struct Keeper {
     pub me: u8
     /// Guests that still find a seat.
     pub seats: u64 = 256
-    rows: Map<u32, PlayerRow>
+    rows: Map<u32, BookRow>
     /// Seats asked for in other zones, for people here.
     asks: Vec<Seat> = []
     /// People here who are `Given` and not yet confirmed.
     giving: Vec<u32> = []
     /// People of other zones who may come.
-    guests: Vec<Arrival> = []
+    guests: Vec<Expected> = []
     /// Who has a client connected to this zone, playing or watching.
     clients: Set<u32>
     owed: Vec<Owed> = []
     count: u64 = 0
     disk: u64 = 0
-    pub writes: Vec<RowWrite> = []
+    pub writes: Vec<BookWrite> = []
     pub out: Vec<(u8, Word)> = []
     /// Who has just come from another zone, to be put into the world.
     pub arrived: Vec<u32> = []
 }
-pub fn Keeper.new(me: u8) -> Keeper { Keeper { me, rows: Map.new<u32, PlayerRow>(), clients: Set.new<u32>() } }
+pub fn Keeper.new(me: u8) -> Keeper { Keeper { me, rows: Map.new<u32, BookRow>(), clients: Set.new<u32>() } }
 
-fn row_bytes(r: PlayerRow) -> Vec<u8> {
+fn row_bytes(r: BookRow) -> Vec<u8> {
     let b = std.bytes.Bytes.with_capacity(r.record.len() + 6)
     let (kind, zone): (u8, u8) = match r.place { .Here => (0, 0), .Given(z) => (1, z), .Gone(z) => (2, z) }
     b.push_byte(kind)
@@ -96,13 +96,13 @@ pub fn Keeper.load(mut k: Keeper, uid: u32, row: [u8]) -> bool {
     if row.len() < 6 || row[0] > 2 { return false }
     let place = if row[0] == 0 { Place.Here } else if row[0] == 1 { Place.Given(row[1]) } else { Place.Gone(row[1]) }
     if place is .Given(_) { k.giving.push(uid) }
-    k.rows.insert(uid, PlayerRow { epoch: std.bytes.load_u32_le(row, 2), place, record: row[6..].to_vec() })
+    k.rows.insert(uid, BookRow { epoch: std.bytes.load_u32_le(row, 2), place, record: row[6..].to_vec() })
     true
 }
 fn Keeper.place_row(mut k: Keeper, uid: u32, epoch: u32, place: Place, record: [u8]) {
     k.count += 1
-    let r = PlayerRow { epoch, place, record: record.to_vec(), moved: k.count }
-    k.writes.push(RowWrite { n: k.count, rows: [(uid, row_bytes(r))] })
+    let r = BookRow { epoch, place, record: record.to_vec(), moved: k.count }
+    k.writes.push(BookWrite { n: k.count, rows: [(uid, row_bytes(r))] })
     k.rows.insert(uid, r)
     k.giving.retain({ g => g != uid })
     if place is .Given(_) { k.giving.push(uid) }
@@ -134,7 +134,7 @@ pub fn Keeper.save(mut k: Keeper, people: [(u32, Vec<u8>)]) -> bool {
         let _ = k.rows.modify(p.0, { r => r.record = p.1.clone() })
         if k.rows.get_view(p.0) is .Some(r) { rows.push((p.0, row_bytes(r))) }
     }
-    k.writes.push(RowWrite { n: k.count, rows })
+    k.writes.push(BookWrite { n: k.count, rows })
     true
 }
 
@@ -214,8 +214,8 @@ pub fn Keeper.hear(mut k: Keeper, from: u8, w: Word) {
             if have >= w.epoch { return }
             if k.guests.find_index({ g => g.uid == w.uid }) is .Some(i) {
                 if k.guests[i].epoch > w.epoch { return }
-                k.guests[i] = Arrival { uid: w.uid, epoch: w.epoch, from }
-            } else if k.guests.len() < k.seats { k.guests.push(Arrival { uid: w.uid, epoch: w.epoch, from }) } else {
+                k.guests[i] = Expected { uid: w.uid, epoch: w.epoch, from }
+            } else if k.guests.len() < k.seats { k.guests.push(Expected { uid: w.uid, epoch: w.epoch, from }) } else {
                 k.out.push((from, Word { say: .No, uid: w.uid, epoch: w.epoch }))
                 return
             }

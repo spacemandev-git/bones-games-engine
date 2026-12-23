@@ -32,6 +32,9 @@ const SPLIT: u8 = 4
 const FAREWELL: u8 = 5
 const HELLO: u8 = 6
 const PING: u8 = 7
+/// "Say this number": a server asks it at a new address, for whoever says it has heard it there. And the answer.
+const DARE: u8 = 8
+const DARED: u8 = 9
 const NONSENSE: u8 = 255
 
 const PART: u64 = 1024
@@ -151,17 +154,19 @@ pub struct Session {
     rtt_var: f32 = 0.0
     /// Newest packet of ours that arrived.
     acked: u64 = 0
-    /// A packet from here on has to be confirmed before more than `credit` goes to a new address. 0: no doubt.
-    proving: u64 = 0
-    /// Numbers of the packets that `probe` made (0: none), and whether one of them arrived.
-    probes: [u64; 8] = [0u64; 8]
-    probed: bool = false
+    /// What must be said back from a new address before more than `credit` goes there. Not a packet's number: those can be guessed, and
+    /// players could then send the server's stream to an address that is not theirs.
+    dare: Option<u64> = .None
+    dared_at: u64 = 0
+    /// What `probe` asks at another address, and whether it was said back.
+    asked: Option<u64> = .None
+    vouched: bool = false
     credit: u64 = 0
+    /// Makes dares. The other end does not know it.
+    salt: [u64; 2] = [0u64; 2]
+    /// The dare that we have to answer.
+    owed: Option<u64> = .None
     last_size: u64 = 0
-    /// Of a server: where the numbers left out at a new address come from, and which were left out last.
-    dice: [u8; 32] = [0u8; 32]
-    gap_from: u64 = 0
-    gap_to: u64 = 0
 
     /// The line: all reliable messages one after the other, each with length (3) and call (2). Kept from `base` on, which is at `head`.
     line: Vec<u8> = []
@@ -236,8 +241,8 @@ pub fn Session.dial(server: ServerKey, game: str, version: u32, hello: [u8], ent
     s
 }
 /// The server's end, once the handshake is done.
-fn Session.serve(id: u32, in_key: [u8; 32], out_key: [u8; 32], limits: Limits, now: u64) -> Session {
-    let s = Session { id, state: .Open, server: true, limits, in_key, out_key, most: Limits.client().message }
+fn Session.serve(id: u32, in_key: [u8; 32], out_key: [u8; 32], salt: [u64; 2], limits: Limits, now: u64) -> Session {
+    let s = Session { id, state: .Open, server: true, limits, in_key, out_key, salt, most: Limits.client().message }
     let t = s.pace.tick(now)
     s.heard = t
     s.out_born = t
@@ -282,47 +287,47 @@ fn Session.end(mut s: Session, why: str) {
     s.halves = []
     s.held = 0
 }
+/// A number that nobody else can guess, another one for each packet.
+fn Session.new_dare(s: Session) -> u64 {
+    let m: [u8; 8] = [0u8; 8]
+    std.bytes.store_u64_le_slice(mut m, 0, s.seq)
+    std.crypto.siphash24(s.salt[0], s.salt[1], m)
+}
 /// Makes one small packet for an address that a packet came from, but that has not shown yet that it belongs to the other end: anybody
-/// on the way can send a copy from an address of their own. `anew`: this address was not tried before. Send nothing else there until
+/// on the way can send a copy from an address of their own. `anew`: this address was not asked before. Send nothing else there until
 /// `proven` is true; everything else goes on the old way.
 pub fn Session.probe(mut s: Session, now: u64, anew: bool, mut out: Vec<Vec<u8>>) {
     let t = s.pace.tick(now)
-    if anew {
-        s.probes = [0u64; 8]
-        s.probed = false
-    }
     if s.dial is .Some(_) || s.state is .Closed(_) { return }
-    s.probes[s.seq % 8] = s.seq
+    if anew || s.asked is .None {
+        s.asked = .Some(s.new_dare())
+        s.vouched = false
+    }
     let g = Page { b: [0u8; 1175] }
-    g.u8(PING)
+    g.u8(DARE)
+    g.u64(s.asked ?? 0)
     // It is not among the `trips`: when it gets lost, that says nothing about the way in use.
     s.post(t, g, Trip { n: 0, at: t, size: 0, from: 0, len: 0, told: 0 }, false, mut out)
 }
-/// Whether the other end says that a packet of `probe` arrived: a copier cannot. Then route there and call `moved`, which has its own
-/// proof before much is sent, for the other end itself may lie about where it is.
-pub fn Session.proven(s: Session) -> bool { s.probed }
+/// Whether the other end said back what `probe` asked, and so hears us there. Then route there and call `moved`.
+pub fn Session.proven(s: Session) -> bool { s.vouched }
 /// Packets now go to another address, or through another socket. The new way is tried gently, and a server sends little until the
 /// new address has shown that it hears us.
 pub fn Session.moved(mut s: Session) {
+    s.lose_until(std.u64.MAX)
+    s.calmed = s.seq
     s.window = FIRST_WINDOW
     s.slow = true
     s.backoff = 0
     s.said = 0
-    s.lose_until(std.u64.MAX)
-    s.calmed = s.seq
-    s.probed = false
-    s.probes = [0u64; 8]
-    if s.server {
-        // Up to a million numbers are left out, so that only who hears us there can say which one arrived.
-        s.dice = std.hash.blake3_derive_key("bones net session gap 1", s.dice)
-        let from = s.seq
-        s.seq += 1 + (std.bytes.load_u32_le(s.dice, 0) & 0xfffff).to_u64()
-        s.gap_from = from
-        s.gap_to = s.seq
-        s.calmed = s.seq
-        s.proving = s.seq
+    s.dare = .None
+    if s.server && !s.vouched {
+        s.dare = .Some(s.new_dare())
+        s.dared_at = 0
         s.credit = s.last_size * 3
     }
+    s.vouched = false
+    s.asked = .None
 }
 
 /// Queues a message. Reliable ones arrive once and in the order they were told. Unreliable ones go out with the next flush or not at
@@ -360,6 +365,10 @@ fn Page.u32(mut p: Page, v: u64) {
     std.bytes.store_u32_le_slice(mut p.b, p.at, (v & 0xffffffff).to_u32())
     p.at += 4
 }
+fn Page.u64(mut p: Page, v: u64) {
+    std.bytes.store_u64_le_slice(mut p.b, p.at, v)
+    p.at += 8
+}
 fn Page.bytes(mut p: Page, d: [u8]) { p.at += std.slice.copy_bytes(mut p.b[p.at..p.at + d.len()], d) }
 fn Page.left(p: Page) -> u64 { PLAIN - p.at }
 
@@ -371,8 +380,8 @@ fn item(p: [u8], mut at: u64) -> Item {
     if left == 0 { return Item { kind: 0, data: p[0..0] } }
     let bad = Item { kind: NONSENSE, data: p[0..0] }
     let kind = p[at]
-    let head: u64 = if kind == HAVE { 9 } else if kind == LINE { 7 } else if kind == LOOSE { 5 } else if kind == SPLIT { 9 } else if kind == FAREWELL || kind == HELLO { 3 } else { 1 }
-    if kind == 0 || kind > PING || left < head { return bad }
+    let head: u64 = if kind == HAVE { 9 } else if kind == LINE { 7 } else if kind == LOOSE { 5 } else if kind == SPLIT { 9 } else if kind == FAREWELL || kind == HELLO { 3 } else if kind == PING { 1 } else { 9 }
+    if kind == 0 || kind > DARED || left < head { return bad }
     let q = at + 1
     let i = Item { kind, data: p[0..0] }
     let n: u64 = 0
@@ -394,6 +403,8 @@ fn item(p: [u8], mut at: u64) -> Item {
         i.call = std.bytes.load_u16_le(p, q + 4)
         n = std.bytes.load_u16_le(p, q + 6).to_u64()
         if i.b >= i.c || i.c > MAX_LOOSE / PART || n > PART || n == 0 || i.b + 1 < i.c && n != PART { return bad }
+    } else if kind == DARE || kind == DARED {
+        i.a = std.bytes.load_u64_le(p, q)
     } else if kind != PING {
         n = std.bytes.load_u16_le(p, q).to_u64()
     }
@@ -457,7 +468,7 @@ fn Session.take(mut s: Session, t: u64, packet: [u8]) -> bool {
         s.last_size = packet.len()
     }
     s.bits[(n / 64) % 16] |= 1u64 << (n % 64)
-    if s.proving > 0 { s.credit += packet.len() * 3 }
+    if s.dare is .Some(_) { s.credit += packet.len() * 3 }
     if s.state is .Closed(_) {
         // It may have missed why.
         if s.farewells > 0 { s.farewell_at = t }
@@ -475,6 +486,11 @@ fn Session.take(mut s: Session, t: u64, packet: [u8]) -> bool {
         if i.kind != HAVE && i.kind != FAREWELL { s.owe = true }
         if i.kind == HAVE { s.heed(t, i) } else if i.kind == LINE { s.take_line(whole(i.a, s.want), i.data) } else if i.kind == LOOSE { s.keep(i.call, false, i.data) } else if i.kind == SPLIT { s.take_split(i) } else if i.kind == HELLO {
             if s.server && s.hello is .None && n <= BACK { s.hello = .Some(i.data.to_vec()) }
+        } else if i.kind == DARE {
+            if !s.server { s.owed = .Some(i.a) }
+        } else if i.kind == DARED {
+            if s.dare == .Some(i.a) { s.dare = .None }
+            if s.asked == .Some(i.a) { s.vouched = true }
         } else if i.kind == FAREWELL {
             let why = clean(i.data)
             s.end(if why.is_empty() { "The connection was closed." } else { why })
@@ -608,15 +624,9 @@ fn Item.has(i: Item, n: u64, top: u64) -> bool {
 /// The other end says what it has: the newest, how many without a gap before it, then gaps and runs in turn.
 fn Session.heed(mut s: Session, t: u64, i: Item) {
     let top = whole(i.a, s.seq)
-    if top == 0 { return }
-    if top >= s.seq || top >= s.gap_from && top < s.gap_to {
-        // A guess. Whoever may guess again could have us send to somebody who never asked.
-        s.close("Something was confirmed that was never sent.")
-        return
-    }
+    if top >= s.seq || top == 0 { return }
     let busy = s.in_air * 2 >= s.window
     let kept: u64 = 0
-    for n in s.probes { if n != 0 && i.has(n, top) { s.probed = true } }
     for k in 0..s.trips.len() {
         let r = s.trips[k]
         let got = i.has(r.n, top)
@@ -640,7 +650,6 @@ fn Session.heed(mut s: Session, t: u64, i: Item) {
         s.acked = top
         s.backoff = 0
     }
-    if s.proving > 0 && top >= s.proving { s.proving = 0 }
 }
 /// The round trip, without the time the other end held on to the news (up to 255 ms).
 fn Session.time(mut s: Session, took: u64, waited: u64) {
@@ -758,10 +767,10 @@ fn Session.renew(mut s: Session, t: u64) {
 fn Session.speak(mut s: Session, t: u64, mut out: Vec<Vec<u8>>) {
     let away = t > s.heard + AWAY
     let budget = if away || s.trips.len() >= MOST_TRIPS { 0 } else { s.window.saturating_sub(s.in_air) }
-    if s.proving > 0 { budget = std.num.min(budget, s.credit) }
+    if s.dare is .Some(_) { budget = std.num.min(budget, s.credit) }
     let news = s.owe && s.seen > 0
     let greeting = s.hello is .Some(_) && !s.server && t >= s.said + 250
-    let ping = t >= s.said + 1000
+    let ping = t >= s.said + 1000 && s.dare is .None
     // The line is sure of half of what may go.
     let line = std.num.min(s.base + s.pending() - s.next, s.base + s.reach_out() - s.next) + s.lost.fold(0u64) { n, r => n + (r.1 - r.0) }
     let loosely = budget - std.num.min(line, budget / 2)
@@ -777,6 +786,20 @@ fn Session.speak(mut s: Session, t: u64, mut out: Vec<Vec<u8>>) {
             trip.told = s.seen
             news = false
         }
+        if s.owed is .Some(n) {
+            g.u8(DARED)
+            g.u64(n)
+            s.owed = .None
+            asks = true
+        }
+        if s.dare is .Some(n) {
+            if t >= s.dared_at + 200 && s.credit >= g.at + 9 + OUTER + SEAL {
+                g.u8(DARE)
+                g.u64(n)
+                s.dared_at = t
+                asks = true
+            }
+        }
         if greeting {
             if s.hello is .Some(h) {
                 g.u8(HELLO)
@@ -791,7 +814,7 @@ fn Session.speak(mut s: Session, t: u64, mut out: Vec<Vec<u8>>) {
             let call = std.bytes.load_u16_le(loose, li + 4).to_u64()
             let from = li + 6
             // A long one goes when nothing else is on the way, or it would never go.
-            if part == 0 && n + 64 > loosely && (s.in_air > 0 || away || budget < LEAST_WINDOW || s.proving > 0 && n + n / 16 + 64 > budget) {
+            if part == 0 && n + 64 > loosely && (s.in_air > 0 || away || budget < LEAST_WINDOW || s.dare is .Some(_) && n + n / 16 + 64 > budget) {
                 s.skipped += 1
                 li = from + n
                 continue
@@ -825,7 +848,7 @@ fn Session.speak(mut s: Session, t: u64, mut out: Vec<Vec<u8>>) {
             asks = true
         }
         // A new address gets not a byte more than it may.
-        let room = if s.proving > 0 { std.num.min(g.left(), budget.saturating_sub(OUTER + SEAL + g.at)) } else { g.left() }
+        let room = if s.dare is .Some(_) { std.num.min(g.left(), budget.saturating_sub(OUTER + SEAL + g.at)) } else { g.left() }
         if budget > 0 && room > 32 {
             if s.next_part(room - 7) is .Some(r) {
                 g.u8(LINE)
