@@ -20,7 +20,7 @@ realm.serve_zone(realm.RealmDesc { game: "plain", server: net.ServerDesc { field
 ```
 - `login` and `born` are asked at the desk. `pack` gives everything about a player that must survive, `settle` puts them into the world from that, `unsettle` forgets them. A record may have 256 KB.
 - `stop` puts a player back who cannot go on, because the next zone is down.
-- In `tick`, take `z.inputs_due(s, uid)` inputs for each player: one, or two while somebody catches up what they missed at a border.
+- In `tick`, take `z.inputs_due(s, uid)` inputs for each player: one, or two while somebody catches up what they missed at a border, because the server came too late for a tick, or because their inputs did.
 - `z.send_away(uid, seconds)` ends a player's sessions in all zones, and keeps them out for so long, at least four minutes.
 - What neighbours show stands in `s` like your own things. Look at it, do not change it: to hit somebody, `z.send(id, call, data)`, which arrives as a `deed` in the zone that decides about them.
 
@@ -29,6 +29,7 @@ The player's side is a `Journey` in place of a `Visit`: `pump`, `steps`, `drive`
 **What a game must not do across a border.** Trade: ask `z.both_here(a, b)` first, and save both with `z.save_both`. Keep a trade or a ride open while one of them leaves: `pack` ends it. Expect a deed to arrive for certain: if the other zone dies just then, it is lost.
 
 **When a zone dies** its players stand still until it runs again, and are then where they were up to two seconds before; the others play on, and the border to it is closed. Nobody is lost or doubled, also when it dies in the middle of a crossing.
+**When a server's machine stalls** for a moment, other players freeze and then jump ahead by the distance they walked meanwhile. Your own figure stays where you moved it, unless the stall lasts about a second or more.
 **Copies: stop all zones, then copy all.** A zone that starts on an older copy than the others is not let back in, and the log says which one it is; otherwise people who crossed a border since would be there twice, or not at all.
 
 **Measured** with `tools/test/zones.sh`: five real processes on a shared 20-core ARM machine (Linux, load average 40 to 85 from other work), 96 walkers over loopback, who cross borders all the time and go through doors to a zone apart.
@@ -39,6 +40,7 @@ The player's side is a `Journey` in place of a `Visit`: `pump`, `steps`, `drive`
 | between the last tick in one zone and the first in the next | half of them 50 ms, 95 % 57, worst 98; a tick is 50 |
 | 10 minutes in which one zone after the other is killed (`kill -9`) and starts again 2 s later, 194 times | 4,304 borders crossed. At the end all 96 players in exactly one zone, all 9,600 coins there, and of 9,676 stays in a zone no two of one player at the same time |
 | the same, for a player whose zone is killed | at most 10 s without an answer, and put back by up to 6 m, one second of walking (three such runs) |
+| 15 s of walking, 24 walkers, while one zone after the other is stopped for 0.4 s, every 1.3 s | one's own figure never put back, others up to 4 m in a tick: what they walked meanwhile (four runs) |
 | tests without processes | every order, loss and repetition of the words of a crossing, with either side dying at any moment, for few players and few moves |
 
 Not tried: zones on several machines, real delay between them, more than 96 players crossing at a time, a day of running. The encryption and the proofs between zones have had no review from outside.
@@ -91,8 +93,11 @@ to a higher epoch, so the chase ends. The zone one plays in also gives a ticket 
 
 `zones.send_away(uid, seconds)` ends a player's sessions in all zones and keeps them out, for at least as long as a ticket of theirs could be good; a zone that is down hears of it when its road opens. For longer, `Land.login` says no.
 
-**One input a tick.** A zone takes one input of each player per tick, however many they send. After a border it takes two in some ticks, exactly as often as they missed one: `Give` says for how many ticks nobody moved them, and to those
-come the ticks in the three seconds after for which their input was still on its way, because two zones tick at different moments; 20 at most.
+**One input a tick.** A zone takes one input of each player per tick, however many they send, and two in some ticks while they catch up what they missed (`Zones.inputs_due`). There are two accounts (`Missed`):
+- what the servers cost them, 20 ticks at most: the ticks between two zones, which `Give` tells, and those that a zone left out because its process got no time (`Zones.lag`). Counted in thousandths of a tick; whoever takes a whole input for a part of a tick owes the rest. A zone that stood still while word of somebody lay there takes off what their old zone played them on meanwhile: `Give` has the tick it was said in;
+- ticks for which their input came late, 6 at most, anywhere and also right after a border, because players can bring this about themselves by holding inputs back.
+
+What is not used within three seconds of the last such tick is void. What is left at a border goes along with `Give`.
 
 **Standing on the line.** Hands over only `hold` (3 m) *outside* the old rectangle and inside another, so going back takes 6 m and a new decision. Seats are asked for within `early` (30 m) and given back 10 m
 further off. Where the neighbour is down, full or not ready, the player is stopped at `hold`: a closed road.
@@ -120,7 +125,7 @@ A road carries the largest record (256 KB) in one piece; a larger one is refused
 **How sure this is.** `keeper_tests.blood` walks through *every* moment that can follow from any order, loss, repetition and delay of words, any writes not yet on disk, and either
 side dying anywhere: one player and two zones with two deaths, or with three moves; three zones; two players who trade and cross. In each moment: one place per player, all coins there, nobody playing twice, and the counts of two zones
 differ by exactly those who are on the way, so no road stays closed for nothing; and from each, when the trouble ends, everybody arrives. Of twelve deliberate mistakes in the protocol it found eleven; the twelfth did no harm (tried before the counts were added).
-`zones_tests.blood` plays the whole with simulated sessions, `links_tests.blood` the roads over real sockets, among them somebody who has the sessions' key and carries letters between two zones. `tools/test/zones.sh` runs five real processes, kills them with -9, and audits the books; what it measured stands above.
+`zones_tests.blood` plays the whole with simulated sessions, `links_tests.blood` the roads over real sockets, among them somebody who has the sessions' key and carries letters between two zones. `tools/test/zones.sh` runs five real processes, kills them with -9, and audits the books; what it measured stands above. Zones write down the ticks they had to leave out (`lost`), so that `walkers leaps` can tell the machine's leaps from ours.
 
 **What it leans on.** Nothing changes for a game with one process. A row per player, `zone/UID`; what a game keeps elsewhere in the store does not travel, only what `pack` gives.
 - `store`: is saved at once while somebody stands at a border and waits for it (one or two ticks), else once a second, as in a world of one zone: with 1,000 records changing in each tick, saving every tick writes 8.2 MB/s, once a second 0.2.

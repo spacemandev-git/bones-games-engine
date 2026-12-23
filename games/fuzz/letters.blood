@@ -1,0 +1,60 @@
+namespace fuzz
+
+const LETTERS: [str; 2] = ["letters/face", "letters/text"]
+/// One text for each way letters are shaped, with its script and whether it runs from the right.
+const WRITING: [(str, str, bool); 12] = [
+    ("Latn", "AVATAR office e\u{0301}\u{0323} 1\u{2044}2", false), ("Arab", "السَّلامُ عليكم ٣", true), ("Hebr", "שָׁלוֹם", true), ("Deva", "क्षत्रिय र्कि हिन्दी", false), ("Taml", "கொடுத்தான்", false), ("Thai", "น้ำที่", false),
+    ("Khmr", "ខ្មែរ ស្ត្រី", false), ("Mymr", "မြန်မာ င်္ဂ", false), ("Java", "ꦗꦮꦶ ꦏꦿ", false), ("Hang", "한\u{1112}\u{1161}\u{11ab}", false), ("Tibt", "བོད་སྐད", false), ("Mong", "ᠮᠣᠩᠭᠣᠯ", false),
+]
+
+fn letters_samples(name: str) -> (bool, Vec<Vec<u8>>) {
+    if name == "letters/text" { return (true, [std.bytes.of_str(w.1) for w in WRITING]) }
+    let all = [letters.sample(s) for s in [letters.LATIN, letters.ARABIC, letters.HEBREW, letters.DEVANAGARI, letters.THAI, letters.KHMER, letters.MYANMAR, letters.JAVANESE]]
+    // A font from before GPOS: marks are placed by rule, and the old table of pairs is read.
+    let old = letters.sample(letters.LATIN)
+    for i in 12..old.len() - 4 {
+        if i < 300 && old[i] == 71 && old[i + 1] == 80 && old[i + 2] == 79 && old[i + 3] == 83 {
+            for k in 0..4u64 { old[i + k] = "kern".byte(k) }
+        }
+    }
+    all.push(old)
+    (false, all)
+}
+fn letters_call(name: str, b: [u8]) -> str {
+    let k = 0u64
+    for x in b { k = (k * 31 + x.to_u64()) % 1000003 }
+    if name == "letters/face" {
+        return match letters.Face.parse("t", b) {
+            .Ok(f) => {
+                let bad = ""
+                // The script the face is for is not known here, so every way gets its turn.
+                for w in WRITING { if bad.is_empty() { bad = shaped_well(f, w.1, w.0, w.2, false) } }
+                if bad.is_empty() { shaped_well(f, WRITING[k % 12].1, "Hani", false, true) } else { bad }
+            }
+            .Err(e) => told(e)
+        }
+    }
+    let text = std.text.from_utf8_lossy(b)
+    let faces = [letters.LATIN, letters.ARABIC, letters.HEBREW, letters.DEVANAGARI, letters.THAI, letters.KHMER, letters.MYANMAR, letters.JAVANESE]
+    let f = match letters.Face.parse("t", letters.sample(faces[k % 8])) {
+        .Ok(f) => f
+        .Err(e) => return e
+    }
+    let w = WRITING[k / 8 % 12]
+    let bad = shaped_well(f, text, w.0, w.2, false)
+    if bad.is_empty() { shaped_well(f, text, w.0, !w.2, k % 3 == 0) } else { bad }
+}
+/// "" when the glyphs of `text` can be drawn and a caret can walk through them.
+fn shaped_well(f: letters.Face, text: str, script: str, rtl: bool, column: bool) -> str {
+    let out: Vec<letters.Shaped> = []
+    letters.shape_with(f, text, 0, text.len(), letters.Options { script: letters.script(script), rtl, column, lang: "" }, mut out)
+    if out.len() > 256 * (text.len() / 1024 + 1) + text.len() * 12 { return "$script: ${out.len()} glyphs for ${text.len()} bytes" }
+    for i in 0..out.len() {
+        let g = out[i]
+        let c = g.cluster.to_u64()
+        if c >= text.len() || text.floor_char_boundary(c) != c { return "$script: glyph $i belongs to byte $c, which starts no letter" }
+        if !(g.x.abs() < 1.0e9 && g.y.abs() < 1.0e9 && g.advance.abs() < 1.0e9) { return "$script: glyph $i is at ${g.x}, ${g.y}, advance ${g.advance}" }
+        if i > 0 && !column && (if rtl { out[i - 1].cluster < g.cluster } else { out[i - 1].cluster > g.cluster }) { return "$script: letters out of order at glyph $i" }
+    }
+    ""
+}

@@ -1,0 +1,173 @@
+namespace residents
+
+// What goes to the thinker and what comes back. A note is one line of JSON, an answer too:
+//
+//     {"id":17,"who":"mara","name":"Mara Quill","woke":"spoken_to","by":"Ann","said":"Is the boat ready?","day":3,"hour":14.5,"at":"mill","left":7,"limit":900,
+//      "may":["walk PLACE","talk TOPIC","work"],"wants":[{"wish":"save 40 coins for a boat","holds":false}],"facts":{"coins":12},"places":["mill","quay"],
+//      "about":"..","remembers":[{"key":"talk:Ann","text":"..","hours":3,"from":"heard"}]}
+//     {"id":17,"do":"walk quay; work for 2 h","say":"Not yet. Twenty-eight coins to go.","notes":[{"key":"boat","text":"Ann asked about it","weight":3}],
+//      "then":[{"key":"boat","text":"worked at the quay for the boat","weight":3}]}
+//
+// `notes` are kept at once. `then` is for what is true only when `do` is done: those are kept when the world has done all of it, and never if not.
+// How each plan ended the world writes down itself, as `event:plan`.
+// Everything in an answer may be left out but the id. Nothing in it is believed: verbs that the file does not allow, places that do not exist
+// and words that are too long are refused here, by the world's own list, whatever the thinker or a visitor says about rights.
+
+const ANSWER_MOST: u64 = 4096
+const PLAN_STEPS: u64 = 4
+const NOTES_MOST: u64 = 3
+
+fn quoted(s: str) -> str {
+    let b = std.bytes.Bytes.new()
+    std.json.push_str(mut b, s)
+    b.to_str() ?? "\"\""
+}
+/// One decimal is enough for a thinker, and short.
+fn short(x: f32) -> str {
+    let t = (x.clamp(-1.0e8, 1.0e8) * 10.0).round().to_i64()
+    let a = if t < 0 { -t } else { t }
+    "${if t < 0 { "-" } else { "" }}${a / 10}${if a % 10 == 0 { "" } else { ".${a % 10}" }}"
+}
+/// Adds `part` if the line then still leaves room for its end.
+fn fit(mut line: str, part: str, most: u64) -> bool {
+    if line.len() + part.len() + 1 > most { return false }
+    line.push(part)
+    true
+}
+fn Village.ask(mut v: Village, i: u64, now: u64, tick: u64, talk: bool) {
+    v.hours.asks += 1
+    let id = v.hours.asks
+    v.folk[i].spent = [t for t in v.folk[i].spent if t.at + DAY > now]
+    v.folk[i].spent.push(Thought { at: now, talk, id: v.folk[i].wake.by.id, from: v.folk[i].wake.by.from })
+    v.folk[i].asked = id
+    v.folk[i].asked_at = tick
+    v.folk[i].tally.thoughts += 1
+    v.folk[i].changed = true
+    let line = v.letter(i, id)
+    v.folk[i].trouble = ""
+    v.asks.push((i, line))
+}
+fn Village.letter(v: Village, i: u64, id: u64) -> str {
+    let s = v.sheets[i]
+    let (now, most) = (v.now(), s.letters)
+    let w = v.folk[i].wake.event
+    let o = "{\"id\":$id,\"who\":${quoted(s.id)},\"name\":${quoted(s.name)},\"woke\":${quoted(v.known.event_name(w))}"
+    if !v.folk[i].wake.by.name.is_empty() { o.push(",\"by\":${quoted(v.folk[i].wake.by.name)}") }
+    if !v.folk[i].wake.text.is_empty() { o.push(",\"${if w == SPOKEN_TO { "said" } else { "what" }}\":${quoted(v.folk[i].wake.text)}") }
+    o.push(",\"day\":${v.day()},\"hour\":${short(v.hour())},\"at\":${quoted(if v.folk[i].place.to_u64() < v.known.places.len() { v.known.places[v.folk[i].place.to_u64()] } else { "" })},\"left\":${v.left(i)},\"limit\":$most")
+    // What follows is taken in as long as there is room, the most needed first.
+    let may = [quoted("${v.known.verbs[k].name}${match v.known.verbs[k].to { .Nothing => "", .Place => " PLACE", .Topic => " TOPIC" }}") for k in 0..v.known.verbs.len() if s.may[k]]
+    let _ = fit(mut o, ",\"may\":[${std.text.join(may, ",")}]", most)
+    if !v.folk[i].trouble.is_empty() { let _ = fit(mut o, ",\"trouble\":${quoted(v.folk[i].trouble)}", most) }
+    let wants = ["{\"wish\":${quoted(s.wants[k].text)}${if s.wants[k].judged { ",\"holds\":${v.folk[i].held[k]}" } else { "" }}}" for k in 0..s.wants.len()]
+    if !wants.is_empty() { let _ = fit(mut o, ",\"wants\":[${std.text.join(wants, ",")}]", most) }
+    let _ = fit(mut o, ",\"places\":[${std.text.join([quoted(p) for p in v.known.places], ",")}]", most)
+    let facts = ["${quoted(v.known.facts[k])}:${short(v.folk[i].facts[k + FACTS.len()])}" for k in 0..v.known.facts.len()]
+    if !facts.is_empty() { let _ = fit(mut o, ",\"facts\":{${std.text.join(facts, ",")}}", most) }
+    let doing = v.verb(i)
+    if !doing.is_empty() { let _ = fit(mut o, ",\"doing\":${quoted(doing)}", most) }
+    if !s.about.is_empty() { let _ = fit(mut o, ",\"about\":${quoted(s.about)}", most) }
+    let first = true
+    for k in v.folk[i].journal.matter(v.folk[i].wake.by, now, 6) {
+        let n = v.folk[i].journal.notes[k]
+        // Who it was stands in the text; the number of somebody is nobody's business outside.
+        let key: str = if n.key.starts_with("talk:") { "talk" } else { n.key.clone() }
+        let t = "{\"key\":${quoted(key)},\"text\":${quoted(n.text)},\"hours\":${(now - std.num.min(n.at, now)) / 3600},\"from\":\"${match n.from { .Seen => "seen", .Heard => "heard", .Thought => "thought" }}\"}"
+        // One byte is kept for the bracket at the end.
+        if !fit(mut o, "${if first { ",\"remembers\":[" } else { "," }}$t", most - 1) { break }
+        first = false
+    }
+    if !first { o.push("]") }
+    o.push("}")
+    o
+}
+
+/// The one door for everything from outside: "on" and "off", when a thinker comes or goes, and its answers. "" or why it was not taken; a line that
+/// is not taken changes nothing but a count. Give it only what a `Tape` gives, then a replay needs no thinker.
+pub fn Village.hear(mut v: Village, line: str) -> str {
+    if line == "on" || line == "off" {
+        v.thinking = line == "on"
+        // Nobody waits for one who has gone, and the switch ends what it had them do.
+        if !v.thinking { for i in 0..v.len() {
+            v.folk[i].asked = 0
+            v.folk[i].wake = Wake {}
+            v.drop_plan(i)
+        } }
+        return ""
+    }
+    if line.len() > ANSWER_MOST { return "an answer of ${line.len()} bytes" }
+    let j = std.json.Value.parse(line) catch { std.json.Bad { .. } => return "an answer that is not JSON" }
+    let id = if j.get_view("id") is .Some(x) { x.as_u64() ?? 0 } else { 0 }
+    if id == 0 { return "an answer without its id" }
+    let i = v.folk.find_index({ l => l.asked == id }) ?? return "an answer to a question that is not open"
+    v.folk[i].asked = 0
+    if line.len() > v.sheets[i].letters {
+        v.folk[i].tally.nonsense += 1
+        return "${v.sheets[i].id}: an answer of ${line.len()} bytes, and ${v.sheets[i].letters} are allowed"
+    }
+    v.folk[i].tally.taken += 1
+    v.folk[i].changed = true
+    let why = ""
+    let (notes, then) = (own_notes(j, "notes", mut why), own_notes(j, "then", mut why))
+    for n in notes { v.note(i, n.key, n.text, .Thought, n.weight) }
+    let text = if j.get_view("say") is .Some(x) { x.as_str() ?? "" } else { "" }
+    if !text.trim().is_empty() {
+        let bad = v.unsayable(i, text)
+        if bad.is_empty() {
+            // Somebody who has been answered need not be answered by a habit too. Others still wait for it.
+            let n = v.folk[i].spent.len()
+            if n > 0 && v.folk[i].spent[n - 1].id == v.folk[i].owes.id { v.folk[i].owes_at = 0 }
+            let said = one_line(cut(text.trim(), v.known.letters))
+            v.folk[i].same.speaks(said)
+            v.words.push(Word { who: i, text: said, habit: false })
+        } else { why = bad }
+    }
+    let plan = if j.get_view("do") is .Some(x) { x.as_str() ?? "" } else { "" }
+    if !plan.trim().is_empty() {
+        let bad = v.set_plan(i, one_line(plan))
+        if bad.is_empty() {
+            v.folk[i].until = v.now() + PLAN_SECS
+            v.folk[i].then = then
+        } else { why = bad }
+    }
+    if why.is_empty() { return "" }
+    v.folk[i].tally.refused += 1
+    v.folk[i].trouble = cut(one_line(why), 120)
+    "${v.sheets[i].id}: $why"
+}
+fn Village.unsayable(v: Village, i: u64, text: str) -> str {
+    for k in 0..v.known.verbs.len() { if v.known.verbs[k].to == .Topic && v.sheets[i].may[k] {
+        for c in text.chars() { if turns(c) { return "letters that turn the line around are not said here" } }
+        let low = folded(text)
+        if low.contains("://") || low.contains("www.") { return "addresses are not said here" }
+        for w in v.known.never { if low.contains(w) { return "a word that is not said here" } }
+        return ""
+    } }
+    "they may not talk"
+}
+/// Notes of an answer, three at most.
+fn own_notes(j: std.json.Value, name: str, mut why: str) -> Vec<Note> {
+    let l = j.get_view(name) ?? return []
+    let out: Vec<Note> = []
+    for k in 0..std.num.min(l.len(), NOTES_MOST) { if l.at_view(k) is .Some(n) {
+        let key = if n.get_view("key") is .Some(x) { x.as_str() ?? "" } else { "" }
+        let text = if n.get_view("text") is .Some(x) { x.as_str() ?? "" } else { "" }
+        let weight = if n.get_view("weight") is .Some(x) { std.num.clamp(x.as_i64() ?? 2, 1, 5).to_u32() } else { 2 }
+        if !is_word(key) || text.trim().is_empty() { why = "a note needs a `key` of small letters and a `text`" } else { out.push(Note { key: key.clone(), text: cut(one_line(text.trim()), NOTE_LETTERS), weight, from: .Thought }) }
+    } }
+    out
+}
+fn Village.set_plan(mut v: Village, i: u64, text: str) -> str {
+    match Act.parse(text, v.known, v.sheets[i].may, v.sheets[i].topics) {
+        .Err(e) => e
+        .Ok(a) => {
+            if a.steps.len() > PLAN_STEPS { return "a plan has at most $PLAN_STEPS steps" }
+            v.drop_plan(i)
+            v.folk[i].plan = a.text.clone()
+            v.folk[i].mind = logic.Mind {}
+            v.folk[i].deed = Deed {}
+            v.plans[i] = .Some(a)
+            ""
+        }
+    }
+}
