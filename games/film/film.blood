@@ -14,8 +14,9 @@
 ///
 /// `FILM` is a text file, one setting a line, or its text. In a browser the pictures stay on the page: `tools/film-web.mjs` takes them.
 /// `FILM_OUT` is the file every finished picture is written to, as raw RGBA with 16 bits a channel (`rgba64le`):
-/// a named pipe read by a video encoder. `FILM_SUB`, `FILM_SCALE` and `FILM_SHADOW` set the quality of a whole film:
-/// subframes, size of the scene as a multiple of the picture (1..2), and texels of the sun's shadow maps. Settings:
+/// a named pipe read by a video encoder. `FILM_SUB`, `FILM_SHUTTER`, `FILM_SCALE` and `FILM_SHADOW` set the quality of a whole
+/// film: subframes, shutter, size of the scene as a multiple of the picture (1..2), and texels of the sun's shadow maps. `FILM_STILL=2` makes only
+/// the picture 2 seconds into the film. Settings:
 ///
 ///     fps 30 · sub 8 · shutter 0.5     pictures averaged into a frame, and the share of the frame the shutter is open
 ///     from 4 · seconds 5               the film starts after so many seconds of play and lasts so long
@@ -25,6 +26,7 @@
 ///     press T NAME · let T NAME        holds a key between the two: forward back left right run jump. Of other names the
 ///                                      demo hears through `film.held("NAME")`
 ///     aim T X Z                        from then on `forward` leads to that place, in demos that ask `film.aim`
+///     calm 0.4                         travels only this share of the path, around its middle, so that much slower
 ///     shake METRES HERTZ · lens APERTURE FOCUS (0 focuses on the target)
 ///     sky NAME · sun HEIGHT BEARING · clouds T0 · cloud X Y Z W H D SHAPE · set FIELD VALUE
 ///     lift R G B · gamma R G B · gain R G B: the darks, middles and brights of the finished picture, see `gfx.Post`
@@ -75,6 +77,8 @@ pub struct Film {
     there: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
     holds: Vec<(f32, str, bool)> = []
     aims: Vec<(f32, f32, f32)> = []
+    calm: f32 = 1.0
+    still: f64 = 0.0
     shake: f32 = 0.0
     shake_hz: f32 = 0.5
     aperture: f32 = 0.0
@@ -136,6 +140,7 @@ fn Film.read(mut s: Film, text: str) needs { rhi.Plat } {
             }
             "aim" => { s.aims.push((v[0], v[1], v[2])) }
             "press" | "let" => { if f.len() > 2 { s.holds.push((v[0], f[2].clone(), f[0] == "press")) } }
+            "calm" => { s.calm = v[0] }
             "shake" => {
                 s.shake = v[0]
                 s.shake_hz = v[1]
@@ -188,11 +193,16 @@ pub fn Film.plain(mut a: app.App) -> Film needs { rhi.Host, rhi.Plat } {
     s.on = true
     s.out = app.env("FILM_OUT") ?? ""
     if app.env("FILM_SUB") is .Some(n) { s.sub = std.num.max(num(n).to_u32(), 1u32) }
+    if app.env("FILM_SHUTTER") is .Some(n) { s.shutter = num(n).to_f64() }
+    if app.env("FILM_STILL") is .Some(n) { s.still = num(n).to_f64() }
     if app.env("FILM_SCALE") is .Some(n) { s.scale = num(n) }
     s.warm = (s.from * 60.0).to_u32()
     a.headless = false
+    if s.warm == 0 { s.rolls() }
     s
 }
+/// Tells the page's film tool that the next step belongs to the first picture.
+fn Film.rolls(s: Film) needs { rhi.Plat } { if std.os.target() is .Wasm { app.log("film: rolling") } }
 pub fn Film.begin(mut s: Film, mut a: app.App) {
     if !s.on { return }
     let was = s.now
@@ -253,8 +263,11 @@ pub fn Film.acts(s: Film, name: str) -> bool {
 fn Film.sample(s: Film, i: u64) -> f32 {
     let n = s.keys.len()
     if n == 1 { return s.keys[0].v[i] }
+    // A calm camera stays longer near the middle of its path.
+    let mid = (s.keys[0].at + s.keys[n - 1].at) * 0.5
+    let t = mid + (s.t - mid) * s.calm
     let k: u64 = 0
-    while k + 2 < n && s.t >= s.keys[k + 1].at { k += 1 }
+    while k + 2 < n && t >= s.keys[k + 1].at { k += 1 }
     let (a, b) = (s.keys[k], s.keys[k + 1])
     let gap = std.f32.max(b.at - a.at, 0.001)
     let line = (b.v[i] - a.v[i]) / gap
@@ -262,7 +275,7 @@ fn Film.sample(s: Film, i: u64) -> f32 {
     let out = if k + 2 < n { (s.keys[k + 2].v[i] - a.v[i]) / (s.keys[k + 2].at - a.at) } else { line }
     if k > 0 && k + 2 >= n { out = 1.5 * line - 0.5 * into }
     if k == 0 && n > 2 { into = 1.5 * line - 0.5 * out }
-    let u = (s.t - a.at) / gap
+    let u = (t - a.at) / gap
     if u <= 0.0 { return a.v[i] + into * u * gap }
     if u >= 1.0 { return b.v[i] + out * (u - 1.0) * gap }
     let (u2, u3) = (u * u, u * u * u)
@@ -420,6 +433,11 @@ pub fn Film.end(mut s: Film, mut a: app.App) needs { rhi.Host, rhi.Plat } {
     if !s.on { return }
     if s.warm > 0 {
         s.warm -= 1
+        if s.warm == 0 { s.rolls() }
+        return
+    }
+    if s.frame.to_f64() < s.still * s.fps {
+        s.frame += 1
         return
     }
     if std.os.target() is .Wasm {
@@ -462,5 +480,5 @@ pub fn Film.end(mut s: Film, mut a: app.App) needs { rhi.Host, rhi.Plat } {
     s.frame += 1
     let px = rhi.read_now(s.fine, 0, bytes * 2)
     if s.out != "" { if rhi.Plat.file_write(s.out, px) != 0 { app.log("film: cannot write ${s.out}") } }
-    if s.frame.to_f64() >= s.seconds * s.fps - 0.001 { a.quit = true }
+    if s.still > 0.0 || s.frame.to_f64() >= s.seconds * s.fps - 0.001 { a.quit = true }
 }
