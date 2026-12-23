@@ -71,9 +71,9 @@ The clay is skinned with surface nets (S. Gibson, 1998) and evened out after G. 
 | fox | 60,220 / 20,432 / 8,646 | 25 ms |
 | giant | 56,346 / 17,760 / 7,994 | 25 ms |
 | keeper | 56,306 / 19,362 / 7,158 | 22 ms |
-| courier | 48,618 / 18,966 / 9,094 | 44 ms |
-| falconer | 44,774 / 17,564 / 8,710 | 40 ms |
-| ferryman | 49,032 / 19,252 / 9,362 | 47 ms |
+| courier | 48,458 / 18,822 / 9,010 | 44 ms |
+| falconer | 44,558 / 17,328 / 8,642 | 40 ms |
+| ferryman | 47,312 / 18,094 / 8,786 | 47 ms |
 
 Measured natively with all three levels together; `step` cuts it into small pieces. Levels change at `hero.levels`, in heights of the character.
 
