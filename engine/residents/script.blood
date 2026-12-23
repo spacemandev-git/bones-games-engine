@@ -1,0 +1,59 @@
+namespace residents
+
+// The scripted thinker: no model, a few plain rules. It shows what an answer looks like, tests run with it, and games work with it as they are.
+//
+//     tools/blood build residents.thinker.main -o build/thinker
+
+const REPLIES: [str; 8] = ["I will keep that in mind, {who}.", "Say it again tomorrow, {who}, and I will know whether you meant it.", "Good. I was only pretending to be busy.", "Ask the stones. I only work here.", "{who}, you are the first today who did not ask about the weather.", "That is one way to see it. I have two others.", "Hm. I shall write it on the inside of my hat.", "If you hold this end, I can think with the other."]
+
+const TO_DO: str = "to do: "
+const ON_WAY: str = "on my way: "
+
+/// The answer to one note. The same note gives the same answer.
+pub fn scripted(note: str) -> str {
+    let j = std.json.Value.parse(note) catch { std.json.Bad { .. } => return "" }
+    let id = if j.get_view("id") is .Some(x) { x.as_u64() ?? 0 } else { 0 }
+    let (woke, by, at) = (word(j, "woke"), word(j, "by"), word(j, "at"))
+    let h = std.hash.mix64(std.hash.fnv1a(std.bytes.of_str(note)))
+    let o = "{\"id\":$id"
+    let places = words(j, "places")
+    let (walk, others): (str, Vec<str>) = ("", [])
+    for m in words(j, "may") { if m.ends_with(" PLACE") { if walk.is_empty() { walk = m.replace(" PLACE", "") } } else if !m.contains(" ") { others.push(m.clone()) } }
+    if woke == "spoken_to" {
+        // Somebody may ask for a thing that this one is able to do at a place it knows: it is written down for the evening, not done at once.
+        let low = std.text.ascii_lower_str(word(j, "said"))
+        for m in others { for p in places { if low.contains(m) && low.contains(p) {
+            o.push(",\"say\":${quoted("Not now, $by. Tonight.")},\"notes\":[{\"key\":\"later\",\"text\":${quoted("$TO_DO$m, $p, for $by")},\"weight\":4}]}")
+            return o
+        } } }
+        o.push(",\"say\":${quoted(REPLIES[h % REPLIES.len()].replace("{who}", by))},\"notes\":[{\"key\":\"last_talk\",\"text\":${quoted("$by came by while I was at $at")},\"weight\":2}]}")
+        return o
+    }
+    // What was put off comes first.
+    if j.get_view("remembers") is .Some(l) { for k in 0..l.len() { if l.at_view(k) is .Some(n) {
+        let text = word(n, "text")
+        if word(n, "key") != "later" || !text.starts_with(TO_DO) && !text.starts_with(ON_WAY) { continue }
+        let part = text.replace(TO_DO, "").replace(ON_WAY, "").split(", ")
+        if part.len() != 3 || walk.is_empty() { continue }
+        let what = "${part[0]}, ${part[1]}, ${part[2]}"
+        // It says "done" only under `then`: the world decides whether that ever becomes true.
+        o.push(",\"do\":${quoted("$walk ${part[1]}; ${part[0]} for 1 h")},\"notes\":[{\"key\":\"later\",\"text\":${quoted("$ON_WAY$what")},\"weight\":4}],\"then\":[{\"key\":\"later\",\"text\":${quoted("done: $what")},\"weight\":3}]}")
+        return o
+    } } }
+    // Otherwise it goes somewhere it is allowed to go, and looks after a wish that does not hold.
+    if !walk.is_empty() && !places.is_empty() {
+        let to = places[(h >> 8) % places.len()].clone()
+        let then: str = if others.is_empty() { "" } else { "; ${others[(h >> 16) % others.len()]} for ${10 + (h >> 24) % 50} min" }
+        o.push(",\"do\":${quoted("$walk $to$then")}")
+        o.push(",\"notes\":[{\"key\":\"plan\",\"text\":${quoted("after $woke I set out for $to")},\"weight\":1}]")
+    }
+    o.push("}")
+    o
+}
+fn word(j: std.json.Value, key: str) -> str { if j.get_view(key) is .Some(x) { x.as_str() ?? "" } else { "" } }
+fn words(j: std.json.Value, key: str) -> Vec<str> {
+    let l = j.get_view(key) ?? return []
+    let out: Vec<str> = []
+    for k in 0..l.len() { if l.at_view(k) is .Some(x) { out.push(x.as_str() ?? "") } }
+    out
+}
