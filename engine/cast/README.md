@@ -119,7 +119,7 @@ The clay is skinned with surface nets (S. Gibson, 1998) and evened out after G. 
 | falconer | 44,558 / 17,328 / 8,642 | 40 ms |
 | ferryman | 47,312 / 18,094 / 8,786 | 47 ms |
 
-Measured natively with all three levels together, best of six runs while other work kept every core busy, so rather too high (`curls` and `coils` take 5 ms more); `step` cuts it into small pieces. Levels change at `hero.levels`, in heights of the character.
+Measured natively with all three levels together, best of six runs while other work kept every core busy, so rather too high (`curls` and `coils` take 5 ms more); `step` cuts it into small pieces. Levels change at `hero.levels`, in heights of the character. In a crowd call `hero.seen_from(eye)` before `tick`: arms in a move are then kept off the clothes only where somebody can see it (`Throng` does so by itself).
 
 **People in words.** A recipe that begins with `look facet`, `look painted` or `look real` describes a person, and the engine adds what every
 person has: a head, hands, and skin wherever no garment lies.
@@ -224,7 +224,8 @@ same skeleton and with the same moves. `wayfarer` and `wanderer` are such people
 Brows take the colour of the hair line unless `face` gets its own `hair`. Children: `body baby=1 head=1.4 neck=0.1`; old people: `face age=1`, which hollows the cheeks
 and lets every plane of the skin show.
 `beard full=0.008 length=0.02 droop=0.012 moustache=no jaw=no cheeks=no` lies on the jaw and moves with it. `face anger=1` draws the brows down, below 0 lifts
-them; `face smile=0.6` lifts the corners of the mouth.
+them; `face smile=0.6` lifts the corners of the mouth. The bones of a low-poly face: `broad=1.5` nostrils, `mouth=1.1` its width, `hump=1` a high bridge of the nose, `round=1` full
+cheeks and jaw, `long=1.1` the lower face.
 
 To make gear or a haircut in this look, write a function on `Sculpt` with these pieces (`facet.blood`, `facet_hair.blood`):
 
