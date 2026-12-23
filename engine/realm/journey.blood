@@ -6,7 +6,12 @@ const LOGIN_MS: u64 = 2000
 const STALLED: u64 = 20
 /// Milliseconds without an answer after which we ask at the desk where we are, beside waiting on.
 const STUCK_MS: u64 = 2500
+/// Milliseconds between two calls to a home that does not answer, and how long its ticket is good for.
+const REDIAL_MS: u64 = 3000
+const BACK_MS: u64 = 110000
 
+/// The way back to the zone that decides about us.
+priv struct Back { zone: u8, url: str, ticket: Vec<u8>, since: u64 }
 priv struct Stay { zone: u8, visit: Visit }
 /// A player's side of a world that is divided into zones: like `Visit`, natively and in browsers. It connects to the zones around by itself
 /// and moves by the one that decides.
@@ -32,6 +37,8 @@ pub struct Journey {
     version: u32
     hello: Vec<u8>
     again: u64 = 0
+    back: Option<Back> = .None
+    redial: u64 = 0
     clock: u64 = 0
     answered: u64 = 0
     owed: f64 = 0.0
@@ -76,6 +83,10 @@ pub fn Journey.pump(mut j: Journey, now: u64) needs { rhi.Net } {
         j.again = now + LOGIN_MS
         j.go(now, 0, j.desk, j.hello)
     }
+    if (!j.at_home() || j.stuck(now)) && now >= j.redial { if j.back.clone() is .Some(b) { if b.zone == j.tour.home && now < b.since + BACK_MS {
+        j.redial = now + REDIAL_MS
+        j.go(now, b.zone, b.url, b.ticket)
+    } } }
     let was = j.tour.home
     // Those that come in while we are at it wait for the next frame.
     let zones = [s.zone for s in j.stays]
@@ -108,6 +119,10 @@ fn Journey.visit(mut j: Journey, now: u64, asked: u8) needs { rhi.Net } {
             let _ = j.tour.yours(zone, m.data)
         } else if m.call == CALL_TICKET && m.data.len() > 1 + TICKET_LEN {
             let to = m.data[0]
+            if to == zone {
+                j.back = .Some(Back { zone, url: j.way(std.text.from_utf8_slice(m.data[1 + TICKET_LEN..]) ?? ""), ticket: m.data[1..1 + TICKET_LEN].to_vec(), since: now })
+                continue
+            }
             // A zone that began again does not know our session with it any more.
             if j.stay(to) is .None || to == j.tour.home && zone != to && j.stuck(now) { j.go(now, to, j.way(std.text.from_utf8_slice(m.data[1 + TICKET_LEN..]) ?? ""), m.data[1..1 + TICKET_LEN]) }
         } else if zone == j.tour.home { j.mail.push(move m) }
@@ -158,6 +173,15 @@ pub fn Journey.words(j: Journey) -> str {
     if !j.stalled() { return "" }
     if j.tour.home != 0 { return "This part of the world does not answer. Trying again..." }
     if j.stay(0) is .Some(i) { j.stays[i].visit.words() } else { "Calling the server..." }
+}
+/// For a log: which zone we think decides about us, and how it stands with each we talk to.
+pub fn Journey.whereabouts(j: Journey) -> str {
+    let t = "home ${j.tour.home}"
+    for s in j.stays {
+        let how = match s.visit.now { .Calling => "calling", .In => "in", .Waiting => "waiting", .Over => "over" }
+        t.push(", ${if s.zone == 0 { "desk" } else { "zone ${s.zone}" }} $how")
+    }
+    t
 }
 pub fn Journey.leave(mut j: Journey, now: u64) needs { rhi.Net } {
     for s in mut j.stays { s.visit.leave(now) }
