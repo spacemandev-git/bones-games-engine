@@ -12,6 +12,16 @@ Each server is its own session: own builds, runs and pictures in `build/agent/SE
 The MCP server accepts up to 4 MiB of UTF-8 per line and 16 tool calls at once. You can still cancel a call or ping the server while it is busy.
 Stop games with the version that started them before upgrading. Cleanup leaves old or damaged records alone when it cannot verify that the game and its folders belong to this session.
 
+## From a description
+
+`tools/bones guide --idea "a forgiving platformer with heavy hits but no shake"` gives a starter suggestion, matching techniques, engine calls and a check for each.
+`tools/bones guide gameplay --short` lists the techniques. The same `idea` argument works over MCP for `guide` and `new`.
+The offline phrase list lives in [the Bones skill](../skills/bones/references/gameplay.md). Use the player's intent to resolve ambiguity or missing matches.
+
+`tools/bones new NAME --idea "..."` picks a matching starter, falling back to the bare starter. An explicit `--kind` takes precedence.
+For `side`, the generator adjusts early and late jump windows independently. For `tiles`, it adjusts dash hit stop. Both recognise requests to disable shake.
+The remaining suggestions are implementation and testing steps for the agent. The generator writes only known settings, never prompt text.
+
 ## The loop
 ```
 bones new sheep_run --kind third             a small complete game in games/sheep_run, on engine/kit; without --kind a copy of the starter

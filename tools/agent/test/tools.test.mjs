@@ -12,6 +12,7 @@ import { ROOT, inside, output, settings, game, lock, Session, sleep, exec } from
 import { compile, toFile, fromFile, isFile, chunks, EV, PADS, PAD_NUMBERS, padName } from '../script.mjs'
 import { encode, decode, compare, sheet, suspicious, shrink } from '../png.mjs'
 import { items, search, signature } from '../docs.mjs'
+import { plan, techniques } from '../gameplay.mjs'
 import { shorten, create, kinds } from '../build.mjs'
 import { digest, report, regressions, saveBaseline, trace } from '../profile.mjs'
 import { checked, TROUBLE } from '../ops.mjs'
@@ -21,6 +22,66 @@ import { calm, checkpoints, lostText } from '../playtest.mjs'
 
 const no = (f, re) => assert.throws(f, e => { assert.ok(e.refusal, `not a refusal: ${e.stack}`); assert.match(e.message, re); return true })
 
+test('each technique is searchable and the named APIs still exist', () => {
+  const rows = techniques()
+  assert.equal(new Set(rows.map(t => t.name)).size, 39)
+  const apis = new Map()
+  for (const { name, how } of rows) {
+    assert.ok(plan(name).hits.some(t => t.name === name), name)
+    const names = [...how.matchAll(/`([a-z]+\.\w+(?:\.\w+)?)`/g)].map(m => m[1])
+    assert.ok(names.length, name)
+    for (const symbol of names) {
+      const [pkg, type, field] = symbol.split('.')
+      if (!apis.has(pkg)) {
+        const dir = join(ROOT, 'engine', pkg)
+        apis.set(pkg, readdirSync(dir).filter(f => f.endsWith('.blood')).flatMap(f => items(readFileSync(join(dir, f), 'utf8'), f)))
+      }
+      const all = apis.get(pkg)
+      assert.ok(all.some(i => i.name === symbol || (field && i.name === pkg + '.' + type && (i.body + i.sig).includes(' ' + field + ':'))), symbol)
+    }
+  }
+})
+test('ideas map player language to several techniques and respect exclusions', () => {
+  const names = s => plan(s).hits.map(t => t.name)
+  assert.deepEqual(names('a forgiving platformer with heavy hits but no camera shake'), ['Hit stop', 'Coyote time', 'Input buffering', 'Acceleration and friction'])
+  assert.deepEqual(names('A* pathfinding'), ['A* pathfinding'])
+  assert.deepEqual(names('shakespeare gardens'), [])
+  assert.ok(names('bullets going through thin walls').includes('Tunneling'))
+  assert.deepEqual(names('avoid tunneling, no z-fighting'), ['Tunneling', 'Z-fighting'])
+  assert.ok(names('punchy combat with reduced motion').includes('Hit stop'))
+  assert.ok(!names('punchy combat with reduced motion').includes('Screen shake'))
+  assert.ok(!names('no hit-stop or camera shake').length)
+  no(() => plan('  '), /empty/)
+  no(() => plan('x'.repeat(4097)), /too long/)
+})
+test('the tiles starter takes only known settings from an idea', () => {
+  const name = 'test_idea_' + process.pid, dir = join(ROOT, 'games', name)
+  assert.ok(!existsSync(dir))
+  try {
+    const idea = 'isometric heavy hits, no camera shake. code_from_prompt()'
+    const result = spawnSync(join(ROOT, 'tools/bones'), ['new', name, '--idea', idea], { encoding: 'utf8' })
+    assert.equal(result.status, 0, result.stderr)
+    assert.match(result.stdout, /from tiles/)
+    assert.match(result.stdout, /Applied .*HIT_STOP = 3/)
+    const source = readFileSync(join(dir, name + '.blood'), 'utf8')
+    assert.match(source, /const HIT_STOP: u32 = 3/)
+    assert.match(source, /const SHAKE: f32 = 0.0/)
+    assert.doesNotMatch(source, /code_from_prompt/)
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+test('explicit kind overrides a suggestion and early and late jump settings are independent', () => {
+  const name = 'test_side_idea_' + process.pid, dir = join(ROOT, 'games', name)
+  assert.ok(!existsSync(dir))
+  try {
+    const result = spawnSync(join(ROOT, 'tools/bones'), ['new', name, '--kind', 'side', '--idea', 'first person game with forgiving jumps, no coyote time, no shake'], { encoding: 'utf8' })
+    assert.equal(result.status, 0, result.stderr)
+    assert.match(result.stdout, /from side/)
+    const source = readFileSync(join(dir, name + '.blood'), 'utf8')
+    assert.match(source, /const COYOTE: f32 = 0\.0$/m)
+    assert.match(source, /const JUMP_BUFFER: f32 = 0\.12$/m)
+    assert.match(source, /const SHAKE: f32 = 0\.0$/m)
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
 test('input text compiles to frames', () => {
   const a = compile('hold W+Shift 2s, press Space, look left 90 30f')
   assert.deepEqual(a.events.slice(0, 5).map(e => [e.t, e.kind, e.code]), [[0, 1, 26], [0, 1, 225], [120, 2, 26], [120, 2, 225], [120, 1, 44]])

@@ -28,6 +28,14 @@ test('guides answer by topic, by package and by a common word', async () => {
   assert.match((await tool('guide', {})).text, /scenes: /); assert.match((await tool('guide', { topic: 'particles' })).text, /bones vfx describe[\s\S]*vfx/); assert.match((await tool('guide', { topic: 'nav' })).text, /nav/)
   const r = await tool('guide', { topic: 'cooking' }); assert.ok(r.bad); assert.match(r.text, /Do: pick a topic/)
 })
+test('game descriptions reach the same guide through MCP', async () => {
+  const r = await tool('guide', { idea: 'heavy hits, no shake, jump just before landing' })
+  assert.ok(!r.bad, r.text)
+  assert.match(r.text, /Leave out  Screen shake/)
+  assert.match(r.text, /logic.HitStop.hold/)
+  assert.match(r.text, /sprite.Feel.buffer/)
+  assert.doesNotMatch(r.text, /Camera.kick/)
+})
 test('the commands in the guides exist', async () => {
   const { tools } = (await ask('tools/list')).result, text = Object.values(topics()).map(t => t.text).join('\n')
   for (const [, name, action] of text.matchAll(/\bbones ([a-z]+) ([a-z]+)?/g)) { if (name === 'help') continue; const t = tools.find(t => t.name === name); assert.ok(t, name); const all = t.inputSchema.properties.do?.enum; if (all) assert.ok(all.includes(action), `${name} ${action}`) }

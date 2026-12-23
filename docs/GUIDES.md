@@ -12,6 +12,13 @@ input, sound, menus) and a `kit.Level` read from `assets/NAME.scene`.
 3. `bones check`, `bones screenshot NAME`, `bones playtest NAME`, at the end `bones preflight NAME`.
 `bones docs WORDS` finds signatures, `bones docs gfx.Batch` explains one type.
 
+## gameplay
+packages: logic, sprite
+about: turn game ideas into mechanics, engine calls and tests
+Start with `bones guide --idea "a forgiving platformer with heavy hits but no shake"`. Pick the techniques that serve the request.
+Inspect signatures with `bones docs sprite.Feel`, implement the smallest playable rule, then `bones test NAME` and `bones playtest NAME`.
+The complete list follows. Use `bones guide gameplay --short` for names only.
+
 ## 3d
 packages: kit
 about: games in 3D, from nothing to a game others can play

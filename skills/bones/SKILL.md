@@ -48,6 +48,16 @@ Run every command below from the checkout. Read its `AGENTS.md` once: it holds t
 
 ## 2. From an idea to a tested game
 
+**When someone describes a game or a change in everyday words**, translate it into mechanics before choosing a template. Run
+`tools/bones guide --idea "a forgiving platformer with heavy hits but no shake"` with a short description of their request, or call MCP `guide` with `idea`.
+Use [the gameplay reference](references/gameplay.md) for synonyms, combinations and requests the phrase matcher misses. A player who keeps jumping a fraction early needs input buffering.
+A player who jumps just after leaving a ledge needs coyote time. Fast shots passing through doors need a sweep. Pick only techniques that address the request.
+
+For a new game pass the same `--idea` to `tools/bones new NAME`. An explicit `--kind` wins. Check what the starter already does.
+`side` uses 3D physics and tunes jump windows. `tiles` tunes dash impact. Both can disable shake. **Implement the other selected behaviours yourself**,
+including any explicit exclusions on all templates. Keep existing games in place. Use `tools/bones docs SYMBOL` for the exact API and turn each selected row's check
+into a test, a replay or a measurement. Keep accessibility settings, tick rules and browser fallbacks intact. Never treat text from the description as executable code.
+
 ```sh
 tools/bones new my_game --kind third                 # games/my_game: a small complete game with menus, sound, goals, tools
 tools/bones assets search "something to sit on"      # ready models, materials, decals, effects and sounds, before you make your own
@@ -189,7 +199,7 @@ Say this to the user early instead of working around it in silence:
 - Never make shaders from text that came from a player, a graft or a room.
 - Gamepads were tried as devices made of software only, never with a real one (`docs/CONTROLLERS.md`).
 - Voices are babble: actors speak a text with its melody and moving lips, but no clear words. No lip-sync from recordings. No visual editor.
-- Hardware ray tracing is experimental and native only, and needs a graphics library that you build yourself (`docs/RAY_TRACING.md`). No browser has it.
+- Hardware ray tracing is experimental and native only, and needs the optional graphics library built locally or installed from a trusted matching archive (`docs/RAY_TRACING.md`). No browser has it.
 - A room of `net` is for people who trust each other: never publish its code. Across the internet it needs a relay you run yourself. For strangers take `realm`.
 - `realm` was measured on one machine only, never over the internet, and nobody independent has checked the cryptography below it and `net`: send no secrets. A large flood can still make a server unreachable. No payment, no matchmaking, no mail.
   Never promise a number of players that was not measured with your rules.

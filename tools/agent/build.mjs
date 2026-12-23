@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import { join, dirname, basename } from 'node:path'
 import { ROOT, Refusal, exec, lock, game, games, rel } from './core.mjs'
 import { signature } from './docs.mjs'
+import { tuneStarter } from './gameplay.mjs'
 
 const BLOOD = join(ROOT, 'tools/blood')
 // Advice for refusals whose own message does not say what to do.
@@ -102,18 +103,21 @@ export const kinds = () => Object.fromEntries(readdirSync(join(ROOT, 'games')).f
 /// Whether a game is made of sprites.
 export const flat = g => /name: "sprite"/.test(readFileSync(join(ROOT, 'games', g, 'package.blood'), 'utf8'))
 /// The kind somebody means by `first`, `first-person` or `First Person`.
-function kindOf(words) {
+export function kindOf(words) {
   const all = Object.keys(kinds()), w = String(words).toLowerCase().replace(/[^a-z0-9]/g, ''), hits = w ? all.filter(k => k === w || w.startsWith(k)) : []
   if (!hits.length) throw new Refusal(`there is no kind "${words}"`, `pick one of:\n${Object.entries(kinds()).map(([k, t]) => `  ${k}: ${t}`).join('\n')}`)
   return hits.sort((a, b) => b.length - a.length)[0]
 }
 /// Copies games/start_KIND, or without a kind games/starter with engine/agent wired in, under a new name.
-export function create(name, kind) {
+export function create(name, kind, settings = []) {
   if (typeof name !== 'string' || !/^[a-z][a-z0-9_]{1,30}$/.test(name)) throw new Refusal(`"${name}" cannot be a game name`, 'use small letters, digits and _, starting with a letter')
   if (existsSync(join(ROOT, 'games', name)) || existsSync(join(ROOT, 'engine', name)) || existsSync(join(ROOT, 'organs', name)) || ['math', 'image', 'std', 'main'].includes(name)) throw new Refusal(`the name "${name}" is taken`, `pick another; games: ${games().join(', ')}`)
   const to = join(ROOT, 'games', name)
   if (kind !== undefined) {
-    const old = 'start_' + kindOf(kind), word = new RegExp(`\\b${old}(?=\\b|_tests\\b)`, 'g'); cpSync(join(ROOT, 'games', old), to, { recursive: true, filter: f => basename(f) !== 'still.webp' })
+    const old = 'start_' + kindOf(kind), word = new RegExp(`\\b${old}(?=\\b|_tests\\b)`, 'g')
+    const source = settings.length && tuneStarter(readFileSync(join(ROOT, 'games', old, old + '.blood'), 'utf8'), settings)
+    cpSync(join(ROOT, 'games', old), to, { recursive: true, filter: f => basename(f) !== 'still.webp' })
+    if (source) writeFileSync(join(to, old + '.blood'), source)
     rmSync(join(to, 'assets/grafts'), { recursive: true, force: true }) // made for that game, not for this one
     for (const f of readdirSync(to, { recursive: true }).map(f => join(to, f)).filter(f => /\.(blood|scene|film|task|txt|md)$/.test(f))) {
       const a = readFileSync(f, 'utf8'), b = a.replace(word, name); if (a !== b) writeFileSync(f, b); if (basename(f).includes(old)) renameSync(f, join(dirname(f), basename(f).replace(old, name)))
