@@ -1,0 +1,170 @@
+/// Plates, fur, vests, coats and capes lie on the shoulders, not in them: how deep the outer face of each goes into what is under it,
+/// as built, standing and with the arms in four poses. `Probe` forgives what is inside something in the bind pose already, so it cannot
+/// see a layer that sinks as a whole. Here nothing is forgiven as built (the case `bind`), and in the poses only what lies so deep
+/// there that it is inside the root of an arm on purpose.
+namespace cast
+
+/// Who, what is worn, and what it lies on.
+const SHOULDERS: [(str, str, str); 10] = [
+    ("giant", "fur", "torso arms")
+    ("giant", "strap", "torso arms")
+    ("knight", "cuirass", "shirt tunic")
+    ("knight", "pauldrons", "shirt tunic")
+    ("knight", "plates", "shirt tunic")
+    ("knight", "cloak", "shirt tunic cuirass pauldrons plates")
+    ("keeper", "coat", "shirt")
+    ("keeper", "scarf", "shirt coat")
+    ("fox", "vest", "shirt arms")
+    ("fox", "strap", "shirt arms vest")
+]
+const SHOULDER_POSES: [(str, str); 6] = [
+    ("bind", "")
+    ("stand", "idle")
+    ("arms_out", "idle arms out 90 elbows bend 4")
+    ("arms_up", "idle arms up 165 elbows bend 4")
+    ("arms_forward", "idle arms forward 90 elbows bend 4")
+    ("arms_back", "idle arms back 48 out 10 elbows bend 4")
+]
+/// A place on a face, the mean of three corners, and how much of the surface it stands for. For fur it is the corner half-way up
+/// a tuft: the root is in the skin on purpose, and a tuft that has sunk to its middle cannot be seen.
+@derive(Copy) struct Fleck { t: [u32; 3], area: f32 }
+/// Within a hand and a half of a shoulder and not in the armpit, where nobody looks and an arm that hangs down covers everything.
+fn near_shoulder(p: math.Vec3, joints: [math.Vec3], size: f32) -> bool {
+    p.y > joints[0].y - 0.04 * size && std.f32.min(p.distance(joints[0]), p.distance(joints[1])) < 0.20 * size
+}
+/// Where the outer face of a part is looked at: near a shoulder, and for fur the middles of the tufts.
+fn on_shoulders(c: Cast, s: Surface, at: [Vec<math.Vec3>]) -> Vec<Fleck> {
+    let out: Vec<Fleck> = []
+    let v = at[s.mesh]
+    let m = c.models[0].meshes[s.mesh]
+    let joints = [c.rig.world[c.rig.find("arm_l").to_u64()].p, c.rig.world[c.rig.find("arm_r").to_u64()].p]
+    if s.name == "fur" {
+        // The corners of a tuft follow each other from its root to its tip, and no two tufts share one.
+        let idx = m.idx
+        let (low, high) = (idx[s.first.to_u64()], idx[s.first.to_u64()])
+        let t = s.first.to_u64()
+        while t <= (s.first + s.count).to_u64() {
+            let done = t == (s.first + s.count).to_u64()
+            let next = if done { 0 } else { std.num.min(idx[t], std.num.min(idx[t + 1], idx[t + 2])) }
+            if done || next > high {
+                let k = (low + high) / 2
+                if near_shoulder(v[k.to_u64()], joints, c.height / 1.8) { out.push(Fleck { t: [k, k, k], area: 1.0 }) }
+                low = next
+            }
+            if !done { high = std.num.max(high, std.num.max(idx[t], std.num.max(idx[t + 1], idx[t + 2]))) }
+            t += 3
+        }
+        return out
+    }
+    let h = husk_of(c.models[0], s, at, c.height)
+    for i in 0..h.seen / 3 {
+        let t = [h.idx[i * 3], h.idx[i * 3 + 1], h.idx[i * 3 + 2]]
+        let (a, b, d) = (v[t[0].to_u64()], v[t[1].to_u64()], v[t[2].to_u64()])
+        let mid = a.add(b).add(d).scale(1.0 / 3.0)
+        if near_shoulder(mid, joints, c.height / 1.8) { out.push(Fleck { t, area: b.sub(a).cross(d.sub(a)).length() }) }
+    }
+    out
+}
+/// 1 for what hangs on the left arm, 2 on the right, 0 for the rest.
+fn arm_of(m: geo.Mesh, v: u32, names: [str]) -> u64 {
+    if hangs_on(m, v, names, "arm_l arm_twist_l fore_l fore_twist_l hand_l") { 1 } else if hangs_on(m, v, names, "arm_r arm_twist_r fore_r fore_twist_r hand_r") { 2 } else { 0 }
+}
+/// The trunk and each arm of a surface as solids of their own, whether it was made in one piece or not: between two arms a ray leaves
+/// through one on either side, and through both open cuffs of a shirt it leaves the trunk unseen.
+fn trunk_and_arms(h: Husk, m: geo.Mesh, names: [str]) -> Vec<Husk> {
+    let part: [Vec<u32>; 3] = [[], [], []]
+    for i in 0..h.idx.len() / 3 {
+        let k = arm_of(m, h.idx[i * 3], names)
+        for e in 0..3u64 { part[k].push(h.idx[i * 3 + e]) }
+    }
+    [Husk { name: h.name.clone(), mesh: h.mesh, seen: q.len(), idx: q.clone() } for q in part if !q.is_empty()]
+}
+/// Deeper than this is sunk, metres: less is a seam.
+const SUNK: f32 = 0.003
+/// Deeper than this in the bind pose is inside an arm on purpose, metres for a person of 1.8 m.
+const BURIED: f32 = 0.015
+fn rests_on_shoulders(name: str) needs { std.sys.Stdio } fails { Bad } {
+    let c = make(name, Options { whole: true })?
+    let m = c.models[0]
+    let all = c.surfaces(0)
+    let rest: Vec<Vec<math.Vec3>> = [[g.at(i) for i in 0..g.vertex_count()] for g in m.meshes]
+    let every: Vec<Vec<u32>> = [[i.to_u32() for i in 0..g.vertex_count()] for g in m.meshes]
+    let (deep, share) = (Ledger {}, Ledger {})
+    let poses: Vec<Vec<Vec<math.Vec3>>> = []
+    for q in SHOULDER_POSES {
+        if q.0 == "bind" {
+            poses.push(rest.clone())
+            continue
+        }
+        let clip = anim.describe(c.rig, "loop; 0 ${q.1}; 1 hold") catch { anim.Bad { why } => { fail Bad { why } } }
+        let a = Actor.on(c, [])
+        // A second for the cape to come to rest.
+        for _i in 0..60u32 {
+            clip.sample(0.5, mut a.pose)
+            a.finish(Act {}, 1.0 / 60.0)
+        }
+        poses.push([skinned(m.meshes[g], every[g], a.skin) for g in 0..m.meshes.len()])
+    }
+    for w in SHOULDERS {
+        if w.0 != name { continue }
+        let under: Vec<Husk> = []
+        for s in all { if one_of(s.name, w.2) { under.push(husk_of(m, s, rest, c.height)) } }
+        let spots: Vec<(u64, Fleck)> = []
+        for s in all { if s.name == w.1 { for q in on_shoulders(c, s, rest) { spots.push((s.mesh, q)) } } }
+        if under.is_empty() || spots.len() < 20 { fail Bad { why: "${name}: too little ${w.1} to see at the shoulders" } }
+        let built: Vec<f32> = Vec.filled(spots.len(), 0.0f32)
+        for p in 0..poses.len() {
+            let at = poses[p]
+            let points: Vec<math.Vec3> = [at[q.0][q.1.t[0].to_u64()].add(at[q.0][q.1.t[1].to_u64()]).add(at[q.0][q.1.t[2].to_u64()]).scale(1.0 / 3.0) for q in spots]
+            // The rays find what may be inside, the solid angle decides.
+            let found = holders(under, at, points, Sieve.new(points))
+            let inside: Vec<Vec<u32>> = [[k for k in found[i] if winding(under[k.to_u64()], at[under[k.to_u64()].mesh], points[i]).abs() > 0.5] for i in 0..points.len()]
+            let (most, sunk, area) = (0.0f32, 0.0f32, 0.0f32)
+            for i in 0..points.len() {
+                if p > 0 && built[i] > BURIED * c.height / 1.8 { continue }
+                area += spots[i].1.area
+                let d: f32 = 0.0
+                for k in inside[i] { d = std.f32.max(d, depth_of(under[k.to_u64()], at[under[k.to_u64()].mesh], points[i])) }
+                if p == 0 { built[i] = d }
+                most = std.f32.max(most, d)
+                if d > SUNK { sunk += spots[i].1.area }
+            }
+            deep.note("${name} ${w.1}", SHOULDER_POSES[p].0, most * 1000.0)
+            share.note("${name} ${w.1}", SHOULDER_POSES[p].0, 100.0 * sunk / area)
+        }
+    }
+    let why = ""
+    deep.close(SHOULDER_DEEP, SHOULDER_DEEP_WANTED, "mm in the shoulder") catch { Bad { why: w } => { why = w } }
+    share.close(SHOULDER_SUNK, SHOULDER_SUNK_WANTED, "% sunk in the shoulder") catch { Bad { why: w } => { why = "${why} ${w}" } }
+    if !why.is_empty() { fail Bad { why } }
+}
+/// The deepest place, millimetres.
+const SHOULDER_DEEP_WANTED: f32 = 5.0
+const SHOULDER_DEEP: [(str, str); 9] = [
+    ("giant fur", "bind 132 stand 23 arms_out 38 arms_up 35 arms_forward 99 arms_back 87")
+    ("giant strap", "bind 24 stand 15 arms_out 30 arms_up 9 arms_forward 18 arms_back 15")
+    ("knight cuirass", "bind 68 stand 18 arms_out 38 arms_up 34 arms_forward 46 arms_back 39")
+    ("knight pauldrons", "bind 8 arms_out 15 arms_up 53 arms_forward 43 arms_back 23")
+    ("knight cloak", "bind 50 stand 16 arms_out 21 arms_up 38 arms_forward 18 arms_back 43")
+    ("keeper coat", "bind 71 stand 15 arms_out 20 arms_up 38 arms_forward 46 arms_back 41")
+    ("keeper scarf", "bind 52 stand 15 arms_out 19 arms_up 32 arms_forward 16 arms_back 15")
+    ("fox vest", "bind 42 stand 13 arms_out 18 arms_up 27 arms_forward 31 arms_back 24")
+    ("fox strap", "arms_up 19 arms_forward 21")
+]
+/// How much of the outer face at the shoulders, or of the tufts of fur, lies more than 3 mm deep, percent.
+const SHOULDER_SUNK_WANTED: f32 = 2.0
+const SHOULDER_SUNK: [(str, str); 9] = [
+    ("giant fur", "bind 38 stand 14 arms_out 15 arms_up 31 arms_forward 26 arms_back 19")
+    ("giant strap", "bind 3 arms_out 6 arms_up 10 arms_forward 4")
+    ("knight cuirass", "bind 15 stand 6 arms_out 12 arms_up 20 arms_forward 9 arms_back 7")
+    ("knight pauldrons", "arms_out 4 arms_up 15 arms_forward 7")
+    ("knight cloak", "bind 20 stand 9 arms_out 12 arms_up 16 arms_forward 8 arms_back 16")
+    ("keeper coat", "bind 23 stand 8 arms_out 8 arms_up 11 arms_forward 16 arms_back 10")
+    ("keeper scarf", "bind 37 stand 13 arms_out 14 arms_up 27 arms_forward 13 arms_back 13")
+    ("fox vest", "bind 22 stand 11 arms_out 12 arms_up 12 arms_forward 19 arms_back 13")
+    ("fox strap", "arms_up 17 arms_forward 9")
+]
+test "giant wears nothing inside the shoulders" { provide { std.sys.Host } { rests_on_shoulders("giant")? } }
+test "knight wears nothing inside the shoulders" { provide { std.sys.Host } { rests_on_shoulders("knight")? } }
+test "keeper wears nothing inside the shoulders" { provide { std.sys.Host } { rests_on_shoulders("keeper")? } }
+test "fox wears nothing inside the shoulders" { provide { std.sys.Host } { rests_on_shoulders("fox")? } }
