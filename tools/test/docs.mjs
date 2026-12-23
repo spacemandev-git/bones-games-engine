@@ -1,0 +1,51 @@
+// node tools/test/docs.mjs [new|first|frame|packages|blood]: does the code in the guides compile? Makes each game as a reader would, in games/docs_*,
+// type checks it and takes it away again. FIRST_GAME.md is followed step by step, checked wherever the page says the game runs.
+import { execFileSync, spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { join, dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
+const root = join(dirname(fileURLToPath(import.meta.url)), '../..'), want = process.argv.slice(2), refs = 'skills/bones/references/'
+const read = f => readFileSync(join(root, f), 'utf8'), blocks = t => [...t.matchAll(/^```blood\n([\s\S]*?)^```/gm)].map(m => ({ code: m[1], before: t.slice(0, m.index).trimEnd().split('\n\n').pop() }))
+let bad = 0
+const check = what => {
+  const r = spawnSync('tools/blood', ['check'], { cwd: root, encoding: 'utf8' }), lines = (r.stdout + r.stderr).split('\n').filter(l => /rejected|refused|error/.test(l))
+  if (r.status) { bad++; console.log(`FAIL ${what}\n  ${lines.slice(0, 6).join('\n  ')}`) } else console.log(`ok   ${what}`)
+}
+const game = (name, run) => {
+  if (want.length && !want.includes(name)) return
+  const dir = join(root, 'games', 'docs_' + name); if (existsSync(dir)) throw new Error(`${dir} is in the way: look at it, then remove it`)
+  try { run('docs_' + name, dir) } catch (e) { bad++; console.log(`FAIL ${name}: ${e.message}`) } finally { rmSync(dir, { recursive: true, force: true }) }
+}
+const make = name => execFileSync('tools/bones', ['new', name], { cwd: root, stdio: 'pipe' })
+const DEPS = `Dep { name: "agent" }, Dep { name: "app" }, Dep { name: "gfx" }, Dep { name: "geo" }, Dep { name: "mat" }, Dep { name: "sky" }, Dep { name: "gi" }, Dep { name: "vfx" }, Dep { name: "town" }, Dep { name: "city" }, Dep { name: "water" }, Dep { name: "scene" }, Dep { name: "vehicle" }, Dep { name: "fluid" }, Dep { name: "mixer" }, Dep { name: "ui" }, Dep { name: "sprite" }, Dep { name: "seq" }, Dep { name: "asset" }, Dep { name: "gltf" }, Dep { name: "net", allow_ffi: true }, ${'phys nav anim model terrain vgeo par cast'.split(' ').map(n => `Dep { name: "${n}", caps: [.Scheduler] }`).join(', ')}, ${'foliage cloth logic'.split(' ').map(n => `Dep { name: "${n}", caps: [.Scheduler], allow_ffi: true }`).join(', ')}, Dep { name: "rhi", allow_ffi: true }, Dep { name: "math", source: .Blood }`
+const loose = (name, dir, code) => {   // functions without a game around them, behind a main that does nothing
+  mkdirSync(dir); writeFileSync(join(dir, 'package.blood'), `Package {\n    name: "${name}"\n    entry: "${name}.main"\n    caps: [.Scheduler]\n    deps: [${DEPS}]\n    ffi: Ffi { symbols: [] }\n}\n`)
+  writeFileSync(join(dir, name + '.blood'), `namespace ${name}\n\n${code.join('\n')}\npub fn main() -> u8 { 0 }\n`)
+}
+
+game('new', name => { make(name); check('tools/bones new') })
+game('first', (name, dir) => {
+  make(name)
+  const own = s => s.replaceAll('my_stars', name), file = f => join(dir, own(f)), [head, ...parts] = own(read('docs/FIRST_GAME.md')).split(/^## (?=\d\.)/m)
+  for (const part of parts) {
+    for (const m of part.matchAll(/\*\*Delete ((?:`[a-z_]+\.blood`(?:,| and)? ?)+)\*\*/g)) for (const [, f] of m[1].matchAll(/`([^`]+)`/g)) rmSync(file(f))
+    for (const { code, before } of blocks(part)) {
+      const f = before.match(/`([a-z_]+\.blood)`/g)?.pop().slice(1, -1) ?? own('my_stars.blood')
+      const old = existsSync(file(f)) ? readFileSync(file(f), 'utf8') : '', piece = before.match(/\*\*Replace `(pub struct|pub fn|fn) ([\w.]+)`/)
+      if (piece) {
+        const at = old.indexOf(`${piece[1]} ${piece[2]}`), end = old.indexOf('\n}\n', at) + 3, doc = code.startsWith('///') ? old.lastIndexOf('\n\n', at) + 2 : at
+        if (at < 0) throw new Error(`no "${piece[1]} ${piece[2]}" to replace`); writeFileSync(file(f), old.slice(0, doc) + code + old.slice(end))
+      } else if (/\*\*Add above `pub fn main`/.test(before)) writeFileSync(file(f), old.replace('pub fn main', () => code + '\npub fn main'))
+      else if (/\*\*Add to/.test(before)) writeFileSync(file(f), old + '\n' + code)
+      else writeFileSync(file(f), code)
+    }
+    if (/^[1345]/.test(part)) check(`FIRST_GAME.md, step ${part.split('\n')[0]}`)
+  }
+})
+game('frame', (name, dir) => {
+  const [pack, code] = blocks(read(refs + 'frame.md').replaceAll('beacons', name)).map(b => b.code)
+  mkdirSync(dir); writeFileSync(join(dir, 'package.blood'), pack); writeFileSync(join(dir, name + '.blood'), code); check('frame.md, the whole small game')
+})
+game('packages', (name, dir) => { loose(name, dir, blocks(read(refs + 'packages.md')).map(b => b.code)); check('packages.md, every function') })
+game('blood', (name, dir) => { loose(name, dir, blocks(read(refs + 'blood.md')).map(b => b.code)); check('blood.md, the shapes') })
+process.exit(bad ? 1 : 0)
