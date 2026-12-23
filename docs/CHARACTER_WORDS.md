@@ -1128,6 +1128,7 @@ A name marked with a look is built only in that look, or differs there.
 | `sword_belt` | facet | Broad belt with a buckle |
 | `tunic` | painted | Tunic to the thigh, without sleeves |
 | `dress` | painted | Dress to the knees, without sleeves |
+| `tanktop` | painted | Shirt without sleeves, tucked in |
 | `bodice` | painted | Close top that leaves the waist free |
 | `sash` | painted | Cloth round the waist whose ends swing |
 
