@@ -1,0 +1,158 @@
+/// Feet for bodies with any number of legs: two, four, eight. As `BeastWalker` does for dogs and horses, it moves the body and
+/// keeps every standing foot where it landed; how the legs bend to reach those feet is the business of whoever poses the body.
+namespace anim
+
+/// One leg: where its foot belongs under the resting body (model space, y 0), and when in the stride it lifts, 0..1.
+@derive(Copy) pub struct TreadLeg { pub home: math.Vec3, pub beat: f32 }
+@derive(Copy) struct Footfall {
+    air: bool = false
+    /// How far through the air, 0..1, and how fast it goes there, per second.
+    u: f32 = 0.0
+    at: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    from: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    up: f32 = 0.0
+    rate: f32 = 1.0
+}
+pub struct Treads {
+    pub legs: Vec<TreadLeg>
+    /// The longest way a foot stays behind on the ground while the body passes, metres.
+    pub stride: f32
+    /// Share of the stride each foot stands; how high feet are lifted, metres; the shortest and longest stride, seconds.
+    pub duty: f32 = 0.62
+    pub lift: f32 = 0.10
+    pub quick: f32 = 0.32
+    pub slow: f32 = 1.5
+    /// Metres per second gained or lost each second, and the same for turning in radians.
+    pub grip: f32 = 4.0
+    pub twist: f32 = 6.0
+    /// On the ground, under the middle of the body; and the heading, radians: 0 faces -Z, positive turns left.
+    pub at: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub yaw: f32 = 0.0
+    /// How it moves now, following what `tick` is asked for.
+    pub go: Move = Move { forward: 0.0 }
+    pub phase: f32 = 0.0
+    /// 0 standing, 1 on its way.
+    pub stir: f32 = 0.0
+    /// Seconds of a whole stride at this speed.
+    pub period: f32 = 1.0
+    /// The plane under the feet against `at`: height, and rise per metre to the right and to the back.
+    pub base: f32 = 0.0
+    pub side: f32 = 0.0
+    pub back: f32 = 0.0
+    /// Feet that came down in this tick, one bit each, for sound, dust and shaking.
+    pub landed: u32 = 0
+    foot: Vec<Footfall> = []
+    fresh: bool = true
+}
+pub fn Treads.place(t: Treads) -> Xf { Xf { p: t.at, q: math.Quat.from_rotation_y(t.yaw) } }
+/// Forgets where the feet stand, after a teleport.
+pub fn Treads.reset(mut t: Treads) { t.fresh = true }
+/// A foot in model space, lifted as it is now.
+pub fn Treads.spot(t: Treads, i: u64) -> math.Vec3 { t.place().inverse().point(t.foot[i].at.add(v3(0.0, t.foot[i].up, 0.0))) }
+/// 0 standing; 0..1 on its way through the air.
+pub fn Treads.air(t: Treads, i: u64) -> f32 { if t.foot[i].air { std.f32.max(t.foot[i].u, 0.001) } else { 0.0 } }
+/// Where the feet that stand have their middle, against their homes: a body leans over them.
+pub fn Treads.load(t: Treads) -> math.Vec3 {
+    let (sum, n) = (math.Vec3.ZERO, 0.0f32)
+    for i in 0..t.legs.len() { if !t.foot[i].air {
+        sum = sum.add(t.legs[i].home)
+        n += 1.0
+    } }
+    if n == 0.0 { math.Vec3.ZERO } else { sum.scale(1.0 / n) }
+}
+/// Moves by `dt` towards the wanted movement and steps. `ground` gives the height at a world x, z.
+pub fn Treads.tick(mut t: Treads, want: Move, dt: f32, ground: |f32, f32| -> f32 from {}) {
+    let n = t.legs.len()
+    let wide: f32 = 0.01
+    for l in t.legs { wide = std.f32.max(wide, std.f32.hypot(l.home.x, l.home.z)) }
+    t.go.forward = easing(t.go.forward, want.forward, t.grip, dt)
+    t.go.right = easing(t.go.right, want.right, t.grip, dt)
+    t.go.turn = easing(t.go.turn, want.turn, t.twist, dt)
+    t.go.style = want.style
+    let step = body_path(t.go, dt)
+    t.at = t.at.add(rot(math.Quat.from_rotation_y(t.yaw), v3(step.x, 0.0, -step.y)))
+    t.yaw += t.go.turn * dt
+    t.at.y = ground(t.at.x, t.at.z)
+    let place = t.place()
+    t.landed = 0
+    if t.foot.len() != n || t.fresh {
+        t.foot = [Footfall { at: place.point(l.home) } for l in t.legs]
+        for f in mut t.foot { f.at.y = ground(f.at.x, f.at.z) }
+    }
+    // Faster legs take longer steps first and quicker ones after that.
+    let v = std.f32.hypot(t.go.forward, t.go.right) + t.go.turn.abs() * wide * 0.8
+    t.stir = smooth(0.0, 0.12 * t.stride / t.slow + 0.02, v)
+    let way = t.stride * lerp(0.45, 1.0, sat(v * t.quick / t.stride * 1.4))
+    t.period = (way / (std.f32.max(v, 0.001) * t.duty)).clamp(t.quick, t.slow)
+    t.phase = wrap01(t.phase + dt / t.period * t.stir)
+    let air = (1.0 - t.duty) * t.period
+    let up: u32 = 0
+    for f in t.foot { if f.air { up += 1 } }
+    for i in 0..n {
+        let f = t.foot[i]
+        let home = t.legs[i].home
+        let turn = wrap01(t.phase - t.legs[i].beat)
+        if !f.air {
+            let here = t.land(home, 0.0)
+            let off = std.f32.hypot(f.at.x - here.x, f.at.z - here.z)
+            let due = t.stir > 0.3 && turn < 0.6 * (1.0 - t.duty)
+            let lost = off > t.stride * 1.15 && up * 2 < n.to_u32() + 1
+            // Standing again, it puts feet back one after the other.
+            let tidy = t.stir <= 0.3 && off > 0.14 * t.stride && up == 0
+            if due || lost || tidy {
+                let long = std.f32.min(air, 0.34 * t.slow) * if due { std.f32.max(1.0 - turn / (1.0 - t.duty), 0.4) } else { 1.0 }
+                f = Footfall { air: true, at: f.at, from: f.at, rate: 1.0 / std.f32.max(long, dt) }
+                up += 1
+            }
+        }
+        if f.air {
+            f.u += dt * f.rate
+            if f.u >= 1.0 {
+                f = Footfall { at: t.land(home, 0.0) }
+                f.at.y = ground(f.at.x, f.at.z)
+                t.landed = t.landed | (1u32 << i.to_u32())
+            } else {
+                let goal = t.land(home, (1.0 - f.u) / f.rate)
+                goal.y = ground(goal.x, goal.z)
+                let k = smooth(0.0, 1.0, f.u)
+                f.at = mix_v(f.from, goal, k)
+                // Over whatever lies between the two places.
+                f.at.y = std.f32.max(lerp(f.from.y, goal.y, k), ground(f.at.x, f.at.z))
+                f.up = t.lift * bump(f.u, 0.42) * lerp(0.6, 1.0, t.stir)
+            }
+        }
+        t.foot[i] = f
+    }
+    t.lean(place, dt, ground)
+    t.fresh = false
+}
+/// Where a foot would land `left` seconds from now, so that the body passes over it half way through the stance.
+fn Treads.land(t: Treads, home: math.Vec3, left: f32) -> math.Vec3 {
+    let p = ground_path(t.go, math.Vec2 { x: home.x, y: -home.z }, -(left + 0.5 * t.duty * t.period * t.stir))
+    t.place().point(v3(p.x, 0.0, -p.y))
+}
+/// Lays the plane under the body through the ground at its feet.
+fn Treads.lean(mut t: Treads, place: Xf, dt: f32, ground: |f32, f32| -> f32 from {}) {
+    let n = t.legs.len().to_f32()
+    let (mean, sx, sz, xx, zz, mz) = (0.0f32, 0.0f32, 0.0f32, 0.0001f32, 0.0001f32, 0.0f32)
+    let high: [f32; 12] = [0.0; 12]
+    for i in 0..t.legs.len() {
+        let g = place.point(t.legs[i].home)
+        high[i] = ground(g.x, g.z) - t.at.y
+        mean += high[i] / n
+        mz += t.legs[i].home.z / n
+    }
+    for i in 0..t.legs.len() {
+        let h = t.legs[i].home
+        sx += h.x * (high[i] - mean)
+        xx += h.x * h.x
+        sz += (h.z - mz) * (high[i] - mean)
+        zz += (h.z - mz) * (h.z - mz)
+    }
+    let k = if t.fresh { 1.0 } else { 1.0 - (-dt * 10.0).exp() }
+    t.side = lerp(t.side, (sx / xx).clamp(-0.6, 0.6), k)
+    t.back = lerp(t.back, (sz / zz).clamp(-0.8, 0.8), k)
+    t.base = lerp(t.base, mean - mz * (sz / zz).clamp(-0.8, 0.8), k)
+}
+/// The turn that lays a body on that plane, `share` of it.
+pub fn Treads.tilt(t: Treads, share: f32) -> math.Quat { math.Quat.from_rotation_arc(math.Vec3.Y, v3(-t.side * share, 1.0, -t.back * share).normalize_or_zero()) }

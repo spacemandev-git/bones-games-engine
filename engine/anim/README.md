@@ -43,6 +43,8 @@ c.rig.nodes(world, c.model)                                             // a mat
 | `leap` | For a body that physics moves. `Leap`: the body leaves the ground at once, the picture crouches, pushes off, leads with a knee out of a run and gives as it lands. `Facing`: the body turns at once, the picture leans in with head and chest first |
 | `wrist` | `Wrists`: hands lag a few frames behind their arms, and swing out when the arm stops |
 | `creature` | `BeastDesc.dog/horse/cat` (walk, trot, gallop by speed), `BirdDesc`, `BugDesc`; `settle` fits them to a slope; `BeastWalker` steers a beast live and keeps planted paws where they are |
+| `treads` | `Treads`: feet for bodies with any number of legs up to 12. `tick(move, dt, ground)` moves the body and keeps standing feet where they landed; `spot(i)` is foot `i` in the body's space, for `bend` |
+| `knobs` | `Knobwork.parse(name, knobs, "0; 0.3 low 1 jaw 20; 0.42! low -0.4; 0.42 mark thud; 1.2 rest")`: a move for a body of any shape turns the knobs that body names; `!` arrives at full speed |
 | `spring` | `Spring` for tails, ears, hair, feelers; `ragdoll`, `drives`, `from_bodies` hand over to any physics |
 | `doll` | `Doll`: a powered ragdoll as data: stagger, fall, brace, lie, get up. Physics glue to copy into a game: `games/anim_demo/doll_phys.blood` |
 | `face` | `Face.of(mood)`, `blinking`, `speak(text, 14.0)` |

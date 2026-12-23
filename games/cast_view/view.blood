@@ -4,11 +4,16 @@
 ///   AT=face|hands|feet|back|all   what the camera frames         MOVE=wave  a move, walk, run, sprint,
 ///                                                              or walk_turn, run_turn: sharp turns to and fro
 ///   LEVEL=0..2  forces a level of detail                         MOOD=happy|calm
+///   PARTS=1  triangles of every line of the recipe
+///   TEXT=…  a recipe of your own instead of the ready one
+///   POKES=1     draws nothing, but takes everybody through every way of going and every move, and says what came
+///               through the clothes and which faces flicker (with BONES_HEADLESS=1 BONES_DRAW=0; POKES=run,sit for some)
 ///   MOVE=stress every pose of `cast.STRESS` in turn, 1.5 s each; the name of one of them holds it
 ///   WHO=adult|woman|child|stout|thin    plain bodies in tights, to see how they bend
 ///   AT=hand_r   any joint, from FAR=0.6 metres, UP=30 degrees above it
 ///   EXTRA="-hair;hair cut=bun|hat"  lines to leave out (-) and to add, `|` between the characters; one alone is for all of them
-///   GAP=0.4  metres between them
+///   GAP=0.4  metres between them                                SAY="Good morning"  words they speak, again and again
+///   PLACE=wood  a sunlit clearing instead of the studio
 namespace cast_view
 
 pub struct Game {
@@ -17,6 +22,8 @@ pub struct Game {
     batch: gfx.Batch
     floor: u32
     who: Vec<cast.Actor> = []
+    /// The clearing, if asked for.
+    wood: Vec<Wood> = []
     turn: f32 = 0.0
     move_name: str = ""
     at: str = "all"
@@ -25,6 +32,7 @@ pub struct Game {
     level: i32 = -1
     happy: bool = false
     calm: bool = false
+    words: anim.Speech = anim.Speech { duration: 0.0, keys: [] }
     ticks: u32 = 0
     /// Microseconds spent on moving the characters since the last word about it.
     spent: f32 = 0.0
@@ -34,8 +42,29 @@ fn number(name: str, d: f32) -> f32 needs { rhi.Plat } {
     d
 }
 fn now() -> u64 { if std.os.target() is .Wasm { 0 } else { std.perf.now_ns() } }
-pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
+/// Measures what comes through what, without a picture.
+fn pokes(who: [str], only: str, level: u64) -> str needs { rhi.Plat } {
+    try {
+        for name in who {
+            let t = now()
+            let c = cast.make(name, cast.Options { whole: true, extra: std.text.join((app.env("EXTRA") ?? "").split(";"), "\n") })?
+            let p = cast.Probe.of(c, level)
+            for moves in [false, true] { for w in p.tour(c, level, moves, 0, 1, if only == "1" { "" } else { only })? {
+                if w.deep > 0.003 { app.log("${name} ${w.over} | ${w.during} | ${w.deep * 1000.0} mm | ${w.by} | ${w.many} of ${w.points} | at ${w.at.x} ${w.at.y} ${w.at.z}") }
+                if w.flat > 0 { app.log("${name} ${w.over} | ${w.during} | flickers with ${w.flat_by} | ${w.flat} of ${w.points}") }
+            } }
+            app.log("${name} done in ${(now() - t).to_f32() / 1000000000.0} s")
+        }
+        ""
+    } catch { cast.Bad { why } => why }
+}
+pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let a = app.App.open("Bones cast", 1280, 720)
+    if app.env("POKES") is .Some(only) {
+        let why = pokes(if app.env("WHO") is .Some(w) { w.split(",") } else { cast.names() }, only, std.f32.max(number("LEVEL", 1.0), 0.0).to_u64())
+        if !why.is_empty() { app.log(why) }
+        a.quit = true
+    }
     let f = gfx.Frame.new()
     let b = gfx.Batch.new(f)
     // A floor that curves up into a backdrop.
@@ -53,7 +82,9 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     }
     let g = Game { app: a, frame: f, batch: b, floor: 0, turn: number("TURN", 0.0), move_name: app.env("MOVE") ?? "", at: app.env("AT") ?? "all", far: number("FAR", 0.0), up: number("UP", 0.0), level: number("LEVEL", -1.0).to_i32(), happy: (app.env("MOOD") ?? "") == "happy", calm: (app.env("MOOD") ?? "") == "calm" }
     g.floor = g.batch.add_mesh(m, geo.Material { albedo: math.Vec3.new(0.20, 0.19, 0.18), rough: 0.9 })
-    let names = if app.env("WHO") is .Some(w) { w.split(",") } else { cast.names() }
+    if app.env("SAY") is .Some(w) { g.words = anim.speak(w, 14.0) }
+    if (app.env("PLACE") ?? "") == "wood" { g.wood.push(Wood.new(g.frame, mut g.batch)) }
+    let names: Vec<str> = if g.app.quit { [] } else if app.env("WHO") is .Some(w) { w.split(",") } else { cast.names() }
     let why = try {
         for i in 0..names.len() {
             let t = now()
@@ -61,10 +92,15 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
             let (extra, without): (Vec<str>, Vec<str>) = ([], [])
             for l in all[if all.len() == 1 { 0 } else { std.num.min(i, all.len() - 1) }].split(";") { if l.starts_with("-") { without.push(l.replace("-", "")) } else { extra.push(l.clone()) } }
             let lines: Vec<str> = []
-            for l in (cast.plain(names[i]) ?? cast.recipe(names[i])?).split("\n") { if !without.contains(l.trim().split(" ")[0]) { lines.push(l.clone()) } }
+            for l in (app.env("TEXT") ?? cast.plain(names[i]) ?? cast.recipe(names[i])?).split("\n") { if !without.contains(l.trim().split(" ")[0]) { lines.push(l.clone()) } }
             let c = whole(names[i], std.text.join(lines, "\n"), cast.Options { seed: i.to_u32() + 1, extra: std.text.join(extra, "\n") })?
             let ms = (now() - t).to_f32() / 1000000.0
             app.log("${names[i]}: ${c.triangles(0)} / ${c.triangles(1)} / ${c.triangles(2)} triangles, ${c.rig.len()} joints, ${ms} ms")
+            if app.env("PARTS") is .Some(_) { for k in 0..c.parts.len() {
+                let n: u32 = 0
+                for q in c.pieces[0] { if q.line == k.to_u32() { n += q.count / 3 } }
+                app.log("  ${c.parts[k]}: ${n}")
+            } }
             let x = cast.Actor.new(mut g.batch, move c)
             x.walker.at.x = (i.to_f32() - (names.len() - 1).to_f32() * 0.5) * number("GAP", if g.at == "face" { 0.42 } else { 1.15 })
             x.walker.yaw = 3.14159 + g.turn * 0.0174533
@@ -79,9 +115,19 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     }
     g
 }
-fn whole(name: str, text: str, o: cast.Options) -> cast.Cast fails { cast.Bad } {
+/// The words on top of an expression.
+fn Game.said(g: Game, mood: anim.Face) -> anim.Face { if g.words.keys.is_empty() { mood } else { mood.over(g.words.at(std.f32.rem_euclid(g.ticks.to_f32() / 60.0, g.words.duration + 0.5))) } }
+fn whole(name: str, text: str, o: cast.Options) -> cast.Cast needs { rhi.Plat } fails { cast.Bad } {
+    let start = now()
     let j = cast.from_text(name, text, o)?
-    while !j.step()? {}
+    let words = "begin ${(now() - start) / 1000}"
+    let done = false
+    while !done {
+        let (t, at) = (now(), j.progress())
+        done = j.step()?
+        words = "${words}; ${at} ${(now() - t) / 1000}"
+    }
+    if app.env("PARTS") is .Some(_) { app.log("us from progress on: ${words}") }
     j.finish()?
 }
 /// Metres per second of the ways of going; 0 for moves.
@@ -92,11 +138,11 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     let turn: f32 = if !g.move_name.ends_with("_turn") { 0.0 } else if g.ticks % 140 < 110 { 3.0 } else { -3.0 }
     let go = anim.Move { forward: speed(g.move_name), turn }
     let n = g.who.len().to_f32()
-    let first = math.Vec3.new(0.0, if g.who.len() == 1 { g.who[0].cast.height * 0.56 } else { 1.05 }, 0.0)
+    let first = math.Vec3.new(0.0, if g.who.len() == 1 { g.who[0].cast.height * 0.53 } else { 1.05 }, 0.0)
     let (dist, fov) = (std.f32.max(3.6, 1.35 * n + 2.3), 0.50f32)
     let tall = g.who[0].cast.height
     let big = std.f32.max(tall / 1.8, 0.8)
-    if n < 1.5 { dist = 3.6 * big }
+    if n < 1.5 { dist = 4.1 * big }
     if g.at == "face" {
         first.y = g.who[0].cast.eyes - 0.03
         // Several heads side by side.
@@ -133,9 +179,12 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
         }
     }
     let start = now()
-    for a in mut g.who {
-        a.tick(cast.Act { go, look: if g.turn.abs() < 50.0 && go.forward == 0.0 { .Some(eye) } else { .None }, face: if g.happy { anim.Face.of(.Happy) } else if g.calm { anim.Face {} } else { anim.Face.of(.Proud).mix(anim.Face {}, 0.6) } }, 1.0 / 60.0) { _x, _z => 0.0 }
+    let face = g.said(if g.happy { anim.Face.of(.Happy) } else if g.calm { anim.Face {} } else { anim.Face.of(.Proud).mix(anim.Face {}, 0.6) })
+    let who = std.mem.take(mut g.who)
+    for a in mut who {
+        a.tick(cast.Act { go, look: if g.turn.abs() < 50.0 && go.forward == 0.0 { .Some(eye) } else { .None }, face }, 1.0 / 60.0) { x, z => if g.wood.len() > 0 { g.wood[0].land.height(x, z) } else { 0.0 } }
     }
+    g.who = who
     g.spent += (now() - start).to_f32() / 1000.0
     if g.app.headless && g.ticks % 60 == 0 { app.log("${g.spent / 60.0 / n} us a character and tick")
         g.spent = 0.0 }
@@ -145,39 +194,46 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     first = on.add(anim.rot(q, first))
     eye = on.add(anim.rot(q, eye))
     g.batch.clear()
-    g.batch.push(g.floor, anim.Xf { p: on, q }.to_mat4())
+    if g.wood.len() == 0 { g.batch.push(g.floor, anim.Xf { p: on, q }.to_mat4()) } else { for m in g.wood[0].stones { g.batch.push(g.wood[0].stone, m) } }
     for a in g.who { if g.level >= 0 { a.draw_level(mut g.batch, g.level.to_u64()) } else { a.draw(mut g.batch, eye) } }
     g.batch.upload()
     let env = gfx.Environment { sun_dir: anim.rot(q, math.Vec3.new(-0.55, 0.75, 0.62)), sun_color: math.Vec3.new(4.6, 4.0, 3.3), zenith: math.Vec3.new(0.30, 0.36, 0.48), horizon: math.Vec3.new(0.50, 0.50, 0.52), ground: math.Vec3.new(0.20, 0.17, 0.15), fog_density: 0.0, shadow_distance: 16.0 }
-    let lights = [
+    if g.wood.len() > 0 { env = g.wood[0].air() }
+    let lights: Vec<gfx.Light> = [
         gfx.Light { pos: on.add(anim.rot(q, math.Vec3.new(2.6, 2.6, -2.4))), range: 9.0, color: math.Vec3.new(26.0, 34.0, 46.0) }
         gfx.Light { pos: on.add(anim.rot(q, math.Vec3.new(-3.0, 2.2, -2.2))), range: 9.0, color: math.Vec3.new(34.0, 22.0, 12.0) }
     ]
+    if g.wood.len() > 0 { lights.clear() }
     g.frame.begin(g.app.w, g.app.h, g.app.time, gfx.Camera { eye, target: first, fov }, env, lights)
     let c = rhi.Cmd.new()
+    let feet = [math.Vec4.new(a.walker.at.x, a.walker.at.y + 0.1, a.walker.at.z, 0.42) for a in g.who]
+    for w in mut g.wood { w.prepare(g.frame, mut c, feet) }
     for k in g.frame.shadows() {
         g.frame.begin_shadow(mut c, k)
         g.batch.cast(mut c)
+        for w in g.wood { w.cast(mut c, k) }
         c.end()
     }
     g.frame.begin_opaque(mut c)
     g.batch.draw(mut c)
+    for w in g.wood { w.draw(mut c) }
     c.end()
     g.frame.begin_late(mut c)
     g.batch.draw_late(mut c)
+    for w in g.wood { w.draw_late(mut c) }
     c.end()
     g.frame.finish(mut c)
     let _ = c.submit()
     g.app.end()
 }
 pub fn main() -> u8 {
-    provide { rhi.Host, rhi.Plat } {
+    provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
         let g = init()
         while !g.app.quit { frame(mut g) }
         0
     }
 }
-@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat } { std.hot.box_new(init()) } }
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat, par.Web } { std.hot.box_new(init()) } }
 @export("bones_frame") pub fn web_frame(h: u64) {
     provide { rhi.Host, rhi.Plat } {
         let g: Game = std.hot.box_take(h)
