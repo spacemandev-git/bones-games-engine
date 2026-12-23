@@ -11,11 +11,6 @@ Every game builds natively and for the browser (WebGPU) from the same source. It
 | A meadow, its letters written as [40 lines of text](site/scene/meadow/bones.txt), blood by `fluid` | `town`: houses to walk into | `city`: streets, blocks, traffic |
 | ![A misty forest path](site/img/forest.webp) | ![A canyon](site/img/canyon.webp) | ![A cloud sea](site/img/flight.webp) |
 | `foliage`: no plant files | `terrain`: “red desert canyon” | `sky`: from the ground to orbit |
-| ![Generated people](site/img/crowd.webp) | ![A race car](site/img/race.webp) | ![A 2D platform game](site/img/plat.webp) |
-| `anim`: people made from numbers | `vehicle`: cars, boats, aircraft, tanks | `sprite`: whole 2D games |
-
-| ![The coast of a planet from orbit](site/img/planet.webp) | ![A scanned floor plan and the house built from it](site/img/plan.webp) | ![A motor boat on its way to an island](site/img/kind-boat.webp) |
-| `globe`: from orbit to the ground | `floorplan`: a drawing becomes a house | `tools/bones new my_game --kind boat` |
 
 [![The trailer: the word BONES built from bones before a forest, somebody walking a dog in front. Opens on YouTube](docs/trailer.webp)](https://www.youtube.com/watch?v=WSfxiplNreo)
 
@@ -23,7 +18,74 @@ The trailer, two minutes, on YouTube.
 
 Every picture is a frame from the engine. More pictures, sounds and scenes to play in the browser: [bloodandbones.dev](https://bloodandbones.dev/).
 
-**Contents:** [Quick start](#quick-start) · [Use it with your agent](#use-it-with-your-agent) · [The starter game](#the-starter-game) · [Features](#features) · [How agents work with it](#how-agents-work-with-it) · [Where it runs](#where-it-runs) · [Numbers](#numbers) · [Limits](#limits) · [Packages](#packages) · [Changelog](CHANGELOG.md) · [Contributing](#contributing) · [Licence](#licence)
+**Contents:** [What to make with it](#what-to-make-with-it) · [Quick start](#quick-start) · [Use it with your agent](#use-it-with-your-agent) · [The starter game](#the-starter-game) · [Features](#features) · [How agents work with it](#how-agents-work-with-it) · [Where it runs](#where-it-runs) · [Numbers](#numbers) · [Limits](#limits) · [Packages](#packages) · [Changelog](CHANGELOG.md) · [Contributing](#contributing) · [Licence](#licence)
+
+## What to make with it
+
+<img align="right" width="300" alt="A red rally car on a mountain road" src="site/img/use-3d.webp">
+
+### 1. Games in 3D
+
+Characters with faces and cloth, landscapes with weather, cars, boats and aeroplanes, physics, and people who fall and get up again. Three to play on the [site](https://bloodandbones.dev/#games-3d): a rally over a pass, mail for the mountains, a sailing boat before the storm.
+
+```sh
+tools/bones new my_game --kind third   # or first, race, boat, flight
+```
+
+<br clear="right">
+<img align="right" width="300" alt="A pixel hero runs over tiles before a violet sunset" src="site/img/use-2d.webp">
+
+### 2. Games in 2D
+
+Square, isometric and hex tiles, pixel art written as text, lamps whose light stops at walls, platform movement that forgives a late jump.
+
+```sh
+tools/bones new my_game --kind side    # or top, tiles, click
+```
+
+<br clear="right">
+<img align="right" width="300" alt="A market square at dusk with hundreds of people" src="site/img/use-many.webp">
+
+### 3. Worlds for many
+
+One world on a server of your own, for native games and browsers together: accounts, saving every second, trades that happen whole or not at all.
+Measured on a busy machine with 1,000 test players spread over the land: 0.31 of a core and 41 MB for the server, 2.4 KB/s for each player. [Its README](engine/realm/README.md) has the conditions and the limits.
+
+```sh
+tools/bones new my_world --kind world  # a shared world, small enough to read
+tools/bones new my_game --kind coop    # or two players over the network
+```
+
+<br clear="right">
+<img align="right" width="300" alt="A street at night, half of it as a depth picture" src="site/img/use-learn.webp">
+
+### 4. Worlds to learn from
+
+Any game becomes training data for a world model: pictures, the action that led from each to the next, reward, and what the engine knows for every pixel, which is distance, surface, thing, class and motion.
+A number builds each world, so there are as many as you ask for, and the same seed runs the same way again. Plain tar, PNG, NumPy and JSON: [docs/WORLD_DATA.md](docs/WORLD_DATA.md).
+
+```sh
+tools/bones record my_game --hours 10 --layers rgb,depth,ids,classes,normals,flow
+```
+
+<br clear="right">
+<!-- grafts: this block, up to its end, can be cut -->
+<img align="right" width="300" alt="A garden at night, half of it under snow" src="site/img/use-grafts.webp">
+
+### 5. Worlds that others change
+
+A **graft** is a mod for players: one small file in Blood, dropped on the window of the game, in the browser too. It runs in a box and can do only what the game offers it: [docs/GRAFTS.md](docs/GRAFTS.md).
+An **organ** is a part for people who make games, such as weather or a fishing rod, added with one command: [docs/ORGANS.md](docs/ORGANS.md).
+
+```sh
+tools/bones graft new my_first start_top
+tools/bones organ add fishing my_game
+```
+
+<br clear="right">
+<!-- end of grafts -->
+
+All five are made the same way: you say it in words, the agent writes it, looks at it and plays it, and it runs natively and in the browser.
 
 ## Quick start
 
