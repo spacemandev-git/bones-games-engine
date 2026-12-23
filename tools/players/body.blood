@@ -66,6 +66,9 @@ pub struct Body {
     /// Sorts of things that have hurt it, and when it last struck.
     foes: Vec<str> = []
     struck: u64 = 0
+    hurt: u64 = 0
+    /// Until when it does not follow the way the game gives.
+    around: u64 = 0
 }
 /// `view`: width and height of the picture in pixels.
 pub fn Body.new(m: record.Model, level: str, seed: u64, w: f64, h: f64) -> Body {
@@ -321,6 +324,7 @@ fn Body.walk(mut b: Body, mut g: record.Game, name: str, to: record.Spot, close:
         }
         let w = record.Wish {}
         if b.model.side() { b.sideways(mut w, here, to) } else {
+            b.who.goal = if b.tick < b.around { "" } else { name.clone() }
             b.who.go(mut w, b.state, here, b.own, b.own, b.tick)
             b.keep_held(mut w)
         }
@@ -332,15 +336,18 @@ fn Body.walk(mut b: Body, mut g: record.Game, name: str, to: record.Spot, close:
 fn Body.feel(mut b: Body, w: record.Wish, here: record.Spot) {
     if b.model.style != .Free || b.model.side() || b.model.flies { return }
     let now = b.state.player ?? here
-    if w.keys.is_empty() || now.flat(here) > b.model.speed * EACH.to_f64() * 0.2 || now.y != here.y {
+    // A blow holds one up as well as a wall does.
+    if w.keys.is_empty() || b.tick < b.hurt + 60 || now.flat(here) > b.model.speed * EACH.to_f64() * 0.2 || now.y != here.y {
         b.bumps = 0
         return
     }
     b.bumps += 1
     if b.bumps < 4 { return }
     b.bumps = 0
-    if b.who.finder.path.is_empty() { return }
-    b.who.finder.wall(now, b.who.finder.path[0])
+    if !b.who.finder.path.is_empty() { return b.who.finder.wall(now, b.who.finder.path[0]) }
+    // The way the game knows leads through somebody who stands there: around, by its own wits, for two seconds.
+    if b.who.leg < b.who.legs.len() { b.who.finder.wall(now, b.who.legs[b.who.leg]) }
+    b.around = b.tick + 120
 }
 /// `gloom 3` is a gloom.
 fn sort_of(name: str) -> str {
@@ -353,6 +360,7 @@ const PAIN: [str; 7] = ["hurt", "ouch", "pain", "damage", "wound", "lost", "bite
 fn Body.learn_foes(mut b: Body, h: Heard) {
     let what = std.text.ascii_lower_str(h.what)
     if !h.who.is_empty() || !PAIN.any({ p => what.contains(p) }) || h.tick + 30 < b.tick { return }
+    b.hurt = b.tick
     let here = b.state.player ?? return
     for k in b.known { if k.now && k.kind == "thing" && k.text != "a person" && space(k.at, here) < 2.5 {
         let s = sort_of(k.name)
@@ -360,32 +368,38 @@ fn Body.learn_foes(mut b: Body, h: Heard) {
         return
     } }
 }
+fn last_word(t: str) -> str {
+    let l = words(t)
+    if l.is_empty() { "" } else { l[l.len() - 1].clone() }
+}
 /// Defends itself on the way: strikes what has hurt it before when it comes near, and steps back until it can strike again.
 /// `but`: whom it means to meet. True when that took the time.
 fn Body.guard(mut b: Body, mut g: record.Game, but: str) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Poll, std.os.Libc } fails { record.Gone } {
     if b.foes.is_empty() { return false }
     let here = b.state.player ?? return false
-    let (top, at) = (2.4f64, Option<record.Spot>.None)
+    let (top, at, tough) = (2.4f64, Option<record.Spot>.None, false)
     for k in b.known { if k.now && k.name != but && b.foes.contains(sort_of(k.name)) {
         let d = space(k.at, here)
         if d < top {
             top = d
             at = .Some(k.at)
+            // What has a number to its name, such as its health, takes more than one blow: no time to step back.
+            tough = decimal(last_word(k.text)).is_some()
         }
     } }
     let .Some(foe) = at else { return false }
     let keys = b.hands_for(TO_HIT, false)
     let w = record.Wish {}
-    if !keys.is_empty() && b.tick >= b.struck + 40 && top < 1.9 {
+    if !keys.is_empty() && b.tick >= b.struck + if tough { 12 } else { 40 } && top < 1.9 {
         b.push(mut w, here, foe)
         w.keys.push(keys[0])
         b.struck = b.tick
         b.act(mut g, w, 6)?
         b.rest(mut g, 1)?
-    } else if top < 1.6 {
+    } else if top < 1.6 && !tough {
         b.push(mut w, here, record.Spot { x: here.x * 2.0 - foe.x, y: here.y, z: here.z * 2.0 - foe.z })
         b.act(mut g, w, 6)?
-    } else { return false }
+    } else if top < 1.9 && tough { b.act(mut g, w, 3)? } else { return false }
     let _ = b.sense(mut g)?
     true
 }
@@ -710,8 +724,9 @@ fn Body.wiggle(mut b: Body, mut g: record.Game) -> bool needs { std.sys.Fs, std.
 fn Body.explore(mut b: Body, mut g: record.Game, limit: u64) -> (bool, str) needs { std.sys.Fs, std.sys.Clock, std.sys.Poll, std.os.Libc } fails { record.Gone } {
     if b.state.player.is_none() || b.model.style == .Still && !b.model.points { return no("there is no figure to walk with: choose, or press a key") }
     let before = [k.name.clone() for k in b.known]
-    let from = b.tick
+    let vain = 0u32
     while b.tick < limit && !b.over() {
+        let was = b.tick
         let here = b.state.player ?? record.Spot {}
         let side = b.model.side()
         let a = b.model.yaw(b.state)
@@ -719,7 +734,13 @@ fn Body.explore(mut b: Body, mut g: record.Game, limit: u64) -> (bool, str) need
         let got = b.walk_until(mut g, to, std.num.min(limit, b.tick + if side { 1800 } else { 480 }), before)?
         let new = [k.name.clone() for k in b.known if k.now && !before.contains(k.name)]
         if !new.is_empty() { return (true, "saw ${std.text.join(new, ", ")}") }
-        if b.tick == from { return no("there is no way on") }
+        if b.tick < was + EACH {
+            // Hemmed in by walls it only thinks it felt, or there already: once more with fresh eyes.
+            vain += 1
+            if vain > 8 { return no("there is no way on") }
+            b.who.finder.blocked.clear()
+            b.rest(mut g, EACH)?
+        }
         if side && got == .Shut { b.side.on = -b.side.on }
     }
     if b.over() { return no("the round is over: ${b.end()}") }
