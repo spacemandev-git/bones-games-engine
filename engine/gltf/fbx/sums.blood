@@ -1,0 +1,158 @@
+namespace gltf.fbx
+
+// Transforms in f64: a file multiplies centimetres, factors of 100 and their inverses before anything is small again.
+
+@derive(Copy) struct V { x: f64 = 0.0, y: f64 = 0.0, z: f64 = 0.0 }
+const ONE: V = V { x: 1.0, y: 1.0, z: 1.0 }
+fn V.add(a: V, b: V) -> V { V { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+fn V.sub(a: V, b: V) -> V { V { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+fn V.mul(a: V, b: V) -> V { V { x: a.x * b.x, y: a.y * b.y, z: a.z * b.z } }
+fn V.scale(a: V, k: f64) -> V { V { x: a.x * k, y: a.y * k, z: a.z * k } }
+fn V.dot(a: V, b: V) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
+fn V.cross(a: V, b: V) -> V { V { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x } }
+fn V.length(a: V) -> f64 { a.dot(a).sqrt() }
+fn V.unit(a: V) -> V {
+    let l = a.length()
+    if l > 0.0 && l.is_finite() { a.scale(1.0 / l) } else { V {} }
+}
+fn V.even(a: V) -> bool { (a.x - a.y).abs() <= 0.000001 * a.x.abs() && (a.x - a.z).abs() <= 0.000001 * a.x.abs() }
+fn V.small(a: V) -> math.Vec3 { math.Vec3.new(a.x.to_f32(), a.y.to_f32(), a.z.to_f32()) }
+
+/// Three axes and a place: what a 4 by 4 matrix without perspective holds.
+@derive(Copy) struct M { x: V, y: V, z: V, t: V = V {} }
+const SAME: M = M { x: V { x: 1.0, y: 0.0, z: 0.0 }, y: V { x: 0.0, y: 1.0, z: 0.0 }, z: V { x: 0.0, y: 0.0, z: 1.0 }, t: V { x: 0.0, y: 0.0, z: 0.0 } }
+fn M.turn(m: M, v: V) -> V { m.x.scale(v.x).add(m.y.scale(v.y)).add(m.z.scale(v.z)) }
+fn M.point(m: M, v: V) -> V { m.turn(v).add(m.t) }
+fn M.mul(a: M, b: M) -> M { M { x: a.turn(b.x), y: a.turn(b.y), z: a.turn(b.z), t: a.point(b.t) } }
+fn M.size(m: M) -> f64 { m.x.dot(m.y.cross(m.z)) }
+/// Turned the other way round about the diagonal; for a rotation that is its inverse.
+fn M.flip(m: M) -> M { M { x: V { x: m.x.x, y: m.y.x, z: m.z.x }, y: V { x: m.x.y, y: m.y.y, z: m.z.y }, z: V { x: m.x.z, y: m.y.z, z: m.z.z } } }
+/// Turns normals, whatever the scale: right up to length, and the sign of a mirror is taken out.
+fn M.cofactor(m: M) -> M {
+    let s = if m.size() < 0.0 { -1.0 } else { 1.0 }
+    M { x: m.y.cross(m.z).scale(s), y: m.z.cross(m.x).scale(s), z: m.x.cross(m.y).scale(s) }
+}
+/// The inverse, or `.None` where the matrix is flat.
+fn M.inverse(m: M) -> Option<M> {
+    let d = m.size()
+    if !(d.abs() > 1.0e-30) || !d.is_finite() { return .None }
+    let c = M { x: m.y.cross(m.z).scale(1.0 / d), y: m.z.cross(m.x).scale(1.0 / d), z: m.x.cross(m.y).scale(1.0 / d) }.flip()
+    c.t = c.turn(m.t).scale(-1.0)
+    if c.is_finite() { .Some(c) } else { .None }
+}
+fn M.is_finite(m: M) -> bool {
+    for v in [m.x, m.y, m.z, m.t] { if !v.x.is_finite() || !v.y.is_finite() || !v.z.is_finite() { return false } }
+    true
+}
+/// Whether two matrices do the same, to a thousandth of their size.
+fn M.like(a: M, b: M) -> bool {
+    let (d, s) = (0.0f64, 0.0f64)
+    for q in [(a.x, b.x), (a.y, b.y), (a.z, b.z)] {
+        d = std.f64.max(d, q.0.sub(q.1).length())
+        s = std.f64.max(s, q.0.length())
+    }
+    d <= s * 0.001 && a.t.sub(b.t).length() <= 0.001 * std.f64.max(a.t.length(), s)
+}
+fn M.of(f: [f64]) -> Option<M> {
+    if f.len() < 16 { return .None }
+    let m = M { x: V { x: f[0], y: f[1], z: f[2] }, y: V { x: f[4], y: f[5], z: f[6] }, z: V { x: f[8], y: f[9], z: f[10] }, t: V { x: f[12], y: f[13], z: f[14] } }
+    if m.is_finite() && m.size().abs() > 1.0e-30 { .Some(m) } else { .None }
+}
+fn M.small(m: M) -> math.Mat4 {
+    math.Mat4.from_cols(four(m.x, 0.0), four(m.y, 0.0), four(m.z, 0.0), four(m.t, 1.0))
+}
+fn four(v: V, w: f32) -> math.Vec4 { math.Vec4.new(v.x.to_f32(), v.y.to_f32(), v.z.to_f32(), w) }
+
+/// A turn as x, y, z, w.
+@derive(Copy) struct Q { x: f64 = 0.0, y: f64 = 0.0, z: f64 = 0.0, w: f64 = 1.0 }
+fn Q.dot(a: Q, b: Q) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w }
+fn Q.mul(a: Q, b: Q) -> Q {
+    Q { x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y, y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x, z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w, w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z }
+}
+fn Q.back(q: Q) -> Q { Q { x: -q.x, y: -q.y, z: -q.z, w: q.w } }
+fn Q.unit(q: Q) -> Q {
+    let l = q.dot(q).sqrt()
+    if l > 0.0 && l.is_finite() { Q { x: q.x / l, y: q.y / l, z: q.z / l, w: q.w / l } } else { Q {} }
+}
+/// Part `k` of the turn, the short way.
+fn Q.part(q: Q, k: f64) -> Q {
+    let u = if q.w < 0.0 { Q { x: -q.x, y: -q.y, z: -q.z, w: -q.w } } else { q }
+    let v = V { x: u.x, y: u.y, z: u.z }
+    let half = std.f64.atan2(v.length(), u.w) * k
+    let a = v.unit().scale(half.sin())
+    Q { x: a.x, y: a.y, z: a.z, w: half.cos() }
+}
+fn Q.axes(q: Q) -> M {
+    let (x2, y2, z2) = (q.x * 2.0, q.y * 2.0, q.z * 2.0)
+    M {
+        x: V { x: 1.0 - q.y * y2 - q.z * z2, y: q.x * y2 + q.w * z2, z: q.x * z2 - q.w * y2 }
+        y: V { x: q.x * y2 - q.w * z2, y: 1.0 - q.x * x2 - q.z * z2, z: q.y * z2 + q.w * x2 }
+        z: V { x: q.x * z2 + q.w * y2, y: q.y * z2 - q.w * x2, z: 1.0 - q.x * x2 - q.y * y2 }
+    }
+}
+/// The turn of three unit axes, by Shepperd's method.
+fn M.quat(m: M) -> Q {
+    let t = m.x.x + m.y.y + m.z.z
+    let q = if t > 0.0 {
+        Q { x: m.y.z - m.z.y, y: m.z.x - m.x.z, z: m.x.y - m.y.x, w: 1.0 + t }
+    } else if m.x.x >= m.y.y && m.x.x >= m.z.z {
+        Q { x: 1.0 + m.x.x - m.y.y - m.z.z, y: m.x.y + m.y.x, z: m.z.x + m.x.z, w: m.y.z - m.z.y }
+    } else if m.y.y >= m.z.z {
+        Q { x: m.x.y + m.y.x, y: 1.0 + m.y.y - m.x.x - m.z.z, z: m.y.z + m.z.y, w: m.z.x - m.x.z }
+    } else {
+        Q { x: m.z.x + m.x.z, y: m.y.z + m.z.y, z: 1.0 + m.z.z - m.x.x - m.y.y, w: m.x.y - m.y.x }
+    }
+    q.unit()
+}
+/// Degrees about x, y and z; `order` says which comes first: 0 xyz, 1 xzy, 2 yzx, 3 yxz, 4 zxy, 5 zyx.
+fn euler(v: V, order: i64) -> Q {
+    let half = std.f64.PI / 360.0
+    // Whole turns are taken out first, so that nothing is lost in the sine of a large number.
+    let (sx, cx) = std.f64.sin_cos(std.f64.rem_euclid(v.x, 720.0) * half)
+    let (sy, cy) = std.f64.sin_cos(std.f64.rem_euclid(v.y, 720.0) * half)
+    let (sz, cz) = std.f64.sin_cos(std.f64.rem_euclid(v.z, 720.0) * half)
+    let (x, y, z) = (Q { x: sx, w: cx }, Q { y: sy, w: cy }, Q { z: sz, w: cz })
+    match order {
+        1 => y.mul(z).mul(x)
+        2 => x.mul(z).mul(y)
+        3 => z.mul(x).mul(y)
+        4 => y.mul(x).mul(z)
+        5 => x.mul(y).mul(z)
+        _ => z.mul(y).mul(x)
+    }
+}
+/// Any matrix as place, turn and scale; what is sheared is squared up.
+fn M.parts(m: M) -> Trs {
+    let x = m.x.unit()
+    let z = x.cross(m.y).unit()
+    let y = z.cross(x)
+    if z.length() < 0.5 { return Trs { t: m.t, s: V { x: m.x.length(), y: m.y.length(), z: m.z.length() } } }
+    let r = M { x, y, z }
+    Trs { t: m.t, q: r.quat(), s: V { x: m.x.length(), y: m.y.dot(y), z: m.z.dot(z) } }
+}
+/// A place, a turn and a scale, as `geo` keeps them.
+@derive(Copy) struct Trs { t: V = V {}, q: Q = Q {}, s: V = ONE }
+fn Trs.whole(a: Trs) -> M {
+    let r = a.q.axes()
+    M { x: r.x.scale(a.s.x), y: r.y.scale(a.s.y), z: r.z.scale(a.s.z), t: a.t }
+}
+
+/// How the axes and the unit of the file become ours: metres, y up, the front to +z.
+@derive(Copy) struct Axes { from: [u8; 3] = [0, 1, 2], sign: [f64; 3] = [1.0, 1.0, 1.0], unit: f64 = 0.01, hand: f64 = 1.0 }
+fn V.nth(v: V, i: u8) -> f64 { if i == 0 { v.x } else if i == 1 { v.y } else { v.z } }
+fn Axes.dir(a: Axes, v: V) -> V { V { x: v.nth(a.from[0]) * a.sign[0], y: v.nth(a.from[1]) * a.sign[1], z: v.nth(a.from[2]) * a.sign[2] } }
+fn Axes.point(a: Axes, v: V) -> V { a.dir(v).scale(a.unit) }
+fn Axes.turn(a: Axes, q: Q) -> Q {
+    let v = a.dir(V { x: q.x, y: q.y, z: q.z }).scale(a.hand)
+    Q { x: v.x, y: v.y, z: v.z, w: q.w }
+}
+fn Axes.size(a: Axes, v: V) -> V { V { x: v.nth(a.from[0]), y: v.nth(a.from[1]), z: v.nth(a.from[2]) } }
+fn Axes.trs(a: Axes, x: Trs) -> Trs { Trs { t: a.point(x.t), q: a.turn(x.q), s: a.size(x.s) } }
+/// A matrix that worked on the file's points, for ours.
+fn Axes.matrix(a: Axes, m: M) -> M {
+    M { x: a.column(m, 0), y: a.column(m, 1), z: a.column(m, 2), t: a.point(m.t) }
+}
+/// What becomes of our axis `i`.
+fn Axes.column(a: Axes, m: M, i: u64) -> V { a.dir(if a.from[i] == 0 { m.x } else if a.from[i] == 1 { m.y } else { m.z }).scale(a.sign[i]) }
+/// The change of axes alone, as a matrix.
+fn Axes.whole(a: Axes) -> M { M { x: a.point(SAME.x), y: a.point(SAME.y), z: a.point(SAME.z) } }

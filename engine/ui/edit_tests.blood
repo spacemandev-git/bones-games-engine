@@ -156,6 +156,60 @@ test "what the browser draws for strangers does not pile up" {
     c.begin(1280.0, 720.0)
     assert c.fonts.chain.inks.len() == 0
 }
+test "a list of drawn letters that is full is forgotten when the atlas is emptied, or no new letter would ever show" {
+    let c = Canvas.new()
+    for _ in 0..INK_MOST * 2 { c.fonts.chain.inks.push(Ink { text: "x", thick: false, large: false, state: 3 }) }
+    c.fonts.kept = 0
+    for _ in 0..130 {
+        let _ = c.fonts.ink("字", false, false)
+        c.begin(1280.0, 720.0)
+    }
+    assert c.fonts.ink("字", false, false).is_some()
+}
+test "emoji without end leave room for the next ones and for the images of the game" {
+    let c = Canvas.new()
+    let px: Vec<u8> = Vec.filled(96 * 96 * 4, 200u8)
+    // Five new ones in every picture, as a chat of strangers may bring, natively and in a browser.
+    let (shown, last) = (0u64, 0u64)
+    for n in 0..600u32 {
+        c.begin(1280.0, 720.0)
+        for k in 0..5u32 {
+            let i = c.fonts.pict(7, n * 5 + k, true)
+            if c.fonts.chain.picts[i].state == 0 { c.place_picture(i, 96, 96, px) }
+            if c.fonts.chain.picts[i].state == 1 {
+                shown += 1
+                last = n.to_u64()
+            }
+        }
+        for i in 0..c.fonts.chain.picts.len() { if c.fonts.chain.picts[i].image is .Some(m) { assert m.v >= (IMAGES / 2).to_f32() } }
+    }
+    assert shown > 500 && last > 480
+    // One that went comes back when it is drawn again.
+    for n in 0..125u32 {
+        c.begin(1280.0, 720.0)
+        let i = c.fonts.pict(7, 0, true)
+        if c.fonts.chain.picts[i].state == 0 { c.place_picture(i, 96, 96, px) }
+    }
+    assert c.fonts.chain.picts[0].state == 1
+    let mine = c.add_image(IMAGES - 2, IMAGES / 4, Vec.filled((IMAGES * IMAGES).to_u64(), 9u8))
+    assert mine is .Some(m) && m.v == 1.0
+}
+test "a screen full of emoji does not blink" {
+    let c = Canvas.new()
+    let px: Vec<u8> = Vec.filled(96 * 96 * 4, 200u8)
+    let drawn: u64 = 0
+    for _ in 0..500u32 {
+        c.begin(1280.0, 720.0)
+        for k in 0..IMAGES / 8 {
+            let i = c.fonts.pict(7, k, true)
+            if c.fonts.chain.picts[i].state == 0 {
+                c.place_picture(i, 96, 96, px)
+                drawn += 1
+            }
+        }
+    }
+    assert c.fonts.chain.crowded && drawn < IMAGES.to_u64() / 4
+}
 test "glyphs a font does not have are never drawn, and a full atlas takes no more" {
     let f = Fonts.new()
     assert f.slot(0, 0xffffffff, 20.0) == 1 && f.slot(0, f.faces[0].glyphs, 20.0) == 1
@@ -174,6 +228,72 @@ test "a font that makes thousands of glyphs of one letter may keep forty" {
     assert one.glyphs.len() > 1 && one.glyphs.len() <= GLYPHS_MOST + 32
     let many = f.arrange("ب".repeat(500), TextStyle { size: 20.0, font: who }, 0.0, .None)
     assert many.glyphs.len() <= 500 * GLYPHS_MOST + 32
+}
+/// Gives `f` the packs `names` of the engine for the scripts `keys`, on a machine that has no other font.
+fn lend(mut f: Fonts, names: [str], keys: [str]) needs { std.sys.Fs } {
+    for i in 0..names.len() {
+        let .Ok(k) = f.add_face(names[i], std.sys.Fs.read("engine/ui/packs/${names[i]}.ttf") ?? [], true) else { assert false; return }
+        let w = f.wish(keys[i])
+        f.chain.wishes[w].faces.push(k)
+    }
+    for l in SOURCES.lines() { if l.contains("|") {
+        let w = f.wish(l.split("|")[0])
+        f.chain.wishes[w].done = true
+    } }
+}
+/// The letters of `t` as they stand on the line from left to right, by the glyphs of `f`'s faces.
+fn seen(mut f: Fonts, t: str) -> str {
+    let l = placed(mut f, t, 0.0)
+    let v = l.glyphs.clone()
+    v.sort_by { (a: Glyph, b: Glyph) -> Ordering => if a.x < b.x { .Less } else if a.x > b.x { .Greater } else { .Equal } }
+    let out = ""
+    for g in v {
+        let c: u32 = 63
+        for k in [40u32, 41, 60, 62, 91, 93, 123, 125, 0xab, 0xbb] { if f.faces[(g.face & 0xffff).to_u64()].glyph(k) == g.glyph && g.glyph != 0 { c = k } }
+        push_char(mut out, c)
+    }
+    out
+}
+test "brackets open and close the right way beside words of the other direction" {
+    let f = Fonts.new()
+    provide { std.sys.Host } { lend(mut f, ["arabic", "hebrew"], ["Arab", "Hebr"]) }
+    f.chain.ink_off = true
+    for b in ["()", "[]", "<>", "«»", "{}"] {
+        let half = b.len() / 2
+        let (o, c) = (b[0..half].clone(), b[half..b.len()].clone())
+        // In the order one sees: what opens stands left of what closes, in every direction and behind every neighbour.
+        for t in ["אבג Ann ${o}דהו${c}", "Ann אבג ${o}Bob${c}", "אבג ${o}דהו${c}", "אבג ${o}Bob${c}", "Ann ${o}אבג${c}", "אבג ${o}Bob${c} דהו", "Ann ${o}אבג${c} Bob", "مرحبا Ann ${o}أحمد${c}", "Ann مرحبا ${o}Bob${c}"] {
+            let line = seen(mut f, t)
+            let (x, y) = (line.find("$o") ?? 999, line.find("$c") ?? 0)
+            if x >= y { assert "$t: $line" == "" }
+        }
+    }
+}
+test "the browser is told which way a bracket and a word with signs run" {
+    let f = Fonts.new()
+    provide { std.sys.Host } { lend(mut f, [], []) }
+    let _ = placed(mut f, "אבג Ann 「דהו」 مرحبا، (أحمد علي) Bob", 0.0)
+    let asked: Vec<str> = [i.text.clone() for i in f.chain.inks]
+    for w in ["א", "」", "\u{202e}مرحبا،", "أحمد", "علي"] { if !asked.any({ a => a == w }) { assert "$w ${std.text.join(asked, "|")}" == "" } }
+    let u = lines.Tables.new()
+    assert leftward_piece(u, [40], "(") == ")" && leftward_piece(u, [0xab], "«") == "»" && leftward_piece(u, [0x5d0], "א") == "א"
+}
+test "a sign of another script takes the font of that script" {
+    let f = Fonts.new()
+    f.chain.ink_off = true
+    provide { std.sys.Host } { lend(mut f, ["devanagari", "arabic"], ["Deva", "Arab"]) }
+    let .Ok(k) = f.add_face("ja", letters.sample(letters.POSTSCRIPT), true) else { assert false; return }
+    let w = f.wish("Hani-ja")
+    f.chain.wishes[w].faces.push(k)
+    for t in ["Ann।", "7॥", "Ann؟", "Bob、", "、", "Ann 7। Bob、"] {
+        let l = placed(mut f, t, 0.0)
+        if l.waits || !f.missing.is_empty() || l.glyphs.any({ g => g.glyph == 0 }) { assert t == "" }
+    }
+    // A sign nobody would look for there, when all else has failed.
+    let l = placed(mut f, "Ann日", 0.0)
+    assert !l.waits && f.missing.is_empty()
+    let _ = placed(mut f, "\u{2fe0}", 0.0)
+    assert f.missing.len() == 1
 }
 test "a sign of a gamepad stands in a text of any direction" {
     let f = Fonts.new()
@@ -223,6 +343,29 @@ fn drawn(move data: Vec<u8>, t: str) -> str {
     }
     out
 }
+test "the display of each player turns round within its own part of the window" {
+    for corners in [false, true] {
+        let u = Ui.new()
+        u.mirror = .Some(true)
+        u.keep_corners = corners
+        u.begin(app.Input.new(), Pad.new(), 1280, 720, 0.016)
+        for p in 0..2u32 {
+            u.within("view $p", p.to_f32() * 640.0, 0.0, 640.0, 720.0)
+            u.open("corner $p", Area { anchor: .TopLeft, w: .Px(100.0), h: .Px(40.0) })
+            u.close()
+            u.whole()
+        }
+        u.finish()
+        for p in 0..2u32 {
+            let part = Rect { x: p.to_f32() * 640.0 / u.scale, y: 0.0, w: 640.0 / u.scale, h: 720.0 / u.scale }
+            let view = [n.r for n in u.nodes if n.name == "view $p"]
+            let corner = [n.r for n in u.nodes if n.name == "corner $p"]
+            assert view.len() == 1 && corner.len() == 1
+            assert (view[0].x - part.x).abs() < 0.5 && (view[0].w - part.w).abs() < 0.5
+            assert (corner[0].x - (if corners { part.x } else { part.right() - 100.0 })).abs() < 0.5
+        }
+    }
+}
 test "a letter the browser finds too large does not silence it for all others" {
     let c = Canvas.new()
     let (a, b) = (c.fonts.ink("a", false, false) ?? 9, c.fonts.ink("b", false, false) ?? 9)
@@ -240,17 +383,92 @@ fn all_glyphs(mut c: Canvas) {
         c.glyph_run(all, 0.0, 0.0, TextStyle { size: 150.0 })
     }
 }
-test "a screen with more letters than the atlas holds does not draw them anew in every frame" {
+test "a screen with more letters than the atlas holds draws what fits once and leaves it" {
     let c = Canvas.new()
     all_glyphs(mut c)
     assert c.fonts.full
-    // The second frame may start afresh, as the first may have held letters of before.
-    all_glyphs(mut c)
     let n = c.fonts.slots.len()
-    for _ in 0..50u32 {
-        c.begin(1280.0, 720.0)
-        assert c.fonts.full && c.fonts.slots.len() == n
+    // Nothing on it is old, so emptying would only stop the game for a moment, again and again.
+    for _ in 0..3u32 {
+        c.fonts.kept = 1000
+        all_glyphs(mut c)
+        assert c.fonts.full && c.fonts.slots.len() == n && c.fonts.kept == 1000
     }
-    for _ in 0..100u32 { c.begin(1280.0, 720.0) }
+    // Another screen gets the room, but not twice within two seconds.
+    c.begin(1280.0, 720.0)
+    c.begin(1280.0, 720.0)
     assert !c.fonts.full && c.fonts.slots.len() == 2
+    all_glyphs(mut c)
+    for _ in 0..100u32 { c.begin(1280.0, 720.0) }
+    assert c.fonts.full && c.fonts.slots.len() == n
+    for _ in 0..30u32 { c.begin(1280.0, 720.0) }
+    assert !c.fonts.full && c.fonts.slots.len() == 2
+}
+/// Draws what was asked for, as a browser does, each letter 60 by 60. How many it was.
+fn browser(mut c: Canvas) -> u64 {
+    let n: u64 = 0
+    let bits: Vec<u8> = Vec.filled(3600, 255u8)
+    for i in 0..c.fonts.chain.inks.len() {
+        if c.fonts.chain.inks[i].state != 0 || c.fonts.full { continue }
+        n += 1
+        if c.fonts.store(bits, 60, 60) is .Some(at) {
+            c.fonts.chain.inks[i].state = 1
+            c.fonts.chain.inks[i].slot = Slot { u: at.0.to_f32(), v: at.1.to_f32(), w: 60.0, h: 60.0 }
+        }
+    }
+    c.fonts.chain.busy = false
+    n
+}
+test "letters of old pages do not come back when the atlas is emptied, those of this page do" {
+    let c = Canvas.new()
+    // Pages of 300 signs each; the atlas holds some 1,100.
+    for page in 0..12u32 {
+        for frame in 0..130u32 {
+            c.begin(1280.0, 720.0)
+            let ids = [c.fonts.ink("$page/$k", false, false) ?? 0 for k in 0..300u32]
+            let drawn = browser(mut c)
+            assert drawn <= 301 && (frame == 0 || frame == 1 || drawn == 0)
+            let all: Vec<Glyph> = [Glyph { x: 0.0, y: 0.0, face: INKED, glyph: i } for i in ids]
+            c.glyph_run(all, 0.0, 0.0, TextStyle {})
+            if frame > 1 { for i in ids { assert c.fonts.chain.inks[i.to_u64()].state == 1 } }
+        }
+    }
+}
+test "a letter the browser draws that finds no room is drawn once there is some" {
+    // Letters of the game's own fonts alone have filled the atlas.
+    let c = Canvas.new()
+    all_glyphs(mut c)
+    let a = c.fonts.ink("a", false, false) ?? 9
+    assert c.fonts.full && browser(mut c) == 0 && c.fonts.chain.inks[a.to_u64()].state == 0
+    c.cache[5] = Cached { key: 5 }
+    c.begin(1280.0, 720.0)
+    c.begin(1280.0, 720.0)
+    // There is room, and the text it stands in is laid out anew, which asks for it.
+    assert !c.fonts.full && c.cache[5].key == 0
+    assert c.fonts.ink("a", false, false) == .Some(a) && c.fonts.chain.busy
+    assert browser(mut c) == 1 && c.fonts.chain.inks[a.to_u64()].state == 1
+    // An atlas that is called full and holds nothing is emptied as well.
+    let d = Canvas.new()
+    d.fonts.full = true
+    d.begin(1280.0, 720.0)
+    assert !d.fonts.full
+}
+test "the name of a player turns nothing but itself" {
+    let .Ok(s) = Strings.parse("[en]\nsay = {who} opens door {n}\n[ar]\nsay = فتح {who} الباب {n}") else { assert false; return }
+    // What writes from the left alone stays as it was.
+    assert s.fill("say", [("who", "Zoë"), ("n", "7")]) == "Zoë opens door 7"
+    assert s.fill("say", [("who", "דנה"), ("n", "7")]) == "\u{2068}דנה\u{2069} opens door 7"
+    assert s.use_language("ar") && s.fill("say", [("who", "Zoë!"), ("n", "7")]) == "فتح \u{2068}Zoë!\u{2069} الباب 7"
+    // Neither a sign that turns everything, nor one that closes too early or never, nor a new line gets out.
+    let t = lines.Tables.new()
+    for bad in ["\u{202e}eve", "\u{2069}\u{202e}eve", "\u{2067}\u{2067}eve", "\u{2069}\u{2069}\u{202e}\u{2066}eve", "דנה", "eve\n\u{202e}", "\u{202b}\u{2069}\u{202e}\u{2067}"] {
+        let whole = "${name(bad)} opens door 7"
+        let x = lines.Text.of(whole)
+        let first = 0u64
+        for i in 0..x.cps.len() { if x.cps[i] == 10 || x.cps[i] == 0x2029 { first = i + 1 } }
+        let line = x.cps[first..x.cps.len()].to_vec()
+        let level = lines.levels(t, line, .Ltr).level
+        for i in line.len() - 13..line.len() { assert level[i] == 0 }
+    }
+    assert name("") == "" && name("a") == "\u{2068}a\u{2069}"
 }

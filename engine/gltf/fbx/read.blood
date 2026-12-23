@@ -1,0 +1,249 @@
+namespace gltf.fbx
+
+/// The model on its way, with what the file calls everything.
+struct Building {
+    r: gltf.Reader
+    m: geo.Model = geo.Model {}
+    o: gltf.Options
+    /// The node each object became, or `NOBODY`; and the object of each node.
+    node: Vec<u32> = []
+    obj: Vec<u32> = []
+    /// In the file's own axes and units: what places each node, where it is in its parent and in the world, and where it was bound.
+    joint: Vec<Joint> = []
+    local: Vec<Trs> = []
+    world: Vec<M> = []
+    pose: Vec<Option<M>> = []
+    /// Skeletons, and whether each belongs to one skin alone.
+    frames: Vec<(Frame, bool)> = []
+    sliders: Vec<Slider> = []
+    /// Nodes for the second and further meshes of a node; they come after all others.
+    extra: Vec<geo.Node> = []
+    /// The materials of the file, by object.
+    paint: Map<u32, u32> = Map.new()
+    /// For each material how its texture coordinates are changed, and which set it wants.
+    lay: Vec<([f32; 4], str)> = []
+    /// The file holds moves.
+    moving: bool = false
+    work: Work = Work {}
+}
+
+/// Reads an FBX. See `gltf.read_any`; any bytes are safe.
+pub fn read(b: [u8], o: gltf.Options) -> gltf.Import fails { gltf.Error } {
+    let first = gltf.Reader { root: std.json.Value.Null, budget: o.max_bytes }
+    let s = Scene.open(b, mut first, o.unit)?
+    let u = Building { r: gltf.Reader { root: std.json.Value.Null, budget: first.budget, warnings: first.warnings.clone() }, o: o.clone(), work: Work { left: 200_000_000 + b.len() * 1000 } }
+    u.nodes(s)?
+    u.poses(s)?
+    u.paints(s)?
+    u.meshes(s)?
+    u.moving = s.t.path(["Takes"]) != 0
+    for q in s.objs { if q.kind is .Stack { u.moving = true } }
+    u.skeletons(s)?
+    u.m.nodes.append_move(std.mem.take(mut u.extra))
+    u.clips(s)?
+    u.rest(s)?
+    if u.m.materials.len() == 0 { u.m.materials.push(geo.Material {}) }
+    for g in u.m.meshes {
+        let why = g.problem()
+        if !why.is_empty() { fail bad("mesh \"${g.name}\": $why") }
+    }
+    u.weigh(s)
+    u.unread(s)
+    let (lights, cameras) = u.lights(s)
+    let Building { m, r, .. } = move u
+    gltf.Import { model: move m, warnings: r.warnings.clone(), lights, cameras }
+}
+
+/// Says what the file holds that nobody here can read.
+fn Building.unread(mut u: Building, s: Scene) {
+    let (curved, stored) = (false, false)
+    for q in 0..s.objs.len() {
+        let i = q.to_u32()
+        if s.kind(i) is .Model && !curved {
+            let sort = s.sort(i)
+            if sort == "NurbsSurface" || sort == "Patch" || sort == "TrimNurbsSurface" || sort == "Boundary" {
+                curved = true
+                u.r.warn("\"${s.name(i)}\" is a $sort, which is not read; turn it into polygons before exporting")
+            }
+        }
+        if !stored && s.sort(i) == "VertexCacheDeformer" {
+            stored = true
+            u.r.warn("\"${s.name(i)}\" moves by a cache of points in a file of its own, which is not read; only its first shape is here")
+        }
+    }
+}
+
+/// The tree of nodes, parents first. A ring of parents is cut where it is first met.
+fn Building.nodes(mut u: Building, s: Scene) fails { gltf.Error } {
+    let n = s.objs.len()
+    u.r.charge(n * 12)?
+    u.node = Vec.filled(n, NOBODY)
+    let parent: Vec<u32> = Vec.filled(n, NOBODY)
+    let queue: Vec<u32> = []
+    for i in 0..n {
+        if !(s.objs[i].kind is .Model) { continue }
+        // Every old file has the same seven cameras of its program.
+        if s.old && s.sort(i.to_u32()).starts_with("Camera") && (s.name(i.to_u32()).starts_with("Producer ") || s.sort(i.to_u32()) == "CameraSwitcher") { continue }
+        parent[i] = s.owner(i.to_u32(), .Model)
+        if parent[i] == NOBODY { queue.push(i.to_u32()) }
+    }
+    let (at, look) = (0u64, 0u64)
+    loop {
+        if at == queue.len() {
+            // Whoever is not reached from the top hangs in a ring.
+            while look < n && !(s.objs[look].kind is .Model && u.node[look] == NOBODY && parent[look] != NOBODY) { look += 1 }
+            if look == n { break }
+            u.r.warn("node \"${s.name(look.to_u32())}\" is its own ancestor; it was put at the top")
+            parent[look] = NOBODY
+            queue.push(look.to_u32())
+        }
+        let i = queue[at]
+        at += 1
+        if u.node[i.to_u64()] != NOBODY { continue }
+        u.r.charge(640)?
+        let up = if parent[i.to_u64()] == NOBODY { NOBODY } else { u.node[parent[i.to_u64()].to_u64()] }
+        let j = s.joint(i)
+        let big = if up == NOBODY { ONE } else { u.local[up.to_u64()].s }
+        let x = j.place(j.t, euler(j.r, j.order), j.s, big)
+        let w = if up == NOBODY { x.whole() } else { u.world[up.to_u64()].mul(x.whole()) }
+        let mine = s.axes.trs(x)
+        let local = math.Transform.from_scale_rotation_translation(mine.s.small(), math.Quat.from_xyzw(mine.q.x.to_f32(), mine.q.y.to_f32(), mine.q.z.to_f32(), mine.q.w.to_f32()).normalize_or_identity(), mine.t.small())
+        if !local.is_finite() || !w.is_finite() { fail bad("node \"${s.name(i)}\" has a transform that is not finite") }
+        u.node[i.to_u64()] = u.m.nodes.len().to_u32()
+        u.obj.push(i)
+        u.joint.push(j)
+        u.local.push(x)
+        u.world.push(w)
+        u.m.nodes.push(geo.Node { name: s.name(i), parent: if up == NOBODY { -1 } else { up.to_i32() }, local })
+        let (a, b) = s.under(i)
+        for k in a..b {
+            let c = s.links[k].child
+            if s.kind(c) is .Model && parent[c.to_u64()] == i && u.node[c.to_u64()] == NOBODY { queue.push(c) }
+        }
+    }
+    u.pose = Vec.filled(u.m.nodes.len(), Option<M>.None)
+}
+/// Where the nodes stood when skins were bound.
+fn Building.poses(mut u: Building, s: Scene) fails { gltf.Error } {
+    for q in s.objs {
+        if !(q.kind is .Pose) || s.t.word(s.t.child(q.rec, "Type")) == "RestPose" { continue }
+        let c = s.t.inner(q.rec)
+        while c != 0 {
+            if s.t.is(c, "PoseNode") {
+                let o = find(s.ids, id_of(s.t, s.t.first(s.t.child(c, "Node"))))
+                if o != NOBODY && u.node[o.to_u64()] != NOBODY {
+                    let left = u.r.budget
+                    let m = M.of(s.t.f64s(s.t.child(c, "Matrix"), mut u.r)?)
+                    let i = u.node[o.to_u64()].to_u64()
+                    u.pose[i] = m
+                    u.r.budget = left
+                }
+            }
+            c = s.t.after(c)
+        }
+    }
+}
+fn Building.meshes(mut u: Building, s: Scene) fails { gltf.Error } {
+    // The last thing each geometry became, for nodes that show the same one.
+    let shown: Map<u32, (M, Vec<u32>, u64, u64)> = Map.new()
+    // What its maker hid stays out: old versions, boxes for physics. Children are hidden with their parents.
+    let hidden: Vec<bool> = Vec.filled(u.obj.len(), false)
+    let (some, any) = (false, false)
+    for at in 0..u.obj.len() {
+        let up = u.m.nodes[at].parent
+        hidden[at] = s.num(u.obj[at], "Visibility", 1.0) <= 0.0 || up >= 0 && hidden[up.to_u64()] && s.num(u.obj[at], "Visibility Inheritance", 1.0) != 0.0
+        if s.owned(u.obj[at], .Mesh).len() > 0 { if hidden[at] { some = true } else { any = true } }
+    }
+    for at in 0..u.obj.len() {
+        let o = u.obj[at]
+        let first = true
+        if some && any && hidden[at] {
+            if s.owned(o, .Mesh).len() > 0 { u.r.warn("\"${s.name(o)}\" is hidden in the file and was left out") }
+            continue
+        }
+        for g in s.owned(o, .Mesh) {
+            let rec = s.objs[g.to_u64()].rec
+            let (a, b) = s.under(o)
+            let (c, d) = s.under(g)
+            u.spend(1000 + (b - a) * 2 + (d - c) * 2)?
+            let mats = [u.paint.lookup(k) ?? 0 for k in s.owned(o, .Material)]
+            let points = s.t.child(rec, "Vertices")
+            let count = if points == 0 { 0u64 } else if s.t.first(points) is .Some(v) && v is .List { n, .. } { n / 3 } else { s.t.recs[points.to_u64()].count / 3 }
+            let skin = u.skin(s, g, at.to_u32(), count)?
+            let offset = s.offset(o)
+            let into = s.axes.whole().mul(if skin is .Some(k) { k.bind.mul(offset) } else { offset })
+            let (from, to) = (u.m.meshes.len(), u.m.meshes.len())
+            let same = skin is .None && (if shown.get_view(g) is .Some(q) { q.0.like(into) && q.1 == mats } else { false })
+            if same { if shown.get_view(g) is .Some(q) {
+                from = q.2
+                to = q.3
+            } } else {
+                let k = Making { into, mats: mats.clone(), place: [u.lay[q.to_u64()].0 for q in mats] }
+                for q in mats { if k.uv.is_empty() { k.uv = u.lay[q.to_u64()].1.clone() } }
+                if skin is .Some(q) {
+                    k.joints = q.joints.clone()
+                    k.weights = q.weights.clone()
+                }
+                let name = s.name(g)
+                if name.is_empty() || s.old { name = s.name(o) }
+                u.spend(mats.len() * 4 + count * 4)?
+                let made = s.build(rec, name, k, mut u.m, mut u.r, mut u.work)?
+                u.shapes(s, g, at.to_u32(), made, into)?
+                to = u.m.meshes.len()
+                shown.insert(g, (into, mats.clone(), from, to))
+            }
+            for i in from..to {
+                let of = if skin is .Some(k) { k.frame.to_i32() } else { -1 }
+                if first {
+                    u.m.nodes[at].mesh = i.to_i32()
+                    u.m.nodes[at].skin = of
+                    first = false
+                    continue
+                }
+                u.r.charge(256 + u.m.nodes[at].name.len())?
+                u.extra.push(geo.Node { name: "${u.m.nodes[at].name} part ${i - from + 1}", parent: at.to_i32(), local: math.Transform.IDENTITY, mesh: i.to_i32(), skin: of })
+            }
+        }
+    }
+}
+
+/// Says so when the size of a figure cannot be meant.
+fn Building.weigh(mut u: Building, s: Scene) {
+    if u.m.skeletons.len() == 0 || u.o.unit > 0.0 { return }
+    let (lo, hi) = (std.f32.INFINITY, -std.f32.INFINITY)
+    for g in u.m.meshes { if g.joints.len() > 0 {
+        let b = g.bounds()
+        lo = std.f32.min(lo, b.min.y)
+        hi = std.f32.max(hi, b.max.y)
+    } }
+    let tall = hi - lo
+    if tall > 0.0 && (tall < 0.05 || tall > 60.0) { u.r.warn("the figure is $tall m tall by the unit the file names (${s.axes.unit} m); if that is wrong, set Options.unit, such as ${if tall < 0.05 { "1.0" } else { "0.01" }}") }
+}
+fn Building.colour(u: Building, s: Scene, v: V) -> math.Vec3 { math.Vec3.new(std.f64.clamp(v.x, 0.0, 1.0e6).to_f32(), std.f64.clamp(v.y, 0.0, 1.0e6).to_f32(), std.f64.clamp(v.z, 0.0, 1.0e6).to_f32()) }
+/// Lights and cameras, as data: a light shines along -y of its node, a camera looks along +x.
+fn Building.lights(u: Building, s: Scene) -> (Vec<gltf.Light>, Vec<gltf.Camera>) {
+    let (lights, cameras): (Vec<gltf.Light>, Vec<gltf.Camera>) = ([], [])
+    for i in 0..u.obj.len() {
+        let sort = s.sort(u.obj[i])
+        if sort != "Light" && sort != "Camera" { continue }
+        // Newer files keep the numbers beside the node, older ones in it.
+        let a = s.owned(u.obj[i], .Attribute).get_cloned(0) ?? u.obj[i]
+        let w = u.world[i]
+        let pos = s.axes.point(w.t).small()
+        if sort == "Light" {
+            let kind = s.num(a, "LightType", 0.0)
+            let half = std.f64.PI / 360.0
+            let cone = std.f64.clamp(s.num(a, "OuterAngle", s.num(a, "Cone angle", 45.0)), 0.0, 179.0) * half
+            lights.push(gltf.Light {
+                name: u.m.nodes[i].name.clone(), node: i.to_u32(), kind: if kind == 1.0 { .Sun } else if kind == 2.0 { .Spot } else if kind == 3.0 { .Area } else { .Point }, pos
+                dir: s.axes.dir(w.y.scale(-1.0).unit()).small(), color: u.colour(s, s.vec(a, "Color", ONE)), power: (s.num(a, "Intensity", 100.0) * 0.01).to_f32(), cone: cone.to_f32()
+            })
+            continue
+        }
+        let (tall, focal) = (s.num(a, "FilmHeight", 0.816) * 25.4, s.num(a, "FocalLength", 0.0))
+        let fov = s.num(a, "FieldOfViewY", 0.0) * std.f64.PI / 180.0
+        if !(fov > 0.0) { fov = if focal > 0.01 && tall > 0.0 { 2.0 * std.f64.atan(tall * 0.5 / focal) } else { s.num(a, "FieldOfView", 40.0) * std.f64.PI / 180.0 } }
+        cameras.push(gltf.Camera { name: u.m.nodes[i].name.clone(), node: i.to_u32(), pos, dir: s.axes.dir(w.x.unit()).small(), up: s.axes.dir(w.y.unit()).small(), fov: std.f64.clamp(fov, 0.01, 3.1).to_f32(), near: (s.num(a, "NearPlane", 10.0) * s.axes.unit).to_f32(), far: (s.num(a, "FarPlane", 100000.0) * s.axes.unit).to_f32() })
+    }
+    (lights, cameras)
+}

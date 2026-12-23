@@ -42,9 +42,9 @@ export const preflight = ({ session, target, complaints, shotFile }) => ({
       })
       await part('assets', async () => {
         const lost = want.files.filter(f => !existsSync(join(dir, f))); for (const f of lost) say('FAIL', 'assets', `${f} is named in a scene but is not in ${rel(dir)}`)
-        const recipes = want.files.filter(f => f.endsWith('.txt') && !lost.includes(f)).map(f => join(dir, f)), models = walk(dir).filter(f => /\.(glb|gltf)$/.test(f))
+        const recipes = want.files.filter(f => f.endsWith('.txt') && !lost.includes(f)).map(f => join(dir, f)), models = walk(dir).filter(f => /\.(glb|gltf|fbx)$/i.test(f))
         if (recipes.length) { const r = await program(ctx, 'model_demo', ['check', ...recipes]), notes = r.text.split('\n').filter(l => /^!|^== /.test(l)).join('\n').split('== ').filter(t => t.includes('\n!')); say(r.sig ? 'FAIL' : notes.length ? 'WARN' : 'PASS', 'assets', notes.length ? notes.join('\n') : `${recipes.length} model recipes are sound`) }
-        if (models.length) { const r = await program(ctx, 'assets_tool', ['check', ...models]); say(r.code ? 'FAIL' : 'PASS', 'assets', r.code ? r.text : `${models.length} glTF files are correct`) }
+        if (models.length) { const r = await program(ctx, 'assets_tool', ['check', ...models]); say(r.code ? 'FAIL' : 'PASS', 'assets', r.code ? r.text : `${models.length} model files are correct`) }
         if (!lost.length && !recipes.length && !models.length) say('PASS', 'assets', 'nothing to check')
       })
       await part('sounds', async () => {

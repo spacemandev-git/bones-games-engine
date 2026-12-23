@@ -95,6 +95,48 @@ The level is the text at the top of `level.blood`: `#` earth, `=` planks, `c` a 
 and slipping round corners are in it.
 This one does not stand on `kit`: it has no menus and tells the playtester nothing. For those, begin with `tiles`.
 
+## Your own pictures and maps
+
+`games/show_sprites` is a small game, Last Post, whose code holds no picture, no clip and no level: they are files in its `assets`, as a painter saves them. `tools/play.sh show_sprites` opens it.
+
+**1. Look at a file**, before you write any code for it:
+```sh
+tools/bones sprite show games/show_sprites/assets/hero.aseprite --out build/hero.png
+```
+```
+games/show_sprites/assets/hero.aseprite: 23 pictures of 56 x 56, layers outline, courier, far leg, …
+  clip idle: 6 pictures, 1.02 s, round and round
+  clip run: 8 pictures, 0.60 s, round and round; events: step@3 step@7
+  …
+build/hero.png
+```
+The picture shows every clip, picture by picture, with its events and the point the figure stands on. The clips are the tags of the file; the words in the user data of a cel are events.
+It reads `.png`, `.gif`, `.webp`, `.jpg`, `.aseprite`, packed sheets as `.json` or `.atlas`, and maps from Tiled as `.tmx` or `.tmj`.
+A plain sheet needs its size, `--with "32x32"`, or a name such as `hero_32x32.png`; else it is guessed from its empty rows, and you are told.
+
+**2. Say what the tiles are**, in Tiled, with custom properties on a tile or a whole layer: `solid`, `plank` (carries from above only), `light` (how far a lamp reaches, in pixels). Objects are found by name or class.
+```sh
+tools/bones sprite check games/show_sprites/assets/village.tmx
+```
+```
+games/show_sprites/assets/village.tmx: 120 x 17 cells of 16.0 x 16.0, 1920.0 x 272.0 pixels
+  layer 0 sky: a picture, moves by 0.0
+  …
+  rules: 506 solid cells, 39 planks, 0 where nobody walks; 26 lights
+  objects: oak (oak), birch (birch), …, start (start), door (goal), fox (fox), …
+```
+
+**3. Play it.** [A hero and a level from your own files](../RECIPES.md#a-hero-and-a-level-from-your-own-files) is the whole code, 25 lines: load both, walk, change the clip, draw. In a game made with `tools/bones new`, put the files into its `assets`
+and add `Dep { name: "art", allow_ffi: true }` to `package.blood`. Or begin with a copy of the whole game, and change its files one after the other:
+```sh
+cp -r games/show_sprites games/my_post
+mv games/my_post/show_sprites.blood games/my_post/my_post.blood
+perl -pi -e 's/show_sprites(?!_art)/my_post/g' games/my_post/*.blood
+tools/bones check
+```
+
+**4. Leave the game running and save.** Pictures and maps change in the open window a moment after you save them. A file that is broken or half written keeps the last good one, and the log says what is wrong with it.
+
 ## Flat play in a 3D world
 
 Three more kinds are played like 2D games, but their world is modelled in 3D, with the engine's light and sky. They are changed as [Games in 3D](games-in-3d.md) says: a scene file, not a text of tiles.
@@ -117,10 +159,11 @@ Three more kinds are played like 2D games, but their world is modelled in 3D, wi
 | sounds and music from words | `tools/bones guide sounds` | [mixer](../../engine/mixer/README.md) |
 | two players over the network | `net`: rules without clocks and chance, as in `Run`, are what it needs | [Worlds for many](worlds-for-many.md) |
 | a hero, a beast or a crowd with bones: smooth walks, clothes that change, a tail that swings | `puppet`: `tools/bones puppet show knight walk` paints one | [puppet](../../engine/puppet/README.md), [the language](../../skills/bones/references/figures.md) |
+| your own pictures, `.aseprite` files, Tiled maps | `art.Shelf`; [above](#your-own-pictures-and-maps) | [art](../../engine/art/README.md) |
 
 ## Speed and limits
 
 - 20,152 sprites at 1920 × 1080 take 0.67 ms of the processor and 0.33 ms of the graphics card (M4, the least of 300 pictures, other builds running). All sprites are one draw.
-- One sheet of 2,048 × 2,048 pixels for all pictures, 255 kinds of tile, 256 lights on the screen.
+- Up to eight sheets of 2,048 × 2,048 pixels, filled by themselves, 255 kinds of tile, 256 lights on the screen.
 - No slopes. Only tiles throw shadows, and walls that change in every picture are too slow.
 - Sprites are placed in code: there is no scene file for them, and `tools/bones scene` does not see them.

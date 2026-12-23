@@ -15,22 +15,49 @@ wgpu-native 29.0.1.1 never names `CopyDst` in what a surface can do, though it w
 
 ## Browsers without WebGPU
 `host.js` then fetches `webgl.js`, a device shaped like WebGPU's over WebGL2, and `wgsl.wasm`, which turns the shaders into its language
-([wgsl](../wgsl/README.md)). Experimental. Nobody else loads them: 27 KB and 0.48 MB, together 195 KB with gzip. `?gpu=webgl2` in the address takes this way anywhere.
+([wgsl](../wgsl/README.md)). Experimental. Nobody else loads them: 37 KB and 0.52 MB, together 211 KB with gzip. `?gpu=webgl2` in the address takes this way anywhere.
 **Never make shaders from text that came from a player, a graft or a room.**
 
 | | |
 | --- | --- |
-| Works, and looks the same: at most 1 step of 255 apart in the pictures compared | `sprite`, `ui`, and what a `kit` game draws without a 3D scene: `sprite_demo`, `start_tiles`, every widget of `ui_demo` |
-| Does not | `gfx` and all that builds on it: compute shaders and buffers or textures that shaders write do not exist there |
-| Tried in | Chromium 1248 on Linux, x86-64, NVIDIA, with keys, fingers and sound; Chromium 148 and the WebKit of Safari 27.3 on macOS, Apple GPU, the latter with keys, made-up fingers and sound; Safari in the simulator of iOS 27.2, without sound. **Not yet in Firefox or on a real phone** |
+| Works, and looks the same: at most 1 step of 255 apart in the pictures compared | `sprite`, `ui`, `puppet`, and what a `kit` game draws without a 3D scene: `sprite_demo`, `puppet_demo`, `start_tiles`, every widget of `ui_demo` |
+| Works, and looks nearly the same: 0.4 to 2 steps of 255 apart on average, from the list below | `gfx`, `sky`, `cast`, and still or gently moving `water`: `start_third`, `start_click`, `start_top`, `start_first`, `start_side`, `start_coop`, `start_split`; `start_world` too, which leaves out its meadow there |
+| Says that it needs WebGPU, while it loads | forests and grass (`foliage`), clusters of triangles (`vgeo`), `fluid`: `start_race`, `start_boat`, `start_flight` |
+| Tried in | Chromium 1248 on Linux, x86-64, NVIDIA, with keys, fingers and sound; Chromium 148 and the WebKit of Safari 27.3 on macOS, Apple GPU, the latter with keys, made-up fingers and sound; Safari in the simulator of iOS 27.2, without sound. In 3D: all eight starters above in Chromium, all but `start_coop` and `start_split` in both Safaris, `start_world` there before it had its meadow. **Not yet in Firefox or on a real phone** |
 
-- `caps().compute` is false there. A game that can do without its 3D scene asks for it, as `ui_demo` does.
-- Asking for compute work is no fault: what it would have written counts as owed. The first draw that reads such a thing, or whose shader cannot be translated,
-  ends the game with a sentence for the player, "This game needs WebGPU, …", and names shader, line and reason on the console. It never shows a black picture instead.
-- Pipelines are translated when first drawn with, a few milliseconds each. Four samples a pixel become one. Compressed textures, one layer of an array as a
-  texture, storage buffers bound from their middle and GPU times are missing.
+- **Left out in 3D**: grass, particles from the GPU (fire, smoke, dust, sparks; their lights stay), light that bounces (`Gi`), soft edges of the four samples in very bright places, some
+  steps of fog and clouds. Lamps, shadows, clouds, fog, exposure and bloom are there.
+- `caps().compute` is false there. A game that can do without a thing that needs it asks for it, as `ui_demo` and `start_world` do, and does not make that thing.
+- The memory of the page may climb to 1.5 GB in the first seconds of `start_world`: much for a phone.
+- Only those compute shaders run in which each invocation writes one texel, the one with its own number: they are drawn. The others count as **owed**, below.
+  `gfx` and `sky` have a second text for each of theirs that does more (`twins.blood`). `const WEBGL2` in a shader with `gfx.PRELUDE` is true there.
+- Asking for other compute work is no fault: what it would have written counts as owed. The first draw that reads such a thing, or whose shader cannot be translated,
+  ends the game with a sentence for the player, "This game needs WebGPU, …", and names shader, line and reason on the console. A buffer with `BUF_STORAGE` and
+  `BUF_INDIRECT` ends it when it is made, before the first picture. It never shows a black picture instead.
+- Shaders are translated when their pipeline is made, a few milliseconds each. Compressed textures, storage buffers bound from their middle and GPU times are missing.
 - A browser that has `navigator.gpu` but no adapter is asked ten times, 2.3 seconds in all; the two files are fetched after the second refusal.
-- `node tools/test/webgl.mjs GAME` compares one frame of a build both ways; `tools/test-web-host.mjs "without WebGPU"` tests the way itself.
+- `node tools/test/webgl.mjs GAME` compares the same frame of a build both ways: slowly at first, so that both build the world in the same frame of the game, or waves and
+  clouds would be moments apart. `tools/test-web-host.mjs "without WebGPU"` tests the way itself, and
+  `tools/test.sh webgl` starts every starter this way: a new one has to run, or to say that it needs WebGPU.
+
+Speed at 1920x1080: medians of three runs, both ways in turn, in Chromium on Linux, x86-64, 24 cores, NVIDIA. **The machine was busy with other work** (load 25 to 55),
+so compare the two ways, not these numbers with another machine's.
+
+| | WebGPU: frames per second | WebGL2 | WebGPU: seconds until the world stands | WebGL2 |
+| --- | --- | --- | --- | --- |
+| `start_third` | 60 | 49 (41 to 59) | 4.0 | 3.6 |
+| `start_click` | 60 | 57 (39 to 60) | 5.1 | 3.8 |
+| `start_top` | 60 | 60 | 4.9 | 2.9 |
+| `start_first` | 60 | 59 (54 to 60) | 3.5 | 3.5 |
+| `start_side` | 60 | 59 (56 to 60) | 4.3 | 5.0 |
+| `start_world` | 60 (37 to 60) | 59 (55 to 59) | 3.4 | 3.9 |
+
+- Measured before `start_world` had its meadow. Frames were counted behind the title, once the world stood. The screen allows 60, so a WebGPU game may have more to spare than the table shows.
+- Single starts took 2 to 10 seconds in both ways, without the download and with shaders that the driver knew: too far apart to call one of them faster. The first start
+  ever compiles them all: 33 seconds once in `start_coop` over WebGL2, 39 once in `start_side` over WebGPU, on that machine under more load (70 to 80).
+
+## Gamepads
+`Plat.gamepad(i, …)` gives six axes and fifteen buttons of pad 0 to 7, in the same order for every make. `pad_info` tells name, maker, family and what the pad can, `pad_raw` its numbers as the device sends them, `pad_map` lays a map over those, `pad_motion` reads its sensors, `pad_rumble` runs four motors, `pad_light` colour and number. `app.Pads` is the comfortable way. A run without a window sees no device unless `BONES_PADS=1`; [docs/CONTROLLERS.md](../../docs/CONTROLLERS.md) says what was tried.
 
 ## Compressed textures
 `Format.BC1` to `BC7`, `ASTC4`, `ASTC6`, `ASTC8`, `ETC2_*` and `EAC_*`, plain and `_SRGB`, are optional: `caps().bc`, `.astc` and `.etc2` say which a card has, and

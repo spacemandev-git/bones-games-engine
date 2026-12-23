@@ -1,0 +1,164 @@
+/// The playable side: keys, thumbs and pad into wishes, a camera that keeps hero and beast in view, bars, words and sounds.
+namespace crag
+
+struct Play {
+    duel: Duel
+    ui: ui.Ui
+    pen: ui.Painter
+    pad: ui.Pad
+    mix: mixer.Mixer
+    ring: mixer.Sound
+    swing: mixer.Sound
+    slam: mixer.Sound
+    hurt: mixer.Sound
+    roar: mixer.Sound
+    step: mixer.Sound
+    want: Wants = Wants {}
+    /// Time not yet played, in seconds.
+    due: f32 = 0.0
+    yaw: f32 = -1.2
+    pitch: f32 = 0.16
+    rested: f32 = 9.0
+    focus: math.Vec3 = math.Vec3 { x: -1.0, y: 1.4, z: -1.0 }
+    stick: (f32, f32)
+    pads: [bool; 3] = [false; 3]
+    shake: f32 = 0.0
+    /// Seconds since the end.
+    over: f32 = 0.0
+    moved: bool = false
+    bot: bool = false
+}
+fn Play.new(mut b: gfx.Batch, move beast: cast.Being, land: Land) -> Play needs { rhi.Host, rhi.Plat } {
+    let m = mixer.Mixer.new()
+    let duel = Duel.new(mut b, app.env("WHO") ?? "fighter", move beast, land)
+    Play {
+        duel, ui: ui.Ui.new(), pen: ui.Painter.new(), pad: ui.Pad.new(), stick: (0.0, 0.0), bot: app.env("BOT") is .Some(_)
+        ring: m.add_recipe(mixer.Sfx.describe("sharp metal sword clang")), swing: m.add_recipe(mixer.Sfx.describe("short fast whoosh"))
+        slam: m.add_recipe(mixer.Sfx.describe("huge deep rock impact")), hurt: m.add_recipe(mixer.Sfx.describe("dull heavy body thud"))
+        roar: m.add_recipe(mixer.Sfx.describe("deep monster roar")), step: m.add_recipe(mixer.Sfx.footstep(geo.ROCK, 0.5, 3)), mix: m
+    }
+}
+fn dead(x: f32) -> f32 { if x.abs() > 0.15 { x } else { 0.0 } }
+/// Keys, pad and thumbs. Blows wait here until the next tick takes them.
+fn Play.read(mut p: Play, a: app.App) needs { rhi.Plat } {
+    p.pad.read()
+    let i = a.input
+    let x = (i.axis(app.KEY_A, app.KEY_D) + i.axis(app.KEY_LEFT, app.KEY_RIGHT) + dead(p.pad.lx) + p.stick.0).clamp(-1.0, 1.0)
+    let y = (i.axis(app.KEY_S, app.KEY_W) + i.axis(app.KEY_DOWN, app.KEY_UP) - dead(p.pad.ly) - p.stick.1).clamp(-1.0, 1.0)
+    let (s, c) = (p.yaw.sin(), p.yaw.cos())
+    p.want.x = c * x - s * y
+    p.want.z = -s * x - c * y
+    p.want.run = i.held(app.KEY_LSHIFT) || p.pad.rt > 0.4 || std.f32.hypot(p.stick.0, p.stick.1) > 0.85
+    p.want.cut = p.want.cut || i.button_pressed[1] || i.hit(app.KEY_F) || p.pad.hit[2] || p.pads[0]
+    p.want.leap = p.want.leap || i.button_pressed[3] || i.hit(app.KEY_E) || p.pad.hit[3] || p.pads[1]
+    p.want.roll = p.want.roll || i.hit(app.KEY_SPACE) || p.pad.hit[0] || p.pads[2]
+    if x != 0.0 || y != 0.0 || p.want.cut || p.want.roll { p.moved = true }
+    let (dx, dy) = (i.mouse_dx * 0.0032 + dead(p.pad.rx) * 2.6 * a.dt, i.mouse_dy * 0.0022 + dead(p.pad.ry) * 1.6 * a.dt)
+    if p.ui.touch {
+        dx = 0.0
+        dy = 0.0
+    }
+    p.rested = if dx.abs() + dy.abs() > 0.002 { 0.0 } else { p.rested + a.dt }
+    p.yaw -= dx
+    p.pitch = (p.pitch + dy).clamp(0.02, 0.8)
+}
+/// Plays the ticks that are due and throws up dust and sparks for what they brought.
+fn Play.run(mut p: Play, dt: f32, land: Land, solid: [(f32, f32, f32)], mut fx: Fx) needs { rhi.Plat } {
+    p.due = std.f32.min(p.due + dt, 0.1)
+    while p.due >= 1.0 / 60.0 - 0.0005 {
+        p.due -= 1.0 / 60.0
+        if p.bot { p.want = p.duel.bot() }
+        let ended = p.duel.hearts == 0 || p.duel.mode == .Fallen
+        p.over = if ended { p.over + 1.0 / 60.0 } else { 0.0 }
+        if p.over > 2.2 && (p.want.cut || p.want.roll) && !p.bot {
+            p.duel.start(land)
+            p.over = 0.0
+            p.want = Wants {}
+        }
+        p.duel.tick(p.want, land, solid)
+        p.want.cut = false
+        p.want.leap = false
+        p.want.roll = false
+        p.shake *= 0.90
+        for n in p.duel.news {
+            match n {
+                .Step => { let _ = p.mix.play(p.step, mixer.Play { gain: 0.25 }) }
+                .Swing => { let _ = p.mix.play(p.swing, mixer.Play { gain: 0.4 }) }
+                .Struck => {
+                    fx.sparks(p.duel.struck, v3(0.0, 0.8, 0.0), 46, 8.0)
+                    p.shake = 0.5
+                    let _ = p.mix.play(p.ring, mixer.Play { gain: 0.7 })
+                }
+                .Slammed => {
+                    let at = land.at(p.duel.mark.x, p.duel.mark.z)
+                    fx.puff(at, 40, 4.6, 0.22, math.Vec3.ZERO)
+                    fx.puff(at, 18, 2.2, 0.26, v3(0.0, 1.5, 0.0))
+                    fx.stones(at, 26, 3.2, 0.12)
+                    p.shake = 1.0
+                    let _ = p.mix.play(p.slam, mixer.Play {})
+                }
+                .Hurt => {
+                    p.shake = 0.8
+                    let _ = p.mix.play(p.hurt, mixer.Play {})
+                }
+                .Roared => { let _ = p.mix.play(p.roar, mixer.Play { gain: 0.8 }) }
+                .Won => {
+                    fx.puff(p.duel.beast.walk.at, 40, 3.6, 0.24, math.Vec3.ZERO)
+                    app.log("won after ${p.duel.clock} s with ${p.duel.hearts} hearts")
+                }
+                .Lost => app.log("lost after ${p.duel.clock} s, the beast has ${p.duel.hide} of ${HIDES} left")
+            }
+        }
+        fx.tick(1.0 / 60.0, land)
+    }
+}
+/// Behind the hero, turned so that the beast stays in view when nobody turns it.
+fn Play.camera(mut p: Play, dt: f32, land: Land) -> gfx.Camera {
+    let hero = p.duel.hero[0].actor.walker.at
+    let ease = 1.0 - (-dt * 7.0).exp()
+    let (dx, dz) = (p.duel.beast.walk.at.x - hero.x, p.duel.beast.walk.at.z - hero.z)
+    if p.rested > 0.9 {
+        // A little to one side, so that the hero does not cover the beast.
+        let off = std.f32.atan2(-dx, -dz) + 0.38 - p.yaw
+        p.yaw += std.f32.atan2(off.sin(), off.cos()) * (1.0 - (-dt * 1.6).exp())
+        p.pitch += (0.15 - p.pitch) * (1.0 - (-dt * 1.0).exp())
+    }
+    p.focus = p.focus.lerp(hero.add(v3(dx * 0.22, 1.35, dz * 0.22)), ease)
+    let far = 4.9f32
+    let eye = p.focus.add(v3(p.yaw.sin() * p.pitch.cos() * far, p.pitch.sin() * far, p.yaw.cos() * p.pitch.cos() * far))
+    eye.y = std.f32.max(eye.y, land.height(eye.x, eye.z) + 0.4)
+    gfx.Camera { eye, target: p.focus.add(v3(0.0, 0.25, 0.0)), fov: 0.96 }
+}
+fn Play.hud(mut p: Play, a: app.App, mut c: rhi.Cmd) needs { rhi.Host, rhi.Plat } {
+    let u = p.ui
+    let d = p.duel
+    u.begin(a.input, p.pad, a.w, a.h, a.dt)
+    u.open("you", ui.Area { anchor: .TopLeft, dx: 24.0, dy: 22.0, gap: 8.0 })
+    u.bar("hearts", d.hearts.to_f32() / HEARTS.to_f32(), .Heart, .Danger, "You", 220.0)
+    u.close()
+    u.open("it", ui.Area { anchor: .Top, dy: 22.0, gap: 8.0 })
+    u.bar("hide", d.hide.to_f32() / HIDES.to_f32(), .Shield, .Warn, "The thornback", 420.0)
+    u.close()
+    let ended = p.over > 1.4
+    if ended {
+        u.open("end", ui.Area { anchor: .Center, dy: -90.0, gap: 8.0, align: .Some(.Center) })
+        u.scene_text(if d.hearts == 0 { "The ring keeps its beast" } else { "The ring is quiet again" }, 44.0)
+        u.scene_text(if u.touch { "Touch the sword to try again" } else { "Space or a click: once more" }, 20.0)
+        u.close()
+    } else if !p.moved || d.clock < 8.0 {
+        u.open("help", ui.Area { anchor: .Bottom, dy: 30.0, gap: 18.0, dir: .Row })
+        if u.touch { u.scene_text("Left thumb walks. Roll aside when the tail goes up.", 19.0) } else {
+            u.prompt("W A S D", "walk")
+            u.prompt("Shift", "run")
+            u.prompt("Click", "strike")
+            u.prompt("E", "leap")
+            u.prompt("Space", "roll")
+        }
+        u.close()
+    }
+    p.stick = u.stick("walk", .BottomLeft, 40.0, 40.0, 190.0)
+    p.pads = [u.touch_button("strike", .Sword, .BottomRight, 40.0, 130.0, 96.0), u.touch_button("leap", .Bolt, .BottomRight, 150.0, 60.0, 80.0), u.touch_button("roll", .Shield, .BottomRight, 40.0, 30.0, 80.0)]
+    u.finish()
+    p.ui = u
+    p.pen.draw(mut p.ui.canvas, mut c, .None)
+}

@@ -12,13 +12,13 @@ pub struct Hero {
     pub hidden: bool = false
     pub look: Actor
     walker: anim.Walker = anim.Walker {}
-    fall: anim.Anim
+    /// Jumps and falls, and which way it is seen to look: `yaw` may turn as fast as a button, a person takes a moment.
+    leap: anim.Leap = anim.Leap {}
+    face: anim.Facing = anim.Facing {}
     was: math.Vec3
-    /// Facing after the last tick and the one before.
-    turned: math.Vec2 = math.Vec2 { x: 0.0, y: 0.0 }
-    /// 0 on the ground, 1 fully in the falling pose, and seconds in the air.
-    lift: f32 = 0.0
-    air: f32 = 0.0
+    /// How it was drawn a tick ago: metres below the body, radians.
+    sag: f32 = 0.0
+    looked: f32 = 0.0
     acts: Vec<Act> = []
     act: u64 = 0
     /// Seconds since the last gesture began.
@@ -164,9 +164,8 @@ pub fn Hero.cast(mut k: Kit, mut w: phys.World, name: str, looks: cast.Options, 
     Hero.of(mut w, who, tall, pos, yaw)
 }
 fn Hero.of(mut w: phys.World, move look: Actor, height: f32, pos: math.Vec3, yaw: f32) -> Hero {
-    let fall = anim.clip(look.rig, "fall") catch { anim.Bad { .. } => anim.bake_stride(look.rig, "fall", anim.Move { forward: 0.0 }) }
     let body = w.character(phys.CharacterDesc { pos, height, radius: height * 0.19 })
-    let h = Hero { body, yaw, look, fall, was: pos, turned: math.Vec2.new(yaw, yaw) }
+    let h = Hero { body, yaw, look, was: pos, face: anim.Facing { yaw }, looked: yaw }
     // Stands at ease before the first tick, behind a title menu for instance.
     h.walker.tick(h.look.rig, anim.Move { forward: 0.0 }, TICK, mut h.look.pose, mut h.look.world, { _, _ => pos.y })
     h.look.settle(pos, yaw)
@@ -178,12 +177,15 @@ pub fn Hero.place(mut h: Hero, mut w: phys.World, pos: math.Vec3, yaw: f32) {
     h.yaw = yaw
     h.was = pos
     h.walker = anim.Walker { at: pos, yaw }
+    h.leap = anim.Leap {}
+    h.face = anim.Facing { yaw }
+    h.looked = yaw
+    h.sag = 0.0
     // It stands there at once, also behind a title that comes before the first tick.
     h.walker.tick(h.look.rig, anim.Move { forward: 0.0 }, TICK, mut h.look.pose, mut h.look.world, { _, _ => pos.y })
     h.act = h.acts.len()
     h.look.settle(pos, yaw)
     h.look.anew()
-    h.turned = math.Vec2.new(yaw, yaw)
     h.since = 1000.0
 }
 /// Puts it where the scene's `spawn who=...` is.
@@ -194,37 +196,46 @@ pub fn Hero.spawn(mut h: Hero, mut l: Level, who: str) {
 /// One tick: `go` is where to in the world, no longer than 1. `turn` turns it to face where it goes. Call before `World.step`.
 pub fn Hero.step(mut h: Hero, mut w: phys.World, go: math.Vec3, fast: bool, jump: bool, turn: bool) {
     h.was = h.body.pos
+    h.sag = h.leap.lag
+    h.looked = h.face.yaw
     let speed = if fast { h.run } else { h.walk }
     let before = h.body.pos
-    h.body.step(mut w, phys.Walk { go: go.scale(speed), jump })
-    let old = h.yaw
+    let stood = h.body.grounded
+    let carried = h.carried()
+    h.body.step(mut w, phys.Walk { go: go.scale(speed).add(carried), jump })
     h.yaw += h.body.turned
+    h.face.yaw += h.body.turned
     if turn && go.length() > 0.05 { h.yaw += seq.wrap(seq.yaw_of(go) - h.yaw).clamp(-14.0 * TICK, 14.0 * TICK) }
     // Legs follow what the body really did, so nobody runs on the spot at a wall.
     let v = h.body.pos.sub(before).scale(1.0 / TICK)
-    let (f, r) = (seq.heading(h.yaw, 0.0), math.Vec3.new(h.yaw.cos(), 0.0, -(h.yaw.sin())))
-    let feet = h.body.pos
-    let legs = anim.Move { forward: v.dot(f).clamp(-4.0, 9.0), right: v.dot(r).clamp(-4.0, 4.0), turn: (seq.wrap(h.yaw - old) / TICK).clamp(-6.0, 6.0) }
-    h.walker.at = math.Vec3.new(before.x, feet.y, before.z)
-    h.walker.yaw = old
-    h.walker.grip = 30.0
-    let me = h.body.body
+    // Where a move takes the body, its own feet step; the legs below it stand ready at the new place.
+    if carried.length_sq() > 0.0 {
+        v = v.sub(carried)
+        h.walker.feet = anim.Feet {}
+    }
+    h.face.follow(h.yaw, std.f32.hypot(v.x, v.z), TICK)
     let grounded = h.body.grounded
+    // A jump is told from a fall by its speed, also when it comes just after a ledge.
+    let up = h.body.vel.y
+    let jumped = !grounded && (stood || h.leap.falling()) && up > 0.6 * (2.0 * h.body.d.jump_height * h.body.d.gravity * w.gravity.length()).sqrt()
+    h.leap.step(mut h.walker, h.body.pos.y, up, grounded, jumped, h.body.landed, TICK)
+    let (f, r) = (seq.heading(h.face.yaw, 0.0), math.Vec3.new(h.face.yaw.cos(), 0.0, -(h.face.yaw.sin())))
+    let feet = h.shown(1.0)
+    let legs = anim.Move { forward: v.dot(f).clamp(-4.0, 9.0), right: v.dot(r).clamp(-4.0, 4.0), turn: h.face.spin.clamp(-6.0, 6.0) }
+    h.walker.at = math.Vec3.new(before.x, feet.y, before.z)
+    h.walker.yaw = h.looked
+    h.walker.grip = 30.0
+    // `Facing` leads the head.
+    h.walker.heed = 0.0
+    let me = h.body.body
     h.walker.tick(h.look.rig, legs, TICK, mut h.look.pose, mut h.look.world, { x, z =>
         // The ground under each foot; stairs and slopes, not walls or drops.
         if grounded { match w.ray(math.Vec3.new(x, feet.y + 0.4, z), math.Vec3.NEG_Y, 0.8, phys.Filter { skip: me }) { .Some(q) => q.pos.y, .None => feet.y } } else { feet.y }
     })
-    h.air = if grounded { 0.0 } else { h.air + TICK }
-    h.lift = if h.air > 0.08 { (h.lift + TICK * 8.0).min(1.0) } else { (h.lift - TICK * 7.0).max(0.0) }
-    if h.lift > 0.0 {
-        let up: Vec<anim.Xf> = h.look.pose.clone()
-        h.fall.sample(h.air, mut up)
-        anim.blend(mut h.look.pose, up, h.lift)
-        anim.to_world(h.look.rig, h.look.pose, mut h.look.world)
-    }
+    h.face.pose(h.look.rig, mut h.look.pose, mut h.look.world)
+    h.leap.pose(h.look.rig, mut h.look.pose, mut h.look.world)
     h.gesture()
-    h.look.settle(h.body.pos, h.yaw)
-    h.turned = math.Vec2.new(h.turned.y, h.yaw)
+    h.look.settle(feet, h.face.yaw)
 }
 /// A stroke of a sword from right to left, for `Hero.learn`.
 pub const SLASH: str = """
@@ -260,12 +271,20 @@ pub fn Hero.act(mut h: Hero, name: str) { for i in 0..h.acts.len() { if h.acts[i
 pub fn Hero.acting(h: Hero) -> f32 { h.since }
 /// What it is doing now, or "" when it is free.
 pub fn Hero.doing(h: Hero) -> str { if h.act < h.acts.len() && (h.acts[h.act].hold || h.since < h.acts[h.act].clip.duration) { h.acts[h.act].name.clone() } else { "" } }
+/// Metres per second by which the move it is doing takes the body along: the step back of a hit.
+fn Hero.carried(h: Hero) -> math.Vec3 {
+    if h.act >= h.acts.len() || !h.acts[h.act].whole || h.since >= h.acts[h.act].clip.duration { return math.Vec3.ZERO }
+    let c = h.acts[h.act].clip
+    let m = c.travel((h.since + TICK).min(c.duration)).since(c.travel(h.since))
+    math.Quat.from_rotation_y(h.face.yaw).mul_vec3(math.Vec3.new(m.x, 0.0, m.z).scale(1.0 / TICK))
+}
 /// One tick in place of `step` for somebody who lies still: the move goes on, the body in the physics world does not.
 pub fn Hero.rest(mut h: Hero) {
     h.was = h.body.pos
+    h.sag = h.leap.lag
+    h.looked = h.face.yaw
     h.gesture()
-    h.look.settle(h.body.pos, h.yaw)
-    h.turned = math.Vec2.new(h.turned.y, h.yaw)
+    h.look.settle(h.shown(1.0), h.face.yaw)
 }
 fn Hero.gesture(mut h: Hero) {
     h.since += TICK
@@ -285,10 +304,12 @@ pub fn Hero.grip(h: Hero, alpha: f32) -> math.Mat4 {
 }
 /// Between the last two ticks.
 pub fn Hero.at(h: Hero, alpha: f32) -> math.Vec3 { h.was.lerp(h.body.pos, alpha) }
-/// Its feet and facing between the last two ticks: the space of `look.joint`. Call it after `draw`.
+/// Where the person is drawn: at the start of a jump a little below the body, see `anim.Leap`.
+fn Hero.shown(h: Hero, alpha: f32) -> math.Vec3 { h.at(alpha).add(math.Vec3.new(0.0, h.sag + (h.leap.lag - h.sag) * alpha, 0.0)) }
+/// Its feet and facing as drawn between the last two ticks: the space of `look.joint`. Call it after `draw`.
 pub fn Hero.stand(h: Hero, alpha: f32) -> math.Mat4 {
-    let yaw = if h.look.ease < 1.0 { h.turned.x + seq.wrap(h.yaw - h.turned.x) * h.look.ease } else { h.yaw }
-    math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(yaw), h.at(alpha))
+    let yaw = if h.look.ease < 1.0 { h.looked + seq.wrap(h.face.yaw - h.looked) * h.look.ease } else { h.face.yaw }
+    math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(yaw), h.shown(alpha))
 }
 pub fn Hero.draw(mut h: Hero, mut k: Kit) {
     if h.hidden { return }

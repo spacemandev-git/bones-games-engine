@@ -153,7 +153,7 @@ fn Fonts.cast(mut f: Fonts, u: lines.Tables, signs: [Written], cps: [u32], begin
         let own: Vec<u32> = []
         for i in r.from..r.to { if (u.script(cps[i]) != lines.COMMON) && own.len() < 400 && !own.contains(cps[i]) { own.push(cps[i]) } }
         let first = std.num.min(s.font, f.faces.len().to_u32() - 1)
-        let home: Option<u32> = if own.len() == 0 { .Some(first) } else { f.face_for(u, first, key, own) }
+        let home: Option<u32> = if own.len() == 0 { .Some(first) } else { f.face_for(u, first, key, lang, own) }
         let western = r.script == lines.LATIN || key == "Cyrl" || key == "Grek"
         let i = r.from
         while i < r.to {
@@ -166,9 +166,9 @@ fn Fonts.cast(mut f: Fonts, u: lines.Tables, signs: [Written], cps: [u32], begin
             let picture = u.is_picture(c) && (u.is_emoji(c) && !has(part, 0xfe0e) || has(part, 0xfe0f)) || c >= 0x1f1e6 && c <= 0x1f1ff
             let pick: Option<u32> = .None
             // Signs of gamepads are glyphs of every face but of no file, so shaping would not find them.
-            if padded(c) { pick = .Some(ask) } else if picture { pick = f.face_for(u, ask, "pict", [c]) } else {
+            if padded(c) { pick = .Some(ask) } else if picture { pick = f.face_for(u, ask, "pict", lang, [c]) } else {
                 if home is .Some(h) { if h == first && f.holds(u, ask, part) { pick = .Some(ask) } else if h != WAITING && !(common && c < 0x250 && !western && f.holds(u, ask, part)) && f.holds(u, h, part) { pick = .Some(h) } }
-                if pick.is_none() { pick = f.face_for(u, ask, key, part) }
+                if pick.is_none() { pick = f.face_for(u, ask, key, lang, part) }
             }
             let k = INKED
             if pick is .Some(p) { k = p } else if f.chain.ink_off {
@@ -206,6 +206,16 @@ fn Fonts.joined_picture(mut f: Fonts, k: u32, clean: str, from: u64, to: u64) ->
     }
     if one < f.faces[k.to_u64()].glyphs { one } else { 0 }
 }
+/// What the browser is asked to draw for a piece of text that runs from right to left. It sees the piece alone and takes it for one
+/// from left to right: a bracket is given to it turned round, and a word with signs is told its direction (U+202E).
+fn leftward_piece(u: lines.Tables, cps: [u32], piece: str) -> str {
+    let out: str = ""
+    if cps.len() == 1 { push_char(mut out, u.mirror(cps[0])) } else {
+        for c in cps { if u.script(c) == lines.COMMON { out = "\u{202e}" } }
+        out.push(piece)
+    }
+    out
+}
 /// Turns one span into glyphs from left to right.
 fn Fonts.shape(mut f: Fonts, u: lines.Tables, clean: str, at: [u64], cps: [u32], begins: [bool], p: Span, size: f32, lang: str, mut out: Vec<Bit>, mut waits: bool) {
     let k = p.who & 0xffff
@@ -223,12 +233,15 @@ fn Fonts.shape(mut f: Fonts, u: lines.Tables, clean: str, at: [u64], cps: [u32],
         if p.rtl { parts.reverse() }
         for q in parts {
             if k == WAITING { out.push(Bit { glyph: 0, sign: q.0, advance: if u.is_wide(cps[q.0]) { 1.0 } else { 0.55 } }) } else if k == INKED {
-                let piece = clean[at[q.0]..at[q.1]].clone()
-                let .Some(n) = f.ink(piece, p.who & THICK != 0, size > 60.0) else {
+                let piece = if p.rtl { leftward_piece(u, cps[q.0..q.1], clean[at[q.0]..at[q.1]]) } else { clean[at[q.0]..at[q.1]].clone() }
+                let .Some(n) = f.ink(piece.clone(), p.who & THICK != 0, size > 60.0) else {
                     waits = true
                     continue
                 }
-                if f.chain.inks[n.to_u64()].state == 0 { waits = true }
+                // A long joined word can be too large for the browser's picture at the size of a title, and still fit at that of a text.
+                if size > 60.0 && f.chain.inks[n.to_u64()].state == 2 { if f.ink(piece, p.who & THICK != 0, false) is .Some(m) { n = m } }
+                // In a full atlas there is nothing to wait for; when it is emptied every text is laid out anew.
+                if f.chain.inks[n.to_u64()].state == 0 && !f.full { waits = true }
                 out.push(Bit { glyph: n, sign: q.0, advance: f.chain.inks[n.to_u64()].advance })
             } else {
                 let g = if q.1 - q.0 > 1 { f.joined_picture(k, clean, at[q.0], at[q.1]) } else { 0 }

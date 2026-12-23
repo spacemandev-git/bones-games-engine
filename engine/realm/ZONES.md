@@ -30,6 +30,8 @@ The player's side is a `Journey` in place of a `Visit`: `pump`, `steps`, `drive`
 
 **When a zone dies** its players stand still until it runs again, and are then where they were up to two seconds before; the others play on, and the border to it is closed. Nobody is lost or doubled, also when it dies in the middle of a crossing.
 **When a server's machine stalls** for a moment, other players freeze and then jump ahead by the distance they walked meanwhile. Your own figure stays where you moved it, unless the stall lasts about a second or more.
+**All zones of a world must run the same build.** What they say to each other has a version (3 at present), and the roads between zones of different versions stay closed. To update, stop all, then start all.
+**Keep the `--stats` file on the same disk as the data.** The thread that saves the world writes it too: a stats file that never answers also holds up saving and a clean shutdown.
 **Copies: stop all zones, then copy all.** A zone that starts on an older copy than the others is not let back in, and the log says which one it is; otherwise people who crossed a border since would be there twice, or not at all.
 
 **Measured** with `tools/test/zones.sh`: five real processes on a shared 20-core ARM machine (Linux, load average 40 to 85 from other work), 96 walkers over loopback, who cross borders all the time and go through doors to a zone apart.
@@ -58,6 +60,7 @@ zone  5 cave   apart                 play=udp://127.0.0.1:24704  link=127.0.0.1:
 neighbour, read there by a `net.Client`. With people goes the number of their newest input that counts, so what any zone shows of a player is true at every
 moment, and it does not matter when their client changes over. These *mirrored* things are read-only; the neighbour `put`s them beside its own. Ids are the same everywhere:
 people are 1 to 2^24-1, what a zone makes itself is `zone << 24 | n`. When the link breaks, its mirrored things go.
+Whom no neighbour shows any more, and who has not come here, stands where they were for ten more ticks, and for as long as a neighbour says nothing: they may be on their way to it.
 
 **Handing over.** A player is a row in a store, `uid -> (epoch, place, record)`, with place `Here`, `Given(to)` or `Gone(to)`. The epoch grows by one at each move.
 Each step is *one* write in *one* store (the row, and the count below), so no transaction ever spans two processes.

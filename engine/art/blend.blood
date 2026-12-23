@@ -1,0 +1,82 @@
+namespace art
+
+// Compositing and blend modes after the W3C recommendation "Compositing and Blending Level 1".
+
+fn times255(a: u32, b: u32) -> u32 {
+    let t = a * b + 128
+    (t + (t >> 8)) >> 8
+}
+/// Lays a colour over pixel `i`.
+fn lay(mut out: sprite.Art, i: u64, src: u32, opacity: u32, mode: u32) {
+    let at = i * 4
+    let sa = times255(src >> 24, opacity)
+    if sa == 0 { return }
+    let ba = out.px[at + 3].to_u32()
+    if ba == 0 || sa == 255 && mode == 0 {
+        std.bytes.store_u32_le_slice(mut out.px, at, src & 0xffffff | sa << 24)
+        return
+    }
+    let under = std.bytes.load_u32_le(out.px, at)
+    let c: [f32; 3] = [channel(src, 0), channel(src, 1), channel(src, 2)]
+    let b: [f32; 3] = [channel(under, 0), channel(under, 1), channel(under, 2)]
+    if mode > 0 && mode <= 18 {
+        // Only the part over something drawn is mixed with it.
+        let k = ba.to_f32() / 255.0
+        let m = if mode >= 12 && mode <= 15 { whole_mode(mode, b, c) } else { [mode_of(mode, b[0], c[0]), mode_of(mode, b[1], c[1]), mode_of(mode, b[2], c[2])] }
+        for n in 0..3u64 { c[n] = c[n] * (1.0 - k) + m[n] * k }
+    }
+    let ra = sa + ba - times255(sa, ba)
+    let t = sa.to_f32() / ra.to_f32()
+    for n in 0..3u64 { out.px[at + n] = ((b[n] + (c[n] - b[n]) * t).clamp(0.0, 1.0) * 255.0 + 0.5).to_u8() }
+    out.px[at + 3] = ra.to_u8()
+}
+fn channel(c: u32, n: u32) -> f32 { (c >> (n * 8) & 255).to_f32() / 255.0 }
+/// One channel of what lies under (`b`) and of what comes over it (`s`).
+fn mode_of(mode: u32, b: f32, s: f32) -> f32 {
+    match mode {
+        1 => b * s
+        2 => b + s - b * s
+        3 => mode_of(8, s, b)
+        4 => b.min(s)
+        5 => b.max(s)
+        6 => if b <= 0.0 { 0.0 } else if s >= 1.0 { 1.0 } else { (b / (1.0 - s)).min(1.0) }
+        7 => if b >= 1.0 { 1.0 } else if s <= 0.0 { 0.0 } else { 1.0 - ((1.0 - b) / s).min(1.0) }
+        8 => if s <= 0.5 { b * 2.0 * s } else { b + (2.0 * s - 1.0) - b * (2.0 * s - 1.0) }
+        9 => {
+            if s <= 0.5 { return b - (1.0 - 2.0 * s) * b * (1.0 - b) }
+            let d = if b <= 0.25 { ((16.0 * b - 12.0) * b + 4.0) * b } else { b.sqrt() }
+            b + (2.0 * s - 1.0) * (d - b)
+        }
+        10 => (b - s).abs()
+        11 => b + s - 2.0 * b * s
+        16 => (b + s).min(1.0)
+        17 => (b - s).max(0.0)
+        18 => if b <= 0.0 { 0.0 } else if b >= s { 1.0 } else { b / s }
+        _ => s
+    }
+}
+fn lum(c: [f32; 3]) -> f32 { 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2] }
+fn sat(c: [f32; 3]) -> f32 { c[0].max(c[1]).max(c[2]) - c[0].min(c[1]).min(c[2]) }
+fn set_lum(c: [f32; 3], l: f32) -> [f32; 3] {
+    let d = l - lum(c)
+    let q: [f32; 3] = [c[0] + d, c[1] + d, c[2] + d]
+    let n = q[0].min(q[1]).min(q[2])
+    let x = q[0].max(q[1]).max(q[2])
+    if n < 0.0 { for i in 0..3u64 { q[i] = l + (q[i] - l) * l / (l - n).max(1.0e-6) } }
+    if x > 1.0 { for i in 0..3u64 { q[i] = l + (q[i] - l) * (1.0 - l) / (x - l).max(1.0e-6) } }
+    q
+}
+fn set_sat(c: [f32; 3], s: f32) -> [f32; 3] {
+    let n = c[0].min(c[1]).min(c[2])
+    let d = sat(c)
+    if d <= 0.0 { [0.0, 0.0, 0.0] } else { [(c[0] - n) * s / d, (c[1] - n) * s / d, (c[2] - n) * s / d] }
+}
+/// The modes that look at all three channels: hue, saturation, colour, luminosity.
+fn whole_mode(mode: u32, b: [f32; 3], s: [f32; 3]) -> [f32; 3] {
+    match mode {
+        12 => set_lum(set_sat(s, sat(b)), lum(b))
+        13 => set_lum(set_sat(b, sat(s)), lum(b))
+        14 => set_lum(s, lum(b))
+        _ => set_lum(b, lum(s))
+    }
+}

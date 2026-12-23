@@ -1,0 +1,485 @@
+namespace gltf.fbx
+
+/// What a property of a material or a texture on it is about.
+@derive(Copy, Eq) enum Use { None, Colour, Normal, Bump, Rough, Gloss, Metal, Glow, Shade, Clear }
+/// The last part of "Maya|TEX_color_map" or "3dsMax|Parameters|base_color_map" in small letters, bare of what says only that it is a picture.
+fn core_of(name: str) -> str {
+    let low = std.text.ascii_lower_str(name)
+    let last = tail(low, '|')
+    let part = last[if last.starts_with("tex_") { 4u64 } else { 0 }..last.len()].clone()
+    let bare = part.replace("_", "").replace(" ", "").clone()
+    let n = bare.len()
+    for end in ["texture", "map"] { if n > end.len() && bare[0..n].ends_with(end) { n -= end.len() } }
+    bare[0..n].clone()
+}
+/// What stands behind the last `c`; all of it when there is none, or nothing behind it.
+fn tail(w: str, c: u8) -> str {
+    let b: [u8] = w
+    let from: u64 = 0
+    for i in 0..b.len() { if b[i] == c && i + 1 < b.len() { from = i + 1 } }
+    w[from..w.len()].clone()
+}
+fn use_of(name: str) -> Use {
+    let w = core_of(name)
+    for q in USES { if q.0 == w { return q.1 } }
+    .None
+}
+const USES: [(str, Use); 43] = [
+    ("diffusecolor", Use.Colour), ("diffuse", Use.Colour), ("color", Use.Colour), ("basecolor", Use.Colour), ("albedo", Use.Colour), ("basecolour", Use.Colour),
+    ("normal", Use.Normal), ("norm", Use.Normal), ("normalcamera", Use.Normal), ("bump", Use.Bump), ("bump2d", Use.Bump),
+    ("roughness", Use.Rough), ("rough", Use.Rough), ("specularroughness", Use.Rough), ("roughnessfactor", Use.Rough), ("glossiness", Use.Gloss), ("gloss", Use.Gloss), ("smoothness", Use.Gloss), ("shininess", Use.Gloss), ("shininessexponent", Use.Gloss),
+    ("metallic", Use.Metal), ("metalness", Use.Metal), ("basemetalness", Use.Metal), ("metal", Use.Metal), ("metallicfactor", Use.Metal), ("reflectionfactor", Use.Metal),
+    ("emissivecolor", Use.Glow), ("emissive", Use.Glow), ("emission", Use.Glow), ("emissioncolor", Use.Glow), ("emitcolor", Use.Glow), ("selfillumination", Use.Glow), ("emissivefactor", Use.Glow),
+    ("ao", Use.Shade), ("ambientocclusion", Use.Shade), ("occlusion", Use.Shade), ("aofactor", Use.Shade),
+    ("transparentcolor", Use.Clear), ("transparencyfactor", Use.Clear), ("transparency", Use.Clear), ("opacity", Use.Clear), ("cutout", Use.Clear), ("alpha", Use.Clear),
+]
+/// The programs that write these names mean light as numbers and roughness as it is.
+fn Scene.plain_light(s: Scene) -> bool { s.creator.contains("Blender") }
+
+/// Pictures of the file, decoded once each, and the textures made from them.
+struct Pictures { list: Vec<image.Image> = [], of: Map<u32, i64> = Map.new(), names: Map<str, i64> = Map.new(), made: Map<str, i32> = Map.new(), colours: Map<str, (i32, bool, bool)> = Map.new() }
+
+fn tidy_path(raw: str) -> str {
+    let w = raw.replace("\\", "/")
+    if w.starts_with("/") || w.contains(":") { return base_of(w) }
+    let from: u64 = 0
+    while w[from..w.len()].starts_with("./") { from += 2 }
+    w[from..w.len()].clone()
+}
+fn base_of(path: str) -> str {
+    let b: [u8] = path
+    let at: u64 = 0
+    for i in 0..b.len() { if b[i] == '/' || b[i] == '\\' { at = i + 1 } }
+    std.text.from_utf8_lossy(b[at..])
+}
+/// The name of the picture file behind a texture or video, "" for none. Relative names come first: absolute ones are of another machine.
+fn Scene.file_name(s: Scene, i: u32) -> str {
+    let rec = s.objs[i.to_u64()].rec
+    for key in ["RelativeFilename", "FileName", "Filename"] {
+        let w = tidy_path(s.t.word(s.t.child(rec, key)))
+        if !w.is_empty() { return w }
+    }
+    for key in ["Path", "RelPath"] { if s.t.prop(s.objs[i.to_u64()].props, key) is .Some(v) { if v.next() is .Some(x) {
+        let w = tidy_path(x.word(s.t))
+        if !w.is_empty() { return w }
+    } } }
+    ""
+}
+/// The bytes of a picture that lies inside the file.
+fn Scene.inside(s: Scene, video: u32, mut r: gltf.Reader) -> Vec<u8> fails { gltf.Error } {
+    let c = s.t.child(s.objs[video.to_u64()].rec, "Content")
+    if c == 0 { return [] }
+    let out: Vec<u8> = []
+    let v = s.t.vals(c)
+    loop {
+        let .Some(x) = v.next() else { break }
+        let .Text { from, to } = x else { continue }
+        r.charge(to - from)?
+        if s.t.text { out.append_move(std.enc.base64_decode_vec(s.t.b[from..to], .Standard) ?? []) } else { out.push_bytes(s.t.b[from..to]) }
+    }
+    out
+}
+fn Scene.video(s: Scene, texture: u32) -> u32 { s.owned(texture, .Video).get_cloned(0) ?? NOBODY }
+
+/// The names of the pictures that the file wants from beside it.
+pub fn depends(b: [u8]) -> Vec<str> fails { gltf.Error } {
+    let r = gltf.Reader { root: std.json.Value.Null, budget: 1 << 30 }
+    let s = Scene.open(b, mut r, 0.0)?
+    let out: Vec<str> = []
+    for i in 0..s.objs.len() {
+        if !(s.objs[i].kind is .Texture) || out.len() >= 256 { continue }
+        let v = s.video(i.to_u32())
+        if v != NOBODY && (if s.t.first(s.t.child(s.objs[v.to_u64()].rec, "Content")) is .Some(x) && x is .Text { from, to } { to > from } else { false }) { continue }
+        let name = s.file_name(i.to_u32())
+        if name.is_empty() && v != NOBODY { name = s.file_name(v) }
+        if !name.is_empty() && !out.contains(name) { out.push(name) }
+    }
+    out
+}
+
+fn is_whole(n: u32) -> bool { n > 0 && n <= 16384 }
+/// Reads a TGA, plain or packed in runs, 8, 24 or 32 bits a pixel.
+fn tga(b: [u8], mut r: gltf.Reader) -> Option<image.Image> fails { gltf.Error } {
+    if b.len() < 18 { return .None }
+    let (kind, w, h, bits) = (b[2], std.bytes.load_u16_le(b, 12).to_u32(), std.bytes.load_u16_le(b, 14).to_u32(), b[16])
+    if b[1] != 0 || !(kind is 2 | 3 | 10 | 11) || !(bits is 8 | 24 | 32) || !is_whole(w) || !is_whole(h) { return .None }
+    let (size, count) = ((bits / 8).to_u64(), w.to_u64() * h.to_u64())
+    let at = 18 + b[0].to_u64()
+    // The shortest file is all runs of 128.
+    if at > b.len() || (b.len() - at) / (size + 1) * 128 + 128 < count { return .None }
+    r.charge(count * 4)?
+    let px: Vec<u8> = Vec.filled(count * 4, 255u8)
+    let (i, run, same) = (0u64, 0u64, false)
+    while i < count {
+        if kind >= 10 && run == 0 {
+            if at >= b.len() { return .None }
+            run = (b[at] & 127).to_u64() + 1
+            same = b[at] >= 128
+            at += 1
+        }
+        if at + size > b.len() { return .None }
+        let (x, y) = (i % w.to_u64(), i / w.to_u64())
+        if b[17] & 16 != 0 { x = w.to_u64() - 1 - x }
+        if b[17] & 32 == 0 { y = h.to_u64() - 1 - y }
+        let o = (y * w.to_u64() + x) * 4
+        if size == 1 { for k in 0..3u64 { px[o + k] = b[at] } } else {
+            px[o] = b[at + 2]
+            px[o + 1] = b[at + 1]
+            px[o + 2] = b[at]
+            if size == 4 { px[o + 3] = b[at + 3] }
+        }
+        i += 1
+        if kind >= 10 {
+            run -= 1
+            if !same || run == 0 { at += size }
+        } else { at += size }
+    }
+    .Some(image.Image { w, h, pixels: px })
+}
+/// Some programs cut a PNG a little short or leave some bytes after its end, where nothing of the picture is. Puts the end right.
+fn mend(mut b: Vec<u8>) -> bool {
+    let n = b.len()
+    for i in 4..std.num.min(n, 64) { if b[n - i] == 0x49 && b[n - i + 1] == 0x45 && b[n - i + 2] == 0x4E && b[n - i + 3] == 0x44 {
+        b.truncate(n - i + 4)
+        for x in [0xAEu8, 0x42, 0x60, 0x82] { b.push(x) }
+        return true
+    } }
+    false
+}
+fn kind_of_picture(b: [u8]) -> str {
+    if b.len() < 8 { return "nothing that can be read" }
+    if b[0..4] == b"8BPS" { "a Photoshop file" } else if b[0..4] == b"DDS " { "a DDS file" } else if b[0..4] == b"II*\0" || b[0..4] == b"MM\0*" { "a TIFF" } else if b[0] == 0x76 && b[1] == 0x2F && b[2] == 0x31 { "an EXR" } else if b[0..3] == b"GIF" { "a GIF" } else if b[0..2] == b"#?" { "an HDR picture" } else { "damaged, or of a kind that is not read" }
+}
+
+/// The picture of a texture, decoded; `.None`, with a warning, when there is none.
+fn Building.picture(mut u: Building, s: Scene, mut art: Pictures, texture: u32) -> Option<u64> fails { gltf.Error } {
+    if art.of.lookup(texture) is .Some(k) { return if k < 0 { .None } else { .Some(k.to_u64()) } }
+    art.of.insert(texture, -1)
+    let t = texture
+    if s.kind(t) is .Layered {
+        let all = s.owned(t, .Texture)
+        if all.len() == 0 { return .None }
+        if all.len() > 1 { u.r.warn("texture \"${s.name(t)}\" has layers; only the lowest is read") }
+        let p = u.picture(s, mut art, all[0])?
+        if p is .Some(k) { art.of.insert(texture, k.to_i64()) }
+        return p
+    }
+    let v = s.video(t)
+    let data = if v == NOBODY { [] } else { s.inside(v, mut u.r)? }
+    let name = s.file_name(t)
+    if name.is_empty() && v != NOBODY { name = s.file_name(v) }
+    if data.len() == 0 {
+        if art.names.lookup(name) is .Some(k) {
+            art.of.insert(texture, k)
+            return if k < 0 { .None } else { .Some(k.to_u64()) }
+        }
+        art.names.insert(name.clone(), -1)
+        let small = std.text.ascii_lower_str(base_of(name))
+        let hit: Option<u64> = .None
+        for i in 0..u.o.files.len() { if u.o.files[i].name == name { hit = .Some(i) } }
+        for i in 0..u.o.files.len() { if hit is .None && std.text.ascii_lower_str(base_of(u.o.files[i].name)) == small { hit = .Some(i) } }
+        let .Some(i) = hit else {
+            u.r.warn(if name.is_empty() { "texture \"${s.name(t)}\" names no file" } else { "texture \"$name\" was not found beside the model or in a folder below it; put it there, or pass it in Options.files" })
+            return .None
+        }
+        u.r.charge(u.o.files[i].bytes.len())?
+        data = u.o.files[i].bytes.clone()
+    }
+    let got: Option<image.Image> = .None
+    if (try image.inspect(data, image.Caps {})).ok() is .Some(head) {
+        u.r.charge(head.w.to_u64() * head.h.to_u64() * 4)?
+        got = (try image.decode(data, image.Caps {})).ok()
+        if got is .None && mend(mut data) { got = (try image.decode(data, image.Caps {})).ok() }
+    } else { got = tga(data, mut u.r)? }
+    let .Some(p) = move got else {
+        u.r.warn("texture \"$name\" is ${kind_of_picture(data)}; save it as PNG, JPEG, WebP, BMP or TGA")
+        return .None
+    }
+    let k = art.list.len()
+    art.list.push(move p)
+    art.of.insert(texture, k.to_i64())
+    if s.inside_none(v) { art.names.insert(name, k.to_i64()) }
+    .Some(k)
+}
+fn Scene.inside_none(s: Scene, v: u32) -> bool { v == NOBODY || s.t.child(s.objs[v.to_u64()].rec, "Content") == 0 }
+
+fn Building.keep(mut u: Building, s: Scene, mut art: Pictures, key: str, w: u32, h: u32, srgb: bool, move pixels: Vec<u8>) -> i32 {
+    let i = u.m.textures.len().to_i32()
+    u.m.textures.push(geo.Image { w, h, srgb, pixels })
+    art.made.insert(key.clone(), i)
+    i
+}
+fn byte(f: f32) -> u8 { (std.f32.clamp(f, 0.0, 1.0) * 255.0 + 0.5).to_u8() }
+/// Colour, with what shows through in its fourth channel: from the colour's own picture or from another one. Also whether there are holes, and whether they are soft.
+fn Building.colour_picture(mut u: Building, s: Scene, mut art: Pictures, c: Option<u64>, clear: Option<u64>) -> (i32, bool, bool) fails { gltf.Error } {
+    if c is .None && clear is .None { return (-1, false, false) }
+    let base = c ?? clear ?? 0
+    let key = "colour ${c ?? 999999} ${clear ?? 999999}"
+    if art.colours.lookup(key) is .Some(q) { return q }
+    let (w, h) = (art.list[base].w, art.list[base].h)
+    u.r.charge(art.list[base].pixels.len())?
+    let px = art.list[base].pixels.clone()
+    if c is .None { for i in 0..px.len() { px[i] = 255 } }
+    let (part, soft) = (0u64, 0u64)
+    if clear is .Some(k) {
+        let q = art.list[k]
+        // A picture with nothing in its fourth channel says it with its brightness.
+        let plain = true
+        for i in 0..q.pixels.len() / 4 { if q.pixels[i * 4 + 3] != 255 {
+            plain = false
+            break
+        } }
+        if !(plain && clear == c) { for y in 0..h.to_u64() { for x in 0..w.to_u64() {
+            let o = ((y * q.h.to_u64() / h.to_u64()) * q.w.to_u64() + x * q.w.to_u64() / w.to_u64()) * 4
+            let a = if plain { q.pixels[o + 1] } else { q.pixels[o + 3] }
+            px[(y * w.to_u64() + x) * 4 + 3] = a
+            if a < 250 { part += 1 }
+            if a > 25 && a < 230 { soft += 1 }
+        } } }
+    }
+    let q = (u.keep(s, mut art, key, w, h, true, move px), part > 0, soft * 5 > w.to_u64() * h.to_u64())
+    art.colours.insert(key, q)
+    q
+}
+/// Roughness in green, metal in blue, shade in red, each from the red of its own picture, or white.
+fn Building.data_picture(mut u: Building, s: Scene, mut art: Pictures, shade: Option<u64>, rough: Option<u64>, turned: bool, metal: Option<u64>) -> i32 fails { gltf.Error } {
+    let from = [shade, rough, metal]
+    let (w, h) = (0u32, 0u32)
+    for q in from { if q is .Some(k) && art.list[k].w > w {
+        w = art.list[k].w
+        h = art.list[k].h
+    } }
+    if w == 0 { return -1 }
+    let key = "data ${shade ?? 999999} ${rough ?? 999999} $turned ${metal ?? 999999}"
+    if art.made.lookup(key) is .Some(i) { return i }
+    u.r.charge(w.to_u64() * h.to_u64() * 4)?
+    let px: Vec<u8> = Vec.filled(w.to_u64() * h.to_u64() * 4, 255u8)
+    // One picture for two uses is packed as glTF has it: roughness in green, metal in blue.
+    let packed = rough is .Some(a) && metal is .Some(b) && a == b
+    for c in 0..3u64 {
+        let .Some(k) = from[c] else { continue }
+        let q = art.list[k]
+        let channel: u64 = if packed && c > 0 { c } else { 0 }
+        for y in 0..h.to_u64() { for x in 0..w.to_u64() {
+            let v = q.pixels[((y * q.h.to_u64() / h.to_u64()) * q.w.to_u64() + x * q.w.to_u64() / w.to_u64()) * 4 + channel]
+            px[(y * w.to_u64() + x) * 4 + c] = if c == 1 && turned { 255 - v } else { v }
+        } }
+    }
+    u.keep(s, mut art, key, w, h, false, move px)
+}
+/// A normal map; a grey picture of heights is turned into one.
+fn Building.normal_picture(mut u: Building, s: Scene, mut art: Pictures, k: u64, strength: f32) -> i32 fails { gltf.Error } {
+    let key = "normal $k $strength"
+    if art.made.lookup(key) is .Some(i) { return i }
+    let (w, h) = (art.list[k].w.to_u64(), art.list[k].h.to_u64())
+    u.r.charge(w * h * 4)?
+    let px = art.list[k].pixels.clone()
+    let grey = true
+    for i in 0..w * h { if px[i * 4].to_i32() - px[i * 4 + 2].to_i32() > 8 || px[i * 4 + 2].to_i32() - px[i * 4].to_i32() > 8 {
+        grey = false
+        break
+    } }
+    if grey {
+        let q = art.list[k]
+        for y in 0..h { for x in 0..w {
+            let at = [q.pixels[(y * w + (x + w - 1) % w) * 4], q.pixels[(y * w + (x + 1) % w) * 4], q.pixels[((y + h - 1) % h * w + x) * 4], q.pixels[((y + 1) % h * w + x) * 4]]
+            let n = math.Vec3.new((at[0].to_f32() - at[1].to_f32()) / 255.0 * 4.0 * strength, (at[3].to_f32() - at[2].to_f32()) / 255.0 * 4.0 * strength, 1.0).normalize_or_zero()
+            let o = (y * w + x) * 4
+            px[o] = byte(n.x * 0.5 + 0.5)
+            px[o + 1] = byte(n.y * 0.5 + 0.5)
+            px[o + 2] = byte(n.z * 0.5 + 0.5)
+            px[o + 3] = 255
+        } }
+    }
+    u.keep(s, mut art, key, w.to_u32(), h.to_u32(), false, move px)
+}
+
+/// Values that a PBR material of some program brings under names of its own, such as "Maya|metallic".
+struct Pbr { base: Option<V> = .None, rough: Option<f64> = .None, metal: Option<f64> = .None, glow: Option<V> = .None, power: f64 = 1.0, clear: f64 = 1.0, weight: f64 = 1.0, turned: bool = false }
+fn Scene.pbr(s: Scene, i: u32) -> Pbr {
+    let p = Pbr {}
+    let props = s.objs[i.to_u64()].props
+    if props == 0 { return p }
+    let new = s.t.is(props, "Properties70")
+    let c = s.t.inner(props)
+    while c != 0 {
+        let v = s.t.vals(c)
+        c = s.t.after(c)
+        let name = if v.next() is .Some(x) { x.word(s.t) } else { continue }
+        if !name.contains("|") { continue }
+        v.skip(if new { 3 } else { 2 })
+        let w = std.text.ascii_lower_str(name)
+        // A picture's own row holds no value.
+        if w.ends_with("_map") || w.contains("tex_") || w.contains("use_") { continue }
+        let core = core_of(name)
+        if core == "useglossiness" { p.turned = v.num(2.0) == 1.0 } else if core == "roughnessinv" { p.turned = v.num(0.0) == 1.0 } else if core == "base" || core == "baseweight" { p.weight = v.num(1.0) } else if core == "emissiveintensity" || core == "emission" { p.power = v.num(1.0) } else if core == "transparency" || core == "transmission" { p.clear = 1.0 - v.num(0.0) * 0.8 } else {
+            match use_of(name) {
+                .Colour => { p.base = .Some(v.three(ONE)) }
+                .Rough => { p.rough = .Some(v.num(0.5)) }
+                .Gloss => { p.rough = .Some(1.0 - v.num(0.5)) }
+                .Metal => { p.metal = .Some(v.num(0.0)) }
+                .Glow => { p.glow = .Some(v.three(V {})) }
+                .Clear => { p.clear = v.num(1.0) }
+                _ => {}
+            }
+        }
+    }
+    p
+}
+fn part(x: f64) -> f32 { if x.is_finite() { std.f64.clamp(x, 0.0, 1.0).to_f32() } else { 0.5 } }
+
+fn Building.paints(mut u: Building, s: Scene) fails { gltf.Error } {
+    let art = Pictures {}
+    let n = s.objs.len()
+    for i in 0..n { if s.objs[i].kind is .Material {
+        u.r.charge(256)?
+        let k = u.material(s, i.to_u32(), mut art, [])?
+        u.paint.insert(i.to_u32(), u.m.materials.len().to_u32())
+        let t = u.first_texture(s, i.to_u32())
+        let set = if t == NOBODY { "" } else if s.prop(t, "UVSet") is .Some(v) { if v.next() is .Some(x) { x.word(s.t) } else { "" } } else { "" }
+        u.lay.push((u.uv_place(s, t), set))
+        u.m.materials.push(k)
+    } }
+    // Before version 7 a texture hangs on the node, beside the material.
+    if s.old { for i in 0..n { if s.objs[i].kind is .Model {
+        let pictures = s.owned(i.to_u32(), .Texture)
+        if pictures.len() == 0 { continue }
+        for q in s.owned(i.to_u32(), .Material) {
+            let at = (u.paint.lookup(q) ?? 0).to_u64()
+            u.spend(s.objs[q.to_u64()].look + 1000)?
+            if u.m.materials[at].albedo_tex < 0 { u.m.materials[at] = u.material(s, q, mut art, pictures[0..1])? }
+        }
+    } } }
+}
+/// `more` are textures for the colour that do not hang on the material itself.
+fn Building.material(mut u: Building, s: Scene, i: u32, mut art: Pictures, more: [u32]) -> geo.Material fails { gltf.Error } {
+    let k = geo.Material {}
+    let p = s.pbr(i)
+    let light = s.plain_light()
+    let own = p.base is .Some(_) || p.rough is .Some(_) || p.metal is .Some(_)
+    // Its textures by use.
+    let (rest, spare) = ("", 0u32)
+    let slot: Vec<(Use, u32, str)> = [(Use.Colour, t, "") for t in more]
+    let loose = NOBODY
+    let (a, b) = s.under(i)
+    for q in a..b {
+        let l = s.links[q]
+        if !(s.kind(l.child) is .Texture | .Layered) { continue }
+        let word = s.link_word(l)
+        let use = use_of(word)
+        if use is .Metal && core_of(word) == "reflectionfactor" && !light { use = .None }
+        if use is .None {
+            if word.is_empty() { loose = l.child } else if core_of(word) != "ambientcolor" && !core_of(word).starts_with("specular") {
+                spare += 1
+                if spare <= 4 { rest = if rest.is_empty() { word.clone() } else { "$rest, $word" } }
+            }
+            continue
+        }
+        slot.push((use, l.child, word))
+    }
+    // One that says no use is the colour, if nothing else is.
+    if loose != NOBODY {
+        let bare = true
+        for q in slot { if q.0 is .Colour { bare = false } }
+        if bare { slot.push((.Colour, loose, "")) }
+    }
+    if spare > 0 { u.r.warn("material \"${s.name(i)}\" has textures that are not used: $rest${if spare > 4 { " and ${spare - 4} more" } else { "" }}") }
+    let of: [Option<u64>; 10] = [.None, .None, .None, .None, .None, .None, .None, .None, .None, .None]
+    let turned = p.turned
+    // Its transparency was to come from a picture that is not there: better seen than not.
+    let veiled = false
+    for q in slot { if q.0 is .Clear { veiled = true } }
+    if u.o.textures { for q in slot {
+        let n: u64 = match q.0 { .Colour => 0, .Normal => 1, .Bump => 2, .Rough => 3, .Gloss => 4, .Metal => 5, .Glow => 6, .Shade => 7, .Clear => 8, _ => 9 }
+        if of[n] is .Some(_) { continue }
+        of[n] = u.picture(s, mut art, q.1)?
+        if q.0 is .Gloss && of[n] is .Some(_) {
+            // Some write roughness where the format has shininess; the name of the file tells, or the program.
+            let name = std.text.ascii_lower_str(s.file_name(q.1))
+            if name.contains("rough") || light && !name.contains("gloss") { of[3] = of[n] } else {
+                of[3] = of[n]
+                turned = true
+            }
+        }
+    } }
+    let glows = (if p.glow is .Some(v) { v } else { s.vec(i, "EmissiveColor", V {}).scale(s.num(i, "EmissiveFactor", 1.0)) })
+    if p.glow is .Some(_) { glows = glows.scale(p.power) }
+    if own {
+        let c = (p.base ?? ONE).scale(p.weight)
+        // A picture stands in for the colour, but our own files keep both, as the engine does.
+        k.albedo = if of[0] is .Some(_) && s.creator != "Bones" { math.Vec3.ONE.scale(p.weight.to_f32()) } else { u.colour(s, c) }
+        k.rough = part(p.rough ?? 0.5)
+        if p.turned { k.rough = 1.0 - k.rough }
+        k.metal = part(p.metal ?? 0.0)
+        k.opacity = part(p.clear)
+    } else {
+        let c = s.vec(i, "DiffuseColor", s.vec(i, "Diffuse", V { x: 0.8, y: 0.8, z: 0.8 }))
+        let f = s.num(i, "DiffuseFactor", 1.0)
+        k.albedo = u.colour(s, if of[0] is .Some(_) { ONE.scale(f) } else { c.scale(f) })
+        if !light && of[0] is .None { k.albedo = math.Vec3.new(geo.from_srgb(k.albedo.x), geo.from_srgb(k.albedo.y), geo.from_srgb(k.albedo.z)) }
+        let model = std.text.ascii_lower_str(s.t.word(s.t.child(s.objs[i.to_u64()].rec, "ShadingModel")))
+        if model.is_empty() { model = if s.prop(i, "ShadingModel") is .Some(v) { if v.next() is .Some(x) { std.text.ascii_lower_str(x.word(s.t)) } else { "" } } else { "" } }
+        let shine = s.num(i, "ShininessExponent", s.num(i, "Shininess", 20.0))
+        let gleam = s.vec(i, "SpecularColor", s.vec(i, "Specular", V { x: 0.2, y: 0.2, z: 0.2 })).scale(s.num(i, "SpecularFactor", 1.0))
+        k.rough = if light { part(1.0 - (std.f64.max(shine, 0.0) * 0.01).sqrt()) } else if model.contains("lambert") || gleam.length() < 0.01 { 1.0 } else { part((2.0 / (std.f64.max(shine, 0.0) + 2.0)).sqrt().sqrt()) }
+        if light { k.metal = part(s.num(i, "ReflectionFactor", 0.0)) }
+        // How much shows through is said twice, and often only once rightly.
+        let through = s.num(i, "TransparencyFactor", 0.0)
+        if !light {
+            let v = s.vec(i, "TransparentColor", ONE)
+            through *= (v.x + v.y + v.z) / 3.0
+        }
+        k.opacity = if s.t.prop(s.objs[i.to_u64()].props, "Opacity") is .Some(v) { part(v.num(1.0)) } else { part(1.0 - through) }
+    }
+    if k.opacity <= 0.001 {
+        if veiled || of[0] is .Some(_) { k.opacity = 1.0 } else { u.r.warn("material \"${s.name(i)}\" is wholly transparent, by its own numbers") }
+    }
+    k.emissive = u.colour(s, glows)
+    // What only this engine has a name for, see `write`.
+    k.skin = std.f64.clamp(s.num(i, "BonesSkin", 0.0), -1.0, 2.0).to_f32()
+    k.strands = part(s.num(i, "BonesStrands", 0.0))
+    k.clearcoat = part(s.num(i, "BonesClearcoat", 0.0))
+    k.sheen = part(s.num(i, "BonesSheen", 0.0))
+    k.translucency = part(s.num(i, "BonesTranslucency", 0.0))
+    if of[6] is .Some(_) && !(k.emissive.length_sq() > 0.0) { k.emissive = math.Vec3.ONE }
+    let (tex, holes, soft) = u.colour_picture(s, mut art, of[0], of[8])?
+    k.albedo_tex = tex
+    if of[0] is .None && tex >= 0 && !holes { k.albedo_tex = -1 }
+    k.alpha = if k.opacity < 0.995 || holes && soft { .Blend } else if holes { .Mask } else { .Opaque }
+    let bump = part(s.num(i, "BumpFactor", 1.0))
+    if of[1] is .Some(q) { k.normal_tex = u.normal_picture(s, mut art, q, 1.0)? } else if of[2] is .Some(q) { k.normal_tex = u.normal_picture(s, mut art, q, if bump > 0.0 { bump } else { 1.0 })? }
+    k.orm_tex = u.data_picture(s, mut art, of[7], of[3], turned, of[5])?
+    // A picture stands in for the number, not beside it.
+    if of[3] is .Some(_) { k.rough = 1.0 }
+    if of[5] is .Some(_) { k.metal = 1.0 }
+    if of[6] is .Some(q) {
+        let key = "glow $q"
+        k.emissive_tex = art.made.lookup(key) ?? -1
+        if k.emissive_tex < 0 {
+            u.r.charge(art.list[q].pixels.len())?
+            k.emissive_tex = u.keep(s, mut art, key, art.list[q].w, art.list[q].h, true, art.list[q].pixels.clone())
+        }
+    }
+    k
+}
+/// The texture that gives a material its colour, or whatever it has.
+fn Building.first_texture(u: Building, s: Scene, material: u32) -> u32 {
+    let (a, b) = s.under(material)
+    let any = NOBODY
+    for q in a..b {
+        let l = s.links[q]
+        if !(s.kind(l.child) is .Texture) { continue }
+        if use_of(s.link_word(l)) is .Colour { return l.child }
+        if any == NOBODY { any = l.child }
+    }
+    any
+}
+/// Factors and offsets of the coordinates of a texture.
+fn Building.uv_place(u: Building, s: Scene, t: u32) -> [f32; 4] {
+    if t == NOBODY { return [1.0, 1.0, 0.0, 0.0] }
+    let (z, o) = (s.vec(t, "Scaling", ONE), s.vec(t, "Translation", V {}))
+    let k = [z.x.to_f32(), z.y.to_f32(), o.x.to_f32(), o.y.to_f32()]
+    for x in k { if !x.is_finite() || x.abs() > 100000.0 { return [1.0, 1.0, 0.0, 0.0] } }
+    if k[0] == 0.0 || k[1] == 0.0 { return [1.0, 1.0, 0.0, 0.0] }
+    k
+}

@@ -27,6 +27,8 @@ async function open(query, first) {
 const until = (p, n) => p.waitForFunction(n => window.bones?.frames >= n, n, { timeout: 45000 })
 const see = async (p, name) => check(`${name}: there is a picture`, await shoot(p, join(dir, name + '.png')))
 const end = async (p, name) => { await see(p, name); check(`${name}: no GPU errors`, await p.evaluate(() => bones.errors()) === 0); await p.close() }
+// What stands on the page now, by the tree that BONES_DUMP=2 prints again and again.
+const shows = async (p, log, what, ...words) => { let t = ''; for (let k = 0; k < 60; k++) { log.length = 0; await p.waitForTimeout(100); t = log.filter(l => l.startsWith('ui ')).at(-1) ?? t; if (t && words.every(w => w[0] === '!' ? !t.includes(w.slice(1)) : t.includes(w))) return check(what, true) } check(what, false, words.join(', ') + ' in ' + t.slice(0, 1500)) }
 const press = (p, ...k) => p.evaluate(async k => { for (const b of k) await pads.press(0, b) }, k)
 
 async function signs(name, id, plain, words) {
@@ -53,19 +55,19 @@ async function shakes() {
 }
 async function learn() {
   // Twelve buttons in an order of its own, a stick on axes 0 and 1, and a throttle that rests at -1.
-  const { p } = await open('BONES_PAGE=settings&BONES_TAB=5', "pads.plug(0, 'Arcade Stick (Vendor: 0f0d Product: 0011)', '', 12, 3); pads.list[0].axes[2] = -1"); await until(p, 30)
+  const { p, log } = await open('BONES_PAGE=settings&BONES_TAB=5&BONES_DUMP=2', "pads.plug(0, 'Arcade Stick (Vendor: 0f0d Product: 0011)', '', 12, 3); pads.list[0].axes[2] = -1"); await until(p, 30)
   // The last two rows are the set-up and the reset: up from Back, twice.
   const lean = (a, v) => p.evaluate(async ([a, v]) => { pads.list[0].axes[a] = v; await new Promise(r => setTimeout(r, 90)); pads.list[0].axes[a] = 0; await new Promise(r => setTimeout(r, 90)) }, [a, v])
   for (let k = 0; k < 16; k++) await lean(1, 1); await lean(1, -1); await lean(1, -1); await see(p, 'learn-before'); await press(p, 0); await p.waitForTimeout(700)
-  await see(p, 'learn-first')
+  await shows(p, log, 'the page that asks opens', 'Press what blinks'); await see(p, 'learn-first')
   // Its lower button is number 5, the right one 3, and so on.
   await press(p, 5, 3, 4, 2, 6, 7); await p.waitForTimeout(200)
   await see(p, 'learn-middle'); await press(p, 0, 1, 8, 9, 10, 11)
   // It has no cross and no second stick: Skip, with the mouse. Then its stick, to the right and down.
   const skip = async n => { for (let k = 0; k < n; k++) { await p.mouse.click(588, 548); await p.waitForTimeout(150) } }
-  await skip(4); await lean(0, 1); await lean(1, 1); await skip(2); await p.waitForTimeout(300); await p.evaluate(() => { pads.set(0, 4, 1); pads.list[0].axes[0] = .9 }); await p.waitForTimeout(200); await see(p, 'learn-try')
+  await skip(4); await lean(0, 1); await lean(1, 1); await skip(2); await p.waitForTimeout(300); await p.evaluate(() => { pads.set(0, 4, 1); pads.list[0].axes[0] = .9 }); await p.waitForTimeout(200); await shows(p, log, 'all is asked, and can be tried', 'Try them all'); await see(p, 'learn-try')
   // Number 5 says yes now, and held it keeps all this; number 3 says no, which leaves the settings.
-  await p.evaluate(() => { pads.set(0, 4, 0); pads.list[0].axes[0] = 0 }); await p.waitForTimeout(200); await p.evaluate(() => pads.press(0, 5, 1700)); await p.waitForTimeout(400); await see(p, 'learn-kept'); await press(p, 3); await p.waitForTimeout(400); await end(p, 'learn-left')
+  await p.evaluate(() => { pads.set(0, 4, 0); pads.list[0].axes[0] = 0 }); await p.waitForTimeout(200); await p.evaluate(() => pads.press(0, 5, 1700)); await shows(p, log, 'held yes keeps it, and it can be forgotten', '!Try them all', 'Forget my set-up'); await see(p, 'learn-kept'); await press(p, 3); await shows(p, log, 'its new no leaves the page', '!Forget my set-up'); await end(p, 'learn-left')
 }
 try { await Promise.all([signs('xbox', 'Xbox Wireless Controller (STANDARD GAMEPAD Vendor: 045e Product: 02ea)', 'Xbox Wireless Controller', ['A', 'X']), signs('playstation', 'DualSense Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 0ce6)', 'DualSense Wireless Controller', ['Cross', 'Square']), signs('nintendo', '057e-2009-Pro Controller', '1  Pro Controller', ['B', 'Y'])]); await Promise.all([nobody(), refused()]); await Promise.all([shakes(), learn()]) } catch (e) { check('the test ran', false, e.message) } finally { await b.close(); srv.close() }
 console.log(`${count - bad} of ${count} ok`); process.exit(bad ? 1 : 0)

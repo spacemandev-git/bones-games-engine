@@ -25,13 +25,55 @@ g.level.draw(mut g.k)    g.hero.draw(mut g.k)    g.k.batch.push(…)    g.k.show
 **Marks**: `block decal` lays a picture in a scene. `k.add_decal("hit", text)` or `decal name=hit file=bullet_hole.mat lay=no` teaches one, `k.mark("hit", at, normal, turn)` leaves it (the last 300 stay); `h.track(mut k, "footprint")` and `ride.track(mut k, "tyre_track")` after each `step` leave footprints and tyre marks. `building worn=0.7` puts dirt, moss, cracks and posters on a house. All off unless asked. `tools/bones assets use footprint GAME` fetches a recipe.
 **Touch**: once a finger is used there is a pause button, a stick wherever the left half is touched, the camera on the right half, and a button with the label of every `bind`. `KitDesc.touch_controls: false` leaves only the pause button, for games played by pointing.
 **A page of your own** in the title: `KitDesc.more: ["Play together"]` adds an item, `k.picked` is `.Some(0)` when it was chosen, and while `k.aside` is true you draw your page between `begin` and `drawing` (`games/start_coop`, `Game.door`).
-**Hints** name what the player holds: `"Press ${k.keys("jump")} to jump"` says Space, A or Jump (the button's label) after a key, a gamepad or a finger; `k.controls()` is the whole line of the title.
-**Settings** show only what does something: `k.settings.speaks`, `subtitled` and `shakes` add the volume of voices, subtitles and vibration. Voices play on `mixer.SPEECH`; `k.rumble` shakes the gamepad.
+**Hints** name what the player holds: `"Press ${k.keys("jump")} to jump"` says Space, the sign on the pad's button or Jump (the button's label) after a key, a gamepad or a finger; `k.controls()` is the whole line of the title.
+**Settings** show only what does something: `k.settings.speaks`, `subtitled` and `shakes` add the volume of voices, subtitles and vibration. Voices play on `mixer.SPEECH`.
+**Text fields** in play: while one has the focus, letters are no controls, for whoever shares that keyboard. Before you read `k.app.input` yourself, ask `k.writing()`.
+**Gamepads** play everything from the title to the results. `k.shake("hit", 1.0)` shakes by name, `k.pads.list` has all eight, `k.mine = .Some(1)` ties the kit to one, `KitDesc.stick_points` lets the left stick move a pointer in games for the mouse. In browsers `k.pads_page()` once a frame adds the settings' page for them. [More](../../docs/CONTROLLERS.md).
 **Leaving the window** pauses, except under `tools/dev.sh`, for tools, and with `KitDesc.pause_away: false`, for a match that goes on.
 **Own passes**: instead of `show`, call `open_scene`, `cast_shadows`, `solids`, `clear_things`, `close_scene` with yours between them.
 **Picture**: the quality levels of the settings draw at 0.6, 0.8 and 1 of the screen's size, and on the two lower ones `gfx.Post.taa` fills up what is missing and keeps edges still in motion. `KitDesc.taa: true` has it on every level; slow pans, moving cloth and water then get a little softer.
 **Organs**, modules that extend the engine: `kit.Body.open(mut k, Organs {})` before `ready`, `follow`, `tick` and `show` with the kit's own; [docs/ORGANS.md](../../docs/ORGANS.md) has the six lines. `Kit.words` holds more blocks for scenes, `Kit.air_now` the weather of one picture, `Kit.rebind` another key.
 **Films**: `kit.Film.open(k, "intro")`, `follow`, then `show` instead of `Hero.film`. To film the game itself from outside, set `k.reel` (a `kit.Reel`: clock, input, camera) before each frame.
+
+## Several players at one screen
+`KitDesc.players: 4` is all it takes for the window to be shared: side by side, one above the other on an upright screen, two halves and a wide one, quarters. A game to copy: `tools/bones new NAME --kind split`.
+```
+while g.k.tick() { for p in g.k.players() {
+    g.k.turn_to(p)                                     // actions, move_world, view, follow, rumble, keys: those of player p from here on
+    g.runners[p].step(g.k.move_world(), g.k.actions.pressed("jump"))
+} }
+for p in g.k.players() { g.k.turn_to(p)  g.k.follow([g.runners[p].subject()]) { from, dir, max => .None } }
+for p in g.k.players() { g.k.hud(p)  hearts(…)  g.k.hud_end() }        // widgets lie in that player's part, clear of its edges
+g.k.invite()    g.k.show()                             // "Press A or Enter to join" while there is a free seat
+```
+**Who plays**: the first holds what chose Play. A or Start on another gamepad joins; Enter shares the keyboard, left half and arrows (`bind_right` names their keys). Back or Backspace, held for 0.8 s, leaves. A gamepad that goes away pauses for all until it is back or another one presses A. `just_joined`, `just_left`, `join`, `leave`, `seats[p].hands` are there for rules of your own. Menus and pause belong to everybody.
+**The window**: `k.split` has the kind (`.Auto`, `.Columns`, `.Rows`), where the lines stand (`across`, `down`), their width and colour, and the seconds they slide. `k.area(p)` is a player's part in pixels, `k.hide_from(p, model)` leaves a model out of one player's view.
+**Sound**: each is heard by the player nearest to it, once; rooms and corners follow the first.
+
+## Further cameras: a monitor, a mirror, a map
+```
+let door = k.add_camera(kit.CameraDesc { w: 480, h: 270 })            // every second frame, small, without occlusion: cheap
+let screen = k.camera_mesh(door, kit.monitor(1.6, 0.9), 1.0)          // a model that shows it; 0 instead of 1 is lit like paint
+k.aim(door, gfx.Camera { eye, target, fov: 0.9 })    k.batch.push(screen, place)
+let glass = k.add_camera(kit.CameraDesc { w: 512, h: 768, every: 1 }) // a mirror: right for each player who looks into it
+k.mirror(glass, centre, right, up)    let face = k.camera_mesh(glass, kit.mirror_face(1.0, 1.5), 1.0)
+if k.camera_image(map) is .Some(i) { k.ui.picture(i, 160.0, 160.0) }  // the same in the interface
+```
+`every: 0` draws only after `k.refresh(camera)`: a portrait. `camera_on(c, false)` costs nothing and keeps the last picture; `camera_desc` changes size, rate and quality while it runs. A game with passes of its own takes `for v in k.views() { let c = k.open_view(v) … k.close_scene(mut c) }` instead of `show`.
+
+**Who can serve several cameras**
+
+| | in every view | what is not the same |
+| --- | --- | --- |
+| models, decals, lamps and their shadows, glass, sky, clouds, fog, effects, terrain, pools | yes | clouds of a view that has just opened are coarse for some frames |
+| sun shadows | yes | a view has maps of its own; a further camera borrows the main one's unless `shadows` is set, and stands in full sun beyond them |
+| exposure, bloom, `taa`, motion blur, lens | each its own | |
+| grass (`foliage`) | yes | trodden grass is remembered within 32 m of a camera, and may stand up sooner when players are far apart |
+| `water` | yes | wakes, foam and the shore's waves are kept round the first player |
+| bounce light (`gi`) | yes | its volume follows the first player; the others and further cameras have it from the volume alone, without detail from the screen |
+| `vgeo` | **no** | follows one camera, is left out of the others and says so once in the log |
+| organs (`kit.Body`) | yes | they compute once a frame |
+| labels and recordings (`tools/bones record`) | **no** | only while the window has one view |
 
 ## Blocks added to scene files
 `model` (recipe or GLB), `material`, `decal` (recipe or PNG), `building`, `effect`, `sound`, `vehicle`, `npc`, `pickup`, `script` (bob, sway, spin, flicker, lift, slide), beside the standard `mesh`, `light`,
@@ -43,6 +85,7 @@ An edit, in the file or through `Level.edit`, rebuilds only the entities it chan
 ## For tools
 The kit declares everything `tools/bones` needs: goals and pickups as markers, controls, bounds, zones for the profiler (simulate, gather, record, interface, submit), commands `restart` and `menu title|play|pause|settings|over`,
 and, when something is wrong, the note `interface`: clipped, overlapping, too small or low-contrast widgets of the present screen.
+For [players who are programs](../../docs/PLAYERS.md) it also tells the camera, the people, the words and buttons on the screen, and which walls, doors and things hide what lies behind them (`Level.hides`). It does so only while such a player plays.
 
 ## Numbers (M4)
 | | |
@@ -52,10 +95,18 @@ and, when something is wrong, the note `interface`: clipped, overlapping, too sm
 | 1920x1080, CPU, median: third, first, side, top | 1.6, 1.6, 1.5, 1.3 ms |
 | the same, triangles with shadows | 2.8, 5.1, 2.2, 6.0 million |
 | the same, GPU | **not known**: other programs held 88 to 100 % of the GPU at every try. Measure again on a quiet machine |
+| start_split on an RTX 5090, GPU, 1920x1080: 1, 2, 4 views | 1.12, 1.26, 2.00 ms; two cost 1.13 x one |
+| the same at 3840x2160 | 2.75, 2.62, 3.72 ms |
+| the same with its monitor, mirror and map: 1080p; 2160p | 1.18, 1.42, 2.39 ms; 2.79, 2.79, 4.15 ms |
+| one further camera of 480x270 in every frame | 0.16 ms |
+| recording these views, CPU, median on a busy machine: 1, 2, 4 | 1.5, 3.3, 4.6 ms |
 | start_third in the browser | 6 MB with its files |
 
 ## Limits
-- One player and one screen in the kit's own input and camera.
+- Four players at one screen, and a game for several is not one over the network: that is `--kind coop`, and the two are not joined.
+- The first player's keys can be changed in the settings, the arrows' only by the game (`bind_right`). Aiming by tilting the gamepad works in games for one.
+- With a finger there is one player. The interface shows the pictures of three cameras at most, models of any number. A mirror seen in another mirror or on a monitor is dull glass.
+- Without WebGPU there is no 3D, so no split screen either: the game says so.
 - Pools are flat rippled water that mirrors sky, sun and lamps; waves that carry boats are `engine/water`. Land comes from the small `terrain` block; `engine/terrain` is not a block.
 - A `material` covers solids and the ground, not models or houses; weather in its words is painted in, so it does not change in play.
 - Rigged models of a scene stand at rest; clips inside model files are not played. Move things with `script`.

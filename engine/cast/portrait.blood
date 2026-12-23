@@ -35,6 +35,45 @@ fn Looks.clay(k: Looks) -> Vec<Blob> {
     twice(mut v, limb(v3(0.0030, 0.0118, -0.0888), v3(0.0180, 0.0165, -0.0780), 0.0056 * l, 0.0024, 0.006))
     v
 }
+/// Columns from the front over one side to the back, and rows from below the ears to the crown, of the table of a head's surface.
+const SIDEWAYS: u64 = 12
+const UPWARDS: u64 = 10
+const LOWEST_HAIR: f32 = -0.6
+/// How much further out than the plain skull this head's skin lies, in every direction from the middle of the head: hair is laid out on
+/// the skull and moves out with it.
+fn Looks.ground(k: Looks) -> Vec<f32> {
+    let clay = k.clay()
+    let out: Vec<f32> = Vec.with_capacity((SIDEWAYS + 1) * (UPWARDS + 1))
+    for i in 0..=SIDEWAYS { for j in 0..=UPWARDS {
+        let (sn, cs) = std.f32.sin_cos(i.to_f32() / SIDEWAYS.to_f32() * std.f32.PI)
+        let (se, ce) = std.f32.sin_cos(anim.lerp(LOWEST_HAIR, std.f32.PI * 0.5, j.to_f32() / UPWARDS.to_f32()))
+        let dir = v3(sn * ce, se, -cs * ce)
+        // Where the ray leaves the skull.
+        let (near, far) = (0.0f32, 0.2f32)
+        for _q in 0..12u32 {
+            let m = (near + far) * 0.5
+            let p = HEART.add(dir.scale(m))
+            if p.y < 0.2284 && std.f32.hypot(p.x, p.z - 0.004) < std.f32.hypot(sn * table(SKULL_W, p.y), cs * table(if cs > 0.0 { SKULL_F } else { SKULL_B }, p.y)) { near = m } else { far = m }
+        }
+        out.push(meets(clay, HEART, dir, 0.15).distance(HEART) - near)
+    } }
+    out
+}
+/// The place `p` of hair laid out on the plain skull, moved out to this head. What hangs below the ears stays.
+fn Sculpt.grounded(s: Sculpt, p: math.Vec3) -> math.Vec3 {
+    if s.ground.len() == 0 { return p }
+    let d = p.sub(HEART)
+    let r = d.length()
+    if r < 0.001 { return p }
+    let x = std.f32.atan2(d.x.abs(), -d.z) / std.f32.PI * SIDEWAYS.to_f32()
+    let y = (std.f32.asin((d.y / r).clamp(-1.0, 1.0)) - LOWEST_HAIR) / (std.f32.PI * 0.5 - LOWEST_HAIR) * UPWARDS.to_f32()
+    let (i, j) = (std.num.min(std.f32.max(x, 0.0).to_u64(), SIDEWAYS - 1), std.num.min(std.f32.max(y, 0.0).to_u64(), UPWARDS - 1))
+    let (u, v) = ((x - i.to_f32()).clamp(0.0, 1.0), (y - j.to_f32()).clamp(0.0, 1.0))
+    let at = i * (UPWARDS + 1) + j
+    let next = at + UPWARDS + 1
+    let more = anim.lerp(anim.lerp(s.ground[at], s.ground[at + 1], v), anim.lerp(s.ground[next], s.ground[next + 1], v), u)
+    p.add(d.scale(more * anim.smooth(-0.04, 0.03, p.y) / r))
+}
 /// The skin of the painted face at column angle `a` and height `y`: place and colour.
 fn Looks.painted(k: Looks, clay: [Blob], a: f32, y: f32) -> (math.Vec3, math.Vec3) {
     let (sn, cs) = std.f32.sin_cos(a)
@@ -85,22 +124,10 @@ fn Looks.scalped(k: Looks, c: math.Vec3, a: f32, y: f32, p: math.Vec3) -> math.V
     let in_hair = anim.smooth(-0.010, 0.010, y - hairline(a, k.line) + 0.004 * (noise(p.scale(160.0)) - 0.5))
     c.lerp(k.hair.scale(0.22), k.scalp * in_hair)
 }
-/// How far this head stands out of the plain skull, for cuts that are laid on that one. Brow and nose do not count.
-fn Looks.grown(k: Looks) -> [f32; 90] {
-    let clay = k.clay()
-    let out: [f32; 90] = [0.0; 90]
-    let c = v3(0.0, 0.095, 0.006)
-    for j in 0..10u64 { for i in 0..9u64 {
-        let a = i.to_f32() / 8.0 * std.f32.PI
-        let y = GROWN_LOW + GROWN_STEP * j.to_f32()
-        let p = skull(a, std.f32.max(y, if i < 3 { 0.140 } else { y }), 0.0)
-        let way = p.sub(c)
-        out[j * 9 + i] = std.f32.max(meets(clay, c, way.normalize_or_zero(), 0.17).sub(c).length() - way.length(), 0.0)
-    } }
-    out
-}
 /// Head, eyes, brows and ears of a painted character; the neck belongs to the trunk.
 fn Sculpt.portrait(mut s: Sculpt, b: Body, k: Looks, ears: bool) {
+    // The head knows nothing of these two, so the ears must not either.
+    let ear = Looks { wide: 1.0, real: 0.0, ..k.clone() }
     let at = b.head_at()
     let h = b.head
     let clay = k.clay()
@@ -123,7 +150,7 @@ fn Sculpt.portrait(mut s: Sculpt, b: Body, k: Looks, ears: bool) {
     }
     for i in 0..2u64 {
         s.painted_eye(b, k, i)
-        if ears { s.ear(b, k, i) }
+        if ears { s.ear(b, ear, i) }
         let o = side(i)
         // A brow is one tapered stroke along the ridge.
         let path: Vec<math.Vec3> = []
@@ -301,8 +328,14 @@ fn Sculpt.glaze(mut s: Sculpt, w: Gloom) {
                 let z1 = anim.lerp(anim.lerp(w.map[m], w.map[m + 1], a), anim.lerp(w.map[m + step[1]], w.map[m + step[1] + 1], a), b)
                 dark += q.1 * ((anim.lerp(z0, z1, c) / full - q.2) * 2.2).clamp(0.0, 1.0)
             }
+            // The alpha of strands says which way they run: their shade goes into the colour.
+            if g.to_u32() == STRANDS {
+                for q in 0..3u64 { s.meshes[g].color[i * 4 + q] = s.meshes[g].color[i * 4 + q] * (1.0 - 0.45 * dark.min(0.95)) }
+                continue
+            }
             s.meshes[g].color[i * 4 + 3] = if eye { 1.0 } else { 1.0 - dark.min(if hushed[i] { 0.20 } else { 0.95 }) }
         }
+        if g.to_u32() == STRANDS { continue }
         for _r in 0..2u32 {
             let sum: Vec<f32> = Vec.filled(n, 0.0f32)
             let many: Vec<f32> = Vec.filled(n, 0.0f32)

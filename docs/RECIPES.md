@@ -10,11 +10,11 @@ counts ticks for you. For `needs { std.tasks.Tasks }`, `main` provides `std.task
 
 **Land, sky and weather:** [mountains made from a sentence](#mountains-made-from-a-sentence), [a forest with a clearing](#a-forest-with-a-clearing), [a village I can walk through](#a-village-i-can-walk-through), [day and night](#day-and-night), [rain that wets the ground](#rain-that-wets-the-ground).
 
-**Moving about:** [a character that walks on hills](#a-character-that-walks-on-hills), [a player that jumps and cannot walk through walls](#a-player-that-jumps-and-cannot-walk-through-walls), [a camera that follows me](#a-camera-that-follows-me), [a car that drives](#a-car-that-drives), [a boat on the sea](#a-boat-on-the-sea).
+**Moving about:** [a character that walks on hills](#a-character-that-walks-on-hills), [a player that jumps and cannot walk through walls](#a-player-that-jumps-and-cannot-walk-through-walls), [a camera that follows me](#a-camera-that-follows-me), [a gamepad that shakes, turns the camera and shows its own signs](#a-gamepad-that-shakes-turns-the-camera-and-shows-its-own-signs), [a car that drives](#a-car-that-drives), [a boat on the sea](#a-boat-on-the-sea).
 
-**Others:** [a guard that notices me](#a-guard-that-notices-me), [enemies that find their way round walls](#enemies-that-find-their-way-round-walls), [somebody to talk to](#somebody-to-talk-to), [two players over the net](#two-players-over-the-net), [a world on a server that a thousand players share](#a-world-on-a-server-that-a-thousand-players-share).
+**Others:** [a guard that notices me](#a-guard-that-notices-me), [enemies that find their way round walls](#enemies-that-find-their-way-round-walls), [somebody to talk to](#somebody-to-talk-to), [two players over the net](#two-players-over-the-net), [a world on a server that a thousand players share](#a-world-on-a-server-that-a-thousand-players-share), [a figure from an FBX file that moves](#a-figure-from-an-fbx-file-that-moves), [two to four players at one screen](#two-to-four-players-at-one-screen).
 
-**Screen, sound and story:** [a platform game in pixels](#a-platform-game-in-pixels), [a 2D figure that walks and changes clothes](#a-2d-figure-that-walks-and-changes-clothes), [a health bar](#a-health-bar), [a pause menu](#a-pause-menu), [save the game](#save-the-game), [music that follows the danger](#music-that-follows-the-danger), [footsteps that fit the ground](#footsteps-that-fit-the-ground), [a cutscene](#a-cutscene), [a line in any script, with a caret that never cuts a letter](#a-line-in-any-script-with-a-caret-that-never-cuts-a-letter), [a menu in several languages, from right to left too](#a-menu-in-several-languages-from-right-to-left-too).
+**Screen, sound and story:** [a platform game in pixels](#a-platform-game-in-pixels), [a 2D figure that walks and changes clothes](#a-2d-figure-that-walks-and-changes-clothes), [a health bar](#a-health-bar), [a pause menu](#a-pause-menu), [save the game](#save-the-game), [music that follows the danger](#music-that-follows-the-danger), [footsteps that fit the ground](#footsteps-that-fit-the-ground), [a cutscene](#a-cutscene), [a line in any script, with a caret that never cuts a letter](#a-line-in-any-script-with-a-caret-that-never-cuts-a-letter), [a menu in several languages, from right to left too](#a-menu-in-several-languages-from-right-to-left-too), [a hero and a level from your own files](#a-hero-and-a-level-from-your-own-files).
 
 ## A door that opens when I come near
 Packages: `geo` `gfx` `math` `rhi`
@@ -348,6 +348,28 @@ pub fn Follow.camera(mut f: Follow, a: app.App, feet: math.Vec3, vel: math.Vec3,
 ```
 Change `.Orbit` to .Shoulder, .Chase, .First, .Top, .Iso or .Side, and any field of `RigDesc`; `f.rig.shake.add(0.5)` shakes it, `f.rig.heading()` turns stick input.
 
+## A gamepad that shakes, turns the camera and shows its own signs
+Packages: `app` `rhi` `ui`
+```blood
+/// What a game of your own keeps for gamepads. A game on `kit` has it all: `k.shake("hit", 1.0)`, `k.keys("jump")`.
+pub struct Hands { pub pads: app.Pads, pub pad: ui.Pad, pub turn: f32 = 0.0, shaker: app.Shaker, look: app.Look = app.Look {} }
+pub fn Hands.new() -> Hands { Hands { pads: app.Pads.new(), pad: ui.Pad.new(), shaker: app.Shaker.new() } }
+/// Once a frame after `App.begin`; then give `pad` to `Ui.begin`. The motors rest while `paused` is true.
+pub fn Hands.step(mut h: Hands, was_hit: bool, paused: bool, dt: f32) needs { rhi.Plat } {
+    h.pads.read()
+    h.pad.take(h.pads)
+    if was_hit { let _ = h.shaker.play("hit", h.pads.lead, 1.0) }
+    h.shaker.step(dt, paused)
+    // Two sticks and two triggers, then the buttons, of the pad that was used last. `h.pads.list[1]` is the second player's.
+    let me = h.pads.list[h.pads.lead]
+    let (right, _) = h.look.step(me.v[2], me.v[3], me.feel, dt)
+    if !paused { h.turn += right }
+}
+/// `Space jumps`, or the sign of the pad in the hand: a cross on one, A or B on others.
+pub fn jump_words(u: ui.Ui) -> str { "${if u.pad { ui.pad_sign(u.family, ui.PAD_A) } else { "Space" }} jumps" }
+```
+Change "hit" to tap, land, shot, blast, engine or heartbeat; the last two go on until `shaker.stop`. More in docs/CONTROLLERS.md.
+
 ## A car that drives
 Packages: `app` `geo` `gfx` `math` `rhi` `vehicle`
 ```blood
@@ -528,6 +550,56 @@ impl realm.World for Town {
 }
 ```
 Change `step` and what `put` sends to have more than dots; `mail` gets their words, which go with `s.tell` to those near, never to all. The player's side, once a frame: `v.pump(now)`, `for _ in 0..v.steps() { v.client.drive(mut me, v.uid, keys) }`, `v.flush(now)`, with `v` from `realm.Visit.open`; draw the others where `v.client.sample(id)` says. The server is a package of its own, as `games/realm_demo`. [engine/realm](../engine/realm/README.md) says the rest.
+
+## A figure from an FBX file that moves
+Packages: `anim` `gfx` `gltf` `math` `rhi`
+```blood
+pub struct Figure { pub moves: Vec<anim.Anim>, id: u32, rig: anim.Rig, pose: Vec<anim.Xf>, world: Vec<anim.Xf>, skin: Vec<math.Mat4> }
+/// Once at the start. `name` ends in .fbx, .glb or .gltf; `app.load_now(name)` reads the bytes of a file in the game's assets.
+pub fn Figure.load(name: str, bytes: [u8], mut b: gfx.Batch) -> Figure needs { rhi.Host } fails { gltf.Error, anim.Bad } {
+    let m = gltf.read_any(name, bytes, gltf.Options {})?.model
+    gltf.turn(mut m)    // Files look to +Z, the engine to -Z.
+    let rig = anim.Rig.from_model(m, 0)?
+    let f = Figure { moves: [], id: b.add(m), pose: rig.rest.clone(), world: rig.world.clone(), skin: rig.skinning(rig.rest), rig }
+    for i in 0..m.clips.len() { f.moves.push(anim.Anim.from_clip(m, i, f.rig, anim.Import {})?) }
+    f
+}
+/// Every frame: move `which` of the file at `t` seconds. `place` is where the figure stands.
+pub fn Figure.push(mut f: Figure, which: u64, t: f32, place: math.Mat4, mut b: gfx.Batch) {
+    f.moves[which].sample(t, mut f.pose)
+    anim.to_world(f.rig, f.pose, mut f.world)
+    f.rig.palette(f.world, mut f.skin)
+    b.push_skinned(f.id, place, f.skin)
+}
+```
+Change `which`: `moves[i].name` is what the take is called in the file. A file of moves alone, without a figure, has no skeleton to load here.
+
+## Two to four players at one screen
+Packages: `geo` `kit` `math` `rhi` `seq`
+```blood
+pub struct Tag { pub k: kit.Kit, pub at: Vec<math.Vec3>, body: u32 }
+pub fn Tag.open() -> Tag needs { rhi.Host, rhi.Plat } {
+    let k = kit.Kit.open(kit.KitDesc { title: "Tag", players: 4, camera: "orbit distance 6" })
+    k.ready()
+    let body = k.batch.add_mesh(geo.box(math.Vec3.new(0.4, 0.9, 0.4)), geo.Material {})
+    Tag { k, at: [math.Vec3.new(p.to_f32() * 2.0, 0.9, 0.0) for p in 0..4], body }
+}
+/// Every frame. After `turn_to` the kit's `move_world`, `actions`, `follow` and `rumble` are that player's.
+pub fn Tag.frame(mut g: Tag) needs { rhi.Host, rhi.Plat } {
+    if !g.k.begin() { return }
+    while g.k.tick() { for p in g.k.players() {
+        g.k.turn_to(p)
+        g.at[p] = g.at[p].add(g.k.move_world().scale(5.0 / 60.0))
+    } }
+    for p in g.k.players() {
+        g.k.turn_to(p)
+        g.k.follow([seq.Subject { name: "player", pos: g.at[p] }]) { _, _, _ => .None }
+        g.k.batch.push(g.body, math.Mat4.from_translation(g.at[p]))
+    }
+    if g.k.drawing() { g.k.invite(); g.k.show() }
+}
+```
+Change `g.k.split.kind` to .Rows or .Columns. Others join with A on a gamepad or Enter; a display for each goes between `g.k.hud(p)` and `g.k.hud_end()`. A whole game: `tools/bones new NAME --kind split`.
 
 ## A platform game in pixels
 Packages: `app` `rhi` `sprite` `ui`
@@ -768,3 +840,34 @@ pub fn greet(mut u: ui.Ui, who: str, fish: i64) {
 }
 ```
 Change `GREETING` for your own words; `ui.check_languages` in a test names every letter without a font and every text that is too long.
+
+## A hero and a level from your own files
+Packages: `app` `art` `rhi` `sprite`
+```blood
+pub struct Walk { files: art.Shelf, map: u64, look: u64, pub me: sprite.Walker, pub show: sprite.Actor, batch: sprite.Batch, eye: sprite.Camera = sprite.Camera { min_h: 176.0 }, seconds: f32 = 0.0 }
+pub fn Walk.new(folder: str) -> Walk {
+    let f = art.Shelf.new()
+    Walk { map: f.map("${folder}village.tmx"), look: f.look("${folder}hero.aseprite"), files: f, me: sprite.Walker { x: 420.0, y: 150.0, w: 12.0, h: 34.0 }, show: sprite.Actor.new("idle"), batch: sprite.Batch.new() }
+}
+/// Every tick. Gives the events on the frames, such as "step", for sounds. A file that is saved while the game runs is read again.
+pub fn Walk.tick(mut w: Walk, i: app.Input) -> Vec<str> needs { rhi.Plat } {
+    if !w.files.tick(mut w.batch.sheet) { return [] }
+    let x = i.axis(app.KEY_A, app.KEY_D)
+    w.me.step(w.files.maps[w.map].rules, [], sprite.Feel {}, sprite.Wish { move_x: x, jump: i.hit(app.KEY_SPACE), hold: i.held(app.KEY_SPACE) }, 1.0 / 60.0)
+    if x != 0.0 { w.show.flip = x < 0.0 }
+    w.show.play(if !w.me.ground { "jump" } else if x != 0.0 { "run" } else { "idle" })
+    w.show.tick(w.files.looks[w.look], 1.0 / 60.0)
+    w.eye.bounds = w.files.maps[w.map].bounds()
+    w.eye.follow(w.me.x, w.me.y, 5.0, 1.0 / 60.0)
+    w.seconds += 1.0 / 60.0
+    w.show.cues.clone()
+}
+/// Every picture; `paint` and `cmd` as in "A platform game in pixels".
+pub fn Walk.draw(mut w: Walk, mut paint: sprite.Painter, wide: u32, high: u32, mut cmd: rhi.Cmd) needs { rhi.Host } {
+    w.batch.begin(w.eye.view(wide, high))
+    w.files.maps[w.map].draw(mut w.batch, 0, w.seconds)
+    w.batch.put(sprite.Sprite { x: w.me.x, y: w.me.y, layer: 20, ..w.show.sprite(w.files.looks[w.look]) })
+    paint.draw(mut w.batch, sprite.Sky {}, mut cmd)
+}
+```
+Change the folder, which ends with a stroke (with `kit` it is `k.path("")`), and the pictures: the clips are the tags in the .aseprite file, and a tile with the property `solid` or `plank` carries. `tools/bones sprite show FILE` pictures both. Single pictures cut by a grid: write a `.clips` file, see [art](../engine/art/README.md). With lamps, beasts and sounds: `games/show_sprites`.
