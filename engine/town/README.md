@@ -53,7 +53,18 @@ let t = k.build()
 
 ## Numbers
 
-@@NUM@@
+1080p, 4x MSAA, `town_demo`, before textures and levels of detail against `View` now, on the same engine. RTX 5090, median of 200 frames, best of 3 runs:
+
+| GPU ms, RTX 5090 | sun shadows | opaque | late | all passes | with lamp shadows, new |
+|---|---|---|---|---|---|
+| street | 0.50 → 0.25 | 0.56 → 0.37 | 0.05 → 0.01 | 1.18 → 0.69 | 0.87 |
+| village from above | 0.43 → 0.16 | 0.49 → 0.28 | 0.05 → 0.01 | 1.05 → 0.53 | 0.50 |
+| palace on islands | 0.22 → 0.07 | 0.30 → 0.21 | 0.02 → 0.01 | 0.62 → 0.36 | 0.39 |
+| inn, inside | 0.50 → 0.23 | 0.48 → 0.60 | 0.02 → 0.01 | 1.07 → 0.91 | 1.15 |
+
+Textures make a room's opaque pass dearer; the engine's lamp shadows (`Frame.shadows`) add the rest. The last column also skips sun
+cascades that did not change. M4, shared with many builds, so an upper bound: the street took 16.2 ms in all passes, now 9.8 to 10.3.
+CPU to update and record a frame: 0.4 to 0.7 ms. Building the 25-house village: 0.3 s.
 
 ## Limits
 
