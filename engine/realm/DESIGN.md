@@ -70,12 +70,17 @@ v.pump(now); v.client.drive(mut me, id, input); v.client.sample(id); v.tell(call
 Exact Blood syntax (linear values, `needs`, `fails`) is the owners' to settle; keep names and meaning.
 
 ```blood
-// ws: RFC 6455 for servers with thousands of connections and for native clients. Knows nothing of games.
-pub struct ServerDesc { port, lan, connections, per_address, max_message, max_waiting, proxy, proxy_from, .. }
-pub enum Event { Opened(u64), Message(u64, bytes), Closed(u64, why), Datagram { from, bytes } }     // ids are never used again
-pub fn Server.open(d: ServerDesc) -> Server;  .wait(ms, mut events);  .send(id, bytes) -> bool;  .cork / .flush;  .waiting(id);  .close(id, code, why)
-pub fn Server.udp_send(to, bytes)             // the UDP socket of the same port number
-pub fn Client.dial(url) -> Client;  .poll(now, mut messages);  .send(bytes) -> bool;  .state();  .close(..)      // ws:// and wss://
+// ws: RFC 6455 for servers with thousands of connections and for native clients. Knows nothing of games. Details: engine/ws/README.md.
+pub struct ServerDesc { port, lan, tcp, udp, connections, per_address, max_message, max_datagram, max_waiting, text, proxy, proxy_from, page, origins, .. }
+pub enum Event { Opened(u64), Message { id, data }, Text { id, text }, Closed { id, code, why }, Datagram { from, data } }    // ids are never used again
+pub fn Server.open(move d: ServerDesc) -> Server fails { std.sys.IoError };  .stop();  .port() -> u16
+pub fn Server.wait(ms, mut events: Vec<Event>) fails { std.sys.IoError }      // empties `events` first, returns as soon as something happened
+pub fn Server.send(id, data) -> bool;  .send_text(id, text) -> bool           // queues; false: not open, or `max_waiting` would be passed
+pub fn Server.cork();  .flush();  .waiting(id) -> u64;  .is_open(id);  .address_of(id) -> u64;  .close(id, code, why)
+pub fn Server.udp_send(to: u64, data) -> bool      // the UDP socket of the same port number; `to` and `from` are ip << 16 | port, as in `net`
+pub fn Client.dial(url) -> Client;  .poll(now, mut messages: Vec<Vec<u8>>);  .send(data) -> bool;  .state() -> State;  .close(code, why);  .stop()
+pub enum State { Connecting, Open, Closing, Closed { code, why } }
+// needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.os.Libc }; Dep { name: "ws", caps: [.Net, .Clock, .Random], allow_ffi: true }
 ```
 
 ## Rules
