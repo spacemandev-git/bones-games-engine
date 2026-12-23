@@ -296,8 +296,10 @@ pub fn Form.span(f: Form, t0: f32, t1: f32) -> Vec<f32> {
     if t0 > t1 { [o[o.len() - 1 - i] for i in 0..o.len()] } else { o }
 }
 
+/// Which ends of a solid lie inside something else, so that nobody ever sees them: they are left out, see `Piece.hid`.
+@derive(Copy, Eq) pub enum Buried { None, First, Last, Both }
 /// A closed body through rings with the same number of corners each. A ring whose corners meet makes a point.
-pub fn Sculpt.solid(mut s: Sculpt, mat: u32, rings: [Vec<Pt>]) {
+pub fn Sculpt.solid(mut s: Sculpt, mat: u32, rings: [Vec<Pt>], ends: Buried = .None) {
     let g = mat.to_u64()
     let first = s.start(mat)
     let n = rings[0].len()
@@ -319,36 +321,40 @@ pub fn Sculpt.solid(mut s: Sculpt, mat: u32, rings: [Vec<Pt>]) {
         let (a, b) = (base + j * m + i, base + j * m + (i + 1) % m)
         s.quad(mat, a, a + m, b + m, b)
     } }
-    s.lid(mat, base, m, false)
-    s.lid(mat, base + (rings.len() - 1).to_u32() * m, m, true)
+    s.lid(mat, base, m, false, ends == .First || ends == .Both)
+    s.lid(mat, base + (rings.len() - 1).to_u32() * m, m, true, ends == .Last || ends == .Both)
     s.close(mat, first)
 }
 /// Closes a ring of corners with quads that lie side by side.
-fn Sculpt.lid(mut s: Sculpt, mat: u32, at: u32, n: u32, far: bool) {
+fn Sculpt.lid(mut s: Sculpt, mat: u32, at: u32, n: u32, far: bool, buried: bool) {
     if s.same[mat.to_u64()][at.to_u64() + 1] == at { return }
     let (i, k) = (0u32, n - 1)
     while i + 1 < k {
-        if far { s.quad(mat, at + k, at + k - 1, at + i + 1, at + i) } else { s.quad(mat, at + i, at + i + 1, at + k - 1, at + k) }
+        let q = if far { [at + k, at + k - 1, at + i + 1, at + i] } else { [at + i, at + i + 1, at + k - 1, at + k] }
+        if !buried { s.quad(mat, q[0], q[1], q[2], q[3]) } else {
+            if q[1] != q[2] { for c in [q[0], q[1], q[2]] { s.under.push(c) } }
+            for c in [q[0], q[2], q[3]] { s.under.push(c) }
+        }
         i += 1
         k -= 1
     }
 }
 /// The bare form between two places, closed at both ends.
-pub fn Sculpt.bare(mut s: Sculpt, mat: u32, f: Form, t0: f32, t1: f32, ease: f32, c0: math.Vec3, c1: math.Vec3) {
+pub fn Sculpt.bare(mut s: Sculpt, mat: u32, f: Form, t0: f32, t1: f32, ease: f32, c0: math.Vec3, c1: math.Vec3, ends: Buried = .None) {
     let rings: Vec<Vec<Pt>> = []
     let rows: Vec<(f32, f32)> = [(t, ease) for t in f.span(t0, t1)]
     for k in 0..rows.len() { rings.push(f.bent(rows, k, c0.lerp(c1, (rows[k].0 - t0) / (t1 - t0)))) }
-    s.solid(mat, rings)
+    s.solid(mat, rings, ends)
 }
 /// A ring round a form through (place, ease) rows: sleeve, belt, cuff. Both ends turn inwards by `thick`, so it looks like cloth or leather
-/// from any side. The colour runs from `c0` at the first row to `c1` at the last.
-pub fn Sculpt.wrap(mut s: Sculpt, mat: u32, f: Form, rows: [(f32, f32)], thick: f32, c0: math.Vec3, c1: math.Vec3) {
+/// from any side. The colour runs from `c0` at the first row to `c1` at the last. From farther away it is a closed solid with its `ends` left out.
+pub fn Sculpt.wrap(mut s: Sculpt, mat: u32, f: Form, rows: [(f32, f32)], thick: f32, c0: math.Vec3, c1: math.Vec3, ends: Buried = .None) {
     let last = rows.len() - 1
     if f.level > 0 {
         // From far nobody looks into it.
         let far: Vec<Vec<Pt>> = []
         for i in 0..=last { far.push(f.bent(rows, i, c0.lerp(c1, i.to_f32() / last.to_f32()))) }
-        return s.solid(mat, far)
+        return s.solid(mat, far, ends)
     }
     let way: f32 = if rows[last].0 > rows[0].0 { 1.0 } else { -1.0 }
     let deep = std.f32.min((rows[last].0 - rows[0].0).abs() * 0.4, 0.022)
@@ -417,6 +423,40 @@ pub fn Sculpt.sling(mut s: Sculpt, mat: u32, f: Form, way: [(f32, f32)], wide: f
         }
     }
     s.strip(mat, path, out, wide, thick)
+}
+/// A strap pulled tight over a form through (angle, place) points: it bends at every edge between planes that it crosses, and spans what is hollow.
+pub fn Sculpt.taut(mut s: Sculpt, mat: u32, f: Form, way: [(f32, f32)], wide: f32, ease: f32, thick: f32, c: math.Vec3) {
+    let path: Vec<Pt> = []
+    let out: Vec<math.Vec3> = []
+    for i in 0..way.len() - 1 {
+        let (p, q) = (way[i], way[i + 1])
+        let cuts: Vec<f32> = [0.0]
+        for t in f.rows { if (t - p.1) * (t - q.1) < 0.0 { cuts.push((t - p.1) / (q.1 - p.1)) } }
+        for turn in [-std.f32.TAU, 0.0f32, std.f32.TAU] { for a in f.angles { if (a + turn - p.0) * (a + turn - q.0) < 0.0 { cuts.push((a + turn - p.0) / (q.0 - p.0)) } } }
+        cuts.sort()
+        if i + 2 == way.len() { cuts.push(1.0) }
+        for x in cuts {
+            let (a, t) = (anim.lerp(p.0, q.0, x), anim.lerp(p.1, q.1, x))
+            let o = f.pt(a, t, ease, c)
+            if path.len() > 0 && x < 1.0 && o.p.distance(path[path.len() - 1].p) < wide * 0.9 { continue }
+            path.push(o)
+            out.push(f.frame(a, t, ease).1)
+        }
+    }
+    let (tight, up): (Vec<Pt>, Vec<math.Vec3>) = ([], [])
+    for i in 0..path.len() {
+        while tight.len() > 1 {
+            let (a, m) = (tight[tight.len() - 2].p, tight[tight.len() - 1].p)
+            let d = path[i].p.sub(a)
+            let x = m.sub(a).dot(d) / std.f32.max(d.dot(d), 0.000001)
+            if m.sub(a.add(d.scale(x))).dot(up[up.len() - 1]) > 0.0005 { break }
+            tight.truncate(tight.len() - 1)
+            up.truncate(up.len() - 1)
+        }
+        tight.push(path[i])
+        up.push(out[i])
+    }
+    s.strip(mat, tight, up, wide, thick)
 }
 /// A frame with a tongue, `w` by `h` metres outside.
 pub fn Sculpt.buckle(mut s: Sculpt, f: Form, a: f32, t: f32, w: f32, h: f32, ease: f32, c: math.Vec3) {

@@ -110,16 +110,16 @@ The clay is skinned with surface nets (S. Gibson, 1998) and evened out after G. 
 
 | | triangles near / middle / far | made in |
 | --- | --- | --- |
-| ranger | 68,664 / 18,794 / 6,886 | 30 ms |
-| explorer | 56,620 / 14,128 / 5,070 | 22 ms |
-| knight | 76,172 / 23,108 / 8,498 | 27 ms |
-| witch | 75,598 / 18,928 / 6,698 | 29 ms |
-| robot | 21,720 / 7,086 / 2,874 | 8 ms |
-| fox | 66,128 / 17,066 / 7,072 | 25 ms |
-| giant | 66,754 / 14,644 / 6,376 | 25 ms |
-| keeper | 61,780 / 14,808 / 5,384 | 26 ms |
-| nora | 49,588 / 11,174 / 3,864 | 20 ms |
-| tomas | 50,684 / 11,412 / 3,944 | 21 ms |
+| ranger | 67,918 / 18,140 / 7,016 | 30 ms |
+| explorer | 55,528 / 13,328 / 4,662 | 22 ms |
+| knight | 80,818 / 21,572 / 8,258 | 27 ms |
+| witch | 74,822 / 18,552 / 6,870 | 29 ms |
+| robot | 19,948 / 6,322 / 2,506 | 8 ms |
+| fox | 63,850 / 15,918 / 6,784 | 25 ms |
+| giant | 64,766 / 13,964 / 6,092 | 25 ms |
+| keeper | 59,716 / 13,934 / 5,036 | 26 ms |
+| nora | 49,480 / 11,130 / 3,860 | 20 ms |
+| tomas | 50,574 / 11,368 / 3,940 | 21 ms |
 | courier | 49,740 / 19,080 / 9,126 | 47 ms |
 | falconer | 45,918 / 17,594 / 8,754 | 46 ms |
 | ferryman | 48,662 / 18,308 / 8,954 | 50 ms |
@@ -194,6 +194,11 @@ parts under it on some (`but`, `only`). `Probe.new(model, joint names, surfaces,
 | `lip_up` `lip_high_l` `lip_l` | `head` | upper lip: middle, beside it, corner of the mouth |
 | `lip_down` `lip_deep_l` `tongue` | `jaw` | lower lip: middle and beside it, the tongue |
 
+**What is carried** has joints of its own where the recipe names it: `pack` on the `chest` with `pack_ring` for the rope at its side, `sword` on the `hips`,
+`lantern` in a hand. `tick` and `finish` move them: a pack bounces one or two centimetres and two or three frames late, rope and scabbard swing, a lantern hangs
+plumb. The arm with a lantern is held out from coat and leg, further at a run, unless a move uses it. A hand never closes on the guard of a sword: a fist, however
+large, stops beside it (`Weapon.guard`), and one that changes sides goes round it.
+
 Nobody poses the twist joints: `Rig.palette` works them out from the pose, so old moves need no change, and `Rig.place` says where one
 is. Skin of a limb runs from one end to the other: `arm_twist` to `arm`, `fore` to `fore_twist`, `thigh_twist` to `thigh`; `Body.arm_bones`,
 `leg_bones` and `trunk_bones` give the shares of any point. That makes 83 joints before clothes, 76 with `face joints=few`. A robot has 58: no twist joints,
@@ -249,8 +254,9 @@ To make gear or a haircut in this look, write a function on `Sculpt` with these 
 | `s.shell(mat, form, angles, [(place, ease), …], thick, c0, c1)` | a piece of a ring: vest, half a bracer, breastplate; `form.arc(a0, a1)` gives the angles |
 | `s.plate(mat, form, angle, place, outline, ease, thick, crown, c)` | a flat outline on one point: badge, knee cap, shoulder plate |
 | `s.sling(mat, form, [(angle, place), …], wide, ease, thick, c)` | a strap over the form |
+| `s.taut(mat, form, [(angle, place), …], wide, ease, thick, c)` | a strap that hangs free and is pulled tight: it bends at every edge it crosses and spans what is hollow |
 | `s.buckle(form, …)`, `s.stud(form, …)` | a frame with its tongue, a rivet |
-| `s.solid(mat, rings)`, `s.strip(…)`, `s.wedge(…)` | free in space: a closed body through rings, a flat band, a ridged lock that ends in a point |
+| `s.solid(mat, rings)`, `s.strip(…)`, `s.wedge(…)` | free in space: a closed body through rings, a flat band, a ridged lock that ends in a point; `s.solid(mat, rings, .First)` leaves out the first end, which lies inside another part, and `wrap` and `bare` take the same word (`.First`, `.Last`, `.Both`) |
 | `form.spot(angle, place, ease)`, `spot.pt(across, along, out, c)` | a point of the body as a small table to build on |
 | `s.hair_cap`, `s.hair_comb`, `s.lock` | the ground of a haircut, hair combed to one place, a broad lock through (degrees, height 0..1, lift) |
 
