@@ -1,6 +1,6 @@
-# net: rollback, replication, rooms
+# net: rollback, replication, rooms, sessions
 
-Two ways to play together, over the same rooms and links:
+Two ways to play together, over the same rooms and links, and encrypted sessions with a dedicated server ([below](#sessions-one-player-one-dedicated-server-encrypted)):
 - **Rollback** (2 to 8 players, plus watchers): everyone simulates, guesses the others' inputs, and replays when a guess was wrong. Only inputs travel. The game must be deterministic.
 - **Replication**: the host simulates and sends each client the things near it, as differences. For many entities or many watchers.
 
@@ -70,6 +70,57 @@ Viewers get the show in rounds of 20 ms, 32 sockets at a time, and players' pack
 
 Real processes: two native, native and browser, and three natives with a late joiner whose host was killed all ended on equal hashes.
 
+## Sessions: one player, one dedicated server, encrypted
+A `Session` is one connection between a player and a server that thousands share. A `Porter` is the server's door. Neither knows sockets or clocks; `engine/realm` brings those.
+```blood
+let door = net.Porter.new(net.PorterDesc { game: "market", version: 1 }, secret, entropy)   // secret: 32 random bytes the server keeps for ever
+door.server_key().text()                                    // 52 letters that every copy of the game carries
+let s = net.Session.dial(net.ServerKey.parse(letters)?, "market", 1, login, entropy, now)   // entropy: 32 new random bytes for every call
+s.receive(now, packet)                                      // each packet that came
+for m in std.mem.take(mut s.mail) { .. }                    // m.call, m.data, m.reliable
+s.tell(call, data, true)                                    // reliable: once, in order. false: with the next flush or never
+s.flush(now, mut out)                                       // once per frame or tick: send all of `out`, each up to 1200 bytes
+if s.state is .Closed(why) { .. }                           // a sentence for the player
+```
+How a server sorts packets to its sessions, and how a player comes back after a break or from another address, stands in `engine/realm/DESIGN.md`.
+Getting in takes three questions and answers: a cookie, the keys, then `login` inside the first sealed packet. Long messages are split, lost parts of
+reliable ones are sent again, and the speed follows what the line carries (a 200 KB/s line with two downloads was 96 % used, 3 % of its packets lost).
+
+**What it is built to do.** The handshake is NK of the Noise framework, revision 34: X25519, ChaCha20-Poly1305, SHA-256. It gives the published test vectors byte for byte.
+- Only the holder of the server's secret can answer a client that carries the server's public key. The hello (a login, a name) leaves the client only after that.
+- Nobody on the way can read or change what is inside a packet, or have an old one count again. Names, logins, chat, inputs, the game's name and version are all inside.
+- A question from a forged address costs the server one hash (0.15 us), keeps nothing, and gets no more bytes back than it had. One address may begin 50 handshakes a second.
+- Neither a copied packet nor a player who writes with a stranger's address can point the server's stream at that stranger: a new address first has to say back a number that was sent there. Until then at most three times the bytes that came from it go there, or a small question now and then.
+
+**What it does not do.**
+- **Nobody outside this project has examined it. The cryptography library below it, Blood's `std.crypto`, calls itself early and unaudited, and so are these sessions.** Do not trust them with more than a game.
+- **The server's secret.** Whoever has it (`server.key` in a realm's folder) can pose as the server to every client that carries its public key, until the game ships another. What was recorded before cannot be read with it, but for the game's name and version. Who reads the memory of a running program can read its sessions; copies of keys may stay there after use.
+- **Somebody on the way** sees who talks to whom, when and how much, and the number of each session. They can hold packets back and so end any connection, invent a refusal ("the server's key is another"), and keep a player from changing their address. Whoever sees a player's packets and is faster than they are can also lead what the server sends astray for a moment, still sealed.
+- **Who the player is.** The server knows only that packets come from whoever said the hello. The login is the game's to check, and to make worthless elsewhere: a signature should cover the server's key.
+- **Renewing keys.** After ten minutes or a million packets the next key is due, but it is taken only once the other end has confirmed something sealed with the present one. Towards somebody who confirms nothing a key stays in use until the session ends. No key ever seals two packets with the same number.
+- **Floods.** More packets than the line or the processor takes keep everybody out, as with any server; many real addresses at once can use up the handshakes per second. Behind one address (a school, a phone network) all share its 50 a second.
+- A session does not outlive its program: a page loaded anew dials again.
+
+| Measured, one thread of an Ultra 9 285K under a load of 54 | |
+|---|---|
+| 1,100 bytes: tell, pack and seal; open and read | 0.6 us; 0.6 us |
+| 100 bytes | 0.17 us; 0.16 us |
+| one connection, 40 bytes a tick each way; with 1,500 bytes down | 1.8 KB; 3.2 KB (a new `Link`: 20.9 KB) |
+| a handshake, on the server | 59 us |
+| 10,000 handshakes that nobody finished | 1.1 MB in all |
+| a tick for 2,000 players: take 4,000 packets; make 4,000 with 1,500 bytes to each player | 0.7 ms; 1.9 ms |
+
+Pretended players, without sockets: `tools/blood build session_cost.main -o build/session_cost && build/session_cost`. `tools/same.sh session` checks that browsers make the same bytes.
+
+| What a stranger can make grow | Limit | Change with |
+|---|---|---|
+| unfinished handshakes, 15 s each; handshakes begun per second | 4,096 (then the oldest goes); 1,000 | `PorterDesc.half_open`, `per_second` |
+| the login | 1 KB | |
+| a reliable message to the server, an unreliable one | 64 KB, 64 KB | `Limits.message` |
+| what arrived and nobody read, parts of messages included | 256 KB, then the sender must wait | `Limits.memory` |
+| what waits for somebody who does not take it | 2 MB, then `tell` says no | `Limits.waiting` |
+| silence | 20 s; after 2.5 s only a question a second goes out | `Limits.patience` |
+
 ## Run a relay for real
 1. Build it with `tools/blood build relay.main -o build/relay` and run it as a service. It keeps no files and needs no rights:
    ```
@@ -100,7 +151,7 @@ A viewer: up to 10 KB and 64 KB. The show is kept once per room, up to 128 KB; a
 Whoever is turned away is told why: the log of the game, the WebSocket's close reason, or HTTP 429 say it.
 
 ## What it does not do
-- **Secrecy.** Packets are signed with a key made from the room code (Argon2id, BLAKE3, 8-byte tags), not encrypted. The signature stops people without the code from forging or altering packets; sequence numbers, and visits that count once, stop them from playing back old ones. Anyone with the code can join, and can pose as others in the room.
+- **Secrecy in rooms.** Packets of a `Room` are signed with a key made from the room code (Argon2id, BLAKE3, 8-byte tags), not encrypted. The signature stops people without the code from forging or altering packets; sequence numbers, and visits that count once, stop them from playing back old ones. Anyone with the code can join, and can pose as others in the room.
 - **The room code** has 80 bits when the game makes it: recorded traffic does not lead to it. A code you choose yourself (`BONES_ROOM`) is as weak as you make it; under 13 letters the log warns.
 - **The rejoin token** never leaves the machine. A hello carries an Ed25519 public key made from token and room, and a signature that is good for that room and member number.
 - **What only TLS gives:** nobody on the way can read names, chat and inputs, see the 8-byte room tag that opens the room on the relay (with it a stranger can listen and take places, though not play), or stand in for the relay. The relay itself, and whoever runs it, sees all of that with TLS too. Native games have no TLS yet.
@@ -113,4 +164,4 @@ Whoever is turned away is told why: the log of the game, the WebSocket's close r
 - When the host vanishes, the match pauses for `timeout` (3 s) and goes on under the next member. In authoritative rooms the new host must rebuild the world itself. A network cut in two can become two matches.
 - A hidden browser tab stops ticking, is dropped, and rejoins from a snapshot when shown (tested in simulation, not with a real tab).
 
-Built on published ideas: rollback with input prediction (T. Cannon's GGPO article, 2012), Time Warp (Jefferson, 1985), client prediction and lag compensation (Bernier, 2001), RFC 9106 (Argon2), the BLAKE3 paper, additive-increase congestion control (Chiu and Jain, 1989).
+Built on published ideas: the Noise protocol framework (Perrin, revision 34), RFC 7748 (X25519), RFC 8439 (ChaCha20-Poly1305), RFC 5869 (HKDF), stateless cookies (RFC 9147, WireGuard's paper), loss recovery by packet numbers (RFC 9002), rollback with input prediction (T. Cannon's GGPO article, 2012), Time Warp (Jefferson, 1985), client prediction and lag compensation (Bernier, 2001), RFC 9106 (Argon2), the BLAKE3 paper, additive-increase congestion control (Chiu and Jain, 1989).

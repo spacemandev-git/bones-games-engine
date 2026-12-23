@@ -1,0 +1,142 @@
+namespace realm
+
+test "junk with a player's number does not push the player out" {
+    provide { std.tasks.PoolTasks } {
+        let (g, w) = (town(10, 10), Diary {})
+        let bots: Vec<Bot> = [Bot.new(g, HOME + 1, 5, 1)]
+        for t in 0..5u64 { turn(mut g, mut w, mut bots, 1000 + t * 50) }
+        assert bots[0].how() == .Some(GATE_IN)
+        let id = bots[0].s.id
+        // Somebody else sends 64 worthless packets of 26 bytes a tick, 33 KB/s, always a little sooner. They hold no key.
+        for t in 0..500u64 {
+            for k in 0..64u64 { g.heard(2000 + t * 50, HOME + (9 << 16), junk_for(id, k)[0..26].to_vec()) }
+            let _ = bots[0].s.tell(7, [1], true)
+            turn(mut g, mut w, mut bots, 2000 + t * 50)
+        }
+        assert g.inside == 1 && w.heard.len() > 450
+    }
+}
+test "nobody can tell a stranger's number from their own" {
+    provide { std.tasks.PoolTasks } {
+        let (g, w) = (town(40, 40), Diary {})
+        let bots = crowd(g, 30)
+        for t in 0..5u64 { turn(mut g, mut w, mut bots, 1000 + t * 50) }
+        for a in bots { for b in bots { if a.from != b.from { assert a.s.id.to_u64() + 64 < b.s.id.to_u64() || b.s.id.to_u64() + 64 < a.s.id.to_u64() } } }
+    }
+}
+test "one address cannot keep everybody else from the door" {
+    provide { std.tasks.PoolTasks } {
+        let (g, w) = (town(100, 100), Diary {})
+        let bad = HOME + (9 << 16)
+        // One address begins 200 handshakes a tick and goes no further.
+        let rude: Vec<net.Session> = []
+        let far = crowd(g, 8)
+        let out: Vec<Vec<u8>> = []
+        for t in 0..36u64 {
+            let now = 1000 + t * 50
+            for r in 0..120u64 {
+                let b = Bot.new(g, bad + t * 120 + r, 1, 1)
+                for step in 0..2u32 {
+                    out.clear()
+                    b.s.flush(now, mut out)
+                    for p in out { if g.porter.answer(now, bad + r, p) is .Reply(q) { let _ = b.s.receive(now, q) } }
+                }
+            }
+            if t >= 16 { turn(mut g, mut w, mut far, now) }
+        }
+        assert g.inside == 8
+    }
+}
+test "who comes by WebSocket and hangs up still counts for their address" {
+    provide { std.tasks.PoolTasks } {
+        let (g, w) = (town(200, 4), Diary {})
+        let at: u64 = 1
+        // One address: four sockets at a time, as many as `ws` allows it, closed again as soon as they are in.
+        for round in 0..20u64 {
+            let bots: Vec<Bot> = Vec.from_fn(4) { i => Bot.new(g, SOCKET | (at + i), (at + i).to_u32(), 1) }
+            for b in bots { g.opened(1000 + round * 300, b.from, 7) }
+            for t in 0..5u64 { turn(mut g, mut w, mut bots, 1000 + round * 300 + t * 50) }
+            for b in bots { g.lost(b.from) }
+            at += 4
+        }
+        assert g.inside <= 4
+    }
+}
+test "a player whose address changes in the middle of a rush of packets goes on, and says everything once" {
+    provide { std.tasks.PoolTasks } {
+        let (g, w) = (town(10, 10), Diary {})
+        g.words = 100000
+        let bots: Vec<Bot> = [Bot.new(g, HOME + 1, 5, 1)]
+        for t in 0..5u64 { turn(mut g, mut w, mut bots, 1000 + t * 50) }
+        let out: Vec<Vec<u8>> = []
+        let said: u64 = 0
+        for round in 0..20u64 {
+            // From Wi-Fi to mobile and back, each time with 30 packets before the server's next tick.
+            bots[0].from = HOME + (1 + round % 2 << 16) + round
+            for t in 0..10u64 {
+                let now = 2000 + round * 500 + t * 50
+                for k in 0..if t == 0 { 30u64 } else { 3 } {
+                    said += 1
+                    assert bots[0].s.tell(7, [1], true)
+                    out.clear()
+                    bots[0].s.flush(now, mut out)
+                    for p in out { g.heard(now, bots[0].from, p.clone()) }
+                }
+                turn(mut g, mut w, mut bots, now)
+                if t == 1 { assert g.guests[0].from == bots[0].from }
+            }
+        }
+        for t in 0..60u64 { turn(mut g, mut w, mut bots, 13000 + t * 50) }
+        assert g.inside == 1 && w.log.len() == 1 && w.heard.len() == said
+    }
+}
+
+test "a question that was passed on to the player does not vouch for whoever passed it on" {
+    provide { std.tasks.PoolTasks } {
+        let (g, w) = (town(20, 30), Diary {})
+        let bots = crowd(g, 1)
+        for t in 0..5u64 { turn(mut g, mut w, mut bots, 1000 + t * 50) }
+        let (home, thief) = (bots[0].from, HOME + 0x50000)
+        let asked: u64 = 0
+        for t in 0..100u64 {
+            let now = 1300 + t * 50
+            let out: Vec<Vec<u8>> = []
+            let _ = bots[0].s.tell(3, [1], true)
+            bots[0].s.flush(now, mut out)
+            // Now and then a copy is there first; what the server asks the thief goes on to the player, who answers it.
+            for p in out {
+                if t % 4 == 0 { g.heard(now, thief, p.clone()) }
+                g.heard(now, home, p.clone())
+            }
+            g.whole(mut w, now)
+            assert g.guests[0].from == home
+            for p in move std.mem.take(mut g.guests[0].out) { bots[0].take(now, p) }
+            for p in move std.mem.take(mut g.guests[0].aside) {
+                asked += 1
+                bots[0].take(now, p.1)
+            }
+        }
+        assert asked > 5 && bots[0].s.state is .Open
+    }
+}
+test "whoever talks without end is heard twenty times a second, and long words cost more" {
+    provide { std.tasks.PoolTasks } {
+        let (g, w) = (town(10, 10), Diary {})
+        let bots = crowd(g, 2)
+        for t in 0..5u64 { turn(mut g, mut w, mut bots, 1000 + t * 50) }
+        // Two words a tick for ten seconds: the first forty at once, then twenty a second. None is lost while they wait.
+        for t in 0..200u64 {
+            for _ in 0..2u32 { let _ = bots[0].s.tell(3, [1], true) }
+            turn(mut g, mut w, mut bots, 2000 + t * 50)
+        }
+        assert w.heard.len() >= 235 && w.heard.len() <= 245 && g.inside == 2
+        // Somebody else sends 8 KB ten times a second, five times what is allowed.
+        let was = w.heard.len()
+        for t in 0..100u64 {
+            if t % 2 == 0 { let _ = bots[1].s.tell(3, Vec.filled(8192, 1u8), true) }
+            turn(mut g, mut w, mut bots, 12000 + t * 50)
+        }
+        let long = w.heard.len() - was - 100
+        assert long >= 9 && long <= 14
+    }
+}

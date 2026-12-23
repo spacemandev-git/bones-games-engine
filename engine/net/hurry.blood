@@ -2,10 +2,12 @@ namespace net
 
 /// Ticks that `Server.hurry` watches before it acts.
 const WATCH: u32 = 10
+/// How often it looks for an input that is like the next before it leaves out one that is not.
+const PATIENT: u32 = 4
 
 /// Shortens the queue of inputs that stands before a member. Inputs come and go at the same rate, so what once piled up, when
 /// they came in or after a hitch, would delay everything they do for ever. When more than `spare` inputs were always waiting for
-/// half a second, the oldest is left out; the member's own prediction then corrects itself by one step.
+/// half a second, one that is like the next is left out, or after two seconds the oldest; the member's own prediction then corrects itself by one step.
 ///
 /// Call it for everybody after the simulation took its inputs. In a `Room` this is up to you; `realm.serve` does it.
 pub fn Server.hurry(mut s: Server, uid: u32, spare: u64) {
@@ -16,8 +18,31 @@ pub fn Server.hurry(mut s: Server, uid: u32, spare: u64) {
     if s.viewers[i].watched < WATCH { return }
     s.viewers[i].watched = 0
     if s.viewers[i].least <= spare { return }
+    s.viewers[i].tried += 1
+    if !s.viewers[i].leave_out() {
+        // All different, as from a mouse: then the oldest has to go, but not as soon.
+        if s.viewers[i].tried < PATIENT { return }
+        s.leave_oldest(i)
+    }
+    s.viewers[i].tried = 0
+}
+/// Leaves out the oldest of at least two inputs; its presses go with the next.
+fn Server.leave_oldest(mut s: Server, i: u64) {
+    if s.desc.presses == 0 && s.viewers[i].inputs[0].1 != s.viewers[i].inputs[1].1 { s.blind += 1 }
+    s.viewers[i].inputs[1].1 |= s.viewers[i].inputs[0].1 & s.desc.presses
     s.viewers[i].used = s.viewers[i].inputs[0].0
     s.viewers[i].inputs.drop_front(1)
+}
+/// Leaves out the oldest waiting input that is like the one after it: a step of a walk, and never a key that was pressed for one tick.
+/// False when there is none.
+fn Viewer.leave_out(mut v: Viewer) -> bool {
+    for k in 1..v.inputs.len() {
+        if v.inputs[k - 1].1 == v.inputs[k].1 {
+            let _ = v.inputs.try_remove(k - 1)
+            return true
+        }
+    }
+    false
 }
 
 test "a standing queue of inputs is worked off, a passing one is left alone" {
@@ -27,14 +52,14 @@ test "a standing queue of inputs is worked off, a passing one is left alone" {
     // Four inputs come at once, then one in every tick.
     for _ in 0..4u32 { c.drive(mut me, 1, 5) }
     let longest: u64 = 0
-    for t in 1..80u32 {
+    for t in 1..200u32 {
         s.tick += 1
         c.drive(mut me, 1, t.to_u64())
         assert s.hear(1, c.report())
         let _ = c.read(s.snapshot(1))
         let _ = s.input(1)
         s.hurry(1, 1)
-        if t > 60 { longest = std.num.max(longest, s.viewers[0].inputs.len()) }
+        if t > 180 { longest = std.num.max(longest, s.viewers[0].inputs.len()) }
     }
     assert longest <= 1
     // Two that come together now and then do not count.
@@ -49,6 +74,27 @@ test "a standing queue of inputs is worked off, a passing one is left alone" {
         s.hurry(1, 1)
     }
     assert s.viewers[0].used >= used + 39 && s.viewers[0].inputs.len() <= 2
+}
+test "a burst that is cut short keeps what was pressed for one tick" {
+    let s = Server.new(ServerDesc {})
+    let c = Client.new(ClientDesc {})
+    let me = Still {}
+    for t in 0..30u32 { c.drive(mut me, 1, if t == 4 || t == 11 { 9 } else { 5 }) }
+    assert s.hear(1, c.report()) && s.viewers[0].inputs.len() == 6
+    let pressed: u64 = 0
+    for _ in 0..6u32 { if s.input(1) == .Some(9) { pressed += 1 } }
+    assert pressed == 2
+    // Somebody whose inputs are all different does not get a longer queue than twice that.
+    for t in 0..60u64 { c.drive(mut me, 1, 100 + t) }
+    assert s.hear(1, c.report()) && s.viewers[0].inputs.len() == 12 && s.blind > 0
+}
+test "presses among inputs that are all different move together instead of getting lost" {
+    let s = Server.new(ServerDesc { presses: 0b11 })
+    let c = Client.new(ClientDesc {})
+    let me = Still {}
+    for t in 0..60u64 { c.drive(mut me, 1, t << 2 | (if t == 3 { 1 } else if t == 9 { 2 } else { 0 })) }
+    assert s.hear(1, c.report()) && s.viewers[0].inputs.len() == 12
+    assert s.input(1) == .Some(48 << 2 | 3) && s.input(1) == .Some(49 << 2) && s.blind == 0
 }
 struct Still {}
 impl Mover for Still {

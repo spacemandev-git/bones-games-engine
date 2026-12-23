@@ -38,12 +38,12 @@ Underneath is Blood's `kv`: a log with checksums, sorted tables, and compaction,
 
 ## Accounts: `accounts.blood`
 ```blood
-realm.serve(realm.RealmDesc { game: "market", accounts: .Some(realm.AccountsDesc {}) }, mut world)      // the server; brings the store with it
+realm.serve(realm.RealmDesc { game: "market", accounts: .Some(realm.AccountsDesc {}) }, mut world)      // the server
 let v = realm.Visit.open_as(url, key, "market", 1, .Password { name, password, fresh: true }, extra)    // the player: makes the account
 ```
-The world implements `login(who: Login)` instead of deciding by `admit`: `who.uid` is the same person's for ever, `who.role` says what they may do, `who.extra` is
-what your client sent beside the pass. `begin(store)` reads what was kept, `keep(store)` after every tick keeps what changed, and `wishes()` gives back what the world
-wants done about people: `.Away`, `.Ban`, `.Role`.
+`World.admit` then hears of people who have shown who they are: `who.uid` is the same person's for ever, `who.role` says what they may do, `who.extra` is what your
+client sent beside the pass. `World.wishes()`, which may be left out, gives back what the world wants done about people: `.Away`, `.Ban`, `.Role`.
+Read somebody's record in `enter`, not in `admit`: when they take over from themselves, `leave` comes between the two and may write it.
 
 | `Pass` | |
 |---|---|
@@ -76,6 +76,8 @@ Every limit has a test that reaches it. "Address" is an IPv4 address or a /64 of
 | accounts made in all | `new_an_hour` 1,000, `most` 200,000 | 0.7 KB of memory each, 17 MB a day. A thousand addresses can use up the hour's accounts for everybody, and all of them in eight days; guests still come in |
 | finding out whether a name exists | not hidden: making an account says "taken" | a login does not tell, neither in words nor in time spent on the password |
 | tables that count all this | 16,384 entries each, beyond that everybody shares one purse | about 0.7 MB each. The limits above fill none of them |
+| places in the world | *n* of `--players` for each address | guests need nothing to come in, so 16 addresses fill a world of 500 for everybody who is not inside. With `guests: false` they need accounts for it, see above |
+| messages before the login is answered | 256 KB, 512 of them | that memory for each connection, *n* connections an address |
 | a hello | 1,024 bytes, read once | up to 8 µs of the world's thread |
 | newcomers of any kind | the gate's: 1,000 handshakes a second, 64 a tick | see below: this is what a flood of logins really costs the ticks |
 
@@ -104,20 +106,21 @@ rewritten all the time, and 100 copies made while the server traded: no trade ha
 
 ### Accounts
 `realm-data flood`: a server process with 300 players walking in view of each other, 20 ticks a second, over real sockets; then 800 addresses that call as fast as they
-are answered. The machine had about 75 runnable threads for its 20 cores from other work, which is most of the 99 % column.
+are answered. The machine had 35 to 85 runnable threads for its 20 cores from other work, which is most of the 99 % column.
 
-| Three runs, lowest to highest | nobody else | 1,050 strangers a second who say nothing sensible | 980 strangers a second who log in |
+| Five runs, lowest to highest | nobody else | 1,070 strangers a second who say nothing sensible | 980 strangers a second who log in |
 |---|---|---|---|
-| half of the ticks take up to | 2.4 to 4.8 ms | 3.3 to 6.4 ms | 4.7 to 8.8 ms |
-| 99 % of them | 6 to 20 ms | 9 to 37 ms | 17 to 31 ms |
-| began more than 5 ms late, of some 210 | 0 to 11 | 4 to 25 | 6 to 37 |
-| worst | 29 ms | 47 ms | 38 ms, once 307 ms (not explained) |
-| of one core | 9 % | 21 to 25 % | 130 to 210 %, mostly the two threads for passwords |
-| a player comes in with a ticket (half of them) | 47 ms | 48 to 96 ms | 46 to 112 ms |
-| with a password, from an address their account knows | 95 to 187 ms | 99 to 172 ms | 0.3 to 0.85 s |
+| half of the ticks take up to | 1.3 to 3.3 ms | 1.8 to 7.2 ms | 2.0 to 8.5 ms |
+| 99 % of them | 6 to 15 ms | 14 to 47 ms | 11 to 57 ms |
+| began more than 5 ms late, of some 215 | 0 to 8 | 3 to 27 | 1 to 44 |
+| worst | 12 to 69 ms | 19 to 103 ms | 13 to 88 ms |
+| of one core | 12 to 16 % | 26 to 34 % | 145 to 233 %, mostly the two threads for passwords |
+| a player comes in with a ticket (half of them) | 95 to 98 ms | 100 to 133 ms | 95 to 113 ms |
+| with a password, from an address their account knows | 146 to 289 ms | 146 to 356 ms | 0.3 to 0.6 s |
 
-So no password is ever worked out in a tick, and logins take the world's thread 0.25 ms a tick; what a flood costs is mostly its handshakes and packets,
-whether it logs in or not. At 15 ms each the two threads manage about 130 passwords a second; whoever finds them busy is told to come later. The server needed 74 MB.
+So no password is ever worked out in a tick. Logins take the world's thread 0.2 to 0.4 ms a tick, which is part of the times above; the rest of what a flood
+costs is its handshakes and packets, whether it logs in or not. The longest ticks were at its beginning: up to 1,000 handshakes are answered in one go, 50 to 100 ms.
+At 15 ms each the two threads manage about 130 passwords a second; whoever finds them busy is told to come later. The server needed 63 MB.
 
 ## What it does not do
 - All records are in memory. A world larger than that needs several processes.
