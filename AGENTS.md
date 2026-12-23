@@ -19,6 +19,7 @@ Always use `tools/blood`, not `blood`: it caps how many compilers run at once on
 | Build for the browser | `tools/build-web.sh GAME` |
 | Browser picture; fails on any GPU error | `node tools/web-shot.mjs GAME build/out.png [frames] [query]` |
 | Tests of the C and JavaScript hosts under `rhi` | `tools/test-host.sh` and `node tools/test-web-host.mjs` |
+| Long runs, bad treatment, sanitizers | `tools/soak.sh` (a minute), or `long`, `abuse`, `web`, `asan`, each with games to pick |
 | Everything as one tool or MCP server | `tools/bones help` (see `docs/AGENTS_GUIDE.md`) |
 | Picture every demo | `tools/check-all.sh native` or `web` |
 | Edit while it runs | `tools/dev.sh GAME` |
@@ -26,8 +27,8 @@ Always use `tools/blood`, not `blood`: it caps how many compilers run at once on
 
 Games read settings from environment variables natively and URL parameters on the web: `BONES_HEADLESS=1`, `BONES_SIZE=WxH`, `BONES_FRAMES=n`,
 `BONES_SHOT=out.png`, `BONES_SCRIPT=file` (lines of `frame kind code x y`, played as input), `BONES_ASSETS=dir`, `BONES_SAVE=dir`,
-`BONES_GPU=low` (only what WebGPU promises everywhere) or `none`. Native only: `BONES_RESIZE=30:400x300,60:1x1` (window sizes from those frames on) and
-`BONES_COUNT=n` (prints living GPU objects every n frames). Use `app.env("NAME")` for your own.
+`BONES_GPU=low` (only what WebGPU promises everywhere) or `none`. Native only: `BONES_RESIZE=30:400x300,60:1x1` (window sizes from those frames on),
+`BONES_COUNT=n` (prints living GPU objects every n frames) and `BONES_LOSE=n` (loses the GPU at frame n). Use `app.env("NAME")` for your own.
 
 Making a game rather than changing the engine? Follow the skill in `skills/bones/SKILL.md`.
 
