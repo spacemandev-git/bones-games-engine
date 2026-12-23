@@ -26,6 +26,8 @@ scope {
 ```
 - `get`, `has`, `set`, `remove`, `each(prefix) { key, bytes => … }`, `len`, `size`. The same bytes again cost nothing.
 - **What changes within one tick is one transaction.** After a crash, a kill or a power cut all of it is there or none of it.
+  `set` says false when a key is longer than 200 bytes or a value than 1 MB, and changes nothing. For a trade use `set_all`, which sets all
+  of its records or none: else a bag that has grown too long keeps on the disk what the other side was given.
 - `store.round` is the save that changes made now will be part of; `store.is_safe(round)` says when it is on the disk. Ask before you
   promise something that cannot be taken back.
 - `store.state` is `.Fine`, `.Late { ms }` or `.Failing { why }`. A full or slow disk stops nobody: the world goes on in memory, one entry
@@ -83,7 +85,10 @@ Every limit has a test that reaches it. "Address" is an IPv4 address or a /64 of
 
 ## The tool: `tools/realm-data`
 `tools/blood build realm_data.main -o build/realm-data`, then `build/realm-data` says what it can do. `list`, `show`, `backup` and `check`
-also work while the server runs, without holding it up: they read a copy. To restore, start the server on the copy.
+also work while the server runs, without holding it up: they read a copy. To restore, put the copy in the place of the folder `world`.
+**A copy does not hold `server.key`, which lies beside `world`: keep one of it yourself, as safe as the passwords.** With a new key no game
+that carries the old one can connect. Worlds of several zones: stop all of them before you copy, and restore all from the same time, or
+players who crossed a border in between are there twice or not at all.
 `export` writes a text file with a checksum that later versions read, whatever becomes of the folder's format: make one before you change
 to another version of Bones or Blood. `trial` kills a trading server over and over on your disk and audits what it leaves behind.
 

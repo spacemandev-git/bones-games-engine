@@ -162,13 +162,14 @@ pub struct Session {
     /// players could then send the server's stream to an address that is not theirs.
     dare: Option<u64> = .None
     dared_at: u64 = 0
-    /// What `probe` asks at another address, and whether it was said back.
+    /// The same for an address that is only being tried: what `probe` asked there last, and whether it was said back.
     asked: Option<u64> = .None
-    vouched: bool = false
+    probed: bool = false
+    /// Goes up when we moved, or when an answer came from the wrong place: no dare holds longer than that.
+    moves: u64 = 0
     credit: u64 = 0
     /// Makes dares. The other end does not know it.
     salt: [u64; 2] = [0u64; 2]
-    dares: u64 = 0
     /// The dare that we have to answer.
     owed: Option<u64> = .None
     last_size: u64 = 0
@@ -296,49 +297,58 @@ fn Session.end(mut s: Session, why: str) {
     s.halves = []
     s.held = 0
 }
-/// A number that nobody else can guess, another one each time: what was asked at one address must not answer for another.
-fn Session.new_dare(mut s: Session) -> u64 {
-    s.dares += 1
-    let m: [u8; 8] = [0u8; 8]
-    std.bytes.store_u64_le_slice(mut m, 0, s.dares)
-    std.crypto.siphash24(s.salt[0], s.salt[1], m)
-}
-/// Makes one small packet for an address that a packet came from, but that has not shown yet that it belongs to the other end: anybody
-/// on the way can send a copy from an address of their own. `anew`: this address was not asked before. Send nothing else there until
-/// `proven` is true; everything else goes on the old way.
-pub fn Session.probe(mut s: Session, now: u64, anew: bool, mut out: Vec<Vec<u8>>) {
+/// Makes one small packet for the address `to`, any number that is always the same for it. Packets came from there, but nothing has shown
+/// yet that it belongs to the other end: anybody on the way can send a copy from an address of their own. Send nothing else there until
+/// `proven` says so; everything else goes on the old way. The answer may take as long as it likes, unless another address is tried.
+pub fn Session.probe(mut s: Session, now: u64, to: u64, mut out: Vec<Vec<u8>>) {
     let t = s.pace.tick(now)
     if s.dial is .Some(_) || s.state is .Closed(_) { return }
-    if anew || s.asked is .None {
-        s.asked = .Some(s.new_dare())
-        s.vouched = false
+    let dare = s.dare_for(to)
+    if s.asked != .Some(dare) {
+        s.asked = .Some(dare)
+        s.probed = false
     }
     let g = Page { b: [0u8; 1175] }
     g.u8(DARE)
-    g.u64(s.asked ?? 0)
+    g.u64(dare)
     // It is not among the `trips`: when it gets lost, that says nothing about the way in use.
     s.post(t, g, Trip { n: 0, at: t, size: 0, from: 0, len: 0, told: 0 }, false, mut out)
 }
-/// Whether the other end said back what `probe` asked. When the packet that did so came from there, they hear us there: route there and
-/// call `moved`. From elsewhere it only shows that somebody passed the question on.
-pub fn Session.proven(s: Session) -> bool { s.vouched }
-/// Packets now go to another address, or through another socket. The new way is tried gently, and a server sends little until the
-/// new address has shown that it hears us.
-pub fn Session.moved(mut s: Session) {
+/// Whether the packet that was just received, from `from`, says back what `probe` asked last. True: they hear us there, so route there
+/// and call `moved`. False: somebody passed the question on to them, or they went on already; that answer is spent.
+pub fn Session.proven(mut s: Session, from: u64) -> Option<bool> {
+    if !s.probed { return .None }
+    if s.asked == .Some(s.dare_for(from)) { return .Some(true) }
+    s.moves += 1
+    s.asked = .None
+    s.probed = false
+    .Some(false)
+}
+fn Session.dare_for(s: Session, to: u64) -> u64 {
+    let m: [u8; 16] = [0u8; 16]
+    std.bytes.store_u64_le_slice(mut m, 0, to)
+    std.bytes.store_u64_le_slice(mut m, 8, s.moves)
+    std.crypto.siphash24(s.salt[0], s.salt[1], m)
+}
+/// Packets now go to another address, `to`, or through another socket. The new way is tried gently, and a server sends little until
+/// that address has shown that it hears us, now or when `probe` asked there last.
+pub fn Session.moved(mut s: Session, to: u64 = 0) {
     s.lose_until(std.u64.MAX)
     s.calmed = s.seq
     s.window = FIRST_WINDOW
     s.slow = true
     s.backoff = 0
     s.said = 0
+    let known = s.probed && s.asked == .Some(s.dare_for(to))
+    s.moves += 1
+    s.asked = .None
+    s.probed = false
     s.dare = .None
-    if s.server && !s.vouched {
-        s.dare = .Some(s.new_dare())
+    if s.server && !known {
+        s.dare = .Some(s.dare_for(to))
         s.dared_at = 0
         s.credit = s.last_size * 3
     }
-    s.vouched = false
-    s.asked = .None
 }
 
 /// Queues a message. Reliable ones arrive once and in the order they were told. Unreliable ones go out with the next flush or not at
@@ -501,7 +511,7 @@ fn Session.take(mut s: Session, t: u64, packet: [u8]) -> bool {
             if !s.server { s.owed = .Some(i.a) }
         } else if i.kind == DARED {
             if s.dare == .Some(i.a) { s.dare = .None }
-            if s.asked == .Some(i.a) { s.vouched = true }
+            if s.asked == .Some(i.a) { s.probed = true }
         } else if i.kind == FAREWELL {
             let why = clean(i.data)
             s.end(if why.is_empty() { "The connection was closed." } else { why })
@@ -637,11 +647,13 @@ fn Session.heed(mut s: Session, t: u64, i: Item) {
     let top = whole(i.a, s.seq)
     if top >= s.seq || top == 0 { return }
     let busy = s.in_air * 2 >= s.window
+    let in_time = false
     let kept: u64 = 0
     for k in 0..s.trips.len() {
         let r = s.trips[k]
         let got = i.has(r.n, top)
         if got {
+            in_time = true
             s.in_air -= r.size
             s.floor = std.num.max(s.floor, r.told)
             if r.len > 0 { s.arrived(r.from, r.from + r.len) }
@@ -657,10 +669,10 @@ fn Session.heed(mut s: Session, t: u64, i: Item) {
         }
     }
     s.trips.truncate(kept)
-    if top > s.acked {
-        s.acked = top
-        s.backoff = 0
-    }
+    s.acked = std.num.max(s.acked, top)
+    // Only for what we still waited for. On a line slower than our patience everything comes after we gave it up: then patience has to
+    // grow until one is in time and tells how long the way is.
+    if in_time && s.rtt > 0.0 { s.backoff = 0 }
 }
 /// The round trip, without the time the other end held on to the news (up to 255 ms).
 fn Session.time(mut s: Session, took: u64, waited: u64) {
@@ -729,8 +741,8 @@ fn Session.lose_until(mut s: Session, time: u64) {
     s.trips.truncate(kept)
 }
 fn Session.patient(s: Session) -> u64 {
-    let ms = if s.rtt == 0.0 { 600 } else { (s.rtt + s.rtt_var * 4.0 + 80.0).clamp(150.0, 2000.0).to_u64() }
-    ms << std.num.min(s.backoff, 4)
+    let ms = if s.rtt == 0.0 { 600 } else { (s.rtt + s.rtt_var * 4.0 + 80.0).clamp(150.0, 6000.0).to_u64() }
+    std.num.min(ms << std.num.min(s.backoff, 4), 10000)
 }
 
 /// Makes the packets that should go out now and appends them to `out`. Call it once per frame or tick, also when there is nothing to say.
@@ -742,6 +754,11 @@ pub fn Session.flush(mut s: Session, now: u64, mut out: Vec<Vec<u8>>) {
     }
     if s.state is .Closed(why) {
         if s.farewells == 0 || t < s.farewell_at { return }
+        // An address that has not shown yet that it hears us is told so out of its credit, too, or not at all.
+        if s.dare is .Some(_) && s.credit < 3 + why.len() + OUTER + SEAL {
+            if t > s.heard + 5000 { s.farewells = 0 }
+            return
+        }
         let g = Page { b: [0u8; 1175] }
         g.u8(FAREWELL)
         g.u16(why.len())
