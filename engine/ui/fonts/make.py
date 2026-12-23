@@ -22,7 +22,8 @@ def build(src, const, family, axes=None):
     n = f['name']
     for i, t in ((1, family), (2, 'Regular'), (4, family), (6, family.replace(' ', ''))): n.setName(t, i, 3, 1, 0x409)
     b = io.BytesIO(); f.save(b); d = b.getvalue(); t = base64.b64encode(d).decode()
-    note = n.getDebugName(0).split('\n')[0][:120]
+    note = ' '.join(n.getDebugName(0).split()).rstrip('. ')
+    if len(note) > 120: note = note.split(',')[0] + ' and others, named in fonts/OFL.txt'
     with open(os.path.join(HERE, '..', f'font_{const.lower()}.blood'), 'w') as w:
         w.write(f'namespace ui\n\n/// {family}: a TrueType file in base64, made by fonts/make.py. {note}. SIL Open Font License 1.1, see fonts/OFL.txt.\nconst FONT_{const}: str = "{t}"\n')
     print(family, len(f.getGlyphOrder()), 'glyphs', len(d), 'bytes', {k: len(f.getTableData(k)) for k in f.keys() if k in ('glyf', 'GPOS', 'kern', 'cmap')})

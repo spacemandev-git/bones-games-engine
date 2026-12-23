@@ -3,7 +3,8 @@
 # Compile errors are printed and the running game goes on. After a trap the game waits for your next edit and comes back
 # where it was. Set FAST=0 for optimised code.
 set -u
-cd "$(dirname "$0")/.."; g=$1; d=$PWD/build/dev/$g; ext=dylib; [ "$(uname)" = Darwin ] || ext=so
+g=${1:-}; case $g in "" | *[!a-z0-9_]*) echo "a game name has small letters, digits and _" >&2; exit 2 ;; esac
+cd "$(dirname "$0")/.."; d=$PWD/build/dev/$g; ext=dylib; [ "$(uname)" = Darwin ] || ext=so
 rm -rf "$d"; mkdir -p "$d/save"; opt=--dev; [ "${FAST:-1}" = 0 ] && opt=--release
 export BONES_HOT="$d" BONES_SAVE="${BONES_SAVE:-$d/save}"
 clock() { perl -MTime::HiRes=time -e 'printf "%.2f\n", time'; }

@@ -79,6 +79,7 @@ game when yours needs more than the starter.
 | Bounce light and reflections | `gi` |
 | Scans with millions of triangles | `vgeo` |
 | Particle effects from words | `vfx` |
+| A finished valley to walk in, with a hero | `stage` |
 | Landscapes · forests and grass · villages · cities | `terrain` · `foliage` · `town` · `city` |
 | Sea, rivers, lakes, floating things | `water` |
 | Liquid, sand, smoke, fire you can pour | `fluid` |
@@ -86,6 +87,7 @@ game when yours needs more than the starter.
 | Cars, boats, aircraft, tanks | `vehicle` |
 | Flags, ropes, soft and breaking things | `cloth` |
 | People, animals, walking, clips | `anim` |
+| Finished characters with faces, clothes and gear | `cast` |
 | Paths and crowds | `nav` |
 | Saves, replays, actions, guards, quests | `logic` |
 | Sounds from words, engines, music | `mixer` |
