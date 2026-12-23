@@ -12,7 +12,16 @@ pub struct Files { pub text: Vec<u8> = [], pub rgb: Vec<u8> = [], pub labels: Ve
 /// `most`: frames an episode can have at the most. What claims to be a later one is left out, so that a small file cannot fill the memory.
 pub fn Shelf.open(dir: str, most: u64) -> Shelf needs { std.sys.Fs } {
     let s = Shelf { dir: dir.clone(), most, ids: Map.new<str, u64>() }
-    let names: Vec<str> = [f.name.clone() for f in std.sys.Fs.list(dir) ?? [] if f.name.ends_with(".tar")]
+    let names: Vec<str> = []
+    for f in std.sys.Fs.list(dir) ?? [] {
+        if !f.name.ends_with(".tar") { continue }
+        // A pipe would keep us waiting for ever, and a link leads anywhere.
+        match f.kind {
+            .File => names.push(f.name.clone())
+            .Symlink => s.bad.push("${f.name} is a link: put the file itself there")
+            _ => s.bad.push("${f.name} is no ordinary file")
+        }
+    }
     names.sort()
     for n in names {
         let path = "$dir/$n"
@@ -82,6 +91,8 @@ pub struct Frame {
     pub reward: Vec<(str, f64)> = []
     pub goals: Vec<str> = []
     pub done: bool = false
+    /// How many of its json and label files say nothing that can be read.
+    pub broken: u64 = 0
 }
 /// `labels`: the arrays wanted.
 pub fn Frame.of(f: Files, w: u64, h: u64, labels: bool) -> Frame {
@@ -93,15 +104,20 @@ pub fn Frame.of(f: Files, w: u64, h: u64, labels: bool) -> Frame {
         for i in 0..w * h { for c in 0..3u64 { v[i * 3 + c] = p.pixels[i * 4 + c].to_f32() / 255.0 } }
         o.look = Look.of(w, h, move v)
     } } }
-    if labels && !f.labels.is_empty() { for a in (record_check.unzip(f.labels) ?? []) {
-        if a.0 != "depth" && a.0 != "ids" && a.0 != "classes" { continue }
-        let v = record_check.Npy.parse(a.1) catch { record_check.Unreadable { .. } => continue }
-        if v.len() != w * h { continue }
-        if a.0 == "depth" { o.depth = v.floats() } else if a.0 == "ids" { o.ids = v.whole() } else { o.classes = v.whole() }
-    } }
+    if labels && !f.labels.is_empty() {
+        let some = false
+        for a in (record_check.unzip(f.labels) ?? []) {
+            if a.0 != "depth" && a.0 != "ids" && a.0 != "classes" { continue }
+            let v = record_check.Npy.parse(a.1) catch { record_check.Unreadable { .. } => continue }
+            if v.len() != w * h { continue }
+            some = true
+            if a.0 == "depth" { o.depth = v.floats() } else if a.0 == "ids" { o.ids = v.whole() } else { o.classes = v.whole() }
+        }
+        if !some { o.broken += 1 }
+    }
     if !f.text.is_empty() {
         o.m = record_check.Moment.parse(f.text) catch { std.json.Bad { .. } => record_check.Moment {} }
-        try { o.facts(f.text)? } catch { std.json.Bad { .. } => {} }
+        try { o.facts(f.text)? } catch { std.json.Bad { .. } => o.broken += 1 }
     }
     o
 }

@@ -27,7 +27,9 @@ else {
 }
 // The way of a model through tools/bench_models, on the same set: questions, answers in files, the report.
 const model = run('tools/blood', 'build', 'bench_models.main', '--release', '-o', 'build/bench_models'), ask = (...a) => run('build/bench_models', ...a); tell(model.ok, 'bench_models is built', model.text)
-const plan = ask('plan', set, '--seconds', '2', '--shown', '0.5'); tell(plan.ok && /1 questions/.test(plan.text), 'bench models writes questions', plan.text)
+const plan = ask('plan', set, '--seconds', '2', '--shown', '0.5'); tell(plan.ok && / questions, 0 of them/.test(plan.text), 'bench models writes questions', plan.text)
+const told = read(`${set}/questions/plan.jsonl`) + read(`${set}/questions/plan.json`) + run('tar', 'tf', `${set}/questions/shown.tar`).text
+tell(!/episode|variant|world|known|tests|from|moment|\.json/.test(told) && existsSync(join(root, `${set}/questions.key`)), 'what a model gets does not say what is asked', told.slice(0, 300))
 const given = kind => { const f = ask('fake', kind, set, `${set}/${kind}`), r = ask('score', set, `${set}/${kind}`); tell(f.ok && r.ok, `the answers of ${kind} are read`, f.text + r.text); return +r.text.match(/^drift +([\d.]+)/m)?.[1] }
 const [truth, late] = [given('truth'), given('late')]; tell(truth === 100 && late < 90, 'the truth gets 100, a second too late does not', `${truth} and ${late}`)
 const proof = ask('proof', set); tell(proof.ok && /\nok: the truth is first/.test(proof.text), 'each fault that can be tried is found', proof.text)

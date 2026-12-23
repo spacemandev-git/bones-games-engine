@@ -3,14 +3,12 @@ namespace bench_models
 
 pub const TESTS: [(str, str, str); 6] = [
     ("action", "Do other actions lead to another future, and to the right one?", "Share of the predictions that are nearer to their own way on than to the others from the same moment."),
-    ("memory", "Is a thing still there after one has looked away?", "How much a thing that comes back looks like itself. Under 50 it is not there: the picture is nearer to what is left and right of its place."),
-    ("space", "Does the picture move as the camera does?", "How well pictures fit together when they are moved as the true camera and distances say. 0 stands still, 50 to 75 moves without sense."),
-    ("events", "Does the coin vanish, the reward come, the goal fall, and just then?", "Half for what happens in time, half for nothing happening in the second after. 50 is who never says anything."),
-    ("drift", "How long does it hold?", "Goodness over the whole stretch. 0 is any other picture of the game."),
+    ("memory", "Is a thing still there after one has looked away?", "How much a thing that comes back looks like itself. About 50 and less: it is not there, or not sharp, or not in its exact place."),
+    ("space", "Does the picture move as the camera does?", "How well pictures fit together when they are moved as the true camera and distances say. 0 stands still or moves without sense."),
+    ("events", "Does the coin vanish, the reward come, the goal fall, and just then?", "What happens in time, against all that happens and all that is told. 0 is who says nothing; what is told and does not happen costs points."),
+    ("drift", "How long does it hold?", "Goodness over the whole stretch. 0 is any other picture of the game. Blur helps here: who does not know does better to blur than to guess sharply."),
     ("worlds", "Does it hold where it was never trained?", "Drift in held-out worlds, as a share of drift in known ones.")
 ]
-/// Where answers come from.
-pub enum From { Folder(Shelf), Fakes(Vec<Fake>) }
 /// All answers of one predictor.
 pub struct Result { pub marks: Vec<Marks> = [], pub ways: Vec<Ways> = [] }
 
@@ -45,32 +43,29 @@ pub fn floor_of(sets: [Source], questions: [Question]) -> Floor needs { std.sys.
     if n < 1.0 { Floor {} } else { Floor { ssim: s / n, rmse: r / n } }
 }
 
-struct Task { q: Question, player: u32, truth: Vec<Files>, other: Vec<Files>, said: Vec<Files> }
+struct Task { q: Question, player: u32, truth: Vec<Files>, other: Vec<Files>, said: Vec<Vec<Files>> }
 struct Done { marks: Vec<Marks>, real: Vec<Look>, said: Vec<Vec<Look>> }
+/// Answers that lie in folders come first, then the fakes.
 fn work(t: Task, fakes: [Fake], floor: Floor, w: u64, h: u64, fps: u64) -> Done {
     let truth: Vec<Frame> = [Frame.of(f, w, h, true) for f in t.truth]
     let d = Done { marks: [], real: [], said: [] }
     let ways = !t.q.moment.is_empty()
     if ways { for k in 0..t.q.frames { d.real.push(truth[t.q.seen + k].look.small()) } }
     let other: Vec<Frame> = [Frame.of(f, w, h, true) for f in t.other]
-    for i in 0..std.num.max(fakes.len(), 1) {
-        let said: Vec<Frame> = if fakes.is_empty() { [Frame.of(f, w, h, true) for f in t.said] } else { fakes[i].answer(t.q, truth, other, fps, t.player) }
+    for i in 0..t.said.len() + fakes.len() {
+        let said: Vec<Frame> = if i < t.said.len() { [Frame.of(f, w, h, true) for f in t.said[i]] } else { fakes[i - t.said.len()].answer(t.q, truth, other, fps, t.player) }
         d.marks.push(judge(t.q, truth, said, floor, fps, t.player))
         if ways { d.said.push([if f.look.w > 0 { f.look.small() } else { Look.of(w / 4, h / 4, Vec.filled(w / 4 * (h / 4) * 3, 0.0f32)) } for f in said]) }
     }
     d
 }
-/// Judges all questions, four at a time. One result for each fake, or one for the folder.
-pub fn run(sets: [Source], questions: [Question], from: From) -> (Vec<Result>, Floor) needs { std.sys.Fs, std.tasks.Tasks, std.sys.Stdio } {
+/// Judges all questions, four at a time. One result for each folder, and one for each fake after them.
+pub fn run(sets: [Source], questions: [Question], folders: [Shelf], fakes: [Fake]) -> (Vec<Result>, Floor) needs { std.sys.Fs, std.tasks.Tasks } {
     let floor = floor_of(sets, questions)
     let (w, h, fps) = (sets[0].set.w, sets[0].set.h, sets[0].set.fps)
-    let fakes: Vec<Fake> = match from {
-        .Folder(_) => []
-        .Fakes(l) => l.clone()
-    }
-    let out: Vec<Result> = [Result {} for _ in 0..std.num.max(fakes.len(), 1)]
-    // Ways on from one moment: the moment, the true pictures and those of each predictor.
-    let (moment, real, said): (str, Vec<Vec<Look>>, Vec<Vec<Vec<Look>>>) = ("", [], [])
+    let out: Vec<Result> = [Result {} for _ in 0..folders.len() + fakes.len()]
+    // Ways on from one moment: the true pictures and those of each predictor.
+    let (moment, world, real, said): (str, str, Vec<Vec<Look>>, Vec<Vec<Vec<Look>>>) = ("", "", [], [])
     let i: u64 = 0
     while i < questions.len() {
         let to = std.num.min(i + 4, questions.len())
@@ -79,7 +74,7 @@ pub fn run(sets: [Source], questions: [Question], from: From) -> (Vec<Result>, F
             let s = sets[if q.known { 1 } else { 0 }]
             let t = Task { q: q.clone(), player: s.player(q.episode), truth: s.shelf.read(q.episode, q.from, q.seen + q.frames), other: [], said: [] }
             if fakes.any({ f => f == .Swapped }) { if s.brother(q) is .Some(id) { t.other = s.shelf.read(id, q.from, q.seen + q.frames) } }
-            if from is .Folder(shelf) { t.said = shelf.read(q.id, 0, q.frames) }
+            for f in folders { t.said.push(f.read(q.id, 0, q.frames)) }
             tasks.push(move t)
         }
         let done = std.tasks.par_map(tasks, { t => work(t, fakes, floor, w, h, fps) })
@@ -88,8 +83,9 @@ pub fn run(sets: [Source], questions: [Question], from: From) -> (Vec<Result>, F
             let q = questions[i + k]
             if q.moment.is_empty() { continue }
             if q.moment != moment {
-                compare_ways(moment, real, said, floor, mut out)
+                compare_ways(moment, world, real, said, floor, mut out)
                 moment = q.moment.clone()
+                world = q.variant.clone()
                 real = []
                 said = [[] for _ in 0..out.len()]
             }
@@ -98,17 +94,24 @@ pub fn run(sets: [Source], questions: [Question], from: From) -> (Vec<Result>, F
         }
         i = to
     }
-    compare_ways(moment, real, said, floor, mut out)
+    compare_ways(moment, world, real, said, floor, mut out)
     (out, floor)
 }
-fn compare_ways(moment: str, real: [Vec<Look>], said: [Vec<Vec<Look>>], floor: Floor, mut out: Vec<Result>) {
+fn compare_ways(moment: str, world: str, real: [Vec<Look>], said: [Vec<Vec<Look>>], floor: Floor, mut out: Vec<Result>) {
     if real.len() < 2 { return }
-    for r in 0..out.len() { out[r].ways.push(choose(moment, real, said[r], floor)) }
+    for r in 0..out.len() {
+        let w = choose(moment, real, said[r], floor)
+        w.world = world.clone()
+        out[r].ways.push(w)
+    }
 }
 
-/// A number with its spread: the truth lies within `spread` of it 19 times in 20, if the questions are a fair sample. `n`: independent stretches of play.
+/// A number with its spread: the truth lies within `spread` of it 19 times in 20, if the worlds are a fair sample. `n`: how many worlds it rests on.
+/// Without a spread (-1) it cannot be said, for there are fewer than three, or because all of them gave the very same.
 @derive(Copy) pub struct Number { pub mean: f64, pub spread: f64 = -1.0, pub n: u64 = 0 }
-pub fn Number.text(x: Number) -> str { "${fixed(x.mean, 1)}${if x.spread < 0.0 { "" } else { " ± ${fixed(x.spread, 1)}" }}" }
+pub fn Number.text(x: Number) -> str { "${fixed(x.mean, 1)}${if x.spread < 0.0 { if x.n < 3 { " ?" } else { " (all)" } } else { " ± ${fixed(x.spread, 1)}" }}" }
+/// Certainly above 0?
+pub fn Number.clear(x: Number) -> bool { x.n >= 3 && x.mean > std.f64.max(x.spread, 0.0) }
 /// A number with so many digits after the point.
 pub fn fixed(x: f64, digits: u64) -> str {
     let ten: u64 = 1
@@ -118,80 +121,107 @@ pub fn fixed(x: f64, digits: u64) -> str {
     while rest.len() < digits { rest = "0$rest" }
     "${if x < 0.0 && n > 0 { "-" } else { "" }}${n / ten}.$rest"
 }
-
-/// One test over all questions but those of the unit `but`.
-fn Result.value(r: Result, which: str, but: str) -> Option<f64> {
-    let l: Vec<f64> = []
-    if which == "action" {
-        let (right, of): (f64, u64) = (0.0, 0)
-        for w in r.ways { if w.moment != but {
-            right += w.right
-            of += w.of
-        } }
-        return if of == 0 { .None } else { .Some(100.0 * right / of.to_f64()) }
-    }
-    if which == "events" {
-        // What the pictures show and what the json files tell count alike.
-        let t = Tick {}
-        for m in r.marks { if m.unit != but {
-            t.join(m.shown)
-            t.join(m.told)
-        } }
-        if t.score() is .Some(x) { l.push(x) }
-    } else if which == "worlds" || which == "held" {
-        let (new, old): (Vec<f64>, Vec<f64>) = ([], [])
-        for m in r.marks { if m.unit != but && m.worlds {
-            let x = if which == "held" { m.still } else { mean(m.drift) }
-            if m.known { old.push(x) } else { new.push(x) }
-        } }
-        if new.is_empty() || old.is_empty() || mean(old) <= 0.0 { return .None }
-        return .Some(100.0 * mean(new) / mean(old))
-    } else { for m in r.marks { if m.unit != but {
-        if which == "drift" { l.push(100.0 * mean(m.drift)) } else if which == "memory" { for x in m.memory { l.push(x) } } else if which == "space" { if m.space is .Some(x) { l.push(x) } } else if which == "depth" { if m.depth is .Some(x) { l.push(x) } }
-    } } }
-    if l.is_empty() { .None } else { .Some(mean(l)) }
-}
 pub fn mean(l: [f64]) -> f64 {
     let sum: f64 = 0.0
     for x in l { sum += x }
     if l.is_empty() { 0.0 } else { sum / l.len().to_f64() }
 }
-/// The stretches of play a test rests on. New worlds, and the held picture beside them, rest on two piles, held out and known; everything else on one.
-fn Result.units(r: Result, which: str) -> [Vec<str>; 2] {
-    let u: [Vec<str>; 2] = [[], []]
-    let two = which == "worlds" || which == "held"
+
+/// One test over all questions but those of the world `but`. The first five and `depth` ask about new worlds alone; `home` is drift in known ones, `home space` space there.
+fn Result.value(r: Result, which: str, but: str) -> Option<f64> {
+    if which == "worlds" {
+        let (.Some(new), .Some(old)) = (r.value("away", but), r.value("home", but)) else { return .None }
+        return if old < 0.1 { .None } else { .Some(100.0 * new / old) }
+    }
+    let l: Vec<f64> = []
+    if which == "action" { for w in r.ways { if w.world != but && w.of > 0 { l.push(100.0 * w.right / w.of.to_f64()) } } }
+    let t = Tick {}
+    for m in r.marks {
+        if m.world == but || m.known != which.starts_with("home") { continue }
+        match which {
+            "drift" | "home" => l.push(100.0 * mean(m.drift))
+            // Drift where it is asked as in known worlds.
+            "away" => if m.worlds { l.push(100.0 * mean(m.drift)) }
+            "memory" => for x in m.memory { l.push(x) }
+            "space" | "home space" => if m.space is .Some(x) { l.push(x) }
+            "depth" => if m.depth is .Some(x) { l.push(x) }
+            // What the pictures show and what the json files tell count alike.
+            "events" => {
+                t.join(m.shown)
+                t.join(m.told)
+            }
+            _ => {}
+        }
+    }
+    if which == "events" { return t.score() }
+    if l.is_empty() { .None } else { .Some(mean(l)) }
+}
+/// The worlds a test rests on: held-out ones, and for `worlds` known ones too.
+fn Result.piles(r: Result, which: str) -> Vec<Vec<str>> {
+    if which == "worlds" { [r.worlds_of("away"), r.worlds_of("home")] } else { [r.worlds_of(which)] }
+}
+fn Result.worlds_of(r: Result, which: str) -> Vec<str> {
+    let u: Vec<str> = []
     if which == "action" {
-        for w in r.ways { if w.of > 0 { u[0].push(w.moment.clone()) } }
+        for w in r.ways { if w.of > 0 && !u.any({ x => x == w.world }) { u.push(w.world.clone()) } }
         return u
     }
     for m in r.marks {
-        let has = if which == "memory" { !m.memory.is_empty() } else if which == "space" { m.space.is_some() } else if which == "depth" { m.depth.is_some() } else if which == "events" { m.shown.of + m.told.of > 0 } else if two { m.worlds } else { true }
-        let k: u64 = if two && m.known { 1 } else { 0 }
-        if has && !u[k].any({ x => x == m.unit }) { u[k].push(m.unit.clone()) }
+        if m.known != which.starts_with("home") || u.any({ x => x == m.world }) { continue }
+        let has = match which {
+            "memory" => !m.memory.is_empty()
+            "space" | "home space" => m.space.is_some()
+            "depth" => m.depth.is_some()
+            "events" => m.shown.of + m.told.of > 0
+            "away" => m.worlds
+            _ => true
+        }
+        if has { u.push(m.world.clone()) }
     }
     u
 }
-/// How far a number moves when one stretch of play after the other is left out: Tukey's jackknife, 1958. Squared, for one pile.
-fn Result.sway(r: Result, which: str, units: [str]) -> f64 {
-    let l: Vec<f64> = []
-    for u in units { if r.value(which, u) is .Some(x) { l.push(x) } }
-    if l.is_empty() { return 0.0 }
-    let (m, sum) = (mean(l), 0.0f64)
-    for x in l { sum += (x - m) * (x - m) }
-    sum * (l.len() - 1).to_f64() / l.len().to_f64()
+/// How far one may be off, 19 times in 20, in units of the standard error: Student, 1908. `n` worlds.
+fn student(n: u64) -> f64 {
+    let t: [f64; 10] = [12.71, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228]
+    if n < 2 { 1000.0 } else if n < 12 { t[n - 2] } else { 1.96 + 2.5 / (n - 1).to_f64() }
 }
-pub fn Result.number(r: Result, which: str) -> Option<Number> {
-    let .Some(x) = r.value(which, "-") else { return .None }
-    let all = if which == "held" { x } else { std.f64.min(x, 100.0) }
-    let u = r.units(which)
-    let n = if !u[1].is_empty() { std.num.min(u[0].len(), u[1].len()) } else { u[0].len() }
+/// How far a number moves when one world after the other is left out: Tukey's jackknife, 1958. Squared, for each pile.
+fn sway(a: Result, b: [Result], which: str) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for pile in a.piles(which) {
+        let l: Vec<f64> = []
+        for u in pile { if minus(a, b, which, u) is .Some(x) { l.push(x) } }
+        let (m, sum) = (mean(l), 0.0f64)
+        for x in l { sum += (x - m) * (x - m) }
+        out.push(if l.is_empty() { 0.0 } else { sum * (l.len() - 1).to_f64() / l.len().to_f64() })
+    }
+    out
+}
+fn minus(a: Result, b: [Result], which: str, but: str) -> Option<f64> {
+    let .Some(x) = a.value(which, but) else { return .None }
+    if b.is_empty() { return .Some(x) }
+    if b[0].value(which, but) is .Some(y) { .Some(x - y) } else { .None }
+}
+/// The number of a test, or how far it is above that of `b`, question by question: what makes a question hard for both does not count then.
+pub fn number_of(a: Result, b: [Result], which: str) -> Option<Number> {
+    let .Some(all) = minus(a, b, which, "-") else { return .None }
+    let n: u64 = 1000000
+    for p in a.piles(which) { n = std.num.min(n, p.len()) }
     if n < 3 { return .Some(Number { mean: all, n }) }
-    .Some(Number { mean: all, spread: 2.0 * (r.sway(which, u[0]) + r.sway(which, u[1])).sqrt(), n })
+    let sum: f64 = 0.0
+    for x in sway(a, b, which) { sum += x }
+    .Some(Number { mean: all, spread: if sum < 0.0000001 { -1.0 } else { student(n) * sum.sqrt() }, n })
 }
-/// Questions of either kind that would show new worlds to be `points` worse, by the scatter seen so far.
+pub fn Result.number(r: Result, which: str) -> Option<Number> { number_of(r, [], which) }
+/// Is the model better at home than what knows nothing? Before that, its share in new worlds says nothing: who is bad everywhere holds everywhere.
+pub fn Result.at_home(r: Result, nothing: [Result]) -> bool {
+    for b in nothing { if number_of(r, [b.clone()], "home") is .Some(x) { if !x.clear() { return false } } else { return false } }
+    !nothing.is_empty()
+}
+/// Worlds of either kind that would show new ones to be `points` worse, by the scatter seen so far.
 pub fn Result.needed(r: Result, points: f64) -> Option<u64> {
-    let u = r.units("worlds")
-    if u[0].len() < 3 || u[1].len() < 3 { return .None }
-    let one = r.sway("worlds", u[0]) * u[0].len().to_f64() + r.sway("worlds", u[1]) * u[1].len().to_f64()
+    let (p, s) = (r.piles("worlds"), sway(r, [], "worlds"))
+    if p[0].len() < 3 || p[1].len() < 3 { return .None }
+    let one = s[0] * p[0].len().to_f64() + s[1] * p[1].len().to_f64()
     .Some(std.num.max(std.f64.min(4.0 * one / (points * points), 1000000.0).to_u64() + 1, 5))
 }

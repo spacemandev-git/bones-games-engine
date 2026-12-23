@@ -1,32 +1,34 @@
 /// Which moments a model is asked about.
 namespace bench_models
 
-/// Shown the frames `from` to `from + seen` of an episode and every action, the model tells the next `frames`.
+/// Shown the frames `from` to `from + seen` of an episode and every action, the model tells the next `frames`. This is the key: where a question
+/// comes from and what it is asked for stays with the one who scores.
 @derive(std.Json) pub struct Question {
     pub id: str
-    /// Of the held-out worlds, or of a world the model was trained on.
+    /// Of a world the model was trained on, not of a held-out one.
     pub known: bool = false
     pub episode: str = ""
+    /// The world. Spreads count these, for all that is played in one world is alike.
     pub variant: str = ""
     pub from: u64 = 0
     pub seen: u64 = 1
     pub frames: u64 = 0
+    /// What there is to see in it.
     pub tests: Vec<str> = []
-    /// The stretch of play it belongs to: all branches of a moment are one, for they share world and beginning. Spreads count these.
-    pub stretch: str = ""
     /// Questions with the same moment begin alike and go on with other actions.
     pub moment: str = ""
-    /// What is done from each frame to the next, in the order of `actions` in dataset.json: `seen + frames - 1` lists, the first from the first shown frame to the second.
-    pub actions: Vec<Vec<f32>> = []
 }
+/// The same question as the model gets it. `actions`: what is done from each frame to the next, `seen + frames - 1` lists in the order of
+/// `actions` in plan.json, the first from the first shown frame to the second.
+@derive(std.Json) struct Told { id: str, seen: u64, frames: u64, actions: Vec<Vec<f32>> }
+/// The head of the key.
 @derive(std.Json) pub struct Plan {
-    pub format: str = "bones-model-questions"
-    pub version: u64 = 1
+    pub format: str = "bones-model-key"
+    pub version: u64 = 2
     pub game: str = ""
     pub build: str = ""
     /// Which recording it was written for: a sum over the lists of episodes.
     pub sum: str = ""
-    pub data: str = ""
     pub known: str = ""
     pub size: Vec<u64> = []
     pub fps: u64 = 20
@@ -59,8 +61,9 @@ pub fn Source.window(s: Source, episode: str, from: u64, n: u64) -> Vec<Frame> n
     std.tasks.par_map(s.shelf.read(episode, from, n), { f => Frame.of(f, w, h, true) })
 }
 
-/// Questions out of the split `test` of the first set, and as many out of the second, if there is one: other episodes in worlds that the first trains on.
-pub fn ask(from: [Source], wish: Wish) -> Vec<Question> needs { std.sys.Fs, std.tasks.Tasks, std.sys.Stdio } fails { Bad } {
+/// Questions out of the split `test` of the first set, and out of the second, if there is one: other episodes in worlds that the first trains on.
+/// No two questions share a frame, shown or asked for, but the first one of a moment with branches.
+pub fn ask(from: [Source], wish: Wish) -> Vec<Question> needs { std.sys.Fs, std.tasks.Tasks } fails { Bad } {
     let data = from[0]
     let fps = data.set.fps
     let (seen, frames) = ((wish.shown * fps.to_f64()).round().to_u64(), (wish.seconds * fps.to_f64()).round().to_u64())
@@ -68,94 +71,117 @@ pub fn ask(from: [Source], wish: Wish) -> Vec<Question> needs { std.sys.Fs, std.
     let out: Vec<Question> = []
     let tests: Vec<record_check.Episode> = [e.clone() for e in data.list if e.split == "test"]
     if tests.is_empty() { fail Bad { why: "${data.dir} has no split test: record with --hold-out" } }
-    let few: [u64; 2] = [0, 0]
+    // How many questions there are where a thing comes back, where something happens, and where nothing does.
+    let few: [u64; 3] = [0, 0, 0]
     let (starts, stretches): (Set<str>, u64) = (Set.new(), 0)
-    for e in tests {
+    for n in 0..tests.len() {
+        let e = tests[n]
         let branches = if e.moment.is_empty() { 0u64 } else { tests.count({ x => x.moment == e.moment && x.frames > frames }) }
         // Continuations of one moment share their first frame and nothing before it, so one frame is all that can be shown.
         let first = if branches > 1 { 1u64 } else { seen }
         if e.frames < first + frames { continue }
-        let q = Question { id: "", episode: e.id.clone(), variant: e.variant.clone(), stretch: if e.moment.is_empty() { e.id.clone() } else { e.moment.clone() }, from: 0, seen: first, frames, tests: ["drift", "space"], moment: if branches > 1 { e.moment.clone() } else { "" } }
-        if branches > 1 { q.tests.push("action") }
         // All ways on from a moment are one stretch of play.
         if branches < 2 || starts.insert(e.moment.clone()) { stretches += 1 }
-        if stretches <= wish.most || branches > 1 && out.any({ x => x.moment == e.moment }) { out.push(q.clone()) } else { continue }
-        if few[0] >= wish.most && few[1] >= wish.most { continue }
-        // The whole episode, to find where something comes back or happens.
+        if stretches > wish.most && !(branches > 1 && out.any({ x => x.moment == e.moment })) { continue }
+        let q = Question { id: "", episode: e.id.clone(), variant: e.variant.clone(), seen: first, frames, tests: ["drift", "space"], moment: if branches > 1 { e.moment.clone() } else { "" } }
+        if branches > 1 { q.tests.push("action") }
         let l = data.window(e.id, 0, e.frames)
-        let (w, h) = (data.set.w, data.set.h)
-        let best: Option<(u64, u64)> = .None
-        let at: u64 = 0
-        while at + seen + fps < e.frames && few[0] < wish.most {
-            let n = std.num.min(seen + frames, e.frames - at)
-            for b in returns(l[at..at + n], seen, fps, e.player_id, least(w, h, false)) {
-                if !contrast(l[at..at + n], b) { continue }
-                if best is .Some(x) { if x.1 >= b.frames.len() { continue } }
-                best = .Some((at, b.frames.len()))
-            }
-            at += fps / 2
-        }
-        if best is .Some(b) {
-            few[0] += 1
-            out.push(Question { from: b.0, seen, frames: std.num.min(frames, e.frames - b.0 - seen), tests: ["memory", "drift", "space"], moment: "", ..q.clone() })
-        }
-        let happens: Vec<u64> = [c.at for c in changes(l, 1, fps, e.player_id, least(w, h, true))]
-        for x in told(l) { happens.push(x.1) }
-        happens.sort()
-        let covered = first + frames
-        for t in happens {
-            if t + fps + fps / 2 >= e.frames || t < seen + fps || t + fps < covered || few[1] >= wish.most { continue }
-            let start = t - fps - seen
-            few[1] += 1
-            out.push(Question { from: start, seen, frames: std.num.min(frames, e.frames - start - seen), tests: ["events", "drift", "space"], moment: "", ..q.clone() })
-            covered = start + seen + frames
+        let happens: Vec<u64> = [c.at for c in changes(l, 1, fps, e.player_id, least(data.set.w, data.set.h, true))]
+        for x in told(l, []) { happens.push(x.1) }
+        let has = seen_in(l, 0, q.seen, frames, fps, e.player_id, happens)
+        for k in 0..3u64 { if has[k] {
+            few[k] += 1
+            q.tests.push(KINDS[k].clone())
+        } }
+        out.push(q.clone())
+        // What is left of the episode: one window after the other, each at a place that is drawn, so that nothing happens at a time one could guess.
+        let at = first + frames
+        while at + seen + fps * 3 <= e.frames {
+            let size = std.num.min(seen + frames, e.frames - at)
+            let reach = std.num.min(e.frames - at - size, size)
+            let step = std.num.max(fps / 4, 1)
+            let places: Vec<(u64, [bool; 3])> = [(at + j * step, seen_in(l, at + j * step, seen, size - seen, fps, e.player_id, happens)) for j in 0..reach / step + 1]
+            // The kind that is rarest so far and can be had here.
+            let want: Option<u64> = .None
+            for k in 0..3u64 { if few[k] < wish.most && places.any({ p => p.1[k] }) { if want is .Some(b) { if few[b] <= few[k] { continue } }; want = .Some(k) } }
+            let .Some(kind) = want else { break }
+            let fit: Vec<(u64, [bool; 3])> = [p for p in places if p.1[kind]]
+            let p = fit[stir(n, at) % fit.len()]
+            let w = Question { from: p.0, seen, frames: size - seen, tests: ["drift", "space"], moment: "", ..q.clone() }
+            for k in 0..3u64 { if p.1[k] {
+                few[k] += 1
+                w.tests.push(KINDS[k].clone())
+            } }
+            out.push(w)
+            at = p.0 + size
         }
     }
     if out.is_empty() { fail Bad { why: "no episode of the split test lasts ${first_need(frames, fps)} s or longer" } }
-    if from.len() > 1 {
-        let k = from[1]
-        if k.set.game != data.set.game || k.set.w != data.set.w || k.set.h != data.set.h || k.set.fps != data.set.fps { fail Bad { why: "${k.dir} must be of the same game, picture size and frame rate as ${data.dir}" } }
-        // Both kinds of world begin with as many shown frames, or the longer look would be compared, not the world.
-        let few_shown = 1000000u64
-        for x in out { if x.from == 0 { few_shown = std.num.min(few_shown, x.seen) } }
-        let worlds: Set<str> = Set.new()
-        for e in data.list { if e.split == "train" { let _ = worlds.insert(e.variant.clone()) } }
-        // Up to twice as many stretches of play as in new worlds: the more of these, the less the share scatters.
-        let asked: u64 = 0
-        let branched = out.any({ x => x.from == 0 && !x.moment.is_empty() })
-        let moments: Set<str> = Set.new()
-        for e in k.list {
-            // Branches begin in the middle of play and other episodes at the start of the game: only like is compared with like, and one way on from each moment.
-            if e.moment.is_empty() == branched || branched && !moments.insert(e.moment.clone()) { continue }
-            if asked >= 2 * std.num.min(stretches, wish.most) || !worlds.contains(e.variant) || e.frames < few_shown + frames { continue }
-            if data.list.any({ x => x.seed == e.seed && x.variant == e.variant }) { continue }
-            asked += 1
-            out.push(Question { id: "", known: true, episode: e.id.clone(), stretch: "again ${e.id}", variant: e.variant.clone(), seen: few_shown, frames, tests: ["drift", "space", "worlds"] })
-        }
-        if asked == 0 { fail Bad { why: "${k.dir} has no episode of ${frames + seen} frames in a world that ${data.dir} trains on. Record it with the same options, --branches too, and another --seed" } }
-        for i in 0..out.len() { if !out[i].known && out[i].from == 0 && out[i].seen == few_shown { out[i].tests.push("worlds") } }
-    }
-    for i in 0..out.len() {
-        let s = "$i"
+    if from.len() > 1 { ask_known(from, frames, stretches, wish.most, mut out)? }
+    // Numbers that tell nothing: not which questions belong together, nor which world is known.
+    let order: Vec<u64> = [i for i in 0..out.len()]
+    order.sort_by_key({ i => stir(i, data.sum.to_u64()) })
+    for k in 0..order.len() {
+        let s = "$k"
         while s.len() < 5 { s = "0$s" }
-        out[i].id = "Q$s"
+        out[order[k]].id = "Q$s"
     }
     out
 }
-/// `plan.jsonl`: one question a line.
-pub fn questions_of(text: str) -> Vec<Question> fails { Bad } {
-    let out: Vec<Question> = []
+const KINDS: [str; 3] = ["memory", "events", "quiet"]
+/// Does a thing come back, does something happen, does nothing happen in these frames?
+fn seen_in(l: [Frame], from: u64, seen: u64, frames: u64, fps: u64, player: u32, happens: [u64]) -> [bool; 3] {
+    let part = l[from..from + seen + frames]
+    let some = happens.any({ t => t >= from + seen + std.num.max(fps / 4, 1) && t + fps < from + seen + frames })
+    let any = happens.any({ t => t >= from + seen && t < from + seen + frames })
+    let back = returns(part, seen, fps, player, least(l[0].look.w, l[0].look.h, false)).any({ b => contrast(part, b) })
+    [back, some, !any]
+}
+/// Questions in known worlds, asked as those in new ones are.
+fn ask_known(from: [Source], frames: u64, stretches: u64, most: u64, mut out: Vec<Question>) fails { Bad } {
+    let data = from[0]
+    let k = from[1]
+    if k.set.game != data.set.game || k.set.w != data.set.w || k.set.h != data.set.h || k.set.fps != data.set.fps { fail Bad { why: "${k.dir} must be of the same game, picture size and frame rate as ${data.dir}" } }
+    // Both kinds of world begin with as many shown frames, or the longer look would be compared, not the world.
+    let shown = 1000000u64
+    for x in out { if x.from == 0 { shown = std.num.min(shown, x.seen) } }
+    let (worlds, there): (Set<str>, Set<str>) = (Set.new(), Set.new())
+    for e in data.list { if e.split == "train" { let _ = worlds.insert(e.variant.clone()) } }
+    let asked: u64 = 0
+    let branched = out.any({ x => x.from == 0 && !x.moment.is_empty() })
+    let moments: Set<str> = Set.new()
+    for e in k.list {
+        if worlds.contains(e.variant) { let _ = there.insert(e.variant.clone()) }
+        // Branches begin in the middle of play and other episodes at the start of the game: only like is compared with like, and one way on from each moment.
+        if e.moment.is_empty() == branched || branched && !moments.insert(e.moment.clone()) { continue }
+        // Up to twice as many as in new worlds: the more of these, the less the share scatters.
+        if asked >= 2 * std.num.min(stretches, most) || !worlds.contains(e.variant) || e.frames < shown + frames { continue }
+        if data.list.any({ x => x.seed == e.seed && x.variant == e.variant }) { continue }
+        asked += 1
+        out.push(Question { id: "", known: true, episode: e.id.clone(), variant: e.variant.clone(), seen: shown, frames, tests: ["drift", "space", "worlds"] })
+    }
+    if asked == 0 { fail Bad { why: "${k.dir} has no episode of ${frames + shown} frames in a world that ${data.dir} trains on (${worlds.len()} worlds, ${there.len()} of them also there). Record it with the same options, --branches too, and another --seed. If it was, record more hours, or both sets with fewer --variants" } }
+    for i in 0..out.len() { if !out[i].known && out[i].from == 0 && out[i].seen == shown { out[i].tests.push("worlds") } }
+}
+/// The key: its head in the first line, then a question a line.
+pub fn key_of(text: str) -> (Plan, Vec<Question>) fails { Bad } {
+    let (head, out): (Plan, Vec<Question>) = (Plan {}, [])
     let n: u64 = 0
     for l in text.lines() {
         n += 1
+        if n == 1 {
+            head = std.json.decode<Plan>(l) catch { _ => fail Bad { why: "line 1: this is no head of a key" } }
+            if head.format != "bones-model-key" || head.version != 2 || head.size.len() != 2 || head.fps == 0 || head.fps > 1000 { fail Bad { why: "line 1: this key is of another kind or version. Write the questions again" } }
+            continue
+        }
         if l.trim().is_empty() { continue }
         let q = std.json.decode<Question>(l) catch { _ => fail Bad { why: "line $n: this is no question" } }
         if q.id.is_empty() || q.id.len() > 40 || q.id.contains("-") || q.id.contains("/") || q.id.contains(".") { fail Bad { why: "line $n: the id must be a short name without - / and ." } }
         if q.seen < 1 || q.frames < 1 || q.seen > 100000 || q.frames > 100000 || q.from > 1000000 { fail Bad { why: "line $n: ${q.id} asks for ${q.frames} frames after ${q.seen} from ${q.from}, which cannot be" } }
         out.push(q)
     }
-    if out.is_empty() { fail Bad { why: "line 1: there is no question" } }
-    out
+    if out.is_empty() { fail Bad { why: "line ${n + 1}: there is no question" } }
+    (head, out)
 }
 /// The sum of a plan: over all its sets.
 pub fn sum_of(sets: [Source]) -> str { std.text.join(["${s.sum}" for s in sets], " ") }
@@ -197,31 +223,35 @@ pub fn without(f: Frame, id: u32) -> Vec<f32> {
     o
 }
 
-/// Writes plan.json, plan.jsonl and shown.tar: all that a model needs, and none of what it is asked about.
+/// For the model `out/plan.json`, `out/plan.jsonl` and `out/shown.tar`: pictures, their labels and the actions, and not a word on where they come from.
+/// Beside the folder, for the one who scores: `out.key`.
 pub fn write_plan(p: Plan, q: [Question], sets: [Source], out: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     make_dir(out)
-    let text = ""
+    let (text, key) = ("", "${std.json.encode(p)}\n")
+    for x in q { key.push("${std.json.encode(x)}\n") }
     let tar = std.bytes.Bytes.new()
-    for x in q {
-        let y = x.clone()
+    let order = [i for i in 0..q.len()]
+    order.sort_by_key({ i => q[i].id.clone() })
+    for i in order {
+        let x = q[i]
+        let y = Told { id: x.id.clone(), seen: x.seen, frames: x.frames, actions: [] }
         let files = sets[if x.known { 1 } else { 0 }].shelf.read(x.episode, x.from, x.seen + x.frames)
-        for k in 0..files.len() - 1 { 
+        for k in 0..files.len() - 1 {
             let m = record_check.Moment.parse(files[k].text) catch { std.json.Bad { .. } => record_check.Moment {} }
             y.actions.push(m.action.clone())
-         }
+        }
         for k in 0..x.seen {
             let name = "${x.id}-${digits(k)}"
             episode.tar_add(mut tar, "$name.rgb.png", files[k].rgb)
             episode.tar_add(mut tar, "$name.labels.npz", files[k].labels)
-            episode.tar_add(mut tar, "$name.json", files[k].text)
         }
-        text.push(std.json.encode(y))
-        text.push("\n")
+        text.push("${std.json.encode(y)}\n")
     }
     episode.tar_end(mut tar)
     std.sys.Fs.write("$out/shown.tar", std.bytes.Bytes.into_vec(move tar))?
     std.sys.Fs.write("$out/plan.jsonl", std.bytes.of_str(text))?
-    std.sys.Fs.write("$out/plan.json", std.bytes.of_str(std.json.encode(p)))?
+    std.sys.Fs.write("$out/plan.json", std.bytes.of_str("{\"format\":\"bones-model-questions\",\"version\":2,\"game\":${std.json.encode(p.game)},\"size\":${std.json.encode(p.size)},\"fps\":${p.fps},\"actions\":${std.json.encode(p.actions)},\"questions\":${p.questions}}\n"))?
+    std.sys.Fs.write("$out.key", std.bytes.of_str(key))?
 }
 /// Makes a folder and those above it. What goes wrong shows when something is written there.
 pub fn make_dir(path: str) needs { std.sys.Fs } {

@@ -4,14 +4,14 @@ namespace bench_models
 /// What one question tells.
 pub struct Marks {
     pub id: str = ""
-    /// Which questions belong together: those from one stretch of play say nearly the same, so they count once.
-    pub unit: str = ""
+    /// Questions from one world say nearly the same, so worlds are what is counted.
+    pub world: str = ""
     pub worlds: bool = false
     pub known: bool = false
     /// The predicted frames that could not be read.
     pub missing: u64 = 0
-    /// How good the last shown picture would have been, held: what the stretch asks of anybody.
-    pub still: f64 = 0.0
+    /// The json and label files that could not be read.
+    pub broken: u64 = 0
     /// Goodness of every predicted frame, 1 as the truth, 0 as any other picture.
     pub drift: Vec<f64> = []
     pub ssim: Vec<f64> = []
@@ -21,33 +21,28 @@ pub struct Marks {
     /// Share of the pixels whose predicted distance is within a quarter of the true one.
     pub depth: Option<f64> = Option.None
     pub memory: Vec<f64> = []
-    /// Of the changes that the labels saw: how many the prediction shows in time, and how many moments after them it leaves alone.
+    /// Of the changes that the labels saw: how many the prediction shows in time, and how many it takes back.
     pub shown: Tick = Tick {}
     /// The same of rewards, goals and the end, for predictions that tell them.
     pub told: Tick = Tick {}
 }
-@derive(Copy) pub struct Tick { pub hit: u64 = 0, pub of: u64 = 0, pub quiet: u64 = 0, pub quiet_of: u64 = 0 }
+@derive(Copy) pub struct Tick { pub hit: u64 = 0, pub of: u64 = 0, pub wrong: u64 = 0 }
 pub fn Tick.join(mut t: Tick, o: Tick) {
     t.hit += o.hit
     t.of += o.of
-    t.quiet += o.quiet
-    t.quiet_of += o.quiet_of
+    t.wrong += o.wrong
 }
-/// The mean of "it happens when it should" and "nothing happens when it should not": 50 for who never or always says something.
-/// Where no quiet moment could be asked about, only the first.
-pub fn Tick.score(t: Tick) -> Option<f64> {
-    if t.of == 0 { return .None }
-    if t.quiet_of == 0 { return .Some(100.0 * t.hit.to_f64() / t.of.to_f64()) }
-    .Some(50.0 * t.hit.to_f64() / t.of.to_f64() + 50.0 * t.quiet.to_f64() / t.quiet_of.to_f64())
-}
+/// What happens and is told in time, against all that happens and all that is told: van Rijsbergen's F, 1979. Who says nothing gets 0, and who cries wolf little more.
+pub fn Tick.score(t: Tick) -> Option<f64> { if t.of == 0 { .None } else { .Some(200.0 * t.hit.to_f64() / (t.of + t.hit + t.wrong).to_f64()) } }
 
 /// `truth` begins with the shown frames, `said` with the first predicted one.
 pub fn judge(q: Question, truth: [Frame], said: [Frame], floor: Floor, fps: u64, player: u32) -> Marks {
-    let m = Marks { id: q.id.clone(), known: q.known, worlds: q.tests.any({ t => t == "worlds" }), unit: if q.stretch.is_empty() { q.episode.clone() } else { q.stretch.clone() } }
+    let m = Marks { id: q.id.clone(), known: q.known, worlds: q.tests.any({ t => t == "worlds" }), world: if q.variant.is_empty() { q.episode.clone() } else { q.variant.clone() } }
     let pics: Vec<Look> = []
     for k in 0..q.frames {
         let there = k < said.len() && said[k].look.w > 0
         if !there { m.missing += 1 }
+        if k < said.len() { m.broken += said[k].broken }
         let real = truth[q.seen + k].look.clone()
         pics.push(if there { said[k].look.clone() } else { Look.of(real.w, real.h, Vec.filled(real.w * real.h * 3, 0.0f32)) })
         m.drift.push(if there { floor.good(pics[k].small(), real.small()) } else { 0.0 })
@@ -57,45 +52,46 @@ pub fn judge(q: Question, truth: [Frame], said: [Frame], floor: Floor, fps: u64,
             m.gmsd.push(gmsd(pics[k], real))
         }
     }
-    let (last, still) = (truth[q.seen - 1].look.small(), 0.0f64)
-    for k in 0..q.frames { still += floor.good(last, truth[q.seen + k].look.small()) }
-    m.still = still / q.frames.to_f64()
     m.space = moves(q, truth, pics, fps)
     m.depth = distances(q, truth, said)
     let (w, h) = (truth[0].look.w, truth[0].look.h)
-    if q.tests.any({ t => t == "memory" }) { for b in returns(truth, q.seen, fps, player, least(w, h, false)) {
+    for b in returns(truth, q.seen, fps, player, least(w, h, false)) {
         if !contrast(truth, b) { continue }
         if back(q, truth, pics, b) is .Some(x) { m.memory.push(x) }
-    } }
+    }
     let wide = std.num.max(fps / 4, 1)
     for c in changes(truth, q.seen, fps, player, least(w, h, true)) { m.shown.join(happened(q, truth, pics, c, wide, fps)) }
-    if said.any({ f => f.told }) { m.told = in_time(told(truth), told(said), q, wide, fps) }
+    if said.any({ f => f.told }) { m.told = in_time(told(truth, []), told(said, usual(truth)), q, wide, fps) }
     m
 }
 
 /// Does the picture move as the camera did? The pixels of a picture are looked up in the one a fifth of a second before, once where the true depth and
-/// camera say they were, and once in the same place. The nearer the first against the second, the better.
-/// After the check by warping of Godard, Mac Aodha and Brostow, "Unsupervised Monocular Depth Estimation with Left-Right Consistency", 2017.
+/// camera say they were, and once in the same place. How much more alike are they in the first than in the second?
+/// After the check by warping of Godard, Mac Aodha and Brostow, "Unsupervised Monocular Depth Estimation with Left-Right Consistency", 2017. They
+/// compare differences; here it is correlation, for in noise and in black pictures nothing agrees with anything, however small the differences are.
 fn moves(q: Question, truth: [Frame], pics: [Look], fps: u64) -> Option<f64> {
     let gap = std.num.max(fps / 5, 1)
-    let (t, p) = (Fit {}, Fit {})
+    let (t, p, n): (f64, f64, u64) = (0.0, 0.0, 0)
     let k = gap
     while k < q.frames {
         let (a, b) = (q.seen + k - gap, q.seen + k)
-        carry(truth[a], truth[b], truth[a].look, truth[b].look, mut t)
-        carry(truth[a], truth[b], pics[k - gap], pics[k], mut p)
+        let (real, many) = carry(truth[a], truth[b], truth[a].look, truth[b].look)
+        // A camera that hardly moved, or a view of plain walls, asks nothing.
+        if many >= 100 && real > 0.1 {
+            let (said, _) = carry(truth[a], truth[b], pics[k - gap], pics[k])
+            t += real * many.to_f64()
+            p += said * many.to_f64()
+            n += many
+        }
         k += gap
     }
-    // A camera that hardly moved, or a view of plain walls, asks nothing.
-    if t.n < 500 || t.score() < 0.1 { return .None }
-    .Some(std.f64.clamp(100.0 * (p.score() + 1.0) / (t.score() + 1.0), 0.0, 100.0))
+    if n < 500 { return .None }
+    .Some(std.f64.clamp(100.0 * p / t, 0.0, 100.0))
 }
-@derive(Copy) struct Fit { moved: f64 = 0.0, still: f64 = 0.0, n: u64 = 0 }
-/// 1 when it moves exactly as the camera did, 0 when it moves without sense, -1 when it stands still.
-fn Fit.score(f: Fit) -> f64 { if f.moved + f.still < 0.000001 { -1.0 } else { (f.still - f.moved) / (f.still + f.moved) } }
-fn carry(a: Frame, b: Frame, pa: Look, pb: Look, mut f: Fit) {
+/// 1 when it moves exactly as the camera did, 0 when it moves without sense or shows nothing, below 0 when it stands still; and how many pixels say so.
+fn carry(a: Frame, b: Frame, pa: Look, pb: Look) -> (f64, u64) {
     let (w, h) = (pa.w, pa.h)
-    let (moved, still): (Vec<f32>, Vec<f32>) = ([], [])
+    let (now, moved, still): (Vec<f32>, Vec<f32>, Vec<f32>) = ([], [], [])
     let y: u64 = 1
     while y < h {
         let x: u64 = 1
@@ -111,22 +107,30 @@ fn carry(a: Frame, b: Frame, pa: Look, pb: Look, mut f: Fit) {
             let (cx, cy) = ((u - 0.5).to_u64(), (v - 0.5).to_u64())
             let (sx, sy) = (u - 0.5 - cx.to_f32(), v - 0.5 - cy.to_f32())
             let j = cy * w + cx
-            let was = (pa.luma[j] * (1.0 - sx) + pa.luma[j + 1] * sx) * (1.0 - sy) + (pa.luma[j + w] * (1.0 - sx) + pa.luma[j + w + 1] * sx) * sy
-            moved.push(pb.luma[i] - was)
-            still.push(pb.luma[i] - pa.luma[i])
+            now.push(pb.luma[i])
+            moved.push((pa.luma[j] * (1.0 - sx) + pa.luma[j + 1] * sx) * (1.0 - sy) + (pa.luma[j + w] * (1.0 - sx) + pa.luma[j + w + 1] * sx) * sy)
+            still.push(pa.luma[i])
         }
         y += 2
     }
-    f.moved += unlike(moved)
-    f.still += unlike(still)
-    f.n += moved.len()
+    let (m, s) = (alike(now, moved), alike(now, still))
+    (if s > 0.98 { if m > s { 0.0 } else { -1.0 } } else { std.f64.clamp((m - s) / (1.0 - s), -1.0, 1.0) }, now.len())
 }
-/// The sum of the differences, without what they have in common: a picture that grows brighter as a whole has not moved.
-fn unlike(d: [f32]) -> f64 {
-    let (light, sum): (f64, f64) = (0.0, 0.0)
-    for x in d { light += x.to_f64() }
-    for x in d { sum += (x.to_f64() - light / d.len().to_f64()).abs() }
-    sum
+/// Pearson's correlation; 0 where one of them is all the same.
+fn alike(a: [f32], b: [f32]) -> f64 {
+    let n = std.num.max(a.len(), 1).to_f64()
+    let (ma, mb, aa, bb, ab): (f64, f64, f64, f64, f64) = (0.0, 0.0, 0.0, 0.0, 0.0)
+    for i in 0..a.len() {
+        ma += a[i].to_f64() / n
+        mb += b[i].to_f64() / n
+    }
+    for i in 0..a.len() {
+        let (x, y) = (a[i].to_f64() - ma, b[i].to_f64() - mb)
+        aa += x * x
+        bb += y * y
+        ab += x * y
+    }
+    if aa < n * 0.000004 || bb < n * 0.000004 { 0.0 } else { ab / (aa * bb).sqrt() }
 }
 
 /// Predicted against true distances, after one common factor, since a model may not know how long a metre is. The share within a factor of 1.25:
@@ -196,30 +200,24 @@ fn happened(q: Question, truth: [Frame], pics: [Look], c: Change, wide: u64, fps
     if !asked[0] || !asked[1] { return t }
     t.of = 1
     t.hit = if good[0] && good[1] { 1 } else { 0 }
-    if asked[2] {
-        t.quiet_of = 1
-        t.quiet = if good[1] == good[2] { 1 } else { 0 }
-    }
+    if asked[2] && good[1] != good[2] { t.wrong = 1 }
     t
 }
 fn near_to(x: Option<f64>, want: f64) -> bool { if x is .Some(v) { (v - want).abs() < 0.4 } else { false } }
-/// Rewards, goals and the end: told within a quarter of a second, and not told in the second after.
+/// Rewards, goals and the end: told within a quarter of a second. What is told and does not happen counts against it, whenever it is told.
 fn in_time(real: [(str, u64)], said: [(str, u64)], q: Question, wide: u64, fps: u64) -> Tick {
     let t = Tick {}
     for e in real {
         if e.1 < q.seen + wide || e.1 + fps >= q.seen + q.frames { continue }
-        let at = e.1 - q.seen
         t.of += 1
-        if said.any({ x => x.0 == e.0 && x.1 + wide >= at && x.1 <= at + wide }) { t.hit += 1 }
-        t.quiet_of += 1
-        let false_one = said.any({ x => x.0 == e.0 && x.1 > at + wide && x.1 <= at + wide + fps && !real.any({ y => y.0 == x.0 && y.1 + wide >= x.1 + q.seen && y.1 <= x.1 + q.seen + wide }) })
-        if !false_one { t.quiet += 1 }
+        if said.any({ x => x.0 == e.0 && x.1 + q.seen + wide >= e.1 && x.1 + q.seen <= e.1 + wide }) { t.hit += 1 }
     }
+    for x in said { if !real.any({ e => e.0 == x.0 && x.1 + q.seen + wide >= e.1 && x.1 + q.seen <= e.1 + wide }) { t.wrong += 1 } }
     t
 }
 
 /// One moment that went on in several ways. For each prediction: is it nearer to its own way than to the others?
-pub struct Ways { pub moment: str, pub right: f64 = 0.0, pub of: u64 = 0, pub ways: u64 = 0, pub same_way: f64 = 0.0, pub pairs: u64 = 0 }
+pub struct Ways { pub moment: str, pub world: str = "", pub right: f64 = 0.0, pub of: u64 = 0, pub ways: u64 = 0, pub same_way: f64 = 0.0, pub pairs: u64 = 0 }
 pub fn choose(moment: str, truth: [Vec<Look>], said: [Vec<Look>], floor: Floor) -> Ways {
     let (n, o) = (truth.len(), Ways { moment: moment.clone(), ways: truth.len() })
     let len = truth[0].len()
