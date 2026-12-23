@@ -1,0 +1,80 @@
+namespace realm
+
+// Copies of a realm's folder, also while a server writes to it. Tables and manifests never change once they are there, `CURRENT`
+// names the manifest that counts, and the log only grows. So a copy made while `CURRENT` stayed the same is a whole world, with
+// the last save in it or not.
+
+fn plain(name: str) -> bool { name != "LOCK" && name != "CURRENT" && !name.ends_with(".tmp") && !name.contains(".torn-") }
+
+/// Copies `from` into the new folder `to`, opens the copy and reads all of it. Gives the number of records.
+/// The server may run meanwhile and is not held up. The copy is a realm's folder like any other: a server can start on it.
+pub fn back_up(from: str, to: str) -> u64 needs { std.sys.Clock, std.sys.Fs } fails { Trouble } {
+    try {
+        if !std.sys.Fs.exists("$from/about")? { fail Trouble { why: "'$from' is not a realm's folder" } }
+        if std.sys.Fs.exists(to)? { fail Trouble { why: "'$to' is there already" } }
+        std.sys.Fs.make_dir_all(std.path.parent(to) ?? ".")?
+        let part = "$to.part"
+        if std.sys.Fs.exists(part)? { std.sys.Fs.remove_tree(part)? }
+        std.sys.Fs.create_dir_mode(part, 448)?
+        errdefer clear_away(part)
+        let tries: u64 = 0
+        while !copied(from, part)? {
+            // The server rewrote its tables meanwhile. That takes a moment and happens now and then, so it soon works.
+            tries += 1
+            if tries == 50 { fail Trouble { why: "'$from' changes faster than it can be copied" } }
+            std.sys.Clock.sleep(std.time.millis(20))
+        }
+        let n = count(part)?
+        std.sys.Fs.rename(part, to)?
+        std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(std.path.parent(to) ?? "."))?
+        n
+    } catch {
+        std.sys.IoError { kind, path } => fail Trouble { why: says(std.sys.IoError { kind, path }) }
+        Trouble { why, .. } => fail Trouble { why }
+    }
+}
+fn clear_away(folder: str) needs { std.sys.Fs } { let _ = (try std.sys.Fs.remove_tree(folder)).is_ok() }
+
+/// Reads and checks every record: how many there are.
+pub fn count(folder: str) -> u64 needs { std.sys.Fs } fails { Trouble } {
+    let disk = Disk.open(folder)?
+    defer close_disk(move disk)
+    let n: u64 = 0
+    disk.each { _k, _v => n += 1 }?
+    n
+}
+
+/// One try. False: the server moved on, and what was copied does not fit together.
+fn copied(from: str, to: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists("$to/db")? { std.sys.Fs.remove_tree("$to/db")? }
+    std.sys.Fs.create_dir_mode("$to/db", 448)?
+    let before = std.sys.Fs.read("$from/db/CURRENT")?
+    let there = try {
+        for f in std.sys.Fs.list("$from/db")? { if plain(f.name) { copy_file("$from/db/${f.name}", "$to/db/${f.name}")? } }
+        copy_file("$from/about", "$to/about")?
+        true
+    } catch { std.sys.IoError { kind: .NotFound, .. } => false, _ => ? }
+    if !there || std.sys.Fs.read("$from/db/CURRENT")? != before { return false }
+    std.sys.Fs.write_durable("$to/db/CURRENT", before, .Stable)?
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str("$to/db"))?
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(to))?
+    true
+}
+fn copy_file(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let src = std.sys.Fs.open(from, .Read)?
+    defer std.sys.close_quiet(move src)
+    let dst = std.sys.Fs.open(to, .ReadWriteCreateTrunc)?
+    defer std.sys.close_quiet(move dst)
+    // As long as it is now: a log grows while it is read.
+    let end = std.sys.Fs.size(src)?
+    let at: u64 = 0
+    let some = std.bytes.Bytes.new()
+    while at < end {
+        some.clear()
+        let n = std.sys.Fs.read_at(src, at, std.num.min(end - at, 1 << 20), mut some)?
+        if n == 0 { break }
+        std.sys.Fs.write_all(dst, some)?
+        at += n
+    }
+    std.sys.Fs.sync(dst, .Stable)?
+}

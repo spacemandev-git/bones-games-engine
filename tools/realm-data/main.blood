@@ -1,0 +1,200 @@
+namespace realm_data
+
+const HELP: str = """
+    realm-data COMMAND FOLDER …: looks after the folder a realm server keeps its world in.
+
+      list FOLDER [PREFIX]      every key and how many bytes it holds, one JSON object per line
+      show FOLDER [PREFIX]      records as JSON, one per line; passwords and keys stay hidden
+      backup FOLDER NEW         a copy that a server can start on; read through and checked before it gets its name
+      check FOLDER              reads everything and compares every checksum
+      compact FOLDER            drops what is outdated; the server must be stopped
+      export FOLDER FILE        everything as one text file that later versions can read, passwords' hashes included
+      import FILE FOLDER        makes a new folder from such a file
+      trial FOLDER [ROUNDS]     kills a trading server ROUNDS times (300) and looks whether money was made or lost
+
+    All but compact and import work while the server runs.
+
+    """
+
+fn out(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out(s)? }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        try {
+            run(std.os.args())?
+            0
+        } catch {
+            realm.Trouble { why, .. } => {
+                std.sys.Stdio.eprintln("realm-data: $why")
+                1
+            }
+            std.sys.IoError { kind: .BrokenPipe, .. } => 0
+            std.sys.IoError { kind, path } => {
+                std.sys.Stdio.eprintln("realm-data: '$path': ${std.text.show(kind)}")
+                1
+            }
+        }
+    }
+}
+
+fn run(a: Vec<str>) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { realm.Trouble, std.sys.IoError } {
+    let what = a.get_cloned(0) ?? "help"
+    let folder = a.get_cloned(1) ?? ""
+    let third = a.get_cloned(2) ?? ""
+    if folder.is_empty() || a.len() > 4 { what = "help" }
+    match what {
+        "list" => look(folder) { k, v => if k.starts_with(third) { line("{\"key\":${std.json.encode(k)},\"bytes\":${v.len()}}") } }?
+        "show" => look(folder) { k, v => if k.starts_with(third) { line("{\"key\":${std.json.encode(k)},\"value\":${as_json(v)}}") } }?
+        "backup" => {
+            if third.is_empty() { fail realm.Trouble { why: "backup FOLDER NEW: where to?" } }
+            let n = realm.back_up(folder, third)?
+            out("'$third': $n records, read through and sound\n")?
+        }
+        "check" => {
+            let (n, bytes): (u64, u64) = (0, 0)
+            look(folder) { _k, v =>
+                n += 1
+                bytes += v.len()
+            }?
+            out("'$folder' is sound: $n records, $bytes bytes\n")?
+        }
+        "compact" => {
+            let before = size_of(folder)?
+            let disk = realm.Disk.open(folder)?
+            let went = try disk.compact()
+            realm.Disk.close(move disk)?
+            if went is .Err(e) { fail realm.Trouble { why: e.why.clone() } }
+            out("'$folder': $before bytes before, ${size_of(folder)?} now\n")?
+        }
+        "export" => export(folder, third)?
+        "import" => import(folder, third)?
+        "trial" => trial(folder, std.num.parse_u64(third) ?? 300)?
+        "trial-server" => serve_trial(folder, std.num.parse_u64(third) ?? 1)?
+        _ => out(HELP)?
+    }
+}
+
+fn line(s: str) needs { std.sys.Stdio } { let _ = (try std.sys.Stdio.write_out("$s\n")).is_ok() }
+
+fn size_of(folder: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let n: u64 = 0
+    for f in std.sys.Fs.list("$folder/db")? { n += std.sys.Fs.stat("$folder/db/${f.name}")?.len }
+    n
+}
+
+/// Hands over every record: of the folder itself when no server holds it, else of a copy made for this.
+fn look(folder: str, f: |str, [u8]| -> ()) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { realm.Trouble, std.sys.IoError } {
+    if !std.sys.Fs.exists("$folder/about")? { fail realm.Trouble { why: "'$folder' is not a realm's folder" } }
+    let first = try realm.Disk.open(folder)
+    match move first {
+        .Ok(disk) => {
+            let went = try disk.each(f)
+            realm.Disk.close(move disk)?
+            if went is .Err(e) { fail realm.Trouble { why: e.why.clone() } }
+        }
+        .Err(e) => {
+            if !e.in_use { fail realm.Trouble { why: e.why.clone() } }
+            let copy = "$folder.look-${std.sys.Process.pid()}"
+            let _ = realm.back_up(folder, copy)?
+            defer std.sys.Fs.remove_tree(copy)?
+            let disk = realm.Disk.open(copy)?
+            let went = try disk.each(f)
+            realm.Disk.close(move disk)?
+            if went is .Err(e) { fail realm.Trouble { why: e.why.clone() } }
+        }
+    }
+}
+
+/// A value for people: JSON as it is but for secrets, text as text, anything else as base64.
+fn as_json(v: [u8]) -> str {
+    let text = (try std.text.from_utf8_slice(v)).ok() ?? ""
+    if text.starts_with("{") && (try std.json.Value.parse(text)).is_ok() { return hide(text) }
+    let odd = text.is_empty() && v.len() > 0
+    for b in v { if b < ' ' && b != '\n' && b != '\t' { odd = true } }
+    if odd { "{\"base64\":\"${std.enc.base64_str(v, .Standard)}\"}" } else { std.json.encode(text) }
+}
+/// `"secret":"…"` is how records of the engine keep what nobody should read by accident.
+fn hide(text: str) -> str {
+    let mark = "\"secret\":\""
+    let from = (try text.find(mark)).ok()
+    if from is .Some(at) {
+        let start = at + mark.len()
+        let end = (try text.find_from("\"", start)).ok() ?? text.len()
+        return "${text[0..start]}hidden${text[end..text.len()]}"
+    }
+    text.clone()
+}
+
+const EXPORT: str = "{\"bones-realm-export\":1}"
+/// One line of JSON per record after a first line with the version; the last line holds their number and a checksum.
+fn export(folder: str, file: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { realm.Trouble, std.sys.IoError } {
+    if file.is_empty() { fail realm.Trouble { why: "export FOLDER FILE: which file?" } }
+    let to = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(file), .CreateNew, 384)?
+    defer std.sys.close_quiet(move to)
+    let some = std.bytes.Bytes.new()
+    some.push_str(EXPORT)
+    let sum = std.hash.Blake3.new()
+    let n: u64 = 0
+    let bad: Option<std.sys.IoError> = .None
+    look(folder) { k, v =>
+        some.push_str("\n{\"key\":${std.json.encode(k)},\"base64\":\"${std.enc.base64_str(v, .Standard)}\"}")
+        n += 1
+        if some.len() > 1 << 20 && bad is .None {
+            sum.update(some)
+            bad = (try std.sys.Fs.write_all(to, some)).err()
+            some.clear()
+        }
+    }?
+    if bad is .Some(e) { fail std.sys.IoError { kind: e.kind, path: file.clone() } }
+    sum.update(some)
+    some.push_str("\n{\"records\":$n,\"blake3\":\"${std.enc.base64_str(sum.finish(), .Standard)}\"}\n")
+    std.sys.Fs.write_all(to, some)?
+    std.sys.Fs.sync(to, .Stable)?
+    out("'$file': $n records\n")?
+}
+fn import(file: str, folder: str) needs { std.sys.Fs, std.sys.Stdio } fails { realm.Trouble, std.sys.IoError } {
+    if folder.is_empty() { fail realm.Trouble { why: "import FILE FOLDER: which folder?" } }
+    if std.sys.Fs.exists(folder)? { fail realm.Trouble { why: "'$folder' is there already" } }
+    let text = std.sys.Fs.read(file)?
+    if !std.bytes.starts_with(text, "$EXPORT\n") { fail realm.Trouble { why: "'$file' is not an export this version can read" } }
+    // The last line first: nothing is made from a file that is not whole.
+    let end = text.len()
+    if end > 0 && text[end - 1] == '\n' { end -= 1 }
+    let last = end
+    while last > 0 && text[last - 1] != '\n' { last -= 1 }
+    let tail = field(text[last..end], "blake3") ?? ""
+    let sum = std.enc.base64_str(std.hash.blake3(text[0..last - 1]), .Standard)
+    if tail != sum { fail realm.Trouble { why: "'$file' is damaged or cut short: its checksum does not match" } }
+    let disk = realm.Disk.open(folder)?
+    let went = try fill(mut disk, text[EXPORT.len() + 1..last])
+    realm.Disk.close(move disk)?
+    match went {
+        .Ok(n) => out("'$folder': $n records\n")?
+        .Err(e) => fail realm.Trouble { why: e.why.clone() }
+    }
+}
+fn field(row: [u8], name: str) -> Option<str> {
+    let v = (try std.json.Value.parse_bytes(row)).ok() ?? return .None
+    if v.get_view(name) is .Some(f) { f.as_str() } else { .None }
+}
+fn fill(mut disk: realm.Disk, rows: [u8]) -> u64 needs { std.sys.Fs } fails { realm.Trouble } {
+    let some: Vec<realm.Write> = []
+    let (n, bytes, at): (u64, u64, u64) = (0, 0, 0)
+    while at < rows.len() {
+        let end = std.bytes.find_byte(rows, at, rows.len(), '\n')
+        let key = field(rows[at..end], "key")
+        let value = (try std.enc.base64_decode_vec(field(rows[at..end], "base64") ?? "?", .Standard)).ok()
+        let .Some(k) = key else { fail realm.Trouble { why: "record ${n + 1} has no key" } }
+        let .Some(v) = value else { fail realm.Trouble { why: "record '$k' cannot be read" } }
+        bytes += v.len()
+        n += 1
+        some.push(realm.Write { key: k, value: v })
+        at = end + 1
+        if bytes > 8_000_000 || at >= rows.len() {
+            disk.write(some)?
+            some.clear()
+            bytes = 0
+        }
+    }
+    n
+}
