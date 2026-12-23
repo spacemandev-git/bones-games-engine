@@ -6,7 +6,7 @@ pub const DEPTH: rhi.Format = rhi.Format.DEPTH32F
 pub const SAMPLES: u32 = 4
 pub const CASCADES: u32 = 4
 pub const SHADOW_SIZE: u32 = 2048
-pub const MAX_LIGHTS: u64 = 1024
+pub const MAX_LIGHTS: u64 = 4096
 
 @derive(Copy) pub struct Camera {
     pub eye: math.Vec3 = math.Vec3 { x: 0.0, y: 2.0, z: 6.0 }
@@ -30,8 +30,13 @@ pub const MAX_LIGHTS: u64 = 1024
     /// Metres per second.
     pub wind: math.Vec3 = math.Vec3 { x: 3.0, y: 0.0, z: 1.0 }
     pub gust: f32 = 0.3
+    /// Brightness of the picture on top of automatic exposure: 2 is one stop brighter.
     pub exposure: f32 = 1.0
     pub shadow_distance: f32 = 160.0
+    /// Rain on everything: 0 dry, 1 soaked with puddles.
+    pub wetness: f32 = 0.0
+    /// Apparent width of the sun in degrees. Wider means softer shadows; the real sun is 0.53.
+    pub sun_width: f32 = 1.2
 }
 @derive(Copy) pub struct Light {
     pub pos: math.Vec3
@@ -41,11 +46,14 @@ pub const MAX_LIGHTS: u64 = 1024
     pub dir: math.Vec3 = math.Vec3 { x: 0.0, y: -1.0, z: 0.0 }
     /// Half angle of the spot cone.
     pub angle: f32 = 0.6
+    /// May cast shadows. The most important lights do, in games that draw the views in `Frame.shadows`.
+    pub shadow: bool = true
 }
 
 /// Owns the render targets and group 0. One frame, in this order:
-///   begin -> for i in 0..CASCADES { begin_shadow(i), draw casters, end } -> begin_opaque, draw, end
+///   begin -> for i in shadows() { begin_shadow(i), draw casters, end } -> begin_opaque, draw, end
 ///   -> begin_late, draw transparent things, end -> finish.
+/// Looping over `0..CASCADES` instead of `shadows()` still works, but then lamps cast no shadows.
 pub struct Frame {
     /// Use as layout 0 of every scene pipeline.
     pub layout: rhi.Layout
@@ -53,57 +61,65 @@ pub struct Frame {
     pub cast_layout: rhi.Layout
     pub env: Environment = Environment {}
     pub camera: Camera = Camera {}
+    pub post: Post = Post {}
+    /// Size of the scene passes: the screen size times `scale`.
     pub w: u32 = 0
     pub h: u32 = 0
+    pub scale: f32 = 1.0
     /// Single-sample copies available after the opaque pass.
     pub scene_color: rhi.Texture = rhi.Texture {}
     pub scene_depth: rhi.Texture = rhi.Texture {}
     pub view_proj: math.Mat4 = math.Mat4.IDENTITY
+    out_w: u32 = 0
+    out_h: u32 = 0
     uni: rhi.Buffer
     cast: rhi.Buffer
     lights: rhi.Buffer
     shadow: rhi.Texture
+    lamps: rhi.Texture
+    /// Four cascades, then the lamp layers.
     shadow_views: Vec<rhi.View>
+    casts: Vec<Cast>
+    cascades: Vec<Cascade>
+    slots: Vec<Slot>
+    /// Views to draw this frame. `managed` once the game asks for them.
+    due: Vec<u32> = [0, 1, 2, 3]
+    managed: bool = false
     cmp: rhi.Sampler
     linear: rhi.Sampler
     blank: rhi.Texture
     blank_depth: rhi.Texture
-    env_cube: rhi.Texture
+    blank_cells: rhi.Texture
+    sky: SkyMap
+    sky_turn: f32 = 0.0
     env_view: rhi.View
-    gi: rhi.Texture
     gi_view: rhi.View
+    cells: rhi.Texture
+    cluster: rhi.Pipeline
+    cluster_group: rhi.Group
+    chain: Chain
     cast_group: rhi.Group
+    /// `build` is `early` without the cluster texture, for the pass that writes it.
+    build: rhi.Group = rhi.Group {}
     early: rhi.Group = rhi.Group {}
     late: rhi.Group = rhi.Group {}
     ms_color: rhi.Texture = rhi.Texture {}
     ms_depth: rhi.Texture = rhi.Texture {}
-    sky: rhi.Pipeline
-    depth_copy: rhi.Pipeline
-    depth_layout: rhi.Layout
-    depth_group: rhi.Group = rhi.Group {}
-    tone: rhi.Pipeline
-    tone_layout: rhi.Layout
-    tone_group: rhi.Group = rhi.Group {}
-    tone_uni: rhi.Buffer
     prev: math.Mat4 = math.Mat4.IDENTITY
     index: u32 = 0
+    time: f64 = 0.0
+    calm: u32 = 0
 }
+/// What a shadow view needs to cull.
+@derive(Copy) struct Cast { vp: math.Mat4 = math.Mat4.IDENTITY, eye: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, least: f32 = 0.0 }
+/// A sun cascade as last drawn. `centre` is in light space.
+@derive(Copy) struct Cascade { vp: math.Mat4 = math.Mat4.IDENTITY, centre: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, sun: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, size: f32 = 1.0, depth: f32 = 1.0, drawn: u32 = 0 }
 
-const SKY: str = """
-struct O { @builtin(position) p: vec4f, @location(0) uv: vec2f };
-@vertex fn vs(@builtin(vertex_index) i: u32) -> O { let q = vec2f(f32((i << 1u) & 2u), f32(i & 2u)); return O(vec4f(q * 2.0 - 1.0, 0.0, 1.0), vec2f(q.x, 1.0 - q.y)); }
-@fragment fn fs(i: O) -> @location(0) vec4f { return vec4f(bones_sky(normalize(bones_world_from_depth(i.uv, 0.5) - bones.eye.xyz)), 1.0); }
-"""
-const POST: str = """
-struct O { @builtin(position) p: vec4f, @location(0) uv: vec2f };
-@vertex fn vs(@builtin(vertex_index) i: u32) -> O { let q = vec2f(f32((i << 1u) & 2u), f32(i & 2u)); return O(vec4f(q * 2.0 - 1.0, 0.0, 1.0), vec2f(q.x, 1.0 - q.y)); }
-@group(0) @binding(0) var ms_depth: texture_depth_multisampled_2d;
-@fragment fn depth(i: O) -> @location(0) vec4f { return vec4f(textureLoad(ms_depth, vec2i(i.p.xy), 0), 0, 0, 1); }
-@group(0) @binding(1) var hdr: texture_2d<f32>;
-@group(0) @binding(2) var<uniform> k: vec4f;
-@fragment fn tone(i: O) -> @location(0) vec4f { let x = max(textureLoad(hdr, vec2i(i.p.xy), 0).rgb * k.x * 0.6, vec3f(0.0)); let c = clamp(x * (2.51 * x + 0.03) / (x * (2.43 * x + 0.59) + 0.14), vec3f(0.0), vec3f(1.0));
-  let s = select(1.055 * pow(c, vec3f(1.0 / 2.4)) - 0.055, c * 12.92, c < vec3f(0.0031308)); let n = fract(52.9829189 * fract(dot(i.p.xy, vec2f(0.06711056, 0.00583715)))); return vec4f(s + (n - 0.5) / 255.0, 1.0); }
-"""
+const UNIFORM_BYTES: u64 = 2752
+const SH_AT: u64 = 816
+const LAMPS_AT: u64 = 960
+/// The sun's shadow reaches casters this far above a cascade.
+const CASTER_REACH: f32 = 300.0
 
 pub fn push_mat(mut u: Vec<f32>, m: math.Mat4) { for c in [m.x_axis, m.y_axis, m.z_axis, m.w_axis] { for f in [c.x, c.y, c.z, c.w] { u.push(f) } } }
 fn push4(mut u: Vec<f32>, v: math.Vec3, w: f32) { for f in [v.x, v.y, v.z, w] { u.push(f) } }
@@ -121,42 +137,65 @@ pub fn Frame.new() -> Frame needs { rhi.Host } {
         rhi.Slot.texture_raw(6, all, .D2),
         rhi.Slot.texture(7, all, .Cube),
         rhi.Slot.texture(8, all, .D3),
+        rhi.Slot.depth(9, all, .D2Array),
+        rhi.Slot.texture_uint(10, all, .D2),
+        rhi.Slot.texture(11, all, .D2),
     ])
     let cast_layout = rhi.layout([rhi.Slot.uniform_dynamic(0, rhi.VERTEX)])
-    let depth_layout = rhi.layout([rhi.Slot.depth(0, rhi.FRAGMENT, .D2).multisampled()])
-    let tone_layout = rhi.layout([rhi.Slot.texture(1, rhi.FRAGMENT, .D2), rhi.Slot.uniform(2, rhi.FRAGMENT)])
     let shadow = rhi.texture(rhi.TextureDesc { w: SHADOW_SIZE, h: SHADOW_SIZE, layers: CASCADES, format: DEPTH, usage: rhi.TEX_RENDER | rhi.TEX_BIND })
-    let cast = rhi.buffer(256 * CASCADES.to_u64(), rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
-    let env_cube = rhi.texture(rhi.TextureDesc { w: 1, h: 1, layers: 6, format: HDR, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
+    let lamps = rhi.texture(rhi.TextureDesc { w: LAMP_SIZE, h: LAMP_SIZE, layers: LAMP_LAYERS, format: DEPTH, usage: rhi.TEX_RENDER | rhi.TEX_BIND })
+    let views: Vec<rhi.View> = []
+    for i in 0..CASCADES { views.push(rhi.view(shadow, rhi.ViewDesc { dim: .D2, layer: i, layers: 1 })) }
+    for i in 0..LAMP_LAYERS { views.push(rhi.view(lamps, rhi.ViewDesc { dim: .D2, layer: i, layers: 1 })) }
+    let cast = rhi.buffer(256 * SHADOW_VIEWS.to_u64(), rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
     let gi = rhi.texture(rhi.TextureDesc { w: 1, h: 1, d3: true, format: HDR, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
-    let sky = rhi.shader("${PRELUDE}${SKY}")
-    let post = rhi.shader(POST)
+    let sky = SkyMap.new()
+    sky.set(layout, Sky {})
+    let cells = rhi.texture(rhi.TextureDesc { w: CLUSTER_W, h: CLUSTER_H, format: rhi.Format.RGBA32U, usage: rhi.TEX_BIND | rhi.TEX_STORAGE })
+    let own = rhi.layout([rhi.Slot.image_write(0, rhi.COMPUTE, .D2, rhi.Format.RGBA32U)])
     Frame {
         layout
         cast_layout
-        uni: rhi.buffer(1024, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+        uni: rhi.buffer(UNIFORM_BYTES, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
         cast
         lights: rhi.buffer(MAX_LIGHTS * 48, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
         shadow
-        shadow_views: [rhi.view(shadow, rhi.ViewDesc { dim: .D2, layer: i, layers: 1 }) for i in 0..CASCADES]
+        lamps
+        shadow_views: views
+        casts: Vec.filled(SHADOW_VIEWS.to_u64(), Cast {})
+        cascades: Vec.filled(CASCADES.to_u64(), Cascade {})
+        slots: Vec.filled((SHADOW_POINTS + SHADOW_SPOTS).to_u64(), Slot {})
         cmp: rhi.sampler(rhi.SamplerDesc { compare: .LessEqual })
         linear: rhi.sampler(rhi.SamplerDesc {})
         blank: rhi.texture(rhi.TextureDesc { w: 1, h: 1, format: HDR, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
         blank_depth: rhi.texture(rhi.TextureDesc { w: 1, h: 1, format: rhi.Format.R32F, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
-        env_cube
-        env_view: rhi.view(env_cube, rhi.ViewDesc { dim: .Cube })
-        gi
+        blank_cells: rhi.texture(rhi.TextureDesc { w: 1, h: 1, format: rhi.Format.RGBA32U, usage: rhi.TEX_BIND })
+        env_view: rhi.view(sky.cube, rhi.ViewDesc { dim: .Cube })
+        sky
         gi_view: rhi.view(gi, rhi.ViewDesc { dim: .D3 })
+        cells
+        cluster: rhi.compute(rhi.shader("${PRELUDE}${CLUSTER_WGSL}"), "cluster", [layout, own])
+        cluster_group: rhi.group(own, [rhi.Bind.texture(0, cells)])
+        chain: Chain.new()
         cast_group: rhi.group(cast_layout, [rhi.Bind.range(0, cast, 0, 96)])
-        sky: rhi.pipeline(rhi.PipelineDesc { vs: sky, fs: sky, layouts: [layout], depth_format: DEPTH, depth_write: false, depth_cmp: .Always, samples: SAMPLES, targets: [rhi.Target { format: HDR }] })
-        depth_layout
-        depth_copy: rhi.pipeline(rhi.PipelineDesc { vs: post, fs: post, fs_entry: "depth", layouts: [depth_layout], targets: [rhi.Target { format: rhi.Format.R32F }] })
-        tone_layout
-        tone: rhi.pipeline(rhi.PipelineDesc { vs: post, fs: post, fs_entry: "tone", layouts: [tone_layout], targets: [rhi.Target { format: rhi.Format.BGRA8 }] })
-        tone_uni: rhi.buffer(16, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
     }
 }
-fn Frame.group0(f: Frame, color: rhi.Texture, depth: rhi.Texture) -> rhi.Group needs { rhi.Host } {
+/// Replaces the sky everywhere: background, ambient light, reflections, fog. Any compile error is in `rhi.take_error()`.
+pub fn Frame.set_sky(mut f: Frame, move s: Sky) needs { rhi.Host } { f.sky.set(f.layout, move s) }
+/// Captures the sky again at the next `begin`. Call it when something your own sky reads has changed.
+pub fn Frame.refresh_sky(mut f: Frame) { f.sky_turn += 1.0 }
+/// Binds a 3D texture as `bones_gi`. For the global illumination system.
+pub fn Frame.set_gi(mut f: Frame, v: rhi.View) needs { rhi.Host } {
+    f.gi_view = v
+    if f.w != 0 { f.regroup() }
+}
+fn Frame.regroup(mut f: Frame) needs { rhi.Host } {
+    for g in [f.build, f.early, f.late] { if g.id != 0 { rhi.destroy_group(g) } }
+    f.build = f.group0(f.blank, f.blank_depth, f.blank_cells)
+    f.early = f.group0(f.blank, f.blank_depth, f.cells)
+    f.late = f.group0(f.scene_color, f.scene_depth, f.cells)
+}
+fn Frame.group0(f: Frame, color: rhi.Texture, depth: rhi.Texture, cells: rhi.Texture) -> rhi.Group needs { rhi.Host } {
     rhi.group(f.layout, [
         rhi.Bind.buffer(0, f.uni),
         rhi.Bind.view(1, f.shadow.view()),
@@ -167,125 +206,253 @@ fn Frame.group0(f: Frame, color: rhi.Texture, depth: rhi.Texture) -> rhi.Group n
         rhi.Bind.texture(6, depth),
         rhi.Bind.view(7, f.env_view),
         rhi.Bind.view(8, f.gi_view),
+        rhi.Bind.view(9, f.lamps.view()),
+        rhi.Bind.texture(10, cells),
+        rhi.Bind.texture(11, f.chain.ao),
     ])
 }
 fn Frame.resize(mut f: Frame, w: u32, h: u32) needs { rhi.Host } {
-    if f.w != 0 {
-        for t in [f.ms_color, f.ms_depth, f.scene_color, f.scene_depth] { rhi.destroy_texture(t) }
-        for g in [f.early, f.late, f.depth_group, f.tone_group] { rhi.destroy_group(g) }
-    }
+    if f.w != 0 { for t in [f.ms_color, f.ms_depth, f.scene_color, f.scene_depth] { rhi.destroy_texture(t) } }
     f.w = w
     f.h = h
-    f.ms_color = rhi.texture(rhi.TextureDesc { w, h, samples: SAMPLES, format: HDR, usage: rhi.TEX_RENDER })
+    f.ms_color = rhi.texture(rhi.TextureDesc { w, h, samples: SAMPLES, format: HDR, usage: rhi.TEX_RENDER | rhi.TEX_BIND })
     f.ms_depth = rhi.texture(rhi.TextureDesc { w, h, samples: SAMPLES, format: DEPTH, usage: rhi.TEX_RENDER | rhi.TEX_BIND })
-    f.scene_color = rhi.texture(rhi.TextureDesc { w, h, format: HDR, usage: rhi.TEX_RENDER | rhi.TEX_BIND | rhi.TEX_COPY_SRC | rhi.TEX_COPY_DST })
+    f.scene_color = rhi.texture(rhi.TextureDesc { w, h, mips: scene_mips(w, h), format: HDR, usage: rhi.TEX_RENDER | rhi.TEX_BIND | rhi.TEX_COPY_SRC | rhi.TEX_COPY_DST })
     f.scene_depth = rhi.texture(rhi.TextureDesc { w, h, format: rhi.Format.R32F, usage: rhi.TEX_RENDER | rhi.TEX_BIND | rhi.TEX_COPY_SRC })
-    f.early = f.group0(f.blank, f.blank_depth)
-    f.late = f.group0(f.scene_color, f.scene_depth)
-    f.depth_group = rhi.group(f.depth_layout, [rhi.Bind.texture(0, f.ms_depth)])
-    f.tone_group = rhi.group(f.tone_layout, [rhi.Bind.texture(1, f.scene_color), rhi.Bind.buffer(2, f.tone_uni)])
+    f.chain.resize(w, h, f.ms_color, f.ms_depth, f.scene_color, f.scene_depth)
+    f.regroup()
 }
-/// Uploads camera, sun, cascades and lights. Call before recording passes.
+/// GPU milliseconds of the passes `gfx` times, from a recent frame.
+pub fn gpu_ms() -> f32 needs { rhi.Host } {
+    let v: Vec<f32> = Vec.filled(32, 0.0f32)
+    let _ = rhi.Host.timings(mut v)
+    let sum: f32 = 0.0
+    for t in [TIMER_OPAQUE, TIMER_LATE, TIMER_TONE, TIMER_CLUSTERS, TIMER_AO, TIMER_RESOLVE, TIMER_BLOOM, TIMER_EXPOSURE, TIMER_FINAL, TIMER_SHADOW, TIMER_SHADOW + 1] { sum += v[t.to_u64() - 1] }
+    sum
+}
+/// Moves the render scale one step when the GPU is too slow or has time to spare, at most twice a second.
+fn Frame.pick_scale(mut f: Frame) needs { rhi.Host } {
+    let top = f.post.scale.clamp(0.4, 1.0)
+    if f.post.target_ms <= 0.0 || f.index == 0 {
+        f.scale = top
+        return
+    }
+    f.calm += 1
+    if f.scale > top { f.scale = top }
+    if f.calm < 30 { return }
+    let ms = gpu_ms()
+    let up = std.f32.min(f.scale + 0.1, top)
+    if ms > f.post.target_ms * 1.03 && f.scale > 0.45 {
+        f.scale = std.f32.max(f.scale - 0.1, 0.4)
+        f.calm = 0
+    } else if up > f.scale + 0.01 && ms * (up / f.scale) * (up / f.scale) < f.post.target_ms * 0.9 {
+        f.scale = up
+        f.calm = 0
+    }
+}
+/// Fits a cascade around its slice of the view, unless the last one still serves.
+fn Frame.fit_cascade(mut f: Frame, i: u64, near: f32, end: f32, fwd: math.Vec3, aspect: f32, sun: math.Vec3) {
+    let t = (f.camera.fov * 0.5).tan()
+    let half = end * t * (1.0 + aspect * aspect).sqrt()
+    // A sphere around the slice keeps the cascade size fixed as the camera turns; snapping to texels stops crawl.
+    let mid = std.f32.min((near + end) * 0.5 * (1.0 + t * t * (1.0 + aspect * aspect)), end)
+    let slack: f32 = if f.managed && i >= 2 { 1.12 } else { 1.04 }
+    let tight = (half * half + (end - mid) * (end - mid)).sqrt()
+    let radius = (tight * slack * 4.0).ceil() * 0.25
+    let up = if sun.y.abs() > 0.99 { math.Vec3.Z } else { math.Vec3.Y }
+    let basis = math.Mat4.look_to_rh(math.Vec3.ZERO, sun.neg(), up)
+    let c = basis.transform_point3(f.camera.eye.add(fwd.scale(mid)))
+    let old = f.cascades[i]
+    let every: u32 = if i == 2 { 2 } else { 4 }
+    if f.managed && i >= 2 && old.drawn != 0 {
+        let q = c.sub(old.centre)
+        let fits = q.truncate().length() < radius - tight && q.z.abs() < 20.0 && old.size == radius * 2.0 && old.sun.dot(sun) > 0.99995
+        if fits && (f.index + i.to_u32()) % every != 0 { return }
+    }
+    let texel = radius * 2.0 / SHADOW_SIZE.to_f32()
+    let (cx, cy) = ((c.x / texel).floor() * texel, (c.y / texel).floor() * texel)
+    let vp = math.Mat4.orthographic_rh_zo(cx - radius, cx + radius, cy - radius, cy + radius, -c.z - radius - CASTER_REACH, -c.z + radius).mul(basis)
+    f.cascades[i] = Cascade { vp, centre: c, sun, size: radius * 2.0, depth: radius * 2.0 + CASTER_REACH, drawn: f.index + 1 }
+    f.casts[i] = Cast { vp, eye: f.camera.eye, least: texel * 0.75 }
+    f.due.push(i.to_u32())
+}
+/// Chooses the lamps that cast shadows and the lamp views to draw now. Returns the shadowed slots.
+fn Frame.plan_lamps(mut f: Frame, lights: [Light], n: u64, fwd: math.Vec3) -> Vec<u64> {
+    let ready: Vec<u64> = []
+    if !f.managed { return ready }
+    pick_slots(mut f.slots, lights, n, f.camera.eye, fwd)
+    let now = f.index + 1
+    let left = LAMP_BUDGET
+    // New and moving lamps first, all of them; then the ones drawn longest ago while the budget lasts.
+    for i in 0..f.slots.len() { if f.slots[i].used && f.slots[i].drawn == 0 { f.draw_slot(i, now) } }
+    while left > 0 {
+        let oldest = now
+        let at: u64 = 0
+        for i in 0..f.slots.len() {
+            if f.slots[i].used && f.slots[i].drawn < oldest && slot_views(i) <= left {
+                oldest = f.slots[i].drawn
+                at = i
+            }
+        }
+        if oldest == now { break }
+        f.draw_slot(at, now)
+        left -= slot_views(at)
+    }
+    for i in 0..f.slots.len() { if f.slots[i].used { ready.push(i) } }
+    ready
+}
+fn Frame.draw_slot(mut f: Frame, i: u64, now: u32) {
+    f.slots[i].drawn = now
+    let l = f.slots[i].light
+    for v in 0..slot_views(i) {
+        let k = CASCADES + slot_layer(i) + v
+        f.casts[k.to_u64()] = Cast { vp: lamp_view(l, v), eye: l.pos, least: 0.004 }
+        f.due.push(k)
+    }
+}
+/// Uploads camera, sun, cascades and lights, updates the sky capture and light clusters. Call before recording passes.
 pub fn Frame.begin(mut f: Frame, w: u32, h: u32, time: f64, camera: Camera, env: Environment, lights: [Light]) needs { rhi.Host } {
-    if w != f.w || h != f.h { f.resize(w, h) }
+    f.pick_scale()
+    f.chain.prepare(f.post)
+    f.out_w = std.num.max(w, 1)
+    f.out_h = std.num.max(h, 1)
+    let rw = std.num.max((f.out_w.to_f32() * f.scale).round().to_u32(), 1)
+    let rh = std.num.max((f.out_h.to_f32() * f.scale).round().to_u32(), 1)
+    if rw != f.w || rh != f.h { f.resize(rw, rh) }
     f.camera = camera
     f.env = env
-    let aspect = w.to_f32() / h.to_f32()
+    let aspect = f.out_w.to_f32() / f.out_h.to_f32()
     let view = math.Mat4.look_at_rh(camera.eye, camera.target, camera.up)
     let proj = math.Mat4.perspective_infinite_reverse_rh(camera.fov, aspect, camera.near)
     let vp = proj.mul(view)
-    let sun = env.sun_dir.normalize_or_zero()
-    let u: Vec<f32> = Vec.with_capacity(256)
-    push_mat(mut u, vp)
-    push_mat(mut u, vp.try_inverse() ?? math.Mat4.IDENTITY)
-    push_mat(mut u, view)
-    push_mat(mut u, proj)
-    push_mat(mut u, if f.index == 0 { vp } else { f.prev })
-    let far: Vec<f32> = []
-    let casts: Vec<f32> = Vec.filled(64 * CASCADES.to_u64(), 0.0f32)
+    let inv = vp.try_inverse() ?? math.Mat4.IDENTITY
+    let prev = if f.index == 0 { vp } else { f.prev }
+    let sun = if env.sun_dir.length_sq() > 0.0 { env.sun_dir.normalize_or_zero() } else { math.Vec3.Y }
     let fwd = camera.target.sub(camera.eye).normalize_or_zero()
+    let n = std.num.min(lights.len(), MAX_LIGHTS)
+    f.due.clear()
+    let far: Vec<f32> = []
     let near: f32 = 0.0
     for i in 0..CASCADES.to_u64() {
         let k = (i + 1).to_f32() / CASCADES.to_f32()
         let end = env.shadow_distance * (0.12 * k + 0.88 * k * k * k)
-        // A sphere around the slice keeps the cascade size fixed as the camera turns; snapping to texels stops crawl.
-        let t = (camera.fov * 0.5).tan()
-        let half = end * t * (1.0 + aspect * aspect).sqrt()
-        let mid = (near + end) * 0.5
-        let radius = (half * half + (end - mid) * (end - mid)).sqrt().ceil()
-        let centre = camera.eye.add(fwd.scale(mid))
-        let up = if sun.y.abs() > 0.99 { math.Vec3.Z } else { math.Vec3.Y }
-        let basis = math.Mat4.look_to_rh(math.Vec3.ZERO, sun.neg(), up)
-        let texel = radius * 2.0 / SHADOW_SIZE.to_f32()
-        let c = basis.transform_point3(centre)
-        let (cx, cy) = ((c.x / texel).floor() * texel, (c.y / texel).floor() * texel)
-        let cv = math.Mat4.orthographic_rh_zo(cx - radius, cx + radius, cy - radius, cy + radius, -c.z - radius - 300.0, -c.z + radius).mul(basis)
-        push_mat(mut u, cv)
-        let m: Vec<f32> = []
-        push_mat(mut m, cv)
-        push4(mut m, env.wind, env.gust)
-        push4(mut m, camera.eye, time.to_f32())
-        for j in 0..m.len() { casts[i * 64 + j] = m[j] }
+        f.fit_cascade(i, near, end, fwd, aspect, sun)
         far.push(end)
         near = end
     }
+    let lit = f.plan_lamps(lights, n, fwd)
+    let u: Vec<f32> = Vec.with_capacity(256)
+    for m in [vp, inv, view, proj, prev] { push_mat(mut u, m) }
+    for c in f.cascades { push_mat(mut u, c.vp) }
     for v in far { u.push(v) }
     push4(mut u, camera.eye, time.to_f32())
-    push4(mut u, sun, if sun.y > -0.05 { 1.0 } else { 0.0 })
+    push4(mut u, sun, std.f32.smoothstep(-0.07, 0.0, sun.y))
     push4(mut u, env.sun_color, 0.0)
     push4(mut u, env.zenith, 0.0)
     push4(mut u, env.horizon, 0.0)
     push4(mut u, env.ground, 0.0)
-    for v in [env.fog_density, env.fog_falloff, env.fog_base, env.fog_max, env.wind.x, env.gust, env.wind.z, 1.0, w.to_f32(), h.to_f32(), 1.0 / w.to_f32(), 1.0 / h.to_f32()] { u.push(v) }
+    let scale = 23.0 / (CLUSTER_FAR / CLUSTER_NEAR).log2()
+    for v in [env.fog_density, env.fog_falloff, env.fog_base, env.fog_max, env.wind.x, env.gust, env.wind.z, 1.0, rw.to_f32(), rh.to_f32(), 1.0 / rw.to_f32(), 1.0 / rh.to_f32()] { u.push(v) }
+    for v in [n.to_u32(), f.index, lit.len().to_u32(), 0u32] { u.push(std.f32.from_bits(v)) }
+    for v in [env.wetness.clamp(0.0, 1.0), (env.sun_width * 0.01745329).tan(), if f.index == 0 { 0.0 } else { f.post.ao.clamp(0.0, 1.0) }, 0.0, scale, 1.0 - scale * CLUSTER_NEAR.log2(), 0.0, 0.0] { u.push(v) }
+    for c in f.cascades { u.push(c.size) }
+    for c in f.cascades { u.push(c.depth) }
     rhi.write_f32(f.uni, 0, u)
-    let n = std.num.min(lights.len(), MAX_LIGHTS)
-    rhi.write_u32(f.uni, u.len() * 4, [n.to_u32(), f.index, 0, 0])
-    rhi.write_f32(f.cast, 0, casts)
-    let l: Vec<f32> = Vec.with_capacity(n * 12)
-    for i in 0..n {
-        let g = lights[i]
-        push4(mut l, g.pos, g.range)
-        push4(mut l, g.color, if g.spot { 1.0 } else { 0.0 })
-        push4(mut l, g.dir.normalize_or_zero(), g.angle.cos())
+    f.send_lights(lights, n, lit)
+    let casts: Vec<f32> = Vec.filled(64 * SHADOW_VIEWS.to_u64(), 0.0f32)
+    for i in 0..f.casts.len() {
+        let m: Vec<f32> = Vec.with_capacity(24)
+        push_mat(mut m, f.casts[i].vp)
+        push4(mut m, env.wind, env.gust)
+        push4(mut m, camera.eye, time.to_f32())
+        for j in 0..m.len() { casts[i * 64 + j] = m[j] }
     }
-    if n > 0 { rhi.write_f32(f.lights, 0, l) }
-    rhi.write_f32(f.tone_uni, 0, [env.exposure, 0.0, 0.0, 0.0])
+    rhi.write_f32(f.cast, 0, casts)
+    f.send_look(proj, prev.mul(inv), (time - f.time).clamp(0.0, 0.25).to_f32())
+    f.time = time
+    let c = rhi.Cmd.new()
+    let key: Vec<f32> = [f.sky_turn]
+    for v in [env.zenith, env.horizon, env.ground, env.sun_color, sun] { push4(mut key, v, 0.0) }
+    f.sky.update(mut c, f.build, key, f.uni, SH_AT)
+    c.compute(TIMER_CLUSTERS)
+    c.pipeline(f.cluster)
+    c.group(0, f.build)
+    c.group(1, f.cluster_group)
+    c.dispatch(2, 2, CLUSTER_H / 18)
+    c.end()
+    let _ = c.submit()
     f.view_proj = vp
     f.prev = vp
     f.index += 1
 }
-/// Starts a depth-only shadow pass for one cascade. Shadow depth is standard (near 0, `Less`).
-pub fn Frame.begin_shadow(f: Frame, mut c: rhi.Cmd, cascade: u32) {
-    c.render([], .Some(rhi.Depth { view: f.shadow_views[cascade.to_u64()], clear: .Some(1.0f32) }), 0)
-    c.group_at(0, f.cast_group, cascade * 256)
+/// Shadowed lights go first, in slot order, so a shader finds a light's shadow by its index.
+fn Frame.send_lights(f: Frame, lights: [Light], n: u64, lit: [u64]) needs { rhi.Host } {
+    let l: Vec<f32> = Vec.with_capacity(n * 12)
+    let first: Vec<bool> = Vec.filled(n, false)
+    let info: Vec<f32> = []
+    for i in lit {
+        let s = f.slots[i]
+        first[s.index] = true
+        push_light(mut l, lights[s.index])
+        for v in [slot_layer(i).to_f32(), 2.0 * (lamp_fov(s.light) * 0.5).tan() / LAMP_SIZE.to_f32(), 0.0, 0.0] { info.push(v) }
+    }
+    for i in 0..n { if !first[i] { push_light(mut l, lights[i]) } }
+    if n > 0 { rhi.write_f32(f.lights, 0, l) }
+    if lit.len() == 0 { return }
+    for _ in info.len()..64 { info.push(0.0) }
+    for i in CASCADES.to_u64()..SHADOW_VIEWS.to_u64() { push_mat(mut info, f.casts[i].vp) }
+    rhi.write_f32(f.uni, LAMPS_AT, info)
+}
+fn push_light(mut l: Vec<f32>, g: Light) {
+    push4(mut l, g.pos, std.f32.max(g.range, 0.01))
+    push4(mut l, g.color, if g.spot { 1.0 } else { 0.0 })
+    push4(mut l, g.dir.normalize_or_zero(), g.angle.cos())
+}
+fn Frame.send_look(f: Frame, proj: math.Mat4, back: math.Mat4, dt: f32) needs { rhi.Host } {
+    let p = f.post
+    let (w, h) = (f.w.to_f32(), f.h.to_f32())
+    let (t, g) = (p.temperature * 0.22, p.tint * 0.15)
+    let u: Vec<f32> = [w, h, 1.0 / w, 1.0 / h, f.out_w.to_f32(), f.out_h.to_f32(), (f.index % 64).to_f32() * 5.588238, p.motion_blur, p.auto_exposure, p.min_ev, p.max_ev, dt, p.highlights, p.shadows, p.adapt_bright, p.adapt_dark, p.bloom, p.bloom_spread, p.vignette, p.grain]
+    push4(mut u, math.Vec3.new((t + g * 0.5).exp2(), (-g).exp2(), (g * 0.5 - t).exp2()), p.saturation)
+    push4(mut u, p.lift, p.contrast)
+    push4(mut u, p.gamma, p.sharpen.clamp(0.0, 1.0))
+    push4(mut u, p.gain, 0.0)
+    for v in [p.aperture, std.f32.max(p.focus, 0.05), 1.0 / proj.x_axis.x, 1.0 / proj.y_axis.y, p.ao_radius, f.env.exposure, if f.index == 0 { 1.0 } else { 0.0 }, f.camera.near] { u.push(v) }
+    push_mat(mut u, back)
+    rhi.write_f32(f.chain.uni, 0, u)
+}
+/// The shadow views to draw this frame: sun cascades, some of them only now and then, and views of the lamps that
+/// matter most. Pass each to `begin_shadow` and draw every caster. Lamp shadows start one frame after the first call.
+pub fn Frame.shadows(mut f: Frame) -> Vec<u32> {
+    f.managed = true
+    f.due.clone()
+}
+/// Starts a depth-only shadow pass for one cascade or lamp view. Shadow depth is standard (near 0, `Less`).
+pub fn Frame.begin_shadow(f: Frame, mut c: rhi.Cmd, view: u32) {
+    let i = view.to_u64()
+    c.render([], .Some(rhi.Depth { view: f.shadow_views[i], clear: .Some(1.0f32) }), if view < 2 { TIMER_SHADOW + view } else { 0 })
+    c.group_at(0, f.cast_group, view * 256)
+    record_view(mut c, f.casts[i].vp, f.casts[i].eye, f.casts[i].least, view < CASCADES)
 }
 /// Starts the opaque pass with the sky already drawn and group 0 bound.
 pub fn Frame.begin_opaque(f: Frame, mut c: rhi.Cmd) {
-    c.render([rhi.Color { view: f.ms_color.view(), resolve: f.scene_color.view(), clear: .Some((0.0f32, 0.0f32, 0.0f32, 1.0f32)) }], .Some(rhi.Depth { view: f.ms_depth.view(), clear: .Some(0.0f32) }), 1)
-    c.pipeline(f.sky)
+    c.render([rhi.Color { view: f.ms_color.view(), resolve: f.chain.haze[0], clear: .Some((0.0f32, 0.0f32, 0.0f32, 1.0f32)) }], .Some(rhi.Depth { view: f.ms_depth.view(), clear: .Some(0.0f32) }), TIMER_OPAQUE)
+    c.pipeline(f.sky.draw)
     c.group(0, f.early)
+    c.group(1, f.sky.own())
     c.draw(3, 1)
+    f.watch(mut c)
 }
+fn Frame.watch(f: Frame, mut c: rhi.Cmd) { record_view(mut c, f.view_proj, f.camera.eye, (f.camera.fov * 0.5).tan() / f.h.to_f32(), false) }
 /// Starts the pass for water, glass and particles. `bones_scene_color` and `bones_scene_depth` hold the opaque
 /// scene. Depth is still tested; do not write it. Draws go to the single-sample `scene_color`'s multisampled twin.
 pub fn Frame.begin_late(f: Frame, mut c: rhi.Cmd) {
-    c.render([rhi.Color { view: f.scene_depth.view(), clear: .Some((0.0f32, 0.0f32, 0.0f32, 1.0f32)) }], .None, 0)
-    c.pipeline(f.depth_copy)
-    c.group(0, f.depth_group)
-    c.draw(3, 1)
-    c.end()
-    c.render([rhi.Color { view: f.ms_color.view() }], .Some(rhi.Depth { view: f.ms_depth.view() }), 2)
+    f.chain.before_late(mut c, f.scene_depth)
+    c.render([rhi.Color { view: f.ms_color.view() }], .Some(rhi.Depth { view: f.ms_depth.view() }), TIMER_LATE)
     c.group(0, f.late)
+    f.watch(mut c)
 }
-/// Resolves the late pass, then tone maps to the screen.
-pub fn Frame.finish(f: Frame, mut c: rhi.Cmd) {
-    c.render([rhi.Color { view: f.ms_color.view(), resolve: f.scene_color.view() }], .None, 0)
-    c.end()
-    c.render([rhi.Color { view: rhi.SCREEN_VIEW, clear: .Some((0.0f32, 0.0f32, 0.0f32, 1.0f32)) }], .None, 3)
-    c.pipeline(f.tone)
-    c.group(0, f.tone_group)
-    c.draw(3, 1)
-    c.end()
-}
+/// Resolves the scene, then runs the post passes set in `post`, up to the screen.
+pub fn Frame.finish(f: Frame, mut c: rhi.Cmd) { f.chain.finish(mut c, f.post) }
 /// Group 0 for compute work that wants the frame data. Set it yourself inside a compute pass.
 pub fn Frame.group(f: Frame, late: bool) -> rhi.Group { if late { f.late } else { f.early } }
