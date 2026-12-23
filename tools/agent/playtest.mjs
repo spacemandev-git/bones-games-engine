@@ -71,7 +71,7 @@ class Pilot {
   }
   /// Walks to `goal`'s marker and does what may be needed there. Resolves to { done } or { why }.
   async seek(goal, find, limit) {
-    const { w, m } = this; let cell = Math.min(4, Math.max(0.5, m.speed * 15)), tries = 0
+    const { m } = this; this.least = this.rest(goal); this.useful = null; this.vain = this.lost = 0; let cell = Math.min(4, Math.max(0.5, m.speed * 15)), tries = 0
     while (tries < 3) { const r = await this.leg(goal, find, limit, cell); if (r.done || r.stop) return r; this.why = r.why; tries++; cell *= tries === 1 ? 0.6 : 1.4 }
     return { why: this.why }
   }
@@ -82,6 +82,8 @@ class Pilot {
       await run().guide(goal); const s = run().state, p = s.player, target = find(s)
       if (run().met.has(goal)) return { done: true }
       if (run().t - (run().kept ?? 0) > 240) await run().keep()
+      // More is left than before: the fight was lost. Once more from some seconds earlier, a little later each time.
+      const left = this.rest(goal); if (left !== null && left > this.least && ++this.lost < 9) { await this.back(run().t - 180 * this.lost); await run().step(12 * this.lost); this.least = this.rest(goal); this.vain = 0; trail = []; bumps = []; continue }
       // Sent back to a start or a checkpoint: something here is deadly.
       const was = trail.at(-1); if (was && p && Math.hypot(p[0] - was.p[0], p[1] - was.p[1], p[2] - was.p[2]) > Math.max(3, this.m.speed * (run().t - was.t) * 5) && ++this.w.falls < 40) { if (await this.leap(trail, find)) { trail = []; bumps = []; continue } const again = await this.retreat(trail); deadly.add(key(...again)); trail = []; bumps = []; continue }
       const bad = hazard(this.w, s); if (bad) { if (bad.kind === 'fell out of the world' && await this.leap(trail, find)) { trail = []; bumps = []; continue } const again = await this.recover(bad, trail, cell); if (!again) return { stop: true, why: bad.text }; deadly.add(key(...again)); trail = []; bumps = []; continue }
@@ -89,7 +91,7 @@ class Pilot {
       if (run().t - t0 > limit) return { why: `not there after ${secs(limit)} of trying` }
       if (JSON.stringify(s.goals) !== seenGoals) { seenGoals = JSON.stringify(s.goals); blocked.clear(); cleared = 0 }
       const d = flat(p, target); near = Math.min(near, d); if (d < this.w.closest.d) this.w.closest = { d, history: run().history, p, state: s }
-      if (d < cell * 0.45 || d < cell * 1.6 && bumps.length && bumps.at(-1).t === run().t) { if (await this.act(goal)) return { done: true }; if (hazard(this.w, run().state)) continue; const still = flat(run().state.player, target) < cell * 2; if (still) return { why: `at the marker (${d.toFixed(1)} m away) nothing the player can press completes it` } }
+      if (d < cell * 0.45 || d < cell * 1.6 && bumps.length && bumps.at(-1).t === run().t) { if (await this.act(goal)) return { done: true }; if (hazard(this.w, run().state)) continue; if (this.fight(goal)) continue; const still = flat(run().state.player, target) < cell * 2; if (still) return { why: `at the marker (${d.toFixed(1)} m away) nothing the player can press completes it` } }
       // The game's own way first, unless it has just led into something.
       const way = run().t >= off && s.way?.length > 1 ? s.way.slice(1).find((c, i, l) => i === l.length - 1 || Math.hypot(c[0] - p[0], c[2] - p[2]) > Math.max(0.5, this.m.speed * 5)) : null
       const path = way ? [] : route(p, target, cell, key, blocked, deadly, this.w.bounds)
@@ -106,9 +108,15 @@ class Pilot {
       if (last.length === 5 && last.every(b => flat(b.p, last[0].p) < cell * 0.25)) { const h = run().history; await run().keep(); run().close(); const kind = await jammed(this.w, h, this.m); this.run = await Run.open(this.w, h); if (kind) { this.w.report(kind.kind, kind.text, kind.history, kind.hint, kind.state); if (kind.kind === 'soft lock' || ++this.w.jams > 3) return { stop: true, why: kind.text }; const again = await this.back(kind.history.t - 60); this.deadly.add(JSON.stringify([last[0].p[0], last[0].p[2]])); deadly.add(key(last[0].p[0], last[0].p[2])); deadly.delete(key(again[0], again[2])); trail = [] } bumps = [] }
     }
   }
-  /// Tries every control that is not for walking, then waits a little.
+  /// What the game says is left of a goal, when it says so.
+  rest(goal) { return this.run.state.values[goal + ' distance'] ?? null }
+  /// Some goals take many blows: go on as long as what is left of one falls now and then.
+  fight(goal) { const now = this.rest(goal); if (now === null) return false; if (now < this.least) { this.least = now; this.vain = 0 } return ++this.vain < 12 }
+  /// Tries every control that is not for walking, first the one that helped before, then waits a little.
   async act(goal) {
-    const others = this.m.controls.filter(c => !this.m.movers.includes(c)); for (const c of others) { await this.run.step(6, [c.key]); await this.run.step(12); if (this.run.met.has(goal) || hazard(this.w, this.run.state)) return this.run.met.has(goal) }
+    const others = this.m.controls.filter(c => !this.m.movers.includes(c)); if (this.useful) others.splice(0, others.length, this.useful, this.useful)
+    for (const c of others) { const was = this.rest(goal); await this.run.step(6, [c.key]); await this.run.step(12); if (this.run.met.has(goal) || hazard(this.w, this.run.state)) return this.run.met.has(goal); if (was !== null && this.rest(goal) < was) this.useful = c }
+    if (this.useful) return false
     for (let i = 0; i < 10; i++) { await this.run.step(12); if (this.run.met.has(goal)) return true } return false
   }
   /// Reports a hazard, then takes the run back to before it and remembers the place.
