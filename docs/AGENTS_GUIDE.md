@@ -20,6 +20,7 @@ bones sheet sheep_run --orbit 6              or --times 0.5,1,2,4: motion and sh
 bones playtest sheep_run                     plays to the goals, reports bugs with picture and replay
 bones profile sheep_run --save               worst offender; later runs compare with the saved one
 bones screenshot sheep_run --web             the browser build must look the same: bones compare A.png B.png
+bones graft new my_first start_top           a graft: a mod for a finished game (docs/GRAFTS.md)
 bones preflight sheep_run                    everything at once before others play it: code, scenes, assets, sounds, both builds, every screen at five sizes, weight
 ```
 Look at every picture critically: a picture that merely renders is not finished. Fix one thing, repeat.
@@ -57,10 +58,9 @@ g.agent.bounds(lo, hi)                                 outside is "fell out of t
 g.agent.probe("speed", v); g.agent.tune("jump speed", mut g.jump, 0.0, 20.0)
 if g.agent.command("restart") { … }
 g.agent.cue("jump"); g.agent.audio(mix)                finds silent sounds
-let cam = g.camera()                                   anything eased with app.dt comes before the next line, or it lags in tools
+let cam = g.agent.view(g.camera())                     lets tools move the camera; before the next line, or it lags in tools
 if !g.agent.drawing() { return g.app.end() }           before drawing: the tester then runs a minute in milliseconds
 g.agent.loading(mut g.app)                                 after Agent.open and on every loading-screen frame: tools wait for the world
-g.frame.begin(…, g.agent.view(cam), …)                 lets tools move the camera
 g.agent.zone_start("ai") … g.agent.zone_end(); g.agent.count(c)      what the profiler shows
 ```
 - **`yaw` is the direction in which "forward" walks**, 0 along -Z, positive to the left. When the keys follow a camera that turns freely, that is the camera's yaw, not the way the figure faces.

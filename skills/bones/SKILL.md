@@ -108,6 +108,7 @@ game when yours needs more than the starter.
 | A level as text | `scene` |
 | Files: models, pictures, packs | `asset`, `gltf` |
 | Two or more players | `net` |
+| Let players add mods, here called grafts, or write one: `tools/bones graft new NAME GAME`, `tools/bones guide grafts` | `graft`, `nerve` |
 | Experimental, native only: shadows and reflections traced by the graphics card | `rays` |
 
 [references/packages.md](references/packages.md) has the dependency line and the smallest working code for each. The package's `engine/NAME/README.md` has its numbers and limits, and `games/NAME_demo` a
@@ -152,7 +153,7 @@ do heavy generation once at start, or bake it. Details and hosting: [references/
 ## 8. What the engine cannot do
 
 Say this to the user early instead of working around it in silence:
-- Games run on macOS on Apple silicon, on Linux with NVIDIA cards (Vulkan, tried without a window so far) and in Chromium. Windows has no build yet. No consoles, no phone apps; phone browsers are untested.
+- Games run on macOS on Apple silicon, on Linux with NVIDIA cards (Vulkan, tried without a window so far) and in Chromium. Games for Windows are built on Linux and were tried on one PC (`docs/WINDOWS.md`). No consoles, no phone apps; phone browsers are untested.
 - Voices are babble: actors speak a text with its melody and moving lips, but no clear words. No lip-sync from recordings. No visual editor.
 - Hardware ray tracing is experimental and native only, and needs a graphics library that you build yourself (`docs/RAY_TRACING.md`). No browser has it.
 - `net` needs a relay you run yourself for play across the internet. There are no accounts, matchmaking or stores.

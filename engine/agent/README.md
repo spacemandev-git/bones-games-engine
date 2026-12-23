@@ -20,7 +20,7 @@ Native: a Unix socket, mode 0600 in a 0700 folder, from `BONES_LINK`; the first 
 Web: `tools/agent/web-host.mjs` holds the page and offers the same socket; the page itself opens no port. No variables, no link: nothing listens.
 Requests are lines, `ID VERB arguments`; replies are one JSON line each, in order, so they can be sent without waiting.
 Verbs: `state`, `step N none|last|all [kind:code:x:y …]`, `input`, `pause`, `resume`, `speed`, `set VALUE NAME`, `call NAME`, `camera`, `shot FILE`, `profile start|stop`, `quit`.
-A headless game that is paused sleeps on the socket and ends after 15 minutes without a request.
+A headless game that is paused sleeps on the socket and ends after 15 minutes without a request. `BONES_LINK_ONCE=1` is for a program that holds its games for itself: a game ends at once when that program goes, also by a crash.
 
 ## What an outside player is told, and what it answers
 One line of JSON each time it is its turn, one line back. `tools/bones players` and the bench speak the same lines (format 1).

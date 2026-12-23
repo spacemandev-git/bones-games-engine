@@ -10,6 +10,8 @@ pub fn Kind.parse(t: str) -> Option<Kind> {
 const KINDS: [Kind; 6] = [Kind.Random, Kind.Explore, Kind.Goals, Kind.Mix, Kind.File, Kind.Yours]
 pub fn Kind.name(k: Kind) -> str { match k { .Random => "random", .Explore => "explore", .Goals => "goals", .Mix => "mix", .File => "file", .Yours => "yours" } }
 
+/// Which way keys lead.
+@derive(Copy) struct Way { right: f64 = 0.0, ahead: f64 = 0.0 }
 /// One player for one episode. It sees what the game tells about itself, and every choice comes from its dice.
 pub struct Player {
     kind: Kind
@@ -46,6 +48,16 @@ pub struct Player {
     done: Vec<(str, Spot)> = []
     /// At a goal: since when it tries its hands.
     trying: Option<u64> = Option.None
+    /// How near it has come to the goal and when; the place beside it from which it tries once more, and until when it goes there.
+    nearest: f64 = 1000000000.0
+    nearer_at: u64 = 0
+    beside: Option<Spot> = Option.None
+    beside_until: u64 = 0
+    /// The goal moves by itself, so it may bite: hands reach it from where it stands.
+    alive: bool = false
+    /// The way its keys led last, to the right and ahead, and since when.
+    went: Way = Way {}
+    went_at: u64 = 0
     leg: u64 = 0
     legs: Vec<Spot> = []
     /// A marker the game shall say the way to; the caller asks and clears it.
@@ -222,6 +234,8 @@ fn Player.walk(mut p: Player, mut w: Wish, s: State, here: Spot, to: Spot, tick:
     }
     let (x, y) = local(to.x - here.x, to.z - here.z, p.model.yaw(s))
     let far = std.num.max(size(x, y), 0.001)
+    // Another step would lead past it.
+    if far < p.model.speed * p.every.to_f64() * 0.75 { return }
     let best: f64 = 0.5
     let keys: Vec<u64> = []
     let l = p.model.controls
@@ -238,10 +252,27 @@ fn Player.walk(mut p: Player, mut w: Wish, s: State, here: Spot, to: Spot, tick:
     } } } }
     // Nothing leads there, as in games seen from the side: whatever leads nearest.
     if keys.is_empty() { for c in l { if c.role == .Move && usable(c) && (c.right * x + c.ahead * y) / std.num.max(size(c.right, c.ahead), 0.001) > 0.15 * far { keys = [c.key] } } }
+    if !p.turns(keys, tick) { return }
     // A run now and then.
     if tick >= p.run_until + 120 && p.dice.chance(0.01 * p.every.to_f64()) { p.run_until = tick + p.dice.span(100.0).to_u64() }
     if tick < p.run_until { for c in l { if c.role == .Hold && usable(c) { let n = std.text.ascii_lower_str(c.name); if n.contains("run") || n.contains("sprint") { keys.push(c.key) } } } }
     for k in keys { w.keys.push(k) }
+}
+/// Whether these keys may be pressed now. Nobody swaps a key for the opposite one many times a second: who has just turned lets go first.
+fn Player.turns(mut p: Player, keys: [u64], tick: u64) -> bool {
+    let (r, a): (f64, f64) = (0.0, 0.0)
+    for c in p.model.controls { if keys.any({ k => k == c.key }) {
+        r += c.right
+        a += c.ahead
+    } }
+    let v = size(r, a) * size(p.went.right, p.went.ahead)
+    let alike = if v > 0.0 { (r * p.went.right + a * p.went.ahead) / v } else { 0.0 }
+    if alike < -0.5 && tick < p.went_at + 20 { return false }
+    if alike < 0.5 {
+        p.went = Way { right: r, ahead: a }
+        p.went_at = tick
+    }
+    true
 }
 /// The key for a purpose that is best at it.
 fn Player.best(p: Player, role: Role, worth: |Control| -> f64) -> Option<u64> {
@@ -347,6 +378,10 @@ fn Player.drop_target(mut p: Player) {
     p.goal = ""
     p.asks = "-"
     p.trying = .None
+    p.nearest = 1000000000.0
+    p.beside = .None
+    p.beside_until = 0
+    p.alive = false
     p.finder.bumps = 0
     p.finder.path.clear()
 }
@@ -495,6 +530,9 @@ fn Player.wanted(mut p: Player, s: State, here: Spot, world: Atlas) -> Option<(s
     best
 }
 const TRY: u64 = 24
+/// So near a goal it goes straight on, metres.
+const HANDS: f64 = 1.7
+fn Player.unmet(p: Player, s: State, name: str) -> bool { s.goals.any({ g => !g.1 && g.0 == name }) }
 fn Player.goals(mut p: Player, s: State, world: Atlas, own: Atlas, tick: u64) -> Wish {
     let .Some(here) = s.player else { return p.random(world, tick) }
     if p.model.style == .Still && !p.model.points { return p.random(world, tick) }
@@ -516,12 +554,29 @@ fn Player.goals(mut p: Player, s: State, world: Atlas, own: Atlas, tick: u64) ->
         return w
     }
     let moved = if p.target is .Some(t) { t.flat(at) > p.finder.cell * 3.0 } else { false }
+    if p.target is .Some(t) { if t.flat(at) > 0.01 { p.alive = true } }
     p.target = .Some(at)
-    let reach = if p.model.style == .Steer { p.finder.cell * 1.2 } else { 1.7 }
+    let far = here.flat(at)
+    if far < p.nearest - 0.05 || moved {
+        p.nearest = far
+        p.nearer_at = tick
+    }
+    if s.goals.any({ g => g.1 && g.0 == p.goal }) && p.last is .Some(b) && b.goals.any({ g => !g.1 && g.0 == p.goal }) {
+        p.drop_target()
+        return w
+    }
     if p.trying is .Some(since) {
         // There. If being there was not enough, hands may do it: each key in turn.
         let l: Vec<u64> = [c.key for c in p.model.controls if usable(c) && (c.role == .Tap || c.role == .Hold || c.role == .Jump)]
         let i = (tick - since) / TRY
+        if i >= l.len() && !moved && !p.met(s) && !p.alive && p.beside_until == 0 && p.unmet(s, p.goal) {
+            // Not from here, then from another side.
+            let a = yaw_to(at, here) + if p.dice.chance(0.5) { 2.1 } else { -2.1 }
+            p.trying = .None
+            p.beside = .Some(Spot { x: at.x - std.f64.sin(a) * HANDS, y: at.y, z: at.z - std.f64.cos(a) * HANDS })
+            p.beside_until = tick + 120
+            return w
+        }
         if moved || i >= l.len() || p.met(s) || p.model.style == .Steer {
             p.drop_target()
             return w
@@ -529,8 +584,23 @@ fn Player.goals(mut p: Player, s: State, world: Atlas, own: Atlas, tick: u64) ->
         if (tick - since) % TRY < TRY / 2 { w.keys.push(l[i]) }
         return w
     }
-    if here.flat(at) < reach {
-        p.trying = .Some(tick)
+    if p.beside is .Some(q) {
+        if tick < p.beside_until && here.flat(q) > 0.4 {
+            p.walk(mut w, s, here, q, tick)
+            return w
+        }
+        p.beside = .None
+        p.nearest = far
+        p.nearer_at = tick
+    }
+    if p.model.style == .Steer {
+        if far < p.finder.cell * 1.2 {
+            p.trying = .Some(tick)
+            return w
+        }
+    } else if far < HANDS {
+        // Some goals want to be touched: on, until it is there or comes no nearer for a second.
+        if p.alive || far < std.num.max(0.25, p.model.speed * p.every.to_f64()) || tick > p.nearer_at + 60 { p.trying = .Some(tick) } else if p.model.side() { p.go(mut w, s, here, world, own, tick) } else { p.walk(mut w, s, here, at, tick) }
         return w
     }
     p.go(mut w, s, here, world, own, tick)

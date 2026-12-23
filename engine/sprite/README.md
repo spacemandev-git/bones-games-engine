@@ -23,6 +23,7 @@ paint.draw(mut b, sprite.Sky {}, mut cmd)
 
 - **World units** are art pixels, y down. A sprite's place is its feet. `layer`, then `order`, then the order of `put` decide who covers whom; for a view from above use `order: y` and `upright: true`.
 - **Pixel mode** (`Camera.pixel`, on by default) draws one pixel per art pixel, enlarges by a whole number and still scrolls smoothly. Off, sprites are smooth at any scale.
+- **Gliding** (`Camera.glide`, off by default) keeps the pixels as large and as sharp, but lets everything move by single pixels of the screen. Take it for far layers and for a camera that follows softly: without it they tremble by one art pixel against each other. Turned sprites then have finer edges than the grid of the art, and glows (`blob`) larger than 16 are smooth.
 - **Tiles**: `Square`, `Diamond`, `Hex`. `auto` picks among 16 pictures by joined edges or 47 by edges and corners (`blob_masks()` lists them in order). `center`, `cell_at`, `path` work on all three.
 - **Walker**: late and early jumps, short hops, one-way planks, moving platforms, corner slip, extra jumps. `landed`, `jumped`, `wall` are for effects.
 - **World**: balls and boxes with stacking, friction and bounce, against square tiles. `knock` is for sounds.
@@ -40,8 +41,11 @@ Movement, physics and paths use no clock and no random numbers: the same input g
 | village 1080p | 643 | 0.07 ms | 0.04 ms | 0.07 ms |
 | platformer + 20 000 | 20 152 | 0.67 ms | 0.30 ms | 0.03 ms |
 | the same at 4K | 20 152 | 0.87 ms | 0.32 ms | 0.03 ms |
+| platformer 1080p, gliding | 137 | 0.05 ms | 0.39 ms | 0.02 ms |
+| platformer 4K, gliding | 177 | 0.05 ms | 1.56 ms | 0.02 ms |
+| platformer + 20 000 at 4K, gliding | 20 137 | 0.57 ms | 12.3 ms | 0.02 ms |
 
-Enlarging to the screen adds 0.31 ms at 4K; the small bloom passes are not timed. All sprites are one draw. 200 stacked boxes take 1.5 ms a tick, a path across 116 x 32 cells 0.12 ms, a new `Field` for that map 7.6 ms. Timer slots 63 (lights) and 64 (sprites).
+Enlarging to the screen adds 0.31 ms at 4K without gliding; the small bloom passes are not timed. All sprites are one draw. 200 stacked boxes take 1.5 ms a tick, a path across 116 x 32 cells 0.12 ms, a new `Field` for that map 7.6 ms. Timer slots 63 (lights) and 64 (sprites).
 
 ## Limits
 
