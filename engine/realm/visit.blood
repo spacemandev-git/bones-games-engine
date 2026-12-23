@@ -53,14 +53,15 @@ pub struct Visit {
     again: u64 = 0
     clock: u64 = 0
     owed: f64 = 0.0
-    reported: u32 = 0
+    /// Number of the last input and tick of the last snapshot that the server was told of.
+    reported: (u32, u32)
     buffer: Vec<u8>
     pub bytes_in: u64 = 0
     pub bytes_out: u64 = 0
 }
 pub fn Visit.open(url: str, key: str, game: str, version: u32, hello: [u8]) -> Visit needs { rhi.Net } {
     let v = Visit {
-        client: net.Client.new(net.ClientDesc {}), url: url.clone(), key: key.clone(), game: game.clone(), version, hello: hello.to_vec()
+        client: net.Client.new(net.ClientDesc {}), url: url.clone(), key: key.clone(), game: game.clone(), version, hello: hello.to_vec(), reported: (0u32, 0u32)
         session: net.Session.dial(net.ServerKey.of([1u8; 32]), "", 0, [], [0u8; 32], 0), buffer: Vec.filled(65536, 0u8)
     }
     if net.ServerKey.parse(key) is .None { v.end("The server's key is not complete.") }
@@ -176,8 +177,13 @@ fn Visit.take_in(mut v: Visit, now: u64) needs { rhi.Net } {
     }
 }
 fn Visit.read_mail(mut v: Visit, now: u64) needs { rhi.Net } {
-    for m in move std.mem.take(mut v.session.mail) {
-        if m.call == net.CALL_SNAPSHOT { let _ = v.client.read(m.data) } else if m.call == CALL_GATE { v.gate_says(now, m.data) } else if v.uid != 0 { v.mail.push(move m) }
+    let mail = std.mem.take(mut v.session.mail)
+    // A packet brings what is unreliable first, so the first snapshot may come before the welcome.
+    for m in mail { if m.call == CALL_GATE && !m.data.is_empty() && m.data[0] == GATE_IN { v.gate_says(now, m.data) } }
+    for m in move mail {
+        if m.call == net.CALL_SNAPSHOT { let _ = v.client.read(m.data) } else if m.call == CALL_GATE {
+            if !m.data.is_empty() && m.data[0] != GATE_IN { v.gate_says(now, m.data) }
+        } else if v.uid != 0 { v.mail.push(move m) }
     }
 }
 fn Visit.gate_says(mut v: Visit, now: u64, data: [u8]) needs { rhi.Net } {
@@ -212,8 +218,9 @@ pub fn Visit.tell(mut v: Visit, call: u16, data: [u8], reliable: bool) -> bool {
 pub fn Visit.flush(mut v: Visit, now: u64) needs { rhi.Net } {
     if v.handle <= 0 { return }
     if !v.udp && rhi.Net.state(v.handle) != 1 { return }
-    if v.uid != 0 && v.client.sent() != v.reported {
-        v.reported = v.client.sent()
+    // Also without inputs: the server repeats what we do not confirm.
+    if v.uid != 0 && (v.client.sent() != v.reported.0 || v.client.tick != v.reported.1) {
+        v.reported = (v.client.sent(), v.client.tick)
         let _ = v.session.tell(net.CALL_INPUTS, v.client.report(), false)
     }
     let out: Vec<Vec<u8>> = []
