@@ -14,7 +14,8 @@ Always use `tools/blood`, not `blood`: it caps how many compilers run at once on
 | --- | --- |
 | Type check everything (1 s) | `tools/blood check` |
 | Lint | `tools/blood lint` (ignore lines from `.blood/pkgs`) |
-| Tests of one package | `tools/blood test engine/NAME` |
+| Before a commit: tests of what you changed and of what uses it, check, lint, side by side | `tools/test.sh --changed` (20 to 60 s); without `--changed` everything (3 min) |
+| Tests of some packages, or suites | `tools/test.sh geo net host`; `tools/blood test engine/NAME -k TEXT` for one test |
 | Broken input for every parser | `tools/blood test games/fuzz`; long runs: `node tools/fuzz.mjs NAME-PART COUNT` |
 | Native picture, no window | `tools/shot.sh GAME build/out.png [frames] [WxH]` |
 | Build for the browser | `tools/build-web.sh GAME` |
@@ -24,7 +25,7 @@ Always use `tools/blood`, not `blood`: it caps how many compilers run at once on
 | Long runs, bad treatment, sanitizers | `tools/soak.sh` (a minute), or `long`, `abuse`, `web`, `asan`, each with games to pick |
 | Version and changelog agree | `node tools/release.mjs check` |
 | Everything as one tool or MCP server | `tools/bones help` (see `docs/AGENTS_GUIDE.md`) |
-| Picture every demo | `tools/check-all.sh native` or `web` (with `BONES_GPU=low`) |
+| Picture every demo, several at once | `tools/check-all.sh native` or `web` (with `BONES_GPU=low`) |
 | The code in the guides still compiles | `node tools/test/docs.mjs` (half a minute); after a change to `games/starter`, `tools/bones new` or a guide |
 | Edit while it runs | `tools/dev.sh GAME` |
 | Play in a window | `build/GAME` after `tools/shot.sh` or `tools/blood build GAME.main -o build/GAME` |
@@ -55,7 +56,7 @@ Making a game rather than changing the engine? Follow the skill in `skills/bones
 - Models face -Z; glTF files face +Z.
 
 ## Done means
-1. `tools/blood check` and your tests pass; `lint` shows nothing new from your files.
+1. `tools/test.sh --changed` passes; `lint` shows nothing new from your files.
 2. The demo renders natively **and** in the browser with `"gpuErrors":0`.
 3. You opened both pictures, looked critically, and fixed what was ugly or wrong. Several rounds. A picture that merely renders is not finished.
 4. Measured: GPU time by timer slot, CPU time by `std.perf.now_ns` (always 0 in a browser: there use `rhi.Plat.now_ms()`). Goals at 1080p on an M4: 16 ms for a whole game, so each system must stay small. Numbers go in the README.
@@ -89,5 +90,5 @@ A new Blood compiler version is a `minor`, with a line under Changed. After merg
 - `%` of a negative `i32` is wrong natively on NVIDIA (`-1 % 6` gives 3): wrap with `let r = a - a / n * n; select(r, r + n, r < 0)`.
 - A shader's own global must not carry the name of a WGSL function (`step`, `mix`, `sign`): the prelude uses them.
 - The `image` library's JPEG encoder and `image.resample` do not compile for wasm. Keep them out of code a browser build reaches.
-- Two builds in one worktree at once cancel each other. Run them one after the other.
+- Two builds in one worktree at once cancel each other. Run them one after the other, or give each its own store: `BLOOD_DB=$PWD/.blood/NAME`.
 - zsh does not split `$VAR` into words, and macOS has no `timeout`.
