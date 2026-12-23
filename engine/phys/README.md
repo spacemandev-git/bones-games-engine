@@ -53,7 +53,7 @@ Heap of 5,000 by threads: 1: 29.5, 2: 18.7, 4: 12.7, 8: 10.0. A 100-ragdoll pile
 - Fast bodies are swept against fixed ones always, against moving ones only with `bullet`.
 - A tower of 20 one-metre boxes sinks about 7 mm per box. Rolling resistance belongs to a body, not to a pair.
 - Snapshots do not hold shapes: make the same shapes in the same order before `restore`. Nor do they hold `events` and `broken`, which are empty until the next `step`.
-- Shapes live until `drop_shape`, which gives back the memory of one that no body uses, or as long as their world. Balls, boxes, capsules and cylinders of one size are shared; every call to `hull`, `compound`, `mesh` or `heights` adds one, so reuse the id. `recompound` gives a compound other parts and adds none.
+- Shapes live until `drop_shape`, which gives back the memory of one that no body uses, or as long as their world. Balls, boxes, capsules and cylinders of one size are shared; every call to `hull`, `compound`, `mesh` or `heights` adds one, so reuse the id. `recompound` gives a compound other parts, `rehull` a hull other corners, and neither adds one.
   Debris in random sizes costs about 1 KB for each new size: round sizes, or make a few and use them again.
 - No soft bodies, cloth or fluids. Vehicles: push a ballasted body with the wrench `vehicle` returns (`games/rally`).
 

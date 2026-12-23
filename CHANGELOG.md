@@ -21,6 +21,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `ruin_demo`: a corner of a hamlet to shoot at, roll boulders into, blow up and build again.
 - Recipes “A house that breaks where I hit it” and “Any model of mine that breaks and falls like a building”.
 - `phys.World.recompound` gives a compound shape other parts in place, for walls that lose bricks and wrecks that lose panels.
+- `phys.World.rehull` gives a hull other corners in place, for chips and splinters.
 - `terrain.Recipe.describe` knows about 290 words instead of about a hundred: mesas, buttes, badlands, karst, sea stacks, atoll, archipelago, delta, meanders, waterfall, plateau, swamp, savanna, oasis, salt flat, tundra, seasons and trees.
 - Terrain steps `towers` (mesas, buttes, karst, sea stacks), `scarp` (a cliff across the map) and `atoll`; `river meander=` winds and runs out in the sea.
 - `pond=` in a terrain recipe is the smallest lake kept, in square metres. It changes the water, never the heights.
