@@ -44,13 +44,15 @@ impl realm.World for Town {
   second character: not 0, and one person's alone. Whoever comes in under an id that is in the world takes its place: `leave`, then `enter`, and the older connection is told so and ended.
 - **Who they are.** With `RealmDesc.accounts` (below) `who` has been checked. Without it `who.uid` is 0, and what the game's client sent along lies unread in
   `who.extra`: whoever sends a name is not thereby its owner, so keep nothing of value under it.
+- **Limits of your own.** `who.place` is one number for everybody who calls from the same address, until the server starts again; it does not tell the address. Guests come
+  back as somebody new, so count a guest's chat by `place`, not by `uid`.
 - **Talking to many.** `s.tell(uid, call, data, true)` arrives once and in order; without `true` it may get lost. Tell those near, never everybody: a thousand who talk to
   a thousand are a million words. Whoever's line fills up with reliable words is taken for too slow and has to leave. What must not be missed goes by `tell`, not by `put`: a number that changes twice between two snapshots is seen once.
 - **Shape.** `net.Shape` says how large numbers get, which are `rare` and which must be seen `soon`. It saves bytes, and shows actions with the next snapshot: [net](../net/README.md).
 - **Traits are pure.** A `World` reaches no files, clocks or sockets. Hand work for them to the program around it.
 - **Rules in a package of their own** (so that the client has them too) cannot implement `World` there without depending on `realm`, and Blood implements a trait only beside the trait
   or the type. Wrap them in the server's package: `pub struct Town { rules: town_rules.Town }`, and implement `World` for that.
-- `Realm.open` and `Realm.turn(mut world, mut store)` are `serve` without its loop, for tests and for games that host.
+- `Realm.open` and `Realm.turn(mut world, mut store)` are `serve` without its loop, for tests and for games that host; `Realm.accounts` and `Realm.logins` belong to it when there are accounts.
 
 ## A player
 ```blood
@@ -83,6 +85,7 @@ The key belongs in your game: with it, nobody else can pose as your server.
 The first start makes `realm-data/server.key` and prints its public part. **Keep a copy of that file:** with another key no game that is already out there gets in.
 Every 10 s the server writes a line about itself, on `SIGUSR1` one as JSON. `--stats` appends each second: `tick players late sent received | µs of each tick | µs summed: receive and open, World.tick, snapshots, seal and send`;
 late are ticks that began more than 5 ms after their time. `SIGTERM` closes the door, lets everybody leave the world, saves, says goodbye and ends with 0.
+When it speaks of UDP packets that the system did not take, players see stutters: give the system larger buffers for sockets.
 While the disk refuses, or is a minute behind, nobody new is let in; the others play on.
 
 A service for systemd, `/etc/systemd/system/plaza.service`:
