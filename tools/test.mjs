@@ -45,6 +45,7 @@ const suites = {
   net: { run: ['tools/test/net.sh'], of: ['engine/rhi', 'tools/test/net'], guess: 1 },
   relay: { run: ['sh', '-c', 'tools/blood build relay.main -o build/relay && exec node tools/test/relay.mjs'], of: ['relay', 'tools/test/relay.mjs'], guess: 11 },
   'world-data': { run: ['node', 'tools/test/world_data.mjs'], of: ['tools/record_check', 'docs/WORLD_DATA.md', 'docs/world_data.py', 'tools/test/world_data.mjs'], guess: 12 },
+  record: { run: ['node', 'tools/test/record.mjs'], of: [...played, 'episode', 'record', 'record_check', 'show_neon', 'tools/test/record.mjs'], guess: 20, card: true },
   // Hundreds of players and some villains against a world server, all in Blood.
   realm: { run: ['tools/test/realm.sh'], of: ['swarm', 'realm', 'ws', 'net', 'tools/test/realm.sh'], guess: 18 },
   // One world in five processes: players cross its borders, first in peace, then while one zone after the other is killed.

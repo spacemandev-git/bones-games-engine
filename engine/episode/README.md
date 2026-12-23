@@ -47,6 +47,12 @@ class Live:
         """`1:26:0:0` presses W (key 26), `2:26:0:0` lets it go, `4:0:5:0` moves the mouse 5 pixels to the right."""
         state, pictures = self.ask(f"act {self.every} {inputs}")
         return pictures, state["reward"], "done" in state, state
+
+    def close(self):
+        """Always call it: a game that waits for the next line does not end by itself, nor by `terminate`."""
+        self.link.close()
+        self.game.kill()
+        self.game.wait()
 ```
 The first step brings two pictures: that of the start and that after it. Run it in the folder of the engine, with a game built by `tools/blood build my_game.main --release -o build/my_game` and `BONES_ASSETS` set to its `assets` folder. **One process plays one episode**: for a reset start a new one, and have the next
 loading while the present one plays. `done` with `cut` true means that the camera or the player was put elsewhere: truncated, not terminated.
