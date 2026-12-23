@@ -49,6 +49,7 @@ c.rig.nodes(world, c.model)                                             // a mat
 | `spring` | `Spring` for tails, ears, hair, feelers; `ragdoll`, `drives`, `from_bodies` hand over to any physics |
 | `doll` | `Doll`: a powered ragdoll as data: stagger, fall, brace, lie, get up. Physics glue to copy into a game: `games/anim_demo/doll_phys.blood` |
 | `face` | `Face.of(mood)`, `blinking`, `speak(text, 14.0)` |
+| `talk` | `Talk`: the body of who speaks a line: a nod or two on the words that matter, weight from leg to leg, one hand after the other |
 | `shapes` | `Shapes` (weight tracks), `Fit`, `morph_mesh` (places and normals), `Character.with_shapes` (a generated face as morph targets) |
 | `crowd` | `Crowd.tick` with `par`: members beyond `near` metres refresh every 2nd, 4th, 8th tick and move evenly in between |
 
