@@ -8,50 +8,58 @@
 #include <SDL3/SDL_metal.h>
 #endif
 
-static SDL_Window *win; static int headless, opened; int bones_quit; static uint32_t W, H; static SDL_AudioStream *au; static SDL_Gamepad *pad[4]; static char title_[256];
+static SDL_Window *win; static int headless, opened; static SDL_AudioStream *au; static SDL_Gamepad *pad[4]; static char title_[256];
+// n: bytes, -1 while a thread reads, -2 when there is no such file, -3 when nobody wants it any more.
 static struct { uint8_t *p; int64_t n; int used; char path[2048]; } files[256];
+#define PUT(x, v) __atomic_store_n(&(x), v, __ATOMIC_RELEASE)
+#define GET(x) __atomic_load_n(&(x), __ATOMIC_ACQUIRE)
 
 int32_t bones_plat_open(const uint8_t *t, size_t tn, uint32_t w, uint32_t h, uint32_t flags) {
   if (opened) return 0; opened = 1; // a hot-reloaded game that starts over keeps its window and GPU
-  W = w; H = h; const char *hl = getenv("BONES_HEADLESS"); headless = (flags & 1) || (hl && *hl == '1');
-  const char *sz = getenv("BONES_SIZE"); if (sz) { unsigned a, b; if (sscanf(sz, "%ux%u", &a, &b) == 2) { W = a; H = b; } }
+  uint32_t W = w, H = h; const char *hl = getenv("BONES_HEADLESS"); headless = (flags & 1) || (hl && *hl == '1');
+  const char *sz = getenv("BONES_SIZE"); if (sz) { unsigned a, b; if (sscanf(sz, "%5ux%5u", &a, &b) == 2 && a && b) { W = a; H = b; } else fprintf(stderr, "[bones] BONES_SIZE should look like 1280x720, not %s\n", sz); }
   if (headless) { SDL_Init(SDL_INIT_EVENTS); return bones_gpu_start(bones_gpu_instance(), NULL, W, H); }
-  if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) { fprintf(stderr, "[bones] SDL: %s\n", SDL_GetError()); return -10; }
+  SDL_InitSubSystem(SDL_INIT_GAMEPAD); // a game plays on without gamepads, or without sound (see audio_open)
+  if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) { fprintf(stderr, "[bones] SDL: %s\n", SDL_GetError()); return -10; }
   size_t k = tn < 255 ? tn : 255; memcpy(title_, t, k); title_[k] = 0;
   win = SDL_CreateWindow(title_, (int)W, (int)H, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY); if (!win) { fprintf(stderr, "[bones] window: %s\n", SDL_GetError()); return -11; }
-  int pw, ph; SDL_GetWindowSizeInPixels(win, &pw, &ph); W = pw; H = ph; WGPUInstance I = bones_gpu_instance(); WGPUSurfaceDescriptor d = { 0 }; WGPUSurface s = NULL;
+  int pw = 0, ph = 0; if (SDL_GetWindowSizeInPixels(win, &pw, &ph) && pw > 0 && ph > 0) { W = (uint32_t)pw; H = (uint32_t)ph; } WGPUInstance I = bones_gpu_instance(); WGPUSurfaceDescriptor d = { 0 }; WGPUSurface s = NULL;
 #if defined(__APPLE__)
   WGPUSurfaceSourceMetalLayer m = { .chain = { .sType = WGPUSType_SurfaceSourceMetalLayer }, .layer = SDL_Metal_GetLayer(SDL_Metal_CreateView(win)) }; d.nextInChain = &m.chain; s = wgpuInstanceCreateSurface(I, &d);
 #elif defined(_WIN32)
   WGPUSurfaceSourceWindowsHWND m = { .chain = { .sType = WGPUSType_SurfaceSourceWindowsHWND }, .hinstance = SDL_GetPointerProperty(SDL_GetWindowProperties(win), SDL_PROP_WINDOW_WIN32_INSTANCE_POINTER, NULL), .hwnd = SDL_GetPointerProperty(SDL_GetWindowProperties(win), SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL) }; d.nextInChain = &m.chain; s = wgpuInstanceCreateSurface(I, &d);
 #else
   SDL_PropertiesID P = SDL_GetWindowProperties(win); WGPUSurfaceSourceWaylandSurface wl = { .chain = { .sType = WGPUSType_SurfaceSourceWaylandSurface }, .display = SDL_GetPointerProperty(P, SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER, NULL), .surface = SDL_GetPointerProperty(P, SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER, NULL) };
-  WGPUSurfaceSourceXlibWindow xl = { .chain = { .sType = WGPUSType_SurfaceSourceXlibWindow }, .display = SDL_GetPointerProperty(P, SDL_PROP_WINDOW_X11_DISPLAY_POINTER, NULL), .window = (uint64_t)SDL_GetNumberProperty(P, SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0) }; d.nextInChain = wl.surface ? &wl.chain : &xl.chain; s = wgpuInstanceCreateSurface(I, &d);
+  WGPUSurfaceSourceXlibWindow xl = { .chain = { .sType = WGPUSType_SurfaceSourceXlibWindow }, .display = SDL_GetPointerProperty(P, SDL_PROP_WINDOW_X11_DISPLAY_POINTER, NULL), .window = (uint64_t)SDL_GetNumberProperty(P, SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0) }; if (!wl.surface && !xl.window) { fprintf(stderr, "[bones] window: neither Wayland nor X11\n"); return -12; }
+  d.nextInChain = wl.surface ? &wl.chain : &xl.chain; s = wgpuInstanceCreateSurface(I, &d);
 #endif
+  if (!s) { fprintf(stderr, "[bones] window: the GPU cannot draw into it\n"); return -12; }
   SDL_StartTextInput(win); return bones_gpu_start(I, s, W, H); }
 static uint32_t U(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
 // Each event is 6 words: kind, code, x bits, y bits, extra, milliseconds.
-uint32_t bones_plat_poll(uint32_t *o, size_t n) { uint32_t k = 0; SDL_Event e; float dpi = win ? SDL_GetWindowPixelDensity(win) : 1;
+uint32_t bones_plat_poll(uint32_t *o, size_t n) { uint32_t k = 0; SDL_Event e; float dpi = win ? SDL_GetWindowPixelDensity(win) : 1; uint32_t W, H; bones_gpu_size(&W, &H);
 #define EV(a, b, x, y, z) do { uint32_t *q = o + k * 6; q[0] = a; q[1] = b; q[2] = x; q[3] = y; q[4] = z; q[5] = (uint32_t)(e.common.timestamp / 1000000u); k++; } while (0)
+  if (bones_gpu_lost() && n >= 6) { e.common.timestamp = SDL_GetTicksNS(); EV(9, 0, 0, 0, 0); return k; } // nothing can be drawn again: the game may save and close
   while ((size_t)(k + 2) * 6 <= n && SDL_PollEvent(&e)) switch (e.type) {
       case SDL_EVENT_KEY_DOWN: if (!e.key.repeat) EV(1, e.key.scancode, 0, 0, e.key.mod); break; case SDL_EVENT_KEY_UP: EV(2, e.key.scancode, 0, 0, e.key.mod); break;
       case SDL_EVENT_MOUSE_MOTION: EV(3, 0, U(e.motion.x * dpi), U(e.motion.y * dpi), 0); EV(4, 0, U(e.motion.xrel), U(e.motion.yrel), 0); break;
       case SDL_EVENT_MOUSE_BUTTON_DOWN: EV(5, e.button.button, U(e.button.x * dpi), U(e.button.y * dpi), 0); break; case SDL_EVENT_MOUSE_BUTTON_UP: EV(6, e.button.button, U(e.button.x * dpi), U(e.button.y * dpi), 0); break;
-      case SDL_EVENT_MOUSE_WHEEL: EV(7, 0, U(e.wheel.x), U(e.wheel.y), 0); break; case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: W = e.window.data1; H = e.window.data2; bones_gpu_resize(W, H); EV(8, 0, W, H, 0); break;
-      case SDL_EVENT_QUIT: bones_quit = 1; EV(9, 0, 0, 0, 0); break; case SDL_EVENT_WINDOW_FOCUS_LOST: EV(10, 0, 0, 0, 0); break;
+      case SDL_EVENT_MOUSE_WHEEL: EV(7, 0, U(e.wheel.x), U(e.wheel.y), 0); break; case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: bones_gpu_resize(e.window.data1 > 0 ? (uint32_t)e.window.data1 : 0, e.window.data2 > 0 ? (uint32_t)e.window.data2 : 0); bones_gpu_size(&W, &H); EV(8, 0, W, H, 0); break;
+      case SDL_EVENT_QUIT: EV(9, 0, 0, 0, 0); break; case SDL_EVENT_WINDOW_FOCUS_LOST: EV(10, 0, 0, 0, 0); break;
       case SDL_EVENT_FINGER_DOWN: EV(11, (uint32_t)e.tfinger.fingerID, U(e.tfinger.x * W), U(e.tfinger.y * H), 0); break; case SDL_EVENT_FINGER_MOTION: EV(12, (uint32_t)e.tfinger.fingerID, U(e.tfinger.x * W), U(e.tfinger.y * H), 0); break; case SDL_EVENT_FINGER_UP: EV(13, (uint32_t)e.tfinger.fingerID, U(e.tfinger.x * W), U(e.tfinger.y * H), 0); break;
       case SDL_EVENT_TEXT_INPUT: { const char *s = e.text.text; size_t l = strlen(s); while (l && (size_t)(k + 2) * 6 <= n) { uint32_t cp = SDL_StepUTF8(&s, &l); if (cp) EV(14, cp, 0, 0, 0); else break; } break; }
       case SDL_EVENT_GAMEPAD_ADDED: for (int i = 0; i < 4; i++) if (!pad[i]) { pad[i] = SDL_OpenGamepad(e.gdevice.which); break; } break;
       case SDL_EVENT_GAMEPAD_REMOVED: for (int i = 0; i < 4; i++) if (pad[i] && SDL_GetGamepadID(pad[i]) == e.gdevice.which) { SDL_CloseGamepad(pad[i]); pad[i] = NULL; } break; }
   return k; }
-void bones_plat_size(uint32_t *o, size_t n) { if (n >= 2) { o[0] = W; o[1] = H; } }
+void bones_plat_size(uint32_t *o, size_t n) { if (n >= 2) bones_gpu_size(o, o + 1); }
 double bones_plat_now_ms(void) { return (double)SDL_GetTicksNS() / 1e6; }
 void bones_plat_present(void) { bones_gpu_present(); }
 void bones_plat_capture_mouse(uint32_t on) { if (win) SDL_SetWindowRelativeMouseMode(win, on); }
 // 6 axes (lx, ly, rx, ry, lt, rt) then 15 buttons as 0/1. Returns 0 when absent.
 int32_t bones_plat_gamepad(uint32_t i, float *o, size_t n) { if (i > 3 || !pad[i] || n < 21) return 0; for (int a = 0; a < 6; a++) o[a] = SDL_GetGamepadAxis(pad[i], a) / 32767.0f; for (int b = 0; b < 15; b++) o[6 + b] = SDL_GetGamepadButton(pad[i], b); return 1; }
-void bones_plat_rumble(uint32_t i, float lo, float hi, uint32_t ms) { if (i < 4 && pad[i]) SDL_RumbleGamepad(pad[i], (Uint16)(lo * 65535), (Uint16)(hi * 65535), ms); }
-uint32_t bones_plat_audio_open(void) { if (headless) return 48000; SDL_AudioSpec s = { SDL_AUDIO_F32, 2, 48000 }; au = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &s, NULL, NULL); if (!au) return 0; SDL_ResumeAudioStreamDevice(au); return 48000; }
+static Uint16 share(float f) { return f > 0 ? (Uint16)((f < 1 ? f : 1) * 65535) : 0; }
+void bones_plat_rumble(uint32_t i, float lo, float hi, uint32_t ms) { if (i < 4 && pad[i]) SDL_RumbleGamepad(pad[i], share(lo), share(hi), ms); }
+uint32_t bones_plat_audio_open(void) { if (headless || au) return 48000; if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) return 0; SDL_AudioSpec s = { SDL_AUDIO_F32, 2, 48000 }; au = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &s, NULL, NULL); if (!au) return 0; SDL_ResumeAudioStreamDevice(au); return 48000; }
 uint32_t bones_plat_audio_queued(void) { return au ? (uint32_t)(SDL_GetAudioStreamQueued(au) / 8) : 0; }
 void bones_plat_audio_push(const float *p, size_t n) { if (au) SDL_PutAudioStreamData(au, p, (int)(n * 4)); }
 void bones_plat_log(const uint8_t *p, size_t n) { fprintf(stderr, "%.*s\n", (int)n, p); }
@@ -60,23 +68,35 @@ static void path_of(char *o, size_t cap, const char *root, const uint8_t *p, siz
 static void asset_path(char *o, size_t cap, const uint8_t *p, size_t n) {
   const char *r = getenv("BONES_ASSETS"), *base; char root[1024]; struct stat st; snprintf(root, sizeof root, "%s/", r ? r : "."); path_of(o, cap, root, p, n);
   if (!r && n && p[0] != '/' && stat(o, &st) && (base = SDL_GetBasePath())) path_of(o, cap, base, p, n); }
-static int SDLCALL file_fill(void *arg) { int i = (int)(intptr_t)arg; int64_t got = -2; FILE *h = fopen(files[i].path, "rb");
-  if (h) { fseek(h, 0, SEEK_END); long m = ftell(h); fseek(h, 0, SEEK_SET); if (m >= 0 && (files[i].p = malloc(m > 0 ? m : 1))) got = (int64_t)fread(files[i].p, 1, m, h); fclose(h); } __atomic_store_n(&files[i].n, got, __ATOMIC_RELEASE); return 0; }
-static int file_slot(const uint8_t *p, size_t n) { int i = 1; while (i < 256 && files[i].used) i++; if (i == 256) return 0; files[i].used = 1; files[i].n = -1; files[i].p = NULL; asset_path(files[i].path, sizeof files[i].path, p, n); return i; }
-uint32_t bones_plat_file_open(const uint8_t *p, size_t n) { int i = file_slot(p, n); if (i) file_fill((void *)(intptr_t)i); return i; }
-uint32_t bones_plat_file_start(const uint8_t *p, size_t n) { int i = file_slot(p, n); if (i) { SDL_Thread *t = SDL_CreateThread(file_fill, "bones file", (void *)(intptr_t)i); if (t) SDL_DetachThread(t); else file_fill((void *)(intptr_t)i); } return i; }
+static int64_t slurp(int i) { struct stat st; if (stat(files[i].path, &st) || (st.st_mode & S_IFMT) != S_IFREG || st.st_size > INT32_MAX) return -2; FILE *h = fopen(files[i].path, "rb"); if (!h) return -2;
+  size_t m = (size_t)st.st_size, got = 0; if ((files[i].p = malloc(m ? m : 1))) got = fread(files[i].p, 1, m, h); int ok = files[i].p && !ferror(h); fclose(h); if (!ok) { free(files[i].p); files[i].p = NULL; } return ok ? (int64_t)got : -2; }
+static void drop(uint32_t t) { free(files[t].p); files[t].p = NULL; PUT(files[t].used, 0); }
+static int SDLCALL file_fill(void *arg) { uint32_t i = (uint32_t)(uintptr_t)arg; int64_t got = slurp((int)i), was = -1; if (!__atomic_compare_exchange_n(&files[i].n, &was, got, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) drop(i); return 0; }
+static uint32_t file_slot(const uint8_t *p, size_t n) { uint32_t i = 1; while (i < 256 && GET(files[i].used)) i++; if (i == 256) { fprintf(stderr, "[bones] 255 files are being read at once; the next one is refused\n"); return 0; } files[i].p = NULL; files[i].n = -1; files[i].used = 1; asset_path(files[i].path, sizeof files[i].path, p, n); return i; }
+uint32_t bones_plat_file_open(const uint8_t *p, size_t n) { uint32_t i = file_slot(p, n); if (i) file_fill((void *)(uintptr_t)i); return i; }
+uint32_t bones_plat_file_start(const uint8_t *p, size_t n) { uint32_t i = file_slot(p, n); if (i) { SDL_Thread *t = SDL_CreateThread(file_fill, "bones file", (void *)(uintptr_t)i); if (t) SDL_DetachThread(t); else file_fill((void *)(uintptr_t)i); } return i; }
 double bones_plat_file_time(const uint8_t *p, size_t n) { char f[2048]; struct stat st; asset_path(f, sizeof f, p, n); if (stat(f, &st)) return -1;
-#if defined(__APPLE__)
+#if defined(_WIN32)
+  return st.st_mtime * 1e3; }
+#elif defined(__APPLE__)
   return st.st_mtimespec.tv_sec * 1e3 + st.st_mtimespec.tv_nsec / 1e6; }
 #else
   return st.st_mtim.tv_sec * 1e3 + st.st_mtim.tv_nsec / 1e6; }
 #endif
-int32_t bones_plat_file_size(uint32_t t) { return t && t < 256 && files[t].used ? (int32_t)__atomic_load_n(&files[t].n, __ATOMIC_ACQUIRE) : -2; } // -1 pending, -2 failed
-uint32_t bones_plat_file_read(uint32_t t, uint8_t *o, size_t n) { if (!t || t > 255 || !files[t].used) return 0; int64_t k = files[t].n < 0 ? 0 : files[t].n; if ((size_t)k > n) k = n; if (k) memcpy(o, files[t].p, k); free(files[t].p); files[t].p = NULL; files[t].used = 0; return (uint32_t)k; }
-static void save_path(char *o, size_t cap, const uint8_t *p, size_t n) { const char *d = getenv("BONES_SAVE"); char *own = NULL; if (!d) d = own = SDL_GetPrefPath("bones", title_[0] ? title_ : "game"); char k[256]; size_t m = n < 255 ? n : 255; for (size_t i = 0; i < m; i++) k[i] = (p[i] == '/' || p[i] == '\\' || p[i] == '.') ? '_' : (char)p[i]; k[m] = 0; snprintf(o, cap, "%s/%s.sav", d ? d : ".", k); SDL_free(own); }
-int32_t bones_plat_store_set(const uint8_t *k, size_t kn, const uint8_t *v, size_t vn) { char f[2048]; save_path(f, sizeof f, k, kn); FILE *h = fopen(f, "wb"); if (!h) return -1; size_t w = fwrite(v, 1, vn, h); return fclose(h) || w != vn ? -1 : 0; }
-int32_t bones_plat_store_get(const uint8_t *k, size_t kn, uint8_t *o, size_t n) { char f[2048]; save_path(f, sizeof f, k, kn); FILE *h = fopen(f, "rb"); if (!h) return -1; fseek(h, 0, SEEK_END); long m = ftell(h); fseek(h, 0, SEEK_SET); if (n >= (size_t)m && fread(o, 1, m, h) != (size_t)m) m = -1; fclose(h); return (int32_t)m; }
+int32_t bones_plat_file_size(uint32_t t) { return t && t < 256 && files[t].used ? (int32_t)GET(files[t].n) : -2; } // -1 pending, -2 failed
+// Gives the ticket up, also while the file is still being read.
+uint32_t bones_plat_file_read(uint32_t t, uint8_t *o, size_t n) { if (!t || t > 255 || !files[t].used) return 0; int64_t k = -1; if (__atomic_compare_exchange_n(&files[t].n, &k, -3, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return 0; if (k == -3) return 0;
+  k = k < 0 ? 0 : (size_t)k > n ? (int64_t)n : k; if (k) memcpy(o, files[t].p, (size_t)k); drop(t); return (uint32_t)k; }
+// Letters, digits, - and _ stay in a file name, the rest becomes %XX: two keys never share a file. Very long keys end in a hash.
+static void save_path(char *o, size_t cap, const uint8_t *p, size_t n, int make) { const char *d = getenv("BONES_SAVE"); char *own = NULL; if (!d) d = own = SDL_GetPrefPath("bones", title_[0] ? title_ : "game"); if (d && make && !own) SDL_CreateDirectory(d);
+  char k[256]; size_t m = 0, i = 0; uint64_t h = 14695981039346656037ull; for (size_t j = 0; j < n; j++) h = (h ^ p[j]) * 1099511628211ull;
+  for (; i < n && m < 200; i++) { uint8_t c = p[i]; if ((c | 32) >= 'a' && (c | 32) <= 'z') k[m++] = (char)c; else if ((c >= '0' && c <= '9') || c == '-' || c == '_') k[m++] = (char)c; else m += (size_t)snprintf(k + m, 4, "%%%02X", c); }
+  if (i < n) m += (size_t)snprintf(k + m, sizeof k - m, "~%016llx", (unsigned long long)h); k[m] = 0; snprintf(o, cap, "%s/%s.sav", d ? d : ".", k); SDL_free(own); }
+static int32_t put_file(const char *f, const uint8_t *v, size_t vn) { FILE *h = fopen(f, "wb"); if (!h) return -1; size_t w = fwrite(v, 1, vn, h); return fclose(h) || w != vn ? -1 : 0; }
+// Written beside the old save and then put in its place, so that a crash or a full disk never costs both.
+int32_t bones_plat_store_set(const uint8_t *k, size_t kn, const uint8_t *v, size_t vn) { char f[2048], t[2056]; save_path(f, sizeof f, k, kn, 1); snprintf(t, sizeof t, "%s.new", f); if (put_file(t, v, vn) || !SDL_RenamePath(t, f)) { remove(t); return -1; } return 0; }
+int32_t bones_plat_store_get(const uint8_t *k, size_t kn, uint8_t *o, size_t n) { char f[2048]; save_path(f, sizeof f, k, kn, 0); FILE *h = fopen(f, "rb"); if (!h) return -1; fseek(h, 0, SEEK_END); long m = ftell(h); fseek(h, 0, SEEK_SET); if (m > INT32_MAX) m = -1; if (m >= 0 && n >= (size_t)m && fread(o, 1, m, h) != (size_t)m) m = -1; fclose(h); return (int32_t)m; }
 uint32_t bones_plat_is_web(void) { return 0; }
 uint32_t bones_plat_headless(void) { return headless; }
-int32_t bones_plat_file_write(const uint8_t *p, size_t n, const uint8_t *v, size_t vn) { char f[2048]; path_of(f, sizeof f, "", p, n); FILE *h = fopen(f, "wb"); if (!h) return -1; size_t w = fwrite(v, 1, vn, h); return fclose(h) || w != vn ? -1 : 0; }
+int32_t bones_plat_file_write(const uint8_t *p, size_t n, const uint8_t *v, size_t vn) { char f[2048]; path_of(f, sizeof f, "", p, n); return put_file(f, v, vn); }
 int32_t bones_plat_env(const uint8_t *k, size_t kn, uint8_t *o, size_t n) { char b[256]; if (kn > 255) return -1; memcpy(b, k, kn); b[kn] = 0; const char *v = getenv(b); if (!v) return -1; size_t m = strlen(v); if (m > n) m = n; memcpy(o, v, m); return (int32_t)m; }
