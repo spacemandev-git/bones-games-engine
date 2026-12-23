@@ -1,0 +1,117 @@
+namespace vehicle
+
+/// Skid marks and ruts: a ring of short strips on the ground. The simulation side is plain data; `MarksView` draws it.
+pub struct Marks {
+    /// 16 floats per strip: start left, start darkness; start right, end darkness; end left, kind (1 loose ground); end right, serial number.
+    pub data: Vec<f32>
+    /// Strips laid so far, and how many the ring holds.
+    pub laid: u32 = 0
+    pub cap: u32
+    /// Scrub speed in m/s where marks start on hard ground.
+    pub from: f32 = 1.2
+    trail: Vec<Trail> = []
+}
+@derive(Copy) priv struct Trail { on: bool = false, left: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, right: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, dark: f32 = 0.0 }
+
+/// `cap` strips of about 0.3 m; `wheels` is the number of tyres of all vehicles that may leave marks.
+pub fn Marks.new(cap: u32, wheels: u32) -> Marks { Marks { data: Vec.filled(cap.to_u64() * 16, 0.0f32), cap, trail: Vec.filled(wheels.to_u64(), Trail {}) } }
+/// Lays the mark of one tyre, once per tick. `slot` numbers the tyre, below `wheels`; `width` in metres.
+pub fn Marks.add(mut m: Marks, slot: u32, w: Wheel, width: f32, b: Body, surfaces: [Surface]) {
+    let k = slot.to_u64()
+    if k >= m.trail.len() { return }
+    let t = m.trail[k]
+    let loose = w.load > 0.0 && surfaces[w.ground.to_u64()].loose
+    // Loose ground also takes a faint rut from a rolling tyre.
+    let dark = if w.load <= 0.0 || w.ground == geo.WATER || w.ground == geo.ICE { 0.0 } else if loose { (0.25 + w.scrub * 0.12).clamp(0.0, 0.8) } else { ((w.scrub - m.from) * 0.22).clamp(0.0, 0.85) }
+    if dark <= 0.02 {
+        m.trail[k].on = false
+        return
+    }
+    let side = b.right()
+    let across = side.sub(w.normal.scale(side.dot(w.normal))).normalize_or_zero()
+    // The contact point was probed at the start of the tick; that is close enough to draw.
+    let centre = w.contact.add(w.normal.scale(0.015))
+    let (l, r) = (centre.sub(across.scale(width * 0.5)), centre.add(across.scale(width * 0.5)))
+    let step = l.add(r).sub(t.left).sub(t.right).length() * 0.5
+    if !t.on || step > 3.0 || b.pos.distance(centre) > 20.0 {
+        m.trail[k] = Trail { on: true, left: l, right: r, dark: 0.0 }
+        return
+    }
+    if step < 0.3 { return }
+    let o = (m.laid % m.cap).to_u64() * 16
+    let row = [t.left.x, t.left.y, t.left.z, t.dark, t.right.x, t.right.y, t.right.z, dark, l.x, l.y, l.z, on(loose), r.x, r.y, r.z, m.laid.to_f32()]
+    for i in 0..16u64 { m.data[o + i] = row[i] }
+    m.laid += 1
+    m.trail[k] = Trail { on: true, left: l, right: r, dark }
+}
+
+const MARKS: str = """
+struct O { @builtin(position) p: vec4f, @location(0) w: vec3f, @location(1) uv: vec2f, @location(2) dark: f32, @location(3) @interpolate(flat) loose: f32 };
+@group(1) @binding(0) var<storage, read> strips: array<mat4x4f>;
+@group(1) @binding(1) var<uniform> ring: vec4f;  // laid, capacity
+@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> O {
+  let s = strips[i]; let q = array<vec2f, 6>(vec2f(0,0), vec2f(1,0), vec2f(1,1), vec2f(0,0), vec2f(1,1), vec2f(0,1))[v];
+  let a = mix(s[0].xyz, s[1].xyz, q.x); let b = mix(s[2].xyz, s[3].xyz, q.x); let w = mix(a, b, q.y);
+  // Old marks fade before the ring overwrites them; all lift towards the eye so that the ground does not cut them.
+  let age = (ring.x - s[3].w) / ring.y; let toward = bones.eye.xyz - w; let lift = w + toward * min(0.012, 0.08 / max(length(toward), 0.1));
+  return O(bones.vp * vec4f(lift, 1), w, vec2f(q.x, dot(w, vec3f(1.0))), mix(s[0].w, s[1].w, q.y) * (1.0 - smoothstep(0.7, 1.0, age)), s[2].w);
+}
+@fragment fn fs(i: O) -> @location(0) vec4f {
+  let edge = smoothstep(0.0, 0.16, i.uv.x) * smoothstep(1.0, 0.84, i.uv.x); let tread = 0.82 + 0.18 * smoothstep(-0.3, 0.3, sin(i.uv.x * 31.0));
+  let hard = vec3f(0.012); let soil = bones_irradiance(vec3f(0, 1, 0), i.w) * vec3f(0.10, 0.07, 0.045) + bones.sun_color.rgb * vec3f(0.012, 0.008, 0.005) * bones_shadow(i.w, vec3f(0, 1, 0));
+  return vec4f(bones_fog(mix(hard, soil, i.loose), i.w), i.dark * edge * tread);
+}
+"""
+/// Draws `Marks` in the late pass.
+@derive(Copy) pub struct MarksView {
+    strips: rhi.Buffer
+    ring: rhi.Buffer
+    group: rhi.Group
+    pipe: rhi.Pipeline
+    sent: u32 = 0
+    count: u32 = 0
+}
+pub fn MarksView.new(f: gfx.Frame, m: Marks) -> MarksView needs { rhi.Host } {
+    let own = rhi.layout([rhi.Slot.read(0, rhi.VERTEX), rhi.Slot.uniform(1, rhi.VERTEX)])
+    let strips = rhi.buffer(m.data.len() * 4, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
+    let ring = rhi.buffer(16, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+    let s = rhi.shader("${gfx.PRELUDE}${MARKS}")
+    MarksView {
+        strips, ring, group: rhi.group(own, [rhi.Bind.buffer(0, strips), rhi.Bind.buffer(1, ring)])
+        pipe: rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [f.layout, own], cull: .None, depth_format: gfx.DEPTH, depth_write: false, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR, blend: .Alpha }] })
+    }
+}
+/// Sends the strips laid since the last call.
+pub fn MarksView.upload(mut v: MarksView, m: Marks) needs { rhi.Host } {
+    let fresh = m.laid - v.sent
+    if fresh > 0 {
+        let first = (v.sent % m.cap).to_u64()
+        let n = std.num.min(fresh, m.cap).to_u64()
+        let cap = m.cap.to_u64()
+        if fresh >= m.cap { rhi.write_f32(v.strips, 0, m.data) } else if first + n <= cap { rhi.write_f32(v.strips, first * 64, m.data.view_of()[first * 16..(first + n) * 16]) } else {
+            rhi.write_f32(v.strips, first * 64, m.data.view_of()[first * 16..cap * 16])
+            rhi.write_f32(v.strips, 0, m.data.view_of()[0..(first + n - cap) * 16])
+        }
+        rhi.write_f32(v.ring, 0, [m.laid.to_f32(), m.cap.to_f32(), 0.0, 0.0])
+        v.sent = m.laid
+    }
+    v.count = std.num.min(m.laid, m.cap)
+}
+pub fn MarksView.draw_late(v: MarksView, mut c: rhi.Cmd) {
+    if v.count == 0 { return }
+    c.pipeline(v.pipe)
+    c.group(1, v.group)
+    c.draw(6, v.count)
+}
+
+test "a locked wheel lays a strip and a rolling one does not" {
+    let m = Marks.new(64, 1)
+    let g = surfaces()
+    let b = Body {}
+    for i in 0..60u32 { m.add(0, Wheel { load: 3000.0, scrub: 0.1, ground: geo.ASPHALT, contact: v3(0.0, 0.0, -i.to_f32() * 0.2) }, 0.2, b, g) }
+    assert m.laid == 0
+    for i in 0..60u32 { m.add(0, Wheel { load: 3000.0, scrub: 6.0, ground: geo.ASPHALT, contact: v3(0.0, 0.0, -i.to_f32() * 0.2) }, 0.2, b, g) }
+    assert m.laid > 20 && m.laid < 40
+    // Left edge is on the left.
+    assert m.data[16] < m.data[20] && m.data[23] > 0.5
+}

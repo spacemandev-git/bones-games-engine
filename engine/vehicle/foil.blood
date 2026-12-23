@@ -1,0 +1,86 @@
+namespace vehicle
+
+pub const AIR: f32 = 1.225
+pub const SEA: f32 = 1025.0
+
+/// A lifting surface: wing panel, tail, fin, rudder, keel or sail. Works in air and in water.
+///
+/// Attached flow follows Prandtl's lifting line, separated flow a flat plate, blended past the stall angle as in
+/// Khan and Nahon, "Modeling dynamics of agile fixed-wing UAVs" (2015).
+@derive(Copy) pub struct Foil {
+    /// Centre of pressure, body space.
+    pub pos: math.Vec3
+    pub area: f32
+    /// Span² / area of the whole wing this panel belongs to.
+    pub aspect: f32 = 6.0
+    /// Towards the leading edge, and the side lift acts on. Unit length, body space.
+    pub ahead: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: -1.0 }
+    pub up: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+    /// Built-in angle of attack, camber included, radians.
+    pub set: f32 = 0.0
+    /// Angle where flow lets go, radians.
+    pub stall: f32 = 0.27
+    /// Drag coefficient at zero lift.
+    pub drag: f32 = 0.01
+    /// Radians of attack gained per radian of control deflection.
+    pub flap: f32 = 0.5
+}
+/// Lift and drag coefficients at an angle of attack.
+pub fn Foil.coefficients(f: Foil, attack: f32) -> (f32, f32) {
+    let line = std.f32.TAU / (1.0 + 2.0 / f.aspect) * attack
+    let gone = std.f32.smoothstep(f.stall, f.stall + 0.14, attack.abs())
+    let s = attack.sin()
+    let lift = line + (1.1 * (2.0 * attack).sin() - line) * gone
+    let smooth = f.drag + line * line / (std.f32.PI * 0.85 * f.aspect)
+    (lift, smooth + (f.drag + 1.9 * s * s - smooth) * gone)
+}
+/// Angle of attack in a fluid moving at `flow` (world), control deflection included.
+pub fn Foil.attack(f: Foil, b: Body, flow: math.Vec3, deflect: f32) -> f32 {
+    let v = b.to_local(b.point_vel(b.at(f.pos)).sub(flow))
+    (-(v.dot(f.up))).atan2(v.dot(f.ahead)) + f.set + f.flap * deflect
+}
+/// Adds the surface's force. `density` in kg/m³, `scale` for parts that are out of the fluid.
+pub fn Foil.push(f: Foil, b: Body, flow: math.Vec3, deflect: f32, density: f32, scale: f32, mut out: Wrench) {
+    let p = b.at(f.pos)
+    let v = b.to_local(b.point_vel(p).sub(flow))
+    let (a, n) = (v.dot(f.ahead), v.dot(f.up))
+    let speed = a.hypot(n)
+    if speed < 0.01 { return }
+    let (cl, cd) = f.coefficients((-n).atan2(a) + f.set + f.flap * deflect)
+    let q = 0.5 * density * speed * f.area * scale
+    // Lift is square to the flow, drag along it.
+    let lift = f.up.scale(a).sub(f.ahead.scale(n)).scale(q * cl)
+    let drag = f.ahead.scale(a).add(f.up.scale(n)).scale(-q * cd)
+    out.push(b, b.dir(lift.add(drag)), p)
+}
+/// Thrust in N of a propeller of `radius` given shaft `power` in W, moving at `speed` along its axis: actuator disc.
+pub fn prop_thrust(power: f32, radius: f32, speed: f32, density: f32) -> f32 {
+    if power <= 0.0 { return 0.0 }
+    let area = std.f32.PI * radius * radius
+    let v = std.f32.max(speed, 0.0)
+    let (lo, hi) = (0.0f32, (2.0 * density * area * power * power).cbrt())
+    for _i in 0..14 {
+        let t = (lo + hi) * 0.5
+        let through = v * 0.5 + (v * v * 0.25 + t / (2.0 * density * area)).sqrt()
+        if t * through > power { hi = t } else { lo = t }
+    }
+    lo
+}
+/// Air density at a height above the sea, kg/m³.
+pub fn air_at(height: f32) -> f32 { AIR * (-(std.f32.max(height, 0.0)) / 9200.0).exp() }
+
+test "a wing lifts, stalls and drags like a wing" {
+    let w = Foil { pos: math.Vec3.ZERO, area: 16.0, aspect: 7.3 }
+    let (cl, cd) = w.coefficients(0.1)
+    assert (cl - 0.493).abs() < 0.01 && cl / cd > 14.0
+    assert w.coefficients(0.26).0 > w.coefficients(0.45).0 && w.coefficients(1.5).1 > 1.5
+    // Moving ahead with the nose up gives lift upwards and drag backwards.
+    let out = Wrench {}
+    w.push(Body { rot: math.Quat.from_rotation_x(0.1), vel: v3(0.0, 0.0, -50.0) }, math.Vec3.ZERO, 0.0, AIR, 1.0, mut out)
+    assert (out.force.y / 12000.0 - 1.0).abs() < 0.05 && out.force.z > 0.0
+}
+test "a propeller pulls hardest at rest" {
+    let still = prop_thrust(96000.0, 0.95, 0.0, AIR)
+    assert still > 3000.0 && still < 4500.0
+    assert (prop_thrust(96000.0, 0.95, 60.0, AIR) - 1450.0).abs() < 120.0
+}

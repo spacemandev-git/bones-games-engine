@@ -1,0 +1,779 @@
+namespace vehicle
+
+/// Colours of a vehicle. Everything else about its looks follows from the description that drives it.
+@derive(Copy) pub struct Paint {
+    pub body: math.Vec3 = math.Vec3 { x: 0.55, y: 0.03, z: 0.03 }
+    pub second: math.Vec3 = math.Vec3 { x: 0.75, y: 0.75, z: 0.72 }
+}
+// Material slots of every kit below.
+const BODY: u32 = 0
+const SECOND: u32 = 1
+const GLASS: u32 = 2
+const BLACK: u32 = 3
+const CHROME: u32 = 4
+const LAMP: u32 = 5
+const TAIL: u32 = 6
+const RUBBER: u32 = 7
+const CLOTH: u32 = 8
+const ALLOY: u32 = 9
+const EARTH: u32 = 10
+const HOLE: u32 = 255
+
+fn palette(p: Paint) -> Vec<geo.Material> {
+    [
+        geo.Material { albedo: p.body, rough: 0.38, metal: 0.15, clearcoat: 1.0 },
+        geo.Material { albedo: p.second, rough: 0.4, clearcoat: 0.6 },
+        geo.Material { albedo: v3(0.012, 0.015, 0.018), rough: 0.05, ior: 2.1, clearcoat: 0.4 },
+        geo.Material { albedo: v3(0.018, 0.018, 0.02), rough: 0.65 },
+        geo.Material { albedo: v3(0.75, 0.76, 0.78), rough: 0.22, metal: 1.0 },
+        geo.Material { albedo: v3(0.9, 0.9, 0.9), rough: 0.15, emissive: v3(1.6, 1.5, 1.3), clearcoat: 1.0 },
+        geo.Material { albedo: v3(0.5, 0.01, 0.01), rough: 0.2, emissive: v3(0.55, 0.01, 0.01), clearcoat: 1.0 },
+        geo.Material { albedo: v3(0.022, 0.022, 0.023), rough: 0.88 },
+        geo.Material { albedo: v3(0.10, 0.12, 0.17), rough: 0.9 },
+        geo.Material { albedo: v3(0.42, 0.43, 0.45), rough: 0.35, metal: 0.9 },
+        geo.Material { albedo: v3(0.26, 0.185, 0.11), rough: 0.98 },
+    ]
+}
+
+/// A tyre on a spoked rim, axle along x, outside facing +x. `spokes` 0 gives a steel disc.
+pub fn wheel_model(radius: f32, width: f32, spokes: u32) -> geo.Model {
+    let k = Kit.new("wheel", palette(Paint {}), math.Vec3.ZERO)
+    let (r, w) = (radius, width * 0.5)
+    let rim = r * 0.68
+    let e = std.f32.min(w * 0.4, r * 0.14)
+    k.put(RUBBER, lathe([(-w * 0.86, rim), (-w, rim + (r - rim) * 0.45), (-w * 0.97, r - e), (-w + e, r - e * 0.25), (-w * 0.35, r), (w * 0.35, r), (w - e, r - e * 0.25), (w * 0.97, r - e), (w, rim + (r - rim) * 0.45), (w * 0.86, rim)], 36), math.Mat4.IDENTITY)
+    let metal = if spokes == 0 { SECOND } else { ALLOY }
+    k.put(metal, lathe([(-w * 0.86, rim), (-w * 0.8, rim * 0.92), (w * 0.8, rim * 0.92), (w * 0.88, rim * 0.95), (w * 0.9, rim * 1.02), (w * 0.8, rim * 1.02)], 36), math.Mat4.IDENTITY)
+    // Brake disc and hub.
+    k.put(BLACK, lathe([(-w * 0.5, 0.0), (-w * 0.5, rim * 0.9), (-w * 0.42, rim * 0.9), (-w * 0.42, 0.0)], 24), math.Mat4.IDENTITY)
+    k.put(CHROME, lathe([(-w * 0.1, 0.0), (-w * 0.1, rim * 0.72), (w * 0.02, rim * 0.72), (w * 0.02, 0.0)], 24), math.Mat4.IDENTITY)
+    if spokes == 0 {
+        k.put(metal, lathe([(w * 0.3, rim * 0.94), (w * 0.25, rim * 0.6), (w * 0.7, rim * 0.38), (w * 0.75, 0.0)], 24), math.Mat4.IDENTITY)
+        for i in 0..8u32 {
+            let (sn, cs) = (i.to_f32() / 8.0 * std.f32.TAU).sin_cos()
+            k.ball(CHROME, v3(w * 0.68, rim * 0.48 * cs, rim * 0.48 * sn), math.Vec3.splat(rim * 0.055))
+        }
+    } else {
+        for i in 0..spokes { for fork in [-0.16f32, 0.16f32] {
+            let turn = math.Quat.from_rotation_x((i.to_f32() + fork) / spokes.to_f32() * std.f32.TAU)
+            let at = turn.mul_vec3(v3(w * 0.66, rim * 0.55, 0.0))
+            k.box_turned(ALLOY, at, v3(w * 0.22, rim * 0.86, rim * 0.13), rim * 0.03, turn)
+        } }
+        k.put(ALLOY, lathe([(w * 0.5, rim * 0.26), (w * 0.84, rim * 0.2), (w * 0.9, 0.0)], 20), math.Mat4.IDENTITY)
+    }
+    k.finish()
+}
+
+/// The lines of a car body, seen from the side. x runs from the nose 0 to the tail 1; heights in metres over the ground.
+struct Lines {
+    /// Top of bonnet, waist and boot.
+    top: Vec<(f32, f32)>
+    /// Half-width as a fraction of half the car's width.
+    wide: Vec<(f32, f32)>
+    /// Roof line from the base of the windscreen to the base of the rear window.
+    roof: Vec<(f32, f32)>
+    /// Where the roof skin starts and ends, and the middle pillar.
+    skin: (f32, f32)
+    pillar: f32
+    /// Roof half-width as a fraction of the waist's.
+    tumble: f32 = 0.74
+    /// Lower edge of nose and tail.
+    chin: f32 = 0.0
+}
+
+/// One half-section (right side, bottom to top) mirrored into an open ring from the left sill over the top to the right sill.
+fn mirror(half: [(f32, f32)], z: f32) -> Vec<math.Vec3> {
+    let out: Vec<math.Vec3> = []
+    let n = half.len()
+    for i in 0..n { out.push(v3(-half[i].0, half[i].1, z)) }
+    for i in 1..n { out.push(v3(half[n - 1 - i].0, half[n - 1 - i].1, z)) }
+    out
+}
+/// How far nose and tail curl, metres.
+const ROUND: f32 = 0.09
+/// Shell and cabin of a passenger car. `trim` is the height of dark plastic along the sills.
+fn shell(mut k: Kit, d: CarDesc, l: Lines, trim: f32) {
+    let len = d.size.z
+    let half = d.size.x * 0.5
+    let stations: u64 = 104
+    let rings: Vec<Vec<math.Vec3>> = []
+    let floor: Vec<Vec<math.Vec3>> = []
+    let sill: Vec<f32> = []
+    for i in 0..=stations {
+        let t = i.to_f32() / stations.to_f32()
+        let z = (t - 0.5) * (len - ROUND * 2.0)
+        let top = along(l.top, t)
+        let w = half * along(l.wide, t)
+        let low = d.clearance + l.chin * (std.f32.max(0.10 - t, 0.0) + std.f32.max(t - 0.90, 0.0)) * 10.0
+        for a in d.axles {
+            // Wheel arches are cut out of the sides.
+            let r = a.radius + 0.045 + a.bump * 0.2
+            let dz = z - (a.z - d.middle)
+            if dz.abs() < r { low = std.f32.max(low, a.radius + (r * r - dz * dz).sqrt()) }
+        }
+        sill.push(low)
+        let base = d.clearance
+        let deep = top - base
+        // Lower edge, sill, widest line, shoulder, edge of the bonnet, crown.
+        let side = [(w * 0.93, base), (w * 0.985, base + deep * 0.16), (w, base + deep * 0.45), (w * 0.985, base + deep * 0.68), (w * 0.955, base + deep * 0.86), (w * 0.87, top - 0.012), (w * 0.6, top + 0.012), (w * 0.3, top + 0.024), (0.0, top + 0.028)]
+        let ring: Vec<(f32, f32)> = [(p.0, std.f32.max(p.1, std.f32.min(low, top - 0.03))) for p in side]
+        rings.push(mirror(ring, z))
+        floor.push([v3(-ring[0].0, ring[0].1, z), v3(0.0, ring[0].1 + 0.01, z), v3(ring[0].0, ring[0].1, z)])
+    }
+    let last = rings[0].len() - 2
+    k.loft(rings, false) { i, j =>
+        let t = i.to_f32() / stations.to_f32()
+        if (j == 0 || j == last) && trim > 0.0 { BLACK } else if t > l.roof[0].0 + 0.01 && t < l.roof[l.roof.len() - 1].0 - 0.03 && j >= 6 && j <= last - 6 { HOLE } else { BODY }
+    }
+    k.loft(floor, false) { _i, _j => BLACK }
+    // Nose and tail curl in to a flat face.
+    for s in [-1.0f32, 1.0f32] {
+        let end = if s < 0.0 { rings[0].clone() } else { rings[stations].clone() }
+        let (lo, hi) = (end[0].y, along(l.top, if s < 0.0 { 0.0 } else { 1.0 }))
+        let mid = (lo + hi) * 0.5
+        let curl: Vec<Vec<math.Vec3>> = []
+        for i in 0..=5u32 {
+            let (sn, cs) = (i.to_f32() / 5.0 * 1.35).sin_cos()
+            let (kx, ky) = (1.0 - ROUND * 1.3 * (1.0 - cs) / (half * 0.8), 1.0 - ROUND * 1.1 * (1.0 - cs) / ((hi - lo) * 0.5))
+            curl.push([v3(q.x * kx, mid + (q.y - mid) * ky, q.z + s * ROUND * sn) for q in end])
+        }
+        k.cap(BODY, curl[5], v3(0.0, 0.0, s))
+        if s < 0.0 { curl = [curl[5 - i].clone() for i in 0..6u64] }
+        k.loft(curl, false) { _i, _j => BODY }
+    }
+    // Cabin.
+    let cabin: Vec<Vec<math.Vec3>> = []
+    let (z0, z1) = (l.roof[0].0, l.roof[l.roof.len() - 1].0)
+    let cuts: u64 = 56
+    for i in 0..=cuts {
+        let t = z0 + (z1 - z0) * i.to_f32() / cuts.to_f32()
+        let base = along(l.top, t) - 0.015
+        let roof = std.f32.max(along(l.roof, t), base + 0.002)
+        let w = half * along(l.wide, t) * 0.88
+        let up = roof - base
+        let lean = 1.0 - (1.0 - l.tumble) * (up / (d.size.y - base)).clamp(0.0, 1.0)
+        let q = w * lean
+        cabin.push(mirror([(w, base), (w + (q - w) * 0.35, base + up * 0.42), (w + (q - w) * 0.75, base + up * 0.80), (q * 0.955, base + up * 0.93), (q * 0.84, base + up * 0.985), (q * 0.45, roof + 0.008), (0.0, roof + 0.014)], (t - 0.5) * len))
+    }
+    let edge = cabin[0].len() - 2
+    k.loft(cabin, false) { i, j =>
+        let t = z0 + (z1 - z0) * (i.to_f32() + 0.5) / cuts.to_f32()
+        let side = std.num.min(j, edge - j)
+        let post = (t - l.pillar).abs() < 0.010
+        if t > l.skin.0 && t < l.skin.1 { if side >= 3 { BODY } else if side == 2 { BLACK } else if post { BLACK } else { GLASS } } else if side == 3 || side == 2 { BODY } else { GLASS }
+    }
+}
+/// Lamps, bumpers, mirrors and exhausts shared by the passenger cars.
+fn dress(mut k: Kit, d: CarDesc, l: Lines, lamp: math.Vec3) {
+    let (w, len) = (d.size.x * 0.5, d.size.z)
+    let front = -len * 0.5
+    let nose = along(l.top, 0.03)
+    for s in [-1.0f32, 1.0f32] {
+        let x = s * w * along(l.wide, 0.05) * 0.74
+        // A dark lens set into the wing with a bright strip behind it.
+        let turn = math.Quat.from_rotation_y(-s * 0.32).mul(math.Quat.from_rotation_x(-0.18))
+        k.box_turned(GLASS, v3(x, nose - lamp.y * 1.25, front + lamp.z), v3(lamp.x * 2.0, lamp.y * 1.7, 0.12), lamp.y * 0.55, turn)
+        k.box_turned(LAMP, v3(x, nose - lamp.y * 1.25, front + lamp.z - 0.012), v3(lamp.x * 1.55, lamp.y * 0.85, 0.12), lamp.y * 0.35, turn)
+        let back = along(l.top, 0.97)
+        k.box(TAIL, v3(s * w * along(l.wide, 0.99) * 0.76, back - 0.13, -front - 0.01), v3(w * 0.36, 0.10, 0.07), 0.03)
+        // Door mirror.
+        let at = l.roof[0].0 + 0.085
+        k.box(BODY, v3(s * (w * along(l.wide, at) + 0.045), along(l.top, at) + 0.06, (at - 0.5) * len), v3(0.17, 0.11, 0.09), 0.04)
+        k.ball(CHROME, v3(s * w * 0.55, d.clearance + 0.06, -front - 0.03), v3(0.045, 0.035, 0.06))
+        // Door gaps and handles.
+        k.box(BLACK, v3(s * w * 0.985, along(l.top, 0.55) - 0.15, (l.pillar + 0.035 - 0.5) * len), v3(0.03, 0.022, 0.16), 0.01)
+    }
+    k.box(BLACK, v3(0.0, d.clearance + 0.17, front + 0.012), v3(w * 1.15, 0.15, 0.05), 0.02)
+    k.box(BLACK, v3(0.0, d.clearance + 0.12, -front - 0.02), v3(w * 1.3, 0.13, 0.06), 0.02)
+    k.box(SECOND, v3(0.0, d.clearance + 0.32, -front + 0.005), v3(0.46, 0.10, 0.02), 0.008)
+}
+fn hatch_lines(d: CarDesc) -> Lines {
+    let h = d.size.y
+    let b = d.clearance
+    Lines {
+        top: [(0.0, b + 0.34), (0.025, b + 0.52), (0.10, b + 0.62), (0.24, b + 0.70), (0.50, b + 0.75), (0.80, b + 0.79), (0.965, b + 0.80), (1.0, b + 0.66)]
+        wide: [(0.0, 0.78), (0.03, 0.88), (0.12, 0.97), (0.25, 1.0), (0.80, 1.0), (0.94, 0.95), (1.0, 0.86)]
+        roof: [(0.235, b + 0.68), (0.30, b + 0.88), (0.41, h - 0.055), (0.52, h - 0.018), (0.72, h - 0.035), (0.87, h - 0.13), (0.97, b + 0.78)]
+        skin: (0.40, 0.875), pillar: 0.585, chin: 0.05
+    }
+}
+fn coupe_lines(d: CarDesc) -> Lines {
+    let h = d.size.y
+    let b = d.clearance
+    Lines {
+        top: [(0.0, b + 0.34), (0.03, b + 0.46), (0.10, b + 0.60), (0.20, b + 0.69), (0.31, b + 0.70), (0.55, b + 0.74), (0.78, b + 0.78), (0.94, b + 0.74), (1.0, b + 0.62)]
+        wide: [(0.0, 0.70), (0.035, 0.84), (0.12, 0.95), (0.21, 0.98), (0.42, 0.95), (0.60, 0.97), (0.76, 1.0), (0.92, 0.96), (1.0, 0.82)]
+        roof: [(0.295, b + 0.68), (0.36, b + 0.86), (0.445, h - 0.05), (0.54, h - 0.015), (0.66, h - 0.07), (0.80, h - 0.27), (0.93, b + 0.71)]
+        skin: (0.44, 0.665), pillar: 0.615, tumble: 0.70, chin: 0.04
+    }
+}
+fn estate_lines(d: CarDesc) -> Lines {
+    let h = d.size.y
+    let b = d.clearance
+    Lines {
+        top: [(0.0, b + 0.52), (0.02, b + 0.74), (0.06, b + 0.82), (0.25, b + 0.86), (0.55, b + 0.88), (0.97, b + 0.89), (1.0, b + 0.72)]
+        wide: [(0.0, 0.88), (0.025, 0.93), (0.10, 0.98), (0.20, 1.0), (0.92, 1.0), (1.0, 0.94)]
+        roof: [(0.255, b + 0.84), (0.30, b + 1.08), (0.36, h - 0.05), (0.45, h - 0.01), (0.80, h - 0.01), (0.955, h - 0.05), (0.985, b + 0.87)]
+        skin: (0.352, 0.96), pillar: 0.55, tumble: 0.86, chin: 0.10
+    }
+}
+/// The body of any `CarDesc`, origin at its centre of mass. The preset names pick a shape; anything else gets a hatchback.
+pub fn car_model(d: CarDesc, p: Paint) -> geo.Model {
+    if d.lean > 0.0 { return motorcycle_model(d, p) }
+    let k = Kit.new(d.name, palette(p), v3(0.0, -d.cg, d.middle))
+    if d.name == "truck" { truck_body(mut k, d) } else if d.name == "bus" { bus_body(mut k, d) } else if d.name == "sports car" {
+        let l = coupe_lines(d)
+        shell(mut k, d, l, 0.0)
+        dress(mut k, d, l, v3(0.125, 0.10, 0.10))
+        let len = d.size.z
+        // Engine lid slats and a small wing.
+        for i in 0..5u32 { k.box(BLACK, v3(0.0, along(l.roof, 0.78 + i.to_f32() * 0.022) + 0.004, (0.28 + i.to_f32() * 0.022) * len), v3(0.62, 0.012, 0.05), 0.005) }
+        k.box(BODY, v3(0.0, d.clearance + 0.79, 0.445 * len), v3(1.35, 0.03, 0.20), 0.014)
+        for s in [-1.0f32, 1.0f32] { k.box(BLACK, v3(s * d.size.x * 0.27, d.clearance + 0.16, -0.497 * len), v3(0.34, 0.12, 0.05), 0.02) }
+    } else if d.name == "rally car" {
+        let l = hatch_lines(d)
+        shell(mut k, d, l, 0.1)
+        dress(mut k, d, l, v3(0.15, 0.08, 0.10))
+        let (w, len, h) = (d.size.x * 0.5, d.size.z, d.size.y)
+        // Roof wing, scoop, lamp pod, mud flaps and a stripe.
+        k.box(BODY, v3(0.0, h + 0.10, 0.435 * len), v3(w * 1.72, 0.035, 0.30), 0.015)
+        for s in [-1.0f32, 1.0f32] {
+            k.box(BLACK, v3(s * w * 0.62, h + 0.01, 0.42 * len), v3(0.03, 0.20, 0.24), 0.012)
+            for a in d.axles { k.box(BLACK, v3(s * a.half, d.clearance * 0.85, a.z - d.middle + a.radius + 0.09), v3(0.24, 0.24, 0.02), 0.008) }
+        }
+        k.box(BODY, v3(0.0, h + 0.012, -0.075 * len), v3(0.42, 0.08, 0.34), 0.035)
+        k.box(BLACK, v3(0.0, h + 0.014, -0.115 * len), v3(0.34, 0.045, 0.06), 0.015)
+        for i in 0..4u32 { k.ball(LAMP, v3((i.to_f32() - 1.5) * 0.24, along(l.top, 0.05) + 0.075, -0.475 * len), v3(0.095, 0.095, 0.05)) }
+        for i in 0..4u32 { k.ball(BLACK, v3((i.to_f32() - 1.5) * 0.24, along(l.top, 0.05) + 0.075, -0.465 * len), v3(0.108, 0.108, 0.07)) }
+        k.box(SECOND, v3(0.0, along(l.top, 0.16) + 0.018, -0.36 * len), v3(0.40, 0.03, 0.62), 0.008)
+    } else if d.name == "off-road" {
+        let l = estate_lines(d)
+        shell(mut k, d, l, 0.2)
+        dress(mut k, d, l, v3(0.13, 0.12, 0.08))
+        let (w, len, h) = (d.size.x * 0.5, d.size.z, d.size.y)
+        // Bumpers, roof rack, spare wheel, grille.
+        k.box(BLACK, v3(0.0, d.clearance + 0.28, -0.505 * len), v3(w * 1.95, 0.20, 0.16), 0.05)
+        k.box(BLACK, v3(0.0, d.clearance + 0.28, 0.503 * len), v3(w * 1.9, 0.18, 0.14), 0.05)
+        for i in 0..6u32 { k.box(CHROME, v3((i.to_f32() - 2.5) * 0.15, d.clearance + 0.56, -0.497 * len), v3(0.06, 0.24, 0.05), 0.02) }
+        for s in [-1.0f32, 1.0f32] {
+            k.bar(BLACK, v3(s * w * 0.72, h + 0.07, -0.10 * len), v3(s * w * 0.72, h + 0.07, 0.42 * len), 0.022)
+            k.box(BLACK, v3(s * w * 0.99, d.clearance + 0.02, 0.01 * len), v3(0.14, 0.05, 1.35), 0.02)
+        }
+        for i in 0..6u32 { k.bar(BLACK, v3(-w * 0.72, h + 0.06, (-0.09 + i.to_f32() * 0.10) * len), v3(w * 0.72, h + 0.06, (-0.09 + i.to_f32() * 0.10) * len), 0.016) }
+        k.put(RUBBER, lathe([(-0.10, 0.2), (-0.10, 0.36), (-0.06, 0.39), (0.06, 0.39), (0.10, 0.36), (0.10, 0.2)], 28), math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(-std.f32.HALF_PI), v3(0.15, d.clearance + 0.72, 0.525 * len)))
+        k.put(ALLOY, lathe([(0.02, 0.22), (0.06, 0.18), (0.07, 0.0)], 20), math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(-std.f32.HALF_PI), v3(0.15, d.clearance + 0.72, 0.525 * len)))
+    } else {
+        let l = hatch_lines(d)
+        shell(mut k, d, l, 0.1)
+        dress(mut k, d, l, v3(0.16, 0.085, 0.10))
+        k.box(BLACK, v3(0.0, d.size.y - 0.02, 0.385 * d.size.z), v3(d.size.x * 0.62, 0.025, 0.16), 0.01)
+    }
+    k.finish()
+}
+/// The dark opening above a wheel in a flat side: a disc cut off at `low`.
+fn arch(mut k: Kit, x: f32, a: Axle, z: f32, low: f32) {
+    let r = a.radius + 0.10
+    let s = std.f32.signum(x)
+    let ring = [v3(x + s * 0.004, std.f32.max(a.radius + 0.04 + r * (i.to_f32() / 28.0 * std.f32.TAU).sin(), low), z + r * (i.to_f32() / 28.0 * std.f32.TAU).cos()) for i in 0..28u32]
+    k.cap(BLACK, ring, v3(s, 0.0, 0.0))
+}
+fn truck_body(mut k: Kit, d: CarDesc) {
+    let (w, len) = (d.size.x * 0.5, d.size.z)
+    let front = -len * 0.5
+    let cab = front + 1.05
+    // Cab.
+    k.box(BODY, v3(0.0, 1.95, cab), v3(w * 1.94, 2.15, 2.0), 0.16)
+    k.box(GLASS, v3(0.0, 2.32, front + 0.045), v3(w * 1.72, 0.86, 0.10), 0.04)
+    k.box(BLACK, v3(0.0, 1.35, front + 0.035), v3(w * 1.45, 0.62, 0.08), 0.03)
+    for i in 0..4u32 { k.box(CHROME, v3(0.0, 1.12 + i.to_f32() * 0.15, front + 0.0), v3(w * 1.38, 0.035, 0.05), 0.012) }
+    k.box(SECOND, v3(0.0, 0.72, front + 0.02), v3(w * 1.96, 0.40, 0.30), 0.08)
+    k.box(BLACK, v3(0.0, 2.92, front + 0.0), v3(w * 1.7, 0.07, 0.34), 0.025)
+    for s in [-1.0f32, 1.0f32] {
+        k.box(GLASS, v3(s * w * 0.955, 2.30, cab - 0.08), v3(0.05, 0.74, 1.05), 0.02)
+        k.box(LAMP, v3(s * w * 0.74, 0.76, front - 0.125), v3(0.36, 0.17, 0.05), 0.03)
+        k.box(BLACK, v3(s * (w + 0.13), 2.25, front + 0.28), v3(0.12, 0.62, 0.20), 0.04)
+        k.bar(BLACK, v3(s * w * 0.9, 2.6, front + 0.30), v3(s * (w + 0.13), 2.55, front + 0.28), 0.02)
+        arch(mut k, s * w * 0.972, d.axles[0], d.axles[0].z - d.middle, 0.875)
+        k.box(BLACK, v3(s * w * 0.88, 0.62, cab + 1.02), v3(0.28, 0.40, 0.42), 0.04)
+        // Chassis rails, tanks, mudguards.
+        k.box(BLACK, v3(s * 0.42, 0.92, 0.5), v3(0.12, 0.26, len - 1.4), 0.02)
+        k.put(CHROME, lathe([(0.0, 0.0), (0.0, 0.28), (1.15, 0.28), (1.15, 0.0)], 24), math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(-std.f32.HALF_PI), v3(s * 0.86, 0.72, -1.15)))
+        k.bar(CHROME, v3(s * w * 0.72, 0.9, cab + 1.12), v3(s * w * 0.72, 3.15, cab + 1.12), 0.075)
+        k.box(BLACK, v3(s * a_mid(d), 1.12, tandem(d)), v3(0.62, 0.05, 2.55), 0.02)
+        k.box(TAIL, v3(s * w * 0.72, 0.92, len * 0.5 - 0.02), v3(0.36, 0.13, 0.05), 0.02)
+    }
+    k.box(BLACK, v3(0.0, 0.80, len * 0.5 - 0.05), v3(w * 1.8, 0.16, 0.10), 0.03)
+    // Tipper: floor, sides leaning outwards, ribs, headboard with a visor over the cab.
+    let (z0, z1) = (cab + 1.28, len * 0.5 - 0.02)
+    let mid = (z0 + z1) * 0.5
+    k.box(SECOND, v3(0.0, 1.30, mid), v3(w * 1.9, 0.14, z1 - z0), 0.03)
+    for s in [-1.0f32, 1.0f32] {
+        k.box_turned(SECOND, v3(s * w * 0.965, 1.86, mid), v3(0.08, 1.15, z1 - z0), 0.02, math.Quat.from_rotation_z(-s * 0.05))
+        for i in 0..6u32 { k.box_turned(SECOND, v3(s * (w * 0.965 + 0.06), 1.84, z0 + 0.2 + i.to_f32() * (z1 - z0 - 0.4) / 5.0), v3(0.07, 1.10, 0.10), 0.02, math.Quat.from_rotation_z(-s * 0.05)) }
+        k.box(SECOND, v3(s * (w * 0.965 + 0.035), 2.43, mid), v3(0.15, 0.10, z1 - z0), 0.03)
+    }
+    k.box(SECOND, v3(0.0, 1.95, z0 + 0.03), v3(w * 1.94, 1.35, 0.08), 0.02)
+    k.box(SECOND, v3(0.0, 1.85, z1 - 0.03), v3(w * 1.88, 1.10, 0.08), 0.02)
+    // A load of earth.
+    k.ball(EARTH, v3(0.0, 1.95, mid - 0.7), v3(w * 0.92, 0.80, (z1 - z0) * 0.34))
+    k.ball(EARTH, v3(0.1, 1.90, mid + 1.0), v3(w * 0.88, 0.62, (z1 - z0) * 0.32))
+}
+/// Half track of the driven axles, and the middle between them in body coordinates.
+fn a_mid(d: CarDesc) -> f32 { d.axles[d.axles.len() - 1].half }
+fn tandem(d: CarDesc) -> f32 {
+    let n = d.axles.len()
+    (d.axles[n - 1].z + d.axles[std.num.max(n, 2) - 2].z) * 0.5 - d.middle
+}
+fn bus_body(mut k: Kit, d: CarDesc) {
+    let (w, len, h) = (d.size.x * 0.5, d.size.z, d.size.y)
+    // Upper body in one piece; below it skirts that leave the wheels free, and a dark chassis behind them.
+    let open = d.axles[0].radius + 0.13
+    let line = d.axles[0].radius * 2.0 + 0.11
+    k.box(BODY, v3(0.0, (line - 0.12 + h) * 0.5, 0.0), v3(w * 2.0, h - line + 0.12, len), 0.12)
+    k.box(BLACK, v3(0.0, (d.clearance + line) * 0.5, 0.0), v3(w * 1.25, line - d.clearance, len * 0.96), 0.05)
+    let from = -len * 0.5
+    for i in 0..=d.axles.len() {
+        let to = if i < d.axles.len() { d.axles[i].z - d.middle - open } else { len * 0.5 }
+        k.box(BODY, v3(0.0, (d.clearance + line) * 0.5, (from + to) * 0.5), v3(w * 2.0, line - d.clearance + 0.02, to - from), 0.03)
+        k.box(SECOND, v3(0.0, d.clearance + 0.42, (from + to) * 0.5), v3(w * 2.012, 0.30, to - from + 0.01), 0.03)
+        if i < d.axles.len() { from = d.axles[i].z - d.middle + open }
+    }
+    // Window band with pillars, windscreen, rear window.
+    for s in [-1.0f32, 1.0f32] {
+        k.box(GLASS, v3(s * w * 0.99, 1.95, 0.0), v3(0.05, 0.98, len - 0.7), 0.02)
+        for i in 0..8u32 { k.box(BLACK, v3(s * w * 0.992, 1.95, (i.to_f32() - 3.5) * (len - 0.8) / 8.0), v3(0.056, 0.98, 0.07), 0.01) }
+        k.box(LAMP, v3(s * w * 0.74, 0.74, -len * 0.5 - 0.01), v3(0.40, 0.17, 0.07), 0.03)
+        k.box(TAIL, v3(s * w * 0.86, 1.05, len * 0.5 + 0.005), v3(0.16, 0.50, 0.05), 0.02)
+        k.box(BLACK, v3(s * (w + 0.16), 2.25, -len * 0.5 - 0.12), v3(0.18, 0.40, 0.14), 0.05)
+        k.bar(BLACK, v3(s * w * 0.85, 2.75, -len * 0.5 + 0.05), v3(s * (w + 0.16), 2.4, -len * 0.5 - 0.12), 0.025)
+    }
+    // Doors on the right.
+    for z in [-0.40f32, 0.06f32] {
+        k.box(GLASS, v3(w * 0.992, 1.42, z * len), v3(0.06, 2.05, 1.25), 0.02)
+        k.box(BLACK, v3(w * 0.996, 1.42, z * len), v3(0.062, 2.05, 0.05), 0.01)
+    }
+    k.box(GLASS, v3(0.0, 1.88, -len * 0.5 + 0.015), v3(w * 1.86, 1.45, 0.08), 0.03)
+    k.box(BLACK, v3(0.0, 2.72, -len * 0.5 + 0.01), v3(w * 1.5, 0.24, 0.08), 0.03)
+    k.box(LAMP, v3(0.0, 2.72, -len * 0.5 - 0.032), v3(w * 1.0, 0.13, 0.02), 0.008)
+    k.box(GLASS, v3(0.0, 2.10, len * 0.5 - 0.015), v3(w * 1.7, 0.75, 0.06), 0.02)
+    k.box(BLACK, v3(0.0, 1.10, len * 0.5 - 0.005), v3(w * 1.2, 0.55, 0.05), 0.02)
+        k.box(SECOND, v3(0.0, h + 0.08, len * 0.18), v3(w * 1.5, 0.22, 2.6), 0.09)
+}
+/// A rider or driver: `seat` is the hip point, `hands` where the hands go, `feet` where the feet rest. Mirrored left and right.
+fn person(mut k: Kit, seat: math.Vec3, chest: math.Vec3, hands: math.Vec3, feet: math.Vec3, helmet: u32) {
+    let neck = chest.add(v3(0.0, 0.16, -0.03))
+    k.ball(CLOTH, seat, v3(0.17, 0.13, 0.17))
+    let spine = chest.sub(seat)
+    let turn = math.Quat.from_rotation_arc(math.Vec3.Y, spine.normalize_or_zero())
+    k.put(CLOTH, rounded_box(v3(0.38, spine.length() + 0.24, 0.23), 0.10), math.Mat4.from_rotation_translation(turn, seat.add(spine.scale(0.55))))
+    k.ball(helmet, neck.add(v3(0.0, 0.13, -0.02)), v3(0.135, 0.15, 0.165))
+    k.ball(GLASS, neck.add(v3(0.0, 0.14, -0.075)), v3(0.115, 0.055, 0.12))
+    for s in [-1.0f32, 1.0f32] {
+        let shoulder = chest.add(v3(s * 0.20, 0.06, 0.0))
+        let hand = v3(s * hands.x, hands.y, hands.z)
+        let elbow = shoulder.add(hand).scale(0.5).add(v3(s * 0.09, -0.08, 0.05))
+        k.bar(CLOTH, shoulder, elbow, 0.055)
+        k.bar(CLOTH, elbow, hand, 0.045)
+        k.ball(CLOTH, shoulder, math.Vec3.splat(0.075))
+        k.ball(CLOTH, elbow, math.Vec3.splat(0.055))
+        k.ball(BLACK, hand, math.Vec3.splat(0.05))
+        let hip = seat.add(v3(s * 0.10, 0.0, 0.0))
+        let foot = v3(s * feet.x, feet.y, feet.z)
+        let knee = hip.add(foot).scale(0.5).add(v3(s * 0.05, 0.14, -0.20))
+        k.bar(CLOTH, hip, knee, 0.075)
+        k.bar(CLOTH, knee, foot, 0.058)
+        k.ball(CLOTH, knee, math.Vec3.splat(0.075))
+        k.box(BLACK, foot.add(v3(0.0, -0.01, -0.06)), v3(0.10, 0.09, 0.27), 0.04)
+    }
+}
+fn motorcycle_model(d: CarDesc, p: Paint) -> geo.Model {
+    let k = Kit.new(d.name, palette(p), v3(0.0, -d.cg, 0.0))
+    let (f, r) = (d.axles[0], d.axles[1])
+    // Fork, swing arm, frame.
+    for s in [-1.0f32, 1.0f32] {
+        k.bar(CHROME, v3(s * 0.105, f.radius, f.z), v3(s * 0.105, 0.92, f.z + 0.30), 0.027)
+        k.bar(ALLOY, v3(s * 0.12, r.radius, r.z), v3(s * 0.11, 0.40, r.z - 0.52), 0.032)
+        k.bar(BLACK, v3(s * 0.12, 0.88, f.z + 0.32), v3(s * 0.14, 0.42, 0.18), 0.035)
+        k.bar(BLACK, v3(s * 0.11, 0.98, f.z + 0.27), v3(s * 0.33, 0.95, f.z + 0.42), 0.017)
+    }
+    // Engine, exhaust, tank, seat, tail, fairing.
+    k.box(ALLOY, v3(0.0, 0.42, -0.02), v3(0.30, 0.34, 0.44), 0.06)
+    k.box(BLACK, v3(0.0, 0.62, -0.12), v3(0.26, 0.24, 0.28), 0.05)
+    k.bar(CHROME, v3(0.12, 0.30, -0.25), v3(0.15, 0.26, 0.25), 0.032)
+    k.put(CHROME, lathe([(0.0, 0.0), (0.02, 0.05), (0.42, 0.062), (0.44, 0.03)], 18), math.Mat4.from_rotation_translation(math.Quat.from_rotation_arc(math.Vec3.X, v3(0.06, 0.30, 1.0).normalize_or_zero()), v3(0.16, 0.28, 0.22)))
+    k.ball(BODY, v3(0.0, 0.86, -0.13), v3(0.155, 0.15, 0.30))
+    k.box(BLACK, v3(0.0, 0.82, 0.30), v3(0.25, 0.09, 0.52), 0.04)
+    k.box_turned(BODY, v3(0.0, 0.87, 0.66), v3(0.19, 0.12, 0.40), 0.05, math.Quat.from_rotation_x(0.22))
+    k.box(TAIL, v3(0.0, 0.90, 0.86), v3(0.14, 0.05, 0.04), 0.015)
+    k.ball(BODY, v3(0.0, 0.88, f.z + 0.16), v3(0.165, 0.20, 0.26))
+    k.ball(LAMP, v3(0.0, 0.86, f.z - 0.06), v3(0.09, 0.06, 0.06))
+    k.box_turned(GLASS, v3(0.0, 1.09, f.z + 0.16), v3(0.24, 0.24, 0.03), 0.012, math.Quat.from_rotation_x(-0.75))
+    k.box_turned(BODY, v3(0.0, 0.50, -0.30), v3(0.32, 0.42, 0.34), 0.09, math.Quat.from_rotation_x(0.25))
+    // Mudguard over the front wheel.
+    k.box_turned(BODY, v3(0.0, f.radius * 2.0 + 0.03, f.z + 0.03), v3(0.14, 0.03, 0.34), 0.012, math.Quat.from_rotation_x(-0.05))
+    person(mut k, v3(0.0, 0.93, 0.24), v3(0.0, 1.29, -0.06), v3(0.32, 0.97, f.z + 0.44), v3(0.17, 0.42, 0.36), SECOND)
+    k.finish()
+}
+/// Racing kart with its driver.
+pub fn kart_model(d: KartDesc, p: Paint) -> geo.Model {
+    let k = Kit.new("kart", palette(p), v3(0.0, -(d.radius + 0.1), 0.0))
+    let (w, l) = (d.size.x, d.size.z)
+    k.box(BLACK, v3(0.0, 0.10, 0.0), v3(w * 0.55, 0.05, l * 0.86), 0.02)
+    k.box(BODY, v3(0.0, 0.20, -l * 0.44), v3(w * 0.80, 0.17, 0.36), 0.08)
+    k.box_turned(BODY, v3(0.0, 0.33, -l * 0.27), v3(w * 0.34, 0.12, 0.62), 0.05, math.Quat.from_rotation_x(0.32))
+    k.box(SECOND, v3(0.0, 0.295, -l * 0.44), v3(w * 0.22, 0.02, 0.30), 0.008)
+    k.box(BLACK, v3(0.0, 0.17, l * 0.49), v3(w * 0.9, 0.11, 0.10), 0.05)
+    for s in [-1.0f32, 1.0f32] {
+        k.box(BODY, v3(s * w * 0.42, 0.21, -0.01), v3(w * 0.22, 0.19, l * 0.36), 0.08)
+        k.bar(CHROME, v3(s * w * 0.44, d.radius, -l * 0.34), v3(0.0, d.radius, -l * 0.30), 0.02)
+        k.bar(CHROME, v3(s * w * 0.44, d.radius, l * 0.34), v3(0.0, d.radius, l * 0.34), 0.024)
+        k.bar(ALLOY, v3(s * 0.2, 0.42, l * 0.42), v3(s * 0.2, 0.34, l * 0.55), 0.045)
+        k.box(BLACK, v3(s * 0.23, 0.34, 0.22), v3(0.05, 0.30, 0.42), 0.02)
+    }
+    k.box(ALLOY, v3(0.0, 0.32, l * 0.36), v3(0.50, 0.28, 0.32), 0.05)
+    k.box_turned(BLACK, v3(0.0, 0.42, 0.40), v3(0.46, 0.52, 0.06), 0.025, math.Quat.from_rotation_x(-0.25))
+    k.box(BLACK, v3(0.0, 0.17, 0.17), v3(0.46, 0.08, 0.44), 0.03)
+    k.bar(BLACK, v3(0.0, 0.30, -0.42), v3(0.0, 0.52, -0.22), 0.018)
+    k.put(BLACK, lathe([(-0.018, 0.13), (0.0, 0.15), (0.018, 0.13), (0.0, 0.115), (-0.018, 0.13)], 24), math.Mat4.from_rotation_translation(math.Quat.from_rotation_arc(math.Vec3.X, v3(0.0, 0.74, 0.67)), v3(0.0, 0.53, -0.21)))
+    person(mut k, v3(0.0, 0.32, 0.20), v3(0.0, 0.70, 0.24), v3(0.13, 0.56, -0.20), v3(0.13, 0.22, -0.55), BODY)
+    k.finish()
+}
+/// Hull and top, without road wheels; draw those with `wheel_model` and belts with `track_model`.
+pub fn tank_model(d: TankDesc, p: Paint) -> geo.Model {
+    let m = palette(p)
+    m[BODY.to_u64()].clearcoat = 0.0
+    m[BODY.to_u64()].metal = 0.0
+    m[BODY.to_u64()].rough = 0.78
+    let k = Kit.new("tank", m, v3(0.0, -d.cg, 0.0))
+    let (w, l, h) = (d.size.x * 0.5, d.size.z, d.size.y)
+    let deck = d.radius * 2.0 + 0.62
+    let rings: Vec<Vec<math.Vec3>> = []
+    // Side profile of the hull: sloped glacis, flat deck, upright stern.
+    for q in [(-0.50f32, 0.78f32, 0.84f32), (-0.47f32, 0.62f32, 0.98f32), (-0.30f32, 0.46f32, deck), (0.30f32, 0.46f32, deck), (0.44f32, 0.46f32, deck + 0.04), (0.50f32, 0.66f32, deck)] {
+        let x = d.half - d.width * 0.5 - 0.04
+        rings.push([v3(-x, q.1, q.0 * l), v3(-x, q.2, q.0 * l), v3(x, q.2, q.0 * l), v3(x, q.1, q.0 * l)])
+    }
+    for i in 0..rings.len() - 1 { k.loft([rings[i].clone(), rings[i + 1].clone()], true) { _i, _j => BODY } }
+    k.cap(BODY, rings[0], math.Vec3.NEG_Z)
+    k.cap(BODY, rings[5], math.Vec3.Z)
+    for s in [-1.0f32, 1.0f32] {
+        // Fender and side skirt.
+        k.box(BODY, v3(s * (w - 0.31), deck - 0.03, 0.0), v3(0.70, 0.07, l * 0.98), 0.025)
+        for i in 0..6u32 { k.box(BODY, v3(s * (w - 0.0), deck - 0.24, (i.to_f32() - 2.5) * l * 0.155), v3(0.045, 0.42, l * 0.148), 0.012) }
+        k.box(LAMP, v3(s * w * 0.72, deck - 0.10, -0.485 * l), v3(0.20, 0.12, 0.10), 0.03)
+        k.box(TAIL, v3(s * w * 0.72, deck - 0.12, 0.50 * l), v3(0.16, 0.09, 0.05), 0.02)
+        k.box(BODY, v3(s * (w - 0.32), deck + 0.10, 0.20 * l), v3(0.46, 0.20, 1.5), 0.04)
+    }
+    // Turret as a loft of flattened octagons.
+    let turret: Vec<Vec<math.Vec3>> = []
+    for q in [(0.00f32, 1.02f32), (0.20f32, 1.12f32), (0.42f32, 1.02f32), (0.60f32, 0.72f32)] {
+        let ring: Vec<math.Vec3> = []
+        for i in 0..16u32 {
+            let (sn, cs) = ((i.to_f32() + 0.5) / 16.0 * std.f32.TAU).sin_cos()
+            ring.push(v3(cs * q.1 * 1.05, deck + 0.02 + q.0, 0.15 + sn * q.1 * 1.32))
+        }
+        turret.push(move ring)
+    }
+    k.loft(turret, true) { _i, _j => BODY }
+    k.cap(BODY, turret[3], math.Vec3.Y)
+    k.box(BODY, v3(0.0, deck + 0.30, -1.30), v3(0.72, 0.40, 0.55), 0.10)
+    k.put(BODY, lathe([(0.0, 0.10), (2.2, 0.085), (2.2, 0.115), (2.75, 0.115), (2.75, 0.075), (4.1, 0.07), (4.1, 0.045), (4.05, 0.0)], 20), math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(std.f32.HALF_PI), v3(0.0, deck + 0.32, -1.4)))
+    k.put(BODY, lathe([(0.0, 0.34), (0.16, 0.32), (0.18, 0.0)], 20), math.Mat4.from_rotation_translation(math.Quat.from_rotation_z(std.f32.HALF_PI), v3(0.42, deck + 0.60, 0.35)))
+    k.box(BODY, v3(0.0, deck + 0.30, 1.75), v3(1.7, 0.36, 0.55), 0.08)
+    k.bar(BLACK, v3(-0.7, deck + 0.6, 1.2), v3(-0.72, h + 1.4, 1.35), 0.012)
+    k.finish()
+}
+/// One link of the belt; place copies with `track_link`.
+pub fn track_model(d: TankDesc) -> geo.Model {
+    let k = Kit.new("track", palette(Paint {}), math.Vec3.ZERO)
+    k.box(BLACK, math.Vec3.ZERO, v3(d.width, 0.045, 0.15), 0.012)
+    k.box(RUBBER, v3(0.0, -0.028, 0.0), v3(d.width * 0.92, 0.03, 0.06), 0.008)
+    k.box(BLACK, v3(0.0, 0.05, 0.0), v3(0.05, 0.08, 0.06), 0.015)
+    k.finish()
+}
+/// Where link `i` of `n` sits on the belt of side -1 or 1 after it has run `run` metres, body space.
+pub fn TankDesc.track_link(d: TankDesc, side: f32, i: u32, n: u32, run: f32) -> math.Mat4 {
+    let r = d.radius + 0.04
+    // Ground run, slopes to sprocket and idler, top run.
+    let (g, e) = (d.ground * 0.5 + 0.08, d.size.z * 0.5 - 0.42)
+    let low = -d.cg + 0.03
+    let (axle, high) = (-d.cg + 0.68, -d.cg + 0.68 + r)
+    let loop_points = [(-g, low), (g, low), (e + r * 0.7, axle - r * 0.65), (e + r, axle), (e + r * 0.7, axle + r * 0.7), (e, high), (-e, high), (-e - r * 0.7, axle + r * 0.7), (-e - r, axle), (-e - r * 0.7, axle - r * 0.65)]
+    let total: f32 = 0.0
+    for k in 0..10u64 { total += (loop_points[(k + 1) % 10].0 - loop_points[k].0).hypot(loop_points[(k + 1) % 10].1 - loop_points[k].1) }
+    // The ground run moves backwards (+z) under a tank driving ahead.
+    let s = std.f32.rem_euclid(i.to_f32() / n.to_f32() * total + run, total)
+    for k in 0..10u64 {
+        let (a, b) = (loop_points[k], loop_points[(k + 1) % 10])
+        let len = (b.0 - a.0).hypot(b.1 - a.1)
+        if s <= len {
+            let t = s / len
+            let turn = math.Quat.from_rotation_x(-((b.1 - a.1).atan2(b.0 - a.0)))
+            return math.Mat4.from_rotation_translation(turn, v3(side * d.half, a.1 + (b.1 - a.1) * t, a.0 + (b.0 - a.0) * t))
+        }
+        s -= len
+    }
+    math.Mat4.IDENTITY
+}
+/// A round-cornered ring of half-width `w` and half-length `l` at height `y`.
+fn oval(w: f32, l: f32, y: f32) -> Vec<math.Vec3> {
+    let out: Vec<math.Vec3> = []
+    for i in 0..36u32 {
+        let (sn, cs) = (i.to_f32() / 36.0 * std.f32.TAU).sin_cos()
+        out.push(v3(std.f32.signum(cs) * cs.abs().pow(0.5) * w, y, std.f32.signum(sn) * sn.abs().pow(0.5) * l))
+    }
+    out
+}
+/// Turns a lathe about x into one about z.
+fn facing(at: math.Vec3) -> math.Mat4 { math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(-std.f32.HALF_PI), at) }
+/// Hovercraft with a skirt, a cabin and a ducted fan. Its fan is a `prop_model` of radius 0.62 at (0, 0.85, 1.75).
+pub fn hover_model(d: HoverDesc, p: Paint) -> geo.Model {
+    let k = Kit.new("hovercraft", palette(p), math.Vec3.ZERO)
+    let (w, l) = (d.size.x * 0.5, d.size.z * 0.5)
+    let ground = -0.3 - d.skirt
+    let skirt = [oval(w * 0.90, l * 0.93, ground + 0.02), oval(w * 0.99, l * 0.99, ground + 0.12), oval(w * 1.03, l * 1.02, ground + 0.26), oval(w * 0.99, l * 0.99, ground + 0.40), oval(w * 0.90, l * 0.95, ground + 0.47)]
+    k.loft(skirt, true) { _i, _j => BLACK }
+    let hull = [oval(w * 0.90, l * 0.95, ground + 0.46), oval(w * 0.94, l * 0.97, ground + 0.52), oval(w * 0.90, l * 0.94, ground + 0.62), oval(w * 0.74, l * 0.84, ground + 0.72)]
+    k.loft(hull, true) { i, _j => if i == 1 { SECOND } else { BODY } }
+    k.cap(BODY, hull[3], math.Vec3.Y)
+    let top = ground + 0.72
+    // Cabin: painted base, dark canopy.
+    k.ball(BODY, v3(0.0, top + 0.02, -0.40), v3(0.72, 0.42, 1.12))
+    k.ball(GLASS, v3(0.0, top + 0.26, -0.46), v3(0.60, 0.46, 0.88))
+    k.box(BODY, v3(0.0, top + 0.70, -0.25), v3(0.62, 0.05, 0.62), 0.024)
+    // Duct, stator, rudders.
+    let hub = v3(0.0, 0.85, 1.75)
+    k.put(SECOND, lathe([(-0.22, 0.68), (-0.24, 0.74), (0.0, 0.80), (0.24, 0.74), (0.22, 0.68), (-0.22, 0.68)], 36), facing(hub))
+    k.put(BLACK, lathe([(-0.3, 0.0), (-0.24, 0.12), (0.12, 0.14), (0.3, 0.06), (0.32, 0.0)], 20), facing(hub))
+    k.box(BLACK, hub.add(v3(0.0, -0.42, -0.02)), v3(0.10, 0.80, 0.16), 0.03)
+    for s in [-1.0f32, 1.0f32] {
+        k.box(BLACK, hub.add(v3(s * 0.38, 0.0, -0.02)), v3(0.72, 0.05, 0.08), 0.02)
+        k.box(BODY, hub.add(v3(s * 0.26, 0.0, 0.46)), v3(0.04, 1.18, 0.34), 0.015)
+        k.box(LAMP, v3(s * 0.48, ground + 0.60, -l * 0.95), v3(0.20, 0.09, 0.08), 0.03)
+        k.box(TAIL, v3(s * 0.62, ground + 0.58, l * 0.955), v3(0.22, 0.07, 0.05), 0.02)
+        k.box(BLACK, v3(s * w * 0.62, top + 0.02, 0.9), v3(0.20, 0.10, 0.9), 0.03)
+    }
+    k.finish()
+}
+/// A propeller or rotor that turns about x: blades of radius `r`.
+pub fn prop_model(r: f32, blades: u32, chord: f32) -> geo.Model {
+    let k = Kit.new("propeller", palette(Paint {}), math.Vec3.ZERO)
+    for i in 0..blades {
+        let turn = math.Quat.from_rotation_x(i.to_f32() / blades.to_f32() * std.f32.TAU)
+        let twist = turn.mul(math.Quat.from_rotation_y(0.3))
+        k.put(BLACK, rounded_box(v3(chord * 0.14, r * 0.92, chord), chord * 0.06), math.Mat4.from_rotation_translation(twist, turn.mul_vec3(v3(0.0, r * 0.52, 0.0))))
+        k.put(TAIL, rounded_box(v3(chord * 0.15, r * 0.06, chord * 1.01), chord * 0.06), math.Mat4.from_rotation_translation(twist, turn.mul_vec3(v3(0.0, r * 0.96, 0.0))))
+    }
+    k.put(ALLOY, lathe([(-r * 0.05, 0.0), (-r * 0.04, r * 0.07), (r * 0.05, r * 0.06), (r * 0.12, 0.0)], 16), math.Mat4.IDENTITY)
+    k.finish()
+}
+/// A tapered wing from `a` to `b` (points on the quarter chord); `up` is the thick direction.
+fn Kit.wing(mut k: Kit, mat: u32, a: math.Vec3, b: math.Vec3, root: f32, tip: f32, thick: f32, up: math.Vec3) {
+    // Symmetric section: chord position, half thickness.
+    let half = [(0.0f32, 0.0f32), (0.03f32, 0.5f32), (0.12f32, 0.86f32), (0.32f32, 1.0f32), (0.60f32, 0.72f32), (0.85f32, 0.30f32), (1.0f32, 0.04f32)]
+    let rings: Vec<Vec<math.Vec3>> = []
+    for e in [(0.0f32, 1.0f32), (0.97f32, 1.0f32), (1.0f32, 0.55f32)] {
+        let at = a.add(b.sub(a).scale(e.0))
+        let c = (root + (tip - root) * e.0) * (0.6 + 0.4 * e.1)
+        let ring: Vec<math.Vec3> = []
+        for i in 0..7u64 { ring.push(at.add(v3(0.0, 0.0, (half[i].0 - 0.25) * c)).add(up.scale(half[i].1 * thick * c * 0.5 * e.1))) }
+        for i in 1..6u64 { ring.push(at.add(v3(0.0, 0.0, (half[6 - i].0 - 0.25) * c)).add(up.scale(-half[6 - i].1 * thick * c * 0.5 * e.1))) }
+        rings.push(move ring)
+    }
+    k.loft(rings, true) { _i, _j => mat }
+    k.cap(mat, rings[2], b.sub(a).normalize_or_zero())
+}
+/// Round body along z: sections of (z, half-width, half-height, height of the middle).
+fn Kit.tube(mut k: Kit, sections: [(f32, f32, f32, f32)], pick: |u64, u64| -> u32 from {}) {
+    let rings: Vec<Vec<math.Vec3>> = []
+    for s in sections {
+        let ring: Vec<math.Vec3> = []
+        for i in 0..24u32 {
+            let (sn, cs) = (i.to_f32() / 24.0 * std.f32.TAU).sin_cos()
+            ring.push(v3(cs * s.1, s.3 + sn * s.2, s.0))
+        }
+        rings.push(move ring)
+    }
+    k.loft(rings, true, pick)
+}
+/// Airframe without wheels and propeller: draw those with `wheel_model` and `prop_model` at `PlaneDesc.engine`.
+pub fn plane_model(d: PlaneDesc, p: Paint) -> geo.Model {
+    let k = Kit.new(d.name, palette(p), math.Vec3.ZERO)
+    let half = d.size.x * 0.5
+    if d.thrust > 0.0 {
+        // Ring points run from the right side (0) over the top (6) to the left (12) and under the belly (18).
+        k.tube([(-6.4, 0.02, 0.02, -0.18), (-5.8, 0.20, 0.20, -0.14), (-4.6, 0.40, 0.44, 0.0), (-3.6, 0.48, 0.66, 0.16), (-2.8, 0.52, 0.86, 0.30), (-1.8, 0.58, 0.92, 0.34), (-0.9, 0.66, 0.80, 0.20), (0.4, 0.72, 0.66, 0.05), (2.4, 0.62, 0.58, 0.05), (4.4, 0.44, 0.44, 0.10), (5.1, 0.36, 0.36, 0.12)]) { i, j => if i >= 2 && i <= 5 && j >= 3 && j <= 8 { GLASS } else if j >= 14 && j <= 21 { SECOND } else { BODY } }
+        k.put(BLACK, lathe([(0.0, 0.0), (0.12, 0.33), (0.18, 0.33)], 24), facing(v3(0.0, 0.12, 4.95)))
+        for s in [-1.0f32, 1.0f32] {
+            k.wing(BODY, v3(s * 0.5, -0.26, -0.10), v3(s * half, -0.10, 1.55), 2.9, 1.0, 0.10, math.Vec3.Y)
+            k.wing(BODY, v3(s * 0.3, 0.10, 4.45), v3(s * 2.0, -0.08, 5.25), 1.45, 0.7, 0.08, math.Vec3.Y)
+            k.box(BODY, v3(s * 0.70, 0.02, -1.35), v3(0.34, 0.55, 1.6), 0.15)
+            k.box(BLACK, v3(s * 0.72, 0.02, -2.13), v3(0.24, 0.42, 0.08), 0.03)
+            k.ball(TAIL, v3(s * half, -0.10, 1.6), v3(0.05, 0.05, 0.18))
+        }
+        k.wing(SECOND, v3(0.0, 0.40, 3.6), v3(0.0, 2.35, 4.95), 2.3, 0.95, 0.09, math.Vec3.X)
+    } else {
+        k.tube([(-2.35, 0.10, 0.10, -0.10), (-2.2, 0.36, 0.34, -0.10), (-1.7, 0.50, 0.44, -0.10), (-1.05, 0.55, 0.50, -0.06), (-0.75, 0.56, 0.62, 0.04), (-0.35, 0.56, 0.76, 0.12), (0.55, 0.55, 0.74, 0.10), (1.15, 0.48, 0.58, 0.06), (2.4, 0.30, 0.36, 0.08), (4.0, 0.15, 0.20, 0.12), (5.0, 0.07, 0.12, 0.14)]) { i, j => if (i == 3 || i == 4) && j >= 1 && j <= 10 { GLASS } else if (i == 5 || i == 6) && ((j >= 1 && j <= 3) || (j >= 8 && j <= 10)) { GLASS } else if j == 0 || j == 11 || j == 12 || j == 23 { SECOND } else { BODY } }
+        for s in [-1.0f32, 1.0f32] {
+            k.wing(BODY, v3(s * 0.3, 0.84, -0.20), v3(s * half, 0.98, -0.12), 1.62, 1.18, 0.13, math.Vec3.Y)
+            k.wing(BODY, v3(s * 0.05, 0.14, 4.35), v3(s * 1.75, 0.14, 4.55), 1.10, 0.70, 0.10, math.Vec3.Y)
+            k.bar(SECOND, v3(s * 0.50, -0.30, -0.05), v3(s * 2.6, 0.84, -0.05), 0.035)
+            k.ball(if s < 0.0 { TAIL } else { LAMP }, v3(s * half, 0.98, 0.05), v3(0.05, 0.04, 0.16))
+        }
+        k.wing(SECOND, v3(0.0, 0.20, 4.2), v3(0.0, 1.62, 4.85), 1.35, 0.72, 0.10, math.Vec3.X)
+        k.put(CHROME, lathe([(0.0, 0.17), (0.16, 0.12), (0.26, 0.0)], 20), math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(std.f32.HALF_PI), v3(0.0, -0.10, -2.33)))
+        k.box(BLACK, v3(0.0, -0.36, -2.18), v3(0.36, 0.12, 0.10), 0.04)
+    }
+    for g in d.gear {
+        let top = if g.hub.x == 0.0 { v3(0.0, -0.3, g.hub.z + 0.05) } else { v3(std.f32.signum(g.hub.x) * 0.4, -0.35, g.hub.z - 0.1) }
+        k.bar(ALLOY, top, v3(g.hub.x - std.f32.signum(g.hub.x) * on(g.hub.x != 0.0) * g.width * 0.6, g.hub.y, g.hub.z), 0.035)
+    }
+    k.finish()
+}
+/// Fuselage without rotors: draw those with `prop_model` at `Rotor.pos` and the tail.
+pub fn copter_model(d: CopterDesc, p: Paint) -> geo.Model {
+    let k = Kit.new(d.name, palette(p), math.Vec3.ZERO)
+    if d.rotors.len() > 1 {
+        let s = d.size.x
+        k.box(BODY, math.Vec3.ZERO, v3(s * 0.34, s * 0.17, s * 0.62), s * 0.06)
+        k.box(SECOND, v3(0.0, s * 0.09, s * 0.05), v3(s * 0.22, s * 0.06, s * 0.36), s * 0.025)
+        k.ball(BLACK, v3(0.0, -s * 0.10, -s * 0.28), math.Vec3.splat(s * 0.075))
+        k.ball(GLASS, v3(0.0, -s * 0.10, -s * 0.335), math.Vec3.splat(s * 0.04))
+        for r in d.rotors {
+            k.bar(BLACK, v3(r.pos.x * 0.3, 0.0, r.pos.z * 0.45), v3(r.pos.x, r.pos.y - s * 0.06, r.pos.z), s * 0.028)
+            k.box(ALLOY, v3(r.pos.x, r.pos.y - s * 0.05, r.pos.z), v3(s * 0.10, s * 0.10, s * 0.10), s * 0.03)
+            k.bar(BLACK, v3(r.pos.x * 0.8, 0.0, r.pos.z * 0.8), v3(r.pos.x * 0.9, -d.skid, r.pos.z * 0.9), s * 0.016)
+            k.ball(if r.pos.z < 0.0 { LAMP } else { TAIL }, v3(r.pos.x, r.pos.y - s * 0.115, r.pos.z), math.Vec3.splat(s * 0.03))
+        }
+        return k.finish()
+    }
+    k.tube([(-2.35, 0.05, 0.05, -0.30), (-2.15, 0.38, 0.36, -0.24), (-1.7, 0.70, 0.66, -0.10), (-1.1, 0.88, 0.86, 0.04), (-0.4, 0.92, 0.94, 0.08), (0.4, 0.90, 0.92, 0.08), (1.1, 0.70, 0.72, 0.16), (1.8, 0.38, 0.42, 0.34), (3.4, 0.20, 0.23, 0.48), (5.9, 0.11, 0.13, 0.62)]) { i, j => if i <= 3 && (j <= 9 && j >= 1 || j >= 22 || j <= 13 && j >= 10) { GLASS } else if (i == 4) && ((j >= 0 && j <= 3) || (j >= 8 && j <= 11)) { GLASS } else if i >= 7 && i < 9 { SECOND } else { BODY } }
+    k.box(BODY, v3(0.0, 1.05, 0.35), v3(0.86, 0.44, 1.9), 0.18)
+    k.box(BLACK, v3(0.0, 1.06, -0.60), v3(0.55, 0.26, 0.05), 0.02)
+    k.bar(ALLOY, v3(0.0, 1.1, 0.0), v3(0.0, 1.62, 0.0), 0.07)
+    k.wing(BODY, v3(0.0, 0.55, 5.9), v3(0.0, 1.55, 6.35), 0.85, 0.5, 0.12, math.Vec3.X)
+    k.wing(BODY, v3(0.0, 0.60, 5.85), v3(0.0, -0.10, 6.2), 0.7, 0.4, 0.12, math.Vec3.X)
+    for s in [-1.0f32, 1.0f32] {
+        k.wing(BODY, v3(s * 0.1, 0.55, 4.6), v3(s * 1.0, 0.55, 4.7), 0.5, 0.36, 0.12, math.Vec3.Y)
+        k.bar(BLACK, v3(s * 1.0, -d.skid + 0.04, -1.5), v3(s * 1.0, -d.skid + 0.04, 1.5), 0.045)
+        k.bar(BLACK, v3(s * 1.0, -d.skid + 0.04, -1.5), v3(s * 1.0, -d.skid + 0.22, -1.85), 0.045)
+        for z in [-0.8f32, 0.8f32] { k.bar(ALLOY, v3(s * 0.45, -0.70, z), v3(s * 1.0, -d.skid + 0.04, z), 0.035) }
+    }
+    k.ball(TAIL, v3(0.0, -0.80, 0.2), math.Vec3.splat(0.07))
+    k.finish()
+}
+/// Hull with the deck fittings that suit it: outboard and windscreen, wheelhouse, or mast. `middle` is `Boat.middle`.
+pub fn boat_model(d: BoatDesc, middle: f32, p: Paint) -> geo.Model {
+    let k = Kit.new(d.name, palette(p), v3(0.0, -d.cg, middle))
+    let (len, deep) = (d.size.z, d.size.y)
+    let rings: Vec<Vec<math.Vec3>> = []
+    let deck: Vec<Vec<math.Vec3>> = []
+    let cuts: u32 = 40
+    for i in 0..=cuts {
+        let t = std.f32.max(i.to_f32() / cuts.to_f32(), 0.004)
+        let half = d.size.x * 0.5 * hull_width(t)
+        let keel = hull_rise(t) * deep
+        let top = deep * (1.0 + 0.16 * (1.0 - t) * (1.0 - t))
+        let chine = std.f32.min(keel + half * 0.86 * d.deadrise.tan(), top - 0.02)
+        let z = (t - 0.5) * len
+        let skin = [(0.0f32, keel), (half * 0.45, keel + (chine - keel) * 0.52), (half * 0.86, chine), (half * 0.93, chine + (top - chine) * 0.12), (half * 1.0, chine + (top - chine) * 0.6), (half * 1.03, top - 0.03), (half * 1.0, top + 0.01), (half * 0.92, top)]
+        let out: Vec<math.Vec3> = []
+        for q in 0..8u64 { out.push(v3(-skin[7 - q].0, skin[7 - q].1, z)) }
+        for q in 1..8u64 { out.push(v3(skin[q].0, skin[q].1, z)) }
+        rings.push(move out)
+        let floor = top - if t > 0.36 && d.outboard { deep * 0.42 } else { 0.05 }
+        deck.push([v3(-half * 0.92, top, z), v3(-half * 0.90, floor, z), v3(0.0, floor + 0.02, z), v3(half * 0.90, floor, z), v3(half * 0.92, top, z)])
+    }
+    k.loft(rings, false) { _i, j => if j == 0 || j == 1 || j == 12 || j == 13 { SECOND } else if j >= 4 && j <= 9 { if d.outboard { BODY } else { BLACK } } else { BODY } }
+    k.loft(deck, false) { _i, j => if j == 0 || j == 3 { BODY } else { SECOND } }
+    k.cap(BODY, rings[cuts.to_u64()], math.Vec3.Z)
+    let back = len * 0.5
+    if d.outboard {
+        k.box(BLACK, v3(0.0, deep * 1.10, back + 0.22), v3(0.40, 0.48, 0.56), 0.14)
+        k.box(BLACK, v3(0.0, deep * 0.42, back + 0.24), v3(0.14, 0.95, 0.24), 0.05)
+        k.box(BLACK, v3(0.0, -0.10, back + 0.28), v3(0.10, 0.12, 0.42), 0.045)
+        k.box_turned(GLASS, v3(0.0, deep * 1.32, -len * 0.10), v3(d.size.x * 0.76, 0.42, 0.03), 0.012, math.Quat.from_rotation_x(-0.75))
+        k.box(BODY, v3(0.0, deep * 0.98, -len * 0.07), v3(d.size.x * 0.74, 0.34, 0.34), 0.10)
+        for s in [-1.0f32, 1.0f32] { k.box(CLOTH, v3(s * d.size.x * 0.22, deep * 0.78, len * 0.08), v3(0.46, 0.50, 0.48), 0.10) }
+        k.box(CLOTH, v3(0.0, deep * 0.72, len * 0.36), v3(d.size.x * 0.74, 0.32, 0.5), 0.10)
+        person(mut k, v3(d.size.x * 0.22, deep * 1.02, len * 0.07), v3(d.size.x * 0.22, deep * 1.02 + 0.42, len * 0.075), v3(0.36, deep * 1.2, -len * 0.02), v3(0.42, deep * 0.66, -len * 0.02), SECOND)
+    } else if d.sail is .Some(q) {
+        k.box(SECOND, v3(0.0, deep + 0.12, -len * 0.08), v3(d.size.x * 0.48, 0.34, len * 0.34), 0.12)
+        for s in [-1.0f32, 1.0f32] { k.box(GLASS, v3(s * d.size.x * 0.243, deep + 0.16, -len * 0.08), v3(0.02, 0.12, len * 0.24), 0.008) }
+        let foot = v3(0.0, deep, mast_at(q) - middle)
+        k.bar(ALLOY, foot, foot.add(v3(0.0, mast_height(q) + 0.5, 0.0)), 0.05)
+        for s in [-1.0f32, 1.0f32] { k.bar(CHROME, foot.add(v3(0.0, mast_height(q) + 0.3, 0.0)), v3(s * d.size.x * 0.48, deep, mast_at(q) - middle + 0.2), 0.008) }
+        k.bar(CHROME, foot.add(v3(0.0, mast_height(q) + 0.3, 0.0)), v3(0.0, deep * 1.15, -back + 0.1), 0.008)
+        k.box(BLACK, v3(0.0, d.cg + d.keel.pos.y, d.keel.pos.z - middle), v3(0.12, 1.5, 0.75), 0.05)
+        k.ball(BLACK, v3(0.0, d.cg + d.keel.pos.y - 0.72, d.keel.pos.z - middle), v3(0.17, 0.14, 0.62))
+        k.box(BLACK, v3(0.0, d.cg + d.rudder.pos.y + 0.1, back - 0.1), v3(0.05, 0.95, 0.3), 0.02)
+        k.bar(BLACK, v3(0.0, deep + 0.18, back - 0.1), v3(0.0, deep + 0.30, back - 1.1), 0.02)
+        person(mut k, v3(0.5, deep + 0.10, len * 0.30), v3(0.5, deep + 0.52, len * 0.30), v3(0.05, deep + 0.32, len * 0.34), v3(0.15, deep - 0.02, len * 0.24), BODY)
+    } else {
+        let u = deep / 2.4
+        k.box(SECOND, v3(0.0, deep + 0.95 * u, -len * 0.08), v3(d.size.x * 0.62, 2.0 * u, len * 0.24), 0.08)
+        k.box(GLASS, v3(0.0, deep + 1.40 * u, -len * 0.08), v3(d.size.x * 0.63, 0.55 * u, len * 0.215), 0.04)
+        k.box(GLASS, v3(0.0, deep + 1.40 * u, -len * 0.20), v3(d.size.x * 0.52, 0.55 * u, 0.04), 0.01)
+        k.box(BODY, v3(0.0, deep + 2.02 * u, -len * 0.08), v3(d.size.x * 0.70, 0.12 * u, len * 0.28), 0.05)
+        k.bar(ALLOY, v3(0.0, deep, len * 0.14), v3(0.0, deep + 4.6 * u, len * 0.12), 0.08 * u)
+        k.bar(ALLOY, v3(0.0, deep + 1.2 * u, len * 0.14), v3(0.0, deep + 3.4 * u, len * 0.44), 0.055 * u)
+        k.box(BLACK, v3(0.0, deep + 0.35 * u, len * 0.34), v3(d.size.x * 0.45, 0.6 * u, len * 0.10), 0.06)
+        k.put(BODY, lathe([(0.0, 0.26 * u), (1.1 * u, 0.24 * u), (1.1 * u, 0.0)], 20), math.Mat4.from_rotation_translation(math.Quat.from_rotation_z(std.f32.HALF_PI), v3(0.0, deep + 2.0 * u, -len * 0.02)))
+        for s in [-1.0f32, 1.0f32] { for i in 0..4u32 { k.put(RUBBER, lathe([(-0.09, 0.14 * u), (-0.09, 0.30 * u), (0.09, 0.30 * u), (0.09, 0.14 * u)], 16), math.Mat4.from_translation(v3(s * d.size.x * 0.52, deep * 0.80, (i.to_f32() - 0.6) * len * 0.13))) } }
+    }
+    k.finish()
+}
+fn mast_height(s: Sail) -> f32 { (s.area * s.aspect * 0.6).sqrt() * 1.25 }
+/// Mast position in body space: the boom swings about it.
+pub fn mast_at(s: Sail) -> f32 { s.pos.z - 1.0 }
+/// Mainsail and boom, hinged at the mast (origin at deck height); turn it about y by `-Boat.boom`. `fill` bellies the cloth, -1 .. 1, to starboard.
+pub fn sail_model(s: Sail, fill: f32, p: Paint) -> geo.Model {
+    let m = palette(p)
+    m[SECOND.to_u64()].double_sided = true
+    m[SECOND.to_u64()].clearcoat = 0.0
+    m[SECOND.to_u64()].rough = 0.85
+    m[SECOND.to_u64()].translucency = 0.5
+    let k = Kit.new("sail", m, math.Vec3.ZERO)
+    let high = mast_height(s)
+    let foot = s.area * 0.75 * 2.0 / high
+    k.bar(ALLOY, v3(0.0, 0.75, 0.0), v3(0.0, 0.75, foot * 1.03), 0.04)
+    let rings: Vec<Vec<math.Vec3>> = []
+    for i in 0..=14u32 {
+        let v = i.to_f32() / 14.0
+        // A slight roach: the trailing edge is not quite straight.
+        let c = foot * (1.0 - v + 0.10 * (v * std.f32.PI).sin()) + 0.04
+        let ring: Vec<math.Vec3> = []
+        for j in 0..=12u32 {
+            let u = j.to_f32() / 12.0
+            ring.push(v3(fill * 0.11 * c * (u * (1.0 - u) * 4.0) * (1.0 - v * 0.4), 0.82 + v * high * 0.98, u * c))
+        }
+        rings.push(move ring)
+    }
+    k.loft(rings, false) { _i, _j => SECOND }
+    k.finish()
+}
+
+test "every vehicle has a sound body of its own size" {
+    for d in garage() {
+        let m = car_model(d, Paint {})
+        let (lo, hi) = (math.Vec3.splat(1000.0), math.Vec3.splat(-1000.0))
+        let triangles: u64 = 0
+        for g in m.meshes {
+            assert g.problem() == ""
+            lo = lo.min(g.bounds().min)
+            hi = hi.max(g.bounds().max)
+            triangles += g.triangle_count()
+        }
+        let size = hi.sub(lo)
+        assert (size.z - d.size.z).abs() < 0.3 + d.size.z * 0.06 && size.x < 0.3 + d.size.x * 1.3 && triangles < 40000
+        // Nothing hangs below the wheels.
+        assert lo.y > -d.cg
+    }
+    let boats = [speedboat(), trawler(), sailboat()]
+    for d in boats { for g in boat_model(d, 0.0, Paint {}).meshes { assert g.problem() == "" } }
+    for d in [trainer_plane(), jet_plane()] { for g in plane_model(d, Paint {}).meshes { assert g.problem() == "" } }
+    for d in [drone(), helicopter()] { for g in copter_model(d, Paint {}).meshes { assert g.problem() == "" } }
+    for g in tank_model(tank_desc(), Paint {}).meshes { assert g.problem() == "" }
+    for g in hover_model(HoverDesc {}, Paint {}).meshes { assert g.problem() == "" }
+    for g in kart_model(kart_desc(), Paint {}).meshes { assert g.problem() == "" }
+}

@@ -1,0 +1,137 @@
+namespace vehicle
+
+/// A tracked vehicle. Each track is one belt over a row of sprung road wheels that share its speed.
+pub struct TankDesc {
+    pub name: str = "tank"
+    pub mass: f32 = 42000.0
+    pub size: math.Vec3 = math.Vec3 { x: 3.5, y: 2.3, z: 6.8 }
+    pub cg: f32 = 1.05
+    pub clearance: f32 = 0.45
+    /// Road wheels per side, their radius, half the distance between tracks, track width and length on the ground.
+    pub wheels: u32 = 6
+    pub radius: f32 = 0.33
+    pub half: f32 = 1.4
+    pub width: f32 = 0.58
+    pub ground: f32 = 4.4
+    pub freq: f32 = 1.2
+    pub damp: f32 = 0.45
+    /// Engine power at the sprockets in W and the most pull per track in N.
+    pub power: f32 = 750000.0
+    pub pull: f32 = 210000.0
+    /// Top speeds in m/s, and brake force per track in N.
+    pub top: f32 = 18.0
+    pub back: f32 = 5.0
+    pub brakes: f32 = 160000.0
+    /// Difference of track speeds at full steering, m/s.
+    pub turn: f32 = 5.0
+    /// Mass of belts and gears that spin up with the vehicle, kg per side.
+    pub belt: f32 = 2500.0
+    pub tyre: Tyre = Tyre { mu: 0.85, peak_slip: 0.12, peak_angle: 0.45, load_fade: 0.02, relax: 0.3, loose: 1.3, winter: 1.3 }
+    pub surfaces: Vec<Surface>
+}
+/// `throttle` -1 back .. 1 ahead; `steer` -1..1, also on the spot.
+@derive(Copy) pub struct Levers { pub throttle: f32 = 0.0, pub steer: f32 = 0.0, pub brake: f32 = 0.0 }
+pub struct Tank {
+    pub desc: TankDesc
+    /// Left side front to rear, then the right side.
+    pub wheels: Vec<Wheel>
+    pub specs: Vec<WheelDesc>
+    /// Belt speed in m/s and distance run, left and right: scroll the track texture by `run`.
+    pub left: f32 = 0.0
+    pub right: f32 = 0.0
+    pub run_left: f32 = 0.0
+    pub run_right: f32 = 0.0
+    /// 0..1 of full power: engine sound.
+    pub load: f32 = 0.0
+}
+pub fn tank_desc() -> TankDesc { TankDesc { surfaces: surfaces() } }
+pub fn TankDesc.body(d: TankDesc, ground: math.Vec3, heading: f32) -> Body {
+    Body { pos: ground.add(v3(0.0, d.cg, 0.0)), rot: math.Quat.from_rotation_y(-heading), mass: d.mass, inertia: box_inertia(d.mass, d.size) }
+}
+pub fn Tank.new(move d: TankDesc) -> Tank {
+    let n = d.wheels * 2
+    let load = d.mass * GRAVITY / n.to_f32()
+    let w = std.f32.TAU * d.freq
+    let m = d.mass / n.to_f32()
+    let specs: Vec<WheelDesc> = []
+    for side in [-1.0f32, 1.0f32] { for i in 0..d.wheels {
+        let z = (i.to_f32() / (d.wheels - 1).to_f32() - 0.5) * d.ground
+        specs.push(WheelDesc { hub: v3(side * d.half, d.radius - d.cg, z), radius: d.radius, width: d.width, spring: m * w * w, damper: 2.0 * d.damp * m * w, load, bump: 0.25, droop: 0.16, tyre: d.tyre })
+    } }
+    Tank { desc: move d, wheels: Vec.filled(n.to_u64(), Wheel {}), specs }
+}
+pub fn Tank.tick(mut t: Tank, b: Body, ctl: Levers, dt: f32, cast: |math.Vec3, math.Vec3, f32| -> Option<geo.Hit> from {}) -> Wrench {
+    let steps: u32 = 8
+    let h = dt / steps.to_f32()
+    let q = b
+    let sum = Wrench {}
+    let n = t.desc.wheels.to_u64()
+    for i in 0..t.wheels.len() { t.wheels[i].probe(t.specs[i], b, cast) }
+    let gas = ctl.throttle.clamp(-1.0, 1.0)
+    let steer = ctl.steer.clamp(-1.0, 1.0)
+    let base = if gas >= 0.0 { gas * t.desc.top } else { gas * t.desc.back }
+    // Turning at speed is gentler than on the spot.
+    let split = steer * t.desc.turn * 0.5 * (1.0 - 0.45 * (b.speed().abs() / t.desc.top).clamp(0.0, 1.0))
+    let idle = gas.abs() < 0.02 && steer.abs() < 0.02
+    for _s in 0..steps {
+        let out = Wrench {}
+        let (pl, pr) = (0.0f32, 0.0f32)
+        for i in 0..t.wheels.len() {
+            let d = t.specs[i]
+            let belt = if i < n { t.left } else { t.right }
+            t.wheels[i].spin = belt / d.radius
+            t.wheels[i].suspend(d, q, 0.0)
+            let s = t.desc.surfaces[t.wheels[i].ground.to_u64()]
+            t.wheels[i].grip(d, q, s, 0.0, h, mut out)
+            let drag = t.wheels[i].drive
+            if i < n { pl += drag } else { pr += drag }
+        }
+        // Each side is driven towards its own speed; both share the engine.
+        let hold = t.desc.belt * 8.0
+        let want_l = ((base + split - t.left) * hold + pl).clamp(-t.desc.pull, t.desc.pull)
+        let want_r = ((base - split - t.right) * hold + pr).clamp(-t.desc.pull, t.desc.pull)
+        let used = std.f32.max(want_l * t.left + want_r * t.right, 0.0)
+        let share = if used > t.desc.power { t.desc.power / used } else { 1.0f32 }
+        t.load = std.f32.min(used / t.desc.power, 1.0)
+        let (fl, fr) = if idle { (0.0f32, 0.0f32) } else { (want_l * share, want_r * share) }
+        t.left += (fl - pl) * h / t.desc.belt
+        t.right += (fr - pr) * h / t.desc.belt
+        let roll: f32 = 0.03
+        let stop = (std.f32.max(ctl.brake, if idle { 0.25 } else { 0.0 }) * t.desc.brakes + roll * q.mass * GRAVITY * 0.5) * h / t.desc.belt
+        t.left = approach(t.left, 0.0, stop)
+        t.right = approach(t.right, 0.0, stop)
+        q.step(out, h)
+        sum = sum.add(out)
+    }
+    t.run_left += t.left * dt
+    t.run_right += t.right * dt
+    for w in mut t.wheels { w.angle = std.f32.rem_euclid(w.angle + w.spin * dt, std.f32.TAU) }
+    sum.scale(1.0 / steps.to_f32())
+}
+pub fn Tank.step(mut t: Tank, mut b: Body, ctl: Levers, dt: f32, cast: |math.Vec3, math.Vec3, f32| -> Option<geo.Hit> from {}) {
+    let w = t.tick(b, ctl, dt, cast)
+    b.step(w, dt)
+    let (x, z) = (t.desc.size.x * 0.5, t.desc.size.z * 0.5)
+    let (lo, hi) = (t.desc.clearance - t.desc.cg, t.desc.size.y - t.desc.cg)
+    let hull = [v3(-x, lo + 0.3, -z), v3(x, lo + 0.3, -z), v3(-x, lo + 0.2, z), v3(x, lo + 0.2, z), v3(-x * 0.6, hi, 0.0), v3(x * 0.6, hi, 0.0), v3(-x, lo, 0.0), v3(x, lo, 0.0)]
+    let _ = b.collide(hull, 0.6, dt, cast)
+}
+
+test "a tank rolls, stops and turns on the spot" {
+    let t = Tank.new(tank_desc())
+    let b = t.desc.body(math.Vec3.ZERO, 0.0)
+    let to_32: f32 = -1.0
+    for i in 0..1500u32 {
+        t.step(mut b, Levers { throttle: 1.0 }, TICK) { p, r, m => flat(p, r, m, geo.DIRT) }
+        if to_32 < 0.0 && b.speed() * 3.6 > 32.0 { to_32 = i.to_f32() * TICK }
+    }
+    // Published figures for tanks of about 18 kW per tonne are 5 to 7 s.
+    assert to_32 > 2.0 && to_32 < 7.0
+    assert b.speed() * 3.6 > 58.0 && b.speed() * 3.6 < 68.0
+    for _i in 0..240 { t.step(mut b, Levers { brake: 1.0 }, TICK) { p, r, m => flat(p, r, m, geo.DIRT) } }
+    assert b.speed().abs() < 0.2
+    let from = b.pos
+    for _i in 0..300 { t.step(mut b, Levers { steer: 1.0 }, TICK) { p, r, m => flat(p, r, m, geo.DIRT) } }
+    assert -b.spin.y > 0.6 && -b.spin.y < 1.8 && b.pos.distance(from) < 0.5
+    assert t.left > 1.0 && t.right < -1.0
+}

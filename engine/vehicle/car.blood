@@ -1,0 +1,552 @@
+namespace vehicle
+
+/// How a pair of shafts may turn at different speeds. `Limited` passes up to `lock` × the torque it carries across.
+@derive(Copy, Eq) pub enum Diff { Open, Limited, Locked }
+
+/// One axle: two wheels, or one when `half` is 0.
+@derive(Copy) pub struct Axle {
+    /// Metres from the centre of mass; the front is negative.
+    pub z: f32
+    /// Half the track width. 0 is a single wheel.
+    pub half: f32 = 0.75
+    pub radius: f32 = 0.32
+    pub width: f32 = 0.2
+    /// Spin inertia of each wheel, kg m².
+    pub inertia: f32 = 1.0
+    /// Share of the steering angle: 1 steers, 0.3 helps.
+    pub steer: f32 = 0.0
+    /// Shares of engine torque and of brake force; only their ratios between axles matter.
+    pub drive: f32 = 0.0
+    pub brake: f32 = 1.0
+    /// Held by the handbrake.
+    pub hand: bool = false
+    /// Ride frequency in Hz: 1.1 soft, 1.5 sporty, 2.5 race. Damping as a fraction of critical, 0.2..0.8.
+    pub freq: f32 = 1.4
+    pub damp: f32 = 0.38
+    /// Anti-roll bar stiffness relative to the spring. 0..3. A stiffer front understeers.
+    pub bar: f32 = 0.6
+    pub bump: f32 = 0.09
+    pub droop: f32 = 0.11
+    pub diff: Diff = Diff.Open
+    pub lock: f32 = 0.35
+    pub tyre: Tyre = Tyre {}
+}
+/// A point on the engine's full-throttle curve.
+@derive(Copy) pub struct Torque { pub rpm: f32, pub nm: f32 }
+
+/// Everything that makes one car different from another. Start from a preset in `presets.blood` and change fields.
+pub struct CarDesc {
+    pub name: str = "car"
+    /// Kilograms with driver.
+    pub mass: f32 = 1200.0
+    /// Width, height, length in metres.
+    pub size: math.Vec3 = math.Vec3 { x: 1.75, y: 1.45, z: 4.1 }
+    /// Height of the centre of mass over the ground, and of the floor.
+    pub cg: f32 = 0.52
+    pub clearance: f32 = 0.16
+    /// How far the middle of the body sits behind the centre of mass, metres.
+    pub middle: f32 = 0.0
+    pub axles: Vec<Axle>
+    /// Between driven axles.
+    pub centre: Diff = Diff.Open
+    pub centre_lock: f32 = 0.35
+    /// Rising rpm.
+    pub torque: Vec<Torque>
+    pub idle: f32 = 850.0
+    pub redline: f32 = 6500.0
+    /// Where the automatic clutch has fully closed when pulling away.
+    pub launch: f32 = 2500.0
+    /// Flywheel and crank, kg m².
+    pub flywheel: f32 = 0.16
+    /// Engine braking at the redline, N m.
+    pub drag: f32 = 60.0
+    /// Seconds until a turbo builds torque. 0 none.
+    pub lag: f32 = 0.0
+    /// Ratios from first up, reverse (0 for none) and final drive.
+    pub gears: Vec<f32>
+    pub reverse: f32 = 3.4
+    pub final_drive: f32 = 4.0
+    pub shift_time: f32 = 0.25
+    /// Part of engine power that reaches the wheels.
+    pub efficiency: f32 = 0.9
+    /// Full pedal asks for this deceleration in g; the tyres decide what they give.
+    pub brakes: f32 = 1.35
+    /// Handbrake torque per held wheel, N m.
+    pub hand: f32 = 2500.0
+    /// Largest steering angle and how fast it turns, radians and radians per second.
+    pub lock: f32 = 0.6
+    pub steer_rate: f32 = 1.6
+    /// Driver aids, 0 off .. 1 full: anti-lock, traction, stability, steering limited by speed, automatic countersteer.
+    pub abs: f32 = 1.0
+    pub traction: f32 = 1.0
+    pub stability: f32 = 0.5
+    pub steer_help: f32 = 1.0
+    pub counter: f32 = 0.5
+    /// Drag area and downforce areas over the front and rear axles, m².
+    pub drag_area: f32 = 0.65
+    pub down_front: f32 = 0.0
+    pub down_rear: f32 = 0.0
+    /// Speed limiter, m/s. 0 none.
+    pub limit: f32 = 0.0
+    /// Largest lean of a motorcycle, radians. 0 for everything that stands by itself.
+    pub lean: f32 = 0.0
+    /// Shift by itself. The driver may still use `Drive.up` and `Drive.down` when false.
+    pub automatic: bool = true
+    pub surfaces: Vec<Surface>
+    /// Per 1/60 s. 8 keeps road tyres stable.
+    pub substeps: u32 = 8
+}
+/// What the driver does, each 0..1 except `steer` (-1 left .. 1 right).
+@derive(Copy) pub struct Drive {
+    pub throttle: f32 = 0.0
+    pub brake: f32 = 0.0
+    pub steer: f32 = 0.0
+    pub hand: f32 = 0.0
+    /// 1 is the pedal on the floor.
+    pub clutch: f32 = 0.0
+    /// One gear per press: true for a single tick.
+    pub up: bool = false
+    pub down: bool = false
+}
+
+pub struct Car {
+    pub desc: CarDesc
+    /// Left then right, front axle first. `specs` is how each is sprung.
+    pub wheels: Vec<Wheel> = []
+    pub specs: Vec<WheelDesc> = []
+    pub rpm: f32 = 0.0
+    /// 1.. forwards, 0 neutral, -1 reverse.
+    pub gear: i32 = 1
+    /// What reaches the engine and brakes after driver aids, 0..1.
+    pub throttle: f32 = 0.0
+    pub brake: f32 = 0.0
+    /// Angle at the steering axle, radians.
+    pub steer: f32 = 0.0
+    /// Torque through the clutch, N m.
+    pub clutch_torque: f32 = 0.0
+    /// True while an aid is working: dashboard lamps.
+    pub abs_on: bool = false
+    pub traction_on: bool = false
+    /// Hardest hull impact this tick, m/s. Only `Car.step` sets it.
+    pub impact: f32 = 0.0
+    axle_of: Vec<u64> = []
+    share: Vec<f32> = []
+    brake_torque: Vec<f32> = []
+    hull: Vec<math.Vec3> = []
+    omega: f32 = 0.0
+    shifting: f32 = 0.0
+    hold: f32 = 0.0
+    waiting: f32 = 0.0
+    boost: f32 = 0.0
+    cut: f32 = 1.0
+    limiter: bool = false
+    pace: f32 = 0.0
+}
+
+/// Empty when the description can drive; otherwise what to change.
+pub fn CarDesc.problem(d: CarDesc) -> str {
+    if d.axles.len() == 0 { return "axles: give at least one axle" }
+    if d.torque.len() == 0 || d.gears.len() == 0 { return "torque and gears: give at least one entry each" }
+    if d.mass <= 0.0 || d.substeps == 0 { return "mass and substeps must be above 0" }
+    if d.redline <= d.idle { return "redline must be above idle" }
+    if d.surfaces.len() != geo.WATER.to_u64() + 1 { return "surfaces: start from vehicle.surfaces()" }
+    let drive: f32 = 0.0
+    let brake: f32 = 0.0
+    let (front, back) = (0.0f32, 0.0f32)
+    for a in d.axles {
+        drive += a.drive
+        brake += a.brake
+        if a.radius <= 0.0 || a.inertia <= 0.0 || a.freq <= 0.0 { return "axles: radius, inertia and freq must be above 0" }
+        front = std.f32.min(front, a.z)
+        back = std.f32.max(back, a.z)
+    }
+    if drive <= 0.0 { return "axles: one of them needs drive above 0" }
+    if brake <= 0.0 { return "axles: one of them needs brake above 0" }
+    if front >= 0.0 || back <= 0.0 { return "axles: the centre of mass (z = 0) must lie between the first and the last axle" }
+    ""
+}
+/// Load on each wheel at rest. More than two axles share it as a stiff beam on equal springs would.
+fn CarDesc.loads(d: CarDesc) -> Vec<f32> {
+    let (n, sz, szz) = (0.0f32, 0.0f32, 0.0f32)
+    for a in d.axles {
+        let k: f32 = if a.half > 0.0 { 2.0 } else { 1.0 }
+        n += k
+        sz += k * a.z
+        szz += k * a.z * a.z
+    }
+    let w = d.mass * GRAVITY
+    let det = n * szz - sz * sz
+    [std.f32.max(w * (szz - sz * a.z) / det, 0.02 * w) for a in d.axles]
+}
+/// Metres from the first to the last axle.
+pub fn CarDesc.wheelbase(d: CarDesc) -> f32 { d.axles[d.axles.len() - 1].z - d.axles[0].z }
+/// The body at rest on level ground at `ground`, facing `heading` radians clockwise from -Z.
+pub fn CarDesc.body(d: CarDesc, ground: math.Vec3, heading: f32) -> Body {
+    Body { pos: ground.add(v3(0.0, d.cg, 0.0)), rot: math.Quat.from_rotation_y(-heading), mass: d.mass, inertia: box_inertia(d.mass, d.size).scale(0.92) }
+}
+/// Corners of the bodywork for ground contact, body space.
+pub fn CarDesc.corners(d: CarDesc) -> Vec<math.Vec3> {
+    let (w, l) = (d.size.x * 0.48, d.size.z * 0.48)
+    let (lo, hi) = (d.clearance - d.cg, d.size.y - d.cg)
+    let out: Vec<math.Vec3> = []
+    for x in [-1.0f32, 1.0f32] { for z in [-1.0f32, 1.0f32] {
+        // A motorcycle narrows downwards so that it can lean.
+        out.push(v3(x * w * if d.lean > 0.0 { 0.25 } else { 1.0 }, lo, z * l + d.middle))
+        out.push(v3(x * w, lo + (hi - lo) * 0.55, z * l + d.middle))
+        out.push(v3(x * w * 0.8, hi, z * l * 0.35 + 0.15 + d.middle))
+    } }
+    out
+}
+
+pub fn Car.new(move d: CarDesc) -> Car {
+    let loads = d.loads()
+    let (drive, brake) = (0.0f32, 0.0f32)
+    for a in d.axles {
+        drive += a.drive
+        brake += a.brake
+    }
+    let hull = d.corners()
+    let idle = d.idle * RPM
+    let c = Car { desc: move d, hull, omega: idle }
+    for i in 0..c.desc.axles.len() {
+        let a = c.desc.axles[i]
+        let sides: Vec<f32> = if a.half > 0.0 { [-1.0, 1.0] } else { [0.0] }
+        let m = loads[i] / GRAVITY
+        let w = std.f32.TAU * a.freq
+        for s in sides {
+            c.specs.push(WheelDesc {
+                hub: v3(s * a.half, a.radius - c.desc.cg, a.z), radius: a.radius, width: a.width, inertia: a.inertia,
+                spring: m * w * w, damper: 2.0 * a.damp * m * w, load: loads[i], bump: a.bump, droop: a.droop, tyre: a.tyre,
+            })
+            c.wheels.push(Wheel {})
+            c.axle_of.push(i)
+            c.share.push(a.drive / drive / sides.len().to_f32())
+            c.brake_torque.push(a.brake / brake / sides.len().to_f32() * c.desc.brakes * c.desc.mass * GRAVITY * a.radius)
+        }
+    }
+    c
+}
+/// rpm to radians per second.
+const RPM: f32 = 0.10471976
+
+/// Full-throttle torque in N m at `rpm`.
+pub fn CarDesc.torque_at(d: CarDesc, rpm: f32) -> f32 {
+    let t = d.torque
+    if rpm <= t[0].rpm { return t[0].nm * (rpm / t[0].rpm).clamp(0.3, 1.0) }
+    for i in 1..t.len() {
+        if rpm < t[i].rpm {
+            let k = (rpm - t[i - 1].rpm) / (t[i].rpm - t[i - 1].rpm)
+            return t[i - 1].nm + (t[i].nm - t[i - 1].nm) * k
+        }
+    }
+    t[t.len() - 1].nm
+}
+/// Signed overall ratio of a gear.
+pub fn CarDesc.ratio(d: CarDesc, gear: i32) -> f32 {
+    if gear == 0 { return 0.0 }
+    if gear < 0 { return -(d.reverse * d.final_drive) }
+    d.gears[(gear - 1).to_u64()] * d.final_drive
+}
+fn Car.drive_radius(c: Car) -> f32 {
+    for i in 0..c.share.len() { if c.share[i] > 0.0 { return c.specs[i].radius } }
+    0.3
+}
+fn Car.shift(mut c: Car, gear: i32) {
+    if gear == c.gear { return }
+    c.gear = gear
+    c.shifting = c.desc.shift_time
+    c.hold = c.desc.shift_time + 0.35
+}
+
+/// Gear choice and pedals for this tick. Returns throttle and brake as the car sees them.
+fn Car.pedals(mut c: Car, speed: f32, ctl: Drive, dt: f32) -> (f32, f32) {
+    let top = c.desc.gears.len().to_i32()
+    let has_reverse = c.desc.reverse > 0.0
+    if !c.desc.automatic {
+        if ctl.up && c.gear < top { c.shift(c.gear + 1) }
+        if ctl.down && (c.gear > 0 || (c.gear == 0 && has_reverse && speed < 2.0)) { c.shift(c.gear - 1) }
+        return (ctl.throttle, ctl.brake)
+    }
+    // From a standstill the brake pedal becomes reverse, and the throttle brings first back.
+    let want_back = c.gear >= 0 && has_reverse && ctl.brake > 0.1 && ctl.throttle < 0.1 && speed < 0.4
+    let want_ahead = c.gear < 0 && ctl.throttle > 0.1 && speed > -0.6
+    c.waiting = if want_back || want_ahead { c.waiting + dt } else { 0.0 }
+    if want_ahead { c.shift(1) }
+    if want_back && c.waiting > 0.35 { c.shift(-1) }
+    if c.gear < 0 { return (ctl.brake, ctl.throttle) }
+    if c.gear == 0 { c.shift(1) }
+    c.hold = std.f32.max(c.hold - dt, 0.0)
+    if c.hold <= 0.0 && c.shifting <= 0.0 {
+        let per = std.f32.max(speed, 0.0) / c.drive_radius() / RPM
+        let red = c.desc.redline
+        let now = per * c.desc.ratio(c.gear)
+        if c.gear < top && now > red * (0.52 + 0.44 * ctl.throttle) { c.shift(c.gear + 1) } else if c.gear > 1 && per * c.desc.ratio(c.gear - 1) < red * (0.40 + 0.44 * ctl.throttle) { c.shift(c.gear - 1) }
+    }
+    (ctl.throttle, ctl.brake)
+}
+/// Largest steering angle the driver gets at this speed, radians.
+pub fn Car.steer_limit(c: Car, speed: f32) -> f32 {
+    let d = c.desc
+    if d.lean > 0.0 {
+        let v2 = std.f32.max(speed * speed, 1.0)
+        return std.f32.min((GRAVITY * d.lean.tan() * d.wheelbase() / v2).atan(), d.lock)
+    }
+    let front = d.axles[0].tyre
+    let tight = (d.wheelbase() * front.mu * GRAVITY * 1.05 / std.f32.max(speed * speed, 1.0)).atan() + front.peak_angle * 0.95
+    d.lock + (std.f32.min(tight, d.lock) - d.lock) * d.steer_help
+}
+/// Steering angle for this tick: rate limited, less lock at speed, help in a slide.
+fn Car.steering(mut c: Car, b: Body, speed: f32, ctl: Drive, dt: f32) {
+    let d = c.desc
+    let want = ctl.steer.clamp(-1.0, 1.0) * c.steer_limit(speed)
+    if speed > 5.0 && d.counter > 0.0 {
+        let drift = b.vel.dot(b.right()).atan2(speed)
+        want += d.counter * drift * ((drift.abs() - 0.05) * 12.0).clamp(0.0, 1.0)
+    }
+    c.steer = approach(c.steer, want.clamp(-d.lock, d.lock), d.steer_rate * dt)
+}
+/// Turns each wheel about one common centre (Ackermann).
+fn Car.point_wheels(mut c: Car) {
+    let (sum, n) = (0.0f32, 0.0f32)
+    let (all, m) = (0.0f32, 0.0f32)
+    for a in c.desc.axles {
+        all += a.z
+        m += 1.0
+        if a.steer == 0.0 {
+            sum += a.z
+            n += 1.0
+        }
+    }
+    let still = if n > 0.0 { sum / n } else { all / m }
+    let front = still - c.desc.axles[0].z
+    let t = c.steer.tan()
+    for i in 0..c.wheels.len() {
+        let a = c.desc.axles[c.axle_of[i]]
+        if a.steer == 0.0 { continue }
+        let h = c.specs[i].hub
+        // tan(angle) = arm / (radius - x), written to stay finite when going straight.
+        c.wheels[i].steer = a.steer.abs() * ((still - h.z) * t / (front - h.x * t)).atan()
+    }
+}
+/// Lean and steer of a motorcycle: the rider leans to balance the turn, then steers what that lean needs.
+fn Car.ride(mut c: Car, b: Body, speed: f32, ctl: Drive, mut out: Wrench) {
+    let up_now = b.up()
+    let f = b.forward()
+    let lean = (-(b.right().y)).clamp(-1.0, 1.0).asin()
+    if up_now.y < 0.2 { return }
+    let v2 = std.f32.max(speed * speed, 1.0)
+    let base = c.desc.wheelbase()
+    let most = std.f32.min(GRAVITY * c.desc.lean.tan(), v2 * c.desc.lock.tan() / base)
+    let want = ctl.steer.clamp(-1.0, 1.0) * most
+    let rate = b.spin.dot(f)
+    let moving = (speed.abs() / 4.0).clamp(0.0, 1.0)
+    let roll = 45.0 * ((want / GRAVITY).atan() * moving - lean) - 12.0 * rate
+    let grounded = c.wheels[0].touching || c.wheels[c.wheels.len() - 1].touching
+    if grounded { out.torque = out.torque.add(f.scale(roll.clamp(-40.0, 40.0) * b.inertia.z)) }
+    let need = GRAVITY * lean.tan()
+    let turn = need / std.f32.max(speed, 3.0)
+    let yaw = -b.spin.dot(up_now)
+    let ride = (base * need / v2).atan() + 0.15 * (turn - yaw)
+    let walk = ctl.steer * c.desc.lock
+    c.steer = (walk + (ride - walk) * moving).clamp(-c.desc.lock, c.desc.lock)
+}
+
+/// Equalises two spinning parts with a torque of at most `cap`; returns the impulse passed from `a` to `b`.
+fn couple(a: f32, inv_a: f32, b: f32, inv_b: f32, cap: f32, dt: f32) -> f32 { ((a - b) / (inv_a + inv_b)).clamp(-cap * dt, cap * dt) }
+fn Diff.capacity(d: Diff, lock: f32, torque: f32) -> f32 { match d { .Open => 0.0, .Limited => 40.0 + lock * torque.abs(), .Locked => 1000000.0 } }
+
+/// Engine, clutch, gears and differentials for one substep.
+fn Car.drivetrain(mut c: Car, throttle: f32, clutch: f32, dt: f32) {
+    let ratio = if c.shifting > 0.0 { 0.0f32 } else { c.desc.ratio(c.gear) }
+    let rpm = c.omega / RPM
+    if rpm > c.desc.redline { c.limiter = true } else if rpm < c.desc.redline * 0.985 { c.limiter = false }
+    let allowed = if c.desc.limit > 0.0 { ((c.desc.limit - c.pace) * 2.0).clamp(0.0, 1.0) } else { 1.0f32 }
+    let gas = if c.limiter || c.shifting > 0.0 { 0.0f32 } else { throttle * allowed }
+    c.boost = if c.desc.lag > 0.0 { c.boost + (gas - c.boost) * std.f32.min(dt / c.desc.lag, 1.0) } else { gas }
+    let full = c.desc.torque_at(rpm) * c.desc.efficiency
+    let push = full * std.f32.min(gas, 0.45 * gas + 0.55 * c.boost) - (1.0 - gas) * c.desc.drag * (0.25 + 0.75 * rpm / c.desc.redline)
+    let govern = if rpm < c.desc.idle { (c.desc.idle - rpm) * RPM * c.desc.flywheel * 25.0 + c.desc.drag * 0.4 } else { 0.0f32 }
+    c.omega += (push + govern) * dt / c.desc.flywheel
+    c.clutch_torque = 0.0
+    if ratio == 0.0 {
+        // Match the engine to the gear that is coming.
+        if c.gear != 0 {
+            let shaft: f32 = 0.0
+            for i in 0..c.wheels.len() { shaft += c.share[i] * c.wheels[i].spin }
+            let next = std.f32.max(shaft * c.desc.ratio(c.gear), c.desc.idle * RPM)
+            c.omega += (std.f32.min(next, c.desc.redline * RPM) - c.omega) * std.f32.min(dt * 18.0, 1.0)
+        }
+    } else {
+        let shaft: f32 = 0.0
+        let ease: f32 = 0.0
+        for i in 0..c.wheels.len() {
+            shaft += c.share[i] * c.wheels[i].spin
+            ease += c.share[i] * c.share[i] / c.specs[i].inertia
+        }
+        let peak: f32 = 0.0
+        for t in c.desc.torque { peak = std.f32.max(peak, t.nm) }
+        let bite = ((rpm - c.desc.idle * 1.04) / (c.desc.launch - c.desc.idle)).clamp(0.0, 1.0)
+        let cap = peak * 1.7 * bite * (1.0 - clutch)
+        let j = couple(c.omega, 1.0 / c.desc.flywheel, shaft * ratio, ratio * ratio * ease, cap, dt)
+        c.omega -= j / c.desc.flywheel
+        for i in 0..c.wheels.len() { c.wheels[i].spin += j * ratio * c.share[i] / c.specs[i].inertia }
+        c.clutch_torque = j / dt
+    }
+    c.omega = std.f32.max(c.omega, 0.0)
+    let axle_torque = c.clutch_torque * ratio
+    let last: i32 = -1
+    let i: u64 = 0
+    while i < c.wheels.len() {
+        let a = c.desc.axles[c.axle_of[i]]
+        let n: u64 = if a.half > 0.0 { 2 } else { 1 }
+        if a.drive > 0.0 {
+            if n == 2 && a.diff != .Open {
+                let k = 1.0 / a.inertia
+                let j = couple(c.wheels[i].spin, k, c.wheels[i + 1].spin, k, a.diff.capacity(a.lock, axle_torque * c.share[i] * 2.0), dt)
+                c.wheels[i].spin -= j * k
+                c.wheels[i + 1].spin += j * k
+            }
+            if last >= 0 && c.desc.centre != .Open {
+                let p = last.to_u64()
+                let q = c.desc.axles[c.axle_of[p]]
+                let m: u64 = if q.half > 0.0 { 2 } else { 1 }
+                let (ka, kb) = (1.0 / (q.inertia * m.to_f32()), 1.0 / (a.inertia * n.to_f32()))
+                let wa = (c.wheels[p].spin + c.wheels[p + m - 1].spin) * 0.5
+                let wb = (c.wheels[i].spin + c.wheels[i + n - 1].spin) * 0.5
+                let j = couple(wa, ka, wb, kb, c.desc.centre.capacity(c.desc.centre_lock, axle_torque), dt)
+                for k in p..p + m { c.wheels[k].spin -= j * ka }
+                for k in i..i + n { c.wheels[k].spin += j * kb }
+            }
+            last = i.to_i32()
+        }
+        i += n
+    }
+}
+/// Brake torque on wheel `i`. Anti-lock knows the grip available and asks for just that much, corrected by the slip it sees.
+fn Car.brake_on(mut c: Car, i: u64, pedal: f32, hand: f32, speed: f32) -> f32 {
+    let w = c.wheels[i]
+    let d = c.specs[i]
+    let foot = c.brake_torque[i] * pedal
+    if foot > 0.0 && c.desc.abs > 0.0 && speed.abs() > 1.5 && w.load > 0.0 {
+        let peak = d.tyre.peak_slip * c.desc.surfaces[w.ground.to_u64()].slip
+        let k = -w.slip * std.f32.signum(speed) / peak
+        let left = std.f32.max(1.0 - w.lateral * w.lateral / (w.grip * w.grip + 1.0), 0.1).sqrt()
+        let most = w.grip * left * d.radius * std.f32.max(1.0 + (0.9 - k) * 1.5, 0.0)
+        if most < foot {
+            foot += (most - foot) * c.desc.abs
+            if k > 0.6 { c.abs_on = true }
+        }
+    }
+    foot + if c.desc.axles[c.axle_of[i]].hand { hand * c.desc.hand } else { 0.0 }
+}
+/// How much throttle traction help allows: it watches spinning wheels and a lifting front wheel.
+fn Car.watch_traction(mut c: Car, dt: f32) {
+    if c.desc.traction <= 0.0 {
+        c.cut = 1.0
+        return
+    }
+    // How much slip is left before the peak on the worst driven wheel; a light front wheel counts as well.
+    let left: f32 = 1.0
+    for i in 0..c.wheels.len() {
+        let w = c.wheels[i]
+        if c.share[i] <= 0.0 { continue }
+        let peak = c.specs[i].tyre.peak_slip * c.desc.surfaces[w.ground.to_u64()].slip
+        // At walking pace a wheel may run a little ahead: pulling away and locked differentials need it.
+        let extra = (w.spin * c.specs[i].radius - c.pace).abs() / std.f32.max(c.pace.abs(), 8.0)
+        left = std.f32.min(left, 1.0 - std.f32.min(w.slip.abs(), extra) / peak)
+    }
+    if c.desc.lean > 0.0 { left = std.f32.min(left, c.wheels[0].load / c.specs[0].load * 3.0 - 0.4) }
+    c.cut = (c.cut + (left * 25.0).clamp(-8.0, 4.0) * dt).clamp(1.0 - c.desc.traction * 0.75, 1.0)
+    if c.cut < 0.95 { c.traction_on = true }
+}
+/// Stability control: which front wheel to brake, and how hard, when the car turns more than it was asked to.
+fn Car.steady(c: Car, b: Body, speed: f32) -> (u64, f32) {
+    if c.desc.stability <= 0.0 || speed < 6.0 || c.desc.lean > 0.0 { return (0, 0.0) }
+    let yaw = -b.spin.dot(b.up())
+    let most = c.desc.axles[0].tyre.mu * GRAVITY / speed
+    let want = (speed * c.steer.tan() / c.desc.wheelbase()).clamp(-most, most)
+    let extra = if yaw > 0.0 { yaw - std.f32.max(want, 0.0) } else { std.f32.min(want, 0.0) - yaw }
+    (if yaw > 0.0 { 0u64 } else { 1u64 }, ((extra - 0.12) * 3.0).clamp(0.0, 1.0) * c.desc.stability)
+}
+
+/// The force and torque on the chassis over the next `dt` (gravity excluded), for any physics engine to apply.
+/// Substeps happen inside on a private copy of `b`. `cast` answers "what is under this wheel" once per wheel.
+pub fn Car.tick(mut c: Car, b: Body, ctl: Drive, dt: f32, cast: |math.Vec3, math.Vec3, f32| -> Option<geo.Hit> from {}) -> Wrench {
+    let h = dt / c.desc.substeps.to_f32()
+    let q = b
+    let sum = Wrench {}
+    let speed = b.speed()
+    let (gas, pedal) = c.pedals(speed, ctl, dt)
+    c.pace = speed
+    c.steering(b, speed, ctl, dt)
+    if c.desc.lean <= 0.0 { c.point_wheels() }
+    for i in 0..c.wheels.len() { c.wheels[i].probe(c.specs[i], b, cast) }
+    c.abs_on = false
+    c.traction_on = false
+    c.brake = approach(c.brake, pedal, dt * 9.0)
+    for _s in 0..c.desc.substeps {
+        let out = Wrench {}
+        let v = q.speed()
+        c.shifting = std.f32.max(c.shifting - h, 0.0)
+        c.watch_traction(h)
+        c.throttle = gas * c.cut
+        c.drivetrain(c.throttle, ctl.clutch, h)
+        let (help, force) = c.steady(q, v)
+        if c.desc.lean > 0.0 {
+            c.ride(q, v, ctl, mut out)
+            c.wheels[0].steer = c.steer
+        }
+        let lean = (-(q.right().y)).clamp(-1.0, 1.0).asin()
+        for i in 0..c.wheels.len() {
+            let d = c.specs[i]
+            let a = c.desc.axles[c.axle_of[i]]
+            let twin = if a.half <= 0.0 { i } else if d.hub.x < 0.0 { i + 1 } else { i - 1 }
+            let bar = a.bar * d.spring * (c.wheels[i].lift - c.wheels[twin].lift)
+            let s = c.desc.surfaces[c.wheels[i].ground.to_u64()]
+            c.wheels[i].suspend(d, q, bar)
+            c.wheels[i].grip(d, q, s, lean, h, mut out)
+            let stop = c.brake_on(i, c.brake, ctl.hand, v) + if i == help { force * d.load * d.radius * 1.5 } else { 0.0 }
+            // Stoppie guard: a motorcycle eases the front brake when the rear wheel goes light.
+            let tail = c.wheels[c.wheels.len() - 1]
+            let ease: f32 = if c.desc.lean > 0.0 && c.desc.abs > 0.0 && i == 0 { (tail.load / (c.specs[c.wheels.len() - 1].load * 0.2)).clamp(0.25, 1.0) } else { 1.0 }
+            c.wheels[i].roll(d, s, stop * ease, h)
+        }
+        let air = q.vel.length()
+        out.force = out.force.sub(q.vel.scale(0.6125 * c.desc.drag_area * air))
+        let press = 0.6125 * v * v
+        let last = c.desc.axles.len() - 1
+        out.push(q, q.up().scale(-press * c.desc.down_front), q.at(v3(0.0, 0.0, c.desc.axles[0].z)))
+        out.push(q, q.up().scale(-press * c.desc.down_rear), q.at(v3(0.0, 0.0, c.desc.axles[last].z)))
+        q.step(out, h)
+        sum = sum.add(out)
+    }
+    for w in mut c.wheels { w.angle = std.f32.rem_euclid(w.angle + w.spin * dt, std.f32.TAU) }
+    c.rpm = c.omega / RPM
+    sum.scale(1.0 / c.desc.substeps.to_f32())
+}
+/// Moves `b` by one tick without a physics engine, bodywork contact included.
+pub fn Car.step(mut c: Car, mut b: Body, ctl: Drive, dt: f32, cast: |math.Vec3, math.Vec3, f32| -> Option<geo.Hit> from {}) {
+    let w = c.tick(b, ctl, dt, cast)
+    b.step(w, dt)
+    c.impact = b.collide(c.hull, 0.5, dt, cast)
+}
+/// One line for logs and dashboards.
+pub fn Car.text(c: Car, b: Body) -> str {
+    let s = "${c.desc.name} ${fixed(b.speed() * 3.6, 0)} km/h gear ${c.gear} ${fixed(c.rpm, 0)} rpm steer ${fixed(c.steer, 2)}"
+    for w in c.wheels { s.push(" [${fixed(w.load / 1000.0, 1)} kN slip ${fixed(w.over, 2)}]") }
+    s
+}
+/// Number with `digits` decimals.
+pub fn fixed(x: f32, digits: u32) -> str {
+    let p: f32 = 1.0
+    for _i in 0..digits { p *= 10.0 }
+    let n = (x.abs() * p + 0.5).floor().to_u32_sat().to_u64()
+    let q = p.to_u64()
+    let s = if x < 0.0 && n > 0 { "-${n / q}" } else { "${n / q}" }
+    if digits > 0 {
+        let t = "${n % q + q}"
+        s.push(".")
+        s.push(t[1..])
+    }
+    s
+}

@@ -1,0 +1,198 @@
+namespace vehicle
+
+/// A lifting rotor pointing up. `spin` is 1 when it turns counter-clockwise seen from above, -1 the other way.
+@derive(Copy) pub struct Rotor { pub pos: math.Vec3, pub radius: f32, pub spin: f32 = 1.0 }
+
+/// Helicopters (one rotor, tilted by cyclic, yaw from a tail rotor) and drones (three or more rotors, steered by their
+/// difference in thrust). Sticks command attitude and climb; the built-in stabiliser flies the rest.
+pub struct CopterDesc {
+    pub name: str = "drone"
+    pub mass: f32 = 1.4
+    pub size: math.Vec3 = math.Vec3 { x: 0.4, y: 0.12, z: 0.4 }
+    pub rotors: Vec<Rotor>
+    /// Shaft power for all rotors together, W, and the part that becomes thrust.
+    pub power: f32 = 700.0
+    pub efficiency: f32 = 0.6
+    /// Seconds for thrust to follow: motors 0.04, a helicopter's collective 0.15.
+    pub lag: f32 = 0.04
+    /// Largest cyclic tilt of the rotor disc in radians; 0 for drones.
+    pub cyclic: f32 = 0.0
+    /// Tail rotor position and its largest push in N; 0 for drones.
+    pub tail: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub tail_push: f32 = 0.0
+    /// Torque in N m per N of rotor thrust, which rotors pass on to the body.
+    pub reaction: f32 = 0.016
+    /// Drag areas sideways, up and along, m².
+    pub drag: math.Vec3 = math.Vec3 { x: 0.03, y: 0.05, z: 0.03 }
+    /// Stick limits: tilt in radians, climb in m/s, yaw rate in rad/s, and how hard attitude is corrected (1/s).
+    pub tilt: f32 = 0.6
+    pub climb: f32 = 5.0
+    pub yaw_rate: f32 = 2.5
+    pub sharp: f32 = 9.0
+    /// Height of the skids below the centre of mass.
+    pub skid: f32 = 0.1
+}
+/// `pitch` 1 dips the nose and flies ahead, `roll` and `yaw` 1 go right, `climb` 1 goes up. All -1..1.
+@derive(Copy) pub struct Sticks { pub pitch: f32 = 0.0, pub roll: f32 = 0.0, pub yaw: f32 = 0.0, pub climb: f32 = 0.0 }
+
+pub struct Copter {
+    pub desc: CopterDesc
+    /// Thrust per rotor, N, and each rotor's angle for drawing.
+    pub thrust: Vec<f32>
+    pub angle: Vec<f32>
+    /// Power used, 0..1: engine sound.
+    pub load: f32 = 0.0
+    /// Metres above the ground while under two rotor radii; larger otherwise.
+    pub height: f32 = 1000.0
+    pub impact: f32 = 0.0
+    hold: f32 = 0.0
+}
+
+/// Camera quadcopter, 1.4 kg.
+pub fn drone() -> CopterDesc {
+    let a: f32 = 0.16
+    CopterDesc { rotors: [Rotor { pos: v3(-a, 0.03, -a), radius: 0.12, spin: -1.0 }, Rotor { pos: v3(a, 0.03, -a), radius: 0.12 }, Rotor { pos: v3(a, 0.03, a), radius: 0.12, spin: -1.0 }, Rotor { pos: v3(-a, 0.03, a), radius: 0.12 }] }
+}
+/// Light five-seat helicopter, 420 kW.
+pub fn helicopter() -> CopterDesc {
+    CopterDesc {
+        name: "helicopter", mass: 1900.0, size: v3(2.0, 2.6, 7.0), rotors: [Rotor { pos: v3(0.0, 1.6, 0.0), radius: 5.2 }], power: 420000.0, efficiency: 0.68, lag: 0.15
+        cyclic: 0.16, tail: v3(0.0, 0.6, 6.2), tail_push: 2600.0, reaction: 0.45, drag: v3(5.5, 7.0, 2.9), tilt: 0.42, climb: 9.0, yaw_rate: 1.1, sharp: 3.0, skid: 1.35
+    }
+}
+pub fn CopterDesc.problem(d: CopterDesc) -> str {
+    let n = d.rotors.len()
+    if n == 0 || n == 2 { return "rotors: give one (helicopter) or at least three (drone)" }
+    if n == 1 && (d.cyclic <= 0.0 || d.tail_push <= 0.0) { return "a single rotor needs cyclic and tail_push above 0" }
+    if lift_limit(d, 0.0) < d.mass * GRAVITY * 1.05 { return "power: too weak to hover; raise power or rotor radius, or lower mass" }
+    ""
+}
+pub fn CopterDesc.body(d: CopterDesc, ground: math.Vec3, heading: f32) -> Body {
+    Body { pos: ground.add(v3(0.0, d.skid, 0.0)), rot: math.Quat.from_rotation_y(-heading), mass: d.mass, inertia: box_inertia(d.mass, d.size) }
+}
+/// Most total thrust the engine allows moving across the disc at `speed`: Glauert's inflow makes forward flight cheaper.
+pub fn lift_limit(d: CopterDesc, speed: f32) -> f32 {
+    let area: f32 = 0.0
+    for r in d.rotors { area += std.f32.PI * r.radius * r.radius }
+    let p = d.power * d.efficiency
+    let still = (2.0 * AIR * area * p * p).cbrt()
+    let v2 = speed * speed
+    let hover = still / (2.0 * AIR * area)
+    let through = (((v2 * v2 * 0.25 + hover * hover).sqrt()) - v2 * 0.5).sqrt()
+    let quick = (still / (2.0 * AIR * area)).sqrt() / std.f32.max(through, 0.35 * (still / (2.0 * AIR * area)).sqrt())
+    still * std.f32.min(quick, 1.7)
+}
+pub fn Copter.new(move d: CopterDesc) -> Copter {
+    let n = d.rotors.len()
+    Copter { desc: move d, thrust: Vec.filled(n, 0.0f32), angle: Vec.filled(n, 0.0f32) }
+}
+pub fn Copter.tick(mut c: Copter, b: Body, s: Sticks, wind: math.Vec3, dt: f32, cast: |math.Vec3, math.Vec3, f32| -> Option<geo.Hit> from {}) -> Wrench {
+    let out = Wrench {}
+    let d = c.desc
+    let n = d.rotors.len()
+    let up = b.up()
+    let air = b.vel.sub(wind)
+    let radius = d.rotors[0].radius
+    let probe = cast(b.pos, math.Vec3.NEG_Y, radius * 2.0 + d.skid)
+    c.height = if probe is .Some(h) { std.f32.max(h.t - d.skid, 0.0) } else { 1000.0 }
+    // Collective: hold the climb rate that is asked for.
+    let want = s.climb.clamp(-1.0, 1.0) * d.climb
+    let err = want - b.vel.y
+    c.hold = (c.hold + err * dt * 0.8).clamp(-3.0, 3.0)
+    let landed = c.height < 0.02 * radius + 0.03 && s.climb <= 0.0
+    if landed { c.hold = 0.0 }
+    let cap = lift_limit(d, air.length())
+    // Close to the ground the wash piles up under the disc (Cheeseman and Bennett).
+    let z = std.f32.max((c.height + d.skid + d.rotors[0].pos.y) / radius, 0.55)
+    let cushion = 1.0 / (1.0 - 1.0 / (16.0 * z * z))
+    let need = d.mass * (GRAVITY + err * 2.5 + c.hold) / std.f32.max(up.y, 0.5)
+    let total = if landed { 0.15 * d.mass * GRAVITY } else { std.f32.clamp(need / cushion, 0.05 * d.mass * GRAVITY, cap) }
+    // Attitude: tilt towards the stick, keep the nose where the yaw stick put it.
+    let (nose, bank) = b.attitude()
+    let rate = b.to_local(b.spin)
+    let k = d.sharp
+    let spin = v3(
+        (-s.pitch.clamp(-1.0, 1.0) * d.tilt - nose) * k * k - rate.x * 1.8 * k,
+        (-s.yaw.clamp(-1.0, 1.0) * d.yaw_rate - rate.y) * k * 0.7,
+        (bank - s.roll.clamp(-1.0, 1.0) * d.tilt) * k * k - rate.z * 1.8 * k,
+    )
+    let torque = spin.mul(b.inertia)
+    let gain = std.f32.min(dt / d.lag, 1.0)
+    let used: f32 = 0.0
+    if n == 1 {
+        c.thrust[0] += (total - c.thrust[0]) * gain
+        let hub = d.rotors[0].pos
+        let t = c.thrust[0] * cushion
+        // Tilting the disc pulls the hub sideways; blade stiffness adds as much again.
+        let arm = t * hub.y * 2.0 + 1.0
+        let (tx, tz) = ((torque.x / arm).clamp(-d.cyclic, d.cyclic), (torque.z / arm).clamp(-d.cyclic, d.cyclic))
+        let lift = v3(-(tz.sin()), 1.0, tx.sin()).normalize_or_zero().scale(t)
+        out.push(b, b.dir(lift), b.at(hub))
+        out.torque = out.torque.add(b.dir(v3(tx * t * hub.y, -d.rotors[0].spin * d.reaction * t, tz * t * hub.y)))
+        let push = ((torque.y + d.rotors[0].spin * d.reaction * t) / d.tail.z).clamp(-d.tail_push, d.tail_push)
+        out.push(b, b.dir(v3(push, 0.0, 0.0)), b.at(d.tail))
+        used = total
+    } else {
+        let (xx, zz) = (0.0f32, 0.0f32)
+        for r in d.rotors {
+            xx += r.pos.x * r.pos.x
+            zz += r.pos.z * r.pos.z
+        }
+        for i in 0..n {
+            let r = d.rotors[i]
+            let share = total / n.to_f32() - torque.x * r.pos.z / zz + torque.z * r.pos.x / xx - torque.y * r.spin / (n.to_f32() * d.reaction)
+            c.thrust[i] += (share.clamp(0.0, cap * 1.6 / n.to_f32()) - c.thrust[i]) * gain
+            out.push(b, up.scale(c.thrust[i] * cushion), b.at(r.pos))
+            out.torque = out.torque.sub(up.scale(r.spin * d.reaction * c.thrust[i]))
+            used += c.thrust[i]
+        }
+    }
+    c.load = (used / cap).clamp(0.0, 1.0)
+    let v = b.to_local(air)
+    out.force = out.force.sub(b.dir(v3(v.x * v.x.abs() * d.drag.x, v.y * v.y.abs() * d.drag.y, v.z * v.z.abs() * d.drag.z)).scale(0.5 * air_at(b.pos.y)))
+    // Real rotors keep their speed; drawing wants them to turn.
+    for i in 0..n { c.angle[i] = std.f32.rem_euclid(c.angle[i] + d.rotors[i].spin * dt * 200.0 / radius.sqrt() * if landed { 0.3 } else { 1.0 }, std.f32.TAU) }
+    out
+}
+pub fn Copter.step(mut c: Copter, mut b: Body, s: Sticks, wind: math.Vec3, dt: f32, cast: |math.Vec3, math.Vec3, f32| -> Option<geo.Hit> from {}) {
+    let w = c.tick(b, s, wind, dt, cast)
+    b.step(w, dt)
+    let (x, y, z) = (c.desc.size.x * 0.45, c.desc.skid, c.desc.size.z * 0.3)
+    let hull = [v3(-x, -y, -z), v3(x, -y, -z), v3(-x, -y, z), v3(x, -y, z), v3(0.0, c.desc.rotors[0].pos.y, 0.0)]
+    c.impact = b.collide(hull, 0.6, dt, cast)
+}
+/// Sticks that fly towards a point and hover there, facing it on the way: for bots and playtests.
+pub fn Copter.goto(c: Copter, b: Body, to: math.Vec3) -> Sticks {
+    let d = to.sub(b.pos)
+    let flat = v3(d.x, 0.0, d.z)
+    let far = flat.length()
+    let pace = GRAVITY * c.desc.tilt.tan() * 0.5
+    // Brake in time (v² = 2 a d with room to spare), and settle gently.
+    let want = flat.normalize_or_zero().scale(std.f32.min((pace * far).sqrt(), far * 0.5))
+    let push = want.sub(v3(b.vel.x, 0.0, b.vel.z)).scale(1.0 / (GRAVITY * c.desc.tilt.tan()))
+    let h = b.heading()
+    let (sn, cs) = h.sin_cos()
+    let yaw = if far > 4.0 { turn_to(h, flat.x.atan2(-flat.z)) } else { 0.0 }
+    Sticks { pitch: (push.x * sn - push.z * cs).clamp(-1.0, 1.0), roll: (push.x * cs + push.z * sn).clamp(-1.0, 1.0), yaw: (yaw * 1.5).clamp(-1.0, 1.0), climb: (d.y * 0.6 / c.desc.climb).clamp(-1.0, 1.0) }
+}
+
+test "drone and helicopter hover, travel and land" {
+    for d in [drone(), helicopter()] {
+        assert d.problem() == ""
+        let b = d.body(math.Vec3.ZERO, 0.0)
+        let c = Copter.new(d.clone())
+        let to = v3(60.0, 30.0, -80.0)
+        for _i in 0..2400 {
+            let s = c.goto(b, to)
+            c.step(mut b, s, v3(3.0, 0.0, 0.0), TICK) { p, r, m => flat(p, r, m, geo.GRASS) }
+        }
+        assert b.pos.distance(to) < 3.0 && b.vel.length() < 1.0 && b.up().y > 0.95
+        assert c.load > 0.2 && c.load < 0.95
+        // Flat out ahead.
+        for _i in 0..1800 { c.step(mut b, Sticks { pitch: 1.0 }, math.Vec3.ZERO, TICK) { p, r, m => flat(p, r, m, geo.GRASS) } }
+        let v = b.vel.length()
+        assert v > 15.0 && v < 85.0
+        for _i in 0..2400 { c.step(mut b, Sticks { climb: -0.3 }, math.Vec3.ZERO, TICK) { p, r, m => flat(p, r, m, geo.GRASS) } }
+        assert (b.pos.y - d.skid).abs() < 0.12 && b.vel.length() < 0.3 && b.up().y > 0.98
+    }
+}

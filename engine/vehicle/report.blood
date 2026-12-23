@@ -1,0 +1,79 @@
+namespace vehicle
+
+/// What a car does on an endless flat test track, measured by driving it. Negative means "never got there".
+@derive(Copy) pub struct Report {
+    /// Seconds from rest to 50 and 100 km/h.
+    pub to_50: f32 = -1.0
+    pub to_100: f32 = -1.0
+    /// km/h after 90 seconds of full throttle.
+    pub top: f32 = 0.0
+    /// Metres from 100 km/h (or the top speed, if lower) to rest.
+    pub brake: f32 = -1.0
+    pub brake_from: f32 = 100.0
+    /// Steady sideways acceleration in g, holding 65 km/h on an ever tighter circle, and the largest roll angle in degrees.
+    pub lateral: f32 = 0.0
+    pub roll: f32 = 0.0
+    /// Diameter in metres of the outer front wheel's path at full lock.
+    pub turning: f32 = 0.0
+}
+const TICK: f32 = 1.0 / 60.0
+
+/// Drives the description through every test on `ground` (a `geo` surface kind). About 200 simulated seconds.
+pub fn CarDesc.measure(d: CarDesc, ground: u32) -> Report {
+    let r = Report {}
+    let c = Car.new(d.clone())
+    let b = d.body(math.Vec3.ZERO, 0.0)
+    for _i in 0..60 { c.step(mut b, Drive { hand: 1.0 }, TICK) { from, dir, max => flat(from, dir, max, ground) } }
+    for i in 0..5400u32 {
+        c.step(mut b, Drive { throttle: 1.0 }, TICK) { from, dir, max => flat(from, dir, max, ground) }
+        let (v, t) = (b.speed() * 3.6, (i + 1).to_f32() * TICK)
+        if v >= 50.0 && r.to_50 < 0.0 { r.to_50 = t }
+        if v >= 100.0 && r.to_100 < 0.0 { r.to_100 = t }
+        r.top = std.f32.max(r.top, v)
+    }
+    r.brake_from = std.f32.min(100.0, r.top * 0.98)
+    for _i in 0..7200 {
+        if b.speed() * 3.6 <= r.brake_from { break }
+        c.step(mut b, Drive { brake: 0.15 }, TICK) { from, dir, max => flat(from, dir, max, ground) }
+    }
+    let start = b.pos
+    for _i in 0..3600 {
+        c.step(mut b, Drive { brake: 1.0 }, TICK) { from, dir, max => flat(from, dir, max, ground) }
+        if b.speed() < 0.15 {
+            r.brake = b.pos.distance(start)
+            break
+        }
+    }
+    // Skidpad: hold the speed while the steering winds on slowly.
+    let hold = std.f32.min(65.0, r.top * 0.75) / 3.6
+    let e = Car.new(d.clone())
+    b = d.body(math.Vec3.ZERO, 0.0)
+    let filtered: f32 = 0.0
+    for i in 0..3600u32 {
+        let steer = ((i.to_f32() * TICK - 25.0) / 30.0).clamp(0.0, 1.0)
+        let before = b.vel
+        e.step(mut b, Drive { throttle: ((hold - b.speed()) * 0.5 + 0.1).clamp(0.0, 1.0), steer }, TICK) { from, dir, max => flat(from, dir, max, ground) }
+        let a = b.vel.sub(before).scale(1.0 / TICK).dot(math.Vec3.Y.cross(b.vel.normalize_or_zero()).neg())
+        filtered += (a / GRAVITY - filtered) * 0.02
+        r.lateral = std.f32.max(r.lateral, filtered)
+        if i > 1500 { r.roll = std.f32.max(r.roll, (-(b.right().y)).asin().abs() * 57.29578) }
+    }
+    // Full lock at walking pace.
+    let w = Car.new(d.clone())
+    b = d.body(math.Vec3.ZERO, 0.0)
+    let lo = v3(1000000.0, 0.0, 1000000.0)
+    let hi = lo.neg()
+    for i in 0..3600u32 {
+        w.step(mut b, Drive { throttle: ((2.0 - b.speed()) * 0.5).clamp(0.0, 0.6), steer: 1.0 }, TICK) { from, dir, max => flat(from, dir, max, ground) }
+        if i > 600 {
+            lo = lo.min(w.wheels[0].contact)
+            hi = hi.max(w.wheels[0].contact)
+        }
+    }
+    r.turning = std.f32.max(hi.x - lo.x, hi.z - lo.z)
+    r
+}
+pub fn Report.text(r: Report) -> str {
+    let sprint = if r.to_100 < 0.0 { "never" } else { "${fixed(r.to_100, 1)} s" }
+    "0-50 ${fixed(r.to_50, 1)} s, 0-100 ${sprint}, top ${fixed(r.top, 0)} km/h, brake ${fixed(r.brake_from, 0)}-0 ${fixed(r.brake, 1)} m, lateral ${fixed(r.lateral, 2)} g, roll ${fixed(r.roll, 1)} deg, turning circle ${fixed(r.turning, 1)} m"
+}

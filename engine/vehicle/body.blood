@@ -1,0 +1,131 @@
+namespace vehicle
+
+pub const GRAVITY: f32 = 9.81
+
+/// The chassis as plain data: copy it from any physics engine, or let `Body.step` move it.
+@derive(Copy) pub struct Body {
+    /// Centre of mass, world.
+    pub pos: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub rot: math.Quat = math.Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+    pub vel: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// Angular velocity, world, radians per second.
+    pub spin: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub mass: f32 = 1000.0
+    /// Principal moments about the body's x, y and z axes, kg m².
+    pub inertia: math.Vec3 = math.Vec3 { x: 1500.0, y: 1700.0, z: 500.0 }
+}
+/// Force and torque about the centre of mass, world axes, without gravity.
+@derive(Copy) pub struct Wrench {
+    pub force: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub torque: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+}
+
+priv fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
+/// Moves `x` towards `to` by at most `step`.
+priv fn approach(x: f32, to: f32, step: f32) -> f32 { x + (to - x).clamp(-step, step) }
+/// 1 when `yes`.
+priv fn on(yes: bool) -> f32 { if yes { 1.0 } else { 0.0 } }
+
+/// A solid box of `size` (width, height, length) and `mass`.
+pub fn box_inertia(mass: f32, size: math.Vec3) -> math.Vec3 {
+    let (x, y, z) = (size.x * size.x, size.y * size.y, size.z * size.z)
+    v3(y + z, x + z, x + y).scale(mass / 12.0)
+}
+/// The eight corners of a box about the centre of mass.
+pub fn box_corners(size: math.Vec3) -> Vec<math.Vec3> {
+    let out: Vec<math.Vec3> = []
+    for x in [-0.5f32, 0.5f32] { for y in [-0.5f32, 0.5f32] { for z in [-0.5f32, 0.5f32] { out.push(v3(x, y, z).mul(size)) } } }
+    out
+}
+pub fn Body.dir(b: Body, local: math.Vec3) -> math.Vec3 { b.rot.mul_vec3(local) }
+pub fn Body.at(b: Body, local: math.Vec3) -> math.Vec3 { b.pos.add(b.rot.mul_vec3(local)) }
+pub fn Body.to_local(b: Body, world_dir: math.Vec3) -> math.Vec3 { b.rot.conjugate().mul_vec3(world_dir) }
+pub fn Body.forward(b: Body) -> math.Vec3 { b.dir(math.Vec3.NEG_Z) }
+pub fn Body.right(b: Body) -> math.Vec3 { b.dir(math.Vec3.X) }
+pub fn Body.up(b: Body) -> math.Vec3 { b.dir(math.Vec3.Y) }
+/// Speed along the nose, m/s; negative in reverse.
+pub fn Body.speed(b: Body) -> f32 { b.vel.dot(b.forward()) }
+/// Heading in radians clockwise from -Z seen from above.
+pub fn Body.heading(b: Body) -> f32 {
+    let f = b.forward()
+    f.x.atan2(-f.z)
+}
+/// Velocity of a world point carried by the body.
+pub fn Body.point_vel(b: Body, p: math.Vec3) -> math.Vec3 { b.vel.add(b.spin.cross(p.sub(b.pos))) }
+pub fn Body.matrix(b: Body) -> math.Mat4 { math.Mat4.from_rotation_translation(b.rot, b.pos) }
+/// Angular acceleration a world torque causes.
+pub fn Body.turn(b: Body, torque: math.Vec3) -> math.Vec3 { b.dir(b.to_local(torque).div(b.inertia)) }
+
+/// Adds force `f` acting at world point `p`.
+pub fn Wrench.push(mut w: Wrench, b: Body, f: math.Vec3, p: math.Vec3) {
+    w.force = w.force.add(f)
+    w.torque = w.torque.add(p.sub(b.pos).cross(f))
+}
+pub fn Wrench.add(a: Wrench, b: Wrench) -> Wrench { Wrench { force: a.force.add(b.force), torque: a.torque.add(b.torque) } }
+pub fn Wrench.scale(a: Wrench, s: f32) -> Wrench { Wrench { force: a.force.scale(s), torque: a.torque.scale(s) } }
+
+/// Semi-implicit Euler with gravity. Good to about 1/60 s for smooth forces.
+pub fn Body.step(mut b: Body, w: Wrench, dt: f32) {
+    b.vel = b.vel.add(w.force.scale(dt / b.mass)).add(v3(0.0, -GRAVITY * dt, 0.0))
+    let s = b.to_local(b.spin)
+    let gyro = s.cross(s.mul(b.inertia))
+    let a = b.to_local(w.torque).sub(gyro).div(b.inertia)
+    b.spin = b.dir(s.add(a.scale(dt)))
+    b.pos = b.pos.add(b.vel.scale(dt))
+    b.rot = b.rot.integrate(b.spin, dt).normalize_or_identity()
+}
+
+/// Keeps `hull` points (body space) out of the ground: for vehicles that roll over or land hard without a physics engine.
+/// Returns the hardest impact in m/s.
+pub fn Body.collide(mut b: Body, hull: [math.Vec3], friction: f32, dt: f32, cast: |math.Vec3, math.Vec3, f32| -> Option<geo.Hit> from {}) -> f32 {
+    let reach: f32 = 1.5
+    let worst: f32 = 0.0
+    for q in hull {
+        let p = b.at(q)
+        let hit = cast(p.add(v3(0.0, reach, 0.0)), math.Vec3.NEG_Y, reach)
+        if hit is .Some(h) {
+            let r = p.sub(b.pos)
+            let v = b.point_vel(p)
+            let vn = v.dot(h.nrm)
+            let deep = (reach - h.t) * h.nrm.y
+            let give = 1.0 / b.mass + b.turn(r.cross(h.nrm)).cross(r).dot(h.nrm)
+            let j = std.f32.max((std.f32.min(deep * 0.2 / dt, 3.0) - vn) / give, 0.0)
+            worst = std.f32.max(worst, -vn)
+            let slide = v.sub(h.nrm.scale(vn))
+            let speed = slide.length()
+            let k = if speed > 0.001 {
+                let t = slide.scale(1.0 / speed)
+                let give_t = 1.0 / b.mass + b.turn(r.cross(t)).cross(r).dot(t)
+                t.scale(-std.f32.min(speed / give_t, j * friction))
+            } else { math.Vec3.ZERO }
+            let push = h.nrm.scale(j).add(k)
+            b.vel = b.vel.add(push.scale(1.0 / b.mass))
+            b.spin = b.spin.add(b.turn(r.cross(push)))
+        }
+    }
+    worst
+}
+
+test "a free body falls and keeps spinning" {
+    let b = Body { spin: v3(0.0, 2.0, 0.0) }
+    for _i in 0..60 { b.step(Wrench {}, 1.0 / 60.0) }
+    assert (b.vel.y + GRAVITY).abs() < 0.001 && (b.spin.y - 2.0).abs() < 0.001
+    assert (b.heading() + 2.0).abs() < 0.01
+}
+test "a dropped box comes to rest on its corners" {
+    let hull = box_corners(v3(2.0, 1.0, 4.0))
+    let b = Body { pos: v3(0.0, 3.0, 0.0), rot: math.Quat.from_rotation_z(0.4), vel: v3(4.0, 0.0, 0.0) }
+    for _i in 0..600 {
+        b.step(Wrench {}, 1.0 / 60.0)
+        let _ = b.collide(hull, 0.6, 1.0 / 60.0) { from, dir, max => flat(from, dir, max, geo.ASPHALT) }
+    }
+    assert (b.pos.y - 0.5).abs() < 0.1 && b.vel.length() < 0.2
+}
+
+/// A cast against an endless flat floor at y = 0 of one surface kind: the test track.
+pub fn flat(from: math.Vec3, dir: math.Vec3, max: f32, ground: u32) -> Option<geo.Hit> {
+    if dir.y > -0.0001 { return .None }
+    let t = std.f32.max(-from.y / dir.y, 0.0)
+    if t > max { return .None }
+    .Some(geo.Hit { t, pos: from.add(dir.scale(t)), nrm: math.Vec3.Y, ground })
+}

@@ -1,0 +1,193 @@
+namespace vehicle
+
+/// Builds a `geo.Model` from smooth primitives, one mesh per material. Used by `looks.blood`; handy for any prop.
+pub struct Kit {
+    pub model: geo.Model
+    /// Added to every point: sets where the model's origin is.
+    pub shift: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+}
+pub fn Kit.new(name: str, materials: [geo.Material], shift: math.Vec3) -> Kit {
+    let m = geo.Model { name: name.clone() }
+    for i in 0..materials.len() {
+        m.materials.push(materials[i])
+        m.meshes.push(geo.Mesh { material: i.to_u32() })
+    }
+    Kit { model: move m, shift }
+}
+/// Appends a mesh under material `mat`, moved by `at`.
+pub fn Kit.put(mut k: Kit, mat: u32, m: geo.Mesh, at: math.Mat4) {
+    let i = mat.to_u64()
+    let base = k.model.meshes[i].vertex_count().to_u32()
+    for v in 0..m.vertex_count() {
+        let (u, w) = if m.uv.len() > 0 { (m.uv[v * 2], m.uv[v * 2 + 1]) } else { (0.0f32, 0.0f32) }
+        let _ = k.model.meshes[i].add(at.transform_point3(m.at(v)).add(k.shift), at.transform_vector3(m.normal_at(v)).normalize_or_zero(), u, w)
+    }
+    for x in m.idx { k.model.meshes[i].idx.push(base + x) }
+    // Vertex colours are kept; parts without them are white.
+    if m.color.len() > 0 || k.model.meshes[i].color.len() > 0 {
+        let c = k.model.meshes[i].color.clone()
+        while c.len() < base.to_u64() * 4 { c.push(1.0) }
+        for v in m.color { c.push(v) }
+        while c.len() < k.model.meshes[i].vertex_count() * 4 { c.push(1.0) }
+        k.model.meshes[i].color = move c
+    }
+}
+/// Drops materials nothing uses, so that no empty mesh is drawn.
+pub fn Kit.finish(move k: Kit) -> geo.Model {
+    let out = geo.Model { name: k.model.name.clone() }
+    for i in 0..k.model.meshes.len() {
+        if k.model.meshes[i].idx.len() == 0 { continue }
+        let m = k.model.meshes[i].clone()
+        m.material = out.materials.len().to_u32()
+        out.materials.push(k.model.materials[i])
+        out.meshes.push(move m)
+    }
+    out
+}
+/// A box with edges rounded by `r`; flat faces stay flat.
+pub fn rounded_box(size: math.Vec3, r: f32) -> geo.Mesh {
+    let m = geo.Mesh { name: "rounded box" }
+    let q = std.f32.min(r, std.f32.min(size.x, std.f32.min(size.y, size.z)) * 0.499)
+    let h = size.scale(0.5).sub(math.Vec3.splat(q))
+    let n: u32 = 3
+    let row = 4 * (n + 1)
+    for band in 0..2u32 { for a in 0..=n {
+        let t = (band.to_f32() - 1.0 + a.to_f32() / n.to_f32()) * std.f32.HALF_PI
+        for quad in 0..4u32 { for b in 0..=n {
+            let u = (quad.to_f32() + b.to_f32() / n.to_f32()) * std.f32.HALF_PI
+            let d = v3(t.cos() * u.cos(), t.sin(), t.cos() * u.sin())
+            let sx: f32 = if quad == 0 || quad == 3 { 1.0 } else { -1.0 }
+            let sz: f32 = if quad < 2 { 1.0 } else { -1.0 }
+            let sy: f32 = if band == 1 { 1.0 } else { -1.0 }
+            let _ = m.add(v3(sx * h.x, sy * h.y, sz * h.z).add(d.scale(q)), d, 0.0, 0.0)
+        } }
+    } }
+    for i in 0..2 * (n + 1) - 1 { for j in 0..row {
+        let (a, b) = (i * row + j, i * row + (j + 1) % row)
+        m.tri(a, a + row, b)
+        m.tri(b, a + row, b + row)
+    } }
+    // Close top and bottom.
+    for i in [0u32, 2 * n + 1] { for j in 1..row - 1 { if i == 0 { m.tri(0, j, j + 1) } else { m.tri(i * row, i * row + j + 1, i * row + j) } } }
+    m
+}
+pub fn Kit.box(mut k: Kit, mat: u32, at: math.Vec3, size: math.Vec3, r: f32) { k.put(mat, rounded_box(size, r), math.Mat4.from_translation(at)) }
+/// The same turned by `turn` about its own centre.
+pub fn Kit.box_turned(mut k: Kit, mat: u32, at: math.Vec3, size: math.Vec3, r: f32, turn: math.Quat) { k.put(mat, rounded_box(size, r), math.Mat4.from_rotation_translation(turn, at)) }
+pub fn Kit.ball(mut k: Kit, mat: u32, at: math.Vec3, radii: math.Vec3) {
+    let s = geo.sphere(1.0, 20)
+    let m = geo.Mesh { idx: s.idx.clone() }
+    for v in 0..s.vertex_count() { let _ = m.add(s.at(v).mul(radii), s.at(v).div(radii).normalize_or_zero(), 0.0, 0.0) }
+    k.put(mat, m, math.Mat4.from_translation(at))
+}
+/// Spins a profile of (position along the axis, radius) round the x axis.
+pub fn lathe(profile: [(f32, f32)], segments: u32) -> geo.Mesh {
+    let m = geo.Mesh { name: "lathe" }
+    for i in 1..profile.len() {
+        let (a, b) = (profile[i - 1], profile[i])
+        let len = std.f32.max((b.0 - a.0).hypot(b.1 - a.1), 0.0001)
+        let (nx, nr) = (-(b.1 - a.1) / len, (b.0 - a.0) / len)
+        let base = m.vertex_count().to_u32()
+        for s in 0..=segments {
+            let (sn, cs) = (s.to_f32() / segments.to_f32() * std.f32.TAU).sin_cos()
+            let _ = m.add(v3(a.0, a.1 * cs, a.1 * sn), v3(nx, nr * cs, nr * sn), 0.0, 0.0)
+            let _ = m.add(v3(b.0, b.1 * cs, b.1 * sn), v3(nx, nr * cs, nr * sn), 0.0, 0.0)
+        }
+        for s in 0..segments {
+            let q = base + s * 2
+            m.tri(q, q + 2, q + 1)
+            m.tri(q + 2, q + 3, q + 1)
+        }
+    }
+    m
+}
+/// A round bar from `a` to `b`.
+pub fn Kit.bar(mut k: Kit, mat: u32, a: math.Vec3, b: math.Vec3, r: f32) {
+    let l = b.sub(a).length()
+    let m = lathe([(0.0, 0.0), (0.0, r), (l, r), (l, 0.0)], 10)
+    k.put(mat, m, math.Mat4.from_rotation_translation(math.Quat.from_rotation_arc(math.Vec3.X, b.sub(a).normalize_or_zero()), a))
+}
+/// Skin over cross-sections with the same number of points, open rings when `closed` is false. `pick` chooses the
+/// material of each quad from (section, point); return 255 to leave a hole.
+pub fn Kit.loft(mut k: Kit, rings: [Vec<math.Vec3>], closed: bool, pick: |u64, u64| -> u32 from {}) {
+    let n = rings[0].len()
+    let all = geo.Mesh { name: "loft" }
+    for r in rings { for p in r { let _ = all.add(p, math.Vec3.Y, 0.0, 0.0) } }
+    let last = if closed { n } else { n - 1 }
+    for i in 0..rings.len() - 1 { for j in 0..last {
+        let (a, b) = ((i * n + j).to_u32(), (i * n + (j + 1) % n).to_u32())
+        all.tri(a, b, a + n.to_u32())
+        all.tri(b, b + n.to_u32(), a + n.to_u32())
+    } }
+    all.smooth_normals()
+    // Smooth over the whole skin, then deal the quads out by material.
+    for mat in 0..k.model.materials.len().to_u32() {
+        let part = geo.Mesh { name: "part" }
+        let seen: Vec<u32> = Vec.filled(all.vertex_count(), std.u32.MAX)
+        for i in 0..rings.len() - 1 { for j in 0..last {
+            if pick(i, j) != mat { continue }
+            let q = (i * last + j) * 6
+            for e in 0..6u64 {
+                let v = all.idx[q + e].to_u64()
+                if seen[v] == std.u32.MAX { seen[v] = part.add(all.at(v), all.normal_at(v), 0.0, 0.0) }
+                part.idx.push(seen[v])
+            }
+        } }
+        if part.idx.len() > 0 { k.put(mat, part, math.Mat4.IDENTITY) }
+    }
+}
+/// Fills a ring with a fan.
+pub fn Kit.cap(mut k: Kit, mat: u32, ring: [math.Vec3], out: math.Vec3) {
+    let m = geo.Mesh { name: "cap" }
+    let mid = math.Vec3.ZERO
+    for p in ring { mid = mid.add(p.scale(1.0 / ring.len().to_f32())) }
+    let c = m.add(mid, out, 0.0, 0.0)
+    for p in ring { let _ = m.add(p, out, 0.0, 0.0) }
+    let n = ring.len().to_u32()
+    // Whichever way round the ring was given, the fan faces `out`.
+    let area = math.Vec3.ZERO
+    for i in 0..ring.len() { area = area.add(ring[i].sub(mid).cross(ring[(i + 1) % ring.len()].sub(mid))) }
+    let ahead = area.dot(out) > 0.0
+    for i in 0..n { if ahead { m.tri(c, c + 1 + i, c + 1 + (i + 1) % n) } else { m.tri(c, c + 1 + (i + 1) % n, c + 1 + i) } }
+    k.put(mat, m, math.Mat4.IDENTITY)
+}
+/// A smooth curve through (x, y) knots with rising x.
+pub fn along(knots: [(f32, f32)], x: f32) -> f32 {
+    if x <= knots[0].0 { return knots[0].1 }
+    let n = knots.len()
+    for i in 1..n {
+        if x < knots[i].0 {
+            let (a, b) = (knots[i - 1], knots[i])
+            let span = b.0 - a.0
+            let flat = (b.1 - a.1) / span
+            // Monotone cubic (Fritsch and Carlson): no overshoot between knots.
+            let left = if i > 1 { blend_slope((a.1 - knots[i - 2].1) / (a.0 - knots[i - 2].0), flat) } else { flat }
+            let right = if i + 1 < n { blend_slope(flat, (knots[i + 1].1 - b.1) / (knots[i + 1].0 - b.0)) } else { flat }
+            let t = (x - a.0) / span
+            let (t2, t3) = (t * t, t * t * t)
+            return a.1 * (2.0 * t3 - 3.0 * t2 + 1.0) + left * span * (t3 - 2.0 * t2 + t) + b.1 * (3.0 * t2 - 2.0 * t3) + right * span * (t3 - t2)
+        }
+    }
+    knots[n - 1].1
+}
+fn blend_slope(a: f32, b: f32) -> f32 { if a * b <= 0.0 { 0.0 } else { 2.0 * a * b / (a + b) } }
+
+test "kit parts are sound" {
+    let k = Kit.new("t", [geo.Material {}, geo.Material {}], math.Vec3.ZERO)
+    k.box(0, math.Vec3.ZERO, v3(1.0, 2.0, 3.0), 0.1)
+    k.ball(0, math.Vec3.ZERO, v3(1.0, 0.5, 2.0))
+    k.bar(0, math.Vec3.ZERO, v3(0.0, 2.0, 1.0), 0.1)
+    let m = k.finish()
+    assert m.meshes.len() == 1 && m.meshes[0].problem() == ""
+    let b = m.meshes[0].bounds()
+    assert (b.max.z - 2.0).abs() < 0.01 && (b.max.y - 2.04).abs() < 0.05
+    for r in [rounded_box(v3(1.0, 2.0, 3.0), 0.1), lathe([(-0.1, 0.2), (-0.1, 0.3), (0.1, 0.3), (0.1, 0.2)], 16)] {
+        let wrong: u32 = 0
+        for t in 0..r.triangle_count() {
+            let (a, b, c) = (r.idx[t * 3].to_u64(), r.idx[t * 3 + 1].to_u64(), r.idx[t * 3 + 2].to_u64())
+            if r.at(b).sub(r.at(a)).cross(r.at(c).sub(r.at(a))).dot(r.normal_at(a)) < -0.00001 { wrong += 1 }
+        }
+        assert wrong == 0
+    }
+    assert along([(0.0, 1.0), (1.0, 3.0), (2.0, 3.0)], 1.5) == 3.0
+}

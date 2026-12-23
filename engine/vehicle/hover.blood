@@ -1,0 +1,87 @@
+namespace vehicle
+
+/// A hovercraft: an air cushion that follows ground or water, a fan behind, rudders in its wash. It slides.
+@derive(Copy) pub struct HoverDesc {
+    pub mass: f32 = 650.0
+    pub size: math.Vec3 = math.Vec3 { x: 2.2, y: 1.1, z: 4.6 }
+    /// Depth of the skirt: the ride height in metres.
+    pub skirt: f32 = 0.35
+    /// Cushion stiffness as a frequency in Hz, and damping of critical.
+    pub freq: f32 = 1.6
+    pub damp: f32 = 0.4
+    /// Fan thrust ahead and astern, N.
+    pub thrust: f32 = 2600.0
+    pub reverse: f32 = 900.0
+    /// Largest yaw acceleration from the rudders at full thrust, rad/s².
+    pub turn: f32 = 1.6
+    /// Drag area ahead and sideways, m², and skirt drag as a fraction of weight.
+    pub drag_area: f32 = 2.4
+    pub side_area: f32 = 6.0
+    pub skirt_drag: f32 = 0.02
+}
+pub struct Hover {
+    pub desc: HoverDesc
+    pub thrust: f32 = 0.0
+    /// 0..1: how much of the cushion holds. Dust and spray follow it.
+    pub cushion: f32 = 0.0
+    pub ground: u32 = 0
+    pub rudder: f32 = 0.0
+}
+pub fn Hover.new(move d: HoverDesc) -> Hover { Hover { desc: move d } }
+pub fn HoverDesc.body(d: HoverDesc, ground: math.Vec3, heading: f32) -> Body {
+    Body { pos: ground.add(v3(0.0, d.skirt + 0.3, 0.0)), rot: math.Quat.from_rotation_y(-heading), mass: d.mass, inertia: box_inertia(d.mass, d.size) }
+}
+/// `ctl.throttle` minus `ctl.brake` drives the fan. Let `cast` also hit water to skim over it.
+pub fn Hover.tick(mut h: Hover, b: Body, ctl: Drive, wind: math.Vec3, dt: f32, cast: |math.Vec3, math.Vec3, f32| -> Option<geo.Hit> from {}) -> Wrench {
+    let out = Wrench {}
+    let d = h.desc
+    let up = b.up()
+    let w = std.f32.TAU * d.freq
+    let (n, held) = (8.0f32, 0.0f32)
+    let normal = math.Vec3.ZERO
+    for x in [-0.42f32, 0.42f32] { for z in [-0.45f32, -0.15f32, 0.15f32, 0.45f32] {
+        let p = b.at(v3(x * d.size.x, 0.0, z * d.size.z))
+        if cast(p, up.neg(), 0.3 + d.skirt * 2.0) is .Some(hit) {
+            let gap = hit.t - 0.3
+            let sink = -b.point_vel(p).dot(hit.nrm)
+            // Pressure falls quickly once the skirt leaves the ground.
+            let lift = b.mass / n * (GRAVITY + w * w * (d.skirt - gap) + 2.0 * d.damp * w * sink)
+            out.push(b, hit.nrm.scale(lift.clamp(0.0, b.mass / n * 60.0)), p)
+            held += (2.0 - gap / d.skirt).clamp(0.0, 1.0) / n
+            normal = normal.add(hit.nrm)
+            h.ground = hit.ground
+        }
+    } }
+    h.cushion = held
+    h.rudder = approach(h.rudder, ctl.steer.clamp(-1.0, 1.0), dt * 4.0)
+    let want = ctl.throttle * d.thrust - ctl.brake * d.reverse
+    h.thrust += (want - h.thrust) * std.f32.min(dt * 2.5, 1.0)
+    out.force = out.force.add(b.forward().scale(h.thrust))
+    // Rudders need wash; a little differential lift keeps some steering without it.
+    let bite = (h.thrust.abs() / d.thrust + b.speed().abs() * 0.02).clamp(0.3, 1.2)
+    let yaw = b.spin.dot(up)
+    out.torque = out.torque.sub(up.scale((h.rudder * d.turn * bite + yaw * 0.8) * b.inertia.y))
+    let air = b.vel.sub(wind)
+    let (ahead, side) = (air.dot(b.forward()), air.dot(b.right()))
+    out.force = out.force.sub(b.forward().scale(0.6125 * d.drag_area * ahead * ahead.abs())).sub(b.right().scale(0.6125 * d.side_area * side * side.abs()))
+    let slide = v3(b.vel.x, 0.0, b.vel.z)
+    out.force = out.force.sub(slide.scale(d.skirt_drag * b.mass * GRAVITY * held / (slide.length() + 0.5)))
+    out
+}
+pub fn Hover.step(mut h: Hover, mut b: Body, ctl: Drive, wind: math.Vec3, dt: f32, cast: |math.Vec3, math.Vec3, f32| -> Option<geo.Hit> from {}) {
+    let w = h.tick(b, ctl, wind, dt, cast)
+    b.step(w, dt)
+    let _ = b.collide(box_corners(v3(h.desc.size.x, 0.6, h.desc.size.z)), 0.3, dt, cast)
+}
+
+test "a hovercraft floats, flies along and slides through turns" {
+    let d = HoverDesc {}
+    let b = d.body(math.Vec3.ZERO, 0.0)
+    let h = Hover.new(move d)
+    for _i in 0..180 { h.step(mut b, Drive {}, math.Vec3.ZERO, TICK) { p, r, m => flat(p, r, m, geo.WATER) } }
+    assert (b.pos.y - 0.65).abs() < 0.03 && h.cushion > 0.95
+    for _i in 0..1200 { h.step(mut b, Drive { throttle: 1.0 }, math.Vec3.ZERO, TICK) { p, r, m => flat(p, r, m, geo.WATER) } }
+    assert b.speed() * 3.6 > 80.0 && b.speed() * 3.6 < 160.0
+    for _i in 0..60 { h.step(mut b, Drive { throttle: 1.0, steer: 1.0 }, math.Vec3.ZERO, TICK) { p, r, m => flat(p, r, m, geo.WATER) } }
+    assert b.heading() > 0.3 && b.vel.dot(b.right()) < -5.0 && b.up().y > 0.95
+}
