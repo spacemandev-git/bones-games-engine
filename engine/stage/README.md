@@ -21,7 +21,14 @@ c.submit()
 
 - **`Scene`:** `seed`, `path`, `hills`, `mountains`, `grove` and `woods` (the trees near the path and behind them), `open` (metres kept free of woods), `sun_height`, `sun_side`, `weather`. `golden()` and `blossom()` are the trees of the default grove.
 - **Open to change:** `world.frame` (gfx), `world.batch`, `world.fx` and `world.land` (`geo.Heights`) are the parts themselves. To record the passes yourself, copy `Stage.draw`.
-- **Steering:** WASD or arrows, Shift runs, drag the mouse to look; left stick and right stick; left half of a touch screen walks, right half looks. All of it is in `hero.blood`. The camera sways a little until the first input.
+- **Steering:** WASD or arrows, Shift runs, drag the mouse to look; left stick and right stick; left half of a touch screen walks, right half looks. All of it is in `hero.blood`. The camera sways a little until the first input. Left alone, the hero shifts, looks round and settles the pack; after 20 s the camera goes round to the face. `hero.vista = .Some(place)` draws the camera back and up and turns it to that place, for a big moment.
+- **Start:** land and sky come first, trees and grass in the frames after, so that a browser shows a picture early. Pictures without a window (`BONES_HEADLESS`) have everything from the first frame.
+- **Slow machines:** below 45 pictures a second for two thirds of a second, `world.quality` falls from 1 towards 0: fewer pixels, less grass, nearer shadows. It does not rise by itself. On top of that `frame.post.target_ms` adjusts the size of the picture.
+- **Glass:** set `world.see_through` when a model you show needs the late pass. Without that and without effects it is left out.
+
+## Numbers
+
+Measured in the starter, see [its README](../../games/starter/README.md). At the start, natively on a busy machine: land 0.14 s, planting 0.02 s, ground 0.24 s, trees 0.14 s. In Chromium the trees hold one frame for 0.7 s, up to 1.5 s when the machine is busy.
 
 ## Limits
 
