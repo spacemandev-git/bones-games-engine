@@ -237,7 +237,7 @@ all('.copy').forEach(c => { const b = $('button', c), t = $('code', c).textConte
       if (button) q.set('button', button); if (coarse) q.set('TOUCH', '1'); if (light) { q.set('BONES_LIGHT', '1'); q.set('pixels', phone ? '700000' : '1100000') }
       f = document.createElement('iframe'); f.title = name; f.allow = 'autoplay; fullscreen; gamepad'; f.src = `demo/${id}/index.html?${q}`; screen.append(f); hush(); tell(`Loading ${name}`)
       const inset = () => { const s = getComputedStyle(box), n = k => s.getPropertyValue(k).trim() || '0px'; player()?.safe?.(n('--sl'), n('--sr'), n('--sb')) }
-      let t0 = performance.now(), got = 0, gotAt = t0, loaded, last = t0, first, seen = 0, seenAt, slow = 0, checked = false, busy, hint
+      let t0 = performance.now(), got = 0, gotAt = t0, loaded, last = t0, first, seen = 0, seenAt, slow = 0, checked = false, moving = 0, before = 0, busy, hint
       const here = f
       t = setInterval(() => {
         const p = player(), now = performance.now(); if (f !== here) return
@@ -259,7 +259,8 @@ all('.copy').forEach(c => { const b = $('button', c), t = $('code', c).textConte
         // Safari makes shaders when they are first needed, a minute long on a first visit. That says nothing about the speed.
         if (p.busy() && !document.hidden) { seen = n; seenAt = now; busy ??= now; if (now - busy > 8000 && offer.hidden) { offer.hidden = false; tell(LONG) } return }
         if (busy) { busy = undefined; if (checked && hint && !slow) { offer.hidden = true; tell(hint, true) } }
-        if (!checked) { if (n < 8) return; checked = true; p.flat().catch(() => false).then(flat => { if (f !== here) return; if (flat) return roll(NO, false); box.classList.add('ready'); bar.hidden = offer.hidden = true; inset()
+        // Some games stand still once more after their first frames. The picture stays in front until three looks in a row found the game moving.
+        if (!checked) { moving = n - before > 1 ? moving + 1 : 0; before = n; if (n < 8 || moving < 3 && now - first < 6000) return; checked = true; p.flat().catch(() => false).then(flat => { if (f !== here) return; if (flat) return roll(NO, false); box.classList.add('ready'); bar.hidden = offer.hidden = true; inset()
           hint = coarse ? own ? touch : `Left thumb: move.${/look/i.test(keys) ? ' Right thumb: look.' : ''}${innerHeight > innerWidth ? ' Turn the phone for a wider view.' : ''}` : `${keys} Tab: these buttons.`; tell(hint, true); play() }); return }
         if (document.hidden || now - seenAt > 9000) { seen = n; seenAt = now; return }
         if (now - seenAt < 3000) return

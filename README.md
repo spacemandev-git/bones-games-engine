@@ -24,7 +24,7 @@ Every picture is a frame from the engine. More pictures, sounds and scenes to pl
 
 <img align="right" width="300" alt="A red rally car on a mountain road" src="site/img/use-3d.webp">
 
-### 1. Games in 3D
+### Games in 3D
 
 Characters with faces and cloth, landscapes with weather, cars, boats and aeroplanes, physics, and people who fall and get up again. Keys, mouse, touch and gamepads (no real pad has been tried yet: [Controllers](docs/CONTROLLERS.md)); two to four play at one screen with `--kind split`. Three to play on the [site](https://bloodandbones.dev/#games-3d): a rally over a pass, mail for the mountains, a sailing boat before the storm.
 
@@ -37,7 +37,7 @@ Step by step: [docs/uses/games-in-3d.md](docs/uses/games-in-3d.md)
 <br clear="right">
 <img align="right" width="300" alt="A pixel hero runs over tiles before a violet sunset" src="site/img/use-2d.webp">
 
-### 2. Games in 2D
+### Games in 2D
 
 Square, isometric and hex tiles, pixel art written as text, lamps whose light stops at walls, platform movement that forgives a late jump.
 Your own pictures, `.aseprite` files and Tiled maps go in as they are, and figures of bones come from a few lines of text or from DragonBones files.
@@ -51,7 +51,7 @@ Step by step: [docs/uses/games-in-2d.md](docs/uses/games-in-2d.md)
 <br clear="right">
 <img align="right" width="300" alt="A market square at night with a thousand people and their lanterns, 1,020 simulated players on one server" src="site/img/use-many.webp">
 
-### 3. Worlds for many
+### Worlds for many
 
 One world on a server of your own, for native games and browsers together: accounts, saving every second, trades that happen whole or not at all.
 Measured on a busy machine with 1,000 test players spread over the land: 0.31 of a core and 41 MB for the server, 2.4 KB/s for each player. [Its README](engine/realm/README.md) has the conditions and the limits.
@@ -70,7 +70,7 @@ Step by step: [docs/uses/worlds-for-many.md](docs/uses/worlds-for-many.md)
 <br clear="right">
 <img align="right" width="300" alt="One frame of a street at night in three strips: the picture, the distances, the things" src="docs/learn.webp">
 
-### 4. Worlds to learn from
+### Worlds to learn from
 
 Any game becomes training data for a world model: pictures, the action that led from each to the next, reward, and what the engine knows for every pixel, which is distance, surface, thing, class and motion.
 A number builds each world, so there are as many as you ask for, and the same seed runs the same way again. Plain tar, PNG, NumPy and JSON: [docs/WORLD_DATA.md](docs/WORLD_DATA.md).
@@ -93,7 +93,7 @@ Step by step: [docs/uses/worlds-to-learn-from.md](docs/uses/worlds-to-learn-from
 <br clear="right">
 <img align="right" width="300" alt="A garden at night, half of it under snow" src="docs/graft.webp">
 
-### 5. Worlds that others change
+### Worlds that others change
 
 A **graft** is a mod for players: one small file, dropped on the window of the game, in the browser too. It brings new looks, creatures, rules, or a whole new way to play, written in Blood, the whole language.
 **Grafts run in a closed box that nobody independent has checked yet. Switch on only grafts from authors you trust.** What a graft can see and do is what the game offers it.
@@ -263,7 +263,7 @@ Each name links to a README with the API by example, and with measured costs and
 - **[nav](engine/nav/README.md)**: paths over ground, jumps, ladders and doors; crowds and formations; flyers, swimmers and cars.
 
 ### Mods and organs
-- **[graft](engine/graft/README.md)**: the game's side of mods: finds them, asks them, lists them in the menu, hands them on to guests. Whom to trust: [Worlds that others change](#5-worlds-that-others-change).
+- **[graft](engine/graft/README.md)**: the game's side of mods: finds them, asks them, lists them in the menu, hands them on to guests. Whom to trust: [Worlds that others change](#worlds-that-others-change).
 - **[nerve](engine/nerve/README.md)**: what a graft is written with.
 - **[wasm](engine/wasm/README.md)**: a small machine for WebAssembly that runs the grafts, with the same bits natively and in browsers.
 - **[organ](engine/organ/README.md)**: parts that a game takes in with one line, called in an order that follows from what they declare. [`weather`](organs/weather/README.md) and [`fishing`](organs/fishing/README.md) come with the engine.
@@ -358,7 +358,7 @@ From start to finish: [docs/AGENTS_GUIDE.md](docs/AGENTS_GUIDE.md). Rules of thi
 | Browser: Chromium | Works, through WebGPU. Up to four threads where the page may share memory, else one. |
 | Linux, x86-64 and arm64 | Native: every demo runs on an NVIDIA GB10 (arm64) through Vulkan, most were also run on an RTX 5090 (x86-64). Tried without a window so far. Most run in Chromium there too: [docs/LINUX.md](docs/LINUX.md). |
 | Windows, x86-64 | New: tried on one PC, with an RTX 5080 and Windows 10, through Vulkan; Windows 11 has not been tried. Games are built for it on Linux; there is no Bones to install there yet: [docs/WINDOWS.md](docs/WINDOWS.md). |
-| Browser: Safari's engine | Eight demos of the web site ran in WebKit on macOS 27 (M4 Max) without a GPU error; Safari itself has not been tried. It compiles shaders one at a time, so the first start of a demo can take a minute. |
+| Browser: Safari | In Safari 27.3 on macOS 27.3 (M4 Max) `start_world`, `start_coop` and `start_split` showed their title screens through WebGPU, with four threads and without a GPU error, at 49 to 53 frames a second; nobody has played a game there. In its engine, WebKit, eight demos of the web site ran on macOS 27 (M4 Max) without a GPU error. Safari compiles shaders one at a time, so the first start of a demo can take a minute. |
 | Browsers without WebGPU | Experimental, through WebGL2. 2D games and menus (`sprite`, `ui`) look the same. 3D games run without grass, particles and bounced light; those that cannot do without forests, grass or fluids say in a sentence that they need WebGPU. Eight of the eleven 3D starters run, all but `start_race`, `start_boat` and `start_flight`. Tried in Chromium, in Safari 27 on a Mac and on a simulated iPhone; no real phone yet. [The list](engine/rhi/README.md#browsers-without-webgpu) |
 | Firefox, phones | No demo has run live there yet. |
 | Consoles | No. |
