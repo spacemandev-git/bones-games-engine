@@ -2,6 +2,7 @@
 
 ```
 games/*            a game: init(), frame(), main, two web exports
+engine/kit         the wiring games share: window, sky, camera, input, menus, and a world from a scene file
 engine/<system>    one folder per system; plain data in, plain data or draw commands out
 engine/gfx         frame graph, shared WGSL, Batch mesh renderer
 engine/app         window, main loop, input, assets, capture

@@ -1,13 +1,13 @@
 // node --test tools/agent/test/tools.test.mjs: everything that needs no game.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { symlinkSync, mkdirSync, rmSync, writeFileSync, existsSync } from 'node:fs'
+import { symlinkSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { ROOT, inside, output, settings, game, lock, Session, sleep, exec } from '../core.mjs'
 import { compile, toFile, fromFile, isFile, chunks, EV } from '../script.mjs'
 import { encode, decode, compare, sheet, suspicious, shrink } from '../png.mjs'
 import { items, search, signature } from '../docs.mjs'
-import { shorten, create } from '../build.mjs'
+import { shorten, create, kinds } from '../build.mjs'
 import { digest, report, regressions, saveBaseline, trace } from '../profile.mjs'
 import { checked } from '../ops.mjs'
 
@@ -87,4 +87,13 @@ test('profiles name the worst offender and find regressions', () => {
   const raw = k => ({ names: ['draw', 'inner', 'sim'], slots: { 1: 'opaque' }, rss: 1 << 20, frames: Array.from({ length: 100 }, (_, i) => [i, i * 16000, 5 * k, 10, 1000, 2, 0, 5, [1], [[1, 0, 1000, 1], [0, 0, 4000 * k, 0], [2, 4000, 500, 0]]]) })
   const a = digest(raw(1)); assert.equal(a.zones.draw.avg, 4); assert.equal(a.own.draw.avg, 3); assert.match(report(a, 'x', raw(1)), /worst offender: CPU zone "draw", 3\.00 ms/); assert.equal(JSON.parse(trace(raw(1), 'x')).traceEvents.filter(e => e.name === 'sim').length, 100)
   const key = 'test-' + process.pid; assert.match(regressions(key, a).text, /no baseline/); const f = saveBaseline(key, a); assert.equal(regressions(key, a).bad, 0); assert.match(regressions(key, digest(raw(2))).text, /REGRESSED.*CPU draw 3\.00 -> 7\.00/); rmSync(join(ROOT, f))
+})
+
+test('every folder games/start_KIND is a kind of new game', () => {
+  assert.ok(Object.keys(kinds()).includes('third')); for (const [k, t] of Object.entries(kinds())) assert.ok(t.length > 10, k); no(() => create('fine_name', 'cooking'), /no kind/)
+  const name = 'zz_new_test', at = join(ROOT, 'games', name)
+  try {
+    create(name, 'Third-Person'); assert.ok(existsSync(join(at, name + '.blood')) && existsSync(join(at, 'assets/village.scene')))
+    for (const f of ['package.blood', name + '.blood']) { const t = readFileSync(join(at, f), 'utf8'); assert.ok(t.includes(name) && !t.includes('start_third'), f) }
+  } finally { rmSync(at, { recursive: true, force: true }) }
 })

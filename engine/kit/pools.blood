@@ -1,0 +1,50 @@
+namespace kit
+
+const WATER: str = """
+struct Pool { at: vec4f, size: vec4f, color: vec4f };  // size: x, z, depth, wave height
+@group(1) @binding(0) var<storage, read> pools: array<Pool>;
+struct O { @builtin(position) p: vec4f, @location(0) w: vec3f, @location(1) @interpolate(flat) i: u32 };
+@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> O { let q = array<vec2f, 6>(vec2f(-1,-1), vec2f(-1,1), vec2f(1,1), vec2f(-1,-1), vec2f(1,1), vec2f(1,-1))[v] * 0.5; let g = pools[i]; let w = g.at.xyz + vec3f(q.x * g.size.x, 0, q.y * g.size.y); return O(bones.vp * vec4f(w, 1), w, i); }
+fn h2(p: vec2f) -> vec2f { let q = vec2f(dot(p, vec2f(127.1, 311.7)), dot(p, vec2f(269.5, 183.3))); return fract(sin(q) * 43758.5) * 2.0 - 1.0; }
+fn slope(p: vec2f) -> vec2f { let i = floor(p); let f = fract(p); let u = f * f * (3.0 - 2.0 * f); return mix(mix(h2(i), h2(i + vec2f(1, 0)), u.x), mix(h2(i + vec2f(0, 1)), h2(i + vec2f(1, 1)), u.x), u.y); }
+@fragment fn fs(i: O) -> @location(0) vec4f {
+  let g = pools[i.i]; let t = bones.eye.w; let d = i.w.xz; let far = length(i.w - bones.eye.xyz); let calm = 1.0 / (1.0 + far * 0.02);
+  let s = (slope(d * 0.45 + vec2f(t * 0.25, t * 0.11)) + slope(d * 1.1 - vec2f(t * 0.3, t * -0.22)) * 0.6 + slope(d * 2.7 + vec2f(t * -0.5, t * 0.6)) * 0.35) * g.size.w * calm;
+  let n = normalize(vec3f(s.x, 1.0, s.y)); let v = normalize(bones.eye.xyz - i.w); let uv = i.p.xy * bones.screen.zw;
+  let z0 = textureLoad(bones_scene_depth, vec2i(i.p.xy), 0).r; let deep0 = length(bones_world_from_depth(uv, z0) - i.w);
+  let uv2 = clamp(uv + n.xz * 0.06 * min(deep0, 1.0), vec2f(0.001), vec2f(0.999)); let z = textureLoad(bones_scene_depth, vec2i(uv2 * bones.screen.xy), 0).r;
+  let ok = z < i.p.z; let deep = select(deep0, length(bones_world_from_depth(uv2, z) - i.w), ok); let under = textureSampleLevel(bones_scene_color, bones_linear, select(uv, uv2, ok), 0).rgb;
+  let clear = exp(-deep * vec3f(0.9, 0.45, 0.4)); let lit = 0.25 + 0.12 * bones.sun_color.rgb * max(bones.sun_dir.y, 0.0) * bones_shadow(i.w, vec3f(0, 1, 0));
+  let body = under * clear + g.color.rgb * lit * (1.0 - clear); let f = 0.02 + 0.98 * pow(1.0 - max(dot(n, v), 0.0), 5.0);
+  let r = reflect(-v, n); let glint = pow(max(dot(r, bones.sun_dir.xyz), 0.0), 350.0) * 6.0 * bones_shadow(i.w, vec3f(0, 1, 0)); let foam = smoothstep(0.35, 0.0, deep0) * smoothstep(-0.2, 0.5, slope(d * 3.0 + t * 0.3).x) * 0.35;
+  let c = mix(body, bones_reflection(vec3f(r.x, abs(r.y), r.z), 0.05, i.w), f) + bones.sun_color.rgb * glint + foam * lit * 2.0; return vec4f(bones_fog(c, i.w), 1);
+}
+"""
+/// Flat rippled water: ponds, canals, a calm bay. For waves that carry boats use `engine/water`.
+@derive(Copy) pub struct Pool { pub at: math.Vec3, pub size: math.Vec2, pub depth: f32 = 3.0, pub waves: f32 = 0.05, pub color: math.Vec3 = math.Vec3 { x: 0.012, y: 0.07, z: 0.09 } }
+/// All pools of a game, in one draw.
+@derive(Copy) pub struct Pools { pipe: rhi.Pipeline, layout: rhi.Layout, buf: rhi.Buffer, group: rhi.Group, count: u32 = 0 }
+const MAX_POOLS: u64 = 64
+fn Pools.new(f: gfx.Frame) -> Pools needs { rhi.Host } {
+    let layout = rhi.layout([rhi.Slot.read(0, rhi.VERTEX | rhi.FRAGMENT)])
+    let s = rhi.shader("${gfx.PRELUDE}${WATER}")
+    let buf = rhi.buffer(MAX_POOLS * 48, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
+    let pipe = rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [f.layout, layout], cull: .None, depth_format: gfx.DEPTH, depth_write: false, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }] })
+    Pools { pipe, layout, buf, group: rhi.group(layout, [rhi.Bind.buffer(0, buf)]) }
+}
+/// Replaces the pools: centre, size x and z, depth, waves, colour.
+pub fn Pools.set(mut w: Pools, all: [Pool]) needs { rhi.Host } {
+    let v: Vec<f32> = []
+    for p in all {
+        if v.len() >= MAX_POOLS * 12 { break }
+        for x in [p.at.x, p.at.y, p.at.z, 0.0, p.size.x, p.size.y, p.depth, p.waves, p.color.x, p.color.y, p.color.z, 0.0] { v.push(x) }
+    }
+    w.count = (v.len() / 12).to_u32()
+    if w.count > 0 { rhi.write_f32(w.buf, 0, v) }
+}
+fn Pools.draw_late(w: Pools, mut c: rhi.Cmd) {
+    if w.count == 0 { return }
+    c.pipeline(w.pipe)
+    c.group(1, w.group)
+    c.draw(6, w.count)
+}

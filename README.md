@@ -250,7 +250,7 @@ Each package README ends with its own limits.
 
 ## Packages
 
-38 packages under `engine/`. Each depends only on the foundation ones and takes plain data from the others.
+39 packages under `engine/`. Each depends only on the foundation ones and takes plain data from the others.
 
 | Group | Packages |
 | --- | --- |
@@ -258,7 +258,7 @@ Each package README ends with its own limits.
 | Look | `sky` `gi` `mat` `vgeo` `vfx` |
 | World | `stage` `terrain` `foliage` `town` `plans` `floorplan` `city` `water` `scene` |
 | Motion | `phys` `vehicle` `cloth` `fluid` `anim` `cast` |
-| Play | `logic` `nav` `net` |
+| Play | `kit` `logic` `nav` `net` |
 | Senses | `mixer` `ui` `sprite` `seq` `theatre` |
 | Making | `model` `asset` `gltf` `agent` `hotload` |
 
