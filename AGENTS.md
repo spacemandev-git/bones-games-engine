@@ -1,8 +1,8 @@
 # Bones: rules for agents
 
 Bones is a game engine written in Blood. No editor: people talk to agents, agents write code and look at pictures.
-Every game builds natively (through wgpu) and for browsers (WebGPU) from the same source. macOS (Metal) is what we run. The C also compiles for
-Linux x86-64 (Vulkan) but has not run there; Windows has no build yet.
+Every game builds natively (through wgpu) and for browsers (WebGPU) from the same source. It runs on macOS (Metal)
+and on Linux x86-64 and arm64 (Vulkan, tried on NVIDIA cards); Windows has no build yet.
 Read `docs/ARCHITECTURE.md` once. Learn Blood with `blood guide` and `blood guide std`; copy the shape of `games/starter` and `games/contract`.
 
 Not a maintainer's agent? Open no pull requests here: outside work comes in as issues only, see `CONTRIBUTING.md`.
@@ -15,6 +15,7 @@ Always use `tools/blood`, not `blood`: it caps how many compilers run at once on
 | Type check everything (1 s) | `tools/blood check` |
 | Lint | `tools/blood lint` (ignore lines from `.blood/pkgs`) |
 | Tests of one package | `tools/blood test engine/NAME` |
+| Broken input for every parser | `tools/blood test games/fuzz`; long runs: `node tools/fuzz.mjs NAME-PART COUNT` |
 | Native picture, no window | `tools/shot.sh GAME build/out.png [frames] [WxH]` |
 | Build for the browser | `tools/build-web.sh GAME` |
 | Browser picture; fails on any GPU error | `node tools/web-shot.mjs GAME build/out.png [frames] [query]` |
@@ -28,6 +29,8 @@ Games read settings from environment variables natively and URL parameters on th
 `BONES_SHOT=out.png`, `BONES_SCRIPT=file` (lines of `frame kind code x y`, played as input), `BONES_ASSETS=dir`, `BONES_SAVE=dir`,
 `BONES_GPU=low` (only what WebGPU promises everywhere) or `none`. Native only: `BONES_RESIZE=30:400x300,60:1x1` (window sizes from those frames on) and
 `BONES_COUNT=n` (prints living GPU objects every n frames). Use `app.env("NAME")` for your own.
+
+Making a game rather than changing the engine? Follow the skill in `skills/bones/SKILL.md`.
 
 ## Rules
 - Own your folders (`engine/NAME`, `games/NAME_demo`). Touch shared packages (`rhi`, `app`, `gfx`, `geo`, `par`, `tools`) only for a bug or a small missing
@@ -61,7 +64,7 @@ Games read settings from environment variables natively and URL parameters on th
 - Games need `ffi: Ffi { symbols: ["bones_start", "bones_frame"] }`.
 - A function that uses a service says `needs { rhi.Host }` (GPU) or `needs { rhi.Plat }` (window, files, audio). Only `main`, tests and `@export` functions may `provide`.
 - Tests that use the GPU are refused in engine packages. Put them in a test package like `games/gputest` (`ffi: Ffi { symbols: [] }`).
-- Threads: `par.chunks(mut items, chunk, f) needs { std.tasks.Tasks }`. Native `main` and tests provide `std.tasks.PoolTasks`; `bones_start` and `bones_frame` provide `par.Web`. Browsers run it serially.
+- Threads: `par.chunks(mut items, chunk, f) needs { std.tasks.Tasks }`. Native `main` and tests provide `std.tasks.PoolTasks`; `bones_start` and `bones_frame` provide `par.Web`. Browsers run it serially, and so does `tools/dev.sh` without a `GAME_dev` package.
 - `region` is a keyword. A test title and a function may not share a name. `///` must touch the item below it.
 - Closures are parameters only: they cannot be stored in variables or fields. Give the parameter an effect row: `f: |f32| -> f32 from {}`.
 - No operator overloading: `a.add(b)`, `v.scale(s)`. No `.R32F` shorthand for struct constants (`rhi.Format.R32F`); enum variants do have it (`.Alpha`).
@@ -70,7 +73,8 @@ Games read settings from environment variables natively and URL parameters on th
 - Integer overflow traps. Hashes and random numbers need `@overflow(wrap)` on the function.
 - `Vec` push in hot loops is slow: size with `Vec.filled` and index. Structs of arrays beat arrays of structs for thousands of items.
 - Browsers are stricter about WGSL than native: write `(a & b) << c` with its parentheses, and test shaders in both.
-- `var<workgroup>` memory does not start at zero natively (wgpu-native turns that off), though it does in browsers: clear it first, then `workgroupBarrier()`.
+- `var<workgroup>` memory does not start at zero natively (wgpu-native turns that off), though it does in browsers: clear it first, then `workgroupBarrier()`. `node tools/test/workgroup.mjs` finds shaders that forget.
+- `%` of a negative `i32` is wrong natively on NVIDIA (`-1 % 6` gives 3): wrap with `let r = a - a / n * n; select(r, r + n, r < 0)`.
 - A shader's own global must not carry the name of a WGSL function (`step`, `mix`, `sign`): the prelude uses them.
 - The `image` library's JPEG encoder and `image.resample` do not compile for wasm. Keep them out of code a browser build reaches.
 - Two builds in one worktree at once cancel each other. Run them one after the other.

@@ -5,7 +5,7 @@ import { createServer } from 'node:net'
 import { timingSafeEqual } from 'node:crypto'
 import { readFileSync, realpathSync } from 'node:fs'
 import { join, extname, sep } from 'node:path'
-import { launch } from '../browser.mjs'
+import { launch, shoot } from '../browser.mjs'
 
 const { dir, set, size, script } = JSON.parse(process.env.BONES_WEB), token = Buffer.from(process.env.BONES_LINK_TOKEN), [width, height] = size.split('x').map(Number), root = realpathSync(dir)
 const mime = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm' }
@@ -29,7 +29,7 @@ page.on('console', m => { if (m.text().includes('404')) return; if (m.type() ===
 // counts from 1 and may leave before its answer comes.
 let client = null, serial = 0; const queue = [], asked = new Map()
 const answer = (n, body) => { const a = asked.get(n); asked.delete(n); if (a && !a.c.destroyed) a.c.write(`{"id":${a.id},${body}\n`) }, say = (n, o) => answer(n, JSON.stringify(o).slice(1))
-await page.exposeFunction('bonesReply', async line => { const m = /^\{"id":(\d+),/.exec(line); if (!m) return; const file = asked.get(+m[1])?.file; if (file && line.includes('"ok":true')) await page.screenshot({ path: file }); answer(+m[1], line.slice(m[0].length)) })
+await page.exposeFunction('bonesReply', async line => { const m = /^\{"id":(\d+),/.exec(line); if (!m) return; const file = asked.get(+m[1])?.file; if (file && line.includes('"ok":true')) await shoot(page, file); answer(+m[1], line.slice(m[0].length)) })
 const query = new URLSearchParams(set); query.delete('BONES_SIZE'); if (script) query.set('BONES_SCRIPT', 'bones-script')
 await page.goto(`http://127.0.0.1:${srv.address().port}/?${query}`)
 await page.waitForFunction(() => window.bones || document.getElementById('m')?.textContent, null, { timeout: 60000 })
@@ -39,7 +39,7 @@ const linked = await page.evaluate(() => { const l = window.bones.link; if (!l) 
 // Requests the page itself does not know: `frames N` waits, `picture FILE` films a game without a link.
 async function own(verb, arg) {
   if (verb === 'frames') { await page.waitForFunction(n => window.bones.frames >= n, +arg, { timeout: 120000 }); return { ok: true, frames: await page.evaluate(() => window.bones.frames), gpuErrors: await page.evaluate(() => window.bones.errors()), errors } }
-  await page.screenshot({ path: arg }); return { ok: true, w: width, h: height }
+  await shoot(page, arg); return { ok: true, w: width, h: height }
 }
 async function request(c, line) {
   const [, id, verb, arg] = /^(\d+) (\S+) ?(.*)$/.exec(line) || []; if (!id) return; const n = ++serial, no = e => say(n, { ok: false, error: e.message }); asked.set(n, { c, id, file: verb === 'shot' ? arg : '' })
