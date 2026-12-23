@@ -1,0 +1,216 @@
+namespace agent
+
+/// `watch LAYERS WxH EVERY PATH`: from now on a picture every so many ticks, into PATH.tar, or over the link when PATH is `-`. `watch off` ends it.
+fn Agent.watch(mut s: Agent, id: str, arg: str, a: app.App) needs { rhi.Host, rhi.Plat } {
+    if arg == "off" { return s.watch_off(id) }
+    if rhi.Plat.is_web() != 0 { return refuse(id, "episodes are recorded natively, not in a browser") }
+    if s.play.watch { return refuse(id, "a recording is under way: watch off") }
+    if !s.play.on { return refuse(id, "no episode has begun: episode SEED VARIANT") }
+    let f = [q.clone() for q in arg.split(" ") if !q.is_empty()]
+    let size = if f.len() == 4 { f[1].split("x") } else { [] }
+    if size.len() != 2 { return refuse(id, "watch needs layers, WIDTHxHEIGHT, the ticks from picture to picture, and a file name without ending, or -") }
+    let extra = f[0].split(",")
+    let layers = episode.Layers.parse(std.text.join([w.clone() for w in extra if w != "hud" && w != "sound"], ",")) ?? if extra.all({ w => w == "hud" || w == "sound" }) { episode.Layers {} } else { return refuse(id, "layers are rgb depth ids classes normals flow hud sound, or none, not ${f[0]}") }
+    let (w, h, every) = ((std.num.parse_u64(size[0]) ?? 0).to_u32(), (std.num.parse_u64(size[1]) ?? 0).to_u32(), std.num.parse_u64(f[2]) ?? 0)
+    if every == 0 || every > 600 { return refuse(id, "from picture to picture are 1 to 600 ticks") }
+    let missing = layers.without(Layers.have()).names()
+    if missing.len() > 0 { return refuse(id, "this version cannot record ${std.text.join(missing, ", ")}") }
+    if w != a.w || h != a.h { return refuse(id, "the game draws ${a.w}x${a.h}: start it with BONES_SIZE=${size[0]}x${size[1]} for such pictures") }
+    s.play.watch = true
+    s.play.layers = layers
+    s.play.hud = extra.contains("hud")
+    s.play.sound = extra.contains("sound")
+    s.play.w = w
+    s.play.h = h
+    s.play.every = every
+    s.play.base = s.tick
+    s.play.path = f[3].clone()
+    let parts = s.play.path.split("/")
+    s.play.name = parts[parts.len() - 1].clone()
+    s.play.frames = 0
+    s.play.tar.clear()
+    s.play.heard.clear()
+    s.play.earned.clear()
+    // The picture of this very moment comes first; what is on the screen may show the interface, or nothing.
+    s.play.owed = true
+    s.fresh = false
+    send(id, "\"tick\":${s.tick}")
+}
+fn Play.due(p: Play, tick: u64) -> bool { p.watch && (tick - p.base) % p.every == 0 }
+fn Play.streams(p: Play) -> bool { p.path == "-" }
+
+/// Before each frame of a recording: keeps the picture the last one drew, if it is wanted, and passes on what has come back.
+fn Agent.see(mut s: Agent, a: app.App) needs { rhi.Host, rhi.Plat } {
+    if s.fresh && !s.play.cut && (s.play.owed || !s.hold && s.play.due(s.tick)) {
+        if s.play.owed || !s.jumped() { s.take(a) }
+        s.play.owed = false
+    }
+    s.play.pass_on(s.play.streams() && s.left == 0)
+}
+/// The camera has gone farther since the last picture than anything flies: a cut, and with it the end of the episode.
+fn Agent.jumped(mut s: Agent) -> bool {
+    let .Some(c) = s.play.camera else { return false }
+    let far = CUT
+    for g in s.play.given { if g.0 == "cut" { far = g.1.to_f32() } }
+    if s.play.eye is .Some(e) { if c.eye.distance(e) > far * s.play.every.to_f32() {
+        if s.play.done.is_empty() { s.play.done = "the camera was put elsewhere" }
+        s.play.cut = true
+        s.left = 0
+        return true
+    } }
+    false
+}
+fn Agent.take(mut s: Agent, a: app.App) needs { rhi.Host, rhi.Plat } {
+    s.play.close_action(true)
+    let o = "\"frame\":${s.play.frames},\"tick\":${s.tick},\"hash\":\"${episode.hex(s.play.hash)}\",\"camera\":"
+    if s.play.camera is .Some(c) {
+        s.play.eye = .Some(c.eye)
+        let p = episode.CameraPose.looking(c.eye, c.target, c.up, c.fov, c.near, a.w.to_f32() / a.h.to_f32())
+        o.push("{\"pos\":[")
+        for x in [p.pos.x, p.pos.y, p.pos.z] { push_num(mut o, x.to_f64()) }
+        o.push("],\"rot\":[")
+        for x in [p.rot.x, p.rot.y, p.rot.z, p.rot.w] { push_num(mut o, x.to_f64()) }
+        let f = s.play.h.to_f32() * 0.5 / (c.fov * 0.5).tan()
+        o.push("],\"k\":[")
+        for x in [f, f, s.play.w.to_f32() * 0.5, s.play.h.to_f32() * 0.5] { push_num(mut o, x.to_f64()) }
+        o.push("],\"near\":${c.near}}")
+    } else { o.push("null") }
+    let shown = ""
+    s.push_shown(mut shown)
+    if !s.play.classes.is_empty() {
+        shown.push(",\"classes\":{")
+        for c in s.play.classes {
+            sep(mut shown)
+            quote(mut shown, c.0)
+            shown.push(":")
+            quote(mut shown, c.1)
+        }
+        shown.push("}")
+    }
+    // `push_shown` begins with a comma.
+    o.push(",\"state\":{${shown[1..shown.len()]}}")
+    let t = Take { tick: s.tick, text: o, shot: episode.Shot { w: s.play.w, h: s.play.h, tick: s.tick } }
+    if s.play.layers.rgb {
+        let row = (a.w * 4 + 255) / 256 * 256
+        let bytes = (row * a.h).to_u64()
+        t.buffer = s.play.spare.pop() ?? rhi.buffer(bytes, rhi.BUF_COPY_DST | rhi.BUF_COPY_SRC)
+        let c = rhi.Cmd.new()
+        c.copy_to_buffer(rhi.SCREEN, rhi.Region { w: a.w, h: a.h }, t.buffer, 0, row)
+        let _ = c.submit()
+        t.ticket = rhi.read_start(t.buffer, 0, bytes)
+    }
+    s.play.takes.push(move t)
+    s.play.frames += 1
+}
+/// Ends the last picture's line with what was done from there on: the share of the ticks a control was held, the mean of a stick,
+/// the sum of the mouse's way.
+fn Play.close_action(mut p: Play, more: bool) {
+    let sums = "\"reward\":"
+    let total: f64 = 0.0
+    for r in p.earned { total += r.1 }
+    push_num(mut sums, total)
+    push_sums(mut sums, "rewards", p.earned)
+    p.earned.clear()
+    let n = p.takes.len()
+    let width = p.controls.len() + STICKS.len() + MOUSE.len()
+    let from = p.row
+    p.row = p.rows.len()
+    if n == 0 || p.takes[n - 1].whole { return }
+    let ticks = (p.row - from) / width
+    let o = ",\"action\":"
+    if more && ticks > 0 {
+        let first = p.controls.len() + STICKS.len()
+        o.push("[")
+        for k in 0..width {
+            let sum: f32 = 0.0
+            for t in 0..ticks { sum += p.rows[from + t * width + k] }
+            // The mouse's way and the wheel add up, its place is the last one, all else is a mean.
+            let x = if k >= width - 2 { p.rows[p.row - width + k] } else if k >= first && k < first + 3 { sum } else { sum / ticks.to_f32() }
+            push_num(mut o, x.to_f64())
+        }
+        o.push("]")
+    } else { o.push("null") }
+    p.takes[n - 1].text.push("$o,$sums")
+    p.takes[n - 1].whole = true
+}
+/// Writes or sends the pictures that have come back, in order. `all` waits for them.
+fn Play.pass_on(mut p: Play, all: bool) needs { rhi.Host, rhi.Plat } {
+    while p.takes.len() > 0 {
+        if p.takes[0].ticket != 0 {
+            let (w, h) = (p.w.to_u64(), p.h.to_u64())
+            let row = (w * 4 + 255) / 256 * 256
+            let raw: Vec<u8> = Vec.filled(row * h, 0u8)
+            let r = rhi.Host.read_poll(p.takes[0].ticket, if all || p.takes.len() > READS { 1 } else { 0 }, mut raw)
+            if r == 0 {
+                if all || p.takes.len() > READS { continue }
+                return
+            }
+            p.takes[0].ticket = 0
+            p.spare.push(p.takes[0].buffer)
+            if r == 1 { p.takes[0].shot.rgb = rgb_of(raw, w, h, row) } else { app.log("bones: a picture was lost") }
+        }
+        if !p.streams() && !p.takes[0].whole { return }
+        let t = p.takes.remove(0) catch { std.NotFound => return }
+        if p.streams() { p.send_take(t) } else { p.write_take(t) }
+    }
+}
+/// From rows of BGRA to three bytes a pixel.
+fn rgb_of(raw: [u8], w: u64, h: u64, row: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(w * h * 3, 0u8)
+    for y in 0..h {
+        let from = raw[y * row..y * row + w * 4]
+        let at = y * w * 3
+        for x in 0..w {
+            out[at + x * 3] = from[x * 4 + 2]
+            out[at + x * 3 + 1] = from[x * 4 + 1]
+            out[at + x * 3 + 2] = from[x * 4]
+        }
+    }
+    out
+}
+fn Play.send_take(p: Play, t: Take) needs { rhi.Plat } {
+    rhi.Plat.link_send("{${t.text},\"w\":${p.w},\"h\":${p.h},\"layers\":[${if p.layers.rgb { "\"rgb\"" } else { "" }}],\"bytes\":${t.shot.rgb.len()}}")
+    if !t.shot.rgb.is_empty() { rhi.Plat.link_send(t.shot.rgb) }
+}
+fn digits(n: u64) -> str {
+    let t = "$n"
+    while t.len() < 6 { t = "0$t" }
+    t
+}
+fn Play.write_take(mut p: Play, t: Take) {
+    let name = "${p.name}-${digits((t.tick - p.base) / p.every)}"
+    if !t.shot.rgb.is_empty() { episode.tar_add(mut p.tar, "$name.rgb.png", episode.png(p.w, p.h, t.shot.rgb, 1)) }
+    episode.tar_add(mut p.tar, "$name.json", "{\"episode\":\"${p.name}\",${t.text}}")
+}
+/// Brings every picture home.
+fn Play.flush(mut p: Play) needs { rhi.Host, rhi.Plat } {
+    p.close_action(false)
+    p.pass_on(true)
+}
+fn Agent.watch_off(mut s: Agent, id: str) needs { rhi.Host, rhi.Plat } {
+    if !s.play.watch { return refuse(id, "nothing is being recorded") }
+    s.play.close_action(true)
+    s.play.pass_on(true)
+    s.play.watch = false
+    let bytes: u64 = 0
+    if !s.play.streams() {
+        let width = s.play.controls.len() + STICKS.len() + MOUSE.len()
+        episode.tar_add(mut s.play.tar, "${s.play.name}.actions.npy", episode.npy("<f4", [s.play.rows.len() / width, width], episode.bytes_f32(s.play.rows)))
+        if s.play.sound { episode.tar_add(mut s.play.tar, "${s.play.name}.wav", episode.wav(s.play.heard)) }
+        episode.tar_end(mut s.play.tar)
+        bytes = s.play.tar.len()
+        if rhi.Plat.file_write("${s.play.path}.tar", s.play.tar) != 0 { return refuse(id, "cannot write ${s.play.path}.tar") }
+    }
+    s.play.tar = std.bytes.Bytes.new()
+    s.play.heard = []
+    s.play.sound = false
+    send(id, "\"frames\":${s.play.frames},\"first\":${s.play.base},\"every\":${s.play.every},\"bytes\":$bytes")
+}
+/// Counts the held frames before a copy; true when the copy is asked for now.
+fn Agent.settled(mut s: Agent) -> bool {
+    if s.hold && s.busy == 0 { s.play.settle -= 1 }
+    if s.play.settle > 0 { return false }
+    s.play.copied = true
+    s.asked = Wish { on: true, save: true, id: std.num.parse_u64(s.play.id) ?? 0, first: true }
+    true
+}

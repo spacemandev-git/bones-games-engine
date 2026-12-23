@@ -1,0 +1,151 @@
+namespace episode
+
+/// One file of a plain tar archive (POSIX ustar): 512 bytes of header, the bytes, zeros up to the next 512. Names are at most 100 bytes of ASCII.
+/// The date is always the same, so that the same episode gives the same file.
+pub fn tar_add(mut tar: std.bytes.Bytes, name: str, data: [u8]) requires name.len() <= 100 {
+    let h: Vec<u8> = Vec.filled(512, 0u8)
+    let n: [u8] = name
+    for i in 0..n.len() { h[i] = n[i] }
+    octal(mut h, 100, 7, 0o644)
+    octal(mut h, 108, 7, 0)
+    octal(mut h, 116, 7, 0)
+    octal(mut h, 124, 11, data.len())
+    octal(mut h, 136, 11, 0)
+    for i in 148..156u64 { h[i] = 32 }
+    h[156] = 48
+    let magic: [u8] = "ustar"
+    for i in 0..5u64 { h[257 + i] = magic[i] }
+    h[263] = 48
+    h[264] = 48
+    let sum: u64 = 0
+    for b in h { sum += b.to_u64() }
+    octal(mut h, 148, 6, sum)
+    h[154] = 0
+    tar.push_bytes(h)
+    tar.push_bytes(data)
+    let rest = (512 - data.len() % 512) % 512
+    if rest > 0 { tar.push_bytes(Vec.filled(rest, 0u8)) }
+}
+/// Ends an archive: two empty blocks. Archives are joined by leaving these out of all but the last.
+pub fn tar_end(mut tar: std.bytes.Bytes) { tar.push_bytes(Vec.filled(1024, 0u8)) }
+/// The length of an archive without its end, for joining: the files of many archives in one. 0 when it is not whole.
+pub fn tar_body(tar: [u8]) -> u64 {
+    let at: u64 = 0
+    while at + 1024 <= tar.len() {
+        if tar[at] == 0 { return at }
+        let size: u64 = 0
+        for i in at + 124..at + 135 {
+            if tar[i] < 48 || tar[i] > 55 { return 0 }
+            size = size * 8 + (tar[i] - 48).to_u64()
+        }
+        at += 512 + (size + 511) / 512 * 512
+    }
+    0
+}
+fn octal(mut h: Vec<u8>, at: u64, digits: u64, x: u64) {
+    let v = x
+    for i in 0..digits {
+        h[at + digits - 1 - i] = 48 + (v % 8).to_u8()
+        v = v / 8
+    }
+}
+
+/// An array as NumPy's NPY 1.0. `kind` is `<f4`, `<f2`, `<u4`, `|u1` or `|i1`; `data` its numbers, little end first.
+pub fn npy(kind: str, shape: [u64], data: [u8]) -> Vec<u8> {
+    let dims = std.text.join(["$n" for n in shape], ", ")
+    let head = "{'descr': '$kind', 'fortran_order': False, 'shape': ($dims${if shape.len() == 1 { "," } else { "" }}), }"
+    while (head.len() + 11) % 64 != 0 { head.push(" ") }
+    head.push("\n")
+    let o = std.bytes.Bytes.with_capacity(head.len() + 10 + data.len())
+    for b in [0x93u8, 0x4e, 0x55, 0x4d, 0x50, 0x59, 1, 0] { o.push_byte(b) }
+    o.push_u16_le(head.len().to_u16())
+    o.push_str(head)
+    o.push_bytes(data)
+    std.bytes.Bytes.into_vec(move o)
+}
+pub fn bytes_f32(v: [f32]) -> Vec<u8> {
+    let o = std.bytes.Bytes.with_capacity(v.len() * 4)
+    for x in v { o.push_u32_le(x.to_bits()) }
+    std.bytes.Bytes.into_vec(move o)
+}
+
+/// Sound as a WAV file: 48 kHz, two channels, 16 bits.
+pub fn wav(samples: [f32]) -> Vec<u8> {
+    let n = (samples.len() * 2).to_u32()
+    let o = std.bytes.Bytes.with_capacity(samples.len() * 2 + 44)
+    o.push_str("RIFF")
+    o.push_u32_le(n + 36)
+    o.push_str("WAVEfmt ")
+    o.push_u32_le(16)
+    o.push_u16_le(1)
+    o.push_u16_le(2)
+    o.push_u32_le(48000)
+    o.push_u32_le(192000)
+    o.push_u16_le(4)
+    o.push_u16_le(16)
+    o.push_str("data")
+    o.push_u32_le(n)
+    for x in samples { o.push_u16_le(((x.clamp(-1.0, 1.0) * 32767.0).round().to_i32() & 0xffff).to_u16()) }
+    std.bytes.Bytes.into_vec(move o)
+}
+
+/// A picture of three bytes a pixel as PNG, lossless. `level` as in zlib: 1 fast, 9 small.
+pub fn png(w: u32, h: u32, rgb: [u8], level: u8) -> Vec<u8> requires rgb.len() == w.to_u64() * h.to_u64() * 3 {
+    let row = w.to_u64() * 3
+    let raw: Vec<u8> = Vec.filled((row + 1) * h.to_u64(), 0u8)
+    let blank: Vec<u8> = Vec.filled(row, 0u8)
+    for y in 0..h.to_u64() {
+        let now = rgb[y * row..(y + 1) * row]
+        let up: [u8] = if y == 0 { blank } else { rgb[(y - 1) * row..y * row] }
+        paeth(now, up, mut raw[y * (row + 1)..(y + 1) * (row + 1)])
+    }
+    let o = std.bytes.Bytes.with_capacity(raw.len() / 2 + 128)
+    for b in [0x89u8, 0x50, 0x4e, 0x47, 13, 10, 26, 10] { o.push_byte(b) }
+    let head = std.bytes.Bytes.new()
+    head.push_u32_be(w)
+    head.push_u32_be(h)
+    for b in [8u8, 2, 0, 0, 0] { head.push_byte(b) }
+    chunk(mut o, "IHDR", head)
+    chunk(mut o, "sRGB", [0u8])
+    chunk(mut o, "IDAT", std.compress.deflate.deflate_zlib_level(raw, level))
+    chunk(mut o, "IEND", [])
+    std.bytes.Bytes.into_vec(move o)
+}
+fn chunk(mut o: std.bytes.Bytes, kind: str, data: [u8]) {
+    o.push_u32_be(data.len().to_u32())
+    let at = o.len()
+    o.push_str(kind)
+    o.push_bytes(data)
+    let sum = std.hash.crc32(o.view_of()[at..o.len()])
+    o.push_u32_be(sum)
+}
+/// One row through PNG's fourth filter: each byte less what its neighbours left, above and between foretell.
+@overflow(wrap) fn paeth(now: [u8], up: [u8], mut out: [u8]) {
+    out[0] = 4
+    for i in 0..now.len() {
+        let a = if i < 3 { 0i32 } else { now[i - 3].to_i32() }
+        let b = up[i].to_i32()
+        let c = if i < 3 { 0i32 } else { up[i - 3].to_i32() }
+        let (pa, pb, pc) = ((b - c).abs(), (a - c).abs(), (a + b - c - c).abs())
+        let guess = if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c }
+        out[i + 1] = ((now[i].to_i32() - guess) & 255).to_u8()
+    }
+}
+
+test "archives can be joined" {
+    let (a, b) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    tar_add(mut a, "one.txt", "hello")
+    tar_add(mut a, "none.txt", "")
+    let body = a.len()
+    tar_end(mut a)
+    assert body == 2048 - 512 && tar_body(a) == body && a.len() == body + 1024
+    assert tar_body(a.view_of()[0..700]) == 0 && tar_body(b) == 0
+}
+test "an array's header ends on a multiple of 64 bytes" {
+    let v = npy("<f4", [2, 3], bytes_f32([1.0, 2.0, 3.0, 4.0, 5.0, 6.0]))
+    assert (v.len() - 24) % 64 == 0 && v[0] == 0x93 && v[v.len() - 1] == 0x40
+}
+test "sound keeps its length and its limits" {
+    let v = wav([0.0, 1.0, -1.0, 7.0])
+    assert v.len() == 52 && v[46] == 255 && v[47] == 127 && v[48] == 1 && v[49] == 128 && v[51] == 127
+}

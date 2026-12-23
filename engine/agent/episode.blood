@@ -1,0 +1,356 @@
+namespace agent
+
+/// Reads under way at once: the graphics card works on, and none is lost.
+const READS: u64 = 6
+/// Metres the player or the camera may move in a tick; more is a cut, unless `episode … cut=` says otherwise.
+const CUT: f32 = 4.0
+const STICKS: [str; 6] = ["left_x", "left_y", "right_x", "right_y", "trigger_left", "trigger_right"]
+const MOUSE: [str; 8] = ["mouse_dx", "mouse_dy", "wheel", "mouse_left", "mouse_middle", "mouse_right", "mouse_x", "mouse_y"]
+
+/// A number the game asked for by name: its seeds, its variant, what may be varied.
+struct Wanted { name: str, value: f64, frame: u64, times: u32, given: bool }
+/// A picture on its way back, and what is known about its moment.
+struct Take { tick: u64, text: str, whole: bool = false, ticket: u32 = 0, buffer: rhi.Buffer = rhi.Buffer {}, shot: episode.Shot }
+
+/// The episode a tool records or steps. Part of the game, so that a copy of the game holds it too.
+struct Play {
+    on: bool = false
+    seed: u64 = 0
+    variant: u64 = 0
+    given: Vec<(str, f64)> = []
+    wanted: Vec<Wanted> = []
+    frame: u64 = 0
+    /// The request that starts an episode waits for this many held frames, then for a copy.
+    settle: u32 = 0
+    id: str = ""
+    line: str = ""
+    copied: bool = false
+    alone: bool = false
+    hash: u64 = 0
+    done: str = ""
+    cut: bool = false
+    was: Option<math.Vec3> = Option.None
+    rewards: Vec<(str, f64)> = []
+    earned: Vec<(str, f64)> = []
+    classes: Vec<(str, str)> = []
+    camera: Option<gfx.Camera> = Option.None
+    /// Where the last picture was taken from.
+    eye: Option<math.Vec3> = Option.None
+    acting: bool = false
+    began: u64 = 0
+    timed: Vec<(u64, app.Event)> = []
+    /// Recording, from `watch` on.
+    watch: bool = false
+    owed: bool = false
+    layers: episode.Layers = episode.Layers {}
+    hud: bool = false
+    sound: bool = false
+    w: u32 = 0
+    h: u32 = 0
+    every: u64 = 1
+    base: u64 = 0
+    path: str = ""
+    name: str = ""
+    controls: Vec<(u32, u32)> = []
+    rows: Vec<f32> = []
+    row: u64 = 0
+    takes: Vec<Take> = []
+    spare: Vec<rhi.Buffer> = []
+    tar: std.bytes.Bytes
+    heard: Vec<f32> = []
+    frames: u64 = 0
+}
+fn Play.new() -> Play { Play { tar: std.bytes.Bytes.new() } }
+
+/// The number a tool gave this run under a name, else `normal`. Noted, so that the recording says what was varied.
+fn Agent.want(mut s: Agent, name: str, normal: f64, given: Option<f64>) -> f64 {
+    if !s.on { return normal }
+    let value = given ?? normal
+    let now = s.play.frame
+    for w in mut s.play.wanted {
+        if w.name != name { continue }
+        if w.frame != now { w.times += 1 }
+        w.frame = now
+        w.value = value
+        w.given = given is .Some(_)
+        return value
+    }
+    s.play.wanted.push(Wanted { name: name.clone(), value, frame: now, times: 1, given: given is .Some(_) })
+    value
+}
+/// Which variant of the game this episode plays: layout, light, figures, whatever the game makes of it. `normal` for players.
+pub fn Agent.variant(mut s: Agent, normal: u64) -> u64 { if s.play.on { s.want("variant", normal.to_f64(), .Some(s.play.variant.to_f64())).to_u64() } else { normal } }
+/// Where the random numbers of one purpose begin in this episode: hand it to `logic.Rng.new`. `normal` for players.
+pub fn Agent.seed(mut s: Agent, name: str, normal: u64) -> u64 {
+    if !s.play.on { return normal }
+    // 32 bits, so that it also fits a game that counts its seeds in u32.
+    let x = episode.mix_text(episode.mix(0, s.play.seed), name) >> 32
+    let _ = s.want("seed $name", normal.to_f64(), .Some(x.to_f64()))
+    x
+}
+/// A number a tool may choose for a whole episode, such as `sun` or `fog`. `normal` for players, and when nobody chose one.
+pub fn Agent.vary(mut s: Agent, name: str, normal: f32) -> f32 {
+    if !s.play.on { return normal }
+    let given: Option<f64> = .None
+    for g in s.play.given { if g.0 == name { given = .Some(g.1) } }
+    s.want(name, normal.to_f64(), given).to_f32()
+}
+/// Something good (or, below 0, bad) happened: what a player who learns is paid. Goals pay 1 by themselves when first reached.
+pub fn Agent.reward(mut s: Agent, name: str, value: f32) {
+    if !s.play.on { return }
+    add(mut s.play.rewards, name, value.to_f64())
+    add(mut s.play.earned, name, value.to_f64())
+}
+fn add(mut list: Vec<(str, f64)>, name: str, value: f64) {
+    for i in 0..list.len() {
+        if list[i].0 == name {
+            list[i].1 += value
+            return
+        }
+    }
+    list.push((name.clone(), value))
+}
+/// The game is over, or starts another round: "won", "fell". An episode ends here, so call it before anything jumps back to the start.
+pub fn Agent.done(mut s: Agent, why: str) { if s.play.on && s.play.done.is_empty() { s.play.done = why.clone() } }
+/// What kind of thing an entity or marker is: "tree", "wolf". Tools write it beside its name.
+pub fn Agent.class(mut s: Agent, name: str, class: str) {
+    if !s.on { return }
+    for i in 0..s.play.classes.len() {
+        if s.play.classes[i].0 == name {
+            if s.play.classes[i].1 != class { s.play.classes[i].1 = class.clone() }
+            return
+        }
+    }
+    s.play.classes.push((name.clone(), class.clone()))
+}
+/// How far between the last two ticks to draw: `alpha`, but 1 in an episode, so that picture and state are of the same tick.
+pub fn Agent.alpha(s: Agent, alpha: f32) -> f32 { if s.play.on { 1.0 } else { alpha } }
+/// True while a recording wants the world without interface.
+pub fn Agent.bare(s: Agent) -> bool { s.play.watch && !s.play.hud }
+/// Lets a recording have depth, object numbers and the like: call it just before `Frame.begin`. `kit` does.
+pub fn Agent.label(mut s: Agent, mut f: gfx.Frame) needs { rhi.Host } {
+    if s.play.watch && s.draw && s.play.layers != (episode.Layers { rgb: true }) { f.labels(s.play.layers, s.play.w, s.play.h) }
+}
+
+/// `SEED VARIANT key=value …`; nothing when it makes no sense.
+fn Play.take_line(mut p: Play, text: str) -> bool {
+    let (seed, rest) = word(text)
+    let (variant, more) = word(rest)
+    p.seed = std.num.parse_u64(seed) catch { std.Malformed { .. } | std.Overflow => return false }
+    p.variant = std.num.parse_u64(variant) catch { std.Malformed { .. } | std.Overflow => return false }
+    p.given.clear()
+    for q in more.split(" ") {
+        if q.is_empty() { continue }
+        let k = q.split("=")
+        if k.len() != 2 { return false }
+        let x = std.num.parse_f64(k[1]) catch { std.Malformed { .. } => return false }
+        if !finite(x) { return false }
+        p.given.push((k[0].clone(), x))
+    }
+    true
+}
+/// `episode …`: starts one here if the game is at its start, sends it back there if it keeps a copy of that, else refuses.
+fn Agent.episode(mut s: Agent, id: str, text: str, a: app.App) needs { rhi.Host, rhi.Plat } {
+    let probe = Play.new()
+    if !probe.take_line(text) { return refuse(id, "episode needs a seed and a variant, whole numbers, then name=number for what is varied") }
+    let used = s.play.acting || s.tick > 0 || s.play.watch
+    if used {
+        if !s.play.copied { return fresh(id, "this game has been played already and keeps no copy of its start") }
+        s.play.flush()
+        s.asked = Wish { on: true, id: std.num.parse_u64(id) ?? 0, first: true }
+        return
+    }
+    if !s.play.copied && !s.play.alone {
+        // Two held frames: what the game loads or makes on its first is then part of the copy.
+        s.play.settle = 2
+        s.play.id = id.clone()
+        s.play.line = text.clone()
+        s.paused = true
+        return
+    }
+    s.start_episode(id, text, a)
+}
+fn fresh(id: str, why: str) needs { rhi.Plat } {
+    let o = "{\"id\":$id,\"ok\":false,\"fresh\":true,\"error\":"
+    quote(mut o, "$why: start a new process, with the same line in BONES_EPISODE")
+    o.push("}")
+    rhi.Plat.link_send(o)
+}
+fn Agent.start_episode(mut s: Agent, id: str, text: str, a: app.App) needs { rhi.Host, rhi.Plat } {
+    let old = (s.play.seed, s.play.variant, s.play.given.clone())
+    let _ = s.play.take_line(text)
+    // Asked for once, while the game was being made: another number now would come too late.
+    for w in s.play.wanted {
+        if w.times > 1 { continue }
+        let now = w.value
+        if w.name == "variant" { now = s.play.variant.to_f64() } else if w.name.starts_with("seed ") { if s.play.seed != old.0 { now = -1.0 } } else {
+            for g in s.play.given { if g.0 == w.name { now = g.1 } }
+            if w.given && !s.play.given.any({ g => g.0 == w.name }) { now = w.value + 1.0 }
+        }
+        if now != w.value {
+            let why = "this game uses '${w.name}' while it starts"
+            s.play.seed = old.0
+            s.play.variant = old.1
+            s.play.given = old.2
+            return fresh(id, why)
+        }
+    }
+    s.play.on = true
+    s.play.hash = episode.mix(s.play.seed, s.play.variant)
+    s.play.done = ""
+    s.play.cut = false
+    s.play.was = .None
+    s.play.rewards.clear()
+    s.play.earned.clear()
+    s.paused = true
+    s.reply_state(id, a, true)
+}
+
+/// What `act` and `episode` answer besides the state.
+fn Agent.push_episode(mut s: Agent, mut o: str, full: bool) {
+    if !s.play.on { return }
+    o.push(",\"hash\":\"${episode.hex(s.play.hash)}\"")
+    push_sums(mut o, "reward", s.play.rewards)
+    s.play.rewards.clear()
+    if !s.play.done.is_empty() {
+        o.push(",\"done\":")
+        quote(mut o, s.play.done)
+        o.push(",\"cut\":${s.play.cut}")
+    }
+    if !full { return }
+    o.push(",\"seed\":${s.play.seed},\"variant\":${s.play.variant},\"varied\":{")
+    for w in s.play.wanted { if w.given && w.name != "variant" && !w.name.starts_with("seed ") {
+        sep(mut o)
+        quote(mut o, w.name)
+        o.push(":${w.value}")
+    } }
+    o.push("},\"layers\":[")
+    for n in episode.Layers.names(Layers.have()) {
+        sep(mut o)
+        quote(mut o, n)
+    }
+    o.push("],\"space\":")
+    s.push_space(mut o)
+}
+/// The layers a recording can have: the picture always, the others when `gfx` makes them.
+fn Layers.have() -> episode.Layers { episode.Layers { rgb: true, ..gfx.LABELS } }
+fn push_sums(mut o: str, key: str, list: [(str, f64)]) {
+    o.push(",\"$key\":{")
+    for r in list {
+        sep(mut o)
+        quote(mut o, r.0)
+        o.push(":")
+        push_num(mut o, r.1)
+    }
+    o.push("}")
+}
+/// The action space: the controls the game names, and what each number of the vector is.
+fn Agent.push_space(s: Agent, mut o: str) {
+    o.push("{\"controls\":[")
+    let names: Vec<str> = []
+    for i in s.items { if i.kind == .Control {
+        names.push(i.name.clone())
+        sep(mut o)
+        o.push("{\"name\":")
+        quote(mut o, i.name)
+        o.push(",\"key\":${i.x}")
+        for q in s.items { if q.kind == .Pad && q.name == i.name { o.push(",\"pad\":${q.x}") } }
+        o.push("}")
+    } }
+    for n in STICKS { names.push(n.clone()) }
+    for n in MOUSE { names.push(n.clone()) }
+    o.push("],\"mouse_look\":${s.look},\"vector\":[")
+    for n in names {
+        sep(mut o)
+        quote(mut o, n)
+    }
+    o.push("]}")
+}
+
+/// `act N kind:code:x:y@tick …`: input, then `N` ticks.
+fn Agent.act(mut s: Agent, id: str, arg: str) needs { rhi.Plat } {
+    let (count, events) = word(arg)
+    let n = std.num.parse_u64(count) ?? 0
+    if n == 0 || n > 36000 { return refuse(id, "act needs a count from 1 to 36000") }
+    if !s.play.on { return refuse(id, "no episode has begun: episode SEED VARIANT") }
+    if !s.play.done.is_empty() { return refuse(id, "this episode is over: ${s.play.done}") }
+    s.play.timed.clear()
+    for e in events.split(" ") {
+        if e.is_empty() { continue }
+        let q = e.split("@")
+        let at = if q.len() > 1 { std.num.parse_u64(q[1]) ?? n } else { 0 }
+        let .Some(v) = event_of(q[0]) else { return refuse(id, "this is no input: $e (kind:code:x:y@tick)") }
+        if at < n { s.play.timed.push((s.tick + at, v)) }
+    }
+    s.play.acting = true
+    s.left = n
+    s.waiting = id.clone()
+    s.paused = true
+    s.slow_ms = 0.0
+}
+/// Feeds the input of the tick now beginning, and notes what is held down in it.
+fn Agent.act_tick(mut s: Agent, mut a: app.App) needs { rhi.Plat } {
+    if !s.play.on { return }
+    if s.play.controls.is_empty() {
+        for i in s.items { if i.kind == .Control {
+            let pad: u32 = 99
+            for q in s.items { if q.kind == .Pad && q.name == i.name { pad = q.x.to_u32() } }
+            s.play.controls.push((i.x.to_u32(), pad))
+        } }
+    }
+    if !s.play.timed.is_empty() {
+        for t in s.play.timed { if t.0 == s.tick { a.feed(t.1) } }
+        if s.play.timed[s.play.timed.len() - 1].0 <= s.tick && !s.play.timed.any({ t => t.0 > s.tick }) { s.play.timed.clear() }
+    }
+    let pad: Vec<f32> = Vec.filled(21, 0.0f32)
+    let _ = rhi.Plat.gamepad(0, mut pad)
+    let i = a.input
+    let flag = 1.0f32
+    for c in s.play.controls {
+        let k = c.0.to_u64()
+        let on = k < 512 && (i.down[k] || i.pressed[k]) || c.1 < 15 && pad[6 + c.1.to_u64()] > 0.5
+        s.play.rows.push(if on { flag } else { 0.0 })
+    }
+    for k in 0..6u64 { s.play.rows.push(pad[k]) }
+    for x in [i.mouse_dx, i.mouse_dy, i.wheel] { s.play.rows.push(x) }
+    for k in 1..4u64 { s.play.rows.push(if i.button[k] || i.button_pressed[k] { flag } else { 0.0 }) }
+    s.play.rows.push(i.mouse_x / a.w.to_f32())
+    s.play.rows.push(i.mouse_y / a.h.to_f32())
+}
+/// After a tick of an episode: takes the state into the hash and sees whether the player was put elsewhere.
+fn Agent.settle_tick(mut s: Agent) {
+    if !s.play.on { return }
+    s.play.hash = episode.mix(s.play.hash, s.digest())
+    // Games put the player in place on their first tick.
+    if s.player is .Some(now) {
+        if s.play.was is .Some(old) {
+            let far = CUT
+            for g in s.play.given { if g.0 == "cut" { far = g.1.to_f32() } }
+            if now.distance(old) > far && s.tick > 2 && s.play.done.is_empty() {
+                s.play.done = "the player was put elsewhere"
+                s.play.cut = true
+            }
+        }
+        s.play.was = .Some(now)
+    }
+    if !s.play.done.is_empty() { s.left = 0 }
+}
+/// The state the game shows, as one number: the same whatever the order in which things were named. Not in it: how loud a sound was,
+/// and the kit's note about its screens, which exists only where one was drawn.
+fn Agent.digest(s: Agent) -> u64 {
+    let sum: u64 = 0
+    for i in s.items {
+        if i.kind == .Marker && i.seen + 1 < s.tick || i.kind == .Text && i.name == "interface" || i.kind == .Command || i.kind == .Control || i.kind == .Pad { continue }
+        let h = episode.mix_text(kind_code(i.kind), i.name)
+        if i.kind == .Cue { h = episode.mix(h, i.count) } else {
+            h = episode.mix(h, i.x.to_bits())
+            if i.kind == .Marker { for x in [i.pos.x, i.pos.y, i.pos.z] { h = episode.mix(h, x.to_bits().to_u64()) } }
+            if !i.text.is_empty() { h = episode.mix_text(h, i.text) }
+        }
+        sum = episode.gather(sum, h)
+    }
+    if s.player is .Some(p) { for x in [p.x, p.y, p.z, s.yaw] { sum = episode.mix(sum, x.to_bits().to_u64()) } }
+    if s.heading is .Some(h) { sum = episode.mix(sum, h.to_bits().to_u64()) }
+    sum
+}
+fn kind_code(k: Kind) -> u64 { match k { .Probe => 1, .Text => 2, .Tune => 3, .Command => 4, .Goal => 5, .Marker => 6, .Control => 7, .Pad => 8, .Cue => 9 } }
