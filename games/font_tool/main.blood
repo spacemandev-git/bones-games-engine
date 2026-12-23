@@ -1,0 +1,188 @@
+/// `tools/bones font …`: what a font holds and allows, and the font cut down to the letters a game needs. The work is in `letters.cut`.
+namespace font_tool
+
+const HELP: str = """
+font show FONT.ttf
+    what the font is, how large, and what it says about its licence
+font cut IN.ttf OUT.ttf --text FILE… --range A-B… --script NAME… [--feature TAG…] [--name NAME]
+    OUT.ttf holds only what these characters can need. Any of the three may be given, more than once and together:
+    --text     every character in these files: the texts of the game, in every language it speaks, as they are (.json, .txt, .blood …)
+    --range    characters by number: 20-7e, U+0400-04FF, 20ac
+    --script   whole scripts, by their four letters or their name: Latn, Arabic, Deva; digits and punctuation come with them
+    --feature  features of the font that the game turns on by itself, such as smcp; those of normal shaping are always kept
+    --name     a new name for the font, when its licence asks for one
+Letters that players may type have to be in it too: give --script for those. A letter outside comes out as the box for missing ones.
+"""
+/// Ends the program with a sentence that says what to do.
+struct Stop { why: str }
+
+fn say(t: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$t\n") }
+fn read(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Stop } { std.sys.Fs.read(path) catch { _ => fail Stop { why: "$path cannot be read; check the path" } } }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let a = std.os.args()
+        try {
+            if a.len() == 2 && a[0] == "show" { show(a[1])? } else if a.len() >= 3 && a[0] == "cut" { cut(a)? } else {
+                say(HELP.trim())
+                return if a.len() == 0 || a[0] == "help" { 0 } else { 2 }
+            }
+            0
+        } catch { e => {
+            say(e.why)
+            1
+        } }
+    }
+}
+
+/// What `font cut` was asked for.
+struct Wish { texts: Vec<str> = [], ranges: Vec<str> = [], scripts: Vec<str> = [], features: Vec<str> = [], name: str = "" }
+fn wish(a: [str]) -> Wish fails { Stop } {
+    let w = Wish {}
+    let kind = ""
+    for t in a {
+        if t.starts_with("--") {
+            kind = t.clone()
+            if !one_of(kind, "--text --range --script --feature --name") { fail Stop { why: "there is no $kind; there are --text, --range, --script, --feature and --name" } }
+            continue
+        }
+        if kind == "--text" { w.texts.push(t.clone()) } else if kind == "--range" { w.ranges.push(t.clone()) } else if kind == "--script" { w.scripts.push(t.clone()) }
+            else if kind == "--feature" { w.features.push(t.clone()) } else if kind == "--name" { w.name = if w.name.is_empty() { t.clone() } else { "${w.name} $t" } } else { fail Stop { why: "\"$t\" is one word too many: font cut IN.ttf OUT.ttf, then what to keep" } }
+    }
+    if w.texts.is_empty() && w.ranges.is_empty() && w.scripts.is_empty() { fail Stop { why: "say what to keep: --text FILE for the texts of the game, --script NAME for what players type, or --range 20-7e" } }
+    w
+}
+fn cut(a: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { Stop } {
+    let (from, to) = (a[1].clone(), a[2].clone())
+    let w = wish(a[3..a.len()])?
+    if from == to { fail Stop { why: "IN and OUT are the same file; the whole font is needed again when the texts grow" } }
+    let chars: Vec<u32> = []
+    for t in w.texts { add_text(std.text.from_utf8(read(t)?) catch { _ => fail Stop { why: "$t is not UTF-8 text" } }, mut chars) }
+    for r in w.ranges {
+        let .Some((x, y)) = range_of(r) else { fail Stop { why: "--range $r: write numbers of characters in hexadecimal, such as 20-7e or U+0400-04FF, up to 10ffff" } }
+        for c in x..=y { chars.push(c) }
+    }
+    for s in w.scripts { if !add_script(s, mut chars) { fail Stop { why: "--script $s: there is no such script; write four letters or the English name, such as Latn, Arabic, Deva, Thai, Hani. Known: ${script_names()}" } } }
+    let data = read(from)?
+    let made = match letters.cut(from, data, letters.Keep { chars, features: std.text.join(w.features, " "), name: w.name.clone() }) {
+        .Ok(c) => c
+        .Err(e) => fail Stop { why: e.clone() }
+    }
+    std.sys.Fs.write(to, made.data.clone()) catch { _ => fail Stop { why: "$to cannot be written; does its folder exist?" } }
+    say("$to: ${size_text(made.data.len())} instead of ${size_text(data.len())} (${share(made.data.len(), data.len())}), ${grouped(made.kept)} of ${grouped(made.glyphs)} glyphs")
+    if made.missing.len() > 0 && !w.texts.is_empty() || made.missing.len() > 0 && w.ranges.is_empty() && w.scripts.is_empty() {
+        // Scripts and ranges name many characters that no font has; only those that stand in the texts are news.
+        let used: Vec<u32> = []
+        for t in w.texts { add_text(std.text.from_utf8_lossy(read(t)?), mut used) }
+        let lost = [c for c in made.missing if used.contains(c)]
+        if lost.len() > 0 {
+            let list = [named(c) for c in lost[0..std.num.min(lost.len(), 12)]]
+            say("the texts use ${lost.len()} characters that this font does not have, another font must: ${std.text.join(list, ", ")}${if lost.len() > 12 { " …" } else { "" }}")
+        }
+    }
+    if made.varied { say("this font could vary, in weight for example; the cut one has only its normal form") }
+    licence(data, true, w.name)
+}
+fn show(path: str) needs { std.sys.Fs, std.sys.Stdio } fails { Stop } {
+    let data = read(path)?
+    match letters.Face.parse(path, data) {
+        .Ok(f) => {
+            let parts: Vec<str> = []
+            for (n, tags) in [("outlines", "glyf loca CFF  CFF2"), ("shaping", "GSUB GPOS GDEF kern"), ("fitting to coarse screens", "fpgm prep cvt  hdmx"), ("widths", "hmtx vmtx"), ("character map", "cmap")] {
+                let sum = 0u64
+                for i in 0..(tags.len() + 1) / 5 { sum += letters.table_size(data, tags[i * 5..i * 5 + 4]) }
+                if sum > 0 { parts.push("$n ${size_text(sum)}") }
+            }
+            say("$path: ${size_text(data.len())}, ${grouped(f.glyphs.to_u64())} glyphs; ${std.text.join(parts, ", ")}")
+        }
+        .Err(e) => fail Stop { why: e.clone() }
+    }
+    licence(data, false, "")
+}
+/// What the font says about its licence, and what the best known one asks. Not advice, only where to look.
+fn licence(data: [u8], changed: bool, name: str) needs { std.sys.Stdio } {
+    let l = letters.licence_of(data)
+    say("name: ${if l.family.is_empty() { "none" } else { l.family }}${if l.copyright.is_empty() { "" } else { "; ${l.copyright}" }}")
+    let words = low("${l.licence} ${l.url}")
+    let open = words.contains("sil open font") || words.contains("openfontlicense") || words.contains("scripts.sil.org/ofl")
+    if open {
+        say("licence: SIL Open Font License. It asks that its text and the copyright line go with every copy: put them with the licences of your game.")
+        if l.reserved.is_empty() { say("The font itself names no Reserved Font Name; look into the OFL.txt that came with it, which may.") } else {
+            say("It has a ${l.reserved}")
+            say(if changed && !name.is_empty() { "A changed font must not use that name without permission; this one is called \"$name\" now." } else { "A changed font, and a cut one is changed, must not use that name without permission: give it another with --name." })
+        }
+    } else if l.licence.is_empty() && l.url.is_empty() { say("licence: the font does not say. Whether it may be changed and shipped stands in the licence you got it with.") } else {
+        say("licence: ${l.licence}${if l.url.is_empty() { "" } else { " ${l.url}" }}")
+        say("Whether it may be changed and shipped with a game stands there.")
+    }
+    if l.marks & 0x100 != 0 { say("Its maker marked it as not to be cut (OS/2 fsType, no subsetting).") }
+    if l.marks & 2 != 0 { say("Its maker marked it as not to be put into other files (OS/2 fsType, restricted).") }
+}
+
+fn add_text(t: str, mut to: Vec<u32>) {
+    let i = 0u64
+    while i < t.len() {
+        let d = std.text.decode_char(t, i)
+        let c: u32 = d.c
+        if c >= 32 && c != 0xfeff { to.push(c) }
+        i += d.len
+    }
+}
+fn from_hex(t: str) -> Option<u32> {
+    let s = if low(t).starts_with("u+") || low(t).starts_with("0x") { t[2..t.len()].clone() } else { t.clone() }
+    if s.is_empty() || s.len() > 6 { return .None }
+    let v = 0u32
+    for b in std.bytes.of_str(low(s)) {
+        let n = if b >= 48 && b < 58 { b - 48 } else if b >= 97 && b < 103 { b - 87 } else { return .None }
+        v = v * 16 + n.to_u32()
+    }
+    if v < 0x110000 { .Some(v) } else { .None }
+}
+fn range_of(t: str) -> Option<(u32, u32)> {
+    let p = t.split("-")
+    if p.len() > 2 || !t.is_ascii() { return .None }
+    let a = from_hex(p[0])?
+    let b = from_hex(p[p.len() - 1])?
+    if a <= b { .Some((a, b)) } else { .None }
+}
+/// Adds what `name` is written with: its own characters, those it shares, digits, punctuation, and marks where they are used.
+fn add_script(name: str, mut to: Vec<u32>) -> bool {
+    for l in SCRIPTS.trim().lines() {
+        let w = l.split(" ")
+        if low(w[0]) != low(name) && low(w[1]) != low(name).replace(" ", "_") { continue }
+        let runs = [r.clone() for r in w[2..w.len()]]
+        for r in ["20-40", "5b-60", "7b-7e", "a0-bf", "2010-2027", "2030-205e", "20a0-20c0", "2116", "2122", "2212"] { runs.push(r.clone()) }
+        if one_of(w[0], "Latn Grek Cyrl Copt Geor Armn") { runs.push("300-36f") }
+        if one_of(w[0], "Hani Hira Kana Hang Bopo") { for r in ["3000-303f", "3099-309c", "30fb-30fc", "ff01-ff65", "ffe0-ffee"] { runs.push(r.clone()) } }
+        for r in runs { if range_of(r) is .Some((a, b)) { for c in a..=b { to.push(c) } } }
+        return true
+    }
+    false
+}
+fn one_of(x: str, list: str) -> bool { list.split(" ").contains(x) }
+fn low(t: str) -> str {
+    let b: Vec<u8> = [if c >= 65 && c < 91 { c + 32 } else { c } for c in std.bytes.of_str(t)]
+    std.text.from_utf8_lossy(b)
+}
+fn script_names() -> str { std.text.join([l.split(" ")[0].clone() for l in SCRIPTS.trim().lines()], " ") }
+
+fn size_text(n: u64) -> str { if n < 10240 { "${grouped(n)} bytes" } else { "${grouped((n + 512) / 1024)} KB" } }
+fn share(a: u64, b: u64) -> str { "${(a * 100 + b / 2) / std.num.max(b, 1)} %" }
+fn grouped(n: u64) -> str {
+    let s = "$n"
+    let out = ""
+    for i in 0..s.len() {
+        if i > 0 && (s.len() - i) % 3 == 0 { out.push(",") }
+        out.push(s[i..i + 1])
+    }
+    out
+}
+/// A character with its number; signs that stand on nothing are shown by their number alone.
+fn named(c: u32) -> str {
+    let hex = ""
+    for k in 0..6u32 {
+        let n = (c >> (20 - k * 4) & 15).to_u64()
+        if n > 0 || hex.len() > 0 || k > 1 { hex.push("0123456789ABCDEF"[n..n + 1]) }
+    }
+    "U+$hex"
+}

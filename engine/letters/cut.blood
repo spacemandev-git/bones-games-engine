@@ -1,0 +1,539 @@
+namespace letters
+
+// Cutting a font down to what a game's texts can need. Glyphs keep their numbers and the rules for shaping stay as they are; outlines
+// nobody can reach become empty, characters nobody asked for leave the map, and what only other programs read goes.
+
+/// What a font is cut down to.
+pub struct Keep {
+    /// The characters texts may hold. What shaping makes of them is kept as well: ligatures, joined forms, accents, letters taken apart.
+    pub chars: Vec<u32> = []
+    /// Features that the game turns on by itself, as in `Options.features`: "smcp". Those that shaping always uses are kept anyway.
+    pub features: str = ""
+    /// A new name for the font, "" keeps the old one. Some licences ask for one, see `licence_of`.
+    pub name: str = ""
+}
+pub struct Cut {
+    pub data: Vec<u8>
+    /// How many glyphs still have their outlines, and how many the font has.
+    pub kept: u64
+    pub glyphs: u64
+    /// Characters that were asked for and that the font never had.
+    pub missing: Vec<u32>
+    /// The font could vary, in weight for example; only its normal form is left.
+    pub varied: bool
+}
+/// Steps that following the rules of a font may take. Real ones need less than a hundredth.
+const CUT_STEPS: i64 = 60000000
+
+struct Reach {
+    chars: Vec<u64>
+    glyphs: Vec<bool>
+    /// Lookups of GSUB that can come to be used.
+    on: Vec<bool>
+    left: i64 = CUT_STEPS
+    more: bool = false
+}
+fn Reach.has(r: Reach, c: u32) -> bool { c < 0x110000 && r.chars[(c / 64).to_u64()] >> (c % 64).to_u64() & 1 != 0 }
+fn Reach.add(mut r: Reach, c: u32) {
+    if c >= 0x110000 || r.has(c) { return }
+    r.chars[(c / 64).to_u64()] |= 1u64 << (c % 64).to_u64()
+    r.more = true
+}
+fn Reach.glyph(mut r: Reach, g: u32) {
+    if g.to_u64() >= r.glyphs.len() || r.glyphs[g.to_u64()] { return }
+    r.glyphs[g.to_u64()] = true
+    r.more = true
+}
+fn Reach.look(mut r: Reach, k: u32) {
+    if k.to_u64() >= r.on.len() || r.on[k.to_u64()] { return }
+    r.on[k.to_u64()] = true
+    r.more = true
+}
+fn Reach.list(r: Reach) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for i in 0..r.chars.len() {
+        let v = r.chars[i]
+        let c = i.to_u32() * 64
+        while v != 0 {
+            if v & 1 != 0 { out.push(c) }
+            v >>= 1
+            c += 1
+        }
+    }
+    out
+}
+
+/// The font `data` with only what `keep` asks for. The error says what is wrong with the font, or why it cannot be cut.
+pub fn cut(name: str, data: [u8], keep: Keep) -> Result<Cut, str> {
+    let f = match Face.parse(name, data) {
+        .Ok(f) => f
+        .Err(e) => return .Err(e)
+    }
+    for (t, what) in [("CFF2", "variable PostScript outlines (CFF2)"), ("COLR", "coloured glyphs"), ("CBDT", "coloured pictures"), ("sbix", "coloured pictures"), ("SVG ", "coloured pictures")] {
+        let (a, b) = table(data, tag(t))
+        if b > a { return .Err("font ${name}: it has $what, which this tool cannot cut; use the font whole") }
+    }
+    let n = f.glyphs.to_u64()
+    let r = Reach { chars: Vec.filled(0x110000 / 64, 0u64), glyphs: Vec.filled(n, false), on: Vec.filled(at16(f.gsub, at16(f.gsub, 8)), false) }
+    let missing: Vec<u32> = []
+    for c in keep.chars {
+        if c < 32 || c >= 0x110000 || r.has(c) { continue }
+        r.add(c)
+        if f.glyph(c) == 0 && !is_hidden(class_of(c)) { missing.push(c) }
+    }
+    r.spread(f)
+    // Glyph 0 stands for what is missing.
+    r.glyph(0)
+    let chars = r.list()
+    for c in chars { r.glyph(f.glyph(c)) }
+    let variants = kept_variants(f, chars, mut r)
+    r.start(f, keep.features)
+    if !r.follow(f.gsub) { return .Err("font ${name}: its rules are too tangled to follow, it is broken or made to do harm") }
+    let (c0, c1) = table(data, 0x43464620)
+    let cff: Vec<u8> = []
+    let (glyf, loca, long): (Vec<u8>, Vec<u8>, bool) = ([], [], false)
+    if c1 > c0 {
+        let .Some(t) = cut_cff(data[c0..c1], mut r.glyphs) else { return .Err("font ${name}: its PostScript outlines (CFF) are broken") }
+        cff = t
+        long = b16(data, table(data, 0x68656164).0 + 50) != 0
+    } else { match outlines(name, data, f, mut r) {
+        .Ok(v) => {
+            glyf = v.0
+            loca = v.1
+            long = v.2
+        }
+        .Err(e) => return .Err(e)
+    } }
+    let kept = 0u64
+    for g in r.glyphs { if g { kept += 1 } }
+    let head = copy(data, 0x68656164)
+    head.truncate(54)
+    for i in 8..12u64 { head[i] = 0 }
+    head[50] = 0
+    head[51] = if long { 1 } else { 0 }
+    // post without names, and none of the programs for fitting outlines to coarse screens.
+    let post = copy(data, 0x706f7374)
+    if post.len() >= 32 {
+        post.truncate(32)
+        for i in 0..4u64 { post[i] = [0u8, 3, 0, 0][i] }
+    } else { post.clear() }
+    let parts: Vec<(str, Vec<u8>)> = [("CFF ", move cff), ("GDEF", f.gdef.clone()), ("GPOS", f.gpos.clone()), ("GSUB", f.gsub.clone()), ("OS/2", copy(data, 0x4f532f32)), ("VORG", f.vorg.clone()), ("cmap", new_map(f, chars, variants)),
+        ("glyf", move glyf), ("head", move head), ("hhea", copy(data, 0x68686561)), ("hmtx", f.hmtx.clone()), ("kern", f.kern.clone()), ("loca", move loca), ("maxp", copy(data, 0x6d617870)),
+        ("name", if keep.name.is_empty() { copy(data, 0x6e616d65) } else { new_names(data, keep.name) }), ("post", move post), ("vhea", copy(data, 0x76686561)), ("vmtx", f.vmtx.clone())]
+    let (a, b) = table(data, 0x66766172)
+    .Ok(Cut { data: whole_file(parts), kept, glyphs: n, missing, varied: b > a })
+}
+
+/// Adds the characters that shaping turns those in the set into.
+fn Reach.spread(mut r: Reach, f: Face) {
+    // The space, hyphens and joiners it falls back on, the circle under a lone mark, and what widths of missing spaces are measured by.
+    for c in [0x20u32, 0xa0, 0x2d, 0x2e, 0x30, 0x2010, 0x2011, 0x200c, 0x200d, 0x25cc] { r.add(c) }
+    let (marks, jamo) = (false, false)
+    for c in r.list() {
+        marks = marks || is_mark(class_of(c))
+        jamo = jamo || first_jamo(c) || middle_jamo(c) || last_jamo(c)
+        r.add(mirrored(c))
+    }
+    for (whole, a, b) in [(0xe33u32, 0xe4du32, 0xe32u32), (0xeb3, 0xecd, 0xeb2)] { if r.has(whole) {
+        r.add(a)
+        r.add(b)
+    } }
+    if r.has(0x17be) || r.has(0x17bf) || r.has(0x17c0) || r.has(0x17c4) || r.has(0x17c5) { r.add(0x17c1) }
+    // Taken apart, down to the last part.
+    r.more = true
+    while r.more {
+        r.more = false
+        for c in r.list() {
+            // A Korean syllable that the font has whole is only taken apart when letters are typed one by one.
+            if c >= 0xac00 && c < 0xd7a4 && !jamo && f.glyph(c) != 0 { continue }
+            let .Some((a, b)) = unjoin(c) else { continue }
+            r.add(a)
+            if b != 0 { r.add(b) }
+        }
+    }
+    // Put together, which can only happen when marks are typed by themselves.
+    r.more = marks
+    while r.more {
+        r.more = false
+        for i in 0..PAIR_OF.len() { if r.has(PAIR_A[i].to_u32()) && r.has(PAIR_B[i].to_u32()) { r.add(PAIR_OF[i].to_u32()) } }
+        for i in 0..FAR_JOINS.len() { if r.has(FAR[i * 3 + 1]) && r.has(FAR[i * 3 + 2]) { r.add(FAR[i * 3]) } }
+        for b in [0x5b4u32, 0x5b7, 0x5b8, 0x5b9, 0x5bc, 0x5bf, 0x5c1, 0x5c2] { if r.has(b) { for a in 0x5d0..0x5f3u32 { if r.has(a) { r.add(hebrew_whole(a, b)) } } } }
+        for a in [0xfb2au32, 0xfb2b, 0xfb49] { if r.has(a) { for b in [0x5bcu32, 0x5c1, 0x5c2] { if r.has(b) { r.add(hebrew_whole(a, b)) } } } }
+    }
+    if !jamo { return }
+    for a in 0x1100..0x1113u32 { if r.has(a) { for b in 0x1161..0x1176u32 { if r.has(b) {
+        r.add(join_two(a, b))
+        for c in 0x11a8..0x11c3u32 { if r.has(c) { r.add(join_two(join_two(a, b), c)) } }
+    } } } }
+}
+/// The rows of cmap format 14 that are still needed: selector, then the characters that keep their glyph, then those with another one.
+fn kept_variants(f: Face, chars: [u32], mut r: Reach) -> Vec<(u32, Vec<u32>, Vec<(u32, u32)>)> {
+    let out: Vec<(u32, Vec<u32>, Vec<(u32, u32)>)> = []
+    if f.variants == 0 { return out }
+    for s in chars {
+        if !(s >= 0xfe00 && s <= 0xfe0f || s >= 0xe0100 && s <= 0xe01ef || s >= 0x180b && s <= 0x180f) { continue }
+        let (same, other): (Vec<u32>, Vec<(u32, u32)>) = ([], [])
+        for c in chars { if f.variant(c, s) is .Some(g) {
+            r.glyph(g)
+            if g == f.glyph(c) { same.push(c) } else { other.push((c, g)) }
+        } }
+        if same.len() + other.len() > 0 { out.push((s, same, other)) }
+    }
+    out
+}
+/// The lookups behind every feature that shaping asks for, in whatever script and language.
+fn Reach.start(mut r: Reach, f: Face, features: str) {
+    let tags: Vec<u32> = []
+    for way in [Way.Plain, .Arabic, .Hebrew, .Thai, .Hangul, .Indic, .Khmer, .Myanmar, .Use] { for column in [false, true] { for rtl in [false, true] {
+        let p = Plan { script: if way == Way.Use { MONG } else { SYRC }, way, column }
+        for w in p.wants(rtl) { if !tags.contains(w.tag) { tags.push(w.tag) } }
+    } } }
+    for t in features.split(" ") { if t.len() > 0 && !t.starts_with("-") { tags.push(tag(t)) } }
+    r.wanted(f.gsub, tags)
+}
+fn Reach.wanted(mut r: Reach, d: [u8], tags: [u32]) {
+    let t = at16(d, 6)
+    if d.len() < 10 || t == 0 { return }
+    for i in 0..at16(d, t) { if has(tags, b32(d, t + 2 + i * 6)) { r.feature(d, t + at16(d, t + 6 + i * 6)) } }
+    // Some languages have a feature that cannot be turned off, whatever its name.
+    let s = at16(d, 4)
+    if s == 0 { return }
+    for i in 0..at16(d, s) {
+        let q = s + at16(d, s + 6 + i * 6)
+        let rows = at16(d, q + 2)
+        for k in 0..=rows {
+            let o = if k == rows { at16(d, q) } else { at16(d, q + 8 + k * 6) }
+            r.left -= 1
+            if o == 0 || r.left < 0 { continue }
+            let must = at16(d, q + o + 2)
+            if must != 0xffff && must < at16(d, t) { r.feature(d, t + at16(d, t + 6 + must * 6)) }
+        }
+    }
+}
+fn Reach.feature(mut r: Reach, d: [u8], at: u64) {
+    for k in 0..at16(d, at + 2) {
+        r.left -= 1
+        if r.left < 0 { return }
+        r.look(b16(d, at + 4 + k * 2))
+    }
+}
+/// Follows the rules from glyph to glyph until nothing new turns up; false when that takes too long.
+fn Reach.follow(mut r: Reach, d: [u8]) -> bool {
+    r.more = true
+    while r.more {
+        r.more = false
+        for k in 0..r.on.len() {
+            if !r.on[k] { continue }
+            let at = lookup_at(d, k.to_u32())
+            if at == 0 { continue }
+            for s in 0..at16(d, at + 4) {
+                r.left -= 4
+                if r.left < 0 { return false }
+                let (kind, t) = subtable(d, at, s, 7)
+                r.rules_at(d, kind, t)
+            }
+        }
+    }
+    r.left >= 0
+}
+/// The kept glyphs a coverage table names, each with its place there.
+fn Reach.covers(mut r: Reach, d: [u8], t: u64) -> Vec<(u32, u64)> {
+    let out: Vec<(u32, u64)> = []
+    let kind = b16(d, t)
+    let n = at16(d, t + 2)
+    r.left -= n.to_i64()
+    if r.left < 0 { return out }
+    if kind == 1 { for i in 0..n {
+        let g = b16(d, t + 4 + i * 2)
+        if g.to_u64() < r.glyphs.len() && r.glyphs[g.to_u64()] { out.push((g, i)) }
+    } }
+    if kind == 2 { for i in 0..n {
+        let (a, b, first) = (b16(d, t + 4 + i * 6), b16(d, t + 6 + i * 6), at16(d, t + 8 + i * 6))
+        if b < a { continue }
+        r.left -= (b - a).to_i64()
+        if r.left < 0 { return out }
+        for g in a..=b { if g.to_u64() < r.glyphs.len() && r.glyphs[g.to_u64()] { out.push((g, first + (g - a).to_u64())) } }
+    } }
+    out
+}
+fn Reach.rules_at(mut r: Reach, d: [u8], kind: u32, t: u64) {
+    let form = b16(d, t)
+    if kind == 5 || kind == 6 {
+        r.context_at(d, kind == 6, form, t)
+        return
+    }
+    if kind == 0 || kind > 8 || kind == 7 { return }
+    for (g, i) in r.covers(d, t + at16(d, t + 2)) {
+        r.left -= 1
+        if r.left < 0 { return }
+        if kind == 1 {
+            if form == 1 { r.glyph(g + b16(d, t + 4) & 0xffff) } else if form == 2 && i < at16(d, t + 4) { r.glyph(b16(d, t + 6 + i * 2)) }
+        } else if kind == 8 {
+            // Behind the coverage of what stands before and after.
+            let a = t + 6 + at16(d, t + 4) * 2
+            let b = a + 2 + at16(d, a) * 2
+            if i < at16(d, b) { r.glyph(b16(d, b + 2 + i * 2)) }
+        } else if i < at16(d, t + 4) {
+            let q = t + at16(d, t + 6 + i * 2)
+            let n = at16(d, q)
+            r.left -= n.to_i64()
+            if r.left < 0 { return }
+            if kind < 4 { for k in 0..n { r.glyph(b16(d, q + 2 + k * 2)) } } else { for k in 0..n {
+                let l = q + at16(d, q + 2 + k * 2)
+                let parts = at16(d, l + 2)
+                let all = true
+                for m in 1..std.num.max(parts, 1) {
+                    r.left -= 1
+                    let x = at16(d, l + 2 + m * 2)
+                    all = all && x < r.glyphs.len() && r.glyphs[x]
+                    if !all || r.left < 0 { break }
+                }
+                if all && r.left >= 0 { r.glyph(b16(d, l)) }
+            } }
+        }
+    }
+}
+/// Rules that call other lookups: those are on from now, whether or not their neighbours can ever stand there.
+fn Reach.context_at(mut r: Reach, d: [u8], chained: bool, form: u32, t: u64) {
+    if form == 3 {
+        let at = t + 2
+        if chained {
+            at += 2 + at16(d, at) * 2
+            let n = at16(d, at)
+            at += 2 + n * 2
+            at += 2 + at16(d, at) * 2
+            r.calls(d, at + 2, at16(d, at))
+        } else { r.calls(d, t + 6 + at16(d, t + 2) * 2, at16(d, t + 4)) }
+        return
+    }
+    if form != 1 && form != 2 { return }
+    let list = if form == 1 { t + 4 } else if chained { t + 10 } else { t + 6 }
+    for i in 0..at16(d, list) {
+        let o = at16(d, list + 2 + i * 2)
+        r.left -= 1
+        if r.left < 0 { return }
+        if o == 0 { continue }
+        let set = t + o
+        for k in 0..at16(d, set) {
+            r.left -= 2
+            if r.left < 0 { return }
+            let q = set + at16(d, set + 2 + k * 2)
+            if chained {
+                q += 2 + at16(d, q) * 2
+                let n = at16(d, q)
+                q += 2 + std.num.max(n, 1) * 2 - 2
+                q += 2 + at16(d, q) * 2
+                r.calls(d, q + 2, at16(d, q))
+            } else {
+                let n = std.num.max(at16(d, q), 1)
+                r.calls(d, q + 4 + (n - 1) * 2, at16(d, q + 2))
+            }
+        }
+    }
+}
+fn Reach.calls(mut r: Reach, d: [u8], at: u64, n: u64) {
+    for i in 0..n {
+        r.left -= 1
+        if r.left < 0 || at + i * 4 >= d.len() { return }
+        r.look(b16(d, at + 2 + i * 4))
+    }
+}
+
+/// glyf and loca with the outlines that are reached, their parts included; whether loca has long offsets.
+fn outlines(name: str, data: [u8], f: Face, mut r: Reach) -> Result<(Vec<u8>, Vec<u8>, bool), str> {
+    let (l0, l1) = table(data, 0x6c6f6361)
+    let (g0, g1) = table(data, 0x676c7966)
+    if l0 == l1 { return .Err("font ${name}: it has no TrueType outlines (glyf and loca)") }
+    let wide = b16(data, table(data, 0x68656164).0 + 50) != 0
+    let n = r.glyphs.len()
+    if (l1 - l0) / (if wide { 4 } else { 2 }) < n + 1 { return .Err("font ${name}: loca, the list of outlines, is cut short") }
+    let shapes: Vec<Vec<u8>> = Vec.with_capacity(n)
+    for _ in 0..n { shapes.push([]) }
+    let todo: Vec<u64> = []
+    for g in 0..n { if r.glyphs[g] { todo.push(g) } }
+    while (try todo.pop()).ok() is .Some(g) {
+        let (a, b) = if wide { (at32(data, l0 + g * 4), at32(data, l0 + g * 4 + 4)) } else { (at16(data, l0 + g * 2) * 2, at16(data, l0 + g * 2 + 2) * 2) }
+        if a == b { continue }
+        if b < a || g0 + b > g1 { return .Err("font ${name}: the outline of glyph $g lies outside the file") }
+        let parts: Vec<u32> = []
+        let .Some(shape) = plain_outline(data[g0 + a..g0 + b], mut parts) else { return .Err("font ${name}: the outline of glyph $g is broken") }
+        shapes[g] = shape
+        for p in parts {
+            if p.to_u64() >= n { return .Err("font ${name}: glyph $g is made of glyph $p, which does not exist") }
+            if !r.glyphs[p.to_u64()] {
+                r.glyphs[p.to_u64()] = true
+                todo.push(p.to_u64())
+            }
+        }
+    }
+    let glyf: Vec<u8> = []
+    let at: Vec<u64> = [0]
+    for s in shapes {
+        for x in s { glyf.push(x) }
+        if glyf.len() % 2 == 1 { glyf.push(0) }
+        at.push(glyf.len())
+    }
+    let long = glyf.len() > 131070
+    let loca: Vec<u8> = []
+    for o in at { if long { out32(mut loca, o) } else { out16(mut loca, o / 2) } }
+    // An empty table is taken for a missing one.
+    if glyf.is_empty() { glyf.push(0) }
+    .Ok((glyf, loca, long))
+}
+/// An outline without its instructions, which nobody follows once the font's common ones are gone. `parts` gets the glyphs it is made of.
+fn plain_outline(d: [u8], mut parts: Vec<u32>) -> Option<Vec<u8>> {
+    if d.len() < 10 { return .None }
+    let n = s16(d, 0)
+    if n >= 0 {
+        let at = 10 + n.to_u64() * 2
+        let rest = at + 2 + at16(d, at)
+        if at + 2 > d.len() || rest > d.len() { return .None }
+        let out = d[0..at].to_vec()
+        out16(mut out, 0)
+        append(mut out, d[rest..rest + points_size(d, rest, if n == 0 { 0 } else { at16(d, at - 2) + 1 })?])
+        return .Some(out)
+    }
+    let out = d.to_vec()
+    let at = 10u64
+    while at + 4 <= d.len() {
+        let flags = b16(d, at)
+        parts.push(b16(d, at + 2))
+        // No instructions follow.
+        out[at] = (flags >> 8 & 0xfe).to_u8()
+        at += 4 + (if flags & 1 != 0 { 4 } else { 2 }) + (if flags & 8 != 0 { 2 } else if flags & 0x40 != 0 { 4 } else if flags & 0x80 != 0 { 8 } else { 0 })
+        if at > d.len() { return .None }
+        if flags & 0x20 == 0 {
+            out.truncate(at)
+            return .Some(out)
+        }
+    }
+    .None
+}
+
+/// How many bytes the flags and places of `n` points take: what follows is padding.
+fn points_size(d: [u8], from: u64, n: u64) -> Option<u64> {
+    let at = from
+    let (seen, places) = (0u64, 0u64)
+    while seen < n {
+        if at >= d.len() { return .None }
+        let f = b8(d, at)
+        let times: u64 = if f & 8 != 0 { 1 + b8(d, at + 1).to_u64() } else { 1 }
+        at += if f & 8 != 0 { 2 } else { 1 }
+        // One byte, two, or none when the place is that of the point before.
+        let x: u64 = if f & 2 != 0 { 1 } else if f & 16 != 0 { 0 } else { 2 }
+        let y: u64 = if f & 4 != 0 { 1 } else if f & 32 != 0 { 0 } else { 2 }
+        places += (x + y) * std.num.min(times, n - seen)
+        seen += times
+    }
+    if at + places > d.len() { .None } else { .Some(at + places - from) }
+}
+
+fn out16(mut b: Vec<u8>, v: u64) {
+    b.push((v >> 8 & 255).to_u8())
+    b.push((v & 255).to_u8())
+}
+fn out32(mut b: Vec<u8>, v: u64) {
+    out16(mut b, v >> 16)
+    out16(mut b, v & 0xffff)
+}
+fn out24(mut b: Vec<u8>, v: u64) {
+    b.push((v >> 16 & 255).to_u8())
+    out16(mut b, v & 0xffff)
+}
+fn append(mut b: Vec<u8>, more: [u8]) { for x in more { b.push(x) } }
+/// A character map of one format 12 table, and one of format 14 when signs with selectors are left.
+fn new_map(f: Face, chars: [u32], variants: [(u32, Vec<u32>, Vec<(u32, u32)>)]) -> Vec<u8> {
+    let runs: Vec<(u32, u32, u32)> = []
+    for c in chars {
+        let g = f.glyph(c)
+        if g == 0 { continue }
+        let k = runs.len()
+        if k > 0 && runs[k - 1].1 + 1 == c && runs[k - 1].2 + (c - runs[k - 1].0) == g { runs[k - 1].1 = c } else { runs.push((c, c, g)) }
+    }
+    let more = variants.len() > 0
+    let b: Vec<u8> = []
+    out16(mut b, 0)
+    out16(mut b, if more { 3 } else { 2 })
+    let from: u64 = if more { 28 } else { 20 }
+    let size = 16 + runs.len() * 12
+    // Unicode, whole; the same for Windows. The rows are sorted by their numbers.
+    out16(mut b, 0)
+    out16(mut b, 4)
+    out32(mut b, from)
+    if more {
+        out16(mut b, 0)
+        out16(mut b, 5)
+        out32(mut b, from + size)
+    }
+    out16(mut b, 3)
+    out16(mut b, 10)
+    out32(mut b, from)
+    for v in [12u64, 0] { out16(mut b, v) }
+    for v in [size, 0, runs.len()] { out32(mut b, v) }
+    for (a, z, g) in runs { for v in [a, z, g] { out32(mut b, v.to_u64()) } }
+    if !more { return b }
+    let rows: Vec<u8> = []
+    let lists: Vec<u8> = []
+    let first = 10 + variants.len() * 11
+    for (s, same, other) in variants {
+        out24(mut rows, s.to_u64())
+        out32(mut rows, if same.is_empty() { 0 } else { first + lists.len() })
+        if !same.is_empty() {
+            out32(mut lists, same.len())
+            for c in same { out32(mut lists, c.to_u64() << 8) }
+        }
+        out32(mut rows, if other.is_empty() { 0 } else { first + lists.len() })
+        if !other.is_empty() {
+            out32(mut lists, other.len())
+            for (c, g) in other {
+                out24(mut lists, c.to_u64())
+                out16(mut lists, g.to_u64())
+            }
+        }
+    }
+    out16(mut b, 14)
+    out32(mut b, first + lists.len())
+    out32(mut b, variants.len())
+    append(mut b, rows)
+    append(mut b, lists)
+    b
+}
+/// The tables, given in the order of their names, as a file with its sums.
+fn whole_file(parts: [(str, Vec<u8>)]) -> Vec<u8> {
+    let n = 0u64
+    for p in parts { if !p.1.is_empty() { n += 1 } }
+    let log = 0u64
+    while 2u64 << log <= n { log += 1 }
+    let b: Vec<u8> = []
+    out32(mut b, if parts[0].1.is_empty() { 0x10000 } else { 0x4f54544f })
+    for v in [n, 16u64 << log, log, n * 16 - (16u64 << log)] { out16(mut b, v) }
+    let at = 12 + n * 16
+    let head = 0u64
+    for p in parts {
+        if p.1.is_empty() { continue }
+        for i in 0..4u64 { b.push(p.0.byte(i)) }
+        if p.0 == "head" { head = at }
+        for v in [sum32(p.1), at, p.1.len()] { out32(mut b, v) }
+        at += (p.1.len() + 3) / 4 * 4
+    }
+    for p in parts {
+        append(mut b, p.1)
+        while b.len() % 4 != 0 { b.push(0) }
+    }
+    let sum = 0xb1b0afba + 0x100000000 - sum32(b)
+    for i in 0..4u64 { b[head + 8 + i] = (sum >> (24 - i * 8) & 255).to_u8() }
+    b
+}
+fn sum32(d: [u8]) -> u64 {
+    let s = 0u64
+    for i in 0..(d.len() + 3) / 4 {
+        for k in 0..4u64 { s += (if i * 4 + k < d.len() { d[i * 4 + k].to_u64() } else { 0 }) << (24 - k * 8) }
+        s &= 0xffffffff
+    }
+    s
+}
+/// How many bytes a table of a font takes, 0 when it has none.
+pub fn table_size(data: [u8], name: str) -> u64 {
+    let (a, b) = table(data, tag(name))
+    b - a
+}
