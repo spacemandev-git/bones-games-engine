@@ -84,8 +84,9 @@ WGPUInstance bones_gpu_instance(void) { if (I) return I;
 #if defined(__linux__)
   WGPUInstanceExtras x = { .chain = { .sType = (WGPUSType)WGPUSType_InstanceExtras }, .backends = WGPUInstanceBackend_Vulkan }; WGPUInstanceDescriptor d = { .nextInChain = &x.chain }; return I = wgpuCreateInstance(&d); }
 #elif defined(_WIN32)
-  // wgpu takes Vulkan where there is a driver for it, else Direct3D 12. BONES_BACKEND=dx12 or vulkan asks for one, and says what was found.
-  const char *b = getenv("BONES_BACKEND"); int dx = b && !strcmp(b, "dx12"); if (!dx && !(b && !strcmp(b, "vulkan"))) return I = wgpuCreateInstance(NULL);
+  // Direct3D 12 would only hide that Vulkan is missing: its older shader compiler refuses some of the engine's compute shaders, and no picture comes.
+  // BONES_BACKEND=dx12 tries it all the same. That setting, also as `vulkan`, names the card on stderr.
+  const char *b = getenv("BONES_BACKEND"); int dx = b && !strcmp(b, "dx12");
   WGPUInstanceExtras x = { .chain = { .sType = (WGPUSType)WGPUSType_InstanceExtras }, .backends = dx ? WGPUInstanceBackend_DX12 : WGPUInstanceBackend_Vulkan }; WGPUInstanceDescriptor d = { .nextInChain = &x.chain }; return I = wgpuCreateInstance(&d); }
 static void name_adapter(void) { WGPUAdapterInfo i = { 0 }; if (!getenv("BONES_BACKEND") || wgpuAdapterGetInfo(A, &i) != WGPUStatus_Success) return;
   fprintf(stderr, "[bones gpu] %.*s, %s, driver %.*s\n", (int)i.device.length, i.device.data, i.backendType == WGPUBackendType_D3D12 ? "Direct3D 12" : i.backendType == WGPUBackendType_Vulkan ? "Vulkan" : "another backend", (int)i.description.length, i.description.data); wgpuAdapterInfoFreeMembers(i); }

@@ -19,6 +19,8 @@ static struct { uint8_t *p; int64_t n; int used, go; char path[2048]; } files[25
 static void no_gpu(int32_t r) {
 #if defined(__linux__)
   const char *m = r == -1 ? "This game needs a graphics driver with Vulkan, and none was found.\n\nUbuntu, Debian: sudo apt install mesa-vulkan-drivers\nFedora: sudo dnf install mesa-vulkan-drivers\nArch: sudo pacman -S vulkan-radeon (AMD) or vulkan-intel (Intel)\nNVIDIA: the driver from NVIDIA, or your distribution's package of it\n\nThe command vulkaninfo --summary lists what is there."
+#elif defined(_WIN32)
+  const char *m = r == -1 ? "This game needs a graphics driver with Vulkan, and none was found.\n\nThe newest driver from NVIDIA, AMD or Intel brings it."
 #else
   const char *m = r == -1 ? "This game found no graphics card it can use. A newer graphics driver may help."
 #endif
