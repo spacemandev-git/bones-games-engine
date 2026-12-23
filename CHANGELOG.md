@@ -234,6 +234,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Windmill Village: the child you play is low-poly, `rambler` of `cast`: a face you can read from afar, and a scarf that flies.
 
 ### Fixed
+- `cast`: the cloak of somebody who fell on the back lies spread out below the body; its edge no longer stands up beside the neck with shoulder and arm in it.
 - `anim`, `cast`: a frame of no length, of a negative or unknown one, or of many seconds no longer breaks a figure: walkers, springs, cloaks, crowds and creatures stay as they were or go on calmly. The tails of `thornback` and `gustling` no longer flip about at 30 ticks a second.
 - `cast`: no level line from cheek to cheek under the eyes in a low sun: cheekbones climb towards the ears, and the blood in the cheeks goes with them.
 - `cast`: upper teeth end in a level edge, a little lower in the middle, and go back into shadow at the sides: seen from below, a laugh no longer shows fangs.
