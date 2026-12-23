@@ -1,0 +1,89 @@
+namespace globe
+
+// Gradient noise (Perlin 1985) at 64-bit places, so a pattern a metre wide stays smooth on the far side of a planet.
+
+const PX: u32 = 0x8DA6B343u32
+const PY: u32 = 0xD8163841u32
+const PZ: u32 = 0xCB1AB31Fu32
+/// Ten random bits for each axis at a lattice corner, from its three products mixed together.
+@overflow(wrap) fn mix3(a: u32) -> u32 {
+    let h = (a ^ (a >> 15)) * 0x2C1B3C6Du32
+    h ^ (h >> 13)
+}
+fn pull(a: u32, x: f32, y: f32, z: f32) -> f32 {
+    let h = mix3(a)
+    ((h & 1023).to_i32() - 512).to_f32() * x + (((h >> 10) & 1023).to_i32() - 512).to_f32() * y + (((h >> 20) & 1023).to_i32() - 512).to_f32() * z
+}
+fn quint(t: f32) -> f32 { t * t * t * (t * (t * 6.0 - 15.0) + 10.0) }
+fn blend(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+/// About -1..1, features one unit across.
+@overflow(wrap) fn noise(p: Vec3d, seed: u32) -> f32 {
+    let (bx, by, bz) = (p.x.floor(), p.y.floor(), p.z.floor())
+    let (x, y, z) = ((p.x - bx).to_f32(), (p.y - by).to_f32(), (p.z - bz).to_f32())
+    let (u, v, w) = (quint(x), quint(y), quint(z))
+    let (i, j, k) = (bx.to_i32().to_u32() * PX, by.to_i32().to_u32() * PY, (bz.to_i32().to_u32() * PZ) ^ (seed * 0x9E3779B1u32))
+    let (i1, j1, k1) = (i + PX, j + PY, ((bz.to_i32().to_u32() + 1) * PZ) ^ (seed * 0x9E3779B1u32))
+    let a = blend(blend(pull(i ^ j ^ k, x, y, z), pull(i1 ^ j ^ k, x - 1.0, y, z), u), blend(pull(i ^ j1 ^ k, x, y - 1.0, z), pull(i1 ^ j1 ^ k, x - 1.0, y - 1.0, z), u), v)
+    let b = blend(blend(pull(i ^ j ^ k1, x, y, z - 1.0), pull(i1 ^ j ^ k1, x - 1.0, y, z - 1.0), u), blend(pull(i ^ j1 ^ k1, x, y - 1.0, z - 1.0), pull(i1 ^ j1 ^ k1, x - 1.0, y - 1.0, z - 1.0), u), v)
+    blend(a, b, w) * 0.00262
+}
+@derive(Copy) struct Slope { v: f32, dx: f32, dy: f32, dz: f32 }
+/// Noise and how it changes along each axis, for layers that erode.
+@overflow(wrap) fn noise_slope(p: Vec3d, seed: u32) -> Slope {
+    let (bx, by, bz) = (p.x.floor(), p.y.floor(), p.z.floor())
+    let (i, j, k) = (bx.to_i32().to_u32(), by.to_i32().to_u32(), bz.to_i32().to_u32())
+    let (x, y, z) = ((p.x - bx).to_f32(), (p.y - by).to_f32(), (p.z - bz).to_f32())
+    let (u, v, w) = (quint(x), quint(y), quint(z))
+    let (du, dv, dw) = (30.0 * x * x * (x * (x - 2.0) + 1.0), 30.0 * y * y * (y * (y - 2.0) + 1.0), 30.0 * z * z * (z * (z - 2.0) + 1.0))
+    let s = Slope { v: 0.0, dx: 0.0, dy: 0.0, dz: 0.0 }
+    for c in 0..8u32 {
+        let (cx, cy, cz) = (c & 1, (c >> 1) & 1, c >> 2)
+        let h = mix3(((i + cx) * PX) ^ ((j + cy) * PY) ^ ((k + cz) * PZ) ^ (seed * 0x9E3779B1u32))
+        let (gx, gy, gz) = (((h & 1023).to_i32() - 512).to_f32(), (((h >> 10) & 1023).to_i32() - 512).to_f32(), (((h >> 20) & 1023).to_i32() - 512).to_f32())
+        let d = gx * (x - cx.to_f32()) + gy * (y - cy.to_f32()) + gz * (z - cz.to_f32())
+        let (wx, sx) = if cx == 1 { (u, du) } else { (1.0 - u, -du) }
+        let (wy, sy) = if cy == 1 { (v, dv) } else { (1.0 - v, -dv) }
+        let (wz, sz) = if cz == 1 { (w, dw) } else { (1.0 - w, -dw) }
+        let a = wx * wy * wz
+        s.v += a * d
+        s.dx += a * gx + sx * wy * wz * d
+        s.dy += a * gy + wx * sy * wz * d
+        s.dz += a * gz + wx * wy * sz * d
+    }
+    Slope { v: s.v * 0.00262, dx: s.dx * 0.00262, dy: s.dy * 0.00262, dz: s.dz * 0.00262 }
+}
+/// Which layers to add up: those from `from` to `to` metres wide that a grid with `least` metres between samples can hold.
+@derive(Copy) struct Span { least: f32, from: f32 = 0.0, to: f32 = 1.0e12 }
+/// Layers of noise, each twice as fine and `gain` as strong. `size` is metres of the first.
+fn layers(p: Vec3d, size: f64, seed: u32, count: u32, gain: f32, s: Span) -> f32 {
+    let (sum, a): (f32, f32) = (0.0, 1.0)
+    let f = 1.0 / size
+    let wide = size.to_f32()
+    for i in 0..count {
+        let k = seen(wide, s.least)
+        if k <= 0.0 { break }
+        if wide >= s.from && wide < s.to { sum += noise(p.scale(f), seed + i) * a * k }
+        a *= gain
+        f *= 2.03
+        wide /= 2.03
+    }
+    sum
+}
+/// How much of a feature `wide` metres across a grid with `least` metres between samples can hold.
+fn seen(wide: f32, least: f32) -> f32 { (wide / least * 0.5 - 1.0).clamp(0.0, 1.0) }
+
+test "noise is even, smooth and the same everywhere" {
+    let (sum, top): (f64, f32) = (0.0, 0.0)
+    let e = 0.001
+    for i in 0..4000u32 {
+        // Lattice places 300 000 cells from the centre, as 20 m features on the Earth's surface.
+        let p = Vec3d { x: 300000.0 + i.to_f64() * 0.317, y: -210000.0 + i.to_f64() * 0.173, z: i.to_f64() * 0.231 }
+        let s = noise_slope(p, 7)
+        assert (s.v - noise(p, 7)).abs() < 0.0001
+        let dx = (noise(Vec3d { x: p.x + e, ..p }, 7) - noise(Vec3d { x: p.x - e, ..p }, 7)).to_f64() / (2.0 * e)
+        assert (dx - s.dx.to_f64()).abs() < 0.02
+        sum += s.v.to_f64()
+        top = std.f32.max(top, s.v.abs())
+    }
+    assert (sum / 4000.0).abs() < 0.03 && top > 0.6 && top < 1.3
+}
