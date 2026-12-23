@@ -1,0 +1,558 @@
+namespace gltf.fbx
+
+// Skins, shapes, clips, lights and files that are out of order, with answers worked out by hand.
+
+const TICKS: i64 = 46186158000
+
+fn curve(mut p: Pen, id: i64, times: [f64], values: [f32], flags: [i32], data: [f32], share: [i32]) {
+    p.open("AnimationCurve")
+    p.long(id)
+    p.called("AnimCurve", "")
+    p.word("")
+    p.open("KeyTime")
+    let list: Vec<i64> = [(t * TICKS.to_f64()).round().to_i64() for t in times]
+    p.longs(list)
+    p.close()
+    p.open("KeyValueFloat")
+    p.floats(values)
+    p.close()
+    p.open("KeyAttrFlags")
+    p.ints(flags)
+    p.close()
+    p.open("KeyAttrDataFloat")
+    // Texts hold the bits of these numbers.
+    if p.text {
+        let bits: Vec<i64> = [if x.to_bits() < 0x80000000 { x.to_bits().to_i64() } else { x.to_bits().to_i64() - 0x100000000 } for x in data]
+        p.longs(bits)
+    } else { p.floats(data) }
+    p.close()
+    p.open("KeyAttrRefCount")
+    p.ints(share)
+    p.close()
+    p.close()
+}
+fn moves(mut p: Pen, class: str, short: str, id: i64, name: str, rows: [(str, f64)]) {
+    p.open(class)
+    p.long(id)
+    p.called(short, name)
+    p.word("")
+    p.props()
+    for q in rows { if q.0.starts_with("Local") { p.prop_long(q.0, (q.1 * TICKS.to_f64()).to_i64()) } else { p.prop_nums(q.0, "Number", [q.1]) } }
+    p.close()
+    p.close()
+}
+/// One node "a", its x moved by one curve with these keys from second `from` to `to`.
+fn slid(times: [f64], values: [f32], flags: [i32], data: [f32], share: [i32], from: f64, to: f64, rate: f32) -> geo.Clip fails { gltf.Error } { led(false, "Lcl Translation", times, values, flags, data, share, from, to, rate)? }
+fn led(text: bool, what: str, times: [f64], values: [f32], flags: [i32], data: [f32], share: [i32], from: f64, to: f64, rate: f32) -> geo.Clip fails { gltf.Error } {
+    let p = begin(7400, text, Y_UP, 100.0)
+    node(mut p, 1, "a", "Null", [])
+    moves(mut p, "AnimationStack", "AnimStack", 10, "Take 001", [("LocalStart", from), ("LocalStop", to)])
+    moves(mut p, "AnimationLayer", "AnimLayer", 11, "Base", [])
+    moves(mut p, "AnimationCurveNode", "AnimCurveNode", 12, "T", [("d|X", 0.0), ("d|Y", 7.0), ("d|Z", 0.0)])
+    curve(mut p, 13, times, values, flags, data, share)
+    between(mut p)
+    p.link(1, 0, "")
+    p.link(11, 10, "")
+    p.link(12, 11, "")
+    p.link(12, 1, what)
+    p.link(13, 12, "d|X")
+    let r = read(finish(mut p), gltf.Options { sample_rate: rate })?
+    if r.model.clips.len() != 1 || r.model.clips[0].tracks.len() != 1 { fail bad("one clip with one track was expected") }
+    r.model.clips[0].clone()
+}
+test "angles that leap a whole turn between two pictures do not spin, and keys late in a take keep their distance" {
+    let times: Vec<f64> = [i.to_f64() / 24.0 for i in 0..4u32]
+    let k = led(false, "Lcl Rotation", times, [0.0, 359.0, 357.0, 2.0], [0x2108], [0.0, 0.0, 0.0, 0.0], [4], 0.0, 0.125, 30.0)?
+    let t = k.tracks[0]
+    let still = [t.values[0], t.values[1], t.values[2], t.values[3]]
+    for i in 0..t.times.len() {
+        let same: f32 = 0.0
+        for c in 0..4u64 { same += t.values[i * 4 + c] * still[c] }
+        assert same.abs() > 0.999
+    }
+    let far = slid([1000000.0, 1000000.01, 1000000.02, 1000000.03], [0.0, 1.0, 4.0, 9.0], [4], [0.0, 0.0, 0.0, 0.0], [4], 0.0, 1000000.03, 30.0)?
+    assert far.tracks[0].times.len() == 4 && (far.duration - 0.03).abs() < 0.0001 && near(along(far.tracks[0], 0.02), 4.0, 7.0, 0.0)
+    let long = slid([0.0, 1000000.0, 1000000.001, 1000000.03], [0.0, 1.0, 4.0, 9.0], [4], [0.0, 0.0, 0.0, 0.0], [4], 0.0, 1000000.03, 30.0)?.tracks[0].times.clone()
+    for i in 1..long.len() { assert long[i] > long[i - 1] }
+}
+/// Where the track is at `t` seconds, between its keys as every player goes: straight, or held.
+fn along(k: geo.Track, t: f32) -> math.Vec3 {
+    let i: u64 = 0
+    while i + 1 < k.times.len() && k.times[i + 1] <= t { i += 1 }
+    let a = math.Vec3.new(k.values[i * 3], k.values[i * 3 + 1], k.values[i * 3 + 2])
+    if i + 1 == k.times.len() || k.step { return a }
+    let b = math.Vec3.new(k.values[i * 3 + 3], k.values[i * 3 + 4], k.values[i * 3 + 5])
+    a.add(b.sub(a).scale(std.f32.clamp((t - k.times[i]) / (k.times[i + 1] - k.times[i]), 0.0, 1.0)))
+}
+test "curves: straight, held, held for the next, with tangents, with weights, and a take that starts late" {
+    // Straight: only the keys stay. The other two axes come from what the node of the curve says.
+    let a = slid([1.0, 2.0, 4.0], [0.0, 10.0, 0.0], [4], [0.0, 0.0, 0.0, 0.0], [3], 1.0, 4.0, 30.0)?
+    let first = a.tracks[0]
+    assert first.times.len() == 3
+    assert a.name == "Take 001" && a.duration == 3.0 && a.tracks[0].times == [0.0, 1.0, 3.0] && !a.tracks[0].step
+    assert near(along(a.tracks[0], 2.0), 5.0, 7.0, 0.0)
+    // Held until the next key; the second kind takes the next value at once.
+    let b = slid([0.0, 1.0, 2.0], [1.0, 2.0, 3.0], [2], [0.0, 0.0, 0.0, 0.0], [3], 0.0, 2.0, 30.0)?
+    assert b.tracks[0].step && near(along(b.tracks[0], 0.9), 1.0, 7.0, 0.0) && near(along(b.tracks[0], 1.1), 2.0, 7.0, 0.0)
+    let c = slid([0.0, 1.0, 2.0], [1.0, 2.0, 3.0], [0x102], [0.0, 0.0, 0.0, 0.0], [3], 0.0, 2.0, 30.0)?
+    assert near(along(c.tracks[0], 0.9), 2.0, 7.0, 0.0) && near(along(c.tracks[0], 1.1), 3.0, 7.0, 0.0)
+    // Own tangents: 0 to 0 over one second with slopes 4 and -4 is a parabola, 1 high in the middle.
+    let d = slid([0.0, 1.0], [0.0, 0.0], [0x408], [4.0, -4.0, 0.0, 0.0], [2], 0.0, 1.0, 100.0)?
+    assert d.tracks[0].times.len() > 90
+    assert near(along(d.tracks[0], 0.5), 1.0, 7.0, 0.0) && near(along(d.tracks[0], 0.25), 0.75, 7.0, 0.0)
+    // Handles of 0.5 and 0.5, both flat: at half time still half the way, at a quarter less than without (0.15625).
+    let same = led(true, "Lcl Translation", [0.0, 1.0], [0.0, 0.0], [0x408], [4.0, -4.0, 0.0, 0.0], [2], 0.0, 1.0, 100.0)?
+    assert near(along(same.tracks[0], 0.5), 1.0, 7.0, 0.0) && near(along(same.tracks[0], 0.25), 0.75, 7.0, 0.0)
+    let half = f32.from_bits(4999u32 | 4999u32 << 16)
+    let e = slid([0.0, 1.0], [0.0, 1.0], [0x3000408], [0.0, 0.0, half, 0.0], [2], 0.0, 1.0, 100.0)?
+    assert led(true, "Lcl Translation", [0.0, 1.0], [0.0, 1.0], [0x3000408], [0.0, 0.0, half, 0.0], [2], 0.0, 1.0, 100.0)?.tracks[0].values == e.tracks[0].values
+    assert (along(e.tracks[0], 0.5).x - 0.5).abs() < 0.001 && along(e.tracks[0], 0.25).x < 0.14 && along(e.tracks[0], 0.25).x > 0.08
+    // Each key its own way: straight for one second, then held; the jump is one frame of nothing.
+    let f = slid([0.0, 1.0, 2.0], [0.0, 1.0, 5.0], [4, 2], [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], [1, 2], 0.0, 2.0, 30.0)?
+    assert near(along(f.tracks[0], 0.5), 0.5, 7.0, 0.0) && near(along(f.tracks[0], 1.9), 1.0, 7.0, 0.0) && near(along(f.tracks[0], 2.0), 5.0, 7.0, 0.0)
+    // Keys out of order and not finite do no harm.
+    assert slid([0.0, 2.0, 1.0], [0.0, 1.0, 5.0], [4], [], [3], 0.0, 0.0, 30.0)?.duration == 2.0
+}
+test "layers of a take lie over each other: added, by weight, and in place of what is under them" {
+    for (blend, weight, want, turned) in [(0.0f64, 100.0f64, 13.0f32, 90.0f32), (0.0, 50.0, 11.5, 60.0), (1.0, 100.0, 3.0, 60.0), (1.0, 50.0, 6.5, 45.0)] {
+        let p = begin(7500, false, Y_UP, 100.0)
+        node(mut p, 1, "a", "Null", [])
+        moves(mut p, "AnimationStack", "AnimStack", 10, "t", [])
+        moves(mut p, "AnimationLayer", "AnimLayer", 11, "Base", [])
+        moves(mut p, "AnimationLayer", "AnimLayer", 20, "Over", [("Weight", weight), ("BlendMode", blend)])
+        let still = [0.0f32, 0.0, 0.0, 0.0]
+        for (id, value) in [(12i64, 10.0f32), (22, 3.0)] {
+            moves(mut p, "AnimationCurveNode", "AnimCurveNode", id, "T", [])
+            curve(mut p, id + 1, [0.0, 1.0], [value, value], [4], still, [2])
+        }
+        for (id, value) in [(14i64, 30.0f32), (24, 60.0)] {
+            moves(mut p, "AnimationCurveNode", "AnimCurveNode", id, "R", [])
+            curve(mut p, id + 1, [0.0, 1.0], [value, value], [4], still, [2])
+        }
+        between(mut p)
+        p.link(1, 0, "")
+        p.link(11, 10, "")
+        p.link(20, 10, "")
+        for (id, layer) in [(12i64, 11i64), (14, 11), (22, 20), (24, 20)] {
+            p.link(id, layer, "")
+            p.link(id, 1, if id % 10 == 2 { "Lcl Translation" } else { "Lcl Rotation" })
+            p.link(id + 1, id, if id % 10 == 2 { "d|X" } else { "d|Z" })
+        }
+        let k = read(finish(mut p), gltf.Options {})?.model.clips[0].clone()
+        assert k.tracks.len() == 2 && near(along(k.tracks[0], 0.0), want, 0.0, 0.0)
+        let q = k.tracks[1].values
+        assert (std.f32.atan2(q[2], q[3]) * 360.0 / std.f32.PI - turned).abs() < 0.001
+    }
+}
+
+const SAME16: [f64; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+fn moved16(x: f64, y: f64, z: f64) -> [f64; 16] { [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, x, y, z, 1.0] }
+fn cluster(mut p: Pen, id: i64, points: [i32], weights: [f64], way: [f64], link: [f64]) {
+    p.open("Deformer")
+    p.long(id)
+    p.called("SubDeformer", "")
+    p.word("Cluster")
+    ints(mut p, "Indexes", points)
+    nums(mut p, "Weights", weights)
+    nums(mut p, "Transform", way)
+    nums(mut p, "TransformLink", link)
+    p.close()
+}
+/// What a point of a skinned mesh becomes in the rest pose of the model.
+fn hung(m: geo.Model, node: u64, v: u64) -> math.Vec3 {
+    let world: Vec<math.Mat4> = []
+    for n in m.nodes { world.push(if n.parent < 0 { n.local.to_mat4() } else { world[n.parent.to_u64()].mul(n.local.to_mat4()) }) }
+    let g = m.meshes[m.nodes[node].mesh.to_u64()]
+    let s = m.skeletons[std.num.max(m.nodes[node].skin, 0).to_u64()]
+    let sum = math.Vec3.ZERO
+    for c in v * 4..v * 4 + 4 {
+        if g.weights[c] == 0.0 { continue }
+        let j = g.joints[c].to_u64()
+        sum = sum.add(world[s.joints[j].to_u64()].mul(s.inverse_bind[j]).transform_point3(g.at(v)).scale(g.weights[c]))
+    }
+    sum
+}
+test "a skin: bones, bind pose, more than four weights, points without any, bones that nothing points to" {
+    let p = begin(7400, false, Y_UP, 100.0)
+    node(mut p, 1, "body", "Mesh", [("Lcl Translation", [0.0, 0.0, 3.0])])
+    // Bound with the bones at x = 0, 1, 2 …; now the second stands one higher.
+    for i in 0..6i64 { node(mut p, 10 + i, "bone$i", "LimbNode", [("Lcl Translation", if i == 0 { [0.0, 0.0, 0.0] } else if i == 1 { [1.0, 1.0, 0.0] } else { [1.0, 0.0, 0.0] })]) }
+    mesh(mut p, 2, SQUARE, [0, 1, 2, -4])
+    p.close()
+    p.open("Deformer")
+    p.long(3)
+    p.called("Deformer", "")
+    p.word("Skin")
+    p.close()
+    // The mesh stood at z = 3 too when it was bound.
+    cluster(mut p, 20, [0, 1, 1], [1.0, 0.05, 0.0], moved16(0.0, 0.0, 3.0), SAME16)
+    cluster(mut p, 21, [1, 2, 77, -1], [0.5, 2.0, 1.0, 1.0], moved16(-1.0, 0.0, 3.0), moved16(1.0, 0.0, 0.0))
+    for i in 2..5i64 { cluster(mut p, 20 + i, [1], [0.1 * i.to_f64()], moved16(-i.to_f64(), 0.0, 3.0), moved16(i.to_f64(), 0.0, 0.0)) }
+    between(mut p)
+    p.link(1, 0, "")
+    p.link(2, 1, "")
+    p.link(3, 2, "")
+    p.link(10, 0, "")
+    for i in 1..6i64 { p.link(10 + i, 9 + i, "") }
+    for i in 0..5i64 {
+        p.link(20 + i, 3, "")
+        p.link(10 + i, 20 + i, "")
+    }
+    let r = read(finish(mut p), gltf.Options {})?
+    let m = r.model
+    let at = index_of(m, "body")
+    let g = m.meshes[0]
+    assert m.skeletons.len() == 1 && m.skeletons[0].joints.len() == 7 && g.problem().is_empty()
+    // Point 0 stands still, point 2 went up with its bone, point 3 follows nothing and stays with the mesh.
+    for v in 0..4u64 {
+        let q = g.at(v)
+        let h = hung(m, at, v)
+        if q.x == 0.0 { assert near(h, 0.0, q.y, 3.0) } else if q.y == 1.0 { assert near(h, 1.0, 2.0, 3.0) } else {
+            // 0.5, 0.4, 0.3 and 0.2 stay of five; the 0.05 went, and all of them stand higher now.
+            assert near(h, 1.0, 1.0, 3.0) && (g.weights[v * 4] - 0.5 / 1.4).abs() < 0.00001 && (g.weights[v * 4 + 3] - 0.2 / 1.4).abs() < 0.00001
+        }
+    }
+    assert r.warnings.len() == 2 && r.warnings[0].contains("more than 4 bones") && r.warnings[1].contains("follow no bone")
+}
+fn index_of(m: geo.Model, name: str) -> u64 {
+    for i in 0..m.nodes.len() { if m.nodes[i].name == name { return i } }
+    0
+}
+test "shapes, those on the way to others, and the clip that drives them" {
+    let p = begin(7400, true, Y_UP, 100.0)
+    node(mut p, 1, "face", "Mesh", [])
+    mesh(mut p, 2, SQUARE, [0, 1, 2, -4])
+    p.close()
+    p.open("Deformer")
+    p.long(3)
+    p.called("Deformer", "")
+    p.word("BlendShape")
+    p.close()
+    p.open("Deformer")
+    p.long(4)
+    p.called("SubDeformer", "Face.smile")
+    p.word("BlendShapeChannel")
+    p.open("DeformPercent")
+    p.num(25.0)
+    p.close()
+    nums(mut p, "FullWeights", [50.0, 100.0])
+    p.close()
+    for (id, z) in [(5i64, 1.0f64), (6, 4.0)] {
+        p.open("Geometry")
+        p.long(id)
+        p.called("Geometry", "s$id")
+        p.word("Shape")
+        ints(mut p, "Indexes", [2])
+        nums(mut p, "Vertices", [0.0, 0.0, z])
+        nums(mut p, "Normals", [0.0, 0.0, 0.0])
+        p.close()
+    }
+    moves(mut p, "AnimationStack", "AnimStack", 10, "talk", [])
+    moves(mut p, "AnimationLayer", "AnimLayer", 11, "Base", [])
+    moves(mut p, "AnimationCurveNode", "AnimCurveNode", 12, "DeformPercent", [])
+    curve(mut p, 13, [0.0, 1.0], [0.0, 100.0], [4], [0.0, 0.0, 0.0, 0.0], [2])
+    between(mut p)
+    p.link(1, 0, "")
+    p.link(2, 1, "")
+    p.link(3, 2, "")
+    p.link(4, 3, "")
+    p.link(5, 4, "")
+    p.link(6, 4, "")
+    p.link(11, 10, "")
+    p.link(12, 11, "")
+    p.link(12, 4, "DeformPercent")
+    p.link(13, 12, "d|DeformPercent")
+    let m = read(finish(mut p), gltf.Options { sample_rate: 20.0 })?.model
+    let g = m.meshes[0]
+    assert g.morphs.len() == 2 && g.morphs[0].name == "smile@50" && g.morphs[1].name == "smile"
+    assert g.morphs[0].weight == 0.5 && g.morphs[1].weight == 0.0 && g.problem().is_empty()
+    let raised: f32 = 0.0
+    for v in 0..4u64 { raised += g.morphs[1].pos[v * 3 + 2] }
+    assert raised == 4.0
+    // At a quarter half of the first, at the half all of it, at three quarters half of each.
+    let k = m.clips[0].morphs[0]
+    for i in 0..k.times.len() {
+        let t = k.times[i]
+        let (a, b) = (if t <= 0.5 { t * 2.0 } else { 2.0 - t * 2.0 }, if t <= 0.5 { 0.0 } else { t * 2.0 - 1.0 })
+        assert (k.values[i * 2] - a).abs() < 0.0001 && (k.values[i * 2 + 1] - b).abs() < 0.0001
+    }
+    assert k.times.len() == 21
+}
+test "lights and cameras come beside the model" {
+    let p = begin(7400, false, Z_UP, 1.0)
+    let rows: [(str, [f64; 3])] = [("Lcl Translation", [100.0, 200.0, 300.0])]
+    node(mut p, 1, "lamp", "Light", rows)
+    node(mut p, 2, "eye", "Camera", rows)
+    for (id, sort) in [(3i64, "Light"), (4, "Camera")] {
+        p.open("NodeAttribute")
+        p.long(id)
+        p.called("NodeAttribute", "")
+        p.word(sort)
+        p.props()
+        if id == 3 {
+            p.prop_int("LightType", 2)
+            p.prop_nums("Color", "Color", [1.0, 0.5, 0.0])
+            p.prop_nums("Intensity", "Number", [200.0])
+            p.prop_nums("OuterAngle", "Number", [60.0])
+        } else {
+            p.prop_nums("FieldOfView", "Number", [40.0])
+            p.prop_int("ApertureMode", 2)
+        }
+        p.close()
+        p.close()
+    }
+    between(mut p)
+    p.link(1, 0, "")
+    p.link(2, 0, "")
+    p.link(3, 1, "")
+    p.link(4, 2, "")
+    let r = read(finish(mut p), gltf.Options {})?
+    assert r.lights.len() == 1 && r.cameras.len() == 1
+    let (l, c) = (r.lights[0].clone(), r.cameras[0].clone())
+    // Z up: (x, y, z) of the file is (x, z, -y) here. Lights shine down their own -y, cameras look along their +x.
+    assert l.kind == gltf.LightKind.Spot && near(l.pos, 1.0, 3.0, -2.0) && near(l.dir, 0.0, 0.0, 1.0) && l.name == "lamp" && l.power == 2.0
+    assert (l.cone - std.f32.PI / 3.0).abs() < 0.0001 || (l.cone - std.f32.PI / 6.0).abs() < 0.0001
+    assert near(c.pos, 1.0, 3.0, -2.0) && near(c.dir, 1.0, 0.0, 0.0) && near(c.up, 0.0, 0.0, -1.0)
+}
+
+/// Everything at once, small: two bones, a skin, a shape, a picture, a clip.
+pub fn walker() -> geo.Model {
+    let m = geo.Model {}
+    let turn = math.Quat.from_axis_angle(math.Vec3.new(0.0, 0.0, 1.0), 0.5)
+    m.nodes = [geo.Node { name: "hip", local: math.Transform.from_translation(math.Vec3.new(0.0, 1.0, 0.0)) }, geo.Node { name: "knee", parent: 0, local: math.Transform.from_scale_rotation_translation(math.Vec3.ONE, turn, math.Vec3.new(0.0, -0.5, 0.1)) }, geo.Node { name: "body", local: math.Transform.IDENTITY, mesh: 0, skin: 0 }]
+    let g = geo.box(math.Vec3.splat(0.5))
+    g.name = "body"
+    g.material = 0
+    for i in 0..g.vertex_count() {
+        for (j, w) in [(0u32, 0.75f32), (1, 0.25), (0, 0.0), (0, 0.0)] {
+            g.joints.push(j)
+            g.weights.push(w)
+        }
+        for c in [0.25f32, 0.5, 1.0, 1.0] { g.color.push(c) }
+        let _ = i
+    }
+    let n = g.vertex_count() * 3
+    g.morphs = [geo.Morph { name: "wide", pos: [if i % 3 == 0 { g.pos[i] * 0.5 } else { 0.0 } for i in 0..n], nrm: Vec.filled(n, 0.0f32), weight: 0.25 }]
+    m.meshes = [g]
+    m.materials = [geo.Material { albedo: math.Vec3.new(0.5, 0.25, 1.0), rough: 0.35, metal: 0.8, albedo_tex: 0 }]
+    m.textures = [geo.Image { w: 2, h: 1, pixels: [255, 0, 0, 255, 0, 0, 255, 255] }]
+    let hip = math.Mat4.from_translation(math.Vec3.new(0.0, -1.0, 0.0))
+    m.skeletons = [geo.Skeleton { joints: [0, 1], inverse_bind: [hip, math.Transform.from_scale_rotation_translation(math.Vec3.ONE, turn, math.Vec3.new(0.0, 0.5, 0.1)).inverse().to_mat4()] }]
+    let (values, times): (Vec<f32>, Vec<f32>) = ([], [])
+    for i in 0..9u32 {
+        let q = math.Quat.from_axis_angle(math.Vec3.new(0.6, 0.0, 0.8), i.to_f32() * 0.7)
+        times.push(i.to_f32() * 0.125)
+        for x in [q.x, q.y, q.z, q.w] { values.push(x) }
+    }
+    m.clips = [geo.Clip { name: "walk", duration: 1.0, tracks: [geo.Track { node: 0, path: .Translation, times: [0.0, 1.0], values: [0.0, 1.0, 0.0, 0.0, 1.5, 2.0], step: false }, geo.Track { node: 1, path: .Rotation, times, values, step: false }], morphs: [geo.MorphTrack { mesh: 0, times: [0.0, 1.0], values: [0.0, 1.0], step: false }] }]
+    m
+}
+test "what `write` writes, `read` reads: as bytes and as text, narrow and wide" {
+    let m = walker()
+    for (text, version) in [(false, 7400u32), (false, 7500), (true, 7300), (true, 7700), (false, 7000)] {
+        let r = read(write(m, How { text, version })?, gltf.Options { sample_rate: 60.0 })?
+        let k = r.model
+        assert r.warnings.len() == 0 && k.nodes.len() == 3 && k.meshes.len() == 1 && k.meshes[0].problem().is_empty()
+        let (a, b) = (index_of(k, "body"), index_of(k, "knee"))
+        // The corners may come in another order: compare what the triangles show.
+        let g = k.meshes[0]
+        assert g.idx.len() == m.meshes[0].idx.len()
+        for i in 0..g.idx.len() {
+            let (v, w) = (g.idx[i].to_u64(), m.meshes[0].idx[i].to_u64())
+            assert hung(k, a, v).distance(hung(m, 2, w)) < 0.0002
+            assert g.normal_at(v).distance(m.meshes[0].normal_at(w)) < 0.0001
+            assert (g.uv[v * 2] - m.meshes[0].uv[w * 2]).abs() < 0.0001 && (g.uv[v * 2 + 1] - m.meshes[0].uv[w * 2 + 1]).abs() < 0.0001
+            assert (g.color[v * 4] - 0.25).abs() < 0.0001 && (g.morphs[0].pos[v * 3] - m.meshes[0].morphs[0].pos[w * 3]).abs() < 0.0001
+        }
+        assert g.morphs[0].name == "wide" && g.morphs[0].weight == 0.25
+        assert k.nodes[b].local.translation.distance(m.nodes[1].local.translation) < 0.0001
+        let paint = k.materials[0]
+        assert near(paint.albedo, 0.5, 0.25, 1.0)
+        assert (paint.rough - 0.35).abs() < 0.0001 && (paint.metal - 0.8).abs() < 0.0001
+        assert k.textures[paint.albedo_tex.to_u64()].pixels == m.textures[0].pixels
+        let c = k.clips[0]
+        assert c.name == "walk" && (c.duration - 1.0).abs() < 0.0001 && c.tracks.len() == 2 && c.morphs.len() == 1
+        for t in c.tracks { if t.path is .Rotation {
+            assert t.node.to_u64() == b
+            for i in 0..t.times.len() {
+                // Between keys the angles go their own way, but never far.
+                let q = math.Quat.from_axis_angle(math.Vec3.new(0.6, 0.0, 0.8), t.times[i] * 5.6)
+                let d = q.x * t.values[i * 4] + q.y * t.values[i * 4 + 1] + q.z * t.values[i * 4 + 2] + q.w * t.values[i * 4 + 3]
+                assert d.abs() > if (t.times[i] * 8.0).fract() < 0.001 { 0.999999 } else { 0.99 }
+            }
+        } else { assert near(along(t, 0.5), 0.0, 1.25, 1.0) } }
+        assert (c.morphs[0].values[c.morphs[0].values.len() - 1] - 1.0).abs() < 0.0001
+    }
+}
+test "a file with only a skeleton and its moves" {
+    let m = walker()
+    m.meshes = []
+    m.materials = []
+    m.textures = []
+    m.nodes.truncate(2)
+    m.clips[0].morphs = []
+    let k = read(write(m, How {})?, gltf.Options {})?.model
+    assert k.meshes.len() == 0 && k.nodes.len() == 2 && k.clips.len() == 1 && k.clips[0].tracks.len() == 2
+}
+
+/// A file as programs wrote them before version 7: names instead of numbers, meshes inside their nodes, takes at the end.
+const OLD: str = """
+; FBX 6.1.0 project file
+FBXHeaderExtension:  {
+	FBXVersion: 6100
+}
+Creator: "tests"
+Objects:  {
+	Model: "Model::arm", "Mesh" {
+		Version: 232
+		Properties60:  {
+			Property: "Lcl Translation", "Lcl Translation", "A+",0,0,0
+			Property: "Lcl Rotation", "Lcl Rotation", "A+",0,0,90
+		}
+		Vertices: 0,0,0,100,0,0,100,100,0
+		,0,100,0
+		PolygonVertexIndex: 0,1,2,-4
+		LayerElementUV: 0 {
+			MappingInformationType: "ByPolygonVertex"
+			ReferenceInformationType: "IndexToDirect"
+			UV: 0,0,1,0,1,1,0,1
+			UVIndex: 0,1,2,3
+		}
+	}
+	Model: "Model::bone", "Limb" {
+		Properties60:  {
+			Property: "Lcl Translation", "Lcl Translation", "A+",0,100,0
+		}
+	}
+	Material: "Material::paint", "" {
+		ShadingModel: "lambert"
+		Properties60:  {
+			Property: "DiffuseColor", "ColorRGB", "",1,0,0
+		}
+	}
+	GlobalSettings:  {
+		Properties60:  {
+			Property: "UpAxis", "int", "",1
+			Property: "UnitScaleFactor", "double", "",1
+		}
+	}
+}
+Connections:  {
+	Connect: "OO", "Model::arm", "Model::Scene"
+	Connect: "OO", "Model::bone", "Model::arm"
+	Connect: "OO", "Material::paint", "Model::arm"
+}
+Takes:  {
+	Current: "wave"
+	Take: "wave" {
+		LocalTime: 0,92372316000
+		Model: "Model::arm" {
+			Channel: "Transform" {
+				Channel: "T" {
+					Channel: "X" {
+						Default: 0
+						KeyVer: 4005
+						KeyCount: 3
+						Key: 0,0,L,46186158000,100,C,s,92372316000,300,L
+					}
+					Channel: "Y" {
+						Default: 50
+					}
+				}
+				Channel: "S" {
+					Channel: "X" {
+						Default: 1
+						KeyVer: 4005
+						KeyCount: 2
+						Key: 0,1,U,s,0,0,r,0.333233326673508,92372316000,1,U,s,0,-0,a,0.333233326673508,0.333233326673508
+					}
+				}
+			}
+		}
+	}
+}
+"""
+test "a text of version 6.1" {
+    let r = read(OLD, gltf.Options {})?
+    let m = r.model
+    assert m.nodes.len() == 2 && m.nodes[1].parent == 0 && m.nodes[1].name == "bone" && m.meshes.len() == 1
+    let b = gltf.baked(m)[0].bounds()
+    assert near(b.min, -1.0, 0.0, 0.0) && near(b.max, 0.0, 1.0, 0.0)
+    assert m.materials.len() == 1 && m.materials[0].albedo.x == 1.0 && m.materials[0].albedo.y == 0.0 && m.meshes[0].uv.len() == 8
+    let c = m.clips[0]
+    assert c.name == "wave" && c.duration == 2.0 && c.tracks.len() == 1
+    assert near(along(c.tracks[0], 0.5), 0.5, 0.5, 0.0) && near(along(c.tracks[0], 1.5), 1.0, 0.5, 0.0) && near(along(c.tracks[0], 2.0), 3.0, 0.5, 0.0)
+}
+
+test "loops, unknown numbers and objects tied to themselves do no harm" {
+    let p = begin(7400, false, Y_UP, 100.0)
+    for i in 1..5i64 { node(mut p, i, "n$i", "Null", [("Lcl Translation", [1.0, 0.0, 0.0])]) }
+    between(mut p)
+    // 1 below 2 below 3 below 1; 4 below itself; and names nobody has.
+    for (a, b) in [(1i64, 2i64), (2, 3), (3, 1), (4, 4), (99, 1), (1, 98), (0, 0), (-5, 0)] { p.link(a, b, "") }
+    let r = read(finish(mut p), gltf.Options {})?
+    assert r.model.nodes.len() == 4 && r.warnings.len() > 0
+    for i in 0..4u64 { assert r.model.nodes[i].parent < i.to_i32() }
+}
+@overflow(wrap) fn dice(mut seed: u64, n: u64) -> u64 {
+    seed = seed * 6364136223846793005 + 1442695040888963407
+    (seed >> 33) % n
+}
+test "damaged bytes give an answer or an error, never a trap" {
+    let m = walker()
+    let (bytes, wide, text) = (write(m, How {})?, write(m, How { version: 7700 })?, write(m, How { text: true })?)
+    let seed: u64 = 7
+    let (good, bad): (u32, u32) = (0, 0)
+    let view: [u8] = OLD
+    let old = view.to_vec()
+    for b in [bytes, wide, text, old] {
+        for i in 0..60u64 {
+            let k = b.len() * i / 60
+            if (try read(b[0..k], gltf.Options {})).is_err() { bad += 1 } else { good += 1 }
+        }
+        for _i in 0..250u32 {
+            let c = b.clone()
+            for _k in 0..1 + dice(mut seed, 6) {
+                let at = dice(mut seed, c.len())
+                c[at] = [0u8, 1, 255, 128, 127, c[at] ^ 1, 255 - c[at], '9'][dice(mut seed, 8)]
+            }
+            let .Ok(q) = try read(c, gltf.Options { max_bytes: 1 << 26 }) else {
+                bad += 1
+                continue
+            }
+            good += 1
+            for g in q.model.meshes { assert g.problem().is_empty() }
+        }
+    }
+    assert good > 50 && bad > 50
+}
+test "a file saved in the middle of a step rests as its skin was bound, and moves as before" {
+    let m = walker()
+    let which = m.skeletons[0].joints[1].to_u64()
+    // The joint without keys, turned when the file was saved.
+    for i in 0..m.clips.len() {
+        let kept: Vec<geo.Track> = [k.clone() for k in m.clips[i].tracks if k.node.to_u64() != which]
+        m.clips[i].tracks = kept
+    }
+    let bound = m.nodes[which].local
+    let turned = math.Transform.from_scale_rotation_translation(math.Vec3.ONE, math.Quat.from_rotation_x(0.7), bound.translation)
+    m.nodes[which].local = turned
+    let r = read(write(m, How {})?, gltf.Options {})?.model
+    let at: u64 = 0
+    for i in 0..r.nodes.len() { if r.nodes[i].name == m.nodes[which].name { at = i } }
+    let (_, q, _, _) = gltf.decompose(r.nodes[at].local)
+    let (_, b, _, _) = gltf.decompose(bound)
+    assert (q.x * b.x + q.y * b.y + q.z * b.z + q.w * b.w).abs() > 0.99999
+    assert r.clips.len() == m.clips.len()
+    let held: u64 = 0
+    for k in r.clips[0].tracks { if k.node.to_u64() == at && k.path is .Rotation {
+        held += 1
+        assert k.times.len() == 1 && (k.values[0].abs() - 0.35f32.sin()).abs() < 0.0001
+    } }
+    assert held == 1
+    // Without moves the pose of the file is all there is, and stays.
+    m.clips = []
+    let p = read(write(m, How {})?, gltf.Options {})?.model
+    let (_, z, _, _) = gltf.decompose(p.nodes[at].local)
+    assert (z.x.abs() - 0.35f32.sin()).abs() < 0.0001
+}

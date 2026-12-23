@@ -1,0 +1,418 @@
+/// Reads FBX, versions 6100 to 7700, binary and text. `tree` finds the nodes of the file, `scene` what they mean, `mesh`, `skin`,
+/// `paint` and `moves` turn that into a `geo.Model`; `write` makes such files.
+namespace gltf.fbx
+
+/// One node of the file. Its values stay in the file's bytes and are read when somebody asks for them.
+@derive(Copy) struct Rec {
+    name_at: u64 = 0
+    name_len: u64 = 0
+    /// Where its values lie.
+    at: u64 = 0
+    end: u64 = 0
+    count: u64 = 0
+    /// The first node inside it and the next one beside it; 0 is none, for node 0 is the file itself.
+    child: u32 = 0
+    next: u32 = 0
+    /// The values are the numbers of one array, in a text file; `count` is what it says about their number.
+    list: bool = false
+}
+struct Tree { b: [u8], text: bool, version: u64, recs: Vec<Rec> = [] }
+/// A value. `Text` and `List` say where in the file they lie; `how` is 1 for a deflated list.
+@derive(Copy) enum Val { Int { v: i64 }, Num { v: f64 }, Text { from: u64, to: u64 }, List { kind: u8, n: u64, how: u32, from: u64, to: u64 } }
+/// Walks the values of one node.
+@derive(Copy) struct Vals { b: [u8], text: bool, at: u64, end: u64 }
+
+const DEEP: u64 = 64
+
+fn bad(why: str) -> gltf.Error { gltf.Error { message: why.clone() } }
+fn is_binary(b: [u8]) -> bool { b.len() >= 27 && b[0..20] == b"Kaydara FBX Binary  " }
+
+/// The nodes of the file: whether it is text, its version, and the list for a `Tree`.
+fn parse(b: [u8], mut r: gltf.Reader) -> (bool, u64, Vec<Rec>) fails { gltf.Error } {
+    if is_binary(b) { return parse_binary(b, mut r)? }
+    if b.len() >= 18 && b[0..18] == b"Kaydara FBX Binary" { fail bad("the FBX is cut short inside its header") }
+    parse_text(b, mut r)?
+}
+/// The first node inside `i`, or 0.
+fn Tree.inner(t: Tree, i: u32) -> u32 { t.recs[i.to_u64()].child }
+/// The node beside `i`, or 0.
+fn Tree.after(t: Tree, i: u32) -> u32 { t.recs[i.to_u64()].next }
+/// A node whose inside is being read.
+@derive(Copy) struct Open { rec: u32, end: u64, last: u32 }
+
+/// Hangs a new node below the innermost open one.
+fn Tree.hang(mut t: Tree, mut open: Vec<Open>, rec: Rec, mut r: gltf.Reader) -> u32 fails { gltf.Error } {
+    r.charge(96)?
+    let i = t.recs.len().to_u32()
+    if t.recs.len() > 0xFFFFFFF0 { fail bad("the FBX has too many nodes") }
+    let top = open.len() - 1
+    if open[top].last == 0 { t.recs[open[top].rec.to_u64()].child = i } else { t.recs[open[top].last.to_u64()].next = i }
+    open[top].last = i
+    t.recs.push(rec)
+    i
+}
+fn other_version(v: u64) -> gltf.Error { bad("the FBX says it is version $v; versions 6100 to 7700 are read, so export it again as FBX 2014/2015 or newer") }
+fn parse_binary(b: [u8], mut r: gltf.Reader) -> (bool, u64, Vec<Rec>) fails { gltf.Error } {
+    if b[22] == 1 { fail bad("this FBX was written by a big-endian machine; load and save it again in the program it came from") }
+    let version = std.bytes.load_u32_le(b, 23).to_u64()
+    if version < 6000 || version > 9999 { fail other_version(version) }
+    let wide = version >= 7500
+    let head: u64 = if wide { 25 } else { 13 }
+    let t = Tree { b, text: false, version }
+    t.recs.push(Rec {})
+    let open: Vec<Open> = [Open { rec: 0, end: b.len(), last: 0 }]
+    let at: u64 = 27
+    while open.len() > 0 {
+        let top = open[open.len() - 1]
+        if at >= top.end || top.end - at < head {
+            at = top.end
+            let _ = open.pop() ?? top
+            continue
+        }
+        let (end, count, size) = if wide { (std.bytes.load_u64_le(b, at), std.bytes.load_u64_le(b, at + 8), std.bytes.load_u64_le(b, at + 16)) } else { (std.bytes.load_u32_le(b, at).to_u64(), std.bytes.load_u32_le(b, at + 4).to_u64(), std.bytes.load_u32_le(b, at + 8).to_u64()) }
+        let name = b[at + head - 1].to_u64()
+        if end == 0 {
+            // An empty node ends the list; after that of the file itself comes only a footer.
+            at = top.end
+            let _ = open.pop() ?? top
+            continue
+        }
+        let body = at + head + name
+        if end > top.end || end < body || size > end - body { fail bad("the FBX is damaged or cut short: the node at byte $at says it ends at $end, but only ${top.end} is there") }
+        let i = t.hang(mut open, Rec { name_at: at + head, name_len: name, at: body, end: body + size, count }, mut r)?
+        if body + size < end {
+            if open.len() >= DEEP { fail bad("the FBX nests its nodes more than $DEEP deep; it is damaged") }
+            open.push(Open { rec: i, end, last: 0 })
+            at = body + size
+        } else { at = end }
+    }
+    (t.text, t.version, std.mem.take(mut t.recs))
+}
+
+@inline fn blank(c: u8) -> bool { c == ' ' || c == '\t' || c == '\r' || c == '\n' }
+/// The next byte that is neither blank nor part of a remark.
+fn skip(b: [u8], from: u64) -> u64 {
+    let at = from
+    while at < b.len() {
+        if blank(b[at]) { at += 1 } else if b[at] == ';' { while at < b.len() && b[at] != '\n' { at += 1 } } else { break }
+    }
+    at
+}
+@inline fn in_word(c: u8) -> bool { c > ' ' && c != ',' && c != '{' && c != '}' && c != '"' && c != ';' }
+
+fn parse_text(b: [u8], mut r: gltf.Reader) -> (bool, u64, Vec<Rec>) fails { gltf.Error } {
+    let t = Tree { b, text: true, version: 0 }
+    t.recs.push(Rec {})
+    let open: Vec<Open> = [Open { rec: 0, end: b.len(), last: 0 }]
+    let at: u64 = if b.len() >= 3 && b[0] == 0xEF && b[1] == 0xBB { 3 } else { 0 }
+    loop {
+        at = skip(b, at)
+        if at >= b.len() { break }
+        if b[at] == '}' {
+            if open.len() < 2 { fail bad("the FBX text closes a bracket at byte $at that was never opened") }
+            let _ = open.pop() ?? open[0]
+            at += 1
+            continue
+        }
+        let rec = Rec { name_at: at }
+        while at < b.len() && b[at] != ':' && b[at] != '\n' && b[at] != '{' && b[at] != '}' && at - rec.name_at < 256 { at += 1 }
+        if at >= b.len() || b[at] != ':' {
+            fail bad(if t.recs.len() < 2 { "this is not an FBX: it neither starts with \"Kaydara FBX Binary\" nor is it FBX text" } else { "the FBX text cannot be read at byte ${rec.name_at}: a name and a colon should stand there" })
+        }
+        rec.name_len = at - rec.name_at
+        at += 1
+        rec.at = at
+        rec.end = at
+        // Values go on over a line's end only beside a comma.
+        let more = true
+        let inside = false
+        loop {
+            while at < b.len() && (b[at] == ' ' || b[at] == '\t' || b[at] == '\r') { at += 1 }
+            if at >= b.len() { break }
+            let c = b[at]
+            if c == '\n' || c == ';' {
+                let to = skip(b, at)
+                // Old writers put the first number of a long row on a line of its own; no name starts with one.
+                if (rec.count > 0 && more) || (to < b.len() && (b[to] == ',' || rec.count == 0 && (b[to] == '-' || b[to] >= '0' && b[to] <= '9'))) {
+                    at = to
+                    if at >= b.len() { break }
+                    continue
+                }
+                break
+            }
+            if c == ',' {
+                more = true
+                at += 1
+                // `Content: ,` has its value on the next line.
+                at = skip(b, at)
+                continue
+            }
+            if c == '{' {
+                inside = true
+                at += 1
+                break
+            }
+            if c == '}' { break }
+            if c == '*' {
+                // `*3 { a: 1,2,3 }`
+                let says = at + 1
+                while at < b.len() && b[at] != '{' && b[at] != '\n' { at += 1 }
+                if at >= b.len() || b[at] != '{' { fail bad("the array at byte ${rec.at} of the FBX text has no bracket") }
+                at += 1
+                at = skip(b, at)
+                if at + 1 < b.len() && b[at] == 'a' && b[at + 1] == ':' { at += 2 }
+                rec.at = at
+                while at < b.len() && b[at] != '}' { at += 1 }
+                if at >= b.len() { fail bad("the FBX text ends inside an array; the file is cut short") }
+                rec.end = at
+                rec.list = true
+                let digits = says
+                while digits < b.len() && b[digits] >= '0' && b[digits] <= '9' && digits - says < 12 { digits += 1 }
+                rec.count = std.num.min((std.num.parse_i64_bytes(b[says..digits]) ?? 0).to_u64(), (at - rec.at) / 2 + 1)
+                at += 1
+                break
+            }
+            if rec.count > 0 && !more { break }
+            if c == '"' {
+                at += 1
+                while at < b.len() && b[at] != '"' { at += 1 }
+                if at >= b.len() { fail bad("the FBX text ends inside quotes; the file is cut short") }
+                at += 1
+            } else { while at < b.len() && in_word(b[at]) { at += 1 } }
+            rec.count += 1
+            rec.end = at
+            more = false
+        }
+        let i = t.hang(mut open, rec, mut r)?
+        if inside {
+            if open.len() >= DEEP { fail bad("the FBX nests its nodes more than $DEEP deep; it is damaged") }
+            open.push(Open { rec: i, end: b.len(), last: 0 })
+        }
+    }
+    if open.len() > 1 { fail bad("the FBX text ends inside \"${t.name(open[open.len() - 1].rec)}\"; the file is cut short") }
+    t.version = std.num.clamp(t.int(t.path(["FBXHeaderExtension", "FBXVersion"])) ?? 0, 0, 99999).to_u64()
+    if t.version == 0 { t.version = if t.path(["Objects"]) != 0 && t.path(["Takes"]) != 0 && t.path(["GlobalSettings"]) == 0 { 6100 } else { 7300 } }
+    if t.version < 6000 { fail other_version(t.version) }
+    (t.text, t.version, std.mem.take(mut t.recs))
+}
+
+fn Tree.name(t: Tree, i: u32) -> str {
+    let n = t.recs[i.to_u64()]
+    std.text.from_utf8_lossy(t.b[n.name_at..n.name_at + n.name_len])
+}
+@inline fn Tree.is(t: Tree, i: u32, name: str) -> bool {
+    let n = t.recs[i.to_u64()]
+    let w: [u8] = name
+    n.name_len == w.len() && t.b[n.name_at..n.name_at + n.name_len] == w
+}
+/// No node with named parts has more of them than this; whoever hides one behind a million others wants to waste time.
+const LOOK: u32 = 4096
+/// The first node called `name` directly inside `i`, or 0.
+fn Tree.child(t: Tree, i: u32, name: str) -> u32 {
+    let c = t.recs[i.to_u64()].child
+    let looked: u32 = 0
+    while c != 0 && looked < LOOK {
+        if t.is(c, name) { return c }
+        c = t.recs[c.to_u64()].next
+        looked += 1
+    }
+    0
+}
+fn Tree.path(t: Tree, names: [str]) -> u32 {
+    let at: u32 = 0
+    for n in names {
+        at = t.child(at, n)
+        if at == 0 { return 0 }
+    }
+    at
+}
+fn Tree.vals(t: Tree, i: u32) -> Vals {
+    let n = t.recs[i.to_u64()]
+    Vals { b: t.b, text: t.text, at: n.at, end: if i == 0 { 0 } else { n.end } }
+}
+/// The first value of a node.
+fn Tree.first(t: Tree, i: u32) -> Option<Val> {
+    if i == 0 { return .None }
+    let v = t.vals(i)
+    v.next()
+}
+fn Tree.int(t: Tree, i: u32) -> Option<i64> { if t.first(i) is .Some(v) { v.int() } else { .None } }
+fn Tree.word(t: Tree, i: u32) -> str { if t.first(i) is .Some(v) { v.word(t) } else { "" } }
+
+/// The next value, or `.None` at the end and where the bytes make no sense.
+fn Vals.next(mut v: Vals) -> Option<Val> {
+    if v.text { return v.next_word() }
+    if v.at >= v.end { return .None }
+    let (b, at, left) = (v.b, v.at + 1, v.end - v.at - 1)
+    let kind = b[v.at]
+    let size: u64 = match kind { 'Y' => 2, 'C' => 1, 'B' => 1, 'Z' => 1, 'I' => 4, 'F' => 4, 'D' => 8, 'L' => 8, 'S' => 4, 'R' => 4, 'f' => 12, 'd' => 12, 'l' => 12, 'i' => 12, 'b' => 12, 'c' => 12, _ => 99 }
+    if size > left {
+        v.at = v.end
+        return .None
+    }
+    v.at = at + size
+    match kind {
+        'Y' => .Some(.Int(std.bytes.load_u16_le(b, at).to_i16().to_i64()))
+        'I' => .Some(.Int(std.bytes.load_u32_le(b, at).to_i32().to_i64()))
+        'L' => .Some(.Int(signed(std.bytes.load_u64_le(b, at))))
+        'F' => .Some(.Num(std.f32.from_bits(std.bytes.load_u32_le(b, at)).to_f64()))
+        'D' => .Some(.Num(std.f64.from_bits(std.bytes.load_u64_le(b, at))))
+        'S' | 'R' => {
+            let n = std.bytes.load_u32_le(b, at).to_u64()
+            if n > left - 4 {
+                v.at = v.end
+                return .None
+            }
+            v.at = at + 4 + n
+            .Some(.Text { from: at + 4, to: at + 4 + n })
+        }
+        // One byte: a letter, as in the keys of old files, or yes and no.
+        'C' | 'B' | 'Z' => .Some(if b[at] >= 'A' { .Text { from: at, to: at + 1 } } else { .Int(b[at].to_i64()) })
+        _ => {
+            let (n, how, packed) = (std.bytes.load_u32_le(b, at).to_u64(), std.bytes.load_u32_le(b, at + 4), std.bytes.load_u32_le(b, at + 8).to_u64())
+            let bytes = if how == 0 { n * width_of(kind) } else { packed }
+            if bytes > left - 12 {
+                v.at = v.end
+                return .None
+            }
+            v.at = at + 12 + bytes
+            .Some(.List { kind, n, how, from: at + 12, to: at + 12 + bytes })
+        }
+    }
+}
+fn signed(x: u64) -> i64 { x.to_i64() }
+fn width_of(kind: u8) -> u64 { match kind { 'd' => 8, 'l' => 8, 'f' => 4, 'i' => 4, _ => 1 } }
+fn Vals.next_word(mut v: Vals) -> Option<Val> {
+    let b = v.b
+    while v.at < v.end && (blank(b[v.at]) || b[v.at] == ',') { v.at += 1 }
+    if v.at >= v.end { return .None }
+    let from = v.at
+    if b[from] == '"' {
+        v.at += 1
+        while v.at < v.end && b[v.at] != '"' { v.at += 1 }
+        let to = v.at
+        v.at = std.num.min(v.at + 1, v.end)
+        return .Some(.Text { from: from + 1, to })
+    }
+    let (whole, number) = (true, true)
+    while v.at < v.end && b[v.at] != ',' && !blank(b[v.at]) {
+        let c = b[v.at]
+        if !(c >= '0' && c <= '9') && !(v.at == from && (c == '-' || c == '+')) {
+            whole = false
+            if v.at == from && c != '.' { number = false }
+        }
+        v.at += 1
+    }
+    let s = b[from..v.at]
+    if whole && s.len() < 19 { return .Some(.Int(std.num.parse_i64_bytes(s) ?? 0)) }
+    if !number { return .Some(.Text { from, to: v.at }) }
+    .Some(.Num(std.num.parse_f64_bytes(s) ?? 0.0))
+}
+fn Vals.skip(mut v: Vals, n: u64) { for _i in 0..n { let _ = v.next() } }
+fn Vals.num(mut v: Vals, other: f64) -> f64 { if v.next() is .Some(x) { x.num(other) } else { other } }
+fn Vals.three(mut v: Vals, other: V) -> V {
+    let x = v.num(other.x)
+    let y = v.num(other.y)
+    V { x, y, z: v.num(other.z) }
+}
+
+fn Val.int(v: Val) -> Option<i64> { match v { .Int(n) => .Some(n), .Num(f) => if f.abs() < 9.0e18 { .Some(f.to_i64()) } else { .None }, _ => .None } }
+/// The number, always finite.
+fn Val.num(v: Val, other: f64) -> f64 { match v { .Int(n) => n.to_f64(), .Num(f) => if f.is_finite() { f } else { other }, _ => other } }
+/// The text, or "".
+fn Val.word(v: Val, t: Tree) -> str {
+    let .Text { from, to } = v else { return "" }
+    let s = std.text.from_utf8_lossy(t.b[from..std.num.min(to, from + 4096)])
+    if t.text && s.contains("&") { s.replace("&quot;", "\"").replace("&lf;", "\n").replace("&cr;", "\r").replace("&amp;", "&") } else { s }
+}
+fn Val.is(v: Val, t: Tree, word: str) -> bool {
+    let w: [u8] = word
+    if v is .Text { from, to } { t.b[from..to] == w } else { false }
+}
+
+/// The bytes of a list, unpacked. What it says about its own size is held against the memory allowed before any of it is taken.
+fn unpack(t: Tree, v: Val, mut r: gltf.Reader) -> Vec<u8> fails { gltf.Error } {
+    let .List { kind, n, how, from, to } = v else { return [] }
+    let size = n * width_of(kind)
+    if how == 0 {
+        r.charge(size)?
+        return t.b[from..to].to_vec()
+    }
+    // Deflate makes nothing smaller than a 1032nd.
+    if size / 1040 > to - from { fail bad("an array of the FBX says it holds $n values, which is more than its ${to - from} bytes can") }
+    r.charge(size)?
+    let out = std.compress.deflate.inflate_zlib(t.b[from..to], std.compress.deflate.Options { max_out: size, max_blocks: 1 << 24, size_hint: size }) catch { _ => fail bad("an array of the FBX at byte $from cannot be unpacked; the file is damaged") }
+    if out.len() != size { fail bad("an array of the FBX at byte $from is shorter than it says; the file is damaged") }
+    out
+}
+/// All numbers of a node, whether one array or a row of single values.
+fn Tree.f32s(t: Tree, i: u32, mut r: gltf.Reader) -> Vec<f32> fails { gltf.Error } {
+    if i == 0 { return [] }
+    if t.first(i) is .Some(v) && v is .List { kind, n, .. } {
+        let raw = unpack(t, v, mut r)?
+        r.budget += raw.len()
+        r.charge(n * 4)?
+        let out: Vec<f32> = Vec.filled(n, 0.0f32)
+        match kind {
+            'd' => { for k in 0..n { out[k] = std.f64.from_bits(std.bytes.load_u64_le(raw, k * 8)).to_f32() } }
+            'f' => { for k in 0..n { out[k] = std.f32.from_bits(std.bytes.load_u32_le(raw, k * 4)) } }
+            'i' => { for k in 0..n { out[k] = std.bytes.load_u32_le(raw, k * 4).to_i32().to_f32() } }
+            'l' => { for k in 0..n { out[k] = signed(std.bytes.load_u64_le(raw, k * 8)).to_f32() } }
+            _ => { for k in 0..n { out[k] = raw[k].to_f32() } }
+        }
+        return out
+    }
+    let v = t.vals(i)
+    let out: Vec<f32> = []
+    loop {
+        let .Some(x) = v.next() else { break }
+        if out.len() % 1024 == 0 { r.charge(4096)? }
+        out.push(match x { .Num(f) => f.to_f32(), .Int(n) => n.to_f32(), _ => 0.0f32 })
+    }
+    out
+}
+/// Numbers that a text writes as the whole number their bits are: 1.0 is 1065353216. Small whole numbers are what they say.
+fn Tree.bits(t: Tree, i: u32, mut r: gltf.Reader) -> Vec<f32> fails { gltf.Error } {
+    let out = t.f32s(i, mut r)?
+    if i == 0 || t.first(i) is .Some(.List { .. }) { return out }
+    let v = t.vals(i)
+    for k in 0..out.len() { if v.next() is .Some(.Int(n)) && (n > 0x7FFFFF || n < -0x7FFFFF) && n >= -0x80000000 && n < 0x100000000 { out[k] = std.f32.from_bits((n & 0xFFFFFFFF).to_u32()) } }
+    out
+}
+fn Tree.f64s(t: Tree, i: u32, mut r: gltf.Reader) -> Vec<f64> fails { gltf.Error } {
+    if i == 0 { return [] }
+    if t.first(i) is .Some(v) && v is .List { kind, n, .. } && kind == 'd' {
+        let raw = unpack(t, v, mut r)?
+        r.charge(n * 8)?
+        return [std.f64.from_bits(std.bytes.load_u64_le(raw, k * 8)) for k in 0..n]
+    }
+    let few = t.f32s(i, mut r)?
+    if t.first(i) is .Some(v) && v is .List { .. } { return [x.to_f64() for x in few] }
+    let v = t.vals(i)
+    r.charge(few.len() * 8)?
+    [v.num(0.0) for _x in few]
+}
+fn Tree.i64s(t: Tree, i: u32, mut r: gltf.Reader) -> Vec<i64> fails { gltf.Error } {
+    if i == 0 { return [] }
+    if t.first(i) is .Some(v) && v is .List { kind, n, .. } {
+        let raw = unpack(t, v, mut r)?
+        r.budget += raw.len()
+        r.charge(n * 8)?
+        let out: Vec<i64> = Vec.filled(n, 0i64)
+        match kind {
+            'i' => { for k in 0..n { out[k] = std.bytes.load_u32_le(raw, k * 4).to_i32().to_i64() } }
+            'l' => { for k in 0..n { out[k] = signed(std.bytes.load_u64_le(raw, k * 8)) } }
+            'd' | 'f' => {}
+            _ => { for k in 0..n { out[k] = raw[k].to_i64() } }
+        }
+        return out
+    }
+    let v = t.vals(i)
+    let out: Vec<i64> = []
+    loop {
+        let .Some(x) = v.next() else { break }
+        if out.len() % 1024 == 0 { r.charge(8192)? }
+        out.push(x.int() ?? 0)
+    }
+    out
+}

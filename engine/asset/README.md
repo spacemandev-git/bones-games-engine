@@ -12,7 +12,7 @@ store.progress()                                     // 0..1 for a loading bar; 
 ```
 
 - **Files or a pack.** With `game.pack` beside the game, names come out of it; without one, loose files are read, so development needs no packing step.
-- **Dependencies** are found for you: a `.gltf` brings its buffers and pictures, an OBJ its MTL. `level.list` names one asset per line; `members` gives their handles.
+- **Dependencies** are found for you: a `.gltf` brings its buffers and pictures, an OBJ its MTL, an FBX its pictures, also from `textures/` and other folders beside it. `level.list` names one asset per line; `members` gives their handles.
 - **Hot reload** (native, loose files): save a file and its `version` goes up. A broken save keeps the last good one and logs why.
 - **Budget:** assets nobody holds stay cached until it is passed; then the least recently used go. Held assets are never dropped.
 
