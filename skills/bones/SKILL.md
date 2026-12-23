@@ -1,6 +1,6 @@
 ---
 name: bones
-description: Make, change, test or ship games and worlds with the Bones engine and the Blood language. Use for a 3D or 2D game or prototype; for playing together, from two friends to an MMO or any shared world on a server; for training data for a world model (recorded play with actions and labels); for mods, plugins or modules, both writing one and letting a game take them; and for anything a Bones game needs (models, terrain, characters, vehicles, effects, sounds, menus, films). Also when touching .blood files or package.blood, and when checking a Bones game with pictures, playtests, profiles or a browser build. Not for other game engines.
+description: Make, change, test or ship games and worlds with the Bones engine and the Blood language. Use for a 3D or 2D game or prototype, also from your own sprites; for playing together, from two at one screen with gamepads to an MMO or any shared world on a server; for training data for a world model (recorded play with actions and labels); for measuring how well a program plays; for mods, plugins or modules, both writing one and letting a game take them; and for anything a Bones game needs (models, terrain, characters, vehicles, effects, sounds, menus, films). Also when touching .blood files or package.blood, and when checking a Bones game with pictures, playtests, profiles or a browser build. Not for other game engines.
 license: MIT
 ---
 
