@@ -115,6 +115,8 @@ struct Sleeves {
     rows: u32
     /// Thickness of the cloth; 0 is a solid body with its arms.
     thick: f32
+    /// The trunk lies under steel and does not go with the arm.
+    held: bool = false
     /// The trunk runs all round; otherwise it is open in front.
     ring: bool
     /// Colour of legs that grow out below: the last row of the trunk is the line where they begin, and runs from crotch to hip.
@@ -174,13 +176,13 @@ fn Sculpt.jacket(mut s: Sculpt, b: Body, mat: u32, nu0: u32, nv0: u32, k: Sleeve
             let (seam, rim) = ([pts[i] for i in at], [ids[side][i] for i in at])
             let nr = std.num.max((k.rows.to_f32() * s.fine * wider).round().to_u32(), if k.cuff < 0.08 { 1 } else { 3 })
             let who: u64 = if seam[0].p.x < 0.0 { 0 } else { 1 }
-            let rows = b.sleeve_rows(who, seam, k.cuff, nr, arm)
+            let rows = b.sleeve_rows(who, seam, k.cuff, k.held, nr, arm)
             let end = s.grow(mat, rim, if side == 0 { rows } else { linings(seam, rows, k.thick, std.f32.min(k.cuff - 0.10, BLIND)) }, side == 0, who == 0)
             if faces == 1 {
                 // The end slips into the hand, so gently that the skin keeps its normals.
                 let last = rows[nr.to_u64() - 1]
                 let mid = middle(last)
-                let tuck: Vec<Vec<Pt>> = [[Pt { p: q.p.lerp(mid, 0.04).add(arm_dir(who).scale(0.007)), ..q } for q in last]]
+                let tuck: Vec<Vec<Pt>> = [[Pt { p: q.p.lerp(mid, 0.02).add(arm_dir(who).scale(0.007)), ..q } for q in last]]
                 let deep = s.grow(mat, end, tuck, true, false)
                 s.fan(mat, deep, Pt { p: mid, ..last[0] })
             }
@@ -211,7 +213,7 @@ fn Sculpt.jacket(mut s: Sculpt, b: Body, mat: u32, nu0: u32, nv0: u32, k: Sleeve
             }
             // Rows are found from the outer face for both.
             let at = [if i <= half { pts[bottom + (if who == 0 { half - i } else { nu.to_u64() - i })] } else { Pt { p: s.meshes[g].at(rim[i].to_u64()), ..back } } for i in 0..rim.len()]
-            let rows = b.leg_rows(who, at, s.count((66.0 * wider).to_u32(), 6), c)
+            let rows = b.leg_rows(who, at, s.count((54.0 * wider).to_u32(), 6), c)
             let end = s.grow(mat, rim, if side == 0 { rows } else { linings(at, rows, k.thick, 0.0) }, side == 0, who == 0)
             if faces == 1 {
                 let last = rows[rows.len() - 1]
@@ -306,8 +308,22 @@ fn unwind(a: [f32]) -> (Vec<f32>, f32, f32) {
     for i in 0..n { mean += (turn[i] - way * i.to_f32() / n.to_f32()) / n.to_f32() }
     (turn, mean, way)
 }
+/// Places from 0 to 1 for `n` rows, the closer the greater `need` is there.
+fn bunched(n: u32, need: |f32| -> f32 from {}) -> Vec<f32> {
+    let sum: Vec<f32> = [0.0]
+    for i in 0..64u32 { sum.push(sum[i.to_u64()] + need((i.to_f32() + 0.5) / 64.0)) }
+    let out: Vec<f32> = []
+    let at: u64 = 0
+    for j in 1..n {
+        let want = sum[64] * j.to_f32() / n.to_f32()
+        while sum[at + 1] < want { at += 1 }
+        out.push((at.to_f32() + (want - sum[at]) / (sum[at + 1] - sum[at])) / 64.0)
+    }
+    out.push(1.0)
+    out
+}
 /// Rows of a sleeve from the corners of its armhole: each keeps to its place round the arm, and they even out further down.
-fn Body.sleeve_rows(b: Body, s: u64, rim: [Pt], cuff: f32, nr: u32, arm: |u64, f32, f32, f32| -> (math.Vec3, math.Vec3) from {}) -> Vec<Vec<Pt>> {
+fn Body.sleeve_rows(b: Body, s: u64, rim: [Pt], cuff: f32, held: bool, nr: u32, arm: |u64, f32, f32, f32| -> (math.Vec3, math.Vec3) from {}) -> Vec<Vec<Pt>> {
     let n = rim.len()
     let at = [b.round_arm(s, q.p) for q in rim]
     let angles = [q.1 for q in at]
@@ -317,10 +333,10 @@ fn Body.sleeve_rows(b: Body, s: u64, rim: [Pt], cuff: f32, nr: u32, arm: |u64, f
     // How far the trunk stands off the bare sleeve where they meet: that fades out down the arm.
     let off = [rim[i].p.sub(arm(s, at[i].0, turn[i], 0.0).0) for i in 0..n]
     let rows: Vec<Vec<Pt>> = []
-    for j in 1..=nr {
-        let v = j.to_f32() / nr.to_f32()
-        // A bound armhole ends the same way from its line all round.
-        let ends = [std.f32.max(cuff, q.0 + BOUND) for q in at]
+    // Closest at the shoulder and at the elbow.
+    for v in bunched(nr, { v => 1.0 + 1.0 * bell(anim.lerp(mid, cuff, v) - 0.08, 0.09) + 0.8 * bell(anim.lerp(mid, cuff, v) - UPPER, 0.05) }) {
+        // A bound armhole ends the same way from its line all round, but close to it under the arm: there it would stand out.
+        let ends = [std.f32.max(cuff, q.0 + BOUND * anim.lerp(1.0, 0.05, anim.smooth(0.1, 0.8, -q.1.sin()))) for q in at]
         let even = anim.smooth(0.0, 0.10, (cuff - 0.03) * v)
         // Long before the elbow a row stands square to the arm.
         let level = if cuff > 0.12 { anim.smooth(0.0, (0.16 - mid) / (cuff - mid), v) } else { 0.0 }
@@ -332,7 +348,7 @@ fn Body.sleeve_rows(b: Body, s: u64, rim: [Pt], cuff: f32, nr: u32, arm: |u64, f
             let from = (ends[i] - at[i].0) * v
             let (p, c) = arm(s, t, anim.lerp(turn[i], mean + way * i.to_f32() / n.to_f32(), even), from)
             p = p.add(off[i].scale(anim.smooth(SEWN, 0.0, from)))
-            row.push(Pt { p, c, b: b.limb_bones(s, t, p, from), hid: under || b.hid_arm(t) })
+            row.push(Pt { p, c, b: b.limb_bones(s, t, p, from, held), hid: under || b.hid_arm(t) })
         }
         rows.push(move row)
     }
@@ -353,10 +369,8 @@ fn Body.leg_rows(b: Body, s: u64, rim: [Pt], nr: u32, c: math.Vec3) -> Vec<Vec<P
     // How far the trunk stands off the bare leg where they meet: that fades out down the thigh.
     let off = [rim[i].p.sub(b.leg_at(s, rim[i].p.y, turn[i], 0.0)) for i in 0..n]
     let rows: Vec<Vec<Pt>> = []
-    for j in 1..=nr {
-        let q = j.to_f32() / nr.to_f32()
-        // Closer where the seat stretches and at the knee than down the shin.
-        let v = q * (0.52 + 0.48 * q * q)
+    // Closest where the seat stretches and at the knee.
+    for v in bunched(nr, { v => 1.0 + 3.6 * anim.smooth(0.32, 0.08, mid - anim.lerp(mid, end, v)) + 1.0 * bell(anim.lerp(mid, end, v) - b.knee_y(), 0.06) }) {
         let level = anim.smooth(0.0, 0.32, v)
         let row: Vec<Pt> = []
         for i in 0..n {
