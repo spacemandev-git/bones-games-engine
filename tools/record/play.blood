@@ -1,0 +1,320 @@
+namespace record
+
+/// How episodes are recorded: the same for every episode of a data set. Kept in the data set, so that a run can go on later.
+@derive(std.Json) pub struct Plan {
+    game: str
+    /// What the game was built from: the first digits of the hash of the program.
+    build: str
+    engine: str
+    seed: u64
+    /// Ticks from frame to frame, frames in a whole episode, and frames wanted (0: count episodes).
+    every: u64
+    frames: u64
+    want_frames: u64
+    want_episodes: u64
+    w: u32
+    h: u32
+    layers: str
+    /// Shares of the players.
+    kinds: Vec<Kind>
+    shares: Vec<f64>
+    /// Worlds: how many variants, and which of them are for the test and the validation split only.
+    variants: u64
+    hold_out: Vec<u64>
+    val: Vec<u64>
+    /// What is varied besides.
+    light: bool
+    camera: bool
+    /// The game builds a world of its own from the number of the variant.
+    own: bool = false
+    /// Players know what happened in episodes at least this far back, whatever the number of jobs.
+    lag: u64
+    cut: f64
+    /// Continuations of each moment; 1 records whole episodes.
+    branches: u64 = 1
+    file: str = ""
+    yours: str = ""
+    /// Episodes of another build are played again.
+    old_build: bool = false
+}
+/// One episode to be played: the `k`th of the run.
+pub struct Job {
+    k: u64
+    name: str
+    split: str
+    seed: u64
+    variant: u64
+    given: str
+    kind: Kind
+    /// Who played it first, for one that is played again.
+    who: str
+    /// Where the choices of the player come from.
+    dice: u64
+    frames: u64
+    /// Ticks played before the recording, without pictures, and the moment they lead to: its branches share both.
+    before: u64 = 0
+    moment: str = ""
+    script: Vec<Event> = []
+    /// The hashes it had the first time.
+    expect: Vec<str> = []
+}
+
+/// The episode as the link and `BONES_EPISODE` take it.
+fn Job.line(t: Job) -> str { "${t.seed} ${t.variant} ${t.given}" }
+
+/// What came of it.
+pub struct Outcome {
+    /// The graphics card reported errors or lost pictures: worth one more try in a new process.
+    card: bool = false
+    task: Job
+    /// Empty when it was recorded whole; else what broke.
+    broke: str = ""
+    log: Vec<str> = []
+    frames: u64 = 0
+    ticks: u64 = 0
+    bytes: u64 = 0
+    actions: Vec<Event> = []
+    /// The state at the first picture and after every second, and at the very end.
+    hashes: Vec<str> = []
+    last: str = ""
+    /// As the game tells them: JSON for what was varied and for the list of actions.
+    varied: str = "{}"
+    actions_are: str = ""
+    classes: Vec<(str, u64)> = []
+    player_id: u64 = 0
+    /// Mean brightness of the pictures, 0 to 1.
+    light: f64 = 0.0
+    why: str = ""
+    terminated: bool = false
+    /// Share of the decisions in which the player did not move or turn, and in which nothing was pressed.
+    still: f64 = 0.0
+    idle: f64 = 0.0
+    metres: f64 = 0.0
+    reward: f64 = 0.0
+    goals: Vec<str> = []
+    offered: Vec<str> = []
+    /// Per second: which keys were held (a bit for each control) and where the player was.
+    held: Vec<u64> = []
+    path: Vec<f64> = []
+    own: Atlas
+    ms: u64 = 0
+}
+
+/// Number and --seed go in one after the other: mixed into one number, two seeds would give the same episodes in another order.
+fn Plan.dice(p: Plan, n: u64, purpose: u64) -> Dice {
+    let d = Dice.new(p.seed, n)
+    Dice.new(d.next(), purpose)
+}
+/// Variant and seed decide the world, so that a variant kept for testing looks new as a whole.
+pub fn Plan.task(p: Plan, k: u64, kind: Kind, script: Vec<Event>) -> Job {
+    // Branches of one moment have the seed, the variant and so the split of the first of them.
+    let root = k / p.branches
+    let d = p.dice(root, 0x657069)
+    let seed = d.next() >> 16
+    let variant = 1 + d.below(p.variants)
+    let split = if p.hold_out.contains(variant) { "test" } else if p.val.contains(variant) { "val" } else { "train" }
+    let t = Job { k, name: name_of(k), split, seed, variant, given: p.given(variant), kind, who: kind.name(), dice: seed, frames: p.frames, script: script.clone() }
+    if p.branches > 1 {
+        t.before = d.below(p.frames) * p.every
+        t.moment = "${name_of(root * p.branches)}+${t.before + WARM}"
+        let own = p.dice(k, 0x62726e)
+        t.dice = own.next()
+    }
+    t
+}
+fn round2(x: f64) -> f64 { std.f64.round(x * 100.0) / 100.0 }
+/// Light and weather of a variant, and its camera, as the link takes them. A variant is the same world in every data set, whatever its --seed.
+fn Plan.given(p: Plan, variant: u64) -> str {
+    let d = Dice.new(variant, 0x6c6967)
+    let o = "cut=${p.cut}"
+    if p.light {
+        // The sun mostly well up, now and then near the horizon; the sky from clear to closed.
+        let sun = 5.0 + 65.0 * std.f64.sqrt(d.unit())
+        o.push(" sun=${round2(sun)} bearing=${std.f64.round(d.between(0.0, 360.0))} clouds=${round2(std.num.max(d.between(-0.25, 0.95), 0.0))}")
+        o.push(" haze=${round2(d.between(0.5, 4.0))} fog=${if d.chance(0.25) { d.between(0.0003, 0.004) } else { 0.0 }} wind=${round2(d.between(0.2, 2.5))} exposure=${round2(std.f64.exp(d.between(-0.35, 0.35)))}")
+    }
+    if p.camera { o.push(" fov=${round2(d.between(0.75, 1.35))} eye=${round2(d.between(-0.3, 0.8))}") }
+    o
+}
+/// The next player: the one farthest behind its share.
+pub fn Plan.kind(p: Plan, counts: Vec<u64>, k: u64) -> u64 {
+    let (best, top) = (0u64, -1.0e30f64)
+    for i in 0..p.shares.len() {
+        let v = p.shares[i] * (k + 1).to_f64() - counts[i].to_f64()
+        if v > top {
+            top = v
+            best = i
+        }
+    }
+    best
+}
+pub fn name_of(k: u64) -> str {
+    let t = "$k"
+    while t.len() < 6 { t = "0$t" }
+    "E$t"
+}
+
+const WARM: u64 = 24
+/// Seconds without any movement after which an episode ends.
+const MAX_STILL: u64 = 10
+
+/// Starts the episode in a running game. False when only a new process can play it.
+pub fn Game.begin(mut g: Game, t: Job) -> Option<std.json.Value> needs { std.sys.Fs, std.sys.Clock, std.sys.Poll, std.os.Libc } fails { Gone } {
+    for _ in 0..4u32 {
+        let v = g.ask("episode ${t.line()}")?
+        if !accepted(v) {
+            if v.get_view("fresh") is .Some(_) { return .None }
+            fail Gone { why: "the game refused the episode: ${text(v.get_view("error"))}" }
+        }
+        if v.get_view("again") is .None { return .Some(v) }
+    }
+    fail Gone { why: "the game goes back to its start again and again" }
+}
+/// The part of an episode before its recording: played by one player for all branches, without pictures.
+fn past(mut g: Game, p: Plan, m: Model, t: Job, mut hands: Hands, mut o: Outcome, go_on: || -> bool) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Poll, std.os.Libc } fails { Gone } {
+    if t.before == 0 { return true }
+    let s = State.read(g.need("state")?)
+    let who = Player.new(if t.kind == .File { .File } else { .Mix }, m, t.seed, p.every, p.w.to_f64(), p.h.to_f64(), s.bounds)
+    who.script = [e for e in t.script if e.tick < t.before]
+    let (nobody, own) = (Atlas.new(who.finder.cell), Atlas.new(who.finder.cell))
+    let tick = s.tick
+    while tick < t.before {
+        if tick % 600 == 0 && !go_on() { fail Gone { why: "" } }
+        if s.player is .Some(q) { let _ = own.enter(q) }
+        let events = hands.wish(who.wish(s, nobody, own, tick), tick)
+        ask_way(mut g, mut who)?
+        for e in events { o.actions.push(e) }
+        s = State.read(g.need("act ${p.every} ${wire(events, tick)}")?)
+        tick = s.tick
+        if !s.done.is_empty() { return false }
+    }
+    true
+}
+fn ask_way(mut g: Game, mut who: Player) needs { std.sys.Fs, std.sys.Clock, std.sys.Poll, std.os.Libc } fails { Gone } {
+    if who.asks.is_empty() { return }
+    let _ = g.ask("way ${if who.asks == "-" { "" } else { who.asks }}")?
+    who.asks = ""
+}
+/// Where the last steps before a loss went wrong: the last footing before a fall, or a moment before something else happened.
+/// None after a jump that went astray, when `leaps` are how one gets on: the place was right to jump.
+fn edge(stood: [Spot], second: u64, leaps: bool) -> Option<Spot> {
+    if stood.is_empty() { return .None }
+    let last = stood.len() - 1
+    let i = last
+    while i > 0 && stood[i].y < stood[i - 1].y - 0.015 { i -= 1 }
+    if last - i < 3 { return .Some(stood[if last > second / 3 { last - second / 3 } else { 0 }]) }
+    if leaps && i > 2 && stood[i - 2].y < stood[i].y - 0.03 { return .None }
+    .Some(stood[i])
+}
+/// Plays and records one episode; the pictures are in `path`.tar afterwards. `go_on` is asked once a second, `yours` is what
+/// another program answers to a state.
+pub fn play(mut g: Game, p: Plan, m: Model, t: Job, world: Atlas, path: str, mut o: Outcome, go_on: || -> bool, yours: |str| -> str) needs { std.sys.Fs, std.sys.Clock, std.sys.Poll, std.os.Libc } fails { Gone } {
+    let hands = Hands {}
+    if !past(mut g, p, m, t, mut hands, mut o, go_on)? {
+        o.why = "over before the moment"
+        return
+    }
+    let _ = g.need("step ${WARM} ${if p.layers == "none" { "none" } else { "all" }}")?
+    let full = g.need("state")?
+    let s = State.read(full)
+    if !s.done.is_empty() { fail Gone { why: "it was over before the recording began: ${s.done}" } }
+    if full.get_view("varied") is .Some(x) { o.varied = std.json.encode(x) }
+    let w = g.need("watch ${p.layers} ${p.w}x${p.h} ${p.every} ${path}")?
+    if w.get_view("actions") is .Some(x) { o.actions_are = std.json.encode(x) }
+    let who = Player.new(t.kind, m, t.dice, p.every, p.w.to_f64(), p.h.to_f64(), s.bounds)
+    who.script = [e for e in t.script if e.tick >= t.before]
+    let last = if t.kind == .Yours { std.json.encode(full) } else { "" }
+    let still_for: u64 = 0
+    let second = 60 / p.every
+    let begun = s.goals.clone()
+    let tick = s.tick
+    // Where the player was of late: where it began to fall is not where it was lost.
+    let stood: Vec<Spot> = []
+    for f in 0..std.num.max(t.frames, 2) - 1 {
+        if f % second == 0 {
+            if !go_on() { fail Gone { why: "" } }
+            let mask: u64 = 0
+            for i in 0..m.controls.len() { if hands.keys.contains(m.controls[i].key) { mask |= 1u64 << (i % 64) } }
+            o.held.push(mask)
+            let q = s.player ?? Spot {}
+            for x in [q.x, q.z] { o.path.push(x) }
+        }
+        if s.player is .Some(q) {
+            let _ = o.own.enter(q)
+            stood.push(q)
+            if stood.len() > second * 2 { let _ = stood.remove(0) ?? q }
+        }
+        let wish = if t.kind == .Yours { Wish { raw: unwire(yours(last), tick) } } else { who.wish(s, world, o.own, tick) }
+        ask_way(mut g, mut who)?
+        let events = hands.wish(wish, tick)
+        let line = "act ${p.every}"
+        if !events.is_empty() { line.push(" ${wire(events, tick)}") }
+        for k in hands.keys { o.own.press(k, p.every.to_u32()) }
+        for e in events { o.actions.push(e) }
+        let answer = g.need(line)?
+        if t.kind == .Yours { last = std.json.encode(answer) }
+        let next = State.read(answer)
+        // Goals, controls and the like stand only in the full answer or stay the same.
+        o.reward += next.reward
+        let still = true
+        if s.player is .Some(a) { if next.player is .Some(b) {
+            let d = size(size(b.x - a.x, b.z - a.z), b.y - a.y)
+            if d < 50.0 { o.metres += d }
+            still = d < 0.0005 && big(wrap(next.yaw - s.yaw)) < 0.0005 && big(wrap((next.heading ?? 0.0) - (s.heading ?? 0.0))) < 0.0005
+        } } else { still = next.print() == s.print() }
+        still_for = if still { still_for + 1 } else { 0 }
+        if next.broken { fail Gone { why: "a number in the state is broken (NaN or infinite) at tick ${next.tick}" } }
+        if next.errors > 0 {
+            o.card = true
+            fail Gone { why: "the graphics card reports ${next.errors} errors at tick ${next.tick}" }
+        }
+        tick = next.tick
+        for q in next.goals { if q.1 && !o.goals.contains(q.0) && !begun.any({ x => x.0 == q.0 && x.1 }) { o.goals.push(q.0.clone()) } }
+        s = next
+        if !s.done.is_empty() {
+            o.why = s.done.clone()
+            o.terminated = !s.cut
+            if s.cut { if edge(stood, second, m.side()) is .Some(q) { o.own.fell(id(square(q.x, q.z, o.own.cell)), 1) } }
+            break
+        }
+        if still_for >= second * MAX_STILL {
+            o.why = "nothing moved for ${MAX_STILL} s"
+            break
+        }
+    }
+    if o.why.is_empty() { o.why = "time" }
+    o.last = s.hash.clone()
+    o.offered = [q.0.clone() for q in s.goals]
+    let end = g.ask("watch off")?
+    let errors = number(end.get_view("errors"), 0.0)
+    if errors > 0.0 {
+        o.card = true
+        fail Gone { why: "the graphics card reported ${plain(errors)} errors: ${text(end.get_view("error"))}" }
+    }
+    let lost = number(end.get_view("lost"), 0.0)
+    if lost > 0.0 {
+        o.card = true
+        fail Gone { why: "${plain(lost)} pictures never came back from the graphics card" }
+    }
+    if !accepted(end) { fail Gone { why: "the recording could not be closed: ${text(end.get_view("error"))}" } }
+    o.frames = number(end.get_view("frames"), 0.0).to_u64()
+    o.ticks = number(end.get_view("ticks"), 0.0).to_u64()
+    if end.get_view("hash") is .Some(l) { for i in 0..l.len() { o.hashes.push(text(l.at_view(i))) } }
+    o.idle = number(end.get_view("idle"), 0.0)
+    o.still = number(end.get_view("still"), 0.0)
+    o.light = number(end.get_view("light"), 0.0)
+    o.player_id = number(end.get_view("player_id"), 0.0).to_u64()
+    members(end, "classes") { k, x => o.classes.push((k.clone(), (x.as_f64() ?? 0.0).to_u64())) }
+    for i in 0..std.num.min(t.expect.len(), o.hashes.len()) { if t.expect[i] != o.hashes[i] { fail Gone { why: "it went another way than the first time, ${if i == 0 { "from the start" } else { "in second $i" }}: ${if p.old_build { "the game has changed since" } else { "something in the game does not repeat" }}" } } }
+    o.bytes = number(end.get_view("bytes"), 0.0).to_u64()
+    for q in o.goals { o.own.met(q, 1) }
+}
+fn steps_of(y: [f64]) -> Vec<Spot> { [Spot { x: i.to_f64(), y: y[i] } for i in 0..y.len()] }
+test "a fall is remembered where the ground ended" {
+    assert (edge(steps_of([1.0, 1.0, 1.0, 1.0, 0.9, 0.7, 0.4, 0.0]), 20, true) ?? Spot {}).x == 3.0
+    // A leap that fell short, and one in a game where nobody has to leap.
+    assert edge(steps_of([1.0, 1.0, 1.3, 1.5, 1.6, 1.4, 1.1, 0.6, 0.0]), 20, true).is_none()
+    assert (edge(steps_of([1.0, 1.0, 1.3, 1.5, 1.6, 1.4, 1.1, 0.6, 0.0]), 20, false) ?? Spot {}).x == 4.0
+    // Something touched it on level ground.
+    assert (edge(steps_of(Vec.filled(12, 1.0f64)), 20, true) ?? Spot {}).x == 5.0
+}

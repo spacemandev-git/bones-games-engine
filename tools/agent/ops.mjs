@@ -2,7 +2,7 @@
 // An operation gets checked arguments and a context { session, signal, progress } and returns { text, images?, ok? }.
 import { writeFileSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { ROOT, Refusal, game, games, pkg, packages, summary, hasAgent, settings, inside, output, rel, lock, busy, gpuBusy, alive, sleep } from './core.mjs'
+import { ROOT, Refusal, game, games, pkg, packages, summary, hasAgent, settings, inside, output, rel, lock, busy, gpuBusy, exec, alive, sleep } from './core.mjs'
 import { start, forget, Runs, Link, using, readLog, reason, progress, starting, teller } from './link.mjs'
 import { compile, fromFile, isFile, toFile, keyName, HELP, LOOK } from './script.mjs'
 import * as blood from './build.mjs'
@@ -188,6 +188,22 @@ export const OPS = {
     run: async (ctx, a) => {
       game(a.game); if (!hasAgent(a.game)) throw new Refusal(`${a.game} cannot be playtested: it has no engine/agent`, 'add it, with player, control, goal and marker: docs/AGENTS_GUIDE.md, "Make it observable"'); if (a.strategy === 'scripted' && a.play === undefined && a.script === undefined) throw new Refusal('the scripted strategy needs play or script'); const env = settings(a.game, a.env); if (a.play !== undefined && a.script !== undefined) throw new Refusal('give play or script, not both')
       const { exe } = await target(ctx, a.game, false), { web } = a.web ? await target(ctx, a.game, true) : {}, r = await playtest(ctx, a.game, { exe, web, draw: a.draw, paths: a.paths, env, strategy: a.strategy, seconds: range(a.seconds ?? 60, 5, 600, 'seconds'), spike: a.spike, script: a.script !== undefined ? readText(a.script) : a.play }); return { ok: r.ok, text: r.text, images: r.images.slice(0, 6) }
+    }
+  },
+  record: {
+    about: 'Records many episodes of a game for models that learn worlds: varied players in varied worlds, with pictures, actions, exact labels and a recipe that makes each episode again. Needs game; or check, a data set to look for faults in; or again, one to draw once more. In a terminal "bones record --help" lists every option. docs/WORLD_DATA.md says what the files hold.',
+    args: {
+      game: { ...GAME, required: false }, check: { type: 'string', about: 'folder of a data set: looks for faults instead of recording' }, again: { type: 'string', about: 'folder of a data set: the same episodes once more, compared state by state, with other size or layers' },
+      hours: { type: 'number', about: 'how much play, default 0.1' }, episodes: { type: 'number', about: 'how many episodes, instead of hours' }, length: { type: 'number', about: 'seconds of an episode, default 60' }, size: { type: 'string', about: 'WIDTHxHEIGHT of the pictures, default 256x256' },
+      layers: { type: 'string', about: 'of rgb,depth,ids,classes,normals,flow,hud,sound, or none; default rgb' }, fps: { type: 'number', about: '60, 30, 20, 15, 12 or 10; default 20' }, players: { type: 'string', about: 'random, explore, goals, mix, with shares: explore=2,goals=1' },
+      branches: { type: 'number', about: 'continuations of each moment, with other actions' }, seed: { type: 'number', about: 'another number gives another data set' }, jobs: { type: 'number', about: 'games at once' }, out: { type: 'string', about: 'folder to write, default data/GAME; the same command goes on where a stopped one ended' }
+    },
+    run: async (ctx, a) => {
+      if ([a.game, a.check, a.again].filter(x => x !== undefined).length !== 1) throw new Refusal('record needs one of game, check and again'); if (a.game !== undefined) game(a.game)
+      const words = a.game !== undefined ? [a.game] : a.check !== undefined ? ['--check', inside(a.check, ROOT, 'check')] : ['--again', inside(a.again, ROOT, 'again')]
+      for (const k of ['hours', 'episodes', 'length', 'size', 'layers', 'fps', 'players', 'branches', 'seed', 'jobs']) if (a[k] !== undefined) words.push('--' + k, String(a[k])); if (a.out !== undefined) words.push('--out', inside(a.out, ROOT, 'out'))
+      const b = await exec('tools/blood', ['build', 'record.main', '-o', 'build/record', '--release'], { signal: ctx.signal }); if (b.code) throw new Refusal(`the recorder does not build\n${b.all.slice(-2000)}`)
+      const r = await exec('build/record', words, { signal: ctx.signal, timeout: 86400000 }); return { ok: r.code === 0, text: r.all.trim().split('\n').slice(-40).join('\n') }
     }
   },
   ...MAKE, ...LIBRARY, ...ORGAN, ...GRAFT,

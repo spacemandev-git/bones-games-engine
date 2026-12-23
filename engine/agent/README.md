@@ -20,7 +20,7 @@ Native: a Unix socket, mode 0600 in a 0700 folder, from `BONES_LINK`; the first 
 Web: `tools/agent/web-host.mjs` holds the page and offers the same socket; the page itself opens no port. No variables, no link: nothing listens.
 Requests are lines, `ID VERB arguments`; replies are one JSON line each, in order, so they can be sent without waiting.
 Verbs: `state`, `step N none|last|all [kind:code:x:y …]`, `input`, `pause`, `resume`, `speed`, `set VALUE NAME`, `call NAME`, `camera`, `shot FILE`, `profile start|stop`, `quit`.
-A headless game that is paused sleeps on the socket and ends after 15 minutes without a request.
+A headless game that is paused sleeps on the socket and ends after 15 minutes without a request. `BONES_LINK_ONCE=1` is for a program that holds its games for itself: a game ends at once when that program goes, also by a crash.
 
 ## Numbers (M4, release build, on a machine shared with 25 builds)
 | | |
@@ -48,7 +48,7 @@ also behind a key that starts the game. People who talk are answered as long as 
 What goes on by itself without a key flies: it takes one key for up and one for down by the slope to the marker, full power while it climbs or is slow, and the key that slows it when the marker is less than a second ahead.
 A marker should lead to what can be done next: `start_boat` puts it on the course round the islands, `start_race` on the road ahead, `start_flight` over the hills and down the glide, `start_tiles` on the nearest star while the beacon wants more.
 
-Trials go back instead of starting over when `main` keeps copies of the game: `agent.rewind(g.agent.wish(), mut g, mut saves)` after each frame, with `let saves: Vec<Game> = []`.
+Trials go back instead of starting over when `main` keeps copies of the game: `if agent.rewind(g.k.agent.wish(), mut g, mut saves) is .Some(now) { g.k.keep(now.k) }` after each frame, with `let saves: Vec<Game> = []`. `now` is the game as it was before it went back: whatever lies on the graphics card must be taken from it, which `Kit.keep` does, for the copy's own may be gone.
 Without it every trial starts the game anew, which gives the same findings, minutes later. `Agent.way` answers `wants_way` with the way on foot, or with the road ahead of a vehicle, so that the playtester brakes before a bend, `Agent.pad` names the button of a control, `Agent.heading`
 the direction of the view, and `Agent.loading` says that files are still on their way, so that a tick is the same tick in a browser. `--draw=false` is for machines without a graphics chip.
 

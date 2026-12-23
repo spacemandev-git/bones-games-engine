@@ -149,6 +149,10 @@ pub struct Frame {
     time: f64 = 0.0
     steady: Steady = Steady {}
     behind: Behind = Behind {}
+    /// Set it before `begin`: then `finish` also draws where everything in view was in the frame before, see `was_map`.
+    pub motion: bool = false
+    track: Track = Track {}
+    book: LabelBook
 }
 /// What a shadow view needs to cull.
 @derive(Copy) struct Cast { vp: math.Mat4 = math.Mat4.IDENTITY, eye: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, least: f32 = 0.0 }
@@ -241,6 +245,7 @@ pub fn Frame.new() -> Frame needs { rhi.Host } {
         cluster: rhi.compute(rhi.shader("${PRELUDE}${CLUSTER_WGSL}"), "cluster", [layout, own])
         cluster_group: rhi.group(own, [rhi.Bind.texture(0, cells)])
         chain: Chain.new()
+        book: LabelBook { keyed: Map.new(), seals: Map.new(), kinds: Map.new() }
         cast_group: rhi.group(cast_layout, [rhi.Bind.range(0, cast, 0, 96)])
     }
 }
@@ -249,6 +254,19 @@ fn lean_of(layout: rhi.Layout, uni: rhi.Buffer, shadow: rhi.Texture, cmp: rhi.Sa
 }
 /// Replaces the sky everywhere: background, ambient light, reflections, fog. Any compile error is in `rhi.take_error()`.
 pub fn Frame.set_sky(mut f: Frame, move s: Sky) needs { rhi.Host } { f.sky.set(f.layout, move s) }
+/// Forgets every frame drawn so far, as if the next were the first: exposure, occlusion, shadows that are drawn in turns. For a new scene, or after going back
+/// to a copy of the game, whose textures hold what came later.
+pub fn Frame.renew(mut f: Frame) {
+    f.index = 0
+    f.track.has = false
+    // The sky is captured at once instead of easing over from the last one.
+    f.sky.key.clear()
+    f.sky.turn = 0
+    f.roof_drawn = 0
+    for c in mut f.cascades { c.drawn = 0 }
+    for i in 0..f.slots.len() { f.slots[i].drawn = 0 }
+    for i in 0..f.lamp_drawn.len() { f.lamp_drawn[i] = 0 }
+}
 /// Captures the sky again at the next `begin`. Call it when something your own sky reads has changed.
 pub fn Frame.refresh_sky(mut f: Frame) { f.sky_turn += 1.0 }
 /// Makes the sun's four shadow maps `size` texels square instead of `SHADOW_SIZE`, for films and strong GPUs; each takes
@@ -344,8 +362,8 @@ pub fn gpu_ms() -> f32 needs { rhi.Host } {
 }
 /// Lets the render scale follow the GPU's time, if `post.target_ms` asks for it.
 fn Frame.pick_scale(mut f: Frame, time: f64) needs { rhi.Host } {
-    let top = f.post.scale.clamp(0.4, 2.0)
-    if f.post.target_ms <= 0.0 || f.index == 0 {
+    let top = f.look().scale.clamp(0.4, 2.0)
+    if f.look().target_ms <= 0.0 || f.index == 0 {
         f.scale = top
         f.steady = Steady { scale: top }
         return
@@ -445,11 +463,13 @@ pub fn Frame.rebase(mut f: Frame, m: math.Mat4) {
     for i in 0..f.cascades.len() { f.cascades[i].drawn = 0 }
     for i in 0..f.slots.len() { f.slots[i].used = false }
     f.roof_drawn = 0
+    f.track.moved(m)
 }
 /// Uploads camera, sun, cascades and lights, updates the sky capture and light clusters. Call before recording passes.
 pub fn Frame.begin(mut f: Frame, w: u32, h: u32, time: f64, camera: Camera, env: Environment, lights: [Light]) needs { rhi.Host } {
+    f.send_for()
     f.pick_scale(time)
-    f.chain.prepare(f.post)
+    f.chain.prepare(f.look())
     f.out_w = std.num.max(w, 1)
     f.out_h = std.num.max(h, 1)
     let rw = std.num.max((f.out_w.to_f32() * f.scale).round().to_u32(), 1)
@@ -516,6 +536,7 @@ pub fn Frame.begin(mut f: Frame, w: u32, h: u32, time: f64, camera: Camera, env:
     // Motion blur starts at the last frame's camera, or at the one it is given.
     let from = if f.blur_from is .Some(o) { math.Mat4.perspective_infinite_reverse_rh(o.fov, aspect, o.near).mul(math.Mat4.look_at_rh(o.eye, o.target, o.up)) } else { prev }
     f.send_look(proj, from.mul(inv), (time - f.time).clamp(0.0, 0.25).to_f32())
+    f.start_track(vp, time)
     f.time = time
     let c = rhi.Cmd.new()
     let key: Vec<f32> = [f.sky_turn]
@@ -575,7 +596,7 @@ fn push_light(mut l: Vec<f32>, g: Light) {
     push4(mut l, dir, cone)
 }
 fn Frame.send_look(f: Frame, proj: math.Mat4, back: math.Mat4, dt: f32) needs { rhi.Host } {
-    let p = f.post
+    let p = f.look()
     let (w, h) = (f.w.to_f32(), f.h.to_f32())
     let (t, g) = (p.temperature * 0.22, p.tint * 0.15)
     let u: Vec<f32> = [w, h, 1.0 / w, 1.0 / h, f.out_w.to_f32(), f.out_h.to_f32(), (f.index % 64).to_f32() * 5.588238, p.motion_blur, p.auto_exposure, p.min_ev, p.max_ev, dt, p.highlights, p.shadows, p.adapt_bright, p.adapt_dark, p.bloom, p.bloom_spread, p.vignette, p.grain]
@@ -623,6 +644,7 @@ pub fn Frame.begin_opaque(f: Frame, mut c: rhi.Cmd) {
         c.draw(3, 1)
     }
     f.watch(mut c)
+    f.ask_notes(mut c)
 }
 fn Frame.watch(f: Frame, mut c: rhi.Cmd) { record_view(mut c, f.view_proj, f.camera.eye, (f.camera.fov * 0.5).tan() / f.h.to_f32(), OF_CAMERA) }
 /// Starts the pass for water, glass and particles. `bones_scene_color` and `bones_scene_depth` hold the opaque
@@ -635,14 +657,27 @@ pub fn Frame.begin_late(f: Frame, mut c: rhi.Cmd) {
 /// result the late pass draws: resolve, your passes, then resume.
 pub fn Frame.resolve_scene(f: Frame, mut c: rhi.Cmd) { f.chain.before_late(mut c, f.scene_depth) }
 pub fn Frame.resume_late(f: Frame, mut c: rhi.Cmd) {
-    c.render([rhi.Color { view: f.ms_color.view() }], .Some(rhi.Depth { view: f.ms_depth.view(), store: false }), TIMER_LATE)
+    f.keep_plain(mut c)
+    c.render([rhi.Color { view: f.ms_color.view() }], .Some(rhi.Depth { view: f.ms_depth.view(), store: f.track.on }), TIMER_LATE)
     c.group(0, f.late)
     f.watch(mut c)
+    f.ask_notes(mut c)
 }
 /// Instead of a late pass, for a game that blends inside its opaque pass: copies only the depth that ambient occlusion and effects read.
 pub fn Frame.skip_late(f: Frame, mut c: rhi.Cmd) { draw_to(mut c, f.scene_depth.view(), false, f.chain.depth, f.chain.resolve_group, 0) }
 /// Resolves the scene, then runs the post passes set in `post`, up to the screen.
-pub fn Frame.finish(f: Frame, mut c: rhi.Cmd) { f.chain.finish(mut c, f.post) }
+pub fn Frame.finish(mut f: Frame, mut c: rhi.Cmd) needs { rhi.Host } {
+    if f.track.on { f.draw_again(mut c) }
+    f.chain.finish(mut c, f.look())
+    // `labels` outlives frames without a request, so that the flow may lead back over them.
+    if f.track.on && f.track.labels {
+        if f.book.error == "" { f.pack_labels(mut c) } else if !f.book.said {
+            f.book.said = true
+            rhi.Host.say(f.book.error)
+        }
+        f.book.asked = false
+    }
+}
 /// Group 0 for compute work that wants the frame data. Set it yourself inside a compute pass.
 pub fn Frame.group(f: Frame, late: bool) -> rhi.Group { if late { f.late } else { f.early } }
 

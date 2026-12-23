@@ -54,6 +54,26 @@ On a plain M4 with yardstick passes in the same program, lighting a full screen 
 
 These older figures are from a loaded M4. Extra load: 300,000 placed instances cost 0.3 + 1.7 ms in the shadow passes. 100,000 instances pushed every frame cost 5.4 ms of CPU in all and 3.4 + 3.7 ms in the shadow passes. 4000 lights in one courtyard take 1.3 ms to sort and 32 ms (loaded) to shade. CPU without extras: about 1 ms a frame.
 
+## Labels and motion
+
+For any frame the renderer can tell what every pixel shows: distance, thing, class, normal, and where that spot was in the frame before.
+
+```blood
+g.frame.labels(gfx.Layers.ALL, 256, 256, g.tick)   // before begin
+// begin … finish, submit as always
+while g.frame.take_labels(false) is .Some(shot) { save(shot) }
+```
+
+- Shots come back some frames later, in order, none lost. `Frame.label_things` names the numbers. `Batch.name(model, "wolf", "animal")` gives a model name and class, `Batch.thing(key)` before a push says which thing it is: do so for things made of parts, else every part is a thing.
+- Numbers: 0 sky, 1 nobody said, 2 ground, 3 water, 4 plants, 5 things nobody counted, 6 people, 7 cars and 9 road of `city`, 10 cloth; 256 and up single things. Labels are exact or say that they are not: `marks` is a sum of 1 where something see-through lies in front of the labelled surface, 2 where a surface has no labels, and 4 at an edge, where the smoothed pixel shows another surface too while the labels tell of the one in its middle. In a meadow nearly every pixel is an edge.
+- With labels: everything in a `Batch` (so `cast`, `vehicle`, most of `kit`), `terrain`, `foliage`, `water`, `town`, `cloth`, `kit`'s pools, the far country of `stage`, `city` (a number for every building, one for all cars, one for all people, one for all trees), `vgeo`, debris of `vfx`, painted meshes of `mat` and the ground and sea of `globe`. Debris and painted meshes are number 5, things, all of them. Without: `fluid`, and pipelines of a game's own.
+- Draw see-through things in the late pass: what blends inside the opaque pass gets no mark. Solid things drawn late need a twin, else they count as see-through.
+- A class of the game's own gets the number 64 + hash % 65472. When two names meet on one number no more shots come, and `Frame.label_error` (and the log) names both: rename one. With 17 classes of your own the chance is 0.2 %.
+- `flow` leads to the same spot in the last labelled frame. Its third number is 1 if the spot was visible there. Never seen are water, cloth, debris of `vfx`, meshes of `mat`, `globe`, and in `city` the cars, people and whatever stands closer than 60 m: where a spot of them was is not known.
+- While labels are asked for, render scale is 1 and motion blur, depth of field, lens faults and grain are off.
+- `Frame.motion = true` gives motion alone at the size of the scene, see `Frame.was_map` and `Frame.before`.
+- A pipeline of your own joins in with `gfx.twin(mut c, pipeline) { … }` right after `c.pipeline(pipeline)`; `terrain/stones.blood` is a short example. Without it its surface is "nobody said".
+
 ## Limits
 
 - A cell holds 128 lights. With more, all shadowed lamps and an even choice of the others are kept and brightened; neighbours keep the same ones, so no tiles show, but single lamps lose exactness.

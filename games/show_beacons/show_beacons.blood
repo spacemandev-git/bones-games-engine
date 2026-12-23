@@ -401,13 +401,13 @@ fn Shell.play(mut s: Shell, mut g: Game) needs { rhi.Plat, std.tasks.Tasks } {
         let now = g.view_now()
         g.moved = View { at: now.at.sub(was.at), yaw: now.yaw - was.yaw, pitch: now.pitch - was.pitch, far: now.far - was.far, away: now.away - was.away }
     }
-    s.report(g.keeper.walker.at, g.keeper.walker.yaw, g.towers)
+    s.agent.player(g.keeper.walker.at, g.keeper.walker.yaw)
+    s.report(g.towers)
     s.agent.heading(g.yaw)
     if s.agent.wants_way() is .Some(q) { s.agent.way(q.0, g.way(q.1)) }
 }
-/// Tells the tools what there is to do; from the first frame on, before the world stands.
-fn Shell.report(mut s: Shell, at: math.Vec3, yaw: f32, towers: [Tower]) {
-    s.agent.player(at, yaw)
+/// Tells the tools what there is to do; from the first frame on, before the world stands and anybody stands in it.
+fn Shell.report(mut s: Shell, towers: [Tower]) {
     for (name, key) in [("left", app.KEY_A), ("right", app.KEY_D), ("forward", app.KEY_W), ("back", app.KEY_S), ("run", app.KEY_LSHIFT)] { s.agent.control(name, key) }
     for n in 0..TOWERS.len() {
         let (at, lit) = if n < towers.len() { (towers[n].at, towers[n].since >= 2.0) } else { (v3(TOWERS[n].0, 0.0, TOWERS[n].1), false) }
@@ -482,6 +482,7 @@ fn Shell.draw(mut s: Shell, mut g: Game, mut c: rhi.Cmd) needs { rhi.Host, rhi.P
         g.keeper.drape.between(t, fresh)
         g.fx.look_back(g.ticks.back())
     }
+    s.agent.label(mut s.frame)
     s.frame.begin(w, h, s.app.time, cam, env, lights)
     g.view.update(mut g.map, s.frame)
     g.sea.upload(cam, w, h)
@@ -539,34 +540,57 @@ pub fn frame(mut s: Shell) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
                 let c = rhi.Cmd.new()
                 s.draw(mut g, mut c)
                 s.ui.finish()
-                s.paint.draw(mut s.ui.canvas, mut c, .None)
+                if !s.agent.bare() { s.paint.draw(mut s.ui.canvas, mut c, .None) }
                 s.agent.count(c)
                 let _ = c.submit()
+                s.agent.labelled(mut s.frame)
                 s.film.end(mut s.app)
             } else { s.ui.finish() }
             s.stage = .Play(move g)
         }
         other => {
             s.stage = move other
+            s.agent.loading(mut s.app)
             let c = rhi.Cmd.new()
             s.ui.finish()
             loading(mut s.ui.canvas, s.app.w.to_f32(), s.app.h.to_f32(), s.step.to_f32() / STEPS.to_f32())
             s.paint.draw(mut s.ui.canvas, mut c, .Some(ui.rgb(0x0c1424)))
             let _ = c.submit()
-            s.report(v3(START.0, 0.0, START.1), 0.35, [])
+            s.report([])
             s.build()
         }
     }
     s.app.end()
 }
 
+/// After going back to a copy: what lies on the graphics card stays what it is now.
+fn Shell.stay(mut s: Shell, move now: Shell) {
+    s.frame = now.frame
+    s.paint = now.paint
+    s.frame.renew()
+    s.stage = match std.mem.replace(mut s.stage, Stage.Gone) {
+        .Play(g) => {
+            if now.stage is .Play(there) {
+                g.fx.keep(there.fx)
+                g.batch = there.batch
+                g.sky = there.sky
+                g.sea = there.sea
+                g.view = there.view
+                g.turf = there.turf
+                g.sky.renew()
+            }
+            .Play(move g)
+        }
+        other => other
+    }
+}
 pub fn main() -> u8 {
     provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
         let s = init()
         let saves: Vec<Shell> = []
         while !s.app.quit {
             frame(mut s)
-            agent.rewind(s.agent.wish(), mut s, mut saves)
+            if agent.rewind(s.agent.wish(), mut s, mut saves) is .Some(now) { s.stay(now) }
         }
         let all = "gpu ms:"
         for i in 1..rhi.TIMER_FRAME { if i != 4 && rhi.timing(i) > 0.0 { all = "$all s$i ${rhi.timing(i)}" } }
