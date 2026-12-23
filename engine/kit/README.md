@@ -9,7 +9,7 @@ k.bind("jump", "Jump", app.KEY_SPACE, kit.PAD_A)        // move_x, move_y and lo
 k.ready()                                                // once everything is bound: loads the player's own keys and settings
 k.sound("coin", "coin")    k.effect("hit", "small burst of golden sparks")          // presets or words
 let l = kit.Level.open(k, "village")                     // assets/village.scene
-let h = kit.Hero.new(mut k, mut l.world, anim.HumanDesc {}, pos, yaw)               // or kit.Ride.new for a car
+let h = kit.Hero.cast(mut k, mut l.world, "ranger", cast.Options {}, pos, yaw)      // a character of engine/cast; or kit.Ride.new for a car
 
 if !g.k.begin() { return }                               // each frame
 if g.level.follow(mut g.k) { g.restart() }               // reads files that changed; true when the level stands
@@ -19,7 +19,7 @@ if !g.k.drawing() { return }                             // a tool only wants th
 g.level.draw(mut g.k)    g.hero.draw(mut g.k)    g.k.batch.push(…)    g.k.show()
 ```
 **Rules of a game**: `level.take(feet, 0.7)` collects pickups, `left()`, `at_goal`, `entered` (triggers), `talker`, `way` (walkable route), `spawn_of`, `find`, `tagged` (where all with a tag are now, scripts included), `route`, `reset`.
-`tagged` finds hazards and platforms, `slide` moves a gate. `Chaser` is a creature that follows somebody. `Hero.learn`, `act` and `grip` give a hero gestures and a thing to hold; `k.hearts` and `caption` a simple display.
+`tagged` finds hazards and platforms, `slide` moves a gate. `Chaser` is a creature that follows somebody. `Hero.learn`, `learn_whole`, `act` and `grip` give a hero gestures, moves of the whole body and a thing to hold; `k.actor(name, looks)` makes a character that you move yourself (`settle` after its pose, `show` to draw), `Actor.reach` and `hold` lead its hands; `k.hearts` and `caption` a simple display.
 **Menus**: title, pause, settings and rebinding exist; `k.over(title, stars, rows)` ends a round. `k.hear`, `hear_at`, `burst`, `light`, `intensity` (of the music).
 **Own passes**: instead of `show`, call `open_scene`, `cast_shadows`, `solids`, `clear_things`, `close_scene` with yours between them.
 **Films**: `kit.Film.open(k, "intro")`, `follow`, then `show` instead of `Hero.film`.
@@ -27,6 +27,7 @@ g.level.draw(mut g.k)    g.hero.draw(mut g.k)    g.k.batch.push(…)    g.k.show
 ## Blocks added to scene files
 `model` (recipe or GLB), `material`, `building`, `effect`, `sound`, `vehicle`, `npc`, `pickup`, `script` (bob, sway, spin, flicker, lift, slide), beside the standard `mesh`, `light`,
 `terrain`, `water`, `path`, `body`, `spawn`, `trigger`, `goal`, `sun`, `sky`. `tools/bones scene blocks` prints every field.
+`npc who=witch color=#2c4a63 does=wander say="Good morning!"` is a character of `cast` who lives there; without `who` the seed chooses one.
 A GLB with levels of detail (`tools/bones model export X --lods 1,0.3,0.08`) changes level with distance, where the difference is about a pixel.
 An edit, in the file or through `Level.edit`, rebuilds only the entities it changed; a problem leaves the last good world standing and is printed.
 
