@@ -37,10 +37,11 @@ pub struct Worst {
     pub flat_by: str = ""
 }
 /// A point of a surface: the corners of its triangle and their shares, and the place of its own surface among those `under`, if it is there.
-@derive(Copy) struct Dot { mesh: u32, t: [u32; 3], w: math.Vec3, own: u32 }
+@derive(Copy) struct Dot { mesh: u32, t: [u32; 3], w: math.Vec3, own: u32, limb: u32 }
 /// The outer skin of a surface as corners of its mesh: the lining of a sheet is left out, for inside a trouser leg it would cancel the outer face.
 /// The corners from `seen` on belong to faces that are not drawn.
-struct Husk { name: str, mesh: u64, idx: Vec<u32>, seen: u64 }
+/// `of` is its place among the surfaces `under` a rule; a surface with sleeves gives three of them, `limb` 0 the trunk, 1 and 2 the arms.
+struct Husk { name: str, mesh: u64, idx: Vec<u32>, seen: u64, of: u32 = 0, limb: u32 = 0 }
 struct Check { under: Vec<Surface> = [], solid: Vec<Husk> = [], points: Vec<Dot> = [], tucked: Vec<Vec<u32>> = [], worst: Worst }
 /// Watches a model for parts that come through each other.
 pub struct Probe { checks: Vec<Check> = [], used: Vec<Vec<u32>> = [] }
@@ -57,17 +58,17 @@ fn turn_of(a: math.Mat4) -> Turn {
     let q = anim.quat_of(axis(a.x_axis).normalize_or_zero(), axis(a.y_axis).normalize_or_zero(), axis(a.z_axis).normalize_or_zero())
     Turn { q, d: math.Quat { x: a.w_axis.x, y: a.w_axis.y, z: a.w_axis.z, w: 0.0 }.mul(q) }
 }
-/// The place of corner `i` as the shader of `gfx.Batch` puts it: by `turns` for a firm mesh, by mixed matrices when there are none.
+/// The place of corner `i` as the shader of `gfx.Batch` puts it: by `turns` for a firm mesh, by mixed matrices when there are none, and
+/// between the two where the mesh is `loose`.
 fn skin_at(m: geo.Mesh, i: u64, skin: [math.Mat4], turns: [Turn]) -> math.Vec3 {
     let p = m.at(i)
-    if turns.is_empty() {
-        let q = math.Vec3.ZERO
-        for k in 0..4u64 {
-            let w = m.weights[i * 4 + k]
-            if w > 0.0 { q = q.add(skin[m.joints[i * 4 + k].to_u64()].transform_point3(p).scale(w)) }
-        }
-        return q
-    }
+    let loose: f32 = if turns.is_empty() { 1.0 } else if i < m.loose.len() { (m.loose[i].clamp(0.0, 0.875) * 8.0).round() / 8.0 } else { 0.0 }
+    let o = math.Vec3.ZERO
+    if loose > 0.0 { for k in 0..4u64 {
+        let w = m.weights[i * 4 + k]
+        if w > 0.0 { o = o.add(skin[m.joints[i * 4 + k].to_u64()].transform_point3(p).scale(w)) }
+    } }
+    if loose == 1.0 { return o }
     let (real, dual, first) = (math.Vec4.ZERO, math.Vec4.ZERO, math.Quat.IDENTITY)
     for k in 0..4u64 {
         let w = m.weights[i * 4 + k]
@@ -81,7 +82,7 @@ fn skin_at(m: geo.Mesh, i: u64, skin: [math.Mat4], turns: [Turn]) -> math.Vec3 {
     let l = 1.0 / real.length()
     let q = math.Quat { x: real.x * l, y: real.y * l, z: real.z * l, w: real.w * l }
     let t = math.Quat { x: dual.x * l, y: dual.y * l, z: dual.z * l, w: dual.w * l }.mul(q.conjugate())
-    anim.rot(q, p).add(v3(t.x, t.y, t.z).scale(2.0))
+    anim.rot(q, p).add(v3(t.x, t.y, t.z).scale(2.0)).lerp(o, loose)
 }
 /// Places of all corners of a mesh as `gfx.Batch` draws them under the palette `skin`, for whoever reckons with a posed body.
 pub fn corners(m: geo.Mesh, skin: [math.Mat4]) -> Vec<math.Vec3> {
@@ -235,7 +236,7 @@ fn facing(d: Dot, at: [Vec<math.Vec3>]) -> math.Vec3 {
 /// Points looked at lie at most this far apart, as a share of the height of the model.
 const STEP: f32 = 0.016
 /// Points all over a triangle: big planes are looked at in many places, small ones once in the middle.
-fn sow(mut out: Vec<Dot>, own: u32, mesh: u64, t: [u32; 3], a: math.Vec3, b: math.Vec3, c: math.Vec3, step: f32) {
+fn sow(mut out: Vec<Dot>, own: u32, limb: u32, mesh: u64, t: [u32; 3], a: math.Vec3, b: math.Vec3, c: math.Vec3, step: f32) {
     let long = std.f32.max(a.distance(b), std.f32.max(b.distance(c), c.distance(a)))
     let n = std.num.max((long / step * 0.7).ceil().to_u32(), 1)
     let f = 1.0 / n.to_f32()
@@ -243,7 +244,7 @@ fn sow(mut out: Vec<Dot>, own: u32, mesh: u64, t: [u32; 3], a: math.Vec3, b: mat
         if up == 1 && i + j + 2 > n { continue }
         let k = if up == 0 { 1.0f32 / 3.0 } else { 2.0f32 / 3.0 }
         let (x, y) = ((i.to_f32() + k) * f, (j.to_f32() + k) * f)
-        out.push(Dot { mesh: mesh.to_u32(), t, w: v3(1.0 - x - y, x, y), own })
+        out.push(Dot { mesh: mesh.to_u32(), t, w: v3(1.0 - x - y, x, y), own, limb })
     } } }
 }
 /// Whether the heaviest joint of a corner has a name that starts with one of `words`.
@@ -255,6 +256,26 @@ fn hangs_on(m: geo.Mesh, i: u32, names: [str], words: str) -> bool {
     } }
     for q in words.split(" ") { if names[j].starts_with(q) { return true } }
     false
+}
+/// Which arm a face hangs on: 1 left, 2 right, 0 neither.
+fn husk_limb(m: geo.Mesh, t: [u32; 3], names: [str]) -> u32 {
+    for side in 0..2u32 {
+        let words = ["arm_l arm_twist_l fore_l fore_twist_l hand_l", "arm_r arm_twist_r fore_r fore_twist_r hand_r"][side.to_u64()]
+        if hangs_on(m, t[0], names, words) && hangs_on(m, t[1], names, words) && hangs_on(m, t[2], names, words) { return side + 1 }
+    }
+    0
+}
+/// A trunk and the sleeves that grow out of it as solids of their own: a ray that leaves through both open cuffs must not count for the
+/// trunk, and a hand may not go through the trunk of its own shirt.
+fn Husk.limbs(h: Husk, m: geo.Mesh, names: [str], of: u32) -> Vec<Husk> {
+    let out: Vec<Husk> = [Husk { name: h.name.clone(), mesh: h.mesh, idx: [], seen: 0, of, limb: i } for i in 0..3u32]
+    for t in 0..h.idx.len() / 3 {
+        let tri = [h.idx[t * 3], h.idx[t * 3 + 1], h.idx[t * 3 + 2]]
+        let l = husk_limb(m, tri, names).to_u64()
+        for i in tri { out[l].idx.push(i) }
+        if t * 3 < h.seen { out[l].seen = out[l].idx.len() }
+    }
+    [q.clone() for q in out if !q.idx.is_empty()]
 }
 /// Watches the surfaces of `m` by `rules`; `joints` are the names of its rig (`anim.Rig.names`). A sheet of cloth counts only with the face that is seen from outside. What is tucked
 /// in on purpose is so at rest too, so points that are inside something in the bind pose are forgiven for that part.
@@ -271,8 +292,8 @@ pub fn Probe.new(m: geo.Model, joints: [str], surfaces: [Surface], rules: [Rule]
     for r in rules {
         let k = Check { worst: Worst { over: if r.name.is_empty() { r.over.clone() } else { r.name.clone() } } }
         for i in 0..surfaces.len() { if one_of(surfaces[i].name, r.under) {
+            for h in solids[i].limbs(m.meshes[surfaces[i].mesh], joints, k.under.len().to_u32()) { k.solid.push(h.clone()) }
             k.under.push(surfaces[i].clone())
-            k.solid.push(solids[i].clone())
         } }
         if k.under.is_empty() { continue }
         for s in surfaces {
@@ -290,7 +311,7 @@ pub fn Probe.new(m: geo.Model, joints: [str], surfaces: [Surface], rules: [Rule]
                 let n = b.sub(a).cross(c.sub(a)).normalize_or_zero()
                 let mid = a.add(b).add(c).scale(1.0 / 3.0)
                 if within_sheet(m, s, at, mid, n, tall) && sees(m, s, k.under, at, mid, n, tall) { continue }
-                sow(mut k.points, own, s.mesh, tri, a, b, c, STEP * tall)
+                sow(mut k.points, own, husk_limb(mesh, tri, joints), s.mesh, tri, a, b, c, STEP * tall)
             }
         }
         if k.points.is_empty() { continue }
@@ -426,7 +447,8 @@ pub fn Probe.look(mut p: Probe, m: geo.Model, skin: [math.Mat4], during: str) {
         for i in 0..points.len() {
             let any = false
             for s in now[i] {
-                if k.tucked[i].contains(s) || k.points[i].own == s { continue }
+                let solid = k.solid[s.to_u64()]
+                if k.tucked[i].contains(s) || k.points[i].own == solid.of && k.points[i].limb == solid.limb { continue }
                 let q = points[i]
                 let (near, seen) = depth_in(k.solid[s.to_u64()], at, q)
                 if !seen { continue }

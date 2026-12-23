@@ -1,0 +1,108 @@
+/// The body of somebody who talks: small nods on the words that matter, weight that shifts, a hand that speaks along.
+namespace anim
+
+/// Made from the lip movement of a line, so that head and mouth agree. `tick` after the walker's tick;
+/// `nod` after it has been turned to who it looks at, or the look would take the nods away.
+pub struct Talk {
+    /// Seconds from the beginning of the line, and how strong, about 1.
+    pub nods: Vec<math.Vec2> = []
+    /// When each sentence begins.
+    starts: Vec<f32> = []
+    seed: u32 = 0
+    /// 0 silent .. 1 talking, eased.
+    pub weight: f32 = 0.0
+    gain: f32 = 0.0
+    dip: f32 = 0.0
+    shift: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    shifting: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+}
+/// A new line. How the body stands and moves goes on from the last one.
+pub fn Talk.say(mut k: Talk, s: Speech, seed: u32) {
+    k.nods.clear()
+    k.starts.clear()
+    k.seed = seed
+    let n = s.keys.len()
+    let i: u64 = 0
+    while i < n {
+        while i < n && s.keys[i].face.w[JAW] < 0.1 { i += 1 }
+        if i >= n { break }
+        // A sentence ends where the mouth rests longer than at a comma.
+        let from = i
+        let rest: f32 = s.keys[i].t
+        while i < n && s.keys[i].t - rest < 0.48 {
+            if s.keys[i].face.w[JAW] >= 0.1 { rest = s.keys[i].t }
+            i += 1
+        }
+        let (begin, long) = (s.keys[from].t, rest - s.keys[from].t)
+        k.starts.push(begin)
+        k.nod_in(s, begin, begin + std.f32.min(long * 0.45, 1.2), 1.0)
+        if long > 1.5 { k.nod_in(s, begin + long * 0.62, rest, 0.75) }
+    }
+}
+/// A nod on the widest vowel between two times.
+fn Talk.nod_in(mut k: Talk, s: Speech, from: f32, to: f32, size: f32) {
+    let (best, at): (f32, f32) = (0.0, from)
+    for q in s.keys { if q.t >= from && q.t <= to && q.face.w[JAW] > best + 0.01 {
+        best = q.face.w[JAW]
+        at = q.t
+    } }
+    k.nods.push(math.Vec2.new(at, size * (0.8 + 0.4 * chance(k.seed, k.nods.len().to_u32()))))
+}
+/// How far down the head is at `t`, 0..1: up a little before the word, down on it, slowly back.
+fn Talk.down(k: Talk, t: f32) -> f32 {
+    let d: f32 = 0.0
+    for q in k.nods {
+        let x = t - q.x
+        if x > -0.24 && x < 0.5 { d += q.y * (smooth(-0.10, 0.06, x) * smooth(0.5, 0.10, x) - 0.35 * smooth(-0.24, -0.10, x) * smooth(0.02, -0.10, x)) }
+    }
+    d
+}
+/// `t` is the age of the line, `on` whether this person says it. Hands that hold something stay with it: `free` left and right, 0..1.
+pub fn Talk.tick(mut k: Talk, r: Rig, mut pose: [Xf], mut world: [Xf], t: f32, on: bool, free: [f32; 2], dt: f32) {
+    let last = if k.nods.len() > 0 { k.nods[k.nods.len() - 1].x + 0.7 } else { 0.0 }
+    glide(mut k.weight, mut k.gain, if on && t < last { 1.0 } else { 0.0 }, 5.0, dt)
+    let w = sat(k.weight)
+    k.dip = 0.0
+    if w < 0.002 || !r.is_humanoid() || r.of(CHEST) < 0 { return }
+    let f = r.hip_height / 0.93
+    let n: u32 = 0
+    for q in k.starts { if t >= q - 0.2 { n += 1 } }
+    // From one leg to the other with each sentence, and another hand.
+    let side: f32 = if (n + k.seed) % 2 == 0 { 1.0 } else { -1.0 }
+    let v = v3(side * (0.02 + 0.014 * chance(k.seed + 3, n)), side * deg(3.0 + 3.0 * chance(k.seed + 4, n)), 0.5 + 0.5 * side)
+    glide(mut k.shift.x, mut k.shifting.x, v.x, 4.0, dt)
+    glide(mut k.shift.y, mut k.shifting.y, v.y, 4.0, dt)
+    glide(mut k.shift.z, mut k.shifting.z, v.z, 5.0, dt)
+    let d = k.down(t) * w
+    sway(r, mut pose, mut world, v3(k.shift.x, -0.006 - 0.004 * d, 0.0).scale(f * w), rz(k.shift.x * 90.0 * w), 1.0, 0.0, true)
+    let chest = r.of(CHEST).to_u64()
+    turn_to(r, mut pose, mut world, chest, math.Quat.from_rotation_y(k.shift.y * w).mul(math.Quat.from_rotation_x(-deg(2.0 * w + 2.0 * d))).mul(rz(-k.shift.x * 130.0 * w)).mul(world[chest].q))
+    k.dip = d
+    for s in 0..2u64 {
+        // One hand is up at a time; the other waits a little lower.
+        let mine = if s == 1 { k.shift.z } else { 1.0 - k.shift.z }
+        let u = w * free[s] * smooth(0.15, 0.85, mine)
+        if u <= 0.0 { continue }
+        let out: f32 = if s == 0 { -1.0 } else { 1.0 }
+        let lift = 0.05 * k.down(t + 0.05) - 0.012 * (t * 2.3 + s.to_f32()).sin()
+        let goal = v3(out * (0.23 + 0.03 * k.down(t - 0.08)), 1.07 - lift, -0.31 - 0.02 * lift).scale(f)
+        let o = s.to_u32() * RIGHT
+        let hand = r.of(HAND + o).to_u64()
+        // The palm half up and towards the other, a little further open on the word.
+        let palm = v3(-out * 0.62, 0.62 + 0.25 * k.down(t - 0.05), -0.25).normalize_or_zero()
+        let along = v3(-out * 0.18, 0.12 - 0.25 * k.down(t - 0.05), -1.0)
+        let y = along.sub(palm.scale(along.dot(palm))).normalize_or_zero().neg()
+        let px = palm.scale(-out)
+        shape_hand(r, mut pose, s, Hand {}.towards(Hand { close: 0.12, spread: 0.45, thumb: 0.35 }, u))
+        hand_to(r, mut pose, mut world, s.to_u32(), goal, .Some(quat_of(px, y, px.cross(y)).mul(r.stand[hand])), u)
+    }
+}
+/// The head's part.
+pub fn Talk.nod(k: Talk, r: Rig, mut pose: [Xf], mut world: [Xf]) {
+    let w = sat(k.weight)
+    if w < 0.002 || !r.is_humanoid() { return }
+    let head = r.of(HEAD).to_u64()
+    let was = world[head].q
+    let x = rot(was.mul(r.stand[head].conjugate()), math.Vec3.X)
+    turn_to(r, mut pose, mut world, head, math.Quat.from_axis_angle(x, -deg(6.5 * k.dip)).mul(rz(-k.shift.x * 110.0 * w)).mul(was))
+}
