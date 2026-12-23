@@ -138,6 +138,24 @@ dark creases), a list of knobs, moves as text, and a function that turns knobs i
 Native, one thread of an arm64 desktop, walking on uneven ground; making one takes 10 to 20 ms. They meet neither walls nor each other, and their legs do not
 avoid their own claws and wings.
 
+**Gear and heroes.** With `look facet` a recipe also takes belts with buckles, `pouch`, `strap`, `harness`, `jerkin`, `shoulders`, `panels`, `bracers`,
+`gauntlets`, `cloak`, `hood`, `scarf`, `tabard`, `apron`, `braid`, `scar`, and things to hold: `sword`, `axe`, `hammer`, `bow` with `quiver`, `staff`, `shield`,
+`lantern`. The top of `armoury.blood` lists their settings. `fighter`, `archer`, `mender`, `veteran` and `smith` wear them; copy one and change it. They
+have 7,000 to 12,500 triangles near, 1,900 to 3,000 a dozen steps away and up to 900 far off.
+
+```blood
+let hero = cast.Fighter.new(cast.Actor.new(mut batch, cast.make("fighter", cast.Options {})?))?
+hero.play("draw")?                                  // hero.moves() names all
+hero.tick(act, dt) { x, z => ground(x, z) }         // instead of actor.tick
+for e in hero.said { if e == "hit" { … } }          // take, stow, hit, leap, block, fetch, nock, loose, gather, cast
+hero.actor.draw(mut batch, eye)
+```
+
+A weapon has a joint of its own, a place where it is stowed and a way it lies in the hand (`Cast.weapons`). Each move is a recipe of `anim.describe` for the
+body and a path for the weapon through space; the arms follow the weapon, so both hands stay on it. `hero.learn(name, body, path)` adds or replaces a
+move, and the top of `fight.blood` explains paths. `hero.tip()` is the point of the blade or the crystal of a staff, `hero.light()` how strongly it shines,
+`hero.arrow()` an arrow in the air, which `hero.stuck()` stops. Fingers do not avoid what they do not hold, and blades do not feel walls or each other.
+
 **Cloth.** Cloaks and the skirts of tunics, robes, vests and coats are grids of joints (`cloak_{column}_{row}`,
 `skirt_{column}_{row}`) that hang, trail in the wind of walking, and then open until they are clear of legs, trunk, arms, sword
 and pack. `drape_tests.blood` skins cloth and body through every way of walking and every move, and measures the deepest crossing:
