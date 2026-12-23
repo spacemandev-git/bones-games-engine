@@ -22,6 +22,7 @@ g.level.draw(mut g.k)    g.hero.draw(mut g.k)    g.k.batch.push(…)    g.k.show
 `tagged` finds hazards and platforms, `slide` moves a gate. `Chaser` is a creature that follows somebody. `Hero.learn`, `learn_whole`, `act` and `grip` give a hero gestures, moves of the whole body and a thing to hold; `k.actor(name, looks)` makes a character that you move yourself (`settle` after its pose, `show` to draw), `Actor.reach` and `hold` lead its hands; `k.hearts` and `caption` a simple display.
 **Menus**: title, pause, settings and rebinding exist; `k.over(title, stars, rows)` ends a round. `k.hear`, `hear_at`, `burst`, `light`, `intensity` (of the music).
 **Own passes**: instead of `show`, call `open_scene`, `cast_shadows`, `solids`, `clear_things`, `close_scene` with yours between them.
+**Picture**: the quality levels of the settings draw at 0.6, 0.8 and 1 of the screen's size, and `gfx.Post.taa` fills up what is missing and keeps edges still in motion. `KitDesc.taa: false` leaves it out.
 **Films**: `kit.Film.open(k, "intro")`, `follow`, then `show` instead of `Hero.film`.
 
 ## Blocks added to scene files
