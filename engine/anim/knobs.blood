@@ -1,0 +1,99 @@
+/// Moves for bodies that are not human, as text. A body names its knobs (`low`, `jaw`, `tail`); a move turns them over time:
+///
+///     "0 low 0; 0.3 low 1 jaw 20; 0.42! low -0.4 jaw 0; 0.7 mark thud; 1.2 rest"
+///
+/// Each part begins with its time in seconds, then knob and value in turns; parts for different knobs may come in any order. A knob goes smoothly from one of its own times to the
+/// next, whatever the others do, and starts from 0. With `!` after the time it arrives at full speed: blows, snaps, landings.
+/// `rest` brings all knobs of the move back to 0, `hold` keeps all where they are, `mark NAME` tells the game that something
+/// happens, and `loop TIME` at the end goes back to that time until the move is stopped.
+namespace anim
+
+@derive(Copy) struct Turnkey { t: f32, v: f32, hard: bool }
+/// A move, read once and played by many.
+pub struct Knobwork {
+    pub name: str
+    /// Seconds.
+    pub long: f32 = 0.0
+    /// Goes back to here at the end, or below 0 when it ends.
+    pub back: f32 = -1.0
+    pub marks: Vec<Event> = []
+    tracks: Vec<Vec<Turnkey>> = []
+}
+pub fn Knobwork.parse(name: str, knobs: [str], text: str) -> Knobwork fails { Bad } {
+    let k = Knobwork { name: name.clone() }
+    for _n in knobs { k.tracks.push([]) }
+    for raw in text.split(";") {
+        let words = [w.clone() for w in raw.trim().split(" ") if !w.is_empty()]
+        if words.is_empty() { continue }
+        if words[0] == "loop" {
+            k.back = if words.len() > 1 { knob_number(words[1], raw)? } else { 0.0 }
+            continue
+        }
+        let hard = words[0].ends_with("!")
+        let t = knob_number(if hard { words[0][0..words[0].len() - 1] } else { words[0] }, raw)?
+        k.long = std.f32.max(k.long, t)
+        let i: u64 = 1
+        while i < words.len() {
+            let w = words[i]
+            if w == "rest" || w == "hold" {
+                for j in 0..knobs.len() { if k.tracks[j].len() > 0 {
+                    let v = if w == "rest" { 0.0 } else { k.tracks[j][k.tracks[j].len() - 1].v }
+                    k.tracks[j].push(Turnkey { t, v, hard })
+                } }
+                i += 1
+                continue
+            }
+            if i + 1 >= words.len() { fail Bad { why: "\"${brief(w)}\" in \"${brief(raw)}\" needs something after it" } }
+            if w == "mark" {
+                k.marks.push(Event { t, name: words[i + 1].clone() })
+                i += 2
+                continue
+            }
+            let at: i32 = -1
+            for j in 0..knobs.len() { if knobs[j] == w { at = j.to_i32() } }
+            if at < 0 { fail Bad { why: "no knob called \"${brief(w)}\" in the move ${name}; there are ${std.text.join([k.clone() for k in knobs], ", ")}" } }
+            let j = at.to_u64()
+            if k.tracks[j].len() > 0 && k.tracks[j][k.tracks[j].len() - 1].t > t { fail Bad { why: "\"${brief(raw)}\" in the move ${name}: ${w} has a later time before this one; the times of a knob must rise" } }
+            k.tracks[j].push(Turnkey { t, v: knob_number(words[i + 1], raw)?, hard })
+            i += 2
+        }
+    }
+    if k.long <= 0.0 { fail Bad { why: "the move ${name} needs at least one time above 0" } }
+    k
+}
+fn knob_number(w: str, raw: str) -> f32 fails { Bad } {
+    (std.num.parse_f64(w) catch { std.Malformed { .. } => { fail Bad { why: "\"${brief(w)}\" in \"${brief(raw)}\" should be a number" } } }).to_f32()
+}
+/// Where in the move `t` seconds of playing are.
+pub fn Knobwork.time(k: Knobwork, t: f32) -> f32 {
+    if k.back < 0.0 || t < k.long { return std.f32.min(t, k.long) }
+    let round = std.f32.max(k.long - k.back, 0.001)
+    k.back + (t - k.back) - ((t - k.back) / round).floor() * round
+}
+/// The value of knob `j` at `t` seconds of playing.
+pub fn Knobwork.value(k: Knobwork, j: u64, t0: f32) -> f32 {
+    let t = k.time(t0)
+    let r = k.tracks[j]
+    if r.len() == 0 { return 0.0 }
+    let a = Turnkey { t: 0.0, v: 0.0, hard: false }
+    for q in r {
+        if t < q.t {
+            let u = sat((t - a.t) / std.f32.max(q.t - a.t, 0.0001))
+            return lerp(a.v, q.v, if q.hard { u * u * (0.35 + 0.65 * u) } else { u * u * (3.0 - 2.0 * u) })
+        }
+        a = q
+    }
+    a.v
+}
+/// Adds `share` of every knob's value at `t` seconds of playing to `out`.
+pub fn Knobwork.turn(k: Knobwork, t: f32, share: f32, mut out: [f32]) { for j in 0..k.tracks.len() { if k.tracks[j].len() > 0 { out[j] = out[j] + k.value(j, t) * share } } }
+/// The names of the marks passed between two moments of playing.
+pub fn Knobwork.passed(k: Knobwork, t0: f32, t1: f32) -> Vec<str> {
+    let (a, b) = (k.time(t0), k.time(t1))
+    [m.name.clone() for m in k.marks if if b >= a { m.t > a && m.t <= b } else { m.t > a || m.t > k.back && m.t <= b }]
+}
+/// The time of a mark, or below 0.
+pub fn Knobwork.when(k: Knobwork, mark: str) -> f32 {
+    for m in k.marks { if m.name == mark { return m.t } }
+    -1.0
+}

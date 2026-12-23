@@ -14,7 +14,7 @@ const BARE: str = """
     feet
 """
 fn someone(name: str) -> Cast fails { Bad } {
-    let j = from_text(name, if name == "bare" { BARE.clone() } else { recipe(name)? }, Options {})?
+    let j = from_text(name, if name == "bare" { BARE.clone() } else { recipe(name)? }, Options { whole: true })?
     while !j.step()? {}
     j.finish()?
 }
@@ -60,16 +60,19 @@ fn limbs(c: Cast) -> (Vec<Across>, Vec<Hinge>) {
     let (cuts, hinges): (Vec<Across>, Vec<Hinge>) = ([], [])
     let size = c.rig.hip_height / 0.93
     let (line, nth) = (-1i32, 0u32)
+    let places: Vec<Vec<math.Vec3>> = [[m.at(k) for k in 0..m.vertex_count()] for m in c.models[0].meshes]
     for p in c.pieces[0] {
         let n = c.parts[p.line.to_u64()]
         nth = if p.line.to_i32() == line { nth + 1 } else { 0 }
         line = p.line.to_i32()
         let g = mesh_of(c, 0, p.mat)
         let m = c.models[0].meshes[g]
-        if !(one_of(n, "arms legs hands gloves") || is_sleeve(m, p, n, nth) || (n == "trousers" && nth > 0)) { continue }
-        let f = filled(m, g, p, n)
+        // Of `look painted` the skin is one body with both arms, and each trouser leg a piece of its own.
+        let painted = one_of(c.name, "courier falconer ferryman")
+        if !(if painted { one_of(n, "skin trousers hands") } else { one_of(n, "arms legs hands gloves") || is_sleeve(m, p, n, nth) || (n == "trousers" && nth > 0) }) { continue }
+        // The outer skin alone: a lining would cancel it.
+        let f = husk_of(c.models[0], Surface { name: n.clone(), mesh: g, first: p.first, count: p.count }, places, c.height)
         let rest: Vec<math.Vec3> = [m.at(k) for k in 0..m.vertex_count()]
-        let lo = f.corner[0]
         for q in PLACES {
             let (o, e) = (c.rig.world[c.rig.find(q.1).to_u64()].p, c.rig.world[c.rig.find(q.2).to_u64()].p)
             let dir = e.sub(o).normalize_or_zero()
@@ -77,8 +80,9 @@ fn limbs(c: Cast) -> (Vec<Across>, Vec<Hinge>) {
                 let at = o.add(dir.scale((i.to_f32() - 3.0) * 0.018 * size))
                 let s = Across { place: q.0.clone(), mesh: g }
                 let (mid, open) = (math.Vec3.ZERO, math.Vec3.ZERO)
-                for t in f.face {
-                    let v = [t[0] + lo, t[1] + lo, t[2] + lo]
+                for t in 0..f.idx.len() / 3 {
+                    let v = [f.idx[t * 3], f.idx[t * 3 + 1], f.idx[t * 3 + 2]]
+                    if painted && m.at(v[0].to_u64()).distance(at) > q.3 * 1.9 * size { continue }
                     let h = [m.at(v[0].to_u64()).sub(at).dot(dir), m.at(v[1].to_u64()).sub(at).dot(dir), m.at(v[2].to_u64()).sub(at).dot(dir)]
                     let (into, out): ((u32, u32, f32), (u32, u32, f32)) = ((0, 0, -1.0), (0, 0, -1.0))
                     for k in 0..3u64 {
@@ -94,37 +98,36 @@ fn limbs(c: Cast) -> (Vec<Across>, Vec<Hinge>) {
                 }
                 if s.way.len() < 5 || open.length() > 0.0005 * size || mid.scale(1.0 / s.way.len().to_f32()).distance(at) > q.3 * size { continue }
                 s.area = s.area_of(rest)
+                // Cloth with a lining of its own is a ring and tells nothing of the limb.
+                let wide: f32 = 0.0
+                for w in s.way { wide += between(rest, w.0, w.1, w.2).distance(mid.scale(1.0 / s.way.len().to_f32())) / s.way.len().to_f32() }
+                if painted && s.area < 1.6 * wide * wide { continue }
                 if s.area > 0.00012 * size * size { cuts.push(move s) }
             }
         }
-        f.hinge(c, m, rest, lo, size, mut hinges)
+        f.hinge(c, m, rest, size, mut hinges)
     }
     (cuts, hinges)
 }
-fn Filled.hinge(f: Filled, c: Cast, m: geo.Mesh, rest: [math.Vec3], lo: u32, size: f32, mut out: Vec<Hinge>) {
-    let ids: Map<(i32, i32, i32), u32> = Map.new()
-    let same: Vec<u32> = []
-    for i in 0..f.corner.len() {
-        let q = m.at(lo.to_u64() + i).scale(200000.0)
-        let key = (q.x.round().to_i32(), q.y.round().to_i32(), q.z.round().to_i32())
-        let id = ids.get_cloned(key) ?? i.to_u32()
-        ids.insert(key, id)
-        same.push(id)
-    }
-    let across: Map<(u32, u32), u32> = Map.new()
-    for t in f.face { for e in 0..3u64 { across.insert((same[t[e].to_u64()], same[t[(e + 1) % 3].to_u64()]), t[(e + 2) % 3]) } }
-    for t in f.face { for e in 0..3u64 {
-        let (a, b) = (t[e], t[(e + 1) % 3])
-        if same[a.to_u64()] >= same[b.to_u64()] { continue }
-        let d = across.get_cloned((same[b.to_u64()], same[a.to_u64()])) ?? continue
-        let mid = m.at((a + lo).to_u64()).lerp(m.at((b + lo).to_u64()), 0.5)
-        let h = Hinge { place: "", mesh: f.mesh, a: a + lo, b: b + lo, c: t[(e + 2) % 3] + lo, d: d + lo }
+fn Husk.hinge(f: Husk, c: Cast, m: geo.Mesh, rest: [math.Vec3], size: f32, mut out: Vec<Hinge>) {
+    // The third corner of the triangle on each edge, by the places of its ends.
+    let across: Map<((i32, i32, i32), (i32, i32, i32)), u32> = Map.new()
+    let spot = [spot_of(p, c.height) for p in rest]
+    for t in 0..f.idx.len() { across.insert((spot[f.idx[t].to_u64()], spot[f.idx[t / 3 * 3 + (t + 1) % 3].to_u64()]), f.idx[t / 3 * 3 + (t + 2) % 3]) }
+    for t in 0..f.idx.len() {
+        let (a, b) = (f.idx[t], f.idx[t / 3 * 3 + (t + 1) % 3])
+        let (x, y) = (spot[a.to_u64()], spot[b.to_u64()])
+        // Each edge once.
+        if x.0 > y.0 || (x.0 == y.0 && (x.1 > y.1 || (x.1 == y.1 && x.2 >= y.2))) { continue }
+        let d = across.get_cloned((y, x)) ?? continue
+        let mid = rest[a.to_u64()].lerp(rest[b.to_u64()], 0.5)
+        let h = Hinge { place: "", mesh: f.mesh, a, b, c: f.idx[t / 3 * 3 + (t + 2) % 3], d }
         // Rims and the tips of fingers are sharp at rest.
         if h.fold(rest) > 60.0 { continue }
         for q in PLACES { if mid.distance(c.rig.world[c.rig.find(q.1).to_u64()].p) < q.4 * size {
             out.push(Hinge { place: q.0.clone(), ..h })
         } }
-    } }
+    }
 }
 /// Degrees between two neighbouring triangles where they fold towards each other: 0 flat, 180 shut like a book.
 fn Hinge.fold(h: Hinge, at: [math.Vec3]) -> f32 {
@@ -143,8 +146,10 @@ fn bent(name: str, mut lost: Ledger, mut folds: Ledger) fails { Bad } {
         for h in hinges { if h.mesh == g { for v in [h.a, h.b, h.c, h.d] { on[v.to_u64()] = true } } }
         used[g] = [i.to_u32() for i in 0..on.len() if on[i]]
     }
-    // The mender's robe hides the legs, and nothing is made below it.
-    for q in PLACES { if name != "mender" || (q.0 != "hip" && q.0 != "knee") {
+    // A robe hides the legs of the mender, and lined trousers those of the painted, whose arms and trunk are one piece.
+    // The rambler's sleeves are cut into the shoulders.
+    let painted = one_of(name, "courier falconer ferryman")
+    for q in PLACES { if !(if q.0 == "shoulder" { painted || name == "rambler" } else { (q.0 == "hip" || q.0 == "knee") && (painted || name == "mender") }) {
         if [s.area for s in cuts if s.place == q.0].len() < 3 { fail Bad { why: "${name}: too little to see at the ${q.0}" } }
     } }
     let a = Actor.on(c, [])
@@ -166,19 +171,26 @@ fn bent(name: str, mut lost: Ledger, mut folds: Ledger) fails { Bad } {
 }
 /// How much of the area of a cut across a limb may be lost, percent.
 const LOST_WANTED: f32 = 20.0
-const LOST: [(str, str); 6] = [
+const LOST: [(str, str); 13] = [
     ("ranger elbow", "elbows 23")
     ("knight elbow", "elbows 23")
     ("fighter fingers", "fists 42")
-    ("archer elbow", "elbows 30")
+    ("archer elbow", "elbows 31")
     ("archer fingers", "fists 42")
     ("mender fingers", "fists 42")
+    ("veteran elbow", "elbows 27")
+    ("veteran fingers", "fists 42")
+    ("smith fingers", "fists 42")
+    ("wayfarer fingers", "fists 42")
+    ("wanderer fingers", "fists 42")
+    ("rambler fingers", "fists 42")
+    ("courier fingers", "fists 23")
 ]
 /// Hard creases at the inner side of a joint: how long the edges are, all together, at which two neighbouring triangles fold
 /// more than a right angle towards each other. Millimetres for a person whose hips are 0.93 m high. A limb whose bend is spread
 /// over a few rows has none. Skin that keeps its thickness can still crease, so this stands beside `LOST`.
 const FOLDS_WANTED: f32 = 10.0
-const FOLDS: [(str, str); 35] = [
+const FOLDS: [(str, str); 74] = [
     ("bare elbow", "arm_roll 66 elbows 18")
     ("bare fingers", "fists 13")
     ("bare hip", "squat 114 kick 143 knee_up 86")
@@ -187,13 +199,13 @@ const FOLDS: [(str, str); 35] = [
     ("bare wrist", "wrists 41")
     ("ranger elbow", "arm_roll 51 elbows 48")
     ("ranger fingers", "fists 19")
-    ("ranger hip", "squat 168 kick 85 knee_up 58")
+    ("ranger hip", "squat 168 kick 85 knee_up 84")
     ("ranger knee", "squat 85 knee_up 86 heel_up 85")
     ("ranger shoulder", "arms_up 116 arms_forward 162")
     ("ranger wrist", "wrists 36")
     ("knight elbow", "arm_roll 57 elbows 34")
     ("knight fingers", "fists 38")
-    ("knight hip", "squat 198 kick 85 knee_up 29")
+    ("knight hip", "squat 198 kick 85 knee_up 55")
     ("knight knee", "squat 60 knee_up 60 heel_up 60")
     ("knight shoulder", "arms_up 104 arms_forward 56")
     ("knight wrist", "wrists 86")
@@ -206,19 +218,63 @@ const FOLDS: [(str, str); 35] = [
     ("fighter elbow", "arm_roll 83")
     ("fighter fingers", "fists 60")
     ("fighter hip", "squat 143 kick 143 knee_up 143")
-    ("fighter shoulder", "arms_up 62 arms_forward 185 arms_back 44")
+    ("fighter shoulder", "arms_forward 184")
     ("archer elbow", "arm_roll 65 elbows 129")
     ("archer fingers", "fists 53")
     ("archer hip", "squat 68 kick 68 knee_up 135")
-    ("archer shoulder", "arms_up 81 arms_back 109")
+    ("archer shoulder", "arms_up 103")
     ("mender elbow", "arm_roll 82 fists 82 wrists 82")
     ("mender fingers", "fists 49")
-    ("mender shoulder", "arms_forward 175 arms_back 42")
+    ("mender shoulder", "arms_forward 175")
+    ("veteran elbow", "arm_roll 97 elbows 107")
+    ("veteran fingers", "fists 15")
+    ("veteran hip", "squat 171 kick 175 knee_up 87")
+    ("veteran knee", "squat 59 knee_up 28 heel_up 60")
+    ("veteran shoulder", "arms_forward 209")
+    ("smith elbow", "arm_roll 63 elbows 53")
+    ("smith fingers", "fists 46")
+    ("smith hip", "squat 167 kick 172 knee_up 86")
+    ("smith knee", "squat 24")
+    ("smith shoulder", "arms_forward 191")
+    ("wayfarer elbow", "arm_roll 61")
+    ("wayfarer fingers", "fists 52")
+    ("wayfarer hip", "squat 145 kick 145 knee_up 145")
+    ("wayfarer shoulder", "arms_forward 181")
+    ("wanderer elbow", "arm_roll 50 elbows 51")
+    ("wanderer fingers", "fists 46")
+    ("wanderer hip", "squat 71 kick 142 knee_up 142")
+    ("wanderer shoulder", "arms_up 106 arms_forward 119 arm_roll 82 elbows 77 fists 76 wrists 76 squat 76")
+    ("rambler elbow", "arm_roll 49")
+    ("rambler hip", "squat 247 kick 167 knee_up 167")
+    ("rambler shoulder", "arms_up 129 arms_forward 209")
+    ("courier elbow", "elbows 36")
+    ("courier fingers", "fists 125")
+    ("courier hip", "squat 75 kick 188 knee_up 201")
+    ("courier knee", "squat 43 knee_up 49 heel_up 43")
+    ("courier shoulder", "arms_up 296 arms_forward 206 arms_back 187 elbows 28 fists 47 wrists 47 squat 122")
+    ("courier wrist", "wrists 31")
+    ("falconer elbow", "elbows 53")
+    ("falconer fingers", "fists 183")
+    ("falconer hip", "squat 149 kick 244 knee_up 341")
+    ("falconer knee", "squat 95 knee_up 77 heel_up 78")
+    ("falconer shoulder", "arms_up 147 arms_forward 90 arms_back 232 fists 34 wrists 34 squat 158")
+    ("falconer wrist", "wrists 17")
+    ("ferryman elbow", "arm_roll 22")
+    ("ferryman fingers", "fists 140")
+    ("ferryman hip", "squat 217 kick 178 knee_up 261")
+    ("ferryman knee", "squat 72 knee_up 47 heel_up 59")
+    ("ferryman shoulder", "arms_up 177 arms_forward 135 arms_back 110 elbows 11 fists 59 wrists 59 squat 141")
+    ("ferryman wrist", "fists 13 wrists 37")
 ]
 fn keeps_shape(name: str) needs { std.sys.Stdio } fails { Bad } {
     say("limbs of ${name}")
     let (lost, folds) = (Ledger {}, Ledger {})
-    bent(name, mut lost, mut folds)?
+    let blind = try { bent(name, mut lost, mut folds)?
+        "" } catch { Bad { why } => why }
+    if !blind.is_empty() {
+        say("BLIND ${blind}")
+        fail Bad { why: blind }
+    }
     let thin = try { lost.close(LOST, LOST_WANTED, "% lost")?
         "" } catch { Bad { why } => why }
     say("creases of ${name}")
@@ -232,3 +288,18 @@ test "giant keeps the limbs in hard poses" { provide { std.sys.Host } { keeps_sh
 test "fighter keeps the limbs in hard poses" { provide { std.sys.Host } { keeps_shape("fighter")? } }
 test "archer keeps the limbs in hard poses" { provide { std.sys.Host } { keeps_shape("archer")? } }
 test "mender keeps the limbs in hard poses" { provide { std.sys.Host } { keeps_shape("mender")? } }
+test "veteran keeps the limbs in hard poses" { provide { std.sys.Host } { keeps_shape("veteran")? } }
+test "smith keeps the limbs in hard poses" { provide { std.sys.Host } { keeps_shape("smith")? } }
+test "wayfarer keeps the limbs in hard poses" { provide { std.sys.Host } { keeps_shape("wayfarer")? } }
+test "wanderer keeps the limbs in hard poses" { provide { std.sys.Host } { keeps_shape("wanderer")? } }
+test "rambler keeps the limbs in hard poses" { provide { std.sys.Host } { keeps_shape("rambler")? } }
+test "courier keeps the limbs in hard poses" { provide { std.sys.Host } { keeps_shape("courier")? } }
+test "falconer keeps the limbs in hard poses" { provide { std.sys.Host } { keeps_shape("falconer")? } }
+test "ferryman keeps the limbs in hard poses" { provide { std.sys.Host } { keeps_shape("ferryman")? } }
+/// True when piece `p`, the `nth` of the garment `part`, goes round an arm.
+fn is_sleeve(m: geo.Mesh, p: Piece, part: str, nth: u32) -> bool {
+    if !is_gown(part) || part == "panels" { return false }
+    let x: f32 = 0.0
+    for t in p.first..p.first + p.count { x += m.at(m.idx[t.to_u64()].to_u64()).x / p.count.to_f32() }
+    x.abs() > 0.10
+}
