@@ -5,7 +5,7 @@ import { writeFileSync } from 'node:fs'
 import { Refusal, rel, busy, gpuBusy, reads } from './core.mjs'
 import { start, Link, forget, readLog } from './link.mjs'
 import { compile, fromFile, isFile, toFile, keyName, padName, EV, chunks } from './script.mjs'
-import { Lab, Run, EVERY, PAD, AXIS, SIZE, heldAt, released } from './lab.mjs'
+import { Lab, Run, EVERY, PAD, AXIS, SIZE, heldAt, released, onPad } from './lab.mjs'
 import { suspicious, load } from './png.mjs'
 import { browse } from './browser.mjs'
 
@@ -395,6 +395,7 @@ export async function playtest(ctx, g, o = {}) {
     if (!model.movers.length && !strategies.has('scripted')) await pressed(28, 930)
     let run = await Run.open(w, base); const done = [], missed = []; w.far = () => `goals reached so far ${done.length}/${names.length}${done.length ? ': ' + done.map(([n, t]) => `${n} at ${secs(t)}`).join(', ') : ''}`; w.closest = { d: Infinity }
     if (o.script) { say('playing the script'); const s = isFile(o.script) ? fromFile(o.script) : compile(o.script, { look: w.look || undefined }); run.close(); run = await Run.open(w, { events: s.events.filter(e => e.t < 1), t: 1 }); try { await run.follow(s.events.filter(e => e.t >= 1).map(e => ({ ...e, t: e.t - 1 })), s.frames - 1, 30, x => { const bad = hazard(w, x); if (bad) w.report(bad.kind, bad.text, run.history, bad.hint, x); return bad }) } catch (e) { if (!e.crash) throw e; crash(w, e, run.history); run.close(); run = null } }
+    if (o.pad) { if (!Object.keys(zero.pads ?? {}).length) throw new Refusal(`${g} says nothing of its gamepad buttons`, 'bind controls with k.bind, or tell them with agent.pad'); w.pad = onPad(zero.controls, zero.pads); facts.push('played on a gamepad') }
     const pilot = new Pilot(w, model, run)
     for (const goal of run ? names : []) {
       if (w.findings.some(f => f.kind === 'crash' || f.kind === 'soft lock')) { missed.push(goal); continue }

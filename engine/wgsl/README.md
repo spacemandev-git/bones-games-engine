@@ -13,11 +13,15 @@ t.binds                                    // what to bind: "uniform 0 2 B_scree
 - Read-only storage buffers become textures of 2048 texels a row, four 32-bit numbers each; every field is read at the place WGSL gives it.
 - A texture and the sampler it is read with become one name. Names get prefixes, so words that GLSL keeps for itself (`half`, `sample`, `input`) do no harm.
 - Pictures keep their first row on top: the vertex stage turns y over, and depth from 0..1 to -1..1.
-- **Not translated**: compute shaders, storage that is written, atomics, pointers, `continuing`, `break if`, `<<=`, bit counting, texture gathers and offsets, storage and
-  multisampled cube textures, textures handed to a function, structs with `@align` or `@size`. A multisampled texture is read as if it had one sample.
-
+- A compute shader becomes a fragment shader when each invocation writes only the texel of its own `global_invocation_id` with `textureStore`. It then has `paint GROUP BINDING N` lines,
+  one for each target, `work X Y Z`, the size of its workgroup, and the uniform `u_z`, the layer.
+- What a constant switches off is left out, with the textures only it reads. `const WEBGL2 = false;` is read as true.
+- More lines of `binds`: `size GROUP BINDING NAME` and `levels GROUP BINDING NAME`, uniforms with what `textureDimensions` of a target and `textureNumLevels` say;
+  `length GROUP BINDING BEFORE STRIDE NAME`, one with what `arrayLength` says.
+- **Not translated**: other compute shaders, storage that is written, atomics, pointers except to uniforms and read-only storage, `continuing`, `break if`, `<<=`, bit counting, texture gathers
+  and offsets, storage and multisampled cube textures, textures handed to a function, structs with `@align` or `@size`. A multisampled texture is read as if it had one sample.
 - **Refused for their size**: more than 300 values, calls and types in each other, arrays above 65,536 elements read in one piece, structs above 1 GB, and what
   becomes longer than 64 million letters on the way. So a shader ends in an answer, not in a trap or a page that stands still. Even so, never make shaders from text that came from a player, a graft or a room.
 
-`tools/blood test engine/wgsl` has the rules one by one; `games/fuzz` breaks the shaders of `sprite` and `ui` and feeds them back (60,000 times without a trap).
+`tools/blood test engine/wgsl` has the rules one by one; `games/fuzz` breaks the shaders of `sprite`, `ui`, `gfx` and `sky` and feeds them back (100,000 times without a trap).
 A shader of `ui` takes about 2 ms.

@@ -1,12 +1,18 @@
 namespace ui
 
-/// Takes in what the interface must know of the pad. True while its buttons mean nothing because they are being asked for.
-fn Ui.hear(mut u: Ui, p: Pad) -> bool {
+/// Takes in what the interface must know of the pad.
+fn Ui.hear(mut u: Ui, p: Pad) {
     u.unplugged = p.gone && u.pad
     u.family = p.family
     u.yes = p.yes
     u.no = p.no
     u.ry = if p.on && p.ry.abs() > 0.25 { p.ry } else { 0.0 }
+    if std.os.target() is .Wasm {} else { u.know(p) }
+    u.deaf = u.asking
+    u.asking = false
+}
+/// The same for the page in the settings and for `pad_picture`.
+fn Ui.know(mut u: Ui, p: Pad) {
     let same = if u.device is .Some(d) { p.on && d.stamp == p.info.stamp && d.id == p.info.id && d.can == p.info.can } else { !p.on }
     if !same { u.device = if p.on { .Some(p.info.clone()) } else { .None } }
     if u.asking || p.asks { u.raw = p.raw.clone() }
@@ -15,9 +21,6 @@ fn Ui.hear(mut u: Ui, p: Pad) -> bool {
         u.live = [p.lx, p.ly, p.rx, p.ry, p.lt, p.rt]
         for d in p.down { u.live.push(if d { 1.0 } else { 0.0 }) }
     }
-    let deaf = u.asking
-    u.asking = false
-    deaf
 }
 
 /// Call it every frame after a `field` that a button of the game opened, such as a line for words: it has the focus, and with a gamepad
@@ -29,6 +32,7 @@ pub fn Ui.write_last(mut u: Ui) -> bool {
     u.wrote = u.frame
     if u.padded == id { return true }
     u.focus = id
+    u.editing = true
     if !u.pad { return true }
     if !first { return false }
     u.padded = id
@@ -39,28 +43,32 @@ pub fn Ui.write_last(mut u: Ui) -> bool {
 }
 
 /// What the player chose for one kind of pad.
-pub struct PadFeel { pub id: str, pub feel: app.Feel }
+pub struct PadFeel {
+    pub id: str
+    /// As `app.Feel.text` writes it.
+    pub line: str
+}
 /// How pads of that kind (`app.PadInfo.id`) are to feel.
 pub fn Settings.feel(s: Settings, id: str) -> app.Feel {
-    for k in s.pads { if k.id == id { return k.feel.clone() } }
+    for k in s.pads { if k.id == id { return app.Feel.parse(k.line.split(" ")) } }
     app.Feel {}
 }
-fn Settings.set_feel(mut s: Settings, id: str, f: app.Feel) {
+fn Settings.set_feel(mut s: Settings, id: str, f: app.Feel) { s.keep_feel(id, f.text()) }
+fn Settings.keep_feel(mut s: Settings, id: str, line: str) {
+    s.tuned += 1
     for k in mut s.pads { if k.id == id {
-        k.feel = f.clone()
-        s.tuned += 1
+        k.line = line.clone()
         return
     } }
     // More kinds of pads than anybody owns: the oldest goes.
     if s.pads.len() >= 12 { s.pads = s.pads.slice(1, s.pads.len()) }
-    s.pads.push(PadFeel { id: id.clone(), feel: f.clone() })
-    s.tuned += 1
+    s.pads.push(PadFeel { id: id.clone(), line: line.clone() })
 }
 /// Hands every device its feel, but only when something was changed since the last time.
 pub fn Settings.tune(s: Settings, mut p: app.Pads) needs { rhi.Plat } {
     if p.tuned == s.tuned { return }
     p.tuned = s.tuned
-    for k in s.pads { p.tune(k.id, k.feel) }
+    for k in s.pads { p.tune(k.id, app.Feel.parse(k.line.split(" "))) }
 }
 /// The player is showing where the buttons of a pad are: `Pad` reads the bare device meanwhile.
 pub fn Settings.learning(s: Settings) -> bool { !s.learn.is_empty() }
@@ -73,31 +81,71 @@ fn Ui.pad_rows(mut u: Ui, mut s: Settings) {
     }
     let f = s.feel(d.id)
     let was = f.text()
-    if d.unknown() { u.text("@ui.pad_unknown") }
+    if d.unknown() && u.teaches() { u.text("@ui.pad_unknown") }
+    // The page begins with the picture, wherever it was left.
+    let at = u.nodes[u.stack[u.stack.len() - 1].to_u64()].state
+    if u.states[at].age <= u.dt {
+        u.states[at].scroll = 0.0
+        u.states[at].goal = 0.0
+    }
     u.small(d.name)
     u.pad_picture("pad now", 150.0, .None)
     let signs = ["@ui.pad_auto", "@ui.pad_generic", "Xbox", "PlayStation", "Nintendo", "Steam Deck"]
     let _ = u.choice("@ui.pad_signs", signs, mut f.signs)
     let _ = u.choice("@ui.pad_yes", ["@ui.pad_auto", pad_sign(u.family, PAD_A), pad_sign(u.family, PAD_B)], mut f.yes)
-    let _ = u.slider("@ui.pad_speed", mut f.speed, 0.25, 3.0, 0.05)
-    let _ = u.slider("@ui.pad_curve", mut f.curve, 1.0, 3.0, 0.1)
-    let _ = u.slider("@ui.pad_inner", mut f.inner, 0.0, 0.5, 0.01)
-    let _ = u.slider("@ui.pad_outer", mut f.outer, 0.0, 0.3, 0.01)
-    let _ = u.slider("@ui.pad_trigger", mut f.trigger, 0.1, 0.9, 0.05)
-    let _ = u.toggle("@ui.pad_invert_x", mut f.invert_x)
-    let _ = u.toggle("@ui.pad_invert_y", mut f.invert_y)
-    let _ = u.toggle("@ui.pad_swap", mut f.swap)
-    if d.has(app.CAN_GYRO) {
+    for (k, name, step) in [(3u64, "speed", 0.05f32), (2, "curve", 0.1), (0, "inner", 0.01), (1, "outer", 0.01), (4, "trigger", 0.05)] {
+        let v = f.number(k)
+        let (lo, hi) = app.Feel.range(k)
+        if u.slider("@ui.pad_$name", mut v, lo, hi, step) { f.put(k, v) }
+    }
+    for (k, name) in [(5u64, "invert_x"), (6, "invert_y"), (7, "swap")] {
+        let on = f.number(k) > 0.5
+        if u.toggle("@ui.pad_$name", mut on) { f.put(k, if on { 1.0 } else { 0.0 }) }
+    }
+    if std.os.target() is .Wasm {} else if d.has(app.CAN_GYRO) {
         let _ = u.choice("@ui.pad_gyro", ["@ui.pad_never", "@ui.pad_always", "@ui.pad_while"], mut f.gyro)
         if f.gyro > 0 {
             let _ = u.slider("@ui.pad_gyro_speed", mut f.gyro_speed, 0.25, 4.0, 0.25)
             u.small("@ui.pad_still")
         }
     }
-    if u.button_as("@ui.pad_learn", Button { icon: .Gamepad }) { s.learn = [app.Learn.new()] }
+    if u.teaches() && u.button_as("@ui.pad_learn", Button { icon: .Gamepad }) { s.learn = [app.Learn.new()] }
     if d.has(app.CAN_MAP) { if u.button_as("@ui.pad_forget", Button { tone: .Quiet }) { f.map = [] } }
+    u.small("@ui.pad_resets")
     if u.button_as("@ui.pad_reset", Button { icon: .Retry, tone: .Quiet }) { f = app.Feel { map: f.map.clone() } }
     if f.text() != was { s.set_feel(d.id, f) }
+}
+/// Whether the settings have a page for the gamepad: always in native games.
+pub fn Ui.teaches(u: Ui) -> bool { if std.os.target() is .Wasm { u.taught > 0 && u.taught + 1 >= u.frame } else { true } }
+/// In browsers: gives `settings_screen` its page for the gamepad, with dead zones, signs, *Set up the buttons* for devices without a known
+/// layout and more. Call it once a frame, before `settings_screen`; `p` is the pad that `begin` was given. It is left out otherwise because every player would download it.
+/// Native games always have that page, and this does nothing.
+pub fn Ui.pads_page(mut u: Ui, mut s: Settings, mut p: Pad) needs { rhi.Plat } {
+    if std.os.target() is .Wasm {
+        p.bare()
+        u.know(p)
+        u.taught = u.frame
+        u.strings.more = PAD_WORDS
+        if s.learning() { return u.learn_page(mut s) }
+        if s.tab != 5 || !s.shown { return }
+        s.shown = false
+        let slim = u.narrow()
+        let leave = u.back && u.padded == 0
+        u.dialog("pad settings", Area { w: .Px(if slim { std.f32.min(u.w - 24.0, 520.0) } else { 720.0 }), h: .Px(std.f32.min(u.h - u.safe.top - u.safe.bottom - 24.0, 600.0)), pad: if slim { 16.0 } else { 28.0 }, gap: 14.0 })
+        u.open("pad head", Area { dir: .Row, justify: .Between })
+        u.heading("@ui.pad")
+        if u.icon_button("close", .Close) { leave = true }
+        u.close()
+        u.open("settings body 5", Area { h: .Grow(1.0), scroll: true, gap: 4.0, pad: 4.0 })
+        u.pad_rows(mut s)
+        u.close()
+        if u.button_as("@ui.back", Button { tone: .Accent }) { leave = true }
+        u.close()
+        if leave {
+            s.tab = 0
+            u.back = false
+        }
+    }
 }
 /// The page that asks for one button after the other: what blinks is meant.
 fn Ui.learn_page(mut u: Ui, mut s: Settings) {
@@ -109,6 +157,7 @@ fn Ui.learn_page(mut u: Ui, mut s: Settings) {
     if u.device is .Some(d) {
         if !l.done() {
             u.asking = true
+            l.axes = d.axes.to_u64()
             let _ = l.feed(u.raw, u.dt)
             let want = l.wants()
             u.pad_picture("pad asked", if slim { 170.0 } else { 220.0 }, .Some(want))
@@ -132,7 +181,9 @@ fn Ui.learn_page(mut u: Ui, mut s: Settings) {
             u.asking = true
             let any = u.live.any { v => v.abs() > 0.5 }
             let held = u.live.len() > 6 + u.yes.to_u64() && u.live[6 + u.yes.to_u64()] > 0.5
-            l.idle = if held { l.idle.max(0.0) + u.dt } else if any { 0.0 } else { std.f32.min(l.idle, 0.0) - u.dt }
+            // Only what was seen up can be pressed: a button learned the wrong way round would keep itself.
+            if !held { l.up += u.dt }
+            l.idle = if held && l.up > 0.1 { l.idle.max(0.0) + u.dt } else if any && !held { 0.0 } else { std.f32.min(l.idle, 0.0) - u.dt }
             u.text(u.strings.fill("ui.pad_try", [("yes", pad_sign(u.family, u.yes))]))
             u.progress("kept", (l.idle / 1.2).clamp(0.0, 1.0))
             if l.idle > 1.2 { leave = true }
@@ -152,13 +203,6 @@ fn Ui.learn_page(mut u: Ui, mut s: Settings) {
     s.learn = if leave { [] } else { [l] }
 }
 
-/// A drawing of a pad `h` high that shows what is pressed, or blinks at one of the 21 numbers of a pad.
-pub fn Ui.pad_picture(mut u: Ui, name: str, h: f32, blink: Option<u64>) {
-    u.pictured = true
-    let at: f32 = if blink is .Some(k) { k.to_f32() } else { -1.0 }
-    let i = u.add(Node { id: 0, kind: .PadPicture, name: name.clone(), a: at, nw: h * 1.62, nh: h, area: Area { h: .Px(h) } }, u.top())
-    let _ = i
-}
 fn Ui.glowing(u: Ui) -> f32 { if u.access.reduced_motion { 1.0 } else { 0.5 + 0.5 * (u.time * 7.0).sin() } }
 /// How brightly number `k` of the pad shines: blinking when it is `asked` for, else as far as it is pressed.
 fn Ui.lit(u: Ui, asked: f32, k: u64) -> f32 {
@@ -184,48 +228,67 @@ fn pad_body(cx: f32, y0: f32, h: f32) -> Vec<f32> {
     }
     out
 }
-fn Ui.paint_pad(mut u: Ui, i: u64) {
-    let r = u.nodes[i].r
-    let h = std.f32.min(r.h, r.w / 1.62)
-    let (cx, y0) = (r.cx(), r.cy() - h * 0.5)
-    let t = u.theme.clone()
-    let (body, line) = (t.surface.mix(t.text, 0.16).alpha(1.0), t.dim.alpha(0.8))
-    // Shoulders and triggers look out behind the body.
-    let asked = u.nodes[i].a
-    let glow = u.glowing()
-    let live = u.live.clone()
-    let key = t.surface.mix(t.text, 0.34).alpha(1.0)
-    for q in 0..2u64 {
-        let side: f32 = if q == 0 { -1.0 } else { 1.0 }
-        let (a, b) = (u.lit(asked, 4 + q), u.lit(asked, 15 + q))
-        u.canvas.rect(rect(cx + side * h * 0.44 - h * 0.13, y0, h * 0.26, h * 0.16), Paint { fill: key.mix(t.accent, a), radius: h * 0.07 })
-        u.canvas.rect(rect(cx + side * h * 0.44 - h * 0.17, y0 + h * 0.13, h * 0.34, h * 0.12), Paint { fill: key.darker(0.12).mix(t.accent, b), radius: h * 0.05, border: 1.5, border_color: body })
-    }
-    u.canvas.polygon(pad_body(cx, y0, h), Paint { fill: body })
+/// What a pad is drawn of, in heights of it: which place it belongs to (0 the middle, 1 and 2 a stick, 3 the cross), its number or -1, where its
+/// middle is, half its width and height, how round it is, and its colour (0 light, 1 darker with the body's rim, 2 a hollow).
+/// The body lies on the first four.
+const PARTS: [[f32; 8]; 16] = [
+    [0.0, 4.0, -0.44, 0.08, 0.13, 0.08, 0.07, 0.0], [0.0, 5.0, 0.44, 0.08, 0.13, 0.08, 0.07, 0.0], [0.0, 15.0, -0.44, 0.19, 0.17, 0.06, 0.05, 1.0], [0.0, 16.0, 0.44, 0.19, 0.17, 0.06, 0.05, 1.0]
+    [1.0, -1.0, 0.0, 0.0, 0.115, 0.115, 0.115, 2.0], [2.0, -1.0, 0.0, 0.0, 0.115, 0.115, 0.115, 2.0], [1.0, 13.0, 0.0, 0.0, 0.078, 0.078, 0.078, 0.0], [2.0, 14.0, 0.0, 0.0, 0.078, 0.078, 0.078, 0.0]
+    [3.0, -1.0, 0.0, 0.0, 0.032, 0.105, 0.0, 0.0], [3.0, -1.0, 0.0, 0.0, 0.105, 0.032, 0.0, 0.0]
+    [3.0, 17.0, 0.0, -0.0685, 0.032, 0.0365, 0.0, 0.0], [3.0, 18.0, 0.0, 0.0685, 0.032, 0.0365, 0.0, 0.0], [3.0, 19.0, -0.0685, 0.0, 0.0365, 0.032, 0.0, 0.0], [3.0, 20.0, 0.0685, 0.0, 0.0365, 0.032, 0.0, 0.0]
+    [0.0, 10.0, -0.1, 0.3525, 0.045, 0.0225, 0.022, 0.0], [0.0, 12.0, 0.1, 0.3525, 0.045, 0.0225, 0.022, 0.0]
+]
+/// One piece of a drawing, in heights of it from its middle above: a box with round corners, or a letter.
+struct Shape { r: Rect, fill: Color, round: f32 = 0.0, rim: f32 = 0.0, rim_color: Color = CLEAR, letter: str = "" }
+/// A drawing as data, so that a game that shows none does not carry what makes it. The outline lies on the first four pieces.
+struct Drawing { shapes: Vec<Shape>, outline: Vec<f32>, fill: Color }
+/// A drawing of a pad `h` high that shows what is pressed, or blinks at one of the 21 numbers of a pad.
+/// In browsers it moves only in a game that calls `pads_page`.
+pub fn Ui.pad_picture(mut u: Ui, name: str, h: f32, blink: Option<u64>) {
+    u.pictured = true
+    let asked: f32 = if blink is .Some(k) { k.to_f32() } else { -1.0 }
+    let (surface, ink, accent) = (u.theme.surface, u.theme.text, u.theme.accent)
+    let (body, key) = (surface.mix(ink, 0.16).alpha(1.0), surface.mix(ink, 0.34).alpha(1.0))
     // Two sticks side by side below on one family, else the left one above the cross.
-    let even = u.family == .PlayStation
-    let (sx, sy, dx, dy): (f32, f32, f32, f32) = if even { (-0.2, 0.6, -0.46, 0.4) } else { (-0.46, 0.4, -0.2, 0.6) }
-    for q in 0..2u64 {
-        let (x, y) = (cx + (if q == 0 { sx } else { 0.2 }) * h, y0 + (if q == 0 { sy } else { 0.6 }) * h)
-        let (px, py) = if asked >= 0.0 { (if asked.to_u64() == q * 2 { glow } else { 0.0 }, if asked.to_u64() == q * 2 + 1 { glow } else { 0.0 }) } else if live.len() > 3 { (live[q * 2], live[q * 2 + 1]) } else { (0.0f32, 0.0f32) }
-        u.canvas.circle(x, y, h * 0.115, Paint { fill: body.darker(0.35), border: 1.5, border_color: line })
-        let push = std.f32.max(std.f32.hypot(px, py).clamp(0.0, 1.0), u.lit(asked, 13 + q))
-        u.canvas.circle(x + px * h * 0.05, y + py * h * 0.05, h * 0.078, Paint { fill: key.mix(t.accent, push) })
-    }
-    let (x, y, w, l) = (cx + dx * h, y0 + dy * h, h * 0.032, h * 0.105)
-    u.canvas.polygon([x - w, y - l, x + w, y - l, x + w, y - w, x + l, y - w, x + l, y + w, x + w, y + w, x + w, y + l, x - w, y + l, x - w, y + w, x - l, y + w, x - l, y - w, x - w, y - w], Paint { fill: key })
-    for (k, ax, ay) in [(17u64, 0.0f32, -1.0f32), (18, 0.0, 1.0), (19, -1.0, 0.0), (20, 1.0, 0.0)] {
-        let (px, py) = (x + ax * (l + w) * 0.5, y + ay * (l + w) * 0.5)
-        let (bw, bh) = if ax == 0.0 { (w, (l - w) * 0.5) } else { ((l - w) * 0.5, w) }
-        u.canvas.rect(rect(px - bw, py - bh, bw * 2.0, bh * 2.0), Paint { fill: t.accent.alpha(u.lit(asked, k)) })
+    let (high, low): ((f32, f32), (f32, f32)) = ((-0.46, 0.4), (-0.2, 0.6))
+    let at = if u.family == .PlayStation { [(0.0f32, 0.0f32), low, (0.2, 0.6), high] } else { [(0.0f32, 0.0f32), high, (0.2, 0.6), low] }
+    let shapes: Vec<Shape> = []
+    for q in PARTS {
+        let (x, y) = (at[q[0].to_u64()].0 + q[2], at[q[0].to_u64()].1 + q[3])
+        let on: f32 = if q[1] < 0.0 { 0.0 } else { u.lit(asked, q[1].to_u64()) }
+        if q[1] == 13.0 || q[1] == 14.0 {
+            // A stick goes where it is pushed.
+            let n = q[1].to_u64() * 2 - 26
+            let push = if asked >= 0.0 { (u.lit(asked, n), u.lit(asked, n + 1)) } else if u.live.len() > 3 { (u.live[n], u.live[n + 1]) } else { (0.0f32, 0.0f32) }
+            x += push.0 * 0.05
+            y += push.1 * 0.05
+            on = std.f32.max(on, std.f32.hypot(push.0, push.1).clamp(0.0, 1.0))
+        }
+        let fill = if q[7] == 2.0 { body.darker(0.35) } else if q[7] == 1.0 { key.darker(0.12) } else { key }
+        shapes.push(Shape { r: rect(x - q[4], y - q[5], q[4] * 2.0, q[5] * 2.0), fill: fill.mix(accent, on), round: q[6], rim: if q[7] > 0.0 { 1.5 } else { 0.0 }, rim_color: if q[7] == 1.0 { body } else { ink.alpha(0.4) } })
     }
     for (k, ax, ay) in [(6u64, 0.0f32, 1.0f32), (7, 1.0, 0.0), (8, -1.0, 0.0), (9, 0.0, -1.0)] {
-        let (px, py) = (cx + h * (0.46 + ax * 0.095), y0 + h * (0.4 + ay * 0.095))
-        let size = h * 0.105
-        let s = TextStyle { font: t.strong, size, color: t.text.mix(t.accent, u.lit(asked, k)), align: .Center, line: 1.0 }
-        u.canvas.text(pad_sign(u.family, (k - 6).to_u32()), px - size, py - size * 0.5, s, size * 2.0)
+        shapes.push(Shape { r: rect(0.355 + ax * 0.095, 0.3475 + ay * 0.095, 0.21, 0.105), fill: ink.mix(accent, u.lit(asked, k)), letter: pad_sign(u.family, (k - 6).to_u32()) })
     }
-    for (k, ax) in [(10u64, -0.1f32), (12, 0.1)] { u.canvas.rect(rect(cx + ax * h - h * 0.045, y0 + h * 0.33, h * 0.09, h * 0.045), Paint { fill: key.mix(t.accent, u.lit(asked, k)), radius: h * 0.022 }) }
+    let n = u.drawings.len().to_f32()
+    u.drawings.push(Drawing { shapes, outline: pad_body(0.0, 0.0, 1.0), fill: body })
+    let _ = u.add(Node { id: 0, kind: .PadPicture, name: name.clone(), a: n, nw: h * 1.62, nh: h, area: Area { h: .Px(h) } }, u.top())
+}
+fn Ui.paint_drawing(mut u: Ui, i: u64) {
+    let r = u.nodes[i].r
+    let h = std.f32.min(r.h, r.w / 1.62)
+    let (x, y, font) = (r.cx(), r.cy() - h * 0.5, u.theme.strong)
+    let d = u.drawings[u.nodes[i].a.to_u64()].clone()
+    let k: u64 = 0
+    for s in d.shapes {
+        if k == 4 {
+            let line = [if j % 2 == 0 { x + d.outline[j] * h } else { y + d.outline[j] * h } for j in 0..d.outline.len()]
+            u.canvas.polygon(line, Paint { fill: d.fill })
+        }
+        k += 1
+        let to = rect(x + s.r.x * h, y + s.r.y * h, s.r.w * h, s.r.h * h)
+        if s.letter.is_empty() { u.canvas.rect(to, Paint { fill: s.fill, radius: s.round * h, border: s.rim, border_color: s.rim_color }) } else { u.canvas.text(s.letter, to.x, to.y, TextStyle { font, size: to.h, color: s.fill, align: .Center, line: 1.0 }, to.w) }
+    }
 }
 
 /// Letters of the keyboard on the screen, four rows of ten on each of three pages; capitals come from the same table as `upper`.

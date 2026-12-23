@@ -1,0 +1,64 @@
+/// Hands that hang loosely from their forearms: they trail when an arm swings and come after it when it stops, the fingers last.
+namespace anim
+
+/// Two wrists that give. Keep one per character and call `tick` once the pose is made.
+@derive(Copy) pub struct Wrists {
+    /// Seconds by which a hand trails its forearm. 0.07 gives about 20 degrees to and fro in a walk.
+    pub trail: f32 = 0.07
+    /// The most it bends, degrees.
+    pub most: f32 = 32.0
+    was: [math.Quat; 2] = [math.Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }; 2]
+    bent: [math.Vec3; 2] = [math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }; 2]
+    pace: [math.Vec3; 2] = [math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }; 2]
+    /// How much further the fingers are closed than the pose says, radians.
+    curl: [f32; 2] = [0.0; 2]
+    curling: [f32; 2] = [0.0; 2]
+    begun: bool = false
+}
+/// One step of `dt` seconds. `loose` says for the left and the right hand how freely it hangs: 0 for one that holds on to something.
+/// A closed fist is stiffer than an open hand by itself.
+pub fn Wrists.tick(mut h: Wrists, r: Rig, mut pose: [Xf], mut world: [Xf], dt: f32, loose: [f32; 2]) {
+    if !r.is_humanoid() { return }
+    if !passes(dt) {
+        let same = h
+        same.tick(r, mut pose, mut world, NO_TIME, loose)
+        return
+    }
+    for s in 0..2u64 {
+        let o = (s * 8).to_u32()
+        let (fore, hand) = (r.of(FORE + o).to_u64(), r.of(HAND + o).to_u64())
+        let now = world[fore].q
+        let turn = if h.begun { quat_log(now.conjugate().mul(h.was[s])).scale(1.0 / dt) } else { math.Vec3.ZERO }
+        h.was[s] = now
+        // Turning about its own length takes the hand along.
+        let bone = r.rest[hand].p.normalize_or_zero()
+        turn = turn.sub(bone.scale(turn.dot(bone))).scale(h.trail)
+        let fist = if r.of(FINGERS + s.to_u32()) >= 0 { let f = r.of(FINGERS + s.to_u32()).to_u64()
+            sat(quat_log(r.rest[f].q.conjugate().mul(pose[f].q)).length() / 1.6) } else { 0.0 }
+        let most = deg(h.most)
+        // One that is bent far, under a body that leans on it, has no play left.
+        let bent = quat_log(now.mul(r.stand[fore].conjugate()).conjugate().mul(world[hand].q.mul(r.stand[hand].conjugate()))).length()
+        let want = turn.scale(most / (most + turn.length()) * loose[s] * (1.0 - 0.75 * smooth(0.45, 1.0, fist)) * smooth(1.25, 0.70, bent))
+        let (b, p) = (h.bent[s], h.pace[s])
+        glide(mut b.x, mut p.x, want.x, 26.0, dt)
+        glide(mut b.y, mut p.y, want.y, 26.0, dt)
+        glide(mut b.z, mut p.z, want.z, 26.0, dt)
+        h.bent[s] = b
+        h.pace[s] = p
+        // Fingers give the way the wrist does, a little later still, and bend back less than they close.
+        let out: f32 = if s == 0 { -1.0 } else { 1.0 }
+        let (c, v) = (h.curl[s], h.curling[s])
+        glide(mut c, mut v, (-out * rot(r.stand[fore], b).z * 0.8 * (1.0 - fist)).clamp(-0.2, 0.4), 22.0, dt)
+        h.curl[s] = c
+        h.curling[s] = v
+        if b.length_sq() < 1.0e-8 && c.abs() < 0.0001 { continue }
+        for k in 3..15u64 {
+            let j = r.digits[s][k]
+            if j < 0 || k % 3 == 2 { continue }
+            let up = r.stand[r.parent[j.to_u64()].to_u64()]
+            pose[j.to_u64()].q = unit(up.conjugate().mul(math.Quat.from_rotation_z(-out * c * (if k % 3 == 0 { 1.0 } else { 0.7 }))).mul(up).mul(pose[j.to_u64()].q))
+        }
+        turn_to(r, mut pose, mut world, hand, unit(now.mul(quat_exp(b)).mul(now.conjugate()).mul(world[hand].q)))
+    }
+    h.begun = true
+}

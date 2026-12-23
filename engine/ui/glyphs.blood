@@ -8,7 +8,7 @@ pub const SERIF: u32 = 3
 const ATLAS: u32 = 2048
 
 /// Where a glyph lives in the atlas. `x`,`y` place its top-left corner relative to the pen, in ems, y down.
-@derive(Copy) priv struct Slot { u: f32 = 0.0, v: f32 = 0.0, w: f32 = 0.0, h: f32 = 0.0, x: f32 = 0.0, y: f32 = 0.0, em: f32 = 1.0, spread: f32 = 1.0 }
+@derive(Copy) priv struct Slot { u: f32 = 0.0, v: f32 = 0.0, w: f32 = 0.0, h: f32 = 0.0, x: f32 = 0.0, y: f32 = 0.0, em: f32 = 1.0, spread: f32 = 1.0, seen: u32 = 0 }
 
 /// Fonts and the signed-distance atlas they share. Glyphs are added the first time they are drawn.
 pub struct Fonts {
@@ -26,6 +26,8 @@ pub struct Fonts {
     full: bool = false
     /// Frames since the atlas was last emptied.
     kept: u32 = 1000
+    /// The number of this frame. A `Slot` remembers the last one that drew it.
+    frame: u32 = 1
     /// Code points no font has, each once. Add a font for them with `Fonts.add`.
     pub missing: Vec<u32> = []
     /// The interface runs from right to left; `Ui` sets it.
@@ -140,10 +142,30 @@ fn Fonts.store(mut f: Fonts, bits: [u8], w: u32, h: u32) -> Option<(u32, u32)> {
 /// Whether the atlas may be emptied: at most every two seconds or so. When one screen has more letters than it holds, as a few lines of
 /// chat with other Chinese signs in each, the rest stays away for that long, instead of all being drawn anew in every frame.
 fn Fonts.may_empty(f: Fonts) -> bool { f.kept >= 120 }
-/// Empties the atlas when it has filled up, so the next frame starts afresh.
-fn Fonts.recycle(mut f: Fonts) {
+/// Whether emptying makes room. When all but a fiftieth of the atlas was on the last screen, that screen alone is too much for it: drawn
+/// anew it would stop for a moment and look the same.
+fn Fonts.has_waste(f: Fonts) -> bool {
+    let (all, old) = (0.0f32, 0.0f32)
+    for s in f.slots {
+        all += s.w * s.h
+        if s.seen != f.frame { old += s.w * s.h }
+    }
+    for i in f.chain.inks {
+        if i.state != 1 || i.image.is_some() { continue }
+        all += i.slot.w * i.slot.h
+        if i.slot.seen != f.frame { old += i.slot.w * i.slot.h }
+    }
+    old * 50.0 >= all || old > 0.0 && f.kept >= 1000
+}
+/// Begins a frame, with an empty atlas when it had filled up. True when it was emptied: layouts must be made anew then, to ask for their letters.
+fn Fonts.recycle(mut f: Fonts) -> bool {
     f.kept = std.num.min(f.kept + 1, 1000)
-    if !f.full || !f.may_empty() { return }
+    let empty = f.full && f.may_empty() && f.has_waste()
+    f.frame = f.frame % 0xfffffff0 + 1
+    if empty { f.empty() }
+    empty
+}
+fn Fonts.empty(mut f: Fonts) {
     f.full = false
     f.kept = 0
     for k in 0..f.table.len() { for g in 0..f.table[k].len() { f.table[k][g] = 0 } }
@@ -154,11 +176,14 @@ fn Fonts.recycle(mut f: Fonts) {
     for p in mut f.pixels { p = 0 }
     f.dirty0 = 0
     f.dirty1 = ATLAS
-    for i in mut f.chain.inks {
-        if i.state != 1 || i.image.is_some() { continue }
-        i.state = 0
-        f.chain.busy = true
+    // A list that is full is forgotten whole, or no new letter would ever find a place in it.
+    if f.chain.inks.len() >= INK_MOST {
+        f.chain.inks.clear()
+        f.drop_pictures()
     }
+    // Letters the browser drew are drawn again when a text asks for them, not all that were ever shown: those of old pages would fill the atlas
+    // before those of this one.
+    for i in mut f.chain.inks { if i.state != 2 && i.image.is_none() { i.state = 3 } }
 }
 
 /// Signed distance to the outline, 128 on the edge and more inside, `spread` texels to either end of the range.

@@ -39,6 +39,8 @@ pub struct Gi {
     pub desc: GiDesc
     pub scene: Scene
     info: rhi.Buffer
+    /// The same for cameras that `screen` does not follow.
+    far: rhi.Buffer
     probes: rhi.Texture
     job: rhi.Buffer
     list: rhi.Buffer
@@ -100,7 +102,7 @@ const SHAPE: u32 = 2
 pub fn Gi.new(mut f: gfx.Frame, d: GiDesc) -> Gi needs { rhi.Host } {
     let all = CASCADES * PER
     let scene = Scene.new(d.max_instances)
-    let info = rhi.buffer(256, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+    let (info, far) = (rhi.buffer(256, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST), rhi.buffer(256, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST))
     let probes = rhi.texture(rhi.TextureDesc { w: NX * 24 * 8, h: NZ * 16 * NY * CASCADES / 8, format: rhi.Format.RGBA16F, usage: rhi.TEX_BIND | rhi.TEX_STORAGE })
     let job = rhi.buffer(256, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
     let list = rhi.buffer((MOST + all).to_u64() * 4, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
@@ -113,12 +115,13 @@ pub fn Gi.new(mut f: gfx.Frame, d: GiDesc) -> Gi needs { rhi.Host } {
     let trace = rhi.shader("${lit}${probe_data(2)}${PROBE_TRACE}")
     let blend = rhi.shader("${probe_data(0)}${PROBE_BLEND}")
     let blank = rhi.texture(rhi.TextureDesc { w: 1, h: 1, format: gfx.HDR, usage: rhi.TEX_BIND })
-    f.set_gi(.Some(gfx.GiInput { probes, info, maps: rhi.view(blank, rhi.ViewDesc { dim: .D2Array }) }))
+    f.set_gi(.Some(gfx.GiInput { probes, info, maps: rhi.view(blank, rhi.ViewDesc { dim: .D2Array }), far }))
     let shared = [rhi.Bind.buffer(0, job), rhi.Bind.buffer(1, list), rhi.Bind.buffer(2, rays)]
     Gi {
         desc: d
         screen: Screen.new(f, scene, lit)
         info
+        far
         probes
         job
         list
@@ -269,8 +272,10 @@ fn cell_of(low: i32, slot: u32, size: u32) -> i32 {
     let m = size.to_i32()
     low + ((slot.to_i32() - low) % m + m) % m
 }
-/// Sends the ray scene and picks this frame's work. Call once, after `Frame.begin`.
+/// Sends the ray scene and picks this frame's work. Call once, after `Frame.begin`. With several cameras it follows the frame's own: called for an `Eye` too, it and
+/// `compute` do nothing there, and that picture takes all bounce light from the probes round the own camera.
 pub fn Gi.upload(mut g: Gi, mut f: gfx.Frame) needs { rhi.Host } {
+    if f.eye() != 0 { return }
     let d = g.desc
     let count = g.cascades()
     g.frame += 1
@@ -316,6 +321,11 @@ pub fn Gi.upload(mut g: Gi, mut f: gfx.Frame) needs { rhi.Host } {
     rhi.write_f32(g.info, 0, words.view_of()[0..16])
     rhi.write_u32(g.info, 64, cells)
     rhi.write_f32(g.info, 144, [d.strength, if g.traces() { d.rough_cut } else { 0.0 }, 1.0, 0.0])
+    if f.cameras() > 1 {
+        rhi.write_f32(g.far, 0, words.view_of()[0..16])
+        rhi.write_u32(g.far, 64, cells)
+        rhi.write_f32(g.far, 144, [d.strength, if g.traces() { d.rough_cut } else { 0.0 }, 0.0, 0.0])
+    }
     if count == 0 { return }
     let shrink: u32 = if d.quality is .High { 1 } else { 2 }
     let (w, h) = ((f.w + shrink - 1) / shrink, (f.h + shrink - 1) / shrink)
@@ -331,7 +341,7 @@ pub fn Gi.upload(mut g: Gi, mut f: gfx.Frame) needs { rhi.Host } {
         g.screen.resize(w, h, d.quality)
         g.screen.prev = vp.clone()
         g.screen.prev_eye = eyes.clone()
-        f.set_gi(.Some(gfx.GiInput { probes: g.probes, info: g.info, maps: g.screen.layers[6] }))
+        f.set_gi(.Some(gfx.GiInput { probes: g.probes, info: g.info, maps: g.screen.layers[6], far: g.far }))
     }
     let (cut, near) = if g.traces() { (d.rough_cut, d.near * d.spacing) } else { (0.0f32, 0.0f32) }
     let v: Vec<f32> = Vec.with_capacity(72)
@@ -356,7 +366,7 @@ fn spin(mut out: Vec<f32>, frame: u32) {
 }
 /// Records all GPU work as its own passes. Call after `upload` and before `Frame.begin_opaque`.
 pub fn Gi.compute(g: Gi, f: gfx.Frame, mut c: rhi.Cmd) {
-    if g.cascades() == 0 { return }
+    if g.cascades() == 0 || f.eye() != 0 { return }
     let slots: Vec<u32> = [if g.desc.timer == 0 { 0 } else { g.desc.timer + k } for k in 0..5u32]
     if g.resets > 0 {
         c.compute(0)

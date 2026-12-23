@@ -30,7 +30,7 @@ export const WORDS = {
     about: 'The languages of a game: how many texts each has. With lang, the texts it lacks, those of the ready screens (ui.*) too, with the English ones, ready to be translated by somebody who knows the language.',
     args: { game: { type: 'string', pos: 0, required: true, about: 'game name' }, lang: { type: 'string', about: 'one language, such as ar or pt-BR; also one that the game does not have yet' } },
     run: (ctx, a) => {
-      game(a.game); const found = read(join(ROOT, 'games', a.game)), ready = tables(readFileSync(join(ROOT, 'engine/ui/words.blood'), 'utf8')).en
+      game(a.game); const found = read(join(ROOT, 'games', a.game)), ready = Object.fromEntries([...readFileSync(join(ROOT, 'engine/ui/words.blood'), 'utf8').matchAll(/^(ui\.\w+) = (.+)$/gm)].map(m => m.slice(1)))
       if (a.lang !== undefined && !CODE.test(a.lang)) throw new Refusal(`"${a.lang}" is not the code of a language`, 'write it as ar, ja or pt-BR')
       if (a.lang === undefined) {
         const l = Object.keys(found); if (!l.length) return { ok: true, text: `${a.game} has no table of texts: write [en], then key = text, see engine/ui/README.md, "Every language"` }

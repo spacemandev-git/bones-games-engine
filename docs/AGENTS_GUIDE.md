@@ -83,9 +83,11 @@ then `bones playtest NAME --env CALM=1`. A hero who falls on the way begins agai
 
 **What the tools cannot test**: two players (`tools/net-two.sh`), a server (`tools/test/realm.sh`), a mod (`bones graft test`), a module (`tools/blood test organs/NAME`), a data set (`tools/bones record --check`). Each has its own test, named here.
 
+**On a gamepad**: `bones playtest NAME --pad` plays the whole game with sticks and buttons instead of the keys, and `bones play NAME "stick left 0,1 2s, pad A"` presses what you say.
+
 **Text in other scripts** can be tested without a picture: shape it with `letters.Shaper` and assert that no glyph is 0 (the font lacks that letter), and that the widths fit. The recipe with a caret in `docs/RECIPES.md` has the few lines.
 
-**A game in many languages**: Japanese, Chinese and Korean need a font of your own in a release, cut to the texts with `tools/bones font cut` so that the download stays small. `ui.check_languages` tries a screen in each of them with the fonts it will have, and once more in longer words from right to left. It names letters without a font, texts that do not fit and words not translated. Put it in a test beside `ui.check_screen`; pictures of one language: give the game a setting such as `--env LANG_CODE=ar` that calls `Strings.use_language`.
+**A game in many languages**: Japanese, Chinese and Korean need a font of your own in a release, cut to the texts with `tools/bones font cut` so that the download stays small. `ui.check_languages` tries a screen in each of them with the fonts it will have, and once more in longer words from right to left. It names letters without a font, texts that do not fit and words not translated. Names of players go into sentences with `Strings.fill` or `"${ui.name(who)} opens the door"`, or one with direction signs turns the text behind it. Put it in a test beside `ui.check_screen`; pictures of one language: give the game a setting such as `--env LANG_CODE=ar` that calls `Strings.use_language`.
 
 ## Reading a playtest
 `FAIL` lists each finding with its time, a hint, a picture and an input file. Replay it with the printed `bones play … --script FILE --frame N`, before and after your fix.
@@ -93,3 +95,6 @@ The tester relies on determinism (fixed ticks, seeded randomness); it checks tha
 `bones playtest NAME --web` then repeats every control, on the real keyboard, and the best run in the browser build, and reports the first state that differs, page errors and GPU errors.
 Everything stays local: games listen on a private socket with a one-time token, tools only read inside the workspace and write under `build/` (and `games/NEW`), and a setting (`--env`) cannot name a file outside the workspace.
 A game itself is an ordinary program with your rights: run only games whose code you trust.
+
+## Several players at one screen
+`KIT_PLAYERS=3` starts any game made with `KitDesc.players` with that many (`tools/bones screenshot NAME --env KIT_PLAYERS=3`). In input files a gamepad button is `frame 15 CODE 1 0`, with 256 times the gamepad's number added to the code: `60 15 256 1 0` presses A on the second one, which joins. While a tool plays alone, the first gamepad is another way to move the first player.

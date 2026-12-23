@@ -31,12 +31,13 @@ fn fog_at(p: vec3f, dist: f32) -> vec4f {
     let n = textureSampleLevel(fine_tex, tiled, (p + k.star_z.w * vec3f(0.5, 0.1, 0.2)) * 0.03, 0.0); let v = b.p.w * clamp(-e / max(b.h.w, 0.01), 0.0, 1.0) * (0.3 + 1.4 * n.b); d += v; c += b.c.rgb * v; } }
   return vec4f(c, d);
 }
-/// Lights every second slice of one column of cells and moves the others along with the view from the last frame, adding all up from the eye on.
-@compute @workgroup_size(8, 8) fn light(@builtin(global_invocation_id) id: vec3u) {
+"""
+/// The ray of a column and the light along it, then the light of its cell `z` between `a` and `b`.
+const FOG_RAY: str = """
   let n = vec3f(textureDimensions(dst)); if (any(id.xy >= vec2u(n.xy))) { return; } let start = fract(ign(vec2f(id.xy)) + floor(k.step.w * 0.5) * 0.61803399); let uv = (vec2f(id.xy) + 0.5) / n.xy; let r = screen_ray(uv);
   let cs = dot(r.xyz, k.sun.xyz); let cm = dot(r.xyz, k.moon.xyz); let ck = dot(r.xyz, k.key.xyz); let ph = vec4f(ray_phase(cs), mix(hg(0.8, cs), hg(-0.3, cs), 0.1), ray_phase(cm), hg(0.8, cm)); let ahead = mix(hg(k.fog.w, ck), 0.0796, 0.35); let sun_key = step(0.99, dot(k.key.xyz, k.sun.xyz));
-  var a = 0.0; var l = vec3f(0); var tr = 1.0; var fl = vec3f(0); var ft = 1.0;
-  for (var z = 0u; z < u32(n.z); z++) {
+"""
+const FOG_CELL: str = """
     let b = cell_far((f32(z) + 1.0) / n.z); let at = vec3u(id.xy, z); var now = vec4f(0); var now_fog = vec4f(0); var known = false;
     if (k.vol.w > 0.0) {
       let q = bones.prev_vp * vec4f(bones.eye.xyz + r.xyz * mix(a, b, 0.5), 1.0); let s = q.xy / q.w * vec2f(0.5, -0.5) + 0.5; known = q.w > 0.0 && all(s > vec2f(0.0)) && all(s < vec2f(1.0));
@@ -54,9 +55,39 @@ fn fog_at(p: vec3f, dist: f32) -> vec4f {
       }
       let fresh = vec4f(air + fog.rgb * into, dot(m.ext, vec3f(0.333)) + fog.a); let fresh_fog = vec4f(fog.rgb * into, fog.a); let w = select(1.0, 0.16, known); now = mix(now, fresh, w); now_fog = mix(now_fog, fresh_fog, w);
     }
-    let e = max(now.a, 1e-9); let x = exp(-e * (b - a)); l += tr * now.rgb * (1.0 - x) / e; tr *= x; let g = max(now_fog.a, 1e-9); let y = exp(-g * (b - a)); fl += ft * now_fog.rgb * (1.0 - y) / g; ft *= y; a = b;
+"""
+const FOG_COLUMN: str = """
+/// Lights every second slice of one column of cells and moves the others along with the view from the last frame, adding all up from the eye on.
+@compute @workgroup_size(8, 8) fn light(@builtin(global_invocation_id) id: vec3u) {
+${FOG_RAY}  var a = 0.0; var l = vec3f(0); var tr = 1.0; var fl = vec3f(0); var ft = 1.0;
+  for (var z = 0u; z < u32(n.z); z++) {
+${FOG_CELL}    let e = max(now.a, 1e-9); let x = exp(-e * (b - a)); l += tr * now.rgb * (1.0 - x) / e; tr *= x; let g = max(now_fog.a, 1e-9); let y = exp(-g * (b - a)); fl += ft * now_fog.rgb * (1.0 - y) / g; ft *= y; a = b;
     textureStore(dst, at, now); textureStore(dst_fog, at, now_fog); textureStore(dst_sum, at, vec4f(l, tr));
   }
   textureStore(dst_far, id.xy, vec4f(fl, ft));
+}
+"""
+/// The same without compute shaders, where a cell can only write itself: light first, then for every cell the sum up to it, then what a column holds.
+const FOG_TWIN: str = """
+@compute @workgroup_size(8, 8) fn light(@builtin(global_invocation_id) id: vec3u) {
+${FOG_RAY}  let z = id.z; let a = select(0.0, cell_far(f32(z) / n.z), z > 0u);
+${FOG_CELL}  textureStore(dst, id, now); textureStore(dst_fog, id, now_fog);
+}
+"""
+const FOG_SUMS: str = """
+@group(1) @binding(1) var done: texture_3d<f32>;
+@group(1) @binding(2) var done_fog: texture_3d<f32>;
+@group(1) @binding(3) var dst_sum: texture_storage_3d<rgba16float, write>;
+@group(1) @binding(4) var dst_far: texture_storage_2d<rgba16float, write>;
+fn cell_far(z: f32) -> f32 { return k.vol.x * (exp(z * k.vol.y) - 1.0) / (exp(k.vol.y) - 1.0); }
+@compute @workgroup_size(8, 8) fn sum(@builtin(global_invocation_id) id: vec3u) {
+  let n = f32(textureDimensions(dst_sum).z); var a = 0.0; var l = vec3f(0); var tr = 1.0;
+  for (var z = 0u; z <= id.z; z++) { let b = cell_far((f32(z) + 1.0) / n); let now = textureLoad(done, vec3u(id.xy, z), 0); let e = max(now.a, 1e-9); let x = exp(-e * (b - a)); l += tr * now.rgb * (1.0 - x) / e; tr *= x; a = b; }
+  textureStore(dst_sum, id, vec4f(l, tr));
+}
+@compute @workgroup_size(8, 8) fn whole(@builtin(global_invocation_id) id: vec3u) {
+  let many = textureDimensions(done_fog).z; var a = 0.0; var l = vec3f(0); var tr = 1.0;
+  for (var z = 0u; z < many; z++) { let b = cell_far((f32(z) + 1.0) / f32(many)); let now = textureLoad(done_fog, vec3u(id.xy, z), 0); let e = max(now.a, 1e-9); let x = exp(-e * (b - a)); l += tr * now.rgb * (1.0 - x) / e; tr *= x; a = b; }
+  textureStore(dst_far, id.xy, vec4f(l, tr));
 }
 """

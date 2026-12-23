@@ -63,6 +63,7 @@ Oda, pushes the crate home, gets the first lantern and asks the smith, then does
 - Sound: -21.6 LUFS over the evening, peak -1.5 dB.
 
 ## Limits
+- In browsers the settings have no page for gamepads: pads the browser knows play as they come, and the feel or an unknown device is set up in the native game only. `u.pads_page()` would add it ([why not](../../docs/CONTROLLERS.md)).
 - The town has no coarser models for the distance, and shadow passes hold most draws. Low has no bounce light and no lamp shadows.
 - Awnings are part of the town and do not move; only the cape and the six banners are cloth.
 - Props are coloured by their recipes; `mat` textures are on the town only.
