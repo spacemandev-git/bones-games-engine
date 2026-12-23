@@ -5,7 +5,7 @@ const NONE: u32 = 0xffffffff
 pub const BAKE: model.Bake = model.Bake { ao_rays: 12, refine: false, texture: 128 }
 
 /// One mesh of a thing. `body` carries it when physics does.
-@derive(Copy) struct Draw { model: u32, at: math.Mat4, tint: math.Vec4 }
+@derive(Copy) struct Draw { model: u32, at: math.Mat4, tint: math.Vec4, prop: u32 = NONE }
 @derive(Copy) struct Lamp { light: gfx.Light, flicker: f32 }
 struct Leaf { door: town.Door, place: math.Mat4, body: u32, open: f32 = 0.0 }
 /// What one entity of the scene became.
@@ -53,7 +53,12 @@ pub struct Goal { pub name: str, pub pos: math.Vec3 }
 /// A file on its way: asked for once, kept when it arrives.
 struct Asset { name: str, ticket: u32, state: u32 = 0, bytes: Vec<u8> = [] }
 /// A model with the shape it has for physics.
-struct Prop { key: str, model: u32, hulls: Vec<geo.Mesh>, box: math.Aabb }
+struct Prop { key: str, model: u32, hulls: Vec<geo.Mesh>, box: math.Aabb, coarse: Vec<Coarse> = [] }
+/// A model with fewer triangles, and how many metres away it takes over.
+@derive(Copy, Eq) struct Coarse { model: u32, from: f32 }
+/// Where a level with `share` of the triangles of a model `size` metres long looks the same: its surface is off by
+/// 0.4 % of the size for each halving, which there is about a pixel at 1080p.
+fn coarse_from(size: f32, share: f32) -> f32 { size * 3.6 / share.clamp(0.02, 1.0) }
 
 /// A scene file brought to life: solid ground, models, buildings, lamps, sounds, effects, cars and people.
 /// It follows its file while the game runs and rebuilds only what an edit changed.
@@ -79,6 +84,7 @@ pub struct Level {
     built: Option<scene.Built> = Option.None
     assets: Vec<Asset> = []
     props: Vec<Prop> = []
+    skins: Vec<Skin> = []
     models: Map<str, u32> = Map.new()
     shapes: Map<str, u32> = Map.new()
     things: Vec<Thing> = []
@@ -95,6 +101,8 @@ pub struct Level {
     places: nav.World
     crowd: nav.Crowd
     waiting: bool = false
+    /// It has said that the scene file is not there.
+    told: bool = false
 }
 /// Opens `assets/NAME.scene` of the game.
 pub fn Level.open(k: Kit, name: str) -> Level needs { rhi.Plat } {
@@ -123,6 +131,10 @@ pub fn Level.follow(mut l: Level, mut k: Kit) -> bool needs { rhi.Host, rhi.Plat
         fresh = true
         reload = true
     } }
+    if l.file.missing && l.text.is_empty() && !l.told {
+        l.told = true
+        app.log("level: ${l.path} cannot be read")
+    }
     if l.text.is_empty() || !fresh { return false }
     l.waiting = true
     for t in l.lib_text { if t.is_empty() { return false } }
@@ -160,8 +172,12 @@ pub fn Level.save(l: Level) -> str { if l.editor is .Some(e) { e.doc.text() } el
 /// True when every file the scene names is here, or known to be missing.
 fn Level.fetch(mut l: Level, k: Kit, d: scene.Doc) -> bool needs { rhi.Plat } {
     let want: Vec<str> = []
-    for i in d.flatten(l.schemas).items { for b in i.blocks { if b.word == "model" || b.word == "sound" { if b.has("file") { want.push(b.raw("file").to_owned()) } } } }
+    for i in d.flatten(l.schemas).items { for b in i.blocks { if b.word == "model" || b.word == "sound" || b.word == "material" { if b.has("file") { want.push(b.raw("file").to_owned()) } } } }
     for w in want { if !l.has(w) { l.assets.push(Asset { name: w.clone(), ticket: rhi.Plat.file_open(k.path(w)) }) } }
+    for i in d.flatten(l.schemas).items { for b in i.blocks {
+        let w = b.raw("file").to_owned()
+        if b.word == "effect" && !w.is_empty() && !l.has(w) { l.assets.push(Asset { name: w.clone(), ticket: rhi.Plat.file_open(k.path(w)) }) }
+    } }
     let all = true
     for a in mut l.assets {
         if a.state != 0 { continue }
@@ -246,16 +262,28 @@ fn box_of(all: [(str, math.Aabb)], file: str) -> Option<math.Aabb> {
     .None
 }
 /// The ground for physics, for walking and for the eye. True when it changed.
-fn Level.shape_ground(mut l: Level, mut k: Kit, f: scene.Flat) -> bool needs { rhi.Host } {
+fn Level.shape_ground(mut l: Level, mut k: Kit, f: scene.Flat) -> bool needs { rhi.Host, rhi.Plat } {
     let trails: Vec<Trail> = []
+    let basins: Vec<Basin> = []
     let (a, b) = (math.Vec3.ONE, math.Vec3.ONE)
     let key = ""
+    let worn: Option<u64> = .None
     for i in f.items {
         if i.block("terrain") is .Some(t) {
             for x in t.args { key.push("${x.key}=${x.value} ") }
             key.push(scene.vec3_text(i.pos()))
             a = l.schemas.color(t, "color")
             b = l.schemas.color(t, "second")
+            if i.block("material") is .Some(q) {
+                for x in q.args { key.push("${x.key}=${x.value} ") }
+                worn = l.skin(q)
+            }
+        }
+        if i.block("water") is .Some(w) {
+            for x in w.args { key.push("${x.key}=${x.value} ") }
+            key.push(scene.vec3_text(i.pos()))
+            let q = scene.parse_numbers(l.schemas.value(w, "size"), "m") ?? [10.0f32, 10.0f32]
+            basins.push(Basin { at: i.pos(), half: math.Vec2.new(q[0] * 0.5, q[1] * 0.5), depth: l.schemas.num(w, "depth") })
         }
         if i.block("path") is .Some(p) && !i.tags.contains("plan") {
             key.push("${p.raw("points")} ${p.raw("width")}")
@@ -272,7 +300,19 @@ fn Level.shape_ground(mut l: Level, mut k: Kit, f: scene.Flat) -> bool needs { r
     l.ground = .None
     if !l.land.on { return true }
     let g = l.land.map()
-    l.ground_model = k.batch.add_mesh(ground_mesh(g, a, b, trails), geo.Material { albedo: math.Vec3.ONE, rough: 0.95 })
+    // A sea is wider than the land and only fills what lies low.
+    for b in basins { if b.half.x.max(b.half.y) < l.land.size * 0.4 { dig(mut g, b) } }
+    let land = ground_mesh(g, a, b, trails)
+    l.ground_model = if worn is .Some(n) {
+        // The texture gives the grain, the block's colours stay what they are.
+        let (grain, lift) = l.skins[n].grain()
+        for v in 0..land.vertex_count() {
+            let p = land.at(v)
+            land.uv[v * 2] = p.x
+            land.uv[v * 2 + 1] = p.z
+        }
+        k.batch.add(grain.on(land, math.Vec3.splat(lift)))
+    } else { k.batch.add_mesh(land, geo.Material { albedo: math.Vec3.ONE, rough: 0.95 }) }
     l.ground_body = l.world.add(phys.BodyDesc { shape: l.world.heights(g), kind: .Static, ground: geo.GRASS, friction: 0.8 })
     k.fx.set_ground(g)
     l.ground = .Some(g)
@@ -295,10 +335,12 @@ fn Level.load_prop(mut l: Level, mut k: Kit, b: scene.Block) needs { rhi.Host, r
         l.props.push(Prop { key, model: k.batch.add(m), hulls: made.hulls(24), box: made.bounds() })
         return
     }
-    let m = (gltf.read_any(file, bytes, gltf.Options {}) catch { _ => {
+    let m = (gltf.read_any(file, bytes, gltf.Options {}) catch { gltf.Error { .. } => {
         app.log("level: $file cannot be read")
         return
     } }).model
+    // The files face +Z.
+    gltf.turn(mut m)
     let parts = gltf.baked(m)
     let lo = math.Vec3.splat(1.0e9)
     let hi = lo.neg()
@@ -307,7 +349,19 @@ fn Level.load_prop(mut l: Level, mut k: Kit, b: scene.Block) needs { rhi.Host, r
         lo = lo.min(c.min)
         hi = hi.max(c.max)
     }
-    l.props.push(Prop { key, model: k.batch.add(m), hulls: parts, box: math.Aabb { min: lo, max: hi } })
+    let coarse: Vec<Coarse> = []
+    for i in 1..gltf.levels(bytes) ?? 1 {
+        let q = (gltf.read_any(file, bytes, gltf.Options { level: i }) ?? { break }).model
+        gltf.turn(mut q)
+        let from = coarse_from(hi.sub(lo).length(), triangles(q).to_f32() / std.num.max(triangles(m), 1).to_f32())
+        coarse.push(Coarse { model: k.batch.add(q), from })
+    }
+    l.props.push(Prop { key, model: k.batch.add(m), hulls: parts, box: math.Aabb { min: lo, max: hi }, coarse })
+}
+fn triangles(m: geo.Model) -> u64 {
+    let n: u64 = 0
+    for g in m.meshes { n += g.idx.len() / 3 }
+    n
 }
 fn prop_key(b: scene.Block) -> str { if b.has("with") { "${b.raw("file")} ${b.raw("with")}" } else { b.raw("file").to_owned() } }
 
@@ -355,20 +409,26 @@ fn Level.solid_shape(mut l: Level, kind: scene.Shape, s: math.Vec3) -> (u32, f32
 }
 fn shape_word(k: scene.Shape) -> str { match k { .Box => "box", .Sphere => "sphere", .Cylinder => "cylinder", .Cone => "cone", .Capsule => "capsule", .Dome => "dome", .Wedge => "wedge", .Roof => "roof", .Arch => "arch", .Tube => "tube", .Rock => "rock" } }
 /// The batch model of a `mesh` block, shared by all that look alike.
-fn Level.solid_model(mut l: Level, mut k: Kit, kind: scene.Shape, b: scene.Block) -> u32 needs { rhi.Host } {
+fn Level.solid_model(mut l: Level, mut k: Kit, kind: scene.Shape, b: scene.Block, worn: Option<u64>) -> u32 needs { rhi.Host } {
     let s = l.schemas
     // Bevels depend on the size, so a size is a part of what a model is.
     let size = s.vec(b, "size")
     let key = "${s.value(b, "kind")} ${scene.vec3_text(size)} ${s.value(b, "color")} ${s.value(b, "rough")} ${s.value(b, "metal")} ${s.value(b, "glow")} ${s.value(b, "alpha")}"
+    if worn is .Some(n) { key.push(" skin $n") }
     if l.models.get_cloned(key) is .Some(m) { return m }
     let (c, alpha) = (s.color(b, "color"), s.num(b, "alpha"))
     let m = geo.Material { albedo: c, rough: s.num(b, "rough"), metal: s.num(b, "metal"), emissive: c.scale(s.num(b, "glow")), opacity: alpha, alpha: if alpha < 1.0 { .Blend } else { .Opaque } }
-    let made = k.batch.add_mesh(kind.mesh(size, if size.x.max(size.z) > 0.6 { 40 } else { 16 }), m)
+    let mesh = kind.mesh(size, if size.x.max(size.z) > 0.6 { 40 } else { 16 })
+    let made = if worn is .Some(n) {
+        let q = apart(mesh)
+        metre_uv(mut q, size)
+        k.batch.add(l.skins[n].on(q, if b.has("color") { c } else { math.Vec3.ONE }))
+    } else { k.batch.add_mesh(mesh, m) }
     l.models.insert(key, made)
     made
 }
 /// Makes one entity: what it looks like, what it bumps into, what it sounds like.
-fn Level.spawn(mut l: Level, mut k: Kit, b: scene.Built, n: u32, carried: bool) -> Thing needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+fn Level.spawn(mut l: Level, mut k: Kit, b: scene.Built, n: u32, carried: bool) -> Thing needs { rhi.Host, rhi.Plat } {
     let i = b.flat.items[n.to_u64()]
     let t = Thing { id: i.id.clone() }
     if b.flat.tagged(n, "stock") { return t }
@@ -377,6 +437,7 @@ fn Level.spawn(mut l: Level, mut k: Kit, b: scene.Built, n: u32, carried: bool) 
     let parts: Vec<(u32, math.Vec3, math.Quat)> = []
     let pickup = i.block("pickup").is_some()
     let ghost = pickup || b.flat.tagged(n, "ghost")
+    let worn: Option<u64> = if i.block("material") is .Some(q) { l.skin(q) } else { .None }
     let range = b.solids.range(n)
     for q in range.0..range.1 {
         let o = b.solids.all[q]
@@ -386,7 +447,7 @@ fn Level.spawn(mut l: Level, mut k: Kit, b: scene.Built, n: u32, carried: bool) 
             for p in 0..l.props.len() {
                 if l.props[p].key != key { continue }
                 let at = i.world.mul(scene.trs(s.vec(g, "offset"), s.vec(g, "rot"), math.Vec3.ONE))
-                t.draws.push(Draw { model: l.props[p].model, at, tint: math.Vec4.ONE })
+                t.draws.push(Draw { model: l.props[p].model, at, tint: math.Vec4.ONE, prop: p.to_u32() })
                 if ghost { continue }
                 let (pos, rot, size) = split(at)
                 for h in 0..l.props[p].hulls.len() {
@@ -402,7 +463,7 @@ fn Level.spawn(mut l: Level, mut k: Kit, b: scene.Built, n: u32, carried: bool) 
         }
         // Neighbours never have quite the same colour.
         let (v, warm) = (0.9 + 0.2 * scene.chance(n, o.block, 9), 0.97 + 0.06 * scene.chance(n, o.block, 10))
-        t.draws.push(Draw { model: l.solid_model(mut k, o.kind, g), at: o.unit, tint: math.Vec4.new(v * warm, v, v / warm, 1.0) })
+        t.draws.push(Draw { model: l.solid_model(mut k, o.kind, g, worn), at: o.unit, tint: math.Vec4.new(v * warm, v, v / warm, 1.0) })
         if ghost { continue }
         let (pos, rot, size) = split(o.unit)
         let (shape, up) = l.solid_shape(o.kind, size)
@@ -422,16 +483,16 @@ fn Level.spawn(mut l: Level, mut k: Kit, b: scene.Built, n: u32, carried: bool) 
             let (name, say) = (g.raw("name").to_owned(), g.raw("say").to_owned())
             let known = false
             for x in k.bursts { if x.name == name { known = true } }
-            if !known { k.effect(name, if say.is_empty() { name } else { say }) }
+            if !known { if g.has("file") { k.add_effect(name, l.recipe(g.raw("file"))) } else { k.effect(name, if say.is_empty() { name } else { say }) } }
             let scale = s.num(g, "scale")
-            t.effects.push((k.burst_as(name, vfx.Place { pos: i.pos(), scale, seed: n }), scale))
+            if s.yes(g, "play") { t.effects.push((k.burst_as(name, vfx.Place { pos: i.pos(), scale, seed: n }), scale)) }
         }
-        "sound" => if s.yes(g, "loop") {
-            let name = if g.has("file") { g.raw("file").to_owned() } else { g.raw("say").to_owned() }
-            if k.find_sound(name).is_none() {
-                if g.has("file") { if mixer.decode(name, l.bytes(name)) is .Ok(c) { k.sounds.push(Known { name: name.clone(), sound: k.mix.add(c) }) } } else { k.sound(name, name) }
-            }
-            if k.find_sound(name) is .Some(q) { t.voices.push(k.mix.play(q, mixer.Play { bus: mixer.AMBIENCE, looped: true, gain: s.num(g, "gain"), fade_in: 0.5, place: .Some(mixer.Place { pos: i.pos(), far: s.num(g, "range") }) })) }
+        "sound" => {
+            let file = g.raw("file").to_owned()
+            let words = if file.is_empty() { g.raw("say").to_owned() } else { file.clone() }
+            let name = if g.has("name") { g.raw("name").to_owned() } else { words }
+            if k.find_sound(name).is_none() { l.learn(mut k, name, file, words) }
+            if s.yes(g, "loop") { if k.find_sound(name) is .Some(q) { t.voices.push(k.mix.play(q, mixer.Play { bus: mixer.AMBIENCE, looped: true, gain: s.num(g, "gain"), fade_in: 0.5, place: .Some(mixer.Place { pos: i.pos(), far: s.num(g, "range") }) })) } }
         }
         "vehicle" => if car_named(g.raw("name")) is .Some(d) { t.ride.push(Ride.new(mut k, d, s.color(g, "color"), i.pos(), -seq.yaw_of(i.forward()))) } else { app.log("level: no vehicle is called '${g.raw("name")}'; there are ${std.text.join([c.name.clone() for c in vehicle.garage()], ", ")}") }
         "npc" => t.folk.push(l.person(mut k, i, g))
@@ -441,6 +502,24 @@ fn Level.spawn(mut l: Level, mut k: Kit, b: scene.Built, n: u32, carried: bool) 
     for d in mut t.draws { d.at = home.mul(d.at) }
     t
 }
+/// A sound for `name`: from a recipe or a recording, or from words when there is no file.
+fn Level.learn(l: Level, mut k: Kit, name: str, file: str, words: str) needs { rhi.Plat } {
+    if file.is_empty() {
+        k.sound(name, words)
+    } else if file.ends_with(".sfx") {
+        match mixer.Recipe.parse(l.text_of(file)) {
+            .Ok(r) => k.add_sound(name, r)
+            .Err(why) => app.log("level: $file: $why")
+        }
+    } else if mixer.decode(file, l.bytes(file)) is .Ok(c) { k.sounds.push(Known { name: name.clone(), sound: k.mix.add(c) }) }
+}
+/// The effect of a `.vfx` file.
+fn Level.recipe(l: Level, file: view str) -> vfx.Effect needs { rhi.Plat } {
+    let p = vfx.parse(l.text_of(file.to_owned()))
+    if !p.errors.is_empty() { app.log("level: $file: ${p.errors}") }
+    p.effect
+}
+fn Level.text_of(l: Level, file: str) -> str { std.text.from_utf8(l.bytes(file)) ?? "" }
 fn Level.give_body(mut l: Level, mut t: Thing, i: scene.Item, parts: [(u32, math.Vec3, math.Quat)], carried: bool) {
     if parts.is_empty() { return }
     let kept = carried
@@ -690,7 +769,11 @@ pub fn Level.draw(mut l: Level, mut k: Kit) {
         let carry = math.Mat4.IDENTITY
         if l.things[n].mover >= 0 && l.things[n].mover.to_u64() < l.moved.len() { carry = l.moved[l.things[n].mover.to_u64()] }
         let at = if l.things[n].loose != NONE { l.world.transform(l.things[n].loose).mul(l.things[n].loose_back) } else { carry.mul(home) }
-        for d in l.things[n].draws { k.batch.push_tinted(d.model, at.mul(d.at), d.tint) }
+        for d in l.things[n].draws {
+            let (m, here) = (d.model, at.mul(d.at))
+            if d.prop != NONE { for c in l.props[d.prop.to_u64()].coarse { if axis(here.w_axis).distance(k.view.eye) > c.from * axis(here.x_axis).length() { m = c.model } } }
+            k.batch.push_tinted(m, here, d.tint)
+        }
         for x in l.things[n].lamps {
             let q = x.light
             q.pos = carry.transform_point3(q.pos)

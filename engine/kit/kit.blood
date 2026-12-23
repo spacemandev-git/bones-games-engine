@@ -27,7 +27,7 @@ pub const PAD_R1: u32 = 10
 pub struct KitDesc {
     pub title: str
     pub tagline: str = ""
-    /// Folder of the game's files, such as `games/mine/assets`.
+    /// Folder of the game's files, such as `games/mine/assets`. `$BONES_ASSETS` replaces it unless it is a full path.
     pub assets: str = ""
     /// One of `ui.themes()` by name; empty takes the first.
     pub theme: str = ""
@@ -126,10 +126,12 @@ pub fn Kit.open(move d: KitDesc) -> Kit needs { rhi.Host, rhi.Plat } {
     // Tools and tests want the game, not its front page.
     let plain = k.agent.on || k.app.headless
     k.menu = match app.env("KIT_MENU") ?? "" { "title" => .Title, "pause" => .Pause, "settings" => .Settings, "over" => .Over, "play" => .Play, _ => if plain { Menu.Play } else { Menu.Title } }
-    if k.menu == .Over { k.ending = Ending { title: "Finished", stars: 2, rows: [ui.Score { label: "Time", value: "1:23", best: true }] } }
+    if k.menu == .Over { k.ending = sample_ending() }
     k
 }
 
+/// For looking at the closing screen without playing to the end.
+fn sample_ending() -> Ending { Ending { title: "Finished", stars: 2, rows: [ui.Score { label: "Time", value: "1:23", best: true }] } }
 /// Names a control. `key` is an `app.KEY_*`, `pad` a gamepad button; the player can change both in the settings.
 /// Read it in a tick with `k.actions.pressed(name)`, `held`, `buffered` or `value`.
 pub fn Kit.bind(mut k: Kit, name: str, label: str, key: u32, pad: u32) {
@@ -192,6 +194,10 @@ pub fn Kit.begin(mut k: Kit) -> bool needs { rhi.Host, rhi.Plat } {
         if k.desc.mouse_look { k.agent.mouse_look(LOOK) }
         k.agent.note("menu", match k.menu { .Title => "title", .Play => "play", .Pause => "pause", .Settings => "settings", .Over => "over" })
         if k.agent.command("restart") { k.start() }
+        for m in [("title", Menu.Title), ("pause", Menu.Pause), ("settings", Menu.Settings), ("over", Menu.Over), ("play", Menu.Play)] { if k.agent.command("menu ${m.0}") {
+            if m.1 == .Over { k.ending = sample_ending() }
+            k.go(m.1)
+        } }
     }
     if playing && (k.app.input.hit(app.KEY_ESCAPE) || k.pad.hit[PAD_START.to_u64()]) {
         k.go(.Pause)
@@ -209,6 +215,7 @@ pub fn Kit.begin(mut k: Kit) -> bool needs { rhi.Host, rhi.Plat } {
         k.caught = open
         rhi.Plat.capture_mouse(if open { 1 } else { 0 })
     }
+    k.agent.zone_start("simulate")
     true
 }
 fn Kit.look(mut k: Kit, dt: f32) {
@@ -302,7 +309,11 @@ pub fn Kit.burst_as(mut k: Kit, name: str, at: vfx.Place) -> vfx.Playing {
 
 /// False on frames a tool only simulates; the frame is then finished already.
 pub fn Kit.drawing(mut k: Kit) -> bool needs { rhi.Host, rhi.Plat } {
-    if k.drawn { return true }
+    k.agent.zone_end()
+    if k.drawn {
+        k.agent.zone_start("gather")
+        return true
+    }
     if k.menu != .Play {
         k.menus()
         k.ui.finish()
@@ -321,6 +332,8 @@ pub fn Kit.show(mut k: Kit) needs { rhi.Host, rhi.Plat } {
 }
 /// Sets the camera, sky and lights. Afterwards shadows: `cast_shadows`, or your own loop over `k.frame.shadows()`.
 pub fn Kit.open_scene(mut k: Kit) -> rhi.Cmd needs { rhi.Host, rhi.Plat } {
+    k.agent.zone_end()
+    k.agent.zone_start("record")
     k.frame.scale = match k.settings.quality { 0 => 0.6, 1 => 0.8, _ => 1.0 }
     let v = k.view
     v.eye = v.eye.add(k.fx.shake(v.eye))
@@ -376,11 +389,17 @@ pub fn Kit.close_scene(mut k: Kit, mut c: rhi.Cmd) needs { rhi.Host, rhi.Plat } 
         if k.overlay.is_empty() { k.overlay.push(seq.Overlay.new()) }
         k.overlay[0].draw(mut c, k.app.w, k.app.h, m, "")
     }
+    k.agent.zone_end()
+    k.agent.zone_start("interface")
     k.menus()
     k.ui.finish()
+    if k.agent.on { k.agent.note("interface", std.text.join([p.text.clone() for p in k.ui.check()], "; ")) }
     k.paint.draw(mut k.ui.canvas, mut c, .None)
     k.agent.count(c)
+    k.agent.zone_end()
+    k.agent.zone_start("submit")
     let _ = c.submit()
+    k.agent.zone_end()
     k.listen()
     k.cpu_ns = std.perf.now_ns() - k.began
     k.app.end()
@@ -456,7 +475,7 @@ pub fn Kit.keys(k: Kit, name: str) -> str {
 }
 /// Where a file of the game is, natively and in the browser.
 pub fn Kit.path(k: Kit, file: str) -> str needs { rhi.Plat } {
-    if file.starts_with("/") || rhi.Plat.is_web() != 0 || app.env("BONES_ASSETS").is_some() || k.desc.assets.is_empty() { file.clone() } else { "${k.desc.assets}/$file" }
+    if file.starts_with("/") || rhi.Plat.is_web() != 0 || k.desc.assets.is_empty() || (app.env("BONES_ASSETS").is_some() && !k.desc.assets.starts_with("/")) { file.clone() } else { "${k.desc.assets}/$file" }
 }
 /// Loads what the player chose last time. Call once, after the last `bind`.
 pub fn Kit.ready(mut k: Kit) needs { rhi.Plat } {

@@ -10,6 +10,9 @@ import { search } from './docs.mjs'
 import { load, save, shrink, compare, sheet, suspicious } from './png.mjs'
 import { playtest } from './playtest.mjs'
 import { MAKE } from './make.mjs'
+import { LIBRARY } from './library.mjs'
+import { preflight } from './preflight.mjs'
+import { guide } from './guide.mjs'
 import { digest, report, trace, regressions, saveBaseline } from './profile.mjs'
 
 const GAME = { type: 'string', pos: 0, required: true, about: 'game name, a folder in games/' }, LIVE = { type: 'string', pos: 0, about: 'running game; may be left out when only one runs' }
@@ -30,7 +33,7 @@ function input(a, look) { if (a.play !== undefined && a.script !== undefined) th
 const readText = f => { try { return readFileSync(inside(f, ROOT, 'script'), 'utf8') } catch (e) { if (e.refusal) throw e; throw new Refusal(`cannot read ${f}`, 'check the path') } }
 const target = async (ctx, g, web) => web ? { web: await blood.build(ctx, g, true) } : { exe: await blood.build(ctx, g, false) }
 /// GPU errors, traps and page errors in a log, without repeats.
-const complaints = r => [...new Set(readLog(r, 400).split('\n').filter(l => /\[bones gpu\]|^blood (trap|failure)|page error|^bones: cannot/.test(l)))].slice(0, 6)
+const complaints = r => [...new Set(readLog(r, 400).split('\n').filter(l => /\[bones gpu\]|^blood (trap|failure)|page error|^bones: cannot|^film: |^level: .*(cannot be|is missing)/.test(l)))].slice(0, 6)
 
 /// Starts a game paused, plays `events` for `frames`, hands the link to `f`, and cleans up. Needs engine/agent.
 async function session(ctx, g, o, f) {
@@ -165,7 +168,9 @@ export const OPS = {
       const { exe } = await target(ctx, a.game, false), r = await playtest(ctx, a.game, { exe, env, strategy: a.strategy, seconds: range(a.seconds ?? 60, 5, 600, 'seconds'), spike: a.spike, script: a.script !== undefined ? readText(a.script) : a.play }); return { ok: r.ok, text: r.text, images: r.images.slice(0, 6) }
     }
   },
-  ...MAKE
+  ...MAKE, ...LIBRARY,
+  ...preflight({ session, target, complaints, shotFile }),
+  guide
 }
 
 /// Checks arguments against the table. `loose` turns command line texts into numbers and booleans.

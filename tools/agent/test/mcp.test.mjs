@@ -23,7 +23,7 @@ let c; before(async () => { c = new Client() }); after(() => { for (const x of a
 
 test('the handshake', async () => {
   assert.equal((await c.ask('tools/list')).error.code, -32002); const r = await c.init(); assert.equal(r.protocolVersion, '2025-03-26'); assert.ok(r.capabilities.tools); assert.equal(r.serverInfo.name, 'bones'); assert.deepEqual((await c.ask('ping')).result, {})
-  const { tools } = (await c.ask('tools/list')).result; for (const n of ['new', 'check', 'test', 'lint', 'run', 'stop', 'screenshot', 'sheet', 'play', 'profile', 'build', 'list', 'docs', 'compare', 'playtest']) assert.ok(tools.some(t => t.name === n), n)
+  const { tools } = (await c.ask('tools/list')).result; for (const n of ['new', 'check', 'test', 'lint', 'run', 'stop', 'screenshot', 'sheet', 'play', 'profile', 'build', 'list', 'docs', 'compare', 'playtest', 'assets']) assert.ok(tools.some(t => t.name === n), n)
   for (const t of tools) { assert.equal(t.inputSchema.type, 'object'); assert.equal(t.inputSchema.additionalProperties, false); assert.ok(t.description.length > 15) }
 })
 test('malformed input gets the right error and the server lives on', async () => {

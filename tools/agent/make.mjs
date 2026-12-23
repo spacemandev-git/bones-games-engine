@@ -70,10 +70,13 @@ export const scenesOf = g => { const d = join(ROOT, 'games', g, 'assets'); retur
 const firstScene = g => scenesOf(game(g))[0]
 const vec = (s, n) => { const v = s.split(',').map(Number); if (v.length !== n || v.some(x => !Number.isFinite(x))) throw new Refusal(`"${s}" is not ${n} numbers with commas`); return v }
 
+/// The demo shows hills when a recipe is wrong; here that is a failure.
+const checkedLand = r => { if (/^terrain: /m.test(r.text)) r.code ||= 1; return r }
+
 export const MAKE = {
   model: {
     about: 'Models from text recipes: look (turntable and report), view, check, sheet, compare with a reference picture, print, export (.glb or .obj), atlas, lods, list, guide. WHAT is a recipe file or a name from the library.',
-    args: { do: act(['look', 'view', 'check', 'sheet', 'compare', 'print', 'export', 'atlas', 'lods', 'list', 'guide'], 'what to do'), what: what('recipe file or library name; several, separated by commas, for check and sheet; a topic for guide'), with: { type: 'string', about: 'parameters of the recipe, such as "height=2 wood=dark"' }, view: { type: 'string', about: '"yaw pitch" in degrees, or front, back, left, right, top; for view and compare' }, zoom: { type: 'number', about: 'for view' }, ref: { type: 'string', about: 'reference PNG for compare' }, save: SAVE, out: OUT },
+    args: { do: act(['look', 'view', 'check', 'sheet', 'compare', 'print', 'export', 'atlas', 'lods', 'list', 'guide'], 'what to do'), what: what('recipe file or library name; several, separated by commas, for check and sheet; a topic for guide'), with: { type: 'string', about: 'parameters of the recipe, such as "height=2 wood=dark"' }, view: { type: 'string', about: '"yaw pitch" in degrees, or front, back, left, right, top; for view and compare' }, zoom: { type: 'number', about: 'for view' }, ref: { type: 'string', about: 'reference PNG for compare' }, lods: { type: 'string', about: 'for export to .glb: the share of triangles of each level of detail, such as "1,0.4,0.15,0.05", all in one file' }, atlas: { type: 'boolean', about: 'for export to .glb: paint everything into one texture and one material' }, save: SAVE, out: OUT },
     run: async (ctx, a) => {
       if (a.do === 'list') return { text: list('model').join(', ') || 'the library has no models yet' }
       if (a.do === 'guide') return answer(await program(ctx, 'model_demo', ['guide', a.what ?? '']))
@@ -87,7 +90,11 @@ export const MAKE = {
         case 'atlas': return answer(await go('atlas', f, out, ...set), [out, out.replace('.png', '_model.png')])
         case 'lods': return answer(await go('lods', f, out, ...set), [out])
         case 'compare': return answer(await go('compare', f, inside(need(a, 'ref', 'the picture it should look like'), ROOT, 'ref'), a.view ?? 'auto', ...set))
-        case 'export': { const to = saving(need(a, 'save', 'the file to write, .glb or .obj'), '.glb', '.obj'); return answer(to.endsWith('.obj') ? await go('obj', f, to, ...set) : await program(ctx, 'studio', ['model', 'export', f, to, set.join(' ')]), [], to) }
+        case 'export': {
+          const to = saving(need(a, 'save', 'the file to write, .glb or .obj'), '.glb', '.obj'); if (to.endsWith('.obj')) { if (a.lods || a.atlas) throw new Refusal('levels of detail and atlases need a .glb file'); return answer(await go('obj', f, to, ...set), [], to) }
+          const levels = (a.lods ?? '').split(',').filter(x => x.trim()).map(Number); if (levels.some(x => !(x > 0 && x <= 1)) || levels.length > 8) throw new Refusal(`"${a.lods}" are not shares of triangles`, 'write up to eight numbers from 1 down, such as "1,0.4,0.15,0.05"')
+          return answer(await program(ctx, 'studio', ['model', 'export', f, to, set.join(' '), levels.join(','), a.atlas ? '1024' : '', out]), [out], to)
+        }
         default: return answer(await go('look', f, out, ...set), [out])
       }
     }
@@ -115,14 +122,15 @@ export const MAKE = {
   },
   vfx: {
     about: 'Particle effects: list (words it knows), describe (--say, gives an effect and its review), refine (an effect plus --say), review, gallery, print, compare and fit (against --ref pictures).',
-    args: { do: act(['list', 'describe', 'refine', 'review', 'gallery', 'print', 'frames', 'compare', 'fit'], 'what to do'), what: what('preset, library name or .vfx file; several with commas for review and gallery'), say: SAY, ref: { type: 'string', about: 'reference pictures: one contact sheet, or files with commas' }, times: { type: 'string', about: 'seconds of the reference frames, "0,0.1,0.4"' }, grid: { type: 'string', about: 'columns,rows of a contact sheet' }, tries: { type: 'number', about: 'for fit, default 300' }, save: { ...SAVE, about: SAVE.about + ', .vfx' } },
+    args: { do: act(['list', 'describe', 'refine', 'review', 'gallery', 'print', 'frames', 'compare', 'fit'], 'what to do'), what: what('preset, library name or .vfx file; several with commas for review and gallery'), say: SAY, ref: { type: 'string', about: 'reference pictures: one contact sheet, or files with commas' }, times: { type: 'string', about: 'seconds of the reference frames, "0,0.1,0.4"' }, grid: { type: 'string', about: 'columns,rows of a contact sheet' }, tries: { type: 'number', about: 'for fit, default 300' }, save: { ...SAVE, about: SAVE.about + ', .vfx' }, out: OUT },
     run: async (ctx, a) => {
       const env = { ...HEADLESS, BONES_SIZE: '480x270', VFX_DO: a.do === 'print' ? 'print' : a.do, BONES_LAZY: '1' }, to = a.save && saving(a.save, '.vfx')
       if (a.do === 'describe') env.VFX_SAY = need(a, 'say', 'the effect in words'); else if (a.do !== 'list' && !(a.do === 'fit' && !a.what)) env.VFX = need(a, 'what', 'a preset, a library name or a .vfx file').split(',').map(w => source('vfx', w.trim()) ?? w.trim()).join(',')
       if (a.do === 'refine') env.VFX_SAY = need(a, 'say', 'the change in words'); if (a.do === 'compare' || a.do === 'fit') env.VFX_REF = need(a, 'ref', 'the reference pictures').split(',').map(f => inside(f.trim(), ROOT, 'ref')).join(',')
       if (a.times) env.VFX_TIMES = a.times; if (a.grid) env.VFX_GRID = a.grid; if (a.tries) env.VFX_TRIES = String(a.tries)
       const r = await program(ctx, 'vfx_demo', [], env, 600000); if (/cannot|\[bones gpu\]/.test(r.text)) r.code ||= 1
-      const made = r.made.find(f => f.endsWith('.vfx')); if (to) { if (made) copyFileSync(made, to); else if (a.do === 'print') writeFileSync(to, r.text + '\n') } return answer(r, r.made, to)
+      const made = r.made.find(f => f.endsWith('.vfx')); if (to) { if (made) copyFileSync(made, to); else if (a.do === 'print') writeFileSync(to, r.text + '\n') }
+      const pic = r.made.findIndex(f => f.endsWith('.png')); if (a.out && pic >= 0) { const o = output(a.out, '.png'); copyFileSync(r.made[pic], o); r.made[pic] = o } return answer(r, r.made, to)
     }
   },
   terrain: {
@@ -130,8 +138,8 @@ export const MAKE = {
     args: { do: act(['look', 'map', 'print'], 'what to do'), what: what('words such as "alpine valley with a lake", or a recipe file'), camera: { type: 'string', about: 'eyeX,eyeY,eyeZ,targetX,targetY,targetZ in metres' }, save: { ...SAVE, about: SAVE.about + ', .land, for print' }, out: OUT },
     run: async (ctx, a) => {
       const w = need(a, 'what', 'words or a recipe file'), out = shot(ctx, 'terrain', a.out), env = /[/\\]/.test(w) ? { RECIPE: source('', w) } : { LAND: w }; if (a.camera) env.CAM = vec(a.camera, 6).join(',')
-      if (a.do === 'look') return answer(await filmed(ctx, 'terrain_demo', env, out, 60), [out])
-      const r = await program(ctx, 'terrain_demo', [], { ...env, MAP: out, ...(a.do === 'print' ? { PRINT: '1' } : {}) }), to = a.save && saving(a.save, '.land'); if (to) writeFileSync(to, r.text + '\n'); return answer(r, [out], to)
+      if (a.do === 'look') return answer(checkedLand(await filmed(ctx, 'terrain_demo', env, out, 60)), [out])
+      const r = await program(ctx, 'terrain_demo', [], { ...env, MAP: out, ...(a.do === 'print' ? { PRINT: '1' } : {}) }), to = a.save && saving(a.save, '.land'); checkedLand(r); if (to && !r.code) writeFileSync(to, r.text.split('\n').filter(l => !/^built |^cpu |^gpu /.test(l)).join('\n').trim() + '\n'); return answer(r, r.code ? [] : [out], r.code ? undefined : to)
     }
   },
   town: {
@@ -162,7 +170,8 @@ export const MAKE = {
       const near = readdirSync(dirname(f)).filter(x => x.endsWith('.scene')).sort()[0], s = a.scene ? sceneOf(a.scene) : near ? join(dirname(f), near) : (() => { throw new Refusal('there is no scene next to the film', 'name one with --scene') })()
       if (dirname(s) !== dirname(f)) throw new Refusal('the film and its scene must be in the same folder'); const env = { ...staged(s), FILM: basename(f, '.film') }
       if (a.do === 'critic') { const r = await program(ctx, 'stage', [], { ...HEADLESS, BONES_LAZY: '1', BONES_SIZE: '64x64', ...env, CRITIC: '1' }); return answer(r) }
-      const { OPS } = await import('./ops.mjs'); return OPS.sheet.run(ctx, { game: 'stage', env, times: a.times ?? (a.do === 'shot' ? '1' : '0.5,2,4,6,8,10'), size: a.do === 'shot' ? '1280x720' : '640x360', out: a.out })
+      const { OPS } = await import('./ops.mjs'); if (a.do === 'sheet') return OPS.sheet.run(ctx, { game: 'stage', env, times: a.times ?? '0.5,2,4,6,8,10', size: '640x360', out: a.out })
+      const [t] = vec(a.times ?? '1', 1); return OPS.screenshot.run(ctx, { game: 'stage', env, frame: Math.max(1, Math.round(t * 60)), size: '1280x720', out: a.out })
     }
   }
 }
