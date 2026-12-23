@@ -1,11 +1,11 @@
 // node tools/net-web.mjs GAME [ticks] [lag] [out.png]: a native process and a browser play GAME through the relay; fails unless their
 // hashes agree. Needs build/GAME, build/web/GAME and build/relay (tools/blood build relay.main -o build/relay).
 import { createServer } from 'node:http'; import { spawn } from 'node:child_process'; import { readFileSync } from 'node:fs'; import { join, extname } from 'node:path'
-import { launch, shoot } from './browser.mjs'
+import { launch, shoot, ISOLATED } from './browser.mjs'
 const [game, ticks = '900', lag = '0', out = ''] = process.argv.slice(2), root = join('build/web', game), port = 20000 + process.pid % 20000
 const code = Array.from({ length: 16 }, () => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[Math.random() * 32 | 0]).join('')
 const mime = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm' }
-const srv = createServer((q, r) => { try { const p = new URL(q.url, 'http://x').pathname; if (p.includes('..')) throw 0; const f = join(root, p === '/' ? 'index.html' : p); const b = readFileSync(f); r.setHeader('content-type', mime[extname(f)] || 'application/octet-stream'); r.end(b) } catch { r.statusCode = 404; r.end() } }).listen(0, '127.0.0.1')
+const srv = createServer((q, r) => { try { const p = new URL(q.url, 'http://x').pathname; if (p.includes('..')) throw 0; const f = join(root, p === '/' ? 'index.html' : p); const b = readFileSync(f); for (const k in ISOLATED) r.setHeader(k, ISOLATED[k]); r.setHeader('content-type', mime[extname(f)] || 'application/octet-stream'); r.end(b) } catch { r.statusCode = 404; r.end() } }).listen(0, '127.0.0.1')
 await new Promise(r => srv.once('listening', r))
 const found = {}, note = (who, s) => { for (const l of s.split('\n')) if (l) { console.log(`${who}: ${l}`); const m = l.match(/net: result (\{.*\})/); if (m) found[who] = JSON.parse(m[1]) } }
 // Nothing stays behind, however this script ends.

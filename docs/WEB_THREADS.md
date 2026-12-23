@@ -1,0 +1,104 @@
+# Threads in the browser
+
+`par.chunks` runs on several threads in a browser too, with no change to the game and with the same bits. The page's own
+thread does chunks as always, and up to three helpers (web workers) take some of them off it. One core is always left free.
+
+`tools/build-web.sh GAME` makes two files. `game.wasm` runs in every browser, on one thread. `game.threads.wasm` is the same
+game linked for shared memory, a few KB larger; a game without parallel work gets none. `host.js` loads one of the two, never
+both. It takes the second when the page may share memory and there are three cores or more, and goes back to `game.wasm`
+whenever something is in the way: workers forbidden, no helper within half a second, too little memory, a file missing. The
+results are the same either way, so nobody is told but the console. `BONES_THREADS=n` in the address asks for n threads, 1 for
+one; `bones.threads()` in the console says how many work. `BONES_THREADS=0 tools/build-web.sh GAME` leaves the second file out.
+
+## What a host must send
+Browsers share memory only on pages sent with these two headers:
+
+    Cross-Origin-Opener-Policy: same-origin
+    Cross-Origin-Embedder-Policy: require-corp
+
+- **A server of your own**: send them with the page. Files from other addresses then need `Cross-Origin-Resource-Policy: cross-origin`.
+- **GitHub Pages and others that let you set no headers**: nothing to do. `isolate.js`, a service worker beside the game, adds
+  them to pages, and to nothing else. The first visit runs on one thread, later ones on several; the page never reloads itself.
+  It needs https or localhost, stays away in a frame, and leaves a page alone that has a service worker already.
+- **itch.io**: switch on "SharedArrayBuffer support" in the page's embed options. Without it the game runs on one thread.
+  This has not been tried with a Bones game yet.
+- **In a frame of your own page**: the page around it must be isolated as well.
+
+## What it gives
+Least of 3 runs in Chromium, 1280x720, on a 24-core machine that others were using, so take them as a rough guide.
+"Script" is the start and the first 30 frames without the waits between them.
+
+| | frame 30 stands after, 1 thread | 4 threads | script of that, 1 thread | 4 threads | a later frame, 1 thread | 4 threads |
+| --- | --- | --- | --- | --- | --- | --- |
+| terrain_demo | 5.9 s | 4.3 s | 4.1 s | 2.9 s | 0.5 ms | 0.5 ms |
+| show_beacons | 4.4 s | 3.5 s | 2.5 s | 2.0 s | 3.4 ms | 3.6 ms |
+| starter | 2.7 s | 2.1 s | 1.5 s | 1.0 s | 1.0 ms | 0.9 ms |
+| show_ruins | 3.3 s | 3.0 s | 2.2 s | 2.0 s | 1.1 ms | 1.1 ms |
+| show_jungle | 4.4 s | 4.4 s | 3.8 s | 3.9 s | 1.2 ms | 1.0 ms |
+| phys_demo | 0.9 s | 0.9 s | 0.1 s | 0.1 s | 0.5 ms | 0.5 ms |
+
+So threads shorten loading, by up to a quarter, where a game makes its world with `par.chunks`, and do nothing for the frames of these
+games: their script takes a millisecond or a few. Heavy simulation gains: in `node tools/test-threads.mjs --time` cloth takes 110 ms
+instead of 252 on four threads, and the arena scenario 97 instead of 280.
+
+Scenes that are heavy in every frame gain most. `tools/bench-threads.mjs`, Chromium, 960x540, an M4 Mac with 10 cores and other work on it,
+the middle of three rounds taken in turns. "Code" is the median time of the game's own code in a frame:
+
+| | fps, 1 thread | 2 | 4 | code, 1 thread | 2 | 4 |
+| --- | --- | --- | --- | --- | --- | --- |
+| nav_demo, 25,000 walkers | 18 | 56 | 60 | 53.3 ms | 11.5 ms | 7.7 ms |
+| phys_demo, heap of 6,000 | 10 | 19 | 48 | 95.4 ms | 50.1 ms | 13.8 ms |
+| phys_demo, heap of 3,000 | 55 | 59 | 60 | 12.6 ms | 8.7 ms | 7.0 ms |
+| nav_demo, 10,000 walkers | 59 | 55 | 60 | 6.5 ms | 4.0 ms | 2.8 ms |
+| anim_demo, 4,000 dancers | 56 | 56 | 56 | 3.0 ms | 3.0 ms | 3.8 ms |
+| cloth_demo, curtain | 60 | 56 | 54 | 4.3 ms | 3.8 ms | 3.6 ms |
+
+The first two rows gain more than the work itself does, which is about two to two and a half times as fast: a game that falls behind does up
+to three ticks in one frame to catch up, and so falls behind further. With threads it no longer does. A few fps up or down at 60 are chance.
+
+## Jobs too small to share
+Waking a helper costs some microseconds. A place in the code whose work took under 0.03 ms the last time is begun alone, and
+helpers are asked once it takes longer. A place where the page was slower with helpers four times running goes on alone for
+100 turns, unless a turn takes over 4 ms. Both only move work about; they cannot change a result.
+
+## What is patched, and why
+Blood 0.0.19 has atomics and thread-local state, but cannot build wasm for shared memory. Three things are missing, and the link step
+supplies them (`tools/wasm-ld-threads.sh`, `tools/wasm/`), without touching the compiler:
+
+1. **Atomics in the list of features.** Every function in Blood's bitcode carries `"target-features"="…,+mutable-globals,…"`, without
+   `+atomics`, so LLVM turns atomic operations into plain ones and the linker refuses shared memory. `threads.mjs before` changes that
+   list in copies of the bitcode, to text of the same length.
+2. **A lock round the allocator**, which for wasm expects one thread. `threads.c` wraps it with the linker's `--wrap`.
+3. **A way to hand a job to other threads.** `std.tasks.PoolTasks` does not compile for wasm. `par.team` does one chunk per call;
+   `threads.mjs after` finds it by name in the linked file and puts `bones_team` of `threads.c` in its place.
+
+Each step refuses anything it does not know exactly: an object that is no bitcode, another list of features, `par.team` missing or with
+other arguments. Then the build says so in one line, `GAME runs on one thread in browsers: threads: …`, and ships `game.wasm` alone.
+Expect that after an update of Blood, and run `node tools/test-threads.mjs`.
+
+**What to ask for in Blood:** one switch, for instance `BLOOD_CPU=-matomics`, that adds `+atomics` to the features of every function for
+wasm32. It makes step 1 unnecessary, and that is the only fragile one. Today the switch is taken without a word and does nothing:
+
+    namespace add
+    @export("add")
+    pub fn add(n: u64) -> u64 { let a = std.sync.Atomic.new(n)
+        let _ = a.fetch_add(1, .AcqRel)
+        a.load(.Acquire) }
+
+    BLOOD_CPU=-matomics blood build add --target wasm32-unknown-unknown --emit cdylib    (linked with --shared-memory --import-memory)
+    wasm-ld: error: --shared-memory is disallowed by ….lto.o because it was not compiled with 'atomics' or 'bulk-memory' features.
+
+With a lock in the wasm allocator and a task service that takes a function to run on the other threads, steps 2 and 3 would go too.
+
+## Waiting on the page's own thread
+A page may not sleep, so it waits awake, in two places. **The allocator's lock** is held for some tens of nanoseconds: threads keep freed
+blocks of their own and seldom come for it, `calloc` clears outside it, and only a large `realloc` copies inside. **The end of a job**: when no
+chunk is left the page waits for helpers to finish their last. If the system takes the core from a helper at that moment, the page waits until
+it is given back; no program in a browser can prevent that. It is made rare by leaving a core free and by the rule above that
+sends slow places back to one thread. A helper that traps stops the game with the usual message, as the page itself would have.
+
+## Tests
+- `node tools/test-threads.mjs`: 22 scenarios on 1, 2, 4 and 8 threads against one, tick by tick; a helper that traps; refusals of the link step;
+  `threads.o` against `threads.c`. With `tools/same.sh`, which compares native and wasm, that makes native = wasm = wasm with threads.
+- `node tools/test-web-threads.mjs`: every way back to one thread in Chromium, and the hashes in Chromium, Firefox and WebKit where
+  Playwright has them. Tried: Chromium, Firefox 150 and WebKit 26.4 on Linux. Not tried: Safari on a Mac or a phone.
