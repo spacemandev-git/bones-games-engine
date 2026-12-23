@@ -1,4 +1,4 @@
-/// Worlds of cells to dig, build and break. SCENE = land | yard | cracks | spans. BLAST = tick:x,y,z,radius,power;… sets off charges; in the land y counts from the ground. STRIKE = tick,every,count,power strikes with a tool where the camera looks. LAND = words for the land, EYE = x,y,z and LOOK = x,y,z film from a place.
+/// Worlds of cells to dig, build and break. SCENE = land | yard | cracks | spans | fire. FIRE = tick:x,y,z;… sets fire to cells. BLAST = tick:x,y,z,radius,power;… sets off charges; in the land y counts from the ground. STRIKE = tick,every,count,power strikes with a tool where the camera looks. LAND = words for the land, EYE = x,y,z and LOOK = x,y,z film from a place.
 namespace voxel_demo
 
 fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
@@ -14,6 +14,8 @@ pub struct Game {
     charges: Vec<(u64, math.Vec3, f32, f32)> = []
     /// First tick, ticks between two, how many, power.
     strikes: [f32; 4] = [0.0, 1.0, 0.0, 1.0]
+    /// Tick and cell that is set on fire.
+    fires: Vec<(u64, [i32; 3])> = []
     ticks: u64 = 0
     /// The slowest step: which, its nanoseconds and its loose pieces; and how many took over 8 ms.
     worst: [u64; 3] = [0, 0, 0]
@@ -34,6 +36,7 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     if scene == "yard" { return yard(k) }
     if scene == "cracks" { return cracks(k) }
     if scene == "spans" { return spans(k) }
+    if scene == "fire" { return burning(k) }
     let words = app.env("LAND") ?? "hills"
     let (recipe, odd) = voxel.describe(words, (std.num.parse_u64(app.env("SEED") ?? "1") ?? 1).to_u32())
     for w in odd { app.log("voxel_demo: LAND does not know \"$w\"") }
@@ -55,6 +58,12 @@ fn Game.orders(mut g: Game) needs { rhi.Plat } {
         if n.len() == 5 { g.charges.push((std.num.parse_u64(q[0]) ?? 0, v3(n[0], n[1], n[2]), n[3], n[4])) }
     }
     if g.scene == "land" { for c in mut g.charges { c.1.y += g.vox.map.floor(c.1.x, c.1.z, 60.0) ?? 0.0 } }
+    for c in (app.env("FIRE") ?? "").split(";") {
+        let q = c.split(":")
+        if q.len() != 2 { continue }
+        let n = numbers(q[1])
+        if n.len() == 3 { g.fires.push((std.num.parse_u64(q[0]) ?? 0, [n[0].floor().to_i32(), n[1].floor().to_i32(), n[2].floor().to_i32()])) }
+    }
     let n = numbers(app.env("STRIKE") ?? "")
     if n.len() == 4 { g.strikes = [n[0], std.f32.max(n[1], 1.0), n[2], n[3]] }
 }
@@ -93,6 +102,39 @@ fn spans(move k: kit.Kit) -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } 
     if g.charges.len() == 0 { g.charges = [(60, v3(-8.0, 2.0, 5.0), 3.3, 40.0), (200, v3(8.5, 2.5, 6.5), 1.2, 40.0), (320, v3(11.5, 2.5, 6.5), 1.2, 40.0)] }
     g
 }
+/// A hut by a wood, a stack of powder kegs behind a wall, and a row of them that leads there.
+fn burning(move k: kit.Kit) -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    k.shadows = 80.0
+    let v = kit.Voxels.new(mut k, kit.VoxelsDesc { map: voxel.MapDesc { burden: 1.0, fires: 260, spread: 16.0 } })
+    let made: u64 = v.map.sketch(HUT, math.Vec3.ZERO) catch { voxel.Bad { why } => {
+        app.log("fire: $why")
+        0
+    } }
+    app.log("fire: $made cells")
+    let eye = point("EYE", v3(2.0, 8.5, 24.0))
+    v.arrive(eye)
+    let g = Game { k, world: phys.World.new(), vox: v, scene: "fire", eye, at: point("LOOK", v3(1.0, 2.5, 0.0)) }
+    g.orders()
+    if g.fires.len() == 0 { g.fires = [(10, [-10, 1, 4]), (900, [15, 0, 5])] }
+    g
+}
+const HUT: str = """
+box grass at=-28,-1,-24 size=56,1,48
+box dirt at=-28,-4,-24 size=56,3,48
+box stone at=-28,-8,-24 size=56,4,48
+box log at=-12,0,-3 size=9,5,8 hollow=1
+box air at=-9,0,4 size=2,3,1
+box planks at=-11,1,-2 size=2,1,2
+roof thatch at=-13,5,-4 size=11,5,10
+box log at=-1,0,-8 size=1,5,1
+ball leaves at=-3,3,-10 size=5,5,5
+box birch_log at=-18,0,2 size=1,4,1
+ball leaves at=-20,3,0 size=5,5,5
+box stone_brick at=8,0,-5 size=8,4,1
+box stone_brick at=8,0,-5 size=1,4,8
+box powder at=10,0,-3 size=3,2,2
+box powder at=15,0,-2 size=1,1,8
+"""
 /// On the left two bridges over a cut, the front one of brick on a pillar, the back one of planks; on the right a roof on posts.
 const SPANS: str = """
 box grass at=-28,-4,-24 size=56,4,48
@@ -129,6 +171,7 @@ pub fn Game.step(mut g: Game) needs { std.tasks.Tasks } {
         let _ = g.vox.blast(mut g.world, c.1, c.2, c.3)
         let _ = g.k.burst_as("blast", vfx.Place { pos: c.1, scale: c.2 * 0.5 })
     } }
+    for f in g.fires { if f.0 == g.ticks { let _ = g.vox.map.kindle(f.1) } }
     let (first, every, count, power) = (g.strikes[0], g.strikes[1], g.strikes[2], g.strikes[3])
     let since = g.ticks.to_f32() - first
     if since >= 0.0 && since < every * count && g.ticks % every.to_u64() == first.to_u64() % every.to_u64() { let _ = g.vox.strike(mut g.world, g.eye, g.at.sub(g.eye).normalize_or_zero(), 60.0, power) }

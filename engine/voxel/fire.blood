@@ -1,0 +1,166 @@
+namespace voxel
+
+// What burns and what goes off. A fire is one burning cell with a time to live; every eighth tick it reaches for one of the cells round it,
+// chosen by a hash of the cell and the clock, so the same fire burns the same way everywhere. Two limits keep it in hand: how many cells
+// burn at one time, and how far from where it was lit it may go. Powder has a fuse, and what a blast reaches of it goes off a moment later.
+
+/// One burning cell. `far`: steps from where it was lit.
+@derive(Copy) pub struct Fire { pub cell: [i32; 3], pub block: u8, pub left: u32, pub far: u16 = 0 }
+/// Powder with its fuse lit.
+@derive(Copy) pub struct Fuse { pub cell: [i32; 3], pub block: u8, pub left: u32 }
+/// Most fuses that burn at one time, and blasts in one tick; the others wait their turn.
+const FUSES: u64 = 1024
+const AT_ONCE: u64 = 2
+/// Ticks of a fuse that a blow or a fire lit, and at most of one that a blast did.
+const LONG_FUSE: u32 = 60
+const SHORT_FUSE: u32 = 5
+
+/// Whether a cell burns now.
+pub fn Map.burning(m: Map, c: [i32; 3]) -> bool { if wound_at(m.wounds, c) is .Some(i) { m.wounds[i].look & EMBER != 0 } else { false } }
+/// Sets fire to a cell, or to the fuse of powder. False when it does not burn, is shut in, or `MapDesc.fires` are burning already.
+pub fn Map.kindle(mut m: Map, c: [i32; 3]) -> bool { m.catch_fire(c, 0) }
+fn Map.catch_fire(mut m: Map, c: [i32; 3], far: u16) -> bool {
+    let b = m.get(c[0], c[1], c[2])
+    if b == AIR || b == UNKNOWN { return false }
+    if m.palette.blocks[b.to_u64()].bursts > 0.0 { return m.light_fuse(c, LONG_FUSE) }
+    if m.palette.blocks[b.to_u64()].burns <= 0.0 || m.fires.len() >= m.most_fires || m.burning(c) || !m.shows(c[0], c[1], c[2]) || m.wet(c) { return false }
+    let left = ((60.0 + 220.0 * m.palette.blocks[b.to_u64()].hard) * (0.7 + 0.6 * unit(hash(c[0], c[1], c[2], 61)))).to_u32()
+    m.fires.push(Fire { cell: c, block: b, left: std.num.max(left, 30), far })
+    let _ = m.hurt(c, b, 0.0, true, SOOT | EMBER)
+    true
+}
+/// Lights the fuse of a block of powder. One that burns already gets no longer.
+fn Map.light_fuse(mut m: Map, c: [i32; 3], left: u32) -> bool {
+    let b = m.get(c[0], c[1], c[2])
+    if b == AIR || b == UNKNOWN || m.palette.blocks[b.to_u64()].bursts <= 0.0 { return false }
+    for i in 0..m.fuses.len() { if m.fuses[i].cell == c {
+        m.fuses[i].left = std.num.min(m.fuses[i].left, left)
+        return true
+    } }
+    if m.fuses.len() >= FUSES { return false }
+    m.fuses.push(Fuse { cell: c, block: b, left })
+    if left > SHORT_FUSE + 14 { m.news.push(News { what: .Fuse, at: m.middle_of(c), block: b, size: left.to_f32() / 60.0 }) }
+    true
+}
+/// Puts out every fire and fuse within `radius` metres. Returns how many.
+pub fn Map.douse(mut m: Map, at: math.Vec3, radius: f32) -> u64 {
+    let n = m.fires.len() + m.fuses.len()
+    let out: Vec<[i32; 3]> = [f.cell for f in m.fires if m.middle_of(f.cell).distance(at) <= radius]
+    for c in out { m.cool(c) }
+    m.fires = [f for f in m.fires if m.middle_of(f.cell).distance(at) > radius]
+    m.fuses = [f for f in m.fuses if m.middle_of(f.cell).distance(at) > radius]
+    n - m.fires.len() - m.fuses.len()
+}
+/// It glows no more and stays black.
+fn Map.cool(mut m: Map, c: [i32; 3]) {
+    let .Some(i) = wound_at(m.wounds, c) else { return }
+    if m.wounds[i].look & EMBER == 0 { return }
+    m.wounds[i].look = SOOT
+    m.relook(m.wounds[i].chunk)
+}
+/// Whether water touches a cell.
+fn Map.wet(m: Map, c: [i32; 3]) -> bool {
+    for d in NEAR { if m.fluid(m.get(c[0] + d[0], c[1] + d[1], c[2] + d[2])) { return true } }
+    false
+}
+/// Whether a block is water or the like: one sees into it and falls through.
+fn Map.fluid(m: Map, b: u8) -> bool { m.forms[b.to_u64()] == 3 && b != UNKNOWN && m.palette.blocks[b.to_u64()].soft }
+/// Fire that a blast leaves behind: a few cells of what burns round the hole.
+fn Map.scorch(mut m: Map, cells: Vec<Wound>) {
+    if m.most_fires == 0 { return }
+    let lit = 0u32
+    for w in cells {
+        if w.look & SOOT == 0 || m.palette.blocks[w.block.to_u64()].burns <= 0.0 { continue }
+        let c = w.place()
+        if unit(hash(c[0], c[1], c[2], 63 + m.clock)) > m.palette.blocks[w.block.to_u64()].burns * 0.5 { continue }
+        if m.catch_fire(c, 0) { lit += 1 }
+        if lit >= 10 { return }
+    }
+}
+/// One tick of every fire and fuse.
+fn Map.blaze(mut m: Map) {
+    if m.fuses.len() > 0 {
+        let kept: Vec<Fuse> = []
+        let went: u64 = 0
+        let old = std.mem.take(mut m.fuses)
+        for f in old {
+            // Dug out or built over meanwhile.
+            if m.get(f.cell[0], f.cell[1], f.cell[2]) != f.block { continue }
+            if f.left > 1 || went >= AT_ONCE {
+                kept.push(Fuse { left: std.num.max(f.left, 2) - 1, ..f })
+                continue
+            }
+            went += 1
+            let _ = m.set(f.cell[0], f.cell[1], f.cell[2], AIR)
+            m.news.push(News { what: .Burst, at: m.middle_of(f.cell), block: f.block, size: m.palette.blocks[f.block.to_u64()].bursts })
+        }
+        for f in m.fuses { kept.push(f) }
+        m.fuses = kept
+    }
+    if m.fires.len() == 0 { return }
+    // Cells burn out together six times a second, since each change of cells costs new faces and light.
+    let sweep = m.clock % 10 == 0
+    let spent: Vec<Fire> = []
+    let gone = false
+    for i in 0..m.fires.len() {
+        let f = m.fires[i]
+        if f.left > 1 { m.fires[i].left -= 1 }
+        if (m.clock + hash(f.cell[0], f.cell[1], f.cell[2], 64) % 8) % 8 == 0 { gone = m.reach_out(f) || gone }
+        if sweep && f.left <= 10 { spent.push(f) }
+    }
+    if spent.len() == 0 && !gone { return }
+    for f in spent {
+        let c = f.cell
+        if m.get(c[0], c[1], c[2]) != f.block { continue }
+        let b = m.palette.blocks[f.block.to_u64()].clone()
+        let ash = if b.ash.is_empty() || unit(hash(c[0], c[1], c[2], 65)) >= b.keeps { AIR } else { m.palette.find(b.ash) ?? AIR }
+        let _ = m.set(c[0], c[1], c[2], ash)
+        if ash != AIR { let _ = m.hurt(c, ash, 0.0, true, SOOT) }
+    }
+    m.fires = [f for f in m.fires if !(sweep && f.left <= 10) && m.get(f.cell[0], f.cell[1], f.cell[2]) == f.block && m.burning(f.cell)]
+}
+/// A fire tries one cell beside it, above more often than below. True when water put it out.
+fn Map.reach_out(mut m: Map, f: Fire) -> bool {
+    let c = f.cell
+    if m.get(c[0], c[1], c[2]) != f.block { return true }
+    if m.wet(c) {
+        m.cool(c)
+        return true
+    }
+    if f.far.to_f32() * m.cell >= m.spread { return false }
+    let r = hash(c[0] + m.clock.to_i32() % 8192 * 7, c[1], c[2], 66)
+    let up = [-1i32, 0, 0, 1, 1][(r >> 8).to_u64() % 5]
+    let to = [c[0] + (r & 15).to_i32() % 3 - 1, c[1] + up, c[2] + (r >> 4 & 15).to_i32() % 3 - 1]
+    let b = m.get(to[0], to[1], to[2])
+    if b == AIR || b == UNKNOWN { return false }
+    let k = m.palette.blocks[b.to_u64()].burns
+    if m.palette.blocks[b.to_u64()].bursts > 0.0 || (k > 0.0 && unit(hash(to[0], to[1], to[2], 67 + m.clock)) < k) { let _ = m.catch_fire(to, f.far + 1) }
+    false
+}
+/// Takes all powder out of a piece that lies about, for the moment it goes off: the middle of it in metres from the corner of the piece's
+/// first cell, a block of it, and how many cells there were.
+pub fn Piece.unload(mut p: Piece, palette: Palette, cell: f32) -> Option<(math.Vec3, u8, u64)> {
+    let (sum, n, b) = (math.Vec3.ZERO, 0u64, AIR)
+    for z in 0..p.size[2] { for y in 0..p.size[1] { for x in 0..p.size[0] {
+        let k = p.get(x, y, z)
+        if k == AIR || palette.blocks[k.to_u64()].bursts <= 0.0 { continue }
+        p.cells[p.index(x, y, z)] = AIR
+        sum = sum.add(math.Vec3.new(x.to_f32() + 0.5, y.to_f32() + 0.5, z.to_f32() + 0.5))
+        n += 1
+        b = k
+    } } }
+    if n == 0 { return .None }
+    p.weigh(palette, cell)
+    .Some((sum.scale(cell / n.to_f32()), b, n))
+}
+/// Whether there is powder in a piece.
+pub fn Piece.loaded(p: Piece, palette: Palette) -> bool {
+    for b in p.cells { if b != AIR && palette.blocks[b.to_u64()].bursts > 0.0 { return true } }
+    false
+}
+/// Ticks left of the shortest fuse in a piece that just came out of the map, 0 when none is lit.
+pub fn Map.fuse_in(m: Map, p: Piece) -> u32 {
+    let least = 0u32
+    for f in m.fuses { if p.get(f.cell[0] - p.at[0], f.cell[1] - p.at[1], f.cell[2] - p.at[2]) == f.block && (least == 0 || f.left < least) { least = f.left } }
+    least
+}

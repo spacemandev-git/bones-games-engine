@@ -41,6 +41,10 @@ pub struct MapDesc {
     /// How heavy spans count: bridges, floors, roofs and pillars that bear too much creak, crack and break, each block after its `reach`.
     /// 0 leaves that out, 1 is as the blocks say, 0.5 forgives twice as much. Only what is near a change is looked at.
     pub burden: f32 = 0.0
+    /// Most cells that burn at one time: 0 and nothing ever does, 200 is a house. What lies beyond waits until others have burnt out.
+    pub fires: u64 = 0
+    /// Metres a fire goes from where it was lit, at most.
+    pub spread: f32 = 10.0
 }
 /// A world of cells. Positions in cells are whole numbers; cell (x, y, z) fills x to x + 1 times `cell` metres.
 pub struct Map {
@@ -75,6 +79,11 @@ pub struct Map {
     /// See burden.blood: places to look at, and joints that are about to break.
     looks: Vec<([i32; 3], [i32; 3])> = []
     creaks: Vec<Creak> = []
+    /// See fire.blood: what burns now, and powder with its fuse lit.
+    pub fires: Vec<Fire> = []
+    pub fuses: Vec<Fuse> = []
+    pub most_fires: u64 = 0
+    pub spread: f32 = 10.0
     /// What happened in the last `tick`, for sounds, dust and light.
     pub news: Vec<News> = []
     /// Ticks since the world began, see `tick`.
@@ -92,7 +101,7 @@ const DEEP: i32 = -1000000
 pub fn Map.new(d: MapDesc) -> Map {
     let palette = if d.palette.blocks.len() > 0 { d.palette.clone() } else { Palette.standard() }
     let forms = palette.forms()
-    Map { forms, palette, cell: std.f32.max(d.cell, 0.01), light: d.light, recipe: d.recipe, base: if d.recipe is .Some(_) { DEEP } else { d.base }, balance: d.balance, burden: d.burden }
+    Map { forms, palette, cell: std.f32.max(d.cell, 0.01), light: d.light, recipe: d.recipe, base: if d.recipe is .Some(_) { DEEP } else { d.base }, balance: d.balance, burden: d.burden, most_fires: d.fires, spread: d.spread }
 }
 /// Call it after changing `palette` when chunks are there already.
 pub fn Map.renew(mut m: Map) {
@@ -291,8 +300,9 @@ pub fn Map.edit(mut m: Map, lo: [i32; 3], hi: [i32; 3], f: |i32, i32, i32, u8| -
 /// Fills a box of cells.
 pub fn Map.fill(mut m: Map, lo: [i32; 3], hi: [i32; 3], b: u8) -> u64 { m.edit(lo, hi) { _x, _y, _z, _was => b } }
 
-/// What `tick` tells: a joint creaks (`size` 0 to 1, how near its end it is) or snaps.
-@derive(Copy, Eq) pub enum What { Creak, Snap }
+/// What `tick` tells: a joint creaks (`size` 0 to 1, how near its end it is) or snaps; a fuse is lit (`size` in seconds); powder goes off
+/// (`size` in metres), and it is up to the caller to `dig_lumps` and `shatter` there, as `kit.Voxels` does.
+@derive(Copy, Eq) pub enum What { Creak, Snap, Fuse, Burst }
 @derive(Copy) pub struct News { pub what: What, pub at: math.Vec3, pub block: u8, pub size: f32 }
 
 /// What was dug out: how much of each block, and where some of it was, for dust and crumbs.
@@ -337,6 +347,9 @@ fn Map.dig_out(mut m: Map, at: math.Vec3, radius: f32, power: f32, keep: bool, m
     let each = std.f32.max(r * r * r * 4.2 / 64.0, 1.0)
     let due: f32 = 0.0
     let cell = m.cell
+    // Powder does not vanish, it goes off a moment later.
+    let powder: Vec<bool> = [b.bursts > 0.0 for b in m.palette.blocks]
+    let lit: Vec<[i32; 3]> = []
     // Cracked blocks give way sooner. The list is put aside, since the map is busy.
     let hurt = std.mem.take(mut m.wounds)
     let n = m.edit(lo, hi) { x, y, z, was =>
@@ -346,7 +359,10 @@ fn Map.dig_out(mut m: Map, at: math.Vec3, radius: f32, power: f32, keep: bool, m
             let need = hard[was.to_u64()]
             let force = power * (1.0 - t * t)
             if t < 1.0 && force < need && wound_at(hurt, [x, y, z]) is .Some(i) { need *= 1.0 - hurt[i].harm.to_f32() / 256.0 }
-            if t >= 1.0 || force < need { was } else {
+            if t >= 1.0 || force < need { was } else if powder[was.to_u64()] {
+                lit.push([x, y, z])
+                was
+            } else {
                 d.of[was.to_u64()] += 1
                 d.kilograms += weight[was.to_u64()]
                 d.lo = [std.num.min(d.lo[0], x), std.num.min(d.lo[1], y), std.num.min(d.lo[2], z)]
@@ -363,6 +379,7 @@ fn Map.dig_out(mut m: Map, at: math.Vec3, radius: f32, power: f32, keep: bool, m
     }
     d.count = n
     m.wounds = hurt
+    for q in lit { let _ = m.light_fuse(q, if keep { SHORT_FUSE + hash(q[0], q[1], q[2], 62) % 14 } else { LONG_FUSE }) }
     if n > 0 { m.unhurt(d.lo, d.hi) }
     d
 }
