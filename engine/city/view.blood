@@ -343,17 +343,24 @@ fn View.build(mut v: View, c: City, i: u64, level: u32) needs { rhi.Host } {
 }
 /// Instances grouped by key, model times `per` plus something less, and the groups. Copies with the key `NONE` are left out.
 fn pack_props(p: [Prop], key: [u32], per: u32) -> (Vec<u32>, Vec<Run>) {
+    let n: u64 = 0
+    for k in key { if k != NONE { n += 1 } }
+    let w: Vec<u32> = Vec.filled(n * 10, 0u32)
+    let runs = pack_into(mut w, 0, p, key, per)
+    (w, runs)
+}
+/// The same into `w`, from its instance `first` on.
+fn pack_into(mut w: [u32], first: u32, p: [Prop], key: [u32], per: u32) -> Vec<Run> {
     let count: Vec<u32> = Vec.filled((MODELS * per).to_u64(), 0u32)
     for k in key { if k != NONE { count[k.to_u64()] += 1 } }
     let runs: Vec<Run> = []
-    let sum: u32 = 0
+    let sum = first
     for k in 0..count.len() {
         let n = count[k]
         if n > 0 { runs.push(Run { model: k.to_u32() / per, detail: k.to_u32() % per, first: sum, count: n }) }
         count[k] = sum
         sum += n
     }
-    let w: Vec<u32> = Vec.filled(sum.to_u64() * 10, 0u32)
     for i in 0..p.len() {
         if key[i] == NONE { continue }
         let q = p[i]
@@ -371,7 +378,7 @@ fn pack_props(p: [Prop], key: [u32], per: u32) -> (Vec<u32>, Vec<Run>) {
         w[o + 8] = pack_unorm(v3(q.tint.x.sqrt(), q.tint.y.sqrt(), q.tint.z.sqrt()), 255)
         w[o + 9] = q.state.to_bits()
     }
-    (w, runs)
+    runs
 }
 
 /// Streams tiles and sends this frame's cars, people, signals and light. Call after `Frame.begin` and before the passes.
@@ -412,6 +419,7 @@ pub fn View.update(mut v: View, f: gfx.Frame, c: City, t: Traffic, night: f32, w
     let on: f32 = if night > 0.15 { 8.0 } else { 0.0 }
     for q in extra { if q.model < PERSON && on > 0.0 { light_car(mut glow, mut lights, mut shine, q, eye, true) } }
     let fade = v.desc.far * 0.6
+    let shade = most(f.env.shadow_distance + 40.0, 130.0)
     for i in 0..t.cars.len() {
         let me = t.cars[i]
         let (q, h, climb) = t.pose(i)
@@ -419,14 +427,15 @@ pub fn View.update(mut v: View, f: gfx.Frame, c: City, t: Traffic, night: f32, w
         if d > fade { continue }
         let car = Prop { model: me.model, pos: q, yaw: yaw_to(h), pitch: climb, tint: me.tint, state: on + (if me.braking { 1.0 } else { 0.0 }) + (if me.blink < 0 { 2.0 } else if me.blink > 0 { 4.0 } else { 0.0 }) }
         if on > 0.0 { light_car(mut glow, mut lights, mut shine, car, eye, box_seen(planes, q.sub(math.Vec3.splat(8.0)), q.add(math.Vec3.splat(8.0)))) }
-        if d < 1600.0 {
+        // A car's shadow is short, so far ones only count when they are in the picture.
+        if d < shade || (d < 1600.0 && box_seen(planes, q.sub(math.Vec3.splat(6.0)), q.add(math.Vec3.splat(6.0)))) {
             p.push(car)
             near.push(if d < 70.0 { FULL } else if d < FAR_PROPS { PLAIN } else if d < TINY_PROPS { FAR } else { TINY })
         }
     }
     for w in t.walkers {
         let d = w.pos.distance(eye)
-        if d > 220.0 { continue }
+        if d > 220.0 || (d > shade && !box_seen(planes, w.pos.sub(math.Vec3.splat(3.0)), w.pos.add(math.Vec3.splat(3.0)))) { continue }
         p.push(Prop { model: w.model, pos: w.pos, yaw: yaw_to(w.dir), scale: math.Vec3.splat(w.size), tint: w.tint, state: w.stride })
         near.push(if d < 45.0 { FULL } else if d < 100.0 { PLAIN } else { FAR })
     }
@@ -442,7 +451,8 @@ pub fn View.update(mut v: View, f: gfx.Frame, c: City, t: Traffic, night: f32, w
         }
     }
     v.crowd_runs = []
-    let words: Vec<u32> = []
+    let keys: Vec<Vec<u32>> = []
+    let kept: u64 = 0
     for list in 0..=gfx.CASCADES {
         let key: Vec<u32> = Vec.filled(p.len(), NONE)
         for i in 0..p.len() {
@@ -450,14 +460,19 @@ pub fn View.update(mut v: View, f: gfx.Frame, c: City, t: Traffic, night: f32, w
             if list == 0 {
                 let e = math.Vec3.splat(REACH[q.model.to_u64()])
                 if box_seen(planes, q.pos.sub(e), q.pos.add(e)) { key[i] = q.model * DETAILS + near[i] }
-            } else if q.model != SIGNAL_LAMPS && v.reaches(q.pos.add(v3(0.0, 3.0, 0.0)), REACH[q.model.to_u64()], (list - 1).to_u64()) {
+            } else if q.model != SIGNAL_LAMPS && (q.model > PERSON_COAT || q.pos.distance_sq(eye) < shade * shade) && v.reaches(q.pos.add(v3(0.0, 3.0, 0.0)), REACH[q.model.to_u64()], (list - 1).to_u64()) {
                 key[i] = q.model * DETAILS + std.num.max(near[i], CAST_DETAIL[(list - 1).to_u64()])
             }
         }
-        let (w, runs) = pack_props(p, key, DETAILS)
-        let first = (words.len() / 10).to_u32()
-        v.crowd_runs.push([Run { first: r.first + first, ..r } for r in runs])
-        for x in w { words.push(x) }
+        for k in key { if k != NONE { kept += 1 } }
+        keys.push(key)
+    }
+    let words: Vec<u32> = Vec.filled(kept * 10, 0u32)
+    let first: u32 = 0
+    for key in keys {
+        let runs = pack_into(mut words, first, p, key, DETAILS)
+        for r in runs { first += r.count }
+        v.crowd_runs.push(runs)
     }
     if words.len() > v.crowd_cap {
         if v.crowd.id != 0 { rhi.destroy_buffer(v.crowd) }
