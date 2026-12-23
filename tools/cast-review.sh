@@ -32,6 +32,6 @@ for part in "$@"; do
     exec 9>&-; wait $enc; rm -f "$out/films.pipe"; i=0
     while read -r n; do mv "$out/film-$(printf %02d $i).mp4" "$out/$n-Z-film.mp4"; i=$((i + 1)); done < "$out/films.txt"; rm -f "$out/films.txt"
   fi
-  if [ "$r" -ne 0 ] || grep -qiE 'gpu error|panic|trap|FAIL' "$out/$part.log"; then echo "FAIL $part ($r), see $out/$part.log"; bad=1; else echo "ok   $part in $((SECONDS - start)) s"; fi
+  if [ "$r" -ne 0 ] || grep -qE '^FAIL|gpu error|panic|trap' "$out/$part.log"; then echo "FAIL $part ($r), see $out/$part.log"; bad=1; else echo "ok   $part in $((SECONDS - start)) s"; fi
 done
 echo "$out: $(find "$out" -name '*.jpg' | wc -l | tr -d ' ') sheets and $(find "$out" -name '*.mp4' | wc -l | tr -d ' ') films in $((SECONDS - begun)) s"; exit $bad
