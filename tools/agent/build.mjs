@@ -14,12 +14,13 @@ const FIX = {
   untyped_literal: 'write the type: `let x: u64 = 5` or `5u64`',
   unbound_name: 'check the spelling with: bones docs NAME; a new package also needs a Dep in package.blood',
   argument_arity_mismatch: 'match the signature',
+  closure: 'a closure can only be written inside a call: name a function with fn instead, or write the result with a comprehension',
   integer_overflow: 'use wider types, or @overflow(wrap) for hashes'
 }
 /// One diagnostic of the compiler as "file:line:col code: reason", the source line, and the fix.
 export function shorten(d) {
-  const head = d.split('\n')[0], m = /^(?:\[\w+\] )?rejected (\w+): ([\s\S]*?)(?: \(([^()]*)\))? at ([^\s:]+):(\d+):(\d+)/.exec(head); if (!m) return head.slice(0, 400)
-  const [, code, why, , file, line, col] = m, src = d.split('\n').find(l => l.startsWith(line + ' |'))?.replace(/^\d+ \|\s?/, '').trim(), hint = /did you mean ([\w.]+)/.exec(why)?.[1]
+  const head = d.split('\n')[0], m = /^(?:\[\w+\] )?(?:rejected|unsupported) (\w+): ([\s\S]*?)(?: \(([^()]*)\))? at ([^\s:]+):(\d+):(\d+)/.exec(head); if (!m) return head.slice(0, 400)
+  const [, code, long, , file, line, col] = m, why = code === 'closure' ? 'closures cannot be stored' : long, src = d.split('\n').find(l => l.startsWith(line + ' |'))?.replace(/^\d+ \|\s?/, '').trim(), hint = /did you mean ([\w.]+)/.exec(why)?.[1]
   // The call being made: the signature is what the reader needs next.
   const called = src && [...src.matchAll(/([A-Za-z_][\w.]*)\s*\(/g)].map(x => x[1]).find(n => signature(hint || n)), sig = signature(hint || called || '')
   const more = d.split('\n').slice(1).filter(l => /^ at .*: `/.test(l)).map(l => l.trim().replace(/ \(expr \d+\)/, ''))
@@ -27,7 +28,7 @@ export function shorten(d) {
 }
 /// Pulls the compiler's refusals out of its plain output.
 export function refusals(text) {
-  const out = []; for (const l of text.split('\n')) if (/^(\[\w+\] )?rejected /.test(l)) out.push(l); else if (out.length) out[out.length - 1] += '\n' + l
+  const out = []; for (const l of text.split('\n')) if (/^(\[\w+\] )?(rejected|unsupported) /.test(l)) out.push(l); else if (out.length) out[out.length - 1] += '\n' + l
   return out.length ? out.map(shorten) : [text.trim().split('\n').slice(-12).join('\n')]
 }
 const json = t => { try { return JSON.parse(t.slice(t.indexOf('{'))) } catch { return null } }
@@ -42,6 +43,7 @@ export async function check(ctx) {
 }
 export async function test(ctx, pkg, name) {
   const r = await exec(BLOOD, ['--json', 'test', ...(pkg ? [pkg] : []), ...(name ? ['-k', name] : [])], { ...ctx, timeout: 900000, limit: 8 << 20 }), j = json(r.out)
+  if (j?.refusals?.length) throw new Refusal(`${pkg || 'the workspace'} does not compile, so no test ran\n${refusals(j.refusals.map(x => x.why).join('\n')).slice(0, 12).join('\n')}`)
   if (!j?.choices?.length) { if (j && !j.diagnostics?.length && r.code !== 1) return `no tests${pkg ? ` in ${pkg}` : ''}`; throw new Refusal(refusals(j?.diagnostics?.join('\n') || r.all).slice(0, 12).join('\n')) }
   const bad = j.choices.filter(c => !c.cached && !c.replay_passed && c.observation?.stop !== 'Complete'), ok = j.choices.length - bad.length
   if (r.code === 0 && !bad.length) return `ok: ${j.choices.length} tests pass${pkg ? ` in ${pkg}` : ''}`
@@ -91,7 +93,28 @@ export function create(name) {
     swap(join(to, 'package.blood'), [['/// `starter`: the smallest lit game. Copy this folder to begin a new one.', `/// \`${name}\`: say here what the game is.`], ['"starter"', `"${name}"`], ['"starter.main"', `"${name}.main"`], ['deps: [', 'deps: [Dep { name: "agent" }, ']])
     const src = join(to, name + '.blood'); cpSync(join(to, 'starter.blood'), src); rmSync(join(to, 'starter.blood'))
     swap(src, [['namespace starter', `namespace ${name}`], ['/// The smallest lit game: hills, a crate you drive with WASD, a glass ball. Copy it to begin a new one.', `/// ${name}: hills, a crate you drive with WASD, a glass ball. Change it into your game.`], ['"Bones starter"', `"${name}"`],
-      ['    app: app.App\n', '    app: app.App\n    agent: agent.Agent\n'], ['Game { app: a,', 'Game { agent: agent.Agent.open(), app: a,'],
+      ['pub struct Game {', '/// The rules advance in steps of this many seconds, whatever the screen does.\nconst STEP: f32 = 0.016666668\n\npub struct Game {'],
+      ['    app: app.App\n', '    app: app.App\n    agent: agent.Agent\n'], ['z: 0.0 }\n}\n', 'z: 0.0 }\n    carry: f32 = 0.0\n}\n'],
+      ['pub fn frame(', `/// One sixtieth of a second. All rules belong here: the same input then always gives the same game.
+fn Game.tick(mut g: Game) {
+    let i = g.app.input
+    g.pos.x += i.axis(app.KEY_A, app.KEY_D) * 8.0 * STEP
+    g.pos.z += i.axis(app.KEY_W, app.KEY_S) * 8.0 * STEP
+    g.pos.y = g.ground.height(g.pos.x, g.pos.z) + 0.5
+}
+
+/// Runs the ticks that are due, tells the tools what happened, and draws.
+pub fn frame(`],
+      [`    let i = g.app.input
+    g.pos.x += i.axis(app.KEY_A, app.KEY_D) * 8.0 * g.app.dt
+    g.pos.z += i.axis(app.KEY_W, app.KEY_S) * 8.0 * g.app.dt
+    g.pos.y = g.ground.height(g.pos.x, g.pos.z) + 0.5
+    g.batch.clear()\n`, `    g.carry = std.f32.min(g.carry + g.app.dt, 0.1)
+    while g.carry > STEP * 0.99 {
+        g.tick()
+        g.carry -= STEP
+    }
+    g.batch.clear()\n`], ['Game { app: a,', 'Game { agent: agent.Agent.open(), app: a,'],
       ['    if !g.app.begin() { return }\n', '    if !g.app.begin() { return }\n    if !g.agent.begin(mut g.app) { return }\n'],
       ['    g.batch.clear()\n', `    // What tools and the playtester may see. Add a line for everything worth checking.
     g.agent.player(g.pos, 0.0)
