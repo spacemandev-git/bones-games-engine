@@ -24,6 +24,9 @@ priv struct Viewer {
     inputs: Vec<(u32, u64)> = []
     /// Newest input handed to the simulation.
     used: u32 = 0
+    /// For `Server.hurry`: the fewest inputs that waited lately, and for how many ticks that was watched.
+    least: u64 = 0
+    watched: u32 = 0
 }
 @derive(Copy) priv struct Place { x: f32, z: f32 }
 
@@ -36,7 +39,11 @@ pub struct Server {
     places: Vec<Place> = []
     owners: Vec<u32> = []
     viewers: Vec<Viewer> = []
+    /// Words from `tell` that nobody has sent yet: `push` does it in a room, `realm.serve` in a world of its own.
+    pub outbox: Vec<Word> = []
 }
+/// Words for one member, or for everybody (`to` is 0).
+pub struct Word { pub to: u32, pub call: u16, pub reliable: bool, pub data: Vec<u8> }
 pub fn Server.new(d: ServerDesc) -> Server { Server { desc: ServerDesc { fields: std.num.clamp(d.fields, 1, 32), budget: std.num.clamp(d.budget, 100, 60000), ..d } } }
 
 fn View.find(v: View, id: u32) -> Option<u64> {
@@ -86,6 +93,13 @@ pub fn Server.remove(mut s: Server, id: u32) {
     let left = s.all.ids.len()
     s.all.values.copy_within(i * n, (i + 1) * n, (left - i) * n)
     s.all.values.truncate(left * n)
+}
+/// Says something to a member (0: to everybody): it reaches their `mail` under your number `call`, below 65000.
+pub fn Server.tell(mut s: Server, uid: u32, call: u16, data: [u8], reliable: bool) { s.outbox.push(Word { to: uid, call, reliable, data: copy(data) }) }
+/// Forgets a member who left: what they saw, their inputs and what they were still to be told.
+pub fn Server.forget(mut s: Server, uid: u32) {
+    if s.viewers.find_index({ v => v.uid == uid }) is .Some(i) { let _ = s.viewers.swap_remove(i) catch { NotFound {} => return } }
+    s.outbox.retain({ w => w.to != uid || uid == 0 })
 }
 pub fn Server.count(s: Server) -> u64 { s.all.ids.len() }
 
@@ -239,6 +253,7 @@ pub fn Server.pull(mut s: Server, mut room: Room) {
 }
 /// Ends a tick: sends every member their snapshot. Calling it every second or third tick saves bandwidth.
 pub fn Server.push(mut s: Server, mut room: Room) {
+    for w in move std.mem.take(mut s.outbox) { let _ = room.tell(w.to, w.call, w.data, w.reliable) }
     let list = [m.uid for m in room.members if m.uid != room.me && m.met && !m.gone]
     for uid in list {
         let data = s.snapshot(uid)
@@ -398,6 +413,8 @@ pub fn Client.drive<M: Mover>(mut c: Client, mut me: M, id: u32, input: u64) {
     }
     M.step(mut me, input)
 }
+/// How many inputs `drive` took: a new number means there is something to `report`.
+pub fn Client.sent(c: Client) -> u32 { c.seq }
 /// What `Server.hear` wants: the inputs it may not have, and which snapshot we hold.
 pub fn Client.report(c: Client) -> Vec<u8> {
     let w = Writer.new()

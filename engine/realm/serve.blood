@@ -1,0 +1,291 @@
+namespace realm
+
+/// What a world needs to run. `serve` reads the same settings from the command line and the environment; those win.
+pub struct RealmDesc {
+    pub game: str
+    pub version: u32 = 1
+    /// UDP and TCP.
+    pub port: u16 = 47900
+    /// Listen on every network instead of this machine only.
+    pub lan: bool = false
+    /// Off: only WebSockets.
+    pub udp: bool = true
+    /// Steps a second, 1 to 60.
+    pub tick_rate: u32 = 20
+    /// Players in the world at once.
+    pub players: u64 = 2000
+    pub server: net.ServerDesc = net.ServerDesc {}
+    /// Ticks from one snapshot of a player to the next.
+    pub snapshot_every: u32 = 2
+    /// Visitors from one address.
+    pub per_address: u64 = 32
+    /// What one visitor may take up in memory.
+    pub limits: net.Limits = net.Limits { waiting: 524288 }
+    /// Folder of the server's key and whatever the world keeps.
+    pub data: str = "realm-data"
+    /// File that gets a line of plain numbers every second (see the README); empty: none.
+    pub stats: str = ""
+    /// Status as JSON instead of words.
+    pub json: bool = false
+    /// Header in which a proxy names the visitor's address, such as X-Forwarded-For, and where that proxy calls from.
+    pub proxy: str = ""
+    pub proxy_from: str = "127.0.0.1"
+}
+const USAGE: str = "settings, on the command line or in the environment (--players 500 is REALM_PLAYERS=500):
+  --port N          UDP and TCP port (47900)
+  --lan             listen on every network, not just this machine
+  --players N       players in the world at once
+  --per-address N   visitors from one address
+  --data FOLDER     where the key and the world are kept
+  --stats FILE      a line of numbers every second
+  --json            status as JSON
+  --proxy HEADER    believe this header about who is calling, such as X-Forwarded-For
+  --proxy-from ADDRESS  but only from this address (127.0.0.1)"
+/// A tick that starts this much after its time is late.
+const LATE_NS: u64 = 5000000
+const STATUS_NS: u64 = 10000000000
+
+/// Takes settings over `d`: first the environment, then the command line. Says what makes no sense.
+pub fn RealmDesc.settle(move d: RealmDesc, args: [str]) -> Result<RealmDesc, str> needs { std.sys.Env } {
+    let set: Vec<(str, str)> = []
+    for name in ["port", "lan", "players", "per-address", "data", "stats", "json", "proxy", "proxy-from"] {
+        if std.sys.Env.var("REALM_${std.text.ascii_upper_str(name.replace("-", "_"))}") is .Some(v) { if !v.is_empty() { set.push((name.clone(), v)) } }
+    }
+    let k: u64 = 0
+    while k < args.len() {
+        let a = args[k]
+        if !a.starts_with("--") { return .Err("What is ${a}?\n$USAGE") }
+        let name: str = a[2..].clone()
+        if name == "lan" || name == "json" { set.push((name, "1")) } else {
+            k += 1
+            if k == args.len() { return .Err("$a needs a value.\n$USAGE") }
+            set.push((name, args[k].clone()))
+        }
+        k += 1
+    }
+    for s in set {
+        let n = std.num.parse_u64(s.1) ?? 0
+        if s.0 == "lan" { d.lan = s.1 != "0" } else if s.0 == "json" { d.json = s.1 != "0" } else if s.0 == "data" { d.data = s.1.clone() } else if s.0 == "stats" { d.stats = s.1.clone() } else if s.0 == "proxy" { d.proxy = std.text.ascii_lower_str(s.1) } else if s.0 == "proxy-from" && ws.address(s.1) is .Some(_) { d.proxy_from = s.1.clone() } else if n == 0 { return .Err("--${s.0} ${s.1} makes no sense.\n$USAGE") } else if s.0 == "port" && n < 65536 { d.port = n.to_u16() } else if s.0 == "players" && n <= 60000 { d.players = n } else if s.0 == "per-address" { d.per_address = n } else { return .Err("--${s.0} ${s.1} makes no sense.\n$USAGE") }
+    }
+    if d.game.is_empty() || d.tick_rate == 0 || d.tick_rate > 60 { return .Err("A realm needs the name of its game, and 1 to 60 ticks a second.") }
+    .Ok(d)
+}
+fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(text) }
+
+/// The server's secret, made on the first start, readable by its owner only.
+fn secret_of(folder: str) -> [u8; 32] needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
+    let path = std.path.OsPath.from_str("$folder/server.key")
+    std.sys.Fs.make_dir_all(folder)?
+    if !std.sys.Fs.exists_os(path)? {
+        let fresh = std.sys.Random.bytes(32)?
+        let fd = std.sys.Fs.open_mode_os(path, .CreateNew, 0o600)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, fresh)?
+        std.sys.Fs.sync(fd, .Stable)?
+    }
+    // A key others can read is no secret any more.
+    if std.sys.Fs.stat_os(path)?.mode & 0o077 != 0 { fail std.sys.IoError { kind: .Denied, path: "$folder/server.key can be read by others: chmod 600" } }
+    let raw = std.sys.Fs.read_os(path)?
+    if raw.len() != 32 { fail std.sys.IoError { kind: .Invalid, path: "$folder/server.key is not a key" } }
+    key_of(raw)
+}
+fn key_of(raw: [u8]) -> [u8; 32] {
+    let k: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 { k[i] = raw[i] }
+    k
+}
+
+/// Runs the world until told to stop (SIGTERM or Ctrl-C): then the door closes, everybody leaves the world, and they are told.
+/// Gives the program's exit status. What the world keeps is the world's to save, in `leave` and after `serve` came back.
+pub fn serve<W: World>(move d: RealmDesc, mut w: W) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Env, std.sys.Fs, std.sys.Signals, std.os.Libc, std.tasks.Tasks } {
+    let settled = d.settle(std.os.args())
+    let ready = match move settled {
+        .Ok(x) => x
+        .Err(why) => {
+            say(why)
+            return 2
+        }
+    }
+    try {
+        run(move ready, mut w)?
+        0
+    } catch {
+        std.sys.IoError { kind, path } => {
+            say("realm: ${kind.message()}: $path")
+            1
+        }
+        std.os.Errno { .. } => {
+            say("realm: this machine gives no random numbers")
+            1
+        }
+    }
+}
+fn run<W: World>(move d: RealmDesc, mut w: W) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Fs, std.sys.Signals, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError, std.os.Errno } {
+    let signals = std.sys.Signals.open([.Term, .Int, .Usr1])?
+    defer std.sys.Signals.close(move signals) catch { std.sys.IoError { .. } => say("realm: signals are still watched") }
+    let r = Realm.open(move d)?
+    say("${r.desc.game} ${r.desc.version} on port ${r.port()} of ${if r.desc.lan { "every network" } else { "this machine" }}, ${r.desc.tick_rate} ticks a second, up to ${r.desc.players} players\nkey ${r.key()}")
+    while r.turn(mut w)? {
+        while std.sys.Signals.try_recv(signals)? is .Some(sig) { if sig is .Usr1 { r.report(true) } else {
+            say("realm: closing the door")
+            r.close(mut w)
+        } }
+    }
+    say("realm: goodbye")
+}
+
+/// A server that somebody else's loop runs: a game that hosts, or a test. `serve` is this and the signals of the system.
+///
+///   let r = realm.Realm.open(desc)?
+///   while r.turn(mut world)? { .. }       // one tick each, waiting for its time; false after `close`, when all is said
+pub struct Realm {
+    pub desc: RealmDesc
+    gate: Gate
+    sockets: ws.Server
+    traffic: Traffic = Traffic {}
+    events: Vec<ws.Event> = []
+    /// Nanoseconds.
+    due: u64
+    told: u64
+    noted: u64
+    closing: u64 = 0
+    second: Tally = Tally {}
+    span: Tally = Tally {}
+}
+pub fn Realm.open(move d: RealmDesc) -> Realm needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Fs, std.os.Libc } fails { std.sys.IoError, std.os.Errno } {
+    let gate = Gate.new(d, secret_of(d.data)?, key_of(std.sys.Random.bytes(32)?), (std.crypto.SipKey.random()?, std.crypto.SipKey.random()?))
+    let sockets = open_sockets(d)?
+    sockets.cork()
+    let now = std.sys.Clock.now()
+    Realm { due: now + 1000000000 / d.tick_rate.to_u64(), desc: d, gate, sockets, told: now, noted: now }
+}
+/// The server before us may still be saying goodbye, and somebody's outgoing connection may hold the port for a moment.
+fn open_sockets(d: RealmDesc) -> ws.Server needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.os.Libc } fails { std.sys.IoError } {
+    let tries: u32 = 0
+    loop {
+        let desc = ws.ServerDesc { port: d.port, lan: d.lan, udp: d.udp, connections: d.players + 256, per_address: d.per_address, proxy: d.proxy.clone(), proxy_from: ws.address(d.proxy_from) ?? ws.LOOPBACK, page: "${d.game} ${d.version}\n" }
+        return ws.Server.open(move desc) catch { std.sys.IoError { kind, .. } => {
+            if tries >= 20 { fail std.sys.IoError { kind, path: "port ${d.port}" } }
+            if tries == 0 { say("realm: port ${d.port}: ${kind.message()}; trying for ten seconds") }
+            tries += 1
+            std.sys.Clock.sleep(std.time.millis(500))
+            continue
+        } }
+    }
+}
+/// What visitors must know to trust this server: `Visit.open` takes it.
+pub fn Realm.key(r: Realm) -> str { r.gate.porter.server_key().text() }
+pub fn Realm.port(r: Realm) -> u16 { r.sockets.port() }
+pub fn Realm.players(r: Realm) -> u64 { r.gate.inside }
+
+/// Waits for the time of the next tick, listening all the while, and takes it. False when the door is closed and everybody was told.
+pub fn Realm.turn<W: World>(mut r: Realm, mut w: W) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
+    let now = std.sys.Clock.now()
+    while now < r.due {
+        r.listen((r.due - now + 999999) / 1000000)?
+        now = std.sys.Clock.now()
+    }
+    // Whoever is late goes on from now: ticks left out are counted, never made up for in a rush.
+    let period = 1000000000 / r.desc.tick_rate.to_u64()
+    let late = now > r.due + LATE_NS
+    r.due = if now >= r.due + period { now + period } else { r.due + period }
+    r.gate.step(mut w, now / 1000000)
+    let t = std.sys.Clock.now()
+    r.settle()
+    let end = std.sys.Clock.now()
+    r.gate.spent.seal += (end - t) / 1000
+    r.second.add(r.gate.spent, (end - now) / 1000, late)
+    r.span.add(r.gate.spent, (end - now) / 1000, late)
+    if !r.desc.stats.is_empty() && end >= r.noted + 1000000000 {
+        r.note()
+        r.noted = end
+        r.second = Tally { sent: r.traffic.sent, got: r.traffic.got }
+    }
+    if end >= r.told + STATUS_NS {
+        r.report(false)
+        r.told = end
+        r.span = Tally { sent: r.traffic.sent, got: r.traffic.got }
+    }
+    if r.closing == 0 || !r.gate.guests.is_empty() && end < r.closing + 3000000000 { return true }
+    // What was said last goes out before the sockets close.
+    while r.sockets.count() > 0 && std.sys.Clock.now() < end + 300000000 { r.sockets.wait(20, mut r.events)? }
+    r.sockets.stop()
+    false
+}
+/// Closes the door: everybody leaves the world and is told. Go on with `turn` until it says that all is done.
+pub fn Realm.close<W: World>(mut r: Realm, mut w: W) needs { std.sys.Clock } {
+    if r.closing != 0 { return }
+    r.closing = std.sys.Clock.now()
+    r.gate.close(mut w, r.closing / 1000000)
+}
+fn Realm.listen(mut r: Realm, ms: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.os.Libc } fails { std.sys.IoError } {
+    r.sockets.wait(ms, mut r.events)?
+    let now = std.sys.Clock.now() / 1000000
+    for e in move std.mem.take(mut r.events) {
+        match move e {
+            .Opened(id) => r.gate.opened(now, id | SOCKET)
+            .Message { id, data } => {
+                r.traffic.got += data.len()
+                r.gate.heard(now, id | SOCKET, data)
+            }
+            .Text { .. } => ()
+            .Closed { id, .. } => r.gate.lost(id | SOCKET)
+            .Datagram { from, data } => {
+                r.traffic.got += data.len()
+                r.gate.heard(now, from, data)
+            }
+        }
+    }
+    if r.gate.out.len() + r.gate.hang_up.len() > 0 { r.settle() }
+}
+/// Gives the sockets what the gate wants sent and hung up.
+fn Realm.settle(mut r: Realm) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    for p in std.mem.take(mut r.gate.out) { post(mut r.sockets, p.0, p.1, mut r.traffic) }
+    for v in mut r.gate.guests { for p in std.mem.take(mut v.out) { post(mut r.sockets, v.from, p, mut r.traffic) } }
+    for h in std.mem.take(mut r.gate.hang_up) { r.sockets.close(h.0 & ~SOCKET, 1000, h.1) }
+    r.sockets.flush()
+    r.sockets.cork()
+}
+fn post(mut s: ws.Server, to: u64, data: [u8], mut t: Traffic) needs { std.sys.Net } {
+    if to == NOWHERE { return }
+    t.sent += data.len()
+    if to & SOCKET != 0 { let _ = s.send(to & ~SOCKET, data) } else { let _ = s.udp_send(to, data) }
+}
+/// Bytes over the network, without the heads of IP, UDP and TCP.
+struct Traffic { sent: u64 = 0, got: u64 = 0 }
+/// Numbers since the last line that told them. `times`: microseconds of each tick.
+struct Tally { times: Vec<u64> = [], sum: Phases = Phases {}, late: u64 = 0, sent: u64 = 0, got: u64 = 0 }
+fn Tally.add(mut t: Tally, p: Phases, total: u64, late: bool) {
+    t.times.push(total)
+    t.sum = Phases { hear: t.sum.hear + p.hear, world: t.sum.world + p.world, look: t.sum.look + p.look, seal: t.sum.seal + p.seal }
+    if late { t.late += 1 }
+}
+/// `tick players late sent received | µs of each tick | µs of hear, world, look, seal`.
+fn Realm.note(r: Realm) needs { std.sys.Fs, std.sys.Stdio } {
+    let t = r.second
+    let line = "${r.gate.server.tick} ${r.gate.inside} ${t.late} ${r.traffic.sent - t.sent} ${r.traffic.got - t.got} |"
+    for x in t.times { line.push(" $x") }
+    line.push(" | ${t.sum.hear} ${t.sum.world} ${t.sum.look} ${t.sum.seal}\n")
+    try {
+        let fd = std.sys.Fs.open(r.desc.stats, .Append)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, std.bytes.of_str(line))?
+    } catch { std.sys.IoError { .. } => say("realm: cannot write ${r.desc.stats}") }
+}
+/// How it goes, in words or as one line of JSON (`json`, which is also what SIGUSR1 asks for).
+pub fn Realm.report(r: Realm, json: bool) needs { std.sys.Stdio, std.sys.Clock } {
+    let times = r.span.times.clone()
+    times.sort()
+    let n = times.len()
+    if n == 0 { return }
+    let (half, most, worst) = (times[n / 2], times[n * 99 / 100], times[n - 1])
+    let ms = std.num.max((std.sys.Clock.now() - r.told) / 1000000, 1)
+    let (sent, got) = ((r.traffic.sent - r.span.sent) / ms, (r.traffic.got - r.span.got) / ms)
+    let no = r.gate.refused
+    let door = r.sockets.full + r.sockets.crowded
+    let (inside, things, late) = (r.gate.inside, r.gate.server.count(), r.span.late)
+    if json || r.desc.json {
+        let line = "{\"tick\":${r.gate.server.tick},\"players\":$inside,\"visitors\":${r.gate.guests.len()},\"things\":$things,\"tick_us\":{\"median\":$half,\"p99\":$most,\"worst\":$worst},\"late\":$late,\"sent_kb_s\":$sent,\"received_kb_s\":$got,\"refused\":{\"full\":${no.full + door},\"crowded\":${no.crowded},\"by_world\":${no.by_world},\"nonsense\":${no.nonsense},\"flooded\":${no.flooded},\"slow\":${no.slow},\"silent\":${no.silent}}}\n"
+        std.sys.Stdio.write_out(std.bytes.of_str(line)) catch { std.sys.IoError { .. } => return }
+    } else { say("$inside players, $things things; tick ${half / 1000}.${half / 100 % 10} ms, 99 % ${most / 1000}.${most / 100 % 10}, worst ${worst / 1000}.${worst / 100 % 10}, late $late; out $sent KB/s, in $got; turned away ${no.full + door + no.crowded + no.by_world}, dropped ${no.nonsense + no.flooded + no.slow + no.silent}") }
+}

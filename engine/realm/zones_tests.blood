@@ -91,11 +91,11 @@ impl net.Mover for Walker {
     }
 }
 /// One process: its part of the world, its store, and whether it runs.
-priv struct Proc { up: bool = true, id: u8, zones: Zones, server: net.Server, here: Vec<Walker> = [], store: Vec<(u32, Vec<u8>)> = [], waiting: Vec<Write> = [], sessions: Set<u32>, coins: u32 = 0, crossings: u64 = 0, stops: u64 = 0 }
+priv struct Proc { up: bool = true, id: u8, zones: Zones, server: net.Server, here: Vec<Walker> = [], store: Vec<(u32, Vec<u8>)> = [], waiting: Vec<BookWrite> = [], sessions: Set<u32>, coins: u32 = 0, crossings: u64 = 0, stops: u64 = 0 }
 priv struct Player { uid: u32, tour: Tour, me: Walker = Walker {}, input: u64 = 5, seen: Vec<(u32, f32, f32)> = [], home: u8 = 0 }
 /// A letter on its way between two zones, or a zone and a player (100 + number). Reliable ones keep their order.
 priv struct Letter { due: u64, from: u32, to: u32, call: u16, data: Vec<u8>, reliable: bool }
-priv struct World { now: u64 = 1000, g: net.Rng, procs: Vec<Proc>, players: Vec<Player>, post: Vec<Letter> = [], ping: u64, loss: f32, worst_own: f32 = 0.0, worst_other: f32 = 0.0, lost_sight: u64 = 0 }
+priv struct Globe { now: u64 = 1000, g: net.Rng, procs: Vec<Proc>, players: Vec<Player>, post: Vec<Letter> = [], ping: u64, loss: f32, worst_own: f32 = 0.0, worst_other: f32 = 0.0, lost_sight: u64 = 0 }
 
 fn Proc.new(id: u8, chart: Chart) -> Proc {
     Proc { id, zones: Zones.new(ZonesDesc { fields: 3, sight: 60.0, early: 20.0 }, chart.clone(), id, RealmKey.new([9u8; 32])), server: net.Server.new(net.ServerDesc { fields: 3, radius: 50.0, margin: 5.0, budget: 4000 }), sessions: Set.new<u32>() }
@@ -106,19 +106,19 @@ fn Proc.enter(mut p: Proc, t: Traveller) {
     p.here.push(Walker { uid: t.uid, x: t.x, z: t.z, coins: t.data[0].to_u32() })
     if t.used != 0 { adopt(mut p.server, t.uid, t.used) }
 }
-fn World.letter(mut w: World, from: u32, to: u32, call: u16, data: [u8], reliable: bool) {
+fn Globe.letter(mut w: Globe, from: u32, to: u32, call: u16, data: [u8], reliable: bool) {
     if !reliable && w.g.unit() * 100.0 < w.loss { return }
     w.post.push(Letter { due: w.now + (if from < 100 && to < 100 { 1 } else { w.ping / 2 + (if reliable { 0 } else { w.g.below(15) }) }), from, to, call, data: data.to_vec(), reliable })
 }
 const CALL_VIEW: u16 = 1
 const CALL_REPORT: u16 = 2
 const CALL_HELLO: u16 = 3
-fn World.new(map: str, seed: u64, ping: u64, loss: f32) -> World {
+fn Globe.new(map: str, seed: u64, ping: u64, loss: f32) -> Globe {
     let c = Chart.parse(map) catch { BadChart { .. } => Chart {} }
-    World { g: net.Rng { state: seed }, procs: [Proc.new(z.id, c) for z in c.zones], players: [], ping, loss }
+    Globe { g: net.Rng { state: seed }, procs: [Proc.new(z.id, c) for z in c.zones], players: [], ping, loss }
 }
-fn World.proc(w: World, id: u32) -> u64 { w.procs.find_index({ p => p.id.to_u32() == id }) ?? 0 }
-fn World.join_roads(mut w: World) {
+fn Globe.proc(w: Globe, id: u32) -> u64 { w.procs.find_index({ p => p.id.to_u32() == id }) ?? 0 }
+fn Globe.join_roads(mut w: Globe) {
     for i in 0..w.procs.len() { for k in 0..w.procs.len() {
         if i == k || !w.procs[i].up || !w.procs[k].up { continue }
         let to = w.procs[k].id
@@ -134,26 +134,26 @@ fn World.join_roads(mut w: World) {
         }
     } }
 }
-fn World.add(mut w: World, uid: u32, zone: u8, x: f32, z: f32) {
+fn Globe.add(mut w: Globe, uid: u32, zone: u8, x: f32, z: f32) {
     let i = w.proc(zone.to_u32())
     assert w.procs[i].zones.keeper.born(uid, packed(x, z, 0, [1u8]))
     w.players.push(Player { uid, tour: Tour.new(net.ClientDesc { delay: 4.0, jump: 100000 }) })
     w.knock(w.players.len() - 1, zone, w.procs[i].zones.ticket_for(uid, zone, 0)[1..1 + TICKET_LEN])
 }
-fn World.knock(mut w: World, player: u64, zone: u8, ticket: [u8]) {
+fn Globe.knock(mut w: Globe, player: u64, zone: u8, ticket: [u8]) {
     w.players[player].tour.open(zone)
     let from = 100 + player.to_u32()
     w.letter(from, zone.to_u32(), CALL_HELLO, ticket, true)
 }
 /// Dies as by kill -9: what the store has not put on disk is gone, sessions break.
-fn World.kill(mut w: World, id: u8) {
+fn Globe.kill(mut w: Globe, id: u8) {
     let i = w.proc(id.to_u32())
     w.procs[i].up = false
     w.post.retain({ l => l.from != id.to_u32() && l.to != id.to_u32() })
     for p in mut w.players { p.tour.close(id) }
     for k in 0..w.procs.len() { if k != i { w.procs[k].zones.cut(id) } }
 }
-fn World.revive(mut w: World, id: u8) {
+fn Globe.revive(mut w: Globe, id: u8) {
     let i = w.proc(id.to_u32())
     let p = Proc.new(id, w.procs[i].zones.chart)
     p.store = w.procs[i].store.clone()
@@ -161,7 +161,7 @@ fn World.revive(mut w: World, id: u8) {
     w.procs[i] = p
 }
 /// 50 ms: letters, inputs, one tick of every zone, one picture for every player.
-fn World.step(mut w: World) {
+fn Globe.step(mut w: Globe) {
     w.now += 50
     w.join_roads()
     let now = w.now
@@ -173,7 +173,7 @@ fn World.step(mut w: World) {
     for i in 0..w.procs.len() { if w.procs[i].up { w.tick(i) } }
     for i in 0..w.players.len() { w.play(i) }
 }
-fn World.deliver(mut w: World, l: Letter) {
+fn Globe.deliver(mut w: Globe, l: Letter) {
     if l.to >= 100 {
         let i = (l.to - 100).to_u64()
         let zone = l.from.to_u8()
@@ -206,7 +206,7 @@ fn World.deliver(mut w: World, l: Letter) {
         .Refused => assert false
     }
 }
-fn World.tick(mut w: World, i: u64) {
+fn Globe.tick(mut w: Globe, i: u64) {
     let me = w.procs[i].id.to_u32()
     let now = w.now
     // The store: what was written a tick ago is on disk now.
@@ -261,7 +261,7 @@ fn World.tick(mut w: World, i: u64) {
         w.letter(me, 100 + k.to_u32(), CALL_VIEW, view, false)
     }
 }
-fn World.play(mut w: World, i: u64) {
+fn Globe.play(mut w: Globe, i: u64) {
     let uid = w.players[i].uid
     let was = w.players[i].me
     let input = w.players[i].input
@@ -288,7 +288,7 @@ fn World.play(mut w: World, i: u64) {
     for l in w.players[i].tour.legs { if !l.closed { w.post.push(Letter { due: w.now + w.ping / 2, from: 100 + i.to_u32(), to: l.zone.to_u32(), call: CALL_REPORT, data: w.players[i].tour.report(l.zone), reliable: false }) } }
 }
 /// Everybody is somewhere, once; nobody plays in two zones; all coins are there.
-fn World.whole(w: World) -> bool {
+fn Globe.whole(w: Globe) -> bool {
     let coins: u32 = 0
     for p in w.players {
         let n: u64 = 0
@@ -302,8 +302,8 @@ fn World.whole(w: World) -> bool {
     coins <= w.players.len().to_u32()
 }
 /// Eight people run to and fro between x - 25 and x + 25 for two and a half minutes.
-fn run_about(seed: u64, x: f32) -> World {
-    let w = World.new(MAP, seed, 40 + seed % 8 * 20, 2.0)
+fn run_about(seed: u64, x: f32) -> Globe {
+    let w = Globe.new(MAP, seed, 40 + seed % 8 * 20, 2.0)
     for n in 0..8u32 { w.add(n + 1, if n < 4 || x < -25.0 { 1 } else { 2 }, x + (if n < 4 { -10.0 } else { 10.0 }), n.to_f32() * 4.0) }
     for t in 0..3000u64 {
         for i in 0..w.players.len() {
@@ -339,7 +339,7 @@ test "people walk over a border for minutes: nobody jumps, nobody is lost" (seed
     for p in w.players { assert w.procs.filter({ q => q.find(p.uid) is .Some(_) }).len() == 1 }
 }
 /// Coins in the books, on disk or in play: each player's where their epoch is highest.
-fn World.books(w: World) -> u32 {
+fn Globe.books(w: Globe) -> u32 {
     let sum: u32 = 0
     for p in w.players {
         let (best, coins): (u32, u32) = (0, 0)
@@ -355,15 +355,15 @@ fn World.books(w: World) -> u32 {
     sum
 }
 /// Whoever has lost their zone logs in at the desk, which is zone 1, again and again until their zone is back.
-fn World.log_in(mut w: World) {
+fn Globe.log_in(mut w: Globe) {
     if !w.procs[0].up { return }
     for i in 0..w.players.len() { if w.players[i].tour.lost() { w.knock(i, 1, w.procs[0].zones.ticket_for(w.players[i].uid, 1, 0)[1..1 + TICKET_LEN]) } }
 }
-fn World.save_all(mut w: World) {
+fn Globe.save_all(mut w: Globe) {
     for i in 0..w.procs.len() { if w.procs[i].up { for p in w.procs[i].here { assert w.procs[i].zones.save(p.uid, p.x, p.z, [p.coins.to_u8()]) } } }
 }
 test "a zone is killed in full traffic, again and again: a closed road, and nobody is lost" (seed: u64) {
-    let w = World.new(MAP, seed, 60, 2.0)
+    let w = Globe.new(MAP, seed, 60, 2.0)
     for n in 0..8u32 { w.add(n + 1, if n < 4 { 1 } else { 2 }, if n < 4 { -8.0 } else { 8.0 }, n.to_f32() * 4.0) }
     for i in 0..8u64 { w.players[i].input = if i % 2 == 0 { 4 } else { 6 } }
     let stops: u64 = 0
@@ -402,7 +402,7 @@ test "a zone is killed in full traffic, again and again: a closed road, and nobo
     }
 }
 test "who stands on the line, or runs about on it, stays in one zone" {
-    let w = World.new(MAP, 5, 40, 0.0)
+    let w = Globe.new(MAP, 5, 40, 0.0)
     w.add(1, 1, -1.0, 0.0)
     for t in 0..1000u64 {
         w.players[0].input = (if t % 16 < 8 { 2 } else { 0 }) | 1 << 2
@@ -412,7 +412,7 @@ test "who stands on the line, or runs about on it, stays in one zone" {
     assert w.procs.fold(0u64) { n, p => n + p.crossings } == 0
 }
 test "travel to a place apart and back, with everything one has" {
-    let w = World.new(MAP, 6, 80, 0.0)
+    let w = Globe.new(MAP, 6, 80, 0.0)
     w.add(1, 1, -100.0, 0.0)
     for _ in 0..40u64 { w.step() }
     assert w.procs[0].zones.travel(1, 7, 5.0, 6.0)
@@ -427,7 +427,7 @@ test "travel to a place apart and back, with everything one has" {
     assert w.procs[0].find(1) is .Some(_) && w.players[0].tour.home == 1 && w.books() == 1
 }
 test "a deed reaches whoever decides, also when they have just left" {
-    let w = World.new(MAP, 7, 40, 0.0)
+    let w = Globe.new(MAP, 7, 40, 0.0)
     w.add(1, 1, -20.0, 0.0)
     w.add(2, 2, 20.0, 0.0)
     for _ in 0..40u64 { w.step() }
