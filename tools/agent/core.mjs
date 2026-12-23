@@ -106,10 +106,11 @@ export function exec(cmd, args, { env = {}, timeout = 600000, limit = 400000, si
   })
 }
 
-/// Holds build/agent/locks/NAME while `f` runs. Waits for another live holder; takes over from a dead one.
-export async function lock(name, f, { wait = 600000 } = {}) {
+/// Holds build/agent/locks/NAME while `f` runs. Waits for another live holder, until `signal` cancels; takes over from a dead one.
+export async function lock(name, f, { wait = 600000, signal } = {}) {
   const file = join(ROOT, 'build/agent/locks', name.replace(/[^A-Za-z0-9_.-]/g, '_')); mkdirSync(dirname(file), { recursive: true })
   for (const t0 = Date.now(); ;) {
+    if (signal?.aborted) throw new Refusal('cancelled')
     try { const fd = openSync(file, 'wx'); writeFileSync(fd, String(process.pid)); closeSync(fd); break } catch (e) { if (e.code !== 'EEXIST') throw e }
     let pid = 0, age = 0; try { pid = +readFileSync(file, 'utf8'); age = Date.now() - statSync(file).mtimeMs } catch {}
     // An empty file is a holder that has not written its number yet, unless it is old.
