@@ -51,6 +51,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Grafts now pay for host calls, faults and timeouts out of the shared work budget for the tick.
 - The asset store checks packs, loose files and their dependencies against the asset folder. Use `StoreDesc.anywhere` only in trusted tools that need outside files.
 - The agent tools verify run folders and process start times before cleanup. MCP reports side effects more accurately and accepts up to 4 MiB per line and 16 concurrent tool calls.
+- The optional hardware ray-tracing build checks the wgpu-native revision and its submodules before applying the Bones patch.
 
 ## [0.2.1] - 2026-12-23
 
