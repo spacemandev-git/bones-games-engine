@@ -112,7 +112,7 @@ The clay is skinned with surface nets (S. Gibson, 1998) and evened out after G. 
 | --- | --- | --- |
 | ranger | 67,918 / 18,140 / 7,016 | 30 ms |
 | explorer | 56,040 / 13,648 / 4,850 | 22 ms |
-| knight | 80,802 / 21,556 / 8,258 | 27 ms |
+| knight | 80,114 / 21,228 / 8,138 | 27 ms |
 | witch | 74,822 / 18,552 / 6,870 | 29 ms |
 | robot | 19,948 / 6,322 / 2,506 | 8 ms |
 | fox | 64,362 / 16,238 / 6,972 | 25 ms |
@@ -214,6 +214,7 @@ finished by hand. The `face` line of a recipe, everything 1 unless told otherwis
 | `eye` `open` `slant` `iris` `lash` | size of the eyes, how far they stand open, outer corners raised, size of the iris, lashes (0.5) |
 | `nose` `broad` `hump` | length and height of the nose, width of its wings, a bridge that bulges, below 0 hollow (0) |
 | `mouth` `lip` `jaw` `chin` `cheeks` `wide` `brow` | width of the mouth, fullness of the lips, width of jaw, chin and cheekbones, weight of the brows |
+| `long` | length of the jaw from the lips down, 0.8 to 1.3. People made by chance or from words get what suits their chin: from nose to chin at most 1.06 times as far as up to the brows |
 | `corners` `grin` `curl` `bare` | corners of the mouth at rest, -1 hanging to 1 lifted (0); how wide this one smiles, how far the corners go up, how much the upper lip bares |
 | `age` `freckles` `stubble` `point` `odd` | 0 to 1.2 wrinkles and loose skin, freckles, stubble, pointed ears (all 0), how uneven the halves are |
 | `joints=few` | leaves out the joints of nostrils, tongue and half the lips: seven less for whoever stands at the back |
@@ -349,7 +350,7 @@ The largest that is seen: when the keeper gets up from the back, a whole thigh l
 The same shows less on the courier, the ferryman, the ranger, the smith, the giant and the knight; on the middle level most of it lies within the old limits, so only the list for near the camera names it.
 The largest that is not seen: when the giant stands up from a seat, the belt lies up to 11 cm inside the kilt, hidden in the lap.
 Others that are seen: when the knight falls on the back, the breastplate comes 3 cm through the cloak, over a patch of 45 square centimetres; a boot of the witch comes through the hem of the robe in getting up; the heels of the keeper come through the hem of the coat in a run that turns.
-One is seen that no test measures yet: in the first steps from standing, a boot of the first elder comes through the back of the long skirt.
+One is seen that no test measures yet: in the first steps from standing, a boot of the first townswoman comes 2.6 cm through the back of the long skirt.
 
 Cloth is measured on the middle level and, as "near the camera", on the nearest. `shoulder_tests` looks at plates, fur, vest, coat and cape on the shoulders as built, standing and with raised arms, and
 forgives nothing that is inside the layer below already in the bind pose, as `Probe` does. What is worn over something else counts in `drape_tests`; `pierce_tests` adds up the steel that lies outside the cloth meant to cover it.

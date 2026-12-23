@@ -107,7 +107,7 @@ Lengths are metres on a person of 1.86.
 | `anger` | -2 to 1.5 | brows drawn down, below 0 lifted; flat planes only |
 | `smile` | -1 to 1.5 | corners of the mouth lifted; flat planes only |
 | `round` | 0 to 2 | full cheeks and jaw; flat planes only |
-| `long` | 0.8 to 1.3 | length of the lower face; flat planes only |
+| `long` | 0.8 to 1.3 | length of the lower face, against 1; not in painted people |
 | `iris` | 0.4 to 1.8 | size, 1.4 for animals |
 | `age` | -1 to 3 | 0 smooth to 1 wrinkled, above that deep furrows; children below 0 |
 | `freckles` | 0 to 1 | 0 to 1; not in flat planes |
@@ -206,7 +206,7 @@ Lengths are metres on a person of 1.86.
 | `over` | 0 to 1 | 0 leaves the ears free, 1 covers them |
 | `short` | 0 to 2 | length and volume left at the sides, against the top |
 | `layers` | 0 to 2 | 0 cuts all to one edge |
-| `rough` | 0 to 3 | tips that stand every way |
+| `rough` | 0 to 3 | tips that stand every way; above 1 hardly more |
 | `wisps` | 0 to 5 | loose hairs |
 | `ring` | 0 to 0.05 | how wide a ringlet is, 0.0062; 0 none |
 | `puff` | 0 to 0.1 | how deep tight coils stand, 0.044; 0 none |
@@ -412,7 +412,7 @@ Lengths are metres on a person of 1.86.
 | `full` | 0 to 0.1 | how far they puff out, painted only |
 | `top` | 0.8 to 1.1 | the waistband, metres; painted only |
 
-**`boots`** Shoes and boots.
+**`boots`** Shoes and boots; of several pairs the last counts.
 
 | | | |
 | --- | --- | --- |
@@ -506,7 +506,7 @@ Lengths are metres on a person of 1.86.
 | `ease` | -0.02 to 0.4 |  |
 | `rust` | 0 to 1 |  |
 | `layers` | 1 to 8 |  |
-| `size` | 0.2 to 4 |  |
+| `size` | 0.6 to 4 |  |
 
 **`plates`** Plates on arms and legs.
 
@@ -537,7 +537,7 @@ Lengths are metres on a person of 1.86.
 | `metal` | colour |  |
 | `at` | 0.6 to 1.6 | height, metres of a person of 1.86 |
 | `wide` | 0.01 to 0.2 |  |
-| `ease` | -0.02 to 0.4 |  |
+| `ease` | 0 to 0.4 |  |
 | `tilt` | -0.3 to 0.3 |  |
 | `buckle` | -3.2 to 3.2, square, oval, horned | its shape in flat planes, or painted its angle from the front |
 | `big` | 0.2 to 3 | size of the buckle |
@@ -554,7 +554,7 @@ Lengths are metres on a person of 1.86.
 | `metal` | colour |  |
 | `over` | -2 to 2 | 1 right shoulder, -1 left |
 | `wide` | 0.01 to 0.2 |  |
-| `ease` | -0.02 to 0.4 |  |
+| `ease` | 0 to 0.4 |  |
 
 ## Things to carry
 
@@ -1131,14 +1131,14 @@ Lengths are metres on a person of 1.86.
 | `color` | colour |  |
 | `inside` | colour |  |
 | `tip` | colour |  |
-| `size` | 0.2 to 4 |  |
+| `size` | 0.5 to 4 |  |
 
 **`horns`** Two curled horns.
 
 | | | |
 | --- | --- | --- |
 | `color` | colour |  |
-| `size` | 0.2 to 4 |  |
+| `size` | 0.5 to 4 |  |
 
 **`robot`** A whole body of plates, hoses and lamps.
 
@@ -1368,7 +1368,7 @@ A name marked with a look is built only in that look, or differs there.
 
 ### Colours
 
-skin `#d49a78`, eyes `#5a4630`, hair `#4a3020`, lips `#b0685a`, main `#4a6078`, second `#3a3a42`, trim `#b9a070`, cloak `#3f4a3a`, leather `#5b3820`, metal `#a89a80`, steel `#9aa0a8`, shirt `#cfc6b4`, scarf `#a04a38`, horn `#b8a68a`, glow `#ffb347`, pale `#e6d2bc`, dark `#2a1e18`, porcelain `#f0c9b0`, fair `#e6b493`, light `#d9a17c`, tan `#c08560`, olive_skin `#b07d55`, bronze `#96603f`, brown_skin `#7a4a30`, deep `#54321f`, ebony `#3a2217`, black `#17161a`, white `#ece8e0`, grey `#808488`, silver `#b8bcc0`, charcoal `#33363c`, cream `#e6dcc0`, sand `#c9b48a`, beige `#c4ad8c`, khaki `#8f8460`, brown `#5a3a22`, chocolate `#3c2417`, red `#a82a2a`, crimson `#8c1f24`, rust `#9c4a26`, umber `#5e4630`, orange `#d9701e`, amber `#d9962c`, yellow `#dcb83a`, mustard `#b8902e`, lime `#8fb83a`, green `#3f7a42`, forest `#2f4a30`, olive `#5f6236`, moss `#6d6a45`, teal `#2a6e70`, cyan `#4aa8b8`, sky `#7aaad0`, blue `#2f5a9c`, navy `#1f2d48`, denim `#3a5170`, purple `#5a3a7a`, plum `#4d2a48`, pink `#d08a9c`, rose `#b8566a`, ochre `#b07a2c`, gold `#c49a3c`, copper `#a8623a`, maroon `#5a1c20`, burgundy `#64202e`, coral `#d0705a`, peach `#e0a888`, ivory `#e8e0cc`, mint `#9cc4a8`, turquoise `#3fa09a`, indigo `#322c60`, violet `#6a4c94`, lavender `#a094c0`, blond `#c9a05c`, ginger `#b4562a`, chestnut `#6a3a20`, auburn `#6e2c1c`, raven `#15131a`, hazel `#7a5a2c`, ash `#8c867c`.
+skin `#d49a78`, eyes `#5a4630`, hair `#4a3020`, lips `#b0685a`, main `#4a6078`, second `#3a3a42`, trim `#b9a070`, cloak `#3f4a3a`, leather `#5b3820`, metal `#a89a80`, steel `#9aa0a8`, shirt `#cfc6b4`, scarf `#a04a38`, horn `#b8a68a`, glow `#ffb347`, pale `#e6d2bc`, dark `#2a1e18`, hat `#5c4632`, wood `#7a5636`, porcelain `#f0c9b0`, fair `#e6b493`, light `#d9a17c`, tan `#c08560`, olive_skin `#b07d55`, bronze `#96603f`, brown_skin `#7a4a30`, deep `#54321f`, ebony `#3a2217`, black `#17161a`, white `#ece8e0`, grey `#808488`, silver `#b8bcc0`, charcoal `#33363c`, cream `#e6dcc0`, sand `#c9b48a`, beige `#c4ad8c`, khaki `#8f8460`, brown `#5a3a22`, chocolate `#3c2417`, red `#a82a2a`, crimson `#8c1f24`, rust `#9c4a26`, umber `#5e4630`, orange `#d9701e`, amber `#d9962c`, yellow `#dcb83a`, mustard `#b8902e`, lime `#8fb83a`, green `#3f7a42`, forest `#2f4a30`, olive `#5f6236`, moss `#6d6a45`, teal `#2a6e70`, cyan `#4aa8b8`, sky `#7aaad0`, blue `#2f5a9c`, navy `#1f2d48`, denim `#3a5170`, purple `#5a3a7a`, plum `#4d2a48`, pink `#d08a9c`, rose `#b8566a`, ochre `#b07a2c`, gold `#c49a3c`, copper `#a8623a`, maroon `#5a1c20`, burgundy `#64202e`, coral `#d0705a`, peach `#e0a888`, ivory `#e8e0cc`, mint `#9cc4a8`, turquoise `#3fa09a`, indigo `#322c60`, violet `#6a4c94`, lavender `#a094c0`, blond `#c9a05c`, ginger `#b4562a`, chestnut `#6a3a20`, auburn `#6e2c1c`, raven `#15131a`, hazel `#7a5a2c`, ash `#8c867c`.
 
 ### Moves, characters, creatures
 

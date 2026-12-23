@@ -93,7 +93,7 @@ For somebody who should look calm, ask for 1.3 to 1.6. `Style { stride: 1.1 }` m
 - `Feet` is for two legs, `BeastWalker` for four; insects and birds only have `settle` or nothing.
 - A `Walker` that starts running, stops from a run or turns at once can skim a foot 4 cm, at worst 5 cm, along the ground.
 - Running down stairs it takes some steps with the heel on the edge; walking it does not.
-- `Doll` gets up as if the ground were roughly level, and grabs nothing. No cloth, muscles or climbing on real holds.
+- `Doll` gets up as if the ground were roughly level, and grabs nothing. A heavy ball that lies against somebody who gets up can knock them over again. No cloth, muscles or climbing on real holds.
 - Speech is guessed from spelling, not sound. Closed lids of generated faces bulge a little.
 
 ## Sources

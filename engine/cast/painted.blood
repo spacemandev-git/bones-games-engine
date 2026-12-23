@@ -11,6 +11,8 @@ pub struct Clay {
     skin: Vec<(math.Vec3, math.Vec3)> = []
     /// The same for cloth drawn over it, which bridges the hollows between muscles.
     cloth: Vec<(math.Vec3, math.Vec3)> = []
+    /// The same without the arms, which `cloth` takes in where it goes over the shoulders: what sleeves and plates are set on.
+    shell: Vec<(math.Vec3, math.Vec3)> = []
 }
 const TURNS: u64 = 30
 const RISES: u64 = 50
@@ -117,10 +119,20 @@ fn Body.shape(mut b: Body) {
         let r = j.to_f32() / RISES.to_f32()
         let q = if r < 0.40 || r >= 0.78 { p } else { leaves_after(bare, o, d, 0.0, 0.60, 0.040).lerp(p, anim.smooth(0.70, 0.78, r)) }
         f.cloth.push((q, if r < 0.40 { f.skin[f.skin.len() - 1].1 } else { uphill(close_by(bare, q), q, 0.004) }))
+        if r <= 0.70 { f.shell.push(f.cloth[f.cloth.len() - 1]) } else {
+            let t = leaves_after(bare, o, d, 0.0, 0.60, 0.040)
+            f.shell.push((t, uphill(close_by(bare, t), t, 0.004)))
+        }
     } }
-    let under = [q.0 for q in f.cloth]
+    taut(mut f.cloth)
+    taut(mut f.shell)
+    b.form = f
+}
+/// Draws the cloth of a table tight over the hollows.
+fn taut(mut t: Vec<(math.Vec3, math.Vec3)>) {
+    let under = [q.0 for q in t]
     for _r in 0..3u32 {
-        let was = f.cloth.clone()
+        let was = t.clone()
         for j in 0..=RISES { for i in 0..=TURNS {
             let k = j * (TURNS + 1) + i
             let (sum, n, w) = (math.Vec3.ZERO, math.Vec3.ZERO, 0.0f32)
@@ -139,10 +151,9 @@ fn Body.shape(mut b: Body) {
             let m = n.normalize_or_zero()
             // Taut: never inside what it lies on, and close to the mean of its neighbours elsewhere.
             let (at, up) = (under[k], was[k].0.add(m.scale(std.f32.max(sum.scale(1.0 / w).sub(was[k].0).dot(m), -0.0015))))
-            f.cloth[k] = (up.add(m.scale(std.f32.max(at.sub(up).dot(m), 0.0))), m)
+            t[k] = (up.add(m.scale(std.f32.max(at.sub(up).dot(m), 0.0))), m)
         } }
     }
-    b.form = f
 }
 /// The ray of column angle `a` (0 front, positive to the right) and row `v`: 0 low on the hips, 1 at the neck.
 fn Body.ray(b: Body, a: f32, v: f32) -> (math.Vec3, math.Vec3) {
@@ -169,18 +180,41 @@ fn looked(t: [(math.Vec3, math.Vec3)], a: f32, v: f32) -> (math.Vec3, math.Vec3)
     let n = q0.1.lerp(q1.1, u).lerp(q2.1.lerp(q3.1, u), w).normalize_or_zero()
     if r < 0.0 { (mirrored(p), mirrored(n)) } else { (p, n) }
 }
-/// What `trunk` is for a painted body: the skin at a height, grown by `ease`.
-fn Body.form_trunk(b: Body, a: f32, y: f32, ease: f32) -> math.Vec3 {
+/// The row over the shoulder in which column `a` of a table first reaches the height `y`, or with `whole` the next full one.
+fn row_up(t: [(math.Vec3, math.Vec3)], a: f32, y: f32, whole: bool) -> f32 {
+    let (v, step, was) = (FAN_FROM, 1.0 / RISES.to_f32(), 0.0f32)
+    while v < 1.0 {
+        let now = looked(t, a, v).0.y
+        // Between two rows it is where the height was reached: in whole rows a neckline would run in teeth.
+        if now >= y { return if v > FAN_FROM && !whole { v - step * (now - y) / (now - was) } else { v } }
+        was = now
+        v += step
+    }
+    1.0
+}
+/// Height where the shoulder goes over into the neck.
+const NAPE: f32 = 1.478
+/// What `trunk` is for a painted body: the skin at a height, grown by `ease`; with `arms` cloth that goes on over them, like
+/// `torso_at`. The flat of a shoulder is all at one height, so there heights up to NAPE stand for even steps from its outer
+/// end to the neck.
+fn Body.form_trunk(b: Body, a: f32, y: f32, ease: f32, arms: bool) -> math.Vec3 {
+    let t = if arms || y <= FAN { b.form.cloth } else { b.form.shell }
     let v = row_at(std.f32.min(y, FAN))
     if y > FAN {
-        // Up over the shoulder until the height is reached.
-        let step = 1.0 / RISES.to_f32()
-        while v < 1.0 && b.cloth_at(a, v).0.y - b.up < y { v += step }
+        let flat = if y < NAPE { anim.smooth(0.70, 0.95, a.sin().abs()) } else { 0.0 }
+        v = if flat < 1.0 { row_up(t, a, y + b.up, false) } else { 0.0 }
+        if flat > 0.0 { v = anim.lerp(v, anim.lerp(FAN_FROM, row_up(t, a, NAPE + b.up, false), (y - FAN) / (NAPE - FAN)), flat) }
     }
-    let (p, n) = b.cloth_at(a, v)
+    let (p, n) = looked(t, a, v)
     p.add(n.scale(ease))
 }
 
+/// `trunk` for the columns that hands and hanging cloth keep clear of: arms and all, to a row of the table.
+fn Body.bulk_at(b: Body, a: f32, y: f32, ease: f32) -> math.Vec3 {
+    if b.form.skin.len() == 0 || y <= FAN { return b.trunk(a, y, ease) }
+    let (p, n) = b.cloth_at(a, row_up(b.form.cloth, a, y + b.up, true))
+    p.add(n.scale(ease))
+}
 /// Which joints a place on the bare trunk or the neck follows.
 fn Body.flesh_bones(b: Body, p: math.Vec3) -> Bones {
     if p.y <= 1.50 + b.up { return b.trunk_bones(p) }
