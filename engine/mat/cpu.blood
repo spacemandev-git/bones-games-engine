@@ -1,0 +1,491 @@
+namespace mat
+
+// The recipe machine on the CPU: the reference `kernel.blood` is tested against, and what runs without a GPU.
+
+const TAU: f32 = 6.2831853
+const NONE: u32 = 0xffffffffu32
+
+@overflow(wrap) fn hash(x: u32) -> u32 {
+    let s = x * 747796405 + 2891336453u32
+    let t = ((s >> ((s >> 28) + 4)) ^ s) * 277803737
+    (t >> 22) ^ t
+}
+fn bits(x: i32) -> u32 { x.to_u32() }
+fn cell(x: i32, y: i32, s: u32) -> u32 { hash(bits(x) ^ hash(bits(y) ^ hash(s))) }
+fn rnd(h: u32) -> f32 { (h >> 8).to_f32() / 16777216.0 }
+@overflow(wrap) fn plus(a: u32, b: u32) -> u32 { a + b }
+fn wrap(a: i32, n: i32) -> i32 { ((a % n) + n) % n }
+fn ss(a: f32, b: f32, x: f32) -> f32 {
+    let t = sat((x - a) / (b - a))
+    t * t * (3.0 - 2.0 * t)
+}
+fn sat(x: f32) -> f32 { std.f32.min(std.f32.max(x, 0.0), 1.0) }
+fn mix(a: f32, b: f32, t: f32) -> f32 { a * (1.0 - t) + b * t }
+fn floor_i(x: f32) -> i32 { x.floor().to_i32() }
+fn pick(c: bool, a: f32, b: f32) -> f32 { if c { a } else { b } }
+
+fn slope(h: u32, x: f32, y: f32) -> f32 {
+    let (s, c) = (rnd(h) * TAU).sin_cos()
+    c * x + s * y
+}
+fn perlin(x: f32, y: f32, px: i32, py: i32, s: u32) -> f32 {
+    let (cx, cy) = (x.floor(), y.floor())
+    let (fx, fy) = (x - cx, y - cy)
+    let (x0, x1, y0, y1) = (wrap(cx.to_i32(), px), wrap(cx.to_i32() + 1, px), wrap(cy.to_i32(), py), wrap(cy.to_i32() + 1, py))
+    let ux = fx * fx * fx * (fx * (fx * 6.0 - 15.0) + 10.0)
+    let uy = fy * fy * fy * (fy * (fy * 6.0 - 15.0) + 10.0)
+    mix(mix(slope(cell(x0, y0, s), fx, fy), slope(cell(x1, y0, s), fx - 1.0, fy), ux), mix(slope(cell(x0, y1, s), fx, fy - 1.0), slope(cell(x1, y1, s), fx - 1.0, fy - 1.0), ux), uy)
+}
+fn value(x: f32, y: f32, px: i32, py: i32, s: u32) -> f32 {
+    let (cx, cy) = (x.floor(), y.floor())
+    let (fx, fy) = (x - cx, y - cy)
+    let (x0, x1, y0, y1) = (wrap(cx.to_i32(), px), wrap(cx.to_i32() + 1, px), wrap(cy.to_i32(), py), wrap(cy.to_i32() + 1, py))
+    let ux = fx * fx * (3.0 - 2.0 * fx)
+    let uy = fy * fy * (3.0 - 2.0 * fy)
+    mix(mix(rnd(cell(x0, y0, s)), rnd(cell(x1, y0, s)), ux), mix(rnd(cell(x0, y1, s)), rnd(cell(x1, y1, s)), ux), uy) - 0.5
+}
+fn corner(vx: f32, vy: f32, dx: f32, dy: f32, px: i32, py: i32, s: u32) -> f32 {
+    let k = 0.8 - dx * dx - dy * dy
+    if k <= 0.0 { return 0.0 }
+    let y = wrap(floor_i(vy + 0.5), py)
+    let p = px.to_f32()
+    let x = vx - (vx / p).floor() * p
+    k * k * k * k * slope(cell(wrap(floor_i(x + 0.5 * y.to_f32() + 0.5), px + py), y, s), dx, dy)
+}
+fn simplex(x: f32, y: f32, px: i32, py: i32, s: u32) -> f32 {
+    let u = x + y * 0.5
+    let (iu, iv) = (u.floor(), y.floor())
+    let (ox, oy): (f32, f32) = if u - iu >= y - iv { (1.0, 0.0) } else { (0.0, 1.0) }
+    let (ax, ay) = (iu - iv * 0.5, iv)
+    let (bx, by) = (ax + ox - oy * 0.5, ay + oy)
+    let (cx, cy) = (ax + 0.5, ay + 1.0)
+    7.5 * (corner(ax, ay, x - ax, y - ay, px, py, s) + corner(bx, by, x - bx, y - by, px, py, s) + corner(cx, cy, x - cx, y - cy, px, py, s))
+}
+fn fbm(u: f32, v: f32, fx: f32, fy: f32, octaves: u32, gain: f32, kind: u32, s: u32) -> f32 {
+    let (a, sum, one, two): (f32, f32, f32, f32) = (1.0, 0.0, 0.0, 0.0)
+    let (gx, gy) = (fx, fy)
+    for i in 0..octaves {
+        let (x, y, px, py, k) = (u * gx, v * gy, gx.to_i32(), gy.to_i32(), plus(s, i * 101))
+        let n = if kind == 1 { simplex(x, y, px, py, k) } else if kind == 2 { value(x, y, px, py, k) } else { perlin(x, y, px, py, k) }
+        if kind == 3 {
+            let r = std.f32.max(1.0 - 2.4 * n.abs(), 0.0)
+            sum += a * r * r
+        } else if kind == 4 {
+            sum += a * std.f32.min(n.abs() * 2.4, 1.0)
+        } else {
+            sum += a * n
+        }
+        one += a
+        two += a * a
+        a *= gain
+        gx *= 2.0
+        gy *= 2.0
+    }
+    if kind >= 3 { sum / one } else { 0.5 + 0.7 * sum / two.sqrt() }
+}
+@derive(Copy) struct Wor { f1: f32, f2: f32, edge: f32, id: u32 }
+fn site(x: i32, y: i32, px: i32, py: i32, jit: f32, s: u32) -> (f32, f32) {
+    let h = cell(wrap(x, px), wrap(y, py), s)
+    (0.5 + jit * (rnd(h) - 0.5), 0.5 + jit * (rnd(hash(h)) - 0.5))
+}
+fn worley(x: f32, y: f32, px: i32, py: i32, jit: f32, s: u32) -> Wor {
+    let (cx, cy) = (x.floor(), y.floor())
+    let (fx, fy) = (x - cx, y - cy)
+    let (ix, iy) = (cx.to_i32(), cy.to_i32())
+    let (d1, d2, rx, ry): (f32, f32, f32, f32) = (9.0, 9.0, 0.0, 0.0)
+    let (nx, ny): (i32, i32) = (0, 0)
+    for gy in -1..=1i32 {
+        for gx in -1..=1i32 {
+            let p = site(ix + gx, iy + gy, px, py, jit, s)
+            let (ax, ay) = (gx.to_f32() + p.0 - fx, gy.to_f32() + p.1 - fy)
+            let d = ax * ax + ay * ay
+            if d < d1 {
+                d2 = d1
+                d1 = d
+                nx = gx
+                ny = gy
+                rx = ax
+                ry = ay
+            } else if d < d2 {
+                d2 = d
+            }
+        }
+    }
+    let e: f32 = 9.0
+    for oy in -2..=2i32 {
+        for ox in -2..=2i32 {
+            let (gx, gy) = (nx + ox, ny + oy)
+            let p = site(ix + gx, iy + gy, px, py, jit, s)
+            let (ax, ay) = (gx.to_f32() + p.0 - fx, gy.to_f32() + p.1 - fy)
+            let (tx, ty) = (ax - rx, ay - ry)
+            let l = tx * tx + ty * ty
+            if l > 0.00001 { e = std.f32.min(e, (0.5 * (rx + ax) * tx + 0.5 * (ry + ay) * ty) / l.sqrt()) }
+        }
+    }
+    Wor { f1: d1.sqrt(), f2: d2.sqrt(), edge: e, id: cell(wrap(ix + nx, px), wrap(iy + ny, py), s ^ 77) }
+}
+/// Parameter `i` of an instruction.
+fn par_of(k: [u32], i: u64) -> f32 { std.f32.from_bits(k[28 + i]) }
+
+fn brick(u: f32, v: f32, k: [u32], o: u32, s: u32) -> f32 {
+    let (cols, n) = (par_of(k, 0), par_of(k, 1))
+    let y = v * n
+    let j = floor_i(y)
+    let x = u * cols + (j.to_f32() * par_of(k, 3)).fract() + rnd(cell(j, 17, s)) * par_of(k, 8)
+    let h = cell(wrap(floor_i(x), cols.to_i32()), j, s)
+    if o == 1 { return rnd(h) }
+    if o == 3 { return x.fract() }
+    if o == 4 { return y.fract() }
+    let (gap, round, bevel, wob, vary) = (par_of(k, 2), par_of(k, 4), par_of(k, 5), par_of(k, 6), par_of(k, 7))
+    let tx = ((x.fract() - 0.5) * n / cols).abs() - (0.5 * n / cols - 0.5 * gap - 0.5 * vary * rnd(hash(h))) + round
+    let ty = (y.fract() - 0.5).abs() - (0.5 - 0.5 * gap - 0.5 * vary * rnd(hash(plus(h, 9)))) + round
+    let (mx, my) = (std.f32.max(tx, 0.0), std.f32.max(ty, 0.0))
+    let r = n.to_i32()
+    let d = (mx * mx + my * my).sqrt() + std.f32.min(std.f32.max(tx, ty), 0.0) - round + wob * perlin(u * n * 2.0, v * n * 2.0, r * 2, r * 2, plus(s, 5)) + 0.5 * wob * perlin(u * n * 6.0, v * n * 6.0, r * 6, r * 6, plus(s, 6))
+    if o == 0 { ss(0.0, std.f32.max(bevel, 0.001), -d) } else if o == 2 { ss(-0.02, 0.02, d) } else { std.f32.max(-d, 0.0) }
+}
+fn cobbles(u: f32, v: f32, k: [u32], o: u32, s: u32) -> f32 {
+    let (cx, cy, wob) = (par_of(k, 0), par_of(k, 1), par_of(k, 4))
+    let (px, py) = (cx.to_i32(), cy.to_i32())
+    let (x, y) = (u * cx, v * cy)
+    let g = worley(x + wob * perlin(x * 2.0, y * 2.0, px * 2, py * 2, plus(s, 5)), y + wob * perlin(x * 2.0, y * 2.0, px * 2, py * 2, plus(s, 6)), px, py, par_of(k, 5), s)
+    if o == 1 { return rnd(g.id) }
+    let d = g.edge - 0.5 * par_of(k, 2)
+    if o == 2 { return 1.0 - ss(-0.02, 0.02, d) }
+    if o == 3 { return std.f32.max(d, 0.0) }
+    let t = 1.0 - sat(d / std.f32.max(par_of(k, 3), 0.001))
+    std.f32.max(1.0 - t * t, 0.0).sqrt()
+}
+fn hexes(u: f32, v: f32, k: [u32], o: u32, s: u32) -> f32 {
+    let (cx, cy) = (par_of(k, 0), par_of(k, 1))
+    let (x, y) = (u * cx, v * cy)
+    let jy = floor_i(y)
+    let (best, ax, ay): (f32, f32, f32) = (9.0, 0.0, 0.0)
+    let id: u32 = 0
+    for g in -1..=1i32 {
+        let j = jy + g
+        let off = pick(wrap(j, 2) == 1, 0.5, 0.0)
+        let i = (x - off).floor()
+        let (dx, dy) = (x - i - 0.5 - off, (y - j.to_f32() - 0.5) * 0.8660254)
+        let l = dx * dx + dy * dy
+        if l < best {
+            best = l
+            ax = dx.abs()
+            ay = dy.abs()
+            id = cell(wrap(i.to_i32(), cx.to_i32()), wrap(j, cy.to_i32()), s)
+        }
+    }
+    if o == 1 { return rnd(id) }
+    let d = 0.5 - std.f32.max(ax, ax * 0.5 + ay * 0.8660254) - 0.5 * par_of(k, 2)
+    if o == 2 { 1.0 - ss(-0.02, 0.02, d) } else if o == 3 { std.f32.max(d, 0.0) } else { ss(0.0, std.f32.max(par_of(k, 3), 0.001), d) }
+}
+fn over(kind: u32, i: i32, j: i32) -> f32 {
+    let up = if kind == 1 { wrap(i + j, 4) < 2 } else if kind == 2 { wrap((i - wrap(i, 2)) / 2 + (j - wrap(j, 2)) / 2, 2) == 0 } else if kind == 3 { wrap(i * 2 + j, 5) != 0 } else if kind == 4 { wrap(i + j, 4) != 0 } else { wrap(i + j, 2) == 0 }
+    pick(up, 1.0, 0.0)
+}
+fn weave(u: f32, v: f32, k: [u32], o: u32, s: u32) -> f32 {
+    let (cx, cy) = (par_of(k, 0), par_of(k, 1))
+    let (x, y) = (u * cx, v * cy)
+    let (i, j) = (floor_i(x), floor_i(y))
+    let (fx, fy) = (x.fract(), y.fract())
+    let kind = par_of(k, 2).to_u32()
+    let m = over(kind, i, j)
+    let (ex, ey) = ((fx - 0.5).abs(), (fy - 0.5).abs())
+    let up = mix(m, over(kind, i, if fy > 0.5 { j + 1 } else { j - 1 }), ss(0.2, 0.8, ey))
+    let un = 1.0 - mix(m, over(kind, if fx > 0.5 { i + 1 } else { i - 1 }, j), ss(0.2, 0.8, ex))
+    let wd = 1.0 - par_of(k, 3)
+    let ax = sat(1.0 - (2.0 * ex / wd).pow(2.0))
+    let ay = sat(1.0 - (2.0 * ey / wd).pow(2.0))
+    let a = if ax > 0.0 { ax.sqrt() * 0.4 + 0.6 * up } else { 0.0 }
+    let b = if ay > 0.0 { ay.sqrt() * 0.4 + 0.6 * un } else { 0.0 }
+    let top = a >= b
+    if o == 0 { return std.f32.max(a, b) }
+    if o == 1 { return rnd(if top { cell(wrap(i, cx.to_i32()), 1, s) } else { cell(wrap(j, cy.to_i32()), 2, s) }) }
+    if o == 2 { return pick(top, 1.0, 0.0) }
+    if (o == 3) == top { fx } else { fy }
+}
+fn scales(u: f32, v: f32, k: [u32], o: u32, s: u32) -> f32 {
+    let (cx, cy, r, rim) = (par_of(k, 0), par_of(k, 1), par_of(k, 2), par_of(k, 3))
+    let (x, y) = (u * cx, v * cy)
+    let jy = floor_i(y)
+    for g in -2..=1i32 {
+        let j = jy + g
+        let off = pick(wrap(j, 2) == 1, 0.5, 0.0)
+        let i = (x - off).floor()
+        let (dx, dy) = ((x - i - 0.5 - off) * 2.0 * 0.62 / r, (y - j.to_f32()) / r)
+        let my = std.f32.max(dy, 0.0)
+        let l = (dx * dx + my * my).sqrt()
+        if l < 1.0 && dy > -0.6 {
+            if o == 1 { return rnd(cell(wrap(i.to_i32(), cx.to_i32()), wrap(j, cy.to_i32()), s)) }
+            if o == 2 { return ss(1.0 - rim, 1.0, l) }
+            if o == 3 { return 0.5 + 0.5 * dx }
+            if o == 4 { return sat(dy) }
+            return (0.35 + 0.65 * sat(dy)) * (1.0 - 0.25 * dx * dx) * (1.0 - ss(1.0 - rim, 1.0, l) * 0.6)
+        }
+    }
+    pick(o == 2, 1.0, 0.0)
+}
+fn shape(kind: u32, a: f32, b: f32, h: u32) -> f32 {
+    if kind == 1 {
+        let d = (1.0 - a * a) * (1.0 - 0.35 * a) - b.abs()
+        if d <= 0.0 { return 0.0 }
+        let q = a * 4.0 - b.abs() * 1.4
+        let vein = (q - q.floor() - 0.5).abs()
+        return (ss(0.0, 0.25, d) * (0.62 + 0.18 * ss(0.0, 0.12, b.abs()) + 0.08 * ss(0.05, 0.2, vein) + 0.12 * b * b)).clamp(0.02, 1.0)
+    }
+    if kind == 2 {
+        let e = std.f32.max((1.0 - a) * 0.5, 0.0).pow(0.6)
+        if e - b.abs() <= 0.0 { return 0.0 }
+        return ((0.35 + 0.65 * (a * 0.5 + 0.5)) * (0.7 + 0.3 * b.abs() / std.f32.max(e, 0.01))).clamp(0.02, 1.0)
+    }
+    if kind == 3 { return sat((1.0 - b.abs()) * (1.0 - a.abs().pow(8.0))) }
+    if kind == 4 {
+        let m: f32 = 0.0
+        for q in 0..6u32 {
+            let (sn, cs) = ((q.to_f32() + 0.8 * rnd(hash(plus(h, q)))) * TAU / 6.0).sin_cos()
+            m = std.f32.max(m, (cs * a + sn * b) / (0.62 + 0.38 * rnd(hash(plus(h, q + 40)))))
+        }
+        let top = 0.75 + 0.25 * (a * (rnd(plus(h, 3)) - 0.5) + b * (rnd(hash(plus(h, 4))) - 0.5)) * 2.0
+        return sat(std.f32.min((1.0 - m) * 3.0, top))
+    }
+    if kind == 5 { return sat(1.0 - ((a * a + b * b).sqrt() - 0.8).abs() * 5.0) }
+    std.f32.max(1.0 - a * a - b * b, 0.0).sqrt()
+}
+fn scatter(u: f32, v: f32, k: [u32], o: u32, s: u32) -> f32 {
+    let f = par_of(k, 0)
+    let per = f.to_i32()
+    let (x, y) = (u * f, v * f)
+    let (ix, iy) = (floor_i(x), floor_i(y))
+    let (kind, len, wid, stack) = (par_of(k, 1).to_u32(), par_of(k, 2), par_of(k, 3), par_of(k, 9))
+    let reach: i32 = if std.f32.max(len, wid) > 0.5 { 2 } else { 1 }
+    let (best, out): (f32, f32) = (0.0, 0.0)
+    for l in 0..par_of(k, 4).to_u32() {
+        for gy in iy - reach..=iy + reach {
+            for gx in ix - reach..=ix + reach {
+                let h = cell(wrap(gx, per), wrap(gy, per), plus(s, l * 57))
+                if rnd(h) >= par_of(k, 8) { continue }
+                let h1 = hash(h)
+                let h2 = hash(h1)
+                let h3 = hash(h2)
+                let h4 = hash(h3)
+                let h5 = hash(h4)
+                let dx = x - gx.to_f32() - 0.5 - par_of(k, 11) * (rnd(h1) - 0.5)
+                let dy = y - gy.to_f32() - 0.5 - par_of(k, 11) * (rnd(h2) - 0.5)
+                let (sa, ca) = ((par_of(k, 6) + par_of(k, 5) * (rnd(h3) - 0.5)) * TAU).sin_cos()
+                let z = 1.0 - par_of(k, 7) * rnd(h4)
+                let a = (dx * ca + dy * sa) / (len * z)
+                if a.abs() > 1.0 { continue }
+                let b = (dy * ca - dx * sa) / (wid * z) + par_of(k, 10) * (rnd(hash(h5)) - 0.5) * 2.0 * (a * a - 0.3) * len / wid
+                let p = shape(kind, a, b, h5)
+                if p <= 0.0 { continue }
+                let e = (rnd(h5) * stack + p * (1.0 - 0.7 * stack)) / (1.0 + 0.3 * stack)
+                if e > best {
+                    best = e
+                    out = if o == 0 { e } else if o == 1 { rnd(hash(plus(h5, 11))) } else if o == 2 { 1.0 } else if o == 3 { a * 0.5 + 0.5 } else if o == 4 { sat(b * 0.5 + 0.5) } else { p }
+                }
+            }
+        }
+    }
+    out
+}
+fn leaks(u: f32, v: f32, k: [u32], s: u32) -> f32 {
+    let f = par_of(k, 0)
+    let per = f.to_i32()
+    let i = floor_i(u * f)
+    let best: f32 = 0.0
+    for x in -1..=1i32 {
+        for q in 0..2i32 {
+            let h = cell(wrap(i + x, per), q, s)
+            if rnd(h) >= par_of(k, 3) { continue }
+            let h1 = hash(h)
+            let h2 = hash(h1)
+            let h3 = hash(h2)
+            let h4 = hash(h3)
+            let r = v - rnd(h2)
+            let t = (r - r.floor()) / std.f32.max(par_of(k, 1) * (0.35 + 0.65 * rnd(h3)), 0.001)
+            if t >= 1.0 { continue }
+            let cx = (i + x).to_f32() + 0.5 + (rnd(h1) - 0.5) * 0.7 + 0.5 * perlin(v * 5.0, q.to_f32(), 5, 8, h4)
+            let e = std.f32.max(1.0 - (u * f - cx).abs() / (par_of(k, 2) * (0.4 + 0.6 * rnd(h4)) * (1.0 - 0.6 * t)), 0.0)
+            best = std.f32.max(best, e * e * (3.0 - 2.0 * e) * (1.0 - t) * std.f32.min(t * 25.0, 1.0))
+        }
+    }
+    best
+}
+fn cracks(u: f32, v: f32, k: [u32], s: u32) -> f32 {
+    let f = par_of(k, 0)
+    let per = f.to_i32()
+    let (x, y, w) = (u * f, v * f, par_of(k, 2))
+    let bx = x + w * (perlin(x * 2.0, y * 2.0, per * 2, per * 2, plus(s, 1)) + 0.5 * perlin(x * 6.0, y * 6.0, per * 6, per * 6, plus(s, 2)))
+    let by = y + w * (perlin(x * 2.0, y * 2.0, per * 2, per * 2, plus(s, 3)) + 0.5 * perlin(x * 6.0, y * 6.0, per * 6, per * 6, plus(s, 4)))
+    let e = worley(bx, by, per, per, 1.0, s).edge
+    let m = 0.5 + perlin(x, y, per, per, plus(s, 7))
+    let wd = par_of(k, 1) * ss(0.75 - par_of(k, 3), 1.05 - par_of(k, 3), m) * (0.4 + m)
+    if wd <= 0.0001 { 0.0 } else { 1.0 - ss(0.0, wd, e) }
+}
+fn make(op: u32, u: f32, v: f32, k: [u32]) -> f32 {
+    let (s, o) = (k[3], par_of(k, 31).to_u32())
+    if op == 30 { return fbm(u, v, par_of(k, 0), par_of(k, 1), par_of(k, 2).to_u32(), par_of(k, 3), par_of(k, 30).to_u32(), s) }
+    if op == 31 {
+        let g = worley(u * par_of(k, 0), v * par_of(k, 1), par_of(k, 0).to_i32(), par_of(k, 1).to_i32(), par_of(k, 2), s)
+        return if o == 0 { g.f1 } else if o == 1 { g.f2 } else if o == 2 { g.edge } else { rnd(g.id) }
+    }
+    if op == 32 { return brick(u, v, k, o, s) }
+    if op == 33 { return cobbles(u, v, k, o, s) }
+    if op == 34 { return hexes(u, v, k, o, s) }
+    if op == 35 { return weave(u, v, k, o, s) }
+    if op == 36 { return scales(u, v, k, o, s) }
+    if op == 37 { return scatter(u, v, k, o, s) }
+    if op == 38 { return leaks(u, v, k, s) }
+    if op == 39 { return cracks(u, v, k, s) }
+    if op == 41 { v } else { u }
+}
+
+/// The CPU's register file: `slots` planes of `n * n` floats.
+struct Regs { n: u64, r: Vec<f32> }
+fn Regs.arg(g: Regs, k: [u32], a: u64, i: u64) -> math.Vec3 {
+    let s = k[4 + a]
+    if s == NONE { return math.Vec3.new(std.f32.from_bits(k[12 + a * 4]), std.f32.from_bits(k[13 + a * 4]), std.f32.from_bits(k[14 + a * 4])) }
+    let q = g.n * g.n
+    let b = s.to_u64() * q + i
+    if k[8 + a] == 1 { math.Vec3.splat(g.r[b]) } else { math.Vec3.new(g.r[b], g.r[b + q], g.r[b + 2 * q]) }
+}
+fn Regs.load(g: Regs, k: [u32], a: u64, x: i32, y: i32) -> math.Vec3 {
+    let n = g.n.to_i32()
+    g.arg(k, a, (wrap(y, n) * n + wrap(x, n)).to_u64())
+}
+fn Regs.tap(g: Regs, k: [u32], a: u64, u: f32, v: f32) -> math.Vec3 {
+    let n = g.n.to_f32()
+    let (tx, ty) = (u * n - 0.5, v * n - 0.5)
+    let (x, y) = (floor_i(tx), floor_i(ty))
+    let (fx, fy) = (tx - tx.floor(), ty - ty.floor())
+    g.load(k, a, x, y).lerp(g.load(k, a, x + 1, y), fx).lerp(g.load(k, a, x, y + 1).lerp(g.load(k, a, x + 1, y + 1), fx), fy)
+}
+fn map3(a: math.Vec3, f: |f32| -> f32 from {}) -> math.Vec3 { math.Vec3.new(f(a.x), f(a.y), f(a.z)) }
+fn zip3(a: math.Vec3, b: math.Vec3, f: |f32, f32| -> f32 from {}) -> math.Vec3 { math.Vec3.new(f(a.x, b.x), f(a.y, b.y), f(a.z, b.z)) }
+fn luma(c: math.Vec3) -> f32 { c.x * 0.2126 + c.y * 0.7152 + c.z * 0.0722 }
+fn safe(d: f32, e: f32) -> f32 { if d.abs() < e { e } else { d } }
+
+fn point(op: u32, k: [u32], a: math.Vec3, b: math.Vec3, c: math.Vec3) -> math.Vec3 {
+    let (p0, p1, p2, p3, p4) = (par_of(k, 0), par_of(k, 1), par_of(k, 2), par_of(k, 3), par_of(k, 4))
+    match op {
+        1 => a.add(b)
+        2 => a.sub(b)
+        3 => a.mul(b)
+        4 => zip3(a, b) { x, y => x / safe(y, 0.000001) }
+        5 => a.min(b)
+        6 => a.max(b)
+        7 => zip3(a, b) { x, y => std.f32.max(x, 0.0).pow(y) }
+        8 => math.Vec3.new(mix(a.x, b.x, sat(c.x)), mix(a.y, b.y, sat(c.y)), mix(a.z, b.z, sat(c.z)))
+        9 => map3(a) { x => ss(0.0, 1.0, sat((x - p0) / safe(p1 - p0, 0.00001))) }
+        10 => map3(a) { x => p3 + (p4 - p3) * sat((x - p0) / safe(p1 - p0, 0.00001)).pow(p2) }
+        11 => map3(a) { x => 0.5 + 0.5 * (x * TAU).sin() }
+        12 => map3(a) { x => x - x.floor() }
+        13 => a.abs()
+        14 => a.floor()
+        15 => map3(a) { x => sat(x) }
+        16 => zip3(a, b) { x, y => 1.0 - (1.0 - x) * (1.0 - y) }
+        17 => zip3(a, b) { x, y => if x < 0.5 { 2.0 * x * y } else { 1.0 - 2.0 * (1.0 - x) * (1.0 - y) } }
+        18 => {
+            let v = math.Vec3.new(p1, p2, p3)
+            for i in 1..k[3].to_u64() {
+                let (q0, q1) = (par_of(k, i * 4 - 4), par_of(k, i * 4))
+                let lo = math.Vec3.new(par_of(k, i * 4 - 3), par_of(k, i * 4 - 2), par_of(k, i * 4 - 1))
+                let hi = math.Vec3.new(par_of(k, i * 4 + 1), par_of(k, i * 4 + 2), par_of(k, i * 4 + 3))
+                if a.x >= q0 { v = lo.lerp(hi, sat((a.x - q0) / std.f32.max(q1 - q0, 0.00001))) }
+            }
+            v
+        }
+        19 => {
+            let r = map3(math.Vec3.new(b.x * 7.13, b.x * 13.71, b.x * 29.37)) { x => (x - x.floor()) * 2.0 - 1.0 }
+            let l = math.Vec3.splat(luma(a)).lerp(a, 1.0 + r.y * p1).scale(1.0 + r.z * p2)
+            math.Vec3.new(l.x * (1.0 + r.x * p0), l.y, l.z * (1.0 - r.x * p0)).max(math.Vec3.ZERO)
+        }
+        20 => math.Vec3.splat(rnd(hash(plus((sat(a.x) * 65535.0).to_u32(), k[3]))))
+        21 => math.Vec3.splat(luma(a))
+        22 => math.Vec3.splat(ss(-p0 * 0.5 - 0.001, p0 * 0.5 + 0.001, a.x - b.x + (2.0 * c.x - 1.0) * (1.0 + p0)))
+        _ => a
+    }
+}
+fn Regs.near(g: Regs, op: u32, k: [u32], x: i32, y: i32) -> math.Vec3 {
+    let n = g.n.to_f32()
+    let px = 1.0 / n
+    let (u, v) = ((x.to_f32() + 0.5) / n, (y.to_f32() + 0.5) / n)
+    let (p0, p1, p2) = (par_of(k, 0), par_of(k, 1), par_of(k, 2))
+    match op {
+        50 => g.tap(k, 0, u + (g.tap(k, 1, u, v).x - 0.5) * p0, v + (g.tap(k, 1, u + 0.37, v + 0.71).x - 0.5) * p0)
+        51 => {
+            let (qx, qy) = (u, v)
+            let mode = p2.to_u32()
+            let sum = math.Vec3.splat(if mode == 1 { 9.0 } else { 0.0 })
+            for _ in 0..p1.to_u32() {
+                let t = g.tap(k, 0, qx, qy)
+                sum = if mode == 1 { sum.min(t) } else if mode == 2 { sum.max(t) } else { sum.add(t.scale(1.0 / p1)) }
+                let dx = g.tap(k, 1, qx + 2.0 * px, qy).x - g.tap(k, 1, qx - 2.0 * px, qy).x
+                let dy = g.tap(k, 1, qx, qy + 2.0 * px).x - g.tap(k, 1, qx, qy - 2.0 * px).x
+                let l = (dx * dx + dy * dy).sqrt()
+                if l > 0.000001 {
+                    let m = std.f32.min(l * 8.0, 1.0) * p0 / p1 / l
+                    qx -= dx * m
+                    qy -= dy * m
+                }
+            }
+            sum
+        }
+        52 => {
+            let r = std.f32.max(p0 * n, 0.01)
+            let m = std.f32.min((r * 2.0).ceil(), 48.0).to_i32()
+            let sum: f32 = 0.0
+            let t = math.Vec3.ZERO
+            for q in -m..=m {
+                let e = (-0.5 * (q * q).to_f32() / (r * r)).exp()
+                sum += e
+                t = t.add((if p1 > 0.5 { g.load(k, 0, x, y + q) } else { g.load(k, 0, x + q, y) }).scale(e))
+            }
+            t.scale(1.0 / sum)
+        }
+        53 => {
+            let (a, b) = (u * p2 + p0, v * p2 + p1)
+            let t = par_of(k, 3).to_u32() % 4
+            if t == 1 { g.tap(k, 0, b, 1.0 - a) } else if t == 2 { g.tap(k, 0, 1.0 - a, 1.0 - b) } else if t == 3 { g.tap(k, 0, 1.0 - b, a) } else { g.tap(k, 0, a, b) }
+        }
+        54 => {
+            let a = g.load(k, 0, x - 1, y - 1).x
+            let c = g.load(k, 0, x + 1, y - 1).x
+            let f = g.load(k, 0, x - 1, y + 1).x
+            let e = g.load(k, 0, x + 1, y + 1).x
+            let m = p0 * n / 8.0
+            let dx = (c + 2.0 * g.load(k, 0, x + 1, y).x + e - a - 2.0 * g.load(k, 0, x - 1, y).x - f) * m
+            let dy = (f + 2.0 * g.load(k, 0, x, y + 1).x + e - a - 2.0 * g.load(k, 0, x, y - 1).x - c) * m
+            let l = 1.0 / (1.0 + dx * dx + dy * dy).sqrt()
+            math.Vec3.new(-dx * l, -dy * l, l)
+        }
+        55 => {
+            let h = g.load(k, 0, x, y).x
+            let c: f32 = 0.0
+            for r in [1.0f32, 3.0f32] {
+                let m: f32 = 0.0
+                for q in 0..8u32 {
+                    let (s, w) = (q.to_f32() * TAU / 8.0).sin_cos()
+                    m += g.tap(k, 0, u + p0 * r * w, v + p0 * r * s).x
+                }
+                c += (h - m / 8.0) * p1 / (p0 * r)
+            }
+            math.Vec3.splat(sat(0.5 + c))
+        }
+        56 => {
+            let h = g.load(k, 0, x, y).x
+            let sum: f32 = 0.0
+            for q in 0..8u32 {
+                let (s, w) = ((q.to_f32() + 0.25) * TAU / 8.0).sin_cos()
+                let m: f32 = 0.0
+                for r in 1..=6u32 {
+                    let l = p0 * (r * r).to_f32() / 36.0
+                    m = std.f32.max(m, (g.tap(k, 0, u + w * l, v + s * l).x - h) * p1 / l)
+                }
+                sum += m / (1.0 + m * m).sqrt()
+            }
+            math.Vec3.splat(sat(1.0 - p2 * sum / 8.0))
+        }
+        _ => math.Vec3.ZERO
+    }
+}

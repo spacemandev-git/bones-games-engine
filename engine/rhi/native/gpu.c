@@ -26,7 +26,8 @@ static float F(uint32_t u) { float f; memcpy(&f, &u, 4); return f; }
 static const WGPUTextureFormat FMT[] = { 0, WGPUTextureFormat_R8Unorm, WGPUTextureFormat_RG8Unorm, WGPUTextureFormat_RGBA8Unorm, WGPUTextureFormat_RGBA8UnormSrgb, WGPUTextureFormat_BGRA8Unorm, WGPUTextureFormat_BGRA8UnormSrgb,
   WGPUTextureFormat_R16Float, WGPUTextureFormat_RG16Float, WGPUTextureFormat_RGBA16Float, WGPUTextureFormat_R32Float, WGPUTextureFormat_RG32Float, WGPUTextureFormat_RGBA32Float, WGPUTextureFormat_R32Uint, WGPUTextureFormat_RG32Uint, WGPUTextureFormat_RGBA32Uint,
   WGPUTextureFormat_R8Uint, WGPUTextureFormat_RGBA8Uint, WGPUTextureFormat_RG11B10Ufloat, WGPUTextureFormat_RGB10A2Unorm, WGPUTextureFormat_Depth32Float, WGPUTextureFormat_Depth24Plus, WGPUTextureFormat_Depth16Unorm, WGPUTextureFormat_Depth24PlusStencil8,
-  WGPUTextureFormat_R16Uint, WGPUTextureFormat_R32Sint, WGPUTextureFormat_RGBA8Snorm, WGPUTextureFormat_RG16Uint };
+  WGPUTextureFormat_R16Uint, WGPUTextureFormat_R32Sint, WGPUTextureFormat_RGBA8Snorm, WGPUTextureFormat_RG16Uint,
+  [40] = WGPUTextureFormat_BC1RGBAUnorm, WGPUTextureFormat_BC1RGBAUnormSrgb, WGPUTextureFormat_BC3RGBAUnorm, WGPUTextureFormat_BC3RGBAUnormSrgb, WGPUTextureFormat_BC4RUnorm, WGPUTextureFormat_BC5RGUnorm, WGPUTextureFormat_BC7RGBAUnorm, WGPUTextureFormat_BC7RGBAUnormSrgb };
 static const WGPUVertexFormat VF[] = { 0, WGPUVertexFormat_Float32, WGPUVertexFormat_Float32x2, WGPUVertexFormat_Float32x3, WGPUVertexFormat_Float32x4, WGPUVertexFormat_Uint32, WGPUVertexFormat_Uint32x2, WGPUVertexFormat_Uint32x3, WGPUVertexFormat_Uint32x4,
   WGPUVertexFormat_Unorm8x4, WGPUVertexFormat_Snorm8x4, WGPUVertexFormat_Uint8x4, WGPUVertexFormat_Uint16x2, WGPUVertexFormat_Uint16x4, WGPUVertexFormat_Unorm16x2, WGPUVertexFormat_Unorm16x4, WGPUVertexFormat_Snorm16x2, WGPUVertexFormat_Snorm16x4, WGPUVertexFormat_Float16x2, WGPUVertexFormat_Float16x4, WGPUVertexFormat_Sint32 };
 static WGPUTextureFormat fmt(uint32_t f) { if (f >= sizeof FMT / sizeof *FMT) { bones_fail("bad texture format %u", f); return 0; } return FMT[f]; }
@@ -34,7 +35,8 @@ static const WGPUTextureViewDimension VD[] = { 0, WGPUTextureViewDimension_1D, W
 
 static void on_adapter(WGPURequestAdapterStatus s, WGPUAdapter a, WGPUStringView m, void *u, void *v) { if (s == WGPURequestAdapterStatus_Success) A = a; else bones_fail("adapter: %.*s", (int)m.length, m.data); }
 static void on_device(WGPURequestDeviceStatus s, WGPUDevice d, WGPUStringView m, void *u, void *v) { if (s == WGPURequestDeviceStatus_Success) D = d; else bones_fail("device: %.*s", (int)m.length, m.data); }
-static void on_err(WGPUDevice const *d, WGPUErrorType t, WGPUStringView m, void *u, void *v) { bones_fail("%.*s", (int)m.length, m.data); }
+static char **smsg; static uint32_t smsgn; static char *trying; static int in_try; // compile messages of bones_gpu_try_shader
+static void on_err(WGPUDevice const *d, WGPUErrorType t, WGPUStringView m, void *u, void *v) { if (in_try) { if (!trying) trying = strndup(m.data, m.length); return; } bones_fail("%.*s", (int)m.length, m.data); }
 
 WGPUInstance bones_gpu_instance(void) { if (!I) I = wgpuCreateInstance(NULL); return I; }
 static void make_target(void) { TexRec *r = T[TEX].n > 1 ? T[TEX].p[1] : calloc(1, sizeof *r); if (r->v) wgpuTextureViewRelease(r->v); if (r->t) wgpuTextureRelease(r->t);
@@ -84,6 +86,9 @@ uint32_t bones_gpu_sampler(const uint32_t *d, size_t n) { static const WGPUAddre
   WGPUSamplerDescriptor s = { .addressModeU = am[d[0]], .addressModeV = am[d[1]], .addressModeW = am[d[2]], .magFilter = d[3] ? WGPUFilterMode_Linear : WGPUFilterMode_Nearest, .minFilter = d[4] ? WGPUFilterMode_Linear : WGPUFilterMode_Nearest, .mipmapFilter = d[5] ? WGPUMipmapFilterMode_Linear : WGPUMipmapFilterMode_Nearest, .compare = d[6], .maxAnisotropy = d[7] ? d[7] : 1, .lodMinClamp = F(d[8]), .lodMaxClamp = F(d[9]) };
   return put(SAMP, wgpuDeviceCreateSampler(D, &s)); }
 uint32_t bones_gpu_shader(const uint8_t *p, size_t n) { WGPUShaderSourceWGSL w = { .chain = { .sType = WGPUSType_ShaderSourceWGSL }, .code = sv((const char *)p, n) }; WGPUShaderModuleDescriptor d = { .nextInChain = &w.chain }; return put(SHAD, wgpuDeviceCreateShaderModule(D, &d)); }
+uint32_t bones_gpu_try_shader(const uint8_t *p, size_t n) { trying = NULL; in_try = 1; uint32_t id = bones_gpu_shader(p, n); in_try = 0; if (!id) { free(trying); return 0; }
+  if (id >= smsgn) { smsg = realloc(smsg, (id + 64) * sizeof *smsg); memset(smsg + smsgn, 0, (id + 64 - smsgn) * sizeof *smsg); smsgn = id + 64; } free(smsg[id]); smsg[id] = trying; return id; }
+int32_t bones_gpu_shader_state(uint32_t id, uint8_t *o, size_t n) { if (id >= smsgn || !smsg[id]) return 0; size_t k = strlen(smsg[id]); if (k > n) k = n; memcpy(o, smsg[id], k); return (int32_t)k; }
 uint32_t bones_gpu_layout(const uint32_t *e, size_t n) { WGPUBindGroupLayoutEntry b[32] = { 0 }; size_t k = n / 6; if (k > 32) { bones_fail("layout: more than 32 entries"); return 0; }
   for (size_t i = 0; i < k; i++, e += 6) { b[i].binding = e[0]; b[i].visibility = e[1]; switch (e[2]) {
       case 0: b[i].buffer.type = WGPUBufferBindingType_Uniform; b[i].buffer.hasDynamicOffset = e[3]; break;

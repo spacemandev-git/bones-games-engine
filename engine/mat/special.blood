@@ -1,0 +1,242 @@
+namespace mat
+
+// Ready surface shaders and screen effects, in the form authors write them: copy one, change it.
+
+const SURFACES: str = """
+== toon
+param color: vec3f = vec3f(0.85, 0.22, 0.12); // @color the paint
+param bands: f32 = 3.0; // @range 2 6 steps from shadow to light
+param shine: f32 = 0.5; // @range 0 1 size of the highlight
+param rim: f32 = 0.6; // @range 0 1 light along the edge
+param ink: f32 = 0.35; // @range 0 1 dark outline towards the silhouette
+fn surface(in: SurfaceIn) -> Look {
+  let n = in.normal; let lit = sun_at(in, n); let facing = max(dot(n, in.view), 0.0);
+  let edge = max(fwidth(lit) * bands, 0.01); let k = lit * bands; let band = (floor(k) + smoothstep(1.0 - edge, 1.0, fract(k))) / bands;
+  let h = max(dot(n, normalize(in.view + bones.sun_dir.xyz)), 0.0); let spot = smoothstep(0.0, 0.004, h - (1.0 - shine * 0.03)) * step(0.05, lit);
+  let glow = smoothstep(0.0, 0.03, (1.0 - facing) - (1.0 - rim * 0.35)) * step(0.01, lit);
+  var c = color * in.tint * (bones.sun_color.rgb * 0.23 * band + bones_irradiance(n, in.world) * vec3f(0.75, 0.85, 1.15)); c += bones.sun_color.rgb * (spot * 0.22 + glow * 0.12);
+  c *= mix(1.0, smoothstep(0.0, ink * 0.5 + 0.001, facing), step(0.001, ink));
+  var s = look(color, n, 1.0, 0.0); s.emissive = c; s.unlit = 1.0; return s;
+}
+== hologram
+// @blend
+param color: vec3f = vec3f(0.15, 0.75, 1.0); // @color the light
+param lines: f32 = 90.0; // @range 10 400 scan lines per metre
+param flicker: f32 = 0.35; // @range 0 1 unsteadiness
+param glitch: f32 = 0.35; // @range 0 1 bands that jump sideways
+fn jump(y: f32, time: f32) -> f32 { let t = floor(time * 9.0); let on = step(1.0 - glitch * 0.35, hash21(vec2f(t, 3.0))); return on * (hash21(vec2f(floor(y * 14.0), t)) - 0.5) * 0.16; }
+fn displace(in: VertexIn) -> vec3f { return in.local + vec3f(jump(in.local.y, in.time), 0.0, 0.0); }
+fn surface(in: SurfaceIn) -> Look {
+  let edge = pow(1.0 - max(dot(in.normal, in.view), 0.0), 1.8); let line = 0.5 + 0.5 * sin((in.world.y * lines - in.time * 6.0) * 6.2832); let fade = clamp(1.5 - fwidth(in.world.y * lines) * 2.0, 0.0, 1.0);
+  let sweep = smoothstep(0.93, 1.0, fract(in.world.y * 0.7 - in.time * 0.35)); let shake = 1.0 - flicker * 0.5 * noise2(vec2f(in.time * 17.0, in.seed));
+  var s = look(vec3f(0.0), in.normal, 1.0, 0.0); s.unlit = 1.0; s.emissive = color * in.tint * (0.7 + edge * 2.6 + sweep * 1.6) * shake; s.alpha = clamp((0.13 + edge * 0.8 + sweep * 0.3) * mix(0.75, 0.35 + line * 0.75, fade), 0.0, 1.0); return s;
+}
+== dissolve
+param amount: f32 = 0.45; // @range 0 1 how much is gone
+param grain: f32 = 5.0; // @range 1 30 lumps per metre
+param edge: f32 = 0.07; // @range 0 0.3 width of the burning rim
+param fire: vec3f = vec3f(1.0, 0.28, 0.03); // @color the rim
+fn left(p: vec3f) -> f32 { return fbm3(p * grain) * 0.8 + 0.1 - amount; }
+fn cutout(in: CutIn) -> f32 { return step(0.0, left(in.local)); }
+fn surface(in: SurfaceIn) -> Look {
+  var s = standard(in); let k = left(in.local); s.alpha = step(0.0, k); let burn = 1.0 - smoothstep(0.0, edge + 0.0001, k); let char_ = 1.0 - smoothstep(0.0, edge * 2.5 + 0.0001, k);
+  s.albedo *= 1.0 - char_ * 0.9; s.emissive += mix(fire, vec3f(1.0, 0.85, 0.45), burn * burn) * pow(burn, 1.5) * 14.0; return s;
+}
+== force field
+// @blend
+param color: vec3f = vec3f(0.1, 0.45, 1.0); // @color the field
+param cells: f32 = 7.0; // @range 1 40 hexagons per metre
+param touch: f32 = 0.18; // @range 0.01 2 glow where it meets the world, in metres
+param hit: vec3f = vec3f(0.0, 100.0, 0.0); // @range -1000 1000 where it was struck, in the world
+param hit_age: f32 = 0.0; // @range 0 10 seconds since then
+fn hexes(p: vec2f) -> vec2f { let r = vec2f(1.0, 1.7320508); let a = (fract(p / r) - 0.5) * r; let b = (fract(p / r + 0.5) - 0.5) * r; let c = select(b, a, dot(a, a) < dot(b, b)); let q = abs(c); return vec2f(0.5 - max(q.x, dot(q, r * 0.5)), hash21(floor((p - c) * 2.0 + 0.5))); }
+fn surface(in: SurfaceIn) -> Look {
+  let n = abs(in.normal); let q = in.local * cells; let h = hexes(select(select(q.xy, q.xz, n.y > max(n.x, n.z)), q.zy, n.x > max(n.y, n.z)));
+  let edge = pow(1.0 - max(dot(in.normal, in.view), 0.0), 2.5); let near = 1.0 - smoothstep(0.0, touch, gap_behind(in)); let wire = 1.0 - smoothstep(0.0, 0.07, h.x);
+  let wave = distance(in.world, hit) - hit_age * 1.6; let ring = exp(-wave * wave * 60.0) * exp(-hit_age * 1.3); let pulse = 0.5 + 0.5 * sin(in.time * 1.7 + h.y * 6.28);
+  let k = wire * (0.10 + edge * 0.7 + ring * 2.5) + pulse * 0.05 + edge * 0.55 + near * near * 1.4 + ring * 0.8;
+  var s = look(vec3f(0), in.normal, 1.0, 0.0); s.unlit = 1.0; s.emissive = (color * 2.2 + vec3f(0.8) * k * k) * in.tint; s.alpha = clamp(k, 0.0, 0.95); return s;
+}
+== triplanar
+param cover: vec3f = vec3f(0.07, 0.11, 0.022); // @color what grows on top
+param level: f32 = 0.45; // @range 0 1 how much of the top it covers
+param patch_size: f32 = 0.6; // @range 0.05 10 metres across one patch
+fn surface(in: SurfaceIn) -> Look {
+  // Along the object's axes, so nothing needs texture coordinates and nothing stretches.
+  var s = base_box(in.local, in.normal); s.albedo *= in.tint;
+  let e = s.normal.y * 0.8 + (fbm3(in.world / patch_size) - 0.5) * 0.9 + (s.height - 0.5) * 0.5; let m = smoothstep(0.0, 0.12, e - (1.0 - level)); let f = grain3(in.world, 90.0);
+  s.albedo = mix(s.albedo, cover * (0.45 + 0.9 * f), m); s.rough = mix(s.rough, 0.95, m); s.metal *= 1.0 - m; s.sheen = mix(s.sheen, 0.4, m); s.normal = normalize(mix(s.normal, in.normal + (vec3f(noise3(in.world * 60.0), f, noise3(in.world.zxy * 60.0)) - 0.5) * 0.8, m * 0.8)); return weather(s, in);
+}
+== parallax
+param depth: f32 = 0.05; // @range 0 0.3 how deep the height map is carved, in metres
+param shade: f32 = 0.8; // @range 0 1 shadows inside the relief
+fn surface(in: SurfaceIn) -> Look {
+  let uv = parallax(in, in.uv, depth); var s = base(uv); s.albedo *= in.tint;
+  // From the point found, walk back up towards the sun.
+  let l = to_uv(bones.sun_dir.xyz); let here = base_height(uv); let run = l.xy / max(l.z, 0.15) * depth * (1.0 - here); var dark = 0.0;
+  for (var i = 1; i <= 8; i++) { let t = f32(i) / 8.0; dark = max(dark, (base_height(uv + run * t) - mix(here, 1.0, t)) * 7.0 * (1.0 - t * 0.6)); }
+  s.ao *= 1.0 - 0.75 * shade * clamp(dark, 0.0, 1.0); s.albedo *= 1.0 - 0.5 * shade * clamp(dark, 0.0, 1.0); return weather(s, in);
+}
+== interior
+param room: f32 = 1.2; // @range 0.2 10 depth of the rooms, in window widths
+param lights: f32 = 0.6; // @range 0 1 share of rooms with the light on
+param frame: f32 = 0.05; // @range 0 0.3 width of the window frames
+param wall: vec3f = vec3f(0.35, 0.30, 0.26); // @color the building
+fn box_step(p: f32, lo: f32, hi: f32) -> f32 { return step(lo, p) * step(p, hi); }
+fn surface(in: SurfaceIn) -> Look {
+  let id = floor(in.uv); let q = fract(in.uv); let d = to_uv(-in.view); let wide = 1.0 / max(length(to_uv(bump(vec3f(1.0, 0.0, 0.0))).xy), 0.0001);
+  // One unit box per window: the eye's ray leaves it through the nearest of three walls.
+  let dir = vec3f(d.x, d.y, -d.z / (room * wide)); let safe = select(vec3f(0.00001), dir, abs(dir) > vec3f(0.00001)); let start = vec3f(q, 0.0); let t3 = (step(vec3f(0.0), safe) - start) / safe; let t = min(t3.x, min(t3.y, t3.z)); let p = start + safe * t;
+  let r = vec3f(hash21(id), hash21(id + 31.0), hash21(id + 77.0)); let paint = mix(vec3f(0.62, 0.55, 0.45), mix(vec3f(0.35, 0.48, 0.55), vec3f(0.60, 0.34, 0.27), r.y), r.x);
+  var c = paint; if (t == t3.z) {
+    c = paint * 1.05; let door = box_step(p.x, 0.62, 0.82) * step(0.28, p.y); let picture = box_step(p.x, 0.18, 0.46) * box_step(p.y, 0.25, 0.48); let shelf = box_step(p.x, 0.1, 0.52) * box_step(p.y, 0.68, 1.0);
+    c = mix(c, vec3f(0.24, 0.13, 0.07), door); c = mix(c, 0.2 + 0.7 * vec3f(hash21(floor(p.xy * 40.0)), r.x, r.z), picture); c = mix(c, vec3f(0.18, 0.12, 0.09) * (0.6 + step(0.5, fract(p.x * 11.0))), shelf);
+  } else if (t == t3.y) { c = select(vec3f(0.75), vec3f(0.30, 0.18, 0.10) * (0.8 + 0.4 * hash21(floor(vec2f(p.x * 8.0, 0.0)))), p.y > 0.5); }
+  let lamp = distance(p, vec3f(0.5, 0.06, 0.5)); let on = step(1.0 - lights, r.z); let lit = c * (on * vec3f(1.0, 0.78, 0.5) * 0.55 / (0.25 + lamp * lamp * 2.0) + (1.0 - p.z * 0.75) * 0.24) + on * vec3f(6.0, 4.8, 3.2) * (1.0 - smoothstep(0.05, 0.07, lamp));
+  let curtain = step(q.x, 0.05 + r.y * 0.25) * step(0.4, r.x); let inside = mix(lit, vec3f(0.55, 0.50, 0.45) * (0.7 + 0.3 * sin(q.x * 130.0)) * (0.12 + on * 0.35), curtain);
+  let e = min(min(q.x, 1.0 - q.x), min(q.y, 1.0 - q.y)); let cross_ = min(abs(q.x - 0.5), abs(q.y - 0.42)); let solid = max(step(e, frame), step(cross_, frame * 0.22)); let brick = 0.85 + 0.3 * noise2(in.uv * 60.0);
+  var s = look(vec3f(0.02), in.normal, 0.06, 0.0); s.emissive = inside; s.clearcoat = 1.0; if (solid > 0.5) { s = look(wall * brick * in.tint, in.normal, 0.8, 0.0); s.ao = 0.9; } return s;
+}
+== puddles
+param level: f32 = 0.5; // @range 0 1 how high the water stands
+param rain: f32 = 0.5; // @range 0 1 drops hitting it
+param murk: vec3f = vec3f(0.05, 0.045, 0.03); // @color the water where it is deep
+fn rings(p: vec2f, time: f32) -> vec2f {
+  var g = vec2f(0.0); let c = floor(p); let a = hash21(c); let t = fract(time * 0.9 + a); let at = c + 0.3 + 0.4 * vec2f(hash21(c + 19.0), hash21(c + 47.0)); let d = p - at; let r = length(d); let x = r - t * 0.42;
+  if (hash21(c + floor(time * 0.9 + a) * 7.0) < rain) { g = d / max(r, 0.001) * cos(x * 70.0) * exp(-x * x * 500.0) * (1.0 - t) * smoothstep(0.45, 0.3, r); } return g;
+}
+fn surface(in: SurfaceIn) -> Look {
+  var s = standard(in); let low = noise2(in.world.xz * 0.9) * 0.65 + noise2(in.world.xz * 2.7) * 0.35; let deep = (level * 1.15 - 0.12 - low * 0.75 - s.height * 0.25) * smoothstep(0.9, 0.99, in.normal.y);
+  let damp = smoothstep(-0.22, 0.0, deep); let pool = smoothstep(0.0, 0.035, deep); s.albedo = mix(s.albedo, pow(s.albedo, vec3f(1.2)) * 0.5, damp); s.rough = mix(s.rough, max(s.rough * 0.4, 0.12), damp);
+  let g = rings(in.world.xz * 5.0, in.time) + rings(in.world.xz * 7.3 + 11.0, in.time * 1.2) * 0.7 + (vec2f(noise2(in.world.xz * 6.0 + in.time), noise2(in.world.zx * 6.0 - in.time)) - 0.5) * 0.02;
+  s.albedo = mix(s.albedo, mix(s.albedo * 0.7, murk, smoothstep(0.0, 0.3, deep)), pool); s.normal = normalize(mix(s.normal, normalize(in.normal + vec3f(g.x, 0.0, g.y) * 0.6), pool)); s.rough = mix(s.rough, 0.025, pool); s.metal *= 1.0 - pool; s.ao = mix(s.ao, 1.0, pool); s.clearcoat *= 1.0 - pool; return s;
+}
+== flag
+param color_a: vec3f = vec3f(0.55, 0.02, 0.03); // @color stripes
+param color_b: vec3f = vec3f(0.85, 0.82, 0.75); // @color between them
+param stripes: f32 = 5.0; // @range 1 20 how many
+param slack: f32 = 0.16; // @range 0 0.5 depth of the waves, in metres
+fn displace(in: VertexIn) -> vec3f {
+  // For a cloth one unit square around x = 0, tied at x = -0.5. Waves run downwind and grow towards the free end; a slow wind lets it hang.
+  let blow = clamp(length(in.wind) / 5.0, 0.15, 1.6); let x = in.local.x + 0.5; let y = in.local.y; let t = in.time * (2.2 + blow * 3.2) + in.seed * 9.0; let grow = slack * smoothstep(0.0, 0.9, x);
+  let w = sin(x * 7.5 - t - y * 0.9) + 0.45 * sin(x * 14.0 - t * 1.7 - y * 2.3) + 0.25 * sin(y * 9.0 - t * 0.8);
+  return in.local + in.normal * w * grow + vec3f(-0.12 * x * x, -0.30 * x * x, 0.0) * clamp(1.2 - blow, 0.0, 1.0);
+}
+fn surface(in: SurfaceIn) -> Look {
+  let k = fract(in.uv.y * stripes * 0.5); let w = fwidth(in.uv.y * stripes * 0.5); let m = smoothstep(-w, w, abs(k - 0.5) - 0.25); let thread = 0.9 + 0.1 * sin(in.uv.x * 900.0) * sin(in.uv.y * 600.0) * clamp(1.0 - w * 60.0, 0.0, 1.0);
+  let hem = smoothstep(0.012, 0.010, min(min(in.uv.x, 1.0 - in.uv.x), min(in.uv.y, 1.0 - in.uv.y))); var s = look(mix(color_a, color_b, m) * in.tint * thread * (1.0 - hem * 0.3), in.normal, 0.78, 0.0); s.sheen = 0.35; s.translucency = 0.45; return s;
+}
+== hair
+param color: vec3f = vec3f(0.16, 0.055, 0.018); // @color the strands
+param strands: f32 = 90.0; // @range 10 400 across one tile
+param gloss: f32 = 0.6; // @range 0 1 tightness of the highlights
+param curl: f32 = 0.25; // @range 0 1 waviness
+fn surface(in: SurfaceIn) -> Look {
+  // Two highlights along the strand after Kajiya-Kay, shifted by Marschner's tilts: a white one near the root, a tinted one near the tip.
+  let bend = sin(in.uv.y * 9.0 + noise2(in.uv * 3.0) * 4.0) * curl * 0.05; let x = in.uv.x + bend; let lock = noise2(vec2f(x * strands * 0.12, in.uv.y * 1.2)); let hair = noise2(vec2f(x * strands, in.uv.y * 2.0)) * 0.6 + noise2(vec2f(x * strands * 3.1, in.uv.y * 3.0)) * 0.4;
+  let along = bump(vec3f(cos(in.uv.y * 9.0) * curl * 0.35 + (lock - 0.5) * 0.3, 1.0, 0.0)); let n = normalize(in.normal + bump(vec3f(1.0, 0.0, 0.0)) * ((lock - 0.5) * 0.9 + (hair - 0.5) * 0.7)); let h = normalize(in.view + bones.sun_dir.xyz);
+  let a = dot(normalize(along + n * (0.12 + (hair - 0.5) * 0.35)), h); let b = dot(normalize(along - n * (0.22 + (hair - 0.5) * 0.35)), h); let one = pow(max(1.0 - a * a, 0.0), mix(40.0, 400.0, gloss)); let two = pow(max(1.0 - b * b, 0.0), mix(12.0, 60.0, gloss));
+  let lit = clamp(dot(in.normal, bones.sun_dir.xyz) * 0.75 + 0.25, 0.0, 1.0) * mix(0.3, 1.0, bones_shadow(in.world, in.normal));
+  var s = look(color * in.tint * (0.35 + 0.9 * hair) * (0.5 + 0.8 * lock), n, 0.55, 0.0); s.ao = 0.45 + 0.55 * hair; s.emissive = bones.sun_color.rgb * lit * (one * 0.09 + two * pow(color, vec3f(0.6)) * 0.22) * (0.4 + hair); return s;
+}
+"""
+
+const EFFECTS: str = """
+== film grain
+param amount: f32 = 0.35; // @range 0 1 strength
+param size: f32 = 1.6; // @range 1 6 grain size in pixels
+fn effect(in: ScreenIn) -> vec3f {
+  // Silver shows most in the middle tones; a new pattern 24 times a second.
+  let c = scene(in.uv); let t = floor(in.time * 24.0); let p = in.pixel / size + vec2f(hash21(vec2f(t, 1.0)), hash21(vec2f(t, 2.0))) * 511.0; let g = noise2(p) + noise2(p * 1.9 + 37.0) - 1.0; let l = grey(c); return c + g * amount * 0.30 * (0.35 + 2.6 * l * (1.0 - l));
+}
+== chromatic aberration
+param amount: f32 = 0.35; // @range 0 1 how far the colours part at the corners
+fn effect(in: ScreenIn) -> vec3f {
+  let d = in.uv - 0.5; let k = d * dot(d, d) * amount * 0.09; var c = vec3f(0.0); var w = vec3f(0.0);
+  for (var i = 0; i < 7; i++) { let t = f32(i) / 6.0; let m = max(vec3f(1.0 - t * 2.0, 1.0 - abs(t * 2.0 - 1.0), t * 2.0 - 1.0), vec3f(0.0)); c += scene(in.uv + k * (0.5 - t) * 2.0) * m; w += m; } return c / w;
+}
+== crt
+param lines: f32 = 270.0; // @range 100 1080 picture lines
+param bend: f32 = 0.35; // @range 0 1 curve of the glass
+param mask_: f32 = 0.5; // @range 0 1 phosphor stripes
+param glow: f32 = 0.4; // @range 0 1 light spilling over
+fn effect(in: ScreenIn) -> vec3f {
+  let q = in.uv * 2.0 - 1.0; let uv = (q * (1.0 + q.yx * q.yx * bend * 0.12)) * 0.5 + 0.5; let y = uv.y * lines; let row = (floor(y) + 0.5) / lines; let f = fract(y) - 0.5; let dx = in.size.y / in.size.x / lines;
+  var c = scene(vec2f(uv.x - dx * 0.5, row)) * 0.25 + scene(vec2f(uv.x, row)) * 0.5 + scene(vec2f(uv.x + dx * 0.5, row)) * 0.25; let wide = mix(9.0, 3.5, grey(c)); let soft = clamp(in.size.y / lines / 2.5, 0.0, 1.0); c *= mix(1.0, exp(-f * f * wide) * 1.25, soft);
+  var spill = vec3f(0.0); for (var i = 0; i < 8; i++) { let a = f32(i) * 0.785; spill += scene(uv + vec2f(cos(a) * in.size.y / in.size.x, sin(a)) * 0.012); } c += spill * 0.125 * glow * 0.45;
+  let s = u32(in.pixel.x) % 3u; let m = select(select(vec3f(0.35, 0.35, 1.0), vec3f(0.35, 1.0, 0.35), s == 1u), vec3f(1.0, 0.35, 0.35), s == 0u) * 1.45; let edge = max(abs(uv.x - 0.5), abs(uv.y - 0.5)); return c * mix(vec3f(1.0), m, mask_) * smoothstep(0.5, 0.494, edge) * (1.0 - dot(q, q) * 0.12);
+}
+== toon outline
+param width: f32 = 1.5; // @range 0.5 5 line width in pixels
+param ink: vec3f = vec3f(0.02, 0.02, 0.04); // @color the line
+param levels: f32 = 0.0; // @range 0 8 flat brightness steps; 0 leaves the shading alone
+fn effect(in: ScreenIn) -> vec3f {
+  let e = width / in.size; let z = depth_at(in.uv); let n = normal_at(in.uv); var fold = 0.0; let l = depth_at(in.uv - vec2f(e.x, 0.0)); let r = depth_at(in.uv + vec2f(e.x, 0.0)); let u = depth_at(in.uv - vec2f(0.0, e.y)); let d = depth_at(in.uv + vec2f(0.0, e.y));
+  for (var i = 0; i < 4; i++) { let o = select(vec2f(0.0, e.y), vec2f(e.x, 0.0), i < 2) * (f32(i % 2) * 2.0 - 1.0); fold = max(fold, 1.0 - dot(n, normal_at(in.uv + o))); }
+  // The second difference is zero on a plane at any slant, so floors get no lines.
+  let step_ = max(abs(1.0 / l + 1.0 / r - 2.0 / z), abs(1.0 / u + 1.0 / d - 2.0 / z)) * z; let line = max(smoothstep(0.03, 0.08, step_), smoothstep(0.35, 0.6, fold) * step(z, 60.0)); var c = scene(in.uv);
+  if (levels >= 1.0) { let g = max(grey(c), 0.001); c *= (floor(g * levels) + smoothstep(0.35, 0.65, fract(g * levels))) / levels / g; } return mix(c, ink, line);
+}
+== pixelate
+param size: f32 = 6.0; // @range 2 64 pixels per block
+param colors: f32 = 6.0; // @range 2 32 steps per colour, with ordered dither
+fn effect(in: ScreenIn) -> vec3f {
+  let k = floor(in.pixel / size); let a = (k + 0.25) * size / in.size; let b = (k + 0.75) * size / in.size; let c = (scene(a) + scene(b) + scene(vec2f(a.x, b.y)) + scene(vec2f(b.x, a.y))) * 0.25;
+  let q = vec2u(k) % 4u; let i = (q.x ^ q.y) ; let m = ((i & 1u) << 3u) | ((q.y & 1u) << 2u) | (i & 2u) | ((q.y & 2u) >> 1u); let n = colors - 1.0; return floor(c * n + (f32(m) + 0.5) / 16.0) / n;
+}
+== underwater
+param color: vec3f = vec3f(0.02, 0.24, 0.32); // @color of deep water
+param reach: f32 = 9.0; // @range 0.5 60 metres you can see
+param sway: f32 = 0.5; // @range 0 1 how much the picture wobbles
+fn web(p: vec2f, t: f32) -> f32 { var q = p; var s = 0.0; for (var i = 0; i < 3; i++) { q = turn2(q, 1.1) * 1.35 + vec2f(noise2(q + t), noise2(q.yx - t)) * 0.9; s += pow(1.0 - abs(noise2(q + t * 0.6) * 2.0 - 1.0), 7.0); } return s / 3.0; }
+fn effect(in: ScreenIn) -> vec3f {
+  let w = vec2f(noise2(in.uv * 7.0 + vec2f(0.0, in.time * 0.7)), noise2(in.uv * 7.0 + vec2f(41.0, in.time * 0.6))) - 0.5; let uv = in.uv + w * sway * 0.018; let z = min(depth_at(uv), 200.0); let p = world_at(uv);
+  // Red goes first, then green: light travels to the thing and back to the eye.
+  let keep = exp(-z / reach * vec3f(2.6, 0.75, 0.55)); let sun = web(p.xz * 1.3 + p.y * 0.4, in.time * 0.35) * exp(-z / reach * 0.9); let c = scene(uv) * vec3f(0.72, 0.98, 1.0) * (1.0 + sun * 0.9); let ray = pow(noise2(vec2f((in.uv.x - 0.5) * 9.0 / (0.7 + in.uv.y) + in.time * 0.12, in.time * 0.2)), 3.0) * (1.0 - in.uv.y) * 0.28;
+  let deep = pow(color, vec3f(0.4545)) * (1.15 - in.uv.y * 0.55); return mix(deep, c, keep) + ray * vec3f(0.5, 0.9, 1.0);
+}
+== heat haze
+param amount: f32 = 0.5; // @range 0 1 strength
+param start: f32 = 3.0; // @range 0 100 metres before it begins
+fn effect(in: ScreenIn) -> vec3f {
+  // Hot air rises from the ground: far things low in the view shimmer most.
+  let far = smoothstep(start, start * 6.0 + 1.0, min(depth_at(in.uv), 400.0)); let p = vec2f(in.uv.x * in.size.x / in.size.y * 26.0, in.uv.y * 44.0 + in.time * 3.2); let w = vec2f(noise2(p) + 0.5 * noise2(p * 2.1), noise2(p + 71.0) + 0.5 * noise2(p * 2.1 + 9.0)) - 0.75; let o = w * amount * far * vec2f(0.006, 0.011);
+  // Never pull something near into the haze behind it.
+  let uv = select(in.uv, in.uv + o, depth_at(in.uv + o) > start); return scene(uv);
+}
+== colour blind
+param kind: i32 = 1; // @range 1 3 which cones are missing: 1 red, 2 green, 3 blue
+param help: f32 = 0.0; // @range 0 1 0 shows what such a player sees, 1 shifts colours so they can tell them apart
+fn effect(in: ScreenIn) -> vec3f {
+  let c = pow(scene(in.uv), vec3f(2.2)); let a = mat3x3f(vec3f(0.152286, 0.114503, -0.003882), vec3f(1.052583, 0.786281, -0.048116), vec3f(-0.204868, 0.099216, 1.051998)); let b = mat3x3f(vec3f(0.367322, 0.280085, -0.011820), vec3f(0.860646, 0.672501, 0.042940), vec3f(-0.227968, 0.047413, 0.968881)); let d = mat3x3f(vec3f(1.255528, -0.078411, 0.004733), vec3f(-0.076749, 0.930809, 0.691367), vec3f(-0.178779, 0.147602, 0.303900));
+  var seen = a * c; if (kind == 2) { seen = b * c; } if (kind == 3) { seen = d * c; } let lost = c - seen; let shift = select(vec3f(0.0, lost.r * 0.7 + lost.g, lost.r * 0.7 + lost.b), vec3f(lost.b * 0.7 + lost.r, lost.b * 0.7 + lost.g, 0.0), kind == 3);
+  return pow(clamp(mix(seen, c + shift, help), vec3f(0.0), vec3f(1.0)), vec3f(0.4545));
+}
+== vignette
+param amount: f32 = 0.45; // @range 0 1 how dark the corners get
+fn effect(in: ScreenIn) -> vec3f { let d = (in.uv - 0.5) * vec2f(1.15, 1.0); let k = 1.0 / (1.0 + dot(d, d) * amount * 3.2); return scene(in.uv) * k * k; }
+"""
+
+/// Texts are kept as `== name = other names` followed by their lines.
+fn titles(all: str) -> Vec<str> { [l.replace("==", "").split("=")[0].trim() for l in all.lines() if l.starts_with("== ")] }
+fn section(all: str, name: str) -> str {
+    let on = false
+    let out: str = ""
+    for l in all.lines() {
+        if l.starts_with("== ") {
+            on = l.replace("==", "").split("=")[0].trim() == name
+        } else if on {
+            out.push(l)
+            out.push("\n")
+        }
+    }
+    out
+}
+/// Ready surface shaders: toon, hologram, dissolve, force field, triplanar, parallax, interior, puddles, flag, hair.
+pub fn surface_names() -> Vec<str> { titles(SURFACES) }
+/// The code of a ready surface shader, for `Painter.shader`; "" when there is none.
+pub fn surface_source(name: str) -> str { section(SURFACES, name) }
+/// Ready screen effects: film grain, crt, underwater and others.
+pub fn effect_names() -> Vec<str> { titles(EFFECTS) }
+/// The code of a ready screen effect, for `Screen.add`; "" when there is none.
+pub fn effect_source(name: str) -> str { section(EFFECTS, name) }
