@@ -1,0 +1,47 @@
+namespace market_server
+
+fn knock(mut h: Hall, mut s: net.Server, mut store: realm.Store, key: u64) -> u32 {
+    let extra = market_rules.Hello { key: [key, 9], name: "Ann", look: market_rules.Look {} }.bytes()
+    match realm.World.admit(mut h, mut store, realm.Login { extra }) {
+        .Ok(uid) => {
+            realm.World.enter(mut h, mut s, mut store, uid)
+            uid
+        }
+        .Err(_) => 0
+    }
+}
+fn ask(mut h: Hall, mut s: net.Server, mut store: realm.Store, uid: u32, data: [u8]) {
+    realm.World.mail(mut h, mut s, mut store, uid, net.Mail { from: uid, call: market_rules.ASK_TRADE, reliable: true, data: data.to_vec() })
+}
+fn purse(h: Hall, uid: u32) -> (u32, u8) { match h.town.market.find(uid) { .Some(i) => (h.town.market.people[i].coins, h.town.market.people[i].goods), .None => (0, 0) } }
+
+test "a trade by mail is in the store within its tick, both sides or none, and a new server knows it" {
+    provide { std.sys.Host } {
+        let (h, s, store) = (Hall { town: market_rules.Town.new(0, 7) }, net.Server.new(net.ServerDesc { fields: market_rules.FIELDS }), realm.Store.in_memory()?)
+        let coins = h.town.market.coins()
+        let a = knock(mut h, mut s, mut store, 1)
+        let b = knock(mut h, mut s, mut store, 2)
+        assert a != 0 && b != 0 && a != b
+        let (.Some(i), .Some(j)) = (h.town.market.find(a), h.town.market.find(b)) else { assert false; return }
+        h.town.market.people[j].body = h.town.market.people[i].body
+        h.town.market.people[i].goods = 2
+        realm.World.tick(mut h, mut s, mut store, 1)
+        ask(mut h, mut s, mut store, a, market_rules.trade_mail(0, b, false, false))
+        ask(mut h, mut s, mut store, b, market_rules.trade_mail(0, a, false, false))
+        ask(mut h, mut s, mut store, a, market_rules.trade_mail(1, 0, true, false))
+        ask(mut h, mut s, mut store, b, market_rules.trade_mail(1, 4, false, false))
+        let .Some(d) = h.town.market.deal_of(h.town.market.people[i].deal) else { assert false; return }
+        ask(mut h, mut s, mut store, a, market_rules.trade_mail(2, d.round, false, false))
+        realm.World.tick(mut h, mut s, mut store, 2)
+        // One yes moves nothing.
+        assert purse(h, a) == (market_rules.FIRST_COINS, 2u8) && purse(h, b) == (market_rules.FIRST_COINS, 0u8)
+        ask(mut h, mut s, mut store, b, market_rules.trade_mail(2, d.round, false, false))
+        realm.World.tick(mut h, mut s, mut store, 3)
+        assert purse(h, a) == (market_rules.FIRST_COINS + 4, 0u8) && purse(h, b) == (market_rules.FIRST_COINS - 4, 2u8)
+        // The power goes: nobody has left, and only the store remains.
+        let (n, r) = (Hall { town: market_rules.Town.new(0, 7) }, net.Server.new(net.ServerDesc { fields: market_rules.FIELDS }))
+        assert knock(mut n, mut r, mut store, 1) == a && knock(mut n, mut r, mut store, 2) == b
+        assert purse(n, a) == (market_rules.FIRST_COINS + 4, 0u8) && purse(n, b) == (market_rules.FIRST_COINS - 4, 2u8)
+        assert n.town.market.coins() == coins && h.town.market.coins() == coins
+    }
+}
