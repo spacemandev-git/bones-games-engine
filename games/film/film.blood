@@ -7,6 +7,11 @@
 ///     film.compute(frame, mut c)                           // before the opaque pass; `sky_draw` ends it, `sky_late` starts the late one
 ///     film.end(mut app)                                    // after submitting, before `app.end`
 ///
+/// A game that moves in ticks shows one tick through a whole exposure, so what moves would stay sharp while the camera blurs.
+/// With `let (t, fresh) = film.between()` and `if film.on { batch.between(t, fresh) }`, the same for `cloth.Drape`, and
+/// `fx.look_back((1.0 - t) / 30.0)`, all three before their `upload`, it moves within the exposure too. `film.ticks()` says
+/// how many ticks are due, all of them in the first subframe. `film.ride(place)`, before `view`, tells what `follow` keys follow.
+///
 /// `FILM` is a text file, one setting a line, or its text. In a browser the pictures stay on the page: `tools/film-web.mjs` takes them.
 /// `FILM_OUT` is the file every finished picture is written to, as raw RGBA with 16 bits a channel (`rgba64le`):
 /// a named pipe read by a video encoder. `FILM_SUB`, `FILM_SCALE` and `FILM_SHADOW` set the quality of a whole film:
@@ -16,6 +21,10 @@
 ///     from 4 · seconds 5               the film starts after so many seconds of play and lasts so long
 ///     cam T  EYE  TARGET  FOV [ROLL]   keys of the camera; time from the start of the film, metres, degrees
 ///     orbit T  YAW PITCH AWAY  UP FOV  the same, around whatever the demo looks at
+///     follow T  EYE  TARGET  FOV       the same, measured from the place the demo gives to `ride`
+///     press T NAME · let T NAME        holds a key between the two: forward back left right run jump. Of other names the
+///                                      demo hears through `film.held("NAME")`
+///     aim T X Z                        from then on `forward` leads to that place, in demos that ask `film.aim`
 ///     shake METRES HERTZ · lens APERTURE FOCUS (0 focuses on the target)
 ///     sky NAME · sun HEIGHT BEARING · clouds T0 · cloud X Y Z W H D SHAPE · set FIELD VALUE
 namespace film
@@ -44,6 +53,8 @@ fn hash(p: vec2u) -> f32 { var h = p.x * 374761393u + p.y * 668265263u + u.n * 2
 }
 """
 
+const KEYS: [(str, u32); 6] = [("forward", app.KEY_W), ("back", app.KEY_S), ("left", app.KEY_A), ("right", app.KEY_D), ("run", app.KEY_LSHIFT), ("jump", app.KEY_SPACE)]
+
 /// A key of the camera: seconds, then nine numbers.
 struct Key { at: f32, v: [f32; 9] }
 pub struct Film {
@@ -58,6 +69,11 @@ pub struct Film {
     seconds: f64 = 2.0
     keys: Vec<Key> = []
     around: bool = false
+    rides: bool = false
+    here: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    there: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    holds: Vec<(f32, str, bool)> = []
+    aims: Vec<(f32, f32, f32)> = []
     shake: f32 = 0.0
     shake_hz: f32 = 0.5
     aperture: f32 = 0.0
@@ -65,6 +81,7 @@ pub struct Film {
     set: Vec<(str, f32)> = []
     weather: str = ""
     sun: f32 = 20.0
+    sun_set: bool = false
     bearing: f32 = 200.0
     clouds: f64 = 0.0
     placed: Vec<sky.PlacedCloud> = []
@@ -111,6 +128,12 @@ fn Film.read(mut s: Film, text: str) needs { rhi.Plat } {
                 s.around = true
                 s.keys.push(Key { at: v[0], v: nine(f, 2) })
             }
+            "follow" => {
+                s.rides = true
+                s.keys.push(Key { at: v[0], v: nine(f, 2) })
+            }
+            "aim" => { s.aims.push((v[0], v[1], v[2])) }
+            "press" | "let" => { if f.len() > 2 { s.holds.push((v[0], f[2].clone(), f[0] == "press")) } }
             "shake" => {
                 s.shake = v[0]
                 s.shake_hz = v[1]
@@ -122,6 +145,7 @@ fn Film.read(mut s: Film, text: str) needs { rhi.Plat } {
             "sky" => { s.weather = f[1].clone() }
             "sun" => {
                 s.sun = v[0]
+                s.sun_set = true
                 s.bearing = v[1]
             }
             "clouds" => { s.clouds = v[0].to_f64() }
@@ -137,7 +161,12 @@ fn Film.read(mut s: Film, text: str) needs { rhi.Plat } {
 /// Reads the shot file named by `FILM`. While filming, the demo sees itself as running in a window.
 pub fn Film.open(mut a: app.App, mut f: gfx.Frame) -> Film needs { rhi.Host, rhi.Plat } {
     let s = Film.plain(mut a)
-    if s.on { if app.env("FILM_SHADOW") is .Some(n) { f.set_shadow_size(num(n).to_u32()) } }
+    if s.on {
+        if app.env("FILM_SHADOW") is .Some(n) {
+            f.set_shadow_size(num(n).to_u32())
+            f.set_lamp_size(std.num.max(num(n).to_u32() / 4, 512u32))
+        }
+    }
     if s.on && s.weather != "" { s.dome.push(sky.Sky.new(mut f, sky.SkyDesc {})) }
     s
 }
@@ -172,6 +201,50 @@ pub fn Film.begin(mut s: Film, mut a: app.App) {
     a.dt = (s.now - was).to_f32()
     a.time = s.now
     s.t = (s.now - s.from - 1.0 / 60.0).to_f32()
+    for k in KEYS { if s.acts(k.0) {
+        let (down, was) = (s.held(k.0), a.input.down[k.1.to_u64()])
+        a.input.down[k.1.to_u64()] = down
+        a.input.pressed[k.1.to_u64()] = down && !was
+        a.input.released[k.1.to_u64()] = was && !down
+    } }
+}
+/// How far the exposure of this subframe lies between the last two film frames, 0..1, and whether a new film frame begins.
+pub fn Film.between(s: Film) -> (f32, bool) {
+    if s.warm > 0 { return (1.0, true) }
+    ((s.k.to_f64() / s.sub.to_f64() * s.shutter).to_f32(), s.k == 0)
+}
+/// Ticks of 1/60 s due now: one in each step of the warm-up, then a film frame's worth in its first subframe.
+pub fn Film.ticks(s: Film) -> u32 {
+    if s.warm > 0 { return 1 }
+    if s.k > 0 { return 0 }
+    ((s.frame + 1).to_f64() * 60.0 / s.fps + 0.001).to_u32() - (s.frame.to_f64() * 60.0 / s.fps + 0.001).to_u32()
+}
+/// Where the thing is that `follow` keys follow, after the ticks of this subframe. Call once a subframe.
+pub fn Film.ride(mut s: Film, p: math.Vec3) {
+    if s.warm > 0 || s.k == 0 { s.there = s.here }
+    s.here = p
+}
+/// The same for a demo that moves on in every subframe.
+pub fn Film.ride_now(mut s: Film, p: math.Vec3) {
+    s.there = p
+    s.here = p
+}
+/// The yaw that leads from `p` to the place of the last `aim` line, or `other` without one. 0 looks along -Z, positive turns left.
+pub fn Film.aim(s: Film, p: math.Vec3, other: f32) -> f32 {
+    let yaw = other
+    for a in s.aims { if s.t >= a.0 { yaw = std.f32.atan2(p.x - a.1, p.z - a.2) } }
+    yaw
+}
+/// Whether a `press` line for `name` holds now. Times before 0 are in the warm-up.
+pub fn Film.held(s: Film, name: str) -> bool {
+    let down = false
+    for h in s.holds { if h.1 == name && s.t >= h.0 { down = h.2 } }
+    down
+}
+/// Whether the shot has a line for `name` at all.
+pub fn Film.acts(s: Film, name: str) -> bool {
+    for h in s.holds { if h.1 == name { return true } }
+    false
 }
 /// Through the keys on a smooth curve that is already moving at the first and still moving at the last.
 fn Film.sample(s: Film, i: u64) -> f32 {
@@ -212,8 +285,9 @@ pub fn Film.camera(mut s: Film, mut f: gfx.Frame, a: app.App, cam: gfx.Camera) -
             c.eye = c.target.add(math.Vec3.new(y.sin() * p.cos(), p.sin(), y.cos() * p.cos()).scale(v[2]))
             c.fov = v[4] * d
         } else {
-            c.eye = math.Vec3.new(v[0], v[1], v[2])
-            c.target = math.Vec3.new(v[3], v[4], v[5])
+            let from = if s.rides { s.there.lerp(s.here, s.between().0) } else { math.Vec3.ZERO }
+            c.eye = from.add(math.Vec3.new(v[0], v[1], v[2]))
+            c.target = from.add(math.Vec3.new(v[3], v[4], v[5]))
             c.fov = v[6] * d
             let ahead = c.target.sub(c.eye).normalize_or_zero()
             let right = ahead.cross(math.Vec3.Y).normalize_or_zero()
@@ -249,6 +323,7 @@ pub fn Film.camera(mut s: Film, mut f: gfx.Frame, a: app.App, cam: gfx.Camera) -
     let step = std.num.max(s.sub * 5 / 8, 1)
     while common(step, s.sub) > 1 { step += 1 }
     let i = (s.k * step % s.sub).to_f32() + 0.5
+    f.turn = std.f32.fract(s.k.to_f32() * 0.61803399)
     let px = 2.0 * (c.fov * 0.5).tan() * away / a.h.to_f32()
     let own = 1.15 / s.sub.to_f32().sqrt()
     let wide = 0.5 * s.aperture * (i / s.sub.to_f32() * std.f32.max(1.0 - own * own, 0.0)).sqrt()
@@ -269,6 +344,8 @@ fn common(a: u32, b: u32) -> u32 {
     }
     x
 }
+/// Height and bearing of the sun: those of the shot, or the demo's own. For demos with a sky of their own.
+pub fn Film.sun_at(s: Film, height: f32, bearing: f32) -> (f32, f32) { if s.sun_set { (s.sun, s.bearing) } else { (height, bearing) } }
 /// The light alone; `eye` is where the camera stands.
 pub fn Film.light(mut s: Film, mut f: gfx.Frame, a: app.App, eye: math.Vec3, env: gfx.Environment) -> gfx.Environment needs { rhi.Host } {
     if !s.on { return env }
