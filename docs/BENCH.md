@@ -6,23 +6,25 @@ Bench lets players, scripted ones or a program of yours such as an agent with a 
 tools/bones bench run start_third
 ```
 You need a clone that is [set up](../README.md#quick-start), so that `tools/blood check` says ok; no graphics card and no window.
-That plays the task `mill` in 8 villages with five players that come with Bones, 4 games at once, and ends with this:
+That plays the task `mill` in 8 villages with five players that come with Bones, 4 games at once, and ends with this, on commit `ea52ee93`:
 ```
 start_third, task mill: Collect every coin in the village, then go to the windmill.
-180 s, clock paused, build 3d15477446db05ce, bench 2, Bones 0.1.0
+180 s, clock paused, build 0ecaced33042bdf2, bench 3, Bones 0.1.0
 
-   player    sees  runs  finished           time                         reward
-1  newcomer  near  8     1.00 ±0.00 (1, 1)  32.78 ±20.97 (14.35, 82.58)  11.00 ±0.00 (11, 11)
-1  goals     all   8     0.38 ±0.52 (1, 0)  120.08 ±82.81 (13.95, 180)   10.38 ±0.52 (11, 10)  tie with newcomer
-3  explore   all   8     0.00 ±0.00 (0, 0)  180.00 ±0.00 (180, 180)      1.00 ±1.07 (2, 0)     behind newcomer by finished, in 8 of 8 seeds
-3  random    all   8     0.00 ±0.00 (0, 0)  180.00 ±0.00 (180, 180)      0.50 ±0.93 (2, 0)     tie with explore (all)
-3  still     all   8     0.00 ±0.00 (0, 0)  180.00 ±0.00 (180, 180)      0.00 ±0.00 (0, 0)     tie with explore (all)
+     player    sees  runs  finished           time                        reward
+1-2  newcomer  near  8     1.00 ±0.00 (1, 1)  30.92 ±7.02 (22.87, 46.28)  11.00 ±0.00 (11, 11)
+1-2  goals     all   8     0.50 ±0.53 (1, 0)  101.56 ±84.05 (13.95, 180)  10.50 ±0.53 (11, 10)  tie with newcomer
+3-5  explore   all   8     0.00 ±0.00 (0, 0)  180.00 ±0.00 (180, 180)     0.75 ±1.04 (2, 0)     behind newcomer by finished, in 8 of 8 seeds
+3-5  random    all   8     0.00 ±0.00 (0, 0)  180.00 ±0.00 (180, 180)     0.50 ±0.93 (2, 0)     tie with explore (all)
+3-5  still     all   8     0.00 ±0.00 (0, 0)  180.00 ±0.00 (180, 180)     0.00 ±0.00 (0, 0)     tie with explore (all)
 
-Average ±spread of single runs (best, worst). A lead that may be chance is a tie; more seeds decide it.
+Average ±spread of single runs (best, worst). A lead that may be chance is a tie, and 1-3 is any of these places; more seeds decide it.
 random, seed 2: the game ended the round early: "fell out of the world"
-explore, seeds 6..8: the game ended the round early: "fell out of the world"
-goals, seeds 1, 3, 7: the game ended the round early: "fell out of the world"
+explore, seeds 3, 6..8: the game ended the round early: "fell out of the world"
+goals, seeds 1..3, 7: the game ended the round early: "fell out of the world"
 ```
+Seconds with the first five seeds: `newcomer` 46.28, 32.35, 30.57, 28.52, 22.87, median 30.57; `random` 180 each time, the whole time of the task.
+
 Every cell is the average, the spread of single runs, and the best and the worst run. `still` does nothing: what it gets, nobody has earned. `random` presses keys without looking: a player that does not beat it has learned nothing.
 **`newcomer` is the one to beat.** It plays with words such as `take` and `go`, and knows only what its figure notices. `goals` is told where everything is and finds every coin, but knows nothing of an order, and the mill counts only after the last coin. Where it does not finish, it wanders on until the time is up or it falls off the edge of the world.
 
@@ -49,7 +51,7 @@ for line in sys.stdin:
 ```
 tools/bones bench run start_third --yours "python3 me.py" --name me
 ```
-It finishes all 8 villages of the task, in 26.5 s on average, and 14 of 16 others (`--seeds 11..26`). The bench plays yours first, then ours: `--player newcomer` leaves the others out, and `--player still` nearly all.
+It finishes all 8 villages of the task, in 26.7 s on average, and 14 of 16 others (`--seeds 11..26`). The bench plays yours first, then ours: `--player newcomer` leaves the others out, and `--player still` nearly all.
 
 The first line it gets, shortened:
 ```
