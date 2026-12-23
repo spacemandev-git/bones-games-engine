@@ -1,0 +1,448 @@
+namespace realm
+
+const MAP: str = """
+key realm.key   # secret
+desk 1
+zone 1 west  -200 -200 0 200  play=ws://a link=a
+zone 2 east  0 -200 200 200   play=ws://b link=b
+zone 7 cave  apart            play=ws://c link=c
+"""
+test "a map is read, and a wrong one says where" {
+    let c = Chart.parse(MAP)?
+    assert c.zones.len() == 3 && c.desk == 1 && c.key_file == "realm.key"
+    assert c.at(-1.0, 5.0) == .Some(1) && c.at(0.0, 5.0) == .Some(2) && c.at(0.0, 200.0) == .None
+    assert c.zones[1].play == "ws://b" && c.zones[2].area is .None
+    for bad in ["desk 1\nzone 1 a 0 0 9 9\nzone 2 b 8 8 20 20", "desk 1\nzone 1 a 0 0 9", "desk 2\nzone 1 a 0 0 9 9", "desk 1\nzone 1 a 9 0 0 9", "desk 1\nzone 200 a apart", "desk 1\nzone 1 a 0 0 nan 9", "desk 1\nroad 5"] {
+        let why = try {
+            let _ = Chart.parse(bad)?
+            ""
+        } catch { BadChart { why, .. } => why }
+        assert why != ""
+    }
+}
+test "a ticket is for one zone and a short time, and cannot be changed" (seed: u64) {
+    let key = RealmKey.new([7u8; 32])
+    let t = Ticket { uid: 44, epoch: 3, zone: 2, made: 1000 }
+    let d = t.write(key)
+    assert d.len() == TICKET_LEN && Ticket.looks(d)
+    let .Some(r) = Ticket.read(d, key, 2, 1100) else {
+        assert false
+        return
+    }
+    assert r.uid == 44 && r.epoch == 3
+    assert Ticket.read(d, key, 1, 1100) is .None && Ticket.read(d, key, 2, 1200) is .None && Ticket.read(d, key, 2, 800) is .None
+    assert Ticket.read(d, RealmKey.new([8u8; 32]), 2, 1100) is .None
+    let g = net.Rng { state: seed }
+    for i in 0..d.len() {
+        let q = d.clone()
+        q[i] ^= (1 + g.below(255)).to_u8()
+        assert Ticket.read(q, key, 2, 1100) is .None
+    }
+}
+test "a road opens only for who has the key, the same map and the right name" (seed: u64) {
+    let key = RealmKey.new([7u8; 32])
+    let a = Zones.new(ZonesDesc {}, Chart.parse(MAP)?, 1, key)
+    let b = Zones.new(ZonesDesc {}, Chart.parse(MAP)?, 2, key)
+    let wrong = Zones.new(ZonesDesc {}, Chart.parse(MAP)?, 2, RealmKey.new([1u8; 32]))
+    let other = Zones.new(ZonesDesc {}, Chart.parse("${MAP}\n# changed")?, 2, key)
+    let strangers: Vec<Zones> = []
+    strangers.push(move wrong)
+    strangers.push(move other)
+    for z in mut strangers {
+        a.connected(0, 2, [1u8; 32])
+        z.connected(0, 1, [2u8; 32])
+        for _ in 0..3u64 {
+            for o in move std.mem.take(mut a.out) { let _ = z.hear(0, 1, o.1) }
+            for o in move std.mem.take(mut z.out) { let _ = a.hear(0, 2, o.1) }
+        }
+        assert !a.is_open(2)
+    }
+    a.connected(0, 2, [3u8; 32])
+    b.connected(0, 1, [4u8; 32])
+    // What A itself said does not open it either.
+    let own = a.out[0].1.clone()
+    assert !a.hear(0, 2, own)
+    for _ in 0..3u64 {
+        for o in move std.mem.take(mut a.out) { assert b.hear(0, 1, o.1) }
+        for o in move std.mem.take(mut b.out) { assert a.hear(0, 2, o.1) }
+    }
+    assert a.is_open(2) && b.is_open(1)
+    // Nonsense from somebody with the key ends the session, or is ignored; it never stops the process.
+    let g = net.Rng { state: seed }
+    for i in 0..2000u64 {
+        let q: Vec<u8> = [(i % 8).to_u8()]
+        for _ in 0..g.below(60) { q.push((g.next() & 255).to_u8()) }
+        let _ = a.hear(0, 2, q)
+    }
+}
+
+/// A small game: people who run about and carry coins.
+@derive(Copy) priv struct Walker { uid: u32 = 0, x: f32 = 0.0, z: f32 = 0.0, coins: u32 = 0 }
+fn stick(input: u64) -> (f32, f32) { ((input & 3).to_f32() - 1.0, ((input >> 2) & 3).to_f32() - 1.0) }
+impl net.Mover for Walker {
+    fn step(mut m: Walker, input: u64) {
+        let (dx, dz) = stick(input)
+        m.x += dx * 0.3
+        m.z += dz * 0.3
+    }
+    fn correct(mut m: Walker, fields: [i32]) {
+        m.x = net.unquant(fields[0], 0.001)
+        m.z = net.unquant(fields[1], 0.001)
+    }
+}
+/// One process: its part of the world, its store, and whether it runs.
+priv struct Proc { up: bool = true, id: u8, zones: Zones, server: net.Server, here: Vec<Walker> = [], store: Vec<(u32, Vec<u8>)> = [], waiting: Vec<Write> = [], sessions: Set<u32>, coins: u32 = 0, crossings: u64 = 0, stops: u64 = 0 }
+priv struct Player { uid: u32, tour: Tour, me: Walker = Walker {}, input: u64 = 5, seen: Vec<(u32, f32, f32)> = [], home: u8 = 0 }
+/// A letter on its way between two zones, or a zone and a player (100 + number). Reliable ones keep their order.
+priv struct Letter { due: u64, from: u32, to: u32, call: u16, data: Vec<u8>, reliable: bool }
+priv struct World { now: u64 = 1000, g: net.Rng, procs: Vec<Proc>, players: Vec<Player>, post: Vec<Letter> = [], ping: u64, loss: f32, worst_own: f32 = 0.0, worst_other: f32 = 0.0, lost_sight: u64 = 0 }
+
+fn Proc.new(id: u8, chart: Chart) -> Proc {
+    Proc { id, zones: Zones.new(ZonesDesc { fields: 3, sight: 60.0, early: 20.0 }, chart.clone(), id, RealmKey.new([9u8; 32])), server: net.Server.new(net.ServerDesc { fields: 3, radius: 50.0, margin: 5.0, budget: 4000 }), sessions: Set.new<u32>() }
+}
+fn Proc.find(p: Proc, uid: u32) -> Option<u64> { p.here.find_index({ w => w.uid == uid }) }
+fn Proc.enter(mut p: Proc, t: Traveller) {
+    if p.find(t.uid) is .Some(_) { return }
+    p.here.push(Walker { uid: t.uid, x: t.x, z: t.z, coins: t.data[0].to_u32() })
+    if t.used != 0 { adopt(mut p.server, t.uid, t.used) }
+}
+fn World.letter(mut w: World, from: u32, to: u32, call: u16, data: [u8], reliable: bool) {
+    if !reliable && w.g.unit() * 100.0 < w.loss { return }
+    w.post.push(Letter { due: w.now + (if from < 100 && to < 100 { 1 } else { w.ping / 2 + (if reliable { 0 } else { w.g.below(15) }) }), from, to, call, data: data.to_vec(), reliable })
+}
+const CALL_VIEW: u16 = 1
+const CALL_REPORT: u16 = 2
+const CALL_HELLO: u16 = 3
+fn World.new(map: str, seed: u64, ping: u64, loss: f32) -> World {
+    let c = Chart.parse(map) catch { BadChart { .. } => Chart {} }
+    World { g: net.Rng { state: seed }, procs: [Proc.new(z.id, c) for z in c.zones], players: [], ping, loss }
+}
+fn World.proc(w: World, id: u32) -> u64 { w.procs.find_index({ p => p.id.to_u32() == id }) ?? 0 }
+fn World.join_roads(mut w: World) {
+    for i in 0..w.procs.len() { for k in 0..w.procs.len() {
+        if i == k || !w.procs[i].up || !w.procs[k].up { continue }
+        let to = w.procs[k].id
+        let r = w.procs[i].zones.road(to) ?? 0
+        if !w.procs[i].zones.roads[r].connected {
+            let fresh: [u8; 32] = [(w.g.next() & 255).to_u8(); 32]
+            let now = w.now
+            w.procs[i].zones.connected(now, to, fresh)
+            // A session has two ends: both start anew.
+            let back = w.procs[i].id
+            w.procs[k].zones.connected(now, back, fresh)
+            w.post.retain({ l => !(l.from == to.to_u32() && l.to == back.to_u32() || l.from == back.to_u32() && l.to == to.to_u32()) })
+        }
+    } }
+}
+fn World.add(mut w: World, uid: u32, zone: u8, x: f32, z: f32) {
+    let i = w.proc(zone.to_u32())
+    assert w.procs[i].zones.keeper.born(uid, packed(x, z, 0, [1u8]))
+    w.players.push(Player { uid, tour: Tour.new(net.ClientDesc { delay: 4.0, jump: 100000 }) })
+    w.knock(w.players.len() - 1, zone, w.procs[i].zones.ticket_for(uid, zone, 0)[1..1 + TICKET_LEN])
+}
+fn World.knock(mut w: World, player: u64, zone: u8, ticket: [u8]) {
+    w.players[player].tour.open(zone)
+    let from = 100 + player.to_u32()
+    w.letter(from, zone.to_u32(), CALL_HELLO, ticket, true)
+}
+/// Dies as by kill -9: what the store has not put on disk is gone, sessions break.
+fn World.kill(mut w: World, id: u8) {
+    let i = w.proc(id.to_u32())
+    w.procs[i].up = false
+    w.post.retain({ l => l.from != id.to_u32() && l.to != id.to_u32() })
+    for p in mut w.players { p.tour.close(id) }
+    for k in 0..w.procs.len() { if k != i { w.procs[k].zones.cut(id) } }
+}
+fn World.revive(mut w: World, id: u8) {
+    let i = w.proc(id.to_u32())
+    let p = Proc.new(id, w.procs[i].zones.chart)
+    p.store = w.procs[i].store.clone()
+    for r in p.store { assert p.zones.keeper.load(r.0, r.1) }
+    w.procs[i] = p
+}
+/// 50 ms: letters, inputs, one tick of every zone, one picture for every player.
+fn World.step(mut w: World) {
+    w.now += 50
+    w.join_roads()
+    let now = w.now
+    let due: Vec<Letter> = []
+    let wait: Vec<Letter> = []
+    for l in move std.mem.take(mut w.post) { if l.due <= now { due.push(move l) } else { wait.push(move l) } }
+    w.post = wait
+    for l in due { w.deliver(l) }
+    for i in 0..w.procs.len() { if w.procs[i].up { w.tick(i) } }
+    for i in 0..w.players.len() { w.play(i) }
+}
+fn World.deliver(mut w: World, l: Letter) {
+    if l.to >= 100 {
+        let i = (l.to - 100).to_u64()
+        let zone = l.from.to_u8()
+        if l.call == CALL_VIEW { let _ = w.players[i].tour.read(zone, l.data) } else if l.call == CALL_YOURS { assert w.players[i].tour.yours(zone, l.data) } else if l.call == CALL_TICKET { if !w.players[i].tour.is_open(l.data[0]) && w.procs[w.proc(l.data[0].to_u32())].up { w.knock(i, l.data[0], l.data[1..1 + TICKET_LEN]) } }
+        return
+    }
+    let i = w.proc(l.to)
+    if !w.procs[i].up { return }
+    if l.from < 100 {
+        assert w.procs[i].zones.hear(w.now, l.from.to_u8(), l.data)
+        return
+    }
+    let uid = w.players[(l.from - 100).to_u64()].uid
+    if l.call == CALL_REPORT {
+        let _ = w.procs[i].server.hear(uid, l.data)
+        return
+    }
+    let .Some(t) = w.procs[i].zones.admit(l.data) else {
+        assert false
+        return
+    }
+    let _ = w.procs[i].sessions.insert(uid)
+    match w.procs[i].zones.keeper.enter(uid, t.epoch) {
+        .Yours => if w.procs[i].zones.wake(uid) is .Some(t) {
+            w.procs[i].enter(t)
+            w.letter(l.to, l.from, CALL_YOURS, w.procs[i].zones.yours(uid, w.procs[i].server.tick + 1), true)
+        }
+        .Watch => {}
+        .Onwards { to, epoch } => w.letter(l.to, l.from, CALL_TICKET, w.procs[i].zones.ticket_for(uid, to, epoch), true)
+        .Refused => assert false
+    }
+}
+fn World.tick(mut w: World, i: u64) {
+    let me = w.procs[i].id.to_u32()
+    let now = w.now
+    // The store: what was written a tick ago is on disk now.
+    for q in move std.mem.take(mut w.procs[i].waiting) {
+        for r in q.rows { if w.procs[i].store.find_index({ s => s.0 == r.0 }) is .Some(k) { w.procs[i].store[k] = r.clone() } else { w.procs[i].store.push(r.clone()) } }
+        w.procs[i].zones.keeper.on_disk(q.n)
+    }
+    w.procs[i].server.tick += 1
+    for t in w.procs[i].zones.arrivals() {
+        w.procs[i].enter(t)
+        if w.players.find_index({ p => p.uid == t.uid }) is .Some(k) { if w.procs[i].sessions.contains(t.uid) { w.letter(me, 100 + k.to_u32(), CALL_YOURS, w.procs[i].zones.yours(t.uid, w.procs[i].server.tick), true) } }
+    }
+    let gone: Vec<u32> = []
+    for k in 0..w.procs[i].here.len() {
+        let p = w.procs[i].here[k]
+        // One input a tick, and one more while they are behind.
+        for _ in 0..(if behind(mut w.procs[i].server, p.uid) > 2 { 2u64 } else { 1u64 }) { if w.procs[i].server.input(p.uid) is .Some(q) { p.step(q) } }
+        match w.procs[i].zones.walk(p.uid, p.x, p.z) {
+            .Stay => {}
+            .Stop { x, z } => {
+                p.x = x
+                p.z = z
+                w.procs[i].stops += 1
+            }
+            .Go(to) => {
+                let n = used(mut w.procs[i].server, p.uid)
+                assert w.procs[i].zones.give(p.uid, to, p.x, p.z, n, [p.coins.to_u8()])
+                w.procs[i].crossings += 1
+                gone.push(p.uid)
+            }
+        }
+        w.procs[i].here[k] = p
+        w.procs[i].server.put(p.uid, 1, p.uid, p.x, p.z, [net.quant(p.x, 0.001), net.quant(p.z, 0.001), p.coins.to_i32()])
+        if !gone.contains(p.uid) { w.procs[i].zones.show(p.uid, 1, p.x, p.z, used(mut w.procs[i].server, p.uid), [net.quant(p.x, 0.001), net.quant(p.z, 0.001), p.coins.to_i32()]) }
+    }
+    w.procs[i].here = [p for p in w.procs[i].here if !gone.contains(p.uid)]
+    let s = std.mem.replace(mut w.procs[i].server, net.Server.new(net.ServerDesc {}))
+    w.procs[i].zones.finish(now, mut s)
+    w.procs[i].server = s
+    for q in move std.mem.take(mut w.procs[i].zones.keeper.writes) { w.procs[i].waiting.push(move q) }
+    for o in move std.mem.take(mut w.procs[i].zones.out) { w.letter(me, o.0.to_u32(), 0, o.1, true) }
+    for t in move std.mem.take(mut w.procs[i].zones.tell) { if w.players.find_index({ p => p.uid == t.0 }) is .Some(k) { w.letter(me, 100 + k.to_u32(), t.1, t.2, true) } }
+    for uid in std.mem.take(mut w.procs[i].zones.drops) {
+        let _ = w.procs[i].sessions.remove(uid)
+        if w.players.find_index({ p => p.uid == uid }) is .Some(k) { w.players[k].tour.close(me.to_u8()) }
+    }
+    for k in 0..w.players.len() {
+        let p = w.players[k].uid
+        if !w.procs[i].sessions.contains(p) { continue }
+        w.procs[i].server.look(p, w.players[k].me.x, w.players[k].me.z)
+        let view = w.procs[i].server.snapshot(p)
+        w.letter(me, 100 + k.to_u32(), CALL_VIEW, view, false)
+    }
+}
+fn World.play(mut w: World, i: u64) {
+    let uid = w.players[i].uid
+    let was = w.players[i].me
+    let input = w.players[i].input
+    if w.players[i].tour.home == 0 || w.players[i].tour.lost() { return }
+    let me = w.players[i].me
+    w.players[i].tour.drive(mut me, uid, input)
+    w.players[i].me = me
+    w.players[i].tour.advance(1.0)
+    let first = w.players[i].home == 0
+    w.players[i].home = w.players[i].tour.home
+    // Further than a step in a tick is a jump: of oneself, and of everybody in sight.
+    let (dx, dz) = stick(input)
+    if !first { w.worst_own = w.worst_own.max((me.x - was.x - dx * 0.3).abs()).max((me.z - was.z - dz * 0.3).abs()) }
+    let seen: Vec<(u32, f32, f32)> = []
+    for p in w.players[i].tour.present() {
+        if p.0 == uid { continue }
+        let .Some(f) = w.players[i].tour.sample(p.0) else { continue }
+        seen.push((p.0, f[0] * 0.001, f[1] * 0.001))
+    }
+    for o in w.players[i].seen {
+        if seen.find_index({ q => q.0 == o.0 }) is .Some(k) { w.worst_other = w.worst_other.max((seen[k].1 - o.1).abs()).max((seen[k].2 - o.2).abs()) } else if (o.1 - me.x).abs() < 32.0 && (o.2 - me.z).abs() < 32.0 { w.lost_sight += 1 }
+    }
+    w.players[i].seen = seen
+    for l in w.players[i].tour.legs { if !l.closed { w.post.push(Letter { due: w.now + w.ping / 2, from: 100 + i.to_u32(), to: l.zone.to_u32(), call: CALL_REPORT, data: w.players[i].tour.report(l.zone), reliable: false }) } }
+}
+/// Everybody is somewhere, once; nobody plays in two zones; all coins are there.
+fn World.whole(w: World) -> bool {
+    let coins: u32 = 0
+    for p in w.players {
+        let n: u64 = 0
+        for q in w.procs { if q.up { if q.find(p.uid) is .Some(k) {
+            n += 1
+            coins += q.here[k].coins
+            if !q.zones.keeper.here(p.uid) { return false }
+        } } }
+        if n > 1 { return false }
+    }
+    coins <= w.players.len().to_u32()
+}
+/// Eight people run to and fro between x - 25 and x + 25 for two and a half minutes.
+fn run_about(seed: u64, x: f32) -> World {
+    let w = World.new(MAP, seed, 40 + seed % 8 * 20, 2.0)
+    for n in 0..8u32 { w.add(n + 1, if n < 4 || x < -25.0 { 1 } else { 2 }, x + (if n < 4 { -10.0 } else { 10.0 }), n.to_f32() * 4.0) }
+    for t in 0..3000u64 {
+        for i in 0..w.players.len() {
+            let p = w.players[i].me
+            // Each at their own pace; now and then somebody stands still.
+            if t % 20 != i { continue }
+            let dx: u64 = if p.x > x + 25.0 { 0 } else if p.x < x - 25.0 { 2 } else if w.g.below(12) == 0 { w.g.below(3) } else { w.players[i].input & 3 }
+            let dz: u64 = if p.z > 40.0 { 0 } else if p.z < -10.0 { 2 } else { w.g.below(3) }
+            w.players[i].input = dx | (dz << 2)
+        }
+        w.step()
+        assert w.whole()
+        if t == 100 {
+            w.worst_own = 0.0
+            w.worst_other = 0.0
+            w.lost_sight = 0
+        }
+    }
+    w
+}
+test "people walk over a border for minutes: nobody jumps, nobody is lost" (seed: u64) {
+    let w = run_about(seed, 0.0)
+    let calm = run_about(seed, -100.0)
+    assert calm.procs.fold(0u64) { n, p => n + p.crossings } == 0
+    assert w.procs.fold(0u64) { n, p => n + p.crossings } > 20
+    // The figure one steers never jumps. Others stand still for a tick or two between two zones and then catch up: three steps at most.
+    assert w.worst_own < 0.001
+    assert calm.worst_other < 0.35
+    assert w.worst_other < 0.95
+    assert w.lost_sight == 0
+    for p in mut w.players { p.input = 5 }
+    for _ in 0..40u64 { w.step() }
+    for p in w.players { assert w.procs.filter({ q => q.find(p.uid) is .Some(_) }).len() == 1 }
+}
+/// Coins in the books, on disk or in play: each player's where their epoch is highest.
+fn World.books(w: World) -> u32 {
+    let sum: u32 = 0
+    for p in w.players {
+        let (best, coins): (u32, u32) = (0, 0)
+        for q in w.procs {
+            let k = q.zones.keeper
+            if k.epoch(p.uid) >= best && k.rows.get_view(p.uid) is .Some(r) { if !(r.place is .Gone(_)) {
+                best = k.epoch(p.uid)
+                coins = r.record[12].to_u32()
+            } }
+        }
+        sum += coins
+    }
+    sum
+}
+/// Whoever has lost their zone logs in at the desk, which is zone 1, again and again until their zone is back.
+fn World.log_in(mut w: World) {
+    if !w.procs[0].up { return }
+    for i in 0..w.players.len() { if w.players[i].tour.lost() { w.knock(i, 1, w.procs[0].zones.ticket_for(w.players[i].uid, 1, 0)[1..1 + TICKET_LEN]) } }
+}
+fn World.save_all(mut w: World) {
+    for i in 0..w.procs.len() { if w.procs[i].up { for p in w.procs[i].here { assert w.procs[i].zones.save(p.uid, p.x, p.z, [p.coins.to_u8()]) } } }
+}
+test "a zone is killed in full traffic, again and again: a closed road, and nobody is lost" (seed: u64) {
+    let w = World.new(MAP, seed, 60, 2.0)
+    for n in 0..8u32 { w.add(n + 1, if n < 4 { 1 } else { 2 }, if n < 4 { -8.0 } else { 8.0 }, n.to_f32() * 4.0) }
+    for i in 0..8u64 { w.players[i].input = if i % 2 == 0 { 4 } else { 6 } }
+    let stops: u64 = 0
+    let crossings: u64 = 0
+    for t in 0..4000u64 {
+        for i in 0..w.players.len() { if t % 20 == i {
+            let x = w.players[i].me.x
+            w.players[i].input = (if x > 10.0 { 0 } else if x < -10.0 { 2 } else { w.players[i].input & 3 }) | 1 << 2
+        } }
+        // Every 20 s one of the two dies, at a moment nobody chose, and is back 5 s later.
+        let round = t % 400
+        let id: u8 = if (t / 400) % 2 == 0 { 2 } else { 1 }
+        if round == 200 + seed * 7 % 50 + t / 400 { w.kill(id) }
+        if round == 330 {
+            stops += w.procs[(3 - id - 1).to_u64()].stops
+            crossings += w.procs[id.to_u64() - 1].crossings
+            w.revive(id)
+        }
+        if t % 40 == 0 { w.save_all() }
+        if t % 20 == 0 { w.log_in() }
+        w.step()
+        assert w.whole()
+        assert w.books() == 8
+        // Those who still have a zone play on, up to the border.
+        for q in w.procs { if q.up { for p in q.here { assert (q.zones.chart.area(q.id) ?? Area { x0: 0.0, z0: 0.0, x1: 0.0, z1: 0.0 }).outside(p.x, p.z) <= 3.0 } } }
+    }
+    assert stops > 0 && crossings > 20
+    for p in mut w.players { p.input = 5 }
+    for t in 0..200u64 {
+        if t % 20 == 0 { w.log_in() }
+        w.step()
+    }
+    for p in w.players {
+        assert w.procs.filter({ q => q.find(p.uid) is .Some(_) }).len() == 1
+        assert !p.tour.lost()
+    }
+}
+test "who stands on the line, or runs about on it, stays in one zone" {
+    let w = World.new(MAP, 5, 40, 0.0)
+    w.add(1, 1, -1.0, 0.0)
+    for t in 0..1000u64 {
+        w.players[0].input = (if t % 16 < 8 { 2 } else { 0 }) | 1 << 2
+        w.step()
+    }
+    assert w.players[0].me.x < 3.0 && w.players[0].me.x > -4.0
+    assert w.procs.fold(0u64) { n, p => n + p.crossings } == 0
+}
+test "travel to a place apart and back, with everything one has" {
+    let w = World.new(MAP, 6, 80, 0.0)
+    w.add(1, 1, -100.0, 0.0)
+    for _ in 0..40u64 { w.step() }
+    assert w.procs[0].zones.travel(1, 7, 5.0, 6.0)
+    for _ in 0..40u64 { w.step() }
+    assert w.procs[2].find(1) is .Some(_) && w.players[0].tour.home == 7
+    assert (w.players[0].me.x - 5.0).abs() < 0.1 && (w.players[0].me.z - 6.0).abs() < 0.1
+    // A zone that is down is no place to go.
+    w.kill(2)
+    assert !w.procs[2].zones.travel(1, 2, 50.0, 0.0)
+    assert w.procs[2].zones.travel(1, 1, -50.0, 0.0)
+    for _ in 0..40u64 { w.step() }
+    assert w.procs[0].find(1) is .Some(_) && w.players[0].tour.home == 1 && w.books() == 1
+}
+test "a deed reaches whoever decides, also when they have just left" {
+    let w = World.new(MAP, 7, 40, 0.0)
+    w.add(1, 1, -20.0, 0.0)
+    w.add(2, 2, 20.0, 0.0)
+    for _ in 0..40u64 { w.step() }
+    assert !w.procs[0].zones.both_here(1, 2)
+    assert w.procs[0].zones.send(2, 9, [5u8]) && w.procs[0].zones.send(1, 9, [6u8]) && !w.procs[0].zones.send(3, 9, [])
+    assert w.procs[0].zones.say(2, 8, [1u8])
+    w.step()
+    w.step()
+    assert w.procs[0].zones.deeds.len() == 1 && w.procs[0].zones.deeds[0].data[0] == 6
+    assert [d.id for d in w.procs[1].zones.deeds] == [2, 0] && w.procs[1].zones.deeds[0].from == 1
+    // Player 2 goes to the cave, far from everybody's eyes. What is meant for them follows.
+    assert w.procs[1].zones.travel(2, 7, 0.0, 0.0)
+    for _ in 0..60u64 { w.step() }
+    assert w.procs[1].zones.send(2, 9, [7u8])
+    w.step()
+    w.step()
+    assert w.procs[2].zones.deeds.len() == 1 && w.procs[2].zones.deeds[0].id == 2
+}
