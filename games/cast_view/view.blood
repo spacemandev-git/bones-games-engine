@@ -1,7 +1,8 @@
 /// Looks at characters under studio light.
 ///
 ///   WHO=ranger,explorer  who stands there (default: everyone)    TURN=30  degrees they are turned
-///   AT=face|hands|feet|back|all   what the camera frames         MOVE=wave  a move, walk or run
+///   AT=face|hands|feet|back|all   what the camera frames         MOVE=wave  a move, walk, run, sprint,
+///                                                              or walk_turn, run_turn: sharp turns to and fro
 ///   LEVEL=0..2  forces a level of detail                         MOOD=happy
 namespace cast_view
 
@@ -16,6 +17,9 @@ pub struct Game {
     at: str = "all"
     level: i32 = -1
     happy: bool = false
+    ticks: u32 = 0
+    /// Microseconds spent on moving the characters since the last word about it.
+    spent: f32 = 0.0
 }
 fn number(name: str, d: f32) -> f32 needs { rhi.Plat } {
     if app.env(name) is .Some(s) { return (std.num.parse_f64(s) ?? d.to_f64()).to_f32() }
@@ -51,7 +55,7 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
             let x = cast.Actor.new(mut g.batch, move c)
             x.walker.at.x = (i.to_f32() - (names.len() - 1).to_f32() * 0.5) * 1.15
             x.walker.yaw = 3.14159 + g.turn * 0.0174533
-            if !g.move_name.is_empty() && g.move_name != "walk" && g.move_name != "run" { x.play(g.move_name, false)? }
+            if !g.move_name.is_empty() && speed(g.move_name) == 0.0 { x.play(g.move_name, false)? }
             g.who.push(move x)
         }
         ""
@@ -62,9 +66,13 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     }
     g
 }
+/// Metres per second of the ways of going; 0 for moves.
+fn speed(name: str) -> f32 { if name.starts_with("walk") { 1.4 } else if name.starts_with("run") { 4.2 } else if name == "sprint" { 7.0 } else { 0.0 } }
 pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     if !g.app.begin() { return }
-    let go = anim.Move { forward: if g.move_name == "walk" { 1.4 } else if g.move_name == "run" { 4.2 } else { 0.0 } }
+    g.ticks += 1
+    let turn: f32 = if !g.move_name.ends_with("_turn") { 0.0 } else if g.ticks % 140 < 110 { 3.0 } else { -3.0 }
+    let go = anim.Move { forward: speed(g.move_name), turn }
     let n = g.who.len().to_f32()
     let first = math.Vec3.new(0.0, if g.who.len() == 1 { g.who[0].cast.height * 0.56 } else { 1.05 }, 0.0)
     let (dist, fov) = (std.f32.max(3.6, 1.35 * n + 2.3), 0.50f32)
@@ -92,19 +100,26 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
         fov = 0.42
     }
     let eye = first.add(math.Vec3.new(0.0, if g.at == "all" { 0.35 } else { 0.05 }, dist))
+    let start = now()
     for a in mut g.who {
-        let home = a.walker.at
-        a.tick(cast.Act { go, look: if g.turn.abs() < 50.0 { .Some(eye) } else { .None }, face: if g.happy { anim.Face.of(.Happy) } else { anim.Face.of(.Proud).mix(anim.Face {}, 0.6) } }, 1.0 / 60.0) { _x, _z => 0.0 }
-        if g.move_name == "walk" || g.move_name == "run" { a.walker.at = home }
+        a.tick(cast.Act { go, look: if g.turn.abs() < 50.0 && go.forward == 0.0 { .Some(eye) } else { .None }, face: if g.happy { anim.Face.of(.Happy) } else { anim.Face.of(.Proud).mix(anim.Face {}, 0.6) } }, 1.0 / 60.0) { _x, _z => 0.0 }
     }
+    g.spent += (now() - start).to_f32() / 1000.0
+    if g.app.headless && g.ticks % 60 == 0 { app.log("${g.spent / 60.0 / n} us a character and tick")
+        g.spent = 0.0 }
+    // The studio goes along with whoever walks alone, and keeps its side.
+    let on = if n < 1.5 { g.who[0].walker.at } else { math.Vec3.ZERO }
+    let q = math.Quat.from_rotation_y(if n < 1.5 { g.who[0].walker.yaw - 3.14159 - g.turn * 0.0174533 } else { 0.0 })
+    first = on.add(anim.rot(q, first))
+    eye = on.add(anim.rot(q, eye))
     g.batch.clear()
-    g.batch.push(g.floor, math.Mat4.IDENTITY)
+    g.batch.push(g.floor, anim.Xf { p: on, q }.to_mat4())
     for a in g.who { if g.level >= 0 { a.draw_level(mut g.batch, g.level.to_u64()) } else { a.draw(mut g.batch, eye) } }
     g.batch.upload()
-    let env = gfx.Environment { sun_dir: math.Vec3.new(-0.55, 0.75, 0.62), sun_color: math.Vec3.new(4.6, 4.0, 3.3), zenith: math.Vec3.new(0.30, 0.36, 0.48), horizon: math.Vec3.new(0.50, 0.50, 0.52), ground: math.Vec3.new(0.20, 0.17, 0.15), fog_density: 0.0, shadow_distance: 16.0 }
+    let env = gfx.Environment { sun_dir: anim.rot(q, math.Vec3.new(-0.55, 0.75, 0.62)), sun_color: math.Vec3.new(4.6, 4.0, 3.3), zenith: math.Vec3.new(0.30, 0.36, 0.48), horizon: math.Vec3.new(0.50, 0.50, 0.52), ground: math.Vec3.new(0.20, 0.17, 0.15), fog_density: 0.0, shadow_distance: 16.0 }
     let lights = [
-        gfx.Light { pos: math.Vec3.new(2.6, 2.6, -2.4), range: 9.0, color: math.Vec3.new(26.0, 34.0, 46.0) }
-        gfx.Light { pos: math.Vec3.new(-3.0, 2.2, -2.2), range: 9.0, color: math.Vec3.new(34.0, 22.0, 12.0) }
+        gfx.Light { pos: on.add(anim.rot(q, math.Vec3.new(2.6, 2.6, -2.4))), range: 9.0, color: math.Vec3.new(26.0, 34.0, 46.0) }
+        gfx.Light { pos: on.add(anim.rot(q, math.Vec3.new(-3.0, 2.2, -2.2))), range: 9.0, color: math.Vec3.new(34.0, 22.0, 12.0) }
     ]
     g.frame.begin(g.app.w, g.app.h, g.app.time, gfx.Camera { eye, target: first, fov }, env, lights)
     let c = rhi.Cmd.new()

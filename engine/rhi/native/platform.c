@@ -76,7 +76,8 @@ static Uint16 share(float f) { return f > 0 ? (Uint16)((f < 1 ? f : 1) * 65535) 
 void bones_plat_rumble(uint32_t i, float lo, float hi, uint32_t ms) { if (i < 4 && pad[i]) SDL_RumbleGamepad(pad[i], share(lo), share(hi), ms); }
 uint32_t bones_plat_audio_open(void) { if (headless || au) return 48000; if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) return 0; SDL_AudioSpec s = { SDL_AUDIO_F32, 2, 48000 }; au = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &s, NULL, NULL); if (!au) return 0; SDL_ResumeAudioStreamDevice(au); return 48000; }
 uint32_t bones_plat_audio_queued(void) { return au ? (uint32_t)(SDL_GetAudioStreamQueued(au) / 8) : 0; }
-void bones_plat_audio_push(const float *p, size_t n) { if (au) SDL_PutAudioStreamData(au, p, (int)(n * 4)); }
+// BONES_SOUND=out.f32 keeps what a game without a window plays: 48000 pairs of floats per second.
+void bones_plat_audio_push(const float *p, size_t n) { static FILE *f; static int asked; if (!asked++ && headless && getenv("BONES_SOUND")) f = fopen(getenv("BONES_SOUND"), "wb"); if (f) fwrite(p, 4, n, f); if (au) SDL_PutAudioStreamData(au, p, (int)(n * 4)); }
 void bones_plat_log(const uint8_t *p, size_t n) { fprintf(stderr, "%.*s\n", (int)n, p); }
 // Windows also starts a full path with a drive or a backslash.
 static int full_path(const uint8_t *p, size_t n) {

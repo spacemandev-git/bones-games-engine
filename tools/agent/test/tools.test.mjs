@@ -1,7 +1,8 @@
 // node --test tools/agent/test/tools.test.mjs: everything that needs no game.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { symlinkSync, mkdirSync, rmSync, writeFileSync, existsSync } from 'node:fs'
+import { symlinkSync, mkdirSync, mkdtempSync, rmSync, writeFileSync, existsSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ROOT, inside, output, settings, game, lock, Session, sleep, exec } from '../core.mjs'
 import { compile, toFile, fromFile, isFile, chunks, EV } from '../script.mjs'
@@ -62,6 +63,21 @@ test('help for a word that is no command', async () => {
 test('only settings the game reads get through', () => {
   assert.deepEqual(settings('agent_demo', { BUG: 'dead' }), { BUG: 'dead' }); no(() => settings('agent_demo', { BGU: 'x' }), /reads no setting named BGU[\s\S]*BUG/)
   for (const k of ['PATH', 'DYLD_INSERT_LIBRARIES', 'LD_PRELOAD', 'NODE_OPTIONS']) no(() => settings('agent_demo', { [k]: 'x' }), /reads no setting/); for (const k of ['BONES_LINK', 'BONES_SAVE', 'BONES_SHOT']) no(() => settings('agent_demo', { [k]: 'x' }), /set by the tools/)
+})
+test('settings cannot name files outside the workspace', () => {
+  const d = join(ROOT, 'build/agent/test-env'); rmSync(d, { recursive: true, force: true }); mkdirSync(d, { recursive: true }); symlinkSync('/etc', join(d, 'out'))
+  try { for (const p of ['/etc/passwd', '../../x.tape', 'build/../../x', 'build/agent/test-env/out/x']) no(() => settings('logic_demo', { BONES_RECORD: p }), /BONES_RECORD "[^"]*" is outside/) } finally { rmSync(d, { recursive: true, force: true }) }
+  assert.deepEqual(settings('logic_demo', { BONES_RECORD: 'build/a.tape' }), { BONES_RECORD: 'build/a.tape' })
+})
+test('scripts refuse names that are paths or commands', async () => {
+  for (const s of ['pack.sh', 'build-web.sh', 'shot.sh', 'dev.sh', 'play.sh']) for (const g of ['../engine/gfx', '$(id)', 'a b']) { const r = await exec(join(ROOT, 'tools', s), [g, 'build/x.png'], { timeout: 5000 }); assert.equal(r.code, 2, `${s} ${g}: ${r.all}`); assert.match(r.all, /a game name has/) }
+})
+test('the plugin starts only a checkout of this user', async () => {
+  const d = mkdtempSync(join(tmpdir(), 'bones-plugin-')), run = () => exec('sh', [join(ROOT, '.claude-plugin/mcp.sh')], { env: { CLAUDE_PROJECT_DIR: join(d, 'sub'), BONES_HOME: '' }, timeout: 5000 })
+  try {
+    mkdirSync(join(d, 'sub')); mkdirSync(join(d, 'tools')); mkdirSync(join(d, 'engine/gfx'), { recursive: true }); writeFileSync(join(d, 'tools/bones'), '#!/bin/sh\necho "started $1"\n', { mode: 0o755 }); assert.equal((await run()).out, 'started mcp\n')
+    if (process.getuid() === 0) return; rmSync(join(d, 'tools/bones')); symlinkSync('/bin/echo', join(d, 'tools/bones')); const r = await run(); assert.equal(r.code, 1); assert.match(r.err, /no engine checkout of yours/)
+  } finally { rmSync(d, { recursive: true, force: true }) }
 })
 test('arguments are checked against the table', () => {
   assert.deepEqual(checked('screenshot', { game: 'starter', frame: '3' }, true), { game: 'starter', frame: 3 }); no(() => checked('screenshot', { game: 'starter', frame: '3' }), /must be a number/); no(() => checked('screenshot', {}), /needs "game"/); no(() => checked('screenshot', { game: 'starter', cam: 1 }), /no argument "cam"[\s\S]*camera/)
