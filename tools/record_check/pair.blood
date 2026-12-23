@@ -97,6 +97,10 @@ pub struct Pair {
     pub depth: Share = Share {}
     /// Pixels on things that stood still by camera and flow together, of all pixels but the player's.
     pub still: Share = Share {}
+    /// Both again, only on what cannot move by itself.
+    pub firm: Share = Share {}
+    pub rest: Share = Share {}
+    pub pixels: u64 = 0
     /// Distance in pixels between where camera and depth say a still pixel was and where the flow says.
     pub miss: Vec<f32> = []
     pub same_id: Share = Share {}
@@ -114,7 +118,7 @@ pub struct Pair {
     pub edges: Vec<f64> = []
     pub edge_n: u64 = 0
 }
-@derive(Copy) struct Tally { id: u32, n: u64 = 0, close: u64 = 0, asked: u64 = 0, same: u64 = 0, other: u32 = 0 }
+@derive(Copy) struct Tally { id: u32, free: bool = false, n: u64 = 0, close: u64 = 0, asked: u64 = 0, same: u64 = 0, other: u32 = 0 }
 fn tally(mut t: Vec<Tally>, mut at: u64, id: u32) -> u64 {
     if at < t.len() && t[at].id == id { return at }
     for i in 0..t.len() { if t[i].id == id {
@@ -137,11 +141,13 @@ fn Frame.edge(f: Frame, i: u64, j: u64) -> bool {
 }
 /// Compares two neighbours. `player` is left out where things must stand still.
 /// Classes to be lenient with: water and cloth, whose motion nobody knows, so that they never count as seen before; and leaves, finer than a pixel, whose depths show no slope.
-pub struct Lenient { pub loose: Vec<u32> = [], pub fine: Vec<u32> = [] }
+/// And what moves by itself: a car or a twig right before the lens may fill the picture, and says nothing about the camera.
+pub struct Lenient { pub loose: Vec<u32> = [], pub fine: Vec<u32> = [], pub free: Vec<u32> = [] }
 pub fn compare(a: Frame, b: Frame, player: u32, kinds: Lenient, every: u64) -> Pair {
     let p = Pair { edges: Vec.filled(every * 2 + 1, 0.0f64) }
     let (w, h) = (b.w, b.h)
     let n = w * h
+    p.pixels = n
     if b.depth.len() != n || a.depth.len() != n { return p }
     let has_flow = b.flow.len() == n * 3
     let has_ids = b.ids.len() == n && a.ids.len() == n
@@ -171,12 +177,17 @@ pub fn compare(a: Frame, b: Frame, player: u32, kinds: Lenient, every: u64) -> P
         }
         // What was hidden then, and is marked so, says nothing about its depth.
         let hidden = behind && has_flow && b.flow[i * 3 + 2] < 0.5
-        if id != player && inside && !hidden { p.depth.add(fits) }
+        let free = !b.classes.is_empty() && kinds.free.any({ c => c == b.classes[i] })
+        if id != player && inside && !hidden {
+            p.depth.add(fits)
+            if !free { p.firm.add(fits) }
+        }
         if has_flow {
             let (fx, fy, seen) = (px + b.flow[i * 3], py + b.flow[i * 3 + 1], b.flow[i * 3 + 2] > 0.5)
             let far = (qx - fx).hypot(qy - fy)
             let c = tally(mut t, mut k, id)
             t[c].n += 1
+            t[c].free = free
             if far < 1.0 { t[c].close += 1 }
             off[i] = if qz > 0.0 { far } else { -1.0 }
             if far < 1.0 && id != player {
@@ -202,7 +213,9 @@ pub fn compare(a: Frame, b: Frame, player: u32, kinds: Lenient, every: u64) -> P
     if has_flow {
         for q in t {
             if q.id == player { continue }
-            p.still.join(Share { fits: if q.close * 2 > q.n { q.n } else { 0 }, of: q.n })
+            let s = Share { fits: if q.close * 2 > q.n { q.n } else { 0 }, of: q.n }
+            p.still.join(s)
+            if !q.free { p.rest.join(s) }
             if q.asked >= 40 && q.same * 2 < q.asked { p.switched = .Some((q.id, q.other)) }
         }
         for i in 0..n { if off[i] >= 0.0 {
