@@ -47,6 +47,77 @@ test "one address cannot keep everybody else from the door" {
         assert g.inside == 8
     }
 }
+test "a player on a very slow line takes a new address with them" {
+    provide { std.tasks.PoolTasks } {
+        let (g, w) = (town(10, 10), Diary {})
+        let b = Bot.new(g, HOME + 1, 5, 1)
+        // Up to 3.6 seconds there and back; getting in takes two of these.
+        let sea = net.SimNet.new(net.Weather { latency: 1700, jitter: 100, loss: 3.0 }, 4)
+        let late: u64 = 0
+        for t in 0..2400u64 {
+            let now = t * 50
+            if t == 800 || t == 1600 { b.from += 1 << 16 }
+            if t % 20 == 0 { let _ = b.s.tell(7, [1], true) }
+            let out: Vec<Vec<u8>> = []
+            b.s.flush(now, mut out)
+            for p in out { sea.send(now, b.from, 1, p) }
+            while sea.arrive(now) is .Some(p) { if p.to == 1 { g.heard(now, p.from, p.data) } else if p.to == b.from {
+                b.take(now, p.data)
+                late = now
+            } }
+            g.whole(mut w, now)
+            for p in std.mem.take(mut g.out) { sea.send(now, 1, p.0, p.1) }
+            for v in mut g.guests {
+                for p in std.mem.take(mut v.aside) { sea.send(now, 1, p.0, p.1) }
+                for p in std.mem.take(mut v.out) { sea.send(now, 1, v.from, p) }
+            }
+            // Three ways for the question, the answer and what follows, and a lost one now and then.
+            assert t < 200 || now - late < 12000
+        }
+        assert b.s.state is .Open && g.inside == 1 && w.log == ["+5"] && g.guests[0].from == b.from && w.heard.len() > 105
+    }
+}
+test "who has proven one address has not proven another" {
+    provide { std.tasks.PoolTasks } {
+        let (g, w) = (town(10, 10), Diary {})
+        let bots: Vec<Bot> = [Bot.new(g, SOCKET | 5, 5, 1)]
+        g.opened(1000, SOCKET | 5, 7)
+        for t in 0..20u64 { turn(mut g, mut w, mut bots, 1000 + t * 50) }
+        assert bots[0].how() == .Some(GATE_IN)
+        // They write from a second address of their own, and keep to themselves what is asked there until nobody waits for it.
+        let own = HOME + (8 << 16)
+        for p in move bots[0].say(2000) { g.heard(2000, own, move p) }
+        g.whole(mut w, 2000)
+        let asked = std.mem.take(mut g.guests[0].aside)
+        assert asked.len() == 1 && asked[0].0 == own
+        for t in 0..90u64 { turn(mut g, mut w, mut bots, 2050 + t * 50) }
+        bots[0].take(6600, asked[0].1)
+        turn(mut g, mut w, mut bots, 6600)
+        assert g.guests[0].from == SOCKET | 5
+        // Then they hang up and write once with the address of a stranger as the sender.
+        g.lost(SOCKET | 5)
+        let (stranger, came, sent) = (HOME + (9 << 16), 0u64, 0u64)
+        let _ = bots[0].s.tell(7, [1], true)
+        for p in move bots[0].say(6700) {
+            came += p.len()
+            g.heard(6700, stranger, move p)
+        }
+        w.loud = 20
+        for t in 0..40u64 {
+            g.whole(mut w, 6700 + t * 50)
+            if g.guests.is_empty() { break }
+            assert g.guests[0].from == stranger
+            for p in std.mem.take(mut g.guests[0].out) { sent += p.len() }
+        }
+        assert came > 0 && sent > 0 && sent <= came * 3
+    }
+}
+fn Bot.say(mut b: Bot, now: u64) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    let _ = b.s.tell(7, [1], true)
+    b.s.flush(now, mut out)
+    out
+}
 test "who comes by WebSocket and hangs up still counts for their address" {
     provide { std.tasks.PoolTasks } {
         let (g, w) = (town(200, 4), Diary {})

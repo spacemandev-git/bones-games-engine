@@ -44,7 +44,7 @@ struct Plan {
 }
 @derive(Copy) enum Life { Away, Coming, In }
 /// What one snapshot showed, kept until the others have learned where they were.
-struct Claim { tick: u32, due: u64, at: Spot, seen: Vec<(u32, Spot)> }
+struct Claim { tick: u32, due: u64, at: Spot, seen: Vec<(u32, Spot)>, early: bool = false }
 struct Bot {
     uid: u32
     witness: bool
@@ -60,6 +60,8 @@ struct Bot {
     /// When it calls again, called, and acts next.
     call_at: u64 = 0
     called: u64 = 0
+    /// The tick of the first snapshot.
+    came: u32 = 0
     next: u64 = 0
     dir: u64 = 0
     dir_left: u64 = 0
@@ -140,6 +142,7 @@ fn Bot.look(mut b: Bot, p: Plan, now: u64, truth: [std.sync.Atomic<u64>], mut t:
     truth[(b.uid.to_u64() - 1) * 64 + tick.to_u64() % 64].store(pack_truth(tick, mine[F_X], mine[F_Z]), .Relaxed)
     if b.life is .Coming {
         b.life = .In
+        b.came = tick
         t.entered += 1
         t.joins.add(now - b.called)
         net.Mover.correct(mut b.me, mine)
@@ -170,7 +173,7 @@ fn Bot.look(mut b: Bot, p: Plan, now: u64, truth: [std.sync.Atomic<u64>], mut t:
         if b.witness {
             let i = id.to_u64()
             let counts = b.seen[i] > 0 && b.seen[i] + 10 > tick && now >= p.from && now < p.to
-            if counts && f[F_WAVES] > b.stamps[i] { t.waves.add((now + STAMPS - f[F_STAMP].to_u64()) % STAMPS) }
+            if counts && f[F_WAVES] > b.stamps[i] { t.waves.add(age(now, f[F_STAMP].to_u64())) }
             // Older than what was shown before: the neighbour jumps back.
             if counts { t.shown += 1 }
             if counts && f[F_WAVES] < b.stamps[i] { t.backwards += 1 }
@@ -180,7 +183,7 @@ fn Bot.look(mut b: Bot, p: Plan, now: u64, truth: [std.sync.Atomic<u64>], mut t:
     }
     // `present` gives them in no order; `judge` walks through them by number.
     if claim { seen.sort_by({ (a: (u32, Spot), b: (u32, Spot)) -> std.Ordering => a.0.cmp(b.0) }) }
-    if claim && now >= p.from { b.claims.push(Claim { tick, due: now + 700, at, seen }) }
+    if claim && now >= p.from { b.claims.push(Claim { tick, due: now + 700, at, seen, early: tick < b.came + 20 }) }
 }
 /// Compares an old view with where everybody really was.
 fn Bot.judge(mut b: Bot, p: Plan, now: u64, truth: [std.sync.Atomic<u64>], gone: [std.sync.Atomic<u64>], mut t: Tally) {
@@ -214,8 +217,19 @@ fn Bot.judge(mut b: Bot, p: Plan, now: u64, truth: [std.sync.Atomic<u64>], gone:
             // One tick of walking and a metre are allowed.
             if truth_at(truth, id, c.tick) is .Some(real) { if far(real, c.at) > metres(RADIUS + MARGIN + 6.0) { t.ghosts += 1 } }
         }
-        if c.tick < 20 { return }
-        let k: u64 = 0
+        // Who has just come, or come back, is shown the farthest a few snapshots later than the nearest.
+        if c.early || c.tick < 20 { return }
+        // In a crowd the server shows the nearest only: as many as `crowd` have to be nearer than whoever is left out.
+        let all: Vec<i64> = []
+        for id in 1..=p.players.to_u32() {
+            if id == b.uid { continue }
+            // Half of them learn where they are in one tick, half in the next.
+            if truth_at(truth, id, c.tick) is .Some(real) { all.push(far(real, c.at)) } else if truth_at(truth, id, c.tick - 1) is .Some(real) { all.push(far(real, c.at)) }
+        }
+        all.sort()
+        let crowd = net.ServerDesc {}.most * 8 / 10
+        let edge = if all.len() > crowd { all[crowd].to_f64().sqrt() } else { std.f64.INFINITY }
+        let (k, lacking, nearest): (u64, u64, f64) = (0, 0, std.f64.INFINITY)
         for id in 1..=p.players.to_u32() {
             while k < c.seen.len() && c.seen[k].0 < id { k += 1 }
             if id == b.uid || k < c.seen.len() && c.seen[k].0 == id { continue }
@@ -225,10 +239,19 @@ fn Bot.judge(mut b: Bot, p: Plan, now: u64, truth: [std.sync.Atomic<u64>], gone:
             let .Some(half) = truth_at(truth, id, c.tick - 10) else { continue }
             let .Some(me) = truth_at(truth, b.uid, c.tick - 20) else { continue }
             if far(then, me) < metres(RADIUS - 6.0) && far(real, c.at) < metres(RADIUS - 6.0) && far(half, c.at) < metres(RADIUS - 6.0) {
-                t.missing += 1
-                t.note("player ${b.uid} was not shown ${id} at tick ${c.tick}, ${far(real, c.at).to_f64().sqrt() / 100.0} m away for a second")
+                let away = far(real, c.at).to_f64().sqrt()
+                if away > edge - 300.0 {
+                    t.crowded_out += 1
+                    continue
+                }
+                lacking += 1
+                nearest = std.num.min(nearest, away)
             }
         }
+        if lacking == 0 { return }
+        t.missing += lacking
+        let furthest = c.seen.fold(0.0f64) { m, q => std.num.max(m, far(q.1, c.at).to_f64().sqrt()) }
+        t.note("player ${b.uid} at tick ${c.tick} was shown ${c.seen.len()}, the furthest ${one(furthest / 100.0)} m away, and lacked ${lacking} who had been near for a second, the nearest ${one(nearest / 100.0)} m away; ${crowd} are within ${one(edge / 100.0)} m")
     }
 }
 /// A word from someone near.
@@ -246,7 +269,7 @@ fn Bot.hear(mut b: Bot, now: u64, data: [u8], p: Plan, mut t: Tally) {
     }
     b.heard[i] = w.count
     if w.from == b.uid { b.echoed += 1 }
-    if now >= p.from && now < p.to { t.words.add((now + STAMPS - w.stamp.to_u64() % STAMPS) % STAMPS) }
+    if now >= p.from && now < p.to { t.words.add(age(now, w.stamp.to_u64())) }
 }
 /// One tick of the player.
 fn Bot.act(mut b: Bot, p: Plan, now: u64, mut t: Tally) {
