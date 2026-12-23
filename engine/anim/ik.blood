@@ -231,6 +231,11 @@ pub fn aim(r: Rig, mut pose: [Xf], mut world: [Xf], yaw: f32, pitch: f32, weight
     over: f32 = 0.0
     /// Risen this far on the ball, radians, because the leg behind the body is too short.
     tip: f32 = 0.0
+    /// How fast that changes, radians per second.
+    tipping: f32 = 0.0
+    /// How long the leg behind may be, from hip joint to ankle, and how fast that shrinks: a knee that folds goes on folding.
+    near: f32 = 0.0
+    nearing: f32 = 0.0
 }
 /// Plants feet on real ground: holds each one still while the motion says it stands, matches height and slope, and lowers
 /// the hips, never with a jerk, until the lower foot reaches. Keep one per character.
@@ -271,6 +276,8 @@ pub fn aim(r: Rig, mut pose: [Xf], mut world: [Xf], yaw: f32, pitch: f32, weight
     room: [f32; 3]
     /// How soon a foot that let go forgets where it stood, per second.
     let_go: f32 = 13.0
+    /// How far the knee of each leg behind the body folds as it does on the flat, 0 to 1, though its foothold may lie further off.
+    fold: [f32; 2] = [0.0; 2]
 }
 /// Moves `x` to `goal` without a jerk or a swing past it, `w` times a second.
 fn glide(mut x: f32, mut v: f32, goal: f32, w: f32, dt: f32) {
@@ -354,6 +361,8 @@ fn Feet.place(mut f: Feet, r: Rig, mut pose: [Xf], mut world: [Xf], at: Xf, cont
     let goal: [math.Vec3; 2] = [math.Vec3.ZERO; 2]
     let turn: [math.Quat; 2] = [math.Quat.IDENTITY; 2]
     let above: [f32; 2] = [0.0; 2]
+    // From hip joint to ankle, as the motion has it on level ground.
+    let own: [f32; 2] = [world[r.of(THIGH).to_u64()].p.distance(world[r.of(FOOT).to_u64()].p), world[r.of(THIGH + RIGHT).to_u64()].p.distance(world[r.of(FOOT + RIGHT).to_u64()].p)]
     let hip_at = r.of(HIPS).to_u64()
     for s in 0..2u64 {
         let foot = r.of(FOOT + (s * 8).to_u32()).to_u64()
@@ -480,10 +489,25 @@ fn Feet.place(mut f: Feet, r: Rig, mut pose: [Xf], mut world: [Xf], at: Xf, cont
             let plain = q.mul(r.world[foot].q.conjugate())
             let (t, m) = (world[r.of(THIGH + o).to_u64()].p, world[r.of(SHIN + o).to_u64()].p)
             let full = (t.distance(m) + m.distance(world[foot].p)) * 0.9955
+            let w = 0.010 * k
+            if ahead is .Some(a) {
+                // The knee behind folds as it does on the flat, however far the foothold lies, and never straightens again.
+                let g = f.grip[s]
+                let folds = a.fold[s] > 0.0 && g.near > 0.0
+                let near = if folds { std.f32.min(own[s], g.near + g.nearing * (-dt * EASE).exp() * dt) } else { own[s] }
+                f.grip[s].nearing = if folds { (near - g.near) / dt } else { 0.0 }
+                f.grip[s].near = near
+                full = lerp(full, std.f32.min(full, near + w), a.fold[s])
+            }
             let toes = rot(plain, sole.toes().sub(sole.ankle))
-            let up = tiptoe(t, goal[s], toes, rot(plain, math.Vec3.X), full, 0.010 * k)
-            // In the air what is left of it goes on smoothly.
-            up = if f.grip[s].held { up } else { f.grip[s].tip * (-dt * 14.0).exp() }
+            let up = tiptoe(t, goal[s], toes, rot(plain, math.Vec3.X), full, w)
+            // In the air it holds until the foot has caught up, and what is left goes on smoothly.
+            if !f.grip[s].held {
+                let (left, v) = (f.grip[s].tip, f.grip[s].tipping)
+                glide(mut left, mut v, 0.0, 60.0, dt)
+                up = std.f32.max(left, up * match ahead { .Some(a) => a.fold[s], _ => 0.0f32 })
+            }
+            f.grip[s].tipping = (up - f.grip[s].tip) / dt
             f.grip[s].tip = up
             if up > 0.0 {
                 let more = math.Quat.from_axis_angle(rot(plain, math.Vec3.X), -up)
@@ -497,27 +521,30 @@ fn Feet.place(mut f: Feet, r: Rig, mut pose: [Xf], mut world: [Xf], at: Xf, cont
             }
         }
         f.grip[s].tip = 0.0
+        f.grip[s].tipping = 0.0
         reach(r, mut pose, mut world, r.of(THIGH + o).to_u64(), shin, foot, goal[s], knee, 1.0)
         turn_to(r, mut pose, mut world, foot, q)
     }
 }
+/// How soon a knee that folds may fold more slowly, per second.
+const EASE: f32 = 40.0
 /// How far a foot has to turn about the joint of its toes, radians, for the ankle to come within `full` of the hip joint at `t`. `toes` is seen from the ankle,
 /// `across` points to the right of the foot, `w` is how softly it begins. 0 for a foot that is near enough or stands ahead.
 fn tiptoe(t: math.Vec3, ankle: math.Vec3, toes: math.Vec3, across: math.Vec3, full: f32, w: f32) -> f32 {
     let over = ankle.distance(t) - full
     if over <= -w || toes.x * (ankle.x - t.x) + toes.z * (ankle.z - t.z) > 0.0 { return 0.0 }
-    let much = if over >= w { over } else { (over + w) * (over + w) / (4.0 * w) }
+    let much = soft_plus(over, w)
     let (a, h) = (toes.neg(), t.sub(ankle.add(toes)))
     let side = across.scale(a.dot(across))
     let e1 = a.sub(side)
     let e2 = across.neg().cross(e1)
     let (m, n) = (e1.dot(h), e2.dot(h))
-    let far = ankle.distance(t) - much
-    let want = (a.length_sq() + h.length_sq() - far * far) * 0.5 - side.dot(h)
-    // The nearest it gets is with the foot pointing at the hip; not all the way there.
-    let most = std.f32.max(std.f32.atan2(n, m) - 0.25, 0.0)
-    let up = std.f32.atan2(n, m) - (want / std.f32.max(std.f32.hypot(m, n), 1.0e-5)).clamp(-1.0, 1.0).acos()
-    up.clamp(0.0, std.f32.min(most, 0.6))
+    // The nearest it gets is with the foot pointing at the hip; not all the way there, and slower towards the end.
+    let most = (std.f32.atan2(n, m) - 0.25).clamp(0.0, 0.9)
+    let (long, both) = (std.f32.max(std.f32.hypot(m, n), 1.0e-5), a.length_sq() + h.length_sq() - 2.0 * side.dot(h))
+    let gap = std.f32.max(ankle.distance(t) - std.f32.max(both - 2.0 * long * (std.f32.atan2(n, m) - most).cos(), 0.0).sqrt(), 1.0e-5)
+    let far = ankle.distance(t) - soft_top(much, 0.4 * gap, 0.6 * gap)
+    (std.f32.atan2(n, m) - ((both - far * far) * 0.5 / long).clamp(-1.0, 1.0).acos()).clamp(0.0, most)
 }
 /// The height the body rides at. Walking it goes from foothold to foothold on a curve without corners, straight up a slope
 /// and past whatever lies between two steps, and sinks in time for a step down.
