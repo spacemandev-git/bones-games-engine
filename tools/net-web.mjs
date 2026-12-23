@@ -10,10 +10,12 @@ await new Promise(r => srv.once('listening', r))
 const cache = process.env.PLAYWRIGHT_BROWSERS_PATH || join(homedir(), 'Library/Caches/ms-playwright')
 const exe = process.env.CHROME || readdirSync(cache).filter(d => /^chromium-\d+$/.test(d)).sort().reverse().flatMap(d => ['chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing', 'chrome-mac/Chromium.app/Contents/MacOS/Chromium', 'chrome-linux/chrome', 'chrome-linux64/chrome'].map(p => join(cache, d, p))).find(existsSync)
 const found = {}, note = (who, s) => { for (const l of s.split('\n')) if (l) { console.log(`${who}: ${l}`); const m = l.match(/net: result (\{.*\})/); if (m) found[who] = JSON.parse(m[1]) } }
-const relay = spawn('build/relay', [String(port)], { stdio: ['ignore', 'ignore', 'pipe'] }); relay.stderr.on('data', d => note('relay', String(d)))
+// Nothing stays behind, however this script ends.
+const procs = []; process.on('exit', () => { for (const p of procs) p.kill() }); for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, () => process.exit(130))
+const relay = spawn('build/relay', [String(port)], { stdio: ['ignore', 'ignore', 'pipe'] }); procs.push(relay); relay.stderr.on('data', d => note('relay', String(d)))
 const set = { BONES_AUTO: '1', BONES_TICKS: ticks, BONES_PLAYERS: '2', BONES_ROOM: code, BONES_RELAY: `ws://127.0.0.1:${port}`, BONES_LAG: lag }
 await new Promise(r => setTimeout(r, 400))
-const native = spawn(join('build', game), [], { env: { ...process.env, ...set, BONES_NET: 'host', BONES_NAME: 'native', BONES_HEADLESS: '1', BONES_SIZE: '640x360' }, stdio: ['ignore', 'ignore', 'pipe'] }); native.stderr.on('data', d => note('native', String(d)))
+const native = spawn(join('build', game), [], { env: { ...process.env, ...set, BONES_NET: 'host', BONES_NAME: 'native', BONES_HEADLESS: '1', BONES_SIZE: '640x360' }, stdio: ['ignore', 'ignore', 'pipe'] }); procs.push(native); native.stderr.on('data', d => note('native', String(d)))
 const b = await chromium.launch({ executablePath: exe, args: ['--headless=new', '--enable-unsafe-webgpu', '--enable-gpu', '--use-angle=metal', '--enable-features=Vulkan'] })
 let bad = 0
 try {
@@ -22,5 +24,5 @@ try {
   for (let i = 0; i < 1200 && !(found.native && found.browser); i++) { await new Promise(r => setTimeout(r, 100)); if (i === 80 && out) await p.screenshot({ path: out }) }
   const gpu = await p.evaluate(() => bones.errors()), same = found.native && found.browser && found.native.hash === found.browser.hash
   console.log(JSON.stringify({ same: !!same, tick: +ticks, hash: found.native?.hash, gpuErrors: gpu })); if (!same || gpu) bad++
-} catch (e) { bad++; console.error(String(e.message)) } finally { await b.close(); native.kill(); relay.kill(); srv.close() }
+} catch (e) { bad++; console.error(String(e.message)) } finally { await b.close() }
 process.exit(bad ? 1 : 0)

@@ -6,9 +6,12 @@ const MAX_ROOM: u64 = 16
 const MAX_FRAME: u64 = 1300
 /// Unsent bytes a slow receiver may pile up; later packets to them are dropped, which `net` repairs.
 const MAX_QUEUE: u64 = 262144
-/// Bytes per second one client may send.
+/// Bytes per second one client may send. Every message counts `TOLL` more, because small ones are as much work as large.
 const RATE: u64 = 1048576
+const TOLL: u64 = 100
 const IDLE_MS: u64 = 30000
+/// Time to get from connecting to a room, and to take the last bytes when hung up on.
+const DOOR_MS: u64 = 5000
 
 @derive(Copy, Eq) enum Stage { Free, Greeting, Hello, In, Closing }
 struct Client {
@@ -17,6 +20,7 @@ struct Client {
     tx: std.bytes.Bytes
     room: u64 = 0
     id: u32 = 0
+    /// Last sign of life; before a room and after hanging up it stands still.
     heard: u64 = 0
     budget: u64 = RATE
     refilled: u64 = 0
@@ -37,11 +41,11 @@ fn Hub.enter(mut h: Hub, now: u64) -> Option<u64> {
     .None
 }
 fn Hub.remove(mut h: Hub, i: u64) { h.clients[i] = Client { rx: std.bytes.Bytes.new(), tx: std.bytes.Bytes.new() } }
-fn Hub.idle(h: Hub, i: u64, now: u64) -> bool { h.clients[i].stage != .Free && now > h.clients[i].heard + IDLE_MS }
+fn Hub.idle(h: Hub, i: u64, now: u64) -> bool { h.clients[i].stage != .Free && now > h.clients[i].heard + (if h.clients[i].stage == .In { IDLE_MS } else { DOOR_MS }) }
 
 /// Handles everything complete in the client's `rx`.
 fn Hub.feed(mut h: Hub, i: u64, now: u64) {
-    h.clients[i].heard = now
+    if h.clients[i].stage == .In { h.clients[i].heard = now }
     if h.clients[i].stage == .Greeting { h.greet(i) }
     let at: u64 = 0
     while h.clients[i].stage == .Hello || h.clients[i].stage == .In {
@@ -69,10 +73,24 @@ fn Hub.feed(mut h: Hub, i: u64, now: u64) {
         let data: Vec<u8> = Vec.with_capacity(size)
         for k in 0..size { data.push(h.clients[i].rx.byte(at + head + k) ^ h.clients[i].rx.byte(at + head - 4 + (k & 3))) }
         at += head + size
+        if !h.afford(i, size + TOLL, now) {
+            h.dropped += 1
+            continue
+        }
         let op = b0 & 15
         if op == 8 { h.hang_up(i) } else if op == 9 { h.frame(i, 10, data) } else if op == 2 { h.message(i, data, now) } else if op != 10 { h.hang_up(i) }
     }
-    if at > 0 { h.clients[i].rx.consume(at) }
+    // Nobody listens to a client that is being hung up on.
+    if h.clients[i].stage == .Closing { h.clients[i].rx.clear() } else if at > 0 { h.clients[i].rx.consume(at) }
+}
+/// Takes `cost` bytes from what the client may send now. False when it has sent too much.
+fn Hub.afford(mut h: Hub, i: u64, cost: u64, now: u64) -> bool {
+    let earned = (now - std.num.min(now, h.clients[i].refilled)) * RATE / 1000
+    h.clients[i].budget = std.num.min(h.clients[i].budget + earned, RATE)
+    h.clients[i].refilled = now
+    if h.clients[i].budget < cost { return false }
+    h.clients[i].budget -= cost
+    true
 }
 /// The HTTP request that turns into a WebSocket.
 fn Hub.greet(mut h: Hub, i: u64) {
@@ -136,6 +154,7 @@ fn Hub.message(mut h: Hub, i: u64, data: [u8], now: u64) {
         h.clients[i].id = h.next
         h.next = if h.next == std.u32.MAX { 1 } else { h.next + 1 }
         h.clients[i].stage = .In
+        h.clients[i].heard = now
         let b = std.bytes.Bytes.new()
         b.push_u32_le(0)
         b.push_u32_le(h.clients[i].id)
@@ -143,14 +162,6 @@ fn Hub.message(mut h: Hub, i: u64, data: [u8], now: u64) {
         return
     }
     if data.len() < 5 { return }
-    let earned = (now - std.num.min(now, h.clients[i].refilled)) * RATE / 1000
-    h.clients[i].budget = std.num.min(h.clients[i].budget + earned, RATE)
-    h.clients[i].refilled = now
-    if h.clients[i].budget < data.len() {
-        h.dropped += 1
-        return
-    }
-    h.clients[i].budget -= data.len()
     let to = std.bytes.load_u32_le(data, 0)
     let b = std.bytes.Bytes.with_capacity(data.len())
     b.push_u32_le(h.clients[i].id)
