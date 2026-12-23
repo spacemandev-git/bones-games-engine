@@ -29,7 +29,7 @@ change. `games/cast_view` takes pictures: `WHO=ranger AT=face|chest|hands|feet T
 A slip is answered before anything is made: `from_text` holds every setting against its range (`limits.blood`) and fails with a sentence such as
 `body: height=nan should be a number from 0.3 to 6` or `face: no setting called "lenght"; there are eye, nose, …`.
 
-**One surface.** Sleeves and bare arms grow out of the trunk, fingers and thumb out of the palm. Skin changes joints over a long way inside a bend
+**One surface.** Sleeves, bare arms and bare legs grow out of the trunk, fingers and thumb out of the palm. Skin changes joints over a long way inside a bend
 and a short one outside, and the collar bone rises with the arm. `cast.folds(c, level)` lists what still folds sharper than a right angle in the
 poses of `cast.STRESS`: joint, part, pose and millimetres of edge. Programs that skin a character themselves have to honour `geo.Mesh.firm` and `loose`.
 

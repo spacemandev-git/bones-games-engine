@@ -114,6 +114,8 @@ struct Sleeves {
     thick: f32
     /// The trunk runs all round; otherwise it is open in front.
     ring: bool
+    /// Colour of legs that grow out below: the last row of the trunk is the line where they begin, and runs from crotch to hip.
+    legs: Option<math.Vec3> = .None
 }
 /// A trunk and its sleeves in one piece. `f` gives the trunk, `hole` the metres outside the armhole at a place of it, and
 /// `arm` the sleeve: side, metres along the arm, angle round it, metres from the seam.
@@ -182,26 +184,61 @@ fn Sculpt.jacket(mut s: Sculpt, b: Body, mat: u32, nu0: u32, nv0: u32, k: Sleeve
         }
     }
     let bottom = nv.to_u64() * w
+    // The trunk's last row goes round both legs; between them a seam from back to front closes it.
+    let shins: Vec<Vec<u32>> = []
+    if k.legs is .Some(c) { for side in 0..faces {
+        let half = nu.to_u64() / 2
+        let (back, front) = (pts[bottom], pts[bottom + half])
+        let many = std.num.max(half.to_u32() / 4, 2)
+        let seam: Vec<u32> = []
+        for i in 1..many {
+            let q = i.to_f32() / many.to_f32()
+            let p = back.p.lerp(front.p, q).sub(v3(0.0, 0.010 * (q * std.f32.PI).sin(), 0.0))
+            seam.push(s.vertex(mat, Pt { p: if side == 0 { p } else { p.add(v3(0.0, k.thick, 0.0)) }, c: back.c, b: b.seat_bones(p) }, q, long / tile))
+        }
+        for who in 0..2u64 {
+            let rim: Vec<u32> = []
+            if who == 0 {
+                for i in 0..=half { rim.push(ids[side][bottom + half - i]) }
+                for i in seam { rim.push(i) }
+            } else {
+                for i in 0..=half { rim.push(ids[side][bottom + (nu.to_u64() - i) % nu.to_u64()]) }
+                for i in 0..seam.len() { rim.push(seam[seam.len() - 1 - i]) }
+            }
+            // Rows are found from the outer face for both.
+            let at = [if i <= half { pts[bottom + (if who == 0 { half - i } else { nu.to_u64() - i })] } else { Pt { p: s.meshes[g].at(rim[i].to_u64()), ..back } } for i in 0..rim.len()]
+            let rows = b.leg_rows(who, at, s.count((52.0 * wider).to_u32(), 6), c)
+            let end = s.grow(mat, rim, if side == 0 { rows } else { linings(at, rows, k.thick) }, side == 0, who == 0)
+            if faces == 1 {
+                let last = rows[rows.len() - 1]
+                let lid = [s.vertex(mat, q, 0.0, 0.0) for q in last]
+                s.fan(mat, lid, Pt { p: middle(last), ..last[0] })
+            }
+            shins.push(end)
+        }
+    } }
+    let legs = !shins.is_empty()
     if faces == 2 {
         for i in 0..nu.to_u64() {
             s.quad(mat, ids[0][i], ids[0][i + 1], ids[1][i + 1], ids[1][i])
-            s.quad(mat, ids[0][bottom + i], ids[1][bottom + i], ids[1][bottom + i + 1], ids[0][bottom + i + 1])
+            if !legs { s.quad(mat, ids[0][bottom + i], ids[1][bottom + i], ids[1][bottom + i + 1], ids[0][bottom + i + 1]) }
         }
         if !k.ring { for j in 0..nv.to_u64() {
             let (a, c) = (j * w, j * w + w - 1)
             s.quad(mat, ids[0][a], ids[1][a], ids[1][a + w], ids[0][a + w])
             s.quad(mat, ids[0][c], ids[0][c + w], ids[1][c + w], ids[1][c])
         } }
-        for q in 0..2u64 { for i in 0..ends[q].len() {
-            let e = (i + 1) % ends[q].len()
-            s.quad(mat, ends[q][i], ends[q][e], ends[q + 2][e], ends[q + 2][i])
-        } }
+        for tubes in [ends, shins] { if tubes.len() == 4 { for q in 0..2u64 { for i in 0..tubes[q].len() {
+            let e = (i + 1) % tubes[q].len()
+            s.quad(mat, tubes[q][i], tubes[q][e], tubes[q + 2][e], tubes[q + 2][i])
+        } } } }
     } else {
-        for row in [0u64, bottom] {
+        for at in [0u64, bottom] {
+            if at > 0 && legs { break }
             let mid = math.Vec3.ZERO
-            for i in 0..nu.to_u64() { mid = mid.add(pts[row + i].p.scale(1.0 / nu.to_f32())) }
-            let c = s.vertex(mat, Pt { p: mid, ..pts[row] }, 0.0, 0.0)
-            for i in 0..nu.to_u64() { if row == 0 { s.meshes[g].tri(c, ids[0][row + i], ids[0][row + i + 1]) } else { s.meshes[g].tri(c, ids[0][row + i + 1], ids[0][row + i]) } }
+            for i in 0..nu.to_u64() { mid = mid.add(pts[at + i].p.scale(1.0 / nu.to_f32())) }
+            let c = s.vertex(mat, Pt { p: mid, ..pts[at] }, 0.0, 0.0)
+            for i in 0..nu.to_u64() { if at == 0 { s.meshes[g].tri(c, ids[0][at + i], ids[0][at + i + 1]) } else { s.meshes[g].tri(c, ids[0][at + i + 1], ids[0][at + i]) } }
         }
     }
     s.close(mat, first)
@@ -276,6 +313,39 @@ fn Body.sleeve_rows(b: Body, s: u64, rim: [Pt], cuff: f32, nr: u32, arm: |u64, f
         // Long before the elbow a row stands square to the arm.
         let level = if cuff > 0.12 { anim.smooth(0.0, (0.16 - mid) / (cuff - mid), v) } else { 0.0 }
         rows.push([arm(s, anim.lerp(anim.lerp(at[i].0, ends[i], v), anim.lerp(mid, cuff, v), level), anim.lerp(turn[i], mean + way * i.to_f32() / n.to_f32(), even), (ends[i] - at[i].0) * v) for i in 0..n])
+    }
+    rows
+}
+/// Height on a leg and angle round it, as `leg_at` takes them, for a place near it.
+fn Body.round_leg(b: Body, s: u64, p: math.Vec3) -> (f32, f32) {
+    let (f, k, l, r) = (b.leg_at(s, p.y, 0.0, 0.0), b.leg_at(s, p.y, std.f32.PI, 0.0), b.leg_at(s, p.y, -std.f32.PI / 2.0, 0.0), b.leg_at(s, p.y, std.f32.PI / 2.0, 0.0))
+    (p.y, std.f32.atan2((p.x - (l.x + r.x) * 0.5) / ((r.x - l.x) * 0.5), ((f.z + k.z) * 0.5 - p.z) / ((k.z - f.z) * 0.5)))
+}
+/// Rows of a bare leg from the corners of its line on the trunk down to the ankle.
+fn Body.leg_rows(b: Body, s: u64, rim: [Pt], nr: u32, c: math.Vec3) -> Vec<Vec<Pt>> {
+    let n = rim.len()
+    let angles = [b.round_leg(s, q.p).1 for q in rim]
+    let (turn, mean, way) = unwind(angles)
+    let (mid, end) = (0.0f32, 0.055f32)
+    for q in rim { mid += q.p.y / n.to_f32() }
+    // How far the trunk stands off the bare leg where they meet: that fades out down the thigh.
+    let off = [rim[i].p.sub(b.leg_at(s, rim[i].p.y, turn[i], 0.0)) for i in 0..n]
+    let rows: Vec<Vec<Pt>> = []
+    for j in 1..=nr {
+        let q = j.to_f32() / nr.to_f32()
+// Closer where the seat stretches and at the knee than down the shin.
+        let v = q * (0.70 + 0.30 * q * q)
+        let level = anim.smooth(0.0, 0.32, v)
+        let row: Vec<Pt> = []
+        for i in 0..n {
+            let y = anim.lerp(anim.lerp(rim[i].p.y, end, v), anim.lerp(mid, end, v), level)
+            let a = anim.lerp(turn[i], mean + way * i.to_f32() / n.to_f32(), anim.smooth(0.0, 0.30, v))
+            let p = b.leg_at(s, y, a, 0.0).add(off[i].scale(anim.smooth(0.110, 0.0, rim[i].p.y - y)))
+            // The thighs touch and do not cross.
+            p.x = side(s) * std.f32.max(p.x * side(s), 0.0015)
+            row.push(Pt { p, c: c.scale(0.85 + 0.3 * noise(p.scale(12.0))), b: b.seat_bones(p), hid: b.hid_leg(y) })
+        }
+        rows.push(move row)
     }
     rows
 }
