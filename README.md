@@ -213,7 +213,7 @@ tools/bones assets use chair my_game     # copies it into the game and prints th
 Each name links to a README with the API by example, and with measured costs and limits where there are any. Most packages have a demo in `games/NAME_demo`.
 
 ### Rendering and light
-- **[gfx](engine/gfx/README.md)**: forward renderer in linear HDR with 4x MSAA. Up to 4096 lamps, sun and lamp shadows, clearcoat, sheen, glass and wet surfaces, bloom, depth of field, motion blur, automatic exposure, dynamic resolution. Textures can stay compressed on the graphics card, at a quarter of the memory each: call `f.pack_textures()` right after `gfx.Frame.new()`, or start a demo with `BONES_PACK=1`. `tools/bones assets texture "wall.png bc" --save build/wall.ktx2` makes a file ahead, with `astc` or `etc2` for phones.
+- **[gfx](engine/gfx/README.md)**: forward renderer in linear HDR with 4x MSAA. Up to 4096 lamps, sun and lamp shadows, clearcoat, sheen, glass and wet surfaces, bloom, depth of field, motion blur, automatic exposure, dynamic resolution. Textures can stay compressed on the graphics card, at a quarter of the memory each: call `f.pack_textures()` right after `gfx.Frame.new()`, or try it with `BONES_PACK=1 build/show_jungle`. `tools/bones assets texture "wall.png bc" --save build/wall.ktx2` makes a file ahead, with `astc` or `etc2` for phones.
 - **[sky](engine/sky/README.md)**: sun, moon and stars by date and place, volumetric clouds and their shadows, fog, light shafts, eight weathers that blend.
 - **[gi](engine/gi/README.md)**: bounce light and reflections in changing scenes, without ray tracing hardware.
 - **[mat](engine/mat/README.md)**: 66 surfaces computed from recipes, more from a description (“old mossy brick, wet”), surface shaders and screen effects.
