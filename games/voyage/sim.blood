@@ -1,0 +1,540 @@
+namespace voyage
+
+// The whole game without a window: `Sim.tick` reads actions and changes `Voyage`, nothing else. What is saved, hashed and
+// replayed is `Voyage`; the bodies of `phys` travel inside it as bytes, and their hash is in it on every tick.
+
+pub const NONE: u32 = 0xffffffff
+/// Seconds a good run may take for the first star.
+pub const PAR: f32 = 440.0
+/// How near to the berth and how slow a ship must be to throw a line ashore.
+pub const MOOR_REACH: f32 = 24.0
+pub const MOOR_SPEED: f32 = 3.2
+pub const HOOK_REACH: f32 = 10.0
+const LIFT: f32 = 1.1
+
+@derive(Copy, Eq, logic.State) pub enum Phase { Talk, Work, After, Ready, Sea, Over }
+@derive(Copy, Eq, logic.State) pub enum Where { Ashore, Lifting, Aboard, Adrift, Landing, Landed, Sunk }
+/// A piece of cargo. While it hangs from the hoist it has no body.
+@derive(Copy, logic.State) pub struct Load {
+    pub kind: u32
+    pub slot: u32
+    pub state: Where = Where.Ashore
+    pub body: u32 = NONE
+    pub from: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub hoist: logic.Tween = logic.Tween {}
+    /// Ticks in the water.
+    pub wet: u32 = 0
+}
+/// What happened in a tick, for sound, sparks and the camera. Not part of the state.
+@derive(Copy, Eq) pub enum Cue { Hoist, Drop, Overboard, Hooked, Moored, CastOff, Bump { hard: f32 }, Lit { lamp: u32 }, Horn, Chest, Slam { hard: f32 }, Line, Arrive, Founder, Home, Nope }
+
+@derive(logic.State) pub struct Voyage {
+    pub tick: u64 = 0
+    /// Ticks since the first cast-off; the storm's clock.
+    pub clock: u64 = 0
+    pub vessel: u32 = 0
+    /// Index into `ROUTE` of the port the ship is in or bound for.
+    pub stop: u32 = 0
+    pub phase: Phase = Phase.Talk
+    /// Ticks since the phase began.
+    pub since: u32 = 0
+    /// The engine order or how hard the sails are sheeted in: -1 astern .. 1.
+    pub order: f32 = 0.0
+    pub helm: f32 = 0.0
+    /// The mate has the helm.
+    pub mate: bool = false
+    /// Which part of the mate's route comes next.
+    pub mark: u32 = 0
+    /// The boat's own moving parts.
+    pub rudder: f32 = 0.0
+    pub power: f32 = 0.0
+    pub hull: f32 = 100.0
+    pub loads: Vec<Load> = []
+    pub coins: u32 = 0
+    pub lost: u32 = 0
+    pub delivered: u32 = 0
+    pub lamps: Vec<f32> = [0.0, 0.0]
+    pub facts: logic.Facts = logic.Facts.new()
+    pub talk: logic.Talk = logic.Talk {}
+    pub journey: logic.Journey = logic.Journey {}
+    pub note: str = ""
+    pub note_left: logic.Timer = logic.Timer {}
+    pub horns: u32 = 0
+    pub founders: u32 = 0
+    /// Metres sailed.
+    pub sailed: f32 = 0.0
+    pub ship: u32 = NONE
+    /// The ship's place, copied from `phys` each tick.
+    pub pos: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub rot: math.Quat = math.Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+    pub vel: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub spin: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub bodies_hash: u64 = 0
+    /// The bodies as bytes, filled in by `freeze` before saving.
+    pub bodies: Vec<u8> = []
+}
+pub struct Sim {
+    pub v: Voyage
+    pub world: phys.World
+    pub boat: vehicle.Boat
+    pub cues: Vec<Cue> = []
+    /// Where a ship that founders starts again: the last port it left.
+    pub harbour: logic.Checkpoint = logic.Checkpoint {}
+    shapes: Shapes
+    hulls: Vec<water.Hull>
+}
+
+/// Chests adrift near the way, to be hooked in passing.
+const CHESTS: [(f32, f32); 6] = [(-215.0, 372.0), (150.0, 262.0), (285.0, -40.0), (232.0, -300.0), (40.0, -250.0), (-190.0, 120.0)]
+
+pub fn Sim.new(i: Isles, vessel: u32) -> Sim {
+    let w = phys.World.new()
+    add_land(mut w, i)
+    let s = shapes(mut w)
+    let d = ship_desc(vessel)
+    let shape = ship_shape(mut w, vessel)
+    let dock = i.dock(HOME)
+    let way = dock.along(v3(1.0, 0.0, 0.4))
+    let rest = d.body(math.Vec3.ZERO, 0.0)
+    let v = Voyage { vessel }
+    v.ship = w.add(phys.BodyDesc { shape, pos: dock.berth.add(rest.pos), rot: math.Quat.from_rotation_y(-(way.x.atan2(-way.z))), mass: d.mass, friction: 0.62, layer: SHIP, can_sleep: false, events: true, damping: 0.0, spin_damping: 0.02, rolling: 0.0 })
+    for k in 0..6u32 { v.loads.push(Load { kind: CRATE, slot: k }) }
+    v.loads.push(Load { kind: OIL, slot: 6 })
+    v.loads.push(Load { kind: OIL, slot: 7 })
+    for k in 0..CHESTS.len() {
+        let l = Load { kind: CHEST, slot: 8 + (k % 3).to_u32(), state: .Adrift }
+        l.body = add_load(mut w, s, CHEST, v3(CHESTS[k].0, 0.2, CHESTS[k].1), math.Quat.from_rotation_y(k.to_f32()), math.Vec3.ZERO)
+        v.loads.push(l)
+    }
+    v.journey.start("lamps")
+    let sim = Sim { v, world: w, boat: vehicle.Boat.new(move d), shapes: s, hulls: [load_hull(k) for k in 0..3u32] }
+    sim.look()
+    sim
+}
+/// Puts the bodies into the state, before saving or recording it.
+pub fn Sim.freeze(mut s: Sim) { s.v.bodies = s.world.snapshot() }
+/// Takes the bodies out of the state again, after loading it. The ship's kind must be the saved one.
+pub fn Sim.thaw(mut s: Sim) {
+    if s.v.bodies.len() > 0 { let _ = s.world.restore(s.v.bodies) }
+    s.v.bodies = []
+    s.boat.steer = s.v.rudder
+    s.boat.throttle = s.v.power
+    s.cues.clear()
+}
+fn Sim.keep(mut s: Sim) {
+    s.freeze()
+    let c = logic.Checkpoint {}
+    c.take(s.v)
+    s.harbour = c
+    s.v.bodies = []
+}
+/// After a wreck: the ship is back in the last port, patched up, and the storm is no younger than it was then.
+pub fn Sim.again(mut s: Sim) -> bool {
+    let (n, c) = (s.v.founders, s.harbour.clone())
+    if !c.restore(mut s.v) { return false }
+    s.v.founders = n
+    s.v.hull = std.f32.max(s.v.hull, 60.0)
+    s.thaw()
+    true
+}
+/// Copies what everyone asks about out of `phys`.
+fn Sim.look(mut s: Sim) {
+    let id = s.v.ship
+    s.v.pos = s.world.position(id)
+    s.v.rot = s.world.rotation(id)
+    s.v.vel = s.world.velocity(id)
+    s.v.spin = s.world.spin_of(id)
+}
+
+pub fn Voyage.forward(v: Voyage) -> math.Vec3 { v.rot.mul_vec3(math.Vec3.NEG_Z) }
+pub fn Voyage.at(v: Voyage, p: math.Vec3) -> math.Vec3 { v.pos.add(v.rot.mul_vec3(p)) }
+pub fn Voyage.local(v: Voyage, p: math.Vec3) -> math.Vec3 { v.rot.conjugate().mul_vec3(p.sub(v.pos)) }
+pub fn Voyage.speed(v: Voyage) -> f32 { v.vel.dot(v.forward()) }
+/// Whether the sea's weather changes before the coming tick. The clock stands still until the first cast-off.
+pub fn Voyage.sea_due(v: Voyage) -> bool { if v.clock == 0 { v.tick == 0 } else { v.clock % SEA_EVERY == 0 } }
+/// Clockwise from -z.
+pub fn Voyage.heading(v: Voyage) -> f32 {
+    let f = v.forward()
+    f.x.atan2(-f.z)
+}
+pub fn Voyage.port(v: Voyage) -> u32 { ROUTE[std.num.min(v.stop.to_u64(), ROUTE.len() - 1)] }
+pub fn Voyage.seconds(v: Voyage) -> f32 { v.clock.to_f32() / 60.0 }
+pub fn Voyage.moored(v: Voyage) -> bool { v.phase != .Sea }
+pub fn Voyage.aboard(v: Voyage, kind: u32) -> u32 {
+    let n: u32 = 0
+    for l in v.loads { if l.kind == kind && l.state == .Aboard { n += 1 } }
+    n
+}
+/// 1 to 3 for a finished voyage: home, in good time, and with the cargo and the ship whole.
+pub fn Voyage.stars(v: Voyage) -> u32 { 1 + (if v.seconds() <= PAR { 1 } else { 0 }) + (if v.delivered >= 5 && v.hull >= 50.0 { 1 } else { 0 }) }
+
+pub fn actions() -> logic.Actions {
+    let a = logic.Actions.new()
+    for b in [
+        ("steer", "-A +D -Left +Right LX TouchLX"), ("order", "-S +W -Down +Up -LT +RT TouchLY"), ("act", "E Enter PadA"), ("stop", "Space PadB")
+        ("mate", "M PadY"), ("horn", "H PadX"), ("one", "1 PadLeft"), ("two", "2 PadRight")
+    ] { let _ = a.add(b.0, b.1) }
+    a
+}
+
+/// One tick. `sea` must already be at this tick's time and weather.
+pub fn Sim.tick(mut s: Sim, i: Isles, t: Story, sea: water.Sea, mut a: logic.Actions) needs { std.tasks.Tasks } {
+    s.cues.clear()
+    s.v.tick += 1
+    s.v.since += 1
+    if s.v.clock > 0 || s.v.phase == .Sea { s.v.clock += 1 }
+    let _ = s.v.note_left.step()
+    s.v.talk.step()
+    s.orders(i, mut a)
+    if s.v.talk.open { s.converse(t, mut a) } else { s.act(i, t, mut a) }
+    s.steps(i, t)
+    s.hoists(i)
+    s.forces(i, sea)
+    s.world.step()
+    s.look()
+    s.knocks()
+    s.rails(sea)
+    s.goals(t)
+    if s.v.phase == .Sea { s.v.sailed += flat(s.v.vel).length() / 60.0 }
+    s.v.rudder = s.boat.steer
+    s.v.power = s.boat.throttle
+    s.v.bodies_hash = s.world.hash()
+}
+pub fn Sim.tell(mut s: Sim, text: str) {
+    s.v.note = text.clone()
+    s.v.note_left = logic.Timer.of(5.0)
+}
+fn Sim.enter(mut s: Sim, p: Phase) {
+    s.v.phase = p
+    s.v.since = 0
+}
+/// Helm and engine, from the player or from the mate.
+fn Sim.orders(mut s: Sim, i: Isles, mut a: logic.Actions) {
+    if a.pressed("horn") {
+        s.v.horns += 1
+        s.cues.push(.Horn)
+    }
+    if a.pressed("mate") {
+        s.v.mate = !s.v.mate
+        s.v.mark = 0
+        s.tell(if s.v.mate { "The mate has the helm." } else { "You have the helm." })
+    }
+    let (steer, order) = (a.value("steer"), a.value("order"))
+    if s.v.mate && (steer.abs() > 0.5 || order.abs() > 0.5 || a.pressed("stop")) && s.v.phase == .Sea {
+        s.v.mate = false
+        s.tell("You have the helm.")
+    }
+    if s.v.moored() {
+        s.v.order = 0.0
+        s.v.helm = steer
+        return
+    }
+    if s.v.mate {
+        let h = mate(s.v, i)
+        s.v.helm = h.steer
+        s.v.order = h.throttle
+        s.v.mark = h.mark
+        return
+    }
+    s.v.helm = steer
+    // The order stays where it is put, with a notch at rest.
+    let was = s.v.order
+    s.v.order = (was + order * 0.9 / 60.0).clamp(-0.5, 1.0)
+    if was != 0.0 && was * s.v.order < 0.0 { s.v.order = 0.0 }
+    if a.pressed("stop") { s.v.order = 0.0 }
+    if a.held("stop") { s.v.order = if s.v.speed() > 0.6 { -0.5 } else { 0.0 } }
+}
+fn Sim.converse(mut s: Sim, t: Story, mut a: logic.Actions) {
+    let n = s.v.talk.offers(t.talk, s.v.facts).len()
+    if n > 0 {
+        let pick: u64 = if a.pressed("two") { 1 } else { 0 }
+        if a.pressed("one") || a.pressed("two") || a.pressed("act") {
+            s.v.talk.choose(t.talk, mut s.v.facts, pick)
+            s.cues.push(.Line)
+        }
+    } else if a.pressed("act") {
+        s.v.talk.next(t.talk, mut s.v.facts)
+        s.cues.push(.Line)
+    }
+    a.consume("act")
+}
+/// The nearest thing afloat within reach of the boat hook.
+pub fn Voyage.in_reach(v: Voyage, w: phys.World) -> Option<u64> {
+    let best = HOOK_REACH
+    let who: Option<u64> = .None
+    for k in 0..v.loads.len() {
+        if v.loads[k].state != .Adrift { continue }
+        let d = far(w.position(v.loads[k].body), v.pos)
+        if d < best {
+            best = d
+            who = .Some(k)
+        }
+    }
+    who
+}
+/// True where a line can be thrown ashore; `false` in the second place when the ship is only too fast.
+pub fn Voyage.may_moor(v: Voyage, i: Isles) -> (bool, bool) {
+    let near = far(v.pos, i.dock(v.port()).berth) < MOOR_REACH
+    (near, v.vel.length() < MOOR_SPEED)
+}
+fn Sim.act(mut s: Sim, i: Isles, t: Story, mut a: logic.Actions) {
+    if !a.buffered("act") { return }
+    if s.v.phase == .Ready {
+        a.consume("act")
+        s.cast_off()
+    } else if s.v.phase == .Sea {
+        let (near, slow) = s.v.may_moor(i)
+        if near && slow {
+            a.consume("act")
+            s.cues.push(.Moored)
+            if s.v.stop == 2 { s.v.facts.set("lost", 6.0 - s.v.aboard(CRATE).to_f32()) }
+            s.enter(.Talk)
+            s.v.talk.begin(t.talk, GREETING[s.v.stop.to_u64()], mut s.v.facts)
+        } else if s.v.in_reach(s.world) is .Some(k) {
+            a.consume("act")
+            let l = s.v.loads[k]
+            l.from = s.world.position(l.body)
+            s.world.remove(l.body)
+            l.body = NONE
+            l.state = .Lifting
+            l.wet = 0
+            l.hoist = logic.Tween.of(0.0, 1.0, LIFT, .InOutCubic)
+            if l.kind == CHEST { l.state = .Landing }
+            s.v.loads[k] = l
+            s.cues.push(.Hooked)
+        } else if a.pressed("act") { s.cues.push(.Nope) }
+    }
+}
+fn Sim.cast_off(mut s: Sim) {
+    s.v.stop += 1
+    s.v.mark = 0
+    s.v.order = 0.0
+    s.enter(.Sea)
+    s.cues.push(.CastOff)
+    s.tell("Bound for ${ISLES[s.v.port().to_u64()].name}.")
+    s.keep()
+}
+/// Puts the ship in the `leg`-th port, loaded and ready to leave, at the hour a good run gets there: for reports and tests.
+pub fn Sim.skip_to(mut s: Sim, i: Isles, leg: u32) {
+    s.v.stop = std.num.min(leg, 3)
+    s.v.clock = [0u64, 5400, 11400, 18600][s.v.stop.to_u64()]
+    let dock = i.dock(s.v.port())
+    let way = dock.along(flat(dock.berth.sub(i.dock(ROUTE[s.v.stop.to_u64() - 1]).berth)))
+    s.world.teleport(s.v.ship, dock.berth, math.Quat.from_rotation_y(-(way.x.atan2(-way.z))))
+    s.world.set_velocity(s.v.ship, math.Vec3.ZERO)
+    s.look()
+    for k in 0..8u64 {
+        let l = s.v.loads[k]
+        let gone = (l.kind == CRATE && leg >= 2) || (l.slot == 6) || (l.slot == 7 && leg >= 3)
+        if gone { l.state = .Landed } else if leg >= 2 || l.kind == CRATE {
+            let p = s.v.at(SLOTS[l.slot.to_u64()].add(v3(0.0, load_height(l.kind) * 0.5 + 0.03, 0.0)))
+            l.body = add_load(mut s.world, s.shapes, l.kind, p, s.v.rot, math.Vec3.ZERO)
+            l.state = .Aboard
+        }
+        s.v.loads[k] = l
+    }
+    s.v.facts.set("agreed", 1.0)
+    s.v.lamps[0] = 1.0
+    if leg >= 2 {
+        s.v.delivered = 6
+        s.v.facts.set("delivered", 1.0)
+    }
+    if leg >= 3 { s.v.lamps[1] = 1.0 }
+    s.enter(.Ready)
+}
+/// Phases in port: talk, work, sometimes a word more, then leave when the player likes.
+fn Sim.steps(mut s: Sim, i: Isles, t: Story) {
+    if s.v.phase == .Talk {
+        if s.v.stop == 0 && s.v.since == 1 { s.v.talk.begin(t.talk, "start", mut s.v.facts) }
+        if s.v.talk.open || s.v.since < 2 { return }
+        if s.v.stop == 4 {
+            s.enter(.Over)
+            s.v.facts.set("home", 1.0)
+            s.cues.push(.Home)
+        } else { s.enter(.Work) }
+    } else if s.v.phase == .Work {
+        if s.v.since % 32 != 1 { return }
+        if s.work(i) { return }
+        if s.v.port() == GULL || s.v.port() == WIDOW {
+            s.enter(.After)
+            s.v.talk.begin(t.talk, if s.v.port() == GULL { "gull_done" } else { "widow_done" }, mut s.v.facts)
+        } else { s.enter(.Ready) }
+    } else if s.v.phase == .After && !s.v.talk.open { s.enter(.Ready) }
+}
+/// One hoist, or a moment of waiting. False once there is nothing left to do here.
+fn Sim.work(mut s: Sim, i: Isles) -> bool {
+    let stop = s.v.stop
+    // Which cargo this port takes, and which it gives.
+    let takes = if stop == 1 || stop == 3 { OIL } else if stop == 2 { CRATE } else { NONE }
+    for k in 0..s.v.loads.len() {
+        let l = s.v.loads[k]
+        if l.kind == takes && l.state == .Aboard {
+            l.from = s.world.position(l.body)
+            s.world.remove(l.body)
+            l.body = NONE
+            l.state = .Landing
+            l.hoist = logic.Tween.of(0.0, 1.0, LIFT, .InOutCubic)
+            s.v.loads[k] = l
+            s.cues.push(.Hoist)
+            return true
+        }
+    }
+    for k in 0..s.v.loads.len() {
+        let l = s.v.loads[k]
+        let gives = (stop == 0 && l.slot < 7) || (stop == 2 && l.slot == 7)
+        if l.state == .Ashore && gives {
+            l.from = ashore(i.dock(s.v.port()), l.slot)
+            l.state = .Lifting
+            l.hoist = logic.Tween.of(0.0, 1.0, LIFT, .InOutCubic)
+            s.v.loads[k] = l
+            s.cues.push(.Hoist)
+            return true
+        }
+    }
+    for l in s.v.loads { if l.state == .Lifting || l.state == .Landing { return true } }
+    if stop == 2 && s.v.facts.get("delivered") == 0.0 {
+        s.v.facts.set("delivered", 1.0)
+        s.v.coins += s.v.delivered * 20
+    }
+    if stop == 1 || stop == 3 {
+        let lamp = (stop / 2).to_u64()
+        if s.v.lamps[lamp] == 0.0 {
+            s.v.lamps[lamp] = 0.001
+            s.cues.push(.Lit { lamp: lamp.to_u32() })
+        }
+        return s.v.lamps[lamp] < 1.0
+    }
+    false
+}
+/// Where a piece of cargo stands on the pier's head.
+pub fn ashore(d: Dock, slot: u32) -> math.Vec3 { d.tip.add(d.side.scale((slot % 4).to_f32() * 1.15 + 1.6)).add(d.out.scale((slot / 4).to_f32() * 1.1 - 0.7)).add(v3(0.0, PIER, 0.0)) }
+/// How tall a load stands.
+pub fn load_height(kind: u32) -> f32 { if kind == CRATE { CRATE_SIZE.y } else if kind == OIL { BARREL_H } else { CHEST_SIZE.y } }
+/// Where a load on the hoist is now: the middle of it.
+pub fn Voyage.hoisted(v: Voyage, i: Isles, l: Load) -> math.Vec3 {
+    let up = v3(0.0, load_height(l.kind) * 0.5, 0.0)
+    let deck = v.at(SLOTS[l.slot.to_u64()]).add(up).add(v3(0.0, 0.12, 0.0))
+    let to = if l.state == .Landing && l.kind != CHEST { ashore(i.dock(v.port()), l.slot).add(up) } else { deck }
+    let from = if l.state == .Lifting && l.from.y > 1.0 { l.from.add(up) } else { l.from }
+    let k = l.hoist.value()
+    from.lerp(to, k).add(v3(0.0, 9.6 * k * (1.0 - k), 0.0))
+}
+fn Sim.hoists(mut s: Sim, i: Isles) {
+    for k in 0..s.v.lamps.len() { if s.v.lamps[k] > 0.0 { s.v.lamps[k] = std.f32.min(s.v.lamps[k] + 1.0 / 210.0, 1.0) } }
+    if s.v.lamps[0] >= 1.0 && s.v.facts.get("lamps") == 0.0 { s.v.facts.set("lamps", 1.0) }
+    if s.v.lamps[1] >= 1.0 && s.v.facts.get("lamps") == 1.0 { s.v.facts.set("lamps", 2.0) }
+    for k in 0..s.v.loads.len() {
+        let l = s.v.loads[k]
+        if l.state != .Lifting && l.state != .Landing { continue }
+        if !l.hoist.step() {
+            s.v.loads[k] = l
+            continue
+        }
+        if l.state == .Lifting {
+            let p = s.v.at(SLOTS[l.slot.to_u64()].add(v3(0.0, load_height(l.kind) * 0.5 + 0.03, 0.0)))
+            l.body = add_load(mut s.world, s.shapes, l.kind, p, s.v.rot, s.world.velocity_at(s.v.ship, p))
+            l.state = .Aboard
+            s.cues.push(.Drop)
+        } else if l.kind == CHEST {
+            l.state = .Landed
+            s.v.coins += 25
+            s.tell("A sea chest. 25 coins.")
+            s.cues.push(.Chest)
+        } else {
+            l.state = .Landed
+            if l.kind == CRATE { s.v.delivered += 1 }
+            s.cues.push(.Drop)
+        }
+        s.v.loads[k] = l
+    }
+}
+/// The ship as `vehicle` sees it.
+pub fn Sim.body(s: Sim) -> vehicle.Body {
+    let m = s.boat.desc.mass
+    vehicle.Body { pos: s.v.pos, rot: s.v.rot, vel: s.v.vel, spin: s.v.spin, mass: m, inertia: vehicle.box_inertia(m, v3(HULL.x, HULL.y * 1.6, HULL.z)).scale(1.15) }
+}
+fn Sim.forces(mut s: Sim, i: Isles, sea: water.Sea) {
+    let now = s.v.tick.to_f64() / 60.0
+    let b = s.body()
+    let wind = if s.v.moored() { wind_now(s.v.clock).scale(0.3) } else { wind_now(s.v.clock) }
+    let order = s.v.order
+    // The cutter's crew trims for the order given; its engine helps at low speed and goes astern.
+    let sail = s.v.vessel == CUTTER
+    let helm = vehicle.Helm { throttle: if sail && order > 0.0 { order * 0.8 } else { order }, steer: s.v.helm, ease: 1.0 - std.f32.max(order, 0.0) }
+    let w = s.boat.tick(b, helm, 0.0, wind, 1.0 / 60.0, { x, z, _t => sea.height(x, z, now) })
+    s.world.push(s.v.ship, w.force)
+    s.world.twist(s.v.ship, w.torque)
+    if s.boat.slam > 3.4 { s.cues.push(.Slam { hard: s.boat.slam }) }
+    if s.v.moored() { s.lines(i, b) }
+    for l in s.v.loads {
+        if l.state != .Adrift { continue }
+        let q = water.Body { pos: s.world.center(l.body), rot: s.world.rotation(l.body), vel: s.world.velocity(l.body), spin: s.world.spin_of(l.body) }
+        let p = s.hulls[l.kind.to_u64()].push(q) { x, z => sea.surface(x, z, now) }
+        s.world.push(l.body, p.force)
+        s.world.twist(l.body, p.torque)
+    }
+}
+/// Mooring lines: springs that warp the ship to its berth and hold it there.
+fn Sim.lines(mut s: Sim, i: Isles, b: vehicle.Body) {
+    let d = i.dock(s.v.port())
+    let gone = d.berth.sub(b.pos)
+    gone.y = 0.0
+    let far_ = gone.length()
+    let pull = gone.scale(std.f32.min(far_, 5.0) / std.f32.max(far_, 0.01) * 0.55).sub(flat(b.vel).scale(1.3))
+    s.world.push(s.v.ship, pull.scale(b.mass))
+    let way = d.along(b.forward())
+    let off = turned(way.x.atan2(-way.z) - b.heading())
+    s.world.twist(s.v.ship, v3(0.0, -(off * 0.5 + b.spin.y * 1.1) * b.mass * 14.0, 0.0))
+}
+/// Hits on rocks, piers and the bottom.
+fn Sim.knocks(mut s: Sim) {
+    let hard: f32 = 0.0
+    for e in s.world.events {
+        let other = if e.a == s.v.ship { e.b } else if e.b == s.v.ship { e.a } else { continue }
+        if s.world.layer_of(other) == GROUND { hard = std.f32.max(hard, e.impulse / s.boat.desc.mass) }
+    }
+    if hard < 0.35 || s.v.moored() { return }
+    s.cues.push(.Bump { hard })
+    s.v.hull = std.f32.max(s.v.hull - std.f32.min((hard - 0.3) * 11.0, 40.0), 0.0)
+    if s.v.hull <= 0.0 {
+        s.v.founders += 1
+        s.v.mate = false
+        s.enter(.Over)
+        s.cues.push(.Founder)
+    }
+}
+/// What has left the deck is in the sea, and what lies there too long goes down.
+fn Sim.rails(mut s: Sim, sea: water.Sea) {
+    for k in 0..s.v.loads.len() {
+        let l = s.v.loads[k]
+        if l.state == .Aboard {
+            let p = s.v.local(s.world.center(l.body))
+            if p.x.abs() > half_beam(p.z) + 0.2 || p.z.abs() > HULL.z * 0.5 + 0.3 || p.y < 0.0 {
+                l.state = .Adrift
+                l.wet = 0
+                s.tell(if l.kind == CRATE { "Crate overboard! Slow down beside it and hook it with E." } else { "The oil is overboard! Hook it with E." })
+                s.cues.push(.Overboard)
+                s.v.mark = 0
+            }
+        } else if l.state == .Adrift && l.kind != CHEST {
+            l.wet += 1
+            // Oil barrels never sink, so the lamps can always be lit.
+            if l.kind == CRATE && l.wet > 60 * 100 {
+                s.world.remove(l.body)
+                l.body = NONE
+                l.state = .Sunk
+                s.v.lost += 1
+                s.tell("A crate has gone down.")
+            }
+        } else { continue }
+        s.v.loads[k] = l
+    }
+}
+fn Sim.goals(mut s: Sim, t: Story) {
+    let facts = std.mem.take(mut s.v.facts)
+    for line in s.v.journey.step(t.quests, mut facts) {
+        s.tell(line)
+        s.cues.push(.Arrive)
+    }
+    s.v.facts = facts
+}

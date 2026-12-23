@@ -1,0 +1,57 @@
+namespace voyage
+
+// The voyage without a window, as fast as it goes: for tests and for `BONES_REPORT`.
+
+/// A simulation with the sea it sails on, for running without a GPU.
+pub struct Dry { pub sim: Sim, pub sea: water.Sea, pub actions: logic.Actions, pub sea_ns: u64 = 0, pub sim_ns: u64 = 0 }
+pub fn Dry.new(i: Isles, vessel: u32) -> Dry {
+    let sea = water.Sea.new(sea_weather(0), 3, 0.0)
+    sea.shore = water.Shore.trace(i.map.heights, .Some(i.calm.clone()), 0.0, shore_weather())
+    Dry { sim: Sim.new(i, vessel), sea, actions: actions() }
+}
+/// One tick with whatever `actions` holds.
+pub fn Dry.step(mut d: Dry, i: Isles, t: Story) needs { std.tasks.Tasks } {
+    let t0 = std.perf.now_ns()
+    if d.sim.v.sea_due() { d.sea.set_weather(sea_weather(d.sim.v.clock)) }
+    d.sea.tick(d.sim.v.tick.to_f64() / 60.0)
+    let t1 = std.perf.now_ns()
+    d.sim.tick(i, t, d.sea, mut d.actions)
+    d.sea_ns += t1 - t0
+    d.sim_ns += std.perf.now_ns() - t1
+}
+/// The bot plays for a while.
+pub fn Dry.play(mut d: Dry, i: Isles, t: Story, ticks: u32) needs { std.tasks.Tasks } {
+    for _ in 0..ticks {
+        if d.sim.v.phase == .Over { return }
+        bot(d.sim.v, i, mut d.actions)
+        d.actions.step()
+        d.step(i, t)
+    }
+}
+/// Where the voyage stands, in one line.
+pub fn Voyage.line(v: Voyage) -> str {
+    let up = v.rot.mul_vec3(math.Vec3.Y).y
+    "clock ${v.seconds().round()} stop ${v.stop} mark ${v.mark} at ${v.pos.x.round()} ${v.pos.z.round()} speed ${(v.speed() * 10.0).round() / 10.0} heading ${(v.heading() * 57.3).round()} up ${(up * 100.0).round() / 100.0} order ${(v.order * 100.0).round() / 100.0} hull ${v.hull.round()} crates ${v.aboard(CRATE)} oil ${v.aboard(OIL)} lamps ${v.lamps[0]} ${v.lamps[1]}"
+}
+/// `BONES_REPORT=0` or `1`: the mate sails the cutter or the launch home. `BONES_LEG=n` starts at the n-th port instead.
+pub fn report(vessel: u32, leg: u32) needs { rhi.Plat, std.tasks.Tasks } {
+    let t0 = std.perf.now_ns()
+    let i = Isles.new() catch { terrain.Bad { why } => {
+        app.log(why)
+        return
+    } }
+    app.log("islands ${(std.perf.now_ns() - t0) / 1000000} ms")
+    for d in i.docks { app.log("berth ${d.berth.x} ${d.berth.z}, pier from ${d.root.x} ${d.root.z}, ${i.map.heights.height(d.berth.x, d.berth.z)} m deep") }
+    let (t, d) = (Story.new(), Dry.new(i, vessel))
+    if leg > 0 { d.sim.skip_to(i, leg) }
+    let (last, stuck) = (d.sim.v.pos, 0u32)
+    for _ in 0..120u32 {
+        d.play(i, t, 600)
+        app.log(d.sim.v.line())
+        stuck = if far(last, d.sim.v.pos) < 2.0 { stuck + 1 } else { 0 }
+        last = d.sim.v.pos
+        if d.sim.v.phase == .Over || stuck > 5 { break }
+    }
+    let (v, n) = (d.sim.v.clone(), std.num.max(d.sim.v.tick, 1))
+    app.log("${n} ticks: sea ${d.sea_ns / 1000 / n} us, rest ${d.sim_ns / 1000 / n} us; over ${v.phase == .Over}, ${v.stars()} stars, ${v.delivered} crates, ${v.coins} coins, ${v.sailed} m, hash ${logic.hash(v)}")
+}

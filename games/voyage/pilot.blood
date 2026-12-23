@@ -1,0 +1,53 @@
+namespace voyage
+
+// The mate: sails the ship to the next berth, slowly enough to throw a line. Players use it to rest their hands, the bot and
+// the playtester to finish the voyage. It reads the state and nothing else, so a recording needs no trace of it.
+
+@derive(Copy) pub struct Order { pub steer: f32 = 0.0, pub throttle: f32 = 0.0, pub mark: u32 = 0 }
+
+/// The marks between the present place and the next berth: clear of the last port, then a gate in line with the new head.
+pub fn marks(v: Voyage, i: Isles) -> [math.Vec3; 3] {
+    let last = i.dock(ROUTE[std.num.max(v.stop, 1).to_u64() - 1])
+    let next = i.dock(v.port())
+    let trip = flat(next.berth.sub(last.berth))
+    let clear = last.berth.add(last.out.scale(50.0)).add(last.along(trip).scale(30.0))
+    let way = next.along(trip)
+    [clear, next.berth.sub(way.scale(62.0)).add(next.out.scale(12.0)), next.berth]
+}
+pub fn mate(v: Voyage, i: Isles) -> Order {
+    let m = marks(v, i)
+    let k = v.mark
+    // Far from the last port the first mark means nothing: the player has sailed part of the way.
+    if k == 0 && (far(v.pos, m[0]) < 24.0 || far(v.pos, i.dock(ROUTE[std.num.max(v.stop, 1).to_u64() - 1]).berth) > 75.0) { k = 1 }
+    if k == 1 && far(v.pos, m[1]) < 16.0 { k = 2 }
+    // Overshot the berth: go round again.
+    if k == 2 && far(v.pos, m[2]) > 95.0 { k = 1 }
+    let to = m[k.to_u64()]
+    let dist = far(v.pos, to)
+    let aim = to
+    if k == 2 {
+        // Along the line of the head, not straight at the berth.
+        let way = flat(m[2].sub(m[1])).normalize_or_zero()
+        let along = flat(v.pos.sub(m[1])).dot(way)
+        aim = m[1].add(way.scale(std.f32.min(along + 14.0, 200.0)))
+        if along + 14.0 > 62.0 { aim = m[2].add(way.scale(20.0)) }
+    }
+    let d = aim.sub(v.pos)
+    let off = turned(d.x.atan2(-d.z) - v.heading())
+    let steer = (off * 1.7 + v.spin.y * 2.2).clamp(-1.0, 1.0)
+    let want = if k == 2 { (dist * 0.10).clamp(1.2, 5.0) } else if k == 1 { (2.6 + dist * 0.09).clamp(3.5, 30.0) } else { 7.0 }
+    if off.abs() > 1.0 { want = std.f32.min(want, 5.0) }
+    let speed = v.speed()
+    let throttle = if k == 1 && dist > 120.0 && off.abs() < 0.7 { 1.0 } else { ((want - speed) * 0.55 + want * 0.05).clamp(-0.5, 1.0) }
+    Order { steer, throttle, mark: k }
+}
+/// Plays the whole game: gives the mate the helm, listens to everyone and moors when it can.
+pub fn bot(v: Voyage, i: Isles, mut a: logic.Actions) {
+    let act = false
+    if v.talk.open { act = v.talk.age > 40 && v.talk.age % 20 == 0 } else if v.phase == .Ready { act = v.since == 60 } else if v.phase == .Sea {
+        let (near, slow) = v.may_moor(i)
+        act = near && slow && v.tick % 15 == 0
+    }
+    a.feed("mate", if v.phase == .Sea && !v.mate && v.tick % 8 == 0 { 1.0 } else { 0.0 })
+    a.feed("act", if act { 1.0 } else { 0.0 })
+}
