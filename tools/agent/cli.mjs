@@ -1,6 +1,6 @@
 // `bones COMMAND …`: turns words into arguments of an operation and prints the answer. Exit codes: 0 fine, 1 no or a finding, 2 wrong usage.
 import { OPS, checked } from './ops.mjs'
-import { VERSION, Session, Refusal, rel } from './core.mjs'
+import { ROOT, VERSION, Session, Refusal, rel } from './core.mjs'
 
 const usage = (k, o) => `bones ${k}${Object.entries(o.args).filter(([, s]) => s.pos !== undefined).sort((a, b) => a[1].pos - b[1].pos).map(([n, s]) => s.required ? ` ${n.toUpperCase()}` : ` [${n.toUpperCase()}]`).join('')}${Object.entries(o.args).filter(([, s]) => s.pos === undefined).map(([n, s]) => ` [--${n}${s.type === 'boolean' ? '' : s.type === 'object' ? ' KEY=VALUE' : ' …'}]`).join('')}`
 function help(name) {
@@ -26,6 +26,10 @@ export async function main(words) {
   if (!name || name === 'help' || name === '--help' || name === '-h') { console.log(help(rest[0])); return 0 }
   if (name === 'version' || name === '--version') { console.log(VERSION); return 0 }
   if (name === 'mcp') { const { serve } = await import('./mcp.mjs'); return serve(process.stdin, process.stdout) }
+  // Recording episodes is a program of its own, written in Blood: tools/record.
+  if (name === 'record') { const { spawnSync } = await import('node:child_process'), b = spawnSync('tools/blood', ['build', 'record.main', '-o', 'build/record', '--release'], { cwd: ROOT, encoding: 'utf8' })
+    if (b.status !== 0) { console.error((b.stdout ?? '') + (b.stderr ?? b.error)); return 1 }
+    process.on('SIGINT', () => {}); return spawnSync('build/record', rest, { cwd: ROOT, stdio: 'inherit' }).status ?? 1 }
   if (!Object.hasOwn(OPS, name)) { console.error(`there is no command "${name}"\nDo: pick one of ${Object.keys(OPS).join(', ')}, mcp`); return 2 }
   if (rest.includes('--help')) { console.log(help(name)); return 0 }
   let args, session; try { args = parse(name, rest); session = new Session() } catch (e) { if (!e.refusal) throw e; console.error(e.message); return 2 }
