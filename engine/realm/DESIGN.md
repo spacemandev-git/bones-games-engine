@@ -67,12 +67,22 @@ pub trait World {
     fn tick(mut w: Self, mut s: net.Server, tick: u32);
 }
 pub struct RealmDesc { game, version, port, tick_rate = 20, players = 2000, server: net.ServerDesc, per_address, data = "realm-data", .. }
-pub fn serve<W: World>(d: RealmDesc, mut w: W)     // until told to stop (SIGTERM: closes the door, saves, says goodbye)
+pub fn serve<W: World>(d: RealmDesc, mut w: W) -> u8     // until told to stop (SIGTERM: closes the door, saves, says goodbye); the exit status
 
 // realm/visit.blood: the player's side; native and browser
 let v = realm.Visit.open("ws://127.0.0.1:47900", key, "market", 1, hello)   // udp://… natively; wss:// in browsers
 v.pump(now); v.client.drive(mut me, id, input); v.client.sample(id); v.tell(call, data, reliable); v.mail; v.flush(now); v.state()
 ```
+How it stands in `mmo` now (`games/realm_demo` is the smallest world, `games/realm_visitor` walks in it):
+- Blood's traits are pure, so a `World` reaches no files, clocks or threads: it hands out data, and `serve` or the program after `serve` does the rest.
+- Only the `entry` of a package may `provide { std.sys.Host }`, and whoever uses `rhi` links the graphics library: a server is a package of its own, `provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } { realm.serve(desc, mut world) }`.
+- `serve` reads `--port --lan --players --per-address --data --stats --json`, or `REALM_PORT` and so on. `--players` and `--per-address` go up to 60,000.
+- `--stats FILE` appends every second `tick players late sent received | µs of each tick | µs summed: receive and open, World.tick, snapshots, seal and send`. Late: begun more than 5 ms after its time.
+- The same id admitted twice: the new one wins; the world sees `leave`, then `enter`; the old one is told so.
+- One session packet is one UDP packet, or one binary WebSocket message. Calls from 65000 are ours: 65530 snapshot, 65531 inputs (`Client.report`), and
+  65529, the gate's word to a visitor, reliable: byte 0 how (0 in, 1 no, 2 not now, 3 the server stops, 4 came in elsewhere), then for 0 the id (u32) and ticks a second (u8), else words. The hello goes with the handshake.
+- A visitor's program: `v.pump(now)`, then `for _ in 0..v.steps() { v.client.drive(mut me, v.uid, input) }`, `v.flush(now)`. `v.uid` is who we are, `v.words()` the state for the player.
+
 ### A packet arrives at the server
 ```blood
 let id = net.session_id(packet)
@@ -95,12 +105,17 @@ newest, and answers there from now on. Nothing that was told reliably is lost or
 Exact Blood syntax (linear values, `needs`, `fails`) is the owners' to settle; keep names and meaning.
 
 ```blood
-// ws: RFC 6455 for servers with thousands of connections and for native clients. Knows nothing of games.
-pub struct ServerDesc { port, lan, connections, per_address, max_message, max_waiting, proxy, proxy_from, .. }
-pub enum Event { Opened(u64), Message(u64, bytes), Closed(u64, why), Datagram { from, bytes } }     // ids are never used again
-pub fn Server.open(d: ServerDesc) -> Server;  .wait(ms, mut events);  .send(id, bytes) -> bool;  .cork / .flush;  .waiting(id);  .close(id, code, why)
-pub fn Server.udp_send(to, bytes)             // the UDP socket of the same port number
-pub fn Client.dial(url) -> Client;  .poll(now, mut messages);  .send(bytes) -> bool;  .state();  .close(..)      // ws:// and wss://
+// ws: RFC 6455 for servers with thousands of connections and for native clients. Knows nothing of games. Details: engine/ws/README.md.
+pub struct ServerDesc { port, lan, tcp, udp, connections, per_address, max_message, max_datagram, max_waiting, text, proxy, proxy_from, page, origins, .. }
+pub enum Event { Opened(u64), Message { id, data }, Text { id, text }, Closed { id, code, why }, Datagram { from, data } }    // ids are never used again
+pub fn Server.open(move d: ServerDesc) -> Server fails { std.sys.IoError };  .stop();  .port() -> u16
+pub fn Server.wait(ms, mut events: Vec<Event>) fails { std.sys.IoError }      // empties `events` first, returns as soon as something happened
+pub fn Server.send(id, data) -> bool;  .send_text(id, text) -> bool           // queues; false: not open, or `max_waiting` would be passed
+pub fn Server.cork();  .flush();  .waiting(id) -> u64;  .is_open(id);  .address_of(id) -> u64;  .close(id, code, why)
+pub fn Server.udp_send(to: u64, data) -> bool      // the UDP socket of the same port number; `to` and `from` are ip << 16 | port, as in `net`
+pub fn Client.dial(url) -> Client;  .poll(now, mut messages: Vec<Vec<u8>>);  .send(data) -> bool;  .state() -> State;  .close(code, why);  .stop()
+pub enum State { Connecting, Open, Closing, Closed { code, why } }
+// needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.os.Libc }; Dep { name: "ws", caps: [.Net, .Clock, .Random], allow_ffi: true }
 ```
 
 ## Rules
