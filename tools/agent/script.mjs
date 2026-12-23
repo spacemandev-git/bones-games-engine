@@ -23,10 +23,11 @@ const secs = (t, d) => { if (t === undefined) return d; const m = /^(\d+(?:\.\d+
 const keys = t => (t || '').split('+').map(k => { const c = KEYS[k.toLowerCase()]; if (!c) throw new Refusal(`"${k}" is not a key`, 'use letters, digits, Space, Shift, Ctrl, Alt, Enter, Escape, Tab, Up, Down, Left, Right, F1 to F12; join with +'); return c })
 const button = t => { const b = PADS.indexOf((t || '').toLowerCase()); if (b < 0) throw new Refusal(`"${t ?? ''}" is not a gamepad button`, `use ${PADS.map((_, i) => padName(i)).join(', ')}`); return b }
 const num = (t, what) => { const x = Number(t); if (t === undefined || t === '' || !Number.isFinite(x)) throw new Refusal(`${what} needs a number, not "${t ?? ''}"`); return x }
-/// Splits at commas and line ends outside quotes and brackets.
+/// Splits at commas and line ends outside quotes, brackets and pairs of numbers such as 0,1.
 function split(text) {
   const out = []; let cur = '', depth = 0, q = false
-  for (const c of text.replace(/#.*$/gm, '')) { if (c === '"') q = !q; if (!q) { if (c === '(') depth++; if (c === ')' && --depth < 0) throw new Refusal('there is a ")" too many') } if (!q && !depth && (c === ',' || c === ';' || c === '\n')) { out.push(cur); cur = '' } else cur += c }
+  text = text.replace(/#.*$/gm, ''); let i = -1
+  for (const c of text) { i += c.length; if (c === '"') q = !q; if (!q) { if (c === '(') depth++; if (c === ')' && --depth < 0) throw new Refusal('there is a ")" too many') } if (!q && !depth && (c === ',' && !/^\d,[-.\d]/.test(text.slice(Math.max(0, i - 1), i + 2)) || c === ';' || c === '\n')) { out.push(cur); cur = '' } else cur += c }
   if (q || depth) throw new Refusal(q ? 'a quote is not closed' : 'a "(" is not closed'); out.push(cur); return out.map(s => s.trim()).filter(Boolean)
 }
 /// { events: [{ t, kind, code, x, y }], frames }. `look` is the game's radians per pixel of mouse movement.

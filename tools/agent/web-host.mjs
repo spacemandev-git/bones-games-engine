@@ -38,9 +38,14 @@ await page.waitForFunction(() => window.bones || document.getElementById('m')?.t
 const failed = await page.evaluate(() => window.bones ? '' : document.getElementById('m').textContent); if (failed) { console.log('page error: ' + failed); await browser.close(); process.exit(1) }
 const linked = await page.evaluate(() => { const l = window.bones.link; if (!l) return false; l.send = t => { l.fast = false; window.bonesReply(t) }; return true })
 
-// Requests the page itself does not know: `frames N` waits, `picture FILE` films a game without a link.
+/// DOM names of the key codes games know (USB usages).
+const DOM = { 40: 'Enter', 41: 'Escape', 42: 'Backspace', 43: 'Tab', 44: 'Space', 45: 'Minus', 46: 'Equal', 54: 'Comma', 55: 'Period', 56: 'Slash', 79: 'ArrowRight', 80: 'ArrowLeft', 81: 'ArrowDown', 82: 'ArrowUp', 224: 'ControlLeft', 225: 'ShiftLeft', 226: 'AltLeft', 229: 'ShiftRight' }
+const dom = k => DOM[k] ?? (k >= 4 && k < 30 ? 'Key' + String.fromCharCode(61 + k) : k >= 30 && k < 40 ? 'Digit' + (k - 29) % 10 : k >= 58 && k < 70 ? 'F' + (k - 57) : null)
+// Requests the page itself does not know: `frames N` waits, `picture FILE` films a game without a link, `key down|up CODE`
+// presses a key on the page's real keyboard. The game stands still from there to its next request, so that the key falls into that step.
 async function own(id, verb, arg) {
   if (verb === 'frames') { await page.waitForFunction(n => window.bones.frames >= n, +arg, { timeout: 120000 }); return { id, ok: true, frames: await page.evaluate(() => window.bones.frames), gpuErrors: await page.evaluate(() => window.bones.errors()), errors } }
+  if (verb === 'key') { const [way, code] = arg.split(' '), k = dom(+code); if (!k) throw Error(`no key has code ${code}`); await page.evaluate(() => { window.bones.link.hold = true }); await page.keyboard[way](k); return { id, ok: true } }
   await page.screenshot({ path: arg }); return { id, ok: true, w: width, h: height }
 }
 createServer(c => {
@@ -51,9 +56,9 @@ createServer(c => {
       const line = buf.slice(0, i); buf = buf.slice(i + 1)
       if (!in_) { const t = Buffer.from(line); if (t.length !== token.length || !timingSafeEqual(t, token)) return c.destroy(); in_ = true; client = c; continue }
       const [, id, verb, arg] = /^(\d+) (\S+) ?(.*)$/.exec(line) || []; if (!id) continue
-      if (verb === 'frames' || verb === 'picture') own(+id, verb, arg).then(send, e => send({ id: +id, ok: false, error: e.message }))
+      if (verb === 'frames' || verb === 'picture' || verb === 'key') own(+id, verb, arg).then(send, e => send({ id: +id, ok: false, error: e.message }))
       else if (!linked) send({ id: +id, ok: false, error: 'this game has no link' })
-      else { if (verb === 'shot') shots.set(+id, arg); await page.evaluate(l => { const k = window.bones.link; k.in.push(l); if (/^\d+ step \d+ none/.test(l)) k.fast = true }, line).catch(e => send({ id: +id, ok: false, error: e.message })) }
+      else { if (verb === 'shot') shots.set(+id, arg); await page.evaluate(l => { const k = window.bones.link; k.in.push(l); k.hold = false; if (/^\d+ step \d+ none/.test(l)) k.fast = true }, line).catch(e => send({ id: +id, ok: false, error: e.message })) }
     }
   })
 }).listen(process.env.BONES_LINK)
