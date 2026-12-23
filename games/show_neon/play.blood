@@ -1,0 +1,628 @@
+/// The game: walk, carry three parcels to three dark shops, and watch the street wake up.
+namespace show_neon
+
+const STEAM: str = """
+effect steam
+duration 4
+loop yes
+layer puff sprites
+  rate 7
+  life 1.6..2.8
+  look wisp
+  shape disc 0.16
+  dir 0 1 0
+  spread 12
+  speed 0.45..0.8
+  drag 0.25
+  noise 0.35 0.7 0.4
+  wind 0.25
+  size 0.16..0.26
+  grow 0:0.5 1:3.0
+  spin -20..20
+  color #cfc8b8
+  alpha 0:0 0.15:0.20 0.6:0.10 1:0
+  erode 0:0.15 1:0.9
+  soft 0.4
+"""
+/// A sign coming back: arcs, sparks that bounce on the wet ground, rings, a flash of light.
+const IGNITE: str = """
+effect ignite
+duration 1.6
+layer arcs bolt
+  burst 5 over 0.5
+  life 0.08..0.18
+  shape sphere 0.2
+  offset 0 0.2 0
+  reach 2.4
+  chaos 0.7
+  branches 3
+  width 0.018
+  glow 0:#fff2d8*26 1:#ffb050*10
+  alpha 0:1 0.7:0.9 1:0
+  flicker 0.7
+layer sparks sprites
+  burst 420 over 0.55
+  look spark
+  facing motion
+  shape box 1.8 0.4 0.1
+  dir 0 0.35 1
+  spread 70
+  speed 1.5..7.5
+  gravity 9.8
+  drag 0.6
+  life 0.6..1.7
+  size 0.007..0.015
+  stretch 0.03
+  collide ground bounce 0.45
+  glow 0:#fff4dc*46 0.3:#ffc060*28 0.8:#ff6a1c*11 1:#a02004*2
+  alpha 0:1 0.75:1 1:0
+  cover 0
+layer rings sprites
+  burst 2 over 0.3
+  look ring
+  facing camera
+  life 0.7
+  size 0.5
+  grow 0:0.3 1:7
+  glow 0:#ffffff*1.1 1:#ffffff*0.05
+  alpha 0:0.9 1:0
+  cover 0
+layer flare sprites
+  burst 3 over 0.2
+  look star
+  life 0.12..0.25
+  size 0.9..1.7
+  glow #ffffff*9
+  alpha 0:1 1:0
+  cover 0
+layer lamp light
+  offset 0 0 0.6
+  life 1.1
+  glow 0:#ffffff*34 0.25:#ffffff*16 1:#ffffff*3
+  alpha 0:1 0.6:0.5 1:0
+  flicker 0.6
+  reach 11
+"""
+/// Where to go: motes climbing a thin column; the signs among them come from `sign` in RAIN.
+const CALL: str = """
+effect call
+duration 3
+loop yes
+layer motes sprites
+  rate 22
+  look glow
+  shape ring 0.5
+  dir 0 1 0
+  speed 0.2..1.1
+  noise 0.4 0.5 0.6
+  life 0.9..1.8
+  size 0.012..0.026
+  glow #ffffff*9
+  alpha 0:0 0.2:1 1:0
+  cover 0
+layer lamp light
+  offset 0 0.5 0
+  life 3
+  glow #ffffff*4
+  reach 4
+"""
+/// A bad contact spitting now and then.
+const SPIT: str = """
+effect spit
+duration 0.5
+layer sparks sprites
+  burst 26 over 0.12
+  look spark
+  facing motion
+  dir 0 0.2 1
+  spread 60
+  speed 1..3.8
+  gravity 9.8
+  drag 0.4
+  life 0.4..1.0
+  size 0.005..0.010
+  stretch 0.03
+  collide ground bounce 0.4
+  glow 0:#fff0d0*40 0.4:#ffb050*22 1:#c03008*3
+  alpha 0:1 0.8:1 1:0
+  cover 0
+layer lamp light
+  life 0.22
+  glow #ffc880*9
+  alpha 0:1 1:0
+  flicker 0.8
+  reach 4
+"""
+
+/// Where one parcel stands: 0 waiting, 1 handed over, with seconds since.
+@derive(Copy) struct Task { done: bool = false, age: f32 = 0.0, spit: f32 = 2.0 }
+struct Passer { who: Actor, walk: anim.Walker, lane: f32, heading: f32, speed: f32, tint: math.Vec3, umbrella: bool }
+
+fn ground_at(x: f32, z: f32) -> f32 { KERB * ((std.f32.max((x - bend(z)).abs(), 0.0) - 2.98) / 0.14).clamp(0.0, 1.0) }
+fn slope(z: f32) -> f32 { (bend(z - 0.5) - bend(z + 0.5)) }
+fn wrap(a: f32) -> f32 { a - (a / std.f32.TAU + 0.5).floor() * std.f32.TAU }
+/// Yaw that faces along (x, z).
+fn yaw_of(x: f32, z: f32) -> f32 { std.f32.atan2(-x, -z) }
+
+struct Sounds { mix: mixer.Mixer, steps: Vec<mixer.Sound>, zap: mixer.Sound, rise: mixer.Sound, spit: mixer.Sound, train: mixer.Sound, muted: bool = false, ready: bool = false, foot: u8 = 3 }
+
+struct Play {
+    town: Town
+    hero: Actor
+    walk: anim.Walker
+    cook: Actor
+    crowd: Vec<Passer>
+    umbrella: Vec<u32>
+    drone: Vec<u32>
+    carriage: Vec<u32>
+    lantern: Vec<Vec<u32>>
+    parcel: Vec<u32>
+    tasks: [Task; 3] = [Task {}; 3]
+    fx: vfx.Vfx
+    ignite: vfx.Known
+    spit: vfx.Known
+    calls: Vec<vfx.Playing>
+    sounds: Sounds
+    time: f32 = 0.0
+    owed: f32 = 0.0
+    /// Seconds since the last touch of a key; the picture leads itself until the first one.
+    quiet: f32 = 1000.0
+    /// The hand that goes out to a door.
+    reach: f32 = 0.0
+    finale: f32 = -1.0
+    pulse_at: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pulse_age: f32 = 100.0
+    pulse_color: math.Vec3 = math.Vec3 { x: 1.0, y: 1.0, z: 1.0 }
+    yaw: f32 = 0.0
+    pitch: f32 = 0.06
+    eye: math.Vec3 = math.Vec3 { x: 0.0, y: 1.4, z: 7.0 }
+    aim: math.Vec3 = math.Vec3 { x: 0.0, y: 1.2, z: 0.0 }
+    cut: bool = true
+    stick: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    touch_from: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    train_at: f32 = -30.0
+    levels: Vec<f32>
+    lights: Vec<gfx.Light> = []
+    marks: Vec<math.Vec4> = []
+}
+
+fn Play.new(mut b: gfx.Batch, f: gfx.Frame, move town: Town) -> Play needs { rhi.Host } {
+    let hero = Actor.new(mut b, courier())
+    let cook = Actor.new(mut b, cook_body())
+    let crowd: Vec<Passer> = []
+    let d = Dice { s: 5150 }
+    for i in 0..8u32 {
+        let who = Actor.new(mut b, passer(i))
+        let down = i % 2 == 0
+        let lane = if i % 3 == 0 { d.span(-0.9, 0.9) } else if down { d.span(-3.0, -1.6) } else { d.span(1.5, 2.9) }
+        let z = [-1.5f32, -7.5, -12.0, -5.2, -22.0, -17.0, -31.0, -27.0][i.to_u64()]
+        let heading: f32 = if down { 0.0 } else { std.f32.PI }
+        crowd.push(Passer { who, walk: anim.Walker { at: v3(lane + bend(z), 0.0, z), yaw: heading }, lane, heading, speed: d.span(0.95, 1.45), tint: [v3(0.42, 0.10, 0.035), v3(0.10, 0.26, 0.19), v3(0.46, 0.34, 0.16), v3(0.09, 0.11, 0.10)][(i % 4).to_u64()], umbrella: i != 3 && i != 6 })
+    }
+    let fx = vfx.Vfx.new(f, vfx.VfxDesc { particles: 32768, trails: 256 })
+    fx.set_floor(0.02)
+    let steam = fx.define(vfx.parse(STEAM).effect)
+    let call = fx.define(vfx.parse(CALL).effect)
+    let calls: Vec<vfx.Playing> = []
+    for i in 0..town.steam.len() { let _ = fx.play(steam, vfx.Place { pos: town.steam[i].truncate(), scale: if town.steam[i].w > 0.9 { 0.75 } else { 1.0 }, seed: i.to_u32() }) }
+    for g in town.goals { calls.push(fx.play(call, vfx.Place { pos: g.at.add(v3(-g.side * 0.55, 0.02, 0.0)), tint: g.color, seed: 9 })) }
+    let lamps: Vec<Vec<u32>> = []
+    for c in [EMBER, CELADON, SAFFRON] { lamps.push(lantern(mut b, c)) }
+    let mix = mixer.Mixer.new()
+    let none = mixer.Sound { id: 0 }
+    Play {
+        hero, cook, crowd, lantern: lamps, calls
+        umbrella: umbrella(mut b), drone: drone(mut b), carriage: carriage(mut b), parcel: parcel(mut b)
+        ignite: fx.define(vfx.parse(IGNITE).effect), spit: fx.define(vfx.parse(SPIT).effect), fx
+        walk: anim.Walker { at: v3(0.55, 0.0, 3.1), yaw: 0.12, grip: 9.0, twist: 16.0 }
+        town
+        levels: Vec.filled(64, 1.0f32)
+        sounds: Sounds { mix, steps: [], zap: none, rise: none, spit: none, train: none }
+    }
+}
+/// Makes one sound a call, so that no frame waits for all of them.
+fn Sounds.prepare(mut s: Sounds, step: u32) -> bool {
+    match step {
+        0 | 1 | 2 => s.steps.push(s.mix.add_recipe(mixer.Sfx.footstep(geo.ASPHALT, 0.45, step + 3)))
+        3 => s.zap = s.mix.add_recipe(mixer.Sfx.describe("bright electric spark zap with short echo"))
+        4 => s.rise = s.mix.add_recipe(mixer.Sfx.describe("huge soft magic powerup with long echo"))
+        5 => s.spit = s.mix.add_recipe(mixer.Sfx.describe("tiny electric spark"))
+        6 => {
+            let rain = s.mix.add_recipe(mixer.Sfx.preset("rain", 4) ?? mixer.Sfx.describe("soft rain"))
+            let _ = s.mix.play(rain, mixer.Play { looped: true, gain: 0.55 })
+        }
+        7 => {
+            let hum = s.mix.add_recipe(mixer.Sfx.describe("low distant wind"))
+            let _ = s.mix.play(hum, mixer.Play { looped: true, gain: 0.25 })
+        }
+        _ => {
+            s.ready = true
+            return true
+        }
+    }
+    false
+}
+
+fn left_of(yaw: f32) -> math.Vec3 { v3(-yaw.cos(), 0.0, yaw.sin()) }
+fn ahead_of(yaw: f32) -> math.Vec3 { v3(-yaw.sin(), 0.0, -yaw.cos()) }
+
+/// What the visitor asks for: a direction in the ground plane, 0..1 long, and whether to run.
+fn Play.wish(mut p: Play, a: app.App) -> (math.Vec3, bool) needs { rhi.Plat } {
+    let i = a.input
+    let (x, y) = (i.axis(app.KEY_A, app.KEY_D) + i.axis(app.KEY_LEFT, app.KEY_RIGHT), i.axis(app.KEY_S, app.KEY_W) + i.axis(app.KEY_DOWN, app.KEY_UP))
+    let run = i.held(app.KEY_LSHIFT) || i.held(app.KEY_SPACE)
+    let any = x != 0.0 || y != 0.0
+    if i.button[1] {
+        p.yaw -= i.mouse_dx * 0.0042
+        p.pitch = (p.pitch + i.mouse_dy * 0.0030).clamp(-0.25, 0.9)
+        if i.mouse_dx.abs() + i.mouse_dy.abs() > 0.5 { any = true }
+    }
+    // Touch: the left half is a stick, the right half turns the view.
+    for t in i.touches {
+        if t.x < a.w.to_f32() * 0.5 {
+            if p.touch_from.z == 0.0 { p.touch_from = v3(t.x, t.y, 1.0) }
+            let r = a.h.to_f32() * 0.10
+            let q = v3((t.x - p.touch_from.x) / r, (t.y - p.touch_from.y) / r, 0.0)
+            let l = q.length()
+            if l > 0.15 {
+                x += q.x / std.f32.max(l, 1.0)
+                y -= q.y / std.f32.max(l, 1.0)
+                run = run || l > 1.6
+                any = true
+            }
+        }
+    }
+    if i.touches.len() == 0 { p.touch_from = math.Vec3.ZERO }
+    let pad: Vec<f32> = Vec.filled(21, 0.0f32)
+    if rhi.Plat.gamepad(0, mut pad) > 0 {
+        if std.f32.hypot(pad[0], pad[1]) > 0.18 {
+            x += pad[0]
+            y -= pad[1]
+            any = true
+            run = run || pad[5] > 0.3 || std.f32.hypot(pad[0], pad[1]) > 0.92
+        }
+        if std.f32.hypot(pad[2], pad[3]) > 0.18 {
+            p.yaw -= pad[2] * 2.4 * a.dt
+            p.pitch = (p.pitch + pad[3] * 1.4 * a.dt).clamp(-0.25, 0.9)
+            any = true
+        }
+    }
+    if i.hit(16) {
+        p.sounds.muted = !p.sounds.muted
+        p.sounds.mix.mute(mixer.MASTER, p.sounds.muted)
+    }
+    if any {
+        p.quiet = 0.0
+    }
+    let w = ahead_of(p.yaw).scale(y).sub(left_of(p.yaw).scale(x))
+    let l = w.length()
+    (if l > 1.0 { w.scale(1.0 / l) } else { w }, run)
+}
+fn Play.next_goal(p: Play) -> i32 {
+    let best = -1
+    let far: f32 = 1000.0
+    for i in 0..3u64 {
+        let d = (p.town.goals[i].at.z - p.walk.at.z).abs()
+        if !p.tasks[i].done && d < far {
+            far = d
+            best = i.to_i32()
+        }
+    }
+    best
+}
+/// Left to itself the courier stands a while, then does the round.
+fn Play.lead(p: Play) -> math.Vec3 {
+    if p.time < 9.0 { return math.Vec3.ZERO }
+    let g = p.next_goal()
+    // Afterwards a stroll up and down the street that has woken up.
+    let beat = ((p.time * 0.011) % 1.0 * 2.0 - 1.0).abs()
+    let to = if g >= 0 { p.town.goals[g.to_u64()].at } else { v3(bend(2.0 - 40.0 * beat), 0.0, 2.0 - 40.0 * beat) }
+    // Keep to the road until level with the door.
+    let dz = to.z - p.walk.at.z
+    if dz.abs() > 3.0 { to = v3(bend(p.walk.at.z - 2.5) + (if g >= 0 && p.town.goals[g.to_u64()].side > 0.0 { 0.9 } else { -0.4 }), 0.0, p.walk.at.z + dz.clamp(-3.0, 3.0)) }
+    let d = v3(to.x - p.walk.at.x, 0.0, to.z - p.walk.at.z)
+    if d.length() < 0.25 { math.Vec3.ZERO } else { d.normalize_or_zero().scale(0.55) }
+}
+
+/// Keeps to a lane, waits for the courier, and starts again at the other end.
+fn Passer.step(mut o: Passer, hero: math.Vec3, dt: f32) {
+    let z = o.walk.at.z
+    let down = o.heading == 0.0
+    let ahead = if down { z - 1.0 } else { z + 1.0 }
+    let aim = v3(o.lane + bend(ahead) - o.walk.at.x, 0.0, ahead - z)
+    let gap = v3(hero.x - o.walk.at.x, 0.0, hero.z - z)
+    let blocked = gap.length() < 1.15 && gap.dot(ahead_of(o.walk.yaw)) > 0.0
+    let w = o.who
+    o.walk.tick(w.rig, anim.Move { forward: if blocked { 0.0 } else { o.speed }, turn: (wrap(yaw_of(aim.x, aim.z) - o.walk.yaw) * 4.0).clamp(-2.0, 2.0), style: anim.Style { swing: 0.6, slump: 6.0, nod: 4.0 } }, dt, mut w.pose, mut w.world) { x, y => ground_at(x, y) }
+    if o.umbrella { anim.hand_to(w.rig, mut w.pose, mut w.world, 1, v3(0.15, 1.16, -0.24), .None, 1.0) }
+    o.who = w
+    if down && o.walk.at.z < -45.0 { o.walk = anim.Walker { at: v3(o.lane, 0.0, 10.2), yaw: 0.0, phase: o.walk.phase } }
+    if !down && o.walk.at.z > 10.4 { o.walk = anim.Walker { at: v3(o.lane + bend(-45.0), 0.0, -45.0), yaw: std.f32.PI, phase: o.walk.phase } }
+}
+
+/// One step of 1/60 s.
+fn Play.step(mut p: Play, wish: math.Vec3, run: bool, dt: f32) {
+    p.time += dt
+    p.pulse_age += dt
+    if p.finale >= 0.0 { p.finale += dt }
+    // Courier.
+    let strength = wish.length()
+    let speed = if strength < 0.05 { 0.0 } else if run { 4.4 } else { 0.6 + 1.5 * strength }
+    let turn: f32 = 0.0
+    if speed > 0.0 {
+        let off = wrap(yaw_of(wish.x, wish.z) - p.walk.yaw)
+        turn = (off * 7.0).clamp(-6.0, 6.0)
+        speed *= std.f32.max(off.cos(), 0.15)
+    }
+    let h = p.hero
+    let idle = strength < 0.05
+    p.walk.tick(h.rig, anim.Move { forward: speed, turn, style: anim.Style { swing: 0.85, elbow: 14.0, open: 5.0, slump: 4.0, grip: 0.5, bounce: 1.1 } }, dt, mut h.pose, mut h.world) { x, z => ground_at(x, z) }
+    let side = p.walk.at.x - bend(p.walk.at.z)
+    p.walk.at.x += side.clamp(-3.35, 3.35) - side
+    p.walk.at.z = p.walk.at.z.clamp(-42.0, 8.6)
+    let at = p.walk.place()
+    let back = at.inverse()
+    // Small habits: a look at the stall, up at the rain, over the shoulder.
+    let spell = (p.time + 3.0) % 16.0
+    let look = if spell < 5.0 { p.town.cook.add(v3(0.0, 1.5, 0.0)) } else if spell < 9.0 { v3(p.walk.at.x - 2.0, 5.2, p.walk.at.z - 9.0) } else { v3(p.walk.at.x + 0.5, 1.2, p.walk.at.z - 12.0) }
+    let near = -1
+    for i in 0..3u64 {
+        let d = p.town.goals[i].at.sub(p.walk.at)
+        if !p.tasks[i].done && std.f32.hypot(d.x, d.z) < 1.75 { near = i.to_i32() }
+        if p.tasks[i].done && p.tasks[i].age < 3.0 { look = p.town.goals[i].sign }
+    }
+    anim.look_at(h.rig, mut h.pose, mut h.world, back.point(look), if idle { 0.75 } else { 0.35 }, 62.0, 38.0)
+    if idle {
+        // One hand on the strap of the pack.
+        let hold = v3(0.115, 1.335 + 0.004 * (p.time * 1.6).sin(), -0.185).scale(1.72 / 1.857)
+        anim.hand_to(h.rig, mut h.pose, mut h.world, 1, hold.add(v3(0.0, 0.035, -0.02)), .None, anim.smooth(0.6, 0.0, p.walk.go.forward) * (1.0 - p.reach))
+    }
+    let want: f32 = 0.0
+    for i in 0..3u64 {
+        let t = p.tasks[i]
+        if near == i.to_i32() && !t.done {
+            t.done = true
+            t.age = 0.0
+            let g = p.town.goals[i]
+            p.pulse_at = g.sign
+            p.pulse_age = 0.0
+            p.pulse_color = g.color
+            let _ = p.fx.play(p.ignite, vfx.Place { pos: g.sign, dir: v3(-g.side, 0.0, 0.0), roll: 0.0, tint: mix3(g.color, math.Vec3.ONE, 0.25), seed: i.to_u32() + 3 })
+            p.fx.stop(p.calls[i])
+            if p.sounds.ready {
+                let _ = p.sounds.mix.play(p.sounds.zap, mixer.Play { gain: 0.8 })
+                let _ = p.sounds.mix.play(p.sounds.rise, mixer.Play { gain: 0.6, pitch: 0.8 + 0.15 * i.to_f32(), delay: 0.25 })
+            }
+        }
+        if t.done {
+            t.age += dt
+            if t.age < 1.1 {
+                want = 1.0
+                let g = p.town.goals[i].door
+                anim.hand_to(h.rig, mut h.pose, mut h.world, 0, back.point(mix3(p.walk.at.add(v3(0.0, 1.15, 0.0)), g, 0.45)), .None, p.reach)
+            }
+        } else {
+            t.spit -= dt
+            if t.spit < 0.0 {
+                t.spit = 2.6 + 3.0 * anim.chance(i.to_u32() + 5, (p.time * 10.0).to_u32())
+                let g = p.town.goals[i]
+                let _ = p.fx.play(p.spit, vfx.Place { pos: g.sign.add(v3(0.0, -0.3, 2.2 * (anim.chance(3, (p.time * 7.0).to_u32()) - 0.5))), dir: v3(-g.side, 0.2, 0.0), seed: (p.time * 60.0).to_u32() })
+                if p.sounds.ready { let _ = p.sounds.mix.play_at(p.sounds.spit, g.sign) }
+            }
+        }
+        p.tasks[i] = t
+    }
+    p.reach += (want - p.reach).clamp(-3.0 * dt, 5.0 * dt)
+    if p.finale < 0.0 && p.tasks[0].done && p.tasks[1].done && p.tasks[2].done && std.f32.min(p.tasks[0].age, std.f32.min(p.tasks[1].age, p.tasks[2].age)) > 2.6 { p.finale = 0.0 }
+    if p.sounds.ready && p.walk.go.forward > 0.4 {
+        let fresh = p.walk.contacts & (3 - p.sounds.foot)
+        if fresh != 0 { let _ = p.sounds.mix.play(p.sounds.steps[(p.time * 7.0).to_u64() % 3], mixer.Play { gain: 0.22 + 0.05 * p.walk.go.forward, pan: if fresh == 1 { -0.12 } else { 0.12 } }) }
+    }
+    p.sounds.foot = p.walk.contacts
+    p.hero = h
+    // Cook: stirs, tastes, looks up at whoever comes.
+    let c = p.cook
+    let rest = p.time % anim.IDLE
+    anim.solve(c.rig, anim.Style { slump: 9.0, nod: 12.0 }.idle(rest), mut c.pose, mut c.world)
+    let q = p.time * 3.1
+    anim.look_at(c.rig, mut c.pose, mut c.world, if p.time % 13.0 > 8.5 { v3(-0.6, 1.3, -3.0) } else { v3(0.1, 0.95, -0.7) }, 0.8, 60.0, 45.0)
+    anim.hand_to(c.rig, mut c.pose, mut c.world, 1, v3(0.10 + 0.075 * q.cos(), 1.19 + 0.012 * (q * 2.0).sin(), -0.50 + 0.06 * q.sin()), .None, 1.0)
+    anim.hand_to(c.rig, mut c.pose, mut c.world, 0, v3(-0.26, 1.03, -0.40), .None, 1.0)
+    p.cook = c
+    let crowd = move p.crowd
+    p.crowd = []
+    for o in mut crowd {
+        o.step(p.walk.at, dt)
+    }
+    p.crowd = move crowd
+    // A train every so often; the first one soon.
+    p.train_at += dt * 26.0
+    if p.train_at > 330.0 { p.train_at = -150.0 }
+    let _ = p.fx.tick()
+}
+
+/// How bright each group of lamps is now.
+fn Play.set_levels(mut p: Play) {
+    let t = p.time
+    for g in 8..48u64 {
+        let k = anim.chance(g.to_u32(), 1)
+        let v = 0.94 + 0.06 * (t * (0.7 + k) + k * 40.0).sin()
+        // One in seven has a bad ballast.
+        if g % 7 == 3 && anim.chance(g.to_u32(), (t * 13.0).to_u32()) > 0.86 && (t * 0.31 + k * 9.0).sin() > 0.3 { v = 0.25 }
+        if p.finale >= 0.0 { v *= 1.0 + 0.5 * anim.smooth(0.0, 1.5, p.finale) * (0.5 + 0.5 * (t * 2.2 - g.to_f32() * 0.5).sin()) }
+        p.levels[g] = v
+    }
+    p.levels[0] = 1.0
+    p.levels[4] = 1.0
+    p.levels[5] = 1.0
+    p.levels[6] = 0.92 + 0.08 * (t * 2.0).sin()
+    p.levels[7] = if anim.chance(77, (t * 17.0).to_u32()) > 0.55 || (t * 0.5).sin() > -0.2 { 1.0 } else { 0.12 }
+    p.levels[48] = 0.15 + 0.85 * anim.smooth(0.2, 0.9, (t * 1.3).sin())
+    p.levels[63] = 0.0
+    for i in 0..3u64 {
+        let k = p.tasks[i]
+        p.levels[p.town.goals[i].group.to_u64()] = if !k.done { if k.spit < 0.18 { 0.35 * anim.chance(i.to_u32(), (t * 40.0).to_u32()) } else { 0.012 } } else {
+            let a = k.age
+            let flick = if a < 0.95 && anim.chance(i.to_u32() + 40, (a * 24.0).to_u32()) < 0.45 { 0.12 } else { 1.0 }
+            anim.smooth(0.0, 0.12, a) * flick * (1.0 + 1.5 * (-a * 1.1).exp())
+        }
+    }
+}
+fn lamp_light(pos: math.Vec3, color: math.Vec3, range: f32) -> gfx.Light { gfx.Light { pos, color, range, shadow: false } }
+
+/// Figures of light over the shops that are awake, and the great one at the end. Fills `out` with 24 floats each.
+fn Play.figures(mut p: Play, mut out: Vec<f32>) {
+    let t = p.time
+    for i in 0..4u64 {
+        let (age, size): (f32, f32) = if i < 3 { (if p.tasks[i].done { p.tasks[i].age - 0.7 } else { -1.0 }, 0.42) } else { (if p.finale >= 0.0 { p.finale % 46.0 - 0.5 } else { -1.0 }, 2.1) }
+        if age <= 0.0 { continue }
+        let c = if i < 3 { p.town.goals[i].color } else { mix3(SAFFRON, CELADON, 0.5 + 0.5 * (t * 0.35).sin()) }
+        let (pos, yaw, there): (math.Vec3, f32, f32) = if i < 3 {
+            // Round and round above the road, level with the sign.
+            let a = age * 0.42 + i.to_f32()
+            let s = p.town.goals[i].sign
+            let mid = v3(s.x - p.town.goals[i].side * 3.3, 4.6 + 0.35 * (t * 0.7 + i.to_f32()).sin(), s.z)
+            (mid.add(v3(a.cos() * 1.5, 0.0, a.sin() * 2.6)), yaw_of(-a.sin() * 1.5, a.cos() * 2.6), (age * 0.55).min(1.0))
+        } else {
+            let z = -44.0 + age * 1.55
+            (v3(bend(z) + 0.5 * (age * 0.6).sin(), 7.0 + 0.5 * (age * 0.5).sin(), z), yaw_of(slope(z), 1.0), (age * 0.35).min(1.0) * (1.0 - anim.smooth(37.0, 40.0, age)))
+        }
+        if there <= 0.0 { continue }
+        let m = math.Mat4.from_scale_rotation_translation(math.Vec3.splat(size), math.Quat.from_rotation_y(yaw), pos)
+        gfx.push_mat(mut out, m)
+        for v in [c.x, c.y, c.z, if i < 3 { 2.3f32 } else { 2.0f32 }, there, age.min(3.0) / 3.0, if i < 3 { 1.6f32 } else { 0.9f32 }, 0.0f32] { out.push(v) }
+        let f = ahead_of(yaw)
+        for j in 0..(if i < 3 { 2u32 } else { 6u32 }) { p.lights.push(lamp_light(pos.add(f.scale((j.to_f32() - (if i < 3 { 0.5 } else { 2.5 })) * size * 0.8)), c.scale(if i < 3 { 2.6 } else { 9.0 } * there), if i < 3 { 6.0 } else { 9.0 })) }
+    }
+}
+/// Everything that shines this frame, still or moving.
+fn Play.collect(mut p: Play) {
+    p.lights.clear()
+    let t = p.time
+    for l in p.town.lamps {
+        let k = p.levels[l.group.to_u64()]
+        if k < 0.004 { continue }
+        p.lights.push(gfx.Light { pos: l.pos, range: l.range, color: l.color.scale(k), spot: l.spot, dir: l.dir, angle: l.angle, shadow: l.shadow })
+    }
+    for i in 0..p.town.lanterns.len() {
+        let l = p.town.lanterns[i]
+        let s = (t * 1.1 + l.phase).sin() * 0.10
+        p.lights.push(lamp_light(l.pos.add(v3(s * 0.4, -0.28, s * 0.2)), l.color.scale(1.6), 3.9))
+    }
+    // The pack and the visor travel with the courier.
+    let at = p.walk.place()
+    p.lights.push(lamp_light(at.point(p.hero.joint("chest").point(v3(0.0, -0.1, 1.0))), v3(0.10, 0.85, 0.42).scale(0.16), 2.0))
+    p.lights.push(lamp_light(at.point(p.hero.joint("head").point(v3(0.0, 0.05, -0.32))), v3(1.0, 0.55, 0.18).scale(0.22), 1.6))
+    for i in 0..p.crowd.len() { if p.crowd[i].umbrella {
+        let o = p.crowd[i]
+        p.lights.push(lamp_light(o.walk.place().point(o.who.joint("hand_r").p.add(v3(0.0, 0.70, 0.0))), v3(1.0, 0.66, 0.32).scale(0.75), 2.6))
+    } }
+    if p.pulse_age < 1.6 { p.lights.push(lamp_light(p.pulse_at.add(v3(0.0, 0.3, 0.0)).add(p.pulse_to()), p.pulse_color.scale(34.0 * (-p.pulse_age * 2.6).exp()), 14.0)) }
+    for i in 0..6u32 {
+        let (q, _) = p.drone_at(i)
+        p.lights.push(gfx.Light { pos: q.add(v3(0.0, -0.05, 0.0)), color: v3(1.0, 0.88, 0.62).scale(26.0), range: 9.0, spot: true, dir: v3(0.10 * (t * 0.7 + i.to_f32()).sin(), -1.0, -0.25), angle: 0.30, shadow: false })
+        if (t * 1.4 + i.to_f32() * 0.37) % 1.0 < 0.14 { p.lights.push(lamp_light(q.add(v3(0.0, 0.2, 0.0)), VERMILION.scale(2.2), 3.0)) }
+    }
+    for i in 0..5u32 {
+        let x = p.train_at - i.to_f32() * 14.6
+        if x > -46.0 && x < 60.0 { for s in [-3.5f32, 3.5] { p.lights.push(lamp_light(v3(x + s, 13.0, -43.6), v3(1.0, 0.66, 0.32).scale(8.0), 9.0)) } }
+    }
+}
+fn Play.pulse_to(p: Play) -> math.Vec3 { v3(if p.pulse_at.x < bend(p.pulse_at.z) { 1.0 } else { -1.0 }, 0.0, 0.0) }
+fn Play.drone_at(p: Play, i: u32) -> (math.Vec3, f32) {
+    let k = anim.chance(i, 12)
+    let speed = 2.2 + 1.6 * k
+    let down = i % 2 == 0
+    let run = (p.time * speed + k * 60.0 + i.to_f32() * 11.0) % 62.0
+    let z = if down { 13.0 - run } else { -49.0 + run }
+    let y = 5.4 + 2.6 * anim.chance(i, 13) + 0.25 * (p.time * 0.9 + k * 20.0).sin()
+    let x = bend(z) + (anim.chance(i, 14) - 0.5) * 3.4 + 0.3 * (p.time * 0.5 + k * 9.0).sin()
+    (v3(x, y, z), yaw_of(if down { slope(z) } else { -slope(z) }, if down { -1.0 } else { 1.0 }))
+}
+
+/// Puts everybody and everything that moves into the batch.
+fn Play.show(mut p: Play, mut b: gfx.Batch) {
+    let t = p.time
+    let white = math.Vec4.splat(1.0)
+    let at = p.walk.place()
+    p.hero.draw(mut b, at)
+    // Parcels left to deliver ride on the pack.
+    let left: u32 = 0
+    for k in p.tasks { if !k.done { left += 1 } }
+    let chest = p.hero.joint("chest")
+    let rest = p.hero.rig.world[anim.CHEST.to_u64()]
+    let hook = at.mul(chest).mul(anim.Xf { p: rest.q.conjugate().mul_vec3(math.Vec3.ZERO), q: rest.q.conjugate() })
+    for i in 0..left { push_all(mut b, p.parcel, hook.mul(anim.Xf { p: v3((i.to_f32() - 0.5) * 0.19 * (if i == 2 { 0.0 } else { 1.0 }), 0.258 + (if i == 2 { 0.12 } else { 0.0 }), 0.245), q: math.Quat.from_rotation_y(0.1 * i.to_f32()) }).to_mat4(), white) }
+    let kitchen = anim.Xf { p: p.town.cook, q: math.Quat.from_rotation_y(std.f32.PI * 0.5) }
+    p.cook.draw(mut b, kitchen)
+    let crowd = move p.crowd
+    p.crowd = []
+    let i: u32 = 0
+    for o in mut crowd {
+        let place = o.walk.place()
+        // Nobody walks through the lens.
+        if std.f32.hypot(place.p.x - p.eye.x, place.p.z - p.eye.z) < 1.7 {
+            i += 1
+            continue
+        }
+        o.who.draw(mut b, place)
+        if o.umbrella {
+            let hand = place.point(o.who.joint("hand_r").p)
+            let q = math.Quat.from_rotation_y(o.walk.yaw).mul(math.Quat.from_rotation_x(0.10 + 0.02 * (t * 2.0 + i.to_f32()).sin())).mul(math.Quat.from_rotation_z(0.08))
+            let m = anim.Xf { p: hand, q }.to_mat4()
+            b.push_tinted(p.umbrella[0], m, o.tint.extend(1.0))
+            for j in 1..p.umbrella.len() { b.push(p.umbrella[j], m) }
+        }
+        i += 1
+    }
+    p.crowd = move crowd
+    for i in 0..6u32 {
+        let (q, yaw) = p.drone_at(i)
+        push_all(mut b, p.drone, anim.Xf { p: q, q: math.Quat.from_rotation_y(yaw).mul(math.Quat.from_rotation_x(-0.10)), s: 1.15 }.to_mat4(), white)
+    }
+    for i in 0..5u32 {
+        let x = p.train_at - i.to_f32() * 14.6
+        if x > -75.0 && x < 85.0 { push_all(mut b, p.carriage, anim.Xf { p: v3(x, 11.15, -47.0), q: math.Quat.from_rotation_y(std.f32.PI * 0.5) }.to_mat4(), white) }
+    }
+    for l in p.town.lanterns {
+        let s = (t * 1.1 + l.phase).sin() * 0.10
+        let kind: u64 = if l.color.x < 0.6 { 1 } else if l.color.y < 0.36 { 0 } else { 2 }
+        push_all(mut b, p.lantern[kind], anim.Xf { p: l.pos, q: math.Quat.from_rotation_z(s).mul(math.Quat.from_rotation_x(s * 0.6)), s: l.size }.to_mat4(), white)
+    }
+}
+
+/// The picture leads itself through still shots, then follows; a hand on the controls takes over at once.
+fn Play.look(mut p: Play, dt: f32) -> gfx.Camera {
+    let t = p.time
+    let h = p.walk.at
+    let still = p.quiet > 900.0 && t < 12.0
+    if still {
+        // The opening picture: over the shoulder of the courier, down the whole market.
+        let k = anim.smooth(0.0, 12.0, t)
+        p.eye = v3(-0.75 + 0.45 * k, 1.12 + 0.25 * k, 8.5 - 0.7 * k)
+        p.aim = v3(0.30, 2.05, -4.0)
+        p.yaw = 0.0
+        return gfx.Camera { eye: p.eye, target: p.aim, fov: 0.86, near: 0.08 }
+    }
+    let away: f32 = 3.5
+    let want = p.yaw
+    if p.quiet > 2.5 {
+        // Swing gently behind the way the courier walks, a little to one side.
+        want = p.walk.yaw + 0.42 * (t * 0.13).sin()
+        if p.walk.go.forward > 0.3 { p.yaw += wrap(want - p.yaw) * (1.0 - (-dt * 0.9).exp()) }
+        p.pitch += (0.05 - p.pitch) * (1.0 - (-dt * 0.8).exp())
+    }
+    for k in p.tasks { if k.done && k.age < 3.4 && p.quiet > 0.6 { away = 4.6 } }
+    let f = ahead_of(p.yaw)
+    let look = h.add(v3(0.0, 1.45, 0.0)).sub(left_of(p.yaw).scale(0.35)).add(f.scale(1.2))
+    if p.finale > 0.0 && p.finale < 14.0 { look.y += 1.0 * anim.smooth(0.0, 2.0, p.finale) }
+    let eye = h.add(v3(0.0, 1.35 + away * p.pitch.sin(), 0.0)).sub(f.scale(away * p.pitch.cos())).sub(left_of(p.yaw).scale(0.55))
+    let side = eye.x - bend(eye.z)
+    eye.x += side.clamp(-3.9, 3.9) - side
+    eye.z = eye.z.clamp(-52.0, 10.4)
+    eye.y = std.f32.max(eye.y, 0.45)
+    let k = 1.0 - (-dt * 7.0).exp()
+    p.eye = mix3(p.eye, eye, k)
+    p.aim = mix3(p.aim, look, k)
+    gfx.Camera { eye: p.eye, target: p.aim, fov: 0.92, near: 0.08 }
+}
