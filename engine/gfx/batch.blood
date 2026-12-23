@@ -6,13 +6,26 @@ struct BonesMaterial { a: vec4f, b: vec4f, e: vec4f, f: vec4f, t: vec4f };
 @group(1) @binding(0) var<storage, read> items: array<BonesItem>;
 @group(1) @binding(1) var<storage, read> palette: array<mat3x4f>;
 @group(1) @binding(2) var<storage, read> materials: array<BonesMaterial>;
+@group(1) @binding(3) var<storage, read> shifts: array<vec4u>;  // morph targets: offset of the place, and packed that of the normal
 @group(2) @binding(0) var colours: texture_2d_array<f32>;
 @group(2) @binding(1) var data: texture_2d_array<f32>;
 @group(2) @binding(2) var wrap: sampler;
 struct V { @location(0) p: vec3f, @location(1) n: vec2f, @location(2) uv: vec2f, @location(3) c: vec4f, @builtin(instance_index) i: u32 };
 struct Skin { @location(4) j: vec4u, @location(5) w: vec4f };
 fn place(t: BonesItem, p: vec3f) -> vec3f { let q = vec4f(p, 1); return vec3f(dot(t.x, q), dot(t.y, q), dot(t.z, q)); }
-fn skin_of(t: BonesItem, s: Skin) -> mat3x4f { let b = t.k.x - 1u; let w = s.w / max(s.w.x + s.w.y + s.w.z + s.w.w, 1e-4); return palette[b + s.j.x] * w.x + palette[b + s.j.y] * w.y + palette[b + s.j.z] * w.z + palette[b + s.j.w] * w.w; }
+const STILL = mat3x4f(vec4f(1, 0, 0, 0), vec4f(0, 1, 0, 0), vec4f(0, 0, 1, 0));
+fn skin_at(base: u32, s: Skin) -> mat3x4f { if (base == 0u) { return STILL; } let b = base - 1u; let w = s.w / max(s.w.x + s.w.y + s.w.z + s.w.w, 1e-4); return palette[b + s.j.x] * w.x + palette[b + s.j.y] * w.y + palette[b + s.j.z] * w.z + palette[b + s.j.w] * w.w; }
+fn skin_of(t: BonesItem, s: Skin) -> mat3x4f { return skin_at(t.k.x, s); }
+struct Bent { p: vec3f, n: vec3f, joints: u32 };
+/// A vertex with its morph targets mixed in. The palette then starts with: first shift, vertices, targets in use, joints;
+/// after that two targets a vector, each with its weight.
+fn bent(t: BonesItem, i: u32, p: vec3f, n: vec3f) -> Bent {
+  if (t.k.x == 0u) { return Bent(p, n, 0u); } let b = t.k.x - 1u; let h = vec4u(palette[b][0]); var o = Bent(p, n, h.w);
+  for (var k = 0u; k < h.z; k++) {
+    let q = 1u + k / 2u; let two = palette[b + q / 3u][q % 3u]; let use_ = select(two.xy, two.zw, (k & 1u) == 1u); let d = shifts[h.x + u32(use_.x) * h.y + i];
+    o.p += bitcast<vec3f>(d.xyz) * use_.y; o.n += vec3f((vec3u(d.w, d.w >> 11u, d.w >> 22u) & vec3u(2047u, 2047u, 1023u))) * vec3f(4.0 / 2046.0, 4.0 / 2046.0, 4.0 / 1022.0) * use_.y - 2.0 * use_.y;
+  } return o;
+}
 fn tint_of(t: BonesItem) -> vec4f { return vec4f(unpack2x16float(t.k.z), unpack2x16float(t.k.w)); }
 """
 const BATCH_DRAW: str = """
@@ -21,6 +34,7 @@ fn unfold(e: vec2f) -> vec3f { var n = vec3f(e, 1.0 - abs(e.x) - abs(e.y)); let 
 fn out_of(v: V, p: vec3f, n: vec3f) -> O { let t = items[v.i]; let w = place(t, p); let m = vec3f(dot(cross(t.y.xyz, t.z.xyz), n), dot(cross(t.z.xyz, t.x.xyz), n), dot(cross(t.x.xyz, t.y.xyz), n)); return O(bones.vp * vec4f(w, 1), w, normalize(m), v.c * tint_of(t), v.uv, v.p, vec2u(t.k.y & 0xffffu, t.k.y >> 16u)); }
 @vertex fn vs(v: V) -> O { return out_of(v, v.p, unfold(v.n)); }
 @vertex fn vs_skin(v: V, s: Skin) -> O { let m = skin_of(items[v.i], s); return out_of(v, vec4f(v.p, 1) * m, vec4f(unfold(v.n), 0) * m); }
+@vertex fn vs_bent(v: V, s: Skin, @builtin(vertex_index) i: u32) -> O { let q = bent(items[v.i], i, v.p, unfold(v.n)); let m = skin_at(q.joints, s); return out_of(v, vec4f(q.p, 1) * m, vec4f(q.n, 0) * m); }
 
 fn hash3(p: vec3f) -> vec3f { var q = fract(p * vec3f(0.1031, 0.1030, 0.0973)); q += dot(q, q.yxz + 33.33); return fract((q.xxy + q.yxx) * q.zyx); }
 /// Metal flakes in paint: each cell of a fine grid tilts the normal its own way. Cells grow with distance, so they never shimmer.
@@ -84,11 +98,14 @@ fn glass(i: O, s: BonesSurface) -> Glass {
 const BATCH_CAST: str = """
 fn rigid(v: V) -> vec4f { return bones_cast.vp * vec4f(place(items[v.i], v.p), 1); }
 fn skinned(v: V, s: Skin) -> vec4f { let t = items[v.i]; return bones_cast.vp * vec4f(place(t, vec4f(v.p, 1) * skin_of(t, s)), 1); }
+fn moved(v: V, s: Skin, i: u32) -> vec4f { let t = items[v.i]; let q = bent(t, i, v.p, vec3f(0)); return bones_cast.vp * vec4f(place(t, vec4f(q.p, 1) * skin_at(q.joints, s)), 1); }
 @vertex fn vs(v: V) -> @builtin(position) vec4f { return rigid(v); }
 @vertex fn vs_skin(v: V, s: Skin) -> @builtin(position) vec4f { return skinned(v, s); }
+@vertex fn vs_bent(v: V, s: Skin, @builtin(vertex_index) i: u32) -> @builtin(position) vec4f { return moved(v, s, i); }
 struct M { @builtin(position) p: vec4f, @location(0) uv: vec2f, @location(1) a: f32, @location(2) @interpolate(flat) m: u32 };
 @vertex fn vs_mask(v: V) -> M { let t = items[v.i]; return M(rigid(v), v.uv, v.c.a * tint_of(t).a, t.k.y & 0xffffu); }
 @vertex fn vs_mask_skin(v: V, s: Skin) -> M { let t = items[v.i]; return M(skinned(v, s), v.uv, v.c.a * tint_of(t).a, t.k.y & 0xffffu); }
+@vertex fn vs_mask_bent(v: V, s: Skin, @builtin(vertex_index) i: u32) -> M { let t = items[v.i]; return M(moved(v, s, i), v.uv, v.c.a * tint_of(t).a, t.k.y & 0xffffu); }
 @fragment fn fs_mask(i: M) { let m = materials[i.m]; let dx = dpdx(i.uv); let dy = dpdy(i.uv); var a = i.a; if (m.t.x >= 0.0) { a *= textureSampleGrad(colours, wrap, i.uv, i32(m.t.x), dx, dy).a; } if (a < m.f.y) { discard; } }
 """
 
@@ -116,7 +133,20 @@ struct Part {
     glass: u32
     /// The ladder it belongs to, or NONE.
     ladder: u32 = NONE
+    /// Which vertex shader: RIGID, SKINNED or BENT.
+    kind: u64 = 0
+    /// Where it came from in its model: a node, a mesh, and a skeleton counted over all models; NONE for none.
+    node: u32 = NONE
+    mesh: u32 = 0
+    skeleton: u32 = NONE
+    /// Index into `Batch.morphs` when BENT.
+    morph: u32 = NONE
 }
+const RIGID: u64 = 0
+const SKINNED: u64 = 1
+const BENT: u64 = 2
+/// The morph targets of a part: where they start in `shifts`, how far each moves a vertex at most, and its resting weight.
+struct Morphs { first: u32, vertices: u32, reach: Vec<f32>, rest: Vec<f32> }
 @derive(Copy) struct Ball { at: math.Vec3, radius: f32 }
 struct Run { part: u32, first: u32, count: u32, chunk: u64 }
 /// Instances on the GPU, sorted by part, with a bounding ball for every CHUNK of a run.
@@ -146,12 +176,17 @@ pub struct Batch {
     mat_buf: rhi.Buffer = rhi.Buffer {}
     mat_room: u64 = 0
     mat_sent: u64 = 0
+    morphs: Vec<Morphs> = []
+    skeletons: Vec<geo.Skeleton> = []
+    shifts: Vec<u32> = []
+    shift_buf: rhi.Buffer = rhi.Buffer {}
+    shift_sent: u64 = 0
     layout: rhi.Layout
     scene: Vec<rhi.Layout>
     shadow: Vec<rhi.Layout>
     lit: rhi.Shader = rhi.Shader {}
     dark: rhi.Shader = rhi.Shader {}
-    /// PIPES rigid ones, then as many skinned: solid, cut-out, shadow, cut-out shadow, blended far side and near
+    /// PIPES rigid ones, then as many skinned and as many bent: solid, cut-out, shadow, cut-out shadow, blended far side and near
     /// side, glass far side, glass colour, glass light. Id 0 until `prepare` is asked for one.
     pipes: Vec<rhi.Pipeline>
     /// Error in pixels that levels of detail may show. Below 1 is finer, 2 is twice as coarse.
@@ -176,16 +211,15 @@ fn batch_vertices(skinned: bool) -> Vec<rhi.VertexBuffer> {
 
 pub fn Batch.new(f: Frame) -> Batch needs { rhi.Host } {
     let vf = rhi.VERTEX | rhi.FRAGMENT
-    let own = rhi.layout([rhi.Slot.read(0, vf), rhi.Slot.read(1, rhi.VERTEX), rhi.Slot.read(2, vf)])
+    let own = rhi.layout([rhi.Slot.read(0, vf), rhi.Slot.read(1, rhi.VERTEX), rhi.Slot.read(2, vf), rhi.Slot.read(3, rhi.VERTEX)])
     let shelf = Shelf.new()
     let maps = shelf.layout
-    Batch { shelf, layout: own, scene: [f.layout, own, maps], shadow: [f.cast_layout, own, maps], pipes: Vec.filled(PIPES * 2, rhi.Pipeline {}), lots: [Lot {}], shot: rhi.layout([rhi.Slot.uniform_dynamic(0, vf)]) }
+    Batch { shelf, layout: own, scene: [f.layout, own, maps], shadow: [f.cast_layout, own, maps], pipes: Vec.filled(PIPES * 3, rhi.Pipeline {}), lots: [Lot {}], shot: rhi.layout([rhi.Slot.uniform_dynamic(0, vf)]) }
 }
 /// Builds the pipelines one kind of part needs, the first time a model brings such a part. A game without glass or
 /// skinned meshes never waits for theirs.
-fn Batch.prepare(mut b: Batch, look: u32, skinned: bool) needs { rhi.Host } {
-    let base = if skinned { PIPES } else { 0u64 }
-    let first = base + [0u64, 1u64, 4u64, 6u64][look.to_u64()]
+fn Batch.prepare(mut b: Batch, look: u32, kind: u64) needs { rhi.Host } {
+    let first = kind * PIPES + [0u64, 1u64, 4u64, 6u64][look.to_u64()]
     if b.pipes[first].id != 0 { return }
     if b.lit.id == 0 {
         b.lit = rhi.shader("${PRELUDE}${BATCH_IO}${BATCH_DRAW}")
@@ -195,23 +229,22 @@ fn Batch.prepare(mut b: Batch, look: u32, skinned: bool) needs { rhi.Host } {
     let hdr = rhi.Target { format: HDR }
     if look < 2 {
         let mask = look == 1
-        let vs = if skinned { "vs_skin" } else { "vs" }
-        let cast_vs = if mask { if skinned { "vs_mask_skin" } else { "vs_mask" } } else { vs.clone() }
-        b.pipes[first] = rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, vs_entry: vs, fs_entry: if mask { "fs_mask" } else { "fs" }, layouts: b.scene.clone(), cull: .None, depth_format: DEPTH, samples: SAMPLES, alpha_to_coverage: mask, targets: [hdr], buffers: batch_vertices(skinned) })
-        b.pipes[first + 2] = rhi.pipeline(rhi.PipelineDesc { vs: k, fs: if mask { k } else { rhi.Shader {} }, vs_entry: cast_vs, fs_entry: if mask { "fs_mask" } else { "fs" }, layouts: b.shadow.clone(), cull: .None, depth_format: DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0, buffers: batch_vertices(skinned) })
+        let tail = ["", "_skin", "_bent"][kind]
+        b.pipes[first] = rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, vs_entry: "vs$tail", fs_entry: if mask { "fs_mask" } else { "fs" }, layouts: b.scene.clone(), cull: .None, depth_format: DEPTH, samples: SAMPLES, alpha_to_coverage: mask, targets: [hdr], buffers: batch_vertices(kind != RIGID) })
+        b.pipes[first + 2] = rhi.pipeline(rhi.PipelineDesc { vs: k, fs: if mask { k } else { rhi.Shader {} }, vs_entry: if mask { "vs_mask$tail" } else { "vs$tail" }, fs_entry: if mask { "fs_mask" } else { "fs" }, layouts: b.shadow.clone(), cull: .None, depth_format: DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0, buffers: batch_vertices(kind != RIGID) })
     } else if look == 2 {
         let over = rhi.Target { format: HDR, blend: .Premul }
-        b.pipes[first] = late_pipe(s, skinned, "fs_blend", b.scene, .Front, over)
-        b.pipes[first + 1] = late_pipe(s, skinned, "fs_blend", b.scene, .Back, over)
+        b.pipes[first] = late_pipe(s, kind, "fs_blend", b.scene, .Front, over)
+        b.pipes[first + 1] = late_pipe(s, kind, "fs_blend", b.scene, .Back, over)
     } else {
         let plus = rhi.Target { format: HDR, blend: .Additive }
-        b.pipes[first] = late_pipe(s, skinned, "fs_glass_far", b.scene, .Front, plus)
-        b.pipes[first + 1] = late_pipe(s, skinned, "fs_glass_tint", b.scene, .Back, rhi.Target { format: HDR, blend: .Multiply })
-        b.pipes[first + 2] = late_pipe(s, skinned, "fs_glass_add", b.scene, .Back, plus)
+        b.pipes[first] = late_pipe(s, kind, "fs_glass_far", b.scene, .Front, plus)
+        b.pipes[first + 1] = late_pipe(s, kind, "fs_glass_tint", b.scene, .Back, rhi.Target { format: HDR, blend: .Multiply })
+        b.pipes[first + 2] = late_pipe(s, kind, "fs_glass_add", b.scene, .Back, plus)
     }
 }
-fn late_pipe(s: rhi.Shader, skinned: bool, entry: str, layouts: [rhi.Layout], cull: rhi.Cull, target: rhi.Target) -> rhi.Pipeline needs { rhi.Host } {
-    rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, vs_entry: if skinned { "vs_skin" } else { "vs" }, fs_entry: entry.clone(), layouts: [l for l in layouts], cull, depth_format: DEPTH, depth_write: false, samples: SAMPLES, targets: [target], buffers: batch_vertices(skinned) })
+fn late_pipe(s: rhi.Shader, kind: u64, entry: str, layouts: [rhi.Layout], cull: rhi.Cull, target: rhi.Target) -> rhi.Pipeline needs { rhi.Host } {
+    rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, vs_entry: ["vs", "vs_skin", "vs_bent"][kind].clone(), fs_entry: entry.clone(), layouts: [l for l in layouts], cull, depth_format: DEPTH, depth_write: false, samples: SAMPLES, targets: [target], buffers: batch_vertices(kind != RIGID) })
 }
 
 /// Uploads a model and returns its handle. Node transforms are baked in; skinned meshes stay in bind space.
@@ -247,7 +280,10 @@ pub fn Batch.add(mut b: Batch, m: geo.Model) -> u32 needs { rhi.Host } {
     }
     let parts: Vec<u32> = []
     if m.nodes.len() == 0 {
-        for i in 0..m.meshes.len() { parts.push(b.part(m.meshes[i], mats, shelves, base, math.Mat4.IDENTITY)) }
+        for i in 0..m.meshes.len() {
+            parts.push(b.part(m.meshes[i], mats, shelves, base, math.Mat4.IDENTITY))
+            b.parts[parts[i].to_u64()].mesh = i.to_u32()
+        }
     } else {
         let world: Vec<math.Mat4> = []
         for n in m.nodes {
@@ -256,10 +292,15 @@ pub fn Batch.add(mut b: Batch, m: geo.Model) -> u32 needs { rhi.Host } {
             world.push(w)
             if n.mesh >= 0 {
                 let g = m.meshes[n.mesh.to_u64()]
-                parts.push(b.part(g, mats, shelves, base, if g.joints.len() > 0 { math.Mat4.IDENTITY } else { w }))
+                let p = b.part(g, mats, shelves, base, if g.joints.len() > 0 { math.Mat4.IDENTITY } else { w })
+                parts.push(p)
+                b.parts[p.to_u64()].node = (world.len() - 1).to_u32()
+                b.parts[p.to_u64()].mesh = n.mesh.to_u32()
+                if g.joints.len() > 0 && m.skeletons.len() > 0 { b.parts[p.to_u64()].skeleton = b.skeletons.len().to_u32() + std.num.max(n.skin, 0).to_u32() }
             }
         }
     }
+    for k in m.skeletons { b.skeletons.push(k.clone()) }
     b.models.push(parts)
     b.ladder_of.push(NONE)
     (b.models.len() - 1).to_u32()
@@ -307,13 +348,14 @@ fn Batch.part(mut b: Batch, m: geo.Mesh, mats: [geo.Material], shelves: [u64], b
         v[o + 7] = if has { half2(m.color[i * 4 + 2], m.color[i * 4 + 3]) } else { half2(1.0, 1.0) }
     }
     let skin = rhi.Buffer {}
-    if m.joints.len() > 0 {
+    let kind = if m.morphs.len() > 0 { BENT } else if m.joints.len() > 0 { SKINNED } else { RIGID }
+    if kind != RIGID {
         let w: Vec<u32> = Vec.filled(n * 3, 0u32)
-        for i in 0..n {
+        if m.joints.len() > 0 { for i in 0..n {
             w[i * 3] = m.joints[i * 4] | (m.joints[i * 4 + 1] << 16)
             w[i * 3 + 1] = m.joints[i * 4 + 2] | (m.joints[i * 4 + 3] << 16)
             for k in 0..4u64 { w[i * 3 + 2] |= (m.weights[i * 4 + k].clamp(0.0, 1.0) * 255.0).round().to_u32() << (k * 8).to_u32() }
-        }
+        } }
         skin = rhi.buffer_u32(w, rhi.BUF_VERTEX)
     }
     let short = n < 65536
@@ -325,11 +367,34 @@ fn Batch.part(mut b: Batch, m: geo.Mesh, mats: [geo.Material], shelves: [u64], b
     let radius: f32 = 0.0
     for i in 0..n { radius = std.f32.max(radius, m.at(i).distance(centre)) }
     let look: u32 = if k.transmission > 0.0 { 3 } else if k.alpha is .Blend { 2 } else if k.alpha is .Mask { 1 } else { 0 }
-    b.prepare(look, skin.id != 0)
+    b.prepare(look, kind)
+    let morph = if kind == BENT { b.keep_morphs(m) } else { NONE }
     let scale = largest_scale(local)
     let glass = if n == 0 { 0 } else { glass_bits(box.max.sub(box.min).scale(scale)) }
-    b.parts.push(Part { vb: rhi.buffer_u32(v, rhi.BUF_VERTEX), skin, ib, count: m.idx.len().to_u32(), short, look, material: base + which.to_u32(), shelf: shelves[which], local, centre, radius, glass })
+    b.parts.push(Part { vb: rhi.buffer_u32(v, rhi.BUF_VERTEX), skin, ib, count: m.idx.len().to_u32(), short, look, material: base + which.to_u32(), shelf: shelves[which], local, centre, radius, glass, kind, morph })
     (b.parts.len() - 1).to_u32()
+}
+fn eleven(x: f32, most: f32) -> u32 { ((x.clamp(-2.0, 2.0) + 2.0) * 0.25 * most).round().to_u32() }
+fn Batch.keep_morphs(mut b: Batch, m: geo.Mesh) -> u32 {
+    let n = m.vertex_count()
+    let o = Morphs { first: (b.shifts.len() / 4).to_u32(), vertices: n.to_u32(), reach: [], rest: [q.weight for q in m.morphs] }
+    for q in m.morphs {
+        let w: Vec<u32> = Vec.filled(n * 4, 0u32)
+        let far: f32 = 0.0
+        for i in 0..n {
+            let d = math.Vec3.new(q.pos[i * 3], q.pos[i * 3 + 1], q.pos[i * 3 + 2])
+            far = std.f32.max(far, d.length())
+            w[i * 4] = d.x.to_bits()
+            w[i * 4 + 1] = d.y.to_bits()
+            w[i * 4 + 2] = d.z.to_bits()
+            let has = q.nrm.len() > 0
+            w[i * 4 + 3] = eleven(if has { q.nrm[i * 3] } else { 0.0 }, 2046.0) | (eleven(if has { q.nrm[i * 3 + 1] } else { 0.0 }, 2046.0) << 11) | (eleven(if has { q.nrm[i * 3 + 2] } else { 0.0 }, 1022.0) << 22)
+        }
+        o.reach.push(far)
+        for x in w { b.shifts.push(x) }
+    }
+    b.morphs.push(o)
+    (b.morphs.len() - 1).to_u32()
 }
 fn pack_short(idx: [u32]) -> Vec<u32> {
     let v: Vec<u32> = Vec.filled((idx.len() + 1) / 2, 0u32)
@@ -354,22 +419,94 @@ pub fn Batch.push_tinted(mut b: Batch, model: u32, m: math.Mat4, tint: math.Vec4
     if l != NONE { b.herds[l.to_u64()].push(b.ladders[l.to_u64()].ball(m)) }
     for k in 0..b.models[model.to_u64()].len() {
         let p = b.models[model.to_u64()][k]
-        b.put(p, m.mul(b.parts[p.to_u64()].local), t, 0, .None)
+        let (bend, swell) = b.bend(p, 0, [])
+        b.put(p, m.mul(b.parts[p.to_u64()].local), t, bend, .None, swell)
     }
+}
+/// Writes the morph weights of a part to the palette, if it has any in use: without `weights` the resting ones. Returns the
+/// palette word for the part and how far the weights may move a vertex.
+fn Batch.bend(mut b: Batch, part: u32, joints: u32, weights: [f32]) -> (u32, f32) {
+    let q = b.parts[part.to_u64()]
+    if q.kind == RIGID { return (0, 0.0) }
+    if q.kind == SKINNED { return (joints, 0.0) }
+    let g = b.morphs[q.morph.to_u64()]
+    let used: Vec<f32> = [g.first.to_f32(), g.vertices.to_f32(), 0.0, joints.to_f32()]
+    let far: f32 = 0.0
+    for i in 0..g.reach.len() {
+        let w = if weights.len() > 0 { if i < weights.len() { weights[i] } else { 0.0 } } else { g.rest[i] }
+        if w.abs() < 0.0005 { continue }
+        used.push(i.to_f32())
+        used.push(w)
+        used[2] += 1.0
+        far += g.reach[i] * w.abs()
+    }
+    if joints == 0 && used[2] == 0.0 { return (0, 0.0) }
+    while used.len() % 12 != 0 { used.push(0.0) }
+    let base = (b.palette.len() / 12).to_u32() + 1
+    for x in used { b.palette.push(x) }
+    (base, far)
+}
+fn Batch.push_joint(mut b: Batch, j: math.Mat4) { for r in rows(j) { for f in [r.x, r.y, r.z, r.w] { b.palette.push(f) } } }
+/// Shows a model as an animation left it. `nodes` are the matrices of all its nodes in model space, as `model.pose` returns
+/// them; meshes ride on their nodes and skins follow their joints. `weights` holds morph weights for each mesh of the model;
+/// leave it, or a mesh in it, empty for the resting ones.
+pub fn Batch.push_posed(mut b: Batch, model: u32, m: math.Mat4, nodes: [math.Mat4], weights: [Vec<f32>]) { b.push_posed_tinted(model, m, nodes, weights, math.Vec4.splat(1.0)) }
+pub fn Batch.push_posed_tinted(mut b: Batch, model: u32, m: math.Mat4, nodes: [math.Mat4], weights: [Vec<f32>], tint: math.Vec4) {
+    let t = (half2(tint.x, tint.y), half2(tint.z, tint.w))
+    let l = b.ladder_of[model.to_u64()]
+    // Skeletons in this call: which, its palette base, and the ball its joints span around the rest of the model.
+    let done: Vec<(u32, u32, Vec<math.Mat4>)> = []
+    let whole: Option<Ball> = .None
+    for k in 0..b.models[model.to_u64()].len() {
+        let p = b.models[model.to_u64()][k]
+        let (kind, node, mesh, skeleton) = (b.parts[p.to_u64()].kind, b.parts[p.to_u64()].node, b.parts[p.to_u64()].mesh.to_u64(), b.parts[p.to_u64()].skeleton)
+        let (at, joints): (math.Mat4, u32) = (m.mul(if node == NONE || node.to_u64() >= nodes.len() { b.parts[p.to_u64()].local } else { nodes[node.to_u64()] }), 0)
+        let ball: Option<Ball> = .None
+        if kind != RIGID && skeleton != NONE && nodes.len() > 0 {
+            at = m
+            let i: u64 = 0
+            while i < done.len() && done[i].0 != skeleton { i += 1 }
+            if i == done.len() {
+                let s = b.skeletons[skeleton.to_u64()]
+                let js: Vec<math.Mat4> = [nodes[s.joints[j].to_u64()].mul(s.inverse_bind[j]) for j in 0..s.joints.len()]
+                done.push((skeleton, (b.palette.len() / 12).to_u32() + 1, js.clone()))
+                for j in js { b.push_joint(j) }
+            }
+            joints = done[i].1
+            ball = .Some(carried(b.parts[p.to_u64()].centre, b.parts[p.to_u64()].radius, m, done[i].2))
+        }
+        let (bend, swell) = if mesh < weights.len() { b.bend(p, joints, weights[mesh]) } else { b.bend(p, joints, []) }
+        b.put(p, at, t, bend, ball, swell)
+        if l != NONE {
+            let q = b.balls[b.count - 1]
+            whole = .Some(if whole is .Some(w) { joined(w, q) } else { q })
+        }
+    }
+    if l != NONE && whole is .Some(w) { b.herds[l.to_u64()].push(w) }
+}
+/// The smallest ball around two.
+fn joined(a: Ball, b: Ball) -> Ball {
+    let d = a.at.distance(b.at)
+    if d + b.radius <= a.radius { return a }
+    if d + a.radius <= b.radius { return b }
+    let r = (d + a.radius + b.radius) * 0.5
+    Ball { at: a.at.lerp(b.at, (r - a.radius) / d), radius: r }
 }
 /// Pushes one instance per matrix.
 pub fn Batch.push_many(mut b: Batch, model: u32, at: [math.Mat4]) { for m in at { b.push(model, m) } }
 /// `joints` are skinning matrices: joint world (in model space) times inverse bind.
 pub fn Batch.push_skinned(mut b: Batch, model: u32, m: math.Mat4, joints: [math.Mat4]) {
     let base = (b.palette.len() / 12).to_u32() + 1
-    for j in joints { for r in rows(j) { for f in [r.x, r.y, r.z, r.w] { b.palette.push(f) } } }
+    for j in joints { b.push_joint(j) }
     let white = half2(1.0, 1.0)
     let l = b.ladder_of[model.to_u64()]
     if l != NONE { b.herds[l.to_u64()].push(carried(b.ladders[l.to_u64()].centre, b.ladders[l.to_u64()].radius, m, joints)) }
     for k in 0..b.models[model.to_u64()].len() {
         let p = b.models[model.to_u64()][k]
+        let (bend, swell) = b.bend(p, base, [])
         let q = b.parts[p.to_u64()]
-        b.put(p, m, (white, white), base, .Some(carried(q.centre, q.radius, m, joints)))
+        let (at, ball): (math.Mat4, Option<Ball>) = if q.kind == RIGID { (m.mul(q.local), .None) } else { (m, .Some(carried(q.centre, q.radius, m, joints))) }
+        b.put(p, at, (white, white), bend, ball, swell)
     }
 }
 /// A ball around a skinned mesh: every vertex lies between the places its joints would carry the whole mesh to.
@@ -385,7 +522,7 @@ fn rows(m: math.Mat4) -> [math.Vec4; 3] {
     let t = m.transpose()
     [t.x_axis, t.y_axis, t.z_axis]
 }
-fn Batch.put(mut b: Batch, part: u32, m: math.Mat4, tint: (u32, u32), palette: u32, ball: Option<Ball>) {
+fn Batch.put(mut b: Batch, part: u32, m: math.Mat4, tint: (u32, u32), palette: u32, ball: Option<Ball>, swell: f32) {
     let i = b.count
     if i == b.part_of.len() {
         // Doubled by hand: indexing into filled vectors is much faster than pushing.
@@ -398,6 +535,7 @@ fn Batch.put(mut b: Batch, part: u32, m: math.Mat4, tint: (u32, u32), palette: u
     b.part_of[i] = part
     let q = b.parts[part.to_u64()]
     b.balls[i] = ball ?? Ball { at: m.transform_point3(q.centre), radius: q.radius * largest_scale(m) }
+    if swell > 0.0 { b.balls[i].radius += swell * largest_scale(m) }
     pack_item(mut b.words, i * 16, m, palette, q.surface(largest_scale(m)), tint)
 }
 fn widened<T: Copy>(v: [T], n: u64, move x: T) -> Vec<T> {
@@ -603,10 +741,16 @@ fn Batch.sync(mut b: Batch) needs { rhi.Host } {
         rhi.write_f32(b.mat_buf, 0, b.materials)
         b.mat_sent = b.materials.len()
     }
+    if b.shift_buf.id == 0 || b.shifts.len() != b.shift_sent {
+        if b.shift_buf.id != 0 { rhi.destroy_buffer(b.shift_buf) }
+        b.shift_buf = if b.shifts.len() == 0 { rhi.buffer(16, rhi.BUF_STORAGE) } else { rhi.buffer_u32(b.shifts, rhi.BUF_STORAGE) }
+        b.shift_sent = b.shifts.len()
+        stale = true
+    }
     for i in 0..b.lots.len() {
         if !b.lots[i].live || b.lots[i].buf.id == 0 || (!stale && b.lots[i].group.id != 0) { continue }
         if b.lots[i].group.id != 0 { rhi.destroy_group(b.lots[i].group) }
-        b.lots[i].group = rhi.group(b.layout, [rhi.Bind.buffer(0, b.lots[i].buf), rhi.Bind.buffer(1, b.pal_buf), rhi.Bind.buffer(2, b.mat_buf)])
+        b.lots[i].group = rhi.group(b.layout, [rhi.Bind.buffer(0, b.lots[i].buf), rhi.Bind.buffer(1, b.pal_buf), rhi.Bind.buffer(2, b.mat_buf), rhi.Bind.buffer(3, b.shift_buf)])
     }
 }
 
@@ -620,7 +764,7 @@ fn Batch.bind(b: Batch, mut c: rhi.Cmd, p: Part) {
 }
 /// What the pass being recorded has bound.
 struct Pen { pipe: u32 = 0, lot: u32 = NONE, part: u32 = NONE }
-/// `pipe` is for rigid parts; the one for skinned parts is PIPES further on.
+/// `pipe` is for rigid parts; those of the other kinds are PIPES further on each.
 fn Batch.ink(b: Batch, mut c: rhi.Cmd, mut pen: Pen, lot: u64, part: u32, pipe: rhi.Pipeline) {
     if pipe.id != pen.pipe {
         c.pipeline(pipe)
@@ -635,7 +779,7 @@ fn Batch.ink(b: Batch, mut c: rhi.Cmd, mut pen: Pen, lot: u64, part: u32, pipe: 
         pen.part = part
     }
 }
-fn Batch.pipe_for(b: Batch, p: Part, pipe: u64) -> rhi.Pipeline { b.pipes[if p.skin.id == 0 { pipe } else { pipe + PIPES }] }
+fn Batch.pipe_for(b: Batch, p: Part, pipe: u64) -> rhi.Pipeline { b.pipes[pipe + p.kind * PIPES] }
 /// The step of every instance of every herd in this view, by lot and herd.
 fn Batch.choose(b: Batch, view: Option<View>) -> Vec<Vec<Vec<u8>>> {
     [[l.levels(h, b.ladders[h.ladder.to_u64()], view, b.detail) for h in l.herds] for l in b.lots]

@@ -20,12 +20,13 @@ f.finish(mut c); let _ = c.submit()
 - **Shadows**: loop over `f.shadows()`, which adds lamp shadows and redraws far cascades every 2nd and 4th frame. The older `0..gfx.CASCADES` still works, without lamp shadows.
 - **Lights**: up to 4096 point and spot lights in 32 x 18 x 24 cells; the 2 points and 12 spots that matter most cast shadows (`Light.shadow` opts out).
 - **Materials** (`geo.Material`): colour, normal, ORM and emissive maps, cut-outs, blending, clearcoat with flakes over metal, sheen, translucency, glass. Glass and blended parts are sorted. `env.wetness` wets everything.
+- **Animation**: `b.push_posed(id, m, nodes, weights)` takes the node matrices of `model.pose` and morph weights per mesh, and moves rigid parts, any number of skeletons and morph targets (`geo.Mesh.morphs`) at once; glass too. `push_skinned` takes skinning matrices for one skeleton. Only morphs with a weight cost anything.
 - **Levels of detail**: `b.add_levels([Level { model: fine }, Level { model: coarse, error: 0.02 }], Far {})` gives a handle like any other. Every instance in every pass, sun and lamp shadows included, takes the coarsest level whose `error` in metres stays under `b.detail` pixels. `Far` adds pictures from 64 directions for the far end (11 MB per model at 128 pixels a picture, `Far.NONE` for none); they are lit, fogged, tinted and shadowed like the model. Take `error` from `vgeo.lods`. Without one it is guessed from the triangle count, which suits levels made on purpose (`foliage.Plant.model(0..2)`). Things built from many separate slabs, such as `town` houses, do not survive edge merging: give one level and let the pictures follow. `games/detail_demo` shows both.
 - **Sky**: `f.set_sky(gfx.Sky { wgsl: "fn sky(d: vec3f) -> vec3f {...}", layout, group, every })` replaces it. It is captured for reflections and ambient light when it changes; `f.refresh_sky()` forces that. `f.set_gi(view)` binds a volume at `bones_gi`.
 - **Picture**: `f.post` has exposure, local exposure, bloom, grade, vignette, grain, AO, `aperture`/`focus`, `motion_blur`, FXAA, sharpen, `scale`, and `target_ms` for dynamic resolution. The defaults are meant to look good.
 - **Your own effect**: `f.add_effect("fn effect(uv: vec2f, color: vec3f) -> vec3f {...}", hdr)`, then `f.set_effect(id, on, params)`.
 - **Culling for your own draws**: `gfx.view_of(c)` in any pass gives a `View`; ask `view.sees(centre, radius)`.
-- Timer slots 1..3 and 24..32 are taken; 4..23 are free.
+- **Timers**: slots 1..3 and 24..59 are taken (`gfx.TIMER_...`: all sun cascades, every lamp view), 4..23 and 60..64 are free. `BONES_TIMES=1` makes a native game print the least and middle time of every pass when it ends, and of "any pass", which is what the frame costs, since passes overlap.
 
 ## Numbers
 
@@ -47,7 +48,7 @@ Extra load: 300,000 placed instances cost 0.3 + 1.7 ms in the shadow passes. 100
 ## Limits
 
 - A cell holds 128 lights. With more, a fair share is kept and brightened, which shows as faint tiles when hundreds overlap.
-- Glass bends only the opaque picture on screen; it does not show other glass bent. Skinned glass is not supported.
+- Glass bends only the opaque picture on screen; it does not show other glass bent. 
 - AO comes from the last frame. Motion blur follows the camera only, not moving objects.
 - Out-of-focus highlights are grainy (48 samples).
 - Sky light reaches interiors unless a GI volume blocks it.
