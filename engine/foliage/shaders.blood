@@ -48,16 +48,6 @@ fn f_day(s: BonesSurface, w: vec3f, sunny: f32) -> vec3f {
 fn f_lit(s0: BonesSurface, w: vec3f, pixel: vec2f) -> vec3f { bones_pixel = pixel; var s = s0; if (bones.look.x > 0.0) { s = bones_wet(s, w, bones.look.x); } return f_day(s, w, -1.0) + bones_lamps(s, normalize(bones.eye.xyz - w), w); }
 fn f_light(s: BonesSurface, w: vec3f, pixel: vec2f, fine: f32) -> vec3f { let d = bones.eye.xyz - w; if (dot(d, d) < fine * fine) { return bones_light(s, w, pixel); } return f_lit(s, w, pixel); }
 """
-/// Whether something stands wholly behind what the last frame showed (Greene et al. 1993, with last frame's depth).
-const HIDDEN: str = """
-@group(1) @binding(9) var deep: texture_2d<f32>;
-fn hidden(c: vec3f, wide: f32, tall: f32) -> bool {
-  if (bones.look.z <= 0.0) { return false; } let p = bones.prev_vp * vec4f(c, 1); let near = p.w - wide * 1.1 - 0.5; if (near < 15.0) { return false; } let dim = vec2f(textureDimensions(bones_ao_map));
-  let mid = (p.xy / p.w * vec2f(0.5, -0.5) + 0.5) * dim; let h = vec2f(wide * bones.proj[0][0], (tall + wide * abs(normalize(c - bones.eye.xyz).y)) * bones.proj[1][1]) / near * dim * 0.5 + 4.0; let a = mid - h; let b = mid + h; if (any(a < vec2f(0)) || any(b >= dim)) { return false; }
-  let lo = vec2i(a) / 8; let hi = vec2i(b) / 8; let n = hi - lo + 1; if (n.x * n.y > 80 || any(hi >= vec2i(textureDimensions(deep)))) { return false; }
-  for (var y = lo.y; y <= hi.y; y++) { for (var x = lo.x; x <= hi.x; x++) { if (textureLoad(deep, vec2i(x, y), 0).x >= near) { return false; } } } return true;
-}
-"""
 /// Plants on the GPU, and the octahedral frames impostors are baked and shown with (Engelhardt and Dachsbacher 2008).
 const PLANT: str = """
 struct FPlant { p: vec3f, k: u32 };  // k: kind 5 | yaw 8 | scale 8 | cover 5 | tint 6
@@ -93,8 +83,6 @@ fn f_sharp(a: f32, cut: f32) -> f32 { return saturate((a - cut) / max(fwidth(a),
 fn f_mip_alpha(uv: vec2f, size: f32) -> f32 { let d = max(dot(dpdx(uv), dpdx(uv)), dot(dpdy(uv), dpdy(uv))) * size * size; return 1.0 + max(0.5 * log2(max(d, 1e-8)), 0.0) * 0.22; }
 struct FFar { @builtin(position) @invariant p: vec4f, @location(0) w: vec3f, @location(1) a: vec4f, @location(2) b: vec4f, @location(3) @interpolate(flat) f: vec3u, @location(4) @interpolate(flat) e: u32, @location(5) @interpolate(flat) k: u32, @location(6) h: f32 };
 fn f_uv(p: vec3f, f: vec2f, size: vec4f) -> vec2f { let d = f_frame_dir(f); let r = f_right(d); let h = f_half(d, size); return vec2f(dot(p, r) / h.x, -dot(p, cross(d, r)) / h.y) * 0.5 + 0.5; }
-// Cards at least 96 pixels tall come in four strips, one above the other; for the rest the last three shrink to nothing.
-fn f_strips(tall: f32, sun: bool) -> f32 { return select(1.0, 4.0, tall >= 96.0 && !sun); }
 // A card at right angles to `toward`, textured from the three baked views around that direction.
 fn f_far(v: u32, e: u32, toward_eye: vec3f, sun: bool, time: f32, wind: vec4f, px: f32) -> FFar {
   let s = f_plants[e & 0xffffffu]; let k = f_kinds[s.k & 31u]; let y = f_yaw(s.k); var scale = f_scale(s.k); var o: FFar;
@@ -102,7 +90,7 @@ fn f_far(v: u32, e: u32, toward_eye: vec3f, sun: bool, time: f32, wind: vec4f, p
   // Beyond a few pixels, fewer and larger plants stand for all (stochastic simplification, Cook et al. 2007).
   let keep = saturate(px * k.size.y * 2.0 * scale / dist / 5.0); let rank = fw_hash(vec2f(f32(e & 0xffffffu), 3.0)); scale *= saturate((keep - rank) * 8.0 + 0.5 * step(1.0, keep) + 0.5) / sqrt(max(keep, 0.05)) * saturate((1.0 - dist / k.lod.w) * 6.0);
   let c = s.p + vec3f(0, k.size.z * scale, 0); let d = select(normalize(toward_eye - c), wind.xyz, sun); let dl = f_back(d, y);
-  let r = f_right(d); let u = cross(d, r); let h = f_half(d, k.size); let row = f32(v >> 2u); let q = vec2f(f32(v & 1u), min((row + f32((v >> 1u) & 1u)) / f_strips(px * k.size.y * 2.0 * scale / dist, sun), 1.0)) * 2.0 - 1.0; let rel = r * q.x * h.x + u * q.y * h.y; let l = f_back(rel, y);
+  let r = f_right(d); let u = cross(d, r); let h = f_half(d, k.size); let q = vec2f(f32(v & 1u), f32(v >> 1u)) * 2.0 - 1.0; let rel = r * q.x * h.x + u * q.y * h.y; let l = f_back(rel, y);
   let g = f_frame_at(dl); let b = min(floor(g), vec2f(F_GRID - 2.0)); let f = g - b; let mid = select(vec2f(0, 1), vec2f(1, 0), f.x > f.y); // A view that hardly counts is left out, so most pixels read one or two of the three.
   var w = max(vec3f(1.0 - max(f.x, f.y), abs(f.x - f.y), min(f.x, f.y)) - 0.25, vec3f(0)); w /= w.x + w.y + w.z;
   o.a = vec4f(f_uv(l, b, k.size), f_uv(l, b + mid, k.size)); o.b = vec4f(f_uv(l, b + 1.0, k.size), w.x, w.y); o.f = vec3u(u32(b.x + b.y * F_GRID), u32(b.x + mid.x + (b.y + mid.y) * F_GRID), u32(b.x + 1.0 + (b.y + 1.0) * F_GRID));
@@ -162,10 +150,7 @@ struct P { @builtin(position) p: vec4f, @location(0) w: vec3f, @location(2) uv: 
   var o = f_far(v, slot, bones.eye.xyz, false, 0.0, vec4f(0), bones.screen.y * 0.5 * bones.proj[1][1]); let s = f_plants[slot & 0xffffffu]; let k = f_kinds[s.k & 31u]; let c = f_scale(s.k);
   // Farther off the sway is under a pixel.
   if (distance(s.p, bones.eye.xyz) < 250.0) { let a = fw_wind(s.p.xz, bones.eye.w, bones.wind.xz, bones.wind.y); o.w += fw_sway(max(o.w - s.p, vec3f(0)), s.p.xz, k.more.x * c, k.more.y * c, k.size.w, vec3f(0.3 * o.h, 0.5, 0), bones.eye.w, a); }
-  o.p = bones.vp * vec4f(o.w, 1);
-  // In a wood most of the card is behind the trees in front: each strip goes when it cannot be seen.
-  let mid = s.p + vec3f(0, k.size.z * c, 0); let to = bones.eye.xyz - mid; if (f_strips(bones.screen.y * bones.proj[1][1] * k.size.y * c / length(to), false) < 4.0) { return o; }
-  let d = normalize(to); let h = f_half(d, k.size).y * c; if (hidden(mid + cross(d, f_right(d)) * h * (f32(v >> 2u) * 0.5 - 0.75), k.size.x * c, h * 0.25)) { o.p = vec4f(0, 0, 2, 1); } return o;
+  o.p = bones.vp * vec4f(o.w, 1); return o;
 }
 @fragment fn far_pre(i: FFar) -> @builtin(sample_mask) u32 { let level = f_far_level(i.a.xy); let c = f_far_color_at(i, level); return f_keep(i.e, i.p.xy) & f_cover(f_sharp(c.a * (1.0 + max(level, 0.0) * 0.22), 0.40), i.p.xy); }
 @fragment fn far_fs(i: FFar) -> @location(0) vec4f {
@@ -238,13 +223,21 @@ struct Bucket { base: u32, cap: u32 };
 @group(1) @binding(6) var<storage, read> buckets: array<Bucket>;
 @group(1) @binding(7) var<storage, read_write> args: array<atomic<u32>>;
 @group(1) @binding(8) var<storage, read_write> slots: array<u32>;
+@group(1) @binding(9) var deep: texture_2d<f32>;
 @group(1) @binding(10) var deep_out: texture_storage_2d<r32float, write>;
-// The eye has moved since the last frame, so whatever stands too near to hide the same things from both places hides nothing.
+// Plants wholly behind what the last frame showed are not drawn (Greene et al. 1993, with last frame's depth).
+// The eye has moved since, so whatever stands too near to hide the same things from both places hides nothing.
 fn too_near() -> f32 { let e = bones.prev_vp * vec4f(bones.eye.xyz, 1); return length(vec3f(e.x / bones.proj[0][0], e.y / bones.proj[1][1], e.w)) * bones.proj[1][1] * f32(textureDimensions(bones_ao_map).y) * 0.125; }
 // The farthest depth in blocks of 8 x 8 pixels of the half-size map that `bones_ao` reads.
 @compute @workgroup_size(8, 8) fn deep_cs(@builtin(global_invocation_id) g: vec3u) {
   let dim = vec2i(textureDimensions(bones_ao_map)); let o = vec2i(g.xy) * 8; if (any(o >= dim)) { return; } let least = max(too_near(), 1e-3); var far = 0.0;
   for (var i = 0; i < 64; i++) { let z = textureLoad(bones_ao_map, min(o + vec2i(i & 7, i >> 3u), dim - 1), 0).y; far = max(far, select(z, 1e9, z < least)); } textureStore(deep_out, vec2i(g.xy), vec4f(far, 0, 0, 1));
+}
+fn hidden(c: vec3f, wide: f32, tall: f32) -> bool {
+  if (bones.look.z <= 0.0) { return false; } let p = bones.prev_vp * vec4f(c, 1); let near = p.w - wide * 1.1 - 0.5; if (near < 15.0) { return false; } let dim = vec2f(textureDimensions(bones_ao_map));
+  let mid = (p.xy / p.w * vec2f(0.5, -0.5) + 0.5) * dim; let h = vec2f(wide * bones.proj[0][0], (tall + wide * abs(normalize(c - bones.eye.xyz).y)) * bones.proj[1][1]) / near * dim * 0.5 + 4.0; let a = mid - h; let b = mid + h; if (any(a < vec2f(0)) || any(b >= dim)) { return false; }
+  let lo = vec2i(a) / 8; let hi = vec2i(b) / 8; let n = hi - lo + 1; if (n.x * n.y > 80 || any(hi >= vec2i(textureDimensions(deep)))) { return false; }
+  for (var y = lo.y; y <= hi.y; y++) { for (var x = lo.x; x <= hi.x; x++) { if (textureLoad(deep, vec2i(x, y), 0).x >= near) { return false; } } } return true;
 }
 fn seen(c: vec3f, r: f32) -> bool { for (var i = 0; i < 5; i++) { if (dot(P.planes[i], vec4f(c, 1)) < -r) { return false; } } return true; }
 fn shades(c: vec3f, r: f32, i: u32) -> bool { let m = bones.cascade_vp[i]; let p = (m * vec4f(c, 1)).xyz; let e = r * vec2f(length(vec3f(m[0].x, m[1].x, m[2].x)), length(vec3f(m[0].y, m[1].y, m[2].y))); return all(abs(p.xy) < 1.0 + e) && p.z < 1.0 + e.x; }
