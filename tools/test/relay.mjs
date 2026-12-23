@@ -3,6 +3,7 @@
 import { spawn, execFileSync } from 'node:child_process'
 import { connect } from 'node:net'
 import { randomBytes, createHash } from 'node:crypto'
+import { createSocket } from 'node:dgram'
 
 const exe = process.argv[2] || 'build/relay', sleep = ms => new Promise(r => setTimeout(r, ms)), socks = new Set(), kids = new Set(); let bad = 0
 /// Waits until `done()` holds; false when it does not within `ms`. Generous, for machines that do other work too: who passes never waits that long.
@@ -18,8 +19,8 @@ async function start(limit, set) {
 const dial = (port, from) => new Promise(ok => { const s = connect({ port, host: '127.0.0.1', localAddress: from }); s.setMaxListeners(0); s.got = 0; s.open = true; socks.add(s); s.on('error', () => {}); s.on('close', () => { s.open = false }); s.once('connect', () => ok(s)); s.once('error', () => ok(s)) })
 const frame = (d, op = 2) => { const m = randomBytes(4), b = Buffer.from(d); for (let i = 0; i < b.length; i++) b[i] ^= m[i & 3]; return Buffer.concat([d.length < 126 ? Buffer.from([0x80 | op, 0x80 | d.length]) : Buffer.from([0x80 | op, 0xfe, d.length >> 8, d.length & 255]), m, b]) }
 const GREET = 'GET / HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n', hello = (room, watch) => { const b = Buffer.alloc(12); b.write('BNR1'); b.writeUInt32LE(room, 4); if (watch) { b.write('BNW1'); createHash('sha256').update(b.subarray(4)).digest().copy(b, 4, 0, 8) } return b }
-/// Joins a room and waits until it is in, which gives it an `id`, or hung up on. Who is in gets a greeting of 129 bytes and a message of ten with the id; a refusal has a longer one. Counts what comes.
-async function join(port, room, { watch, from, header = '', ms } = {}) { const s = await dial(port, from); s.on('data', d => { s.got += d.length; s.last = d; if (s.got < 1000) s.text = (s.text || '') + d.toString('latin1') }); s.write(GREET.replace('Host', header + 'Host')); s.write(frame(hello(room, watch))); const in_ = () => s.got >= 139 && s.text.startsWith('\x82\x08', 129); await until(() => !s.open || in_(), ms); if (in_()) s.id = Buffer.from(s.text.slice(135, 139), 'latin1').readUInt32LE(); return s }
+/// Joins a room and waits until it is in, which gives it an `id`, or hung up on. Who is in gets a greeting of 129 bytes and a message with the id, of ten bytes, or of twelve for players of a relay that also says at which port they may ask for their own address; a refusal has a longer one. Counts what comes.
+async function join(port, room, { watch, from, header = '', ms } = {}) { const s = await dial(port, from); s.on('data', d => { s.got += d.length; s.last = d; if (s.got < 1000) s.text = (s.text || '') + d.toString('latin1') }); s.write(GREET.replace('Host', header + 'Host')); s.write(frame(hello(room, watch))); const in_ = () => s.got >= 139 && /^\x82[\x08\x0a]/.test(s.text.slice(129)) && s.got >= 131 + s.text.charCodeAt(130); await until(() => !s.open || in_(), ms); if (in_()) s.id = Buffer.from(s.text.slice(135, 139), 'latin1').readUInt32LE(); return s }
 /// How long a packet takes between two members, in ms; Infinity when it does not come within 5 s.
 async function trip(a, b) { const was = b.got, t = performance.now(); a.write(frame(Buffer.concat([Buffer.alloc(4), Buffer.alloc(100)]))); while (b.got === was) { if (performance.now() - t > 5000) return Infinity; await sleep(1) } return performance.now() - t }
 /// Whether two members talk without delay. One slow packet may be this machine's fault, ten in a row are the relay's.
@@ -68,6 +69,13 @@ async function show() {
   const loud = all[1], had = b.got; for (let i = 0; i < 2000 && loud.open; i++) { loud.write(frame(Buffer.from([0, 0, 0, 0, 1]))); if (i % 100 === 0) await sleep(5) } await until(() => !loud.open); check(!loud.open && (b.got - had) / 7 < 100, `a viewer who talks too much is dropped (${(b.got - had) / 7} messages passed)`)
   const spy = await dial(p.port), h = hello(1, true); h.write('BNR1'); spy.on('data', d => { spy.got += d.length }); spy.write(GREET); spy.write(frame(h)); await until(() => !spy.open || spy.got >= 139); await sleep(100); const before = spy.got; await trip(a, b); check(spy.got === before, 'what viewers know does not let them in as players'); p.kill()
 }
+/// Asked over UDP how it sees who asks (STUN, RFC 8489), the relay says so. It answers no junk.
+async function mirror() {
+  const p = await relay(0), s = createSocket('udp4'), q = Buffer.alloc(20); q.writeUInt16BE(1, 0); q.writeUInt32BE(0x2112A442, 4); randomBytes(12).copy(q, 8); const got = []; s.on('message', m => got.push(m))
+  for (const junk of [Buffer.alloc(1), randomBytes(20), randomBytes(1200), q.subarray(0, 19)]) s.send(junk, p.port, '127.0.0.1'); s.send(q, p.port, '127.0.0.1'); await until(() => got.length); await sleep(50)
+  const a = got[0], at = a?.indexOf(Buffer.from([0, 0x20, 0, 8])); check(got.length === 1 && a.subarray(8, 20).equals(q.subarray(8)) && (a.readUInt16BE(at + 6) ^ 0x2112) === s.address().port && (a.readUInt32BE(at + 8) ^ 0x2112A442) === 0x7f000001, 'who asks learns the own address, junk gets nothing')
+  const x = await join(p.port, 9), y = await join(p.port, 9); check(await talk(x, y), 'the room goes on beside it'); s.close(); p.kill()
+}
 for (const s of ['exit', 'SIGINT', 'SIGTERM']) process.on(s, () => { for (const p of kids) p.kill('SIGKILL'); if (s !== 'exit') process.exit(1) })
-const r = await Promise.allSettled([rough(), crowded(), starved(), rooms(), addresses(), show()]); for (const x of r) if (x.status === 'rejected') { bad++; console.log('FAIL', x.reason.message) }
+const r = await Promise.allSettled([rough(), crowded(), starved(), rooms(), addresses(), show(), mirror()]); for (const x of r) if (x.status === 'rejected') { bad++; console.log('FAIL', x.reason.message) }
 process.exit(bad ? 1 : 0)
