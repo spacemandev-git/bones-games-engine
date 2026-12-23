@@ -261,7 +261,7 @@ Each package README ends with its own limits.
 | Senses | `mixer` `ui` `sprite` `seq` |
 | Making | `model` `asset` `gltf` `agent` `hotload` |
 
-How they fit together: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Commands for people: `tools/blood check`, `tools/blood test engine/NAME`, `tools/blood lint`.
+How they fit together: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Commands for people: `tools/blood check`, `tools/test.sh NAME` (tests of one package; all without a name), `tools/blood lint`.
 Use `tools/blood` instead of `blood`: it limits how many compilers run at once.
 
 ## Contributing

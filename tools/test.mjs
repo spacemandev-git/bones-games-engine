@@ -39,7 +39,8 @@ const played = ['tools/agent', 'engine/agent', 'engine/app', 'engine/rhi', 'game
 const suites = {
   check: { run: ['tools/blood', 'check'], of: ['*'], guess: 6 },
   lint: { run: ['tools/blood', 'lint'], of: ['*'], guess: 8, judge: lint },
-  host: { run: ['tools/test-host.sh'], of: ['engine/rhi', 'tools/test-host.sh'], guess: 13, card: true },
+  host: { run: ['tools/test-host.sh'], of: ['engine/rhi', 'tools/test-host.sh'], guess: 13, card: true,
+    bare: ['sh', '-c', 'tools/test-host.sh files && for c in link_lines odd_numbers no_gpu no_adapter; do build/host_test $c || exit 1; done'] },
   net: { run: ['tools/test/net.sh'], of: ['engine/rhi', 'tools/test/net'], guess: 1 },
   relay: { run: ['sh', '-c', 'tools/blood build relay.main -o build/relay && exec node tools/test/relay.mjs'], of: ['relay', 'tools/test/relay.mjs'], guess: 11 },
   workgroup: { run: ['node', 'tools/test/workgroup.mjs'], of: ['*'], guess: 1 },
@@ -68,7 +69,7 @@ if (flags.changed) {
   const near = closure([...pkgs.values()].filter(p => moved.some(f => f.startsWith(p.dir + '/') && !f.endsWith('.md'))).map(p => p.name), users)
   if (!all) { some = some.filter(p => near.has(p.name)); others = others.filter(s => suites[s].of.some(o => o === '*' ? near.size || moved.some(f => f.startsWith('tools/')) : near.has(o) || moved.some(f => f.startsWith(o)))) }
 }
-if (flags['no-gpu']) { others = others.filter(s => !suites[s].card) }
+if (flags['no-gpu']) { others = others.filter(s => !suites[s].card || suites[s].bare); for (const s of others) if (suites[s].bare) Object.assign(suites[s], { run: suites[s].bare, card: false }) }
 if (!some.length && !others.length) { console.log('nothing to test'); process.exit(0) }
 
 // How many compilers: each keeps about four cores busy and takes up to 2 GB.
@@ -85,8 +86,8 @@ function deal(list, n, label) {
   return lanes.map((l, i) => { const tests = l.list.flatMap(p => p.tests); return { name: `${label}${i + 1}`, tests, guess: 6 + l.ms / 1000, says: l.list.map(p => p.name).join(' '),
     run: ['tools/blood', 'test', '--release', '--exact', '--timeout', '120', '--slowest', '9999', ...tests.flatMap(t => ['-k', t])], card: l.list.some(p => p.gpu), judge: judged } })
 }
-const drawn = some.filter(p => p.gpu), plain = some.filter(p => !p.gpu), two = Math.min(2, width)
-const jobs = [...deal(drawn, two, 'gpu'), ...deal(plain, Math.max(1, width - (drawn.length ? two : 0)), 'cpu'), ...others.map(name => ({ name, says: '', ...suites[name] }))].sort((a, b) => b.guess - a.guess)
+const drawn = some.filter(p => p.gpu), plain = some.filter(p => !p.gpu), lanes = width < 4 ? 1 : 2
+const jobs = [...(width === 1 ? deal(some, 1, 'cpu') : [...deal(drawn, lanes, 'gpu'), ...deal(plain, drawn.length ? width - lanes : width, 'cpu')]), ...others.map(name => ({ name, says: '', ...suites[name] }))].sort((a, b) => b.guess - a.guess)
 // The compiler's own list, against tests that were overlooked above.
 if (some.length) jobs.push({ name: 'list', says: '', run: ['tools/blood', 'test', '--list'], guess: 5, judge: () => '' })
 if (flags.list) { for (const j of jobs) console.log(`${j.name}${j.tests ? `: ${j.tests.length} tests of ${j.says}` : ''}`); process.exit(0) }
@@ -114,7 +115,7 @@ function lint(j) { const s = read(j).split('\n').filter(l => /: (error|warning|a
 
 const running = new Set(), end = sig => { for (const j of running) try { process.kill(-j.pid, sig) } catch { } }
 for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, () => { end('SIGKILL'); process.exit(130) })
-let failed = 0, slots = width + 3
+let failed = 0, slots = width + 2
 const run = j => new Promise(done => {
   j.log = join(OUT, `${j.name}.log`); const fd = openSync(j.log, 'w'), at = Date.now()
   const p = spawn(j.run[0], j.run.slice(1), { env: { ...process.env, BLOOD_DB: join(ROOT, '.blood/test', j.name), BLOOD_NO_VERDICT_CACHE: '1' }, stdio: ['ignore', fd, fd], detached: true }); closeSync(fd); j.pid = p.pid; running.add(j)
