@@ -68,7 +68,7 @@ const suites = {
   kinds: { run: node('kinds'), of: [...played, 'engine/kit', 'games/start_'], guess: 170, extra: true },
   library: { run: node('library'), of: [...played, 'library/', 'games/studio'], guess: 40, card: true },
   make: { run: node('make'), of: [...played, 'games/studio'], guess: 40, card: true },
-  font: { run: node('font'), of: ['letters', 'font_tool', 'tools/web-fonts.mjs', 'tools/agent/font.mjs', 'tools/agent/cli.mjs'], guess: 5 },
+  font: { run: node('font'), of: ['letters', 'font_tool', 'assets_tool', 'tools/web-fonts.mjs', 'tools/pack.sh', 'tools/pack-assets.sh', 'tools/font-licences.mjs', 'tools/agent/font.mjs', 'tools/agent/cli.mjs'], guess: 5 },
   'hot-art': { run: ['node', 'tools/test/hot-art.mjs'], of: ['art', 'show_sprites', 'show_sprites_art', 'tools/test/hot-art.mjs'], guess: 15, card: true },
   snippets: { run: ['node', 'tools/recipes.mjs', '--check'], of: ['recipes', 'docs/RECIPES.md', 'tools/recipes.mjs'], guess: 1 },
   playtest: { run: node('playtest'), of: played, guess: 150, card: true },

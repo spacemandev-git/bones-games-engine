@@ -11,7 +11,8 @@
 # tools/pack.sh GAME "Title" windows: only Title-windows-x64.zip, on any system that can build for Windows (docs/WINDOWS.md).
 #           Its icon is games/GAME/icon.png, or the picture named by ICON; without either it has none.
 # Games that load through engine/asset get their games/GAME/assets as one game.pack, following assets/pack.rules;
-# others get the loose files. The icon is games/GAME/icon.png, or else a picture of the game.
+# others get the loose files; those in assets/fonts are always loose. A font's licence, a file OFL*.txt, LICENSE* or LICENCE* beside it, is copied
+# into the folder licences/ of the release. The icon is games/GAME/icon.png, or else a picture of the game.
 set -eu
 cd "$(dirname "$0")/.."
 g=${1:?usage: tools/pack.sh GAME [\"Title\"]}; src=games/$g
@@ -31,24 +32,17 @@ tool "${BONES_WASM_LD:-wasm-ld}" "lld, 23 for browser builds"; tool node "$node,
 file=$(echo "$title" | tr ' ' -); out=build/release/$g; rm -rf "$out"; mkdir -p "$out/assets"
 bytes() { wc -c < "$1" | tr -d ' '; }
 # The licences go with every release, because it holds the engine, its fonts and the libraries.
-licences() { mkdir -p "$1"; cp LICENSE "$1/bones.txt"; cp THIRD_PARTY.md "$1/third-party.txt"; cp engine/ui/fonts/OFL.txt "$1/fonts-ofl.txt"; }
+licences() { mkdir -p "$1"; cp LICENSE "$1/bones.txt"; cp THIRD_PARTY.md "$1/third-party.txt"; cp engine/ui/fonts/OFL.txt "$1/fonts-ofl.txt"; cp -R "$out/licences/." "$1/"; }
 row() { printf '%-34s %9s KB\n' "$1" "$(( ($2 + 512) / 1024 ))"; }
 
-if [ -d "$src/assets" ]; then
-  if grep -q 'name: "asset"' "$src/package.blood"; then tools/assets.sh pack "$src/assets" "$out/assets/game.pack" "$out/manifest.json" > "$out/assets.txt"
-  else cp -R "$src/assets/." "$out/assets/"; fi
-fi
-# `speak` opens fonts as files of their own, never out of a pack.
-if [ -d "$src/assets/fonts" ] && [ ! -d "$out/assets/fonts" ]; then cp -R "$src/assets/fonts" "$out/assets/"; fi
-node tools/web-fonts.mjs "$g" "$out/assets" >&2 # the packs its texts need, for `speak`
-chmod -R u+rwX,go+rX "$out/assets" # the pack was written for our own user only; players and web servers are others
+tools/pack-assets.sh "$g" "$out" # the assets and, in $out/licences, those of the game's own fonts
 list() { (cd "$out/assets" && find . -type f ! -name '.*' | sed 's|^\./||' | sort); }
 
 if [ "${3:-}" = windows ]; then
   sdl=engine/rhi/third_party/sdl3/windows/lib/SDL3.dll; [ -f "$sdl" ] || { echo "a release for Windows needs $sdl: run tools/fetch-native.sh windows" >&2; exit 1; }
   tools/blood build "$g.main" --target x86_64-pc-windows-msvc -o "$out/$g.exe" >&2
   node tools/pack-windows.mjs "$out/$g.exe" "$sdl" "$out/assets" "$out" "$title" "${ICON:-$src/icon.png}"
-  rm -rf "$out/assets" "$out/assets.txt" "$out/$g.exe"; echo "$out"; exit
+  rm -rf "$out/licences" "$out/assets" "$out/assets.txt" "$out/$g.exe"; echo "$out"; exit
 fi
 if [ "$(uname -s)" = Linux ]; then
   # Linked against the old C library in third_party/sysroot, or the game would ask players for one as new as this machine's. The packed
@@ -148,4 +142,4 @@ sed -e "s|@TITLE@|$title|g" -e "s|@PARTS@|$parts|" tools/pack.html > "$out/web/i
   row "  $file-web.zip" "$(bytes "$out/$file-web.zip")"
   [ ! -f "$out/assets.txt" ] || { echo; echo "Assets, before and after packing"; cat "$out/assets.txt"; }
 } > "$out/size.txt"
-rm -rf "$out/assets" "$out/assets.txt"; cat "$out/size.txt"; echo; echo "$out"
+rm -rf "$out/licences" "$out/assets" "$out/assets.txt"; cat "$out/size.txt"; echo; echo "$out"

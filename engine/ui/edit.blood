@@ -70,6 +70,65 @@ fn Canvas.letter_before(c: Canvas, t: str, at: u64) -> u64 {
     if at == 0 { return 0 }
     if c.fonts.uni is .Some(u) { lines.last_cluster(u, t, at) } else { t.floor_char_boundary(at - 1) }
 }
+/// Where Backspace begins to cut. An emoji, a flag and a letter with its accents go whole. Where people build a syllable sign by sign, as in
+/// Devanagari, Thai or Arabic with its vowels, only the last one goes: a wrong tone mark does not cost the letter.
+fn Canvas.typed_before(c: Canvas, t: str, at: u64) -> u64 {
+    let from = c.letter_before(t, at)
+    let .Some(u) = c.fonts.uni else { return from }
+    let i = from
+    while i < at {
+        let d = std.text.decode_char(t, i)
+        let k = u.script(d.c)
+        if k != lines.COMMON && k != lines.INHERITED {
+            let whole = k == lines.LATIN || k == lines.HAN || k == lines.HIRAGANA || k == lines.KATAKANA || "Grek Cyrl".contains(lines.script_name(k))
+            return if whole { from } else { t.floor_char_boundary(at - 1) }
+        }
+        i += d.len
+    }
+    from
+}
+/// The x of the caret at byte `at`. Where both directions meet it has two: `lead` takes the one before the letter that begins there.
+fn Layout.edge(l: Layout, at: u64, lead: bool) -> f32 {
+    let x: Option<f32> = .None
+    for p in l.spots {
+        // Inside a syllable, after Backspace has joined what is left of it to the next one.
+        if p.from < at && at < p.to { return p.x0 + (p.x1 - p.x0) * (at - p.from).to_f32() / (p.to - p.from).to_f32() }
+        if p.from == at {
+            if lead { return p.x0 }
+            if x.is_none() { x = .Some(p.x0) }
+        }
+        if p.to == at {
+            if !lead { return p.x1 }
+            if x.is_none() { x = .Some(p.x1) }
+        }
+    }
+    x ?? (if l.rtl { l.w } else { 0.0 })
+}
+/// The place nearest to `x`, and its side.
+fn Layout.pick(l: Layout, x: f32) -> (u64, bool) {
+    let (far, at) = (1.0e9f32, (0u64, false))
+    for p in l.spots { for e in [(p.x0, p.from, true), (p.x1, p.to, false)] {
+        if (e.0 - x).abs() < far {
+            far = (e.0 - x).abs()
+            at = (e.1, e.2)
+        }
+    } }
+    at
+}
+/// What an arrow does: over the next letter in sight, whichever way the text runs there. `None` at the edge.
+fn Layout.beside(l: Layout, at: u64, lead: bool, right: bool) -> Option<(u64, bool)> {
+    let x = l.edge(at, lead)
+    let best: Option<Spot> = .None
+    for p in l.spots {
+        let (a, b) = (std.f32.min(p.x0, p.x1), std.f32.max(p.x0, p.x1))
+        // What takes no room is passed with its neighbour.
+        if b - a < 0.1 || (if right { b < x + 0.05 } else { a > x - 0.05 }) { continue }
+        if best is .Some(q) { if if right { b >= std.f32.max(q.x0, q.x1) } else { a <= std.f32.min(q.x0, q.x1) } { continue } }
+        best = .Some(p)
+    }
+    let .Some(p) = best else { return .None }
+    .Some(if (p.x1 > p.x0) == right { (p.to, false) } else { (p.from, true) })
+}
 fn gap_at(t: str, i: u64) -> bool {
     let c = t.byte(i).to_u32()
     c < 48 || c > 57 && c < 65 || c > 90 && c < 97 && c != 95 || c > 122 && c < 128
@@ -93,27 +152,34 @@ fn Ui.edit(mut u: Ui, i: u64, mut value: str, s: TextStyle, hidden: bool) -> boo
     let done = false
     let at = value.floor_char_boundary(std.num.min(u.states[k].caret, value.len()))
     let mark = value.floor_char_boundary(std.num.min(u.states[k].mark, value.len()))
+    let lead = u.states[k].lead
+    let shown: str = if hidden { "*".repeat(value.len()) } else { value.clone() }
     // A field that has just come up: the key that opened it is not for it.
     let fresh = u.states[k].age <= u.dt
     if u.held || u.pressed {
-        let shown: str = if hidden { "*".repeat(value.len()) } else { value.clone() }
         let l = u.canvas.field_line(shown, s)
         let r = field_room(u.states[k].r)
         if u.hot == u.nodes[i].id && u.pressed || u.active == u.nodes[i].id {
             // The text stands where the last frame showed it, moved for the caret of then.
-            let left = field_left(l, r, l.caret(at, l.rtl).0)
-            let to = if l.spots.len() == 0 { value.len() } else { value.floor_char_boundary(std.num.min(l.at(u.mx - left, 0.0), value.len())) }
+            let left = field_left(l, r, l.edge(at, lead))
+            let (near, side) = if l.spots.len() == 0 { (value.len(), false) } else { l.pick(u.mx - left) }
+            let to = value.floor_char_boundary(std.num.min(near, value.len()))
             if u.pressed {
                 let twice = u.time - u.states[k].rest < 0.4 && to == at
                 u.states[k].rest = u.time
                 at = to
+                lead = side
                 if !u.shift { mark = to }
                 if twice && !u.touch {
                     mark = u.canvas.word_before(value, u.canvas.letter_after(value, to))
                     at = mark
+                    lead = false
                     while at < value.len() && !gap_at(value, at) { at = u.canvas.letter_after(value, at) }
                 }
-            } else if (u.mx - u.press_x).abs() > 3.0 { at = to }
+            } else if (u.mx - u.press_x).abs() > 3.0 {
+                at = to
+                lead = side
+            }
         }
     }
     for c in u.strokes.clone() {
@@ -125,6 +191,7 @@ fn Ui.edit(mut u: Ui, i: u64, mut value: str, s: TextStyle, hidden: bool) -> boo
             head.push(value[b..value.len()])
             value = head
             mark = at
+            lead = false
             continue
         }
         let q = (c & KEY_MASK) - KEY_BIT
@@ -134,35 +201,55 @@ fn Ui.edit(mut u: Ui, i: u64, mut value: str, s: TextStyle, hidden: bool) -> boo
             if q == app.KEY_A {
                 mark = 0
                 at = value.len()
+                lead = false
             } else if b > a && !hidden {
                 u.canvas.copied = .Some(value[a..b].clone())
                 if q == KEY_X {
                     value = "${value[0..a]}${value[b..value.len()]}"
                     at = a
                     mark = a
+                    lead = false
                 }
             }
             continue
         }
         if q == app.KEY_BACKSPACE || q == KEY_DELETE {
             let (x, y) = (a, b)
-            if x == y { if q == KEY_DELETE { y = if jump { u.canvas.word_after(value, y) } else { u.canvas.letter_after(value, y) } } else { x = if jump { u.canvas.word_before(value, x) } else if command { 0 } else { u.canvas.letter_before(value, x) } } }
+            if x == y { if q == KEY_DELETE { y = if jump { u.canvas.word_after(value, y) } else { u.canvas.letter_after(value, y) } } else { x = if jump { u.canvas.word_before(value, x) } else if command { 0 } else { u.canvas.typed_before(value, x) } } }
             value = "${value[0..x]}${value[y..value.len()]}"
             at = x
             mark = x
+            if q != KEY_DELETE { lead = false }
         } else if q == app.KEY_LEFT || q == app.KEY_RIGHT {
-            // The arrow goes the way it points: in Arabic, left is on through the text.
-            let l = u.canvas.field_line(value, s)
-            let on = (q == app.KEY_RIGHT) != l.caret(at, l.rtl).2
-            if a != b && !shift { at = if on { b } else { a } } else if command { at = if on { value.len() } else { 0 } } else if jump { at = if on { u.canvas.word_after(value, at) } else { u.canvas.word_before(value, at) } } else { at = if on { u.canvas.letter_after(value, at) } else { u.canvas.letter_before(value, at) } }
+            // The arrow goes the way it points, letter by letter as they stand on the screen. By words and to the ends it goes through the text,
+            // in the direction of the whole line: in Arabic, left is on.
+            let l = u.canvas.field_line(if hidden { "*".repeat(value.len()) } else { value.clone() }, s)
+            let right = q == app.KEY_RIGHT
+            let on = right != l.rtl
+            let seen = !hidden && l.spots.len() > 0
+            if a != b && !shift {
+                let end = if seen { (l.edge(a, true) < l.edge(b, false)) == right } else { on }
+                at = if end { b } else { a }
+                lead = !end
+            } else if seen && !command && !jump {
+                if l.beside(at, lead, right) is .Some(p) {
+                    at = std.num.min(p.0, value.len())
+                    lead = p.1
+                }
+            } else {
+                at = if command { if on { value.len() } else { 0 } } else if jump { if on { u.canvas.word_after(value, at) } else { u.canvas.word_before(value, at) } } else if on { u.canvas.letter_after(value, at) } else { u.canvas.letter_before(value, at) }
+                lead = !on
+            }
             if !shift { mark = at }
         } else if q == KEY_HOME || q == KEY_END {
             at = if q == KEY_HOME { 0 } else { value.len() }
+            lead = false
             if !shift { mark = at }
         } else if q == app.KEY_ENTER && !fresh { done = true }
     }
     u.states[k].caret = at
     u.states[k].mark = mark
+    u.states[k].lead = lead
     done
 }
 const KEY_X: u32 = 27
@@ -189,16 +276,16 @@ fn Ui.paint_field(mut u: Ui, i: u64) {
     }
     let at = text.floor_char_boundary(std.num.min(s.caret, text.len()))
     let mark = text.floor_char_boundary(std.num.min(s.mark, text.len()))
-    let e = Edit { r: inner, caret: at, from: std.num.min(at, mark), to: if on > 0.0 { std.num.max(at, mark) } else { std.num.min(at, mark) }, blink: on > 0.0 && (u.access.reduced_motion || (u.time * 2.0).fract() < 0.6), accent: t.accent, mark: t.accent.alpha(0.4) }
+    let e = Edit { r: inner, caret: at, lead: s.lead, from: std.num.min(at, mark), to: if on > 0.0 { std.num.max(at, mark) } else { std.num.min(at, mark) }, blink: on > 0.0 && (u.access.reduced_motion || (u.time * 2.0).fract() < 0.6), accent: t.accent, mark: t.accent.alpha(0.4) }
     if !composing.is_empty() {
         // What an input method is making of the keys stands in the text, underlined, until it is chosen.
         text = "${text[0..e.from]}${composing}${text[e.to..text.len()]}"
-        e = Edit { caret: e.from + std.num.min(u.compose_at, composing.len()), to: e.from, compose0: e.from, compose1: e.from + composing.len(), ..e }
+        e = Edit { caret: e.from + std.num.min(u.compose_at, composing.len()), lead: false, to: e.from, compose0: e.from, compose1: e.from + composing.len(), ..e }
     }
     u.canvas.mirror = .None
     let l = u.canvas.field_line(text, st)
     if on > 0.0 {
-        let x = field_left(l, inner, l.caret(e.caret, l.rtl).0) + l.caret(e.caret, l.rtl).0
+        let x = field_left(l, inner, l.edge(e.caret, e.lead)) + l.edge(e.caret, e.lead)
         u.canvas.typed_at = .Some(u.canvas.map(rect(x, r.y, 2.0, r.h)))
     }
     if l.waits {

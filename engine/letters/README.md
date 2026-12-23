@@ -39,8 +39,12 @@ tools/bones font show games/my_game/assets/Text.ttf
 
 `--text` keeps every character of the files named, `--range` characters by number (`20-7e`, `U+0400-04FF`), `--script` whole scripts, for what players type.
 Everything that shaping makes of them comes along: joined forms, ligatures, reordered vowels, parts of accented letters. It prints the size before and after, which
-characters of the texts the font lacks, and what the font says about its licence. Fonts under the SIL Open Font License may have a Reserved Font Name, which a changed
+characters of the texts no font of the game has (neither this one, nor others in its assets, nor the packs and the font of Bones), and what the font says about its licence. Of a
+collection, `.ttc`, `--face 0` takes the first font, and `font show` lists them; in code `letters.faces_in` and `letters.one_face`. Fonts under the SIL Open Font License may have a Reserved Font Name, which a changed
 font must not use: `--name` gives another. In code: `letters.cut(name, bytes, letters.Keep { chars })`.
+
+**The licence goes beside the font**, as `OFL.txt` or `LICENSE.txt` in the same folder of `assets`. `tools/pack.sh` copies it into `licences/` of the release, where players can
+read it, and names every font that has none.
 
 - Give `--range 20-7e` besides the texts: words put together in code and capitals made by `TextStyle.upper` stand in no text file. The space, digits, hyphens, full stop,
   ellipsis and H are always kept, because lines are measured and cut off by them.
@@ -78,6 +82,8 @@ For another script nothing has to be loaded: name the file after it, `assets/fon
 | Noto Sans Devanagari | 237 KB | 144 KB | its word list |
 | Noto Naskh Arabic | 241 KB | 48 KB | its word list |
 | Noto Sans JP, PostScript outlines | 4,427 KB | 715 KB | 1,841 glyphs, for the word list |
+| Noto Sans JP, PostScript outlines | 4,427 KB | 412 KB | 300 signs and `20-7e` |
+| Noto Sans CJK JP, face 0 of a collection | 16,082 KB | 1,242 KB, 615 KB with gzip | 300 signs; the widths of 65,535 glyphs stay |
 | Noto Sans KR, PostScript outlines | 4,536 KB | 427 KB | a few syllables |
 
 Checked with the 95 fonts of the comparison below, each cut once by words and once by script: the cut font gives the same glyphs, clusters, places and outlines as the whole
@@ -157,7 +163,7 @@ In the browser a game grows by 218 KB (93 KB with gzip, 70 KB with brotli) when 
 
 ## Limits
 
-- Reads TrueType and OpenType files. A collection (`.ttc`) and web fonts (`.woff`, `.woff2`) are refused with a sentence; variable fonts are shaped as their default.
+- Reads TrueType and OpenType files. A collection (`.ttc`) has to be taken apart first, by `letters.one_face` or `font cut --face`; web fonts (`.woff`, `.woff2`) are refused with a sentence; variable fonts are shaped as their default.
 - It does not split text by script or direction, does not break lines, and does not choose a second font for letters that the first lacks: those come out as glyph 0.
 - `cut` refuses fonts with colour (`COLR`, `CBDT`, `sbix`, `SVG`) and variable PostScript outlines (`CFF2`). Of a variable TrueType font only the default form is left. Hints for coarse
   screens are dropped. A feature that the game turns on by itself has to be named (`--feature smcp`), or its glyphs are empty.
