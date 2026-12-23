@@ -1,0 +1,385 @@
+/// The fight to play: one hero with a sword, one armoured beast. Fixed ticks of 1/60 s and no clock, so a run repeats exactly.
+namespace crag
+
+const HEARTS: u32 = 5
+const HIDES: u32 = 14
+@derive(Copy, Eq) enum Mode { Stalk, Slam, Bite, Flinch, Roar, Fallen }
+/// What the player wants this tick: a direction in the world, and whether a key went down.
+@derive(Copy) struct Wants { x: f32 = 0.0, z: f32 = 0.0, run: bool = false, cut: bool = false, leap: bool = false, roll: bool = false }
+/// What picture and sound should know about a tick.
+@derive(Copy, Eq) enum News { Step, Swing, Struck, Slammed, Hurt, Roared, Won, Lost }
+struct Duel {
+    hero: Vec<cast.Fighter> = []
+    beast: Beast
+    hearts: u32 = HEARTS
+    hide: u32 = HIDES
+    mode: Mode = .Roar
+    /// Seconds in this mode, and since the last attack.
+    t: f32 = 0.0
+    calm: f32 = 0.0
+    x: f32 = 5.0
+    z: f32 = -2.0
+    yaw: f32 = 90.0
+    pace: f32 = 0.0
+    /// Where the tail comes down.
+    mark: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    paws: [Paw; 4]
+    pose: [f32; 21] = [0.0; 21]
+    /// The numbers of the body in each mode, by its seconds.
+    plans: Vec<Track> = []
+    /// Seconds in which the hero cannot be hurt again.
+    safe: f32 = 0.0
+    struck: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    clock: f32 = 0.0
+    other: bool = false
+    news: Vec<News> = []
+    rnd: Rand = Rand { s: 41 }
+}
+@derive(Copy) struct Paw { from: math.Vec2, to: math.Vec2, yaw0: f32 = 0.0, yaw1: f32 = 0.0, u: f32 = 1.0 }
+
+const ROLL: (str, str) = ("""
+0 idle hips down 0.12 lean 10 spine lean 12
+0.10 hips down 0.40 lean 60 spine lean 34 head nod 30 arm_l forward 110 out 16 elbow_l bend 40 arm_r forward 70 out 50 elbow_r bend 66 legs forward 20 knees bend 50 root forward 0.35
+0.20 hips down 0.44 lean 130 spine lean 48 head nod 44 legs forward 70 knees bend 90 arm_l forward 70 elbow_l bend 96 root forward 0.95
+0.30 hips down 0.46 lean 205 spine lean 54 legs forward 96 knees bend 116 root forward 1.60
+0.40 hips down 0.52 lean 285 spine lean 50 head nod 36 legs forward 100 knees bend 118 root forward 2.20
+0.52 hips down 0.46 lean 350 spine lean 34 head nod 0 legs forward 60 knees bend 90 root forward 2.75
+0.78 idle hips down 0.10 lean 360 root forward 3.10
+""", "0 ready; 0.08 free one; 0.50 free one; 0.66 at 0.30 1.00 0.20 up 0.30 0.50 0.70 one; 0.78 ready")
+const REEL: (str, str) = ("""
+0 idle
+0.08 snap hips down 0.12 back 0.10 lean_back 12 spine lean_back 16 turn_l 14 head nod 16 arm_l out 60 forward 20 elbow_l bend 40 root forward -0.4
+0.30 hips down 0.20 lean 8 spine lean 20 head nod 10 root forward -0.8
+0.60 idle hips down 0.10 root forward -0.85
+""", "0 ready; 0.10 at 0.42 1.20 0.10 up 0.70 0.60 0.10 one; 0.60 ready")
+const FALL: (str, str) = ("""
+0 idle
+0.35 hips down 0.50 lean 16 spine lean 26 head nod 24 knees bend 60 arm_l forward 30
+0.90 hips down 0.76 lean 74 spine lean 14 head nod 10 arm_l forward 120 out 40 elbow_l bend 40 legs back 10 knees bend 20
+1.1 hips down 0.80 lean 86 spine lean 2
+60 hold
+""", "0 ready; 0.35 at 0.40 0.80 0.30 up 0.60 0.10 0.70 one; 0.6 free one")
+
+// The beast in its own space: ahead is -Z. Same words as in the takes, tail points counted from the middle of the body.
+const STAND: str = "0 up 0 pitch 2 neck 10 nose -10 jaw 10 ax 0.2 ay 2.5 az 3.2 bx 0.5 by 4.4 bz 4.4 cx 0.3 cy 5.0 cz 2.4"
+const SLAMMING: str = """
+0     pitch 2 neck 10 nose -10 jaw 10 ax 0.2 ay 2.5 az 3.2 bx 0.5 by 4.4 bz 4.4 cx 0.3 cy 5.0 cz 2.4
+0.50  pitch 7 neck 18 nose -18 jaw 18 ax 0.2 ay 3.0 az 3.2 bx 0.4 by 5.4 bz 4.0 cx 0.2 cy 5.2 cz 3.0
+0.72  pitch 5 neck 8 nose -12 jaw 26 ax 0.1 ay 3.6 az 2.4 bx 0.2 by 6.0 bz 0.6 cx 0.0 cy 5.0 cz -1.6
+0.96  snap pitch -7 neck -20 nose 10 jaw 34 ax 0.0 ay 3.5 az 1.5 bx 0.0 by 4.7 bz -2.0 ear 1
+1.16  hold
+1.70  pitch 2 neck 10 nose -10 jaw 10 ax 0.2 ay 2.5 az 3.2 bx 0.5 by 4.4 bz 4.4 cx 0.3 cy 5.0 cz 2.4 ear 0
+"""
+const BITING: str = """
+0     pitch 2 neck 10 nose -10 jaw 10 ax 0.2 ay 2.5 az 3.2 bx 0.5 by 4.4 bz 4.4 cx 0.3 cy 5.0 cz 2.4
+0.42  pitch 7 neck 34 nose -34 jaw 40 cx 0.8
+0.58  snap pitch -9 neck -44 nose 22 jaw 44
+0.64  jaw 2
+0.80  hold
+1.30  pitch 2 neck 10 nose -10 jaw 10 cx 0.3
+"""
+const FLINCHING: str = """
+0     pitch 2 neck 10 nose -10 jaw 10 ax 0.2 ay 2.5 az 3.2 bx 0.5 by 4.4 bz 4.4 cx 0.3 cy 5.0 cz 2.4
+0.08  snap pitch 6 roll 6 neck 24 neck_yaw -26 nose -20 jaw 46
+0.60  pitch 2 roll 0 neck 10 neck_yaw 0 nose -10 jaw 10
+"""
+const ROARING: str = """
+0     pitch 2 neck 10 nose -10 jaw 10 ax 0.2 ay 2.5 az 3.2 bx 0.5 by 4.4 bz 4.4 cx 0.3 cy 5.0 cz 2.4
+0.40  pitch 7 neck 34 nose -30 jaw 10
+0.62  snap pitch 2 neck 16 nose -8 jaw 58 cx -0.9
+0.95  neck 13 jaw 62 cx 1.0
+1.30  neck 16 jaw 56 cx -0.6
+1.80  pitch 2 neck 10 nose -10 jaw 10 cx 0.3
+"""
+const FALLING: str = """
+0     pitch 2 neck 10 nose -10 jaw 30 ax 0.2 ay 2.5 az 3.2 bx 0.5 by 4.4 bz 4.4 cx 0.3 cy 5.0 cz 2.4
+0.50  pitch 10 neck 30 nose -34 jaw 60
+1.30  snap up -0.86 pitch -3 roll 9 neck -34 nose 26 jaw 34 ax 0.4 ay 1.0 az 3.4 bx 1.8 by 1.4 bz 5.0 cx 3.6 cy 0.35 cz 5.4
+1.55  up -0.84 roll 8 neck -33
+9     hold
+"""
+fn Duel.new(mut b: gfx.Batch, name: str, move parts: BeastParts, land: Land) -> Duel needs { rhi.Host, rhi.Plat } {
+    let p = Paw { from: math.Vec2.new(0.0, 0.0), to: math.Vec2.new(0.0, 0.0) }
+    let d = Duel { beast: Beast { parts }, paws: [p; 4], plans: [Track.read(BEAST_WORDS, x) for x in [STAND, SLAMMING, BITING, FLINCHING, ROARING, FALLING]] }
+    try {
+        let f = cast.Fighter.new(cast.Actor.new(mut b, cast.make(name, cast.Options {})?))?
+        f.learn("roll", ROLL.0, ROLL.1)?
+        f.learn("reel", REEL.0, REEL.1)?
+        f.learn("fall", FALL.0, FALL.1)?
+        d.hero.push(move f)
+    } catch { cast.Bad { why } => app.log("cast: ${why}") }
+    d.start(land)
+    d
+}
+fn Duel.start(mut d: Duel, land: Land) {
+    d.hearts = HEARTS
+    d.hide = HIDES
+    d.x = 4.6
+    d.z = -2.2
+    d.yaw = 90.0
+    d.pace = 0.0
+    d.calm = 0.0
+    d.safe = 0.0
+    d.clock = 0.0
+    d.turn_to(.Roar)
+    for l in 0..4u64 {
+        let h = d.home(l)
+        d.paws[l] = Paw { from: h, to: h, yaw0: d.yaw, yaw1: d.yaw }
+    }
+    for f in mut d.hero {
+        f.actor.stop()
+        f.actor.walker.at = land.at(-2.6, -1.0)
+        f.actor.walker.yaw = -90.0 * DEG
+        f.arm()
+    }
+    d.settle(land)
+}
+fn Duel.turn_to(mut d: Duel, m: Mode) {
+    d.mode = m
+    d.t = 0.0
+}
+/// Points of the beast's own space, on the ground plan.
+fn Duel.spot(d: Duel, x: f32, z: f32) -> math.Vec2 {
+    let (s, c) = ((d.yaw * DEG).sin(), (d.yaw * DEG).cos())
+    math.Vec2.new(d.x + c * x + s * z, d.z - s * x + c * z)
+}
+/// Where paw `l` would stand at rest. 0 and 1 are the fore paws, even ones on the left.
+fn Duel.home(d: Duel, l: u64) -> math.Vec2 {
+    let o: f32 = if l % 2 == 0 { -1.0 } else { 1.0 }
+    d.spot(o * 0.74, (if l < 2 { -0.86 } else { 1.12 }) - d.pace * 0.22)
+}
+/// How far a point on the ground is from the long body, less than 0 inside.
+fn Duel.gap(d: Duel, x: f32, z: f32) -> f32 {
+    let (a, b) = (d.spot(0.0, -2.0), d.spot(0.0, 1.3))
+    let (vx, vz) = (b.x - a.x, b.y - a.y)
+    let u = (((x - a.x) * vx + (z - a.y) * vz) / (vx * vx + vz * vz)).clamp(0.0, 1.0)
+    std.f32.hypot(x - a.x - vx * u, z - a.y - vz * u) - 0.85
+}
+/// One tick. The world is a plate of rock 10.5 m wide with stones on it.
+fn Duel.tick(mut d: Duel, w: Wants, land: Land, solid: [(f32, f32, f32)]) needs { rhi.Plat } {
+    let dt: f32 = 1.0 / 60.0
+    d.news.clear()
+    d.clock += dt
+    d.safe = std.f32.max(d.safe - dt, 0.0)
+    if d.hero.is_empty() { return }
+    d.move_hero(w, dt, land, solid)
+    d.move_beast(dt, land)
+    d.settle(land)
+}
+fn Duel.move_hero(mut d: Duel, w: Wants, dt: f32, land: Land, solid: [(f32, f32, f32)]) needs { rhi.Plat } {
+    let f = d.hero.pop() ?? return
+    let at = f.actor.walker.at
+    let doing = f.doing()
+    let busy = doing != "" && doing != "reel"
+    let to_beast = std.f32.atan2(-(d.x - at.x), -(d.z - at.z))
+    let wish = std.f32.min(std.f32.hypot(w.x, w.z), 1.0)
+    let go = 0.0f32
+    if d.hearts > 0 && !busy {
+        let next = if w.roll { "roll" } else if d.mode == .Fallen { "" } else if w.leap { "leap" } else if w.cut { if d.other { "sweep" } else { "cut" } } else { "" }
+        if next != "" {
+            // Blows turn to the beast, a roll goes where the feet go.
+            f.actor.walker.yaw = if next == "roll" { if wish > 0.1 { std.f32.atan2(-w.x, -w.z) } else { f.actor.walker.yaw } } else if d.gap(at.x, at.z) < 4.0 { to_beast } else { f.actor.walker.yaw }
+            f.play(next) catch { cast.Bad { why } => app.log(why) }
+            if next == "roll" { d.safe = 0.56 } else {
+                d.other = !d.other
+                d.news.push(.Swing)
+            }
+        } else if wish > 0.1 {
+            let turn = std.f32.atan2(-w.x, -w.z) - f.actor.walker.yaw
+            f.actor.walker.yaw += std.f32.atan2(turn.sin(), turn.cos()) * 0.18
+            go = wish * (if w.run { 5.2 } else { 2.6 })
+        }
+    }
+    let feet = f.actor.walker.contacts
+    f.actor.wind = v3(4.0, 0.0, 0.4)
+    let look = d.beast.neck[3].p
+    f.tick(cast.Act { go: anim.Move { forward: go }, look: if d.hearts > 0 { .Some(look) } else { .None }, face: anim.Face.of(.Angry).mix(anim.Face {}, 0.4) }, dt) { x, z => land.height(x, z) }
+    if (f.actor.walker.contacts & ~feet) != 0 && go > 0.5 { d.news.push(.Step) }
+    // Nobody walks through stones, off the plate or into the beast; a leap may pass above its head.
+    let p = f.actor.walker.at
+    for s in solid {
+        let (dx, dz) = (p.x - s.0, p.z - s.1)
+        let q = std.f32.max(std.f32.hypot(dx, dz), 0.01)
+        if q < s.2 + 0.35 {
+            p.x = s.0 + dx / q * (s.2 + 0.35)
+            p.z = s.1 + dz / q * (s.2 + 0.35)
+        }
+    }
+    let far = std.f32.hypot(p.x - 1.0, p.z + 2.0)
+    if far > 9.6 {
+        p.x = 1.0 + (p.x - 1.0) * 9.6 / far
+        p.z = -2.0 + (p.z + 2.0) * 9.6 / far
+    }
+    let inside = 0.42 - d.gap(p.x, p.z)
+    if inside > 0.0 {
+        let e: f32 = 0.05
+        let (gx, gz) = (d.gap(p.x + e, p.z) - d.gap(p.x - e, p.z), d.gap(p.x, p.z + e) - d.gap(p.x, p.z - e))
+        let g = std.f32.max(std.f32.hypot(gx, gz), 0.0001)
+        p.x += gx / g * inside
+        p.z += gz / g * inside
+    }
+    p.y = std.f32.max(p.y, land.height(p.x, p.z) - 0.05)
+    f.actor.walker.at = p
+    for e in f.said { if e == "hit" && d.mode != .Fallen {
+        // The blade reaches a little ahead of the hero.
+        let yaw = f.actor.walker.yaw
+        let reach = v3(p.x - yaw.sin() * 1.1, 0.0, p.z - yaw.cos() * 1.1)
+        if d.gap(reach.x, reach.z) < 0.35 {
+            let hard: u32 = if doing == "leap" { 3 } else { 1 }
+            d.hide -= std.num.min(hard, d.hide)
+            d.struck = f.tip().lerp(f.actor.joint("hand_r").p, 0.35)
+            d.news.push(.Struck)
+            if d.hide == 0 {
+                d.turn_to(.Fallen)
+                d.news.push(.Won)
+            } else if hard > 1 && d.mode != .Slam { d.turn_to(.Flinch) }
+        }
+    } }
+    d.hero.push(move f)
+}
+fn Duel.hurt(mut d: Duel) needs { rhi.Plat } {
+    if d.safe > 0.0 || d.hearts == 0 { return }
+    d.hearts -= 1
+    d.safe = 1.1
+    d.news.push(.Hurt)
+    for f in mut d.hero { f.play(if d.hearts == 0 { "fall" } else { "reel" }) catch { cast.Bad { why } => app.log(why) } }
+    if d.hearts == 0 {
+        d.news.push(.Lost)
+        d.turn_to(.Roar)
+    }
+}
+fn Duel.move_beast(mut d: Duel, dt: f32, land: Land) needs { rhi.Plat } {
+    let hero = d.hero[0].actor.walker.at
+    let was = d.t
+    d.t += dt
+    let (dx, dz) = (hero.x - d.x, hero.z - d.z)
+    let far = std.f32.hypot(dx, dz)
+    let off = std.f32.atan2(-dx, -dz) - d.yaw * DEG
+    off = std.f32.atan2(off.sin(), off.cos())
+    let (turn, pace) = (0.0f32, 0.0f32)
+    match d.mode {
+        .Stalk => {
+            d.calm += dt
+            turn = off.clamp(-0.95, 0.95)
+            pace = if far > 4.4 && off.abs() < 0.9 { 1.7 } else if far < 2.6 { -0.8 } else { 0.0 }
+            if d.hearts > 0 && d.calm > 0.9 {
+                if far < 3.7 && off.abs() < 0.45 { d.turn_to(.Bite) } else if far < 6.2 && off.abs() < 1.1 && d.calm > 1.3 {
+                    d.mark = hero
+                    d.turn_to(.Slam)
+                }
+            }
+        }
+        .Slam => {
+            // The tail follows until it falls; from then on the place is fixed.
+            if d.t < 0.62 { d.mark = d.mark.lerp(hero, 0.25) }
+            turn = off.clamp(-0.4, 0.4) * (if d.t < 0.6 { 1.0 } else { 0.0 })
+            if passed(d.t, dt, 0.96) {
+                d.news.push(.Slammed)
+                if std.f32.hypot(hero.x - d.mark.x, hero.z - d.mark.z) < 1.25 { d.hurt() }
+            }
+            if d.t > 1.75 && d.mode == .Slam { d.rest() }
+        }
+        .Bite => {
+            turn = off.clamp(-0.6, 0.6) * (if d.t < 0.4 { 1.0 } else { 0.0 })
+            if passed(d.t, dt, 0.58) {
+                let m = d.spot(0.0, -2.75)
+                if std.f32.hypot(hero.x - m.x, hero.z - m.y) < 1.15 { d.hurt() }
+            }
+            if d.t > 1.35 && d.mode == .Bite { d.rest() }
+        }
+        .Flinch => { if d.t > 0.65 { d.rest() } }
+        .Roar => {
+            if was < 0.62 && d.t >= 0.62 { d.news.push(.Roared) }
+            if d.t > 1.85 { d.rest() }
+        }
+        .Fallen => {}
+    }
+    d.pace += (pace - d.pace) * 0.06
+    d.yaw += turn / DEG * dt
+    let ahead = d.yaw * DEG
+    d.x -= ahead.sin() * d.pace * dt
+    d.z -= ahead.cos() * d.pace * dt
+    // Paws step when they have fallen behind, never two that carry the same side.
+    for l in 0..4u64 {
+        let p = d.paws[l]
+        if p.u < 1.0 {
+            p.u = std.f32.min(p.u + dt / 0.34, 1.0)
+            if p.u < 0.7 && d.mode != .Fallen {
+                p.to = d.home(l)
+                p.yaw1 = d.yaw
+            }
+            if p.u >= 1.0 {
+                p.from = p.to
+                p.yaw0 = p.yaw1
+            }
+        } else if d.mode != .Fallen && d.paws[l ^ 1].u >= 1.0 && d.paws[l ^ 2].u >= 1.0 {
+            let h = d.home(l)
+            if h.distance(p.to) > 0.30 { p.u = 0.0 }
+        }
+        d.paws[l] = p
+    }
+}
+fn Duel.rest(mut d: Duel) {
+    d.calm = d.rnd.span(-0.5, 0.35)
+    d.turn_to(.Stalk)
+}
+/// Puts the beast's body where mode and time say.
+fn Duel.settle(mut d: Duel, land: Land) {
+    let plan: u64 = match d.mode { .Stalk => 0, .Slam => 1, .Bite => 2, .Flinch => 3, .Roar => 4, .Fallen => 5 }
+    let v: [f32; 21] = [0.0; 21]
+    for i in 0..21u64 { v[i] = d.plans[plan].get(i, d.t) }
+    // Alive while it stands: breath, a swinging tail, eyes on the hero.
+    let alive: f32 = if d.mode == .Fallen { 0.0 } else { 1.0 }
+    let s = d.clock
+    v[3] += 0.025 * (s * 2.1).sin() * alive
+    v[17] += 0.7 * (s * 1.3).sin() * alive
+    v[18] += 0.25 * (s * 1.9).sin() * alive
+    for f in d.hero {
+        let at = f.actor.walker.at
+        let off = std.f32.atan2(-(at.x - d.x), -(at.z - d.z)) - d.yaw * DEG
+        v[7] += (std.f32.atan2(off.sin(), off.cos()) / DEG).clamp(-50.0, 50.0) * 0.8 * alive
+    }
+    let ground = land.height(d.x, d.z)
+    for i in 0..3u64 {
+        let q = 11 + i * 3
+        let p = d.spot(v[q], v[q + 2])
+        v[q] = p.x
+        v[q + 1] += ground
+        v[q + 2] = p.y
+    }
+    if d.mode == .Slam {
+        // Channel 20 says that the tail is down on its mark.
+        let w = v[20]
+        let m = land.at(d.mark.x, d.mark.z).add(v3(0.0, 0.24, 0.0))
+        v[17] = mixf(v[17], m.x, w)
+        v[18] = mixf(v[18], m.y, w)
+        v[19] = mixf(v[19], m.z, w)
+    }
+    v[0] = d.x
+    v[1] = d.z
+    v[2] = d.yaw
+    // From one mode into the next nothing jumps, but for the blows themselves.
+    let ease: f32 = if d.t < 0.03 && d.clock < 0.03 { 1.0 } else if d.mode == .Slam || d.mode == .Bite || d.mode == .Flinch { 0.55 } else { 0.22 }
+    for i in 0..21u64 { d.pose[i] = if i < 3 { v[i] } else { mixf(d.pose[i], v[i], ease) } }
+    let feet: [Foot; 4] = [Foot { x: 0.0, z: 0.0, yaw: 0.0 }; 4]
+    for l in 0..4u64 {
+        let p = d.paws[l]
+        let q = smooth(0.0, 1.0, p.u)
+        feet[l] = Foot { x: mixf(p.from.x, p.to.x, q), z: mixf(p.from.y, p.to.y, q), yaw: mixf(p.yaw0, p.yaw1, q), u: if p.u < 1.0 { std.f32.max(p.u, 0.0001) } else { 0.0 }, long: 0.34 }
+    }
+    d.beast.set(d.pose, feet, land)
+}
+/// A player of its own, for tests and for watching: keeps its distance, rolls from the tail, answers with a blow.
+fn Duel.bot(d: Duel) -> Wants {
+    if d.hero.is_empty() { return Wants {} }
+    let at = d.hero[0].actor.walker.at
+    let (dx, dz) = (d.x - at.x, d.z - at.z)
+    let far = std.f32.max(std.f32.hypot(dx, dz), 0.01)
+    let (nx, nz) = (dx / far, dz / far)
+    if d.mode == .Slam && d.t > 0.58 && d.t < 0.7 { return Wants { x: -nz, z: nx, roll: true } }
+    if d.mode == .Bite && d.t > 0.30 && d.t < 0.45 { return Wants { x: -nz - nx * 0.6, z: nx - nz * 0.6, roll: true } }
+    let gap = d.gap(at.x, at.z)
+    if d.mode == .Slam || d.mode == .Bite { if d.t < 0.6 { return Wants { x: -nz * 0.8, z: nx * 0.8 } } }
+    if gap > 1.15 { return Wants { x: nx, z: nz, run: gap > 3.0 } }
+    Wants { cut: true, leap: d.calm < 0.0 && d.mode == .Stalk }
+}
