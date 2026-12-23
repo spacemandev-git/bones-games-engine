@@ -18,6 +18,8 @@ pub struct Game {
     demo: bool = false
     /// The kinds caught in this round.
     basket: Vec<str> = []
+    /// The stone was asked for rain.
+    called: bool = false
     /// Metres walked since the last footstep.
     stride: f32 = 0.0
 }
@@ -32,7 +34,9 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     k.bind("jump", "Jump", app.KEY_SPACE, kit.PAD_A)
     k.bind("run", "Run", app.KEY_LSHIFT, kit.PAD_X)
     k.bind("use", "Touch", app.KEY_E, kit.PAD_B)
-    let organs = kit.Body.open(mut k, Organs {})
+    // CALM=1 takes the skill out of fishing, for the playtester and whoever wants it; so does DEMO=1.
+    let demo = app.env("DEMO").is_some()
+    let organs = kit.Body.open(mut k, Organs { fishing: fishing.Fishing { easy: demo || app.env("CALM").is_some() } })
     // The fishing book outlives the round. A first game has none yet.
     let _ = organs.load(SAVE)
     k.ready()
@@ -43,7 +47,7 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     k.effect("glow", "small burst of blue sparkles")
     let l = kit.Level.open(k, "lake")
     let h = kit.Hero.cast(mut k, mut l.world, "explorer", cast.Options {}, math.Vec3.ZERO, 0.0)
-    Game { k, level: l, hero: h, organs, first: weather.Kind.named(app.env("WEATHER") ?? ""), demo: app.env("DEMO").is_some() }
+    Game { k, level: l, hero: h, organs, first: weather.Kind.named(app.env("WEATHER") ?? ""), demo }
 }
 fn Game.restart(mut g: Game) {
     let (pos, yaw) = g.level.spawn_of("player")
@@ -51,12 +55,12 @@ fn Game.restart(mut g: Game) {
     g.k.rig.face(yaw, -0.15)
     g.level.reset()
     g.basket.clear()
+    g.called = false
 }
-/// A patient angler: casts, strikes at the bite, and reels while the line can bear it.
-fn Game.angle(mut g: Game) {
-    let f = g.organs.all.fishing
-    let press = f.stage == .Bite || f.stage == .Rest && g.k.ticks % 60 == 0 || f.stage == .Reel && f.strain < 0.6
-    g.k.actions.feed("fishing.rod", if press { 1.0 } else { 0.0 })
+/// How many kinds the soup still lacks, one of them the eel.
+fn Game.lacks(g: Game) -> u64 {
+    let eel: u64 = if g.basket.contains("eel") { 1 } else { 0 }
+    (1 - eel) + (KINDS - 1 - std.num.min(g.basket.len() - eel, KINDS - 1))
 }
 /// Something is on the line: feet stay where they are.
 fn Game.busy(g: Game) -> bool { !(g.organs.all.fishing.stage is .Rest | .Wait) }
@@ -65,7 +69,7 @@ fn Game.step(mut g: Game) needs { rhi.Plat, std.tasks.Tasks } {
     if g.k.ticks == 1 { g.restart() }
     if g.demo {
         if g.k.ticks == 1 { g.hero.place(mut g.level.world, math.Vec3.new(0.4, 0.2, -0.8), 0.0) }
-        g.angle()
+        g.k.actions.feed("fishing.rod", if g.k.ticks % 60 == 0 { 1.0 } else { 0.0 })
     }
     let busy = g.busy()
     let jump = g.k.actions.pressed("jump") && !busy
@@ -83,9 +87,12 @@ fn Game.step(mut g: Game) needs { rhi.Plat, std.tasks.Tasks } {
     // The stone turns the weather: an event, as one organ would send it to the other.
     if g.at_stone() && g.k.actions.pressed("use") {
         g.organs.all.weather.wishes.send(weather.Wish { kind: .Rain, seconds: 120.0 })
+        g.called = true
         g.k.hear("stone")
         let _ = g.k.burst("glow", feet.add(math.Vec3.new(0.0, 1.2, 0.0)))
     }
+    // What there is to do, for the playtester: the rain first, since it brings the eel.
+    g.k.agent.goal("rain_stone", g.called)
     g.organs.tick(mut g.k, feet, g.hero.yaw)
     if g.k.ticks == 1 && g.demo && g.first.is_none() { g.organs.all.weather.set(.Rain, 600.0, true) }
     if g.k.ticks == 1 && g.first is .Some(k) { g.organs.all.weather.set(k, 600.0, true) }
@@ -93,8 +100,10 @@ fn Game.step(mut g: Game) needs { rhi.Plat, std.tasks.Tasks } {
         if !g.basket.contains(c.name) { g.basket.push(c.name.clone()) }
         let _ = g.organs.save(SAVE)
     }
-    let done = g.basket.len() >= KINDS && g.basket.contains("eel") && g.organs.all.fishing.stage == .Rest
+    let done = g.lacks() == 0 && g.organs.all.fishing.stage == .Rest
     g.k.agent.goal("soup", done)
+    g.k.agent.probe("soup distance", g.lacks().to_f32())
+    if g.level.find("deep_water") is .Some(p) { g.k.agent.marker("soup", p) }
     if done {
         g.k.hear("win")
         g.k.over("What a soup", if g.k.ticks < 14400 { 3 } else { 2 }, [ui.Score { label: "Kinds", value: "${g.basket.len()}" }, ui.Score { label: "Time", value: ui.clock(g.k.ticks.to_f32() / 60.0) }])
