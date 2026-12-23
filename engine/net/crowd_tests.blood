@@ -77,16 +77,16 @@ fn publish_on(mut s: Server, threads: u64) needs { std.tasks.Tasks } {
 
 const IDS: u64 = 160
 /// A world of things that wander, change clothes, come and go, over three layers and two heights, and what it was at every tick.
-struct Fair { s: Server, r: Rng, at: Vec<Place>, here: Vec<bool>, looks: Vec<i32>, eyes: Vec<Place>, past: Vec<Vec<i32>> = [] }
+struct Fair { s: Server, r: Rng, at: Vec<Place>, here: Vec<bool>, looks: Vec<i32>, hats: Vec<i32>, eyes: Vec<Place>, past: Vec<Vec<i32>> = [] }
 fn Fair.new(seed: u64, budget: u64, players: u64) -> Fair {
     let shape = Shape.of([Field { least: -20000, most: 20000 }, Field { rare: true }, Field {}, Field { least: 0, most: 3 }, Field { least: -5, most: 1000000, rare: true }, Field {}])
-    let f = Fair { s: Server.new(ServerDesc { shape, radius: 40.0, margin: 8.0, height: 5.0, budget, packet: 300, far_every: 4 }), r: Rng { state: seed }, at: Vec.filled(IDS, Place {}), here: Vec.filled(IDS, false), looks: Vec.filled(IDS, 0), eyes: Vec.filled(players, Place {}) }
+    let f = Fair { s: Server.new(ServerDesc { shape, radius: 40.0, margin: 8.0, height: 5.0, budget, packet: 300, far_every: 4 }), r: Rng { state: seed }, at: Vec.filled(IDS, Place {}), here: Vec.filled(IDS, false), looks: Vec.filled(IDS, 0), hats: Vec.filled(IDS, 0), eyes: Vec.filled(players, Place {}) }
     f.s.kind(3, Kind { reach: 0.5 })
     f.s.kind(2, Kind { weight: 0.3 })
     for i in 0..IDS { f.at[i] = Place { x: f.r.unit() * 160.0 - 80.0, z: f.r.unit() * 160.0 - 80.0, layer: if i % 5 == 4 { 7 } else { 0 }, y: (i % 3).to_f32() * 3.0, group: if i % 40 == 39 { 5 } else { 0 } } }
     f
 }
-fn Fair.numbers(f: Fair, i: u64) -> [i32; 6] { [quant(f.at[i].x, 0.01), f.looks[i], quant(f.at[i].z, 0.01), (f.looks[i] & 3), f.looks[i] * 7, quant(f.at[i].x + f.at[i].z, 0.5)] }
+fn Fair.numbers(f: Fair, i: u64) -> [i32; 6] { [quant(f.at[i].x, 0.01), f.looks[i], quant(f.at[i].z, 0.01), (f.looks[i] & 3), f.hats[i], quant(f.at[i].x + f.at[i].z, 0.5)] }
 fn Fair.tick(mut f: Fair, moving: bool) {
     f.s.tick += 1
     let now: Vec<i32> = Vec.filled(IDS * 7, 0)
@@ -102,7 +102,8 @@ fn Fair.tick(mut f: Fair, moving: bool) {
                 f.at[i].z += f.r.unit() - 0.5
             }
             if f.r.below(200) == 0 { f.at[i].x = f.r.unit() * 160.0 - 80.0 }
-            if f.r.below(60) == 0 { f.looks[i] += 1 }
+            if f.r.below(30) == 0 { f.looks[i] += 1 }
+            if f.r.below(30) == 0 { f.hats[i] += 1 }
         }
         if !f.here[i] { continue }
         let v = f.numbers(i)
@@ -133,8 +134,8 @@ fn Fair.true_to(f: Fair, c: Client) -> bool {
         if was[i * 7] != 1 || b.kind != (i & 3).to_u8() { return false }
         let .Some(v) = c.latest(b.id) else { return false }
         for k in [0u64, 2u64, 3u64, 5u64] { if v[k] != was[i * 7 + 1 + k] { return false } }
-        // The rare ones come when they come, but together, and never from the future.
-        if v[4] != v[1] * 7 || v[1] > f.looks[i] { return false }
+        // The rare ones come when they come, but never from the future.
+        if v[4] > f.hats[i] || v[1] > f.looks[i] { return false }
     }
     true
 }
@@ -333,4 +334,65 @@ test "distance, kind and rest decide how often there is news; own things and the
     s.tick = 201
     s.look_from(1, Place {}, 0.0, 0.0)
     assert c.read(s.snapshot(1)) && c.latest(7) is .None && c.latest(6) is .Some(_)
+}
+/// Bytes that 100 walkers with a name and clothes cost one viewer in a tick: they walk, stand, turn, and come and go.
+fn dressed_walkers(d: ServerDesc) -> u64 {
+    let (s, c, r, sum) = (Server.new(d), Client.new(ClientDesc {}), Rng { state: 3 }, 0u64)
+    let now: Vec<[i32; 7]> = []
+    for i in 0..100i32 { now.push([i * 300, i * 7000001, i * 200, i * 3, i * 9000007, i * 5000011, 3]) }
+    for t in 1..=200u32 {
+        s.tick = t
+        for id in 1..=100u32 {
+            let i = id.to_u64() - 1
+            let turn = (t + id * 7) / 25 + id
+            if turn % 3 != 0 {
+                now[i][0] += r.below(41).to_i32() - 20
+                now[i][2] += r.below(41).to_i32() - 20
+            }
+            if turn % 4 == 0 { now[i][3] = (now[i][3] + 5) % 360 }
+            if r.below(400) == 0 { now[i][6] = (now[i][6] + 1) & 7 }
+            if turn % 20 == 0 { s.remove(id) } else { s.put(id, 0, 0, (id % 10).to_f32(), (id / 10).to_f32(), now[i]) }
+        }
+        let data = s.snapshot(1)
+        if t > 20 { sum += data.len() }
+        assert c.read(data) && s.hear(1, c.report())
+        for p in c.present() {
+            let v = c.latest(p.0) ?? []
+            for k in 0..7u64 { assert v[k] == now[p.0.to_u64() - 1][k] }
+        }
+    }
+    sum / 180
+}
+test "saying what the numbers are saves bytes and changes nothing else" {
+    let place = Field { least: -200000, most: 200000 }
+    let shape = Shape.of([place, Field { rare: true }, place, Field { least: 0, most: 359 }, Field { rare: true }, Field { rare: true }, Field { least: 0, most: 7, rare: true }])
+    let (plain, told) = (dressed_walkers(ServerDesc { fields: 7, budget: 4000, far_every: 1 }), dressed_walkers(ServerDesc { shape, budget: 4000, far_every: 1 }))
+    dbg("100 dressed walkers: $plain bytes a tick, with a shape $told")
+    assert told < plain
+    // Numbers outside of what was said are cut to fit, on both sides alike.
+    let (s, c) = (Server.new(ServerDesc { shape }), Client.new(ClientDesc {}))
+    s.tick = 1
+    s.put(1, 0, 0, 0.0, 0.0, [std.i32.MIN, std.i32.MIN, std.i32.MAX, 400, std.i32.MAX, 0, -1])
+    let far = std.i32.MAX - 200000
+    assert c.read(s.snapshot(1)) && c.latest(1) == .Some([-200000, std.i32.MIN, 324287, 400, std.i32.MAX, 0, 0]) && far > 0
+}
+test "500 visible things are shown in one go, and nothing is allocated for it" {
+    let (s, c, seen) = (Server.new(ServerDesc { fields: 4, budget: 60000 }), Client.new(ClientDesc {}), Seen {})
+    let (worst, before): (u64, u64) = (0, 0)
+    for t in 1..=40u32 {
+        s.tick = t
+        for id in 1..=500u32 { s.put(id, (id & 7).to_u8(), 0, (id % 25).to_f32(), (id / 25).to_f32(), [(id * t).to_i32(), 5, 0, id.to_i32()]) }
+        assert c.read(s.snapshot(1)) && s.hear(1, c.report())
+        c.advance(1.0)
+        before = std.perf.heap_allocs()
+        c.show(mut seen)
+        if t > 20 { worst = std.num.max(worst, std.perf.heap_allocs() - before) }
+    }
+    assert worst == 0 && seen.ids.len() == 500
+    for i in 0..500u64 {
+        let v = seen.of(i)
+        let one = c.sample(seen.ids[i]) ?? []
+        assert v[3] == seen.ids[i].to_f32() && v[0] == one[0] && seen.kinds[i] == (seen.ids[i] & 7).to_u8()
+        assert (v[0] - seen.ids[i].to_f32() * c.clock.to_f32()).abs() < 0.5
+    }
 }
