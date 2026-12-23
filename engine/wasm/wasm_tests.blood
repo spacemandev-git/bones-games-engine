@@ -2,7 +2,7 @@ namespace wasm
 
 /// Makes modules for tests: bytes of the binary format, put together by hand.
 struct File { types: Vec<u8> = [], many: u8 = 0, imports: Vec<u8> = [], wants: u8 = 0, funcs: Vec<u8> = [], own: u8 = 0, exports: Vec<u8> = [], shown: u8 = 0, code: Vec<u8> = [], middle: Vec<u8> = [], tail: Vec<u8> = [] }
-fn size(n: u64) -> Vec<u8> { if n < 128 { [n.to_u8()] } else { [(n & 127).to_u8() | 128, (n >> 7).to_u8()] } }
+fn size(n: u64) -> Vec<u8> { if n < 128 { [n.to_u8()] } else { with([(n & 127).to_u8() | 128], size(n >> 7)) } }
 fn with(a: [u8], b: [u8]) -> Vec<u8> {
     let v = a.to_vec()
     v.push_bytes(b)
@@ -204,4 +204,65 @@ test "NaNs have one form" {
     f.func("add", [D, D], [L], [], [0x20, 0, 0x20, 1, 0xa0, 0xbd])
     let m = f.run()?
     assert says(m.start("add", [.F64(std.f64.from_bits(0xfff8000000000001)), .F64(1.0)], 100)) == "done 9221120237041090560"
+}
+fn times(b: [u8], n: u64) -> Vec<u8> {
+    let v: Vec<u8> = []
+    for _i in 0..n { v.push_bytes(b) }
+    v
+}
+test "names of functions may come twice, or before the functions" {
+    let v: Vec<u8> = []
+    let _ = v.push_hex_decoded("0061736d01000000010401600000020701016101620000000b046e616d65010401000178030201000a040102000b000b046e616d65010401010178")?
+    let c = Code.load(v, Limits {})?
+    assert c.name(0) == "x"
+    assert c.name(1) == "function 1"
+    let f = sums()
+    f.middle = [0, 10, 4, 'n', 'a', 'm', 'e', 1, 3, 1, 0, 0]
+    assert refused(f.bytes()) == ""
+}
+test "values in places that never run count too" {
+    let f = File {}
+    let t = f.kind([], times([I], 128))
+    // Each block leaves 128 values that a jump would carry, and opens the next one on top of them.
+    let deep = with(times([0x02, t, 0x00, 0x41, 0, 0x0d, 0], 512), times([0x00, 0x0b], 512))
+    f.func("five", [], [I], [1, I], with(with(with([0x41, 5, 0x21, 0, 0x02, 0x40, 0x0c, 0], deep), [0x00, 0x0b]), [0x20, 0]))
+    assert refused(f.bytes()).contains("keeps too many values at once")
+}
+test "a file cannot ask for much memory while it is read" {
+    let f = File {}
+    f.func("deep", [], [], [], with(times([0x02, 0x40], 10001), times([0x0b], 10001)))
+    assert refused(f.bytes()).contains("blocks inside each other")
+    let ways = File {}
+    ways.func("many", [], [], [], with(with([0x41, 0, 0x0e, 0xe0, 0xd4, 0x03], times([0], 60000)), [0]))
+    assert refused(ways.bytes()).contains("inner instructions")
+    assert (match (try Code.load(sums().bytes(), Limits { size: 20 })) { .Ok(_) => "", .Err(f) => f.show() }).contains("more than the 20 allowed")
+}
+test "what costs more than its instruction" {
+    let f = File { middle: MEMORY.to_vec() }
+    let t = f.kind([], times([I], 9))
+    f.func("carry", [], [], [], with(with([0x02, t], times([0x41, 0], 9)), with([0x0c, 0, 0x0b], times([0x1a], 9))))
+    f.func("take", times([I], 7), [I], [], [0x20, 0])
+    f.func("call", [], [], [], with(times([0x41, 0], 7), [0x10, 1, 0x1a]))
+    // Two stores into one block, one across the border of the next two.
+    f.func("store", [], [], [], [0x41, 0, 0x41, 1, 0x36, 2, 0, 0x41, 8, 0x41, 1, 0x36, 2, 0, 0x41, 0xfe, 0xff, 0, 0x41, 1, 0x36, 2, 0])
+    let m = f.run()?
+    let _ = m.start("carry", [], 1000)
+    assert m.used() == 9 + 1 + 9 / 4 + 9
+    let _ = m.start("call", [], 1000)
+    assert m.used() == 7 + 1 + 8 / 4 + 1 + 1
+    // The same with and without marks, and again in every call.
+    for k in 0..4 {
+        if k == 1 { let _ = m.mark() }
+        if k == 2 { let _ = m.hash() }
+        let _ = m.start("store", [], 5000)
+        assert m.used() == 9 + 3 * 500
+        assert m.kept() == (if k == 0 { 0 } else { 3 * 4096 })
+    }
+}
+test "a call may change so many blocks of memory" {
+    let m = Machine.new(Code.load(puts().bytes(), Limits { blocks: 1 })?)
+    assert says(m.start("put", [.I32(0), .I32(7)], 10000)) == "done 8"
+    assert says(m.start("put", [.I32(4094), .I32(7)], 10000)).contains("changes more than 1 blocks of memory in one call, in put")
+    assert m.write(4090, with([], times([1], 20)))
+    assert says(m.start("put", [.I32(8192), .I32(7)], 10000)) == "done 9"
 }
