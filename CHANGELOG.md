@@ -111,6 +111,8 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `terrain`: a moving sun no longer costs one slow frame in eight; far shadows follow it over eight frames.
 - Isles: the underside of a coat no longer flickers, best seen from below while gliding.
 - The Last Lamps (`games/voyage`): the "Next" button of a talk works with a finger and the mouse; before, only the E key went on.
+- `anim`: people walk and run without jitter. Hips and head rise and fall as measured on real walkers, glide over slopes, stairs and rough ground instead of jumping at every step, and planted feet stay put when starting, stopping and turning. No change to your game; every generated walk looks a little different.
+- `cast`: boots no longer poke through long robes and kilts.
 - `sky`: with the camera just inside the edge of a cloud, its haze over the land no longer ends in steps and holes.
 - The agent tools (`tools/bones` and its MCP server) refuse a setting that names a file outside your project inside a list too, such as `VFX=fire,../../other/file.vfx`.
 - `net`: a room or watch code typed with letters outside ASCII is refused; it used to stop the game. A match message of one byte cannot stop a guest any more.
