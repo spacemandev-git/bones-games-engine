@@ -51,13 +51,14 @@ pub fn Porter.answer(mut p: Porter, now: u64, from: u64, packet: [u8]) -> Answer
 
 // realm/serve.blood
 pub trait World {
-    /// Someone wants in. `hello` is what the game's client sent (a login, a name). Give their id, or say why not.
-    fn admit(mut w: Self, hello: [u8]) -> Result<u32, str>;
-    fn enter(mut w: Self, mut s: net.Server, uid: u32);
-    fn leave(mut w: Self, mut s: net.Server, uid: u32);
-    fn mail(mut w: Self, mut s: net.Server, uid: u32, m: net.Mail);
-    /// One step. Inputs from `s.input(uid)`, results with `s.put`, what each sees with `s.look`, words with `s.tell(uid, call, data, reliable)`.
-    fn tick(mut w: Self, mut s: net.Server, tick: u32);
+    /// Someone wants in, and is who they say: `serve` has checked the login. Answer at once: their id (as a rule `who.uid`), or why not.
+    fn admit(mut w: Self, mut store: realm.Store, who: realm.Login) -> Result<u32, str>;
+    fn enter(mut w: Self, mut s: net.Server, mut store: realm.Store, uid: u32);
+    fn leave(mut w: Self, mut s: net.Server, mut store: realm.Store, uid: u32);
+    fn mail(mut w: Self, mut s: net.Server, mut store: realm.Store, uid: u32, m: net.Mail);
+    /// One step. Inputs from `s.input(uid)`, results with `s.put`, what each sees with `s.look`, words with `s.tell(uid, call, data, reliable)`,
+    /// what must survive with `store.set`. Everything one tick changes in the store is saved together.
+    fn tick(mut w: Self, mut s: net.Server, mut store: realm.Store, tick: u32);
 }
 pub struct RealmDesc { game, version, port, tick_rate = 20, players = 2000, server: net.ServerDesc, per_address, data = "realm-data", .. }
 pub fn serve<W: World>(d: RealmDesc, mut w: W)     // until told to stop (SIGTERM: closes the door, saves, says goodbye)
@@ -77,6 +78,24 @@ pub fn Server.open(d: ServerDesc) -> Server;  .wait(ms, mut events);  .send(id, 
 pub fn Server.udp_send(to, bytes)             // the UDP socket of the same port number
 pub fn Client.dial(url) -> Client;  .poll(now, mut messages);  .send(bytes) -> bool;  .state();  .close(..)      // ws:// and wss://
 ```
+
+```blood
+// realm/store.blood (stands; README.md shows the loop around it)
+pub fn save(d: StoreDesc, desk: Desk)                      // the saving thread; `serve` forks it
+pub fn Store.start(d, desk) -> Store fails { Trouble };  .get(key) -> Option<[u8]>;  .set(key, bytes);  .remove(key);  .each(prefix, f)
+pub fn Store.pump(mut s, desk, now)                        // `serve`: after every tick
+pub fn Store.stop(mut s, d, desk) fails { Trouble }        // `serve`: at the end
+
+// realm/accounts.blood: a password costs about 15 ms of Argon2id and waits behind others, so the answer comes later. `serve` holds the connection meanwhile,
+// and `World.admit` only ever hears of people who have passed. Nothing in a World waits.
+pub struct Login { uid: u32, name: str, fresh: bool, extra: Vec<u8> }     // fresh: the account was made just now. extra: the game's own hello
+pub fn check_logins(desk: LoginDesk)                       // a thread that hashes; `serve` forks one or two
+pub fn Accounts.ask(mut a, mut store, desk, now, conn: u64, from: str, hello: [u8])         // a session was welcomed. Never waits
+pub fn Accounts.answers(mut a, mut store, desk, now) -> Vec<Answered { conn: u64, result: Result<Login, str> }>   // every tick
+pub fn Accounts.forget(mut a, conn: u64)                   // the connection went away before its answer
+```
+`serve`: a welcomed session goes to `ask` and is given 15 s. `.Err(why)`: `session.close(why)`. `.Ok(login)`: `admit`; a uid that is already in the
+world is taken over: `leave(uid)`, the old session is closed with "logged in elsewhere", then `enter(uid)`, all in one tick.
 
 ## Rules
 - **Everything is written in Blood.** No new C, C++, JavaScript or foreign library, neither in the engine nor in tools and tests. Needed and missing: write
