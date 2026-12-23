@@ -148,8 +148,8 @@ dark creases), a list of knobs, moves as text, and a function that turns knobs i
 | --- | --- | --- | --- |
 | thornback | 5106, 3042, 1158 | 58 | 13 µs |
 | gustling | 5376, 3260, 848 | 69 | 5 to 8 µs |
-| grumm | 4735, 3168, 952 | 68 | 9 to 18 µs |
-| palemaw | 3781, 2609, 413 | 69 | 11 to 23 µs |
+| grumm | 4759, 3168, 952 | 68 | 9 to 19 µs |
+| palemaw | 3781, 2609, 413 | 69 | 16 to 33 µs |
 
 Native, one thread of an arm64 desktop (its fast cores to its slow ones), walking; making one takes 10 to 20 ms. `strike` brings the brute's fists down on both sides of the target and closes the
 palemaw's petals on it, as near as arms and stem reach: about 1.7 m and 2.5 m from the middle at their own size. Marks to listen for: `roar`, `growl`, `contact`, `thud` of the brute,
