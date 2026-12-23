@@ -1,0 +1,105 @@
+/// What a lying body rests on: how thick trunk and head are, and how a pose is laid on the ground.
+namespace anim
+
+/// A point of the trunk or the head that the ground holds up when a body lies: a shoulder blade, a belt, a pack, a horn.
+/// Measured on the finished model, see `Rig.set_pads`.
+@derive(Copy) pub struct Pad {
+    pub joint: u32
+    /// Where it sits in the joint's own space.
+    pub at: math.Vec3
+}
+/// Steps round a body and from its feet to its crown in which its outermost points are sought.
+const AROUND: u64 = 12
+const UP: u64 = 5
+
+/// Learns how thick a body is from points on it in the bind pose, each with the joint it follows. Only what follows the trunk or
+/// the head counts, and only the outermost are kept. Leave out what is soft: hair, skirts, cloaks.
+pub fn Rig.set_pads(mut r: Rig, points: [(u32, math.Vec3)]) {
+    r.pads.clear()
+    for role in [HIPS, SPINE, CHEST, NECK, HEAD] {
+        let j = r.of(role)
+        if j < 0 { continue }
+        let far: Vec<f32> = Vec.filled(AROUND * UP, -1.0e9)
+        let best: Vec<i64> = Vec.filled(AROUND * UP, -1)
+        for i in 0..points.len() {
+            if points[i].0 != j.to_u32() { continue }
+            for k in 0..far.len() {
+                let up = ((k / AROUND).to_f32() / (UP - 1).to_f32() - 0.5) * 2.4
+                let a = (k % AROUND).to_f32() / AROUND.to_f32() * 6.2832
+                let d = points[i].1.dot(v3(a.sin() * up.cos(), up.sin(), a.cos() * up.cos()))
+                if d > far[k] {
+                    far[k] = d
+                    best[k] = i.to_i64()
+                }
+            }
+        }
+        best.sort()
+        let last: i64 = -1
+        for b in best {
+            if b > last { r.pads.push(Pad { joint: j.to_u32(), at: r.world[j.to_u64()].inverse().mul(Xf { p: points[b.to_u64()].1 }).p }) }
+            last = b
+        }
+    }
+}
+/// The lowest pad that follows one of `roles`: a point in model space.
+fn lowest(r: Rig, world: [Xf], roles: [u32]) -> math.Vec3 {
+    let low = v3(0.0, 1.0e9, 0.0)
+    for q in r.pads {
+        let mine = false
+        for o in roles { if r.of(o) == q.joint.to_i32() { mine = true } }
+        if !mine { continue }
+        let p = world[q.joint.to_u64()].mul(Xf { p: q.at }).p
+        if p.y < low.y { low = p }
+    }
+    low
+}
+/// Tips `joint` away from the ground, the way the bone to `end` points, so that what follows `roles` clears it; by `most` radians
+/// at the furthest. What is right below the joint cannot be cleared by tipping and is left to the hips. Returns how far it tipped.
+fn tip_up(r: Rig, mut pose: [Xf], mut world: [Xf], joint: u32, end: u32, roles: [u32], most: f32) -> math.Quat {
+    if r.of(joint) < 0 || r.of(end) < 0 { return math.Quat.IDENTITY }
+    let j = r.of(joint).to_u64()
+    let before = world[j].q
+    let left = most
+    for _k in 0..3u32 {
+        let p = lowest(r, world, roles)
+        let bone = world[r.of(end).to_u64()].p.sub(world[j].p)
+        let way = v3(bone.x, 0.0, bone.z).normalize_or_zero()
+        let flat = p.sub(world[j].p).dot(way)
+        let sure = smooth(0.04, 0.30, flat / r.hip_height)
+        if p.y >= -0.001 || left <= 0.0 || sure <= 0.0 { break }
+        let a = std.f32.min(-p.y / flat, left) * sure
+        left -= a
+        turn_to(r, mut pose, mut world, j, math.Quat.from_axis_angle(v3(-way.z, 0.0, way.x), a).mul(world[j].q))
+    }
+    world[j].q.mul(before.conjugate())
+}
+/// Lays a body on what it is made of: hips are raised, chest and head tipped, until no pad is under the ground. Hands and feet
+/// that were on the ground stay where they were.
+fn rest_on_pads(r: Rig, mut pose: [Xf], mut world: [Xf]) {
+    if r.pads.is_empty() || lowest(r, world, [HIPS, SPINE, CHEST, NECK, HEAD]).y >= 0.0 { return }
+    let ends: Vec<(u32, Xf)> = [(o, world[r.of(o).to_u64()]) for o in [HAND, HAND + RIGHT, FOOT, FOOT + RIGHT]]
+    let hips = r.of(HIPS).to_u64()
+    raise(r, mut pose, mut world, hips, -lowest(r, world, [HIPS]).y)
+    let q = tip_up(r, mut pose, mut world, SPINE, CHEST, [SPINE, CHEST], 0.5)
+    // The head stays as near to the ground as it was, and goes no deeper.
+    if r.of(NECK) >= 0 {
+        let n = r.of(NECK).to_u64()
+        turn_to(r, mut pose, mut world, n, math.Quat.IDENTITY.slerp(q.conjugate(), 0.7).mul(world[n].q))
+        let _ = tip_up(r, mut pose, mut world, NECK, HEAD, [NECK, HEAD], 0.7)
+    }
+    raise(r, mut pose, mut world, hips, -lowest(r, world, [HIPS, SPINE, CHEST, NECK, HEAD]).y)
+    for e in ends {
+        let near = 1.0 - smooth(0.12, 0.30, e.1.p.y / r.hip_height)
+        // Upper arm or thigh: two before the hand or the foot.
+        let top = e.0 - 2
+        reach(r, mut pose, mut world, r.of(top).to_u64(), r.of(top + 1).to_u64(), r.of(e.0).to_u64(), e.1.p, math.Vec3.ZERO, near)
+    }
+}
+/// Lifts a body by its hips.
+fn raise(r: Rig, mut pose: [Xf], mut world: [Xf], hips: u64, by: f32) {
+    if by <= 0.0 { return }
+    let p = r.parent[hips]
+    let up = v3(0.0, by, 0.0)
+    pose[hips].p = pose[hips].p.add(if p < 0 { up } else { rot(world[p.to_u64()].q.conjugate(), up) })
+    to_world(r, pose, mut world)
+}
