@@ -4,8 +4,8 @@ namespace gfx
 // which are first moved to where their surfaces are now and kept within the colours found around the pixel. What was hidden starts afresh.
 // The past is kept at the size of the screen, so a smaller `Post.scale` is filled up from it.
 const TAA_WGSL: str = """
-const KERNEL = 8.0; const CUBIC = 0.7; const STILL_BOX = 2.0; const MOVE_BOX = 1.0; const STILL_FRAMES = 16.0; const MOVE_FRAMES = 5.0;
-struct Taa { back: mat4x4f, past: mat4x4f, scene: vec4f, out: vec4f, jitter: vec4f, near: vec4f };  // jitter: xy in scene pixels, 1 to forget the past
+const CUBIC = 0.7; const STILL_BOX = 2.0; const MOVE_BOX = 1.0; const STILL_FRAMES = 32.0;
+struct Taa { back: mat4x4f, past: mat4x4f, scene: vec4f, out: vec4f, jitter: vec4f, near: vec4f };  // jitter: xy in scene pixels, 1 to forget the past; near: near plane now and before, how narrow the filter is, frames kept in motion
 @group(0) @binding(0) var<uniform> taa: Taa;
 @group(0) @binding(1) var lin: sampler;
 @group(0) @binding(2) var now: texture_2d<f32>;  // resolved scene; a = how much of it came from smoke, rain or glass
@@ -30,10 +30,10 @@ fn past(uv: vec2f) -> vec4f {
 }
 @fragment fn taa_fs(i: O) -> Out {
   let at = i.uv * taa.scene.xy + taa.jitter.xy; let c = vec2i(floor(at)); let last = vec2i(taa.scene.xy) - 1; let ratio = taa.out.xy * taa.scene.zw;
-  var sum = vec3f(0); var t = 0.0; var m1 = vec3f(0); var m2 = vec3f(0); var lo = vec3f(1e9); var hi = vec3f(-1e9); var z = 0.0; var zc = 0.0; var zp = c; var late = 0.0; var best = 0.0;
+  var sum = vec3f(0); var t = 0.0; var m1 = vec3f(0); var m2 = vec3f(0); var lo = vec3f(1e9); var hi = vec3f(-1e9); var z = 0.0; var zc = 0.0; var zp = c; var late = 0.0; var thin = vec2f(1, 0); var was_thin = vec2f(1, 0); var best = 0.0;
   for (var k = 0; k < 9; k++) {
-    let q = clamp(c + vec2i(k % 3 - 1, k / 3 - 1), vec2i(0), last); let s = textureLoad(now, q, 0); let v = squeeze(s.rgb); let d = (vec2f(q) + 0.5 - at) * ratio; let w = exp(-KERNEL * dot(d, d));
-    sum += v * w; t += w; best = max(best, w); m1 += v; m2 += v * v; lo = min(lo, v); hi = max(hi, v); late += s.a * w; let e = textureLoad(ms_depth, q, 0); if (k == 4) { zc = e; } if (e > z) { z = e; zp = q; }
+    let q = clamp(c + vec2i(k % 3 - 1, k / 3 - 1), vec2i(0), last); let s = textureLoad(now, q, 0); let v = squeeze(s.rgb); let d = (vec2f(q) + 0.5 - at) * ratio; let w = exp(-taa.near.z * dot(d, d));
+    sum += v * w; t += w; best = max(best, w); m1 += v; m2 += v * v; lo = min(lo, v); hi = max(hi, v); late += s.a * w; thin = vec2f(min(thin.x, s.a), max(thin.y, s.a)); let e = textureLoad(ms_depth, q, 0); if (k == 4) { zc = e; } if (e > z) { z = e; zp = q; }
   }
   let fresh = sum / max(t, 1e-5); late /= max(t, 1e-5); m1 /= 9.0; let dev = sqrt(max(m2 / 9.0 - m1 * m1, vec3f(0)));
   // Where the nearest surface around was in the last frame.
@@ -42,17 +42,17 @@ fn past(uv: vec2f) -> vec4f {
   var keep = taa.jitter.z < 0.5 && all(before >= vec2f(0)) && all(before < vec2f(1));
   if (keep) {
     // It was hidden when nothing around that place was as far away as it is.
-    let p = vec2i(before * taa.out.xy); let m = vec2i(taa.out.xy) - 1; var deep = 0.0; for (var k = 0; k < 9; k++) { deep = max(deep, 1.0 / max(textureLoad(old_depth, clamp(p + vec2i(k % 3 - 1, k / 3 - 1), vec2i(0), m), 0).x, 1e-7)); }
+    let p = vec2i(before * taa.out.xy); let m = vec2i(taa.out.xy) - 1; var deep = 0.0; for (var k = 0; k < 9; k++) { let e = textureLoad(old_depth, clamp(p + vec2i(k % 3 - 1, k / 3 - 1), vec2i(0), m), 0).xy; deep = max(deep, 1.0 / max(e.x, 1e-7)); was_thin = vec2f(min(was_thin.x, e.y), max(was_thin.y, e.y)); }
     keep = min(deep * taa.near.y, 1e5) > far * 0.96 - 0.05;
   }
   var color = fresh; var held = 0.0; var soft = 0.0;
   if (keep) {
     let speed = length((i.uv - before) * taa.out.xy); let going = saturate(speed * 4.0); let h = past(before); let p = vec2i(before * taa.out.xy); var n_ = floor(textureLoad(old, p, 0).a) * 0.125;
-    // What has no depth cannot be followed: where it comes or goes, only this frame counts.
-    n_ *= 1.0 - smoothstep(0.01, 0.05, abs(late - textureLoad(old_depth, p, 0).y));
+    // What has no depth cannot be followed: where it comes or goes, only this frame counts. At an outline it does neither, so look around, too.
+    let gone = textureLoad(old_depth, p, 0).y; n_ *= 1.0 - smoothstep(0.01, 0.05, max(max(late - was_thin.y, was_thin.x - late), max(gone - thin.y, thin.x - gone)));
     let wide = mix(STILL_BOX, MOVE_BOX, going); let a = max(m1 - dev * wide, lo); let e = min(m1 + dev * wide, hi);
     let mid = (a + e) * 0.5; let half = max((e - a) * 0.5, vec3f(1e-4)); let o = h.xyz - mid; let over = max(abs(o.x / half.x), max(abs(o.y / half.y), abs(o.z / half.z))); let was = select(h.xyz, mid + o / over, over > 1.0);
-    held = min(n_, mix(STILL_FRAMES, MOVE_FRAMES, going)); color = mix(was, fresh, best / (held + best)); soft = going * saturate(held * 0.25);
+    held = min(n_, mix(STILL_FRAMES, taa.near.w, going)); color = mix(was, fresh, best / (held + best)); soft = going * saturate(held * 0.25);
   }
   return Out(vec4f(release(color), round((held + best) * 8.0) + soft * 0.4), vec4f(zc, late, 0, 1));
 }
@@ -70,8 +70,14 @@ const SETTLE_WGSL: str = """
   let o = textureLoad(solid, vec2i(p.xy), 0).rgb; let d = abs(flat - o) * meter.x / (1.0 + max(flat, o) * meter.x); let deep = textureLoad(ms_depth, vec2i(p.xy), 0) > textureLoad(solid_depth, vec2i(p.xy), 0).x; return vec4f(c / t, select(max(max(d.r, max(d.g, d.b)) - 0.01, 0.0), 0.0, deep));
 }
 """
-/// How far the camera shifts, in pixels from side to side.
-const TAA_SHIFT: f32 = 0.5
+/// By how much smaller the scene is than the picture, `share`: how far the camera shifts, in pixels from side to side, and the last two of `Taa.near`.
+/// Four samples fill a pixel of their own size with half a pixel of shift; larger ones need all of it, a wider filter and more frames.
+fn taa_reach(share: f32) -> (f32, f32, f32) {
+    let k = ((share - 1.0) * 2.5).clamp(0.0, 1.0)
+    (0.5 + 0.5 * k, 8.0 - 4.0 * k, 5.0 * share)
+}
+/// Textures are read as if pixels were this much smaller, since many frames share the work.
+const TAA_FINE: f32 = 0.7
 /// Everything `Post.taa` needs, made when it is switched on and given back when it is switched off.
 struct Taa {
     on: bool = false
@@ -181,11 +187,12 @@ fn Frame.send_taa(mut f: Frame, aspect: f32, shift: (f32, f32)) needs { rhi.Host
     }
     let past = if f.track.has { t.was } else { f.camera }
     let forget = !f.track.has || t.fresh || is_cut(f.camera, past)
+    let reach = taa_reach(t.w.to_f32() / f.w.to_f32())
     let u: Vec<f32> = Vec.with_capacity(48)
     push_mat(mut u, between_views(f.camera, past, aspect))
     push_mat(mut u, f.track.vp)
     for v in [(f.w, f.h), (t.w, t.h)] { for x in [v.0.to_f32(), v.1.to_f32(), 1.0 / v.0.to_f32(), 1.0 / v.1.to_f32()] { u.push(x) } }
-    for v in [shift.0, shift.1, if forget { 1.0 } else { 0.0 }, 0.0, f.camera.near, past.near, 0.0, 0.0] { u.push(v) }
+    for v in [shift.0, shift.1, if forget { 1.0 } else { 0.0 }, 0.0, f.camera.near, past.near, reach.1, reach.2] { u.push(v) }
     rhi.write_f32(t.uni, 0, u)
     t.turn = 1 - t.turn
     t.was = f.camera
