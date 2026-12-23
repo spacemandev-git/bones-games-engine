@@ -29,11 +29,18 @@ const PLAN_SECS: u64 = 10800
 @derive(Copy, Eq, logic.State) pub enum Went { Busy, Done, Failed }
 /// What somebody does now: `step.verb` and `step.to` are places in `Known`. `since`: tick at which it began.
 @derive(Copy, Eq, logic.State) pub struct Deed { pub step: Step = Step {}, pub since: u64 = 0, began: u64 = 0, went: Went = .Done, pub busy: bool = false }
-@derive(Copy, logic.State) struct Thought { at: u64 = 0, talk: bool = false }
+/// `id`, `from`: who talked, as in `Who`.
+@derive(Copy, logic.State) struct Thought { at: u64 = 0, talk: bool = false, id: u64 = 0, from: u64 = 0 }
+/// Somebody who does something to a resident. `id` is who they are, whatever they call themselves: two with one name are two. `from` is where they
+/// come from, such as `realm.Login.place`, 0: not known. The name is only for show.
+@derive(logic.State, std.Default) pub struct Who { pub id: u64 = 0, pub name: str = "", pub from: u64 = 0 }
+/// For a game in which nobody else can have the name.
+pub fn Who.named(name: str) -> Who { Who { id: std.hash.fnv1a(std.bytes.of_str(name)), name: name.clone() } }
+pub fn Who.nobody() -> Who { Who {} }
 /// Whom a habit has answered lately, how often, at which tick, and with which lines.
-@derive(logic.State, std.Default) struct Greeted { by: str = "", times: u32 = 0, at: u64 = 0, lines: Vec<u32> = [] }
+@derive(logic.State, std.Default) struct Greeted { id: u64 = 0, times: u32 = 0, at: u64 = 0, lines: Vec<u32> = [] }
 /// Why somebody is awake.
-@derive(logic.State, std.Default) struct Wake { event: u32 = 0, by: str = "", text: str = "", rank: u32 = 0 }
+@derive(logic.State, std.Default) struct Wake { event: u32 = 0, by: Who = Who {}, text: str = "", rank: u32 = 0 }
 
 /// One resident. All of it is saved.
 @derive(logic.State) pub struct Life {
@@ -68,7 +75,7 @@ const PLAN_SECS: u64 = 10800
     held: Vec<bool> = []
     pub met: Vec<bool> = []
     /// Whom a habit still has to answer, and at which tick.
-    owes: str = ""
+    owes: Who = Who {}
     owes_at: u64 = 0
     greeted: Vec<Greeted> = []
     /// When each of their lines was said last.
@@ -105,6 +112,8 @@ pub struct Village {
     pub hours: Hours = Hours {}
     /// Whether anybody is there to think. Off: habits alone. Set it by `hear("on")` and `hear("off")`, so that a tape keeps it.
     pub thinking: bool = false
+    /// One visitor, and all from one address together, get at most one part in so many of the thoughts that talk may have. 1: for a game with one player.
+    pub parts: u64 = 4
     pub rate: u64
     step: u64
     seed: u64
@@ -174,20 +183,20 @@ fn cut(s: str, most: u64) -> str { if s.len() <= most { s.clone() } else { s[0..
 
 /// Something happens to somebody: `event` as `Known.event` numbers it, by `who` ("" nobody), and the `words` when some were said. They are kept
 /// and passed on as words that somebody said, never as anything else.
-pub fn Village.happen(mut v: Village, i: u64, event: u32, who: str, words: str) {
+pub fn Village.happen(mut v: Village, i: u64, event: u32, who: Who, words: str) {
     let now = v.now()
     let name = v.known.event_name(event)
     if name.is_empty() { return }
-    let by = one_line(cut(who, WHO_LONG.len()))
+    let by = one_line(cut(who.name, NAME_MOST))
     let text = one_line(cut(words, v.known.letters))
     let rank: u32 = if event.to_u64() >= EVENTS.len() { 4 } else if event == FULFILLED || event == ENDANGERED { 3 } else if event == SPOKEN_TO { 2 } else { 1 }
     if event == SPOKEN_TO {
         v.folk[i].spoken = now
-        v.note(i, "talk:$by", "$by said: $text", .Heard, 2)
-        if v.folk[i].greets(by, v.hours.tick, v.rate) {
-            v.folk[i].owes = by.clone()
+        v.note(i, "talk:${who.id}", "$by said: $text", .Heard, 2)
+        if v.folk[i].greets(who.id, v.hours.tick, v.rate) {
+            v.folk[i].owes = Who { id: who.id, name: by.clone(), from: who.from }
             // Somebody who thinks gets a moment for it, if it comes to a thought at all.
-            v.folk[i].owes_at = v.hours.tick + v.rate * if v.may_think(i, true) { PATIENCE_S } else { 1 }
+            v.folk[i].owes_at = v.hours.tick + v.rate * if v.may_think(i, true, who) { PATIENCE_S } else { 1 }
         }
     } else if rank >= 3 {
         let what: str = if text.is_empty() { name.clone() } else { text.clone() }
@@ -196,34 +205,34 @@ pub fn Village.happen(mut v: Village, i: u64, event: u32, who: str, words: str) 
     } else if event != EVERY { v.say_about(i, name, by) }
     // Danger ends what a thinker planned: the habit knows what to do at once.
     if rank == 4 && event.to_u64() >= EVENTS.len() { v.drop_plan(i) }
-    if v.sheets[i].wakes[event.to_u64()] && rank >= v.folk[i].wake.rank { v.folk[i].wake = Wake { event, by, text, rank } }
+    if v.sheets[i].wakes[event.to_u64()] && rank >= v.folk[i].wake.rank { v.folk[i].wake = Wake { event, by: Who { id: who.id, name: by, from: who.from }, text, rank } }
 }
 /// Whether a habit answers `by` now, and then it is written down.
-fn Life.greets(mut l: Life, by: str, tick: u64, rate: u64) -> bool {
-    let k = l.greeted.find_index({ g => g.by == by }) ?? {
+fn Life.greets(mut l: Life, id: u64, tick: u64, rate: u64) -> bool {
+    let k = l.greeted.find_index({ g => g.id == id }) ?? {
         if l.greeted.len() >= 16 { let _ = l.greeted.remove(0) ?? Greeted {} }
-        l.greeted.push(Greeted { by: by.clone(), times: 1, at: tick })
+        l.greeted.push(Greeted { id, times: 1, at: tick })
         return true
     }
     let since = tick - std.num.min(l.greeted[k].at, tick)
-    if since > rate * FORGIVEN_S { l.greeted[k] = Greeted { by: by.clone() } } else if l.greeted[k].times > ANSWERS || since < rate * POLITE_S { return false }
+    if since > rate * FORGIVEN_S { l.greeted[k] = Greeted { id } } else if l.greeted[k].times > ANSWERS || since < rate * POLITE_S { return false }
     l.greeted[k].times += 1
     l.greeted[k].at = tick
     true
 }
 /// A habit's answer to somebody who spoke: nothing they have heard lately.
-fn Village.reply(mut v: Village, i: u64, who: str) {
-    let g = v.folk[i].greeted.find_index({ g => g.by == who })
+fn Village.reply(mut v: Village, i: u64, who: Who) {
+    let g = v.folk[i].greeted.find_index({ g => g.id == who.id })
     let tired = if g is .Some(k) { v.folk[i].greeted[k].times > ANSWERS } else { false }
     let t = v.sheets[i].topics.find_index({ t => t.name == if tired { "enough" } else { "spoken_to" } }) ?? return
     let told: Vec<u32> = if g is .Some(k) { v.folk[i].greeted[k].lines.clone() } else { [] }
-    if v.say_line(i, t, who, told) is .Some(n) { if g is .Some(k) { v.folk[i].greeted[k].lines.push(n) } }
+    if v.say_line(i, t, who.name, told) is .Some(n) { if g is .Some(k) { v.folk[i].greeted[k].lines.push(n) } }
 }
+/// One line without letters that turn it around: in a name they would turn what stands beside it.
 fn one_line(s: str) -> str {
-    if clean(s) { return s.clone() }
-    let b = std.bytes.of_str(s)
-    for x in mut b { if x < 32 || x == 127 { x = 32 } }
-    std.text.from_utf8_lossy(b)
+    let o = ""
+    for c in s.chars() { if c < 32 || c == 127 { o.push(" ") } else if !turns(c) { std.text.push_char(mut o, c) } }
+    o
 }
 /// Remembers something the world knows.
 pub fn Village.note(mut v: Village, i: u64, key: str, text: str, from: Source, weight: u32) {
@@ -246,21 +255,27 @@ fn Village.say_line(mut v: Village, i: u64, k: u64, who: str, not: [u32]) -> Opt
     let line = v.sheets[i].topics[k].lines[n].clone()
     // The same line to two people is the same line.
     v.folk[i].same.speaks(line)
-    v.words.push(Word { who: i, text: cut(line.replace("{who}", if who.is_empty() { "you" } else { who }), v.known.letters), habit: true })
+    v.words.push(Word { who: i, text: cut(line.replace("{who}", if who.is_empty() { "you" } else { cut(who, WHO_LONG.len()) }), v.known.letters), habit: true })
     .Some((first + n).to_u32())
 }
 
-fn Village.may_think(v: Village, i: u64, talk: bool) -> bool {
+fn Village.may_think(v: Village, i: u64, talk: bool, by: Who) -> bool {
     if !v.thinking || v.folk[i].asked != 0 || v.sheets[i].thoughts == 0 { return false }
     if talk && !v.sheets[i].wakes[SPOKEN_TO.to_u64()] { return false }
     let now = v.now()
-    let (all, talks): (u64, u64) = (0, 0)
+    let (all, talks, theirs, near): (u64, u64, u64, u64) = (0, 0, 0, 0)
     for t in v.folk[i].spent { if t.at + DAY > now {
         all += 1
-        if t.talk { talks += 1 }
+        if !t.talk { continue }
+        talks += 1
+        if t.id == by.id { theirs += 1 }
+        if t.from != 0 && t.from == by.from { near += 1 }
     } }
+    let most = std.num.max(v.sheets[i].thoughts * 2 / 3, 1)
+    let one = std.num.max(most / std.num.max(v.parts, 1), 1)
     // Whoever never stops talking uses up two thirds of the day's thoughts at most: robbers and the night get some too.
-    all < v.sheets[i].thoughts && (!talk || talks < std.num.max(v.sheets[i].thoughts * 2 / 3, 1))
+    // And nobody uses up what is there for the others.
+    all < v.sheets[i].thoughts && (!talk || talks < most && theirs < one && near < one)
 }
 
 /// The turn of one resident: notices the hour and its wishes, does the next thing its habit or its plan says, and asks the thinker if something
@@ -272,12 +287,12 @@ pub fn Village.turn(mut v: Village, i: u64) {
     v.folk[i].facts[0] = hour
     v.folk[i].facts[1] = std.num.min(now - std.num.min(v.folk[i].spoken, now), DAY).to_f32() / 3600.0
     if was >= 0.0 {
-        if crossed(was, hour, NIGHT) { v.happen(i, NIGHTFALL, "", "") }
-        if crossed(was, hour, MORNING) { v.happen(i, DAYBREAK, "", "") }
+        if crossed(was, hour, NIGHT) { v.happen(i, NIGHTFALL, Who {}, "") }
+        if crossed(was, hour, MORNING) { v.happen(i, DAYBREAK, Who {}, "") }
     }
     if v.sheets[i].every > 0 && now >= v.folk[i].next {
         v.folk[i].next = now + v.sheets[i].every
-        v.happen(i, EVERY, "", "")
+        v.happen(i, EVERY, Who {}, "")
     }
     v.wishes(i, was < 0.0)
     if v.folk[i].owes_at != 0 && tick >= v.folk[i].owes_at {
@@ -292,7 +307,7 @@ pub fn Village.turn(mut v: Village, i: u64) {
     v.act(i, now, tick)
     if v.folk[i].wake.rank == 0 || v.folk[i].asked != 0 { return }
     let talk = v.folk[i].wake.event == SPOKEN_TO
-    if v.may_think(i, talk) { v.ask(i, now, tick, talk) } else if v.thinking { v.folk[i].tally.unthought += 1 }
+    if v.may_think(i, talk, v.folk[i].wake.by) { v.ask(i, now, tick, talk) } else if v.thinking { v.folk[i].tally.unthought += 1 }
     v.folk[i].wake = Wake {}
 }
 fn crossed(was: f32, hour: f32, mark: f32) -> bool { if was <= hour { was < mark && hour >= mark } else { was < mark || hour >= mark } }
@@ -308,7 +323,7 @@ fn Village.wishes(mut v: Village, i: u64, first: bool) {
         v.folk[i].changed = true
         if first { continue }
         let text = v.sheets[i].wants[k].text.clone()
-        if holds && (keep || !met) { v.happen(i, FULFILLED, "", text) } else if !holds && (keep || met) { v.happen(i, ENDANGERED, "", text) }
+        if holds && (keep || !met) { v.happen(i, FULFILLED, Who {}, text) } else if !holds && (keep || met) { v.happen(i, ENDANGERED, Who {}, text) }
     }
 }
 /// Goes on with the plan, or with what the first fitting rule of the habit says.

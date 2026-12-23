@@ -9,7 +9,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 ## [Unreleased]
 
 ### Added
-- `residents`: characters with a home, wishes, habits and memory who live in a world for days and wake only when something concerns them. Habits are rules in a text file and need no model; an outside program may think for them over stdin and stdout, within a daily budget. A scripted one comes with it.
+- `residents`, experimental: characters with a home, wishes, habits and memory who live in a world for days and wake only when something concerns them. Habits are rules in a text file and need no model; an outside program may think for them over stdin and stdout, within a daily budget. A scripted one comes with it.
 - `start_world`: `serve --residents games/start_world/residents` lets three people live on the hill. Their names say that they are machines, and `/mute oda` quiets one.
 - Windows, new and tried on one PC only (Windows 10, an RTX 5080, Vulkan): games run there, and `tools/pack.sh GAME "Title" windows` makes a zip for players. Games are built for it on Linux; Bones itself is not made for Windows yet. [docs/WINDOWS.md](docs/WINDOWS.md) says what was tried and what was not.
 - `games/residents_demo`: a mill for one player and no server. Mara lives there, remembers what you ask for and does it in the evening; `MILL_RECORD` and `MILL_REPLAY` repeat a day without the thinker.

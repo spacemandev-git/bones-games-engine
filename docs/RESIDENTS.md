@@ -2,6 +2,8 @@
 
 Residents are characters who live in your world for days: they have a home, wishes, habits and a memory, sleep until something concerns them, and need no language model, though a program of yours may think for them.
 
+**Experimental**: new in 0.2, and names and files may still change.
+
 ```sh
 tools/bones run residents_demo --window        # a mill, its miller Mara, and you
 ```
@@ -48,6 +50,10 @@ Write many lines, and lines with a point of view. Habits repeat themselves: that
 ## A program that thinks
 
 It reads a line from stdin and writes a line to stdout, in any language. There is no key, no provider and no network in the engine: that is your program's business.
+
+> **The thinker runs with all the rights of your server.** Use only a program you trust, run it as a user of its own if you can, and give it no tools that a player's words could set off.
+
+Of your environment it sees only `PATH`, `HOME` and `LANG`, so secrets of the server are not in it. What it needs beside them you name: `--thinker-env MODEL_KEY,MODEL_URL`.
 ```
 {"id":17,"who":"mara","woke":"spoken_to","by":"Ann","said":"Could you light the lamp at the quay?","hour":14.5,"at":"mill","left":7,"limit":900,"may":["walk PLACE","light"], …}
 {"id":17,"say":"Not now, Ann. Tonight.","notes":[{"key":"later","text":"Ann wants light at the quay","weight":4}]}
@@ -71,13 +77,18 @@ If the program is late (20 s), talks nonsense, or dies, habits go on; it is star
 `budget` is the most that is ever asked, also over a restart: a thought counts as spent, on disk, before it is asked. **A day is a day of their world**: with `--day 10` twelve thoughts are
 twelve in ten minutes, 144 times the cost above. Your program should have a limit of its own as well.
 
+Talk gets two thirds of the thoughts at most, and one visitor, or all from one address together, a quarter of those: with twelve thoughts, two. So nobody uses up what is there for the
+others, and a family behind one address shares.
+
 ## What you owe your players
 
 - **Tell them that they talk to a machine.** The law asks for it in a growing number of countries, and decency everywhere. The engine helps: `Village.label` ends in "(machine)", `start_world` says it
   once to everybody who talks to one, and the plainest claims to be a person ("I am a human") are not said. If you write your own name plates, keep it there.
 - **Let them be left alone**: `/mute oda` in `start_world`. Whoever mutes a resident is neither spoken to nor listened to.
 - **What players say goes to the program**, with their names in the game. If it sends that to somebody else, say so before they play.
-- A thinker's own words are checked only for length, web addresses and your list `never`. If children play, your program has to do more.
+- **Residents may repeat what they were told. Tell them nothing private**, and tell your players the same: what one of them says may come back in words to another.
+- The check of a thinker's words (length, web addresses, your list `never`) is a rough one. It sees through odd spaces and unseen letters, not through other spellings, and it is **no
+  protection for children**: if they play, your program has to do that.
 
 ## In your own game
 
