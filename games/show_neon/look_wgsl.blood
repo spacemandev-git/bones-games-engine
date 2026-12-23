@@ -1,0 +1,294 @@
+/// The shaders of the street. All light comes from `gfx`; these say what the surfaces are, and fill the air.
+namespace show_neon
+
+const COMMON: str = """
+struct Night {
+  t: vec4f,        // seconds, first loading 0..1, slice turn, brightness of the holograms
+  pulse: vec4f,    // where a sign came back, seconds since
+  tint: vec4f,     // its colour, strength
+  steam: array<vec4f, 12>,
+  level: array<vec4f, 64>,
+  call: array<vec4f, 3>,       // a door that waits, how strongly it calls
+  call_tint: array<vec4f, 3>,
+};
+@group(1) @binding(0) var<uniform> night: Night;
+@group(1) @binding(1) var grain_map: texture_2d<f32>;
+@group(1) @binding(2) var glow_map: texture_3d<f32>;
+@group(1) @binding(3) var tile: sampler;
+@group(1) @binding(4) var third: texture_2d<f32>;   // the script, or for the ground the mirrored street
+const HALF: f32 = 4.6;
+fn bend(z: f32) -> f32 { let t = max(-z - 4.0, 0.0); return 3.4 * (1.0 - cos(min(t, 70.0) * 0.045)); }
+fn h1(n: u32) -> f32 { var h = n * 1664525u + 1013904223u; h = (h ^ (h >> 15u)) * 0x2c1b3c6du; h = (h ^ (h >> 12u)) * 0x297a2d39u; return f32((h ^ (h >> 15u)) >> 8u) / 16777216.0; }
+fn h2(p: vec2f) -> f32 { var q = fract(vec3f(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
+/// Light passing a point from all sides, from the coarse map of the street.
+fn glow_at(w: vec3f) -> vec3f { return textureSampleLevel(glow_map, bones_linear, vec3f((w.x - bend(w.z) + 6.0) / 12.0, w.y / 10.0, (14.0 - w.z) / 76.0), 0.0).rgb; }
+/// The wave of light that runs out when a sign comes back.
+fn wave(w: vec3f) -> vec3f { if (night.tint.w <= 0.0) { return vec3f(0); } let r = length((w - night.pulse.xyz) * vec3f(1, 0.6, 1)); let k = r - night.pulse.w * 11.0; return night.tint.rgb * night.tint.w * exp(-k * k * select(0.18, 5.0, k > 0.0)) * 1.6 / (1.0 + r * 0.16); }
+"""
+
+const STREET: str = """
+struct O { @builtin(position) p: vec4f, @location(0) @interpolate(perspective, centroid) w: vec3f, @location(1) @interpolate(perspective, centroid) n: vec3f, @location(2) @interpolate(perspective, centroid) uv: vec2f, @location(3) @interpolate(perspective, centroid) c: vec3f, @location(4) @interpolate(flat) k: u32 };
+@vertex fn vs(@location(0) p: vec3f, @location(1) n: vec4f, @location(2) uv: vec2f, @location(3) c: vec4f, @location(4) k: u32) -> O { return O(bones.vp * vec4f(p, 1), p, n.xyz, uv, c.rgb, k); }
+@vertex fn vs_mirror(@location(0) p: vec3f, @location(1) n: vec4f, @location(2) uv: vec2f, @location(3) c: vec4f, @location(4) k: u32) -> O { return O(bones.vp * vec4f(p.x, -p.y, p.z, 1), p, n.xyz, uv, c.rgb, k); }
+
+/// A lit room behind a window: the ray is followed to its walls.
+fn room(uv: vec2f, w: vec3f, n: vec3f, eye: vec3f, seed: f32, c: vec3f) -> vec3f {
+  let v = normalize(w - eye); let t = normalize(cross(vec3f(0, 1, 0), n)); let r = vec3f(dot(v, t), v.y, max(-dot(v, n), 0.05)); let p = vec3f(uv.x * 1.2 - 0.6, uv.y * 1.4 + 0.75, 0.0);
+  let sx = select(-1.3, 1.3, r.x > 0.0); let sy = select(0.0, 2.6, r.y > 0.0); let tx = (sx - p.x) / select(r.x, 1e-3, abs(r.x) < 1e-3); let ty = (sy - p.y) / select(r.y, 1e-3, abs(r.y) < 1e-3); let tz = 2.4 / r.z; let k = min(tx, min(ty, tz)); let q = p + r * k;
+  let d = q - vec3f(0.3 * seed, 2.2, 1.1); var o = c * (0.9 / (0.6 + dot(d, d) * 0.55));
+  if (tz <= min(tx, ty)) { let b = floor(q.x * 2.3 + seed * 9.0); let top = 0.5 + 1.3 * h2(vec2f(b, floor(seed * 91.0))); if (q.y < top) { o *= 0.22 + 0.25 * h2(vec2f(b, floor(q.y * 5.0))); } if (abs(q.x - 0.4) < 0.28 && abs(q.y - 1.85) < 0.2) { o *= vec3f(0.45, 0.6, 0.5); } } else if (ty <= tx && r.y < 0.0) { o *= 0.35; } else if (tx < ty) { o *= 0.75; }
+  let cw = 0.06 + 0.34 * fract(seed * 7.3); let edge = min(uv.x, 1.0 - uv.x); if (edge < cw) { o = c * (0.30 + 0.16 * sin(uv.x * 80.0 + sin(uv.y * 4.0)) ) * mix(vec3f(1), vec3f(0.9, 0.55, 0.35), fract(seed * 3.1)); }
+  return o;
+}
+struct Stuff { s: BonesSurface, flat_n: vec3f };
+fn stuff(i: O) -> Stuff {
+  let mat = i.k & 255u; let level = night.level[(i.k >> 8u) & 63u].x; let par = f32(i.k >> 16u) / 65535.0; let base = i.c * i.c; let v = normalize(bones.eye.xyz - i.w);
+  let dx = dpdx(i.uv); let dy = dpdy(i.uv); let a = textureSampleGrad(grain_map, tile, i.uv * 0.9, dx * 0.9, dy * 0.9); let b = textureSampleGrad(grain_map, tile, i.uv * 0.13 + 0.37, dx * 0.13, dy * 0.13);
+  let foot = max(length(dx), length(dy)); let px = dpdx(i.w); let py = dpdy(i.w);
+  var n = normalize(i.n); if ((mat == 5u || mat == 6u || mat == 13u) && dot(n, v) < 0.0) { n = -n; }
+  let flat_n = n; var h = 0.0; var alb = base; var rough = 0.55; var metal = 0.0; var em = vec3f(0); var ao = 1.0; var through = 0.0;
+  let side = abs(i.w.x - bend(i.w.z)); let out = smoothstep(HALF + 0.08, HALF - 0.04, side) * step(-60.0, i.w.z); let run = smoothstep(0.45, 0.75, b.a * 0.6 + a.a * 0.4);
+  switch (mat) {
+    case 0u: { alb *= 0.75 + 0.5 * b.r; let chip = smoothstep(0.66, 0.80, a.b * a.r * 1.5); alb = mix(alb, vec3f(0.07, 0.035, 0.018), chip * 0.4); rough = 0.38 + 0.3 * a.r + 0.2 * chip; h = a.g * 0.0006; }
+    case 1u: { alb *= 0.45 + 0.75 * b.r + 0.35 * a.r; alb *= 1.0 - 0.45 * run * out; alb = mix(alb, alb * vec3f(0.75, 0.9, 0.62), b.b * 0.5); rough = 0.86 - 0.12 * a.g; h = a.r * 0.010 + a.g * 0.0025; }
+    case 2u: { let q = i.uv / vec2f(0.20, 0.10); let row = floor(q.y); let g = vec2f(fract(q.x + 0.5 * (row - 2.0 * floor(row * 0.5))), fract(q.y)); let e = min(min(g.x, 1.0 - g.x) * 0.20, min(g.y, 1.0 - g.y) * 0.10); let soft = max(foot * 0.7, 0.0015); let joint = mix(1.0 - smoothstep(0.003 - soft, 0.003 + soft, e), 0.07, saturate(foot * 18.0));
+      let id = h2(vec2f(floor(q.x + 0.5 * (row - 2.0 * floor(row * 0.5))), row)); alb *= mix(1.0, 0.55 + 0.9 * id, saturate(1.0 - foot * 20.0)) * (0.75 + 0.5 * b.r); alb = mix(alb, vec3f(0.03, 0.028, 0.022), joint * 0.8); rough = mix(0.16 + 0.2 * a.r + 0.2 * b.b, 0.9, joint); h = (1.0 - joint) * 0.003 * saturate(1.0 - foot * 40.0) + a.r * 0.0015; }
+    case 3u: { metal = 0.9; let rust = smoothstep(0.52, 0.68, b.r * 0.6 + a.r * 0.4); alb = mix(alb * 1.6, vec3f(0.10, 0.042, 0.018), rust); metal *= 1.0 - rust; rough = 0.28 + 0.25 * a.a + 0.45 * rust; h = a.g * 0.0005; }
+    case 4u: { let t = i.uv.y / 0.075; let s = abs(fract(t) - 0.5) * 2.0; h = smoothstep(0.0, 0.8, s) * 0.012 * saturate(1.0 - foot * 25.0); alb *= (0.6 + 0.6 * b.r) * (0.7 + 0.3 * s); let mark = smoothstep(0.62, 0.66, b.b * 0.7 + b.r * 0.3); alb = mix(alb, vec3f(0.12, 0.055, 0.025), mark * 0.5 * a.a); rough = 0.42 + 0.3 * a.r; metal = 0.3; }
+    case 5u: { alb = mix(base, vec3f(0.42, 0.36, 0.25), step(0.5, par) * 0.8) * (0.7 + 0.5 * b.r); alb *= 1.0 - 0.35 * run; rough = 0.55; through = 0.65; h = a.g * 0.0012 + b.r * 0.02; }
+    case 6u: { let mid = abs(i.uv.x - 0.5) * 2.0; alb *= 0.8 + 0.5 * smoothstep(0.15, 0.0, mid) + 0.3 * i.uv.y; rough = 0.42 + 0.2 * mid; through = 0.35; }
+    case 7u: { let nv = abs(dot(n, v)); em = base * level * par * 64.0 * mix(vec3f(0.42), vec3f(1.05), nv * nv) + vec3f(0.10) * base.g * level * nv * nv * nv; alb = base * 0.3; rough = 0.3; }
+    case 8u: { let g = textureSampleLevel(grain_map, tile, i.uv.yx * vec2f(0.25, 1.7), clamp(log2(foot * 440.0), 0.0, 6.0)); alb *= 0.45 + 0.9 * g.a + 0.2 * a.r; rough = 0.5 + 0.25 * g.a; h = g.a * 0.002; }
+    case 9u: {
+      let s = textureSampleGrad(third, tile, i.uv, dx, dy).r; let aa = clamp(foot * 24.0, 0.03, 0.4); let line = smoothstep(0.8125 - aa, 0.8125 + aa, s); let mode = floor(par * 4.0); let power = fract(par * 4.0) * 16.0;
+      if (mode < 0.5) { let core = smoothstep(0.84, 0.97, s); em = level * power * (mix(base, vec3f(1), core * 0.55) * line + base * s * s * s * 0.10); alb = mix(vec3f(0.018, 0.020, 0.018), base * 0.2 + 0.06, line); rough = mix(0.45, 0.12, line); }
+      else if (mode < 1.5) { let worn = 0.75 + 0.35 * b.r; em = level * power * 0.55 * mix(base, vec3f(1), 0.18) * worn * (1.0 - line * 0.93); alb = mix(base * 0.4, vec3f(0.02), line); rough = 0.75; }
+      else { em = level * power * mix(base * 0.16 * (0.7 + 0.6 * b.r), mix(base, vec3f(1), 0.45), line); alb = mix(base * 0.18, vec3f(0.5), line); rough = 0.6; }
+    }
+    case 10u: { alb = vec3f(0.012); rough = 0.09; em = room(i.uv, i.w, flat_n, bones.eye.xyz, par, base) * level * 0.55; if (level < 0.05) { em = vec3f(0); } h = a.a * 0.0008; }
+    case 11u: {
+      let t = select(i.w.x, i.w.z, abs(flat_n.x) > 0.5); let q = vec2f(t, i.w.y) / vec2f(0.62, 0.95); let c = floor(q); let g = fract(q); let blur = saturate(max(length(px), length(py)) * 1.5 - 0.3); let id = h2(c + floor(par * 997.0)); let floor_on = step(0.86, h2(vec2f(c.y, floor(par * 313.0))));
+      let on = max(step(0.86, id), floor_on * step(0.25, id)); let pane = step(0.18, g.x) * step(g.x, 0.82) * step(0.25, g.y) * step(g.y, 0.78); let tone = mix(vec3f(1.0, 0.62, 0.28), vec3f(0.45, 0.95, 0.66), step(0.72, fract(id * 17.0)));
+      em = tone * mix(on * pane, 0.10, blur) * (0.4 + 0.8 * fract(id * 31.0)) * 1.1 * step(abs(flat_n.y), 0.5); alb = base; rough = 0.5; }
+    case 12u: { alb = base * (0.6 + 0.4 * b.r); rough = 0.07 + 0.2 * step(0.4, par); through = 0.45; em = base * 0.02; }
+    case 13u: {
+      let t = night.t.x; if (par > 0.55) {
+        let z = i.uv * 9.0; let ca = pow(0.5 + 0.5 * sin(z.x + 1.3 * sin(z.y * 1.4 + t * 1.1) + t * 0.7), 3.0) + pow(0.5 + 0.5 * sin(z.y * 1.7 + 1.5 * sin(z.x * 1.1 - t) - t * 0.5), 3.0); em = base * (0.35 + 0.5 * ca) * level * 1.3;
+        for (var j = 0u; j < 3u; j++) { let s = par * 40.0 + f32(j) * 2.1; let f = vec2f(fract(i.uv.x * 1.6 + 0.11 * sin(t * 0.6 + s) * 2.0 + s) - 0.5, fract(i.uv.y * 1.82 + 0.3 * f32(j)) - 0.5 + 0.12 * sin(t * 0.9 + s)); let l = length(f * vec2f(1.0, 2.6)); em = mix(em, vec3f(1.0, 0.22, 0.03) * level * 0.9, smoothstep(0.075, 0.05, l)); }
+      } else {
+        let c = floor(i.uv * 60.0); let g = fract(i.uv * 60.0) - 0.5; let dotty = mix(smoothstep(0.45, 0.25, length(g)), 0.4, saturate(foot * 90.0)); let q = c / 60.0; let m = floor(par * 8.0);
+        let bar = step(fract(q.y * 5.0 + 0.5), 0.5 + 0.45 * sin(floor(q.x * 24.0) * 1.7 + t * (1.0 + m))); let ring = smoothstep(0.3, 0.0, abs(fract(length(q - vec2f(0.1, 1.0)) * 6.0 - t * 0.5) - 0.5)); em = base * dotty * mix(bar, ring, step(2.0, m)) * level * 2.4; }
+      alb = vec3f(0.01); rough = 0.12; }
+    case 14u: { let rib = 0.72 + 0.28 * cos(i.uv.y * 260.0); em = base * level * par * 64.0 * rib * mix(vec3f(1), base, 0.4); alb = base * 0.5; rough = 0.8; }
+    default: {}
+  }
+  // Rain: what faces up is soaked and smooth, walls carry runs of water.
+  let up = saturate(flat_n.y); if (mat != 7u && mat != 9u && mat != 10u && mat != 11u) { let wet = out * max(up * 0.95, 0.55 * run); alb *= mix(vec3f(1), 0.45 + 0.4 * alb, wet); rough = mix(rough, 0.10 + 0.12 * a.r, wet); h *= 1.0 - 0.6 * up * out; }
+  let r1 = cross(py, n); let r2 = cross(n, px); let det = dot(px, r1); let g = sign(det) * (dpdx(h) * r1 + dpdy(h) * r2); n = normalize(abs(det) * n - g + n * 1e-9);
+  let s = BonesSurface(alb, clamp(rough, 0.05, 1.0), n, metal, em, ao, 0.0, 0.0, through, 1.5); return Stuff(s, flat_n);
+}
+@fragment fn fs(i: O) -> @location(0) vec4f {
+  let q = stuff(i); bones_flat_normal = q.flat_n; let mat = i.k & 255u; var c: vec3f;
+  if (mat == 11u) { c = q.s.emissive + q.s.albedo * bones_irradiance(q.s.normal, i.w); let far = 1.0 - exp(-max(distance(i.w, bones.eye.xyz) - 40.0, 0.0) * 0.0125); let drift = textureSampleLevel(grain_map, tile, vec2f(i.w.x * 0.004 + night.t.x * 0.002, i.w.y * 0.010), 1.0).r; let haze = mix(vec3f(0.30, 0.125, 0.034), vec3f(0.016, 0.060, 0.052), smoothstep(2.0, 40.0, i.w.y + 26.0 * (drift - 0.5))) * (0.55 + 0.9 * drift); c = c * exp(-far * 0.9) + haze * far; }
+  else if (mat == 7u) { c = q.s.emissive; } else {
+    // One bounce: the light of the coarse map just off the surface, taken as coming back from walls of middling colour.
+    let bounce = glow_at(i.w + q.flat_n * 0.75) * vec3f(0.074, 0.072, 0.062); c = bones_light(q.s, i.w, i.p.xy) + q.s.albedo * (1.0 - q.s.metal) * bounce; c += q.s.albedo * wave(i.w); }
+  return vec4f(bones_fog(c, i.w), 1);
+}
+/// The mirrored street: its own light, and the coarse map for the rest.
+@fragment fn fs_mirror(i: O) -> @location(0) vec4f {
+  let q = stuff(i); let c = q.s.emissive + q.s.albedo * (glow_at(i.w + q.flat_n * 0.6) * 0.30 + wave(i.w)) ; return vec4f(min(bones_fog(c, vec3f(i.w.x, -i.w.y, i.w.z)), vec3f(24)), 1);
+}
+struct B { @builtin(position) p: vec4f, @location(0) uv: vec2f };
+@vertex fn back(@builtin(vertex_index) i: u32) -> B { let q = vec2f(f32((i << 1u) & 2u), f32(i & 2u)); return B(vec4f(q * 2.0 - 1.0, 0.0, 1.0), vec2f(q.x, 1.0 - q.y)); }
+fn sky_of(uv: vec2f, flip: f32) -> vec3f { let d = normalize(bones_world_from_depth(uv, 0.5) - bones.eye.xyz); let c = bones_sky(vec3f(d.x, d.y * flip, d.z)); return bones_fog(c, bones.eye.xyz + d * 90.0); }
+@fragment fn fs_back(i: B) -> @location(0) vec4f { return vec4f(sky_of(i.uv, 1.0), 1); }
+@fragment fn fs_back_mirror(i: B) -> @location(0) vec4f { return vec4f(sky_of(i.uv, -1.0), 1); }
+"""
+
+const STREET_CAST: str = """
+@vertex fn vs(@location(0) p: vec3f, @location(4) k: u32) -> @builtin(position) vec4f { return bones_cast.vp * vec4f(p, 1); }
+"""
+
+/// Low cloud lit from below by the town.
+const NIGHT_SKY: str = """
+fn sn(p: vec2f) -> f32 { let i = floor(p); let f = fract(p); let u = f * f * (3.0 - 2.0 * f); let k = vec2f(127.1, 311.7); let a = fract(sin(dot(i, k)) * 43758.5); let b = fract(sin(dot(i + vec2f(1, 0), k)) * 43758.5); let c = fract(sin(dot(i + vec2f(0, 1), k)) * 43758.5); let d = fract(sin(dot(i + vec2f(1, 1), k)) * 43758.5); return mix(mix(a, b, u.x), mix(c, d, u.x), u.y); }
+fn sky(d: vec3f) -> vec3f {
+  let up = max(d.y, 0.0); let q = d.xz / (up + 0.16); let c = sn(q * 1.1) * 0.5 + sn(q * 2.6 + 7.0) * 0.3 + sn(q * 6.0) * 0.2; let low = exp(-up * 4.5); let ahead = pow(saturate(dot(normalize(vec3f(d.x, 0.0, d.z) + vec3f(0, 1e-4, 0)), normalize(vec3f(0.12, 0.0, -1.0)))), 3.0);
+  var o = mix(vec3f(0.0035, 0.0070, 0.0062), vec3f(0.030, 0.040, 0.027), low) * (0.55 + 0.9 * c); o += vec3f(0.165, 0.098, 0.034) * exp(-up * 3.2) * ahead * (0.45 + 0.8 * c) + vec3f(0.018, 0.040, 0.028) * exp(-up * 2.0) * (0.3 + c * c); return select(o, vec3f(0.004, 0.005, 0.004), d.y < -0.02);
+}
+"""
+
+const GROUND: str = """
+struct O { @builtin(position) p: vec4f, @location(0) w: vec3f };
+@vertex fn vs(@builtin(vertex_index) i: u32) -> O {
+  let step = i / 18u; let part = (i % 18u) / 6u; let c = array<vec2f, 6>(vec2f(0, 0), vec2f(1, 0), vec2f(1, 1), vec2f(0, 0), vec2f(1, 1), vec2f(0, 1))[i % 6u];
+  var z0 = 15.0 - f32(step); var z1 = z0 - 1.0; if (step == 76u) { z1 = -260.0; }
+  let xs = array<f32, 4>(-4.7, -3.05, 3.05, 4.7); var x = xs[part + u32(c.x)]; let y = select(0.0, 0.12, part != 1u); let z = mix(z0, z1, c.y); if (step == 76u) { x = select(x, sign(x) * 120.0, abs(x) > 4.0); }
+  let w = vec3f(x + bend(z), select(y, 0.0, step == 76u), z); return O(bones.vp * vec4f(w, 1), w);
+}
+/// Rings from drops: slope of the water at `q`.
+fn rings(q: vec2f, t: f32) -> vec2f {
+  var s = vec2f(0);
+  for (var k = 0; k < 2; k++) {
+    let g = q * (2.6 + f32(k) * 1.7) + f32(k) * 17.3; let c = floor(g);
+    for (var j = 0; j < 4; j++) {
+      let o = c + vec2f(f32(j & 1), f32(j >> 1u)) - step(fract(g), vec2f(0.5)); let r = h2(o + f32(k) * 9.0); let clock = t * (0.9 + r * 0.5) + r * 31.0; let life = fract(clock); let turn = floor(clock);
+      let at = o + 0.5 + (vec2f(h2(o + turn * 3.7), h2(o.yx + turn * 5.1 + 4.0)) - 0.5) * 0.5; let d = g - at; let l = length(d); let front = life * 0.85; let x = (l - front) * 30.0; s += d / max(l, 0.02) * sin(x) * exp(-x * x * 0.10) * (1.0 - life) * (1.0 - life);
+    }
+  } return s;
+}
+@fragment fn fs(i: O) -> @location(0) vec4f {
+  let w = i.w; let x = w.x - bend(w.z); let walk = step(3.05, abs(x)); let far = distance(w, bones.eye.xyz); let v = (bones.eye.xyz - w) / far; let dx = dpdx(w.xz); let dy = dpdy(w.xz);
+  let q = vec2f(x, w.z); let a = textureSampleGrad(grain_map, tile, q * 0.55, dx * 0.55, dy * 0.55); let b = textureSampleGrad(grain_map, tile, q * 0.085 + 0.2, dx * 0.085, dy * 0.085); let e = textureSampleGrad(grain_map, tile, q * 2.3, dx * 2.3, dy * 2.3);
+  // Low places fill first: hollows, two wheel tracks, and the gutters.
+  let track = exp(-pow((abs(x) - 1.15) * 2.6, 2.0)); let gutter = exp(-pow((abs(x) - 2.85) * 3.0, 2.0)); var low = 0.17 * exp(-dot((q - vec2f(0.35, 4.0)) / vec2f(1.5, 1.6), (q - vec2f(0.35, 4.0)) / vec2f(1.5, 1.6))) + b.r * 0.95 + 0.16 * track + 0.30 * gutter + (a.r - 0.5) * 0.12 - 0.02;
+  // Slabs on the pavement.
+  let sl = q / vec2f(0.55, 0.82); let g = fract(sl); let ed = min(min(g.x, 1.0 - g.x) * 0.55, min(g.y, 1.0 - g.y) * 0.82); let soft = max(length(dx) + length(dy), 0.002); let joint = (1.0 - smoothstep(0.006, 0.006 + soft, ed)) * saturate(1.0 - far / 26.0); let slab = h2(floor(sl)); low = mix(low, b.r * 0.55 + 0.22 * slab + joint * 0.25, walk);
+  let pool = smoothstep(0.545, 0.615, low); let damp = smoothstep(0.30, 0.60, low);
+  let near = saturate(1.0 - far / 24.0);
+  // The slope of the asphalt from two more samples: smooth where screen derivatives would show blocks.
+  let gap = max(0.0011, soft * 0.4); let ex = textureSampleGrad(grain_map, tile, (q + vec2f(gap, 0.0)) * 2.3, dx * 2.3, dy * 2.3); let ez = textureSampleGrad(grain_map, tile, (q + vec2f(0.0, gap)) * 2.3, dx * 2.3, dy * 2.3);
+  let up = vec3f(0, 1, 0); let grad = vec2f(ex.r + ex.g - e.r - e.g, ez.r + ez.g - e.r - e.g) * 0.010 / gap * (1.0 - pool) * mix(1.0, 0.35, walk) * near; var n = normalize(up - clamp(vec3f(grad.x, 0.0, grad.y), vec3f(-0.6), vec3f(0.6)));
+  let ring = rings(w.xz, night.t.x) * near * (0.25 + 0.75 * pool); n = normalize(n + vec3f(ring.x, 0.0, ring.y) * 0.13 + vec3f(sin(w.x * 3.1 + night.t.x * 1.3), 0.0, sin(w.z * 2.7 - night.t.x)) * 0.004 * pool);
+  let alb = mix(mix(vec3f(0.050, 0.050, 0.046) * (0.6 + 0.8 * a.r), vec3f(0.095, 0.092, 0.080) * (0.55 + 0.6 * slab + 0.3 * a.r) * (1.0 - 0.7 * joint), walk), vec3f(0.016, 0.018, 0.015), pool * 0.8) * mix(1.0, 0.6, damp);
+  let rough = mix(mix(0.42, 0.26, damp), 0.13, pool); bones_pixel = i.p.xy; bones_flat_normal = up; let s = bones_surface(alb, n, rough, 0.0);
+  var c = bones_lamps(s, v, w) + alb * (glow_at(w + up * 0.7) * 0.07 + bones_irradiance(up, w) * 0.5 + wave(w));
+  // Mirror: the street upside down, pulled into streaks where the asphalt is rough.
+  let uv = i.p.xy * bones.screen.zw; let spread = mix(mix(0.085, 0.045, damp) / (1.0 + far * 0.05), 0.0035, pool); let push = n.xz * vec2f(0.55, 0.35) / (1.0 + far * 0.22) * mix(0.5, 1.0, pool); let turn = bones_noise(i.p.xy); var m = vec3f(0); let taps = 7;
+  for (var j = 0; j < taps; j++) { let o = (f32(j) + turn) / f32(taps) * 2.0 - 1.0; m += min(textureSampleLevel(third, bones_linear, clamp(uv + vec2f(push.x + o * o * o * spread * 0.18, push.y * 0.6 + o * spread), vec2f(0.002), vec2f(0.998)), 0.0).rgb, vec3f(mix(3.0, 9.0, pool))); } m /= f32(taps);
+  // People and carts are not in that picture: look for them on screen, along the mirrored ray.
+  let r = reflect(-v, normalize(mix(up, n, 0.5))); if (far < 22.0) {
+    var t = 0.12 + 0.10 * turn; for (var j = 0; j < 14; j++) { let p = w + r * t; let k = bones.vp * vec4f(p, 1); let at = k.xy / k.w * vec2f(0.5, -0.5) + 0.5; if (any(at < vec2f(0.0)) || any(at > vec2f(1.0)) || k.w <= 0.0) { break; } let z = textureLoad(bones_scene_depth, vec2i(at * bones.screen.xy), 0).r; let d = bones.proj[3][2] / max(z, 1e-6); let gap = k.w - d;
+      if (gap > 0.0 && gap < 0.45) { let hit = textureSampleLevel(bones_scene_color, bones_linear, at, mix(3.0, 0.6, pool)).rgb; m = mix(m, min(hit, vec3f(12)), 0.92 * saturate(1.6 - t * 0.3)); break; } t *= 1.27; }
+  }
+  let nv = saturate(dot(n, v)); let fr = 0.028 + 0.972 * pow(1.0 - nv, 5.0); c += m * min(fr * mix(mix(0.75, 1.15, damp), 1.9, pool), 1.0);
+  return vec4f(bones_fog(c, w), 1);
+}
+"""
+
+const RAIN: str = """
+@group(1) @binding(5) var<storage, read> edges: array<vec4f>;
+struct O { @builtin(position) p: vec4f, @location(0) uv: vec2f, @location(1) c: vec3f };
+fn corner(i: u32) -> vec2f { return array<vec2f, 6>(vec2f(-1, 0), vec2f(1, 0), vec2f(1, 1), vec2f(-1, 0), vec2f(1, 1), vec2f(-1, 1))[i % 6u]; }
+fn off() -> O { return O(vec4f(2, 2, 2, 1), vec2f(0), vec3f(0)); }
+/// A line of water from `a` to `b`, never thinner than a pixel; thin lines fade instead.
+fn streak(i: u32, a: vec3f, b: vec3f, wide: f32, light: f32) -> O {
+  let q = corner(i); let m = mix(a, b, q.y); let v = m - bones.eye.xyz; let far = length(v); let w = max(wide, far * 0.00065); let side = normalize(cross(b - a, v)); return O(bones.vp * vec4f(m + side * q.x * w, 1), q, glow_at(m) * light * (wide / w) * smoothstep(0.7, 2.6, far));
+}
+@vertex fn rain(@builtin(vertex_index) i: u32, @builtin(instance_index) n: u32) -> O {
+  let box = vec3f(15, 9, 22); let f = normalize(vec3f(-bones.view[0].z, 0.0, -bones.view[2].z)); let c = bones.eye.xyz + f * 9.0; let speed = 8.5 + 2.0 * h1(n * 5u + 3u); let seed = vec3f(h1(n * 5u), h1(n * 5u + 1u), h1(n * 5u + 2u));
+  var p = box * (fract(seed - c / box + vec3f(0.0, -bones.eye.w * speed / box.y, 0.0)) - 0.5) + c; if (p.y < 0.0) { return off(); } let x = p.x - bend(p.z); if (abs(x) > HALF - 0.05 || (abs(x) > 3.2 && p.y < 2.9)) { return off(); }
+  return streak(i, p, p + vec3f(0.035, 0.42 + 0.2 * seed.x, 0.02), 0.0014, 0.08 + 0.34 * seed.z * seed.z * seed.z);
+}
+@vertex fn drip(@builtin(vertex_index) i: u32, @builtin(instance_index) n: u32) -> O {
+  let e = n / 40u; let a = edges[e * 2u]; let b = edges[e * 2u + 1u]; let r = h1(n * 7u + 1u); let period = 0.9 + r; let k = bones.eye.w / period + r * 17.0; let turn = u32(floor(k)) % 4096u; let t = fract(k) * period; var p = mix(a.xyz, b.xyz, h1(n * 7u + 2u + (turn % 3u) * 977u)); let fall = 4.9 * t * t; p.y -= fall; if (p.y < 0.13) { return off(); } let l = min(9.8 * t * 0.022 + 0.02, 0.22); return streak(i, p, p + vec3f(0, l, 0), 0.0045, 0.9);
+}
+@fragment fn fs(i: O) -> @location(0) vec4f { let s = (1.0 - i.uv.x * i.uv.x) * smoothstep(0.0, 0.25, i.uv.y) * smoothstep(1.0, 0.5, i.uv.y); return vec4f(i.c * s, 0); }
+/// Signs of light: 0..47 climb before the doors that wait, 48..95 burst out of a sign that comes back; then a thread of light
+/// (96..98) and a blinking parcel (99..101) over each door that waits. The next door is the bright one.
+struct S { @builtin(position) p: vec4f, @location(0) uv: vec2f, @location(1) c: vec3f, @location(2) q: vec2f, @location(3) @interpolate(flat) kind: u32 };
+@vertex fn sign_vs(@builtin(vertex_index) i: u32, @builtin(instance_index) n: u32) -> S {
+  let q = corner(i) * vec2f(0.5, 1.0) + vec2f(0.5, 0.0); let r = vec3f(h1(n * 7u + 5u), h1(n * 7u + 6u), h1(n * 7u + 8u)); let t = night.t.x; var p: vec3f; var size: f32; var c: vec3f; var turn = 0u;
+  if (n >= 96u) {
+    let g = n % 3u; let at = night.call[g].xyz; let next = night.call_tint[g].w; let on = night.call[g].w * (0.10 + 0.90 * next); let far = distance(at.xz, bones.eye.xz); let up = vec3f(0, 1, 0); let v = normalize(vec3f(at.x, bones.eye.y, at.z) - bones.eye.xyz); let side = normalize(cross(v, up));
+    if (on <= 0.0) { return S(vec4f(2, 2, 2, 1), vec2f(0), vec3f(0), vec2f(0), 0u); }
+    if (n < 99u) { let w = at + side * (q.x * 2.0 - 1.0) * (0.10 + 0.007 * far) + up * mix(2.7, 15.0, q.y); return S(bones.vp * vec4f(w, 1), vec2f(0), night.call_tint[g].rgb * on * 1.5, q, 1u); }
+    let s = 0.26 + 0.017 * far; let blink = 0.45 + 0.55 * smoothstep(-0.25, 0.25, sin(t * 4.2)); let w = at + side * (q.x * 2.0 - 1.0) * s + up * (2.75 + s + (q.y * 2.0 - 1.0) * s + 0.06 * sin(t * 1.6));
+    return S(bones.vp * vec4f(w, 1), vec2f(0), mix(night.call_tint[g].rgb, vec3f(1, 0.9, 0.7), 0.3) * on * blink * 4.0, q, 2u);
+  }
+  if (n < 48u) {
+    let g = n / 16u; let k = t * (0.20 + 0.10 * r.x) + r.y * 7.0; let life = fract(k); turn = u32(floor(k)); let a = r.z * 6.2831 + life * 2.6 + f32(turn) * 2.4; p = night.call[g].xyz + vec3f(cos(a) * 0.46, 0.15 + life * 2.5, sin(a) * 0.46); size = 0.075 + 0.055 * r.x; c = night.call_tint[g].rgb * night.call[g].w * smoothstep(0.0, 0.15, life) * smoothstep(1.0, 0.6, life) * 5.0;
+  } else {
+    let age = night.pulse.w - 0.15 - r.x * 0.6; let life = age / (1.7 + 1.2 * r.y); if (life < 0.0 || life > 1.0) { return S(vec4f(2, 2, 2, 1), vec2f(0), vec3f(0), vec2f(0), 0u); } let s = sign(bend(night.pulse.z) - night.pulse.x); let out = 1.0 - exp(-age * 1.3); let a = r.z * 6.2831;
+    p = night.pulse.xyz + vec3f(s * (0.3 + out * (0.8 + 2.4 * r.y)), (r.x - 0.4) * 0.8 + out * (0.6 + 1.9 * r.z) + 0.12 * sin(age * 3.0 + a), (r.z - 0.5) * 3.2 + cos(a) * out * 1.5); size = 0.08 + 0.13 * r.y * r.y; turn = u32(age * 6.0 * r.x); c = mix(night.tint.rgb, vec3f(1, 0.9, 0.7), 0.25) * smoothstep(0.0, 0.08, life) * smoothstep(1.0, 0.6, life) * 7.0;
+  }
+  let v = normalize(p - bones.eye.xyz); let side = normalize(cross(v, vec3f(0, 1, 0))); let g = u32(r.x * 640.0) + turn * 5u; let w = p + side * (q.x * 2.0 - 1.0) * size + vec3f(0, (q.y * 2.0 - 1.0) * size, 0); return S(bones.vp * vec4f(w, 1), (vec2f(f32(g % 8u), f32((g / 8u) % 8u)) + vec2f(q.x, 1.0 - q.y) * 0.96 + 0.02) / 8.0, c * smoothstep(1.2, 3.4, distance(p, bones.eye.xyz)), q, 0u);
+}
+@fragment fn sign_fs(i: S) -> @location(0) vec4f {
+  let s = textureSampleLevel(third, tile, i.uv, 0.0).r; let x = i.q.x * 2.0 - 1.0; let y = i.q.y * 2.0 - 1.0;
+  if (i.kind == 1u) { return vec4f(i.c * (exp(-x * x * 90.0) * 1.6 + exp(-x * x * 9.0) * 0.10) * smoothstep(0.0, 0.05, i.q.y) * pow(1.0 - i.q.y, 1.4) * (0.75 + 0.25 * sin(i.q.y * 40.0 - night.t.x * 5.0)), 0); }
+  // A box with a ribbon and a bow, as a line of light.
+  if (i.kind == 2u) {
+    let b = abs(vec2f(x, y + 0.18)) - vec2f(0.56, 0.46); let edge = abs(length(max(b, vec2f(0))) + min(max(b.x, b.y), 0.0) - 0.05); let inside = step(max(b.x, b.y), 0.0); let ribbon = min(abs(x), abs(y - 0.02)) + (1.0 - inside);
+    let bow = abs(length(vec2f(abs(x) - 0.20, (y - 0.50) * 1.3)) - 0.17); let d = min(edge, min(ribbon, bow)); return vec4f(i.c * (smoothstep(0.075, 0.035, d) + 0.16 * exp(-d * 9.0) * smoothstep(1.0, 0.7, max(abs(x), abs(y)))), 0);
+  }
+  let line = smoothstep(0.78, 0.86, s); let e = min(min(i.q.x, 1.0 - i.q.x), min(i.q.y, 1.0 - i.q.y)); return vec4f(i.c * (line + s * s * s * 0.22 * smoothstep(0.0, 0.2, e)), 0); }
+@vertex fn splash(@builtin(vertex_index) i: u32, @builtin(instance_index) n: u32) -> O {
+  let r = h1(n * 3u + 71u); let k = bones.eye.w / 0.30 + r * 9.0; let turn = u32(floor(k)) % 65536u; let life = fract(k); let f = normalize(vec3f(-bones.view[0].z, 0.0, -bones.view[2].z)); let c = bones.eye.xyz + f * 7.0; let box = vec2f(11, 15); let seed = vec2f(h1(n * 3u + turn * 7919u), h1(n * 3u + 1u + turn * 7919u)); let xz = box * (fract(seed - c.xz / box) - 0.5) + c.xz;
+  let x = xz.x - bend(xz.y); if (abs(x) > 3.6) { return off(); } let y = select(0.0, 0.12, abs(x) > 3.05); let q = corner(i); let v = normalize(vec3f(xz.x, y, xz.y) - bones.eye.xyz); let side = normalize(cross(v, vec3f(0, 1, 0))); let s = 0.012 + 0.030 * life * (0.5 + r); let p = vec3f(xz.x, y, xz.y) + side * q.x * s + vec3f(0, q.y * s * 1.3 * (1.0 - life * 0.4), 0); return O(bones.vp * vec4f(p, 1), vec2f(q.x, q.y), glow_at(vec3f(xz.x, 0.3, xz.y)) * 0.42 * (1.0 - life) * (1.0 - life));
+}
+@fragment fn fs_splash(i: O) -> @location(0) vec4f { let u = i.uv; let ray = 0.5 + 0.5 * cos(u.x * 21.0); let crown = ray * smoothstep(1.0, 0.1, u.y + 0.25 * abs(u.x)) * smoothstep(0.0, 0.5, u.y + 0.2 - 0.5 * abs(u.x)) * 0.7 + smoothstep(0.13, 0.0, length(vec2f(u.x * 0.9 - 0.45, u.y - 0.85))) + smoothstep(0.11, 0.0, length(vec2f(u.x + 0.3, u.y - 0.7))); return vec4f(i.c * crown * smoothstep(1.0, 0.8, abs(u.x)), 0); }
+"""
+
+/// Two volumes, filled before the opaque pass: light passing through the street, and the lit air in front of the eye.
+const AIR: str = """
+@group(1) @binding(0) var<uniform> night: Night2;
+struct Night2 { t: vec4f, pulse: vec4f, tint: vec4f, steam: array<vec4f, 12>, level: array<vec4f, 64> };
+@group(1) @binding(1) var grain_map: texture_2d<f32>;
+@group(1) @binding(3) var tile: sampler;
+@group(1) @binding(6) var glow_out: texture_storage_3d<rgba16float, write>;
+@group(1) @binding(7) var air_out: texture_storage_3d<rgba16float, write>;
+fn bend(z: f32) -> f32 { let t = max(-z - 4.0, 0.0); return 3.4 * (1.0 - cos(min(t, 70.0) * 0.045)); }
+fn lamp_at(i: u32, p: vec3f, soft: f32) -> vec4f {
+  let d = bones_lights[i].pos - p; let reach = bones_lights[i].range; let r2 = dot(d, d); let q = r2 / (reach * reach); if (q >= 1.0) { return vec4f(0); } let w = 1.0 - q * q; var k = w * w / (r2 + soft); let l = d * inverseSqrt(max(r2, 1e-5));
+  if (bones_lights[i].kind > 0.5) { let cone = bones_lights[i].cone; k *= smoothstep(cone, mix(cone, 1.0, 0.3), -dot(l, bones_lights[i].dir)); } return vec4f(l, k);
+}
+@compute @workgroup_size(4, 4, 4) fn glow(@builtin(global_invocation_id) id0: vec3u) {
+  let id = vec3u(id0.xy, id0.z * 4u + u32(night.t.z)); let q = (vec3f(id) + 0.5) / vec3f(20, 12, 96); let z = 14.0 - q.z * 76.0; let p = vec3f(q.x * 12.0 - 6.0 + bend(z), q.y * 10.0, z); var c = vec3f(0);
+  for (var i = 0u; i < bones.counts.x; i++) { c += bones_lights[i].color * lamp_at(i, p, 0.25).w; } textureStore(glow_out, vec3i(id), vec4f(c, 1));
+}
+@compute @workgroup_size(8, 8) fn air(@builtin(global_invocation_id) id: vec3u) {
+  let dim = vec3f(96, 54, 32); let uv = (vec2f(id.xy) + 0.5) / dim.xy; let eye = bones.eye.xyz; let dir = normalize(bones_world_from_depth(uv, 0.5) - eye); let far = bones_sky_k.air.y; let curve = bones_sky_k.air.z; let time = night.t.x; var sum = vec3f(0); var left = 1.0; var from_t = 0.0;
+  let cell = vec2i(id.xy / 3u); bones_pixel = vec2f(id.xy);
+  for (var s = 0u; s < 32u; s++) {
+    let to = far * (exp(f32(s + 1u) / 32.0 * curve) - 1.0) / (exp(curve) - 1.0); let t = mix(from_t, to, 0.5); let len = to - from_t; let p = eye + dir * t; from_t = to;
+    let x = p.x - bend(p.z); let drift = textureSampleLevel(grain_map, tile, p.xz * 0.045 + vec2f(time * 0.006, p.y * 0.05 - time * 0.004), 1.0).r; let wisp = textureSampleLevel(grain_map, tile, vec2f(p.x * 0.16 + p.z * 0.11, p.y * 0.13 - time * 0.045), 1.0).r;
+    var thick = 0.0125 + 0.026 * exp(-max(p.y, 0.0) * 0.55) * smoothstep(0.30, 0.75, drift) + 0.006 * drift; if (p.y < -0.1) { thick = 0.0; }
+    for (var j = 0u; j < 12u; j++) { let e = night.steam[j]; if (e.w <= 0.0) { continue; } let d = p - e.xyz; if (d.y < -0.2 || d.y > 3.6) { continue; } let wide = 0.16 + d.y * 0.26; let o = d.xz - vec2f(sin(d.y * 1.7 - time * 0.9 + e.x), cos(d.y * 1.3 - time * 0.7 + e.z)) * 0.12 * d.y; thick += e.w * 0.55 * exp(-dot(o, o) / (wide * wide)) * smoothstep(-0.2, 0.1, d.y) * smoothstep(3.6, 0.6, d.y) * smoothstep(0.25, 0.7, wisp); }
+    var lit = bones.sky_sh[0].rgb * 0.6; let clip = bones.vp * vec4f(p, 1);
+    if (p.y > -0.1) {
+      let row = i32(clamp(log2(clip.w) * bones.slices.x + bones.slices.y, 0.0, 23.0)) * 18 + cell.y; let at = cell.x * 17; let head = textureLoad(bones_clusters, vec2i(at, row), 0); let n = head.x; let gain = bitcast<f32>(head.y); let soft = 0.06 + len * len * 0.10;
+      for (var j = 0u; j < n; j += 8u) { let b = textureLoad(bones_clusters, vec2i(at + 1 + i32(j >> 3u), row), 0); for (var k = j; k < min(j + 8u, n); k++) { let e = k & 7u; let i = (b[e >> 1u] >> ((e & 1u) * 16u)) & 0xffffu; let l = lamp_at(i, p, soft); if (l.w <= 0.0) { continue; }
+        var f = l.w * (0.06 + 0.16 * pow(saturate(dot(l.xyz, dir)), 5.0)); if (i < bones.counts.z) { f *= bones_lamp_shadow(i, p, vec3f(0), bones_lights[i].pos - p); } else { f *= gain; } lit += bones_lights[i].color * f; } }
+    }
+    let gone = exp(-thick * len); sum += left * lit * (1.0 - gone); left *= gone; textureStore(air_out, vec3i(vec2i(id.xy), i32(s)), vec4f(sum, left));
+  }
+}
+"""
+
+/// Figures made of light: `k` holds how much of the figure is there, its age, scan speed and a swimming motion.
+const HOLO: str = """
+struct Figure { at: mat4x4f, color: vec4f, k: vec4f };
+@group(1) @binding(5) var<storage, read> figures: array<Figure>;
+struct O { @builtin(position) p: vec4f, @location(0) w: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f, @location(3) l: vec3f, @location(4) @interpolate(flat) i: u32 };
+@vertex fn vs(@location(0) p0: vec3f, @location(1) n0: vec4f, @location(2) uv: vec2f, @location(3) c: vec4f, @location(4) k: u32, @builtin(instance_index) i: u32) -> O {
+  let f = figures[i]; var p = p0; let t = night.t.x * f.k.z; let tail = saturate(p.z * 0.35 + 0.35); p.x += sin(p.z * 1.7 - t * 2.4) * 0.30 * tail * tail; p.y += sin(p.z * 0.9 - t * 1.7) * 0.10 + abs(p0.x) * sin(t * 1.9 - p.z * 1.2) * 0.22;
+  let w = (f.at * vec4f(p, 1)).xyz; return O(bones.vp * vec4f(w, 1), w, normalize((f.at * vec4f(n0.xyz, 0)).xyz), uv, p0, i);
+}
+@fragment fn fs(i: O) -> @location(0) vec4f {
+  let f = figures[i.i]; let v = normalize(bones.eye.xyz - i.w); let rim = 1.0 - abs(dot(normalize(i.n), v)); let t = night.t.x; let lines = 0.55 + 0.45 * sin(i.w.y * 90.0 - t * 9.0); let ribs = smoothstep(0.80, 1.0, abs(fract(i.uv.y * 14.0) * 2.0 - 1.0)) + smoothstep(0.86, 1.0, abs(fract(i.uv.x * 10.0) * 2.0 - 1.0));
+  let head = (i.l.z + 2.2) / 5.5; let grown = f.k.x * 1.25; if (head > grown) { discard; } let edge = exp(-(grown - head) * 14.0) * step(f.k.x, 0.999); let blink = 0.92 + 0.08 * sin(t * 41.0) * sin(t * 13.0);
+  let c = f.color.rgb * (0.10 + 0.95 * pow(rim, 2.2) + 0.55 * ribs * (0.3 + rim)) * lines * blink * f.color.w + vec3f(1, 0.9, 0.7) * edge * 3.0; let far = bones_haze(i.w).a; return vec4f(c * (1.0 - far) * f.k.y, 0);
+}
+"""
+
+const LOADING: str = """
+struct Wait { size: vec4f };
+@group(0) @binding(0) var<uniform> wait: Wait;
+@group(0) @binding(1) var script: texture_2d<f32>;
+@group(0) @binding(2) var smooth_tile: sampler;
+struct B { @builtin(position) p: vec4f, @location(0) uv: vec2f };
+@vertex fn vs(@builtin(vertex_index) i: u32) -> B { let q = vec2f(f32((i << 1u) & 2u), f32(i & 2u)); return B(vec4f(q * 2.0 - 1.0, 0.0, 1.0), vec2f(q.x, 1.0 - q.y)); }
+fn row(q: vec2f) -> vec3f {
+  let n = 7.0; let x = q.x / 0.15 + n * 0.5; if (x < 0.0 || x >= n || abs(q.y) > 0.085) { return vec3f(0); } let c = floor(x); let g = u32(c * 5.0 + 9.0); let cell = vec2f(fract(x), q.y / 0.17 + 0.5) * 0.98 + 0.01; let rim = min(min(cell.x, 1.0 - cell.x), min(cell.y, 1.0 - cell.y)); let fade = smoothstep(0.0, 0.16, rim); let s = textureSampleLevel(script, smooth_tile, (vec2f(f32(g % 8u), f32(g / 8u)) + cell) / 8.0, 0.0).r;
+  let on = smoothstep(c, c + 0.7, wait.size.z * (n + 0.4)); let col = mix(vec3f(1.0, 0.42, 0.09), vec3f(0.15, 0.85, 0.45), step(2.5, c) * step(c, 3.5)); let core = smoothstep(0.79, 0.84, s); return col * (core * (0.05 + 1.3 * on) + s * s * 0.28 * on * fade) + vec3f(1, 0.8, 0.5) * smoothstep(0.9, 0.98, s) * on * 0.7;
+}
+@fragment fn fs(i: B) -> @location(0) vec4f {
+  let a = wait.size.x / wait.size.y; var q = (i.uv - vec2f(0.5, 0.44)) * vec2f(a, 1.0) * max(1.0, 1.25 / a); let water = 0.13; let along = exp(-q.x * q.x * 5.0); var c = vec3f(0.0016, 0.0034, 0.0028) + vec3f(0.030, 0.012, 0.003) * wait.size.z * along * exp(-abs(q.y - 0.02) * 6.0);
+  // Rain in the light of the letters.
+  for (var k = 0; k < 3; k++) { let z = 26.0 + 22.0 * f32(k); let u = vec2f((q.x + q.y * 0.05) * z, 0.0); let id = floor(u.x); let r = fract(sin(id * 12.99 + f32(k) * 7.7) * 43758.5); let fall = fract(q.y * (0.9 + r) - wait.size.w * (1.6 + r) + r * 9.0); let line = smoothstep(0.10, 0.0, abs(fract(u.x) - 0.5)) * smoothstep(0.80, 0.98, 1.0 - fall) * step(q.y, water); c += vec3f(0.10, 0.085, 0.055) * line * (0.12 + along) * (0.35 + 0.65 * r); }
+  if (q.y < water) { c += row(q); } else { let d = q.y - water; let t = wait.size.w; q.y = water - d * 1.15; q.x += sin(d * 90.0 - t * 3.0) * 0.006 * (1.0 + d * 6.0) + sin(d * 37.0 + t * 2.0) * 0.004; c += row(q) * (0.55 - d * 0.7) + row(q + vec2f(0.004, 0.02)) * 0.15; }
+  return vec4f(pow(c / (1.0 + c * 0.35), vec3f(1.0 / 2.2)), 1.0);
+}
+"""

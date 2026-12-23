@@ -42,6 +42,7 @@ pub struct Forest {
     groups: rhi.Buffer
     groups_zero: rhi.Buffer
     params: rhi.Buffer
+    movers: rhi.Buffer
     bases: Vec<u32> = []
     chunks: u32 = 0
     used: u32 = 0
@@ -118,8 +119,12 @@ pub fn grow_all(recipes: [Recipe]) -> Vec<Plant> needs { std.tasks.Tasks } {
     out
 }
 /// Grows every recipe, uploads it and bakes its impostor. At most 32 recipes; a plant's species is its place here.
-pub fn Forest.new(f: gfx.Frame, recipes: [Recipe], d: ForestDesc) -> Forest needs { rhi.Host, std.tasks.Tasks } {
-    let plants = grow_all(recipes)
+pub fn Forest.new(f: gfx.Frame, recipes: [Recipe], d: ForestDesc) -> Forest needs { rhi.Host, std.tasks.Tasks } { Forest.of_plants(f, grow_all(recipes), d) }
+/// Movers that bend plants at once.
+pub const PUSHERS: u64 = 8
+/// The same for plants that are grown already, or made by hand: three levels of detail in `lods`, four pictures of
+/// `PICTURE` pixels a side in `textures`, and `radius`, `low` and `high` filled in. `recipe` gives leaf colour, stiffness and gloss.
+pub fn Forest.of_plants(f: gfx.Frame, move plants: Vec<Plant>, d: ForestDesc) -> Forest needs { rhi.Host } {
     let n = plants.len().to_u32()
     let (v, ix, ranges) = pack_meshes(plants)
     for q in [0u32, 1, 2, 2, 1, 3] { ix.push(q) }
@@ -131,10 +136,10 @@ pub fn Forest.new(f: gfx.Frame, recipes: [Recipe], d: ForestDesc) -> Forest need
         let half = (p.high - p.low) * 0.5
         // An impostor has 128 pixels: it takes over where a plant is about that big at 1080p.
         let far = std.f32.max(size * 6.5, 14.0)
-        for k in [p.radius, half, p.low + half, r.stiff, r.leaf.color.x, r.leaf.color.y, r.leaf.color.z, r.leaf.through, far * 0.22, far * 0.5, far, if height < 3.0 { 40.0 + height * 60.0 } else { 100000.0 }, height, r.reach + r.fronds.length * 0.5, 0.0f32, if r.fronds.count > 0 { 0.0 } else { 1.0 }] { kinds.push(k) }
+        for k in [p.radius, half, p.low + half, r.stiff, r.leaf.color.x, r.leaf.color.y, r.leaf.color.z, r.leaf.through, far * 0.22, far * 0.5, far, if height < 3.0 { 40.0 + height * 60.0 } else { 100000.0 }, height, r.reach + r.fronds.length * 0.5, r.gloss, if r.fronds.count > 0 { 0.0 } else { 1.0 }] { kinds.push(k) }
     }
     let vert = rhi.VERTEX | rhi.FRAGMENT
-    let layout = rhi.layout([rhi.Slot.read(0, vert), rhi.Slot.read(1, vert), rhi.Slot.texture(2, rhi.FRAGMENT, .D2Array), rhi.Slot.sampler(3, rhi.FRAGMENT), rhi.Slot.texture(4, rhi.FRAGMENT, .D2Array), rhi.Slot.texture(5, rhi.FRAGMENT, .D2Array), rhi.Slot.sampler(6, rhi.FRAGMENT)])
+    let layout = rhi.layout([rhi.Slot.read(0, vert), rhi.Slot.read(1, vert), rhi.Slot.texture(2, rhi.FRAGMENT, .D2Array), rhi.Slot.sampler(3, rhi.FRAGMENT), rhi.Slot.texture(4, rhi.FRAGMENT, .D2Array), rhi.Slot.texture(5, rhi.FRAGMENT, .D2Array), rhi.Slot.sampler(6, rhi.FRAGMENT), rhi.Slot.uniform(7, vert)])
     let c = rhi.COMPUTE
     let find_layout = rhi.layout([rhi.Slot.uniform(0, c), rhi.Slot.read(1, c), rhi.Slot.storage(2, c), rhi.Slot.storage(3, c)])
     let cull_layout = rhi.layout([rhi.Slot.uniform(0, c), rhi.Slot.read(1, c), rhi.Slot.storage(2, c), rhi.Slot.read(4, c), rhi.Slot.read(5, c), rhi.Slot.read(6, c), rhi.Slot.storage(7, c), rhi.Slot.storage(8, c), rhi.Slot.texture_raw(9, c, .D2)])
@@ -156,6 +161,7 @@ pub fn Forest.new(f: gfx.Frame, recipes: [Recipe], d: ForestDesc) -> Forest need
         groups: rhi.buffer(12, rhi.BUF_STORAGE | rhi.BUF_INDIRECT | rhi.BUF_COPY_DST)
         groups_zero: rhi.buffer_u32([0, 1, 1], rhi.BUF_COPY_SRC)
         params: rhi.buffer(96, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+        movers: rhi.buffer((PUSHERS + 2) * 16, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
         repeat: rhi.sampler(rhi.SamplerDesc { wrap: .Repeat, aniso: 4 })
         clamp: rhi.sampler(rhi.SamplerDesc {})
         layout, find_layout, cull_layout
@@ -306,6 +312,7 @@ fn chunk_bounds(mut out: Vec<u32>, words: [u32], plants: [Plant], first: u64, co
 
 /// Sends a whole scatter to the GPU, replacing the last one. Afterwards `sync` sends only what changed.
 pub fn Forest.place(mut o: Forest, mut s: Scatter) needs { rhi.Host } {
+    s.tidy()
     s.changed.clear()
     let l = arrange(s, o.plants, o.kinds)
     let n = s.plants.len().to_u32()
@@ -344,7 +351,7 @@ pub fn Forest.place(mut o: Forest, mut s: Scatter) needs { rhi.Host } {
     o.args = rhi.buffer(args.len() * 4, st | rhi.BUF_INDIRECT)
     o.args_zero = rhi.buffer_u32(args, rhi.BUF_COPY_SRC)
     let array = rhi.ViewDesc { dim: .D2Array }
-    o.group = rhi.group(o.layout, [rhi.Bind.buffer(0, o.plant_buf), rhi.Bind.buffer(1, o.kind_buf), rhi.Bind.view(2, rhi.view(o.pictures, array)), rhi.Bind.sampler(3, o.repeat), rhi.Bind.view(4, rhi.view(o.far_color, array)), rhi.Bind.view(5, rhi.view(o.far_normal, array)), rhi.Bind.sampler(6, o.clamp)])
+    o.group = rhi.group(o.layout, [rhi.Bind.buffer(0, o.plant_buf), rhi.Bind.buffer(1, o.kind_buf), rhi.Bind.view(2, rhi.view(o.pictures, array)), rhi.Bind.sampler(3, o.repeat), rhi.Bind.view(4, rhi.view(o.far_color, array)), rhi.Bind.view(5, rhi.view(o.far_normal, array)), rhi.Bind.sampler(6, o.clamp), rhi.Bind.buffer(7, o.movers)])
     o.find_group = rhi.group(o.find_layout, [rhi.Bind.buffer(0, o.params), rhi.Bind.buffer(1, o.chunk_buf), rhi.Bind.buffer(2, o.list), rhi.Bind.buffer(3, o.groups)])
     o.cull_group = rhi.group(o.cull_layout, [rhi.Bind.buffer(0, o.params), rhi.Bind.buffer(1, o.chunk_buf), rhi.Bind.buffer(2, o.list), rhi.Bind.buffer(4, o.plant_buf), rhi.Bind.buffer(5, o.kind_buf), rhi.Bind.buffer(6, o.bucket_buf), rhi.Bind.buffer(7, o.args), rhi.Bind.buffer(8, o.slots), rhi.Bind.texture(9, o.deep)])
     o.counts = l.counts.clone()
@@ -354,6 +361,20 @@ fn Forest.last_quad(o: Forest) -> u32 {
     let r = o.ranges[o.ranges.len() - 1]
     r.0 + r.1
 }
+/// Whatever walks through the plants: at most `PUSHERS` balls (xyz, radius) that press stems and leaves aside. The first
+/// that is left out, and all after it, must be zero: this fills them in. Call it whenever they move.
+pub fn Forest.push(o: Forest, balls: [math.Vec4]) needs { rhi.Host } {
+    let v: Vec<f32> = Vec.filled(PUSHERS * 4, 0.0f32)
+    for i in 0..std.num.min(balls.len(), PUSHERS) {
+        let b = balls[i]
+        let at = [b.x, b.y, b.z, b.w]
+        for k in 0..4u64 { v[i * 4 + k] = at[k] }
+    }
+    rhi.write_f32(o.movers, 0, v)
+}
+/// Keeps the view free: leaves nearer than `radius` to the line from `eye` to `to` are left out of the picture, not out
+/// of the shadows. For a camera that follows somebody through a thicket. Radius 0 turns it off.
+pub fn Forest.open_view(o: Forest, eye: math.Vec3, to: math.Vec3, radius: f32) needs { rhi.Host } { rhi.write_f32(o.movers, PUSHERS * 16, [eye.x, eye.y, eye.z, radius, to.x, to.y, to.z, 0.0]) }
 /// Sends plants added, removed or repainted since the last call. Cheap when nothing changed.
 pub fn Forest.sync(mut o: Forest, mut s: Scatter) needs { rhi.Host } {
     if s.changed.len() == 0 { return }

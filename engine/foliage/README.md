@@ -27,6 +27,10 @@ scatter.remove(id); scatter.erase(x, z, 5.0); scatter.paint(land, 0, x, z, 5.0, 
 turf.repaint(x, z, 14.0) { x, z => (1.0, scatter.cover_at(x, z), 0.0, 1.0) }   // ground and grass follow such a change
 ```
 
+Shaped plants of your own: fill `Plant.lods` and `textures` and hand them to `Forest.of_plants(frame, plants, desc)`.
+`forest.push([ball])` (xyz, radius; at most 8) presses stems and leaves aside where somebody walks, `forest.open_view(eye,
+to, radius)` leaves out what hides a figure from the camera, and `Recipe.gloss` 0..1 makes leaves waxy or wet.
+
 Presets: oak, birch, pine, spruce, palm, willow, cherry, dead_tree, bush, fern, reeds, flowers. `WIND` (`fw_*`) and
 `TURF` (`turf_*`) are WGSL other packages may use, so cloth or water can feel the same gusts.
 Pictures: `games/foliage_demo`, `SCENE=meadow|forest|edge|aerial|nursery`.
@@ -59,7 +63,7 @@ Scattering takes 72 ms of CPU for 162k plants and 435 ms for 1.14M; growing and 
 - Grass shadows come from every fourth blade, in the first shadow cascade only. Bushes under 3 m cast only nearby.
 - Trodden grass rises again over `GrassDesc.recover` seconds, remembered for 32 m around the camera.
 - The `Turf` mask changes only where `repaint` is called.
-- Past the edge of the land its mirror image goes on to the horizon, flattening out, without plants.
+- Past the edge of the land its mirror image goes on to the horizon (`TurfDesc.horizon`), flattening out, without plants.
 - What stands behind something that vanished from one frame to the next shows up one frame late.
 - `sync` appends; a scene that keeps adding more than `ForestDesc.spare` plants pays for a full upload now and then.
 - Impostors are 128 px a view: up close (`ForestDesc.detail` under 0.5) they look soft.
