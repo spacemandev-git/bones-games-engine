@@ -50,7 +50,7 @@ priv const REGIONS: u64 = 6
 
 pub struct Vgeo {
     pub desc: Desc
-    /// Set to see clusters or levels instead of materials.
+    /// Set before `upload` to see clusters or levels instead of materials.
     pub look: Look = Look.Shaded
     /// Keeps drawing what was last selected, so you can fly around and look at it from behind.
     pub frozen: bool = false
@@ -89,7 +89,9 @@ pub struct Vgeo {
 priv struct Pipes {
     l_setup: rhi.Layout, l_cull: rhi.Layout, l_step: rhi.Layout, l_tris: rhi.Layout, l_cast: rhi.Layout, l_draw: rhi.Layout, l_down: rhi.Layout
     setup: rhi.Pipeline, start: rhi.Pipeline, walk: rhi.Pipeline, walk_late: rhi.Pipeline, retry: rhi.Pipeline, next_walk: rhi.Pipeline, next_draw: rhi.Pipeline, triangles: rhi.Pipeline, seal: rhi.Pipeline, down: rhi.Pipeline
-    cast: rhi.Pipeline, depth: rhi.Pipeline, draw: rhi.Pipeline, clusters: rhi.Pipeline, levels: rhi.Pipeline
+    cast: rhi.Pipeline, depth: rhi.Pipeline
+    /// Shaded, clusters, levels: each made when first shown, for they are the slowest to compile.
+    looks: Vec<rhi.Pipeline>, surface: rhi.Shader, hdr: rhi.Target
 }
 
 fn Pipes.new(f: gfx.Frame) -> Pipes needs { rhi.Host } {
@@ -123,9 +125,7 @@ fn Pipes.new(f: gfx.Frame) -> Pipes needs { rhi.Host } {
         down: rhi.compute(rhi.shader(PYRAMID), "reduce", [l_down])
         cast: rhi.pipeline(rhi.PipelineDesc { vs: cast, layouts: [f.cast_layout, l_cast], cull: .None, depth_format: gfx.DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0 })
         depth: rhi.pipeline(rhi.PipelineDesc { vs: depth, layouts: [f.layout, l_draw], cull: .None, depth_format: gfx.DEPTH })
-        draw: rhi.pipeline(rhi.PipelineDesc { vs: draw, fs: draw, layouts: [f.layout, l_draw], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [hdr] })
-        clusters: rhi.pipeline(rhi.PipelineDesc { vs: draw, fs: draw, fs_entry: "fs_clusters", layouts: [f.layout, l_draw], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [hdr] })
-        levels: rhi.pipeline(rhi.PipelineDesc { vs: draw, fs: draw, fs_entry: "fs_levels", layouts: [f.layout, l_draw], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [hdr] })
+        looks: Vec.filled(3, rhi.Pipeline {}), surface: draw, hdr
     }
 }
 
@@ -151,7 +151,7 @@ pub fn Vgeo.new(f: gfx.Frame, d: Desc) -> Vgeo needs { rhi.Host } {
 /// in `gfx.PRELUDE` and the bindings of `layout`, which is group 2 and belongs to `group`. The views in `Look` stay as they are.
 pub fn Vgeo.dress(mut v: Vgeo, f: gfx.Frame, wgsl: str, layout: rhi.Layout, group: rhi.Group) needs { rhi.Host } {
     let s = rhi.shader("${gfx.PRELUDE}${COMMON}${FETCH}${DRAW}${wgsl}${DRESSED}")
-    v.p.draw = rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, fs_entry: "fs_dressed", layouts: [f.layout, v.p.l_draw, layout], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }] })
+    v.p.looks[0] = rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, fs_entry: "fs_dressed", layouts: [f.layout, v.p.l_draw, layout], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }] })
     v.dressing = group
 }
 
@@ -292,9 +292,16 @@ fn Vgeo.bind(mut v: Vgeo) needs { rhi.Host } {
     v.g.draw = rhi.group(v.p.l_draw, [rhi.Bind.buffer(0, b.items), rhi.Bind.buffer(1, b.pool), rhi.Bind.buffer(2, b.seen), rhi.Bind.buffer(3, b.materials)])
 }
 
+/// Builds the pipeline of the look that is on, once.
+fn Vgeo.prepare(mut v: Vgeo, f: gfx.Frame) needs { rhi.Host } {
+    let (k, entry) = match v.look { .Shaded => (0u64, "fs"), .Clusters => (1u64, "fs_clusters"), .Levels => (2u64, "fs_levels") }
+    if v.p.looks[k].id != 0 { return }
+    v.p.looks[k] = rhi.pipeline(rhi.PipelineDesc { vs: v.p.surface, fs: v.p.surface, fs_entry: entry, layouts: [f.layout, v.p.l_draw], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [v.p.hdr] })
+}
 /// Sends changes, moves pages in and out, and reads what the GPU asked for. Call once a frame, after `Frame.begin`.
 pub fn Vgeo.upload(mut v: Vgeo, f: gfx.Frame) needs { rhi.Host } {
     if v.parts.len() == 0 { return }
+    v.prepare(f)
     let bind = v.stale
     if v.stale {
         v.listen(true)
@@ -521,7 +528,7 @@ pub fn Vgeo.cast(v: Vgeo, mut c: rhi.Cmd, cascade: u32) {
 /// Inside `Frame.begin_opaque`.
 pub fn Vgeo.draw(v: Vgeo, mut c: rhi.Cmd) {
     if v.parts.len() == 0 { return }
-    c.pipeline(match v.look { .Shaded => v.p.draw, .Clusters => v.p.clusters, .Levels => v.p.levels })
+    c.pipeline(v.p.looks[match v.look { .Shaded => 0u64, .Clusters => 1u64, .Levels => 2u64 }])
     c.group(1, v.g.draw)
     if v.dressing.id != 0 && v.look == Look.Shaded { c.group(2, v.dressing) }
     c.indices(v.b.index)
