@@ -1,0 +1,82 @@
+/// `residents_day [--hours 24] [--seed 1] [--visits 0] [--mind none|scripted|gullible|COMMAND] [--dies H] [--stops H,H] [--off H] [--words] [--notes]`
+namespace residents_day
+
+fn out(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(std.bytes.of_str("$s\n")) catch { std.sys.IoError { .. } => {} } }
+fn number(s: str) -> u64 { std.num.parse_u64(s) ?? 0 }
+/// The files of a folder that end so, by name.
+pub fn texts(folder: str, end: str) -> Vec<(str, str)> needs { std.sys.Fs } {
+    let names = [e.name.clone() for e in std.sys.Fs.list(folder) ?? [] if e.name.ends_with(end)]
+    names.sort()
+    [(n.replace(end, ""), std.sys.Fs.read_text("$folder/$n") ?? "") for n in names]
+}
+pub const FOLDER: str = "games/start_world/residents"
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let a = std.os.args()
+        let (p, command, words, notes, k): (Plan, str, bool, bool, u64) = (Plan {}, "", false, false, 0)
+        while k < a.len() {
+            let v: str = if k + 1 < a.len() { a[k + 1].clone() } else { "" }
+            match a[k] {
+                "--hours" => { p.hours = number(v) }
+                "--seed" => { p.seed = number(v) }
+                "--visits" => { p.visits = number(v) }
+                "--dies" => { p.dies = number(v) }
+                "--off" => { p.off = number(v) }
+                "--stops" => { p.stops = [number(x) for x in v.split(",")] }
+                "--mind" => {
+                    p.mind = if v == "none" { .None } else if v == "scripted" { .Scripted } else if v == "gullible" { .Gullible } else { .Outside }
+                    command = v
+                }
+                "--words" => { words = true }
+                "--notes" => { notes = true }
+                _ => {
+                    std.sys.Stdio.eprintln("What is ${a[k]}? See the first line of games/residents_day/main.blood")
+                    return 2
+                }
+            }
+            k += if a[k] == "--words" || a[k] == "--notes" { 1 } else { 2 }
+        }
+        let (files, habits) = (texts(FOLDER, ".resident"), texts(FOLDER, ".habit"))
+        if files.is_empty() {
+            std.sys.Stdio.eprintln("there are no residents in $FOLDER: start this from the folder of the engine")
+            return 2
+        }
+        let began = std.sys.Clock.now()
+        let r = try { if p.mind == .Outside { beside(p, files, habits, command)? } else { live(p, files, habits, { _ => "" })? } } catch { realm.Trouble { why, .. } => {
+            std.sys.Stdio.eprintln(why)
+            return 1
+        } }
+        let ms = (std.sys.Clock.now() - began) / 1000000
+        if words { for w in r.words { out(w) } }
+        if notes { for n in r.notes { out(n) } }
+        show(p, r, files, ms)
+        if r.wrong.is_empty() { 0 } else { 1 }
+    }
+}
+/// The same with a program as the thinker. Fast-forward waits for each answer, two seconds at most, so that it comes in the same tick every time.
+fn beside(p: Plan, files: [(str, str)], habits: [(str, str)], command: str) -> Report needs { std.sys.Random, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.tasks.Tasks } fails { realm.Trouble } {
+    let line = residents.Line.new()
+    defer residents.Line.close(move line)
+    let desk = line.desk()
+    scope {
+        let t = fork { residents.think(residents.Thinker { command: command.clone() }, desk) }
+        defer desk.close(move t)
+        live(p, files, habits, { n =>
+            desk.ask(n)
+            let a = desk.wait(2000) ?? ""
+            while a == "on" || a == "off" { a = desk.wait(2000) ?? "" }
+            a
+        })?
+    }
+}
+fn percent(x: f32) -> str { "${(x * 100.0).round().to_i64()} %" }
+fn show(p: Plan, r: Report, files: [(str, str)], ms: u64) needs { std.sys.Stdio } {
+    out("${p.hours} h, ${r.ticks} ticks in $ms ms, seed ${p.seed}, ${p.visits} visits a day, ${r.notes.len()} notes, ${r.answered} answers; hash ${r.hash}")
+    for l in r.lives {
+        let t = l.tally
+        let (w, d) = l.same.share()
+        out("${l.id}: thoughts ${t.thoughts} (at most ${l.most} in 24 h), taken ${t.taken}, late ${t.late}, nonsense ${t.nonsense}, refused ${t.refused}, unthought ${t.unthought}; longest note ${l.longest}; remembers up to ${l.memory}; said ${l.same.said}, again ${percent(w)}; did ${l.same.did}, again ${percent(d)}")
+        for k in 0..l.held.len() { out("    wish ${k + 1}: held ${percent(l.held[k])} of the time, first after ${if l.first[k] < 0.0 { "never" } else { "${(l.first[k] * 10.0).round() / 10.0} h" }}") }
+    }
+    for w in r.wrong { out("WRONG: $w") }
+}
