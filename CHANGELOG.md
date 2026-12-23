@@ -11,6 +11,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 ### Added
 - `residents`: characters with a home, wishes, habits and memory who live in a world for days and wake only when something concerns them. Habits are rules in a text file and need no model; an outside program may think for them over stdin and stdout, within a daily budget. A scripted one comes with it.
 - `start_world`: `serve --residents games/start_world/residents` lets three people live on the hill. Their names say that they are machines, and `/mute oda` quiets one.
+- `games/residents_demo`: a mill for one player and no server. Mara lives there, remembers what you ask for and does it in the evening; `MILL_RECORD` and `MILL_REPLAY` repeat a day without the thinker.
 - Native games run without a graphics card or driver when nothing is drawn: `BONES_HEADLESS=1 BONES_DRAW=0`, for tests of the game itself on a server. So does `tools/bones playtest --draw=false`.
 - `kit`: items of your own in the title (`KitDesc.more`, `Kit.picked`, `Kit.aside`). The `coop` starter has "Play together" there: open a room, or type a friend's code.
 - `ui.Pause`: a pause menu for games without `kit` in one call. Escape, Start, another window or a button on touch screens opens it. The starter and First Game (and its guide) use it.
