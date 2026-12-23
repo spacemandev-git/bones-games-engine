@@ -31,8 +31,68 @@ tools/bones record --check data/my_game
 ## Files (version 1)
 `dataset.json` (what, how, by which version, action space, layers with units, splits, counts, seeds), `episodes.jsonl` (one line each, with the recipe), and shards
 `train-00000.tar`…: plain tar, files of one frame share a name, as WebDataset readers expect:
-`E000123-000456.rgb.png  .depth.npy (float16 or 32, metres, inf for sky)  .ids.npy (uint32)  .flow.npy (float16, 2)  .json (action, camera, state, reward)`.
+`E000123-000456.rgb.png  .depth.npy (float16 or 32, metres, inf for sky)  .ids.npy (uint32)  .flow.npy (float16, 3: x, y, seen)  .json (action, camera, state, reward)`.
 `--video` stores rgb per episode as lossless FFV1 instead. Everything opens without our tools.
+
+## What the data must keep to (added by `proof`: what spoils a data set, and the rule that prevents it)
+Two published interfaces are followed where they apply: **WebDataset** (files of one sample share the name up to the first dot and stand next to each other in the tar) and
+**Gymnasium** (`terminated` is not `truncated`). Array files are NumPy's NPY 1.0. Everything marked *needed* is checked by `tools/record check`.
+
+**Time.** A label or an action one frame off is the worst fault of all: a model trains on it without complaint.
+- Ticks are 1/60 s. `fps` divides 60 (60, 30, 20, 15, 12, 10); `every = 60 / fps` is constant in a data set. Frame `k` shows the state after tick `t0 + k*every`. *needed*
+- All layers, camera and `state` of frame `k` are of that one tick. **The picture too:** `kit` draws things `alpha` of the way from the last tick to this one, and after an
+  exact step `alpha` is 0, so the picture shows the tick *before* the state. While recording, `alpha` is 1 (`logic.Clock`, every game that interpolates itself). *recorder: please in `kit`*
+- `action` in frame `k` is what was done *from* frame `k` *to* frame `k+1`: the input of the ticks `t+1 ..= t+every`. Its first effect is seen in frame `k+1`, never in `k`.
+  `reward` is what that action earned. The last frame has `"action": null`. *needed*
+- A key tapped between two frames must not be lost: `action.vector` holds the share of the ticks a key was down (0..1), the sum of mouse travel, the mean of a stick. The input of every
+  single tick stands in `E000123.actions.npy` (`float32`, ticks x width), which with seed and variant is also the recipe. *needed*
+
+**One episode is one shot.** No cut, teleport, respawn, menu, loading picture or change of camera mode inside.
+- `kit` starts a new round by itself when a tool plays (`Kit.over`), games put a fallen player back: both end the episode. A game says so with `done(why)`; a jump it does not
+  report the recorder sees by the camera moving farther in one tick than `cut_metres` (in `dataset.json`), and ends the episode there. *needed*
+- `end` in `episodes.jsonl`: `{"terminated": bool, "truncated": bool, "why": "…"}`. Reaching the time limit is *not* the end of the game; value learning breaks if they are mixed. *needed*
+
+**The picture shows the world and nothing else.**
+- `rgb` is **without interface** unless asked for (`--hud`): no score, menu, caption, name tag, aiming mark or arrow, also none drawn into the scene. *needed*
+- Motion blur, depth of field, grain and film bars are off, and the render scale is fixed at 1: `Post.target_ms` lowers it by the speed of the machine, so two machines would record
+  different pictures (`rally` does that also without a window, and blurs with speed). *needed: `gfx.Frame` ignores all of these while labels are asked for, so no game must think of it*
+- What moves only when it is drawn moves too slowly when one tick in three is drawn. `rally` moves its camera and its dust there. Cameras and effects move in the tick, drawn or not.
+  `check` cannot see this in one recording; it draws an episode again at 60 fps and compares cameras. *each game's maker*
+- Exposure, clouds and bounce light settle over time. The first `warm` ticks (24 or more, all drawn) are played and not recorded.
+- Edges in `rgb` are smoothed; labels never are. A label is of the one sample at the pixel's middle, never a mean: the mean of two object numbers is a third object.
+
+**Who acts.** A game that plays itself when nobody touches it (`show_neon`), steering help (`rally` steers and brakes by itself whenever a tool plays) or an attract mode makes pictures move with an empty action. While recording it is off, or its
+input is written as the action. *needed: `check` looks for motion of the player under empty input*
+
+**Splits.**
+- No seed, no variant and no saved moment in two splits. All branches of one moment go to **one** split, for they share their past. *needed*
+- What *is* shared is said: `"shared": ["level"]` when all splits play the same map. A test set on the same map measures something else than one on new maps, and only honest words help there.
+- Two episodes with the same final hash are the same episode; one is dropped. *needed*
+- Drawing again (`--again`) keeps the split and the name of every episode.
+
+**Balance**, measured and written, not guessed: per episode `still` (share of frames in which neither player nor camera moved), `idle` (share with empty input), mean brightness, metres
+travelled; for the set the histogram of every action. An episode in which nothing moved for `max_still` seconds (10) ends there. Some idling stays: a model must learn that nothing done
+means nothing happens.
+
+**Fields that were open.** Axes: right-handed, metres, Y up; the camera looks along its -Z, X right, Y up. (OpenCV's camera has Y down and Z ahead: negate the second and third column of the rotation.)
+- `camera`: `{"pos":[x,y,z], "rot":[x,y,z,w], "k":[fx,fy,cx,cy], "near":n}`; `rot` turns camera to world; `k` in pixels of this size. The middle of the upper left pixel is (0.5, 0.5).
+- `depth`: along the camera's axis (planar), **not** along the ray; `inf` where there is only sky. `float16` keeps 1 part in 2048: 5 cm at 100 m. Over 65 km becomes `inf`.
+- `flow`: `float16`, **three** channels, not two: `(x, y, seen)`. For pixel `p` of frame `k`, `p + (x, y)` is where that same spot of that same object was in frame `k-1`, in pixels, y down.
+  `seen` is 1, or 0 when it was hidden there or outside the picture; `x, y` hold the true motion also then. Without `seen`, "hidden" needs a magic number in the motion. First frame: all 0.
+  It is the motion between recorded *frames*, not ticks.
+- `ids`: 0 is nothing (sky). An id belongs to one object for the whole episode and is never used again in it. `E000123.objects.json` lists `{"id", "name", "class"}`, and `episodes.jsonl` says
+  which one is the player (`"player_id"`, 0 in first person). Without that list the numbers mean nothing. *needed*
+- `classes`: `uint8`, 0 nothing, 1 not said; the table is in `dataset.json` and is the same for all episodes, whatever the seed. `normals`: `int8` x 3, divided by 127, world axes, all 0 for sky.
+- `rgb`: 8 bits, sRGB, no alpha. `--video` must keep RGB: turned to YUV 4:2:0 it is no longer lossless.
+- `sound`: `E000123.wav`, 48 kHz; its first sample is the tick of frame 0.
+
+**Files.**
+- One episode lies in **one** shard, frames in order, so that a clip is a run of neighbours in the tar. `dataset.json` lists each shard with bytes, episodes, frames and SHA-256. A shard is written as
+  `NAME.part` and renamed when whole. *needed*
+- Size: at 256x256 raw depth, ids, normals and flow come to about 1.0 MB a frame, 19 GB for a quarter of an hour at 20 fps. `ids` and `classes` are nearly all repetition. *recorder: please measure one
+  `E…-000456.labels.npz` a frame (deflate; `numpy.load` opens it, so does `zipfile`) against the separate files, and tell me which it becomes; `check` reads both.*
+- No machine name, user name or absolute path in any file. `dataset.json` has `license` (empty until the maker fills it) and `assets` with their licences.
+- `hash` says what it covers. It covers the state of the simulation, not the picture.
 
 ## Parts and owners
 | Part | Files | Owner |
