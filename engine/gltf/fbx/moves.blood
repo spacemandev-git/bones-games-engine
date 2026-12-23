@@ -87,6 +87,7 @@ fn Curve.at(c: Curve, t: f64) -> f64 {
     let (h, k) = (a + c.out[lo].to_f64() * p * dt, b - c.into[lo].to_f64() * (1.0 - q) * dt)
     w * w * w * a + 3.0 * w * w * u * h + 3.0 * w * u * u * k + u * u * u * b
 }
+/// Two parts of 9999 in the bits of one number.
 fn reach_of(f: f32) -> (f32, f32) {
     let bits = f.to_bits()
     let (a, b) = ((bits & 0xFFFF).to_f32() / 9999.0, (bits >> 16).to_f32() / 9999.0)
@@ -96,7 +97,7 @@ fn Scene.curve(s: Scene, i: u32, mut r: gltf.Reader) -> Curve fails { gltf.Error
     let rec = s.objs[i.to_u64()].rec
     let (t, v) = (s.t.i64s(s.t.child(rec, "KeyTime"), mut r)?, s.t.f32s(s.t.child(rec, "KeyValueFloat"), mut r)?)
     if v.len() == 0 { v = s.t.f32s(s.t.child(rec, "KeyValueDouble"), mut r)? }
-    let (how, data, share) = (s.t.i64s(s.t.child(rec, "KeyAttrFlags"), mut r)?, s.t.f32s(s.t.child(rec, "KeyAttrDataFloat"), mut r)?, s.t.i64s(s.t.child(rec, "KeyAttrRefCount"), mut r)?)
+    let (how, data, share) = (s.t.i64s(s.t.child(rec, "KeyAttrFlags"), mut r)?, s.t.bits(s.t.child(rec, "KeyAttrDataFloat"), mut r)?, s.t.i64s(s.t.child(rec, "KeyAttrRefCount"), mut r)?)
     let n = std.num.min(t.len(), v.len())
     r.charge(n * 40)?
     let c = Curve {}
@@ -255,10 +256,11 @@ fn Building.moments(mut u: Building, s: Scene, t: Take, curves: [u32], bends: bo
     for x in at {
         if few.len() > 0 {
             let last = few[few.len() - 1]
-            if x - last < 0.00001 { continue }
+            if x - last < 0.00001 || !((x - t.from).to_f32() > (last - t.from).to_f32()) { continue }
             let gap = x - last
-            // Keys that lie as close as the rate asks stay as they are.
-            if !whole && gap * rate > 1.05 {
+            // Keys that lie as close as the rate asks stay as they are, and so do those that a program wrote for every picture: their
+            // angles may leap from 0 to 359 degrees, and a limb would spin once on the way.
+            if !whole && gap * rate > 1.05 && gap > 0.051 {
                 let n = std.f64.min((gap * rate - 0.05).ceil(), 20000.0)
                 u.spend(n.to_u64() * 20)?
                 u.r.charge(n.to_u64() * 8)?
@@ -288,6 +290,8 @@ fn Building.clip(mut u: Building, s: Scene, t0: Take) fails { gltf.Error } {
         t.from = lo
         t.to = hi
     }
+    // Keys far from the start of a take would fall together when counted from there.
+    if lo - t.from > 1000.0 { t.from = lo }
     if t.to - t.from > 1.0e7 { fail bad("take \"${t.name}\" says it lasts ${(t.to - t.from).to_f32()} seconds; the file is damaged") }
     let clip = geo.Clip { name: if t.name.is_empty() { "take ${u.m.clips.len()}" } else { t.name.clone() }, duration: (t.to - t.from).to_f32(), tracks: [] }
     // By node, the layers in their order.
@@ -490,12 +494,21 @@ fn Scene.old_curve(s: Scene, rec: u32, mut r: gltf.Reader) -> Curve fails { gltf
                     if next is .Some(y) { out = y.num(0.0).to_f32() }
                     into = v.num(0.0).to_f32()
                     next = v.next()
-                } else { how = 8 | 0x100 }
-                // The reach of the handles: `n` for a third each, `a` with two numbers.
+                } else {
+                    how = 8 | 0x100
+                    // Other sorts of tangents may have numbers of their own.
+                    for _i in 0..4u32 { if next is .Some(y) && s.letter(y) == 0 { next = v.next() } }
+                }
+                // The reach of the handles: `n` for a third each, `a` with two numbers, `r` or `l` with one for this side alone.
                 if next is .Some(y) && s.letter(y) != 0 {
-                    let wide = s.letter(y) == 'a'
+                    let wide = s.letter(y)
                     next = v.next()
-                    if wide {
+                    if wide == 'r' || wide == 'l' {
+                        let a = if next is .Some(z) { z.num(0.0).to_f32() } else { 0.0 }
+                        if a > 0.0 && a <= 1.0 { if wide == 'r' { reach.0 = a } else { reach.1 = a } }
+                        next = v.next()
+                    }
+                    if wide == 'a' {
                         let a = if next is .Some(z) { z.num(0.0).to_f32() } else { 0.0 }
                         let b = v.num(0.0).to_f32()
                         if a > 0.0 && a <= 1.0 && b > 0.0 && b <= 1.0 { reach = (a, b) }
