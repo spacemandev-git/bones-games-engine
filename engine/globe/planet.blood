@@ -1,0 +1,270 @@
+namespace globe
+
+/// A planet like the Earth: which seed, how much land, how high, how warm.
+@derive(Copy) pub struct PlanetDesc {
+    pub seed: u32 = 1
+    pub shape: Shape = Shape.BALL
+    /// Share of the surface above the sea, 0.1..0.8.
+    pub land: f32 = 0.34
+    /// Metres of the highest ranges, 0..12000.
+    pub peaks: f32 = 7600.0
+    /// Degrees Celsius added everywhere: -20 an ice age, 0 today, 8 without ice.
+    pub warmth: f32 = 0.0
+    /// -1 deserts .. 1 forests.
+    pub rain: f32 = 0.0
+    /// How many people: 0 no city lights .. 1 like today.
+    pub people: f32 = 1.0
+}
+/// What the ground is like at a place.
+@derive(Copy) pub struct Ground {
+    /// Metres above the sea; below 0 is water, with its depth.
+    pub height: f32
+    /// Yearly mean at that height, degrees Celsius.
+    pub warm: f32
+    /// 0 desert .. 1 rain forest.
+    pub wet: f32
+    /// 0 plain .. 1 high mountains.
+    pub rough: f32
+    /// 0 empty .. 1 the middle of a large city, as its light at night.
+    pub lights: f32
+}
+/// Level ground made for a town or a runway: everything within `length` by `width` metres lies at one height, or, with
+/// `keep` above 0, at that share of its hills. Beyond it the land returns to itself over `blend` metres.
+@derive(Copy) pub struct Pad {
+    pub at: Place
+    pub bearing: f64 = 0.0
+    pub length: f64 = 2000.0
+    pub width: f64 = 2000.0
+    pub blend: f64 = 1500.0
+    pub keep: f32 = 0.0
+    /// How brightly it is lit at night, 0..1.
+    pub lights: f32 = 0.0
+}
+struct Flat { pad: Pad, frame: Local, far: f64, level: f32 }
+
+/// A whole planet as a pure function of the seed and the place, with pads and map data laid over it.
+pub struct Planet {
+    pub desc: PlanetDesc
+    pads: Vec<Flat> = []
+    sea: f32 = 0.0
+}
+pub fn Planet.new(d: PlanetDesc) -> Planet {
+    let p = Planet { desc: d }
+    // The height of the sea that leaves the right share of land, from 4096 places spread evenly.
+    let v: Vec<f32> = [p.start(spiral(i, 4096).scale(d.shape.equator)) for i in 0..4096u32]
+    v.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    p.sea = v[((1.0 - d.land.clamp(0.02, 0.98)) * 4095.0).to_u64()]
+    p
+}
+fn Planet.start(p: Planet, q: Vec3d) -> f32 { let s = Span { least: 60000.0 }; p.rise(q.add(p.warp(q, s)), s) }
+/// Point `i` of `n` spread evenly over the unit sphere.
+fn spiral(i: u32, n: u32) -> Vec3d {
+    let z = 1.0 - (2.0 * i.to_f64() + 1.0) / n.to_f64()
+    let r = (1.0 - z * z).sqrt()
+    let (s, c) = std.f64.sin_cos(i.to_f64() * 2.399963229728653)
+    Vec3d { x: r * c, y: r * s, z }
+}
+/// The slow part of the planet at a place, which a tile works out at every second sample.
+@derive(Copy) struct Broad {
+    /// Bend of the coasts in metres, and the lie of the land above the sea.
+    warp: Vec3d
+    rise: f32
+    /// 1 on the crest of a mountain belt, 0 far from any.
+    belt: f32
+    hills: f32
+    warm: f32
+    wet: f32
+    crowd: f32
+    towns: f32
+}
+/// Continents without the sea: `q` is already bent.
+fn Planet.rise(p: Planet, q: Vec3d, s: Span) -> f32 { layers(q, 5200000.0, p.desc.seed * 1000 + 40, 17, 0.52, s) }
+fn Planet.warp(p: Planet, q: Vec3d, s: Span) -> Vec3d {
+    // Coasts bend along slow swirls; without them continents are blobs.
+    let k = p.desc.seed * 1000
+    Vec3d { x: layers(q, 3100000.0, k + 10, 3, 0.5, s).to_f64(), y: layers(q, 3100000.0, k + 20, 3, 0.5, s).to_f64(), z: layers(q, 3100000.0, k + 30, 3, 0.5, s).to_f64() }.scale(900000.0)
+}
+/// `head` says which layers of the land to take, `all` which of the climate.
+fn Planet.broad(p: Planet, up: Vec3d, q: Vec3d, head: Span, all: Span) -> Broad {
+    let k = p.desc.seed * 1000
+    let warp = p.warp(q, all)
+    // Long belts where plates meet, along the lines where slow noise changes sign.
+    let v = noise(q.scale(1.0 / 4300000.0), k + 60) + layers(q, 1500000.0, k + 62, 4, 0.5, all) * 0.24
+    let w = noise(q.scale(1.0 / 5600000.0), k + 70) + layers(q, 1100000.0, k + 72, 4, 0.5, all) * 0.17
+    let a = 1.0 - (v.abs() * 7.5).clamp(0.0, 1.0)
+    let b = 1.0 - (w.abs() * 9.0).clamp(0.0, 1.0)
+    // Ranges rise and fall along their length.
+    let swell = (0.75 + 0.9 * noise(q.scale(1.0 / 1700000.0), k + 80)).clamp(0.0, 1.0)
+    let lat = up.z.to_f32().abs()
+    // Rain falls at the equator and in the westerlies; the trade winds dry the belts between (degrees 15 to 36).
+    let sway = lat + layers(q, 2600000.0, k + 206, 3, 0.5, all) * 0.09
+    let trade = smooth(0.24, 0.40, sway) * (1.0 - smooth(0.48, 0.62, sway))
+    Broad {
+        warp, rise: p.rise(q.add(warp), head) - p.sea, belt: std.f32.max(a * a * swell, b * b * 0.7 * (1.0 - swell * 0.4))
+        hills: smooth(-0.25, 0.55, noise(q.scale(1.0 / 640000.0), k + 90))
+        warm: 28.0 - 50.0 * std.f32.pow(lat, 2.1) + layers(q, 1900000.0, k + 200, 6, 0.5, all) * 7.0 + p.desc.warmth
+        wet: 0.76 - 0.58 * trade + layers(q, 1400000.0, k + 210, 9, 0.56, all) * 0.52 + p.desc.rain * 0.45
+        crowd: layers(q, 900000.0, k + 230, 3, 0.5, all) * 0.9 + 0.25
+        towns: layers(q, 130000.0, k + 240, 6, 0.62, all)
+    }
+}
+/// Ridges with side valleys, 0..1.3. Each layer is folded into crests, pushed downhill along the slopes of the layers above it and
+/// held back in the valleys, which draws branching spurs as water does (after Musgrave 1994 and de Carpentier 2012).
+fn ridges(q: Vec3d, size: f64, seed: u32, gain: f32, least: f32) -> f32 {
+    let (sum, a): (f32, f32) = (0.0, 0.5)
+    let (dx, dy, dz): (f32, f32, f32) = (0.0, 0.0, 0.0)
+    let p = q.scale(1.0 / size)
+    let f = 1.0
+    let wide = size.to_f32()
+    let hold: f32 = 1.0
+    for i in 0..15u32 {
+        let k = seen(wide, least)
+        if k <= 0.0 { break }
+        let n = noise_slope(Vec3d { x: (p.x + dx.to_f64()) * f, y: (p.y + dy.to_f64()) * f, z: (p.z + dz.to_f64()) * f }, seed + i)
+        // A crest rounded over a few percent of its width keeps the slope continuous.
+        let r = (n.v * n.v + 0.0016).sqrt()
+        let crest = 1.0 - r * 1.55
+        let part = a * hold * k
+        sum += part * crest * crest
+        let push = part * crest * 0.36 * n.v / r
+        dx += push * n.dx * 0.3
+        dy += push * n.dy * 0.3
+        dz += push * n.dz * 0.3
+        hold = (hold * (crest * 1.55 - 0.1)).clamp(0.12, 1.0)
+        a *= gain
+        f *= 2.07
+        wide /= 2.07
+    }
+    sum
+}
+fn smooth(a: f32, b: f32, x: f32) -> f32 { std.f32.smoothstep(a, b, x) }
+
+/// The ground at a place, seen with `least` metres between samples: finer hills than that are left out. 5 shows all there is.
+pub fn Planet.ground(p: Planet, at: Place, least: f32) -> Ground {
+    let u = at.up()
+    p.look(u, p.desc.shape.sea(u), least)
+}
+/// Metres above the sea, below 0 under water.
+pub fn Planet.height(p: Planet, at: Place) -> f32 { p.ground(at, 5.0).height }
+/// `up` is the unit direction, `q` the point on the sea below or above it.
+fn Planet.look(p: Planet, up: Vec3d, q: Vec3d, least: f32) -> Ground {
+    let s = Span { least }
+    p.finish(q, p.broad(up, q, s, s), Span { to: 0.0, ..s })
+}
+/// Adds to the slow part the layers of the continents in `tail`, then mountains, hills, shores, climate and pads.
+fn Planet.finish(p: Planet, q: Vec3d, b: Broad, tail: Span) -> Ground {
+    let d = p.desc
+    let k = d.seed * 1000
+    let all = Span { least: tail.least }
+    let c = b.rise + if tail.to > 0.0 { p.rise(q.add(b.warp), tail) } else { 0.0 }
+    // Sea floor: shelf, slope, then the deep plain with its own hills.
+    let deep = -170.0 * smooth(0.0, -0.035, c) - 3900.0 * smooth(-0.03, -0.17, c) - 900.0 * smooth(-0.15, -0.6, c)
+    let h = if c < 0.0 { c * 900.0 + deep } else { c * 1500.0 * (0.35 + 0.65 * smooth(0.0, 0.10, c)) + 260.0 * smooth(0.12, 0.6, c) }
+    let rough = std.f32.min(b.belt * 1.25, 1.0) * smooth(-0.05, 0.06, c)
+    let low = smooth(0.0, 0.05, c) * (0.05 + 0.95 * b.hills) * (1.0 - rough)
+    if rough > 0.004 { h += rough * (0.30 + 0.70 * rough) * ridges(q, 90000.0, k + 100, 0.55, all.least) * 0.94 * d.peaks }
+    if low > 0.004 { h += low * std.f32.max(ridges(q, 30000.0, k + 130, 0.5, all.least) - 0.12, -0.1) * 480.0 }
+    if c < -0.05 { h += layers(q, 220000.0, k + 160, 5, 0.5, all) * 700.0 * smooth(-0.05, -0.2, c) }
+    // Fjords and spits: detail on the shore itself, so that no coast is a smooth curve.
+    let shore = smooth(140.0, 0.0, h.abs())
+    if shore > 0.0 { h += layers(q, 26000.0, k + 170, 12, 0.56, all) * 60.0 * shore }
+    let g = p.climate(b, h, c, std.f32.max(rough, low * 0.22))
+    for f in p.pads { g = f.press(g, q) }
+    g
+}
+fn Planet.climate(p: Planet, b: Broad, h: f32, c: f32, rough: f32) -> Ground {
+    let warm = b.warm - std.f32.max(h, 0.0) * 0.0058
+    let wet = b.wet - smooth(0.10, 0.55, c) * 0.20 + smooth(0.06, 0.0, c) * 0.10
+    let lights: f32 = 0.0
+    if h > 0.0 && p.desc.people > 0.0 {
+        // People live where it is mild, green, low and near the sea, in clusters.
+        let good = smooth(-3.0, 9.0, warm) * (1.0 - smooth(27.0, 34.0, warm)) * smooth(0.12, 0.40, wet) * (1.0 - smooth(700.0, 2200.0, h)) * (1.0 - rough * 0.6)
+        let k = good * smooth(0.0, 0.75, b.crowd + 0.35 * smooth(0.12, 0.0, c))
+        lights = k * p.desc.people * (0.10 * smooth(-0.3, 0.6, b.towns) + 0.95 * std.f32.pow(smooth(0.22, 1.0, b.towns), 1.6))
+    }
+    Ground { height: h, warm, wet: wet.clamp(0.0, 1.0), rough, lights: lights.clamp(0.0, 1.0) }
+}
+/// Levels a piece of land. Later pads lie over earlier ones.
+pub fn Planet.add_pad(mut p: Planet, pad: Pad) {
+    let f = Local.turned(p.desc.shape, Place { height: 0.0, ..pad.at }, pad.bearing)
+    p.pads.push(Flat { pad, frame: f, far: std.f64.hypot(pad.length, pad.width) * 0.5 + pad.blend, level: std.f32.max(p.height(pad.at), 3.0) })
+}
+fn Flat.press(f: Flat, g: Ground, q: Vec3d) -> Ground {
+    let v = q.sub(f.frame.origin)
+    if v.dot(v) > f.far * f.far { return g }
+    let l = f.frame.turn_in(v)
+    let out = std.f64.hypot(std.f64.max(l.x.abs() - f.pad.width * 0.5, 0.0), std.f64.max(l.z.abs() - f.pad.length * 0.5, 0.0))
+    let k = 1.0 - smooth(0.0, 1.0, (out / f.pad.blend).to_f32())
+    let h = std.f32.max(f.level + (g.height - f.level) * f.pad.keep, 1.5)
+    Ground { height: blend(g.height, h, k), rough: g.rough * (1.0 - k), lights: std.f32.max(g.lights, f.pad.lights * k), ..g }
+}
+/// A square of ground around a place as a height map in that place's frame: x east, z south, y up from the sea there.
+/// Its samples follow the curve of the planet. For physics, `terrain` and `city`.
+pub fn Planet.patch(p: Planet, at: Place, n: u32, cell: f32) -> geo.Heights needs { std.tasks.Tasks } {
+    let g = geo.Heights { ground: Vec.filled(n.to_u64() * n.to_u64(), geo.GRASS.to_u8()), ..geo.Heights.flat(n, cell) }
+    let f = Local.at(p.desc.shape, Place { height: 0.0, ..at })
+    let (ox, w) = (g.origin_x.to_f64(), n.to_u64())
+    par.chunks(mut g.h, w * 4) { c, mut rows =>
+        for i in 0..rows.len() {
+            let v = Vec3d { x: ox + (i % w).to_f64() * cell.to_f64(), y: 0.0, z: ox + (c * 4 + i / w).to_f64() * cell.to_f64() }
+            rows[i] = p.stand(f, v, cell)
+        }
+    }
+    for i in 0..g.h.len() { g.ground[i] = p.kind(f, g, i).to_u8() }
+    g
+}
+/// Height in a frame's own coordinates of the ground over or under (v.x, v.z).
+fn Planet.stand(p: Planet, f: Local, v: Vec3d, least: f32) -> f32 {
+    // Straight up in the frame is not quite straight up there: one correction brings the point back over (x, z).
+    let q = f.out(v)
+    let u = p.desc.shape.place(q).up()
+    let sea = p.desc.shape.sea(u)
+    let h = p.look(u, sea, least).height.to_f64()
+    let top = f.into(sea.add(u.scale(h)))
+    let tilt = f.turn_in(u)
+    (top.y - ((top.x - v.x) * tilt.x + (top.z - v.z) * tilt.z) / tilt.y).to_f32()
+}
+fn Planet.kind(p: Planet, f: Local, g: geo.Heights, i: u64) -> u32 {
+    let n = g.n.to_u64()
+    let (a, b) = ((i % n).to_i32(), (i / n).to_i32())
+    let (dx, dz) = (g.sample(a + 1, b) - g.sample(a - 1, b), g.sample(a, b + 1) - g.sample(a, b - 1))
+    if (dx * dx + dz * dz).sqrt() > g.cell * 1.7 { return geo.ROCK }
+    // Climate changes over kilometres: every sixteenth sample is enough to know it.
+    let v = Vec3d { x: g.origin_x.to_f64() + (a / 16 * 16).to_f64() * g.cell.to_f64(), y: 0.0, z: g.origin_z.to_f64() + (b / 16 * 16).to_f64() * g.cell.to_f64() }
+    if a % 16 != 0 { return g.ground[i - 1].to_u32() }
+    if b % 16 != 0 { return g.ground[i - n].to_u32() }
+    let c = p.ground(p.desc.shape.place(f.out(v)), 2000.0)
+    if c.height < 0.0 { geo.SAND } else if c.warm < -3.0 { geo.SNOW } else if c.wet < 0.2 { geo.SAND } else { geo.GRASS }
+}
+/// The colour of the ground from high above, linear: what the renderer paints far away.
+pub fn Ground.color(g: Ground) -> math.Vec3 {
+    if g.height < 0.0 { return math.Vec3.new(0.004, 0.018, 0.045).lerp(math.Vec3.new(0.02, 0.10, 0.12), (g.height * 0.012).exp()) }
+    let (w, t) = (g.wet, g.warm)
+    let sand = math.Vec3.new(0.44, 0.31, 0.18)
+    let steppe = math.Vec3.new(0.23, 0.20, 0.095)
+    let grass = math.Vec3.new(0.092, 0.118, 0.036)
+    let wood = math.Vec3.new(0.030, 0.052, 0.018)
+    let jungle = math.Vec3.new(0.018, 0.044, 0.012)
+    let c = sand.lerp(steppe, smooth(0.10, 0.30, w)).lerp(grass, smooth(0.28, 0.44, w)).lerp(wood.lerp(jungle, smooth(17.0, 23.0, t)), smooth(0.46, 0.66, w))
+    let cold = math.Vec3.new(0.135, 0.120, 0.080)
+    c = c.lerp(cold, smooth(3.0, -3.5, t) * 0.85)
+    c = c.lerp(math.Vec3.new(0.16, 0.145, 0.125), smooth(0.35, 0.9, g.rough) * 0.55)
+    c.lerp(math.Vec3.new(0.80, 0.84, 0.90), smooth(-7.5, -10.5, t))
+}
+/// The whole planet as a flat map, `w` pixels wide and half as high, 180 W to 180 E, shaded from the north-west.
+pub fn Planet.map(p: Planet, w: u32) -> geo.Image needs { std.tasks.Tasks } { p.map_of(Place { lat: 90.0, lon: -180.0 }, 360.0 / w.to_f64(), w, w / 2) }
+/// A part of the map from its north-west corner, `step` degrees a pixel.
+pub fn Planet.map_of(p: Planet, corner: Place, step: f64, w: u32, h: u32) -> geo.Image needs { std.tasks.Tasks } {
+    let row = w.to_u64() * 4
+    let px: Vec<u8> = Vec.filled(row * h.to_u64(), 255u8)
+    let least = (step * 111000.0).to_f32()
+    par.chunks(mut px, row * 4) { c, mut out => for i in 0..out.len() / 4 {
+        let a = Place { lat: corner.lat - step * ((c * 4 + i / w.to_u64()).to_f64() + 0.5), lon: corner.lon + step * ((i % w.to_u64()).to_f64() + 0.5) }
+        let g = p.ground(a, least)
+        let e = p.ground(Place { lat: a.lat + step * 0.7, lon: a.lon - step * 0.7 }, least)
+        let light = if g.height < 0.0 { 1.0f32 } else { (1.0 + (g.height - std.f32.max(e.height, 0.0)) / least * 6.0).clamp(0.25, 1.8) }
+        let k = g.color().scale(light * 1.5)
+        for (n, v) in [(0u64, k.x), (1u64, k.y), (2u64, k.z)] { out[i * 4 + n] = (std.f32.pow(v.clamp(0.0, 1.0), 0.4545) * 255.0).to_u8() }
+    } }
+    geo.Image { w, h, pixels: px }
+}

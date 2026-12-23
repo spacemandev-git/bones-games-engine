@@ -1,0 +1,122 @@
+namespace globe
+
+/// One square of the planet's skin: `face` 0..5 of a cube around it, cut into 2^level by 2^level.
+@derive(Copy, Eq, Hash) pub struct TileId { pub face: u32, pub level: u32, pub x: u32, pub y: u32 }
+/// Samples of the ground along a tile's edge, both ends included, and with one more on each side for slopes.
+const SIDE: u64 = 65
+const PIXELS: u64 = 67
+/// Points of the mesh along an edge: every second sample.
+const POINTS: u64 = 33
+const SKIRT: u64 = 1221
+
+fn TileId.parent(t: TileId) -> TileId { TileId { face: t.face, level: t.level - 1, x: t.x / 2, y: t.y / 2 } }
+fn TileId.child(t: TileId, k: u32) -> TileId { TileId { face: t.face, level: t.level + 1, x: t.x * 2 + (k & 1), y: t.y * 2 + (k >> 1) } }
+/// Unit direction at (u, v) of the tile, 0..1 across it. Angles are even, so tiles at the middle and the corners of a face are alike.
+fn TileId.up(t: TileId, u: f64, v: f64) -> Vec3d {
+    let n = (1u32 << t.level).to_f64()
+    let (a, b) = (warp_edge((t.x.to_f64() + u) / n), warp_edge((t.y.to_f64() + v) / n))
+    let p = match t.face {
+        0 => Vec3d { x: 1.0, y: a, z: b }
+        1 => Vec3d { x: -1.0, y: -a, z: b }
+        2 => Vec3d { x: -a, y: 1.0, z: b }
+        3 => Vec3d { x: a, y: -1.0, z: b }
+        4 => Vec3d { x: -b, y: a, z: 1.0 }
+        _ => Vec3d { x: b, y: a, z: -1.0 }
+    }
+    p.unit()
+}
+fn warp_edge(s: f64) -> f64 { let (a, c) = std.f64.sin_cos((s * 2.0 - 1.0) * 0.7853981633974483); a / c }
+/// The tile of a level that holds a direction.
+pub fn TileId.of(up: Vec3d, level: u32) -> TileId {
+    let (ax, ay, az) = (up.x.abs(), up.y.abs(), up.z.abs())
+    let (face, a, b) = if ax >= ay && ax >= az { if up.x > 0.0 { (0u32, up.y / ax, up.z / ax) } else { (1u32, -up.y / ax, up.z / ax) } }
+        else if ay >= az { if up.y > 0.0 { (2u32, -up.x / ay, up.z / ay) } else { (3u32, up.x / ay, up.z / ay) } }
+        else if up.z > 0.0 { (4u32, up.y / az, -up.x / az) } else { (5u32, up.y / az, up.x / az) }
+    let n = (1u32 << level).to_f64()
+    TileId { face, level, x: flat_edge(a, n), y: flat_edge(b, n) }
+}
+fn flat_edge(a: f64, n: f64) -> u32 { ((std.f64.atan2(a, 1.0) / 1.5707963267948966 + 0.5) * n).clamp(0.0, n - 1.0).to_u32() }
+/// Metres along an edge, on average over the planet.
+fn width_of(shape: Shape, level: u32) -> f64 { shape.mean() * 1.5707963267948966 / (1u32 << level).to_f64() }
+
+/// The finished samples of a tile, ready for the GPU. Row by row from v = 0, border included.
+struct Skin {
+    id: TileId
+    middle: Vec3d
+    /// Every sample: the ground, and its point relative to `middle`.
+    ground: Vec<Ground>
+    points: Vec<math.Vec3>
+    low: f32
+    high: f32
+    /// Metres from the middle to the farthest point.
+    radius: f32
+}
+/// The slow part of the ground is worked out at every fourth sample, from 8 before the first.
+const STEP: u64 = 4
+const COARSE: u64 = 21
+/// Works a tile out: about 5 ms.
+fn Planet.skin(p: Planet, id: TileId) -> Skin {
+    let shape = p.desc.shape
+    let least = (width_of(shape, id.level) / 64.0).to_f32()
+    // Layers that eight lattice steps can hold come from the lattice, finer ones from each sample.
+    let split = least * 32.0
+    let none = Broad { warp: Vec3d.new(0.0, 0.0, 0.0), rise: 0.0, belt: 0.0, hills: 0.0, warm: 0.0, wet: 0.0, crowd: 0.0, towns: 0.0 }
+    let lattice: Vec<Broad> = Vec.filled(COARSE * COARSE, none)
+    for i in 0..COARSE * COARSE {
+        let u = id.up((i % COARSE).to_f64() / 16.0 - 0.125, (i / COARSE).to_f64() / 16.0 - 0.125)
+        lattice[i] = p.broad(u, shape.sea(u), Span { least, from: split }, Span { least: least * 2.0 })
+    }
+    let row: Vec<Broad> = Vec.filled(COARSE, none)
+    let middle = shape.sea(id.up(0.5, 0.5))
+    let out = Skin { id, middle, ground: Vec.filled(PIXELS * PIXELS, Ground { height: 0.0, warm: 0.0, wet: 0.0, rough: 0.0, lights: 0.0 }), points: Vec.filled(PIXELS * PIXELS, math.Vec3.new(0.0, 0.0, 0.0)), low: 1.0e9, high: -1.0e9, radius: 0.0 }
+    for y in 0..PIXELS {
+        let (j, t) = ((y + 7) / STEP, (y + 7) % STEP)
+        for k in 0..COARSE { row[k] = cubic(lattice[(j - 1) * COARSE + k], lattice[j * COARSE + k], lattice[(j + 1) * COARSE + k], lattice[std.num.min(j + 2, COARSE - 1) * COARSE + k], t) }
+        for x in 0..PIXELS {
+            let (i, s) = ((x + 7) / STEP, (x + 7) % STEP)
+            let u = id.up((x.to_f64() - 1.0) / 64.0, (y.to_f64() - 1.0) / 64.0)
+            let q = shape.sea(u)
+            let g = p.finish(q, cubic(row[i - 1], row[i], row[i + 1], row[std.num.min(i + 2, COARSE - 1)], s), Span { least, to: split })
+            // The sea lies flat over its floor.
+            let top = std.f32.max(g.height, 0.0)
+            let v = q.add(u.scale(top.to_f64())).sub(middle).small()
+            out.ground[y * PIXELS + x] = g
+            out.points[y * PIXELS + x] = v
+            out.low = std.f32.min(out.low, top)
+            out.high = std.f32.max(out.high, top)
+            out.radius = std.f32.max(out.radius, v.length())
+        }
+    }
+    out
+}
+/// Catmull and Rom's weights at quarter `t` between b and c.
+const CUBIC: [[f32; 4]; 4] = [[0.0, 1.0, 0.0, 0.0], [-0.0703125, 0.8671875, 0.2265625, -0.0234375], [-0.0625, 0.5625, 0.5625, -0.0625], [-0.0234375, 0.2265625, 0.8671875, -0.0703125]]
+fn cubic(a: Broad, b: Broad, c: Broad, d: Broad, t: u64) -> Broad {
+    if t == 0 { return b }
+    let w = CUBIC[t]
+    let (i, j, k, l) = (w[0], w[1], w[2], w[3])
+    Broad {
+        warp: a.warp.scale(i.to_f64()).add(b.warp.scale(j.to_f64())).add(c.warp.scale(k.to_f64())).add(d.warp.scale(l.to_f64()))
+        rise: a.rise * i + b.rise * j + c.rise * k + d.rise * l
+        belt: a.belt * i + b.belt * j + c.belt * k + d.belt * l
+        hills: a.hills * i + b.hills * j + c.hills * k + d.hills * l
+        warm: a.warm * i + b.warm * j + c.warm * k + d.warm * l
+        wet: a.wet * i + b.wet * j + c.wet * k + d.wet * l
+        crowd: a.crowd * i + b.crowd * j + c.crowd * k + d.crowd * l
+        towns: a.towns * i + b.towns * j + c.towns * k + d.towns * l
+    }
+}
+pub fn Planet.bench(p: Planet) -> str {
+    let t = std.perf.now_ns()
+    let h: f32 = 0.0
+    for i in 0..60u32 { h += p.skin(TileId.of(spiral(i * 3 + 7, 200), i % 14)).high }
+    let a = std.perf.now_ns()
+    let v = Vec3d.new(1.1, 2.2, 3.3)
+    for i in 0..1000000u32 { v.x += 0.013; h += noise(v, i & 3) }
+    let b = std.perf.now_ns()
+    for i in 0..1000000u32 { v.x += 0.013; h += noise_slope(v, i & 3).dx }
+    let c = std.perf.now_ns()
+    for i in 0..100000u32 { v.x += 0.013; h += p.broad(v.unit(), v.scale(100000.0), Span { least: 100.0, from: 1600.0 }, Span { least: 200.0 }).wet }
+    let d = std.perf.now_ns()
+    "$h tile ${(a - t) / 60000} us, noise ${(b - a) / 1000000} ns, slope ${(c - b) / 1000000} ns, broad ${(d - c) / 100000} ns"
+}
