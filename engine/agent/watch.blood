@@ -1,5 +1,67 @@
 namespace agent
 
+/// Pictures read from the screen at once: the graphics card works on, and none is lost.
+const READS: u64 = 6
+const LAYERS: [str; 6] = ["rgb", "depth", "ids", "classes", "normals", "flow"]
+
+/// A picture on its way back, and what is known about its moment.
+struct Take {
+    tick: u64
+    /// Everything in the picture's JSON line but the camera.
+    text: str
+    whole: bool = false
+    camera: Option<gfx.CameraPose> = Option.None
+    player: Option<math.Vec3> = Option.None
+    /// Awaited from `gfx`, or, with a ticket, from the screen.
+    labels: bool = false
+    ticket: u32 = 0
+    buffer: rhi.Buffer = rhi.Buffer {}
+    shot: Option<gfx.Shot> = Option.None
+}
+/// What is being recorded.
+struct Roll {
+    layers: gfx.Layers = gfx.Layers {}
+    /// Any layer at all; else only states are kept, and nothing is drawn for them.
+    pictures: bool = false
+    hud: bool = false
+    sound: bool = false
+    w: u32 = 0
+    h: u32 = 0
+    every: u64 = 1
+    base: u64 = 0
+    path: str = ""
+    name: str = ""
+    /// The first picture shows the moment the recording began.
+    owed: bool = false
+    /// Key and gamepad button of each control, and whether the mouse is a pointer.
+    controls: Vec<(u32, u32)> = []
+    pointer: bool = false
+    rows: Vec<f32> = []
+    row: u64 = 0
+    takes: Vec<Take> = []
+    /// Came back before their moment was closed.
+    shots: Vec<gfx.Shot> = []
+    spare: Vec<rhi.Buffer> = []
+    things: Vec<gfx.Thing> = []
+    renumber: bool = false
+    /// Frames spent waiting for pictures that `gfx` holds.
+    waits: u32 = 0
+    lost: u64 = 0
+    tar: std.bytes.Bytes
+    heard: Vec<f32> = []
+    hashes: Vec<u64> = []
+    frames: u64 = 0
+    idle: u64 = 0
+    still: u64 = 0
+    light: f64 = 0.0
+    place: Vec<f32> = []
+    eye: Option<math.Vec3> = Option.None
+    /// Which number the player seems to have, and in how many places it was seen there.
+    votes: Vec<(u32, u32)> = []
+}
+fn Roll.streams(r: Roll) -> bool { r.path == "-" }
+fn Roll.width(r: Roll) -> u64 { r.controls.len() + STICKS.len() + MOUSE.len() + if r.pointer { POINTER.len() } else { 0 } }
+
 /// `watch LAYERS WxH EVERY PATH`: from now on a picture every so many ticks, into PATH.tar, or over the link when PATH is `-`. `watch off` ends it.
 fn Agent.watch(mut s: Agent, id: str, arg: str, a: app.App) needs { rhi.Host, rhi.Plat } {
     if arg == "off" { return s.watch_off(id) }
@@ -8,50 +70,127 @@ fn Agent.watch(mut s: Agent, id: str, arg: str, a: app.App) needs { rhi.Host, rh
     let f = [q.clone() for q in arg.split(" ") if !q.is_empty()]
     let size = if f.len() == 4 { f[1].split("x") } else { [] }
     if size.len() != 2 { return refuse(id, "watch needs layers, WIDTHxHEIGHT, the ticks from picture to picture, and a file name without ending, or -") }
-    let extra = f[0].split(",")
-    let layers = episode.Layers.parse(std.text.join([w.clone() for w in extra if w != "hud" && w != "sound"], ",")) ?? if extra.all({ w => w == "hud" || w == "sound" }) { episode.Layers {} } else { return refuse(id, "layers are rgb depth ids classes normals flow hud sound, or none, not ${f[0]}") }
-    let (w, h, every) = ((std.num.parse_u64(size[0]) ?? 0).to_u32(), (std.num.parse_u64(size[1]) ?? 0).to_u32(), std.num.parse_u64(f[2]) ?? 0)
-    if every == 0 || every > 600 { return refuse(id, "from picture to picture are 1 to 600 ticks") }
-    let missing = layers.without(Layers.have()).names()
-    if missing.len() > 0 { return refuse(id, "this version cannot record ${std.text.join(missing, ", ")}") }
-    if w != a.w || h != a.h { return refuse(id, "the game draws ${a.w}x${a.h}: start it with BONES_SIZE=${size[0]}x${size[1]} for such pictures") }
-    s.play.watch = true
-    s.play.layers = layers
-    s.play.hud = extra.contains("hud")
-    s.play.sound = extra.contains("sound")
-    s.play.w = w
-    s.play.h = h
-    s.play.every = every
-    s.play.base = s.tick
-    s.play.path = f[3].clone()
-    let parts = s.play.path.split("/")
-    s.play.name = parts[parts.len() - 1].clone()
-    s.play.frames = 0
-    s.play.tar.clear()
-    s.play.heard.clear()
-    s.play.earned.clear()
+    let r = Roll { tar: std.bytes.Bytes.new(), layers: gfx.Layers { rgb: false } }
+    for w in f[0].split(",") {
+        match w {
+            "rgb" => r.layers.rgb = true
+            "depth" => r.layers.depth = true
+            "ids" => r.layers.ids = true
+            "classes" => r.layers.classes = true
+            "normals" => r.layers.normals = true
+            "flow" => r.layers.flow = true
+            "hud" => r.hud = true
+            "sound" => r.sound = true
+            "none" => {}
+            _ => return refuse(id, "layers are rgb depth ids classes normals flow hud sound, or none, not $w")
+        }
+    }
+    r.w = (std.num.parse_u64(size[0]) ?? 0).to_u32()
+    r.h = (std.num.parse_u64(size[1]) ?? 0).to_u32()
+    r.every = std.num.parse_u64(f[2]) ?? 0
+    if r.w == 0 || r.h == 0 || r.w > 8192 || r.h > 8192 || r.every == 0 || r.every > 600 { return refuse(id, "a picture has 1 to 8192 pixels a side, and from one to the next are 1 to 600 ticks") }
+    r.pictures = r.layers != (gfx.Layers { rgb: false })
+    if !s.play.labels && r.pictures {
+        if r.layers != (gfx.Layers {}) { return refuse(id, "this game can only record rgb: it must call agent.label before gfx.Frame.begin") }
+        if r.w != a.w || r.h != a.h { return refuse(id, "this game's pictures are ${a.w}x${a.h}: start it with BONES_SIZE=${size[0]}x${size[1]} for others") }
+    }
+    r.base = s.tick
+    r.path = f[3].clone()
+    let parts = r.path.split("/")
+    r.name = parts[parts.len() - 1].clone()
+    r.pointer = s.look == 0.0
+    r.renumber = true
+    r.hashes.push(s.play.hash)
     // The picture of this very moment comes first; what is on the screen may show the interface, or nothing.
-    s.play.owed = true
+    r.owed = true
+    for i in s.items { if i.kind == .Control {
+        let pad: u32 = 99
+        for q in s.items { if q.kind == .Pad && q.name == i.name { pad = q.x.to_u32() } }
+        r.controls.push((i.x.to_u32(), pad))
+    } }
+    s.play.roll = move r
+    s.play.watch = true
+    s.play.earned.clear()
     s.fresh = false
-    send(id, "\"tick\":${s.tick}")
+    let o = "\"tick\":${s.tick},\"actions\":["
+    s.push_actions(mut o)
+    send(id, "$o]")
 }
-fn Play.due(p: Play, tick: u64) -> bool { p.watch && (tick - p.base) % p.every == 0 }
-fn Play.streams(p: Play) -> bool { p.path == "-" }
+fn Play.due(p: Play, tick: u64) -> bool { p.watch && (tick - p.roll.base) % p.roll.every == 0 }
+/// What is held down in the tick now beginning, in the order of `push_actions`.
+fn Agent.note_input(mut s: Agent, a: app.App) needs { rhi.Plat } {
+    let pad: Vec<f32> = Vec.filled(21, 0.0f32)
+    let _ = rhi.Plat.gamepad(0, mut pad)
+    let i = a.input
+    let flag = 1.0f32
+    for c in s.play.roll.controls {
+        let k = c.0.to_u64()
+        let on = k < 512 && (i.down[k] || i.pressed[k]) || c.1 < 15 && pad[6 + c.1.to_u64()] > 0.5
+        s.play.roll.rows.push(if on { flag } else { 0.0 })
+    }
+    for k in 0..6u64 { s.play.roll.rows.push(pad[k]) }
+    for x in [i.mouse_dx, i.mouse_dy, i.wheel] { s.play.roll.rows.push(x) }
+    for k in 1..4u64 { s.play.roll.rows.push(if i.button[k] || i.button_pressed[k] { flag } else { 0.0 }) }
+    if s.play.roll.pointer { for x in [i.mouse_x / a.w.to_f32(), i.mouse_y / a.h.to_f32()] { s.play.roll.rows.push(x) } }
+}
+
+/// For whoever draws: lets a recording have depth, object numbers and the like, and pictures without interface. Call it in every drawn frame just before
+/// `Frame.begin`. `kit` does.
+pub fn Agent.label(mut s: Agent, mut f: gfx.Frame) needs { rhi.Host } {
+    if !s.on { return }
+    s.play.labels = true
+    if std.os.target() is .Wasm { return }
+    // Exposure, shadows and what else builds up on the graphics card is not in the copy of the start.
+    if s.play.opening { f.renew() }
+    if !s.play.watch || !s.play.roll.pictures { return }
+    s.labelled(mut f)
+    if s.play.roll.renumber {
+        s.play.roll.renumber = false
+        f.forget_labels()
+    }
+    let tick = if s.hold { s.tick } else { s.tick + 1 }
+    if s.play.roll.owed || !s.hold && s.play.due(tick) { f.labels(s.play.roll.layers, s.play.roll.w, s.play.roll.h, tick) }
+}
+/// Takes over the pictures that are done. Call it after the frame's `submit` too: whoever steps a game picture by picture then need not wait for another frame.
+pub fn Agent.labelled(mut s: Agent, mut f: gfx.Frame) needs { rhi.Host } {
+    if std.os.target() is .Wasm { return }
+    if !s.play.watch || !s.play.roll.pictures { return }
+    // The last frame before a tool has its say: nothing stays behind.
+    let wait = s.left == 0 || !s.play.done.is_empty()
+    while f.labels_waiting() > 0 {
+        let .Some(shot) = f.take_labels(wait) else { break }
+        s.play.roll.shots.push(shot)
+    }
+    if f.label_things().len() != s.play.roll.things.len() { s.play.roll.things = f.label_things().to_vec() }
+}
+/// Whether pictures are missing that only the game's next frame can bring.
+fn Roll.away(mut r: Roll) -> bool {
+    let some = r.takes.any({ t => t.labels && t.shot is .None && !r.shots.any({ x => x.tick == t.tick }) })
+    if !some {
+        r.waits = 0
+        return false
+    }
+    r.waits += 1
+    if r.waits < 6 { return true }
+    for t in mut r.takes { if t.labels && t.shot is .None {
+        t.labels = false
+        r.lost += 1
+    } }
+    false
+}
 
 /// Before each frame of a recording: keeps the picture the last one drew, if it is wanted, and passes on what has come back.
 fn Agent.see(mut s: Agent, a: app.App) needs { rhi.Host, rhi.Plat } {
-    if s.fresh && !s.play.cut && (s.play.owed || !s.hold && s.play.due(s.tick)) {
-        if s.play.owed || !s.jumped() { s.take(a) }
-        s.play.owed = false
+    if (s.fresh || !s.play.roll.pictures) && !s.play.cut && (s.play.roll.owed || !s.hold && s.play.due(s.tick)) {
+        if s.play.roll.owed || !s.jumped() { s.take(a) }
+        s.play.roll.owed = false
     }
-    s.play.pass_on(s.play.streams() && s.left == 0)
+    s.play.roll.pass_on(s.play.roll.streams() && s.left == 0)
 }
 /// The camera has gone farther since the last picture than anything flies: a cut, and with it the end of the episode.
 fn Agent.jumped(mut s: Agent) -> bool {
     let .Some(c) = s.play.camera else { return false }
-    let far = CUT
-    for g in s.play.given { if g.0 == "cut" { far = g.1.to_f32() } }
-    if s.play.eye is .Some(e) { if c.eye.distance(e) > far * s.play.every.to_f32() {
+    if s.play.roll.eye is .Some(e) { if c.eye.distance(e) > s.play.far() * s.play.roll.every.to_f32() {
         if s.play.done.is_empty() { s.play.done = "the camera was put elsewhere" }
         s.play.cut = true
         s.left = 0
@@ -60,98 +199,132 @@ fn Agent.jumped(mut s: Agent) -> bool {
     false
 }
 fn Agent.take(mut s: Agent, a: app.App) needs { rhi.Host, rhi.Plat } {
-    s.play.close_action(true)
-    let o = "\"frame\":${s.play.frames},\"tick\":${s.tick},\"hash\":\"${episode.hex(s.play.hash)}\",\"camera\":"
+    s.close_action(true)
+    let r = Take { tick: s.tick, text: "\"tick\":${s.tick},\"hash\":\"${episode.hex(s.play.hash)}\"", player: s.player, labels: s.play.labels && s.play.roll.pictures }
+    let (w, h) = (s.play.roll.w, s.play.roll.h)
     if s.play.camera is .Some(c) {
-        s.play.eye = .Some(c.eye)
-        let p = episode.CameraPose.looking(c.eye, c.target, c.up, c.fov, c.near, a.w.to_f32() / a.h.to_f32())
-        o.push("{\"pos\":[")
-        for x in [p.pos.x, p.pos.y, p.pos.z] { push_num(mut o, x.to_f64()) }
-        o.push("],\"rot\":[")
-        for x in [p.rot.x, p.rot.y, p.rot.z, p.rot.w] { push_num(mut o, x.to_f64()) }
-        let f = s.play.h.to_f32() * 0.5 / (c.fov * 0.5).tan()
-        o.push("],\"k\":[")
-        for x in [f, f, s.play.w.to_f32() * 0.5, s.play.h.to_f32() * 0.5] { push_num(mut o, x.to_f64()) }
-        o.push("],\"near\":${c.near}}")
-    } else { o.push("null") }
-    let shown = ""
-    s.push_shown(mut shown)
-    if !s.play.classes.is_empty() {
-        shown.push(",\"classes\":{")
-        for c in s.play.classes {
-            sep(mut shown)
-            quote(mut shown, c.0)
-            shown.push(":")
-            quote(mut shown, c.1)
-        }
-        shown.push("}")
+        s.play.roll.eye = .Some(c.eye)
+        r.camera = .Some(c.pose(w, h, a.w.to_f32() / a.h.to_f32()))
     }
     // `push_shown` begins with a comma.
-    o.push(",\"state\":{${shown[1..shown.len()]}}")
-    let t = Take { tick: s.tick, text: o, shot: episode.Shot { w: s.play.w, h: s.play.h, tick: s.tick } }
-    if s.play.layers.rgb {
+    let shown = ""
+    s.push_shown(mut shown)
+    r.text.push(",\"state\":{${shown[1..shown.len()]}}")
+    if s.play.roll.pictures && !r.labels {
         let row = (a.w * 4 + 255) / 256 * 256
         let bytes = (row * a.h).to_u64()
-        t.buffer = s.play.spare.pop() ?? rhi.buffer(bytes, rhi.BUF_COPY_DST | rhi.BUF_COPY_SRC)
+        r.buffer = s.play.roll.spare.pop() ?? rhi.buffer(bytes, rhi.BUF_COPY_DST | rhi.BUF_COPY_SRC)
         let c = rhi.Cmd.new()
-        c.copy_to_buffer(rhi.SCREEN, rhi.Region { w: a.w, h: a.h }, t.buffer, 0, row)
+        c.copy_to_buffer(rhi.SCREEN, rhi.Region { w: a.w, h: a.h }, r.buffer, 0, row)
         let _ = c.submit()
-        t.ticket = rhi.read_start(t.buffer, 0, bytes)
+        r.ticket = rhi.read_start(r.buffer, 0, bytes)
     }
-    s.play.takes.push(move t)
-    s.play.frames += 1
+    s.play.roll.takes.push(move r)
+    s.play.roll.frames += 1
+    s.note_place()
+}
+/// Counts the pictures in which nothing had moved: neither player nor camera, by 2 mm or the like of it in turning.
+fn Agent.note_place(mut s: Agent) {
+    let now: Vec<f32> = []
+    if s.play.camera is .Some(c) {
+        let f = c.target.sub(c.eye).normalize_or_zero().scale(3.0)
+        for x in [c.eye.x, c.eye.y, c.eye.z, f.x, f.y, f.z] { now.push(x) }
+    }
+    if s.player is .Some(p) { for x in [p.x, p.y, p.z, s.yaw.sin() * 3.0, s.yaw.cos() * 3.0] { now.push(x) } }
+    if now.len() == s.play.roll.place.len() {
+        let d: f32 = 0.0
+        for i in 0..now.len() { d += (now[i] - s.play.roll.place[i]).abs() }
+        if d < 0.002 { s.play.roll.still += 1 }
+    }
+    s.play.roll.place = now
 }
 /// Ends the last picture's line with what was done from there on: the share of the ticks a control was held, the mean of a stick,
-/// the sum of the mouse's way.
-fn Play.close_action(mut p: Play, more: bool) {
-    let sums = "\"reward\":"
-    let total: f64 = 0.0
-    for r in p.earned { total += r.1 }
-    push_num(mut sums, total)
-    push_sums(mut sums, "rewards", p.earned)
-    p.earned.clear()
-    let n = p.takes.len()
-    let width = p.controls.len() + STICKS.len() + MOUSE.len()
-    let from = p.row
-    p.row = p.rows.len()
-    if n == 0 || p.takes[n - 1].whole { return }
-    let ticks = (p.row - from) / width
+/// the sum of the mouse's way; and with what that earned. After the last picture nothing was done, but something may have been earned.
+fn Agent.close_action(mut s: Agent, more: bool) {
+    let sums = ""
+    push_sums(mut sums, "reward", s.play.earned)
+    s.play.earned.clear()
+    s.play.roll.close(more, sums)
+}
+fn Roll.close(mut r: Roll, more: bool, sums: str) {
+    let n = r.takes.len()
+    let width = r.width()
+    let from = r.row
+    r.row = r.rows.len()
+    let ticks = (r.row - from) / width
     let o = ",\"action\":"
     if more && ticks > 0 {
-        let first = p.controls.len() + STICKS.len()
-        o.push("[")
+        let first = r.controls.len() + STICKS.len()
+        let idle = true
+        o.push("{\"vector\":[")
         for k in 0..width {
             let sum: f32 = 0.0
-            for t in 0..ticks { sum += p.rows[from + t * width + k] }
-            // The mouse's way and the wheel add up, its place is the last one, all else is a mean.
-            let x = if k >= width - 2 { p.rows[p.row - width + k] } else if k >= first && k < first + 3 { sum } else { sum / ticks.to_f32() }
+            for t in 0..ticks { sum += r.rows[from + t * width + k] }
+            let x = if k >= first && k < first + 3 { sum } else { sum / ticks.to_f32() }
+            if x.abs() > 0.001 { idle = false }
             push_num(mut o, x.to_f64())
         }
-        o.push("]")
+        o.push("]}")
+        if idle { r.idle += 1 }
     } else { o.push("null") }
-    p.takes[n - 1].text.push("$o,$sums")
-    p.takes[n - 1].whole = true
+    // Over the link the rows are not wanted again.
+    if r.streams() {
+        r.rows.clear()
+        r.row = 0
+    }
+    if n == 0 || r.takes[n - 1].whole { return }
+    r.takes[n - 1].text.push("$o$sums")
+    r.takes[n - 1].whole = true
 }
-/// Writes or sends the pictures that have come back, in order. `all` waits for them.
-fn Play.pass_on(mut p: Play, all: bool) needs { rhi.Host, rhi.Plat } {
-    while p.takes.len() > 0 {
-        if p.takes[0].ticket != 0 {
-            let (w, h) = (p.w.to_u64(), p.h.to_u64())
+/// Writes or sends the pictures that have come back, in order. `all` waits for those read from the screen.
+fn Roll.pass_on(mut r: Roll, all: bool) needs { rhi.Host, rhi.Plat } {
+    while r.takes.len() > 0 {
+        let tick = r.takes[0].tick
+        if r.takes[0].labels && r.takes[0].shot is .None {
+            // Shots come in order; one before this moment was drawn and then not wanted.
+            while r.shots.len() > 0 && r.shots[0].tick < tick { let _ = r.shots.remove(0) catch { std.NotFound => return } }
+            if r.shots.is_empty() || r.shots[0].tick != tick { return }
+            r.takes[0].shot = .Some(r.shots.remove(0) catch { std.NotFound => return })
+        }
+        if r.takes[0].ticket != 0 {
+            let (w, h) = (r.w.to_u64(), r.h.to_u64())
             let row = (w * 4 + 255) / 256 * 256
             let raw: Vec<u8> = Vec.filled(row * h, 0u8)
-            let r = rhi.Host.read_poll(p.takes[0].ticket, if all || p.takes.len() > READS { 1 } else { 0 }, mut raw)
-            if r == 0 {
-                if all || p.takes.len() > READS { continue }
+            let got = rhi.Host.read_poll(r.takes[0].ticket, if all || r.takes.len() > READS { 1 } else { 0 }, mut raw)
+            if got == 0 {
+                if all || r.takes.len() > READS { continue }
                 return
             }
-            p.takes[0].ticket = 0
-            p.spare.push(p.takes[0].buffer)
-            if r == 1 { p.takes[0].shot.rgb = rgb_of(raw, w, h, row) } else { app.log("bones: a picture was lost") }
+            r.takes[0].ticket = 0
+            r.spare.push(r.takes[0].buffer)
+            if got == 1 { r.takes[0].shot = .Some(gfx.Shot { w: r.w, h: r.h, tick, rgb: rgb_of(raw, w, h, row), camera: r.takes[0].camera ?? NOWHERE }) } else { r.lost += 1 }
         }
-        if !p.streams() && !p.takes[0].whole { return }
-        let t = p.takes.remove(0) catch { std.NotFound => return }
-        if p.streams() { p.send_take(t) } else { p.write_take(t) }
+        if !r.streams() && !r.takes[0].whole { return }
+        let t = r.takes.remove(0) catch { std.NotFound => return }
+        let head = "\"camera\":"
+        push_pose(mut head, if t.shot is .Some(x) { if t.camera is .Some(_) { .Some(x.camera) } else { .None } } else { t.camera })
+        head.push(",${t.text}")
+        let shot = t.shot ?? gfx.Shot { w: r.w, h: r.h, tick, camera: NOWHERE }
+        if r.streams() { send_take(head, shot) } else {
+            r.look_at(shot, t.player)
+            r.write_take(head, shot)
+        }
     }
+}
+const NOWHERE: gfx.CameraPose = gfx.CameraPose { pos: math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, rot: math.Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }, k: [1.0, 1.0, 0.0, 0.0], near: 0.0 }
+fn push_pose(mut o: str, pose: Option<gfx.CameraPose>) {
+    let .Some(p) = pose else {
+        o.push("null")
+        return
+    }
+    push_list(mut o, "{\"pos\":[", [p.pos.x, p.pos.y, p.pos.z])
+    push_list(mut o, "],\"rot\":[", [p.rot.x, p.rot.y, p.rot.z, p.rot.w])
+    push_list(mut o, "],\"k\":[", p.k)
+    o.push("],\"near\":${p.near}}")
+}
+fn push_list(mut o: str, before: str, list: [f32]) {
+    o.push(before)
+    for x in list { push_num(mut o, x.to_f64()) }
 }
 /// From rows of BGRA to three bytes a pixel.
 fn rgb_of(raw: [u8], w: u64, h: u64, row: u64) -> Vec<u8> {
@@ -167,49 +340,135 @@ fn rgb_of(raw: [u8], w: u64, h: u64, row: u64) -> Vec<u8> {
     }
     out
 }
-fn Play.send_take(p: Play, t: Take) needs { rhi.Plat } {
-    rhi.Plat.link_send("{${t.text},\"w\":${p.w},\"h\":${p.h},\"layers\":[${if p.layers.rgb { "\"rgb\"" } else { "" }}],\"bytes\":${t.shot.rgb.len()}}")
-    if !t.shot.rgb.is_empty() { rhi.Plat.link_send(t.shot.rgb) }
+/// How bright the picture is, and which number is where the player stands.
+fn Roll.look_at(mut r: Roll, x: gfx.Shot, player: Option<math.Vec3>) {
+    let sum: u64 = 0
+    for i in 0..x.rgb.len() / 3 { sum += x.rgb[i * 3].to_u64() * 54 + x.rgb[i * 3 + 1].to_u64() * 183 + x.rgb[i * 3 + 2].to_u64() * 19 }
+    if x.rgb.len() > 0 { r.light += sum.to_f64() / (x.rgb.len() / 3).to_f64() / 65280.0 }
+    let .Some(p) = player else { return }
+    if x.ids.is_empty() { return }
+    for up in [-0.5f32, 0.0, 0.5, 1.0] {
+        let v = x.camera.rot.conjugate().mul_vec3(p.add(math.Vec3.new(0.0, up, 0.0)).sub(x.camera.pos))
+        if v.z > -0.8 { continue }
+        let (px, py) = (x.camera.k[2] - v.x / v.z * x.camera.k[0], x.camera.k[3] + v.y / v.z * x.camera.k[1])
+        if px < 0.0 || py < 0.0 || px >= x.w.to_f32() || py >= x.h.to_f32() { continue }
+        let i = py.to_u64() * x.w.to_u64() + px.to_u64()
+        if x.ids[i] < 256 || x.depth.len() > 0 && (x.depth[i] + v.z).abs() > 1.2 { continue }
+        let known = false
+        for q in mut r.votes { if q.0 == x.ids[i] {
+            q.1 += 1
+            known = true
+        } }
+        if !known { r.votes.push((x.ids[i], 1)) }
+    }
+}
+/// The player's number in `ids`, or 0: in first person, or when it cannot be told.
+fn Roll.player_id(r: Roll) -> u32 {
+    let best: (u32, u32) = (0, 0)
+    for v in r.votes {
+        // The floor lies there too; a figure or a vehicle is likelier.
+        let n = if r.things.any({ t => t.id == v.0 && (t.class == "figure" || t.class == "vehicle") }) { v.1 * 4 } else { v.1 }
+        if n > best.1 { best = (v.0, n) }
+    }
+    if best.1.to_u64() * 4 > r.frames { best.0 } else { 0 }
+}
+/// The layers behind the line, one after another, as they are in memory.
+fn send_take(head: str, x: gfx.Shot) needs { rhi.Plat } {
+    let all: Vec<u8> = []
+    let names = ""
+    for l in LAYERS {
+        let b = raw_of(x, l)
+        if b.is_empty() { continue }
+        if !names.is_empty() { names.push(",") }
+        names.push("\"$l\"")
+        all.append_copy(b)
+    }
+    rhi.Plat.link_send("{$head,\"w\":${x.w},\"h\":${x.h},\"layers\":[$names],\"bytes\":${all.len()}}")
+    if !all.is_empty() { rhi.Plat.link_send(all) }
+}
+fn raw_of(x: gfx.Shot, layer: str) -> Vec<u8> {
+    match layer {
+        "rgb" => x.rgb.clone()
+        "depth" => episode.bytes_f32(x.depth)
+        "ids" => episode.bytes_u32(x.ids)
+        "classes" => x.classes.clone()
+        "normals" => episode.bytes_i8(x.normals)
+        _ => episode.bytes_f32(x.flow)
+    }
 }
 fn digits(n: u64) -> str {
     let t = "$n"
     while t.len() < 6 { t = "0$t" }
     t
 }
-fn Play.write_take(mut p: Play, t: Take) {
-    let name = "${p.name}-${digits((t.tick - p.base) / p.every)}"
-    if !t.shot.rgb.is_empty() { episode.tar_add(mut p.tar, "$name.rgb.png", episode.png(p.w, p.h, t.shot.rgb, 1)) }
-    episode.tar_add(mut p.tar, "$name.json", "{\"episode\":\"${p.name}\",${t.text}}")
+fn Roll.write_take(mut r: Roll, head: str, x: gfx.Shot) {
+    let name = "${r.name}-${digits((x.tick - r.base) / r.every)}"
+    let (w, h) = (x.w.to_u64(), x.h.to_u64())
+    if !x.rgb.is_empty() { episode.tar_add(mut r.tar, "$name.rgb.png", episode.png(x.w, x.h, x.rgb, 1)) }
+    let l: Vec<(str, Vec<u8>)> = []
+    if !x.depth.is_empty() { l.push(("depth", episode.npy("<f2", [h, w], episode.bytes_f16(x.depth)))) }
+    if !x.ids.is_empty() { l.push(("ids", episode.npy("<u4", [h, w], episode.bytes_u32(x.ids)))) }
+    if !x.classes.is_empty() { l.push(("classes", episode.npy("|u1", [h, w], x.classes))) }
+    if !x.normals.is_empty() { l.push(("normals", episode.npy("|i1", [h, w, 3], episode.bytes_i8(x.normals)))) }
+    if !x.flow.is_empty() { l.push(("flow", episode.npy("<f2", [h, w, 3], episode.bytes_f16(x.flow)))) }
+    if !x.marks.is_empty() { l.push(("marks", episode.npy("|u1", [h, w], x.marks))) }
+    if !l.is_empty() { episode.tar_add(mut r.tar, "$name.labels.npz", episode.npz(l, 1)) }
+    episode.tar_add(mut r.tar, "$name.json", "{\"episode\":\"${r.name}\",$head}")
 }
-/// Brings every picture home.
-fn Play.flush(mut p: Play) needs { rhi.Host, rhi.Plat } {
-    p.close_action(false)
-    p.pass_on(true)
+/// Every number of the pictures with its name and class.
+fn Roll.objects(r: Roll) -> str {
+    // Ground, water and the like have one number for all of it, that of their class.
+    let o = "["
+    for i in 1..gfx.CLASSES.len() { o.push("${if i > 1 { ",\n" } else { "" }}{\"id\":$i,\"name\":\"${gfx.CLASSES[i]}\",\"class\":\"${gfx.CLASSES[i]}\",\"kind\":$i}") }
+    for t in r.things {
+        o.push(",\n{\"id\":${t.id}")
+        if t.count != 1 { o.push(",\"count\":${t.count}") }
+        o.push(",\"name\":")
+        quote(mut o, t.name)
+        o.push(",\"class\":")
+        quote(mut o, t.class)
+        o.push(",\"kind\":${t.kind}}")
+    }
+    o.push("]")
+    o
+}
+/// Drops what is under way, so that no read stays open.
+fn Roll.flush(mut r: Roll) needs { rhi.Host, rhi.Plat } {
+    r.close(false, "")
+    r.pass_on(true)
 }
 fn Agent.watch_off(mut s: Agent, id: str) needs { rhi.Host, rhi.Plat } {
     if !s.play.watch { return refuse(id, "nothing is being recorded") }
-    s.play.close_action(true)
-    s.play.pass_on(true)
+    s.close_action(false)
+    s.play.roll.pass_on(true)
     s.play.watch = false
-    let bytes: u64 = 0
-    if !s.play.streams() {
-        let width = s.play.controls.len() + STICKS.len() + MOUSE.len()
-        episode.tar_add(mut s.play.tar, "${s.play.name}.actions.npy", episode.npy("<f4", [s.play.rows.len() / width, width], episode.bytes_f32(s.play.rows)))
-        if s.play.sound { episode.tar_add(mut s.play.tar, "${s.play.name}.wav", episode.wav(s.play.heard)) }
-        episode.tar_end(mut s.play.tar)
-        bytes = s.play.tar.len()
-        if rhi.Plat.file_write("${s.play.path}.tar", s.play.tar) != 0 { return refuse(id, "cannot write ${s.play.path}.tar") }
+    let r = std.mem.replace(mut s.play.roll, Roll { tar: std.bytes.Bytes.new() })
+    let ticks = if r.frames > 0 { (r.frames - 1) * r.every } else { 0 }
+    let o = "\"frames\":${r.frames},\"first\":${r.base},\"every\":${r.every},\"ticks\":$ticks,\"player_id\":${r.player_id()},\"lost\":${r.lost}"
+    let n = std.num.max(r.frames, 2) - 1
+    o.push(",\"idle\":${r.idle.to_f64() / n.to_f64()},\"still\":${r.still.to_f64() / n.to_f64()},\"light\":${r.light / (n + 1).to_f64()},\"hash\":[")
+    for i in 0..std.num.min(r.hashes.len(), ticks / SECOND + 1) {
+        sep(mut o)
+        o.push("\"${episode.hex(r.hashes[i])}\"")
     }
-    s.play.tar = std.bytes.Bytes.new()
-    s.play.heard = []
-    s.play.sound = false
-    send(id, "\"frames\":${s.play.frames},\"first\":${s.play.base},\"every\":${s.play.every},\"bytes\":$bytes")
-}
-/// Counts the held frames before a copy; true when the copy is asked for now.
-fn Agent.settled(mut s: Agent) -> bool {
-    if s.hold && s.busy == 0 { s.play.settle -= 1 }
-    if s.play.settle > 0 { return false }
-    s.play.copied = true
-    s.asked = Wish { on: true, save: true, id: std.num.parse_u64(s.play.id) ?? 0, first: true }
-    true
+    o.push("],\"classes\":{")
+    let kinds: Vec<u8> = []
+    for t in r.things { if !kinds.contains(t.kind) {
+        kinds.push(t.kind)
+        sep(mut o)
+        quote(mut o, t.class)
+        o.push(":${t.kind}")
+    } }
+    o.push("}")
+    if r.streams() { return send(id, o) }
+    let width = r.width()
+    let all = std.bytes.Bytes.new()
+    // What belongs to the whole episode stands before its pictures.
+    episode.tar_add(mut all, "${r.name}.actions.npy", episode.npy("<f4", [ticks, width], episode.bytes_f32(r.rows[0..ticks * width])))
+    if r.layers.ids || r.layers.classes { episode.tar_add(mut all, "${r.name}.objects.json", r.objects()) }
+    if r.sound { episode.tar_add(mut all, "${r.name}.wav", episode.wav(r.heard)) }
+    all.push_bytes(r.tar)
+    episode.tar_end(mut all)
+    if rhi.Plat.file_write("${r.path}.tar", all) != 0 { return refuse(id, "cannot write ${r.path}.tar") }
+    send(id, "$o,\"bytes\":${all.len()}")
 }
