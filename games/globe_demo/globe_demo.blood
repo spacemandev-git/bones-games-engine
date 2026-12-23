@@ -9,6 +9,9 @@ fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
 /// Where the camera is and looks: degrees, metres over the sea, and the hour in universal time.
 @derive(Copy) struct Shot { at: globe.Place, yaw: f64, pitch: f64, hour: f64, fov: f64 = 0.9 }
 
+/// A file on its way, or what was in it: nothing when it is missing.
+struct Coming { path: str, ticket: u32, bytes: Vec<u8>, here: bool = false }
+
 struct Game {
     app: app.App
     frame: gfx.Frame
@@ -26,8 +29,9 @@ struct Game {
     paint: ui.Painter
     /// The walk through the terminal instead of a journey.
     inside: bool
-    /// The data set is still on its way.
+    /// The data set is still on its way, in these files.
     waiting: bool
+    files: Vec<Coming> = []
     shots: Vec<Shot>
     /// The journey, around `target`; empty while single shots are shown.
     keys: Vec<Key>
@@ -120,11 +124,26 @@ fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     }
     g.app.end()
 }
+/// The bytes of an asset once they have come; ask every frame.
+fn Game.read(mut g: Game, path: str) -> Option<str> needs { rhi.Plat } {
+    let i: u64 = 0
+    while i < g.files.len() && g.files[i].path != path { i += 1 }
+    if i == g.files.len() { g.files.push(Coming { path: path.clone(), ticket: rhi.Plat.file_start(path), bytes: [] }) }
+    if !g.files[i].here {
+        let n = rhi.Plat.file_size(g.files[i].ticket)
+        if n == -1 { return .None }
+        let bytes: Vec<u8> = Vec.filled(std.num.max(n, 0).to_u64(), 0u8)
+        let _ = rhi.Plat.file_read(g.files[i].ticket, mut bytes)
+        if n < 0 { app.log("$path is missing; run games/globe_demo/make_data.mjs") }
+        g.files[i].bytes = bytes
+        g.files[i].here = true
+    }
+    .Some(std.text.from_utf8(g.files[i].bytes.clone()) catch { std.Malformed { .. } => "" })
+}
 /// Loads the example data set and puts its town in the place of the other; true when all of it is there.
 fn Game.island(mut g: Game) -> bool needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     if g.planet.data.towns.len() == 0 {
-        let .Some(b) = app.load_now("globe.txt") else { return false }
-        let text = std.text.from_utf8(b) catch { _ => "" }
+        let .Some(text) = g.read("globe.txt") else { return false }
         g.planet.data = try { globe.Data.read(text, "")? } catch { globe.Bad { line, why } => {
             app.log("globe.txt line $line: $why")
             globe.Data {}
@@ -135,9 +154,9 @@ fn Game.island(mut g: Game) -> bool needs { rhi.Host, rhi.Plat, std.tasks.Tasks 
         }
     }
     let at = g.planet.data.towns[0].at
-    let .Some(b) = app.load_now(g.planet.data.towns[0].file) else { return false }
+    let .Some(map) = g.read(g.planet.data.towns[0].file.clone()) else { return false }
     if !g.planet.fetch(at, TOWN_SIZE.to_f64(), 4.0) { return false }
-    let plan = try { city.read_map(std.text.from_utf8(b) catch { _ => "" })? } catch { city.Bad { line, why } => {
+    let plan = try { city.read_map(map)? } catch { city.Bad { line, why } => {
         app.log("town map line $line: $why")
         city.Plan {}
     } }
