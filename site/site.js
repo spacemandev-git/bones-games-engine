@@ -129,6 +129,12 @@ all('.slide').forEach(s => {
 // Listings and small print are folded on a phone. Without this script they lie open.
 if (innerWidth <= 760) all('.fold').forEach(d => { d.open = false })
 
+// The five uses wait for the opening picture: on a slow line they would share it, and hold back what is seen first.
+{
+  const first = $('.hero img'), go = () => all('.uses img[data-src]').forEach(i => { i.src = i.dataset.src })
+  if (first.complete) go(); else ['load', 'error'].forEach(e => first.addEventListener(e, go, { once: true }))
+}
+
 // Strips that move: a short silent film over the still, loaded when it is nearly in view and playing only while it is.
 if (!matchMedia('(prefers-reduced-motion: reduce)').matches && !navigator.connection?.saveData) {
   const look = new IntersectionObserver(seen => seen.forEach(({ isIntersecting: on, target: i }) => {
@@ -195,7 +201,8 @@ all('.copy').forEach(c => { const b = $('button', c), t = $('code', c).textConte
   const none = b => forced === 'film' || !navigator.gpu && !('flat' in b.dataset) || location.protocol === 'file:'
   const choose = async b => {
     if (none(b)) return 'film'
-    let a; try { a = await Promise.race([navigator.gpu?.requestAdapter(), new Promise(r => setTimeout(r, 6000))]) } catch {}
+    // A browser that has only just started may answer that there is no graphics card, and find it a moment later.
+    let a; for (let i = 0; i < 3 && !a && navigator.gpu; i++) { if (i) await new Promise(r => setTimeout(r, 400)); try { a = await Promise.race([navigator.gpu.requestAdapter(), new Promise(r => setTimeout(r, 6000))]) } catch {} }
     if (!a) return !('flat' in b.dataset) ? 'film' : forced || (coarse ? 'light' : 'full')
     // Only the least that WebGPU promises, a graphics card imitated by the processor, or little memory: a weak device.
     return forced || (coarse || a.info?.isFallbackAdapter || a.isFallbackAdapter || a.limits.maxBufferSize <= 1 << 28 || navigator.deviceMemory < 4 ? 'light' : 'full')

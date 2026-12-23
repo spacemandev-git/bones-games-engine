@@ -4,7 +4,7 @@
 #   scenes  the gallery: site/film/NAME.txt says which moment (tools/film-demo.sh). Or one scene, such as show_cast
 #   kinds   the starter games with somebody in them (tools/site-kinds.sh)
 #   queen   the film whose actors speak        fall   people who are hit by balls        crowd   a thousand dancers
-#   market  the crowd with its lanterns, cut from two shots of the trailer: FILMS=folder says where market_in.mkv and market_up.mkv lie
+#   market  the crowd with its lanterns, cut from two shots of the trailer: FILMS=folder says where market_lit.mkv and market_up.mkv lie
 #   looks   three faces, flat, painted and real, by the three example recipes of docs/CHARACTERS.md
 #   pages   what is cut from the pictures above, and the small copies for phones
 # Old and new stand side by side in build/site-people/NAME.webp: look at each, for a changed walk can need another moment.
@@ -41,15 +41,15 @@ for n in "$@"; do case $n in
     ffmpeg -nostdin -v error -y $i -filter_complex '[0]crop=426:720:107:30[a];[1]crop=426:720:107:30[b];[2]crop=428:720:106:30[c];[a][b][c]hstack=3' -frames:v 1 "$w/looks/all.png"
     picture "$w/looks/all.png" 1280 site/img/looks.webp; after site/img/looks.webp ;;
   market)
-    f=${FILMS:-build/trailer/shots}; [ -f "$f/market_in.mkv" ] && [ -f "$f/market_up.mkv" ] || { echo "market: left as it is, no market_in.mkv and market_up.mkv in $f"; continue; }
+    f=${FILMS:-build/trailer/shots}; [ -f "$f/market_lit.mkv" ] && [ -f "$f/market_up.mkv" ] || { echo "market: left as it is, no market_lit.mkv and market_up.mkv in $f"; continue; }
     before site/img/market.webp site/img/use-many.webp
     # The second shot goes on where the first one stands at 4.8 s.
     for crf in 27 29 31 33 35; do
-      ffmpeg -nostdin -v error -y -t 4.8 -i "$f/market_in.mkv" -i "$f/market_up.mkv" -filter_complex '[0][1]concat=n=2:v=1,fps=30,scale=1280:720:flags=lanczos,format=yuv420p' -an -c:v libx264 -profile:v high -preset slow -crf $crf -movflags +faststart -map_metadata -1 site/reel/market.mp4
-      [ "$(wc -c < site/reel/market.mp4)" -gt 2600000 ] || break
-    done
-    ffmpeg -nostdin -v error -y -ss 4.9 -i "$f/market_up.mkv" -frames:v 1 "$w/market.png"; picture "$w/market.png" 1600 site/img/market.webp
-    tools/site-loop.sh many "$f/market_up.mkv@2+3.1:0.4" "$f/market_in.mkv@2.6+2.4:0.75"; after site/img/market.webp site/img/use-many.webp ;;
+      ffmpeg -nostdin -v error -y -t 4.8 -i "$f/market_lit.mkv" -t 6 -i "$f/market_up.mkv" -filter_complex '[0][1]concat=n=2:v=1,fps=30,scale=1280:720:flags=lanczos,format=yuv420p' -an -c:v libx264 -profile:v high -preset slow -crf $crf -movflags +faststart -map_metadata -1 site/reel/market.mp4
+      [ "$(wc -c < site/reel/market.mp4)" -gt 3600000 ] || break
+    done; echo "site/reel/market.mp4 ($(($(wc -c < site/reel/market.mp4) / 1000)) KB, crf $crf)"
+    ffmpeg -nostdin -v error -y -ss 2.6 -i "$f/market_up.mkv" -frames:v 1 "$w/market.png"; picture "$w/market.png" 1600 site/img/market.webp
+    tools/site-loop.sh many "$f/market_up.mkv@1.4+3.1:0.4" "$f/market_lit.mkv@1.6+2.4:0.6"; after site/img/market.webp site/img/use-many.webp ;;
   pages)
     # PICTURE WIDTH OUT: a page has its own size of some stills. A game that is not here is left out.
     while read -r from width to; do [ -f "$from" ] || continue; before "$to"; ffmpeg -nostdin -v error -y -i "$from" -frames:v 1 "$w/page.png"; picture "$w/page.png" "$width" "$to"; after "$to"; done <<'PAGES'
