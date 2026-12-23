@@ -172,16 +172,17 @@ struct O { @builtin(position) p: vec4f, @location(0) uv: vec2f, @location(1) @in
   let w = s.p + q + fw_sway(q, s.p.xz, k.more.x * c, k.more.y * c, k.size.w, v.w.xyz, t, a); let m = u32(v.m.z * 255.0 + 0.5); return O(bones_cast.vp * vec4f(w, 1), v.uv, select(select(-1, i32((s.k & 31u) * 4u), m == 0u), i32((s.k & 31u) * 4u + 2u), m == 1u));
 }
 @fragment fn fs(i: O) { let a = textureSample(f_pictures, f_repeat, i.uv, max(i.layer, 0)).a * f_mip_alpha(i.uv, 512.0); if (a < 0.42 && i.layer >= 0) { discard; } }
-@vertex fn far_vs(@builtin(vertex_index) v: u32, @location(0) slot: u32) -> FFar {
-  // The sun looks along the third row of its matrix.
-  let m = bones_cast.vp; let d = -normalize(vec3f(m[0].z, m[1].z, m[2].z)); let t = bones_cast.eye_time.w; var o = f_far(v, slot, bones_cast.eye_time.xyz, true, t, vec4f(d, 0), 1e6); let s = f_plants[slot & 0xffffffu]; let k = f_kinds[s.k & 31u]; let c = f_scale(s.k);
-  if (distance(s.p, bones_cast.eye_time.xyz) < 250.0) { o.w += fw_sway(max(o.w - s.p, vec3f(0)), s.p.xz, k.more.x * c, k.more.y * c, k.size.w, vec3f(0.3 * o.h, 0.5, 0), t, fw_wind(s.p.xz, t, bones_cast.wind.xz, bones_cast.wind.w)); }
-  o.p = m * vec4f(o.w, 1); return o;
-}
+struct Dark { @builtin(position) p: vec4f, @location(0) uv: vec2f, @location(1) @interpolate(flat) k: u32, @location(2) @interpolate(flat) f: u32 };
 // The view nearest the sun is enough for a shadow.
-@fragment fn far_fs(i: FFar) {
-  let w2 = 1.0 - i.b.z - i.b.w; var uv = i.b.xy; var f = i.f.z; if (i.b.z >= max(i.b.w, w2)) { uv = i.a.xy; f = i.f.x; } else if (i.b.w >= w2) { uv = i.a.zw; f = i.f.y; }
-  if (textureSample(f_far_color, f_clamp, f_far_at(uv, f), i.k & 31u).a * f_in(uv) * f_mip_alpha(i.a.xy / F_GRID, 1024.0) < 0.40) { discard; }
+@vertex fn far_vs(@builtin(vertex_index) v: u32, @location(0) slot: u32) -> Dark {
+  // The sun looks along the third row of its matrix.
+  let m = bones_cast.vp; let d = -normalize(vec3f(m[0].z, m[1].z, m[2].z)); let t = bones_cast.eye_time.w; let o = f_far(v, slot, bones_cast.eye_time.xyz, true, t, vec4f(d, 0), 1e6); let s = f_plants[slot & 0xffffffu]; let k = f_kinds[s.k & 31u]; let c = f_scale(s.k); var w = o.w;
+  if (distance(s.p, bones_cast.eye_time.xyz) < 250.0) { w += fw_sway(max(w - s.p, vec3f(0)), s.p.xz, k.more.x * c, k.more.y * c, k.size.w, vec3f(0.3 * o.h, 0.5, 0), t, fw_wind(s.p.xz, t, bones_cast.wind.xz, bones_cast.wind.w)); }
+  let w2 = 1.0 - o.b.z - o.b.w; var uv = o.b.xy; var f = o.f.z; if (o.b.z >= max(o.b.w, w2)) { uv = o.a.xy; f = o.f.x; } else if (o.b.w >= w2) { uv = o.a.zw; f = o.f.y; }
+  return Dark(m * vec4f(w, 1), uv, s.k & 31u, f);
+}
+@fragment fn far_fs(i: Dark) {
+  if (textureSample(f_far_color, f_clamp, f_far_at(i.uv, i.f), i.k).a * f_in(i.uv) * f_mip_alpha(i.uv / F_GRID, 1024.0) < 0.40) { discard; }
 }
 """
 const PLANT_BAKE: str = """
@@ -241,8 +242,14 @@ fn hidden(c: vec3f, wide: f32, tall: f32) -> bool {
 }
 fn seen(c: vec3f, r: f32) -> bool { for (var i = 0; i < 5; i++) { if (dot(P.planes[i], vec4f(c, 1)) < -r) { return false; } } return true; }
 fn shades(c: vec3f, r: f32, i: u32) -> bool { let m = bones.cascade_vp[i]; let p = (m * vec4f(c, 1)).xyz; let e = r * vec2f(length(vec3f(m[0].x, m[1].x, m[2].x)), length(vec3f(m[0].y, m[1].y, m[2].y))); return all(abs(p.xy) < 1.0 + e) && p.z < 1.0 + e.x; }
+// Only shadows that can fall into the picture count: a caster is out when it and the end of its shadow both lie outside
+// one side of the view. The two far cascades are redrawn every few frames, so they allow for a turning camera.
+fn falls(c: vec3f, r: f32, i: u32) -> bool {
+  let sun = bones.sun_dir.xyz; let end = c - sun * ((r * 3.0 + 20.0) / max(sun.y, 0.1)); let turn = select(0.0, 0.15, i > 1u); let a = r + 2.0 + turn * distance(c, bones.eye.xyz); let b = r + 2.0 + turn * distance(end, bones.eye.xyz);
+  for (var j = 0; j < 5; j++) { if (dot(P.planes[j], vec4f(c, 1)) < -a && dot(P.planes[j], vec4f(end, 1)) < -b) { return false; } } return true;
+}
 @compute @workgroup_size(64) fn chunks_cs(@builtin(global_invocation_id) g: vec3u) {
-  if (g.x >= P.chunks) { return; } let c = chunks[g.x].c; var m = select(0u, 1u, seen(c.xyz, c.w)); for (var i = 0u; i < 4u; i++) { if (shades(c.xyz, c.w, i)) { m |= 2u << i; } }
+  if (g.x >= P.chunks) { return; } let c = chunks[g.x].c; var m = select(0u, 1u, seen(c.xyz, c.w)); for (var i = 0u; i < 4u; i++) { if (shades(c.xyz, c.w, i) && falls(c.xyz, c.w, i)) { m |= 2u << i; } }
   if (m != 0u) { list[atomicAdd(&groups[0], 1u)] = g.x | (m << 24u); }
 }
 fn emit(view: u32, kind: u32, lod: u32, e: u32) { let b = (view * P.kinds + kind) * 8u + lod; let n = atomicAdd(&args[b * 5u + 1u], 1u); if (n < buckets[b].cap) { slots[buckets[b].base + n] = e; } else { atomicSub(&args[b * 5u + 1u], 1u); } }
@@ -258,6 +265,6 @@ fn emit(view: u32, kind: u32, lod: u32, e: u32) { let b = (view * P.kinds + kind
     else if (big >= 1.0 || fw_hash(vec2f(f32(i), 3.0)) < big + 0.0625) { emit(0u, kind, ring, i); }
   }
   let small = k.more.x < 3.0;
-  for (var j = 0u; j < 4u; j++) { if ((entry & (2u << (j + 24u))) == 0u || (small && j > 1u) || !shades(c, r, j)) { continue; } emit(j + 1u, kind, clamp(lod + 1u, min(j + 1u, 3u), 3u), i); }
+  for (var j = 0u; j < 4u; j++) { if ((entry & (2u << (j + 24u))) == 0u || (small && j > 1u) || !shades(c, r, j) || !falls(c, r, j)) { continue; } emit(j + 1u, kind, clamp(lod + 1u, min(j + 1u, 3u), 3u), i); }
 }
 """
