@@ -8,6 +8,8 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-23
+
 **In short**, for anyone who makes games and has two minutes:
 
 - **Characters** in three styles (flat planes, painted, lifelike) from a few words of text, with clothes, hair, moves and faces; also creatures, and rigged models made elsewhere.
@@ -454,5 +456,6 @@ The first complete version, kept private: 0.2.0 is the first public one. Needs t
 - No Windows build. Browser games run on one thread. No hardware ray tracing.
 - In Safari the first visit to a large scene can take a minute, while Safari prepares the shaders.
 
-[Unreleased]: https://github.com/spacemandev-git/bones-games-engine/compare/v0.1.0...main
+[Unreleased]: https://github.com/spacemandev-git/bones-games-engine/compare/v0.2.0...main
+[0.2.0]: https://github.com/spacemandev-git/bones-games-engine/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/spacemandev-git/bones-games-engine/releases/tag/v0.1.0
