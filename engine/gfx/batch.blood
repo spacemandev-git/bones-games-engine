@@ -193,6 +193,8 @@ pub struct Batch {
     count: u64 = 0
     sorted: Vec<u32> = []
     palette: Vec<f32> = []
+    /// Where each set of joints begins in it, in matrices.
+    sets: Vec<u32> = []
     /// Films: see `between`.
     blend: Option<Blend> = .None
     /// Lot 0 holds this frame's instances, the others are placed.
@@ -637,6 +639,7 @@ fn largest_scale(m: math.Mat4) -> f32 {
 pub fn Batch.clear(mut b: Batch) {
     b.count = 0
     b.palette.clear()
+    b.sets.clear()
     for h in 0..b.herds.len() { b.herds[h].clear() }
 }
 pub fn Batch.push(mut b: Batch, model: u32, m: math.Mat4) { b.push_tinted(model, m, math.Vec4.splat(1.0)) }
@@ -670,9 +673,14 @@ fn Batch.bend(mut b: Batch, part: u32, joints: u32, weights: [f32]) -> (u32, f32
     }
     if joints == 0 && used[2] == 0.0 { return (0, 0.0) }
     while used.len() % 12 != 0 { used.push(0.0) }
-    let base = (b.palette.len() / 12).to_u32() + 1
+    let base = b.begin_set()
     for x in used { b.palette.push(x) }
     (base, far)
+}
+/// The palette word for joints or weights pushed next.
+fn Batch.begin_set(mut b: Batch) -> u32 {
+    b.sets.push((b.palette.len() / 12).to_u32())
+    b.sets[b.sets.len() - 1] + 1
 }
 fn Batch.push_joint(mut b: Batch, j: math.Mat4) { for r in rows(j) { for f in [r.x, r.y, r.z, r.w] { b.palette.push(f) } } }
 /// Shows a model as an animation left it. `nodes` are the matrices of all its nodes in model space, as `model.pose` returns
@@ -697,7 +705,7 @@ pub fn Batch.push_posed_tinted(mut b: Batch, model: u32, m: math.Mat4, nodes: [m
             if i == done.len() {
                 let s = b.skeletons[skeleton.to_u64()]
                 let js: Vec<math.Mat4> = [nodes[s.joints[j].to_u64()].mul(s.inverse_bind[j]) for j in 0..s.joints.len()]
-                done.push((skeleton, (b.palette.len() / 12).to_u32() + 1, js.clone()))
+                done.push((skeleton, b.begin_set(), js.clone()))
                 for j in js { b.push_joint(j) }
             }
             joints = done[i].1
@@ -724,7 +732,7 @@ fn joined(a: Ball, b: Ball) -> Ball {
 pub fn Batch.push_many(mut b: Batch, model: u32, at: [math.Mat4]) { for m in at { b.push(model, m) } }
 /// `joints` are skinning matrices: joint world (in model space) times inverse bind.
 pub fn Batch.push_skinned(mut b: Batch, model: u32, m: math.Mat4, joints: [math.Mat4]) {
-    let base = (b.palette.len() / 12).to_u32() + 1
+    let base = b.begin_set()
     for j in joints { b.push_joint(j) }
     let white = half2(1.0, 1.0)
     let l = b.ladder_of[model.to_u64()]
@@ -901,7 +909,23 @@ fn Batch.add_herd(b: Batch, mut l: Lot, ladder: u32, balls: [Ball], first: [u32]
 }
 /// The pushes of the last step and of this one.
 struct Blend { t: f32, was: Pushed, now: Pushed }
-struct Pushed { count: u64 = 0, words: Vec<u32> = [], part_of: Vec<u32> = [], palette: Vec<f32> = [] }
+struct Pushed { count: u64 = 0, words: Vec<u32> = [], part_of: Vec<u32> = [], palette: Vec<f32> = [], sets: Vec<u32> = [] }
+/// The floats of the set of joints that a palette word stands for.
+fn Pushed.set(p: Pushed, word: u32) -> (u64, u64) {
+    let (lo, hi): (u64, u64) = (0, p.sets.len())
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if p.sets[mid] < word { lo = mid + 1 } else { hi = mid }
+    }
+    ((word - 1).to_u64() * 12, if lo < p.sets.len() { p.sets[lo].to_u64() * 12 } else { p.palette.len() })
+}
+/// How much of a morph target a palette word asks for.
+fn Pushed.weight(p: Pushed, word: u32, target: f32) -> f32 {
+    if word == 0 { return 0.0 }
+    let at = (word - 1).to_u64() * 12
+    for i in 0..p.palette[at + 2].to_u64() { if p.palette[at + 4 + i * 2] == target { return p.palette[at + 5 + i * 2] } }
+    0.0
+}
 /// For films made of subframes of a game that moves in ticks: draws what is pushed `t` of the way from the pushes of the
 /// last step to these. `fresh` tells that the game has moved on since the last `upload`. Call before `upload`, every frame.
 pub fn Batch.between(mut b: Batch, t: f32, fresh: bool) {
@@ -910,11 +934,19 @@ pub fn Batch.between(mut b: Batch, t: f32, fresh: bool) {
     if fresh { k.was = std.mem.replace(mut k.now, Pushed {}) }
     b.blend = .Some(k)
 }
+/// Parts of one model share their joints: the blend is written from the two steps, so doing it again changes nothing.
+fn Batch.ease_joints(mut b: Batch, old: Pushed, now: Pushed, from: u32, to: u32, t: f32) {
+    if from == 0 || to == 0 { return }
+    let (a, a1) = old.set(from)
+    let (z, z1) = now.set(to)
+    if a1 - a != z1 - z { return }
+    for i in 0..z1 - z { b.palette[z + i] = old.palette[a + i] + (now.palette[z + i] - old.palette[a + i]) * t }
+}
 /// Moves the pushes back towards those of the last step: each to the instance of the same part pushed as often before it.
 fn Batch.ease(mut b: Batch) {
     let .Some(k) = b.blend.take() else { return }
     let n = b.count
-    let now = Pushed { count: n, words: b.words[0..n * 16].to_vec(), part_of: b.part_of[0..n].to_vec(), palette: b.palette.clone() }
+    let now = Pushed { count: n, words: b.words[0..n * 16].to_vec(), part_of: b.part_of[0..n].to_vec(), palette: b.palette.clone(), sets: b.sets.clone() }
     let old = k.was
     let next: Vec<u32> = Vec.filled(b.parts.len() + 1, 0u32)
     for i in 0..old.count { next[old.part_of[i].to_u64() + 1] += 1 }
@@ -939,12 +971,27 @@ fn Batch.ease(mut b: Batch) {
             let x = f32.from_bits(old.words[o + c])
             b.words[i * 16 + c] = (x + (f32.from_bits(now.words[i * 16 + c]) - x) * k.t).to_bits()
         }
+        let (to, from) = (now.words[i * 16 + 12], old.words[o + 12])
+        let kind = b.parts[p].kind
+        if kind == SKINNED { b.ease_joints(old, now, from, to, k.t) } else if kind == BENT && (from > 0 || to > 0) {
+            // Which targets are in use may differ, so the blend is a set of its own.
+            let head = if to > 0 { now.palette[(to - 1).to_u64() * 12..(to - 1).to_u64() * 12 + 4].to_vec() } else { old.palette[(from - 1).to_u64() * 12..(from - 1).to_u64() * 12 + 4].to_vec() }
+            if to == 0 { head[3] = 0.0 } else if from > 0 { b.ease_joints(old, now, old.palette[(from - 1).to_u64() * 12 + 3].to_u32(), head[3].to_u32(), k.t) }
+            head[2] = 0.0
+            for j in 0..b.morphs[b.parts[p].morph.to_u64()].reach.len() {
+                let (was, is_) = (old.weight(from, j.to_f32()), now.weight(to, j.to_f32()))
+                if was == 0.0 && is_ == 0.0 { continue }
+                head.push(j.to_f32())
+                head.push(was + (is_ - was) * k.t)
+                head[2] += 1.0
+            }
+            while head.len() % 12 != 0 { head.push(0.0) }
+            b.words[i * 16 + 12] = b.begin_set()
+            for x in head { b.palette.push(x) }
+        }
     }
-    if old.palette.len() == b.palette.len() && posed(old) == posed(now) { for i in 0..b.palette.len() { b.palette[i] = old.palette[i] + (b.palette[i] - old.palette[i]) * k.t } }
     b.blend = .Some(Blend { t: k.t, was: old, now })
 }
-/// Which parts have which place in the palette: joints and morphs may only be mixed with those of the same model.
-fn posed(p: Pushed) -> Vec<(u32, u32)> { [(p.part_of[i], p.words[i * 16 + 12]) for i in 0..p.count if p.words[i * 16 + 12] != 0] }
 /// Sends this frame's instances to the GPU. Call once, before recording passes.
 pub fn Batch.upload(mut b: Batch) needs { rhi.Host } {
     b.ease()

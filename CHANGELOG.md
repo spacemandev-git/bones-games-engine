@@ -76,7 +76,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Linux releases from `tools/pack.sh` start on every system with glibc 2.31 or newer, not only on ones as new as yours. Run `tools/fetch-native.sh` once more before you pack: it fetches what this needs.
 - `vfx`: smoke throws a soft shadow of the sun on the scene and is lit by the glow of other effects. Look at your effects again: scenes with much smoke become darker below it.
 - Errors about a wrong buffer, texture or pipeline name the kind of thing that was expected.
-- GPU timer slots: `ui` now times in 61 and 62, `sprite` in 63 and 64, `gfx` in 1 to 3 and 24 to 60. If you read a slot by its number, use the name instead, such as `gfx.TIMER_FINAL`.
+- GPU timer slots: `ui` now times in 61 and 62, `sprite` in 63 and 64, `gfx` in 1 to 3, 16, 18 and 24 to 60. If you read a slot by its number, use the name instead, such as `gfx.TIMER_FINAL`.
 - Glass whose material has `alpha: .Blend` is drawn as a thin wall. Leave `alpha` as it is for solid glass that acts as a lens.
 - `gfx`: lamps cast shadows in every demo now. If your game loops over `0..gfx.CASCADES`, loop over `frame.shadows()` instead to get them; give lamps that only tint `shadow: false`.
 - Model recipes: a `loft` with a negative size, or with an empty section in the middle, is refused; it used to give a wrong shape. For a line of points use `pipe`.
@@ -86,6 +86,8 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `tools/bones playtest` looks for one goal by random moves for a minute at most, and says when a slow start of the game makes the test long.
 
 ### Fixed
+- `net`: a room or watch code typed with letters outside ASCII is refused; it used to stop the game. A match message of one byte cannot stop a guest any more.
+- `globe`: map lists and building plans refuse numbers such as `nan` or `1e39` and stairs of impossible size, and name the line. `mixer`: a damaged Ogg file cannot put samples into the mix that are not numbers.
 - `anim`: held feet roll over heel and ball instead of sliding (5 mm a step, was 56), feet no longer jump between walk and run, paws no longer drag in fast gaits, and distant people in crowds move evenly.
 - `sky`: far clouds no longer flicker in front of trees at dusk, and puddles mirror whole clouds.
 - `seq`: a `Group` shot no longer drifts to its default distance.
