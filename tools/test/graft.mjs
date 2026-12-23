@@ -6,7 +6,7 @@ const run = (cmd, ...a) => { try { return execFileSync(cmd, a, { encoding: 'utf8
 const web = !process.argv.includes('--no-web'), good = ['ghost_wolf', 'moon_harvest'], HOWS = ['plain', 'saved and loaded', 'rolled back every tick', 'replaced half way']
 // What the bad graft hears, and what must be said of it.
 const BAD = { loop: 'ran out of time', eat: 'ran out of ', deep: 'has too many calls inside each other', past: 'read past the end of a list or text (tick 6, on Killed', zero: 'divided by zero', count: 'counted past the largest number', assert: 'failed an `assert`', flood: 'ran out of time',
-  unknown: 'spawns a `dragon`, and no kind has that name', nan: '', junk: 'without saying `kind`', secret: 'asked for `open_file`, which its graft.toml does not name', huge: 'ran out of ' }
+  unknown: 'spawns a `dragon`, and no kind has that name', nan: '', junk: 'without saying `kind`', secret: 'asked for `open_file`, which its graft.toml does not name', huge: 'ran out of time' }
 run('tools/blood', 'build', 'graft_lab.main', '-o', 'build/graft/lab')
 process.env.BONES_THREADS = '0'; if (web) run('tools/build-web.sh', 'graft_lab')
 const print = g => /print \w+/.exec(run('tools/graft.sh', 'build', g))[0], first = print(good[0]); for (const g of [good[1], 'games/graft_bad']) print(g)

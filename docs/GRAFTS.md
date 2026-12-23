@@ -24,7 +24,7 @@ You need no tools and no compiler. A graft is one file that ends in `.graft`.
 - **On the web** whoever publishes a game can put grafts beside it, and a link switches them on: `…/index.html?BONES_GRAFTS=grafts/ghost_wolf.graft`. A link cannot bring files from
   anywhere else, for anybody can write one: get the file and drop it on the page.
 
-**Whom to trust.** It runs in a closed box and can reach only what the game offers, but nobody independent has checked that box yet, so switch on grafts from authors you trust.
+**Whom to trust.** Grafts run in a closed box that nobody independent has checked yet. Switch on only grafts from authors you trust.
 
 A graft that breaks is let go of, and the game goes on without it. Its line on the page Mods says why.
 
@@ -157,10 +157,12 @@ It cannot draw by itself, add buttons, or change rules the game does not ask abo
 **It cannot reach anything else.** No files, no network, no clock, no keys, no other graft, nothing of the machine: a graft sees its own memory and the answers of the game. What it asks for
 stands in its `graft.toml`, and the game refuses anything more. A game in turn must take care what it offers and doubt what comes: a position may be "not a number".
 
-**It has a share, and no more.** 3 million instructions a tick (6 million for all grafts together, of which each is sure of its part), 2,000 asks of 16 KB, 1 MB of memory unless it says otherwise (4 at most), 1 MB of code. The game's author can change these numbers. A graft that takes
+Its files reach no further: a scene or any other file it brings may name only files in the game's own folder. While grafts are in use the game opens nothing outside of it, and calls no other server.
+
+**It has a share, and no more.** 3 million instructions a tick (6 million for all grafts together, of which each is sure of its part), 2,000 asks of 16 KB, 1 MB of memory unless it says otherwise (4 at most, 24 for all), 1 MB of code. The game's author can change these numbers. A graft that takes
 more is let go of, at the same instruction on every machine.
 
-**What this does not promise.** The box is our own work, tested with thousands of damaged and hostile modules and with the public test suite of WebAssembly, but nobody independent has checked it yet: switch on grafts from authors you trust. And a graft may still
+**What this does not promise.** The box is our own work, tested with thousands of damaged and hostile modules and with the public test suite of WebAssembly, but nobody independent has checked it yet. And a graft may still
 be ugly, unfair or rude in what it says and shows.
 
 **Not there yet**: grafts cannot talk to each other, come in several languages, or bring sounds as code. There is no catalogue to download from.
@@ -209,9 +211,12 @@ while g.grafts.next<my_world.World.Ask>() is .Some(ask) {
 if g.shelf.tick(mut g.grafts) { open_the_level_again() }               // other files are in place now
 if g.shelf.busy() { g.k.loading() }                                    // wait with the first level
 if g.k.switched() is .Some((name, on)) { g.shelf.turn(name, on) }
-g.k.page = kit.Page { title: "Mods", rows: [kit.Switch { name: i.parcel.about.name.clone(), label: i.title(), note: i.note(), on: i.on, bad: !i.why.is_empty() } for i in g.shelf.items] }
+g.k.page = kit.Page { title: "Mods", hint: graft.TRUST, rows: [kit.Switch { name: i.parcel.about.name.clone(), label: i.title(), note: i.note(), on: i.on, bad: !i.why.is_empty() } for i in g.shelf.items] }
 ```
-Your players may know mods by another name: `title` is yours to choose.
+Your players may know mods by another name: `title` is yours to choose. Leave `graft.TRUST` on the page: it says whom to trust.
+
+From the first graft on until the game ends, files outside the folder given to `Shelf.new` count as missing, for your own code too. A game with rollback keeps a copy of
+the grafts' memory for each of its last ticks: give it less, such as `graft.Rules { memory: 2, together: 6 }`.
 
 **4. Help them begin.** `games/my_game_api/new.txt` is what `bones graft new` writes, with NAME where the name goes; `test.txt` holds the keys pressed in `bones graft test` (lines of `frame kind code x y`).
 Grafts that come with the game go into its `assets/grafts` with `bones graft pack NAME my_game`.
