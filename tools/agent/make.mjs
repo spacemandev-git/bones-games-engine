@@ -70,6 +70,9 @@ export const scenesOf = g => { const d = join(ROOT, 'games', g, 'assets'); retur
 const firstScene = g => scenesOf(game(g))[0]
 const vec = (s, n) => { const v = s.split(',').map(Number); if (v.length !== n || v.some(x => !Number.isFinite(x))) throw new Refusal(`"${s}" is not ${n} numbers with commas`); return v }
 
+/// The demo shows hills when a recipe is wrong; here that is a failure.
+const checkedLand = r => { if (/^terrain: /m.test(r.text)) r.code ||= 1; return r }
+
 export const MAKE = {
   model: {
     about: 'Models from text recipes: look (turntable and report), view, check, sheet, compare with a reference picture, print, export (.glb or .obj), atlas, lods, list, guide. WHAT is a recipe file or a name from the library.',
@@ -130,8 +133,8 @@ export const MAKE = {
     args: { do: act(['look', 'map', 'print'], 'what to do'), what: what('words such as "alpine valley with a lake", or a recipe file'), camera: { type: 'string', about: 'eyeX,eyeY,eyeZ,targetX,targetY,targetZ in metres' }, save: { ...SAVE, about: SAVE.about + ', .land, for print' }, out: OUT },
     run: async (ctx, a) => {
       const w = need(a, 'what', 'words or a recipe file'), out = shot(ctx, 'terrain', a.out), env = /[/\\]/.test(w) ? { RECIPE: source('', w) } : { LAND: w }; if (a.camera) env.CAM = vec(a.camera, 6).join(',')
-      if (a.do === 'look') return answer(await filmed(ctx, 'terrain_demo', env, out, 60), [out])
-      const r = await program(ctx, 'terrain_demo', [], { ...env, MAP: out, ...(a.do === 'print' ? { PRINT: '1' } : {}) }), to = a.save && saving(a.save, '.land'); if (to) writeFileSync(to, r.text + '\n'); return answer(r, [out], to)
+      if (a.do === 'look') return answer(checkedLand(await filmed(ctx, 'terrain_demo', env, out, 60)), [out])
+      const r = await program(ctx, 'terrain_demo', [], { ...env, MAP: out, ...(a.do === 'print' ? { PRINT: '1' } : {}) }), to = a.save && saving(a.save, '.land'); checkedLand(r); if (to && !r.code) writeFileSync(to, r.text.split('\n').filter(l => !/^built |^cpu |^gpu /.test(l)).join('\n').trim() + '\n'); return answer(r, r.code ? [] : [out], r.code ? undefined : to)
     }
   },
   town: {
