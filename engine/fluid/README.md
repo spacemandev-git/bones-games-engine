@@ -35,7 +35,8 @@ coat.draw_late(mut cmd)         // in the late pass: stains on grass and whateve
 ```
 
 It keeps two height maps, seen along z from the front and from behind, so the mesh must stand still, and parts hidden from
-both sides stay dry. `cell` sets how fine it is, `pour` and `most` how much, `warm` how long it has run when first seen.
+both sides stay dry. `cell` sets how fine it is, `pour` and `most` how much, `warm` how long it has run when first seen, and `fine_drops`
+is for drops that fill the picture.
 A cell of the map takes 16 bytes on the GPU and 10 in memory: together 10 MB on 38 m of letters at 3.4 cm, 2.5 MB at 6.8 cm.
 
 ## Numbers
