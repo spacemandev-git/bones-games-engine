@@ -120,22 +120,26 @@ fn build_id(game: str) -> str needs { std.sys.Fs } {
     for f in l { if !f.ends_with(".md") && !f.ends_with("_tests.blood") { all.push("$f ${std.enc.hex_str(std.crypto.sha256(std.sys.Fs.read(f) ?? []))}\n") } }
     std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(all)))[0..16].clone()
 }
-/// Builds the game out of this folder.
-fn cleaned(game: str) -> Clean needs { std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.sys.Stdio } fails { record.Bad, std.sys.IoError } {
+/// Builds the game out of this folder. With `trust` a program that was built from the very same sources before, and is still what it was, does.
+fn cleaned(game: str, trust: bool) -> Clean needs { std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.sys.Stdio } fails { record.Bad, std.sys.IoError } {
     let build = build_id(game)
-    say("building $game (${build})")
+    let (exe, stamp) = ("build/bench-$game", "data/bench/$game/.work/built")
     std.sys.Fs.make_dir_all("build")?
     std.sys.Fs.make_dir_all("data/bench/$game/.work")?
-    let c = std.sys.command("tools/blood")
-    c.args = ["build", "$game.main", "-o", "build/bench-$game", "--release"]
-    let wrong = std.sys.Fs.with_lock("build/record.lock", .Exclusive, || try { std.sys.Process.run(c)?; "" } catch {
-        std.sys.Nonzero { output } => "the game does not build:\n${output.stdout}\n${output.stderr}"
+    let about = std.json.Value.parse(std.sys.Fs.read_text("package.json") ?? "{}") ?? std.json.Value.Null
+    let c = Clean { launch: launch(game, exe)?, build: build.clone(), engine: record.text(about.get_view("version")) }
+    if trust && (std.sys.Fs.read_text(stamp) ?? "") == "$build ${sum(std.sys.Fs.read(exe) ?? [])}" { return c }
+    say("building $game ($build)")
+    let make = std.sys.command("tools/blood")
+    make.args = ["build", "$game.main", "-o", exe.clone(), "--release"]
+    let wrong = std.sys.Fs.with_lock("build/record.lock", .Exclusive, || try { std.sys.Process.run(make)?; "" } catch {
+        std.sys.Nonzero { output } => if output.stdout.is_empty() && output.stderr.is_empty() { "the build of $game was stopped" } else { "$game does not build:\n${output.stdout}\n${output.stderr}" }
         std.sys.IoError { .. } => "cannot run tools/blood: start this from the folder of the engine"
     })?
     if !wrong.is_empty() { return record.bad(wrong)? }
     if build_id(game) != build { return record.bad("the sources changed while $game was built: start again")? }
-    let about = std.json.Value.parse(std.sys.Fs.read_text("package.json") ?? "{}") ?? std.json.Value.Null
-    Clean { launch: launch(game, "build/bench-$game")?, build, engine: record.text(about.get_view("version")) }
+    put(stamp, "$build ${sum(std.sys.Fs.read(exe)?)}")?
+    c
 }
 fn launch(game: str, exe: str) -> record.Launch needs { std.sys.Fs, std.sys.ProcSys } fails { std.sys.IoError } {
     let short = record.env("TMPDIR") ?? "/tmp"
@@ -253,7 +257,7 @@ fn run(a: record.Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock,
         "goals" => ways.push(ours_as(.Goals, t.clock))
         _ => return record.bad("--player: ${bench.quoted(n)} is none of ours: random, explore, goals; your own program goes with --yours CMD")?
     } }
-    let c = cleaned(m.game)?
+    let c = cleaned(m.game, true)?
     suits(c, t)?
     let l = c.launch.clone()
     let own = c.build.clone()
@@ -327,13 +331,38 @@ fn runs_in(path: str, mut l: Vec<str>, deep: u64) needs { std.sys.Fs } {
     if deep > 6 || l.len() > 10000 { return }
     for e in (std.sys.Fs.list(path) ?? []) { if e.kind == .Dir || e.name.ends_with(".run") { runs_in("$path/${e.name}", mut l, deep + 1) } }
 }
-fn score(a: record.Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Poll, std.os.Libc, std.sys.Stdio, std.sys.ProcSys } fails { record.Bad, record.Gone, std.sys.IoError } {
+/// A run that may be counted, read and checked.
+struct Due { file: str, run: bench.Run, sum: str, group: u64 }
+/// What several workers count together: the runs, the next to take, and by number the score or why there is none.
+struct Recount { due: Vec<Due>, next: u64 = 0, out: Vec<(u64, Option<bench.Score>, str)> = [] }
+fn recount(m: std.sync.Mutex<Recount>, groups: Vec<(Meant, Clean, Kept)>, place: u64) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Poll, std.os.Libc } {
+    loop {
+        let next = m.with { mut q =>
+            q.next += 1
+            if q.next > q.due.len() { Option<(u64, Due)>.None } else { Option<(u64, Due)>.Some((q.next - 1, q.due[q.next - 1].clone())) }
+        }
+        let .Some(d) = next else { return }
+        let score = Option<bench.Score>.None
+        let why = try {
+            let s = counted(groups[d.1.group].1, groups[d.1.group].0.task, d.1.run, d.1.sum, "again-$place")?
+            put(score_of(d.1.file), std.json.encode(s))?
+            score = .Some(s)
+            ""
+        } catch {
+            record.Gone { why } => record.clean(why)
+            std.sys.IoError { path, .. } => "cannot write $path: is the disk full?"
+        }
+        m.with { mut q => q.out.push((d.0, score.clone(), why.clone())) }
+        continue
+    }
+}
+fn score(a: record.Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Poll, std.os.Libc, std.sys.Stdio, std.sys.ProcSys, std.tasks.Tasks } fails { record.Bad, record.Gone, std.sys.IoError } {
     let files: Vec<str> = []
     for w in a.words[1..] { runs_in(w, mut files, 0) }
     files.sort()
     if files.is_empty() { return record.bad("which runs? tools/bones bench score FILE.run, or a folder that holds some")? }
     let wrong = false
-    let clean: Vec<Clean> = []
+    let due: Vec<Due> = []
     let groups: Vec<(Meant, Clean, Kept)> = []
     for f in files {
         let done = try {
@@ -352,24 +381,41 @@ fn score(a: record.Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Cloc
                 if groups[j].0.task.name == o.task { i = j }
             } }
             if i == groups.len() {
-                let c = if k < groups.len() { groups[k].1.clone() } else { cleaned(o.game)? }
+                let c = if k < groups.len() { groups[k].1.clone() } else { cleaned(o.game, false)? }
                 groups.push((m, c, Kept {}))
             }
             if a.get("seeds").is_none() && !groups[i].0.task.seeds.contains(o.seed) { fail record.Bad { why: "seed ${o.seed} is none of the task's (${bench.seeds_text(groups[i].0.task.seeds)}): name the seeds that count with --seeds" } }
-            let s = counted(groups[i].1, groups[i].0.task, o, sum(b), "clean")?
-            put(score_of(f), std.json.encode(s))?
-            let l = ""
-            for j in 0..s.names.len() { l.push("${if j > 0 { ", " } else { "" }}${s.names[j]} ${bench.short(record.round2(s.values[j]))}") }
-            say("$f: $l; ended: ${tame(s.why)}")
-            groups[i].2.scores.push(s)
+            due.push(Due { file: f.clone(), run: o, sum: sum(b), group: i })
             ""
         } catch {
-            record.Bad { why } | record.Gone { why } => record.clean(why)
+            record.Bad { why } => record.clean(why)
             std.sys.IoError { path, .. } => "cannot use $path"
         }
         if !done.is_empty() {
             wrong = true
             say("$f: not counted: $done")
+        }
+    }
+    let jobs = a.num("jobs", 4.0, 1.0, 64.0)?.to_u64()
+    let q = std.sync.Mutex.new(Recount { due })
+    scope {
+        let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
+        for j in 0..jobs { tasks.push(fork { recount(q, groups, j) }) }
+        for x in move tasks { std.tasks.Task.join_ok(move x) }
+    }
+    let done = std.sync.Mutex.into_inner(move q)
+    // In the order of the files, whoever was ready first.
+    done.out.sort_by_key({ x => x.0 })
+    for d in done.out {
+        let file = done.due[d.0].file
+        if d.1 is .Some(s) {
+            let l = ""
+            for j in 0..s.names.len() { l.push("${if j > 0 { ", " } else { "" }}${s.names[j]} ${bench.short(record.round2(s.values[j]))}") }
+            say("$file: $l; ended: ${tame(s.why)}")
+            groups[done.due[d.0].group].2.scores.push(s.clone())
+        } else {
+            wrong = true
+            say("$file: not counted: ${d.2}")
         }
     }
     for g in groups { if !g.2.scores.is_empty() { show(g.0, (g.1.build.clone(), g.1.engine.clone()), a, g.2)? } }
@@ -394,7 +440,7 @@ fn check(a: record.Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Cloc
     if a.words.len() == 2 && is_game(a.words[1]) { for n in tasks_of(a.words[1]) { l.push(meant([a.words[1].clone(), n.clone()])?) } }
     if l.is_empty() { l.push(meant(a.words[1..])?) }
     if a.get("text").is_none() {
-        let c = cleaned(l[0].game)?
+        let c = cleaned(l[0].game, true)?
         for m in l { suits(c, m.task) catch { record.Bad { why } => fail record.Bad { why: "${m.file}: $why" }, record.Gone { why } => fail record.Gone { why } } }
     }
     for m in l {

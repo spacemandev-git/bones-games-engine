@@ -111,3 +111,48 @@ fn Outside.end(move c: Outside) needs { std.sys.Process } {
     let Outside { child, .. } = move c
     child.abort()
 }
+
+/// Plays `turns` turns with a program that needs no game: what it answered, and at last why it is lost.
+fn try_out(cmd: str, turns: u64, patience: f64) -> (Vec<str>, str, f64) needs { std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.sys.Fs, std.sys.Env } fails { record.Gone, std.sys.IoError } {
+    let d = std.r#test.TempDir.with_prefix("bench")?
+    defer std.r#test.TempDir.close_quiet(move d)
+    let c = started(cmd, "${d.path()}/log")?
+    defer Outside.end(move c)
+    let l: Vec<str> = []
+    for _ in 0..turns {
+        // As long as the line of a large game.
+        let why = c.tell("{\"tick\":0,\"pad\":\"${std.text.repeat("x", 30000)}\"}", patience)
+        if !why.is_empty() { return (l, why, c.tokens) }
+        match c.hear((patience * 1.0e9).to_u64()) {
+            .Line(t) => l.push(t)
+            .Silent => return (l, "silent", c.tokens)
+            .Lost(w) => return (l, w, c.tokens)
+        }
+    }
+    (l, "", c.tokens)
+}
+test "a hostile program is left with a sentence, and never holds the bench up" {
+    provide { std.sys.Host, std.sys.ProcSys } {
+        let t0 = record.ms()
+        // Ends in the middle, and says why.
+        let a = try_out("read a; echo one; read a; echo no memory left >&2; exit 3", 5, 5.0)?
+        assert a.0.len() == 1 && a.1.contains("3") && a.1.contains("no memory left")
+        // Never answers; never reads; writes without an end; writes a line that is too long.
+        assert try_out("while read a; do :; done", 3, 0.3)?.1 == "silent"
+        assert try_out("sleep 60", 9, 0.3)?.1 == "silent" && try_out("while :; do echo; sleep 0.01; done", 50, 0.3)?.1.contains("did not read")
+        assert try_out("tr '\\0' 'a' < /dev/zero", 3, 5.0)?.1.contains("without the end of a line")
+        assert try_out("head -c 9000 /dev/zero | tr '\\0' 'a'; echo; cat > /dev/null", 3, 5.0)?.1.contains("at most 4096")
+        // Talks beside the answer for ever.
+        assert try_out("while :; do echo '{\"note\":\"x\"}'; done", 3, 5.0)?.1.contains("beside one answer")
+        // Bytes that are no text, and what steers a terminal.
+        let b = try_out("while read a; do printf '\\377\\376\\033[2J\\n'; done", 2, 5.0)?
+        assert b.1.is_empty() && !read_answer(b.0[0], 0).why.is_empty() && !read_answer(b.0[0], 0).why.contains("\u{1b}")
+        assert record.ms() - t0 < 20000
+    }
+}
+test "what thinking cost is added up, and nonsense about it is not" {
+    provide { std.sys.Host, std.sys.ProcSys } {
+        let a = try_out("while read a; do echo '{\"tokens\":100,\"money\":0.5}'; echo '{\"tokens\":-5}'; echo '{\"tokens\":\"many\"}'; echo '{tokens'; echo '{\"tokens\":1e999}'; echo wait; done", 3, 5.0)?
+        assert a.0.len() == 3 && a.2 == 300.0
+    }
+}

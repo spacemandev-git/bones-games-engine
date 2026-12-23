@@ -1,0 +1,75 @@
+namespace bench_solver
+
+// Keys of a keyboard: the stars are gathered with W, A, S, D and a dash.
+const UP: u64 = 26
+const LEFT: u64 = 4
+const DOWN: u64 = 22
+const RIGHT: u64 = 7
+const DASH: u64 = 44
+
+/// Nearer than this a gloom is dashed through, before it touches.
+const STRIKE: f32 = 1.7
+
+/// Where to push on the map, and whether to dash.
+fn plan(r: start_tiles.Run, s: record.State) -> (f32, f32, bool) {
+    let p = s.player ?? record.Spot {}
+    let (x, y) = (p.x.to_f32(), p.z.to_f32())
+    for m in s.markers { if m.name.starts_with("gloom") {
+        let (dx, dy) = (m.at.x.to_f32() - x, m.at.z.to_f32() - y)
+        if std.f32.hypot(dx, dy) < STRIKE { return (dx, dy, true) }
+    } }
+    // The nearest star by the way there; with six of them, the beacon.
+    let got: u64 = 0
+    for g in s.goals { if g.1 && g.0.starts_with("star") { got += 1 } }
+    let best: Vec<(i32, i32)> = []
+    let (cx, cy) = (x.floor().to_i32(), y.floor().to_i32())
+    for m in s.markers {
+        let beacon = m.name == "beacon"
+        if beacon != (got >= 6) || !beacon && !m.name.starts_with("star") || s.goals.any({ g => g.1 && g.0 == m.name }) { continue }
+        let way = r.map.path(cx, cy, m.at.x.floor().to_i32(), m.at.z.floor().to_i32() + if beacon { 1 } else { 0 })
+        if way.is_empty() { return (m.at.x.to_f32() - x, m.at.z.to_f32() - y, false) }
+        if best.is_empty() || way.len() < best.len() { best = way }
+    }
+    if best.is_empty() { return (0.0, 0.0, false) }
+    (best[0].0.to_f32() + 0.5 - x, best[0].1.to_f32() + 0.5 - y, false)
+}
+/// The keys that push that way: right on the screen is the map's x and -y, up is -x and -y.
+fn keys(dx: f32, dy: f32) -> Vec<u64> {
+    let (right, up) = (dx - dy, -dx - dy)
+    let far = std.f32.hypot(right, up)
+    if far < 0.02 { return [] }
+    let out: Vec<u64> = []
+    if right > far * 0.38 { out.push(RIGHT) }
+    if right < far * -0.38 { out.push(LEFT) }
+    if up > far * 0.38 { out.push(UP) }
+    if up < far * -0.38 { out.push(DOWN) }
+    out
+}
+fn act(line: str, r: start_tiles.Run, mut hands: record.Hands) -> str {
+    let v = std.json.Value.parse(line) catch { _ => return "" }
+    let .Some(state) = v.get_view("state") else { return "" }
+    let s = record.State.read(state)
+    let (dx, dy, dash) = plan(r, s)
+    let l = keys(dx, dy)
+    // Let go in between: a dash begins when the key goes down.
+    if dash && !hands.keys.contains(DASH) { l.push(DASH) }
+    record.wire(hands.wish(record.Wish { keys: l }, s.tick), s.tick)
+}
+pub fn main() {
+    provide { std.sys.Host } {
+        let r = start_tiles.Run.new()
+        let hands = record.Hands {}
+        let b = std.bytes.Bytes.new()
+        while (std.sys.Stdio.read_in(mut b) ?? 0) > 0 {
+            loop {
+                let end = std.bytes.find_byte(b, 0, b.len(), '\n')
+                if end == b.len() { break }
+                let line = std.text.from_utf8_lossy(b.view_range(0, end))
+                b.consume(end + 1)
+                if line.starts_with("{\"over\"") { return }
+                std.sys.Stdio.write_out("${act(line, r, mut hands)}\n") catch { std.sys.IoError { .. } => return }
+                continue
+            }
+        }
+    }
+}
