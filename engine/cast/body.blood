@@ -33,6 +33,8 @@ pub struct Body {
     ring: u32 = 0
     ring_rows: u32 = 0
     ring_low: f32 = 0.0
+    /// Width and depths of the upper trunk, for `trunk_gap`.
+    cuts: Vec<(f32, f32, f32)> = []
 }
 /// Columns round a skirt, and the height it hangs from.
 const RING: u32 = 14
@@ -162,6 +164,7 @@ fn Body.place(b: Body, slot: u64, s: u64) -> math.Vec3 {
 /// The joints every character has. More may follow for hair, cloaks and tails.
 fn Body.joints(mut b: Body) -> Vec<anim.Joint> {
     b.up = 0.93 * b.legs - 0.93
+    b.cuts = [b.girth(CUT_LOW + i.to_f32() * 0.01) for i in 0..GIRTHS]
     let out: Vec<anim.Joint> = []
     for q in SLOTS {
         // What a stiff body goes without falls to the joint that carries it.
@@ -184,23 +187,16 @@ fn Body.joints(mut b: Body) -> Vec<anim.Joint> {
 }
 
 // The trunk: half width, depth to the front, depth to the back, by height.
-const TRUNK_W: [(f32, f32); 13] = [(0.79, 0.070), (0.83, 0.140), (0.90, 0.166), (0.96, 0.160), (1.02, 0.146), (1.09, 0.136), (1.17, 0.146), (1.26, 0.164), (1.33, 0.174), (1.39, 0.172), (1.425, 0.146), (1.462, 0.082), (1.50, 0.056)]
+const TRUNK_W: [(f32, f32); 15] = [(0.79, 0.070), (0.83, 0.140), (0.90, 0.166), (0.96, 0.160), (1.02, 0.146), (1.09, 0.136), (1.17, 0.146), (1.26, 0.164), (1.33, 0.174), (1.39, 0.173), (1.425, 0.156), (1.445, 0.133), (1.462, 0.104), (1.48, 0.077), (1.50, 0.060)]
 const TRUNK_F: [(f32, f32); 13] = [(0.79, 0.050), (0.83, 0.078), (0.90, 0.096), (0.96, 0.100), (1.02, 0.098), (1.09, 0.095), (1.17, 0.103), (1.26, 0.118), (1.33, 0.116), (1.39, 0.092), (1.425, 0.074), (1.462, 0.058), (1.50, 0.050)]
 const TRUNK_B: [(f32, f32); 13] = [(0.79, 0.060), (0.83, 0.108), (0.90, 0.124), (0.96, 0.112), (1.02, 0.094), (1.09, 0.086), (1.17, 0.094), (1.26, 0.108), (1.33, 0.114), (1.39, 0.106), (1.425, 0.094), (1.462, 0.074), (1.50, 0.060)]
 /// A point round the trunk. `a` is the angle from the front (0), positive to the right, pi at the back; `y` in reference
 /// metres above the soles before `legs` moves it; `ease` metres of room for clothes.
 fn Body.trunk(b: Body, a: f32, y: f32, ease: f32) -> math.Vec3 {
-    let up = anim.smooth(1.0, 1.25, y)
-    let wide = anim.lerp(b.hips, b.chest, up)
-    let gut = b.belly * bell(y - 1.06, 0.16)
-    let neck = anim.smooth(1.42, 1.48, y)
-    wide *= (1.0 + (b.waist - 1.0) * bell(y - 1.10, 0.11)) * (1.0 + (b.shoulders - 1.0) * anim.smooth(1.20, 1.36, y))
-    let w = table(TRUNK_W, y) * anim.lerp(wide, 0.5 + 0.5 * b.chest, neck) + 0.055 * gut + ease
-    let deep = 0.35 + 0.65 * wide
-    let front = table(TRUNK_F, y) * deep + 0.10 * gut + ease
-    let back = table(TRUNK_B, y) * deep + 0.03 * gut + ease
+    let (w0, front0, back0) = b.girth(y)
+    let (w, front, back) = (w0 + ease, front0 + ease, back0 + ease)
     let (sn, cs) = std.f32.sin_cos(a)
-    let e = 2.0 / anim.lerp(2.15, 2.5, bell(y - 1.33, 0.10))
+    let e = 2.0 / squareness(y)
     let z = -std.f32.copysign(cs.abs().pow(e), cs) * (if cs > 0.0 { front } else { back })
     let x = std.f32.copysign(sn.abs().pow(e), sn) * w
     if b.bust > 0.0 { z -= b.bust * 0.035 * bell(y - 1.275, 0.055) * (bell(x.abs() - 0.066, 0.055)) * std.f32.max(cs, 0.0) }
@@ -209,16 +205,20 @@ fn Body.trunk(b: Body, a: f32, y: f32, ease: f32) -> math.Vec3 {
     v3(x, y + b.up, z + 0.006)
 }
 /// Joints for a point of the trunk or of clothes that lie on it.
-fn Body.trunk_bones(b: Body, p: math.Vec3) -> Bones {
+fn Body.trunk_bones(b: Body, p: math.Vec3) -> Bones { b.held_bones(p, 1.0) }
+/// The same for things that go less far with the arm than skin does: `share` 0 is steel that only the ribs move.
+fn Body.held_bones(b: Body, p: math.Vec3, share: f32) -> Bones {
     let y = p.y - b.up
     let r = Bones.one(b.j(J_HIPS))
     r = r.mix(Bones.one(b.j(J_SPINE)), anim.smooth(0.955, 1.09, y))
     r = r.mix(Bones.one(b.j(J_CHEST)), anim.smooth(1.12, 1.28, y))
     r = r.mix(Bones.one(b.j(J_NECK)), 0.85 * anim.smooth(1.445, 1.51, y) * anim.smooth(0.12, 0.07, p.x.abs()))
+    if share <= 0.0 { return r }
     let s: u64 = if p.x < 0.0 { 0 } else { 1 }
     let far = p.x.abs() / std.f32.max(b.chest, 0.5)
-    r = r.mix(Bones.one(b.j(J_CLAV + s)), 0.7 * anim.smooth(0.06, 0.165, far) * anim.smooth(1.27, 1.40, y))
-    r.mix(Bones.one(b.j(J_ARM_TWIST + s)), 0.35 * anim.smooth(0.15, 0.20, far) * anim.smooth(1.27, 1.38, y))
+    r = r.mix(Bones.one(b.j(J_CLAV + s)), 0.8 * anim.smooth(0.05, 0.165, far) * anim.smooth(1.27, 1.42, y))
+    let k = share * b.armness(s, p)
+    if k <= 0.0 { r } else { r.mix(b.root_bones(s, p), k) }
 }
 /// Joints at `t` metres along the arm from the shoulder.
 fn Body.arm_bones(b: Body, s: u64, t: f32) -> Bones {
@@ -259,10 +259,9 @@ fn Body.arm_at(b: Body, s: u64, t: f32, a: f32, ease: f32) -> math.Vec3 {
     let (sn, cs) = std.f32.sin_cos(a)
     // Muscles: the upper arm swells in front, the forearm outward below the elbow.
     let swell = 0.005 * b.limbs * (bell(t - 0.14, 0.06) * std.f32.max(cs, 0.0) + bell(t - 0.34, 0.05) * std.f32.max(sn, 0.0))
-    let k = b.limbs * anim.lerp(std.f32.min(b.chest, 1.12) / (1.0 + 0.45 * std.f32.max(b.limbs - 1.15, 0.0)), 1.0, anim.smooth(-0.02, 0.12, t))
-    let (w, h) = (table(ARM_W, t) * k + ease + swell, table(ARM_D, t) * k + ease + swell)
-    let sag = 0.030 * b.limbs * anim.smooth(0.0, -0.12, t)
-    b.shoulder(s).add(d.scale(t)).add(out.scale(sn * w - sag)).add(v3(0.0, 0.0, -cs * h))
+    let (w0, h0) = b.arm_size(t)
+    let (w, h) = (w0 + ease + swell, h0 + ease + swell)
+    b.shoulder(s).add(d.scale(t)).add(out.scale(sn * w - b.arm_sag(t))).add(v3(0.0, 0.0, -cs * h))
 }
 const LEG_W: [(f32, f32); 12] = [(0.0, 0.034), (0.075, 0.034), (0.14, 0.037), (0.25, 0.049), (0.34, 0.056), (0.43, 0.049), (0.50, 0.052), (0.56, 0.057), (0.68, 0.071), (0.80, 0.082), (0.88, 0.084), (0.96, 0.070)]
 const LEG_D: [(f32, f32); 12] = [(0.0, 0.040), (0.075, 0.040), (0.14, 0.042), (0.25, 0.054), (0.34, 0.063), (0.43, 0.055), (0.50, 0.058), (0.56, 0.063), (0.68, 0.078), (0.80, 0.086), (0.88, 0.084), (0.96, 0.070)]
