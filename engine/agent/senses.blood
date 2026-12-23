@@ -1,0 +1,258 @@
+/// What a figure can see, hear, read and remember: the fair view of a game for players who are programs. It is made from what
+/// games name already, and only in episodes begun with `senses=1`; else nothing here does any work. The format stands in README.md.
+namespace agent
+
+/// Ticks from one look around to the next, while time goes on.
+const GLANCE: u64 = 15
+/// Metres: what is noticed behind one's back, how far sounds and voices carry, how far one sees, and that in games that name no camera.
+const ARM: f32 = 2.5
+const EARSHOT: f32 = 25.0
+const SIGHT: f32 = 80.0
+const AROUND: f32 = 10.0
+/// Who flies or drives looks far ahead: as far as it gets in so many seconds, if that is more than SIGHT.
+const AHEAD: f32 = 15.0
+/// Sounds and words kept until somebody asks.
+const HEARD: u64 = 24
+
+@derive(Copy) struct Eye { pos: math.Vec3, rot: math.Quat, fov: f32, aspect: f32 }
+/// One marker that was seen, where and how it was then.
+struct Met { item: u64, pos: math.Vec3, text: str, tick: u64 }
+struct Heard { what: str, who: str = "", tick: u64, times: u32 = 1 }
+struct Senses {
+    on: bool = false
+    eye: Option<Eye> = Option.None
+    far: f32 = 0.0
+    met: Vec<Met> = []
+    /// Where the figure was at the last look, and its pace then: the lesser of two, so that being put elsewhere is no speed.
+    stood: Option<(math.Vec3, u64)> = Option.None
+    pace: f32 = 0.0
+    pace_before: f32 = 0.0
+    heard: Vec<Heard> = []
+    /// While a sound is told of that is too far away.
+    deaf: bool = false
+    /// Names the handbook leaves out.
+    secret: Vec<str> = []
+    /// Words on the screen, and choices with their place in pixels.
+    reads: Vec<str> = []
+    choices: Vec<(str, f32, f32)> = []
+    looked: u64 = 0xffffffffffffffff
+}
+
+/// True while a player with senses plays: draw the interface as for a person. Never in a browser, whose build stays small: it holds none of this.
+pub fn Agent.senses(s: Agent) -> bool { if std.os.target() is .Wasm { false } else { s.sense.on } }
+/// Switched by the line of the episode, so that a replay has them too.
+fn Agent.wake(mut s: Agent) {
+    if std.os.target() is .Wasm { return }
+    s.sense.on = s.play.on && s.play.given.any({ g => g.0 == "senses" && g.1 > 0.0 })
+}
+
+/// Through what the player sees, for games that do not call `view`: `kit` tells it. `fov` is the vertical one, `aspect` width by height.
+pub fn Agent.eye(mut s: Agent, pos: math.Vec3, rot: math.Quat, fov: f32, aspect: f32) { if s.senses() { s.sense.eye = .Some(Eye { pos, rot, fov, aspect }) } }
+/// How far one sees, in the units of the markers: 80, or as far as one gets in 15 seconds, or 10 in a game that names no camera.
+pub fn Agent.sight(mut s: Agent, far: f32) { if std.os.target() is .Wasm {} else { s.sense.far = far } }
+/// Something to be found out: a handbook does not name it. Whoever sees it is told of it like of anything else.
+pub fn Agent.secret(mut s: Agent, name: str) { if s.senses() && !s.sense.secret.contains(name) { s.sense.secret.push(name.clone()) } }
+/// Somebody speaks, and who is near hears it.
+pub fn Agent.says(mut s: Agent, who: str, words: str, pos: math.Vec3) {
+    if !s.senses() || !s.in_earshot(pos) { return }
+    // The same words, said every frame, are said once.
+    for h in s.sense.heard { if h.who == who && h.what == words { return } }
+    s.hear(Heard { what: words.clone(), who: who.clone(), tick: s.tick })
+}
+/// `cue` for a sound that comes from a place: who is too far away does not hear it.
+pub fn Agent.cue_at(mut s: Agent, name: str, pos: math.Vec3) {
+    if !s.on { return }
+    if std.os.target() is .Wasm { return s.cue(name) }
+    s.sense.deaf = s.senses() && !s.in_earshot(pos)
+    s.cue(name)
+    s.sense.deaf = false
+}
+fn Agent.in_earshot(s: Agent, pos: math.Vec3) -> bool { if s.player is .Some(p) { p.distance(pos) < EARSHOT } else { true } }
+/// The same sound again only counts: a walk is no list of steps.
+fn Agent.hear(mut s: Agent, h: Heard) {
+    if !s.senses() || s.sense.deaf { return }
+    let h = h.clone()
+    if h.who.is_empty() { for i in 0..s.sense.heard.len() { if s.sense.heard[i].what == h.what && s.sense.heard[i].who.is_empty() {
+        h.times = s.sense.heard[i].times + 1
+        let _ = s.sense.heard.remove(i) ?? h.clone()
+        break
+    } } }
+    if s.sense.heard.len() >= HEARD { let _ = s.sense.heard.remove(0) ?? h.clone() }
+    s.sense.heard.push(h.clone())
+}
+/// The words on the screen and the choices with their middles in pixels, in the order in which one reads. Call it on drawn frames; `kit` does.
+pub fn Agent.screen(mut s: Agent, words: [str], choices: [(str, f32, f32)]) {
+    if !s.senses() { return }
+    s.sense.reads = [w.clone() for w in words]
+    s.sense.choices = [(c.0.clone(), c.1, c.2) for c in choices]
+}
+
+fn Agent.looks(s: Agent) -> bool { s.senses() && s.sense.looked != s.tick && (s.left == 0 || s.tick % GLANCE == 0) }
+/// Lets the game say what stands in the way: `blocked(name, from, to)` for a marker that would be in the picture. Call it each tick; it is asked about
+/// four times a second. A game that does not call it has no walls to look behind.
+pub fn Agent.walls(mut s: Agent, blocked: |str, math.Vec3, math.Vec3| -> bool from {}) {
+    if !s.looks() { return }
+    s.sense.looked = s.tick
+    if s.player is .Some(p) {
+        if s.sense.stood is .Some(q) { if s.tick > q.1 {
+            s.sense.pace_before = s.sense.pace
+            s.sense.pace = p.distance(q.0) * 60.0 / (s.tick - q.1).to_f32()
+        } }
+        s.sense.stood = .Some((p, s.tick))
+    }
+    // Everything that is somewhere, and after that the places where something was remembered.
+    let places: Vec<(u64, math.Vec3)> = [(i, s.items[i].pos) for i in 0..s.items.len() if s.items[i].kind == .Marker && s.items[i].seen + 1 >= s.tick]
+    let now = places.len()
+    for m in s.sense.met { places.push((m.item, m.pos)) }
+    let met: Vec<Met> = []
+    for k in 0..places.len() {
+        let (i, pos) = places[k]
+        if k >= now && met.any({ m => m.item == i }) { continue }
+        let name = s.items[i].name.clone()
+        let seen = s.sees({ a, b => blocked(name, a, b) }, pos)
+        // What was remembered at a place now in sight, and is not there any more, is forgotten.
+        if k < now && seen { met.push(Met { item: i, pos, text: s.items[i].text.clone(), tick: s.tick }) } else if k >= now && !seen { met.push(s.sense.met[k - now].clone()) }
+    }
+    s.sense.met = met
+}
+/// Whether a marker is in sight. It stands on its place, and may be no higher than a chest: two points close above the ground are looked at, and a wall must hide both.
+fn Agent.sees(s: Agent, blocked: |math.Vec3, math.Vec3| -> bool from {}, pos: math.Vec3) -> bool {
+    let me = s.player ?? pos
+    let eye: Option<Eye> = s.sense.eye
+    if eye.is_none() { if s.play.camera is .Some(c) { eye = .Some(eye_of(c)) } }
+    let .Some(e) = eye else { return s.player.is_some() && me.distance(pos) < if s.sense.far > 0.0 { s.sense.far } else { AROUND } }
+    let far = if s.sense.far > 0.0 { s.sense.far } else { SIGHT.max(s.sense.pace.min(s.sense.pace_before) * AHEAD) }
+    if e.pos.distance(pos) > far + me.distance(e.pos) { return false }
+    for up in [0.3f32, 0.9] {
+        let q = pos.add(math.Vec3.new(0.0, up, 0.0))
+        let head = me.add(math.Vec3.new(0.0, 1.4, 0.0))
+        if s.player.is_some() && me.distance(pos) < ARM && !blocked(head, q) { return true }
+        if e.shows(q) && !blocked(e.pos, q) { return true }
+    }
+    false
+}
+fn eye_of(c: gfx.Camera) -> Eye {
+    let d = c.target.sub(c.eye).normalize_or_zero()
+    let rot = math.Quat.from_rotation_y((-d.x).atan2(-d.z)).mul(math.Quat.from_rotation_x(d.y.clamp(-1.0, 1.0).asin()))
+    Eye { pos: c.eye, rot, fov: c.fov, aspect: 1.7777778 }
+}
+/// Whether a point lies inside the picture.
+fn Eye.shows(e: Eye, p: math.Vec3) -> bool {
+    let q = e.rot.conjugate().mul_vec3(p.sub(e.pos))
+    if q.z > -0.05 { return false }
+    let t = (e.fov * 0.5).tan() * -q.z
+    q.y.abs() <= t && q.x.abs() <= t * e.aspect
+}
+
+/// `senses LEVEL`: what the figure knows now. Sounds are told once.
+fn Agent.tell_senses(mut s: Agent, id: str, level: str) needs { rhi.Host, rhi.Plat } {
+    if !s.senses() { return refuse(id, "the senses are off: begin the episode with senses=1") }
+    if level != "near" && level != "handbook" && level != "all" { return refuse(id, "senses needs near, handbook or all") }
+    send(id, s.sensed(level))
+}
+fn Agent.sensed(mut s: Agent, level: str) -> str {
+    let o = "\"tick\":${s.tick},\"level\":\"$level\""
+    if s.player is .Some(p) {
+        o.push(",\"you\":{\"pos\":")
+        push_pos(mut o, p)
+        o.push(",\"yaw\":${tenth(s.yaw, 1000.0)},\"heading\":${tenth(s.heading ?? s.yaw, 1000.0)}}")
+    }
+    let now: Vec<(f32, u64)> = []
+    let old: Vec<u64> = []
+    for k in 0..s.sense.met.len() {
+        let m = s.sense.met[k]
+        if s.sense.looked != 0xffffffffffffffff && m.tick == s.sense.looked { now.push((s.reach(m.pos), k)) } else { old.push(k) }
+    }
+    now.sort_by { a, b => if a.0 < b.0 { Ordering.Less } else if a.0 > b.0 { Ordering.Greater } else { a.1.cmp(b.1) } }
+    o.push(",\"sees\":[")
+    for q in now { s.push_met(mut o, s.sense.met[q.1], true) }
+    o.push("],\"hears\":[")
+    for h in s.sense.heard {
+        sep(mut o)
+        o.push(if h.who.is_empty() { "{\"sound\":" } else { "{\"who\":" })
+        if !h.who.is_empty() {
+            quote(mut o, h.who)
+            o.push(",\"words\":")
+        }
+        quote(mut o, h.what)
+        o.push(",\"tick\":${h.tick}")
+        if h.times > 1 { o.push(",\"times\":${h.times}") }
+        o.push("}")
+    }
+    s.sense.heard.clear()
+    o.push("],\"reads\":[")
+    for w in s.sense.reads {
+        sep(mut o)
+        quote(mut o, w)
+    }
+    o.push("],\"remembers\":[")
+    for k in old { s.push_met(mut o, s.sense.met[k], false) }
+    o.push("],\"goals\":[")
+    for i in s.items { if i.kind == .Goal && (level == "all" || s.knows_goal(i, level)) {
+        sep(mut o)
+        o.push("{\"name\":")
+        quote(mut o, i.name)
+        o.push(",\"done\":${i.x > 0.5 || i.hi > 0.0}}")
+    } }
+    o.push("],\"choices\":[")
+    for c in s.sense.choices {
+        sep(mut o)
+        o.push("{\"text\":")
+        quote(mut o, c.0)
+        o.push(",\"at\":[${c.1},${c.2}]}")
+    }
+    o.push("]")
+    if !s.play.done.is_empty() {
+        o.push(",\"over\":")
+        quote(mut o, s.play.done)
+    }
+    if level != "near" { s.push_handbook(mut o) }
+    o
+}
+fn Agent.reach(s: Agent, pos: math.Vec3) -> f32 { if s.player is .Some(p) { p.distance(pos) } else { 0.0 } }
+/// Reached, seen, or without a place: a goal nobody could know of stays untold.
+fn Agent.knows_goal(s: Agent, g: Named, level: str) -> bool {
+    if g.hi > 0.0 || g.x > 0.5 { return true }
+    let placed = false
+    for i in 0..s.items.len() { if s.items[i].kind == .Marker && s.items[i].name == g.name {
+        placed = true
+        if s.sense.met.any({ m => m.item == i }) { return true }
+    } }
+    !s.sense.secret.contains(g.name) && (level != "near" || !placed)
+}
+fn Agent.push_met(s: Agent, mut o: str, m: Met, now: bool) {
+    let i = s.items[m.item].clone()
+    sep(mut o)
+    o.push("{\"name\":")
+    quote(mut o, i.name)
+    let goal = s.items.any({ g => g.kind == .Goal && g.name == i.name })
+    o.push(",\"kind\":\"${if goal { "goal" } else if m.text.is_empty() { "marker" } else { "thing" }}\",\"pos\":")
+    push_pos(mut o, m.pos)
+    o.push(",\"text\":")
+    quote(mut o, m.text)
+    if now {
+        o.push(",\"far\":${tenth(s.reach(m.pos), 10.0)}")
+        if s.player is .Some(p) {
+            let d = m.pos.sub(p)
+            let a = (-d.x).atan2(-d.z) - (s.heading ?? s.yaw)
+            o.push(",\"turn\":${tenth(a.sin().atan2(a.cos()) * 57.29578, 1.0)}")
+        }
+    } else { o.push(",\"tick\":${m.tick}") }
+    o.push("}")
+}
+/// Names, not places: controls, goals, and markers of which there is no more to tell than that they exist.
+fn Agent.push_handbook(s: Agent, mut o: str) {
+    o.push(",\"handbook\":")
+    quote(mut o, "Controls: ${s.open_names(.Control)}. Goals: ${s.open_names(.Goal)}. Places and things: ${s.open_names(.Marker)}.")
+}
+fn Agent.open_names(s: Agent, k: Kind) -> str {
+    let l = [i.name.clone() for i in s.items if i.kind == k && !s.sense.secret.contains(i.name)]
+    if l.is_empty() { "none" } else { std.text.join(l, ", ") }
+}
+fn push_pos(mut o: str, p: math.Vec3) {
+    o.push("[")
+    for v in [p.x, p.y, p.z] { push_num(mut o, tenth(v, 100.0)) }
+    o.push("]")
+}
+/// Rounded to a part of 1; whole numbers lose nothing.
+fn tenth(x: f32, part: f64) -> f64 { (x.to_f64() * part).round() / part }

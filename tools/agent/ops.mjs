@@ -208,6 +208,20 @@ export const OPS = {
       const r = await exec('build/record', words, { signal: ctx.signal, timeout: 86400000 }); return { ok: r.code === 0, text: r.all.trim().split('\n').slice(-40).join('\n') }
     }
   },
+  players: {
+    about: 'Lets 1 to 5 scripted players (newcomer, explorer, hurried, rule_breaker) play a game with verbs, share a board, and report what is wrong: crashes, broken numbers, broken promises, falls out of the world, a figure that is stuck. Each finding counts only when its inputs show it again in a fresh game; a goal nobody got to is a suspicion with a replay. At level near, the default, players are told only what the figure sees, hears and remembers; what they were not told (values, goals nobody saw) stands at the end. verbs plays a list of verbs instead, replay shows a finding again. In a terminal "bones players --help" lists every option, also for your own programs as players.',
+    args: {
+      game: GAME, team: { type: 'string', about: 'roles with commas between, default all four' }, level: { type: 'string', choices: ['near', 'handbook', 'all'], about: 'what players are told, default near' }, minutes: { type: 'number', about: 'of play for each player, default 5' },
+      round: { type: 'number', about: 'seconds of one round at most, default 300' }, seed: { type: 'number', about: 'other dice, other rounds; default 1' }, variant: { type: 'number', about: 'of the world, default 0' }, verbs: { type: 'string', about: 'such as "go star; take star | explore": plays this and shows what the player is told after each |' },
+      replay: { type: 'string', about: 'file of a finding, to see it again' }, out: { type: 'string', about: 'folder to write, default data/players/GAME' }
+    },
+    run: async (ctx, a) => {
+      game(a.game); if (a.verbs !== undefined && a.replay !== undefined) throw new Refusal('give verbs or replay, not both')
+      const words = [a.game]; for (const k of ['team', 'level', 'minutes', 'round', 'seed', 'variant', 'verbs']) if (a[k] !== undefined) words.push('--' + k, String(a[k])); for (const k of ['replay', 'out']) if (a[k] !== undefined) words.push('--' + k, inside(a[k], ROOT, k))
+      const b = await exec('tools/blood', ['build', 'players.main', '-o', 'build/players', '--release'], { signal: ctx.signal }); if (b.code) throw new Refusal(`the players do not build\n${b.all.slice(-2000)}`)
+      const r = await exec('build/players', words, { signal: ctx.signal, timeout: 86400000 }); return { ok: r.code === 0, text: r.all.trim().split('\n').slice(-60).join('\n') }
+    }
+  },
   ...MAKE, ...CHARACTER, ...LIBRARY, ...ORGAN, ...GRAFT, ...PUPPET,
   ...preflight({ session, target, complaints, shotFile }),
   guide

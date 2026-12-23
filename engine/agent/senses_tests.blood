@@ -1,0 +1,117 @@
+namespace agent
+
+/// One tick of a small world: a wall at x = 5, a coin and a chest behind it, a gloom before it. The camera stands behind the player.
+fn look(mut s: Agent, x: f32, turn: f32, wall: bool) {
+    s.tick += 1
+    let me = math.Vec3.new(x, 0.0, 0.0)
+    s.player(me, turn)
+    let rot = math.Quat.from_rotation_y(turn)
+    s.eye(me.add(rot.mul_vec3(math.Vec3.new(0.0, 1.5, 4.0))), rot, 1.0, 1.7)
+    s.goal("coin", false)
+    s.marker("coin", math.Vec3.new(8.0, 0.0, 0.0))
+    s.goal("chest", false)
+    s.secret("chest")
+    s.entity("chest", math.Vec3.new(9.0, 0.0, 1.0), "closed")
+    s.goal("live long", false)
+    s.probe("gold", 7.0)
+    s.entity("gloom", math.Vec3.new(-6.0, 0.0, 0.0), "strolling")
+    s.sense.looked = 0xffffffffffffffff
+    s.walls({ _, a, b => wall && a.x < 5.0 && b.x > 5.0 })
+}
+/// To the right, along +X, and to the left.
+const RIGHT: f32 = -1.5707964
+const LEFT: f32 = 1.5707964
+fn feeling() -> Agent {
+    let s = in_episode("1 1 senses=1")
+    s.wake()
+    s
+}
+
+test "what stands behind a wall is not told, not even that it exists" {
+    let s = feeling()
+    look(mut s, 0.0, RIGHT, true)
+    let near = s.sensed("near")
+    assert !near.contains("coin") && !near.contains("chest") && !near.contains("gold") && near.contains("{\"name\":\"live long\",\"done\":false}")
+    // The handbook names the coin without its place. The chest is a secret.
+    let book = s.sensed("handbook")
+    assert book.contains("Goals: coin, live long") && !book.contains("chest") && !book.contains("[8,") && !book.contains("[8.0")
+    assert s.sensed("all").contains("{\"name\":\"chest\",\"done\":false}")
+    // The wall falls.
+    look(mut s, 0.0, RIGHT, false)
+    let open = s.sensed("near")
+    assert open.contains("{\"name\":\"chest\",\"kind\":\"goal\"") && open.contains("\"name\":\"coin\",\"kind\":\"goal\"") && open.contains("{\"name\":\"coin\",\"done\":false}")
+}
+test "one sees what the picture shows, and remembers it until the place is seen empty" {
+    let s = feeling()
+    look(mut s, 0.0, RIGHT, false)
+    assert !s.sensed("near").contains("gloom")
+    look(mut s, 0.0, LEFT, false)
+    let v = s.sensed("near")
+    let (sees, old) = (v.find("\"sees\"") ?? 0, v.find("\"remembers\"") ?? 0)
+    let (gloom, coin) = (v.find("\"name\":\"gloom\"") ?? 0, v.find("\"name\":\"coin\"") ?? 0)
+    assert sees < gloom && gloom < old && old < coin
+    // Somebody takes the coin while it looks away: it is remembered, until the empty place comes in sight.
+    s.tick += 5
+    s.sense.looked = 0xffffffffffffffff
+    s.walls({ _, _, _ => false })
+    assert s.sensed("near").contains("{\"name\":\"coin\",\"kind\":\"goal\"")
+    let rot = math.Quat.from_rotation_y(RIGHT)
+    s.eye(rot.mul_vec3(math.Vec3.new(0.0, 1.5, 4.0)), rot, 1.0, 1.7)
+    s.sense.looked = 0xffffffffffffffff
+    s.walls({ _, _, _ => false })
+    assert !s.sensed("near").contains("{\"name\":\"coin\",\"kind\":\"goal\"")
+}
+test "who is fast looks far ahead, and who is put elsewhere does not" {
+    let s = feeling()
+    let at = 0.0f32
+    for i in 0..6u64 {
+        s.tick += 14
+        at += if i < 4 { 1.0 } else { 12.0 }
+        // Once it is put 90 m further on.
+        if i == 2 { at += 90.0 }
+        look(mut s, at, RIGHT, false)
+        s.marker("ring", math.Vec3.new(at + 400.0, 0.0, 0.0))
+        s.sense.looked = 0xffffffffffffffff
+        s.walls({ _, _, _ => false })
+        assert s.sensed("near").contains("ring") == (i > 4)
+    }
+}
+test "sounds carry so far, are told once, and a walk is one sound" {
+    let s = feeling()
+    look(mut s, 0.0, RIGHT, true)
+    s.cue_at("step", math.Vec3.new(1.0, 0.0, 0.0))
+    s.cue_at("step", math.Vec3.new(2.0, 0.0, 0.0))
+    s.cue_at("gong", math.Vec3.new(300.0, 0.0, 0.0))
+    s.cue("coin")
+    s.says("bert", "good morning", math.Vec3.new(3.0, 0.0, 0.0))
+    s.says("bert", "good morning", math.Vec3.new(3.0, 0.0, 0.0))
+    s.says("elsa", "far away", math.Vec3.new(90.0, 0.0, 0.0))
+    let v = s.sensed("near")
+    assert v.contains("{\"sound\":\"step\",\"tick\":1,\"times\":2}") && v.contains("{\"sound\":\"coin\",\"tick\":1}") && !v.contains("gong")
+    assert v.contains("{\"who\":\"bert\",\"words\":\"good morning\",\"tick\":1}") && !v.contains("elsa") && s.sensed("near").contains("\"hears\":[]")
+}
+test "a promise is told only when it did not hold" {
+    let s = feeling()
+    s.promise("health is never below 0", true)
+    let o = ""
+    s.push_shown(mut o)
+    assert !o.contains("broken")
+    let was = s.digest()
+    s.promise("health is never below 0", false)
+    s.promise("health is never below 0", false)
+    s.promise("health is never below 0", true)
+    s.push_shown(mut o)
+    assert o.contains(",\"broken\":[\"health is never below 0\"]") && s.digest() == was
+}
+test "a game says for as long as it lasts that it holds the figure" {
+    let s = feeling()
+    let was = s.digest()
+    s.busy("scene")
+    let o = ""
+    s.push_shown(mut o)
+    assert o.contains(",\"busy\":\"scene\"") && s.digest() == was
+    s.tick += 2
+    let later = ""
+    s.push_shown(mut later)
+    assert !later.contains("busy")
+}
