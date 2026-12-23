@@ -1,6 +1,6 @@
 // node tools/test/record.mjs: records a little of a game with the command of docs/WORLD_DATA.md, checks it, plays it again and compares.
-import { spawnSync } from 'node:child_process'
-import { readFileSync, rmSync } from 'node:fs'
+import { spawn, spawnSync } from 'node:child_process'
+import { existsSync, readFileSync, rmSync } from 'node:fs'
 const out = 'build/test/record', again = 'build/test/record_again', t0 = Date.now()
 const clean = () => { for (const d of [out, again]) rmSync(d, { recursive: true, force: true }) }
 function run(...args) {
@@ -9,6 +9,18 @@ function run(...args) {
   return text
 }
 const fail = why => { console.error(why); clean(); process.exit(1) }
+// A trainer as engine/episode/README.md writes it is killed in the middle: its game must go too.
+async function orphan() {
+  const code = /```python\n(import json[^]*?class Live[^]*?)```/.exec(readFileSync('engine/episode/README.md', 'utf8'))[1]
+  const p = spawn('python3', ['-u', '-c', `${code}\ng = Live("build/record-show_neon", 1, 7)\ng.step("1:26:0:0")\nprint(g.game.pid)\ntime.sleep(60)`], { env: { ...process.env, BONES_ASSETS: 'games/show_neon/assets' }, stdio: ['ignore', 'pipe', 'inherit'] })
+  const pid = await new Promise(done => { p.stdout.once('data', d => done(Number(d))); p.once('exit', () => done(0)) })
+  if (!pid) fail('the trainer of engine/episode/README.md does not run')
+  const alive = () => { try { return !/^State:\s+Z/m.test(readFileSync(`/proc/${pid}/status`, 'utf8')) } catch { return existsSync('/proc') ? false : spawnSync('kill', ['-0', `${pid}`]).status === 0 } }
+  if (!alive()) fail('the game ended before its trainer')
+  p.kill('SIGKILL')
+  for (let i = 0; i < 50 && alive(); i++) await new Promise(r => setTimeout(r, 100))
+  if (alive()) { process.kill(pid, 'SIGKILL'); fail('the trainer was killed, and its game still runs after 5 s') }
+}
 clean()
 run('show_neon', '--episodes', '2', '--length', '2', '--size', '128x128', '--layers', 'rgb,depth,ids,classes,normals,flow', '--jobs', '2', '--out', out)
 const list = d => readFileSync(`${d}/episodes.jsonl`, 'utf8').trim().split('\n').map(l => JSON.parse(l)).sort((a, b) => a.id < b.id ? -1 : 1)
@@ -17,6 +29,7 @@ if (first.length !== 2 || first.some(e => e.frames < 20)) fail(`not two whole ep
 run('--again', out, '--out', again)
 const second = list(again), last = e => JSON.stringify(e.hash)
 for (const [i, e] of first.entries()) if (!second[i] || second[i].id !== e.id || last(second[i]) !== last(e)) fail(`${e.id} went another way when it was played again`)
+await orphan()
 const said = run('--check', out, '--with', again)
 if (!/no fault/.test(said)) fail(said)
 console.log(`ok: ${first.reduce((n, e) => n + e.frames, 0)} pictures recorded, played again and checked in ${((Date.now() - t0) / 1000).toFixed(0)} s\n${said.trim()}`)

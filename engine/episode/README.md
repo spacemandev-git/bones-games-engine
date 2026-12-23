@@ -21,7 +21,7 @@ class Live:
     def __init__(self, exe, seed, variant, size="128x128", layers="rgb", every=3):
         folder, token, first = tempfile.mkdtemp(), secrets.token_hex(24), f"{seed} {variant}"
         self.game = subprocess.Popen([exe], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=os.environ | dict(
-            BONES_LINK=folder + "/link", BONES_LINK_TOKEN=token, BONES_HEADLESS="1", BONES_PAUSED="1", BONES_SIZE=size, BONES_EPISODE=first))
+            BONES_LINK=folder + "/link", BONES_LINK_TOKEN=token, BONES_LINK_ONCE="1", BONES_HEADLESS="1", BONES_PAUSED="1", BONES_SIZE=size, BONES_EPISODE=first))
         self.link, self.every, self.asked = socket.socket(socket.AF_UNIX), every, 0
         while self.link.connect_ex(folder + "/link"):
             time.sleep(0.01)
@@ -49,9 +49,9 @@ class Live:
         return pictures, state["reward"], "done" in state, state
 
     def close(self):
-        """Always call it: a game that waits for the next line does not end by itself, nor by `terminate`."""
+        """The game ends when its link closes, so none stays behind when the trainer crashes."""
+        self.answers.close()
         self.link.close()
-        self.game.kill()
         self.game.wait()
 ```
 The first step brings two pictures: that of the start and that after it. Run it in the folder of the engine, with a game built by `tools/blood build my_game.main --release -o build/my_game` and `BONES_ASSETS` set to its `assets` folder. **One process plays one episode**: for a reset start a new one, and have the next
