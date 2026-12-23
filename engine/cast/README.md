@@ -277,7 +277,7 @@ beast.draw(mut batch, eye)
 | `palemaw`, kind `plant` | `plant height=`; `petals root= main= tip=`, `mouth main= deep=`, `thorns root= tip=`, `stem main= pale=`, `leaves root= tip=`, `roots main= tip=`, `glow main=` | idle notice roar attack strike lash hit die |
 
 `play("open")` plays a move, `play_text("bow", "0; 0.4 nod -20; 0.9 rest")` one of your own out of the knobs in `creature.knobs`; `hurt(push, quiet)` knocks it
-back; `joint("sting")` is a joint in the world. `play("strike")` without a target hits what lies ahead. Moves with `loop` (`fly`, `die`, `feast`, `heap`) last until `stop`.
+back; `joint("sting")` is a joint in the world. `play("strike")` without a target sends the tail at what lies ahead. Moves with `loop` (`fly`, `die`, `feast`, `heap`) last until `stop`.
 `play("heap")` leaves the spirit as a heap of dark cloth, and `play("rise")` lifts it out of it: the eyes catch fire at the mark `eyes`. Its cloak is cloth that hangs from the
 shoulders, so starts, turns and stops run down the folds.
 
