@@ -2,126 +2,93 @@
 namespace cast
 
 const TEX: u32 = 128
-/// Noise with `n` cells across and `m` along that repeats at the edges: its lattice, and where every texel lies in it.
-struct Streak { n: u64, lattice: Vec<f32> = [], across: Vec<(u64, u64, f32)> = [], along: Vec<(u64, u64, f32)> = [] }
-fn streak(n: i32, m: i32, seed: i32) -> Streak {
-    let s = Streak { n: n.to_u64() }
-    for j in 0..m { for i in 0..n { s.lattice.push(hash(i, j, seed)) } }
-    for x in 0..TEX {
-        s.across.push(mesh_cell(x, n))
-        s.along.push(mesh_cell(x, m))
+/// Height of a material's grain at a texel, 0..1, and its roughness against the material's own.
+/// `bow` holds the arc of a thread for every texel across.
+fn grain(mat: u32, x: u32, y: u32, bow: [f32]) -> (f32, f32) {
+    let (u, v) = (x.to_f32() / TEX.to_f32(), y.to_f32() / TEX.to_f32())
+    if mat == LINEN || mat == WOOL {
+        // Over and under: warp and weft change places every thread.
+        let n: f32 = if mat == LINEN { 16.0 } else { 10.0 }
+        let (a, b) = (u * n, v * n)
+        let odd = (a.floor() + b.floor()) % 2.0 > 0.5
+        let (sa, sb) = (bow[x.to_u64()], bow[y.to_u64()])
+        let warp = sa * (0.55 + 0.45 * sb)
+        let weft = sb * (0.55 + 0.45 * sa)
+        let fuzz = wrapped(x, y, 32, 1) * (if mat == WOOL { 0.7 } else { 0.25 })
+        return ((if odd { warp } else { weft }) * (1.0 - fuzz * 0.4) + fuzz * 0.4, 1.0)
     }
-    s
-}
-fn wrapped(n: i32, seed: i32) -> Streak { streak(n, n, seed) }
-/// The cell of `n` a texel lies in, the next one, and how far it is between them.
-fn mesh_cell(x: u32, n: i32) -> (u64, u64, f32) {
-    let a = x.to_f32() / TEX.to_f32() * n.to_f32()
-    let i = a.floor().to_i32()
-    ((i % n).to_u64(), ((i + 1) % n).to_u64(), anim.smooth(0.0, 1.0, a - a.floor()))
-}
-fn Streak.at(s: Streak, x: u32, y: u32) -> f32 {
-    let ((i, i1, u), (j, j1, v)) = (s.across[x.to_u64()], s.along[y.to_u64()])
-    let l = s.lattice
-    anim.lerp(anim.lerp(l[j * s.n + i], l[j * s.n + i1], u), anim.lerp(l[j1 * s.n + i], l[j1 * s.n + i1], u), v)
-}
-/// The noises `grain` reads for a material.
-fn noises(mat: u32) -> Vec<Streak> {
-    if mat == LINEN || mat == WOOL { return [wrapped(32, 1)] }
-    if mat == LEATHER { return [wrapped(9, 3)] }
-    if mat == STEEL { return [wrapped(5, 4), streak(2, 50, 5), wrapped(12, 6)] }
-    if mat == HAIR { return [streak(40, 2, 7), streak(17, 1, 9), streak(20, 1, 8)] }
-    if mat == HORN { return [streak(14, 2, 9), wrapped(30, 1), wrapped(8, 2)] }
-    [wrapped(42, 9), wrapped(20, 3), wrapped(14, 4)]
-}
-/// Height of a material's grain at every texel, 0..1, and its roughness against the material's own.
-fn grain(mat: u32) -> Vec<(f32, f32)> {
-    let w = noises(mat)
-    let out: Vec<(f32, f32)> = Vec.filled((TEX * TEX).to_u64(), (0.0f32, 0.0f32))
-    // Over and under: warp and weft change places every thread.
-    let threads: f32 = if mat == LINEN { 16.0 } else { 10.0 }
-    let thread: Vec<(f32, f32)> = []
-    for x in 0..TEX {
-        let a = x.to_f32() / TEX.to_f32() * threads
-        thread.push((a.floor(), ((a - a.floor()) * std.f32.PI).sin()))
+    if mat == LEATHER {
+        // Pebbles: how far the nearest cell point is against the next one.
+        let q = wrapped(x, y, 9, 3)
+        return (anim.smooth(0.02, 0.45, pebble(u * 18.0, v * 18.0, 18)) * (0.8 + 0.4 * q), 0.80 + 0.45 * q)
     }
-    let cells = if mat == LEATHER { pebbles(18) } else { [] }
-    for y in 0..TEX { for x in 0..TEX {
-        out[(y * TEX + x).to_u64()] = if mat == LINEN || mat == WOOL {
-            let (a, b) = (thread[x.to_u64()], thread[y.to_u64()])
-            let fuzz = w[0].at(x, y) * (if mat == WOOL { 0.7 } else { 0.25 })
-            ((if (a.0 + b.0) % 2.0 > 0.5 { a.1 * (0.55 + 0.45 * b.1) } else { b.1 * (0.55 + 0.45 * a.1) }) * (1.0 - fuzz * 0.4) + fuzz * 0.4, 1.0)
-        } else if mat == LEATHER {
-            // Pebbles: how far the nearest cell point is against the next one.
-            let q = w[0].at(x, y)
-            (anim.smooth(0.02, 0.45, pebble(x.to_f32() / TEX.to_f32() * 18.0, y.to_f32() / TEX.to_f32() * 18.0, 18, cells)) * (0.8 + 0.4 * q), 0.80 + 0.45 * q)
-        } else if mat == STEEL {
-            let line = w[1].at(x, y)
-            (w[0].at(x, y) * 0.7 + 0.02 * line, 0.94 + 0.20 * w[2].at(x, y) + 0.07 * line)
-        } else if mat == HAIR { (w[0].at(x, y) * 0.8 + 0.3 * w[1].at(x, y), 0.85 + 0.3 * w[2].at(x, y)) }
-        else if mat == HORN { (w[0].at(x, y) + 0.3 * w[1].at(x, y), 0.8 + 0.4 * w[2].at(x, y)) }
-        else { (w[0].at(x, y) * 0.5 + 0.3 * w[1].at(x, y), 0.9 + 0.25 * w[2].at(x, y)) }
-    } }
-    out
-}
-/// Where the point of each of `n` by `n` cells lies in it.
-fn pebbles(n: i32) -> Vec<(f32, f32)> {
-    let out: Vec<(f32, f32)> = []
-    for y in 0..n { for x in 0..n { out.push((0.7 * hash(x, y, 11), 0.7 * hash(x, y, 12))) } }
-    out
+    if mat == STEEL {
+        let dent = wrapped(x, y, 5, 4)
+        let line = streak(x, y, 2, 50, 5)
+        return (dent * 0.7 + 0.02 * line, 0.94 + 0.20 * wrapped(x, y, 12, 6) + 0.07 * line)
+    }
+    if mat == HAIR { return (streak(x, y, 40, 2, 7) * 0.8 + 0.3 * streak(x, y, 17, 1, 9), 0.85 + 0.3 * streak(x, y, 20, 1, 8)) }
+    if mat == HORN { return (streak(x, y, 14, 2, 9) + 0.3 * wrapped(x, y, 30, 1), 0.8 + 0.4 * wrapped(x, y, 8, 2)) }
+    (wrapped(x, y, 42, 9) * 0.5 + 0.3 * wrapped(x, y, 20, 3), 0.9 + 0.25 * wrapped(x, y, 14, 4))
 }
 /// Worley's cells on a repeating grid: second distance less the first.
-fn pebble(x: f32, y: f32, n: i32, cells: [(f32, f32)]) -> f32 {
+fn pebble(x: f32, y: f32, n: i32) -> f32 {
     let (cx, cy) = (x.floor().to_i32(), y.floor().to_i32())
-    let (a, b) = (9.0f32, 9.0f32)
+    // Squares of distances.
+    let (a, b) = (81.0f32, 81.0f32)
     for j in -1i32..2 { for i in -1i32..2 {
         let (px, py) = (cx + i, cy + j)
-        let c = cells[((py + n) % n * n + (px + n) % n).to_u64()]
-        let d = std.f32.hypot(px.to_f32() + 0.15 + c.0 - x, py.to_f32() + 0.15 + c.1 - y)
+        let (wx, wy) = ((px + n) % n, (py + n) % n)
+        let (dx, dy) = (px.to_f32() + 0.15 + 0.7 * hash(wx, wy, 11) - x, py.to_f32() + 0.15 + 0.7 * hash(wx, wy, 12) - y)
+        let d = dx * dx + dy * dy
         if d < a {
             b = a
             a = d
         } else if d < b { b = d }
     } }
-    b - a
+    b.sqrt() - a.sqrt()
+}
+/// Noise with `n` cells across that repeats at the edges.
+fn wrapped(x: u32, y: u32, n: i32, seed: i32) -> f32 { streak(x, y, n, n, seed) }
+/// The same with `n` cells across and `m` along.
+fn streak(x: u32, y: u32, n: i32, m: i32, seed: i32) -> f32 {
+    let (a, b) = (x.to_f32() / TEX.to_f32() * n.to_f32(), y.to_f32() / TEX.to_f32() * m.to_f32())
+    let (i, j) = (a.floor().to_i32(), b.floor().to_i32())
+    let (u, v) = (anim.smooth(0.0, 1.0, a - a.floor()), anim.smooth(0.0, 1.0, b - b.floor()))
+    let (i1, j1) = ((i + 1) % n, (j + 1) % m)
+    anim.lerp(anim.lerp(hash(i % n, j % m, seed), hash(i1, j % m, seed), u), anim.lerp(hash(i % n, j1, seed), hash(i1, j1, seed), u), v)
 }
 const RELIEF: [f32; 9] = [0.30, 0.5, 0.45, 0.75, 0.6, 0.9, 0.0, 0.0, 0.22]
 /// Normal and occlusion-roughness-metal maps of one material.
 fn weave(mat: u32) -> (geo.Image, geo.Image) {
-    let a: Vec<u8> = Vec.filled((TEX * TEX * 4).to_u64(), 255u8)
-    let b = a.clone()
-    press(grain(mat), RELIEF[mat.to_u64()] * 1.3, mut a, mut b)
+    let n = TEX.to_u64()
+    let h: Vec<(f32, f32)> = Vec.filled(n * n, (0.0f32, 0.0f32))
+    let threads: f32 = if mat == LINEN { 16.0 } else { 10.0 }
+    let bow: Vec<f32> = [(x.to_f32() / TEX.to_f32() * threads % 1.0 * std.f32.PI).sin() for x in 0..TEX]
+    for y in 0..n { for x in 0..n { h[y * n + x] = grain(mat, x.to_u32(), y.to_u32(), bow) } }
+    let a: Vec<u8> = Vec.filled(n * n * 4, 255u8)
+    let b: Vec<u8> = Vec.filled(n * n * 4, 255u8)
+    let k = RELIEF[mat.to_u64()] * 1.3
+    for y in 0..n { for x in 0..n {
+        let i = (y * n + x) * 4
+        let dx = (h[y * n + (x + 1) % n].0 - h[y * n + (x + n - 1) % n].0) * k
+        let dy = (h[(y + 1) % n * n + x].0 - h[(y + n - 1) % n * n + x].0) * k
+        let m = v3(-dx, dy, 1.0).normalize_or_zero()
+        a[i] = byte(m.x * 0.5 + 0.5)
+        a[i + 1] = byte(m.y * 0.5 + 0.5)
+        a[i + 2] = byte(m.z * 0.5 + 0.5)
+        let (hh, r) = h[y * n + x]
+        b[i] = byte(0.55 + 0.45 * hh.clamp(0.0, 1.0))
+        b[i + 1] = byte(r * 0.75)
+    } }
     (geo.Image { w: TEX, h: TEX, srgb: false, pixels: a }, geo.Image { w: TEX, h: TEX, srgb: false, pixels: b })
 }
-fn press(h: [(f32, f32)], k: f32, mut a: [u8], mut b: [u8]) {
-    let n = TEX.to_u64()
-    for y in 0..n {
-        let (up, down) = ((y + n - 1) % n * n, (y + 1) % n * n)
-        for x in 0..n {
-            let i = (y * n + x) * 4
-            let (left, right) = (if x == 0 { n - 1 } else { x - 1 }, if x + 1 == n { 0 } else { x + 1 })
-            let dx = (h[y * n + right].0 - h[y * n + left].0) * k
-            let dy = (h[down + x].0 - h[up + x].0) * k
-            let m = v3(-dx, dy, 1.0).normalize_or_zero()
-            a[i] = byte(m.x * 0.5 + 0.5)
-            a[i + 1] = byte(m.y * 0.5 + 0.5)
-            a[i + 2] = byte(m.z * 0.5 + 0.5)
-            let (hh, r) = h[y * n + x]
-            b[i] = byte(0.55 + 0.45 * hh.clamp(0.0, 1.0))
-            b[i + 1] = byte(r * 0.75)
-        }
-    }
-}
-@inline fn byte(x: f32) -> u8 {
-    let y = (if x > 0.0 { if x < 1.0 { x } else { 1.0 } } else { 0.0 }) * 255.0
-    let n = y.to_u32()
-    // To the nearest, without a branch that nobody can foresee.
-    (n + ((y - n.to_f32()) * 2.0).to_u32()).to_u8()
-}
+fn byte(x: f32) -> u8 { (x.clamp(0.0, 1.0) * 255.0).round().to_u32().to_u8() }
 
 /// All materials; colours live in the vertices. `rich` gives them their textures.
 /// `strands` are the pictures of the hair, the same at every distance.
-fn materials(rich: bool, glows: [math.Vec3], strands: [geo.Image]) -> (Vec<geo.Material>, Vec<geo.Image>) {
+/// Only the materials in `worn` get one.
+fn materials(rich: bool, glows: [math.Vec3], strands: [geo.Image], worn: [bool]) -> (Vec<geo.Material>, Vec<geo.Image>) {
     let w = grey(1.0)
     let m: Vec<geo.Material> = [
         geo.Material { albedo: w, rough: 0.50, translucency: 0.22, sheen: 0.12 }
@@ -140,6 +107,7 @@ fn materials(rich: bool, glows: [math.Vec3], strands: [geo.Image]) -> (Vec<geo.M
     if t.len() == 3 { m.push(strand_material()) }
     if !rich { return (m, t) }
     for i in [SKIN, LINEN, WOOL, LEATHER, STEEL, HAIR, HORN] {
+        if !worn[i.to_u64()] { continue }
         let (a, b) = weave(i)
         let k = i.to_u64()
         m[k].normal_tex = t.len().to_i32()

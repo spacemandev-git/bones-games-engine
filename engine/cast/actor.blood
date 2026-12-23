@@ -48,12 +48,17 @@ pub struct Actor {
     /// How far each arm is held off the clothes, as a turn at the shoulder.
     aside: [math.Vec3; 2] = [math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }; 2]
     new: bool = true
+    /// The face as last shown, for characters whose face is made of shapes.
+    shown: [f32; 13] = [0.0; 13]
     /// The lantern's joint, or -1, and how it swings.
     lamp: i32 = -1
     sway: math.Vec2 = math.Vec2 { x: 0.0, y: 0.0 }
     sway_v: math.Vec2 = math.Vec2 { x: 0.0, y: 0.0 }
     lamp_at: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
     lamp_v: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// The pose of the recipe, shown while standing still, and how far it has faded in.
+    stance: Vec<anim.Anim> = []
+    stance_w: f32 = 0.0
     /// What the hands do with weapons; `Fighter` fills it in.
     pub grasp: Grasp = Grasp {}
 }
@@ -123,11 +128,15 @@ pub fn Actor.on(c: Cast, models: [u32]) -> Actor {
     a.walker.clear = c.clear
     a.walker.girth = c.girth
     a.walker.free = [c.grip[0] < 0.0, c.grip[1] < 0.0]
+    if !c.manner.stance.is_empty() {
+        a.stance = try { [anim.Recipe.parse(c.manner.stance)?.clip(r)?] } catch { anim.Bad { .. } => [] }
+        a.stance_w = 1.0
+    }
     a
 }
 /// Where the character stands.
 pub fn Actor.at(a: Actor) -> anim.Xf { a.walker.place() }
-/// A joint or a socket in the world, for things held or worn and for cameras: "head", "grip_r", "on_back". `SOCKETS` lists the latter.
+/// A joint or a socket in the world, for things held or worn and for cameras: "head", "grip_r", "on_back". `sockets()` lists the latter.
 pub fn Actor.joint(a: Actor, name: str) -> anim.Xf {
     for s in a.cast.sockets { if s.name == name { return a.at().mul(a.cast.rig.place(a.world, s.joint)).mul(s.at) } }
     let j = a.cast.rig.find(name)
@@ -198,9 +207,20 @@ const HOLD_FADE: f32 = 0.28
 /// One step of `dt` seconds, best 1/60. `ground` is the height at a world x, z.
 pub fn Actor.tick(mut a: Actor, act: Act, dt: f32, ground: |f32, f32| -> f32 from {}) {
     let r = a.cast.rig
-    a.walker.tick(r, act.go, dt, mut a.pose, mut a.world, ground)
+    let go = act.go
+    if untouched(go.style) { go.style = a.cast.manner.style }
+    a.walker.tick(r, go, dt, mut a.pose, mut a.world, ground)
     swing_beside(a.cast.shell, r, a.cast.drapes, mut a.pose, mut a.world, a.walker.loose)
     let spare: Vec<anim.Xf> = r.rest.clone()
+    if a.stance.len() > 0 {
+        let still = go.forward.abs() + go.right.abs() + go.turn.abs() < 0.05 && a.walker.go.forward.abs() < 0.25
+        a.stance_w = (a.stance_w + (if still { dt * 2.0 } else { -dt * 4.0 })).clamp(0.0, 1.0)
+        if a.stance_w > 0.0 {
+            a.stance[0].sample(a.time, mut spare)
+            anim.blend(mut a.pose, spare, anim.smooth(0.0, 1.0, a.stance_w))
+            anim.to_world(r, a.pose, mut a.world)
+        }
+    }
     for h in mut a.held {
         h.t += dt
         h.w = (h.w + (if h.ending { -dt } else { dt }) / HOLD_FADE).clamp(0.0, 1.0)
@@ -231,6 +251,8 @@ pub fn Actor.tick(mut a: Actor, act: Act, dt: f32, ground: |f32, f32| -> f32 fro
     a.cast.shell.rest_on(r, mut a.pose, mut a.world, moved, a.walker.place(), ground)
     a.finish(act, dt)
 }
+/// True for the style nobody changed: then the mood of the recipe counts.
+fn untouched(s: anim.Style) -> bool { s.bounce == 1.0 && s.swing == 1.0 && s.stride == 1.0 && s.slump == 0.0 && s.nod == 0.0 && s.open == 0.0 && s.elbow == 0.0 && s.crouch == 0.0 && s.weight == 1.0 }
 /// What `tick` does once the body has its pose: gaze, fingers, face, cloak and hair. For games that move the joints
 /// themselves: set `walker.at`, `walker.yaw` and `pose`, then call this instead of `tick`.
 pub fn Actor.finish(mut a: Actor, act: Act, dt: f32) {
@@ -250,7 +272,10 @@ pub fn Actor.finish(mut a: Actor, act: Act, dt: f32) {
         let bend = anim.quat_log(a.pose[f.to_u64()].q).length() / 1.5
         if bend > 0.02 { anim.shape_hand(r, mut a.pose, s, anim.Hand { close: std.f32.min(bend, 1.0) }) }
     }
-    a.show_face(act.face, dt)
+    let face = act.face
+    let own = false
+    for w in face.w { if w != 0.0 { own = true } }
+    a.show_face(if own { face } else { a.cast.manner.face }, dt)
     anim.to_world(r, a.pose, mut a.world)
     clear_arms(r, mut a.pose, mut a.world, a.cast.limbs, mut a.aside, a.new)
     a.new = false
@@ -334,6 +359,12 @@ fn Actor.show_face(mut a: Actor, face: anim.Face, _dt: f32) {
     for s in 0..2u64 { f.w[anim.BLINK_L + s] = std.f32.max(f.w[anim.BLINK_L + s], lid) }
     let w = f.w
     let k = a.cast.rig.hip_height / 0.93 * a.head_size()
+    if a.cast.fits.len() > 0 {
+        a.shown = w
+        // Eyes with joints turn by those.
+        a.shown[anim.LOOK_X] = if a.face_at[2] >= 0 { 0.0 } else { (w[anim.LOOK_X] + a.glance.x * 1.8).clamp(-1.0, 1.0) }
+        a.shown[anim.LOOK_Y] = if a.face_at[2] >= 0 { 0.0 } else { (w[anim.LOOK_Y] + a.glance.y * 2.4).clamp(-1.0, 1.0) }
+    }
     let open = w[anim.JAW] * (1.0 - w[anim.PRESS])
     let bow = w[anim.SMILE]
     a.shift(0, v3(0.0, -0.002 * open * k, 0.0), anim.rx(-15.0 * open))
@@ -381,7 +412,21 @@ fn Actor.swing(mut a: Actor, at: anim.Xf, dt: f32) {
         let j = r.of(q.0)
         if j >= 0 { near.push(anim.Ball { at: at.mul(a.world[j.to_u64()]).point(v3(q.1, q.2, q.3).scale(k)), radius: q.4 * k }) }
     }
-    for s in mut a.cast.springs { s.tick(r, mut a.pose, mut a.world, at, dt, near) }
+    // Long hair lies on the clothes of chest and shoulders too.
+    let dressed = [b for b in near]
+    let chest = r.of(anim.CHEST)
+    if chest >= 0 { dressed.push(anim.Ball { at: at.mul(a.world[chest.to_u64()]).point(v3(0.0, 0.0, 0.010).scale(k)), radius: 0.185 * k }) }
+    for q in [0u32, anim.RIGHT] {
+        let (i, j) = (r.of(anim.ARM + q), r.of(anim.FORE + q))
+        if i < 0 || j < 0 { continue }
+        let (p, e) = (at.point(a.world[i.to_u64()].p), at.point(a.world[j.to_u64()].p))
+        for t in [0.12f32, 0.45, 0.80] { dressed.push(anim.Ball { at: p.lerp(e, t), radius: 0.074 * k }) }
+    }
+    for s in mut a.cast.springs {
+        let name = r.names[s.chain[0].to_u64()]
+        let hair = name.starts_with("braid") || name.starts_with("pony") || name.starts_with("hair")
+        s.tick(r, mut a.pose, mut a.world, at, dt, if hair { dressed } else { near })
+    }
     // From the body outwards: the skirt, then what hangs at the belt, then the cloak over both.
     let none: Vec<math.Vec3> = []
     for i in 0..a.cast.drapes.len() { if a.cast.drapes[i].h.ring { a.hang(i, at, dt, none, 0, 0) } }
@@ -425,5 +470,12 @@ pub fn Actor.draw(a: Actor, mut batch: gfx.Batch, eye: math.Vec3) {
 }
 pub fn Actor.draw_level(a: Actor, mut batch: gfx.Batch, level: u64) {
     if a.models.len() == 0 { return }
+    if a.cast.fits.len() > 0 {
+        let m = a.cast.models[0]
+        let weights: Vec<Vec<f32>> = [Vec.filled(g.morphs.len(), 0.0f32) for g in m.meshes]
+        for i in 0..weights.len() { a.cast.fits[i].apply(a.shown, mut weights[i]) }
+        batch.push_posed(a.models[0], a.at().to_mat4(), a.cast.rig.nodes(a.world, m), weights)
+        return
+    }
     batch.push_skinned(a.models[std.num.min(level, a.models.len() - 1)], a.at().to_mat4(), a.skin)
 }

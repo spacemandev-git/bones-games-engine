@@ -1,0 +1,242 @@
+/// One of our own people leaves as a file, disguised, and comes back.
+namespace cast
+
+/// How a model hides where it is from.
+struct Mask { names: bool = false, spin: bool = true, unit: f32 = 100.0, spread: bool = true, back: bool = true, fewer: bool = false }
+const THEIRS: [(str, str); 24] = [
+    ("hips", "Pelvis"), ("spine", "Spine1"), ("chest", "Spine2"), ("neck", "Neck"), ("head", "Head"), ("clavicle", "Shoulder"), ("arm", "Arm"), ("fore", "ForeArm"), ("hand", "Hand"), ("thigh", "UpLeg"), ("shin", "Leg"), ("foot", "Foot")
+    ("toe", "ToeBase"), ("thumb_base", "HandThumb1"), ("thumb", "HandThumb2"), ("thumb_tip", "HandThumb3"), ("index", "HandIndex1"), ("index_mid", "HandIndex2"), ("index_tip", "HandIndex3"), ("fingers", "HandMiddle1"), ("curl", "HandMiddle2")
+    ("fingers_tip", "HandMiddle3"), ("arm_twist", "ArmTwist"), ("fore_twist", "ForeArmTwist")
+]
+fn their_name(ours: str, i: u64, k: Mask) -> str {
+    if k.names { return "node_${i * 7 + 3}" }
+    let side = if ours.ends_with("_l") { "Left" } else if ours.ends_with("_r") { "Right" } else { "" }
+    let core = if side.is_empty() { ours.clone() } else { ours[0..ours.len() - 2].clone() }
+    for q in THEIRS { if q.0 == core { return "rig:${side}${q.1}" } }
+    "rig:${side}${core}"
+}
+/// The same person with other names, joint axes, units, rest pose and front.
+fn disguised(c: Cast, k: Mask) -> geo.Model {
+    let r = c.rig
+    let m = c.models[0].clone()
+    // Arms straight out and legs apart: the rest pose of the file, and the skin goes along.
+    let pose = r.rest.clone()
+    let w = r.world.clone()
+    if k.spread { for s in 0..2u32 {
+        let (a, l) = (r.of(anim.ARM + s * anim.RIGHT).to_u64(), r.of(anim.THIGH + s * anim.RIGHT).to_u64())
+        pose[a].q = math.Quat.from_rotation_arc(arm_dir(s.to_u64()), v3(side(s.to_u64()), 0.0, 0.0))
+        pose[l].q = anim.rz(side(s.to_u64()) * 9.0)
+        pose[r.of(anim.FOOT + s * anim.RIGHT).to_u64()].q = anim.rz(-side(s.to_u64()) * 9.0)
+    } }
+    anim.to_world(r, pose, mut w)
+    let skin: Vec<math.Mat4> = Vec.filled(r.skin.len(), math.Mat4.IDENTITY)
+    r.palette(w, mut skin)
+    let turn = if k.back { math.Quat.from_rotation_y(std.f32.PI) } else { math.Quat.IDENTITY }
+    for g in mut m.meshes { for v in 0..g.vertex_count() {
+        let (p, n) = (math.Vec3.ZERO, math.Vec3.ZERO)
+        for c in 0..4u64 {
+            let (j, x) = (g.joints[v * 4 + c].to_u64(), g.weights[v * 4 + c])
+            p = p.add(skin[j].transform_point3(g.at(v)).scale(x))
+            n = n.add(skin[j].transform_vector3(g.normal_at(v)).scale(x))
+        }
+        p = anim.rot(turn, p).scale(k.unit)
+        n = anim.rot(turn, n).normalize_or_zero()
+        for (i, x) in [(0u64, p.x), (1, p.y), (2, p.z)] { g.pos[v * 3 + i] = x }
+        for (i, x) in [(0u64, n.x), (1, n.y), (2, n.z)] { g.nrm[v * 3 + i] = x }
+    } }
+    // Axes of their own for every joint.
+    let at: Vec<anim.Xf> = []
+    for i in 0..r.len() {
+        let q = if k.spin { anim.unit(anim.rx(anim.chance(3, i.to_u32()) * 300.0).mul(anim.rz(anim.chance(4, i.to_u32()) * 200.0))) } else { math.Quat.IDENTITY }
+        let p = r.place(w, i.to_u32()).p
+        at.push(anim.Xf { p: anim.rot(turn, p).scale(k.unit), q })
+    }
+    // Fingers, toes, twist joints and the spine can be gone: what they carried hangs on the joint above.
+    let to: Vec<u64> = [i for i in 0..r.len()]
+    for i in 0..r.len() {
+        let n = r.names[i]
+        if k.fewer && (n.contains("twist") || n.starts_with("toe") || is_digit(n) || n == "spine") { to[i] = to[r.parent[i].to_u64()] }
+        let up = if r.parent[i] < 0 { -1i32 } else { to[r.parent[i].to_u64()].to_i32() }
+        m.nodes[i].name = if to[i] == i { their_name(n, i, k) } else { "unused_end" }
+        m.nodes[i].parent = up
+        m.nodes[i].local = (if up < 0 { at[i] } else { at[up.to_u64()].inverse().mul(at[i]) }).to_transform()
+        m.skeletons[0].inverse_bind[i] = at[i].inverse().to_mat4()
+    }
+    for g in mut m.meshes { for j in mut g.joints { j = to[j.to_u64()].to_u32() } }
+    m
+}
+/// Largest distance between the joints of two people, by name.
+fn joints_apart(a: anim.Rig, b: anim.Rig) -> (f32, str) {
+    let (worst, who) = (0.0f32, "")
+    for i in 0..a.len() {
+        let j = b.find(a.names[i])
+        if j < 0 { continue }
+        let d = a.world[i].p.distance(b.world[j.to_u64()].p)
+        if d > worst {
+            worst = d
+            who = a.names[i].clone()
+        }
+    }
+    (worst, who)
+}
+/// How far the skin of two people is apart, on average and at most, in one pose of a move.
+fn skins_apart(a: Cast, b: Cast, name: str, t: f32) -> (f32, f32) fails { anim.Bad } {
+    let at: Vec<Vec<math.Vec3>> = []
+    for c in [a.clone(), b.clone()] {
+        let pose = c.rig.rest.clone()
+        anim.clip(c.rig, name)?.sample(t, mut pose)
+        let skin = c.rig.skinning(pose)
+        let out: Vec<math.Vec3> = []
+        for g in c.models[0].meshes { for v in 0..g.vertex_count() {
+            let p = math.Vec3.ZERO
+            for i in 0..4u64 { p = p.add(skin[g.joints[v * 4 + i].to_u64()].transform_point3(g.at(v)).scale(g.weights[v * 4 + i])) }
+            out.push(p)
+        } }
+        at.push(out)
+    }
+    let (sum, most) = (0.0f32, 0.0f32)
+    for i in 0..at[0].len() {
+        let d = at[0][i].distance(at[1][i])
+        sum += d
+        most = std.f32.max(most, d)
+    }
+    (sum / at[0].len().to_f32(), most)
+}
+fn plain_person() -> Cast fails { Bad } { build("it", "look real\nbody height=1.7 head=1.1\nhair cut=crop", Options {})? }
+
+test "a person in disguise comes back as the same person" {
+    let why = try {
+        let c = plain_person()?
+        let got = adopt(disguised(c, Mask {}), "it", Adopt {})?
+        let (d, who) = joints_apart(c.rig, got.cast.rig)
+        if d > 0.004 { fail Bad { why: "${who} is ${d} m off; ${got.map}${std.text.join(got.notes, "; ")}" } }
+        if !((got.cast.height - c.height).abs() < 0.03) { fail Bad { why: "${got.cast.height}" } }
+        for m in ["wave", "sit", "punch"] {
+            let (mean, most) = skins_apart(c, got.cast, m, 0.4)?
+            if !(mean < 0.004 && most < 0.05) { fail Bad { why: "${m}: ${mean} ${most}" } }
+        }
+        // What hangs on a body hangs at the same places.
+        for s in c.sockets {
+            let i = 0u64
+            while got.cast.sockets[i].name != s.name { i += 1 }
+            let q = got.cast.sockets[i]
+            let (a, b) = (c.rig.world[s.joint.to_u64()].mul(s.at), got.cast.rig.world[q.joint.to_u64()].mul(q.at))
+            if !(a.p.distance(b.p) < 0.05) { fail Bad { why: "${s.name}: ${a.p.distance(b.p)}" } }
+            if !(anim.rot(a.q, math.Vec3.Y).dot(anim.rot(b.q, math.Vec3.Y)) > 0.97 && anim.rot(a.q, v3(0.0, 0.0, 1.0)).dot(anim.rot(b.q, v3(0.0, 0.0, 1.0))) > 0.97) { fail Bad { why: "${s.name}" } }
+        }
+        ""
+    } catch {
+        Bad { why } => why
+        anim.Bad { why } => why
+    }
+    assert why == ""
+}
+test "joints without names are found by where they are" {
+    let why = try {
+        let c = plain_person()?
+        let got = adopt(disguised(c, Mask { names: true }), "it", Adopt {})?
+        for n in NEEDED {
+            let d = c.rig.world[c.rig.find(n).to_u64()].p.distance(got.cast.rig.world[got.cast.rig.find(n).to_u64()].p)
+            if !(d < 0.01) { fail Bad { why: "${n} is ${d} m off; ${got.map}" } }
+        }
+        ""
+    } catch {
+        Bad { why } => why
+    }
+    assert why == ""
+}
+test "a file without fingers, toes and twist joints gets them" {
+    let why = try {
+        let c = plain_person()?
+        let got = adopt(disguised(c, Mask { fewer: true }), "it", Adopt {})?
+        let told = std.text.join(got.notes, "; ")
+        if !(told.contains("fingers_l") && told.contains("toe_r") && told.contains("spine")) { fail Bad { why: "${told}" } }
+        let (mean, most) = skins_apart(c, got.cast, "wave", 0.4)?
+        if !(mean < 0.012 && most < 0.09) { fail Bad { why: "${mean} ${most}" } }
+        // The fingers have skin of their own.
+        let on: f32 = 0.0
+        let j = got.cast.rig.find("index_mid_l").to_u32()
+        for g in got.cast.models[0].meshes { for i in 0..g.joints.len() { if g.joints[i] == j { on += g.weights[i] } } }
+        if !(on > 5.0) { fail Bad { why: "${on}" } }
+        ""
+    } catch {
+        Bad { why } => why
+        anim.Bad { why } => why
+    }
+    assert why == ""
+}
+test "a table that is wrong says where" {
+    let why = try {
+        let m = disguised(plain_person()?, Mask {})
+        for (table, want) in [
+            ("arm_l = rig:LeftArmm", "did you mean \"rig:LeftArm\""), ("arm_q = rig:LeftArm", "did you mean \"arm_"), ("# all\narm_l", "line 2"), ("arm_l = rig:LeftArm\narm_l = none", "given before")
+            ("hand_l = none", "hand_l"), ("shape smle = x", "did you mean \"smile\""), ("shape smile = x", "none at all")
+        ] {
+            let why = try {
+                let _ = adopt(m, "it", Adopt { map: table.clone() })?
+                ""
+            } catch { Bad { why } => why }
+            if !(why.contains(want)) { fail Bad { why: "${table}: ${why}" } }
+        }
+        // The table it writes gives the same person again.
+        let a = adopt(m, "it", Adopt {})?
+        let b = adopt(m, "it", Adopt { map: a.map.clone() })?
+        assert a.map == b.map && joints_apart(a.cast.rig, b.cast.rig).0 < 0.00001
+        ""
+    } catch {
+        Bad { why } => why
+    }
+    assert why == ""
+}
+test "moves leave with a character and come back" {
+    let why = try {
+        let c = plain_person()?
+        let m = c.export(["wave", "jump"])?
+        assert m.clips.len() == 2 && m.skeletons.len() == 1
+        let got = adopt(m, "it", Adopt {})?
+        if got.moves.len() != 2 || got.moves[0].name != "wave" { fail Bad { why: "${std.text.join(got.notes, "; ")}" } }
+        // Any size can be asked for.
+        let small = adopt(m, "it", Adopt { height: 0.9 })?.cast
+        let k = small.rig.hip_height / got.cast.rig.hip_height * got.cast.height
+        if (k - 0.9).abs() > 0.01 || (small.eyes - small.rig.world[small.rig.find("eye_l").to_u64()].p.y).abs() > 0.001 { fail Bad { why: "the small one is ${k} m tall" } }
+        let (a, b) = (c.rig.rest.clone(), got.cast.rig.rest.clone())
+        anim.clip(c.rig, "wave")?.sample(0.8, mut a)
+        got.moves[0].sample(0.8, mut b)
+        let (x, y) = (c.rig.world.clone(), got.cast.rig.world.clone())
+        anim.to_world(c.rig, a, mut x)
+        anim.to_world(got.cast.rig, b, mut y)
+        let d = x[c.rig.find("hand_r").to_u64()].p.distance(y[got.cast.rig.find("hand_r").to_u64()].p)
+        if !(d < 0.02) { fail Bad { why: "${d}" } }
+        ""
+    } catch {
+        Bad { why } => why
+        anim.Bad { why } => why
+    }
+    assert why == ""
+}
+test "shapes of a face and things without weights come along" {
+    let why = try {
+        let c = plain_person()?
+        let m = disguised(c, Mask {})
+        let n = m.meshes[0].vertex_count()
+        // Ten centimetres up in the file is up here as well, though the model is a hundred times as large and looks the other way.
+        let up: Vec<f32> = Vec.filled(n * 3, 0.0f32)
+        for i in 0..n { up[i * 3 + 1] = 10.0 }
+        m.meshes[0].morphs = [geo.Morph { name: "Wink", pos: up }]
+        // A hat that only hangs on the head.
+        m.meshes.push(geo.box(math.Vec3.splat(20.0)))
+        let head = c.rig.find("head")
+        m.nodes.push(geo.Node { name: "hat", parent: head, local: math.Transform.IDENTITY, mesh: (m.meshes.len() - 1).to_i32() })
+        let got = adopt(m, "it", Adopt { map: "shape blink_l = Wink", height: c.height })?.cast
+        let g = got.models[0].meshes[0]
+        let d = v3(g.morphs[0].pos[0], g.morphs[0].pos[1], g.morphs[0].pos[2])
+        if got.fits.len() != got.models[0].meshes.len() || got.fits[0].len() != 1 || d.distance(v3(0.0, d.length(), 0.0)) > 0.02 || d.length() < 0.08 { fail Bad { why: "the shape goes to ${d.x} ${d.y} ${d.z}" } }
+        let hat = got.models[0].meshes[got.models[0].meshes.len() - 1]
+        let (box, j) = (hat.bounds(), got.rig.find("head"))
+        let mid = box.min.add(box.max).scale(0.5)
+        for i in 0..hat.vertex_count() { if hat.joints[i * 4] != j.to_u32() || hat.weights[i * 4] < 0.999 { fail Bad { why: "the hat follows ${hat.joints[i * 4]}" } } }
+        if mid.distance(got.rig.world[j.to_u64()].p) > 0.01 { fail Bad { why: "the hat is ${mid.distance(got.rig.world[j.to_u64()].p)} m off" } }
+        ""
+    } catch { Bad { why } => why }
+    assert why == ""
+}

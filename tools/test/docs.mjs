@@ -1,4 +1,4 @@
-// node tools/test/docs.mjs [new|first|frame|packages|base|blood]: does the code in the guides compile? Makes each game as a reader would, in games/docs_*,
+// node tools/test/docs.mjs [new|first|frame|packages|base|blood|characters|recipes|words]: does the code in the guides compile? Makes each game as a reader would, in games/docs_*,
 // type checks it and takes it away again. FIRST_GAME.md is followed step by step, checked wherever the page says the game runs.
 import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -49,4 +49,15 @@ game('frame', (name, dir) => {
 game('packages', (name, dir) => { loose(name, dir, blocks(read(refs + 'packages.md')).map(b => b.code)); check('packages.md, every function') })
 game('base', (name, dir) => { loose(name, dir, ['app', 'geo', 'par'].flatMap(p => blocks(read(`engine/${p}/README.md`)).map(b => b.code))); check('the READMEs of app, geo and par') })
 game('blood', (name, dir) => { loose(name, dir, blocks(read(refs + 'blood.md')).map(b => b.code)); check('blood.md, the shapes') })
+game('characters', (name, dir) => { loose(name, dir, blocks(read('docs/CHARACTERS.md')).map(b => b.code)); check('CHARACTERS.md, the functions') })
+game('recipes', name => {   // every recipe of the guide is built and drawn once, in one picture
+  const all = [...read('docs/CHARACTERS.md').matchAll(/^```recipe\n([\s\S]*?)^```/gm)].map(m => m[1]), f = 'build/docs_recipes.txt'; mkdirSync(join(root, 'build'), { recursive: true })
+  writeFileSync(join(root, f), all.map((r, i) => `=== r${i + 1}\n${r}`).join(''))
+  const r = spawnSync('tools/bones', ['character', 'sheet', f, '--view', 'three,portrait', '--out', 'build/docs_recipes.png'], { cwd: root, encoding: 'utf8' })
+  if (r.status) { bad++; console.log(`FAIL CHARACTERS.md, the recipes\n  ${(r.stdout + r.stderr).trim().split('\n').slice(0, 4).join('\n  ')}`) } else console.log(`ok   CHARACTERS.md, ${all.length} recipes: build/docs_recipes.png`)
+})
+game('words', () => {
+  const r = spawnSync('node', ['tools/character-words.mjs', 'check'], { cwd: root, encoding: 'utf8' })
+  if (r.status) { bad++; console.log(`FAIL ${(r.stdout + r.stderr).trim()}`) } else console.log('ok   CHARACTER_WORDS.md says what the engine knows')
+})
 process.exit(bad ? 1 : 0)
