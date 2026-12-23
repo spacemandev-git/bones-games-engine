@@ -53,6 +53,18 @@ Linux, 24 cores shared with other builds (load 60 to 80), release builds, level 
 | 5 a gate that stays shut: a suspicion, not counted | 2 of 3 | 5 of 5 |
 | 0 sound: anything reported | 0 of 3 | 0 of 5 |
 
+**Bugs planted by somebody else** in copies of two starters (not kept here), 1 minute for each player. The rules for falls, stuck figures and hangs were changed after a first look at these very games, so this shows that the repairs
+hold, not how often a new bug is met:
+| | Seeds tried | FOUND |
+| --- | --- | --- |
+| a rise without end; a figure that can only hop | 1 and 2 | 2 of 2 each |
+| a hang after the third coin | 1 and 2 | 2 of 2, in 85 and 92 s |
+| a trap when a third person is met | 1 | 1 of 1 |
+| a dash into walls; a trap; a lost round that never ends; a broken number | 2 | 1 of 1 each |
+| sound: a parachute from 100 m, 20 s long; a scene that holds the figure for 30 s; no bug (one of the two games: seed 1 only) | 1 and 2 | nothing, as it should be |
+
+**Not measured:** how the times for a hang (60 s, or 15 s of work) hold on a machine that is starved on purpose. The runs above were made at loads between 30 and 80 on 24 cores, without a false hang.
+
 **Goals reached**, beside `tools/bones playtest --draw=false`, which knows every place from the start:
 | Game | players | `playtest` |
 | --- | --- | --- |
@@ -67,8 +79,9 @@ Linux, 24 cores shared with other builds (load 60 to 80), release builds, level 
 **Speed:** 20 minutes of play take 5 s (`start_tiles`) to 52 s (`planted`).
 
 **What it costs a game that uses none of it:** no allocation (a test holds that); 20 000 ticks of `start_tiles` took 1.92 s of processor time before and 1.95 s after, 4 000 of `start_third` 1.75 s and 1.76 s (medians of 7 and 6 runs in
-turn), which is less than the runs differ among themselves. In browsers the senses and promises
-are left out. What remains is what frees their empty fields, and a compiler that arranges its code a little differently: 0.6 kB of 2.3 MB for `start_tiles`, 2.4 kB of 7.6 MB for `start_third`.
+turn), which is less than the runs differ among themselves. In browsers the senses, the
+promises and `busy` are left out; what remains is a compiler that arranges its code a little differently, also in packages that did not change. Against the version before `players`: `start_tiles` 2 329 703 to 2 330 722 bytes (compressed
+0.8 kB less), `start_third` 7 908 832 to 7 920 658 (compressed 0.6 kB more).
 
 ## Limits
 - **One fault in several places** counts once for each place: a rule that holds the figure anywhere gives a finding every 3 m. All hangs of a game count as one.
