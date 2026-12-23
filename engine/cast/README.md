@@ -47,7 +47,7 @@ picture of hairs (no file); the nearest level has 320 narrow ones and 120 single
 | --- | --- | --- |
 | ranger | 66,496 / 23,440 / 8,694 | 24 ms |
 | explorer | 48,814 / 16,212 / 5,920 | 17 ms |
-| knight | 80,838 / 27,694 / 10,574 | 27 ms |
+| knight | 80,838 / 27,662 / 10,542 | 27 ms |
 | witch | 61,470 / 22,492 / 8,566 | 27 ms |
 | robot | 19,124 / 6,610 / 2,786 | 14 ms |
 | fox | 59,668 / 20,432 / 8,678 | 25 ms |
