@@ -11,6 +11,8 @@ namespace realm
     /// Turned away, or left: it does not call again.
     Over
 }
+/// After this silence a new session is dialled: the server began again, or forgot us.
+const SILENT_MS: u64 = 6000
 /// How long UDP may stay unanswered before the WebSocket is tried, and that before it counts as nobody there.
 const UDP_MS: u64 = 2500
 const CALL_MS: u64 = 10000
@@ -45,6 +47,8 @@ pub struct Visit {
     now: VisitState = .Calling
     why: str = ""
     fails: u32 = 0
+    /// The WebSocket broke, and the session goes on through the next one.
+    broken: bool = false
     called: u64 = 0
     again: u64 = 0
     clock: u64 = 0
@@ -85,9 +89,11 @@ fn Visit.call(mut v: Visit, now: u64) needs { rhi.Net } {
         v.ip = place.0
         v.port = place.1
     } }
-    if !v.udp { v.handle = rhi.Net.ws(if direct { "ws://$at" } else { v.url }) }
+    if !v.udp { v.handle = rhi.Net.ws(v.socket_url()) }
+    v.broken = false
     v.greet(now)
 }
+fn Visit.socket_url(v: Visit) -> str { if v.url.starts_with("udp://") { "ws://${v.url[6..]}" } else { v.url.clone() } }
 fn Visit.greet(mut v: Visit, now: u64) needs { rhi.Net } {
     let dice: [u8; 32] = [0u8; 32]
     rhi.Net.random(mut dice)
@@ -134,8 +140,22 @@ pub fn Visit.pump(mut v: Visit, now: u64) needs { rhi.Net } {
         v.lose(now, if why.is_empty() { "The connection was lost." } else { why })
         return
     }
+    if v.uid != 0 && v.session.silence() > SILENT_MS {
+        v.lose(now, "The connection was lost.")
+        return
+    }
     if !v.udp && rhi.Net.state(v.handle) == 2 {
-        v.lose(now, if v.uid != 0 { "The connection was lost." } else { "The server does not answer." })
+        if v.uid == 0 {
+            v.lose(now, "The server does not answer.")
+            return
+        }
+        // Another WebSocket for the same session, which goes on where it was.
+        if !v.broken || now >= v.again {
+            v.broken = true
+            v.again = now + 1000
+            rhi.Net.close(v.handle)
+            v.handle = rhi.Net.ws(v.socket_url())
+        }
         return
     }
     if v.now != .Calling { return }
