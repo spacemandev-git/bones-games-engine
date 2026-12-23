@@ -102,8 +102,8 @@ fn room(dir: str) -> Option<f64> needs { std.sys.Process } {
     if f.len() < 4 { return .None }
     .Some((std.num.parse_f64(f[3]) ?? 0.0) * 1024.0)
 }
-/// Bytes of a frame and milliseconds for it, from two seconds of play.
-fn trial(l: Launch, p: Plan, out: str) -> (f64, f64) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Poll, std.os.Libc } fails { Gone } {
+/// Bytes of a frame, milliseconds for it, and whether the game itself makes its variants, from two seconds of play.
+fn trial(l: Launch, p: Plan, out: str) -> (f64, f64, bool) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Poll, std.os.Libc } fails { Gone } {
     let t = p.task(0, .Random)
     let mine = l.clone()
     mine.env.push("BONES_EPISODE=${t.seed} ${t.variant} ${t.given}")
@@ -121,10 +121,12 @@ fn trial(l: Launch, p: Plan, out: str) -> (f64, f64) needs { std.sys.Fs, std.sys
     let key = if s.controls.is_empty() { 26 } else { s.controls[0].1 }
     for i in 0..n { let _ = g.ask("act ${p.every} ${if i == 0 { "1:$key:0:0" } else { "" }}")? }
     let e = g.need("watch off")?
+    let own = false
+    members(g.need("state")?, "varied") { k, _ => if !t.given.contains("$k=") { own = true } }
     let each = (ms() - t0).to_f64() / n.to_f64()
     std.sys.Fs.remove("$out/.record/trial.tar") catch { std.sys.IoError { .. } => {} }
     let f = number(e.get_view("frames"), 1.0)
-    (number(e.get_view("bytes"), 0.0) / std.num.max(f, 1.0), each)
+    (number(e.get_view("bytes"), 0.0) / std.num.max(f, 1.0), each, own)
 }
 
 fn run(a: Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Poll, std.os.Libc, std.sys.Stdio, std.sys.ProcSys, std.sys.Signals, std.tasks.Tasks } fails { Bad, Gone, std.sys.IoError } {
@@ -176,6 +178,7 @@ fn run(a: Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sy
         let was = std.json.decode<Plan>(std.sys.Fs.read_text(old) ?? "") catch { _ => return bad("$old cannot be read: record into another folder with --out")? }
         // More hours and other jobs are welcome; everything else must stay what it was.
         plan.lag = was.lag
+        if !was.light { plan.light = false }
         let same = Plan { want_frames: was.want_frames, want_episodes: was.want_episodes, ..plan.clone() }
         if std.json.encode(same) != std.json.encode(was) { return bad("$out was begun with other options${if was.build != plan.build { " (the game has changed since)" } else { "" }}: use another --out")? }
     }
@@ -193,8 +196,14 @@ fn run(a: Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sy
         (std.tasks.Task.join_ok(move one), std.tasks.Task.join_ok(move two))
     }
     let model = learned?
-    let (bytes, each) = tried?
+    let (bytes, each, own) = tried?
     std.sys.Fs.write_atomic(kept, std.bytes.of_str(std.json.encode(model)))?
+    // A game that builds light and weather from the number of the variant knows better than this program.
+    if own && plan.light {
+        plan.light = false
+        std.sys.Fs.write_atomic(old, std.bytes.of_str(std.json.encode(plan)))?
+        say("$game makes its own variants")
+    }
     let cell = model.cell()
     let script = if plan.file.is_empty() { [] } else { read_script(std.sys.Fs.read_text(plan.file) catch { _ => return bad("cannot read ${plan.file}")? }) }
     let b = Board { plan: plan.clone(), model: model.clone(), out: out.clone(), script, counts: Vec.filled(plan.kinds.len(), 0u64), waiting: Map.new<u64, Outcome>(), base: Atlas.new(cell), shards: Map.new<str, Shard>(), shard_limit: 500000000 }

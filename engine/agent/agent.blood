@@ -85,13 +85,18 @@ pub struct Agent {
 /// Connects to the tool that started this run, if any. Call once, after `App.open`.
 pub fn Agent.open() -> Agent needs { rhi.Plat } {
     let s = Agent { prof: Profile.new(), play: Play.new() }
+    // A variant without a tool, to look at one: `BONES_VARIANT=7 tools/shot.sh GAME out.png`.
+    if app.env("BONES_VARIANT") is .Some(t) {
+        s.play.on = s.play.take_line("$t $t")
+        s.play.untold = s.play.on
+    }
     let none: Vec<u8> = []
     if rhi.Plat.link_recv(0, mut none) < 0 { return s }
     s.on = true
     s.line = Vec.filled(65536, 0u8)
     s.web = rhi.Plat.is_web() != 0
     s.paused = (app.env("BONES_PAUSED") ?? "") == "1"
-    // The game may ask for its variant and seeds while it is being made.
+    // The game may ask for its seeds while it is being made; the variant comes when the episode begins.
     if app.env("BONES_EPISODE") is .Some(t) { s.play.on = s.play.take_line(t) }
     if app.env("BONES_LINK_IDLE") is .Some(t) { s.idle_limit = (std.num.parse_u64(t) ?? 900) * 1000 }
     s
@@ -114,9 +119,11 @@ pub fn Agent.begin(mut s: Agent, mut a: app.App) -> bool needs { rhi.Host, rhi.P
         s.in_frame = true
         return true
     }
-    if s.play.settle > 0 && s.settled() { return false }
-    if s.play.watch { s.see(a) }
-    if s.left == 0 && !s.waiting.is_empty() {
+    if s.play.settle > 0 && s.settled(a) { return false }
+    if std.os.target() is .Wasm {} else { if s.play.watch { s.see(a) } }
+    // Pictures still on their way come home with the next frames.
+    let away = s.left == 0 && s.play.watch && s.play.roll.away()
+    if s.left == 0 && !away && !s.waiting.is_empty() {
         let id = std.mem.take(mut s.waiting)
         s.reply_state(id, a, false)
     }
@@ -127,10 +134,10 @@ pub fn Agent.begin(mut s: Agent, mut a: app.App) -> bool needs { rhi.Host, rhi.P
             // No copy: this process plays one episode.
             s.play.copied = false
             s.play.alone = true
-            s.start_episode(s.play.id.clone(), s.play.line.clone(), a)
+            s.start_episode(s.play.id.clone(), s.play.line.clone(), mut a)
         } else { refuse("${s.asked.id}", "this game keeps no copies of itself; call agent.rewind after each frame in main") }
     }
-    while s.left == 0 && !s.asked.on && !s.play.owed && s.play.settle == 0 {
+    while s.left == 0 && !away && !s.asked.on && !s.play.roll.owed && s.play.settle == 0 {
         // Paused without a window there is nothing to animate: sleep on the link instead of drawing.
         let wait: u32 = if s.paused && a.headless && !s.web && s.shot_id.is_empty() { 50 } else { 0 }
         let n = rhi.Plat.link_recv(wait, mut s.line)
@@ -166,7 +173,7 @@ pub fn Agent.begin(mut s: Agent, mut a: app.App) -> bool needs { rhi.Host, rhi.P
         if s.left > 0 {
             s.left -= 1
             a.dt = STEP
-            s.draw = s.draw_all || s.left < s.tail && !s.draw_none || s.play.due(s.tick + 1)
+            s.draw = s.draw_all || s.left < s.tail && !s.draw_none || s.play.roll.pictures && s.play.due(s.tick + 1)
         } else {
             s.draw = true
             a.dt *= s.speed
@@ -340,7 +347,7 @@ pub fn Agent.audio(mut s: Agent, samples: [f32]) {
     let m: f32 = 0.0
     for x in samples { m = m.max(x.abs()) }
     s.heard += samples.len() / 2
-    if s.play.sound { s.play.heard.append_copy(samples.to_vec()) }
+    if s.play.roll.sound { s.play.roll.heard.append_copy(samples.to_vec()) }
     s.peak = s.peak.max(m)
     for i in 0..s.items.len() {
         if s.items[i].kind == .Cue && s.tick <= s.items[i].seen + CUE_TICKS { s.items[i].hi = s.items[i].hi.max(m.to_f64()) }
@@ -472,11 +479,12 @@ fn Agent.request(mut s: Agent, text: str, mut a: app.App) needs { rhi.Host, rhi.
             refuse(id, "profile needs start or stop")
         }
     } else if verb == "episode" {
-        s.episode(id, arg, a)
+        s.episode(id, arg, mut a)
     } else if verb == "act" {
         s.act(id, arg)
     } else if verb == "watch" {
-        s.watch(id, arg, a)
+        // The browser's build stays small: it holds nothing of what writes files.
+        if std.os.target() is .Wasm { refuse(id, "episodes are recorded natively, not in a browser") } else { s.watch(id, arg, a) }
     } else if verb == "hash" {
         send(id, "\"tick\":${s.tick},\"hash\":\"${episode.hex(s.play.hash)}\"")
     } else if verb == "quit" {
