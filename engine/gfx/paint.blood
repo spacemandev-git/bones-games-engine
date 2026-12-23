@@ -1,0 +1,66 @@
+/// Surfaces that look painted by hand: soft bands of warm light and cool shade, brush marks, painted highlights, a crisp edge light
+/// and a thin contour. Only parts whose material asks for it (`geo.Material.paint`) use these shaders; all others keep theirs.
+namespace gfx
+
+const BATCH_PAINT: str = """
+fn paint_hash(p: vec3f) -> f32 { var q = fract(p * vec3f(0.1031, 0.1030, 0.0973)); q += dot(q, q.yxz + 33.33); return fract((q.x + q.y) * q.z); }
+fn paint_noise(p: vec3f) -> f32 {
+  let i = floor(p); let f = p - i; let u = f * f * (3.0 - 2.0 * f); let e = vec2f(0, 1);
+  let a = mix(mix(paint_hash(i), paint_hash(i + e.yxx), u.x), mix(paint_hash(i + e.xyx), paint_hash(i + e.yyx), u.x), u.y);
+  let b = mix(mix(paint_hash(i + e.xxy), paint_hash(i + e.yxy), u.x), mix(paint_hash(i + e.xyy), paint_hash(i + e.yyy), u.x), u.y); return mix(a, b, u.z);
+}
+/// Brush marks, -1..1: long dabs with one firm side, laid over each other. `p` is a place on the resting model, so they move with it;
+/// `foot` metres to a pixel lets fine ones go before they could flicker.
+fn paint_dabs(p: vec3f, foot: f32) -> f32 {
+  let w = vec3f(paint_noise(p * 9.0), paint_noise(p * 9.0 + 5.2), paint_noise(p * 9.0 + 9.7)) - 0.5; let q = p + w * 0.030;
+  let a = paint_noise(q * vec3f(34.0, 13.0, 34.0)); let b = paint_noise(q.zxy * vec3f(30.0, 85.0, 62.0) + 3.7);
+  let big = smoothstep(0.22, 0.78, a) - 0.5; let small = smoothstep(0.30, 0.70, b) - 0.5; return big * 1.0 * saturate(1.6 - foot * 40.0) + small * 0.8 * saturate(1.5 - foot * 190.0);
+}
+fn paint_rich(c: vec3f, k: f32) -> vec3f { let l = dot(c, vec3f(0.30, 0.59, 0.11)); return max(mix(vec3f(l), c, k), vec3f(0)); }
+@fragment fn fs_paint(i: O, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+  let m = materials[i.k.x]; let q = shade(i, front); var s = q.s; let n = s.normal; let hair = m.f.w >= 200.0; let skin = s.translucency > 0.0;
+  bones_pixel = i.p.xy; if (bones.look.x > 0.0 && !bones_own_rain) { s = bones_wet(s, i.w, bones.look.x); }
+  let foot = max(length(dpdx(i.w)), length(dpdy(i.w))); let v = normalize(bones.eye.xyz - i.w); let nv = saturate(dot(n, v)); let sun = bones.sun_dir.xyz; let crease = saturate(i.c.a);
+  // The strands of hair and the way along a limb come from the texture coordinates.
+  let du = dpdx(i.uv); let dv = dpdy(i.uv); let det = du.x * dv.y - dv.x * du.y; let along = (dpdy(i.w) * du.x - dpdx(i.w) * dv.x) * select(-1.0, 1.0, det >= 0.0); let t = normalize(along - n * dot(along, n) + vec3f(1e-6, 2e-6, 0));
+  var dab = paint_dabs(i.local, foot);
+  if (hair) { let a = paint_noise(vec3f(i.uv.x * 2.2, i.uv.y * 0.22, 1.0)); let b = paint_noise(vec3f(i.uv.x * 7.0, i.uv.y * 0.5, 4.0)); dab = (smoothstep(0.35, 0.60, a) - 0.5) * 1.5 + (smoothstep(0.42, 0.62, b) - 0.5) * 0.9 * saturate(1.5 - foot * 260.0); }
+  let amount = select(select(0.10, 0.030, skin), 0.13, hair); var base = s.albedo * (1.0 + amount * dab);
+  // Light: a soft step instead of a cosine, its border moved a little by the brush.
+  let nl = dot(n, sun); let edge = select(0.030, 0.006, skin) * dab; let ramp = smoothstep(-0.12, 0.50, nl + edge) * 0.74 + smoothstep(0.42, 0.95, nl + edge) * 0.26;
+  var shadow = 0.0; if (bones.sun_dir.w > 0.0 && nl > -0.12) { shadow = bones_shadow(i.w, normalize(bones_flat_normal + sun * 0.15)) * bones_cloud_shadow(i.w) * bones.sun_dir.w; } let lit = ramp * shadow;
+  // In shade colours are deeper and cooler; where light turns into shade, skin glows red and cloth is richest.
+  let border = saturate(1.0 - abs(lit - 0.38) * 2.6); let deep = paint_rich(base, select(1.22, 1.05, skin)) * select(vec3f(0.86, 0.90, 1.05), vec3f(0.92, 0.82, 0.84), skin); var warm = base * vec3f(1.02, 1.0, 0.96);
+  if (skin) { warm = mix(warm, base * vec3f(1.06, 0.80, 0.72), border * 0.55); } else { warm = mix(warm, paint_rich(base, 1.25) * 0.94, border * 0.55); }
+  let ao = bones_ao(i.w) * mix(0.30, 1.0, crease); let open = select(1.0, bones_open_sky(i.w + n * 0.1), bones_gi_info.size.w == 0u); let sky = bones_irradiance(normalize(n + vec3f(0, 0.25, 0)), i.w) * open; let glow = bones_irradiance(-n, i.w) * open;
+  let metal = smoothstep(0.35, 0.75, s.metal); let sunlight = bones.sun_color.rgb;
+  var c = warm * sunlight * lit * 0.42 * mix(0.72, 1.0, crease) + deep * (sky * ao + glow * 0.12 * ao);
+  // Painted highlights: one clear shape with a firm border, broken by the brush.
+  let h = normalize(v + sun); let nh = saturate(dot(n, h)); let sheen_edge = select(0.10, 0.01, skin) * dab; let up = normalize(vec3f(0, 1, 0) + v * 0.6);
+  if (hair) {
+    let bend = normalize(t + n * (0.16 + 0.16 * dab)); let th = dot(bend, h); let band = smoothstep(0.80, 0.985, sqrt(max(1.0 - th * th, 0.0)) + 0.05 * dab) * smoothstep(-0.1, 0.5, nl); let tu = dot(bend, up); let cool = smoothstep(0.84, 0.99, sqrt(max(1.0 - tu * tu, 0.0)) + 0.05 * dab) * saturate(n.y + 0.3);
+    c += (paint_rich(base, 0.92) * 1.15 + 0.035) * (sunlight * band * shadow * 0.30 + sky * cool * ao * 0.62);
+  } else if (metal > 0.0) {
+    let r = reflect(-v, n); let sees = bones_reflection(r, max(s.rough, 0.42), i.w) * open; let step1 = smoothstep(0.62, 0.78, nh + sheen_edge * 0.5); let step2 = smoothstep(0.93, 0.965, nh + sheen_edge * 0.25); let band = smoothstep(0.12, 0.45, r.y + sheen_edge) * 0.8 + 0.16;
+    c = mix(c, base * (sees * 1.5 * band * ao + sky * 0.30 * ao + sunlight * shadow * (0.10 * ramp + 0.26 * step1)) + mix(base, vec3f(1), 0.45) * sunlight * shadow * step2 * 0.62, metal);
+  } else {
+    let soft = 1.0 - smoothstep(0.55, 0.92, s.rough); let hot = smoothstep(select(0.80, 0.55, skin), 0.97, nh + sheen_edge) * select(1.0, 0.45, skin); c += mix(base, vec3f(1), 0.22) * (sunlight * shadow * hot * (0.022 + 0.115 * soft) + sky * smoothstep(0.55, 0.95, dot(n, up) + sheen_edge) * ao * 0.16 * soft);
+  }
+  c += s.emissive + bones_lamps(s, v, i.w);
+  // Light along the edge comes from what lies behind the figure, strongest towards the sky.
+  let rim = smoothstep(0.60, 0.86, 1.0 - nv + 0.04 * dab) * saturate(0.45 + 0.75 * n.y + 0.35 * dot(n, sun)); let behind = textureSampleLevel(bones_env, bones_linear, normalize(vec3f(-v.x, abs(v.y) * 0.3 + 0.28, -v.z)), 3.5).rgb * open; c += (base * 0.75 + 0.09) * behind * rim * ao * 1.15;
+  if (nl > 0.0) { c += (base + 0.05) * sunlight * shadow * smoothstep(0.66, 0.84, 1.0 - nv) * 0.22; }
+  return vec4f(bones_fog(c, i.w), 1);
+}
+/// The contour is the far side of the same mesh, made larger by a fixed width on the screen, so it holds still in motion. It lies a
+/// little deeper than the surface: only true outlines show, not every fold.
+fn inked(o: O) -> O {
+  var r = o; let m = materials[o.k.x]; let clip = bones.vp * vec4f(o.n, 0); let d = clip.xy * bones.screen.xy; let len = max(length(d), 1e-5); let wide = fract(m.f.w) * 10.0 * bones.screen.y / 1080.0;
+  // Never wider than 3 mm, so that small and far figures are not drowned in ink.
+  let most = 0.003 * bones.proj[1][1] * bones.screen.y * 0.5 / max(o.p.w, 1e-3); let px = min(wide, most); r.p = vec4f(o.p.xy + d / len * px * 2.0 * bones.screen.zw * o.p.w, o.p.z * o.p.w / (o.p.w + 0.006), o.p.w); return r;
+}
+@vertex fn vs_ink(v: V) -> O { return inked(out_of(v, v.p, unfold(v.n))); }
+@vertex fn vs_ink_skin(v: V, s: Skin) -> O { let m = skin_of(items[v.i], s); return inked(out_of(v, vec4f(v.p, 1) * m, vec4f(unfold(v.n), 0) * m)); }
+@vertex fn vs_ink_bent(v: V, s: Skin, @builtin(vertex_index) i: u32) -> O { let q = bent(items[v.i], i, v.p, unfold(v.n)); let m = skin_at(q.joints, s); return inked(out_of(v, vec4f(q.p, 1) * m, vec4f(q.n, 0) * m)); }
+@fragment fn fs_ink(i: O) -> @location(0) vec4f { let m = materials[i.k.x]; let c = paint_rich(m.a.rgb * i.c.rgb, 1.2) * 0.16 + vec3f(0.004, 0.006, 0.010); return vec4f(bones_fog(c * (bones_irradiance(vec3f(0, 1, 0), i.w) + 0.05 * bones.sun_color.rgb * bones.sun_dir.w), i.w), 1); }
+"""
