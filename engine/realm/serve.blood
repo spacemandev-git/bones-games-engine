@@ -179,18 +179,20 @@ pub struct Realm {
     second: Tally = Tally {}
     span: Tally = Tally {}
 }
-pub fn Realm.open(move d: RealmDesc) -> Realm needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Fs, std.os.Libc } fails { std.sys.IoError, std.os.Errno } {
+pub fn Realm.open(move d: RealmDesc) -> Realm needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Fs, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError, std.os.Errno } {
     let gate = Gate.new(d, secret_of(d.data)?, key_of(std.sys.Random.bytes(32)?), (std.crypto.SipKey.random()?, std.crypto.SipKey.random()?))
     let sockets = open_sockets(d)?
     sockets.cork()
     let now = std.sys.Clock.now()
     Realm { due: now + 1000000000 / d.tick_rate.to_u64(), desc: d, gate, sockets, told: now, noted: now }
 }
+/// Threads for the sockets on so many cores: two stay free for the system, whose own work for the network they would only wait for.
+fn hands(cores: u64) -> u64 { std.num.clamp(cores.saturating_sub(2), 1, 8) }
 /// The server before us may still be saying goodbye, and somebody's outgoing connection may hold the port for a moment.
-fn open_sockets(d: RealmDesc) -> ws.Server needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.os.Libc } fails { std.sys.IoError } {
+fn open_sockets(d: RealmDesc) -> ws.Server needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
     let tries: u32 = 0
     loop {
-        let desc = ws.ServerDesc { port: d.port, lan: d.lan, udp: d.udp, connections: d.players + 256, per_address: d.per_address, proxy: d.proxy.clone(), proxy_from: ws.address(d.proxy_from) ?? ws.LOOPBACK, page: "${d.game} ${d.version}\n" }
+        let desc = ws.ServerDesc { threads: hands(std.tasks.Tasks.width()), port: d.port, lan: d.lan, udp: d.udp, connections: d.players + 256, per_address: d.per_address, proxy: d.proxy.clone(), proxy_from: ws.address(d.proxy_from) ?? ws.LOOPBACK, page: "${d.game} ${d.version}\n" }
         return ws.Server.open(move desc) catch { std.sys.IoError { kind, .. } => {
             if tries >= 20 { fail std.sys.IoError { kind, path: "port ${d.port}" } }
             if tries == 0 { say("realm: port ${d.port}: ${kind.message()}; trying for ten seconds") }
