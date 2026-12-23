@@ -66,7 +66,9 @@ while g.frame.take_labels(false) is .Some(shot) { save(shot) }
 
 - Shots come back some frames later, in order, none lost. `Frame.label_things` names the numbers. `Batch.name(model, "wolf", "animal")` gives a model name and class, `Batch.thing(key)` before a push says which thing it is: do so for things made of parts, else every part is a thing.
 - Numbers: 0 sky, 1 nobody said, 2 ground, 3 water, 4 plants, 256 and up single things. Labels are exact or say that they are not: `marks` has bit 1 where something see-through lies in front of the labelled surface, bit 2 where a surface has no labels.
-- `flow` leads to the same spot in the last labelled frame. Its third number is 1 if the spot was visible there. Water counts as never seen.
+- With labels: everything in a `Batch` (so `cast`, `vehicle`, most of `kit`), `terrain`, `foliage`, `water`, `town`, `cloth`, `kit`'s pools, the far country of `stage`. Without, so far: `city`, `globe`, `vgeo`, `fluid`, painted meshes of `mat`, solid meshes of `vfx`, and pipelines of a game's own.
+- Bit 1 is set too often rather than too seldom: outlines against a sky drawn late have it as well.
+- `flow` leads to the same spot in the last labelled frame. Its third number is 1 if the spot was visible there. Water and cloth count as never seen: where a spot of them was is not known.
 - While labels are asked for, render scale is 1 and motion blur, depth of field, lens faults and grain are off.
 - `Frame.motion = true` gives motion alone at the size of the scene, see `Frame.was_map` and `Frame.before`.
 - A pipeline of your own joins in with `gfx.twin(mut c, pipeline) { … }` right after `c.pipeline(pipeline)`; `terrain/stones.blood` is a short example. Without it its surface is "nobody said".
