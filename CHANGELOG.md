@@ -18,6 +18,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Five Beacons: the keeper's thighs no longer come through the tunic; the cloak makes room for the swinging hem.
 - The ruins: nobody runs on the spot against a wall, a pillar or the altar.
 - The cast: one sound button instead of two; on a phone the buttons make room for the walking thumb; neighbours no longer stand before the lens.
+- The jungle: beside a cliff the camera changes shoulders and goes round; it no longer looks at rock, into the explorer or down on her from above.
 
 ## [0.1.0] - 2026-12-22
 
