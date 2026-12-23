@@ -219,16 +219,39 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   // Escape gives the mouse back and is mostly not told to the page. The game gets it as the key it was, unless the window went away.
   let locked = false, told = -1e9; const recent = () => performance.now() - told < 300
   document.addEventListener('pointerlockchange', () => { const was = locked; locked = document.pointerLockElement === canvas; if (was && !locked && wanted && document.hasFocus() && !recent()) { told = performance.now(); ev(1, 41); ev(2, 41) } })
+  // Gamepads: eight places, with the numbers and rules of native/pads.c. A device that comes back finds the place it had. A browser shows a device only after
+  // a press on it, and none to a page that may not have them: that throws. `gone`: the player is in another window, where the pad belongs to somebody else.
+  const pads = Array.from({ length: 8 }, () => ({ key: '', at: -1, now: null, map: null, calm: 0, stamp: 0 })); let stamps = 0, gone = false
+  const look = () => { let l; try { l = Array.from(navigator.getGamepads?.() ?? []).filter(g => g && g.connected !== false) } catch { l = [] } if (!l.length && !stamps) return
+    for (const s of pads) { s.now = l.find(g => g.index === s.at && g.id === s.key) ?? null; if (!s.now) { s.at = -1; s.map = null } }
+    for (const g of l) { if (pads.some(s => s.now === g)) continue; const free = f => pads.find(s => !s.now && f(s)), s = free(s => s.key === g.id) ?? (pads.some(s => s.now) ? free(s => !s.key) : pads[0]) ?? free(() => true); if (s) Object.assign(s, { key: g.id, at: g.index, now: g, map: null, calm: 0, stamp: ++stamps }) } }
+  const raw = g => [...g.axes, ...g.buttons.map(b => b.value)].slice(0, 96), clamp = (x, a, b) => Math.min(Math.max(x, a), b)
+  const pick = (v, m, k) => { const hat = m[0] >= 1000, x = v[m[0] % 1000]; if (!(m[0] >= 0) || x === undefined) return 0; if (hat) { const d = Math.abs(x - m[2]); return +(x < 1.1 && Math.min(d, 16 / 7 - d) < .4) } const w = m[2] - m[1]; return Math.abs(w) > .01 ? clamp((x - m[1]) / w, k < 4 ? -1 : 0, 1) : 0 }
+  // Chromium moves the triggers too, Safari only the two motors, Firefox has the older call or none. No browser plays longer than five seconds.
+  const shake = (i, strongMagnitude, weakMagnitude, leftTrigger, rightTrigger, ms) => { const g = pads[i]?.now, a = g?.vibrationActuator, [lo, hi, lt, rt] = [strongMagnitude, weakMagnitude, leftTrigger, rightTrigger].map(x => clamp(x || 0, 0, 1)), duration = Math.min(ms, 5000); if (gone && lo + hi + lt + rt > 0) return
+    try { const p = a?.playEffect ? lt + rt > 0 && a.effects?.includes('trigger-rumble') ? a.playEffect('trigger-rumble', { duration, strongMagnitude: lo, weakMagnitude: hi, leftTrigger: lt, rightTrigger: rt }) : a.playEffect('dual-rumble', { duration, strongMagnitude: lo, weakMagnitude: hi }) : g?.hapticActuators?.[0]?.pulse?.(Math.max(lo, hi), duration); p?.catch?.(() => {}) } catch {} }
+  const still = () => { for (let i = 0; i < 8; i++) if (pads[i].now) shake(i, 0, 0, 0, 0, 1) }
+  document.addEventListener('visibilitychange', () => { if (document.hidden) still() }); addEventListener('focus', () => { gone = false })
   const scripted = []; let began = performance.now() // the beat of the screen, from requestAnimationFrame
   const plat = {
     open: (p, n) => { document.title = str(p, n); return 0 },
-    poll: (p, n) => { scripted.length = 0; const k = Math.min(events.length, n / 6 | 0), o = u32(p, n); for (let i = 0; i < k; i++) o.set(events[i], i * 6); events.splice(0, k); return k },
+    poll: (p, n) => { scripted.length = 0; look(); const k = Math.min(events.length, n / 6 | 0), o = u32(p, n); for (let i = 0; i < k; i++) o.set(events[i], i * 6); events.splice(0, k); return k },
     size: (p, n) => u32(p, n).set([W, H]), now_ms: () => performance.now(), frame_ms: () => began,
     present: () => { readTimers(); due = true },
     capture_mouse: on => { wanted = !!on; if (on) grab(); else document.exitPointerLock?.() },
-    gamepad_set: (i, p, n) => { scripted[i] = f32(p, n).slice() },
-    gamepad: (i, p, n) => { if (scripted[i] && n >= 21) { f32(p, 21).set(scripted[i]); return 1 } const g = navigator.getGamepads?.()[i]; if (!g || n < 21) return 0; const b = k => g.buttons[k]?.value || 0; f32(p, 21).set([...[0, 1, 2, 3].map(k => g.axes[k] || 0), b(6), b(7), ...[0, 1, 2, 3, 8, 16, 9, 10, 11, 4, 5, 12, 13, 14, 15].map(b)]); return 1 },
-    rumble: (i, lo, hi, ms) => navigator.getGamepads?.()[i]?.vibrationActuator?.playEffect?.('dual-rumble', { duration: ms, strongMagnitude: lo, weakMagnitude: hi })?.catch(() => {}),
+    gamepad_set: (i, p, n) => { if (i < 8) scripted[i] = f32(p, n).slice() },
+    gamepad: (i, p, n) => { if (scripted[i] && n >= 21) { f32(p, 21).set(scripted[i]); return 1 } const s = pads[i], g = s?.now; if (!g || n < 21) return 0; const o = f32(p, 21); if (gone) { o.fill(0); return 1 }
+      if (s.map) { const v = raw(g); for (let k = 0; k < 21; k++) o[k] = pick(v, s.map.subarray(k * 3), k); return 1 }
+      const b = k => g.buttons[k]?.value || 0; if (g.mapping === 'standard') { o.set([...[0, 1, 2, 3].map(k => g.axes[k] || 0), b(6), b(7), ...[0, 1, 2, 3, 8, 16, 9, 10, 11, 4, 5, 12, 13, 14, 15].map(b)]); return 1 }
+      // Nobody knows it: one stick and four buttons, enough to walk through a menu to the page that asks. An axis counts once it was seen at rest.
+      o.fill(0); for (const k of [0, 1]) { const x = g.axes[k] ?? 9; if (Math.abs(x) < .25) s.calm |= 1 << k; if (s.calm >> k & 1) o[k] = x } for (let k = 0; k < 4; k++) o[6 + k] = b(k); return 1 },
+    // A device's name comes in the forms `Name (Vendor: 045e Product: 028e)` and `045e-028e-Name`, or without numbers. Browsers tell no battery and have no light.
+    pad_info: (i, o, on, p, n) => { const s = pads[i], g = s?.now; if (!g || on < 9) return -1; const m = /Vendor: *([\da-f]{4}) *Product: *([\da-f]{4})/i.exec(g.id) ?? /^([\da-f]{1,4})-([\da-f]{1,4})-/i.exec(g.id), a = g.vibrationActuator, b = new TextEncoder().encode(g.id).subarray(0, n)
+      u32(o, 9).set([0, m ? parseInt(m[1], 16) : 0, m ? parseInt(m[2], 16) : 0, (a || g.hapticActuators?.length ? 1 : 0) | (a?.effects?.includes('trigger-rumble') ? 2 : 0) | (g.pose?.angularVelocity ? 16 : 0) | (g.pose?.linearAcceleration ? 32 : 0) | (g.mapping === 'standard' ? 128 : 0) | (s.map ? 256 : 0), 255, 0, g.axes.length, g.buttons.length, s.stamp]); u8(p, n).set(b); return b.length },
+    pad_raw: (i, p, n) => { const g = pads[i]?.now; if (!g) return 0; const v = raw(g).slice(0, n); f32(p, n).set(v); return v.length | Math.min(g.axes.length, v.length) << 8 },
+    pad_map: (i, p, n) => { if (pads[i]?.now) pads[i].map = n >= 63 ? f32(p, 63).slice() : null },
+    pad_motion: (i, p, n) => { const q = pads[i]?.now?.pose, w = q?.angularVelocity, a = q?.linearAcceleration; if (n < 9 || !w && !a) return 0; const o = f32(p, 9); o.fill(0); if (w) o.set(w); if (a) o.set(a, 3); return (w ? 16 : 0) | (a ? 32 : 0) },
+    pad_rumble: (i, p, n, ms) => { if (n >= 4) shake(i, ...f32(p, 4), ms) }, pad_light: () => {}, rumble: (i, lo, hi, ms) => shake(i, lo, hi, 0, 0, ms),
     audio_open: () => { if (sounding) return 48000; sounding = true; const src = `registerProcessor('bones',class extends AudioWorkletProcessor{constructor(){super();this.q=[];this.o=0;this.port.onmessage=e=>this.q.push(e.data)}process(_,[c]){let n=0;for(;n<c[0].length&&this.q.length;n++){const b=this.q[0];c[0][n]=b[this.o++];(c[1]||c[0])[n]=b[this.o++];if(this.o>=b.length){this.q.shift();this.o=0}}if(n)this.port.postMessage(n);return true}})`
       speakers.then(() => { AC = new AudioContext({ sampleRate: 48000 }); return AC.audioWorklet.addModule(URL.createObjectURL(new Blob([src], { type: 'text/javascript' }))) }).then(() => { node = new AudioWorkletNode(AC, 'bones', { outputChannelCount: [2] }); node.port.onmessage = e => { queued = Math.max(0, queued - e.data) }; node.connect(AC.destination) }); return 48000 },
     // Until the page has had a gesture the queue reports full, so games do not build up a backlog.
@@ -296,7 +319,7 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   addEventListener('keydown', e => { if (composing || e.isComposing && !finger || e.keyCode === 229 && !finger) return wake(); if (typing && e.target === typing && finger) { if (e.key === 'Enter') { key(40); typing.blur() } if (e.key === 'Enter' || e.key.length === 1 || e.key === 'Backspace' || e.key === 'Unidentified' || e.isComposing) return wake() } wake(); finger = false; if (e.repeat) return; const k = HID[e.code]; if (k === 41 && wanted) { if (recent()) return; told = performance.now() } if (k) { ev(1, k); if (e.metaKey && k < 224) ev(2, k); if (k >= 40 && k < 83 && !e.metaKey) e.preventDefault() } if ([...e.key].length === 1 && (!e.ctrlKey || e.getModifierState?.('AltGraph')) && !e.metaKey) { ev(14, e.key.codePointAt(0)); if (e.target === typing) e.preventDefault() } else if (typing && e.target === typing && (e.ctrlKey || e.metaKey) && 'acxzy'.includes(e.key)) e.preventDefault() })
   // A file dropped on the page reads like one of the game's own, as dropped/NAME.
   addEventListener('dragover', e => e.preventDefault()); addEventListener('drop', e => { e.preventDefault(); for (const f of e.dataTransfer?.files ?? []) if (f.size < 64 << 20) f.arrayBuffer().then(b => { over.set('dropped/' + f.name, new Uint8Array(b)); drops.push('dropped/' + f.name) }) })
-  addEventListener('keyup', e => { if (typing && e.target === typing && finger) return; const k = HID[e.code]; if (k) ev(2, k) }); addEventListener('blur', () => { held = 0; told = performance.now(); ev(10) })
+  addEventListener('keyup', e => { if (typing && e.target === typing && finger) return; const k = HID[e.code]; if (k) ev(2, k) }); addEventListener('blur', () => { held = 0; still(); gone = true; told = performance.now(); ev(10) })
   // Browsers report only the first button down and the last one up as such; the others come as moves with other `buttons`.
   let held = 0; const press = (now, x, y) => { for (const [bit, code] of [[1, 1], [4, 2], [2, 3], [8, 4], [16, 5]]) if ((now ^ held) & bit) ev(now & bit ? 5 : 6, code, x, y); held = now }
   canvas.addEventListener('pointermove', e => { const [x, y] = at(e); if (e.pointerType === 'touch') return ev(12, e.pointerId, x, y); finger = false; ev(3, 0, x, y); ev(4, 0, e.movementX, e.movementY); press(e.buttons, x, y) })

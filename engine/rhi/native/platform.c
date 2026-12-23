@@ -14,7 +14,7 @@
 #endif
 
 int bones_quit; // engine/hotload stops on it
-static SDL_Window *win; static int headless, opened; static SDL_AudioStream *au; static SDL_Gamepad *pad[4]; static char title_[256];
+static SDL_Window *win; static int headless, opened; static SDL_AudioStream *au; static char title_[256];
 // n: bytes, -1 while a thread reads, -2 when there is no such file, -3 when nobody wants it any more.
 static struct { uint8_t *p; int64_t n; int used, go; char path[2048]; } files[256];
 static char *drops[16]; static int dropped;
@@ -39,7 +39,7 @@ static int32_t open_all(const uint8_t *t, size_t tn, uint32_t w, uint32_t h, uin
   bones_quit = 1; // until all is open: without a window nobody could close the game that engine/hotload runs
   uint32_t W = w, H = h; const char *hl = getenv("BONES_HEADLESS"); headless = (flags & 1) || (hl && *hl == '1');
   const char *sz = getenv("BONES_SIZE"); if (sz) { unsigned a, b; if (sscanf(sz, "%5ux%5u", &a, &b) == 2 && a && b) { W = a; H = b; } else fprintf(stderr, "[bones] BONES_SIZE should look like 1280x720, not %s\n", sz); }
-  if (headless) { SDL_Init(SDL_INIT_EVENTS); int32_t r = bones_gpu_start(bones_gpu_instance(), NULL, W, H); if (r) no_gpu(r); else bones_quit = 0; return r; }
+  if (headless) { SDL_Init(SDL_INIT_EVENTS); if (getenv("BONES_PADS")) SDL_InitSubSystem(SDL_INIT_GAMEPAD); /* real pads would make a run differ from the next */ int32_t r = bones_gpu_start(bones_gpu_instance(), NULL, W, H); if (r) no_gpu(r); else bones_quit = 0; return r; }
   SDL_InitSubSystem(SDL_INIT_GAMEPAD); // a game plays on without gamepads, or without sound (see audio_open)
   SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0"); // a finger is a finger, as in browsers: sent as a mouse too, it would click twice and hide the buttons for fingers
   if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) { fprintf(stderr, "[bones] This game needs a screen to open its window on, and none was found (%s).\n", SDL_GetError()); return -10; }
@@ -66,10 +66,8 @@ int32_t bones_plat_open(const uint8_t *t, size_t tn, uint32_t w, uint32_t h, uin
 static int resized(void) { static const char *p; static uint32_t frame; if (!frame++) p = headless ? getenv("BONES_RESIZE") : NULL; unsigned at, w, h; if (!p || sscanf(p, "%9u:%5ux%5u", &at, &w, &h) != 3 || at != frame) return 0; bones_gpu_resize(w, h); p = strchr(p, ','); if (p) p++; return 1; }
 static uint32_t U(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
 // Each event is 6 words: kind, code, x bits, y bits, extra, milliseconds.
-// Pads played by a script or a tool. They last until the next poll.
-static float script_pad[4][21]; static int scripted[4];
-void bones_plat_gamepad_set(uint32_t i, const float *v, size_t n) { if (i < 4 && n >= 21) { memcpy(script_pad[i], v, sizeof script_pad[i]); scripted[i] = 1; } }
-uint32_t bones_plat_poll(uint32_t *o, size_t n) { memset(scripted, 0, sizeof scripted); uint32_t k = 0; SDL_Event e; float dpi = win ? SDL_GetWindowPixelDensity(win) : 1; uint32_t W, H; bones_gpu_size(&W, &H);
+void bones_pads_poll(void), bones_pads_still(void), bones_pads_event(const SDL_Event *e); // pads.c
+uint32_t bones_plat_poll(uint32_t *o, size_t n) { bones_pads_poll(); uint32_t k = 0; SDL_Event e; float dpi = win ? SDL_GetWindowPixelDensity(win) : 1; uint32_t W, H; bones_gpu_size(&W, &H);
 #define EV(a, b, x, y, z) do { uint32_t *q = o + k * 6; q[0] = a; q[1] = b; q[2] = x; q[3] = y; q[4] = z; q[5] = (uint32_t)(e.common.timestamp / 1000000u); k++; } while (0)
   if (bones_gpu_lost() && n >= 6) { e.common.timestamp = SDL_GetTicksNS(); bones_quit = 1; EV(9, 0, 0, 0, 0); return k; } // nothing can be drawn again: the game may save and close
   if (n >= 12 && resized()) { e.common.timestamp = SDL_GetTicksNS(); bones_gpu_size(&W, &H); EV(8, 0, W, H, 0); }
@@ -78,14 +76,13 @@ uint32_t bones_plat_poll(uint32_t *o, size_t n) { memset(scripted, 0, sizeof scr
       case SDL_EVENT_MOUSE_MOTION: EV(3, 0, U(e.motion.x * dpi), U(e.motion.y * dpi), 0); EV(4, 0, U(e.motion.xrel), U(e.motion.yrel), 0); break;
       case SDL_EVENT_MOUSE_BUTTON_DOWN: EV(5, e.button.button, U(e.button.x * dpi), U(e.button.y * dpi), 0); break; case SDL_EVENT_MOUSE_BUTTON_UP: EV(6, e.button.button, U(e.button.x * dpi), U(e.button.y * dpi), 0); break;
       case SDL_EVENT_MOUSE_WHEEL: EV(7, 0, U(e.wheel.x), U(e.wheel.y), 0); break; case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: bones_gpu_resize(e.window.data1 > 0 ? (uint32_t)e.window.data1 : 0, e.window.data2 > 0 ? (uint32_t)e.window.data2 : 0); bones_gpu_size(&W, &H); EV(8, 0, W, H, 0); break;
-      case SDL_EVENT_QUIT: bones_quit = 1; EV(9, 0, 0, 0, 0); break; case SDL_EVENT_WINDOW_FOCUS_LOST: EV(10, 0, 0, 0, 0); break;
+      case SDL_EVENT_QUIT: bones_quit = 1; bones_pads_still(); EV(9, 0, 0, 0, 0); break; case SDL_EVENT_WINDOW_FOCUS_LOST: bones_pads_still(); EV(10, 0, 0, 0, 0); break;
       case SDL_EVENT_FINGER_DOWN: EV(11, (uint32_t)e.tfinger.fingerID, U(e.tfinger.x * W), U(e.tfinger.y * H), 0); break; case SDL_EVENT_FINGER_MOTION: EV(12, (uint32_t)e.tfinger.fingerID, U(e.tfinger.x * W), U(e.tfinger.y * H), 0); break; case SDL_EVENT_FINGER_UP: case SDL_EVENT_FINGER_CANCELED: EV(13, (uint32_t)e.tfinger.fingerID, U(e.tfinger.x * W), U(e.tfinger.y * H), 0); break;
       case SDL_EVENT_DROP_FILE: drop_add(e.drop.data); break;
       case SDL_EVENT_TEXT_INPUT: { const char *s = e.text.text; size_t l = strlen(s); while (l && (size_t)(k + 2) * 6 <= n) { uint32_t cp = SDL_StepUTF8(&s, &l); if (cp) EV(14, cp, 0, 0, 0); else break; } break; }
       case SDL_EVENT_TEXT_EDITING: { const char *s = e.edit.text; size_t l = strlen(s); uint32_t m = 0, head = k; EV(17, 0, U((float)(e.edit.start < 0 ? 0 : e.edit.start)), U((float)(e.edit.length < 0 ? 0 : e.edit.length)), 0); // an input method at work: the text it has so far
         while (l && (size_t)(k + 2) * 6 <= n) { uint32_t cp = SDL_StepUTF8(&s, &l); if (!cp) break; EV(18, cp, 0, 0, 0); m++; } o[head * 6 + 1] = m; break; }
-      case SDL_EVENT_GAMEPAD_ADDED: for (int i = 0; i < 4; i++) if (!pad[i]) { pad[i] = SDL_OpenGamepad(e.gdevice.which); break; } break;
-      case SDL_EVENT_GAMEPAD_REMOVED: for (int i = 0; i < 4; i++) if (pad[i] && SDL_GetGamepadID(pad[i]) == e.gdevice.which) { SDL_CloseGamepad(pad[i]); pad[i] = NULL; } break; }
+      default: bones_pads_event(&e); }
   return k; }
 void bones_plat_size(uint32_t *o, size_t n) { if (n >= 2) bones_gpu_size(o, o + 1); }
 double bones_plat_now_ms(void) { return (double)SDL_GetTicksNS() / 1e6; }
@@ -93,10 +90,6 @@ double bones_plat_frame_ms(void) { return bones_plat_now_ms(); }
 void bones_plat_present(void) { bones_gpu_present(); }
 void bones_plat_capture_mouse(uint32_t on) { if (win) SDL_SetWindowRelativeMouseMode(win, on); }
 void bones_plat_keyboard(uint32_t on) { if (win) { if (on) SDL_StartTextInput(win); else SDL_StopTextInput(win); } }
-// 6 axes (lx, ly, rx, ry, lt, rt) then 15 buttons as 0/1. Returns 0 when absent.
-int32_t bones_plat_gamepad(uint32_t i, float *o, size_t n) { if (i < 4 && scripted[i] && n >= 21) { memcpy(o, script_pad[i], sizeof script_pad[i]); return 1; } if (i > 3 || !pad[i] || n < 21) return 0; for (int a = 0; a < 6; a++) o[a] = SDL_GetGamepadAxis(pad[i], a) / 32767.0f; for (int b = 0; b < 15; b++) o[6 + b] = SDL_GetGamepadButton(pad[i], b); return 1; }
-static Uint16 share(float f) { return f > 0 ? (Uint16)((f < 1 ? f : 1) * 65535) : 0; }
-void bones_plat_rumble(uint32_t i, float lo, float hi, uint32_t ms) { if (i < 4 && pad[i]) SDL_RumbleGamepad(pad[i], share(lo), share(hi), ms); }
 uint32_t bones_plat_audio_open(void) { if (headless || au) return 48000; if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) return 0; SDL_AudioSpec s = { SDL_AUDIO_F32, 2, 48000 }; au = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &s, NULL, NULL); if (!au) return 0; SDL_ResumeAudioStreamDevice(au); return 48000; }
 uint32_t bones_plat_audio_queued(void) { return au ? (uint32_t)(SDL_GetAudioStreamQueued(au) / 8) : 0; }
 // BONES_SOUND=out.f32 keeps what a game without a window plays: 48000 pairs of floats per second.
