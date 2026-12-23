@@ -282,7 +282,34 @@ fn normals(p: [math.Vec3], ring: [i64], faces: [u32], smooth: Layer, mirrored: b
 }
 
 /// Cuts polygons into triangles. `out` holds places in the ring.
-struct Cut { out: Vec<u32> = [], x: Vec<f32> = [], y: Vec<f32> = [], next: Vec<u32> = [], back: Vec<u32> = [], gave_up: bool = false }
+struct Cut { out: Vec<u32> = [], x: Vec<f32> = [], y: Vec<f32> = [], next: Vec<u32> = [], back: Vec<u32> = [], net: Net = Net {}, gave_up: bool = false }
+/// The corners of one polygon by where they lie, in `side` times `side` cells: those of cell `i` are `who[start[i]..start[i + 1]]`.
+struct Net { side: u64 = 0, x: f32 = 0.0, y: f32 = 0.0, dx: f32 = 0.0, dy: f32 = 0.0, start: Vec<u32> = [], who: Vec<u32> = [] }
+/// Any number gives a cell, and a larger one never an earlier cell.
+@inline fn Net.cell(g: Net, v: f32, from: f32, step: f32) -> u64 {
+    let f = (v - from) * step
+    if f > 0.0 { std.f32.min(f, (g.side - 1).to_f32()).to_u64() } else { 0 }
+}
+fn Cut.sort(mut c: Cut) {
+    let n = c.x.len()
+    let side: u64 = 1
+    while side * side * 2 < n { side += 1 }
+    let (lo, hi) = ((c.x[0], c.y[0]), (c.x[0], c.y[0]))
+    for i in 0..n {
+        lo = (std.f32.min(lo.0, c.x[i]), std.f32.min(lo.1, c.y[i]))
+        hi = (std.f32.max(hi.0, c.x[i]), std.f32.max(hi.1, c.y[i]))
+    }
+    let g = Net { side, x: lo.0, y: lo.1, dx: side.to_f32() / (hi.0 - lo.0), dy: side.to_f32() / (hi.1 - lo.1), start: Vec.filled(side * side + 2, 0u32), who: Vec.filled(n, 0u32) }
+    let at = [g.cell(c.y[i], g.y, g.dy) * side + g.cell(c.x[i], g.x, g.dx) for i in 0..n]
+    for i in at { g.start[i + 2] += 1 }
+    for i in 2..g.start.len() { g.start[i] += g.start[i - 1] }
+    for i in 0..n {
+        let k = at[i] + 1
+        g.who[g.start[k].to_u64()] = i.to_u32()
+        g.start[k] += 1
+    }
+    c.net = g
+}
 fn Cut.tri(mut c: Cut, a: u64, b: u64, d: u64) { for i in [a, b, d] { c.out.push(i.to_u32()) } }
 fn Cut.face(mut c: Cut, p: [math.Vec3], ring: [i64], mut w: Work) {
     c.out.clear()
@@ -323,20 +350,23 @@ fn Cut.face(mut c: Cut, p: [math.Vec3], ring: [i64], mut w: Work) {
     if (if ax >= ay && ax >= az { up.x } else if ay >= az { up.y } else { up.z }) < 0.0 { for i in 0..n { c.x[i] = -c.x[i] } }
     let round = true
     for i in 0..n { if c.side(i, (i + 1) % n, (i + 2) % n) < 0.0 { round = false } }
-    if round || w.left < n * n {
+    if round || w.left < n * 64 {
         if !round { c.gave_up = true }
         for i in 1..n - 1 { c.tri(0, i, i + 1) }
         return
     }
     c.next = [((i + 1) % n).to_u32() for i in 0..n]
     c.back = [((i + n - 1) % n).to_u32() for i in 0..n]
-    let (left, at, missed) = (n, 0u64, 0u64)
-    while left > 3 && missed < left && w.left > left {
+    if n < 48 { c.net = Net {} } else { c.sort() }
+    // One polygon never takes all that the rest of the file needs too.
+    let (left, at, missed, spare) = (n, 0u64, 0u64, w.left / 2)
+    while left > 3 && missed < left && w.left > spare + left {
         let (a, b) = (c.back[at].to_u64(), c.next[at].to_u64())
         if c.is_ear(a, at, b, mut w) {
             c.tri(a, at, b)
             c.next[a] = b.to_u32()
             c.back[b] = a.to_u32()
+            c.next[at] = NOBODY
             left -= 1
             missed = 0
             // On from the corner after the next, so that the triangles do not all meet in one point.
@@ -346,7 +376,7 @@ fn Cut.face(mut c: Cut, p: [math.Vec3], ring: [i64], mut w: Work) {
             at = b
         }
     }
-    if left > 3 && w.left <= left { c.gave_up = true }
+    if left > 3 && w.left <= spare + left { c.gave_up = true }
     // What is left is a triangle, or crosses itself.
     let far = c.next[at].to_u64()
     for _i in 0..left - 2 {
@@ -359,14 +389,32 @@ fn Cut.face(mut c: Cut, p: [math.Vec3], ring: [i64], mut w: Work) {
 @inline fn Cut.side(c: Cut, a: u64, b: u64, d: u64) -> f32 { (c.x[b] - c.x[a]) * (c.y[d] - c.y[a]) - (c.y[b] - c.y[a]) * (c.x[d] - c.x[a]) }
 fn Cut.is_ear(c: Cut, a: u64, b: u64, d: u64, mut w: Work) -> bool {
     if !(c.side(a, b, d) > 0.0) { return false }
-    let i = c.next[d].to_u64()
-    while i != a {
-        w.left -= std.num.min(w.left, 1)
-        let same = c.x[i] == c.x[a] && c.y[i] == c.y[a] || c.x[i] == c.x[b] && c.y[i] == c.y[b] || c.x[i] == c.x[d] && c.y[i] == c.y[d]
-        if !same && c.side(a, b, i) >= 0.0 && c.side(b, d, i) >= 0.0 && c.side(d, a, i) >= 0.0 { return false }
-        i = c.next[i].to_u64()
+    let g = c.net
+    if g.side == 0 {
+        let i = c.next[d].to_u64()
+        while i != a {
+            w.left -= std.num.min(w.left, 1)
+            if c.blocks(a, b, d, i) { return false }
+            i = c.next[i].to_u64()
+        }
+        return true
+    }
+    let (x0, x1) = (std.f32.min(std.f32.min(c.x[a], c.x[b]), c.x[d]), std.f32.max(std.f32.max(c.x[a], c.x[b]), c.x[d]))
+    let (y0, y1) = (std.f32.min(std.f32.min(c.y[a], c.y[b]), c.y[d]), std.f32.max(std.f32.max(c.y[a], c.y[b]), c.y[d]))
+    for row in g.cell(y0, g.y, g.dy)..=g.cell(y1, g.y, g.dy) {
+        let (from, to) = (g.start[row * g.side + g.cell(x0, g.x, g.dx)].to_u64(), g.start[row * g.side + g.cell(x1, g.x, g.dx) + 1].to_u64())
+        w.left -= std.num.min(w.left, to - from + 1)
+        for k in from..to {
+            let i = g.who[k].to_u64()
+            if c.next[i] != NOBODY && c.blocks(a, b, d, i) { return false }
+        }
     }
     true
+}
+/// Whether corner `i` lies in the triangle, and not on one of its own corners.
+@inline fn Cut.blocks(c: Cut, a: u64, b: u64, d: u64, i: u64) -> bool {
+    let same = c.x[i] == c.x[a] && c.y[i] == c.y[a] || c.x[i] == c.x[b] && c.y[i] == c.y[b] || c.x[i] == c.x[d] && c.y[i] == c.y[d]
+    !same && c.side(a, b, i) >= 0.0 && c.side(b, d, i) >= 0.0 && c.side(d, a, i) >= 0.0
 }
 /// Takes out what no one painted, and says whether there was any: a layer that is black everywhere, which would hide every other
 /// colour, and values of four zeros, which joining a painted mesh with a plain one leaves behind. Where values between clear and
