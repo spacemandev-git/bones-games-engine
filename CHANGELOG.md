@@ -9,6 +9,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 ## [Unreleased]
 
 ### Added
+- Even motion on every screen. `App.dt` and `App.time` follow the beat of the screen instead of the noise of the clock, so a 60 Hz screen gets exactly one tick a picture, and `app.Ticks` draws hero, camera, models, cloth and effects between the last two ticks on screens of other speeds, at most one tick later than before. The `stage` and the `kit`, and so all starters, do it by themselves. In a loop of your own, take `ticks.due(app)` in place of adding up `app.dt`, then `ticks.mix`, `batch.between` and `fx.look_back` ([how](skills/bones/references/frame.md#the-order)). Headless runs, films, replays and playtests stay as they are.
 - The 2D demo `games/sprite_demo` has three more games, one file each: a plane over a summer sea with wasps, mines and an airship, a mage in a crypt lit by fire, and a click game with jewels. Its village has something to do as well: nine dark lamps to light. Tab goes on to the next, or start with `BONES_SCENE=flight`, `crypt` or `jewels`.
 - `sprite`: `Camera.glide` lets pixel art move by single pixels of the screen, as sharp as before. Far layers and a hero under a soft camera no longer tremble by one art pixel. Off by default, as it draws at the full size of the screen.
 - Grafts: mods for Bones games. Players drop a `.graft` file on a game and switch it in the menu; it brings files, rules, or a whole new way to play. Its code is written in Blood and runs in a closed box, natively and in browsers with the same results.
