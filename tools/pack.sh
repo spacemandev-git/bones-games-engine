@@ -22,7 +22,9 @@ case "$title" in *[!A-Za-z0-9\ ._-]*) echo "a title may hold letters, digits, sp
 # What is missing is said at once and all together, not one by one after minutes of building.
 short=; packages=; miss() { short=1; echo "missing: $1" >&2; }; tool() { command -v "$1" >/dev/null || { miss "$1 (package $2)"; packages=1; }; }
 if [ "$(uname -s)" = Darwin ]; then d=macos-arm64; from=brew; node=node; else d=linux; from="apt, dnf or pacman"; node=nodejs; fi
-lib=engine/rhi/third_party; for f in "wgpu/$d" "sdl3/$d" $([ "$d" != linux ] || echo sysroot); do [ -d "$lib/$f" ] || miss "$lib/$f (run tools/fetch-native.sh)"; done
+[ "${3:-}" != windows ] || d=windows
+lib=engine/rhi/third_party; for f in "wgpu/$d" "sdl3/$d" $([ "$d" != linux ] || echo sysroot); do [ -d "$lib/$f" ] || miss "$lib/$f (run tools/fetch-native.sh$([ $d != windows ] || echo " windows"))"; done
+[ "$d" != windows ] || tool clang "clang, 16 or newer"
 [ "$d" != linux ] || { tool clang "clang, 16 or newer"; tool "$(clang -print-prog-name=ld.lld 2>/dev/null || echo ld.lld)" lld; tool readelf binutils; }
 tool "${BONES_WASM_LD:-wasm-ld}" "lld, 23 for browser builds"; tool node "$node, 20.14 or newer"; tool zip zip
 [ -z "$packages" ] || echo "Packages come from $from; docs/LINUX.md says what to do when those are too old." >&2; [ -z "$short" ] || exit 1
