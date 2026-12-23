@@ -214,7 +214,8 @@ From start to finish: [docs/AGENTS_GUIDE.md](docs/AGENTS_GUIDE.md). Rules of thi
 | Browser: Chromium | Works, through WebGPU. One thread. |
 | Linux, x86-64 and arm64 | Native: all 30 demos run on two NVIDIA cards (Vulkan), tried without a window so far. In Chromium, the ten heaviest demos ran three minutes each there without a GPU error. |
 | Windows | No build yet. |
-| Other browsers, phones | Never tried. |
+| Browser: Safari's engine | The eight demos of the web site ran in WebKit on macOS 27 (M4 Max) without a GPU error; Safari itself has not been tried. It compiles shaders one at a time, so the first start of a demo can take a minute. |
+| Firefox, phones | No demo has run live there yet. |
 | Consoles | No. |
 
 ## Numbers
