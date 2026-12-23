@@ -67,6 +67,8 @@ pub struct Frame {
     pub post: Post = Post {}
     /// Where `post.motion_blur` begins, instead of the camera of the last frame drawn: for films made of steps.
     pub blur_from: Option<Camera> = Option.None
+    /// Turns the dither of soft shadows and occlusion, 0..1: another value in every subframe of a film averages it away.
+    pub turn: f32 = 0.0
     /// Size of the scene passes: the screen size times `scale`.
     pub w: u32 = 0
     pub h: u32 = 0
@@ -82,6 +84,7 @@ pub struct Frame {
     lights: rhi.Buffer
     shadow: rhi.Texture
     shadow_size: u32 = SHADOW_SIZE
+    lamp_size: u32 = LAMP_SIZE
     lamps: rhi.Texture
     /// Four cascades, then the lamp layers.
     shadow_views: Vec<rhi.View>
@@ -226,6 +229,18 @@ pub fn Frame.set_shadow_size(mut f: Frame, size: u32) needs { rhi.Host } {
     for i in 0..CASCADES { f.shadow_views[i.to_u64()] = rhi.view(f.shadow, rhi.ViewDesc { dim: .D2, layer: i, layers: 1 }) }
     f.shadow_size = size
     f.cascades = Vec.filled(CASCADES.to_u64(), Cascade {})
+    if f.w != 0 { f.regroup() }
+    rhi.destroy_texture(old)
+}
+/// The same for the shadow maps of lamps, `LAMP_SIZE` unless set: 24 maps, 4 bytes a texel.
+pub fn Frame.set_lamp_size(mut f: Frame, size: u32) needs { rhi.Host } {
+    if size == f.lamp_size { return }
+    let old = f.lamps
+    let first = CASCADES.to_u64()
+    for i in 0..LAMP_LAYERS.to_u64() { rhi.destroy_view(f.shadow_views[first + i]) }
+    f.lamps = rhi.texture(rhi.TextureDesc { w: size, h: size, layers: LAMP_LAYERS, format: DEPTH, usage: rhi.TEX_RENDER | rhi.TEX_BIND })
+    for i in 0..LAMP_LAYERS { f.shadow_views[first + i.to_u64()] = rhi.view(f.lamps, rhi.ViewDesc { dim: .D2, layer: i, layers: 1 }) }
+    f.lamp_size = size
     if f.w != 0 { f.regroup() }
     rhi.destroy_texture(old)
 }
@@ -415,7 +430,7 @@ pub fn Frame.begin(mut f: Frame, w: u32, h: u32, time: f64, camera: Camera, env:
     let scale = 23.0 / (CLUSTER_FAR / CLUSTER_NEAR).log2()
     for v in [env.fog_density, env.fog_falloff, env.fog_base, env.fog_max, env.wind.x, env.gust, env.wind.z, 1.0, rw.to_f32(), rh.to_f32(), 1.0 / rw.to_f32(), 1.0 / rh.to_f32()] { u.push(v) }
     for v in [n.to_u32(), f.index, lit.len().to_u32(), 0u32] { u.push(std.f32.from_bits(v)) }
-    for v in [env.wetness.clamp(0.0, 1.0), (env.sun_width * 0.01745329).tan(), if f.index == 0 { 0.0 } else { f.post.ao.clamp(0.0, 1.0) }, 0.0, scale, 1.0 - scale * CLUSTER_NEAR.log2(), 0.0, 0.0] { u.push(v) }
+    for v in [env.wetness.clamp(0.0, 1.0), (env.sun_width * 0.01745329).tan(), if f.index == 0 { 0.0 } else { f.post.ao.clamp(0.0, 1.0) }, f.turn, scale, 1.0 - scale * CLUSTER_NEAR.log2(), 0.0, 0.0] { u.push(v) }
     for c in f.cascades { u.push(c.size) }
     for c in f.cascades { u.push(c.depth) }
     rhi.write_f32(f.uni, 0, u)
@@ -457,7 +472,7 @@ fn Frame.send_lights(f: Frame, lights: [Light], n: u64, lit: [u64]) needs { rhi.
         let s = f.slots[i]
         first[s.index] = true
         push_light(mut l, lights[s.index])
-        for v in [slot_layer(i).to_f32(), 2.0 * (lamp_fov(s.light) * 0.5).tan() / LAMP_SIZE.to_f32(), 0.0, 0.0] { info.push(v) }
+        for v in [slot_layer(i).to_f32(), 2.0 * (lamp_fov(s.light) * 0.5).tan() / f.lamp_size.to_f32(), 0.0, 0.0] { info.push(v) }
     }
     for i in 0..n { if !first[i] { push_light(mut l, lights[i]) } }
     if n > 0 { rhi.write_f32(f.lights, 0, l) }
@@ -480,7 +495,7 @@ fn Frame.send_look(f: Frame, proj: math.Mat4, back: math.Mat4, dt: f32) needs { 
     push4(mut u, p.lift, p.contrast)
     push4(mut u, p.gamma, p.sharpen.clamp(0.0, 1.0))
     push4(mut u, p.gain, p.lens)
-    for v in [p.aperture, std.f32.max(p.focus, 0.05), 1.0 / proj.x_axis.x, 1.0 / proj.y_axis.y, p.ao_radius, f.env.exposure, if f.index == 0 { 1.0 } else { 0.0 }, f.camera.near] { u.push(v) }
+    for v in [p.aperture, std.f32.max(p.focus, 0.05), 1.0 / proj.x_axis.x, 1.0 / proj.y_axis.y, p.ao_radius, f.env.exposure, if f.index == 0 { 1.0 } else { std.f32.fract(f.turn) * 0.4 }, f.camera.near] { u.push(v) }
     push_mat(mut u, back)
     rhi.write_f32(f.chain.uni, 0, u)
 }

@@ -133,6 +133,8 @@ pub struct Batch {
     count: u64 = 0
     sorted: Vec<u32> = []
     palette: Vec<f32> = []
+    /// Films: see `between`.
+    blend: Option<Blend> = .None
     /// Lot 0 holds this frame's instances, the others are placed.
     lots: Vec<Lot>
     pal_buf: rhi.Buffer = rhi.Buffer {}
@@ -479,8 +481,53 @@ fn Lot.add_run(mut l: Lot, part: u32, look: u32, first: u32, count: u32, balls: 
         i = to
     }
 }
+/// The pushes of the last step and of this one.
+struct Blend { t: f32, was: Pushed, now: Pushed }
+struct Pushed { count: u64 = 0, words: Vec<u32> = [], part_of: Vec<u32> = [], palette: Vec<f32> = [] }
+/// For films made of subframes of a game that moves in ticks: draws what is pushed `t` of the way from the pushes of the
+/// last step to these. `fresh` tells that the game has moved on since the last `upload`. Call before `upload`, every frame.
+pub fn Batch.between(mut b: Batch, t: f32, fresh: bool) {
+    let k = b.blend.take() ?? Blend { t, was: Pushed {}, now: Pushed {} }
+    k.t = t
+    if fresh { k.was = std.mem.replace(mut k.now, Pushed {}) }
+    b.blend = .Some(k)
+}
+/// Moves the pushes back towards those of the last step: each to the instance of the same part pushed as often before it.
+fn Batch.ease(mut b: Batch) {
+    let .Some(k) = b.blend.take() else { return }
+    let n = b.count
+    let now = Pushed { count: n, words: b.words[0..n * 16].to_vec(), part_of: b.part_of[0..n].to_vec(), palette: b.palette.clone() }
+    let old = k.was
+    let next: Vec<u32> = Vec.filled(b.parts.len() + 1, 0u32)
+    for i in 0..old.count { next[old.part_of[i].to_u64() + 1] += 1 }
+    for p in 0..b.parts.len() { next[p + 1] += next[p] }
+    let ends = next[1..].to_vec()
+    let at: Vec<u32> = Vec.filled(old.count, 0u32)
+    let fill = next.clone()
+    for i in 0..old.count {
+        let p = old.part_of[i].to_u64()
+        at[fill[p].to_u64()] = i.to_u32()
+        fill[p] += 1
+    }
+    for i in 0..n {
+        let p = b.part_of[i].to_u64()
+        if next[p] >= ends[p] { continue }
+        let o = at[next[p].to_u64()].to_u64() * 16
+        next[p] += 1
+        let far: f32 = 0.0
+        for c in [3u64, 7, 11] { far = std.f32.max(far, (f32.from_bits(old.words[o + c]) - f32.from_bits(now.words[i * 16 + c])).abs()) }
+        if far > 1.5 { continue }
+        for c in 0..12u64 {
+            let x = f32.from_bits(old.words[o + c])
+            b.words[i * 16 + c] = (x + (f32.from_bits(now.words[i * 16 + c]) - x) * k.t).to_bits()
+        }
+    }
+    if old.palette.len() == b.palette.len() { for i in 0..b.palette.len() { b.palette[i] = old.palette[i] + (b.palette[i] - old.palette[i]) * k.t } }
+    b.blend = .Some(Blend { t: k.t, was: old, now })
+}
 /// Sends this frame's instances to the GPU. Call once, before recording passes.
 pub fn Batch.upload(mut b: Batch) needs { rhi.Host } {
+    b.ease()
     let n = b.count
     let next: Vec<u32> = Vec.filled(b.parts.len() + 1, 0u32)
     for i in 0..n { next[b.part_of[i].to_u64() + 1] += 1 }
