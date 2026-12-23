@@ -137,7 +137,7 @@ beast.draw(mut batch, eye)
 | `ashwarden`, kind `spirit` | `spirit height= hover=`, `hood deep= tail=`, `eyes size=`, `mantle rows=0..3`, `cloak folds=4..10 wide= torn=`, `sleeves long=`, `hands long=`, `cinders count=0..6`; colours cloak ember lining bone glow | notice attack hit haunt heap rise beckon mourn die |
 
 `play("open")` plays a move, `play_text("bow", "0; 0.4 nod -20; 0.9 rest")` one of your own out of the knobs in `creature.knobs`; `hurt(push, quiet)` knocks it
-back; `joint("sting")` is a joint in the world. Moves with `loop` (`fly`, `die`, `feast`, `heap`) last until `stop`.
+back; `joint("sting")` is a joint in the world. `play("strike")` without a target hits what lies ahead. Moves with `loop` (`fly`, `die`, `feast`, `heap`) last until `stop`.
 `play("heap")` leaves the spirit as a heap of dark cloth, and `play("rise")` lifts it out of it: the eyes catch fire at the mark `eyes`. Its cloak is cloth that hangs from the
 shoulders, so starts, turns and stops run down the folds.
 
