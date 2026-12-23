@@ -8,6 +8,12 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ## [Unreleased]
 
+### Changed
+- Model recipes: a `loft` with a negative size, or with an empty section in the middle, is refused; it used to give a wrong shape. For a line of points use `pipe`.
+
+### Fixed
+- Model recipes: `ground=no` means no. A `param` or loop variable that hides a material (`param paint=0.3`, then `mat=paint`) is named in the error, as is a length given beside `from` and `to`.
+
 ## [0.1.0] - 2026-12-22
 
 The first complete version, kept private: 0.2.0 is the first public one. Needs the Blood compiler 0.0.19.
