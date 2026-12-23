@@ -39,6 +39,9 @@ memory and errors do not suffer from that. Server on 8 fast cores, players on 4 
 
 - A neighbour's action within 150 ms (99 %) is **missed** with a snapshot in every second tick, the default: 200 ms even with 100 players. With
   `snapshot_every: 1` it was 148 ms for 100 players, at 2.3 KB/s; 500 in a square then take 16 to 18 KB/s each and about 1.6 times the server's work.
+- **Memory still grows while players come and go**, by about 2 MB a minute with 500 players of whom 12 % leave each second (31 to 59 MB in 12 minutes),
+  0.4 MB a minute with 3 %; it is level at 32 MB when nobody leaves. What the server holds does not grow: the memory allocator of Blood 0.0.19 opens new
+  pages while old ones are half free, mostly for packets of up to 64 bytes. `long` fails until that is better.
 - 4,000 players cost the bots themselves 88 % of one slow core.
 - A server that stops for 0.15 to 0.5 s loses no press; when all inputs differ and it stops for 1.2 s, two presses of one button become one.
 
