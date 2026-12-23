@@ -146,7 +146,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `vgeo` scenes take about a third less GPU time. Call `v.light(frame, mut cmd)` after the shadow passes and before `begin_opaque` to get all of it.
 - Water takes about a sixth less GPU time; particle fluids skip empty blocks and hidden drops.
 - Scattering plants takes half the time in browsers.
-- Loading: models are shaded in half the time, plants are painted faster, and a browser game with sound no longer stands still for up to a second while the sound starts.
+- Loading: models are shaded in half the time, plants are painted faster, and a browser game with sound no longer stands still for up to a second while the sound starts. On a first visit the meadow is ready in 5.7 s instead of 10.0, the Jungle in 3.4 instead of 6.7.
 
 ## [0.1.0] - 2026-12-22
 
