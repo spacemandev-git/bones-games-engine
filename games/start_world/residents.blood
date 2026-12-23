@@ -105,7 +105,7 @@ impl realm.World for Lived {
         l.places.retain { p => p.0 != uid }
         realm.World.leave(mut l.hill, mut s, mut store, uid)
     }
-    fn mail(mut l: Lived, mut s: net.Server, mut store: realm.Store, uid: u32, m: net.Mail) { if m.call != SAY || !l.mute(mut s, mut store, uid, m) { realm.World.mail(mut l.hill, mut s, mut store, uid, m) } }
+    fn mail(mut l: Lived, mut s: net.Server, mut store: realm.Store, uid: u32, m: net.Mail) { if m.call != SAY || !l.command(mut s, mut store, uid, m) { realm.World.mail(mut l.hill, mut s, mut store, uid, m) } }
     fn tick(mut l: Lived, mut s: net.Server, mut store: realm.Store, tick: u32) {
         realm.World.tick(mut l.hill, mut s, mut store, tick)
         l.live(mut s)
@@ -118,19 +118,26 @@ impl realm.World for Lived {
 }
 /// What the thinker would be asked now, when no program is there to be asked.
 pub fn Lived.take_asks(mut l: Lived) -> Vec<str> { [a.1.clone() for a in std.mem.take(mut l.asks)] }
-/// `/mute oda`, `/unmute oda`: whoever says it no longer hears them, and they no longer listen. False: these are ordinary words.
-fn Lived.mute(mut l: Lived, mut s: net.Server, mut store: realm.Store, uid: u32, m: net.Mail) -> bool {
-    let words = (std.text.from_utf8_slice(m.data) ?? "").split(" ")
-    if words.len() != 2 || words[0] != "/mute" && words[0] != "/unmute" { return false }
-    let i = l.v.sheets.find_index({ x => x.id == std.text.ascii_lower_str(words[1]) }) ?? return false
+/// `/mute oda`, `/unmute oda`: whoever says it no longer hears them, and they no longer listen. Nobody else hears of it, nor of anything else that
+/// begins with a slash. False: these are ordinary words.
+fn Lived.command(mut l: Lived, mut s: net.Server, mut store: realm.Store, uid: u32, m: net.Mail) -> bool {
+    let text = std.text.ascii_lower_str(std.text.from_utf8_slice(m.data) ?? "")
+    if !text.trim().starts_with("/") { return false }
+    let words = [w.clone() for w in text.trim().split(" ") if !w.is_empty()]
     let me = l.hill.find(uid) ?? return true
     if l.hill.people[me].purse < 20 { return true }
     l.hill.people[me].purse -= 20
+    let named: Option<u64> = if words.len() > 1 { l.v.sheets.find_index({ x => x.id == words[1] }) } else { .None }
+    if named.is_none() || words[0] != "/mute" && words[0] != "/unmute" {
+        s.tell(uid, NOTE, labelled(uid, "Type /mute or /unmute and a name: ${std.text.join([x.id.clone() for x in l.v.sheets], ", ")}. Only you see this."), true)
+        return true
+    }
+    let i = named ?? return true
     let who = l.souls[i].uid
     let quiet = words[0] == "/mute"
     l.hill.deaf.retain { d => d != (uid, who) }
     if quiet { l.hill.deaf.push((uid, who)) }
-    s.tell(uid, SAY, labelled(who, if quiet { "(You will not hear me any more. /unmute ${l.v.sheets[i].id} brings me back.)" } else { "(You hear me again.)" }), true)
+    s.tell(uid, NOTE, labelled(who, if quiet { "You hear no more of ${l.v.sheets[i].name}. /unmute ${l.v.sheets[i].id} changes that." } else { "You hear ${l.v.sheets[i].name} again." }), true)
     if uid < realm.FIRST_GUEST {
         let b = std.bytes.Bytes.new()
         for d in l.hill.deaf { if d.0 == uid { b.push_u32_le(d.1) } }
@@ -166,33 +173,58 @@ fn Lived.live(mut l: Lived, mut s: net.Server) {
         l.hill.hear(mut s, uid, net.Mail { from: uid, call: SAY, reliable: true, data: std.bytes.of_str(w.text) })
     }
     if l.said.len() > 1000 { l.said.clear() }
+    for n in l.v.take_nods() {
+        let p = l.hill.people.find_index({ p => !p.mind && l.voice(p.uid) == n.1.id }) ?? continue
+        s.tell(l.hill.people[p].uid, NOTE, labelled(l.souls[n.0].uid, "${l.v.sheets[n.0].name} heard you, and goes on."), true)
+    }
 }
-/// Somebody said something. It is meant for whom it names, or else for the nearest within five metres.
+/// Who somebody is to those who live here. Numbers of guests begin anew with every start of the server: this start belongs to who they are.
+fn Lived.voice(l: Lived, uid: u32) -> u64 { if uid < realm.FIRST_GUEST { uid.to_u64() } else { std.hash.mix64(uid.to_u64() ^ l.wall << 32) } }
+/// Where a name stands in words as a word of its own: "today" does not call Oda.
+fn called(words: str, name: str) -> Option<u64> {
+    let (b, n) = (std.bytes.of_str(words), std.bytes.of_str(name))
+    for k in 0..b.len() {
+        let end = k + n.len()
+        if end > b.len() { break }
+        if b[k..end] == n && (k == 0 || !letter(b[k - 1])) && (end == b.len() || !letter(b[end])) { return .Some(k) }
+    }
+    .None
+}
+fn letter(b: u8) -> bool { b >= 128 || b >= 48 && b < 58 || b >= 97 && b < 123 }
+/// Somebody said something. It is meant for the first whom it names, who answers or nobody does, or else for the nearest within five metres.
 fn Lived.listen(mut l: Lived, mut s: net.Server, uid: u32, text: str) {
     let from = l.hill.find(uid) ?? return
     let at = l.hill.people[from].at
     let low = std.text.ascii_lower_str(text)
     let (to, best): (Option<u64>, f32) = (.None, 5.0)
+    let (named, first): (Option<u64>, u64) = (.None, text.len())
+    for i in 0..l.v.len() { if called(low, l.v.sheets[i].id) is .Some(k) && k < first {
+        named = .Some(i)
+        first = k
+    } }
     for i in 0..l.v.len() {
+        if named is .Some(k) && k != i { continue }
         let me = l.hill.find(l.souls[i].uid) ?? continue
         let far = l.hill.people[me].at.far(at)
         if far > VOICE || l.hill.deaf.contains((uid, l.souls[i].uid)) { continue }
-        if low.contains(l.v.sheets[i].id) { far = -1.0 }
+        if named.is_some() { far = -1.0 }
         if far < best {
             to = .Some(i)
             best = far
         }
     }
-    let i = to ?? return
+    let i = to ?? {
+        if named is .Some(k) { s.tell(uid, NOTE, labelled(l.souls[k].uid, if l.hill.deaf.contains((uid, l.souls[k].uid)) { "You muted ${l.v.sheets[k].name}. /unmute ${l.v.sheets[k].id} changes that." } else { "${l.v.sheets[k].name} is too far away to hear you." }), true) }
+        return
+    }
     let who = l.souls[i].uid
-    // Numbers of guests begin anew with every start of the server: this start belongs to who they are.
-    let voice = if uid < realm.FIRST_GUEST { uid.to_u64() } else { std.hash.mix64(uid.to_u64() ^ l.wall << 32) }
+    let voice = l.voice(uid)
     let place = l.places.find_index({ p => p.0 == uid })
     let by = residents.Who { id: voice, name: l.hill.people[from].name.clone(), from: if place is .Some(k) { l.places[k].1 } else { 0 } }
     if !l.souls[i].voices.contains(voice) && l.souls[i].voices.len() < 1000 { l.souls[i].voices.push(voice) }
     if !l.told.contains((uid, who)) {
         l.told.push((uid, who))
-        s.tell(uid, SAY, labelled(who, "(I am a machine, not a person. /mute ${l.v.sheets[i].id} and you hear no more of me.)"), true)
+        s.tell(uid, NOTE, labelled(who, "${l.v.sheets[i].name} is a machine, not a person. Type /mute ${l.v.sheets[i].id} to hear no more of it."), true)
     }
     l.v.happen(i, residents.SPOKEN_TO, by, text)
 }

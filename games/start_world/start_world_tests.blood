@@ -168,3 +168,88 @@ test "only names of settings are passed on to a thinker" {
     for bad in ["A=1", "2B", "A,,B", "A B", "A;B"] { assert h.take(["--thinker-env", bad.clone()]).len() == 2 }
     assert h.pass.len() == 2
 }
+/// Oda, Nell and Bram, all in earshot of each other.
+fn three() -> Lived {
+    let l = Lived.new(1440, 1)
+    for n in ["oda", "nell", "bram"] {
+        let bad = l.add("resident $n\n  name $n Smith\n  home croft\n  may walk, talk, count, sit\n  wakes spoken_to\n  habit d\n  says spoken_to: Seven.\n  budget 12 thoughts a day\n", [("d", "-> sit")])
+        assert bad.is_empty()
+    }
+    l
+}
+fn told(s: net.Server, uid: u32, call: u16) -> Vec<str> { [std.text.from_utf8_lossy(w.data[4..]) for w in s.outbox if w.to == uid && w.call == call] }
+/// Who of them remembers words of player 1 that hold `text`.
+fn heard_by(l: Lived, text: str) -> Vec<str> { [f.id.clone() for f in l.v.folk if f.journal.find("talk:1") is .Some(n) && n.text.contains(text)] }
+test "whoever is named answers, or nobody does" {
+    provide { std.sys.Host } {
+        let (l, s, store) = (three(), net.Server.new(world_desc()), realm.Store.in_memory()?)
+        realm.World.open(mut l, mut store)
+        come(mut l, mut s, mut store, 1, "Ann", 1)
+        l.listen(mut s, 1, "What are you doing today, Nell?")
+        assert heard_by(l, "today") == ["nell"]
+        l.listen(mut s, 1, "Good soda by the bramble")
+        assert heard_by(l, "soda").len() == 1
+        l.listen(mut s, 1, "Bram, where is Nell?")
+        assert heard_by(l, "where") == ["bram"]
+        realm.World.mail(mut l, mut s, mut store, 1, net.Mail { from: 1, call: SAY, reliable: true, data: std.bytes.of_str("/mute oda") })
+        l.listen(mut s, 1, "ODA, one more?")
+        assert heard_by(l, "one more").is_empty()
+        for p in mut l.hill.people { if p.uid == l.souls[1].uid { p.at = Walker { x: l.souls[0].x, z: l.souls[0].z - VOICE - 2.0 } } }
+        s.outbox.clear()
+        l.listen(mut s, 1, "Nell, are you there?")
+        assert heard_by(l, "there").is_empty() && told(s, 1, NOTE).len() == 1
+    }
+}
+test "that they are machines is said where no answer can cover it" {
+    provide { std.sys.Host } {
+        let (l, s, store) = (lived(), net.Server.new(world_desc()), realm.Store.in_memory()?)
+        realm.World.open(mut l, mut store)
+        come(mut l, mut s, mut store, 1, "Ann", 1)
+        for t in 0..300u32 {
+            if t % 40 == 0 { l.listen(mut s, 1, "hello oda") }
+            realm.World.tick(mut l, mut s, mut store, t)
+        }
+        assert [1u32 for x in told(s, 1, NOTE) if x.contains("is a machine, not a person")].len() == 1
+        assert told(s, 1, SAY).len() > 0 && !told(s, 1, SAY).any({ x => x.contains("not a person") })
+    }
+    let notes: Vec<Said> = []
+    pin(mut notes, 7, "Oda is a machine, not a person.")
+    let left = notes[0].left
+    for _ in 0..50u32 { for who in [7u32, 8, 9] { pin(mut notes, who, "heard you") } }
+    assert notes.len() == 4 && notes[0].text.contains("machine") && notes[0].left == left && left > 8.0
+}
+test "a command is between the player and the world, however it is spelt" {
+    provide { std.sys.Host } {
+        let (l, s, store) = (three(), net.Server.new(world_desc()), realm.Store.in_memory()?)
+        realm.World.open(mut l, mut store)
+        come(mut l, mut s, mut store, 1, "Ann", 1)
+        come(mut l, mut s, mut store, 2, "Bob", 2)
+        for text in ["/mute", "/mute odda", "/unmute", " /mute", "/mut oda", "/", "/mute  "] {
+            s.outbox.clear()
+            for p in mut l.hill.people { p.purse = PURSE }
+            realm.World.mail(mut l, mut s, mut store, 1, net.Mail { from: 1, call: SAY, reliable: true, data: std.bytes.of_str(text) })
+            assert s.outbox.len() == 1 && told(s, 1, NOTE).len() == 1 && l.hill.heard.is_empty() && l.hill.deaf.is_empty()
+        }
+        for p in mut l.hill.people { p.purse = PURSE }
+        realm.World.mail(mut l, mut s, mut store, 1, net.Mail { from: 1, call: SAY, reliable: true, data: std.bytes.of_str(" /Mute  Oda ") })
+        assert l.hill.deaf == [(1u32, l.souls[0].uid)]
+    }
+}
+test "whoever speaks to somebody who lives here sees that they were heard" {
+    provide { std.sys.Host } {
+        let (l, s, store) = (lived(), net.Server.new(world_desc()), realm.Store.in_memory()?)
+        realm.World.open(mut l, mut store)
+        come(mut l, mut s, mut store, 1, "Ann", 1)
+        come(mut l, mut s, mut store, 2, "Bob", 2)
+        l.listen(mut s, 1, "hello oda")
+        l.listen(mut s, 2, "hello oda")
+        for t in 0..60u32 { realm.World.tick(mut l, mut s, mut store, t) }
+        assert [1u32 for x in told(s, 1, NOTE) if x.contains("heard you")].len() == 1 && told(s, 2, SAY).len() == 1
+        for k in 0..12u32 {
+            s.outbox.clear()
+            l.listen(mut s, 1, "how many, oda?")
+            for t in 0..100u32 { realm.World.tick(mut l, mut s, mut store, 60 + k * 100 + t) }
+            assert told(s, 1, SAY).len() + told(s, 1, NOTE).len() == 1
+        }
+    }
+}
