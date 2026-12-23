@@ -64,6 +64,10 @@ struct Ase {
     cues: Vec<(u64, str)> = []
     notes: Vec<str> = []
     left: u64
+    /// Pixels and tiles that may still be looked at while drawing: one stored picture can be shown any number of times.
+    work: u64
+    /// Bytes of names and remarks that may still be copied.
+    room: u64 = COPIES
 }
 /// What a user data block belongs to: the block before it.
 @derive(Copy) enum Owner { None, Layer, Cel { frame: u64 }, Slice { from: u64 }, Tag { next: u64 } }
@@ -87,7 +91,7 @@ fn ase_open(name: str, b: [u8], max_pixels: u64) -> Ase fails { Error } {
     if w < 1 || h < 1 { fail no("$name has an empty canvas of $w x $h") }
     if count == 0 { fail no("$name has no frames") }
     if w.to_u64() * h.to_u64() > max_pixels { fail no("$name has a canvas of $w x $h, too large to read") }
-    let a = Ase { name: name.clone(), w, h, depth, clear, layer_opacity: flags & 1 != 0, group_blend: flags & 2 != 0, left: max_pixels }
+    let a = Ase { name: name.clone(), w, h, depth, clear, layer_opacity: flags & 1 != 0, group_blend: flags & 2 != 0, left: max_pixels, work: std.num.min(std.num.min(max_pixels, 1 << 40) * 32, 300_000_000 + b.len() * 2000) }
     a.palettes.push([0xff000000u32 | (i * 0x010101) for i in 0..256u32])
     c.at = 128
     for f in 0..count {
@@ -153,7 +157,11 @@ fn Ase.frame(mut a: Ase, b: [u8], mut c: Cur, f: u64, speed: u32) fails { Error 
                 let text = if flags & 1 != 0 { p.text(b)? } else { "" }
                 match owner {
                     .Cel { frame } => if !text.is_empty() { a.cues.push((frame, text)) }
-                    .Slice { from } => for i in from..a.slices.len() { a.slices[i].text = text.clone() }
+                    .Slice { from } => {
+                        a.copies((a.slices.len() - from) * (text.len() + 64))?
+                        for i in from..a.slices.len() { a.slices[i].text = text.clone() }
+                        owner = .None
+                    }
                     .Tag { next } => {
                         if next < a.tags.len() { a.tags[next].text = text }
                         owner = .Tag { next: next + 1 }
@@ -203,6 +211,14 @@ fn Ase.layer(mut a: Ase, b: [u8], mut p: Cur) fails { Error } {
 fn Ase.spend(mut a: Ase, pixels: u64) fails { Error } {
     if pixels > a.left { fail no("${a.name} unpacks to more pixels than may be read; make it smaller or read it with a larger max_pixels") }
     a.left -= pixels
+}
+fn Ase.draws(mut a: Ase, steps: u64) fails { Error } {
+    if steps > a.work { fail no("${a.name} shows the same pictures so often that drawing it would take minutes; merge layers or make it smaller") }
+    a.work -= steps
+}
+fn Ase.copies(mut a: Ase, bytes: u64) fails { Error } {
+    if bytes > a.room { fail no("${a.name} repeats long names or remarks on so many slices that they do not fit into memory") }
+    a.room -= bytes
 }
 fn Ase.cel(mut a: Ase, b: [u8], mut p: Cur, f: u64) fails { Error } {
     let layer = p.u16(b)?.to_u64()
@@ -298,6 +314,7 @@ fn Ase.slice(mut a: Ase, b: [u8], mut p: Cur) fails { Error } {
         let from = p.u32(b)?
         let (x, y) = (p.i32(b)?.to_f32(), p.i32(b)?.to_f32())
         let (w, h) = (p.u32(b)?.to_f32(), p.u32(b)?.to_f32())
+        a.copies(name.len() + 64)?
         let s = Slice { name: name.clone(), from, box: ui.rect(x, y, w, h) }
         if flags & 1 != 0 {
             let (cx, cy) = (p.i32(b)?.to_f32(), p.i32(b)?.to_f32())
@@ -373,6 +390,8 @@ fn Ase.home(a: Ase, layer: u64) -> Option<u64> {
 /// Draws the layers inside `group` (or all) of a frame.
 fn Ase.compose(mut a: Ase, f: u64, group: Option<u64>, layers: [bool], mut out: sprite.Art) fails { Error } {
     a.spend(out.w.to_u64() * out.h.to_u64())?
+    // Each looks for its groups.
+    a.draws((a.frames[f].cels.len() + a.layers.len()) * 8)?
     let parts: Vec<Part> = []
     for i in 0..a.frames[f].cels.len() {
         let c = a.frames[f].cels[i]
@@ -383,10 +402,11 @@ fn Ase.compose(mut a: Ase, f: u64, group: Option<u64>, layers: [bool], mut out: 
     for p in parts {
         let (blend, opacity) = (a.layers[p.layer].blend, a.layers[p.layer].opacity)
         if p.cel is .Some(i) {
-            a.paint(f, i, blend, opacity, mut out)
+            a.paint(f, i, blend, opacity, mut out)?
             continue
         }
         let any = false
+        a.draws(a.frames[f].cels.len() * 8)?
         for c in a.frames[f].cels { if layers[c.layer] && a.inside(c.layer, p.layer) { any = true } }
         if !any || opacity == 0 { continue }
         let own = sprite.Art.new(out.w, out.h)
@@ -402,12 +422,13 @@ fn Ase.inside(a: Ase, layer: u64, group: u64) -> bool {
     }
     false
 }
-fn Ase.paint(mut a: Ase, f: u64, cel: u64, blend: u32, opacity: u32, mut out: sprite.Art) {
+fn Ase.paint(mut a: Ase, f: u64, cel: u64, blend: u32, opacity: u32, mut out: sprite.Art) fails { Error } {
     let c = a.frames[f].cels[cel]
     let (cx, cy, cz, layer) = (c.x, c.y, times255(c.opacity, opacity), c.layer)
     // A linked picture shows the one of another frame. A link to a link is not written by anyone, so one step is enough.
     let (g, k) = if c.link is .Some(to) {
         let at: Option<u64> = .None
+        if to < a.frames.len() { a.draws(a.frames[to].cels.len())? }
         if to < a.frames.len() { for i in 0..a.frames[to].cels.len() { if a.frames[to].cels[i].layer == layer && a.frames[to].cels[i].link is .None { at = .Some(i) } } }
         let .Some(i) = at else { return }
         // The place is that of the picture it links to.
@@ -415,8 +436,11 @@ fn Ase.paint(mut a: Ase, f: u64, cel: u64, blend: u32, opacity: u32, mut out: sp
         cy = a.frames[to].cels[i].y
         (to, i)
     } else { (f, cel) }
-    let s = a.frames[g].cels[k]
     if cz == 0 { return }
+    let (sw, sh) = (a.frames[g].cels[k].w.to_u64(), a.frames[g].cels[k].h.to_u64())
+    // Of a tile map all is looked at, of a picture what lies on the canvas.
+    a.draws(if a.frames[g].cels[k].map.len() > 0 { sw * sh + out.w.to_u64() * out.h.to_u64() + a.tilesets.len() } else { std.num.min(sw, out.w.to_u64()) * std.num.min(sh, out.h.to_u64()) + 1 })?
+    let s = a.frames[g].cels[k]
     let palette = a.palettes[a.frames[f].palette]
     let solid = a.layers[layer].background
     if s.map.len() == 0 {
@@ -499,19 +523,24 @@ fn Set.pivots(mut s: Set, o: Options) {
     for q in s.slices { if q.name == "pivot" { name = "pivot" } }
     if name.is_empty() { for q in s.slices { if name.is_empty() && q.pivot.is_some() { name = q.name.clone() } } }
     if name.is_empty() { return }
-    for q in s.slices {
+    // The last one that begins at or before a frame counts: from the back, each fills what is still open before it.
+    let open = s.frames.len()
+    for n in 0..s.slices.len() {
+        let q = s.slices[s.slices.len() - 1 - n]
         if q.name != name { continue }
         let (x, y) = if q.pivot is .Some(p) { (q.box.x + p[0], q.box.y + p[1]) } else { (q.box.x + q.box.w * 0.5, q.box.y + q.box.h * 0.5) }
-        for i in q.from.to_u64()..s.frames.len() {
+        for i in q.from.to_u64()..open {
             s.frames[i].px = x
             s.frames[i].py = y
         }
+        open = std.num.min(open, q.from.to_u64())
     }
 }
 /// Adds a clip of frames in a row. `way`: 0 forward, 1 backward, 2 there and back, 3 back and there. `times`: how many passes, 0 for ever.
 /// `text` may say more: `once`, `next=idle`, `speed=1.5`, `step@2`.
 fn Set.clip(mut s: Set, name: str, frames: [u32], way: u32, times: u32, text: str, cues: [(u64, str)]) {
     let n = frames.len()
+    if !s.plays(name, n) { return }
     let c = sprite.Clip { name: name.clone(), poses: [], rounds: times }
     let there = [frames[if way % 2 == 1 { n - 1 - i } else { i }] for i in 0..n]
     if way < 2 || n < 2 { c.poses = there } else {
@@ -523,14 +552,36 @@ fn Set.clip(mut s: Set, name: str, frames: [u32], way: u32, times: u32, text: st
         } else {
             c.poses = there.clone()
             let passes = std.num.min(times.to_u64(), std.num.max(8192 / n, 1))
+            if !s.plays(name, passes * n) { return }
             for k in 1..passes { for i in 0..n - 1 { c.poses.push(if k % 2 == 1 { back[i] } else { there[i + 1] }) } }
             if passes < times.to_u64() { s.note("tag $name plays $times times; only $passes are kept") }
             c.rounds = 1
         }
     }
-    for i in 0..c.poses.len() { for q in cues { if q.0 == c.poses[i].to_u64() { c.cues.push(sprite.Cue { at: i.to_u32(), name: q.1.clone() }) } } }
+    if cues.len() > 0 {
+        // The words of each picture, by its number.
+        let of: std.Map<u64, Vec<u32>> = std.Map.new()
+        for k in 0..cues.len() {
+            let l = of.remove(cues[k].0) ?? []
+            l.push(k.to_u32())
+            of.insert(cues[k].0, l)
+        }
+        for i in 0..c.poses.len() { if of.get_view(c.poses[i].to_u64()) is .Some(l) {
+            if !s.plays(name, l.len() * 8) { return }
+            for k in 0..l.len() { c.cues.push(sprite.Cue { at: i.to_u32(), name: cues[l[k].to_u64()].1.clone() }) }
+        } }
+    }
     s.tune(mut c, text)
     s.clips.push(c)
+}
+/// Takes room for `n` more pictures in clips. Small files can name the same ones without end; what does not fit is left out, and said.
+fn Set.plays(mut s: Set, name: str, n: u64) -> bool {
+    if n > PLAYS - std.num.min(s.played, PLAYS) {
+        s.note("clip $name is left out: all clips together show more than $PLAYS pictures and events")
+        return false
+    }
+    s.played += n
+    true
 }
 /// Applies the words behind a clip.
 fn Set.tune(mut s: Set, mut c: sprite.Clip, text: str) {
