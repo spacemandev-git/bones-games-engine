@@ -21,6 +21,8 @@ g.level.draw(mut g.k)    g.hero.draw(mut g.k)    g.k.batch.push(…)    g.k.show
 **Rules of a game**: `level.take(feet, 0.7)` collects pickups, `left()` and `nearest(feet)` (the next one), `at_goal`, `entered` (triggers), `talker`, `way` (walkable route), `spawn_of`, `find`, `tagged` (where all with a tag are now, scripts included), `route`, `reset`.
 `tagged` finds hazards and platforms, `slide` moves a gate. `Chaser` is a creature that follows somebody. `Hero.learn`, `learn_whole`, `act` and `grip` give a hero gestures, moves of the whole body and a thing to hold; `k.actor(name, looks)` makes a character that you move yourself (`settle` after its pose, `show` to draw), `Actor.reach` and `hold` lead its hands; `k.hearts` and `caption` a simple display.
 **Menus**: title, pause, settings and rebinding exist; `k.over(title, stars, rows)` ends a round. `k.hear`, `hear_at`, `burst`, `light`, `intensity` (of the music).
+**Touch**: once a finger is used there is a pause button, a stick wherever the left half is touched, the camera on the right half, and a button with the label of every `bind`. `KitDesc.touch_controls: false` leaves only the pause button, for games played by pointing.
+**Leaving the window** pauses, except under `tools/dev.sh`, for tools, and with `KitDesc.pause_away: false`, for a match that goes on.
 **Own passes**: instead of `show`, call `open_scene`, `cast_shadows`, `solids`, `clear_things`, `close_scene` with yours between them.
 **Films**: `kit.Film.open(k, "intro")`, `follow`, then `show` instead of `Hero.film`.
 
