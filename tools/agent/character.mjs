@@ -1,0 +1,250 @@
+// People from recipes: make one, look at it from all sides, film a move, let the engine look for faults, list the words. The recipe is
+// read by a program that is built already, so an edit shows after a second or two.
+import { existsSync, readFileSync, writeFileSync, mkdirSync, rmSync, readdirSync, statSync } from 'node:fs'
+import { join, dirname } from 'node:path'
+import { ROOT, Refusal, inside, output, rel, games, game } from './core.mjs'
+import { program, saving } from './make.mjs'
+import { load, save, sheet, shrink } from './png.mjs'
+
+const LOOKS = ['facet', 'painted', 'real'], STUDIO = 'character', DRAWN = { BONES_HEADLESS: '1', BONES_LAZY: '1', BONES_FRAMES: '100000' }, BLIND = { BONES_HEADLESS: '1', BONES_DRAW: '0', BONES_FRAMES: '100000' }
+const shot = (ctx, name, out) => out ? output(out, '.png') : ctx.session.path('shots', `character-${name}-${Date.now().toString(36)}.png`)
+
+/// The recipes of a file: all of a .txt, with `=== name` before each when there are several, or the text between """ in a .blood file.
+export function recipes(text, name) {
+  const q = text.indexOf('"""'), body = q < 0 ? text : text.slice(q + 3, text.indexOf('"""', q + 3) < 0 ? undefined : text.indexOf('"""', q + 3)), out = []; let at = { name, lines: [] }
+  for (const l of body.split('\n')) { const m = /^\s*===\s*(\S.*?)\s*$/.exec(l); if (m) { if (at.lines.join('').trim()) out.push(at); at = { name: m[1], lines: [] } } else at.lines.push(l) }
+  if (at.lines.join('').trim()) out.push(at); return out.map(r => ({ name: r.name, text: r.lines.join('\n') }))
+}
+/// Where the recipe of a game is: hero.blood, as `character new` writes it, or the only file with a recipe between """.
+function ofGame(g) {
+  const d = join(ROOT, 'games', g), f = join(d, 'hero.blood'); if (existsSync(f)) return f
+  const l = readdirSync(d).filter(f => f.endsWith('.blood') && /"""\s*\n\s*(look (facet|painted|real)|body\b)/.test(readFileSync(join(d, f), 'utf8'))).map(f => join(d, f))
+  if (l.length === 1) return l[0]; throw new Refusal(`games/${g} has ${l.length ? `${l.length} files with a recipe` : 'no recipe'}`, l.length ? `name one of ${l.map(rel).join(', ')}` : 'write one: bones character new NAME')
+}
+/// What somebody means by a character: recipe text, a file, a game, or one of the ready names. Several, with commas.
+function who(ctx, what) {
+  if (!what?.trim()) throw new Refusal('say which character', 'a game (bones character new NAME makes one), a recipe file, a ready name such as ranger, or the recipe itself')
+  if (/\n|^\s*look\s/.test(what)) return { list: recipes(what, 'it'), from: 'the text' }
+  const list = [], from = []
+  for (const w of what.split(',').map(s => s.trim()).filter(Boolean)) {
+    if (/^[a-z][a-z0-9_]*$/.test(w)) {
+      if (!games().includes(w)) { list.push({ name: w, ready: true }); from.push(w); continue }
+      const f = ofGame(w); list.push(...recipes(readFileSync(f, 'utf8'), w)); from.push(rel(f)); continue
+    }
+    const f = inside(w, ROOT, 'recipe'); if (!existsSync(f) || !statSync(f).isFile()) throw new Refusal(`there is no file ${w}`, 'the path counts from the workspace')
+    const l = recipes(readFileSync(f, 'utf8'), rel(f).split('/').at(-1).replace(/\.\w+$/, '')); if (!l.length) throw new Refusal(`${rel(f)} holds no recipe`, 'a .blood file keeps it between """, a .txt file is one'); list.push(...l); from.push(rel(f))
+  }
+  return { list, from: from.join(', ') }
+}
+/// Runs the studio on some characters. Its complaints become refusals.
+async function studio(ctx, chars, env, draw = true) {
+  const set = { ...(draw ? DRAWN : BLIND), ...env }; let f
+  if (chars) {
+    if (chars.some(c => c.ready)) { const names = chars.filter(c => c.ready).map(c => c.name); if (names.length !== chars.length) throw new Refusal('ready characters and recipes cannot be mixed', `leave out ${names.join(', ')}, or put the recipes into one file`); set.WHO = names.join(',') }
+    else { f = ctx.session.path('scripts', `cast-${process.pid}-${Math.random().toString(36).slice(2, 8)}.txt`); writeFileSync(f, chars.map(c => `=== ${c.name}\n${c.text}`).join('\n') + '\n'); set.RECIPE = f }
+  }
+  const r = await program(ctx, STUDIO, [], set, 600000); if (f) rmSync(f, { force: true })
+  const wrong = [...r.text.matchAll(/^wrong\t(.*)$/gm)].map(m => m[1])
+  if (wrong.length) throw new Refusal(wrong[0], /called "|has no "|there are|did you mean/.test(wrong[0]) ? 'mend that line; every word: bones character words, every name: bones character list' : 'mend that line')
+  if (r.sig || r.code || /\[bones gpu\]|^blood (trap|failure)/m.test(r.text)) throw new Refusal(`the studio failed${r.sig ? ` (${r.sig})` : ''}`, `it said:\n${r.text.slice(-1500)}`)
+  return r
+}
+/// Cuts a picture of equal cells apart.
+function cells(im, w, h, n) {
+  const cols = Math.round(im.w / w); return Array.from({ length: n }, (_, i) => { const x = i % cols * w, y = Math.floor(i / cols) * h, px = Buffer.alloc(w * h * 4); for (let v = 0; v < h; v++) im.px.copy(px, v * w * 4, ((y + v) * im.w + x) * 4, ((y + v) * im.w + x + w) * 4); return { w, h, px } })
+}
+/// Draws cells `[{ cell, label }]` into one picture with captions.
+async function draw(ctx, chars, list, out, w, h, cols, env = {}) {
+  const raw = ctx.session.path('scripts', `raw-${process.pid}-${Math.random().toString(36).slice(2, 8)}.png`)
+  try {
+    await studio(ctx, chars, { OUT: raw, CELLS: list.map(c => c.cell).join(','), BONES_SIZE: `${w}x${h}`, COLS: String(cols), ...env })
+    save(out, sheet(cells(load(raw), w, h, list.length), list.map(c => c.label), w, cols)); return out
+  } finally { rmSync(raw, { force: true }) }
+}
+
+const VIEWS = ['front', 'side', 'back', 'other', 'three', 'portrait', 'face', 'profile', 'nape', 'chest', 'hands', 'feet']
+/// Everything there is to see of one character. Farther levels are drawn as large as the nearest: what is lost shows.
+const ALL = [['three', 'three quarters'], ['front', 'front'], ['side', 'side'], ['back', 'back'], ['portrait', 'portrait'], ['profile', 'profile'], ['nape', 'behind'], ['hands', 'hands'], ['chest', 'chest'], ['feet', 'feet'], ['three:1', 'level 1, middle'], ['three:2', 'level 2, far'], ['three:0:walk:1.3', 'walk'], ['three:0:run:1.2', 'run'], ['three:0:sit:1.5', 'sit'], ['front:0:wave:0.9', 'wave']]
+const cell = (w, i) => { const [v, l, m, t] = w.trim().split(':'); if (!VIEWS.includes(v)) throw new Refusal(`there is no view "${v}"`, `views: ${VIEWS.join(', ')}; with a level, a move and seconds: three:0:run:1.2`); return { cell: `${i}/${w.trim()}`, label: [v, +l ? `level ${l}` : '', m, t && `${t} s`].filter(Boolean).join(' ') } }
+
+/// The tables of the language, as the engine has them.
+async function words(ctx) {
+  const r = await studio(ctx, null, { ASK: 'words' }, false), t = { word: [], key: [], ready: [], socket: [], move: [], character: [] }
+  for (const l of r.text.split('\n')) { const [k, ...f] = l.split('\t'); if (t[k]) t[k].push(f) } if (!t.word.length) throw new Refusal('the studio told no words', r.text.slice(-500)); return t
+}
+const SORTS = { cuts: 'cut', haircuts: 'cut', hair: 'cut', beards: 'beard', wardrobe: 'garment', clothes: 'garment', garments: 'garment', gear: 'gear', things: 'gear', poses: 'pose', moves: 'move', faces: 'face', moods: 'mood', sockets: 'socket', characters: 'character' }
+const SHAPES = ['oval', 'round', 'long', 'square', 'heart', 'broad'], MOODS = ['neutral', 'happy', 'sad', 'angry', 'proud', 'tired', 'scared', 'sneaky']
+const BASE = look => `look ${look}\nbody age=30 height=1.76\ncolours main=#4a6a86 second=#3a3d4a hair=#4a2f1d\n`
+/// The names of one sort with a little picture each.
+async function list(ctx, a) {
+  if (!a.what) { const t = await words(ctx), n = k => t.ready.filter(r => r[0] === k && (!a.look || !r[1] || r[1] === a.look)), row = (k, name) => `${name}: ${[...new Set(n(k).map(r => r[2]))].join(', ')}`
+    return { text: [row('cut', 'haircuts (hair NAME)'), row('beard', 'beards (beard NAME)'), row('garment', 'wardrobe (wear NAME)'), row('gear', 'gear (gear NAME at=SOCKET)'), row('pose', 'poses (pose NAME)'), `moods (mood NAME): ${MOODS.join(', ')}`, `faces (face shape=NAME): ${SHAPES.join(', ')}`, `sockets: ${t.socket.map(s => s[0]).join(', ')}`, `moves: ${t.move.map(m => m[0]).join(', ')}`, `characters: ${t.character.map(m => m[0]).join(', ')}`, `with pictures: bones character list ${[...new Set(Object.keys(SORTS))].filter(k => !['haircuts', 'hair', 'clothes', 'garments', 'things'].includes(k)).join('|')} [--look facet|painted|real]`].join('\n') } }
+  const kind = SORTS[a.what.trim()]; if (!kind) throw new Refusal(`there is no list of "${a.what}"`, `pick one of ${Object.keys(SORTS).join(', ')}`)
+  const t = await words(ctx), look = a.look ?? 'real'; if (kind === 'socket') return { text: t.socket.map(s => s.join(': ')).join('\n') }
+  // A look's own entry stands before a common one.
+  const own = new Set(t.ready.filter(r => r[1] === look).map(r => r[0] + r[2])), names = kind === 'move' ? t.move.map(m => [m[0], '']) : kind === 'face' ? SHAPES.map(s => [s, '']) : kind === 'mood' ? MOODS.map(s => [s, '']) : kind === 'character' ? t.character.map(m => [m[0], '']) : t.ready.filter(r => r[0] === kind && (r[1] === look || !r[1] && !own.has(r[0] + r[3]))).map(r => [r[2], r[3]])
+  const wear = 'wear tshirt color=main\nwear jeans\nwear trainers\n', text = n => BASE(look) + ({ cut: `${wear}hair ${n}`, beard: `${wear}hair crop\nbeard ${n}`, garment: `hair crop\n${['jeans', 'trousers', 'shorts', 'chinos'].includes(n) ? 'wear tshirt color=main\n' : ''}wear ${n}`, gear: `${wear}hair crop\ngear ${n}`, pose: `${wear}hair crop\npose ${n}`, face: `${wear}hair crop\nface shape=${n}`, mood: `${wear}hair crop\nmood ${n} amount=1`, move: `${wear}hair crop` }[kind] ?? '')
+  const view = { cut: 'portrait', beard: 'portrait', face: 'face', mood: 'three' }[kind] ?? 'three', chars = kind === 'character' ? names.map(([n]) => ({ name: n, ready: true })) : kind === 'move' ? [{ name: 'it', text: text() }] : names.map(([n]) => ({ name: n, text: text(n) }))
+  const out = shot(ctx, a.what.trim(), a.out), square = view !== 'three', cellsOf = names.map(([n], i) => kind === 'move' ? { cell: `0/three:0:${n}:0.7`, label: n } : { cell: `${i}/${view}`, label: n })
+  await draw(ctx, chars, cellsOf, out, square ? 240 : 200, square ? 240 : 300, 8); return { text: [...names.map(([n, s]) => s ? `${n}: ${s}` : n), rel(out)].join('\n'), images: [out] }
+}
+
+const HERO = (name, text) => `/// The hero as text. While you change it, look with: bones character sheet ${name}
+namespace ${name}
+
+/// Every word: docs/CHARACTERS.md, or: bones character words
+pub const HERO: str = """
+${text.trim().split('\n').map(l => '    ' + l.trim()).join('\n')}
+"""
+`
+const GAME = name => `/// ${name}: one character on a floor. It looks at the camera; drag to turn round it, wheel to come near, WASD to walk, space for the next move.
+namespace ${name}
+
+pub struct Game { app: app.App, frame: gfx.Frame, batch: gfx.Batch, floor: u32, hero: Vec<cast.Actor>, turn: f32 = 0.4, far: f32 = 3.6, next: u64 = 0 }
+fn hero(mut b: gfx.Batch) -> cast.Actor needs { rhi.Host } fails { cast.Bad } {
+    let c = cast.build("${name}", HERO, cast.Options {})?
+    // One model for every level of detail; the actor picks by distance.
+    let models = [b.add(m) for m in c.models]
+    let a = cast.Actor.on(c, models)
+    a.walker.yaw = 3.14159
+    a
+}
+pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
+    let window = app.App.open("${name}", 1280, 720)
+    let frame = gfx.Frame.new()
+    let batch = gfx.Batch.new(frame)
+    let floor = batch.add_mesh(geo.box(math.Vec3.new(40.0, 0.2, 40.0)), geo.Material { albedo: math.Vec3.new(0.23, 0.24, 0.22), rough: 0.9 })
+    let who: Vec<cast.Actor> = try { [hero(mut batch)?] } catch { cast.Bad { why } => {
+        // A slip in the text: which line, what is wrong, what is allowed.
+        app.log(why)
+        window.quit = true
+        []
+    } }
+    Game { app: window, frame, batch, floor, hero: who }
+}
+pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    if g.hero.is_empty() || !g.app.begin() { return }
+    let i = g.app.input
+    if i.button[0] { g.turn -= i.mouse_dx * 0.01 }
+    g.far = (g.far * (1.0 - i.wheel * 0.08)).clamp(0.6, 14.0)
+    let go = anim.Move {
+        forward: if i.held(app.KEY_W) { 1.5 } else if i.held(app.KEY_S) { -1.2 } else { 0.0 }
+        turn: if i.held(app.KEY_A) { 1.8 } else if i.held(app.KEY_D) { -1.8 } else { 0.0 }
+    }
+    if i.hit(app.KEY_SPACE) {
+        let moves = anim.move_names()
+        g.hero[0].play(moves[g.next % moves.len()], false) catch { cast.Bad { why } => app.log(why) }
+        g.next += 1
+    }
+    let at = g.hero[0].walker.at
+    let to = at.add(math.Vec3.new(0.0, g.hero[0].cast.height * (if g.far < 1.6 { 0.88 } else { 0.52 }), 0.0))
+    let eye = to.add(math.Vec3.new(g.turn.sin() * g.far, 0.18 * g.far, g.turn.cos() * g.far))
+    g.hero[0].tick(cast.Act { go, look: .Some(eye) }, 1.0 / 60.0) { _x, _z => 0.0 }
+    g.batch.clear()
+    g.batch.push(g.floor, math.Mat4.from_translation(math.Vec3.new(0.0, -0.1, 0.0)))
+    g.hero[0].draw(mut g.batch, eye)
+    g.batch.upload()
+    let env = gfx.Environment { sun_dir: math.Vec3.new(-0.5, 0.8, 0.6), sun_color: math.Vec3.new(4.4, 4.0, 3.5), fog_density: 0.004 }
+    g.frame.begin(g.app.w, g.app.h, g.app.time, gfx.Camera { eye, target: to, fov: 0.6 }, env, [])
+    let c = rhi.Cmd.new()
+    for k in g.frame.shadows() {
+        g.frame.begin_shadow(mut c, k)
+        g.batch.cast(mut c)
+        c.end()
+    }
+    g.frame.begin_opaque(mut c)
+    g.batch.draw(mut c)
+    c.end()
+    g.frame.begin_late(mut c)
+    g.batch.draw_late(mut c)
+    c.end()
+    g.frame.finish(mut c)
+    let _ = c.submit()
+    g.app.end()
+}
+pub fn main() -> u8 {
+    provide { rhi.Host, rhi.Plat } {
+        let g = init()
+        while !g.app.quit { frame(mut g) }
+        0
+    }
+}
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat } { std.hot.box_new(init()) } }
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { rhi.Host, rhi.Plat } {
+        let g: Game = std.hot.box_take(h)
+        frame(mut g)
+        std.hot.box_put(h, move g)
+    }
+}
+`
+const PACKAGE = name => `/// \`${name}\`: one character, built from the text in hero.blood.
+Package {
+    name: "${name}"
+    entry: "${name}.main"
+    caps: [.Scheduler]
+    deps: [Dep { name: "app" }, Dep { name: "anim", caps: [.Scheduler] }, Dep { name: "cast", caps: [.Scheduler] }, Dep { name: "gfx" }, Dep { name: "geo" }, Dep { name: "rhi", allow_ffi: true }, Dep { name: "math", source: .Blood }]
+    ffi: Ffi { symbols: ["bones_start", "bones_frame"] }
+}
+`
+const FIRST = { facet: 'look facet\nbody age=32 sex=female build=athletic height=1.72\nhair ponytail color=chestnut\nwear longsleeve color=cream\nwear jerkin color=forest\nwear trousers color=umber\nwear long_boots\nwear sword_belt\npose relaxed', painted: 'look painted\nbody age=26 sex=female build=athletic height=1.72\nhair swept color=auburn\nwear tunic color=teal\nwear trousers color=umber\nwear belt\nwear boots\nwear scarf color=ochre\npose relaxed', real: 'look real\nbody age=34 sex=male build=average height=1.80\nhair side color=chestnut\nbeard stubble\nwear tshirt color=white\nwear jacket color=navy\nwear jeans\nwear work_boots\npose relaxed' }
+
+export const CHARACTER = {
+  character: {
+    about: 'People and other figures from a few lines of text: new (a game with one character to change), sheet (one picture with front, side, back, portrait, hands, levels of detail and moves), film (frames of a move), check (budget, what comes through clothes, flicker, weights, levels), list (haircuts, wardrobe, gear, faces, moods, moves … with pictures), random (believable people), words (the whole language), text (the recipe of a ready one). WHAT is a game, a recipe file, the recipe itself, or a ready name such as ranger. A recipe is read when it is drawn: no build after an edit.',
+    args: {
+      do: { type: 'string', pos: 0, required: true, choices: ['new', 'sheet', 'film', 'check', 'list', 'random', 'words', 'text'], about: 'what to do' },
+      what: { type: 'string', pos: 1, about: 'new: a name; sheet, film, check: a game, a recipe file, a ready name or the recipe itself, several with commas; list: haircuts, beards, wardrobe, gear, poses, moods, faces, moves, sockets, characters; random: how many; words: one word' },
+      look: { type: 'string', choices: LOOKS, about: 'facet (flat planes), painted (smooth and brushed) or real, for new, list and random' },
+      say: { type: 'string', about: 'for new: the recipe to begin with, lines separated by ; or line ends' },
+      view: { type: 'string', about: `for sheet: only these, with commas, larger: ${VIEWS.join(', ')}, each also with level, move and seconds as in three:0:run:1.2; for film: one` },
+      move: { type: 'string', about: 'for film: walk, run, sprint or a move from the list; for check: the moves to go through, with commas, or all' },
+      seconds: { type: 'number', about: 'for film: how long, default 1.6' }, frames: { type: 'number', about: 'for film: how many pictures, default 12' },
+      seed: { type: 'number', about: 'for random: the first number' }, style: { type: 'string', choices: ['folk', 'city', 'sport', 'work', 'fantasy'], about: 'for random: how they dress' },
+      save: { type: 'string', about: 'for random and text: a .txt file under games/NAME/assets/ or build/ for the recipes' }, out: { type: 'string', about: 'PNG file under build/ to write' }
+    },
+    run: async (ctx, a) => {
+      switch (a.do) {
+        case 'new': {
+          const n = a.what ?? ''; if (!/^[a-z][a-z0-9_]{1,30}$/.test(n)) throw new Refusal(`"${n}" cannot be a game name`, 'use small letters, digits and _, starting with a letter: bones character new hero')
+          if (existsSync(join(ROOT, 'games', n)) || existsSync(join(ROOT, 'engine', n)) || ['math', 'image', 'std', 'main'].includes(n)) throw new Refusal(`the name "${n}" is taken`, 'pick another')
+          const text = a.say ? a.say.split(/[;\n]/).map(l => l.trim()).filter(Boolean).join('\n') : FIRST[a.look ?? 'real']
+          if (text.includes('"""') || /[\\$]/.test(text)) throw new Refusal('a recipe holds no quotes, $ or \\'); const out = shot(ctx, n, a.out); await draw(ctx, [{ name: n, text }], ['three', 'back', 'portrait'].map(v => cell(v, 0)), out, 420, 560, 3)
+          const d = join(ROOT, 'games', n); mkdirSync(d, { recursive: true }); writeFileSync(join(d, 'hero.blood'), HERO(n, text)); writeFileSync(join(d, n + '.blood'), GAME(n)); writeFileSync(join(d, 'package.blood'), PACKAGE(n))
+          writeFileSync(join(d, 'README.md'), `# ${n}\n\nOne character, made from the text in hero.blood. \`tools/bones character sheet ${n}\` shows it from all sides, \`tools/bones run ${n} --window\` opens it.\n`)
+          return { text: `made games/${n}: the character is the text in games/${n}/hero.blood\nnext: change a line, then: bones character sheet ${n}; when it looks right: bones character check ${n}\nwords: bones character words, names: bones character list, guide: docs/CHARACTERS.md\n${rel(out)}`, images: [out] }
+        }
+        case 'sheet': {
+          const { list: l, from } = who(ctx, a.what); if (l.length > 24) throw new Refusal(`${l.length} characters are too many for one sheet`, 'at most 24'); const out = shot(ctx, 'sheet', a.out)
+          if (a.view) { const v = a.view.split(','), c = l.flatMap((p, i) => v.map(x => ({ ...cell(x, i), label: l.length > 1 ? `${p.name} ${cell(x, i).label}` : cell(x, i).label }))); if (c.length > 48) throw new Refusal(`${c.length} pictures are too many`, 'fewer views or characters'); const big = c.length <= 4; await draw(ctx, l, c, out, big ? 640 : 420, big ? 760 : 520, l.length > 1 && v.length > 1 ? v.length : Math.min(c.length, 4)) }
+          else if (l.length > 1) await draw(ctx, l, l.flatMap((p, i) => [{ cell: `${i}/three`, label: p.name }]).concat(l.map((p, i) => ({ cell: `${i}/portrait`, label: p.name }))), out, 320, 420, Math.min(l.length, 8))
+          else await draw(ctx, l, ALL.map(([c, label]) => ({ cell: `0/${c}`, label })), out, 400, 500, 4)
+          return { text: `${from}: ${l.map(p => p.name).join(', ')}\n${rel(out)}`, images: [out] }
+        }
+        case 'film': {
+          const { list: l } = who(ctx, a.what), m = a.move ?? 'walk', n = Math.round(a.frames ?? 12), s = a.seconds ?? 1.6; if (!(n >= 1 && n <= 40)) throw new Refusal('frames must be 1 to 40'); if (!(s > 0 && s <= 20)) throw new Refusal('seconds must be more than 0 and at most 20')
+          const v = a.view ?? 'three'; if (!VIEWS.includes(v)) throw new Refusal(`there is no view "${v}"`, `views: ${VIEWS.join(', ')}`); const out = shot(ctx, m.replace(/\W/g, '_'), a.out)
+          const time = i => (s * (i + 0.5) / n).toFixed(2); await draw(ctx, l.slice(0, 1), Array.from({ length: n }, (_, i) => ({ cell: `0/${v}:0:${m}:${time(i)}`, label: `${m} ${time(i)} s` })), out, 280, 360, Math.min(n, 6)); return { text: `${l[0].name}: ${m}, ${n} pictures over ${s} s\n${rel(out)}`, images: [out] }
+        }
+        case 'check': {
+          const { list: l } = who(ctx, a.what), r = await studio(ctx, l, { ASK: 'check', ...(a.move ? { MOVES: a.move } : {}) }, false), lines = r.text.split('\n').map(x => x.split('\t')).filter(x => ['ok', 'look', 'fault'].includes(x[0]))
+          if (!lines.length) throw new Refusal('the studio told nothing', r.text.slice(-800)); return { ok: !lines.some(x => x[0] === 'fault'), text: lines.map(([k, n, t]) => `${k.padEnd(5)} ${n}: ${t}`).join('\n') }
+        }
+        case 'list': return list(ctx, a)
+        case 'random': {
+          const n = Math.round(Number(a.what ?? 12)); if (!(n >= 1 && n <= 24)) throw new Refusal(`"${a.what}" is not a number of people from 1 to 24`, 'bones character random 12'); const look = a.look ?? 'real', r = await studio(ctx, null, { ASK: 'random', COUNT: String(n), SEED: String(Math.round(a.seed ?? 1)), LOOK: look, STYLE: a.style ?? 'folk' }, false)
+          const l = recipes(r.text, 'it'), out = shot(ctx, 'random', a.out), to = a.save && saving(a.save, '.txt'); await draw(ctx, l, l.map((p, i) => ({ cell: `${i}/three`, label: p.name })), out, 300, 420, Math.min(n, 8)); if (to) writeFileSync(to, r.text.trim() + '\n')
+          return { text: `${to ? `saved ${rel(to)}` : r.text.trim()}\n${rel(out)}\ntake one: write "look ${look}", "seed N${a.style ? ` style=${a.style}` : ''}" and the lines you want otherwise`, images: [out] }
+        }
+        case 'words': {
+          const t = await words(ctx), w = a.what?.trim(); if (w && !t.word.some(x => x[1] === w)) throw new Refusal(`there is no word "${w}"`, `words: ${t.word.map(x => x[1]).join(', ')}`)
+          let group = ''; return { text: t.word.filter(x => !w || x[1] === w).map(([g, p, first, says]) => `${g !== group && !w ? `\n[${group = g}]\n` : ''}${p}${first ? ` ${first.toUpperCase()}` : ''}: ${says}${w ? '\n' + t.key.filter(k => k[0] === p).map(([, k, kind, s]) => `  ${k}=${kind}${s ? `  ${s}` : ''}`).join('\n') : ` (${t.key.filter(k => k[0] === p && k[1] !== first).map(k => k[1]).join(' ')})`}`).join('\n').trim() }
+        }
+        default: {
+          const { list: l } = who(ctx, a.what), ready = l.filter(c => c.ready), r = ready.length ? await studio(ctx, null, { ASK: 'text', WHO: ready.map(c => c.name).join(',') }, false) : null, text = r ? r.text.trim() : l.map(c => c.text.trim()).join('\n'), to = a.save && saving(a.save, '.txt'); if (to) writeFileSync(to, text + '\n')
+          return { text: to ? `saved ${rel(to)}` : text }
+        }
+      }
+    }
+  }
+}
