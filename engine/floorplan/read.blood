@@ -1,0 +1,264 @@
+namespace floorplan
+
+/// What the drawing does not say itself.
+@derive(Copy) pub struct Read {
+    /// Metres from outer face to outer face, left to right as the building lies level. 0: unknown.
+    pub width: f32 = 0.0
+    /// Without a width, the middle of all door widths counts as this many metres.
+    pub door: f32 = 0.9
+    /// Clear height of the storey, door height, and height and size of the windows, in metres.
+    pub height: f32 = 2.6
+    pub door_h: f32 = 2.1
+    pub sill: f32 = 0.9
+    pub window_h: f32 = 1.2
+}
+/// A plan read from a picture, and how it lies on that picture.
+pub struct Reading {
+    pub plan: plans.Plan
+    /// Pixels of the picture per metre.
+    pub scale: f32
+    /// How far the drawing was turned, degrees clockwise.
+    pub turned: f32
+    /// True when the scale is a guess from the doors.
+    pub guessed: bool
+    /// What was left out, in sentences.
+    pub notes: Vec<str>
+    /// The pixel of the plan's origin, which is the upper left corner of the outer walls.
+    pub origin: math.Vec2
+}
+/// Metres on the plan to pixels on the picture.
+pub fn Reading.on_picture(r: Reading, p: math.Vec2) -> math.Vec2 {
+    let (s, c) = (r.turned * std.f32.PI / 180.0).sin_cos()
+    r.origin.add(turned(p.scale(r.scale), s, c))
+}
+
+/// Reads a floor plan from the bytes of a PNG file.
+pub fn read(png: [u8], how: Read) -> Reading fails { Unreadable } {
+    if png.len() < 8 || png[0] != 0x89 || png[1] != 0x50 || png[2] != 0x4e || png[3] != 0x47 { fail Unreadable { why: "this is not a PNG file; save the drawing as PNG" } }
+    let im = image.decode(png, image.Caps {}) catch {
+        image.Error.PixelLimit { w, h } => fail Unreadable { why: "the picture is too large ($w x $h pixels); 2000 pixels along the longer side are plenty" }
+        _ => fail Unreadable { why: "the PNG file is damaged; export it again" }
+    }
+    read_image(im, how)?
+}
+fn at_pixel(p: math.Vec2, k: f32) -> str { "pixel ${(p.x * k).round().to_i32()},${(p.y * k).round().to_i32()}" }
+
+/// Reads a floor plan from a picture.
+pub fn read_image(im: image.Image, how: Read) -> Reading fails { Unreadable } {
+    if how.width < 0.0 || how.door <= 0.3 || how.height < 1.8 || how.door_h > how.height || how.sill + how.window_h > how.height {
+        fail Unreadable { why: "the measures given do not fit together: doors and windows must fit under a ceiling of at least 1.8 m, and doors be wider than 0.3 m" }
+    }
+    let sheet = Sheet.of(im)?
+    let back = (1u32 << sheet.shrunk).to_f32()
+    let thick = sheet.thickness()
+    // The ink is mostly wall, so its middle thickness is that of a wall.
+    let main = thick_quantile(thick, 2.0, 0.5)
+    let (ink, solid) = (0u32, 0u32)
+    for t in thick {
+        if t > 0 { ink += 1 }
+        if t > 3 { solid += 1 }
+    }
+    if main < 3.5 || solid * 5 < ink { fail Unreadable { why: "there are only thin lines: fill the walls (outlines alone are not read), or use a picture two to four times as large" } }
+    let (cut, scale) = ((main * 0.14).max(2.2), if how.width > 0.0 { sheet.wide(thick, main) / how.width } else { 0.0 })
+    let (_, per_metre) = sheet.attempt(thick, main, cut, scale, how)?
+    // Now the scale is known: a wall is at least 5.5 cm thick, a doorway at most 2.6 m wide.
+    let (g, exact) = sheet.attempt(thick, main, (per_metre * 0.055).clamp(2.2, main * 0.7), per_metre, how)?
+    if main / exact > 1.2 || main / exact < 0.04 {
+        fail Unreadable { why: "at this scale the walls would be ${plans.cm(main / exact)} m thick; check the ${if how.width > 0.0 { "width given" } else { "doors, or give the width of the building" }}" }
+    }
+    sheet.settle(g, main, exact, back, how)?
+}
+/// Width of the walls' extent on the picture; good enough to tell lines from walls.
+priv fn Sheet.wide(s: Sheet, thick: [u16], main: f32) -> f32 {
+    let (lo, hi) = (s.w, 0i32)
+    for y in 0..s.h { for x in 0..s.w { if thick[s.idx(x, y)].to_f32() > main * 0.45 {
+        lo = std.num.min(lo, x)
+        hi = std.num.max(hi, x)
+    } } }
+    (hi - lo + 1).to_f32()
+}
+/// Finds walls and gaps with lines up to `cut` pixels removed. Returns them with the pixels per metre they suggest.
+priv fn Sheet.attempt(s: Sheet, thick: [u16], main: f32, cut: f32, scale: f32, how: Read) -> (Found, f32) fails { Unreadable } {
+    let mask = Mask { w: s.w, h: s.h, on: [t.to_f32() > cut for t in thick] }
+    mask.sweep((cut * 3.0).to_u64() + 4)
+    let raw: Vec<Side> = []
+    for b in s.borders(mask) { for e in straighten(b, 1.3) { raw.push(e) } }
+    let angle = crooked(raw)
+    let f = Found { sheet: s, mask, sides: level(raw, angle), turn: angle.sin_cos() }
+    f.pair(cut * 1.05, main * 4.5)
+    if f.walls.len() < 3 { fail Unreadable { why: "no straight walls were found; a plan needs filled walls with straight sides" } }
+    let door = if scale > 0.0 { scale * 2.6 } else { main * 11.0 }
+    f.join(door, if scale > 0.0 { scale * 6.0 } else { main * 25.0 }, if scale > 0.0 { scale * 0.6 } else { main * 2.5 })
+    if how.width > 0.0 {
+        let (lo, hi) = f.span()
+        return (f, (hi.x - lo.x) / how.width)
+    }
+    // Doors with a swing are surely doors.
+    let all = [g.width() for g in f.gaps if g.swing != 0]
+    if all.len() == 0 { all = [g.width() for g in f.gaps if g.lines == 0] }
+    if all.len() == 0 { fail Unreadable { why: "the scale is unknown: there is no door to measure by, so give the width of the building in metres" } }
+    all.sort_by { a, b => if a < b { .Less } else { .Greater } }
+    (f, all[all.len() / 2] / how.door)
+}
+/// The outer corners of all walls.
+priv fn Found.span(f: Found) -> (math.Vec2, math.Vec2) {
+    let v: Vec<math.Vec2> = []
+    for w in f.walls {
+        let n = plans.right(w.dir()).scale(w.thick * 0.5)
+        for p in [w.a.add(n), w.a.sub(n), w.b.add(n), w.b.sub(n)] { v.push(p) }
+    }
+    plans.extent(v)
+}
+/// Turns pixels into metres, finds the rooms and refuses what does not hold together.
+priv fn Sheet.settle(s: Sheet, f: Found, main: f32, scale: f32, back: f32, how: Read) -> Reading fails { Unreadable } {
+    if f.bends.len() >= 3 { fail Unreadable { why: "a wall curves near ${at_pixel(f.on_picture(f.bends[1]), back)}; only straight walls can be read, so draw it as a few straight pieces" } }
+    let notes: Vec<str> = []
+    for b in f.unread(main) {
+        let where_ = at_pixel(b.at, back)
+        if b.joined && b.size > main * main * 6.0 { fail Unreadable { why: "the dark shape near $where_ is no straight wall; draw curved walls as straight pieces, and furniture as outlines" } }
+        if b.size > main * main * 0.4 { notes.push("left out a dark mark near $where_ that is no wall") }
+    }
+    let (lo, _) = f.span()
+    let p = plans.Plan { height: how.height }
+    for w in f.walls {
+        let (a, b, d) = (w.a.sub(lo).scale(1.0 / scale), w.b.sub(lo).scale(1.0 / scale), w.dir())
+        let on = d.x > 0.02 || (d.x > -0.02 && d.y > 0.0)
+        p.walls.push(plans.Wall { a: if on { a } else { b }, b: if on { b } else { a }, thick: w.thick / scale })
+    }
+    // Reading order: from the top, then from the left.
+    p.walls.sort_by { a, b =>
+        let (i, j) = ((a.a.y * 10.0).round(), (b.a.y * 10.0).round())
+        if i < j || (i == j && a.a.x + a.b.y * 0.01 < b.a.x + b.b.y * 0.01) { .Less } else { .Greater }
+    }
+    let idle = p.find_rooms()
+    if p.rooms.len() == 0 { fail Unreadable { why: "the walls close no room${f.open_end(scale, back)}" } }
+    for w in p.walls { for e in [w.a, w.b] {
+        if plans.inside(p.outline.corners, e) || plans.rim(p.outline.corners, e) < 0.6 { continue }
+        if w.length() > 1.0 { fail Unreadable { why: "the outline is open: the wall that ends at ${at_pixel(f.on_picture(e.scale(scale).add(lo)), back)} closes no room${f.open_end(scale, back)}" } }
+    } }
+    // Walls outside the outline: either marks beside the plan or a building that is open there.
+    let gone: Vec<bool> = Vec.filled(p.walls.len(), false)
+    for i in idle {
+        let w = p.walls[i.to_u64()]
+        let m = w.point(w.length() * 0.5)
+        if plans.inside(p.outline.corners, m) || plans.rim(p.outline.corners, m) < 0.05 {
+            let held = w.length() > 0.5
+            for j in 0..p.walls.len() { if j != i.to_u64() && (body(p.walls[j], w.a, 0.02, 0.02) || body(p.walls[j], w.b, 0.02, 0.02)) { held = true } }
+            // A scrap in the middle of a room: thick letters, a solid piece of furniture.
+            if !held { gone[i.to_u64()] = true }
+            continue
+        }
+        gone[i.to_u64()] = true
+        notes.push("left out a short dark bar outside the building at ${at_pixel(f.on_picture(m.scale(scale).add(lo)), back)}")
+    }
+    let kept: Vec<plans.Wall> = []
+    for i in 0..p.walls.len() { if !gone[i] { kept.push(p.walls[i]) } }
+    p.walls = kept
+    let _ = p.find_rooms()
+    for g in f.gaps {
+        let (a, b) = (g.p.sub(lo).scale(1.0 / scale), g.q.sub(lo).scale(1.0 / scale))
+        let c = a.lerp(b, 0.5)
+        let (best, off) = (plans.NONE, 0.1f32)
+        for i in 0..p.walls.len() {
+            let q = p.walls[i].local(c)
+            if q.x > 0.0 && q.x < p.walls[i].length() && q.y.abs() < off && plans.cross(p.walls[i].dir(), b.sub(a)).abs() < 0.1 * a.distance(b) {
+                off = q.y.abs()
+                best = i.to_u32()
+            }
+        }
+        if best == plans.NONE { continue }
+        let (w, l) = (p.walls[best.to_u64()], a.distance(b))
+        let same = w.dir().dot(b.sub(a)) > 0.0
+        let kind = if g.lines > 0 { plans.Kind.Window } else if l <= 1.5 || g.swing != 0 { plans.Kind.Door } else { plans.Kind.Opening }
+        let o = plans.Opening { wall: best, at: w.local(c).x, w: l, kind, h: how.door_h, swing: if same { g.swing } else { -g.swing }, far_hinge: g.far_hinge == same }
+        if g.swing == 0 { o.far_hinge = false }
+        if kind is .Window {
+            o.sill = how.sill
+            o.h = how.window_h
+        }
+        if l < 0.35 {
+            notes.push("a gap of only ${plans.cm(l)} m near ${at_pixel(f.on_picture(g.p), back)} was closed")
+            continue
+        }
+        p.openings.push(o)
+    }
+    p.openings.sort_by { a, b => if a.wall < b.wall || (a.wall == b.wall && a.at < b.at) { .Less } else { .Greater } }
+    if s.shrunk > 0 { notes.push("the picture was read at 1/${back.to_u32()} of its size") }
+    Reading { plan: p, scale: scale * back, turned: std.f32.atan2(f.turn.0, f.turn.1) * 180.0 / std.f32.PI, guessed: how.width <= 0.0, notes, origin: f.on_picture(lo).scale(back) }
+}
+/// The end of a sentence that says where the walls are open.
+priv fn Found.open_end(f: Found, scale: f32, back: f32) -> str {
+    if f.loose.len() == 0 { return "; close the outer walls" }
+    let (at, wide) = (f.loose[0], 1.0e9f32)
+    for i in 0..f.loose.len() { for j in 0..i { if f.loose[i].distance(f.loose[j]) < wide {
+        wide = f.loose[i].distance(f.loose[j])
+        at = f.loose[i]
+    } } }
+    let gap = if wide < 1.0e8 { ", ${plans.cm(wide / scale)} m from the next loose end" } else { "" }
+    "; a wall ends loose near ${at_pixel(f.on_picture(at), back)}$gap: close it, or draw a door or a window there"
+}
+/// Wipes out patches of fewer than `least` pixels.
+fn Mask.sweep(mut m: Mask, least: u64) {
+    let seen: Vec<bool> = Vec.filled(m.on.len(), false)
+    let work: Vec<u32> = []
+    let w = m.w.to_u32()
+    for s in 0..m.on.len() {
+        if !m.on[s] || seen[s] { continue }
+        work.clear()
+        work.push(s.to_u32())
+        seen[s] = true
+        let k: u64 = 0
+        while k < work.len() {
+            let i = work[k]
+            k += 1
+            // Smoothing leaves the picture's rim empty, so every neighbour exists.
+            for n in [i - 1, i + 1, i - w, i + w] { if m.on[n.to_u64()] && !seen[n.to_u64()] {
+                seen[n.to_u64()] = true
+                work.push(n)
+            } }
+        }
+        if work.len() < least { for i in work { m.on[i.to_u64()] = false } }
+    }
+}
+/// Ink of the mask that no wall explains.
+@derive(Copy) struct Blot { at: math.Vec2, size: f32, joined: bool }
+priv fn Found.unread(f: Found, main: f32) -> Vec<Blot> {
+    let (w, h) = (f.mask.w, f.mask.h)
+    // 0 paper, 1 explained, 2 not explained yet
+    let state: Vec<u8> = Vec.filled(f.mask.on.len(), 0u8)
+    for i in 0..state.len() { if f.mask.on[i] { state[i] = 2 } }
+    for q in f.walls {
+        let (a, b) = (f.on_picture(q.a), f.on_picture(q.b))
+        let on_page = plans.Wall { a, b, thick: q.thick }
+        let r = q.thick + 3.0
+        let (lo, hi) = (a.min(b).sub(v2(r, r)), a.max(b).add(v2(r, r)))
+        for y in std.num.max(lo.y.to_i32(), 0)..std.num.min(hi.y.to_i32() + 1, h) { for x in std.num.max(lo.x.to_i32(), 0)..std.num.min(hi.x.to_i32() + 1, w) {
+            let i = f.sheet.idx(x, y)
+            if state[i] == 2 && body(on_page, v2(x.to_f32() + 0.5, y.to_f32() + 0.5), 1.6, q.thick * 0.5 + main * 0.5 + 1.5) { state[i] = 1 }
+        } }
+    }
+    let out: Vec<Blot> = []
+    for y in 0..h { for x in 0..w {
+        if state[f.sheet.idx(x, y)] != 2 { continue }
+        let (sum, n, joined) = (math.Vec2.ZERO, 0.0f32, false)
+        let work: Vec<(i32, i32)> = [(x, y)]
+        state[f.sheet.idx(x, y)] = 3
+        while work.len() > 0 {
+            let (a, b) = work[work.len() - 1]
+            work.truncate(work.len() - 1)
+            sum = sum.add(v2(a.to_f32(), b.to_f32()))
+            n += 1.0
+            for d in [(1i32, 0i32), (-1i32, 0i32), (0i32, 1i32), (0i32, -1i32)] {
+                let (c, e) = (a + d.0, b + d.1)
+                if c < 0 || e < 0 || c >= w || e >= h { continue }
+                let i = f.sheet.idx(c, e)
+                if state[i] == 1 { joined = true }
+                if state[i] != 2 { continue }
+                state[i] = 3
+                work.push((c, e))
+            }
+        }
+        out.push(Blot { at: sum.scale(1.0 / n), size: n, joined })
+    } }
+    out
+}

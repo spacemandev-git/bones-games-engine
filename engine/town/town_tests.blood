@@ -47,6 +47,26 @@ priv fn stands_well(words: str) -> bool {
     if !placed { dbg("$words: only ${t.buildings} buildings") }
     placed && sound(t) && quiet(t.check(.Some(g)))
 }
+/// Can someone 1.72 m tall and 0.6 m wide climb every stair without touching the edge of the floor above?
+priv fn headroom(k: Kit) -> bool {
+    for f in k.flights {
+        let (room, a, b, w) = (k.cells[f.from.to_u64()].h, k.cells[f.from.to_u64()].y, k.cells[f.to.to_u64()].y, k.well(f))
+        let edge = f.run - (if f.climb.along_x() { w.3 - w.1 } else { w.2 - w.0 })
+        let steep = (b - a) / f.run
+        for i in 0..=100u32 {
+            let s = f.run * i.to_f32() / 100.0
+            let head = s * steep + 0.3 * ((1.0 + steep * steep).sqrt() - 1.0) + 1.42
+            if head < room && v3((s - edge).max(0.0), room - head, 0.0).length() < 0.3 {
+                dbg("${k.name}: ${k.kind} stair ${f.from} to ${f.to}, ${s} m along: head ${head + 0.3}, ceiling ${room}, open from ${edge}, steep ${steep}")
+                return false
+            }
+        }
+    }
+    true
+}
+test "nobody hits their head on a stair" {
+    for kind in ["house", "inn", "hall", "chapel", "tower", "pagoda"] { for seed in 1..5u32 { assert headroom(House { kind: kind.clone(), seed, storeys: 2 }.kit()) } }
+}
 test "a timber village by a river stands well" { assert stands_well("timber river village with a chapel, an inn, a smithy and a market") }
 test "a walled desert town stands well" { assert stands_well("small walled desert town with a market") }
 test "an alpine hamlet stands well" { assert stands_well("alpine hamlet by a river") }
@@ -55,11 +75,14 @@ test "the same recipe gives the same village" {
     let r = Town.describe("small stone river hamlet with a chapel")
     assert same(r.build(hills()), r.build(hills()))
 }
+test "the same islands come out of the same recipe" {
+    let r = Town.describe("3 floating islands with an inn, 6 houses")
+    assert same(r.build(geo.Heights.flat(2, 1.0)), r.build(geo.Heights.flat(2, 1.0)))
+}
 test "floating islands are joined by bridges that land on them" {
     let r = Town.describe("floating islands with a palace")
     let t = r.build(geo.Heights.flat(2, 1.0))
-    assert sound(t) && same(t, r.build(geo.Heights.flat(2, 1.0)))
-    assert quiet(t.check(.None))
+    assert sound(t) && quiet(t.check(.None))
     let (isles, bridges) = (0u32, 0u32)
     for p in t.places {
         if p.kind == "island" || p.kind == "settlement" { isles += 1 }
@@ -96,4 +119,52 @@ test "the examples in the README hold" {
     assert quiet(k.check())
     let t = Kit.build(move k)
     assert t.rooms.len() == 2 && t.doors.len() == 1 && sound(t)
+}
+/// True when a point is inside a convex point set, looking along many directions.
+priv fn within(h: [math.Vec3], p: math.Vec3) -> bool {
+    for i in 0..200u32 {
+        let (u, a) = (rnd(i, 1, 9) * 2.0 - 1.0, rnd(i, 2, 9) * std.f32.TAU)
+        let r = (1.0 - u * u).sqrt()
+        let d = v3(r * a.cos(), u, r * a.sin())
+        let far: f32 = -1.0e9
+        for q in h { far = far.max(q.dot(d)) }
+        if p.dot(d) > far { return false }
+    }
+    true
+}
+test "an attic is a hollow room under the roof that a stair reaches" {
+    let k = (House { kind: "house", style: "timber", seed: 5, storeys: 2, width: 9.0, depth: 6.4, with: ["attic"] }).kit()
+    assert quiet(k.check())
+    let t = Kit.build(move k)
+    let found = false
+    for r in t.rooms {
+        if r.name != "attic" { continue }
+        found = true
+        assert r.half.y * 2.0 > 2.4
+        let p = r.centre.add(v3(0.0, 1.6 - r.half.y, 0.0))
+        for h in t.hulls { assert !within(h, p) }
+    }
+    assert found
+}
+test "the great tower of a palace can be climbed to its lookout" {
+    let t = (House { kind: "palace", style: "sky", seed: 1 }).build()
+    assert sound(t)
+    let top: f32 = 0.0
+    for r in t.rooms { if r.name == "lookout" { top = r.centre.y - r.half.y } }
+    assert top > 15.0
+    // The stairs form one chain from the ground to the lookout.
+    let y: f32 = 0.0
+    for w in t.walks { if w.stairs && w.corners[0].z < -9.0 && w.corners[0].x.abs() < 3.0 && (w.corners[0].y - y).abs() < 0.01 { y = w.corners[2].y } }
+    assert (y - top).abs() < 0.01
+}
+test "buildings that find no room are named with a reason" {
+    let r = Town.describe("tiny stone hamlet")
+    r.houses = 3
+    r.trees = 0
+    r.buildings.push(House { kind: "hall", name: "Moot Hall", style: "", seed: 0 })
+    let t = r.build(geo.Heights.from_fn(201, 1.0) { x, z => x * 0.9 + z * 0.02 })
+    assert t.left_out.len() > 0 && t.buildings.to_u64() + t.left_out.len() == 4
+    for l in t.left_out { assert l.why.contains(l.house.kind) && l.why.contains("streets") }
+    assert t.left_out[0].house.name == "Moot Hall" && t.left_out[0].why.contains("flatter land")
+    assert t.summary().contains("found no room")
 }

@@ -21,46 +21,63 @@ walk.root_step(t0, t1)   walk.fired(t0, t1)   walk.mirrored(c.rig)   walk.retarg
 
 // Live, any speed, on real ground: no clips at all. `ground` may cast rays.
 walker.tick(c.rig, anim.Move { forward: 3.0 }, dt, mut pose, mut world) { x, z => heights.height(x, z) }
+walker.shove(velocity)                                                  // staggers; past 1.7 m/s use a Doll
+beast_walker.tick(dog, anim.Move { forward: 6.0, turn: 1.0 }, dt, mut pose, mut world) { x, z => heights.height(x, z) }
+
+// Morph weights travel with clips: words in a recipe, `Speech.clip`, or a glTF weight animation.
+let hi = anim.describe(c.rig, "0 idle face happy; 0.5 arm_r up 150 shape cheekPuff 1; 1.2 idle face blink_l 1 say hello there")?
+let fit = anim.Fit.new(machine.shapes, mesh)                            // once: by name, face-capture names too
+fit.apply(player.shapes, mut weights)                                   // one per target, in the mesh's order
+c.rig.nodes(world, c.model)                                             // a matrix per node; gfx.Batch.push_posed takes both
 ```
 
 | File | What |
 |---|---|
-| `machine` | State machines as text (format at the top of the file): blend spaces, triggers, masked and additive layers. `Machine.parse`, `Player.set/tick/show` |
+| `machine` | State machines as text (format at the top of the file): blend spaces, triggers, masked and additive layers, `layer face shapes`. `Machine.parse`, `Player.set/tick/show` |
 | `blend`, `pose` | `Space` (1D and 2D), `blend`, `blend_masked`, `add`, `Inertia` |
 | `ik` | `reach` (two bones), `hand_to`, `chain_to` (CCD with `Limit`), `fabrik`, `look_at`, `Feet` |
-| `gait`, `walker` | `Style`, `Mood`, `Stride`, `Walker`. Planted soles follow the ground's path exactly, so they cannot slide |
-| `recipe`, `moves` | Pose words and 30 ready moves: jump, climb, swim, sit, throw, punch, death, dances |
-| `creature` | `BeastDesc.dog/horse/cat` (walk, trot, gallop by speed), `BirdDesc`, `BugDesc`; `settle` fits them to a slope |
+| `gait`, `walker` | `Style`, `Mood`, `Stride`, `Walker`: `tick` moves it by itself, `follow` takes its place from physics or navigation and lifts it smoothly over steps. Planted soles follow the ground's path exactly |
+| `recipe`, `moves` | Pose words and 32 ready moves: jump, climb, swim, sit, throw, punch, death, getting up, dances |
+| `creature` | `BeastDesc.dog/horse/cat` (walk, trot, gallop by speed), `BirdDesc`, `BugDesc`; `settle` fits them to a slope; `BeastWalker` steers a beast live and keeps planted paws where they are |
 | `spring` | `Spring` for tails, ears, hair, feelers; `ragdoll`, `drives`, `from_bodies` hand over to any physics |
-| `face` | `Face.of(mood)`, `blinking`, `speak(text, 14.0)`, `morph` for blend-shape meshes |
-| `crowd` | `Crowd.tick` with `par`: members beyond `near` metres refresh every 2nd, 4th, 8th tick |
+| `doll` | `Doll`: a powered ragdoll as data: stagger, fall, brace, lie, get up. Physics glue to copy into a game: `games/anim_demo/doll_phys.blood` |
+| `face` | `Face.of(mood)`, `blinking`, `speak(text, 14.0)` |
+| `shapes` | `Shapes` (weight tracks), `Fit`, `morph_mesh` (places and normals), `Character.with_shapes` (a generated face as morph targets) |
+| `crowd` | `Crowd.tick` with `par`: members beyond `near` metres refresh every 2nd, 4th, 8th tick and move evenly in between |
 
-`games/anim_demo` shows it all: `SCENE=hills|walk|crowd|animals|faces|sheet|bench`. `SHEET=walk,kick,horse` picks the sheets.
+`games/anim_demo` shows it all: `SCENE=hills|walk|crowd|animals|faces|morphs|ragdoll|sheet|bench`. `SHEET=walk,kick,horse` picks the sheets.
 
 ## Numbers
 
-Apple M4, busy with other work; best and typical of 300 runs. `SCENE=bench` prints them again.
+Apple M4, busy with other work; best and typical. `SCENE=bench` prints the costs again, tests hold the rest.
 
 | | |
 |---|---|
 | Clip to palette, crowd person (23 joints), one thread | 0.7 us, 0.75 us |
-| 1000 people at full rate / with distance, all cores | 0.13 ms, 0.23 ms / 0.09 ms, 0.14 ms |
-| `Walker.tick` with foot placement / dog | 10 us, 22 us / 3.4 us, 4.5 us |
-| Filling and uploading the batch for 1000 people | 0.39 ms |
-| GPU 1080p, best pass times, 1000 people / hills scene | opaque 4.7 ms / 1.1 ms (shadow passes are not timed) |
+| 1000 people at full rate / all far away, all cores | 0.13 ms, 0.23 ms / 0.06 ms, 0.08 ms |
+| Far members against full rate, refreshed every 2nd / 4th / 8th tick | 0.4 / 1.9 / 7 mm on average (3.8 / 11 / 25 mm when stepping, `smooth: false`) |
+| `Walker.tick` / dog posed / `BeastWalker.tick`, on a slope | 10 us, 22 us / 3.9 us / 4.5 us |
+| Slide of a planted foot over a whole step, baked clips / `Walker`, inputs changing all the time | 1 to 3 mm, 8 mm on a tight turn / 5 mm |
+| Slide of a planted paw through speed-up, braking, turns and gaits on rough ground: dog, horse, cat | 0.5, 1.4, 0.2 mm on average (81, 250, 30 mm with `settle` alone); worst 13, 20, 7 mm |
+| `Doll`, 24 kg ball at 9 m/s, any side | down, up and steering again after 4.8 to 6 s; joints of the shown pose never step over 0.15 m a tick |
+| Three heads morphed and skinned on the CPU | 0.8 ms |
+| GPU 720p, opaque pass: morphs, ragdoll, animals, hills, 1000 people | 0.6 ms, 1.1 ms, 1.4 ms, 1.4 ms, 7.9 ms |
 | Walk clip, 1 s | 10 KB, within 6 mm |
-| Slide of a planted foot over a whole step, baked clips | 1 to 3 mm, 8 mm on a tight turn |
 | Person | 1.7k, 8k or 18k triangles (detail 0, 1, 2) |
+
+Motion matching is left out: over 40000 generated frames, with random speeds and turns for 90 s, its best setting slid 8 mm a step against
+5 mm for `Walker` and 9 mm for a state machine with `Feet`, shook 2.5 times as much, and took 0.46 s instead of 0.37 s to reach a new speed.
 
 ## Limits
 
-- Scale is uniform per joint. Distant crowd members step rather than interpolate.
-- Compression only lowers the sample rate and packs values; it does not fit curves.
-- `Feet` is for two legs. Beasts and insects use `settle`, which has no foot locking when speed changes.
-- Speech is guessed from spelling, not sound. `morph` leaves normals alone, and `gfx.Batch` has no morph targets, so generated faces use joints.
-- Ragdolls are target data; `phys` does the simulating. No cloth, muscles, motion matching or climbing on real holds.
+- Scale is uniform per joint. Compression only lowers the sample rate and packs values; it does not fit curves.
+- `Feet` is for two legs, `BeastWalker` for four; insects and birds only have `settle` or nothing.
+- A `Walker` that starts running or stops from a run at once can skim a foot 11 cm, at worst 16 cm, along the ground, and bends its knees suddenly.
+- `Doll` gets up as if the ground were roughly level, and grabs nothing. No cloth, muscles or climbing on real holds.
+- Speech is guessed from spelling, not sound. Closed lids of generated faces bulge a little.
 
 ## Sources
 
 Bollo, "Inertialization", GDC 2018. Johansen, "Automated Semi-Procedural Animation", 2009. Alexander, "Principles of Animal
 Locomotion", 2003. Aristidou and Lasenby, "FABRIK", 2011. Winter, "Biomechanics and Motor Control of Human Movement", 1990.
+Zordan and Hodgins, "Motion capture-driven simulations that hit and react", 2002. Clavet, "Motion Matching", GDC 2016 (tried, see above).

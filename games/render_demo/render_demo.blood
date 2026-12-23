@@ -1,12 +1,15 @@
 /// A courtyard at dusk: six painted materials, glass, car paint, metals, wax and leaves, under hundreds of lamps.
 /// Settings: TIME hour 0..24, VIEW 0..5, LAMPS how many small lights, WET 0..1, CROWD extra instances that lie
-/// still, MOVERS extra ones pushed every frame, WALKERS skinned ones with 32 joints, and SCALE, DOF, SPEED (hours per second). Keys: left and right turn the clock, 1 and up change the view, drag to look.
+/// still, MOVERS extra ones pushed every frame, WALKERS skinned ones with 32 joints, and SCALE, DOF, SPEED (hours per second).
+/// Where the GPU traces rays: RAYS 0 none, 1 sun shadows, 2 reflections, 3 both; SUN_RAYS and MIRROR_RAYS per pixel, RAY_ROUGH the roughest
+/// surface that mirrors, MAPS=1 to draw the shadow maps all the same. Keys: left and right turn the clock, 1 and up change the view, drag to look.
 namespace render_demo
 
 const VIEWS: u32 = 6
 
 pub struct Game {
     app: app.App
+    film: film.Film
     frame: gfx.Frame
     batch: gfx.Batch
     lights: Vec<gfx.Light> = []
@@ -27,6 +30,10 @@ pub struct Game {
     movers: Vec<math.Mat4> = []
     walker: u32
     walkers: u32 = 0
+    rays: rays.Rays
+    /// Draw the sun's shadow maps although the sun is traced, to measure them.
+    maps: bool
+    rays_ns: u64 = 1000000000
 }
 
 fn number(key: str, or: f32) -> f32 needs { rhi.Plat } {
@@ -48,7 +55,9 @@ fn one(mut b: gfx.Batch, model: u32, m: math.Mat4) needs { rhi.Host } { let _ = 
 pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     let a = app.App.open("Bones render demo", 1280, 720)
     let f = gfx.Frame.new()
+    let crew = film.Film.open(mut a, mut f)
     let b = gfx.Batch.new(f)
+    let traced = rays.Rays.new(f, mut b, rays.RaysDesc { shadows: number("RAYS", 1.0).to_u32_sat() % 2 == 1, reflections: number("RAYS", 1.0) >= 2.0, sun_rays: number("SUN_RAYS", 1.0).to_u32_sat(), mirror_rays: number("MIRROR_RAYS", 4.0).to_u32_sat(), rough: number("RAY_ROUGH", 0.35), pose_timer: 20, build_timer: 21, sun_timer: 22 })
     let n: u32 = if rhi.Plat.is_web() == 1 { 256 } else { 512 }
     let p = Paints { maps: [] }
     for k in [(Kind.Stone, 0.05f32), (Kind.Cobbles, 0.055f32), (Kind.Timber, 0.018f32), (Kind.Plaster, 0.03f32), (Kind.Clay, 0.012f32), (Kind.Tiles, 0.06f32)] {
@@ -78,9 +87,17 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     f.post.motion_blur = number("BLUR", 0.0)
     f.post.fxaa = number("FXAA", 1.0) > 0.0
     f.post.ao = number("AO", 0.85)
-    Game { app: a, frame: f, batch: b, lights, lit, wax, hour: number("TIME", 19.1), speed: number("SPEED", 0.0), wet: number("WET", 0.0), view: number("VIEW", 0.0).to_u32_sat() % VIEWS, best: Vec.filled(33, 999.0f32), orbit: number("ORBIT", 0.0) > 0.0, pebble, movers: strewn(number("MOVERS", 0.0).to_u32_sat(), 78), walker, walkers: number("WALKERS", 0.0).to_u32_sat() }
+    Game { rays: traced, maps: number("MAPS", 0.0) > 0.0, app: a, film: crew, frame: f, batch: b, lights, lit, wax, hour: number("TIME", 19.1), speed: number("SPEED", 0.0), wet: number("WET", 0.0), view: number("VIEW", 0.0).to_u32_sat() % VIEWS, best: Vec.filled(33, 999.0f32), orbit: number("ORBIT", 0.0) > 0.0, pebble, movers: strewn(number("MOVERS", 0.0).to_u32_sat(), 78), walker, walkers: number("WALKERS", 0.0).to_u32_sat() }
 }
 
+/// A ball that takes fewer triangles the smaller it is on screen.
+fn ball_of(mut b: gfx.Batch, radius: f32, k: geo.Material) -> u32 needs { rhi.Host } {
+    let levels: Vec<gfx.Level> = []
+    for n in [96u32, 48, 24, 12, 6] {
+        levels.push(gfx.Level { model: geo.Model { meshes: [geo.Mesh { material: 0, ..geo.sphere(radius, n) }], materials: [k] }, error: radius * (1.0 - (std.f32.PI / n.to_f32()).cos()) })
+    }
+    b.add_levels(levels, gfx.Far.NONE)
+}
 /// Walls, floor, pergola, roof, table and pots.
 fn build_yard(mut b: gfx.Batch, p: Paints) needs { rhi.Host } {
     let floor = painted(mut b, block(v3(40.0, 0.2, 40.0), 0.01, 0.5), .Cobbles, p)
@@ -132,7 +149,6 @@ fn build_show(mut b: gfx.Batch, p: Paints) needs { rhi.Host } {
     for i in 0..7u32 { tops.push(turned(-4.5 + i.to_f32() * 1.5, 0.0, at_z, i.to_f32())) }
     for i in 0..5u32 { tops.push(turned(-3.0 + i.to_f32() * 1.5, 0.0, 0.1, i.to_f32() + 9.0)) }
     let _ = b.place(plinth, tops, [])
-    let ball = geo.sphere(0.44, 96)
     // Back row: metals from polished to brushed, then three coats of paint.
     let shown: Vec<geo.Material> = [
         geo.Material { albedo: v3(1.0, 0.78, 0.34), metal: 1.0, rough: 0.08 }
@@ -144,13 +160,13 @@ fn build_show(mut b: gfx.Batch, p: Paints) needs { rhi.Host } {
         geo.Material { albedo: v3(0.10, 0.012, 0.05), rough: 0.85, sheen: 1.0 }
     ]
     for i in 0..shown.len() {
-        let id = b.add_mesh(ball, shown[i])
+        let id = ball_of(mut b, 0.44, shown[i])
         one(mut b, id, at(-4.5 + i.to_f32() * 1.5, 1.285, at_z))
     }
     // Front row: solid glass, two panes one behind the other, frosted glass, jade.
-    let clear = b.add_mesh(ball, geo.Material { albedo: v3(0.96, 0.99, 0.98), rough: 0.0, transmission: 1.0, ior: 1.5 })
+    let clear = ball_of(mut b, 0.44, geo.Material { albedo: v3(0.96, 0.99, 0.98), rough: 0.0, transmission: 1.0, ior: 1.5 })
     one(mut b, clear, at(-1.5, 1.285, 0.1))
-    let frosted = b.add_mesh(ball, geo.Material { albedo: v3(0.95, 0.72, 0.42), rough: 0.35, transmission: 1.0, ior: 1.45 })
+    let frosted = ball_of(mut b, 0.44, geo.Material { albedo: v3(0.95, 0.72, 0.42), rough: 0.35, transmission: 1.0, ior: 1.45 })
     one(mut b, frosted, at(1.5, 1.285, 0.1))
     let jade = b.add_mesh(knot(0.40, 0.09), geo.Material { albedo: v3(0.16, 0.52, 0.30), rough: 0.22, translucency: 0.7 })
     one(mut b, jade, at(3.0, 1.12, 0.1))
@@ -173,7 +189,6 @@ fn build_show(mut b: gfx.Batch, p: Paints) needs { rhi.Host } {
 fn on_wire(wire: u32, t: f32) -> math.Vec3 { v3(-7.0 + t * 14.0, 3.31 - (t * std.f32.PI * 4.0).sin().abs() * 0.42, -5.5 + wire.to_f32() * 0.68) }
 /// Bulbs on wires that sag between the beams, and more in the plants and along the wall foot.
 fn string_lamps(mut b: gfx.Batch, mut lights: Vec<gfx.Light>, count: u32) needs { rhi.Host } {
-    let bulb = geo.sphere(0.035, 16)
     let warm = v3(1.0, 0.55, 0.22)
     let bulbs: Vec<Vec<math.Mat4>> = [[] for _i in 0..8u32]
     let wires: Vec<math.Mat4> = []
@@ -196,7 +211,7 @@ fn string_lamps(mut b: gfx.Batch, mut lights: Vec<gfx.Light>, count: u32) needs 
     }
     for w in 0..8u32 {
         let c = if w < 3 { warm } else { hue(w.to_f32() * 0.2 + 0.07).lerp(warm, 0.12) }
-        let id = b.add_mesh(bulb, geo.Material { albedo: c, emissive: c.scale(9.0), rough: 0.3 })
+        let id = ball_of(mut b, 0.035, geo.Material { albedo: c, emissive: c.scale(9.0), rough: 0.3 })
         if bulbs[w.to_u64()].len() > 0 { let _ = b.place(id, bulbs[w.to_u64()], []) }
     }
     let cord = b.add_mesh(geo.box(v3(0.012, 0.012, 1.0)), geo.Material { albedo: v3(0.02, 0.02, 0.02), rough: 0.8 })
@@ -266,6 +281,7 @@ fn Game.look(g: Game) -> gfx.Camera {
 
 pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     if !g.app.begin() { return }
+    g.film.begin(mut g.app)
     let started = std.perf.now_ns()
     let i = g.app.input
     if i.hit(app.KEY_UP) || i.hit(app.KEY_1) { g.view = (g.view + 1) % VIEWS }
@@ -283,17 +299,25 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     g.batch.push_many(g.pebble, g.movers)
     g.push_walkers()
     g.batch.upload()
-    g.frame.begin(g.app.w, g.app.h, g.app.time, g.look(), env, if lamps > 0.0 { g.lights } else { none })
+    let (lens, air) = g.film.view(mut g.frame, g.app, g.look(), env)
+    g.frame.begin(g.app.w, g.app.h, g.app.time, lens, air, if lamps > 0.0 { g.lights } else { none })
     let c = rhi.Cmd.new()
+    let traced = std.perf.now_ns()
+    g.rays.update(mut g.batch, g.frame, mut c)
+    g.rays_ns = std.num.min(g.rays_ns, std.perf.now_ns() - traced)
     for k in g.frame.shadows() {
+        if k < gfx.CASCADES && g.rays.sun() && !g.maps { continue }
         g.frame.begin_shadow(mut c, k)
         g.batch.cast(mut c)
         c.end()
     }
+    g.film.compute(g.frame, mut c)
     g.frame.begin_opaque(mut c)
     g.batch.draw(mut c)
+    g.film.sky_draw(mut c)
     c.end()
     g.frame.begin_late(mut c)
+    g.film.sky_late(mut c)
     g.batch.draw_late(mut c)
     c.end()
     g.frame.finish(mut c)
@@ -305,12 +329,14 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
             if ms > 0.0 { g.best[k.to_u64()] = std.f32.min(g.best[k.to_u64()], ms) }
         }
     }
+    g.film.end(mut g.app)
     g.app.end()
 }
-fn Game.report(g: Game) needs { rhi.Plat } {
+fn Game.report(g: Game) needs { rhi.Host, rhi.Plat } {
     let s = "gpu ms (least seen):"
-    for q in [("shadow0", 31u64), ("shadow1", 32u64), ("sky", 24u64), ("clusters", 25u64), ("opaque", 1u64), ("late", 2u64), ("ao", 26u64), ("resolve", 27u64), ("bloom", 28u64), ("exposure", 29u64), ("tone", 3u64), ("final", 30u64)] { s.push(" ${q.0} ${g.best[q.1]}") }
-    app.log("${s}\ncpu ms per frame ${g.cpu_ns.to_f32() / 1000000.0}, scale ${g.frame.scale}")
+    for q in [("shadow0", 31u64), ("shadow1", 32u64), ("pose", 20u64), ("build", 21u64), ("sun", 22u64), ("sky", 24u64), ("clusters", 25u64), ("opaque", 1u64), ("late", 2u64), ("ao", 26u64), ("resolve", 27u64), ("bloom", 28u64), ("exposure", 29u64), ("tone", 3u64), ("final", 30u64)] { s.push(" ${q.0} ${g.best[q.1]}") }
+    let (count, _) = g.rays.stats()
+    app.log("${s}\nrays ${rhi.has_rays()}, instances ${count}, cpu ms ${g.rays_ns.to_f32() / 1000000.0}\ncpu ms per frame ${g.cpu_ns.to_f32() / 1000000.0}, scale ${g.frame.scale}")
 }
 pub fn main() -> u8 {
     provide { rhi.Host, rhi.Plat } {

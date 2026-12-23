@@ -1,0 +1,393 @@
+namespace town
+
+/// How much a `View` draws. Distances are for a field of view of 0.95 on 1080 lines and stretch with both.
+@derive(Copy) pub struct ViewDesc {
+    /// Metres from the camera with every stone and tile; with flat walls and roofs that carry a picture of theirs. Beyond, shells.
+    pub full: f32 = 15.0
+    pub plain: f32 = 85.0
+    /// Metres from a building at which its rooms are drawn. Further off its windows are dark panes.
+    pub inside: f32 = 11.0
+    /// Metres from which an open door shows the rooms behind it.
+    pub door: f32 = 40.0
+}
+
+/// Everything in one vertex and one index buffer.
+struct Arena { verts: Vec<u32> = [], index: Vec<u32> = [] }
+/// A model's part of an arena: indices of solid surfaces, of cloth and leaves, and of glass, in this order.
+@derive(Copy) struct Span { first: u32 = 0, base: i32 = 0, solid: u32 = 0, sheer: u32 = 0, glass: u32 = 0 }
+const VERTEX_WORDS: u64 = 7
+@overflow(wrap) priv fn pair(x: f32, y: f32) -> u32 {
+    let (a, b) = ((x.clamp(-1.0, 1.0) * 32767.0).round().to_i32(), (y.clamp(-1.0, 1.0) * 32767.0).round().to_i32())
+    ((a + 65536) & 65535).to_u32() | (((b + 65536) & 65535).to_u32() << 16)
+}
+/// A unit vector folded onto a square.
+priv fn fold(n: math.Vec3) -> u32 {
+    let s = (n.x.abs() + n.y.abs() + n.z.abs()).max(0.0001)
+    let (x, y) = (n.x / s, n.y / s)
+    if n.z >= 0.0 { pair(x, y) } else { pair((1.0 - y.abs()) * (if x >= 0.0 { 1.0f32 } else { -1.0f32 }), (1.0 - x.abs()) * (if y >= 0.0 { 1.0f32 } else { -1.0f32 })) }
+}
+/// Colours up to 2, finer in the dark.
+priv fn tone(x: f32) -> u32 { ((x * 0.5).clamp(0.0, 1.0).sqrt() * 255.0).round().to_u32() }
+fn Arena.add(mut a: Arena, meshes: [geo.Mesh]) -> Span {
+    let base = a.verts.len() / VERTEX_WORDS
+    let first = a.index.len().to_u32()
+    let count: Vec<u32> = [0, 0, 0]
+    let n: u64 = 0
+    for g in meshes { n += g.vertex_count() }
+    let room: Vec<u32> = Vec.filled(n * VERTEX_WORDS, 0u32)
+    let at: u64 = 0
+    for part in 0..3u32 {
+        for g in meshes {
+            let k = g.material
+            if (if k == GLASS { 2u32 } else if k == CLOTH || k == LEAF { 1u32 } else { 0u32 }) != part { continue }
+            let b = (at / VERTEX_WORDS).to_u32()
+            for i in 0..g.vertex_count() {
+                room[at] = g.pos[i * 3].to_bits()
+                room[at + 1] = g.pos[i * 3 + 1].to_bits()
+                room[at + 2] = g.pos[i * 3 + 2].to_bits()
+                room[at + 3] = fold(g.normal_at(i))
+                room[at + 4] = g.uv[i * 2].to_bits()
+                room[at + 5] = g.uv[i * 2 + 1].to_bits()
+                room[at + 6] = tone(g.color[i * 4]) | (tone(g.color[i * 4 + 1]) << 8) | (tone(g.color[i * 4 + 2]) << 16) | (k << 24)
+                at += VERTEX_WORDS
+            }
+            for i in g.idx { a.index.push(b + i) }
+            count[part.to_u64()] += g.idx.len().to_u32()
+        }
+    }
+    for w in room { a.verts.push(w) }
+    Span { first, base: base.to_i32(), solid: count[0], sheer: count[1], glass: count[2] }
+}
+const ROW_WORDS: u64 = 16
+fn mesh_buffers() -> Vec<rhi.VertexBuffer> {
+    let row = [rhi.Attr { format: rhi.VF_F32X4, offset: i * 16, location: i + 4 } for i in 0..4u32]
+    [
+        rhi.VertexBuffer { stride: 28, attrs: [rhi.Attr { format: rhi.VF_F32X3, offset: 0, location: 0 }, rhi.Attr { format: rhi.VF_SNORM16X2, offset: 12, location: 1 }, rhi.Attr { format: rhi.VF_F32X2, offset: 16, location: 2 }, rhi.Attr { format: rhi.VF_UNORM8X4, offset: 24, location: 3 }] },
+        rhi.VertexBuffer { stride: 64, instance: true, attrs: row },
+    ]
+}
+
+/// One thing to draw, with its ball in the world.
+struct Item { model: u32, row: [f32; 12], tint: math.Vec3, centre: math.Vec3, radius: f32, home: i32, inside: bool }
+/// A building: its box, its outer doors, and how much of its rooms shows, 0 to 1.
+struct Home { lo: math.Vec3, hi: math.Vec3, doors: Vec<u32> = [], shown: f32 = 0.0 }
+@derive(Copy) struct Pick { key: u32, item: u32, fade: f32, dist: f32 }
+@derive(Copy) struct Lot { key: u32, first: u32, count: u32, dist: f32 }
+
+/// Draws a town: each building in as much detail as its distance needs, rooms only where one can look into them.
+///
+/// Make it from an unpacked `Town`. Each frame, after `Frame.begin`: `update`, then `cast` in every shadow pass,
+/// `draw` in the opaque pass and `draw_late` in the late pass. The ground and rivers are the game's.
+pub struct View {
+    pub desc: ViewDesc
+    spans: Vec<Span>
+    items: Vec<Item>
+    doors: Vec<Door>
+    first_door: u64
+    homes: Vec<Home>
+    eye: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    stretch: f32 = 1.0
+    group: rhi.Group
+    vb: rhi.Buffer
+    ib: rhi.Buffer
+    rows: rhi.Buffer
+    room: u64
+    // Instance rows written this frame.
+    used: u64 = 0
+    words: Vec<f32>
+    late: Vec<Lot> = []
+    solid: rhi.Pipeline
+    sheer: rhi.Pipeline
+    fading: rhi.Pipeline
+    glass: rhi.Pipeline
+    shadow: rhi.Pipeline
+    drawn: u64 = 0
+}
+/// Roughness, metal, sheen, translucency; then layer, repeats per metre, strength of the relief, and 1 for pictures.
+priv fn surfaces() -> Vec<f32> {
+    let m = materials()
+    let of: [(f32, f32, f32); 12] = [(0.0, 0.4, 0.5), (1.0, 0.9, 0.8), (2.0, 0.8, 0.8), (3.0, 1.2, 0.6), (4.0, 1.2, 0.8), (5.0, 1.6, 0.4), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (6.0, 2.8, 0.5), (7.0, 3.0, 0.5), (8.0, 0.5, 0.8), (5.0, 1.6, 0.4)]
+    let v: Vec<f32> = []
+    for k in 0..ALL_KINDS {
+        let g = if k < KINDS { k } else { picture_of(k).of }
+        let a = m[g.to_u64()]
+        for f in [a.rough, a.metal, a.sheen, a.translucency] { v.push(f) }
+        let l = of[g.to_u64()]
+        if k < KINDS { for f in [l.0, l.1, l.2, 0.0] { v.push(f) } } else { for f in [(k - KINDS + GRAINS).to_f32(), 1.0, 1.0, 1.0] { v.push(f) } }
+    }
+    v
+}
+priv fn row_of(m: math.Mat4) -> [f32; 12] {
+    let (x, y, z, w) = (m.x_axis, m.y_axis, m.z_axis, m.w_axis)
+    [x.x, y.x, z.x, w.x, x.y, y.y, z.y, w.y, x.z, y.z, z.z, w.z]
+}
+
+pub fn View.new(f: gfx.Frame, t: Town, d: ViewDesc) -> View needs { rhi.Host } {
+    let a = Arena {}
+    let spans: Vec<Span> = []
+    let balls: Vec<(math.Vec3, math.Vec3)> = []
+    for i in 0..t.models.len() {
+        let near = a.add(t.models[i].meshes)
+        let plain = if t.looks[i].plain.len() > 0 { a.add(t.looks[i].plain) } else { near }
+        for s in [near, plain, if t.looks[i].shell.len() > 0 { a.add(t.looks[i].shell) } else if t.looks[i].plain.len() > 0 { Span {} } else { near }] { spans.push(s) }
+        let (lo, hi) = (v3(1.0e9, 1.0e9, 1.0e9), v3(-1.0e9, -1.0e9, -1.0e9))
+        for set in [t.models[i].meshes.view_of(), t.looks[i].plain.view_of()] {
+            for g in set {
+                let b = g.bounds()
+                lo = lo.min(b.min)
+                hi = hi.max(b.max)
+            }
+        }
+        balls.push(if hi.x < lo.x { (math.Vec3.ZERO, math.Vec3.ZERO) } else { (lo.add(hi).scale(0.5), hi.sub(lo).scale(0.5)) })
+    }
+    let items: Vec<Item> = []
+    let homes: Vec<Home> = [Home { lo: v3(1.0e9, 1.0e9, 1.0e9), hi: v3(-1.0e9, -1.0e9, -1.0e9) } for _i in 0..t.buildings]
+    for p in t.placed {
+        let b = balls[p.model.to_u64()]
+        let c = p.at.transform_point3(b.0)
+        items.push(Item { model: p.model, row: row_of(p.at), tint: p.tint, centre: c, radius: b.1.length(), home: p.building, inside: p.inside })
+        if p.building < 0 || p.inside { continue }
+        let h = p.building.to_u64()
+        let half = p.at.x_axis.truncate().abs().scale(b.1.x).add(p.at.y_axis.truncate().abs().scale(b.1.y)).add(p.at.z_axis.truncate().abs().scale(b.1.z))
+        homes[h].lo = homes[h].lo.min(c.sub(half))
+        homes[h].hi = homes[h].hi.max(c.add(half))
+    }
+    let first_door = items.len()
+    for i in 0..t.doors.len() {
+        let q = t.doors[i]
+        let b = balls[q.model.to_u64()]
+        let home = t.rooms[q.inside.to_u64()].building.to_i32()
+        items.push(Item { model: q.model, row: row_of(q.at(0.0)), tint: q.tint, centre: q.at(0.0).transform_point3(b.0), radius: b.1.length() + q.width, home, inside: q.outside >= 0 })
+        if q.outside < 0 { homes[home.to_u64()].doors.push(i.to_u32()) }
+    }
+    // Every pass writes its own rows: the scene, the glass, four cascades and the lamps' views.
+    let room = items.len() * 3 + items.len() * 34 + 64
+    let (vf, fr) = (rhi.VERTEX | rhi.FRAGMENT, rhi.FRAGMENT)
+    let own = rhi.layout([rhi.Slot.uniform(0, vf), rhi.Slot.texture(1, fr, .D2Array), rhi.Slot.sampler(2, fr)])
+    let tex = bake_surfaces()
+    let group = rhi.group(own, [rhi.Bind.buffer(0, rhi.buffer_f32(surfaces(), rhi.BUF_UNIFORM)), rhi.Bind.view(1, rhi.view(tex, rhi.ViewDesc { dim: .D2Array })), rhi.Bind.sampler(2, rhi.sampler(rhi.SamplerDesc { wrap: .Repeat, aniso: 4 }))])
+    let s = rhi.shader("${gfx.PRELUDE}${TOWN}")
+    let k = rhi.shader("${gfx.SHADOW_PRELUDE}${TOWN_CAST}")
+    let both = [f.layout, own]
+    View {
+        desc: d
+        spans
+        items
+        doors: t.doors.clone()
+        first_door
+        homes
+        group
+        vb: rhi.buffer_u32(a.verts, rhi.BUF_VERTEX)
+        ib: rhi.buffer_u32(a.index, rhi.BUF_INDEX)
+        rows: rhi.buffer(room * ROW_WORDS * 4, rhi.BUF_VERTEX | rhi.BUF_COPY_DST)
+        room
+        words: Vec.filled(items.len() * 2 * ROW_WORDS, 0.0f32)
+        solid: town_pipe(both, s, "fs", .Back, .None)
+        sheer: town_pipe(both, s, "fs", .None, .None)
+        fading: town_pipe(both, s, "fs_fade", .None, .None)
+        glass: town_pipe(both, s, "fs_glass", .None, .Premul)
+        shadow: rhi.pipeline(rhi.PipelineDesc { vs: k, layouts: [f.cast_layout], cull: .None, depth_format: gfx.DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0, buffers: mesh_buffers() })
+    }
+}
+priv fn town_pipe(layouts: [rhi.Layout], s: rhi.Shader, entry: str, cull: rhi.Cull, blend: rhi.Blend) -> rhi.Pipeline needs { rhi.Host } {
+    rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, fs_entry: entry.clone(), layouts: [l for l in layouts], cull, depth_format: gfx.DEPTH, depth_write: blend is .None, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR, blend }], buffers: mesh_buffers() })
+}
+
+/// Takes the camera from the frame and how far each door of `Town.doors` stands open, 0 to 1, and decides which rooms show.
+pub fn View.update(mut v: View, f: gfx.Frame, open: [f32]) {
+    v.used = 0
+    v.drawn = 0
+    v.late = []
+    v.eye = f.camera.eye
+    v.stretch = 0.514 / (f.camera.fov * 0.5).tan() * f.h.to_f32() / 1080.0
+    for i in 0..v.doors.len() {
+        let m = v.doors[i].at(open[i])
+        v.items[v.first_door + i].row = row_of(m)
+    }
+    for i in 0..v.homes.len() {
+        let near = v.eye.sub(v.eye.max(v.homes[i].lo).min(v.homes[i].hi)).length()
+        let shown = ((v.desc.inside - near) / 2.0).clamp(0.0, 1.0)
+        for k in v.homes[i].doors {
+            let d = v.doors[k.to_u64()]
+            let to = v.eye.sub(d.hinge)
+            // Only from the street side, through the doorway.
+            if open[k.to_u64()] > 0.02 && to.length() < v.desc.door && to.dot(Axes.yaw(d.hinge, d.yaw).z) * (if d.swing > 0.0 { 1.0f32 } else { -1.0f32 }) > 0.0 { shown = 1.0 }
+        }
+        v.homes[i].shown = shown
+    }
+}
+fn View.shown(v: View, i: Item) -> f32 { if i.home < 0 { 1.0 } else { v.homes[i.home.to_u64()].shown } }
+
+/// Sorts picks by model and level, writes their rows, and returns what to draw, nearest first.
+fn View.lay(mut v: View, picks: Vec<Pick>) -> Vec<Lot> needs { rhi.Host } {
+    let runs: Vec<Lot> = []
+    let slot: Vec<u32> = Vec.filled(v.spans.len(), 0u32)
+    for p in picks { slot[p.key.to_u64()] += 1 }
+    let sum: u32 = 0
+    let where_run: Vec<u32> = Vec.filled(v.spans.len(), 0u32)
+    for k in 0..slot.len() {
+        let n = slot[k]
+        if n == 0 { continue }
+        where_run[k] = runs.len().to_u32()
+        runs.push(Lot { key: k.to_u32(), first: v.used.to_u32() + sum, count: n, dist: 1.0e9 })
+        slot[k] = sum
+        sum += n
+    }
+    let n = picks.len()
+    if n == 0 || v.used + n > v.room { return [] }
+    for p in picks {
+        let k = p.key.to_u64()
+        let r = where_run[k].to_u64()
+        runs[r].dist = runs[r].dist.min(p.dist)
+        let at = slot[k].to_u64() * ROW_WORDS
+        slot[k] += 1
+        let i = p.item.to_u64()
+        for w in 0..12u64 { v.words[at + w] = v.items[i].row[w] }
+        let c = v.items[i].tint
+        v.words[at + 12] = c.x
+        v.words[at + 13] = c.y
+        v.words[at + 14] = c.z
+        v.words[at + 15] = p.fade
+    }
+    rhi.write_f32(v.rows, v.used * ROW_WORDS * 4, v.words.view_of()[0..n * ROW_WORDS])
+    v.used += n
+    runs.sort_by { a, b => if a.dist < b.dist { .Less } else if a.dist > b.dist { .Greater } else { .Equal } }
+    runs
+}
+fn View.bind(v: View, mut c: rhi.Cmd) {
+    c.vertices(0, v.vb, 0)
+    c.vertices(1, v.rows, 0)
+    c.indices(v.ib)
+}
+/// Draws the solid (1), sheer (2) and glass (4) indices of some runs.
+fn View.runs(mut v: View, mut c: rhi.Cmd, runs: [Lot], parts: u32) {
+    for r in runs {
+        let s = v.spans[r.key.to_u64()]
+        let skip = (if parts & 1 != 0 { 0u32 } else { s.solid }) + (if parts & 3 != 0 { 0u32 } else { s.sheer })
+        let n = (if parts & 1 != 0 { s.solid } else { 0u32 }) + (if parts & 2 != 0 { s.sheer } else { 0u32 }) + (if parts & 4 != 0 { s.glass } else { 0u32 })
+        if n == 0 { continue }
+        c.draw_indexed(n, r.count, s.first + skip, s.base, r.first)
+        v.drawn += (n / 3 * r.count).to_u64()
+    }
+}
+/// Inside `Frame.begin_shadow`, for the view it was given: plain walls near by, shells beyond, and rooms that show.
+pub fn View.cast(mut v: View, mut c: rhi.Cmd, k: u32) needs { rhi.Host } {
+    let .Some(sees) = gfx.view_of(c) else { return }
+    let level: u32 = if k == 2 || k == 3 { 2 } else { 1 }
+    let picks: Vec<Pick> = []
+    for i in 0..v.items.len() {
+        let q = v.items[i]
+        if q.inside && (level == 2 || v.shown(q) <= 0.0) || !sees.sees(q.centre, q.radius) { continue }
+        picks.push(Pick { key: q.model * 3 + level, item: i.to_u32(), fade: 1.0, dist: 0.0 })
+    }
+    let runs = v.lay(picks)
+    if runs.len() == 0 { return }
+    c.pipeline(v.shadow)
+    v.bind(mut c)
+    v.runs(mut c, runs, 3)
+}
+/// Inside `Frame.begin_opaque`.
+pub fn View.draw(mut v: View, mut c: rhi.Cmd) needs { rhi.Host } {
+    let .Some(sees) = gfx.view_of(c) else { return }
+    let (whole, fading, dark, clear): (Vec<Pick>, Vec<Pick>, Vec<Pick>, Vec<Pick>) = ([], [], [], [])
+    for i in 0..v.items.len() {
+        let q = v.items[i]
+        let shown = v.shown(q)
+        if q.inside && shown <= 0.0 || !sees.sees(q.centre, q.radius) { continue }
+        let dist = (v.eye.distance(q.centre) - q.radius).max(0.0)
+        let d = dist / v.stretch
+        // Two levels share the pixels of a thing for the last tenth before it changes.
+        let (a, b) = (((d / v.desc.full - 0.9) * 10.0).clamp(0.0, 1.0), ((d / v.desc.plain - 0.9) * 10.0).clamp(0.0, 1.0))
+        let level: u32 = if a < 1.0 { 0 } else if b < 1.0 { 1 } else { 2 }
+        let t = if level == 0 { a } else if level == 1 { b } else { 0.0 }
+        let p = Pick { key: q.model * 3 + level, item: i.to_u32(), fade: 1.0, dist }
+        if t > 0.0 {
+            fading.push(Pick { fade: 1.0 - t, ..p })
+            fading.push(Pick { fade: t - 1.0, key: p.key + 1, ..p })
+        } else { whole.push(p) }
+        if v.spans[p.key.to_u64()].glass == 0 { continue }
+        if shown > 0.0 { clear.push(p) }
+        if shown < 1.0 { dark.push(Pick { fade: 1.0 - shown, ..p }) }
+    }
+    c.group(1, v.group)
+    v.bind(mut c)
+    let near = v.lay(whole)
+    c.pipeline(v.solid)
+    v.runs(mut c, near, 1)
+    let panes = v.lay([p for p in dark if p.fade >= 1.0])
+    v.runs(mut c, panes, 4)
+    c.pipeline(v.sheer)
+    v.runs(mut c, near, 2)
+    let half = v.lay(fading)
+    let veils = v.lay([p for p in dark if p.fade < 1.0])
+    if half.len() + veils.len() > 0 {
+        c.pipeline(v.fading)
+        v.runs(mut c, half, 3)
+        v.runs(mut c, veils, 4)
+    }
+    v.late = v.lay(clear)
+}
+/// Inside `Frame.begin_late`: window panes one can look through, and water.
+pub fn View.draw_late(mut v: View, mut c: rhi.Cmd) {
+    if v.late.len() == 0 { return }
+    c.group(1, v.group)
+    c.pipeline(v.glass)
+    v.bind(mut c)
+    let runs = v.late.clone()
+    v.runs(mut c, runs, 4)
+}
+/// Triangles drawn since `update`, in all passes.
+pub fn View.triangles(v: View) -> u64 { v.drawn }
+
+const TOWN: str = """
+struct Kind { a: vec4f, b: vec4f };
+@group(1) @binding(0) var<uniform> kinds: array<Kind, 23>;
+@group(1) @binding(1) var grains: texture_2d_array<f32>;
+@group(1) @binding(2) var grain_samp: sampler;
+struct V { @builtin(position) p: vec4f, @location(0) world: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f, @location(3) c: vec3f, @location(4) @interpolate(flat) kind: u32, @location(5) @interpolate(flat) fade: f32 };
+@vertex fn vs(@location(0) p: vec3f, @location(1) f: vec2f, @location(2) uv: vec2f, @location(3) c: vec4f, @location(4) r0: vec4f, @location(5) r1: vec4f, @location(6) r2: vec4f, @location(7) tint: vec4f) -> V {
+  var n = vec3f(f, 1.0 - abs(f.x) - abs(f.y)); let t = max(-n.z, 0.0); n.x += select(t, -t, n.x >= 0.0); n.y += select(t, -t, n.y >= 0.0);
+  let q = vec4f(p, 1); let w = vec3f(dot(r0, q), dot(r1, q), dot(r2, q)); let k = u32(c.a * 255.0 + 0.5);
+  // Uneven scales turn normals by the inverse: columns over their squared length.
+  let s = vec3f(r0.x * r0.x + r1.x * r1.x + r2.x * r2.x, r0.y * r0.y + r1.y * r1.y + r2.y * r2.y, r0.z * r0.z + r1.z * r1.z + r2.z * r2.z); let m = n / max(s, vec3f(1e-6));
+  return V(bones.vp * vec4f(w, 1), w, normalize(vec3f(dot(r0.xyz, m), dot(r1.xyz, m), dot(r2.xyz, m))), uv * kinds[k].b.y, c.rgb * c.rgb * 2.0 * tint.rgb, k, tint.w);
+}
+fn look(i: V, front: bool) -> vec4f {
+  let k = kinds[i.kind]; var n = normalize(i.n); if (!front) { n = -n; }
+  let g = textureSampleBias(grains, grain_samp, i.uv, u32(k.b.x), -0.6); let x = dpdx(i.world); let y = dpdy(i.world); let u = dpdx(i.uv); let v = dpdy(i.uv);
+  if (i.kind == 7u) { return vec4f(bones_fog(i.c * vec3f(5.0, 2.7, 0.95), i.world), 1); }
+  bones_flat_normal = n;
+  if (i.kind == 6u) { let s = bones_surface(i.c * 0.3 + 0.012, n, 0.07, 0.0); return vec4f(bones_fog(bones_light(s, i.world, i.p.xy), i.world), 1); }
+  // The directions of u and v on the surface, from how both change across the pixel.
+  let a = cross(y, n); let b = cross(n, x); let det = sign(dot(x, a)); let t = (a * u.x + b * v.x) * det; let h = (a * u.y + b * v.y) * det;
+  let size = inverseSqrt(max(max(dot(t, t), dot(h, h)), 1e-20)); let r = (g.yz * 2.0 - 1.0) * k.b.z; let m = normalize(n + (t * r.x + h * r.y) * size);
+  var s = bones_surface(i.c * g.r * 2.0, m, select(clamp(k.a.x + (g.a - 0.6) * 0.35, 0.05, 1.0), k.a.x, k.b.w > 0.5), k.a.y); s.sheen = k.a.z; s.translucency = k.a.w; s.ao = select(1.0, g.a, k.b.w > 0.5);
+  return vec4f(bones_fog(bones_light(s, i.world, i.p.xy), i.world), 1);
+}
+@fragment fn fs(i: V, @builtin(front_facing) front: bool) -> @location(0) vec4f { return look(i, front); }
+struct Part { @location(0) c: vec4f, @builtin(sample_mask) mask: u32 };
+/// Covers a share of the samples; a negative fade covers exactly the others.
+@fragment fn fs_fade(i: V, @builtin(front_facing) front: bool) -> Part {
+  let n = u32(clamp(abs(i.fade) * 4.0 + bones_noise(i.p.xy), 0.0, 4.0)); let mask = (1u << n) - 1u;
+  return Part(look(i, front), select(mask, ~mask & 15u, i.fade < 0.0));
+}
+/// Clear glass and water in one go: what it reflects, and a little of its own colour over what lies behind.
+@fragment fn fs_glass(i: V, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+  let n = normalize(i.n) * select(-1.0, 1.0, front); bones_flat_normal = n; let v = normalize(bones.eye.xyz - i.world); let f = 0.04 + 0.96 * pow(1.0 - saturate(dot(n, v)), 5.0); let a = min(0.32 + f, 1.0);
+  let c = bones_light(bones_surface(i.c * 0.32, n, 0.06, 0.0), i.world, i.p.xy); let h = bones_haze(i.world); return vec4f(mix(c, h.rgb * a, h.a), a);
+}
+"""
+const TOWN_CAST: str = """
+@vertex fn vs(@location(0) p: vec3f, @location(4) r0: vec4f, @location(5) r1: vec4f, @location(6) r2: vec4f) -> @builtin(position) vec4f { let q = vec4f(p, 1); return bones_cast.vp * vec4f(dot(r0, q), dot(r1, q), dot(r2, q), 1); }
+"""
+
+test "an arena keeps every triangle, solid first and glass last" {
+    let p = Pen.new()
+    p.quad(GLASS, v3(0.0, 0.0, 0.0), v3(1.0, 0.0, 0.0), v3(1.0, 1.0, 0.0), v3(0.0, 1.0, 0.0), math.Vec3.ONE)
+    p.slab(STONE, v3(0.0, 0.0, 0.0), v3(1.0, 1.0, 1.0), math.Vec3.ONE)
+    p.quad(LEAF, v3(0.0, 0.0, 0.0), v3(1.0, 0.0, 0.0), v3(1.0, 1.0, 0.0), v3(0.0, 1.0, 0.0), math.Vec3.ONE)
+    let a = Arena {}
+    let s = a.add(p.meshes)
+    assert s.solid == 36 && s.sheer == 6 && s.glass == 6 && a.index.len() == 48 && a.verts.len() == 32 * VERTEX_WORDS
+    assert a.verts[6] >> 24 == STONE && a.verts[a.verts.len() - 1] >> 24 == GLASS
+}

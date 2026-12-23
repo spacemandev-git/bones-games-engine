@@ -1,7 +1,7 @@
 // Compiler front end: check, test, lint, build, with answers cut down to file, line, reason and fix.
-import { existsSync, readFileSync, rmSync, cpSync, writeFileSync, readdirSync, statSync, linkSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync, cpSync, writeFileSync, readdirSync, statSync, linkSync, renameSync } from 'node:fs'
 import { createHash } from 'node:crypto'
-import { join, dirname } from 'node:path'
+import { join, dirname, basename } from 'node:path'
 import { ROOT, Refusal, exec, lock, game, games, rel } from './core.mjs'
 import { signature } from './docs.mjs'
 
@@ -73,6 +73,8 @@ function home(ctx, g, exe) {
   writeFileSync(join(dirname(app), '../Info.plist'), `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>bones.dev.${g.replaceAll('_', '-')}</string><key>CFBundleExecutable</key><string>${g}</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>\n`)
   return app
 }
+/// Two builds in one store of the compiler can cancel each other, so sessions take turns.
+const alone = f => lock('compiler', f)
 /// Builds into the session's own folder and returns the program, or the folder of the web build. Does nothing when no
 /// source has changed since, so an unchanged game starts at once even when every compiler slot is taken.
 export function build(ctx, g, web) {
@@ -82,21 +84,38 @@ export function build(ctx, g, web) {
     if (existsSync(mark) && readFileSync(mark, 'utf8') === now && existsSync(web ? join(dir, 'game.wasm') : exe)) return web ? dir : home(ctx, g, exe)
     rmSync(mark, { force: true })
     if (!web) {
-      const r = await exec(BLOOD, ['build', `${g}.main`, '-o', exe], ctx)
+      const r = await alone(() => exec(BLOOD, ['build', `${g}.main`, '-o', exe], ctx))
       if (r.code) throw new Refusal(`${g} does not build\n${refusals(r.all).slice(0, 8).join('\n')}`)
       writeFileSync(mark, now); return home(ctx, g, exe)
     }
-    const r = await exec(join(ROOT, 'tools/build-web.sh'), [g, dir], ctx)
+    const r = await alone(() => exec(join(ROOT, 'tools/build-web.sh'), [g, dir], ctx))
     if (r.code) throw new Refusal(`${g} does not build for the web\n${refusals(r.all).slice(0, 8).join('\n')}`)
     writeFileSync(mark, now); return dir
   })
 }
 
-/// Copies games/starter under a new name and wires in engine/agent.
-export function create(name) {
+/// The complete small games to begin from: every folder games/start_KIND, with the line its package.blood begins with.
+export const kinds = () => Object.fromEntries(readdirSync(join(ROOT, 'games')).filter(g => /^start_[a-z0-9_]+$/.test(g) && existsSync(join(ROOT, 'games', g, 'package.blood'))).sort()
+  .map(g => [g.slice(6), readFileSync(join(ROOT, 'games', g, 'package.blood'), 'utf8').split('\n')[0].replace(/^\/\/\/\s*(`\w+`:\s*)?/, '')]))
+/// The kind somebody means by `first`, `first-person` or `First Person`.
+function kindOf(words) {
+  const all = Object.keys(kinds()), w = String(words).toLowerCase().replace(/[^a-z0-9]/g, ''), hits = w ? all.filter(k => k === w || w.startsWith(k)) : []
+  if (!hits.length) throw new Refusal(`there is no kind "${words}"`, `pick one of:\n${Object.entries(kinds()).map(([k, t]) => `  ${k}: ${t}`).join('\n')}`)
+  return hits.sort((a, b) => b.length - a.length)[0]
+}
+/// Copies games/start_KIND, or without a kind games/starter with engine/agent wired in, under a new name.
+export function create(name, kind) {
   if (typeof name !== 'string' || !/^[a-z][a-z0-9_]{1,30}$/.test(name)) throw new Refusal(`"${name}" cannot be a game name`, 'use small letters, digits and _, starting with a letter')
   if (existsSync(join(ROOT, 'games', name)) || existsSync(join(ROOT, 'engine', name)) || ['math', 'image', 'std', 'main'].includes(name)) throw new Refusal(`the name "${name}" is taken`, `pick another; games: ${games().join(', ')}`)
-  const from = join(ROOT, 'games/starter'), to = join(ROOT, 'games', name); cpSync(from, to, { recursive: true })
+  const to = join(ROOT, 'games', name)
+  if (kind !== undefined) {
+    const old = 'start_' + kindOf(kind), word = new RegExp(`\\b${old}\\b`, 'g'); cpSync(join(ROOT, 'games', old), to, { recursive: true })
+    for (const f of readdirSync(to, { recursive: true }).map(f => join(to, f)).filter(f => /\.(blood|scene|film|txt|md)$/.test(f))) {
+      const a = readFileSync(f, 'utf8'), b = a.replace(word, name); if (a !== b) writeFileSync(f, b); if (basename(f).includes(old)) renameSync(f, join(dirname(f), basename(f).replace(old, name)))
+    }
+    return rel(to)
+  }
+  const from = join(ROOT, 'games/starter'); cpSync(from, to, { recursive: true })
   const swap = (f, pairs) => { let s = readFileSync(f, 'utf8'); for (const [a, b] of pairs) { if (!s.includes(a)) throw new Refusal(`games/starter has changed: "${a}" is missing`, 'update create() in tools/agent/build.mjs'); s = s.replaceAll(a, b) } writeFileSync(f, s) }
   try {
     swap(join(to, 'package.blood'), [['/// `starter`: a small finished game to read first. Copy this folder to begin a new one.', `/// \`${name}\`: say here what the game is.`], ['"starter"', `"${name}"`], ['"starter.main"', `"${name}.main"`], ['deps: [', 'deps: [Dep { name: "agent" }, ']])

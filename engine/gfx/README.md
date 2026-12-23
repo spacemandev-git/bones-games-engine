@@ -18,43 +18,55 @@ f.begin_late(mut c); b.draw_late(mut c); c.end()
 f.finish(mut c); let _ = c.submit()
 ```
 
-- **Shadows**: loop over `f.shadows()`, which adds lamp shadows and redraws far cascades every 2nd and 4th frame. The older `0..gfx.CASCADES` still works, without lamp shadows.
+- **Shadows**: loop over `f.shadows()`. It adds lamp shadows and redraws far cascades every 2nd and 4th frame. At most 4 lamp views are drawn a frame: lamps that are new or moved first, the rest in turn, those out of sight rarely. Evenly glowing parts (`emissive` of 0.5 or more, no emissive map) throw no lamp shadow, so a bulb does not darken its own lamp. The older `0..gfx.CASCADES` still works, without lamp shadows. A renderer whose `cast(c, cascade)` takes a cascade number must skip `k >= gfx.CASCADES`, or read its matrices from `view_of(c)`.
+- **Indoors**: `Environment.roofs` (0 off, 0.9 suits houses) looks down on 120 m around the eye and takes sky light away under a roof, softly near its edge. One small depth view every 8th frame. A GI volume does it better and replaces it.
 - **Lights**: up to 4096 point and spot lights in 32 x 18 x 24 cells; the 2 points and 12 spots that matter most cast shadows (`Light.shadow` opts out).
-- **Materials** (`geo.Material`): colour, normal, ORM and emissive maps, cut-outs, blending, clearcoat with flakes over metal, sheen, translucency, glass. Glass and blended parts are sorted. `env.wetness` wets everything.
+- **Materials** (`geo.Material`): colour, normal, ORM and emissive maps, cut-outs, blending, clearcoat with flakes over metal, sheen, translucency, glass. Glass and blended parts are sorted. Transmitting material is solid and bends what is behind it; with `alpha: .Blend` too it is a thin wall, for bottles and domes with something inside. `b.add_maps(mesh, baked.material(), baked.maps())` takes textures that are on the GPU already, such as `mat`'s. `env.wetness` wets everything.
+- **Animation**: `b.push_posed(id, m, nodes, weights)` takes the node matrices of `model.pose` and morph weights per mesh, and moves rigid parts, any number of skeletons and morph targets (`geo.Mesh.morphs`) at once; glass too. `push_skinned` takes skinning matrices for one skeleton. Only morphs with a weight cost anything.
+- **Levels of detail**: `b.add_levels([Level { model: fine }, Level { model: coarse, error: 0.02 }], Far {})` gives a handle like any other. Every instance in every pass, sun and lamp shadows included, takes the coarsest level whose `error` in metres stays under `b.detail` pixels. `Far` adds pictures from 64 directions for the far end (11 MB per model at 128 pixels a picture, `Far.NONE` for none); they are lit, fogged, tinted and shadowed like the model. Take `error` from `vgeo.lods`. Without one it is guessed from the triangle count, which suits levels made on purpose (`foliage.Plant.model(0..2)`). Things built from many separate slabs, such as `town` houses, do not survive edge merging: give one level and let the pictures follow. `games/detail_demo` shows both.
 - **Sky**: `f.set_sky(gfx.Sky { wgsl: "fn sky(d: vec3f) -> vec3f {...}", layout, group, every })` replaces it. It is captured for reflections and ambient light when it changes; `f.refresh_sky()` forces that. `gfx.SKY_PAINTED` is a ready one with soft clouds, for games without a sky system. `f.set_gi(view)` binds a volume at `bones_gi`.
 - **Picture**: `f.post` has exposure, local exposure, bloom, grade, vignette, grain, AO, `aperture`/`focus`, `motion_blur`, FXAA, sharpen, `scale`, and `target_ms` for dynamic resolution. The defaults are meant to look good.
+- **Film focus**: `f.post.lens` (focal length over f-number, in metres) with `focus` blurs what lies before and behind the focus apart, so sharp things keep clean edges. At 1080p it makes a frame 1.1 to 2.2 ms longer on an M4 Max; on a busy M4 its passes add up to 2.2 ms (close-up) and 3.6 ms (large blurred foreground) at best. Blur stops at 6 % of the picture's height; nothing is built while it is 0. `f.blur_from` sets the camera that `motion_blur` starts at. Glass and particles blur with what is behind them.
 - **Your own effect**: `f.add_effect("fn effect(uv: vec2f, color: vec3f) -> vec3f {...}", hdr)`, then `f.set_effect(id, on, params)`.
 - **Culling for your own draws**: `gfx.view_of(c)` in any pass gives a `View`; ask `view.sees(centre, radius)`.
-- Timer slots 1..3 and 24..32 are taken; 4..23 are free.
+- **Timers**: slots 1..3 and 24..59 are taken (`gfx.TIMER_...`: all sun cascades, every lamp view), 60 is the roof view, 61..64 belong to `ui` and `sprite`, 16 and 18 are taken once a late pass is split, 19..23 by `sky`; the rest of 4..17 is free. `rhi.TIMER_FRAME` is the whole frame with overlapping passes counted once; `post.target_ms` steers by it. `BONES_TIMES=1` makes a native game print the least and middle time of every pass when it ends, and of "any pass", which is what the frame costs, since passes overlap. It waits for the GPU after each frame, so frames do not overlap; numbers taken without that are up to several times too high.
+- **Behind glass**: inside the late pass and before `b.draw_late`, `if f.begin_behind(mut c, b) { …; f.end_behind(mut c) }` draws things that glass then tints, bends and blurs. Their shader keeps fragments with `p.z < bones_scene_depth.y`, the nearest glass; whatever you draw after the glass drops those. `begin_under(mut c, level)` is the same for water. `engine/vfx` does this for you.
 - **Call `bones_light` once in a shader.** Branches should fill in the surface and meet at one call. A large shader with a second call ran ten times slower on Apple GPUs, for every pixel, even where the second was never reached.
 
 ## Numbers
 
-Apple M4 (10 cores), `render_demo` at 1920x1080. **Measured with the GPU 97 to 99 % busy with other programs**; each figure is the least of several runs.
+Whole frames on an **Apple M4 Max** at 1920x1080 with `BONES_TIMES=1`; before and now in turn, 2 or 3 runs each, other programs running. That GPU changes its clock by up to 6 times with the load, so each run is scaled by its exposure pass (slot 29), whose work never changes: 0.15 ms at full clock. The middle of the scaled runs:
 
-| GPU ms | | GPU ms | |
-|---|---|---|---|
-| near cascades | 0.13 + 0.23 | resolve | 0.52 |
-| light cells, 428 lights | 0.13 | bloom | 0.16 |
-| opaque, dusk, 428 lights | 12.9 | exposure | 0.19 |
-| opaque, noon | 5.0 | tone, final | 0.19 + 0.13 |
-| glass and blended | 1.3 | sky capture, only on change | 0.76 |
-| AO | 0.66 | | |
+| GPU ms | before | now | | before | now |
+|---|---|---|---|---|---|
+| `render_demo`, 428 lights | 5.3 | 4.1 | `net_demo` | 1.2 | 1.1 |
+| `vehicle_demo` | 2.5 | 2.2 | `vfx_demo` | 1.6 | 1.4 |
+| `seq_demo` | 2.5 | 2.2 | `mixer_demo` | 1.6 | 1.6 |
+| `nav_demo` | 1.8 | 1.5 | `logic_demo` | 1.9 | 2.0 |
+| `gi_demo` | 2.7 | 2.6 | `town_demo` | 5.6 | 6.2 |
+| `mat_demo`, 66 materials | 6.5 | 6.5 | `model_demo` | 2.8 | 3.5 |
 
-A pass of known arithmetic ran 4 to 5 times slower than an idle M4 should manage under the same load. By that yardstick opaque at dusk would take about 3 to 5 ms alone. That is an estimate: **measure again on an idle machine**.
+"Now" includes lamp shadows, which none of them had before. `model_demo` pays most: two lamps redraw 628,000 triangles, 4 views a frame; without them it takes 2.7. Give such models levels, or `shadow: false` to lamps that only tint.
 
-Extra load: 300,000 placed instances cost 0.3 + 1.7 ms in the shadow passes. 100,000 instances pushed every frame cost 5.4 ms of CPU in all and 3.4 + 3.7 ms in the shadow passes. 4000 lights in one courtyard take 1.3 ms to sort and 32 ms (loaded) to shade. CPU without extras: about 1 ms a frame.
+A plain M4 has a quarter of the GPU cores. Four times these numbers keeps all but `mat_demo` and `town_demo` within 16 ms, with `render_demo` just at it. That is an estimate.
+
+On a plain M4 with yardstick passes in the same program, lighting a full screen (sun, 280 lamps, 8 of them shadowed, sky, AO) went from 5.4 to 3.7 ms: lamps 2.1, of which shadows 0.75; sun shadow 0.9; ambient 0.5. Cut-out bushes went from 2.4 to 1.6 ms by lighting each pixel once. Implicit instead of explicit texture gradients gained nothing.
+
+These older figures are from a loaded M4. Extra load: 300,000 placed instances cost 0.3 + 1.7 ms in the shadow passes. 100,000 instances pushed every frame cost 5.4 ms of CPU in all and 3.4 + 3.7 ms in the shadow passes. 4000 lights in one courtyard take 1.3 ms to sort and 32 ms (loaded) to shade. CPU without extras: about 1 ms a frame.
 
 ## Limits
 
-- A cell holds 128 lights. With more, a fair share is kept and brightened, which shows as faint tiles when hundreds overlap.
-- Glass bends only the opaque picture on screen; it does not show other glass bent. Skinned glass is not supported.
+- A cell holds 128 lights. With more, all shadowed lamps and an even choice of the others are kept and brightened; neighbours keep the same ones, so no tiles show, but single lamps lose exactness.
+- Glass bends only the opaque picture on screen, and what was drawn with `begin_behind`; it does not show other glass bent.
 - AO comes from the last frame. Motion blur follows the camera only, not moving objects.
 - Out-of-focus highlights are grainy (48 samples).
-- Sky light reaches interiors unless a GI volume blocks it.
+- Sky light reaches interiors unless `Environment.roofs` or a GI volume blocks it. `roofs` sees only what is above: light through windows and doors is not told apart.
+- Clouds of `sky` hide blended things and glass behind them by the cloud map, each column as an even slab, so the edge is softer than the cloud's own.
+- Cut-outs are drawn twice, shape first, so that every pixel is lit once.
 - Solid meshes are drawn from both sides. Maps are resampled to squares of at most 2048.
+- Pictures of a model do not move with joints or wind, have one roughness for the whole model, and show no glass. Lamps never see them: they get the coarsest mesh.
 - Pipelines are built when a model first needs them, so the first glass or skinned model can cost a hitch.
 
 ## Papers
 
-Karis 2013 (split-sum), Ramamoorthi and Hanrahan 2001 (SH irradiance), Krivanek and Colbert 2008 (filtered sampling), Walter 2007 and Heitz 2014 (GGX), Olsson 2012 (clustered shading), Fernando 2005 (PCSS), Jimenez 2016 (GTAO), Bjorge 2015 (dual filter), Chen, Paris and Durand 2007 (bilateral grid), Tokuyoshi and Kaplanyan 2019 (specular antialiasing), Lottes 2009 (FXAA), Estevez and Kulla 2017 (sheen).
+Karis 2013 (split-sum), Ramamoorthi and Hanrahan 2001 (SH irradiance), Krivanek and Colbert 2008 (filtered sampling), Walter 2007 and Heitz 2014 (GGX), Olsson 2012 (clustered shading), Fernando 2005 (PCSS), Jimenez 2016 (GTAO), Bjorge 2015 (dual filter), Chen, Paris and Durand 2007 (bilateral grid), Tokuyoshi and Kaplanyan 2019 (specular antialiasing), Lottes 2009 (FXAA), Estevez and Kulla 2017 (sheen), Brucks 2018 (octahedral impostors).

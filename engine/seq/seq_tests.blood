@@ -408,6 +408,52 @@ test "an avi's sizes and index point at its pictures" {
         assert b[at + 8] == frames[i][0]
     }
 }
+test "an avi with sound mixes both streams and its index points at each" {
+    let frames: Vec<Vec<u8>> = [[1, 2, 3], [4, 5, 6, 7]]
+    let sound: Vec<Vec<u8>> = [[9, 0, 9, 0], [8, 0, 8, 0, 8, 0, 8, 0]]
+    let b = avi_with(frames, sound, 64, 32, 24.0)
+    assert word(b, 4) == b.len() - 8
+    let movi = 12 + 8 + 294 + 8
+    assert tagged(b, 12 + 8 + 192 + 8, "strl") && tagged(b, 12 + 8 + 192 + 20, "auds") && tagged(b, movi, "movi")
+    let idx = b.len() - 4 * 16
+    for i in 0..4u64 {
+        let at = movi + word(b, idx + i * 16 + 8)
+        assert tagged(b, at, if i % 2 == 0 { "00dc" } else { "01wb" }) && word(b, at + 4) == (if i % 2 == 0 { frames[i / 2].len() } else { sound[i / 2].len() })
+    }
+}
+test "a frame's samples add up to the film's length" {
+    let r = Recorder.new(FilmDesc { seconds: 10.0, fps: 29.97 })
+    let sum: u64 = 0
+    for i in 0..300u32 {
+        r.frame = i
+        assert r.samples() >= 1601 && r.samples() <= 1602
+        sum += r.samples()
+    }
+    assert sum == 480480
+}
+test "our jpeg decodes to the picture that went in" {
+    // An odd size, smooth colour, and a hard edge.
+    let im = blank(77, 45, 255)
+    for y in 0..45u32 { for x in 0..77u32 {
+        let at = (y * 77 + x).to_u64() * 4
+        im.pixels[at] = (x * 3).to_u8()
+        im.pixels[at + 1] = (y * 5).to_u8()
+        im.pixels[at + 2] = if x > 40 { 200 } else { 60 }
+    } }
+    let back = image.jpeg_decode(jpeg(im, 95), image.Caps {}, 8) catch {
+        e => {
+            let _ = dbg("$e")
+            return assert false
+        }
+    }
+    assert back.w == 77 && back.h == 45
+    let (sum, n) = (0u64, 0u64)
+    for i in 0..im.pixels.len() { if i % 4 != 3 {
+        sum += (im.pixels[i].to_i32() - back.pixels[i].to_i32()).abs().to_u64()
+        n += 1
+    } }
+    assert sum * 10 < n * 35
+}
 test "a contact sheet keeps its tiles in order and labels them" {
     let tiles = [blank(40, 20, 50), blank(40, 20, 120), blank(40, 20, 200)]
     let s = contact_sheet(tiles, ["0 s", "1 s", "2 s"], 2)
@@ -443,4 +489,62 @@ test "a second size in one shot is told as left out" {
     let who = [Subject { name: "hero" }]
     assert Shot.describe("wide close shot of the hero", who) is .Ok(s) && s.size == .Wide && s.notes.len() == 1
     assert Shot.describe("wide shot of the hero, wide", who) is .Ok(t) && t.notes.len() == 0
+}
+test "every Latin letter with a mark has its strokes, and stands higher or lower than the plain one" {
+    for c in 0xC0u32..0x180u32 {
+        if c == 0xD7 || c == 0xF7 { continue }
+        let (l, w) = strokes(std.text.from_scalar(c))
+        assert l.len() > 0 && w >= 0.0
+    }
+    assert strokes("É").0.len() == strokes("E").0.len() + 1
+    assert strokes("ñ").1 == strokes("n").1
+    let top: f32 = 0.0
+    for s in strokes("Ů").0 { top = std.f32.max(top, std.f32.max(s.y0, s.y1)) }
+    assert top > 18.0 && top < 21.0
+}
+test "long subtitles fold between words" {
+    let l = fold("Every lantern in the valley was lit for her", 20.0, 260.0)
+    assert l.len() > 1 && std.text.join(l, " ") == "Every lantern in the valley was lit for her"
+    for x in l { assert text_width(x, 20.0) <= 260.0 }
+    assert fold("", 20.0, 260.0).len() == 0
+}
+test "subframes take every part of the lens once, and never look across a cut" {
+    for n in [1u32, 2u32, 5u32, 8u32, 12u32, 13u32, 16u32, 64u32] {
+        let seen = Vec.filled(n.to_u64(), false)
+        for i in 0..n { seen[scatter(i, n).to_u64()] = true }
+        assert !seen.contains(false)
+    }
+    let .Ok(s) = Script.parse("sequence a 8\nshot\n 0 \"close-up of the hero\"\n 4 \"wide of the hero\"\n", [Subject { name: "hero" }]) else { return assert false }
+    let q = s.sequences[0].clone()
+    assert q.within_shot(4.0, 3.99) == 4.0 && q.within_shot(3.99, 4.01) < 4.0 && q.within_shot(5.0, 4.9) == 4.9
+}
+test "narrow pictures keep their subjects inside" {
+    for aspect in [0.5625f32, 0.75f32, 1.0f32] {
+        for k in 0..RIG_KINDS.len() {
+            let kind = rig_kind(k)
+            if kind == .First || kind == .Fly || kind == .Fixed { continue }
+            let r = Rig.new(RigDesc.new(kind))
+            r.aspect = aspect
+            for i in 0..240 {
+                let t = i.to_f32() / 60.0
+                let who = [Subject { pos: v3(t * 3.0, 0.0, 0.0), vel: v3(3.0, 0.0, 0.0) }, Subject { pos: v3(-1.5, 0.0, -1.0) }]
+                let v = r.tick(who, RigInput {}, 1.0 / 60.0, { _, _, _ => .None })
+                assert v.project(who[0].at(0.5), aspect).x.abs() < 0.8
+            }
+        }
+        let who = [Subject { name: "hero" }, Subject { name: "queen", pos: v3(0.0, 0.0, -2.5), yaw: std.f32.PI }]
+        for text in ["full shot of the hero in profile", "medium shot of the hero in profile", "close-up of the hero in profile", "two-shot of the hero and the queen"] {
+            let .Ok(s) = Shot.describe(text, who) else { return assert false }
+            s.aspect = aspect
+            let v = s.view(1.0, who, who, { _, _ => 0.0 })
+            for y in [0.8f32, 0.93f32] { assert v.project(who[0].at(y), aspect).x.abs() < 0.8 }
+        }
+        // Over a shoulder: the one looked at, and a good part of the one looked past.
+        let .Ok(s) = Shot.describe("medium shot over the hero's shoulder at the queen", who) else { return assert false }
+        s.aspect = aspect
+        let v = s.view(1.0, who, who, { _, _ => 0.0 })
+        assert v.project(who[1].at(0.93), aspect).x.abs() < 0.7
+        let near = v.project(who[0].at(0.8).add(v.right().scale(0.2)), aspect).x
+        assert near > -0.7 && near < 0.3
+    }
 }

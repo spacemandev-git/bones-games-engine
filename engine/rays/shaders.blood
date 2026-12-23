@@ -1,0 +1,197 @@
+namespace rays
+
+/// What goes behind the frame's prelude. `bones_ray_light` is made from `bones_light` itself, see `prelude`.
+const TRACE: str = """
+struct RayItem { x: vec4f, y: vec4f, z: vec4f, k: vec4u, m: vec4u };  // an instance as the batch keeps it; m = first word of its vertices and indices, flags (1 short indices, 2 cut-out), size of its textures
+struct RayInfo { sun: u32, mirror: u32, rough: f32, reach: f32, cone: f32, coarse: f32 };  // rays per pixel, 0 for off; coarse = how far levels of detail may lie from the mesh rays meet, per metre from the eye
+@group(3) @binding(0) var bones_ray_scene: acceleration_structure;
+@group(3) @binding(1) var<storage, read> bones_ray_items: array<RayItem>;
+@group(3) @binding(2) var<storage, read> bones_ray_mesh: array<u32>;
+@group(3) @binding(3) var<uniform> bones_ray_k: RayInfo;
+@group(3) @binding(4) var bones_ray_lin: sampler;
+@group(3) @binding(5) var ray_c0: texture_2d_array<f32>; @group(3) @binding(6) var ray_d0: texture_2d_array<f32>;
+@group(3) @binding(7) var ray_c1: texture_2d_array<f32>; @group(3) @binding(8) var ray_d1: texture_2d_array<f32>;
+@group(3) @binding(9) var ray_c2: texture_2d_array<f32>; @group(3) @binding(10) var ray_d2: texture_2d_array<f32>;
+@group(3) @binding(11) var ray_c3: texture_2d_array<f32>; @group(3) @binding(12) var ray_d3: texture_2d_array<f32>;
+@group(3) @binding(13) var ray_c4: texture_2d_array<f32>; @group(3) @binding(14) var ray_d4: texture_2d_array<f32>;
+struct RayMaterial { a: vec4f, b: vec4f, e: vec4f, f: vec4f, t: vec4f };
+@group(3) @binding(15) var<storage, read> bones_ray_materials: array<RayMaterial>;
+@group(3) @binding(16) var bones_ray_sun: texture_2d<f32>;  // sun that reaches each pixel, and its view depth, 0 for none
+fn ray_colour(size: u32, layer: f32, uv: vec2f, lod: f32) -> vec4f {
+  let l = i32(layer); switch (size) { case 0u: { return textureSampleLevel(ray_c0, bones_ray_lin, uv, l, lod); } case 1u: { return textureSampleLevel(ray_c1, bones_ray_lin, uv, l, lod); } case 2u: { return textureSampleLevel(ray_c2, bones_ray_lin, uv, l, lod); } case 3u: { return textureSampleLevel(ray_c3, bones_ray_lin, uv, l, lod); } default: { return textureSampleLevel(ray_c4, bones_ray_lin, uv, l, lod); } }
+}
+fn ray_data(size: u32, layer: f32, uv: vec2f, lod: f32) -> vec4f {
+  let l = i32(layer); switch (size) { case 0u: { return textureSampleLevel(ray_d0, bones_ray_lin, uv, l, lod); } case 1u: { return textureSampleLevel(ray_d1, bones_ray_lin, uv, l, lod); } case 2u: { return textureSampleLevel(ray_d2, bones_ray_lin, uv, l, lod); } case 3u: { return textureSampleLevel(ray_d3, bones_ray_lin, uv, l, lod); } default: { return textureSampleLevel(ray_d4, bones_ray_lin, uv, l, lod); } }
+}
+
+struct RayHit { t: f32, item: u32, tri: u32, b: vec2f };  // t < 0: nothing
+const RAY_SOLID = 1u; const RAY_CUT = 2u;
+/// `any`: the first hit found will do, not the nearest. All meshes are built opaque, so one step of the query finishes it.
+fn ray_first(o: vec3f, d: vec3f, near: f32, far: f32, mask: u32, any: bool) -> RayHit {
+  var q: ray_query; rayQueryInitialize(&q, bones_ray_scene, RayDesc(select(0u, 4u, any), mask, near, far, o, d)); rayQueryProceed(&q);
+  let h = rayQueryGetCommittedIntersection(&q); if (h.kind == 0u) { return RayHit(-1.0, 0u, 0u, vec2f(0)); } return RayHit(h.t, h.instance_custom_data, h.primitive_index, h.barycentrics);
+}
+fn ray_corners(m: vec4u, tri: u32) -> vec3u {
+  let i = tri * 3u + vec3u(0u, 1u, 2u); if ((m.z & 1u) == 0u) { return m.x + 8u * vec3u(bones_ray_mesh[m.y + i.x], bones_ray_mesh[m.y + i.y], bones_ray_mesh[m.y + i.z]); }
+  return m.x + 8u * vec3u((bones_ray_mesh[m.y + (i.x >> 1u)] >> ((i.x & 1u) * 16u)) & 0xffffu, (bones_ray_mesh[m.y + (i.y >> 1u)] >> ((i.y & 1u) * 16u)) & 0xffffu, (bones_ray_mesh[m.y + (i.z >> 1u)] >> ((i.z & 1u) * 16u)) & 0xffffu);
+}
+/// The normal at a corner, in the world, for an instance with the rows `r`.
+fn ray_bent(v: u32, r: mat3x3f) -> vec3f { let n = bones_gi_from_oct(unpack2x16snorm(bones_ray_mesh[v + 3u])); return normalize(vec3f(dot(cross(r[1], r[2]), n), dot(cross(r[2], r[0]), n), dot(cross(r[0], r[1]), n))); }
+fn ray_uv(v: u32) -> vec2f { return bitcast<vec2f>(vec2u(bones_ray_mesh[v + 4u], bones_ray_mesh[v + 5u])); }
+fn ray_point(v: u32) -> vec3f { return bitcast<vec3f>(vec3u(bones_ray_mesh[v], bones_ray_mesh[v + 1u], bones_ray_mesh[v + 2u])); }
+fn ray_tint(v: u32) -> vec4f { return vec4f(unpack2x16float(bones_ray_mesh[v + 6u]), unpack2x16float(bones_ray_mesh[v + 7u])); }
+/// Whether a cut-out is there at all where it was hit.
+fn ray_solid(h: RayHit) -> bool {
+  let i = &bones_ray_items[h.item]; let m = (*i).m; if ((m.z & 2u) == 0u) { return true; } let v = ray_corners(m, h.tri); let w = vec3f(1.0 - h.b.x - h.b.y, h.b); let k = (*i).k; let mat = &bones_ray_materials[k.y];
+  var a = dot(w, vec3f(ray_tint(v.x).a, ray_tint(v.y).a, ray_tint(v.z).a)) * unpack2x16float(k.w).y; if ((*mat).t.x >= 0.0) { a *= ray_colour(m.w, (*mat).t.x, ray_uv(v.x) * w.x + ray_uv(v.y) * w.y + ray_uv(v.z) * w.z, 1.0).a; } return a >= (*mat).f.y;
+}
+/// The first thing on a ray that is there. Rays start again behind each hole: candidates that a shader confirms are not to be had on every GPU API.
+fn ray_find(o: vec3f, d: vec3f, far: f32, mask: u32) -> RayHit {
+  var near = 0.0; var h = RayHit(-1.0, 0u, 0u, vec2f(0)); for (var i = 0; i < 12; i++) { h = ray_first(o, d, near, far, mask, false); if (h.t < 0.0 || ray_solid(h)) { return h; } near = h.t * 1.00001 + 2e-4; } return h;
+}
+fn ray_blocked(o: vec3f, d: vec3f, far: f32) -> bool {
+  let h = ray_first(o, d, 0.0, far, RAY_SOLID | RAY_CUT, true); if (h.t < 0.0) { return false; } if (ray_solid(h)) { return true; }
+  if (ray_first(o, d, 0.0, far, RAY_SOLID, true).t >= 0.0) { return true; } return ray_find(o, d, far, RAY_CUT).t >= 0.0;  // through a hole in a leaf
+}
+/// Clear of the surface a ray starts on. Positions get coarser away from the origin.
+fn ray_start(world: vec3f, n: vec3f) -> vec3f { let a = abs(world); return world + n * (0.0015 + max(a.x, max(a.y, a.z)) * 2e-5 + length(world - bones.eye.xyz) * (2e-4 + bones_ray_k.coarse)); }
+
+// Lamps near each cell of a box around the camera: how many, a gain, then which. What a ray hits is often outside the view, where the frame keeps no lists.
+// A cell that more lamps touch keeps those with shadows and an even share of the others, made brighter by the gain, as the frame's own lists do.
+const RAY_CELLS = vec3i(32, 16, 32); const RAY_CELL = 1.5; const RAY_LAMPS = 30u;
+fn ray_corner() -> vec3f { return (floor(bones.eye.xyz / RAY_CELL) - vec3f(RAY_CELLS / 2)) * RAY_CELL; }
+/// Whether the middle of the sun reaches a point.
+fn ray_sun(world: vec3f, n: vec3f) -> f32 {
+  let out = smoothstep(0.9, 1.0, length(world - bones.eye.xyz) / bones_ray_k.reach); if (out >= 1.0) { return 1.0; } return mix(select(1.0, 0.0, ray_blocked(ray_start(world, n), bones.sun_dir.xyz, bones_ray_k.reach)), 1.0, out);
+}
+fn bones_shadow(world: vec3f, n: vec3f) -> f32 {
+  if (bones_ray_k.sun == 0u) { return bones_shadow_mapped(world, n); } let w = dot(bones.vp * vec4f(world, 1.0), vec4f(0, 0, 0, 1)); let at = vec2i(bones_pixel); let here = textureLoad(bones_ray_sun, at, 0).xy; if (abs(here.y - w) < 0.004 * w + 0.002) { return here.x; }
+  // An edge that crosses the pixel: a neighbour may show the same surface. Else, and on glass, a ray of its own.
+  var best = 0.02 * w + 0.004; var s = -1.0; for (var i = 0; i < 4; i++) { let q = textureLoad(bones_ray_sun, clamp(at + select(vec2i(0, i * 2 - 5), vec2i(i * 2 - 1, 0), i < 2), vec2i(0), vec2i(textureDimensions(bones_ray_sun)) - 1), 0).xy; if (abs(q.y - w) < best) { best = abs(q.y - w); s = q.x; } }
+  if (s >= 0.0) { return s; } return ray_sun(world, n);
+}
+fn bones_sun_through(world: vec3f, clear: f32) -> f32 {
+  if (bones_ray_k.sun == 0u) { return bones_sun_through_mapped(world, clear); } let far = bones_ray_k.reach;  // from the sun: what it meets first is where the light goes in
+  let h = ray_find(world + bones.sun_dir.xyz * far, -bones.sun_dir.xyz, far, RAY_SOLID | RAY_CUT); return select(1.0, exp(-max(far - h.t - 0.003, 0.0) * clear), h.t >= 0.0);
+}
+
+"""
+const MIRROR: str = """
+@group(3) @binding(17) var<storage, read> bones_ray_lamps: array<u32>;
+fn ray_lamps(s: BonesSurface, v: vec3f, world: vec3f) -> vec3f {
+  let q = vec3i(floor((world - ray_corner()) / RAY_CELL)); if (bones.counts.x == 0u || any(q < vec3i(0)) || any(q >= RAY_CELLS)) { return vec3f(0); }
+  let at = u32((q.z * RAY_CELLS.y + q.y) * RAY_CELLS.x + q.x) * (RAY_LAMPS + 2u); let gain = bitcast<f32>(bones_ray_lamps[at + 1u]);
+  let m = bones_lit(s, v); var c = vec3f(0); for (var i = at + 2u; i < at + 2u + bones_ray_lamps[at]; i++) { let k = bones_ray_lamps[i]; c += bones_lamp(k, s, m, world) * select(gain, 1.0, k < bones.counts.z); } return c;
+}
+/// Light that a ray brings back: sky, or a surface lit by the same function as those the camera sees. `wide` is how far the ray spreads per metre.
+fn ray_seen(o: vec3f, d: vec3f, wide: f32, rough: f32) -> vec3f {
+  let h = ray_find(o, d, bones_ray_k.reach, RAY_SOLID | RAY_CUT); if (h.t < 0.0) { return bones_sky_reflection(d, rough, o); }
+  let i = &bones_ray_items[h.item]; let m = (*i).m; let k = (*i).k; let v = ray_corners(m, h.tri); let w = vec3f(1.0 - h.b.x - h.b.y, h.b); let mat = &bones_ray_materials[k.y]; let world = o + d * h.t;
+  let e = ray_uv(v.y) - ray_uv(v.x); let g = ray_uv(v.z) - ray_uv(v.x); let uv = ray_uv(v.x) + e * h.b.x + g * h.b.y;
+  let r = mat3x3f((*i).x.xyz, (*i).y.xyz, (*i).z.xyz); let p = ray_point(v.x); let flat_n = cross((ray_point(v.y) - p) * r, (ray_point(v.z) - p) * r); let area = max(length(flat_n), 1e-12);
+  var n = normalize(ray_bent(v.x, r) * w.x + ray_bent(v.y, r) * w.y + ray_bent(v.z, r) * w.z); if (dot(n, d) > 0.0) { n = -n; } var face = flat_n / area; if (dot(face, d) > 0.0) { face = -face; }
+  // Texels per metre from the triangle itself, times how wide the ray has become.
+  let foot = wide * h.t / max(-dot(face, d), 0.15); let lod = max(0.5 * log2(max(abs(e.x * g.y - e.y * g.x) / area, 1e-12)) + log2(128.0 * f32(1u << m.w) * max(foot, 1e-6)), 0.0);
+  var c = (*mat).a.rgb * (ray_tint(v.x).rgb * w.x + ray_tint(v.y).rgb * w.y + ray_tint(v.z).rgb * w.z) * vec3f(unpack2x16float(k.z), unpack2x16float(k.w).x); var orm = vec3f(1.0, (*mat).b.x, (*mat).b.y); var glow = (*mat).e.rgb;
+  if ((*mat).t.x >= 0.0) { c *= ray_colour(m.w, (*mat).t.x, uv, lod).rgb; } if ((*mat).t.z >= 0.0) { let q = ray_data(m.w, (*mat).t.z, uv, lod).rgb; orm = vec3f(q.r, q.g * (*mat).b.x, q.b * (*mat).b.y); } if ((*mat).t.w >= 0.0) { glow *= ray_colour(m.w, (*mat).t.w, uv, lod).rgb; }
+  var s = bones_surface(c, n, clamp(orm.g, 0.03, 1.0), saturate(orm.b)); s.ao = orm.r; s.emissive = glow; s.clearcoat = (*mat).b.z; s.sheen = (*mat).b.w; s.translucency = (*mat).e.w; s.ior = (*mat).f.x;
+  let coat = bones_coat_normal; let mesh = bones_flat_normal; bones_coat_normal = n; bones_flat_normal = face; bones_ray_view = -d; let light = bones_ray_light(s, world, bones_pixel); bones_coat_normal = coat; bones_flat_normal = mesh;
+  let haze = min(1.0 - exp(-bones.fog.x * h.t), bones.fog.w); return mix(light, textureSampleLevel(bones_env, bones_linear, vec3f(d.x, max(d.y, 0.05), d.z), 2.5).rgb, haze);
+}
+fn bones_reflection(r: vec3f, rough: f32, world: vec3f) -> vec3f {
+  let limit = bones_ray_k.rough; if (bones_ray_k.mirror == 0u || rough >= limit) { return bones_reflection_far(r, rough, world); }
+  let v = normalize(bones.eye.xyz - world); var n = normalize(v + r); if (dot(bones_flat_normal, bones_flat_normal) > 0.5) { n = bones_flat_normal; } let o = ray_start(world, n); let a = rough * rough;
+  let far = length(bones.eye.xyz - world); let wide = bones_ray_k.cone + a; var c = vec3f(0.0); let rays = select(bones_ray_k.mirror, 1u, rough < 0.1); let t = normalize(cross(select(vec3f(0, 1, 0), vec3f(1, 0, 0), abs(r.y) > 0.9), r)); let u = cross(r, t); let turn = bones_noise(bones_pixel) * 6.2831853;
+  for (var i = 0u; i < rays; i++) {
+    var d = r; if (rays > 1u) { let x = (f32(i) + 0.5) / f32(rays); let q = min(2.0 * a * sqrt(x / (1.0 - x)), 0.7); let w = f32(i) * 2.3999632 + turn; d = normalize(r + (t * cos(w) + u * sin(w)) * q); d += n * max(0.02 - dot(d, n), 0.0); }
+    let l = ray_seen(o, d, wide, rough); c += l / (1.0 + select(0.0, bones_gi_bright(l), rays > 1u));  // weighed down when bright, or single rays that meet a lamp sparkle
+  }
+  c /= f32(rays); if (rays > 1u) { c /= max(1.0 - bones_gi_bright(c), 0.05); } let old = smoothstep(limit * 0.75, limit, rough); if (old > 0.0) { c = mix(c, bones_reflection_far(r, rough, world), old); } return c;
+}
+"""
+/// The sun on every pixel, before anything is drawn. `look` sends a ray from the camera, one or a few from where it lands to points on the sun's disc.
+/// Neighbours in a block of 4x4 take different points of one even set, so that `soften`, which covers a block, sees the whole set (Keller and Heidrich 2001).
+const SUN: str = """
+@group(1) @binding(0) var sun_out: texture_storage_2d<rgba16float, write>;
+@group(1) @binding(1) var sun_in: texture_2d<f32>;
+@group(1) @binding(2) var<storage, read_write> lamps_out: array<u32>;
+fn touches(i: u32, lo: vec3f) -> bool { let p = bones_lights[i].pos; return distance(p, clamp(p, lo, lo + RAY_CELL)) < bones_lights[i].range; }
+@compute @workgroup_size(4, 4, 4) fn sort(@builtin(global_invocation_id) g: vec3u) {
+  let lo = ray_corner() + vec3f(g) * RAY_CELL; let at = ((g.z * u32(RAY_CELLS.y) + g.y) * u32(RAY_CELLS.x) + g.x) * (RAY_LAMPS + 2u); var must = 0u; var rest = 0u;
+  for (var i = 0u; i < bones.counts.x; i++) { if (touches(i, lo)) { if (i < bones.counts.z) { must++; } else { rest++; } } }
+  let room = RAY_LAMPS - min(must, RAY_LAMPS); let thin = rest > room; var n = 0u; var k = 0u; var best = 0u; var low = 0xffffffffu;
+  for (var j = 0u; j < bones.counts.x && n < RAY_LAMPS; j++) {
+    var i = j; if (!touches(i, lo)) { continue; }
+    // One lamp of each share, by a hash of its index: a fixed step would fall in with lamps set out in rows.
+    if (thin && i >= bones.counts.z) { let h = (i * 2654435761u) ^ ((i * 40503u) << 7u); if (h < low) { low = h; best = i; } k++; if (k * room / rest == (k - 1u) * room / rest) { continue; } i = best; low = 0xffffffffu; }
+    lamps_out[at + 2u + n] = i; n++;
+  }
+  lamps_out[at] = n; lamps_out[at + 1u] = bitcast<u32>(select(1.0, f32(rest) / f32(max(room, 1u)), thin));
+}
+fn towards(p: vec2f) -> vec3f { let q = bones.inv_vp * vec4f(p.x * bones.screen.z * 2.0 - 1.0, 1.0 - p.y * bones.screen.w * 2.0, 0.5, 1.0); return q.xyz / q.w - bones.eye.xyz; }
+@compute @workgroup_size(8, 8) fn look(@builtin(global_invocation_id) g: vec3u) {
+  if (any(g.xy >= textureDimensions(sun_out))) { return; } let ray = towards(vec2f(g.xy) + 0.5); let d = normalize(ray); let far = bones_ray_k.reach; let h = ray_find(bones.eye.xyz, d, far, RAY_SOLID | RAY_CUT); if (h.t < 0.0) { textureStore(sun_out, g.xy, vec4f(1, 0, 0, 0)); return; }
+  let i = &bones_ray_items[h.item]; let v = ray_corners((*i).m, h.tri); let r = mat3x3f((*i).x.xyz, (*i).y.xyz, (*i).z.xyz); let w = vec3f(1.0 - h.b.x - h.b.y, h.b);
+  let p = array(ray_point(v.x) * r, ray_point(v.y) * r, ray_point(v.z) * r); var n = normalize(cross(p[1] - p[0], p[2] - p[0])); if (dot(n, d) > 0.0) { n = -n; }
+  // Rays start on the round shape that the normals tell of, or its flat triangles would shade themselves (Hanika 2021).
+  let here = p[0] * w.x + p[1] * w.y + p[2] * w.z; var round = vec3f(0.0); var lift = vec3f(0.0); for (var j = 0; j < 3; j++) { var c = ray_bent(v[j], r); if (dot(c, n) < 0.0) { c = -c; } round += c * w[j]; lift += c * (max(dot(p[j] - here, c), 0.0) * w[j]); }
+  let world = bones.eye.xyz + d * h.t; let depth = (bones.vp * vec4f(world, 1.0)).w; let l = bones.sun_dir.xyz; var s = 0.0;
+  if (dot(round, l) > 0.0 && bones.sun_dir.w > 0.0) {
+    let t = normalize(cross(select(vec3f(0, 1, 0), vec3f(1, 0, 0), abs(l.y) > 0.9), l)); let u = cross(l, t); let o = ray_start(world, n) + lift; let k = ((g.x & 1u) << 3u) | (((g.x ^ g.y) & 1u) << 2u) | (g.x & 2u) | (((g.x ^ g.y) & 2u) >> 1u); let many = bones_ray_k.sun;
+    for (var j = 0u; j < many; j++) { let q = bones_disc(k + j * 16u, 16.0 * f32(many), 0.4) * bones.look.y * 0.5; s += select(1.0, 0.0, ray_blocked(o, normalize(l + t * q.x + u * q.y), far)); } s /= f32(many);
+  }
+  textureStore(sun_out, g.xy, vec4f(mix(s, 1.0, smoothstep(0.9, 1.0, h.t / far)), depth, bones_gi_oct(n)));
+}
+@compute @workgroup_size(8, 8) fn soften(@builtin(global_invocation_id) g: vec3u) {
+  let size = vec2i(textureDimensions(sun_in)); let at = vec2i(g.xy); if (any(at >= size)) { return; } let c = textureLoad(sun_in, at, 0); if (c.y == 0.0) { textureStore(sun_out, at, c); return; }
+  let n = bones_gi_from_oct(c.zw); let near = (bones.vp * vec4f(bones.eye.xyz + towards(vec2f(at) + 0.5), 1.0)).w; let here = towards(vec2f(at) + 0.5) * (c.y / near); let slack = c.y * 0.002 + 0.002; var s = 0.0; var t = 0.0;
+  for (var y = -2; y <= 2; y++) { for (var x = -2; x <= 2; x++) {
+    let q = at + vec2i(x, y); if (any(q < vec2i(0)) || any(q >= size)) { continue; } let e = textureLoad(sun_in, q, 0); if (e.y == 0.0) { continue; }
+    let off = dot(towards(vec2f(q) + 0.5) * (e.y / near) - here, n); let w = select(1.0, 0.5, abs(x) == 2) * select(1.0, 0.5, abs(y) == 2) * saturate(1.5 - abs(off) / slack) * saturate(dot(bones_gi_from_oct(e.zw), n) * 4.0 - 2.5); s += e.x * w; t += w;
+  } } textureStore(sun_out, at, vec4f(select(c.x, s / t, t > 0.0), c.yzw));
+}
+"""
+/// Turns the meshes of skinned instances, at the pose of this frame, into vertices like all others.
+const POSE: str = """
+struct Job { rest: u32, skin: u32, posed: u32, count: u32, joint: u32 };
+@group(0) @binding(0) var<storage, read_write> mesh: array<u32>;
+@group(0) @binding(1) var<storage, read> joints: array<mat3x4f>;
+@group(0) @binding(2) var<uniform> job: Job;
+fn unfold(e: vec2f) -> vec3f { var n = vec3f(e, 1.0 - abs(e.x) - abs(e.y)); let t = max(-n.z, 0.0); n.x += select(t, -t, n.x >= 0.0); n.y += select(t, -t, n.y >= 0.0); return normalize(n); }
+fn fold(n: vec3f) -> vec2f { let p = n.xy / (abs(n.x) + abs(n.y) + abs(n.z)); return select(p, (1.0 - abs(p.yx)) * select(vec2f(-1.0), vec2f(1.0), p >= vec2f(0.0)), n.z < 0.0); }
+@compute @workgroup_size(64) fn pose(@builtin(global_invocation_id) g: vec3u) {
+  let i = g.x + g.y * 65535u * 64u; if (i >= job.count) { return; } let a = job.rest + i * 8u; let b = job.posed + i * 8u; let s = job.skin + i * 3u;
+  let j = vec4u(mesh[s] & 0xffffu, mesh[s] >> 16u, mesh[s + 1u] & 0xffffu, mesh[s + 1u] >> 16u) + job.joint; var w = unpack4x8unorm(mesh[s + 2u]); w /= max(w.x + w.y + w.z + w.w, 1e-4); let m = joints[j.x] * w.x + joints[j.y] * w.y + joints[j.z] * w.z + joints[j.w] * w.w;
+  let p = bitcast<vec3u>(vec4f(bitcast<vec3f>(vec3u(mesh[a], mesh[a + 1u], mesh[a + 2u])), 1.0) * m); mesh[b] = p.x; mesh[b + 1u] = p.y; mesh[b + 2u] = p.z; mesh[b + 3u] = pack2x16snorm(fold(normalize(vec4f(unfold(unpack2x16snorm(mesh[a + 3u])), 0.0) * m)));
+  for (var k = 4u; k < 8u; k++) { mesh[b + k] = mesh[a + k]; }
+}
+"""
+
+/// The frame's prelude with traced shadows, and with `mirrors` reflections, in place of its own, which stay for when rays are off. What a ray hits is lit
+/// by a copy of `bones_light` as it is written there, so whatever improves that function improves reflections. Fails a test, not silently, when those names change.
+fn prelude(from: str, mirrors: bool) -> str {
+    let s = from.replace("fn bones_shadow(", "fn bones_shadow_mapped(").replace("fn bones_sun_through(", "fn bones_sun_through_mapped(")
+    if !mirrors { return "enable wgpu_ray_query;\n${s}\n${TRACE}" }
+    let far = s.replace("fn bones_reflection(", "fn bones_reflection_far(")
+    let hit = piece(from, "fn bones_light(").replace("fn bones_light(", "fn bones_ray_light(").replace(EYE, "bones_ray_view").replace("bones_shadow(world, flat_n)", "ray_sun(world, flat_n)").replace("bones_reflection(", "bones_reflection_far(").replace("bones_lamps(", "ray_lamps(")
+    "enable wgpu_ray_query;\n${far}\nvar<private> bones_ray_view: vec3f;\n${hit}\n${TRACE}\n${MIRROR}"
+}
+const EYE: str = "normalize(bones.eye.xyz - world)"
+/// A function of a shader, up to the brace that closes it at the start of a line.
+fn piece(from: str, name: str) -> str {
+    let a = from.find(name) catch { std.NotFound => return "" }
+    let b = from.find_from("\n}", a) catch { std.NotFound => return "" }
+    from[a..b + 2].clone()
+}
+
+test "the frame's shading still has the places where rays go in" {
+    let p = gfx.PRELUDE
+    for name in ["fn bones_shadow(", "fn bones_sun_through(", "fn bones_reflection(", "fn bones_light(", "bones_shadow(world, flat_n)", "fn bones_gi_from_oct(", "fn bones_lamps(", "fn bones_sky_reflection("] { assert p.split(name).len() == 2 }
+    let light = piece(p, "fn bones_light(")
+    assert light.contains(EYE) && light.contains("return c + amb * open;") && light.contains("bones_lamps(")
+    let all = prelude(p, true)
+    assert all.split("fn bones_shadow(").len() == 2 && all.split("fn bones_reflection(").len() == 2 && all.split("fn bones_ray_light(").len() == 2
+    assert !piece(all, "fn bones_ray_light(").contains("bones.eye")
+    let plain = prelude(p, false)
+    assert plain.split("fn bones_shadow(").len() == 2 && plain.split("fn bones_reflection(").len() == 2 && !plain.contains("ray_seen")
+}

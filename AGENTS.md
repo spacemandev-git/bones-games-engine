@@ -2,8 +2,9 @@
 
 Bones is a game engine written in Blood. No editor: people talk to agents, agents write code and look at pictures.
 Every game builds natively (through wgpu) and for browsers (WebGPU) from the same source. It runs on macOS (Metal)
-and on Linux x86-64 and arm64 (Vulkan, tried on NVIDIA cards); Windows has no build yet.
+and on Linux x86-64 and arm64 (Vulkan, tried on NVIDIA cards); Windows compiles but has not run (`engine/rhi/README.md`).
 Read `docs/ARCHITECTURE.md` once. Learn Blood with `blood guide` and `blood guide std`; copy the shape of `games/starter` and `games/contract`.
+`docs/RECIPES.md` has short snippets for common wishes; they live in `games/recipes`, and `node tools/recipes.mjs` writes the document.
 
 Not a maintainer's agent? Open no pull requests here: outside work comes in as issues only, see `CONTRIBUTING.md`.
 
@@ -14,23 +15,27 @@ Always use `tools/blood`, not `blood`: it caps how many compilers run at once on
 | --- | --- |
 | Type check everything (1 s) | `tools/blood check` |
 | Lint | `tools/blood lint` (ignore lines from `.blood/pkgs`) |
-| Tests of one package | `tools/blood test engine/NAME` |
+| Before a commit: tests of what you changed and of what uses it, check, lint, side by side | `tools/test.sh --changed` (20 to 60 s); without `--changed` everything (3 min) |
+| Tests of some packages, or suites | `tools/test.sh geo net host`; `tools/blood test engine/NAME -k TEXT` for one test |
 | Broken input for every parser | `tools/blood test games/fuzz`; long runs: `node tools/fuzz.mjs NAME-PART COUNT` |
+| Every package's own tests, one line each | `tools/test-all.sh [--no-gpu] [--jobs N] [PACKAGE…]` |
 | Native picture, no window | `tools/shot.sh GAME build/out.png [frames] [WxH]` |
 | Build for the browser | `tools/build-web.sh GAME` |
 | Browser picture; fails on any GPU error | `node tools/web-shot.mjs GAME build/out.png [frames] [query]` |
 | Tests of the C and JavaScript hosts under `rhi` | `tools/test-host.sh` and `node tools/test-web-host.mjs` |
+| Threads in browsers: the same bits, and every way back to one thread | `tools/test.sh threads` |
 | Long runs, bad treatment, sanitizers | `tools/soak.sh` (a minute), or `long`, `abuse`, `web`, `asan`, each with games to pick |
+| Optional: a native library that can trace rays in hardware (needs Rust) | `tools/build-wgpu-rays.sh`, see `docs/RAY_TRACING.md` |
 | Version and changelog agree | `node tools/release.mjs check` |
 | Everything as one tool or MCP server | `tools/bones help` (see `docs/AGENTS_GUIDE.md`) |
-| Picture every demo | `tools/check-all.sh native` or `web` (with `BONES_GPU=low`) |
+| Picture every demo, several at once | `tools/check-all.sh native` or `web` (with `BONES_GPU=low`) |
 | The code in the guides still compiles | `node tools/test/docs.mjs` (half a minute); after a change to `games/starter`, `tools/bones new` or a guide |
 | Edit while it runs | `tools/dev.sh GAME` |
 | Play in a window | `build/GAME` after `tools/shot.sh` or `tools/blood build GAME.main -o build/GAME` |
 
 Games read settings from environment variables natively and URL parameters on the web: `BONES_HEADLESS=1`, `BONES_SIZE=WxH`, `BONES_FRAMES=n`,
 `BONES_SHOT=out.png`, `BONES_SCRIPT=file` (lines of `frame kind code x y`, played as input), `BONES_ASSETS=dir`, `BONES_SAVE=dir`,
-`BONES_GPU=low` (only what WebGPU promises everywhere) or `none`. Native only: `BONES_RESIZE=30:400x300,60:1x1` (window sizes from those frames on),
+`BONES_GPU=low` (only what WebGPU promises everywhere) or `none`. Native only: `BONES_RAYS=0` (no hardware rays), `BONES_RESIZE=30:400x300,60:1x1` (window sizes from those frames on),
 `BONES_COUNT=n` (prints living GPU objects every n frames) and `BONES_LOSE=n` (loses the GPU at frame n). Without a window
 `BONES_SOUND=out.f32` keeps what was heard (48 kHz, stereo, 32-bit floats; `ffmpeg -f f32le -ar 48000 -ac 2 -i out.f32 out.wav`). Use `app.env("NAME")` for your own.
 
@@ -50,11 +55,11 @@ Making a game rather than changing the engine? Follow the skill in `skills/bones
 - Shadows: `for k in g.frame.shadows() { begin_shadow(k) … cast … end }`. This also gives lamps shadows and skips cascades that did not change.
 - Sky: `sky.Sky.new(mut frame, …)`, `prepare` gives the `gfx.Environment`, `compute` after the shadow passes, `draw` last in the opaque pass, `draw_late` first in the late pass. Every lit surface then reads its light, air and cloud shadows.
 - Bounce light: `gi.Gi.new(mut frame, …)`. Look: `frame.post`; `gfx.Post.STILL` gives pictures that repeat exactly.
-- Late pass order: water (writes depth), `sky.draw_late`, glass (`batch.draw_late`), particles. Then `Frame.finish`, then interface.
+- Late pass order: water (writes depth), `sky.draw_late`, glass (`batch.draw_late`), particles. Between the clouds and the glass, `fx.draw_behind(mut frame, batch, mut c)` puts smoke behind the glass. Then `Frame.finish`, then interface.
 - Models face -Z; glTF files face +Z.
 
 ## Done means
-1. `tools/blood check` and your tests pass; `lint` shows nothing new from your files.
+1. `tools/test.sh --changed` passes; `lint` shows nothing new from your files.
 2. The demo renders natively **and** in the browser with `"gpuErrors":0`.
 3. You opened both pictures, looked critically, and fixed what was ugly or wrong. Several rounds. A picture that merely renders is not finished.
 4. Measured: GPU time by timer slot, CPU time by `std.perf.now_ns` (always 0 in a browser: there use `rhi.Plat.now_ms()`). Goals at 1080p on an M4: 16 ms for a whole game, so each system must stay small. Numbers go in the README.
@@ -75,7 +80,7 @@ A new Blood compiler version is a `minor`, with a line under Changed. After merg
 - Games need `ffi: Ffi { symbols: ["bones_start", "bones_frame"] }`.
 - A function that uses a service says `needs { rhi.Host }` (GPU) or `needs { rhi.Plat }` (window, files, audio). Only `main`, tests and `@export` functions may `provide`.
 - Tests that use the GPU are refused in engine packages. Put them in a test package like `games/gputest` (`ffi: Ffi { symbols: [] }`).
-- Threads: `par.chunks(mut items, chunk, f) needs { std.tasks.Tasks }`. Native `main` and tests provide `std.tasks.PoolTasks`; `bones_start` and `bones_frame` provide `par.Web`. Browsers run it serially, and so does `tools/dev.sh` without a `GAME_dev` package.
+- Threads: `par.chunks(mut items, chunk, f) needs { std.tasks.Tasks }`. Native `main` and tests provide `std.tasks.PoolTasks`; `bones_start` and `bones_frame` provide `par.Web`. Browsers use up to four threads where the page may share memory, else one (`docs/WEB_THREADS.md`); `tools/dev.sh` uses one without a `GAME_dev` package.
 - `region` is a keyword. A test title and a function may not share a name. `///` must touch the item below it.
 - Closures are parameters only: they cannot be stored in variables or fields. Give the parameter an effect row: `f: |f32| -> f32 from {}`.
 - No operator overloading: `a.add(b)`, `v.scale(s)`. No `.R32F` shorthand for struct constants (`rhi.Format.R32F`); enum variants do have it (`.Alpha`).
@@ -88,5 +93,5 @@ A new Blood compiler version is a `minor`, with a line under Changed. After merg
 - `%` of a negative `i32` is wrong natively on NVIDIA (`-1 % 6` gives 3): wrap with `let r = a - a / n * n; select(r, r + n, r < 0)`.
 - A shader's own global must not carry the name of a WGSL function (`step`, `mix`, `sign`): the prelude uses them.
 - The `image` library's JPEG encoder and `image.resample` do not compile for wasm. Keep them out of code a browser build reaches.
-- Two builds in one worktree at once cancel each other. Run them one after the other.
+- Two builds in one worktree at once cancel each other. Run them one after the other, or give each its own store: `BLOOD_DB=$PWD/.blood/NAME`.
 - zsh does not split `$VAR` into words, and macOS has no `timeout`.

@@ -42,6 +42,7 @@ pub struct Game {
     least: Vec<f32> = []
     /// When the building began.
     began: f64 = 0.0
+    film: film.Film
 }
 
 fn number(key: str, fallback: f32) -> f32 needs { rhi.Plat } { if app.env(key) is .Some(s) { (std.num.parse_f64(s) ?? fallback.to_f64()).to_f32() } else { fallback } }
@@ -65,7 +66,8 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     }
     let at = numbers("AT")
     let start = if at.len() == 3 { anim.Walker { at: v3(at[0], 0.0, at[1]), yaw: at[2] } } else { anim.Walker { at: v3(0.35, 0.0, 12.4) } }
-    Game { app: a, frame: f, v, light, batch, paint, ui: words, pen: ui.Painter { timer: 0, blur_timer: 0, ..ui.Painter.new() }, pad: ui.Pad.new(), start, ears: Ears { m: mixer.Mixer.new() }, fine: number("DETAIL", if is_web() { 0.4 } else { 0.65 }), rings: Vec.filled(8, math.Vec4.ZERO), rose: number("WAKE", 0.0) }
+    let crew = film.Film.open(mut a, mut f)
+    Game { app: a, film: crew, frame: f, v, light, batch, paint, ui: words, pen: ui.Painter { timer: 0, blur_timer: 0, ..ui.Painter.new() }, pad: ui.Pad.new(), start, ears: Ears { m: mixer.Mixer.new() }, fine: number("DETAIL", if is_web() { 0.4 } else { 0.65 }), rings: Vec.filled(8, math.Vec4.ZERO), rose: number("WAKE", 0.0) }
 }
 
 /// Moves a place out of a circle.
@@ -145,8 +147,19 @@ fn Game.act(mut g: Game, dt: f32) needs { rhi.Plat } {
         let t = g.clock * 0.22
         let sights = [v3(0.0, ROSE_Y, -24.0), v3(-3.0, 9.0, -9.0), v3(1.0, 0.2, 2.0), v3(5.0, 11.0, 3.0)]
         let look: Option<math.Vec3> = if g.still > 1.2 { .Some(sights[(t.floor().to_i32() % 4).to_u64()]) } else { .None }
-        g.hero[0].tick(cast.Act { go: want, look }, dt) { x, z => ground_at(x, z) }
-        g.hero[0].walker.at = clear_of(g.hero[0].walker.at, g.stones)
+        if g.film.on {
+            // Whole ticks, all in the first subframe.
+            let go = anim.Move { forward: if g.film.held("walk") { 1.35 } else { 0.0 } }
+            let up: Option<math.Vec3> = if g.film.held("gaze") { .Some(v3(3.0, 11.0, -22.0)) } else { .None }
+            for _ in 0..g.film.ticks() {
+                g.hero[0].tick(cast.Act { go, face: anim.Face.of(.Proud).mix(anim.Face {}, 0.5), look: up }, 1.0 / 60.0) { x, z => ground_at(x, z) }
+                g.hero[0].walker.at = clear_of(g.hero[0].walker.at, g.stones)
+            }
+            g.film.ride(g.hero[0].walker.at)
+        } else {
+            g.hero[0].tick(cast.Act { go: want, look }, dt) { x, z => ground_at(x, z) }
+            g.hero[0].walker.at = clear_of(g.hero[0].walker.at, g.stones)
+        }
         let who = g.hero[0].walker.at
         let floor = ground_at(who.x, who.z)
         let wet = floor < 0.0
@@ -221,6 +234,7 @@ fn Game.film(mut g: Game, dt: f32) -> gfx.Camera needs { rhi.Plat } {
 pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     if !g.app.begin() { return }
     let t0 = rhi.Plat.now_ms()
+    g.film.begin(mut g.app)
     let dt = std.f32.min(g.app.dt, 0.05)
     if g.step < STEPS {
         if g.step == 0 { g.began = t0 }
@@ -241,19 +255,26 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let cam = g.film(dt)
     g.clock += dt
     let env = gfx.Environment { sun_dir: v3(0.60, 0.60, -0.53).normalize_or_zero(), sun_color: v3(19.0, 14.8, 9.8), zenith: v3(0.20, 0.40, 0.72), horizon: v3(0.74, 0.88, 0.86), ground: v3(0.05, 0.06, 0.025), fog_density: 0.0022, fog_falloff: 0.02, wind: v3(1.6, 0.0, 0.8), gust: 0.3, exposure: number("EXPOSURE", 1.0), shadow_distance: 70.0, sun_width: 1.0 }
-    g.frame.post = gfx.Post { bloom: 0.07, saturation: 1.12, contrast: 1.12, vignette: 0.26, ao: 1.0, ao_radius: 0.8, shadows: 0.85, temperature: -0.10, auto_exposure: 0.55, max_ev: 2.0, scale: number("SCALE", if app.env("BONES_LIGHT") is .Some(_) { 0.67 } else { 0.85 }), target_ms: number("TARGET_MS", if g.app.headless { 0.0 } else { 11.0 }) }
+    g.frame.post = gfx.Post { bloom: 0.07, saturation: 1.12, contrast: 1.12, vignette: 0.26, ao: 1.0, ao_radius: 0.8, shadows: 0.85, temperature: -0.10, auto_exposure: 0.55, max_ev: 2.0, scale: number("SCALE", if g.film.on { 1.0 } else if app.env("BONES_LIGHT") is .Some(_) { 0.67 } else { 0.85 }), target_ms: number("TARGET_MS", if g.app.headless { 0.0 } else { 11.0 }) }
     let lamps: Vec<gfx.Light> = []
+    let shot = g.film.view(mut g.frame, g.app, cam, env)
+    cam = shot.0
+    env = shot.1
     g.batch.clear()
     // With the lens almost at the head there is nothing to see but hair.
     if g.hero.len() > 0 && cam.eye.distance(g.standing().at.add(v3(0.0, 1.6, 0.0))) > 1.1 { g.hero[0].draw(mut g.batch, cam.eye) }
     if g.life.len() > 0 { g.life[0].draw(mut g.batch, g.clock, mut lamps) }
     // What the woken window throws on whoever stands in its beam.
     if g.rose > 0.0 { lamps.push(gfx.Light { pos: v3(0.0, ROSE_Y + 1.0, -26.5), range: 60.0, color: rgb(900.0, 480.0, 760.0).scale(g.rose), spot: true, dir: v3(0.0, -0.3987, 0.9171), angle: 0.20 }) }
+    if g.film.on {
+        let (t, fresh) = g.film.between()
+        g.batch.between(t, fresh)
+    }
     g.batch.upload()
     g.frame.begin(g.app.w, g.app.h, g.app.time, cam, env, lamps)
     // Without a window frames are recorded faster than they are drawn; the wait is the GPU's time, not the script's.
     let idle = rhi.Plat.now_ms()
-    if g.app.headless && !is_web() { g.v.wait() }
+    if (g.app.headless || g.film.on) && !is_web() { g.v.wait() }
     idle = rhi.Plat.now_ms() - idle
     g.v.upload(g.frame)
     g.light.upload(mut g.frame)
@@ -274,6 +295,7 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
         g.batch.cast(mut c)
         c.end()
     }
+    g.v.light(g.frame, mut c)
     g.frame.begin_opaque(mut c)
     g.v.draw(mut c)
     g.batch.draw(mut c)
@@ -282,7 +304,7 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     c.group(1, g.paint.glass_group)
     c.draw(6, g.paint.pane_count)
     c.end()
-    c.render([rhi.Color { view: g.paint.half.view(), clear: .Some((0.0f32, 0.0f32, 0.0f32, 0.0f32)) }], .None, 7)
+    c.render([rhi.Color { view: g.paint.half.view(), clear: .Some((0.0f32, 0.0f32, 0.0f32, 0.0f32)) }], .None, 8)
     c.group(0, g.frame.group(false))
     c.pipeline(g.paint.shafts)
     c.group(1, g.paint.march)
@@ -300,10 +322,11 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     c.draw(3, 700)
     c.end()
     g.frame.finish(mut c)
-    g.panel()
+    if !g.film.on { g.panel() }
     g.ui.finish()
-    g.pen.draw(mut g.ui.canvas, mut c, .None)
+    if !g.film.on { g.pen.draw(mut g.ui.canvas, mut c, .None) }
     let _ = c.submit()
+    g.film.end(mut g.app)
     g.cpu = rhi.Plat.now_ms() - t0 - idle
     if g.app.frame > 40 {
         if g.least.is_empty() { g.least = Vec.filled(33, 1000.0f32) }
@@ -393,7 +416,7 @@ fn Game.report(g: Game) needs { rhi.Host, rhi.Plat } {
         app.log("LEAST ${sum} =${line} scale ${g.frame.scale}")
     }
     app.log("${s.source} triangles in ${s.instances} instances; drawn ${s.triangles} + ${s.late_triangles}, shadows ${s.shadow_triangles}, pages ${s.pages_loaded}/${s.pages_total} missing ${s.pages_missing}, pressure ${s.pressure}")
-    app.log("gpu ms: cull ${rhi.timing(4)} ${rhi.timing(5)} ${rhi.timing(6)} shafts ${rhi.timing(7)} gi ${rhi.timing(20)} ${rhi.timing(21)} ${rhi.timing(22)} opaque ${rhi.timing(1)} late ${rhi.timing(2)} post ${rhi.timing(3)}; cpu ${(g.cpu * 100.0).round() / 100.0}")
+    app.log("gpu ms: cull ${rhi.timing(4)} ${rhi.timing(5)} ${rhi.timing(6)} sun ${rhi.timing(7)} shafts ${rhi.timing(8)} gi ${rhi.timing(20)} ${rhi.timing(21)} ${rhi.timing(22)} opaque ${rhi.timing(1)} late ${rhi.timing(2)} post ${rhi.timing(3)}; cpu ${(g.cpu * 100.0).round() / 100.0}")
 }
 pub fn main() -> u8 {
     provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {

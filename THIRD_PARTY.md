@@ -8,7 +8,7 @@ holds some of them, so `tools/pack.sh` puts this file and the licences beside ev
 | Bones Sans, Heavy and Serif: cut-down, renamed Inter, Overpass and STIX | `engine/ui/fonts`, `engine/ui/font_*.blood`, `site/fonts`, and any game that uses `ui` | SIL Open Font License 1.1, full text in `engine/ui/fonts/OFL.txt` |
 | “Hash without Sine” by David Hoskins, some of it changed: a line of shader code that makes random numbers | shaders of `gfx`, `city`, `cloth`, `fluid`, `stage` and some games; so in most games | MIT, below |
 | Blood's standard library, runtime and `image` library | linked into every game, native and web, and the stored demos in `site/demo` | MIT, with parts by others, below |
-| wgpu-native 29.0.1.1 and the Rust crates inside it | fetched by `tools/fetch-native.sh`, linked into native games | MIT or Apache-2.0, and a few others, below |
+| wgpu-native 29.0.1.1 and the Rust crates inside it | fetched by `tools/fetch-native.sh`, or built with a patch of ours by `tools/build-wgpu-rays.sh`; linked into native games | MIT or Apache-2.0, and a few others, below |
 | `webgpu.h` | comes with wgpu-native; read when a native game is built, not in this repository | BSD-3-Clause, by the WebGPU-Native developers |
 | SDL 3.4.14 | fetched and built by `tools/fetch-native.sh`, linked into native games | zlib, below |
 | playwright-core 1.60.0 | development only, from npm; never in a game | Apache-2.0 |

@@ -11,7 +11,7 @@ a.tune("gravity", mut g.gravity, 0.0, 30.0)    if a.command("restart") { … }
 a.player(feet, yaw)    a.goal("exit", won)     a.marker("exit", pos)     a.entity("wolf", pos, "hp 5")
 a.control("jump", app.KEY_SPACE)               a.mouse_look(0.0025)      a.bounds(lo, hi)
 a.cue("jump")          a.audio(mix)            let cam = a.view(cam)     if !a.drawing() { return app.end() }
-a.loading()            before the first begin and on frames of a loading screen: tools wait, no tick counts
+a.loading(mut app)     once before the first begin and on frames of a loading screen: tools wait, no tick counts
 a.zone_start("ai")     a.zone_end()            a.gpu_zone(4, "water")    a.count(cmd)
 ```
 
@@ -32,23 +32,32 @@ A headless game that is paused sleeps on the socket and ends after 15 minutes wi
 | one request and answer with 6 ticks | 0.25 ms |
 | `bones screenshot` of an unchanged game | 0.3 s |
 | agent_demo at 1920x1080, median | CPU 0.16 ms, GPU 1.6 ms, 49 draws, 47 MB |
-| playtest of the healthy agent_demo, 118 s of play | 7 s alone, 36 to 60 s beside the other builds |
+| playtest without drawing (24 cores, Linux) | agent_demo 1 s, start_third 7 s, start_first 9 s, start_top 12 s |
+| playtest with the run drawn (10 cores beside other builds) | start_top 22 s, start_first 37 s, start_third 44 s; `--web` adds about a minute |
 
 ## The playtester (`tools/agent/playtest.mjs`)
 It learns what each key does (moves, turns, jumps, in the frame of the player or of the world), walks to markers with A* over a grid it fills by bumping into things, jumps what it can, and tries every
-other key on arrival. If that fails it searches with random moves, keeping the best (hill climbing over replays). Random input runs beside it. Proofs are replays: a control is dead, and a game locked,
-only if two runs that differ in that input end in the same state everywhere tried. Slow frames count only when slow in four replays.
+other key on arrival. A goal that takes many blows says what is left of it with `probe("NAME distance", x)`; the tester goes on as long as that falls. If that fails it searches with random moves, keeping the best (hill climbing over replays). Random input runs beside it. Proofs are replays: a control is dead, and a game locked,
+only if two runs that differ in that input end in the same state everywhere tried. Slow frames count only when slow in four replays, and are only told, not judged,
+while other programs use the GPU (asked of macOS, and of `nvidia-smi` on Linux); so is one lone slow frame while the load is above the number of cores. Without a terminal it prints one line a phase to stderr. Interrupted, it tells the goals and findings it has.
+The random search for one goal ends after a minute.
+
+Trials go back instead of starting over when `main` keeps copies of the game: `agent.rewind(g.agent.wish(), mut g, mut saves)` after each frame, with `let saves: Vec<Game> = []`.
+Without it every trial starts the game anew, which gives the same findings, minutes later. `Agent.way` answers `wants_way` with the way on foot, `Agent.pad` names the button of a control, `Agent.heading`
+the direction of the view, and `Agent.loading` says that files are still on their way, so that a tick is the same tick in a browser. `--draw=false` is for machines without a graphics chip.
 
 | `BUG=` in agent_demo | reported as |
 | --- | --- |
 | dead, softlock, stuck, fall | dead control, soft lock with its moment and last input, stuck, fell out of the world |
 | unreachable, crash, nan, random | goal not reached with the closest approach, crash with the trap, broken number, not deterministic |
 | spike, gpu, silent | frame spike, GPU error with the message, silent sound |
+| pad, web | dead gamepad control, browser differs (with `--web`) |
 
 ## Limits
-- Steering is on the ground plane with keys (mouse look only in random input); no gamepad, no flying, no menus beyond one key that starts the game.
-- Playtests run natively; the web build is filmed, driven and profiled through the same link.
-- Frame time ends at the last zone, so waiting for the display is left out. The profiler says when other programs use the GPU or all cores. Browsers round clocks to 0.1 ms and report no memory.
+- Steering is on the ground plane, with keys and, where the mouse turns the view, the mouse; no flying, no menus beyond one key that starts the game. The pad is checked button by button, not used to play.
+- The browser is not explored on its own: `--web` repeats there what was played natively. Its real keyboard is pressed; pad and mouse are fed in behind the browser's own events.
+- Copies hold the whole game: about 15 MB each for a game on engine/kit, at most ten per process.
+- Frame time ends at the last zone, so waiting for the display is left out. The profiler says when other programs use the GPU (macOS, NVIDIA on Linux) or all cores. Browsers round clocks to 0.1 ms and report no memory.
 - `bones` stops its games when it is interrupted; if it is killed outright, a filmed game runs to its last frame and a linked one up to 15 minutes. `mcp` games end with the next server.
 - macOS sometimes holds a game up for 30 to 40 s while it compiles shaders, so tools wait 90 s for one to open its link.
 - The link needs Unix sockets: macOS and Linux, not Windows.

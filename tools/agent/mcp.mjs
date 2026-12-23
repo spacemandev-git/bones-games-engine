@@ -7,8 +7,8 @@ import { ROOT, VERSION, Session, alive } from './core.mjs'
 import { Runs } from './link.mjs'
 
 const VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'], LIMIT = 4 << 20
-const INSTRUCTIONS = `Bones is a game engine in the Blood language, made to be driven by you. Loop: docs (signatures) -> edit files -> check -> screenshot or sheet (look critically) -> play or playtest -> profile. "run" keeps a game open for play, look, state, set, call and time. Read AGENTS.md before writing Blood, docs/AGENTS_GUIDE.md for the way from an idea to a tested game.`
-const READ_ONLY = new Set(['list', 'docs', 'check', 'test', 'lint', 'compare', 'status', 'state', 'log'])
+const INSTRUCTIONS = `Bones is a game engine in the Blood language, made to be driven by you. Begin with guide (loops by topic). Loop: docs (signatures) -> edit files -> check -> screenshot or sheet (look critically) -> play or playtest -> profile -> preflight. "run" keeps a game open for play, look, state, set, call and time. Read AGENTS.md before writing Blood, docs/AGENTS_GUIDE.md for the way from an idea to a tested game.`
+const READ_ONLY = new Set(['list', 'docs', 'check', 'test', 'lint', 'compare', 'status', 'state', 'log', 'guide', 'preflight'])
 const schema = args => ({ type: 'object', properties: Object.fromEntries(Object.entries(args).map(([k, s]) => [k, { type: s.type, description: s.about, ...(s.choices ? { enum: s.choices } : {}), ...(s.type === 'object' ? { additionalProperties: { type: 'string' } } : {}) }])), required: Object.keys(args).filter(k => args[k].required), additionalProperties: false })
 const tools = Object.entries(OPS).map(([name, o]) => ({ name, description: o.about, inputSchema: schema(o.args), annotations: { readOnlyHint: READ_ONLY.has(name), openWorldHint: false } }))
 

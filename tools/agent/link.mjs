@@ -23,7 +23,7 @@ const mine = new Set(); process.on('exit', () => { for (const r of mine) forget(
 export function start(session, game, o) {
   const id = `${game}-${randomBytes(3).toString('hex')}`, dir = mkdtempSync(join(tmpdir(), 'bones-')), token = randomBytes(24).toString('hex'), sock = join(dir, 's'), log = session.path('logs', id + '.log'), save = session.path('save', id, 'x').slice(0, -2)
   mkdirSync(save, { recursive: true }); const assets = join(ROOT, 'games', game, 'assets')
-  const set = { ...o.env, ...(o.size ? { BONES_SIZE: o.size } : {}), ...(o.headless !== false ? { BONES_HEADLESS: '1' } : {}), ...(o.paused ? { BONES_PAUSED: '1' } : {}), ...(o.frames ? { BONES_FRAMES: String(o.frames) } : {}) }
+  const set = { ...o.env, ...(o.size ? { BONES_SIZE: o.size } : {}), ...(o.headless !== false ? { BONES_HEADLESS: '1' } : {}), ...(o.paused ? { BONES_PAUSED: '1' } : {}), ...(o.lazy ? { BONES_LAZY: '1' } : {}), ...(o.frames ? { BONES_FRAMES: String(o.frames) } : {}) }
   const env = { ...process.env }; for (const k of Object.keys(env)) if (k.startsWith('BONES_')) delete env[k]
   Object.assign(env, { BONES_LINK: sock, BONES_LINK_TOKEN: token })
   let cmd = o.exe, args = []
@@ -85,7 +85,7 @@ export class Link {
     this.ticker = setInterval(() => { if (this.wait.size && starting(r)) say(waitingFor(r)) }, 10000).unref()
     this.r = r; this.s = s; this.n = 0; this.wait = new Map(); this.closed = false; let buf = []
     s.on('data', d => { let i, from = 0; while ((i = d.indexOf(10, from)) >= 0) { buf.push(d.subarray(from, i)); const line = Buffer.concat(buf).toString('utf8'); buf = []; from = i + 1; this.take(line) } if (from < d.length) buf.push(d.subarray(from)) })
-    s.on('error', () => {}); s.on('close', () => { this.closed = true; clearInterval(this.ticker); for (const w of this.wait.values()) w.no(this.gone()); this.wait.clear() })
+    s.on('error', () => {}); s.on('close', () => { this.closed = true; clearInterval(this.ticker); for (const w of this.wait.values()) { clearTimeout(w.timer); w.no(this.gone()) } this.wait.clear() })
   }
   gone() { const e = new Refusal(`${this.r.game} stopped while it was being used`, `read its log:\n${reason(this.r)}`); e.gone = true; return e }
   take(line) { let m; try { m = JSON.parse(line) } catch { return } const w = this.wait.get(m.id); if (!w) return; this.wait.delete(m.id); clearTimeout(w.timer); m.ok ? w.ok(m) : w.no(new Refusal(m.error)) }
@@ -99,9 +99,9 @@ export class Link {
       w.timer = setTimeout(late, timeout); this.wait.set(id, w); this.s.write(`${id} ${request}\n`)
     })
   }
-  /// Plays events for `frames` ticks and returns the last state. draw: none, last or all.
-  async play(events, frames, { from = 0, draw = 'last', each } = {}) {
-    let last; const list = chunks(events, frames, from), all = list.map(([n, e], i) => { const p = this.ask(`step ${n} ${draw === 'last' && i < list.length - 1 ? 'none' : draw} ${e}`, { timeout: 600000 }); p.catch(() => {}); return p })
+  /// Plays events for `frames` ticks and returns the last state. draw: none, last, all, or settle, which draws the last 24 so that a picture looks as it does to a player.
+  async play(events, frames, { from = 0, draw = 'settle', each } = {}) {
+    let last; const list = chunks(events, frames, from), all = list.map(([n, e], i) => { const p = this.ask(`step ${n} ${(draw === 'last' || draw === 'settle') && i < list.length - 1 ? 'none' : draw} ${e}`, { timeout: 600000 }); p.catch(() => {}); return p })
     for (const p of all) { last = await p; each?.(last) } return last
   }
   close() { this.s.destroy() }

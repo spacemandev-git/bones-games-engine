@@ -54,6 +54,41 @@ test "a spot light casts a shadow" {
         assert open.g > shade.g + 40
     }
 }
+test "a lamp shines out of a shade that casts no shadow" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let b = gfx.Batch.new(f)
+        let wall = b.add_mesh(geo.box(math.Vec3.new(6.0, 6.0, 0.1)), geo.Material { rough: 0.9 })
+        let shades = [b.add_mesh(geo.box(math.Vec3.splat(0.4)), geo.Material { casts: c }) for c in [true, false]]
+        let lamp = gfx.Light { pos: math.Vec3.new(-0.8, 0.0, 0.2), range: 12.0, color: math.Vec3.splat(20.0), spot: true, dir: math.Vec3.new(0.6, 0.0, -1.0), angle: 0.7 }
+        let seen: Vec<i32> = []
+        for s in shades {
+            b.clear()
+            b.push(wall, math.Mat4.from_translation(math.Vec3.new(0.0, 0.0, -1.0)))
+            b.push(s, math.Mat4.from_translation(lamp.pos))
+            seen.push(pixel(shoot(mut f, mut b, dim(), [lamp]), SIDE / 2, SIDE / 2).g)
+        }
+        assert seen[1] > seen[0] + 40
+    }
+}
+test "a lamp kept in a room lights nothing outside it" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let b = gfx.Batch.new(f)
+        let wall = b.add_mesh(geo.box(math.Vec3.new(6.0, 6.0, 0.1)), geo.Material { rough: 0.9 })
+        b.push(wall, math.Mat4.from_translation(math.Vec3.new(0.0, 0.0, -1.0)))
+        let lamp = gfx.Light { pos: math.Vec3.new(-0.4, 0.0, 0.0), range: 12.0, color: math.Vec3.splat(8.0), shadow: false }
+        let open = shoot(mut f, mut b, dim(), [lamp])
+        // The right wall of a room that is a little turned stands just right of the middle of the picture.
+        lamp.room = gfx.Room { centre: math.Vec3.new(-1.8, 0.0, 0.0), half: math.Vec3.new(2.0, 2.0, 2.0), yaw: 0.05 }
+        let kept = shoot(mut f, mut b, dim(), [lamp])
+        let (left, right) = (SIDE / 2 - 14, SIDE / 2 + 20)
+        assert (pixel(kept, left, SIDE / 2).g - pixel(open, left, SIDE / 2).g).abs() < 3
+        assert pixel(open, right, SIDE / 2).g > pixel(kept, right, SIDE / 2).g + 40
+    }
+}
 test "every part of the post chain runs at a reduced scale" {
     provide { rhi.Host, rhi.Plat } {
         assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
@@ -78,5 +113,29 @@ test "thousands of lights of every kind draw without errors" {
         for i in 0..5000u32 { many.push(gfx.Light { pos: math.Vec3.new((i % 70).to_f32() * 0.1 - 3.5, (i / 70).to_f32() * 0.1 - 3.5, 0.4), range: 0.5, color: math.Vec3.new(0.0, 0.0, 0.5), spot: i % 2 == 0, dir: math.Vec3.new(0.0, 0.0, -1.0) }) }
         let c = middle(shoot(mut f, mut b, dim(), many))
         assert c.b > c.r + 40
+    }
+}
+test "shadow maps of another size reach the group that skies read" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let b = gfx.Batch.new(f)
+        let out = rhi.layout([rhi.Slot.storage(0, rhi.COMPUTE)])
+        let sizes = rhi.buffer(16, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
+        let bind = rhi.group(out, [rhi.Bind.buffer(0, sizes)])
+        let look = rhi.compute(rhi.shader("${gfx.PRELUDE}@group(1) @binding(0) var<storage, read_write> wide: vec4u; @compute @workgroup_size(1) fn look() { wide.x = textureDimensions(bones_shadow_map).x; }"), "look", [f.lean_layout, out])
+        let _ = shoot(mut f, mut b, dim(), [])
+        f.set_shadow_size(512)
+        f.set_lamp_size(256)
+        let _ = shoot(mut f, mut b, dim(), [])
+        let c = rhi.Cmd.new()
+        c.compute(0)
+        c.group(0, f.lean_group())
+        c.group(1, bind)
+        c.pipeline(look)
+        c.dispatch(1, 1, 1)
+        c.end()
+        assert c.submit()
+        assert rhi.take_error() == ""
     }
 }

@@ -1,0 +1,172 @@
+namespace town
+
+// The surfaces of `View`: one texture array of 512 squares. The first layers are the fine grain of each material,
+// written by a shader; the others are pictures of this package's own stones, boards and tiles, so a plain wall far
+// away shows the same stones as the full wall near by.
+// Texels: brightness (0.5 = unchanged), slope along u and v, and roughness (grain) or open sky (pictures).
+
+const PICTURE: u32 = 512
+/// Grain layers: plaster, stone, timber, clay, straw, metal, cloth, leaf, earth.
+const GRAINS: u32 = 9
+
+const BAKE: str = """
+struct O { @builtin(position) p: vec4f, @location(0) uv: vec2f, @location(1) n: vec3f, @location(2) shade: f32, @location(3) @interpolate(flat) layer: u32 };
+@vertex fn vs(@location(0) p: vec3f, @location(1) n: vec2f, @location(3) c: vec4f, @location(4) r0: vec4f, @location(5) r1: vec4f, @location(6) r2: vec4f) -> O {
+  let q = vec4f(p, 1); var m = vec3f(n, 1.0 - abs(n.x) - abs(n.y)); let t = max(-m.z, 0.0); m.x += select(t, -t, m.x >= 0.0); m.y += select(t, -t, m.y >= 0.0);
+  m = normalize(m);
+  // Tiles lean away from the eye, so that their butts show, dark as they are.
+  return O(vec4f(dot(r0, q), dot(r1, q), 0.5 + p.z, 1), vec2f(0, saturate(p.z / r2.x)), m, c.g * c.g * 2.0 * select(1.0, 0.5, r2.y > 0.0 && m.y < -0.7), 0u);
+}
+/// A picture of real geometry seen square on.
+@fragment fn fs(i: O) -> @location(0) vec4f { let n = normalize(i.n); let open = mix(0.6, 1.0, smoothstep(0.0, 0.8, i.uv.y)); return vec4f(i.shade * 0.5, n.xy * 0.5 + 0.5, open); }
+
+@vertex fn full(@builtin(vertex_index) i: u32, @builtin(instance_index) k: u32) -> O { let q = vec2f(f32((i << 1u) & 2u), f32(i & 2u)); return O(vec4f(q * 2.0 - 1.0, 0.0, 1.0), vec2f(q.x, 1.0 - q.y), vec3f(0), 0.0, k); }
+fn mixed(a: u32) -> u32 { var x = a; x ^= x >> 16u; x *= 0x21f0aaadu; x ^= x >> 15u; x *= 0x735a2d97u; x ^= x >> 15u; return x; }
+fn dot_at(p: vec2i, m: vec2i, s: u32) -> f32 { let q = vec2u(((p % m) + m) % m); return f32(mixed(q.x * 0x9e3779b1u + mixed(q.y * 0x85ebca77u + s)) >> 8u) / 16777216.0; }
+/// Smooth noise 0..1 that repeats after `m` cells.
+fn soft(uv: vec2f, m: vec2f, s: u32) -> f32 { let q = uv * m; let i = vec2i(floor(q)); let f = fract(q); let w = f * f * (3.0 - 2.0 * f); let k = vec2i(m); return mix(mix(dot_at(i, k, s), dot_at(i + vec2i(1, 0), k, s), w.x), mix(dot_at(i + vec2i(0, 1), k, s), dot_at(i + vec2i(1, 1), k, s), w.x), w.y); }
+fn many(uv: vec2f, m: vec2f, n: i32, s: u32) -> f32 { var a = 0.5; var c = 0.0; var t = 0.0; var q = m; for (var i = 0; i < n; i++) { c += a * soft(uv, q, s + u32(i)); t += a; a *= 0.55; q *= 2.0; } return c / t; }
+/// Height 0..1 of a material.
+fn relief(k: u32, uv: vec2f) -> f32 {
+  switch k {
+    case 0u: { return many(uv, vec2f(9, 11), 5, 1u) * 0.6 + 0.4 * many(uv + vec2f(0.02 * soft(uv, vec2f(6, 6), 9u), 0), vec2f(5, 31), 3, 5u); }
+    case 1u: { let w = uv + 0.03 * vec2f(soft(uv, vec2f(13, 13), 17u), soft(uv, vec2f(13, 13), 18u)); let a = many(w, vec2f(7, 7), 7, 11u); return a - 0.3 * smoothstep(0.5, 0.95, many(w, vec2f(31, 37), 2, 15u)); }
+    case 2u: { let w = uv + vec2f(0, 0.012 * soft(uv, vec2f(5, 4), 23u)); let a = many(w, vec2f(3, 44), 4, 21u); return a - 0.4 * smoothstep(0.74, 0.86, soft(w, vec2f(5, 61), 27u)); }
+    case 3u: { return many(uv, vec2f(14, 14), 5, 31u); }
+    case 4u: { return many(uv + vec2f(0, 0.01 * soft(uv, vec2f(7, 5), 43u)), vec2f(4, 90), 3, 41u); }
+    case 5u: { return many(uv, vec2f(18, 18), 3, 51u); }
+    case 6u: { let t = uv * 6.2831853 * 60.0; return 0.5 + 0.25 * sin(t.x + 3.14159 * step(0.0, sin(t.y * 0.5))) + 0.25 * sin(t.y) * soft(uv, vec2f(20, 20), 61u); }
+    case 7u: { return many(uv, vec2f(6, 6), 3, 71u); }
+    default: { let a = many(uv, vec2f(9, 9), 6, 81u); return mix(a, 1.0, 0.5 * smoothstep(0.72, 0.82, soft(uv, vec2f(33, 33), 87u))); }
+  }
+}
+@fragment fn grain(i: O) -> @location(0) vec4f {
+  // How far brightness swings, and how deep the relief is, for each material.
+  var swing = array<vec2f, 9>(vec2f(0.16, 0.9), vec2f(0.36, 1.4), vec2f(0.3, 0.8), vec2f(0.3, 1.2), vec2f(0.7, 2.6), vec2f(0.22, 0.8), vec2f(0.3, 0.9), vec2f(0.4, 0.6), vec2f(0.5, 2.0));
+  let e = 1.0 / 512.0; let h = relief(i.layer, i.uv); let s = swing[i.layer];
+  let d = vec2f(relief(i.layer, i.uv + vec2f(e, 0)) - relief(i.layer, i.uv - vec2f(e, 0)), relief(i.layer, i.uv + vec2f(0, e)) - relief(i.layer, i.uv - vec2f(0, e))) * s.y;
+  let n = normalize(vec3f(-d, 1)); return vec4f(0.5 + 0.5 * s.x * (h - 0.5), n.xy * 0.5 + 0.5, saturate(1.0 - 0.6 * h));
+}
+"""
+const HALVE: str = """
+@group(0) @binding(0) var src: texture_2d<f32>;
+@group(0) @binding(1) var lin: sampler;
+struct O { @builtin(position) p: vec4f, @location(0) uv: vec2f };
+@vertex fn vs(@builtin(vertex_index) i: u32) -> O { let q = vec2f(f32((i << 1u) & 2u), f32(i & 2u)); return O(vec4f(q * 2.0 - 1.0, 0.0, 1.0), vec2f(q.x, 1.0 - q.y)); }
+@fragment fn fs(i: O) -> @location(0) vec4f { return textureSampleLevel(src, lin, i.uv, 0.0); }
+"""
+
+/// Metres that the picture of a kind covers, how proud its relief stands, and the material under it.
+@derive(Copy) struct Picture { wide: f32, high: f32, out: f32, of: u32 }
+priv fn picture_of(kind: u32) -> Picture {
+    let wall = [Finish.Rubble, Finish.Ashlar, Finish.Brick, Finish.Planks, Finish.Logs]
+    let roof = [Cover.Tile, Cover.Slate, Cover.Barrel, Cover.Thatch, Cover.Glazed]
+    if kind < TILES {
+        let b = bond(wall[(kind - RUBBLE).to_u64()])
+        return Picture { wide: b.len * b.cols.to_f32(), high: b.row * b.rows.to_f32(), out: b.out * 0.5, of: if kind >= PLANKS { TIMBER } else { STONE } }
+    }
+    if kind < COBBLES {
+        let k = lay(roof[(kind - TILES).to_u64()])
+        return Picture { wide: k.wide * TILE_COLS.to_f32(), high: k.row * TILE_ROWS.to_f32(), out: k.thick * 0.7, of: k.kind }
+    }
+    Picture { wide: SETT_WIDE, high: SETT_ROW * SETT_ROWS.to_f32(), out: 0.03, of: STONE }
+}
+/// The stones, boards or tiles of a kind in one colour, lying in the XY plane with their front to +Z.
+/// The square from the origin to (`wide`, `high`) of its `Picture` is covered, with some to spare.
+fn Pen.sample(mut p: Pen, kind: u32) {
+    let one = math.Vec3.ONE
+    let g = picture_of(kind)
+    p.on = FULL
+    if kind < TILES {
+        let finish = [Finish.Rubble, Finish.Ashlar, Finish.Brick, Finish.Planks, Finish.Logs][(kind - RUBBLE).to_u64()]
+        let b = bond(finish)
+        let (i, j) = b.start(1)
+        let (x, y) = (i.to_f32() * b.len, j.to_f32() * b.row)
+        p.paint(Face.new(v3(x, y, 0.0), math.Vec3.Z), rect(-x - 1.0, -y - 1.0, g.wide - x + 1.0, g.high - y + 1.0), Coat { finish, color: one, joint: one.scale(if finish is .Ashlar { 0.72 } else { 0.55 }), seed: 1 })
+        return
+    }
+    // Roofs and streets are drawn lying down.
+    p.at = Axes { x: math.Vec3.X, y: math.Vec3.Z, z: math.Vec3.NEG_Y }
+    if kind == COBBLES {
+        p.quad(EARTH, v3(-1.0, 0.0, 1.0), v3(g.wide * 2.0, 0.0, 1.0), v3(g.wide * 2.0, 0.0, -g.high * 2.0), v3(-1.0, 0.0, -g.high * 2.0), one.scale(0.42))
+        p.setts()
+        return
+    }
+    let cover = [Cover.Tile, Cover.Slate, Cover.Barrel, Cover.Thatch, Cover.Glazed][(kind - TILES).to_u64()]
+    let k = lay(cover)
+    let (oi, oj) = (hash(1, 1, 6) % TILE_COLS, hash(1, 2, 6) % TILE_ROWS)
+    let (len, run) = (g.wide * 4.0, g.high * 3.0)
+    let s = Slope { a: v3(oi.to_f32() * k.wide - len * 0.5, 0.0, g.high - oj.to_f32() * k.row), along: math.Vec3.X, up: math.Vec3.NEG_Z, len, run, hip: 0.0, top: 1.0, lift: 0.0, prof: [(0.0, 0.0), (run, 0.0)] }
+    let r = Roof { x0: 0.0, z0: 0.0, x1: 1.0, z1: 1.0, y: 0.0, cover, color: one }
+    p.quad(k.kind, s.at(0.0, 0.0), s.at(len, 0.0), s.at(len, run), s.at(0.0, run), one.scale(0.45))
+    p.tiles(s, r, 1, false)
+}
+
+/// Bakes every layer with its mips.
+fn bake_surfaces() -> rhi.Texture needs { rhi.Host } {
+    let layers = GRAINS + ALL_KINDS - KINDS
+    let mips: u32 = 10
+    let fm = rhi.Format.RGBA8
+    let tex = rhi.texture(rhi.TextureDesc { w: PICTURE, h: PICTURE, layers, mips, format: fm, usage: rhi.TEX_BIND | rhi.TEX_RENDER })
+    let many = rhi.texture(rhi.TextureDesc { w: PICTURE, h: PICTURE, samples: 4, format: fm, usage: rhi.TEX_RENDER })
+    let deep = rhi.texture(rhi.TextureDesc { w: PICTURE, h: PICTURE, samples: 4, format: gfx.DEPTH, usage: rhi.TEX_RENDER })
+    let none = rhi.layout([])
+    let s = rhi.shader(BAKE)
+    let draw = rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [none], cull: .None, depth_format: gfx.DEPTH, samples: 4, targets: [rhi.Target { format: fm }], buffers: mesh_buffers() })
+    let grain = rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, vs_entry: "full", fs_entry: "grain", layouts: [none], cull: .None, samples: 4, targets: [rhi.Target { format: fm }] })
+    let half_layout = rhi.layout([rhi.Slot.texture(0, rhi.FRAGMENT, .D2), rhi.Slot.sampler(1, rhi.FRAGMENT)])
+    let h = rhi.shader(HALVE)
+    let halve = rhi.pipeline(rhi.PipelineDesc { vs: h, fs: h, layouts: [half_layout], cull: .None, targets: [rhi.Target { format: fm }] })
+    let lin = rhi.sampler(rhi.SamplerDesc {})
+    let a = Arena {}
+    let rows: Vec<f32> = []
+    let spans: Vec<Span> = []
+    for k in KINDS..ALL_KINDS {
+        let p = Pen.new()
+        p.sample(k)
+        spans.push(a.add(p.meshes))
+        let g = picture_of(k)
+        let lean: f32 = if k >= TILES && k < COBBLES { 0.45 } else { 0.0 }
+        for f in [2.0 / g.wide, 0.0, 0.0, -1.0, 0.0, -2.0 / g.high, -2.0 * lean / g.high, 1.0, g.out, lean, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0] { rows.push(f) }
+    }
+    let (vb, ib, inst) = (rhi.buffer_u32(a.verts, rhi.BUF_VERTEX), rhi.buffer_u32(a.index, rhi.BUF_INDEX), rhi.buffer_f32(rows, rhi.BUF_VERTEX))
+    let c = rhi.Cmd.new()
+    let views: Vec<rhi.View> = []
+    let groups: Vec<rhi.Group> = []
+    for i in 0..layers {
+        let last = rhi.view(tex, rhi.ViewDesc { mip: 0, mips: 1, layer: i, layers: 1 })
+        views.push(last)
+        let color = rhi.Color { view: many.view(), resolve: last, clear: .Some((0.5f32, 0.5f32, 0.5f32, 1.0f32)), store: false }
+        if i < GRAINS {
+            c.render([color], .None, 0)
+            c.pipeline(grain)
+            c.draw_range(3, 1, 0, i)
+        } else {
+            let q = spans[(i - GRAINS).to_u64()]
+            c.render([color], .Some(rhi.Depth { view: deep.view(), clear: .Some(0.0f32), store: false }), 0)
+            c.pipeline(draw)
+            c.vertices(0, vb, 0)
+            c.vertices(1, inst, 0)
+            c.indices(ib)
+            c.draw_indexed(q.solid + q.sheer + q.glass, 1, q.first, q.base, i - GRAINS)
+        }
+        c.end()
+        for m in 1..mips {
+            let g = rhi.group(half_layout, [rhi.Bind.view(0, last), rhi.Bind.sampler(1, lin)])
+            groups.push(g)
+            last = rhi.view(tex, rhi.ViewDesc { mip: m, mips: 1, layer: i, layers: 1 })
+            views.push(last)
+            c.render([rhi.Color { view: last, clear: .Some((0.0f32, 0.0f32, 0.0f32, 0.0f32)) }], .None, 0)
+            c.pipeline(halve)
+            c.group(0, g)
+            c.draw(3, 1)
+            c.end()
+        }
+    }
+    let _ = c.submit()
+    for g in groups { rhi.destroy_group(g) }
+    for v in views { rhi.destroy_view(v) }
+    for b in [vb, ib, inst] { rhi.destroy_buffer(b) }
+    for t in [many, deep] { rhi.destroy_texture(t) }
+    tex
+}
