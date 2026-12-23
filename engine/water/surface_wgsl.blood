@@ -4,11 +4,13 @@ namespace water
 const FIELD: str = """
 @group(1) @binding(1) var moves: texture_2d_array<f32>;
 @group(1) @binding(2) var slopes: texture_2d_array<f32>;
-@group(1) @binding(3) var rings_at: texture_2d_array<f32>;  // a layer per ring: three of shape, then three of foam
+@group(1) @binding(3) var rings_at: texture_2d_array<f32>;  // a layer per ring: three of shape, three of foam, three of the film the sea leaves on sand
 @group(1) @binding(5) var pattern: texture_2d<f32>;
 @group(1) @binding(6) var wrap: sampler;
 @group(1) @binding(7) var wakes: texture_2d_array<f32>;  // layer 0: height, slope xz; a corner of layer 1: water over the lens
+@group(1) @binding(9) var<storage, read> tops: array<f32>;  // per direction around the lens: rise over run up to the highest thing over the water, from the last frame
 const GLASS_SIZE = vec2f(64.0, 36.0);
+fn way_to(p: vec2f) -> f32 { return atan2(p.y, p.x) / TAU * 128.0; }
 struct Body { world: vec3f, n: vec3f, spread: f32, foam: vec2f, at: vec2f, crest: f32, absorb: vec3f, scatter: vec3f, turbid: f32, dx: vec2f, dy: vec2f, at2: vec2f, turn: f32, deep: f32, focus: f32 };  // deep: metres down to known ground, or 0; focus: strength of caustics
 
 fn ring_uv(l: u32, p: vec2f) -> vec2f { return p / (CELL * pow(4.0, f32(l)) * 512.0); }
@@ -16,6 +18,7 @@ fn ring_uv(l: u32, p: vec2f) -> vec2f { return p / (CELL * pow(4.0, f32(l)) * 51
 fn ring(p: vec2f) -> vec2f { let q = abs(p - water.clip.xy); let d = max(q.x, q.y) / (CELL * 256.0); if (d < 0.9) { return vec2f(0, smoothstep(0.65, 0.88, d)); } if (d < 3.6) { return vec2f(1, smoothstep(2.6, 3.5, d)); } if (d < 15.6) { return vec2f(2, 0); } return vec2f(3, 0); }
 fn ring_shape(p: vec2f, r: vec2f) -> vec4f { if (r.x > 2.5) { return vec4f(0); } let l = u32(r.x); let a = textureSampleLevel(rings_at, wrap, ring_uv(l, p), l, 0); if (r.y <= 0.0) { return a; } return mix(a, textureSampleLevel(rings_at, wrap, ring_uv(l + 1u, p), l + 1u, 0), r.y); }
 fn ring_foam(p: vec2f, r: vec2f) -> vec4f { if (r.x > 2.5) { return vec4f(0, 0, 0, -1000); } let l = u32(r.x); let a = textureSampleLevel(rings_at, wrap, ring_uv(l, p), l + 3u, 0); if (r.y <= 0.0) { return a; } return mix(a, textureSampleLevel(rings_at, wrap, ring_uv(l + 1u, p), l + 4u, 0), r.y); }
+fn ring_film(p: vec2f, r: vec2f) -> vec2f { let l = u32(r.x); let a = textureSampleLevel(rings_at, wrap, ring_uv(l, p), l + 6u, 0).xy; if (r.y <= 0.0) { return a; } return mix(a, textureSampleLevel(rings_at, wrap, ring_uv(l + 1u, p), l + 7u, 0).xy, r.y); }
 
 fn base() -> f32 { return select(water.now.x, water.pool.x, water.pool.y > 0.5); }
 // Height of the drawn sea over its level at a place, with the n longest cascades: finds the still point that moved here.
@@ -60,8 +63,12 @@ fn behind(c: vec4f, y: f32, floor_: f32) -> vec3f {  // screen place, and metres
   return vec3f(uv, select(-1.0, c.w - w, z > 0.0 && bones.eye.y + (y - bones.eye.y) * w / c.w > floor_));
 }
 fn mirror(o: vec3f, d: vec3f) -> vec4f {
+  // Where the ray has risen above all that stands in the directions it passes, there is only sky.
+  let to = o - bones.eye.xyz; let a0 = way_to(to.xz); var turn = way_to(d.xz) - a0; turn -= 128.0 * round(turn / 128.0); let n = i32(ceil(abs(turn))); var top = select(-1e9, 1e9, n > 12);
+  for (var i = 0; i <= n && n <= 12; i++) { top = max(top, tops[u32(i32(floor(a0 + sign(turn) * min(f32(i), abs(turn)))) + 256) & 127u]); } if (top < -1e8) { return vec4f(0); }
+  let rise = d.y - max(top, 0.0) * length(d.xz); let end = select(1e9, (max(top, 0.0) * length(to.xz) - to.y) / rise, rise > 1e-4);
   var t0 = 0.0; var t = length(bones.eye.xyz - o) * 0.03 + 0.05; let a = bones.vp * vec4f(o, 1); let b = bones.vp * vec4f(d, 0);
-  for (var i = 0; i < 9; i++) {
+  for (var i = 0; i < 9 && t0 < end; i++) {
     let h = behind(a + b * t, o.y + d.y * t, o.y - 0.02); if (h.z < -1e8) { break; }
     if (h.z > 0.0 && h.z < (t - t0) * 1.5 + 0.4) {
       var e = t; var uv = h.xy; for (var j = 0; j < 5; j++) { let m = 0.5 * (t0 + e); let g = behind(a + b * m, o.y + d.y * m, o.y - 0.02); if (g.z > 0.0) { e = m; uv = g.xy; } else { t0 = m; } }
@@ -173,6 +180,16 @@ fn rings(p: vec2f, wide: f32) -> vec2f {  // wide: metres one pixel covers
 const PROBE: str = """
 @group(0) @binding(0) var<storage, read_write> asked: array<vec4f>;
 @compute @workgroup_size(1) fn probe(@builtin(global_invocation_id) id: vec3u) { let p = asked[id.x].xy; asked[id.x] = vec4f(p, stands(p, 4u), stands(p, 2u)); }
+"""
+
+/// Per direction around the lens, the highest thing seen, spread to the sides since the camera moves on.
+const TOPS: str = """
+@group(0) @binding(0) var<storage, read_write> seen: array<atomic<u32>>;
+@group(0) @binding(1) var<storage, read_write> tops: array<f32>;
+@compute @workgroup_size(128) fn main(@builtin(local_invocation_index) b: u32) {
+  var m = 0u; for (var i = 0u; i < 5u; i++) { m = max(m, atomicLoad(&seen[(b + 126u + i) & 127u])); } tops[b] = select(tan((f32(m) / 65535.0 - 0.5) * 3.1415927) + 0.04, -1e9, m == 0u);
+  storageBarrier(); atomicStore(&seen[b], 0u);
+}
 """
 
 /// The glass of the lens is a hand wide and the water in front of it smooth, so a few points tell for every pixel where it is wet.
