@@ -614,6 +614,9 @@ python3 -m http.server -d build/web/my_stars     # play it at http://localhost:8
 tools/pack.sh my_stars "Fallen stars"            # an app, and a zip for any web host
 ```
 
+In a browser, `sky` needs a graphics card that allows 20 textures in one compute step. Where only 16 are allowed (seen with Chromium on Linux and an NVIDIA card) the page reports
+`The number of sampled textures (20)` and stays black. Native games are not affected, and the game of step 3 ran there without an error.
+
 Tools cannot hear and cannot tell whether it is fun. Play it with the sound on.
 
 **Where to go next**: a hero and a hunter from [recipes](../skills/bones/references/recipes.md#models), music with `mixer.compose`, a menu with `Ui.title_screen`, the best score kept with `logic.save`, grass and woods from [`foliage`](../engine/foliage/README.md).
