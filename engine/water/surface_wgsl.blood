@@ -1,7 +1,7 @@
 namespace water
 
-/// Bindings of every water draw, and how water looks: shared by sea, rivers, lakes and the view from below.
-const LOOK: str = """
+/// Bindings of every water draw, and the shape of the drawn sea.
+const FIELD: str = """
 @group(1) @binding(1) var moves: texture_2d_array<f32>;
 @group(1) @binding(2) var slopes: texture_2d_array<f32>;
 @group(1) @binding(3) var shapes: texture_2d_array<f32>;
@@ -9,6 +9,8 @@ const LOOK: str = """
 @group(1) @binding(5) var pattern: texture_2d<f32>;
 @group(1) @binding(6) var wrap: sampler;
 @group(1) @binding(7) var wakes: texture_2d<f32>;  // height, slope xz
+@group(1) @binding(10) var glass: texture_2d<f32>;
+const GLASS_SIZE = vec2f(64.0, 36.0);
 struct Body { world: vec3f, n: vec3f, spread: f32, foam: vec2f, at: vec2f, crest: f32, absorb: vec3f, scatter: vec3f, turbid: f32, dx: vec2f, dy: vec2f, at2: vec2f, turn: f32, deep: f32, focus: f32 };  // deep: metres down to known ground, or 0; focus: strength of caustics
 
 fn ring_uv(l: u32, p: vec2f) -> vec2f { return p / (CELL * pow(4.0, f32(l)) * 512.0); }
@@ -24,10 +26,11 @@ fn stands(at: vec2f, n: u32) -> f32 {
   for (var i = 0; i < 4; i++) { let r = ring(p); let s = ring_shape(p, r); let k = w_fade(-ring_foam(p, r).w); m = s.xyz; for (var c = 0u; c < n; c++) { m += textureSampleLevel(moves, wrap, w_patch(c, p), c, 0).xyz * k[c]; } m.y += textureSampleLevel(wakes, wrap, p / WAKE_SIZE, 0).x; p = at - m.xz; }
   return m.y;
 }
-// Height of the lens at this pixel over the water in front of it.
-fn over(px: vec2f) -> f32 {
-  let far = bones_world_from_depth(px * bones.screen.zw, 0.5); let o = bones.eye.xyz + (far - bones.eye.xyz) * 0.52; if (water.pool.y > 0.5) { return o.y - water.pool.x; } return o.y - water.now.x - stands(o.xz, 4u);
-}
+"""
+/// How water looks: shared by sea, rivers, lakes and the view from below.
+const LOOK: str = """
+// Height of the lens at this pixel over the water in front of it, from the small picture `GLASS` made.
+fn over(px: vec2f) -> f32 { return textureSampleLevel(glass, wrap, clamp(px * bones.screen.zw, vec2f(0.5) / GLASS_SIZE, 1.0 - 0.5 / GLASS_SIZE), 0.0).x; }
 
 var<private> skylight: vec3f;  // light of the sky on level water, found once per pixel
 fn sun_down() -> vec3f { return bones.sun_color.rgb * max(bones.sun_dir.y, 0.0) * bones.sun_dir.w; }
@@ -40,10 +43,15 @@ fn caustic(q: vec2f, depth: f32) -> f32 {
   for (var j = 2u; j < 4u; j++) { let l = lod + select(0.0, 1.5, j == 3u); a += textureSampleLevel(slopes, wrap, w_patch(j, q), j, l).xy * k[j]; b += textureSampleLevel(slopes, wrap, w_patch(j, q + vec2f(e, 0)), j, l).xy * k[j]; c += textureSampleLevel(slopes, wrap, w_patch(j, q + vec2f(0, e)), j, l).xy * k[j]; }
   let g = 0.25 * min(depth, 5.0) / e; let x = (b - a) * g; let y = (c - a) * g; return clamp(1.0 / max(abs((1.0 + x.x) * (1.0 + y.y) - x.y * y.x), 0.12), 0.3, 6.0);
 }
+// Sunlight gathered at a depth in open water, for beams: the longer of the two bands that make caustics is enough.
+fn shaft(q: vec2f, depth: f32) -> f32 {
+  let e = 0.05 + 0.05 * min(depth, 4.0); let l = clamp(log2(depth + 0.5) - 0.8, 0.0, 4.0); let a = textureSampleLevel(slopes, wrap, w_patch(2u, q), 2, l).xy; let b = textureSampleLevel(slopes, wrap, w_patch(2u, q + vec2f(e, 0)), 2, l).xy; let c = textureSampleLevel(slopes, wrap, w_patch(2u, q + vec2f(0, e)), 2, l).xy;
+  let g = 0.25 * min(depth, 5.0) / e; let x = (b - a) * g; let y = (c - a) * g; return clamp(1.0 / max(abs((1.0 + x.x) * (1.0 + y.y) - x.y * y.x), 0.12), 0.3, 6.0);
+}
 // What is left of colour c after dist metres of water. The waves above focus sunlight into moving shafts.
 fn murk(c: vec3f, scatter: vec3f, absorb: vec3f, ray: vec3f, dist: f32, px: vec2f) -> vec3f {
   let sun = bones.sun_dir.xyz; let s = -refract(-sun, vec3f(0, 1, 0), 0.75); let start = fract(52.98 * fract(dot(px, vec2f(0.0671, 0.0058)))); var beam = 0.0;
-  for (var j = 0; j < 10; j++) { let d = 0.6 + (f32(j) + start) * 1.1; if (d > dist) { break; } let q = bones.eye.xyz + ray * d; let deep = max(base() - q.y, 0.0); beam += caustic(q.xz + s.xz / s.y * deep, 2.0 + deep) * exp(-d * 0.10 - deep * 0.05); }
+  for (var j = 0; j < 6; j++) { let d = 0.6 + (f32(j) + start) * 1.8; if (d > dist) { break; } let q = bones.eye.xyz + ray * d; let deep = max(base() - q.y, 0.0); beam += 1.64 * shaft(q.xz + s.xz / s.y * deep, 2.0 + deep) * exp(-d * 0.10 - deep * 0.05); }
   let t = exp(-absorb * dist); let lit = 0.10 + 0.8 * pow(saturate(dot(ray, s)), 4.0); return c * t + (inside(scatter, absorb, ray.y) + sun_down() * scatter * beam * lit * exp(-absorb * max(base() - bones.eye.y, 0.0))) * (1.0 - t);
 }
 // The scene mirrored in the water where it is on screen: a widening march, then a bisection.
@@ -167,4 +175,13 @@ fn rings(p: vec2f, wide: f32) -> vec2f {  // wide: metres one pixel covers
 const PROBE: str = """
 @group(0) @binding(0) var<storage, read_write> asked: array<vec4f>;
 @compute @workgroup_size(1) fn probe(@builtin(global_invocation_id) id: vec3u) { let p = asked[id.x].xy; asked[id.x] = vec4f(p, stands(p, 4u), stands(p, 2u)); }
+"""
+
+/// The glass of the lens is a hand wide and the water in front of it smooth, so a few points tell for every pixel where it is wet.
+const GLASS: str = """
+@group(0) @binding(0) var glass_out: texture_storage_2d<rgba16float, write>;
+@compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) id: vec3u) {
+  let q = (vec2f(id.xy) + 0.5) / GLASS_SIZE * vec2f(2.0, -2.0) + vec2f(-1.0, 1.0); let o = water.glass[0].xyz + water.glass[1].xyz * q.x + water.glass[2].xyz * q.y;
+  textureStore(glass_out, id.xy, vec4f(select(o.y - water.now.x - stands(o.xz, 4u), o.y - water.pool.x, water.pool.y > 0.5)));
+}
 """
