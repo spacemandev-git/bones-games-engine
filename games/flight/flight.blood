@@ -1,0 +1,90 @@
+/// Flight over the mountains.
+namespace flight
+
+pub struct Game {
+    app: app.App
+    land: Land
+    scene: Scene
+    eye: math.Vec3
+    yaw: f32
+    pitch: f32
+    speed: f32
+    trace: Vec<f32> = []
+}
+fn number(key: str, other: f32) -> f32 needs { rhi.Plat } { if app.env(key) is .Some(s) { (std.num.parse_f64(s) ?? other.to_f64()).to_f32() } else { other } }
+fn numbers(s: str) -> Vec<f32> { [(std.num.parse_f64(p) ?? 0.0).to_f32() for p in s.split(",")] }
+
+/// The recipe is part of the game, so it can only fail while someone edits it.
+fn country() -> Land needs { rhi.Plat, std.tasks.Tasks } {
+    loop {
+        try { return Land.build()? } catch { terrain.Bad { why } => {
+            app.log("flight: ${why}")
+            assert why.is_empty()
+        } }
+    }
+}
+pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    let a = app.App.open("Bones flight", 1280, 720)
+    let t0 = rhi.Plat.now_ms()
+    let l = country()
+    let t1 = rhi.Plat.now_ms()
+    let s = Scene.new(mut l, Quality.from(number("QUALITY", 2.0).to_u64()))
+    app.log("land ${(t1 - t0).round()} ms, scene ${(rhi.Plat.now_ms() - t1).round()} ms, ${l.woods.plants.len()} trees")
+    let c = numbers("${app.env("CAM") ?? "2300,300,60,-90,-6,0"},0,0,0,0,0,0")
+    let eye = v3(c[0], l.height(c[0], c[1]) + c[2], c[1])
+    for _i in 0..64 { l.world.follow(eye.x, eye.z) }
+    Game { app: a, land: move l, scene: move s, eye, yaw: c[3] / 57.29578, pitch: c[4] / 57.29578, speed: c[5] }
+}
+pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    if !g.app.begin() { return }
+    let d = v3(g.yaw.sin() * g.pitch.cos(), g.pitch.sin(), -(g.yaw.cos() * g.pitch.cos()))
+    g.eye = g.eye.add(d.scale(g.speed / 60.0))
+    g.land.world.follow(g.eye.x, g.eye.z)
+    let shot = Shot { camera: gfx.Camera { eye: g.eye, target: g.eye.add(d), near: 0.3, fov: 0.95 }, time: g.app.time + 600.0, weather: sky.Weather { low: sky.CloudLayer { cover: 0.38, base: 1500.0, height: 900.0 }, high: sky.Cirrus { cover: 0.5 } }, heavens: sky.Heavens.angles(number("SUN", 24.0), number("BEARING", 120.0)) }
+    g.scene.things.clear()
+    let c = g.scene.begin(mut g.land, g.app.w, g.app.h, move shot)
+    g.scene.finish(mut c)
+    let _ = c.submit()
+    g.app.end()
+}
+pub fn main() -> u8 {
+    provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
+        if app.env("MAP") is .Some(what) {
+            let l = country()
+            let q = numbers(what)
+            let z = q[1]
+            while z <= q[3] {
+                let line = "${z}:"
+                let x = q[0]
+                while x <= q[2] {
+                    line.push(" ${(l.height(x, z) / 10.0).round()}")
+                    x += q[4]
+                }
+                app.log(line)
+                z += q[4]
+            }
+            return 0
+        }
+        if app.env("TRIAL") is .Some(name) {
+            let l = country()
+            for n in MISSIONS {
+                if name != "all" && name != n { continue }
+                let t0 = rhi.Plat.now_ms()
+                let t = trial(l, Task.named(n), number("LIMIT", 900.0).to_u32() * 60, number("EVERY", 0.0).to_u32() * 60)
+                for x in t.log { app.log(x) }
+                app.log("${n}: done ${t.done} in ${t.ticks / 60} s, ${t.crashes} crashes, ${t.points} points, hash ${t.hash}, ${(rhi.Plat.now_ms() - t0) / t.ticks.to_f64()} ms a tick")
+            }
+            return 0
+        }
+        let g = init()
+        let best: Vec<f32> = Vec.filled(40, 1000.0f32)
+        while !g.app.quit {
+            frame(mut g)
+            if g.app.frame > 10 { for k in 0..33u32 { if rhi.timing(k) > 0.005 { best[k.to_u64()] = std.f32.min(best[k.to_u64()], rhi.timing(k)) } } }
+        }
+        let line = "least gpu ms"
+        for k in 0..33u64 { if best[k] < 900.0 { line.push(" ${k}:${best[k]}") } }
+        app.log(line)
+        0
+    }
+}
