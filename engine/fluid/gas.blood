@@ -1,0 +1,273 @@
+namespace fluid
+
+/// Where smoke, heat or fuel enters a gas volume. `shape`, `pos`, `rot` and `size` as in `Collider`.
+@derive(Copy) pub struct GasSource {
+    pub shape: Shape = Shape.Sphere
+    pub pos: math.Vec3 = math.Vec3 { x: 0.0, y: 0.1, z: 0.0 }
+    pub rot: math.Quat = math.Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+    pub size: math.Vec3 = math.Vec3 { x: 0.15, y: 0.15, z: 0.15 }
+    /// Metres per second in its own axes; zero leaves the gas to rise by itself.
+    pub vel: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// Optical density added per second (1/m per s): 5 is a wisp, 60 is thick.
+    pub smoke: f32 = 20.0
+    pub color: math.Vec3 = math.Vec3 { x: 0.75, y: 0.75, z: 0.78 }
+    /// Kelvin. 290 is the air's; above 540 fuel catches fire.
+    pub temperature: f32 = 290.0
+    /// Fuel per second; 1..10 for fires.
+    pub fuel: f32 = 0.0
+}
+/// A box of air. `GasDesc {}` with one source is a column of smoke.
+pub struct GasDesc {
+    pub lo: math.Vec3 = math.Vec3 { x: -1.0, y: 0.0, z: -1.0 }
+    pub size: math.Vec3 = math.Vec3 { x: 2.0, y: 3.5, z: 2.0 }
+    /// Metres per cell. Detail and cost come from here: 0.03 for a campfire, 0.1 for a burning house.
+    pub cell: f32 = 0.034
+    /// Closed sides (`WALL_*`); gas leaves through the others.
+    pub walls: u32 = WALL_FLOOR
+    pub sources: Vec<GasSource> = []
+    /// Upward metres per second squared for 1000 K of heat.
+    pub lift: f32 = 9.0
+    /// Downward metres per second squared for an optical density of 1/m.
+    pub weight: f32 = 0.02
+    /// 0..1. Brings back small eddies the grid smooths out.
+    pub swirl: f32 = 0.35
+    /// Random stirring of hot and smoky air, metres per second squared.
+    pub stir: f32 = 5.0
+    /// Fraction of fuel burnt per second, heat it gives (1000 K) and smoke it leaves (1/m) per unit.
+    pub burn: f32 = 7.0
+    pub heat: f32 = 1.7
+    pub soot: f32 = 1.2
+    pub soot_color: math.Vec3 = math.Vec3 { x: 0.10, y: 0.09, z: 0.085 }
+    /// How much burning gas swells.
+    pub expand: f32 = 0.22
+    /// Heat lost per second, relative to a sooty flame.
+    pub cool: f32 = 1.0
+    /// Fraction of smoke that vanishes per second.
+    pub fade: f32 = 0.12
+    /// Metres per second, and how fast the air follows it (1/s).
+    pub wind: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub drag: f32 = 0.15
+    /// Brightness of flames.
+    pub glow: f32 = 30.0
+    /// 0..1. How strongly smoke scatters light onwards: bright rims against the sun.
+    pub forward: f32 = 0.55
+    /// Pressure iterations, 4..60.
+    pub iterations: u32 = 18
+    pub quality: Quality = Quality.High
+    pub seed: u32 = 1
+    /// GPU timer slots: simulation, then light. 0 is off.
+    pub timer: u32 = 0
+}
+/// Empty when the description can be built; otherwise what to change.
+pub fn GasDesc.problem(d: GasDesc) -> str {
+    if d.cell <= 0.001 { return "cell must be at least 0.001 m" }
+    if d.size.x < d.cell * 8.0 || d.size.y < d.cell * 8.0 || d.size.z < d.cell * 8.0 { return "size must be at least 8 cells on every side" }
+    let n = d.grid().total()
+    if n > 4000000 { return "the volume has ${n} cells; stay under 4000000 with a larger cell or a smaller size" }
+    if d.iterations < 4 || d.iterations > 60 { return "iterations must be 4..60" }
+    ""
+}
+fn GasDesc.grid(d: GasDesc) -> Grid {
+    let c = d.cell * d.quality.coarse()
+    let g = grid_over(d.lo, d.size, c, 0)
+    Grid { nx: (g.nx + 7) / 8 * 8, origin: d.lo.add(math.Vec3.splat(c * 0.5)), ..g }
+}
+
+/// One volume of smoke and fire. Each frame: `tick` 0..4 times, `frame.begin`, `upload`, `compute`, then `draw_late`
+/// in the late pass. Give `lights()` to `Frame.begin` and the fire lights the scene.
+pub struct Gas {
+    /// Everything here may change between ticks, except lo, size, cell, walls and quality.
+    pub desc: GasDesc
+    pub ticks: u32 = 0
+    bake: Bake
+    grid: Grid
+    uni: rhi.Buffer
+    queue: Vec<Vec<f32>> = []
+    bake_at: Vec<bool> = []
+    passes: Vec<rhi.Pipeline>
+    groups: Vec<rhi.Group>
+    light: Vec<rhi.Pipeline>
+    light_group: rhi.Group
+    shade: rhi.Pipeline
+    march: rhi.Pipeline
+    draw_group: rhi.Group
+    lamps: rhi.Buffer
+    lit: Vec<gfx.Light> = []
+    ticket: u32 = 0
+    ran: bool = false
+}
+
+pub fn Gas.new(f: gfx.Frame, s: Solids, desc: GasDesc) -> Gas needs { rhi.Host } {
+    let g = desc.grid()
+    let bake = Bake.new(g, s)
+    let k = rhi.COMPUTE
+    let d3 = rhi.TextureDesc { w: g.nx, h: g.ny, layers: g.nz, d3: true, format: gfx.HDR, usage: rhi.TEX_BIND | rhi.TEX_STORAGE }
+    let v = [rhi.texture(d3) for _i in 0..3]
+    let m = [rhi.texture(d3) for _i in 0..3]
+    let h = [rhi.texture(d3) for _i in 0..3]
+    let no = [rhi.texture(rhi.TextureDesc { w: 1, h: 1, layers: 1, ..d3 }) for _i in 0..4]
+    let half = rhi.texture(rhi.TextureDesc { w: g.nx / 2, h: g.ny / 2, layers: g.nz / 2, ..d3 })
+    let map = rhi.texture(rhi.TextureDesc { w: 128, h: 128, format: gfx.HDR, usage: rhi.TEX_BIND | rhi.TEX_STORAGE })
+    let uni = rhi.buffer(656, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+    let pressure = rhi.buffer(g.total() * 4, rhi.BUF_STORAGE)
+    let cells = rhi.buffer(g.total() * 8, rhi.BUF_STORAGE)
+    let lamps = rhi.buffer(256, rhi.BUF_STORAGE | rhi.BUF_COPY_SRC)
+    let smp = rhi.sampler(rhi.SamplerDesc {})
+    let out = rhi.Slot.image_write(8, k, .D3, gfx.HDR)
+    let l = rhi.layout([
+        rhi.Slot.uniform(0, k), rhi.Slot.texture(1, k, .D3), rhi.Slot.texture(2, k, .D3), rhi.Slot.texture(3, k, .D3), rhi.Slot.texture(4, k, .D3), rhi.Slot.sampler(5, k)
+        rhi.Slot.texture(6, k, .D3), rhi.Slot.texture(7, k, .D3), out, rhi.Slot { binding: 9, ..out }, rhi.Slot { binding: 10, ..out }, rhi.Slot.storage(11, k), rhi.Slot.storage(12, k), rhi.Slot.texture(14, k, .D3)
+    ])
+    let ins: Vec<[rhi.Texture; 8]> = [
+        [v[0], no[0], no[0], no[0], no[0], v[2], no[2], no[3]]
+        [v[0], m[0], h[0], v[2], no[0], v[1], m[1], h[1]]
+        [v[1], h[1], no[0], no[0], no[0], no[1], no[2], no[3]]
+        [v[1], no[0], no[0], no[0], no[0], v[2], no[2], no[3]]
+        [v[2], no[0], no[0], no[0], no[0], v[1], no[2], no[3]]
+        [v[2], v[1], no[0], no[0], no[0], v[0], no[2], no[3]]
+        [v[2], m[1], h[1], no[0], no[0], m[2], h[2], no[3]]
+        [v[2], m[1], h[1], m[2], h[2], m[0], h[0], no[3]]
+    ]
+    let groups: Vec<rhi.Group> = []
+    for q in ins {
+        groups.push(rhi.group(l, [
+            rhi.Bind.buffer(0, uni), rhi.Bind.texture(1, q[0]), rhi.Bind.texture(2, q[1]), rhi.Bind.texture(3, q[2]), rhi.Bind.texture(4, q[3]), rhi.Bind.sampler(5, smp)
+            rhi.Bind.texture(6, bake.solid), rhi.Bind.texture(7, bake.solid_vel), rhi.Bind.texture(8, q[5]), rhi.Bind.texture(9, q[6]), rhi.Bind.texture(10, q[7])
+            rhi.Bind.buffer(11, pressure), rhi.Bind.buffer(12, cells), rhi.Bind.texture(14, q[4])
+        ]))
+    }
+    let sh = rhi.shader("${WORLD}${GAS_KIND}${GAS_SIM}")
+    let ll = rhi.layout([rhi.Slot.uniform(0, k), rhi.Slot.texture(1, k, .D3), rhi.Slot.texture(2, k, .D3), rhi.Slot.image_write(3, k, .D3, gfx.HDR), rhi.Slot.image_write(4, k, .D2, gfx.HDR), rhi.Slot.storage(5, k)])
+    let lsh = rhi.shader("${gfx.PRELUDE}${GAS_KIND}${GAS_LIGHT}")
+    let vf = rhi.VERTEX | rhi.FRAGMENT
+    let dl = rhi.layout([rhi.Slot.uniform(0, vf), rhi.Slot.texture(1, rhi.FRAGMENT, .D3), rhi.Slot.texture(2, rhi.FRAGMENT, .D3), rhi.Slot.texture(3, rhi.FRAGMENT, .D3), rhi.Slot.texture(4, rhi.FRAGMENT, .D2)])
+    let ds = rhi.shader("${gfx.PRELUDE}${GAS_KIND}${GAS_DRAW}")
+    rhi.write_f32(uni, 144, black_body())
+    Gas {
+        grid: g
+        uni
+        passes: [rhi.compute(sh, e, [bake.tick_layout, l]) for e in ["curl", "act", "diverge", "project", "carry_flow", "correct_flow", "carry", "correct", "red", "black"]]
+        groups
+        light: [rhi.compute(lsh, e, [f.layout, ll]) for e in ["dark", "gather", "light", "drape"]]
+        light_group: rhi.group(ll, [rhi.Bind.buffer(0, uni), rhi.Bind.texture(1, m[0]), rhi.Bind.texture(2, h[0]), rhi.Bind.texture(3, half), rhi.Bind.texture(4, map), rhi.Bind.buffer(5, lamps)])
+        shade: rhi.pipeline(rhi.PipelineDesc { vs: ds, fs: ds, vs_entry: "shade_vs", fs_entry: "shade", layouts: [f.layout, dl], cull: .None, depth_format: gfx.DEPTH, depth_write: false, depth_cmp: .Always, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR, blend: .Multiply }] })
+        march: rhi.pipeline(rhi.PipelineDesc { vs: ds, fs: ds, layouts: [f.layout, dl], cull: .Back, depth_format: gfx.DEPTH, depth_write: false, depth_cmp: .Always, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR, blend: .Premul }] })
+        draw_group: rhi.group(dl, [rhi.Bind.buffer(0, uni), rhi.Bind.texture(1, m[0]), rhi.Bind.texture(2, h[0]), rhi.Bind.texture(3, half), rhi.Bind.texture(4, map)])
+        lamps
+        desc: desc.clone()
+        bake
+    }
+}
+
+/// Advances one 60 Hz tick. False when four ticks already wait for this frame: then nothing happens.
+pub fn Gas.tick(mut g: Gas, s: Solids, colliders: [Collider]) -> bool {
+    if g.queue.len() >= TICKS { return false }
+    let d = g.desc.clone()
+    let src: Vec<f32> = []
+    for i in 0..std.num.min(d.sources.len(), 8) {
+        let q = d.sources[i]
+        push3(mut src, q.pos, q.shape.code())
+        for f in [q.rot.x, q.rot.y, q.rot.z, q.rot.w] { src.push(f) }
+        push3(mut src, q.size, q.smoke)
+        push3(mut src, q.vel, q.temperature)
+        push3(mut src, q.color, q.fuel)
+    }
+    g.ticks += 1
+    let w = tick_words(g.grid, TickIn { dt: 1.0 / 60.0, time: g.ticks.to_f32() / 60.0, tick: g.ticks, seed: d.seed, gravity: math.Vec3.ZERO, wind: d.wind, lo: d.lo, hi: d.lo.add(d.size), walls: 0 }, s, src, [], colliders)
+    // The solver closes its own sides; distances only know real solids.
+    w[15] = d.walls.to_f32()
+    g.queue.push(w)
+    g.bake_at.push(g.bake.moved(s, colliders) || g.ticks == 1)
+    true
+}
+/// The fire as up to eight lights for `Frame.begin`. Read back without waiting: a few frames old, empty at first.
+pub fn Gas.lights(g: Gas) -> Vec<gfx.Light> { g.lit.clone() }
+
+fn Gas.read_lamps(mut g: Gas) needs { rhi.Host } {
+    if g.ticket != 0 {
+        let raw: Vec<u8> = Vec.filled(256, 0u8)
+        if !rhi.read_done(g.ticket, mut raw) { return }
+        g.ticket = 0
+        g.lit.clear()
+        let c = g.grid.cell
+        let unit = c * c * c * 8.0 / 256.0 * 1.5
+        for i in 0..8u64 {
+            let w = int_at(raw, i * 32 + 12)
+            if w <= 0.0 { continue }
+            let p = g.desc.lo.add(vec_at(raw, i * 32 + 16).scale(4.0 * c / w))
+            let e = vec_at(raw, i * 32).scale(unit)
+            if e.x + e.y + e.z < 0.002 { continue }
+            g.lit.push(gfx.Light { pos: p, color: e, range: std.f32.clamp((e.x * 60.0).sqrt() + 1.0, 1.0, 30.0) })
+        }
+    }
+    if g.ran && g.desc.glow > 0.0 { g.ticket = rhi.read_start(g.lamps, 0, 256) }
+}
+
+/// Sends the waiting ticks and this frame's light. Call after `Frame.begin`.
+pub fn Gas.upload(mut g: Gas, f: gfx.Frame) needs { rhi.Host } {
+    g.read_lamps()
+    for i in 0..g.queue.len() { rhi.write_f32(g.bake.uni, i * TICK_WORDS * 4, g.queue[i]) }
+    let d = g.desc.clone()
+    let n = g.grid
+    let dims = math.Vec3.new(n.nx.to_f32(), n.ny.to_f32(), n.nz.to_f32())
+    let real = dims.scale(n.cell)
+    let sun = f.env.sun_dir.normalize_or_zero()
+    let side = sun.cross(if sun.y.abs() > 0.9 { math.Vec3.X } else { math.Vec3.Y }).normalize_or_zero()
+    let u: Vec<f32> = [d.lift, d.weight, d.swirl * 8.0, d.stir, d.burn, d.heat, d.soot, d.expand, d.cool, d.fade, d.drag, d.glow]
+    push3(mut u, d.soot_color, d.forward)
+    push3(mut u, d.lo, n.cell)
+    push3(mut u, dims, real.length() * 0.5)
+    push3(mut u, d.lo.add(real.scale(0.5)), 110.0 * d.quality.work())
+    push3(mut u, side, 1.72)
+    push3(mut u, sun.cross(side), 0.0)
+    rhi.write_f32(g.uni, 0, u)
+}
+/// Runs the waiting ticks and lights the gas. Outside any pass.
+pub fn Gas.compute(mut g: Gas, f: gfx.Frame, mut c: rhi.Cmd) {
+    let n = g.grid
+    let t = g.desc.timer
+    if g.queue.len() > 0 {
+        c.compute(t)
+        for i in 0..g.queue.len() {
+            c.group_at(0, g.bake.tick_group, i.to_u32() * (TICK_WORDS * 4).to_u32())
+            if g.bake_at[i] { g.bake.record(mut c) }
+            for p in 0..3u64 { g.pass(mut c, p, p) }
+            for _k in 0..(g.desc.iterations.to_f32() * g.desc.quality.work()).to_u32() {
+                for p in [8u64, 9] {
+                    c.pipeline(g.passes[p])
+                    c.dispatch(n.nx / 8, n.ny / 4, n.nz / 4)
+                }
+            }
+            for p in 3..8u64 { g.pass(mut c, p, p) }
+        }
+        c.end()
+        g.ran = true
+    }
+    g.queue.clear()
+    g.bake_at.clear()
+    c.compute(if t > 0 { t + 1 } else { 0 })
+    c.group(0, f.group(false))
+    c.group(1, g.light_group)
+    c.pipeline(g.light[0])
+    c.dispatch(1, 1, 1)
+    c.pipeline(g.light[1])
+    c.dispatch((n.nx + 15) / 16, (n.ny + 15) / 16, (n.nz + 15) / 16)
+    c.pipeline(g.light[2])
+    c.dispatch((n.nx + 7) / 8, (n.ny + 7) / 8, (n.nz + 7) / 8)
+    c.pipeline(g.light[3])
+    c.dispatch(16, 16, 1)
+    c.end()
+}
+fn Gas.pass(g: Gas, mut c: rhi.Cmd, pipe: u64, group: u64) {
+    c.pipeline(g.passes[pipe])
+    c.group(1, g.groups[group])
+    c.dispatch(g.grid.nx / 4, g.grid.ny / 4, g.grid.nz / 4)
+}
+/// Inside `Frame.begin_late`: the shadow on the scene, then the gas. Draw far volumes first.
+pub fn Gas.draw_late(g: Gas, mut c: rhi.Cmd) {
+    c.group(1, g.draw_group)
+    c.pipeline(g.shade)
+    c.draw(3, 1)
+    c.pipeline(g.march)
+    c.draw(36, 1)
+}

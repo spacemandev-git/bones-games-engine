@@ -1,0 +1,346 @@
+namespace fluid
+
+/// Writes a description as lines of `name value ...`, or reads such lines back into one. The same list of fields
+/// (`fields`) does both, so what is written can always be read.
+struct Io { reading: bool, out: str = "", names: Vec<str> = [], values: Vec<Vec<str>> = [], used: Vec<bool> = [], error: str = "" }
+
+fn Io.read(text: str) -> Io {
+    let io = Io { reading: true }
+    for line in text.lines() {
+        let w = [p.clone() for p in line.replace("\t", " ").trim().split(" ") if !p.is_empty()]
+        if w.len() == 0 || w[0].starts_with("#") { continue }
+        io.names.push(w[0].clone())
+        io.values.push(w.slice(1, w.len()))
+        io.used.push(false)
+    }
+    io
+}
+fn Io.fail(mut io: Io, why: str) { if io.error.is_empty() { io.error = why.clone() } }
+/// The words after the next unused `name`, if there is one.
+fn Io.take(mut io: Io, name: str) -> Option<Vec<str>> {
+    for i in 0..io.names.len() {
+        if !io.used[i] && io.names[i] == name {
+            io.used[i] = true
+            return .Some(io.values[i].clone())
+        }
+    }
+    .None
+}
+fn Io.number(mut io: Io, name: str, word: str) -> f32 {
+    let bad: f64 = std.f64.NAN
+    let v = std.num.parse_f64(word) ?? bad
+    if !v.is_finite() {
+        io.fail("${name}: '${word}' is not a number")
+        return 0.0
+    }
+    v.to_f32()
+}
+fn Io.f(mut io: Io, name: str, mut x: f32) {
+    if !io.reading {
+        io.out.push("${name} ${x}\n")
+        return
+    }
+    if io.take(name) is .Some(w) {
+        if w.len() != 1 { io.fail("${name} takes one number") } else { x = io.number(name, w[0]) }
+    }
+}
+fn Io.u(mut io: Io, name: str, mut x: u32) {
+    let v = x.to_f32()
+    io.f(name, mut v)
+    if v < 0.0 || v > 16000000.0 || v != v.floor() { io.fail("${name} takes a whole number from 0") } else if io.reading { x = v.to_u32() }
+}
+fn Io.b(mut io: Io, name: str, mut x: bool) {
+    let v: u32 = if x { 1 } else { 0 }
+    io.u(name, mut v)
+    x = v != 0
+}
+fn Io.v(mut io: Io, name: str, mut x: math.Vec3) {
+    if !io.reading {
+        io.out.push("${name} ${x.x} ${x.y} ${x.z}\n")
+        return
+    }
+    if io.take(name) is .Some(w) {
+        if w.len() != 3 { io.fail("${name} takes three numbers") } else { x = math.Vec3.new(io.number(name, w[0]), io.number(name, w[1]), io.number(name, w[2])) }
+    }
+}
+fn Io.quality(mut io: Io, mut q: Quality) {
+    if !io.reading {
+        io.out.push("quality ${match q { .Low => "low", .Medium => "medium", .High => "high", .Ultra => "ultra" }}\n")
+        return
+    }
+    if io.take("quality") is .Some(w) {
+        match if w.len() == 1 { w[0].clone() } else { "" } {
+            "low" => q = .Low
+            "medium" => q = .Medium
+            "high" => q = .High
+            "ultra" => q = .Ultra
+            _ => io.fail("quality is low, medium, high or ultra")
+        }
+    }
+}
+/// Every line must have been used: a misspelt name is reported, not ignored.
+fn Io.finish(mut io: Io) -> str {
+    for i in 0..io.names.len() { if !io.used[i] { io.fail("unknown or repeated line '${io.names[i]}'") } }
+    io.error.clone()
+}
+
+fn shape_name(s: Shape) -> str { match s { .Sphere => "sphere", .Box => "box", .Capsule => "capsule", .Mesh => "mesh" } }
+/// One source is one line: shape, then named numbers: `at x y z size x y z turn x y z w vel x y z ...`.
+fn Io.source(mut io: Io, name: str, w: [str]) -> Source {
+    let s = Source {}
+    let i: u64 = 1
+    match if w.len() > 0 { w[0].clone() } else { "" } {
+        "sphere" => s.shape = .Sphere
+        "box" => s.shape = .Box
+        "capsule" => s.shape = .Capsule
+        _ => io.fail("${name} starts with sphere, box or capsule")
+    }
+    while i < w.len() && io.error.is_empty() {
+        let key = w[i].clone()
+        let n: u64 = match key { "at" | "size" | "vel" => 3, "turn" => 4, "rate" | "temperature" => 1, _ => 0 }
+        if n == 0 || i + n >= w.len() {
+            io.fail("${name}: '${key}' is not one of at, size, vel (3 numbers), turn (4), rate, temperature (1)")
+            break
+        }
+        let v: Vec<f32> = []
+        for k in 1..=n { v.push(io.number(key, w[i + k])) }
+        match key {
+            "at" => s.pos = math.Vec3.new(v[0], v[1], v[2])
+            "size" => s.size = math.Vec3.new(v[0], v[1], v[2])
+            "vel" => s.vel = math.Vec3.new(v[0], v[1], v[2])
+            "turn" => s.rot = math.Quat.from_xyzw(v[0], v[1], v[2], v[3])
+            "rate" => s.rate = v[0]
+            _ => s.temperature = v[0]
+        }
+        i += n + 1
+    }
+    s
+}
+fn Source.line(s: Source) -> str {
+    let a = s.rot
+    "${shape_name(s.shape)} at ${s.pos.x} ${s.pos.y} ${s.pos.z} size ${s.size.x} ${s.size.y} ${s.size.z} turn ${a.x} ${a.y} ${a.z} ${a.w} vel ${s.vel.x} ${s.vel.y} ${s.vel.z} rate ${s.rate} temperature ${s.temperature}"
+}
+
+fn Matter.fields(mut m: Matter, mut io: Io) {
+    io.f("density", mut m.density)
+    io.f("viscosity", mut m.viscosity)
+    io.f("yield_stress", mut m.yield_stress)
+    io.f("friction", mut m.friction)
+    io.f("tension", mut m.tension)
+    io.f("elastic", mut m.elastic)
+    io.f("relax", mut m.relax)
+    io.f("stretch", mut m.stretch)
+    io.f("stick", mut m.stick)
+    io.f("temperature", mut m.temperature)
+    io.f("cooling", mut m.cooling)
+    io.f("thicken", mut m.thicken)
+    io.f("foam", mut m.foam)
+    io.v("color", mut m.color)
+    io.v("absorb", mut m.absorb)
+    io.f("scatter", mut m.scatter)
+    io.b("opaque", mut m.opaque)
+    io.f("rough", mut m.rough)
+    io.f("ior", mut m.ior)
+    io.f("grain", mut m.grain)
+    io.f("relief", mut m.relief)
+    io.f("glow", mut m.glow)
+    io.v("crust", mut m.crust)
+    io.f("smooth", mut m.smooth)
+}
+fn LiquidDesc.fields(mut d: LiquidDesc, mut io: Io) {
+    io.v("lo", mut d.lo)
+    io.v("size", mut d.size)
+    io.f("cell", mut d.cell)
+    io.u("walls", mut d.walls)
+    io.u("max_particles", mut d.max_particles)
+    io.v("gravity", mut d.gravity)
+    io.u("steps", mut d.steps)
+    io.u("iterations", mut d.iterations)
+    io.quality(mut d.quality)
+    io.u("seed", mut d.seed)
+    io.u("timer", mut d.timer)
+}
+/// The whole description as text, one field per line.
+pub fn LiquidDesc.to_text(d: LiquidDesc) -> str {
+    let io = Io { reading: false }
+    let c = d.clone()
+    c.matter.fields(mut io)
+    c.fields(mut io)
+    for f in d.fills { io.out.push("fill ${f.line()}\n") }
+    io.out.clone()
+}
+/// Reads a description. `matter honey` starts from a preset; `fill box at 0 1 0 size 1 1 1` adds a lump and may
+/// repeat; other lines set one field; `#` starts a comment. The error says what to change.
+pub fn LiquidDesc.parse(text: str) -> Result<LiquidDesc, str> {
+    let io = Io.read(text)
+    let d = LiquidDesc {}
+    if io.take("matter") is .Some(w) {
+        if w.len() == 1 && Matter.named(w[0]) is .Some(m) { d.matter = m } else { return .Err("matter is water, honey, mud, lava, slime, sand or snow") }
+    }
+    d.matter.fields(mut io)
+    d.fields(mut io)
+    while io.take("fill") is .Some(w) { d.fills.push(io.source("fill", w)) }
+    let e = io.finish()
+    if !e.is_empty() { return .Err(e) }
+    let p = d.problem()
+    if p.is_empty() { .Ok(d) } else { .Err(p) }
+}
+
+fn GasDesc.fields(mut d: GasDesc, mut io: Io) {
+    io.v("lo", mut d.lo)
+    io.v("size", mut d.size)
+    io.f("cell", mut d.cell)
+    io.u("walls", mut d.walls)
+    io.f("lift", mut d.lift)
+    io.f("weight", mut d.weight)
+    io.f("swirl", mut d.swirl)
+    io.f("stir", mut d.stir)
+    io.f("burn", mut d.burn)
+    io.f("heat", mut d.heat)
+    io.f("soot", mut d.soot)
+    io.v("soot_color", mut d.soot_color)
+    io.f("expand", mut d.expand)
+    io.f("cool", mut d.cool)
+    io.f("fade", mut d.fade)
+    io.v("wind", mut d.wind)
+    io.f("drag", mut d.drag)
+    io.f("glow", mut d.glow)
+    io.f("forward", mut d.forward)
+    io.u("iterations", mut d.iterations)
+    io.quality(mut d.quality)
+    io.u("seed", mut d.seed)
+    io.u("timer", mut d.timer)
+}
+fn GasSource.fields(mut s: GasSource, mut io: Io) {
+    let code: u32 = match s.shape { .Box => 1, .Capsule => 2, _ => 0 }
+    io.u("source", mut code)
+    s.shape = match code { 1 => .Box, 2 => .Capsule, _ => .Sphere }
+    io.v("at", mut s.pos)
+    io.v("extent", mut s.size)
+    let axis = math.Vec3.new(s.rot.x, s.rot.y, s.rot.z).scale(if s.rot.w < 0.0 { -1.0 } else { 1.0 })
+    io.v("turn", mut axis)
+    s.rot = math.Quat.from_xyzw(axis.x, axis.y, axis.z, std.f32.max(1.0 - axis.length_sq(), 0.0).sqrt()).normalize_or_identity()
+    io.v("vel", mut s.vel)
+    io.f("smoke", mut s.smoke)
+    io.v("tint", mut s.color)
+    io.f("kelvin", mut s.temperature)
+    io.f("fuel", mut s.fuel)
+}
+pub fn GasDesc.to_text(d: GasDesc) -> str {
+    let io = Io { reading: false }
+    let c = d.clone()
+    c.fields(mut io)
+    for s in d.sources {
+        let q = s
+        q.fields(mut io)
+    }
+    io.out.clone()
+}
+/// Reads a description. Each `source 0|1|2` line (sphere, box, capsule) begins a source; `at`, `extent`, `turn` (the
+/// x y z of a unit quaternion), `vel`, `smoke`, `tint`, `kelvin` and `fuel` lines after it belong to it.
+pub fn GasDesc.parse(text: str) -> Result<GasDesc, str> {
+    let head: str = ""
+    let blocks: Vec<str> = []
+    for line in text.lines() {
+        if line.trim().starts_with("source ") { blocks.push("") }
+        if blocks.len() == 0 { head.push("${line}\n") } else { blocks[blocks.len() - 1].push("${line}\n") }
+    }
+    let io = Io.read(head)
+    let d = GasDesc {}
+    d.fields(mut io)
+    let e = io.finish()
+    if !e.is_empty() { return .Err(e) }
+    for b in blocks {
+        let one = Io.read(b)
+        let s = GasSource {}
+        s.fields(mut one)
+        let bad = one.finish()
+        if !bad.is_empty() { return .Err("source ${d.sources.len() + 1}: ${bad}") }
+        d.sources.push(s)
+    }
+    let p = d.problem()
+    if p.is_empty() { .Ok(d) } else { .Err(p) }
+}
+
+fn StrandDesc.fields(mut d: StrandDesc, mut io: Io) {
+    io.u("count", mut d.count)
+    io.u("points", mut d.points)
+    io.f("length", mut d.length)
+    io.f("uneven", mut d.uneven)
+    io.f("width", mut d.width)
+    io.f("taper", mut d.taper)
+    io.f("lay", mut d.lay)
+    io.v("comb", mut d.comb)
+    io.f("curl", mut d.curl)
+    io.f("turns", mut d.turns)
+    io.f("clump", mut d.clump)
+    io.f("hold_root", mut d.hold_root)
+    io.f("hold_tip", mut d.hold_tip)
+    io.f("bend", mut d.bend)
+    io.f("damp", mut d.damp)
+    io.v("gravity", mut d.gravity)
+    io.f("volume", mut d.volume)
+    io.v("color", mut d.color)
+    io.v("color_tip", mut d.color_tip)
+    io.f("vary", mut d.vary)
+    io.f("rough", mut d.rough)
+    io.f("dense", mut d.dense)
+    io.quality(mut d.quality)
+    io.u("seed", mut d.seed)
+    io.u("timer", mut d.timer)
+}
+pub fn StrandDesc.to_text(d: StrandDesc) -> str {
+    let io = Io { reading: false }
+    let c = d
+    c.fields(mut io)
+    io.out.clone()
+}
+/// Reads a description. `kind long_hair` starts from that preset instead of fur.
+pub fn StrandDesc.parse(text: str) -> Result<StrandDesc, str> {
+    let io = Io.read(text)
+    let d = StrandDesc {}
+    if io.take("kind") is .Some(w) {
+        if w.len() == 1 && w[0] == "long_hair" { d = StrandDesc.long_hair() } else if w.len() != 1 || w[0] != "fur" { return .Err("kind is fur or long_hair") }
+    }
+    d.fields(mut io)
+    let e = io.finish()
+    if !e.is_empty() { return .Err(e) }
+    let p = d.problem()
+    if p.is_empty() { .Ok(d) } else { .Err(p) }
+}
+
+test "descriptions survive a trip through text" {
+    let d = LiquidDesc { matter: Matter.lava(), cell: 0.07, quality: .Low, fills: [Source { shape: .Box, pos: math.Vec3.new(0.1, 0.5, -0.2), vel: math.Vec3.new(0.0, -1.0, 0.0) }] }
+    match LiquidDesc.parse(d.to_text()) {
+        .Ok(b) => assert b.to_text() == d.to_text()
+        .Err(_) => assert false
+    }
+    let g = GasDesc { wind: math.Vec3.new(1.0, 0.0, 0.0), sources: [GasSource { fuel: 2.0 }, GasSource { shape: .Capsule, rot: math.Quat.from_rotation_x(0.5) }] }
+    match GasDesc.parse(g.to_text()) {
+        .Ok(b) => assert b.sources.len() == 2 && b.sources[0].fuel == 2.0 && b.wind.x == 1.0
+        .Err(_) => assert false
+    }
+    let s = StrandDesc.long_hair()
+    match StrandDesc.parse(s.to_text()) {
+        .Ok(b) => assert b.to_text() == s.to_text()
+        .Err(_) => assert false
+    }
+}
+fn complaint(text: str) -> str { match LiquidDesc.parse(text) { .Ok(_) => "", .Err(e) => e } }
+test "bad text says what to change" {
+    assert complaint("matter honey\nviscosity 20 # thick") == "viscosity takes one number"
+    assert complaint("matter honey\nviscosity 20") == ""
+    assert complaint("viscocity 3") == "unknown or repeated line 'viscocity'"
+    assert complaint("cell 0.001") == "cell must be at least 0.001 m" || complaint("cell 0.001").starts_with("the volume has")
+    assert complaint("fill cone at 0 0 0") == "fill starts with sphere, box or capsule"
+}
+test "fills are counted, placed inside the volume and repeatable" {
+    let d = LiquidDesc { fills: [Source { shape: .Box, pos: math.Vec3.new(0.0, 0.5, 0.0), size: math.Vec3.new(0.5, 0.5, 0.5) }] }
+    let g = d.grid()
+    let p = d.particles(g)
+    let want = d.fill_count().to_f32()
+    assert (p.len().to_f32() / 8.0 / want - 1.0).abs() < 0.1
+    for i in 0..p.len() / 8 { assert p[i * 8].abs() < 0.52 && p[i * 8 + 1] > -0.02 && p[i * 8 + 1] < 1.02 }
+    assert p == d.particles(g)
+    assert g.nx % 4 == 0 && g.ny % 4 == 0 && g.nz % 4 == 0
+}

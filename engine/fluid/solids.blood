@@ -1,0 +1,300 @@
+namespace fluid
+
+@derive(Copy, Eq) pub enum Shape { Sphere, Box, Capsule, Mesh }
+
+/// A solid thing that matter flows around, rests on and pushes. Make it at least two cells of the volume thick.
+@derive(Copy) pub struct Collider {
+    pub shape: Shape = Shape.Sphere
+    /// World position of the centre.
+    pub pos: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub rot: math.Quat = math.Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+    /// Sphere: x is the radius. Box: half extents. Capsule: x radius, y half length along local Y. Mesh: x is a scale.
+    pub size: math.Vec3 = math.Vec3 { x: 0.5, y: 0.5, z: 0.5 }
+    /// Metres per second and radians per second; they drag matter along.
+    pub vel: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub spin: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// Coulomb friction against matter, 0..1.
+    pub friction: f32 = 0.2
+    /// Shape.Mesh: which mesh given to `Solids.new`.
+    pub mesh: u32 = 0
+}
+
+/// Largest number of colliders one volume sees in a tick.
+pub const MAX_COLLIDERS: u64 = 24
+const SDF_RES: u32 = 40
+const SDF_MAX: u32 = 8
+
+@derive(Copy) struct SdfBox { mid: math.Vec3, half: f32 }
+
+/// What does not change every tick: the ground, and meshes baked to signed distance fields. Share one between volumes.
+pub struct Solids {
+    ground: rhi.Texture
+    atlas: rhi.Texture
+    boxes: Vec<SdfBox> = []
+    gx: f32 = 0.0
+    gz: f32 = 0.0
+    gcell: f32 = 1.0
+    gn: u32 = 0
+    /// Counts ground updates, so volumes know when to look again.
+    version: u32 = 0
+}
+
+/// Solid angle sums (Jacobson et al. 2013) give the sign, so meshes with small holes still work.
+const SDF_BAKE: str = """
+@group(0) @binding(0) var<storage, read> tri: array<vec4f>;
+@group(0) @binding(1) var<uniform> K: vec4f;  // triangles, atlas slot, half extent, resolution
+@group(0) @binding(2) var out_sdf: texture_storage_3d<r32float, write>;
+fn seg2(p: vec3f, a: vec3f, b: vec3f) -> f32 { let e = b - a; let q = p - a - e * saturate(dot(p - a, e) / max(dot(e, e), 1e-12)); return dot(q, q); }
+@compute @workgroup_size(4, 4, 4) fn bake(@builtin(global_invocation_id) id: vec3u) {
+  let p = ((vec3f(id) + 0.5) / K.w * 2.0 - 1.0) * K.z; var best = 1e20; var w = 0.0;
+  for (var t = 0u; t < u32(K.x); t++) {
+    let a = tri[t * 3u].xyz; let b = tri[t * 3u + 1u].xyz; let c = tri[t * 3u + 2u].xyz; let n = cross(b - a, c - a); let nn = dot(n, n); if (nn < 1e-18) { continue; }
+    let inside = dot(cross(n, b - a), p - a) > 0.0 && dot(cross(n, c - b), p - b) > 0.0 && dot(cross(n, a - c), p - c) > 0.0;
+    if (inside) { let k = dot(n, p - a); best = min(best, k * k / nn); } else { best = min(best, min(seg2(p, a, b), min(seg2(p, b, c), seg2(p, c, a)))); }
+    let A = a - p; let B = b - p; let C = c - p; let la = length(A); let lb = length(B); let lc = length(C);
+    w += 2.0 * atan2(dot(A, cross(B, C)), la * lb * lc + dot(A, B) * lc + dot(B, C) * la + dot(C, A) * lb);
+  }
+  textureStore(out_sdf, vec3u(id.xy, id.z + u32(K.y) * u32(K.w)), vec4f(select(1.0, -1.0, abs(w) > 6.2831853) * sqrt(best), 0, 0, 0));
+}
+"""
+
+/// No ground and no meshes.
+pub fn Solids.none() -> Solids needs { rhi.Host } { Solids.new(.None, []) }
+/// `ground` is the terrain everything rests on. Each mesh (closed, up to 8) becomes a distance field for `Shape.Mesh`.
+pub fn Solids.new(ground: Option<geo.Heights>, meshes: [geo.Mesh]) -> Solids needs { rhi.Host } {
+    let n = std.num.clamp(meshes.len().to_u32(), 1, SDF_MAX)
+    let any = meshes.len() > 0
+    let atlas = rhi.texture(rhi.TextureDesc { w: if any { SDF_RES } else { 1 }, h: if any { SDF_RES } else { 1 }, layers: if any { SDF_RES * n } else { 1 }, d3: true, format: rhi.Format.R32F, usage: rhi.TEX_BIND | rhi.TEX_STORAGE | rhi.TEX_COPY_DST })
+    let s = Solids { ground: rhi.Texture {}, atlas }
+    if ground is .Some(g) {
+        s.ground = rhi.texture(rhi.TextureDesc { w: g.n, h: g.n, format: rhi.Format.R32F, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
+        s.gn = g.n
+        s.gcell = g.cell
+        s.gx = g.origin_x
+        s.gz = g.origin_z
+        s.update_ground(g)
+    } else {
+        s.ground = rhi.texture(rhi.TextureDesc { w: 1, h: 1, format: rhi.Format.R32F, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
+    }
+    if any {
+        let l = rhi.layout([rhi.Slot.read(0, rhi.COMPUTE), rhi.Slot.uniform(1, rhi.COMPUTE), rhi.Slot.image_write(2, rhi.COMPUTE, .D3, rhi.Format.R32F)])
+        let sh = rhi.shader(SDF_BAKE)
+        let p = rhi.compute(sh, "bake", [l])
+        for i in 0..n { s.bake(l, p, meshes[i.to_u64()], i) }
+        rhi.destroy_pipeline(p)
+        rhi.destroy_shader(sh)
+        rhi.destroy_layout(l)
+    }
+    s
+}
+fn Solids.bake(mut s: Solids, l: rhi.Layout, p: rhi.Pipeline, m: geo.Mesh, slot: u32) needs { rhi.Host } {
+    let b = m.bounds()
+    let mid = b.min.add(b.max).scale(0.5)
+    let e = b.max.sub(b.min).scale(0.5)
+    let half = std.f32.max(e.x, std.f32.max(e.y, e.z)) * 1.15
+    let v: Vec<f32> = []
+    for i in m.idx {
+        let q = m.at(i.to_u64()).sub(mid)
+        for f in [q.x, q.y, q.z, 0.0f32] { v.push(f) }
+    }
+    let tris = rhi.buffer_f32(v, rhi.BUF_STORAGE)
+    let k = rhi.buffer_f32([(m.idx.len() / 3).to_f32(), slot.to_f32(), half, SDF_RES.to_f32()], rhi.BUF_UNIFORM)
+    let g = rhi.group(l, [rhi.Bind.buffer(0, tris), rhi.Bind.buffer(1, k), rhi.Bind.texture(2, s.atlas)])
+    let c = rhi.Cmd.new()
+    c.compute(0)
+    c.pipeline(p)
+    c.group(0, g)
+    c.dispatch(SDF_RES / 4, SDF_RES / 4, SDF_RES / 4)
+    c.end()
+    let _ = c.submit()
+    rhi.destroy_group(g)
+    rhi.destroy_buffer(tris)
+    rhi.destroy_buffer(k)
+    s.boxes.push(SdfBox { mid, half })
+}
+/// Sends new heights after digging. The grid size must be the one given to `new`.
+pub fn Solids.update_ground(mut s: Solids, g: geo.Heights) needs { rhi.Host } {
+    if g.n != s.gn { return }
+    rhi.write_texture_f32(s.ground, rhi.Region { w: g.n, h: g.n }, g.n * 4, g.h)
+    s.version += 1
+}
+
+fn push3(mut v: Vec<f32>, a: math.Vec3, w: f32) { for f in [a.x, a.y, a.z, w] { v.push(f) } }
+fn Shape.code(s: Shape) -> f32 { match s { .Sphere => 0.0, .Box => 1.0, .Capsule => 2.0, .Mesh => 3.0 } }
+
+/// 20 floats, the `Collider` of the shaders.
+fn Solids.pack(s: Solids, mut v: Vec<f32>, c: Collider) {
+    let at = c.pos
+    let size = c.size
+    if c.shape is .Mesh {
+        if c.mesh.to_u64() >= s.boxes.len() {
+            for _i in 0..20 { v.push(0.0) }
+            return
+        }
+        let b = s.boxes[c.mesh.to_u64()]
+        at = c.pos.add(c.rot.mul_vec3(b.mid.scale(c.size.x)))
+        size = math.Vec3.new(b.half * c.size.x, c.size.x, 0.0)
+    }
+    push3(mut v, at, c.shape.code())
+    for f in [c.rot.x, c.rot.y, c.rot.z, c.rot.w] { v.push(f) }
+    push3(mut v, size, c.friction)
+    push3(mut v, c.vel.add(c.spin.cross(at.sub(c.pos))), c.mesh.to_f32())
+    push3(mut v, c.spin, 0.0)
+}
+
+/// The per-tick block every simulation shader sees as group 0, and distance to all solids.
+const WORLD: str = """
+struct Collider { pos: vec3f, kind: f32, rot: vec4f, size: vec3f, friction: f32, vel: vec3f, slot: f32, spin: vec3f, pad: f32 };
+struct Source { pos: vec3f, kind: f32, rot: vec4f, size: vec3f, amount: f32, vel: vec3f, temp: f32, color: vec3f, fuel: f32 };
+struct Tick {
+  origin: vec3f, cell: f32, dims: vec3f, dt: f32, gravity: vec3f, time: f32,
+  wall_lo: vec3f, walls: f32, wall_hi: vec3f, seed: f32,
+  n: vec4u,       // colliders, sources, drains, tick index
+  part: vec4u,    // live slots, first new slot, new count, capacity
+  ground: vec4f,  // origin x, origin z, cell, samples per side
+  wind: vec4f,     // w: sources' running count
+  sources: array<Source, 8>, drains: array<Source, 4>, colliders: array<Collider, 24>
+};
+@group(0) @binding(0) var<uniform> T: Tick;
+@group(0) @binding(1) var ground_map: texture_2d<f32>;
+@group(0) @binding(2) var sdf_atlas: texture_3d<f32>;
+fn qrot(q: vec4f, v: vec3f) -> vec3f { return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v); }
+fn qinv(q: vec4f, v: vec3f) -> vec3f { return v + 2.0 * cross(-q.xyz, cross(-q.xyz, v) + q.w * v); }
+fn sd_box(p: vec3f, h: vec3f) -> f32 { let q = abs(p) - h; return length(max(q, vec3f(0))) + min(max(q.x, max(q.y, q.z)), 0.0); }
+fn sd_shape(kind: f32, size: vec3f, p: vec3f) -> f32 {
+  if (kind < 0.5) { return length(p) - size.x; } if (kind < 1.5) { return sd_box(p, size); }
+  return length(p - vec3f(0, clamp(p.y, -size.y, size.y), 0)) - size.x;
+}
+fn sd_mesh(c: Collider, p: vec3f) -> f32 {
+  let h = c.size.x; let out = sd_box(p, vec3f(h)); if (out > h) { return out; }
+  let R = f32(textureDimensions(sdf_atlas).x); let u = clamp((p / h * 0.5 + 0.5) * R - 0.5, vec3f(0), vec3f(R - 1.001)); let i = vec3u(u); let f = fract(u); let z = vec3u(0, 0, u32(c.slot * R)); var s = 0.0;
+  for (var k = 0u; k < 8u; k++) { let o = vec3u(k & 1u, (k >> 1u) & 1u, k >> 2u); let w = mix(1.0 - f, f, vec3f(o)); s += textureLoad(sdf_atlas, i + o + z, 0).x * w.x * w.y * w.z; }
+  return s * c.size.y + max(out, 0.0);
+}
+fn sd_collider(i: u32, p: vec3f) -> f32 { let c = T.colliders[i]; let q = qinv(c.rot, p - c.pos); if (c.kind > 2.5) { return sd_mesh(c, q); } return sd_shape(c.kind, c.size, q); }
+fn ground_height(p: vec2f) -> f32 {
+  let u = clamp((p - T.ground.xy) / T.ground.z, vec2f(0), vec2f(T.ground.w - 1.001)); let i = vec2u(u); let f = fract(u);
+  let a = mix(textureLoad(ground_map, i, 0).x, textureLoad(ground_map, i + vec2u(1, 0), 0).x, f.x); let b = mix(textureLoad(ground_map, i + vec2u(0, 1), 0).x, textureLoad(ground_map, i + vec2u(1, 1), 0).x, f.x); return mix(a, b, f.y);
+}
+/// Distance to the ground and the closed walls of the volume.
+fn sd_still(p: vec3f) -> f32 {
+  var d = 1e3; let w = u32(T.walls); let lo = p - T.wall_lo; let hi = T.wall_hi - p;
+  for (var a = 0u; a < 3u; a++) { if (((w >> (a * 2u)) & 1u) != 0u) { d = min(d, lo[a]); } if (((w >> (a * 2u + 1u)) & 1u) != 0u) { d = min(d, hi[a]); } }
+  if (T.ground.w > 1.5) { let e = T.ground.z; let h = ground_height(p.xz); let s = vec2f(ground_height(p.xz + vec2f(e, 0)) - h, ground_height(p.xz + vec2f(0, e)) - h) / e; d = min(d, (p.y - h) / sqrt(1.0 + dot(s, s))); }
+  return d;
+}
+/// x distance, y collider index or 255 for walls and ground.
+fn sd_world(p: vec3f) -> vec2f { var r = vec2f(sd_still(p), 255.0); for (var i = 0u; i < T.n.x; i++) { let d = sd_collider(i, p); if (d < r.x) { r = vec2f(d, f32(i)); } } return r; }
+fn solid_velocity(id: f32, p: vec3f) -> vec3f { if (id > 254.0) { return vec3f(0); } let c = T.colliders[u32(id)]; return c.vel + cross(c.spin, p - c.pos); }
+fn hash1(n: u32) -> u32 { let s = n * 747796405u + 2891336453u; let w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u; return (w >> 22u) ^ w; }
+fn rand(n: u32) -> f32 { return f32(hash1(n) >> 8u) / 16777216.0; }
+fn rand3(n: u32) -> vec3f { let a = hash1(n); let b = hash1(a); return vec3f(f32(a >> 8u), f32(b >> 8u), f32(hash1(b) >> 8u)) / 16777216.0; }
+"""
+
+/// Fills the solid textures of a volume: `solid` (normal, distance), `solid_vel` (velocity, collider index), and how
+/// much of the space around each cell centre is open.
+const BAKE: str = """
+@group(1) @binding(0) var<storage, read_write> dist: array<f32>;
+@group(1) @binding(1) var out_solid: texture_storage_3d<rgba16float, write>;
+@group(1) @binding(2) var out_vel: texture_storage_3d<rgba16float, write>;
+@group(1) @binding(3) var out_open: texture_storage_3d<r32float, write>;
+fn at(p: vec3i) -> f32 { let d = vec3i(T.dims); let q = clamp(p, vec3i(0), d - 1); return dist[u32(q.x + d.x * (q.y + d.y * q.z))]; }
+@compute @workgroup_size(4, 4, 4) fn distances(@builtin(global_invocation_id) id: vec3u) {
+  let p = T.origin + vec3f(id) * T.cell; let r = sd_world(p); let d = vec3u(T.dims); dist[id.x + d.x * (id.y + d.y * id.z)] = r.x; textureStore(out_vel, id, vec4f(solid_velocity(r.y, p), r.y));
+}
+@compute @workgroup_size(4, 4, 4) fn normals(@builtin(global_invocation_id) id: vec3u) {
+  let i = vec3i(id); let g = vec3f(at(i + vec3i(1, 0, 0)) - at(i - vec3i(1, 0, 0)), at(i + vec3i(0, 1, 0)) - at(i - vec3i(0, 1, 0)), at(i + vec3i(0, 0, 1)) - at(i - vec3i(0, 0, 1)));
+  let l = length(g); textureStore(out_solid, id, vec4f(select(vec3f(0, 1, 0), g / l, l > 1e-6), clamp(at(i), -100.0, 100.0)));
+  var o = 0.0; let w = array<f32, 4>(0.125, 0.375, 0.375, 0.125);
+  for (var z = 0; z < 4; z++) { for (var y = 0; y < 4; y++) { for (var x = 0; x < 4; x++) { o += w[x] * w[y] * w[z] * saturate(0.5 + at(i + vec3i(x, y, z) - 1) / T.cell); } } }
+  textureStore(out_open, id, vec4f(o, 0, 0, 0));
+}
+"""
+
+const TICKS: u64 = 4
+const TICK_WORDS: u64 = 768
+
+@derive(Copy) struct Grid { nx: u32, ny: u32, nz: u32, cell: f32, origin: math.Vec3 }
+fn Grid.total(g: Grid) -> u64 { g.nx.to_u64() * g.ny.to_u64() * g.nz.to_u64() }
+fn bits(u: u32) -> f32 { std.f32.from_bits(u) }
+
+/// One baked set of solids for one volume, with the group 0 all of its simulation passes use.
+struct Bake {
+    tick_layout: rhi.Layout
+    tick_group: rhi.Group
+    uni: rhi.Buffer
+    solid: rhi.Texture
+    solid_vel: rhi.Texture
+    open: rhi.Texture
+    own: rhi.Group
+    distances: rhi.Pipeline
+    normals: rhi.Pipeline
+    grid: Grid
+    /// The solids of the last tick; nothing is baked while they stay the same.
+    last: Vec<f32> = []
+}
+/// What a volume tells its shaders about one tick, apart from grid and solids.
+struct TickIn { dt: f32, time: f32, tick: u32, seed: u32, gravity: math.Vec3, wind: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, lo: math.Vec3, hi: math.Vec3, walls: u32, live: u32 = 0, first: u32 = 0, fresh: u32 = 0, cap: u32 = 0, born: u32 = 0 }
+/// The `Tick` block of the shaders.
+fn tick_words(g: Grid, t: TickIn, s: Solids, sources: [f32], drains: [f32], colliders: [Collider]) -> Vec<f32> {
+    let v: Vec<f32> = Vec.with_capacity(TICK_WORDS)
+    push3(mut v, g.origin, g.cell)
+    for f in [g.nx.to_f32(), g.ny.to_f32(), g.nz.to_f32(), t.dt] { v.push(f) }
+    push3(mut v, t.gravity, t.time)
+    push3(mut v, t.lo, t.walls.to_f32())
+    push3(mut v, t.hi, t.seed.to_f32())
+    let nc = std.num.min(colliders.len(), MAX_COLLIDERS)
+    for u in [nc.to_u32(), (sources.len() / 20).to_u32(), (drains.len() / 20).to_u32(), t.tick, t.live, t.first, t.fresh, t.cap] { v.push(bits(u)) }
+    for f in [s.gx, s.gz, s.gcell, s.gn.to_f32()] { v.push(f) }
+    push3(mut v, t.wind, t.born.to_f32())
+    for i in 0..160u64 { v.push(if i < sources.len() { sources[i] } else { 0.0 }) }
+    for i in 0..80u64 { v.push(if i < drains.len() { drains[i] } else { 0.0 }) }
+    for i in 0..nc { s.pack(mut v, colliders[i]) }
+    while v.len() < TICK_WORDS { v.push(0.0) }
+    v
+}
+/// Whether the solids changed since the last call.
+fn Bake.moved(mut b: Bake, s: Solids, colliders: [Collider]) -> bool {
+    let now: Vec<f32> = [s.version.to_f32()]
+    for i in 0..std.num.min(colliders.len(), MAX_COLLIDERS) { s.pack(mut now, colliders[i]) }
+    let moved = now.len() != b.last.len()
+    if !moved { for i in 0..now.len() { if now[i] != b.last[i] { moved = true } } }
+    b.last = now
+    moved
+}
+fn tick_layout() -> rhi.Layout needs { rhi.Host } {
+    rhi.layout([rhi.Slot.uniform_dynamic(0, rhi.COMPUTE), rhi.Slot.texture_raw(1, rhi.COMPUTE, .D2), rhi.Slot.texture_raw(2, rhi.COMPUTE, .D3)])
+}
+fn tick_group(l: rhi.Layout, uni: rhi.Buffer, s: Solids) -> rhi.Group needs { rhi.Host } {
+    rhi.group(l, [rhi.Bind.range(0, uni, 0, TICK_WORDS * 4), rhi.Bind.texture(1, s.ground), rhi.Bind.texture(2, s.atlas)])
+}
+fn Bake.new(g: Grid, s: Solids) -> Bake needs { rhi.Host } {
+    let layout = tick_layout()
+    let uni = rhi.buffer(TICK_WORDS * 4 * TICKS, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+    let tex = rhi.TextureDesc { w: g.nx, h: g.ny, layers: g.nz, d3: true, format: rhi.Format.RGBA16F, usage: rhi.TEX_BIND | rhi.TEX_STORAGE }
+    let solid = rhi.texture(tex)
+    let solid_vel = rhi.texture(tex)
+    let open = rhi.texture(rhi.TextureDesc { format: rhi.Format.R32F, ..tex })
+    let l = rhi.layout([rhi.Slot.storage(0, rhi.COMPUTE), rhi.Slot.image_write(1, rhi.COMPUTE, .D3, rhi.Format.RGBA16F), rhi.Slot.image_write(2, rhi.COMPUTE, .D3, rhi.Format.RGBA16F), rhi.Slot.image_write(3, rhi.COMPUTE, .D3, rhi.Format.R32F)])
+    let sh = rhi.shader("${WORLD}${BAKE}")
+    Bake {
+        tick_layout: layout
+        tick_group: tick_group(layout, uni, s)
+        uni
+        solid
+        solid_vel
+        open
+        own: rhi.group(l, [rhi.Bind.buffer(0, rhi.buffer(g.total() * 4, rhi.BUF_STORAGE)), rhi.Bind.texture(1, solid), rhi.Bind.texture(2, solid_vel), rhi.Bind.texture(3, open)])
+        distances: rhi.compute(sh, "distances", [layout, l])
+        normals: rhi.compute(sh, "normals", [layout, l])
+        grid: g
+    }
+}
+/// Records the bake. Inside a compute pass with group 0 set.
+fn Bake.record(b: Bake, mut c: rhi.Cmd) {
+    c.group(1, b.own)
+    c.pipeline(b.distances)
+    c.dispatch(b.grid.nx / 4, b.grid.ny / 4, b.grid.nz / 4)
+    c.pipeline(b.normals)
+    c.dispatch(b.grid.nx / 4, b.grid.ny / 4, b.grid.nz / 4)
+}

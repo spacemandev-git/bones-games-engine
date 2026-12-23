@@ -1,0 +1,571 @@
+namespace fluid
+
+/// Closed sides of a volume, to combine with `|`. Matter that leaves through an open side is gone.
+pub const WALL_LEFT: u32 = 1
+pub const WALL_RIGHT: u32 = 2
+pub const WALL_FLOOR: u32 = 4
+pub const WALL_TOP: u32 = 8
+pub const WALL_BACK: u32 = 16
+pub const WALL_FRONT: u32 = 32
+pub const WALL_ALL: u32 = 63
+
+/// A box of space that holds one liquid or granular material. `LiquidDesc {}` is a small pool of water.
+pub struct LiquidDesc {
+    pub matter: Matter = Matter.water()
+    /// Lowest corner and size in metres. Matter cannot exist outside.
+    pub lo: math.Vec3 = math.Vec3 { x: -1.5, y: 0.0, z: -1.0 }
+    pub size: math.Vec3 = math.Vec3 { x: 3.0, y: 1.6, z: 2.0 }
+    /// Metres per grid cell; particles are half as far apart. Everything costs 1 / cell^3 or more.
+    pub cell: f32 = 0.05
+    pub walls: u32 = WALL_ALL
+    /// Lumps present at the start. `vel` is their first velocity.
+    pub fills: Vec<Source> = []
+    /// 0 makes room for the fills and four more seconds of the emitters. When full, new matter replaces the oldest.
+    pub max_particles: u32 = 0
+    /// Metres per second squared.
+    pub gravity: math.Vec3 = math.Vec3 { x: 0.0, y: -9.81, z: 0.0 }
+    /// Solver steps per 60 Hz tick, 1..4. Fast thin jets want more.
+    pub steps: u32 = 2
+    /// Pressure iterations per step, 4..80. Too few and deep pools bounce.
+    pub iterations: u32 = 22
+    pub quality: Quality = Quality.High
+    pub seed: u32 = 1
+    /// GPU timer slots: this one for the simulation, the next for drawing preparation. 0 is off.
+    pub timer: u32 = 0
+}
+/// Empty when the description can be built; otherwise what to change.
+pub fn LiquidDesc.problem(d: LiquidDesc) -> str {
+    if d.cell <= 0.001 { return "cell must be at least 0.001 m" }
+    if d.size.x < d.cell * 4.0 || d.size.y < d.cell * 4.0 || d.size.z < d.cell * 4.0 { return "size must be at least 4 cells on every side" }
+    let wave = (3.0 * d.matter.elastic / std.f32.max(d.matter.density, 1.0)).sqrt() / (60.0 * std.num.clamp(d.steps, 1, 4).to_f32())
+    if wave > d.cell { return "matter this elastic needs more steps or larger cells" }
+    let g = d.grid()
+    if g.total() > 2000000 { return "the volume has ${g.total()} cells; stay under 2000000 with a larger cell or a smaller size" }
+    let n = d.fill_count()
+    if n > 1500000 { return "the fills make ${n} particles; stay under 1500000 with a larger cell or smaller fills" }
+    if d.steps < 1 || d.steps > 4 { return "steps must be 1..4" }
+    if d.iterations < 4 || d.iterations > 80 { return "iterations must be 4..80" }
+    ""
+}
+fn grid_over(lo: math.Vec3, size: math.Vec3, cell: f32, pad: u32) -> Grid {
+    let p = pad * 2
+    Grid { nx: (cells(size.x, cell) + p + 3) / 4 * 4, ny: (cells(size.y, cell) + p + 3) / 4 * 4, nz: (cells(size.z, cell) + p + 3) / 4 * 4, cell, origin: lo.sub(math.Vec3.splat(cell * pad.to_f32())) }
+}
+fn cells(length: f32, cell: f32) -> u32 { std.f32.clamp((length / cell - 0.01).ceil(), 1.0, 1000.0).to_u32() }
+fn LiquidDesc.grid(d: LiquidDesc) -> Grid { grid_over(d.lo, d.size, d.cell * d.quality.coarse(), 3) }
+fn Source.volume(s: Source) -> f32 {
+    let r = s.size
+    match s.shape {
+        .Box => 8.0 * r.x * r.y * r.z
+        .Capsule => std.f32.PI * r.x * r.x * (2.0 * r.y + 4.0 / 3.0 * r.x)
+        _ => 4.0 / 3.0 * std.f32.PI * r.x * r.x * r.x
+    }
+}
+fn LiquidDesc.fill_count(d: LiquidDesc) -> u64 {
+    let v: f32 = 0.0
+    for f in d.fills { v += f.volume() }
+    let c = d.cell * d.quality.coarse()
+    (v / (c * c * c) * 8.0).to_u64()
+}
+
+/// Force and torque of the matter on one collider, averaged over the ticks of the frame it was read from.
+@derive(Copy) pub struct Push {
+    /// Newtons.
+    pub force: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// Newton metres about the collider's centre.
+    pub torque: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// The tick it belongs to. It arrives a few frames late.
+    pub tick: u32 = 0
+}
+
+/// One volume of matter. Each frame: `tick` 0..4 times, `frame.begin`, `upload`, `compute`; then `cast` in the
+/// shadow passes, `draw` in the opaque pass and `draw_late` in the late pass. To pause, do not tick.
+pub struct Liquid {
+    pub matter: Matter
+    pub gravity: math.Vec3
+    /// Inflows and outflows (at most 8 and 4). Change them between ticks as you like.
+    pub emitters: Vec<Source> = []
+    pub drains: Vec<Source> = []
+    pub steps: u32
+    pub iterations: u32
+    pub timer: u32
+    pub cell: f32
+    /// Slots in use, and room.
+    pub live: u32
+    pub capacity: u32
+    pub ticks: u32 = 0
+    lo: math.Vec3
+    hi: math.Vec3
+    walls: u32
+    seed: u32
+    sent: bool = false
+    owed: Vec<f32> = []
+    head: u32
+    born: u32 = 0
+    queue: Vec<Vec<f32>> = []
+    bake_at: Vec<bool> = []
+    fresh: Vec<u32> = []
+    bake: Bake
+    matter_uni: rhi.Buffer
+    look_uni: rhi.Buffer
+    emit: rhi.Pipeline
+    p2g: rhi.Pipeline
+    g2p: rhi.Pipeline
+    clear: rhi.Pipeline
+    mark: rhi.Pipeline
+    collect: rhi.Pipeline
+    field: rhi.Pipeline
+    solver: Vec<rhi.Pipeline>
+    spray_step: rhi.Pipeline
+    particles: rhi.Group
+    blocks: rhi.Group
+    solve: rhi.Group
+    spray_sim: rhi.Group
+    args: rhi.Buffer
+    push_buf: rhi.Buffer
+    pushes: Vec<Push> = []
+    /// Per collider: makes up for the half cell the grid cuts off its surface.
+    trim: Vec<f32>
+    lamps: rhi.Buffer
+    lamp_ticket: u32 = 0
+    lit: Vec<gfx.Light> = []
+    ticket: u32 = 0
+    ticket_ticks: u32 = 0
+    ticket_at: u32 = 0
+    last_ticks: u32 = 0
+    front: rhi.Pipeline
+    front_group: rhi.Group
+    blur: rhi.Pipeline
+    blur_layout: rhi.Layout
+    surface: rhi.Pipeline
+    surface_layout: rhi.Layout
+    cast: rhi.Pipeline
+    cast_group: rhi.Group
+    spray_draw: rhi.Pipeline
+    spray_layout: rhi.Layout
+    spray_buf: rhi.Buffer
+    field_tex: rhi.Texture
+    dir_x: rhi.Buffer
+    dir_y: rhi.Buffer
+    screen: Screen = Screen {}
+    scale: f32
+}
+/// Textures that follow the size of the window.
+@derive(Copy) struct Screen { w: u32 = 0, h: u32 = 0, full_w: u32 = 0, full_h: u32 = 0, za: rhi.Texture = rhi.Texture {}, zb: rhi.Texture = rhi.Texture {}, aa: rhi.Texture = rhi.Texture {}, ab: rhi.Texture = rhi.Texture {}, depth: rhi.Texture = rhi.Texture {}, across: rhi.Group = rhi.Group {}, down: rhi.Group = rhi.Group {}, surface: rhi.Group = rhi.Group {}, spray: rhi.Group = rhi.Group {} }
+
+const SPRAY_COUNT: u32 = 65536
+/// The grid blurs shear, so piles come out flatter than the friction asks for. Measured with sand poured on a floor.
+const RUB: f32 = 1.75
+
+/// Builds the volume and fills it. A description with a `problem` is clamped to something that runs.
+pub fn Liquid.new(f: gfx.Frame, s: Solids, desc: LiquidDesc) -> Liquid needs { rhi.Host } {
+    let g = desc.grid()
+    let m = desc.matter
+    let n = g.total()
+    let start = desc.particles(g)
+    let live = (start.len() / 8).to_u32()
+    let cap = if desc.max_particles > 0 { std.num.max(desc.max_particles, 64) } else { std.num.max(live + 60000, 64) }
+    if live > cap { live = cap }
+    let k = rhi.COMPUTE
+    let bake = Bake.new(g, s)
+    let store = rhi.BUF_STORAGE | rhi.BUF_COPY_DST
+    let pos = rhi.buffer(cap.to_u64() * 16, store)
+    let vel = rhi.buffer(cap.to_u64() * 16, store)
+    let aff = rhi.buffer(cap.to_u64() * 48, store)
+    let ela = rhi.buffer(cap.to_u64() * 32, store)
+    let look = rhi.buffer(cap.to_u64() * 16, store)
+    let a: Vec<f32> = Vec.filled(live.to_u64() * 4, 0.0f32)
+    let b: Vec<f32> = Vec.filled(live.to_u64() * 4, 0.0f32)
+    let c: Vec<f32> = Vec.filled(live.to_u64() * 12, 0.0f32)
+    for i in 0..live.to_u64() {
+        for j in 0..4u64 {
+            a[i * 4 + j] = start[i * 8 + j]
+            b[i * 4 + j] = start[i * 8 + 4 + j]
+        }
+        for j in 0..3u64 { c[i * 12 + j * 4 + 3] = start[i * 8 + j] }
+    }
+    if live > 0 {
+        rhi.write_f32(pos, 0, a)
+        rhi.write_f32(vel, 0, b)
+        rhi.write_f32(aff, 0, c)
+    }
+    let acc = rhi.buffer(n * 20, rhi.BUF_STORAGE)
+    let gv = rhi.buffer(n * 16, rhi.BUF_STORAGE)
+    let press = rhi.buffer(n * 8, rhi.BUF_STORAGE)
+    let thick = m.viscosity > 0.05 || m.yield_stress > 0.0 || m.friction > 0.0
+    let dev = rhi.buffer(if thick { n * 64 } else { 64 }, rhi.BUF_STORAGE)
+    let list = rhi.buffer(n / 16, rhi.BUF_STORAGE)
+    let args = rhi.buffer(16, rhi.BUF_STORAGE | rhi.BUF_INDIRECT)
+    let push_buf = rhi.buffer(MAX_COLLIDERS * 24, rhi.BUF_STORAGE | rhi.BUF_COPY_SRC | rhi.BUF_COPY_DST)
+    let lamps = rhi.buffer(192, rhi.BUF_STORAGE | rhi.BUF_COPY_SRC | rhi.BUF_COPY_DST)
+    let spray_n = if m.foam > 0.0 { SPRAY_COUNT } else { 1 }
+    let spray_buf = rhi.buffer(spray_n.to_u64() * 32, rhi.BUF_STORAGE)
+    let matter_uni = rhi.buffer(80, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+    let look_uni = rhi.buffer(640, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+    let field_tex = rhi.texture(rhi.TextureDesc { w: g.nx, h: g.ny, layers: g.nz, d3: true, format: rhi.Format.RGBA16F, usage: rhi.TEX_BIND | rhi.TEX_STORAGE })
+    let smp = rhi.sampler(rhi.SamplerDesc {})
+
+    let lp = rhi.layout([rhi.Slot.uniform(0, k), rhi.Slot.storage(1, k), rhi.Slot.storage(2, k), rhi.Slot.storage(3, k), rhi.Slot.storage(4, k), rhi.Slot.storage(5, k), rhi.Slot.storage(6, k), rhi.Slot.storage(7, k), rhi.Slot.texture(8, k, .D3), rhi.Slot.texture(9, k, .D3), rhi.Slot.sampler(10, k)])
+    let lb = rhi.layout([rhi.Slot.storage(0, k), rhi.Slot.storage(1, k), rhi.Slot.storage(2, k), rhi.Slot.storage(3, k), rhi.Slot.storage(4, k), rhi.Slot.image_write(5, k, .D3, rhi.Format.RGBA16F), rhi.Slot.storage(6, k)])
+    let ls = rhi.layout([rhi.Slot.uniform(0, k), rhi.Slot.storage(1, k), rhi.Slot.storage(2, k), rhi.Slot.storage(3, k), rhi.Slot.storage(4, k), rhi.Slot.storage(5, k), rhi.Slot.storage(6, k), rhi.Slot.read(7, k), rhi.Slot.storage(8, k), rhi.Slot.texture(9, k, .D3), rhi.Slot.texture(10, k, .D3), rhi.Slot.texture_raw(11, k, .D3)])
+    let lr = rhi.layout([rhi.Slot.uniform(0, k), rhi.Slot.read(1, k), rhi.Slot.read(2, k), rhi.Slot.read(3, k), rhi.Slot.storage(4, k), rhi.Slot.texture(5, k, .D3), rhi.Slot.sampler(6, k)])
+    let sp = rhi.shader("${WORLD}${MATTER}${PARTICLES}")
+    let sb = rhi.shader("${WORLD}${BLOCKS}")
+    let ss = rhi.shader("${WORLD}${MATTER}const VISCOUS = ${thick};\n${SOLVER}")
+    let sr = rhi.shader("${WORLD}${MATTER}${SPRAY}")
+    let t = bake.tick_layout
+
+    let v = rhi.VERTEX
+    let vf = rhi.VERTEX | rhi.FRAGMENT
+    let lf = rhi.layout([rhi.Slot.uniform(0, vf), rhi.Slot.read(1, v), rhi.Slot.read(2, v), rhi.Slot.read(3, v)])
+    let blur_layout = rhi.layout([rhi.Slot.uniform(0, k), rhi.Slot.uniform(1, k), rhi.Slot.texture_raw(2, k, .D2), rhi.Slot.texture_raw(3, k, .D2), rhi.Slot.image_write(4, k, .D2, rhi.Format.R32F), rhi.Slot.image_write(5, k, .D2, rhi.Format.RGBA16F)])
+    let surface_layout = rhi.layout([rhi.Slot.uniform(0, rhi.FRAGMENT), rhi.Slot.texture_raw(1, rhi.FRAGMENT, .D2), rhi.Slot.texture_raw(2, rhi.FRAGMENT, .D2), rhi.Slot.texture(3, rhi.FRAGMENT, .D3)])
+    let spray_layout = rhi.layout([rhi.Slot.uniform(0, vf), rhi.Slot.read(1, v), rhi.Slot.texture_raw(2, rhi.FRAGMENT, .D2)])
+    let shf = rhi.shader("${gfx.PRELUDE}${LOOK}${FRONT}")
+    let shs = rhi.shader("${gfx.PRELUDE}${LOOK}${SURFACE}")
+    let shc = rhi.shader("${gfx.SHADOW_PRELUDE}${LOOK}${LIQUID_CAST}")
+    let shd = rhi.shader("${gfx.PRELUDE}${LOOK}${SPRAY_DRAW}")
+    let hdr = rhi.Target { format: gfx.HDR, blend: if m.opaque { rhi.Blend.None } else { rhi.Blend.Alpha } }
+    Liquid {
+        matter: m
+        gravity: desc.gravity
+        steps: std.num.clamp(desc.steps, 1, 4)
+        iterations: std.num.clamp((desc.iterations.to_f32() * desc.quality.work()).to_u32(), 4, 80)
+        timer: desc.timer
+        cell: g.cell
+        live
+        capacity: cap
+        head: live % cap
+        lo: desc.lo
+        hi: desc.lo.add(desc.size)
+        walls: desc.walls
+        seed: desc.seed
+        matter_uni
+        look_uni
+        emit: rhi.compute(sp, "emit", [t, lp])
+        p2g: rhi.compute(sp, "p2g", [t, lp])
+        g2p: rhi.compute(sp, "g2p", [t, lp])
+        clear: rhi.compute(sb, "clear", [t, lb])
+        mark: rhi.compute(sb, "mark", [t, lb])
+        collect: rhi.compute(sb, "collect", [t, lb])
+        field: rhi.compute(sb, "field", [t, lb])
+        solver: [rhi.compute(ss, e, [t, ls]) for e in ["node_init", "cell_init", "node", "cell", "finish"]]
+        spray_step: rhi.compute(sr, "spray_step", [t, lr])
+        particles: rhi.group(lp, [rhi.Bind.buffer(0, matter_uni), rhi.Bind.buffer(1, pos), rhi.Bind.buffer(2, vel), rhi.Bind.buffer(3, aff), rhi.Bind.buffer(4, ela), rhi.Bind.buffer(5, look), rhi.Bind.buffer(6, acc), rhi.Bind.buffer(7, gv), rhi.Bind.texture(8, bake.solid), rhi.Bind.texture(9, bake.solid_vel), rhi.Bind.sampler(10, smp)])
+        blocks: rhi.group(lb, [rhi.Bind.buffer(0, acc), rhi.Bind.buffer(1, rhi.buffer(n / 16, rhi.BUF_STORAGE)), rhi.Bind.buffer(2, list), rhi.Bind.buffer(3, args), rhi.Bind.buffer(4, press), rhi.Bind.texture(5, field_tex), rhi.Bind.buffer(6, lamps)])
+        solve: rhi.group(ls, [rhi.Bind.buffer(0, matter_uni), rhi.Bind.buffer(1, acc), rhi.Bind.buffer(2, rhi.buffer(n * 16, rhi.BUF_STORAGE)), rhi.Bind.buffer(3, gv), rhi.Bind.buffer(4, press), rhi.Bind.buffer(5, dev), rhi.Bind.buffer(6, rhi.buffer(n * 16, rhi.BUF_STORAGE)), rhi.Bind.buffer(7, list), rhi.Bind.buffer(8, push_buf), rhi.Bind.texture(9, bake.solid), rhi.Bind.texture(10, bake.solid_vel), rhi.Bind.texture(11, bake.open)])
+        spray_sim: rhi.group(lr, [rhi.Bind.buffer(0, matter_uni), rhi.Bind.buffer(1, pos), rhi.Bind.buffer(2, vel), rhi.Bind.buffer(3, gv), rhi.Bind.buffer(4, spray_buf), rhi.Bind.texture(5, bake.solid), rhi.Bind.sampler(6, smp)])
+        args
+        push_buf
+        lamps
+        pushes: Vec.filled(MAX_COLLIDERS, Push {})
+        trim: Vec.filled(MAX_COLLIDERS, 1.0f32)
+        front: rhi.pipeline(rhi.PipelineDesc { vs: shf, fs: shf, layouts: [f.layout, lf], cull: .None, depth_format: gfx.DEPTH, targets: [rhi.Target { format: rhi.Format.R32F }, rhi.Target { format: rhi.Format.RGBA16F }] })
+        front_group: rhi.group(lf, [rhi.Bind.buffer(0, look_uni), rhi.Bind.buffer(1, pos), rhi.Bind.buffer(2, vel), rhi.Bind.buffer(3, look)])
+        blur: rhi.compute(rhi.shader("${LOOK}${SMOOTH}"), "blur", [blur_layout])
+        blur_layout
+        surface: rhi.pipeline(rhi.PipelineDesc { vs: shs, fs: shs, fs_entry: if m.opaque { "solid_" } else { "clear_" }, layouts: [f.layout, surface_layout], cull: .None, depth_format: gfx.DEPTH, depth_write: m.opaque, samples: gfx.SAMPLES, alpha_to_coverage: m.opaque, targets: [hdr] })
+        surface_layout
+        cast: rhi.pipeline(rhi.PipelineDesc { vs: shc, layouts: [f.cast_layout, lf], cull: .None, depth_format: gfx.DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0 })
+        cast_group: rhi.group(lf, [rhi.Bind.buffer(0, look_uni), rhi.Bind.buffer(1, pos), rhi.Bind.buffer(2, vel), rhi.Bind.buffer(3, look)])
+        spray_draw: rhi.pipeline(rhi.PipelineDesc { vs: shd, fs: shd, layouts: [f.layout, spray_layout], cull: .None, depth_format: gfx.DEPTH, depth_write: false, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR, blend: .Alpha }] })
+        spray_layout
+        spray_buf
+        field_tex
+        dir_x: rhi.buffer(16, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+        dir_y: rhi.buffer(16, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+        scale: match desc.quality { .Low => 0.5, .Medium => 0.6, .High => 0.75, .Ultra => 1.0 }
+        bake
+    }
+}
+
+/// Jittered positions inside the fills: 8 floats each, position, foam, velocity, temperature.
+fn LiquidDesc.particles(d: LiquidDesc, g: Grid) -> Vec<f32> {
+    let out: Vec<f32> = []
+    let s = g.cell * 0.5
+    let hi = d.lo.add(d.size)
+    let seed = d.seed
+    for f in d.fills {
+        let r = if f.shape is .Box { f.size.length() } else { f.size.x + f.size.y }
+        let a = f.pos.sub(math.Vec3.splat(r)).max(d.lo)
+        let b = f.pos.add(math.Vec3.splat(r)).min(hi)
+        let t = if f.temperature > 0.0 { f.temperature } else { d.matter.temperature }
+        let v = f.rot.mul_vec3(f.vel)
+        let y = ((a.y - d.lo.y) / s).floor() * s + d.lo.y + s * 0.5
+        while y < b.y {
+            let z = ((a.z - d.lo.z) / s).floor() * s + d.lo.z + s * 0.5
+            while z < b.z {
+                let x = ((a.x - d.lo.x) / s).floor() * s + d.lo.x + s * 0.5
+                while x < b.x {
+                    let p = f.rot.conjugate().mul_vec3(math.Vec3.new(x, y, z).sub(f.pos))
+                    if f.holds(p) {
+                        for k in [x, y, z] {
+                            seed = mix(seed)
+                            out.push(k + ((seed / 65536).to_f32() / 65536.0 - 0.5) * s * 0.7)
+                        }
+                        for k in [0.0f32, v.x, v.y, v.z, t] { out.push(k) }
+                    }
+                    x += s
+                }
+                z += s
+            }
+            y += s
+        }
+    }
+    out
+}
+@overflow(wrap) fn mix(s: u32) -> u32 { s * 1664525u32 + 1013904223u32 }
+/// `p` is in the source's own frame.
+fn Source.holds(s: Source, p: math.Vec3) -> bool {
+    match s.shape {
+        .Box => p.x.abs() <= s.size.x && p.y.abs() <= s.size.y && p.z.abs() <= s.size.z
+        .Capsule => p.sub(math.Vec3.new(0.0, std.f32.clamp(p.y, -s.size.y, s.size.y), 0.0)).length() <= s.size.x
+        _ => p.length() <= s.size.x
+    }
+}
+
+/// Advances one 60 Hz tick. False when four ticks already wait for this frame: then nothing happens.
+/// The same calls give the same matter on the same machine.
+pub fn Liquid.tick(mut l: Liquid, s: Solids, colliders: [Collider]) -> bool {
+    if l.queue.len() >= TICKS { return false }
+    let m = l.matter
+    let src: Vec<f32> = []
+    let fresh: u32 = 0
+    while l.owed.len() < l.emitters.len() { l.owed.push(0.0) }
+    for i in 0..std.num.min(l.emitters.len(), 8) {
+        let e = l.emitters[i]
+        l.owed[i] += e.rate / (l.cell * l.cell * l.cell) * 8.0 / 60.0
+        let k = std.f32.min(l.owed[i].floor(), 20000.0)
+        l.owed[i] = l.owed[i] - l.owed[i].floor()
+        fresh += k.to_u32()
+        e.words(mut src, k, m.temperature)
+    }
+    fresh = std.num.min(fresh, l.capacity)
+    let out: Vec<f32> = []
+    for i in 0..std.num.min(l.drains.len(), 4) { l.drains[i].words(mut out, 0.0, 0.0) }
+    let first = l.head
+    l.head = (l.head + fresh) % l.capacity
+    l.live = std.num.min(l.live + fresh, l.capacity)
+    l.ticks += 1
+    let w = tick_words(l.bake.grid, TickIn { dt: 1.0 / (60.0 * l.steps.to_f32()), time: l.ticks.to_f32() / 60.0, tick: l.ticks, seed: l.seed, gravity: l.gravity, lo: l.lo, hi: l.hi, walls: l.walls, live: l.live, first, fresh, cap: l.capacity, born: l.born }, s, src, out, colliders)
+    l.born = (l.born + fresh) % 1048576
+    l.queue.push(w)
+    for i in 0..std.num.min(colliders.len(), MAX_COLLIDERS) { l.trim[i] = colliders[i].trim(l.cell) }
+    l.bake_at.push(l.bake.moved(s, colliders) || l.ticks == 1)
+    l.fresh.push(fresh)
+    true
+}
+/// What the matter does to collider `i` of the last ticks. Read back without waiting, so it is a few frames old and
+/// how old depends on the machine: good for floating crates, not for lockstep games.
+pub fn Liquid.push(l: Liquid, i: u32) -> Push { if i.to_u64() < MAX_COLLIDERS { l.pushes[i.to_u64()] } else { Push {} } }
+
+fn Collider.trim(c: Collider, cell: f32) -> f32 {
+    let k: f32 = 1.0
+    let sides: Vec<f32> = match c.shape {
+        .Sphere => [c.size.x, c.size.x, c.size.x]
+        .Capsule => [c.size.x, c.size.x + c.size.y, c.size.x]
+        .Box => [c.size.x, c.size.y, c.size.z]
+        .Mesh => []
+    }
+    for r in sides { k /= std.f32.max(1.0 - 0.45 * cell / std.f32.max(r, 0.0001), 0.5) }
+    k
+}
+fn Liquid.read_push(mut l: Liquid) needs { rhi.Host } {
+    let size = MAX_COLLIDERS * 24
+    if l.ticket != 0 {
+        let raw: Vec<u8> = Vec.filled(size, 0u8)
+        if rhi.read_done(l.ticket, mut raw) {
+            let h = l.cell * l.cell * l.cell
+            let n = l.ticket_ticks.to_f32()
+            for i in 0..MAX_COLLIDERS {
+                let at = i * 24
+                let k = l.matter.density * h * 60.0 / n * l.trim[i]
+                l.pushes[i] = Push { force: vec_at(raw, at).scale(k / 4096.0), torque: vec_at(raw, at + 12).scale(k * l.cell / 1024.0), tick: l.ticket_at }
+            }
+            l.ticket = 0
+        }
+    }
+    if l.ticket == 0 && l.last_ticks > 0 {
+        l.ticket = rhi.read_start(l.push_buf, 0, size)
+        l.ticket_ticks = l.last_ticks
+        l.ticket_at = l.ticks
+    }
+}
+/// The glow of hot matter as up to eight lights for `Frame.begin`, a few frames old. Empty for cold matter.
+pub fn Liquid.lights(l: Liquid) -> Vec<gfx.Light> { l.lit.clone() }
+fn Liquid.read_lamps(mut l: Liquid) needs { rhi.Host } {
+    if l.matter.glow <= 0.0 { return }
+    if l.lamp_ticket != 0 {
+        let raw: Vec<u8> = Vec.filled(192, 0u8)
+        if !rhi.read_done(l.lamp_ticket, mut raw) { return }
+        l.lamp_ticket = 0
+        l.lit.clear()
+        let map = black_body()
+        for i in 0..8u64 {
+            let w = int_at(raw, i * 24)
+            if w < 256.0 { continue }
+            let t = int_at(raw, i * 24 + 4) / w * 16.0
+            let k = (std.f32.clamp((t - 500.0) / 100.0, 0.0, 31.0) + 0.5).floor().to_u64() * 4
+            let e = math.Vec3.new(map[k], map[k + 1], map[k + 2]).scale(l.matter.glow * w / 256.0 * l.cell * l.cell * 0.8)
+            let at = l.bake.grid.origin.add(vec_at(raw, i * 24 + 8).scale(4.0 * l.cell / w))
+            if e.x > 0.002 { l.lit.push(gfx.Light { pos: at.add(math.Vec3.new(0.0, l.cell * 5.0, 0.0)), color: e, range: std.f32.clamp((e.x * 60.0).sqrt() + 1.0, 1.0, 30.0) }) }
+        }
+    }
+    if l.ticks > 0 { l.lamp_ticket = rhi.read_start(l.lamps, 0, 192) }
+}
+fn vec_at(raw: [u8], at: u64) -> math.Vec3 { math.Vec3.new(int_at(raw, at), int_at(raw, at + 4), int_at(raw, at + 8)) }
+fn int_at(raw: [u8], at: u64) -> f32 {
+    let u = raw[at].to_i64() + raw[at + 1].to_i64() * 256 + raw[at + 2].to_i64() * 65536 + raw[at + 3].to_i64() * 16777216
+    (if u >= 2147483648 { u - 4294967296 } else { u }).to_f32()
+}
+
+/// Sends the waiting ticks and the camera. Call after `Frame.begin`.
+pub fn Liquid.upload(mut l: Liquid, f: gfx.Frame) needs { rhi.Host } {
+    l.read_push()
+    l.read_lamps()
+    let m = l.matter
+    let d = m.density
+    rhi.write_f32(l.matter_uni, 0, [
+        0.125, m.viscosity / d, m.yield_stress / d, m.friction * RUB
+        m.tension / d, m.elastic / d, 1.0 / std.f32.max(m.relax, 0.01), m.stretch
+        m.stick, if m.temperature > 0.0 { 1.0 } else { 0.0 }, 290.0, m.cooling
+        m.thicken, m.temperature, if m.viscosity > 0.05 || m.yield_stress > 0.0 || m.friction > 0.0 { 0.24 } else { 0.36 }, 0.35
+        m.foam * 2.2, 0.55, 0.82, 0.0
+    ])
+    for i in 0..l.queue.len() { rhi.write_f32(l.bake.uni, i * TICK_WORDS * 4, l.queue[i]) }
+    let (w, h) = (std.num.max((f.w.to_f32() * l.scale).to_u32(), 1), std.num.max((f.h.to_f32() * l.scale).to_u32(), 1))
+    if f.w != l.screen.full_w || f.h != l.screen.full_h { l.resize(f, w, h) }
+    let g = l.bake.grid
+    let u: Vec<f32> = []
+    push3(mut u, m.color, l.cell * 0.5 * 1.05)
+    push3(mut u, m.absorb, m.ior)
+    push3(mut u, g.origin, g.cell)
+    for v in [g.nx.to_f32(), g.ny.to_f32(), g.nz.to_f32(), if m.opaque { 1.0 } else { 0.0 }, m.glow, m.grain, m.rough, m.foam, w.to_f32(), h.to_f32(), m.smooth, m.scatter] { u.push(v) }
+    push3(mut u, m.crust, m.relief)
+    if !l.sent {
+        l.sent = true
+        rhi.write_f32(l.look_uni, u.len() * 4, black_body())
+    }
+    rhi.write_f32(l.look_uni, 0, u)
+    let px = h.to_f32() * 0.5 / (f.camera.fov * 0.5).tan()
+    rhi.write_f32(l.dir_x, 0, [1.0, 0.0, px, 0.0])
+    rhi.write_f32(l.dir_y, 0, [0.0, 1.0, px, 0.0])
+}
+fn Liquid.resize(mut l: Liquid, f: gfx.Frame, w: u32, h: u32) needs { rhi.Host } {
+    let s = l.screen
+    if s.w != 0 {
+        for t in [s.za, s.zb, s.aa, s.ab, s.depth] { rhi.destroy_texture(t) }
+        for g in [s.across, s.down, s.surface, s.spray] { rhi.destroy_group(g) }
+    }
+    let use = rhi.TEX_RENDER | rhi.TEX_BIND | rhi.TEX_STORAGE
+    let z = rhi.TextureDesc { w, h, format: rhi.Format.R32F, usage: use }
+    let a = rhi.TextureDesc { w, h, format: rhi.Format.RGBA16F, usage: use }
+    let (za, zb, aa, ab) = (rhi.texture(z), rhi.texture(z), rhi.texture(a), rhi.texture(a))
+    l.screen = Screen {
+        w, h, full_w: f.w, full_h: f.h, za, zb, aa, ab
+        depth: rhi.texture(rhi.TextureDesc { w, h, format: gfx.DEPTH, usage: rhi.TEX_RENDER })
+        across: rhi.group(l.blur_layout, [rhi.Bind.buffer(0, l.look_uni), rhi.Bind.buffer(1, l.dir_x), rhi.Bind.texture(2, za), rhi.Bind.texture(3, aa), rhi.Bind.texture(4, zb), rhi.Bind.texture(5, ab)])
+        down: rhi.group(l.blur_layout, [rhi.Bind.buffer(0, l.look_uni), rhi.Bind.buffer(1, l.dir_y), rhi.Bind.texture(2, zb), rhi.Bind.texture(3, ab), rhi.Bind.texture(4, za), rhi.Bind.texture(5, aa)])
+        surface: rhi.group(l.surface_layout, [rhi.Bind.buffer(0, l.look_uni), rhi.Bind.texture(1, za), rhi.Bind.texture(2, aa), rhi.Bind.texture(3, l.field_tex)])
+        spray: rhi.group(l.spray_layout, [rhi.Bind.buffer(0, l.look_uni), rhi.Bind.buffer(1, l.spray_buf), rhi.Bind.texture(2, za)])
+    }
+}
+
+/// Runs the waiting ticks and prepares the surface for this frame's camera. Outside any pass, before the shadows.
+pub fn Liquid.compute(mut l: Liquid, f: gfx.Frame, mut c: rhi.Cmd) {
+    let g = l.bake.grid
+    let whole = (g.total() / 64).to_u32()
+    let some = (l.live + 63) / 64
+    if l.queue.len() > 0 {
+        c.clear_buffer(l.push_buf)
+        c.clear_buffer(l.lamps)
+        c.compute(l.timer)
+        for i in 0..l.queue.len() {
+            c.group_at(0, l.bake.tick_group, i.to_u32() * (TICK_WORDS * 4).to_u32())
+            if l.bake_at[i] { l.bake.record(mut c) }
+            c.group(1, l.particles)
+            if l.fresh[i] > 0 {
+                c.pipeline(l.emit)
+                c.dispatch((l.fresh[i] + 63) / 64, 1, 1)
+            }
+            for _s in 0..l.steps {
+                c.group(1, l.blocks)
+                c.pipeline(l.clear)
+                c.dispatch(std.num.min(whole, 32768), (whole + 32767) / 32768, 1)
+                c.group(1, l.particles)
+                c.pipeline(l.p2g)
+                c.dispatch(some, 1, 1)
+                c.group(1, l.blocks)
+                c.pipeline(l.mark)
+                c.dispatch(g.nx / 4, g.ny / 4, g.nz / 4)
+                c.pipeline(l.collect)
+                c.dispatch((g.nx + 15) / 16, (g.ny + 15) / 16, (g.nz + 15) / 16)
+                c.group(1, l.solve)
+                for p in [0u64, 1] { l.solve_pass(mut c, p) }
+                for _k in 0..l.iterations { for p in [2u64, 3] { l.solve_pass(mut c, p) } }
+                l.solve_pass(mut c, 4)
+                c.group(1, l.particles)
+                c.pipeline(l.g2p)
+                c.dispatch(some, 1, 1)
+            }
+            if l.matter.foam > 0.0 {
+                c.group(1, l.spray_sim)
+                c.pipeline(l.spray_step)
+                c.dispatch(SPRAY_COUNT / 64, 1, 1)
+            }
+        }
+        c.group(1, l.blocks)
+        c.pipeline(l.field)
+        c.dispatch(g.nx / 4, g.ny / 4, g.nz / 4)
+        c.end()
+    }
+    l.last_ticks = l.queue.len().to_u32()
+    l.queue.clear()
+    l.bake_at.clear()
+    l.fresh.clear()
+    let s = l.screen
+    let zero: Option<(f32, f32, f32, f32)> = .Some((0.0f32, 0.0f32, 0.0f32, 0.0f32))
+    c.render([rhi.Color { view: s.za.view(), clear: zero }, rhi.Color { view: s.aa.view(), clear: zero }], .Some(rhi.Depth { view: s.depth.view(), clear: .Some(0.0f32), store: false }), if l.timer > 0 { l.timer + 1 } else { 0 })
+    c.pipeline(l.front)
+    c.group(0, f.group(false))
+    c.group(1, l.front_group)
+    c.draw(6, l.live)
+    c.end()
+    c.compute(if l.timer > 0 { l.timer + 2 } else { 0 })
+    c.pipeline(l.blur)
+    for _i in 0..2 {
+        c.group(0, s.across)
+        c.dispatch((s.w + 7) / 8, (s.h + 7) / 8, 1)
+        c.group(0, s.down)
+        c.dispatch((s.w + 7) / 8, (s.h + 7) / 8, 1)
+    }
+    c.end()
+}
+fn Liquid.solve_pass(l: Liquid, mut c: rhi.Cmd, p: u64) {
+    c.pipeline(l.solver[p])
+    c.dispatch_indirect(l.args, 0)
+}
+/// Inside `Frame.begin_shadow`. Opaque and milky (`scatter` from 2.5) matter casts; clear liquids do not.
+pub fn Liquid.cast(l: Liquid, mut c: rhi.Cmd) {
+    if !l.matter.opaque && l.matter.scatter < 2.5 { return }
+    c.pipeline(l.cast)
+    c.group(1, l.cast_group)
+    c.draw(18, l.live)
+}
+/// Inside `Frame.begin_opaque`.
+pub fn Liquid.draw(l: Liquid, mut c: rhi.Cmd) { if l.matter.opaque { l.paint(mut c) } }
+/// Inside `Frame.begin_late`.
+pub fn Liquid.draw_late(l: Liquid, mut c: rhi.Cmd) {
+    if l.matter.opaque { return }
+    l.paint(mut c)
+    if l.matter.foam > 0.0 {
+        c.pipeline(l.spray_draw)
+        c.group(1, l.screen.spray)
+        c.draw(6, SPRAY_COUNT)
+    }
+}
+fn Liquid.paint(l: Liquid, mut c: rhi.Cmd) {
+    c.pipeline(l.surface)
+    c.group(1, l.screen.surface)
+    c.draw(3, 1)
+}

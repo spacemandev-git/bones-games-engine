@@ -1,0 +1,537 @@
+/// Simulated matter in small scenes. SCENE picks one (see `build`); QUALITY=low, medium, high or ultra; CELL=metres;
+/// SHOTS=folder with EVERY=n saves every n-th frame. Space pauses, dragging turns the camera.
+namespace fluid_demo
+
+/// A visible thing, and what matter feels of it. With a mass it moves, pushed by gravity and the first liquid.
+struct Prop { model: u32, scale: math.Vec3 = math.Vec3 { x: 1.0, y: 1.0, z: 1.0 }, body: fluid.Collider, solid: bool = true, mass: f32 = 0.0 }
+
+/// A piece of a body: a model that moves with bone `part`.
+struct Limb { model: u32, part: u32, local: math.Mat4 }
+
+pub struct Game {
+    app: app.App
+    frame: gfx.Frame
+    batch: gfx.Batch
+    solids: fluid.Solids
+    scene: str
+    liquids: Vec<fluid.Liquid> = []
+    gases: Vec<fluid.Gas> = []
+    strands: Vec<fluid.Strands> = []
+    /// Bones of the creature and what hangs on them.
+    limbs: Vec<Limb> = []
+    bones: Vec<math.Mat4> = []
+    /// Solids matter feels but nobody sees.
+    hidden: Vec<fluid.Collider> = []
+    props: Vec<Prop> = []
+    env: gfx.Environment = gfx.Environment {}
+    cam: gfx.Camera = gfx.Camera {}
+    turn: f32 = 0.0
+    paused: bool = false
+    shots: str = ""
+    every: u64 = 60
+    tick: u32 = 0
+    /// The tick at which the first liquid stops pouring; 0 never.
+    stop: u32 = 0
+    cpu_ms: f64 = 0.0
+    /// Lowest time of each GPU timer since the last multiple of 120 frames: other programs only ever add to it.
+    best: Vec<f32> = Vec.filled(10, 1000.0f32)
+    /// Without a window nothing holds the CPU back; reading this after each frame does.
+    pace: Option<rhi.Buffer> = .None
+}
+fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
+fn paint(r: f32, g: f32, b: f32, rough: f32) -> geo.Material { geo.Material { albedo: v3(r, g, b), rough } }
+
+fn Game.box(mut g: Game, at: math.Vec3, half: math.Vec3, k: geo.Material, solid: bool) needs { rhi.Host } {
+    let m = g.batch.add_mesh(geo.box(half.scale(2.0)), k)
+    g.props.push(Prop { model: m, body: fluid.Collider { shape: .Box, pos: at, size: half }, solid })
+}
+/// A glass tank: visible rims, no collider (the volume's walls do that).
+fn Game.tank(mut g: Game, lo: math.Vec3, size: math.Vec3) needs { rhi.Host } {
+    let mid = lo.add(size.scale(0.5))
+    let k = paint(0.06, 0.065, 0.07, 0.35)
+    let t = 0.008 + size.y * 0.0065
+    for s in [-1.0f32, 1.0f32] {
+        g.box(v3(mid.x, lo.y + size.y, mid.z + s * (size.z * 0.5 + t)), v3(size.x * 0.5 + 2.0 * t, t, t), k, false)
+        g.box(v3(mid.x + s * (size.x * 0.5 + t), lo.y + size.y, mid.z), v3(t, t, size.z * 0.5 + 2.0 * t), k, false)
+        for q in [-1.0f32, 1.0f32] { g.box(v3(mid.x + s * (size.x * 0.5 + t), lo.y + size.y * 0.5, mid.z + q * (size.z * 0.5 + t)), v3(t, size.y * 0.5, t), k, false) }
+    }
+}
+fn Game.floor(mut g: Game, k: geo.Material) needs { rhi.Host } {
+    let m = geo.box(v3(40.0, 0.2, 40.0))
+    let id = g.batch.add_mesh(m, k)
+    g.props.push(Prop { model: id, body: fluid.Collider { shape: .Box, pos: v3(0.0, -0.1, 0.0) }, solid: false })
+}
+fn number(s: Option<str>, or: f32) -> f32 { (std.num.parse_f64(s ?? "") ?? or.to_f64()).to_f32() }
+
+pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
+    let a = app.App.open("Bones matter", 1280, 720)
+    let f = gfx.Frame.new()
+    let g = Game { app: a, batch: gfx.Batch.new(f), solids: fluid.Solids.none(), scene: app.env("SCENE") ?? "dam", frame: f }
+    g.shots = app.env("SHOTS") ?? ""
+    if app.env("BONES_HEADLESS").is_some() { g.pace = .Some(rhi.buffer(4, rhi.BUF_COPY_SRC | rhi.BUF_COPY_DST)) }
+    g.every = number(app.env("EVERY"), 60.0).to_u64()
+    g.build()
+    g
+}
+fn quality() -> fluid.Quality needs { rhi.Plat } { match app.env("QUALITY") ?? "" { "low" => .Low, "medium" => .Medium, "ultra" => .Ultra, _ => .High } }
+fn Game.build(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    g.env.shadow_distance = 40.0
+    g.env.sun_dir = v3(0.45, 0.75, 0.35)
+    match g.scene {
+        "honey" => g.honey()
+        "lava" => g.lava()
+        "mud" => g.mud()
+        "sand" => g.sand()
+        "snow" => g.snow()
+        "slime" => g.slime()
+        "trio" => g.trio()
+        "fire" => g.campfire()
+        "crate" => g.crate()
+        "smoke" => g.smoke()
+        "creature" => g.creature()
+        "hair" => g.hair()
+        _ => g.dam()
+    }
+}
+fn Game.add(mut g: Game, d: fluid.LiquidDesc) needs { rhi.Host, rhi.Plat } {
+    let p = d.problem()
+    if !p.is_empty() { app.log("liquid: ${p}") }
+    let l = fluid.Liquid.new(g.frame, g.solids, fluid.LiquidDesc { timer: 4, quality: quality(), cell: number(app.env("CELL"), d.cell), ..d.clone() })
+    app.log("liquid: ${l.live} particles, cell ${l.cell}")
+    g.liquids.push(l)
+}
+fn Game.dam(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    let (lo, size) = (v3(-3.2, 0.0, -1.4), v3(6.4, 2.6, 2.8))
+    g.floor(paint(0.085, 0.075, 0.068, 0.45))
+    g.tank(lo, size)
+    for q in [v3(0.2, 0.9, -0.7), v3(0.2, 0.9, 0.7), v3(1.4, 0.9, 0.0)] { g.box(q, v3(0.17, 0.9, 0.17), paint(0.42, 0.17, 0.08, 0.6), true) }
+    g.add(fluid.LiquidDesc { lo, size, cell: 0.066, fills: [fluid.Source { shape: .Box, pos: v3(-2.3, 0.9, 0.0), size: v3(0.9, 0.9, 1.4) }] })
+    for q in [v3(-0.75, 0.2, -0.6), v3(-0.95, 0.2, 0.55), v3(2.2, 0.2, 0.3)] {
+        g.box(q, v3(0.2, 0.2, 0.2), paint(0.46, 0.29, 0.10, 0.7), true)
+        g.props[g.props.len() - 1].mass = 26.0
+    }
+    g.cam = gfx.Camera { eye: v3(2.6, 2.7, 6.4), target: v3(0.0, 0.7, 0.0), fov: 0.75 }
+}
+/// Crates carried by the first liquid: its push, gravity, and the inside of the tank.
+fn Game.float_crates(mut g: Game) {
+    let slot = g.hidden.len().to_u32()
+    let dt: f32 = 1.0 / 60.0
+    for i in 0..g.props.len() {
+        if !g.props[i].solid { continue }
+        let m = g.props[i].mass
+        if m > 0.0 {
+            let b = g.props[i].body
+            let p = g.liquids[0].push(slot)
+            // The push is a few frames old. Water moving along with the crate (half its volume), a limit and drag while
+            // it is wet keep that delay from turning into jumps.
+            let heavy = m + 32.0
+            let f = p.force.scale(std.f32.min(1.0, 800.0 / std.f32.max(p.force.length(), 0.001))).add(v3(0.0, -9.81 * m, 0.0))
+            let wet = std.f32.clamp(p.force.length() / 500.0, 0.0, 1.0)
+            b.vel = b.vel.add(f.scale(dt / heavy)).scale(0.995 - 0.10 * wet)
+            b.spin = b.spin.add(p.torque.scale(dt / (heavy * b.size.x * b.size.x * 0.667))).scale(0.93)
+            let next = b.pos.add(b.vel.scale(dt))
+            let r = b.size.x * 1.3
+            for a in [(v3(1.0, 0.0, 0.0), 3.2 - r), (v3(-1.0, 0.0, 0.0), 3.2 - r), (v3(0.0, -1.0, 0.0), -r), (v3(0.0, 0.0, 1.0), 1.4 - r), (v3(0.0, 0.0, -1.0), 1.4 - r)] {
+                let over = next.dot(a.0) - a.1
+                if over > 0.0 {
+                    next = next.sub(a.0.scale(over))
+                    b.vel = b.vel.sub(a.0.scale(std.f32.max(b.vel.dot(a.0), 0.0)))
+                }
+            }
+            b.pos = next
+            b.rot = b.rot.integrate(b.spin, dt).normalize_or_identity()
+            g.props[i].body = b
+        }
+        slot += 1
+    }
+}
+
+/// A torus around Y.
+fn ring(radius: f32, tube: f32) -> geo.Mesh {
+    let m = geo.Mesh { name: "ring" }
+    for i in 0..=64u32 { for j in 0..=32u32 {
+        let (a, b) = (i.to_f32() / 64.0 * std.f32.TAU, j.to_f32() / 32.0 * std.f32.TAU)
+        let n = v3(a.sin() * b.cos(), b.sin(), a.cos() * b.cos())
+        let _ = m.add(v3(a.sin() * radius, 0.0, a.cos() * radius).add(n.scale(tube)), n, a, b)
+    } }
+    for i in 0..64u32 { for j in 0..32u32 {
+        let k = i * 33 + j
+        m.tri(k, k + 33, k + 1)
+        m.tri(k + 1, k + 33, k + 34)
+    } }
+    m
+}
+fn Game.table(mut g: Game) needs { rhi.Host } {
+    g.floor(paint(0.10, 0.085, 0.075, 0.6))
+    let m = g.batch.add_mesh(geo.box(v3(1.5, 0.08, 1.1)), paint(0.30, 0.17, 0.09, 0.42))
+    g.props.push(Prop { model: m, body: fluid.Collider { shape: .Box, pos: v3(0.0, 0.36, 0.0), size: v3(0.75, 0.04, 0.55), friction: 0.5 } })
+}
+fn Game.ball(mut g: Game, at: math.Vec3, r: f32, k: geo.Material) needs { rhi.Host } {
+    let m = g.batch.add_mesh(geo.sphere(r, 64), k)
+    g.props.push(Prop { model: m, body: fluid.Collider { shape: .Sphere, pos: at, size: v3(r, r, r), friction: 0.4 } })
+}
+fn Game.honey(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    g.table()
+    g.ball(v3(0.0, 0.56, 0.0), 0.16, paint(0.42, 0.07, 0.05, 0.3))
+    g.add(fluid.LiquidDesc { matter: fluid.Matter.honey(), lo: v3(-0.5, 0.40, -0.42), size: v3(1.0, 0.9, 0.84), cell: 0.0135, walls: fluid.WALL_FLOOR, max_particles: 200000, steps: 1, iterations: 40 })
+    g.liquids[0].emitters = [fluid.Source { pos: v3(0.03, 1.22, 0.02), size: v3(0.045, 0.0, 0.0), vel: v3(0.0, -0.8, 0.0), rate: 0.0050 }]
+    g.stop = 400
+    g.cam = gfx.Camera { eye: v3(0.75, 1.15, 1.35), target: v3(0.0, 0.66, 0.0), fov: 0.62 }
+}
+fn Game.lava(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    let h = geo.Heights.from_fn(129, 0.08) { x, z => slope(x, z) }
+    g.solids = fluid.Solids.new(.Some(h.clone()), [])
+    let m = g.batch.add_mesh(h.mesh(), paint(0.060, 0.052, 0.048, 0.9))
+    g.props.push(Prop { model: m, body: fluid.Collider {}, solid: false })
+    g.add(fluid.LiquidDesc { matter: fluid.Matter.lava(), lo: v3(-2.6, -0.3, -1.9), size: v3(5.2, 2.3, 3.8), cell: 0.05, walls: 0, max_particles: 220000, steps: 1, iterations: 30 })
+    g.liquids[0].emitters = [fluid.Source { shape: .Box, pos: v3(-2.05, 1.62, 0.0), size: v3(0.15, 0.10, 0.28), vel: v3(0.9, -0.2, 0.0), rate: 0.10 }]
+    g.env = gfx.Environment { sun_dir: v3(-0.5, 0.35, 0.5), sun_color: v3(1.8, 1.4, 1.2), zenith: v3(0.08, 0.10, 0.18), horizon: v3(0.28, 0.20, 0.20), ground: v3(0.06, 0.05, 0.05), shadow_distance: 40.0, exposure: 1.2 }
+    g.cam = gfx.Camera { eye: v3(2.2, 2.3, 3.9), target: v3(-0.2, 0.35, 0.0), fov: 0.7 }
+}
+/// A gully down a rocky slope.
+fn slope(x: f32, z: f32) -> f32 {
+    let bed = z - 0.35 * (x * 1.3).sin()
+    let side = std.f32.min(bed * bed * 0.55, 0.8)
+    let step = std.f32.smoothstep(-1.4, -1.0, x) * 0.35 + std.f32.smoothstep(0.1, 0.5, x) * 0.25
+    let rough = (x * 5.1 + z * 2.3).sin() * (z * 6.7 - x * 1.9).sin() * 0.035 + (x * 11.3).sin() * (z * 13.1).cos() * 0.012
+    std.f32.max(1.25 - std.f32.max(x + 2.6, 0.0) * 0.22 - step, 0.0) + side + rough - 0.05
+}
+fn Game.mud(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    g.floor(paint(0.15, 0.16, 0.10, 0.9))
+    g.ball(v3(0.25, 0.42, 0.0), 0.42, paint(0.42, 0.42, 0.44, 0.6))
+    g.add(fluid.LiquidDesc { matter: fluid.Matter.mud(), lo: v3(-1.6, 0.0, -1.3), size: v3(3.2, 2.0, 2.6), cell: 0.036, walls: fluid.WALL_FLOOR, max_particles: 260000, steps: 1, iterations: 40 })
+    g.liquids[0].emitters = [fluid.Source { shape: .Box, pos: v3(0.0, 1.8, 0.05), size: v3(0.16, 0.06, 0.16), vel: v3(0.0, -1.6, 0.0), rate: 0.16 }]
+    g.stop = 200
+    g.cam = gfx.Camera { eye: v3(1.6, 1.6, 3.4), target: v3(0.0, 0.45, 0.0), fov: 0.65 }
+}
+fn Game.sand(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    g.floor(paint(0.18, 0.17, 0.16, 0.9))
+    let hoop = ring(0.42, 0.15)
+    g.solids = fluid.Solids.new(.None, [hoop.clone()])
+    let m = g.batch.add_mesh(hoop, paint(0.30, 0.11, 0.055, 0.6))
+    g.props.push(Prop { model: m, body: fluid.Collider { shape: .Mesh, pos: v3(0.45, 0.62, 0.0), rot: math.Quat.from_rotation_x(0.5), size: v3(1.0, 1.0, 1.0), friction: 0.5 } })
+    g.add(fluid.LiquidDesc { matter: fluid.Matter.sand(), lo: v3(-1.6, 0.0, -1.3), size: v3(3.2, 2.4, 2.6), cell: 0.036, walls: fluid.WALL_FLOOR, max_particles: 300000, steps: 1, iterations: 40, fills: [fluid.Source { shape: .Capsule, pos: v3(-0.6, 0.7, 0.0), size: v3(0.42, 0.28, 0.0) }] })
+    g.liquids[0].emitters = [fluid.Source { pos: v3(0.45, 2.1, 0.0), size: v3(0.07, 0.0, 0.0), vel: v3(0.0, -2.0, 0.0), rate: 0.05 }]
+    g.stop = 420
+    g.cam = gfx.Camera { eye: v3(1.6, 1.7, 3.4), target: v3(0.0, 0.45, 0.0), fov: 0.65 }
+}
+fn Game.snow(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    g.floor(paint(0.20, 0.22, 0.25, 0.9))
+    g.ball(v3(-0.1, 0.5, 0.0), 0.35, paint(0.45, 0.10, 0.08, 0.4))
+    g.add(fluid.LiquidDesc { matter: fluid.Matter.snow(), lo: v3(-1.6, 0.0, -1.3), size: v3(3.2, 2.2, 2.6), cell: 0.036, walls: fluid.WALL_FLOOR, max_particles: 260000, steps: 1, iterations: 40, fills: [fluid.Source { pos: v3(-0.9, 1.4, 0.0), size: v3(0.38, 0.0, 0.0), vel: v3(3.0, 0.5, 0.0) }, fluid.Source { shape: .Box, pos: v3(0.0, 0.1, 0.0), size: v3(1.6, 0.1, 1.3) }] })
+    g.cam = gfx.Camera { eye: v3(1.6, 1.4, 3.4), target: v3(0.0, 0.45, 0.0), fov: 0.65 }
+}
+fn Game.slime(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    g.table()
+    g.ball(v3(0.0, 1.0, 0.0), 0.1, paint(0.40, 0.05, 0.30, 0.25))
+    g.add(fluid.LiquidDesc { matter: fluid.Matter.slime(), lo: v3(-0.7, 0.40, -0.5), size: v3(1.4, 0.9, 1.0), cell: 0.0165, walls: fluid.WALL_FLOOR, max_particles: 200000, steps: 3, iterations: 30, fills: [fluid.Source { pos: v3(-0.05, 0.57, 0.0), size: v3(0.2, 0.0, 0.0) }, fluid.Source { shape: .Box, pos: v3(0.36, 0.52, 0.1), size: v3(0.10, 0.10, 0.10) }] })
+    g.cam = gfx.Camera { eye: v3(0.75, 1.15, 1.35), target: v3(0.0, 0.58, 0.0), fov: 0.62 }
+}
+/// Three small volumes at once, described in text. The first one leaks through a drain into nothing.
+fn Game.trio(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    g.table()
+    let glass = paint(0.05, 0.055, 0.06, 0.3)
+    let rod = g.batch.add_mesh(geo.box(v3(0.03, 0.42, 0.03)), glass)
+    let i: u32 = 0
+    for word in ["water", "sand", "lava"] {
+        let x = (i.to_f32() - 1.0) * 0.48
+        let text = "matter ${word}\nlo ${x - 0.18} 0.40 -0.18\nsize 0.36 0.40 0.36\ncell 0.018\nsteps 2\nmax_particles 60000\nfill box at ${x} 0.48 0 size 0.18 0.08 0.18"
+        match fluid.LiquidDesc.parse(text) {
+            .Ok(d) => g.add(d)
+            .Err(e) => app.log("liquid: ${e}")
+        }
+        g.tank(v3(x - 0.18, 0.40, -0.18), v3(0.36, 0.40, 0.36))
+        g.props.push(Prop { model: rod, body: fluid.Collider { shape: .Capsule, pos: v3(x, 0.6, 0.0), size: v3(0.02, 0.19, 0.0) } })
+        i += 1
+    }
+    for k in 0..g.liquids.len() { g.liquids[k].emitters = [fluid.Source { pos: v3((k.to_f32() - 1.0) * 0.48 - 0.09, 0.76, 0.0), size: v3(0.025, 0.0, 0.0), vel: v3(0.0, -0.8, 0.0), rate: 0.0012 }] }
+    g.liquids[0].drains = [fluid.Source { pos: v3(-0.36, 0.42, 0.12), size: v3(0.013, 0.0, 0.0) }]
+    g.cam = gfx.Camera { eye: v3(0.5, 1.25, 1.75), target: v3(0.0, 0.55, 0.0), fov: 0.60 }
+}
+
+fn Game.night(mut g: Game) {
+    g.env = gfx.Environment { sun_dir: v3(-0.5, 0.5, -0.45), sun_color: v3(0.30, 0.36, 0.52), zenith: v3(0.012, 0.018, 0.045), horizon: v3(0.035, 0.040, 0.065), ground: v3(0.010, 0.010, 0.012), shadow_distance: 40.0, exposure: 1.3 }
+}
+fn Game.campfire(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    g.night()
+    g.floor(paint(0.26, 0.21, 0.15, 0.95))
+    let bark = g.batch.add_mesh(geo.box(v3(0.11, 0.9, 0.11)), paint(0.075, 0.045, 0.03, 0.9))
+    for i in 0..5u32 {
+        let a = i.to_f32() * 1.2566 + 0.3
+        let tilt = math.Quat.from_rotation_y(a).mul(math.Quat.from_rotation_x(0.95))
+        g.props.push(Prop { model: bark, body: fluid.Collider { shape: .Box, pos: v3(a.sin() * -0.24, 0.24, a.cos() * -0.24), rot: tilt, size: v3(0.055, 0.45, 0.055) } })
+    }
+    let stone = g.batch.add_mesh(geo.sphere(0.14, 24), paint(0.17, 0.165, 0.16, 0.85))
+    for i in 0..11u32 {
+        let a = i.to_f32() * 0.5712
+        let k = 0.8 + 0.35 * (i.to_f32() * 2.7).sin().abs()
+        g.props.push(Prop { model: stone, scale: v3(k, k * 0.7, k * 0.9), solid: false, body: fluid.Collider { pos: v3(a.sin() * 0.78, 0.05, a.cos() * 0.78), rot: math.Quat.from_rotation_y(a) } })
+    }
+    g.ball(v3(1.35, 0.3, -0.7), 0.3, paint(0.5, 0.5, 0.52, 0.35))
+    g.vent(fluid.GasDesc { lo: v3(-0.95, 0.0, -0.95), size: v3(1.9, 3.6, 1.9), cell: 0.030, sources: [fluid.GasSource { shape: .Box, pos: v3(0.0, 0.2, 0.0), size: v3(0.26, 0.10, 0.26), smoke: 0.4, color: v3(0.4, 0.4, 0.4), temperature: 1100.0, fuel: 5.0 }] })
+    g.cam = gfx.Camera { eye: v3(1.9, 1.5, 3.6), target: v3(0.0, 0.95, 0.0), fov: 0.72 }
+}
+fn Game.crate(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    g.env.sun_dir = v3(0.55, 0.55, 0.30)
+    g.floor(paint(0.20, 0.19, 0.17, 0.9))
+    let k = paint(0.23, 0.13, 0.06, 0.8)
+    g.box(v3(0.0, 0.5, 0.0), v3(0.46, 0.46, 0.46), k, true)
+    let rim = paint(0.12, 0.065, 0.03, 0.8)
+    for s in [-1.0f32, 1.0f32] { for q in [-1.0f32, 1.0f32] {
+        g.box(v3(s * 0.45, 0.5, q * 0.45), v3(0.06, 0.5, 0.06), rim, false)
+        g.box(v3(0.0, 0.5 + s * 0.45, q * 0.45), v3(0.5, 0.06, 0.06), rim, false)
+        g.box(v3(q * 0.45, 0.5 + s * 0.45, 0.0), v3(0.06, 0.06, 0.5), rim, false)
+    } }
+    g.vent(fluid.GasDesc { lo: v3(-1.7, 0.0, -1.7), size: v3(3.4, 5.4, 3.4), cell: 0.053, soot: 9.0, wind: v3(0.5, 0.0, 0.1), sources: [fluid.GasSource { shape: .Box, pos: v3(0.0, 0.55, 0.0), size: v3(0.54, 0.54, 0.54), smoke: 2.0, color: v3(0.05, 0.045, 0.04), temperature: 1000.0, fuel: 4.5 }] })
+    g.cam = gfx.Camera { eye: v3(3.2, 2.2, 5.6), target: v3(0.1, 1.55, 0.0), fov: 0.75 }
+}
+fn Game.smoke(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    g.floor(paint(0.30, 0.29, 0.28, 0.8))
+    g.ball(v3(-1.6, 0.75, 0.0), 0.32, paint(0.75, 0.75, 0.78, 0.25))
+    let jet = fluid.GasSource { shape: .Capsule, size: v3(0.16, 0.05, 0.0), vel: v3(0.0, 1.1, 0.0), smoke: 26.0, temperature: 330.0 }
+    g.vent(fluid.GasDesc { lo: v3(-2.0, 0.0, -1.0), size: v3(4.0, 2.7, 2.0), cell: 0.040, fade: 0.10, sources: [
+        fluid.GasSource { pos: v3(-0.95, 0.16, 0.0), color: v3(0.95, 0.10, 0.16), ..jet }
+        fluid.GasSource { pos: v3(0.0, 0.16, 0.0), color: v3(0.98, 0.62, 0.05), ..jet }
+        fluid.GasSource { pos: v3(0.95, 0.16, 0.0), color: v3(0.05, 0.38, 0.95), ..jet }
+    ] })
+    g.cam = gfx.Camera { eye: v3(1.2, 2.0, 5.0), target: v3(0.0, 1.05, 0.0), fov: 0.75 }
+}
+/// Adds an ellipsoid bound to bone `part`.
+fn blob(mut m: geo.Mesh, at: math.Vec3, r: math.Vec3, part: u32, tint: math.Vec3) {
+    let s = geo.sphere(1.0, 48)
+    let base = m.vertex_count().to_u32()
+    for i in 0..s.vertex_count() {
+        let n = s.at(i)
+        let _ = m.add(at.add(n.mul(r)), n.div(r).normalize_or_zero(), 0.0, 0.0)
+        for f in [tint.x, tint.y, tint.z, 1.0] { m.color.push(f) }
+        for j in [part, 0, 0, 0] { m.joints.push(j) }
+        for w in [1.0f32, 0.0, 0.0, 0.0] { m.weights.push(w) }
+    }
+    for i in s.idx { m.idx.push(base + i) }
+}
+/// One blob seen: part of a creature's skin, eyes or nose.
+fn Game.limb(mut g: Game, at: math.Vec3, r: math.Vec3, part: u32, k: geo.Material) needs { rhi.Host } {
+    let model = g.batch.add_mesh(geo.sphere(1.0, 48), k)
+    g.limbs.push(Limb { model, part, local: math.Mat4.from_translation(at).mul(math.Mat4.from_scale(r)) })
+}
+const TAIL: u32 = 7
+fn Game.creature(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    g.floor(paint(0.20, 0.22, 0.17, 0.85))
+    g.env.sun_dir = v3(-0.55, 0.6, 0.6)
+    let skin = paint(0.09, 0.045, 0.02, 0.9)
+    let m = geo.Mesh { name: "creature" }
+    let cream = v3(1.9, 1.9, 1.8)
+    let plain = v3(1.0, 1.0, 1.0)
+    // Bone 0 is the body, 1 the head, 2 to 8 the tail, 9 to 12 the feet.
+    let shapes: Vec<(math.Vec3, math.Vec3, u32, math.Vec3)> = [
+        (v3(0.0, 0.0, 0.0), v3(0.25, 0.24, 0.36), 0, plain), (v3(0.0, -0.05, 0.16), v3(0.20, 0.20, 0.23), 0, cream)
+        (v3(0.0, 0.0, 0.0), v3(0.205, 0.19, 0.20), 1, plain), (v3(0.0, -0.055, 0.13), v3(0.10, 0.075, 0.10), 1, cream)
+        (v3(0.13, 0.19, -0.02), v3(0.055, 0.105, 0.03), 1, plain), (v3(-0.13, 0.19, -0.02), v3(0.055, 0.105, 0.03), 1, plain)
+    ]
+    for i in 0..TAIL {
+        let k = i.to_f32() / (TAIL - 1).to_f32()
+        let r = 0.05 + 0.055 * (k * 2.6).sin()
+        shapes.push((v3(0.0, 0.0, 0.0), v3(r, r, 0.085), 2 + i, if i >= 5 { cream } else { plain }))
+    }
+    for i in 0..4u32 { shapes.push((v3(0.0, 0.0, 0.02), v3(0.075, 0.10, 0.095), 9 + i, v3(0.35, 0.3, 0.28))) }
+    for q in shapes {
+        blob(mut m, q.0, q.1, q.2, q.3)
+        g.limb(q.0, q.1.scale(0.985), q.2, skin)
+    }
+    let black = geo.Material { albedo: v3(0.012, 0.010, 0.010), rough: 0.08, clearcoat: 1.0 }
+    for s in [-1.0f32, 1.0f32] { g.limb(v3(s * 0.083, 0.035, 0.187), v3(0.033, 0.036, 0.026), 1, black) }
+    g.limb(v3(0.0, -0.03, 0.232), v3(0.030, 0.022, 0.018), 1, black)
+    let d = fluid.StrandDesc { count: 80000, points: 7, length: 0.085, quality: quality(), lay: 0.62, comb: v3(0.0, -0.45, -1.0), color: v3(0.20, 0.075, 0.022), color_tip: v3(0.60, 0.28, 0.095), timer: 9 }
+    g.strands.push(fluid.Strands.new(g.frame, g.solids, d, m) { p, _n => bare(p) })
+    g.pose(0.0)
+    g.cam = gfx.Camera { eye: v3(1.05, 0.95, 1.75), target: v3(0.0, 0.43, -0.12), fov: 0.60 }
+}
+/// Shorter fur on the face, none on eyes and nose. The head's blobs lie around the origin like all others, so the test
+/// is on shape: only the head has skin this far forward and this narrow.
+fn bare(p: math.Vec3) -> f32 {
+    let eye = v3(p.x.abs() - 0.083, p.y - 0.035, p.z - 0.187).length()
+    let nose = v3(p.x, p.y + 0.03, p.z - 0.232).length()
+    let face = std.f32.smoothstep(0.05, 0.19, p.z) * (if p.y > -0.13 { 1.0 } else { 0.0 })
+    if eye < 0.036 || nose < 0.032 { 0.0 } else { 1.0 - 0.72 * face }
+}
+fn Game.pose(mut g: Game, t: f32) {
+    let hop = std.f32.max((t * 3.2).sin(), 0.0)
+    let body = math.Mat4.from_translation(v3(0.0, 0.36 + hop * 0.10, 0.0)).mul(math.Quat.from_rotation_x(-0.10 * hop).to_mat4())
+    let look = math.Quat.from_rotation_y(0.55 * (t * 0.9).sin()).mul(math.Quat.from_rotation_z(0.22 * (t * 1.3).sin())).mul(math.Quat.from_rotation_x(0.12 * (t * 2.1).sin()))
+    g.bone(0, body)
+    g.bone(1, body.mul(math.Mat4.from_translation(v3(0.0, 0.25, 0.34))).mul(look.to_mat4()))
+    let at = body.mul(math.Mat4.from_translation(v3(0.0, 0.08, -0.34)))
+    for i in 0..TAIL {
+        let bend = math.Quat.from_rotation_y(0.26 * (t * 4.2 - i.to_f32() * 0.55).sin()).mul(math.Quat.from_rotation_x(if i < 3 { 0.30 } else { -0.10 }))
+        at = at.mul(bend.to_mat4()).mul(math.Mat4.from_translation(v3(0.0, 0.0, -0.045)))
+        g.bone(2 + i, at)
+        at = at.mul(math.Mat4.from_translation(v3(0.0, 0.0, -0.045)))
+    }
+    for i in 0..4u32 {
+        let (x, z): (f32, f32) = (if i % 2 == 0 { -0.14 } else { 0.14 }, if i < 2 { 0.20 } else { -0.20 })
+        g.bone(9 + i, math.Mat4.from_translation(v3(x, 0.09 + hop * 0.10, z)))
+    }
+}
+fn Game.bone(mut g: Game, part: u32, m: math.Mat4) {
+    g.strands[0].place(part, m)
+    while g.bones.len() <= part.to_u64() { g.bones.push(math.Mat4.IDENTITY) }
+    g.bones[part.to_u64()] = m
+}
+fn Game.hair(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    g.floor(paint(0.23, 0.22, 0.21, 0.8))
+    g.env.sun_dir = v3(0.6, 0.55, 0.45)
+    let clay = paint(0.50, 0.33, 0.25, 0.5)
+    let m = geo.Mesh { name: "head" }
+    blob(mut m, v3(0.0, 0.0, 0.0), v3(0.098, 0.128, 0.112), 0, v3(1.0, 1.0, 1.0))
+    g.limb(v3(0.0, 0.0, 0.0), v3(0.0965, 0.1265, 0.1105), 0, clay)
+    g.limb(v3(0.0, -0.045, 0.030), v3(0.068, 0.088, 0.078), 0, clay)
+    g.limb(v3(0.0, -0.012, 0.112), v3(0.014, 0.026, 0.020), 0, clay)
+    g.limb(v3(0.0, -0.16, -0.015), v3(0.048, 0.11, 0.050), 0, clay)
+    g.limb(v3(0.0, -0.315, -0.02), v3(0.185, 0.085, 0.090), 1, clay)
+    let d = fluid.StrandDesc { comb: v3(0.0, -0.5, -1.0), quality: quality(), timer: 9, ..fluid.StrandDesc.long_hair() }
+    // Hair grows above a line that runs from the forehead down behind the ears.
+    g.strands.push(fluid.Strands.new(g.frame, g.solids, d, m) { p, _n => if p.y > 0.050 + p.z * 0.45 - std.f32.max(-p.z, 0.0) * 0.8 { 1.0 } else { 0.0 } })
+    g.shake(0.0)
+    g.cam = gfx.Camera { eye: v3(0.62, 1.12, 1.15), target: v3(0.0, 0.93, 0.0), fov: 0.60 }
+}
+fn Game.shake(mut g: Game, t: f32) {
+    let on = std.f32.smoothstep(1.2, 1.8, t % 6.0) - std.f32.smoothstep(3.0, 3.8, t % 6.0)
+    let turn = math.Quat.from_rotation_y(0.95 * (t * 5.5).sin() * on).mul(math.Quat.from_rotation_x(0.10 * (t * 1.1).sin()))
+    let m = math.Mat4.from_translation(v3(0.0, 1.05, 0.0)).mul(turn.to_mat4())
+    g.bone(0, m)
+    g.bone(1, math.Mat4.from_translation(v3(0.0, 1.05, 0.0)))
+    g.hidden = [
+        fluid.Collider { shape: .Sphere, pos: m.transform_point3(v3(0.0, 0.022, 0.0)), size: v3(0.103, 0.0, 0.0) }
+        fluid.Collider { shape: .Sphere, pos: m.transform_point3(v3(0.0, -0.045, 0.02)), size: v3(0.086, 0.0, 0.0) }
+        fluid.Collider { shape: .Capsule, pos: v3(0.0, 0.88, -0.015), size: v3(0.052, 0.09, 0.0) }
+        fluid.Collider { shape: .Capsule, pos: v3(0.0, 0.735, -0.02), rot: math.Quat.from_rotation_z(1.5708), size: v3(0.086, 0.10, 0.0) }
+    ]
+}
+fn Game.vent(mut g: Game, d: fluid.GasDesc) needs { rhi.Host, rhi.Plat } {
+    let p = d.problem()
+    if !p.is_empty() { app.log("gas: ${p}") }
+    g.gases.push(fluid.Gas.new(g.frame, g.solids, fluid.GasDesc { timer: 7, quality: quality(), cell: number(app.env("CELL"), d.cell), ..d.clone() }))
+}
+
+fn Game.step(mut g: Game) {
+    let t = g.tick.to_f32() / 60.0
+    if g.stop > 0 && g.tick == g.stop { g.liquids[0].emitters.clear() }
+    if g.scene == "smoke" {
+        // The ball sweeps through the plumes and back.
+        let x = -1.45 * (t * 1.1).cos()
+        let last = g.props[1].body.pos
+        let at = v3(x, 0.8 + 0.25 * (t * 0.7).sin(), 0.12 * (t * 1.9).sin())
+        g.props[1].body.vel = at.sub(last).scale(60.0)
+        g.props[1].body.pos = at
+    }
+    if g.scene == "slime" {
+        // The ball dips into the slime and pulls out again.
+        let at = v3(-0.05, 0.80 + 0.24 * (t * 1.6).cos(), 0.0)
+        g.props[2].body.vel = at.sub(g.props[2].body.pos).scale(60.0)
+        g.props[2].body.pos = at
+    }
+    if g.scene == "trio" {
+        for i in 0..g.props.len() {
+            if !(g.props[i].body.shape is .Capsule) { continue }
+            let x = (g.props[i].body.pos.x / 0.48 + 0.5).floor() * 0.48
+            let at = v3(x + 0.09 * (t * 2.6).cos(), 0.62, 0.09 * (t * 2.6).sin())
+            g.props[i].body.vel = at.sub(g.props[i].body.pos).scale(60.0)
+            g.props[i].body.pos = at
+        }
+    }
+    if g.scene == "creature" { g.pose(t) }
+    if g.scene == "hair" { g.shake(t) }
+    if g.scene == "dam" { g.float_crates() }
+    let bodies = g.hidden.clone()
+    for p in g.props { if p.solid { bodies.push(p.body) } }
+    for x in mut g.liquids { let _ = x.tick(g.solids, bodies) }
+    for x in mut g.gases { let _ = x.tick(g.solids, bodies) }
+    for x in mut g.strands { let _ = x.tick(g.solids, bodies) }
+    g.tick += 1
+}
+
+pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    if !g.app.begin() { return }
+    if g.app.input.hit(app.KEY_SPACE) { g.paused = !g.paused }
+    if g.app.input.button[1] { g.turn += g.app.input.mouse_dx * 0.005 }
+    let t0 = rhi.Plat.now_ms()
+    if !g.paused {
+        let want = (g.app.time * 60.0 + 0.5).to_u64()
+        let n: u32 = 0
+        while g.tick.to_u64() < want && n < 3 {
+            g.step()
+            n += 1
+        }
+        if g.tick.to_u64() < want { g.tick = want.to_u32() }
+    }
+    g.batch.clear()
+    for p in g.props {
+        g.batch.push(p.model, math.Mat4.from_translation(p.body.pos).mul(p.body.rot.to_mat4()).mul(math.Mat4.from_scale(p.scale)))
+    }
+    for l in g.limbs { g.batch.push(l.model, g.bones[l.part.to_u64()].mul(l.local)) }
+    g.batch.upload()
+    let cam = g.cam
+    let arm = cam.eye.sub(cam.target)
+    cam.eye = cam.target.add(math.Quat.from_rotation_y(g.turn).mul_vec3(arm))
+    let lights: Vec<gfx.Light> = []
+    for x in g.gases { for l in x.lights() { lights.push(l) } }
+    for x in g.liquids { for l in x.lights() { lights.push(l) } }
+    g.frame.begin(g.app.w, g.app.h, g.app.time, cam, g.env, lights)
+    let c = rhi.Cmd.new()
+    for x in mut g.liquids {
+        x.upload(g.frame)
+        x.compute(g.frame, mut c)
+    }
+    for x in mut g.gases {
+        x.upload(g.frame)
+        x.compute(g.frame, mut c)
+    }
+    for x in mut g.strands {
+        x.upload(g.frame)
+        x.compute(mut c)
+    }
+    for k in 0..gfx.CASCADES {
+        g.frame.begin_shadow(mut c, k)
+        g.batch.cast(mut c)
+        for l in g.liquids { l.cast(mut c) }
+        if k < 2 { for x in g.strands { x.cast(mut c) } }
+        c.end()
+    }
+    g.frame.begin_opaque(mut c)
+    g.batch.draw(mut c)
+    for l in g.liquids { l.draw(mut c) }
+    for x in g.strands { x.draw(mut c) }
+    c.end()
+    g.frame.begin_late(mut c)
+    g.batch.draw_late(mut c)
+    for l in g.liquids { l.draw_late(mut c) }
+    for x in g.gases { x.draw_late(mut c) }
+    c.end()
+    g.frame.finish(mut c)
+    g.cpu_ms += rhi.Plat.now_ms() - t0
+    let _ = c.submit()
+    if g.pace is .Some(b) { let _ = rhi.read_now(b, 0, 4) }
+    if !g.shots.is_empty() && (g.app.frame + 1) % g.every == 0 { app.screenshot("${g.shots}/${1000 + (g.app.frame + 1) / g.every}.png", g.app.w, g.app.h) }
+    if g.app.frame % 120 == 0 { g.best = Vec.filled(10, 1000.0f32) }
+    for k in 1..10u32 { g.best[k.to_u64()] = std.f32.min(g.best[k.to_u64()], rhi.timing(k)) }
+    g.app.end()
+}
+pub fn main() -> u8 {
+    provide { rhi.Host, rhi.Plat } {
+        let g = init()
+        while !g.app.quit { frame(mut g) }
+        let names = ["", "opaque", "late", "post", "liquid", "liquid front", "liquid smooth", "gas", "gas light", "strands"]
+        let out = "cpu ms ${g.cpu_ms / g.app.frame.to_f64()}, gpu ms at best:"
+        for k in 1..10u64 { if g.best[k] > 0.0 { out.push(" ${names[k]} ${g.best[k]}") } }
+        app.log(out)
+        0
+    }
+}
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat } { std.hot.box_new(init()) } }
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { rhi.Host, rhi.Plat } {
+        let g: Game = std.hot.box_take(h)
+        frame(mut g)
+        std.hot.box_put(h, move g)
+    }
+}

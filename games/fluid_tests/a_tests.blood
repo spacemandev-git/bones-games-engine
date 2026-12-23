@@ -1,0 +1,137 @@
+namespace fluid_tests
+
+fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
+const SIZE: u32 = 96
+fn view() -> gfx.Camera { gfx.Camera { eye: v3(1.2, 1.4, 1.8), target: v3(0.0, 0.3, 0.0) } }
+fn open() needs { rhi.Plat } { assert rhi.Plat.open("fluid", SIZE, SIZE, 1) == 0 }
+
+/// The lights of the matter itself are left out: they come back late, so pictures with them may differ.
+/// Ticks a liquid for `frames` frames of two ticks each and returns the last picture.
+fn play(mut l: fluid.Liquid, mut f: gfx.Frame, s: fluid.Solids, bodies: [fluid.Collider], frames: u32) -> Vec<u8> needs { rhi.Host, rhi.Plat } {
+    for _i in 0..frames {
+        let _ = l.tick(s, bodies)
+        let _ = l.tick(s, bodies)
+        f.begin(SIZE, SIZE, 0.0, view(), gfx.Environment {}, [])
+        let c = rhi.Cmd.new()
+        l.upload(f)
+        l.compute(f, mut c)
+        for k in 0..gfx.CASCADES {
+            f.begin_shadow(mut c, k)
+            l.cast(mut c)
+            c.end()
+        }
+        f.begin_opaque(mut c)
+        l.draw(mut c)
+        c.end()
+        f.begin_late(mut c)
+        l.draw_late(mut c)
+        c.end()
+        f.finish(mut c)
+        assert c.submit()
+        assert rhi.take_error() == ""
+    }
+    rhi.read_pixels(rhi.SCREEN, SIZE, SIZE, true)
+}
+fn pool(m: fluid.Matter) -> fluid.LiquidDesc {
+    fluid.LiquidDesc { matter: m, lo: v3(-0.5, 0.0, -0.5), size: v3(1.0, 1.0, 1.0), cell: 0.05, fills: [fluid.Source { shape: .Box, pos: v3(0.0, 0.3, 0.0), size: v3(0.5, 0.3, 0.5) }] }
+}
+
+test "still water lifts a sunken ball by the weight of the water it displaces" {
+    provide { rhi.Host, rhi.Plat } {
+        open()
+        let f = gfx.Frame.new()
+        let s = fluid.Solids.none()
+        let l = fluid.Liquid.new(f, s, pool(fluid.Matter.water()))
+        let ball = fluid.Collider { shape: .Sphere, pos: v3(0.0, 0.3, 0.0), size: v3(0.18, 0.0, 0.0) }
+        let _ = play(mut l, mut f, s, [ball], 150)
+        let sum: f32 = 0.0
+        for _i in 0..30 {
+            let _ = play(mut l, mut f, s, [ball], 1)
+            sum += l.push(0).force.y / 30.0
+        }
+        let want = 1000.0 * 9.81 * 4.0 / 3.0 * std.f32.PI * 0.18 * 0.18 * 0.18
+        dbg(sum / want)
+        assert (sum / want - 1.0).abs() < 0.3
+        assert l.push(0).force.x.abs() < want * 0.2
+    }
+}
+test "the same ticks give the same picture" {
+    provide { rhi.Host, rhi.Plat } {
+        open()
+        let f = gfx.Frame.new()
+        let s = fluid.Solids.none()
+        for m in [fluid.Matter.water(), fluid.Matter.lava(), fluid.Matter.slime()] {
+            let a = fluid.Liquid.new(f, s, fluid.LiquidDesc { steps: 3, ..pool(m) })
+            let b = fluid.Liquid.new(f, s, fluid.LiquidDesc { steps: 3, ..pool(m) })
+            a.emitters = [fluid.Source { pos: v3(0.2, 0.8, 0.0), size: v3(0.06, 0.0, 0.0), rate: 0.01 }]
+            b.emitters = a.emitters.clone()
+            assert play(mut a, mut f, s, [], 40) == play(mut b, mut f, s, [], 40)
+        }
+    }
+}
+test "smoke rises, fire gives light, and both are repeatable" {
+    provide { rhi.Host, rhi.Plat } {
+        open()
+        let f = gfx.Frame.new()
+        let s = fluid.Solids.none()
+        let shots: Vec<Vec<u8>> = []
+        for _k in 0..2 {
+            let g = fluid.Gas.new(f, s, fluid.GasDesc { cell: 0.06, sources: [fluid.GasSource { fuel: 5.0, temperature: 1100.0 }] })
+            for _i in 0..60 {
+                let _ = g.tick(s, [])
+                let _ = g.tick(s, [])
+                f.begin(SIZE, SIZE, 0.0, view(), gfx.Environment {}, [])
+                let c = rhi.Cmd.new()
+                g.upload(f)
+                g.compute(f, mut c)
+                f.begin_opaque(mut c)
+                c.end()
+                f.begin_late(mut c)
+                g.draw_late(mut c)
+                c.end()
+                f.finish(mut c)
+                assert c.submit()
+                assert rhi.take_error() == ""
+            }
+            // The lights come back late: wait for the GPU, then let `upload` collect them.
+            let _ = rhi.read_pixels(rhi.SCREEN, SIZE, SIZE, true)
+            g.upload(f)
+            let l = g.lights()
+            assert l.len() > 0
+            for x in l { assert x.color.x > x.color.z && x.pos.y > 0.0 }
+            shots.push(rhi.read_pixels(rhi.SCREEN, SIZE, SIZE, true))
+        }
+        assert shots[0] == shots[1]
+    }
+}
+test "fur hangs on its skin and moves the same way twice" {
+    provide { rhi.Host, rhi.Plat } {
+        open()
+        let f = gfx.Frame.new()
+        let s = fluid.Solids.none()
+        let shots: Vec<Vec<u8>> = []
+        for _k in 0..2 {
+            let h = fluid.Strands.new(f, s, fluid.StrandDesc { count: 3000, width: 0.004 }, geo.sphere(0.3, 24)) { _p, _n => 1.0 }
+            for i in 0..40u32 {
+                h.place(0, math.Mat4.from_translation(v3(0.0, 0.4 + 0.1 * (i.to_f32() * 0.4).sin(), 0.0)))
+                let _ = h.tick(s, [])
+                f.begin(SIZE, SIZE, 0.0, view(), gfx.Environment {}, [])
+                let c = rhi.Cmd.new()
+                h.upload(f)
+                h.compute(mut c)
+                f.begin_opaque(mut c)
+                h.draw(mut c)
+                c.end()
+                f.begin_late(mut c)
+                c.end()
+                f.finish(mut c)
+                assert c.submit()
+                assert rhi.take_error() == ""
+            }
+            shots.push(rhi.read_pixels(rhi.SCREEN, SIZE, SIZE, true))
+        }
+        assert shots[0] == shots[1]
+        let mid = ((SIZE / 2) * SIZE + SIZE / 2).to_u64() * 4
+        assert shots[0][mid] != shots[0][0]
+    }
+}

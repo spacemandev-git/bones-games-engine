@@ -1,0 +1,117 @@
+namespace fluid
+
+const STRAND_KIND: str = """
+struct Strand {
+  points: f32, count: f32, damp: f32, bend: f32,
+  hold_root: f32, hold_tip: f32, curl: f32, turns: f32,
+  width: f32, taper: f32, lay: f32, clump: f32,
+  lo: vec3f, size: f32, sun: vec3f, reset: f32,
+  color_root: vec3f, rough: f32, color_tip: vec3f, tilt: f32,
+  vary: f32, dense: f32, volume: f32, grip: f32, part: f32, grain: f32, reach: f32, spare: f32,
+};
+struct Root { p: vec3f, len: f32, n: vec3f, part: f32, t: vec3f, seed: f32, c: vec4f };
+const RES = 48;
+"""
+
+/// One invocation moves one strand from root to tip: inertia, a pull towards the groomed shape (Han and Harada 2012),
+/// then follow-the-leader for length with its velocity correction (Mueller et al. 2012). Neighbours keep their
+/// distance through a density grid (Petrovic et al. 2005).
+const STRAND_SIM: str = """
+@group(1) @binding(0) var<uniform> S: Strand;
+@group(1) @binding(1) var<uniform> parts: array<mat4x4f, 32>;
+@group(1) @binding(2) var<storage, read> roots: array<Root>;
+@group(1) @binding(3) var<storage, read_write> pos: array<vec4f>;
+@group(1) @binding(4) var<storage, read_write> vel: array<vec4f>;
+@group(1) @binding(5) var<storage, read_write> grid: array<atomic<i32>>;
+@group(1) @binding(6) var dens: texture_3d<f32>;
+@group(1) @binding(7) var smp: sampler;
+/// The groomed curve, in the space of the mesh. `s` runs from 0 at the skin to 1.
+fn groomed(r: Root, s: f32) -> vec3f {
+  let b = cross(r.n, r.t); let a0 = r.seed * 6.2831853; let lean = S.lay * (0.35 + 0.65 * s); let d = normalize(r.n * (1.0 - lean) + r.t * lean + b * (r.seed - 0.5) * 0.25); var p = r.p + d * r.len * s;
+  if (S.curl > 0.0) { let c = floor(r.seed * 997.0) * 0.37; let a = s * S.turns * 6.2831853 + mix(a0, c, S.clump); let w = S.curl * smoothstep(0.0, 0.35, s); let u = normalize(cross(d, vec3f(0.31, 0.2, 0.93))); p += (u * (cos(a)) + cross(d, u) * sin(a)) * w; } return p;
+}
+fn density(p: vec3f) -> f32 { return textureSampleLevel(dens, smp, (p - S.lo) / S.size, 0.0).x; }
+@compute @workgroup_size(64) fn move_(@builtin(global_invocation_id) id: vec3u) {
+  let i = id.x; if (i >= u32(S.count)) { return; } let r = roots[i]; let n = u32(S.points); let M = parts[u32(r.part)]; let R = mat3x3f(M[0].xyz, M[1].xyz, M[2].xyz); let base = i * n; let dt = T.dt;
+  var q: array<vec3f, 32>; var v: array<vec3f, 32>; var last = groomed(r, 0.0); q[0] = (M * vec4f(last, 1)).xyz; v[0] = vec3f(0);
+  for (var k = 1u; k < n; k++) {
+    let s = f32(k) / f32(n - 1u); let g = groomed(r, s); let goal = (M * vec4f(g, 1)).xyz; let near = q[k - 1u] + R * (g - last); let l = length(R * (g - last)); last = g;
+    if (S.reset > 0.5) { q[k] = goal; v[k] = vec3f(0); continue; }
+    let old = pos[base + k].xyz; var u = vel[base + k].xyz * exp(-S.damp * dt) + T.gravity * dt; u += (T.wind.xyz * (0.75 + 0.5 * sin(T.time * 5.1 + old.x * 3.0 + old.z * 2.0)) - u) * min(S.grip * dt * s, 1.0) * step(1e-4, dot(T.wind.xyz, T.wind.xyz));
+    if (S.volume > 0.0) { let e = S.size / 48.0; let d = vec3f(density(old + vec3f(e, 0, 0)) - density(old - vec3f(e, 0, 0)), density(old + vec3f(0, e, 0)) - density(old - vec3f(0, e, 0)), density(old + vec3f(0, 0, e)) - density(old - vec3f(0, 0, e))); u -= d * S.volume * dt; }
+    var p = old + u * dt; p = mix(p, goal, mix(S.hold_root, S.hold_tip, s)); p = mix(p, near, S.bend * (1.0 - 0.6 * s));
+    for (var c = 0u; c < T.n.x; c++) { let d = sd_collider(c, p); if (d < 0.004) { let e = 0.004; let g3 = normalize(vec3f(sd_collider(c, p + vec3f(e, 0, 0)), sd_collider(c, p + vec3f(0, e, 0)), sd_collider(c, p + vec3f(0, 0, e))) - d + vec3f(0, 1e-6, 0)); p += g3 * (0.004 - d); } }
+    if (T.ground.w > 1.5) { p.y = max(p.y, ground_height(p.xz) + 0.004); }
+    let to = p - q[k - 1u]; q[k] = q[k - 1u] + to * (l / max(length(to), 1e-6)); v[k] = (q[k] - old) / dt; let fix = (p - q[k]) / dt; if (k > 1u) { v[k - 1u] += fix * 0.85; }
+  }
+  for (var k = 0u; k < n; k++) { let m = length(v[k]); pos[base + k] = vec4f(q[k], 1); vel[base + k] = vec4f(v[k] * min(1.0, 25.0 / max(m, 1e-3)), 0);
+    let x = (q[k] - S.lo) / S.size * 48.0 - 0.5; let b = floor(x); let f = x - b; if (k == 0u || any(b < vec3f(0)) || any(b > vec3f(46))) { continue; }
+    for (var c = 0u; c < 8u; c++) { let o = vec3u(c & 1u, (c >> 1u) & 1u, c >> 2u); let w = mix(1.0 - f, f, vec3f(o)); let g = vec3u(b) + o; atomicAdd(&grid[g.x + 48u * (g.y + 48u * g.z)], i32(w.x * w.y * w.z * r.len * 65536.0)); } }
+}
+"""
+
+/// Strand length per volume, then how much sun is left at each point.
+const STRAND_GRID: str = """
+@group(0) @binding(0) var<uniform> S: Strand;
+@group(0) @binding(1) var<storage, read_write> grid: array<atomic<i32>>;
+@group(0) @binding(2) var in_dens: texture_3d<f32>;
+@group(0) @binding(3) var out: texture_storage_3d<rgba16float, write>;
+@group(0) @binding(4) var smp: sampler;
+@compute @workgroup_size(64) fn wipe(@builtin(global_invocation_id) id: vec3u) { let i = id.x; if (i < arrayLength(&grid)) { atomicStore(&grid[i], 0); } }
+@compute @workgroup_size(4, 4, 4) fn resolve(@builtin(global_invocation_id) id: vec3u) { let h = S.size / 48.0; textureStore(out, id, vec4f(f32(atomicLoad(&grid[id.x + 48u * (id.y + 48u * id.z)])) / 65536.0 / S.points * S.dense / (h * h * h), 0, 0, 0)); }
+@compute @workgroup_size(4, 4, 4) fn sunlit(@builtin(global_invocation_id) id: vec3u) {
+  let u = (vec3f(id) + 0.5) / 48.0; var s = 0.0; var a = 0.0; let up = normalize(u - 0.5 + vec3f(0, 0.35, 0)); for (var i = 1; i < 26; i++) { let t = f32(i) * 1.25 / 48.0; let q = u + S.sun * t; if (any(q < vec3f(0)) || any(q > vec3f(1))) { break; } s += textureSampleLevel(in_dens, smp, q, 0.0).x; }
+  for (var i = 1; i < 8; i++) { a += textureSampleLevel(in_dens, smp, u + up * f32(i) * 1.5 / 48.0, 0.0).x; }
+  let h = S.size / 48.0; textureStore(out, id, vec4f(s * h * 1.25, a * h * 1.5, textureLoad(in_dens, id, 0).x, 0));
+}
+"""
+
+const STRAND_CURVE: str = """
+@group(1) @binding(0) var<uniform> S: Strand;
+@group(1) @binding(1) var<storage, read> pos: array<vec4f>;
+@group(1) @binding(2) var<storage, read> roots: array<Root>;
+struct Curve { p: vec3f, t: vec3f, s: f32, w: f32, side: f32 };
+/// Any first part of the strands covers the whole skin evenly.
+fn shuffled(i: u32) -> u32 { return (i * 7919u) % u32(S.count); }
+/// SMOOTH sub-segments per simulated one, on a Catmull-Rom curve.
+fn curve(v: u32, i: u32) -> Curve {
+  let n = u32(S.points); let m = (n - 1u) * SMOOTH; let seg = v / 6u; let c = v % 6u; let e = seg + ((0x34u >> c) & 1u); let x = f32(e) / f32(SMOOTH); let k = min(u32(x), n - 2u); let f = x - f32(k); let b = i * n;
+  let p1 = pos[b + k].xyz; let p2 = pos[b + k + 1u].xyz; let p0 = select(p1 * 2.0 - p2, pos[b + max(k, 1u) - 1u].xyz, k > 0u); let p3 = select(p2 * 2.0 - p1, pos[b + min(k + 2u, n - 1u)].xyz, k + 2u < n);
+  let a = p1 * 2.0; let d = p2 - p0; let q = p0 * 2.0 - p1 * 5.0 + p2 * 4.0 - p3; let w = p1 * 3.0 - p0 - p2 * 3.0 + p3; var r: Curve; r.p = 0.5 * (a + d * f + q * f * f + w * f * f * f); r.t = normalize(0.5 * (d + 2.0 * q * f + 3.0 * w * f * f) + vec3f(0, 1e-7, 0)); r.s = f32(e) / f32(m);
+  r.w = S.width * S.spare * mix(1.0, S.taper, r.s * r.s) * step(1e-4, roots[i].len); r.side = f32((0x16u >> c) & 1u) * 2.0 - 1.0; return r;
+}
+"""
+
+/// Marschner et al. 2003 lobes with the azimuthal fits of Karis 2016, and light scattered between strands as a wrapped
+/// diffuse term, shadowed through the density grid.
+const STRAND_DRAW: str = """
+@group(1) @binding(3) var lit: texture_3d<f32>;
+struct O { @builtin(position) p: vec4f, @location(0) w: vec3f, @location(1) t: vec3f, @location(2) c: vec4f, @location(3) k: vec3f };
+@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) j: u32) -> O {
+  let i = shuffled(j); let c = curve(v, i); let to = normalize(bones.eye.xyz - c.p); let side = normalize(cross(c.t, to)); let clip = bones.vp * vec4f(c.p, 1); let px = clip.w / (bones.proj[1][1] * bones.screen.y * 0.5); let w = max(c.w * 0.5, px * 0.55); let r = roots[i]; var o: O;
+  o.w = c.p + side * c.side * w; o.p = bones.vp * vec4f(o.w, 1); o.t = c.t; let h = fract(r.seed * 57.31); o.c = vec4f(mix(S.color_root, S.color_tip, smoothstep(0.1, 1.0, c.s)) * r.c.rgb * (1.0 + (h - 0.5) * S.vary), min(c.w * 0.5 / w, 1.0)); o.k = vec3f(c.s, r.seed, c.side); return o;
+}
+fn bell(x: f32, b: f32) -> f32 { return exp(-0.5 * x * x / (b * b)) / (2.5066 * b); }
+/// Radiance per unit light for direction `l`; `open` is the share of light that got through the strands in front.
+fn strand(col: vec3f, t: vec3f, v: vec3f, l: vec3f, h: f32, open: f32) -> vec3f {
+  let sl = dot(t, l); let sv = dot(t, v); let cl = sqrt(max(1.0 - sl * sl, 1e-4)); let cv = sqrt(max(1.0 - sv * sv, 1e-4)); let cp = dot(l - t * sl, v - t * sv) / (cl * cv); let half_phi = sqrt(saturate(0.5 + 0.5 * cp)); let cd = cos(0.5 * (asin(clamp(sv, -1.0, 1.0)) - asin(clamp(sl, -1.0, 1.0))));
+  let b = max(S.rough * S.rough, 0.02); let th = sl + sv; let tilt = S.tilt; var c = vec3f(0);
+  let f = 0.0465 + 0.9535 * pow(1.0 - sqrt(saturate(0.5 + 0.5 * dot(v, l))), 5.0); c += vec3f(bell(th + 2.0 * tilt, b) * 0.25 * half_phi * f * 2.6);
+  let a = 1.19 / cd + 0.36 * cd; let hh = (1.0 + half_phi * (0.6 - 0.8 * cp)) * half_phi; let tt = pow(max(col, vec3f(1e-3)), vec3f(0.5 * sqrt(max(1.0 - hh * hh * a * a * 0.25, 0.0)) / cd)); c += bell(th - tilt, b * 0.5) * tt * exp(-3.65 * cp - 3.98) * 0.9 * open;
+  c += bell(th - 4.0 * tilt, b * 2.0) * pow(max(col, vec3f(1e-3)), vec3f(0.8 / cd)) * exp(17.0 * cp - 16.78) * 0.85;
+  let n = normalize(v - t * sv + vec3f(1e-5)); let wrap = saturate((dot(n, l) + 1.0) * 0.25) / 3.1416 * 1.6; let lum = max(dot(col, vec3f(0.3, 0.6, 0.1)), 1e-3); return (c * cl + sqrt(col) * wrap * pow(max(col / lum, vec3f(0.05)), vec3f(1.0 - open)) * 0.8 * mix(0.6, 1.0, cl)) * open;
+}
+@fragment fn fs(i: O) -> @location(0) vec4f {
+  let n21 = fract(52.9829189 * fract(dot(i.p.xy, vec2f(0.06711056, 0.00583715))) + i.k.y * 7.0); let v = normalize(bones.eye.xyz - i.w); let t = normalize(i.t); let g = textureSampleLevel(lit, bones_linear, (i.w - S.lo) / S.size, 0.0); let col = i.c.rgb;
+  let skin = mix(0.35, 1.0, smoothstep(0.0, 0.55, i.k.x)); var c = vec3f(0);
+  if (bones.sun_dir.w > 0.0) { let open = exp(-g.x) * bones_shadow(i.w + bones.sun_dir.xyz * S.reach, vec3f(0)) * mix(0.7, 1.0, skin); c += strand(col, t, v, bones.sun_dir.xyz, i.k.z, open) * bones.sun_color.rgb; }
+  for (var k = 0u; k < bones.counts.x; k++) { let q = bones_lights[k]; let d = q.pos - i.w; let r2 = dot(d, d); if (r2 > q.range * q.range) { continue; } let l = d / sqrt(max(r2, 1e-6)); let w = saturate(1.0 - pow(r2 / (q.range * q.range), 2.0)); var a = w * w / max(r2, 0.01); if (q.kind > 0.5) { a *= smoothstep(q.cone, mix(q.cone, 1.0, 0.3), dot(-l, q.dir)); } c += strand(col, t, v, l, i.k.z, skin * exp(-g.y * 0.7)) * q.color * a; }
+  let n = normalize(v - t * dot(t, v) + vec3f(0, 0.25, 0)); let deep = exp(-g.y * 0.8); c += mix(sqrt(col) * 0.35, col, deep) * bones_irradiance(n, i.w) * mix(0.45, 1.0, deep) * skin * 0.95;  // light inside bounces from strand to strand
+  return vec4f(bones_fog(c, i.w), saturate(i.c.a + (n21 - 0.5) * 0.5 * step(i.c.a, 0.98)));
+}
+"""
+const STRAND_CAST: str = """
+@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> @builtin(position) vec4f {
+  let c = curve(v, shuffled(i)); let m = bones_cast.vp; let z = normalize(vec3f(m[0][2], m[1][2], m[2][2])); return m * vec4f(c.p + normalize(cross(c.t, z) + vec3f(1e-6)) * c.side * max(c.w, 0.004), 1);
+}
+"""

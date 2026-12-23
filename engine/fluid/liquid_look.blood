@@ -1,0 +1,188 @@
+namespace fluid
+
+const LOOK: str = """
+struct Look {
+  color: vec3f, radius: f32, absorb: vec3f, ior: f32,
+  origin: vec3f, cell: f32, dims: vec3f, opaque_: f32,
+  glow: f32, grain: f32, rough: f32, foam: f32,
+  size: vec2f, smooth_: f32, scatter: f32,
+  crust: vec3f, sparkle: f32,
+  heat: array<vec4f, 32>,   // black body colour from 500 K to 3600 K
+};
+"""
+
+/// Particles near the surface as flattened spheres (after Yu and Turk 2013, with the grid's density gradient as the
+/// surface normal): eye depth, and what they carry.
+const FRONT: str = """
+@group(1) @binding(0) var<uniform> L: Look;
+@group(1) @binding(1) var<storage, read> pos: array<vec4f>;
+@group(1) @binding(2) var<storage, read> vel: array<vec4f>;
+@group(1) @binding(3) var<storage, read> look: array<vec4f>;
+struct O { @builtin(position) p: vec4f, @location(0) w: vec3f, @location(1) @interpolate(flat) c: vec3f, @location(2) @interpolate(flat) n: vec4f, @location(3) @interpolate(flat) r: f32, @location(4) @interpolate(flat) a: vec4f };
+@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> O {
+  let p = pos[i]; let k = look[i]; let s = length(k.xyz); var o: O; o.p = vec4f(0, 0, -1, 1); if (p.w < 0.0 || (s < 0.12 && k.w > 0.8)) { return o; }
+  let flat_ = s * saturate(k.w * 3.0 - 0.4); let r = L.radius * mix(select(0.42, 0.24, L.opaque_ > 0.5 && L.smooth_ < 1.8), 1.0, saturate(k.w * 2.5)); let rt = r * mix(1.0, 1.45, flat_); let rn = r * mix(1.0, 0.62, flat_);
+  let to = normalize(bones.eye.xyz - p.xyz); let x = normalize(cross(vec3f(0, 1, 0.001), to)); let y = cross(to, x); let q = vec2f(f32((0x16u >> v) & 1u), f32((0x34u >> v) & 1u)) * 2.0 - 1.0; let R = max(rt, rn) * 1.12;
+  o.w = p.xyz + (x * q.x + y * q.y) * R + to * R; o.p = bones.vp * vec4f(o.w, 1); o.c = p.xyz; o.n = vec4f(select(vec3f(0, 1, 0), k.xyz / s, s > 1e-4), 1.0 / rn); o.r = 1.0 / rt;
+  let u = vel[i]; o.a = vec4f(select(p.w, u.w, L.opaque_ > 0.5), u.xyz); return o;
+}
+struct F { @location(0) z: vec4f, @location(1) a: vec4f, @builtin(frag_depth) d: f32 };
+@fragment fn fs(i: O) -> F {
+  let d = normalize(i.w - bones.eye.xyz); let e = bones.eye.xyz - i.c; let k = i.n.w - i.r; let D = d * i.r + i.n.xyz * dot(d, i.n.xyz) * k; let E = e * i.r + i.n.xyz * dot(e, i.n.xyz) * k;
+  let a = dot(D, D); let b = dot(D, E); let h = b * b - a * (dot(E, E) - 1.0); if (h < 0.0) { discard; } let w = bones.eye.xyz + d * ((-b - sqrt(h)) / a); let c = bones.vp * vec4f(w, 1);
+  return F(vec4f(c.w, 0, 0, 0), i.a, c.z / c.w);
+}
+"""
+
+/// One direction of the narrow-range filter (Truong and Yuksel 2018).
+const SMOOTH: str = """
+@group(0) @binding(0) var<uniform> L: Look;
+@group(0) @binding(1) var<uniform> K: vec4f;  // direction, pixels per metre at 1 m
+@group(0) @binding(2) var in_z: texture_2d<f32>;
+@group(0) @binding(3) var in_a: texture_2d<f32>;
+@group(0) @binding(4) var out_z: texture_storage_2d<r32float, write>;
+@group(0) @binding(5) var out_a: texture_storage_2d<rgba16float, write>;
+@compute @workgroup_size(8, 8) fn blur(@builtin(global_invocation_id) id: vec3u) {
+  let p = vec2i(id.xy); let z = textureLoad(in_z, p, 0).x; if (z <= 0.0) { textureStore(out_z, p, vec4f(0)); textureStore(out_a, p, vec4f(0)); return; }
+  let world = L.radius * L.smooth_; let px = min(world * K.z / z, 48.0); let stride = max(1.0, px * 2.0 / 14.0); let lo = z - L.radius * 3.0; let hi = z + L.radius * 1.2; let dim = vec2i(textureDimensions(in_z));
+  var s = z; var w = 1.0; var a = textureLoad(in_a, p, 0); var aw = 1.0;
+  for (var k = 1; k <= 14; k++) {
+    let r = f32(k) * stride; let g = exp(-0.5 * r * r / max(px * px, 0.01)); if (g < 0.02) { break; } let o = vec2i(round(K.xy * r)); let q0 = p + o; let q1 = p - o; if (any(q0 < vec2i(0)) || any(q1 < vec2i(0)) || any(q0 >= dim) || any(q1 >= dim)) { break; }
+    let z0 = textureLoad(in_z, q0, 0).x; let z1 = textureLoad(in_z, q1, 0).x; let ok0 = z0 > lo; let ok1 = z1 > lo;
+    if (ok0 && ok1) { s += (min(z0, hi) + min(z1, hi)) * g; w += 2.0 * g; }
+    if (ok0 && z0 < hi) { a += textureLoad(in_a, q0, 0) * g; aw += g; } if (ok1 && z1 < hi) { a += textureLoad(in_a, q1, 0) * g; aw += g; }
+  }
+  textureStore(out_z, p, vec4f(s / w, 0, 0, 0)); textureStore(out_a, p, a / aw);
+}
+"""
+
+/// Turns the smoothed depth into a lit surface. Distances through the liquid come from marching the density field.
+const SURFACE: str = """
+@group(1) @binding(0) var<uniform> L: Look;
+@group(1) @binding(1) var in_z: texture_2d<f32>;
+@group(1) @binding(2) var in_a: texture_2d<f32>;
+@group(1) @binding(3) var field: texture_3d<f32>;
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f { return vec4f(f32((i << 1u) & 2u) * 2.0 - 1.0, f32(i & 2u) * 2.0 - 1.0, 0.0, 1.0); }
+struct Px { z: f32, cover: f32, a: vec4f };
+fn fetch(uv: vec2f) -> Px {
+  let u = uv * L.size - 0.5; let b = floor(u); let f = u - b; var r = Px(0.0, 0.0, vec4f(0)); var near = 1e9; let top = vec2i(L.size) - 1; var zs: array<f32, 4>;
+  for (var k = 0; k < 4; k++) { let z = textureLoad(in_z, clamp(vec2i(b) + vec2i(k & 1, k >> 1), vec2i(0), top), 0).x; zs[k] = z; if (z > 0.0) { near = min(near, z); } }
+  var w = 0.0; for (var k = 0; k < 4; k++) { let o = vec2f(f32(k & 1), f32(k >> 1)); let c = mix(1.0 - f, f, o); let g = c.x * c.y; if (zs[k] <= 0.0) { continue; } r.cover += g; if (zs[k] < near + L.radius * 2.0) { r.z += zs[k] * g; r.a += textureLoad(in_a, clamp(vec2i(b) + vec2i(o), vec2i(0), top), 0) * g; w += g; } }
+  if (w > 0.0) { r.z /= w; r.a /= w; } return r;
+}
+fn ray_of(uv: vec2f) -> vec3f { return normalize(bones_world_from_depth(uv, 0.5) - bones.eye.xyz); }
+fn forward() -> vec3f { return -vec3f(bones.view[0][2], bones.view[1][2], bones.view[2][2]); }
+fn point(uv: vec2f, z: f32) -> vec3f { let d = ray_of(uv); return bones.eye.xyz + d * (z / dot(d, forward())); }
+fn surface_normal(uv: vec2f, z: f32, p: vec3f) -> vec3f {
+  let e = 1.0 / L.size; var dx: vec3f; var dy: vec3f; let l = fetch(uv - vec2f(e.x, 0)).z; let r = fetch(uv + vec2f(e.x, 0)).z; let u = fetch(uv - vec2f(0, e.y)).z; let d = fetch(uv + vec2f(0, e.y)).z;
+  if (r > 0.0 && (abs(r - z) < abs(l - z) || l <= 0.0)) { dx = point(uv + vec2f(e.x, 0), r) - p; } else { dx = p - point(uv - vec2f(e.x, 0), select(z, l, l > 0.0)); }
+  if (d > 0.0 && (abs(d - z) < abs(u - z) || u <= 0.0)) { dy = point(uv + vec2f(0, e.y), d) - p; } else { dy = p - point(uv - vec2f(0, e.y), select(z, u, u > 0.0)); }
+  let n = normalize(cross(dy, dx)); return select(n, -n, dot(n, bones.eye.xyz - p) < 0.0);
+}
+fn dens(p: vec3f) -> vec4f { return textureSampleLevel(field, bones_linear, ((p - L.origin) / L.cell + 0.5) / L.dims, 0.0); }
+fn filled(p: vec3f) -> f32 { return saturate(dens(p).x * 1.5 - 0.2); }
+fn leave(p: vec3f, d: vec3f) -> f32 { let lo = (L.origin - p) / d; let hi = (L.origin + L.dims * L.cell - p) / d; let m = max(lo, hi); return max(0.0, min(m.x, min(m.y, m.z))); }
+fn through(p: vec3f, d: vec3f, far: f32, steps: i32) -> f32 { let t = min(far, leave(p, d)); let h = t / f32(steps); var s = 0.0; for (var i = 0; i < steps; i++) { s += filled(p + d * h * (f32(i) + 0.5)); } return s * h; }
+fn h33(p: vec3f) -> vec3f { var q = fract(p * vec3f(0.1031, 0.1030, 0.0973)); q += dot(q, q.yxz + 33.33); return fract((q.xxy + q.yxx) * q.zyx); }
+fn noise(p: vec3f) -> f32 { let i = floor(p); let f = p - i; let u = f * f * (3.0 - 2.0 * f); var r = 0.0; for (var k = 0u; k < 8u; k++) { let o = vec3f(f32(k & 1u), f32((k >> 1u) & 1u), f32(k >> 2u)); let w = mix(1.0 - u, u, o); r += h33(i + o).x * w.x * w.y * w.z; } return r; }
+fn fbm(p: vec3f) -> f32 { return noise(p) * 0.53 + noise(p * 2.03 + 7.1) * 0.27 + noise(p * 4.1 + 3.7) * 0.13 + noise(p * 8.3) * 0.07; }
+/// x distance to the nearest cell border, y a number per cell.
+fn cracks(p: vec3f) -> vec2f { let i = floor(p); var a = 9.0; var b = 9.0; var id = 0.0; for (var z = -1; z <= 1; z++) { for (var y = -1; y <= 1; y++) { for (var x = -1; x <= 1; x++) { let c = i + vec3f(vec3i(x, y, z)); let h = h33(c); let d = length(c + h - p); if (d < a) { b = a; a = d; id = h.x; } else if (d < b) { b = d; } } } } return vec2f(b - a, id); }
+fn heat_color(t: f32) -> vec3f { let x = clamp((t - 500.0) / 100.0, 0.0, 30.99); let i = u32(x); return mix(L.heat[i].rgb, L.heat[i + 1u].rgb, fract(x)); }
+/// The density field knows the broad shape, the depth image the ripples.
+fn smoother(n: vec3f, p: vec3f, v: vec3f) -> vec3f {
+  let e = L.cell * 1.2; let q = p - n * L.cell * 0.5; let g = vec3f(dens(q - vec3f(e, 0, 0)).x - dens(q + vec3f(e, 0, 0)).x, dens(q - vec3f(0, e, 0)).x - dens(q + vec3f(0, e, 0)).x, dens(q - vec3f(0, 0, e)).x - dens(q + vec3f(0, 0, e)).x);
+  let l = length(g); if (l < 0.05) { return n; } var m = normalize(mix(n, g / l, 0.45 * saturate(l * 1.5))); let k = dot(m, v); if (k < 0.05) { m = normalize(m + v * (0.05 - k)); } return m;
+}
+/// Bright lines where ripples focus the sun: distance to the borders of drifting cells in the plane.
+fn ripple(p: vec2f, t: f32) -> f32 { let i = floor(p); var a = 9.0; var b = 9.0; for (var y = -1; y <= 1; y++) { for (var x = -1; x <= 1; x++) { let c = i + vec2f(f32(x), f32(y)); let h = h33(vec3f(c, 3.0)); let d = length(c + 0.5 + 0.38 * sin(h.xy * 6.28 + t * (0.6 + h.z)) - p); if (d < a) { b = a; a = d; } else if (d < b) { b = d; } } } return b - a; }
+struct Out { @location(0) c: vec4f, @builtin(frag_depth) z: f32 };
+
+@fragment fn clear_(@builtin(position) fp: vec4f) -> Out {
+  let uv = fp.xy * bones.screen.zw; let s = fetch(uv); if (s.cover < 0.02) { discard; }
+  let p = point(uv, s.z); let clip = bones.vp * vec4f(p, 1); let depth = clip.z / clip.w; let zs = textureLoad(bones_scene_depth, vec2i(fp.xy), 0).x;
+  let v = normalize(bones.eye.xyz - p); var n = surface_normal(uv, s.z, p);
+  let behind = length(bones_world_from_depth(uv, max(zs, 1e-6)) - p); n = smoother(n, p, v); let r = refract(-v, n, 1.0 / L.ior);
+  let ndv = max(dot(n, v), 0.02); let t = min(behind, leave(p, r)); let thick = through(p, r, t, 20);
+  let q = bones.vp * vec4f(p + r * min(thick + 0.15 * t, t), 1); var uq = q.xy / q.w * vec2f(0.5, -0.5) + 0.5; uq = clamp(uq, vec2f(0.002), vec2f(0.998));
+  let zq = textureLoad(bones_scene_depth, vec2i(uq * bones.screen.xy), 0).x; if (zq > depth) { uq = uv; }
+  var back = textureSampleLevel(bones_scene_color, bones_linear, uq, 0.0).rgb;
+  // Light on what lies under the surface: focused by ripples, dimmed by the liquid above it.
+  let floor_ = bones_world_from_depth(uq, max(min(zq, depth), 1e-6)); let above = through(floor_, bones.sun_dir.xyz, 3.0, 5);
+  if (above > 0.02 && L.scatter < 0.5) { let g = (floor_ + bones.sun_dir.xyz * above).xz * 3.1; let tm = bones.eye.w * 1.6; let ca = pow(1.0 - min(saturate(ripple(g, tm) * 1.3), saturate(ripple(g * 1.41 + 4.0, tm * 1.2) * 1.3)), 5.0); back *= mix(1.0, 0.86 + 0.5 * ca, saturate(above * 2.5) * saturate(bones.sun_dir.y * 2.0)); }
+  let shade = bones_shadow(p, n); let inside = p + r * min(thick, 0.4) * 0.5; let sunpath = through(inside, bones.sun_dir.xyz, 1.2, 5);
+  let body = L.color * (bones.sun_color.rgb * shade * exp(-L.absorb * sunpath) * 0.32 * bones.sun_dir.w * mix(0.8, 1.7 * saturate(dot(n, bones.sun_dir.xyz) * 0.8 + 0.2), saturate(L.scatter * 0.33)) + bones_irradiance(n, p));
+  let keep = exp(-L.absorb * thick); var c = back * keep + body * (1.0 - exp(-L.scatter * thick));
+  for (var k = 0u; k < min(bones.counts.x, 16u); k++) { let g = bones_lights[k]; let d = g.pos - p; let r2 = dot(d, d); if (r2 < g.range * g.range) { c += L.color * g.color / max(r2, 0.05) * 0.08 * (1.0 - exp(-L.scatter * thick)); } }
+  let f0 = pow((L.ior - 1.0) / (L.ior + 1.0), 2.0); let F = f0 + (1.0 - f0) * pow(1.0 - ndv, 5.0); let rr = reflect(-v, n);
+  let mirror = mix(bones_reflection(rr, L.rough, p), max(back, bones.ground.rgb), smoothstep(0.02, -0.25, rr.y)); c = mix(c, mirror, F * smoothstep(0.0, 0.06, thick));
+  var m = bones_surface(vec3f(0), n, max(L.rough, 0.06), 0.0); m.ior = L.ior; if (bones.sun_dir.w > 0.0) { c += min(bones_brdf(m, v, bones.sun_dir.xyz) * bones.sun_color.rgb * shade, vec3f(12.0)); }
+  let grain = fbm(vec3f(p.x, p.y, p.z) * 14.0 - vec3f(s.a.y, 0.0, s.a.w) * fract(bones.eye.w) * 2.0); let white = smoothstep(0.70, 1.05, grain * 0.75 + s.a.x * L.foam * 0.85) * saturate(s.a.x * 5.0);
+  if (white > 0.0) { c = mix(c, bones_light(bones_surface(vec3f(0.86, 0.9, 0.92), n, 0.8, 0.0), p, fp.xy), white * 0.9); }
+  return Out(vec4f(bones_fog(c, p), smoothstep(0.1, 0.75, s.cover)), depth);
+}
+
+/// Two copies of the pattern slide with the matter and hide each other's jumps.
+fn flowing(p: vec3f, v: vec3f, scale: f32) -> f32 {
+  let slow = v * min(1.0, 1.2 / max(length(v), 1e-4)); let t = bones.eye.w * 0.35; let a = fract(t); let b = fract(t + 0.5); let w = abs(a * 2.0 - 1.0);
+  return mix(fbm((p - slow * (a - 0.5) * 2.86) * scale), fbm((p - slow * (b - 0.5) * 2.86) * scale + 31.0), w);
+}
+@fragment fn solid_(@builtin(position) fp: vec4f) -> Out {
+  let uv = fp.xy * bones.screen.zw; let s = fetch(uv); if (s.cover < 0.3) { discard; }
+  let p = point(uv, s.z); let clip = bones.vp * vec4f(p, 1); let v = normalize(bones.eye.xyz - p); var n = smoother(surface_normal(uv, s.z, p), p, v);
+  let e = 0.35 / L.grain; let f0 = flowing(p, s.a.yzw, L.grain); let g = vec3f(flowing(p + vec3f(e, 0, 0), s.a.yzw, L.grain), flowing(p + vec3f(0, e, 0), s.a.yzw, L.grain), flowing(p + vec3f(0, 0, e), s.a.yzw, L.grain)) - f0;
+  n = normalize(n - (g - n * dot(g, n)) * L.sparkle * 1.6); let ao = mix(0.35, 1.0, saturate(1.25 - through(p + n * L.cell, n, L.cell * 4.0, 3) / (L.cell * 2.0)));
+  var m = bones_surface(L.color * (0.62 + 0.76 * f0), n, L.rough, 0.0); m.ao = ao;
+  if (L.glow > 0.0) {
+    let k = cracks(p * L.grain * 0.45); let hot = s.a.x; let vein = 1.0 - smoothstep(0.02, 0.16, k.x + (f0 - 0.5) * 0.12); let skin = saturate((1330.0 - hot) / 260.0 + (f0 - 0.45) * 1.6);
+    let t = mix(hot + (f0 - 0.5) * 160.0, max(hot * 0.62, 480.0) + vein * 380.0 * saturate((hot - 650.0) / 350.0), smoothstep(0.15, 0.75, skin)); m.emissive = heat_color(t) * L.glow; m.albedo = mix(L.color, L.crust, skin) * (0.6 + 0.8 * f0); m.rough = mix(0.45, 0.92, skin);
+  }
+  if (L.scatter > 0.0) { m.translucency = L.scatter; }
+  return Out(vec4f(bones_fog(bones_light(m, p, fp.xy), p), smoothstep(0.3, 0.75, s.cover)), clip.z / clip.w);
+}
+"""
+
+const LIQUID_CAST: str = """
+@group(1) @binding(0) var<uniform> L: Look;
+@group(1) @binding(1) var<storage, read> pos: array<vec4f>;
+@group(1) @binding(3) var<storage, read> look: array<vec4f>;
+@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> @builtin(position) vec4f {
+  let p = pos[i]; let k = look[i]; if (p.w < 0.0 || (length(k.xyz) < 0.12 && k.w > 0.8)) { return vec4f(0, 0, -1, 1); } let m = bones_cast.vp; let x = normalize(vec3f(m[0][0], m[1][0], m[2][0])); let y = normalize(vec3f(m[0][1], m[1][1], m[2][1]));
+  let a = f32(v / 3u) * 1.0471976 + f32(i % 7u); let t = v % 3u; let c = select(vec2f(cos(a + f32(t) * 1.0471976), sin(a + f32(t) * 1.0471976)), vec2f(0), t == 0u) * L.radius * mix(0.45, 1.25, saturate(k.w * 2.0)); return m * vec4f(p.xyz + x * c.x + y * c.y, 1);
+}
+"""
+
+/// Bubbles and drops too small for the solver: they ride the grid, or fly.
+const SPRAY: str = """
+@group(1) @binding(0) var<uniform> M: Matter;
+@group(1) @binding(1) var<storage, read> pos: array<vec4f>;
+@group(1) @binding(2) var<storage, read> vel: array<vec4f>;
+@group(1) @binding(3) var<storage, read> gv: array<vec4f>;
+@group(1) @binding(4) var<storage, read_write> spray: array<vec4f>;  // 2 per drop: position and life, velocity and size
+@group(1) @binding(5) var solid: texture_3d<f32>;
+@group(1) @binding(6) var smp: sampler;
+@compute @workgroup_size(64) fn spray_step(@builtin(global_invocation_id) id: vec3u) {
+  let j = id.x; if (j * 2u + 1u >= arrayLength(&spray)) { return; } var p = spray[j * 2u]; var v = spray[j * 2u + 1u]; let h = hash1(j * 31u + T.n.w * 7919u);
+  if (p.w <= 0.0) { let i = h % max(T.part.x, 1u); let s = pos[i]; let r = rand3(h + 3u); if (s.w > 0.22 && r.x < s.w * s.w * 0.9) { let q = rand3(h + 11u) - 0.5; p = vec4f(s.xyz + q * T.cell * 1.3, 0.5 + r.y * 2.2); v = vec4f(vel[i].xyz * (0.9 + 0.35 * r.z) + (rand3(h + 5u) - 0.5) * length(vel[i].xyz) * 0.35, 0.35 + 0.65 * r.z * r.z); } else { spray[j * 2u].w = 0.0; return; } }
+  let g = (p.xyz - T.origin) / T.cell; if (any(g < vec3f(1)) || any(g > T.dims - 2.5)) { spray[j * 2u].w = 0.0; return; }
+  let b = vec3u(g); let f = fract(g); var a = vec4f(0); let d = vec3u(T.dims); for (var k = 0u; k < 8u; k++) { let o = vec3u(k & 1u, (k >> 1u) & 1u, k >> 2u); let w = mix(1.0 - f, f, vec3f(o)); let n = b + o; let q = gv[n.x + d.x * (n.y + d.y * n.z)]; let c = w.x * w.y * w.z; a += vec4f(q.xyz * q.w, q.w) * c; }
+  if (a.w > 0.35) { v = vec4f(mix(v.xyz, a.xyz / a.w + vec3f(0, 0.5, 0) * saturate(a.w - 0.5), 0.7), v.w); p.w -= T.dt * 0.7; } else { v = vec4f(v.xyz * (1.0 - 0.4 * T.dt) + T.gravity * T.dt, v.w); p.w -= T.dt * 0.45; }
+  var q = p.xyz + v.xyz * T.dt; let s = textureSampleLevel(solid, smp, (g + 0.5) / T.dims, 0.0); if (s.w < 0.02) { q += s.xyz * (0.02 - s.w); v = vec4f(v.xyz - s.xyz * min(dot(v.xyz, s.xyz), 0.0) * 1.2, v.w); p.w -= T.dt * 1.5; }
+  spray[j * 2u] = vec4f(q, p.w); spray[j * 2u + 1u] = v;
+}
+"""
+const SPRAY_DRAW: str = """
+@group(1) @binding(0) var<uniform> L: Look;
+@group(1) @binding(1) var<storage, read> spray: array<vec4f>;
+@group(1) @binding(2) var in_z: texture_2d<f32>;
+struct O { @builtin(position) p: vec4f, @location(0) uv: vec2f, @location(1) @interpolate(flat) c: vec4f, @location(2) @interpolate(flat) z: f32 };
+@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> O {
+  let a = spray[i * 2u]; let b = spray[i * 2u + 1u]; var o: O; o.p = vec4f(0, 0, -1, 1); if (a.w <= 0.0) { return o; } let q = vec2f(f32((0x16u >> v) & 1u), f32((0x34u >> v) & 1u)) * 2.0 - 1.0;
+  var c = bones.vp * vec4f(a.xyz, 1); let px = L.radius * 0.20 * b.w * bones.proj[1][1] * bones.screen.y * 0.5 / c.w; let r = max(px, 0.75); let fade = min(px / 0.75, 1.0);
+  o.z = c.w; c = vec4f(c.xy + q * r * 2.0 * bones.screen.zw * c.w, c.zw); o.p = c; o.uv = q; let lit = bones.sun_color.rgb * bones.sun_dir.w * bones_shadow(a.xyz, vec3f(0, 1, 0)) * 0.24 + bones_irradiance(vec3f(0, 1, 0), a.xyz);
+  o.c = vec4f(lit * 0.9, 0.62 * fade * saturate(a.w * 1.5)); return o;
+}
+@fragment fn fs(i: O) -> @location(0) vec4f {
+  let r = dot(i.uv, i.uv); if (r > 1.0) { discard; } let z = textureLoad(in_z, vec2i(i.p.xy * bones.screen.zw * L.size), 0).x; var a = i.c.a * (1.0 - r * r); if (z > 0.0 && i.z > z) { a *= exp(-(i.z - z) * 5.0); } return vec4f(i.c.rgb, a);
+}
+"""
