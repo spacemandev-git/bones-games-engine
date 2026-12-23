@@ -149,7 +149,7 @@ dark creases), a list of knobs, moves as text, and a function that turns knobs i
 
 | | triangles near, middle, far | joints | one tick, fast core / slow core |
 | --- | --- | --- | --- |
-| thornback | 5186, 3092, 1470 | 58 | 5 / 10 µs |
+| thornback | 5378, 3212, 1470 | 58 | 5 / 10 µs |
 | gustling | 5472, 3380, 1152 | 69 | 4 / 9 µs |
 | ashwarden | 2158, 1342, 874 | 118 | 16 / 32 µs |
 | grumm | 4735, 3168, 1132 | 68 | 9 / 18 µs |
