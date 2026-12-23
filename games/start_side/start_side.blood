@@ -1,0 +1,191 @@
+/// A side-scrolling game: run and jump along a harbour at dusk, gather the lights the storm blew away, bring them home to the lighthouse.
+/// The world is `assets/harbour.scene`: edit it while the game runs. Everything is 3D, play stays on the line z = 0.
+/// Tags give things their part: `danger` hurts who touches it, `lamp` is a place to start again.
+namespace start_side
+
+/// Metres between two lights that follow, and how close danger may come to the middle of the player.
+const APART: f32 = 0.55
+const TOUCH: f32 = 0.95
+
+pub struct Game {
+    k: kit.Kit
+    level: kit.Level
+    hero: kit.Hero
+    /// The lights that follow, nearest first.
+    lights: Vec<math.Vec3> = []
+    /// The last lamp reached, and how often the player had to go back to it.
+    lamp: u64 = 0
+    falls: u32 = 0
+    stride: f32 = 0.0
+    /// Seconds since the lights came home.
+    home: f32 = 0.0
+}
+
+pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
+    let k = kit.Kit.open(kit.KitDesc {
+        title: "Harbour Lights", tagline: "The storm blew the lights away. Bring them home.", assets: "games/start_side/assets", mouse_look: false
+        camera: "side distance 12 height 2.1 pitch -7 fov 40 lead 0.55 lead_max 3.2 window_x 0.5 window_y 1.6"
+        weather: sky.Weather.GOLDEN_HOUR, song: .Some(mixer.SongDesc { mood: .Calm, key: 5, seed: 21 })
+    })
+    k.unbind("forward")
+    k.unbind("back")
+    k.bind("jump", "Jump", app.KEY_SPACE, kit.PAD_A)
+    k.bind("run", "Sprint", app.KEY_LSHIFT, kit.PAD_X)
+    k.ready()
+    k.sound("jump", "jump")
+    k.sound("step", "soft footstep on wood")
+    k.sound("win", "fanfare")
+    let l = kit.Level.open(k, "harbour")
+    let h = kit.Hero.new(mut k, mut l.world, anim.HumanDesc { height: 1.6, head: 1.25, hair_style: .Bob, hair: math.Vec3.new(0.05, 0.015, 0.01), shirt: math.Vec3.new(0.86, 0.52, 0.04), trousers: math.Vec3.new(0.03, 0.07, 0.15), shoes: math.Vec3.new(0.55, 0.05, 0.04), sleeves: 1.0 }, math.Vec3.ZERO, 0.0)
+    h.walk = 5.0
+    h.run = 7.4
+    h.body.d.jump_height = 1.9
+    h.body.d.air_accel = 32.0
+    Game { k, level: l, hero: h }
+}
+/// A new round.
+fn Game.restart(mut g: Game) {
+    g.level.reset()
+    g.lights.clear()
+    g.lamp = 0
+    g.falls = 0
+    g.home = 0.0
+    g.back()
+}
+/// To the last lamp.
+fn Game.back(mut g: Game) {
+    let all = g.level.tagged("lamp")
+    if g.lamp < all.len() { g.hero.place(mut g.level.world, math.Vec3.new(all[g.lamp].x, all[g.lamp].y, 0.0), -std.f32.HALF_PI) }
+}
+fn Game.step(mut g: Game) needs { std.tasks.Tasks } {
+    if g.k.ticks == 1 { g.restart() }
+    // Falling is faster than rising: jumps feel light and still land when they should. The kit forgives early and late presses.
+    let jump = g.k.actions.pressed("jump")
+    if jump && g.hero.body.grounded { g.k.hear("jump") }
+    g.hero.body.d.gravity = if g.hero.body.vel.y < 0.0 { 2.4 } else { 1.7 }
+    g.hero.body.pos.z = 0.0
+    let go = if g.home > 0.0 { 0.0 } else { g.k.move_stick().x }
+    let before = g.hero.body.pos
+    g.hero.step(mut g.level.world, math.Vec3.new(go, 0.0, 0.0), g.k.actions.held("run"), jump && g.home == 0.0, true)
+    let feet = g.hero.body.pos
+    g.level.step(mut g.k, feet)
+    if g.hero.body.grounded { g.stride += feet.distance(before) }
+    if g.stride > 1.5 {
+        g.stride = 0.0
+        g.k.hear_at("step", feet)
+    }
+    if g.hero.body.landed > 6.0 { let _ = g.k.burst("dust", feet) }
+    for c in g.level.take(feet, 0.7) {
+        g.lights.push(c.2)
+        g.k.hear("light")
+        let _ = g.k.burst("glint", c.2)
+    }
+    // Lamps burn from the moment the player passes.
+    let lamps = g.level.tagged("lamp")
+    if g.lamp + 1 < lamps.len() && feet.x > lamps[g.lamp + 1].x && g.hero.body.grounded {
+        g.lamp += 1
+        g.k.hear("lamp")
+        let _ = g.k.burst("glint", lamps[g.lamp].add(math.Vec3.new(0.0, 3.2, 0.0)))
+    }
+    let hurt = false
+    for p in g.level.tagged("danger") { hurt = hurt || p.distance(feet.add(math.Vec3.new(0.0, 0.8, 0.0))) < TOUCH }
+    if hurt || feet.y < 0.25 {
+        g.k.hear(if hurt { "hurt" } else { "splash" })
+        let _ = g.k.burst(if hurt { "hit" } else { "spray" }, feet)
+        g.falls += 1
+        g.k.rig.shake.trauma = 0.5
+        g.back()
+    }
+    g.follow(feet)
+    g.finish(feet)
+    // The playtester's way: straight along the line, whatever lies between.
+    if g.k.agent.wants_way() is .Some(m) { g.k.agent.way(m.0, [feet, m.1]) }
+}
+/// The lights hang behind the player like beads on a string. At the end they rise to the lantern.
+fn Game.follow(mut g: Game, feet: math.Vec3) {
+    let t = g.k.ticks.to_f32() / 60.0
+    let front = feet.add(math.Vec3.new(0.0, 1.5, -0.35))
+    if g.home > 0.0 { front = front.lerp(g.level.find("lantern") ?? front, std.f32.smoothstep(0.2, 2.0, g.home)) }
+    for i in 0..g.lights.len() {
+        let gap = g.lights[i].sub(front)
+        let far = gap.length()
+        let room = if g.home > 0.0 { APART * (1.0 - (g.home / 2.4).min(1.0)) } else { APART }
+        if far > room { g.lights[i] = g.lights[i].lerp(front.add(gap.scale(room / far)), 0.35) }
+        front = g.lights[i].add(math.Vec3.new(0.0, (t * 2.6 + i.to_f32()).sin() * 0.012, 0.0))
+        g.lights[i] = front
+    }
+}
+fn Game.finish(mut g: Game, feet: math.Vec3) {
+    if g.home == 0.0 && g.hero.body.grounded && g.level.at_goal("lighthouse", feet, 1.6) {
+        g.home = kit.TICK
+        g.k.hear("win")
+    }
+    g.k.agent.goal("lighthouse", g.home > 0.0)
+    if g.home == 0.0 { return }
+    let before = g.home
+    g.home += kit.TICK
+    // The beam waits below the sea.
+    if before < 2.2 && g.home >= 2.2 {
+        g.level.slide("beam", 1.0)
+        g.k.hear("horn")
+    }
+    if g.home < 5.0 { return }
+    let all = g.lights.len().to_u32() + g.level.left()
+    let stars: u32 = 1 + if g.level.left() == 0 { 1 } else { 0 } + if g.falls == 0 { 1 } else { 0 }
+    g.k.over("The ships can see again", stars, [ui.Score { label: "Lights", value: "${g.lights.len()} of $all" }, ui.Score { label: "Falls", value: "${g.falls}" }, ui.Score { label: "Time", value: ui.clock(g.k.ticks.to_f32() / 60.0) }])
+}
+/// What glows: the lights that follow and the lamps that were reached.
+fn Game.glow(mut g: Game) {
+    let warm = math.Vec3.new(1.0, 0.62, 0.26)
+    if g.level.model("spark.txt") is .Some(m) { for p in g.lights { g.k.batch.push(m, math.Mat4.from_translation(p)) } }
+    if g.lights.len() > 0 { g.k.light(gfx.Light { pos: g.lights[0].add(math.Vec3.new(0.0, 0.2, 0.7)), range: 7.0, color: warm.scale(5.0 + 1.5 * g.lights.len().to_f32()), shadow: false }) }
+    let lamps = g.level.tagged("lamp")
+    for i in 0..lamps.len() { if i <= g.lamp { g.k.light(gfx.Light { pos: lamps[i].add(math.Vec3.new(0.0, 3.1, 0.5)), range: 13.0, color: warm.scale(70.0) }) } }
+}
+fn Game.hud(mut g: Game) {
+    let help = "${g.k.keys("left")} ${g.k.keys("right")} run   ·   ${g.k.keys("jump")} jump   ·   ${g.k.keys("run")} sprint"
+    let u = g.k.ui
+    u.open("lights", ui.Area { anchor: .TopLeft, dx: 22.0, dy: 18.0, dir: .Row, gap: 10.0 })
+    u.icon(.Flame, 30.0, ui.rgb(0xffc05a))
+    u.scene_text("${g.lights.len()} / ${g.lights.len().to_u32() + g.level.left()}", 28.0)
+    u.close()
+    if g.k.ticks < 420 {
+        u.open("line", ui.Area { anchor: .Bottom, dy: 30.0 })
+        u.scene_text(help, 22.0)
+        u.close()
+    }
+    g.k.ui = u
+}
+
+pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    if !g.k.begin() { return }
+    if g.level.follow(mut g.k) { g.restart() }
+    if g.level.ready { while g.k.tick() { g.step() } }
+    g.hero.film(mut g.k, g.level.world)
+    if !g.k.drawing() { return }
+    g.level.draw(mut g.k)
+    g.hero.draw(mut g.k)
+    g.glow()
+    if g.k.playing() { g.hud() }
+    g.k.show()
+}
+pub fn main() -> u8 {
+    provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
+        let g = init()
+        let saves: Vec<Game> = []
+        while !g.k.app.quit {
+            frame(mut g)
+            agent.rewind(g.k.agent.wish(), mut g, mut saves)
+        }
+        app.log("gpu ms: opaque ${rhi.timing(1)} late ${rhi.timing(2)} post ${rhi.timing(3)} sky ${rhi.timing(20) + rhi.timing(21) + rhi.timing(22) + rhi.timing(23)}, cpu ${g.k.cpu_ns / 1000} us")
+        0
+    }
+}
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat } { std.hot.box_new(init()) } }
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { rhi.Host, rhi.Plat, par.Web } {
+        let g: Game = std.hot.box_take(h)
+        frame(mut g)
+        std.hot.box_put(h, move g)
+    }
+}
