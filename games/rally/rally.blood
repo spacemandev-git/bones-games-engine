@@ -55,6 +55,10 @@ pub struct Game {
     last_tape: Option<logic.Tape> = Option.None
     cams: Cams
     view: seq.View = seq.View {}
+    /// The camera of the tick just played, for recorded pictures.
+    seen: seq.View = seq.View {}
+    /// The farthest metre that was already rewarded.
+    far: f32 = 0.0
     record: bool = false
     settle: f32 = 0.0
     split: Option<f32> = Option.None
@@ -310,7 +314,8 @@ fn Game.tick(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     }
     g.was_air = c.air
     g.split_age += vehicle.TICK
-    if quiet { return }
+    if g.agent.recording() { g.told() }
+    if quiet && !g.agent.recording() { return }
     let rain_ = rain(g.race[0].setup.weather, g.race[0].seconds())
     let drift = if g.cams.seat is .Trackside || g.mode is .Menu { math.Vec3.ZERO } else { c.body.vel }
     g.world[0].fx.tick(g.race[0], g.view.eye, drift, rain_)
@@ -407,6 +412,7 @@ fn Game.screens(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
             }
         }
         .Drive => {
+            if g.agent.recording() { return }
             if !paused || g.open == "hold" { g.touch = hud(mut g.ui, g.dash) } else if g.page is .Settings {
                 if g.settings_page() { g.page = .Title }
             } else {
@@ -467,6 +473,7 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
         g.present_flat()
         return
     }
+    if g.agent.variant() is .Some(v) { g.vary(v) }
     // The pointer works the menus only; the keys drive.
     g.hands.read(g.app.input, pad, g.app.w, g.app.h)
     g.keys.read(g.app.input, pad, g.app.w, g.app.h)
@@ -518,7 +525,7 @@ fn Game.present_flat(mut g: Game) needs { rhi.Host, rhi.Plat } {
 fn dirt(run: f32, wet: f32) -> f32 { (smooth(760.0, 3400.0, run) * 0.55 + smooth(1880.0, 2130.0, run) * 0.3) * (1.0 - wet * 0.25) }
 
 fn Game.picture(mut g: Game, t0: f64) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
-    let alpha = if g.fast > 0 || g.clock.paused { 1.0 } else { g.clock.alpha }
+    let alpha = if g.fast > 0 || g.clock.paused || g.agent.recording() { 1.0 } else { g.clock.alpha }
     let t = g.race[0].seconds()
     let weather = g.race[0].setup.weather
     let body = g.race[0].racers[0].between(alpha)
@@ -530,7 +537,7 @@ fn Game.picture(mut g: Game, t0: f64) needs { rhi.Host, rhi.Plat, std.tasks.Task
         if want != g.cams.seat { g.cams.sit(want, true) }
     }
     let d = g.race[0].racers[0].car.desc.clone()
-    let v = if still { orbit(g.world[0].stage, body.pos, seq.yaw_of(body.forward()), g.app.time.to_f32(), if d.size.z > 4.4 { 1.12 } else { 1.0 }) } else { g.cams.tick(g.world[0].stage, g.world[0].layout, body, d, g.race[0].racers[0].air == 0.0, dt) }
+    let v = if still { orbit(g.world[0].stage, body.pos, seq.yaw_of(body.forward()), g.app.time.to_f32(), if d.size.z > 4.4 { 1.12 } else { 1.0 }) } else if g.agent.recording() { g.seen } else { g.cams.tick(g.world[0].stage, g.world[0].layout, body, d, g.race[0].racers[0].air == 0.0, dt) }
     // Before the start the camera comes round from the front.
     if g.mode is .Drive && t < -1.2 && g.cams.seat != .Trackside {
         let k = seq.smooth(((t + 3.6) / 2.4).clamp(0.0, 1.0))
@@ -566,13 +573,13 @@ fn Game.picture(mut g: Game, t0: f64) needs { rhi.Host, rhi.Plat, std.tasks.Task
         w.fx.v.lights(mut lights)
         w.fx.v.upload()
         // Blur from speed, a little more behind the wheel.
-        w.scene.frame.post.motion_blur = if g.settings.access.reduced_motion || g.clock.paused && g.open != "hold" || still { 0.0 } else { 0.38 / std.num.max(g.fast, 1).to_f32() }
+        w.scene.frame.post.motion_blur = if g.settings.access.reduced_motion || g.clock.paused && g.open != "hold" || still || g.agent.recording() { 0.0 } else { 0.38 / std.num.max(g.fast, 1).to_f32() }
         w.draw(g.app, cam, g.app.time, weather, t, movers, lights, mut c)
     }
     g.world.push(move w)
     // The interface last.
     g.ui.finish()
-    if (g.mode is .Drive && !g.clock.paused) || g.mode is .Replay { paint_hud(mut g.ui, g.dash, g.app.w.to_f32(), g.app.h.to_f32()) }
+    if (g.mode is .Drive && !g.clock.paused && !g.agent.recording()) || g.mode is .Replay { paint_hud(mut g.ui, g.dash, g.app.w.to_f32(), g.app.h.to_f32()) }
     g.paint.draw(mut g.ui.canvas, mut c, .None)
     g.agent.count(c)
     g.cpu += rhi.Plat.now_ms() - t0
