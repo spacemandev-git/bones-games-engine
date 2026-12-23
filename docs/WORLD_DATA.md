@@ -45,7 +45,7 @@ A shard is a tar file. An episode lies in one shard, its frames in order. Files 
 | `E000123-000456.rgb.png` | 8 bits, sRGB | the picture, without interface |
 | `E000123-000456.labels.npz` | a zip file, for `numpy.load` | the arrays below, one for every label |
 | … `depth` | float16, h x w | metres **along the camera's axis**, not along the ray; `inf` where there is only sky |
-| … `ids` | uint32, h x w | which object: 0 sky, 1 nobody said, 2 ground, 3 water, 4 plants, from 256 on single things |
+| … `ids` | uint32, h x w | which object: 0 sky, 1 nobody said, 2 ground, 3 water, 4 plants, 10 cloth, from 256 on single things |
 | … `classes` | uint8, h x w | index into `classes`; 0 nothing, 1 nobody said, from 64 on a game's own |
 | … `normals` | int8, h x w x 3 | direction of the surface in the world, times 127; 0 for sky |
 | … `flow` | float16, h x w x 3 | `x, y`: pixels to where the same spot of the same thing was **in the frame before**, y down. `seen`: 1 when it was to be seen there, else 0 |
@@ -100,7 +100,7 @@ episodes of a small world of boxes whose labels are exact.
 - **The same again.** The simulation repeats bit for bit on any machine with the same build of the game; `hash` holds its state once a second and `--again` compares. **Pictures do not**: another graphics card, driver or browser
   rounds otherwise, so colours may differ in their last bits and an edge by a pixel. On one card with one driver we got the same bytes. The hash covers the state, never the picture.
 - **What one can see through.** Labels show the first solid surface behind it. Glass, smoke, rain, sparks and light in the air have no depth, number or flow of their own; they are in the picture only, and `marks` has bit 1 where they change it. Leaves and fences are solid where they are drawn and open in their holes.
-- **Mirrors and water** carry the depth of their surface, not of what is reflected in it. Nobody knows how water moves: its flow has `seen` 0.
+- **Mirrors and water** carry the depth of their surface, not of what is reflected in it. How a spot of water or cloth moved is not known: `seen` is 0 there.
 - **What nobody described** (a shader of the game's own without labels) has number and class 1, bit 2 in `marks`, true depth, normal 0 and `seen` 0. Leave it out of a loss instead of learning it as a thing.
 - **float16.** Depth comes in steps of 1 part in 1024 to 2048: 6 cm at 100 m, 1 mm at 2 m. Slopes taken from depth far away are stairs; use the normals.
 - **Shadows and light** have no flow: a shadow that moves over the ground is a change of colour on ground that stands still.
