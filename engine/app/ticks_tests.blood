@@ -1,0 +1,180 @@
+namespace app
+
+/// A screen that shows `hz` pictures a second, seen through a clock that is `noise` ms off (one standard deviation).
+struct Screen { hz: f64, noise: f64, seed: u32 = 1, at: f64 = 5000.0 }
+@overflow(wrap) fn Screen.rnd(mut s: Screen) -> f64 {
+    s.seed = s.seed * 1664525 + 1013904223
+    (s.seed >> 8).to_f64() / 16777216.0
+}
+/// The next picture but `skip`: when it is shown, and when the game believes that its frame began.
+fn Screen.next(mut s: Screen, skip: u32) -> (f64, f64) {
+    s.at += 1000.0 / s.hz * (1 + skip).to_f64()
+    let g: f64 = -6.0
+    for _ in 0..12 { g += s.rnd() }
+    (s.at, s.at + g * s.noise)
+}
+/// What a run looked like, without its first two seconds.
+struct Seen {
+    frames: f64 = 0.0
+    /// Share of the frames whose step is over 4 % of a picture off, and the worst step, in pictures.
+    uneven: f64 = 0.0
+    worst: f64 = 0.0
+    /// Share of the frames with another number of ticks than the last one.
+    changes: f64 = 0.0
+    /// The furthest that the game's time went from the real one since then, in ms.
+    drift: f64 = 0.0
+}
+fn watch(hz: f64, noise: f64, seconds: f64) -> Seen {
+    let s = Screen { hz, noise }
+    let a = App { input: Input.new() }
+    let (r, t) = (Seen {}, Ticks {})
+    let (from, last, was): (f64, u32, f64) = (0.0, 0, 0.0)
+    for i in 0..(seconds * hz).to_u64() {
+        let (real, seen) = s.next(0)
+        let step = a.pulse.step(seen)
+        a.time += step / 60.0
+        let n = t.due(a)
+        if i.to_f64() == (hz * 2.0).floor() { from = real / 1000.0 - a.time }
+        if i.to_f64() > hz * 2.0 {
+            // Where something that moves one metre a tick is drawn.
+            let off = (a.pulse.ran - 1.0 + t.alpha.to_f64() - was - 60.0 / hz).abs() * hz / 60.0
+            r.frames += 1.0
+            if off > 0.04 { r.uneven += 1.0 }
+            r.worst = std.f64.max(r.worst, off)
+            if n != last { r.changes += 1.0 }
+            r.drift = std.f64.max(r.drift, (real / 1000.0 - a.time - from).abs() * 1000.0)
+        }
+        was = a.pulse.ran - 1.0 + t.alpha.to_f64()
+        last = n
+    }
+    r.uneven /= r.frames
+    r.changes /= r.frames
+    r
+}
+test "motion is even on screens of every rate, however late frames begin, and time never drifts" {
+    for hz in [30.0f64, 50.0, 59.94, 60.0, 60.02, 75.0, 90.0, 119.88, 120.0, 144.0, 165.0, 240.0] { for noise in [0.0f64, 0.1, 0.5] {
+        let r = watch(hz, noise, 60.0)
+        assert r.uneven == 0.0 && r.worst < 0.03 && r.drift < 12.0
+    } }
+    for hz in [59.94f64, 60.0, 75.0, 90.0, 120.0] {
+        let r = watch(hz, 1.5, 60.0)
+        assert r.uneven == 0.0 && r.worst < 0.03 && r.drift < 12.0
+    }
+    // At these a clock so far off is a quarter of a picture off.
+    for hz in [144.0f64, 165.0] { assert watch(hz, 1.0, 60.0).uneven == 0.0 }
+}
+test "at 60 Hz every picture gets one tick, and at 59.94 Hz one in a thousand gets none" {
+    for noise in [0.0f64, 0.5, 1.5, 2.5] {
+        assert watch(60.0, noise, 120.0).changes == 0.0 && watch(30.0, noise, 120.0).changes == 0.0
+        let r = watch(59.94, noise, 120.0)
+        assert r.changes > 0.0 && r.changes < 0.003
+    }
+}
+/// Steps after the first five seconds of 60 Hz, when `bad` says what comes instead of a picture's length, in ms.
+fn after(bad: [f64], hz: f64, noise: f64) -> (Vec<f64>, Pulse, f64) {
+    let (s, p, out) = (Screen { hz, noise }, Pulse {}, Vec.new<f64>())
+    for _ in 0..(hz * 5.0).to_u64() { let _ = p.step(s.next(0).1) }
+    for b in bad {
+        s.at += b
+        out.push(p.step(s.at))
+    }
+    let was = p.shown - s.at * 0.06
+    for _ in 0..(hz * 5.0).to_u64() { out.push(p.step(s.next(0).1)) }
+    (out, p, was)
+}
+test "a hiccup is one longer step, and after it all is as before" {
+    let one = 1000.0f64 / 60.0
+    let (v, _, _) = after([one * 4.0], 60.0, 0.5)
+    assert (v[0] - 4.0).abs() < 0.1
+    for x in v[1..] { assert x == 1.0 }
+    // Natively the frames after it come at once, to fill the row of waiting pictures.
+    let (v, p, was) = after([one * 4.0, 1.0, 1.0, one * 2.0 - 2.0], 60.0, 0.3)
+    assert (v[0] - 4.0).abs() < 0.1
+    for x in v[1..] { assert x > 0.9 && x < 1.06 }
+    assert was > 0.5 && (p.beat - p.shown).abs() < 0.7
+}
+test "nobody races after a tab was away, and a very slow machine gets no more than 0.1 s a picture" {
+    let (v, _, _) = after([60000.0], 60.0, 0.5)
+    assert v[0] == 1.0
+    for x in v[1..] { assert x > 0.95 && x < 1.05 }
+    let (v, p) = (Vec.new<f64>(), Pulse {})
+    for i in 0..100 { v.push(p.step(i.to_f64() * 400.0)) }
+    for x in v[2..] { assert x == 6.0 }
+    // Eight pictures a second are fast enough for almost real time, twelve for all of it.
+    let (sum, p) = (0.0f64, Pulse {})
+    for i in 0..1200 { sum += p.step(i.to_f64() * 1000.0 / 12.0) }
+    assert (sum - 6000.0).abs() < 20.0
+}
+test "a machine that skips every other picture now and then keeps the beat and the time" {
+    let (s, p) = (Screen { hz: 60.0, noise: 0.5 }, Pulse {})
+    let (from, sum) = (0.0f64, 0.0f64)
+    for i in 0..3000 {
+        let skip: u32 = if s.rnd() < 0.4 { 1 } else { 0 }
+        let (real, seen) = s.next(skip)
+        let step = p.step(seen)
+        sum += step
+        if i == 200 { from = real * 0.06 - sum }
+        if i > 200 { assert (step - 1.0 - skip.to_f64()).abs() < 0.05 && (real * 0.06 - sum - from).abs() < 0.8 }
+    }
+}
+test "a window on another screen, and a screen that changes its rate, are followed" {
+    let s = Screen { hz: 60.0, noise: 0.3 }
+    let p = Pulse {}
+    for hz in [60.0f64, 144.0, 90.0, 60.0, 120.0] {
+        s.hz = hz
+        for i in 0..(hz * 4.0).to_u64() {
+            let step = p.step(s.next(0).1)
+            if i.to_f64() > hz { assert (step * hz / 60.0 - 1.0).abs() < 0.05 }
+        }
+    }
+    // Between 48 and 120 pictures a second, there and back in ten seconds.
+    let (from, sum) = (0.0f64, 0.0f64)
+    for i in 0..4000 {
+        s.hz = 84.0 + 36.0 * (s.at / 10000.0 * std.f64.TAU).sin()
+        let (real, seen) = s.next(0)
+        let step = p.step(seen)
+        sum += step
+        if i == 300 { from = real * 0.06 - sum }
+        if i > 300 { assert (step * s.hz / 60.0 - 1.0).abs() < 0.13 && (real * 0.06 - sum - from).abs() < 4.0 }
+    }
+}
+test "a camera and the one it follows show the same moment, whichever way they are drawn between ticks" {
+    for hz in [45.0f64, 60.0, 75.0, 90.0, 144.0, 165.0] {
+        let (s, a, t) = (Screen { hz, noise: 0.4 }, App { input: Input.new() }, Ticks {})
+        // What walks, what the ticks before it left, and what was drawn after the last ticks.
+        let (was, now, drawn, old, last): (f32, f32, f32, f32, f32) = (0.0, 0.0, 0.0, 0.0, 0.0)
+        for i in 0..2000 {
+            let _ = a.pulse.step(s.next(if i % 97 == 0 { 2 } else { 0 }).1)
+            for _ in 0..t.due(a) {
+                was = now
+                now += 0.05
+            }
+            let (k, fresh) = t.between()
+            if fresh {
+                old = drawn
+                drawn = now
+            }
+            let (hero, all) = (was + (now - was) * t.alpha, old + (drawn - old) * k)
+            assert (hero - all).abs() < 0.0002 && t.alpha > 0.0 && t.alpha <= 1.0
+            if i > 200 { assert hero > last }
+            assert now - hero <= 0.0501
+            last = hero
+        }
+    }
+}
+test "without a screen the ticks come as ever: from the length of the frames, and only the newest is seen" {
+    let (a, t, carry) = (App { input: Input.new(), live: false }, Ticks {}, 0.0f32)
+    // Whole ticks, a film's subframes, and slow motion.
+    let film: [f32; 8] = [0.018760417, 0.0020833334, 0.0020833334, 0.0020833334, 0.0020833334, 0.0020833334, 0.0020833334, 0.0020833334]
+    for i in 0..3000u64 {
+        a.dt = if i < 1000 { 1.0 / 60.0 } else if i < 2000 { film[i % 8] } else { 1.0 / 240.0 }
+        carry = std.f32.min(carry + a.dt, 0.1)
+        let n: u32 = 0
+        while carry > 0.0166 {
+            carry -= 1.0 / 60.0
+            n += 1
+        }
+        assert t.due(a) == n && t.alpha == 1.0 && t.between() == (1.0, n > 0) && t.back() == 0.0
+        if i < 1000 { assert n == 1 }
+    }
+}
