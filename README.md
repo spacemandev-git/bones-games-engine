@@ -60,6 +60,8 @@ tools/bones new my_world --kind world  # a shared world, small enough to read
 tools/bones new my_game --kind coop    # or two players over the network
 ```
 
+**Residents** live in such a world while the players are away: a home, a wish, habits and a budget of thoughts, in a few lines of text. They wake when something concerns them, and go on with their habits when no program thinks for them. This is **experimental**: new in 0.2, and names and files may still change. A program that thinks for them runs with all the rights of your server, so use only one you trust ([engine/residents](engine/residents/README.md)).
+
 Step by step: [docs/uses/worlds-for-many.md](docs/uses/worlds-for-many.md)
 
 <br clear="right">
@@ -73,6 +75,15 @@ A number builds each world, so there are as many as you ask for, and the same se
 ```sh
 tools/bones record my_game --hours 10 --layers rgb,depth,ids,classes,normals,flow
 ```
+
+**Bench** makes a game a fair test for agents and models: a small text file sets the task, the seeds, the time and the score. A clean copy of the game replays the inputs and works the score out again, so nobody marks their own work. A player runs on your machine with your rights; the bench measures honest players, it does not catch every cheat. No learned model has been measured with it yet.
+
+```sh
+tools/bones bench run start_third
+tools/bones players my_game
+```
+
+**Players** are programs that try your game. They are told what the figure could see and hear, answer with words such as `go star 3; take star 3`, and hand in faults that replay. Scripted ones come with the engine; a model of your own can be connected, and none is needed.
 
 Step by step: [docs/uses/worlds-to-learn-from.md](docs/uses/worlds-to-learn-from.md)
 
@@ -281,6 +292,9 @@ build/model_demo guide recipes      # teaches the language
 - **[net](engine/net/README.md)**: rollback for 2 to 8 players, or a host that sends each client what is near it. Rooms by code, late joining, a new host when the old one leaves, and a relay of your own for play across the internet.
 - **[realm](engine/realm/README.md)**: a world on a server of its own that hundreds or thousands share, for native games and browsers: encrypted, saved every second, with limits against strangers. [ws](engine/ws/README.md) has the sockets, [swarm](tools/swarm/README.md) the thousand test players.
 
+### Life in a world
+- **[residents](engine/residents/README.md)**: characters with a home, wishes, habits, a memory and a daily budget of thoughts, who live on while the players are away. Experimental: [docs/RESIDENTS.md](docs/RESIDENTS.md).
+
 ### Cinematics
 - **[seq](engine/seq/README.md)**: gameplay cameras, films written in film words (“slow dolly in from low angle, then orbit left”), a critic that checks framing and hidden subjects, and a recorder.
 - **[theatre](engine/theatre/README.md)**: plays a film's voices, sounds, effects and clips by name. Actors speak their subtitles with moving lips.
@@ -292,11 +306,13 @@ build/model_demo guide recipes      # teaches the language
 - **[gltf](engine/gltf/README.md)**: reads and writes glTF, OBJ, STL and PLY.
 
 ### Foundation
-- **[app](engine/app/README.md)**: window, main loop and input. **[geo](engine/geo/README.md)**: meshes, materials, ground. **[par](engine/par/README.md)**: work for all cores, in browsers too. **[rhi](engine/rhi/README.md)**: graphics card and platform.
+- **[app](engine/app/README.md)**: window, main loop and input. **[geo](engine/geo/README.md)**: meshes, materials, ground. **[par](engine/par/README.md)**: work for all cores, in browsers too. **[rhi](engine/rhi/README.md)**: graphics card and platform. **[wgsl](engine/wgsl/README.md)**: turns shaders into GLSL for browsers without WebGPU.
 
 ### Agent tools
 - **[agent](engine/agent/README.md)**: lets a running game be seen, driven and tested from outside.
 - **[tools/record](docs/WORLD_DATA.md)**: plays a game by itself, for hours, and writes what happened as training data, each frame with its action, distances, things and motion.
+- **[bench](engine/bench/README.md)**: tasks, runs and tables that say which player is better: [docs/BENCH.md](docs/BENCH.md).
+- **[episode](engine/episode/README.md)**: the files and hashes of recorded play.
 - **[hotload](engine/hotload/README.md)**: swaps the code of a running game in 0.2 to 0.4 s and keeps its state.
 
 ## How agents work with it
@@ -377,17 +393,17 @@ The package READMEs name further limits.
 
 ## Packages
 
-49 packages under `engine/`. Most depend only on the foundation ones and take plain data from the others. `stage`, `cast`, `kit` and `theatre` are built from several.
+57 packages under `engine/`. Most depend only on the foundation ones and take plain data from the others. `stage`, `cast`, `kit` and `theatre` are built from several.
 
 | Group | Packages |
 | --- | --- |
-| Foundation | `rhi` graphics card and platform · `app` window, loop, input · `geo` meshes, ground, rays · `par` threads · `gfx` renderer |
+| Foundation | `rhi` graphics card and platform · `wgsl` shaders for WebGL2 · `app` window, loop, input · `geo` meshes, ground, rays · `par` threads · `gfx` renderer |
 | Look | `sky` `gi` `rays` `mat` `press` `vgeo` `vfx` |
 | World | `globe` `stage` `terrain` `foliage` `town` `plans` `floorplan` `city` `water` `scene` |
 | Motion | `phys` `vehicle` `cloth` `fluid` `anim` `cast` |
-| Play | `kit` `logic` `nav` `net` `ws` `realm` `organ` `graft` `nerve` `wasm` |
+| Play | `kit` `logic` `nav` `net` `ws` `realm` `residents` `organ` `graft` `nerve` `wasm` |
 | Senses | `mixer` `ui` `sprite` `art` `puppet` `letters` `seq` `theatre` |
-| Making | `model` `asset` `blocks` `gltf` `agent` `hotload` |
+| Making | `model` `asset` `blocks` `gltf` `agent` `bench` `episode` `hotload` |
 
 How they fit together: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Commands for people: `tools/blood check`, `tools/test.sh NAME` (tests of one package; all without a name), `tools/blood lint`.
 Use `tools/blood` instead of `blood`: it limits how many compilers run at once.
