@@ -123,6 +123,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - The isles: the help stands on a dark plate and is larger; the camera goes round houses and under trees instead of into them.
 - `tools/bones playtest` no longer fails a game for slow frames while other programs use the GPU, or for one lone slow frame while the machine is overloaded: it notes them. On Linux with an NVIDIA card it can now tell, and so can `profile`.
 - `tools/bones playtest` looks for one goal by random moves for a minute at most, and says when a slow start of the game makes the test long.
+- Windmill Village: the child you play is low-poly, `rambler` of `cast`: a face you can read from afar, and a scarf that flies.
 
 ### Fixed
 - `town`: where a wing meets a higher house, its eaves no longer hang through the ceiling of the room behind the wall.
