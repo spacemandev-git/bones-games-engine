@@ -203,6 +203,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - A recipe for a line in any script with a caret that never cuts a letter.
 
 ### Changed
+- `cast`, `anim`: every ready character looks and moves better, and your recipes stay as they are. Bodies, sleeves and hands are one surface that bends without folds; armour is made of plates that slide over each other; clothes, straps and bags lie on the body and stay outside it in every move; hair, faces and skin have finer detail; walks, falls and blows have weight. What you have to do: take still pictures of your game again, and if you replay recorded input, record it anew, for a hit now moves whoever is hit by a step.
 - `ui`: `scene_text` keeps off the edges of a narrow screen, and in a column in the middle of the screen its lines are centred.
 - `cast`: a recipe with a key nobody reads, or a number nobody can use (`face lenght=3`, `body height=0`, `hair locks=100000`), is refused with its line, what is allowed and the nearest word. They were taken in silence before.
 - `cast`, `anim`: gestures and moves take the whole person: weight, chest and head go first, the hand comes last, wrists follow late, and each move brings its face. `hit`, `get_up_back` and `get_up_front` now travel (a step back, a step forward): a game that places the body itself reads the way from the clip's root.
