@@ -32,7 +32,7 @@ struct Show { name: str, file: u32, model: geo.Model = geo.Model {}, prop: u32 =
 struct Gallery {
     app: app.App
     frame: gfx.Frame
-    stage: Stage
+    batch: gfx.Batch
     shows: Vec<Show> = []
     room: u32
     /// The plinth the camera looks at; -1 shows them all.
@@ -57,8 +57,8 @@ fn made(text: str) -> geo.Model needs { rhi.Plat, std.tasks.Tasks } {
 fn open_gallery() -> Gallery needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let a = app.App.open("Bones: thirty models from text", 1600, 900)
     let f = gfx.Frame.new()
-    let s = Stage.new(f, bake_with().texture)
-    let room = s.add(made(ROOM))
+    let b = gfx.Batch.new(f)
+    let room = b.add(made(ROOM))
     let shows: Vec<Show> = []
     // Run by hand from the repository the recipes are here; tools name the folder in BONES_ASSETS.
     let folder = if std.os.target() is .Wasm || app.env("BONES_ASSETS").is_some() { "" } else { "games/model_demo/assets/" }
@@ -70,14 +70,14 @@ fn open_gallery() -> Gallery needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
         let p = math.Vec3.new(turn.sin() * r, [0.0f32, 0.8, 1.8][row], -turn.cos() * r)
         // Fronts look along -Z; turn them to the middle of the room.
         let at = math.Transform.from_rotation_translation(math.Quat.from_rotation_y(std.f32.PI - turn), p)
-        shows.push(Show { name: name.clone(), file: rhi.Plat.file_open("${folder}${name}.txt"), plinth: s.add(made(PLINTH.replace("NAME", std.text.upper(name)).replace("SIZE", "${std.f32.min(0.095, 0.54 / name.len().to_f32())}"))), at, eye: math.Vec3.new(-turn.sin(), 0.0, turn.cos()) })
+        shows.push(Show { name: name.clone(), file: rhi.Plat.file_open("${folder}${name}.txt"), plinth: b.add(made(PLINTH.replace("NAME", std.text.upper(name)).replace("SIZE", "${std.f32.min(0.095, 0.54 / name.len().to_f32())}"))), at, eye: math.Vec3.new(-turn.sin(), 0.0, turn.cos()) })
         spot += 1
         if spot == ROWS[row] {
             spot = 0
             row += 1
         }
     }
-    let g = Gallery { app: a, frame: f, stage: s, shows: move shows, room, eye: WIDE_EYE, target: WIDE_TARGET }
+    let g = Gallery { app: a, frame: f, batch: b, shows: move shows, room, eye: WIDE_EYE, target: WIDE_TARGET }
     if app.env("SHOW") is .Some(v) { for i in 0..g.shows.len() { if g.shows[i].name == v { g.focus = i.to_i32() } } }
     g
 }
@@ -102,9 +102,9 @@ fn Gallery.build_next(mut g: Gallery) needs { rhi.Host, rhi.Plat, std.tasks.Task
         g.shows[i].fit = math.Transform.from_translation(math.Vec3.new(0.0, 0.556, 0.0)).mul(math.Transform.from_scale(math.Vec3.splat(k))).mul(math.Transform.from_translation(foot.neg()))
         g.shows[i].height = size.y * k
         g.shows[i].triangles = triangles(m)
-        g.shows[i].prop = g.stage.add(m)
-        // Only the skeleton of the scene is needed from now on.
-        g.shows[i].model = geo.Model { nodes: m.nodes.clone(), skeletons: m.skeletons.clone(), clips: m.clips.clone() }
+        g.shows[i].prop = g.batch.add(m)
+        // Only what moves is needed from now on.
+        g.shows[i].model = geo.Model { nodes: m.nodes.clone(), clips: m.clips.clone() }
         g.shows[i].filled = true
         return
     }
@@ -163,34 +163,32 @@ fn frame_gallery(mut g: Gallery) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     g.steer()
     let t0 = rhi.Plat.now_ms()
     let t = g.app.time.to_f32()
-    g.stage.clear()
-    g.stage.push_still(g.room, math.Mat4.IDENTITY)
+    g.batch.clear()
+    g.batch.push(g.room, math.Mat4.IDENTITY)
     for i in 0..g.shows.len() {
         let s = g.shows[i]
-        g.stage.push_still(s.plinth, s.at.to_mat4())
+        g.batch.push(s.plinth, s.at.to_mat4())
         if !s.filled { continue }
         // Each turns to and fro at its own pace around its best side.
         let sway = math.Transform.from_rotation_y(0.55 + (t * 0.35 + i.to_f32() * 1.7).sin() * 0.45)
         let clips = s.model.clips.len()
         let clip = if clips > 0 { s.model.clips[((t / 6.0).to_u64() + i) % clips].name.clone() } else { "" }
-        let world = model.pose(s.model, clip, t)
-        let skin = model.skin_matrices(s.model, world)
-        g.stage.push(s.prop, s.at.mul(sway).mul(s.fit).to_mat4(), world, skin)
+        g.batch.push_posed(s.prop, s.at.mul(sway).mul(s.fit).to_mat4(), model.pose(s.model, clip, t), [])
     }
-    g.stage.upload()
+    g.batch.upload()
     let sky = gfx.Environment { sun_dir: math.Vec3.new(-0.42, 0.72, 0.62), sun_color: math.Vec3.new(5.6, 4.9, 4.1), zenith: math.Vec3.new(0.20, 0.27, 0.40), horizon: math.Vec3.new(0.60, 0.62, 0.66), ground: math.Vec3.new(0.24, 0.22, 0.20), fog_density: 0.012, fog_falloff: 0.02, shadow_distance: 34.0 }
     g.frame.begin(g.app.w, g.app.h, g.app.time, gfx.Camera { eye: g.eye, target: g.target, fov: if g.app.w > g.app.h { 0.88 } else { 1.2 } }, sky, [gfx.Light { pos: math.Vec3.new(6.0, 5.0, -1.0), range: 18.0, color: math.Vec3.new(12.0, 16.0, 24.0) }, gfx.Light { pos: math.Vec3.new(-5.0, 6.5, -7.0), range: 16.0, color: math.Vec3.new(30.0, 19.0, 9.0) }])
     let c = rhi.Cmd.new()
-    for k in 0..gfx.CASCADES {
-        g.frame.begin_shadow(mut c, k)
-        g.stage.record(mut c, g.stage.shadow, false)
+    for v in g.frame.shadows() {
+        g.frame.begin_shadow(mut c, v)
+        g.batch.cast(mut c)
         c.end()
     }
     g.frame.begin_opaque(mut c)
-    g.stage.record(mut c, g.stage.solid, false)
+    g.batch.draw(mut c)
     c.end()
     g.frame.begin_late(mut c)
-    g.stage.record(mut c, g.stage.glass, true)
+    g.batch.draw_late(mut c)
     c.end()
     g.frame.finish(mut c)
     g.cpu_ms = g.cpu_ms * 0.95 + (rhi.Plat.now_ms() - t0) * 0.05
@@ -206,5 +204,5 @@ fn Gallery.report(g: Gallery) -> str {
         n += 1
         tris += s.triangles
     } }
-    "${n} models, $tris triangles, ${g.stage.patterns.len()} patterns, built in ${g.build_ms} ms; cpu ${g.cpu_ms} ms a frame; least gpu ms: opaque ${g.gpu_ms[0]} late ${g.gpu_ms[1]} post ${g.gpu_ms[2]}"
+    "${n} models, $tris triangles, built in ${g.build_ms} ms; cpu ${g.cpu_ms} ms a frame; least gpu ms: opaque ${g.gpu_ms[0]} late ${g.gpu_ms[1]} post ${g.gpu_ms[2]}"
 }

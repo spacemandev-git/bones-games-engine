@@ -11,12 +11,40 @@ const BLIT_WGSL: str = """
 struct O { @builtin(position) p: vec4f, @location(0) uv: vec2f };
 @vertex fn vs(@builtin(vertex_index) i: u32) -> O { let q = vec2f(f32((i << 1u) & 2u), f32(i & 2u)); return O(vec4f(q * 2.0 - 1.0, 0.0, 1.0), vec2f(q.x, 1.0 - q.y)); }
 @fragment fn fs(i: O) -> @location(0) vec4f { return textureSampleLevel(src, lin, i.uv, 0.0); }
+/// Normal maps kept in two channels get their third back.
+@fragment fn dent(i: O) -> @location(0) vec4f { let q = textureSampleLevel(src, lin, i.uv, 0.0).xy * 2.0 - 1.0; return vec4f(vec3f(q, sqrt(max(1.0 - dot(q, q), 0.0))) * 0.5 + 0.5, 1.0); }
 /// Keeps the opaque share of cut-outs as they shrink, so leaves do not thin out with distance.
 @fragment fn halve(i: O) -> @location(0) vec4f { let c = textureSampleLevel(src, lin, i.uv, 0.0); let h = 0.5 / vec2f(textureDimensions(src)); let a = max(max(textureSampleLevel(src, lin, i.uv + h, 0.0).a, textureSampleLevel(src, lin, i.uv - h, 0.0).a), max(textureSampleLevel(src, lin, i.uv + vec2f(h.x, -h.y), 0.0).a, textureSampleLevel(src, lin, i.uv + vec2f(-h.x, h.y), 0.0).a)); return vec4f(c.rgb, mix(c.a, a, 0.35)); }
 """
 
+const GLOW_WGSL: str = """
+@group(0) @binding(0) var src: texture_2d<f32>;
+@group(0) @binding(1) var lin: sampler;
+@group(0) @binding(2) var share: texture_2d<f32>;
+struct O { @builtin(position) p: vec4f, @location(0) uv: vec2f };
+@vertex fn vs(@builtin(vertex_index) i: u32) -> O { let q = vec2f(f32((i << 1u) & 2u), f32(i & 2u)); return O(vec4f(q * 2.0 - 1.0, 0.0, 1.0), vec2f(q.x, 1.0 - q.y)); }
+@fragment fn fs(i: O) -> @location(0) vec4f { return vec4f(textureSampleLevel(src, lin, i.uv, 0.0).rgb * textureSampleLevel(share, lin, i.uv, 0.0).g, 1.0); }
+"""
+
+/// Textures that are already on the GPU, `size` square, for `Batch.add_maps`. Leave out what a material does not have.
+/// `mat.Baked.maps()` makes one from a baked recipe.
+@derive(Copy) pub struct Maps {
+    pub size: u32
+    /// Colour, with opacity in alpha. An sRGB format, or linear values.
+    pub albedo: rhi.Texture = rhi.Texture {}
+    /// Tangent space, green up. Two channels are enough.
+    pub normal: rhi.Texture = rhi.Texture {}
+    /// Occlusion, roughness, metalness.
+    pub orm: rhi.Texture = rhi.Texture {}
+    /// Its green says how much of `albedo` glows; `emissive` of the material says how strongly.
+    pub glow: rhi.Texture = rhi.Texture {}
+}
+
 /// One texture array that grows.
 struct Pages { tex: rhi.Texture = rhi.Texture {}, used: u32 = 0, room: u32 = 0 }
+
+/// An image stored once for all materials that show it.
+@derive(Copy) struct Print { print: u64, size: u64, colour: bool, layer: u32, users: u32 }
 
 struct Shelf {
     /// Colour and data arrays of each size, interleaved.
@@ -31,6 +59,7 @@ struct Shelf {
     lin: rhi.Sampler
     aniso: rhi.Sampler
     blank: rhi.Texture
+    prints: Vec<Print> = []
 }
 fn page_format(colour: bool) -> rhi.Format { if colour { rhi.Format.RGBA8_SRGB } else { rhi.Format.RGBA8 } }
 fn mips_of(size: u32) -> u32 {
@@ -80,50 +109,110 @@ fn Shelf.bind(s: Shelf, size: u64) -> rhi.Group needs { rhi.Host } {
     }
     rhi.group(s.layout, [rhi.Bind.view(0, v[0]), rhi.Bind.view(1, v[1]), rhi.Bind.sampler(2, s.aniso)])
 }
-/// Copies an image into the array for `size` and returns its layer.
-fn Shelf.add(mut s: Shelf, img: geo.Image, size: u64, colour: bool) -> u32 needs { rhi.Host } {
+/// Makes room for one more layer in the array for `size` and returns its number.
+fn Shelf.reserve(mut s: Shelf, size: u64, colour: bool) -> u32 needs { rhi.Host } {
     let edge = SIZES[size]
     let mips = mips_of(edge)
-    let kind: u64 = if colour { 0 } else { 1 }
-    let at = size * 2 + kind
-    let c = rhi.Cmd.new()
-    let again: Option<u32> = .None
+    let at = size * 2 + if colour { 0 } else { 1 }
     for i in 0..s.spare.len() { if s.spare[i].0 == size && s.spare[i].1 == colour {
-        again = .Some(s.spare[i].2)
+        let again = s.spare[i].2
         s.spare = [s.spare[k] for k in 0..s.spare.len() if k != i]
-        break
+        return again
     } }
-    if again.is_none() && s.pages[at].used == s.pages[at].room {
+    let layer = s.pages[at].used
+    if layer == s.pages[at].room {
         let old = s.pages[at]
         let room = if old.room == 0 { 2 } else { old.room * 2 }
         let t = rhi.texture(rhi.TextureDesc { w: edge, h: edge, layers: room, mips, format: page_format(colour), usage: rhi.TEX_BIND | rhi.TEX_RENDER | rhi.TEX_COPY_SRC | rhi.TEX_COPY_DST })
+        let c = rhi.Cmd.new()
         if old.used > 0 { for m in 0..mips { c.copy_texture(old.tex, t, rhi.Region { mip: m, w: edge >> m, h: edge >> m, d: old.used }) } }
         let _ = c.submit()
-        c.reset()
         if old.tex.id != 0 { rhi.destroy_texture(old.tex) }
         s.pages[at] = Pages { tex: t, used: old.used, room }
         rhi.destroy_group(s.groups[size])
         s.groups[size] = s.bind(size)
     }
-    let layer = again ?? s.pages[at].used
-    if again.is_none() { s.pages[at].used = layer + 1 }
+    s.pages[at].used = layer + 1
+    layer
+}
+/// One mip of a layer.
+fn Shelf.layer(s: Shelf, size: u64, colour: bool, layer: u32, mip: u32) -> rhi.View needs { rhi.Host } {
+    rhi.view(s.pages[size * 2 + if colour { 0 } else { 1 }].tex, rhi.ViewDesc { mip, mips: 1, layer, layers: 1 })
+}
+/// Copies an image into the array for `size` and returns its layer.
+fn Shelf.add(mut s: Shelf, img: geo.Image, size: u64, colour: bool) -> u32 needs { rhi.Host } {
+    let print = fingerprint(img, size, colour)
+    for i in 0..s.prints.len() { if s.prints[i].print == print {
+        s.prints[i].users += 1
+        return s.prints[i].layer
+    } }
+    let layer = s.reserve(size, colour)
+    s.prints.push(Print { print, size, colour, layer, users: 1 })
+    let kind: u64 = if colour { 0 } else { 1 }
     let own = rhi.texture(rhi.TextureDesc { w: img.w, h: img.h, format: page_format(colour), usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
     rhi.write_texture(own, rhi.Region { w: img.w, h: img.h }, img.w * 4, img.pixels)
-    let views: Vec<rhi.View> = []
+    let g = rhi.group(s.blit_layout, [rhi.Bind.texture(0, own), rhi.Bind.sampler(1, s.lin)])
+    let to = s.layer(size, colour, layer, 0)
+    let c = rhi.Cmd.new()
+    draw_to(mut c, to, false, s.fill[kind], g, 0)
+    let _ = c.submit()
+    rhi.destroy_group(g)
+    rhi.destroy_view(to)
+    rhi.destroy_texture(own)
+    s.shrink(size, colour, layer, true)
+    layer
+}
+/// One user of a layer less. The last one leaves it to the next image.
+fn Shelf.release(mut s: Shelf, size: u64, colour: bool, layer: u32) {
+    for i in 0..s.prints.len() { if s.prints[i].size == size && s.prints[i].colour == colour && s.prints[i].layer == layer {
+        s.prints[i].users -= 1
+        if s.prints[i].users > 0 { return }
+        s.prints = [s.prints[k] for k in 0..s.prints.len() if k != i]
+        break
+    } }
+    s.spare.push((size, colour, layer))
+}
+/// Copies a texture into the array for `size` and returns its layer. `share` cuts a colour down to what glows.
+fn Shelf.take(mut s: Shelf, from: rhi.Texture, share: rhi.Texture, size: u64, colour: bool, normal: bool) -> u32 needs { rhi.Host } {
+    let layer = s.reserve(size, colour)
+    let glows = share.id != 0
+    let f = page_format(colour)
+    let binds: Vec<rhi.Bind> = [rhi.Bind.texture(0, from), rhi.Bind.sampler(1, s.lin)]
+    if glows { binds.push(rhi.Bind.texture(2, share)) }
+    let l = if glows { rhi.layout([rhi.Slot.texture(0, rhi.FRAGMENT, .D2), rhi.Slot.sampler(1, rhi.FRAGMENT), rhi.Slot.texture(2, rhi.FRAGMENT, .D2)]) } else { s.blit_layout }
+    let own = glows || normal
+    let pipe = if glows { post_pipe(rhi.shader(GLOW_WGSL), "fs", l, f, .None) } else if normal { post_pipe(rhi.shader(BLIT_WGSL), "dent", l, f, .None) } else { s.fill[if colour { 0 } else { 1 }] }
+    let g = rhi.group(l, binds)
+    let to = s.layer(size, colour, layer, 0)
+    let c = rhi.Cmd.new()
+    draw_to(mut c, to, false, pipe, g, 0)
+    let _ = c.submit()
+    rhi.destroy_group(g)
+    rhi.destroy_view(to)
+    if own { rhi.destroy_pipeline(pipe) }
+    s.shrink(size, colour, layer, colour && !glows)
+    layer
+}
+/// Makes the mips of a layer. `leaves` keeps the opaque share of cut-outs; without it every mip is the plain mean.
+fn Shelf.shrink(s: Shelf, size: u64, colour: bool, layer: u32, leaves: bool) needs { rhi.Host } {
+    let kind: u64 = if colour { 0 } else { 1 }
+    let views = [s.layer(size, colour, layer, m) for m in 0..mips_of(SIZES[size])]
     let groups: Vec<rhi.Group> = []
-    for m in 0..mips {
-        let from = if m == 0 { own.view() } else { views[(m - 1).to_u64()] }
-        let g = rhi.group(s.blit_layout, [rhi.Bind.view(0, from), rhi.Bind.sampler(1, s.lin)])
-        let to = rhi.view(s.pages[at].tex, rhi.ViewDesc { mip: m, mips: 1, layer, layers: 1 })
-        views.push(to)
+    let c = rhi.Cmd.new()
+    for m in 1..views.len() {
+        let g = rhi.group(s.blit_layout, [rhi.Bind.view(0, views[m - 1]), rhi.Bind.sampler(1, s.lin)])
         groups.push(g)
-        draw_to(mut c, to, false, if m == 0 { s.fill[kind] } else { s.halve[kind] }, g, 0)
+        draw_to(mut c, views[m], false, if leaves { s.halve[kind] } else { s.fill[kind] }, g, 0)
     }
     let _ = c.submit()
     for g in groups { rhi.destroy_group(g) }
     for v in views { rhi.destroy_view(v) }
-    rhi.destroy_texture(own)
-    layer
+}
+/// Tells pictures apart, so that models which share one store it once.
+@overflow(wrap) fn fingerprint(img: geo.Image, size: u64, colour: bool) -> u64 {
+    let h = (14695981039346656037 ^ size ^ (if colour { 256 } else { 0 }) ^ (img.w.to_u64() << 32)) * 1099511628211
+    for x in img.pixels { h = (h ^ x.to_u64()) * 1099511628211 }
+    h
 }
 
 test "sizes round up and stop at the largest" {

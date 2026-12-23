@@ -20,7 +20,10 @@ typedef struct { WGPURenderPipeline r; WGPUComputePipeline c; } PipeRec;
 typedef struct { WGPUBuffer b; uint64_t size; int done; } Read;
 static WGPUInstance I; static WGPUAdapter A; static WGPUDevice D; static WGPUQueue Q; static WGPUSurface S;
 static WGPUTextureFormat SF; static uint32_t W, H; static char err[4096]; static uint32_t errn, errcount;
-static Read reads[256]; static WGPUQuerySet qs; static WGPUBuffer qres, qmap; static int qstate, has_ts; static uint64_t qused, qpend; static float ms[32];
+static Read reads[256]; static WGPUQuerySet qs; static WGPUBuffer qres, qmap; static int qstate, has_ts, watch; static uint32_t slots = 64; static uint64_t qused, qpend; static float ms[64];
+static void print_times(void);
+// Slots 1 to 64 are the caller's. With BONES_TIMES=1 every other pass gets one of the next 64, and a table is printed at the end.
+static uint32_t presents, extra, extrap; static uint64_t now_, nowp; static float *seen[129]; static uint32_t seenn[129], framesn;
 static WGPULimits lim;
 
 static uint32_t compiled; static int drawn;
@@ -97,8 +100,10 @@ int32_t bones_gpu_start(WGPUInstance inst, WGPUSurface surf, uint32_t w, uint32_
   if (S) { WGPUSurfaceCapabilities k = { 0 }; wgpuSurfaceGetCapabilities(S, A, &k); int ok = 0; for (size_t i = 0; i < k.formatCount; i++) ok |= k.formats[i] == SF; wgpuSurfaceCapabilitiesFreeMembers(k); // k.usages never names CopyDst, which wgpu-native 29.0.1.1 forgets
     if (!ok) { bones_fail("this window takes no BGRA8 pictures"); wgpuDeviceRelease(D); D = NULL; return -3; } }
   Q = wgpuDeviceGetQueue(D); W = fit(w); H = fit(h); uint32_t e = errcount; config_surface(); if (errcount != e) { wgpuDeviceRelease(D); D = NULL; return -3; } make_target();
-  if (has_ts) { WGPUQuerySetDescriptor q = { .type = WGPUQueryType_Timestamp, .count = 64 }; qs = wgpuDeviceCreateQuerySet(D, &q);
-    WGPUBufferDescriptor b = { .usage = WGPUBufferUsage_QueryResolve | WGPUBufferUsage_CopySrc, .size = 32 * 256 }; qres = wgpuDeviceCreateBuffer(D, &b); b.usage = WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst; qmap = wgpuDeviceCreateBuffer(D, &b); }
+  // Registered after `leave`, so it runs before it.
+  const char *times = getenv("BONES_TIMES"); static int told; watch = has_ts && times && *times == '1'; if (watch && !told++) atexit(print_times); slots = watch ? 128 : 64;
+  if (has_ts) { WGPUQuerySetDescriptor q = { .type = WGPUQueryType_Timestamp, .count = slots * 2 }; qs = wgpuDeviceCreateQuerySet(D, &q);
+    WGPUBufferDescriptor b = { .usage = WGPUBufferUsage_QueryResolve | WGPUBufferUsage_CopySrc, .size = slots * 256 }; qres = wgpuDeviceCreateBuffer(D, &b); b.usage = WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst; qmap = wgpuDeviceCreateBuffer(D, &b); }
   return 0; }
 // A size of nothing (a window rolled up) keeps the last one.
 void bones_gpu_resize(uint32_t w, uint32_t h) { if (!D || !w || !h || (fit(w) == W && fit(h) == H)) return; W = fit(w); H = fit(h); config_surface(); make_target(); }
@@ -118,7 +123,7 @@ static void poll_gpu(int wait) { static uint64_t seen, since; for (;;) { wgpuDev
     if (reached != seen || reached == marks) { seen = reached; since = t; }
     else if (t - since > WAIT_MS) { fprintf(stderr, "[bones gpu] the GPU has finished nothing for %d seconds: its driver has stopped. The game ends here. On Linux `journalctl -k` may say why.\n", WAIT_MS / 1000); fflush(NULL); _Exit(1); }
     if (!wait || reached == marks) return; SDL_DelayNS(50000); } }
-static void read_timers(void); static uint32_t presents;
+static void read_timers(void);
 // BONES_COUNT=600 writes every 600 frames how many objects of each kind are alive: numbers that keep growing are a leak.
 static void count_objects(void) { static uint32_t every = ~0u; if (every == ~0u) { const char *e = getenv("BONES_COUNT"); every = e ? (uint32_t)atoi(e) : 0; } if (!every || presents % every) return; char o[200]; size_t k = 0; static const char *name[] = { "", "buffers", "textures", "views", "samplers", "shaders", "layouts", "groups", "pipelines" };
   for (int i = BUF; i <= PIPE; i++) k += (size_t)snprintf(o + k, sizeof o - k, " %s %u", name[i], T[i].n ? T[i].n - 1 - T[i].nf : 0); fprintf(stderr, "[bones] frame %u:%s\n", presents, o); }
@@ -130,7 +135,7 @@ void bones_gpu_present(void) { if (!D || lost) return; if (!drawn) bones_link_st
       wgpuCommandEncoderCopyTextureToTexture(e, &a, &b, &x); WGPUCommandBuffer c = wgpuCommandEncoderFinish(e, NULL); wgpuQueueSubmit(Q, 1, &c); wgpuCommandBufferRelease(c); wgpuCommandEncoderRelease(e); wgpuSurfacePresent(S); wgpuTextureRelease(st.texture); }
     else { if (st.texture) wgpuTextureRelease(st.texture); if (st.status != WGPUSurfaceGetCurrentTextureStatus_Timeout) config_surface(); } }
   // Without a window nothing paces the game: wait now and then, or a gigabyte of unfinished frames piles up.
-  static unsigned k; mark(); poll_gpu(!S && ++k % 4 == 0); }
+  static unsigned k; mark(); poll_gpu(!S && (watch || ++k % 4 == 0)); } // while timing, each frame has the GPU to itself
 
 uint32_t bones_gpu_caps(uint32_t *o, size_t n) { if (!D) lim = (WGPULimits){ .maxTextureDimension2D = 8192, .maxStorageBuffersPerShaderStage = 8, .maxStorageBufferBindingSize = 1 << 27, .minUniformBufferOffsetAlignment = 256, .maxComputeInvocationsPerWorkgroup = 256, .maxStorageTexturesPerShaderStage = 4, .maxSampledTexturesPerShaderStage = 16, .maxColorAttachments = 8 };
   uint32_t v[] = { 0, has_ts, lim.maxTextureDimension2D, lim.maxStorageBuffersPerShaderStage, (uint32_t)(lim.maxStorageBufferBindingSize > 0xffffffffu ? 0xffffffffu : lim.maxStorageBufferBindingSize), lim.minUniformBufferOffsetAlignment, lim.maxComputeInvocationsPerWorkgroup, D && wgpuDeviceHasFeature(D, WGPUFeatureName_Float32Filterable), D && wgpuDeviceHasFeature(D, WGPUFeatureName_TextureCompressionBC), lim.maxStorageTexturesPerShaderStage, lim.maxSampledTexturesPerShaderStage, lim.maxColorAttachments };
@@ -212,21 +217,33 @@ static void settle(WGPUBuffer from, uint64_t off, WGPUBuffer to) {
   WGPUCommandEncoder e = wgpuDeviceCreateCommandEncoder(D, NULL); wgpuCommandEncoderCopyBufferToBuffer(e, from, off, to, 0, 4); WGPUCommandBuffer c = wgpuCommandEncoderFinish(e, NULL); wgpuQueueSubmit(Q, 1, &c); wgpuCommandBufferRelease(c); wgpuCommandEncoderRelease(e);
 #endif
 }
-static void on_q(WGPUMapAsyncStatus s, WGPUStringView m, void *u, void *v) { if (s == WGPUMapAsyncStatus_Success && !lost) { const uint64_t *t = wgpuBufferGetConstMappedRange(qmap, 0, 32 * 256); for (int i = 0; i < 32; i++) if (qpend >> i & 1 && t[i * 32 + 1] >= t[i * 32]) ms[i] = (float)((double)(t[i * 32 + 1] - t[i * 32]) * wgpuQueueGetTimestampPeriod(Q) / 1e6); wgpuBufferUnmap(qmap); } qstate = 0; }
+static int by_size(const void *a, const void *b) { float x = *(const float *)a, y = *(const float *)b; return (x > y) - (x < y); }
+static void keep_time(int k, float x) { if (seenn[k] % 1024 == 0) seen[k] = realloc(seen[k], (seenn[k] + 1024) * 4); seen[k][seenn[k]++] = x; }
+// The time in which any pass ran: passes overlap, so their sum would count some of it twice.
+static void keep_times(const uint64_t *t, double ns) { double lo[128], hi[128], all = 0; int n = 0; for (int i = 0; i < 128; i++) { if (!(i < 64 ? nowp >> i & 1 : (uint32_t)(i - 64) < extrap) || t[i * 32 + 1] <= t[i * 32]) continue; double a = t[i * 32] * ns, b = t[i * 32 + 1] * ns; keep_time(i, (float)((b - a) / 1e6)); int k = n++; for (; k && lo[k - 1] > a; k--) { lo[k] = lo[k - 1]; hi[k] = hi[k - 1]; } lo[k] = a; hi[k] = b; }
+  double end = 0; for (int k = 0; k < n; k++) { double a = lo[k] > end ? lo[k] : end; if (hi[k] > a) { all += hi[k] - a; end = hi[k]; } } if (n) { keep_time(128, (float)(all / 1e6)); framesn++; } }
+static void print_times(void) { double sum = 0; int rare = 0; fprintf(stderr, "gpu ms   least  middle   share of frames\n"); for (int k = 0; k <= 128; k++) { uint32_t n = seenn[k]; if (!n) continue; qsort(seen[k], n, 4, by_size); double least = seen[k][n / 50], part = (double)n / framesn; if (k < 128 && part < 0.1) { rare++; continue; } if (k < 128) sum += least * part;
+    if (k < 64) fprintf(stderr, "slot %2d ", k + 1); else if (k < 128) fprintf(stderr, "other %d ", k - 63); else fprintf(stderr, "any pass "); fprintf(stderr, "%6.2f  %6.2f  %.2f\n", least, seen[k][n / 2], part); } fprintf(stderr, "sum of least times share %.2f; %d passes ran in fewer than a tenth of the frames\n", sum, rare); }
+static void on_q(WGPUMapAsyncStatus s, WGPUStringView m, void *u, void *v) { if (s == WGPUMapAsyncStatus_Success && !lost) { const uint64_t *t = wgpuBufferGetConstMappedRange(qmap, 0, slots * 256); double ns = wgpuQueueGetTimestampPeriod(Q); if (watch) keep_times(t, ns); for (int i = 0; i < 64; i++) if (qpend >> i & 1 && t[i * 32 + 1] >= t[i * 32]) ms[i] = (float)((double)(t[i * 32 + 1] - t[i * 32]) * ns / 1e6); wgpuBufferUnmap(qmap); } qstate = 0; }
 // Timers of every submit since the last present are read together. Only slots that were written are resolved: Vulkan waits for
 // the others for ever. Resolve offsets must be 256-aligned, so each slot has 256 bytes.
-static void read_timers(void) { if (!qused || qstate) return; WGPUCommandEncoder e = wgpuDeviceCreateCommandEncoder(D, NULL); for (uint32_t i = 0; i < 32; i++) if (qused >> i & 1) wgpuCommandEncoderResolveQuerySet(e, qs, i * 2, 2, qres, i * 256); wgpuCommandEncoderCopyBufferToBuffer(e, qres, 0, qmap, 0, 32 * 256);
+static void read_timers(void) { uint64_t was = now_; uint32_t more = extra; if (presents) now_ = extra = 0; if (!(qused || more) || qstate) return; nowp = was; extrap = more; WGPUCommandEncoder e = wgpuDeviceCreateCommandEncoder(D, NULL);
+  for (uint32_t i = 0; i < slots; i++) if (i < 64 ? qused >> i & 1 : i - 64 < more) wgpuCommandEncoderResolveQuerySet(e, qs, i * 2, 2, qres, i * 256);
+  wgpuCommandEncoderCopyBufferToBuffer(e, qres, 0, qmap, 0, slots * 256);
   WGPUCommandBuffer b = wgpuCommandEncoderFinish(e, NULL); wgpuCommandEncoderRelease(e); wgpuQueueSubmit(Q, 1, &b); wgpuCommandBufferRelease(b); qstate = 1; qpend = qused; qused = 0;
-  settle(qres, 0, qmap); wgpuBufferMapAsync(qmap, WGPUMapMode_Read, 0, 32 * 256, (WGPUBufferMapCallbackInfo){ .mode = WGPUCallbackMode_AllowSpontaneous, .callback = on_q }); }
+  settle(qres, 0, qmap); wgpuBufferMapAsync(qmap, WGPUMapMode_Read, 0, slots * 256, (WGPUBufferMapCallbackInfo){ .mode = WGPUCallbackMode_AllowSpontaneous, .callback = on_q }); }
 // How many words follow each opcode; 1 and 3 say themselves how long they are.
 static const uint8_t WORDS[] = { 0, 1, 1, 3, 4, 3, 6, 4, 4, 5, 2, 2, 0, 1, 3, 2, 5, 12, 12, 13, 3 };
-int32_t bones_gpu_submit(const uint32_t *c, size_t n) { if (!D || lost) return -1; const uint32_t *c0 = c, *end = c + n; uint32_t e0 = errcount, op = 0; uint64_t used = qused; size_t at = 0; WGPUCommandEncoder E = wgpuDeviceCreateCommandEncoder(D, NULL); WGPURenderPassEncoder R = NULL; WGPUComputePassEncoder C = NULL;
+static uint32_t slot_for(uint32_t ts) { if (!has_ts || ts > 64) return 0; if (ts) { qused |= 1ull << (ts - 1); now_ |= 1ull << (ts - 1); return ts; } return watch && extra < 64 ? 65 + extra++ : 0; }
+int32_t bones_gpu_submit(const uint32_t *c, size_t n) { if (!D || lost) return -1; const uint32_t *c0 = c, *end = c + n; uint32_t e0 = errcount, op = 0; uint64_t used = qused, now0 = now_; uint32_t extra0 = extra; size_t at = 0; WGPUCommandEncoder E = wgpuDeviceCreateCommandEncoder(D, NULL); WGPURenderPassEncoder R = NULL; WGPUComputePassEncoder C = NULL;
 #define NEED(x) if (!(x)) goto bad
+// The timers of a submit that is not sent are never written, so nobody may wait for them.
+#define UNDO (qused = used, now_ = now0, extra = extra0)
 #define HAVE(n) NEED((size_t)(end - c) >= (size_t)(n))
   while (c < end) { at = (size_t)(c - c0); op = *c++; if (op < sizeof WORDS) HAVE(WORDS[op]); switch (op) {
       case 1: { NEED(!R && !C); uint32_t nc = *c++; WGPURenderPassColorAttachment a[8] = { 0 }; NEED(nc <= 8); HAVE(nc * 8 + 6); for (uint32_t i = 0; i < nc; i++, c += 8) { a[i] = (WGPURenderPassColorAttachment){ .view = view(c[0]), .resolveTarget = view(c[1]), .depthSlice = WGPU_DEPTH_SLICE_UNDEFINED, .loadOp = c[2] ? WGPULoadOp_Clear : WGPULoadOp_Load, .storeOp = c[3] ? WGPUStoreOp_Store : WGPUStoreOp_Discard, .clearValue = { F(c[4]), F(c[5]), F(c[6]), F(c[7]) } }; NEED(a[i].view && (!c[1] || a[i].resolveTarget)); }
         WGPURenderPassDepthStencilAttachment d = { .view = view(c[0]), .depthLoadOp = c[1] ? WGPULoadOp_Clear : WGPULoadOp_Load, .depthStoreOp = c[2] ? WGPUStoreOp_Store : WGPUStoreOp_Discard, .depthClearValue = F(c[3]), .depthReadOnly = c[4] }; if (c[4]) { d.depthLoadOp = 0; d.depthStoreOp = 0; } NEED(!c[0] || d.view);
-        uint32_t ts = c[5]; WGPUPassTimestampWrites tw = { .querySet = qs, .beginningOfPassWriteIndex = (ts - 1) * 2, .endOfPassWriteIndex = (ts - 1) * 2 + 1 }; int t = has_ts && ts && ts <= 32; if (t) qused |= 1ull << (ts - 1);
+        uint32_t ts = slot_for(c[5]); WGPUPassTimestampWrites tw = { .querySet = qs, .beginningOfPassWriteIndex = (ts - 1) * 2, .endOfPassWriteIndex = (ts - 1) * 2 + 1 }; int t = ts != 0;
         WGPURenderPassDescriptor r = { .colorAttachmentCount = nc, .colorAttachments = a, .depthStencilAttachment = c[0] ? &d : NULL, .timestampWrites = t ? &tw : NULL }; c += 6; R = wgpuCommandEncoderBeginRenderPass(E, &r); break; }
       case 2: { PipeRec *p = get(PIPE, *c++); NEED(p); if (R) { NEED(p->r); wgpuRenderPassEncoderSetPipeline(R, p->r); } else { NEED(C && p->c); wgpuComputePassEncoderSetPipeline(C, p->c); } break; }
       case 3: { uint32_t i = *c++, gid = *c++; GrpRec *q = get(GRP, gid); NEED(q); WGPUBindGroup g = q->g; for (uint32_t j = 0; j < q->n; j++) if (!alive(q->kind[j], q->id[j])) { bones_fail("group %u holds %s %u, which was destroyed", gid, q->kind[j] == BUF ? "buffer" : "texture", q->id[j]); goto bad; } uint32_t k = *c++; HAVE(k); NEED((R || C) && i < lim.maxBindGroups); if (R) wgpuRenderPassEncoderSetBindGroup(R, i, g, k, c); else wgpuComputePassEncoderSetBindGroup(C, i, g, k, c); c += k; break; }
@@ -238,7 +255,7 @@ int32_t bones_gpu_submit(const uint32_t *c, size_t n) { if (!D || lost) return -
       case 9: NEED(R); wgpuRenderPassEncoderDrawIndexed(R, c[0], c[1], c[2], (int32_t)c[3], c[4]); c += 5; break;
       case 10: case 11: { WGPUBuffer b = get(BUF, c[0]); NEED(R && b); if (op == 10) wgpuRenderPassEncoderDrawIndirect(R, b, c[1]); else wgpuRenderPassEncoderDrawIndexedIndirect(R, b, c[1]); c += 2; break; }
       case 12: NEED(R || C); if (R) { wgpuRenderPassEncoderEnd(R); wgpuRenderPassEncoderRelease(R); R = NULL; } else { wgpuComputePassEncoderEnd(C); wgpuComputePassEncoderRelease(C); C = NULL; } break;
-      case 13: { NEED(!R && !C); uint32_t ts = *c++; WGPUPassTimestampWrites tw = { .querySet = qs, .beginningOfPassWriteIndex = (ts - 1) * 2, .endOfPassWriteIndex = (ts - 1) * 2 + 1 }; int t = has_ts && ts && ts <= 32; if (t) qused |= 1ull << (ts - 1); WGPUComputePassDescriptor d = { .timestampWrites = t ? &tw : NULL }; C = wgpuCommandEncoderBeginComputePass(E, &d); break; }
+      case 13: { NEED(!R && !C); uint32_t ts = slot_for(*c++); WGPUPassTimestampWrites tw = { .querySet = qs, .beginningOfPassWriteIndex = (ts - 1) * 2, .endOfPassWriteIndex = (ts - 1) * 2 + 1 }; int t = ts != 0; WGPUComputePassDescriptor d = { .timestampWrites = t ? &tw : NULL }; C = wgpuCommandEncoderBeginComputePass(E, &d); break; }
       case 14: NEED(C); wgpuComputePassEncoderDispatchWorkgroups(C, c[0], c[1], c[2]); c += 3; break;
       case 15: { WGPUBuffer b = get(BUF, c[0]); NEED(C && b); wgpuComputePassEncoderDispatchWorkgroupsIndirect(C, b, c[1]); c += 2; break; }
       case 16: { WGPUBuffer a = get(BUF, c[0]), b = get(BUF, c[2]); NEED(a && b); wgpuCommandEncoderCopyBufferToBuffer(E, a, c[1], b, c[3], c[4]); c += 5; break; }
@@ -248,11 +265,11 @@ int32_t bones_gpu_submit(const uint32_t *c, size_t n) { if (!D || lost) return -
       case 20: { WGPUBuffer b = get(BUF, c[0]); NEED(b); wgpuCommandEncoderClearBuffer(E, b, c[1], c[2] ? c[2] : WGPU_WHOLE_SIZE); c += 3; break; }
       default: goto bad; } }
   NEED(!R && !C);
-  WGPUCommandBuffer b = wgpuCommandEncoderFinish(E, NULL); wgpuCommandEncoderRelease(E); if (!b) { qused = used; return -1; }
-  if (errcount != e0) { wgpuCommandBufferRelease(b); qused = used; return -1; } // sending it would end the program
+  WGPUCommandBuffer b = wgpuCommandEncoderFinish(E, NULL); wgpuCommandEncoderRelease(E); if (!b) { UNDO; return -1; }
+  if (errcount != e0) { wgpuCommandBufferRelease(b); UNDO; return -1; } // sending it would end the program
   wgpuQueueSubmit(Q, 1, &b); wgpuCommandBufferRelease(b); return errcount == e0 ? 0 : -1;
-bad: qused = used; bones_fail("submit: command %u at word %zu of %zu is cut short, out of place or names something that is gone", op, at, n); if (R) { wgpuRenderPassEncoderEnd(R); wgpuRenderPassEncoderRelease(R); } if (C) { wgpuComputePassEncoderEnd(C); wgpuComputePassEncoderRelease(C); } wgpuCommandEncoderRelease(E); return -1; }
-uint32_t bones_gpu_timings(float *o, size_t n) { if (D && !lost && !presents) { read_timers(); wgpuDevicePoll(D, 0, NULL); } for (size_t i = 0; i < n && i < 32; i++) o[i] = ms[i]; return has_ts; }
+bad: UNDO; bones_fail("submit: command %u at word %zu of %zu is cut short, out of place or names something that is gone", op, at, n); if (R) { wgpuRenderPassEncoderEnd(R); wgpuRenderPassEncoderRelease(R); } if (C) { wgpuComputePassEncoderEnd(C); wgpuComputePassEncoderRelease(C); } wgpuCommandEncoderRelease(E); return -1; }
+uint32_t bones_gpu_timings(float *o, size_t n) { if (D && !lost && !presents) { read_timers(); wgpuDevicePoll(D, 0, NULL); } for (size_t i = 0; i < n && i < 64; i++) o[i] = ms[i]; return has_ts; }
 
 static void on_read(WGPUMapAsyncStatus s, WGPUStringView m, void *u, void *v) { ((Read *)u)->done = s == WGPUMapAsyncStatus_Success ? 1 : -1; }
 uint32_t bones_gpu_read(uint32_t buf, uint32_t off, uint32_t size) { WGPUBuffer s = get(BUF, buf); if (!s) return 0; int i = 1; while (i < 256 && reads[i].b) i++; if (i == 256) { bones_fail("read: 255 reads in flight"); return 0; }

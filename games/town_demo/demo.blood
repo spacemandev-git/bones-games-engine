@@ -1,6 +1,7 @@
 /// Four views of `engine/town`: a street, the village from above, a palace on floating islands, a room.
 /// Keys 1 to 4 change the view; WASD, the mouse and shift walk; doors open as you come near.
 /// `VIEW=2`, `RECIPE="alpine village with an inn"`, `EYE="x y z"` and `AIM="x y z"` set things from outside.
+/// `ROOM=attic` stands at one end of the first room of that name and looks along it.
 namespace town_demo
 
 /// Mountains beyond the map, so the land has no edge.
@@ -27,7 +28,7 @@ fn clouds() -> geo.Mesh {
     }
     g.mesh()
 }
-struct World { town: town.Town, ids: Vec<u32>, open: Vec<f32>, ground: geo.Heights, hills: Vec<u32> = [], water: Vec<u32> = [] }
+struct World { town: town.Town, view: town.View, open: Vec<f32>, ground: geo.Heights, hills: Vec<u32> = [], water: Vec<u32> = [] }
 pub struct Game {
     app: app.App
     frame: gfx.Frame
@@ -114,18 +115,17 @@ fn ribbon(w: town.Water) -> geo.Mesh {
     }
     m
 }
-fn load(mut b: gfx.Batch, r: town.Recipe, move g: geo.Heights) -> World needs { rhi.Host, rhi.Plat } {
+fn load(f: gfx.Frame, mut b: gfx.Batch, r: town.Recipe, move g: geo.Heights) -> World needs { rhi.Host, rhi.Plat } {
     let t0 = std.perf.now_ns()
     let t = r.build(g)
     t.terrace(mut g)
     let t1 = std.perf.now_ns()
     app.log(t.summary())
+    for l in t.left_out { app.log(l.why) }
     for s in t.check(if r.islands > 0 { .None } else { .Some(geo.Heights { n: g.n, cell: g.cell, origin_x: g.origin_x, origin_z: g.origin_z, h: g.h.clone() }) }) { app.log(s) }
-    t.pack(48.0)
-    app.log("built in ${(t1 - t0) / 1000000} ms, packed in ${(std.perf.now_ns() - t1) / 1000000} ms")
-    let ids: Vec<u32> = []
-    for m in t.models { ids.push(b.add(m)) }
-    let w = World { ids, open: Vec.filled(t.doors.len(), 0.0f32), town: t, ground: g }
+    let v = town.View.new(f, t, town.ViewDesc {})
+    app.log("built in ${(t1 - t0) / 1000000} ms, loaded in ${(std.perf.now_ns() - t1) / 1000000} ms")
+    let w = World { view: v, open: Vec.filled(t.doors.len(), 0.0f32), town: t, ground: g }
     if r.islands == 0 { for m in [paint(w.ground, w.town, r.style == "adobe"), beyond()] { w.hills.push(b.add_mesh(m, geo.Material { albedo: math.Vec3.ONE, rough: 0.95 })) } }
     if r.islands > 0 { w.hills.push(b.add_mesh(clouds(), geo.Material { albedo: v3(0.93, 0.94, 0.97), rough: 1.0 })) }
     for q in w.town.waters { w.water.push(b.add_mesh(ribbon(q), geo.Material { albedo: town.rgb(0x3f7480), rough: 0.05, alpha: .Blend, opacity: 0.72 })) }
@@ -140,16 +140,28 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     let b = gfx.Batch.new(f)
     let r = town.Town.describe(app.env("RECIPE") ?? "timber river village with a chapel, an inn, a smithy and a market")
     r.seed = number("SEED", r.seed.to_f32()).to_u32()
-    let worlds: Vec<World> = [load(mut b, r, land())]
     let view = number("VIEW", 1.0).to_u32()
-    if app.env("RECIPE").is_none() { worlds.push(load(mut b, town.Town.describe("floating islands with a palace"), geo.Heights.flat(2, 1.0))) }
+    let worlds: Vec<World> = []
+    // A picture needs only the world it shows.
+    if !a.headless || view != 3 || app.env("RECIPE").is_some() { worlds.push(load(f, mut b, r, land())) }
+    if app.env("RECIPE").is_none() && (!a.headless || view == 3) { worlds.push(load(f, mut b, town.Town.describe("floating islands with a palace"), geo.Heights.flat(2, 1.0))) }
     let g = Game { app: a, frame: f, batch: b, worlds, eye: math.Vec3.ZERO, yaw: 0.0, pitch: 0.0, fov: number("FOV", 0.95) }
     g.look(view)
+    // A look that repeats exactly, for comparing pictures.
+    if app.env("STILL").is_some() { g.frame.post = gfx.Post.STILL }
     let at = point("EYE", g.eye)
+    let room = app.env("ROOM") ?? ""
+    for r in g.worlds[g.world()].town.rooms {
+        if r.name != room { continue }
+        let d = math.Quat.from_rotation_y(r.yaw).mul_vec3(v3(r.half.x - 0.5, 0.0, 0.0))
+        let eye = r.centre.add(d).add(v3(0.0, 1.6 - r.half.y, 0.0))
+        g.aim(eye, eye.sub(d).add(v3(0.0, -0.15, 0.0)))
+        break
+    }
     if app.env("EYE").is_some() { g.aim(at, point("AIM", math.Vec3.ZERO)) }
     g
 }
-fn Game.world(g: Game) -> u64 { if g.view == 3 && g.worlds.len() > 1 { 1 } else { 0 } }
+fn Game.world(g: Game) -> u64 { if g.view == 3 { g.worlds.len() - 1 } else { 0 } }
 fn Game.aim(mut g: Game, eye: math.Vec3, at: math.Vec3) {
     let d = at.sub(eye).normalize_or_zero()
     g.eye = eye
@@ -203,12 +215,10 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     g.batch.clear()
     for h in g.worlds[at].hills { g.batch.push(h, math.Mat4.IDENTITY) }
     for w in g.worlds[at].water { g.batch.push(w, math.Mat4.IDENTITY) }
-    for p in g.worlds[at].town.placed { g.batch.push_tinted(g.worlds[at].ids[p.model.to_u64()], p.at, p.tint.extend(1.0)) }
     for k in 0..g.worlds[at].town.doors.len() {
         let d = g.worlds[at].town.doors[k]
         let want: f32 = if d.hinge.distance(g.eye) < 3.2 { 1.0 } else { 0.0 }
         g.worlds[at].open[k] += (want - g.worlds[at].open[k]) * (g.app.dt * 5.0).min(1.0)
-        g.batch.push_tinted(g.worlds[at].ids[d.model.to_u64()], d.at(g.worlds[at].open[k]), d.tint.extend(1.0))
     }
     g.batch.upload()
     let inside = false
@@ -239,17 +249,22 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
         env.exposure = 1.5
     }
     g.frame.begin(g.app.w, g.app.h, g.app.time, gfx.Camera { eye: g.eye, target: g.eye.add(g.forward()), fov: g.fov }, env, lights)
+    let open = g.worlds[at].open.clone()
+    g.worlds[at].view.update(g.frame, open)
     let c = rhi.Cmd.new()
-    for k in 0..gfx.CASCADES {
+    for k in g.frame.shadows() {
         g.frame.begin_shadow(mut c, k)
         g.batch.cast(mut c)
+        g.worlds[at].view.cast(mut c, k)
         c.end()
     }
     g.frame.begin_opaque(mut c)
     g.batch.draw(mut c)
+    g.worlds[at].view.draw(mut c)
     c.end()
     g.frame.begin_late(mut c)
     g.batch.draw_late(mut c)
+    g.worlds[at].view.draw_late(mut c)
     c.end()
     g.frame.finish(mut c)
     let _ = c.submit()
@@ -260,7 +275,7 @@ pub fn main() -> u8 {
     provide { rhi.Host, rhi.Plat } {
         let g = init()
         while !g.app.quit { frame(mut g) }
-        app.log("gpu ms: opaque ${rhi.timing(1)} late ${rhi.timing(2)} post ${rhi.timing(3)}; cpu ${g.record_ns / 1000} us a frame")
+        app.log("${g.worlds[g.world()].view.triangles()} triangles in all passes, cpu ${g.record_ns / 1000} us a frame")
         0
     }
 }

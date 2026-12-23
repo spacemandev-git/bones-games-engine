@@ -40,7 +40,7 @@ Movement, physics and paths use no clock and no random numbers: the same input g
 | platformer + 20 000 | 20 152 | 0.67 ms | 0.30 ms | 0.03 ms |
 | the same at 4K | 20 152 | 0.87 ms | 0.32 ms | 0.03 ms |
 
-Enlarging to the screen adds 0.31 ms at 4K; the small bloom passes are not timed. All sprites are one draw. 200 stacked boxes take 1.5 ms a tick, a path across 116 x 32 cells 0.12 ms, a new `Field` for that map 7.6 ms. Timer slots 29 (lights) and 28 (sprites).
+Enlarging to the screen adds 0.31 ms at 4K; the small bloom passes are not timed. All sprites are one draw. 200 stacked boxes take 1.5 ms a tick, a path across 116 x 32 cells 0.12 ms, a new `Field` for that map 7.6 ms. Timer slots 63 (lights) and 64 (sprites).
 
 ## Limits
 

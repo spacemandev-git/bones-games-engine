@@ -1,7 +1,17 @@
 namespace town
 
 /// One instance of a model.
-pub struct Placed { pub model: u32, pub at: math.Mat4, pub tint: math.Vec3 = math.Vec3 { x: 1.0, y: 1.0, z: 1.0 } }
+pub struct Placed {
+    pub model: u32
+    pub at: math.Mat4
+    pub tint: math.Vec3 = math.Vec3 { x: 1.0, y: 1.0, z: 1.0 }
+    /// The building it belongs to, or -1.
+    pub building: i32 = -1
+    /// Only to be seen from inside, or through an open door or a window.
+    pub inside: bool = false
+}
+/// Simpler forms of a model for `View`: plain walls and roofs, and a shell. Empty when the model has none.
+pub struct Look { plain: Vec<geo.Mesh> = [], shell: Vec<geo.Mesh> = [] }
 /// A solid box: centre, half size, turn. `ground` is a surface kind such as `geo.WOOD`.
 @derive(Copy) pub struct Solid { pub pos: math.Vec3, pub half: math.Vec3, pub rot: math.Quat = math.Quat.IDENTITY, pub ground: u32 = 0 }
 /// A hinged leaf. Draw `model` at `d.at(open)` and collide with `d.solid(open)`, `open` from 0 to 1.
@@ -41,6 +51,8 @@ pub enum Edit {
     /// Dig a bed: the points are the bottom.
     Bed { points: Vec<math.Vec3>, half: f32, blend: f32 }
 }
+/// A building that is not there: `why` says what stood in its way and what to change.
+pub struct LeftOut { pub house: House, pub why: str }
 /// A river: its middle line at water height.
 pub struct Water { pub points: Vec<math.Vec3>, pub width: f32 }
 
@@ -50,6 +62,8 @@ pub struct Water { pub points: Vec<math.Vec3>, pub width: f32 }
 pub struct Town {
     pub name: str = ""
     pub models: Vec<geo.Model> = []
+    /// One for each model.
+    pub looks: Vec<Look> = []
     pub placed: Vec<Placed> = []
     pub solids: Vec<Solid> = []
     /// Convex point sets: roofs.
@@ -65,6 +79,8 @@ pub struct Town {
     pub roads: Vec<Road> = []
     pub edits: Vec<Edit> = []
     pub waters: Vec<Water> = []
+    /// Buildings of the recipe that found no room, and why.
+    pub left_out: Vec<LeftOut> = []
     /// How many buildings; rooms name theirs by number.
     pub buildings: u32 = 0
 }
@@ -72,14 +88,23 @@ pub fn Town.find(t: Town, name: str) -> Option<u32> {
     for i in 0..t.models.len() { if t.models[i].name == name { return .Some(i.to_u32()) } }
     .None
 }
-pub fn Town.add_model(mut t: Town, move m: geo.Model) -> u32 {
+pub fn Town.add_model(mut t: Town, move m: geo.Model) -> u32 { t.adopt(move m, Look {}) }
+/// Adds what a pen drew, with its simpler forms.
+pub fn Town.add(mut t: Town, move p: Pen, name: str) -> u32 {
+    let (plain, shell): (Vec<geo.Mesh>, Vec<geo.Mesh>) = ([], [])
+    std.mem.swap(mut plain, mut p.plain)
+    std.mem.swap(mut shell, mut p.shell)
+    t.adopt(Pen.model(move p, name), Look { plain: filled(move plain), shell: filled(move shell) })
+}
+fn Town.adopt(mut t: Town, move m: geo.Model, move l: Look) -> u32 {
     t.models.push(m)
+    t.looks.push(l)
     (t.models.len() - 1).to_u32()
 }
 /// Places a named part (see `PARTS`), with its collider and light. False when the name is unknown.
 pub fn Town.put(mut t: Town, name: str, at: Axes, tint: math.Vec3) -> bool {
     let .Some(info) = Part.named(name) else { return false }
-    let id = t.find(name) ?? t.add_model(part_model(name))
+    let id = t.find(name) ?? t.add(part_pen(name), name)
     t.placed.push(Placed { model: id, at: at.mat(), tint })
     if info.solid {
         let rot = math.Quat.from_rotation_y(std.f32.atan2(-(at.x.z), at.x.x))
@@ -91,15 +116,78 @@ pub fn Town.put(mut t: Town, name: str, at: Axes, tint: math.Vec3) -> bool {
     }
     true
 }
+/// Adds and places what a pen drew over a wide area, as one model for every `cell` metres.
+fn Town.scatter(mut t: Town, move p: Pen, cell: f32, name: str) {
+    let (lo, hi) = (v3(1.0e9, 0.0, 1.0e9), v3(-1.0e9, 0.0, -1.0e9))
+    for set in [p.meshes.view_of(), p.plain.view_of(), p.shell.view_of()] {
+        for g in set {
+            if g.pos.len() == 0 { continue }
+            let b = g.bounds()
+            lo = lo.min(b.min)
+            hi = hi.max(b.max)
+        }
+    }
+    if hi.x < lo.x { return }
+    let (nx, nz) = (((hi.x - lo.x) / cell).to_u32() + 1, ((hi.z - lo.z) / cell).to_u32() + 1)
+    let pens: Vec<Pen> = [Pen.new() for _i in 0..nx * nz]
+    deal(p.meshes, mut pens, FULL, lo, cell, nx)
+    deal(p.plain, mut pens, PLAIN, lo, cell, nx)
+    deal(p.shell, mut pens, SHELL, lo, cell, nx)
+    let n: u64 = 0
+    for q in move pens {
+        n += 1
+        let empty = true
+        for g in q.plain { if g.idx.len() > 0 { empty = false } }
+        for g in q.meshes { if g.idx.len() > 0 { empty = false } }
+        if empty { continue }
+        let id = t.add(move q, "$name $n")
+        t.placed.push(Placed { model: id, at: math.Mat4.IDENTITY })
+    }
+}
+/// Hands every triangle to the pen of the cell its first corner lies in.
+priv fn deal(from: [geo.Mesh], mut pens: Vec<Pen>, level: u32, lo: math.Vec3, cell: f32, nx: u32) {
+    for g in from {
+        // Where each vertex went last: its cell and its number there.
+        let home: Vec<u32> = Vec.filled(g.vertex_count(), 0xffffffffu32)
+        let there: Vec<u32> = Vec.filled(g.vertex_count(), 0u32)
+        for t in 0..g.triangle_count() {
+            let a = g.at(g.idx[t * 3].to_u64())
+            let c = ((a.z - lo.z) / cell).to_u32() * nx + ((a.x - lo.x) / cell).to_u32()
+            for k in 0..3u64 {
+                let i = g.idx[t * 3 + k].to_u64()
+                if home[i] != c {
+                    home[i] = c
+                    there[i] = pens[c.to_u64()].take(level, g, i)
+                }
+                pens[c.to_u64()].join_up(level, g.material, there[i])
+            }
+        }
+    }
+}
+fn Pen.take(mut p: Pen, level: u32, g: geo.Mesh, i: u64) -> u32 {
+    let k = g.material.to_u64()
+    let (at, n, uv, c) = (g.at(i), g.normal_at(i), (g.uv[i * 2], g.uv[i * 2 + 1]), v3(g.color[i * 4], g.color[i * 4 + 1], g.color[i * 4 + 2]))
+    if level == FULL { vert(mut p.meshes[k], at, n, uv, c) } else if level == PLAIN { vert(mut p.plain[k], at, n, uv, c) } else { vert(mut p.shell[k], at, n, uv, c) }
+    (if level == FULL { p.meshes[k].vertex_count() } else if level == PLAIN { p.plain[k].vertex_count() } else { p.shell[k].vertex_count() }).to_u32() - 1
+}
+fn Pen.join_up(mut p: Pen, level: u32, k: u32, i: u32) { if level == FULL { p.meshes[k.to_u64()].idx.push(i) } else if level == PLAIN { p.plain[k.to_u64()].idx.push(i) } else { p.shell[k.to_u64()].idx.push(i) } }
 /// Adds another town or building at a place, turned about +Y. Models of the same name are shared.
 pub fn Town.join(mut t: Town, move o: Town, pos: math.Vec3, yaw: f32) {
     let a = Axes.yaw(pos, yaw)
     let m = a.mat()
     let q = math.Quat.from_rotation_y(yaw)
     let ids: Vec<u32> = []
-    for g in move o.models { ids.push(t.find(g.name) ?? t.add_model(move g)) }
+    let looks: Vec<Look> = []
+    std.mem.swap(mut looks, mut o.looks)
+    let n: u64 = 0
+    for g in move o.models {
+        let l = Look {}
+        std.mem.swap(mut l, mut looks[n])
+        ids.push(t.find(g.name) ?? t.adopt(move g, move l))
+        n += 1
+    }
     let (rooms, placed) = (t.rooms.len().to_i32(), t.placed.len().to_u32())
-    for p in o.placed { t.placed.push(Placed { model: ids[p.model.to_u64()], at: m.mul(p.at), tint: p.tint }) }
+    for p in o.placed { t.placed.push(Placed { model: ids[p.model.to_u64()], at: m.mul(p.at), tint: p.tint, building: if p.building < 0 { -1 } else { p.building + t.buildings.to_i32() }, inside: p.inside }) }
     for s in o.solids { t.solids.push(Solid { pos: a.point(s.pos), rot: q.mul(s.rot), ..s }) }
     for h in o.hulls { t.hulls.push([a.point(p) for p in h]) }
     for g in move o.meshes {
@@ -119,6 +207,7 @@ pub fn Town.join(mut t: Town, move o: Town, pos: math.Vec3, yaw: f32) {
     for s in o.slots { t.slots.push(Slot { kind: s.kind.clone(), pos: a.point(s.pos), yaw: s.yaw + yaw, size: s.size, room: s.room + rooms, placed: s.placed + placed }) }
     for p in o.places { t.places.push(Place { name: p.name.clone(), kind: p.kind.clone(), pos: a.point(p.pos), radius: p.radius }) }
     for r in o.roads { t.roads.push(Road { kind: r.kind, width: r.width, points: [a.point(p) for p in r.points] }) }
+    for l in move o.left_out { t.left_out.push(l) }
     t.buildings += o.buildings
 }
 /// Triangles drawn when everything is in view.
@@ -134,12 +223,13 @@ pub fn Town.triangles(t: Town) -> u64 {
     n
 }
 /// Merges every model that is placed once into one model per `cell` metres, so whole towns draw in few calls.
-/// Slots whose piece got merged keep their index but no longer own an instance.
+/// Insides stay apart from outsides. Slots whose piece got merged keep their index but no longer own an instance.
+/// For `gfx.Batch`; a `View` wants the town unpacked.
 pub fn Town.pack(mut t: Town, cell: f32) {
     let uses: Vec<u32> = Vec.filled(t.models.len(), 0u32)
     for p in t.placed { uses[p.model.to_u64()] += 1 }
     for d in t.doors { uses[d.model.to_u64()] += 2 }
-    let keys: Vec<(i32, i32)> = []
+    let keys: Vec<(i32, i32, bool)> = []
     let pens: Vec<Pen> = []
     let keep: Vec<Placed> = []
     for p in t.placed {
@@ -155,24 +245,29 @@ pub fn Town.pack(mut t: Town, cell: f32) {
             hi = hi.max(b.max)
         }
         let c = p.at.transform_point3(lo.add(hi).scale(0.5))
-        let key = ((c.x / cell).floor().to_i32(), (c.z / cell).floor().to_i32())
+        let key = ((c.x / cell).floor().to_i32(), (c.z / cell).floor().to_i32(), p.inside)
         let at: u64 = keys.len()
-        for i in 0..keys.len() { if keys[i].0 == key.0 && keys[i].1 == key.1 { at = i } }
+        for i in 0..keys.len() { if keys[i].0 == key.0 && keys[i].1 == key.1 && keys[i].2 == key.2 { at = i } }
         if at == keys.len() {
             keys.push(key)
-            pens.push(Pen.new())
+            let one = Pen.new()
+            one.on = FULL
+            pens.push(move one)
         }
         let m = p.at
         pens[at].stamp(t.models[id], Axes { o: m.w_axis.truncate(), x: m.x_axis.truncate(), y: m.y_axis.truncate(), z: m.z_axis.truncate() }, p.tint)
         t.models[id].meshes = []
+        t.looks[id] = Look {}
     }
+    let n: u64 = 0
     for p in move pens {
         let id = t.add_model(Pen.model(move p, "cell ${t.models.len()}"))
-        keep.push(Placed { model: id, at: math.Mat4.IDENTITY })
+        keep.push(Placed { model: id, at: math.Mat4.IDENTITY, inside: keys[n].2 })
+        n += 1
     }
     t.placed = keep
 }
 /// One line for a log or an agent.
 pub fn Town.summary(t: Town) -> str {
-    "${t.name}: ${t.buildings} buildings, ${t.rooms.len()} rooms, ${t.doors.len()} doors, ${t.lamps.len()} lamps, ${t.models.len()} models, ${t.placed.len()} instances, ${t.triangles()} triangles, ${t.solids.len()} solids"
+    "${t.name}: ${t.buildings} buildings, ${t.rooms.len()} rooms, ${t.doors.len()} doors, ${t.lamps.len()} lamps, ${t.models.len()} models, ${t.placed.len()} instances, ${t.triangles()} triangles, ${t.solids.len()} solids${if t.left_out.len() > 0 { ", ${t.left_out.len()} buildings found no room" } else { "" }}"
 }

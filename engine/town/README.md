@@ -7,11 +7,15 @@ let r = town.Town.describe("river village with a chapel")     // or Recipe.parse
 let t = r.build(land)                                          // land: geo.Heights, left unchanged
 t.terrace(mut land)                                            // apply t.edits, then mesh the ground
 for s in t.check(.Some(land)) { app.log(s) }                   // blocked doors and roads, buried doors
-t.pack(48.0)                                                   // merge single-use models per 48 m cell
-let ids = [batch.add(m) for m in t.models]
-for p in t.placed { batch.push_tinted(ids[p.model.to_u64()], p.at, p.tint.extend(1.0)) }
-for d in t.doors { batch.push(ids[d.model.to_u64()], d.at(open)) }   // open 0..1; collide with d.solid(open)
+for l in t.left_out { app.log(l.why) }                         // buildings that found no room, and what would help
+let v = town.View.new(frame, t, town.ViewDesc {})              // textures, levels of detail, glass and doors
+v.update(frame, open)                                          // after Frame.begin; how far each door stands open, 0..1
+v.cast(mut cmd, k)   v.draw(mut cmd)   v.draw_late(mut cmd)    // in the shadow, opaque and late passes
 ```
+
+`View` draws a building in full within `full` metres, plainer to `plain`, then as a shell; its rooms only within `inside` metres or
+through an open door. Collide with `d.solid(open)`. To draw with `gfx.Batch` instead, without any of this: `t.pack(48.0)`, then
+`batch.add` for `t.models` and `push_tinted` for `t.placed` and `d.at(open)` of each door.
 
 `Town` also has `solids` (boxes), `hulls` (convex), `meshes` (islands), `walks`, `rooms`, `slots` (furniture), `lamps`,
 `places` (named), `roads` (polylines), `waters`. All share the 12 materials of `materials()`; colour is in the vertices.
@@ -40,7 +44,8 @@ let loft = k.room("loft", "bedroom", 1, 0.0, 0.0, 5.5, 5.0)
 k.door(hall, .South, 1.2)
 k.window(hall, .South, 3.6)
 k.stairs(town.Flight { from: hall, to: loft, climb: .East, x: 1.1, z: 0.7 })
-let _ = k.roof_over([loft])
+let top = k.roof_over([loft])
+let attic = k.attic("attic", "attic", top)        // a room under the slopes; lead a Flight to it
 k.furnish()
 for s in k.check() { app.log(s) }
 let t = k.build()
@@ -48,24 +53,25 @@ let t = k.build()
 
 ## Numbers
 
-`games/town_demo`, M4, 1920x1080, best of 8 runs while about 25 other builds shared the machine (load 30), so upper bounds:
+1080p, 4x MSAA, `town_demo`, before textures and levels of detail against `View` now, on the same engine. RTX 5090, median of 200 frames, best of 3 runs:
 
-| View | Triangles in scene | opaque ms | late ms | CPU to record a frame |
-|---|---|---|---|---|
-| street | 1.81 M | 12.0 | 8.6 | 0.69 ms |
-| village from above | 1.81 M | 9.5 | 6.2 | 0.51 ms |
-| palace on islands | 1.22 M | 6.6 | 4.2 | 0.46 ms |
-| inn | 1.81 M | 7.2 | 4.0 | 1.14 ms |
+| GPU ms, RTX 5090 | sun shadows | opaque | late | all passes | with lamp shadows, new |
+|---|---|---|---|---|---|
+| street | 0.50 → 0.25 | 0.56 → 0.37 | 0.05 → 0.01 | 1.18 → 0.69 | 0.87 |
+| village from above | 0.43 → 0.16 | 0.49 → 0.28 | 0.05 → 0.01 | 1.05 → 0.53 | 0.50 |
+| palace on islands | 0.22 → 0.07 | 0.30 → 0.21 | 0.02 → 0.01 | 0.62 → 0.36 | 0.39 |
+| inn, inside | 0.50 → 0.23 | 0.48 → 0.60 | 0.02 → 0.01 | 1.07 → 0.91 | 1.15 |
 
-Least times seen on the same scenes: opaque 6.0 ms, building the 25-house village 0.31 s, packing it 0.16 s.
+Textures make a room's opaque pass dearer; the engine's lamp shadows (`Frame.shadows`) add the rest. The last column also skips sun
+cascades that did not change. M4, shared with many builds, so an upper bound: the street took 16.2 ms in all passes, now 9.8 to 10.3.
+CPU to update and record a frame: 0.4 to 0.7 ms. Building the 25-house village: 0.3 s.
 
 ## Limits
 
-- No textures and no levels of detail: a house is about 40 000 triangles, inside included, and every shadow cascade draws it.
-- Stairs are straight; attics, dormers and palace towers cannot be entered. Interiors have no light bounce.
-- Buildings that find no room on the land are left out: compare `t.buildings` with the recipe.
+- Stairs in houses are straight. Dormers and a palace's small turrets cannot be entered; its great tower and wider towers can. Interiors have no light bounce.
+- The far shell is still geometry, there are no flat impostors.
 - One river at most, on its own course; it does not join water the land already has.
 - Wall walks and gates cannot be climbed or closed.
 
-Papers: Galin et al. 2010, *Procedural Generation of Roads* (streets as cheapest paths over slope and water); Emilien et
+Textures are baked at the start from the package's own stones, boards and tiles seen square on. Papers: Galin et al. 2010, *Procedural Generation of Roads* (streets as cheapest paths over slope and water); Emilien et
 al. 2012, *Procedural Generation of Villages on Arbitrary Terrains* (plots by interest and terrain); Chaikin 1974 (corner cutting).

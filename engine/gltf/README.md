@@ -33,7 +33,7 @@ M4, best of five on a busy machine (`tools/assets.sh time`):
 | hill.obj, 91 MB | 999,698 | 676 ms | | |
 
 `games/gltf_demo` shows any of these files: `BONES_MODEL=path build/gltf_demo`, or `BONES_SHEET=out.png` for a sheet of angles and clip times.
-It draws with its own textured renderer, because `gfx.Batch` has no textures. Quickest frames at 1080p with other programs using the GPU: opaque 1.0 ms, late 0.9 ms, CPU 0.03 ms before the submit; shadow passes are not timed.
+It draws with `gfx.Batch`: `batch.add(import.model)` is all a file needs.
 
 ## Limits
 - glTF models face +Z and are kept so; the engine's forward is -Z. Turn them half round when placing them.

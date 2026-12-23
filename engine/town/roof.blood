@@ -43,6 +43,13 @@ priv fn lay(c: Cover) -> Lay {
     }
 }
 
+/// Tiles repeat after this many columns and rows, in the picture that plain roofs carry.
+const TILE_COLS: u32 = 16
+const TILE_ROWS: u32 = 14
+priv fn picture(c: Cover) -> u32 { match c { .Tile => TILES, .Slate => SLATES, .Barrel => BARRELS, .Thatch => REEDS, .Glazed => GLAZED } }
+/// Weather on a roof: broad patches, the same at every distance.
+priv fn age(p: math.Vec3) -> f32 { 1.0 + 0.10 * noise(p.scale(0.55), 21) }
+
 /// One sloping side: from its lower left corner along the eave and uphill, over a profile of (run, height).
 struct Slope { a: math.Vec3, along: math.Vec3, up: math.Vec3, len: f32, run: f32, hip: f32, top: f32, lift: f32, prof: Vec<(f32, f32)> }
 priv fn rise(prof: Vec<(f32, f32)>, x: f32) -> f32 {
@@ -62,37 +69,93 @@ fn Slope.normal(s: Slope, x: f32) -> math.Vec3 {
     let g = (rise(s.prof, x + e) - rise(s.prof, x - e)) / (2.0 * e)
     v3(0.0, 1.0, 0.0).sub(s.up.scale(g)).normalize_or_zero()
 }
+/// Rows of tiles up to `x` metres in from the eave.
+fn Slope.rows(s: Slope, x: f32, row: f32) -> f32 {
+    let sum: f32 = 0.0
+    for i in 0..s.prof.len() - 1 {
+        let (a, b) = (s.prof[i], s.prof[i + 1])
+        let last = i + 2 == s.prof.len()
+        let to = if last { x } else { x.min(b.0) }
+        if to <= a.0 { break }
+        let g = (b.1 - a.1) / (b.0 - a.0)
+        sum += (to - a.0) * (1.0 + g * g).sqrt()
+    }
+    sum / row
+}
+/// The sheet under the tiles with the boards seen from below, cut at `xs` going in and into `across` pieces along the
+/// eave. `raise` lifts it; kinds from `RUBBLE` on carry the picture of the tiles.
+fn Pen.sheets(mut p: Pen, s: Slope, r: Roof, kind: u32, xs: Vec<f32>, across: u32, raise: f32, seed: u32) {
+    let k = lay(r.cover)
+    let d = v3(0.0, -0.10, 0.0)
+    let (oi, oj) = (hash(seed, 1, 6) % TILE_COLS, hash(seed, 2, 6) % TILE_ROWS)
+    for i in 0..xs.len() - 1 {
+        let (x0, x1) = (xs[i], xs[i + 1])
+        let (l0, l1) = (s.left(x0), s.left(x1))
+        let (w0, w1) = (s.len - 2.0 * l0, s.len - 2.0 * l1)
+        let (n0, n1) = (s.normal(x0.max(0.06)), s.normal(x1))
+        let (v0, v1) = ((s.rows(x0, k.row) + oj.to_f32()) / TILE_ROWS.to_f32(), (s.rows(x1, k.row) + oj.to_f32()) / TILE_ROWS.to_f32())
+        for j in 0..across {
+            let (f, g) = (j.to_f32() / across.to_f32(), (j + 1).to_f32() / across.to_f32())
+            let w = [l0 + w0 * f, l0 + w0 * g, l1 + w1 * g, l1 + w1 * f]
+            let q = [s.at(w[0], x0), s.at(w[1], x0), s.at(w[2], x1), s.at(w[3], x1)]
+            if kind < KINDS { p.quad(kind, q[0], q[1], q[2], q[3], r.color.scale(0.45)) } else {
+                let u = [((w[0] - s.len * 0.5) / k.wide + oi.to_f32()) / TILE_COLS.to_f32(), ((w[1] - s.len * 0.5) / k.wide + oi.to_f32()) / TILE_COLS.to_f32(), ((w[2] - s.len * 0.5) / k.wide + oi.to_f32()) / TILE_COLS.to_f32(), ((w[3] - s.len * 0.5) / k.wide + oi.to_f32()) / TILE_COLS.to_f32()]
+                let (a, b) = (n0.scale(raise), n1.scale(raise))
+                p.sheet(kind, [q[0].add(a), q[1].add(a), q[2].add(b), q[3].add(b)], [n0, n0, n1, n1], [(u[0], v0), (u[1], v0), (u[2], v1), (u[3], v1)], [r.color.scale(age(q[0])), r.color.scale(age(q[1])), r.color.scale(age(q[2])), r.color.scale(age(q[3]))])
+                // The butts of the lowest row.
+                if i == 0 { p.quad(k.kind, q[0], q[1], q[1].add(a), q[0].add(a), r.color.scale(0.6)) }
+            }
+            p.quad(TIMBER, q[1].add(d), q[0].add(d), q[3].add(d), q[2].add(d), r.wood.scale(1.5))
+            if i == 0 { p.quad(TIMBER, q[0].add(d), q[1].add(d), q[1], q[0], r.wood) }
+            // The open sides of a gable.
+            if s.hip < 1.0 && x1 > s.hip * s.run {
+                let (a, b) = (n0.scale(raise.max(k.thick)), n1.scale(raise.max(k.thick)))
+                if j == 0 { p.quad(k.kind, q[3].add(d), q[0].add(d), q[0].add(a), q[3].add(b), r.color.scale(0.6)) }
+                if j + 1 == across { p.quad(k.kind, q[1].add(d), q[2].add(d), q[2].add(b), q[1].add(a), r.color.scale(0.6)) }
+            }
+        }
+    }
+}
 fn Pen.slope(mut p: Pen, s: Slope, r: Roof, seed: u32) {
     let k = lay(r.cover)
     let end = s.top * s.run
-    // Closing sheet under the tiles, and the boards seen from below.
-    let steps: u32 = if s.prof.len() > 2 { 8 } else { 2 }
-    let across: u32 = if s.lift > 0.0 { 12 } else { 1 }
-    let thick: f32 = 0.10
-    for i in 0..steps {
-        let (x0, x1) = (end * i.to_f32() / steps.to_f32(), end * (i + 1).to_f32() / steps.to_f32())
-        let (l0, l1) = (s.left(x0), s.left(x1))
-        let (w0, w1) = (s.len - 2.0 * l0, s.len - 2.0 * l1)
-        for j in 0..across {
-            let (f, g) = (j.to_f32() / across.to_f32(), (j + 1).to_f32() / across.to_f32())
-            let q = [s.at(l0 + w0 * f, x0), s.at(l0 + w0 * g, x0), s.at(l1 + w1 * g, x1), s.at(l1 + w1 * f, x1)]
-            p.quad(k.kind, q[0], q[1], q[2], q[3], r.color.scale(0.45))
-            let d = v3(0.0, -thick, 0.0)
-            p.quad(TIMBER, q[1].add(d), q[0].add(d), q[3].add(d), q[2].add(d), r.wood.scale(1.5))
-            if i == 0 { p.quad(TIMBER, q[0].add(d), q[1].add(d), q[1], q[0], r.wood) }
-        }
+    let old = p.on
+    let even = even_steps(end, if s.prof.len() > 2 { 8 } else { 2 })
+    p.on = old & FULL
+    if p.on != 0 {
+        p.sheets(s, r, k.kind, even, if s.lift > 0.0 { 12 } else { 1 }, 0.0, seed)
+        p.tiles(s, r, seed, true)
+    }
+    p.on = old & PLAIN
+    if p.on != 0 { p.sheets(s, r, picture(r.cover), if s.prof.len() > 2 { even } else { even_steps(end, (end / 1.4).ceil().max(1.0).to_u32()) }, std.num.max(if s.lift > 0.0 { 12 } else { 1 }, (s.len / 1.8).ceil().to_u32()), 0.012, seed) }
+    p.on = old & SHELL
+    if p.on != 0 {
+        let xs: Vec<f32> = [0.0]
+        if s.prof.len() == 3 && s.prof[1].0 < end - 0.05 { xs.push(s.prof[1].0) }
+        if s.prof.len() > 3 { for i in 1..4u32 { xs.push(end * i.to_f32() / 4.0) } }
+        xs.push(end)
+        p.sheets(s, r, picture(r.cover), xs, if s.lift > 0.0 { 6 } else { 1 }, 0.012, seed)
     }
     // Rafter ends under the eaves.
+    p.on = old & (FULL | PLAIN)
     let n = (s.len / 0.62).round().max(2.0)
-    if r.cover != Cover.Thatch {
+    if r.cover != Cover.Thatch && p.on != 0 {
         for i in 1..n.to_u32() {
             let w = s.len * i.to_f32() / n
             let far = (r.eave + 0.15).min(end)
             if w < s.left(far) + 0.05 || w > s.len - s.left(far) - 0.05 { continue }
-            let d = v3(0.0, -thick - 0.04, 0.0)
-            p.beam(TIMBER, s.at(w, 0.04).add(d), s.at(w, far).add(d), 0.075, 0.09, math.Vec3.Y, r.wood)
+            let d = v3(0.0, -0.14, 0.0)
+            p.bar(TIMBER, s.at(w, 0.04).add(d), s.at(w, far).add(d), (0.075, 0.09), math.Vec3.Y, r.wood, 11 + 32)
         }
     }
+    p.on = old
+}
+priv fn even_steps(end: f32, n: u32) -> Vec<f32> { [end * i.to_f32() / n.to_f32() for i in 0..=n] }
+/// Every tile of a slope.
+fn Pen.tiles(mut p: Pen, s: Slope, r: Roof, seed: u32, aged: bool) {
+    let k = lay(r.cover)
+    let end = s.top * s.run
+    let (oi, oj) = (hash(seed, 1, 6) % TILE_COLS, hash(seed, 2, 6) % TILE_ROWS)
     let x: f32 = 0.0
     let j: u32 = 0
     while x < end - 0.02 {
@@ -102,23 +165,26 @@ fn Pen.slope(mut p: Pen, s: Slope, r: Roof, seed: u32) {
         let over = (x + dx * 1.12).min(end)
         let up = s.normal(x + dx * 0.5)
         let (l0, l1) = (s.left(x), s.left(over))
-        let shift: f32 = if j % 2 == 1 && !k.round { 0.5 } else { 0.0 }
-        let half = (s.len * 0.5 / k.wide).ceil() + 1.0
-        for i in 0..(half * 2.0).to_u32() {
-            let c = s.len * 0.5 + (i.to_f32() - half + shift) * k.wide
+        let jj = (j + oj) % TILE_ROWS
+        let shift: f32 = if jj % 2 == 1 && !k.round { 0.5 } else { 0.0 }
+        let half = (s.len * 0.5 / k.wide).ceil().to_i32() + 1
+        for i in -half..half {
+            let ii = (i + 1600 + oi.to_i32()).to_u32() % TILE_COLS
+            let c = s.len * 0.5 + (i.to_f32() + shift) * k.wide
             let (a0, b0) = (c.max(l0), (c + k.wide).min(s.len - l0))
             let (a1, b1) = (c.max(l1), (c + k.wide).min(s.len - l1))
             if b0 - a0 < 0.02 { continue }
-            let (h, q) = (hash(j, i, seed), rnd(j, i, seed + 9))
+            let (h, q) = (hash(jj, ii, 8), rnd(jj, ii, 9))
             let slip = k.jitter * ((h & 1023).to_f32() / 511.5 - 1.0)
             let y0 = x - slip.abs() - (if j == 0 { 0.03f32 } else { 0.0f32 })
-            let age = 1.0 + 0.10 * noise(s.at(c, x).scale(0.55), 21)
-            let tint = vary(r.color, k.wild, (h >> 10 & 1023).to_f32() / 1023.0, q).scale(age)
+            let tint = vary(r.color, k.wild, (h >> 10 & 1023).to_f32() / 1023.0, q).scale(if aged { age(s.at(c, x)) } else { 1.0 })
             let lo = up.scale(k.thick + slip.abs() * 0.4)
             let hi = up.scale(0.012)
             let e: f32 = 0.004
             let (p0, p1) = (s.at(a0 + e, y0).add(lo), s.at(b0 - e, y0).add(lo))
             let (p2, p3) = (s.at((b1 - e).max(a1), over).add(hi), s.at(a1 + e.min(b1 - a1), over).add(hi))
+            // The lowest row overhangs its boards, seen from below.
+            if j == 0 { p.quad(k.kind, p1.sub(lo), p0.sub(lo), s.at(a0 + e, 0.0), s.at(b0 - e, 0.0), tint.scale(0.6)) }
             if k.round {
                 p.barrel(k.kind, [p0, p1, p2, p3], up, k.wide * 0.34, tint)
             } else {
@@ -152,6 +218,9 @@ fn Pen.barrel(mut p: Pen, k: u32, q: [math.Vec3; 4], up: math.Vec3, h: f32, c: m
 fn Pen.cap(mut p: Pen, r: Roof, pts: Vec<math.Vec3>, radius: f32, seed: u32) {
     let k = lay(r.cover)
     let unit: f32 = if r.cover is .Thatch { 0.34 } else { 0.38 }
+    let old = p.only(PLAIN | SHELL)
+    if p.on != 0 { for i in 0..pts.len() - 1 { if pts[i].distance(pts[i + 1]) > 0.02 { p.tube(k.kind, pts[i], pts[i + 1], radius * 1.06, radius * 1.06, 6, r.color.scale(0.88)) } } }
+    p.on = old & FULL
     let n: u32 = 0
     for i in 0..pts.len() - 1 {
         let (a, b) = (pts[i], pts[i + 1])
@@ -163,9 +232,10 @@ fn Pen.cap(mut p: Pen, r: Roof, pts: Vec<math.Vec3>, radius: f32, seed: u32) {
             let (t, u) = (l * j.to_f32() / count.to_f32(), l * (j + 1).to_f32() / count.to_f32())
             n += 1
             let c = vary(r.color, k.wild, rnd(n, 4, seed), rnd(n, 5, seed)).scale(0.9)
-            p.tube(k.kind, a.add(d.scale(t - 0.03)), a.add(d.scale(u)), radius * 1.12, radius, 8, c)
+            if p.on != 0 { p.tube(k.kind, a.add(d.scale(t - 0.03)), a.add(d.scale(u)), radius * 1.12, radius, 8, c) }
         }
     }
+    p.on = old
 }
 
 /// The line from eave to ridge as (metres inwards, height over the wall tops).
@@ -196,6 +266,38 @@ pub fn Roof.ridge(r: Roof) -> f32 {
 }
 /// Height of the covering `d` metres in from the outer wall face, measured from the eaves side.
 pub fn Roof.height_in(r: Roof, d: f32) -> f32 { r.y + rise(r.profile(), d + r.eave) }
+
+/// Metres in from the outer wall face where the boards are `high` above the wall tops.
+fn Roof.clear(r: Roof, high: f32) -> f32 {
+    let d: f32 = 0.0
+    while d < 8.0 && r.height_in(d) - r.y < high + 0.1 { d += 0.05 }
+    d
+}
+/// Colliders of a gable or gambrel roof with a room inside: its slopes and its gable walls.
+fn Roof.skin(r: Roof) -> Vec<Vec<math.Vec3>> {
+    let (hx, hz) = ((r.x1 - r.x0) * 0.5, (r.z1 - r.z0) * 0.5)
+    let (a, b) = if r.along_x { (hx, hz) } else { (hz, hx) }
+    let o = v3((r.x0 + r.x1) * 0.5, r.y, (r.z0 + r.z1) * 0.5)
+    let here = if r.along_x { Axes { o } } else { Axes { o, x: v3(0.0, 0.0, -1.0), z: v3(1.0, 0.0, 0.0) } }
+    let (prof, run) = (r.profile(), b + r.eave)
+    let out: Vec<Vec<math.Vec3>> = []
+    for s in [-1.0f32, 1.0f32] {
+        for i in 0..prof.len() - 1 {
+            let h: Vec<math.Vec3> = []
+            for x in [-a - r.verge, a + r.verge] { for y in [0.03f32, -0.10f32] { for q in [prof[i], prof[i + 1]] { h.push(here.point(v3(x, q.1 + y, s * (run - q.0)))) } } }
+            out.push(h)
+        }
+        let h: Vec<math.Vec3> = []
+        for x in [s * a, s * (a - 0.2)] {
+            for m in [-1.0f32, 1.0f32] {
+                h.push(here.point(v3(x, 0.0, m * b)))
+                for q in prof { if q.0 >= r.eave { h.push(here.point(v3(x, q.1 - 0.1, m * (run - q.0)))) } }
+            }
+        }
+        out.push(h)
+    }
+    out
+}
 
 /// The hip fraction: how far the ends slope in too.
 fn Roof.hip(r: Roof) -> f32 { if r.shape is .Hip { 1.0 } else if r.shape is .HipGable { 0.55 } else { 0.0 } }
@@ -313,7 +415,26 @@ pub fn Pen.spire(mut p: Pen, o: math.Vec3, r: f32, high: f32, curve: f32, cover:
     let k = lay(cover)
     let rows = ((high * high + r * r).sqrt() / k.row).ceil().to_u32()
     p.lathe_at(TIMBER, o, [(r, 0.0f32), (0.0f32, 0.05f32)], 16, color.scale(0.3))
-    for j in 0..rows {
+    let old = p.on
+    for q in [(PLAIN, 20u32, 5u32), (SHELL, 10u32, if curve > 0.0 { 3u32 } else { 1u32 })] {
+        p.on = old & q.0
+        if p.on == 0 { continue }
+        let round = (r * std.f32.TAU / (k.wide * TILE_COLS.to_f32())).round().max(1.0)
+        let lean = v3(high, r, 0.0).normalize_or_zero()
+        for j in 0..q.2 {
+            let (s0, s1) = (j.to_f32() / q.2.to_f32(), (j + 1).to_f32() / q.2.to_f32())
+            let (r0, r1) = ((r + k.thick) * (1.0 - s0).pow(1.0 + curve), (r + k.thick) * (1.0 - s1).pow(1.0 + curve))
+            for i in 0..q.1 {
+                let (f, g) = (i.to_f32() / q.1.to_f32(), (i + 1).to_f32() / q.1.to_f32())
+                let (da, db) = (v3((f * std.f32.TAU).cos(), 0.0, -((f * std.f32.TAU).sin())), v3((g * std.f32.TAU).cos(), 0.0, -((g * std.f32.TAU).sin())))
+                let (na, nb) = (v3(da.x * lean.x, lean.y, da.z * lean.x), v3(db.x * lean.x, lean.y, db.z * lean.x))
+                let (v0, v1) = (s0 * rows.to_f32() / TILE_ROWS.to_f32(), s1 * rows.to_f32() / TILE_ROWS.to_f32())
+                p.sheet(picture(cover), [o.add(da.scale(r0)).add(v3(0.0, high * s0, 0.0)), o.add(db.scale(r0)).add(v3(0.0, high * s0, 0.0)), o.add(db.scale(r1)).add(v3(0.0, high * s1, 0.0)), o.add(da.scale(r1)).add(v3(0.0, high * s1, 0.0))], [na, nb, nb, na], [(f * round, v0), (g * round, v0), (g * round, v1), (f * round, v1)], [color, color, color, color])
+            }
+        }
+    }
+    p.on = old & FULL
+    for j in 0..(if p.on != 0 { rows } else { 0u32 }) {
         let (s0, s1) = (j.to_f32() / rows.to_f32(), ((j + 1).to_f32() + 0.12) / rows.to_f32())
         let (r0, r1) = (r * (1.0 - s0).pow(1.0 + curve), r * (1.0 - s1.min(1.0)).pow(1.0 + curve))
         let n = (r0 * std.f32.TAU / (k.wide * 1.25)).ceil().max(5.0).to_u32()
@@ -330,6 +451,7 @@ pub fn Pen.spire(mut p: Pen, o: math.Vec3, r: f32, high: f32, curve: f32, cover:
             p.quad(k.kind, p0, p1, p1.add(up), p0.add(up), tint.scale(0.55))
         }
     }
+    p.on = old
     p.lathe_at(GOLD, o.add(v3(0.0, high - 0.1, 0.0)), [(0.05f32, 0.0f32), (0.05f32, 0.3f32), (0.14f32, 0.42f32), (0.05f32, 0.56f32), (0.025f32, 0.6f32), (0.0f32, 1.3f32)], 8, rgb(0xd8b050))
 }
 /// A dome with ribs and a lantern on top. `swell` above 0 makes an onion.
@@ -347,7 +469,7 @@ pub fn Pen.dome(mut p: Pen, o: math.Vec3, r: f32, swell: f32, color: math.Vec3) 
         let d = v3(a.cos(), 0.0, a.sin())
         for j in 0..13u64 {
             let (s, t) = (prof[j], prof[j + 1])
-            p.beam(GOLD, o.add(d.scale(s.0 + 0.01)).add(v3(0.0, s.1, 0.0)), o.add(d.scale(t.0 + 0.01)).add(v3(0.0, t.1, 0.0)), 0.07 * r.sqrt(), 0.06, d, rgb(0xd9b45a))
+            p.bar(GOLD, o.add(d.scale(s.0 + 0.01)).add(v3(0.0, s.1, 0.0)), o.add(d.scale(t.0 + 0.01)).add(v3(0.0, t.1, 0.0)), (0.07 * r.sqrt(), 0.10), d, rgb(0xd9b45a), 3 + FRONT)
         }
     }
     let h = prof[14].1
